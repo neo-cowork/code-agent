@@ -104,6 +104,14 @@ export async function projectTerminalResult(
     const { getTaskManager } = await import('../../task/TaskManager');
     getTaskManager().broadcastPersistedMessage(task.sessionId, resultMessage);
   }
+  if (task.screenshotReport) {
+    const { getTaskManager } = await import('../../task/TaskManager');
+    await getTaskManager().deliverForegroundReply(task.sessionId, {
+      id: `session-window-analysis-${task.id}`, role: 'assistant', content: task.screenshotReport.content,
+      timestamp: Date.now(), ...(task.parentTurnId ? { metadata: withTurnCorrelation(undefined, task.parentTurnId) } : {}),
+    });
+    return;
+  }
   if (task.sensitiveStepReport) {
     const cleanReport = normalizeBackgroundTaskReportText(task.sensitiveStepReport, workingDirectory) ?? task.sensitiveStepReport;
     const reply = buildSensitiveStepTaskReply(task.id, cleanReport, status, resolveLocale());

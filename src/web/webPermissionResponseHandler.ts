@@ -274,6 +274,9 @@ export function installPermissionResponseHandler(deps: PermissionResponseDeps) {
       const resumed = updatedArgs
         ? { handled: false as const }
         : await resumeSurvivingParkedApproval({ requestId, response });
+      if (resumed.handled && resumed.status === 'retry') {
+        return { success: false, error: { code: FAILURE_CODES.storage_unavailable, message: 'WAKE_OWNER_RETRY' } };
+      }
       if (resumed.handled) {
         logger.info('Parked approval resumed from message ledger (web)', {
           requestId,

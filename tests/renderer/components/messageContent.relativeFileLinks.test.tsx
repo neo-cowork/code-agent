@@ -156,6 +156,46 @@ describe('MessageContent relative file links', () => {
     useSessionStore.setState({ sessions: [], currentSessionId: null, messages: [] });
   });
 
+  it('opens a wake reply link whose owning task folder contains spaces', async () => {
+    const folder = 'Neo/Task_1220_Use delegate_task in the background';
+    const owner = `/tmp/${folder}`;
+    const target = `${owner}/contract-summary.md`;
+    seedOwnerSession(owner);
+    EXISTING_EXACT_FILES.add(target);
+    try {
+      const link = `[contract-summary.md](${folder}/contract-summary.md)`;
+      const view = renderAssistantLink(assistantNode('wake', 'Done — ' + link));
+      await clickLink(view, 'contract-summary.md');
+      expect(view.container.textContent).not.toContain('delegate_task');
+      await waitFor(() => expect(openPreview).toHaveBeenCalledExactlyOnceWith(target, { artifactSessionId: OWNER_SESSION_ID }));
+    } finally {
+      EXISTING_EXACT_FILES.delete(target);
+    }
+  });
+
+  it('keeps wake links on both sides of a space-separated preview action', async () => {
+    const folder = 'Neo/Task_1220_Background review';
+    seedOwnerSession(`/tmp/${folder}`);
+    const content = `[a.md](${folder}/a.md) [Preview](!preview my report.html) [b.md](${folder}/b.md)`;
+    const view = renderAssistantLink(assistantNode('mixed', content));
+    expect(await view.findByRole('button', { name: 'Preview' })).toBeTruthy();
+    for (const name of ['a.md', 'b.md']) {
+      expect(view.getByRole('link', { name }).getAttribute('href')).toBe(`./${name}`);
+    }
+    expect(view.container.textContent).not.toContain(folder);
+  });
+
+  it('leaves code examples and other task folders alone', () => {
+    const folder = 'Neo/Task_1220_Background review';
+    seedOwnerSession(`/tmp/${folder}`);
+    const example = `[notes.md](${folder}/notes.md)`;
+    const other = '[notes.md](Neo/Task_1221_Other review/notes.md)';
+    const view = renderAssistantLink(assistantNode('example', '`' + example + '` and ' + other));
+    expect(view.container.textContent).toContain(example);
+    expect(view.container.textContent).toContain(other);
+    expect(view.queryByRole('link')).toBeNull();
+  });
+
   it('opens a relative text link in the owning session preview', async () => {
     const view = renderAssistantLink(assistantNode(
       'assistant-foreground',
@@ -166,6 +206,7 @@ describe('MessageContent relative file links', () => {
 
     await waitFor(() => expect(openPreview).toHaveBeenCalledExactlyOnceWith(
       `${OWNER_WORKING_DIRECTORY}/dogfood-9442-shells.txt`,
+      { artifactSessionId: OWNER_SESSION_ID },
     ));
     expect(openPreview).not.toHaveBeenCalledWith(`${ACTIVE_WORKING_DIRECTORY}/dogfood-9442-shells.txt`);
     expect(previewContents).toEqual([GENERATED_ROOT_CONTENT]);
@@ -193,6 +234,7 @@ describe('MessageContent relative file links', () => {
 
     await waitFor(() => expect(openPreview).toHaveBeenCalledExactlyOnceWith(
       `${OWNER_WORKING_DIRECTORY}/archive/loose.txt`,
+      { artifactSessionId: OWNER_SESSION_ID },
     ));
     expect(domainInvoke).toHaveBeenCalledWith('workspace', 'findFile', {
       dirPath: OWNER_WORKING_DIRECTORY,
@@ -256,6 +298,7 @@ describe('MessageContent relative file links', () => {
 
     await waitFor(() => expect(openPreview).toHaveBeenCalledExactlyOnceWith(
       `${OWNER_WORKING_DIRECTORY}/notes/dogfood-9442-shells.txt`,
+      { artifactSessionId: OWNER_SESSION_ID },
     ));
   });
 
@@ -278,6 +321,7 @@ describe('MessageContent relative file links', () => {
 
     await waitFor(() => expect(openPreview).toHaveBeenCalledExactlyOnceWith(
       `${OWNER_WORKING_DIRECTORY}/dogfood-9442-background.txt`,
+      { artifactSessionId: OWNER_SESSION_ID },
     ));
   });
 
@@ -304,7 +348,7 @@ describe('MessageContent relative file links', () => {
     await clickLink(restored, 'dogfood-9442-shells.txt');
 
     await waitFor(() => expect(openPreview).toHaveBeenCalledTimes(2));
-    expect(openPreview).toHaveBeenLastCalledWith(`${OWNER_WORKING_DIRECTORY}/dogfood-9442-shells.txt`);
+    expect(openPreview).toHaveBeenLastCalledWith(`${OWNER_WORKING_DIRECTORY}/dogfood-9442-shells.txt`, { artifactSessionId: OWNER_SESSION_ID });
   });
 
   it('routes an external HTTP URL ending in a previewable suffix to the browser rail', async () => {
@@ -356,6 +400,7 @@ describe('MessageContent relative file links', () => {
 
     await waitFor(() => expect(openPreview).toHaveBeenCalledExactlyOnceWith(
       `${ACTIVE_WORKING_DIRECTORY}/report.html`,
+      { artifactSessionId: OWNER_SESSION_ID },
     ));
   });
 

@@ -10,15 +10,18 @@ export function TaskNotice({ currentSessionId }: { currentSessionId?: string | n
   const { t } = useI18n();
   const copy = t.settings.general.notifications;
   const { items, offer: pendingOffer, read, dismiss, pause, resume } = useTaskNoticeStore();
-  const offer = pendingOffer && !items.length;
+  const visibleItems = currentSessionId
+    ? items.filter((item) => item.sessionId !== currentSessionId)
+    : items;
+  const offer = pendingOffer && !visibleItems.length;
   const [expanded, setExpanded] = useState(false);
   const [failed, setFailed] = useState(false);
-  const first = items[0];
-  const many = items.length > 1;
+  const first = visibleItems[0];
+  const many = visibleItems.length > 1;
   useRegisterComposerSlotOccupant('task-notice', !!first || offer);
   useEffect(() => {
     if (currentSessionId) read(currentSessionId);
-  }, [currentSessionId, read, first]);
+  }, [currentSessionId, read, items]);
   useEffect(() => {
     if (!many) setExpanded(false);
     if (!offer) setFailed(false);
@@ -54,7 +57,7 @@ export function TaskNotice({ currentSessionId }: { currentSessionId?: string | n
             : <CircleCheck size={17} className="shrink-0 text-badge-success" />}
           <span role="status" className="flex min-w-0 flex-1 flex-wrap items-center gap-x-3 gap-y-0.5">
             <span className="font-medium text-zinc-200">{offer ? copy.offerTitle
-              : many ? interpolate(copy.completedCount, { count: items.length }) : copy.completed}</span>
+              : many ? interpolate(copy.completedCount, { count: visibleItems.length }) : copy.completed}</span>
             {offer && <span className="text-[13px] leading-5 text-zinc-400">{failed ? copy.openSettingsFailed : copy.offerDescription}</span>}
             {!offer && !many && <span className="flex min-w-0 flex-[1_1_18rem] items-center gap-2 text-[13px] leading-5 text-zinc-400">
               <span className="truncate" title={first.title}>{first.title}</span>
@@ -70,7 +73,7 @@ export function TaskNotice({ currentSessionId }: { currentSessionId?: string | n
           className="rounded-md p-1 text-zinc-400 hover:bg-zinc-800"><X size={14} /></button>
       </div>
       {expanded && many && <div className="max-h-40 overflow-y-auto border-t border-zinc-700/50">
-        {items.map((item) => <button key={item.id} type="button" title={item.title}
+        {visibleItems.map((item) => <button key={item.id} type="button" title={item.title}
           className="block w-full truncate px-4 py-2 text-left text-sm text-zinc-300 hover:bg-zinc-800"
           onClick={() => { read(item.sessionId); item.open(); }}>{item.title}</button>)}
       </div>}

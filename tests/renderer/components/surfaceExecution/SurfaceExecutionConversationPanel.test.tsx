@@ -100,6 +100,29 @@ describe('SurfaceExecutionConversationPanel', () => {
     }));
   });
 
+  it.each([
+    ['zh', '用时 3 秒', '已运行'],
+    ['en', 'Ran for 3s', 'Running for'],
+  ] as const)('stops the clock of an operation that ended, in %s', (language, ended, running) => {
+    useAppStore.setState({ language });
+    const panel = (state: SurfaceSessionStateV1) => render(
+      <SurfaceExecutionConversationPanel
+        conversationId="conversation-1"
+        sessions={[surfaceSession({ id: 'desktop', surface: 'computer', state })]}
+        now={3_601_000}
+      />,
+    ).container.textContent;
+
+    expect(panel('running')).toContain(running);
+    cleanup();
+    for (const state of ['completed', 'failed'] as const) {
+      const text = panel(state);
+      expect(text).toContain(ended);
+      expect(text).not.toContain(running);
+      cleanup();
+    }
+  });
+
   it('forces compatibility projections to remain read-only even if controls are present', () => {
     const compatibility = surfaceSession({
       id: 'compat',

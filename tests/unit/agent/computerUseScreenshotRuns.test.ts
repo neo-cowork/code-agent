@@ -151,6 +151,12 @@ vi.mock('../../../src/host/services/infra/sessionManager', () => ({
     saveTodos: async () => {},
   }),
 }));
+// This empty capture workspace needs no language servers. Their npm installer
+// can keep writing to the temporary data directory after task shutdown.
+vi.mock(import('../../../src/host/agent/orchestrator/workspaceServices'), async (original) => ({
+  ...await original(),
+  initializeLSP: async () => {},
+}));
 vi.mock('../../../src/host/agent/agentRequirementsAnalyzer', () => ({
   getAgentRequirementsAnalyzer: () => ({ analyze: async () => ({ needsAutoAgent: false }) }),
 }));

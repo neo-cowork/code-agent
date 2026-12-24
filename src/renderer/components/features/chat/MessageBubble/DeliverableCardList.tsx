@@ -46,8 +46,11 @@ import { ShareLinkPanel } from './ShareLinkPanel';
 
 interface Props {
   cards: DeliverableCardView[];
+  artifactSessionId?: string;
   className?: string;
   renderCardDetail?: (card: DeliverableCardView) => React.ReactNode;
+  /** 过程/参考文件或失败轮次不展示「发布这一版」主按钮（NEO-062 / NEO-088 / NEO-090）。 */
+  allowPublish?: boolean;
 }
 
 interface PublishVersionResponse extends DeliverablePublishInfo {
@@ -189,9 +192,10 @@ interface CardRowProps {
   runSecondaryAction: (action: DeliverableSecondaryAction, card: DeliverableCardView) => Promise<void>;
   requestPublish: (action: Extract<DeliverableSecondaryAction, { kind: 'publish-version' }>, card: DeliverableCardView) => void;
   detail?: React.ReactNode;
+  allowPublish?: boolean;
 }
 
-const CardRow: React.FC<CardRowProps> = ({ card, labels, openCard, runSecondaryAction, requestPublish, detail }) => {
+const CardRow: React.FC<CardRowProps> = ({ card, labels, openCard, runSecondaryAction, requestPublish, detail, allowPublish = true }) => {
   const [menuOpen, setMenuOpen] = useState(false);
   const menuRef = useRef<HTMLDivElement>(null);
 
@@ -217,9 +221,11 @@ const CardRow: React.FC<CardRowProps> = ({ card, labels, openCard, runSecondaryA
   const cardChrome = 'rounded-md border border-border-muted bg-surface-subtle transition-colors';
 
   const allActions = card.secondaryActions?.filter((action) => !action.disabled) ?? [];
-  const publishAction = allActions.find(
-    (action): action is Extract<DeliverableSecondaryAction, { kind: 'publish-version' }> => action.kind === 'publish-version',
-  );
+  const publishAction = allowPublish
+    ? allActions.find(
+      (action): action is Extract<DeliverableSecondaryAction, { kind: 'publish-version' }> => action.kind === 'publish-version',
+    )
+    : undefined;
   const overflowActions = allActions.filter((action) => action.kind !== 'publish-version');
 
   const handleActionClick = (action: DeliverableSecondaryAction) => {
@@ -329,7 +335,7 @@ const CardRow: React.FC<CardRowProps> = ({ card, labels, openCard, runSecondaryA
   );
 };
 
-export const DeliverableCardList: React.FC<Props> = ({ cards, className = 'mt-2', renderCardDetail }) => {
+export const DeliverableCardList: React.FC<Props> = ({ cards, artifactSessionId, className = 'mt-2', renderCardDetail, allowPublish = true }) => {
   const { t } = useI18n();
   const deliverableLabels = t.deliverable;
   const openPreview = useAppStore((state) => state.openPreview);
@@ -472,7 +478,7 @@ export const DeliverableCardList: React.FC<Props> = ({ cards, className = 'mt-2'
         undefined,
         {
           label: t.library.viewVersions,
-          onClick: () => openPreview(filePath, { deliverableStatus: publishTarget.card.status }),
+          onClick: () => openPreview(filePath, { deliverableStatus: publishTarget.card.status, ...(artifactSessionId ? { artifactSessionId } : {}) }),
         },
       );
     } catch (error) {
@@ -492,7 +498,7 @@ export const DeliverableCardList: React.FC<Props> = ({ cards, className = 'mt-2'
         {
           const item = workspacePreviewItems.find((candidate) => candidate.id === target.itemId);
           if (item?.file?.path) {
-            openPreview(item.file.path, { deliverableStatus: card.status });
+            openPreview(item.file.path, { deliverableStatus: card.status, ...(artifactSessionId ? { artifactSessionId } : {}) });
             break;
           }
           const content = item?.content?.html
@@ -519,7 +525,7 @@ export const DeliverableCardList: React.FC<Props> = ({ cards, className = 'mt-2'
         }
         break;
       case 'file-preview':
-        openPreview(target.path, { deliverableStatus: card.status });
+        openPreview(target.path, { deliverableStatus: card.status, ...(artifactSessionId ? { artifactSessionId } : {}) });
         break;
       case 'external':
         window.open(target.url, '_blank', 'noopener,noreferrer');
@@ -641,6 +647,7 @@ export const DeliverableCardList: React.FC<Props> = ({ cards, className = 'mt-2'
             runSecondaryAction={runSecondaryAction}
             requestPublish={requestPublish}
             detail={renderCardDetail?.(card)}
+            allowPublish={allowPublish}
           />
         ))}
       </div>

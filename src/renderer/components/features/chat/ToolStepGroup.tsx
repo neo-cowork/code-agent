@@ -451,7 +451,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
     [toolCalls],
   );
   const forceExpandOnFailure = (status === 'error' || status === 'partial') && hasEscalatedError;
-  const [expanded, setExpanded] = useState(defaultExpanded || forceExpandOnFailure);
+  const [expanded, setExpanded] = useState(defaultExpanded || forceExpandOnFailure || Boolean(interruptedNode));
   // 用户手动点过展开/收起后冻结自动档，不再被流式中间档/流式收尾自动切换抢走（ADR-043 决策 2/3）。
   const [userToggled, setUserToggled] = useState(false);
   useEffect(() => {
@@ -782,13 +782,22 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
               data-trace-id={typeof tc.result?.metadata?.traceId === 'string' ? tc.result.metadata.traceId : undefined}
             >
               <ToolCallDisplay
-              sessionLive={isStreamingTurn || undefined}
+                sessionLive={isStreamingTurn || undefined}
                 agentId={nodes.find(node => node.toolCall?.id === tc.id)?.metadata?.agentTeam?.agentId}
                 toolCall={tc}
                 statusCheckCount={count}
                 index={i}
                 total={toolCallGroups.length}
                 compact
+                hideHeaderRow={
+                  nodes.length === 1
+                  && toolCalls.length === 1
+                  && status === 'error'
+                  && !hasEscalatedError
+                  && permissionEvidenceRows.length === 0
+                  && !receiptByToolCallId.has(tc.id)
+                  && tc.name === 'Read'
+                }
                 mediaContext={{
                   sessionId,
                   messageId: nodes.find((node) => node.toolCall?.id === tc.id)?.messageId || tc.id,

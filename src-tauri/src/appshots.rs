@@ -610,7 +610,7 @@ pub fn enable_first_mouse_click(app: &AppHandle) {
 }
 
 #[cfg(target_os = "macos")]
-mod dual_command_hotkey {
+pub(crate) mod dual_command_hotkey {
     use super::*;
     use std::ffi::CStr;
     use std::os::raw::{c_char, c_long, c_void};

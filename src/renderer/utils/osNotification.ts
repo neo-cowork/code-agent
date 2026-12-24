@@ -21,7 +21,13 @@ import { languages } from '../i18n';
 import { useAppStore } from '../stores/appStore';
 
 const FOREGROUND_FAILURE_TOAST_MS = 10_000;
-let lastFallbackToastId: string | undefined;
+let lastFallbackToastMeta: {
+  toastId: string;
+  notificationId?: string;
+  sessionId?: string;
+  urgent?: boolean;
+  failure?: boolean;
+} | null = null;
 /** 「系统通知已关闭」提示的 toast id。非 undefined = 自上次 UNC 成功发送或确认授权恢复起已提示过
  *  （含用户手动关掉后），再被拒不重复唠叨；UNC 成功发送或系统权限读回 granted 时复位。 */
 let deniedNoticeToastId: string | undefined;
@@ -200,12 +206,35 @@ export async function postOsNotification(
   }
 }
 
+/** 撤下归属指定通知 id 的应用内兜底 toast（NEO-033：审批已裁决/任务已结束时不能留残影）。 */
+function dismissFallbackToastByNotificationId(id: string): void {
+  if (!id || lastFallbackToastMeta?.notificationId !== id) return;
+  useToastStore.getState().removeToast(lastFallbackToastMeta.toastId);
+  lastFallbackToastMeta = null;
+}
+
+/** 会话结束或待审批已裁决时，撤下该会话残留的待审批/待输入应用内兜底 toast（NEO-033）。 */
+export function retractNeedsInputFallbackToastsForSession(sessionId: string): void {
+  if (!sessionId || !lastFallbackToastMeta) return;
+  if (
+    lastFallbackToastMeta.sessionId === sessionId
+    && lastFallbackToastMeta.urgent === true
+    && lastFallbackToastMeta.failure !== true
+  ) {
+    useToastStore.getState().removeToast(lastFallbackToastMeta.toastId);
+    lastFallbackToastMeta = null;
+  }
+}
+
 /** Retract a delivered native OS notification by its notification id (no-op in web mode). */
 export async function retractOsNotification(id: string): Promise<void> {
-  if (!id || !isTauriMode()) return;
+  if (!id) return;
+  dismissFallbackToastByNotificationId(id);
+  if (!isTauriMode()) return;
   const inflight = inflightPostsById.get(id);
   if (inflight) {
     await inflight;
+    dismissFallbackToastByNotificationId(id);
   }
   let result: NativeSystemNotificationResult;
   try {
@@ -380,8 +409,15 @@ async function postOsNotificationInner(
         const action = onOpen && openLabel ? { label: openLabel, onClick: onOpen } : undefined;
         // 常驻到用户关掉（多半是离开窗口时触发，定时消失就白发了）；只留最新一条，循环任务不会堆满屏
         const store = useToastStore.getState();
-        if (lastFallbackToastId) store.removeToast(lastFallbackToastId);
-        lastFallbackToastId = store.addToast(flags.failure === true ? 'error' : 'info', notificationToastText(opts.title, opts.body), 0, action);
+        if (lastFallbackToastMeta) store.removeToast(lastFallbackToastMeta.toastId);
+        const toastId = store.addToast(flags.failure === true ? 'error' : 'info', notificationToastText(opts.title, opts.body), 0, action);
+        lastFallbackToastMeta = {
+          toastId,
+          notificationId: flags.id,
+          sessionId: flags.sessionId,
+          urgent: flags.urgent === true,
+          failure: flags.failure === true,
+        };
       }
       // 授权被拒 = 系统通知整体哑掉：每件事自己的 toast 还在，但没人告诉用户根因。
       // 补一条常驻红提示 + 「去开启」直达系统设置；自上次成功发送起至多一条，不随焦点/前台变化。

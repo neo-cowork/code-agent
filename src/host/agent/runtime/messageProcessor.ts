@@ -1,3 +1,4 @@
+import { reconcileFinalOutputs } from './requestedOutputs';
 import { continueList } from '../../../shared/utils/continuedList';
 import { getHostTurnProgress } from '../../../shared/i18n/hostTurnProgress';
 import { peekEnvBlockedNote, envBlockedCancelledClosures } from './envBlockedTurn';
@@ -534,7 +535,7 @@ export class MessageProcessor {
     if (!isForcedFinalTextPass) {
       const gate = await applyDeliverableCloseGates({
         workingDirectory: this.ctx.workingDirectory, messages: this.ctx.messages,
-        declaredDeliverables: this.ctx.artifact?.declaredDeliverables, finalText: gated.content,
+        declaredDeliverables: this.ctx.artifact?.declaredDeliverables, requestedOutputs: this.ctx.requestedOutputs, finalText: gated.content,
         diskRepairsUsed: this.guardState.deliverableRepairCount, visualRepairsUsed: this.guardState.artifactRenderRepairCount,
         nudgeManager: this.ctx.nudgeManager, artifact: this.ctx.artifact, abortSignal: this.ctx.control.runAbortController?.signal,
       });
@@ -552,7 +553,7 @@ export class MessageProcessor {
       replyFileArtifacts = await collectReplyFileArtifacts({
         messages: this.ctx.messages, workingDirectory: this.ctx.workingDirectory,
         finalText: gate.exhaustedContentFindings ? gated.content : gate.content,
-        excludedPaths: gate.exhaustedContentFindings?.map(item => item.claim.resolved),
+        excludedPaths: gate.exhaustedContentFindings?.map(item => item.claim.resolved), requestedOutputs: this.ctx.requestedOutputs,
       });
       deliverableExhaustion = resolveDeliverableContentExhaustion(gate.exhaustedContentFindings, {
         originalContent: gated.content, otherMissing: gate.otherMissing, replyFileArtifacts, workingDirectory: this.ctx.workingDirectory,
@@ -594,7 +595,7 @@ export class MessageProcessor {
       return 'break';
     }
 
-    // Artifact extraction
+    await reconcileFinalOutputs(this.ctx, assistantMessage);
     const artifacts = extractArtifacts(assistantMessage.content);
     if (artifacts.length > 0) assistantMessage.artifacts = artifacts;
 
@@ -820,7 +821,7 @@ export class MessageProcessor {
     if (this.ctx.control.isCancelled || this.ctx.control.isInterrupted || this.ctx.control.runAbortController?.signal.aborted) {
       logger.info('[AgentLoop] Run stop detected after tool execution; persisting cancelled tool-call closures');
       if (peekEnvBlockedNote(this.ctx.runId) && toolResults.length) {
-        const historyResults = sanitizeToolResultsForHistoryWithCalls(toolResults, toolCalls);
+        const historyResults = sanitizeToolResultsForHistoryWithCalls(toolResults, toolCalls, this.ctx.sessionId);
         await this.contextAssembly.addAndPersistMessage({
           id: `${assistantMessage.id}:env-blocked-results`, role: 'tool', timestamp: Date.now(),
           content: serializeToolResultsForModel(historyResults), toolResults: historyResults,
@@ -870,7 +871,7 @@ export class MessageProcessor {
     });
 
     const sanitizedResults = withCaptureGuidance(
-      sanitizeToolResultsForHistoryWithCalls(toolResults, toolCalls), toolCalls, this.ctx.messages, this.ctx.sessionId, this.ctx.workingDirectory,
+      sanitizeToolResultsForHistoryWithCalls(toolResults, toolCalls, this.ctx.sessionId), toolCalls, this.ctx.messages, this.ctx.sessionId, this.ctx.workingDirectory,
     );
     const artifactRepairResults = this.ctx.artifact.repairGuard
       ? sanitizedResults.map((result: ToolResult) => {

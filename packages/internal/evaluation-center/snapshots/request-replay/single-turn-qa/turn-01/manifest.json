@@ -3,7 +3,7 @@
   "messageRefs": [
     {
       "kind": "content",
-      "contentHash": "d200e94d4b4b0593dfc6952f12eb11f90205e9b78e3f3636300d1c0a42986eda",
+      "contentHash": "3d5933d31bb184cc4d78361c334b42b343c297f746c4dac45ebe6393fe00f851",
       "reason": "system_prompt_fallback"
     },
     {
@@ -11,7 +11,7 @@
       "messageId": "msg-01"
     }
   ],
-  "toolSchemaHash": "a5cfd4cc5492120c5c6d6a9ed7731f0c0c1fef372e3f3e83114532d6336696d3",
+  "toolSchemaHash": "957f4461af3c4caf75804546970e58c28c26a45639109d5aae15fba5a25b351d",
   "toolNames": [
     "AskUserQuestion",
     "Bash",
@@ -37,12 +37,26 @@
   },
   "actualProvider": "acceptance",
   "actualModel": "e2e-local-agent-model",
-  "appVersion": "0.34.2",
+  "appVersion": "0.35.0",
   "adapterDefaults": {
     "engine": "legacy",
     "temperature": null,
     "maxTokens": null
   },
   "compactionReplacements": [],
-  "degraded": false
+  "degraded": false,
+  "programmatic": {
+    "mode": "off",
+    "version": 1,
+    "offReason": "configuration",
+    "parentAllowed": false,
+    "candidateCount": 0,
+    "adaptedCount": 0,
+    "candidateHash": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "projectedCount": 0,
+    "sent": false,
+    "executableCount": 0,
+    "toolHash": "62308aa146a48250823d5a905075aa55e64ae8ce421968b004417ff6d2e4157a",
+    "searchHash": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+  }
 }

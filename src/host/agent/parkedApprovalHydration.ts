@@ -1,3 +1,4 @@
+import { watchRestoredWake } from '../services/roleAssets/roleWakeStartupRecovery';
 // ============================================================================
 // 停车审批的重启收口（D0 上报的 host 根因，2026-07-27）
 //
@@ -123,6 +124,7 @@ export function hydrateApprovalGatesAtBoot(
     const verdict = classifyParkedToolApprovalForSurvival({
       payload,
       sessionOriginKind: originKind,
+      db: originKind === 'cron' ? repo.ledger : undefined,
       now,
       messages,
       // sessionId 都没有的行连台账都读不到（上面 messages=null 已判 args_unavailable）；
@@ -131,7 +133,13 @@ export function hydrateApprovalGatesAtBoot(
     });
     if (verdict.survive) {
       survivors.push(row.id);
-      markSurvivorRestartOrigin(repo, row, payload);
+      if (verdict.wake) {
+        watchRestoredWake(repo, row.id, verdict.wake.runId, (payload?.requestedAt ?? now) + INTERACTION_TIMEOUTS.PARKED_APPROVAL);
+        // A concurrent claim must never be replaced with a fresh pending row.
+        const displayTool = RESTART_ORIGIN_PREFIX + (payload?.displayTool ?? payload?.tool ?? '').replace(RESTART_ORIGIN_PREFIX_RUN, '');
+        repo.ledger.prepare("UPDATE pending_approvals SET payload_json=? WHERE id=? AND status='pending' AND payload_json=?")
+          .run(JSON.stringify({ ...payload, displayTool }), row.id, row.payloadJson);
+      } else markSurvivorRestartOrigin(repo, row, payload);
       if (sessionId) {
         survivingSessions.add(sessionId);
         parkSessionDurableRuns(sessionId, now);

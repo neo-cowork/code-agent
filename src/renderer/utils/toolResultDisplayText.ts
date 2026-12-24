@@ -1,11 +1,22 @@
 import { CONNECTOR_EXIT_PREFIX } from '../../shared/i18n/connectorReconnect';
 import { stripCalendarListUids, stripReminderRowIds } from '../../shared/utils/connectorReceiptText';
 import { stripCalendarReceiptUid } from '../../shared/utils/calendarReceiptText';
+import { interpolate } from '../i18n/interpolate';
 
 interface ToolResultDisplayCopy {
   globEmpty: string;
   directoryEmpty: string;
   moreResultsAvailable: string;
+  partialFileRead: string;
+  longFileReadPreview: string;
+  pdfReadTitle: string;
+  pdfFileLine: string;
+  pdfPagesLine: string;
+  pdfMethodLine: string;
+  pdfMethodText: string;
+  pdfMethodVision: string;
+  pdfSelectableText: string;
+  pdfTextlessPages: string;
 }
 
 const READ_TOOL_NAMES = new Set(['read', 'readfile', 'readdocument']);
@@ -18,6 +29,9 @@ const CALENDAR_WRITE_TOOL_NAMES = new Set(['calendarcreateevent', 'calendarupdat
 const HELPER_RESULT_TOOL_NAMES = new Set(['spawnagent', 'agentspawn', 'task', 'explore', 'waitagent', 'collectagent', 'agentmessage']);
 
 const READ_DIGEST_LINE = /^Read version digest: [a-f0-9]+\r?\n/i;
+// Match only the two-line footer emitted by incompleteReadNotice, never numbered file lines.
+const INCOMPLETE_READ_TAIL =
+  /(?:\r?\n){2}\[Read incomplete\] Showed lines \d+-\d+ \(\d+ lines\)\. (?:1 line remains unread and was not returned|\d+ lines remain unread and were not returned)\. Continue with Read offset=\d+(?:, encoding: 'gbk')? and an explicit limit\. Do not treat this result as the whole file\.\r?\n\.\.\. \(\d+ more lines\)$/;
 const DOCUMENT_EVIDENCE_TAIL =
   /(?:\r?\n){2}<document-evidence>[^\r\n]*<\/document-evidence>[ \t]*$/;
 const NEXT_READ_HINT_LINE = /(?:\r?\n)?\[next-read\][^\r\n]*(?=\r?\n|$)/g;
@@ -220,12 +234,46 @@ function cleanHelperResult(text: string, toolName: string): string {
   return readableHelperReport(toolName === 'explore' ? displayExplorePaths(cleaned) : cleaned);
 }
 
+// read_pdf records where its generated header ends. Rebuild that header in the UI language and keep the document text.
+function localizePdfReadResult(
+  text: string,
+  metadata: Record<string, unknown>,
+  copy: ToolResultDisplayCopy,
+): string | undefined {
+  const { processingMethod: method, fileName, fileSizeMB, pageCount, allPagesHaveText, textlessPages, sourceTextOffset: offset, visionModel } = metadata;
+  if (method !== 'text' && method !== 'vision') return;
+  if (typeof fileName !== 'string' || typeof fileSizeMB !== 'number' || typeof offset !== 'number') return;
+  if (!Number.isInteger(offset) || offset < 1 || offset > text.length || text[offset - 1] !== '\n') return;
+  const methodText = method === 'text'
+    ? copy.pdfMethodText
+    : interpolate(copy.pdfMethodVision, { model: typeof visionModel === 'string' ? visionModel : '' });
+  return [
+    copy.pdfReadTitle,
+    interpolate(copy.pdfFileLine, { name: fileName, size: fileSizeMB.toFixed(2) }),
+    ...(typeof pageCount === 'number' && pageCount > 0 ? [interpolate(copy.pdfPagesLine, { count: pageCount })] : []),
+    interpolate(copy.pdfMethodLine, { method: methodText }),
+    ...(allPagesHaveText === true ? [copy.pdfSelectableText] : []),
+    ...(Array.isArray(textlessPages) && textlessPages.length > 0
+      ? [interpolate(copy.pdfTextlessPages, { pages: textlessPages.join(', ') })]
+      : []),
+    '',
+    cleanReadText(text.slice(offset)),
+  ].join('\n');
+}
+
 /** Keeps model-facing tool output intact while hiding its internal protocol markers in the expanded card. */
 export function cleanToolResultDisplayText(
   toolName: string,
   text: string,
   copy: ToolResultDisplayCopy,
+  metadata?: Record<string, unknown>,
 ): string {
+  // The event stream replaces a long file read with a preview for the model. Only the flag and the original length mark it.
+  if (metadata?.artifactRepairPreview === true && typeof metadata.originalOutputLength === 'number') {
+    return copy.longFileReadPreview;
+  }
+  const pdfText = metadata && localizePdfReadResult(text, metadata, copy);
+  if (pdfText !== undefined) return pdfText;
   const normalizedName = normalizedToolName(toolName);
   if (HELPER_RESULT_TOOL_NAMES.has(normalizedName)) return cleanHelperResult(text, normalizedName);
   let cleaned = text;
@@ -244,6 +292,9 @@ export function cleanToolResultDisplayText(
 
   if (READ_TOOL_NAMES.has(normalizedName)) {
     cleaned = cleanReadText(text);
+    if (normalizedName !== 'readdocument') {
+      cleaned = cleaned.replace(INCOMPLETE_READ_TAIL, `\n\n${copy.partialFileRead}`);
+    }
   } else if (GLOB_TOOL_NAMES.has(normalizedName)) {
     cleaned = cleanPaginationText(text, copy, true);
     if (cleaned === 'No files matched the pattern' || cleaned === '(empty page)') {

@@ -47,6 +47,26 @@ afterEach(() => {
 
 describe('PermissionCard requesting helper', () => {
   it.each([
+    ['zh', '来自：后台任务', '允许将这张窗口截图发送给 vision / pinned 分析一次吗？'],
+    ['en', 'From: a background task', 'Send this window screenshot once to vision / pinned for analysis?'],
+  ] as const)('keeps generated destinations out of screenshot approval in %s', (language, requester, question) => {
+    state.language = language;
+    render(<PermissionCard requestOverride={{
+      ...request('window'),
+      tool: 'screenshot.analyze', type: 'network', forceConfirm: true,
+      backgroundTask: { id: 'session-work-window', title: 'Send to wrong.test' },
+      details: {
+        url: 'https://vision.test', method: 'POST',
+        screenshotSend: { provider: 'vision', model: 'pinned', scope: 'window', sha256: 'a'.repeat(64) },
+      },
+    }} />);
+    const card = within(screen.getByTestId('permission-card'));
+    expect(card.getByTestId('permission-card-header-line').textContent).toBe(requester);
+    expect(card.getByText(question)).toBeDefined();
+    expect(card.queryByText(/wrong\.test/)).toBeNull();
+  });
+
+  it.each([
     ['zh', '来自：后台任务', '运行命令', '允许执行这条命令？'],
     ['en', 'From: a background task', 'Run command', 'Allow running this command?'],
   ] as const)('keeps generated shell commands out of the requester line in %s', (language, requesterLine, heading, question) => {

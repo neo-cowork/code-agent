@@ -59,6 +59,7 @@ export const IPC_DOMAINS = {
   FOLDER_TRUST: 'domain:folderTrust', // 项目级配置目录信任门
   TEAM: 'domain:team', // 组队配方确定性启动
   TERMINAL: 'domain:terminal', // 会话级交互 shell（右栏终端 + Agent 读写同一个 PTY）
+  WORKTREE: 'domain:worktree', // 项目/会话独立副本（git worktree 生命周期、变更审阅与合并）
   VOICE: 'domain:voice', // renderer 建连/重连失败的最小上报面
   PERMISSION_TRANSLATE: 'domain:permissionTranslate', // 一句话权限规则翻译（只产草稿，不写设置）
 } as const;

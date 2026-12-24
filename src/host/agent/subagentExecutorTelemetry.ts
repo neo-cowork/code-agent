@@ -124,6 +124,7 @@ export function recordSubagentTelemetryTurn(
     thinking,
     agentId,
     parentTurnId,
+    turnSource: 'background_task',
     startTime,
     endTime: Date.now(),
     modelCalls: [modelCall],
@@ -227,6 +228,20 @@ function guardQueuedMessagePayload(params: {
   }
 }
 
+function isStructuredInterAgentMessageType(
+  type: AgentMessage['type'],
+): type is 'question' | 'merge_ready' | 'handoff' {
+  return type === 'question' || type === 'merge_ready' || type === 'handoff';
+}
+
+function injectedMessagePrefix(msg: AgentMessage): string {
+  if (msg.type === 'text') return injectedTextPrefix(msg);
+  if (isStructuredInterAgentMessageType(msg.type)) {
+    return `${injectedTextPrefix(msg)} · ${msg.type}`;
+  }
+  return `Agent message (${msg.type})`;
+}
+
 /**
  * 排空结构化消息队列并注入会话（mid-loop injection）。按引用 push 到 messages，
  * 返回注入条数（>0 时调用方负责发快照）。shutdown_request 仅记录并停止本轮排空。
@@ -251,11 +266,9 @@ export function drainSubagentMessages(params: {
       logger.info(`[${agentName}] Received shutdown_request from ${msg.from}`);
       break;
     }
-    // Text and other message types: inject into conversation
+    // Text and structured message types: inject into conversation
     // 前缀只认 origin（ADR-067）：user/orchestrator/peer 各自诚实标注，不再冒充
-    const prefix = msg.type === 'text'
-      ? injectedTextPrefix(msg)
-      : `Agent message (${msg.type})`;
+    const prefix = injectedMessagePrefix(msg);
     const guarded = guardQueuedMessagePayload({
       origin: resolveMessageOrigin(msg.origin),
       payload: msg.payload,

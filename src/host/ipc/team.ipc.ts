@@ -1,3 +1,4 @@
+import { getParallelAgentCoordinatorRegistry } from '../agent/parallelAgentCoordinator';
 import type { IpcMain } from '../platform';
 import type { IPCResponse } from '../../shared/ipc';
 import type { RawDomainRouteHandlers } from '../../shared/ipc/domainRoutes';
@@ -75,6 +76,18 @@ const teamHandlers: RawDomainRouteHandlers<TeamDomainRequest, void> = {
     const { draftId } = (payload ?? {}) as DraftIdPayload;
     if (!draftId) return invalid('draftId is required');
     return { success: true, data: await rejectTeamRecipeDraft(draftId) };
+  },
+  launchDivision: async (_ctx, payload) => {
+    const { sessionId, plan } = (payload ?? {}) as { sessionId?: string; plan?: unknown };
+    if (typeof sessionId !== 'string' || !sessionId || !plan) return invalid('INVALID_TEAM_PLAN');
+    return { success: true, data: await launchTeamRecipe({ sessionId, plan }) };
+  },
+  reviseDivision: async (_ctx, payload) => {
+    const { sessionId, runId, body } = (payload ?? {}) as { sessionId?: string; runId?: string; body?: string };
+    if (typeof sessionId !== 'string' || typeof runId !== 'string' || typeof body !== 'string'
+      || !body.trim() || body.length > 4000) return invalid('INVALID_TEAM_REVISION');
+    const team = getParallelAgentCoordinatorRegistry().getByRun({ sessionId, runId });
+    return { success: true, data: !!await team?.reviseScope(crypto.randomUUID(), body.trim(), true) };
   },
   launchRecipe: async (_ctx, payload) => {
     const { sessionId, recipeId, topic, excludeMemberKeys } = (payload ?? {}) as LaunchRecipePayload;

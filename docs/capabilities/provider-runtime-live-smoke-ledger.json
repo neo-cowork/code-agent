@@ -1,6 +1,6 @@
 {
   "schemaVersion": 1,
-  "updatedAt": "2026-11-25",
+  "updatedAt": "2026-12-23",
   "policy": {
     "verificationStatus": [
       "verified",
@@ -187,7 +187,7 @@
     },
     {
       "id": "p0-local-stop-verified",
-      "date": "2026-11-25",
+      "date": "2026-12-23",
       "runtime": "native",
       "protocolFamily": "local-control-plane",
       "provider": "none",
@@ -201,7 +201,7 @@
         "docs/stability/tool-cancel-smoke-latest.json",
         "docs/stability/agent-runtime-app-host-smoke-latest.json"
       ],
-      "reason": "2026-11-25 rerun against a fresh build at e36d858089: Bash and HTTP cancellation passed; app-host headless Chrome released RunRegistry in 254ms and cleared renderer stop state in 256ms. Non-provider stop evidence only; no provider stop_abort cell is promoted."
+      "reason": "2026-12-23 rerun at c23de88349: Bash cancellation passed in 106ms and HTTP cancellation in 3ms; app-host headless Chrome released RunRegistry in 263ms and cleared renderer stop state in 268ms. Non-provider stop evidence only; no provider stop_abort cell is promoted."
     },
     {
       "id": "dsh-cli-local-spike",

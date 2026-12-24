@@ -32,6 +32,18 @@ export const MAILBOX_TRANSFER_MAX_EXPANSION: Readonly<Partial<Record<string, num
 };
 /** Bytes read from one text part of a message; a longer body is cut there. */
 export const MAILBOX_TEXT_MAX_BYTES = 1024 * 1024;
+export const MAILBOX_SEND_UNCONFIRMED_CODE = 'MAILBOX_SEND_UNCONFIRMED';
+export const MAILBOX_WAIT_ID_PREFIX = 'mail-wait-';
+export const MAILBOX_REPLY_TEXT_MAX_CHARS = 12_000;
+/** One shared header page per wake tick. Older, quiet inquiries poll less often. */
+export const MAILBOX_REPLY_POLL = {
+  batchSize: 32,
+  lifetimeMs: 30 * 24 * 60 * 60_000,
+  recentMs: 60 * 60_000,
+  idleIntervalMs: 5 * 60_000,
+  // IMAP SINCE compares calendar days in the server's timezone.
+  dateOverlapMs: 24 * 60 * 60_000,
+} as const;
 export const MAILBOX_DEFAULT_LIST_LIMIT = 10;
 export const MAILBOX_MAX_LIST_LIMIT = 50;
 

@@ -42,6 +42,7 @@ export const enSkillCautionRules: { rules: Record<string, string>; embeddedSecre
     // —— literals pushed directly inside validateCommand ——
     env_access: 'Reads environment variables that look like secrets (such as API keys); the value can end up stored in the skill or sent out',
     egress_private_host: 'Sends network requests to private-network, loopback or cloud-metadata addresses (reaching a public service never needs this)',
+    egress_loopback_readonly: 'Sends a read-only HTTP probe to a local loopback port (localhost / 127.0.0.1); still requires approval',
     egress_unresolvable_target: "The network request's destination cannot be confirmed from the command text, so where it goes is unclear",
     // —— Windows rule pack (shellRules/windowsRules.ts) ——
     win_root_delete: 'Deletes protected Windows locations (drive roots, user profile, system directories)',

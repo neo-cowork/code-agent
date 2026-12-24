@@ -5,7 +5,7 @@
 // 的 span 操作，实现 turn-based 采集与 span-based 追踪的统一。
 // ============================================================================
 
-import type { TelemetryAdapter, TelemetryModelCall } from '../../shared/contract/telemetry';
+import type { TelemetryAdapter, TelemetryModelCall, TelemetryTurnSource } from '../../shared/contract/telemetry';
 import {
   sanitizeBrowserComputerToolArguments,
   sanitizeBrowserComputerToolResult,
@@ -32,7 +32,7 @@ export function createTelemetryAdapter(
   const toolCallContext = new Map<string, { name: string; args?: Record<string, unknown> }>();
 
   return {
-    onTurnStart(turnId: string, turnNumber: number, userPrompt: string, parentTurnId?: string, _turnSource?: 'delegation'): void {
+    onTurnStart(turnId: string, turnNumber: number, userPrompt: string, parentTurnId?: string, _turnSource?: TelemetryTurnSource): void {
       const parentSpanId = parentTurnId ? turnSpans.get(parentTurnId) : undefined;
       const span = svc.startAgentSpan(
         turnId,

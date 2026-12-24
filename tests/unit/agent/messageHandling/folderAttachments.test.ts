@@ -20,7 +20,9 @@ describe('processFolderAttachment', () => {
     expect(text).toContain('2.0 KB; pdf; binary, open with a tool');
     expect(text).toContain('→ `/tmp/uploads/id/contract-bundle/scan-contract.pdf`');
     expect(text).toContain('For PDFs use ReadDocument');
-    expect(text).toContain('If delegating, pass that same path');
+    expect(text).toContain('If delegating, put the exact PDF path in the task inputs');
+    expect(text).toContain('without naming any tool: read the PDF document directly, with no shell extraction');
+    expect(text).not.toContain('pass that same path and reading instruction');
     expect(text).not.toContain('%PDF');
     expect(text).not.toContain('/tmp/unrelated-root/contract-bundle');
   });

@@ -129,6 +129,18 @@ describe('ToolResolver MCP direct tools', () => {
     });
   });
 
+  it('tells the desktop driver, and no other server, which run operates the computer', async () => {
+    mocks.getToolDefinitions.mockReturnValue([{ ...mcpDefinition, name: 'mcp__cua-driver__click', inputSchema: { type: 'object', properties: {} } }]);
+    mocks.parseMCPToolName.mockReturnValue({ serverName: 'cua-driver', toolName: 'click' });
+    const emitEvent = vi.fn();
+
+    await getToolResolver().execute('mcp__cua-driver__click', {}, { ...makeCtx(), sessionId: 'talk', runId: 'run-1', agentId: 'helper', emitEvent });
+
+    expect(mocks.callTool.mock.calls[0]?.[4]).toMatchObject({
+      cuaTakeover: { sessionId: 'talk', runId: 'run-1', agentId: 'helper', emit: emitEvent },
+    });
+  });
+
   it('repairs MCP failures that omit error details', async () => {
     mocks.callTool.mockResolvedValueOnce({
       toolCallId: 'tool-call-1',

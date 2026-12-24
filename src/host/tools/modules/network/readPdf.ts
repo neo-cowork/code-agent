@@ -219,11 +219,22 @@ async function finishPdfResult(
   visionModel?: string,
 ): Promise<ToolResult<string>> {
   const methodLabel = method === 'vision' ? `视觉模型 (${visionModel})` : '本地文本抽取';
+  // pdftotext ends every page with a form feed. Stating the count keeps the model from checking pages with shell tools.
+  // Extraction only sees selectable text. Say so, name pages that have none (often scans), and never call it the whole document.
+  const pages = method === 'text' ? content.split('\f') : [];
+  const pageCount = Math.max(pages.length - 1, 0);
+  const textlessPages = pages.slice(0, pageCount).flatMap((page, index) => (page.trim() ? [] : [index + 1]));
+  const allPagesHaveText = pageCount > 0 && textlessPages.length === 0;
   let output = `📄 PDF 分析结果\n`;
   output += `文件: ${path.basename(filePath)} (${fileSizeMB} MB)\n`;
+  if (pageCount > 0) output += `页数: ${pageCount}\n`;
   output += `处理方式: ${methodLabel}\n`;
-  if (method === 'text') {
-    output += `说明: prompt 未生效（本地抽取不支持指令）\n`;
+  if (allPagesHaveText) {
+    output += `说明: 以下是全部 ${pageCount} 页中可选中的所有文字，再次提取也不会多出内容，无需核对页数；图片（如扫描件）里的文字不在其中。\n`;
+  } else if (textlessPages.length > 0) {
+    output += `说明: 第 ${textlessPages.join('、')} 页没有可提取的文字（可能是扫描图片），以下文本不含这些页的内容。\n`;
+  } else if (method === 'text') {
+    output += `说明: 以下是从文档中提取的文本。\n`;
   }
   output += `\n`;
   output += content;
@@ -245,6 +256,13 @@ async function finishPdfResult(
       }),
       processingMethod: method,
       fileSizeMB: parseFloat(fileSizeMB),
+      // The generated header above is for the model. The renderer rebuilds it in the UI language and keeps the text from here on.
+      fileName: path.basename(filePath),
+      ...(pageCount > 0 ? { pageCount } : {}),
+      ...(method === 'text' ? { allPagesHaveText } : {}),
+      ...(textlessPages.length > 0 ? { textlessPages } : {}),
+      sourceTextOffset: output.length - content.length,
+      ...(visionModel ? { visionModel } : {}),
     },
   };
 }

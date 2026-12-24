@@ -9,6 +9,7 @@ import { useWorkbenchFocusStore } from './stores/workbenchFocusStore';
 import { useMemberViewNavigation } from './hooks/useMemberViewNavigation';
 import { useAuthStore, initializeAuthStore } from './stores/authStore';
 import { initializeAgentRegistryStore, useAgentRegistryStore } from './stores/agentRegistryStore';
+import { shouldRevealBackgroundActivity } from './services/surfaceIntentDispatcher';
 import { useSessionStore } from './stores/sessionStore';
 import { initializeStatusStore } from './stores/statusStore';
 import { RosterPage } from './components/features/expert/RosterPage';
@@ -68,7 +69,9 @@ import { MemoFloater } from './components/features/memo/MemoFloater';
 import { useAppshots } from './hooks/useAppshots';
 import { useSurfaceExecutionPip } from './hooks/useSurfaceExecutionPip';
 import { useSurfaceExecutionEffects } from './hooks/agent/effects/useSurfaceExecutionEffects';
+import { useCuaTakeoverStop } from './hooks/useCuaTakeoverStop';
 import { useHaloCountdown } from './hooks/useHaloCountdown';
+import { useScreenAnnotation } from './hooks/useScreenAnnotation';
 import { useAgentHalo } from './hooks/useAgentHalo';
 import { useConnectorRequiredWatcher } from './hooks/useConnectorRequiredWatcher';
 import { useRendererBundleAutoReload } from './hooks/useRendererBundleAutoReload';
@@ -167,6 +170,8 @@ export const App: React.FC = () => {
   useAppshots(); // 挂载 Appshots 事件监听（热键截图 → composer）
   useSurfaceExecutionPip(); // 当前会话 Browser / Computer 共享的可信实时 PiP
   useHaloCountdown();
+  useCuaTakeoverStop(); // 操作电脑时连按两次 Esc（或前台投递时动鼠标）停下
+  useScreenAnnotation();
   useAgentHalo(); // CUA 原生驱动时的系统级光晕跟随（单指针共驾聚光灯）
   useConnectorRequiredWatcher(); // 连接卡 pending 时盯连接状态，连上后追加续跑消息
   useInAppValidationBridge(); // browser-control 共用验证链路，不依赖内部评测包
@@ -616,10 +621,11 @@ export const App: React.FC = () => {
   // 决定自动展开，不再因为会话处于 thinking/processing 这类瞬时运行态就展开——否则未开始/
   // 纯思考阶段会出现「没内容却占地」。权限请求固定在输入框上方，不再拉起右栏；活动结束
   // 只清活动标记，已打开的概览保留本轮结果。
+  const revealBackgroundActivity = useSessionStore(shouldRevealBackgroundActivity);
   const hasTaskWorkbenchContent = (
     hasOpenSessionTask
     || hasOpenTodo
-    || hasBackgroundTaskActivity
+    || (hasBackgroundTaskActivity && revealBackgroundActivity)
     || hasSwarmActivity
     || hasWorkflowActivity
   );

@@ -32,6 +32,7 @@ export const SCRIPT_EXTENSIONS: ReadonlySet<string> = new Set(['.py', '.js', '.m
 /** 只读工具清单：这些工具的读取结果不上屏（由面板/聊天流统一跳过），也不算「工具已挂出文件」。 */
 const READ_ONLY_ARTIFACT_TOOL_NAMES: ReadonlySet<string> = new Set([
   'read',
+  'blob',
   'read_file',
   'file_read',
   'glob',

@@ -56,6 +56,7 @@ import type {
   ModelToolStrategyDiagnostics,
 } from './modelDecision';
 import { FILE_TARGET_KINDS, type HostReasonPayload, type PermissionRequest } from './permission';
+import { CONNECTOR_WRITE_CHANGE_KINDS } from './connectorWriteTarget';
 import type { SessionTask, TodoItem } from './planning';
 import type { SurfaceExecutionEventV1 } from './surfaceExecution';
 import type { ToolCall, ToolResult } from './tool';
@@ -211,6 +212,17 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
     server: z.string().optional(),
     toolName: z.string().optional(),
     connectorAccess: z.object({ connectorId: z.string(), connectorName: z.string(), access: z.enum(['read', 'write']) }).optional(),
+    connectorWriteTarget: z.object({
+      document: z.object({ name: z.string().optional(), link: z.string().optional(), idEnding: z.string().optional() }),
+      sheet: z.object({ name: z.string().optional(), id: z.string().optional() }),
+      changes: z.array(z.object({
+        range: z.string(),
+        kind: z.enum(CONNECTOR_WRITE_CHANGE_KINDS),
+        value: z.string().optional(),
+        valueOmittedChars: z.number().int().positive().optional(),
+      })),
+      changesNotIncluded: z.number().int().nonnegative(),
+    }).optional(),
     localConnector: z.object({ serverId: z.string(), action: z.enum(['read', 'write', 'delete']).optional() }).optional(),
     purpose: z.string().optional(),
     userRequest: z.object({ text: z.string(), truncated: z.boolean() }).optional(),
@@ -513,6 +525,8 @@ const citationSchema = typed<Citation>(z.object({
 const stabilityByType = {
   message: 'stable',
   cua_grace_countdown: 'experimental',
+  screen_annotation: 'experimental',
+  cua_takeover: 'experimental',
   surface_execution: 'experimental',
   tool_call_start: 'stable',
   tool_call_end: 'stable',
@@ -609,6 +623,23 @@ const MessageEventSchema = event('message', messageSchema);
 const CuaGraceCountdownSchema = event('cua_grace_countdown', z.object({
   phase: z.enum(['start', 'end']), toolCallId: z.string(), graceId: z.string(),
   durationMs: z.number(), label: z.string(),
+}));
+const ScreenAnnotationSchema = event('screen_annotation', z.object({
+  phase: z.literal('show'),
+  id: z.string(),
+  x: z.number(),
+  y: z.number(),
+  width: z.number(),
+  height: z.number(),
+  caption: z.string(),
+  durationMs: z.number(),
+}));
+const CuaTakeoverSchema = event('cua_takeover', z.object({
+  phase: z.enum(['start', 'update', 'end']),
+  takeoverId: z.string(),
+  ownerSessionId: z.string(),
+  pointerHeld: z.boolean(),
+  at: z.number(),
 }));
 const SurfaceExecutionEventSchema = event('surface_execution', surfaceExecutionSchema);
 const ToolCallStartEventSchema = event('tool_call_start', typed<ToolCall & { _index?: number; turnId?: string; parentToolUseId?: string; agentId?: string; runId?: string }>(toolCallSchema.and(z.object({ _index: z.number().optional(), turnId: z.string().optional(), parentToolUseId: z.string().optional(), agentId: z.string().optional(), runId: z.string().optional() }))));
@@ -856,7 +887,7 @@ export const AgentEventSchema = z.discriminatedUnion('type', [
   ModelSwitchedEventSchema, ToolProgressEventSchema, ToolOutputDeltaEventSchema, ToolTimeoutEventSchema,
   PlanModeEnteredEventSchema, PlanModeExitedEventSchema, TaskStatsEventSchema, ContextCompactingEventSchema,
   ContextCompactedEventSchema, StreamUsageEventSchema, StreamTokenEstimateEventSchema, ToolCallLocalEventSchema,
-  ToolCancelLocalEventSchema, SuggestionsUpdateEventSchema, StreamReconnectingEventSchema, DoomLoopHandbackEventSchema, CuaGraceCountdownSchema,
+  ToolCancelLocalEventSchema, SuggestionsUpdateEventSchema, StreamReconnectingEventSchema, DoomLoopHandbackEventSchema, CuaGraceCountdownSchema, ScreenAnnotationSchema, CuaTakeoverSchema,
 ]).meta({
   title: 'AgentEvent',
   description: 'Neo public agent event contract. New events default to experimental; stable event shapes are additive-only.',

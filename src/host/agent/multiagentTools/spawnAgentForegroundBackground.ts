@@ -250,6 +250,7 @@ export function registerDetachedSubagent(options: {
 }): void {
   const { promise, agentId, completionTitle, role, context, treeId, agentStartedAt, abort } = options;
   getBackgroundSubagentRegistry().adopt(promise, {
+    completionFacts: context.completionFacts,
     agentId,
     title: completionTitle,
     completionKind: 'user_visible',
@@ -295,6 +296,7 @@ export function delegateSpawnAgentWorktreeCleanup(options: {
   const { guard, agentId, repoPath, worktreeInfo, isFinalized, markFinalized, onSettled } = options;
   guard.onComplete(async (completedAgent) => {
     if (completedAgent.id !== agentId || isFinalized()) return;
+    completedAgent.completion?.getFacts?.()?.settle(completedAgent.result?.filesChanged);
     if ((completedAgent.status === 'cancelled' || completedAgent.status === 'killed')
       && !endedByWithheldApproval(completedAgent.abortController?.signal.reason)) {
       await discardAgentWorktree(agentId, worktreeInfo.worktreePath, repoPath);

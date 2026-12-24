@@ -12,6 +12,8 @@ import {
   useRunWorkbenchModel,
 } from '../../../src/renderer/hooks/useRunWorkbenchModel';
 import type { ScriptRunSnapshot } from '../../../src/shared/contract/scriptRun';
+import { createScopedSwarmAgentId } from '../../../src/shared/contract/swarm';
+import type { SwarmRunAgentRecord } from '../../../src/shared/contract/swarmTrace';
 import type { SessionState } from '../../../src/renderer/stores/taskStore';
 import type { Task } from '../../../src/shared/contract/backgroundTask';
 import { formatBlockDetail, formatTaskStatus } from '../../../src/renderer/components/features/sidebar/sessionReplayFormatters';
@@ -131,6 +133,22 @@ describe('buildDurableSubagentViews', () => {
       inputSummary: 'review durable state',
       lastOutput: 'verified',
     })]);
+  });
+
+  it.each([
+    ['zh', ['调研员 1', '调研员 2', '青禾']],
+    ['en', ['Researcher 1', 'Researcher 2', '青禾']],
+  ] as const)('names members without their role ids (%s)', (language, names) => {
+    const agent = (name: string, position: number, dispatchedTask?: string) => ({
+      agentId: createScopedSwarmAgentId({ sessionId: 's', runId: 'r', treeId: 'r' }, `agent_explore_${position}`),
+      name, role: 'explore', status: 'cancelled', error: null, dispatchedTask,
+    }) as SwarmRunAgentRecord;
+    const views = buildDurableSubagentViews({
+      language, runId: 'r', selectedAgentId: null, agents: [agent('explore', 0), agent('explore-2', 1), agent('青禾', 2, '写摘要')],
+    });
+
+    expect(views.map(view => view.role)).toEqual(names);
+    expect(views.map(view => view.inputSummary)).toEqual(['', '', '写摘要']);
   });
 });
 

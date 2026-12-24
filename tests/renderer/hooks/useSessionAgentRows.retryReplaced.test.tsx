@@ -42,6 +42,9 @@ function task(id: string, status: Task['status'], at: number, metadata: Task['me
 const failedX = (metadata: Task['metadata'] = { shortName: NAME, childRunId: 'child-x' }) => task('task-x', 'failed', 100, metadata, {
   failure: { reason: 'session_command_task_interrupted_by_restart', message: '任务因应用重启而中断。' },
 });
+const cancelledX = () => task('task-x', 'cancelled', 100, {
+  childRunId: 'child-x', shortName: NAME, laneKey: 'operations-report', submissionKey: 'initial',
+});
 const doneY = (metadata: Task['metadata'] = { shortName: NAME, laneKey: 'operations-report' }, at = 200) => task('task-y', 'completed', at, metadata);
 
 function rowsFor(tasks: Task[]) {
@@ -116,5 +119,37 @@ describe('useSessionAgentRows drops failed tasks replaced by a later success', (
     cleanup();
     const rows = rowsFor([failedX(), doneY()]);
     expect(rows.map((row) => row.key)).toEqual(['task-y']);
+  });
+
+  it('replaces a cancellation by lane after its end despite a new submission key', () => {
+    const rows = rowsFor([cancelledX(), doneY({ laneKey: 'operations-report', submissionKey: 'retry' })]);
+    expect(rows.map((row) => [row.key, row.status])).toEqual([['task-y', 'done']]);
+  });
+
+  it('replaces a cancellation by explicit retryOf alone', () => {
+    const rows = rowsFor([cancelledX(), doneY({ retryOf: { taskId: 'task-x' } })]);
+    expect(rows.map((row) => [row.key, row.status])).toEqual([['task-y', 'done']]);
+  });
+
+  it('removes the cancelled child node only after success', () => {
+    runtime.snapshot = {
+      summary: { ownershipConflicts: [] },
+      nodes: [{ id: 'child-x', role: 'coder', status: 'cancelled', sources: ['subagentContext'], children: [],
+        worktreeState: { status: 'none' }, budgetSummary: { tokensUsed: 0 }, evidenceRefs: [] }],
+    };
+    expect(rowsFor([cancelledX()]).map((row) => row.key)).toEqual(['child-x']);
+    cleanup();
+    expect(rowsFor([cancelledX(), doneY()]).map((row) => row.key)).toEqual(['task-y']);
+  });
+
+  it.each([
+    ['short name only', doneY({ shortName: NAME, laneKey: 'other' })],
+    ['overlapping execution', doneY(undefined, 105)],
+    ['equal start and end', doneY(undefined, 110)],
+    ['running retry', task('task-y', 'running', 200, { retryOf: { taskId: 'task-x' } }, { completedAt: undefined })],
+  ] as const)('keeps the cancellation for %s', (_, other) => {
+    const rows = rowsFor([cancelledX(), other]);
+    expect(rows).toHaveLength(2);
+    expect(rows.find((row) => row.key === 'task-x')?.status).toBe('cancelled');
   });
 });

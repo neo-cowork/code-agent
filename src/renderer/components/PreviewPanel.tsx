@@ -450,6 +450,13 @@ export const PreviewPanel: React.FC = () => {
   const followPaused = useArtifactFollowStore((state) => currentSessionId ? state.pausedSessionIds.has(currentSessionId) : false);
   const setSessionPaused = useArtifactFollowStore((state) => state.setSessionPaused);
   const clearFollowAttention = useArtifactFollowStore((state) => state.clearAttention);
+  const setActiveMediaPlaybackPath = useArtifactFollowStore((state) => state.setActiveMediaPlaybackPath);
+
+  useEffect(() => () => {
+    if (previewFilePath && useArtifactFollowStore.getState().activeMediaPlaybackPath === previewFilePath) {
+      setActiveMediaPlaybackPath(null);
+    }
+  }, [previewFilePath, setActiveMediaPlaybackPath]);
 
   const [isSaving, setIsSaving] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
@@ -732,11 +739,15 @@ export const PreviewPanel: React.FC = () => {
   if (!activeTab) return null;
   if (activeTab.kind === 'liveDev') return null;
 
-  const completedMeta = artifactCompletionMeta({ entry: followEntry, metadata: fileMetadata, filePath: activeTab.path, language, label: pv.generationComplete });
+  const completedMeta = error
+    ? null
+    : artifactCompletionMeta({ entry: followEntry, metadata: fileMetadata, filePath: activeTab.path, language, label: pv.generationComplete });
   const copyPathTitle = previewFilePath ? formatPathForDisplay(previewFilePath) : activeTab.title;
-  const visibleFollowPhase = followEntry?.phase === 'generating' && sessionTurnActive
-    ? 'generating'
-    : followEntry?.phase ? 'complete' : undefined;
+  const visibleFollowPhase = error
+    ? undefined
+    : followEntry?.phase === 'generating' && sessionTurnActive
+      ? 'generating'
+      : followEntry?.phase ? 'complete' : undefined;
 
   return (
     <div
@@ -797,7 +808,7 @@ export const PreviewPanel: React.FC = () => {
             )}
           </div>
         )}
-        {!isVirtual && previewFilePath && <ArtifactStandingRefresh key={previewFilePath} ref={standingRefreshRef} filePath={previewFilePath} reloadNonce={activeTab.reloadNonce} onUpdated={isHtml && !viewingPublishedVersion ? handleRefresh : undefined} />}
+        {!isVirtual && previewFilePath && <ArtifactStandingRefresh key={previewFilePath} ref={standingRefreshRef} filePath={previewFilePath} groupingSourceSessionId={activeTab.artifactSessionId} reloadNonce={activeTab.reloadNonce} onUpdated={isHtml && !viewingPublishedVersion ? handleRefresh : undefined} />}
         {!isVirtual && (
           <button /* ds-allow:button: compact file-header icon action */
             type="button"
@@ -892,7 +903,22 @@ export const PreviewPanel: React.FC = () => {
               <div className="mb-3 truncate text-sm font-medium text-zinc-100">
                 {previewFilePath?.split('/').pop() || 'Audio preview'}
               </div>
-              <audio controls src={content} className="w-full" />
+              <audio
+                controls
+                src={content}
+                className="w-full"
+                onPlay={() => setActiveMediaPlaybackPath(previewFilePath)}
+                onPause={() => {
+                  if (useArtifactFollowStore.getState().activeMediaPlaybackPath === previewFilePath) {
+                    setActiveMediaPlaybackPath(null);
+                  }
+                }}
+                onEnded={() => {
+                  if (useArtifactFollowStore.getState().activeMediaPlaybackPath === previewFilePath) {
+                    setActiveMediaPlaybackPath(null);
+                  }
+                }}
+              />
             </div>
           </div>
         ) : isVideo ? (
@@ -901,6 +927,17 @@ export const PreviewPanel: React.FC = () => {
               controls
               src={content}
               className="max-h-full max-w-full rounded-lg border border-white/[0.08] bg-black"
+              onPlay={() => setActiveMediaPlaybackPath(previewFilePath)}
+              onPause={() => {
+                if (useArtifactFollowStore.getState().activeMediaPlaybackPath === previewFilePath) {
+                  setActiveMediaPlaybackPath(null);
+                }
+              }}
+              onEnded={() => {
+                if (useArtifactFollowStore.getState().activeMediaPlaybackPath === previewFilePath) {
+                  setActiveMediaPlaybackPath(null);
+                }
+              }}
             />
           </div>
         ) : isArchive ? (

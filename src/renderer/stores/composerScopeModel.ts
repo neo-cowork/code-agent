@@ -32,6 +32,7 @@ export interface ComposerSlotSnapshot {
   selectedConnectorIds: string[];
   selectedMcpServerIds: string[];
   turnCapabilityScopeMode: TurnCapabilityScopeMode;
+  divisionGoal: string | null;
   selectedTeamRecipeId: string | null;
   standbyExcludedMemberKeys: string[];
   pendingCommand: PendingCommandSelection | null;
@@ -81,6 +82,7 @@ export function emptyComposerSlot(overrides?: Partial<ComposerSlotSnapshot>): Co
     selectedConnectorIds: [],
     selectedMcpServerIds: [],
     turnCapabilityScopeMode: 'auto',
+    divisionGoal: null,
     selectedTeamRecipeId: null,
     standbyExcludedMemberKeys: [],
     pendingCommand: null,
@@ -102,6 +104,7 @@ export function snapshotComposerSlot(live: ComposerSlotSnapshot): ComposerSlotSn
     selectedConnectorIds: [...live.selectedConnectorIds],
     selectedMcpServerIds: [...live.selectedMcpServerIds],
     turnCapabilityScopeMode: live.turnCapabilityScopeMode,
+    divisionGoal: live.divisionGoal,
     selectedTeamRecipeId: live.selectedTeamRecipeId,
     standbyExcludedMemberKeys: [...live.standbyExcludedMemberKeys],
     pendingCommand: live.pendingCommand ? { ...live.pendingCommand } : null,
