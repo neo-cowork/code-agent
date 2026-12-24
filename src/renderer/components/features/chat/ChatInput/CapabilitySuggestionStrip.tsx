@@ -107,7 +107,9 @@ export const CapabilitySuggestionStrip: React.FC<CapabilitySuggestionStripProps>
   const { t, language } = useI18n();
   const skillLabel = ({ displayName, skillName }: SkillRecommendationView) => {
     const label = translateCatalogText(displayName || skillName, language);
-    return language === 'en' && containsCjk(label) ? t.chatIo.suggestedSkill : label;
+    // The translated display name is preferred, but the stable skill name must
+    // distinguish install targets when there is no matching catalog translation.
+    return language === 'en' && containsCjk(label) ? skillName : label;
   };
   const skillReason = ({ match, reason }: SkillRecommendationView) => {
     if (language === 'zh' && match?.kind !== 'marketplace') return reason;

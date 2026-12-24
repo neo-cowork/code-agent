@@ -9,6 +9,8 @@ import { resolveFileUrl } from '../utils/resolveFileUrl';
 import { LocalityFeedbackBar } from './LivePreview/LocalityFeedbackBar';
 import { interpolatePlural } from '../i18n/interpolate';
 import { useI18n } from '../hooks/useI18n';
+import { languages } from '../i18n';
+import { useAppStore } from '../stores/appStore';
 
 interface PresentationOutlinePage {
   index: number;
@@ -36,14 +38,14 @@ function missingCopy(
   return design.slidesPreviewMissing;
 }
 
-async function loadPresentationPreview(filePath: string, unavailable: string): Promise<PresentationPagePreviewResult> {
+async function loadPresentationPreview(filePath: string): Promise<PresentationPagePreviewResult> {
   const response = await window.domainAPI?.invoke<PresentationPagePreviewResult>(
     IPC_DOMAINS.WORKSPACE,
     'previewPresentation',
     { filePath },
   );
   if (!response?.success || !response.data) {
-    throw new Error(response?.error?.message || unavailable);
+    throw new Error(response?.error?.message || languages[useAppStore.getState().language].presentationPagePicker.unavailable);
   }
   return response.data;
 }
@@ -101,7 +103,7 @@ export const PresentationPagePicker: React.FC<Props> = ({ title, filePath, outli
       }
     };
     const request = (): void => {
-      void loadPresentationPreview(filePath, t.presentationPagePicker.unavailable)
+      void loadPresentationPreview(filePath)
         .then((result) => {
           if (cancelled) return;
           setResolved(result);
@@ -125,7 +127,7 @@ export const PresentationPagePicker: React.FC<Props> = ({ title, filePath, outli
       cancelled = true;
       if (retryTimer !== undefined) clearTimeout(retryTimer);
     };
-  }, [filePath, preview, t.presentationPagePicker.unavailable]);
+  }, [filePath, preview]);
 
   const pages = useMemo(() => {
     if (resolved?.pages.length) return resolved.pages;

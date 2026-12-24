@@ -1,6 +1,11 @@
+// @vitest-environment jsdom
+import { createElement } from 'react';
+import { cleanup, render, screen } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 import {
   buildCapabilitySemanticSuggestions,
+  CapabilitySuggestionStrip,
 } from '../../../src/renderer/components/features/chat/ChatInput/CapabilitySuggestionStrip';
 import type { WorkbenchCapabilityRegistryItem } from '../../../src/renderer/utils/workbenchCapabilityRegistry';
 
@@ -114,6 +119,28 @@ describe('buildCapabilitySemanticSuggestions', () => {
 
     expect(suggestions.map((item) => item.id)).toEqual(['growth-copy']);
   });
+});
+
+it('keeps untranslated marketplace suggestions distinguishable in English', () => {
+  const { language } = useAppStore.getState();
+  useAppStore.setState({ language: 'en' });
+  try {
+    const view = render(createElement(CapabilitySuggestionStrip, {
+      skillRecommendations: [
+        { skillName: 'table-specialist', libraryId: 'tables', displayName: '表格专家', reason: '表格', action: 'install' },
+        { skillName: 'slide-specialist', libraryId: 'slides', displayName: '幻灯片专家', reason: '幻灯片', action: 'install' },
+      ],
+      capabilitySuggestions: [],
+      onSkillMount: () => {},
+      onCapabilitySelect: () => {},
+    }));
+    expect(screen.getByRole('button', { name: /Install and select\s*table-specialist/ })).toBeTruthy();
+    expect(screen.getByRole('button', { name: /Install and select\s*slide-specialist/ })).toBeTruthy();
+    expect(view.container.textContent).not.toMatch(/\p{Script=Han}/u);
+  } finally {
+    cleanup();
+    useAppStore.setState({ language });
+  }
 });
 
 describe('original Chinese aliases remain matching data', () => {
