@@ -13,7 +13,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import type { MessageAttachment } from '@shared/contract';
-import { composerDraftStorageKey, readComposerDraftEntry, removeComposerDraft } from './composerDraftStore';
+import { composerDraftStorageKey, readComposerDraftEntry, removeMatchingComposerDraft } from './composerDraftStore';
 import {
   clearComposerOfflineFailureRevision,
   clearOfflinePendingSend,
@@ -239,7 +239,7 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
         });
         clearOfflinePendingSend(pendingRecord.composerKey);
         clearComposerOfflineFailureRevision(pendingRecord.composerKey);
-        removeComposerDraft(pendingRecord.composerKey);
+        removeMatchingComposerDraft(pendingRecord.composerKey, pendingRecord.text);
         setPendingRecord(null);
         setStatus('idle');
         if (valueRef.current === pendingRecord.text) {

@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React, { useState } from 'react';
-import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, renderHook, screen, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
@@ -12,6 +12,7 @@ import {
   composerDraftStorageKey,
   createComposerDraftWriter,
   readComposerDraft,
+  readComposerDraftEntries,
   readComposerDraftEntry,
 } from '../../../src/renderer/components/features/chat/ChatInput/composerDraftStore';
 import { useComposerDraftPersistence } from '../../../src/renderer/components/features/chat/ChatInput/useComposerDraftPersistence';
@@ -22,6 +23,9 @@ import { IPC_DOMAINS } from '../../../src/shared/ipc';
 import { useComposerStore } from '../../../src/renderer/stores/composerStore';
 import { useSessionStore, type SessionWithMeta } from '../../../src/renderer/stores/sessionStore';
 import { UnsentDraftNotice } from '../../../src/renderer/components/features/chat/ChatInput/UnsentDraftNotice';
+import { ComposerDraftNotices } from '../../../src/renderer/components/features/chat/ChatInput/OfflinePendingSendNotice';
+import { useOfflinePendingSend } from '../../../src/renderer/components/features/chat/ChatInput/useOfflinePendingSend';
+import { useServerConnectionStore } from '../../../src/renderer/stores/serverConnectionStore';
 
 let activeLocale: 'zh' | 'en' = 'zh';
 vi.mock('../../../src/renderer/hooks/useI18n', () => ({
@@ -86,15 +90,15 @@ function DraftHarness({
   });
   return (
     <div>
-      {draft.notice && (
-        <UnsentDraftNotice
-          preview={draft.notice.preview}
-          attachmentNames={draft.notice.attachmentNames}
-          droppedNames={draft.notice.droppedNames}
-          onPutBack={draft.putBack}
-          onDiscard={draft.discard}
-        />
-      )}
+      <ComposerDraftNotices
+        visible
+        offlineStatus="idle"
+        suppressGenericDraftNotice={false}
+        onCancelAutoSend={() => undefined}
+        draftNotice={draft.notice}
+        onPutBackDraft={draft.putBack}
+        onDiscardDraft={draft.discard}
+      />
       <div data-testid="composer-attachment-list">
         {attachments.map((att) => (
           <span key={att.id} data-testid={`attachment-chip-${att.name}`}>
@@ -1112,6 +1116,7 @@ describe('composer draft v2 attachments', () => {
       await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS + 100); });
     }
     expect(readComposerDraft(KEY_A)).toBe(replacement);
+    expect(readComposerDraftEntries(KEY_A).map((entry) => entry.text)).toEqual([replacement, 'Earlier invitation']);
     if (flush === 'debounce') {
       fireEvent.change(screen.getByTestId('composer-draft-box'), { target: { value: '' } });
       await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS + 100); });
@@ -1121,9 +1126,457 @@ describe('composer draft v2 attachments', () => {
     }
     first.unmount();
     render(<DraftHarness />);
-    expect(screen.getByTestId('unsent-draft-notice').textContent).toContain(replacement.slice(0, 40));
-    fireEvent.click(screen.getByTestId('unsent-draft-put-back'));
+    const notices = screen.getAllByTestId('unsent-draft-notice');
+    expect(notices).toHaveLength(2);
+    expect(notices[0].textContent).toContain(replacement.slice(0, 40));
+    expect(notices[1].textContent).toContain('Earlier invitation');
+    fireEvent.click(within(notices[0]).getByTestId('unsent-draft-put-back'));
     expect((screen.getByTestId('composer-draft-box') as HTMLTextAreaElement).value).toBe(replacement);
+  });
+});
+
+describe('keep both unhandled older draft and newly typed draft', () => {
+  const OLDER_TEXT = "Remind the book club that Saturday's meeting moved to 3 pm at the South Gate.";
+  const NEWER_TEXT = 'Draft a thank-you note to the library for lending us the room.';
+
+  beforeEach(() => {
+    activeLocale = 'zh';
+    vi.useFakeTimers();
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  afterEach(() => {
+    cleanup();
+    activeLocale = 'zh';
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+    localStorage.clear();
+    sessionStorage.clear();
+  });
+
+  // 验收①: refresh (debounce), page close (pagehide), chat switch (key-change)
+  it('① refresh (debounce): keeps both drafts newest first when new text is not cleared', async () => {
+    localStorage.setItem(KEY_A, JSON.stringify({ v: 2, text: OLDER_TEXT }));
+    const first = render(<DraftHarness />);
+    fireEvent.change(screen.getByTestId('composer-draft-box'), { target: { value: NEWER_TEXT } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS + 100); });
+    const rawBefore = localStorage.getItem(KEY_A) ?? '';
+    expect(rawBefore).toContain(NEWER_TEXT);
+    expect(rawBefore).toContain(OLDER_TEXT);
+    first.unmount();
+
+    render(<DraftHarness />);
+    const rows = screen.getAllByTestId('unsent-draft-notice');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain(NEWER_TEXT.slice(0, 40));
+    expect(rows[1].textContent).toContain(OLDER_TEXT.slice(0, 40));
+  });
+
+  it('① page close (pagehide): keeps both drafts newest first before debounce fires', () => {
+    localStorage.setItem(KEY_A, JSON.stringify({ v: 2, text: OLDER_TEXT }));
+    const first = render(<DraftHarness />);
+    fireEvent.change(screen.getByTestId('composer-draft-box'), { target: { value: NEWER_TEXT } });
+    act(() => { window.dispatchEvent(new Event('pagehide')); });
+    const rawBefore = localStorage.getItem(KEY_A) ?? '';
+    expect(rawBefore).toContain(NEWER_TEXT);
+    expect(rawBefore).toContain(OLDER_TEXT);
+    first.unmount();
+
+    render(<DraftHarness />);
+    const rows = screen.getAllByTestId('unsent-draft-notice');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain(NEWER_TEXT.slice(0, 40));
+    expect(rows[1].textContent).toContain(OLDER_TEXT.slice(0, 40));
+  });
+
+  it('① chat switch (key-change): keeps both drafts newest first without leaking to the target chat', () => {
+    localStorage.setItem(KEY_A, JSON.stringify({ v: 2, text: OLDER_TEXT }));
+    const view = render(<DraftHarness sessionId={SESSION_A} clearOnSessionSwitch />);
+    fireEvent.change(screen.getByTestId('composer-draft-box'), { target: { value: NEWER_TEXT } });
+    view.rerender(<DraftHarness sessionId={SESSION_B} clearOnSessionSwitch />);
+    expect(localStorage.getItem(KEY_B)).toBeNull();
+    const rawBefore = localStorage.getItem(KEY_A) ?? '';
+    expect(rawBefore).toContain(NEWER_TEXT);
+    expect(rawBefore).toContain(OLDER_TEXT);
+
+    view.rerender(<DraftHarness sessionId={SESSION_A} clearOnSessionSwitch />);
+    const rows = screen.getAllByTestId('unsent-draft-notice');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain(NEWER_TEXT.slice(0, 40));
+    expect(rows[1].textContent).toContain(OLDER_TEXT.slice(0, 40));
+  });
+
+  // 验收②: per-row Discard and Put Back (with attachments)
+  it.each([0, 1])('② discard on row %i deletes only that draft and the other survives remount', (discardIndex) => {
+    localStorage.setItem(KEY_A, JSON.stringify({
+      v: 2,
+      text: NEWER_TEXT,
+      older: [{ text: OLDER_TEXT }],
+    }));
+    const first = render(<DraftHarness />);
+    const rows = screen.getAllByTestId('unsent-draft-notice');
+    expect(rows).toHaveLength(2);
+    fireEvent.click(within(rows[discardIndex]).getByTestId('unsent-draft-discard'));
+
+    const survivor = discardIndex === 0 ? OLDER_TEXT : NEWER_TEXT;
+    const removed = discardIndex === 0 ? NEWER_TEXT : OLDER_TEXT;
+    expect(screen.getAllByTestId('unsent-draft-notice')).toHaveLength(1);
+    expect(screen.getByTestId('unsent-draft-notice').textContent).toContain(survivor.slice(0, 40));
+    expect(readComposerDraftEntries(KEY_A).map((entry) => entry.text)).toEqual([survivor]);
+
+    first.unmount();
+    render(<DraftHarness />);
+    const afterRemount = screen.getAllByTestId('unsent-draft-notice');
+    expect(afterRemount).toHaveLength(1);
+    expect(afterRemount[0].textContent).toContain(survivor.slice(0, 40));
+    expect(afterRemount[0].textContent).not.toContain(removed.slice(0, 20));
+  });
+
+  it.each([0, 1])('② put back on row %i restores exact text and attachments while preserving the other row', (putBackIndex) => {
+    const newerAtt = makeImageAttachment('new-att', 'library-card.png', 96);
+    const olderAtt = makeImageAttachment('old-att', 'south-gate-map.png', 96);
+    localStorage.setItem(KEY_A, JSON.stringify({
+      v: 2,
+      text: NEWER_TEXT,
+      attachments: [newerAtt],
+      older: [{ text: OLDER_TEXT, attachments: [olderAtt] }],
+    }));
+    render(<DraftHarness />);
+    const rows = screen.getAllByTestId('unsent-draft-notice');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain('library-card.png');
+    expect(rows[1].textContent).toContain('south-gate-map.png');
+
+    fireEvent.click(within(rows[putBackIndex]).getByTestId('unsent-draft-put-back'));
+    const chosenText = putBackIndex === 0 ? NEWER_TEXT : OLDER_TEXT;
+    const chosenAtt = putBackIndex === 0 ? 'library-card.png' : 'south-gate-map.png';
+    const otherText = putBackIndex === 0 ? OLDER_TEXT : NEWER_TEXT;
+    const otherAtt = putBackIndex === 0 ? 'south-gate-map.png' : 'library-card.png';
+
+    expect((screen.getByTestId('composer-draft-box') as HTMLTextAreaElement).value).toBe(chosenText);
+    expect(screen.getByTestId(`attachment-chip-${chosenAtt}`)).toBeTruthy();
+    expect(screen.queryByTestId(`attachment-chip-${otherAtt}`)).toBeNull();
+    expect(screen.queryByTestId('unsent-draft-notice')).toBeNull();
+
+    // Clearing the chosen draft promotes the other draft back into the bar.
+    expect(readComposerDraftEntries(KEY_A).map((entry) => entry.text)).toEqual([chosenText, otherText]);
+  });
+
+  // 验收③: normal send success/failure/timeout + offline send replay/reconcile/failure
+  it('③ normal send: success keeps older draft; failure and timeout keep both drafts', async () => {
+    localStorage.setItem(KEY_A, JSON.stringify({ v: 2, text: OLDER_TEXT }));
+    const { result, rerender } = renderHook(
+      ({ value }: { value: string }) => useComposerDraftPersistence({
+        sessionId: SESSION_A,
+        sessionless: false,
+        value,
+        setValue: () => undefined,
+      }),
+      { initialProps: { value: '' } },
+    );
+
+    // Type new text over unclaimed older draft
+    rerender({ value: NEWER_TEXT });
+
+    // Failure keeps both
+    let failTracked!: Promise<boolean | 'timeout'>;
+    act(() => { failTracked = result.current.trackSend(() => Promise.resolve(false)); });
+    rerender({ value: '' });
+    await act(async () => { await failTracked; });
+    expect(readComposerDraftEntries(KEY_A).map((e) => e.text)).toEqual([NEWER_TEXT, OLDER_TEXT]);
+    expect(result.current.notice?.items.map((item) => item.text)).toEqual([NEWER_TEXT, OLDER_TEXT]);
+
+    // Rollback + timeout keeps both
+    rerender({ value: NEWER_TEXT });
+    let timeoutTracked!: Promise<boolean | 'timeout'>;
+    act(() => { timeoutTracked = result.current.trackSend(() => new Promise<boolean>(() => undefined)); });
+    rerender({ value: '' });
+    await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_SEND_TIMEOUT_MS); });
+    await expect(timeoutTracked).resolves.toBe('timeout');
+    expect(readComposerDraftEntries(KEY_A).map((e) => e.text)).toEqual([NEWER_TEXT, OLDER_TEXT]);
+
+    // Rollback + success removes only the sent draft and offers the older draft again
+    rerender({ value: NEWER_TEXT });
+    let okTracked!: Promise<boolean | 'timeout'>;
+    act(() => { okTracked = result.current.trackSend(() => Promise.resolve(true)); });
+    rerender({ value: '' });
+    await act(async () => { await okTracked; });
+    expect(readComposerDraftEntries(KEY_A).map((e) => e.text)).toEqual([OLDER_TEXT]);
+    expect(result.current.notice?.items.map((item) => item.text)).toEqual([OLDER_TEXT]);
+  });
+
+  it('③ offline send: reconciliation and replay remove only the sent draft; failed replay keeps both', async () => {
+    vi.useRealTimers();
+    const prevOnline = Object.getOwnPropertyDescriptor(navigator, 'onLine');
+    Object.defineProperty(navigator, 'onLine', { configurable: true, value: true });
+    useServerConnectionStore.setState({ status: 'ok', eventStreamRevision: 1 });
+    useSessionStore.setState({
+      sessions: [],
+      currentSessionId: SESSION_A,
+      messages: [],
+      isHydratingSession: false,
+      isLoading: false,
+    });
+
+    try {
+      // Case A: offline send failed, then reconciled in restored history -> removes only sent text, older draft offered again
+      localStorage.setItem(KEY_A, JSON.stringify({ v: 2, text: OLDER_TEXT }));
+      const replaySpy = vi.fn(async () => true);
+
+      function OfflineDraftHarness({ triggerOfflineFail }: { triggerOfflineFail?: () => void }) {
+        const [value, setValue] = useState('');
+        const [attachments, setAttachments] = useState<MessageAttachment[]>([]);
+        const replayRef = React.useRef(replaySpy);
+        replayRef.current = replaySpy;
+        const draft = useComposerDraftPersistence({
+          sessionId: SESSION_A,
+          sessionless: false,
+          value,
+          setValue,
+          attachments,
+          setAttachments,
+        });
+        const offline = useOfflinePendingSend({
+          sessionId: SESSION_A,
+          sessionless: false,
+          value,
+          attachments,
+          setValue,
+          setAttachments,
+          replayRef,
+          onDiscardDraft: draft.discard,
+        });
+        React.useEffect(() => {
+          if (!triggerOfflineFail) return;
+          // Expose hook actions via data button clicks below
+        }, [triggerOfflineFail]);
+        return (
+          <div>
+            <ComposerDraftNotices
+              visible
+              offlineStatus={offline.status}
+              suppressGenericDraftNotice={offline.suppressGenericDraftNotice}
+              onCancelAutoSend={offline.cancelAutoSend}
+              draftNotice={draft.notice}
+              onPutBackDraft={draft.putBack}
+              onDiscardDraft={offline.discardWithDraft}
+            />
+            <textarea
+              data-testid="offline-draft-box"
+              value={value}
+              onChange={(event) => setValue(event.target.value)}
+            />
+            <button
+              type="button"
+              data-testid="simulate-offline-fail"
+              onClick={() => {
+                draft.noteOptimisticClear(value);
+                draft.noteSendSettled('failure');
+                offline.recordOfflineFailure({
+                  text: value,
+                  clientMessageId: 'offline-msg-1',
+                  composerAttachments: [],
+                });
+              }}
+            >
+              fail-offline
+            </button>
+            <button
+              type="button"
+              data-testid="simulate-replay-ok"
+              onClick={() => {
+                draft.noteOptimisticClear(value);
+                setValue('');
+                draft.noteSendSettled('success');
+              }}
+            >
+              replay-ok
+            </button>
+          </div>
+        );
+      }
+
+      const view = render(<OfflineDraftHarness />);
+      expect(screen.getByTestId('unsent-draft-notice').textContent).toContain(OLDER_TEXT.slice(0, 40));
+
+      // User types new text and offline send fails -> both drafts kept in storage
+      fireEvent.change(screen.getByTestId('offline-draft-box'), { target: { value: NEWER_TEXT } });
+      fireEvent.click(screen.getByTestId('simulate-offline-fail'));
+      expect(readComposerDraftEntries(KEY_A).map((e) => e.text)).toEqual([NEWER_TEXT, OLDER_TEXT]);
+      expect(screen.getByTestId('offline-pending-send-notice')).toBeTruthy();
+
+      // Server history now contains offline-msg-1 (reconciled without resending) -> removes only NEWER_TEXT, offers OLDER_TEXT
+      await act(async () => {
+        useSessionStore.setState({
+          messages: [{ id: 'offline-msg-1', role: 'user', content: NEWER_TEXT, timestamp: Date.now() }],
+        });
+      });
+      expect(replaySpy).not.toHaveBeenCalled();
+      expect(readComposerDraftEntries(KEY_A).map((e) => e.text)).toEqual([OLDER_TEXT]);
+      expect(screen.getByTestId('unsent-draft-notice').textContent).toContain(OLDER_TEXT.slice(0, 40));
+      expect((screen.getByTestId('offline-draft-box') as HTMLTextAreaElement).value).toBe('');
+      view.unmount();
+
+      // Case B: offline auto-replay fails -> both drafts stay stored; replay succeeds -> only sent removed
+      sessionStorage.clear();
+      localStorage.clear();
+      useSessionStore.setState({ messages: [] });
+      useServerConnectionStore.setState({ status: 'ok', eventStreamRevision: 1 });
+      localStorage.setItem(KEY_A, JSON.stringify({ v: 2, text: OLDER_TEXT }));
+
+      const replayFail = vi.fn(async () => false);
+      replaySpy.mockImplementation(replayFail);
+      const view2 = render(<OfflineDraftHarness />);
+      fireEvent.change(screen.getByTestId('offline-draft-box'), { target: { value: NEWER_TEXT } });
+      fireEvent.click(screen.getByTestId('simulate-offline-fail'));
+      expect(readComposerDraftEntries(KEY_A).map((e) => e.text)).toEqual([NEWER_TEXT, OLDER_TEXT]);
+
+      // Trigger reconnect -> auto-replay runs and returns false -> both drafts kept
+      await act(async () => {
+        useServerConnectionStore.setState({ status: 'ok', eventStreamRevision: 2 });
+      });
+      expect(replayFail).toHaveBeenCalledTimes(1);
+      expect(readComposerDraftEntries(KEY_A).map((e) => e.text)).toEqual([NEWER_TEXT, OLDER_TEXT]);
+      expect(screen.getByTestId('offline-pending-send-notice').getAttribute('data-offline-send-state')).toBe('replay_failed');
+
+      // User retries manually and succeeds -> NEWER_TEXT removed, OLDER_TEXT offered
+      fireEvent.click(screen.getByTestId('simulate-replay-ok'));
+      expect(readComposerDraftEntries(KEY_A).map((e) => e.text)).toEqual([OLDER_TEXT]);
+      view2.unmount();
+    } finally {
+      if (prevOnline) Object.defineProperty(navigator, 'onLine', prevOnline);
+      useSessionStore.setState({ sessions: [], currentSessionId: null, messages: [] });
+    }
+  });
+
+  // 验收④: three drafts, deduplication, over-budget multi-draft, v1/v2 compatibility
+  it('④ three unhandled drafts in a row are all recoverable (showing at most two at a time)', async () => {
+    const d1 = 'First draft: book club meeting at South Gate.';
+    const d2 = 'Second draft: thank-you note to the library.';
+    const d3 = 'Third draft: ask neighbors about Saturday chairs.';
+
+    localStorage.setItem(KEY_A, JSON.stringify({ v: 2, text: d1 }));
+    const first = render(<DraftHarness />);
+    fireEvent.change(screen.getByTestId('composer-draft-box'), { target: { value: d2 } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS + 100); });
+    first.unmount();
+
+    const second = render(<DraftHarness />);
+    fireEvent.change(screen.getByTestId('composer-draft-box'), { target: { value: d3 } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS + 100); });
+    second.unmount();
+
+    expect(readComposerDraftEntries(KEY_A).map((e) => e.text)).toEqual([d3, d2, d1]);
+
+    // Mount shows top 2 (d3, d2); discarding d3 reveals d2 and d1; discarding d2 leaves d1 recoverable
+    render(<DraftHarness />);
+    let rows = screen.getAllByTestId('unsent-draft-notice');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain(d3.slice(0, 40));
+    expect(rows[1].textContent).toContain(d2.slice(0, 40));
+
+    fireEvent.click(within(rows[0]).getByTestId('unsent-draft-discard'));
+    rows = screen.getAllByTestId('unsent-draft-notice');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain(d2.slice(0, 40));
+    expect(rows[1].textContent).toContain(d1.slice(0, 40));
+
+    fireEvent.click(within(rows[0]).getByTestId('unsent-draft-discard'));
+    rows = screen.getAllByTestId('unsent-draft-notice');
+    expect(rows).toHaveLength(1);
+    expect(rows[0].textContent).toContain(d1.slice(0, 40));
+
+    fireEvent.click(within(rows[0]).getByTestId('unsent-draft-put-back'));
+    expect((screen.getByTestId('composer-draft-box') as HTMLTextAreaElement).value).toBe(d1);
+  });
+
+  it('④ identical content is stored once', async () => {
+    localStorage.setItem(KEY_A, JSON.stringify({ v: 2, text: OLDER_TEXT }));
+    const first = render(<DraftHarness />);
+    fireEvent.change(screen.getByTestId('composer-draft-box'), { target: { value: OLDER_TEXT } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS + 100); });
+    expect(readComposerDraftEntries(KEY_A)).toHaveLength(1);
+    first.unmount();
+
+    render(<DraftHarness />);
+    expect(screen.getAllByTestId('unsent-draft-notice')).toHaveLength(1);
+  });
+
+  it('④ over-budget multi-draft drops attachments first, names them in the bar, and loses no text', async () => {
+    const oldBig = makeImageAttachment('old-big', 'old-poster.png', 1_200_000);
+    const newBig = makeImageAttachment('new-big', 'new-banner.png', 1_200_000);
+    localStorage.setItem(KEY_A, JSON.stringify({
+      v: 2,
+      text: OLDER_TEXT,
+      attachments: [oldBig],
+    }));
+
+    const first = render(<DraftHarness pendingAttachment={newBig} />);
+    fireEvent.change(screen.getByTestId('composer-draft-box'), { target: { value: NEWER_TEXT } });
+    fireEvent.click(screen.getByTestId('attach-pending'));
+    await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS + 100); });
+    first.unmount();
+
+    const entries = readComposerDraftEntries(KEY_A);
+    expect(entries).toHaveLength(2);
+    expect(entries[0].text).toBe(NEWER_TEXT);
+    expect(entries[0].attachments.map((a) => a.name)).toEqual(['new-banner.png']);
+    expect(entries[1].text).toBe(OLDER_TEXT);
+    expect(entries[1].attachments).toEqual([]);
+    expect(entries[1].dropped).toEqual(['old-poster.png']);
+
+    render(<DraftHarness />);
+    const rows = screen.getAllByTestId('unsent-draft-notice');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain('new-banner.png');
+    expect(rows[1].textContent).toContain(OLDER_TEXT.slice(0, 40));
+    expect(rows[1].textContent).toContain('old-poster.png');
+    expect(rows[1].textContent).toContain('没能保存或恢复');
+  });
+
+  it('④ preserves legacy v1 and v2 entries when new text is typed without clearing', async () => {
+    const legacyAtt = makeImageAttachment('v2-att', 'notes.png', 64);
+    for (const [label, seed] of [
+      ['v1', JSON.stringify({ v: 1, text: OLDER_TEXT })],
+      ['v2', JSON.stringify({ v: 2, text: OLDER_TEXT, attachments: [legacyAtt] })],
+    ] as const) {
+      localStorage.clear();
+      localStorage.setItem(KEY_A, seed);
+      const first = render(<DraftHarness />);
+      fireEvent.change(screen.getByTestId('composer-draft-box'), { target: { value: NEWER_TEXT } });
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS + 100); });
+      first.unmount();
+
+      render(<DraftHarness />);
+      const rows = screen.getAllByTestId('unsent-draft-notice');
+      expect(rows).toHaveLength(2);
+      expect(rows[0].textContent).toContain(NEWER_TEXT.slice(0, 40));
+      expect(rows[1].textContent).toContain(OLDER_TEXT.slice(0, 40));
+      if (label === 'v2') expect(rows[1].textContent).toContain('notes.png');
+      cleanup();
+    }
+  });
+
+  it('④ failed write leaves older draft intact in storage and usable in memory', async () => {
+    const initialRaw = JSON.stringify({ v: 2, text: OLDER_TEXT });
+    localStorage.setItem(KEY_A, initialRaw);
+    render(<DraftHarness />);
+    const setItemSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new DOMException('Quota exceeded', 'QuotaExceededError');
+    });
+    const box = screen.getByTestId('composer-draft-box') as HTMLTextAreaElement;
+    fireEvent.change(box, { target: { value: NEWER_TEXT } });
+    await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS + 100); });
+    // Previous stored form untouched
+    expect(localStorage.getItem(KEY_A)).toBe(initialRaw);
+
+    // Clearing the box keeps older draft actionable in memory even while setItem still throws
+    fireEvent.change(box, { target: { value: '' } });
+    expect(screen.getByTestId('unsent-draft-notice').textContent).toContain(OLDER_TEXT.slice(0, 40));
+    fireEvent.click(screen.getByTestId('unsent-draft-put-back'));
+    expect(box.value).toBe(OLDER_TEXT);
+    setItemSpy.mockRestore();
   });
 });
 
@@ -1230,7 +1683,42 @@ describe('ChatInput keeps unsent text across an in-app unmount/remount (FB-2582)
     first.unmount();
     render(<ChatInput onSend={onSend} />);
     expect(editor().textContent).toBe('');
+    if (unclaimed) {
+      const notice = screen.getByTestId('unsent-draft-notice');
+      expect(notice.textContent).toContain('上次没发出去的话');
+      expect(notice.textContent).not.toContain('这条会发出去');
+    } else {
+      expect(screen.queryByTestId('unsent-draft-notice')).toBeNull();
+    }
+  });
+
+  it('real ChatInput renders both rows and supports row-level put-back and discard without editing ChatInput', () => {
+    showSession('rt-multi');
+    const key = composerDraftStorageKey('rt-multi', false)!;
+    localStorage.setItem(key, JSON.stringify({
+      v: 2,
+      text: '第二段新草稿',
+      older: [{ text: '第一段旧草稿' }],
+    }));
+    render(<ChatInput onSend={onSend} />);
+    const rows = screen.getAllByTestId('unsent-draft-notice');
+    expect(rows).toHaveLength(2);
+    expect(rows[0].textContent).toContain('第二段新草稿');
+    expect(rows[1].textContent).toContain('第一段旧草稿');
+
+    // Click put-back on row 1 (older) via ComposerDraftNotices -> ChatInput
+    fireEvent.click(within(rows[1]).getByTestId('unsent-draft-put-back'));
+    expect(editor().textContent).toBe('第一段旧草稿');
     expect(screen.queryByTestId('unsent-draft-notice')).toBeNull();
+
+    // Clear the box -> row 0 (newer) is still preserved and offered; discarding it empties storage
+    typeText('');
+    const remaining = screen.getAllByTestId('unsent-draft-notice');
+    expect(remaining).toHaveLength(1);
+    expect(remaining[0].textContent).toContain('第二段新草稿');
+    fireEvent.click(within(remaining[0]).getByTestId('unsent-draft-discard'));
+    expect(screen.queryByTestId('unsent-draft-notice')).toBeNull();
+    expect(localStorage.getItem(key)).toBeNull();
   });
 
   it('④ switching to another session does not carry the text over', () => {
