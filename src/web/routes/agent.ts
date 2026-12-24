@@ -721,7 +721,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     const workDirReservations = needsWorkDirReservations && dbAvailable && !sessionPreflightReadFailed
       ? await listSessionWorkDirectoryReservations({ exceptSessionId: sessionId })
       : [];
-    const selectedEngine = normalizeAgentEngineSession(persistedSession?.engine);
+    let selectedEngine = normalizeAgentEngineSession(persistedSession?.engine);
     let firstRunNoFolderSession = false;
     if (!resolvedProject) {
       // 无文件夹首轮只规划路径，首次非只读工具或外部引擎 preflight 才 mkdir。
@@ -884,6 +884,9 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
           resolvedProject = managedWorkspace.workspacePath;
           cloudWorkspaceNote = managedWorkspace.seededNote;
           if (persistedSession) persistedSession = { ...persistedSession, workingDirectory: resolvedProject };
+          if (isExternalAgentEngine(selectedEngine.kind)) {
+            selectedEngine = { ...selectedEngine, cwd: resolvedProject };
+          }
         } else if (!runWorkspaceScope) {
           await replanExistingSessionDirectory();
         }

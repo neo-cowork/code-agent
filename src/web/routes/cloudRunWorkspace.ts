@@ -108,7 +108,9 @@ export async function prepareCloudRunWorkspace(input: PrepareCloudRunWorkspaceIn
   const isOwnPlan = source !== undefined && path.dirname(source) === path.resolve(getDefaultWorkDirectory())
     && isPlannedSessionWorkDirectory(source) && !reserved.has(source);
   if (source && (reserved.has(source) || (!registeredPaths.has(source) && !isOwnPlan))) return;
-  if (requested && !registeredPaths.has(requested) && !(isOwnPlan && requested === source)) return;
+  const isPriorPlan = requested !== undefined && !reserved.has(requested)
+    && registered.some((run) => run.seedEntries !== null && run.predecessorPath === requested);
+  if (requested && !registeredPaths.has(requested) && !(isOwnPlan && requested === source) && !isPriorPlan) return;
 
   // Failed preparation still reserves its name but is never a source of late files.
   for (const dir of registeredPaths) reserved.add(dir);
@@ -125,7 +127,10 @@ export async function prepareCloudRunWorkspace(input: PrepareCloudRunWorkspaceIn
         attachments: input.attachments,
         reservedPaths: [...reserved],
       });
-    ledger.setWorkspacePath(cloudRunId, workspacePath);
+    // Keep a provenance alias for a pre-cloud session plan without registering
+    // that original directory as a run workspace eligible for future cleanup.
+    const predecessor = isOwnPlan && !registeredPaths.has(source) ? source : undefined;
+    ledger.setWorkspacePath(cloudRunId, workspacePath, predecessor);
     await materializeSessionWorkDirectory(path.dirname(workspacePath));
     // Unlike the normal idempotent materializer, this must never reuse an existing leaf.
     await fs.mkdir(workspacePath);
@@ -156,7 +161,7 @@ export async function prepareCloudRunWorkspace(input: PrepareCloudRunWorkspaceIn
       }
     }
     ledger.recordWorkspaceSeed(cloudRunId, entries);
-    await input.updateSessionWorkingDirectory?.(workspacePath);
+    if (persistedSession) await input.updateSessionWorkingDirectory?.(workspacePath);
     return {
       workspacePath,
       seededNote: entries.size > 0

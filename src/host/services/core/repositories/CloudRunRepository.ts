@@ -46,6 +46,8 @@ export interface RegisteredCloudRunWorkspace {
   runId: string;
   workspacePath: string;
   startedAt: number;
+  /** Earlier session-owned planned folder, not a registered/cleanable run directory. */
+  predecessorPath: string | null;
   /** Relative entries observed in the seed, or null if preparation never finished. */
   seedEntries: string[] | null;
 }
@@ -481,15 +483,15 @@ export class CloudRunRepository {
     return updated;
   }
 
-  setWorkspacePath(runId: string, workspacePath: string, now: number): CloudRunRecord {
+  setWorkspacePath(runId: string, workspacePath: string, now: number, predecessorPath?: string): CloudRunRecord {
     const trimmed = workspacePath.trim();
     if (!trimmed) {
       throw new Error(`Cloud run ${runId} workspace path must be non-empty`);
     }
     this.db.prepare(
-      `UPDATE cloud_runs SET workspace_path = ?, updated_at = ?
+      `UPDATE cloud_runs SET workspace_path = ?, workspace_predecessor_path = ?, updated_at = ?
        WHERE run_id = ? AND state = 'running' AND workspace_path IS NULL`,
-    ).run(trimmed, now, runId);
+    ).run(trimmed, predecessorPath ?? null, now, runId);
     const updated = this.getRun(runId);
     if (!updated) throw new Error(`Unknown cloud run: ${runId}`);
     if (updated.workspacePath === null) throw new Error(`Cloud run ${runId} is not running`);
@@ -512,6 +514,7 @@ export class CloudRunRepository {
       `SELECT
          r.run_id AS runId,
          r.workspace_path AS workspacePath,
+         r.workspace_predecessor_path AS predecessorPath,
          r.workspace_seed_entries_json AS seedEntriesJson,
          COALESCE((
            SELECT t.at FROM cloud_run_transitions t
@@ -524,12 +527,14 @@ export class CloudRunRepository {
     ).all(accountId, sessionId) as Array<{
       runId: string;
       workspacePath: string;
+      predecessorPath: string | null;
       seedEntriesJson: string | null;
       startedAt: number;
     }>;
-    return rows.map(({ runId, workspacePath, seedEntriesJson, startedAt }) => ({
+    return rows.map(({ runId, workspacePath, predecessorPath, seedEntriesJson, startedAt }) => ({
       runId,
       workspacePath,
+      predecessorPath,
       startedAt,
       seedEntries: seedEntriesJson === null ? null : JSON.parse(seedEntriesJson) as string[],
     }));

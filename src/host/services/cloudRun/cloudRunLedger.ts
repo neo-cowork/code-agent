@@ -233,8 +233,8 @@ export class CloudRunLedger {
     return bound;
   }
 
-  setWorkspacePath(runId: string, workspacePath: string): CloudRunRecord {
-    return this.repository.setWorkspacePath(runId, workspacePath, this.clock());
+  setWorkspacePath(runId: string, workspacePath: string, predecessorPath?: string): CloudRunRecord {
+    return this.repository.setWorkspacePath(runId, workspacePath, this.clock(), predecessorPath);
   }
 
   recordWorkspaceSeed(runId: string, entries: ReadonlySet<string>): void {

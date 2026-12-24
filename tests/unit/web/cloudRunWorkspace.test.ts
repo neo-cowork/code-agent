@@ -34,6 +34,11 @@ interface CapturedLoopCall {
 const mockCreateAgentLoop = vi.fn();
 const mockCreateRunToolExecutor = vi.fn(() => ({ execute: vi.fn() }));
 const mockBroadcastSSE = vi.hoisted(() => vi.fn());
+const externalRun = vi.hoisted(() => vi.fn());
+
+vi.mock('../../../src/host/services/agentEngine/agentEngineAdapterRegistry', () => ({
+  getExternalEngineAdapter: () => ({ run: externalRun }),
+}));
 const projectScopes = new Map<string, WorkspaceScope>();
 let activeDb: BetterSqlite3.Database | null = null;
 const recordedOtherSessions = new Map<string, string>();
@@ -212,6 +217,7 @@ describe('cloud run per-run managed workspace (N-CLOUD-RUN-RETENTION-SRV-WORKSPA
       onEvent({ type: 'turn_end', data: null });
     };
 
+    externalRun.mockReset();
     mockCreateAgentLoop.mockReset();
     mockCreateAgentLoop.mockImplementation((config: { workingDirectory: string }, onEvent: (e: { type: string; data: unknown }) => void) => {
       const callIndex = capturedCalls.length;
@@ -233,7 +239,7 @@ describe('cloud run per-run managed workspace (N-CLOUD-RUN-RETENTION-SRV-WORKSPA
       getSession: vi.fn(async (id: string) => sessions.get(id) ?? null),
       updateSession: vi.fn(async (id: string, updates: Partial<Session>) => {
         const existing = sessions.get(id);
-        if (!existing) return;
+        if (!existing) throw new Error(`Session ${id} not found`);
         const next = { ...existing, ...updates };
         sessions.set(id, next);
       }),
@@ -244,7 +250,10 @@ describe('cloud run per-run managed workspace (N-CLOUD-RUN-RETENTION-SRV-WORKSPA
         return created;
       }),
       getMessages: vi.fn(async () => []),
-      addMessage: vi.fn(async () => undefined),
+      addMessageToSession: vi.fn(async (id: string, _message: unknown, createOptions?: Partial<Session>) => {
+        if (!sessions.has(id) && createOptions) sessions.set(id, makeSession({ ...createOptions, id }));
+        if (!sessions.has(id)) throw new Error(`Session ${id} not found`);
+      }),
     };
 
     const app = express();
@@ -351,6 +360,92 @@ describe('cloud run per-run managed workspace (N-CLOUD-RUN-RETENTION-SRV-WORKSPA
     expect(promotedRecord?.workspacePath).not.toBe(firstPath);
     expect(existsSync(promotedRecord!.workspacePath!)).toBe(true);
     expect(capturedCalls[1].workingDirectory).toBe(promotedRecord!.workspacePath);
+  });
+
+  it.each([undefined, 'not-yet-persisted'])('G1: first cloud run creates session %s and the next run seeds from it', async (sessionId) => {
+    loopBehavior = async (index, cwd, onEvent) => {
+      if (index === 0) writeFileSync(path.join(cwd, 'first.md'), 'first run');
+      onEvent({ type: 'turn_end', data: null });
+    };
+    const cloud = { protocolVersion: 'environment-selection/1', environmentSelection: CLOUD_ENV_SELECTION };
+    const first = await postRun({ sessionId, prompt: 'First cloud report', ...cloud });
+    expect(first.status).toBe(200);
+    const id = sessionId ?? [...sessions.keys()][0];
+    expect(id).toBeTruthy();
+    const firstPath = listLedgerRuns(id)[0].workspace_path;
+    expect(firstPath).toBe(capturedCalls[0].workingDirectory);
+    expect(sessions.get(id)?.workingDirectory).toBe(firstPath);
+    const second = await postRun({ sessionId: id, prompt: 'Continue the report', ...cloud });
+    expect(second.status).toBe(200);
+    const secondPath = listLedgerRuns(id)[1].workspace_path;
+    expect(secondPath).toBe(capturedCalls[1].workingDirectory);
+    expect(secondPath).not.toBe(firstPath);
+    expect(readFileSync(path.join(secondPath!, 'first.md'), 'utf8')).toBe('first run');
+  });
+
+  it.each([false, true])('G2: a legacy session plan is still recognised after rotation (queued=%s)', async (queued) => {
+    const sessionId = 'local-before-cloud';
+    sessions.set(sessionId, makeSession({ id: sessionId, title: '连续周报', projectId: UNSORTED_PROJECT_ID }));
+    let releaseCloud: (() => void) | undefined;
+    loopBehavior = async (index, cwd, onEvent) => {
+      if (index === 0) {
+        await fs.mkdir(cwd, { recursive: true });
+        writeFileSync(path.join(cwd, 'local.md'), 'before cloud');
+      }
+      if (index === 1) {
+        writeFileSync(path.join(cwd, 'cloud.md'), 'first cloud');
+        if (queued) await new Promise<void>((resolve) => { releaseCloud = resolve; });
+      }
+      onEvent({ type: 'turn_end', data: null });
+    };
+    expect((await postRun({ sessionId, prompt: 'Create a local report' })).status).toBe(200);
+    const project = capturedCalls[0].workingDirectory;
+    const cloud = { sessionId, project, protocolVersion: 'environment-selection/1', environmentSelection: CLOUD_ENV_SELECTION };
+    const cloudFirst = postRun({ ...cloud, prompt: 'Extend the local report in the cloud' });
+    if (queued) {
+      try {
+        await waitForCondition(() => Boolean(releaseCloud));
+        const second = await postRun({ ...cloud, prompt: 'Continue using the original directory in the request' });
+        expect(second.status).toBe(202);
+        expect(listLedgerRuns(sessionId)[1].workspace_path).toBeNull();
+      } finally {
+        releaseCloud?.();
+        await cloudFirst;
+      }
+      await waitForCondition(() => listLedgerRuns(sessionId)[1]?.state === 'succeeded');
+    } else {
+      expect((await cloudFirst).status).toBe(200);
+      expect((await postRun({ ...cloud, prompt: 'Continue using the original directory in the request' })).status).toBe(200);
+    }
+    const paths = listLedgerRuns(sessionId).map((row) => row.workspace_path);
+    expect(paths).toEqual([capturedCalls[1].workingDirectory, capturedCalls[2].workingDirectory]);
+    expect(new Set([project, ...paths]).size).toBe(3);
+    expect(readFileSync(path.join(paths[1]!, 'cloud.md'), 'utf8')).toBe('first cloud');
+    expect(readFileSync(path.join(paths[1]!, 'local.md'), 'utf8')).toBe('before cloud');
+    expect(existsSync(path.join(project, 'cloud.md'))).toBe(false);
+  });
+
+  it('launches an external engine in the seeded workspace, not its previous cwd', async () => {
+    const sessionId = 'external-cloud-session';
+    sessions.set(sessionId, makeSession({ id: sessionId, title: '外部运行' }));
+    const cloud = { sessionId, protocolVersion: 'environment-selection/1', environmentSelection: CLOUD_ENV_SELECTION };
+    loopBehavior = async (_index, cwd, onEvent) => {
+      writeFileSync(path.join(cwd, 'first.md'), 'first run');
+      onEvent({ type: 'turn_end', data: null });
+    };
+    expect((await postRun({ ...cloud, prompt: 'Create a report' })).status).toBe(200);
+    const formerCwd = capturedCalls[0].workingDirectory;
+    sessions.get(sessionId)!.engine = { kind: 'mimo_code', cwd: formerCwd, permissionProfile: 'read_only', origin: 'manual', updatedAt: Date.now() };
+    externalRun.mockResolvedValue({ runId: 'external-run', sessionId, status: 'completed', outputText: '' });
+    expect((await postRun({ ...cloud, prompt: 'Read the report' })).status).toBe(200);
+    const newCwd = listLedgerRuns(sessionId)[1].workspace_path;
+    expect(newCwd).not.toBe(formerCwd);
+    const canonicalCwd = await fs.realpath(newCwd!);
+    expect(externalRun).toHaveBeenCalledWith(expect.objectContaining({
+      cwd: canonicalCwd,
+      workspaceRoot: canonicalCwd,
+      prompt: expect.stringContaining('work on these copies'),
+    }));
   });
 
   it('验收②：两次 run 互不覆盖、含子目录与符号链接、忽略请求过期目录、晚到文件补齐且不复活已删文件', async () => {
