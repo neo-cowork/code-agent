@@ -1,6 +1,5 @@
-import { resolveToolUserLabel } from '@shared/utils/toolUserLabel';
-import { findConnectorToolMetadata } from '@shared/contract/workbenchTools';
-import { approvalMcpLabel } from './approvalText';
+import { externalApprovalFunction } from '@shared/utils/toolUserLabel';
+import { approvalMcpLabel, approvalMcpTool } from './approvalText';
 import { runCopy } from '../../i18n/demoRun';
 // ============================================================================
 // describeApproval - 审批卡标题 / 图标 / 问句 / 后果行的唯一解析点
@@ -385,7 +384,9 @@ function describeKind(
   const p = t.decisionCard.permission;
   const icon = iconFor(kind, request);
   const url = request.details.url ? redactCredentialText(request.details.url) : undefined;
-  const mcpTitle = request.details.connectorAccess ? undefined : approvalMcpLabel(request.tool, language);
+  const mcpTool = approvalMcpTool(request);
+  const mcpTitle = mcpTool && !request.details.localConnector && !request.details.connectorAccess && externalApprovalFunction(mcpTool)
+    ? approvalMcpLabel(mcpTool, language) : undefined;
 
   const reasonLine = (text: string): string => {
     const reason = userFacingReason(request.reason);
@@ -499,8 +500,7 @@ function describeKind(
     case 'generic':
       return {
         kind,
-        title: mcpTitle ?? (!findConnectorToolMetadata(request.tool)
-          ? resolveToolUserLabel(request.tool, language) : undefined) ?? p.genericApprovalTitle,
+        title: mcpTitle ?? p.genericApprovalTitle,
         question: actionObjectQuestion(request, t, language) ?? p.genericApprovalQuestion,
         consequence: undefined,
         icon,

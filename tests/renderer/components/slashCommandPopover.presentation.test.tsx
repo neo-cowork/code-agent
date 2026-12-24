@@ -153,8 +153,8 @@ describe('SlashCommandPopover 候选行呈现', () => {
   });
 
   it.each([
-    { language: 'zh' as const, labels: ['启动协作助手', '启动协作助手', '启动协作助手', '网页抓取', '外部工具', '外部工具', '管理后台任务', '操作'] },
-    { language: 'en' as const, labels: ['Start helper', 'Start helper', 'Start helper', 'Web fetch', 'External tool', 'External tool', 'Manage background jobs', 'Action'] },
+    { language: 'zh' as const, labels: ['启动协作助手', '启动协作助手', '启动协作助手', '网页抓取', '外部工具', 'Example · 外部工具', '管理后台任务', '操作'] },
+    { language: 'en' as const, labels: ['Start a collaborating assistant', 'Start a collaborating assistant', 'Start a collaborating assistant', 'Web fetch', 'External tool', 'Example · External tool', 'Manage background jobs', 'Action'] },
   ])('renders /permissions in $language without internal tool IDs', async ({ language, labels }) => {
     locale.language = language;
     const toolNames = ['spawn_agent', 'Task', 'AgentSpawn', 'web_fetch', 'MCPUnified', 'mcp__example__invoke', 'Process', 'unknown_tool'];

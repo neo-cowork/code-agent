@@ -1181,8 +1181,8 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
       process.stdout.write(`English cards per PermissionType:\n${lines.join('\n')}\n`);
     });
 
-    it('zh cards keep the same Chinese titles', () => {
-      for (const [type, title] of [['command', '运行命令'], ['dangerous_command', '危险命令'], ['network', '网络请求'], ['mcp', 'MCP 工具'], ['future_type', '需要你确认']] as const) {
+    it('zh cards keep the expected localized titles', () => {
+      for (const [type, title] of [['command', '运行命令'], ['dangerous_command', '危险命令'], ['network', '网络请求'], ['mcp', 'Demo · 外部工具'], ['future_type', '需要你确认']] as const) {
         const request = build(type);
         expect(describeApproval(request as never, zh, 'zh').title, `${type} zh title`).toBe(title);
         if (type !== 'dangerous_command') expect(renderCard(request, 'zh').text, `${type} zh card`).toContain(title);

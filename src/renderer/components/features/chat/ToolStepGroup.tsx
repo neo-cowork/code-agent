@@ -385,14 +385,16 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
         { resultMetadata: toolCall.metadata },
       )
       : humanizeApprovedToolAction(request.tool, requestDetails, t, toolCall.stepLabel);
-    const connectorLabel = getHumanToolLabel({
+    // Only connector identity supplements a specific action; a generic tool
+    // label would duplicate (and can contradict) the action in the receipt.
+    const connectorLabel = findConnectorIdForToolName(request.tool) ? getHumanToolLabel({
       toolName: request.tool,
       labels: t.receiptPresentation.humanToolLabels,
-    });
+    }) : undefined;
     const subject = typeof requestDetails.subject === 'string' ? requestDetails.subject.trim() : '';
     const stepLabel = request.tool === 'tmeetMeetingCreate'
       ? `${p.writeback.tmeetCreateTitle}${subject ? ` ${subject}` : ''}`
-      : connectorLabel !== request.tool && !humanizedStep.includes(connectorLabel)
+      : connectorLabel && connectorLabel !== request.tool && !humanizedStep.includes(connectorLabel)
         ? `${connectorLabel} · ${humanizedStep}`
         : humanizedStep;
     const details = redactCredentialText(JSON.stringify(request.details, null, 2));

@@ -2,6 +2,7 @@ import type { Translations } from '../i18n';
 import { findConnectorIdForToolName, findConnectorToolMetadata } from '@shared/contract/workbenchTools';
 import { catalogConnectorToolPhrase } from '@shared/utils/catalogConnectorToolLabel';
 import { resolveToolUserLabel } from '@shared/utils/toolUserLabel';
+import { getToolDisplayName } from '../components/features/chat/MessageBubble/ToolCallDisplay/utils';
 
 type HumanToolLabels = Translations['receiptPresentation']['humanToolLabels'];
 
@@ -55,7 +56,7 @@ export function getHumanToolLabel(args: {
   if (Object.hasOwn(CONNECTOR_LABEL_KEYS, connector)) return args.labels.connectors[CONNECTOR_LABEL_KEYS[connector]];
 
   // Approval records compare these exact IDs to avoid adding a duplicate prefix.
-  if (toolName === 'Bash' || toolName === 'Write' || toolName === 'Edit') return toolName;
+  if (toolName === 'Bash' || toolName === 'Write' || toolName === 'Edit') return getToolDisplayName(toolName);
   const { language } = args.labels;
   if (catalogConnectorToolPhrase(toolName, language) && args.fallback) return args.fallback();
   return resolveToolUserLabel(toolName, language) ?? args.fallback?.() ?? args.labels.unknownTool;

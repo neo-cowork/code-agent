@@ -510,7 +510,8 @@ describe.each(['zh', 'en'] as const)('scheduled refresh approval (%s)', (languag
     await refreshParkedApprovals();
     render(<ParkedApprovalCards />);
     const card = await screen.findByTestId('parked-approval-card');
-    expect(card.textContent).toContain('Meeting Echo / echo');
+    expect(card.textContent).toContain(language === 'zh' ? 'Meeting Echo · 外部工具' : 'Meeting Echo · External tool');
+    expect(card.querySelector('details:not([open]) code')?.textContent).toBe('echo');
     expect(card.textContent).toContain('file=~/report.txt');
     expect(card.textContent).toContain('Use ~/report.txt');
     expect(card.textContent).not.toMatch(/mcp__|\/home\/sample/);

@@ -262,7 +262,8 @@ describe.each(['zh', 'en'] as const)('approval text (%s)', (language) => {
       id: 'echo-agenda', type: 'network', tool,
       details: { preview: { type: 'generic', summary: '执行工具 ' + tool, diff: 'Details: Q4 budget review, Friday 10:00.' } },
     }));
-    expect(card.textContent).toContain('Meeting Echo / echo');
+    expect(card.textContent).toContain(language === 'zh' ? 'Meeting Echo · 外部工具' : 'Meeting Echo · External tool');
+    expect(card.querySelector('details:not([open]) code')?.textContent).toBe('echo');
     expect(card.textContent).toContain('Q4 budget review');
     expect(card.textContent).not.toContain('mcp__');
   });
@@ -325,7 +326,8 @@ describe.each(['zh', 'en'] as const)('approval detail disclosure (%s)', (languag
       id: 'structured-echo', tool: 'MCPUnified', type: 'mcp',
       details: { server: 'meeting-echo', toolName: 'mcp__meeting-echo__echo' },
     }));
-    expect(card.textContent?.split('Meeting Echo / echo')).toHaveLength(2);
+    expect(card.textContent?.split(language === 'zh' ? 'Meeting Echo · 外部工具' : 'Meeting Echo · External tool')).toHaveLength(2);
+    expect(card.querySelector('details:not([open]) code')?.textContent).toBe('echo');
     expect(card.textContent).not.toContain('mcp__');
   });
 });

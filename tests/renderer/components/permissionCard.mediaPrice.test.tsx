@@ -176,7 +176,7 @@ describe('PermissionCard 付费生成工具参考价行（N-MEDIA-GEN-PRICE-CARD
     }
   });
 
-  it('MCP 卡不出价格行，MCP 工具详情行照旧', () => {
+  it('MCP 卡不出价格行，MCP 工具名在详情里', () => {
     const request = baseRequest({
       tool: 'mcp',
       details: { server: 'example-server', toolName: 'example-tool' },
@@ -186,7 +186,8 @@ describe('PermissionCard 付费生成工具参考价行（N-MEDIA-GEN-PRICE-CARD
       expect(html).not.toContain('permission-media-price');
       expect(html).not.toContain('按次计费');
       expect(html).not.toContain('Billed per call');
-      expect(html).toContain('example-server / example-tool');
+      expect(html).toContain(language === 'zh' ? 'Example Server · 外部工具' : 'Example Server · External tool');
+      expect(html).toMatch(/<details class="[^"]+"><summary[^>]+>[^<]+<\/summary><code[^>]+>example-tool<\/code>/);
     }
   });
 

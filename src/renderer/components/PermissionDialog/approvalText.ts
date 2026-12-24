@@ -1,6 +1,14 @@
+import type { PermissionRequest } from '@shared/contract/permission';
 import type { ResolvedParkedApprovalReceipt } from '@shared/contract/sessionAutomation';
 import { resolveToolUserLabel, toolUserLabel } from '@shared/utils/toolUserLabel';
 import { formatFilePath, type ApprovalPathContext } from './utils';
+
+/** The original MCP identifier can arrive in either field of a structured request. */
+export function approvalMcpTool({ tool, details }: PermissionRequest): string | undefined {
+  if (tool.startsWith('mcp_')) return tool;
+  if (details.toolName?.startsWith('mcp_')) return details.toolName;
+  return details.server && details.toolName ? `mcp__${details.server}__${details.toolName}` : undefined;
+}
 
 export function approvalMcpLabel(tool: string, language: 'zh' | 'en'): string | undefined {
   return tool.trim().startsWith('mcp_') ? toolUserLabel(tool, language) : undefined;

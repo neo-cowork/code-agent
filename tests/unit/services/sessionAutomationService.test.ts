@@ -631,12 +631,13 @@ describe('SessionAutomationService', () => {
       expect(new SessionAutomationService().listResolvedParkedApprovals('session-run')).toEqual([{
         id: 1,
         decision: 'approved',
+        toolName: 'Bash',
         summary: 'npm run build',
         resolvedAt: 2_000,
       }]);
     });
 
-    it('projects a rejected parked decision and falls back to the tool name for an empty summary', () => {
+    it('projects a rejected parked decision with its tool name and untouched empty summary', () => {
       state.permissionDecisions = [decision({
         id: 2,
         summary: '',
@@ -648,7 +649,8 @@ describe('SessionAutomationService', () => {
       expect(new SessionAutomationService().listResolvedParkedApprovals('session-run')).toEqual([{
         id: 2,
         decision: 'rejected',
-        summary: 'Bash',
+        toolName: 'Bash',
+        summary: '',
         resolvedAt: 3_000,
       }]);
     });
