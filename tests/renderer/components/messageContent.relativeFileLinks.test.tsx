@@ -167,7 +167,7 @@ describe('MessageContent relative file links', () => {
       const view = renderAssistantLink(assistantNode('wake', 'Done — ' + link));
       await clickLink(view, 'contract-summary.md');
       expect(view.container.textContent).not.toContain('delegate_task');
-      await waitFor(() => expect(openPreview).toHaveBeenCalledExactlyOnceWith(target));
+      await waitFor(() => expect(openPreview).toHaveBeenCalledExactlyOnceWith(target, { artifactSessionId: OWNER_SESSION_ID }));
     } finally {
       EXISTING_EXACT_FILES.delete(target);
     }
