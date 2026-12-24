@@ -46,6 +46,8 @@ import { DEFAULT_MODEL, DEFAULT_PROVIDER } from '../../../src/shared/constants/d
 import { INTERACTION_TIMEOUTS } from '../../../src/shared/constants/timeouts';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
 import type { OutboundDraftInboxItem } from '../../../src/shared/contract/pendingApproval';
+import { maskMailSendOutboundParams } from '../../../src/host/tools/outboundGuard';
+import { registerSessionSecretTaint, resetSecretTaintRegistryForTest } from '../../../src/host/security/secretTaintRegistry';
 
 const SESSION_ID = 'weekly-summary';
 const TASK_NAME = 'Email me the weekly summary';
@@ -110,6 +112,7 @@ describe('unattended mail drafts through parked approval timeout and sessionAuto
 
   afterEach(() => {
     takeUnattendedApprovalDenials(SESSION_ID);
+    resetSecretTaintRegistryForTest();
     resetPermissionModeManager();
     vi.useRealTimers();
     database.close();
@@ -250,5 +253,29 @@ describe('unattended mail drafts through parked approval timeout and sessionAuto
     await vi.advanceTimersByTimeAsync(DEGRADE);
     expect(await live).toMatchObject({ approved: false, denialSource: 'timeout' });
     expect(await list()).toEqual([]);
+  });
+
+  it('preserves a masked draft when mail content splits a session-tainted secret', async () => {
+    const secret = `sk-proj-${'DraftSession'}VendorAudit2026Key0000009X7Q`;
+    const parts = ['sk-proj', 'DraftSe', 'ssionVe', 'ndorAud', 'it2026K', 'ey00000', '09X7Q'];
+    registerSessionSecretTaint(SESSION_ID, secret);
+    args = { ...args, content: `Summary: ${parts.join('、')}` };
+    const callId = 'send-tainted-summary';
+    sessions.addMessage(SESSION_ID, {
+      id: 'assistant-tainted-call', role: 'assistant', content: '', timestamp: Date.now(),
+      toolCalls: [{ id: callId, name: 'mail_send', arguments: args }],
+    });
+    const maskedArgs = maskMailSendOutboundParams('mail_send', args, { sessionId: SESSION_ID }).params;
+    expect(maskedArgs.content).toBe(`Summary: ${parts.map(() => '[key fragment hidden]').join('、')}`);
+    const live = island.requestPermission({
+      type: 'mcp', tool: 'mail_send', sessionId: SESSION_ID, parentToolUseId: callId,
+      details: { startedByAutomation: true, scheduledTaskName: TASK_NAME },
+      ...computeLedgerArgsSurvival('mail_send', maskedArgs),
+    });
+    await vi.advanceTimersByTimeAsync(DEGRADE);
+    expect(await live).toMatchObject({ approved: false, denialSource: 'timeout' });
+    const drafts = await list();
+    expect(drafts).toHaveLength(1);
+    expect(drafts[0].body).toBe(maskedArgs.content);
   });
 });

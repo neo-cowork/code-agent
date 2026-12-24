@@ -12,6 +12,7 @@ import { extractSecretValuesFromText, recordSecretTaintsFromText } from '../../.
 import { guardOutboundText } from '../../../src/host/security/sensitiveDataGuard';
 import { clearSessionRuntimeCaches } from '../../../src/host/session/sessionCacheLifecycle';
 import { sanitizeToolResultForObservation } from '../../../src/host/agent/runtime/toolObservationSanitizers';
+import { collectSecureStorageTaintSecrets } from '../../../src/host/services/core/secureStorage';
 
 describe('secretTaintRegistry & extractor', () => {
   afterEach(() => {
@@ -114,5 +115,35 @@ describe('secretTaintRegistry & extractor', () => {
     const sessionId = 'sess-hmac';
     recordSecretTaintsFromText(secret, sessionId);
     expect(guardOutboundText(`${secret.slice(0, 10)} ${secret.slice(10)}`, { sessionId }).redacted).toBe(true);
+  });
+
+  it('excludes public OAuth metadata and token_endpoint from secure-storage taint collection', () => {
+    expect(collectSecureStorageTaintSecrets('connector-oauth:acc1:issuer', 'https://accounts.feishu.cn')).toEqual([]);
+    expect(collectSecureStorageTaintSecrets('mcp-oauth:srv1:issuer', 'https://auth.example.com')).toEqual([]);
+    expect(collectSecureStorageTaintSecrets('connector-oauth:acc1:discovery', JSON.stringify({
+      authorizationServerUrl: 'https://accounts.feishu.cn',
+      authorizationServerMetadata: {
+        issuer: 'https://accounts.feishu.cn',
+        token_endpoint: 'https://open.feishu.cn/open-apis/authen/v2/oauth/token',
+      },
+    }))).toEqual([]);
+    expect(collectSecureStorageTaintSecrets('mcp-oauth:srv1:descriptor', JSON.stringify({
+      token_endpoint: 'https://mcp.example.com/oauth/token',
+    }))).toEqual([]);
+    expect(collectSecureStorageTaintSecrets('mcp-oauth:srv1:tokens', JSON.stringify({
+      access_token: 'mcp_access_value_123456',
+      refresh_token: 'mcp_refresh_value_123456',
+      token_endpoint: 'https://mcp.example.com/oauth/token',
+    }))).toEqual(['mcp_access_value_123456', 'mcp_refresh_value_123456']);
+    expect(collectSecureStorageTaintSecrets('connector-oauth:acc1:client-secret', 'feishu_app_secret_12345'))
+      .toEqual(['feishu_app_secret_12345']);
+    expect(collectSecureStorageTaintSecrets('connector-oauth:acc1:code-verifier', 'pkce_verifier_12345678'))
+      .toEqual(['pkce_verifier_12345678']);
+    expect(collectSecureStorageTaintSecrets(
+      'connector-oauth:acc1:issuer:https%3A%2F%2Faccounts.feishu.cn:client-info',
+      JSON.stringify({ client_id: 'public-client-id-123', client_secret: 'secret_client_value_123' }),
+    )).toEqual(['secret_client_value_123']);
+    expect(collectSecureStorageTaintSecrets('apikey.langfuse_public', 'pk-lf-public-123456')).toEqual([]);
+    expect(collectSecureStorageTaintSecrets('integration.custom', 'plain-non-json-note')).toEqual([]);
   });
 });

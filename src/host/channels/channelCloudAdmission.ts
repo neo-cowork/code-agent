@@ -345,7 +345,14 @@ export async function runChannelCloudTurn(
       content: enrichment.content,
       attachments: enrichment.attachments,
     };
-    const sessionId = await surface.sessionId(sessionKey, accountId, message).catch(() => undefined);
+    const sessionId = await surface.sessionId(sessionKey, accountId, message).catch((error) => {
+      logger.warn('[ChannelCloud] Failed to resolve sessionId for outbound secret mask; continuing without session taint scope', {
+        accountId,
+        messageId: message.id,
+        reason: error instanceof Error ? error.name : 'unknown',
+      });
+      return undefined;
+    });
     const responseCallback = surface.callback(accountId, message, sessionId);
     if (!responseCallback) {
       logger.info('[ChannelCloud] Reply callback unavailable before turn; returning claim', { runId, accountId });

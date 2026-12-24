@@ -326,55 +326,98 @@ const SECURE_STORAGE_SECRET_KEY_SET = new Set([
   'auth.quick_token',
   'auth.saved_password',
 ]);
-const SECURE_STORAGE_JSON_SECRET_FIELD = /(token|secret|password|passwd|api[_-]?key|access[_-]?key|refresh[_-]?token|credential|cookie|private[_-]?key|client_secret)/i;
+const OAUTH_TOKEN_FIELDS = new Set(['access_token', 'refresh_token', 'id_token']);
+const OAUTH_CLIENT_INFO_FIELDS = new Set(['client_secret', 'registration_access_token']);
+const SUPABASE_SESSION_FIELDS = new Set(['access_token', 'refresh_token', 'provider_token', 'provider_refresh_token']);
+const INTEGRATION_SECRET_FIELDS = new Set([
+  'apiToken', 'api_token', 'apiKey', 'api_key',
+  'accessToken', 'access_token', 'refreshToken', 'refresh_token',
+  'clientSecret', 'client_secret', 'appSecret', 'app_secret',
+  'botToken', 'bot_token', 'secret', 'password', 'passwd',
+  'token', 'cookie', 'privateKey', 'private_key',
+]);
 
-function collectJsonSecretStrings(value: unknown, out: string[], key?: string, depth = 0): void {
+function collectAllowlistedJsonSecrets(
+  value: unknown,
+  allowedFields: ReadonlySet<string>,
+  out: string[],
+  key?: string,
+  depth = 0,
+): void {
   if (depth > 6 || value === null || value === undefined) return;
   if (typeof value === 'string') {
-    if (key && SECURE_STORAGE_JSON_SECRET_FIELD.test(key) && value.trim().length >= 8) {
+    if (key && allowedFields.has(key) && value.trim().length >= 8) {
       out.push(value);
     }
     return;
   }
   if (Array.isArray(value)) {
-    for (const item of value) collectJsonSecretStrings(item, out, key, depth + 1);
+    for (const item of value) collectAllowlistedJsonSecrets(item, allowedFields, out, key, depth + 1);
     return;
   }
   if (typeof value === 'object') {
     for (const [childKey, childValue] of Object.entries(value as Record<string, unknown>)) {
-      collectJsonSecretStrings(childValue, out, childKey, depth + 1);
+      collectAllowlistedJsonSecrets(childValue, allowedFields, out, childKey, depth + 1);
     }
   }
 }
 
+export function collectSecureStorageTaintSecrets(key: string, value: string | undefined): string[] {
+  if (!value) return [];
+  if (key.startsWith('apikey.') && !key.endsWith('_public')) {
+    return [value];
+  }
+  if (SECURE_STORAGE_SECRET_KEY_SET.has(key)) {
+    return [value];
+  }
+  const isOAuthKey = key.startsWith('mcp-oauth:') || key.startsWith('connector-oauth:');
+  if (isOAuthKey) {
+    // Only explicit credential entries may enter the global taint registry.
+    // Public metadata (:issuer, :discovery, :descriptor) must never be tainted.
+    if (key.endsWith(':client-secret') || key.endsWith(':code-verifier')) {
+      return [value];
+    }
+    const allowedFields = key.endsWith(':tokens')
+      ? OAUTH_TOKEN_FIELDS
+      : key.endsWith(':client-info')
+        ? OAUTH_CLIENT_INFO_FIELDS
+        : null;
+    if (!allowedFields) return [];
+    const secrets: string[] = [];
+    try {
+      collectAllowlistedJsonSecrets(JSON.parse(value), allowedFields, secrets);
+    } catch {
+      return [];
+    }
+    return secrets;
+  }
+  const allowedFields = key === 'supabase.session'
+    ? SUPABASE_SESSION_FIELDS
+    : key.startsWith('integration.')
+      ? INTEGRATION_SECRET_FIELDS
+      : null;
+  if (!allowedFields) return [];
+  const secrets: string[] = [];
+  try {
+    collectAllowlistedJsonSecrets(JSON.parse(value), allowedFields, secrets);
+  } catch {
+    return [];
+  }
+  return secrets;
+}
+
 function syncSecureStorageKeyToTaint(key: string, value: string | undefined): void {
   const sourceKey = `secure-storage:${key}`;
-  if (!value) {
+  const secrets = collectSecureStorageTaintSecrets(key, value);
+  if (secrets.length === 0) {
     removeGlobalSecretTaint(sourceKey);
     return;
   }
-  if (key.startsWith('apikey.') && !key.endsWith('_public')) {
-    registerGlobalSecretTaint(sourceKey, value);
+  if (secrets.length === 1) {
+    registerGlobalSecretTaint(sourceKey, secrets[0]);
     return;
   }
-  if (SECURE_STORAGE_SECRET_KEY_SET.has(key)) {
-    registerGlobalSecretTaint(sourceKey, value);
-    return;
-  }
-  if (
-    key === 'supabase.session'
-    || key.startsWith('mcp-oauth:')
-    || key.startsWith('connector-oauth:')
-    || key.startsWith('integration.')
-  ) {
-    const secrets: string[] = [];
-    try {
-      collectJsonSecretStrings(JSON.parse(value), secrets);
-    } catch {
-      if (value.trim().length >= 8) secrets.push(value);
-    }
-    replaceGlobalSecretTaints(sourceKey, secrets);
-  }
+  replaceGlobalSecretTaints(sourceKey, secrets);
 }
 
 class SecureStorageService {

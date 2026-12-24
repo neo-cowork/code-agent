@@ -7,8 +7,11 @@
 // ============================================================================
 
 import { secretPatternRegistry } from '../../shared/security/secretPatterns';
+import { createLogger } from '../services/infra/logger';
 import { getSensitiveDetector } from './sensitiveDetector';
 import { registerSessionSecretTaint } from './secretTaintRegistry';
+
+const logger = createLogger('SecretTaintExtractor');
 
 const VALUE_ASSIGNMENT_TYPES = new Set([
   'api_key',
@@ -93,8 +96,11 @@ export function extractSecretValuesFromText(text: string): string[] {
         push(hit.original);
       }
     }
-  } catch {
+  } catch (error) {
     // Some isolated unit tests provide a minimal stub for sensitiveDetector.
+    logger.warn('sensitiveDetector fallback failed during secret taint extraction', {
+      reason: error instanceof Error ? error.name : 'unknown',
+    });
   }
 
   return found;
