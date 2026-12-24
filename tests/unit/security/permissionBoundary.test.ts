@@ -7,7 +7,11 @@ import {
   getPermissionBoundary,
   PERMISSION_BOUNDARY_IDS,
   PERMISSION_BOUNDARY_REGISTRY,
+  type PermissionBoundary,
 } from '../../../src/shared/contract';
+
+// 汉字 + 中文标点（CJK 符号与标点区、全角形式区），与 renderer 文案测试同一口径。
+const CJK = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]/u;
 
 describe('permission and privacy boundary contracts', () => {
   it('keeps permission boundary ids unique and complete', () => {
@@ -54,6 +58,44 @@ describe('permission and privacy boundary contracts', () => {
       title: 'Write to your Tencent Meeting',
       storage: expect.stringContaining('only the operation receipt stays locally'),
       redaction: expect.stringContaining('redacted'),
+    });
+  });
+
+  it('fills the default connector name per language when the request names no system', () => {
+    expect(getPermissionBoundary('connector.external_write')?.title).toBe('写入你的外部系统');
+    expect(getPermissionBoundary('connector.external_write', { language: 'zh' })?.title).toBe('写入你的外部系统');
+    expect(getPermissionBoundary('connector.external_write', { language: 'en' })?.title)
+      .toBe('Write to your external system');
+  });
+
+  // 英文表按边界 id 收全，取英文不回落中文：漏写、留空或回落都会在这里红。
+  describe('English copy for every permission boundary', () => {
+    const boundaryTexts = (boundary: PermissionBoundary): string[] => [
+      boundary.title,
+      boundary.trigger,
+      ...boundary.dataAccess,
+      boundary.storage,
+      boundary.cloud,
+      boundary.redaction,
+      boundary.revoke,
+    ];
+
+    it.each(PERMISSION_BOUNDARY_IDS)('%s is complete English with no Chinese left', (id) => {
+      const zh = getPermissionBoundary(id);
+      const en = getPermissionBoundary(id, { language: 'en' });
+      expect(zh, id).toBeDefined();
+      expect(en, id).toBeDefined();
+      if (!zh || !en) return;
+
+      const texts = boundaryTexts(en);
+      expect(texts.filter((text) => typeof text !== 'string' || text.trim().length === 0), id).toEqual([]);
+      expect(texts.filter((text) => CJK.test(text)), id).toEqual([]);
+      expect(texts.filter((text) => text.includes('{connector}')), id).toEqual([]);
+      expect(en.dataAccess, id).toHaveLength(zh.dataAccess.length);
+      expect(en.id).toBe(id);
+      expect(en.sensitivity).toBe(zh.sensitivity);
+      // 中文一侧仍是中文原文，两张表没有串。
+      expect(CJK.test(zh.title), id).toBe(true);
     });
   });
 
