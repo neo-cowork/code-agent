@@ -406,6 +406,9 @@ export function parseGoalNoticeMessageId(id: string): { kind: 'start' | 'end'; o
 }
 
 export interface MessageMetadata {
+  desktopVerification?: 'unverified';
+  desktopEvidence?: { writeId: string; readId: string; status: 'confirmed' };
+  mailboxWait?: { kind: 'waiting' | 'stopped' | 'expired'; id: string } | { kind: 'reply'; id: string; sender: string; text: string };
   /** Structured helper outcome preserved when the marker itself is stripped before persistence. */
   taskOutcome?: TaskOutcome & { remainingWork?: true; otherWork?: string };
   /** Host-verified provenance of a delivered cross-session delegation. */
@@ -416,7 +419,7 @@ export interface MessageMetadata {
    * background-wake = 后台任务结束后唤醒前台汇报的回写通知。
    * 凡按 role==='user' 取「用户原话」的地方都用 isRelayedInputMessage 跳过它。
    */
-  relayedInput?: { source: 'delegated-task' | 'background-wake'; taskId: string; title?: string };
+  relayedInput?: { source: 'delegated-task' | 'background-wake' | 'mailbox-reply'; taskId: string; title?: string };
   /** Host-generated preamble only; never infer this marker from assistant prose. */
   backgroundTaskPreannounce?: { text: string; title?: string; toolCallId?: string };
   /** Derived by the renderer for the handoff reply; never persisted. */
@@ -525,6 +528,8 @@ export interface MessageMetadata {
   agentError?: AgentErrorMetadata;
   envAssist?: EnvAssistNotice;
   automation?: SessionAutomationMessageMetadata;
+  /** UTF-16 length of the original /loop body before buildTurnPrompt appends directives. */
+  loopUserPromptLength?: number;
   mailboxFollowUp?: MailboxFollowUpReceipt;
   /**
    * 角色醒来主动消息的打扰理由。解析自 <rationale>/<evidence>；
@@ -635,6 +640,7 @@ export interface MessageMetadata {
   backgroundTaskInterrupted?: { taskId: string };
   /** 后台任务统一终态投影，供后续 turn 做短名指代与状态追问。 */
   backgroundTaskResult?: {
+    desktopVerification?: 'unverified';
     source: 'agent-result';
     taskId: string;
     shortName: string;

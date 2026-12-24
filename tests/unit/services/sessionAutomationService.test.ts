@@ -28,7 +28,7 @@ const state = vi.hoisted(() => ({
   rows: new Map<string, Row>(),
   parkedRows: new Map<string, ParkedRow>(),
   messages: [] as Array<{ sessionId: string; message: Message }>,
-  taskStarts: [] as Array<{ sessionId: string; message: string; clientMessageId?: string }>,
+  taskStarts: [] as Array<{ sessionId: string; message: string; metadata?: Message['metadata']; clientMessageId?: string }>,
   broadcasts: [] as Array<{ channel: string; data: unknown }>,
   sessionStatus: 'idle' as string,
   permissionDecisions: [] as PermissionDecisionRecord[],
@@ -146,10 +146,10 @@ vi.mock('../../../src/host/task', () => ({
       message: string,
       _attachments?: unknown[],
       _options?: unknown,
-      _metadata?: unknown,
+      metadata?: Message['metadata'],
       clientMessageId?: string,
     ) => {
-      state.taskStarts.push({ sessionId, message, clientMessageId });
+      state.taskStarts.push({ sessionId, message, metadata, clientMessageId });
     },
     interruptAndContinue: async (
       sessionId: string,
@@ -317,6 +317,22 @@ describe('SessionAutomationService', () => {
     expect(content).toContain('结果在单独的会话里。');
     console.log('[automation-event-message]', content);
     expect(state.taskStarts).toHaveLength(0);
+  });
+
+  it.each([
+    { type: 'cron', config: { createdVia: 'slash_schedule', handoffPrompt: 'check' }, authored: true },
+    { type: 'loop', config: { handoffPrompt: 'check' }, authored: true },
+    { type: 'cron', config: { handoffPrompt: 'check' }, authored: false },
+    { type: 'loop', config: { nextStage: { goal: 'check' } }, authored: false },
+    { type: 'role_wake', config: { handoffPrompt: 'check' }, authored: false },
+  ] as const)('marks user handoff $type $config', async ({ type, config, authored }) => {
+    const service = new SessionAutomationService();
+    const record = service.upsert({ sourceSessionId: 'session-1', type, title: 'Shop', config });
+    await service.recordEvent({ automationId: record.id, event: 'completed', status: 'completed', recordStatus: 'completed' });
+    await vi.waitFor(() => expect(state.taskStarts).toHaveLength(1));
+    const { message, metadata } = state.taskStarts[0];
+    expect(message).toBe('check');
+    expect(metadata?.automation?.userAuthoredHandoff).toBe(authored || undefined);
   });
 
   it('sends the configured handoff prompt into the source session after completion', async () => {

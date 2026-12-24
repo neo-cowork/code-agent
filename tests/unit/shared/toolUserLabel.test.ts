@@ -1,5 +1,6 @@
 // N-FIX-UI-RAW-TOOL-NAMES-EXPOSED：host 通知/收件箱不得把内部工具名、原始命令露给用户
 import { describe, expect, it } from 'vitest';
+import { runCodeDeclaration } from '../../../src/host/tools/programmaticDeclaration';
 import { permissionNotice, toolUserLabel } from '../../../src/shared/utils/toolUserLabel';
 
 describe('toolUserLabel', () => {
@@ -25,6 +26,13 @@ describe('toolUserLabel', () => {
       expect(toolUserLabel(tool, locale)).not.toContain(tool);
     }
     expect(toolUserLabel(tool, 'en')).not.toMatch(/[\u3400-\u9fff]/);
+  });
+  // The parent's own approval names the script run: read-only children never make the parent a read.
+  it('names the run_code parent as a script run in labels and approval notices', () => {
+    expect(toolUserLabel(runCodeDeclaration.name, 'zh')).toBe('运行脚本');
+    expect(toolUserLabel(runCodeDeclaration.name, 'en')).toBe('Run a script');
+    expect(permissionNotice(runCodeDeclaration.name, 'zh').body).toBe('等你确认：运行脚本');
+    expect(permissionNotice(runCodeDeclaration.name, 'en').body).toBe('Needs your approval: Run a script');
   });
   // 浏览器插件注册的工具名（Browser / browser_navigate）；回窗提醒和作废卡都经 toolUserLabel
   it('names the browser plugin tools in approval notifications instead of a generic action', () => {
