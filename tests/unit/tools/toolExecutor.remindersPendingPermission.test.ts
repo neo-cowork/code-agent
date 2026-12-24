@@ -58,9 +58,11 @@ function killAtBudget() {
 
 /** Runs one call from the production executor entry and reports how long it took on the fake clock. */
 function start(tool: string, args: Record<string, unknown>) {
-  const requestPermission = vi.fn(() => new Promise((resolve) => {
-    setTimeout(() => resolve({ approved: true, approvalSource: 'user' }), USER_DECISION_MS);
-  }));
+  const requestPermission = vi.fn<ConstructorParameters<typeof ToolExecutor>[0]['requestPermission']>(
+    () => new Promise((resolve) => {
+      setTimeout(() => resolve({ approved: true, approvalSource: 'user' }), USER_DECISION_MS);
+    }),
+  );
   const executor = new ToolExecutor({ requestPermission, workingDirectory: '/tmp/workbench' });
   const startedAt = Date.now();
   let elapsedMs: number | undefined;
