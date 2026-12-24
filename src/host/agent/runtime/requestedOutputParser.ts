@@ -30,7 +30,7 @@ export function extractRawExternalPathTokens(request: string): string[] {
   ];
 }
 
-const QUOTED_SPAN_RE = /`([^`\n]+)`|"([^"\n]+)"|(?<![A-Za-z])'([^'\n]+)'(?![A-Za-z])|「([^」\n]+)」|『([^』\n]+)』|“([^”\n]+)”|‘([^’\n]+)’/g;
+export const QUOTED_SPAN_RE = /`([^`\n]+)`|"([^"\n]+)"|(?<![A-Za-z])'([^'\n]+)'(?![A-Za-z])|「([^」\n]+)」|『([^』\n]+)』|“([^”\n]+)”|‘([^’\n]+)’/g;
 export const NON_RELATIVE_PATH_RES: readonly { re: RegExp; isLocalPath: boolean }[] = [
   { re: STRIP_URL_RE, isLocalPath: false },
   { re: STRIP_PROTOCOL_RELATIVE_RE, isLocalPath: false },

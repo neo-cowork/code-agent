@@ -1,12 +1,12 @@
 // Paths the user wrote out in a request that `analyzeRequestedOutputs` leaves aside: files outside the project, and
 // the folders the files are to be saved in. A slash alone does not make a folder: words ("and/or", 元/吨), dates and
 // folders the user only reads from are left out. A folder described in words ("the reports folder") is not a path.
-import { analyzeRequestedOutputs, EXACT_DELIVERABLE_NAME_RE, maskAndNormalizeRequest, NON_RELATIVE_PATH_RES, PATH_TOKEN_RE } from './requestedOutputParser';
+import { analyzeRequestedOutputs, EXACT_DELIVERABLE_NAME_RE, maskAndNormalizeRequest, NON_RELATIVE_PATH_RES, PATH_TOKEN_RE, QUOTED_SPAN_RE } from './requestedOutputParser';
 
 interface WrittenFolder {
   /** Possible spellings: a sentence may end right behind the path, and Chinese text runs into it. */
   paths: string[];
-  /** The files the user wants there. Absent: every file of the request that has no folder of its own. */
+  /** The files the user wants there. Absent: every file of the request that is not given a folder of its own. */
   files?: string[];
   /** The wording also fits a folder to read from. */
   unclear: boolean;
@@ -50,11 +50,16 @@ const READ_VERB = '\\b(?:read|open|load|us(?:e|ing)|from|based\\s+on|(?<!\\b(?:t
 // "The sales are saved in data/", 销售表放在 data/ 里: the same words tell where files already are.
 const UNCLEAR_CUE = '\\b(?:of|for|with|about)\\b|(?<!\\bbe\\s)\\b(?:saved|stored|placed|kept|exported|written|created|generated|produced)\\b|(?:保存|存放|存|放|写)在';
 const CUE_RE = new RegExp(`__REQFILE_(?<file>\\d+)__|(?<unclear>${UNCLEAR_CUE})|(?<save>${SAVE_VERB})|(?<read>${READ_VERB})`, 'giu');
+const CUE_RE_ONCE = new RegExp(CUE_RE.source, 'iu');
 const SAVE_EXACTLY_RE = new RegExp(`(?:${SAVE_VERB}|\\b(?:overwrite|replace|update)\\b|覆盖|更新|替换)\\s*(?:it|them|this|that|everything)?\\s*(?:(?:as|to|into|in|at)\\b|[到为成至进入在]){0,2}\\s*$`, 'iu');
 const NEGATED_RE = /(?:不要|不能|不用|勿|别|禁止|\b(?:don't|not|never|without|except)\b)[^，,。.;；]*$/iu;
 const FILE_LIST_COMMA_RE = /(__REQFILE_\d+__\s*)[,，](?=\s*(?:and|和|以及)?\s*__REQFILE_)/gu;
 const FILE_LIST = '(?:(?:\\s|、|&|\\band\\b|和|与|及)*__REQFILE_\\d+__)+\\s*';
+const FILE_LISTS_RE = new RegExp(FILE_LIST, 'giu');
 const FILES_ONLY_RE = new RegExp(`^(?:\\s*the\\b)?${FILE_LIST}$`, 'iu');
+const EVERY_FILE_RE = new RegExp(`\\b(?:them|all|everything|both|files)\\b|它们|都|全部|所有|(?:${FOLDER_WORD}|location|位置|路径)\\s*(?:is|:|：|为|是)?\\s*$`, 'iu');
+/** "Put it in reports/ and also create b.pdf": the second file is not meant for the folder. */
+const NEW_WISH_RE = /\b(?:also|creat|mak|produc|generat|export|writ)|生成|制作|创建|新建|导出|另外|还/iu;
 const TAKE_FILES_RE = new RegExp(`[把将]${FILE_LIST}$`, 'u');
 // What may stand between the verb and the place: "save the results in", 导出结果到.
 const OBJECT_RE = /^\s*(?:(?:it|them|this|that|everything|(?:the|all|your)\s+(?:results?|files?|reports?|workbooks?|summary|totals|output|spreadsheets?|copy))|它们?|(?:汇总|统计)?(?:结果|文件|表格?|报告))?\s*$/iu;
@@ -78,7 +83,13 @@ function maskFolders(request: string): { files: string[]; masked: string; folder
   const outside = new Map<string, string>();
   const folders: MaskedFolder[] = [];
   const token = (folder: MaskedFolder) => ` __FOLDER_${folders.push(folder) - 1}__ `;
-  let text = request;
+  // Quotes keep a folder name with spaces together.
+  let text = request.replace(QUOTED_SPAN_RE, (full) => {
+    const inner = full.slice(1, -1).trim().replace(/\\/g, '/');
+    const isFolder = /^[^,;:，。；：\n]+$/u.test(inner) && (PATH_START_RE.test(inner) || inner.endsWith('/')) && !EXACT_DELIVERABLE_NAME_RE.test(inner.split('/').at(-1) ?? '');
+    const folder = isFolder ? toFolder(inner) : undefined;
+    return folder ? token(folder) : full;
+  });
   for (const { re, isLocalPath } of NON_RELATIVE_PATH_RES) {
     text = text.replace(re, (raw) => {
       if (!isLocalPath || !/[\\/]/.test(raw)) return ' ';
@@ -114,6 +125,15 @@ export function analyzeWrittenPaths(request: string): WrittenPaths {
   const { targetFiles } = analyzeRequestedOutputs(fileText);
   const isOutput = (id: string | undefined) => id !== undefined && targetFiles.includes(files[Number(id)]);
   const namesIn = (text: string, counts = isOutput) => [...text.matchAll(/__REQFILE_(\d+)__/g)].filter(([, id]) => counts(id)).map(([, id]) => files[Number(id)]);
+  /** "a.xlsx and b.xlsx" next to each other belong together. "Create a.pdf and save b.xlsx" are two wishes. */
+  const listsIn = (text: string) => [...text.matchAll(FILE_LISTS_RE)].map(([list]) => namesIn(list)).filter((names) => names.length > 0);
+
+  /** A folder name may hold spaces: /home/me/Sales Reports. Longer spellings only widen where the file may be. */
+  const spellings = ({ paths, isPath }: MaskedFolder, behind: string): string[] => {
+    const words = /^(?: +[\p{L}\p{N}_-]+){1,3}/u.exec(behind)?.[0].trim().split(/ +/) ?? [];
+    const longer = isPath && !paths[0].endsWith('/') ? words.map((_, index) => [paths[0], ...words.slice(0, index + 1)].join(' ')) : [];
+    return [...paths, ...longer];
+  };
 
   const roleOf = (folder: MaskedFolder, before: string, after: string): Role => {
     const inside = INSIDE_RE.exec(after)?.[0] ?? '';
@@ -151,7 +171,19 @@ export function analyzeWrittenPaths(request: string): WrittenPaths {
     return isPath ? 'unclear' : 'none';
   };
 
+  /** The files a folder is meant for: named with it, else earlier in the request, else later in the sentence. */
+  const filesFor = (folder: MaskedFolder, before: string, since: string, after: string, earlier: string): string[] | undefined => {
+    if (folder.files) return folder.files;
+    if (!CUE_RE_ONCE.test(before)) return listsIn(after).at(0);
+    const near = listsIn(before).at(-1) ?? listsIn(since).at(-1);
+    if (near) return near;
+    if (EVERY_FILE_RE.test(before)) return undefined;
+    const sameWish = NEW_WISH_RE.exec(after);
+    return listsIn(sameWish ? after.slice(0, sameWish.index) : after).at(0) ?? listsIn(earlier).at(-1);
+  };
+
   const found: WrittenFolder[] = [];
+  let earlier = '';
   for (const sentence of masked.split(/[。！？；!?;\n]+|\.(?=\s|$)/u)) {
     let previous: { end: number; folder?: WrittenFolder } = { end: 0 };
     const tokens = [...sentence.matchAll(/__FOLDER_(\d+)__/g)];
@@ -167,11 +199,13 @@ export function analyzeWrittenPaths(request: string): WrittenPaths {
       const before = between.slice(Math.max(...['，', ',', '(', '（'].map((mark) => between.lastIndexOf(mark))) + 1);
       const after = sentence.slice(end, tokens[index + 1]?.index);
       const role = roleOf(folder, before, after);
-      const governed = [folder.files ?? [], namesIn(before), namesIn(after)].find((names) => names.length > 0);
-      const written = role === 'none' ? undefined : { paths: folder.paths, unclear: role === 'unclear', ...(governed ? { files: governed } : {}) };
+      const written = role === 'none' ? undefined : {
+        paths: spellings(folder, sentence.slice(end)), unclear: role === 'unclear', files: filesFor(folder, before, between, after, earlier),
+      };
       if (written) found.push(written);
       previous = { end, folder: written };
     });
+    earlier += `${sentence} `;
   }
   const outsideOutputs = targetFiles.flatMap((name) => {
     const path = outside.get(name);

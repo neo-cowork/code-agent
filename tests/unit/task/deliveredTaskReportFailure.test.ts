@@ -693,6 +693,9 @@ describe('the failed report leaves one note and no second warning about a delive
         ['both files belong in the folder, and one is missing', 'Save a.xlsx and b.xlsx in reports/', ['reports/a.xlsx'], ['b.xlsx']],
         ['each file has its own folder, and both are there', 'Save a.xlsx in north/ and b.xlsx in south/', ['north/a.xlsx', 'south/b.xlsx'], []],
         ['each file has its own folder, and one is in the wrong one', 'Save a.xlsx in north/ and b.xlsx in south/', ['north/a.xlsx', 'north/b.xlsx'], ['b.xlsx']],
+        ['another file is wished for without a folder', 'Create report.pdf and save a.xlsx in reports/', ['reports/a.xlsx', 'report.pdf'], []],
+        ['a file is wished for behind the folder', 'Save a.xlsx. Put it in reports/. Also create b.xlsx.', ['reports/a.xlsx', 'b.xlsx'], []],
+        ['the folder is for all of them', 'Save a.xlsx. Then save b.xlsx. Put them in reports/', ['reports/a.xlsx', 'b.xlsx'], ['b.xlsx']],
         ['the folder is only for the first file', 'Save a.xlsx in reports/ and b.xlsx in the project folder.', ['reports/a.xlsx', 'b.xlsx'], []],
       ])('%s', async (_name, request, saved, missing) => {
         const [task] = await askInBackground(request);
@@ -700,6 +703,24 @@ describe('the failed report leaves one note and no second warning about a delive
         await finish(task, 'completed', 'model_error');
         if (missing.length > 0) expectFailed(...missing);
         else expectDelivered(task);
+      });
+
+      it.each([
+        ['in quotes', (folder: string) => `"${folder}"`],
+        ['without quotes', (folder: string) => folder],
+      ])('a folder with spaces in its name, %s: delivered', async (_name, write) => {
+        const folder = join(outside, 'Sales Reports 2026');
+        const [task] = await askInBackground(`Total the sales by region and save ${SUMMARY_FILE} in ${write(folder)}`);
+        await deliver(task, join(folder, SUMMARY_FILE));
+        await finish(task, 'completed', 'model_error');
+        expectDelivered(task);
+      });
+
+      it('the folder is the open project folder itself: delivered', async () => {
+        const [task] = await askInBackground(`Total the sales by region and save ${SUMMARY_FILE} in ${basename(workspace)}/`);
+        await deliver(task, join(workspace, SUMMARY_FILE));
+        await finish(task, 'completed', 'model_error');
+        expectDelivered(task);
       });
 
       it.each([

@@ -504,7 +504,9 @@ export function undeliveredOutputs(
   const isDelivered = (name: string): boolean => {
     if (isBareName(name) && asked.filter(sameFileName(name)).length === 1) {
       const places = foldersFor(name);
-      if (places.length > 0) return hasProducingAction && places.some((folder) => isFresh(join(locate(folder), name)));
+      // The project folder may itself be the one the user names.
+      const isProjectFolder = (folder: string) => folder.replace(/\/+$/, '') === basename(resolve(workingDirectory));
+      if (places.length > 0) return hasProducingAction && places.some((folder) => isFresh(join(locate(folder), name)) || (isProjectFolder(folder) && isFresh(name)));
       const entries = listed.filter(sameFileName(name));
       const planned = entries.some((file) => !isBareName(file));
       const recorded = producedPaths.filter(sameFileName(name));
