@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
+import type { AgentEvent } from '../../../../src/shared/contract';
 import { applyTestSessionSchema } from '../../../utils/applyTestSessionSchema';
 import { FileCheckpointService } from '../../../../src/host/services/checkpoint/fileCheckpointService';
 import { SessionRepository } from '../../../../src/host/services/core/repositories/SessionRepository';
@@ -25,14 +26,16 @@ import { resolveWrittenFileArtifactRole } from '../../../../src/shared/contract/
 import { ITEM_COPY_MAX_BYTES, ITEM_VERSION_DIRECTORY } from '../../../../src/shared/constants/itemVersions';
 
 vi.unmock('better-sqlite3');
-const harness = vi.hoisted(() => ({ database: {} as unknown, owner: 'owner', turn: async () => undefined as unknown }));
+const harness = vi.hoisted(() => ({ database: {} as unknown, owner: 'owner',
+  turn: async (_emit: (event: AgentEvent) => Promise<void>) => undefined as unknown }));
 vi.mock('../../../../src/host/agent/agentOrchestrator', () => ({
   AgentOrchestrator: class {
     setSessionId = vi.fn();
     setMessages = vi.fn();
     setWorkingDirectory = vi.fn();
-    sendMessage = () => harness.turn();
-    resumeExistingDurableRun = () => harness.turn();
+    constructor(private config: { onEvent: (event: AgentEvent) => Promise<void> }) {}
+    sendMessage = () => harness.turn(this.config.onEvent);
+    resumeExistingDurableRun = () => harness.turn(this.config.onEvent);
   },
 }));
 vi.mock('../../../../src/host/services/core/databaseService', async original => ({
@@ -558,6 +561,51 @@ it('keeps the delegated role when a settled run adds artifacts or a queued run i
   expect.soft(recoverDelegatedUserRuleContext(sessionId, run.id)).toEqual({ roleId: 'editor' });
 });
 
+const toolEnd = (toolCallId: string, success = true): AgentEvent => ({ type: 'tool_call_end', data: { toolCallId, success, output: '' } });
+
+async function desktopTurn(turn: typeof harness.turn) {
+  await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(db.prepare('SELECT max(started_at) FROM item_runs').pluck().get() as number));
+  harness.turn = turn;
+  const desktop = new TaskManager({ maxConcurrentTasks: 1 });
+  desktop.initialize({ configService: {} as never, onAgentEvent: vi.fn() });
+  await desktop.startTask(sessionId, 'Shorten the brief');
+}
+
+async function write(call: string, content: string) {
+  expect(await new FileCheckpointService().createCheckpoint(sessionId, call, file())).toBeTruthy();
+  writeFileSync(file(), content);
+}
+
+it('never files a failed background draft as the work of an unrelated desktop turn', async () => {
+  await deliver('one');
+  const run = await spawn('background');
+  await desktopTurn(async emit => {
+    await write('background-call', 'unfinished draft');
+    await settle(run, 'task_error', { error: 'unavailable' });
+    await emit(toolEnd('unrelated-call'));
+  });
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'failed' });
+  expect(first().versions).toHaveLength(1);
+});
+
+it.each([
+  ['failed', { type: 'error', data: { message: 'No reply', code: 'RUN_FAILED' } }],
+  ['stopped', { type: 'agent_cancelled', data: null }],
+] as [string, AgentEvent][])('does not deliver the edit of a desktop turn that %s but returned normally', async (_name, end) => {
+  await deliver('one');
+  await desktopTurn(async emit => {
+    await write('edit', 'half done');
+    await emit(toolEnd('edit'));
+    await emit(end);
+  });
+  expect(first().versions).toHaveLength(1);
+  await desktopTurn(async emit => {
+    await write('retry', 'shorter');
+    await emit(toolEnd('retry'));
+  });
+  expect(first().versions.map(v => [v.source, readFileSync(v.files[0].copy ?? '', 'utf8')])).toEqual([['chat', 'shorter'], ['run', 'one']]);
+});
+
 it('records a delivered file that a resumed desktop turn wrote before the restart', async () => {
   const run = await deliver('one');
   await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(run.createdAt + 1));
@@ -569,7 +617,8 @@ it('records a delivered file that a resumed desktop turn wrote before the restar
   desktop.initialize({ configService: {} as never, onAgentEvent: vi.fn(),
     runRegistry: { hasDurableOwner: () => true, get: () => undefined, getBySessionId: () => undefined, getDurableCheckpointState: () => undefined } as never });
   await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(source.timestamp + 5));
-  await desktop.resumeExistingDurableRun(sessionId, 'resumed', [source], undefined, undefined, source.id);
+  const written = { id: 'written', role: 'tool' as const, content: '', timestamp: Date.now(), toolResults: [{ toolCallId: 'before-restart', success: true }] };
+  await desktop.resumeExistingDurableRun(sessionId, 'resumed', [source, written], undefined, undefined, source.id);
   expect(first().versions.map(v => [v.source, readFileSync(v.files[0].copy ?? '', 'utf8')])).toEqual([['chat', 'shorter'], ['run', 'one']]);
 });
 
@@ -599,9 +648,10 @@ it('keeps files from an additional project source through desktop chat edits and
     expect(first()).toMatchObject({ status: 'delivered', expected: [brief, appendix] });
 
     await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(run.createdAt + 1));
-    harness.turn = async () => {
+    harness.turn = async emit => {
       expect(await new FileCheckpointService().createCheckpoint(sessionId, 'edit', brief)).toBeTruthy();
       writeFileSync(brief, 'shorter');
+      await emit(toolEnd('edit'));
     };
     const desktop = new TaskManager({ maxConcurrentTasks: 1 });
     desktop.initialize({ configService: {} as never, onAgentEvent: vi.fn() });

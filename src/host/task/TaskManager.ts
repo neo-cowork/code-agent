@@ -14,7 +14,7 @@
 //   releaseSettledSession，只放运行时资源，不再把 sessions.status 写回 idle。
 // ============================================================================
 
-import { recordChatRevision } from '../services/commandCenter/sessionItems';
+import { withChatRevision } from '../services/commandCenter/chatTurnRevision';
 import { projectInferenceHistory, projectResumeHistory } from '../context/inferenceHistory';
 import { EventEmitter } from 'events';
 import { app, AppWindow, hasInteractiveUi } from '../platform';
@@ -299,7 +299,8 @@ export class TaskManager extends EventEmitter {
         wrapper.orchestrator.setWorkingDirectory(recoveredWorkingDirectory, { syncWorkspaceServices: false });
       }
       await onRecoveredRunStart?.();
-      await withBackgroundPrimaryRun(sessionId, runId, () => wrapper.orchestrator.resumeExistingDurableRun(
+      const turn = { sessionId, runId, startedAt: source.timestamp, history: messages };
+      await withChatRevision(this, turn, () => withBackgroundPrimaryRun(sessionId, runId, () => wrapper.orchestrator.resumeExistingDurableRun(
         source.content,
         source.attachments,
         {
@@ -311,13 +312,12 @@ export class TaskManager extends EventEmitter {
         },
         messageMetadata ?? source.metadata,
         clientMessageId ?? source.id,
-      ));
+      )));
       if (this.cancellingSessions.has(sessionId)) {
         const currentHandle = this.runRegistry?.get(runId); if (currentHandle && this.runRegistry?.hasDurableOwner(runId)) await this.runRegistry.parkDurable(runId, { reason: 'user_stop' }, currentHandle);
         this.finishCancelledSession(sessionId, { clearMarker: true });
       } else {
         this.updateSessionState(sessionId, { status: 'idle' });
-        recordChatRevision(sessionId, runId, source.timestamp);
         this.emitEvent('task_completed', sessionId, { runId, resumed: true });
       }
     } catch (error) {
@@ -1072,8 +1072,8 @@ export class TaskManager extends EventEmitter {
     const wrapper = this.getOrCreateOrchestrator(sessionId);
 
     try {
-      await withBackgroundPrimaryRun(sessionId, runId, () =>
-        wrapper.orchestrator.sendMessage(message, attachments, options, messageMetadata, clientMessageId));
+      await withChatRevision(this, { sessionId, runId, startedAt }, () => withBackgroundPrimaryRun(sessionId, runId, () =>
+        wrapper.orchestrator.sendMessage(message, attachments, options, messageMetadata, clientMessageId)));
 
       if (this.cancellingSessions.has(sessionId)) {
         this.finishCancelledSession(sessionId, { clearMarker: true });
@@ -1082,7 +1082,6 @@ export class TaskManager extends EventEmitter {
 
       // 任务完成
       this.updateSessionState(sessionId, { status: 'idle' });
-      recordChatRevision(sessionId, runId, startedAt);
       this.emitEvent('task_completed', sessionId);
     } catch (error) {
       if (this.cancellingSessions.has(sessionId)) {
