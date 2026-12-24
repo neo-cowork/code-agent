@@ -60,8 +60,10 @@ const memberViewState = vi.hoisted(() => ({
 }));
 
 const memberPills = vi.hoisted(() => ({
-  pills: [] as Array<{ key: string; roleId: string; name: string; status: string; isLead: boolean }>,
+  pills: [] as Array<{ key: string; roleId: string; name: string; status: string; isLead: boolean; record?: { runId: string } }>,
 }));
+
+const teamRecord = vi.hoisted(() => ({ current: null as null | { progress: { members: Array<Record<string, unknown>> } } }));
 
 const artifactOwnershipState = vi.hoisted(() => ({
   current: null as null | {
@@ -114,6 +116,7 @@ vi.mock('../../../src/renderer/stores/memberViewStore', () => ({
 vi.mock('../../../src/renderer/components/features/expert/SessionMemberBar', () => ({
   useSessionMembers: () => memberPills.pills,
 }));
+vi.mock('../../../src/renderer/hooks/useTeamRecord', () => ({ useTeamRecord: () => teamRecord.current }));
 
 vi.mock('../../../src/renderer/hooks/useStatusRailModel', () => ({
   useStatusRailModel: () => statusRailState,
@@ -163,6 +166,7 @@ afterEach(() => cleanup());
 
 beforeEach(() => {
   locale.language = 'zh';
+  teamRecord.current = null;
   setRun('running');
   runWorkbenchState.tasks = [];
   runWorkbenchState.tools = [];
@@ -503,7 +507,7 @@ describe('产物模块：完成态收拢缩略行', () => {
     render(<TaskWorkspaceOverview />);
 
     fireEvent.click(screen.getAllByTestId('overview-artifact-thumb')[0]);
-    expect(appState.openPreview).toHaveBeenCalledWith('/repo/app/pricing-chart.png');
+    expect(appState.openPreview).toHaveBeenCalledWith('/repo/app/pricing-chart.png', { artifactSessionId: 'session-1' });
     expect(appState.openWorkspacePreview).not.toHaveBeenCalled();
   });
 
@@ -596,6 +600,21 @@ describe('Todo 模块：组队会话成员级清单', () => {
     expect(todoModule.textContent).toContain('青禾');
     expect(todoModule.textContent).toContain('拉竞品数据');
     expect(screen.getAllByTestId('subagent-run-row')).toHaveLength(2);
+  });
+
+  it.each([
+    ['zh', ['已取消', '知微', '未成功', '青禾', '待命', '主理人']],
+    ['en', ['Cancelled', '知微', 'Failed', '青禾', 'Waiting', 'Lead']],
+  ] as const)('names the one-off lead by duty and states each status in the interface language (%s)', (language, shown) => {
+    const team = [['a', '知微', 'cancelled'], ['b', '青禾', 'failed'], ['c', '规划员 3', 'queued']];
+    locale.language = language;
+    runWorkbenchState.subagents = team.map(([id, role, status]) => ({ id, parentRunId: 'r', role, status, inputSummary: '', lastOutput: '' })) as never;
+    memberPills.pills = team.map(([key, roleId, status]) => ({ key, roleId, name: roleId, status, isLead: false, record: { runId: 'r' } }));
+    teamRecord.current = { progress: { members: team.map(([memberId, role]) => ({ memberId, role, status: 'failed', ...(memberId === 'c' ? { divisionDuty: 'lead' } : {}) })) } };
+
+    render(<TaskWorkspaceOverview />);
+
+    expect(screen.getAllByTestId('subagent-run-row').flatMap(row => [...row.querySelectorAll('span')].map(span => span.textContent))).toEqual(shown);
   });
 
   it('点成员行直达成员视图', () => {

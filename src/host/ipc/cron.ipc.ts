@@ -1,4 +1,5 @@
 import { recordArtifactConfirmation, saveArtifactRefresh, triggerArtifactAction } from '../cron/artifactActions';
+import { validateCronGroupingSource } from '../cron/cronGroupingSource';
 import { normalizePersonalSkillIds } from '../../shared/cronPersonalSkills';
 // ============================================================================
 // Cron IPC Handlers
@@ -349,7 +350,7 @@ const cronHandlers: RawDomainRouteHandlers<CronDomainRequest, void> = {
     success: true, data: await saveArtifactRefresh(getCronService(), payload),
   }),
   createJob: async (_ctx, payload) => {
-    const input = getCreateCronJobPayload(payload);
+    const input = validateCronGroupingSource(getCreateCronJobPayload(payload));
     const confirmation = getPreapprovalConfirmation(payload);
     const hasDraftRequest = isRecord(payload) && 'scheduleDraftRequest' in payload;
     // Tool drafts have no user-editable handoff. Keep composer handoffs intact.

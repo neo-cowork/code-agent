@@ -2,6 +2,8 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { AgentFailureCode } from '../../../src/shared/contract';
+import { HostReasonCode } from '../../../src/shared/contract/permission';
 import type { CronJobAction, CronJobDefinition, Message } from '../../../src/shared/contract';
 import { isIncompleteCronResult, parseCronRunDigest } from '../../../src/shared/cronRunDigest';
 import { parseUrgencyHeader } from '../../../src/shared/cronUrgency';
@@ -204,19 +206,61 @@ describe('named cron agent expert-thread receipt', () => {
   });
 
   it.each([
-    ['zh', '结果：未完成。', '日程未变，请在「日历」应用里删除会议。'],
-    ['en', 'Result: not completed.', 'Your calendar is unchanged. Delete the meeting in the Calendar app.'],
-  ] as const)('reports an unperformed change in the %s receipt of a completed run', async (locale, resultLine, guidance) => {
+    ['zh', 'add', '结果：未完成。', '我只能查看日历，没能添加牙医预约，日程保持不变。你可以在「日历」应用里添加。'],
+    ['zh', 'move', '结果：未完成。', '我只能查看日历，没能改期，日程保持不变。你可以在「日历」应用里把会议改到 11 点。'],
+    ['zh', 'delete', '结果：未完成。', '日程未变，请在「日历」应用里删除会议。'],
+    ['en', 'add', 'Result: not completed.', 'I can only view your calendar, so I didn’t add the dentist appointment. Your calendar is unchanged. You can add it in the Calendar app.'],
+    ['en', 'move', 'Result: not completed.', 'I can only view your calendar, so I didn’t move the meeting. Your calendar is unchanged. You can move it to 11am in the Calendar app.'],
+    ['en', 'delete', 'Result: not completed.', 'Your calendar is unchanged. Delete the meeting in the Calendar app.'],
+  ] as const)('reports an unperformed change in the %s receipt of a completed run (%s)', async (locale, _action, resultLine, guidance) => {
     state.language = locale;
     state.assistantText = [guidance, '<cron_summary>', 'outcome: not_done', '</cron_summary>'].join('\n');
 
-    await expect(executeAgentAction(agentJob('晨巡秘书'))).resolves.toMatchObject({ digest: { notDone: true } });
+    const result = await executeAgentAction(agentJob('晨巡秘书'));
+    expect(result).toMatchObject({ digest: { notDone: true } });
+    expect(isIncompleteCronResult(result)).toBe(true);
 
     const { content, metadata } = state.receipts[0].message;
     expect(content.split('\n')[1]).toBe(resultLine);
     expect(content).toContain(guidance);
     expect(content).toContain('neo://thread/cron-session');
     expect(content).not.toContain('not_done');
+    expect(metadata?.automation).toMatchObject({ event: 'completed', status: 'completed' });
+  });
+
+  // 唯一的写入被拒、模型又漏写 outcome 行：运行记录按 isIncompleteCronResult 记「需处理」，回执要跟着写未完成。
+  it.each([
+    ['zh', '结果：未完成。', '清单没能保存：这次写入没有获批准。', '今日待办清单还没有存盘。'],
+    ['en', 'Result: not completed.', 'The list was not saved: the write was not approved.', 'The to-do list has not been saved yet.'],
+  ] as const)('reports a denied write without an outcome line as not completed in the %s receipt', async (locale, resultLine, prose, summaryLine) => {
+    state.language = locale;
+    state.expertThreadId = 'existing-expert-thread';
+    const finalReply = [prose, '<cron_summary>', summaryLine, '</cron_summary>'].join('\n');
+    state.messages = [
+      { id: 'user-denied', role: 'user', content: '把这三件待办整理成清单并保存', timestamp: 1 },
+      { id: 'call-write', role: 'assistant', content: '', timestamp: 2, toolCalls: [{ id: 'write', name: 'Write', arguments: { file_path: '/out/share/today.md' } }] },
+      {
+        id: 'result-write', role: 'tool', content: '', timestamp: 3,
+        toolResults: [{
+          toolCallId: 'write', success: false, error: 'user denied',
+          metadata: { failureCode: AgentFailureCode.PermissionDenied, hostReason: { code: HostReasonCode.PermissionDeniedByUser } },
+        }],
+      },
+      { id: 'assistant-denied', role: 'assistant', timestamp: 4, content: finalReply },
+    ];
+
+    const result = await executeAgentAction(agentJob('行政小助手'));
+
+    expect(parseCronRunDigest(finalReply).notDone).toBeUndefined();
+    expect(result).toMatchObject({
+      permissionDenied: { count: 1, steps: [{ tool: 'Write', summary: '/out/share/today.md', reason: 'user' }] },
+    });
+    expect(isIncompleteCronResult(result)).toBe(true);
+    const { content, metadata } = state.receipts[0].message;
+    expect(content.split('\n')[1]).toBe(resultLine);
+    expect(content).toContain(prose);
+    expect(content).toContain(summaryLine);
+    expect(content).toContain('neo://thread/cron-session');
     expect(metadata?.automation).toMatchObject({ event: 'completed', status: 'completed' });
   });
 

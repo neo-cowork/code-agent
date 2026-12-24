@@ -113,6 +113,12 @@ export const CUA_SCROLL_CHECK = {
   LOOK_TIMEOUT_MS: 3_000,
 } as const;
 
+/** Short, independent deadlines for the read-only coordinate-click checks. */
+export const CUA_POINT_CLICK_CHECK = {
+  LIST_TIMEOUT_MS: 750,
+  ZOOM_TIMEOUT_MS: 1_500,
+} as const;
+
 /** DAG 调度器配置 */
 export const DAG_SCHEDULER = {
   /** 默认超时 */
@@ -650,6 +656,8 @@ export const SUBAGENT_EXECUTION_TIMEOUTS = {
 export const SUBAGENT_COMPLETION_NOTIFICATIONS = {
   /** 完成提醒内联输出最大字符数；超限落盘并只给指针。 */
   INLINE_OUTPUT_LIMIT: 4_096,
+  FILES_WRITTEN_LIMIT: 20,
+  DENIED_STEP_LIMIT: 240,
   /** 批量 idle 唤醒合并窗口，防同一 session 同时完成时多次启动父会话。 */
   IDLE_WAKE_DEBOUNCE: 50,
 } as const;

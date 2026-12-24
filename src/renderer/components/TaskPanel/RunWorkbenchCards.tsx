@@ -7,7 +7,6 @@ import { HumanizedText } from '../HumanizedText';
 import type React from 'react';
 import { useState } from 'react';
 import { BackgroundTaskSchemas } from '@shared/ipc/schemas';
-import { getLongTaskStatusLabel } from '@shared/contract/productClosure';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -363,6 +362,18 @@ export const TaskDashboardSummary = ({
   );
 };
 
+/** The words of the team's launch card and progress panel. */
+function memberStatusLabel(status: SubagentRunView['status'], t: Translations): string {
+  const { states } = t.expert.teamRecord;
+  switch (status) {
+    case 'running': case 'failed': case 'cancelled': return states[status];
+    case 'completed': return t.outcomeWords.completed.badge.label;
+    case 'waiting_approval': return t.taskStatusPanels.runWorkbench.statusWaitingApproval;
+    case 'blocked': return t.taskStatusPanels.runWorkbench.statusBlocked;
+    default: return states.pending;
+  }
+}
+
 export const SubagentRunRows = ({
   subagents,
   onSelect,
@@ -401,7 +412,7 @@ export const SubagentRunRows = ({
         >
           <div className="flex min-w-0 items-center gap-2">
             <span className={`text-[10px] ${subagentStatusClass(agent.status)}`}>
-              {getLongTaskStatusLabel(agent.status)}
+              {memberStatusLabel(agent.status, t)}
             </span>
             <span className="min-w-0 flex-1 truncate text-xs font-medium text-zinc-200">
               {agent.role}

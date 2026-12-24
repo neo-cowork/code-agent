@@ -46,6 +46,7 @@ import { ShareLinkPanel } from './ShareLinkPanel';
 
 interface Props {
   cards: DeliverableCardView[];
+  artifactSessionId?: string;
   className?: string;
   renderCardDetail?: (card: DeliverableCardView) => React.ReactNode;
   /** 过程/参考文件或失败轮次不展示「发布这一版」主按钮（NEO-062 / NEO-088 / NEO-090）。 */
@@ -334,7 +335,7 @@ const CardRow: React.FC<CardRowProps> = ({ card, labels, openCard, runSecondaryA
   );
 };
 
-export const DeliverableCardList: React.FC<Props> = ({ cards, className = 'mt-2', renderCardDetail, allowPublish = true }) => {
+export const DeliverableCardList: React.FC<Props> = ({ cards, artifactSessionId, className = 'mt-2', renderCardDetail, allowPublish = true }) => {
   const { t } = useI18n();
   const deliverableLabels = t.deliverable;
   const openPreview = useAppStore((state) => state.openPreview);
@@ -477,7 +478,7 @@ export const DeliverableCardList: React.FC<Props> = ({ cards, className = 'mt-2'
         undefined,
         {
           label: t.library.viewVersions,
-          onClick: () => openPreview(filePath, { deliverableStatus: publishTarget.card.status }),
+          onClick: () => openPreview(filePath, { deliverableStatus: publishTarget.card.status, ...(artifactSessionId ? { artifactSessionId } : {}) }),
         },
       );
     } catch (error) {
@@ -497,7 +498,7 @@ export const DeliverableCardList: React.FC<Props> = ({ cards, className = 'mt-2'
         {
           const item = workspacePreviewItems.find((candidate) => candidate.id === target.itemId);
           if (item?.file?.path) {
-            openPreview(item.file.path, { deliverableStatus: card.status });
+            openPreview(item.file.path, { deliverableStatus: card.status, ...(artifactSessionId ? { artifactSessionId } : {}) });
             break;
           }
           const content = item?.content?.html
@@ -524,7 +525,7 @@ export const DeliverableCardList: React.FC<Props> = ({ cards, className = 'mt-2'
         }
         break;
       case 'file-preview':
-        openPreview(target.path, { deliverableStatus: card.status });
+        openPreview(target.path, { deliverableStatus: card.status, ...(artifactSessionId ? { artifactSessionId } : {}) });
         break;
       case 'external':
         window.open(target.url, '_blank', 'noopener,noreferrer');

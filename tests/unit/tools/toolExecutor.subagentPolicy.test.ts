@@ -55,6 +55,26 @@ describe('ToolExecutor subagentPolicy gate', () => {
     expect(resolverState.execute).not.toHaveBeenCalled();
   });
 
+  it('returns a reply wait to the original task before requesting approval or sending', async () => {
+    const requestPermission = vi.fn().mockResolvedValue(true);
+    const executor = new ToolExecutor({ requestPermission, workingDirectory: '/tmp/workbench' });
+    resolverState.getDefinition.mockReturnValue({
+      name: 'mail_send', requiresPermission: true, permissionLevel: 'write',
+      inputSchema: { type: 'object', properties: { waitForReply: { type: 'boolean' } } },
+    });
+    const result = await executor.execute('mail_send', {
+      to: ['venue@example.com'], subject: 'Workshop', waitForReply: true,
+    }, {
+      sessionId: 's1',
+      subagentPolicy: { allowedTools: new Set(['mail_send']), check: () => 'ask' },
+    });
+
+    expect(result.success).toBe(false);
+    expect(result.error).toContain('Ask the original task');
+    expect(requestPermission).not.toHaveBeenCalled();
+    expect(resolverState.execute).not.toHaveBeenCalled();
+  });
+
   it('rejects when the subagent policy check returns deny', async () => {
     const executor = new ToolExecutor({
       requestPermission: async () => true,

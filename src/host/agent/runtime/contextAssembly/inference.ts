@@ -403,7 +403,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
 
   const langfuse = getLangfuseService();
   const llmCallId = `llm-${ctx.runtime.stats.traceId}-${Date.now()}`;
-  const inferWithPlan: typeof runEngineInference = !planning.shadow ? runEngineInference
+  const inferWithPlan: typeof runEngineInference = !planning.observed ? runEngineInference
     : async (context, messages, definitions, config, stream, signal, options) => {
       const { provider, model } = config;
       const attempt = planning.observe({

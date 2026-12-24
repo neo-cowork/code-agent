@@ -62,6 +62,8 @@ export interface PreviewTab {
   jumpNonce?: number;
   /** 从产物卡打开时携带的验证结论，只在右侧预览详情中展示。 */
   deliverableStatus?: DeliverableEvidenceStatus;
+  /** Conversation the file was opened from, not the currently focused chat. */
+  artifactSessionId?: string;
 }
 
 // Bridge 回传的元素信息（保持与 shared/livePreview/protocol.ts 中 SelectedElementInfo 同形）
@@ -90,6 +92,8 @@ export type WorkbenchOpenSource = 'user' | 'auto';
 export interface OpenWorkbenchTabOptions {
   source?: WorkbenchOpenSource;
   deliverableStatus?: DeliverableEvidenceStatus;
+  /** Conversation the file was opened from, not the currently focused chat. */
+  artifactSessionId?: string;
   /** Background auto-open creates/refreshes the tab without stealing the active view. */
   activate?: boolean;
 }

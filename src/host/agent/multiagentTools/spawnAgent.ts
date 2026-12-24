@@ -70,6 +70,7 @@ import { aggregateTeamResults } from '../resultAggregator';
 import { isToolWriteReadonlyRole } from '../routingToolPolicy';
 import { checkRoleCapabilityForTask } from '../../routing/roleCapabilityGate';
 import { getSpawnGuard } from '../spawnGuard';
+import { FINDINGS_PROMPT } from '../teamSubmission';
 import { asksHelperToQuestionUser, helperCannotAskUser } from '../helperQuestionIntent';
 import { ASK_USER_QUESTION_TOOL_NAMES } from '../../../shared/constants/tools';
 import type { SubagentExecutionContext } from '../subagentExecutorTypes';
@@ -159,8 +160,9 @@ export async function executeSpawnAgent(
 
 // Execute multiple agents in parallel using the ParallelAgentCoordinator
 interface TeamCheckPlan {
+  division?: { sources: string[]; saveBrief: boolean; hidden: string[] };
   sources: (string | undefined)[];
-  openBrief(text: string): boolean;
+  openBrief(text: string, onVerified?: (itemId: string) => void): boolean;
 }
 
 export async function launchAgentTeam(agents: Array<{ role: string; task: string; name?: string; maxBudget?: number; waitFor?: AgentTask['waitFor']; dependsOn?: string[]; ownedPaths?: string[] }>, context: SubagentExecutionContext, checks?: TeamCheckPlan): Promise<MultiagentExecutionResult> {
@@ -379,18 +381,30 @@ async function executeParallelAgents(
       const reviewer = tasks[index];
       const author = tasks.find(t => t.id === reviewer.dependsOn?.[0]);
       if (!author) throw new Error(TEAM_CHECK_GRAPH_INVALID);
-      author.check = { kind: 'author', source };
+      author.check = { kind: 'author', source, hidden: checks.division?.hidden };
       reviewer.check = { kind: 'review', source, authorId: author.id };
+      if (checks.division) {
+        reviewer.check.additional = checks.division.sources.slice(1).map((label, i) => {
+          const next = tasks.find(t => t.id === reviewer.dependsOn?.[i + 1]);
+          if (!next) throw new Error(TEAM_CHECK_GRAPH_INVALID);
+          next.check = { kind: 'author', source: label, hidden: checks.division?.hidden };
+          return { source: label, authorId: next.id };
+        });
+      }
       reviewer.waitFor = 'handoff';
       lead.dependsOn?.push(reviewer.id);
     });
     for (const task of tasks) {
       const config = getPredefinedAgent(task.role);
       if (!config) throw new Error(TEAM_CHECK_GRAPH_INVALID);
-      task.systemPrompt = String(getAgentPrompt(config));
-      task.tools = task.check?.kind === 'author' ? task.tools.filter(t => t === 'Read') : [];
+      if (checks.division) task.division = checks.division.saveBrief ? 'library' : 'chat';
+      task.systemPrompt = checks.division && task.check?.kind === 'author' ? FINDINGS_PROMPT : String(getAgentPrompt(config));
+      task.tools = task.check?.kind === 'author' && (!checks.division || context.allowedToolNames?.includes('Read'))
+        ? task.tools.filter(t => t === 'Read') : [];
+      // No checked member writes the workspace. The lead's one write is the brief the host saves to the library.
       task.readonly = true;
-      toolReadonlyRoleNames.add(task.role.toLowerCase());
+      if (task.check?.kind === 'lead' && task.division === 'library') toolReadonlyRoleNames.delete(task.role.toLowerCase());
+      else toolReadonlyRoleNames.add(task.role.toLowerCase());
       task.maxBudget = Math.min(TEAM_CHECK_MEMBER_USD, task.maxBudget ?? Infinity, getAgentMaxBudget(config) ?? Infinity);
     }
     validateCheckedGraph(tasks);
@@ -508,7 +522,7 @@ async function executeParallelAgents(
     coordinatorRegistry.finalize(runScope, 'cancelled');
     return {
       success: false,
-      error: reason ? `Parallel launch rejected: ${reason}` : 'Parallel launch rejected by user',
+      error: checks?.division ? 'declined' : reason ? `Parallel launch rejected: ${reason}` : 'Parallel launch rejected by user',
     };
   }
 
@@ -568,7 +582,9 @@ async function executeParallelAgents(
       const definitions = new Map(durableController.getState().taskGraph.map(n => [n.id, n.definition]));
       const outcome = checkedOutcome(tasks.map(t => definitions.get(t.id) ?? t), result.results, wasCancelled);
       const ready = result.success && !!outcome.output;
-      const success = ready && !!outcome.output && checks.openBrief(outcome.output);
+      let itemId: string | undefined;
+      const success = ready && !!outcome.output && checks.openBrief(outcome.output, id => { itemId = id; });
+      if (success && checks.division?.saveBrief && itemId) await durableController.recordBrief?.(itemId);
       if (ready && !success) outcome.reason = 'file';
       compatibility.setTerminalProjection({ cancelled: wasCancelled, result: { ...result, success }, aggregation,
         verification: {

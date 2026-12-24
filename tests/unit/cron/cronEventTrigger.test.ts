@@ -779,7 +779,7 @@ describe('CronEventTrigger', () => {
         expect(h.trigger.getMailSourceIssue(job.id)).toBeUndefined();
 
         listMessages.mockRejectedValueOnce(new Error('Not authorized to send Apple events to Mail. (-1743)'));
-        messages.push(mailMsg(2));
+        messages.push(mailMsg(2, { receivedAtMs: Date.now() }));
         await vi.advanceTimersByTimeAsync(30_000);
         expect(h.trigger.getMailSourceIssue(job.id)).toBe('not-authorized');
         expect(job.enabled).toBe(true);

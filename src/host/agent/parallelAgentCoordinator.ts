@@ -15,6 +15,7 @@
 //   核心能力互不覆盖（Auto 无 DAG，Parallel 无 Auto 的动态生成），强合需引 adapter
 // - Agent Team 状态只经 Durable Run 提交
 // ============================================================================
+import { SubagentCompletionFacts } from './subagentCompletionFacts';
 import { EventEmitter } from 'events';
 import type { SwarmRunScope } from '../../shared/contract/swarm';
 import type { SubagentExecutorPort } from './subagentExecutorPort';
@@ -305,6 +306,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
           );
           if (task.check?.kind === 'review' && taskResult.receipt?.passed === false && !task.previous
             && !this.cancelled && this.durableController) {
+            const returned = (taskResult.reviews ?? [taskResult.receipt]).filter(r => !r.passed);
             taskResult = await correctOnce(taskResult, this.durableController, this.completedTasks, async next => {
               if (next.id === task.id) return this.executeTask(next);
               // The author's own graph node has already ended, so report its second round here.
@@ -313,7 +315,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
               this.emit('task:complete', { taskId: next.id, result });
               return result;
             });
-            executionResults.delete(task.check.authorId);
+            for (const r of returned) executionResults.delete(r.authorId);
           }
           executionResults.set(task.id, taskResult);
           await progressQueue;
@@ -509,6 +511,11 @@ export class ParallelAgentCoordinator extends EventEmitter {
         enhancedPrompt += formatSharedContextForPrompt(this.sharedContext);
       }
 
+      const effectiveWorktreePath = activeWorktree?.worktreePath ?? executionContext.worktreePath;
+      const completionFacts = new SubagentCompletionFacts(
+        effectiveWorktreePath ?? executionContext.cwd,
+        Boolean(effectiveWorktreePath),
+      );
       const executionPromise = executor.execute({
         prompt: resolvedPrompt,
         config: {
@@ -524,6 +531,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
         },
         context: {
           ...executionContext,
+          completionFacts,
           ...(task.check && task.check.kind !== 'author' ? {
             allowedToolNames: [], resolver: { getDefinition: () => undefined },
             forcePermissionHandler: true, permission: { request: async () => false },
@@ -545,6 +553,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
         treeId,
         parentRunId: executionContext.runId,
         background: this.background,
+        completion: { getFacts: () => completionFacts },
         waiterAgentId: this.waiterAgentId,
         parentId: executionContext.spawnParentAgentId,
         slotAcquired: true,
@@ -936,17 +945,21 @@ export class ParallelAgentCoordinator extends EventEmitter {
   }
 
   canReceiveMessage(taskId: string): boolean {
-    return !this.cancelled && !this.taskDefinitions.get(taskId)?.check && this.taskDefinitions.has(taskId) && this.taskDefinitions.get(taskId)?.waitFor !== 'observe'
+    const task = this.taskDefinitions.get(taskId);
+    return !this.cancelled && !!task && (!task.check || (!!task.division && task.check.kind === 'author')) && task.waitFor !== 'observe'
       && !this.completedTasks.has(taskId);
   }
 
-  async reviseScope(id: string, body: string): Promise<void> {
+  async reviseScope(id: string, body: string, divisionOnly = false) {
+    if (divisionOnly && ![...this.taskDefinitions.values()].some(task => task.division)) return false;
     if (!this.executionActive || this.cancelled || !this.durableController?.revise) return;
-    for (const mail of await this.durableController.revise(id, body)) {
+    const delivered = await this.durableController.revise(id, body);
+    for (const mail of delivered) {
       const message = teamMessage(mail);
       this.messageQueues.get(mail.agentId)?.push(message);
       this.wake?.delivered(mail.agentId, message);
     }
+    return delivered.length > 0;
   }
 
   /** ADR-067 D1: only the host mints origin. Treat absent origin as peer input and from as display only. */
@@ -957,6 +970,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
     const runId = scope?.runId ?? this.executionContext?.runId;
     if ((sessionId && origin?.sessionId && origin.sessionId !== sessionId)
       || (runId && origin?.senderKind === 'user' && origin.runId && origin.runId !== runId)) return false;
+    if (this.taskDefinitions.get(taskId)?.division && origin?.senderKind !== 'user') return false;
     if (!this.canReceiveMessage(taskId)) {
       return false;
     }

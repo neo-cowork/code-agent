@@ -19,6 +19,8 @@ import { RoleInitialAvatar } from '../features/expert/RoleInitialAvatar';
 import { Badge } from '../primitives/Badge';
 import { Button } from '../primitives/Button';
 import { TeamHistory } from '../features/swarm/TeamHistory';
+import { useSwarmStore } from '../../stores/swarmStore';
+import { DivisionBrief, DivisionRevision } from './DivisionRevision';
 import { MemberWorktreeBadge, MemberWorktreeReviewButton } from './MemberWorktreeBadge';
 
 type PanelTeam = NonNullable<ReturnType<typeof usePanelRecord>>;
@@ -353,12 +355,20 @@ export const SessionTeamRecordView: React.FC<SessionTeamRecordViewProps> = ({
   }, [highlightedMemberId, highlightedScopeKey, activeTab, teamKey]);
 
   const { progress, record } = team;
+  const activeRunId = useSwarmStore((state) => state.activeRunId);
+  const brief = record?.progress.brief;
+  const briefTitle = brief && progress.titles.get(brief.taskId);
+  // Only the run in progress can still take a new scope.
+  const runId = taskTeamScope(sessionId, progress.members[0]?.member?.record?.runId)?.runId;
+  const revisable = sessionId && record && runId && runId === activeRunId && record.progress.members?.some(member =>
+    member.divisionDuty === 'author' && (member.status === 'prepared' || member.status === 'dispatched'));
   const { counts, taskCounts } = progress;
   const teamMemberKeys = new Set(progress.members.map(row => row.key));
   const extraRows = rows.filter(row => !teamMemberKeys.has(row.key));
 
   const deliveredRows: AgentRow[] = [];
   const activeRows: AgentRow[] = [];
+  const isDivision = record?.progress.members?.some(member => member.divisionDuty);
   const cancelledRows: AgentRow[] = [];
 
   for (const row of progress.members) {
@@ -367,7 +377,8 @@ export const SessionTeamRecordView: React.FC<SessionTeamRecordViewProps> = ({
     const ownedDone = owned.length > 0 && owned.every(item => item.done);
     if (status === 'cancelled') {
       cancelledRows.push(row);
-    } else if ((ownedDone || status === 'completed') && !row.hold && !owned.some(item => item.returns.length > 0)) {
+    } else if ((ownedDone || status === 'completed') && !row.hold && !owned.some(item => item.returns.length > 0)
+      && !(isDivision && owned.some(item => !item.done))) {
       deliveredRows.push(row);
     } else {
       activeRows.push(row);
@@ -826,6 +837,9 @@ export const SessionTeamRecordView: React.FC<SessionTeamRecordViewProps> = ({
           )}
         </div>
       )}
+
+      {briefTitle && <DivisionBrief itemId={brief.itemId} title={briefTitle} />}
+      {revisable && <DivisionRevision key={record.key} sessionId={sessionId} runId={runId} refresh={record.retry} />}
 
       <div
         role="tablist"

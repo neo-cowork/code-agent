@@ -65,9 +65,19 @@ function readActionSuffix(source: string, start: number, limit: number, label: s
   return readActionTarget(repaired) === label ? { end: close + 1, suffix: repaired } : fallback;
 }
 
+// A wake reply can repeat the owning folder in a relative destination.
+// Repair only a direct child with a matching filename, in prose, never code.
+function repairTaskLinks(text: string, folder: string): string {
+  return text.replace(/(?<![!\\])\[([\p{L}\p{N}_. -]+\.[\w]+)\]\((Neo(?:-[\w-]+)?\/(?:Task|任务)_\d{4}_[^/\r\n]+)\/\1\)/gu,
+    (source, file: string, directory: string) =>
+      directory === folder ? `[${file}](./${encodeURIComponent(file)})` : source);
+}
+
 /** Repair malformed destinations in prose, leaving code examples and links alone. */
-export function normalizeFileActionLinks(source: string): string {
-  if (!/`\(!(?:open|preview)[:?)]|\]\(!(?:open|preview)[ \t]/.test(source)) return source;
+export function normalizeFileActionLinks(source: string, workspace?: string | null): string {
+  const folder = workspace?.replace(/\\/g, '/').split('/').slice(-2).join('/');
+  const taskFolder = folder && source.includes(`](${folder}/`) ? folder : null;
+  if (!taskFolder && !/`\(!(?:open|preview)[:?)]|\]\(!(?:open|preview)[ \t]/.test(source)) return source;
 
   let cursor = 0;
   let result = '';
@@ -80,16 +90,26 @@ export function normalizeFileActionLinks(source: string): string {
         if (start === undefined || end === undefined || end <= cursor) return;
         const suffix = /(?<![!\\])\[[^\][\r\n]+\]\(!(?:open|preview)(?=[ \t])/g;
         const prose = source.slice(start, end);
+        // Keep offsets in the original text while repairing links between actions.
+        const appendProse = (until: number) => {
+          const from = Math.max(cursor, start);
+          const text = source.slice(from, until);
+          result += source.slice(cursor, from) + (taskFolder ? repairTaskLinks(text, taskFolder) : text);
+          cursor = until;
+        };
         while (suffix.test(prose)) {
           const targetStart = start + suffix.lastIndex;
+          if (targetStart <= cursor) continue;
           const close = findActionClose(source, targetStart, end, true);
           if (close === undefined) continue;
           const path = source.slice(targetStart, close).trim().replace(escapedDestinationPunctuation, '$1');
           const target = encodeURIComponent(decodeFileActionPath(path)).replace(/\(/g, '%28').replace(/\)/g, '%29');
-          result += source.slice(cursor, targetStart) + ':' + target + ')';
+          appendProse(targetStart);
+          result += ':' + target + ')';
           cursor = close + 1;
           suffix.lastIndex = cursor - start;
         }
+        if (taskFolder) appendProse(end);
         return;
       }
       if (child.type !== 'inlineCode') {
