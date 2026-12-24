@@ -3,13 +3,13 @@ import {
   browserSubmitFallbackExtraWordsZh,
   browserSubmitNonActionPhrasesZh,
   browserSubmitNonActionPrefixesZh,
-  browserSubmitNonActionSuffixesZh,
+  browserSubmitNonActionWholeLabelsZh,
 } from '../i18n/browserSubmitButtonWords';
 
 /**
  * Shared word list for browser click confirmation on submit, publish, sign-up,
  * send, and payment controls. Latin words match on word boundaries; CJK words
- * match as substrings outside known noun/state forms.
+ * match as substrings outside specific unambiguous noun/state forms.
  */
 export const BROWSER_SUBMIT_CLICK_WORDS = {
   latin: [
@@ -39,6 +39,11 @@ export const BROWSER_SUBMIT_FALLBACK_EXTRA_WORDS = {
   cjk: browserSubmitFallbackExtraWordsZh,
 } as const;
 
+/**
+ * Narrow, word-scoped exclusions covering only labels that cannot be read as
+ * performing a submit/publish/send/pay action. Ambiguous verb + object labels
+ * (e.g. "Publish draft", "Send receipt", "Submit records") are never excluded.
+ */
 export const BROWSER_SUBMIT_NON_ACTION_MODIFIERS = {
   latinPrefixes: [
     'view',
@@ -50,77 +55,25 @@ export const BROWSER_SUBMIT_NON_ACTION_MODIFIERS = {
     'filter',
     'sort',
     'browse',
-    'manage',
-    'edit',
-    'next',
-    'previous',
-    'prev',
-    'recent',
-    'latest',
-    'past',
-    'my',
     'already',
   ],
   latinWordPrefixes: {
-    post: ['blog', 'forum', 'social', 'first', 'last', 'this', 'that', 'the', 'a', 'an'],
-    pay: ['base', 'net', 'gross', 'hourly', 'annual', 'monthly', 'weekly', 'total', 'equal'],
+    post: ['next', 'previous', 'prev', 'blog', 'forum', 'social'],
+    pay: ['base', 'net', 'gross', 'hourly', 'annual', 'monthly', 'weekly'],
     register: ['cash'],
   } as Readonly<Record<string, readonly string[]>>,
-  latinSuffixes: [
-    'history',
-    'log',
-    'logs',
-    'record',
-    'records',
-    'status',
-    'state',
-    'settings',
-    'setting',
-    'preferences',
-    'preference',
-    'options',
-    'option',
-    'methods',
-    'method',
-    'list',
-    'lists',
-    'summary',
-    'date',
-    'dates',
-    'time',
-    'policy',
-    'terms',
-    'guide',
-    'help',
-    'faq',
-    'rules',
-    'stats',
-    'statistics',
-    'count',
-    'stub',
-    'stubs',
-    'slip',
-    'slips',
-    'rate',
-    'rates',
-    'period',
-    'periods',
-    'scale',
-    'scales',
-    'receipt',
-    'receipts',
-    'archive',
-    'archives',
-    'draft',
-    'drafts',
-    'template',
-    'templates',
-    'overview',
-    'dashboard',
-    'filter',
-    'search',
-  ],
+  latinWordSuffixes: {
+    pay: [
+      'history', 'method', 'methods', 'status', 'state',
+      'settings', 'setting', 'preferences', 'preference', 'policy', 'terms',
+      'stub', 'stubs', 'slip', 'slips', 'rate', 'rates', 'period', 'periods', 'scale', 'scales',
+    ],
+    checkout: ['history', 'method', 'methods', 'status', 'state', 'settings', 'setting', 'policy', 'terms'],
+    publish: ['history', 'status', 'state', 'settings', 'setting', 'policy'],
+    post: ['history', 'status', 'state', 'settings', 'setting'],
+    register: ['policy', 'terms'],
+  } as Readonly<Record<string, readonly string[]>>,
   cjkPrefixes: browserSubmitNonActionPrefixesZh,
-  cjkSuffixes: browserSubmitNonActionSuffixesZh,
+  cjkWholeLabels: browserSubmitNonActionWholeLabelsZh,
   cjkPhrases: browserSubmitNonActionPhrasesZh,
 } as const;

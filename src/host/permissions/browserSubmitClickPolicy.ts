@@ -35,7 +35,10 @@ const FALLBACK_TEXT_REGEX = new RegExp(
 );
 
 const LATIN_PREFIX_SET = new Set<string>(BROWSER_SUBMIT_NON_ACTION_MODIFIERS.latinPrefixes);
-const LATIN_SUFFIX_SET = new Set<string>(BROWSER_SUBMIT_NON_ACTION_MODIFIERS.latinSuffixes);
+const CJK_WHOLE_LABEL_REGEX = new RegExp(
+  `^(?:${BROWSER_SUBMIT_NON_ACTION_MODIFIERS.cjkWholeLabels.map(escapeRegExp).join('|')})(?:\\.{3}|…)?$`,
+  'u',
+);
 
 function normalizeLabel(value: string | undefined): string {
   return (value ?? '').replace(/\s+/gu, ' ').trim();
@@ -53,8 +56,10 @@ function hasExcludedLatinContext(text: string, start: number, end: number, match
 
   const after = text.slice(end);
   const nextMatch = /^\s*([A-Za-z0-9]+)/u.exec(after);
-  if (nextMatch && LATIN_SUFFIX_SET.has(nextMatch[1].toLowerCase())) {
-    return true;
+  if (nextMatch) {
+    const nextWord = nextMatch[1].toLowerCase();
+    const wordSpecificSuffixes = BROWSER_SUBMIT_NON_ACTION_MODIFIERS.latinWordSuffixes[matchedLower];
+    if (wordSpecificSuffixes?.includes(nextWord)) return true;
   }
 
   return false;
@@ -63,11 +68,6 @@ function hasExcludedLatinContext(text: string, start: number, end: number, match
 function hasExcludedCjkContext(text: string, start: number, end: number): boolean {
   const before = text.slice(0, start);
   if (BROWSER_SUBMIT_NON_ACTION_MODIFIERS.cjkPrefixes.some((prefix) => before.endsWith(prefix))) {
-    return true;
-  }
-
-  const after = text.slice(end);
-  if (BROWSER_SUBMIT_NON_ACTION_MODIFIERS.cjkSuffixes.some((suffix) => after.startsWith(suffix))) {
     return true;
   }
 
@@ -85,6 +85,7 @@ function hasExcludedCjkContext(text: string, start: number, end: number): boolea
 function matchesLiveSubmitActionText(raw: string): boolean {
   const text = normalizeLabel(raw);
   if (!text) return false;
+  if (CJK_WHOLE_LABEL_REGEX.test(text)) return false;
 
   LATIN_ACTION_REGEX.lastIndex = 0;
   let latinMatch: RegExpExecArray | null;
