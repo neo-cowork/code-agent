@@ -117,7 +117,17 @@ export class GoalNoticeJournal {
         },
       } satisfies SystemEventMessageMetadata,
     };
-    this.receiptWrite = this.write(receipt).then(() => this.deps.emit({ type: 'message', data: receipt }));
+    this.receiptWrite = this.write(receipt).then(() => {
+      try {
+        this.deps.emit({ type: 'message', data: receipt });
+      } catch (error) {
+        // Transport failure must not skip AgentLoop's run cleanup. The row can still be reloaded.
+        logger.warn('[AgentLoop] goal notice not emitted', {
+          messageId: receipt.id,
+          reason: error instanceof Error ? error.message : String(error),
+        });
+      }
+    });
   }
 
   /** 回执写入在目标结束时已开工；run 收尾前等它落定，调用方随后关库也不会丢这一行。 */

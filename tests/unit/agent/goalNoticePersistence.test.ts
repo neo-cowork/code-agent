@@ -743,6 +743,23 @@ describe('goal 开始卡与回执落库（真实 AgentLoop.run + 临时 SQLite�
     expect(receiptEvents(events).map((message) => message.id)).toEqual(['goal-end:u-1']);
   });
 
+  it('keeps the completed run and stored receipt when sending the receipt event throws', async () => {
+    const repo = openRepository();
+    const opener = userRow('u-1', GOAL, T0);
+    repo.addMessage(SESSION, opener);
+    await expect(runGoal([opener], {
+      script: 'complete',
+      persist: persistWith(repo),
+      onEvent: (event) => {
+        if (event.type === 'message' && isGoalNoticeRow(event.data)) throw new Error('subscriber unavailable');
+      },
+    })).resolves.toEqual([]);
+    expect(storedCards(rows(reopen())).map(({ kind }) => kind)).toEqual(['start', 'met']);
+    expect(leaf.warn).toHaveBeenCalledWith('[AgentLoop] goal notice not emitted', {
+      messageId: 'goal-end:u-1', reason: 'subscriber unavailable',
+    });
+  });
+
   it('run 返回之前一定等回执落库', async () => {
     let release: () => void = () => {};
     const gate = new Promise<void>((resolve) => { release = resolve; });
