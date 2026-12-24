@@ -76,6 +76,17 @@ interface DoctorCopy {
     degradedSuggestion: string;
     recoveringSuggestion: string;
     unavailableSuggestion: string;
+    details: (usualMs: number, slowerMs: number, failedPct: string, inARow: number) => string;
+  };
+  sandbox: {
+    on: string;
+    off: string;
+    unavailable: string;
+    onDetails: string;
+    offDetails: string;
+    unavailableDetails: string;
+    offSuggestion: string;
+    unavailableSuggestion: string;
   };
   version: {
     updateServiceMissing: string;
@@ -131,6 +142,9 @@ interface DoctorCopy {
     restore: string;
     start: string;
     switchBrowser: string;
+    tabCounts: (connected: number, authorized: number) => string;
+    extensionFound: string;
+    extensionMissing: string;
   };
   environment: {
     folderFound: string;
@@ -152,6 +166,15 @@ interface DoctorCopy {
     restartForMigration: string;
     checkDatabasePermissions: string;
     checkConfigDirAccess: string;
+    backupFound: string;
+    backupMissing: string;
+    integrityPassed: string;
+    integrityFailed: string;
+    integrityNotChecked: string;
+    canSave: string;
+    cannotSave: string;
+    damagedRecords: (count: number) => string;
+    missingColumns: string;
   };
 }
 
@@ -180,7 +203,7 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
       hooksConfigOf: (source) =>
         `${source === 'global' ? '全局' : source === 'project' ? '项目' : source}自动规则配置`,
       appVersion: '应用版本',
-      providerHealthMonitor: 'Provider 健康监控',
+      providerHealthMonitor: '模型服务状态',
     },
     network: {
       noApiKey: '未配置 API Key',
@@ -212,10 +235,22 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
       recovering: '正在恢复',
       unavailable: '不可用',
       unknown: '状态未知',
-      noRuntimeData: '当前后端进程尚无运行时数据（启动/重启后未发起过 API 请求）',
-      degradedSuggestion: '错误率偏高，可观察是否需要切换 provider',
-      recoveringSuggestion: '正在恢复中，连续成功 3 次后恢复正常',
-      unavailableSuggestion: '错误率超过 70%，建议临时切换到其他 provider',
+      noRuntimeData: '还没有可供检查的回复。收到回复后可再检查一次。',
+      degradedSuggestion: '如果回复还是经常失败，可以换一个模型服务。',
+      recoveringSuggestion: '等几次回复成功后，再检查一次。',
+      unavailableSuggestion: '可以先换一个模型服务。',
+      details: (usual, slower, failed, streak) =>
+        `回复通常用时 ${usual} 毫秒，95% 的回复在 ${slower} 毫秒内返回。有 ${failed}% 的请求失败，当前连续失败 ${streak} 次。`,
+    },
+    sandbox: {
+      on: '命令隔离已开启',
+      off: '命令隔离已关闭',
+      unavailable: '命令隔离不可用',
+      onDetails: '命令只能写入工作区和临时文件夹，联网也受到限制。',
+      offDetails: '系统不会隔离命令，应用内的权限设置仍然有效。',
+      unavailableDetails: '系统暂时无法隔离命令，应用内的权限设置仍然有效。',
+      offSuggestion: '如需重新开启，请参阅运行环境帮助。',
+      unavailableSuggestion: '请参阅运行环境帮助，确认这台电脑是否支持命令隔离。',
     },
     version: {
       updateServiceMissing: '更新服务未初始化（命令行模式）',
@@ -273,6 +308,9 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
       restore: '请先恢复随应用提供的浏览器扩展，再启用浏览器连接任务。',
       start: '请在浏览器面板中启动浏览器连接，等扩展连接后再运行诊断。',
       switchBrowser: '请使用支持浏览器连接的版本，或选择隔离的托管浏览器。',
+      tabCounts: (connected, authorized) => `已连接 ${connected} 个标签页，${authorized} 个标签页已获准操作。连接仅在本机进行。`,
+      extensionFound: '已找到随应用提供的浏览器扩展。',
+      extensionMissing: '找不到随应用提供的浏览器扩展。',
     },
     environment: {
       folderFound: '已找到',
@@ -293,7 +331,16 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
       databaseNotReady: '数据库连接尚未初始化，请在应用启动完成后重试诊断',
       restartForMigration: '重启应用以执行数据库迁移；若仍失败，请备份后检查数据库',
       checkDatabasePermissions: '检查数据库文件权限，或删除后让应用重建',
-      checkConfigDirAccess: '检查配置目录的访问权限',
+      checkConfigDirAccess: '检查数据文件夹的访问权限。',
+      backupFound: '已找到备份。',
+      backupMissing: '未找到备份。',
+      integrityPassed: '数据库通过了完整性检查。',
+      integrityFailed: '数据库未通过完整性检查。',
+      integrityNotChecked: '还没有数据库完整性检查记录。',
+      canSave: '可以保存更改。',
+      cannotSave: '暂时无法保存更改。',
+      damagedRecords: (count) => count === 0 ? '近期未发现记录损坏。' : `已连续 ${count} 次发现记录损坏。`,
+      missingColumns: '数据库缺少部分会话信息。',
     },
   },
   en: {
@@ -331,14 +378,26 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
     },
     providerHealth: {
       healthy: 'Healthy',
-      degraded: 'Degraded',
+      degraded: 'Unstable',
       recovering: 'Recovering',
       unavailable: 'Unavailable',
       unknown: 'Unknown',
-      noRuntimeData: 'No runtime data yet (no API request has been made since the app started)',
-      degradedSuggestion: 'Error rate is elevated. Watch it and consider switching provider.',
-      recoveringSuggestion: 'Recovering. It returns to healthy after 3 successful requests in a row.',
-      unavailableSuggestion: 'Error rate is above 70%. Consider switching to another provider for now.',
+      noRuntimeData: 'No replies to check yet. Run the check again after receiving a reply.',
+      degradedSuggestion: 'If replies keep failing, try another model provider.',
+      recoveringSuggestion: 'Check again after a few successful replies.',
+      unavailableSuggestion: 'Try another model provider for now.',
+      details: (usual, slower, failed, streak) =>
+        `Replies usually took ${usual} ms, and 95% arrived within ${slower} ms. ${failed}% of requests failed; ${streak} failed in a row most recently.`,
+    },
+    sandbox: {
+      on: 'Command isolation is on',
+      off: 'Command isolation is off',
+      unavailable: 'Command isolation is unavailable',
+      onDetails: 'Commands can write only to the workspace and temporary folders, and internet access is limited.',
+      offDetails: 'The system does not isolate commands, but your app permissions still apply.',
+      unavailableDetails: 'The system cannot isolate commands right now, but your app permissions still apply.',
+      offSuggestion: 'See runtime help to turn command isolation back on.',
+      unavailableSuggestion: 'See runtime help to check whether this computer supports command isolation.',
     },
     version: {
       updateServiceMissing: 'Update check is not available here (CLI mode)',
@@ -396,6 +455,10 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
       restore: 'Restore the bundled Browser Relay extension before enabling browser tasks.',
       start: 'Start Browser Relay in the browser panel. Run diagnostics again once the extension connects.',
       switchBrowser: 'Use a version with Browser Relay or choose the isolated managed browser.',
+      tabCounts: (connected, authorized) =>
+        `Connected tabs: ${connected}. Tabs approved for use: ${authorized}. Connections stay on this computer.`,
+      extensionFound: 'The browser extension included with the app was found.',
+      extensionMissing: 'The browser extension included with the app could not be found.',
     },
     environment: {
       folderFound: 'Found',
@@ -416,7 +479,18 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
       databaseNotReady: 'The database connection is not ready yet. Run diagnostics again after the app finishes starting.',
       restartForMigration: 'Restart the app to run the database migration. If it still fails, back up and inspect the database.',
       checkDatabasePermissions: 'Check the database file permissions, or delete it and let the app rebuild it.',
-      checkConfigDirAccess: 'Check access permissions on the config folder.',
+      checkConfigDirAccess: 'Check access permissions on the data folder.',
+      backupFound: 'A backup is available.',
+      backupMissing: 'No backups were found.',
+      integrityPassed: 'The database passed its integrity check.',
+      integrityFailed: 'The database did not pass its integrity check.',
+      integrityNotChecked: 'No database integrity check has been recorded yet.',
+      canSave: 'Changes can be saved.',
+      cannotSave: 'Changes cannot be saved right now.',
+      damagedRecords: (count) => count === 0
+        ? 'No recent record damage was detected.'
+        : `Record damage was detected ${count} ${count === 1 ? 'time' : 'times'} in a row.`,
+      missingColumns: 'The database is missing some conversation information.',
     },
   },
 };

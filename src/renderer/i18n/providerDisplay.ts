@@ -2,6 +2,7 @@
 // 英文名来自 shared（注册表 / 模型目录），这里只保存中文界面要保留的原中文名与描述。
 import { PROVIDER_REGISTRY, getProviderDisplayName } from '@shared/constants';
 import { formatDynamicCustomProviderFallback, isDynamicCustomProviderId } from '@shared/modelRuntime';
+import { OS_SANDBOX_DOCTOR_ITEM_NAME } from '@shared/constants/sandbox';
 import type { Language } from './index';
 import { formatLocalizedCustomProviderFallback } from './settingsVocabulary';
 
@@ -85,8 +86,12 @@ export function formatProviderDiagnosticLabel(provider: string, names: ProviderD
   return label === provider ? provider : `${label} (${provider})`;
 }
 
-/** Doctor 连通性项只带注册表默认名（host 不知界面语言）：network 类且名字等于某内置 provider 默认名时，按界面语言本地化。 */
+const sandboxDoctorName = { en: 'Command isolation', zh: '命令隔离' };
+
+/** Localize stable check names and provider identifiers without changing the report. */
 export function localizeDoctorItemName(item: { category: string; name: string }, language: Language): string {
+  if (item.category === 'environment' && item.name === OS_SANDBOX_DOCTOR_ITEM_NAME) return sandboxDoctorName[language];
+  if (item.category === 'provider_health') return resolveProviderLabel(item.name, undefined, language);
   if (item.category !== 'network') return item.name;
   const id = Object.keys(PROVIDER_REGISTRY).find((key) => PROVIDER_REGISTRY[key as keyof typeof PROVIDER_REGISTRY].displayName === item.name);
   return id ? localizeProviderLabel(id, item.name, language) : item.name;

@@ -54,6 +54,7 @@ vi.mock('../../../src/renderer/services/ipcService', () => {
 
 const system = vi.hoisted(() => ({
   exists: vi.fn(), stat: vi.fn(), db: vi.fn(), readonly: vi.fn(), integrity: vi.fn(),
+  backup: vi.fn(), ledger: vi.fn(),
   sandbox: vi.fn(), healthMap: vi.fn(), paths: vi.fn(), parse: vi.fn(), read: vi.fn(),
 }));
 vi.mock('fs', async (original) => {
@@ -66,8 +67,8 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
   getDatabase: () => ({ getDb: system.db, isDegradedMode: system.readonly }),
 }));
 vi.mock('../../../src/host/services/core/database/integrityGate', () => ({ describeIntegrityCheckStatus: system.integrity }));
-vi.mock('../../../src/host/services/core/database/ledgerCorruptionMonitor', () => ({ getLedgerCorruptionStreak: () => 0 }));
-vi.mock('../../../src/host/services/infra/dbBackup', () => ({ describeBackupStatus: () => 'ok' }));
+vi.mock('../../../src/host/services/core/database/ledgerCorruptionMonitor', () => ({ getLedgerCorruptionStreak: system.ledger }));
+vi.mock('../../../src/host/services/infra/dbBackup', () => ({ describeBackupStatus: system.backup }));
 vi.mock('../../../src/host/sandbox/probe', () => ({ probeOsSandbox: system.sandbox }));
 vi.mock('../../../src/host/hooks/configParser', () => ({
   getHooksConfigPaths: system.paths, parseHooksConfig: system.parse,
@@ -88,6 +89,12 @@ async function hookChecks() {
     expect(pair.map(item => item.status)).toEqual([status, status]);
     items.push(...pair);
   }
+  system.paths.mockReturnValue({ global: [], project: [{ path: '/home/example/.claude/settings.json', type: 'settings-json', priority: 1 }] });
+  system.read.mockResolvedValue('{}');
+  system.parse.mockResolvedValue([]);
+  const [, project] = await checkHooksConfig('.');
+  expect(project.details).toBe('/home/example/.claude/settings.json');
+  items.push(project);
   return items;
 }
 
@@ -109,6 +116,10 @@ async function environmentChecks() {
   }
   expect(environment.map(item => item.status)).toEqual(['pass', 'fail', 'pass', 'warn', 'warn', 'warn']);
 
+  system.db.mockReset();
+  system.readonly.mockReset();
+  system.backup.mockReturnValue('ok');
+  system.ledger.mockReturnValue(0);
   system.exists.mockReturnValue(false);
   const config = [checkConfigDir()];
   const disk = [await checkDiskUsage()];
@@ -134,18 +145,21 @@ async function environmentChecks() {
   expect(disk.map(item => item.status)).toEqual(['pass', 'pass', 'warn']);
   expect(database.map(item => item.status)).toEqual(['warn', 'warn', 'fail', 'pass', 'warn', 'warn', 'fail']);
   for (const item of [...config, ...disk, ...database]) {
-    expect(item.details).toContain('diagnostic-data');
+    expect(item.category === 'config' ? item.details : item.rawDetails).toContain('diagnostic-data');
     expect(formatDoctorMessage(item)).toContain(item.message);
     expect(item.message).not.toMatch(/diagnostic-data|quick_check|ledger_corrupt|backups|mode /);
   }
   expect(formatDoctorMessage(config[1])).toContain('diagnostic-data');
-  expect(formatDoctorMessage(database[2])).toContain('sessions schema missing: id, title, is_deleted, is_archived');
-  expect(formatDoctorMessage(database[3])).toContain('ledger_corrupt 0');
+  expect(database[2].rawDetails).toContain('sessions schema missing: id, title, is_deleted, is_archived');
+  expect(database[3].rawDetails).toContain('ledger_corrupt 0');
+  expect(formatDoctorMessage(database[2])).toContain(doctorCopy().environment.missingColumns);
+  expect(formatDoctorMessage(database[6])).toContain('access denied');
+  expect(formatDoctorMessage(disk[2])).toContain('access denied');
   const copy = doctorCopy().environment;
   expect(database.slice(3, 6).map(item => item.message)).toEqual(
     [copy.normal, copy.readOnly, copy.needsRepair].map(label => `0.0 MB · ${label}`),
   );
-  expect(database[3].details).toContain('backups ok · quick_check ok · mode normal · ledger_corrupt 0');
+  expect(database[3].rawDetails).toContain('backups ok · quick_check ok · mode normal · ledger_corrupt 0');
   return { environment, config, disk, database };
 }
 
@@ -153,7 +167,7 @@ function healthChecks() {
   system.healthMap.mockReturnValueOnce(new Map());
   const items = checkProviderHealth();
   const statuses = ['healthy', 'degraded', 'recovering', 'unavailable', 'unknown'];
-  system.healthMap.mockReturnValue(new Map(statuses.map((status, index) => [`service-${index}`, {
+  system.healthMap.mockReturnValue(new Map(statuses.map((status, index) => [index === 0 ? 'xiaomi' : `service-${index}`, {
     status, errorRate: 0, consecutiveErrors: 0, latencyP50: 1, latencyP95: 2,
   }])));
   items.push(...checkProviderHealth());
@@ -166,8 +180,11 @@ function healthChecks() {
     }
   }
   expect(items).toHaveLength(16);
-  expect(formatDoctorMessage(items[1])).toContain('p50 1ms · err 0.0%');
-  expect(formatDoctorMessage(items[6])).toContain('protocol 2.2 · 0 connection(s), 0 active lease(s)');
+  expect(items[0].rawDetails).toBe(`backendPid=${process.pid}`);
+  expect(items[1].rawDetails).toBe(`healthy · p50 1ms · err 0.0%\nconsecutiveErrors=0, p95=2ms, backendPid=${process.pid}`);
+  expect(items[6].rawDetails).toContain('protocol 2.2 · 0 connection(s), 0 active lease(s)');
+  expect(items[12].details).toBe('relay error');
+  expect(items[1].name).toBe('xiaomi');
   return items;
 }
 
@@ -220,6 +237,43 @@ it('keeps the English version failure inline without duplicating the cause', asy
 });
 
 afterEach(cleanup);
+
+it.each(['en', 'zh'] as const)('keeps support data out of readable checks and text reports (%s)', async (language) => {
+  updates.language.mockReturnValue(language);
+  try {
+    const health = healthChecks();
+    const checks = await environmentChecks();
+    expect(localizeDoctorItemName(health[1], language)).toBe(language === 'en' ? 'Xiaomi MiMo' : '小米 MiMo');
+    const plain = /healthy ·|p50|p95|err 0|consecutiveErrors|backendPid|quick_check|ledger_corrupt|active lease|protocol 2|rollout|OS_SANDBOX_ENABLED/;
+    for (const item of [...health, ...checks.database, ...checks.disk, ...checks.environment.slice(2)]) {
+      const visible = [localizeDoctorItemName(item, language), item.message, item.details, item.suggestion, formatDoctorMessage(item)].join('\n');
+      expect(visible).not.toMatch(plain);
+      if (language === 'en') expect(visible).not.toMatch(/\p{Script=Han}/u);
+      expect(item.rawDetails).toBeTruthy();
+    }
+    expect(checks.environment[2].rawDetails).toContain('rollout: strict');
+    expect(checks.environment[3].rawDetails).toContain('disabled by OS_SANDBOX_ENABLED=false');
+    expect(checks.environment[4].rawDetails).toContain('probe failed');
+    expect(checks.environment[5].rawDetails).toContain('unavailable · linux');
+    system.stat.mockResolvedValue({ size: 1024 });
+    system.integrity.mockReturnValue('never');
+    system.backup.mockReturnValue('none');
+    const newDatabase = await checkDatabase();
+    expect(newDatabase.status).toBe('pass');
+    expect(newDatabase.details).toContain(doctorCopy().environment.backupMissing);
+    expect(newDatabase.details).toContain(doctorCopy().environment.integrityNotChecked);
+    expect(newDatabase.rawDetails).toContain('backups none · quick_check never');
+    system.integrity.mockReturnValue('unrecoverable');
+    system.ledger.mockReturnValue(4);
+    const damagedDatabase = await checkDatabase();
+    expect(damagedDatabase.status).toBe('warn');
+    expect(damagedDatabase.details).toContain(doctorCopy().environment.integrityFailed);
+    expect(damagedDatabase.details).toContain(doctorCopy().environment.damagedRecords(4));
+    expect(damagedDatabase.rawDetails).toContain('quick_check unrecoverable · mode normal · ledger_corrupt 4');
+  } finally {
+    updates.language.mockReturnValue('zh');
+  }
+});
 
 const sentinel = '987654';
 const rawError = 'Connection refused';
@@ -357,7 +411,7 @@ it('renders every Chinese doctor field without ordinary English words', async ()
   const copy = doctorCopy();
   for (const group of Object.values(copy)) {
     for (const leaf of Object.values(group)) {
-      const text = typeof leaf === 'function' ? leaf(leaf === copy.quickModel.callFailed ? 'not_configured' : sentinel, sentinel, sentinel) : leaf;
+      const text = typeof leaf === 'function' ? leaf(leaf === copy.quickModel.callFailed ? 'not_configured' : sentinel, sentinel, sentinel, sentinel) : leaf;
       items.push({ category: 'mcp', status: 'warn', name: text, message: text, suggestion: text });
     }
   }
@@ -397,26 +451,28 @@ it('renders every Chinese doctor field without ordinary English words', async ()
       const button = row.querySelector('button')!;
       if ((item.suggestion || item.details) && item.status !== 'fail') fireEvent.click(button);
       const [name, message] = Array.from(button.children[1].children, el => el.textContent ?? '');
-      // Separate OS sandbox stable-ID ticket: GeneralSettings still matches the name and 'disabled'.
-      const sandbox = category === 'environment' && item.name === OS_SANDBOX_DOCTOR_ITEM_NAME;
+      if (item.name === OS_SANDBOX_DOCTOR_ITEM_NAME) expect(name).toBe('命令隔离');
       const label = localizeDoctorItemName(item, 'zh');
       const identifier = (category === 'network' && Object.values(PROVIDER_REGISTRY).some(p => p.displayName === item.name))
         || (category === 'mcp' && ['memory-kv', 'git'].includes(item.name))
         || (category === 'provider_health' && system.healthMap().has(item.name));
-      if (!sandbox) checkField(name, label, identifier ? label : undefined);
+      checkField(name, label, identifier ? label : undefined);
       const mismatch = item.probeHttpStatus
         ? zh.settings.providerDoctor.probeAuthMismatch.replace('{status}', String(item.probeHttpStatus))
         : undefined;
-      if (!sandbox) checkField(message, mismatch ?? item.message);
+      checkField(message, mismatch ?? item.message);
       if (item.suggestion) {
         // The UI prefix is separate from the host field, including for English-only suggestions.
         const suggestion = row.children[1].querySelector('div')!.textContent ?? '';
         const prefix = zh.settings.providerDoctor.suggestionPrefix;
         expect(suggestion.startsWith(prefix)).toBe(true);
-        if (!sandbox) checkField(suggestion.slice(prefix.length), item.suggestion);
+        checkField(suggestion.slice(prefix.length), item.suggestion);
       }
-      // Only raw details bypass the language check. Preserve them byte for byte.
-      if (item.details) expect(row.querySelector('pre')?.textContent).toBe(mismatch ?? item.details);
+      if (item.details) {
+        const expectedDetails = item === other.hooks.at(-1) ? '~/.claude/settings.json' : item.details;
+        expect(row.querySelector('pre')?.textContent).toBe(mismatch ?? expectedDetails);
+      }
+      if (item.rawDetails && item.rawDetails !== item.details) expect(row.textContent).not.toContain(item.rawDetails);
     });
     return rows;
   }

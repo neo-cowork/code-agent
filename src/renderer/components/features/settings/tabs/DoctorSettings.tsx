@@ -44,6 +44,7 @@ import {
   type DoctorStatus,
 } from '../../../../types/doctor';
 import { runDoctorFix } from '../../../../utils/doctorFixActions';
+import { foldHomePrefixForDisplay } from '../../../../utils/formatPathForDisplay';
 import { interpolatePlural } from '../../../../i18n/interpolate';
 
 // ============================================================================
@@ -147,7 +148,7 @@ const DoctorItemRow: React.FC<{
           )}
           {item.details && (
             <pre className="text-xs text-zinc-400 bg-zinc-800/60 rounded p-2 whitespace-pre-wrap break-all">
-              {item.probeHttpStatus ? message : item.details}
+              {item.probeHttpStatus ? message : foldHomePrefixForDisplay(item.details)}
             </pre>
           )}
         </div>

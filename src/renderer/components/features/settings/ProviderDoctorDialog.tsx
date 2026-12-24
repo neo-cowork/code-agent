@@ -27,6 +27,7 @@ import ipcService from '../../../services/ipcService';
 import { toast } from '../../../hooks/useToast';
 import { useI18n } from '../../../hooks/useI18n';
 import { localizeDoctorItemName } from '../../../i18n/providerDisplay';
+import { foldHomePrefixForDisplay } from '../../../utils/formatPathForDisplay';
 import { formatDateTime } from '../../../utils/formatDateTime';
 
 // ============================================================================
@@ -177,7 +178,7 @@ const DoctorItemRow: React.FC<{
           )}
           {item.details && (
             <pre className="text-xs text-zinc-400 bg-zinc-800/60 rounded p-2 whitespace-pre-wrap break-all">
-              {item.probeHttpStatus ? message : item.details}
+              {item.probeHttpStatus ? message : foldHomePrefixForDisplay(item.details)}
             </pre>
           )}
         </div>

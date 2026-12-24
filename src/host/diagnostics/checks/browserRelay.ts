@@ -31,12 +31,14 @@ export function checkBrowserRelay(
   const { names, browserRelay: copy } = doctorCopy();
   const installed = extensionAvailable(state, pathExists);
   const protocol = `protocol ${BROWSER_RELAY_PROTOCOL_VERSION_V2}`;
-  const tabSummary = `${state.connectedTabCount || 0} connection(s), ${state.attachedTabCount || 0} active lease(s)`;
+  const connected = state.connectedTabCount ?? 0;
+  const attached = state.attachedTabCount ?? 0;
+  const tabSummary = `${connected} connection(s), ${attached} active lease(s)`;
   const manifest = installed ? 'Packaged extension manifest found.' : 'Packaged extension manifest not found.';
   const base = {
     category: 'provider_health' as const,
     name: names.browserRelay,
-    details: protocol,
+    rawDetails: protocol,
     includeDetailsInText: true,
   };
 
@@ -45,7 +47,8 @@ export function checkBrowserRelay(
       ...base,
       status: installed ? 'pass' : 'warn',
       message: copy.connected,
-      details: `${protocol} · ${tabSummary}\nPairing is local-only; every tab requires an explicit owner/domain/action/time-scoped lease.`,
+      details: copy.tabCounts(connected, attached),
+      rawDetails: `${protocol} · ${tabSummary}\nPairing is local-only; every tab requires an explicit owner/domain/action/time-scoped lease.`,
       ...(!installed ? {
         suggestion: copy.reinstall,
         fix: { code: DOCTOR_FIX_CODES.OPEN_BROWSER_RELAY_SETTINGS },
@@ -54,11 +57,13 @@ export function checkBrowserRelay(
   }
 
   if (state.status === 'error') {
+    const cause = safeRelayError(state.lastError) || safeRelayError(state.reason);
     return [{
       ...base,
       status: 'fail',
       message: copy.error,
-      details: [protocol, safeRelayError(state.lastError) || safeRelayError(state.reason)].filter(Boolean).join('\n'),
+      details: cause,
+      rawDetails: [protocol, cause].filter(Boolean).join('\n'),
       suggestion: copy.reload,
       fix: { code: DOCTOR_FIX_CODES.OPEN_BROWSER_RELAY_SETTINGS },
     }];
@@ -69,7 +74,8 @@ export function checkBrowserRelay(
       ...base,
       status: 'warn',
       message: copy.listening,
-      details: `${protocol}\n${manifest}`,
+      details: installed ? copy.extensionFound : copy.extensionMissing,
+      rawDetails: `${protocol}\n${manifest}`,
       suggestion: installed
         ? copy.pair
         : copy.restore,
@@ -82,7 +88,8 @@ export function checkBrowserRelay(
       ...base,
       status: 'warn',
       message: copy.stopped,
-      details: `${protocol}\n${manifest}`,
+      details: installed ? copy.extensionFound : copy.extensionMissing,
+      rawDetails: `${protocol}\n${manifest}`,
       suggestion: copy.start,
       fix: { code: DOCTOR_FIX_CODES.OPEN_BROWSER_RELAY_SETTINGS },
     }];
