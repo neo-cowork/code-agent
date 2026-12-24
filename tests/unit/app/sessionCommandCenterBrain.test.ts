@@ -912,13 +912,10 @@ describe('NEO-005/006/064/072/068 creative task routing and standalone execution
     expect(afterRoleFace).toContain('Browser');
 
     const { getDeferredToolsToPreloadForTurn } = await import('../../../src/host/agent/runtime/contextAssembly/deferredToolPreload');
-    const { TurnState } = await import('../../../src/host/agent/runtime/turnState');
-    const preloadTurn = TurnState.forTest();
-    preloadTurn.runUserPrompt = prompt;
     const preloaded = getDeferredToolsToPreloadForTurn({
       enableToolDeferredLoading: true,
       messages: [{ id: 'u-alone', role: 'user', content: prompt, timestamp: 1 }],
-      turn: preloadTurn,
+      turn: TurnState.forTest(),
       allowedToolNames: afterRoleFace,
       foregroundToolFace: true,
     });
