@@ -10,6 +10,12 @@ import { resolve } from 'node:path';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+vi.unmock('better-sqlite3');
+import Database from 'better-sqlite3';
+import { applySchema } from '../../../src/host/services/core/database/schema';
+import { PermissionDecisionRepository } from '../../../src/host/services/core/repositories/PermissionDecisionRepository';
+import { projectResolvedParkedApprovals } from '../../../src/host/services/sessionAutomation/resolvedParkedApprovalReceipts';
+
 const invokeMock = vi.hoisted(() => vi.fn());
 const getExecutionsMock = vi.hoisted(() => vi.fn());
 const listParkedApprovalsMock = vi.hoisted(() => vi.fn());
@@ -96,6 +102,43 @@ const cronRunSession: Partial<SessionWithMeta> & { id: string } = {
   messageCount: 2,
   turnCount: 1,
 };
+
+it.each([
+  ['zh', ['已批准 · 保存到记忆', '已拒绝 · Acme Crm · 外部工具', '已批准 · 写入金山文档', '已批准 · npm run build', '已拒绝 · work/weekly-summary.md']],
+  ['en', ['Approved · Save to memory', 'Rejected · Acme Crm · External tool', 'Approved · Write to Kingsoft Docs', 'Approved · npm run build', 'Rejected · work/weekly-summary.md']],
+] as const)('renders ledger receipts from real SQLite in %s', async (language, expected) => {
+  const db = new Database(':memory:');
+  const previousLanguage = useAppStore.getState().language;
+  try {
+    applySchema(db, { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() } as never);
+    const repo = new PermissionDecisionRepository(db);
+    const inputs = [
+      { toolName: 'MemoryWrite', summary: '', allow: true },
+      { toolName: 'mcp__acme-crm__close_deal', summary: 'mcp__acme-crm__close_deal', allow: false },
+      { toolName: 'McpUnified', summary: 'mcp__kdocs__sheet.update_range_data', allow: true },
+      { toolName: 'Bash', summary: 'npm run build', allow: true },
+      { toolName: 'Write', summary: 'work/weekly-summary.md', allow: false },
+    ];
+    inputs.forEach(({ toolName, summary, allow }, index) => repo.append({
+      sessionId: cronRunSession.id, toolName, summary, reason: 'user', durationMs: 1, recordedAt: index + 1,
+      finalOutcome: allow ? 'allow' : 'deny', historyOutcome: allow ? 'ask-approved' : 'ask-denied',
+    }));
+    listResolvedParkedApprovalsMock.mockResolvedValue(projectResolvedParkedApprovals(repo.getBySession(cronRunSession.id)));
+    useAppStore.setState({ language });
+    showSession(cronRunSession);
+    const view = render(<CronRunSessionStatusBar sessionId={cronRunSession.id} />);
+    const lines = await view.findAllByTestId('cron-run-approval-receipt');
+    expect(lines.map(line => line.textContent)).toEqual(expected);
+    expect(view.container.textContent).not.toContain('mcp__');
+    const details = view.container.querySelector<HTMLDetailsElement>('details');
+    expect(details?.open).toBe(false);
+    expect(details?.querySelector('code')?.textContent).toBe('close_deal');
+    view.unmount();
+  } finally {
+    db.close();
+    useAppStore.setState({ language: previousLanguage });
+  }
+});
 
 beforeEach(() => {
   vi.clearAllMocks();
@@ -224,8 +267,8 @@ describe('CronRunSessionStatusBar（组件）', () => {
     showSession(cronRunSession);
     getExecutionsMock.mockResolvedValue([makeExecution({ status: 'completed', duration: 1_000 })]);
     listResolvedParkedApprovalsMock.mockResolvedValue([
-      { id: 11, decision: 'approved', summary: 'npm run build', resolvedAt: 10_000 },
-      { id: 12, decision: 'rejected', summary: 'rm temp.log', resolvedAt: 11_000 },
+      { id: 11, decision: 'approved', toolName: 'Bash', summary: 'npm run build', resolvedAt: 10_000 },
+      { id: 12, decision: 'rejected', toolName: 'Bash', summary: 'rm temp.log', resolvedAt: 11_000 },
     ]);
 
     const view = render(<CronRunSessionStatusBar sessionId="session-1" />);

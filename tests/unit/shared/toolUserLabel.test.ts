@@ -72,7 +72,7 @@ describe('toolUserLabel', () => {
   });
   it('连接器工具给连接器名，外部工具给「外部工具」，未知给「操作」', () => {
     expect(toolUserLabel('mail_send')).toContain('邮件');
-    expect(toolUserLabel('mcp__feishu__sendMessage')).toBe('外部工具'); // 目录里没有的 MCP server 仍是中性词
+    expect(toolUserLabel('mcp__feishu__sendMessage')).toBe('Feishu · 外部工具'); // 未登记的服务只显示服务名和中性标签
     expect(toolUserLabel('some_internal_tool_v2')).toBe('操作');
     expect(toolUserLabel(undefined)).toBe('操作');
   });
@@ -85,7 +85,7 @@ describe('toolUserLabel', () => {
   });
   it('英文界面给英文动作名', () => {
     expect(toolUserLabel('Bash', 'en')).toBe('Run command');
-    expect(toolUserLabel('mcp__x__y', 'en')).toBe('External tool');
+    expect(toolUserLabel('mcp__x__y', 'en')).toBe('X · External tool');
     expect(toolUserLabel('some_internal_tool_v2', 'en')).toBe('Action');
     expect(toolUserLabel('Grep')).toBe('搜索内容');
   });

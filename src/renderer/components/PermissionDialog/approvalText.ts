@@ -1,21 +1,20 @@
-import { catalogConnectorToolPhrase } from '@shared/utils/catalogConnectorToolLabel';
-import { formatMcpServerName, getKnownMcpServerName, parseMcpToolName } from '../../utils/mcpServerLabel';
-import type { Translations } from '../../i18n';
+import type { ResolvedParkedApprovalReceipt } from '@shared/contract/sessionAutomation';
+import { resolveToolUserLabel, toolUserLabel } from '@shared/utils/toolUserLabel';
 import { formatFilePath, type ApprovalPathContext } from './utils';
 
-/** Connectors Neo can classify read as an action (「写入金山文档」); any other server as `Server / tool`. */
-export function approvalMcpLabel(
-  tool: string,
-  { catalogConnectors }: Translations['receiptPresentation']['humanToolLabels'],
-  language: 'zh' | 'en',
-): string | undefined {
-  const phrase = catalogConnectorToolPhrase(tool, language);
-  if (phrase) return phrase;
-  const parsed = parseMcpToolName(tool);
-  if (!parsed?.tool) return undefined;
-  const catalogName = Object.hasOwn(catalogConnectors, parsed.server) ? catalogConnectors[parsed.server] : undefined;
-  const server = getKnownMcpServerName(parsed.server) ?? catalogName ?? formatMcpServerName(parsed.server);
-  return `${server} / ${parsed.tool}`;
+export function approvalMcpLabel(tool: string, language: 'zh' | 'en'): string | undefined {
+  return tool.trim().startsWith('mcp_') ? toolUserLabel(tool, language) : undefined;
+}
+
+export function resolvedApprovalLabel({ toolName, summary }: ResolvedParkedApprovalReceipt, language: 'zh' | 'en'): string {
+  const text = summary.trim();
+  if (!text || text === toolName) return toolUserLabel(toolName, language);
+  // Some older ledger rows stored a bare tool ID instead of a target. Never
+  // rewrite a substring: commands, paths and user-written targets are literal.
+  if (/^[\w-]+$/.test(text) || text.startsWith('mcp_') && /^[\w.-]+$/.test(text)) {
+    return resolveToolUserLabel(text, language) ?? text;
+  }
+  return text;
 }
 
 // Consume URLs whole so their query parameters cannot be mistaken for local paths.

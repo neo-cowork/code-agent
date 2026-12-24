@@ -19,7 +19,8 @@ export function projectResolvedParkedApprovals(
     return [{
       id: decision.id,
       decision: resolvedDecision,
-      summary: decision.summary?.trim() || decision.toolName,
+      toolName: decision.toolName,
+      summary: decision.summary?.trim() ?? '',
       resolvedAt: decision.recordedAt,
     }];
   });

@@ -1,7 +1,7 @@
 import { internalText } from './i18n/internalText';
 import { currentTaskFolderLabel, readLimitInstruction } from './i18n/toolParamLabels';
 import { resolveSkillName } from './resolveSkillName';
-import { toolUserLabel } from './utils/toolUserLabel';
+import { resolveToolUserLabel, toolUserLabel } from './utils/toolUserLabel';
 import leakPatterns from './internalTextLeakPatterns.json';
 import {
   detectInternalTextLeaks, CATALOG_SLUG_GLOBAL_RE,
@@ -25,54 +25,6 @@ export interface HumanizedInternalTextResult {
   detectedFormats: InternalTextFormat[];
   collapseIntoDetails?: CollapseIntoDetailsInstruction;
 }
-
-const INTERNAL_TOOL_LABELS: Record<string, { zh: string; en: string }> = {
-  ReadDocument: { zh: '读取文档', en: 'Read document' },
-  read_pdf: { zh: '读取文档', en: 'Read document' },
-  ListDirectory: { zh: toolUserLabel('listdirectory', 'zh'), en: toolUserLabel('listdirectory', 'en') },
-  read_file: { zh: toolUserLabel('read', 'zh'), en: toolUserLabel('read', 'en') },
-  write_file: { zh: toolUserLabel('write', 'zh'), en: toolUserLabel('write', 'en') },
-  edit_file: { zh: toolUserLabel('edit', 'zh'), en: toolUserLabel('edit', 'en') },
-  list_directory: { zh: '查看目录', en: 'List directory' },
-  web_fetch: { zh: toolUserLabel('webfetch', 'zh'), en: toolUserLabel('webfetch', 'en') },
-  todo_write: { zh: '更新待办清单', en: 'Update checklist' },
-  spawn_agent: { zh: '启动协作助手', en: 'Start helper' },
-  agent_message: { zh: '发送协作消息', en: 'Send helper message' },
-  delegate_task: { zh: '委派子任务', en: 'Delegate subtask' },
-  declare_deliverables: { zh: '列出交付文件', en: 'List deliverables' },
-  library_add: { zh: toolUserLabel('library_add', 'zh'), en: toolUserLabel('library_add', 'en') },
-  meeting_records: { zh: '查看会议记录', en: 'View meeting records' },
-  schedule_task: { zh: '安排定时任务', en: 'Schedule a task' },
-  sleep_until: { zh: toolUserLabel('sleep_until', 'zh'), en: toolUserLabel('sleep_until', 'en') },
-  task_create: { zh: toolUserLabel('task_create', 'zh'), en: toolUserLabel('task_create', 'en') },
-  task_update: { zh: toolUserLabel('task_update', 'zh'), en: toolUserLabel('task_update', 'en') },
-  wake_on: { zh: toolUserLabel('wake_on', 'zh'), en: toolUserLabel('wake_on', 'en') },
-  wake_on_event: { zh: toolUserLabel('wake_on_event', 'zh'), en: toolUserLabel('wake_on_event', 'en') },
-  task_status: { zh: '查看任务进度', en: 'Check task status' },
-  steer_task: { zh: '调整任务方向', en: 'Steer task' },
-  cancel_task: { zh: '停止任务', en: 'Stop task' },
-  memory_store: { zh: '保存记忆', en: 'Save memory' },
-  memory_search: { zh: toolUserLabel('memorysearch', 'zh'), en: toolUserLabel('memorysearch', 'en') },
-  tool_search: { zh: '查找可用工具', en: 'Find available tools' },
-  computer_use: { zh: '操作桌面界面', en: 'Control desktop screen' },
-  browser_action: { zh: '操作浏览器', en: 'Control browser' },
-  plan_update: { zh: '更新执行计划', en: 'Update plan' },
-  plan_read: { zh: '查看执行计划', en: 'Read plan' },
-  findings_write: { zh: '记录关键发现', en: 'Record findings' },
-  AskUserQuestion: { zh: '向你确认问题', en: 'Ask a clarifying question' },
-  NotebookEdit: { zh: '编辑笔记本', en: 'Edit notebook' },
-  MultiEdit: { zh: '批量编辑文件', en: 'Batch-edit files' },
-  ToolSearch: { zh: '查找可用工具', en: 'Find available tools' },
-  AgentSpawn: { zh: '启动协作助手', en: 'Start helper' },
-  TaskManager: { zh: '管理后台任务', en: 'Manage background tasks' },
-  delegate_session: { zh: '转交到另一个会话', en: 'Hand off to another chat' },
-  list_session_candidates: { zh: '查找可转交的会话', en: 'Find chats to hand off to' },
-  delegate_existing: { zh: '转交到已有会话', en: 'Hand off to an existing chat' },
-  create_new: { zh: '新建会话', en: 'Create a new chat' },
-  candidateSetId: { zh: '候选会话', en: 'candidate chats' },
-  MemoryRead: { zh: '读取记忆', en: 'Read memory' },
-  Glob: { zh: '按名称查找文件', en: 'Find files by name' },
-};
 
 interface EnglishStatePattern {
   regex: RegExp;
@@ -274,26 +226,25 @@ export function collapseInternalDirectoryPaths(text: string): string {
   return out + text.slice(cursor);
 }
 
-function humanizeMcpToolName(rawName: string, lang: InternalTextLanguage): string {
-  const parts = rawName.replace(/^mcp__/, '').split('__').filter(Boolean);
-  const tail = parts[parts.length - 1] || rawName;
-  const readableTail = tail.replace(/[_-]+/g, ' ').trim();
-  return internalText[lang].plugin(readableTail);
-}
-
 function humanizeToolToken(token: string, lang: InternalTextLanguage): string {
   // Joined alternatives can share one label, so name it once.
-  if (token.includes('/')) {
-    return [...new Set(token.split('/').map((name) => humanizeToolToken(name, lang)))].join(' / ');
-  }
-  const known = INTERNAL_TOOL_LABELS[token];
-  if (known) {
-    return known[lang];
-  }
-  if (token.startsWith('mcp__')) {
-    return humanizeMcpToolName(token, lang);
-  }
-  return token;
+  return [...new Set(token.split('/').map((name) => resolveToolUserLabel(name, lang) ?? name))].join(' / ');
+}
+
+// URLs are consumed whole (including query strings); shell snippets are literal.
+// Backticks alone do not imply shell: internal identifiers are often quoted that way.
+const LITERAL_TOOL_TEXT = /\b[A-Za-z][A-Za-z\d+.-]*:\/\/[^\s<>"'`]+|```(?:sh|bash|zsh|shell|fish|SH|BASH|ZSH|SHELL|FISH)\b[\s\S]*?```|`[^`\r\n]+`|^[ \t]*\$[ \t]+[^\r\n]*/;
+
+function replaceToolNamesInProse(text: string, lang: InternalTextLanguage): string {
+  const spans = new RegExp(`${LITERAL_TOOL_TEXT.source}|${INTERNAL_TOOL_GLOBAL_RE.source}`, 'gm');
+  return text.replace(spans, (token) => {
+    if (token.includes('://') || token.startsWith('```') || token.trimStart().startsWith('$')) return token;
+    if (token.startsWith('`')) {
+      const inner = token.slice(1, -1);
+      return /\s/.test(inner) ? token : `\`${inner.replace(INTERNAL_TOOL_GLOBAL_RE, name => humanizeToolToken(name, lang))}\``;
+    }
+    return humanizeToolToken(token, lang);
+  });
 }
 
 function summarizeParsedJson(
@@ -498,9 +449,7 @@ export function humanizeInternalText(
   }
 
   // 5. Replace internal tool names
-  next = next.replace(INTERNAL_TOOL_GLOBAL_RE, (token) =>
-    humanizeToolToken(token, lang),
-  );
+  next = replaceToolNamesInProse(next, lang);
 
   // 5b. Storage paths: drop internal directories before step 6 rewrites the id in place.
   next = collapseInternalDirectoryPaths(next);

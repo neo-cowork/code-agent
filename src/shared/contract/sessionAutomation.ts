@@ -286,6 +286,7 @@ export interface ResolvedParkedApprovalReceipt {
   /** Append-only permission ledger row id; stable React key for this receipt. */
   id: number;
   decision: 'approved' | 'rejected';
+  toolName: string;
   /** Short command/path summary from the permission ledger (at most 80 characters). */
   summary: string;
   /** Epoch milliseconds when the resolved decision was recorded. */

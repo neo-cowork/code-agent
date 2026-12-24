@@ -168,6 +168,7 @@ export const RECOMMENDED_MCP_SERVERS: RecommendedMcpServerEntry[] = [
   {
     id: 'tencent-docs',
     name: '腾讯文档',
+    displayNameEn: 'Tencent Docs',
     logo: 'tencent-docs',
     description: '读写腾讯文档、表格和协作内容',
     category: 'office-collab',
@@ -184,6 +185,7 @@ export const RECOMMENDED_MCP_SERVERS: RecommendedMcpServerEntry[] = [
   {
     id: 'tencent-docs-oa',
     name: '腾讯文档企业版',
+    displayNameEn: 'Tencent Docs Enterprise',
     logo: 'tencent-docs',
     description: '读写腾讯文档企业版的文档与协作内容',
     category: 'office-collab',
@@ -583,6 +585,7 @@ export const RECOMMENDED_MCP_SERVERS: RecommendedMcpServerEntry[] = [
   {
     id: 'amap',
     name: '高德地图',
+    displayNameEn: 'Amap',
     logo: 'amap',
     description: '地图、位置查询、路径规划',
     category: 'dev-tools',

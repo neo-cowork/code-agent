@@ -7,7 +7,9 @@ import {
 import { TOOL_SPECIFIER_PATTERN } from '@shared/permissionRuleSyntax';
 import { useI18n } from '../../../hooks/useI18n';
 import { cronClient } from '../../../services/cronClient';
-import { getHumanToolLabel } from '../../../utils/toolHumanLabel';
+import { toolUserLabel } from '@shared/utils/toolUserLabel';
+import { humanizeInternalText } from '@shared/humanizeInternalText';
+import { ApprovalTechnicalDetails } from '../../PermissionDialog/ApprovalTechnicalDetails';
 import { Button } from '../../primitives/Button';
 import { redactCronDisplayText } from './types';
 
@@ -63,7 +65,7 @@ export function CronPreapprovalReview({ review, disabled }: {
   review: ReturnType<typeof useCronPreapprovalReview>;
   disabled: boolean;
 }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const labels = t.cronPreapproval;
   if (review.failed) {
     return <div className="flex items-center gap-2 text-xs text-badge-warning">
@@ -88,20 +90,23 @@ export function CronPreapprovalReview({ review, disabled }: {
     >
       <p className="text-zinc-200">{intro}</p>
       {rules.map(({ rule, roleId, phrases, toolName, pattern }, index) => {
-        const toolLabel = getHumanToolLabel({ toolName, labels: t.receiptPresentation.humanToolLabels, fallback: () => toolName });
+        const toolLabel = toolUserLabel(toolName, language);
         return (
-          <label key={`${index}:${roleId ?? ''}:${rule}:${phrases.join('|')}`} className="flex items-start gap-2 rounded border border-amber-500/20 px-2 py-1.5">
-            <input type="checkbox" checked={review.checked.includes(index)} onChange={() => review.toggle(index)} className="mt-0.5" />
-            <span className="min-w-0 break-words">
-              <span className="block font-medium text-zinc-100">
-                {roleId ? labels.preapprovalRole : labels.preapprovalGlobal} · {toolLabel}{pattern && ` (${redactCronDisplayText(pattern)})`}
+          <div key={`${index}:${roleId ?? ''}:${rule}:${phrases.join('|')}`} className="space-y-1 rounded border border-amber-500/20 px-2 py-1.5">
+            <label className="flex items-start gap-2">
+              <input type="checkbox" checked={review.checked.includes(index)} onChange={() => review.toggle(index)} className="mt-0.5" />
+              <span className="min-w-0 break-words">
+                <span className="block font-medium text-zinc-100">
+                  {roleId ? labels.preapprovalRole : labels.preapprovalGlobal} · {toolLabel}{pattern && ` (${redactCronDisplayText(pattern)})`}
+                </span>
+                <span className="block space-x-1">
+                  {phrases.map((phrase) => <mark className="whitespace-pre-wrap rounded bg-amber-200 px-1 text-amber-950" key={phrase}>{humanizeInternalText(phrase, language).text}</mark>)}
+                </span>
+                <span className="block text-zinc-200">{toolName === 'Bash' ? labels.preapprovalBashHint : labels.preapprovalAccept}</span>
               </span>
-              <span className="block space-x-1">
-                {phrases.map((phrase) => <mark className="whitespace-pre-wrap rounded bg-amber-200 px-1 text-amber-950" key={phrase}>{phrase}</mark>)}
-              </span>
-              <span className="block text-zinc-200">{toolName === 'Bash' ? labels.preapprovalBashHint : labels.preapprovalAccept}</span>
-            </span>
-          </label>
+            </label>
+            <ApprovalTechnicalDetails rule={rule} />
+          </div>
         );
       })}
     </fieldset>

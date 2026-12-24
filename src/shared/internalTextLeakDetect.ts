@@ -1,6 +1,7 @@
 // 内部文案外露检测（N-UX-INTERNAL-TEXT-LEAK-SYSTEMIC-CORE）：humanizeInternalText 与 CI 门共用的检测器。
 import { RECOMMENDED_SKILLS, ALMA_BUNDLED_SKILL_MAPPINGS, SKILL_ROLE_BUNDLES } from './constants/skillCatalog';
 import leakPatterns from './internalTextLeakPatterns.json';
+import { resolveToolUserLabel } from './utils/toolUserLabel';
 
 export type InternalTextFormat =
   | 'uuid'
@@ -51,9 +52,12 @@ const INTERNAL_TOOL_NAMES_SORTED = [...leakPatterns.internalToolNames].sort(
 
 const INTERNAL_TOOL_NAME = `(?:${INTERNAL_TOOL_NAMES_SORTED.join('|')})`;
 
+// The registry is keyed by normalized names; match identifier-shaped candidates,
+// then check membership. Ordinary words such as Process and Plan are not candidates.
+const IDENTIFIER = '(?:[A-Za-z0-9]*_[A-Za-z0-9_]*|[A-Za-z0-9]*[a-z0-9][A-Z][A-Za-z0-9]*)';
 // Alternatives joined by a slash (`ReadDocument/read_pdf`) are one match; a name inside a path is not.
 export const INTERNAL_TOOL_GLOBAL_RE = new RegExp(
-  `${leakPatterns.internalToolPrefix}|(?<![A-Za-z0-9_/-])${INTERNAL_TOOL_NAME}(?:/${INTERNAL_TOOL_NAME})*(?![A-Za-z0-9_/-])`,
+  `${leakPatterns.internalToolPrefix}|(?<![A-Za-z0-9_./\\x5c-])(?:${INTERNAL_TOOL_NAME}(?:/${INTERNAL_TOOL_NAME})*|${IDENTIFIER})(?![A-Za-z0-9_/\\x5c-]|\\.[A-Za-z0-9_])`,
   'g',
 );
 
@@ -112,7 +116,11 @@ export function detectInternalTextLeaks(input: string, language?: 'zh' | 'en'): 
   collectRegexMatches(SESSION_ID_GLOBAL_RE, 'session_id');
   collectRegexMatches(CALL_ID_GLOBAL_RE, 'call_id');
   collectRegexMatches(OU_ID_GLOBAL_RE, 'ou_id');
-  collectRegexMatches(INTERNAL_TOOL_GLOBAL_RE, 'internal_tool_name');
+  for (const [token] of input.matchAll(INTERNAL_TOOL_GLOBAL_RE)) {
+    if (token.split('/').every(name => resolveToolUserLabel(name, 'en') !== undefined)) {
+      pushUnique('internal_tool_name', token);
+    }
+  }
 
   for (const regex of ENGLISH_STATE_REGEXES) {
     collectRegexMatches(regex, 'english_state_word');

@@ -61,8 +61,8 @@ describe.each(['zh', 'en'] as const)('CronPreapprovalReview (%s)', (language) =>
 
     render(<Review />);
 
-    const group = await screen.findByRole('group');
     const intro = rules.includes(bash) ? copy.bashIntro : copy.originalIntro;
+    const group = await screen.findByRole('group', { name: intro });
     expect(group.getAttribute('aria-label')).toBe(intro);
     expect(within(group).getByText(intro).textContent).toBe(intro);
 
@@ -75,6 +75,9 @@ describe.each(['zh', 'en'] as const)('CronPreapprovalReview (%s)', (language) =>
         : [copy.originalLine, copy.bashHint];
       expect(row.getByText(expected).textContent).toBe(expected);
       expect(row.queryByText(excluded)).toBeNull();
+      const details = rows[index].closest('label')?.parentElement?.querySelector('details');
+      expect(details?.open).toBe(false);
+      expect(details?.querySelector('code')?.textContent).toBe(rule.rule);
     });
   });
 });

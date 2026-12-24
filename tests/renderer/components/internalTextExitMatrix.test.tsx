@@ -28,6 +28,27 @@ import { getDisplaySessionTitle } from '../../../src/renderer/utils/sessionPrese
 import { sanitizeNotificationText } from '../../../src/host/services/infra/notificationPolicy';
 import { formatNativeModelSwitcherTooltip, formatExternalModelSwitcherTooltip } from '../../../src/renderer/components/StatusBar/modelSwitcherTooltips';
 
+import { PermissionCard } from '../../../src/renderer/components/PermissionDialog/PermissionCard';
+import { ParkedApprovalCards } from '../../../src/renderer/components/features/chat/ParkedApprovalCards';
+import { CronRunSessionStatusBar } from '../../../src/renderer/components/features/chat/CronRunSessionStatusBar';
+import { CronPreapprovalReview } from '../../../src/renderer/components/features/cron/CronPreapprovalReview';
+import { MemberConversationView } from '../../../src/renderer/components/features/expert/MemberConversationView';
+import { refreshParkedApprovals } from '../../../src/renderer/stores/parkedApprovalStore';
+import { useMemberViewStore } from '../../../src/renderer/stores/memberViewStore';
+import { useBackgroundTaskStore } from '../../../src/renderer/stores/backgroundTaskStore';
+import { cronClient } from '../../../src/renderer/services/cronClient';
+import { sessionAutomationClient } from '../../../src/renderer/services/sessionAutomationClient';
+import type { ParkedApprovalInboxItem } from '../../../src/shared/contract/pendingApproval';
+import type { PermissionRequest } from '../../../src/shared/contract/permission';
+
+const toolFixtures = [
+  ['MemoryWrite', '保存到记忆', 'Save to memory'],
+  ['mcp__github__search_code', 'GitHub', 'GitHub'],
+  ['mcp__acme-crm__close_deal', 'Acme Crm · 外部工具', 'Acme Crm · External tool'],
+  ['mcp__kdocs__sheet.update_range_data', '写入金山文档', 'Write to Kingsoft Docs'],
+  ['mcp__cua-driver__click', '电脑操作', 'Computer action'],
+] as const;
+
 const runtime = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
 vi.mock('../../../src/host/session/sessionTitleHostPrompt', () => ({ readUiLanguage: () => runtime.language }));
 
@@ -74,6 +95,100 @@ afterEach(() => { cleanup(); useSessionStore.setState({ backgroundSessions: [] }
 describe.each(['zh', 'en'] as const)('seven user-visible exits (%s)', (language) => {
   beforeEach(() => { runtime.language = language; useAppStore.setState({ language }); });
   const t = languages[language];
+
+  function assertToolExit(exit: string, text: string) {
+    // Check the fixture literals independently of the shared detector / vocabulary.
+    for (const [tool] of toolFixtures) {
+      expect(text, `${exit}: ${tool}`).not.toContain(tool);
+      const fn = tool.split('__')[2];
+      if (fn && fn !== 'click') expect(text, `${exit}: ${fn}`).not.toContain(fn);
+      if (fn === 'click') expect(text, exit).not.toMatch(/\bclick\b/);
+    }
+    expect(text, exit).not.toContain('mcp__');
+    assertClean(exit, text, language);
+  }
+
+  it('tool IDs stay off live approval cards, but the external function is inspectable', () => {
+    for (const [tool] of toolFixtures) {
+      const request: PermissionRequest = { id: tool, tool, type: tool.startsWith('mcp__') ? 'mcp' : 'file_write',
+        details: { preview: { type: 'generic', summary: `执行工具 ${tool}` } }, timestamp: 1 };
+      const view = render(<PermissionCard requestOverride={request} sessionIdOverride="approval-session" />);
+      assertToolExit('live approval', visibleChrome(view.getByTestId('permission-card')));
+      if (tool.includes('acme-crm')) {
+        const details = view.container.querySelector<HTMLDetailsElement>('details');
+        expect(details?.open).toBe(false);
+        expect(details?.querySelector('code')?.textContent).toBe('close_deal');
+      }
+      view.unmount();
+    }
+  });
+
+  it('tool IDs stay off pending approvals and both durable receipt outcomes', async () => {
+    const sessionId = 'approval-session';
+    useSessionStore.setState({ currentSessionId: sessionId, sessions: [{ id: sessionId, title: 'Notes',
+      origin: { kind: 'cron', id: 'weekly-job', name: 'Notes' }, sourceRunId: 'run', messageCount: 1, turnCount: 1,
+      modelConfig: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' }, createdAt: 1, updatedAt: 1 }] });
+    const items: ParkedApprovalInboxItem[] = toolFixtures.map(([tool], index) => ({
+      id: `approval-${index}`, tool, sessionId, kind: 'tool_approval', status: 'pending', requestedAt: 1,
+    }));
+    const parked = vi.spyOn(sessionAutomationClient, 'listParkedApprovals').mockResolvedValue(items);
+    const receipts = vi.spyOn(sessionAutomationClient, 'listResolvedParkedApprovals').mockResolvedValue(toolFixtures.flatMap(([toolName], index) => [
+      { id: index * 2, decision: 'approved' as const, toolName, summary: '', resolvedAt: 1 },
+      { id: index * 2 + 1, decision: 'rejected' as const, toolName, summary: toolName, resolvedAt: 2 },
+    ]));
+    const execution = vi.spyOn(cronClient, 'getExecutions').mockResolvedValue([{
+      id: 'run', jobId: 'weekly-job', sessionId, status: 'running', scheduledAt: 1, startedAt: 2, retryAttempt: 0,
+    }]);
+    try {
+      await act(async () => { await refreshParkedApprovals(); });
+      const cards = render(<ParkedApprovalCards />);
+      expect(cards.getAllByTestId('parked-approval-card')).toHaveLength(toolFixtures.length);
+      assertToolExit('parked approvals', visibleChrome(cards.container));
+      cards.unmount();
+      for (const item of items) {
+        parked.mockResolvedValue([item]);
+        const view = render(<CronRunSessionStatusBar sessionId={sessionId} />);
+        await waitFor(() => expect(view.getByTestId('cron-run-status').getAttribute('data-state')).toBe('awaiting'));
+        expect(view.getAllByTestId('cron-run-approval-receipt')).toHaveLength(toolFixtures.length * 2);
+        assertToolExit('scheduled status and receipts', visibleChrome(view.container));
+        view.unmount();
+      }
+    } finally {
+      execution.mockRestore(); receipts.mockRestore();
+      parked.mockResolvedValue([]);
+      await act(async () => { await refreshParkedApprovals(); });
+      parked.mockRestore();
+    }
+  });
+
+  it('tool IDs stay off preapproval review, background rows, received tasks and banners', () => {
+    const taskText = toolFixtures.map(([tool]) => tool).join(' · ');
+    const review = render(<CronPreapprovalReview disabled={false} review={{
+      checked: [], failed: false, blocked: false, confirmation: undefined, refresh: vi.fn(), toggle: vi.fn(),
+      rules: toolFixtures.map(([rule]) => ({ rule, phrases: [rule] })),
+    }} />);
+    expect(review.getAllByRole('checkbox')).toHaveLength(toolFixtures.length);
+    assertToolExit('preapproval review', visibleChrome(review.container));
+    review.unmount();
+    useSessionStore.setState({ backgroundSessions: [{ sessionId: 'notes', title: 'Notes', status: 'completed',
+      startedAt: 1, backgroundedAt: 2, completionMessage: taskText }] });
+    const panel = render(<BackgroundSessionPanel />);
+    fireEvent.click(panel.getByTestId('background-session-panel-collapsed'));
+    assertToolExit('background row', visibleChrome(panel.container));
+    panel.unmount();
+    useMemberViewStore.setState({ viewingMemberId: 'received-task' });
+    useBackgroundTaskStore.setState({ tasks: [{ id: 'received-task', sessionId: 'notes', source: 'test',
+      title: taskText, status: 'completed', createdAt: 1, updatedAt: 1, events: [], outputRefs: [] }] });
+    try {
+      const view = render(<MemberConversationView sessionId="notes" />);
+      assertToolExit('received task', visibleChrome(view.getByTestId('member-dispatched-task')));
+      view.unmount();
+    } finally {
+      useMemberViewStore.setState({ viewingMemberId: null });
+      useBackgroundTaskStore.setState({ tasks: [] });
+    }
+    assertToolExit('system banner', sanitizeNotificationText(taskText));
+  });
 
   it('1 tool card, status variants and grouped line', () => {
     const { container } = render(<><ToolStepGroup nodes={[skillNode]} defaultExpanded /><ToolStepGroup nodes={[{ ...skillNode, id: 'skill-success', toolCall: { ...skillNode.toolCall!, id: 'skill-success-call', success: true, result: 'Done' } }]} defaultExpanded /></>);

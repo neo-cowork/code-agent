@@ -26,6 +26,8 @@ export interface CronRunAwaitingApproval {
   command?: string;
   /** Connector call: the redacted preview of what it changes, always visible next to the buttons. */
   detail?: string;
+  /** Original approval tool; only for the closed technical disclosure. */
+  tool?: string;
   /** Host-owned origin copied from the parked row (scheduled-task flag/name). */
   origin?: Pick<ParkedApprovalInboxItem, 'userRequest' | 'startedByAutomation' | 'startedByFirstWake' | 'scheduledTaskName'>;
 }
