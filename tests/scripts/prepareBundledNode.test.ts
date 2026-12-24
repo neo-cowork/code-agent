@@ -3,11 +3,8 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import { describe, expect, it } from "vitest";
-import {
-  parseShasums256,
-  resolveDownloadUrl,
-  verifyArchiveSha256,
-} from "../../scripts/prepare-bundled-node.mjs";
+// @ts-expect-error —— 纯 JS 构建脚本，无类型声明（单行 import 才能被 ts-expect-error 压住 TS7016）
+import { parseShasums256, resolveDownloadUrl, verifyArchiveSha256 } from "../../scripts/prepare-bundled-node.mjs";
 
 describe("prepare-bundled-node mirror & SHA-256 verification", () => {
   const darwinArm64 = { version: "24.22.3", platform: "darwin", arch: "arm64" };
