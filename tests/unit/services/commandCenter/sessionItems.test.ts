@@ -735,8 +735,9 @@ const pageScript = (text: string) => `document.getElementById('out').textContent
 const page = () => join(dir, 'index.html');
 const script = () => join(dir, 'app.js');
 /** The real Write roles: a page is a deliverable, a script is material. */
-const pageArtifacts = () => [page(), script()].map(name => (
-  { path: name, label: name, kind: 'document', role: resolveWrittenFileArtifactRole(name), sourceTool: 'Write' }));
+const written = (name: string) => (
+  { path: name, label: name, kind: 'document', role: resolveWrittenFileArtifactRole(name), sourceTool: 'Write' });
+const pageArtifacts = () => [page(), script()].map(written);
 
 /** Open a saved page the way the preview does, reading each file through the read check. */
 async function openVersion(index: number) {
@@ -752,11 +753,11 @@ const shown = async (...versions: number[]) => Promise.all(versions.map(async in
   (await openVersion(index)).match(/textContent = '(.*)'/)?.[1]));
 
 /** The receipt a run's own tool call leaves; a foreground turn has no task. */
-function receipt(task: SessionCommandTask | undefined, name = 'Write', success = true) {
+function receipt(task: SessionCommandTask | undefined, name = 'Write', success = true, target = script()) {
   const id = `${name}-${success}-${task?.id ?? 'chat'}`;
-  observe(sessionId, { type: 'tool_call_start', data: { id, name, arguments: { file_path: script() } } }, task?.id);
+  observe(sessionId, { type: 'tool_call_start', data: { id, name, arguments: { file_path: target } } }, task?.id);
   observe(sessionId, { type: 'tool_call_end', data: { toolCallId: id, success, output: '',
-    metadata: { artifact: { ...pageArtifacts()[1], sourceTool: name } } } }, task?.id);
+    metadata: { artifact: { ...written(target), sourceTool: name } } } }, task?.id);
 }
 
 async function runPage(text: string, options: { declared: boolean; html: string; artifacts: boolean; missed?: boolean } = { declared: true, html: pageHtml, artifacts: true }) {
@@ -824,6 +825,21 @@ it('records a background revision that only rewrote the page script, also when i
   await runPage('Third draft', { declared: false, html: pageHtml, artifacts: false, missed: true });
   expect(first().versions.map(v => v.files.length)).toEqual([1, 1, 1]);
   expect(await shown(2, 1, 0)).toEqual(['First draft', 'Second draft', 'Third draft']);
+});
+
+it('records a background revision of a page stylesheet that the request filter does not treat as a result', async () => {
+  const style = join(dir, 'index.css');
+  const prompt = 'Restyle index.html';
+  for (const color of ['red', 'blue']) {
+    const run = await spawn(color, 'site', false, false, { prompt });
+    if (color === 'red') writeFileSync(page(), '<link rel="stylesheet" href="index.css"><p>Report</p>');
+    writeFileSync(style, `p { color: ${color} }`);
+    receipt(run, 'Write', true, style);
+    await settle(run, 'task_completed', color === 'red' ? { artifacts: [written(page())] } : {});
+  }
+  expect(first().versions.map(v => v.files.map(f => f.path))).toEqual([[page()], [page()]]);
+  expect(await openVersion(1)).toContain('color: red');
+  expect(await openVersion(0)).toContain('color: blue');
 });
 
 it('never takes a page script another turn wrote for the work of an overlapping background run', async () => {
