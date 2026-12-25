@@ -1133,7 +1133,7 @@ const workspaceRoutes = defineDomainRoutes<WorkspaceDomainRequest, WorkspaceRout
 }, {
   guard(action, _ctx, payload) {
     try {
-      checkPayloadPaths(payload, SAVED_COPY_WRITES.has(action));
+      checkPayloadPaths(payload, SAVED_COPY_WRITES.has(String(action)));
     } catch {
       return { success: false, error: { code: 'not_found', message: 'not_found' } };
     }
