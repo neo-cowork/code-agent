@@ -1,4 +1,4 @@
-import { readdir, readFile } from 'node:fs/promises';
+import { readdir, readFile, stat } from 'node:fs/promises';
 import path from 'node:path';
 import http from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
@@ -313,11 +313,13 @@ export const f11: FlowDef = {
 
 // Evidence floor, not another timeout: parallel model requests count only once.
 const TAKEOVER_MODEL_OCCUPANCY_MS = 60_000;
+const STREAM_EVIDENCE_FRESHNESS_MS = 5_000;
 const MODEL_STALL_LABEL = '疑似供应商响应停滞（模型分支）';
 const FIRST_OUTPUT_MARKER = 'stream_first_output ';
 
 interface FirstOutput {
   sessionId: string;
+  turnId?: string;
   at: number;
   delay: number;
 }
@@ -330,23 +332,42 @@ function diagnosticJson<T>(text: string): T | null {
   }
 }
 
-interface ModelCallEvent {
+interface TakeoverSseEvent {
   channel?: string;
   args?: {
     type?: string;
     sessionId?: string;
-    data?: { timestamp: number; latencyMs: number; outputTokens: number };
+    data?: { timestamp: number; latencyMs: number; outputTokens: number; turnId?: string };
   };
 }
 
-async function slowTakeoverModelOutput(
+async function readTakeoverCapture(file: string) {
+  const before = await stat(file).catch(() => null);
+  const text = await readFile(file, 'utf8').catch(() => '');
+  const after = await stat(file).catch(() => null);
+  const stable = before && after && before.mtimeMs === after.mtimeMs && before.size === after.size;
+  return { lines: text.split('\n'), lastWriteAt: stable ? after.mtimeMs : null };
+}
+
+type RequestSpan = { start: number; end: number };
+
+function occupiedModelTime(spans: RequestSpan[], waitStartedAt: number): number {
+  let occupied = 0;
+  let coveredUntil = waitStartedAt;
+  for (const { start, end } of spans.sort((a, b) => a.start - b.start)) {
+    occupied += Math.max(0, end - Math.max(coveredUntil, start));
+    coveredUntil = Math.max(coveredUntil, end);
+  }
+  return occupied;
+}
+
+function slowTakeoverModelOutput(
   env: AttemptEnv, ids: string[], firstOutputs: FirstOutput[], waitStartedAt: number, waitEndedAt: number,
-  events: DbSnapshot['toolEvents'] | null,
-): Promise<string[]> {
-  const sse = await readFile(env.sseFile, 'utf8').catch(() => '');
-  const calls = sse.split('\n').flatMap((line) => {
+  events: DbSnapshot['toolEvents'] | null, { lines, lastWriteAt }: Awaited<ReturnType<typeof readTakeoverCapture>>,
+) {
+  const calls = lines.flatMap((line) => {
     if (!line.startsWith('data:') || !line.includes('"model_call"')) return [];
-    const event = diagnosticJson<ModelCallEvent>(line.slice(5));
+    const event = diagnosticJson<TakeoverSseEvent>(line.slice(5));
     const call = event?.args?.data;
     const sessionId = event?.args?.sessionId;
     if (event?.channel !== 'telemetry:event' || event.args?.type !== 'model_call'
@@ -367,28 +388,40 @@ async function slowTakeoverModelOutput(
     return `已完成的模型请求耗时 ${seconds(call.latencyMs)} 秒、输出 ${call.outputTokens} 个词元${first(output)}`;
   });
   const spans = calls.map((call) => ({ start: call.start, end: call.timestamp }));
+  const unconfirmed: RequestSpan[] = [];
+  // A missing model_call is not evidence of a live stream: capture can disconnect
+  // and completion telemetry can be suppressed. Require a recent final SSE write
+  // containing output from the exact same turn before counting an open interval.
+  const lastData = lines.findLast((line) => line.startsWith('data:'));
+  const latest = lastData && diagnosticJson<TakeoverSseEvent>(lastData.slice(5));
+  const recentDelta = latest && latest.channel === 'agent:event'
+    && ['message_delta', 'stream_tool_call_delta'].includes(latest.args?.type ?? '')
+    && lastWriteAt !== null && lastWriteAt <= waitEndedAt && waitEndedAt - lastWriteAt <= STREAM_EVIDENCE_FRESHNESS_MS
+    ? latest.args : undefined;
   const handedOff = events?.some((e) => e.tool_name === 'delegate_task' && e.phase === 'complete' && e.status === 'success');
   const active = new Map<string, FirstOutput>();
   for (const output of outputs) active.set(output.sessionId, output);
   for (const output of active.values()) {
     if (calls.some((call) => call.sessionId === output.sessionId && call.timestamp >= output.at)) continue;
-    spans.push({ start: output.at - output.delay, end: waitEndedAt });
-    const phase = handedOff || !env.sessionIds.includes(output.sessionId) ? '后台' : events ? '前台' : '';
-    details.push(`${phase}模型请求流式输出 ${seconds(waitEndedAt - output.at)} 秒仍未完成${first(output)}`);
+    const start = output.at - output.delay;
+    if (lastWriteAt !== null && lastWriteAt >= output.at && output.turnId
+      && recentDelta?.sessionId === output.sessionId && recentDelta.data?.turnId === output.turnId) {
+      spans.push({ start, end: lastWriteAt });
+      const phase = handedOff || !env.sessionIds.includes(output.sessionId) ? '后台' : events ? '前台' : '';
+      details.push(`${phase}模型请求流式输出 ${seconds(lastWriteAt - output.at)} 秒仍未完成${first(output)}`);
+    } else {
+      unconfirmed.push({ start, end: waitEndedAt });
+      details.push(`模型请求首字后已过 ${seconds(waitEndedAt - output.at)} 秒${first(output)}，未采集到完成记录`);
+    }
   }
 
-  let occupied = 0;
-  let coveredUntil = waitStartedAt;
-  for (const { start, end } of spans.sort((a, b) => a.start - b.start)) {
-    occupied += Math.max(0, end - Math.max(coveredUntil, start));
-    coveredUntil = Math.max(coveredUntil, end);
-  }
-  if (occupied < TAKEOVER_MODEL_OCCUPANCY_MS) return [];
+  if (occupiedModelTime([...spans, ...unconfirmed], waitStartedAt) < TAKEOVER_MODEL_OCCUPANCY_MS) return null;
   details.push(!events ? '未能核对是否交接后台' : handedOff ? '已交接后台' : '尚未交接后台');
-  return details;
+  return { details, occupiedMs: occupiedModelTime(spans, waitStartedAt) };
 }
 
-async function takeoverWaitDiagnostic(env: AttemptEnv, waitStartedAt: number, waitEndedAt: number): Promise<string | null> {
+async function takeoverWaitDiagnostic(env: AttemptEnv, waitStartedAt: number, waitEndedAt: number, timedOut: boolean): Promise<string | null> {
+  const capture = timedOut ? await readTakeoverCapture(env.sseFile) : null;
   const snapshot = await env.readDb().catch(() => null);
   const ids = snapshot ? family(snapshot.data, env.sessionIds) : env.sessionIds;
   const terminal = snapshot && recordedTerminalRunError(snapshot.data, ids);
@@ -406,7 +439,7 @@ async function takeoverWaitDiagnostic(env: AttemptEnv, waitStartedAt: number, wa
     const log = await readFile(path.join(dir, file), 'utf8').catch(() => '');
     for (const line of log.split('\n')) {
       if (!/first-byte timeout|首字节超时重试已达上限|Quick model request timed out|stream_first_output /.test(line)) continue;
-      const entry = diagnosticJson<{ timestamp: string; sessionId?: string; message?: string }>(line);
+      const entry = diagnosticJson<{ timestamp: string; sessionId?: string; turnId?: string; message?: string }>(line);
       if (!entry) continue;
       const at = Date.parse(entry.timestamp);
       if (!(at >= env.startedAtMs)) continue;
@@ -415,7 +448,7 @@ async function takeoverWaitDiagnostic(env: AttemptEnv, waitStartedAt: number, wa
         const delay = stream?.firstOutputMs;
         if (entry.sessionId && ids.includes(entry.sessionId) && at <= waitEndedAt && stream?.hasOutput === true
           && typeof delay === 'number' && Number.isFinite(delay) && delay >= 0) {
-          firstOutputs.push({ sessionId: entry.sessionId, at, delay });
+          firstOutputs.push({ sessionId: entry.sessionId, turnId: entry.turnId, at, delay });
         }
         continue;
       }
@@ -430,17 +463,19 @@ async function takeoverWaitDiagnostic(env: AttemptEnv, waitStartedAt: number, wa
     }
   }
 
-  const slowOutput = await slowTakeoverModelOutput(env, ids, firstOutputs, waitStartedAt, waitEndedAt, events);
-  if (!terminal && !firstByte && !exhausted && !quick && !slowOutput.length) return null;
+  const slow = capture && slowTakeoverModelOutput(env, ids, firstOutputs, waitStartedAt, waitEndedAt, events, capture);
+  if (!terminal && !firstByte && !exhausted && !quick && !slow) return null;
   const details = [];
   if (terminal) details.push(`接管前运行失败：${terminal}`);
   if (task) details.push(`后台任务「${task.title}」${task.status}`);
   if (firstByte) details.push(`模型请求首字节超时 ${firstByte} 次`);
   if (exhausted) details.push(`首字节超时重试已达上限 ${exhausted} 次`);
   if (quick) details.push(`快速模型请求超时 ${quick} 次`);
-  details.push(...slowOutput);
+  if (slow) details.push(...slow.details);
   const legacyModelTimeout = firstByte || exhausted || quick;
-  if (slowOutput.length ? events && !events.some((e) => BROWSER_TOOLS.has(String(e.tool_name))) : legacyModelTimeout) {
+  const slowModelBranch = slow && slow.occupiedMs >= TAKEOVER_MODEL_OCCUPANCY_MS
+    && events && !events.some((e) => BROWSER_TOOLS.has(String(e.tool_name)));
+  if (slow ? slowModelBranch : legacyModelTimeout) {
     details.push(MODEL_STALL_LABEL);
   }
   if (otherQuick) details.push(`同期其他会话快速模型请求超时 ${otherQuick} 次`);
@@ -474,9 +509,11 @@ export const f12: FlowDef = {
             until: async () => bar.isVisible(),
           }, TAKEOVER_WAIT_TIMEOUT_MS);
         } catch (error) {
-          const diagnostic = await takeoverWaitDiagnostic(env, waitStartedAt, Date.now()).catch(() => null);
-          if (!diagnostic) throw error;
+          const waitEndedAt = Date.now();
           const reason = error instanceof Error ? error.message : String(error);
+          const timedOut = reason.startsWith('等待回合收尾超时');
+          const diagnostic = await takeoverWaitDiagnostic(env, waitStartedAt, waitEndedAt, timedOut).catch(() => null);
+          if (!diagnostic) throw error;
           throw new Error(`${reason}，接管条等待失败：${diagnostic}`, { cause: error });
         }
 
