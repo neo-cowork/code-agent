@@ -122,6 +122,20 @@ describe('reply evidence from gate 0 through the real reviewer prompt builder', 
     expect(h.addAndPersistMessage).not.toHaveBeenCalled();
   });
 
+  it('tells the reviewer which commands only looked around, also after a restart', async () => {
+    const h = replyHarness(phrase);
+    const look = [{ name: 'Bash', arguments: { command: 'pwd && ls -la' } }];
+    h.controller.recordToolAttempts(look);
+    h.controller.recordToolAttempts(look);
+    executorState.execute.mockResolvedValue({ success: true, output: `The answer contains “${phrase}”.\nVERDICT: PASS` });
+    expect(await h.run()).toBe('break');
+    const prompt = executorState.execute.mock.calls[0][0];
+    expect(prompt).toContain('【宿主执行记录】\n本目标期间申请运行过的命令只有这些只读的查看命令：["pwd && ls -la"]；没有写入或保存过文件');
+    expect(prompt).not.toContain('没有运行过命令');
+    const recovered = GoalModeController.fromRecoverySnapshot(JSON.parse(JSON.stringify(h.controller.snapshot(0))));
+    expect(recovered.getLookupCommands()).toEqual(['pwd && ls -la']);
+  });
+
   it.each(['pre-goal reply', 'completion summary'])('rejects a required phrase found only in the %s', async (source) => {
     const h = replyHarness('Still drafting');
     executorState.execute.mockImplementation(async (prompt: string) => ({

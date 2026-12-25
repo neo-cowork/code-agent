@@ -19,13 +19,15 @@ const QUOTED_TEXT = /「[^」\n]+」|『[^』\n]+』|“[^”\n]+”|‘[^’\n]
 // ---- Where the result goes -------------------------------------------------
 const IN_CHAT = /(?:在|到|于)\s*(?:当前|本次?|这个?|此|我们的?)?\s*(?:对话|聊天|会话)(?:框|窗口)?(?:里面?|中|内|上)?|(?:当前|本次|这个|此)\s*(?:对话|聊天|会话)(?:里面?|中|内)?|\bin (?:(?:this|the|our|current|the current) )?(?:chat|conversation)\b(?! (?:app|page|window|component|ui|server|view|list)\b)|\bin (?:your|the|a|one|this) (?:chat )?(?:reply|answer|response|message)\b/iu;
 // “写一段祝福，直接回复我” names no place, but the answer still comes back as a reply.
-const DIRECT_REPLY = /直接\s*(?:在这里\s*)?(?:回复|答复|回答|告诉我|回我|发我|发给我|说|讲|念|列|写出来|贴出来)|(?:回复|答复|回答|发)(?:给)?我(?:就行|就好|就可以|即可)?\s*$|(?:回复|告诉我)(?:就行|就好|就可以|即可)|[写发贴回说放]在?(?:这里|这儿)|\b(?:reply|respond|answer|tell me|write it|post it|say it|send it|put it) (?:right |directly )?here\b|\b(?:just|simply|only) (?:reply|respond|answer|tell me|say)\b|\b(?:reply|respond|answer) (?:directly|to me|with (?:it|just|only))\b/iu;
+const DIRECT_REPLY = /在(?:这里|这儿)\s*(?:告诉|回复|回答|答复)|直接\s*(?:在这里\s*)?(?:回复|答复|回答|告诉我|回我|发我|发给我|说|讲|念|列|写出来|贴出来)|(?:回复|答复|回答|发)(?:给)?我(?:就行|就好|就可以|即可)?\s*$|(?:回复|告诉我)(?:就行|就好|就可以|即可)|[写发贴回说放]在?(?:这里|这儿)|\b(?:reply|respond|answer|tell me|write it|post it|say it|send it|put it) (?:right |directly )?here\b|\b(?:just|simply|only) (?:reply|respond|answer|tell me|say)\b|\b(?:reply|respond|answer) (?:directly|to me|with (?:it|just|only))\b/iu;
 // Text given in the goal itself: reworking it is writing, and what follows its colon is material.
 const GIVEN_TEXT = /(?:这|下面|以下|下列)[^，,：:]{0,4}(?:话|文字|文案|诗|内容|句子|段落|标题)|□|\b(?:this|the following) (?:sentence|paragraph|text|phrase|passage|title)\b/iu;
-const REWORKS = /翻译|润色|改|扩|缩|精简|简化|续写|仿写|纠正|校对|总结|概括|归纳|解释|评价|点评|告诉|回复|回答|答复|通顺|\b(?:translate|rewrite|rephrase|paraphrase|polish|proofread|correct|shorten|simplify|expand|summari[sz]e|explain|reply|respond|answer|tell)\b/iu;
+const REWORKS = /评估|分析|看看|想想|猜|拆解|理一理|梳理|判断|翻译|润色|改|扩|缩|精简|简化|续写|仿写|纠正|校对|总结|概括|归纳|解释|评价|点评|告诉|回复|回答|答复|通顺|\b(?:translate|rewrite|rephrase|paraphrase|polish|proofread|correct|shorten|simplify|expand|summari[sz]e|explain|reply|respond|answer|tell)\b/iu;
 // “修改以下内容：把端口改成 80” lists changes to make, not a text to improve.
 const LISTS_CHANGES = /改[^，：]*(?:以下|下面|下列|这)[^，：]{0,4}内容/u;
-const GIVEN_MATERIAL = new RegExp(`((?:${GIVEN_TEXT.source}|(?:翻译|润色|\\btranslate\\b)(?![^\\n]*(?:命令|指令|输出|结果|日志|文件|文档|网页|\\b(?:commands?|outputs?|results?|logs?|files?|documents?|pages?)\\b)))[^：:\\n]{0,60})(?<!要求|标准|步骤|注意|条件|后|requirements?|steps?|notes?)[：:]\\s*(□(?:\\s*(?:[、,，]|和|与|\\band\\b)?\\s*□)*)?([^。；;！!？?\\n]*)`, 'giu');
+// “评估一下这个想法：给宠物做体检” gives the idea after the colon; “看一下这个任务：…” gives work to do.
+const GIVEN_CASE = '(?:评估|分析|点评|评价|看看|想想|猜|拆解|理一理|梳理|判断)[^，,：:\\n]{0,6}[这那][个份些种](?![^：:\\n]*(?:任务|需求|命令|指令|待办|清单))';
+const GIVEN_MATERIAL = new RegExp(`((?:${GIVEN_TEXT.source}|${GIVEN_CASE}|(?:翻译|润色|\\btranslate\\b)(?![^\\n]*(?:命令|指令|输出|结果|日志|文件|文档|网页|\\b(?:commands?|outputs?|results?|logs?|files?|documents?|pages?)\\b)))[^：:\\n]{0,60})(?<!要求|标准|步骤|注意|条件|后|requirements?|steps?|notes?)[：:]\\s*(□(?:\\s*(?:[、,，]|和|与|\\band\\b)?\\s*□)*)?([^。；;！!？?\\n]*)`, 'giu');
 const EVERY_IN_CHAT = new RegExp(IN_CHAT.source, 'giu');
 const EVERY_DIRECT_REPLY = new RegExp(DIRECT_REPLY.source, 'giu');
 const REPLY_NOUN = /回复|回答|答复|\b(?:reply|answer|response)\b/iu;
@@ -66,7 +68,7 @@ const ADVICE = '文案|大纲|简介|口号|名称|写法|建议|方法|步骤|�
 const TOPIC_START = new RegExp(`${TALK_ZH}|${TALK_EN}|${QUESTION}|(?:给我|给出|提供|列|想|写)(?=[^，]*的?(?:${ADVICE})$)`, 'iu');
 // In “把 X …” the verb comes last, so a noun such as 总结 inside X is not the request.
 const TALK_AFTER_BA = /告诉|回复|回答|答复|发给我|翻译|列出|(?:总结|概括|解释|介绍|说明)(?=成|为|一下|给)/u;
-const WORDING_AFTER_BA = /(?:放|控制|限制)在|当作|当成|看作|作为|分成|说/u;
+const WORDING_AFTER_BA = /排(?!版|查|除)|分类|归类|打个?分|[编串拼连]成|(?:放|控制|限制)在|当作|当成|看作|作为|分成|说/u;
 const IS_BA = /^\s*(?:请|帮我|再|最后|先|\s)*[把将]/u;
 
 // ---- What the goal asks to be done -----------------------------------------
@@ -76,7 +78,7 @@ const LEAD_EN = '(?:\\s|or|plus|if (?:possible|you can|convenient)|please|kindly
 const PREPOSITION = '(?:(?:在|用|使用|通过|从|到|把|将|对|给|为|按|根据|基于)(?:(?!给我|给出|列)[^，]){0,60}?|\\b(?:in|on|from|using|use|with|open) [^,]{1,60}?[ ]?)?';
 const requestStart = (zh: string, en: string) =>
   new RegExp(`^${LEAD_ZH}${PREPOSITION}${LEAD_ZH}(?:${zh})|^${LEAD_EN}(?:${en})\\b`, 'iu');
-const ACT_ZH = '保存|另存|建(?=一?[个份])|存(?=为|到|成|入|进|在|下|好|一|个|起|[档盘]\\s*$)|导出|导入|下载|上传|运行(?!时|原理|机制)|执行(?!官|摘要|力|者)|跑(?!步|车|鞋|道|题|偏|腿)|启动|重启|停止|关闭|打开|进入|登录|安装|卸载|编译|构建(?!工具|者)|打包|部署|测试(?!报告|用例|题)|修复|修(?=一下|好|掉)|重构|删除|删掉|移除|移动|移到|清理|清空|重命名|替换|添加|新增|加(?=一|个|上|入)|提交|推送|发布|发送|发(?=到|往|一|邮件|消息|条|给(?!我))|点击|截图|复制|开发|搭建|实现|配置|设置|安排|预约|预订|备份|同步|归档|合并|读取|打印|填写|迁移|升级|扫描|抓取';
+const ACT_ZH = '保存|另存|建(?=一?[个份])|存(?=为|到|成|入|进|在|下|好|一|个|起|[档盘](?!点|位|率|记录))|导出|导入|下载|上传|运行(?!时|原理|机制)|执行(?!官|摘要|力|者)|跑(?!步|车|鞋|道|题|偏|腿)|启动|重启|停止|关闭|打开|进入|登录|安装|卸载|编译|构建(?!工具|者)|打包|部署|测试(?!报告|用例|题)|修复|修(?=一下|好|掉)|重构|删除|删掉|移除|移动|移到|清理|清空|重命名|替换|添加|新增|加(?=一|个|上|入)|提交|推送|发布|发送|发(?=到|往|一|邮件|消息|条|给(?!我))|点击|截图|复制|开发|搭建|实现|配置|设置|安排(?![^，]*(?:顺序|计划|行程|菜单))|预约|预订|备份|同步|归档|合并|读取|打印|填写|迁移|升级|扫描|抓取';
 const ACT_EN = 'save|store(?= (?:it|them|this|that|the|a|an|my)\\b)|archive|keep (?:a|one) copy|export|import|download|upload|run|re-?run|execute|launch|(?:re)?start (?:the|my|a|up)|install|compile|deploy|test|fix|debug|edit|update|modify|refactor|delete|remove|rename|move|copy|replace|commit|push|publish|send|email|open|click|log ?in|configure|set up|implement|develop|clean|back up|merge|read|print|fetch|schedule|book';
 const ACT = requestStart(ACT_ZH, ACT_EN);
 const WRITE_ZH = '写(?!作|法|手|过|字|真)|拟(?=个|份|' + NUMBER + ')|撰写|起草|改写|润色|编(?=一|个|写)|生成(?!式)|输出|做(?=个|份|张|出|' + NUMBER + ')';
@@ -89,7 +91,7 @@ const SHAPE = requestStart(SHAPE_ZH, SHAPE_EN);
 const WORD = '(?<=(?:\\b(?:in|as|to|into|using)|[\\p{Script=Han}，、])\\s*)Word(?![a-z])|\\bWord(?=\\s*\\p{Script=Han}|\\s+(?:docs?|documents?|files?|version|format)\\b)';
 // “a Word” and “Microsoft Word” are the program, “the word hello” is not, so here the capital counts.
 const WORD_PRODUCT = /\b(?:Microsoft|MS)\s*Word\b(?:\s+(?:docs?|documents?|files?)\b)?|(?<=\b(?:an?|one|my|this|that|another|new)\s+)Word\b(?!\s+(?:docs?|documents?|files?|version|format)\b)|(?<=\b(?:[Mm]ake|[Cc]reate|[Pp]roduce|[Pp]repare|[Gg]enerate)\b[^,.\n]*\ba\s+)word(?=\s+(?:of|from|out of)\s+(?:these|this|my|our|the)\b)/gu;
-const ARTIFACT = `(?:(?:文件(?!系统)|附件|文档|网页|网站|页面|桌面|PPT|PowerPoint|Keynote|Google Sheets?|${WORD}|Excel|PDF|幻灯片|演示文稿|电子表格|图片|照片|头像|壁纸|图标|插画|海报|视频|音频|动画|应用|小程序|软件|游戏|看板|仓库|目录|文件夹)(?!\\s*(?:名|标题|设计|开发|大纲|文案))|\\b(?:files?|attachments?|documents?|docs?|web ?(?:page|site)s?|(?<!-)pages?|sites?|slides?|slide deck|presentations?|spreadsheets?|images?|pictures?|photos?|posters?|videos?|apps?|applications?|games?|dashboards?|repos?|repository|folders?|directory|desktop)\\b)`;
+const ARTIFACT = `(?:(?:文件(?!系统)|附件|文档|网页|网站|页面|桌面|PPT|PowerPoint|Keynote|Google Sheets?|${WORD}|Excel|PDF|幻灯片|演示文稿|电子表格|图片|照片|头像|壁纸|图标|插画|海报|视频|音频|动画|应用|小程序|软件|(?<!(?:玩|来)[^，]{0,6})游戏|看板|仓库|目录|文件夹)(?!\\s*(?:名|标题|设计|开发|大纲|文案))|\\b(?:files?|attachments?|documents?|docs?|web ?(?:page|site)s?|(?<!-)pages?|sites?|slides?|slide deck|presentations?|spreadsheets?|images?|pictures?|photos?|posters?|videos?|apps?|applications?|games?|dashboards?|repos?|repository|folders?|directory|desktop)\\b)`;
 const CODE = '(?:脚本|程序|代码|函数|接口|组件|模块|功能|插件|服务|测试|\\b(?:script|program|code|function|component|module|feature|plugin|service|tests?)\\b)';
 const ABOUT = /关于|有关|介绍|说明|解释|描述|\b(?:about|of|for|on|explaining|describing|that)\b|(?<=\b(?:reminder|slogan|message|tip|wish)s?) to\b(?! (?:an?|the|my|our|disk|save|store|put|print|export|be)\b)/iu;
 
@@ -107,6 +109,7 @@ const ELSEWHERE = [
   /\b(?:reply|respond|answer)\b[^,]*\bwith (?:an? |the |my )(?:[\w-]+ )?(?:PDF|PPT|PowerPoint|Excel|Word document|spreadsheet|slide deck|documents?|files?|images?|pictures?|posters?|videos?|attachments?)\b(?! (?:name|title|idea|description|caption|prompt|format)s?\b)/iu,
   new RegExp(`(?:回复|答复|发|传)(?:给)?我\\s*一?[份个张段]\\s*(?:[^，的]{0,6}\\s)?${ARTIFACT}(?!\\s*(?:的|名|推荐|建议|点子))`, 'iu'),
   new RegExp(`(?:关于|有关|介绍|说明|解释|描述)[^，]*的\\s*[^，的]{0,6}${ARTIFACT}\\s*(?:版|稿)?\\s*$`, 'iu'),
+  /^\s*(?:也|还|最好|必须|需?要|得)+能够?(?:直接|随时)*(?:保存|下载|上传|打印|安装|导出|存)/u,
   // A result can only be reported once the command has run.
   /(?:运行|执行|跑)(?!过)[^，、]{0,40}(?:结果|输出|日志|报错)|的(?:运行|执行)(?:结果|输出)|(?:测试|构建|编译)[^，]{0,4}通过(?!什么)|退出码/u,
   /(?<![\w./-])[a-z][\w-]*(?: [\w.:/-]+){1,4}\s*(?:的(?:输出|结果)|通?过(?:了|没)|报错)/u,
@@ -153,7 +156,7 @@ function eachRequest(clause: string): string[] {
   for (const { 0: join, index } of clause.matchAll(NEXT_REQUEST)) {
     const lead = clause.slice(0, index);
     const rest = clause.slice(index + join.length);
-    if (ONLY_LEAD.test(lead.replace(IN_CHAT, ' '))) continue;
+    if (ONLY_LEAD.test(lead.replace(IN_CHAT, ' ').replace(/在(?:这里|这儿|此处)/u, ' '))) continue;
     if (HELPED_BY_OTHERS.test(lead) && rest.search(HELP_ZH) === 0) continue;
     // “怎么下载、安装 Node.js” and “怎么先导出再导入数据” are one how-to.
     if (/^(?:、|或者?|以及|直接|再)\s*$/u.test(join) && HOW_TO.test(lead) && !ASKS_FOR_ONE.test(rest)) continue;
@@ -234,12 +237,14 @@ function withoutMaterial(text: string): string {
   return text.replace(GIVEN_MATERIAL, (whole: string, intro: string, quoted: string | undefined, rest: string, at: number) => {
     const label = `${text.slice(0, at)}${intro}`.split(/[，,。；;！!？?\n]/u).at(-1) ?? '';
     if (!REWORKS.test(label) || LISTS_CHANGES.test(label)) return whole;
-    if (quoted) return `${intro}，${rest.replace(/^[\s.]+/u, '')}`;
+    // The text to work on is right here, so the reworked text fits in the chat.
+    const request = `在对话里${intro}`;
+    if (quoted) return `${request}，${rest.replace(/^[\s.]+/u, '')}`;
     const end = AFTER_MATERIAL.exec(rest)?.index ?? rest.length;
     const [, ...pieces] = rest.slice(0, end).split(MATERIAL_PIECE).flatMap(eachRequest);
     const kept = pieces.filter((piece) => DIRECT_REPLY.test(piece) || IN_CHAT.test(piece) || IS_FORMAT.test(piece)
       || asksForUnknownWork(piece, true) || asksForWork(piece, true) || asksWhatACommandPrints(piece));
-    return [intro, ...kept, rest.slice(end)].join('，');
+    return [request, ...kept, rest.slice(end)].join('，');
   });
 }
 
@@ -301,7 +306,7 @@ const EXPLAINS_OUTPUT = /解释|讲解|讲讲|介绍|比较|对比|评价|区别
 const LANGUAGES = '(?:JavaScript|TypeScript|JS|TS|Node(?:\\.js)?|Python|Java|Go(?:lang)?|Rust|Ruby|PHP|Swift|Kotlin|Scala|Perl|Lua|Haskell|Julia|Dart|Elixir|Clojure|Lisp|MATLAB|Fortran|Objective-C|C(?:\\+\\+|#)?|R|SQL|MySQL|PostgreSQL|SQLite|Redis|Excel|React|Vue|jQuery|Lodash|NumPy|Pandas)';
 const IN_LANGUAGE = new RegExp(`(?<![A-Za-z])${LANGUAGES}\\s*(?:语言)?(?:里面?|中)[^，]*(?:返回|结果)|\\bin ${LANGUAGES}(?![\\w+#:/\\\\]| (?:folder|directory|project|repo))`, 'iu');
 // “pwd 的结果和意思” wants the result as well as the explanation.
-const RESULT_TOO = /(?:输出|结果|返回值?)\s*(?:和|与|及|以及|跟)(?![^，]*(?:区别|差别|不同|关系))/u;
+const RESULT_TOO = /^(?![^，]*(?:比较|对比))[^，]*(?:输出|结果|返回值?)\s*(?:和|与|及|以及|跟)(?![^，]*(?:区别|差别|不同|关系))/u;
 // `ls` and “git status” in quotes are still commands.
 const QUOTED_COMMAND = new RegExp(`\\s*[\`"'「『“‘]([a-z][\\w-]+(?:\\s+${ARGUMENT})*)[\`"'」』”’]\\s*`, 'gu');
 
@@ -433,43 +438,51 @@ function asksForWork(clause: string, wantsReply: boolean): boolean {
   return analyzeRequestedOutputs(action).hasNewOutputObligation;
 }
 
-// What a reply can hold, as opposed to a project, a branch or code.
-const WORDS_ZH = `(?:${TEXT_NOUN}|答案|题(?!库)|[词句]|字(?!体|幕|段|节)|谜|面试|预算|公式|单位|目标|重点|问题|比方|比喻|例|场景|角色|台词|歌词|口诀|问卷|表格|清单|列表|提纲|框架|计划|行程|日程|菜谱|食谱|攻略|对话|总结|[开句段]头|结尾|决定|颜色)`;
-// “给我三个点子” asks for ideas, “给我初始化一个项目” for work.
-const GIVES_ZH = `(?=\\s*(?:(?:大概|至少|最多|简单|详细|具体|另外|再|来|先)?(?:${NUMBER}|[点些个份句段条]|最|更|很)|[^，]*(?:${TEXT_NOUN}|答案|的)|[^，]*${WORDS_ZH}\\s*$))`;
 const TALK_REQUEST = new RegExp(
-  `^${LEAD_ZH}(?:(?:用|以|从|在|就|按|根据|基于|针对)[^，]{0,40}?)?${LEAD_ZH}(?:${TALK_ZH}|给我${GIVES_ZH}|给出|提供|列|选|挑|猜|算)`
+  `^${LEAD_ZH}(?:(?:用|以|从|在|就|按|根据|基于|针对)[^，]{0,40}?)?${LEAD_ZH}(?:${TALK_ZH}|给我|给出|提供|列|选|挑|猜|算)`
   + `|^${LEAD_EN}(?:${TALK_EN}|(?:give|show|pick|choose|select|think|calculate|name)\\b)|${QUESTION}|^\\s*(?:is|are|does|do|did|was|were)\\b`,
   'iu',
 );
 
-// ---- Can a reply hold what is asked for? -----------------------------------
-// “在对话里帮我创建一个项目” names the chat only as the place to talk. With that phrase taken out, what is left has to be
-// known to fit in a reply: a talking verb, something done to the reader or to a given text, or an object made of words.
-// The verb alone does not tell: “出一道题” and “初始化一个项目” differ in what they are about.
-const WORDS_EN = `(?:words?|sentences?|lines?|paragraphs?|poems?|haikus?|limericks?|songs?|lyrics|jokes?|puns?|stor(?:y|ies)|riddles?|puzzles?|names?|titles?|slogans?|captions?|ideas?|reasons?|examples?|questions?|answers?|quiz(?:zes)?|plans?|outlines?|lists?|tables?|recipes?|schedules?|itinerar(?:y|ies)|metaphors?|analog(?:y|ies)|comparisons?|summar(?:y|ies)|explanations?|definitions?|descriptions?|tips?|advice|quotes?|toasts?|wish(?:es)?|greetings?|letters?|messages?|essays?|speech(?:es)?|dialogues?|characters?|mnemonics?|acronyms?|math|sums?|equations?|emojis?|twists?|endings?|morals?|choices?|decisions?|guess(?:es)?)`;
-const ON_COMPUTER = `(?:${ARTIFACT}|${CODE}|${PLACE_ZH}|工程|分支|环境|依赖|日志|缓存|数据库|账号|\\b(?:${PLACE_EN}|branch(?:es)?|environments?|dependenc(?:y|ies)|logs?|databases?|accounts?)\\b)`;
-const HOLDS_WORDS = new RegExp([
-  `${WORDS_ZH}(?:吧|呢|啊|来|\\s)*$|(?:给|把|将|对)[^，]{0,12}${WORDS_ZH}`,
-  `^${LEAD_ZH}(?:[跟和陪与]我|祝|\\p{Script=Han}{1,3}我(?:一?[下句声会]|$))`,
-  `\\b${WORDS_EN}\\b(?=\\s*(?:$|[\\d□]|(?:about|for|from|of|on|in|to|with|that|which|where|between|using)\\b))`,
-].join('|'), 'iu');
-// “理一理思路”, “拆解这个目标”, “quiz me” and “solve this” do, unless something on the computer is what they work on.
-const TALKS_IT_OVER = new RegExp(`^${LEAD_ZH}(\\p{Script=Han})一?\\1|(?:这|以下|下面|下列)|^${LEAD_EN}[a-z]+ (?:me|us|this|these|between)\\b(?! (?:an?|the|my|our)\\b)`, 'iu');
-const WORKS_ON_COMPUTER = new RegExp(ON_COMPUTER, 'iu');
-const holdsWords = (request: string) => HOLDS_WORDS.test(request) || (TALKS_IT_OVER.test(request) && !WORKS_ON_COMPUTER.test(request));
+// ---- Is it work on the computer? -------------------------------------------
+// “在对话里” says where to talk, not that a reply will do: “在对话里帮我创建一个项目” still creates one. Yet in a chat almost
+// any verb can be answered (“规划一下周末”, “教我三句日语”), so an unknown one is no reason to bounce. What decides is whether
+// the work is on something on the computer. Some verbs say so by themselves (初始化, scaffold), else the object does (分支, the code).
+const WORKS_ZH = '初始化|搭(?!配|讪|话|档|车|乘|伙)|归置|切换?到(?![^，]*(?:语|文|话题|模式|角色|频道|视角|口吻))|注册(?!表|会计)|重装|装(?=一?[下个套]|好|上|\\s*[a-z])|克隆|回滚|订(?=一?[张个间桌份]|机票|酒店|餐|票|位)|约(?=一?[下个])|请(?=[^，]{0,2}假)|(?:创建|新建)(?=\\s*(?:一个)?\\s*□\\s*$)';
+const WORKS_EN = 'initiali[sz]e|init|scaffold|bootstrap|spin up|wire up|hook up|lint|rebase|squash|bump|provision|unzip|clone|roll back|create(?= □\\s*$)';
+const WORKS = requestStart(WORKS_ZH, WORKS_EN);
+// These are done by thinking and talking, whatever they are about: “规划一个项目”, “teach me to set up a server”.
+const THINKS_ZH = '分析|剖析|规划|策划|构思|教|排(?!版|查|除|队|空)|分类|归类|预测|猜|头脑风暴|区分|辨析|评估|估算|估计|对照|梳理|理(?=一|清|顺)|盘点|拆解|推导|推理|推测|证明|辩论|模拟|扮演|安慰|鼓励|夸|祝|陪|考(?!勤)|出(?=[^，]{0,8}题)|造(?=[^，]{0,4}句)|对(?=个[^，]{0,2}联)|点评|批改|挑错|校对|算|换算|命名|权衡|支招|解(?=答|题|开|读|方程)|续写|仿写|回忆|背|朗诵|讨论|聊|谈|说|讲|科普|阐述|论述|列|选|挑|吐槽|劝|哄|逗|想';
+const THINKS_EN = 'analy[sz]e|assess|evaluate|plan|teach|rank|rate|sort|classify|categori[sz]e|predict|forecast|guess|estimate|quiz|cheer|comfort|encourage|motivate|congratulate|pretend|role-?play|solve|prove|derive|debate|argue|weigh|prioriti[sz]e|decide|choose|pick|critique|interpret|reflect|imagine|calculate|convert|give|show|walk me through|work out|figure out|break (?:this|it|down)|talk|chat|practi[cs]e|help me (?:decide|choose|think|understand)';
+const THINKS = requestStart(THINKS_ZH, THINKS_EN);
+const TALKS_FIRST = requestStart(`${TALK_ZH}|${THINKS_ZH}`, `${TALK_EN}|${THINKS_EN}`);
+const THING_ZH = `(?<!(?:这|那|以下|下面|下列)[^，]{0,6}|运动|娱乐|健身|体育|比赛|活动|旅游|公益|科研|研究|创业|投资|学习|睡眠|工作|生活|家居|自然|生态|居住|保护|的[^，]{0,4})(?:项目|工程|仓库|分支|代码|依赖|环境|日志|缓存|数据库|账号|账户|容器|服务器|磁盘|硬盘|目录|文件夹?|首页|网站|音量|亮度|字体|照片|[a-z][\\w.]*\\s*版本)`;
+const THING_EN = '(?<!\\b(?:this|these|the following|morse|dress|secret|zip)(?: \\w+)? )\\b(?:projects?|branch(?:es)?|code|codebase|dependenc(?:y|ies)|logs?|repos?|repository|containers?|servers?|databases?|workspaces?|commits?|downloads|folders?|cache|version|environments?)';
+const WORKS_ON_THING = new RegExp(`${THING_ZH}(?:出来|起来|下来|一下|好|掉|完|吧|\\s)*$|^${LEAD_ZH}[把将][^，]{0,10}?${THING_ZH}|${THING_EN}\\b(?=\\s*(?:$|(?:for me|from|into|with|using|called|named|up|down|back)\\b))`, 'iu');
+const ASKS = new RegExp(QUESTION, 'iu');
 
-// After the opening request, “帮我初始化一个”, “归置一下旧日志” and “scaffold a project” want something else done, whether
-// or not the verb is on a list. “举一个例子” and “rank them” still shape the answer.
+// After the opening request, “帮我弄一个” and “set one up for me” want something else done, whether or not the verb is
+// on a list. “举一个例子” and “rank them” still shape the answer.
 const ASKS_ME = new RegExp(`^(?:${LEAD_WORDS})*${HELP_ZH}|(?<!^${LEAD_EN})\\bfor me\\s*$`, 'iu');
-const NO_VERB_EN = '(?:is|are|was|were|be|been|has|have|had|got|found|saw|met|lost|won|became|with|without|for|of|in|on|at|to|by|from|into|as|like|about|between|than|that|which|who|when|where|while|if|or|not|only|use|such|both|half|what|how|why|\\w+(?:s|ed|ing))';
-const GETS_ONE = new RegExp(`^${LEAD_ZH}(?![它他她我每有第主])(?!\\p{Script=Han}{1,2}了)\\p{Script=Han}{2,3}(?:(?:一个|一份)(?![^，]*(?:${TEXT_NOUN}|比方|比喻|表格|[开句段]头|结尾|问题))|\\p{Script=Han}一?个[^，的]*${PROJECT_ZH}\\s*$)|^${LEAD_EN}[a-z]+ one\\b`, 'iu');
-const WORKS_ON_ONE = new RegExp(`^${LEAD_ZH}\\p{Script=Han}{2,3}一下(?=\\s*\\p{L})|^${LEAD_EN}(?!${NO_VERB_EN}\\b)[a-z]+ (?:(?:up|out|down|off) )?(?:an?|my|our) [a-z]+\\b`, 'iu');
+const GETS_ONE = new RegExp(`^${LEAD_ZH}(?![它他她我每有第主])(?!\\p{Script=Han}{1,2}了)\\p{Script=Han}{2,3}(?:一个|一份)(?![^，]*(?:${TEXT_NOUN}|比方|比喻|表格|[开句段]头|结尾|问题))|^${LEAD_EN}[a-z]+ one\\b`, 'iu');
+// “整一个仓库出来”, “清一下缓存” and “tidy my downloads” are requests by their shape. “他在写代码” is not.
+const NO_VERB_EN = '(?:is|are|was|were|be|been|has|have|had|with|without|for|of|in|on|at|to|by|from|into|as|like|about|between|than|that|which|who|when|where|while|if|or|not|only|such|both|half|what|how|why)';
+const DOES_TO_ONE = new RegExp(`^${LEAD_ZH}(?:[把将]|\\p{Script=Han}{1,3}?(?:一下|一?个|掉|好|空))|^${LEAD_EN}(?!${NO_VERB_EN}\\b)[a-z]+ (?:(?:up|out|down|off) )?(?:an?|the|my|our) [a-z]+\\b`, 'iu');
+
+function worksOnComputer(clause: string, opens: boolean): boolean {
+  const request = clause.replace(POLITE, '$1$2').replace(EVERY_IN_CHAT, ' ').replace(EVERY_DIRECT_REPLY, ' ');
+  // In “把说明存档” the verb comes last.
+  if ((IS_BA.test(request) ? TALK_AFTER_BA : TALKS_FIRST).test(request)) return false;
+  if (WORKS.test(request)) return true;
+  return !WRITE.test(request) && !ASKS.test(request) && WORKS_ON_THING.test(before(request, HOW))
+    && (opens || ASKS_ME.test(request) || DOES_TO_ONE.test(request));
+}
 
 function asksForUnknownWork(clause: string, wantsReply: boolean): boolean {
-  const request = clause.replace(EVERY_IN_CHAT, ' ').replace(EVERY_DIRECT_REPLY, ' ');
-  return (ASKS_ME.test(request) || GETS_ONE.test(request) || (WORKS_ON_ONE.test(request) && !holdsWords(request)))
-    && !asksForReply(IN_CHAT.test(clause) ? clause : request, wantsReply) && !PRODUCES.test(request) && !isAboutTheAnswer(request);
+  if (worksOnComputer(clause, false)) return true;
+  const request = clause.replace(EVERY_DIRECT_REPLY, ' ');
+  return !IN_CHAT.test(clause) && (ASKS_ME.test(request) || GETS_ONE.test(request)) && !TALKS_FIRST.test(request)
+    && !asksForReply(request, wantsReply) && !PRODUCES.test(request) && !isAboutTheAnswer(request);
 }
 
 // “我在学 Node.js，给我三条建议” opens with background or a manner, not with the request.
@@ -480,13 +493,10 @@ const POLITE = new RegExp(`^\\s*(?:请问)?你?(?:能不能|能否|可不可以|
 
 /** Is this the kind of request a reply answers? An unknown verb is not. */
 function asksForReply(clause: string, wantsReply: boolean): boolean {
-  const request = clause.replace(POLITE, '$1$2');
-  if ((IS_BA.test(request) ? TALK_AFTER_BA : TALK_REQUEST).test(request)) return true;
-  const { body } = actionOf(request);
-  if (wantsReply && (isWriting(body) || GIVEN_TEXT.test(body))) return true;
-  if (!IN_CHAT.test(request) && !DIRECT_REPLY.test(request)) return false;
-  const rest = request.replace(EVERY_IN_CHAT, ' ').replace(EVERY_DIRECT_REPLY, ' ');
-  return holdsWords(rest) || isAboutTheAnswer(rest);
+  if ((IS_BA.test(clause) ? TALK_AFTER_BA : TALK_REQUEST).test(clause)) return true;
+  if (IN_CHAT.test(clause) || DIRECT_REPLY.test(clause)) return true;
+  const { body, isBa } = actionOf(clause);
+  return wantsReply && (isWriting(body) || GIVEN_TEXT.test(body) || (!isBa && THINKS.test(body)));
 }
 
 // ---- After a question about a kind of file ---------------------------------
@@ -495,7 +505,7 @@ function asksForReply(clause: string, wantsReply: boolean): boolean {
 const ALSO = /顺手|顺便|顺带|另外|此外|(?<!归)还(?=要|得|想|请|有|能|可)|再(?!见|次)|以及|\b(?:also|plus|as well as|along with)\b/iu;
 const ANSWER_ZH = '(?:你的|整个|整体|全部|总共|一共|内容|语言|语气|篇幅|字数|长度|答案|回答|回复|答复|解释|说明|描述|介绍|每[个条段点句]?|(?:说|讲|写|解释|回答|回复|答)得|说|讲)';
 const STYLE_ZH = '(?:简短|简单|简洁|简明|精简|精炼|扼要|通俗|易懂|好懂|口语化?|生动|形象|有趣|幽默|轻松|活泼|详细|仔细|具体|清楚|清晰|明白|直白|直接|完整|全面|专业|正式|准确|自然|温和|友好|短|细|浅|长|慢)';
-const LENGTH_ZH = `(?:不?超过|不多于|不少于|最多|至多|至少|少于|多于|大约|大概|左右|约|在|到|用|分|成|为|\\s)*(?:${NUMBER}|百|千|半|两三)+\\s*(?:来|多)?\\s*(?:个)?(?:句话?|字|行|段话?|条|点|部分|分钟|小点|要点|例子|步)(?:话|以内|之内|以下|以上|左右|内|之间|说完|讲完|说清楚?|讲清楚?|概括|总结|说明|解释|回答|就行|就好|就够了?|即可|吧|\\s)*`;
+const LENGTH_ZH = `(?:不?超过|不多于|不少于|最多|至多|至少|少于|多于|大约|大概|左右|约|在|到|用|分|成|为|\\s)*(?:${NUMBER}|百|千|半)+\\s*(?:来|多)?\\s*(?:个)?(?:句话?|字|行|段话?|条|点|部分|分钟|小点|要点|例子|步)(?:话|以内|之内|以下|以上|左右|内|之间|说完|讲完|说清楚?|讲清楚?|概括|总结|说明|解释|回答|就行|就好|就够了?|即可|吧|\\s)*`;
 const READER = '(?:新手|小白|初学者|入门者?|外行|门外汉|孩子|小孩子?|小朋友|小学生|老人|爸妈|奶奶|爷爷|(?:完全)?(?:非|不懂|不会)[^，]{1,6}?的?人?|零基础|没[^，]{1,8}的?人|\\d+\\s*岁[^，]{0,4}|我)';
 const LANGUAGE_ZH = '(?:中文|英文|英语|日语|日文|韩语|法语|德语|粤语|大白话|白话|口语|人话|普通话|术语|行话|比喻|类比|打比方|故事|例子|生活[^，]{0,8}|emoji|表情|表格|列表|清单|要点|问答|对话)';
 const ONLY_WORDING = new RegExp([
@@ -509,7 +519,7 @@ const WORDING_EN = '(?:(?:the|a|an|your|my|its?|this|that|answer|reply|response|
 const NAMES_WORDING_EN = /\b(?:short|brief|concise|clear|simple|simply|plain|everyday|easy|friendly|casual|formal|detailed|sentences?|words?|lines?|paragraphs?|bullets?|bullet[- ]points?|points?|characters?|language|tone|style|english|chinese|french|spanish|german|japanese|examples?|analog(?:y|ies)|metaphors?|emojis?|jargon|beginners?|newbies?|kids?|child(?:ren)?|novices?|newcomers?|layperson|non-?(?:technical|programmer|developer|coder|engineer)s?|year[- ]olds?|thanks?|thank you|like i['’]?m|for (?:someone|anyone|people) (?:who|new)|please|briefly|concisely|clearly|directly|here)\b/iu;
 const IS_WORDING_EN = new RegExp(`^${WORDING_EN}$`, 'iu');
 // “告诉我缺什么” and “tell me what is missing” are about the state of an actual file.
-const FILE_STATE = /缺|漏|少了|报错|出错|错在|有错|写错|不对|(?<!常见|一般|典型|解决什么|解决了?什么|的)问题|(?:我|咱)们?的|\b(?:missing|wrong|broken|outdated|invalid|up to date|done|ready|finished|mine|ours|my|our)\b/iu;
+const FILE_STATE = /本地|[这那]份|缺|漏|少了|报错|出错|错在|有错|写错|不对|(?<!常见|一般|典型|解决什么|解决了?什么|的)问题|(?:我|咱)们?的|\b(?:local|missing|wrong|broken|outdated|invalid|up to date|done|ready|finished|mine|ours|my|our)\b/iu;
 // So are its contents, unless the question is what such files usually hold.
 const FILE_CONTENTS = /里面?(?:[^，]{0,4}了|的|(?:都|现在)?(?:有|写|放|包含|是)(?:着|的是)?(?:什么|啥|哪些))|(?:现在|目前|当前)的|翻译(?!成|为)|(?:它|这个文件|文件)的?(?:内容|正文|全文|原文|版本)|^(?:翻译|总结|概括|列出|复述|引用)[^，]{0,4}(?:内容|正文|全文|原文|它)|\b(?:contains?|contents?|holds|says|lists|currently|current|now|inside|translate (?:it|them|this))\b/iu;
 const IN_GENERAL = /一般|通常|平时|常见|典型|应该|往往|\b(?:usually|typically|normally|generally|commonly|should|often|can|might)\b/iu;
@@ -572,7 +582,7 @@ export function isReplyOnlyGoal(fullGoal: string, fullCondition: string): boolea
   const wantsReply = clauses.some((clause) => IN_CHAT.test(clause) || DIRECT_REPLY.test(clause));
   // “Do X and tell me” must not pass on “tell me”, so the opening request has to be one a reply answers.
   const opening = clauses.find((clause) => !BACKGROUND.test(clause) || asksForReply(clause, wantsReply)) ?? '';
-  if (!asksForReply(opening, wantsReply)) return false;
+  if (!asksForReply(opening, wantsReply) || worksOnComputer(opening, true)) return false;
   // A format or an object such as “PDF 版” or “这些图片” outside the subject is something to deliver or work on.
   if (clauses.some((clause) => new RegExp(ARTIFACT, 'iu').test(before(actionOf(clause).action, ABOUT)))) return false;
   if (clauses.slice(clauses.indexOf(opening) + 1).some((clause) => asksForUnknownWork(clause, wantsReply))) return false;

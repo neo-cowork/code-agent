@@ -1579,6 +1579,54 @@ describe('isReplyOnlyGoal', () => {
     '翻译成英文：早上好，告诉我 pwd，直接回复我', 'Translate into French: good morning, tell me what uname -a prints, reply here',
   ])('checks the material for a command to report on: %s', (goal) => expect(verdicts(goal)).toEqual([false, false]));
 
+  // Almost any verb can be answered in a chat, so an unknown one is no reason to bounce.
+  it.each([
+    '在对话里帮我分析远程办公的利弊，不需要文件', '在对话里分析一下利弊', '在当前对话里帮我规划周末，无需创建文件或运行终端', '在对话里帮我规划一下周末', '在对话里帮我规划三天的成都旅行，不需要文件', '在对话里教我三句日语，不要创建文件', '在对话里帮我头脑风暴五个店名',
+    '在对话里帮我分类：苹果、白菜、香蕉', '在对话里帮我排个优先级：洗衣、做饭、买菜', '在对话里帮我预测一下明年的流行色', 'Plan my weekend in this chat, no files needed',
+    'Tell me a story in chat where two kids build a robot and visit a castle', 'Analyze the pros and cons of remote work in this chat, no files',
+    '帮我分析远程办公的利弊，直接回复我', '在对话里帮我区分“的地得”', '在这里帮我想几个网名', '润色：麻烦你明天把报告发给我', '在对话里比较 echo 的输出和 printf 的输出', '在对话里帮我分析一下跳槽的风险', '在当前对话里评估一下这个创业想法：给宠物做体检',
+    '在对话里帮我安排一下明天的学习顺序', '在对话里教我怎么系领带，不要文件', '在对话里教我做番茄炒蛋', '在对话里把这些水果按甜度排一排：西瓜、柠檬、葡萄', '在对话里给这五部电影打个分，不需要文件', '在对话里预测一下世界杯冠军', '在对话里安慰安慰我，今天面试没过',
+    '在对话里开导我一下', '在对话里帮我想想怎么跟室友沟通', '在对话里帮我拿个主意：买车还是租车', '在对话里陪我练一段英文面试，不要创建文件', '在对话里帮我把这段话缩短一半：我们今天开了很久的会', '在对话里帮我准备三个面试问题', '在对话里跟我辩论一下远程办公好不好',
+    '在对话里帮我制定减肥计划，无需文件', '在对话里帮我破冰，来个小游戏', '在对话里点评一下我的诗：月亮很圆', '在对话里帮我权衡两份工作', '在对话里帮我看看这个标题吸不吸引人：一周学会做饭', '在对话里帮我梳理一下红楼梦的人物关系', '在对话里帮我回一句客气话',
+    '在对话里帮我算算每月该存多少钱', '在对话里当一回导游，带我逛逛故宫', '帮我规划一下国庆假期，直接回复我', '教我两个魔术，直接回复我', '给我打打气，直接回复我', '帮我预测一下明天的心情，在这里告诉我',
+    'Teach me five Italian phrases in this chat', 'Rank these fruits by sweetness in chat: lemon, grape, melon',
+    'Help me prepare for a job interview in this chat, no files', 'Predict who will win the World Cup in this chat',
+    'Comfort me in this chat, I failed my exam', 'In this chat, plan a three-day trip to Rome',
+    'In this chat, sort these words by length: cat, giraffe, ox', 'In this chat, walk me through tying a tie',
+    'Weigh the pros and cons of buying a car in this chat', 'In this chat, act as my French tutor',
+    'Settle a debate for me in this chat: is a hotdog a sandwich', 'In this chat, cheer me on before my marathon',
+    'Play twenty questions with me in this chat', 'Pretend to be a pirate and greet me in this chat',
+    'Analyze the mood of this sentence in chat: the rain never stopped', '在对话里帮我取舍一下这两个方案', '在对话里帮我分析一下孩子为什么不爱吃饭', '在对话里教我一个冷笑话的讲法', '在对话里帮我写三条朋友圈',
+    '在对话里帮我想个理由推掉聚会', '在当前对话里帮我计划一下搬家，不需要文件', '在对话里把这几个城市按人口排序：北京、成都、厦门', '在对话里帮我设计一个自我介绍', '在对话里帮我复盘一下今天的会议', '在对话里用唐诗的风格夸我',
+    '在对话里帮我猜个谜语：千条线，万条线，落到水里看不见', '在对话里哄我睡觉', '在对话里帮我列一下出国要带什么', '在对话里劝我早点睡', '在对话里给我出个脑筋急转弯', '在对话里帮我分析星座，不要创建文件', '在对话里扮演面试官考考我', '在对话里帮我把心情写成一句诗',
+    '帮我比较一下跑步和游泳，直接回复我', '鼓励鼓励我，在这里回复', 'In this chat, teach my kid to count to ten', 'Role-play a job interview with me in this chat',
+    'Sort these tasks by urgency in chat: laundry, taxes, groceries', 'In this chat, help me calm down before a flight',
+    'Plan a birthday party for my mom in this chat, no files', 'Guess my zodiac sign in this chat',
+    'In this chat, critique my opening line: hello there', 'Predict next year\'s fashion trends in this chat',
+    'Congratulate me on my new job in this chat', 'In this chat, draft a polite refusal', 'Rank three budget phones for me in this chat',
+    'Tell me in chat how to comfort a sad friend',
+  ])('lets an everyday chat goal finish on the reply: %s', (goal) => expect(verdicts(goal)).toEqual([true, true]));
+
+  it.each([
+    '在对话里帮我初始化「demo」', '在对话里初始化「demo」', '在对话里帮我搭个「demo」', 'Initialize “demo” in this chat', '在当前对话里帮我装一下依赖', 'Lint the code in this chat',
+    'Bump the version in this chat', 'Squash my last two commits in this chat', '在对话里解释 package.json 是什么，并告诉我本地这份声明了哪些依赖',
+    'Explain in chat what package.json is, and tell me which dependencies the local one declares', '在对话里帮我创建「demo」', 'Create “demo” in this chat',
+    '在对话里解释 Node.js 是什么，归置旧日志', 'Explain Node.js in chat and tidy the logs', '给我存档一份周报，直接回复我', '把说明存档一下，直接回复我', '在对话里给我周报，要能下载', '在对话里帮我把旧项目挪到新仓库',
+    '在对话里帮我升级依赖', '在对话里帮我跑通这个项目', '在对话里帮我切到 main 分支', '在对话里帮我重置数据库', '在对话里帮我搭一个「blog」', '在对话里帮我装个 Redis', '在对话里帮我连一下服务器', '在对话里帮我理一理下载文件夹',
+    '在对话里解释什么是容器，顺便拉起一个容器', '在对话里讲讲缓存，然后清掉缓存', '在对话里帮我还原一下首页', 'Reset the database in this chat', 'Prune my branches in this chat',
+    'In this chat, spin up “staging”', 'In this chat, wipe the cache', 'Rename my folders in this chat',
+    'Explain Redis in chat, then flush the cache', 'In this chat, get the server back up', 'Tell me about Docker in chat and restart the container',
+    '在对话里帮我把日志打个包', '在对话里帮我装 Docker', '在对话里帮我新拉一个分支', '在对话里帮我把字体换了', '在对话里帮我跑一下项目', '在对话里解释依赖是什么，再把依赖装好', '在当前对话里搭个「shop」', '在对话里帮我约个理发',
+    '在对话里帮我瘦身一下代码仓库', '在对话里帮我加固一下服务器', 'Tidy up my downloads folder in this chat', 'Undo my last commit in this chat',
+    'In this chat, scaffold “shop”', 'In this chat, migrate the database', 'Explain Git in chat and delete my branch',
+  ])('wants evidence for work on something on the computer: %s', (goal) => expect(verdicts(goal)).toEqual([false, false]));
+
+  it('answers quickly however often a number word is repeated', () => {
+    const startedAt = performance.now();
+    verdicts(`在对话里解释 package.json 是什么，${'两三'.repeat(26)}呀`);
+    expect(performance.now() - startedAt).toBeLessThan(2_000);
+  });
+
   // Whatever is explained, translated or refused first, a second request must show.
   it('wants evidence when work is joined to a request that a reply settles', () => {
     const chinese = ['在对话里解释 Node.js 是什么', '在对话里解释 package.json 是什么', '翻译成英文：早上好', '直接告诉我怎么学英语', '写一句生日祝福，直接回复我', '不要文件，在对话里讲个笑话']

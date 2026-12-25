@@ -184,6 +184,12 @@ describe('runGoalEvidenceGate（闸0 公开证据自证）', () => {
     ['在当前对话里帮我切换到 dev 分支', '在对话里推荐三本书，再说说为什么推荐'],
     ['在对话里帮我格式化代码', '在这里给我三个团建点子，不要文件'],
     ['Initialize a project for me in this chat', 'give me three team-building ideas here, no files'],
+    ['在对话里帮我初始化「demo」', '在对话里帮我区分“的地得”'],
+    ['在对话里帮我搭个「demo」', '在对话里帮我分析远程办公的利弊，不需要文件'],
+    ['Initialize “demo” in this chat', 'Plan my weekend in this chat, no files needed'],
+    ['在当前对话里帮我装一下依赖', '在当前对话里帮我规划周末，无需创建文件或运行终端'],
+    ['Lint the code in this chat', '在对话里教我三句日语，不要创建文件'],
+    ['Squash my last two commits in this chat', '在对话里帮我规划三天的成都旅行，不需要文件'],
   ])('bounces “%s” and lets the reply settle “%s”', (withWork, replyOnly) => {
     const judge = (goal: string) => {
       const goalMode = new GoalModeController(buildGoalContract({ goal, reviewCondition: buildGoalContractReview({ goal }) }));
@@ -240,6 +246,7 @@ describe('runGoalEvidenceGate（闸0 公开证据自证）', () => {
   it.each([
     'npm version patch', 'npm pack', 'git tag v1', 'git config user.name x', 'git diff --output=out.txt', 'sort -o out.txt in.txt', 'uniq in.txt out.txt',
     'find . -fprint0 out.txt', "sed -n 'w out.txt' in.txt", 'docker network rm n', 'curl --stderr out.txt https://example.com', 'ls && git tag v1',
+    'git diff --output="review notes.patch"', "git log '--output=a b.txt'",
   ])('counts a command as an action when it needs no approval but leaves something behind: %s', (command) => expect(judgeAfter(command)).toBe('bounce'));
 
   it.each(["find . -name '*.ts'", 'git status --short', 'git log --oneline -5', 'cat package.json | head -5'])(

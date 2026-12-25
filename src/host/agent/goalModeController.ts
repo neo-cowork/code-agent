@@ -6,7 +6,7 @@
 import { GOAL_MODE, SWARM_GOAL } from '../../shared/constants';
 import { HostReasonCode, type ToolCall } from '../../shared/contract';
 import { createLogger } from '../services/infra/logger';
-import { isKnownSafeCommand, splitCompoundCommand } from '../security/commandSafety';
+import { commandWords, isKnownSafeCommand, splitCompoundCommand } from '../security/commandSafety';
 
 const logger = createLogger('GoalModeController');
 
@@ -63,6 +63,8 @@ export interface GoalRecoverySnapshot {
   wallClockElapsedMs: number;
   /** Absent when a side-effecting/unknown call was attempted or history is incomplete. */
   replyEvidence?: string[];
+  /** Commands that only looked around while the reply stayed valid evidence. */
+  lookupCommands?: string[];
 }
 
 // Explicitly allow only known lookup tools. Permission level alone is not enough:
@@ -73,17 +75,19 @@ const GOAL_LOOKUP_TOOLS = new Set([
 ]);
 
 // “Safe” in commandSafety means no approval prompt: `npm version patch`, `git tag v1`, `sort -o` and `find -fprint0` pass
-// there and still leave something behind. Only programs that cannot write, or are held to forms that do not, look around.
-const LOOKS_AROUND = new RegExp([
-  '(?:ls|pwd|cat|head|tail|wc|cut|tr|nl|grep|egrep|fgrep|stat|du|df|id|whoami|uname|which|type|echo|printf|true|basename|dirname|realpath|readlink)(?: |$)',
-  'find(?! .*-(?:exec|ok|delete|fls|fprint))(?: |$)',
-  'git (?:status|rev-parse|ls-files|ls-tree)(?: |$)',
-  'git (?:log|diff|show)(?!.* --ou)(?: |$)',
-  '(?:node|npm|python3?) (?:-v|-V|--version)$',
-  'curl(?: (?:-[sSLfkIi]+|--(?:silent|show-error|location|fail|head|include)|(?:-H|-A|-m) [^ ]+|[^- ][^ ]*))+$',
-].map((form) => `^${form}`).join('|'), 'su');
-const looksAround = (command: string) => isKnownSafeCommand(command)
-  && (splitCompoundCommand(command)?.every((part) => LOOKS_AROUND.test(part)) ?? false);
+// there and still leave something behind. Only programs that cannot write, or are held to arguments that do not, look around.
+const READERS = new Set(['ls', 'pwd', 'cat', 'head', 'tail', 'wc', 'cut', 'tr', 'nl', 'grep', 'egrep', 'fgrep', 'stat', 'du', 'df', 'id',
+  'whoami', 'uname', 'which', 'type', 'echo', 'printf', 'true', 'basename', 'dirname', 'realpath', 'readlink']);
+const LOOKING_ARGUMENTS: Record<string, (args: string[]) => boolean> = {
+  find: (args) => !args.some((arg) => /^-(?:exec|ok|delete|fls|fprint)/u.test(arg)),
+  git: ([command = '', ...args]) => /^(?:status|log|diff|show|rev-parse|ls-files|ls-tree)$/u.test(command) && !args.some((arg) => arg.startsWith('--ou')),
+  curl: (args) => args.every((arg) => /^(?:-[sSLfkIiHAm]+|--(?:silent|show-error|location|fail|head|include)|[^-].*)$/su.test(arg)),
+  ...Object.fromEntries(['node', 'npm', 'python', 'python3'].map((program) => [program, (args: string[]) => /^(?:-v|-V|--version)$/u.test(args.join(' '))])),
+};
+const looksAround = (command: string) => isKnownSafeCommand(command) && (splitCompoundCommand(command)?.every((part) => {
+  const [program = '', ...args] = commandWords(part) ?? [];
+  return READERS.has(program) || Boolean(Object.hasOwn(LOOKING_ARGUMENTS, program) && LOOKING_ARGUMENTS[program](args));
+}) ?? false);
 
 type ToolAttempt = Pick<ToolCall, 'name'> & Partial<Pick<ToolCall, 'arguments'>>;
 
@@ -129,6 +133,8 @@ export function isGoalRecoverySnapshot(value: unknown): value is GoalRecoverySna
     || !Number.isInteger(candidate.gateFailureCounts[2]) || candidate.gateFailureCounts[2] < 0) return false;
   if (candidate.replyEvidence !== undefined && (!Array.isArray(candidate.replyEvidence)
     || !candidate.replyEvidence.every((text) => typeof text === 'string' && text.trim()))) return false;
+  if (candidate.lookupCommands !== undefined && (!Array.isArray(candidate.lookupCommands)
+    || !candidate.lookupCommands.every((command) => typeof command === 'string'))) return false;
   if (typeof candidate.verificationDegraded !== 'boolean') return false;
   if (candidate.degradedReason !== undefined && typeof candidate.degradedReason !== 'string') return false;
   if (typeof candidate.turnsCompleted !== 'number' || !Number.isInteger(candidate.turnsCompleted) || candidate.turnsCompleted < 0) return false;
@@ -214,6 +220,7 @@ export class GoalModeController {
   private requestedSinceProgress = false;
   // Owned by the goal, not by the latest user turn or the compacted model context.
   private replyEvidence: string[] | undefined = [];
+  private readonly lookupCommands = new Set<string>();
 
   /** B7：审计 nudge 间隔倍率（strong 档拉长注入间隔，1 = 现状） */
   private readonly auditIntervalMultiplier: number;
@@ -243,6 +250,7 @@ export class GoalModeController {
     controller.degradedReason = snapshot.degradedReason;
     controller.turnsCompleted = snapshot.turnsCompleted;
     controller.replyEvidence = snapshot.replyEvidence?.slice();
+    snapshot.lookupCommands?.forEach((command) => controller.lookupCommands.add(command));
     return controller;
   }
 
@@ -266,6 +274,7 @@ export class GoalModeController {
       degradedReason: this.degradedReason,
       turnsCompleted: this.turnsCompleted,
       replyEvidence: this.replyEvidence?.slice(),
+      ...(this.lookupCommands.size > 0 ? { lookupCommands: [...this.lookupCommands] } : {}),
       tokensUsed,
       inputTokensUsed,
       outputTokensUsed,
@@ -279,6 +288,8 @@ export class GoalModeController {
 
   recordToolAttempts(calls: ReadonlyArray<ToolAttempt>): void {
     if (!calls.every(isLookupAttempt)) this.replyEvidence = undefined;
+    // The same calls can be recorded twice, by inference and by the loop.
+    for (const { name, arguments: args } of calls) if (name === 'Bash' && typeof args?.command === 'string') this.lookupCommands.add(args.command);
   }
 
   recordVisibleReply(content: string): void {
@@ -290,6 +301,8 @@ export class GoalModeController {
   }
 
   getReplyEvidence(): readonly string[] | undefined { return this.replyEvidence; }
+  /** Commands asked for so far. While getReplyEvidence() is defined, all of them only looked around. */
+  getLookupCommands(): readonly string[] { return [...this.lookupCommands]; }
 
   getGoal(): string { return this.contract.goal; }
   getVerifyCommand(): string | undefined { return this.contract.verifyCommand; }
