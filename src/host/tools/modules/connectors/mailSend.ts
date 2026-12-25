@@ -8,6 +8,7 @@ import path from 'node:path';
 import { isMailDraftDispatch } from '../../outboundGuard';
 import { getHostUiLocale } from '../../../config/hostUiLocale';
 import { MailQueueTimeout } from '../../../connectors/native/mailWriteBudget';
+import { stoppableWhileWaiting } from '../../../connectors/native/waitStop';
 import { getHostConnectorCopy } from '../../../../shared/i18n/hostConnectorCopy';
 import type {
   ToolHandler,
@@ -240,7 +241,7 @@ async function executeMailSend(
   const locale = getHostUiLocale();
   const { separator, mail: copy, appleScriptFailure } = getHostConnectorCopy(locale);
   try {
-    const result = await connector.execute('send_message', args);
+    const result = await stoppableWhileWaiting(ctx.abortSignal, () => connector.execute('send_message', args));
     const sent = result.data as {
       subject: string;
       to: string[];

@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
-import { describeLastToolStep } from '../../../src/renderer/utils/agentActivity';
+import type { LastToolStep } from '../../../src/shared/contract/backgroundTask';
+import { describeLastToolStep, resolveAgentActivityStepStatus } from '../../../src/renderer/utils/agentActivity';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
 
@@ -17,5 +18,28 @@ describe('describeLastToolStep: notRun is read from the step, same wording as th
   });
   it('notRun with an unusable description falls back to the generic not-run sentence', () => {
     expect(describeLastToolStep({ ...denied, description: undefined }, zh)).toBe(zh.toolStepHumanize.skippedCommands.one);
+  });
+});
+
+// 描述里带命令首词（python3）会被过滤，退回通用文案：真跑里谎称「运行了一条命令」的就是这种步骤。
+describe.each([
+  { lang: 'zh', t: zh, description: '运行用户指定的 python3 计算命令', noResult: '正在运行命令', declined: '有一条命令没有执行', succeeded: '运行了一条命令', failed: '运行命令未成功' },
+  { lang: 'en', t: en, description: 'Run the python3 calculation once', noResult: 'Running a command', declined: 'A command did not run', succeeded: 'Ran a command', failed: 'Could not run a command' },
+])('describeLastToolStep: four Bash states while the task is still working ($lang)', ({ t, description, noResult, declined, succeeded, failed }) => {
+  const line = (marks: Partial<LastToolStep>) => {
+    const step: LastToolStep = { tool: 'Bash', target: 'python3 -c "print(23+56)"', description, callId: 'c1', at: 1, ...marks };
+    return describeLastToolStep(step, t, resolveAgentActivityStepStatus({ step, working: true, activityIds: ['task-1'] }));
+  };
+  it('user denied: the command did not run', () => {
+    expect(line({ notRun: true })).toBe(declined);
+  });
+  it('no result yet: running, never the past tense', () => {
+    expect(line({})).toBe(noResult);
+  });
+  it('succeeded: only now the past tense', () => {
+    expect(line({ succeeded: true })).toBe(succeeded);
+  });
+  it('ran and failed: not worded as a success', () => {
+    expect(line({ failed: true })).toBe(failed);
   });
 });

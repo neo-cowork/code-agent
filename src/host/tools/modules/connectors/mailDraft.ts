@@ -6,6 +6,7 @@
 
 import { getHostUiLocale } from '../../../config/hostUiLocale';
 import { MailQueueTimeout } from '../../../connectors/native/mailWriteBudget';
+import { stoppableWhileWaiting } from '../../../connectors/native/waitStop';
 import { getHostConnectorCopy } from '../../../../shared/i18n/hostConnectorCopy';
 import type {
   ToolHandler,
@@ -69,7 +70,7 @@ async function executeMailDraft(
   const locale = getHostUiLocale();
   const { separator, mail: copy, appleScriptFailure } = getHostConnectorCopy(locale);
   try {
-    const result = await connector.execute('draft_message', args);
+    const result = await stoppableWhileWaiting(ctx.abortSignal, () => connector.execute('draft_message', args));
     const draft = result.data as {
       subject: string;
       to: string[];

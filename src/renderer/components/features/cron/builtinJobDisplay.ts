@@ -15,61 +15,18 @@ import {
   formatRoleCadenceJobCopy,
   isFactoryRoleCadenceDescription,
 } from '@shared/localizeBuiltinRole';
-import { MEMORY_CONSOLIDATION, BUILTIN_MAINTENANCE_JOB_TAGS, ROLE_PROACTIVITY } from '@shared/constants/memory';
+import { ROLE_PROACTIVITY } from '@shared/constants/memory';
 import type { Language } from '../../../i18n';
+import {
+  getCronScheduleCopy,
+  type BuiltinMaintenanceJobCopy,
+  type BuiltinMaintenanceJobTag,
+} from '../../../i18n/cronScheduleCopy';
 
-const DREAM_CRON_JOB_TAG = BUILTIN_MAINTENANCE_JOB_TAGS.DREAM_MEMORY;
-const DISTILL_CRON_JOB_TAG = BUILTIN_MAINTENANCE_JOB_TAGS.DISTILL_WORKFLOW;
+export type BuiltinJobDisplay = BuiltinMaintenanceJobCopy;
 
-export interface BuiltinJobDisplay {
-  name: string;
-  description: string;
-  actionLabel: string;
-}
-
-type BuiltinJobTag =
-  | typeof MEMORY_CONSOLIDATION.JOB_TAG
-  | typeof DREAM_CRON_JOB_TAG
-  | typeof DISTILL_CRON_JOB_TAG;
-
-const BUILTIN_ZH_COPY: Record<BuiltinJobTag, BuiltinJobDisplay> = {
-  [MEMORY_CONSOLIDATION.JOB_TAG]: {
-    name: '记忆整理',
-    description: '定期整理你的记忆文件，合并重复内容，不会丢失信息。',
-    actionLabel: '整理记忆',
-  },
-  [DREAM_CRON_JOB_TAG]: {
-    name: '回顾沉淀',
-    description: '定期回顾最近的对话，把经过核对的长期信息写进记忆。',
-    actionLabel: '回顾对话',
-  },
-  [DISTILL_CRON_JOB_TAG]: {
-    name: '流程提炼',
-    description: '定期回顾最近的对话，把反复出现的做法整理成可复用的命令或技能草稿。',
-    actionLabel: '提炼流程',
-  },
-};
-
-const BUILTIN_EN_COPY: Record<BuiltinJobTag, BuiltinJobDisplay> = {
-  [MEMORY_CONSOLIDATION.JOB_TAG]: {
-    name: 'Memory cleanup',
-    description: 'Regularly tidies your memory files and merges duplicates without losing information.',
-    actionLabel: 'Memory consolidation',
-  },
-  [DREAM_CRON_JOB_TAG]: {
-    name: 'Conversation review',
-    description: 'Regularly reviews recent conversations and saves verified long-term information to memory.',
-    actionLabel: 'Review conversations',
-  },
-  [DISTILL_CRON_JOB_TAG]: {
-    name: 'Workflow refinement',
-    description: 'Regularly reviews recent conversations and turns repeated approaches into reusable command or skill drafts.',
-    actionLabel: 'Distill workflows',
-  },
-};
-
-function findBuiltinTag(tags?: string[]): BuiltinJobTag | null {
-  return tags?.find(isBuiltinTag) ?? null;
+function findBuiltinTag(tags?: string[]): BuiltinMaintenanceJobTag | null {
+  return (tags?.find(isBuiltinTag) as BuiltinMaintenanceJobTag | undefined) ?? null;
 }
 
 /** 内置维护任务（记忆整理/回顾沉淀/流程提炼）：host 启动时按 tag 自动补建，不是用户创建的。 */
@@ -95,11 +52,7 @@ export function getBuiltinJobDisplay(
   const tag = findBuiltinTag(job.tags);
   if (!tag) return null;
 
-  if (language === 'en') {
-    return BUILTIN_EN_COPY[tag];
-  }
-
-  return BUILTIN_ZH_COPY[tag];
+  return getCronScheduleCopy(language).builtinJobs[tag];
 }
 
 /** Names are display projections; keep the original identity in storage and edit forms. */
@@ -115,7 +68,7 @@ export function getJobDisplayName(
 
 /** 专家定时醒来任务的动作文案（存储的 action.type 是 role-wake，不外露）。 */
 export function roleWakeActionLabel(language: Language): string {
-  return language === 'en' ? 'Expert check-in' : '专家定时醒来';
+  return getCronScheduleCopy(language).roleWakeActionLabel;
 }
 
 /**

@@ -59,6 +59,12 @@ let syncReplies: Array<string | Error> = [];
  * named was fetched from the server just now. Lines are what `log show --style ndjson` prints.
  */
 let logReplies: Array<string | Error> = [];
+let availabilityReply: string | Error | undefined;
+const ordinaryMailLine = (ms = Date.now()) => JSON.stringify({ timestamp: logTime(ms), eventMessage: 'Mail activity' });
+const quarantineLine = () => JSON.stringify({
+  timestamp: logTime(Date.now()), messageType: 'Fault', subsystem: '', category: '',
+  eventMessage: 'QUARANTINED DUE TO HIGH LOGGING VOLUME',
+});
 let lastInboxAccounts: string[] = [];
 const FETCHED = 'Sync UIDs operation finished; fetched message numbers (37): 1:37; fetched UIDs (37); new UIDs (0): (null); existing UIDs (37)';
 const OFFLINE = 'Stopping because account went offline';
@@ -152,13 +158,16 @@ beforeEach(() => {
   syncReplies = [];
   inboxReplies = [];
   logReplies = [];
+  availabilityReply = undefined;
   lastInboxAccounts = [];
   processes.length = 0;
   log.info.mockClear();
   log.warn.mockClear();
   runLog.mockReset();
-  runLog.mockImplementation(async () => {
-    const reply = logReplies.shift();
+  runLog.mockImplementation(async (_file: string, args: string[]) => {
+    const reply = args.at(-1) === 'process == "Mail"'
+      ? availabilityReply ?? logReply(ordinaryMailLine())
+      : logReplies.shift();
     if (reply instanceof Error) throw reply;
     return { stdout: reply ?? logReply(...lastInboxAccounts.map((name) => logLine(redacted(name), FETCHED))), stderr: '' };
   });
@@ -189,6 +198,40 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.useRealTimers();
+});
+
+describe('Mail sync log availability through list_messages', () => {
+  describe.each([['IMAP', 'ok'], ['POP', 'checked'], ['Exchange', 'checked']])('%s', (account, reply) => {
+    describe.each([true, false])('named account: %s', (named) => {
+      it.each([
+        ['silence', () => logReply(), 'unavailable', 'no_mail_lines', 'no Mail log lines during the wait'],
+        ['pre-start activity only', () => logReply(ordinaryMailLine(clock - 1)), 'unavailable', 'no_mail_lines', 'no Mail log lines during the wait'],
+        ['quarantine alone', () => logReply(quarantineLine()), 'unavailable', 'quarantined', "Mail's sync log was quarantined by macOS"],
+        ['quarantine with activity', () => logReply(ordinaryMailLine(), quarantineLine()), 'unavailable', 'quarantined', "Mail's sync log was quarantined by macOS"],
+        ['ordinary activity', () => logReply(ordinaryMailLine()), 'none', 'none', "no inbox fetch from the server in Mail's sync log during the wait"],
+        ['query failure', () => new Error('maxBuffer exceeded'), 'none', 'availability_check_failed', "Mail's sync log availability could not be checked"],
+      ] as const)('%s', async (_case, broadReply, state, cause, detail) => {
+        syncReplies = [[`${account}|${reply}`, ...(!named ? ['Work|ok'] : [])].join('\n')];
+        inboxReplies = [[`${account}|`, ...(!named ? ['Work|'] : [])].join('\n')];
+        logReplies = [named ? logReply() : logReply(logLine('Work', FETCHED))];
+        // Generate the broad reply after the wait, just as the process would.
+        const defaultLog = runLog.getMockImplementation();
+        runLog.mockImplementation(async (file: string, args: string[], options: unknown) => {
+          if (args.at(-1) === 'process == "Mail"') availabilityReply = broadReply();
+          return defaultLog?.(file, args, options);
+        });
+        const result = await runMail({ action: 'list_messages', ...(named ? { account } : {}), mailbox: 'INBOX' });
+        expect(result.ok && result.meta?.mailSync).toEqual({
+          ok: false, accounts: named ? [] : ['Work'], failures: [{ account, reason: 'not_fetched' }], reused: false,
+        });
+        expect(runLog).toHaveBeenCalledTimes(2);
+        expect(runLog.mock.calls[1][1]).toEqual(['show', '--last', expect.any(String), '--style', 'ndjson', '--predicate', 'process == "Mail"']);
+        expect(syncLogs('warn')).toEqual([['Mail sync before read', expect.objectContaining({
+          detail: `${account}: ${detail}`, syncLog: [{ account, state, cause }],
+        })]]);
+      });
+    });
+  });
 });
 
 describe('mail list_messages on Mac Mail: refresh first', () => {

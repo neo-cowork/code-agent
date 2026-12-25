@@ -13,7 +13,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { beforeAll, describe, expect, it, vi } from 'vitest';
 import { cleanup, render as mount, screen } from '@testing-library/react';
-import type { PermissionRequest } from '../../../src/shared/contract';
+import { HostReasonCode, type PermissionRequest } from '../../../src/shared/contract';
 import { getChatUploadRoots } from '../../../src/host/tools/file/pathUtils';
 import { classifyToolPath } from '../../../src/host/tools/utils/toolPathKind';
 import { ConfirmationGate } from '../../../src/host/agent/confirmationGate';
@@ -968,6 +968,187 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
       }
       expect(screen.queryByRole('button', { name: /本次对话允许|Allow for this session/ })).toBeNull();
     }
+  });
+
+  it.each([
+    {
+      label: 'script button with site (selector)',
+      action: 'click' as const,
+      params: { selector: '#publish-btn' },
+      probeResult: {
+        status: 'known' as const,
+        isSubmit: false,
+        method: null,
+        actionCrossOrigin: false,
+        targetHost: null,
+        pageHost: '127.0.0.1:41234',
+        visibleText: '确认发布',
+        controlLabel: '确认发布',
+        controlKind: 'script_button' as const,
+        isNonSubmittingControl: false,
+      },
+      expectedSite: '127.0.0.1:41234',
+      expectedTarget: '确认发布',
+      kind: 'button' as const,
+    },
+    {
+      label: 'script button aria-label differs from visible text (targetRef)',
+      action: 'click' as const,
+      params: { targetRef: 'tref_pub_1' },
+      probeResult: {
+        status: 'known' as const,
+        isSubmit: false,
+        method: null,
+        actionCrossOrigin: false,
+        targetHost: null,
+        pageHost: 'news.example.test',
+        visibleText: 'Continue',
+        ariaLabel: 'Confirm publish',
+        controlLabel: 'Confirm publish',
+        controlKind: 'script_button' as const,
+        isNonSubmittingControl: false,
+      },
+      expectedSite: 'news.example.test',
+      expectedTarget: 'Confirm publish',
+      kind: 'button' as const,
+    },
+    {
+      label: 'script button local file without host',
+      action: 'click' as const,
+      params: { selector: '.publish-cta' },
+      probeResult: {
+        status: 'known' as const,
+        isSubmit: false,
+        method: null,
+        actionCrossOrigin: false,
+        targetHost: null,
+        pageHost: null,
+        visibleText: 'Confirm publish',
+        controlLabel: 'Confirm publish',
+        controlKind: 'script_button' as const,
+        isNonSubmittingControl: false,
+      },
+      expectedSite: null,
+      expectedTarget: 'Confirm publish',
+      kind: 'button' as const,
+    },
+    {
+      label: 'same-origin GET form submit matching text',
+      action: 'click' as const,
+      params: { selector: '#signup-submit' },
+      probeResult: {
+        status: 'known' as const,
+        isSubmit: true,
+        method: 'GET',
+        actionCrossOrigin: false,
+        targetHost: '127.0.0.1:41234',
+        pageHost: '127.0.0.1:41234',
+        visibleText: '提交报名',
+        controlLabel: '提交报名',
+        controlKind: 'native_submit' as const,
+        isNonSubmittingControl: false,
+      },
+      expectedSite: '127.0.0.1:41234',
+      expectedTarget: '提交报名',
+      kind: 'form' as const,
+    },
+  ])('renders script-button and GET-form submit approval card via executor path: $label', async (tc) => {
+    const targetRef: BrowserTargetRef = {
+      refId: 'tref_pub_1',
+      snapshotId: 'pub_snap',
+      source: 'dom',
+      tabId: 'pub-tab',
+      name: 'Continue',
+      textHint: 'Continue',
+      selector: '#publish-btn',
+      capturedAtMs: 1,
+      ttlMs: 60_000,
+      confidence: 1,
+    };
+    const browser = browserPool.acquire('primary');
+    const probe = vi.spyOn(browser, 'probeSubmitClick').mockResolvedValue(tc.probeResult);
+    const resolve = vi.spyOn(browser, 'resolveTargetRef').mockResolvedValue({ targetRef });
+    const origin = `executor:Browser script submit ${tc.label}`;
+    try {
+      await askThroughExecutor('Browser', { action: tc.action, engine: 'managed', tabId: 'pub-tab', ...tc.params }, origin, false);
+    } finally {
+      probe.mockRestore();
+      resolve.mockRestore();
+    }
+    const { request } = captured.find((entry) => entry.origin === origin)!;
+    const trace = request.decisionTrace?.steps.find((step) => step.rule === 'browser_computer_consequence');
+    expect(trace?.result).toBe('ask');
+    if (tc.kind === 'button') {
+      expect(trace?.reason).toMatchObject({
+        code: HostReasonCode.PermissionBrowserSubmitClickConfirmationRequired,
+        ...(tc.expectedSite ? { metadata: { site: tc.expectedSite } } : {}),
+      });
+    }
+
+    for (const language of LANGUAGES) {
+      const { text } = renderCard(request, language);
+      const expectedQuestion = tc.kind === 'button'
+        ? (tc.expectedSite
+          ? (language === 'zh' ? `允许 Neo 在 ${tc.expectedSite} 点击这个按钮吗？` : `Allow Neo to click this button on ${tc.expectedSite}?`)
+          : (language === 'zh' ? '无法确认当前网站。允许 Neo 点击这个按钮吗？' : 'The current site could not be confirmed. Allow Neo to click this button?'))
+        : (language === 'zh' ? `允许向 ${tc.expectedSite} 提交此表单？` : `Allow submitting this form to ${tc.expectedSite}?`);
+      expect(screen.getByText(expectedQuestion, { selector: 'p', exact: true })).toBeTruthy();
+      const reason = screen.getByTestId('browser-session-reason').textContent ?? '';
+      if (tc.kind === 'button') {
+        expect(reason).toContain(language === 'zh' ? '仅对这次点击生效' : 'applies to this click only');
+      } else {
+        expect(reason).toContain(language === 'zh' ? '仅本次允许' : 'applies to this action only');
+      }
+      const target = screen.getByText(language === 'zh' ? '目标元素' : 'Target', { exact: true }).parentElement;
+      expect(target?.textContent).toContain(tc.expectedTarget);
+      expect(text).not.toMatch(/browser_action|\bBrowser\b|#publish-btn|\.publish-cta|#signup-submit|tref_/u);
+      expect(screen.queryByRole('button', { name: /本次对话允许|Allow for this session|始终允许|Always allow/ })).toBeNull();
+    }
+  });
+
+  it.each([
+    {
+      label: 'same-origin GET form', method: 'GET', crossOrigin: false,
+      zh: ['允许向 127.0.0.1:41234 提交此表单？', '这次按键会向 127.0.0.1:41234 提交表单（GET）'],
+      en: ['Allow submitting this form to 127.0.0.1:41234?', 'This key press will submit a form (GET) to 127.0.0.1:41234'],
+    },
+    {
+      label: 'cross-origin POST form', method: 'POST', crossOrigin: true,
+      zh: ['允许向 127.0.0.1:41234 提交此表单？', '这次按键会向 127.0.0.1:41234 跨站提交表单（POST）'],
+      en: ['Allow submitting this form to 127.0.0.1:41234?', 'This key press will submit a cross-origin form (POST) to 127.0.0.1:41234'],
+    },
+    {
+      label: 'unreadable focus', method: null, crossOrigin: false,
+      zh: ['无法确认接收网站。允许提交此表单吗？', '这次按键可能会提交表单，但无法确认目标网站'],
+      en: ['The destination site could not be confirmed. Allow submitting this form?', 'This key press may submit a form, but the destination site could not be confirmed'],
+    },
+  ])('renders the Enter-submits-a-form card via executor path: $label', async (tc) => {
+    const browser = browserPool.acquire('primary');
+    const probe = vi.spyOn(browser, 'probeSubmitClick').mockResolvedValue(tc.method
+      ? {
+          status: 'known', isSubmit: true, method: tc.method, actionCrossOrigin: tc.crossOrigin, targetHost: '127.0.0.1:41234',
+          visibleText: '提交报名', controlLabel: '提交报名', controlKind: 'native_submit', isNonSubmittingControl: false,
+        }
+      : { status: 'unknown', cause: 'focus is inside a frame that cannot be read', focusUnreadable: true });
+    const origin = `executor:Browser press_key ${tc.label}`;
+    try {
+      await askThroughExecutor('Browser', { action: 'press_key', key: 'Enter', engine: 'managed' }, origin, false);
+    } finally {
+      probe.mockRestore();
+    }
+    const { request } = captured.find((entry) => entry.origin === origin)!;
+    const lines: string[] = [];
+    for (const language of LANGUAGES) {
+      const { text } = renderCard(request, language);
+      lines.push(`${language}: ${text}`);
+      const [question, reason] = tc[language];
+      expect(screen.getByText(question, { selector: 'p', exact: true })).toBeTruthy();
+      expect(screen.getByTestId('browser-session-reason').textContent).toContain(reason);
+      const target = screen.getByText(language === 'zh' ? '目标元素' : 'Target', { exact: true }).parentElement;
+      expect(target?.textContent).toContain(tc.method ? '提交报名' : (language === 'zh' ? '提交按钮' : 'Submit button'));
+      expect(text).not.toMatch(/browser_action|\bBrowser\b|press_key|tref_|本次对话允许|始终允许|for this session|Always allow/u);
+    }
+    process.stdout.write(`rendered Enter submit card (${tc.label}):\n${lines.join('\n')}\n`);
   });
 
   it('a resolved-site open request still renders the dedicated browser card', () => {

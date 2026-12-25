@@ -16,6 +16,7 @@ const DETAIL_CODE_GUIDANCE: Record<NativeConnectorDetailCode, string> = {
   ready: 'Access is allowed.',
   automation_not_authorized: 'macOS has not allowed Neo to control this app. The user can allow it in System Settings > Privacy & Security > Automation, then check again.',
   not_found: 'The app could not find the expected account, calendar or list.',
+  awaiting_permission: 'Neo is waiting for permission. Ask the user to answer the macOS dialog, then ask again.',
   timeout: 'The app did not respond in time. Ask the user to make sure the app is open and not blocked by a dialog, then try again.',
   read_failed: 'Reading from the app failed. Try again shortly.',
   probe_failed: 'The access check failed for an unknown reason. Try again shortly.',
@@ -128,6 +129,8 @@ export function formatConnectorStatus(
       ? `Tell the user in plain words, in their own language, that ${copy.userTarget} is blocked by a system restriction and there is nothing they can change themselves. Do not send them to the Connectors page or System Settings. Do not quote this line.`
       : specific.remedy === 'system-settings'
         ? `Tell the user in plain words, in their own language, that ${copy.userTarget} is not ready yet and what to change in System Settings as described in the status; once changed, it can be re-checked on ${connectorsPageHint()}. Do not quote this line.`
+        : specific.remedy === 'answer-dialog'
+          ? `Tell the user in plain words, in their own language, that Neo is waiting for them to allow ${copy.title}: they need to answer the macOS dialog and then ask again. Do not suggest reconnecting it. Do not quote this line.`
         : specific.remedy === 'retry'
           ? `Tell the user in plain words, in their own language, that ${copy.title} did not respond in time and ask them to make sure it is open and not blocked by a dialog before trying again. Do not suggest reconnecting it. Do not quote this line.`
           : 'Tell the user in plain words, in their own language, where this connector is available. Do not suggest reconnecting it. Do not quote this line.';

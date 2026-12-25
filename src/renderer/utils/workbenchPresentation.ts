@@ -339,15 +339,21 @@ function summarizeWorkspaceScope(value: unknown): string | null {
   return summarizePathTail(firstStringField(record, ['path', 'root', 'cwd', 'workingDirectory']));
 }
 
+function isGeneratedBrowserSessionId(value: string | null): boolean {
+  return Boolean(value && /browser_session_/i.test(value));
+}
+
 function buildManagedBrowserProfileValue(preview: unknown, session: unknown): string | null {
   const profileDir = firstStringField(session, ['profileDir']);
   const profileMode = getProfileMode(firstStringField(preview, ['profileMode']) || firstStringField(session, ['profileMode']))
     || (profileDir ? 'persistent' : null);
-  const profileId = firstStringField(preview, ['profileId'])
+  const rawProfileId = firstStringField(preview, ['profileId'])
     || firstStringField(session, ['profileId'])
     || getPathBasename(profileDir);
-  const profileSummary = firstStringField(preview, ['profileDirSummary'])
+  const rawProfileSummary = firstStringField(preview, ['profileDirSummary'])
     || summarizePathTail(profileDir);
+  const profileId = isGeneratedBrowserSessionId(rawProfileId) ? null : rawProfileId;
+  const profileSummary = isGeneratedBrowserSessionId(rawProfileSummary) ? null : rawProfileSummary;
 
   if (profileMode && profileId) {
     return `${profileMode} / ${profileId}`;
@@ -534,11 +540,8 @@ export function buildBrowserWorkbenchStatusRows(args: {
 
   if (mode === 'managed') {
     const preview = browserSession.preview?.mode === 'managed' ? browserSession.preview : null;
-    const traceId = preview?.traceId || browserSession.managedSession.lastTrace?.id || null;
     const tabTitle = preview?.title || browserSession.managedSession.activeTab?.title || null;
     const tabUrl = preview?.url || browserSession.managedSession.activeTab?.url || null;
-    const sessionId = firstStringField(preview, ['sessionId'])
-      || firstStringField(browserSession.managedSession, ['sessionId', 'id']);
     const profileValue = buildManagedBrowserProfileValue(preview, browserSession.managedSession);
     const providerValue = buildManagedBrowserProviderValue(preview, browserSession.managedSession);
     const scopeValue = buildManagedBrowserScopeValue(preview, browserSession.managedSession);
@@ -556,13 +559,6 @@ export function buildBrowserWorkbenchStatusRows(args: {
         value: browserSession.managedSession.running ? 'Running' : 'Stopped',
         tone: browserSession.managedSession.running ? 'ready' : 'blocked',
       },
-      ...(sessionId
-        ? [{
-            label: 'Session',
-            value: sessionId,
-            title: sessionId,
-          }]
-        : []),
       {
         label: 'Mode',
         value: preview?.surfaceMode || browserSession.managedSession.mode || 'headless',
@@ -631,13 +627,6 @@ export function buildBrowserWorkbenchStatusRows(args: {
             title: tabUrl || tabTitle || undefined,
           }]
         : []),
-      ...(traceId
-        ? [{
-            label: 'Trace',
-            value: traceId,
-            title: traceId,
-          }]
-        : []),
       ...(recoveryValue
         ? [{
             label: 'Recovery',
@@ -649,7 +638,6 @@ export function buildBrowserWorkbenchStatusRows(args: {
   }
 
   const preview = browserSession.preview?.mode === 'desktop' ? browserSession.preview : null;
-  const traceId = preview?.traceId || browserSession.computerSurface?.lastAction?.id || null;
   const surfaceMode = browserSession.computerSurface?.mode;
   const surfaceValue = surfaceMode === 'background_ax'
     ? 'Background AX surface'
@@ -689,13 +677,6 @@ export function buildBrowserWorkbenchStatusRows(args: {
           label: 'URL',
           value: preview.url,
           title: preview.url,
-        }]
-      : []),
-    ...(traceId
-      ? [{
-          label: 'Trace',
-          value: traceId,
-          title: traceId,
         }]
       : []),
   ];

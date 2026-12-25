@@ -10,6 +10,8 @@
 //   event —— 某个具名事件发生就醒（wake_on_event）
 // ============================================================================
 
+import type { WorkbenchToolScope } from './conversationEnvelope';
+
 export type AgentWakeKind = 'time' | 'job' | 'event';
 
 /** pending=还没醒；fired=已投递续跑；cancelled=被取消（会话删除/用户撤销） */
@@ -19,7 +21,7 @@ export interface AgentWakeRecord {
   id: string;
   sessionId: string;
   kind: AgentWakeKind;
-  /** kind=time：到点的绝对时间戳（ms） */
+  /** 绝对时间戳（ms）：time 到点时间；job/event 触发后记录为可投递。 */
   dueAt: number | null;
   /** kind=job：等这个自动化任务跑完 */
   jobId: string | null;
@@ -27,6 +29,8 @@ export interface AgentWakeRecord {
   eventName: string | null;
   /** 给人和模型看的一句话：为什么挂起、醒来要干什么 */
   reason: string;
+  /** 挂起时继承的工具范围（只存 ID，不含前台自动豁免或凭据）；未设置表示无收窄。 */
+  toolScope?: WorkbenchToolScope;
   status: AgentWakeStatus;
   createdAt: number;
   firedAt: number | null;
@@ -40,15 +44,24 @@ export interface CreateAgentWakeInput {
   jobId?: string | null;
   eventName?: string | null;
   reason: string;
+  toolScope?: WorkbenchToolScope;
   createdAt: number;
 }
 
+// The wake scheduler sends this prompt to the model.
+const wakeResumeText = {
+  zh: {
+    trigger: {
+      time: '你之前设定的时间到了',
+      job: '你之前等的那个自动化任务跑完了',
+      event: '你之前等的事件发生了',
+    },
+    resume: (trigger: string, reason: string) => `${trigger}。当初挂起的理由是：${reason}\n\n现在继续把这件事做完。`,
+  },
+};
+
 /** 醒来时投递给会话的续跑提示词。醒来原因原样带回，模型才知道自己当初挂起想干什么。 */
 export function buildWakeResumePrompt(record: Pick<AgentWakeRecord, 'kind' | 'reason'>): string {
-  const trigger = record.kind === 'time'
-    ? '你之前设定的时间到了'
-    : record.kind === 'job'
-      ? '你之前等的那个自动化任务跑完了'
-      : '你之前等的事件发生了';
-  return `${trigger}。当初挂起的理由是：${record.reason}\n\n现在继续把这件事做完。`;
+  const trigger = wakeResumeText.zh.trigger[record.kind];
+  return wakeResumeText.zh.resume(trigger, record.reason);
 }

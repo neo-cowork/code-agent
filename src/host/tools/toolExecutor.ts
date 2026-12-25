@@ -89,6 +89,7 @@ import { evaluateSubagentPolicyDenial, type SubagentToolPolicy } from '../agent/
 import { finalizeSurfaceAwareToolResult } from './artifacts/surfaceExecutionToolResultPipeline';
 import { denyUnanalyzableCommand, recordDecision, recordInToolPermissionAsk, subagentDenialTrace } from './toolExecutorDecisionTrace';
 import { checkBrowserShellDetour, checkKeptWindowShellFetch, recordBrowserShellNavigation } from './browserShellDetourGate';
+import { checkConnectorScriptBypass, trackConnectorAccess } from './connectorScriptBypassGate';
 import { checkNeoTagFileTools, checkNeoTagToolGuard, recordNeoTagFileToolResult } from './neoTagToolGuard';
 import type { PermissionMode } from '../permissions/modes';
 import {
@@ -184,6 +185,8 @@ import { definitionOrigin } from './dispatch/toolDefinitions';
 import { nestedApproval } from './nestedApproval';
 import { bindNestedTool } from './nestedToolCall';
 import { isolatedProgramTest } from './programmaticDeclaration';
+import { buildProgramOutcome } from '../agent/scriptRuntime/programOutcome';
+import { resolveArchivePermissionScope, resolveArchivePrincipal } from '../utils/toolResultSpill';
 import { fileReadTracker } from './fileReadTracker';
 import { checkExternalModification } from './utils/externalModificationDetector';
 import { getFileMutationActorId } from './modules/file/fileMutationIdentity';
@@ -226,7 +229,7 @@ async function browserReferencePreviewArgs(tool: string, params: Record<string, 
       const lookup = probeApprovalBrowser(context).then(browser => browser?.resolveTargetRef(targetRef, tabId));
       const target = (await withTimeout(lookup, BROWSER_TIMEOUTS.APPROVAL_TARGET_LOOKUP, timeoutMessage))?.targetRef;
       const snapshotName = formSubmit && target?.name === target?.selector ? undefined : target?.name;
-      candidates.unshift(snapshotName, target?.textHint, formSubmit ? undefined : target?.selector);
+      candidates.push(snapshotName, target?.textHint, formSubmit ? undefined : target?.selector);
     } catch (error) {
       logger.warn('Browser approval preview target reference could not be resolved', {
         reason: error instanceof Error && error.message === timeoutMessage ? 'timeout' : 'error',
@@ -536,6 +539,8 @@ export interface ExecuteOptions {
    * the outermost call only; a nested call never carries it.
    */
   programCall?: import('../protocol/tools').ProgramCall;
+  /** Optional explicit remaining output budget override (UTF-8 bytes, capped at 32 KiB) for run_code. */
+  remainingOutputBytes?: number;
   // Subagent 执行策略 — 存在即表示这是 subagent 调用。
   // ToolExecutor 在权限决策前先过这道闸：工具白名单 + 收缩策略。
   // 策略只能收紧（deny），不能放宽：'deny' 直接拒，'ask' 继续走常规管道
@@ -714,7 +719,8 @@ export class ToolExecutor {
     options: ExecuteOptions
   ): Promise<ToolExecutionResult> {
     const invoke = async (): Promise<ToolExecutionResult> => {
-      const result = await this.executeInCorrelationContext(toolName, rawParams, options);
+      const result = await trackConnectorAccess(toolName, this.runContext?.sessionId ?? options.sessionId,
+        this.executeInCorrelationContext(toolName, rawParams, options));
       recordNeoTagFileToolResult(options.neoTag, toolName, rawParams, this.executionCwd, result);
       recordBrowserShellNavigation(this.runContext?.browserShellDetour, toolName, rawParams, result);
       return { ...result, metadata: { ...result.metadata,
@@ -781,13 +787,27 @@ export class ToolExecutor {
         : held.parentCallId === options.currentToolCallId ? held.state() : undefined;
       if (standing !== 'valid') {
         const closed = standing === 'drift' || standing === 'revoked' ? `PROGRAM_${standing.toUpperCase()}` : 'TOOL_DISABLED_FOR_RUN';
-        return { success: false, error: closed, metadata: { code: closed } };
+        const programOutcome = buildProgramOutcome({
+          ok: false,
+          errorCode: closed,
+          terminal: closed,
+          settled: true,
+          cancelled: false,
+        });
+        return { success: false, error: closed, metadata: { code: closed, programOutcome } };
       }
       // The purpose is one short sentence for the person who decides. No schema
       // validator enforces its length, so an overlong one is refused here, before
       // anyone is asked.
       if (typeof rawParams.purpose === 'string' && rawParams.purpose.length > INTERACTIVE_SCRIPT.purposeChars) {
-        return { success: false, error: 'INVALID_ARGS', metadata: { code: 'INVALID_ARGS' } };
+        const programOutcome = buildProgramOutcome({
+          ok: false,
+          errorCode: 'INVALID_ARGS',
+          terminal: 'INVALID_ARGS',
+          settled: true,
+          cancelled: false,
+        });
+        return { success: false, error: 'INVALID_ARGS', metadata: { code: 'INVALID_ARGS', programOutcome } };
       }
     }
     const boundParams = this.bindRunScopedParams(
@@ -1178,6 +1198,8 @@ export class ToolExecutor {
       return getKeptBrowserRegistry().getParkedAlive(effectiveSessionId)?.url;
     }, this.runContext?.browserShellDetour?.userShellFetchOrigins);
     if (keptWindowDetour) return keptWindowDetour;
+    const connectorScript = await checkConnectorScriptBypass(policyToolName, params, bashWorkingDirectory, effectiveSessionId);
+    if (connectorScript) return connectorScript;
 
     // 槽隔离：默认拒读其它 CODE_AGENT_HOME / 数据目录槽。folder-trust 不管这件事。
     // 放在审批之前，避免先弹确认再硬拒；覆盖 Read/Glob/Grep/LS 这类结构化参数工具。
@@ -3200,6 +3222,69 @@ export class ToolExecutor {
       // Written last, over anything the program's own result claims about itself.
       const programEvidence = executeNestedTool?.evidence();
       if (programEvidence) rawResult = { ...rawResult, metadata: { ...rawResult.metadata, programEvidence } };
+      if (declaredProgram) {
+        const programMeta = rawResult.metadata?.program as {
+          terminal?: string;
+          cancelled?: boolean;
+          remainingOutputBytes?: number;
+        } | undefined;
+        const trust = executeNestedTool?.trust?.();
+        const budgetBytes = options.remainingOutputBytes ?? programMeta?.remainingOutputBytes;
+        const cancelled = Boolean(
+          options.abortSignal?.aborted
+          || programMeta?.cancelled === true,
+        );
+        const rawValue = rawResult.success
+          ? (rawResult.result !== undefined
+              ? rawResult.result
+              : typeof rawResult.output === 'string'
+                ? (() => {
+                    try {
+                      return JSON.parse(rawResult.output) as unknown;
+                    } catch (parseErr) {
+                      logger.debug('Program output is plain text rather than JSON', {
+                        error: parseErr instanceof Error ? parseErr.message : String(parseErr),
+                      });
+                      return rawResult.output;
+                    }
+                  })()
+                : undefined)
+          : undefined;
+        const programOutcome = buildProgramOutcome({
+          ok: rawResult.success,
+          rawValue,
+          errorCode: typeof rawResult.metadata?.code === 'string' ? rawResult.metadata.code : rawResult.error,
+          terminal: programMeta?.terminal,
+          settled,
+          cancelled,
+          evidence: programEvidence,
+          trust,
+          scope: {
+            sessionId: effectiveSessionId,
+            principalId: resolveArchivePrincipal({ agentId: context.agentId, channelGuest: context.channelGuest }),
+            workspace: this.runContext?.workspaceScope?.primaryRoot ?? this.writeWorkspaceRoot ?? this.runtimeWorkspace,
+            permissionScope: resolveArchivePermissionScope({ toolScope: context.toolScope, channelGuest: context.channelGuest }),
+          },
+          budgetBytes,
+          toolCallId: options.currentToolCallId,
+          sourceMessageId: options.sourceMessageId,
+          hostPaths: [this.runtimeWorkspace, this.executionCwd, this.workingDirectory],
+        });
+        rawResult = {
+          ...rawResult,
+          ...(rawResult.success && programOutcome.value !== undefined
+            ? { output: JSON.stringify(programOutcome.value), result: programOutcome.value }
+            : rawResult.success && programOutcome.delivery === 'unavailable'
+              ? { output: JSON.stringify(programOutcome), result: programOutcome }
+              : {}),
+          metadata: {
+            ...rawResult.metadata,
+            programOutcome,
+            ...(programOutcome.untrusted ? { memoryTainted: true } : {}),
+            ...(programOutcome.redacted ? { redacted: true } : {}),
+          },
+        };
+      }
       // 执行后摘要不分成败都补：Bash 先 `> f` 写了文件再非零退出时，摘要缺失会让
       // 回退拿 missing_post_write_digest（旧版快照）这个不对的原因披露本可恢复的文件。
       // 例外：后台启动的 Bash（run_in_background / 超时收养，bash.ts 的 meta.background）

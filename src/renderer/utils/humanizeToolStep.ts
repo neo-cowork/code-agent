@@ -249,7 +249,7 @@ export function classifyToolName(name: string): ToolCategory {
  * 口径对齐「Bash/Read 执行流水不进上下文」——对用户零意义的运行时动作。
  */
 export function isInternalStreamTool(name: string): boolean {
-  return classifyToolName(name) === 'toolSearch';
+  return name === 'attempt_completion' || classifyToolName(name) === 'toolSearch';
 }
 
 /**
