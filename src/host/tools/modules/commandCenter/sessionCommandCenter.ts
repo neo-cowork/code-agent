@@ -334,6 +334,7 @@ export async function executeDelegateTask(
     sessionId: session,
     title,
     shortName,
+    givenShortName: rawShortName,
     laneKey,
     submissionKey,
     prompt: !pptSample && isDelegatedTaskPrompt(prompt) ? prompt : buildDelegatedTaskPrompt(plan, originalRequest),
@@ -515,18 +516,6 @@ async function resolveOverflowChoiceInHost(
   return { ok: true, output: card.unansweredFallback };
 }
 
-/**
- * 模型常拿它派活时写的长短名来点名（「删除旧草稿」），而 host 记的是归一化后的短名（「删除旧」），
- * 按原文查不到就按派活时同一条规则归一化再对一次，只认完全相等，不做前缀猜测。
- */
-function activeTaskTarget(session: string, target: string): string | undefined {
-  if (!target) return undefined;
-  const center = getSessionCommandCenter();
-  if (center.resolve(session, target).outcome !== 'missing') return target;
-  const shortName = normalizeSessionTaskShortName(target, '');
-  return center.active(session).some((task) => task.shortName === shortName) ? shortName : target;
-}
-
 export async function executeSteerTask(
   args: Record<string, unknown>,
   ctx: ToolContext,
@@ -538,7 +527,7 @@ export async function executeSteerTask(
   if (typeof session !== 'string') return session;
   const instruction = stringArg(args, 'instruction');
   if (!instruction) return { ok: false, error: 'instruction is required', code: 'INVALID_ARGS' };
-  const result = await getSessionCommandCenter().steer(session, activeTaskTarget(session, stringArg(args, 'target')), instruction);
+  const result = await getSessionCommandCenter().steer(session, stringArg(args, 'target') || undefined, instruction);
   if (result.outcome !== 'resolved') return { ok: true, output: describeReferenceFailure(result, '转向', session) };
   return { ok: true, output: `已把新要求投递给「${result.task.shortName}」；它是否完成仍以后台结果回来为准。` };
 }
@@ -552,7 +541,7 @@ export async function executeCancelTask(
   if (denied) return denied;
   const session = requireSession(ctx);
   if (typeof session !== 'string') return session;
-  const result = await getSessionCommandCenter().cancel(session, activeTaskTarget(session, stringArg(args, 'target')));
+  const result = await getSessionCommandCenter().cancel(session, stringArg(args, 'target') || undefined);
   if (result.outcome !== 'resolved') return { ok: true, output: describeReferenceFailure(result, '取消', session) };
   const verb = result.task.status === 'cancelled' ? '已取消' : '正在取消';
   return { ok: true, output: `${verb}「${result.task.shortName}」；只有后台结果回来后才能说它已经停下。` };

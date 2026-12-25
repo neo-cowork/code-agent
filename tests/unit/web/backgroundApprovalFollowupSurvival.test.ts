@@ -17,11 +17,13 @@ import {
 } from '../../../src/web/foregroundPermissionRegistry';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
 import { AgentOrchestrator } from '../../../src/host/agent/agentOrchestrator';
-import { getTaskManager, resetTaskManager } from '../../../src/host/task/TaskManager';
+import { getTaskManager, resetTaskManager, type TaskManager } from '../../../src/host/task/TaskManager';
+import type { TaskManagerEvent } from '../../../src/host/task/taskManagerTypes';
 import { clearSteerSupersede } from '../../../src/host/agent/steerSupersedeRegistry';
 import { getSpawnGuard, resetSpawnGuard } from '../../../src/host/agent/spawnGuard';
-import { getSessionCommandCenter, resetSessionCommandCenterForTest } from '../../../src/host/services/commandCenter/sessionCommandCenter';
-import { executeCancelTask } from '../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
+import { resetSessionCommandCenterForTest } from '../../../src/host/services/commandCenter/sessionCommandCenter';
+import { resetSessionTaskConcurrencyPoolForTest } from '../../../src/host/services/commandCenter/sessionTaskSlotLedger';
+import { executeCancelTask, executeDelegateTask } from '../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
 import { executeCloseAgent } from '../../../src/host/tools/modules/multiagent/closeAgent';
 import type { ToolContext } from '../../../src/host/protocol/tools';
 import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
@@ -147,50 +149,43 @@ function makeIdleDesktopChat(sessionId: string) {
   return { chat, askAsHelper };
 }
 
-function makeRealBackgroundRun(sessionId: string, taskId: string) {
+/**
+ * A background run started through a production entry point: TaskManager builds the orchestrator, registers the run,
+ * emits its lifecycle events and releases it. Only the model loop is a stand-in. It stays open until it is cancelled
+ * or the test ends it, the way a real loop does while one of its tools waits for approval.
+ */
+async function startWaitingBackgroundRun(sessionId: string, start: (manager: TaskManager) => Promise<unknown>) {
   const manager = getTaskManager();
-  const permissionOwners = (manager as unknown as { backgroundPermissionOwners: Map<string, string> }).backgroundPermissionOwners;
-  const orchestrator = new AgentOrchestrator({
-    configService: configServiceMocks as never,
-    hasApprovalUi: () => true,
-    onEvent: (event) => {
-      if (event.type === 'permission_request' && event.data?.id) {
-        if (event.data.resolved) permissionOwners.delete(event.data.id);
-        else permissionOwners.set(event.data.id, taskId);
-      }
-    },
-    backgroundTaskId: taskId,
-    backgroundTaskTitle: 'Delete old draft',
-  });
-  orchestrator.setSessionId(sessionId);
+  manager.initialize({ configService: configServiceMocks as never, onAgentEvent: () => {} });
+  const lifecycle: TaskManagerEvent[] = [];
+  manager.on('event', (event: TaskManagerEvent) => lifecycle.push(event));
 
-  let releaseRun!: () => void;
-  const runDone = new Promise<void>((resolve) => { releaseRun = resolve; });
-  const runs = (manager as unknown as {
-    backgroundRuns: Map<string, {
-      taskId: string;
-      sessionId: string;
-      status: 'running' | 'completed' | 'cancelled' | 'error';
-      orchestrator: AgentOrchestrator;
-    }>;
-  }).backgroundRuns;
+  let endLoop!: () => void;
+  const loop = new Promise<void>((resolve) => { endLoop = resolve; });
+  let orchestrator: AgentOrchestrator | undefined;
+  let statusWhenLoopStopped: string | undefined;
+  const modelLoop = vi.spyOn(AgentOrchestrator.prototype as unknown as { runNormalMode: () => Promise<void> }, 'runNormalMode')
+    .mockImplementation(async function standInLoop(this: unknown) {
+      const owner = this as AgentOrchestrator;
+      orchestrator = owner;
+      const cancel = async () => {
+        statusWhenLoopStopped = manager.getBackgroundTaskState(taskIdOf(lifecycle))?.status;
+        endLoop();
+      };
+      Object.assign(owner, { agentLoop: { cancel }, activeRunPromise: loop });
+      await loop;
+      Object.assign(owner, { agentLoop: null, activeRunPromise: null });
+    });
+  void start(manager);
+  try {
+    await waitForCondition(() => orchestrator !== undefined);
+  } finally {
+    modelLoop.mockRestore();
+  }
+  const run = orchestrator!;
+  const taskId = taskIdOf(lifecycle);
 
-  const entry = {
-    taskId,
-    sessionId,
-    status: 'running' as const,
-    orchestrator,
-  };
-  runs.set(taskId, entry);
-
-  const originalCancel = orchestrator.cancel.bind(orchestrator);
-  vi.spyOn(orchestrator, 'cancel').mockImplementation(async (reason) => {
-    entry.status = 'cancelled' as never;
-    await originalCancel(reason);
-    releaseRun();
-  });
-
-  const askApproval = (command = 'rm 旧草稿1.md') => orchestrator.requestInteractiveToolPermission({
+  const askApproval = (command = 'rm 旧草稿1.md') => run.requestInteractiveToolPermission({
     type: 'command',
     tool: 'Bash',
     sessionId,
@@ -198,19 +193,37 @@ function makeRealBackgroundRun(sessionId: string, taskId: string) {
     forceConfirm: true,
     details: { command },
   });
+  // The run becomes the card's owner when the event is persisted, just after the card is sent out; a user clicks later than that.
+  const cardClickable = () => waitForCondition(() => run.getPendingPermissionRequests()
+    .some((req) => (manager as unknown as { backgroundPermissionOwners: Map<string, string> }).backgroundPermissionOwners.get(req.id) === taskId));
+  const released = () => waitForCondition(() => manager.getBackgroundTaskState(taskId) === undefined);
 
   return {
-    entry,
-    orchestrator,
+    taskId,
+    orchestrator: run,
     askApproval,
-    cleanup: () => {
-      orchestrator.getPendingPermissionRequests().forEach((req) => orchestrator.cancelInteractiveToolPermission(req.id));
-      runs.delete(taskId);
-      releaseRun();
+    cardClickable,
+    released,
+    /** How the run ended, as TaskManager announced it. */
+    endings: () => lifecycle.filter((event) => event.type !== 'task_started' && (event.data as { taskId?: string })?.taskId === taskId),
+    statusWhenLoopStopped: () => statusWhenLoopStopped,
+    cleanup: async () => {
+      run.getPendingPermissionRequests().forEach((req) => run.cancelInteractiveToolPermission(req.id));
+      endLoop();
+      await released();
     },
-    runDone,
   };
 }
+
+function taskIdOf(lifecycle: TaskManagerEvent[]): string {
+  const started = lifecycle.find((event) => event.type === 'task_started');
+  return (started?.data as { taskId: string }).taskId;
+}
+
+const makeRealBackgroundRun = (sessionId: string, taskId: string) => startWaitingBackgroundRun(
+  sessionId,
+  (manager) => manager.startBackgroundTask(taskId, sessionId, 'Delete the old draft', undefined, { mode: 'normal' }, undefined, undefined, 'Delete old draft'),
+);
 
 describe('Background approvals survive ordinary follow-ups and supplement steers (验收②, 验收③, 验收⑤)', () => {
   let server: http.Server;
@@ -343,10 +356,10 @@ describe('Background approvals survive ordinary follow-ups and supplement steers
 
   it('验收②a: plain /api/run leaves waiting background task running, keeps requestId listed, and delivers Allow', async () => {
     const sessionId = 'ac2-plain-run';
-    const bg = makeRealBackgroundRun(sessionId, 'task-bg-plain');
+    const bg = await makeRealBackgroundRun(sessionId, 'task-bg-plain');
     try {
       const approval = bg.askApproval();
-      await waitForCondition(() => getTaskManager().listPendingPermissionRequests().some((r) => r.sessionId === sessionId));
+      await bg.cardClickable();
       const before = getTaskManager().listPendingPermissionRequests().find((r) => r.sessionId === sessionId)!;
 
       const res = await post('run', { sessionId, prompt: '查一下刚才后台任务的进度，不要取消任务' });
@@ -360,20 +373,20 @@ describe('Background approvals survive ordinary follow-ups and supplement steers
       expect(getTaskManager().handlePermissionResponse(sessionId, before.id, 'allow')).toBe('delivered');
       await expect(approval).resolves.toMatchObject({ approved: true, approvalSource: 'user' });
     } finally {
-      bg.cleanup();
+      await bg.cleanup();
       clearSteerSupersede(sessionId);
     }
   });
 
   it('验收②b: /api/interrupt with mode=supplement on a LIVE turn supersedes only main-turn card and keeps background task + card clickable', async () => {
     const sessionId = 'ac2-interrupt-live-supplement';
-    const bg = makeRealBackgroundRun(sessionId, 'task-bg-live-supp');
+    const bg = await makeRealBackgroundRun(sessionId, 'task-bg-live-supp');
     let finishLiveRun!: () => void;
     mockRun.mockImplementationOnce(() => new Promise<void>((resolve) => { finishLiveRun = resolve; }));
     const controller = new AbortController();
     try {
       const bgApproval = bg.askApproval();
-      await waitForCondition(() => getTaskManager().listPendingPermissionRequests().some((r) => r.sessionId === sessionId));
+      await bg.cardClickable();
       const bgReq = getTaskManager().listPendingPermissionRequests().find((r) => r.sessionId === sessionId)!;
 
       const liveRes = await post('run', { sessionId, prompt: '回答我一个问题' }, controller.signal);
@@ -413,17 +426,17 @@ describe('Background approvals survive ordinary follow-ups and supplement steers
       finishLiveRun?.();
       controller.abort();
       drainForegroundPermissionIsland(sessionId);
-      bg.cleanup();
+      await bg.cleanup();
       clearSteerSupersede(sessionId);
     }
   });
 
   it('验收②c: /api/interrupt with mode=supplement on an IDLE main chat behaves like a plain turn and keeps background task + card clickable', async () => {
     const sessionId = 'ac2-interrupt-idle-supplement';
-    const bg = makeRealBackgroundRun(sessionId, 'task-bg-idle-supp');
+    const bg = await makeRealBackgroundRun(sessionId, 'task-bg-idle-supp');
     try {
       const bgApproval = bg.askApproval();
-      await waitForCondition(() => getTaskManager().listPendingPermissionRequests().some((r) => r.sessionId === sessionId));
+      await bg.cardClickable();
       const bgReq = getTaskManager().listPendingPermissionRequests().find((r) => r.sessionId === sessionId)!;
 
       const interrupted = await post('interrupt', {
@@ -443,7 +456,7 @@ describe('Background approvals survive ordinary follow-ups and supplement steers
       await expect(bgApproval).resolves.toMatchObject({ approved: true, approvalSource: 'user' });
     } finally {
       drainForegroundPermissionIsland(sessionId);
-      bg.cleanup();
+      await bg.cleanup();
       clearSteerSupersede(sessionId);
     }
   });
@@ -453,7 +466,7 @@ describe('Background approvals survive ordinary follow-ups and supplement steers
     ['supplement without a message id', { workbench: { runtimeInputMode: 'supplement' as const } }, undefined],
   ])('验收②d (desktop twin): an idle TaskManager.interruptAndContinue with %s leaves the task, its card and the helper card alone', async (_name, metadata, messageId) => {
     const sessionId = 'ac2-desktop-supplement';
-    const bg = makeRealBackgroundRun(sessionId, 'task-bg-desktop');
+    const bg = await makeRealBackgroundRun(sessionId, 'task-bg-desktop');
     const manager = getTaskManager();
     const { chat, askAsHelper } = makeIdleDesktopChat(sessionId);
     try {
@@ -477,7 +490,7 @@ describe('Background approvals survive ordinary follow-ups and supplement steers
       expect(manager.handlePermissionResponse(sessionId, bgReq.id, 'allow')).toBe('delivered');
       await expect(bgApproval).resolves.toMatchObject({ approved: true, approvalSource: 'user' });
     } finally {
-      bg.cleanup();
+      await bg.cleanup();
       chat.getPendingPermissionRequests().forEach((r) => chat.cancelInteractiveToolPermission(r.id));
       clearSteerSupersede(sessionId);
     }
@@ -491,7 +504,7 @@ describe('Background approvals survive ordinary follow-ups and supplement steers
     ['no mode', undefined, 'desktop-steer-2'],
   ])('an idle desktop interrupt with %s still withdraws the waiting task and the helper card', async (_name, metadata, messageId) => {
     const sessionId = 'desktop-redirect';
-    const bg = makeRealBackgroundRun(sessionId, 'task-bg-redirect');
+    const bg = await makeRealBackgroundRun(sessionId, 'task-bg-redirect');
     const manager = getTaskManager();
     const { chat, askAsHelper } = makeIdleDesktopChat(sessionId);
     try {
@@ -500,7 +513,11 @@ describe('Background approvals survive ordinary follow-ups and supplement steers
       await manager.interruptAndContinue(sessionId, '别删了', undefined, undefined, metadata, messageId);
       await expect(bgApproval).resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
       await expect(helperApproval).resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
-      expect(manager.getBackgroundTaskState('task-bg-redirect')?.status).toBe('cancelled');
+      await bg.released();
+      expect(bg.statusWhenLoopStopped()).toBe('cancelling');
+      expect(bg.endings()).toEqual([
+        { type: 'task_cancelled', sessionId, data: { taskId: 'task-bg-redirect', cancellationReason: 'approval-withdrawn' } },
+      ]);
       expect(chat.getPendingPermissionRequests()).toEqual([]);
 
       // Only the redirect's own turn withdraws: a helper card raised afterwards survives the next plain message.
@@ -510,7 +527,7 @@ describe('Background approvals survive ordinary follow-ups and supplement steers
       expect(chat.handlePermissionResponse(laterReq.id, 'allow')).toBe('delivered');
       await expect(later).resolves.toMatchObject({ approved: true, approvalSource: 'user' });
     } finally {
-      bg.cleanup();
+      await bg.cleanup();
       chat.getPendingPermissionRequests().forEach((r) => chat.cancelInteractiveToolPermission(r.id));
       clearSteerSupersede(sessionId);
     }
@@ -776,14 +793,14 @@ describe('Background approvals survive ordinary follow-ups and supplement steers
 
   it('验收⑤a: explicit deny cancels the approval and refuses a late Allow', async () => {
     const sessionId = 'ac5-deny';
-    const bg = makeRealBackgroundRun(sessionId, 'task-bg-deny');
+    const bg = await makeRealBackgroundRun(sessionId, 'task-bg-deny');
     let executed = false;
     try {
       const approval = bg.askApproval().then((res) => {
         if (res.approved) executed = true;
         return res;
       });
-      await waitForCondition(() => getTaskManager().listPendingPermissionRequests().some((r) => r.sessionId === sessionId));
+      await bg.cardClickable();
       const req = getTaskManager().listPendingPermissionRequests().find((r) => r.sessionId === sessionId)!;
 
       expect(getTaskManager().handlePermissionResponse(sessionId, req.id, 'deny')).toBe('delivered');
@@ -794,13 +811,13 @@ describe('Background approvals survive ordinary follow-ups and supplement steers
       expect(bg.orchestrator.handlePermissionResponse(req.id, 'allow')).toBe('unknown_request');
       expect(executed).toBe(false);
     } finally {
-      bg.cleanup();
+      await bg.cleanup();
     }
   });
 
   it('验收⑤b: Stop (/api/cancel) empties ALL islands (active + retained) and cancels background tasks; late Allow is refused', async () => {
     const sessionId = 'ac5-stop';
-    const bg = makeRealBackgroundRun(sessionId, 'task-bg-stop');
+    const bg = await makeRealBackgroundRun(sessionId, 'task-bg-stop');
     let bgExecuted = false;
     let helperExecuted = false;
     let releaseTurn2!: () => void;
@@ -821,7 +838,7 @@ describe('Background approvals survive ordinary follow-ups and supplement steers
         if (res.approved) bgExecuted = true;
         return res;
       });
-      await waitForCondition(() => getTaskManager().listPendingPermissionRequests().some((r) => r.sessionId === sessionId));
+      await bg.cardClickable();
       const bgReq = getTaskManager().listPendingPermissionRequests().find((r) => r.sessionId === sessionId)!;
 
       // Turn 1 leaves helper card on retained island; Turn 2 starts and opens another card on active island
@@ -860,70 +877,62 @@ describe('Background approvals survive ordinary follow-ups and supplement steers
       expect(bg.orchestrator.handlePermissionResponse(bgReq.id, 'allow')).toBe('unknown_request');
       expect(bgExecuted).toBe(false);
       expect(helperExecuted).toBe(false);
+      await bg.released();
+      expect(bg.statusWhenLoopStopped()).toBe('cancelling');
+      expect(bg.endings()).toEqual([{ type: 'task_cancelled', sessionId, data: { taskId: 'task-bg-stop' } }]);
       await t2.text();
     } finally {
       releaseTurn2?.();
       ctrl2.abort();
       drainForegroundPermissionIsland(sessionId);
-      bg.cleanup();
+      await bg.cleanup();
     }
   });
 
   it('验收⑤c: cancel_task cancels the waiting background task and refuses a late Allow', async () => {
     const sessionId = 'ac5-cancel-task';
     const manager = getTaskManager();
-    const bg = makeRealBackgroundRun(sessionId, 'task-bg-cancel-cmd');
-    let executed = false;
-
     resetSessionCommandCenterForTest();
-    const center = getSessionCommandCenter();
-    // Seed the running task record in the command center matching task-bg-cancel-cmd
+    resetSessionTaskConcurrencyPoolForTest();
     const scope = createWorkspaceScope('ac5', [{ sourceId: 'ws', path: '/tmp/ac5', role: 'primary', access: 'read_write' }]);
-    const tasksBySession = (center as unknown as {
-      tasksBySession: Map<string, Map<string, Record<string, unknown>>>;
-    }).tasksBySession;
-    const map = new Map<string, Record<string, unknown>>();
-    map.set('task-bg-cancel-cmd', {
-      id: 'task-bg-cancel-cmd',
-      sessionId,
-      title: '删除旧草稿1.md',
-      shortName: '删除草稿',
-      laneKey: 'delete-draft',
-      submissionKey: 'delete-draft',
+    const bg = await startWaitingBackgroundRun(sessionId, () => executeDelegateTask({
+      title: '清理草稿箱里的旧文件',
+      short_name: '删除旧草稿1',
+      lane_key: 'delete-draft',
+      submission_key: 'delete-draft',
       prompt: '删除旧草稿1.md',
-      workspaceScope: scope,
-      status: 'running',
-      attempt: 1,
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-    });
-    tasksBySession.set(sessionId, map);
+    }, { ...toolCtx(sessionId), workspace: scope.primaryRoot, workspaceScope: scope }, permitAll));
+    let executed = false;
 
     try {
       const approval = bg.askApproval().then((res) => {
         if (res.approved) executed = true;
         return res;
       });
-      await waitForCondition(() => manager.listPendingPermissionRequests().some((r) => r.sessionId === sessionId));
+      await bg.cardClickable();
       const req = manager.listPendingPermissionRequests().find((r) => r.sessionId === sessionId)!;
 
-      // A name that only shares a prefix with the short name is not a match: nothing is cancelled.
-      const miss = await executeCancelTask({ target: '删除照片' }, toolCtx(sessionId), permitAll);
+      // Another draft's name shortens to the same key (删除旧) but is not this task: nothing is cancelled.
+      const miss = await executeCancelTask({ target: '删除旧草稿2' }, toolCtx(sessionId), permitAll);
       expect(miss).toMatchObject({ ok: true, output: expect.stringContaining('什么都没改') });
       expect(manager.listPendingPermissionRequests().some((r) => r.id === req.id)).toBe(true);
 
-      // The model names the task by the short_name it wrote itself; the host stored the normalized form.
-      const cancelled = await executeCancelTask({ target: '删除草稿文件' }, toolCtx(sessionId), permitAll);
-      expect(cancelled).toMatchObject({ ok: true, output: expect.stringContaining('取消「删除草稿」') });
+      // The model names the task by the short_name it wrote itself; the host shows the shortened form.
+      const cancelled = await executeCancelTask({ target: '删除旧草稿1' }, toolCtx(sessionId), permitAll);
+      expect(cancelled).toMatchObject({ ok: true, output: expect.stringContaining('取消「删除旧」') });
 
       await expect(approval).resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
       expect(manager.listPendingPermissionRequests().some((r) => r.id === req.id)).toBe(false);
       expect(manager.handlePermissionResponse(sessionId, req.id, 'allow')).not.toBe('delivered');
       expect(bg.orchestrator.handlePermissionResponse(req.id, 'allow')).toBe('unknown_request');
       expect(executed).toBe(false);
+      await bg.released();
+      expect(bg.statusWhenLoopStopped()).toBe('cancelling');
+      expect(bg.endings()).toEqual([{ type: 'task_cancelled', sessionId, data: { taskId: bg.taskId } }]);
     } finally {
       resetSessionCommandCenterForTest();
-      bg.cleanup();
+      resetSessionTaskConcurrencyPoolForTest();
+      await bg.cleanup();
     }
   });
 

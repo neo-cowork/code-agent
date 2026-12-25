@@ -138,3 +138,75 @@ describe('steer_task / cancel_task receipts in plain words', () => {
     expect(output).not.toMatch(JARGON);
   });
 });
+
+// The host shows a shortened name (删除旧草稿 → 删除旧), but the model keeps using the name it wrote in delegate_task.
+// Shortening loses characters, so a match on the shortened form cannot tell 删除草稿1 from 删除草稿2.
+describe('steer_task / cancel_task find a task by the short_name it was delegated with', () => {
+  const session = 'session-receipts';
+  let manager: FakeTaskManager;
+
+  beforeEach(() => {
+    resetSessionCommandCenterForTest();
+    resetSessionTaskConcurrencyPoolForTest();
+    resetBackgroundTaskLedgerForTest();
+    manager = new FakeTaskManager();
+    singletonTaskManagerHolder.manager = manager;
+  });
+
+  afterEach(() => {
+    resetSessionCommandCenterForTest();
+    resetSessionTaskConcurrencyPoolForTest();
+    resetBackgroundTaskLedgerForTest();
+  });
+
+  async function delegate(shortName: string, title: string): Promise<string> {
+    const receipt = await executeDelegateTask({
+      title, short_name: shortName, lane_key: title, submission_key: title, prompt: title,
+    }, toolContext(session), allow);
+    if (!receipt.ok) throw new Error(`delegate_task was refused: ${receipt.error}`);
+    return manager.startBackgroundTask.mock.calls.at(-1)![0] as string;
+  }
+
+  it('leaves the running task alone when another task is named that shortens to the same key', async () => {
+    await delegate('删除草稿1', '删除 草稿1.md');
+
+    const cancelled = await executeCancelTask({ target: '删除草稿2' }, toolContext(session), allow);
+    const steered = await executeSteerTask({ target: '删除草稿2', instruction: '改成归档' }, toolContext(session), allow);
+
+    expect(cancelled).toMatchObject({ ok: true, output: expect.stringContaining('什么都没改') });
+    expect(steered).toMatchObject({ ok: true, output: expect.stringContaining('什么都没改') });
+    expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
+    expect(manager.interruptBackgroundTask).not.toHaveBeenCalled();
+  });
+
+  it('accepts the full name the task was delegated with', async () => {
+    const taskId = await delegate('删除旧草稿', '清理桌面上的文件');
+
+    const steered = await executeSteerTask({ target: '删除旧草稿', instruction: '改成归档' }, toolContext(session), allow);
+    const cancelled = await executeCancelTask({ target: '删除旧草稿' }, toolContext(session), allow);
+
+    expect(steered).toMatchObject({ ok: true, output: expect.stringContaining('投递给「删除旧」') });
+    expect(manager.interruptBackgroundTask.mock.calls[0]?.[0]).toBe(taskId);
+    expect(cancelled).toMatchObject({ ok: true, output: expect.stringMatching(/取消「删除旧」/) });
+    expect(manager.cancelBackgroundTask).toHaveBeenCalledExactlyOnceWith(taskId);
+  });
+
+  it('picks the named one of two tasks that share a shortened key', async () => {
+    await delegate('删除旧草稿1', '清理第一份文件');
+    const second = await delegate('删除旧草稿2', '清理第二份文件');
+
+    await executeCancelTask({ target: '删除旧草稿2' }, toolContext(session), allow);
+
+    expect(manager.cancelBackgroundTask).toHaveBeenCalledExactlyOnceWith(second);
+  });
+
+  it('asks which one when two tasks were delegated with the same name', async () => {
+    await delegate('删除旧草稿', '清理第一份文件');
+    await delegate('删除旧草稿', '清理第二份文件');
+
+    const cancelled = await executeCancelTask({ target: '删除旧草稿' }, toolContext(session), allow);
+
+    expect(cancelled).toMatchObject({ ok: true, output: expect.stringMatching(/目标不唯一，什么都没改.*第1个「删除旧」、第2个「删除旧」/) });
+    expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
+  });
+});

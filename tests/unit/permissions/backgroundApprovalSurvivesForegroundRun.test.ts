@@ -82,6 +82,7 @@ import { buildProtocolContext } from '../../../src/host/tools/dispatch/shadowAda
 import { createProtocolSubagentExecutionContext } from '../../../src/host/agent/subagentExecutionContext';
 import { resolveSingleSpawnRunScope } from '../../../src/host/agent/multiagentTools/spawnAgentForegroundBackground';
 import { getSpawnGuard, resetSpawnGuard } from '../../../src/host/agent/spawnGuard';
+import { beginSteerSupersede, clearSteerSupersede } from '../../../src/host/agent/steerSupersedeRegistry';
 import { createScopedSwarmAgentId } from '../../../src/shared/contract/swarm';
 import { registerSingleSpawnVisibility, getSingleSpawnChildren } from '../../../src/host/agent/singleSpawnVisibilityRegistry';
 import {
@@ -89,6 +90,7 @@ import {
   drainForegroundPermissionIsland,
   listForegroundPermissionRequests,
   registerForegroundPermissionIsland,
+  supersedeForegroundInteractiveApprovals,
   unregisterForegroundPermissionIsland,
 } from '../../../src/web/foregroundPermissionRegistry';
 
@@ -668,6 +670,41 @@ describe('后台子代理 Browser upload_file 审批：前台 run 结束后仍 p
         );
       } finally {
         drainForegroundPermissionIsland('bg-browser-session');
+        unregisterForegroundPermissionIsland('bg-browser-session', nextRun);
+        unregisterForegroundPermissionIsland('bg-browser-session', island);
+      }
+    });
+
+    it('用户明确改向 → 新一轮收回旧岛后台卡，后台子代理按用户改向中止', async () => {
+      const controller = registerLane(true);
+      logSpies.info.mockClear();
+      const { island, execution, events } = beginBrowserUploadApproval();
+      const request = await raised(island);
+      registerForegroundPermissionIsland('bg-browser-session', island);
+      const nextRun = new OrchestratorPermissionIsland({
+        getSettings: settings,
+        isDevModeAutoApproveEnabled: () => false,
+        getExecutionTopology: () => 'main',
+        hasApprovalUi: () => true,
+        onEvent: () => {},
+      });
+      try {
+        // 生产顺序（routes/agent.ts 空闲改向）：开改向窗口、收回等待中的卡，再由新 run 注册自己的岛。
+        beginSteerSupersede('bg-browser-session', 'redirect-1');
+        supersedeForegroundInteractiveApprovals('bg-browser-session');
+        drainForegroundPermissionIsland('bg-browser-session');
+        registerForegroundPermissionIsland('bg-browser-session', nextRun);
+        expect((await execution).success).toBe(false);
+        expect(events).toContainEqual({ type: 'permission_request', data: { ...request, resolved: true, decision: 'superseded' } });
+        expect(controller.signal.reason).toBe('cancelled-by-user');
+        expect(getSpawnGuard().get('bg-agent-1')?.status).toBe('cancelled');
+        expect(logSpies.info).toHaveBeenCalledWith(
+          'Background sub-agent ended: its approval was not granted',
+          { agentId: 'bg-agent-1', reason: 'approval-withdrawn', ended: true },
+        );
+        expect(deliverForegroundPermissionResponse('bg-browser-session', request.id, 'allow')).toBeUndefined();
+      } finally {
+        clearSteerSupersede('bg-browser-session');
         unregisterForegroundPermissionIsland('bg-browser-session', nextRun);
         unregisterForegroundPermissionIsland('bg-browser-session', island);
       }
