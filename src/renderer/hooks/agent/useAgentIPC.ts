@@ -34,10 +34,10 @@ import { useTurnExecutionStore } from '../../stores/turnExecutionStore';
 import ipcService from '../../services/ipcService';
 import { flushPendingSessionPins } from '../../services/sessionPinQueue';
 import { typedInvokeDomain } from '../../services/typedInvoke';
+import { STORED_NEW_SESSION_TITLE } from '@shared/i18n/titleLabels';
 import { useI18n } from '../useI18n';
 import { defaultLanguage, type Language } from '../../i18n';
 import { agentRoutingCopy } from '../../i18n/agentRouting';
-import { sidebarZh } from '../../i18n/sidebar';
 import { interpolate } from '../../i18n/interpolate';
 import {
   applyDesignAcceptanceContractToContent,
@@ -311,7 +311,7 @@ export function useAgentIPC({
         getPendingSessionCreate: () => useSessionStore.getState().getPendingSessionCreate(),
         createFallbackSession: async () => {
           logger.warn('sendMessage - no current session, creating fallback');
-          const created = await useSessionStore.getState().createSession(sidebarZh.sidebar.newSessionTitle);
+          const created = await useSessionStore.getState().createSession(STORED_NEW_SESSION_TITLE);
           if (!created) {
             const tempId = `web-session-${Date.now()}`;
             logger.warn('sendMessage - session creation failed, using temp sessionId', { tempId });
