@@ -429,7 +429,9 @@ export function useComposerDraftPersistence(args: {
     }
     ignoreNextEmptyRef.current = false;
     const older = olderDraftsRef.current;
-    if (isEmpty && older.length > 0 && !hasInFlightSendForKey(inFlightSendsRef.current, key)) {
+    // An optimistic clear protects storage, but deleting a subsequent edit should
+    // promote the parked drafts immediately, even while the original send is pending.
+    if (isEmpty && older.length > 0 && (!latestSend || latestSend.sawFollowUpEdit)) {
       writer.cancel();
       const [head, ...rest] = older;
       const restored = writeComposerDraft(
@@ -440,7 +442,8 @@ export function useComposerDraftPersistence(args: {
         head.dropped,
         rest,
       );
-      olderDraftsRef.current = [];
+      // Settlement still needs the parked list to distinguish overlapping sends.
+      if (!latestSend) olderDraftsRef.current = [];
       unclaimedStoredRef.current = true;
       // If storage refuses the write, keep the older drafts actionable in memory for this mount.
       updateStoredEntries(restored ? readComposerDraftEntries(key) : older);

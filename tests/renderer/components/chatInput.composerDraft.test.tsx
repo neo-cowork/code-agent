@@ -1823,6 +1823,43 @@ describe('ChatInput keeps unsent text across an in-app unmount/remount (FB-2582)
     expect(editor().textContent).toBe('');
   });
 
+  it.each([false, true])('clearing a saved follow-up during a send does not bring it back (older draft: %s)', async (hasOlder) => {
+    vi.useFakeTimers();
+    const sid = 'rt-clear-follow-up';
+    const key = composerDraftStorageKey(sid, false)!;
+    const older = 'Keep this earlier draft';
+    const sent = 'Message being sent';
+    const followUp = 'Follow-up I am deleting';
+    const pending = Promise.withResolvers<boolean>();
+    const parked = hasOlder ? [older] : [];
+    const storedTexts = () => readComposerDraftEntries(key).map((entry) => entry.text);
+    if (hasOlder) localStorage.setItem(key, JSON.stringify({ v: 2, text: older }));
+    showSession(sid);
+    try {
+      const first = render(<ChatInput onSend={() => pending.promise} />);
+      typeText(sent);
+      fireEvent.click(screen.getByRole('button', { name: zh.chatInput.sendAria }));
+      expect(editor().textContent).toBe('');
+      typeText(followUp);
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS); });
+      expect(storedTexts()).toEqual([followUp, sent, ...parked]);
+      typeText('');
+      expect(storedTexts()).toEqual([sent, ...parked]);
+      expect(screen.queryByTestId('unsent-draft-notice')).toBeNull();
+      await act(async () => { pending.resolve(true); });
+      expect(storedTexts()).toEqual(parked);
+      if (hasOlder) expect(screen.getByTestId('unsent-draft-notice').textContent).toContain(older);
+      else expect(screen.queryByTestId('unsent-draft-notice')).toBeNull();
+      first.unmount();
+      render(<ChatInput onSend={onSend} />);
+      expect(editor().textContent).toBe('');
+      expect(storedTexts()).toEqual(parked);
+      expect(screen.queryByText(followUp, { exact: false })).toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   // G1 regression: typing follow-up text while a send is still in flight must keep both
   // the follow-up text and the unhandled older draft, and remove only the sent draft.
   it('G1 (a) deferred send: next text typed quickly, send settles, then more typing keeps older draft', async () => {
