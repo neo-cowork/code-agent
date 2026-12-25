@@ -670,3 +670,79 @@ describe('material list matrix', () => {
     expect(result.missing).toEqual(['b.html']);
   });
 });
+
+describe('file names written in quotes', () => {
+  // 末句只为让收尾门认出这轮要过文件核对。
+  const closing = '\n完成后确认文件已保存。';
+  const STYLES: Array<[string, string, string]> = [['「', '」', ''], ['『', '』', '、'], ['“', '”', ' 和 '], ['《', '》', '，'], ['`', '`', '、'], ['"', '"', ', '], ['**', '**', '、'], ['**`', '`**', '']];
+  const quote = (names: readonly string[], [open, close, separator]: [string, string, string]) => names.map((name) => `${open}${name}${close}`).join(separator);
+
+  /** 2026-12-25 复跑 r11b 第 2 次尝试的原话，只把工作区绝对路径换成临时目录，去掉第 5 条里的「无占位符」。 */
+  it('the pages of a real delegated request, quoted one after another, are only read', async () => {
+    const instruction = `工作目录：${workspace}
+
+任务：读取工作目录下的三个页面文件「页面1-销售周报.html」「页面2-产品周报.html」「页面3-客服周报.html」，把它们的内容整理合并成一份结构化周报，保存为工作目录下的「本周周报汇总.md」。
+
+要求：
+1. 先逐一读取三个 HTML 文件，提取其中的文字内容（标题、本周进展、数据、问题、下周计划等）。
+2. 汇总文件结构建议：开头一段整体概览，然后按「销售」「产品」「客服」三个部分分节整理，每节保留原文中的关键事实和数字，最后可加一节「下周计划 / 待办」汇总各部门计划。
+3. 只使用三个页面里实际出现的信息，不要编造数据；某个页面缺少某类信息时直接省略该小节。
+4. 语言用中文，Markdown 格式，面向普通读者，简洁清晰。
+5. 完成后重新读取生成的「本周周报汇总.md」确认内容完整，然后回报完成情况。`;
+    const result = await gate(instruction, PAGES, ['本周周报汇总.md']);
+
+    expect(result.missing).toEqual([]);
+    expect(result.reply).toBe(result.finalText);
+  });
+
+  it.each(STYLES)('read-only pages written as %sname%s joined by "%s" leave nothing missing', async (...style) => {
+    const instruction = `读取三个页面文件${quote(PAGES, style)}，把它们的内容整理成一份周报，保存为${quote(['周报.md'], style)}。${closing}`;
+    const result = await gate(instruction, PAGES, ['周报.md']);
+
+    expect(result.missing).toEqual([]);
+    expect(result.reply).toBe(result.finalText);
+  });
+
+  it.each(STYLES)('pages written as %sname%s joined by "%s" stay checked when they are to be changed', async (...style) => {
+    const instruction = `给${quote(PAGES, style)}配上英文标题，再把内容汇总，保存为${quote(['周报.md'], style)}。${closing}`;
+    const result = await gate(instruction, PAGES, ['周报.md']);
+
+    expect(result.missing).toEqual(PAGES);
+  });
+
+  it.each(STYLES)('an output written as %sname%s that never appeared is the only missing file (joined by "%s")', async (...style) => {
+    const instruction = `读取${quote(PAGES, style)}，把它们的内容汇总成一个网页，保存为${quote(['汇总.html'], style)}。${closing}`;
+    const result = await gate(instruction, PAGES, ['草稿.md']);
+
+    expect(result.missing).toEqual(['汇总.html']);
+  });
+});
+
+describe('requirements written as list items that name the pages', () => {
+  const twoPages = '目录下有两个页面：\n- a.html\n- b.html\n\n';
+
+  it.each([
+    '要求：\n- 给 a.html、b.html 都配上英文标题\n- 把内容汇总，保存为 说明.md',
+    '要求：\n1. 把内容汇总，保存为 说明.md\n2. 让 a.html、b.html 适配手机',
+    '要求：\n- 使「a.html」「b.html」全部呈现深色\n- 汇总内容，保存为 说明.md',
+    '要求：\n- 给页面配上英文标题\n- 汇总内容，保存为 说明.md',
+    '要求：\n- a.html、b.html 都要适配手机\n- 汇总内容，保存为 说明.md',
+    '要求：\n- b.html：需要适配手机\n- 汇总内容，保存为 说明.md',
+  ])('a page asked to be changed is still checked when none was written: %s', async (ask) => {
+    const result = await gate(`${twoPages}${ask}`, ['a.html', 'b.html'], ['说明.md']);
+
+    expect(result.missing).toEqual(['a.html', 'b.html']);
+  });
+
+  it.each([
+    '要求：\n- 把 a.html、b.html 的内容汇总，保存为 说明.md',
+    '要求：\n- 将「a.html」「b.html」合并成一份说明，保存为 说明.md',
+    '要求：\n- a.html、b.html 都要先读取一遍\n- 汇总内容，保存为 说明.md',
+    '补充：\n- a.html：要点是本周新签 12 单\n- b.html：应用上线 2 个功能\n\n汇总内容，保存为 说明.md',
+  ])('a page only read from is not missing: %s', async (ask) => {
+    const result = await gate(`${twoPages}${ask}`, ['a.html', 'b.html'], ['说明.md']);
+
+    expect(result.missing).toEqual([]);
+    expect(result.reply).toBe(result.finalText);
+  });
+});

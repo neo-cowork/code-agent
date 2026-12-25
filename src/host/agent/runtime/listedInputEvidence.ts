@@ -83,6 +83,11 @@ const withoutProtections = (text: string) => text.replace(NEGATED_RE, (_all, res
 
 const withoutNames = (text: string) => text.replace(FILE_NAME_RE, ' ');
 
+const QUOTED_NAME = String.raw`(?:\*\*|(?:\*\*)?[「『“《"'\x60])[ \t]*(${FILE_NAME_RE.source})[ \t]*(?:\*\*|[」』”》"'\x60](?:\*\*)?)`;
+const QUOTED_NAMES_RE = new RegExp(String.raw`${QUOTED_NAME}([ \t]*(?:以及|[、，,/／和与及]|\band\b)?[ \t]*(?=${QUOTED_NAME}))?`, 'giu');
+/** 文件名外面的引号、加粗不改变意思：「a.html」「b.html」读作 a.html、b.html。 */
+const unquoteNames = (text: string) => text.replace(QUOTED_NAMES_RE, (_all, name: string, joint?: string) => ` ${name}${joint === undefined ? ' ' : '、'}`);
+
 /** 并列文件名之间、括号里头的逗号不是换了一件事说。 */
 const splitClauses = (sentence: string) => sentence
   .replace(/（[^）]*）?|\([^)]*\)?/gu, (note) => note.replace(/[，,]/gu, ' '))
@@ -100,8 +105,9 @@ type ClauseUse = 'reads' | 'touches' | 'elsewhere';
 
 /** 半句话对手上那几页是只读，还是另有要求。「把 / 给 / 让 + 页面」看后面接什么，其余看有没有取材的话。 */
 function clauseUse(clause: string, names: RegExp, isListingLine = false): ClauseUse {
-  // 清单条目里的文件名只是在列东西，条目里说「这两个页面」才是在提要求。
-  const pages = isListingLine ? DEFINITE_PAGES : String.raw`(?:(?:${names.source})(?:\s*(?:[、和与及]|\band\b)\s*)?)+|${DEFINITE_PAGES}`;
+  // 清单条目里单列的文件名只是在列东西；条目里说「这两个页面」「给 a.html……」「a.html 都要……」才是在提要求。
+  const listsOnly = isListingLine && !new RegExp(String.raw`(?:把|将|给|让|替|帮|使)${POINTING_FILLER}(?:${names.source})|(?:${names.source})[\s：:—-]*(?:都|也|全)?(?:需要|要(?![点闻素义求])|应该|应当|必须|务必|请)`, 'iu').test(clause);
+  const pages = listsOnly ? DEFINITE_PAGES : String.raw`(?:(?:${names.source})(?:\s*(?:[、和与及]|\band\b)\s*)?)+|${DEFINITE_PAGES}`;
   const points = (text: string) => new RegExp(pages, 'iu').test(text);
   if (!points(clause) || REPORT_SECTION_RE.test(clause)) return 'elsewhere';
   const makesNamedOutput = PRODUCE_RE.test(clause) && (clause.match(FILE_NAME_RE) ?? []).some((name) => !names.test(name));
@@ -163,7 +169,7 @@ export function findReadOnlyListedInputs(input: {
   const none = new Set<string>();
   const existing = input.missing.filter(input.isUntouchedExistingFile);
   if (existing.length === 0 || input.produced.length === 0 || UNBROKEN_RUN_RE.test(input.request)) return none;
-  const lines = withoutProtections(input.request).replace(QUOTED_RE, (quoted) => (quoted.match(FILE_NAME_RE) ? quoted : ' ')).split('\n');
+  const lines = unquoteNames(withoutProtections(input.request)).replace(QUOTED_RE, (quoted) => (quoted.match(FILE_NAME_RE) ? quoted : ' ')).split('\n');
   const filled = lines.filter((line) => line.trim());
   const endsWithName = (token: string, name: string) => token.normalize('NFC').endsWith(basename(name).normalize('NFC'));
   const isListed = (token: string) => existing.some((name) => endsWithName(token, name));
