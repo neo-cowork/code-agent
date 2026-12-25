@@ -439,11 +439,8 @@ const sameFileName = (file: string) => (other: string) => basename(other).normal
  * - For a bare name, the task's list says where the file belongs. Without a folder there, it is the one file of that
  *   name the task recorded as its deliverable. A name the task has nothing to do with is looked up among the files of
  *   the other tasks that completed for the same request (`siblingPaths`).
- * - A folder the user wrote out as the place for that name counts instead of the list and the record.
- * - A file that only a task of another request saved (`otherRequestFiles`) is not this request's file.
- * - Wording that Chinese text puts right in front of a known name does not belong to the name (`separateFileNames`).
- * - Everything else, such as several candidates, gets the strict check only. Folders described in words are not
- *   interpreted.
+ * - A folder the user wrote out for that name counts instead. A file of another request (`otherRequestFiles`) does not.
+ * - `separateFileNames` decides which name is meant. Folders described in words are not interpreted.
  */
 export function undeliveredOutputs(
   userRequest: string,
@@ -484,7 +481,9 @@ export function undeliveredOutputs(
   const isOutput = (file: string) => isAmong([...listed, ...producedPaths, ...siblingPaths], file) || isFresh(file);
   const isKnown = (file: string) => isOutput(file) || isAmong(inputPaths, file) || Boolean(stat(file)?.isFile());
   const saved = [...listed, ...producedPaths, ...siblingPaths].filter(isFresh);
-  const hasDelivered = contract?.readOnly ? listed.length === 0 : saved.length > 0 && listed.every((file) => saved.some(sameFileName(file)));
+  // Not every tool records what it saves. A file that is there under the end of a written name counts as well.
+  const hasSaved = saved.length > 0 || analyzeRequestedOutputs(userRequest).allFiles.some((name) => [...name].some((_, at) => isFresh(name.slice(at))));
+  const hasDelivered = contract?.readOnly ? listed.length === 0 : hasSaved && listed.every((file) => saved.some(sameFileName(file)));
   const { request, targets } = separateFileNames(userRequest, { isOutput, isKnown, hasDelivered });
   const analysis = analyzeRequestedOutputs(request);
   const strictlyMissing = (requestedOutputs: RequestedOutputs) => [...new Set([
@@ -841,9 +840,16 @@ function collectCurrentTurnOutputAttribution(ctx: RuntimeContext): {
   };
 }
 
-/** When only the report of a finished task broke off: exactly the files that also keep the session failed. */
+/** When only the report broke off: exactly the files that also keep the session failed. */
 function undeliveredByReportedTask(ctx: RuntimeContext): readonly string[] | undefined {
   return isCompletedTaskReport(ctx.sessionId) ? backgroundWakeForSession(ctx.sessionId)?.undelivered : undefined;
+}
+
+/** The same answer for the task's own last message. That message is all the user has when the report breaks off. */
+function undeliveredByDelegatedRun(ctx: RuntimeContext, request: string, contract?: RequestedOutputs): readonly string[] | undefined {
+  if (ctx.messages.findLast(({ role }) => role === 'user')?.metadata?.relayedInput?.source !== 'delegated-task') return undefined;
+  const { written, hasProducingAction, turnStartedAt = Infinity } = collectCurrentTurnOutputAttribution(ctx);
+  return undeliveredOutputs(request, ctx.workingDirectory, [...written], { turnStartedAt, contract, hasProducingAction, othersRunning: false, siblingPaths: [], otherRequestFiles: [] });
 }
 
 export async function stoppedFileSummary(
@@ -858,9 +864,9 @@ export async function stoppedFileSummary(
   const resolved = resolveRequestedOutputs(request, contract);
   if (resolved.isReadOnlyVerification) return '';
   const trustFreshAttributed = options?.trustAttributedFreshDiskFiles === true;
-  const undelivered = trustFreshAttributed ? undefined : undeliveredByReportedTask(ctx);
-  // Without a list, the names may still have the wording in front of them: 结果存为region-summary.xlsx.
-  const names = resolved.source !== 'parser_fallback' || !undelivered ? resolved.targetFiles : [...new Set(
+  const undelivered = trustFreshAttributed ? undeliveredByDelegatedRun(ctx, request, contract) : undeliveredByReportedTask(ctx);
+  // Names that are not from the list may still have the wording in front of them: 结果存为region-summary.xlsx.
+  const names = resolved.source === 'structured' || !undelivered ? resolved.targetFiles : [...new Set(
     resolved.targetFiles.map((name) => (undelivered.includes(name) ? name : undelivered.find((file) => name.endsWith(file)) ?? name)),
   )];
   // The parser may also have taken a file for an input that the task still owes.
@@ -875,11 +881,6 @@ export async function stoppedFileSummary(
     const normalizedFile = file.normalize('NFC');
     const realFile = realRoot ? resolve(realRoot, name).normalize('NFC') : undefined;
     const inWritten = written.has(normalizedFile) || (realFile !== undefined && written.has(realFile));
-    if (undelivered && !undelivered.includes(name) && !inWritten) return '';
-    if (!isWithinDirectory(file, resolvedRoot)) {
-      if (reply.includes(name + ' · ')) return '';
-      return '- ' + name + ' · ' + unverified;
-    }
     const stat = await lstat(file).catch(() => undefined);
     const existsNonEmpty = Boolean(stat?.isFile() && stat.size > 0);
     const freshFromCurrentTurnProducer = trustFreshAttributed
@@ -887,6 +888,8 @@ export async function stoppedFileSummary(
       && hasProducingAction
       && turnStartedAt !== undefined
       && (stat?.mtimeMs ?? 0) >= turnStartedAt;
+    if (undelivered && !undelivered.includes(name) && !inWritten && !freshFromCurrentTurnProducer) return '';
+    if (!isWithinDirectory(file, resolvedRoot)) return reply.includes(name + ' · ') ? '' : '- ' + name + ' · ' + unverified;
     if (trustFreshAttributed && existsNonEmpty && (inWritten || freshFromCurrentTurnProducer)) {
       // 仅在目标规范路径真实落盘非空且具备本轮归属证据（本轮写入账/产物路径，或本轮执行过真实生成工具/后台任务且 mtimeMs >= turnStartedAt）时确认交付
       if (reply.includes(name)) return '';

@@ -5,9 +5,10 @@ import { dirname, join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { separateFileNames } from '../../../src/host/agent/runtime/gluedFileNames';
+import { reconcileFinalOutputs } from '../../../src/host/agent/runtime/requestedOutputs';
 import type { RequestedOutputs } from '../../../src/host/task/requestedOutputSlots';
 import {
-  SUMMARY_FILE, askInBackground, broadcastStatuses, deliver, failureNotes, finish, letHostFinalizeReports, setUpTaskReports, stored, visibleReplies, workspace,
+  SUMMARY_FILE, add, askInBackground, broadcastStatuses, deliver, failureNotes, finish, letHostFinalizeReports, messages, setUpTaskReports, stored, visibleReplies, workspace,
 } from './deliveredTaskReportHarness';
 
 const SALES = '季度销售.xlsx';
@@ -426,6 +427,13 @@ describe('wording that is on no word list', () => {
     expectFailed(task);
   });
 
+  it.each([[], [{ outputs: [{ format: 'xlsx' }], inputs: [SALES] }]] as RequestedOutputs[][])('no tool call recorded the saved file (list: %j)', async (...contracts) => {
+    const [task] = await askInBackground(`瞅瞅${SALES}，按区域弄一份${TOTALS}`, 1, contracts.filter(Boolean));
+    await writeFile(join(workspace, TOTALS), 'totals');
+    await finish(task, 'completed', 'model_error');
+    expectDelivered(task);
+  });
+
   describe('the list says read-only', () => {
     const readOnly: RequestedOutputs[] = [{ outputs: [], inputs: [SALES], readOnly: true }];
     it.each(reports)('an answer is enough (%s)', async (report) => {
@@ -438,6 +446,47 @@ describe('wording that is on no word list', () => {
       await finish(task, 'completed', 'model_error');
       expectFailed(task);
     });
+  });
+});
+
+// When the report breaks off, the task's own last message stays the only answer the user sees.
+describe('the last message of the task itself', () => {
+  const TOTALS = '区域汇总.xlsx';
+  async function lastMessage(request: string, saved: string[], source: 'delegated-task' | null, reply: string, requestedOutputs?: RequestedOutputs): Promise<string> {
+    add('user', request, { timestamp: Date.now() - 1_000 });
+    add('user', '按区域汇总', { isMeta: true, metadata: source ? { relayedInput: { source, taskId: 'task' } } : undefined });
+    add('assistant', '', { toolCalls: [{ id: 'call', name: 'Bash', arguments: { command: 'python3 totals.py' } }] });
+    add('tool', '', { toolResults: [{ toolCallId: 'call', success: true, output: '' }] });
+    for (const file of saved) await writeFile(join(workspace, file), 'totals');
+    const message = { id: 'reply', role: 'assistant' as const, content: reply, timestamp: Date.now() };
+    await reconcileFinalOutputs({ sessionId: 'session', workingDirectory: workspace, messages, requestedOutputs } as unknown as Parameters<typeof reconcileFinalOutputs>[0], message);
+    return message.content.slice(reply.length).trim();
+  }
+
+  it.each([
+    `瞅瞅${SALES}，按区域弄一份${TOTALS}，做完告诉我`, `把${SALES}整理一下，按区域出一份${TOTALS}`, `${SALES}按区域汇总，另存为${TOTALS}`, `${SALES} needs totals by region, save them as ${TOTALS}.`,
+  ])('no warning about a file that is there: %s', async (request) => {
+    expect(await lastMessage(request, [TOTALS], 'delegated-task', `Saved as ${TOTALS}.`)).toBe('');
+  });
+
+  it.each([
+    [`读取 ${SALES}，做成 ${TOTALS}`, [], TOTALS], [`瞅瞅${SALES}，生成 ${TOTALS} 和明细.xlsx`, [TOTALS], '明细.xlsx'], [`更新 ${SALES}，另外生成 ${TOTALS}`, [TOTALS], SALES],
+  ])('a missing file is named: %s', async (request, saved, missing) => {
+    expect(await lastMessage(request, saved, 'delegated-task', `Saved as ${TOTALS}.`)).toBe(`- ${missing} · 未核实`);
+  });
+
+  it.each([[true, ''], [false, `${TOTALS} · 未核实`]])('the list names only a format, saved: %s', async (saved, lines) => {
+    const message = await lastMessage(`瞅瞅${SALES}，按区域弄一份${TOTALS}`, saved ? [TOTALS] : [], 'delegated-task', `Saved as ${TOTALS}.`, { outputs: [{ format: 'xlsx' }], inputs: [SALES] });
+    expect(message).toContain(lines);
+    expect(message.includes('未核实')).toBe(!saved);
+  });
+
+  it('a saved file that the reply does not mention still gets its link', async () => {
+    expect(await lastMessage(`生成 ${TOTALS} 和 明细.xlsx`, [TOTALS, '明细.xlsx'], 'delegated-task', `Saved as ${TOTALS}.`)).toBe('- [明细.xlsx](!open:明细.xlsx)');
+  });
+
+  it('a turn in the chat itself is checked as before', async () => {
+    expect(await lastMessage(`${SALES}按区域汇总，另存为 ${TOTALS}`, [TOTALS], null, `Saved as ${TOTALS}.`)).toBe(`- ${SALES} · 未核实`);
   });
 });
 
