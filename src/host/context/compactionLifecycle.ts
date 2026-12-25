@@ -88,6 +88,7 @@ export interface CompactionLifecycleHandle {
 
 interface OpenEntry {
   token: symbol;
+  closed: boolean;
   onClose?: (sessionId: string, outcome: CompactionOutcomeKind) => void;
 }
 
@@ -104,24 +105,24 @@ export class CompactionLifecycleTracker {
     onClose?: (sessionId: string, outcome: CompactionOutcomeKind) => void,
   ): CompactionLifecycleHandle {
     const token = Symbol('compaction');
-    this.openBySession.set(sessionId, { token, onClose });
-    let closed = false;
+    const entry: OpenEntry = { token, closed: false, onClose };
+    this.openBySession.set(sessionId, entry);
 
     const close = (outcome: CompactionOutcomeKind): void => {
-      if (closed) return;
-      closed = true;
+      if (entry.closed) return;
+      entry.closed = true;
       const current = this.openBySession.get(sessionId);
       if (current?.token === token) {
         // Clear open state before invoking callback so a throwing listener
         // can never leave the session stuck in "compacting".
         this.openBySession.delete(sessionId);
       }
-      onClose?.(sessionId, outcome);
+      entry.onClose?.(sessionId, outcome);
     };
 
     return {
       close,
-      isOpen: () => !closed && this.openBySession.get(sessionId)?.token === token,
+      isOpen: () => !entry.closed && this.openBySession.get(sessionId)?.token === token,
     };
   }
 
@@ -139,7 +140,8 @@ export class CompactionLifecycleTracker {
    */
   forceClose(sessionId: string, outcome: CompactionOutcomeKind = 'aborted'): boolean {
     const entry = this.openBySession.get(sessionId);
-    if (!entry) return false;
+    if (!entry || entry.closed) return false;
+    entry.closed = true;
     this.openBySession.delete(sessionId);
     entry.onClose?.(sessionId, outcome);
     return true;

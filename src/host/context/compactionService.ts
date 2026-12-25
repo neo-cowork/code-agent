@@ -801,6 +801,7 @@ export async function compactMessagesWithSummary(
     const beforeTokens = countMessageTokens(options.messages);
     const result: CompactionServiceResult = {
       success: false,
+      outcome: 'skipped',
       reason,
       plan: {
         sessionId: options.sessionId,
@@ -846,6 +847,7 @@ export async function compactMessagesWithSummary(
       );
       const result: CompactionServiceResult = {
         success: false,
+        outcome: 'skipped',
         reason: 'net_savings_below_threshold',
         plan,
         beforeTokens,

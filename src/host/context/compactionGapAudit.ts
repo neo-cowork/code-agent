@@ -50,8 +50,13 @@ const MAX_LINE_LEN = 160;
 const ABS_PATH_RE = /(?:^|[\s"'`([{<=])((?:\/(?:Users|home|var|tmp|opt|etc|app|src|tests|usr|srv|workspace)[^\s"'`<>|:*?()[\]{};,]*)|(?:[A-Za-z]:\\[^\s"'`<>|:*?()[\]{};,]+))/g;
 const REL_PATH_RE = /(?:^|[\s"'`([{<=])((?:src|tests|scripts|packages|docs|electron|server-go|android-native|ios-native)\/[A-Za-z0-9_./-]+\.[A-Za-z0-9]{1,8})(?=$|[\s"'`)\]}.,;:!?])/g;
 
-// Structured error codes (POSIX/SQLite/Node/TypeScript/HTTP 4xx-5xx).
-const ERROR_CODE_RE = /\b(?:E[A-Z]{3,14}|SQLITE_[A-Z_]+|ERR_[A-Z0-9_]+|TS\d{4}|HTTP\s?[45]\d{2}|EXIT_CODE=\d+)\b/g;
+// Structured error codes (known POSIX/Node errnos, DNS EAI_*, SQLite, ERR_*, TS*, HTTP 4xx-5xx, EXIT_CODE).
+const POSIX_ERRNO_CODES =
+  'ENOENT|EACCES|EPERM|EEXIST|EISDIR|ENOTDIR|ENOTEMPTY|EINVAL|EBUSY|EMFILE|ENFILE|ENOSPC|EROFS|EPIPE|EAGAIN|EWOULDBLOCK|ETIMEDOUT|ECONNREFUSED|ECONNRESET|ECONNABORTED|EHOSTUNREACH|ENETUNREACH|EADDRINUSE|EADDRNOTAVAIL|ESPIPE|EXDEV|ENAMETOOLONG|EFBIG|ESRCH|ECHILD|EINTR|EIO|ENXIO|E2BIG|ENOEXEC|EBADF|ENOMEM|EFAULT|ENODEV|ENOTTY|ETXTBSY|ERANGE|EDEADLK|ENOLCK|ENOSYS|ELOOP|EPROTO|EOVERFLOW|ESOCKTNOSUPPORT|EPROTONOSUPPORT|EAFNOSUPPORT|ENOBUFS|EISCONN|ENOTCONN|ESHUTDOWN|EHOSTDOWN|ECANCELED|ECANCELLED';
+const ERROR_CODE_RE = new RegExp(
+  `\\b(?:${POSIX_ERRNO_CODES}|EAI_[A-Z0-9_]+|SQLITE_[A-Z_]+|ERR_[A-Z0-9_]+|TS\\d{4}|HTTP\\s?[45]\\d{2}|EXIT_CODE=\\d+)\\b`,
+  'g',
+);
 
 // High-signal handles: git branch/worktree names or localhost/explicit port specs.
 const BRANCH_HANDLE_RE = /(?:^|[\s"'`([{])((?:feat|fix|chore|refactor|hotfix|release)\/[A-Za-z0-9._-]+)(?=$|[\s"'`)\]}.,;:!?])/g;

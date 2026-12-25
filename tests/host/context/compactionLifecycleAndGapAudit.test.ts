@@ -145,6 +145,29 @@ describe('compactionLifecycle (PM-469/PM-470)', () => {
     expect(tracker.isOpen('s5')).toBe(false);
     h2.close('succeeded'); // idempotent no-op
     expect(tracker.forceClose('s5')).toBe(false);
+
+    // forceClose followed by handle.close fires onClose strictly once.
+    const directSpy = vi.fn();
+    const hDirect = tracker.begin('s6', directSpy);
+    expect(tracker.forceClose('s6', 'aborted')).toBe(true);
+    hDirect.close('succeeded');
+    expect(directSpy).toHaveBeenCalledTimes(1);
+    expect(directSpy).toHaveBeenCalledWith('s6', 'aborted');
+
+    // forceClose mid-withPairedCompactionLifecycle prevents finally from double-closing.
+    const pairedSpy = vi.fn();
+    await withPairedCompactionLifecycle({
+      sessionId: 's7',
+      tracker,
+      onClosed: pairedSpy,
+      run: async () => {
+        expect(tracker.forceClose('s7', 'aborted')).toBe(true);
+        return 'finished-late';
+      },
+    });
+    expect(tracker.isOpen('s7')).toBe(false);
+    expect(pairedSpy).toHaveBeenCalledTimes(1);
+    expect(pairedSpy).toHaveBeenCalledWith('s7', 'aborted');
   });
 
   it('compactMessagesWithSummary separates abort from failure and guarantees lifecycle closure', async () => {
@@ -153,6 +176,15 @@ describe('compactionLifecycle (PM-469/PM-470)', () => {
       msg('m2', 'assistant', 'Investigating compactionService.ts now. '.repeat(20), 2),
       msg('m3', 'user', 'Never force push main branch.', 3),
     ];
+
+    // Check early-return skip outcomes are explicitly classified as 'skipped'.
+    const tooFew = await compactMessagesWithSummary({
+      sessionId: 'sess-too-few',
+      source: 'manual_current',
+      messages: [msg('m1', 'user', 'hi', 1)],
+    });
+    expect(tooFew.success).toBe(false);
+    expect(tooFew.outcome).toBe('skipped');
 
     // Pre-aborted signal skips model call completely.
     const preAborted = new AbortController();
@@ -296,5 +328,29 @@ describe('auditCompactionGaps', () => {
     expect(audit.ok).toBe(true);
     expect(audit.gaps).toEqual([]);
     expect(audit.repairPromptAddendum).toBe('');
+  });
+
+  it('does not flag uppercase English words starting with E as error codes while catching real errnos', () => {
+    const messages: Partial<Message>[] = [
+      {
+        id: 'u1',
+        role: 'user',
+        content: [
+          'ERROR EDIT EXIT EXEC EXPORT EXAMPLE ENABLED ELECTRON ENDPOINT EVENT EMPTY',
+          'Real codes: ENOENT ECONNREFUSED EADDRINUSE EAI_AGAIN SQLITE_BUSY ERR_ABORTED TS2345 HTTP 502',
+        ].join('\n'),
+      },
+    ];
+    const audit = auditCompactionGaps({ summary: 'Everything summarized cleanly.', messages });
+    expect(audit.missingErrorCodes).toEqual([
+      'ENOENT',
+      'ECONNREFUSED',
+      'EADDRINUSE',
+      'EAI_AGAIN',
+      'SQLITE_BUSY',
+      'ERR_ABORTED',
+      'TS2345',
+      'HTTP 502',
+    ]);
   });
 });
