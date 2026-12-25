@@ -20,6 +20,9 @@ import { createLogger } from '../infra/logger';
 import { getDatabase } from '../core/databaseService';
 import { getConnectorRegistry } from '../../connectors/registry';
 import type { ConnectorExecutionResult } from '../../connectors/base';
+import { appleScriptFailureLogDetail, describeAppleScriptFailure, type AppleScriptFailureCode } from '../../connectors/native/appleScriptFailure';
+import { NATIVE_APP_NAMES } from '../../connectors/native/appNames';
+import { getConfigService } from '../core/configService';
 
 const logger = createLogger('PhotoLibraryTagger');
 
@@ -255,6 +258,7 @@ export interface ArchiveAlbumOptions {
 export interface ArchiveAlbumReport {
   ok: boolean;
   error?: string;
+  code?: Exclude<AppleScriptFailureCode, 'read_failed'>;
   exportDir?: string;
   processed: number;
   failed: number;
@@ -278,11 +282,12 @@ export async function archiveAlbum(options: ArchiveAlbumOptions): Promise<Archiv
     };
   }
 
+  const english = getConfigService().getSettings().ui?.language === 'en';
   const binary = findVisionTaggerBinary();
   if (!binary) {
     return {
       ok: false,
-      error: 'vision-tagger binary 未找到。请运行 scripts/build-vision-tagger.sh',
+      error: english ? 'Photo organizing is unavailable in this installation.' : '当前安装的版本无法整理照片。',
       processed: 0,
       failed: 0,
       faceCount: 0,
@@ -302,7 +307,7 @@ export async function archiveAlbum(options: ArchiveAlbumOptions): Promise<Archiv
   if (!photosConnector) {
     return {
       ok: false,
-      error: 'photos connector 未注册。请到 Settings → Connectors 启用 Photos',
+      error: english ? 'Enable Photos in Capability Hub > Connectors, then try again.' : '请在能力中心的连接器中启用照片，然后再试一次。',
       processed: 0,
       failed: 0,
       faceCount: 0,
@@ -319,9 +324,12 @@ export async function archiveAlbum(options: ArchiveAlbumOptions): Promise<Archiv
       uuids: options.uuids,
     })) as ConnectorExecutionResult<{ exportDir: string; files: string[]; count: number }>;
   } catch (err) {
+    const { code, message } = describeAppleScriptFailure(NATIVE_APP_NAMES.photos, err);
+    logger.warn('Photos export failed', { code, detail: appleScriptFailureLogDetail(err) });
     return {
       ok: false,
-      error: `导出照片失败: ${err instanceof Error ? err.message : String(err)}`,
+      code: code !== 'read_failed' ? code : undefined,
+      error: message,
       processed: 0,
       failed: 0,
       faceCount: 0,
