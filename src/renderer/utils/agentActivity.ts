@@ -100,15 +100,16 @@ export function describeLastToolStep(
 // 后台代理活动行的状态推导（N-APPROVAL-PENDING-STATUS-COPY）
 // ----------------------------------------------------------------------------
 // LastToolStep 由 host 在工具 START 时写（task_progress），结果到达后按同一 callId
-// 补 failed/notRun。这里一处推导供两个消费方共用
+// 补 failed/notRun（Bash 成功另补 succeeded）。这里一处推导供两个消费方共用
 // （DelegationReceipt 工作态 / MemberConversationView 普通代理页）：
 //   1. 审批未决（pending 或本会话 queued，口径同 useSessionAgentRows.approvalIdsForSession）
 //      且请求点名的就是这个任务/代理（agentId/runId 命中关联键）且工具一致
 //      → pending-approval；
 //   2. 调用已返回 success=false → failed；
-//   3. 其余连接器写工具（findConnectorToolMetadata 带 action 的写档）在目标还在干活时
+//   3. Bash 在目标还在干活、且没有 notRun/succeeded 标记（结果未到）→ running，不说「运行了」；
+//   4. 其余连接器写工具（findConnectorToolMetadata 带 action 的写档）在目标还在干活时
 //      → running；
-//   4. 其余（读类工具、终态目标）维持 completed 旧词形。
+//   5. 其余（读类工具、终态目标）维持 completed 旧词形。
 // ============================================================================
 
 /** 终态判定：任务不再产生新的工具步。 */
