@@ -1,3 +1,5 @@
+import { postLaunchDisabledCopy } from '../../../shared/i18n/postLaunchDisabled';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 // ============================================================================
 // 上线后打分器的真机接线（N-EVAL-POSTLAUNCH-K1）
 // ----------------------------------------------------------------------------
@@ -96,7 +98,7 @@ export async function runPostLaunchScoringOnHost(
 ): Promise<PostLaunchScoringResult> {
   // 关着就不评：这条路会把会话正文发给用户自己配的模型并花他的额度。
   // 已落库的分数照读照显示（getPostLaunchReportOnHost 不受这道门管）。
-  if (!isPostLaunchScoringEnabled()) throw new Error(POST_LAUNCH_DISABLED_MESSAGE);
+  if (!isPostLaunchScoringEnabled()) throw new Error(getHostUiLocale() === 'en' ? postLaunchDisabledCopy.en.scoring : POST_LAUNCH_DISABLED_MESSAGE);
   return runPostLaunchScoring(createPostLaunchScorerDeps(), request);
 }
 

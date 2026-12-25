@@ -59,6 +59,15 @@ describe('关着的时候 IPC 评分被拒', () => {
     expect(getDb).not.toHaveBeenCalled();
   });
 
+  it('reports that scoring is off in English when ui.language is en', async () => {
+    getSettings.mockReturnValue({ ui: { language: 'en' }, privacy: { postLaunchScoring: 'off' } });
+    getUserDataPath.mockReturnValue(EXTERNAL_DIR);
+    const { runPostLaunchScoringOnHost } = await import('../../../src/host/testing/postlaunch/postLaunchScorerRuntime');
+
+    await expect(runPostLaunchScoringOnHost()).rejects.toThrow('Post-launch quality scoring is off.');
+    expect(getDb).not.toHaveBeenCalled();
+  });
+
   it("外部机器（非内部槽）选「跟随默认」⇒ 就是拒", async () => {
     getSettings.mockReturnValue({ privacy: { postLaunchScoring: 'auto' } });
     getUserDataPath.mockReturnValue(EXTERNAL_DIR);
