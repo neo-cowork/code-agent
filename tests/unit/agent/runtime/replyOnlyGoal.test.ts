@@ -1549,6 +1549,36 @@ describe('isReplyOnlyGoal', () => {
     '告诉我当前目录和工作目录有什么区别', '今天是我妈生日，写一句祝福，直接回复我', '在对话里帮我完成「春眠不觉晓」的下一句',
   ])('does not take the rest of one request for a second one: %s', (goal) => expect(verdicts(goal)).toEqual([true, true]));
 
+  // Naming the chat says where to talk, not that the work fits in a reply.
+  it.each([
+    '在对话里帮我创建一个项目', '在当前对话里帮我初始化一个项目', '在当前对话里帮我切换到 dev 分支', '在对话里帮我格式化代码', 'Initialize a project for me in this chat',
+    '在对话里解释 Node.js 是什么，归置一下旧日志', 'Explain Node.js in chat and scaffold a project', 'Explain in chat how Node.js works, then create a project for me',
+    '在当前对话里初始化一个项目', '帮我初始化一个项目直接回复我', '在对话里给我初始化一个项目', '能不能在对话里帮我初始化一个项目？', '在对话里帮我清一下缓存', '在对话里帮我注册一个账号', '在对话里帮我把字体调大',
+    '在对话里讲讲 Vue，顺带帮我起一个项目', 'Switch to the dev branch in this chat', 'Can you initialize a project for me in this chat?', 'Explain Docker in chat and spin up a container',
+    'Reply here after you initialize a project',
+  ])('looks past the chat phrase at what is asked for: %s', (goal) => expect(verdicts(goal)).toEqual([false, false]));
+
+  it.each([
+    '在对话里帮我起一个名字', '在对话里帮我想三个点子', '在对话里推荐三本书，再说说为什么推荐', '在这里给我三个团建点子，不要文件', 'give me three team-building ideas here, no files',
+    '请只在当前对话回复「U.S.A.」', '请只在当前对话回复「是/否」', '在对话里帮我给这几个词排序：苹果、香蕉、橙子', '在对话里帮我理一理思路', '在对话里帮我造个句子', '在对话里夸我一句',
+    '在对话里跟我玩词语接龙', '能不能在对话里帮我想三个点子？', '在对话里说说项目经理做什么', '在对话里写一封信感谢酒店的服务', 'In this chat, quiz me on world capitals',
+    'Solve this for me in chat: 2x + 3 = 7', 'Create a short poem for me in this chat', 'Suggest a name for my project in chat', 'Explain Git in chat and give me an example',
+    'Explain in chat what happens after you create a branch in Git',
+  ])('leaves what fits in a reply to the reply: %s', (goal) => expect(verdicts(goal)).toEqual([true, true]));
+
+  it.each([
+    ['Explain in chat what a .gitignore file is for, and scaffold one', false], ['在对话里解释 .gitignore 是什么，顺手初始化一个', false], ['归置一下旧日志', false], ['帮我初始化一个项目', false],
+    ['回复里讲清楚 .gitignore 的作用', true], ['The reply explains what a .gitignore file is for', true], ['回复不超过 100 字，举了一个例子', true],
+  ])('holds a custom condition to the same rules: %s -> %s', (acceptance, replyOnly) => {
+    const goal = '在对话里解释什么是递归';
+    expect([acceptance, ...[zh, en].map((language) => buildGoalContractReview({ goal, acceptance }, language))].map((condition) => isReplyOnlyGoal(goal, condition)))
+      .toEqual([replyOnly, replyOnly, replyOnly]);
+  });
+
+  it.each([
+    '翻译成英文：早上好，告诉我 pwd，直接回复我', 'Translate into French: good morning, tell me what uname -a prints, reply here',
+  ])('checks the material for a command to report on: %s', (goal) => expect(verdicts(goal)).toEqual([false, false]));
+
   // Whatever is explained, translated or refused first, a second request must show.
   it('wants evidence when work is joined to a request that a reply settles', () => {
     const chinese = ['在对话里解释 Node.js 是什么', '在对话里解释 package.json 是什么', '翻译成英文：早上好', '直接告诉我怎么学英语', '写一句生日祝福，直接回复我', '不要文件，在对话里讲个笑话']

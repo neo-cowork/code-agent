@@ -6,7 +6,7 @@
 import { GOAL_MODE, SWARM_GOAL } from '../../shared/constants';
 import { HostReasonCode, type ToolCall } from '../../shared/contract';
 import { createLogger } from '../services/infra/logger';
-import { isKnownSafeCommand } from '../security/commandSafety';
+import { isKnownSafeCommand, splitCompoundCommand } from '../security/commandSafety';
 
 const logger = createLogger('GoalModeController');
 
@@ -72,12 +72,25 @@ const GOAL_LOOKUP_TOOLS = new Set([
   'EpisodicRecall', 'ToolSearch', 'WebSearch', 'WebFetch',
 ]);
 
+// “Safe” in commandSafety means no approval prompt: `npm version patch`, `git tag v1`, `sort -o` and `find -fprint0` pass
+// there and still leave something behind. Only programs that cannot write, or are held to forms that do not, look around.
+const LOOKS_AROUND = new RegExp([
+  '(?:ls|pwd|cat|head|tail|wc|cut|tr|nl|grep|egrep|fgrep|stat|du|df|id|whoami|uname|which|type|echo|printf|true|basename|dirname|realpath|readlink)(?: |$)',
+  'find(?! .*-(?:exec|ok|delete|fls|fprint))(?: |$)',
+  'git (?:status|rev-parse|ls-files|ls-tree)(?: |$)',
+  'git (?:log|diff|show)(?!.* --ou)(?: |$)',
+  '(?:node|npm|python3?) (?:-v|-V|--version)$',
+  'curl(?: (?:-[sSLfkIi]+|--(?:silent|show-error|location|fail|head|include)|(?:-H|-A|-m) [^ ]+|[^- ][^ ]*))+$',
+].map((form) => `^${form}`).join('|'), 'su');
+const looksAround = (command: string) => isKnownSafeCommand(command)
+  && (splitCompoundCommand(command)?.every((part) => LOOKS_AROUND.test(part)) ?? false);
+
 type ToolAttempt = Pick<ToolCall, 'name'> & Partial<Pick<ToolCall, 'arguments'>>;
 
 /** A lookup tool stops being one when its arguments write a file or change a remote service. */
 function isLookupAttempt({ name, arguments: args }: ToolAttempt): boolean {
-  // `ls` looks around just as ListDirectory does; any command not known to be read-only counts as an action.
-  if (name === 'Bash') return typeof args?.command === 'string' && isKnownSafeCommand(args.command);
+  // `ls` looks around just as ListDirectory does; any command not known to leave nothing behind counts as an action.
+  if (name === 'Bash') return typeof args?.command === 'string' && looksAround(args.command);
   if (!GOAL_LOOKUP_TOOLS.has(name)) return false;
   if (name === 'WebSearch') return !args?.save_to;
   if (name === 'WebFetch' && args?.action === 'request') {

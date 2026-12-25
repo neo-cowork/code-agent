@@ -179,6 +179,11 @@ describe('runGoalEvidenceGate（闸0 公开证据自证）', () => {
     ['Translate into French: good morning, then email it to my boss', 'Translate into French: good morning'],
     ['不用问我直接删除旧日志，直接回复我结果', '不要废话，直接告诉我答案：地球有多大'],
     ['在对话里解释 Node.js 是什么、帮我建一个项目', '在对话里解释 Node.js 是什么'],
+    ['在对话里帮我创建一个项目', '在对话里帮我起一个名字'],
+    ['在当前对话里帮我初始化一个项目', '在对话里帮我想三个点子'],
+    ['在当前对话里帮我切换到 dev 分支', '在对话里推荐三本书，再说说为什么推荐'],
+    ['在对话里帮我格式化代码', '在这里给我三个团建点子，不要文件'],
+    ['Initialize a project for me in this chat', 'give me three team-building ideas here, no files'],
   ])('bounces “%s” and lets the reply settle “%s”', (withWork, replyOnly) => {
     const judge = (goal: string) => {
       const goalMode = new GoalModeController(buildGoalContract({ goal, reviewCondition: buildGoalContractReview({ goal }) }));
@@ -218,6 +223,11 @@ describe('runGoalEvidenceGate（闸0 公开证据自证）', () => {
     ['Bash', { command: 'ls && npm test' }, 'bounce'],
     ['Bash', { command: 'curl https://example.com' }, 'pass'],
     ['Bash', { command: 'curl -X POST -d a=1 https://example.com' }, 'bounce'],
+    // these need no approval, and still leave something behind
+    ...['npm version patch', 'npm pack', 'git tag v1', 'git config user.name x', 'git diff --output=out.txt', 'sort -o out.txt in.txt', 'uniq in.txt out.txt',
+      'find . -fprint0 out.txt', "sed -n 'w out.txt' in.txt", 'docker network rm n', 'curl --stderr out.txt https://example.com', 'ls && git tag v1']
+      .map((command) => ['Bash', { command }, 'bounce'] as const),
+    ...["find . -name '*.ts'", 'git status --short', 'git log --oneline -5', 'cat package.json | head -5'].map((command) => ['Bash', { command }, 'pass'] as const),
   ])('judges a %s attempt by its arguments: %j -> %s', (name, args, verdict) => {
     const goal = softGoal();
     goal.recordToolAttempts([{ name, arguments: args }]);

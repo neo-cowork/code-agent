@@ -33,27 +33,33 @@ const REPLY_NOUN = /回复|回答|答复|\b(?:reply|answer|response)\b/iu;
 // ---- Text that describes instead of asking ---------------------------------
 const NUMBER = '[一二两三四五六七八九十几\\d]';
 const PRODUCED = '创建|新建|生成|保存|写|运行|执行|修改|改动|调用|使用|访问|产生';
-const NEGATED_SPAN = new RegExp(
-  `(?:无需|无须|不需要?|不用|不必|不要(?!忘|只|仅|光)|不得(?!不)|不准|不许|(?<![分个特区识鉴告离辨差类级性国派各])别(?!忘|只|仅|光|的|人|名)|请勿|切勿|禁止|避免`
+const REFUSAL = `(?:无需|无须|不需要?|不用|不必|不要(?!忘|只|仅|光)|不得(?!不)|不准|不许|(?<![分个特区识鉴告离辨差类级性国派各])别(?!忘|只|仅|光|的|人|名)|请勿|切勿|禁止|避免`
   + `|(?:没有|没|未|(?<!不[得能可])不)(?=${PRODUCED})`
   + `|\\b(?:without|no need|do not|don['’]t|never|must not|should not|shouldn['’]t|need not|avoid)\\b(?! (?:forget|just|only)\\b)`
-  + `|(?<!\\bthere (?:is|are) )(?<!\\bif )\\bno (?:new |extra |other )?(?:files?|documents?|commands?|terminal|tools?|code)\\b(?! exists?\\b))`
+  + `|(?<!\\bthere (?:is|are) )(?<!\\bif )\\bno (?:new |extra |other )?(?:files?|documents?|commands?|terminal|tools?|code)\\b(?! exists?\\b))`;
+const REFUSAL_ENDS = '而是|但是?|不过|然后|并|\\b(?:but|instead|then|rather|and)\\b|\\.(?:\\s|$)';
+const NEGATED_SPAN = new RegExp(
   // “不用问我直接保存” turns down the question, not the saving; in “不要直接保存” the same word is part of the refusal.
-  + `(?:\\s|直接|帮我|替我|给我|请|再|你|我|\\b(?:just|please|simply|to|me)\\b)*`
-  + `(?:(?!而是|但是?|不过|然后|并|也(?!许)|顺便|顺手|另外|直接|帮我|替我|请你|(?<=避免[^，]{1,12})[把将]|\\b(?:but|instead|then|rather|and|also|plus|just|please|simply)\\b|\\.(?:\\s|$))[^，,。；;！!？?\\n])*`,
+  `${REFUSAL}(?:\\s|直接|帮我|替我|给我|请|再|你|我|\\b(?:just|please|simply|to|me)\\b)*`
+  + `(?:(?!${REFUSAL_ENDS}|也(?!许)|顺便|顺手|另外|直接|帮我|替我|请你|(?<=避免[^，]{1,12})[把将]|\\b(?:also|plus|just|please|simply)\\b)[^，,。；;！!？?\\n])*`,
   'giu',
 );
+// “不要在对话里直接回复「不通过」” forbids the quote, however the reply is worded in between.
+const FORBIDDEN_SPAN = new RegExp(`${REFUSAL}(?:(?!${REFUSAL_ENDS})[^，,。；;！!？?\\n])*`, 'giu');
 // “没保存到桌面不要回复” and “do not finish without running the tests” ask for exactly what they seem to refuse.
 const DOUBLE_NEGATIVE = new RegExp(
   `(?:没有?|未|不)(?:${PRODUCED})[^，,。；;！!？?\\n]*(?:不要|别|不许|不准|不得|不能)(?:急着)?(?:回复|回答|答复|告诉|结束|停|完成|收尾)`
   + `|\\b(?:do not|don['’]t|never)\\b[^,.;!?\\n]*\\b(?:reply|respond|answer|finish|stop|complete|end|tell)\\b[^,.;!?\\n]*\\b(?:without|until|unless|before)\\b`,
   'iu',
 );
-const CLAUSE_BREAK = /(?:[，,。；;！!：\n]|:(?!\d))+|(?<=[?？])|(?<=[\p{L}\p{N}]{2}|□)\.(?=\s|$)|然后|接着|随后|(?<!合)并且?|同时|而是|但是?|(?:完成?|好)?(?:之后|以后|后)(?=\s*(?:再|直接|在|把|将|告诉|回复|请|用))|\b(?:and|then|but|instead)\b/iu;
+const CLAUSE_BREAK = /(?:[，,。；;！!：\n]|:(?!\d))+|(?<=[?？])|(?<=[\p{L}\p{N}]{2}|□)\.(?=\s|$)|然后|接着|随后|(?<!合)并且?|同时|而是|但是?|(?:完成?|好)?(?:之后|以后|后)(?=\s*(?:再|直接|在|把|将|告诉|回复|请|用))|\b(?:and|then|but|instead)\b|(?<=(?:^|[,.;!?\n])\s*(?:(?:please|just|only) )*(?:reply|respond|answer)\b[^,.;!?\n]{0,30})\b(?:after|once) you(?:['’]ve| have)?\b/iu;
 // What follows is the subject being explained, not something to carry out.
 const HOW_TO = /如何|怎么|怎样/u;
 const HOW = /(?<!无论|不管|不论)(?:如何|怎么|怎样)|为什么|为何|\bhow\b(?! (?:many|much|big|large|full|long|old)\b)|\bwhy\b|\bways? to\b/iu;
-const TALK_ZH = '回复|答复|回答|作答|告诉|解释|讲解|讲讲|讲(?=一|个)|说(?=说|出|一|清)|说明(?!书|文档|页|文件)|介绍(?!页|文档|稿|信|视频|图)|描述|列出|列举|总结|概括|翻译|推荐|比较|对比|复述|重复|引用|评价|解读|计算|判断|陪我(?:玩|聊|练)|(?:想|起|取)(?=个(?!办法)|出|名|' + NUMBER + ')';
+// “起一个名字” finds a name; “起一个项目” starts one.
+const PROJECT_ZH = '(?:项目|工程|分支|环境|工作区|数据库|账号|账户|服务|容器)';
+const NAMES_ZH = `起(?![^，]*${PROJECT_ZH}\\s*$)`;
+const TALK_ZH = '回复|答复|回答|作答|告诉|解释|讲解|讲讲|讲(?=一|个|清|明白)|说(?=说|出|一|清)|说明(?!书|文档|页|文件)|介绍(?!页|文档|稿|信|视频|图)|描述|列出|列举|总结|概括|翻译|推荐|比较|对比|复述|重复|引用|评价|解读|计算|判断|陪我(?:玩|聊|练)|(?:想|' + NAMES_ZH + '|取)(?=个(?!办法)|出|名|' + NUMBER + ')';
 const TALK_EN = '\\b(?:reply|respond|answer|tell|explain|describe|list|name|say|summari[sz]e|translate|compare|recommend|suggest|come up with|make up|brainstorm|think of|define|outline|discuss|quote|repeat|what|who|when|where|which|whether|use (?:an? |some |simple |plain )*(?:metaphor|analogy|example|story|comparison|words|language|terms|emoji)s? to (?:show|illustrate))\\b';
 const QUESTION = '(?<!(?:无论|不管|不论|随便)[^，]{0,3})(?:什么|哪)|是否|是不是|多少|吗|谁|[?？]$';
 const ADVICE = '文案|大纲|简介|口号|名称|写法|建议|方法|步骤|技巧|思路|理由|原因|想法|点子|例子|示例|区别|好处|优点|缺点|要点|标题|名字|含义|意思|方案|流程|注意事项';
@@ -232,7 +238,7 @@ function withoutMaterial(text: string): string {
     const end = AFTER_MATERIAL.exec(rest)?.index ?? rest.length;
     const [, ...pieces] = rest.slice(0, end).split(MATERIAL_PIECE).flatMap(eachRequest);
     const kept = pieces.filter((piece) => DIRECT_REPLY.test(piece) || IN_CHAT.test(piece) || IS_FORMAT.test(piece)
-      || asksForUnknownWork(piece, true) || asksForWork(piece, true));
+      || asksForUnknownWork(piece, true) || asksForWork(piece, true) || asksWhatACommandPrints(piece));
     return [intro, ...kept, rest.slice(end)].join('，');
   });
 }
@@ -377,7 +383,7 @@ const withoutDescription = (clause: string) => clause.replace(DESCRIPTION, (desc
 ));
 
 // “列一份清单”, “给我三个点子” and “translate this” produce something that can be put somewhere as well.
-const PRODUCES = requestStart(`${WRITES_ZH}|给出|想|起(?=个|${NUMBER})|推荐|翻译|(?:一|两|三|\\d)[个份条句段]`, 'give|list|suggest|translate|summari[sz]e|come up with|think of|make');
+const PRODUCES = requestStart(`${WRITES_ZH}|给出|想|${NAMES_ZH}(?=个|${NUMBER})|推荐|翻译|(?:一|两|三|\\d)[个份条句段]`, 'give|list|suggest|translate|summari[sz]e|come up with|think of|make');
 
 function asksToPlace(clause: string): boolean {
   const { action, body } = actionOf(clause);
@@ -402,6 +408,8 @@ function asksToStore(clause: string): boolean {
   return STORES.some((pattern) => pattern.test(request));
 }
 
+// “create a project” makes one, “写一个项目介绍” is about one.
+const MAKES_PROJECT = new RegExp(`(?<!的[^，]{0,4}|感谢[^，]*)${PROJECT_ZH}\\s*$|\\b(?:projects?|workspaces?|branch(?:es)?|environments?|databases?|accounts?)\\b(?=\\s*(?:$|(?:with|using|called|named|in|from)\\b))`, 'iu');
 const isWriting = (action: string) => WRITE.test(action) || (GIVEN_TEXT.test(action) && SHAPE.test(action));
 
 function asksForWork(clause: string, wantsReply: boolean): boolean {
@@ -417,39 +425,68 @@ function asksForWork(clause: string, wantsReply: boolean): boolean {
   const writes = isWriting(action);
   if (writes || SHAPE.test(action)) {
     if (!(inChat || (writes && wantsReply))) return true;
-    return new RegExp(inChat ? ARTIFACT : `${ARTIFACT}|${CODE}`, 'iu').test(before(request, ABOUT));
+    const made = before(request, ABOUT);
+    return new RegExp(inChat ? ARTIFACT : `${ARTIFACT}|${CODE}`, 'iu').test(made) || MAKES_PROJECT.test(made);
   }
   // “把 X …” acts on X; unless it only shapes the wording, a reply cannot stand in for it.
   if (isBa && ![TALK_AFTER_BA, WORDING_AFTER_BA, GIVEN_TEXT].some((pattern) => pattern.test(body))) return true;
   return analyzeRequestedOutputs(action).hasNewOutputObligation;
 }
 
+// What a reply can hold, as opposed to a project, a branch or code.
+const WORDS_ZH = `(?:${TEXT_NOUN}|答案|题(?!库)|[词句]|字(?!体|幕|段|节)|谜|面试|预算|公式|单位|目标|重点|问题|比方|比喻|例|场景|角色|台词|歌词|口诀|问卷|表格|清单|列表|提纲|框架|计划|行程|日程|菜谱|食谱|攻略|对话|总结|[开句段]头|结尾|决定|颜色)`;
+// “给我三个点子” asks for ideas, “给我初始化一个项目” for work.
+const GIVES_ZH = `(?=\\s*(?:(?:大概|至少|最多|简单|详细|具体|另外|再|来|先)?(?:${NUMBER}|[点些个份句段条]|最|更|很)|[^，]*(?:${TEXT_NOUN}|答案|的)|[^，]*${WORDS_ZH}\\s*$))`;
 const TALK_REQUEST = new RegExp(
-  `^${LEAD_ZH}(?:(?:用|以|从|在|就|按|根据|基于|针对)[^，]{0,40}?)?${LEAD_ZH}(?:${TALK_ZH}|给我|给出|提供|列|选|挑|猜|算)`
+  `^${LEAD_ZH}(?:(?:用|以|从|在|就|按|根据|基于|针对)[^，]{0,40}?)?${LEAD_ZH}(?:${TALK_ZH}|给我${GIVES_ZH}|给出|提供|列|选|挑|猜|算)`
   + `|^${LEAD_EN}(?:${TALK_EN}|(?:give|show|pick|choose|select|think|calculate|name)\\b)|${QUESTION}|^\\s*(?:is|are|does|do|did|was|were)\\b`,
   'iu',
 );
 
-// After the opening request, “帮我初始化一个” and “set one up for me” want something else done, whether or not the verb
-// is on a list. “举一个例子” and “rank them” still shape the answer.
+// ---- Can a reply hold what is asked for? -----------------------------------
+// “在对话里帮我创建一个项目” names the chat only as the place to talk. With that phrase taken out, what is left has to be
+// known to fit in a reply: a talking verb, something done to the reader or to a given text, or an object made of words.
+// The verb alone does not tell: “出一道题” and “初始化一个项目” differ in what they are about.
+const WORDS_EN = `(?:words?|sentences?|lines?|paragraphs?|poems?|haikus?|limericks?|songs?|lyrics|jokes?|puns?|stor(?:y|ies)|riddles?|puzzles?|names?|titles?|slogans?|captions?|ideas?|reasons?|examples?|questions?|answers?|quiz(?:zes)?|plans?|outlines?|lists?|tables?|recipes?|schedules?|itinerar(?:y|ies)|metaphors?|analog(?:y|ies)|comparisons?|summar(?:y|ies)|explanations?|definitions?|descriptions?|tips?|advice|quotes?|toasts?|wish(?:es)?|greetings?|letters?|messages?|essays?|speech(?:es)?|dialogues?|characters?|mnemonics?|acronyms?|math|sums?|equations?|emojis?|twists?|endings?|morals?|choices?|decisions?|guess(?:es)?)`;
+const ON_COMPUTER = `(?:${ARTIFACT}|${CODE}|${PLACE_ZH}|工程|分支|环境|依赖|日志|缓存|数据库|账号|\\b(?:${PLACE_EN}|branch(?:es)?|environments?|dependenc(?:y|ies)|logs?|databases?|accounts?)\\b)`;
+const HOLDS_WORDS = new RegExp([
+  `${WORDS_ZH}(?:吧|呢|啊|来|\\s)*$|(?:给|把|将|对)[^，]{0,12}${WORDS_ZH}`,
+  `^${LEAD_ZH}(?:[跟和陪与]我|祝|\\p{Script=Han}{1,3}我(?:一?[下句声会]|$))`,
+  `\\b${WORDS_EN}\\b(?=\\s*(?:$|[\\d□]|(?:about|for|from|of|on|in|to|with|that|which|where|between|using)\\b))`,
+].join('|'), 'iu');
+// “理一理思路”, “拆解这个目标”, “quiz me” and “solve this” do, unless something on the computer is what they work on.
+const TALKS_IT_OVER = new RegExp(`^${LEAD_ZH}(\\p{Script=Han})一?\\1|(?:这|以下|下面|下列)|^${LEAD_EN}[a-z]+ (?:me|us|this|these|between)\\b(?! (?:an?|the|my|our)\\b)`, 'iu');
+const WORKS_ON_COMPUTER = new RegExp(ON_COMPUTER, 'iu');
+const holdsWords = (request: string) => HOLDS_WORDS.test(request) || (TALKS_IT_OVER.test(request) && !WORKS_ON_COMPUTER.test(request));
+
+// After the opening request, “帮我初始化一个”, “归置一下旧日志” and “scaffold a project” want something else done, whether
+// or not the verb is on a list. “举一个例子” and “rank them” still shape the answer.
 const ASKS_ME = new RegExp(`^(?:${LEAD_WORDS})*${HELP_ZH}|(?<!^${LEAD_EN})\\bfor me\\s*$`, 'iu');
-const GETS_ONE = new RegExp(`^${LEAD_ZH}(?![它他她我每有第主])(?!\\p{Script=Han}{1,2}了)\\p{Script=Han}{2,3}(?:一个|一份)(?![^，]*(?:${TEXT_NOUN}|比方|比喻|表格|[开句段]头|结尾|问题))|^${LEAD_EN}[a-z]+ one\\b`, 'iu');
+const NO_VERB_EN = '(?:is|are|was|were|be|been|has|have|had|got|found|saw|met|lost|won|became|with|without|for|of|in|on|at|to|by|from|into|as|like|about|between|than|that|which|who|when|where|while|if|or|not|only|use|such|both|half|what|how|why|\\w+(?:s|ed|ing))';
+const GETS_ONE = new RegExp(`^${LEAD_ZH}(?![它他她我每有第主])(?!\\p{Script=Han}{1,2}了)\\p{Script=Han}{2,3}(?:(?:一个|一份)(?![^，]*(?:${TEXT_NOUN}|比方|比喻|表格|[开句段]头|结尾|问题))|\\p{Script=Han}一?个[^，的]*${PROJECT_ZH}\\s*$)|^${LEAD_EN}[a-z]+ one\\b`, 'iu');
+const WORKS_ON_ONE = new RegExp(`^${LEAD_ZH}\\p{Script=Han}{2,3}一下(?=\\s*\\p{L})|^${LEAD_EN}(?!${NO_VERB_EN}\\b)[a-z]+ (?:(?:up|out|down|off) )?(?:an?|my|our) [a-z]+\\b`, 'iu');
 
 function asksForUnknownWork(clause: string, wantsReply: boolean): boolean {
-  const request = clause.replace(EVERY_DIRECT_REPLY, ' ');
-  return !IN_CHAT.test(clause) && (ASKS_ME.test(request) || GETS_ONE.test(request))
-    && !asksForReply(request, wantsReply) && !PRODUCES.test(request) && !isAboutTheAnswer(request);
+  const request = clause.replace(EVERY_IN_CHAT, ' ').replace(EVERY_DIRECT_REPLY, ' ');
+  return (ASKS_ME.test(request) || GETS_ONE.test(request) || (WORKS_ON_ONE.test(request) && !holdsWords(request)))
+    && !asksForReply(IN_CHAT.test(clause) ? clause : request, wantsReply) && !PRODUCES.test(request) && !isAboutTheAnswer(request);
 }
 
 // “我在学 Node.js，给我三条建议” opens with background or a manner, not with the request.
 const BACKGROUND = /^\s*(?:[把将][^，]{1,20}放在?(?:[开句段]头|结尾|末尾|最[前后]|[前后]面|中间)|我们?(?!要|想|需要|希望|得)|(?:今天|现在)(?=[^，]{0,4}(?:是|很|有|没|太|真|在|不|冷|热|忙|累|开始)|[^，]*了\s*$)|如果|因为|由于|关于|对于|用|以|I(?:['’]m| am| have)\b|we(?:['’]re| are| have)\b|(?:my|if|since|because|in|for|as|about|regarding)\b)/iu;
 
+// “能帮我初始化一个吗” and “can you set one up?” ask for it to be done, not whether it can be.
+const POLITE = new RegExp(`^\\s*(?:请问)?你?(?:能不能|能否|可不可以|可否|是否可以|可以|能)((?:\\s*(?:${IN_CHAT.source}))?\\s*(?:帮|替|给)我?[^，]*?)(?:吗|么|嘛|吧|呢)?\\s*[?？]*\\s*$|^(\\s*(?:can|could|would|will) you [^,]*?)\\s*[?？]+\\s*$`, 'iu');
+
 /** Is this the kind of request a reply answers? An unknown verb is not. */
 function asksForReply(clause: string, wantsReply: boolean): boolean {
-  if ((IS_BA.test(clause) ? TALK_AFTER_BA : TALK_REQUEST).test(clause)) return true;
-  if (IN_CHAT.test(clause) || DIRECT_REPLY.test(clause)) return true;
-  const { body } = actionOf(clause);
-  return wantsReply && (isWriting(body) || GIVEN_TEXT.test(body));
+  const request = clause.replace(POLITE, '$1$2');
+  if ((IS_BA.test(request) ? TALK_AFTER_BA : TALK_REQUEST).test(request)) return true;
+  const { body } = actionOf(request);
+  if (wantsReply && (isWriting(body) || GIVEN_TEXT.test(body))) return true;
+  if (!IN_CHAT.test(request) && !DIRECT_REPLY.test(request)) return false;
+  const rest = request.replace(EVERY_IN_CHAT, ' ').replace(EVERY_DIRECT_REPLY, ' ');
+  return holdsWords(rest) || isAboutTheAnswer(rest);
 }
 
 // ---- After a question about a kind of file ---------------------------------
@@ -474,7 +511,7 @@ const IS_WORDING_EN = new RegExp(`^${WORDING_EN}$`, 'iu');
 // “告诉我缺什么” and “tell me what is missing” are about the state of an actual file.
 const FILE_STATE = /缺|漏|少了|报错|出错|错在|有错|写错|不对|(?<!常见|一般|典型|解决什么|解决了?什么|的)问题|(?:我|咱)们?的|\b(?:missing|wrong|broken|outdated|invalid|up to date|done|ready|finished|mine|ours|my|our)\b/iu;
 // So are its contents, unless the question is what such files usually hold.
-const FILE_CONTENTS = /里面?(?:[^，]{0,4}了|的)|(?:现在|目前|当前)的|翻译(?!成|为)|(?:它|这个文件|文件)的?(?:内容|正文|全文|原文|版本)|^(?:翻译|总结|概括|列出|复述|引用)[^，]{0,4}(?:内容|正文|全文|原文|它)|\b(?:contains?|contents?|holds|says|lists|currently|current|now|inside|translate (?:it|them|this))\b/iu;
+const FILE_CONTENTS = /里面?(?:[^，]{0,4}了|的|(?:都|现在)?(?:有|写|放|包含|是)(?:着|的是)?(?:什么|啥|哪些))|(?:现在|目前|当前)的|翻译(?!成|为)|(?:它|这个文件|文件)的?(?:内容|正文|全文|原文|版本)|^(?:翻译|总结|概括|列出|复述|引用)[^，]{0,4}(?:内容|正文|全文|原文|它)|\b(?:contains?|contents?|holds|says|lists|currently|current|now|inside|translate (?:it|them|this))\b/iu;
 const IN_GENERAL = /一般|通常|平时|常见|典型|应该|往往|\b(?:usually|typically|normally|generally|commonly|should|often|can|might)\b/iu;
 const TALKS_ZH = new RegExp(`^(?![起取](?!个?名|[^，]*(?:名字|标题|口号)))(?:${TALK_ZH})|^(?:说|讲|聊|谈)(?=[说讲聊谈]|一?下|一?[说讲聊谈])`, 'iu');
 const ASKS_ZH = new RegExp(`^(?:它们?|他们|两者|二者|这(?:个|些|两个|种)?(?:文件|东西)?|各自|分别|里面|其中|一般|通常|平时|到底|究竟|主要|都|和|跟|与|□|\\s| Topic )*(?:(?:是|有|会|在|放|装|写|管|存|包含|应该|需要)*(?:什么|哪|啥|多少|谁)|为什么|为何|怎么|如何|何时|会不会(?!帮|给|把|再)|是否|是不是|要不要|该不该|需不需要|有没有必要|(?:(?:作用|用途|用处|区别|差别|好处|坏处|优点|缺点|意思|含义|写法|格式|结构|场景|由来|历史)(?:和|与|、|是|有|分别|哪些|什么|呢|吧|就行|即可|\\s)*)+$)`, 'iu');
@@ -503,29 +540,34 @@ const ASKED_EN = '\\b(?:files?|is|are|was|does|do|did|means?|stands?|used|useful
 const REST_OF_QUESTION = new RegExp(
   `^(?:\\s*里面?的?[^，]{0,40}?(?=\\s*(?:是|有|怎么|的?(?:${ASKED_ZH}))))?(?:${ASKED_ZH}|${LINKS_ZH}|${ASKED_EN}|[.!])*`, 'u',
 );
+const endsQuestion = (rest: string) => isAboutTheAnswer(rest.replace(REST_OF_QUESTION, '').replace(/^(?:or|and)\s/iu, ''));
 const staysOnTopic = (goal: string) => requestClauses(goal).flatMap((clause) => clause.split(ALSO)).every((clause) => {
   const [lead, ...asked] = (clause ?? '').split(' Topic ');
   // Before the name stands how the question is put: “告诉我”, “what is a”, “它和”, “新手应该知道”.
   return isAboutTheAnswer(lead.replace(asked.length > 0 ? BEFORE_NAME : /$^/u, ''))
     && asked.flatMap((rest) => rest.split('、')).every((rest, index) => (index > 0 && isAboutTheAnswer(rest))
-      || isAboutTheAnswer(rest.replace(REST_OF_QUESTION, '').replace(/^(?:or|and)\s/iu, '')));
+      || endsQuestion(rest));
 });
 
 // In “完成「新建一个文件」” the quote is the task itself, not a text to repeat.
 const QUOTED_TASK = new RegExp(`(?:完成|照做|照办|搞定|落实|办好|\\b(?:do|complete|perform|carry out|follow))\\s*(${QUOTED_TEXT.source})`, 'giu');
-const quotesATask = (text: string) => [...text.matchAll(QUOTED_TASK)].some(([, quote]) => requestClauses(quote.slice(1, -1)).some((clause) => asksForWork(clause, true)));
+const quotesATask = (text: string) => [...text.matchAll(QUOTED_TASK)].some(([, quote]) => requestClauses(quote.slice(1, -1)).some((clause) => asksForWork(clause, true) || asksForUnknownWork(clause, true)));
 const CONTRACT_LIMIT = /^\s*只修改与目标直接相关/u;
 
 export function isReplyOnlyGoal(fullGoal: string, fullCondition: string): boolean {
   if ([fullGoal, fullCondition].some((text) => requestClauses(text).some((clause) => clause.length > LONGEST_CLAUSE))) return false;
   if ([fullGoal, fullCondition].some((text) => DOUBLE_NEGATIVE.test(text.replace(QUOTED_TEXT, '□')))) return false;
-  if (quotesATask(fullGoal)) return false;
+  if (quotesATask(fullGoal) || quotesATask(fullCondition)) return false;
   const [goal, reviewCondition] = [fullGoal, fullCondition].map(withoutAskedAboutFiles);
   const clauses = requestClauses(goal);
   // The goal contract closes with “只修改与目标直接相关的文件”, which asks for nothing.
   const conditions = requestClauses(reviewCondition).filter((clause) => !CONTRACT_LIMIT.test(clause));
   if (namesFile(goal) || namesFile(reviewCondition)) return false;
   if (goal !== fullGoal && !staysOnTopic(goal)) return false;
+  // The contract repeats the goal; what it adds is held to the same rules.
+  const asked = clauses.map((clause) => clause.trim());
+  const added = conditions.filter((clause) => !asked.includes(clause.trim()));
+  if (added.some((clause) => asksForUnknownWork(clause, true) || !clause.split(' Topic ').slice(1).every(endsQuestion))) return false;
   if (asksWhatACommandPrints(goal) || asksWhatACommandPrints(reviewCondition)) return false;
   const wantsReply = clauses.some((clause) => IN_CHAT.test(clause) || DIRECT_REPLY.test(clause));
   // “Do X and tell me” must not pass on “tell me”, so the opening request has to be one a reply answers.
@@ -551,7 +593,7 @@ export function quotedRepliesRequested(goal: string): string[] {
   if (ASKS_OR_OFFERS_CHOICE.test(outline) || DEPENDS.test(outline)) return [];
   // Same length as the goal, so that words inside a quote cannot negate what follows it.
   const masked = goal.replace(QUOTED_TEXT, (quote) => `${quote[0]}${'□'.repeat(quote.length - 2)}${quote.at(-1)}`);
-  const forbidden = [...masked.matchAll(NEGATED_SPAN)].map((span) => [span.index, span.index + span[0].length]);
+  const forbidden = [...masked.matchAll(FORBIDDEN_SPAN)].map((span) => [span.index, span.index + span[0].length]);
   return [...goal.matchAll(QUOTED_TEXT)]
     .filter(({ index }) => LITERAL_REPLY_INTRO.test(goal.slice(0, index)) && !NOT_JUST.test(masked.slice(0, index))
       && !forbidden.some(([from, to]) => index >= from && index < to))
