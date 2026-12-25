@@ -323,7 +323,7 @@ function persistWith(repo: SessionRepository): (message: Message) => Promise<voi
 /**
  * 脚本模型：照真实做法先把 weekly-summary.md 写出来、再申请完成（走真实闸0 → 闸1 → 闸2），
  * 或只回一句没做完的话。回复行的落库与真实 ContextAssembly.addAndPersistMessage 同一步序：
- * 进模型历史 → 落库 → 发 message 事件；隐藏轮（historyVisibility='meta'）里照真实实现标 isMeta。
+ * 进模型历史 → 落库（message 事件由真实 MessageProcessor 发，这里不重复发）；隐藏轮（historyVisibility='meta'）里照真实实现标 isMeta。
  */
 let generated = 0;
 let callSeq = 0;
@@ -332,7 +332,6 @@ function scriptModel(reply: 'complete' | 'text'): void {
     messages: Message[];
     historyVisibility?: string;
     persistMessage?: (message: Message) => Promise<void>;
-    onEvent: (event: AgentEvent) => void;
   };
   const assembly = leaf.contextAssembly;
   assembly.generateId.mockImplementation(() => `a-${++generated}`);
@@ -340,7 +339,6 @@ function scriptModel(reply: 'complete' | 'text'): void {
     if (ctx.historyVisibility === 'meta') message.isMeta = true;
     ctx.messages.push(message);
     await ctx.persistMessage?.(message);
-    ctx.onEvent({ type: 'message', data: message });
   });
   const replyUsage = { inputTokens: 10, outputTokens: 5 };
   if (reply === 'text') {

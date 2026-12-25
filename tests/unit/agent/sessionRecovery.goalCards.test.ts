@@ -20,6 +20,7 @@ vi.mock('../../../src/host/services/core', () => ({
  * 新会话注入恢复摘要——那段摘要会进模型请求。
  */
 
+// 行的形状与次序照 GoalNoticeJournal 写出的真实行：开始卡与开启话同戳、紧随其后，回执只存校验状态。
 const NOW = Date.now();
 const OPENING = 'u-goal';
 const GOAL = '/goal 把项目周报.md整理成三条要点，写进 weekly-summary.md';
@@ -29,7 +30,6 @@ function row(id: string, role: Message['role'], content: string, extra: Partial<
 }
 
 const startCard = () => row(`goal-start:${OPENING}`, 'system', '', {
-  timestamp: NOW - 1,
   metadata: { goalNotice: { kind: 'start', goal: GOAL } },
 });
 
@@ -38,7 +38,7 @@ const receipt = () => row(`goal-end:${OPENING}`, 'system', '', {
   metadata: {
     goalNotice: {
       kind: 'met', goal: GOAL, turns: 5, tokensUsed: 31_076, durationMs: 45_395,
-      verificationCard: { status: 'not_run', summary: 'No verification command was executed.', counts: { passed: 0, failed: 0, notRun: 1, total: 1 }, requiredStatus: 'not_run', commands: [], evidenceRefIds: ['evidence_1'], skippedChecks: [] },
+      verificationCard: { status: 'not_run' },
     },
   },
 });
@@ -64,8 +64,8 @@ describe('SessionRecoveryService 与目标卡片行', () => {
 
   it('目标跑完的会话最后一条是回执行：仍按「已完成」算，不给同目录的新会话注入恢复摘要', async () => {
     dbMock.getMessages.mockReturnValue([
-      startCard(),
       row(OPENING, 'user', GOAL),
+      startCard(),
       row('a-final', 'assistant', '已读取 项目周报.md，三条要点写进 weekly-summary.md。'),
       receipt(),
     ]);
@@ -76,8 +76,8 @@ describe('SessionRecoveryService 与目标卡片行', () => {
 
   it('目标中途断掉的会话（最后一条对话行还带着没跑完的工具调用）照常给出恢复摘要，卡片行与卡片里的内部字段不进摘要', async () => {
     dbMock.getMessages.mockReturnValue([
-      startCard(),
       row(OPENING, 'user', GOAL),
+      startCard(),
       row('a-partial', 'assistant', '', {
         toolCalls: [{ id: 'tc-1', name: 'Write', arguments: { file_path: 'weekly-summary.md' } }],
       }),
