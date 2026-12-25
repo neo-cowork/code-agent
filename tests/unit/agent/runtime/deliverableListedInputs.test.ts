@@ -746,3 +746,86 @@ describe('requirements written as list items that name the pages', () => {
     expect(result.reply).toBe(result.finalText);
   });
 });
+
+describe('a list the request asks to create is never read as source material', () => {
+  const list = '- a.html\n- b.html\n';
+  const report = '\n然后把内容汇总成一份报告，保存为 report.html。';
+
+  // 旧的 a.html、b.html 在盘上，本轮只写了 report.html：两页都还欠着。
+  it.each([
+    ['a full stop', `请生成以下两个页面。\n${list}${report}`],
+    ['a colon', `请生成以下两个页面：\n${list}${report}`],
+    ['a full stop and a blank line', `请生成以下两个页面。\n\n${list}${report}`],
+    ['a colon and a blank line', `请生成以下两个页面：\n\n${list}${report}`],
+    ['no punctuation', `请生成以下两个页面\n${list}${report}`],
+    ['a sentence about style', `请生成以下两个页面。要求简洁美观。\n${list}${report}`],
+    ['a data source in the same sentence', `请生成以下两个页面，数据从 data.json 读。\n${list}${report}`],
+    ['its items on the same line', `请生成以下两个页面。首页 a.html、关于页 b.html。${report}`],
+    ['notes between the items', `请生成以下两个页面。\n- a.html\n首页，深色背景\n- b.html\n关于页\n${report}`],
+    ['itself written as a list item', `- 请生成以下两个页面\n  - a.html\n  - b.html\n${report}`],
+    ['the verb 做', `请做两个网页。\n${list}${report}`],
+    ['the verb 开发 and a colon', `开发以下页面：\n${list}${report}`],
+    ['a reference to read first', `参考现有这两个页面，生成以下文件：\n${list}${report}`],
+    ['a reference to read first and a bare 生成', `参考以下两个页面的风格，生成：\n${list}${report}`],
+    ['实现', `请实现以下页面：\n${list}${report}`],
+    ['page names instead of a count', `需要首页和关于页。\n${list}${report}`],
+    ['a noun for the results', `产物清单：\n${list}${report}`],
+    ['English and a full stop', `Please generate the following two HTML pages.\n${list}\nThen summarize the content into a report and save it as report.html.`],
+    ['English and a plain need', `I need two HTML pages.\n${list}\nThen merge the content and create an HTML report called report.html.`],
+  ])('list introduced with %s: both unwritten pages are missing', async (_label, instruction) => {
+    const result = await gate(instruction, ['a.html', 'b.html'], ['report.html']);
+
+    expect(result.missing).toEqual(['a.html', 'b.html']);
+  });
+
+  it.each([
+    ['a full stop', `请阅读以下两个页面。\n${list}${report}`],
+    ['a colon', `请阅读以下两个页面：\n${list}${report}`],
+    ['a full stop and a blank line', `请阅读以下两个页面。\n\n${list}${report}`],
+    ['the report asked for first', `请生成一份报告，保存为 report.html。素材是这两个页面。\n${list}\n请把内容汇总好。`],
+    ['the pages merged into the report', `把以下两个页面合并，生成一份报告。\n${list}\n保存为 report.html。`],
+    ['a request for their summary', `生成以下两个页面的汇总报告。\n${list}\n保存为 report.html。`],
+    ['a request to condense them', `整理这两个页面，输出报告。\n${list}\n保存为 report.html。`],
+    ['English and a full stop', `Read the following two pages.\n${list}\nThen summarize the content into a report and save it as report.html.`],
+  ])('source pages introduced with %s: the report is the only output, nothing is missing', async (_label, instruction) => {
+    const result = await gate(instruction, ['a.html', 'b.html'], ['report.html']);
+
+    expect(result.missing).toEqual([]);
+    expect(result.reply).toBe(result.finalText);
+  });
+});
+
+describe('dense runs of file names', () => {
+  // 每串都不到 300 字，超长数据的门槛拦不住；后面接别的话再点一个文件名，改前 30 个名字就算不完。
+  const summary = '目录下有两个页面：\n- a.html\n- b.html\n\n把两个页面的内容汇总，保存为 说明.md。\n';
+  const shapes: Array<[string, string]> = [['nothing', ''], ['和', '和'], ['、', '、'], ['two spaces', '  ']];
+
+  it.each(shapes)('names separated by %s and followed by other text are judged quickly at every size', async (_label, gap) => {
+    for (const count of [10, 20, 30, 45]) {
+      const dense = `${`n1.md${gap}`.repeat(count)}的尾巴 z.md`;
+      const startedAt = performance.now();
+      const read = await gate(`${summary}读取${dense}`, ['a.html', 'b.html'], ['说明.md']);
+      const unclear = await gate(`${summary}这两个页面的标题用${dense}`, ['a.html', 'b.html'], ['说明.md']);
+
+      expect(performance.now() - startedAt).toBeLessThan(5_000);
+      expect(read.missing).toEqual([]);
+      expect(unclear.missing).toEqual(['a.html', 'b.html']);
+    }
+  }, 60_000);
+
+  // 引出词和页面之间隔着指示词、数量词、别的文件名时，读还是改的结论不变。
+  it.each([
+    ['读取工作目录里的这两个页面', []],
+    ['基于 a.html 和 b.html 的内容', []],
+    ['对比 a.html、b.html 这两个页面的数据', []],
+    ['把目录里的 a.html、b.html 汇总', []],
+    ['数字以这两个页面的内容为准', []],
+    ['把工作区中的这两个页面都换成深色', ['a.html', 'b.html']],
+    ['给目录下的 a.html 和 b.html 配上页脚', ['a.html', 'b.html']],
+    ['让上面这两个页面适配手机', ['a.html', 'b.html']],
+  ])('pointing at the pages through filler words keeps its meaning: %s', async (ask, missing) => {
+    const result = await gate(`目录下有两个页面：\n- a.html\n- b.html\n\n${ask}，写一份说明，保存为 说明.md。`, ['a.html', 'b.html'], ['说明.md']);
+
+    expect(result.missing).toEqual(missing);
+  });
+});
