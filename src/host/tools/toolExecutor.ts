@@ -5,6 +5,7 @@ import { omitUnrequestedReminderNotes } from './reminderUnrequestedNotes';
 import { normalizeCalendarEventTime } from './calendarEventTime';
 import { isEmergencyStopActive } from '../security/emergencyStop';
 import { detectMessageLanguage } from '../../shared/sessionTitlePrompt';
+import { resolveSpawnDisplayArgs } from '../agent/spawnDisplayNamePolicy';
 import { extractUserRequest } from '../../shared/utils/turnScaffold';
 import { emergencyStopMessage } from '../../shared/i18n/emergencyStop';
 import { getLocale } from '../platform/appPaths';
@@ -848,6 +849,7 @@ export class ToolExecutor {
     }
 
     const executionToolName = toolDef.name;
+    params = resolveSpawnDisplayArgs(executionToolName, params, options.foregroundUserPrompt);
     // Bind the path the handler will actually open, including inline line ranges.
     // Keep ordinary direct calls on their existing path and permission policy.
     const guardedRead = executionToolName === 'Read' && (options.hookChangedInput || options.nestedToolCall);

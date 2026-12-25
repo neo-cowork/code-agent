@@ -653,6 +653,50 @@ describe('MessageProcessor persistence', () => {
     });
   });
 
+  it('publishes and dispatches the same vetted spawn arguments for an English turn', async () => {
+    const turn = TurnState.forTest({ currentTurnId: 'turn-1' });
+    turn.beginRun('Please have two assistants review the trip notes and check the cost.');
+    const ctx = {
+      turn,
+      foregroundToolFace: true,
+      artifact: ArtifactState.forTest(),
+      sessionId: 'runtime-session-1',
+      messages: [],
+      stats: RunStatsState.forTest(),
+      modelConfig: { provider: 'xiaomi', model: 'mimo-v2.6-flash', maxTokens: 4096 },
+      contextHealth: ContextHealthState.forTest(),
+      control: ControlState.forTest(),
+      onEvent: vi.fn(),
+      telemetryAdapter: { onTurnEnd: vi.fn() },
+    };
+    const addAndPersistMessage = vi.fn();
+    const executeToolsWithHooks = vi.fn(async () => [{
+      toolCallId: 'spawn-1', success: true, output: 'Done', metadata: { endRunWithoutAssistant: true },
+    }]);
+    const processor = createProcessor(ctx as DeepPartial<RuntimeContext>, {
+      stripInternalFormatMimicry: (content) => content,
+      generateId: vi.fn().mockReturnValueOnce('assistant-1').mockReturnValueOnce('tool-result-1'),
+      addAndPersistMessage,
+      flushHookMessageBuffer: vi.fn(),
+      updateContextHealth: vi.fn(),
+    }, { emitTaskProgress: vi.fn() }, { executeToolsWithHooks });
+    const input = {
+      id: 'spawn-1', name: 'spawn_agent', arguments: { parallel: true, agents: [
+        { role: 'explore', name: '费用核算', task: 'Check cost' },
+        { role: 'explore', name: 'Action items', task: 'Review notes' },
+      ] },
+    };
+    const expected = { ...input, arguments: { parallel: true, agents: [
+      { role: 'explore', task: 'Check cost' },
+      { role: 'explore', name: 'Action items', task: 'Review notes' },
+    ] } };
+    await processor.handleToolResponse({ type: 'tool_use', content: '', toolCalls: [input] } as ModelResponse, false, 1, { endSpan: vi.fn() });
+    expect(addAndPersistMessage).toHaveBeenCalledWith(expect.objectContaining({ toolCalls: [expected] }));
+    expect(ctx.onEvent).toHaveBeenCalledWith({ type: 'message', data: expect.objectContaining({ toolCalls: [expected] }) });
+    expect(executeToolsWithHooks).toHaveBeenCalledWith([expected]);
+    expect(input.arguments.agents[0]?.name).toBe('费用核算');
+  });
+
   it('ends after a direct role creation result without asking the model for a duplicate announcement', async () => {
     const ctx = {
       artifact: ArtifactState.forTest(),
