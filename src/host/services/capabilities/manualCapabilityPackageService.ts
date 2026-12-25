@@ -369,7 +369,11 @@ export class ManualCapabilityPackageService {
         reason: '随 Neo 签名发货，发布来源可追溯并可通过应用更新吊销',
       },
       requestedUiSlots: [],
-      sandbox: { passed: true, summary: '随 Neo 发货的内建插件已通过完整性校验' },
+      sandbox: {
+        passed: true,
+        summary: '随 Neo 发货的内建插件已通过完整性校验',
+        summaryCode: 'bundled',
+      },
       expiresAt,
     };
   }
@@ -516,6 +520,8 @@ export class ManualCapabilityPackageService {
             : surface === 'ui'
               ? '装入前检查已完成，插件申请的显示位置可读取'
               : `装入前检查已完成，发现 ${toolNames.length} 个工具`,
+          summaryCode: surface,
+          ...(surface === 'tools' ? { toolCount: toolNames.length } : {}),
         },
         expiresAt,
       };
@@ -560,6 +566,7 @@ export class ManualCapabilityPackageService {
           summary: staged.manifest.surfaces?.[0] === 'ui'
             ? '装入前检查已完成，插件申请的显示位置可读取'
             : '装入前检查已完成',
+          summaryCode: staged.manifest.surfaces?.[0] === 'ui' ? 'ui' : 'generic',
         },
         expiresAt: staged.expiresAt,
       }));

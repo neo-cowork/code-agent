@@ -45,6 +45,8 @@ export interface CapabilityPackagePreview {
   sandbox: {
     passed: true;
     summary: string;
+    summaryCode?: 'internal-feature' | 'ui' | 'tools' | 'generic' | 'bundled';
+    toolCount?: number;
   };
   expiresAt: number;
 }

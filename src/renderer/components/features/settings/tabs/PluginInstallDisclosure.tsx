@@ -4,6 +4,7 @@ import type { CapabilityPackagePreview } from '@shared/contract/capabilityPackag
 import type { UiSlotName } from '@shared/contract/uiSlots';
 import { Button, Modal } from '../../../primitives';
 import { useI18n } from '../../../../hooks/useI18n';
+import { resolvePluginSandboxSummary } from '../../../../i18n/pluginImportCopy';
 import { getPluginDisplayName } from './pluginDisplayName';
 import { formatPluginPermissionDescription } from '../../capabilityHub/pluginPermissionText';
 import type { PluginsSettingsText } from './PluginsSettings.helpers';
@@ -33,7 +34,7 @@ export const PluginInstallDisclosure: React.FC<PluginInstallDisclosureProps> = (
   preview,
   text,
 }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const requestedLocations = (preview?.requestedUiSlots ?? []).flatMap((name) => {
     const key = LOCATION_COPY_KEYS[name as UiSlotName];
     return key ? [text.uiLocations.items[key]] : [];
@@ -74,7 +75,9 @@ export const PluginInstallDisclosure: React.FC<PluginInstallDisclosureProps> = (
 
           <div className="rounded-lg border border-zinc-800 bg-zinc-950/40 p-3">
             <div className="text-xs font-medium text-zinc-300">{text.preInstallCheckTitle}</div>
-            <p className="mt-1 text-xs leading-5 text-zinc-500">{preview.sandbox.summary}</p>
+            <p className="mt-1 text-xs leading-5 text-zinc-500">
+              {resolvePluginSandboxSummary(preview.sandbox, language)}
+            </p>
           </div>
 
           <div className={preview.sourceTrust.level === 'signed'
