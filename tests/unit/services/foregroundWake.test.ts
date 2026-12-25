@@ -1436,28 +1436,32 @@ describe('foreground task-result wake', () => {
 
     // PR#5352 I1：设置里的常驻回复语言偏好不是无条件优先。用户本次明确指定的回复语言排在它前面，
     // 与 user-stated-preferences 的「follow them in every chat unless the current message asks otherwise」同口径。
-    const EN_EXPLICIT = "if the user's own messages in this conversation (not this background-task notice) explicitly ask for a specific reply language, use the language they asked for most recently";
+    const EN_EXPLICIT = "if the user's own message that started this task (not this background-task notice) explicitly asks for a specific reply language, or the user earlier gave a standing reply-language instruction in this conversation that still applies, use that language";
+    const EN_EXPIRED = 'a one-time request made for an earlier reply does not count';
     const EN_SAVED = 'otherwise, if the user saved a reply-language preference in Settings, use that preference';
-    const ZH_EXPLICIT = '用户自己在本次对话里（不算这条后台任务通知）明确指定过回复语言的，用最近一次指定的语言';
+    const ZH_EXPLICIT = '用户发起这项任务的那条消息（不是这条后台任务通知）里明确指定了回复语言，或者用户在本次对话里提过仍然有效的长期回复语言要求的，用那种语言';
+    const ZH_EXPIRED = '只针对之前某一次回复的要求不算';
     const ZH_SAVED = '否则用户在设置里保存了回复语言偏好的，用该偏好';
+    // 上一版把例外写成「整个对话里最近一次指定的语言」，已经过期的单次要求会压过设置偏好。
+    const CONVERSATION_WIDE = ['use the language they asked for most recently', '用最近一次指定的语言'];
 
     it.each([
       {
         name: 'English request that says "Reply in English"',
         request: 'Reply in English. Use delegate_task to read trip-notes.md in the background and summarize it.',
-        core: EN_RULE_CORE, otherCore: ZH_RULE_CORE, explicit: EN_EXPLICIT, saved: EN_SAVED,
+        core: EN_RULE_CORE, otherCore: ZH_RULE_CORE, explicit: EN_EXPLICIT, expired: EN_EXPIRED, saved: EN_SAVED,
       },
       {
         name: 'Chinese request that says 请用英文回复 (host names English from the directive)',
         request: '请用英文回复。帮我在后台整理一下 trip-notes.md 的要点。',
-        core: EN_RULE_CORE, otherCore: ZH_RULE_CORE, explicit: EN_EXPLICIT, saved: EN_SAVED,
+        core: EN_RULE_CORE, otherCore: ZH_RULE_CORE, explicit: EN_EXPLICIT, expired: EN_EXPIRED, saved: EN_SAVED,
       },
       {
         name: 'Chinese request whose language ask the host detector does not recognise',
         request: '帮我在后台整理一下 trip-notes.md 的要点，汇报的时候写成英语。',
-        core: ZH_RULE_CORE, otherCore: EN_RULE_CORE, explicit: ZH_EXPLICIT, saved: ZH_SAVED,
+        core: ZH_RULE_CORE, otherCore: EN_RULE_CORE, explicit: ZH_EXPLICIT, expired: ZH_EXPIRED, saved: ZH_SAVED,
       },
-    ])('ranks an explicit reply-language request above the saved Settings preference on both branches: $name', async ({ request, core, otherCore, explicit, saved }) => {
+    ])('ranks an explicit reply-language request above the saved Settings preference on both branches: $name', async ({ request, core, otherCore, explicit, expired, saved }) => {
       for (const [index, resultDisplayText] of [undefined, 'Summary written to trip-summary.md.'].entries()) {
         sendMessage.mockClear();
         const deps = dependencies({
@@ -1481,10 +1485,52 @@ describe('foreground task-result wake', () => {
         // 先后即优先级：本次明确指定在前，设置偏好只在「否则」之后生效。
         expect(prompt.indexOf(core)).toBeLessThan(prompt.indexOf(explicit));
         expect(prompt.indexOf(explicit)).toBeLessThan(prompt.indexOf(saved));
+        expect(prompt.indexOf(explicit)).toBeLessThan(prompt.indexOf(expired));
+        expect(prompt.indexOf(expired)).toBeLessThan(prompt.indexOf(saved));
         // 旧句式把设置偏好写成无条件优先。
         expect(prompt).not.toContain('that preference takes priority');
         expect(prompt).not.toContain('以该偏好为准');
+        for (const wording of CONVERSATION_WIDE) expect(prompt).not.toContain(wording);
       }
+    });
+
+    // 跨任务：上一项任务里只要求过一次的语言不带到下一项任务。宿主点名的语言取自发起本任务的那条消息，
+    // 句子里的例外也只认这条消息和仍有效的长期要求，过期的单次要求排在设置偏好之后。
+    it.each([
+      {
+        name: 'earlier task asked for English once, this task is a plain Chinese request',
+        earlier: 'Reply in English just this once. Use delegate_task to read trip-notes.md in the background and summarize it.',
+        current: '帮我在后台把 trip-notes.md 的要点再整理一份。',
+        core: ZH_RULE_CORE, otherCore: EN_RULE_CORE, explicit: ZH_EXPLICIT, expired: ZH_EXPIRED, saved: ZH_SAVED,
+      },
+      {
+        name: 'earlier task asked for Chinese once, this task is a plain English request',
+        earlier: '这一次请用中文回复。帮我在后台整理一下 trip-notes.md 的要点。',
+        current: 'Use delegate_task to read trip-notes.md in the background and summarize it again.',
+        core: EN_RULE_CORE, otherCore: ZH_RULE_CORE, explicit: EN_EXPLICIT, expired: EN_EXPIRED, saved: EN_SAVED,
+      },
+    ])('does not carry a one-time reply-language request from an earlier task into this task: $name', async ({ earlier, current, core, otherCore, explicit, expired, saved }) => {
+      const deps = dependencies({
+        loadSession: vi.fn(async () => ({
+          ...session,
+          messages: [
+            { id: 'user-earlier-task', role: 'user' as const, content: earlier, timestamp: 1 },
+            { id: 'wake-earlier-task', role: 'user' as const, isMeta: true, content: '后台任务 报告 已完成，结果摘要：已完成整理。', timestamp: 2 },
+            { id: 'assistant-earlier-report', role: 'assistant' as const, content: 'Done.', timestamp: 3 },
+            { id: 'user-current-task', role: 'user' as const, content: current, timestamp: 4 },
+          ],
+        })),
+      });
+      await createForegroundWake(deps)({ ...task('task-after-one-time-request'), createdAt: 5 }, 'completed');
+
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      const [prompt] = sendMessage.mock.calls[0] as [string];
+      expect(prompt).toContain(core);
+      expect(prompt).not.toContain(otherCore);
+      expect(prompt).toContain(explicit);
+      expect(prompt).toContain(expired);
+      expect(prompt).toContain(saved);
+      for (const wording of CONVERSATION_WIDE) expect(prompt).not.toContain(wording);
     });
   });
 });
