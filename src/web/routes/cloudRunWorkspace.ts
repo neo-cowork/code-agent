@@ -14,7 +14,7 @@ import { UNSORTED_PROJECT_ID, type WorkspaceScope } from '../../shared/contract/
 import type { Session } from '../../shared/contract/session';
 import type { WebRouteLogger } from './routeTypes';
 
-interface PrepareCloudRunWorkspaceInput {
+interface PlanCloudRunWorkspaceInput {
   cloudRunId: string;
   sessionId: string;
   ledger: CloudRunLedger;
@@ -26,11 +26,27 @@ interface PrepareCloudRunWorkspaceInput {
   prompt: string;
   attachments?: readonly Pick<MessageAttachment, 'name' | 'category'>[];
   reservedPaths: readonly string[];
+  readSessionWorkingDirectory?: () => Promise<string | undefined>;
   updateSessionWorkingDirectory?: (workingDirectory: string) => Promise<void>;
   logger: WebRouteLogger;
 }
 
-function hasExplicitBoundary(session: PrepareCloudRunWorkspaceInput['persistedSession']): boolean {
+interface CloudRunWorkspacePlan {
+  workspacePath: string;
+  /** Call only after this run is registered as the session's active run. */
+  materialize(): Promise<{ seededNote?: string }>;
+}
+
+export class CloudRunWorkspaceError extends Error {
+  readonly code = 'RUN_WORKSPACE_UNAVAILABLE';
+
+  constructor(cause: unknown) {
+    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    this.name = 'CloudRunWorkspaceError';
+  }
+}
+
+function hasExplicitBoundary(session: PlanCloudRunWorkspaceInput['persistedSession']): boolean {
   const metadata = session?.metadata;
   const projectId = session?.projectId?.trim();
   return Boolean((projectId && projectId !== UNSORTED_PROJECT_ID) || session?.executionMode === 'worktree'
@@ -89,10 +105,12 @@ async function seedDirectory(
   }
 }
 
-export async function prepareCloudRunWorkspace(input: PrepareCloudRunWorkspaceInput): Promise<{
-  workspacePath: string;
-  seededNote?: string;
-} | undefined> {
+/**
+ * Decides whether this cloud run gets a folder of its own and picks a free name.
+ * It writes nothing: another run may still own the session and keep writing to its
+ * folder, so copying and repointing the session wait for `materialize()`.
+ */
+export async function planCloudRunWorkspace(input: PlanCloudRunWorkspaceInput): Promise<CloudRunWorkspacePlan | undefined> {
   const { cloudRunId, sessionId, ledger, persistedSession, logger } = input;
   const record = ledger.getRun(cloudRunId);
   if (record?.sessionId !== sessionId || record.trigger === 'channel' || record.trigger === 'cron'
@@ -102,7 +120,7 @@ export async function prepareCloudRunWorkspace(input: PrepareCloudRunWorkspaceIn
   const registered = ledger.listSessionWorkspaces(record.accountId, sessionId).filter((run) => run.runId !== cloudRunId);
   const registeredPaths = new Set(registered.map((run) => run.workspacePath));
   const reserved = new Set(input.reservedPaths.map((dir) => path.resolve(dir)));
-  const stored = persistedSession?.workingDirectory?.trim();
+  const stored = persistedSession?.workingDirectory?.trim() || undefined;
   const source = stored && !isLegacyDefaultWorkDirectory(stored) ? path.resolve(stored) : undefined;
   const requested = input.requestedWorkingDirectory ? path.resolve(input.requestedWorkingDirectory) : undefined;
   const isOwnPlan = source !== undefined && path.dirname(source) === path.resolve(getDefaultWorkDirectory())
@@ -115,18 +133,32 @@ export async function prepareCloudRunWorkspace(input: PrepareCloudRunWorkspaceIn
   // Failed preparation still reserves its name but is never a source of late files.
   for (const dir of registeredPaths) reserved.add(dir);
   if (source) reserved.add(source);
-  let workspacePath: string | undefined;
-  try {
+  const failWith = (workspacePath?: string) => (error: unknown): never => {
+    logger.error('[CloudRunWorkspace] Failed to prepare managed cloud run workspace; leaving directory untouched', {
+      cloudRunId, sessionId, workspacePath, reason: 'workspace_prepare_failed', error,
+    });
+    throw new CloudRunWorkspaceError(error);
+  };
+
+  const pickFreePath = async (): Promise<string> => {
     const planned = input.plannedWorkingDirectory;
-    workspacePath = planned && !reserved.has(planned) && !await statIfPresent(planned)
-      ? planned
-      : await planSessionWorkDirectory({
-        sessionTitle: persistedSession?.title,
-        userMessage: input.prompt,
-        deferModelTitle: true,
-        attachments: input.attachments,
-        reservedPaths: [...reserved],
-      });
+    if (planned && !reserved.has(planned) && !await statIfPresent(planned)) return planned;
+    return planSessionWorkDirectory({
+      sessionTitle: persistedSession?.title,
+      userMessage: input.prompt,
+      deferModelTitle: true,
+      attachments: input.attachments,
+      reservedPaths: [...reserved],
+    });
+  };
+
+  const seedFromSession = async (workspacePath: string): Promise<{ seededNote?: string }> => {
+    // The session row was read before this run owned the session. If it moved
+    // since, `source` is no longer the latest folder and must not win.
+    if (input.readSessionWorkingDirectory
+        && ((await input.readSessionWorkingDirectory())?.trim() || undefined) !== stored) {
+      throw new Error('Session folder changed while the cloud run was starting');
+    }
     // Keep a provenance alias for a pre-cloud session plan without registering
     // that original directory as a run workspace eligible for future cleanup.
     const predecessor = isOwnPlan && !registeredPaths.has(source) ? source : undefined;
@@ -163,15 +195,12 @@ export async function prepareCloudRunWorkspace(input: PrepareCloudRunWorkspaceIn
     ledger.recordWorkspaceSeed(cloudRunId, entries);
     if (persistedSession) await input.updateSessionWorkingDirectory?.(workspacePath);
     return {
-      workspacePath,
       seededNote: entries.size > 0
         ? 'Files from the previous run were copied into the current working directory; work on these copies, not on earlier paths.'
         : undefined,
     };
-  } catch (error) {
-    logger.error('[CloudRunWorkspace] Failed to prepare managed cloud run workspace; leaving directory untouched', {
-      cloudRunId, sessionId, workspacePath, reason: 'workspace_prepare_failed', error,
-    });
-    throw error;
-  }
+  };
+
+  const workspacePath = await pickFreePath().catch(failWith());
+  return { workspacePath, materialize: () => seedFromSession(workspacePath).catch(failWith(workspacePath)) };
 }

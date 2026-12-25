@@ -4,14 +4,14 @@ import * as fs from 'node:fs/promises';
 import { existsSync, mkdirSync, lstatSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
 
 vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
 import type BetterSqlite3 from 'better-sqlite3';
 
 import { createAgentRouter } from '../../../src/web/routes/agent';
-import { prepareCloudRunWorkspace } from '../../../src/web/routes/cloudRunWorkspace';
+import { planCloudRunWorkspace } from '../../../src/web/routes/cloudRunWorkspace';
 import { handleServerError } from '../../../src/web/middleware/serverErrors';
 import type { WebRouteLogger } from '../../../src/web/routes/routeTypes';
 import { RunRegistry } from '../../../src/host/runtime/runRegistry';
@@ -177,6 +177,8 @@ describe('cloud run per-run managed workspace (N-CLOUD-RUN-RETENTION-SRV-WORKSPA
   let baseUrl: string;
   let runRegistry: RunRegistry;
   let sessions: Map<string, Session>;
+  let updateSession: Mock<(id: string, updates: Partial<Session>) => Promise<void>>;
+  let getSession: Mock<(id: string) => Promise<Session | null>>;
   let capturedCalls: CapturedLoopCall[];
   let loopBehavior: (callIndex: number, cwd: string, onEvent: (e: { type: string; data: unknown }) => void) => Promise<void>;
   let logger: WebRouteLogger;
@@ -236,14 +238,16 @@ describe('cloud run per-run managed workspace (N-CLOUD-RUN-RETENTION-SRV-WORKSPA
       };
     });
 
+    getSession = vi.fn(async (id: string) => sessions.get(id) ?? null);
+    updateSession = vi.fn(async (id: string, updates: Partial<Session>) => {
+      const existing = sessions.get(id);
+      if (!existing) throw new Error(`Session ${id} not found`);
+      const next = { ...existing, ...updates };
+      sessions.set(id, next);
+    });
     const sessionManager = {
-      getSession: vi.fn(async (id: string) => sessions.get(id) ?? null),
-      updateSession: vi.fn(async (id: string, updates: Partial<Session>) => {
-        const existing = sessions.get(id);
-        if (!existing) throw new Error(`Session ${id} not found`);
-        const next = { ...existing, ...updates };
-        sessions.set(id, next);
-      }),
+      getSession,
+      updateSession,
       createSession: vi.fn(async (input: { id?: string; title?: string; workingDirectory?: string }) => {
         const id = input.id ?? `s-${Date.now()}`;
         const created = makeSession({ id, title: input.title ?? '新对话', workingDirectory: input.workingDirectory });
@@ -450,6 +454,132 @@ describe('cloud run per-run managed workspace (N-CLOUD-RUN-RETENTION-SRV-WORKSPA
     }));
   });
 
+  /** Start a run that writes `report.md` into its folder and stays active until released. */
+  async function startHeldRun(body: Record<string, unknown>, text: string) {
+    let release: (() => void) | undefined;
+    let folder = '';
+    loopBehavior = async (_index, cwd, onEvent) => {
+      folder = cwd;
+      await fs.mkdir(cwd, { recursive: true });
+      writeFileSync(path.join(cwd, 'report.md'), text);
+      await new Promise<void>((resolve) => { release = resolve; });
+      onEvent({ type: 'turn_end', data: null });
+    };
+    const response = postRun(body);
+    await waitForCondition(() => release !== undefined);
+    return { folder, finish: async () => { release?.(); return response; } };
+  }
+
+  const finishAtOnce: typeof loopBehavior = async (_index, _cwd, onEvent) => {
+    onEvent({ type: 'turn_end', data: null });
+  };
+
+  it('I1: a cloud run refused while a local run is active leaves the session on the local folder', async () => {
+    const sessionId = 'conflict-with-local';
+    sessions.set(sessionId, makeSession({ id: sessionId, title: '冲突周报' }));
+    const cloud = { sessionId, protocolVersion: 'environment-selection/1', environmentSelection: CLOUD_ENV_SELECTION };
+    const local = await startHeldRun({ sessionId, prompt: 'Write the report locally' }, 'before the cloud request');
+    const foldersBefore = await fs.readdir(getDefaultWorkDirectory());
+    try {
+      const refused = await postRun({ ...cloud, prompt: 'Extend the report in the cloud' });
+      expect(refused.status).toBe(409);
+      expect(JSON.parse(refused.text).code).toBe('RUN_SESSION_CONFLICT');
+      expect(listLedgerRuns(sessionId)).toEqual([expect.objectContaining({ state: 'failed', workspace_path: null })]);
+      expect(sessions.get(sessionId)?.workingDirectory).toBe(local.folder);
+      expect(await fs.readdir(getDefaultWorkDirectory())).toEqual(foldersBefore);
+      // The local run is still working in its own folder after the refusal.
+      writeFileSync(path.join(local.folder, 'report.md'), 'finished after the refusal');
+    } finally {
+      await local.finish();
+    }
+
+    loopBehavior = finishAtOnce;
+    expect((await postRun({ ...cloud, prompt: 'Try the cloud again' })).status).toBe(200);
+    const next = listLedgerRuns(sessionId)[1].workspace_path;
+    expect(next).not.toBe(local.folder);
+    expect(readFileSync(path.join(next!, 'report.md'), 'utf8')).toBe('finished after the refusal');
+  });
+
+  it('I1: the cloud run owns the session while it copies, so a local run cannot write to the old folder meanwhile', async () => {
+    const sessionId = 'local-during-copy';
+    sessions.set(sessionId, makeSession({ id: sessionId, title: '复制期间' }));
+    const cloud = { sessionId, protocolVersion: 'environment-selection/1', environmentSelection: CLOUD_ENV_SELECTION };
+    loopBehavior = finishAtOnce;
+    expect((await postRun({ ...cloud, prompt: 'First cloud report' })).status).toBe(200);
+
+    let finishCopy: (() => void) | undefined;
+    const write = updateSession.getMockImplementation()!;
+    updateSession.mockImplementationOnce(async (id, updates) => {
+      await new Promise<void>((resolve) => { finishCopy = resolve; });
+      await write(id, updates);
+    });
+    const second = postRun({ ...cloud, prompt: 'Second cloud report' });
+    await waitForCondition(() => finishCopy !== undefined);
+    try {
+      const local = await postRun({ sessionId, prompt: 'Local run during the copy' });
+      expect(local.status).toBe(409);
+      expect(capturedCalls).toHaveLength(1);
+    } finally {
+      finishCopy?.();
+    }
+    expect((await second).status).toBe(200);
+    expect(sessions.get(sessionId)?.workingDirectory).toBe(listLedgerRuns(sessionId)[1].workspace_path);
+  });
+
+  it('I1: a failed preparation gives the session back before the queued cloud run is promoted', async () => {
+    const sessionId = 'failed-then-promoted';
+    sessions.set(sessionId, makeSession({ id: sessionId, title: '失败后提升' }));
+    const cloud = { sessionId, protocolVersion: 'environment-selection/1', environmentSelection: CLOUD_ENV_SELECTION };
+    loopBehavior = async (_index, cwd, onEvent) => {
+      writeFileSync(path.join(cwd, 'report.md'), 'first');
+      onEvent({ type: 'turn_end', data: null });
+    };
+    expect((await postRun({ ...cloud, prompt: 'First cloud report' })).status).toBe(200);
+    loopBehavior = finishAtOnce;
+
+    let failPreparation: (() => void) | undefined;
+    updateSession.mockImplementationOnce(() => new Promise<void>((_resolve, reject) => {
+      failPreparation = () => reject(new Error('session row is not writable'));
+    }));
+    const failing = postRun({ ...cloud, prompt: 'Preparation fails' });
+    await waitForCondition(() => failPreparation !== undefined);
+    const queued = await postRun({ ...cloud, prompt: 'Queued behind the failure' });
+    expect(queued.status).toBe(202);
+    let heldWhenSettled: boolean | undefined;
+    ledger.onTransition(({ toState }) => {
+      if (toState === 'failed') heldWhenSettled ??= runRegistry.getBySessionId(sessionId) !== undefined;
+    });
+    failPreparation?.();
+
+    const failed = await failing;
+    expect(failed.status).toBe(500);
+    expect(JSON.parse(failed.text).code).toBe('RUN_WORKSPACE_UNAVAILABLE');
+    await waitForCondition(() => ['succeeded', 'failed'].includes(listLedgerRuns(sessionId)[2]?.state));
+    const rows = listLedgerRuns(sessionId);
+    expect(rows.map((row) => row.state)).toEqual(['succeeded', 'failed', 'succeeded']);
+    expect(heldWhenSettled).toBe(false);
+    expect(readFileSync(path.join(rows[2].workspace_path!, 'report.md'), 'utf8')).toBe('first');
+    expect(db.prepare('SELECT status FROM durable_runs WHERE run_id = (SELECT execution_run_id FROM cloud_runs WHERE run_id = ?)')
+      .get(rows[1].run_id)).toEqual({ status: 'failed' });
+  });
+
+  it('I1: a session folder that changed before the run owned the session is not overwritten', async () => {
+    const sessionId = 'folder-changed-at-start';
+    const chosen = path.join(tempRoot, 'chosen-meanwhile');
+    mkdirSync(chosen);
+    const stale = makeSession({ id: sessionId, title: '目录变更' });
+    sessions.set(sessionId, { ...stale, workingDirectory: chosen });
+    getSession.mockImplementation(async (id) => (runRegistry.getBySessionId(id) ? sessions.get(id) ?? null : stale));
+    const response = await postRun({
+      sessionId, prompt: 'Create a report', protocolVersion: 'environment-selection/1', environmentSelection: CLOUD_ENV_SELECTION,
+    });
+    expect(response.status).toBe(500);
+    expect(JSON.parse(response.text).code).toBe('RUN_WORKSPACE_UNAVAILABLE');
+    expect(sessions.get(sessionId)?.workingDirectory).toBe(chosen);
+    expect(listLedgerRuns(sessionId)).toEqual([expect.objectContaining({ state: 'failed', workspace_path: null })]);
+    expect(capturedCalls).toHaveLength(0);
+  });
+
   it('验收②：两次 run 互不覆盖、含子目录与符号链接、忽略请求过期目录、晚到文件补齐且不复活已删文件', async () => {
     const sessionId = 'sess-acc-2';
     sessions.set(sessionId, makeSession({ id: sessionId, title: '周报项目' }));
@@ -647,7 +777,7 @@ describe('cloud run per-run managed workspace (N-CLOUD-RUN-RETENTION-SRV-WORKSPA
       channelDeliveryId: 'feishu-msg-1',
       requestJson: JSON.stringify({ prompt: '来自飞书' }),
     }).record;
-    const channelResult = await prepareCloudRunWorkspace({
+    const channelResult = await planCloudRunWorkspace({
       cloudRunId: channelRow.runId,
       sessionId: 'sess-channel',
       ledger,

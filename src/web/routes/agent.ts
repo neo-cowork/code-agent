@@ -121,7 +121,7 @@ import {
   handleCloudRunAdmission,
   registerCloudRunRoutes,
 } from './cloudRunRoutes';
-import { prepareCloudRunWorkspace } from './cloudRunWorkspace';
+import { CloudRunWorkspaceError, planCloudRunWorkspace } from './cloudRunWorkspace';
 import { channelCloudRuntimeDeps, wireChannelCloudRun } from './cloudChannelRun';
 import { isWebServiceMode } from '../middleware/auth';
 import { CloudCronScheduler } from '../../host/services/cloudRun/cloudCronScheduler';
@@ -857,11 +857,13 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         logger.info('[AgentRouter] Using verified primary Source after folder replacement', { sessionId, projectId: runWorkspaceScope.projectId });
       }
     }
+    let cloudWorkspacePlan: Awaited<ReturnType<typeof planCloudRunWorkspace>>;
     let cloudWorkspaceNote: string | undefined;
     if (transport.cloudRunId) {
       const updateSession = sessionManagerForRun?.updateSession?.bind(sessionManagerForRun);
+      const readSession = sessionManagerForRun?.getSession?.bind(sessionManagerForRun);
       try {
-        const managedWorkspace = await prepareCloudRunWorkspace({
+        cloudWorkspacePlan = await planCloudRunWorkspace({
           cloudRunId: transport.cloudRunId,
           sessionId,
           ledger: cloudRunRuntime.ledger(),
@@ -873,6 +875,9 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
           prompt,
           attachments: body.attachments,
           reservedPaths: workDirReservations,
+          readSessionWorkingDirectory: readSession
+            ? async () => (await readSession(sessionId, 1))?.workingDirectory
+            : undefined,
           updateSessionWorkingDirectory: updateSession
             ? async (workingDirectory) => {
               await updateSession(sessionId, { workingDirectory, updatedAt: Date.now() }, { preserveProject: true });
@@ -880,32 +885,28 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
             : undefined,
           logger,
         });
-        if (managedWorkspace) {
-          resolvedProject = managedWorkspace.workspacePath;
-          cloudWorkspaceNote = managedWorkspace.seededNote;
-          if (persistedSession) persistedSession = { ...persistedSession, workingDirectory: resolvedProject };
-          if (isExternalAgentEngine(selectedEngine.kind)) {
-            selectedEngine = { ...selectedEngine, cwd: resolvedProject };
-          }
-        } else if (!runWorkspaceScope) {
-          await replanExistingSessionDirectory();
-        }
       } catch (error) {
         cloudRunRuntime.settle(transport.cloudRunId, 'failed');
         if (transport.connectedClient) {
           res.status(500).json({ error: formatError(error), code: 'RUN_WORKSPACE_UNAVAILABLE' });
           return;
         }
-        throw Object.assign(
-          error instanceof Error ? error : new Error(formatError(error)),
-          { code: 'RUN_WORKSPACE_UNAVAILABLE' },
-        );
+        throw error;
+      }
+      if (cloudWorkspacePlan) {
+        resolvedProject = cloudWorkspacePlan.workspacePath;
+        if (persistedSession) persistedSession = { ...persistedSession, workingDirectory: resolvedProject };
+        if (isExternalAgentEngine(selectedEngine.kind)) {
+          selectedEngine = { ...selectedEngine, cwd: resolvedProject };
+        }
+      } else if (!runWorkspaceScope) {
+        await replanExistingSessionDirectory();
       }
     }
     // 外部引擎把 resolvedProject 当子进程 cwd，缺失会被 assertWorkspaceCwd 硬拒
     // （"must exist"）——懒开目录对它们没有「等首个写工具」的余地，preflight 落盘。
     if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_workspace_materialization');
-    if (isExternalAgentEngine(selectedEngine.kind) && resolvedProject) {
+    if (isExternalAgentEngine(selectedEngine.kind) && resolvedProject && !cloudWorkspacePlan) {
       await materializeRunWorkDirectoryOnce(resolvedProject, { sessionId });
     }
     // 会话有真实 Project scope 时把 native run（durable 与非 durable 同一份）的写边界钉成该项目，
@@ -976,6 +977,8 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       runContext = runHandle.context;
       runCorrelationId = runContext.runId;
       if (transport.cloudRunId) cloudRunRuntime.bindExecutionRunId(transport.cloudRunId, runCorrelationId);
+      // 会话独占到手才复制前一轮文件、改会话目录：撞活跃 run 被拒时什么都没动过。
+      cloudWorkspaceNote = (await cloudWorkspacePlan?.materialize())?.seededNote;
       if (!transport.connectedClient) {
         transport.onDurableActivated?.({
           runId: runCorrelationId,
@@ -984,6 +987,15 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       }
     } catch (error) {
       releaseSseSlot();
+      if (error instanceof CloudRunWorkspaceError) {
+        // 已注册的 run 先让出会话再结算账本：结算会立刻提升下一条排队 run。
+        await durableRunLifecycle.markFailure({ disconnected: false, message: error.message });
+        await releaseThenTriggerWebQueuedInputDrain({
+          release: () => durableRunLifecycle.release(),
+          sessionId,
+          triggerDrain: queuedInputDrain.handleReleasedSession,
+        });
+      }
       if (transport.cloudRunId) cloudRunRuntime.settle(transport.cloudRunId, 'failed');
       if (error instanceof RunSessionConflictError) {
         if (transport.connectedClient) {
@@ -999,7 +1011,10 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         throw error;
       }
       if (transport.connectedClient && !preflightDisconnected && !res.destroyed) {
-        res.status(500).json({ error: formatError(error), code: 'RUN_REGISTRATION_FAILED' });
+        res.status(500).json({
+          error: formatError(error),
+          code: error instanceof CloudRunWorkspaceError ? error.code : 'RUN_REGISTRATION_FAILED',
+        });
         return;
       }
       throw error;
