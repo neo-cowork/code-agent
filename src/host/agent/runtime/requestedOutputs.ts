@@ -15,7 +15,7 @@ import type { RuntimeContext } from './runtimeContext';
 import { analyzeRequestedOutputs, extractRawExternalPathTokens } from './requestedOutputParser';
 import { asksForFile } from './fileWishes';
 import { holdsOtherFiles } from './folderFiles';
-import { isChangedAsWell, isMaterialFor, isOnlyRead, NEAR, separateFileNames } from './gluedFileNames';
+import { filesOfOtherFormats, isChangedAsWell, isMaterialFor, isOnlyRead, NEAR, separateFileNames } from './gluedFileNames';
 import { analyzeWrittenPaths } from './writtenPaths';
 import { resolveStructuredDeliverableContract, type RequestedOutputs } from '../../task/requestedOutputSlots';
 import { isCompletedTaskReport } from '../../session/backgroundSettlementHold';
@@ -501,7 +501,7 @@ export function undeliveredOutputs(
   const written = analyzeWrittenPaths(request);
   // The separated text can look like a mere check although the user's own words ask for a file.
   const named = analysis.isReadOnlyVerification && inOwnWords.isReadOnlyVerification ? [] : [...new Set([
-    ...targets, ...analysis.targetFiles,
+    ...targets, ...analysis.targetFiles, ...filesOfOtherFormats(userRequest, { isOutput, isKnown }),
     // The parser reads "save X to …" as an input. The task's list and the folder behind it know better.
     ...[...analysis.excludedFiles].filter((name) => isBareName(name) && !analysis.targetFiles.some(sameFileName(name))
       && (listed.some(sameFileName(name)) || written.savedToFolder.includes(name) || isChangedAsWell(request, name))),

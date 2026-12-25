@@ -228,3 +228,32 @@ export function isChangedAsWell(request: string, file: string): boolean {
   const own = after.slice(0, wish?.index).replace(NO_EDITS_RE, '');
   return Boolean(wish) && CHANGE_RE.test(own) && !/\.[A-Za-z]{2,5}/u.test(own);
 }
+
+/** Documents and data the parser does not know. Code is left out: Node.js is no file. */
+const OTHER_FORMAT_RE = /[^\s，,。；;：:！!？?、“”"'`「」『』《》()（）]{1,300}?\.(?:csv|tsv|json|md|txt|xml|xls|doc|ppt|rtf)(?![\w/-]|\.\w)/giu;
+const LINK_RE = /\b[a-z]+:\/\/[^\s，。；、]+/giu;
+const ENGLISH_READ_END_RE = /\b(?:read|open|load|import|see|use|check|from|in|of|using|with|like|on)\s+(?:(?:the|my|our|your)\s+)?(?:file\s+)?$/iu;
+const REFUSED_END_RE = /(?:\b(?:not|never|without)\b|n['’]t\b)[^.,;!?\n]*$/iu;
+/** 存成 X 或 Y: one of them is enough. */
+const EITHER_BEFORE_RE = /(?:或者?是?|还是|\bor\b)\s*(?:as\s+)?$/iu;
+const EITHER_AFTER_RE = /^\s*(?:或|还是|\bor\b)/iu;
+
+/** 另存为明细.csv: files to save in a format the parser does not know. One that was there before, or is to be read, is none. */
+export function filesOfOtherFormats(request: string, { isOutput, isKnown }: Pick<KnownFiles, 'isOutput' | 'isKnown'>): string[] {
+  // a.xlsx和b.csv are two names.
+  const text = request.replace(LINK_RE, ' ').replace(/(?<=\.[A-Za-z]{2,5})(?=\p{Script=Han})/gu, ' ');
+  return [...text.matchAll(OTHER_FORMAT_RE)].flatMap((match) => {
+    const [written, before, after] = [match[0], text.slice(0, match.index), text.slice(match.index + match[0].length)];
+    const starts = Array.from({ length: (written.includes('/') ? written.indexOf('/') : written.lastIndexOf('.')) + 1 }, (_, at) => at);
+    const known = starts.find((at) => (at === 0 || !/^[\w-]{2}/.test(written.slice(at - 1))) && isKnown(written.slice(at)));
+    if (known !== undefined) return isOutput(written.slice(known)) ? [written.slice(known)] : [];
+    const roles = starts.map((at) => roleAfter(before + written.slice(0, at)));
+    const start = Math.max(roles.lastIndexOf('save'), /^(?:和|与|及|以及|跟|还有|或者?是?|还是)/u.exec(written)?.[0].length ?? 0);
+    const wording = before + written.slice(0, start);
+    const isToRead = roles[start] !== 'save' && (roles.includes('read') || ENGLISH_READ_END_RE.test(wording));
+    const isRefused = NO_SAVE_RE.test(lastClause(wording)) || REFUSED_END_RE.test(wording);
+    // Absolute paths are read by `analyzeWrittenPaths`.
+    const isOutside = /^(?:[/~]|[A-Za-z]:)/.test(written.slice(start));
+    return isToRead || isRefused || isOutside || EITHER_BEFORE_RE.test(wording) || EITHER_AFTER_RE.test(after) ? [] : [written.slice(start)];
+  });
+}

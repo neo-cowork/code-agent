@@ -70,3 +70,38 @@ describe('no list, and the request names only files that were there before', () 
     expectDelivered(task);
   });
 });
+
+/** The parser knows no .csv or .md, so such a file has to be found in the request by its own rule. */
+describe('a second file in another format', () => {
+  const contracts = [{ listing: 'no list', contract: [] }, { listing: 'the list has only the workbook', contract: [{ outputs: [{ format: 'xlsx', file: 'report.xlsx' }], inputs: [SALES] }] }] as Array<{ listing: string; contract: RequestedOutputs[] }>;
+  const both = [
+    ['Save report.xlsx and report.csv.', 'report.csv'], ['Save the totals as totals.csv and report.xlsx.', 'totals.csv'], [`按区域汇总${SALES}，生成report.xlsx和明细.csv`, '明细.csv'],
+    [`按区域汇总${SALES}，出一份report.xlsx，再导出一份明细.csv，做完告诉我`, '明细.csv'], [`按区域汇总${SALES}，另存为 report.xlsx、说明.md`, '说明.md'],
+  ].flatMap(([request, second]) => contracts.flatMap((row) => reports.map((report) => ({ request, second, report, ...row }))));
+
+  it.each(both)('only the workbook is saved: $request ($listing, $report)', async ({ request, contract, report }) => {
+    const [task] = await askInBackground(request, 1, contract);
+    await deliver(task, join(workspace, 'report.xlsx'));
+    await finish(task, 'completed', report);
+    expectFailed(task);
+  });
+
+  it.each(both)('both are saved: $request ($listing, $report)', async ({ request, second, contract, report }) => {
+    const [task] = await askInBackground(request, 1, contract);
+    await deliver(task, join(workspace, 'report.xlsx'));
+    await deliver(task, join(workspace, second));
+    await finish(task, 'completed', report);
+    expectDelivered(task);
+  });
+
+  it.each([
+    '读取old.csv，生成report.xlsx', 'Read old.csv and save report.xlsx.', '读取missing.csv，生成report.xlsx', '生成report.xlsx，不要生成report.csv', 'Save report.xlsx, do not create report.csv.', 'Save report.xlsx or report.csv.',
+    '存成report.xlsx或者report.csv都行', 'Save report.xlsx with the data from https://example.com/a.csv.', '用Node.js做一份report.xlsx', '生成report.xlsx，格式参考模板.json',
+  ])('the other file is not to be saved: %s', async (request) => {
+    await saveEarlier('old.csv');
+    const [task] = await askInBackground(request);
+    await deliver(task, join(workspace, 'report.xlsx'));
+    await finish(task, 'completed', 'model_error');
+    expectDelivered(task);
+  });
+});
