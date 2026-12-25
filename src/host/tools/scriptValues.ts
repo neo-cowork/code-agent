@@ -20,8 +20,8 @@ export interface Block {
 export interface Value {
   code: string;
   at: number;
-  /** Which item of the list this gives is meant. */
-  item?: number | 'any';
+  /** Which item of the list this gives is meant, or which field of the record. */
+  item?: number | 'any' | { key: string };
   /** Added together they give this value; `code` is empty. */
   parts?: Value[];
   /** A list whose items were written in different places. */
@@ -41,10 +41,9 @@ const APPLESCRIPT_PROPERTY = new RegExp(`\\bproperty ${NAME} ?: ?`, 'gi');
 const APPLESCRIPT_COPY = new RegExp(`\\bcopy ([^\\n]{1,200}?) to ${NAME}`, 'gi');
 const APPLESCRIPT_WALK = /\brepeat with (\w+) in /gi;
 const APPLESCRIPT_HANDLER = /^ ?(?:on|to) (\w+) ?(?:\(([^)]*)\)|\{([^}]*)\}|(\w+))? ?$/i;
-const JAVASCRIPT_SET = /(?<![\w.$])([\w$]+) ?=(?![=>])\s?/g;
-const JAVASCRIPT_SET_ITEMS = /(?:\[([\w$, ]{1,200})\]) ?=(?![=>])\s?/g;
+const JAVASCRIPT_SET = /(?<![\w.$])([\w$]+|\[[\w$, ]{1,200}\]|\{[\w$,: ]{1,200}\}) ?=(?![=>])\s?/g;
 const JAVASCRIPT_ADD = /(?<![\w.$])([\w$]+) ?(?:\+= ?|\. ?(append|push|extend) ?(?=\())/g;
-const JAVASCRIPT_WALK = /\bfor ?\((?:(?:const|let|var) )?(?:([\w$]+)|\[([\w$, ]{1,200})\]) of /g;
+const JAVASCRIPT_WALK = /\bfor ?\((?:(?:const|let|var) )?([\w$]+|\[[\w$, ]{1,200}\]|\{[\w$,: ]{1,200}\}) of /g;
 const JAVASCRIPT_FUNCTION = /\bfunction\b ?([\w$]*) ?\(([^()]{0,400})\)\s?(?=\{)|(?:\(([^()]{0,400})\)|(?<![\w$])([\w$]+)) ?=>\s?/g;
 const JAVASCRIPT_CONTROL = /\b(?:(if|for|while|switch|catch) ?\(|else\b\s?(?!if\b))/g;
 const WALKS_LIST = /\. ?(?:forEach|map|flatMap|filter|some|every|find|each\w*|flat_map|select) ?\($/;
@@ -310,7 +309,8 @@ export class ScriptValues {
     return this.text(side.code) === undefined ? this.members(side) : [side];
   }
 
-  protected pick(list: Value, item: number | 'any'): Value[] {
+  protected pick(list: Value, item: NonNullable<Value['item']>): Value[] {
+    if (typeof item === 'object') return this.fields(list).filter(({ key }) => key === item.key).map(({ value }) => value);
     const all = this.members(list);
     return item === 'any' ? all : all.slice(item).slice(0, 1);
   }
@@ -449,7 +449,16 @@ export class ScriptValues {
     return block;
   }
 
+  /** Gives a name a value. The names in `[a, b]` get its items, those in `{app, label: b}` its fields. */
   private assign(name: string, at: number, value: Value, adds = false): void {
+    if (/^[[{]/.test(name)) {
+      for (const [index, one] of listed(name.slice(1, closing(name))).entries()) {
+        const [, key, own = key] = /^([\w$]+)(?: ?: ?([\w$]+))?/.exec(one) ?? [];
+        const item = name.startsWith('[') ? index : { key };
+        if (key) this.assign(own, at, value.code || value.parts || value.list ? { code: '', at: value.at, parts: [value], item } : value);
+      }
+      return;
+    }
     const key = this.key(name);
     const known = this.assigned.get(key);
     if (known) known.push({ at, value, adds });
@@ -569,8 +578,7 @@ export class ScriptValues {
         const end = match.index - walked[0].length;
         const item: Value = { code: this.ownerAt(end), at: match.index - 1, item: 'any' };
         block.walks = item;
-        if (params[0].startsWith('[')) this.assignItems(params[0].slice(1, -1), block.start, item);
-        else this.assign(params[0], block.start, item);
+        this.assign(params[0], block.start, item);
       }
     }
     const branches = new Map<number, number>();
@@ -588,7 +596,6 @@ export class ScriptValues {
     }
     const valueAfter = (match: RegExpExecArray): Value => ({ code: this.expressionAt(match.index + match[0].length), at: match.index });
     for (const match of code.matchAll(JAVASCRIPT_SET)) this.assign(match[1], match.index, valueAfter(match));
-    for (const match of code.matchAll(JAVASCRIPT_SET_ITEMS)) this.assignItems(match[1], match.index, valueAfter(match));
     for (const match of code.matchAll(JAVASCRIPT_ADD)) {
       const value = valueAfter(match);
       // `push(a, b)` adds the items, `extend(list)` what is in the list.
@@ -599,8 +606,7 @@ export class ScriptValues {
       const item: Value = { ...valueAfter(match), item: 'any' };
       const loop = loops.get(match.index);
       if (loop) loop.walks = item;
-      if (match[1]) this.assign(match[1], match.index, item);
-      else this.assignItems(match[2], match.index, item);
+      this.assign(match[1], match.index, item);
     }
   }
 }

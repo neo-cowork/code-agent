@@ -42,6 +42,8 @@ const WRITES_JSON = /^(?:stringify|dumps)$/;
 const PATH_MODULE = /(?:^|\.)path$|^posixpath$|^File$/;
 /** `open(path).read()`, `readFileSync(path)`: what is in a file. */
 const READS_FILE = /^(?:read|readlines|read_text|read_bytes|readFile|readFileSync|binread|contentsOfFile)$/;
+/** What a process or a file is read or written through is the same thing under another name. */
+const HANDLE = /^(?:std(?:in|out|err)|buffer|raw|fileHandleFor\w+)$/;
 const STANDARD_INPUT = /(?:^|[.$])(?:stdin|STDIN)$/;
 const PERL_FILE_MODE = /^[<>+|-]*(?::.*)?$/s;
 
@@ -197,14 +199,14 @@ export class ProgramValues extends ScriptValues {
   }
 
   /** The same expression at the same place gets the same mark. One that means the same everywhere has no place. */
-  private unknown(text: string, at: number, place = at): Value {
+  private unknown(text: string, at: number, place: number | string = at): Value {
     const key = `${place} ${text}`;
     let mark = this.marks.get(key);
     if (!mark) {
       const name = `${MARK}${this.marks.size}${MARK}`;
       mark = this.known(name, 0).code;
       this.marks.set(key, mark);
-      this.sources.set(name, { code: text, at });
+      this.sources.set(name, { code: text, at, list: typeof place === 'string' ? [this.known(place, 0)] : undefined });
     }
     return { code: mark, at: 0 };
   }
@@ -236,7 +238,8 @@ export class ProgramValues extends ScriptValues {
     return handler ? this.returns(handler) : [];
   }
 
-  protected override pick(list: Value, item: number | 'any'): Value[] {
+  protected override pick(list: Value, item: NonNullable<Value['item']>): Value[] {
+    if (typeof item === 'object') return this.field([list], item.key, 0);
     if (this.text(list.code) !== undefined) return [list]; // The lines of a text, or a part of something unknown.
     return list.code.startsWith('{') ? this.fields(list).map(({ value }) => value) : super.pick(list, item);
   }
@@ -298,9 +301,8 @@ export class ProgramValues extends ScriptValues {
     return this.each(owners, (owner) => {
       const text = this.text(owner.code);
       if (text === undefined) return this.each(this.fields(owner), (one) => (one.key === key ? this.follow(one.value, depth + 1) : []));
-      const source = this.sources.get(text);
-      if (source && !source.list?.some(({ code }) => this.text(code) === key)) source.list = [...source.list ?? [], this.known(key, 0)];
-      return [owner];
+      // A field of something unknown remembers which one it is, and is told apart from the others.
+      return [this.sources.has(text) && !HANDLE.test(key) ? this.unknown(owner.code, 0, key) : owner];
     });
   }
 

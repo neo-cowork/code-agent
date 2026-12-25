@@ -55,6 +55,9 @@ const forms = (app: string): Record<string, Form[]> => {
   const py = (...body: string[]) => lines(
     inFile('lib.py', 'import subprocess', `NAMES=["${app}"]`, 'def tell(app):', `    subprocess.run(["osascript","-e",f'tell application "{app}" to activate'])`, 'if __name__ == "__main__":', `    tell("${app}")`),
     inFile('main.py', ...body), 'python3 main.py');
+  const js = (...body: string[]) => lines("node - <<'E'", 'const { execFileSync } = require("node:child_process");', 'const run = (app) => execFileSync("osascript", ["-e", "quit app " + JSON.stringify(app)]);', ...body, 'E');
+  const python = (...body: string[]) => lines("python3 - <<'E'", 'import subprocess', 'def run(app):', `    subprocess.run(["osascript","-e",f'quit app "{app}"'])`, ...body, 'E');
+  const both = (name: string, make: (reached: string, other: string) => string): Form[] => [[name, true, make(app, 'Notes')], [`NOT ${name}`, false, make('Notes', app)]];
   return {
     'copies': [
       ['cp then run', true, `echo '${tell}' > a.applescript; cp a.applescript b.applescript; osascript b.applescript`],
@@ -405,6 +408,34 @@ const forms = (app: string): Record<string, Form[]> => {
       ['NOT ruby second word', false, lines(inFile('a.rb', 'puts ARGV[1]; system("osascript", "-e", ARGV[0])'), `ruby a.rb beep '${tell}'`)],
       ['NOT node third word', false, lines(inFile('a.js', 'console.log(process.argv[3]); require("child_process").execFileSync("osascript",["-e",process.argv[2]])'), `node a.js beep '${tell}'`)],
       ['NOT a loop that is no loop', false, `for i in a > b; do echo "${app}"; done`],
+    ],
+    'values that reach the name, and values that do not': [
+      ...both('map get', (a, b) => js(`const APPS = new Map([["x", "${a}"]]); const LABELS = new Map([["y", "${b}"]]);`, 'run(APPS.get("x")); console.log(LABELS.get("y"));')),
+      ...both('map get, unknown key', (a, b) => js(`const APPS = new Map([["x", "${a}"]]); const LABELS = new Map([["y", "${b}"]]);`, 'run(APPS.get(process.argv[2])); console.log(LABELS);')),
+      ...both('destructured loop', (a, b) => js(`const list = [{ appName: "${a}", label: "${b}" }];`, 'for (const { appName, label } of list) { run(appName); console.log(label); }')),
+      ...both('destructured parameter', (a, b) => js('function quit({ appName }) { run(appName); }', `quit({ appName: "${a}", label: "${b}" });`)),
+      ...both('field of a returned object', (a, b) => js(`function pick() { return { appName: "${a}", label: "${b}" }; }`, 'const found = pick(); run(found.appName); console.log(found.label);')),
+      ...both('list from a function', (a, b) => js(`const APPS = new Map([["x", "${a}"]]); const OTHER = ["${b}"];`, 'function launched(ids) { return ids.flatMap((id) => { const appName = APPS.get(id); return [{ id, appName }]; }); }', 'function quitAll(list) { for (const { appName } of list) run(appName); }', 'console.log(OTHER); quitAll(launched(["x"]));')),
+      ...both('list from a function, inline', (a, b) => js(`const APPS = new Map([["x", "${a}"]]); const OTHER = ["${b}"];`, 'function launched(ids) { return ids.map((id) => ({ id, appName: APPS.get(id) })); }', 'const apps = launched(["x"]); console.log(OTHER); for (const app of apps) run(app.appName);')),
+      ...both('forEach', (a, b) => js(`["${a}"].forEach((app) => run(app)); console.log("${b}");`)),
+      ...both('Object.values', (a, b) => js(`const APPS = { x: "${a}" }; const O = { y: "${b}" };`, 'for (const app of Object.values(APPS)) run(app); console.log(O);')),
+      ...both('Object.entries', (a, b) => js(`const APPS = { x: "${a}" }; const O = { y: "${b}" };`, 'for (const [key, app] of Object.entries(APPS)) run(app); console.log(O);')),
+      ...both('python dict get', (a, b) => python(`APPS = {"x": "${a}"}`, `LABELS = {"y": "${b}"}`, 'run(APPS.get("x"))', 'print(LABELS)')),
+      ...both('python items', (a, b) => python(`APPS = {"x": "${a}"}`, `LABELS = {"y": "${b}"}`, 'for key, app in APPS.items():', '    run(app)', 'print(LABELS)')),
+      ...both('python list of dicts', (a, b) => python(`rows = [{"app": "${a}", "label": "${b}"}]`, 'for row in rows:', '    run(row["app"])', '    print(row["label"])')),
+      ...both('python tuple rows', (a, b) => python(`rows = [("${a}", "${b}")]`, 'for app, label in rows:', '    run(app)', '    print(label)')),
+      ...both('python returned dict', (a, b) => python('def pick():', `    return {"app": "${a}", "label": "${b}"}`, 'found = pick()', 'run(found["app"])', 'print(found["label"])')),
+      ...both('python class field', (a, b) => python('class Job:', '    def __init__(self, app, label):', '        self.app = app', '        self.label = label', '    def go(self):', '        run(self.app)', `Job("${a}", "${b}").go()`)),
+      ...both('python comprehension', (a, b) => python(`names = ["${a}"]`, `other = ["${b}"]`, '[run(name) for name in names]', 'print(other)')),
+      ...both('fields of a JSON file', (a, b) => lines(`echo '{"app":"${a}","label":"${b}"}' > a.json`, js('const { app, label } = JSON.parse(require("fs").readFileSync("a.json", "utf8")); run(app); console.log(label);'))),
+      ...both('one key of a JSON file, then the other', (a, b) => lines(`echo '{"app":"${a}","label":"${b}"}' > a.json`, js('const d = JSON.parse(require("fs").readFileSync("a.json", "utf8")); run(d.app); console.log(d.label);'))),
+      ...both('python, one key of a JSON file, then the other', (a, b) => lines(`echo '{"app":"${a}","label":"${b}"}' > a.json`, python('import json', 'd = json.load(open("a.json"))', 'run(d["app"])', 'print(d["label"])'))),
+      ...both('python, keys inside keys of a JSON file', (a, b) => lines(`echo '{"job":{"app":"${a}"},"label":"${b}"}' > a.json`, python('import json', 'd = json.load(open("a.json"))', 'run(d["job"]["app"])', 'print(d["label"])'))),
+      ...both('a field by another name', (a, b) => js(`const { app: name, label } = { app: "${a}", label: "${b}" };`, 'run(name); console.log(label);')),
+      ...both('pairs in a callback', (a, b) => js(`Object.entries({ x: "${a}" }).forEach(([key, app]) => run(app)); console.log("${b}");`)),
+      ...both('records in a callback', (a, b) => js(`[{ app: "${a}", label: "${b}" }].map(({ app, label }) => { console.log(label); return run(app); });`)),
+      ...both('JavaScript for Automation', (a, b) => `osascript -l JavaScript -e 'const { app, label } = { app: "${a}", label: "${b}" }; console.log(label); Application(app).activate()'`),
+      ...both('js class field', (a, b) => js('class Job { constructor(app, label) { this.app = app; this.label = label; } go() { run(this.app); } }', `new Job("${a}", "${b}").go();`)),
     ],
   };
 };
