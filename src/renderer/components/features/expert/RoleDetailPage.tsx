@@ -152,12 +152,13 @@ const RecommendedConnectors: React.FC<{ connectors?: RoleRecommendedConnector[] 
       <ul data-testid="role-recommended-connectors" className="space-y-2">
         {connectors.map((connector) => {
           const connected = connectedIds.has(connector.id);
+          const displayLabel = connectorDisplayName(connector.id, language, [
+            { id: connector.id, label: connector.label },
+          ]);
           return (
             <li key={connector.id} className="rounded border border-zinc-800 bg-zinc-900/40 px-3 py-2">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-sm text-zinc-100">
-                  {connectorDisplayName(connector.id, language, [{ id: connector.id, label: connector.label }])}
-                </span>
+                <span className="text-sm text-zinc-100">{displayLabel}</span>
                 <span className={`rounded px-1.5 py-0.5 text-[10px] ${connector.level === 'core' ? 'bg-emerald-500/15 text-badge-success' : 'bg-zinc-700/60 text-zinc-300'}`}>
                   {connector.level === 'core' ? skillsText.connectorCore : skillsText.connectorOptional}
                 </span>
