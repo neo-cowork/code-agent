@@ -13,6 +13,7 @@ import { isScheduleTaskChatIntent } from '../../../app/scheduleTaskChatIntent';
 import { isScheduledTaskInventoryTurn } from '../../../app/scheduledTaskInventoryIntent';
 import { isRoleProactivityChatIntent } from '../../../app/roleProactivityChatIntent';
 import { isSettingsChatIntent } from '../../../app/settingsChatIntent';
+import { sessionAsksToWorkAlone } from '../../../app/sessionCommandCenterBrain';
 import { hasProtocolTool } from '../../../tools/protocolToolRegistration';
 
 const logger = createLogger('ContextAssembly');
@@ -225,9 +226,10 @@ export function getDeferredToolsToPreloadForTurn(
     tools.add('Append');
   }
 
+  const effectiveForeground = runtime.foregroundToolFace && !sessionAsksToWorkAlone(userText, priorMessages);
   const denied = new Set((runtime.deniedToolNames ?? []).map((name) => resolveToolAlias(name).toLowerCase()));
   return (resolveTurnToolFace({
-    baseToolNames: [...tools], prompt: runtime.turn.runUserPrompt || userText, foreground: runtime.foregroundToolFace,
+    baseToolNames: [...tools], prompt: runtime.turn.runUserPrompt || userText, foreground: effectiveForeground,
     declaredToolNames: runtime.agentId ? resolveAgent(runtime.agentId)?.tools : undefined,
     turnExtraToolNames: runtime.agentId ? runtime.allowedToolNames : undefined,
     hardBoundary: (name) => !denied.has(resolveToolAlias(name).toLowerCase()),
