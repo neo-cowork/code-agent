@@ -381,8 +381,11 @@ class ScriptFinder {
     const typed = shell.peekInput();
     // What it works out in a way that cannot be followed is made from the strings that can reach it, and from the files they name.
     const isName = (name: string) => name.length < MAX_NAME && !/^-?$|\n/.test(name);
-    const made = (from: string[], texts: Text[], key?: string) => shell.unknown(from, [...texts, ...from.filter(isName).slice(0, MAX_NAMES).flatMap((file) => shell.readFile(file))], key);
-    const fill = (value: string) => this.fill(value, shell, typed).replace(UNKNOWN_IN_PROGRAM, (mark) => made(madeFrom(mark), [typed], `${text}${mark}`));
+    const made = (from: string[], files: string[], texts: Text[], key?: string) => shell.unknown(from, [...texts, ...files.filter(isName).slice(0, MAX_NAMES).flatMap((file) => shell.readFile(file))], key);
+    const fill = (value: string) => this.fill(value, shell, typed).replace(UNKNOWN_IN_PROGRAM, (mark) => {
+      const from = madeFrom(mark);
+      return made(from.strings, from.strings.filter((one) => !from.keys.has(one)), [typed], `${text}${mark}`);
+    });
     const outputs: Text[] = [];
     this.add(eventKitTargets(code));
     this.addApps(apps.map(fill));
@@ -398,7 +401,7 @@ class ScriptFinder {
     const printed = prints && once(() => fill(prints()));
     if (printed && outputs.length === 0) return printed;
     // What it prints can hold any script that is written in it, and what its commands print.
-    return made(strings.filter((one) => addressesIn(one).length > 0), [typed, ...(printed ? [printed] : []), ...outputs]);
+    return made(strings.filter((one) => addressesIn(one).length > 0), [], [typed, ...(printed ? [printed] : []), ...outputs]);
   }
 
   /** A file of its own that a program loads: `import x from './x.mjs'`, `import x`, `require_relative 'x'`. */

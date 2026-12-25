@@ -160,7 +160,7 @@ function fromJavaScript(source: string, strings: string[], outside: Map<string, 
     .replace(/\bclass ([\w$]+)([^{]{0,200}\{)([^}]{0,2000}?)\bconstructor ?\(/g, 'class $1$2$3function $1(')
     .replace(/(?<=[\n;{},] ?(?:static )?)(?!(?:if|for|while|switch|catch|function|return)\b)([\w$]+) ?(\([^()]{0,400}\)) ?\{/g, 'function $1$2 {')
     .replace(/(\bfunction\b ?[\w$]* ?)?\(([^()]{0,400})\)(?= ?(?:=>|\{))/g, (whole, named: string | undefined, params: string) => (
-      params.includes('=') ? `${named ?? ''}(${params.replace(/ ?= ?/g, ': ')})` : whole));
+      params.includes('=') ? `${named ?? ''}(${split(params, ',').map((param) => param.replace(/^( ?[\w$]+) ?= ?/, '$1: ')).join(',')})` : whole));
   const named = (names: string, module: string) => {
     for (const item of names.split(',')) {
       const [, name, own] = /^([\w$]+)(?: ?(?:as|:) ?([\w$]+))?$/.exec(item.trim()) ?? [];

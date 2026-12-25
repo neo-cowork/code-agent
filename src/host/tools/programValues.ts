@@ -42,6 +42,8 @@ const WRITES_JSON = /^(?:stringify|dumps)$/;
 const PATH_MODULE = /(?:^|\.)path$|^posixpath$|^File$/;
 /** `open(path).read()`, `readFileSync(path)`: what is in a file. */
 const READS_FILE = /^(?:read|readlines|read_text|read_bytes|readFile|readFileSync|binread|contentsOfFile)$/;
+/** `a["b"]`, `a.get("b")`, `os.getenv("B")`. */
+const BEFORE_KEY = /(?:[\w$)\]] ?\[|(?:\. ?(?:get|fetch)|\bgetenv) ?\() ?$/;
 /** What a process or a file is read or written through is the same thing under another name. */
 const HANDLE = /^(?:std(?:in|out|err)|buffer|raw|fileHandleFor\w+)$/;
 const STANDARD_INPUT = /(?:^|[.$])(?:stdin|STDIN)$/;
@@ -211,26 +213,35 @@ export class ProgramValues extends ScriptValues {
     return { code: mark, at: 0 };
   }
 
-  /** The strings an unknown value can be made of: those in its expression, those its names were given, and the keys it is asked for. */
-  madeFrom(mark: string): string[] {
+  /**
+   * The strings an unknown value can be made of: those in its expression, those its names were given, and the keys it
+   * is asked for. A key can name what is meant in a file, but no file.
+   */
+  madeFrom(mark: string): { strings: string[]; keys: Set<string> } {
     const found = new Set<string>();
+    const keys = new Set<string>();
     const seen = new Set<string>();
     const look = ({ code, at, parts = [], list = [] }: Value) => {
       for (const value of [...parts, ...list]) look(value);
-      for (const [name] of code.matchAll(/"\d+"|[A-Za-z_$][\w$]*/g)) {
+      for (const { 0: name, index } of code.matchAll(/"\d+"|[A-Za-z_$][\w$]*/g)) {
         const text = this.text(name);
         const source = text === undefined ? undefined : this.sources.get(text);
         if (text !== undefined && !source) for (const one of [text, ...[...text.matchAll(READS_FROM)].map(([, file]) => file)]) found.add(one);
+        if (text !== undefined && BEFORE_KEY.test(code.slice(Math.max(0, index - 20), index))) keys.add(text);
         const key = `${at} ${name}`;
         if (seen.size >= MAX_SOURCES || seen.has(key)) continue;
         seen.add(key);
-        if (source) look(source);
+        if (source) from(source);
         else if (text === undefined) for (const value of [...this.reaching(name, at, 0), ...this.returnsOf(name)]) look(value);
       }
     };
+    const from = (source: Value) => {
+      for (const { code } of source.list ?? []) keys.add(this.text(code) ?? '');
+      look(source);
+    };
     const source = this.sources.get(mark);
-    if (source) look(source);
-    return [...found];
+    if (source) from(source);
+    return { strings: [...found], keys };
   }
 
   private returnsOf(name: string): Value[] {

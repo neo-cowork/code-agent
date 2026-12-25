@@ -436,6 +436,19 @@ const forms = (app: string): Record<string, Form[]> => {
       ...both('records in a callback', (a, b) => js(`[{ app: "${a}", label: "${b}" }].map(({ app, label }) => { console.log(label); return run(app); });`)),
       ...both('JavaScript for Automation', (a, b) => `osascript -l JavaScript -e 'const { app, label } = { app: "${a}", label: "${b}" }; console.log(label); Application(app).activate()'`),
       ...both('js class field', (a, b) => js('class Job { constructor(app, label) { this.app = app; this.label = label; } go() { run(this.app); } }', `new Job("${a}", "${b}").go();`)),
+      ...both('a record in a record', (a, b) => js(`const { job: { app }, label } = { job: { app: "${a}" }, label: "${b}" };`, 'run(app); console.log(label);')),
+      ...both('a list in a record', (a, b) => js(`const { apps: [app], label } = { apps: ["${a}"], label: "${b}" };`, 'run(app); console.log(label);')),
+      ...both('a value when none is given', (a, b) => js(`function quit({ app = "${a}", label = "${b}" } = {}) { console.log(label); run(app); }`, 'quit();')),
+      ...both('text run by exec', (a, b) => python(`source = 'run("${a}")'`, `label = 'run("${b}")'`, `exec('import subprocess\\ndef run(app):\\n    subprocess.run(["osascript", "-e", f"quit app \\\\"{app}\\\\""])\\n' + source)`, 'print(label)')),
+      ...both('a file run by exec', (a, b) => lines(`echo 'import subprocess; subprocess.run(["osascript", "-e", "quit app \\"${a}\\""])  # ${b}' > job.py`, `python3 -c 'exec(open("job.py").read())'`)),
+      ...both('a file run by run_path', (a, b) => lines(`echo 'import subprocess; subprocess.run(["osascript", "-e", "quit app \\"${a}\\""])  # ${b}' > job.py`, `python3 -c 'import runpy; runpy.run_path("job.py")'`)),
+      ...both('text run by eval', (a, b) => js(`const source = 'require("child_process").execFileSync("osascript", ["-e", "quit app \\\\"${a}\\\\""])'; const label = '${b}';`, 'eval(source); console.log(label);')),
+      ...both('ruby text run by eval', (a, b) => lines(`cat > job.rb <<'RB'`, `source = 'system("osascript", "-e", "quit app \\\\"${a}\\\\"")'`, `label = '${b}'`, 'eval(source)', 'puts label', 'RB', 'ruby job.rb')),
+      ...both('a program written by echo', (a, b) => lines(`echo 'import subprocess; subprocess.run(["osascript", "-e", "quit app \\"${a}\\""])  # ${b}' > job.py`, 'python3 job.py')),
+      ...both('a program written by printf %b', (a, b) => lines(`printf '%b' 'import subprocess\\nsubprocess.run(["osascript", "-e", "quit app \\"${a}\\""])  # ${b}' > job.py`, 'python3 job.py')),
+      ...both('a parameter that has a value of its own', (a, b) => js(`function quit(app = "${a}", label = "${b}") { console.log(label); run(app); }`, 'quit();')),
+      ...both('python, a parameter that has a value of its own', (a, b) => python(`def quit(app="${a}", label="${b}"):`, '    print(label)', '    run(app)', 'quit()')),
+      ...both('records in records of a loop', (a, b) => js(`for (const { job: { app }, label } of [{ job: { app: "${a}" }, label: "${b}" }]) { console.log(label); run(app); }`)),
     ],
   };
 };
@@ -480,6 +493,63 @@ it('a folder with credentials is not listed before approval, one next to it is',
   for (const folder of ['~/.ssh', 'link', '.ssh', 'jobs/../.ssh']) expect(await blockedApp(`osascript ${folder}/*.applescript`), folder).toBeUndefined();
   expect(list).not.toHaveBeenCalled();
   expect(await blockedApp('osascript ~/jobs/*.applescript')).toBe('mail');
+});
+
+describe('a program in a file, however it was written there', () => {
+  const single = (text: string) => `'${text.replaceAll("'", `'\\''`)}'`;
+  const double = (text: string) => `"${text.replace(/[\\"$`]/g, '\\$&')}"`;
+  const programs: Record<string, [string, Array<(app: string) => string[]>]> = {
+    py: ['python3', [
+      (app) => ['import subprocess', `subprocess.run(["osascript", "-e", "quit app \\"${app}\\""])`],
+      (app) => ['import subprocess', `subprocess.run(['osascript', '-e', 'quit app "${app}"'])`],
+      (app) => ['import os', `os.system("osascript -e 'quit app \\"${app}\\"'")`],
+      (app) => ['import os', `os.system('osascript -e \\'quit app "${app}"\\'')`],
+      (app) => ['import subprocess', `subprocess.run(["osascript", "-e", """quit app "${app}" """])`]]],
+    js: ['node', [
+      (app) => [`require("child_process").execFileSync("osascript", ["-e", "quit app \\"${app}\\""]);`],
+      (app) => [`require('child_process').execSync('osascript -e \\'quit app "${app}"\\'');`],
+      (app) => [`require("child_process").execSync(\`osascript -e 'quit app "${app}"'\`);`]]],
+    rb: ['ruby', [
+      (app) => [`system("osascript", "-e", "quit app \\"${app}\\"")`],
+      (app) => [`system('osascript', '-e', 'quit app "${app}"')`],
+      (app) => [`system %q{osascript -e 'quit app "${app}"'}`]]],
+    sh: ['sh', [
+      (app) => [`osascript -e "quit app \\"${app}\\""`],
+      (app) => [`osascript -e 'quit app "${app}"'`],
+      (app) => [`osascript <<X`, `quit app "${app}"`, 'X']]],
+    scpt: ['osascript', [(app) => [`quit app "${app}"`]]],
+  };
+  const writers: Record<string, (lines: string[], file: string) => string> = {
+    'echo single': (text, file) => text.map((line, index) => `echo ${single(line)} >${index ? '>' : ''} ${file}`).join('; '),
+    'echo double': (text, file) => text.map((line, index) => `echo ${double(line)} >${index ? '>' : ''} ${file}`).join('\n'),
+    'echo one text': (text, file) => `echo ${single(text.join('\n'))} > ${file}`,
+    'echo group': (text, file) => `{ ${text.map((line) => `echo ${single(line)}`).join('; ')}; } > ${file}`,
+    'printf lines': (text, file) => `printf '%s\\n' ${text.map(single).join(' ')} > ${file}`,
+    'printf format': (text, file) => `printf ${single(text.join('\n').replaceAll('\\', '\\\\').replaceAll('%', '%%').replaceAll('\n', '\\n'))} > ${file}`,
+    'heredoc': (text, file) => `cat > ${file} <<'EOF'\n${text.join('\n')}\nEOF`,
+    'open heredoc': (text, file) => `cat <<EOF > ${file}\n${text.join('\n').replace(/[\\$`]/g, '\\$&')}\nEOF`,
+    'tee': (text, file) => `tee ${file} > /dev/null <<'EOF'\n${text.join('\n')}\nEOF`,
+    'here string': (text, file) => `cat <<< ${single(text.join('\n'))} > ${file}`,
+    'python writes': (text, file) => `python3 -c ${single(`open("${file}", "w").write(${JSON.stringify(text.join('\n'))})`)}`,
+    'node writes': (text, file) => `node -e ${single(`require("fs").writeFileSync("${file}", ${JSON.stringify(text.join('\n'))})`)}`,
+  };
+
+  it.each(Object.keys(writers))('%s', async (writer) => {
+    for (const [ending, [runner, texts]] of Object.entries(programs)) {
+      for (const [index, make] of texts.entries()) {
+        const run = (app: string) => `${writers[writer](make(app), `job.${ending}`)}\n${runner} job.${ending}`;
+        expect(await blockedApp(run('提醒事项')), `${ending} ${index}`).toBe('reminders');
+        expect(await blockedApp(`${run('Notes')}\necho '提醒事项'`), `${ending} ${index}`).toBeUndefined();
+      }
+    }
+  });
+});
+
+it('the name of a variable or a key is not the name of a file', async () => {
+  for (const name of ['X', 'app']) writeFileSync(join(cwd, name), 'tell application "Mail" to activate');
+  const run = (app: string) => `python3 -c 'import json, os, subprocess; subprocess.run(["osascript", "-e", "quit app \\"%s\\"" % ${app}])'`;
+  for (const app of ['os.environ["X"]', 'os.environ.get("X")', 'os.getenv("X")', 'json.load(open("none.json"))["app"]']) expect(await blockedApp(run(app)), app).toBeUndefined();
+  expect(await blockedApp(run('load("X")'))).toBe('mail');
 });
 
 it('what was found counts when a later part cannot be read', async () => {

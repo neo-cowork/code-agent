@@ -5,6 +5,9 @@ const ESCAPES: Readonly<Record<string, string>> = { n: '\n', t: '\t', r: '\r', a
 export const unescape = (text: string): string => text.replace(/\\(?:0?([0-7]{1,3})|x([\da-fA-F]{1,2})|([ntrabfveE\\"']))/g, (_whole, octal: string | undefined, hex: string | undefined, letter: string) => (
   octal ? String.fromCharCode(parseInt(octal, 8)) : hex ? String.fromCharCode(parseInt(hex, 16)) : ESCAPES[letter]));
 
+/** `echo` and `%b` leave a backslash in front of a quote where it is; the format of `printf` does not. */
+const unescapeWords = (text: string): string => unescape(text.replace(/\\([\\"'])/g, (pair: string, letter: string) => (letter === '\\' ? pair : `\\\\${letter}`)));
+
 const splitLines = (text: string): string[] => text.split(/(?<=\n)/);
 
 // ---------------------------------------------------------------------------
@@ -295,7 +298,7 @@ export function printed([format = '', ...words]: string[]): string {
       else {
         const word = words[used] ?? '';
         used += 1;
-        texts.push(piece.endsWith('b') ? unescape(word) : piece.endsWith('q') ? `'${word.replaceAll("'", "'\\''")}'` : word);
+        texts.push(piece.endsWith('b') ? unescapeWords(word) : piece.endsWith('q') ? `'${word.replaceAll("'", "'\\''")}'` : word);
       }
     }
     if (used === before) break;
@@ -308,7 +311,7 @@ function echoed(args: string[]): string {
   const options = args.slice(0, from < 0 ? args.length : from).join('');
   const text = from < 0 ? '' : args.slice(from).join(' ');
   // `echo` of zsh and sh reads `\n` as a line end, the one of bash only with -e.
-  return `${options.includes('E') ? text : unescape(text)}${options.includes('n') ? '' : '\n'}`;
+  return `${options.includes('E') ? text : unescapeWords(text)}${options.includes('n') ? '' : '\n'}`;
 }
 
 const filesOf = (args: string[]): string[] => args.filter((arg) => !/^-./.test(arg));

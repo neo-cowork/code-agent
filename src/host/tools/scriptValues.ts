@@ -41,9 +41,9 @@ const APPLESCRIPT_PROPERTY = new RegExp(`\\bproperty ${NAME} ?: ?`, 'gi');
 const APPLESCRIPT_COPY = new RegExp(`\\bcopy ([^\\n]{1,200}?) to ${NAME}`, 'gi');
 const APPLESCRIPT_WALK = /\brepeat with (\w+) in /gi;
 const APPLESCRIPT_HANDLER = /^ ?(?:on|to) (\w+) ?(?:\(([^)]*)\)|\{([^}]*)\}|(\w+))? ?$/i;
-const JAVASCRIPT_SET = /(?<![\w.$])([\w$]+|\[[\w$, ]{1,200}\]|\{[\w$,: ]{1,200}\}) ?=(?![=>])\s?/g;
+const JAVASCRIPT_SET = /(?<![\w.$])([\w$]+|\[[\w$,:="[\]{} ]{1,200}\]|\{[\w$,:="[\]{} ]{1,200}\}) ?=(?![=>])\s?/g;
 const JAVASCRIPT_ADD = /(?<![\w.$])([\w$]+) ?(?:\+= ?|\. ?(append|push|extend) ?(?=\())/g;
-const JAVASCRIPT_WALK = /\bfor ?\((?:(?:const|let|var) )?([\w$]+|\[[\w$, ]{1,200}\]|\{[\w$,: ]{1,200}\}) of /g;
+const JAVASCRIPT_WALK = /\bfor ?\((?:(?:const|let|var) )?([\w$]+|\[[\w$,:="[\]{} ]{1,200}\]|\{[\w$,:="[\]{} ]{1,200}\}) of /g;
 const JAVASCRIPT_FUNCTION = /\bfunction\b ?([\w$]*) ?\(([^()]{0,400})\)\s?(?=\{)|(?:\(([^()]{0,400})\)|(?<![\w$])([\w$]+)) ?=>\s?/g;
 const JAVASCRIPT_CONTROL = /\b(?:(if|for|while|switch|catch) ?\(|else\b\s?(?!if\b))/g;
 const WALKS_LIST = /\. ?(?:forEach|map|flatMap|filter|some|every|find|each\w*|flat_map|select) ?\($/;
@@ -449,13 +449,17 @@ export class ScriptValues {
     return block;
   }
 
-  /** Gives a name a value. The names in `[a, b]` get its items, those in `{app, label: b}` its fields. */
+  /** Gives a name a value. The names in `[a, b]` get its items, those in `{app, label: b, c = "x"}` its fields. */
   private assign(name: string, at: number, value: Value, adds = false): void {
     if (/^[[{]/.test(name)) {
       for (const [index, one] of listed(name.slice(1, closing(name))).entries()) {
-        const [, key, own = key] = /^([\w$]+)(?: ?: ?([\w$]+))?/.exec(one) ?? [];
-        const item = name.startsWith('[') ? index : { key };
-        if (key) this.assign(own, at, value.code || value.parts || value.list ? { code: '', at: value.at, parts: [value], item } : value);
+        const isList = name.startsWith('[');
+        const [target, ...fallback] = split(one, '=');
+        const [, key, own = isList ? target.trim() : key] = (isList ? undefined : /^ ?([\w$]+)(?: ?: ?(.+))?/s.exec(target)) ?? [];
+        if (!own || !/^[\w$[{]/.test(own)) continue;
+        const item = isList ? index : { key };
+        this.assign(own.trim(), at, value.code || value.parts || value.list ? { code: '', at: value.at, parts: [value], item } : value);
+        if (fallback.length > 0) this.assign(own.trim(), at, { code: fallback.join('='), at });
       }
       return;
     }
@@ -477,6 +481,7 @@ export class ScriptValues {
 
   private addHandler(name: string, block: Block, body: number, params: string[], given: string[]): Handler {
     const handler = { block, body, params: params.map((param) => {
+      if (/^[[{]/.test(param)) return { label: undefined, name: param, fallback: param.slice(closing(param) + 1).replace(/^ ?=/, '') };
       const [, label, own = param, fallback = ''] = PARAMETER.exec(param) ?? [];
       return { label, name: own, fallback };
     }) };
@@ -497,7 +502,7 @@ export class ScriptValues {
       const isDefinition = /(?:^|\n) ?(?:on|to) $|\bfunction $/i.test(this.code.slice(Math.max(0, match.index - 12), match.index));
       if (!handler || close === undefined || isDefinition) continue;
       handler.block.calls.push(match.index);
-      const args = split(this.code.slice(open + 1, Math.min(close, open + MAX_EXPRESSION_CHARS)), ',').map((arg) => arg.trim());
+      const args = listed(this.code.slice(open + 1, Math.min(close, open + MAX_EXPRESSION_CHARS)));
       const placed = this.syntax === 'program' ? args.filter((arg) => !LABEL.test(arg)) : args;
       handler.params.forEach(({ label, name, fallback }, index) => {
         const named = placed.length === args.length ? undefined : args.find((arg) => {

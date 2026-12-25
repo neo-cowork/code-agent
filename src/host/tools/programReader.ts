@@ -21,7 +21,7 @@ interface ProgramReading {
   prints?: () => string;
   strings: string[];
   /** The strings that an unknown value in any of these can be made of. */
-  madeFrom: (mark: string) => string[];
+  madeFrom: ProgramValues['madeFrom'];
 }
 
 interface Given {
@@ -129,15 +129,20 @@ const RUNNERS: Record<ProgramLanguage, Runner[]> = {
     { calls: /^asyncio\.(?:subprocess\.)?create_subprocess_(?:exec|shell)$/, from: 0, to: Infinity },
     { calls: /^os\.(?:exec[lv]p?e?|posix_spawnp?)$/, from: 0, to: Infinity, argv0: true },
     { calls: /^os\.spawn[lv]p?e?$/, from: 1, to: Infinity, argv0: true },
+    // Text or a file that is run as a program of its own.
+    { calls: /^(?:exec|eval)$/, from: 0, to: 1, program: 'python3 -c' },
+    { calls: /^runpy\.run_path$/, from: 0, to: 1, program: 'python3' },
   ],
   javascript: [
     { calls: /^\$$/, from: 0, to: 1 }, // zx: $`...`
     { calls: /^(?:child_process|shelljs)\.exec(?:Sync)?$|^execa\.execaCommand(?:Sync)?$/, from: 0, to: 1 },
+    { calls: /^eval$|^vm\.run(?:Script|In\w+)$/, from: 0, to: 1, program: 'node -e' },
     { calls: /^child_process\.(?:execFile|spawn)(?:Sync)?$|^cross_spawn(?:\.\w+)?$|^execa(?:\.(?:execa|sync|execaSync))?$/, from: 0, to: 2 },
   ],
   ruby: [
     { calls: /^(?:(?:Kernel|Process)\.)?(?:system|exec|spawn)$|^\$shell$|^(?:Open3\.\w+|PTY\.spawn)$/, from: 0, to: Infinity },
     { calls: /^IO\.popen$/, from: 0, to: 1 },
+    { calls: /^eval$/, from: 0, to: 1, program: 'ruby -e' },
   ],
   perl: [
     { calls: /^(?:CORE\.)?(?:system|exec|\$shell)$/, from: 0, to: Infinity },
@@ -159,6 +164,7 @@ const PRINTS = /^(?:print|puts|say|printf|console\.(?:log|info)|(?:sys|process)\
 const WRITES_FILE = /(?:^|\.)(?:writeFile|appendFile|outputFile)(?:Sync)?$|^(?:File|IO)\.(?:bin)?write$/;
 const WRITES = /\.(?:write|write_text|write_bytes|writelines|puts|print|end|communicate)$/;
 const CALL_NAME = /^(?:run|call|check_\w+|Popen|get\w*output|system|popen\w*|spawn\w*|exec\w*|posix_spawnp?|create_subprocess_\w+|\$shell|capture\w*|pipeline\w*|open[23]?|sync|launchedProcess|app|SBApplication|\w*[wW]ithBundleIdentifier_?|NSAppleScript|OSAScript|initWithSource\w*|(?:write|append|output)File(?:Sync)?|write\w*|binwrite|puts|print|end|communicate|createFile|\$|osascript|execute|execString|AppleScript|runApple[sS]cript(?:Sync)?|say|printf|log|info|copy\w*|cp\w*|mv|move\w*|rename\w*|replace|symlink(?:Sync)?)$/;
+const RUNS_TEXT = /^(?:eval|run_path|run(?:Script|In\w+))$/;
 
 export function readProgram(text: string, language: ProgramLanguage, given: Given): ProgramReading {
   const lexed = lexScript(text, language, language === 'python');
@@ -214,11 +220,11 @@ export function readProgram(text: string, language: ProgramLanguage, given: Give
       const start = { input, moment: way?.moment ?? atEnd, positions: way?.positions ?? [at], from: at, to: values.endOf(open), readsFrom };
       // One text is a whole command line; Perl marks a pipe in it: `open(P, "| cat")`.
       const lines = given.length === 1 ? values.resolve(given[0]) : [];
-      for (const line of lines) starts.push({ ...start, command: language === 'perl' ? line.replace(PERL_PIPE, '') : line });
+      for (const line of lines) starts.push({ ...start, command: runner.program ? [...runner.program.split(' '), line] : language === 'perl' ? line.replace(PERL_PIPE, '') : line });
       for (const words of lines.length > 0 ? [] : values.commands(given)) {
         if (PERL_PIPE.test(words[0] ?? '')) words.shift();
         if (runner.argv0) words.splice(1, 1);
-        starts.push({ ...start, command: runner.program ? [runner.program, ...words] : words });
+        starts.push({ ...start, command: runner.program ? [...runner.program.split(' '), ...words] : words });
       }
     } else if (names.some((full) => OPENS_APP.test(full))) {
       const app = labelled(/^(?:id|name|bundleIdentifier)$/) ?? args[0]?.value;
@@ -252,7 +258,7 @@ export function readProgram(text: string, language: ProgramLanguage, given: Give
 
   for (const match of code.matchAll(/(?<![\w$])([\w$]+) ?\(/g)) {
     const [, name] = match;
-    if (!CALL_NAME.test(name) && !outside.has(name)) continue;
+    if (!CALL_NAME.test(name) && !RUNS_TEXT.test(name) && !outside.has(name)) continue;
     const at = match.index;
     if (/\bfunction $/.test(code.slice(Math.max(0, at - 9), at))) continue;
     const owner = code[at - 1] === '.' ? values.ownerAt(at - 1) : '';
