@@ -77,9 +77,9 @@ export function createWakeRunCancellationTracker(input: {
       const handle = observedHandle
         ?? (input.runId ? registry?.get(input.runId) : undefined)
         ?? registry?.getBySessionId(input.sessionId);
-      const handleCancelled = Boolean(
-        handle?.cancellationRequested && handle.acceptedCancelReason !== 'time-limit',
-      );
+      // A request can land after the conversation has already settled. Only the
+      // reason accepted by the runtime is evidence of cancellation on the handle.
+      const acceptedReason = handle?.acceptedCancelReason;
       const candidateRunId = input.runId
         ?? handle?.context.runId
         ?? registry?.findRecoveredWaitingRun({ sessionId: input.sessionId })?.runId;
@@ -108,8 +108,10 @@ export function createWakeRunCancellationTracker(input: {
         }
       }
       const envelope = liveEnvelope ?? dbEnvelope;
-      const cancelled = !isEnvOrQuotaParkedEnvelope(envelope)
-        && (eventCancelled || handleCancelled || isCancelledEnvelope(envelope));
+      const cancelled = acceptedReason !== 'time-limit'
+        && envelope?.status !== 'completed'
+        && !isEnvOrQuotaParkedEnvelope(envelope)
+        && (eventCancelled || acceptedReason !== undefined || isCancelledEnvelope(envelope));
       return { cancelled, runId: candidateRunId ?? dbEnvelope?.runId };
     },
   };
@@ -169,6 +171,7 @@ function shouldCloseWakeDurableRunOnStartup(
   sessionId: string,
   runId: string,
   envelope: RunEnvelope,
+  checkpointState: unknown,
 ): boolean {
   const sessionRow = db.prepare<[string], { origin: string | null }>(
     'SELECT origin FROM sessions WHERE id = ?',
@@ -205,8 +208,12 @@ function shouldCloseWakeDurableRunOnStartup(
   }
   // Any wake approval run (claimed approval or auto-rejected card) can never be Continued.
   if (isWakeApprovalRun(db, sessionId, runId)) return true;
-  // Heal rows left by older builds whose wake record is already settled as finished.
-  // Limit this non-approval branch to user_stop parks so env_blocked/quota_wait parks keep recovery.
+  // An old build could settle the wake record as completed after a real user stop.
+  // Without an approval, Continue can still use a checkpoint with a source message
+  // (durableRunContinuation.ts); the record's status alone cannot revoke that path.
+  if (checkpointState && typeof checkpointState === 'object' && 'sourceMessageId' in checkpointState
+    && typeof checkpointState.sourceMessageId === 'string') return false;
+  // Limit non-approval healing to user_stop so env_blocked/quota_wait keep recovery.
   if (automation && SETTLED_WAKE_STATUSES.has(automation.status) && getRunInterruptCause(envelope) === 'user_stop') {
     const settledAt = automation.last_run_at ?? automation.updated_at;
     return isSettledBeforeLaterPark(db, sessionId, runId, envelope.createdAt, settledAt);
@@ -242,7 +249,7 @@ export async function closeUnrejoinableWakeRuns(
     if (current?.status !== 'waiting' || current.terminal) continue;
     let shouldClose: boolean;
     try {
-      shouldClose = shouldCloseWakeDurableRunOnStartup(db, sessionId, runId, current);
+      shouldClose = shouldCloseWakeDurableRunOnStartup(db, sessionId, runId, current, registry.getDurableCheckpointState(runId));
     } catch (error) {
       logger.warn('Failed to evaluate wake durable run closure', {
         runId,

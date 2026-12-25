@@ -123,7 +123,9 @@ describe('wake rejoin through SQLite startup and native recovery', () => {
     first.configureDurableKernel(kernel('first'));
     await first.startDurable({ runId, sessionId, workspace, cwd: workspace }, now - 120_000);
     await first.checkpointDurable(runId, { now: now - 119_000, status: 'running',
-      state: { schemaVersion: 1, kind: 'native', sourceMessageId: 'source', provider: 'openai', model: 'gpt-5',
+      state: { schemaVersion: 1, kind: 'native',
+        ...(fault !== 'old completed without claim' ? { sourceMessageId: 'source' } : {}),
+        provider: 'openai', model: 'gpt-5',
         workspace: { root: workspace, cwd: workspace, scope, fingerprint: createHash('sha256').update(workspace).digest('hex') },
         logicalOperationId: 'model', operationId: 'model:1', phase: 'after_model_dispatch', checkpointSequence: 1,
         isGoalRun: fault === 'goal' },
@@ -133,7 +135,7 @@ describe('wake rejoin through SQLite startup and native recovery', () => {
       event: { type: 'run_completed', payload: {}, recordedAt: now - 118_000 },
     });
     if (fault === 'user stop parked' || fault === 'user stop auto-rejected'
-      || fault === 'old completed parked' || fault === 'old completed without claim') {
+      || fault === 'old completed parked' || fault === 'old completed without claim' || fault === 'old completed resumable') {
       await first.parkDurable(runId, { reason: 'user_stop', now: now - 118_000 });
       await first.releaseDurable(runId, undefined, now - 117_000);
     }
@@ -144,7 +146,7 @@ describe('wake rejoin through SQLite startup and native recovery', () => {
     }
     const args = { file_path: target, content: 'Saturday reading group' };
     service.addMessage(sessionId, { id: 'source', role: 'user', content: 'Book club digest', timestamp: now - 500 });
-    service.addMessage(sessionId, { id: 'call', role: 'assistant', content: '', timestamp: now - 400,
+    if (fault !== 'old completed resumable') service.addMessage(sessionId, { id: 'call', role: 'assistant', content: '', timestamp: now - 400,
       toolCalls: sanitizeToolCallsForHistory([{ id: toolCallId, name: 'Write',
         arguments: fault === 'changed arguments' ? { ...args, content: 'changed' } : args },
       ...(fault === 'second unanswered call' ? [{ id: 'second-write', name: 'Write',
@@ -159,10 +161,10 @@ describe('wake rejoin through SQLite startup and native recovery', () => {
       VALUES (?,?,?,'running',?,?)`).run(executionId, jobId, sessionId, now - 700, now - 600);
     const config = fault === 'old completed parked'
       ? { roleId, trigger, wakeClaim: { requestId, runId }, decision: 'report' }
-      : fault === 'old completed without claim'
+      : fault.startsWith('old completed ')
         ? { roleId, trigger, decision: 'report' }
         : { roleId, trigger, ownerProcess: { pid: 99999999, stampedAt: now }, wakeRecovery: { startedAt: now - 600, executionId } };
-    const settledOld = fault === 'old completed parked' || fault === 'old completed without claim';
+    const settledOld = fault.startsWith('old completed ');
     db().prepare(`INSERT INTO session_automations(id,type,status,title,result_session_id,config_json,created_at,updated_at)
       VALUES (?,'role_wake',?,'Digest',?,?,?,?)`).run('role_wake:' + sessionId,
       settledOld ? 'completed' : 'running', sessionId, JSON.stringify(config), now - 600, now);
@@ -568,6 +570,48 @@ describe('wake rejoin through SQLite startup and native recovery', () => {
     const afterNoClaim = await service.getDurableRunRepository().get(runId);
     expect(afterNoClaim?.status).toBe('cancelled');
     expect(afterNoClaim?.terminal?.at).toBeTypeOf('number');
+  });
+
+  it('preserves Continue for an old settled wake with a resumable checkpoint and no approval', async () => {
+    const recover = await boot('cadence', 'old completed resumable');
+    expect(automation().status).toBe('completed');
+    expect(isWakeApprovalRun(db(), sessionId, runId)).toBe(false);
+    await recover();
+    expect(await service.getDurableRunRepository().get(runId)).toMatchObject({ status: 'waiting' });
+    const registry = getApplicationRunRegistry();
+    const tasks = getTaskManager();
+    tasks.initialize({ configService: getConfigService(), runRegistry: registry, onAgentEvent: () => {} });
+    vi.spyOn(AgentLoop.prototype, 'run').mockResolvedValue(undefined);
+    try {
+      await expect(continueParkedDurableRun({ sessionId, runRegistry: registry, taskManager: tasks,
+        getMessages: async id => service.getMessages(id) })).resolves.toMatchObject({ runId });
+    } finally {
+      tasks.releaseSettledSession(sessionId);
+    }
+  });
+
+  it('keeps a resumed wake completed when Stop arrives after the conversation settles', async () => {
+    const recover = await boot('cadence');
+    await recover();
+    const registry = getApplicationRunRegistry();
+    getTaskManager().initialize({ configService: getConfigService(), runRegistry: registry, onAgentEvent: () => {} });
+    vi.spyOn(AgentLoop.prototype, 'run').mockImplementation(async function (this: AgentLoop) {
+      service.addMessage(sessionId, { id: 'report', role: 'assistant', content: 'Digest saved. <decision>report</decision>', timestamp: Date.now() });
+      const { ctx } = this as unknown as { ctx: { control: { markSettled: () => void }; onEvent: (event: AgentEvent) => void } };
+      ctx.control.markSettled();
+      ctx.onEvent({ type: 'agent_complete', data: null });
+      const handle = registry.get(runId)!;
+      await handle.cancel('user');
+      expect(handle.cancellationRequested).toBe(true);
+      expect(handle.acceptedCancelReason).toBeUndefined();
+    });
+    expect(await resumeSurvivingParkedApproval({ requestId, response })).toMatchObject({ status: 'executed' });
+    await vi.waitFor(() => expect(automation().status).not.toBe('running'), { timeout: 10000 });
+    expect(automation().status).toBe('completed');
+    await vi.waitFor(async () => {
+      expect(await service.getDurableRunRepository().get(runId)).toMatchObject({ status: 'completed' });
+      expect(db().prepare('SELECT status FROM cron_executions WHERE id=?').get(executionId)).toMatchObject({ status: 'completed' });
+    });
   });
 
   it('keeps an approvable wake parked by Stop and quit open so it can be approved after restart', async () => {
