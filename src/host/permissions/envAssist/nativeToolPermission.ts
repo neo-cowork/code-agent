@@ -4,7 +4,7 @@ import type { EnvAssistNotice } from '../../../shared/contract/envAssist';
 import { getConfiguredApplicationRunRegistry } from '../../app/applicationRunRegistry';
 import { isQuotaWaitParkableRun } from '../../runtime/quotaWaitParkability';
 import { isAutomationDenialOverridden } from '../../services/infra/devFaultLoader';
-import { automationProbe } from './probes/passiveProbes';
+import { automationProbe, calendarAccess } from './probes/passiveProbes';
 import { createShellPassiveBridge } from './probes/shellPassiveBridge';
 import type { PassiveBridge, ProbeResult } from './probes/types';
 import { resolveShellBridgeClientFromEnv } from './shellBridge/client';
@@ -60,6 +60,16 @@ export function recordFreshNativeRefusal(runId: string | undefined, target: stri
 
 export function hasFreshNativeRefusal(runId: string | undefined, target: string): boolean {
   return !!runId && refusals.get(runId)?.has(target) === true;
+}
+
+/** Whether a refusal from this run still holds. It ends once macOS reports access as granted: the user turned it on in System Settings since. */
+export async function isNativeRefusalInForce(runId: string | undefined, target: NativeTarget): Promise<boolean> {
+  if (!runId || !hasFreshNativeRefusal(runId, target)) return false;
+  const bridge = nativeToolPassiveBridge();
+  const access = target === 'calendar' ? await calendarAccess(bridge) : (await readNativeAutomation(bridge, target)).status;
+  if (access !== 'granted') return true;
+  refusals.get(runId)?.delete(target);
+  return false;
 }
 
 /** Parked runs the user started in front of Neo. The resumed loop has no foreground tool face to tell this from. */

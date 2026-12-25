@@ -79,7 +79,7 @@ const failed = (name: string, error: string, metadata?: ToolResult['metadata']) 
 };
 
 /** One model step through the production engine; the stored rows are what the run would have saved. */
-async function attempt(tool: WriteTool, ctxPatch: { foregroundToolFace?: boolean; unattendedTurn?: boolean } = { foregroundToolFace: true }) {
+async function step(tool: WriteTool, ctxPatch: { foregroundToolFace?: boolean; unattendedTurn?: boolean } = { foregroundToolFace: true }) {
   const call: ToolCall = { id: randomUUID(), name: tool, arguments: { ...WRITES[tool].args } };
   messages.push(at({ role: 'assistant', content: 'On it.', toolCalls: [call] }));
   const { ctx, engine } = makeEngine((async (name: string, args: Record<string, unknown>, options: Record<string, unknown>) => getToolResolver().execute(name, args, {
@@ -88,8 +88,15 @@ async function attempt(tool: WriteTool, ctxPatch: { foregroundToolFace?: boolean
   Object.assign(ctx, { sessionId, runId, messages, ...ctxPatch });
   const results = await engine.executeToolsWithHooks([call]);
   messages.push(at({ role: 'tool', content: '', toolResults: results }));
-  const notice = results[0]?.metadata?.envAssist as { target?: { id: string }; sentenceKey?: string } | undefined;
-  expect(results).toMatchObject([{ toolCallId: call.id, success: false }]);
+  expect(results).toMatchObject([{ toolCallId: call.id }]);
+  return results[0];
+}
+
+/** The step fails because access is off, and the denied card is shown. */
+async function attempt(tool: WriteTool, ctxPatch?: Parameters<typeof step>[1]) {
+  const result = await step(tool, ctxPatch);
+  const notice = result.metadata?.envAssist as { target?: { id: string }; sentenceKey?: string } | undefined;
+  expect(result.success).toBe(false);
   expect(notice).toMatchObject({ target: { id: WRITES[tool].target }, sentenceKey: `env.sentence.${WRITES[tool].target}Denied` });
 }
 
@@ -133,6 +140,19 @@ describe('a write the user refused macOS access for, in a run they are watching'
   it.each(['reminders_create', 'calendar_create_event'] as const)('%s: access refused on an earlier day counts the same', async (tool) => {
     alreadyDenied();
     user(); await attempt(tool); reply();
+    expect(await resolveStoredRunTerminalConclusion(sessionId, runId)).toEqual({ status: 'completed' });
+  });
+});
+
+describe('the user turns access on in System Settings while the run is still going', () => {
+  it.each(['reminders_create', 'mail_draft', 'calendar_create_event'] as const)('%s: the next try runs instead of asking for access that is already on', async (tool) => {
+    user(); await attempt(tool);
+    fake.state.status = 3; automation.status = 0;
+    automation.script.mockReset().mockResolvedValue('item-1|Work|Send weekly report|false|');
+    const again = await step(tool);
+    expect(again.metadata?.envAssist).toBeUndefined();
+    expect(again).toMatchObject({ success: true });
+    reply('It is saved now.');
     expect(await resolveStoredRunTerminalConclusion(sessionId, runId)).toEqual({ status: 'completed' });
   });
 });

@@ -2,7 +2,7 @@ import { withConnectorReconnectGuidance } from './connectorReconnectGuidance';
 import { EnvBlockedError } from '../../permissions/envAssist/EnvBlockedError';
 import { resolveLoginExpiredTarget, trySilentLoginRecovery } from '../../permissions/envAssist/loginRecovery';
 import { envBlockForToolFailure } from '../../agent/runtime/envBlockedTurn';
-import { hasFreshNativeRefusal, nativeToolPermissionTarget, observeNativeAutomation, recordFreshNativeRefusal } from '../../permissions/envAssist/nativeToolPermission';
+import { hasFreshNativeRefusal, isNativeRefusalInForce, nativeToolPermissionTarget, observeNativeAutomation, recordFreshNativeRefusal } from '../../permissions/envAssist/nativeToolPermission';
 import { setCalendarAutoRecoveryToolCallId } from '../../runtime/calendarAutoRecovery';
 import { MCP_AUTHORIZATION_REQUIRED_METADATA_KEY } from '../../mcp/mcpErrors';
 import { getPermissionModeManager } from '../../permissions/modes';
@@ -194,7 +194,7 @@ class ProtocolToolResolver implements ToolResolver {
 
       const permissionTarget = nativeToolPermissionTarget(dispatchName);
       // `mail` also reads a separately connected mailbox, which this refusal does not cover; its Mac Mail path fails on its own.
-      if (permissionTarget && dispatchName !== 'mail' && hasFreshNativeRefusal(ctx.runId, permissionTarget)) {
+      if (permissionTarget && dispatchName !== 'mail' && await isNativeRefusalInForce(ctx.runId, permissionTarget)) {
         return { success: false, error: 'This step was not run because the user declined system access.', metadata: { code: 'not_authorized' } };
       }
       const handler = await resolveProtocolTool(dispatchName, ctx.abortSignal);

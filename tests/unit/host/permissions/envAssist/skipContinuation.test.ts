@@ -25,7 +25,7 @@ vi.mock('../../../../../src/host/app/applicationRunRegistry', async (orig) => ({
   getApplicationRunRegistry: () => ({
     findRecoveredWaitingRun: ({ sessionId }: { sessionId: string }) => state.waitingOn && { sessionId, runId: 'run-1' },
     getDurableEnvelope: () => ({ runId: 'run-1', interruptCause: 'env_blocked',
-      envBlocked: { class: 'perm_automation', target: 'mail', toolCallId: state.waitingOn } }),
+      envBlocked: { ...(state.waitingOn === 'mail-call' ? { class: 'perm_automation', target: 'mail' } : { class: 'perm_calendars', target: 'calendar' }), toolCallId: state.waitingOn } }),
   }),
 }));
 vi.mock('../../../../../src/host/app/durableRunContinuation', () => ({ continueParkedDurableRun: state.resumed }));

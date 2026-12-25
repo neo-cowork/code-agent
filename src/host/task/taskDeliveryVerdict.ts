@@ -208,7 +208,8 @@ export function getTaskDeliveryFailure(
         }
         continue;
       }
-      // The user turned macOS access down, saw the card and got a reply about it: skipped by choice, not a failed delivery.
+      // The user turned macOS access down and got a reply: skipped by choice, not a failed delivery. The wording of the reply
+      // is not judged; this metadata is only written together with the card that says the step was skipped.
       if (isWrite && refusalWasAnswered && isAttendedRefusal(toolName, result.metadata)) continue;
       const deniedByUser = hostReason?.code === HostReasonCode.PermissionDeniedByUser
         || hostReason?.code === HostReasonCode.PermissionSkippedAfterUserDenial;
