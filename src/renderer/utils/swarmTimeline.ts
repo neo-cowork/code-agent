@@ -23,15 +23,13 @@ export interface SwarmTimelineEvent {
   timestamp: number;
   /** Optional explicit override (legacy/fixture entries); normal entries store facts and format at display time. */
   title?: string;
-  /** Optional explicit override (legacy/fixture entries); normal entries store facts and format at display time. */
+  /** Free text from the run (reports, errors, messages, plan text); undefined when absent so display formats a localized fallback. */
   summary?: string;
   /** Structured facts captured when the event arrives. */
   agentName?: string;
   agentStatus?: SwarmAgentState['status'];
   agentCount?: number;
   actorName?: string;
-  /** Free text from the run (reports, errors, messages, plan text); kept verbatim. */
-  detail?: string;
   tone: 'neutral' | 'success' | 'warning' | 'error';
   agentId?: string;
   /** SharedContext 变更类型（讨论流分类用，P1-3） */
@@ -66,7 +64,7 @@ export function buildTimelineEntry(
         runId,
         type: event.type,
         timestamp: event.timestamp,
-        ...(event.data.launchRequest?.summary ? { detail: event.data.launchRequest.summary } : {}),
+        ...(event.data.launchRequest?.summary ? { summary: event.data.launchRequest.summary } : {}),
         tone: 'warning',
       };
     case 'swarm:launch:approved':
@@ -76,7 +74,7 @@ export function buildTimelineEntry(
         runId,
         type: event.type,
         timestamp: event.timestamp,
-        ...(event.data.launchRequest?.feedback ? { detail: event.data.launchRequest.feedback } : {}),
+        ...(event.data.launchRequest?.feedback ? { summary: event.data.launchRequest.feedback } : {}),
         tone: 'success',
       };
     case 'swarm:launch:rejected':
@@ -86,7 +84,7 @@ export function buildTimelineEntry(
         runId,
         type: event.type,
         timestamp: event.timestamp,
-        ...(event.data.launchRequest?.feedback ? { detail: event.data.launchRequest.feedback } : {}),
+        ...(event.data.launchRequest?.feedback ? { summary: event.data.launchRequest.feedback } : {}),
         tone: 'error',
       };
     case 'swarm:started':
@@ -107,7 +105,7 @@ export function buildTimelineEntry(
         type: event.type,
         timestamp: event.timestamp,
         ...(agentName ? { agentName } : {}),
-        ...(event.data.agentState?.role ? { detail: event.data.agentState.role } : {}),
+        ...(event.data.agentState?.role ? { summary: event.data.agentState.role } : {}),
         tone: 'neutral',
         agentId,
       };
@@ -133,7 +131,7 @@ export function buildTimelineEntry(
         timestamp: event.timestamp,
         ...(agentName ? { agentName } : {}),
         ...(nextStatus ? { agentStatus: nextStatus } : {}),
-        ...(nextReport ? { detail: nextReport } : {}),
+        ...(nextReport ? { summary: nextReport } : {}),
         tone: nextStatus === 'running' ? 'warning' : 'neutral',
         agentId,
       };
@@ -146,7 +144,7 @@ export function buildTimelineEntry(
         type: event.type,
         timestamp: event.timestamp,
         ...(agentName ? { agentName } : {}),
-        ...(event.data.agentState?.lastReport ? { detail: event.data.agentState.lastReport } : {}),
+        ...(event.data.agentState?.lastReport ? { summary: event.data.agentState.lastReport } : {}),
         tone: 'success',
         agentId,
       };
@@ -158,7 +156,7 @@ export function buildTimelineEntry(
         type: event.type,
         timestamp: event.timestamp,
         ...(agentName ? { agentName } : {}),
-        ...(event.data.agentState?.error ? { detail: event.data.agentState.error } : {}),
+        ...(event.data.agentState?.error ? { summary: event.data.agentState.error } : {}),
         tone: 'error',
         agentId,
       };
@@ -170,7 +168,7 @@ export function buildTimelineEntry(
         type: event.type,
         timestamp: event.timestamp,
         ...(agentName ? { agentName } : {}),
-        ...(event.data.plan?.content ? { detail: event.data.plan.content } : {}),
+        ...(event.data.plan?.content ? { summary: event.data.plan.content } : {}),
         tone: 'warning',
         agentId,
       };
@@ -182,7 +180,7 @@ export function buildTimelineEntry(
         type: event.type,
         timestamp: event.timestamp,
         ...(agentName ? { agentName } : {}),
-        ...(event.data.plan?.feedback ? { detail: event.data.plan.feedback } : {}),
+        ...(event.data.plan?.feedback ? { summary: event.data.plan.feedback } : {}),
         tone: 'success',
         agentId,
       };
@@ -194,7 +192,7 @@ export function buildTimelineEntry(
         type: event.type,
         timestamp: event.timestamp,
         ...(agentName ? { agentName } : {}),
-        ...(event.data.plan?.feedback ? { detail: event.data.plan.feedback } : {}),
+        ...(event.data.plan?.feedback ? { summary: event.data.plan.feedback } : {}),
         tone: 'error',
         agentId,
       };
@@ -212,7 +210,7 @@ export function buildTimelineEntry(
         runId,
         type: event.type,
         timestamp: event.timestamp,
-        detail: event.data.message?.content || '',
+        summary: event.data.message?.content || '',
         tone,
         agentId,
         ...(messageType ? { messageType } : {}),
@@ -226,7 +224,7 @@ export function buildTimelineEntry(
         runId,
         type: event.type,
         timestamp: event.timestamp,
-        ...(event.data.result?.aggregation?.summary ? { detail: event.data.result.aggregation.summary } : {}),
+        ...(event.data.result?.aggregation?.summary ? { summary: event.data.result.aggregation.summary } : {}),
         tone: 'success',
       };
     case 'swarm:cancelled':
@@ -256,7 +254,7 @@ export function buildTimelineEntry(
         type: event.type,
         timestamp: event.timestamp,
         ...(actorName ? { actorName } : {}),
-        detail: update?.content || '',
+        summary: update?.content || '',
         tone: toneByKind[kind],
         agentId: update?.agentId ?? agentId,
         contextKind: kind,
@@ -274,7 +272,7 @@ export function formatTimelineEntry(
 ): { title: string; summary: string } {
   const copy = swarmTimelineCopy[language] ?? swarmTimelineCopy[defaultLanguage];
   const name = entry.agentName || copy.defaultActor;
-  const runText = entry.detail;
+  const runText = entry.summary;
 
   let title: string;
   let summary: string;

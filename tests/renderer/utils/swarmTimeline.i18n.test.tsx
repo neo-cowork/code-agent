@@ -333,7 +333,9 @@ describe('swarmTimeline i18n (Acceptance ③)', () => {
       const entry = buildTimelineEntry(tc.event, agents, prevAgents);
       expect(entry, tc.name).not.toBeNull();
       expect(entry?.title, `${tc.name} must not freeze title`).toBeUndefined();
-      expect(entry?.summary, `${tc.name} must not freeze summary`).toBeUndefined();
+      if (tc.enExpectedSummary === undefined) {
+        expect(entry?.summary, `${tc.name} must not freeze fallback summary`).toBeUndefined();
+      }
 
       const zhOut = formatTimelineEntry(entry!, 'zh');
       expect(zhOut.title, `${tc.name} zh title`).toBe(tc.zhTitle);
