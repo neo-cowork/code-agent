@@ -17,6 +17,7 @@ import { isNativeRecoveryDescriptor } from '../../runtime/nativeRecoveryHost';
 import { clearQuotaWaitNote, peekQuotaWaitDueAt } from '../runtime/contextAssembly/quotaWaitTurn';
 import { clearParkedCallApprovals } from '../../permissions/parkedCallApproval';
 import { clearHelperBlockerParks } from '../runtime/helperEnvBlock';
+import { clearFreshNativeRefusals } from '../../permissions/envAssist/nativeToolPermission';
 import { createLogger } from '../../services/infra/logger';
 import { hasCalendarAutoRecoveryFallback } from '../../../shared/contract/durableRun';
 import { broadcastReparkedEnvState } from '../../app/durableRunContinuation';
@@ -118,6 +119,7 @@ export async function finalizeOrParkDurableRun(
       clearQuotaWaitNote(input.runId);
       clearParkedCallApprovals(input.runId);
       clearHelperBlockerParks(input.runId);
+      clearFreshNativeRefusals(input.runId);
       logger.error('Failed to park durable run on user stop; falling back to terminal cancelled', error);
       await terminal(input);
       return;
@@ -132,6 +134,7 @@ export async function finalizeOrParkDurableRun(
   clearEnvBlockedNote(input.runId);
   clearParkedCallApprovals(input.runId);
   clearHelperBlockerParks(input.runId);
+  clearFreshNativeRefusals(input.runId);
   if (dueAt !== undefined) clearQuotaWaitNote(input.runId);
   await terminal(timedOut ? { ...input, cancelled: false, completed: false } : input);
 }

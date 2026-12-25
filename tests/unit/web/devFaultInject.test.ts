@@ -222,7 +222,9 @@ describe('connector_auth_invalid', () => {
     const noticeId = 'run|perm_automation|mail';
     const messageId = `env-assist:${noticeId}`;
     const stored = () => noticeStore.messages.get(messageId)?.metadata?.envAssist;
-    expect(stored()).toMatchObject({ phase: 'needs_user', action: { labelKey: 'env.allow.mail' } });
+    const denied = { phase: 'needs_user', sentenceKey: 'env.sentence.mailDenied',
+      action: { kind: 'open_settings_pane', labelKey: 'env.allow.openSettings', payload: { pane: 'automation' } } };
+    expect(stored()).toMatchObject(denied);
     let handler!: HandlerFn;
     vi.spyOn(ipcHost, 'handle').mockImplementation((_channel, fn) => { handler = fn; });
     const readAutomation = vi.fn(async (_bundleId: string, _askUser: false) => 0 as const);
@@ -248,11 +250,13 @@ describe('connector_auth_invalid', () => {
     const faultResponse = await recheck();
     const faultLog = injectedLines();
     for (const line of faultLog) console.info(line);
-    expect(faultResponse).toMatchObject({ data: { status: 'checked', outcome: { status: 'denied' } } });
-    expect(stored()).toMatchObject({ phase: 'needs_user', action: { kind: 'request_grant', labelKey: 'env.allow.mail' } });
+    expect(faultResponse).toMatchObject({ data: { status: 'checked', outcome: { status: 'denied' }, notice: denied } });
+    expect(stored()).toMatchObject(denied);
+    expect(readAutomation).not.toHaveBeenCalled();
     expect(faultLog).toEqual([
       'dev_fault_inject connector_auth_invalid mail',
-      'dev_fault_inject connector_auth_invalid mail passive_automation_denied',
+      'dev_fault_inject connector_auth_invalid mail passive_automation_denied', // publish
+      'dev_fault_inject connector_auth_invalid mail passive_automation_denied', // recheck
     ]);
     expect(noticeStore.events.filter((event) => event.type === 'env_assist_notice'))
       .toEqual([{ type: 'env_assist_notice', data: stored() }]);
