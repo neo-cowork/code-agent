@@ -59,6 +59,9 @@ const completion = (atMs: number, latencyMs: number, outputTokens: number, sessi
 const streamDelta = (firstAtMs: number, sessionId = 'current') => `data: ${JSON.stringify({
   channel: 'agent:event', args: { type: 'message_delta', sessionId, data: { turnId: `${sessionId}-${firstAtMs}` } },
 })}\n\n`;
+const firstByteTimeoutLog = JSON.stringify({
+  timestamp: new Date(start + 100).toISOString(), sessionId: 'current', message: 'first-byte timeout',
+});
 const foregroundOpen = '前台模型请求流式输出 82 秒仍未完成（首字 6.8 秒）';
 const handoff = { session_id: 'current', tool_name: 'delegate_task', phase: 'complete', status: 'success' };
 
@@ -117,8 +120,15 @@ it.each([
   },
   {
     scenario: 'keeps the existing first-byte diagnostic',
-    logs: [JSON.stringify({ timestamp: new Date(start + 100).toISOString(), sessionId: 'current', message: 'first-byte timeout' })],
+    logs: [firstByteTimeoutLog],
     expected: `模型请求首字节超时 1 次，${modelBranch}`,
+  },
+  {
+    scenario: 'unconfirmed streaming does not mask a confirmed first-byte timeout',
+    logs: [firstByteTimeoutLog, firstOutput(8_000, 6_760)],
+    sse: streamDelta(8_000),
+    sseAgeMs: 80_000,
+    expected: `模型请求首字节超时 1 次，模型请求首字后已过 82 秒（首字 6.8 秒），未采集到完成记录，尚未交接后台，${modelBranch}`,
   },
 ])('F12 timeout: $scenario', async ({ logs, sse = '', tools = [], expected, reason = bareTimeout, sseAgeMs = 0 }) => {
   const dataDir = await mkdtemp(path.join(os.tmpdir(), 'f12-diagnostic-'));

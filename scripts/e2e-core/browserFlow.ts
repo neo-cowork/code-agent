@@ -475,7 +475,7 @@ async function takeoverWaitDiagnostic(env: AttemptEnv, waitStartedAt: number, wa
   const legacyModelTimeout = firstByte || exhausted || quick;
   const slowModelBranch = slow && slow.occupiedMs >= TAKEOVER_MODEL_OCCUPANCY_MS
     && events && !events.some((e) => BROWSER_TOOLS.has(String(e.tool_name)));
-  if (slow ? slowModelBranch : legacyModelTimeout) {
+  if (legacyModelTimeout || slowModelBranch) {
     details.push(MODEL_STALL_LABEL);
   }
   if (otherQuick) details.push(`同期其他会话快速模型请求超时 ${otherQuick} 次`);
