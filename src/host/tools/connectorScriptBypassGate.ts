@@ -18,14 +18,15 @@ import { resolveShellBridgeClientFromEnv } from '../permissions/envAssist/shellB
 import { CalendarAutoRecoveryFallbackParkError } from '../runtime/calendarAutoRecovery';
 import { resolveCanonicalRunPath } from '../runtime/runContext';
 import { isSensitiveCredentialPath } from '../sandbox/sensitivePaths';
-import { parseShellCommand } from '../security/commandParse';
-import { shellScript } from '../security/shellOptions';
 import { evaluateToolSlotDataDirAccess } from '../security/slotDataDirGuard';
 import { isAutomationDenialOverridden } from '../services/infra/devFaultLoader';
 import { createLogger } from '../services/infra/logger';
 import { readScript } from './appleScriptReader';
-import { readProgram } from './programReader';
-import { gather, HELD_BACKSLASH, quoteWord, releaseWord } from './scriptValues';
+import { readProgram, UNKNOWN_IN_PROGRAM } from './programReader';
+import { hasMark, once, programName, read, Shell, type Text } from './shellReader';
+import { gather, READS, READS_FROM } from './scriptValues';
+import { unescape } from './shellTools';
+import { cronCommands, launchdWords, makeCommands, packageCommands } from './taskFiles';
 import { isBashToolName } from './toolNames';
 import type { ToolExecutionResult } from './types';
 
@@ -34,20 +35,20 @@ const logger = createLogger('ConnectorScriptGate');
 /** A script file larger than this is not read; the command then goes to approval as before. */
 const MAX_SCRIPT_FILE_BYTES = 256 * 1024;
 const MAX_NESTED_SCRIPTS = 4;
-/** Shell segments read for one command, with those of the functions and scripts it runs. The rest goes to approval. */
-const MAX_SEGMENTS = 10_000;
-/** So many characters to read count as one more segment; following the values in a program takes longer. */
-const SHELL_CHARS = 256;
+/** Commands read for one call, with those of the functions and scripts it runs. */
+const MAX_COMMANDS = 10_000;
+/** So many characters of a program count as one more command; following its values takes longer than reading them. */
 const PROGRAM_CHARS = 64;
-/** A short word takes as much work as this many characters more. */
-const WORD_CHARS = 8;
 const MAX_REMEMBERED_SESSIONS = 200;
+const MAX_LISTED_FILES = 1_000;
+/** A string in a program can be the name of a file it reads; the first ones that are short enough are tried. */
+const MAX_NAME = 300;
+const MAX_NAMES = 50;
 
 const TARGETS: readonly ScriptTarget[] = ['mail', 'calendar', 'reminders'];
 const BUNDLE_IDS: Readonly<Record<ScriptTarget, string>> = { ...AUTOMATION_BUNDLE_IDS, calendar: 'com.apple.iCal' };
-const TARGET_BY_NAME = new Map(TARGETS.flatMap((target) =>
-  [NATIVE_APP_NAMES[target].en, NATIVE_APP_NAMES[target].zh, BUNDLE_IDS[target]]
-    .map((name) => [name.toLowerCase(), target] as const)));
+const NAMES_BY_TARGET = TARGETS.map((target) => [target, [NATIVE_APP_NAMES[target].en, NATIVE_APP_NAMES[target].zh, BUNDLE_IDS[target]]] as const);
+const TARGET_BY_NAME = new Map(NAMES_BY_TARGET.flatMap(([target, names]) => names.map((name) => [name.toLowerCase(), target] as const)));
 const TARGET_BY_TOOL = new Map<string, ScriptTarget>([
   ['mail', 'mail'], ['mail_draft', 'mail'], ['mail_send', 'mail'],
   ['reminders', 'reminders'], ['reminders_create', 'reminders'], ['reminders_update', 'reminders'], ['reminders_delete', 'reminders'],
@@ -55,7 +56,7 @@ const TARGET_BY_TOOL = new Map<string, ScriptTarget>([
 ]);
 
 // ---------------------------------------------------------------------------
-// Script text -> apps it controls
+// Which app does a text name?
 // ---------------------------------------------------------------------------
 
 /** `Mail`, `mail.app`, `/System/Applications/Mail.app`, `Macintosh HD:...:Mail.app:` and bundle ids name the same app. */
@@ -63,6 +64,20 @@ function targetOfName(name: string): ScriptTarget | undefined {
   const last = name.trim().replace(/[/:]+$/, '').split(/[/:]/).at(-1) ?? '';
   return TARGET_BY_NAME.get(last.replace(/\.app$/i, '').toLowerCase());
 }
+
+/** The name as a word of its own somewhere in a text. */
+function targetsNamedIn(text: string): ScriptTarget[] {
+  return NAMES_BY_TARGET.filter(([, names]) => names.some((name) => {
+    for (let at = text.indexOf(name); at >= 0; at = text.indexOf(name, at + 1)) {
+      if (!/[\w-]/.test(text[at - 1] ?? '') && !/[\w-]/.test(text[at + name.length] ?? '')) return true;
+    }
+    return false;
+  })).map(([target]) => target);
+}
+
+/** `tell application \"Mail\"` and `Application('Mail')` in a text that is no script itself but may print one. */
+const WRITTEN_ADDRESS = /\b(?:app(?:lication)?(?: id)?|process(?:es)?(?:\.byName)?)[\s\\"'(]{1,8}([^"'\\()\n]{1,200})/gi;
+const addressesIn = (text: string): string[] => [...text.matchAll(WRITTEN_ADDRESS)].map(([, name]) => name);
 
 /** EventKit needs this object for everything but the question whether access was given. */
 const EVENT_KIT = /\bEKEventStore\b(?! ?(?:\.|'s) ?authorizationStatus)/;
@@ -75,54 +90,28 @@ function eventKitTargets(code: string): ScriptTarget[] {
   return [...(events || !reminders ? ['calendar' as const] : []), ...(reminders || !events ? ['reminders' as const] : [])];
 }
 
-/** The same large script started a thousand times is not read a thousand times. */
-function canRead(length: number, charsPerSegment: number, walk: ScriptWalk): boolean {
-  walk.segmentsLeft.count -= Math.floor(length / charsPerSegment);
-  return walk.depth <= MAX_NESTED_SCRIPTS && walk.segmentsLeft.count >= 0;
-}
-
-/** Apps a script addresses, itself or through what it runs. `given` are the words handed to it when it starts. */
-function automationScriptTargets(text: string, javascript: boolean, walk: ScriptWalk, given: string[] = []): ScriptTarget[] {
-  if (!canRead(text.length, PROGRAM_CHARS, walk)) return [];
-  const { code, apps, scripts, shellCommands } = readScript(text, javascript, given);
-  const nested = { ...walk, depth: walk.depth + 1 };
-  for (const command of new Set(shellCommands)) walkCommand(command, nested);
-  return [
-    ...eventKitTargets(code),
-    ...apps.flatMap((name) => targetOfName(name) ?? []),
-    ...[...new Set(scripts)].flatMap((script) => automationScriptTargets(script, javascript, nested)),
-  ];
-}
-
-const SCRIPT_RUNNER_NAME = /\bosascript\b/;
-
-/** Apps a program addresses through a library, or through the commands it starts. What it only prints or writes is text. */
-function programTargets(text: string, runner: string, walk: ScriptWalk): ScriptTarget[] {
-  const language = runner.startsWith('python') ? 'python' : runner === 'node' ? 'javascript' : runner as 'ruby' | 'perl' | 'swift';
-  if (!canRead(text.length, PROGRAM_CHARS, walk)) return [];
-  const { code, apps, scripts, steps } = readProgram(text, language);
-  const nested = { ...walk, depth: walk.depth + 1 };
-  for (const { written, command, input } of steps) {
-    if ((walk.segmentsLeft.count -= 1) < 0) break;
-    for (const { path: file, read } of written) addWritten(walk, file, read);
-    if (typeof command === 'string') walkCommand(command, nested, input);
-    else if (command) walkWords(command, () => input, nested);
-  }
-  return [
-    ...eventKitTargets(code),
-    ...apps.flatMap((name) => targetOfName(name) ?? []),
-    ...[...new Set(scripts)].flatMap((script) => automationScriptTargets(script, false, nested)),
-  ];
-}
+// Bytes of a compiled script in hexadecimal form: `capp`, `pcap` and `prcs` stand for `application`, `application process`
+// and `process`; what follows says which one, and `6d` there is a value that is written out.
+/** The app is chosen by a value: `application a`, `process a`, `process whose name is a`. */
+const COMPILED_CHOICE = /0a....00040a(?:63617070|70636170|70726373)0d(?!....00016d.{16}0e)/;
+/** What stands before a string that names the app or process itself. */
+const COMPILED_NAME = /0a(?:63617070|70636170|70726373)0d....00016d.{16}0e....0001b1....11....$/;
+const COMPILED_NAME_CHARS = 80;
+const utf16 = (text: string): Buffer => Buffer.from(text, 'utf16le').swap16();
 
 /**
- * Compiled AppleScript keeps the app as `Mail.app` (or its localized name) in a path, or as its bundle id in UTF-16;
- * its plain strings are UTF-16 too, so a notification text does not match.
+ * Compiled AppleScript keeps the app as `Mail.app` (or its localized name) in a path, or as its bundle id in UTF-16.
+ * Its strings are UTF-16 too: the name of an app counts there when it is an address, or when a value chooses the app.
  */
 function compiledScriptTargets(bytes: Buffer): ScriptTarget[] {
-  const source = bytes.toString('latin1');
-  return TARGETS.filter((target) => source.includes(`${NATIVE_APP_NAMES[target].en}.app`) || bytes.includes(`:${NATIVE_APP_NAMES[target].zh}`)
-    || source.includes(BUNDLE_IDS[target]) || bytes.includes(Buffer.from(BUNDLE_IDS[target], 'utf16le').swap16()));
+  const hex = bytes.toString('hex');
+  const hasChoice = COMPILED_CHOICE.test(hex);
+  const isAddress = (name: string): boolean => {
+    const at = bytes.indexOf(Buffer.concat([Buffer.from([0, name.length * 2]), utf16(name)])) * 2;
+    return at > 0 && (hasChoice || COMPILED_NAME.test(hex.slice(Math.max(0, at - COMPILED_NAME_CHARS), at)));
+  };
+  return NAMES_BY_TARGET.filter(([target, names]) => bytes.includes(`${NATIVE_APP_NAMES[target].en}.app`) || bytes.includes(`:${NATIVE_APP_NAMES[target].zh}`)
+    || bytes.includes(BUNDLE_IDS[target]) || bytes.includes(utf16(BUNDLE_IDS[target])) || names.some(isAddress)).map(([target]) => target);
 }
 
 const COMPILED_JAVASCRIPT = 'JsOsa';
@@ -140,417 +129,324 @@ function compiledJavaScript(bytes: Buffer): string {
 }
 
 // ---------------------------------------------------------------------------
-// Shell command -> scripts it runs
+// Files the command can read
 // ---------------------------------------------------------------------------
 
-const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash']);
-const PROGRAM_RUNNER = /^(?:python[\d.]*|node|ruby|perl|swift)$/;
-const PYTHON_INLINE = /^-[a-zA-Z]*c$/;
-/** Only reads the program: `node --check x.js`, `ruby -c x.rb`. With `-m`, Python runs a module; a file is its input. */
-const CHECKS_SYNTAX = /^(?:-c|--check)$/;
-const PROGRAM_INLINE = /^-[a-zA-Z]*[eE]$|^-p$|^--(?:eval|print)$/;
-// Words that can precede a command, and launchers the shell parser leaves in place.
-const SHELL_KEYWORDS = new Set(['if', 'then', 'else', 'elif', 'do', 'while', 'until', '!', '{']);
-const LAUNCHERS = new Set(['time', 'gtimeout', 'caffeinate', 'arch', 'uv', 'xcrun', 'stdbuf']);
-const LAUNCHER_WORD = /^(?:-.*|\d+[smh]?|run|\w+=.*)$/s;
-const KEEPS_OUTPUT = new Set(['sudo', 'command', 'builtin', 'nohup']);
-// Their arguments are text to print or search, even when that text is a whole command line.
-const PRINT_PROGRAMS = new Set(['echo', 'printf']);
-const TEXT_PROGRAMS = new Set([...PRINT_PROGRAMS, 'grep', 'egrep', 'fgrep', 'rg', 'cat', 'tee', 'head', 'tail', 'sed', 'awk', 'man', 'which', 'type']);
-// Compiling runs nothing, but the file it writes can be run later in the same command.
-const SCRIPT_COMPILER = 'osacompile';
-// What follows runs on another machine.
-const REMOTE_SHELL = 'ssh';
-const HERE_DOCUMENT = /^<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|\\?([\w.+-]+))/;
-const HERE_DOCUMENT_MARKER = '__neo_here_document_';
-const HERE_STRING_MARKER = '__neo_here_string_';
-const APPEND_MARKER = '__neo_append_';
-
-type ShellSegment = ReturnType<typeof parseShellCommand>['segments'][number];
-
-/** A list that only grows at its end, so a segment can keep the files as they were when it ran. */
-interface WrittenFile { file: string; read: () => string; isAppended: boolean; before?: WrittenFile }
-
-interface ScriptWalk {
-  cwd: string;
-  depth: number;
-  variables: Map<string, string>;
-  functions: Map<string, { body: ShellSegment[]; bodies: Map<string, string>; isCalled: boolean }>;
-  /** Files this same command writes before it runs them; they are not on disk yet. */
-  written: { last?: WrittenFile };
-  /** Shell scripts already followed, so a script that calls itself ends the walk. */
-  followed: Set<string>;
-  /** Calls read before with the same words and variables: they run the same. */
-  calls: Set<string>;
-  segmentsLeft: { count: number };
-  found: Set<ScriptTarget>;
-}
-
-/** The shell parser cannot structure a here-document, so hand it `< marker` and keep the body aside. */
-function liftHereDocuments(command: string): { command: string; bodies: Map<string, string> } {
-  const bodies = new Map<string, string>();
-  const lines = command.split('\n');
-  const kept: string[] = [];
-  let quote: '' | '"' | "'" | '$' = '';
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index];
-    const opened: Array<{ marker: string; delimiter: string; stripTabs: boolean }> = [];
-    let out = '';
-    for (let at = 0; at < line.length; at += 1) {
-      const character = line[at];
-      if (character === '\\' && quote !== "'") {
-        out += character + (line[at += 1] ?? '');
-        continue;
-      }
-      if (quote) {
-        if (character === (quote === '$' ? "'" : quote)) quote = '';
-        else if (character === '\\') { // Between single quotes a backslash is a plain character.
-          out += HELD_BACKSLASH;
-          continue;
-        }
-      } else if (character === '"' || character === "'") {
-        quote = character === "'" && line[at - 1] === '$' ? '$' : character;
-      } else if (character === '#' && (at === 0 || /\s/.test(line[at - 1]))) {
-        break;
-      } else if (line.startsWith('<<<', at)) {
-        out += `< ${HERE_STRING_MARKER}`;
-        at += 2;
-        while (/[ \t]/.test(line[at + 1] ?? '')) at += 1;
-        continue;
-      } else if (line.startsWith('>>', at)) { // The parser does not say which of the two it read.
-        out += `> ${APPEND_MARKER}`;
-        at += 1;
-        while (/[ \t]/.test(line[at + 1] ?? '')) at += 1;
-        continue;
-      } else if (character === '<') {
-        const here = HERE_DOCUMENT.exec(line.slice(at));
-        if (here) {
-          const marker = `${HERE_DOCUMENT_MARKER}${bodies.size + opened.length}__`;
-          opened.push({ marker, delimiter: here[2] ?? here[3] ?? here[4], stripTabs: here[1] === '-' });
-          out += `< ${marker}`;
-          at += here[0].length - 1;
-          continue;
-        }
-      }
-      out += character;
-    }
-    kept.push(out);
-    for (const { marker, delimiter, stripTabs } of opened) {
-      const body: string[] = [];
-      while (index + 1 < lines.length) {
-        index += 1;
-        const next = stripTabs ? lines[index].replace(/^\t+/, '') : lines[index];
-        if (next === delimiter) break;
-        body.push(next);
-      }
-      bodies.set(marker, body.join('\n'));
-    }
-  }
-  return { command: kept.join('\n'), bodies };
-}
-
-const programName = (program: string): string => path.posix.basename(program);
-
-function once(read: () => string): () => string {
-  let text: string | undefined;
-  return () => (text ??= read());
-}
-
-function resolveFile(file: string, walk: ScriptWalk): string {
-  return file.startsWith('~/') ? path.join(homedir(), file.slice(2)) : path.resolve(walk.cwd, file);
-}
-
-function addWritten(walk: ScriptWalk, file: string, read: WrittenFile['read'], isAppended = false): void {
-  walk.written.last = { file: resolveFile(file, walk), read, isAppended, before: walk.written.last };
-}
-
 /** Credentials and the data of another Neo are not read here, not even to look for a script: that needs approval first. */
-function isOffLimits(file: string, walk: ScriptWalk): boolean {
+function isOffLimits(file: string, cwd: string): boolean {
   // A project's `.env` stays one wherever the command runs, so the file's own folder counts as the project here.
   return isSensitiveCredentialPath(file, { homeDir: resolveCanonicalRunPath(homedir()), projectRoot: path.dirname(file) })
-    || !evaluateToolSlotDataDirAccess('Read', { file_path: file }, walk.cwd).allowed;
+    || !evaluateToolSlotDataDirAccess('Read', { file_path: file }, cwd).allowed;
 }
 
-function readScriptFile(file: string, walk: ScriptWalk): Buffer | undefined {
-  const resolved = resolveFile(file, walk);
-  const added: WrittenFile[] = [];
-  for (let written = walk.written.last; written; written = written.before) {
-    if (written.file !== resolved) continue;
-    added.unshift(written);
-    if (!written.isAppended) break;
-  }
-  const before = added.length > 0 && !added[0].isAppended ? undefined : readStoredFile(resolved, walk);
-  if (added.length === 0) return before;
-  return Buffer.from(gather(function* texts() {
-    yield before?.toString('utf8') ?? '';
-    for (const { read } of added) yield read();
-  }()), 'utf8');
-}
-
-function readStoredFile(resolved: string, walk: ScriptWalk): Buffer | undefined {
+function readStoredFile(file: string, cwd: string): Buffer | undefined {
   try {
-    const stat = fs.statSync(resolved);
-    if (isOffLimits(resolved, walk) || isOffLimits(fs.realpathSync(resolved), walk)) return undefined;
-    return stat.isFile() && stat.size <= MAX_SCRIPT_FILE_BYTES ? fs.readFileSync(resolved) : undefined;
+    const stat = fs.statSync(file);
+    if (!stat.isFile() || stat.size > MAX_SCRIPT_FILE_BYTES || isOffLimits(file, cwd) || isOffLimits(fs.realpathSync(file), cwd)) return undefined;
+    return fs.readFileSync(file);
   } catch {
     return undefined; // Missing or unreadable here: the command cannot run it either.
   }
 }
 
-function readScriptText(file: string, walk: ScriptWalk): string {
-  return readScriptFile(file, walk)?.toString('utf8') ?? '';
+/** A compiled script is no text; its bytes stay as they are. */
+function asText(bytes: Buffer = Buffer.alloc(0)): string {
+  return bytes.toString(bytes.includes(0) || bytes.toString('latin1', 0, COMPILED_JAVASCRIPT.length) === COMPILED_JAVASCRIPT ? 'latin1' : 'utf8');
 }
 
-function walkAppleScript(args: string[], stdin: () => string, walk: ScriptWalk): ScriptTarget[] {
-  const statements: string[] = [];
-  let javascript = false;
-  let given: string[] = [];
-  for (let index = 0; index < args.length && given.length === 0; index += 1) {
-    const option = /^-([els])([\s\S]*)$/.exec(args[index]);
-    if (option) {
-      const value = option[2] || (args[index += 1] ?? '');
-      if (option[1] === 'e') statements.push(value);
-      if (option[1] === 'l') javascript = /javascript/i.test(value);
-    } else if (args[index] !== '-i') {
-      given = args.slice(index);
-    }
-  }
-  if (statements.length > 0) return automationScriptTargets(statements.join('\n'), javascript, walk, given);
-  const [file, ...words] = given;
-  if (file === undefined || file === '-' || file === '/dev/stdin') return automationScriptTargets(stdin(), javascript, walk, words);
-  const bytes = readScriptFile(file, walk);
-  if (!bytes) return [];
-  if (bytes.toString('latin1', 0, COMPILED_JAVASCRIPT.length) === COMPILED_JAVASCRIPT) return automationScriptTargets(compiledJavaScript(bytes), true, walk, words);
-  return bytes.includes(0) ? compiledScriptTargets(bytes) : automationScriptTargets(bytes.toString('utf8'), javascript, walk, words);
-}
-
-function walkProgram(runner: string, args: string[], stdin: () => string, walk: ScriptWalk): ScriptTarget[] {
-  const inlineOption = runner.startsWith('python') ? PYTHON_INLINE : PROGRAM_INLINE;
-  const inline: string[] = [];
-  for (let index = 0; index < args.length; index += 1) {
-    const arg = args[index];
-    if (inline.length === 0 && (runner.startsWith('python') ? arg === '-m' : CHECKS_SYNTAX.test(arg))) return [];
-    if (inlineOption.test(arg)) inline.push(args[index += 1] ?? '');
-    else if (/^--(?:eval|print)=/.test(arg)) inline.push(arg.slice(arg.indexOf('=') + 1));
-    else if (!arg.startsWith('-') && inline.length === 0) {
-      const file = readScriptFile(arg, walk);
-      if (file) return programTargets(file.toString('utf8'), runner, walk);
-    }
-  }
-  return programTargets(inline.length > 0 ? inline.join('\n') : stdin(), runner, walk);
-}
-
-const ESCAPES: Readonly<Record<string, string>> = { n: '\n', t: '\t', r: '\r', a: '\x07', b: '\b', f: '\f', v: '\v', e: '\x1B', E: '\x1B', '\\': '\\', '"': '"', "'": "'" };
-const unescape = (text: string): string => text.replace(/\\(?:0?([0-7]{1,3})|x([\da-fA-F]{1,2})|([ntrabfveE\\"']))/g, (_whole, octal: string | undefined, hex: string | undefined, letter: string) => (
-  octal ? String.fromCharCode(parseInt(octal, 8)) : hex ? String.fromCharCode(parseInt(hex, 16)) : ESCAPES[letter]));
-const filesOf = (args: string[]): string[] => args.filter((arg) => !/^-./.test(arg));
-
-/** `printf` uses its format again until no words are left. */
-function* printfTexts([format = '', ...words]: string[]): Generator<string> {
-  const pieces = format.split(/(%%|%[-+ #0]*\d*(?:\.\d+)?[a-zA-Z])/);
-  let used = 0;
-  do {
-    const before = used;
-    for (const [index, piece] of pieces.entries()) {
-      if (index % 2 === 0) yield unescape(piece);
-      else if (piece === '%%') yield '%';
-      else {
-        const word = words[used] ?? '';
-        used += 1;
-        yield piece.endsWith('b') ? unescape(word) : word;
-      }
-    }
-    if (used === before) return;
-  } while (used < words.length);
-}
-
-/** What a program prints, where the command says it. What another one does with its input or its words is not known. */
-function* printedTexts(name: string, args: string[], stdin: () => string, read: (file: string) => string): Generator<string> {
-  if (name === 'echo') {
-    const from = args.findIndex((arg) => !/^-[neE]+$/.test(arg));
-    const text = from < 0 ? '' : gather(args.slice(from), ' ');
-    // `echo` of zsh and sh reads `\n` as a line end, the one of bash only with -e.
-    yield args.slice(0, Math.max(0, from)).some((arg) => arg.includes('E')) ? text : unescape(text);
-    if (!args.slice(0, Math.max(0, from)).some((arg) => arg.includes('n'))) yield '\n';
-  } else if (name === 'printf') yield* printfTexts(args[0] === '--' ? args.slice(1) : args);
-  else if (name === 'tee') yield stdin();
-  else if (name === 'cat') {
-    const files = filesOf(args);
-    for (const file of files.length > 0 ? files : ['-']) yield file === '-' ? stdin() : read(file);
-  } else if (name === 'head' || name === 'tail') {
-    const [, sign = '', count = '10'] = /(?:^|\s)-(?:n ?|-lines=)?([+-]?)(\d+)(?=\s|$)/.exec(args.join(' ')) ?? [];
-    const [file] = filesOf(args).filter((arg) => !/^[+-]?\d+$/.test(arg));
-    const lines = (file === undefined ? stdin() : read(file)).split(/(?<=\n)/);
-    const limit = Number(count);
-    if (name === 'head') yield lines.slice(0, sign === '-' ? -limit : limit).join('');
-    else yield lines.slice(sign === '+' ? limit - 1 : -limit).join('');
-  } else if (name === SCRIPT_COMPILER) {
-    // It keeps the script of its -e words, a file or its input.
-    yield args.join('\n');
-    for (const file of filesOf(args)) yield `\n${read(file)}`;
-    yield `\n${stdin()}`;
+function tryRead<T>(read: () => T, otherwise: T): T {
+  try {
+    return read();
+  } catch {
+    return otherwise;
   }
 }
 
-/** `bash x.sh`, `source x.sh`, or a script run by its path, whose first line names the runner. */
-function walkScriptFile(file: string, args: string[], walk: ScriptWalk, asShell: boolean): void {
-  const resolved = resolveFile(file, walk);
-  const text = readScriptText(file, walk);
-  if (!text || text.includes('\0') || walk.followed.has(resolved)) return;
-  // A shell reads a file without a first line for another program itself.
-  const [, interpreter = '', options = ''] = /^#!\s*(\S+)[ \t]*([^\n]*)/.exec(text) ?? [];
-  const runner = [interpreter, ...options.split(/\s+/)].filter((word) => word && word !== '-S');
-  if (programName(interpreter) === 'env') runner.shift();
-  const nested = { ...walk, depth: walk.depth + 1, followed: new Set([...walk.followed, resolved]) };
-  if (asShell || runner.length === 0 || SHELLS.has(programName(runner[0]))) walkCommand(text, nested);
-  else walkWords([...runner, resolved, ...args], () => '', nested);
+/** Nothing on disk changes while a command is read, so each file is looked at once. */
+function remember<T>(look: (file: string) => T): (file: string) => T {
+  const seen = new Map<string, T>();
+  return (file) => {
+    if (!seen.has(file)) seen.set(file, look(file));
+    return seen.get(file) as T;
+  };
 }
 
-/** Is this word the program that settles what the segment does? */
-const decidesSegment = (word: string): boolean => {
-  const name = programName(word);
-  return SCRIPT_RUNNER_NAME.exec(name)?.[0] === name || name === REMOTE_SHELL || SHELLS.has(name) || TEXT_PROGRAMS.has(name) || PROGRAM_RUNNER.test(name);
+// ---------------------------------------------------------------------------
+// Programs a command starts -> apps they control
+// ---------------------------------------------------------------------------
+
+const PROGRAM_RUNNER = /^(?:python[\d.]*|node|tsx|ts-node|bun|deno|ruby|perl|swift)$/;
+const MODULE_ENDINGS = ['', '.py', '/__init__.py', '.js', '.mjs', '.cjs', '.ts', '/index.js', '.rb', '.pl'];
+const PYTHON_INLINE = /^-[a-zA-Z]*c$/;
+/** Only reads the program: `node --check x.js`, `ruby -c x.rb`. With `-m`, Python runs a module; a file is its input. */
+const CHECKS_SYNTAX = /^(?:-c|--check)$/;
+const PROGRAM_INLINE = /^-[a-zA-Z]*[eE]$|^-p$|^--(?:eval|print)$/;
+/** Their words are text to print or search, even when that text is a whole command line. */
+const TEXT_PROGRAMS = new Set(['echo', 'printf', 'rg', 'man', 'git', 'gh', 'awk', 'sort', 'uniq', 'cut', 'wc', 'diff', 'jq', 'ssh', 'say']);
+/** They take a whole command line as one word. */
+const TAKES_COMMAND_LINE = new Set(['tmux', 'screen', 'watch', 'script', 'parallel', 'su', 'entr', 'expect']);
+const DECIDES = /^(?:osascript|bash|sh|zsh|dash|python[\d.]*|node|tsx|ts-node|bun|deno|ruby|perl|swift|echo|printf|grep|cat|ssh)$/;
+const COMPILED_APP = '/Contents/Resources/Scripts/main.scpt';
+const RAN_BY_NAME = /\bosascript\b/;
+/** `tell application "APP"`, `"{{app}}"`, `"%s"`, `"$app"`: the name is put in by whatever prints the script. */
+const IS_PLACEHOLDER = /^(?:[A-Z][A-Z\d_]+|__\w+__|.*[%$@{}<>#].*)$/;
+
+const valueOf = (name: string, shell: Shell): string | undefined => {
+  const value = shell.variableText(name);
+  return value === undefined ? undefined : read(value);
 };
 
-function walkWords(words: string[], stdin: () => string, walk: ScriptWalk): void {
-  if (!canRead(words.reduce((sum, word) => sum + word.length + WORD_CHARS, 0), SHELL_CHARS, walk)) return;
-  let start = 0;
-  if (LAUNCHERS.has(programName(words[start] ?? ''))) {
-    start += 1;
-    while (start < words.length && LAUNCHER_WORD.test(words[start])) start += 1;
-  }
-  const command = words.slice(start);
-  // The shared parser peels env, sudo, nohup, timeout, exec ... and says which word is the program.
-  const executions = parseShellCommand(command.map(quoteWord).join(' ')).executions
-    .map((execution) => ({ ...execution, program: releaseWord(execution.program), args: execution.args.map(releaseWord) }));
-  const head = executions.at(0);
-  // `eval` and `env -S` read their words as a command line once more.
-  const readAgain = head?.wrappers.includes('eval') ? command.indexOf('eval') : head?.wrappers.includes('env') ? command.indexOf('-S') : -1;
-  if (readAgain >= 0) return walkCommand(command.slice(readAgain + 1).join(' '), { ...walk, depth: walk.depth + 1 }, stdin());
-  if (head && TEXT_PROGRAMS.has(programName(head.program))) return;
-  if (!executions.some(({ program }) => decidesSegment(program))) {
-    // The program can sit behind other words: `find . -exec ...`, `case x in x) ...`, `coproc ...`.
-    const at = command.findIndex(decidesSegment);
-    if (at > 0) return walkWords(command.slice(at), stdin, walk);
-  }
-  const shellAt = command.findIndex((word) => SHELLS.has(programName(word)));
-  const runsShell = !head || [head.program, ...executions.flatMap(({ wrappers }) => wrappers)].some((word) => SHELLS.has(programName(word)));
-  if (shellAt >= 0 && runsShell) {
-    const args = command.slice(shellAt + 1);
-    const script = shellScript(args);
-    const nested = { ...walk, depth: walk.depth + 1 };
-    if (script && 'command' in script) walkCommand(script.command, nested);
-    else if (script && 'scriptIndex' in script) walkScriptFile(args[script.scriptIndex], [], walk, true);
-    else walkCommand(stdin(), nested);
-    return;
-  }
-  for (const { program, args } of executions) {
-    const name = programName(program);
-    const targets = name === 'osascript' ? walkAppleScript(args, stdin, walk)
-      : PROGRAM_RUNNER.test(name) ? walkProgram(name, args, stdin, walk) : [];
-    for (const target of targets) walk.found.add(target);
-    if (name === 'trap' && args[0]) walkCommand(args[0], { ...walk, depth: walk.depth + 1 });
-    else if ((name === 'source' || name === '.') && args[0]) walkScriptFile(args[0], [], walk, true);
-    else if (program.includes('/')) walkScriptFile(program, args, walk, false);
-  }
-}
+class ScriptFinder {
+  readonly found = new Set<ScriptTarget>();
+  private readonly work = { left: MAX_COMMANDS };
+  private nested = 0;
 
-/** `name() {` and `function name {` arrive as plain words: how many of them come before the body, or 0. */
-const definitionWords = ([first, second, third]: string[]): number =>
-  (first === 'function' && third === '{' ? 2 : second === '{' && !SHELL_KEYWORDS.has(first) ? 1 : 0);
+  constructor(private readonly cwd: string) {}
 
-/** The segments up to the `}` that closes a function body. zsh also closes it at the end of a command: `f() { exit 1 }`. */
-function bodyLength(segments: ShellSegment[]): number {
-  let depth = 0;
-  for (const [index, { words }] of segments.entries()) {
-    depth += words.slice(0, 3).filter((word) => word === '{').length - (words[0] === '}' || words.at(-1) === '}' ? 1 : 0);
-    if (depth <= 0) return index + 1;
+  find(command: string, isTyped: boolean): ScriptTarget[] {
+    const shell = Shell.open({
+      readStored: remember((file) => this.stored(file)),
+      isFolder: remember((file) => tryRead(() => fs.statSync(file).isDirectory(), false)),
+      listFolder: remember((folder) => tryRead(() => fs.readdirSync(folder).slice(0, MAX_LISTED_FILES), [])),
+      variables: { HOME: homedir(), SHELL: process.env.SHELL ?? '/bin/zsh', TMPDIR: process.env.TMPDIR ?? '/tmp/' },
+      work: this.work,
+    }, (words, from) => this.start(words, from), this.cwd, isTyped);
+    try {
+      shell.runAll(command);
+    } finally {
+      // Not read to its end: what is written out in it still counts.
+      if (this.work.left < 0 && RAN_BY_NAME.test(command)) this.addApps(addressesIn(command));
+    }
+    return TARGETS.filter((target) => this.found.has(target));
   }
-  return segments.length;
-}
 
-function walkCommand(source: string, walk: ScriptWalk, input = ''): void {
-  if (!canRead(source.length, SHELL_CHARS, walk)) return;
-  const { command, bodies } = liftHereDocuments(source);
-  walkSegments(parseShellCommand(command).segments, bodies, walk, input);
-}
+  private stored(file: string): Text | undefined {
+    if (!tryRead(() => fs.statSync(file).isFile(), false)) return undefined;
+    let text: string | undefined;
+    return () => (text ??= asText(readStoredFile(file, this.cwd)));
+  }
 
-/** Runs a function's body with the words of one call as `$1`, `$2` ... */
-function walkCall(name: string, args: string[], walk: ScriptWalk): void {
-  const called = walk.functions.get(name);
-  if (!called || walk.depth > MAX_NESTED_SCRIPTS) return;
-  called.isCalled = true;
-  const variables = new Map([...walk.variables, ...args.map((arg, index) => [String(index + 1), arg] as const)]);
-  const call = JSON.stringify([name, walk.depth, walk.cwd, ...variables]);
-  walk.segmentsLeft.count -= call.length >> 12;
-  if (walk.calls.has(call)) return;
-  walk.calls.add(call);
-  walkSegments(called.body, called.bodies, { ...walk, depth: walk.depth + 1, variables });
-}
+  private add(targets: Iterable<ScriptTarget>): void {
+    for (const target of targets) this.found.add(target);
+  }
 
-function walkSegments(segments: ShellSegment[], bodies: Map<string, string>, walk: ScriptWalk, input = ''): void {
-  const expand = (word: string) => {
-    let room = MAX_SCRIPT_FILE_BYTES;
-    return releaseWord(word).replace(/\$\{(\w+)\}/g, (whole, name: string) => {
-      const value = walk.variables.get(name) ?? (name === 'HOME' ? homedir() : whole);
-      room -= value.length;
-      return room >= 0 && canRead(value.length, SHELL_CHARS, walk) ? value : whole;
+  private addApps(names: string[]): void {
+    this.add(names.flatMap((name) => targetOfName(name) ?? []));
+  }
+
+  /** The same large script started a thousand times is not read a thousand times. */
+  private canRead(length: number): boolean {
+    this.work.left -= Math.floor(length / PROGRAM_CHARS);
+    return this.nested <= MAX_NESTED_SCRIPTS && this.work.left >= 0;
+  }
+
+  private deeper(run: () => void): void {
+    this.nested += 1;
+    run();
+    this.nested -= 1;
+  }
+
+  /** What a script addresses, itself or through what it runs. `given` are the words handed to it when it starts. */
+  private readScript(text: string, isJavaScript: boolean, shell: Shell, given: string[] = []): void {
+    if (!text || !this.canRead(text.length)) return;
+    const reading = readScript(text, isJavaScript, given);
+    const { code } = reading;
+    const [apps, scripts, files, shellCommands] = [reading.apps, reading.scripts, reading.files, reading.shellCommands].map((values) => [...new Set(values)].map((value) => this.fill(value, shell)));
+    this.add(eventKitTargets(code));
+    this.addApps(apps);
+    // An app chosen by a program: any app that program was told about.
+    for (const { words, texts } of apps.flatMap((name) => shell.originsOf(name))) this.add([...words, ...texts.map(read)].flatMap(targetsNamedIn));
+    this.deeper(() => {
+      for (const command of shellCommands) shell.runLine(command);
+      for (const script of scripts) this.readScript(script, isJavaScript, shell);
+      for (const file of files) this.readScriptFile(file, isJavaScript, shell);
+      for (const origin of hasMark(code) ? shell.originsOf(code) : []) this.readMade(origin, isJavaScript, shell);
     });
-  };
-  let piped: (() => string) | undefined = () => input;
-  for (let index = 0; index < segments.length; index += 1) {
-    if ((walk.segmentsLeft.count -= 1) < 0) return;
-    const segment = segments[index];
-    const defined = definitionWords(segment.words);
-    if (defined > 0) {
-      const length = bodyLength(segments.slice(index));
-      const body = [{ ...segment, words: segment.words.slice(defined + 1) }, ...segments.slice(index + 1, index + length)];
-      walk.functions.set(segment.words[defined - 1], { body, bodies, isCalled: false });
-      index += length - 1;
-      continue;
-    }
-    const words = segment.words.slice(Math.max(0, segment.words.findIndex((word) => !SHELL_KEYWORDS.has(word)))).map(expand);
-    const [program = '', ...args] = words;
-    const upstream = piped;
-    // Later writes and `cd` must not change what this segment read.
-    const now: ScriptWalk = { ...walk, written: { last: walk.written.last } };
-    const stdin = once(() => gather(function* texts() {
-      for (const { path: read } of segment.reads) {
-        yield bodies.get(read) ?? (read.startsWith(HERE_STRING_MARKER) ? expand(read.slice(HERE_STRING_MARKER.length)) : readScriptText(expand(read), now));
-      }
-      if (segment.reads.length === 0) yield upstream?.() ?? '';
-    }()));
-    const assignments = words.filter((word) => word !== 'export').map((word) => /^(\w+)=([\s\S]*)$/.exec(word));
-    if (assignments.length > 0 && assignments.every((assignment) => assignment !== null)) {
-      for (const [, name, value] of assignments) walk.variables.set(name, value);
-    } else if (program === 'for' && args[1] === 'in') {
-      walk.variables.set(args[0], args.slice(2).find((item) => targetOfName(item)) ?? args[2] ?? '');
-    } else if (program === 'cd' && args[0]) {
-      walk.cwd = resolveFile(args[0], walk);
-    } else if (walk.functions.has(program)) {
-      walkCall(program, args, walk);
-    } else if (words.length > 0) {
-      walkWords(words, stdin, walk);
-    }
-    const [printer = '', ...given] = words.slice(Math.max(0, words.findIndex((word) => !KEEPS_OUTPUT.has(word))));
-    const produced = once(() => gather(printedTexts(programName(printer), given, stdin, (file) => readScriptText(file, now))));
-    for (const { path: file } of segment.redirects) {
-      const isAppended = file.startsWith(APPEND_MARKER);
-      addWritten(walk, expand(isAppended ? file.slice(APPEND_MARKER.length) : file), produced, isAppended);
-    }
-    if (programName(printer) === 'tee') for (const file of filesOf(given)) addWritten(walk, file, stdin, given.some((arg) => /^(?:-\w*a\w*|--append)$/.test(arg)));
-    if (program === SCRIPT_COMPILER && args.includes('-o')) addWritten(walk, args[args.indexOf('-o') + 1] ?? '', produced);
-    piped = segment.terminator === '|' || segment.terminator === '|&' ? produced : undefined;
   }
-}
 
-function findControlledApps(command: string, cwd: string): ScriptTarget[] {
-  const found = new Set<ScriptTarget>();
-  const walk: ScriptWalk = { cwd, depth: 0, variables: new Map(), functions: new Map(), written: {}, followed: new Set(), calls: new Set(), segmentsLeft: { count: MAX_SEGMENTS }, found };
-  walkCommand(command, walk);
-  // Defined but not called here: it was written to be called, and a terminal can do that next.
-  for (const [name, { isCalled }] of [...walk.functions]) if (!isCalled) walkCall(name, [], walk);
-  return TARGETS.filter((target) => found.has(target));
+  /** A script that another program prints: one of the texts it reads, one written out in its words, or one it fills in. */
+  private readMade({ words, texts }: { words: string[]; texts: Text[] }, isJavaScript: boolean, shell: Shell): void {
+    const sources = new Set([...texts.map(read), ...words]);
+    for (const text of sources) this.readScript(text, isJavaScript, shell);
+    this.addApps([...sources].flatMap(addressesIn));
+    if ([...sources].flatMap(addressesIn).some((name) => IS_PLACEHOLDER.test(name.trim()))) this.add(targetsNamedIn(words.join('\n')));
+  }
+
+  /** A script file: AppleScript or JavaScript, as text or compiled. */
+  private readScriptFile(file: string, isJavaScript: boolean, shell: Shell, given: string[] = []): void {
+    for (const text of shell.readFile(file).map(read)) {
+      const bytes = Buffer.from(text, 'latin1');
+      if (text.startsWith(COMPILED_JAVASCRIPT)) this.readScript(compiledJavaScript(bytes), true, shell, given);
+      else if (text.includes('\0')) this.add(compiledScriptTargets(bytes));
+      else this.readScript(text, isJavaScript, shell, given);
+    }
+  }
+
+  private runScriptProgram(args: string[], shell: Shell): void {
+    const statements: string[] = [];
+    let isJavaScript = false;
+    let given: string[] = [];
+    for (let index = 0; index < args.length && given.length === 0; index += 1) {
+      const option = /^-([els])([\s\S]*)$/.exec(args[index]);
+      if (option) {
+        const value = option[2] || (args[index += 1] ?? '');
+        if (option[1] === 'e') statements.push(value);
+        if (option[1] === 'l') isJavaScript = /javascript/i.test(value);
+      } else if (args[index] !== '-i') given = args.slice(index);
+    }
+    if (statements.length > 0) return this.readScript(statements.join('\n'), isJavaScript, shell, given);
+    this.readScriptFile(given[0] ?? '-', isJavaScript, shell, given.slice(1));
+  }
+
+  /** Runs a program and gives what it prints, as far as that is written in it. */
+  private runProgram(runner: string, args: string[], shell: Shell): Text {
+    const isPython = runner.startsWith('python');
+    // With -p and -n the program is run for each line of its input: `perl -pe 's/a/b/'`.
+    if (/^(?:perl|ruby)$/.test(runner) && args.some((arg) => /^-\w*[pn]\w*$/.test(arg))) return shell.guessChanges([runner, ...args]);
+    const inlineOption = isPython ? PYTHON_INLINE : PROGRAM_INLINE;
+    const inline: string[] = [];
+    for (let index = 0; index < args.length; index += 1) {
+      const arg = args[index];
+      if (inline.length === 0 && (isPython ? arg === '-m' : CHECKS_SYNTAX.test(arg))) {
+        const own = `${(args[index + 1] ?? '').replaceAll('.', '/')}.py`;
+        if (isPython && shell.hasFile(own)) return this.runProgram(runner, [own, ...args.slice(index + 2)], shell);
+        return shell.guessChanges([runner, ...args]);
+      }
+      const isInline = inlineOption.test(arg);
+      if (isInline || /^--(?:eval|print)=/.test(arg)) {
+        inline.push(isInline ? args[index += 1] ?? '' : arg.slice(arg.indexOf('=') + 1));
+        if (isPython) return this.readProgram(inline[0], runner, shell, ['-c', ...args.slice(index + 1)]);
+      } else if (inline.length > 0) return this.readProgram(inline.join('\n'), runner, shell, args.slice(arg === '--' ? index + 1 : index));
+      else if (!arg.startsWith('-') && arg !== 'run') {
+        const texts = shell.readFile(arg);
+        const printed = texts.map((text) => this.readProgram(read(text), runner, shell, args.slice(index)));
+        if (printed.length > 0) return printed[0];
+      } else if (arg === '-') return this.readProgram(read(shell.takeInput()), runner, shell, args.slice(index));
+    }
+    return this.readProgram(inline.length > 0 ? inline.join('\n') : read(shell.takeInput()), runner, shell, []);
+  }
+
+  /** Apps a program addresses through a library, or through the commands it starts. What it only prints or writes is text. */
+  private readProgram(text: string, runner: string, shell: Shell, words: string[]): Text {
+    if (!this.canRead(text.length)) return '';
+    const language = runner.startsWith('python') ? 'python' : runner === 'ruby' || runner === 'perl' || runner === 'swift' ? runner : 'javascript';
+    const { code, apps, scripts, steps, prints, strings, modules } = readProgram(text, language, { words, variable: (name) => valueOf(name, shell) });
+    const typed = shell.peekInput();
+    // What it works out in a way that cannot be followed is made from its own strings and from what it was given.
+    const folder = path.dirname(words[0] ?? '');
+    const loaded = modules.filter((name) => name.length < MAX_NAME).slice(0, MAX_NAMES)
+      .flatMap((name) => MODULE_ENDINGS.map((ending) => path.join(folder, name + ending)).find((file) => shell.hasFile(file)) ?? []);
+    const files = [...loaded, ...strings, ...words].filter((name) => name.length < MAX_NAME && !/^-?$|\n/.test(name)).slice(0, MAX_NAMES);
+    const made = { words: [...strings, ...words], texts: [typed, ...files.flatMap((name) => shell.readFile(name))] };
+    const fill = (value: string) => this.fill(value, shell, typed).replace(UNKNOWN_IN_PROGRAM, (mark) => shell.unknown(made.words, made.texts, `${text}${mark}`));
+    this.add(eventKitTargets(code));
+    this.addApps(apps.map(fill));
+    this.deeper(() => {
+      for (const { written, command, input } of steps) {
+        if ((this.work.left -= 1) < 0) break;
+        for (const { path: file, read: content } of written) shell.writeFile(fill(file), () => fill(content()));
+        if (typeof command === 'string') shell.runLine(fill(command), fill(input));
+        else if (command) shell.runWords(command.map(fill), fill(input));
+      }
+      for (const script of new Set(scripts)) this.readScript(fill(script), false, shell);
+      for (const file of loaded) for (const module of shell.readFile(file)) this.readProgram(read(module), runner, shell, [file]);
+    });
+    return prints === undefined ? shell.unknown(made.words, made.texts) : once(() => fill(prints()));
+  }
+
+  /** Puts in what a script reads from a file, from its input, from a command or from an environment variable. */
+  private fill(value: string, shell: Shell, typed: Text = ''): string {
+    if (!value.includes(READS)) return value;
+    return value.replace(READS_FROM, (_whole, source: string) => {
+      if (source.startsWith('$')) return valueOf(source.slice(1), shell) ?? '';
+      if (source.startsWith('|')) return read(shell.runLine(source.slice(1))).replace(/\n+$/, '');
+      return source === '/dev/stdin' ? read(typed) : gather(shell.readFile(source).map(read), '\n');
+    });
+  }
+
+  /** The shell reader asks here for every program that is no part of a shell. */
+  private start(words: string[], shell: Shell): Text {
+    const [program = '', ...args] = words;
+    const name = programName(program);
+    if (name === 'osascript') {
+      this.runScriptProgram(args, shell);
+      return shell.unknown([], [], words.join('\0')); // What an app answers.
+    }
+    const kept = this.keptCommands(name, args, shell);
+    if (kept) return once(() => gather(kept.map(read)));
+    if (PROGRAM_RUNNER.test(name)) return this.runProgram(name, args, shell);
+    if (name === 'osacompile') return this.compile(args, shell);
+    if (name === 'open') return this.open(args, shell);
+    if (name === 'swiftc') return this.build(args, shell);
+    if (name === 'awk' || name === 'gawk') {
+      // `system("...")`, and a command that is read from or written to.
+      for (const arg of args.filter((text) => /\bsystem\b|\|/.test(text))) for (const [, line] of arg.matchAll(/"((?:\\[\s\S]|[^"\\]){1,10000})"/g)) shell.runLine(unescape(line));
+    }
+    if (TEXT_PROGRAMS.has(name)) return shell.guessChanges(words);
+    if (program.includes('/') && shell.readFile(program).length > 0) return shell.runFile(program, args);
+    if (TAKES_COMMAND_LINE.has(name)) for (const arg of args) if (/\s/.test(arg)) shell.runLine(arg);
+    // The program can sit behind other words.
+    const at = args.findIndex((arg) => DECIDES.test(programName(arg)));
+    if (at >= 0) return shell.runWords(args.slice(at), shell.takeInput());
+    return shell.guessChanges(words);
+  }
+
+  /** Compiling runs nothing, but the file it writes can be run later in the same command. */
+  private compile(args: string[], shell: Shell): Text {
+    const statements: string[] = [];
+    const files: string[] = [];
+    let end = 'a.scpt';
+    for (let index = 0; index < args.length; index += 1) {
+      if (args[index] === '-e') statements.push(args[index += 1] ?? '');
+      else if (args[index] === '-o') end = args[index += 1] ?? end;
+      else if (args[index] === '-l') index += 1;
+      else if (!args[index].startsWith('-')) files.push(args[index]);
+    }
+    const text = statements.length > 0 ? statements.join('\n') : files.length > 0 ? files.flatMap((file) => shell.readFile(file)).map(read).join('\n') : read(shell.takeInput());
+    shell.writeFile(end, text);
+    if (end.endsWith('.app')) shell.writeFile(end + COMPILED_APP, text);
+    return '';
+  }
+
+  /** `open x.app` starts a script that was saved as an app, Terminal runs a `.command`. Any other file is only shown. */
+  private open(args: string[], shell: Shell): Text {
+    const inTerminal = args.some((arg, index) => args[index - 1] === '-a' && /^(?:.*\/)?(?:Terminal|iTerm\d?)(?:\.app)?$/.test(arg));
+    const isPlain = !args.some((arg) => arg.startsWith('-'));
+    for (const file of args) {
+      if (/\.app\/?$/.test(file)) this.readScriptFile(file.replace(/\/$/, '') + COMPILED_APP, false, shell);
+      else if (inTerminal || (isPlain && /\.(?:command|tool)$/.test(file))) shell.runFile(file, []);
+    }
+    return '';
+  }
+
+  /** `swiftc a.swift -o a`: what it writes does what the source says. */
+  private build(args: string[], shell: Shell): Text {
+    const sources = args.filter((arg) => arg.endsWith('.swift'));
+    const end = args.includes('-o') ? args[args.indexOf('-o') + 1] : sources.length === 1 ? path.basename(sources[0], '.swift') : 'main';
+    if (end && !args.some((arg) => /^-(?:typecheck|parse|c|emit-(?!executable).+)$/.test(arg))) {
+      shell.writeFile(end, ['#!/usr/bin/swift', ...sources.flatMap((file) => shell.readFile(file)).map(read)].join('\n'));
+    }
+    return '';
+  }
+
+  /** Runs what a file says for `make`, `npm run`, launchd or cron. Gives what it prints, or nothing for other programs. */
+  private keptCommands(name: string, args: string[], shell: Shell): Text[] | undefined {
+    const textOf = (file: string) => (shell.hasFile(file) ? shell.readFile(file).map(read) : []);
+    const words = args.filter((arg) => !arg.startsWith('-'));
+    if (name === 'make' || name === 'gmake') {
+      const files = args.includes('-f') ? [args[args.indexOf('-f') + 1] ?? ''] : ['Makefile', 'makefile', 'GNUmakefile'];
+      return files.flatMap(textOf).slice(0, 1).flatMap((text) => makeCommands(text, words)).map((line) => shell.runLine(line));
+    }
+    if (/^(?:npm|pnpm|yarn|bun)$/.test(name)) {
+      const script = words.find((word) => !/^run(?:-script)?$/.test(word)) ?? '';
+      const lines = textOf('package.json').flatMap((text) => packageCommands(text, script === 't' ? 'test' : script));
+      return lines.length > 0 ? lines.map((line) => shell.runLine(line)) : undefined;
+    }
+    if (name === 'launchctl') return words.filter((word) => word.endsWith('.plist')).flatMap(textOf).map((text) => shell.runWords(launchdWords(text)));
+    if (name === 'at' || name === 'batch') return [shell.runLine(read(shell.takeInput()))];
+    if (name === 'crontab') return [words[0] ? textOf(words[0]).join('\n') : read(shell.takeInput())].map((table) => shell.runLine(cronCommands(table)));
+    return undefined;
+  }
 }
 
 // ---------------------------------------------------------------------------
@@ -584,9 +480,14 @@ async function refusalReason(target: ScriptTarget, sessionId: string | undefined
   return undefined;
 }
 
-function commandText(toolName: string, params: Record<string, unknown>): string | undefined {
-  const text = isBashToolName(toolName) ? params.command : toolName === 'terminal_write' ? params.input : undefined;
-  return typeof text === 'string' ? text : undefined;
+/** The command of a shell call, or what is typed into a terminal that is open. */
+function commandIn(toolName: string, params: Record<string, unknown>): { text: string; isTyped: boolean } | undefined {
+  const isTyped = !isBashToolName(toolName);
+  let text: unknown;
+  if (!isTyped) text = params.command;
+  else if (toolName === 'terminal_write' || (toolName === 'Process' && params.action === 'submit')) text = params.input;
+  else if (toolName === 'Process' && params.action === 'write' && typeof params.data === 'string') text = unescape(params.data);
+  return typeof text === 'string' ? { text, isTyped } : undefined;
 }
 
 /** Refuse a shell call that runs a script controlling an app the user has not allowed, before any approval is asked. */
@@ -596,11 +497,11 @@ export async function checkConnectorScriptBypass(
   cwd: string,
   sessionId: string | undefined,
 ): Promise<ToolExecutionResult | undefined> {
-  const command = commandText(toolName, params);
-  if (command === undefined) return undefined;
+  const command = commandIn(toolName, params);
+  if (!command) return undefined;
   let targets: ScriptTarget[] = [];
   try {
-    targets = findControlledApps(command, cwd);
+    targets = new ScriptFinder(cwd).find(command.text, command.isTyped);
   } catch (error) {
     // Not readable here is no reason to refuse a command; it goes to approval as before.
     logger.warn('Command could not be read for connector scripts', { sessionId, toolName, reason: error instanceof Error ? error.name : 'unknown' });

@@ -2,8 +2,10 @@
 // macOS and which files it writes. Only what reaches one of those calls counts; other strings and comments are just text.
 import { toProgramCode, type ProgramLanguage } from './programSyntax';
 import { compareMoments, isUnknown, type Moment, type Opening, ProgramValues, type Way } from './programValues';
+
+export { UNKNOWN_IN_PROGRAM } from './programValues';
 import { lexScript } from './scriptLexer';
-import { gather, type Value } from './scriptValues';
+import { contentOf, gather, type Value } from './scriptValues';
 
 interface ProgramReading {
   /** The program without its strings and comments. */
@@ -13,7 +15,15 @@ interface ProgramReading {
   scripts: string[];
   /** What it starts, in the order that happens; the last step is its end. */
   steps: Iterable<Step>;
+  /** What it prints; `undefined` when it prints nothing here, or a command that it starts may print too. */
+  prints?: () => string;
+  strings: string[];
+  /** Files that may be loaded into it, without their ending. */
+  modules: string[];
 }
+
+/** The words behind a program's name, or behind `-c`, and the variables of the shell that starts it. */
+interface Given { words: string[]; variable: (name: string) => string | undefined }
 
 interface Step {
   /** Files written since the step before. Each says what is in it now, while later steps are taken too. */
@@ -80,17 +90,39 @@ function* takeSteps(starts: Start[], writes: Write[], values: ProgramValues): Ge
   }
 }
 
+const ARGUMENTS: Record<ProgramLanguage, RegExp> = {
+  python: /\bsys\.argv\b/g, javascript: /\bprocess\.argv\b/g, ruby: /\bARGV\b/g, perl: /\bARGV\b|(?<== ?)shift\b(?=(?: ?\( ?\))? ?;)/g, swift: /\bCommandLine\.arguments\b/g,
+};
+const ENVIRONMENT = /\b(?:os\.environ|ENV)(?:\.(?:get|fetch))? ?[[({] ?"(\d+)"[^\])}]{0,200}[\])}]|\bos\.getenv ?\( ?"(\d+)"[^)]{0,200}\)|\b(?:process\.env\.|ENV\{ ?)(\w+)\b ?\}?/g;
+
+/** Writes what the program was given into its code: `sys.argv[1]` becomes an item of a list that is set at the start. */
+function withGiven(code: string, strings: string[], outside: Map<string, string>, language: ProgramLanguage, { words, variable }: Given): string {
+  const literal = (text: string) => `"${strings.push(text) - 1}"`;
+  const own = [...outside].find(([, name]) => name === 'sys.argv')?.[0];
+  let isUsed = false;
+  const read = (own ? code.replace(new RegExp(`(?<![\\w.$])${own}\\b`, 'g'), 'sys.argv') : code).replace(ARGUMENTS[language], (name) => {
+    isUsed = true;
+    return name.startsWith('shift') ? 'given_words[0]' : 'given_words';
+  }).replace(ENVIRONMENT, (whole, first?: string, second?: string, bare?: string) => {
+    const value = variable(bare ?? strings[Number(first ?? second)] ?? '');
+    return value === undefined ? whole : literal(value);
+  });
+  return isUsed ? `given_words = [${words.map(literal).join(',')}];\n${read}` : read;
+}
+
 /** Which arguments of a call are the command. With `argv0` the program's name comes twice. */
-interface Runner { calls: RegExp; from: number; to: number; argv0?: boolean }
+interface Runner { calls: RegExp; from: number; to: number; argv0?: boolean; program?: string }
 
 const RUNNERS: Record<ProgramLanguage, Runner[]> = {
   python: [
     { calls: /^(?:subprocess\.(?:run|call|check_call|check_output|Popen|getoutput|getstatusoutput)|os\.(?:system|popen)|pty\.spawn)$/, from: 0, to: 1 },
+    { calls: /^(?:sh|plumbum\.cmd)\.osascript$/, from: 0, to: Infinity, program: 'osascript' },
     { calls: /^asyncio\.(?:subprocess\.)?create_subprocess_(?:exec|shell)$/, from: 0, to: Infinity },
     { calls: /^os\.(?:exec[lv]p?e?|posix_spawnp?)$/, from: 0, to: Infinity, argv0: true },
     { calls: /^os\.spawn[lv]p?e?$/, from: 1, to: Infinity, argv0: true },
   ],
   javascript: [
+    { calls: /^\$$/, from: 0, to: 1 }, // zx: $`...`
     { calls: /^(?:child_process|shelljs)\.exec(?:Sync)?$|^execa\.execaCommand(?:Sync)?$/, from: 0, to: 1 },
     { calls: /^child_process\.(?:execFile|spawn)(?:Sync)?$|^cross_spawn(?:\.\w+)?$|^execa(?:\.(?:execa|sync|execaSync))?$/, from: 0, to: 2 },
   ],
@@ -106,23 +138,36 @@ const RUNNERS: Record<ProgramLanguage, Runner[]> = {
   ],
   swift: [{ calls: /^Process\.(?:run|launchedProcess)$/, from: 0, to: Infinity }],
 };
+const LOADS_PYTHON = /(?:^|[\n;:]) *(?:from ([\w.]+) import\b|import ([\w., ]+))/g;
+const LOADS = /\b(?:from|import|require|require_relative|load|do) ?\(? ?"(\d+)"/g;
 const COMMAND_LABEL = /^(?:args|arguments|launchPath)$/;
 const APPEND_MODE = /^(?:a[+bt]{0,2}|[+]?>>.*)$/;
 const PERL_PIPE = /^\s*\|-?|-?\|\s*$/;
 const INPUT_LABEL = /^(?:input|stdin_data)$/;
 const OPENS_APP = /^appscript\.app$|(?:^|\.)(?:SBApplication|applicationWithBundleIdentifier_?|initWithBundleIdentifier_?)$/;
-const RUNS_SCRIPT = /(?:^|\.)(?:NSAppleScript|OSAScript|initWithSource\w*)$/;
+const RUNS_SCRIPT = /(?:^|\.)(?:NSAppleScript|OSAScript|initWithSource\w*|runApple[sS]cript(?:Sync)?)$|^(?:applescript\.(?:run|AppleScript|execString)|osascript\.(?:run|osascript|execute))$/;
+/** Copies and moves, as the shell command that does the same. */
+const COPIES = /^(?:(?:shutil|os|fs|fs_extra|File|FileUtils|FileManager\.default|File\.Copy)\.)?(?:copy2?|copyfile|copytree|move|rename|renames|replace|symlink|copyFile(?:Sync)?|cpSync|renameSync|symlinkSync|cp|cp_r|mv|copyItem|moveItem)$/;
+const PRINTS = /^(?:print|puts|say|printf|console\.(?:log|info)|(?:sys|process)\.stdout\.write|(?:STDOUT|stdout|\$stdout)\.(?:puts|print|write))$/;
 const WRITES_FILE = /(?:^|\.)(?:writeFile|appendFile|outputFile)(?:Sync)?$|^(?:File|IO)\.(?:bin)?write$/;
 const WRITES = /\.(?:write|write_text|write_bytes|writelines|puts|print|end|communicate)$/;
-const CALL_NAME = /^(?:run|call|check_\w+|Popen|get\w*output|system|popen\w*|spawn\w*|exec\w*|posix_spawnp?|create_subprocess_\w+|\$shell|capture\w*|pipeline\w*|open[23]?|sync|launchedProcess|app|SBApplication|\w*[wW]ithBundleIdentifier_?|NSAppleScript|OSAScript|initWithSource\w*|(?:write|append|output)File(?:Sync)?|write\w*|binwrite|puts|print|end|communicate|createFile)$/;
+const CALL_NAME = /^(?:run|call|check_\w+|Popen|get\w*output|system|popen\w*|spawn\w*|exec\w*|posix_spawnp?|create_subprocess_\w+|\$shell|capture\w*|pipeline\w*|open[23]?|sync|launchedProcess|app|SBApplication|\w*[wW]ithBundleIdentifier_?|NSAppleScript|OSAScript|initWithSource\w*|(?:write|append|output)File(?:Sync)?|write\w*|binwrite|puts|print|end|communicate|createFile|\$|osascript|execute|execString|AppleScript|runApple[sS]cript(?:Sync)?|say|printf|log|info|copy\w*|cp\w*|mv|move\w*|rename\w*|replace|symlink(?:Sync)?)$/;
 
-export function readProgram(text: string, language: ProgramLanguage): ProgramReading {
+export function readProgram(text: string, language: ProgramLanguage, given: Given): ProgramReading {
   const lexed = lexScript(text, language, language === 'python');
-  const { code, outside, whole } = toProgramCode(lexed, language);
+  const { code: ownCode, outside, whole } = toProgramCode(lexed, language);
+  const code = withGiven(ownCode, lexed.strings, outside, language, given);
+  const strings = [...lexed.strings];
   const values = new ProgramValues(code, lexed.strings, language === 'perl');
   // A name in an import is not used yet.
   const used = language === 'python' ? lexed.code.replace(/\bfrom [\w.]+ import (?:\([^)]*\)|[^\n;]*)/g, '') : lexed.code;
-  const reading = { code: used, apps: [] as string[], scripts: [] as string[] };
+  // A class can be looked up by its name.
+  const looked = [...lexed.code.matchAll(/\b(?:lookUpClass|NSClassFromString) ?\( ?"(\d+)"/g)].map(([, name]) => strings[Number(name)]);
+  const modules = language === 'python'
+    ? [...lexed.code.matchAll(LOADS_PYTHON)].flatMap(([, from, names]) => (from ? [from] : names.split(',').map((name) => name.trim().split(' ')[0]))).map((name) => name.replaceAll('.', '/'))
+    : [...lexed.code.matchAll(LOADS)].map(([, name]) => strings[Number(name)]);
+  const reading = { code: [used, ...looked].join('\n'), apps: [] as string[], scripts: [] as string[], strings, modules };
+  const prints: Array<{ text: string; moment: Moment }> = [];
   const writes: Write[] = [];
   const starts: Start[] = [];
   const atEnd = [code.length + 1];
@@ -152,7 +197,9 @@ export function readProgram(text: string, language: ProgramLanguage): ProgramRea
     const runner = RUNNERS[language].find(({ calls }) => names.some((full) => calls.test(full)));
     if (runner) {
       const typed = labelled(INPUT_LABEL);
-      const input = gather([...(typed ? values.resolve(typed) : []), ...plain.flatMap((value) => values.option(value, 'input'))], '\n');
+      const opened = labelled(/^stdin$/);
+      const stored = opened ? values.resolve(opened).filter((file) => !isUnknown(file)).map(contentOf) : [];
+      const input = gather([...stored, ...(typed ? values.resolve(typed) : []), ...plain.flatMap((value) => values.option(value, 'input'))], '\n');
       const given = plain.slice(runner.from, runner.to);
       const readsFrom = [labelled(/^stdin$/), ...plain.slice(0, runner.from)].flatMap((value) => (value ? values.openedAt(value.code.trim().replace(/^my /, ''), at, way).id : []));
       const start = { input, moment: way?.moment ?? atEnd, positions: way?.positions ?? [at], from: at, to: values.endOf(open), readsFrom };
@@ -162,7 +209,7 @@ export function readProgram(text: string, language: ProgramLanguage): ProgramRea
       for (const words of lines.length > 0 ? [] : values.commands(given)) {
         if (PERL_PIPE.test(words[0] ?? '')) words.shift();
         if (runner.argv0) words.splice(1, 1);
-        starts.push({ ...start, command: words });
+        starts.push({ ...start, command: runner.program ? [runner.program, ...words] : words });
       }
     } else if (names.some((full) => OPENS_APP.test(full))) {
       const app = labelled(/^(?:id|name|bundleIdentifier)$/) ?? args[0]?.value;
@@ -170,11 +217,17 @@ export function readProgram(text: string, language: ProgramLanguage): ProgramRea
     } else if (RUNS_SCRIPT.test(called)) {
       const source = labelled(/^source$/) ?? args[0]?.value;
       if (source) for (const script of values.resolve(source)) reading.scripts.push(script);
+    } else if (COPIES.test(called) && (name !== 'replace' || owner === 'os')) {
+      const [from, to] = [labelled(/^(?:atPath|src|at)$/) ?? args[0]?.value, labelled(/^(?:toPath|dst|to)$/) ?? args[1]?.value].map((value) => (value ? values.resolve(value)[0] : undefined));
+      if (from && to) starts.push({ command: ['cp', from, to], input: '', moment: way?.moment ?? atEnd, positions: way?.positions ?? [at], from: at, to: values.endOf(open), readsFrom: [] });
     } else if (WRITES_FILE.test(called)) {
       if (args[0]) write(values.resolve(args[0].value), args[1]?.value, at, way);
     } else if (name === 'createFile') {
       const path = labelled(/^atPath$/);
       if (path) write(values.resolve(path), labelled(/^contents$/), at, way);
+    } else if (PRINTS.test(called) && !(name === 'print' && labelled(/^file$/))) {
+      const texts = plain.map((value) => gather(values.resolve(value), '\n'));
+      prints.push({ text: gather([gather(texts, ' '), name === 'write' || (name === 'print' && language !== 'python') ? '' : '\n']), moment: way?.moment ?? atEnd });
     } else if (name === 'print' && !owner) {
       const file = labelled(/^file$/);
       if (file) write(values.resolve(file), plain[0], at, way, file.code, '\n');
@@ -202,5 +255,7 @@ export function readProgram(text: string, language: ProgramLanguage): ProgramRea
   inputs.sort((first, second) => compareMoments(first.moment, second.moment));
   for (const start of starts) start.input = gather([start.input, ...inputs.filter((input) => reads(start, input)).map(({ text: typed }) => typed)]);
   starts.push({ input: '', moment: atEnd, positions: [code.length], from: code.length, to: code.length, readsFrom: [] });
-  return { ...reading, steps: takeSteps(starts, writes, values) };
+  const isOnlyPrinting = prints.length > 0 && starts.length === 1;
+  prints.sort((first, second) => compareMoments(first.moment, second.moment));
+  return { ...reading, steps: takeSteps(starts, writes, values), prints: isOnlyPrinting ? () => gather(prints.map(({ text: one }) => one)) : undefined };
 }

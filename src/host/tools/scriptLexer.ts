@@ -31,7 +31,7 @@ const STRING: Record<ScriptLanguage, RegExp> = {
   javascript: /(?<quote>["'`])/y,
   swift: /(?<prefix>#{0,3})(?<quote>"""|")/y,
   python: /(?<!\w)(?<prefix>[rbuf]{0,2})(?<quote>"""|'''|"|')/iy,
-  ruby: new RegExp(`(?<quote>["'\`])|(?<![\\w)\\]"'] ?)%(?<kind>[qQwWx]?)(?<bracket>[({[<|!])|${HERE_DOCUMENT}`, 'y'),
+  ruby: new RegExp(`(?<quote>["'\`])|(?:(?<![\\w)\\]"'] ?)|(?=%[qQwWx][({[<|!]))%(?<kind>[qQwWx]?)(?<bracket>[({[<|!])|${HERE_DOCUMENT}`, 'y'),
   perl: new RegExp(`(?<quote>["'\`])|(?<![\\w$@%&>-])(?<kind>q[qxw]?) ?(?<bracket>[({[<|!/'])|${HERE_DOCUMENT}`, 'y'),
 };
 const SLASH_PATTERN = /(?<=(?:^|[(,=:[!&|?{};~\n]|\breturn|\bif|\bwhen) ?)\/(?![*/ ])(?:\\.|\[(?:\\.|[^\]\\\n]){0,1000}\]|[^/\\\n[]){1,1000}\/[a-z]*/y;

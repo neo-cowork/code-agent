@@ -150,8 +150,12 @@ function fromJavaScript(source: string, strings: string[], outside: Map<string, 
     .replace(/\b(?:await|async|new) /g, '')
     .replace(/\?\.(?=[\w$])/g, '.')
     .replace(/ ?\n ?\./g, '.')
+    .replace(/\brequire ?\( ?"(\d+)" ?\) ?(?=\.)/g, (whole, literal: string) => (/^(?:node:)?fs(?:\/promises|-extra)?$/.test(strings[Number(literal)] ?? '') ? 'fs' : whole))
+    .replace(/\b(const|let|var) ([\w$]+) ?: ?[\w$<>[\]|&., ]{1,200}? ?=(?![=>])/g, '$1 $2 =')
     .replace(/\b(?:require|import) ?\( ?\(?"(\d+)"\)? ?\)/g, (whole, literal: string) => moduleOf(literal) ?? whole)
     .replace(/(?<![\w$])(?:(?:require ?\( ?"\d+" ?\)|[\w$]+)\.)?promisify ?\( ?([\w$.]+) ?\)/g, '$1')
+    // zx puts quotes around what is filled in: $`echo ${text}`.
+    .replace(/(?<![\w$.])\$ ?(\("\d+"(?:\+\([^()\n]{0,200}(?:\([^()\n]{0,200}\)[^()\n]{0,200}){0,5}\)|\+"\d+"){1,50}\))/g, (_whole, template: string) => `$${template.replaceAll('+(', '+quote(')}`)
     .replace(/\bthis\.([\w$]+)(?![\w$]| ?\()/g, 'self_$1')
     .replace(/\bclass ([\w$]+)([^{]{0,200}\{)([^}]{0,2000}?)\bconstructor ?\(/g, 'class $1$2$3function $1(')
     .replace(/(?<=[\n;{},] ?(?:static )?)(?!(?:if|for|while|switch|catch|function|return)\b)([\w$]+) ?(\([^()]{0,400}\)) ?\{/g, 'function $1$2 {')

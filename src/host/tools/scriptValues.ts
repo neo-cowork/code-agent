@@ -54,7 +54,9 @@ const LABEL = /^([\w$]+) ?:(?!:)/;
 const ITEM = /^(?:text )?item (-?\w+) of (.+)$/is;
 const NAMED_ITEM = /^(first|second|third|last|some) item of (.+)$/is;
 const NAMED_ITEMS: Readonly<Record<string, number>> = { first: 0, second: 1, third: 2, last: -1 };
-const SAME_APP = /^(?:(?:path to|(?:id|name) of) app(?:lication)?(?: id)?|POSIX path of|contents of) ?(.+)$/is;
+const SAME_APP = /^(?:(?:path to|(?:id|name) of) app(?:lication)?(?: id)?|POSIX path of|contents of|(?:POSIX )?file|alias) ?(.+)$/is;
+const APPLESCRIPT_READS = /^(?:read(?: (?:POSIX )?file| alias)?|(do shell script)|(system attribute)) ?(.+)$/is;
+const APPLESCRIPT_CALL = /^(?:my )?(\w+) ?\(.*\)$/is;
 
 const MAX_DEPTH = 40;
 /** Work spent on following values in one script. After that the rest stays unknown; apps written out are still found. */
@@ -128,12 +130,13 @@ export function gather(texts: Iterable<string>, link = ''): string {
   return all;
 }
 
-/** The shared shell parser loses its place at a backslash next to a quote, so this stands in for one until it is done. */
-export const HELD_BACKSLASH = '\uE05C';
-/** One word of a shell command line; `releaseWord` gives it back from what the parser read. */
-export const quoteWord = (word: string): string => (word.replaceAll('\\', HELD_BACKSLASH).split(/('+)/).filter(Boolean)
-  .map((run) => (run.startsWith("'") ? `"${run}"` : `'${run}'`)).join('') || "''");
-export const releaseWord = (word: string): string => word.replaceAll(HELD_BACKSLASH, '\\');
+/** One word of a shell command line. */
+export const quoteWord = (word: string): string => `'${word.replaceAll("'", "'\\''")}'`;
+
+/** Stands around a file whose content is meant, or around `|` and a command whose output is meant. */
+export const READS = '\uFFFB';
+export const READS_FROM = /\uFFFB([^\uFFFB]*)\uFFFB/g;
+export const contentOf = (source: string): string => `${READS}${source}${READS}`;
 
 /** Drops brackets and coercions around an expression: `(a as text)`. */
 function unwrap(expression: string): string {
@@ -330,6 +333,10 @@ export class ScriptValues {
     if (quoted) return next(quoted[1]).flatMap(({ code }) => this.text(code) ?? []).map((word) => this.known(quoteWord(word), at));
     const sameApp = SAME_APP.exec(text);
     if (sameApp) return next(sameApp[1]);
+    const reads = isJavaScript ? null : APPLESCRIPT_READS.exec(text);
+    if (reads) return next(reads[3]).flatMap(({ code }) => this.text(code) ?? []).map((source) => this.known(contentOf(`${reads[1] ? '|' : reads[2] ? '$' : ''}${source}`), at));
+    const called = isJavaScript ? null : this.handlers.get(this.key(APPLESCRIPT_CALL.exec(text)?.[1] ?? ''));
+    if (called) return this.each(this.returns(called), (value) => this.follow(value, depth + 1));
 
     const field = isJavaScript ? /^(?<record>.+)\. ?(?<key>[\w$]+)$/s.exec(text) : /^(?<key>\w+) of (?<record>.+)$/s.exec(text);
     if (field?.groups) {
@@ -387,7 +394,8 @@ export class ScriptValues {
     const { block, body } = handler;
     const text = this.code.slice(body, block.end);
     this.steps -= text.length >> 8;
-    const found = text.startsWith('{') ? [...text.matchAll(/\breturn\b ?/g)]
+    const isScript = this.syntax === 'applescript';
+    const found = isScript || text.startsWith('{') ? [...text.matchAll(isScript ? /\breturn (?=\S)/gi : /\breturn\b ?/g)]
       .map((match) => ({ code: this.expressionAt(body + match.index + match[0].length), at: body + match.index }))
       .filter(({ at }) => this.handlerAt(at) === block) : [{ code: text, at: body }];
     if (found.length === 0) {

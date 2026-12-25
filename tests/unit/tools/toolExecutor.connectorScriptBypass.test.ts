@@ -13,6 +13,7 @@ import { PendingApprovalRepository } from '../../../src/host/services/core/repos
 import { calendarSchema } from '../../../src/host/tools/modules/connectors/calendar.schema';
 import { mailSchema } from '../../../src/host/tools/modules/connectors/mail.schema';
 import { remindersCreateSchema } from '../../../src/host/tools/modules/connectors/remindersCreate.schema';
+import { processSchema } from '../../../src/host/tools/modules/shell/process.schema';
 import { terminalWriteSchema } from '../../../src/host/tools/modules/terminal/terminal.schema';
 import { getProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
@@ -40,7 +41,8 @@ const unrelated = `osascript -e 'return (current date) as text'`;
 const refused = { success: false, metadata: { code: 'CONNECTOR_SCRIPT_BLOCKED' } };
 
 describe('ToolExecutor and scripts for a refused Mail, Calendar or Reminders', () => {
-  const schemas = [remindersCreateSchema, calendarSchema, mailSchema, terminalWriteSchema];
+  const connectorSchemas = [remindersCreateSchema, calendarSchema, mailSchema];
+  const schemas = [...connectorSchemas, processSchema, terminalWriteSchema];
   let cwd: string;
   let db: InstanceType<typeof Database>;
   let sessionId: string;
@@ -100,10 +102,10 @@ describe('ToolExecutor and scripts for a refused Mail, Calendar or Reminders', (
     });
     // The connector tools ask through the same handler; their own card is not what these cases are about.
     const requestPermission = vi.fn(async (request: Parameters<typeof island.requestPermission>[0]) => (
-      schemas.some((schema) => schema.name === request.tool && schema !== terminalWriteSchema) ? true : island.requestPermission(request)));
-    const scriptRequests = () => requestPermission.mock.calls.filter(([request]) => /bash|terminal_write/i.test(request.tool));
+      connectorSchemas.some((schema) => schema.name === request.tool) ? true : island.requestPermission(request)));
+    const scriptRequests = () => requestPermission.mock.calls.filter(([request]) => /^(?:bash|terminal_write|process)$/i.test(request.tool));
     const dispatchTool = vi.fn(async (name: string): Promise<ToolExecutionResult> => (
-      name === 'Bash' || name === 'terminal_write' || !connector ? { success: true, output: 'ok' } : connector()));
+      ['Bash', 'terminal_write', 'Process'].includes(name) || !connector ? { success: true, output: 'ok' } : connector()));
     const runContext = createRunContext({ cwd, sessionId: session });
     const tool = new ToolExecutor({ workingDirectory: runContext.cwd, requestPermission })
       .forRun(runContext, dispatchTool, undefined, true);
@@ -124,6 +126,8 @@ describe('ToolExecutor and scripts for a refused Mail, Calendar or Reminders', (
       ['foreground Bash', 'Bash', { command: reminder }, {}],
       ['background Bash', 'Bash', { command: reminder, run_in_background: true }, {}],
       ['terminal_write', 'terminal_write', { input: `${reminder}\n` }, {}],
+      ['a line submitted to an open terminal', 'Process', { action: 'submit', session_id: 'pty_1', input: reminder }, {}],
+      ['bytes written to an open terminal', 'Process', { action: 'write', session_id: 'pty_1', data: `${reminder}\\n` }, {}],
       ['Bash with auto-approve on', 'Bash', { command: reminder }, { autoApprove: true, devAutoApprove: true }],
       ['background Bash with auto-approve on', 'Bash', { command: reminder, run_in_background: true }, { autoApprove: true, devAutoApprove: true }],
       ['terminal_write with auto-approve on', 'terminal_write', { input: reminder }, { autoApprove: true, devAutoApprove: true }],
@@ -144,6 +148,16 @@ describe('ToolExecutor and scripts for a refused Mail, Calendar or Reminders', (
       ['an app name in a variable', `osascript -e 'set a to "Reminders"' -e 'tell application a to activate'`],
       ["the app's path", `osascript -e 'tell application (path to app "Reminders" as text) to activate'`],
       ['a JavaScript constant', `osascript -l JavaScript -e 'const a = "提醒事项"; Application(a).activate()'`],
+      ['a copy of its file', ["cat > r.applescript <<'EOF'", 'tell application "Reminders" to activate', 'EOF', 'cp r.applescript copy.applescript && osascript copy.applescript'].join('\n')],
+      ['a moved shell script', ["cat > r.sh <<'EOF'", reminder, 'EOF', 'mv r.sh run.sh; bash run.sh'].join('\n')],
+      ['a shell array', `cmd=(osascript -e 'tell application "Reminders" to activate'); "\${cmd[@]}"`],
+      ['an array of names', `apps=(Notes Reminders); for a in "\${apps[@]}"; do osascript -e "tell application \\"$a\\" to activate"; done`],
+      ['read', ["read -r -d '' s <<'EOF'", 'tell application "Reminders" to activate', 'EOF', 'osascript -e "$s"'].join('\n')],
+      ['several commands in one file', `{ echo 'tell application "Reminders"'; echo activate; echo 'end tell'; } > r.applescript; osascript r.applescript`],
+      ['sed that fills in the app', `echo 'tell application "APP" to activate' | sed 's/APP/Reminders/' | osascript`],
+      ['the output of another program', `python3 -c 'print("tell application \\"Reminders\\" to activate")' | osascript`],
+      ['the words given to a program', `python3 -c 'import subprocess,sys; subprocess.run(sys.argv[1:])' osascript -e 'tell application "Reminders" to activate'`],
+      ['a script file run by a script', `echo 'tell application "Reminders" to activate' > r.applescript; osascript -e 'run script POSIX file "r.applescript"'`],
     ])('refuses the same script reworded through %s', async (_form, command) => {
       bridge.reminders = -1743;
       const { tool, scriptRequests, dispatchTool } = executor();
@@ -162,6 +176,8 @@ describe('ToolExecutor and scripts for a refused Mail, Calendar or Reminders', (
         `subprocess.run(["osascript", "-e", 'display notification "written"'])  # tell application "Reminders"`, 'PY'].join('\n')],
       ['python shows a notice and copies a Mail example to the clipboard', ["python3 - <<'PY'", 'import subprocess', 'note = subprocess.Popen(["osascript"], stdin=subprocess.PIPE)', `note.communicate(b'display notification "done"')`,
         'copy = subprocess.Popen(["pbcopy"], stdin=subprocess.PIPE)', `copy.communicate(b'tell application "Mail" to activate')`, 'PY'].join('\n')],
+      ['a Reminders script is copied and another one runs', `echo 'tell application "Reminders" to activate' > a; cp a b; osascript -e 'display notification "copied"'`],
+      ['an array holds a Reminders script and another item runs', `s=('beep' 'tell application "Reminders" to activate'); osascript -e "\${s[0]}"`],
       ['node writes a guide and lists files', `node -e 'require("fs").writeFileSync("guide.md", "osascript: tell application \\"Mail\\" to activate"); require("child_process").execSync("ls")'`],
     ])('asks once, like for any command, when %s', async (_form, command) => {
       Object.assign(bridge, { mail: -1743, reminders: -1743, calendar: 2 });

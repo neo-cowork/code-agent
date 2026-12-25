@@ -1,6 +1,6 @@
 // Follows values in Python, Node, Ruby, Perl and Swift code that was rewritten in JavaScript syntax. A value the text does
 // not settle becomes a mark: a script with an unknown title still shows its app, and an unknown path is still the same path.
-import { type Block, isInBrackets, quoteWord, ScriptValues, split, type Value } from './scriptValues';
+import { type Block, contentOf, isInBrackets, quoteWord, READS, ScriptValues, split, type Value } from './scriptValues';
 
 interface Argument { label?: string; value: Value }
 
@@ -27,6 +27,7 @@ export interface Opening {
 }
 
 const MARK = '\uFFFC';
+export const UNKNOWN_IN_PROGRAM = /\uFFFC\d+\uFFFC/g;
 export const isUnknown = (text: string): boolean => text.startsWith(MARK) && text.indexOf(MARK, 1) === text.length - 1;
 
 const LABEL = /^([\w$]+) ?:(?!:)/;
@@ -38,6 +39,9 @@ const PASSES_ON = /^(?:str|String|list|tuple|sorted|Array|dedent|cleandoc|split|
 const QUOTES = /^(?:quote|escape|shellescape|shelljoin)$/;
 const WRITES_JSON = /^(?:stringify|dumps)$/;
 const PATH_MODULE = /(?:^|\.)path$|^posixpath$|^File$/;
+/** `open(path).read()`, `readFileSync(path)`: what is in a file. */
+const READS_FILE = /^(?:read|readlines|read_text|read_bytes|readFile|readFileSync|binread|contentsOfFile)$/;
+const STANDARD_INPUT = /(?:^|[.$])(?:stdin|STDIN)$/;
 const PERL_FILE_MODE = /^[<>+|-]*(?::.*)?$/s;
 
 /** Below zero when the first one comes first. */
@@ -231,11 +235,18 @@ export class ProgramValues extends ScriptValues {
       if (this.isOutside(owner)) return [this.unknown(text)];
       const key = this.text(index);
       if (key !== undefined) return kept(this.field(next(owner), key, depth));
+      const [, from] = /^(\d+) ?(?::|\.\.)/.exec(index) ?? [];
+      if (from !== undefined) return kept(this.from(next(owner), Number(from)));
       return kept(index.includes(':') ? next(owner) : next(owner, /^-?\d+$/.test(index) ? Number(index) : 'any'));
     }
     const field = /^(.+)\. ?([\w$]+)$/s.exec(text);
     if (!field || this.isOutside(field[1])) return [this.unknown(text)];
     return kept(this.field(next(field[1]), field[2], depth));
+  }
+
+  /** A list without its first items. A text stays as it is. */
+  private from(lists: Value[], first: number): Value[] {
+    return lists.map((list) => (this.text(list.code) === undefined ? { code: '', at: list.at, list: this.members(list).slice(first) } : list));
   }
 
   /** A name nothing in this program sets: a module, or a class of one. */
@@ -294,6 +305,12 @@ export class ProgramValues extends ScriptValues {
     const handler = this.handlers.get(name);
     if (handler) return this.each(this.returns(handler), (value) => this.follow(value, depth + 1));
     const first = args[0]?.replace(LABEL, '').trim();
+    if (READS_FILE.test(name)) {
+      if (STANDARD_INPUT.test(owner) || (first === '0' && !this.isPerl)) return [this.known(contentOf('/dev/stdin'), at)];
+      const files = owner && !name.startsWith('readFile') && !this.isOutside(owner) ? next(owner) : first === undefined ? [] : next(first);
+      return this.each(files, ({ code }) => (this.text(code) === undefined ? [] : [this.known(contentOf(this.text(code) ?? ''), at)]));
+    }
+    if ((name === 'slice' || name === 'drop') && owner && /^\d+$/.test(first ?? '')) return this.from(next(owner), Number(first));
     if (name === 'join' && first !== undefined) {
       if (owner ? PATH_MODULE.test(owner) : !this.isPerl) return this.joined(args.map((code) => ({ code, at })), this.known('/', at), at, depth);
       // `", ".join(list)`, `list.join(", ")`, `join(", ", list)`.
@@ -332,6 +349,7 @@ export class ProgramValues extends ScriptValues {
       const wanted = next(first ?? '').map(({ code }) => this.text(code) ?? '').find((text) => text && !isUnknown(text));
       return this.each(owners, (value) => {
         const text = this.text(value.code);
+        if (text?.includes(READS)) return [this.unknown('', at)]; // What is in the file is not read yet.
         return text === undefined || wanted === undefined ? [value]
           : this.joined(text.split(wanted, MAX_COMMANDS).map((piece) => this.known(piece, at)), { code: args[1], at }, at, depth);
       });
