@@ -62,8 +62,33 @@ export function hasFreshNativeRefusal(runId: string | undefined, target: string)
   return !!runId && refusals.get(runId)?.has(target) === true;
 }
 
+/** Parked runs the user started in front of Neo. The resumed loop has no foreground tool face to tell this from. */
+const attendedResumes = new Set<string>();
+
+export function recordAttendedResume(runId: string): void {
+  attendedResumes.add(runId);
+}
+
+export function isAttendedResume(runId: string | undefined): boolean {
+  return runId !== undefined && attendedResumes.has(runId);
+}
+
 export function clearFreshNativeRefusals(runId: string): void {
   refusals.delete(runId);
+  attendedResumes.delete(runId);
+}
+
+/**
+ * Tool-result metadata the host adds when a tool did not run because macOS access is off and the user was at the run.
+ * The run conclusion reads it; the card's notice alone is not enough because scheduled runs get the same notice.
+ */
+export function attendedRefusalMetadata(target: string): { attendedRefusal: string } {
+  return { attendedRefusal: target };
+}
+
+export function isAttendedRefusal(toolName: string, metadata: Record<string, unknown> | undefined): boolean {
+  const target = nativeToolPermissionTarget(toolName);
+  return target !== undefined && metadata?.attendedRefusal === target;
 }
 
 /** Observe TCC around the actual tool call, without launching the app or requesting access. */

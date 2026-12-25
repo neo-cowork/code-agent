@@ -14,7 +14,7 @@ import { canRequestEnvGrant } from './shellBridge/client';
 import { followRuntimeInstall, holdForRuntimeInstall, isRuntimeNotice, watchOfflineRuntimeCard, runtimeBlockerFor, runtimeModelGuidance, runtimeNoticeFor } from './runtimeNotice';
 import { queueNoticeWrite } from './noticeWriteQueue';
 import { calendarAccess } from './probes/passiveProbes';
-import { hasFreshNativeRefusal, nativeDeniedSentence, nativePermissionAction, nativePermissionPane, nativeToolPassiveBridge, readNativeAutomation } from './nativeToolPermission';
+import { attendedRefusalMetadata, hasFreshNativeRefusal, nativeDeniedSentence, nativePermissionAction, nativePermissionPane, nativeToolPassiveBridge, readNativeAutomation } from './nativeToolPermission';
 
 function permissionModelInstruction(notice: EnvAssistNotice): string {
   if (notice.sentenceKey === 'env.sentence.filesDelete') {
@@ -46,6 +46,8 @@ export async function publishEnvAssistToolNotice(input: {
   parkedToolCallId?: string;
   prepareParkedToolCallId?: (notice: EnvAssistNotice) => Promise<string | undefined>;
   allowGrantedCuaFallback?: (pane: 'screenCapture' | 'accessibility') => boolean;
+  /** The user was at this run when the tool failed. */
+  attended?: boolean;
   onEvent: (event: AgentEvent) => void;
   /** The call's own abort signal: a run that waits for a runtime install stops waiting when it fires. */
   signal?: AbortSignal;
@@ -81,6 +83,7 @@ export async function publishEnvAssistToolNotice(input: {
   // Diagnostics remain in the connector's host log. Neither events nor model input get the raw error.
   const pane = nativePermissionPane(notice);
   const target = notice.target?.id;
+  let attendedRefusal: string | undefined;
   if (pane && (target === 'calendar' || target === 'mail' || target === 'reminders')) {
     const settingsAvailable = canOpenEnvSettings();
     const grantAvailable = await canRequestEnvGrant();
@@ -89,6 +92,7 @@ export async function publishEnvAssistToolNotice(input: {
     const fresh = hasFreshNativeRefusal(input.runId, target);
     const denied = access === 'denied' || (fresh && (access === 'not_running' || access === 'unavailable'));
     if (denied) notice.sentenceKey = nativeDeniedSentence(notice) ?? notice.sentenceKey;
+    if (denied && input.attended) attendedRefusal = target;
     // Keep a denied card reusable even where System Settings cannot be opened from this host.
     if (!settingsAvailable) {
       if (!denied) notice.phase = 'unsupported';
@@ -112,7 +116,7 @@ export async function publishEnvAssistToolNotice(input: {
       permissionModelInstruction(notice),
     ].join(' ');
   input.result.output = undefined;
-  input.result.metadata = { envAssist: notice };
+  input.result.metadata = { envAssist: notice, ...(attendedRefusal ? attendedRefusalMetadata(attendedRefusal) : {}) };
   if (input.modelResult) Object.assign(input.modelResult, { error: input.result.error, output: undefined, metadata: input.result.metadata });
   await publishEnvAssistNotice(notice, input.onEvent);
   // The install runs on its own; the card keeps up with it even for a run that cannot wait for it.

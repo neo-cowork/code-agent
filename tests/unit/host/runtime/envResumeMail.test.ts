@@ -43,7 +43,11 @@ vi.mock('../../../../src/host/services/infra/logger', async (importOriginal) => 
 import { harness, databasePorts, MAIL_DRAFT_ARGS } from './envResumeHarness';
 import { registerEnvResumeContinuer } from '../../../../src/host/runtime/envResumeWaiter';
 import { ENV_RESUME_POLL_INTERVAL_MS, ENV_RESUME_TIMEOUT_MS, PARKED_CALL_APPROVAL_TTL_MS } from '../../../../src/shared/constants/envResume';
-import { envResumeProbeFactory } from '../../../../src/host/ipc/envAssist.ipc';
+import { envResumeProbeFactory, registerEnvAssistHandlers } from '../../../../src/host/ipc/envAssist.ipc';
+import { ipcHost, type HandlerFn } from '../../../../src/host/platform';
+import { getPermissionModeManager } from '../../../../src/host/permissions/modes';
+import { resolveStoredRunTerminalConclusion } from '../../../../src/host/task/runTerminalConclusion';
+import type { EnvAssistNotice } from '../../../../src/shared/contract/envAssist';
 
 const asked: string[] = [];
 const mailBridge = (code: 0 | -1743 | -1744): PassiveBridge => ({
@@ -249,5 +253,56 @@ describe('① probe factory and bridge-less web build', () => {
       await settled(f);
       expect(f.mailSaved().saved).toBe(1);
     } finally { Object.assign(process.env, saved); }
+  });
+});
+
+describe('a parked Mail draft whose card click is refused', () => {
+  async function refusedOnCard(setup?: () => void) {
+    const f = await parkedMail();
+    f.reissue.declinedByUser = true;
+    setup?.();
+    f.wire(async () => 'red');
+    const { emitted: parkedEvents } = await f.park();
+    const parkedCard = parkedEvents.find((e) => e.type === 'env_assist_notice')!.data as EnvAssistNotice;
+    // Not answered yet when the run parked, so the card's button can still bring up the system dialog.
+    const card: EnvAssistNotice = { ...parkedCard, action: { kind: 'request_grant', labelKey: 'env.allow.mail', payload: { pane: 'automation' } } };
+    let code: -1743 | -1744 = -1744;
+    let resumedRun: ReturnType<typeof f.continueRun> | undefined;
+    let handler: HandlerFn | undefined;
+    vi.spyOn(ipcHost, 'handle').mockImplementation((_channel, fn) => { handler = fn; });
+    const refuse = async () => { code = -1743; store.bridge = mailBridge(-1743); return code; };
+    registerEnvAssistHandlers({
+      available: () => true, open: async () => true, sleep: async () => undefined,
+      passiveBridge: { ...mailBridge(0), AEDeterminePermissionToAutomateTarget: async () => code },
+      grantBridge: {
+        requestAccessibility: async () => undefined, CGRequestScreenCaptureAccess: async () => undefined, IOHIDRequestAccess: async () => undefined,
+        requestFullAccessToEvents: async () => undefined, AEDeterminePermissionToAutomateTarget: refuse,
+      },
+      continueAfterSkip: async () => { await (resumedRun = f.continueRun({ expectedRunId: 'env-run' })); },
+      findNotice: async () => card,
+    });
+    await handler!({} as never, { action: 'act', payload: { noticeId: card.id, actionKind: 'request_grant', payload: { pane: 'automation' } } });
+    await vi.waitFor(() => expect(resumedRun).toBeDefined());
+    await resumedRun;
+    await f.resumeIdle();
+    const parked = toolTexts(f).find((r) => r.toolCallId === 'env-call')!;
+    process.stdout.write(`PARKED_REFUSED ${JSON.stringify(toolTexts(f))}\n`);
+    expect(parked).toMatchObject({ success: false, error: expect.stringContaining('not run because the user declined') });
+    expect(toolTexts(f).find((r) => r.toolCallId === 'env-call-2')).toMatchObject({ success: false });
+    expect(f.mailSaved()).toEqual({ attempts: 1, saved: 0 });
+    return resolveStoredRunTerminalConclusion('env-session', 'env-run');
+  }
+
+  it('ends as completed when the user was at the run, also after the model tries the draft again', async () => {
+    expect(await refusedOnCard()).toEqual({ status: 'completed' });
+  });
+
+  it('stays a failure in a scheduled session', async () => {
+    const scheduled = vi.spyOn(getPermissionModeManager(), 'isUnattendedSession').mockReturnValue(true);
+    try {
+      expect(await refusedOnCard()).toEqual({ status: 'error', code: 'delivery_failure', detail: 'write_failed' });
+    } finally {
+      scheduled.mockRestore();
+    }
   });
 });

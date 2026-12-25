@@ -21,7 +21,7 @@ import {
 import type { WorkspaceScope } from '../../shared/contract/project';
 import type { ToolDefinition, ToolReplaySafety, ToolResult } from '../../shared/contract';
 import { getRunInterruptCause, isCalendarEnvBlock, type RunEnvelope } from '../../shared/contract/durableRun';
-import { hasFreshNativeRefusal } from '../permissions/envAssist/nativeToolPermission';
+import { attendedRefusalMetadata, hasFreshNativeRefusal } from '../permissions/envAssist/nativeToolPermission';
 import { classifyCalendarReplayFailure } from './envBlockedContinuation';
 import type { ToolExecutionResult } from '../tools/types';
 import { getToolDefinitionWithCloudMeta } from '../tools/dispatch/toolDefinitions';
@@ -637,7 +637,8 @@ export function createApplicationNativeRecoveryPorts(
           && parkedHere.class === 'runtime_missing' && parkedHere.target === 'libreoffice';
         const loginBlocked = parkedHere?.class === 'login_expired';
         const loginSkipped = loginBlocked && consumeSkippedLoginToolCall(input.plan.envelope.runId, persisted.toolCall.id);
-        const errorText = skippedNativePermission(input.plan.envelope, persisted.toolCall.id) ? NATIVE_PERMISSION_SKIPPED_NOT_RUN
+        const declined = skippedNativePermission(input.plan.envelope, persisted.toolCall.id);
+        const errorText = declined ? NATIVE_PERMISSION_SKIPPED_NOT_RUN
           : refusedMail ? MAIL_PERMISSION_REFUSED_NOT_RUN
           : refusedHelper ? HELPER_PERMISSION_REFUSED_NOT_RUN(parkedHere.target)
           : runtimeReady ? RUNTIME_READY_NOT_RUN
@@ -650,6 +651,7 @@ export function createApplicationNativeRecoveryPorts(
           // 存储型自动操作来自账本，必然有 begin 事件 → 恒为 OUTCOME_UNKNOWN 档
           error: errorText,
           duration: 0,
+          ...(declined && parkedHere?.attended ? { metadata: attendedRefusalMetadata(parkedHere.target) } : {}),
         };
         const message = buildRecoveredToolMessage({
           assistantMessage: persisted.assistantMessage,

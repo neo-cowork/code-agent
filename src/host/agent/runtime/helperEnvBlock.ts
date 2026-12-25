@@ -7,10 +7,13 @@ import {
   type HelperEnvBlockerClass,
   type HelperEnvBlockerTarget,
 } from '../../permissions/envAssist/EnvBlockedError';
+import { isAttendedResume } from '../../permissions/envAssist/nativeToolPermission';
 import { publishEnvAssistToolNotice } from '../../permissions/envAssist/toolNotice';
 import type { RunRegistry } from '../../runtime/runRegistry';
 import { isQuotaWaitParkableRun } from '../../runtime/quotaWaitParkability';
+import { isUserPresentForegroundTurn } from '../../tools/dispatch/toolResolver';
 import { envBlockedNotes, peekEnvBlockedNote } from './envBlockedNotes';
+import type { RuntimeContext } from './runtimeContext';
 
 const parkedHelperBlockers = new Map<string, Set<string>>();
 
@@ -77,6 +80,11 @@ function helperBlockerFromPane(pane: 'screenCapture' | 'accessibility'): {
     : { class: 'perm_accessibility', target: 'helperComputer' };
 }
 
+/** The user is at this run: their own foreground turn, or one that went on after waiting for their answer on a card. */
+export function isAttendedRun(ctx: Pick<RuntimeContext, 'foregroundToolFace' | 'sessionId' | 'runId' | 'unattendedTurn'>): boolean {
+  return ctx.unattendedTurn !== true && (isUserPresentForegroundTurn(ctx) || isAttendedResume(ctx.runId));
+}
+
 /**
  * Production tool path hook: publishes the env-assist notice once and, when a parkable run hits a
  * computer-control helper denial for the first time in this run, marks the card with parkedToolCallId,
@@ -90,6 +98,7 @@ export async function publishToolEnvAssistNoticeOrPark(input: {
   sessionId: string;
   runId?: string;
   onEvent: (event: AgentEvent) => void;
+  attended?: boolean;
   signal?: AbortSignal;
 }): Promise<void> {
   const parking: { error?: EnvBlockedError } = {};
@@ -133,6 +142,7 @@ export async function publishToolEnvAssistNoticeOrPark(input: {
       sessionId: input.sessionId,
       runId,
       onEvent: input.onEvent,
+      attended: input.attended,
       signal: input.signal,
       prepareParkedToolCallId,
       allowGrantedCuaFallback,

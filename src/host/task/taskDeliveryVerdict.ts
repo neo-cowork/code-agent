@@ -7,6 +7,7 @@ import type { MailSendBlockedBy, SessionTaskDeliveryFailure } from '../../shared
 import { isApprovedRmTaskShellCommand } from '../security/approvedRmCommandMatch';
 import { commandWordsFromParse } from '../security/commandParse';
 import { compileReadOnlyProbePlan } from '../security/readOnlyProbePlan';
+import { isAttendedRefusal } from '../permissions/envAssist/nativeToolPermission';
 import { getToolResolver } from '../tools/dispatch/toolResolver';
 import { isBashToolName } from '../tools/toolNames';
 import { shortenDisplayPaths } from '../agent/workspacePathDisplay';
@@ -131,9 +132,20 @@ function hasUnrecoveredDeliverableCheckFailure(messages: readonly Message[]): bo
   return false;
 }
 
+/** The user's own turn (not one Neo started itself) ended with a reply written after the last tool result. */
+function isUserTurnWithReply(messages: readonly Message[]): boolean {
+  const [first] = messages;
+  if (first?.role !== 'user' || first.isMeta || first.metadata?.relayedInput) return false;
+  const lastResult = messages.findLastIndex((message) => (message.toolResults?.length ?? 0) > 0);
+  return messages.slice(lastResult + 1).some((message) => message.role === 'assistant' && !message.isMeta
+    && !message.metadata?.envAssist && !message.metadata?.agentError && message.content.trim() !== '');
+}
+
 export function getTaskDeliveryFailure(
   messages: readonly Message[],
   deliverableArtifactCount: number,
+  /** attended: the host knows the user is at this session. Missing means it does not know, and every failed write counts. */
+  options: { attended?: boolean } = {},
 ): TaskDeliveryFailure | undefined {
   const terminalFailure = terminalDeliveryFailure(messages);
   if (terminalFailure && deliverableArtifactCount === 0) return terminalFailure;
@@ -158,6 +170,7 @@ export function getTaskDeliveryFailure(
   let commandFailed = false;
   let removed: ReadonlySet<string> | undefined;
   let directoryNoProject = false;
+  const refusalWasAnswered = options.attended === true && isUserTurnWithReply(messages);
   const resolver = getToolResolver();
   for (const message of messages) {
     for (const result of message.toolResults ?? []) {
@@ -195,6 +208,8 @@ export function getTaskDeliveryFailure(
         }
         continue;
       }
+      // The user turned macOS access down, saw the card and got a reply about it: skipped by choice, not a failed delivery.
+      if (isWrite && refusalWasAnswered && isAttendedRefusal(toolName, result.metadata)) continue;
       const deniedByUser = hostReason?.code === HostReasonCode.PermissionDeniedByUser
         || hostReason?.code === HostReasonCode.PermissionSkippedAfterUserDenial;
       if (isWrite) {
