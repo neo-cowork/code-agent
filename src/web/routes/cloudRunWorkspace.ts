@@ -26,8 +26,12 @@ interface PlanCloudRunWorkspaceInput {
   prompt: string;
   attachments?: readonly Pick<MessageAttachment, 'name' | 'category'>[];
   reservedPaths: readonly string[];
-  readSessionWorkingDirectory?: () => Promise<string | undefined>;
-  updateSessionWorkingDirectory?: (workingDirectory: string) => Promise<void>;
+  /** The folder on the stored session row right now, not a cached copy. */
+  readStoredWorkingDirectory: () => string | undefined;
+  updateSession?: (
+    updates: Pick<Session, 'workingDirectory' | 'updatedAt'>,
+    options: { preserveProject: boolean; commit: (write: () => void) => void },
+  ) => Promise<void>;
   logger: WebRouteLogger;
 }
 
@@ -115,12 +119,12 @@ export async function planCloudRunWorkspace(input: PlanCloudRunWorkspaceInput): 
   const record = ledger.getRun(cloudRunId);
   if (record?.sessionId !== sessionId || record.trigger === 'channel' || record.trigger === 'cron'
       || input.sessionPreflightReadFailed || input.runWorkspaceScope || hasExplicitBoundary(persistedSession)) return;
-  if (persistedSession && !input.updateSessionWorkingDirectory) return;
+  if (persistedSession && !input.updateSession) return;
 
   const registered = ledger.listSessionWorkspaces(record.accountId, sessionId).filter((run) => run.runId !== cloudRunId);
   const registeredPaths = new Set(registered.map((run) => run.workspacePath));
   const reserved = new Set(input.reservedPaths.map((dir) => path.resolve(dir)));
-  const stored = persistedSession?.workingDirectory?.trim() || undefined;
+  const stored = persistedSession?.workingDirectory?.trim() ?? '';
   const source = stored && !isLegacyDefaultWorkDirectory(stored) ? path.resolve(stored) : undefined;
   const requested = input.requestedWorkingDirectory ? path.resolve(input.requestedWorkingDirectory) : undefined;
   const isOwnPlan = source !== undefined && path.dirname(source) === path.resolve(getDefaultWorkDirectory())
@@ -130,8 +134,9 @@ export async function planCloudRunWorkspace(input: PlanCloudRunWorkspaceInput): 
     && registered.some((run) => run.seedEntries !== null && run.predecessorPath === requested);
   if (requested && !registeredPaths.has(requested) && !(isOwnPlan && requested === source) && !isPriorPlan) return;
 
-  // Failed preparation still reserves its name but is never a source of late files.
-  for (const dir of registeredPaths) reserved.add(dir);
+  // A registered name stays taken for every session, even after its folder is gone:
+  // one path must never stand for two runs.
+  for (const dir of ledger.listWorkspacePaths()) reserved.add(dir);
   if (source) reserved.add(source);
   const failWith = (workspacePath?: string) => (error: unknown): never => {
     logger.error('[CloudRunWorkspace] Failed to prepare managed cloud run workspace; leaving directory untouched', {
@@ -149,16 +154,11 @@ export async function planCloudRunWorkspace(input: PlanCloudRunWorkspaceInput): 
       deferModelTitle: true,
       attachments: input.attachments,
       reservedPaths: [...reserved],
+      exhaustedSuffix: cloudRunId.slice(0, 8),
     });
   };
 
   const seedFromSession = async (workspacePath: string): Promise<{ seededNote?: string }> => {
-    // The session row was read before this run owned the session. If it moved
-    // since, `source` is no longer the latest folder and must not win.
-    if (input.readSessionWorkingDirectory
-        && ((await input.readSessionWorkingDirectory())?.trim() || undefined) !== stored) {
-      throw new Error('Session folder changed while the cloud run was starting');
-    }
     // Keep a provenance alias for a pre-cloud session plan without registering
     // that original directory as a run workspace eligible for future cleanup.
     const predecessor = isOwnPlan && !registeredPaths.has(source) ? source : undefined;
@@ -182,7 +182,10 @@ export async function planCloudRunWorkspace(input: PlanCloudRunWorkspaceInput): 
         for (let i = sourceIndex; i >= 0; i--) {
           const earlier = registered[i];
           if (!earlier.seedEntries) continue;
-          if (nextStart !== undefined && (await statIfPresent(earlier.workspacePath))?.isDirectory()) {
+          const folder = nextStart === undefined ? null : await statIfPresent(earlier.workspacePath);
+          // Created after the next run started: the original folder is gone and
+          // something else, possibly another session, now uses its name.
+          if (nextStart !== undefined && folder?.isDirectory() && folder.birthtimeMs <= nextStart) {
             await seedDirectory(earlier.workspacePath, workspacePath, entries, { cutoff: nextStart, seenInLaterSeeds: seen });
           }
           // A missing path that a later run received is a deletion, even if a
@@ -193,7 +196,19 @@ export async function planCloudRunWorkspace(input: PlanCloudRunWorkspaceInput): 
       }
     }
     ledger.recordWorkspaceSeed(cloudRunId, entries);
-    if (persistedSession) await input.updateSessionWorkingDirectory?.(workspacePath);
+    // The row was read before this run owned the session, and the user can pick
+    // another folder at any time. Their choice wins; this run then fails.
+    if (persistedSession) {
+      await input.updateSession?.({ workingDirectory: workspacePath, updatedAt: Date.now() }, {
+        preserveProject: true,
+        commit: (write) => {
+          if ((input.readStoredWorkingDirectory()?.trim() ?? '') !== stored) {
+            throw new Error('Session folder changed while the cloud run was starting');
+          }
+          write();
+        },
+      });
+    }
     return {
       seededNote: entries.size > 0
         ? 'Files from the previous run were copied into the current working directory; work on these copies, not on earlier paths.'

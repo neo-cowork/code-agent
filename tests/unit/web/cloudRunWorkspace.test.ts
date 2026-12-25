@@ -4,7 +4,7 @@ import * as fs from 'node:fs/promises';
 import { existsSync, mkdirSync, lstatSync, readFileSync, readlinkSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi, type Mock } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi, type Mock } from 'vitest';
 
 vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
@@ -23,7 +23,7 @@ import { getDefaultWorkDirectory } from '../../../src/host/config/configPaths';
 import { setDbAvailable } from '../../../src/web/helpers/sessionCache';
 import { inMemorySessionsProjection, sessionMessagesProjection } from '../../../src/web/helpers/webSessionStore';
 import type { Session } from '../../../src/shared/contract/session';
-import type { AgentEngineRunResult } from '../../../src/shared/contract/agentEngine';
+import { MimoCliAdapter } from '../../../src/host/services/agentEngine/mimoCliAdapter';
 import { UNSORTED_PROJECT_ID, type WorkspaceScope } from '../../../src/shared/contract/project';
 
 interface CapturedLoopCall {
@@ -35,13 +35,9 @@ interface CapturedLoopCall {
 const mockCreateAgentLoop = vi.fn();
 const mockCreateRunToolExecutor = vi.fn(() => ({ execute: vi.fn() }));
 const mockBroadcastSSE = vi.hoisted(() => vi.fn());
-const externalRun = vi.hoisted(() => vi.fn<() => Promise<AgentEngineRunResult>>());
-
-vi.mock('../../../src/host/services/agentEngine/agentEngineAdapterRegistry', () => ({
-  getExternalEngineAdapter: () => ({ run: externalRun }),
-}));
 const projectScopes = new Map<string, WorkspaceScope>();
 let activeDb: BetterSqlite3.Database | null = null;
+let storedSessions = new Map<string, Session>();
 const recordedOtherSessions = new Map<string, string>();
 
 const baseSettings = vi.hoisted(() => ({
@@ -105,7 +101,7 @@ vi.mock('../../../src/web/helpers/sse', async () => {
 vi.mock('../../../src/host/services/core/databaseService', () => ({
   getDatabase: () => ({
     getDb: () => activeDb!,
-    getSession: () => null,
+    getSession: (id: string) => storedSessions.get(id) ?? null,
     getMessages: () => [],
     getRecentMessages: () => [],
     getTodos: () => [],
@@ -177,7 +173,7 @@ describe('cloud run per-run managed workspace (N-CLOUD-RUN-RETENTION-SRV-WORKSPA
   let baseUrl: string;
   let runRegistry: RunRegistry;
   let sessions: Map<string, Session>;
-  let updateSession: Mock<(id: string, updates: Partial<Session>) => Promise<void>>;
+  let updateSession: Mock<(id: string, updates: Partial<Session>, options?: { commit?: (write: () => void) => void }) => Promise<void>>;
   let getSession: Mock<(id: string) => Promise<Session | null>>;
   let capturedCalls: CapturedLoopCall[];
   let loopBehavior: (callIndex: number, cwd: string, onEvent: (e: { type: string; data: unknown }) => void) => Promise<void>;
@@ -209,6 +205,7 @@ describe('cloud run per-run managed workspace (N-CLOUD-RUN-RETENTION-SRV-WORKSPA
       leaseDurationMs: 60_000,
     }));
     sessions = new Map();
+    storedSessions = sessions;
     capturedCalls = [];
     recordedOtherSessions.clear();
     projectScopes.clear();
@@ -220,7 +217,6 @@ describe('cloud run per-run managed workspace (N-CLOUD-RUN-RETENTION-SRV-WORKSPA
       onEvent({ type: 'turn_end', data: null });
     };
 
-    externalRun.mockReset();
     mockCreateAgentLoop.mockReset();
     mockCreateAgentLoop.mockImplementation((config: { workingDirectory: string }, onEvent: (e: { type: string; data: unknown }) => void) => {
       const callIndex = capturedCalls.length;
@@ -239,11 +235,11 @@ describe('cloud run per-run managed workspace (N-CLOUD-RUN-RETENTION-SRV-WORKSPA
     });
 
     getSession = vi.fn(async (id: string) => sessions.get(id) ?? null);
-    updateSession = vi.fn(async (id: string, updates: Partial<Session>) => {
+    updateSession = vi.fn(async (id, updates, options) => {
       const existing = sessions.get(id);
       if (!existing) throw new Error(`Session ${id} not found`);
-      const next = { ...existing, ...updates };
-      sessions.set(id, next);
+      const write = () => { sessions.set(id, { ...existing, ...updates }); };
+      if (options?.commit) options.commit(write); else write();
     });
     const sessionManager = {
       getSession,
@@ -441,8 +437,12 @@ describe('cloud run per-run managed workspace (N-CLOUD-RUN-RETENTION-SRV-WORKSPA
     expect((await postRun({ ...cloud, prompt: 'Create a report' })).status).toBe(200);
     const formerCwd = capturedCalls[0].workingDirectory;
     sessions.get(sessionId)!.engine = { kind: 'mimo_code', cwd: formerCwd, permissionProfile: 'read_only', origin: 'manual', updatedAt: Date.now() };
-    externalRun.mockResolvedValue({ runId: 'external-run', sessionId, engine: 'mimo_code', status: 'completed', outputText: '' });
+    // The registry still builds a real adapter; only the child process is replaced.
+    const externalRun = vi.spyOn(MimoCliAdapter.prototype, 'run')
+      .mockResolvedValue({ runId: 'external-run', sessionId, engine: 'mimo_code', status: 'completed', outputText: 'The report is ready.' });
+    onTestFinished(() => externalRun.mockRestore());
     expect((await postRun({ ...cloud, prompt: 'Read the report' })).status).toBe(200);
+    expect(listLedgerRuns(sessionId)[1].state).toBe('succeeded');
     const newCwd = listLedgerRuns(sessionId)[1].workspace_path;
     expect(newCwd).not.toBe(formerCwd);
     const canonicalCwd = await fs.realpath(newCwd!);
@@ -509,9 +509,9 @@ describe('cloud run per-run managed workspace (N-CLOUD-RUN-RETENTION-SRV-WORKSPA
 
     let finishCopy: (() => void) | undefined;
     const write = updateSession.getMockImplementation()!;
-    updateSession.mockImplementationOnce(async (id, updates) => {
+    updateSession.mockImplementationOnce(async (id, updates, options) => {
       await new Promise<void>((resolve) => { finishCopy = resolve; });
-      await write(id, updates);
+      await write(id, updates, options);
     });
     const second = postRun({ ...cloud, prompt: 'Second cloud report' });
     await waitForCondition(() => finishCopy !== undefined);
@@ -563,21 +563,69 @@ describe('cloud run per-run managed workspace (N-CLOUD-RUN-RETENTION-SRV-WORKSPA
       .get(rows[1].run_id)).toEqual({ status: 'failed' });
   });
 
-  it('I1: a session folder that changed before the run owned the session is not overwritten', async () => {
+  it.each(['before the run owned the session', 'during the copy'])('a session folder the user changed %s is not overwritten', async (moment) => {
     const sessionId = 'folder-changed-at-start';
     const chosen = path.join(tempRoot, 'chosen-meanwhile');
     mkdirSync(chosen);
     const stale = makeSession({ id: sessionId, title: '目录变更' });
-    sessions.set(sessionId, { ...stale, workingDirectory: chosen });
-    getSession.mockImplementation(async (id) => (runRegistry.getBySessionId(id) ? sessions.get(id) ?? null : stale));
+    const choose = () => sessions.set(sessionId, { ...stale, workingDirectory: chosen });
+    if (moment === 'during the copy') {
+      sessions.set(sessionId, stale);
+      const write = updateSession.getMockImplementation()!;
+      updateSession.mockImplementationOnce(async (id, updates, options) => {
+        choose();
+        await write(id, updates, options);
+      });
+    } else {
+      choose();
+      getSession.mockImplementation(async (id) => (runRegistry.getBySessionId(id) ? sessions.get(id) ?? null : stale));
+    }
     const response = await postRun({
       sessionId, prompt: 'Create a report', protocolVersion: 'environment-selection/1', environmentSelection: CLOUD_ENV_SELECTION,
     });
     expect(response.status).toBe(500);
     expect(JSON.parse(response.text).code).toBe('RUN_WORKSPACE_UNAVAILABLE');
     expect(sessions.get(sessionId)?.workingDirectory).toBe(chosen);
-    expect(listLedgerRuns(sessionId)).toEqual([expect.objectContaining({ state: 'failed', workspace_path: null })]);
+    expect(await fs.readdir(chosen)).toEqual([]);
+    expect(listLedgerRuns(sessionId).map((row) => row.state)).toEqual(['failed']);
     expect(capturedCalls).toHaveLength(0);
+  });
+
+  it('does not collect late files from a folder that was deleted and created again by someone else', async () => {
+    const sessionId = 'reused-folder';
+    sessions.set(sessionId, makeSession({ id: sessionId, title: '目录被复用' }));
+    const cloud = { sessionId, protocolVersion: 'environment-selection/1', environmentSelection: CLOUD_ENV_SELECTION };
+    loopBehavior = finishAtOnce;
+    expect((await postRun({ ...cloud, prompt: 'First' })).status).toBe(200);
+    expect((await postRun({ ...cloud, prompt: 'Second' })).status).toBe(200);
+    const [first] = listLedgerRuns(sessionId).map((row) => row.workspace_path!);
+    rmSync(first, { recursive: true });
+    mkdirSync(first);
+    writeFileSync(path.join(first, 'private.md'), 'belongs to another session');
+
+    expect((await postRun({ ...cloud, prompt: 'Third' })).status).toBe(200);
+    expect(await fs.readdir(capturedCalls[2].workingDirectory)).toEqual([]);
+  });
+
+  it('never registers one path for two runs and still finds a name after 100 collisions', async () => {
+    const now = new Date();
+    const base = path.join(getDefaultWorkDirectory(), `任务_${`${now.getMonth() + 1}`.padStart(2, '0')}${`${now.getDate()}`.padStart(2, '0')}_撞名`);
+    const cloud = { protocolVersion: 'environment-selection/1', environmentSelection: CLOUD_ENV_SELECTION };
+    // Registered by another session's run; its folder no longer exists on disk.
+    const other = ledger.admit({ sessionId: 'earlier-session', trigger: 'manual', requestJson: '{}' }).record;
+    ledger.setWorkspacePath(other.runId, base);
+    ledger.transition(other.runId, 'succeeded');
+    loopBehavior = finishAtOnce;
+
+    sessions.set('collides', makeSession({ id: 'collides', title: '撞名' }));
+    expect((await postRun({ ...cloud, sessionId: 'collides', prompt: 'One' })).status).toBe(200);
+    expect(listLedgerRuns('collides')[0].workspace_path).toBe(`${base}-2`);
+
+    for (let suffix = 3; suffix <= 100; suffix++) mkdirSync(`${base}-${suffix}`);
+    expect((await postRun({ ...cloud, sessionId: 'collides', prompt: 'Two' })).status).toBe(200);
+    const [, row] = listLedgerRuns('collides');
+    expect(row.workspace_path).toBe(`${base}-${row.run_id.slice(0, 8)}`);
+    expect(row.state).toBe('succeeded');
   });
 
   it('验收②：两次 run 互不覆盖、含子目录与符号链接、忽略请求过期目录、晚到文件补齐且不复活已删文件', async () => {
@@ -689,7 +737,8 @@ describe('cloud run per-run managed workspace (N-CLOUD-RUN-RETENTION-SRV-WORKSPA
     // A harvested file is also tombstoned if a later run deletes it. A different
     // late file is still eligible against run 2's start, not run 3's start.
     await fs.unlink(path.join(run3Dir, 'late-output.txt'));
-    const between = new Date((await fs.stat(run2Dir)).birthtimeMs);
+    const [, second, third] = ledger.listSessionWorkspaces(ACCOUNT_ID, sessionId);
+    const between = new Date((second.startedAt + third.startedAt) / 2);
     writeFileSync(path.join(run1Dir, 'remaining-late.txt'), 'still eligible');
     await fs.utimes(path.join(run1Dir, 'remaining-late.txt'), between, between);
     const r4 = await postRun({ sessionId, prompt: '继续汇总', protocolVersion: 'environment-selection/1', environmentSelection: CLOUD_ENV_SELECTION });
@@ -788,7 +837,8 @@ describe('cloud run per-run managed workspace (N-CLOUD-RUN-RETENTION-SRV-WORKSPA
       plannedWorkingDirectory: undefined,
       prompt: '来自飞书',
       reservedPaths: [],
-      updateSessionWorkingDirectory: vi.fn(),
+      readStoredWorkingDirectory: () => undefined,
+      updateSession: vi.fn(),
       logger,
     });
     expect(channelResult).toBeUndefined();

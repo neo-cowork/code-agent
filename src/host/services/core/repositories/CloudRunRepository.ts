@@ -540,6 +540,12 @@ export class CloudRunRepository {
     }));
   }
 
+  listWorkspacePaths(): string[] {
+    return (this.db.prepare(
+      'SELECT DISTINCT workspace_path AS workspacePath FROM cloud_runs WHERE workspace_path IS NOT NULL',
+    ).all() as Array<{ workspacePath: string }>).map((row) => row.workspacePath);
+  }
+
   requestCancel(runId: string, now: number): CloudRunRecord {
     this.db.prepare(
       `UPDATE cloud_runs SET cancel_requested_at = ?, updated_at = ?

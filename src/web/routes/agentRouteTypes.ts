@@ -4,6 +4,8 @@ export interface AgentSessionManagerLike {
   getMessages?(sessionId: string, limit?: number): Promise<Message[]>;
   updateSession?(sessionId: string, updates: Partial<Session>, options?: {
     preserveProject?: boolean;
+    /** Runs in the same tick as the database write; throwing cancels the update. */
+    commit?: (write: () => void) => void;
     broadcastTitle?: boolean;
   }): Promise<void> | void;
   getSession?(sessionId: string, limit?: number): Promise<Session | null>;

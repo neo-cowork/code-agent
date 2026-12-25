@@ -176,6 +176,19 @@ describe('SessionManager project attribution', () => {
     expect(ensureProjectForWorkspace).not.toHaveBeenCalledWith(workingDirectory, expect.anything());
   });
 
+  it('leaves the row and the cached session alone when the commit hook refuses a new cwd', async () => {
+    const manager = new SessionManager();
+    const session = await manager.createSession({ title: 'Cloud report', modelConfig: { provider: 'openai', model: 'gpt-5' } });
+    await manager.updateSession(session.id, { workingDirectory: '/tmp/chosen-by-user' }, { preserveProject: true });
+
+    await expect(manager.updateSession(session.id, { workingDirectory: '/tmp/task-cloud-report' }, {
+      preserveProject: true,
+      commit: () => { throw new Error('changed'); },
+    })).rejects.toThrow('changed');
+    expect(dbMock.getSession(session.id)?.workingDirectory).toBe('/tmp/chosen-by-user');
+    expect((await manager.getSession(session.id))?.workingDirectory).toBe('/tmp/chosen-by-user');
+  });
+
   it('pins an explicit project and keeps it when a working directory arrives later', async () => {
     projectsById.set('proj_space', { id: 'proj_space', status: 'idle' });
     const manager = new SessionManager();

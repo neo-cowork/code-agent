@@ -861,7 +861,6 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     let cloudWorkspaceNote: string | undefined;
     if (transport.cloudRunId) {
       const updateSession = sessionManagerForRun?.updateSession?.bind(sessionManagerForRun);
-      const readSession = sessionManagerForRun?.getSession?.bind(sessionManagerForRun);
       try {
         cloudWorkspacePlan = await planCloudRunWorkspace({
           cloudRunId: transport.cloudRunId,
@@ -875,13 +874,9 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
           prompt,
           attachments: body.attachments,
           reservedPaths: workDirReservations,
-          readSessionWorkingDirectory: readSession
-            ? async () => (await readSession(sessionId, 1))?.workingDirectory
-            : undefined,
-          updateSessionWorkingDirectory: updateSession
-            ? async (workingDirectory) => {
-              await updateSession(sessionId, { workingDirectory, updatedAt: Date.now() }, { preserveProject: true });
-            }
+          readStoredWorkingDirectory: () => getDatabase().getSession(sessionId)?.workingDirectory,
+          updateSession: updateSession
+            ? async (updates, options) => { await updateSession(sessionId, updates, options); }
             : undefined,
           logger,
         });

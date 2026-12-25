@@ -245,6 +245,11 @@ export class CloudRunLedger {
     return this.repository.listSessionWorkspaces(accountId, sessionId);
   }
 
+  /** Every registered run folder, across sessions and accounts. A name is never handed out twice. */
+  listWorkspacePaths(): string[] {
+    return this.repository.listWorkspacePaths();
+  }
+
   requestCancel(runId: string): CloudRunRecord {
     return this.repository.requestCancel(runId, this.clock());
   }
