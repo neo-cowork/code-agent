@@ -2,7 +2,10 @@
 // The name is separated from the words in front of it where it is known otherwise (listed, saved by a task, or in the
 // project already), or where no file name starts with these words (存为, 读取). 华东季度销售.xlsx stays one name, because
 // 华东 is no wording. So does 汇总季度销售.xlsx in 另存为 汇总季度销售.xlsx.
+// The same wording tells which files of the project are only read.
 import { analyzeRequestedOutputs } from './requestedOutputParser';
+
+type Analysis = ReturnType<typeof analyzeRequestedOutputs>;
 
 interface KnownFiles {
   /** The task lists it as an output, or a task of this request saved it. */
@@ -11,16 +14,16 @@ interface KnownFiles {
   isKnown: (file: string) => boolean;
 }
 
-const SAVE_WORD = '存|写|放[到在进入]|输出|导出|生成|制作|创建|新建|交付|产出|命名|叫|整理出|拆出|做(?=[成出一个])|(?<!完)成(?!都)|(?<![因以认])为';
+const SAVE_WORD = '存|写|放[到在进入]|输出|导出|生成|制作|创建|新建|交付|产出|命名|叫|整理出|拆出|做(?=[成出一个]|\\s*$)|(?<!完)成(?!都)|(?<![因以认])为';
 const EDIT_WORD = '更新|修改|编辑|覆盖|替换|改|加|删|去掉|补|填|插入|标|调整|排序';
 const EDITS_RE = new RegExp(EDIT_WORD, 'u');
 /** 不要改动, 别覆盖: the opposite of a change. */
-const NO_EDIT = '(?:不要|不能|不得|不可|不用|无需|请勿|不|别|勿)(?:再|去)?(?:改动|更改|修改|改|动|碰|编辑|覆盖|替换|更新|删除|删)';
-const NO_EDITS_RE = new RegExp(NO_EDIT, 'gu');
-const SOURCE = '附件|数据源|[源原](?:始)?(?:文件|数据|表)';
+const NO_EDIT = '(?:不要|不能|不得|不可|不用|无需|请勿|不|别|勿)(?:再|去)?(?:改动|更改|动|碰|' + EDIT_WORD + ')';
+const NO_EDITS_RE = new RegExp(`${NO_EDIT}|\\b(?:do\\s+not|don['’]t|never|without)\\s+(?:chang|edit|modif|touch|overwrit|updat|alter|delet|replac)\\w*`, 'giu');
+const SOURCE = '附件|数据源|来源|[源原](?:始)?(?:文件|数据|表)';
 const CHANGES_RE = new RegExp(`${SAVE_WORD}|更新|修改|编辑|覆盖|替换`, 'u');
 /** 结果存为, 汇总成, 生成一份: the file to save comes next. */
-const SAVE_END_RE = new RegExp(`(?:${SAVE_WORD}|(?:结果|最终)的?(?:文件|版本?)?(?:是|在|[:：])|文件名|给我|[需还只]要|要(?=一[份个张]))(?:到|至|进|入|在|成|为|作|名|是|给我|附件|一[份个张]|个|新的?|文件|表格|工作簿|[:：]|\\s)*$`, 'u');
+const SAVE_END_RE = new RegExp(`(?:${SAVE_WORD}|(?:结果|最终)的?(?:文件|版本?)?(?:是|在|[:：])|文件名|给我|[需还只想]要|要(?=一[份个张]))(?:到|至|进|入|在|成|为|作|名|是|给我|附件|一[份个张]|个|新的?|文件|表格|工作簿|[:：]|\\s)*$`, 'u');
 const AFTER_READ = '(?:一下|下|了|我的|这[份个张]|那[份个张]|文件|表格?|工作簿|数据|里的|中的|的|[“"「『《]|\\s)*$';
 /** 源文件：, 数据在, 我上传了, 不要改动: says so by itself, whatever else the clause asks for. */
 const SOURCE_END_RE = new RegExp(`(?:(?:${SOURCE})(?:在|是|为|叫|[:：])|(?:数据|内容)在|这[份个张]?(?:文件|表格?)?是|(?:来|取|源)自|(?:上传|发|给)[你我]?[了过的]|^\\s*输入(?:文件)?(?:是|为|[:：])?|(?<![要需应还])有(?:一?[个份张])?(?:文件|表格?|工作簿)?叫?|${NO_EDIT})${AFTER_READ}`, 'u');
@@ -58,7 +61,7 @@ function roleAfter(before: string): 'save' | 'edit' | 'read' | undefined {
 }
 
 /** 把 X 加一行合计: nothing else is asked for, so the change belongs in X itself. 更新 in 更新记录.xlsx is only a name. */
-function isEditedInPlace({ targetFiles, excludedFiles }: ReturnType<typeof analyzeRequestedOutputs>, file: string, after: string): boolean {
+function isEditedInPlace({ targetFiles, excludedFiles }: Analysis, file: string, after: string): boolean {
   const names = [...targetFiles, ...excludedFiles].sort((a, b) => b.length - a.length);
   return [...targetFiles].every((name) => name.endsWith(file))
     && EDITS_RE.test(names.reduce((text, name) => text.replaceAll(name, ' '), after.replace(NO_EDITS_RE, '')));
@@ -76,10 +79,15 @@ export function separateFileNames(request: string, { isOutput, isKnown }: KnownF
   let text = request;
   for (const written of new Set([...targetFiles, ...excludedFiles])) {
     const at = text.indexOf(written);
-    if (at < 0 || !/^\p{Script=Han}/u.test(written) || isKnown(written)) continue;
+    if (at < 0 || isKnown(written)) continue;
     const before = text.slice(0, at);
-    // 另存为 结果汇总.xlsx: with a space in front, this is the whole name.
-    if (roleAfter(before) === 'save') continue;
+    // 另存为 结果汇总.xlsx: with a space in front, this is the whole name. A file that is not there yet cannot be an
+    // input, although the parser takes 不要改动它，保存到 X for one.
+    if (roleAfter(before) === 'save') {
+      if (!NO_SAVE_RE.test(lastClause(before))) targets.add(written);
+      continue;
+    }
+    if (!/^\p{Script=Han}/u.test(written)) continue;
     const after = text.slice(at + written.length);
     const longest = (written.includes('/') ? written.indexOf('/') : written.lastIndexOf('.')) - 1;
     const lengths = Array.from({ length: Math.max(longest, 0) }, (_, index) => index + 1);
@@ -99,20 +107,99 @@ export function separateFileNames(request: string, { isOutput, isKnown }: KnownF
     const [wording, file] = [written.slice(0, length), written.slice(length)];
     const role = roleAfter(before + wording);
     const wasTarget = targets.delete(written);
-    // The parser takes 再保存到X for an input. A file that is not there yet cannot be one.
+    // The same for 再保存到X without a space.
     const isAskedFor = wasTarget ? role === 'save' || role === 'edit' : role === 'save' && !isKnown(file);
     if (isAskedFor && !NO_SAVE_RE.test(lastClause(before + wording))) targets.add(file);
+    // 把 X 加一行合计，另外生成 Y: the caller decides about files of the project, see isMaterialFor.
+    if (wasTarget && role === 'read' && isKnown(file) && !isOutput(file)) targets.add(file);
     text = `${before}${wording} ${file} ${after}`;
   }
   return { request: text, targets: [...targets] };
 }
 
 /** Every mention of the file asks to read it: 用 季度销售.xlsx 做一份汇总. 华东季度销售.xlsx does not mention it. */
-export function isOnlyRead(request: string, file: string): boolean {
+export function isOnlyRead(request: string, file: string, analysis: Analysis): boolean {
   const mentions: number[] = [];
   for (let at = request.indexOf(file); at >= 0; at = request.indexOf(file, at + file.length)) {
     if (!/[\p{L}\p{N}]$/u.test(request.slice(Math.max(0, at - 2), at))) mentions.push(at);
   }
   return mentions.length > 0 && mentions.every((at) => roleAfter(request.slice(0, at)) === 'read')
-    && !isEditedInPlace(analyzeRequestedOutputs(request), file, request.slice(mentions[0] + file.length));
+    && !isEditedInPlace(analysis, file, request.slice(mentions[0] + file.length));
+}
+
+const ENGLISH_EDIT = '\\b(?:updat|edit|modif|chang|append|insert|remov|delet|replac|overwrit|correct|fix|renam|fill|extend)\\w*|\\badd(?:s|ed|ing)?\\b(?!(?:\\s+\\w+)?\\s+up\\b)';
+/** A change to the file itself. 按区域加总 is none. */
+const CHANGE_RE = new RegExp(`更新|修改|编辑|覆盖|替换|改|(?<![增累])加(?!总|起来|和)|删|去掉|补|填|插入|${ENGLISH_EDIT}`, 'iu');
+/** Could be a change, or a step on the way to the other file. */
+const MAYBE_CHANGE_RE = /排序|调整|标[注记红黄]|需要|应该|\b(?:sort|format|highlight|clean)\w*|\b(?:needs?|should|must)\b/iu;
+const ENGLISH_SAVE_RE = /\b(?:sav|writ|creat|mak|produc|generat|export|stor|put|output|deliver)\w*\b/iu;
+const ENGLISH_SOURCE_END_RE = /\b(?:(?:from|of|with|using|based\s+on)|(?:do\s+not|don['’]t|never|without)\s+(?:chang|edit|modif|touch|overwrit|updat|alter|delet|replac)\w*)\s+(?:(?:the|my|our)\s+)?$/iu;
+/** X不要动, X是原始数据, "X stays unchanged": says about X that it is kept as it is. */
+const KEPT_AFTER_RE = new RegExp(`^[\\s"”」』》]*(?:(?:文件|表格?)?(?:请|也|里的?|中的?|都|本身|必须)*(?:${NO_EDIT}(?:它|了|的)?(?=\\s*(?:[，,。；;、！!]|$))|(?:保持|维持)(?:不变|原样|原状)|不变|(?:[只仅]?(?:是|作为?|当作?)|[仅只]?供)(?:一[份个张])?(?:${SOURCE}|参考|输入))|(?:(?:must|should|has\\s+to|is\\s+to)\\s+)?(?:stays?|remains?|keeps?)\\b|(?:is|are)\\s+(?:only\\s+|just\\s+)?(?:the|my|our|a)\\s+(?:source|input|reference|original))`, 'iu');
+/** 帮我做个汇总：, what follows is the material. */
+const WORK_COLON_END_RE = /(?:汇总|统计|分析|合并|整理|对比|比较|总结|报告|报表)\s*[:：]\s*$/u;
+const CREATE_END_RE = /(?:生成|制作|创建|新建|输出|导出|给我|做[成出个]?)(?:一[份个张])?\s*$/u;
+/** 加一行合计，另存为, "save it as": the changed content goes to the other file. */
+const STORE_ELSEWHERE_RE = /(?:[另保转]?存|写)(?:为|成|到|进|入)|\b(?:sav|stor|writ|export|put)\w*\s+(?:it|them|this|that|(?:the\s+)?(?:results?|output|new\s+version))\b/iu;
+/** 另外生成, "also create": a wish of its own, so a change named before it is meant for the first file. */
+const OWN_WISH_RE = /另外|同时|此外|顺便|还要|再单独|\b(?:also|additionally|in\s+addition|as\s+well|separately|another)\b/iu;
+/** 不要动，只更新数字: kept apart from this. */
+const ONLY_CHANGE_RE = new RegExp(`(?:只|仅|但)[^，,。；;]*(?:${CHANGE_RE.source})`, 'iu');
+const SEPARATORS_ONLY_RE = new RegExp(`^(?:[\\s，,、;；&"“”「」『』《》]|\\band\\b|${JOINED})*$`, 'iu');
+
+/**
+ * No mention of a file from the project asks to save or change it, and the request names other files to save:
+ * 季度销售.xlsx按区域汇总，另存为 region-summary.xlsx. Where the wording is unclear, the answer is no.
+ */
+export function isMaterialFor(request: string, file: string, others: readonly string[], analysis: Analysis): boolean {
+  if (others.length === 0) return false;
+  const names = [...new Set([...analysis.allFiles, ...others, file])].sort((a, b) => b.length - a.length);
+  const mentions: Array<{ name: string; start: number; end: number }> = [];
+  for (let at = 0; at < request.length; at += 1) {
+    const name = names.find((candidate) => request.startsWith(candidate, at));
+    if (!name) continue;
+    mentions.push({ name, start: at, end: at + name.length });
+    at += name.length - 1;
+  }
+  const isListedWithNext = (index: number) => index >= 0 && index + 1 < mentions.length
+    && SEPARATORS_ONLY_RE.test(request.slice(mentions[index].end, mentions[index + 1].start));
+  return mentions.some(({ name }) => name === file) && mentions.every(({ name }, index) => {
+    if (name !== file) return true;
+    const after = request.slice(mentions[index].end, mentions[index + 1]?.start);
+    if (KEPT_AFTER_RE.test(after) && !ONLY_CHANGE_RE.test(after)) return true;
+    // "a.xlsx, b.xlsx": the words around the whole list count for each file in it.
+    let [first, last] = [index, index];
+    while (isListedWithNext(first - 1)) first -= 1;
+    while (isListedWithNext(last)) last += 1;
+    if (mentions.slice(first, last + 1).some((mention) => others.includes(mention.name))) return false;
+    const before = request.slice(0, mentions[first].start);
+    const behind = request.slice(mentions[last].end, mentions[last + 1]?.start);
+    // 生成 X 的汇总: the summary is to be saved, not X.
+    return !asksToWrite(/^\s*的/u.test(behind) ? before.replace(CREATE_END_RE, '') : before, behind);
+  });
+}
+
+/** What stands in front of a file, or behind it up to the next file, asks to save or change it. */
+function asksToWrite(before: string, behind: string): boolean {
+  const words = lastClause(before);
+  const clause = words.replace(NO_EDITS_RE, '');
+  const role = roleAfter(before);
+  if (role === 'save' || role === 'edit' || CHANGE_RE.test(clause)) return true;
+  // 生成目录后读取 X, "a summary of X": the verb has another object.
+  const isSource = role === 'read' || READ_END_RE.test(clause) || WORK_COLON_END_RE.test(clause) || ENGLISH_SOURCE_END_RE.test(words);
+  if (!isSource && (CHANGES_RE.test(clause) || ENGLISH_SAVE_RE.test(clause))) return true;
+  const after = behind.replace(NO_EDITS_RE, '');
+  const isOwnWish = OWN_WISH_RE.test(after);
+  if (isOwnWish && (CHANGE_RE.test(after) || MAYBE_CHANGE_RE.test(after))) return true;
+  return role !== 'read' && CHANGE_RE.test(after) && !STORE_ELSEWHERE_RE.test(after);
+}
+
+/** 把 X 加一行合计，另外生成 Y: X is to change as well, although the parser takes it for an input. */
+export function isChangedAsWell(request: string, file: string): boolean {
+  const at = request.indexOf(file);
+  if (at < 0 || !/[把将给在]\s*$/u.test(request.slice(Math.max(0, at - 4), at))) return false;
+  const after = request.slice(at + file.length);
+  const wish = OWN_WISH_RE.exec(after);
+  const own = after.slice(0, wish?.index).replace(NO_EDITS_RE, '');
+  return Boolean(wish) && CHANGE_RE.test(own) && !/\.[A-Za-z]{2,5}/u.test(own);
 }

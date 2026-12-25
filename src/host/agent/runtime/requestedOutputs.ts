@@ -13,7 +13,7 @@ import { runTouchedPathValues } from './deliverableDiskCheck';
 import type { RuntimeContext } from './runtimeContext';
 
 import { analyzeRequestedOutputs, extractRawExternalPathTokens } from './requestedOutputParser';
-import { isOnlyRead, separateFileNames } from './gluedFileNames';
+import { isChangedAsWell, isMaterialFor, isOnlyRead, separateFileNames } from './gluedFileNames';
 import { analyzeWrittenPaths } from './writtenPaths';
 import { resolveStructuredDeliverableContract, type RequestedOutputs } from '../../task/requestedOutputSlots';
 import { isCompletedTaskReport } from '../../session/backgroundSettlementHold';
@@ -495,16 +495,20 @@ export function undeliveredOutputs(
   const inputs = requestedFilesListedAsInputs(request, workingDirectory, inputPaths);
   const written = analyzeWrittenPaths(request);
   // The separated text can look like a mere check although the user's own words ask for a file.
-  const asked = analysis.isReadOnlyVerification && analyzeRequestedOutputs(userRequest).isReadOnlyVerification ? [] : [...new Set([
+  const named = analysis.isReadOnlyVerification && analyzeRequestedOutputs(userRequest).isReadOnlyVerification ? [] : [...new Set([
     ...targets, ...analysis.targetFiles,
     // The parser reads "save X to …" as an input. The task's list and the folder behind it know better.
     ...[...analysis.excludedFiles].filter((name) => isBareName(name) && !analysis.targetFiles.some(sameFileName(name))
-      && (listed.some(sameFileName(name)) || written.savedToFolder.includes(name))),
+      && (listed.some(sameFileName(name)) || written.savedToFolder.includes(name) || isChangedAsWell(request, name))),
     // One that already exists is a file to read, unless the user asks to save it or the task saved something under its name.
     ...written.outsideOutputs.map(({ path, named }) => ({ file: locate(path), named }))
       .filter(({ file, named }) => named || !stat(file) || [...listed, ...producedPaths].some(sameFileName(file))).map(({ file }) => file),
-  ])].filter((name) => !inputs.has(name) && !inputPaths.some((file) => locate(file) === name)
-    && (isOutput(name) || !stat(name)?.isFile() || !isOnlyRead(request, name)));
+  ])].filter((name) => !inputs.has(name) && !inputPaths.some((file) => locate(file) === name));
+  const toSave = named.filter((name) => isOutput(name) || !stat(name)?.isFile());
+  const others = [...new Set([...toSave, ...[...analysis.allFiles].filter(isOutput)])];
+  // What is left are old files of the project: owed only when the request asks to save or change them.
+  const asked = named.filter((name) => toSave.includes(name)
+    || !(others.length > 0 ? isMaterialFor(request, name, others, analysis) : isOnlyRead(request, name, analysis)));
 
   const notOutputs = new Set([...inputPaths, ...[...analysis.excludedFiles].filter((name) => !isBareName(name))].map(locate));
   const knownInputs = [...inputPaths, ...[...analysis.excludedFiles].filter((name) => !asked.includes(name))];
@@ -855,6 +859,8 @@ export async function stoppedFileSummary(
   const names = resolved.source !== 'parser_fallback' || !undelivered ? resolved.targetFiles : [...new Set(
     resolved.targetFiles.map((name) => (undelivered.includes(name) ? name : undelivered.find((file) => name.endsWith(file)) ?? name)),
   )];
+  // The parser may also have taken a file for an input that the task still owes.
+  if (resolved.source === 'parser_fallback') names.push(...(undelivered ?? []).filter((file) => !names.some(sameFileName(file))));
   if (names.length === 0) return '';
   const { written, hasProducingAction, turnStartedAt } = collectCurrentTurnOutputAttribution(ctx);
   const resolvedRoot = resolve(ctx.workingDirectory).normalize('NFC');
@@ -959,10 +965,9 @@ export async function failedOutputSummary(ctx: RuntimeContext): Promise<string> 
   if (!request && !ctx.requestedOutputs) return '';
   const resolved = resolveRequestedOutputs(request, ctx.requestedOutputs);
   if (resolved.isReadOnlyVerification) return '';
-  if (resolved.source === 'parser_fallback' && resolved.parserAnalysis && isReadOnlyMention(resolved.parserAnalysis)
-    && !undeliveredByReportedTask(ctx)?.length) return '';
-  const names = resolved.targetFiles;
-  if (names.length < 1) return '';
+  const isNothingAskedFor = resolved.targetFiles.length === 0
+    || (resolved.source === 'parser_fallback' && resolved.parserAnalysis && isReadOnlyMention(resolved.parserAnalysis));
+  if (isNothingAskedFor && !undeliveredByReportedTask(ctx)?.length) return '';
   const summary = (await stoppedFileSummary(ctx, request, !/[一-鿿]/.test(request))).trim();
   const wake = backgroundWakeForSession(ctx.sessionId);
   const turn = ctx.messages.slice(ctx.messages.findLastIndex(({ role }) => role === 'user') + 1);

@@ -46,7 +46,7 @@ const LOCATION_BEFORE_RE = new RegExp(
 );
 const SAVE_VERB = '\\b(?:sav(?:e|ing)|put|plac(?:e|ing)|writ(?:e|ing)|export(?:ing)?|creat(?:e|ing)|mak(?:e|ing)|produc(?:e|ing)|generat(?:e|ing)|deliver|drop|keep|leave|move|copy|belongs?|goes'
   + '|store(?=\\s+(?:it|them|this|everything|the)\\b)|output(?=\\s*:|\\s+(?:to|in|into|it|them|the|folder|directory)\\b)|be\\s+\\p{L}+(?:ed|en|ut))\\b'
-  + '|(?:(?<![库留现])存(?![货量款])|放|写|输出|导出|生成|制作|创建|新建|交付|归档|移|复制|拷贝|做成)(?!的)';
+  + '|(?:[保另转]存|存放|转移|移动|(?<![库留现])存(?![货量款])|放|写|输出|导出|生成|制作|创建|新建|交付|归档|移|复制|拷贝|做成)(?!的)';
 const READ_VERB = '\\b(?:read|open|load|us(?:e|ing)|from|based\\s+on|(?<!\\b(?:the|a|grand)\\s)total|sum|summari[sz](?:e|ing)|analy[sz](?:e|ing)|compar(?:e|ing)|merg(?:e|ing)|combin(?:e|ing)|process|check|review|inspect|look|scan|find|take|import|convert|source|input|count|calculate|compute)\\b'
   + '|读|打开|查看|汇总|统计|分析|计算|合并|整理|对比|比较|根据|基于|依据|参考|使用|利用|用(?![户途])|从|处理|检查|扫描|加载|导入|来自|找|源|原始';
 // "The sales are saved in data/", 销售表放在 data/ 里: the same words tell where files already are.
