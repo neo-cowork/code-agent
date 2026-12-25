@@ -12,10 +12,13 @@ import type { Logger } from '../../protocol/tools';
 import { detectTaskFeatures } from '../../prompts/systemReminders';
 import { resolveWorkspacePath } from '../../runtime/workspaceScope';
 import { loadPresentationPackageIndex } from '../../tools/artifacts/presentationPackageIndex';
+import { createLogger } from '../infra/logger';
 import { FRONTEND_SLIDES_BUILTIN_SKILLS } from '../skills/builtinFrontendSlides';
 import { buildPptStepPrompt, parsePptStep } from './pptStepPrompt';
 import type { SessionCommandTask } from './sessionCommandCenter';
 import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
+
+const wakeLogger = createLogger('PptSampleWake');
 
 const themes = ['corporate', 'minimal', 'bold-editorial'] as const;
 type Theme = typeof themes[number];
@@ -348,6 +351,20 @@ export function showPptSamples(messages: readonly Message[], message: Message): 
   // The provider's raw copy of this reply no longer matches what was shown.
   delete message.responsesOutput;
   if (hidden) delete message.metadata?.narrationSuppressed;
+  wakeLogger.info('PPT samples added to the style question', { messageId: message.id, hidden, hadText: words !== '' });
+}
+
+/**
+ * The wake ends with this reply, and the chosen deck is only built after the user's click. When the model wrote
+ * something else than the button it was told to end with, the host adds it.
+ */
+export function offerPptCompose(messages: readonly Message[], message: Message): void {
+  const theme = selectedTheme(previewWake(messages)?.replies ?? []);
+  if (!theme || !message.content.trim() || message.content.includes(composeLink(theme))) return;
+  message.content = `${message.content.trimEnd()}\n\n${composeLink(theme)}`;
+  if (message.contentParts) message.contentParts = [{ type: 'text', text: message.content }];
+  delete message.responsesOutput;
+  wakeLogger.info('Compose button added to the reply after the style choice', { messageId: message.id, theme });
 }
 
 /** The three sample files a completed packaged preview reports; undefined for any other task or state. */

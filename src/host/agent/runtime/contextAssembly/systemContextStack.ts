@@ -19,7 +19,6 @@ import { MAX_STEPS_REASON } from '../maxStepsFallback';
 import { getHarnessKnob } from '../harnessKnobs';
 import { createLogger } from '../../../services/infra/logger';
 import { detectReplyEgressLeaks } from '../../../../shared/replyEgressLeakDetect';
-import { extractUserRequest } from '../../../../shared/utils/turnScaffold';
 import { prepareDesktopClose } from '../desktopSettlement';
 import { userFacingMessage, visibleAssistantText } from '../narrationSuppression';
 import {
@@ -310,10 +309,7 @@ export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Mes
     }
     try {
       // A wake prompt is host text in Chinese; what language this user speaks is in their own last request.
-      const request = inabilityGatePrompt({
-        messages: ctx.runtime.messages, turn: { runUserPrompt: extractUserRequest(ctx.runtime.turn?.runUserPrompt ?? '') },
-      });
-      const leak = detectReplyEgressLeaks(message.content, request, {
+      const leak = detectReplyEgressLeaks(message.content, inabilityGatePrompt(ctx.runtime), {
         hasToolCalls: (message.toolCalls?.length ?? 0) > 0,
       });
       const suppress = (message.toolCalls?.length ?? 0) > 0 && leak.categories.includes('english_reply_to_zh');
@@ -336,9 +332,10 @@ export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Mes
         error: error instanceof Error ? error.message : String(error),
       });
     }
-    if (message.toolCalls?.length && isBackgroundWakeRun(ctx.runtime)) {
-      const { showPptSamples } = await import('../../../services/commandCenter/pptSample');
-      showPptSamples(ctx.runtime.messages, message);
+    if (isBackgroundWakeRun(ctx.runtime)) {
+      const { offerPptCompose, showPptSamples } = await import('../../../services/commandCenter/pptSample');
+      if (message.toolCalls?.length) showPptSamples(ctx.runtime.messages, message);
+      else offerPptCompose(ctx.runtime.messages, message);
     }
   }
 

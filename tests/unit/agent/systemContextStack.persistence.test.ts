@@ -55,6 +55,7 @@ vi.mock('../../../src/host/agent/runtime/contextAssembly', () => ({
 import { backgroundWakePromptHead } from '../../../src/host/agent/runtime/backgroundWakeMessage';
 import { userFacingMessage } from '../../../src/host/agent/runtime/narrationSuppression';
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
+import { wrapWithTurnSystemContext } from '../../../src/shared/utils/turnScaffold';
 import { createInferenceStream } from '../../../src/host/agent/runtime/contextAssembly/inferenceStream';
 import { addAndPersistMessage, STREAM_BREAK_SEGMENT_MARKER } from '../../../src/host/agent/runtime/contextAssembly/systemContextStack';
 
@@ -86,7 +87,8 @@ function makePptWake(request: string) {
   const prompt = `${backgroundWakePromptHead('Style samples', '完成')}${pptImages.join('\n\n')}`;
   const onEvent = vi.fn();
   Object.assign(ctx.runtime, { workingDirectory: '/trip', runId: 'ppt-wake', control: {}, turn: new TurnState(), onEvent });
-  ctx.runtime.turn.beginRun(prompt);
+  // As in a live run: the model-facing prompt carries turn context around the wake text.
+  ctx.runtime.turn.beginRun(wrapWithTurnSystemContext(['<session_command_center>\n后台任务由宿主安排。\n</session_command_center>'], prompt));
   ctx.runtime.messages.push(
     { id: 'request', role: 'user', content: request, timestamp: 0 },
     { id: 'wake', role: 'user', isMeta: true, content: prompt, timestamp: 1, metadata: { relayedInput: { source: 'background-wake', taskId: 'ppt-task' }, pptSamples } },
@@ -346,6 +348,7 @@ describe('systemContextStack.addAndPersistMessage', () => {
     ['en', '[用 bold-editorial 合成整套 PPT](!send)', '[Build the full slide deck in the bold-editorial style](!send)'],
     ['en', '[Build the full slide deck in the minimal style](!send)', 'Build the full slide deck in the minimal style'],
     ['en', '[Continue](!send)', 'Continue'],
+    ['en', 'Press the button below.', 'Press the button below.'],
     ['zh', '[用 bold-editorial 合成整套 PPT](!send)', '[用 bold-editorial 合成整套 PPT](!send)'],
     ['zh', '[Build the full slide deck in the bold-editorial style](!send)', '[用 bold-editorial 合成整套 PPT](!send)'],
   ])('shows the compose button in the %s UI for %s', async (language, link, expected) => {
@@ -362,9 +365,12 @@ describe('systemContextStack.addAndPersistMessage', () => {
     expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({
       type: 'message_delta', data: expect.objectContaining({ path: 'content', text: `Chosen. ${expected}` }),
     }));
-    const reply: Message = { id: 'reply', role: 'assistant', timestamp: 4, content: `Chosen. ${link}` };
+    const reply: Message = { id: 'reply', role: 'assistant', timestamp: 4, content: `Chosen. ${link}`, contentParts: [{ type: 'text', text: `Chosen. ${link}` }] };
     await addAndPersistMessage(ctx, reply);
-    expect(reply.content).toBe(`Chosen. ${expected}`);
+    // A reply that did not end with the button for the chosen style gets it from the host.
+    const saved = expected.includes('](!send)') ? `Chosen. ${expected}` : `Chosen. ${expected}\n\n[Build the full slide deck in the bold-editorial style](!send)`;
+    expect(reply.content).toBe(saved);
+    expect(reply.contentParts).toEqual([{ type: 'text', text: saved }]);
   });
 
   it('persists to ctx.runtime.sessionId instead of the global current session', async () => {
