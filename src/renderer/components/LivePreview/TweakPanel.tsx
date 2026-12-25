@@ -14,6 +14,7 @@ import React, { useCallback, useMemo, useState } from 'react';
 import { Sparkles, AlertTriangle } from 'lucide-react';
 import { invokeDomain } from '../../services/ipcService';
 import { IPC_DOMAINS } from '@shared/ipc';
+import { useI18n } from '../../hooks/useI18n';
 import type { LivePreviewSelectedElement } from '../../stores/appStore';
 import type {
   ClassMutation,
@@ -22,6 +23,11 @@ import type {
   FontSizeKey,
   RadiusKey,
 } from '@shared/livePreview/tweak';
+
+type TweakErrorState =
+  | { kind: 'expression' }
+  | { kind: 'reason'; reason: string; detail: string }
+  | { kind: 'raw'; message: string };
 
 interface Props {
   selected: LivePreviewSelectedElement;
@@ -206,9 +212,10 @@ function tailwindHex(color: string, shade: number): string {
 // ----------------------------------------------------------------------------
 
 export const TweakPanel: React.FC<Props> = ({ selected, collapsed, onToggleCollapsed }) => {
+  const { t } = useI18n();
   const [colorTarget, setColorTarget] = useState<ColorTarget>('bg');
   const [spacingAxis, setSpacingAxis] = useState<SpacingAxis>('p');
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<TweakErrorState | null>(null);
   const [pending, setPending] = useState(false);
 
   const inferred = useMemo(() => inferState(selected.className), [selected.className]);
@@ -221,12 +228,14 @@ export const TweakPanel: React.FC<Props> = ({ selected, collapsed, onToggleColla
       try {
         const res = await dispatchTweak(selected, mutation);
         if (!res.ok) {
-          setError(res.reason === 'expression'
-            ? 'className 是表达式（cn/三元等），需走 visual_edit'
-            : `${res.reason}: ${res.detail ?? ''}`);
+          setError(
+            res.reason === 'expression'
+              ? { kind: 'expression' }
+              : { kind: 'reason', reason: res.reason ?? '', detail: res.detail ?? '' },
+          );
         }
       } catch (e) {
-        setError(e instanceof Error ? e.message : String(e));
+        setError({ kind: 'raw', message: e instanceof Error ? e.message : String(e) });
       } finally {
         setPending(false);
       }
@@ -234,13 +243,22 @@ export const TweakPanel: React.FC<Props> = ({ selected, collapsed, onToggleColla
     [selected],
   );
 
+  const errorText = useMemo(() => {
+    if (!error) return null;
+    if (error.kind === 'expression') return t.livePreviewFrame.tweak.errExpression;
+    if (error.kind === 'reason') return `${error.reason}: ${error.detail}`;
+    return error.message;
+  }, [error, t.livePreviewFrame.tweak.errExpression]);
+
+  const [noClassBefore, noClassAfter] = t.livePreviewFrame.tweak.noClassName.split('{attr}');
+
   if (collapsed) {
     return (
       <button
         type="button"
         onClick={onToggleCollapsed}
         className="absolute right-2 top-2 z-10 flex items-center gap-1.5 rounded-md bg-zinc-800/90 px-2 py-1 text-[10px] text-zinc-200 hover:bg-zinc-700 backdrop-blur"
-        title="展开 Tweak 面板"
+        title={t.livePreviewFrame.tweak.expandTitle}
       >
         <Sparkles className="h-3 w-3" />
         Tweak
@@ -260,14 +278,15 @@ export const TweakPanel: React.FC<Props> = ({ selected, collapsed, onToggleColla
           onClick={onToggleCollapsed}
           className="text-[10px] text-zinc-500 hover:text-zinc-300"
         >
-          收起
+          {t.livePreviewFrame.tweak.collapse}
         </button>
       </header>
 
       {hasNoClassName ? (
         <div className="px-3 py-4 text-[11px] leading-relaxed text-zinc-400">
-          元素无 className 属性。Tweak 面板只能在已有 className 字面量的元素上工作。
-          先给元素加 <code className="rounded bg-zinc-800 px-1">className=&quot;&quot;</code> 后再选中。
+          {noClassBefore}
+          <code className="rounded bg-zinc-800 px-1">className=&quot;&quot;</code>
+          {noClassAfter}
         </div>
       ) : (
         <div className="space-y-4 px-3 py-3">
@@ -388,10 +407,10 @@ export const TweakPanel: React.FC<Props> = ({ selected, collapsed, onToggleColla
           </Section>
 
           {pending && <div className="text-[10px] text-zinc-500">applying…</div>}
-          {error && (
+          {errorText && (
             <div className="flex items-start gap-1.5 rounded-md border border-badge-warning/40 bg-amber-950/20 px-2 py-1.5 text-[10px] text-badge-warning">
               <AlertTriangle className="mt-0.5 h-3 w-3 shrink-0" />
-              <span className="leading-snug">{error}</span>
+              <span className="leading-snug">{errorText}</span>
             </div>
           )}
         </div>

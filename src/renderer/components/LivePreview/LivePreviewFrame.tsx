@@ -17,7 +17,53 @@ import { useMessageActionStore } from '../../stores/messageActionStore';
 import { invokeDomain } from '../../services/ipcService';
 import { TweakPanel } from './TweakPanel';
 import { useI18n } from '../../hooks/useI18n';
+import { interpolate } from '../../i18n/interpolate';
+import type { Translations } from '../../i18n';
 import { normalizeBrowserUrl } from '../../utils/browserUrl';
+
+type FrameErrorReason =
+  | { kind: 'bridgeNotReady' }
+  | { kind: 'frameNotLoaded' }
+  | { kind: 'sourceNotFound'; relative: string }
+  | { kind: 'sourceDenied'; detail: string }
+  | { kind: 'invalidUrl' }
+  | { kind: 'iframeError' };
+
+type CspState =
+  | { kind: 'raw'; value: string }
+  | { kind: 'noFrameSrc' }
+  | { kind: 'noMetaCsp' };
+
+function formatFrameError(
+  reason: FrameErrorReason,
+  copy: Translations['livePreviewFrame'],
+): string {
+  switch (reason.kind) {
+    case 'bridgeNotReady':
+      return copy.errBridgeNotReady;
+    case 'frameNotLoaded':
+      return copy.errFrameNotLoaded;
+    case 'sourceNotFound':
+      return interpolate(copy.errSourceNotFound, { relative: reason.relative });
+    case 'sourceDenied':
+      return interpolate(copy.errSourceDenied, { detail: reason.detail });
+    case 'invalidUrl':
+      return copy.errInvalidDevServerUrl;
+    case 'iframeError':
+      return copy.errIframeOnError;
+  }
+}
+
+function formatCspSnippet(state: CspState, copy: Translations['livePreviewFrame']): string {
+  switch (state.kind) {
+    case 'raw':
+      return state.value;
+    case 'noFrameSrc':
+      return copy.cspMissingFrameSrc;
+    case 'noMetaCsp':
+      return copy.cspNoMeta;
+  }
+}
 
 interface Props {
   tabId: string;
@@ -136,8 +182,8 @@ export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
   const [bridgeReady, setBridgeReady] = useState(false);
   const [urlInput, setUrlInput] = useState(devServerUrl);
   const [frameLoaded, setFrameLoaded] = useState(false);
-  const [frameError, setFrameError] = useState<string | null>(null);
-  const [cspSnippet, setCspSnippet] = useState<string>('');
+  const [frameError, setFrameError] = useState<FrameErrorReason | null>(null);
+  const [cspState, setCspState] = useState<CspState>({ kind: 'raw', value: '' });
   // Refresh nonce：受控 src 的真相源。改 DOM src 直接 mutate 会被 React
   // rerender 矫正回 devServerUrl 导致 iframe double-load + contentWindow race。
   const [refreshNonce, setRefreshNonce] = useState(0);
@@ -184,7 +230,13 @@ export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
     const metas = Array.from(document.head.querySelectorAll('meta[http-equiv="Content-Security-Policy"]'));
     const contents = metas.map((m) => m.getAttribute('content') ?? '').join(' || ');
     const m = /frame-src[^;]*/i.exec(contents);
-    setCspSnippet(m ? m[0] : contents ? 'frame-src 未在 meta CSP 中' : 'meta CSP 未注入（可能通过 HTTP header）');
+    setCspState(
+      m
+        ? { kind: 'raw', value: m[0] }
+        : contents
+          ? { kind: 'noFrameSrc' }
+          : { kind: 'noMetaCsp' },
+    );
   }, []);
 
   // 6 秒没 bridge ready 就提示诊断信息。放宽到 6s 是因为 Tauri WKWebView 下
@@ -193,13 +245,9 @@ export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
     if (isBrowserMode || bridgeReady) return;
     const timer = setTimeout(() => {
       if (!bridgeReady && frameLoaded) {
-        setFrameError(
-          'iframe 加载完成但 bridge 未报 ready —— 可能 spike-app 未装 vite-plugin-code-agent-bridge，或 bridge runtime 未注入',
-        );
+        setFrameError({ kind: 'bridgeNotReady' });
       } else if (!frameLoaded) {
-        setFrameError(
-          'iframe 未能加载 —— 检查：1) spike-app dev server 在否 2) Tauri CSP frame-src 是否允许 localhost 3) 端口是否正确',
-        );
+        setFrameError({ kind: 'frameNotLoaded' });
       }
     }, 6000);
     return () => clearTimeout(timer);
@@ -220,7 +268,7 @@ export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
       );
 
       if (!resolved.exists) {
-        setFrameError(`bridge 源码定位失败：${resolved.relative} 不存在`);
+        setFrameError({ kind: 'sourceNotFound', relative: resolved.relative });
         return;
       }
 
@@ -234,7 +282,10 @@ export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
         relativeFile: info.location.file,
       });
     } catch (err) {
-      setFrameError(`bridge 源码定位被拒绝：${err instanceof Error ? err.message : String(err)}`);
+      setFrameError({
+        kind: 'sourceDenied',
+        detail: err instanceof Error ? err.message : String(err),
+      });
     }
   }, [tabId, workingDirectory, setSelectedElement, devServerSessionId]);
 
@@ -309,7 +360,7 @@ export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
 
   const handlePing = useCallback(() => {
     if (!expectedOrigin) {
-      setFrameError('dev server URL 无效，无法发送 bridge ping');
+      setFrameError({ kind: 'invalidUrl' });
       return;
     }
     iframeRef.current?.contentWindow?.postMessage(
@@ -317,6 +368,15 @@ export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
       expectedOrigin,
     );
   }, [expectedOrigin]);
+
+  const frameErrorText = useMemo(
+    () => (frameError ? formatFrameError(frameError, t.livePreviewFrame) : null),
+    [frameError, t.livePreviewFrame],
+  );
+  const cspSnippetText = useMemo(
+    () => formatCspSnippet(cspState, t.livePreviewFrame),
+    [cspState, t.livePreviewFrame],
+  );
 
   const displayFile = useMemo(() => {
     if (!selectedElement) return null;
@@ -337,7 +397,7 @@ export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
           <span
             data-testid="live-preview-bridge-status"
             className={`w-2 h-2 rounded-full ${bridgeReady ? 'bg-mark-success' : 'bg-zinc-500'}`}
-            title={bridgeReady ? 'Bridge connected' : 'Waiting for bridge...'}
+            title={bridgeReady ? t.livePreviewFrame.bridgeConnected : t.livePreviewFrame.bridgeWaiting}
           />
         )}
         <input
@@ -375,7 +435,7 @@ export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
           type="button"
           onClick={handleOpenExternal}
           className={`p-1.5 rounded ${
-            isBrowserMode && frameError
+            isBrowserMode && frameErrorText
               ? 'bg-amber-300 text-zinc-950 hover:bg-amber-200'
               : 'hover:bg-zinc-600 text-zinc-400 hover:text-zinc-200'
           }`}
@@ -392,22 +452,22 @@ export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
           className="border-b border-accent-accessible/30 bg-primary-500/10"
         >
           <div className="flex items-center gap-2 px-3 py-1.5 text-xs text-accent-accessible font-mono">
-            <span className="text-accent-accessible">selected</span>
+            <span className="text-accent-accessible">{t.livePreviewFrame.selectedBadge}</span>
             <span className="text-zinc-400">&lt;{selectedElement.tag}&gt;</span>
             <span className="text-accent-accessible">{displayFile}</span>
             <button
               className="ml-2 flex items-center gap-1 px-2 py-0.5 rounded bg-primary-500/20 hover:bg-primary-500/30 text-accent-accessible"
               onClick={() => jumpToFileLine(selectedElement.file, selectedElement.line)}
-              title="在编辑器打开并跳转到该行（需 workingDirectory 设为项目根）"
+              title={t.livePreviewFrame.openSourceTitle}
             >
               <FileCode className="w-3 h-3" />
-              跳转源码
+              {t.livePreviewFrame.openSource}
             </button>
             <button
               className="ml-auto text-zinc-400 hover:text-zinc-200"
               onClick={() => setSelectedElement(tabId, null)}
             >
-              清除
+              {t.livePreviewFrame.clearSelection}
             </button>
           </div>
           {/* 定点反馈：圈选 + 留言 → 直接发给 agent 定向迭代 */}
@@ -422,7 +482,7 @@ export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
                   void handleSubmitFeedback();
                 }
               }}
-              placeholder="这里改成…（针对选中元素的反馈，回车发送）"
+              placeholder={t.livePreviewFrame.feedbackPlaceholder}
               disabled={feedbackSending}
               className="flex-1 px-2 py-1 text-xs bg-zinc-900 text-zinc-200 border border-accent-accessible/30 rounded placeholder-zinc-500 focus:outline-none focus:border-accent-accessible disabled:opacity-60"
             />
@@ -430,20 +490,20 @@ export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
               onClick={() => void handleSubmitFeedback()}
               disabled={feedbackSending || !feedbackText.trim()}
               className="flex items-center gap-1 px-2.5 py-1 text-xs rounded bg-primary-500/30 hover:bg-primary-500/40 text-accent-accessible disabled:opacity-40 disabled:cursor-not-allowed"
-              title="把反馈发给 agent，针对选中元素定向修改"
+              title={t.livePreviewFrame.sendFeedbackTitle}
             >
               <Send className="w-3 h-3" />
-              {feedbackSending ? '发送中' : '发送'}
+              {feedbackSending ? t.livePreviewFrame.sending : t.livePreviewFrame.send}
             </button>
           </div>
         </div>
       )}
 
       {/* 诊断条 */}
-      {frameError && (
+      {frameErrorText && (
         <LivePreviewDiagnosticStrip
-          frameError={frameError}
-          cspSnippet={cspSnippet}
+          frameError={frameErrorText}
+          cspSnippet={cspSnippetText}
           onOpenExternal={isBrowserMode ? handleOpenExternal : undefined}
         />
       )}
@@ -462,7 +522,7 @@ export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
               setFrameError(null);
             }}
             onError={() => {
-              setFrameError('iframe onError 触发（可能 CSP 拒绝、URL 错误、或跨域阻塞）');
+              setFrameError({ kind: 'iframeError' });
             }}
           />
           {!frameLoaded && !frameError && (
