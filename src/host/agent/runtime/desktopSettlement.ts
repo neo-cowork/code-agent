@@ -8,7 +8,7 @@ import { getHostUiLocale } from '../../config/hostUiLocale';
 import { extractTaskOutcome, TASK_OUTCOME_MARKER } from '../../task/taskOutcomeMarkerStrip';
 import { leavesOnlyHandedBackSteps } from '../../task/backgroundRunOutcome';
 import { DESKTOP_UNCONFIRMED_RULE, desktopWrite, linesReadBefore } from '../../task/desktopVerification';
-import { cronResultBlocks } from './deliverableDiskCheck';
+import { cronResultBlocks } from './cronResultBlocks';
 import { isScheduledRun, withCronSignals } from './desktopCronReply';
 import type { RuntimeContext } from './runtimeContext';
 import { createLogger } from '../../services/infra/logger';

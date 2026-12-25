@@ -20,7 +20,8 @@ import { getHostUiLocale } from '../../config/hostUiLocale';
 import { isPathWithinRoot } from '../../runtime/workspaceScope';
 import { stripSpecialTokenLiterals } from '../../security/untrustedContentBoundary';
 import { extractTaskOutcome, TASK_OUTCOME_MARKER } from '../../task/taskOutcomeMarkerStrip';
-import { withCronResultBlocks, type DeliverableMissing } from './deliverableDiskCheck';
+import { withCronResultBlocks } from './cronResultBlocks';
+import type { DeliverableMissing } from './deliverableDiskCheck';
 
 const BOUNDARY_TAG_PATTERN = /<\/?(?:untrusted-content|security-warning|deliverable-disk-check)(?=[\s/>]|$)[^>]*>?/gi;
 
