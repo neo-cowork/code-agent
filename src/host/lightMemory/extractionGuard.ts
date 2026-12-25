@@ -5,7 +5,7 @@
 // runs get marked as extracted/consolidated, permanently hiding those turns.
 // ============================================================================
 
-export type MemoryExtractionOutcome =
+type MemoryExtractionOutcome =
   | 'extracted'
   | 'no_new_memories'
   | 'skipped_missing_model'

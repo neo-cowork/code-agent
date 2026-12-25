@@ -10,9 +10,9 @@
 import type { CompactionSurvivorManifest, Message } from '../../shared/contract';
 import type { ContextSurvivorManifest } from './survivorManifest';
 
-export type CompactionGapKind = 'file_path' | 'error_code' | 'identifier' | 'constraint';
+type CompactionGapKind = 'file_path' | 'error_code' | 'identifier' | 'constraint';
 
-export interface CompactionGapItem {
+interface CompactionGapItem {
   kind: CompactionGapKind;
   value: string;
   line: string;
@@ -235,7 +235,7 @@ function collectFromText(
   }
 }
 
-export function buildCompactionGapRepairAddendum(
+function buildCompactionGapRepairAddendum(
   audit: Pick<CompactionGapAuditResult, 'missingPaths' | 'missingErrorCodes' | 'missingIdentifiers' | 'missingConstraints'>,
 ): string {
   const sections: string[] = [];

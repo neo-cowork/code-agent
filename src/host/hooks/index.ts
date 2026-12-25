@@ -64,23 +64,6 @@ export {
   executeAgentHook,
 } from './agentHook';
 
-// Hook Isolation
-export {
-  type HookIsolationMode,
-  type HookIsolationClass,
-  type HookIsolationContext,
-  HOOK_ISOLATION_CLASSIFICATION,
-  SAFETY_GATE_HOOK_EVENTS,
-  CONVERSATION_HOOK_EVENTS,
-  UNWIRED_HOOK_EVENTS,
-  DEFAULT_HOOK_ISOLATION_CONTEXT,
-  runWithHookIsolation,
-  getCurrentHookIsolation,
-  getHookIsolationClass,
-  isSafetyGateHook,
-  isHookAllowedInCurrentContext,
-} from './hookIsolation';
-
 // Hook Manager (main API)
 export {
   type HookManagerConfig,

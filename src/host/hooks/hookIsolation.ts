@@ -16,7 +16,7 @@ import type { HookEvent } from '../protocol/events';
  * - `'isolated'`: Conversation/memory/side-effect hooks are suppressed unless
  *   explicitly allowlisted; safety/security gate hooks ALWAYS execute.
  */
-export type HookIsolationMode = 'standard' | 'isolated';
+type HookIsolationMode = 'standard' | 'isolated';
 
 /**
  * Classification of a hook event for isolation enforcement.

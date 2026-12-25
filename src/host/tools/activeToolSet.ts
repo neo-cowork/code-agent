@@ -48,7 +48,7 @@ export const TOOL_COMPANIONS: Readonly<Record<string, readonly string[]>> = {
   feishuMinutesSearch: ['feishuMinutesRead'],
 };
 
-export type BlockedCompanionReason =
+type BlockedCompanionReason =
   | 'disallowed'
   | 'not_allowed'
   | 'unavailable'

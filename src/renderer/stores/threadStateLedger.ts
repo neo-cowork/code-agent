@@ -23,7 +23,7 @@ const PENDING_REPLACEMENT_TTL_MS = 5 * 60 * 1000;
 const VANISH_GUARD_WINDOW_MS = 10 * 60 * 1000;
 
 /** Optional send-key metadata fields carried at runtime without widening @shared/contract. */
-export type MessageSendKeyMetadata = NonNullable<Message['metadata']> & {
+type MessageSendKeyMetadata = NonNullable<Message['metadata']> & {
   optimisticId?: string;
   clientMessageId?: string;
   sendKey?: string;
@@ -472,7 +472,7 @@ export function reconcileSnapshotMessages(params: {
   return { messages: merged, dropped, preservedLive, filteredTombstones };
 }
 
-export function filterTombstonedMessages(sessionId: string, messages: readonly Message[]): Message[] {
+function filterTombstonedMessages(sessionId: string, messages: readonly Message[]): Message[] {
   if (!sessionId || messages.length === 0) return [...messages];
   return messages.filter((message) => !isTombstoned(sessionId, message.id));
 }

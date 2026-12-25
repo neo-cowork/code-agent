@@ -152,7 +152,7 @@ export class CompactionLifecycleTracker {
   }
 }
 
-export const compactionLifecycleTracker = new CompactionLifecycleTracker();
+const compactionLifecycleTracker = new CompactionLifecycleTracker();
 
 export interface PairedCompactionLifecycleInput<T> {
   sessionId: string;

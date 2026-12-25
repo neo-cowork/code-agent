@@ -333,7 +333,7 @@ function mergeLiveTailMessages(merged: Message[], tail: Message[], live: Message
  * has not flushed yet. Fold that buffer into the live drafts before the merge, so both
  * sides are compared whole and the buffer is not appended again after the longer body wins.
  */
-export function withBufferedStreamDeltas(live: Message[]): Message[] {
+function withBufferedStreamDeltas(live: Message[]): Message[] {
   const accumulator = useStreamingMessageAccumulatorStore.getState();
   return live.map((message) => {
     const entry = message.role === 'assistant' && accumulator.entries[message.id]
@@ -349,7 +349,7 @@ export function withBufferedStreamDeltas(live: Message[]): Message[] {
 }
 
 /** 不与 live 合并的加载（打开会话）：带序号的恢复快照照样登记本轮水位与草稿归属。 */
-export function hydrateSequencedStreamRecovery(snapshot: Message[]): Message[] {
+function hydrateSequencedStreamRecovery(snapshot: Message[]): Message[] {
   return reconcileNumberedRecoveryDrafts(snapshot, [], mergeAssistantPair).snapshot;
 }
 
