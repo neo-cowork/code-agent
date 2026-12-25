@@ -311,6 +311,16 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
         trigger,
       });
 
+      const restoreFailedReplay = () => {
+        if (record.attachmentSnapshot) {
+          // Submit restores the live editor snapshot. Treat that rollback as a refill,
+          // but don't replace its attachments with the budgeted version from storage.
+          if (composerKeyRef.current === record.composerKey) hydratedTextRef.current = record.text;
+        } else {
+          restorePendingDraft(record);
+        }
+        setStatus('replay_failed');
+      };
       void (async () => {
         try {
           const result = await replayRef.current?.(undefined, {
@@ -324,15 +334,13 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
           if (result === true) {
             setStatus('idle');
           } else {
-            restorePendingDraft(record);
-            setStatus('replay_failed');
+            restoreFailedReplay();
           }
         } catch {
           clearOfflinePendingSend(record.composerKey);
           clearComposerOfflineFailureRevision(record.composerKey);
           setPendingRecord(null);
-          restorePendingDraft(record);
-          setStatus('replay_failed');
+          restoreFailedReplay();
         } finally {
           finishOfflineAutoReplayAttempt(record.clientMessageId);
           if (replayingIdRef.current === record.clientMessageId) {

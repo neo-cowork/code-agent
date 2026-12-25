@@ -17,7 +17,7 @@ import {
 } from '../../../src/renderer/components/features/chat/ChatInput/composerDraftStore';
 import { useComposerDraftPersistence } from '../../../src/renderer/components/features/chat/ChatInput/useComposerDraftPersistence';
 import { openInitialSession } from '../../../src/renderer/stores/sessionBootDraft';
-import { ChatInput } from '../../../src/renderer/components/features/chat/ChatInput';
+import { ChatInput, type ChatInputHandle } from '../../../src/renderer/components/features/chat/ChatInput';
 import ipcService from '../../../src/renderer/services/ipcService';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
 import { useAppshotsStore } from '../../../src/renderer/stores/appshotsStore';
@@ -2281,6 +2281,59 @@ describe('ChatInput keeps unsent text across an in-app unmount/remount (FB-2582)
       }
     },
   );
+
+  it('failed offline replay keeps even the live attachments that did not fit in draft storage', async () => {
+    vi.useFakeTimers();
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    const sid = 'rt-offline-replay-rollback-budget';
+    const key = composerDraftStorageKey(sid, false)!;
+    const text = 'Send the posters';
+    const older = 'Keep the earlier note';
+    const small = makeImageAttachment('small-poster', 'small-poster.png');
+    const large = makeImageAttachment('large-poster', 'large-poster.png', COMPOSER_DRAFT_ATTACHMENT_BUDGET_BYTES);
+    const replay = Promise.withResolvers<boolean>();
+    const send = vi.fn<() => Promise<boolean>>()
+      .mockRejectedValueOnce(new TypeError('Failed to fetch'))
+      .mockImplementationOnce(() => replay.promise)
+      .mockResolvedValueOnce(true);
+    const ref = React.createRef<ChatInputHandle>();
+    const oldConnection = useServerConnectionStore.getState();
+    localStorage.setItem(key, JSON.stringify({ v: 2, text: older }));
+    showSession(sid);
+    try {
+      render(<ChatInput ref={ref} onSend={send} />);
+      typeText(text);
+      act(() => ref.current?.addAttachments([small, large]));
+      const clickSend = () => fireEvent.click(screen.getByRole('button', { name: zh.chatInput.sendAria }));
+      await act(async () => { clickSend(); });
+      expect(send).toHaveBeenCalledTimes(1);
+      expect(screen.getByTestId('offline-pending-send-notice').getAttribute('data-offline-send-state')).toBe('waiting');
+      expect(readComposerDraftEntry(key)).toMatchObject({ text, attachments: [small], dropped: [large.name] });
+
+      online.mockReturnValue(true);
+      await act(async () => { useServerConnectionStore.getState().markEventStreamConnected(); });
+      expect(send).toHaveBeenCalledTimes(2);
+      expect(screen.getByTestId('offline-pending-send-notice').getAttribute('data-offline-send-state')).toBe('sending');
+      expect(editor().textContent).toBe('');
+      await act(async () => { replay.resolve(false); });
+      expect(screen.getByTestId('offline-pending-send-notice').getAttribute('data-offline-send-state')).toBe('replay_failed');
+      expect(editor().textContent).toContain(small.name);
+      expect(editor().textContent).toContain(large.name);
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS); });
+      expect(readComposerDraftEntry(key)).toMatchObject({ text, attachments: [small], dropped: [large.name] });
+      expect(readComposerDraftEntries(key).map((entry) => entry.text)).toEqual([text, older]);
+
+      await act(async () => { clickSend(); });
+      expect(send).toHaveBeenNthCalledWith(3, expect.objectContaining({ content: text, attachments: [small, large] }));
+      expect(readComposerDraftEntries(key).map((entry) => entry.text)).toEqual([older]);
+      expect(screen.getByTestId('unsent-draft-notice').textContent).toContain(older);
+    } finally {
+      clearOfflinePendingSend(key);
+      online.mockRestore();
+      useServerConnectionStore.setState(oldConnection);
+      vi.useRealTimers();
+    }
+  });
 
   it('offline attachment recovery leaves the stored row unclaimed if the box already holds another file', async () => {
     vi.useFakeTimers();
