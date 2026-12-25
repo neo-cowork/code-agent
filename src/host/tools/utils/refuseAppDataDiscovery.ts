@@ -31,6 +31,14 @@ function isDataDirOrRootFile(targetKey: string, dataKey: string): boolean {
   }
 }
 
+/** True when the lexical path itself (not a symlink alias) is the data dir or a root file in it. */
+function isLexicalAppDataRootTarget(resolvedPath: string): boolean {
+  const dataDir = path.resolve(getUserConfigDir());
+  const target = path.resolve(resolvedPath);
+  const dataKey = canonicalExisting(dataDir) ?? dataDir;
+  return isDataDirOrRootFile(target, dataDir) || isDataDirOrRootFile(target, dataKey);
+}
+
 /** True when the resolved path is the data dir, or a regular file directly inside it. */
 function isAppDataRootDiscoveryTarget(resolvedPath: string): boolean {
   const dataDir = path.resolve(getUserConfigDir());
@@ -46,8 +54,12 @@ type DiscoveryLogger = { info: (message: string, meta?: unknown) => void };
 export function refuseAppDataDiscovery(
   resolvedPath: string,
   logger?: DiscoveryLogger,
+  options?: { literalOnly?: boolean },
 ): ToolResult<string> | null {
-  if (!isAppDataRootDiscoveryTarget(resolvedPath)) return null;
+  const hit = options?.literalOnly
+    ? isLexicalAppDataRootTarget(resolvedPath)
+    : isAppDataRootDiscoveryTarget(resolvedPath);
+  if (!hit) return null;
   logger?.info(REFUSAL_CODE, { code: REFUSAL_CODE });
   return { ok: false, code: REFUSAL_CODE, error: REFUSAL_TEXT };
 }
@@ -64,19 +76,24 @@ export function refuseAppDataDiscovery(
  * hide legitimate project folders that share the data dir name.
  */
 export function appDataRootDiscoveryFilter(
-  resolvedSearchPath: string,
+  resolvedSearchPath?: string,
+  options?: { includeSelf?: boolean },
 ): ((candidatePath: string) => boolean) | null {
   const dataDir = path.resolve(getUserConfigDir());
-  const searchDir = path.resolve(resolvedSearchPath);
   const dataKey = canonicalExisting(dataDir) ?? dataDir;
-  const searchKey = canonicalExisting(searchDir) ?? searchDir;
-  const relative = path.relative(searchKey, dataKey);
-  const dataDirUnderSearch =
-    relative !== ''
-    && relative !== '..'
-    && !relative.startsWith(`..${path.sep}`)
-    && !path.isAbsolute(relative);
-  if (!dataDirUnderSearch) return null;
+  if (resolvedSearchPath !== undefined) {
+    const searchDir = path.resolve(resolvedSearchPath);
+    const searchKey = canonicalExisting(searchDir) ?? searchDir;
+    const relative = path.relative(searchKey, dataKey);
+    const dataDirUnderSearch =
+      relative !== ''
+      && relative !== '..'
+      && !relative.startsWith(`..${path.sep}`)
+      && !path.isAbsolute(relative);
+    const reachesDataDir = dataDirUnderSearch
+      || (options?.includeSelf === true && isDataDirOrRootFile(searchKey, dataKey));
+    if (!reachesDataDir) return null;
+  }
   return (candidatePath: string) => {
     const resolved = path.resolve(candidatePath);
     const targetKey = canonicalExisting(resolved) ?? resolved;
