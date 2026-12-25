@@ -104,8 +104,20 @@ const cronRunSession: Partial<SessionWithMeta> & { id: string } = {
 };
 
 it.each([
-  ['zh', ['已批准 · 保存到记忆', '已拒绝 · Acme Crm · 外部工具', '已批准 · 写入金山文档', '已批准 · npm run build', '已拒绝 · work/weekly-summary.md', '已批准 · mail_send', '已批准 · Write', '已拒绝 · Bash']],
-  ['en', ['Approved · Save to memory', 'Rejected · Acme Crm · External tool', 'Approved · Write to Kingsoft Docs', 'Approved · npm run build', 'Rejected · work/weekly-summary.md', 'Approved · mail_send', 'Approved · Write', 'Rejected · Bash']],
+  ['zh', [
+    '已批准 · 保存到记忆', '已拒绝 · Acme Crm · 外部工具', '已批准 · 写入金山文档',
+    '已批准 · npm run build', '已拒绝 · work/weekly-summary.md', '已批准 · mail_send',
+    '已批准 · Write', '已拒绝 · Bash',
+    '已批准 · 保存到记忆', '已拒绝 · 保存到记忆',
+    '已批准 · Acme Crm · 外部工具', '已拒绝 · Acme Crm · 外部工具',
+  ]],
+  ['en', [
+    'Approved · Save to memory', 'Rejected · Acme Crm · External tool', 'Approved · Write to Kingsoft Docs',
+    'Approved · npm run build', 'Rejected · work/weekly-summary.md', 'Approved · mail_send',
+    'Approved · Write', 'Rejected · Bash',
+    'Approved · Save to memory', 'Rejected · Save to memory',
+    'Approved · Acme Crm · External tool', 'Rejected · Acme Crm · External tool',
+  ]],
 ] as const)('renders ledger receipts from real SQLite in %s', async (language, expected) => {
   const db = new Database(':memory:');
   const previousLanguage = useAppStore.getState().language;
@@ -121,13 +133,22 @@ it.each([
       { toolName: 'Write', summary: 'mail_send', allow: true },
       { toolName: 'Write', summary: 'Write', allow: true, traced: true },
       { toolName: 'Bash', summary: 'Bash', allow: false, traced: true },
+      // v0.33.0 wrote a decision trace even when the summary fell back to the tool name.
+      ...['MemoryWrite', 'mcp__acme-crm__close_deal'].flatMap(toolName =>
+        [true, false].map(allow => ({ toolName, summary: toolName, allow, traced: true }))
+      ),
     ];
     inputs.forEach(({ toolName, summary, allow, traced }, index) => {
       const finalOutcome = allow ? 'allow' : 'deny';
+      const historyOutcome = allow ? 'ask-approved' : 'ask-denied';
+      const recordedAt = index + 1;
       repo.append({
-        sessionId: cronRunSession.id, toolName, summary, reason: 'user', durationMs: 1, recordedAt: index + 1,
-        finalOutcome, historyOutcome: allow ? 'ask-approved' : 'ask-denied',
-        ...(traced ? { trace: { toolName, finalOutcome, steps: [], totalDurationMs: 1 } } : {}),
+        sessionId: cronRunSession.id, toolName, summary, reason: 'user', durationMs: 1, recordedAt,
+        finalOutcome, historyOutcome,
+        ...(traced ? { trace: {
+          toolName, finalOutcome, totalDurationMs: 1,
+          steps: [{ layer: 'plan_approval', rule: historyOutcome, result: finalOutcome, reason: 'user', durationMs: 1, timestamp: recordedAt }],
+        } } : {}),
       });
     });
     listResolvedParkedApprovalsMock.mockResolvedValue(projectResolvedParkedApprovals(repo.getBySession(cronRunSession.id)));
