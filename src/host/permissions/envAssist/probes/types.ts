@@ -15,6 +15,11 @@ export interface PassiveBridge {
   EKAuthorizationStatusForEvents(): Promise<0 | 1 | 2 | 3 | 4>;
 }
 
+/** Separate from PassiveBridge: only the Reminders connector asks. Same EKAuthorizationStatus codes, for reminders. */
+export interface RemindersDataBridge {
+  EKAuthorizationStatusForReminders(): Promise<0 | 1 | 2 | 3 | 4>;
+}
+
 /** Declaration only; consumption is restricted to the grant boundary. */
 export interface PromptingBridge {
   requestAccessibility(): Promise<void>;

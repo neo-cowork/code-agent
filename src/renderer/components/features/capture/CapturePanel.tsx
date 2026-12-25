@@ -6,21 +6,26 @@ import React, { useEffect, useMemo, useCallback } from 'react';
 import { Search, X, Loader2, BookOpen, Globe, MessageCircle, FolderOpen, FileText, Plus, Upload } from 'lucide-react';
 import { useCaptureStore } from '../../../stores/captureStore';
 import { useAppStore } from '../../../stores/appStore';
+import { useI18n } from '../../../hooks/useI18n';
+import { captureCopy } from '../../../i18n/captureCopy';
+import { interpolatePlural } from '../../../i18n/interpolate';
 import { CaptureCard } from './CaptureCard';
 import { CaptureDetail } from './CaptureDetail';
 import { CaptureAddDialog } from './CaptureAddDialog';
 import type { CaptureSource } from '@shared/contract/capture';
 
-const SOURCE_FILTERS: Array<{ key: CaptureSource | 'all'; label: string; icon: React.ReactNode }> = [
-  { key: 'all', label: '全部', icon: <BookOpen className="w-3.5 h-3.5" /> },
-  { key: 'browser_extension', label: '网页', icon: <Globe className="w-3.5 h-3.5" /> },
-  { key: 'local_file', label: '文件', icon: <FolderOpen className="w-3.5 h-3.5" /> },
-  { key: 'wechat', label: '微信', icon: <MessageCircle className="w-3.5 h-3.5" /> },
-  { key: 'manual', label: '手动', icon: <FileText className="w-3.5 h-3.5" /> },
+const SOURCE_FILTER_ITEMS: Array<{ key: CaptureSource | 'all'; icon: React.ReactNode }> = [
+  { key: 'all', icon: <BookOpen className="w-3.5 h-3.5" /> },
+  { key: 'browser_extension', icon: <Globe className="w-3.5 h-3.5" /> },
+  { key: 'local_file', icon: <FolderOpen className="w-3.5 h-3.5" /> },
+  { key: 'wechat', icon: <MessageCircle className="w-3.5 h-3.5" /> },
+  { key: 'manual', icon: <FileText className="w-3.5 h-3.5" /> },
 ];
 
 export const CapturePanel: React.FC = () => {
   const { setShowCapturePanel } = useAppStore();
+  const { language } = useI18n();
+  const copy = captureCopy[language].panel;
   const {
     items,
     searchResults,
@@ -90,28 +95,28 @@ export const CapturePanel: React.FC = () => {
         <div className="flex items-center justify-between px-4 py-3 border-b border-zinc-700">
           <div className="flex items-center gap-2">
             <BookOpen className="w-4 h-4 text-badge-info" />
-            <h2 className="text-sm font-medium text-zinc-200">知识库</h2>
+            <h2 className="text-sm font-medium text-zinc-200">{copy.title}</h2>
             <span className="text-xs text-zinc-500">
-              {stats?.total ?? displayItems.length} 项
+              {interpolatePlural(copy.itemCount, stats?.total ?? displayItems.length)}
             </span>
           </div>
           <div className="flex items-center gap-1">
             <button
               onClick={() => setAddDialogOpen(true)}
               className="flex items-center gap-1 px-2 py-1 text-xs text-zinc-400 hover:text-badge-info rounded-md hover:bg-zinc-700 transition-colors"
-              title="手动添加"
+              title={copy.addTooltip}
             >
               <Plus className="w-3.5 h-3.5" />
-              <span>添加</span>
+              <span>{copy.addButton}</span>
             </button>
             <button
               onClick={importFiles}
               disabled={isImporting}
               className="flex items-center gap-1 px-2 py-1 text-xs text-zinc-400 hover:text-badge-info rounded-md hover:bg-zinc-700 transition-colors disabled:opacity-50"
-              title="导入本地文件"
+              title={copy.importTooltip}
             >
               <Upload className="w-3.5 h-3.5" />
-              <span>{isImporting ? '导入中…' : '导入'}</span>
+              <span>{isImporting ? copy.importingButton : copy.importButton}</span>
             </button>
             <button
               onClick={() => setShowCapturePanel(false)}
@@ -130,12 +135,12 @@ export const CapturePanel: React.FC = () => {
               type="text"
               value={searchQuery}
               onChange={(e) => setSearchQuery(e.target.value)}
-              placeholder="搜索采集内容…"
+              placeholder={copy.searchPlaceholder}
               className="w-full pl-8 pr-3 py-1.5 text-sm bg-zinc-800 border border-zinc-700 rounded-md text-zinc-200 placeholder-zinc-500 focus:outline-hidden focus:border-zinc-600"
             />
           </div>
           <div className="flex items-center gap-1">
-            {SOURCE_FILTERS.map(f => (
+            {SOURCE_FILTER_ITEMS.map(f => (
               <button
                 key={f.key}
                 onClick={() => setFilterSource(f.key)}
@@ -146,7 +151,7 @@ export const CapturePanel: React.FC = () => {
                 }`}
               >
                 {f.icon}
-                <span>{f.label}</span>
+                <span>{copy.filters[f.key]}</span>
               </button>
             ))}
           </div>
@@ -163,9 +168,9 @@ export const CapturePanel: React.FC = () => {
             ) : displayItems.length === 0 ? (
               <div className="flex flex-col items-center justify-center py-12 text-center px-4">
                 <BookOpen className="w-8 h-8 text-zinc-600 mb-3" />
-                <p className="text-sm text-zinc-400 mb-1">暂无采集内容</p>
+                <p className="text-sm text-zinc-400 mb-1">{copy.emptyTitle}</p>
                 <p className="text-xs text-zinc-500">
-                  点击上方"添加"手动添加，或"导入"导入本地文件
+                  {copy.emptyHint}
                 </p>
               </div>
             ) : (
@@ -192,7 +197,7 @@ export const CapturePanel: React.FC = () => {
               />
             ) : (
               <div className="flex items-center justify-center h-full text-zinc-600 text-sm">
-                选择一项查看详情
+                {copy.selectItemHint}
               </div>
             )}
           </div>

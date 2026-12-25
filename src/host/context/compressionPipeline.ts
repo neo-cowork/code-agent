@@ -79,6 +79,12 @@ export interface PipelineConfig {
   interventions?: ContextInterventionSnapshot;
   /** GAP-009: 提供时 L1 超预算结果先落盘再截断（透传给 toolResultBudget） */
   spillSessionId?: string;
+  /** Optional strict archive scope for ProgramOutcome L1 budget compression. */
+  spillScope?: {
+    principalId?: string;
+    workspace?: string;
+    permissionScope?: string;
+  };
   /**
    * Absolute autocompact line from resolveTriggerTokens.
    * Absent → derive from maxTokens with the same function (no output reserve).
@@ -254,6 +260,7 @@ export class CompressionPipeline {
       resolveMaxTokens: (message) => resolveMessageBudget(message, 'l1'),
       protectedMessageIds: toolResultBudgetProtectedMessageIds,
       spillSessionId: config.spillSessionId,
+      spillScope: config.spillScope,
     });
     layersTriggered.push('tool-result-budget');
 

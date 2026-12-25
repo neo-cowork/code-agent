@@ -7,7 +7,6 @@ import type { Session, Message, SessionTask, TodoItem, StreamRecoverySnapshot, U
 import type { AgentEngineSessionMetadata } from '@shared/contract/agentEngine';
 import { normalizeAgentEngineSession } from '@shared/contract/agentEngine';
 import type { DesignBrief } from '@shared/contract/designBrief';
-import { isGoalNoticeMessage } from '@shared/contract/goalNotice';
 import { deriveSessionWorkbenchSnapshot } from '@shared/contract/sessionWorkspace';
 import type { ContextHealthState } from '@shared/contract/contextHealth';
 import { shouldReplaceContextHealth } from './sessionContextHealth';
@@ -68,7 +67,7 @@ function isVisibleHistoryMessage(message: Message): boolean {
 }
 
 function isRenderableMetaMessage(message: Message): boolean {
-  return Boolean(message.isMeta && (message.metadata?.automation || message.metadata?.memberInput || message.metadata?.mailboxWait || isGoalNoticeMessage(message)));
+  return Boolean(message.isMeta && (message.metadata?.automation || message.metadata?.memberInput || message.metadata?.mailboxWait));
 }
 
 async function refreshContextHealthForSession(sessionId: string, switchVersion: number): Promise<void> {

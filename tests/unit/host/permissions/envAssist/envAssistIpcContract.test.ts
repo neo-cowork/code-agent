@@ -11,6 +11,10 @@ vi.mock('../../../../../src/host/services/infra/logger', async (importOriginal) 
   ...await importOriginal<object>(), createLogger: () => ({ warn: vi.fn(), debug: vi.fn(), info: vi.fn(), error: vi.fn() }),
 }));
 
+vi.mock('../../../../../src/host/services/infra/sessionManager', () => ({
+  getSessionManager: () => ({ getMessages: async () => [] }),
+}));
+
 type Code = 0 | -1743 | -1744 | -600;
 const fixtures: ReadonlyArray<{ code: Code; status: string }> = [
   { code: 0, status: 'granted' }, { code: -1743, status: 'denied' },

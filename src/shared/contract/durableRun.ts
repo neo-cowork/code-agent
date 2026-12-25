@@ -172,6 +172,8 @@ export interface RunEnvelope {
         target: string;
         toolCallId: string;
         approvedCallKey?: string;
+        /** The user was at the run when it parked. Absent on scheduled or background runs and on parks from older versions. */
+        attended?: true;
         /** Persisted only after confirmed Calendar access when post-restart automatic recovery fails or times out. */
         autoRecoveryFallback?: { reason: 'failed' | 'timeout'; at: number };
       }

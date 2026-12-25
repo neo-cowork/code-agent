@@ -7,15 +7,16 @@ import { getHostConnectorCopy } from '../../../shared/i18n/hostConnectorCopy';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import fs from 'fs';
 import type { Connector, ConnectorExecutionResult, ConnectorStatus } from '../base';
-import { appleScriptFailureLogDetail, probeFailureDetailCode } from './appleScriptFailure';
+import { appleScriptFailureLogDetail, AwaitingAutomationPermission, probeFailureDetailCode } from './appleScriptFailure';
 import { createLogger } from '../../services/infra/logger';
-import { readPassiveAutomationStatus, resetPassiveAutomationBridge } from './passiveAutomation';
-import { mailWriteBudget } from './mailWriteBudget';
+import { readAutomationAnswer, readPassiveAutomationStatus, resetPassiveAutomationBridge } from './passiveAutomation';
+import { MailQueueTimeout, mailWriteBudget } from './mailWriteBudget';
 import { syncMailAccountsBeforeRead } from './mailSync';
 import {
   describeAppleScriptFailure,
   escapeAppleScriptString,
   isAppleScriptFailure,
+  isAutomationPromptBlockingQueue,
   parseAppleScriptDate,
   runAppleScript,
   sharedAppleScriptHandlers,
@@ -27,15 +28,34 @@ let mailScriptChain: Promise<unknown> = Promise.resolve();
 
 function runMailScript(
   lines: string[],
-  options?: { write?: boolean; permissionTarget?: string; timeoutMs?: number },
+  options?: { write?: boolean; timeoutMs?: number },
 ): Promise<string> {
   const budget = options?.write ? mailWriteBudget() : undefined;
   const next = mailScriptChain.then(() => {
     budget?.remaining();
-    return options ? runAppleScript(lines, { ...options, beforeLaunch: budget?.beforeLaunch }) : runAppleScript(lines);
+    return runAppleScript(lines, {
+      permissionTarget: AUTOMATION_BUNDLE_IDS.mail,
+      timeoutMs: options?.timeoutMs,
+      beforeLaunch: budget?.beforeLaunch,
+    });
   });
   mailScriptChain = next.then(() => undefined, () => undefined);
-  return budget ? budget.wait(next) : next;
+  const result = budget ? budget.wait(next) : next;
+  return result.catch(async (error: unknown) => {
+    if (error instanceof MailQueueTimeout && await isAutomationPromptBlockingQueue(AUTOMATION_BUNDLE_IDS.mail)) {
+      error = new AwaitingAutomationPermission();
+    }
+    if (error instanceof AwaitingAutomationPermission) {
+      mailReadiness = 'failed';
+      mailProbeCheckedAt = Date.now();
+      mailProbeDetailCode = error.code;
+      mailProbeErrorCode = undefined;
+      mailGrantUnconfirmed = false;
+      mailProbeListEmpty = false;
+      mailTimeoutWhileGranted = false;
+    }
+    throw error;
+  });
 }
 
 interface MailAccountItem {
@@ -161,7 +181,8 @@ async function syncMailPassiveAuthorization(): Promise<void> {
       mailReadiness === 'unchecked'
       || (
         mailReadiness === 'failed'
-        && (mailProbeDetailCode === 'automation_not_authorized' || (mailProbeDetailCode === 'timeout' && !mailTimeoutWhileGranted))
+        && (mailProbeDetailCode === 'automation_not_authorized' || mailProbeDetailCode === 'awaiting_permission'
+          || (mailProbeDetailCode === 'timeout' && !mailTimeoutWhileGranted))
       )
     ) {
       mailReadiness = 'ready';
@@ -444,6 +465,7 @@ async function readMessageSource(
   try {
     return await runMailScript(lines);
   } catch (error) {
+    if (error instanceof AwaitingAutomationPermission) throw error;
     logger.warn('Mail source fallback failed', {
       mailbox: mailboxName,
       account: accountName,
@@ -467,7 +489,7 @@ async function listAccounts(): Promise<MailAccountItem[]> {
     'end repeat',
     'return my joinLines(outputLines)',
     'end tell',
-  ], { permissionTarget: AUTOMATION_BUNDLE_IDS.mail });
+  ]);
 
   return output
     .split('\n')
@@ -484,7 +506,7 @@ async function probeMailAccess(): Promise<MailAccountItem[]> {
     throw new Error('Mail connector is only available on macOS.');
   }
 
-  const passiveBeforeProbe = await readPassiveAutomationStatus(AUTOMATION_BUNDLE_IDS.mail);
+  const passiveBeforeProbe = await readAutomationAnswer(AUTOMATION_BUNDLE_IDS.mail);
   try {
     const accounts = await listAccounts();
     markMailReadReady(accounts.length === 0);
@@ -706,7 +728,6 @@ async function draftMessage(payload: Record<string, unknown>): Promise<MailDraft
   ];
 
   const output = await runMailScript(lines, {
-    permissionTarget: AUTOMATION_BUNDLE_IDS.mail,
     write: true,
     timeoutMs: MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS,
   });
@@ -761,7 +782,6 @@ async function sendMessage(payload: Record<string, unknown>): Promise<MailSentIt
     'end tell',
     'end tell',
   ], {
-    permissionTarget: AUTOMATION_BUNDLE_IDS.mail,
     write: true,
     timeoutMs: MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS,
   });
@@ -847,7 +867,15 @@ export const mailConnector: Connector = {
       // Host-only refresh used by the mail tool before list_messages (not a capability the model sees).
       case 'sync_before_read': {
         const account = typeof payload.account === 'string' ? payload.account : undefined;
-        return { data: await syncMailAccountsBeforeRead(account, runMailScript) };
+        // Refresh normally degrades to a stale read. An unanswered dialog must stop this action.
+        let awaiting: AwaitingAutomationPermission | undefined;
+        const data = await syncMailAccountsBeforeRead(account, (lines, options) =>
+          runMailScript(lines, options).catch((error: unknown) => {
+            if (error instanceof AwaitingAutomationPermission) awaiting = error;
+            throw error;
+          }));
+        if (awaiting) throw awaiting;
+        return { data };
       }
       case 'list_messages': {
         const messages = await listMessages(payload);

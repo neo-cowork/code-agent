@@ -1,6 +1,9 @@
 import { realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
 import { SUBAGENT_COMPLETION_NOTIFICATIONS } from '../../shared/constants';
+import type { SentActions } from '../../shared/i18n/backgroundTaskStop';
+import { describeMutatingDesktopAction, selectSentActions, type ExecutedTaskAction } from '../services/commandCenter/executedTaskActions';
+import { resolveSessionTaskResultLocale } from '../services/commandCenter/sessionTaskResultLocale';
 import { createLogger } from '../services/infra/logger';
 import { expandTilde } from '../tools/utils/resolveInputPath';
 
@@ -9,12 +12,23 @@ import { expandTilde } from '../tools/utils/resolveInputPath';
 export class SubagentCompletionFacts {
   readonly changed = new Set<string>();
   deniedStep?: string;
+  private readonly actions: ExecutedTaskAction[] = [];
   private settled?: Map<string, string>;
   private physicalRoot?: string;
 
   get displayRoot(): string { return this.physicalRoot ?? this.cwd; }
 
   constructor(readonly cwd: string, readonly isolated = false) {}
+
+  /** Clicks, key presses and typing that went through, labelled the same way as delegated tasks. */
+  get sentActions(): SentActions | undefined {
+    return selectSentActions(this.actions, resolveSessionTaskResultLocale());
+  }
+
+  recordAction(toolName: string, args: Record<string, unknown>): void {
+    const action = describeMutatingDesktopAction(toolName, args);
+    if (action) this.actions.push(action);
+  }
 
   recordDenial(details: Record<string, unknown>): void {
     const step = [details.description, details.path, details.file_path, details.command]

@@ -1,3 +1,4 @@
+import { visionModelNotesZh } from '../i18n/visionModelNotes';
 import type { ModelProvider } from '../contract';
 import catalog from '../model-catalog.json';
 import catalogTables from '../model-catalog-tables.json';
@@ -335,19 +336,19 @@ export const VISION_MODEL_CAPABILITIES: Record<string, {
     supportsBase64: true,
     supportsUrl: true,
     maxTokens: 2048, // 实测限制
-    note: '智谱视觉模型，支持 base64 和 URL',
+    note: visionModelNotesZh.zhipuVision,
   },
   'glm-4.6v-flash': {
     supportsBase64: false,
     supportsUrl: true,
     maxTokens: 1024, // 文档限制
-    note: '智谱快速视觉模型，仅支持 URL',
+    note: visionModelNotesZh.zhipuVisionFast,
   },
   'gpt-4o': {
     supportsBase64: true,
     supportsUrl: true,
     maxTokens: 4096,
-    note: 'OpenAI 视觉模型',
+    note: visionModelNotesZh.openAiVision,
   },
   // 'claude-3-5-sonnet-20241022' 已 EOL（2026-04-28 audit 清理）
 } as const;
