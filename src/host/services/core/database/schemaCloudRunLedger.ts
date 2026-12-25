@@ -25,6 +25,9 @@ export function applyCloudRunLedgerSchema(db: BetterSqlite3.Database, logger: Lo
       state TEXT NOT NULL CHECK (state IN (${sqlLiteralList(CLOUD_RUN_STATES)})),
       workspace_id TEXT NOT NULL,
       workspace_status TEXT NOT NULL DEFAULT 'active',
+      workspace_path TEXT,
+      workspace_seed_entries_json TEXT,
+      workspace_predecessor_path TEXT,
       retention_notice_at INTEGER,
       export_available INTEGER,
       enqueued_seq INTEGER,
@@ -91,8 +94,13 @@ export function applyCloudRunLedgerSchema(db: BetterSqlite3.Database, logger: Lo
   // ADR-087 S4B：通道幂等键 (account_id, channel_delivery_id)——同一通道投递
   // 重放只算一次准入，不消耗 slot 与 enqueued_seq。
   safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN channel_delivery_id TEXT', logger);
+  safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN workspace_path TEXT', logger);
+  safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN workspace_seed_entries_json TEXT', logger);
+  safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN workspace_predecessor_path TEXT', logger);
 
   db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_cloud_workspace_path ON cloud_runs(workspace_path)
+    WHERE workspace_path IS NOT NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS idx_cloud_execution ON cloud_runs(execution_run_id)
       WHERE execution_run_id IS NOT NULL;
 
@@ -129,6 +137,15 @@ export function applyCloudRunLedgerSchema(db: BetterSqlite3.Database, logger: Lo
     WHEN OLD.execution_run_id IS NOT NULL AND NEW.execution_run_id != OLD.execution_run_id
     BEGIN
       SELECT RAISE(ABORT, 'cloud_runs.execution_run_id can only be set once');
+    END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_cloud_runs_workspace_path_set_once
+    BEFORE UPDATE ON cloud_runs
+    WHEN OLD.workspace_path IS NOT NULL AND (
+      NEW.workspace_path IS NOT OLD.workspace_path OR NEW.workspace_predecessor_path IS NOT OLD.workspace_predecessor_path
+    )
+    BEGIN
+      SELECT RAISE(ABORT, 'cloud_runs.workspace_path can only be set once');
     END;
   `);
 

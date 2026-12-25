@@ -23,6 +23,7 @@ import {
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { createLogger } from '../services/infra/logger';
+import { getCurrentHookIsolation, isHookAllowedInCurrentContext } from './hookIsolation';
 
 const execFileAsync = promisify(execFile);
 
@@ -148,6 +149,17 @@ export class BuiltinHookExecutor {
     event: HookEvent,
     context: BuiltinHookContext
   ): Promise<BuiltinHookResult[]> {
+    if (!isHookAllowedInCurrentContext(event)) {
+      const isolation = getCurrentHookIsolation();
+      logger.debug('Builtin hooks suppressed by isolation context', {
+        event,
+        mode: isolation.mode,
+        reason: isolation.reason,
+        sessionId: isolation.sessionId ?? context.sessionId,
+      });
+      return [];
+    }
+
     const results: BuiltinHookResult[] = [];
 
     // 获取该事件类型的所有启用钩子

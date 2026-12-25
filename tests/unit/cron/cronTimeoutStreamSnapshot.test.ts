@@ -94,7 +94,25 @@ import { deriveCronRunStatusLine } from '../../../src/renderer/components/featur
 // A finished sentence: only complete sentences reach the renderer, and recovery snapshots hold what was shown.
 const PARTIAL_TEXT = '社区花园志愿者清单：第一步先确认接待人。';
 const LATE_FLUSH_TEXT = '，第二步准备签到表';
-const CRON_TIMEOUT_MS = 250;
+// Distinct from the other timers on this path; still formats as 0.3s.
+const CRON_TIMEOUT_MS = 333;
+
+function holdCronLimit(): () => void {
+  const realSetTimeout = globalThis.setTimeout;
+  let fire: (() => void) | undefined;
+  let captured = 0;
+  vi.spyOn(globalThis, 'setTimeout').mockImplementation((callback, delay, ...args) => {
+    if (delay !== CRON_TIMEOUT_MS) return realSetTimeout(callback, delay, ...args);
+    if (++captured !== 1) throw new Error('Captured more than one cron limit timer');
+    fire = () => callback(...args);
+    // Keep a real handle for production's clearTimeout without scheduling the callback.
+    return realSetTimeout(() => {}, CRON_TIMEOUT_MS).unref();
+  });
+  return () => {
+    if (captured !== 1 || !fire) throw new Error(`Expected one cron limit timer, captured ${captured}`);
+    fire();
+  };
+}
 
 let runRegistry: RunRegistry;
 const orchestratorsToDrain = new Set<AgentOrchestrator>();
@@ -329,6 +347,7 @@ describe('cron time-limit snapshots cannot masquerade as manual Stop recovery', 
     preTimeoutSnapshot: ReturnType<typeof loadStreamSnapshot>;
     workspace: string;
   }> {
+    const fireCronLimit = holdCronLimit();
     gate.mode = mode;
     const workspace = fs.mkdtempSync(path.join(testState.userDataPath, `workspace-${mode}-`));
     const suffix = `${mode}-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -359,6 +378,7 @@ describe('cron time-limit snapshots cannot masquerade as manual Stop recovery', 
     expect(preTimeoutSnapshot?.content).toBe(mode === 'empty' ? '' : PARTIAL_TEXT);
     console.log(`[timeout-pre-snapshot] ${JSON.stringify({ sessionId, runId: preTimeoutSnapshot?.runId, turnId: preTimeoutSnapshot?.turnId, isFinal: preTimeoutSnapshot?.isFinal, streamStatus: preTimeoutSnapshot?.streamStatus, content: preTimeoutSnapshot?.content })}`);
     expect(seen).toEqual({ executionId, sessionId });
+    fireCronLimit();
 
     let error: unknown;
     try {
@@ -452,6 +472,7 @@ describe('cron time-limit snapshots cannot masquerade as manual Stop recovery', 
   }, 30_000);
 
   it('does not let the first provider flush after a time-limit cancellation create recovery evidence', async () => {
+    const fireCronLimit = holdCronLimit();
     gate.mode = 'late-only';
     const workspace = fs.mkdtempSync(path.join(testState.userDataPath, 'workspace-late-only-'));
     const suffix = `late-only-${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -476,6 +497,7 @@ describe('cron time-limit snapshots cannot masquerade as manual Stop recovery', 
     const run = executeCronAgentAction(hostFor(definition, seen), definition, action, executionId, undefined, definition.timeout ?? undefined);
     await waitForInferenceStart(run);
     expect(loadStreamSnapshot({ workingDir: workspace, sessionId })).toBeNull();
+    fireCronLimit();
 
     let error: unknown;
     try {

@@ -8,13 +8,13 @@ interface Props {
 }
 
 export const CronMailboxDigestResultSection: React.FC<Props> = ({ result }) => {
-  const { language } = useI18n();
+  const { t, language } = useI18n();
   if (!result || typeof result !== 'object' || Array.isArray(result)) return null;
   const candidate = (result as { mailboxDigest?: unknown }).mailboxDigest;
   if (!isMailboxDigestRunResult(candidate)) return null;
 
   const copy = cronMailboxDigest[language];
-  const colon = language === 'zh' ? '：' : ': ';
+  const colon = t.punctuation.colon;
 
   return (
     <div

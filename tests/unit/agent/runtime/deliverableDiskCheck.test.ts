@@ -1060,6 +1060,8 @@ describe('placeholder scan false-positive guards (ai-review PR#2079 Round 2)', (
     const result = await gate({ finalText: '已生成 `late.md`，请查收。', repairsUsed: 1 });
     expect(result.action).toBe('pass');
     if (result.action !== 'pass') return;
+    // The note replaces the reply. Later steps must not look for the model's words in it.
+    expect(result.replaced).toBe(true);
     expect(result.content).toContain('正文仍有未替换的占位符');
     expect(result.content).toContain('第 1 行：「结论：待补充」');
     expect(result.content).not.toContain('untrusted-content');

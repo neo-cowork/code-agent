@@ -22,6 +22,7 @@ vi.mock('../../../src/renderer/services/localBridge', () => ({
 };
 
 import { createHttpCodeAgentAPI } from '../../../src/renderer/api/httpTransport';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 import {
   describeSkillIpcError,
   invokeSkillIPC,
@@ -126,10 +127,27 @@ describe('skill IPC fail-loud', () => {
     await expect(invokeSkillIPCOrThrow(SKILL_CHANNELS.REGISTRY_LIST)).resolves.toEqual({ items: [] });
   });
 
-  it('describeSkillIpcError 有真因就带上，没有才退回兜底文案', () => {
+  it('describeSkillIpcError 有真因就带上，没有才退回兜底文案（zh/en 跟随语言且英文翻译目录未信任提示）', () => {
+    useAppStore.setState({ language: 'zh' });
     expect(describeSkillIpcError(new Error('repo not found'), '添加失败')).toBe('添加失败：repo not found');
     expect(describeSkillIpcError(new Error('   '), '添加失败')).toBe('添加失败');
     expect(describeSkillIpcError(undefined, '添加失败')).toBe('添加失败');
+
+    const rawTrustError = new Error(
+      `${SKILL_FOLDER_TRUST_ERROR_MARKER}，无法为其配置技能：/ws。先在该目录打开会话并信任此项目。`,
+    );
+    expect(describeSkillIpcError(rawTrustError, '操作失败')).toBe(
+      `操作失败：${SKILL_FOLDER_TRUST_ERROR_MARKER}，无法为其配置技能：/ws。先在该目录打开会话并信任此项目。`,
+    );
+
+    useAppStore.setState({ language: 'en' });
+    expect(describeSkillIpcError(new Error('repo not found'), 'Failed to add')).toBe('Failed to add: repo not found');
+    const enTrust = describeSkillIpcError(rawTrustError, 'Action failed');
+    expect(enTrust).toContain('Action failed: ');
+    expect(enTrust).toContain('/ws');
+    expect(enTrust).not.toMatch(/[\u4e00-\u9fff]/u);
+    expect(isSkillFolderTrustError(rawTrustError)).toBe(true);
+    useAppStore.setState({ language: 'zh' });
   });
 
   it('isSkillFolderTrustError 机器区分信任门错误与其他失败', () => {
