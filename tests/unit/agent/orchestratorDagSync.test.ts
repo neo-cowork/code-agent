@@ -34,6 +34,7 @@ vi.mock('../../../src/host/agent/orchestrator/dagManager', () => ({
 }));
 
 import { initRunDag } from '../../../src/host/agent/orchestratorDagSync';
+import { buildTurnPrompt } from '../../../src/host/loop/loopPrompt';
 
 const evt: AgentEvent = { type: 'error', data: { message: 'boom' } };
 
@@ -81,5 +82,32 @@ describe('initRunDag', () => {
 
     expect(onEvent).toHaveBeenCalledWith(evt);
     expect(broadcastDAGEvent).not.toHaveBeenCalled();
+  });
+
+  it('strips buildTurnPrompt loop directives from DAG name and node description while leaving model prompt byte-identical', () => {
+    const userPrompt = 'Review weekly-report.md and report risks';
+    const turnPrompt = buildTurnPrompt({ prompt: userPrompt, turn: 2, until: 'All risks listed' });
+    const snapshotBefore = String(turnPrompt);
+
+    initRunDag({ runId: 'r-loop', sessionId: 'sess-loop', content: turnPrompt, onEvent: vi.fn() });
+
+    expect(turnPrompt).toBe(snapshotBefore);
+    expect(TaskDAGCtor).toHaveBeenCalledWith('conv-sess-loop:r-loop', userPrompt);
+    const payload = addAgentTask.mock.calls[0][1] as { prompt: string };
+    const meta = addAgentTask.mock.calls[0][2] as { description: string };
+    expect(payload.prompt).toBe(snapshotBefore);
+    expect(meta.description).toBe(userPrompt);
+    expect(meta.description).not.toMatch(/[\u4e00-\u9fff]/);
+  });
+
+  it('strips loop directives before truncating long user prompts', () => {
+    const longUserPrompt = 'A'.repeat(120);
+    const turnPrompt = buildTurnPrompt({ prompt: longUserPrompt, turn: 1 });
+
+    initRunDag({ runId: 'r-long', sessionId: 'sess-loop', content: turnPrompt, onEvent: vi.fn() });
+
+    expect(TaskDAGCtor).toHaveBeenCalledWith('conv-sess-loop:r-long', `${'A'.repeat(50)}...`);
+    const meta = addAgentTask.mock.calls[0][2] as { description: string };
+    expect(meta.description).toBe('A'.repeat(100));
   });
 });
