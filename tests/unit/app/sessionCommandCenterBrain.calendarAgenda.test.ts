@@ -1,0 +1,143 @@
+// ============================================================================
+// N-FIX-ENV-ASSIST-S4-APPLE-EVENTS-REVOKED-MIDRUN-STALE-GRANT
+// Agenda follow-ups in a chat that already used the calendar must expose only
+// the read-only `calendar` tool and carry the <calendar_fresh_read> turn rule.
+// Kept in a separate file because sessionCommandCenterBrain.test.ts is near
+// the 1000-line ESLint max-lines limit.
+// ============================================================================
+
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+const connectorMocks = vi.hoisted(() => ({ enabledNative: [] as string[] }));
+
+vi.mock('../../../src/host/services/infra/logger', () => ({
+  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }),
+  logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+}));
+
+vi.mock('../../../src/host/services/core/configService', () => ({
+  getConfigService: () => ({
+    getSettings: () => ({ connectors: { enabledNative: connectorMocks.enabledNative } }),
+    getApiKey: () => undefined,
+  }),
+}));
+
+import { getConnectorRegistry } from '../../../src/host/connectors/registry';
+import {
+  getSessionCommandCenterBrainContextForPrompt,
+  getTextForegroundToolNamesForPrompt,
+} from '../../../src/host/app/sessionCommandCenterBrain';
+import { getTextForegroundToolNames } from '../../../src/host/tools/protocolRegistry';
+import { getDeferredToolsToPreloadForTurn } from '../../../src/host/agent/runtime/contextAssembly/deferredToolPreload';
+import { TurnState } from '../../../src/host/agent/runtime/turnState';
+
+const AGENDA_PROMPTS = [
+  '大后天我有什么安排？',
+  '明天忙不忙',
+  'What do I have on Friday?',
+  'Am I free tomorrow?',
+];
+const CALENDAR_WRITE_TOOLS = ['calendar_create_event', 'calendar_update_event', 'calendar_delete_event'];
+
+function enableReadyCalendar(): void {
+  connectorMocks.enabledNative = ['calendar'];
+  const registry = getConnectorRegistry();
+  registry.configure([]);
+  registry.register({
+    id: 'calendar',
+    label: 'calendar',
+    capabilities: ['get_status'],
+    getCachedStatus: () => ({ connected: true, readiness: 'ready', capabilities: ['get_status'] }),
+    async getStatus() { return this.getCachedStatus!(); },
+    async execute() { return { data: null }; },
+  });
+}
+
+describe('calendar agenda fresh-read foreground allowlist and turn rule', () => {
+  beforeEach(enableReadyCalendar);
+
+  const priorByUserIntent = [
+    { role: 'user' as const, content: '看一下我日历里大后天的安排' },
+    { role: 'assistant' as const, content: '大后天 10:00 有下周排期核对。' },
+  ];
+  const priorByAssistantToolCall = [
+    { role: 'user' as const, content: '帮我查一下排期' },
+    { role: 'assistant' as const, content: '已查。', toolCalls: [{ name: 'calendar' }] },
+  ];
+  const unrelatedTurn = [
+    { role: 'user' as const, content: '帮我写一段产品介绍' },
+    { role: 'assistant' as const, content: '好的。' },
+  ];
+
+  it.each(AGENDA_PROMPTS)('exposes read-only calendar tool and <calendar_fresh_read> rule for %s after prior calendar use (including with unrelated turn in between)', (prompt) => {
+    for (const priorMessages of [
+      priorByUserIntent,
+      [...priorByUserIntent, ...unrelatedTurn],
+      priorByAssistantToolCall,
+      [...priorByAssistantToolCall, ...unrelatedTurn],
+    ]) {
+      const face = getTextForegroundToolNamesForPrompt(prompt, undefined, undefined, priorMessages);
+      expect(face).toContain('calendar');
+      for (const writeTool of CALENDAR_WRITE_TOOLS) {
+        expect(face).not.toContain(writeTool);
+      }
+
+      const preloaded = getDeferredToolsToPreloadForTurn({
+        enableToolDeferredLoading: true,
+        foregroundToolFace: true,
+        messages: [
+          ...priorMessages.map((msg, idx) => ({
+            id: `m-${idx}`,
+            timestamp: idx + 1,
+            role: msg.role,
+            content: msg.content,
+            ...('toolCalls' in msg && msg.toolCalls
+              ? { toolCalls: msg.toolCalls.map((call, ci) => ({ id: `tc-${idx}-${ci}`, name: call.name, arguments: {} })) }
+              : {}),
+          })),
+          { id: 'u-now', role: 'user' as const, content: prompt, timestamp: 100 },
+        ],
+        turn: TurnState.forTest(),
+      });
+      expect(preloaded).toContain('calendar');
+      for (const writeTool of CALENDAR_WRITE_TOOLS) {
+        expect(preloaded).not.toContain(writeTool);
+      }
+
+      const context = getSessionCommandCenterBrainContextForPrompt(prompt, priorMessages).join('\n');
+      expect(context).toContain('<calendar_fresh_read>');
+      expect(context).toContain('list_events');
+      expect(context).toContain('do not repeat earlier events');
+    }
+  });
+
+  it('includes <calendar_fresh_read> rule for a repeated explicit calendar read question, but not for calendar writes', () => {
+    for (const prompt of ['看一下我日历里大后天的安排', 'Check my calendar for Friday']) {
+      const context = getSessionCommandCenterBrainContextForPrompt(prompt, priorByUserIntent).join('\n');
+      expect(context, prompt).toContain('<calendar_fresh_read>');
+    }
+    const writeContext = getSessionCommandCenterBrainContextForPrompt('帮我建一个明天下午3点的日程', priorByUserIntent).join('\n');
+    expect(writeContext).not.toContain('<calendar_fresh_read>');
+  });
+
+  it.each(AGENDA_PROMPTS)('adds no tool and no <calendar_fresh_read> rule for %s when chat never used calendar', (prompt) => {
+    expect(getTextForegroundToolNamesForPrompt(prompt)).toEqual(getTextForegroundToolNames());
+    expect(getTextForegroundToolNamesForPrompt(prompt, undefined, undefined, unrelatedTurn))
+      .toEqual(getTextForegroundToolNames());
+    expect(getSessionCommandCenterBrainContextForPrompt(prompt).join('\n'))
+      .not.toContain('<calendar_fresh_read>');
+    expect(getSessionCommandCenterBrainContextForPrompt(prompt, unrelatedTurn).join('\n'))
+      .not.toContain('<calendar_fresh_read>');
+  });
+
+  it('never matches arrange requests and honors allowedConnectorIds exclusion', () => {
+    const arrangePrompt = '帮我安排一下出差行李清单';
+    expect(getTextForegroundToolNamesForPrompt(arrangePrompt, undefined, undefined, priorByUserIntent))
+      .toEqual(getTextForegroundToolNames());
+    expect(getSessionCommandCenterBrainContextForPrompt(arrangePrompt, priorByUserIntent).join('\n'))
+      .not.toContain('<calendar_fresh_read>');
+
+    const excludedFace = getTextForegroundToolNamesForPrompt('大后天我有什么安排？', ['mail'], undefined, priorByUserIntent);
+    expect(excludedFace).not.toContain('calendar');
+  });
+});

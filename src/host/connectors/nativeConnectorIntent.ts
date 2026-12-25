@@ -10,9 +10,11 @@
 
 import { MAILBOX_CONNECTOR_ID } from '../../shared/constants';
 import type { Message } from '../../shared/contract/message';
+import type { ToolCall } from '../../shared/contract/tool';
 import { isScheduleTaskChatIntent } from '../app/scheduleTaskChatIntent';
 import { CONNECTOR_TOOL_NAMES } from '../../shared/contract/workbenchTools';
 import { explicitNativeConnectorIntent } from '../../shared/nativeConnectorIntent';
+import { extractUserRequest } from '../../shared/utils/turnScaffold';
 import { isCoreToolName } from '../services/toolSearch/deferredTools';
 import { createLogger } from '../services/infra/logger';
 import { getMailboxStore } from './mailbox/store';
@@ -25,7 +27,10 @@ export interface NativeConnectorIntentInput {
   /** 本轮用户输入（最新一条 user 消息或前台 prompt 原文）。 */
   userText: string;
   /** Attended session history before this user message; never an authorization grant. */
-  priorMessages?: readonly Pick<Message, 'role' | 'content' | 'isMeta' | 'visibility' | 'source'>[];
+  priorMessages?: readonly (
+    Pick<Message, 'role' | 'content' | 'isMeta' | 'visibility' | 'source'>
+    & { readonly toolCalls?: readonly Pick<ToolCall, 'name'>[] }
+  )[];
   /**
    * 用户本轮手选的连接器（web 工作台 toolScope.allowedConnectorIds）。
    * 非空 = 显式收窄：不在其中的连接器不追加。文字前台无手选时传 undefined。
@@ -53,6 +58,29 @@ const FOLLOWUP_ACK_RE = /^(?:ok|okay|sure|fine|please|yes|yeah|got it|好|好的
 // still needs consent. A bare acknowledgement never supplies a read intent.
 const READ_CONTINUATION = /^(?:(?:ok(?:ay)?|yes|please)[,，! ]+)?(?:go ahead and )?(?:read|view|show) (?:it|them|those)[.!?]*$|^(?:好(?:的)?[，, ]*)?(?:继续|可以)(?:查看|读取|看)(?:吧|一下)?[。！]*$/iu;
 
+// Agenda questions (Chinese & English) about what is planned, free/busy, or meetings
+// for a day/period. Only active after this chat has already used the calendar, and
+// only ever exposes the read-only `calendar` tool.
+const AGENDA_ARRANGE_ACTION_ZH_RE = /安排(?:一下|下|一个|个|好|份)/u;
+const AGENDA_TIME_ZH_RE = /今天|今日|明天|明日|后天|大后天|昨天|前天|本周|这周|下周|下下周|这星期|下星期|本月|这个月|下个月|星期[一二三四五六日天]|周[一二三四五六日天末]|礼拜[一二三四五六日天]|今早|明早|今晚|明晚|上午|下午|晚上|中午|傍晚|这几天|接下来几天|\d{1,2}\s*月\s*\d{1,2}\s*[日号]?|\d{1,2}\s*[号日]|\d+\s*天后/u;
+const AGENDA_QUERY_ZH_RE = /(?:有什么|有哪些|有没有|有啥|有几个?|有几场|排了什么|排了哪些|都有些什么|都有什么|都有哪些)[^，。,.;；\n]{0,6}(?:安排|事|事情|会|会议|活动|约会|预约|计划|行程)|(?:看(?:一下|看|下)|查(?:一下|查|下))[^，。,.;；\n]{0,10}(?:的)?(?:安排|行程|会议)|(?:的)?(?:安排|行程|会议)(?:是什么|有哪些|有什么|怎么排|多不多|满不满|吗|[？?])|忙不忙|很忙吗|忙吗|有空吗|有空没有|有没有空|有时间吗|有没有时间|空不空|空闲吗/u;
+
+const AGENDA_TIME_EN_RE = /\b(?:today|tomorrow|tonight|yesterday|the\s+day\s+after\s+tomorrow|in\s+(?:\d+|one|two|three|four|five|six|seven)\s+days?|this\s+(?:morning|afternoon|evening|week|weekend|month)|next\s+(?:week|weekend|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2})\b/i;
+const AGENDA_QUERY_EN_RE = /\b(?:what(?:'s|\s+is|\s+are)?\s+(?:planned|scheduled|on\s+(?:my\s+)?(?:agenda|schedule|plate))|what\s+do\s+i\s+have(?:\s+(?:planned|scheduled|going\s+on|coming\s+up|on))?|what\s+(?:meetings?|events?|plans?|appointments?)\s+do\s+i\s+have|do\s+i\s+have\s+(?:any(?:thing)?|a\s+meeting|meetings?|events?|plans?|appointments?)|any\s+(?:meetings?|events?|plans?|appointments?)|am\s+i\s+(?:free|busy|available|booked)|are\s+(?:we|there)\s+any\s+meetings?|how\s+busy\s+am\s+i|is\s+my\s+(?:day|week|morning|afternoon|evening|schedule)\s+(?:free|busy|open|full|clear))\b/i;
+
+const CALENDAR_WRITE_INTENT_RE = /(?:新建|创建|添加|加一个|加个|建一个|建个|约一个|约个|安排一个|排一个|删除|删掉|移除|取消|修改|更改|调整|改到|改成|推迟|提前)[^，。,.;；\n]{0,12}(?:日程|日历|会议|活动)|(?:日程|日历|会议|活动)[^，。,.;；\n]{0,8}(?:改到|改成|修改|更改|调整|删除|删掉|取消|推迟|提前)|\b(?:create|add|schedule|book|set\s+up|update|edit|change|move|reschedule|delete|remove|cancel)\s+(?:a|an|the|my|this|that)?\s*(?:calendar\s+)?(?:meeting|event|appointment|invite)\b/i;
+const CALENDAR_READ_CUE_RE = /查看|查询|查一下|查下|看看|看一下|看下|列出|列一下|显示|有什么|有哪些|有没有|有几个?|有几场|忙不忙|忙吗|有空吗|有没有空|\b(?:show|list|view|read|find|search|get|check|what(?:'s|\s+is|\s+are|\s+do\s+i\s+have)|any|am\s+i\s+(?:free|busy))\b/i;
+const CALENDAR_TOOL_NAME_SET = new Set(CONNECTOR_TOOL_NAMES.calendar ?? ['calendar']);
+
+function isCalendarAgendaQuestion(text: string): boolean {
+  const trimmed = text.trim();
+  if (!trimmed || OTHER_TARGET_RE.test(trimmed) || isScheduleTaskChatIntent(trimmed)) return false;
+  if (!AGENDA_ARRANGE_ACTION_ZH_RE.test(trimmed) && AGENDA_TIME_ZH_RE.test(trimmed) && AGENDA_QUERY_ZH_RE.test(trimmed)) {
+    return true;
+  }
+  return AGENDA_TIME_EN_RE.test(trimmed) && AGENDA_QUERY_EN_RE.test(trimmed);
+}
+
 function isConnectorFollowup(text: string): boolean {
   const trimmed = text.trim();
   return trimmed.length > 0 && trimmed.length <= FOLLOWUP_MAX_CHARS
@@ -64,19 +92,69 @@ function explicitConnectorIntent(userText: string): string[] {
   return explicitNativeConnectorIntent(userText, isScheduleTaskChatIntent(userText));
 }
 
-function connectorIntent(input: NativeConnectorIntentInput): string[] {
+function hasExplicitCalendarReadIntent(userText: string): boolean {
+  if (!explicitConnectorIntent(userText).includes('calendar')) return false;
+  return !CALENDAR_WRITE_INTENT_RE.test(userText) || CALENDAR_READ_CUE_RE.test(userText);
+}
+
+function hasPriorCalendarUse(priorMessages: NativeConnectorIntentInput['priorMessages']): boolean {
+  if (!priorMessages?.length) return false;
+  for (const message of priorMessages) {
+    if (message.isMeta || message.visibility === 'rewound') continue;
+    if (message.role === 'assistant') {
+      if (message.toolCalls?.some((call) => CALENDAR_TOOL_NAME_SET.has(call.name))) {
+        return true;
+      }
+      continue;
+    }
+    if (message.role === 'user' && (!message.source || message.source === 'user')) {
+      const content = extractUserRequest(message.content);
+      if (explicitConnectorIntent(content).includes('calendar')) {
+        return true;
+      }
+    }
+  }
+  return false;
+}
+
+/**
+ * True when this chat already used the calendar and the current turn asks an agenda
+ * question or explicitly asks to read the calendar (so the model must re-read live).
+ */
+export function shouldRequireFreshCalendarRead(
+  userText: string,
+  priorMessages?: NativeConnectorIntentInput['priorMessages'],
+): boolean {
+  if (!hasPriorCalendarUse(priorMessages)) return false;
+  return isCalendarAgendaQuestion(userText) || hasExplicitCalendarReadIntent(userText);
+}
+
+interface ConnectorIntentMatch {
+  connectorIds: string[];
+  readOnlyConnectorIds: ReadonlySet<string>;
+}
+
+function connectorIntent(input: NativeConnectorIntentInput): ConnectorIntentMatch {
   const current = explicitConnectorIntent(input.userText);
-  if (current.length || !isConnectorFollowup(input.userText)) return current;
+  if (current.length) return { connectorIds: current, readOnlyConnectorIds: new Set() };
+  if (isCalendarAgendaQuestion(input.userText) && hasPriorCalendarUse(input.priorMessages)) {
+    return { connectorIds: ['calendar'], readOnlyConnectorIds: new Set(['calendar']) };
+  }
+  if (!isConnectorFollowup(input.userText)) {
+    return { connectorIds: [], readOnlyConnectorIds: new Set() };
+  }
   const history = input.priorMessages ?? [];
   for (let index = history.length - 1; index >= 0; index--) {
     const message = history[index];
     if (message.role !== 'user' || message.isMeta || message.visibility === 'rewound'
       || (message.source && message.source !== 'user')) continue;
     const prior = explicitConnectorIntent(message.content);
-    if (prior.length) return prior.length === 1 ? prior : [];
+    if (prior.length) {
+      return { connectorIds: prior.length === 1 ? prior : [], readOnlyConnectorIds: new Set() };
+    }
     if (!isConnectorFollowup(message.content) && !FOLLOWUP_ACK_RE.test(message.content.trim())) break;
   }
-  return [];
+  return { connectorIds: [], readOnlyConnectorIds: new Set() };
 }
 
 /**
@@ -86,7 +164,7 @@ function connectorIntent(input: NativeConnectorIntentInput): string[] {
  * （以及 Mail 上次探测超时）时，只放读工具，让调用方刷新状态或拿到对应连接器指引。
  */
 export function getNativeConnectorToolNamesForIntent(input: NativeConnectorIntentInput): string[] {
-  const matched = connectorIntent(input);
+  const { connectorIds: matched, readOnlyConnectorIds } = connectorIntent(input);
   if (matched.length === 0) return [];
 
   let enabledNative: readonly string[] = [];
@@ -152,7 +230,7 @@ export function getNativeConnectorToolNamesForIntent(input: NativeConnectorInten
       logger.warn(`[ContextAssembly] Enabled native connector not preloaded (reason: readiness-${readiness}): ${connectorId}`);
       continue;
     }
-    if (READ_CONTINUATION.test(input.userText.trim())) {
+    if (readOnlyConnectorIds.has(connectorId) || READ_CONTINUATION.test(input.userText.trim())) {
       exposeReadToolOnly(connectorId);
       continue;
     }

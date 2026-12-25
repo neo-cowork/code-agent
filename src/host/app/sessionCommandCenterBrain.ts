@@ -10,7 +10,11 @@ import { getTextForegroundToolNames } from '../tools/protocolRegistry';
 import { DESIGN_CANVAS_TOOL_NAMES } from '../tools/dispatch/toolDefinitions';
 import { isEnglishDeliverableRequest } from '../prompts/artifactGeneration';
 import { asksToWorkAlone, detectTaskFeatures } from '../prompts/systemReminders';
-import { getNativeConnectorToolNamesForIntent, type NativeConnectorIntentInput } from '../connectors/nativeConnectorIntent';
+import {
+  getNativeConnectorToolNamesForIntent,
+  shouldRequireFreshCalendarRead,
+  type NativeConnectorIntentInput,
+} from '../connectors/nativeConnectorIntent';
 import { isSkillDraftChatIntent } from './skillDraftChatIntent';
 import { isDirectScheduleTaskCreationIntent, isScheduleTaskChatIntent } from './scheduleTaskChatIntent';
 import { isScheduledTaskInventoryTurn } from './scheduledTaskInventoryIntent';
@@ -220,6 +224,11 @@ export function getSessionCommandCenterTurnRulesForPrompt(
       ? 'One-turn Word delivery: Read the source if it is a workspace file. Use docx_generate with a clear .docx filename in output_path. Its success receipt confirms the write and format checks. Do not reopen, verify again, or rename the file after success. The generated file card opens the document. Write the final reply in English with the plain filename and one sentence about the contents. Omit links and instructions for opening the file.'
       : '单轮 Word 文件交付：材料是用户的工作区文件（如逐字稿）时先读取该文件。调用 docx_generate 时用 output_path 指定易懂的 .docx 文件名。成功回执已确认文件写入和格式检查，以它为准，不再读取、检查或重命名这份文件。生成的文件卡片可打开文档。最终回复使用中文，只写文件名和一句内容摘要，省略链接和打开文件的指引。');
   }
+  if (shouldRequireFreshCalendarRead(prompt, priorMessages)) rules.push([
+    '<calendar_fresh_read>',
+    'For this calendar or agenda question, call `calendar` with `action: "list_events"` for the requested period on every such request. Earlier calendar results in this chat are stale snapshots and may no longer be valid or authorized. Answer only from this turn\'s tool result. If access is not allowed or the call fails, do not repeat earlier events and do not say there are no events.',
+    '</calendar_fresh_read>',
+  ].join('\n'));
   if (isScheduledTaskInventoryTurn(prompt, priorMessages)) rules.push([
     '<scheduled_task_inventory>',
     'For questions about existing scheduled tasks (what is running, what a role has, what runs tomorrow or every morning), call list_scheduled_tasks on every request and answer only from its result, never from memory. Pass the exact role if specified, otherwise omit it. '
@@ -309,7 +318,10 @@ export function getTextForegroundToolNamesForPrompt(
   prompt: string,
   allowedConnectorIds?: readonly string[],
   imageTurn?: ForegroundImageTurn,
-  priorMessages?: readonly Pick<Message, 'role' | 'content' | 'isMeta' | 'visibility' | 'source' | 'compaction'>[],
+  priorMessages?: readonly (
+    NonNullable<NativeConnectorIntentInput['priorMessages']>[number]
+    & Pick<Message, 'compaction'>
+  )[],
   designCanvasActive?: boolean,
 ): string[] {
   const base = getTextForegroundToolNames();

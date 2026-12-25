@@ -95,3 +95,97 @@ describe('private read continuation after a declined lookup', () => {
     })).toEqual([]);
   });
 });
+
+function enableReadyCalendar(): void {
+  mocks.enabledNative = ['calendar'];
+  const registry = getConnectorRegistry();
+  registry.configure([]);
+  registry.register({
+    id: 'calendar',
+    label: 'calendar',
+    capabilities: ['get_status'],
+    getCachedStatus: () => ({ connected: true, readiness: 'ready', capabilities: ['get_status'] }),
+    async getStatus() { return this.getCachedStatus!(); },
+    async execute() { return { data: null }; },
+  });
+}
+
+describe('calendar agenda questions after prior calendar use (N-FIX-ENV-ASSIST-S4-APPLE-EVENTS-REVOKED-MIDRUN-STALE-GRANT)', () => {
+  beforeEach(enableReadyCalendar);
+
+  const AGENDA_PROMPTS = [
+    '大后天我有什么安排？',
+    '明天忙不忙',
+    'What do I have on Friday?',
+    'Am I free tomorrow?',
+  ];
+  const CALENDAR_WRITE_TOOLS = ['calendar_create_event', 'calendar_update_event', 'calendar_delete_event'];
+
+  const priorByUserIntent = [
+    { role: 'user' as const, content: '看一下我日历里大后天的安排' },
+    { role: 'assistant' as const, content: '大后天 10:00 有下周排期核对。' },
+  ];
+  const priorByAssistantToolCall = [
+    { role: 'user' as const, content: '帮我看下这周情况' },
+    { role: 'assistant' as const, content: '已查看。', toolCalls: [{ name: 'calendar' }] },
+  ];
+  const unrelatedTurn = [
+    { role: 'user' as const, content: '帮我把这段英文翻成中文' },
+    { role: 'assistant' as const, content: '好的，翻译如下。' },
+  ];
+
+  it.each(AGENDA_PROMPTS)('exposes only read tool calendar for %s after prior explicit calendar user turn', (userText) => {
+    const tools = getNativeConnectorToolNamesForIntent({ userText, priorMessages: priorByUserIntent });
+    expect(tools).toEqual(['calendar']);
+    for (const writeTool of CALENDAR_WRITE_TOOLS) {
+      expect(tools).not.toContain(writeTool);
+    }
+  });
+
+  it.each(AGENDA_PROMPTS)('exposes only read tool calendar for %s after prior assistant calendar tool call and unrelated turns in between', (userText) => {
+    const priorMessages = [...priorByAssistantToolCall, ...unrelatedTurn];
+    const tools = getNativeConnectorToolNamesForIntent({ userText, priorMessages });
+    expect(tools).toEqual(['calendar']);
+    for (const writeTool of CALENDAR_WRITE_TOOLS) {
+      expect(tools).not.toContain(writeTool);
+    }
+  });
+
+  it.each(AGENDA_PROMPTS)('adds no tool for %s when chat never used calendar or prior calendar turn was rewound/meta', (userText) => {
+    expect(getNativeConnectorToolNamesForIntent({ userText })).toEqual([]);
+    expect(getNativeConnectorToolNamesForIntent({ userText, priorMessages: unrelatedTurn })).toEqual([]);
+    expect(getNativeConnectorToolNamesForIntent({
+      userText,
+      priorMessages: [
+        { role: 'assistant', content: '已查看。', visibility: 'rewound', toolCalls: [{ name: 'calendar' }] },
+        { role: 'user', content: '看一下我日历里大后天的安排', visibility: 'rewound' },
+        { role: 'user', content: '看一下我日历里大后天的安排', isMeta: true },
+        { role: 'user', content: '看一下我日历里大后天的安排', source: 'cron' },
+      ],
+    })).toEqual([]);
+  });
+
+  it('never matches requests to arrange something and still respects allowedConnectorIds', () => {
+    expect(getNativeConnectorToolNamesForIntent({
+      userText: '帮我安排一下出差行李清单',
+      priorMessages: priorByUserIntent,
+    })).toEqual([]);
+    expect(getNativeConnectorToolNamesForIntent({
+      userText: '帮我安排一下明天的出差行李清单',
+      priorMessages: priorByAssistantToolCall,
+    })).toEqual([]);
+    expect(getNativeConnectorToolNamesForIntent({
+      userText: '大后天我有什么安排？',
+      priorMessages: priorByUserIntent,
+      allowedConnectorIds: ['mail'],
+    })).toEqual([]);
+  });
+
+  it('preserves not-enabled read-only behavior when calendar is disabled in settings', () => {
+    mocks.enabledNative = [];
+    expect(getNativeConnectorToolNamesForIntent({
+      userText: '大后天我有什么安排？',
+      priorMessages: priorByUserIntent,
+    })).toEqual(['calendar']);
+  });
+});
