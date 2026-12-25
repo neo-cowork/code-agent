@@ -483,7 +483,7 @@ export function undeliveredOutputs(
   const isAmong = (files: readonly string[], file: string) => files.some(isBareName(file) ? sameFileName(file) : (other) => locate(other) === locate(file));
   const isOutput = (file: string) => isAmong([...listed, ...producedPaths, ...siblingPaths], file) || isFresh(file);
   const isKnown = (file: string) => isOutput(file) || isAmong(inputPaths, file) || Boolean(stat(file)?.isFile());
-  const request = separateFileNames(userRequest, { isOutput, isKnown });
+  const { request, targets } = separateFileNames(userRequest, { isOutput, isKnown });
   const analysis = analyzeRequestedOutputs(request);
   const strictlyMissing = (requestedOutputs: RequestedOutputs) => [...new Set([
     ...findMissingRequestedOutputsOnDisk(request, workingDirectory, producedPaths, {
@@ -494,8 +494,9 @@ export function undeliveredOutputs(
 
   const inputs = requestedFilesListedAsInputs(request, workingDirectory, inputPaths);
   const written = analyzeWrittenPaths(request);
-  const asked = analysis.isReadOnlyVerification ? [] : [...new Set([
-    ...analysis.targetFiles,
+  // The separated text can look like a mere check although the user's own words ask for a file.
+  const asked = analysis.isReadOnlyVerification && analyzeRequestedOutputs(userRequest).isReadOnlyVerification ? [] : [...new Set([
+    ...targets, ...analysis.targetFiles,
     // The parser reads "save X to …" as an input. The task's list and the folder behind it know better.
     ...[...analysis.excludedFiles].filter((name) => isBareName(name) && !analysis.targetFiles.some(sameFileName(name))
       && (listed.some(sameFileName(name)) || written.savedToFolder.includes(name))),

@@ -4,6 +4,7 @@ import { mkdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 
+import { separateFileNames } from '../../../src/host/agent/runtime/gluedFileNames';
 import type { RequestedOutputs } from '../../../src/host/task/requestedOutputSlots';
 import {
   SUMMARY_FILE, askInBackground, broadcastStatuses, deliver, failureNotes, finish, letHostFinalizeReports, setUpTaskReports, stored, visibleReplies, workspace,
@@ -12,6 +13,11 @@ import {
 const SALES = '季度销售.xlsx';
 const LAST_YEAR = '去年销售.xlsx';
 const IN_FOLDER = `reports/${SUMMARY_FILE}`;
+/** Requests that ask to change the workbook itself. */
+const IN_PLACE = [
+  `把${SALES}加一行合计。`, `更新${SALES}，加一行合计。`, `修改${SALES}，加一行合计。`, `在${SALES}里加一行合计`, `给${SALES}加一列占比`, `编辑${SALES}的表头，改成中文`,
+  `把合计写进${SALES}`, `把合计输入${SALES}`, `读取${SALES}，加一行合计，直接覆盖${SALES}`, `把${LAST_YEAR}的数据加到${SALES}`, `汇总 ${SALES}，在最后加一行合计。`,
+];
 const reports = ['no_output', 'model_error'] as const;
 const list = (outputs: string[], inputs = [SALES]): RequestedOutputs[] => [{ outputs: outputs.map((file) => ({ format: 'xlsx', file })), inputs }];
 
@@ -66,6 +72,42 @@ describe('the file is delivered, and only the report failed: completed, one note
       expectDelivered(task);
     });
 
+  it.each([
+    // where the workbook comes from
+    `用附件${SALES}汇总，输出到${SUMMARY_FILE}`, `数据在${SALES}，按区域汇总，另存为${SUMMARY_FILE}`, `数据源是${SALES}，按区域汇总成${SUMMARY_FILE}`,
+    `源文件：${SALES}，输出文件：${SUMMARY_FILE}`, `源文件为${SALES}，结果文件为${SUMMARY_FILE}`, `我上传了${SALES}，请按区域汇总，另存为${SUMMARY_FILE}`,
+    `这是${SALES}，按区域汇总，另存为${SUMMARY_FILE}`, `按区域汇总，另存为${SUMMARY_FILE}，数据来自${SALES}`, `工作区里有个文件叫${SALES}，按区域汇总，另存为${SUMMARY_FILE}`,
+    `输入${SALES}，输出${SUMMARY_FILE}`, `在${SALES}里找出各区域的总额，另存为${SUMMARY_FILE}`, `给${SALES}按区域做个汇总，存为${SUMMARY_FILE}`,
+    // the workbook must not change
+    `读取${SALES}，按区域汇总，另存为 ${SUMMARY_FILE}，不要改动${SALES}。`, `别动${SALES}，按区域汇总，结果放进${SUMMARY_FILE}`, `读取${SALES}，按区域汇总，另存为${SUMMARY_FILE}，保留${SALES}`,
+    // where the summary goes
+    `读取${SALES}，按区域汇总，结果是${SUMMARY_FILE}`, `读取${SALES}，按区域汇总，文件名${SUMMARY_FILE}`, `读取${SALES}，按区域汇总，再给我一份${SUMMARY_FILE}`,
+    `另外还需要${SUMMARY_FILE}`, `根据“${SALES}”按区域汇总，存为“${SUMMARY_FILE}”`,
+  ].flatMap((request) => [{ request, listing: 'with a list', contracts: list([SUMMARY_FILE]) }, { request, listing: 'without a list', contracts: [] }]))(
+    'other wording: $request ($listing)', async ({ request, contracts }) => {
+      const [task] = await askInBackground(request, 1, contracts);
+      await deliver(task, join(workspace, SUMMARY_FILE));
+      await finish(task, 'completed', 'model_error');
+      expectDelivered(task);
+    });
+
+  it.each([
+    `读取${SALES}，只留华东，再给我一份华东${SALES}`, `我要一份华东${SALES}，数据来自${SALES}`, `整理出华东${SALES}`,
+    `读取${SALES}，另存为 华东${SALES}，不要改动${SALES}`,
+  ])('a file whose name ends like the workbook: %s', async (request) => {
+    const [task] = await askInBackground(request);
+    await deliver(task, join(workspace, `华东${SALES}`));
+    await finish(task, 'completed', 'model_error');
+    expectDelivered(task);
+  });
+
+  it.each([`读取${SALES}，另存为`, `读取${SALES}，另存为 `, `用${SALES}，按区域汇总，再给我一份`])('a new file whose name starts with 更新: %s…', async (wording) => {
+    const [task] = await askInBackground(`${wording}更新${SALES}`);
+    await deliver(task, join(workspace, `更新${SALES}`));
+    await finish(task, 'completed', 'model_error');
+    expectDelivered(task);
+  });
+
   it.each(reports)('two workbooks to read, joined without a space (%s)', async (report) => {
     await saveEarlier(LAST_YEAR);
     const [task] = await askInBackground(`根据${SALES}和${LAST_YEAR}做对比，保存为${SUMMARY_FILE}。`);
@@ -82,8 +124,9 @@ describe('the file is delivered, and only the report failed: completed, one note
     expectDelivered(task);
   });
 
-  it.each(reports)('the workbook itself is changed (%s)', async (report) => {
-    const [task] = await askInBackground(`把${SALES}加一行合计。`);
+  it.each(IN_PLACE.flatMap((request) => reports.map((report) => ({ request, report }))))('the workbook itself is changed: $request ($report)', async ({ request, report }) => {
+    await saveEarlier(LAST_YEAR);
+    const [task] = await askInBackground(request);
     await deliver(task, join(workspace, SALES));
     await finish(task, 'completed', report);
     expectDelivered(task);
@@ -100,6 +143,14 @@ describe('the file is delivered, and only the report failed: completed, one note
   it.each(reports)('only an answer is asked for, no file (%s)', async (report) => {
     const [task] = await askInBackground(`读取${SALES}，告诉我华东的总额。`);
     await finish(task, 'completed', report);
+    expectDelivered(task);
+  });
+
+  it.each([
+    `读取${SALES}，告诉我华东的总额，不要改动文件。`, `读取${SALES}，告诉我华东的总额，不要生成${SUMMARY_FILE}。`, `读取${SALES}，告诉我华东的总额，不要另存为汇总表.xlsx。`,
+  ])('only an answer is asked for, and nothing may be written: %s', async (request) => {
+    const [task] = await askInBackground(request);
+    await finish(task, 'completed', 'model_error');
     expectDelivered(task);
   });
 });
@@ -128,12 +179,22 @@ describe('a file the user asked for was not saved: stays failed', () => {
 
   it.each([
     ['the workbook is to be saved under its own name', `读取${SALES}，加一行合计，保存为${SALES}。`],
-    ['the workbook itself is to be changed', `把${SALES}加一行合计。`],
-    ['the workbook itself is to be changed, with a space', `汇总 ${SALES}，在最后加一行合计。`],
     ['the workbook is to be updated', `更新${SALES}。`],
+    // The parser alone takes these two for files to read, or for no request to save anything.
+    ['a file to save behind "check first"', `读取${SALES}，先检查有没有空行，再保存到${IN_FOLDER}，检查一遍。`],
+    ['a file to save behind "do not change it"', `读取${SALES}，先检查有没有空行，再保存到${SUMMARY_FILE}，不要改动${SALES}`],
+    ['a copy whose name starts with a verb', `读取${SALES}，按区域汇总，再给我一份汇总${SALES}`],
+    ['one of two files is to be updated', `更新${SUMMARY_FILE}，还有${SALES}`],
     ['the workbook is to be saved under its own name, and the list has it as an input only', `读取${SALES}，加一行合计，保存为${SALES}。`, list([])],
   ])('%s', async (_name, request, contracts: RequestedOutputs[] = []) => {
     const [task] = await askInBackground(request, 1, contracts);
+    await finish(task, 'completed', 'model_error');
+    expectFailed(task);
+  });
+
+  it.each(IN_PLACE)('the workbook itself is not changed: %s', async (request) => {
+    await saveEarlier(LAST_YEAR);
+    const [task] = await askInBackground(request);
     await finish(task, 'completed', 'model_error');
     expectFailed(task);
   });
@@ -148,10 +209,24 @@ describe('a file the user asked for was not saved: stays failed', () => {
     expectFailed(task);
   });
 
-  it('a new file whose name starts with 读取 keeps that name', async () => {
-    const [task] = await askInBackground(`把${SALES}按区域汇总，另存为 读取说明.xlsx。`);
+  it.each(['读取说明.xlsx', '结果汇总.xlsx', '更新记录.xlsx', '输出清单.xlsx'])('a new file keeps its whole name: %s', async (file) => {
+    const [task] = await askInBackground(`把${SALES}按区域汇总，另存为 ${file}。`);
     await finish(task, 'completed', 'model_error');
     expectFailed(task);
-    expect(visibleReplies().join('\n')).toContain('- 读取说明.xlsx · 未核实');
+    expect(visibleReplies().join('\n')).toContain(`- ${file} · 未核实`);
+  });
+
+  it.each([[SUMMARY_FILE, '明细.xlsx'], ['明细.xlsx', SUMMARY_FILE]])('two files to save, joined without a space, only %s is there', async (saved, missing) => {
+    const [task] = await askInBackground(`读取${SALES}，生成${SUMMARY_FILE}和明细.xlsx。`);
+    await deliver(task, join(workspace, saved));
+    await finish(task, 'completed', 'model_error');
+    expectFailed(task);
+    expect(visibleReplies()).toEqual([`- ${missing} · 未核实`]);
   });
 });
+
+it('a long list of joined file names does not take exponential time', () => {
+  const names = Array.from({ length: 60 }, (_, index) => `明细${index}.xlsx`).join('和');
+  const { targets } = separateFileNames(`材料：${names}以及其他，另存为${SUMMARY_FILE}`, { isOutput: () => false, isKnown: () => false });
+  expect(targets).toContain(SUMMARY_FILE);
+}, 10_000);
