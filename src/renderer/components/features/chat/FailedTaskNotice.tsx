@@ -9,7 +9,9 @@ export const FailedTaskNotice: React.FC<{ progress: TaskProgressData | null }> =
 
   return (
     <div role="status" className="flex items-center gap-2 py-2 text-sm">
-      <Badge className="border-mark-danger text-mark-danger">{t.taskPanel.phaseFailed}</Badge>
+      <Badge className="border-mark-danger text-mark-danger">
+        {[t.taskPanel.phaseFailed, progress.desktopVerification && t.sessionTaskPresentation.unverified].filter(Boolean).join(' · ')}
+      </Badge>
       {progress.step}
     </div>
   );

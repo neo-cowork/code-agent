@@ -911,6 +911,16 @@ describe('NEO-005/006/064/072/068 creative task routing and standalone execution
     expect(afterRoleFace).toContain('Bash');
     expect(afterRoleFace).toContain('Browser');
 
+    const { getDeferredToolsToPreloadForTurn } = await import('../../../src/host/agent/runtime/contextAssembly/deferredToolPreload');
+    const preloaded = getDeferredToolsToPreloadForTurn({
+      enableToolDeferredLoading: true,
+      messages: [{ id: 'u-alone', role: 'user', content: prompt, timestamp: 1 }],
+      turn: TurnState.forTest(),
+      allowedToolNames: afterRoleFace,
+      foregroundToolFace: true,
+    });
+    expect(preloaded).toContain('Browser');
+
     const followUp = '继续，请立刻运行已写好的本地脚本完成剩余缺失作品并核验落盘。';
     const history = [{ id: 'u-1', role: 'user' as const, content: prompt, timestamp: 1 }];
     expect(sessionAsksToWorkAlone(followUp, history)).toBe(true);
