@@ -60,6 +60,7 @@ interface BackgroundArtifactAnchor {
   isVoice: boolean;
   nodeId: string;
   summary: string;
+  pptSamples?: string[];
 }
 
 function projectBackgroundTaskArtifacts(message: Message, turns: TraceTurn[]): BackgroundArtifactAnchor | null {
@@ -106,7 +107,7 @@ function projectBackgroundTaskArtifacts(message: Message, turns: TraceTurn[]): B
     },
   });
   matchedTurn.endTime = message.timestamp;
-  return { nodeId, summary: result.summary, isVoice: Boolean(voiceTurn) };
+  return { nodeId, summary: result.summary, isVoice: Boolean(voiceTurn), pptSamples: result.pptSamples };
 }
 
 /**
@@ -121,7 +122,7 @@ function anchorVoiceTaskArtifactsToCompletionBroadcast(
     .toLocaleLowerCase()
     .replace(/[`*_「」『』“”‘’\s，。！？、：；,.!?:;()（）[\]【】]/g, '');
 
-  for (const { nodeId: artifactNodeId, summary, isVoice } of artifactAnchors.values()) {
+  for (const { nodeId: artifactNodeId, summary, isVoice, pptSamples } of artifactAnchors.values()) {
     const sourceTurn = turns.find((turn) => turn.nodes.some((node) => node.id === artifactNodeId));
     const artifactNode = sourceTurn?.nodes.find((node) => node.id === artifactNodeId);
     if (!sourceTurn || !artifactNode) continue;
@@ -141,7 +142,13 @@ function anchorVoiceTaskArtifactsToCompletionBroadcast(
       && Boolean(node.content?.trim())
       && node.timestamp >= artifactNode.timestamp
     )));
-    const completionTurn = matchingCompletionTurn ?? laterVoiceCompletionTurn;
+    // 样张预览的前台回复由宿主要求展示同样的三张图，措辞与任务报告不同也是同一次汇报，不再补副本。
+    const sampleReplyTurn = pptSamples?.length
+      ? turns.find((turn) => turn.nodes.some((node) => node.type === 'assistant_text'
+          && node.timestamp >= artifactNode.timestamp
+          && pptSamples.every((file) => node.content.includes(file))))
+      : undefined;
+    const completionTurn = sampleReplyTurn ?? matchingCompletionTurn ?? laterVoiceCompletionTurn;
 
     if (!completionTurn) {
       const artifactIndex = sourceTurn.nodes.findIndex((node) => node.id === artifactNodeId);

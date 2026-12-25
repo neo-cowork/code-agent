@@ -1,0 +1,117 @@
+import { describe, expect, it } from 'vitest';
+import type { Message } from '../../../src/shared/contract';
+import { hydrateToolCallResults } from '../../../src/renderer/utils/messageHydration';
+import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
+
+// Message shapes saved by a real run of the packaged PPT preview (chat model, background worker, wake reply).
+const taskId = 'session-work-1798164540064-zptm3k';
+const shortName = '风格样张';
+const themes = ['corporate', 'minimal', 'bold-editorial'];
+const files = themes.map((theme) => `/work/Q3 report/slides-65b6bff4b082/theme-samples/${theme}.png`);
+const images = themes.map((theme, i) => `![${theme}](<${files[i]}>)`).join('\n\n');
+const workerReport = `三种风格的第 2 页样张如下，供你挑选：\n\n${images}\n\n三种风格分别是：商务风、极简风、杂志编辑风。选定风格后告诉我，即可生成完整 8 页 PPTX。`;
+const wakeReply = `三种风格的第 2 页样张如下（同一页内容，只有视觉风格不同）：\n\n${images}\n\n三者的差别：corporate 是浅色底配深蓝主色；minimal 是纯白底；bold-editorial 是深色底配琥珀色强调。`;
+
+const dispatch: Message[] = [
+  { id: 'request', role: 'user', content: '先给我看 3 种不同风格的样张图', timestamp: 1 },
+  {
+    id: 'dispatch', role: 'assistant', content: '', timestamp: 2,
+    toolCalls: [{ id: 'call-1', name: 'delegate_task', arguments: { title: shortName } }],
+  },
+  {
+    id: 'receipt', role: 'tool', content: '', timestamp: 3,
+    toolResults: [{
+      toolCallId: 'call-1', success: true, output: 'Started',
+      metadata: { sessionTask: { outcome: 'accepted', tasks: [{ taskId, shortName, status: 'running' }] } },
+    }],
+  },
+  { id: 'started', role: 'assistant', content: '样张生成已在后台进行中。', timestamp: 4 },
+];
+
+function taskResult(pptSamples?: string[]): Message {
+  return {
+    id: `session-task-result-${taskId}`, role: 'system', timestamp: 10,
+    content: `[任务结果] ${shortName}｜已完成｜${workerReport}`,
+    metadata: {
+      backgroundTaskResult: {
+        source: 'agent-result', taskId, shortName, status: 'completed', summary: workerReport,
+        ...(pptSamples ? { pptSamples } : {}),
+        artifacts: files.map((path, i) => ({
+          artifactId: `sample-${i}`, kind: 'image' as const, role: 'deliverable' as const, sourceTool: 'Bash',
+          label: `${themes[i]}.png`, path, mimeType: 'image/png',
+        })),
+      },
+    },
+  };
+}
+
+const wakePrompt: Message = {
+  id: 'wake', role: 'user', isMeta: true, content: `后台任务 ${shortName} 已完成，结果摘要：${workerReport}`, timestamp: 11,
+  metadata: { relayedInput: { source: 'background-wake', taskId }, pptSampleComposeChoice: true },
+};
+const reply: Message = {
+  id: 'reply', role: 'assistant', content: wakeReply, timestamp: 12,
+  toolCalls: [{ id: 'style', name: 'AskUserQuestion', arguments: { questions: [{ question: '请选择 PPT 风格', options: themes.map((label) => ({ label })) }] } }],
+};
+const choice: Message[] = [
+  { id: 'answer', role: 'tool', content: '', timestamp: 13, toolResults: [{ toolCallId: 'style', success: true, output: 'User responses:\n[风格]: minimal' }] },
+  { id: 'chosen', role: 'assistant', content: '已选 minimal 极简风。\n\n[用 minimal 合成整套 PPT](!send)', timestamp: 14 },
+];
+
+function project(messages: Message[]) {
+  const { turns } = projectTurns(hydrateToolCallResults(messages), 'session-1', false);
+  const nodes = turns.flatMap((turn) => turn.nodes);
+  const texts = nodes.filter((node) => node.type === 'assistant_text');
+  return {
+    turns,
+    withSamples: texts.filter((node) => files.some((file) => node.content.includes(file))).map((node) => node.id),
+    textAsks: texts.filter((node) => node.content.includes('选定风格后告诉我')).map((node) => node.id),
+    questions: nodes.filter((node) => node.toolCall?.name === 'AskUserQuestion').length,
+    fileCards: nodes.flatMap((node) => node.turnTimeline?.artifactOwnership ?? []).map((item) => item.label),
+  };
+}
+
+const copyId = `session-task-result-${taskId}-artifact-ownership-completion`;
+
+describe('projectTurns · packaged PPT sample preview', () => {
+  it.each([
+    ['while the style question is open', []],
+    ['after the style is chosen', choice],
+  ])('shows the samples and the style question once %s', (_when, after) => {
+    const { withSamples, textAsks, questions, fileCards } = project([...dispatch, taskResult(files), wakePrompt, reply, ...after]);
+
+    expect(withSamples).toHaveLength(1);
+    expect(withSamples[0]).toContain('reply');
+    expect(textAsks).toEqual([]);
+    expect(questions).toBe(1);
+    expect(fileCards).toEqual(['corporate.png', 'minimal.png', 'bold-editorial.png']);
+  });
+
+  it('keeps the file cards with the reply when the user wrote something in between', () => {
+    const followUp: Message = { id: 'follow-up', role: 'user', content: '好的', timestamp: 5 };
+    const { turns, withSamples } = project([...dispatch, followUp, taskResult(files), wakePrompt, reply]);
+
+    expect(withSamples).toHaveLength(1);
+    const cardTurn = turns.find((turn) => turn.nodes.some((node) => node.turnTimeline?.artifactOwnership));
+    expect(cardTurn?.nodes.some((node) => node.id === withSamples[0])).toBe(true);
+  });
+
+  it.each([
+    ['the foreground never replied', []],
+    ['the reply left a sample out', [{ ...reply, content: wakeReply.replace(files[1], '') }]],
+  ])('keeps the task report visible when %s', (_when, replies) => {
+    expect(project([...dispatch, taskResult(files), wakePrompt, ...replies]).withSamples).toContain(copyId);
+  });
+
+  it('does not take an earlier message with the same samples for the reply of a new preview', () => {
+    const { withSamples } = project([...dispatch, { ...reply, timestamp: 5, toolCalls: undefined }, taskResult(files), wakePrompt]);
+    expect(withSamples).toContain(copyId);
+  });
+
+  it('keeps the completion copy of an ordinary background task that produced images', () => {
+    const { withSamples, fileCards } = project([...dispatch, taskResult(), wakePrompt, reply]);
+    expect(withSamples).toHaveLength(2);
+    expect(withSamples).toContain(copyId);
+    expect(fileCards).toHaveLength(3);
+  });
+});

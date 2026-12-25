@@ -583,6 +583,8 @@ export interface MessageMetadata {
     outcome?: { status: 'done' | 'partial' | 'failed'; reason?: string };
     /** 该后台 run 的工具结果账本中已确认产生的文件产物。 */
     artifacts?: NormalizedToolArtifactMeta[];
+    /** 打包 PPT 样张任务的三张图路径（宿主给定）。前台回复已展示全部样张时，会话里不再补这条任务报告的副本。 */
+    pptSamples?: string[];
   };
   voiceDispatch?: {
     title: string;

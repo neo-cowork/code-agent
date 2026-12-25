@@ -94,9 +94,12 @@ export async function projectTerminalResult(
   const workingDirectory = task.workspaceScope?.primaryRoot;
   const resultDisplayText = task.resultDisplayText ?? (task.rawDetail ? task.detail ?? '' : undefined);
   const resultText = (task.rawDetail || task.sensitiveStepReport ? task.resultText : task.resultDisplayText) ?? task.resultText ?? task.summary;
+  // 打包样张任务的文件清单由宿主给定；会话据此认出已展示全部样张的前台回复。
+  const pptSamples = status === 'completed' && task.options?.pptSample?.stage === 'preview'
+    ? task.options.requestedOutputs?.outputs.flatMap(({ file }) => file ?? []) : undefined;
   const resultMessage = buildSessionTaskResultMessage(
     { id: task.id, shortName: task.shortName, desktopVerification: task.desktopVerification,
-      browserTakeoverWaiting: task.browserTakeoverWaiting, resultDisplayText, workingDirectory },
+      browserTakeoverWaiting: task.browserTakeoverWaiting, resultDisplayText, workingDirectory, pptSamples },
     status, resultText, `session-task-result-${task.id}`, resolveLocale(), task.deliverableArtifacts, task.outcome,
   );
   await getSessionManager().addMessageToSession(task.sessionId, resultMessage);
