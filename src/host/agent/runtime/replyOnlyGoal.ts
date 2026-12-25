@@ -18,7 +18,7 @@ const IN_CHAT = /(?:在|到|于)\s*(?:当前|本次?|这个?|此|我们的?)?\s*
 const DIRECT_REPLY = /直接\s*(?:在这里\s*)?(?:回复|答复|回答|告诉我|回我|发我|发给我|说|讲|念|列|写出来|贴出来)|(?:回复|答复|回答|发)(?:给)?我(?:就行|就好|就可以|即可)?\s*$|(?:回复|告诉我)(?:就行|就好|就可以|即可)|[写发贴回说放]在?(?:这里|这儿)|\b(?:reply|respond|answer|tell me|write it|post it|say it|send it|put it) (?:right |directly )?here\b|\b(?:just|simply|only) (?:reply|respond|answer|tell me|say)\b|\b(?:reply|respond|answer) (?:directly|to me|with (?:it|just|only))\b/iu;
 // Text given in the goal itself: reworking it is writing, and what follows its colon is material.
 const GIVEN_TEXT = /(?:这|下面|以下|下列)[^，,：:]{0,4}(?:话|文字|文案|诗|内容|句子|段落|标题)|□|\b(?:this|the following) (?:sentence|paragraph|text|phrase|passage|title)\b/iu;
-const GIVEN_MATERIAL = new RegExp(`((?:${GIVEN_TEXT.source}|翻译|润色|\\btranslate\\b)[^：:\\n]{0,60})(?<!要求|标准|步骤|注意|条件|requirements?|steps?|notes?)[：:][^。；;！!？?\\n]*`, 'giu');
+const GIVEN_MATERIAL = new RegExp(`((?:${GIVEN_TEXT.source}|(?:翻译|润色|\\btranslate\\b)(?![^\\n]*(?:命令|指令|输出|结果|日志|文件|文档|网页|\\b(?:commands?|outputs?|results?|logs?|files?|documents?|pages?)\\b)))[^：:\\n]{0,60})(?<!要求|标准|步骤|注意|条件|requirements?|steps?|notes?)[：:][^。；;！!？?\\n]*`, 'giu');
 const REPLY_NOUN = /回复|回答|答复|\b(?:reply|answer|response)\b/iu;
 
 // ---- Text that describes instead of asking ---------------------------------
@@ -48,7 +48,7 @@ const IS_BA = /^\s*(?:请|帮我|再|最后|先|\s)*[把将]/u;
 // ---- What the goal asks to be done -----------------------------------------
 const LEAD_ZH = '(?:\\s|请你?|麻烦你?|帮我|帮忙|替我|给我|你|先|再|就|只|仅|也|还|去|来|要|需要|必须|直接|重新|尝试|试着|开始|继续|手动|自动|顺便|最后|最终|后|之后|、)*';
 const LEAD_EN = '(?:\\s|please|kindly|just|only|also|now|first|next|finally|go ahead|(?:can|could|would|will) you|help me|let[\'’]s|i (?:want|need|would like) you to|(?:you )?(?:must|should|need to|have to))*';
-const PREPOSITION = '(?:(?:在|用|使用|通过|从|到|把|将|对|给(?!我)|为|按|根据|基于)(?:(?!给我|给出|列)[^，]){0,60}?|\\b(?:in|on|from|using|use|with|open) [^,]{1,60}?[ ]?)?';
+const PREPOSITION = '(?:(?:在|用|使用|通过|从|到|把|将|对|给|为|按|根据|基于)(?:(?!给我|给出|列)[^，]){0,60}?|\\b(?:in|on|from|using|use|with|open) [^,]{1,60}?[ ]?)?';
 const requestStart = (zh: string, en: string) =>
   new RegExp(`^${LEAD_ZH}${PREPOSITION}${LEAD_ZH}(?:${zh})|^${LEAD_EN}(?:${en})\\b`, 'iu');
 const ACT = requestStart(
@@ -65,7 +65,7 @@ const SHAPE = requestStart(
 );
 const ARTIFACT = '(?:(?:文件(?!系统)|附件|文档|网页|网站|页面|桌面|PPT|Word|Excel|PDF|幻灯片|演示文稿|电子表格|图片|照片|头像|壁纸|图标|插画|海报|视频|音频|动画|应用|小程序|软件|游戏|看板|仓库|目录|文件夹)(?!\\s*(?:名|标题|设计|开发|大纲|文案))|\\b(?:files?|attachments?|documents?|docs?|web ?(?:page|site)s?|(?<!-)pages?|sites?|slides?|slide deck|presentations?|spreadsheets?|images?|pictures?|photos?|posters?|videos?|apps?|applications?|games?|dashboards?|repos?|repository|folders?|directory|desktop)\\b)';
 const CODE = '(?:脚本|程序|代码|函数|接口|组件|模块|功能|插件|服务|测试|\\b(?:script|program|code|function|component|module|feature|plugin|service|tests?)\\b)';
-const ABOUT = /关于|有关|介绍|说明|解释|描述|\b(?:about|of|for|on|explaining|describing|that)\b|(?<=\b(?:reminder|joke|slogan|line|sentence|message|poem|tip|wish|riddle|caption)s?) to\b(?! (?:an?|the|my|our|disk|save|store|put|print|export|be)\b)/iu;
+const ABOUT = /关于|有关|介绍|说明|解释|描述|\b(?:about|of|for|on|explaining|describing|that)\b|(?<=\b(?:reminder|slogan|message|tip|wish)s?) to\b(?! (?:an?|the|my|our|disk|save|store|put|print|export|be)\b)/iu;
 
 // ---- Requests that count wherever they appear in a clause ------------------
 const ELSEWHERE = [
@@ -83,7 +83,7 @@ const ELSEWHERE = [
 ];
 // What a command would print, or what is on this machine, cannot be known without looking.
 const COMMAND = /(?<![\w./-])(?:git|npm|npx|pnpm|yarn|node|python3?|pip3?|pytest|cargo|docker|kubectl|brew|curl|tsc|eslint|vitest|jest|make (?=test|build|install)|go (?=run|test|build))\s*[a-z-][\w.:/-]*/u;
-const LOCAL_STATE = /(?:这个|本|咱们?的?)\s*(?:项目|仓库|代码库|工程)|(?:最近|上)(?:一|几|两|三|\d)?次?(?:提交|构建|部署)|\bthis (?:project|repo|repository|codebase)\b|\b(?:the|this|my|our) (?:build|test|server|deploy(?:ment)?) (?:logs?|output|status|report)\b|当前\s*(?:git\s*)?(?:目录|文件夹|仓库|分支|工作区)|(?:磁盘|硬盘|内存|CPU|端口|进程)[^，]{0,6}(?:还剩|剩余|占用|使用率)|覆盖率[^，]{0,4}(?:多少|几)|(?:用例|构建|编译)[^，]{0,6}(?:失败|通过|报错|成功)|(?:桌面|仓库|项目|目录|文件夹|代码库|这台(?:电脑|机器|\s*Mac))[^，]{0,8}(?:有(?:多少|几|哪些|没有)|多大|大小)|(?:这台|本)(?:电脑|机器|机|\s*Mac)[^，]{0,6}(?:主机名|用户名|版本|IP|型号)|\bgit\s*(?:状态|分支)|(?:测试|构建|编译)的?(?:结果|日志)|装了[^，]{0,4}(?:什么|哪|多少|几)|(?<!告诉|给|回复)我的?\s*(?:日历|日程|邮箱|邮件|待办|备忘录|相册)[^，]{0,8}(?:什么|几|多少|哪|有没有)|\bmy (?:calendar|inbox|schedule|reminders)\b|(?:(?:(?<!告诉|给|回复)我的?|咱们?的?|[这那]台|本)\s*(?:电脑|机器|笔记本|Mac)|(?:现在|当前)\s*(?:电脑|机器|系统))(?![^，]*(?:好|适|推荐|该|原因|意思))[^，]{0,10}(?:什么|几|多少|哪|多久|多大|有没有)|\b(?:is|are) installed\b|\b(?:what|which|how (?:much|many|long|full))\b(?! to\b)(?![^,]*\b(?:best|better|good|should|can|could|causes?|makes?)\b)[^,]*\b(?:my|this) (?:machine|computer|mac(?:book)?|laptop|pc|system)\b|\bcurrent (?:git )?(?:branch|directory|folder|repo|repository)\b|\bhow (?:many|much|big|large)\b[^,]*\b(?:this|the|my|current) (?:repo|repository|folder|directory|project|desktop|disk)\b/iu;
+const LOCAL_STATE = /(?:这个|本|咱们?的?)\s*(?:项目|仓库|代码库|工程)|(?:最近|上)(?:一|几|两|三|\d)?次?(?:提交|构建|部署)|\bthis (?:project|repo|repository|codebase)\b|\b(?:the|this|my|our) (?:build|test|server|deploy(?:ment)?) (?:logs?|output|status|report)\b|当前\s*(?:git\s*)?(?:目录|文件夹|仓库|分支|工作区)|(?:磁盘|硬盘|内存|CPU|端口|进程)[^，]{0,6}(?:还剩|剩余|占用|使用率)|覆盖率[^，]{0,4}(?:多少|几)|(?:用例|构建|编译)[^，]{0,6}(?:失败|通过|报错|成功)|(?:桌面|仓库|项目|目录|文件夹|代码库|这台(?:电脑|机器|\s*Mac))[^，]{0,8}(?:有(?:多少|几|哪些|没有)|多大|大小)|(?:这台|本)(?:电脑|机器|机|\s*Mac)[^，]{0,6}(?:主机名|用户名|版本|IP|型号)|\bgit\s*(?:状态|分支)|(?:测试|构建|编译)的?(?:结果|日志)|装了[^，]{0,4}(?:什么|哪|多少|几)|(?<!告诉|给|回复)我的?\s*(?:日历|日程|邮箱|邮件|待办|备忘录|相册)[^，]{0,8}(?:什么|几|多少|哪|有没有)|\b(?:what|which|whether|how many|any(?:thing)?)\b(?! to\b)[^,]*\bmy (?:calendar|inbox|schedule|reminders)\b|(?:(?:(?<!告诉|给|回复)我的?|咱们?的?|[这那]台|本)\s*(?:电脑|机器|笔记本|Mac)|(?:现在|当前)\s*(?:电脑|机器|系统))(?![^，]*(?:好|适|推荐|该|原因|意思))[^，]{0,10}(?:什么|几|多少|哪|多久|多大|有没有)|\b(?:is|are) installed\b|\b(?:what|which|how (?:much|many|long|full))\b(?! to\b)(?![^,]*\b(?:best|better|good|should|can|could|causes?|makes?)\b)[^,]*\b(?:my|this) (?:machine|computer|mac(?:book)?|laptop|pc|system)\b|\bcurrent (?:git )?(?:branch|directory|folder|repo|repository)\b|\bhow (?:many|much|big|large)\b[^,]*\b(?:this|the|my|current) (?:repo|repository|folder|directory|project|desktop|disk)\b/iu;
 // ... unless the goal asks what the command is or how it is used.
 const ABOUT_COMMAND = /是什么(?!情况|状态|结果|样)|做什么|干什么|干嘛|意思|用法|用途|作用|区别|含义|原理|参数|选项|命令$|示例|例子|写法|建议|解释|讲解|介绍|比较|对比|翻译|\b(?:means?|does|do|when|why|difference|explain|describe|compare|translate|options?|flags?|examples?|used)\b/iu;
 
@@ -99,9 +99,11 @@ const EDITS_NAME = new RegExp(
 );
 
 // “package.json 是什么” asks about a kind of file. Nothing has to exist or be opened for the answer, so the
-// name is a topic like `Node.js`. “package.json 里写了什么”, “我的 package.json” and documents such as
-// `report.pdf` are about one particular file and stay names.
-const TOPIC_NAME = '[`"\'「『“‘]?(?<![\\w./\\\\~-])(?![\\w.-]+\\.(?:docx?|xlsx?|pptx?|pdf|rtf|csv|tsv|zip|log|png|jpe?g|gif|svg|webp|mp[34]|mov|wav)\\b)'
+// name is a topic like `Node.js`. “package.json 里写了什么”, “我的 package.json”, and names without a fixed
+// meaning such as `report.pdf` or `main.py` are about one particular file and stay names.
+const KNOWN_NAME = '(?:(?:README|CHANGELOG|LICENSE|CONTRIBUTING|SECURITY|CLAUDE|AGENTS|SKILL)\\.(?:md|txt)|(?:robots|requirements|humans|llms|CMakeLists)\\.txt|index\\.html|[\\w-]+\\.config\\.[cm]?[jt]s)(?!\\w)';
+const TOPIC_NAME = '[`"\'「『“‘]?(?<![\\w./\\\\~-])'
+  + `(?!(?!${KNOWN_NAME})[\\w.-]+\\.(?:docx?|xlsx?|pptx?|pdf|rtf|csv|tsv|zip|log|png|jpe?g|gif|svg|webp|mp[34]|mov|wav|md|markdown|txt|html?|css|tsx?|jsx|mjs|cjs|py|java|go|rs|cpp|sh|sql|vue)(?!\\w))`
   + '(?:(?:~|/etc)/[\\w.-]+|\\.?[\\w-]+(?:\\.[\\w-]+)+|\\.[a-z_][\\w-]*)(?![\\w/\\\\])[`"\'」』”’]?';
 const TOPIC_NAMES = `${TOPIC_NAME}(?:\\s*(?:和|与|跟|及|或|、|vs\\.?|and|or)\\s*${TOPIC_NAME}){0,5}`;
 const SETTINGS_NAME = '[`"\'「『“‘]?(?<![\\w./\\\\~-])(?:[\\w-]+(?:\\.[\\w-]+)*\\.(?:json|ya?ml|toml|lock)|\\.[a-z_][\\w-]*)(?![\\w/\\\\])[`"\'」』”’]?';
@@ -109,7 +111,7 @@ const SETTINGS_NAME = '[`"\'「『“‘]?(?<![\\w./\\\\~-])(?:[\\w-]+(?:\\.[\\w
 const ONE_OF_OURS = '(?:(?<=(?:[A-Za-z][\\w.+#]*|前端|后端|一个|每个|普通)\\s*(?:项目|工程|仓库|应用)(?:里面?|中)?的?\\s*)|(?<!(?:[这那本该的里中上改]|[这那][个份]|(?<!告诉|回复|给)我|[我咱]们|咱|修改|编辑|更新|删除|打开|读取?|创建|新建|生成|写|[写建看读改]一?[个份下])\\s*))';
 const ASKED_ABOUT = [
   `${ONE_OF_OURS}(${TOPIC_NAMES})\\s*(?:这[个种类])?\\s*(?:配置)?(?:文件)?(?:到底|究竟|主要|分别|各自|都|\\s)*`
-  + '(?:是(?:用来|拿来)?(?:什么(?!内容|版本|情况|状态|时候|样)|啥|干|做什么|做啥)|(?:有|起)(?:什么|啥)(?:作用|用|区别|不同|差别|好处)|的?(?:作用|用途|用处|区别|差别|含义|意思|好处)|(?:一般|通常|应该)|为什么|怎么(?:[写读用念]|组织|命名)|各?(?:管|负责)(?:什么|啥))',
+  + '(?:是(?:用来|拿来)?(?:什么(?!内容|版本|情况|状态|时候|样)|啥|干|做什么|做啥)|(?:有|起)(?:什么|啥)(?:作用|用|区别|不同|差别|好处)|的?(?:作用|用途|用处|区别|差别|含义|意思|好处)|(?:一般|通常)|应该(?:写|放|有|包含)|为什么(?:要|叫|是|重要|存在|需要|会有)|(?:应该|该)?怎么(?:[写读用念]|组织|命名)|各?(?:管|负责)(?:什么|啥))',
   `${ONE_OF_OURS}(${TOPIC_NAMES})\\s*(?:文件)?(?:里面?|中)的?[^，,。；;？?\\n]{1,40}?(?:是(?:用来)?(?:什么意思|干什么|干嘛|做什么)|(?:有|起)什么(?:作用|用|区别|不同)|的?(?:作用|用途|区别|含义|意思)|怎么[写配])`,
   `(?:什么是|为什么[^，,。；;？?\\n]{0,12}?(?:要|会|需要|得|该|都|有|用|写|提交)(?:有|用|写|提交|放|加)?)\\s*(${TOPIC_NAMES})`,
   `\\bwhat(?:['’]s| is| are)\\s+(?:an? |the )?(${TOPIC_NAMES})(?: files?)?(?: (?:used )?for)?(?=\\s*(?:$|[,.;?!]|(?:in (?:this |the |our )?)?chat\\b|here\\b|in (?:an? )?[A-Z]))`,
@@ -127,9 +129,10 @@ const ASKED_ABOUT = [
 
 // After such a question, “再写一个”, “create one” and “看看我的” are about an actual file.
 const ACTUAL_FILE = /(?:看|检查|改|修)[^，]{0,4}(?:我|咱)们?的|\b(?:check|review|look at|fix|open|read) (?:mine|ours)\b|(?:写|建|做|加|弄|放|生成|创建|来|给我)\s*一?[个份]\s*$|\b(?:create|write|make|add|generate|give me|set up) (?:me )?(?:one|it|them)\b/iu;
-const withoutAskedAboutFiles = (text: string) => ASKED_ABOUT.reduce(
+const THIS_PROJECT = /(?:[这那]个?|本|我们?的?|咱们?的?|当前)\s*(?:项目|仓库|代码库|工程|目录|文件夹|工作区)|\b(?:this|that|our|my|the|current) (?:\w+ )?(?:project|repo|repository|codebase|folder|directory|workspace)\b/iu;
+const withoutAskedAboutFiles = (text: string) => (THIS_PROJECT.test(text) ? text : ASKED_ABOUT.reduce(
   (rest, pattern) => rest.replace(pattern, (match: string, names: string) => match.replace(names, ' Topic ').replace(/( Topic )\s*(?:files?\b|文件)/iu, '$1')), text,
-);
+));
 
 function namesFile(text: string): boolean {
   return analyzeRequestedOutputs(text).allFiles.length > 0 || extractRawExternalPathTokens(text).length > 0
@@ -205,7 +208,7 @@ function asksWhatACommandPrints(text: string): boolean {
 }
 
 // ---- Something to be stored ------------------------------------------------
-const WRITES_ZH = '(?:写|撰|拟|编|做|画|记|整理|生成|总结|概括|归纳|汇总|列)';
+const WRITES_ZH = '(?:写|撰|拟|编(?!辑)|做|画|记|整理|生成|总结|概括|归纳|汇总|列)';
 const STORES = [
   // “存起来的好处” describes, “写一份报告存起来” asks.
   new RegExp(`(?<![生幸库内])存(?:起来|下来|好|着|一份|一下|成|为|进)(?!有|是|会|能|吗|[^，]*的[^，]{0,6}(?:话|诗|故事|说明|${ADVICE}))`, 'u'),
@@ -228,6 +231,7 @@ const PLACES_ZH = [
   `(?:放|搁|丢|扔|塞|拷|(?:收|归|存|转|搬)(?=到|进|入))(?:一?份|个)?(?:到|在|进|去)?(?![^，]{0,10}(?:${TEXT_SPOT}))[^，]{1,12}(?:上|里|中|内|盘|地方)\\s*$`,
   `${PLACE_ZH}(?:上|里|中|内)?面?(?:也|再|都|给我|帮我|要|得|能|可以|\\s)*(?:放|搁|存|留|找到|找得到|看到|打开|来(?=一?份)|有(?:一?份|\\s*$))`,
   '(?:留|备)(?:个|一个|一)?(?:底|档|份)|(?:收|放|搁|保管|归置)(?:好|起来|妥当)(?!处|友|感|玩|看|听|吃|评|事)|(?:留|收|存|放)着\\s*$|留存|备查|备用\\s*$|用\\s*(?:电脑|手机|平板)(?:看|打开|查看)|(?:能|可以|方便)(?:我|以后|再|随时)*(?:找到|找得到|打开)\\s*$|[弄做转存]成附件',
+  '(?<!适合)(?:可以?|能够?|可供|方便|需?要|用来|想)(?:直接|我|随时)*(?:下载|打印|保存|导出)(?:下来|出来)?(?:的(?!方法|办法|网站|地方)|版)|打印[稿版件]|下载版',
 ];
 // In a request to write, a place counts anywhere; otherwise the clause itself has to ask for the move.
 const WRITES_TO_PLACE = new RegExp(`${PLACES_ZH.join('|')}`
@@ -237,21 +241,26 @@ const ASKS_TO_PLACE = new RegExp(`^${LEAD_ZH}(?:(?:[把将][^，]{1,20}?|[^，�
 const PLACE_EN = '(?:computers?|laptop|desktop|mac(?:book)?|pc|machine|(?:hard |flash |usb |google |one)?drive|disk|phone|tablet|folder|directory|downloads?|documents|notebook|notes|cloud|dropbox|icloud|server|repo(?:sitory)?|project|workspace|clipboard|calendar|inbox|wiki|channel)';
 const MOVE_EN = '(?:put|leave|drop|place|keep|stick|park|stash|stow|tuck|file|store|save|add|copy|move|upload|pin|throw|get)';
 const WHERE_EN = `(?:on ?to|on|into|in|to|at|inside|under) (?:(?:my|the|our|your|this|that|a) )?(?:[\\w-]+ ){0,2}?${PLACE_EN}\\b`;
-const PLACES_EN = `${MOVE_EN}\\b(?: [^, ]+){0,4}? ${WHERE_EN}|(?:put|keep|leave|store|stash|tuck|stow|file) (?:it|them|this|that|one|a copy|the [\\w-]+) (?:somewhere|there|away|aside|safe|safely|for later|on file)\\b|(?:i (?:want|need|would like)|have) (?:it|them|this|one|a copy) ${WHERE_EN}|(?:keep|hang on to|hold on to|leave|save|store|make) (?:me )?(?:a|one|another) (?:copy|backup)\\b`;
+const PLACES_EN = `${MOVE_EN}\\b(?: [^, ]+){0,4}? ${WHERE_EN}|(?:put|keep|leave|store|stash|tuck|stow|file) (?:it|them|this|that|one|a copy|the [\\w-]+) (?:somewhere|there|away|aside|safe|safely|for later|on file)\\b|(?:keep|file|store|stash|save) (?:it|them|this)\\s*$|(?:i (?:want|need|would like)|have) (?:it|them|this|one|a copy) ${WHERE_EN}|(?:keep|hang on to|hold on to|leave|save|store|make) (?:me )?(?:a|one|another) (?:copy|backup)\\b`;
 const WRITES_TO_PLACE_EN = new RegExp(`\\b(?:${PLACES_EN})|\\b(?:(?:it|them|one|a copy) (?:on|in)|on ?to|into|to|\\b(?:i|we) (?:can|could|will|want to) (?:open|find|see|read|view|edit|print|access|use) (?:it |them )?(?:on|in|from)) (?:my|our|the) (?:[\\w-]+ )?${PLACE_EN}\\b`
-  + '|\\bas an attachment\\b|\\b(?:i|we) (?:can|could) (?:print|download|open)\\s*$|^(?:(?!\\b(?:about|for|describing|explaining|that)\\b)[^,])*\\bon (?:my|our) (?:computer|laptop|desktop|mac(?:book)?|pc|drive|disk)\\b', 'iu');
+  + '|\\bas an attachment\\b|\\bto file\\s*$|\\b(?:downloadable|printable)\\b|\\b(?:version|copy) (?:that |which )?(?:i|we) can\\b|\\b(?:i|we) (?:can|could) (?:print|download|open)\\s*$|^(?:(?!\\b(?:about|for|describing|explaining|that)\\b)[^,])*\\bon (?:my|our) (?:computer|laptop|desktop|mac(?:book)?|pc|drive|disk)\\b', 'iu');
 const ASKS_TO_PLACE_EN = new RegExp(`^${LEAD_EN}(?:${PLACES_EN})`, 'iu');
 
 // “写一句提醒大家收好文件的话” writes a sentence; what stands before 的 only says what it is about.
 const TEXT_NOUN = `话|诗|歌|信|邮件|贺卡|故事|说明(?!书|文档|文件)|段子|笑话|谜语|顺口溜|标语|祝福|祝词|对联|春联|短文|句子|通知|公告|提醒|消息|短信|留言|便条|寄语|感言|科普|介绍|广告语|文字|办法|${ADVICE}`;
+const MODAL_ZH = '(?:\\s|需?要|必须|应该?|得|会|想|能够?|可以?|可供|用来|用于|方便|供|给|我|准备|打算|直接|随时)*';
 const DESCRIPTION = new RegExp(
-  `((?:${WRITES_ZH}|给我|想|起|推荐)(?=((?:${NUMBER}|[个段句条首篇份封则些]|\\s)*))\\2)(?!\\s*(?:要|能|可以|用来|方便)*(?:导出|打印|下载|(?:放|搁|存|保存|留)[^，]*${PLACE_ZH}[上里中]?面?的))[^，]*(?<![我你他她们]|自己)的(?=[^，的]{0,6}(?:${TEXT_NOUN}))`,
+  `((?:(?:给我\\s*)?${WRITES_ZH}|给我(?!\\s*${WRITES_ZH})|想|起|推荐)(?=((?:${NUMBER}|[个段句条首篇份封则些]|\\s)*))\\2)`
+  // “一份放桌面用的说明” or “适合保存到桌面的通知” is itself to be put or saved somewhere.
+  + `(?!${MODAL_ZH}(?:放|搁|存|留|发|传|贴)[^，]*${PLACE_ZH}[上里中]?面?(?:用|后|过|好|之后)?的|(?:适合|准备|打算)(?![发放贴][到在给]?[^，]{0,4}群)[^，]*${PLACE_ZH}|(?:适合|${MODAL_ZH})(?:保存|留存|存|导出|下载|上传)(?:到|在|成|为|进|下来|好)[^，]*的)`
+  + `[^，]*(?<![我你他她们]|自己)的(?=[^，的]{0,6}(?:${TEXT_NOUN}))`,
   'u',
 );
-// “写一份 npm test 运行结果的说明” still needs the run.
+// “写一份 npm test 运行结果的说明” still needs the run, and “一份可以下载的说明” the download.
 const NEEDS_A_LOOK = /[a-z][\w-]+|运行|执行|测试|构建|编译/u;
+const MODALS_ZH = new RegExp(`^${MODAL_ZH}`, 'u');
 const withoutDescription = (clause: string) => clause.replace(DESCRIPTION, (described: string, request: string) => (
-  NEEDS_A_LOOK.test(described) || LOCAL_STATE.test(described) ? described : request
+  NEEDS_A_LOOK.test(described) || LOCAL_STATE.test(described) || [ACT, SHAPE].some((work) => work.test(described.slice(request.length).replace(MODALS_ZH, ''))) ? described : request
 ));
 
 // “列一份清单”, “给我三个点子” and “translate this” produce something that can be put somewhere as well.

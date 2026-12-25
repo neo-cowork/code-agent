@@ -133,6 +133,10 @@ describe('runGoalEvidenceGate（闸0 公开证据自证）', () => {
     '写一份周报放我电脑上，直接回复我', '写一份周报，写完收好，直接回复我', '直接回复我一首诗，并放到我的文件夹',
     'Write a weekly report and put it on my computer, just reply to me',
     '写一份周报做成附件，直接回复我', '写一份周报，方便我随时打开，直接回复我',
+    // A version to download, print or save is a file as well.
+    '写一份请假条，给我一个可以下载的版本，直接回复我', '写一份简历，给我一份打印稿，直接回复我', '给我一份能保存的简历，直接回复我',
+    '写一份需要保存到桌面的会议通知，直接回复我', 'Give me a printable resume, reply here',
+    'What does main.py do in this repo?', '在对话里翻译这条命令的输出：git status',
     // An actual file, or another request next to a question about one.
     '在对话里告诉我 package.json 里写了什么', '在对话里解释我项目里的 package.json 是什么', '在对话里解释 package.json 是什么，写进 notes.md',
     '在对话里解释 package.json 是什么，再帮我建一个', 'Explain in chat what package.json is and then create one',

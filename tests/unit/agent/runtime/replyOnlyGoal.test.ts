@@ -553,7 +553,6 @@ settings.json 有什么用？在对话里回答我
 在当前对话里告诉我什么是 AGENTS.md
 在对话里解释 .git 是什么
 请在对话里解释 package.json 是什么。不需要创建文件或运行命令。
-在对话里解释 index.html 和 main.css 的区别
 我是新手，在对话里解释 package.json 是什么
 Can you tell me what package.json is? Reply in this chat only.
 In this chat, what is a .gitkeep file?
@@ -593,7 +592,6 @@ Tell me what makes my laptop slow
 在对话里解释package.json是什么
 在这个对话里给我解释下 package.json 是什么
 解释 Package.json 是什么，直接回复
-在对话里解释 main.py 是什么
 在对话里告诉我 README.md 应该怎么组织
 在对话里告诉我 PDF 文件是什么
 给我一句适合写在贺卡上的话，直接回复我
@@ -614,6 +612,14 @@ Tell me how to organize my inbox, reply here
 What does HTML stand for? Reply here.
 在对话里告诉我 README.md 应该包含什么
 告诉我怎么管理待办事项，直接回复
+在对话里给我三个可以下载音乐的网站名字
+Give me three tips for organizing my inbox, reply here
+在对话里翻译这句话：保存成功
+把这句话翻译成英文，直接回复我：请把文件保存到桌面
+What does package.json do in a Node project? Reply here.
+告诉我打印机是什么
+写一段介绍下载软件的话，直接回复我
+Write a reminder to send documents, reply here
 `;
 
 const NEEDS_MORE_THAN_A_REPLY = `
@@ -1184,6 +1190,36 @@ Tell me what is on my calendar today
 Write a weekly report I can download, reply here
 Send me a weekly report as an attachment and reply here
 在对话里告诉我 app/models 下面有哪些
+写一份请假条，给我一个可以下载的版本，直接回复我
+写一份请假条，给我一个可下载的版本，直接回复我
+写一份简历，给我一个能打印的版本，直接回复我
+写一份简历，给我一份打印稿，直接回复我
+给我生成一份可以下载的简历，直接回复我
+给我一份可以下载的简历，直接回复我
+给我一份能保存的简历，直接回复我
+What does main.py do in this repo?
+在对话里解释 main.py 是什么
+在对话里解释这个仓库里 package.json 是做什么的
+在对话里翻译这条命令的输出：git status
+写一份需要保存到桌面的会议通知，直接回复我
+写一份要打印的会议通知，直接回复我
+写一份可以下载的说明，直接回复我
+写一份存到我电脑上的说明，直接回复我
+在对话里翻译 git log 的输出
+Write a resume and give me a version I can download, reply here
+Give me a printable resume, reply here
+Explain what package.json does in our project
+给我写一份打印用的通知，直接回复我
+在对话里给我一份导出过的说明
+写一份放桌面后的介绍，直接回复我
+给我一份能编辑的说明，直接回复我
+给我一份适合存档到桌面的说明，直接回复我
+写一份准备放桌面的通知，直接回复我
+给我三个留存好的通知，直接回复我
+在对话里解释 package.json 为什么报错
+在对话里告诉我 config.yaml 应该改什么
+Use a story to show the plan, then keep it, reply here
+Write a message to file, reply here
 `;
 
 const goals = (block: string) => block.trim().split('\n');
