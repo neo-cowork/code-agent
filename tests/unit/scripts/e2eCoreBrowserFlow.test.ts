@@ -1,10 +1,14 @@
+import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { expect, it, vi } from 'vitest';
 import { f12 } from '../../../scripts/e2e-core/browserFlow';
 import type { AttemptEnv } from '../../../scripts/e2e-core/types';
-import { openNewSession, sendMessage } from '../../../scripts/e2e-core/ui';
+import { driveTurn, openNewSession, sendMessage } from '../../../scripts/e2e-core/ui';
 
 vi.mock('../../../scripts/e2e-core/ui', () => ({
   approveCard: vi.fn(),
+  backgroundTaskRow: vi.fn().mockResolvedValue(null),
   driveTurn: vi.fn(),
   openNewSession: vi.fn().mockResolvedValue('f12-session'),
   sendMessage: vi.fn(),
@@ -38,6 +42,91 @@ it('F12 requests takeover from the login redirect before a page read, including 
     expect(prompt).toMatch(/显示「需要登录」.*直接启用浏览器人工接管.*登录前不用再读取页面或轮询.*点「好了」.*再读取页面上的专属口令.*交给后台任务.*这个操作顺序/u);
   } finally {
     await f12.cleanup?.(env.server, env);
+  }
+});
+
+const start = Date.UTC(2026, 11, 24);
+const bareTimeout = '等待回合收尾超时（90s）';
+const modelBranch = '疑似供应商响应停滞（模型分支）';
+const firstOutput = (atMs: number, firstOutputMs: number, sessionId = 'current') => JSON.stringify({
+  timestamp: new Date(start + atMs).toISOString(), sessionId,
+  message: `stream_first_output ${JSON.stringify({ hasOutput: true, firstOutputMs })}`,
+});
+const completion = (atMs: number, latencyMs: number, outputTokens: number, sessionId = 'current') =>
+  `data: ${JSON.stringify({ channel: 'telemetry:event', args: {
+    type: 'model_call', sessionId, data: { timestamp: start + atMs, latencyMs, outputTokens },
+  } })}\n\n`;
+const foregroundOpen = '前台模型请求流式输出 82 秒仍未完成（首字 6.8 秒）';
+const handoff = { session_id: 'current', tool_name: 'delegate_task', phase: 'complete', status: 'success' };
+
+it.each([
+  {
+    scenario: 'foreground stream never completes',
+    logs: [firstOutput(8_000, 6_760)],
+    expected: `${foregroundOpen}，尚未交接后台，${modelBranch}`,
+  },
+  {
+    scenario: 'slow completed call and unfinished delegated call',
+    logs: [firstOutput(44_000, 43_236), firstOutput(70_000, 2_549)],
+    sse: completion(66_000, 65_216, 866),
+    tools: [handoff],
+    expected: `已完成的模型请求耗时 65.2 秒、输出 866 个词元（首字 43.2 秒），后台模型请求流式输出 20 秒仍未完成（首字 2.5 秒），已交接后台，${modelBranch}`,
+  },
+  {
+    scenario: 'a child Browser event suppresses model attribution',
+    logs: [firstOutput(8_000, 6_760, 'child')],
+    tools: [handoff, { session_id: 'child', tool_name: 'Browser', phase: 'begin' }],
+    expected: '后台模型请求流式输出 82 秒仍未完成（首字 6.8 秒），已交接后台',
+  },
+  {
+    scenario: 'foreign and stale streams are ignored',
+    logs: [firstOutput(8_000, 6_760, 'other'), firstOutput(-1, 6_760), firstOutput(8_000, 6_760, '')],
+    sse: completion(66_000, 65_216, 866, 'other'),
+  },
+  {
+    scenario: 'parallel calls do not double-count time occupied',
+    logs: [firstOutput(50_000, 5_000), firstOutput(50_000, 5_000, 'child')],
+  },
+  {
+    scenario: 'no signal preserves the bare reason',
+    logs: [],
+  },
+  {
+    scenario: 'keeps the existing first-byte diagnostic',
+    logs: [JSON.stringify({ timestamp: new Date(start + 100).toISOString(), sessionId: 'current', message: 'first-byte timeout' })],
+    expected: `模型请求首字节超时 1 次，${modelBranch}`,
+  },
+])('F12 timeout: $scenario', async ({ logs, sse = '', tools = [], expected }) => {
+  const dataDir = await mkdtemp(path.join(os.tmpdir(), 'f12-diagnostic-'));
+  const sseFile = path.join(dataDir, 'attempt.sse');
+  const env: AttemptEnv = {
+    page: { getByTestId: vi.fn() } as unknown as AttemptEnv['page'],
+    server: { dataDir } as AttemptEnv['server'],
+    sessionIds: ['current'], startedAtMs: start, sseFile, scratch: {}, note: vi.fn(),
+    readDb: async () => ({
+      file: 'db.json', data: {
+        sessions: [{ id: 'child', parent_session_id: 'current' }], messages: [], toolEvents: tools,
+        pendingApprovals: [], permissionDecisions: [], cronJobs: [], cronExecutions: [],
+      },
+    }),
+  };
+  const clock = vi.spyOn(Date, 'now').mockReturnValue(start);
+  const timeout = new Error(bareTimeout);
+  vi.mocked(driveTurn).mockImplementationOnce(async () => {
+    clock.mockReturnValue(start + 90_000);
+    throw timeout;
+  });
+  try {
+    await mkdir(path.join(dataDir, 'logs'));
+    await writeFile(path.join(dataDir, 'logs', 'code-agent-test.log'), logs.join('\n'));
+    await writeFile(sseFile, sse);
+    await f12.prepare?.(env.server);
+    if (expected) await expect(f12.steps[1].run(env)).rejects.toThrow(new Error(`${bareTimeout}，接管条等待失败：${expected}`));
+    else await expect(f12.steps[1].run(env)).rejects.toBe(timeout);
+  } finally {
+    clock.mockRestore();
+    await f12.cleanup?.(env.server, env);
+    await rm(dataDir, { recursive: true, force: true });
   }
 });
 
