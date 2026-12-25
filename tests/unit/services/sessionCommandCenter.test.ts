@@ -1615,9 +1615,9 @@ describe('task_status same-request dedupe', () => {
 
   it('treats a changed result text as a new answer even while the status is unchanged', () => {
     const task = { id: 'task-1', shortName: '任务1', status: 'running' } as SessionCommandTask;
-    recordTaskStatusAnswer(SESSION, 'turn-1', [task], []);
+    recordTaskStatusAnswer(SESSION, 'turn-1', [task], [], new Set());
     // 签名里的 resultText 变了（生产里命令任务的结果文本只在终态出现，这里直接钉签名敏感性）
-    expect(shouldReturnTaskStatusUnchangedHint(SESSION, 'turn-1', [{ ...task, resultText: '新结论' }], [])).toBe(false);
-    expect(shouldReturnTaskStatusUnchangedHint(SESSION, 'turn-1', [task], [])).toBe(true);
+    expect(shouldReturnTaskStatusUnchangedHint(SESSION, 'turn-1', [{ ...task, resultText: '新结论' }], [], new Set())).toBe(false);
+    expect(shouldReturnTaskStatusUnchangedHint(SESSION, 'turn-1', [task], [], new Set())).toBe(true);
   });
 });

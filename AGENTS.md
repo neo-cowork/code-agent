@@ -75,11 +75,23 @@ Agent Neo 是本地优先的人机协作（cowork）产品：用户给目标，N
 
 碰到对应的改动再读，不用每单通读：
 
+- 产品定位与产品取舍原则：`docs/PRODUCT.md`
+- 威胁模型与安全红线：`docs/SECURITY.md`（编码级凭据与代理细则见 `.claude/rules/security.md`）
 - 写或改 TypeScript：`.claude/rules/typescript.md`（末尾有硬编码 grep 自检）
 - 写或改测试：`.claude/rules/testing.md`
-- 凭据、权限、沙箱：`.claude/rules/security.md`
 - 性能相关：`.claude/rules/performance.md`
 - 发版、本地打包、Dev 槽：`docs/dev/local-dev-reference.md`
+
+模块级验收清单（改动对应子目录非纯文档/纯单测代码时按对应清单实测，非 Claude 工人按路径显式查阅）：
+
+| 改动路径 | 模块验收清单 |
+|---|---|
+| `src-tauri/` | `src-tauri/.claude/skills/verify/SKILL.md` |
+| `packages/mobile/` | `packages/mobile/.claude/skills/verify/SKILL.md` |
+| `packages/bridge/` | `packages/bridge/.claude/skills/verify/SKILL.md` |
+| `packages/relay/` | `packages/relay/.claude/skills/verify/SKILL.md` |
+| `extension/` | `extension/.claude/skills/verify/SKILL.md` |
+| `src/cli/` | `src/cli/.claude/skills/verify/SKILL.md` |
 
 提交前：
 

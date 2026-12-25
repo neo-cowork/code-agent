@@ -12,6 +12,8 @@
 // The log names an account as "<first two characters>..."<length chars> unless private data is shown;
 // a label that fits more than one enabled account is not attributed. Anything that cannot be read or
 // attributed is no evidence: the read stays unconfirmed (the caller says so and reuses nothing).
+// With no inbox result, check Mail's broader log: quarantine or silence means the log is unavailable.
+// A failed availability check leaves the read unconfirmed without assuming the log was unavailable.
 // ============================================================================
 
 import { execFile } from 'child_process';
@@ -21,7 +23,45 @@ import { MAIL_APP_SYNC } from '../../../shared/constants';
 const execFileAsync = promisify(execFile);
 
 /** What Mail's sync log says about one account's inbox since the sync commands went out. */
-type InboxSyncLogState = 'fetched' | 'offline' | 'none';
+type InboxSyncLogState = 'fetched' | 'offline' | 'none' | 'unavailable';
+type LogAvailabilityIssue = 'quarantined' | 'no_mail_lines' | 'availability_check_failed';
+const MAIL_PREDICATE = 'process == "Mail"';
+
+async function showMailLog(sinceMs: number, predicate: string): Promise<string> {
+  const seconds = Math.max(1, Math.ceil((Date.now() - sinceMs) / 1000) + 1);
+  const { stdout } = await execFileAsync('log', [
+    'show', '--last', `${seconds}s`, '--style', 'ndjson', '--predicate', predicate,
+  ], { timeout: MAIL_APP_SYNC.SYNC_LOG_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 });
+  return String(stdout);
+}
+
+function* eventsSince(stdout: string, sinceMs: number): Generator<string> {
+  for (const line of stdout.split('\n')) {
+    if (!line.startsWith('{"')) continue;
+    try {
+      const event = JSON.parse(line) as { eventMessage?: unknown; timestamp?: unknown };
+      if (eventTime(event.timestamp) >= sinceMs) {
+        yield typeof event.eventMessage === 'string' ? event.eventMessage : '';
+      }
+    } catch {
+      continue;
+    }
+  }
+}
+
+async function checkAvailability(sinceMs: number): Promise<LogAvailabilityIssue | undefined> {
+  try {
+    const stdout = await showMailLog(sinceMs, MAIL_PREDICATE);
+    let sawEvent = false;
+    for (const message of eventsSince(stdout, sinceMs)) {
+      if (message.includes('QUARANTINED DUE TO HIGH LOGGING VOLUME')) return 'quarantined';
+      sawEvent = true;
+    }
+    return sawEvent ? undefined : 'no_mail_lines';
+  } catch {
+    return 'availability_check_failed';
+  }
+}
 
 const INBOX_LABEL = /^\[(.+?) - Inbox\] /;
 const REDACTED_LABEL = /^"(.*)\.\.\."<(\d+) chars\b/;
@@ -81,34 +121,21 @@ export async function readInboxSyncLog(
   enabled: readonly string[],
   sinceMs: number,
   checkedOnly: readonly string[] = [],
-): Promise<Map<string, InboxSyncLogState> | undefined> {
+): Promise<{ states: Map<string, InboxSyncLogState>; availabilityIssue?: LogAvailabilityIssue } | undefined> {
   let stdout: string;
   try {
-    const seconds = Math.max(1, Math.ceil((Date.now() - sinceMs) / 1000) + 1);
     const filter = checkedOnly.length ? `((${IMAP_FILTER}) OR (${CHECK_FILTER}))` : IMAP_FILTER;
-    ({ stdout } = await execFileAsync('log', [
-      'show', '--last', `${seconds}s`, '--style', 'ndjson',
-      '--predicate', `process == "Mail" AND ${filter}`,
-    ], { timeout: MAIL_APP_SYNC.SYNC_LOG_TIMEOUT_MS, maxBuffer: 8 * 1024 * 1024 }));
+    stdout = await showMailLog(sinceMs, `${MAIL_PREDICATE} AND ${filter}`);
   } catch {
     return undefined;
   }
   const states = new Map<string, InboxSyncLogState>(targets.map((name) => [name, 'none']));
   const phases = new Map<string, 'started' | 'connected'>();
-  for (const line of String(stdout).split('\n')) {
-    if (!line.startsWith('{"')) continue;
-    let event: { eventMessage?: unknown; timestamp?: unknown };
-    try {
-      event = JSON.parse(line) as typeof event;
-    } catch {
-      continue;
-    }
-    const message = typeof event.eventMessage === 'string' ? event.eventMessage : '';
+  for (const message of eventsSince(stdout, sinceMs)) {
     const inbox = message.match(INBOX_LABEL);
     const check = !inbox && checkedOnly.length ? message.match(/^\[(.+?)(?::(?:0x[\da-f]+|<private>))?\] (.+)$/i) : null;
     const label = inbox?.[1] ?? check?.[1];
-    // Only what Mail logged after this refresh started: an earlier fetch says nothing about this one.
-    if (!label || !(eventTime(event.timestamp) >= sinceMs)) continue;
+    if (!label) continue;
     const owners = enabled.filter((name) => labelFits(label, name));
     if (owners.length !== 1 || !states.has(owners[0])) continue;
     if (checkedOnly.includes(owners[0])) {
@@ -119,5 +146,10 @@ export async function readInboxSyncLog(
     if (message.includes(WENT_OFFLINE)) states.set(owners[0], 'offline');
     else if (message.includes(FETCHED) && states.get(owners[0]) === 'none') states.set(owners[0], 'fetched');
   }
-  return states;
+  const unresolved = targets.filter(name => states.get(name) === 'none');
+  const availabilityIssue = unresolved.length ? await checkAvailability(sinceMs) : undefined;
+  if (availabilityIssue === 'quarantined' || availabilityIssue === 'no_mail_lines') {
+    for (const name of unresolved) states.set(name, 'unavailable');
+  }
+  return { states, availabilityIssue };
 }

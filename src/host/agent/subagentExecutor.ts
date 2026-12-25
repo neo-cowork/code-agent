@@ -7,6 +7,7 @@ import { cloudSingleRequestOptions, observeCloudRequest, trackCloudRequest } fro
 import { modelVisibleToolOutput } from '../tools/toolResultMessageContent';
 import { markSubagentToolOutcome, noteSubagentToolCall, toolStepOutcome, type SubagentToolSteps } from './bashStepOutcome';
 import { publishEnvAssistToolNotice } from '../permissions/envAssist/toolNotice';
+import { holdConnectorScriptRefusal } from '../tools/connectorScriptBypassGate';
 import { buildConnectorToolFailureEvent } from './runtime/connectorScopeCard';
 import { resolveSubagentPreset } from './subagentFirstRunPreset';
 import type { AgentMessageOrigin } from './messageOrigin';
@@ -271,7 +272,7 @@ export class SubagentExecutor {
     const answerLedger = createMemberAnswerLedger(memberInputQueueId, context.swarmRunScope);
     const executionRunId = context.runId || context.swarmRunScope?.runId || context.traceContext?.runId || agentTask.id;
     const turnObservability = createSubagentTurnObservability({
-      sessionId, events: context.events, changedPaths: context.completionFacts?.changed,
+      sessionId, events: context.events, completionFacts: context.completionFacts,
       identity: { agentId: executionAgentId, runId: executionRunId, parentToolUseId: context.parentToolUseId },
       workingDirectory: context.worktreePath || context.cwd, warn: (message, error) => logger.warn(`[${config.name}] ${message}`, error),
     });
@@ -958,7 +959,9 @@ export class SubagentExecutor {
                   subagentPolicy,
                 },
               ).finally(markToolEnd);
+              const keepScriptRefusal = holdConnectorScriptRefusal(result);
               await publishEnvAssistToolNotice({ toolName: toolCall.name, result, sessionId: context.sessionId, runId: executionRunId, onEvent: (event) => context.events.emit(event.type, event.data), signal: effectiveSignal });
+              keepScriptRefusal();
               descendantUsage = addSubagentUsage(descendantUsage, result.metadata);
               const outcome = toolStepOutcome(result);
               textToolCallGuard.recordOutcome(toolCall, outcome);
@@ -1112,7 +1115,7 @@ export class SubagentExecutor {
           iterations, toolsUsed, toolCallCount: turnObservability.getToolCallCount(), output: answerLedger.settled(),
           failureCode: AgentFailureCode.StepCapReached,
           // 只读提示：前台照 main 按失败返回；后台注册表据此给用户一句白话（而不是「额度用完了」）。
-          ...(answerLedger.settled() ? {} : { stopHint: { kind: 'step_cap' as const, conclusion: buildStepCapConclusion({ iterations, maxIterations, messages }) } }),
+          ...(answerLedger.settled() ? {} : { stopHint: { kind: 'step_cap' as const, conclusion: buildStepCapConclusion({ iterations, maxIterations, sentActions: context.completionFacts?.sentActions, messages }) } }),
         });
       }
       return finalizeSubagentSuccess(completionDeps, { iterations, latestContextSnapshot, maxIterations, messages }, textToolCallGuard);
