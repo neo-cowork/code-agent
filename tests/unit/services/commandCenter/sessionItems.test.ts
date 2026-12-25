@@ -242,6 +242,128 @@ it('keeps the item waiting when a run declares a format and returns text alone',
     .toEqual([['run', 'guide']]);
 });
 
+it('delivers format-only slots across format aliases and case variants', async () => {
+  const pairs = [
+    ['markdown', 'brief.md'],
+    ['image', 'cover.png'],
+    ['html', 'page.htm'],
+    ['jpg', 'photo.jpeg'],
+    ['ppt', 'deck.pptx'],
+    ['.MARKDOWN', 'NOTES.MD'],
+    ['word', 'memo.docx'],
+    ['excel', 'sheet.xlsx'],
+    ['powerpoint', 'slides.ppt'],
+  ] as const;
+  for (const [index, [format, fileName]] of pairs.entries()) {
+    const lane = `alias-${index}`;
+    const slot = { mode: 'normal' as const, requestedOutputs: bindRequestedOutputs({ outputs: [{ format }] }) };
+    const run = await spawn(`sub-${index}`, lane, false, false, { options: slot });
+    const target = join(dir, fileName);
+    writeFileSync(target, `body-${index}`);
+    ownWrite(run, fileName);
+    await settle(run);
+    const item = list().find(entry => entry.expected.includes(target)) ?? first();
+    expect(item, `${format} -> ${fileName}`).toMatchObject({ status: 'delivered', expected: [target] });
+    expect(item.versions, `${format} -> ${fileName}`).toHaveLength(1);
+    expect(readFileSync(item.versions[0].files[0].copy ?? '', 'utf8')).toBe(`body-${index}`);
+  }
+});
+
+it('revises an existing delivered item on the same lane with a format-only markdown slot', async () => {
+  await deliver('first');
+  expect(list()).toHaveLength(1);
+  expect(first().versions).toHaveLength(1);
+  const slot = { mode: 'normal' as const, requestedOutputs: bindRequestedOutputs({ outputs: [{ format: 'markdown' }] }) };
+  const revision = await spawn('second', 'brief', false, false, { options: slot });
+  writeFileSync(file(), 'second');
+  ownWrite(revision, 'brief.md');
+  await settle(revision);
+  expect(list()).toHaveLength(1);
+  expect(first()).toMatchObject({ status: 'delivered', reason: null });
+  expect(first().versions.map(version => readFileSync(version.files[0].copy ?? '', 'utf8'))).toEqual(['second', 'first']);
+});
+
+it('delivers an unrecognised format-only slot when a file is written and keeps strict guards', async () => {
+  // Unrecognised format with a deliverable file -> delivered, 1 version.
+  const custom = { mode: 'normal' as const, requestedOutputs: bindRequestedOutputs({ outputs: [{ format: 'brief' }] }) };
+  const customRun = await spawn('custom', 'lane-custom', false, false, { options: custom });
+  const customTarget = join(dir, 'summary.md');
+  writeFileSync(customTarget, 'custom-body');
+  ownWrite(customRun, 'summary.md');
+  await settle(customRun);
+  const customItem = list().find(entry => entry.expected.includes(customTarget));
+  expect(customItem).toMatchObject({ status: 'delivered', expected: [customTarget] });
+  expect(customItem?.versions).toHaveLength(1);
+  expect(readFileSync(customItem?.versions[0].files[0].copy ?? '', 'utf8')).toBe('custom-body');
+
+  // Recognised markdown format with text-only answer -> needsYou, no version.
+  const mdSlot = { mode: 'normal' as const, requestedOutputs: bindRequestedOutputs({ outputs: [{ format: 'markdown' }] }) };
+  await settle(await spawn('md-text', 'lane-md-text', false, false, { options: mdSlot }));
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'missing', missing: '*.markdown' });
+  expect(first().versions).toHaveLength(0);
+
+  // Recognised pdf format with only notes.md written -> still needsYou, no version.
+  const pdfSlot = { mode: 'normal' as const, requestedOutputs: bindRequestedOutputs({ outputs: [{ format: 'pdf' }] }) };
+  const pdfRun = await spawn('pdf-wrong', 'lane-pdf', false, false, { options: pdfSlot });
+  writeFileSync(join(dir, 'notes.md'), 'wrong format');
+  ownWrite(pdfRun, 'notes.md');
+  await settle(pdfRun);
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'missing', missing: '*.pdf' });
+  expect(first().versions).toHaveLength(0);
+
+  // Multiple slots with one missing deliverable -> still needsYou, no version.
+  const multi = { mode: 'normal' as const, requestedOutputs: bindRequestedOutputs({ outputs: [{ format: 'markdown' }, { format: 'pdf' }] }) };
+  const multiRun = await spawn('multi', 'lane-multi', false, false, { options: multi });
+  writeFileSync(join(dir, 'only.md'), 'partial');
+  ownWrite(multiRun, 'only.md');
+  await settle(multiRun);
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'missing', missing: '*.pdf' });
+  expect(first().versions).toHaveLength(0);
+
+  // Named slot + unrecognised unnamed slot with only the named file written -> still needsYou.
+  const mixed = { mode: 'normal' as const, requestedOutputs: bindRequestedOutputs({ outputs: [{ file: 'brief.md', format: 'md' }, { format: 'summary' }] }) };
+  const mixedRun = await spawn('mixed', 'lane-mixed', false, false, { options: mixed });
+  writeFileSync(file(), 'only-named');
+  ownWrite(mixedRun, 'brief.md');
+  await settle(mixedRun);
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'missing', missing: '*.summary' });
+  expect(first().versions).toHaveLength(0);
+});
+
+it('fills a format-only slot on a failed first run and delivers on the follow-up run', async () => {
+  const mdSlot = { mode: 'normal' as const, requestedOutputs: bindRequestedOutputs({ outputs: [{ format: 'markdown' }] }) };
+  const failed = await spawn('fail-format', 'lane-fail-write', false, false, { options: mdSlot });
+  const draft = join(dir, 'draft.md');
+  writeFileSync(draft, 'half');
+  ownWrite(failed, 'draft.md');
+  await settle(failed, 'task_error', { error: 'unavailable', outcome: { status: 'partial' } });
+  expect(list()).toHaveLength(1);
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'partial', expected: [draft] });
+  expect(first().versions).toHaveLength(0);
+  // Follow-up run on the same lane finishes the file expected from the failed first run.
+  const followUp = await spawn('finish-format', 'lane-fail-write', false);
+  writeFileSync(draft, 'finished');
+  ownWrite(followUp, 'draft.md');
+  await settle(followUp);
+  expect(list()).toHaveLength(1);
+  expect(first()).toMatchObject({ status: 'delivered', expected: [draft] });
+  expect(first().versions.map(version => readFileSync(version.files[0].copy ?? '', 'utf8'))).toEqual(['finished']);
+
+  // Also when the failed first run wrote nothing, a later run with the format slot resolves the same card.
+  const failedEmpty = await spawn('fail-empty', 'lane-fail-empty', false, false, { options: mdSlot });
+  await settle(failedEmpty, 'task_error', { error: 'unavailable' });
+  const emptyCard = first();
+  expect(emptyCard).toMatchObject({ status: 'needsYou', reason: 'failed', expected: [] });
+  const retry = await spawn('retry-empty', 'lane-fail-empty', false, false, { options: mdSlot });
+  const donePath = join(dir, 'done.md');
+  writeFileSync(donePath, 'recovered');
+  ownWrite(retry, 'done.md');
+  await settle(retry);
+  expect(list().filter(entry => entry.id === emptyCard.id)).toHaveLength(1);
+  expect(list().find(entry => entry.id === emptyCard.id)).toMatchObject({ status: 'delivered', expected: [donePath] });
+  expect(readFileSync(list().find(entry => entry.id === emptyCard.id)?.versions[0].files[0].copy ?? '', 'utf8')).toBe('recovered');
+});
+
 it('keeps the subdirectory path the earlier run resolved while a revision waits', async () => {
   const running = await spawn('one');
   mkdirSync(join(dir, 'out'));

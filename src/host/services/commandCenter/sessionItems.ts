@@ -17,6 +17,7 @@ import type { NormalizedToolArtifactMeta } from '../../../shared/contract/artifa
 import { resolveWrittenFileArtifactRole } from '../../../shared/contract/artifactRoleRegistry';
 import type { SessionCommandTask } from './sessionCommandCenter';
 import type { RequestedOutputs } from '../../task/requestedOutputSlots';
+import { formatMatchesFileExtension, isKnownContractFormat } from '../../agent/runtime/requestedOutputs';
 
 const processId = randomUUID();
 const logger = createLogger('SessionItems');
@@ -164,7 +165,58 @@ function deliver(s: Scope, row: Row, origin: string, startedAt: number, files: s
   return true;
 }
 
-const inFormat = (name: string, format: string) => path.extname(name).slice(1).toLowerCase() === format;
+type OutputSlot = RequestedOutputs['outputs'][number];
+
+function resolveNamedSlot(workspace: string, file: string, candidates: readonly string[]): string | undefined {
+  if (path.basename(file) !== file) {
+    const target = path.resolve(workspace, file);
+    return candidates.find(name => path.resolve(workspace, name) === target);
+  }
+  const target = file.normalize('NFC');
+  return candidates.find(name => path.basename(name).normalize('NFC') === target);
+}
+
+function reserveNamedSlots(workspace: string, outputs: readonly OutputSlot[], candidates: readonly string[]): Set<string> {
+  const claimed = new Set<string>();
+  for (const slot of outputs) {
+    if (!slot.file) continue;
+    const matched = resolveNamedSlot(workspace, slot.file, candidates);
+    if (matched) claimed.add(path.resolve(workspace, matched));
+  }
+  return claimed;
+}
+
+function orderUnnamedSlots(outputs: readonly OutputSlot[]): OutputSlot[] {
+  const known: OutputSlot[] = [];
+  const unknown: OutputSlot[] = [];
+  for (const slot of outputs) {
+    if (slot.file) continue;
+    if (isKnownContractFormat(slot.format)) known.push(slot);
+    else unknown.push(slot);
+  }
+  return [...known, ...unknown];
+}
+
+function claimUnnamedSlot(
+  workspace: string,
+  slot: OutputSlot,
+  pools: readonly (readonly string[])[],
+  claimed: Set<string>,
+): string | undefined {
+  const pick = (predicate: (name: string) => boolean) => {
+    for (const pool of pools) {
+      const hit = pool.find(name => !claimed.has(path.resolve(workspace, name)) && predicate(name));
+      if (hit) {
+        claimed.add(path.resolve(workspace, hit));
+        return hit;
+      }
+    }
+    return undefined;
+  };
+  const exact = pick(name => formatMatchesFileExtension(slot.format, name));
+  if (exact || isKnownContractFormat(slot.format)) return exact;
+  return pick(() => true);
+}
 
 function intake(s: Scope, task: Run, terminal: boolean) {
   const { db, sessionId, workspace, userId } = s;
@@ -181,16 +233,17 @@ function intake(s: Scope, task: Run, terminal: boolean) {
     if (!a.path || a.role !== 'deliverable') return [];
     return currentArtifact(workspace, a.path, task.workspaceScope) ?? [];
   }) ?? [] : [];
+  // A revision may mention just the file being edited. Keep the other required
+  // outputs on the item even across partial results, retries and text turns.
+  const existing = row ? JSON.parse(row.expected) as string[] : [];
   // A first run that failed after writing a document still opens the item on that document. Nothing
   // passed the final check, so its receipts arrive as plain writes and no version is kept.
-  const opening = !row && terminal && task.status === 'failed';
+  const opening = terminal && task.status === 'failed'
+    && (!row || (outputs.some(slot => !slot.file) && !history(s, row.id).length));
   const produced = opening ? task.deliverableArtifacts?.flatMap(a => {
     if (!a.path || (a.role !== 'deliverable' && resolveWrittenFileArtifactRole(a.path) !== 'deliverable')) return [];
     return currentArtifact(workspace, a.path, task.workspaceScope) ?? [];
   }) ?? [] : [];
-  // A revision may mention just the file being edited. Keep the other required
-  // outputs on the item even across partial results, retries and text turns.
-  const existing = row ? JSON.parse(row.expected) as string[] : [];
   const declarations = new Set(existing);
   // With nothing declared, the documents the first run wrote are the job.
   if (!outputs.length) for (const name of produced) declarations.add(name);
@@ -206,11 +259,16 @@ function intake(s: Scope, task: Run, terminal: boolean) {
     const prior = existing.filter(file => path.isAbsolute(file) && matches(file));
     return prior.length === 1 ? prior[0] : actual.find(matches) ?? name;
   });
-  // An unnamed slot is filled by the first document written in that format, and keeps that file from then on.
-  for (const { file, format } of outputs) {
-    if (file || expected.some(name => inFormat(name, format))) continue;
-    const match = [...produced, ...actual].find(name => inFormat(name, format));
-    if (match) expected.push(match);
+  // An unnamed slot is filled by the first matching document written, and keeps that file from then on.
+  if (!(row && (task.status === 'queued' || neverStarted))) {
+    const claimed = reserveNamedSlots(workspace, outputs, expected);
+    const written = [...new Set([...produced, ...actual])];
+    for (const slot of orderUnnamedSlots(outputs)) {
+      const matched = claimUnnamedSlot(workspace, slot, [expected, written], claimed);
+      if (matched && !expected.some(name => path.resolve(workspace, name) === path.resolve(workspace, matched))) {
+        expected.push(matched);
+      }
+    }
   }
   const submission = task.submissionKey || task.id;
   if (!link) {
@@ -266,12 +324,14 @@ function intake(s: Scope, task: Run, terminal: boolean) {
     // Rewriting only what a delivered page loads still gives a new result. The run's own receipts
     // decide that, because another turn can write the same script while this run is open.
     const current = (name: string) => currentArtifact(workspace, name, task.workspaceScope);
-    // A run that answers in text alone has not delivered the document an unnamed slot asks for.
-    const unmet = outputs.find(slot => !slot.file && !required.filter(name => inFormat(name, slot.format)).some(current));
+    const available = required.filter(name => Boolean(current(name)));
+    const used = reserveNamedSlots(workspace, outputs, available);
+    // A run that answers in text alone or misses an unnamed slot has not delivered what the slot asks for.
+    const unmet = orderUnnamedSlots(outputs).find(slot => !claimUnnamedSlot(workspace, slot, [available], used));
     if (unmet) {
       next.status = 'needsYou';
       next.reason = 'missing';
-      next.missing = `*.${unmet.format}`;
+      next.missing = `*.${unmet.format.replace(/^\./, '')}`;
     } else {
       const written = new Set(task.deliverableArtifacts?.flatMap(a => a.path ? current(a.path) ?? [] : []));
       const pages = !written.size ? [] : prior?.files.map(file => file.path).filter(page =>

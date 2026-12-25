@@ -8,6 +8,7 @@ import {
   checkBackgroundWrites,
   resolveStructuredDeliverableContract,
 } from '../../../src/host/task/requestedOutputSlots';
+import { formatMatchesFileExtension } from '../../../src/host/agent/runtime/requestedOutputs';
 const log = vi.hoisted(() => ({ warn: vi.fn(), info: vi.fn(), error: vi.fn(), debug: vi.fn() }));
 vi.mock('../../../src/host/services/infra/logger', async original => ({ ...await original<object>(), createLogger: () => log }));
 
@@ -145,5 +146,68 @@ describe('bound file receipts', () => {
       workingDirectory: root,
       messages: [{ id: 'u', role: 'user', content: '生成 report.pdf', timestamp: since }],
     }, { outputs: [], inputs: ['firefly.html'], readOnly: true }, since)).toBeUndefined();
+  });
+
+  it('matches format aliases across close-out checks and unnamed edit inputs', () => {
+    const pairs = [
+      ['markdown', 'brief.md'],
+      ['image', 'cover.png'],
+      ['html', 'page.htm'],
+      ['jpg', 'photo.jpeg'],
+      ['ppt', 'deck.pptx'],
+      ['powerpoint', 'deck2.ppt'],
+      ['word', 'memo.docx'],
+      ['word', 'legacy.doc'],
+      ['excel', 'sheet.xlsx'],
+      ['excel', 'legacy.xls'],
+      ['.MARKDOWN', 'UPPER.MD'],
+    ] as const;
+    for (const [format, fileName] of pairs) {
+      const check = start([fileName]);
+      writeFileSync(join(root, fileName), 'content');
+      expect(check([{ format }])?.files.map(file => file.path), `${format} -> ${fileName}`).toEqual([join(root, fileName)]);
+    }
+    const mismatch = start(['notes.md']);
+    writeFileSync(join(root, 'notes.md'), 'wrong');
+    expect(mismatch([{ format: 'pdf' }])).toBeUndefined();
+
+    expect(resolveStructuredDeliverableContract({
+      outputs: [{ format: 'markdown', edit: true }],
+      inputs: ['brief.md', 'ref.pdf'],
+    }).preservedInputs).toEqual(['ref.pdf']);
+  });
+
+  it('matches word, excel, powerpoint, markdown and case/dot variants in the shared matcher', () => {
+    const positive: Array<[string, string]> = [
+      ['markdown', 'brief.md'],
+      ['md', 'brief.markdown'],
+      ['.MARKDOWN', 'BRIEF.MD'],
+      ['word', 'memo.doc'],
+      ['word', 'memo.docx'],
+      ['.WORD', 'MEMO.DOCX'],
+      ['excel', 'sheet.xls'],
+      ['excel', 'sheet.xlsx'],
+      ['.Excel', 'SHEET.XLS'],
+      ['powerpoint', 'deck.ppt'],
+      ['powerpoint', 'deck.pptx'],
+      ['.PowerPoint', 'DECK.PPTX'],
+      ['image', 'cover.png'],
+      ['html', 'page.htm'],
+      ['jpg', 'photo.jpeg'],
+      ['ppt', 'deck.pptx'],
+    ];
+    for (const [format, fileName] of positive) {
+      expect(formatMatchesFileExtension(format, fileName), `${format} -> ${fileName}`).toBe(true);
+    }
+    const negative: Array<[string, string]> = [
+      ['pdf', 'notes.md'],
+      ['word', 'brief.md'],
+      ['excel', 'notes.csv'],
+      ['powerpoint', 'deck.pdf'],
+      ['markdown', 'README'],
+    ];
+    for (const [format, fileName] of negative) {
+      expect(formatMatchesFileExtension(format, fileName), `${format} !-> ${fileName}`).toBe(false);
+    }
   });
 });

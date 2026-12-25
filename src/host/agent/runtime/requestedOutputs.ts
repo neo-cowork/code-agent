@@ -22,16 +22,50 @@ const CONTRACT_FORMAT_EXTENSION_GROUPS: Record<string, ReadonlySet<string>> = {
   png: new Set(['png']),
   jpg: new Set(['jpg', 'jpeg']),
   jpeg: new Set(['jpg', 'jpeg']),
+  webp: new Set(['webp']),
+  gif: new Set(['gif']),
+  svg: new Set(['svg']),
   video: new Set(['mp4', 'mov', 'webm']),
   mp4: new Set(['mp4']),
   mov: new Set(['mov']),
   webm: new Set(['webm']),
   audio: new Set(['wav', 'mp3']),
+  wav: new Set(['wav']),
+  mp3: new Set(['mp3']),
+  powerpoint: new Set(['pptx', 'ppt']),
   pptx: new Set(['pptx', 'ppt']),
   ppt: new Set(['pptx', 'ppt']),
+  word: new Set(['doc', 'docx']),
+  docx: new Set(['docx', 'doc']),
+  doc: new Set(['doc', 'docx']),
+  excel: new Set(['xls', 'xlsx']),
+  xlsx: new Set(['xlsx', 'xls']),
+  xls: new Set(['xls', 'xlsx']),
   html: new Set(['html', 'htm']),
   htm: new Set(['html', 'htm']),
+  markdown: new Set(['md', 'markdown']),
+  md: new Set(['md', 'markdown']),
+  pdf: new Set(['pdf']),
+  csv: new Set(['csv']),
+  tsv: new Set(['tsv']),
+  txt: new Set(['txt']),
+  json: new Set(['json']),
+  yaml: new Set(['yaml', 'yml']),
+  yml: new Set(['yaml', 'yml']),
+  xml: new Set(['xml']),
+  zip: new Set(['zip']),
+  rtf: new Set(['rtf']),
+  epub: new Set(['epub']),
 };
+
+function normalizeContractFormat(format: string): string {
+  return format.trim().replace(/^\./, '').toLowerCase();
+}
+
+export function isKnownContractFormat(format: string): boolean {
+  const normalized = normalizeContractFormat(format);
+  return Boolean(normalized && Object.prototype.hasOwnProperty.call(CONTRACT_FORMAT_EXTENSION_GROUPS, normalized));
+}
 
 function normalizeContractComparablePath(filePath: string): string {
   const trimmed = filePath.trim();
@@ -58,21 +92,25 @@ function matchesContractPath(candidatePath: string, contractPath: string): boole
   return basename(normalizedCandidate) === normalizedContract;
 }
 
-function formatMatchesFileExtension(format: string, filePath: string): boolean {
+export function formatMatchesFileExtension(format: string, filePath: string): boolean {
   const ext = extname(filePath).slice(1).toLowerCase();
   if (!ext) return false;
-  const normalizedFormat = format.replace(/^\./, '').toLowerCase();
+  const normalizedFormat = normalizeContractFormat(format);
+  if (!normalizedFormat) return false;
   const group = CONTRACT_FORMAT_EXTENSION_GROUPS[normalizedFormat];
   return group ? group.has(ext) : ext === normalizedFormat;
 }
 
 function canonicalContractFormat(rawFormat: string): string {
-  const format = rawFormat.replace(/^\./, '').toLowerCase();
+  const format = normalizeContractFormat(rawFormat);
   if (format === 'png' || format === 'jpg' || format === 'jpeg' || format === 'webp' || format === 'gif' || format === 'svg') return 'image';
   if (format === 'mp4' || format === 'mov' || format === 'webm') return 'video';
   if (format === 'wav' || format === 'mp3') return 'audio';
-  if (format === 'ppt') return 'pptx';
+  if (format === 'ppt' || format === 'powerpoint') return 'pptx';
   if (format === 'htm') return 'html';
+  if (format === 'word' || format === 'doc') return 'docx';
+  if (format === 'excel' || format === 'xls') return 'xlsx';
+  if (format === 'markdown') return 'md';
   return format;
 }
 
@@ -539,8 +577,8 @@ export function isSubstituteOrProcessFileForRequest(
   if (ext === '.pdf') {
     if (contractView && contractView.expectedFormats.length > 0) {
       if (
-        contractView.expectedFormats.some((format) => format === 'pptx' || format === 'ppt')
-        && !contractView.expectedFormats.includes('pdf')
+        contractView.expectedFormats.some((format) => formatMatchesFileExtension(format, 'slide.pptx'))
+        && !contractView.expectedFormats.some((format) => formatMatchesFileExtension(format, 'doc.pdf'))
       ) {
         return true;
       }

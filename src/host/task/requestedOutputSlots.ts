@@ -2,6 +2,7 @@ import { realpathSync, statSync } from 'node:fs';
 import { basename, extname, relative, resolve, sep } from 'node:path';
 import { appendRequestedNoneProduced, runTouchedPathValues } from '../agent/runtime/deliverableDiskCheck';
 import { stateAtRunStart } from '../agent/runtime/deliverableProducedFiles';
+import { formatMatchesFileExtension } from '../agent/runtime/requestedOutputs';
 import { isPathWithinRoot } from '../runtime/workspaceScope';
 import { createLogger } from '../services/infra/logger';
 
@@ -60,8 +61,7 @@ export function resolveStructuredDeliverableContract(contract: RequestedOutputs)
     const key = normalized.toLowerCase();
     if (editTargetKeys.has(key) || seenOutputs.has(key) || seenInputs.has(key)) continue;
     if (hasUnnamedEditSlot) {
-      const inputExt = extname(normalized).slice(1).toLowerCase();
-      if (inputExt && contract.outputs.some((slot) => slot.edit && !slot.file && slot.format.replace(/^\./, '').toLowerCase() === inputExt)) {
+      if (contract.outputs.some((slot) => slot.edit && !slot.file && formatMatchesFileExtension(slot.format, normalized))) {
         continue;
       }
     }
@@ -180,7 +180,7 @@ export function checkBackgroundWrites(input: Check, binding?: RequestedOutputs, 
   for (const { slot: { format, file, edit }, index } of ordered) {
     const candidate = available.find(item => {
       if (used.has(item.id) || item.source !== Boolean(edit) || (edit && item.start !== 'present')) return false;
-      if (extname(item.path).slice(1).toLowerCase() !== format) return false;
+      if (!formatMatchesFileExtension(format, item.path)) return false;
       if (!file) return true;
       return basename(file) === file ? basename(item.path).normalize('NFC') === file
         : item.path.normalize('NFC') === resolve(input.workingDirectory, file);
