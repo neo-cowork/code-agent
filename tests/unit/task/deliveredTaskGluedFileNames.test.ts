@@ -226,7 +226,9 @@ describe('a file the user asked for was not saved: stays failed', () => {
 });
 
 it('a long list of joined file names does not take exponential time', () => {
-  const names = Array.from({ length: 60 }, (_, index) => `明细${index}.xlsx`).join('和');
-  const { targets } = separateFileNames(`材料：${names}以及其他，另存为${SUMMARY_FILE}`, { isOutput: () => false, isKnown: () => false });
-  expect(targets).toContain(SUMMARY_FILE);
-}, 10_000);
+  // Twice the time for every further name would be half a minute here.
+  const names = Array.from({ length: 24 }, (_, index) => `明细${index}.xlsx`).join('和');
+  const { targets } = separateFileNames(`根据${names}和${SALES}做对比，另存为汇总.xlsx`, { isOutput: () => false, isKnown: (file) => file === SALES });
+  expect(targets).toContain('汇总.xlsx');
+  expect(targets).not.toContain(`和${SALES}`);
+}, 5_000);
