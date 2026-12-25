@@ -505,7 +505,10 @@ export function undeliveredOutputs(
       .filter(({ file, named }) => named || !stat(file) || [...listed, ...producedPaths].some(sameFileName(file))).map(({ file }) => file),
   ])].filter((name) => !inputs.has(name) && !inputPaths.some((file) => locate(file) === name));
   const toSave = named.filter((name) => isOutput(name) || !stat(name)?.isFile());
-  const others = [...new Set([...toSave, ...[...analysis.allFiles].filter(isOutput)])];
+  // The parser knows no .csv or .md. One that is there under the name the user gives is a file to save as well.
+  const isNamed = (name: string) => request.includes(name) && !/[\w-]$/.test(request.slice(0, request.indexOf(name)));
+  const saved = [...listed, ...producedPaths, ...siblingPaths].filter(isFresh).map((file) => basename(file)).filter(isNamed);
+  const others = [...new Set([...toSave, ...[...analysis.allFiles].filter(isOutput), ...saved])];
   // What is left are old files of the project: owed only when the request asks to save or change them.
   const asked = named.filter((name) => toSave.includes(name)
     || !(others.length > 0 ? isMaterialFor(request, name, others, analysis) : isOnlyRead(request, name, analysis)));

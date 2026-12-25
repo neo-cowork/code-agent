@@ -123,6 +123,23 @@ describe('the file is delivered, and only the report failed: completed, one note
     expectDelivered(task);
   });
 
+  // The shared parser knows none of these file types.
+  it.each(['csv', 'md', 'txt', 'json'].flatMap((type) => [`${SALES}按区域汇总，另存为汇总.${type}`, `${SALES} needs totals by region, save them as 汇总.${type}.`].flatMap((request) => [
+    { request, type, listing: 'no list', contracts: [] }, { request, type, listing: 'a list without inputs', contracts: list([`汇总.${type}`], []) },
+  ])))('the workbook is only the material: $request ($listing)', async ({ request, type, contracts }) => {
+    const [task] = await askInBackground(request, 1, contracts);
+    await deliver(task, join(workspace, `汇总.${type}`));
+    await finish(task, 'completed', 'model_error');
+    expectDelivered(task);
+  });
+
+  it('a .csv from the list is there, and no tool call recorded it', async () => {
+    const [task] = await askInBackground(`${SALES}按区域汇总，另存为汇总.csv`, 1, list(['汇总.csv'], []));
+    await writeFile(join(workspace, '汇总.csv'), '华东,169000');
+    await finish(task, 'completed', 'model_error');
+    expectDelivered(task);
+  });
+
   it.each(reports)('two workbooks to read, separated by a comma (%s)', async (report) => {
     await saveEarlier(LAST_YEAR);
     const [task] = await askInBackground(`${SALES}，${LAST_YEAR}，对比后生成${SUMMARY_FILE}`);
@@ -249,6 +266,18 @@ describe('a file the user asked for was not saved: stays failed', () => {
     await finish(task, 'completed', report);
     expectFailed(task);
     expect(visibleReplies()).toEqual([`- ${SALES} · 未核实`]);
+  });
+
+  it.each([
+    ['the workbook is to change as well', `更新${SALES}，另外生成汇总.csv`, '汇总.csv'],
+    ['the file was saved and is gone', `${SALES}按区域汇总，另存为汇总.csv`, undefined],
+    ['the saved file only ends like the one asked for', `${SALES}按区域汇总，另存为data.csv`, 'a.csv'],
+  ])('a .csv is saved: %s', async (_case, request, saved) => {
+    const [task] = await askInBackground(request);
+    await deliver(task, join(workspace, saved ?? '汇总.csv'));
+    if (!saved) await rm(join(workspace, '汇总.csv'));
+    await finish(task, 'completed', 'model_error');
+    expectFailed(task);
   });
 
   it('two workbooks to change, and only the other file is saved: both are named', async () => {
