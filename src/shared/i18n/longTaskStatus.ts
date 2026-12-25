@@ -27,3 +27,16 @@ export const runningWorkflowPhase = {
   zh: (status: string, phase: string) => `${status}：${phase}`,
   en: (status: string, phase: string) => `${status}: ${phase}`,
 };
+
+export const workflowMemberCountLabels = {
+  zh: {
+    running: '执行中',
+    done: '已完成',
+    error: '执行失败',
+  },
+  en: {
+    running: 'running',
+    done: 'done',
+    error: 'failed',
+  },
+} as const;

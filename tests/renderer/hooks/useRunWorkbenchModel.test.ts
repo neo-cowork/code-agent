@@ -582,11 +582,24 @@ describe('buildWorkflowTaskRecord', () => {
       errorCount: 1,
     };
     expect(buildWorkflowTaskRecord(withFailedMember, 'en')?.steps.map(({ title }) => title)).toEqual([
-      'Running: audit', '1 running · 1 completed · 1 failed',
+      'Running: audit', '1 running · 1 done · 1 failed',
     ]);
     expect(buildWorkflowTaskRecord(withFailedMember, 'zh')?.steps.map(({ title }) => title)).toEqual([
       '执行中：audit', '1 执行中 · 1 已完成 · 1 执行失败',
     ]);
+    const largeMixed: ScriptRunSnapshot = {
+      ...snapshot,
+      agents: [
+        ...Array.from({ length: 12 }, (_, i) => ({ id: `wf-r-${i}`, label: `R${i}`, status: 'running' as const })),
+        ...Array.from({ length: 9 }, (_, i) => ({ id: `wf-d-${i}`, label: `D${i}`, status: 'done' as const })),
+        ...Array.from({ length: 3 }, (_, i) => ({ id: `wf-e-${i}`, label: `E${i}`, status: 'error' as const })),
+      ],
+      runningCount: 12,
+      doneCount: 9,
+      errorCount: 3,
+    };
+    expect(buildWorkflowTaskRecord(largeMixed, 'en')?.steps[1]?.title).toBe('12 running · 9 done · 3 failed');
+    expect(buildWorkflowTaskRecord(largeMixed, 'zh')?.steps[1]?.title).toBe('12 执行中 · 9 已完成 · 3 执行失败');
     expect(buildWorkflowTaskRecord({ ...withFailedMember, currentPhase: undefined }, 'en')?.steps[0].title).toBe('Running');
     expect(buildWorkflowTaskRecord({ ...withFailedMember, currentPhase: undefined }, 'zh')?.steps[0].title).toBe('执行中');
     expect(buildWorkflowTaskRecord({ ...withFailedMember, status: 'completed' }, 'en')?.steps[0].title).toBe('Completed');

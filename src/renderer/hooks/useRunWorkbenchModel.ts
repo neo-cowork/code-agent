@@ -13,7 +13,7 @@
 
 import { formatSessionTaskUserDenied, isSessionTaskUserDeniedDetail } from '@shared/constants/sessionCommandCenter';
 import { useMemo } from 'react';
-import { runningWorkflowPhase } from '@shared/i18n/longTaskStatus';
+import { runningWorkflowPhase, workflowMemberCountLabels } from '@shared/i18n/longTaskStatus';
 import { languages, type Language, type Translations } from '../i18n';
 import { duplicateManagedProcessRows, hasPendingActivityApproval, taskActivityIds } from '../utils/agentActivity';
 import type { SessionPermissionNeedsInputState } from '../utils/sessionNeedsInput';
@@ -194,12 +194,13 @@ export function buildWorkflowTaskRecord(snapshot: ScriptRunSnapshot | undefined,
   if (!snapshot) return null;
   const status = workflowStatusToTaskStatus(snapshot.status);
   const totals = buildWorkflowTimeline(snapshot).totals;
-  const countLabel = (count: number, state: LongTaskUiStatus) =>
-    count > 0 ? `${count} ${getLongTaskStatusLabel(state, language).toLocaleLowerCase(language)}` : null;
+  const countLabels = workflowMemberCountLabels[language];
+  const countLabel = (count: number, key: keyof typeof countLabels) =>
+    count > 0 ? `${count} ${countLabels[key]}` : null;
   const agentSummary = [
     countLabel(totals.running, 'running'),
-    countLabel(totals.done, 'completed'),
-    countLabel(totals.error, 'failed'),
+    countLabel(totals.done, 'done'),
+    countLabel(totals.error, 'error'),
   ].filter(Boolean).join(' · ');
 
   return {
