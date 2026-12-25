@@ -311,6 +311,7 @@ const SAMPLE_NODE: CanvasImageNode = {
   width: 800,
   height: 600,
   createdAt: 1,
+  createdBy: 'user',
 };
 
 const ExportErrorHarness: React.FC<{ onReady: (api: ReturnType<typeof useDesignCanvasExports>) => void }> = ({
