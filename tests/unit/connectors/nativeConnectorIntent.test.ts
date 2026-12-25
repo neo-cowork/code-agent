@@ -160,7 +160,7 @@ describe('calendar agenda questions after prior calendar use (N-FIX-ENV-ASSIST-S
         { role: 'assistant', content: '已查看。', visibility: 'rewound', toolCalls: [{ name: 'calendar' }] },
         { role: 'user', content: '看一下我日历里大后天的安排', visibility: 'rewound' },
         { role: 'user', content: '看一下我日历里大后天的安排', isMeta: true },
-        { role: 'user', content: '看一下我日历里大后天的安排', source: 'cron' },
+        { role: 'user', content: '看一下我日历里大后天的安排', source: 'automation' },
       ],
     })).toEqual([]);
   });

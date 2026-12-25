@@ -70,12 +70,17 @@ describe('calendar agenda fresh-read foreground allowlist and turn rule', () => 
   ];
 
   it.each(AGENDA_PROMPTS)('exposes read-only calendar tool and <calendar_fresh_read> rule for %s after prior calendar use (including with unrelated turn in between)', (prompt) => {
-    for (const priorMessages of [
+    const histories: ReadonlyArray<ReadonlyArray<{
+      role: 'user' | 'assistant';
+      content: string;
+      toolCalls?: ReadonlyArray<{ name: string }>;
+    }>> = [
       priorByUserIntent,
       [...priorByUserIntent, ...unrelatedTurn],
       priorByAssistantToolCall,
       [...priorByAssistantToolCall, ...unrelatedTurn],
-    ]) {
+    ];
+    for (const priorMessages of histories) {
       const face = getTextForegroundToolNamesForPrompt(prompt, undefined, undefined, priorMessages);
       expect(face).toContain('calendar');
       for (const writeTool of CALENDAR_WRITE_TOOLS) {
@@ -91,7 +96,7 @@ describe('calendar agenda fresh-read foreground allowlist and turn rule', () => 
             timestamp: idx + 1,
             role: msg.role,
             content: msg.content,
-            ...('toolCalls' in msg && msg.toolCalls
+            ...(msg.toolCalls
               ? { toolCalls: msg.toolCalls.map((call, ci) => ({ id: `tc-${idx}-${ci}`, name: call.name, arguments: {} })) }
               : {}),
           })),
