@@ -1,10 +1,11 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { Page } from 'playwright';
+import type { CDPSession, Page } from 'playwright';
 import type { ToolDefinition } from '../../../src/shared/contract';
+import type { ToolResolver } from '../../../src/host/tools/dispatch/toolResolver';
 
 const resolverState = vi.hoisted(() => ({
   definition: undefined as ToolDefinition | undefined,
-  execute: vi.fn(),
+  execute: vi.fn<ToolResolver['execute']>(),
 }));
 const loggerState = vi.hoisted(() => ({
   debug: vi.fn(),
@@ -13,14 +14,17 @@ const loggerState = vi.hoisted(() => ({
   error: vi.fn(),
 }));
 
-vi.mock('../../../src/host/tools/dispatch/toolResolver', () => ({
-  getToolResolver: () => ({
-    getDefinition: (name: string) => resolverState.definition?.name === name
-      ? resolverState.definition
-      : undefined,
+vi.mock('../../../src/host/tools/dispatch/toolResolver', () => {
+  const definitions = () => (resolverState.definition ? [resolverState.definition] : []);
+  const resolver: ToolResolver = {
+    list: () => definitions().map(({ name }) => name),
+    listDefinitions: definitions,
+    getDefinition: (name) => definitions().find((definition) => definition.name === name),
+    has: (name) => definitions().some((definition) => definition.name === name),
     execute: resolverState.execute,
-  }),
-}));
+  };
+  return { getToolResolver: () => resolver };
+});
 
 vi.mock('../../../src/host/services/infra/logger', () => ({
   logger: loggerState,
@@ -32,6 +36,7 @@ import { browserPool } from '../../../src/host/services/infra/browserPool';
 import { browserService } from '../../../src/host/services/infra/browserService';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 import { resolveToolPermissionClassification } from '../../../src/host/tools/toolPermissionClassification';
+import { browserActionTool } from '../../../src/host/tools/vision/browserAction';
 import { HostReasonCode } from '../../../src/shared/contract';
 
 const SITE = 'forms.example.test';
@@ -129,6 +134,7 @@ describe('browser submit classification on the element that really receives the 
     text?: string;
     /** A reference to another element sent along with `text`; click_text ignores it. */
     strayRef?: string;
+    straySelector?: string;
     /** Label the card must show; absent means the click stays without a card. */
     asks?: string;
     form?: 'GET' | 'POST';
@@ -190,6 +196,8 @@ describe('browser submit classification on the element that really receives the 
     { name: 'POST form that opens a mail program', html: '<form method="post" action="mailto:events@example.test"><button>Continue</button></form>', ref: 'Continue', asks: 'Continue', form: 'POST', site: 'unknown, cross-origin' },
     { name: 'POST form with an unparsable action', html: '<form method="post" action="http://["><button>Continue</button></form>', ref: 'Continue', asks: 'Continue', form: 'POST', site: 'unknown, cross-origin' },
     { name: 'click_text with a stray reference', html: `<button type="button">下一页</button>${POST_FORM}`, text: 'Continue', strayRef: '下一页', asks: 'Continue', form: 'POST' },
+    { name: 'click_text with a missing selector', html: '<button type="button" onclick="hit()">Confirm order</button>', text: 'Confirm order', straySelector: '#missing', asks: 'Confirm order' },
+    { name: 'click_text with a missing selector: GET form', html: '<form><button>Confirm order</button></form>', text: 'Confirm order', straySelector: '#missing', asks: 'Confirm order', form: 'GET' },
 
     { name: 'clickable block whose centre is an icon (selector)', html: '<div id="target" onclick="hit()" style="display:inline-block;width:300px"><svg width="300" height="40"></svg><span>确认发布</span></div>', selector: '#target', asks: '确认发布' },
     { name: 'clickable block whose centre is an icon (targetRef)', html: '<div id="target" onclick="hit()" style="display:inline-block;width:300px"><svg width="300" height="40"></svg><span>确认发布</span></div>', ref: '确认发布', asks: '确认发布' },
@@ -210,7 +218,7 @@ describe('browser submit classification on the element that really receives the 
     for (const tc of clickCases) {
       await openPage(tc.html, tc.frame);
       const params: Record<string, unknown> = tc.text
-        ? { action: 'click_text', text: tc.text, ...(tc.strayRef ? { targetRef: await snapshotRef(tc.strayRef) } : {}) }
+        ? { action: 'click_text', text: tc.text, ...(tc.strayRef ? { targetRef: await snapshotRef(tc.strayRef) } : {}), ...(tc.straySelector ? { selector: tc.straySelector } : {}) }
         : { action: 'click', ...(tc.ref ? { targetRef: await snapshotRef(tc.ref) } : { selector: tc.selector }) };
       const { result, cardLabel } = await classify(params);
       if (tc.ref) await browserService.clickTargetRef(params.targetRef, tabId);
@@ -223,6 +231,8 @@ describe('browser submit classification on the element that really receives the 
       if (!tc.asks) continue;
       const site = tc.site ?? SITE;
       expect.soft(cardLabel, `${tc.name}: card label`).toBe(tc.asks);
+      // The trace is stored with the decision, so page text belongs on the card only.
+      expect.soft(JSON.stringify(result.traceStep), `${tc.name}: stored trace`).not.toContain(tc.asks);
       if (tc.form) expect.soft(result.reason, tc.name).toContain(`Browser click submits a form (${tc.form} to ${site})`);
       else {
         expect.soft(result.traceStep?.reason, tc.name).toMatchObject({
@@ -345,6 +355,19 @@ describe('browser submit classification on the element that really receives the 
     }
   });
 
+  it('asks on Enter and releases its browser session when the page never answers', async () => {
+    await openPage(GET_FORM);
+    const detach = vi.fn(async () => undefined);
+    const spy = vi.spyOn(page.context(), 'newCDPSession')
+      .mockResolvedValue({ send: () => new Promise(() => undefined), detach } as unknown as CDPSession);
+    try {
+      expect((await classify({ action: 'press_key', key: 'Enter' })).result.decision).toBe('ask');
+      await vi.waitFor(() => expect(detach).toHaveBeenCalledTimes(1));
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
   it('asks on Enter when the focused element cannot be read, and stays quiet for relay or without a page', async () => {
     await openPage(GET_FORM);
     await page.focus('#f');
@@ -376,17 +399,10 @@ describe('browser submit classification on the element that really receives the 
     const args = ref
       ? { action: 'click', targetRef: await snapshotRef(ref), tabId }
       : { action: 'press_key', key: 'Enter', tabId };
-    resolverState.definition = {
-      name: 'browser_action',
-      description: 'surface action test tool',
-      outputSchema: { type: 'string' },
-      inputSchema: { type: 'object', properties: {} },
-      requiresPermission: true,
-      permissionLevel: 'execute',
-    };
-    resolverState.execute.mockImplementation(async () => {
-      if (ref) await browserService.clickTargetRef(args.targetRef, tabId);
-      else await browserService.pressKey('Enter', tabId);
+    resolverState.definition = browserActionTool;
+    resolverState.execute.mockImplementation(async (_name, params) => {
+      if (params.action === 'click') await browserService.clickTargetRef(params.targetRef, tabId);
+      else await browserService.pressKey(String(params.key), tabId);
       return { success: true, output: 'ok' };
     });
     const peek = vi.spyOn(browserPool, 'peek').mockReturnValue(browserService);

@@ -322,10 +322,19 @@ async function classifyBrowserComputerConsequence(
       const reason = 'The page did not respond, so Neo could not confirm whether this click submits a form.';
       return browserConsequenceDecision(entry, 'ask', reason, startedAt);
     }
-    const matchedLabel = probe.status === 'known' && !probe.isNonSubmittingControl
+    let matchedLabel = probe.status === 'known' && !probe.isNonSubmittingControl
       ? matchBrowserSubmitClickLabel(probe.visibleText, probe.ariaLabel)
         ?? probe.formButtonLabels?.find((label) => matchBrowserSubmitClickLabel(label))
       : null;
+    // click_text goes by its text; a selector or reference sent along makes the intent unclear,
+    // so the wider words used for unreadable targets still ask.
+    if (
+      probe.status === 'known' && !matchedLabel
+      && entry.action === 'click_text' && (params.selector || params.targetRef)
+      && clickArgsLookLikeSubmit(params)
+    ) {
+      matchedLabel = probe.controlLabel ?? String(params.text);
+    }
     if (probe.status === 'known' && probe.isSubmit) {
       const method = probe.method || 'GET';
       const targetHost = probe.targetHost || 'unknown';
@@ -348,7 +357,8 @@ async function classifyBrowserComputerConsequence(
     }
     if (probe.status === 'known' && matchedLabel) {
       const site = probe.pageHost?.trim() || null;
-      const reason = `Browser ${byKey ? 'key press activates' : 'click targets'} a submit/publish control ("${matchedLabel}") on ${site ?? 'a page whose host could not be confirmed'} and requires confirmation: ${entry.tool}.${entry.action}`;
+      // Stored with the decision, so the page's own text stays out of it; the card shows the label.
+      const reason = `Browser ${byKey ? 'key press activates' : 'click targets'} a submit/publish control on ${site ?? 'a page whose host could not be confirmed'} and requires confirmation: ${entry.tool}.${entry.action}`;
       onFormSubmitAsk?.(matchedLabel);
       return browserCodedAsk(
         entry,

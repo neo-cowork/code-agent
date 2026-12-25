@@ -1,7 +1,9 @@
 import type { CDPSession, ElementHandle, Page } from 'playwright';
 import type { BrowserTargetRefRegistry } from './targetRefRegistry';
 import type { BrowserTab } from './types';
+import { BROWSER_TIMEOUTS } from '../../../../shared/constants';
 import { createLogger } from '../logger';
+import { withTimeout } from '../timeoutController';
 
 const logger = createLogger('BrowserSubmitProbe');
 
@@ -412,7 +414,8 @@ async function inspectNode(
 async function withPageSession<T>(page: Page, run: (session: CDPSession) => Promise<T>): Promise<T> {
   const session = await page.context().newCDPSession(page);
   try {
-    return await run(session);
+    // Detaching also ends the calls a stuck page never answers.
+    return await withTimeout(run(session), BROWSER_TIMEOUTS.APPROVAL_SUBMIT_PROBE);
   } finally {
     await session.detach().catch((error) => logger.warn('Submit probe session did not detach', { cause: unreadable(error).cause }));
   }
