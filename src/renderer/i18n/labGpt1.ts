@@ -565,7 +565,7 @@ export const labGpt1En = {
           title: 'Turn tokens into "feelings"',
           description: 'Computers don\'t understand text directly, only numbers. This layer turns each token into a string of numbers (384 numbers) that represent its "meaning".',
           analogy: '🎨 Just like a painter uses RGB values to represent color, AI uses a string of numbers to represent the "feel" of each token',
-          simple: { one: 'Each token → {count} number', other: 'Each token → {count} numbers' },
+          simple: { one: 'Each character → {count} number', other: 'Each character → {count} numbers' },
         },
         attention: {
           title: 'Understand context',
@@ -583,7 +583,7 @@ export const labGpt1En = {
           title: 'Guess the next token',
           description: 'Based on everything seen so far, guess which token is most likely to come next. Every token gets a "likelihood score".',
           analogy: '🎯 Like a fill-in-the-blank question: guess the best next token given the context',
-          simple: { one: 'Picks the most likely one out of {count} token', other: 'Picks the most likely one out of {count} tokens' },
+          simple: { one: 'Picks the most likely one out of {count} character', other: 'Picks the most likely one out of {count} characters' },
         },
       },
       simpleLabel: 'In short',
