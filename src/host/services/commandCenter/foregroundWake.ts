@@ -1,3 +1,6 @@
+import { desktopVerification } from '../../../shared/i18n/desktopVerification';
+import { stripCardToolCallMarkup } from '../../../shared/modelMarkupStrip';
+import { normalizeBackgroundTaskReportText } from './backgroundTaskReportCleanup';
 import { findMissingRequestedOutputsOnDisk, requestedOutputs } from '../../agent/runtime/requestedOutputs';
 import { hasUserDeclinedBackground } from '../../agent/runtime/toolRunPolicy';
 import { composedDeck, pptSampleReport } from './pptSample';
@@ -725,6 +728,21 @@ export function createForegroundWake(
         return detectMessageLanguage(extractUserRequest(userRequest?.content ?? task.prompt))
           ?? resolveSessionTaskResultLocale();
       };
+      if (task.desktopVerification === 'unverified') {
+        const warning = desktopVerification[resolveSessionTaskResultLocale()].explanation;
+        const report = normalizeBackgroundTaskReportText(stripCardToolCallMarkup(task.resultDisplayText ?? task.detail ?? ''), task.workspaceScope?.primaryRoot);
+        await manager.deliverForegroundReply(sessionId, {
+          id: `session-desktop-check-${task.id}`,
+          role: 'assistant',
+          content: report?.startsWith(warning) ? report : [warning, status === 'failed' && report].filter(Boolean).join('\n\n'),
+          timestamp: Date.now(),
+          metadata: { desktopVerification: task.desktopVerification,
+            ...(task.parentTurnId ? withTurnCorrelation(undefined, task.parentTurnId) : {}) },
+        });
+        turnRan = true;
+        noticeReason = 'wake_fixed_reply';
+        return;
+      }
       if (status === 'failed' && task.browserFormInterrupted && task.browserFormReceipt && !task.leftoverPaths) {
         const content = browserFormReply[resolveFixedReplyLocale()][task.browserFormReceipt];
         await manager.deliverForegroundReply(sessionId, {

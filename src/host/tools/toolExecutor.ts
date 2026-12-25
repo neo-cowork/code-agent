@@ -82,12 +82,14 @@ import type { ConversationExecutionIntent, WorkbenchToolScope } from '../../shar
 import { isBashToolName, normalizeToolName } from './toolNames';
 import { callOpensUserQuestionCard } from '../../shared/constants/tools';
 import { SCRIPT_RUNTIME } from '../../shared/constants/scriptRuntime';
+import { INTERACTIVE_SCRIPT } from '../../shared/constants/interactiveScript';
 import { isToolDeniedByRunPolicy } from './runToolPolicy';
 import { formatRunPolicyDenial, isForegroundExcelNonReadParams } from './runPolicyBounceText';
 import { evaluateSubagentPolicyDenial, type SubagentToolPolicy } from '../agent/subagentToolRuntime';
 import { finalizeSurfaceAwareToolResult } from './artifacts/surfaceExecutionToolResultPipeline';
 import { denyUnanalyzableCommand, recordDecision, recordInToolPermissionAsk, subagentDenialTrace } from './toolExecutorDecisionTrace';
 import { checkBrowserShellDetour, checkKeptWindowShellFetch, recordBrowserShellNavigation } from './browserShellDetourGate';
+import { checkConnectorScriptBypass, trackConnectorAccess } from './connectorScriptBypassGate';
 import { checkNeoTagFileTools, checkNeoTagToolGuard, recordNeoTagFileToolResult } from './neoTagToolGuard';
 import type { PermissionMode } from '../permissions/modes';
 import {
@@ -182,6 +184,7 @@ import { parseEmbeddedParams, resolveInputPath } from './utils/resolveInputPath'
 import { definitionOrigin } from './dispatch/toolDefinitions';
 import { nestedApproval } from './nestedApproval';
 import { bindNestedTool } from './nestedToolCall';
+import { isolatedProgramTest } from './programmaticDeclaration';
 import { fileReadTracker } from './fileReadTracker';
 import { checkExternalModification } from './utils/externalModificationDetector';
 import { getFileMutationActorId } from './modules/file/fileMutationIdentity';
@@ -529,6 +532,11 @@ export interface ExecuteOptions {
   // 内部标记：本次调用由 ctx.executeTool 发起（PTC 脚本里的一次 tools.X()）。
   // 子调用不再签发 executeTool，且在权限检查后复核当前授权。
   nestedToolCall?: boolean;
+  /**
+   * The request's plan for a declared program's parent call. Issued by the engine for
+   * the outermost call only; a nested call never carries it.
+   */
+  programCall?: import('../protocol/tools').ProgramCall;
   // Subagent 执行策略 — 存在即表示这是 subagent 调用。
   // ToolExecutor 在权限决策前先过这道闸：工具白名单 + 收缩策略。
   // 策略只能收紧（deny），不能放宽：'deny' 直接拒，'ask' 继续走常规管道
@@ -707,7 +715,8 @@ export class ToolExecutor {
     options: ExecuteOptions
   ): Promise<ToolExecutionResult> {
     const invoke = async (): Promise<ToolExecutionResult> => {
-      const result = await this.executeInCorrelationContext(toolName, rawParams, options);
+      const result = await trackConnectorAccess(toolName, this.runContext?.sessionId ?? options.sessionId,
+        this.executeInCorrelationContext(toolName, rawParams, options));
       recordNeoTagFileToolResult(options.neoTag, toolName, rawParams, this.executionCwd, result);
       recordBrowserShellNavigation(this.runContext?.browserShellDetour, toolName, rawParams, result);
       return { ...result, metadata: { ...result.metadata,
@@ -764,8 +773,24 @@ export class ToolExecutor {
       : this.requestPermission;
     const requestedToolName = toolName;
     const normalizedRequestedToolName = normalizeToolName(requestedToolName);
-    if (normalizedRequestedToolName.trim().toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT) {
-      return { success: false, error: 'TOOL_DISABLED_FOR_RUN', metadata: { code: 'TOOL_DISABLED_FOR_RUN' } };
+    // A declared program runs only inside an isolated test run, only as the outermost
+    // call and only on a plan the host issued for this live call. Nothing below asks
+    // the user before this holds; a nested call never carries a plan.
+    const declaredProgram = normalizedRequestedToolName.trim().toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT;
+    if (declaredProgram) {
+      const held = options.programCall;
+      const standing = !held || held.spent() || !isolatedProgramTest() || options.nestedToolCall ? undefined
+        : held.parentCallId === options.currentToolCallId ? held.state() : undefined;
+      if (standing !== 'valid') {
+        const closed = standing === 'drift' || standing === 'revoked' ? `PROGRAM_${standing.toUpperCase()}` : 'TOOL_DISABLED_FOR_RUN';
+        return { success: false, error: closed, metadata: { code: closed } };
+      }
+      // The purpose is one short sentence for the person who decides. No schema
+      // validator enforces its length, so an overlong one is refused here, before
+      // anyone is asked.
+      if (typeof rawParams.purpose === 'string' && rawParams.purpose.length > INTERACTIVE_SCRIPT.purposeChars) {
+        return { success: false, error: 'INVALID_ARGS', metadata: { code: 'INVALID_ARGS' } };
+      }
     }
     const boundParams = this.bindRunScopedParams(
       normalizedRequestedToolName,
@@ -1155,6 +1180,8 @@ export class ToolExecutor {
       return getKeptBrowserRegistry().getParkedAlive(effectiveSessionId)?.url;
     }, this.runContext?.browserShellDetour?.userShellFetchOrigins);
     if (keptWindowDetour) return keptWindowDetour;
+    const connectorScript = await checkConnectorScriptBypass(policyToolName, params, bashWorkingDirectory, effectiveSessionId);
+    if (connectorScript) return connectorScript;
 
     // 槽隔离：默认拒读其它 CODE_AGENT_HOME / 数据目录槽。folder-trust 不管这件事。
     // 放在审批之前，避免先弹确认再硬拒；覆盖 Read/Glob/Grep/LS 这类结构化参数工具。
@@ -1761,6 +1788,8 @@ export class ToolExecutor {
       // Hook 系统（subagent/permission 事件触发）
       hookManager: options.hookManager,
       executeTool: executeNestedTool?.invoke, program: options.program,
+      // A program's child never sees its parent's plan.
+      programCall: options.nestedToolCall ? undefined : options.programCall,
       toolScope: options.toolScope,
       executionIntent: options.executionIntent,
       neoTag: options.neoTag,
@@ -3167,7 +3196,10 @@ export class ToolExecutor {
         if (executeNestedTool) settled = await executeNestedTool.finish();
       }
       if (!settled || (owner && options.abortSignal?.aborted)) {
-        rawResult = { success: false, error: 'NESTED_CALL_STOPPED' };
+        // A program's kernel commits one terminal state of its own and never returns a
+        // value while a child is unfinished. Keep that state; only an unproven success
+        // is replaced. Every other tool keeps the generic stop.
+        rawResult = declaredProgram && !rawResult.success ? rawResult : { success: false, error: 'NESTED_CALL_STOPPED' };
       }
       // Written last, over anything the program's own result claims about itself.
       const programEvidence = executeNestedTool?.evidence();

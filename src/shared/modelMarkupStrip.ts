@@ -77,8 +77,13 @@ export function splitThinkTags(
   return { content: nextContent.trim(), reasoning: nextReasoning };
 }
 
+export function stripDesktopDeclaration(text: string): string {
+  return text.includes('<!--neo-look') ? text.replace(/<!--neo-look[^\n]*?(?:-->|$)/gm, '').trim() : text;
+}
+
 /** 展示出口用：丢弃所有 think 内容（含孤儿闭标签之前的推理），不返回推理。 */
 export function stripThinkMarkup(text: string): string {
+  if (text) text = stripDesktopDeclaration(text);
   if (!text?.includes('think>')) return text;
   return splitThinkTags(text, '').content;
 }

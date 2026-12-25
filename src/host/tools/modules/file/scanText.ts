@@ -204,7 +204,12 @@ export async function scanText(req: Request, ctx: ToolContext) {
   });
   // Issued only after the source is known to be unchanged.
   return {
-    result: { ...page, source, snapshot, encoding: req.encoding, next: page.state === 'more' ? cursors.issue(binding, state) : undefined },
+    // A page without a cursor leaves the key out: an explicit undefined is not a JSON
+    // value, and a program's page is serialized under a stricter rule than a direct one.
+    result: {
+      ...page, source, snapshot, encoding: req.encoding,
+      ...(page.state === 'more' ? { next: cursors.issue(binding, state) } : {}),
+    },
     canonical, lines: state.lines,
   };
 }

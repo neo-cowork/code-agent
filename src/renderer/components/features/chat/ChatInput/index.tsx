@@ -24,6 +24,7 @@ import { IPC_DOMAINS } from '@shared/ipc';
 import { InputArea, InputAreaRef } from './InputArea';
 import { TaskNotice } from './TaskNotice';
 import { ComposerSlot, SlotEntry } from './ComposerSlot';
+import { DivisionPreview } from './DivisionPreview';
 import { InputAddMenu } from './InputAddMenu';
 import { SuggestionBar, keepRenderableSuggestions } from './SuggestionBar';
 import { ComposerCoreActions, type ComposerCoreAction } from './ComposerCoreActions';
@@ -1182,6 +1183,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     value,
     attachments,
     hasPendingCommand: Boolean(pendingCommand),
+    editingQueuedInputId,
     replayRef: pendingUploadReplayRef,
   });
 
@@ -1199,11 +1201,16 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     event?.preventDefault();
     if (editingQueuedInputId) {
       if (editSending) return;
+      if (isUploading) {
+        parkUploadSend(opts);
+        return;
+      }
       const content = (opts?.content ?? value).trim();
-      if (!content) return;
+      const nextAttachments = opts?.replayAttachments ?? attachments;
+      if (!content && nextAttachments.length === 0) return;
       try {
         const result = await ipcService.invokeDomain<{ updated: boolean }>(
-          IPC_DOMAINS.QUEUED_INPUT, 'update', { id: editingQueuedInputId, content },
+          IPC_DOMAINS.QUEUED_INPUT, 'update', { id: editingQueuedInputId, content, attachments: nextAttachments },
         );
         if (activeEdit.current !== editingQueuedInputId) return;
         if (!result.updated) return recheckEdit();
@@ -1211,6 +1218,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
         markUserDraftEdit();
         setEditingQueuedInputId(null);
         setValue('');
+        setAttachments([]);
         setQueuedInputRevision((current) => current + 1);
         inputAreaRef.current?.focus();
       } catch (error) {
@@ -1231,7 +1239,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     if (sent && notice) useToastStore.getState().removeToast(notice);
     if (sent && editNotice.current === notice) editNotice.current = null;
     return sent;
-  }, [activeEdit, editingQueuedInputId, editSending, handleSubmit, isUploading, recheckEdit, markUserDraftEdit, parkUploadSend, t.waitingInputTray.editFailed, value]);
+  }, [activeEdit, attachments, editingQueuedInputId, editSending, handleSubmit, isUploading, recheckEdit, markUserDraftEdit, parkUploadSend, t.waitingInputTray.editFailed, value]);
   // 重放入口给 effect 用 ref 拿最新闭包：重放当刻的 value / attachments / isUploading 都是最新的。
   pendingUploadReplayRef.current = (replayOpts) => {
     void submitWithRuntimeChoice(undefined, replayOpts);
@@ -1402,6 +1410,13 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
       onDragLeave={handleDragLeave}
       onDrop={(event) => { markUserDraftEdit(); handleDrop(event); }}
     >
+      <DivisionPreview sessionId={currentSessionId} scopeProjectId={scopeProjectId} disabled={!!(isProcessing || disabled || isUploading)}
+        onStarted={(goal) => {
+          addToInputHistory(goal);
+          setValue('');
+          handleDraftCleared();
+          setPendingAgentSelection(null);
+        }} />
       {deniedConnector && (
         <WorkbenchConnectorRecoverySheet capability={deniedConnector} onClose={() => setDeniedConnectorId(null)} />
       )}
@@ -1610,7 +1625,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
               || Boolean(input.envelope.context?.voiceInput)
               || Boolean(input.envelope.attachments?.length);
             setValue(input.envelope.content);
-            setAttachments([]);
+            setAttachments(input.envelope.attachments ? [...input.envelope.attachments] : []);
             setVoiceInputContext(null);
             inputAreaRef.current?.focus();
           }}
@@ -1756,7 +1771,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
             {/* pb-2(8) 不是 16 的笔误：16px 字形居中在 32px 可见盒里，44px 伪元素命中区不改布局，
                 盒底自带 8px 隐形 chrome，8+8=16 才是「图标到下边框」距离，与左轨的 16 一致。 */}
             {/* "+" 二级菜单（Codex 风格 B+）— 收纳上传附件 + 能力入口 + 交互模式 */}
-            <InputAddMenu
+            <InputAddMenu draft={value}
               onFileSelect={(files) => { markUserDraftEdit(); handleFileSelect(files); }}
               onSelectCapability={(capability) => { markUserDraftEdit(); selectWorkbenchCapabilityForCurrentTurn(capability); }}
             />

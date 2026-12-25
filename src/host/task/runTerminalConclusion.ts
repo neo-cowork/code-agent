@@ -20,6 +20,7 @@ import { CUA_READONLY_TOOLS } from '../mcp/cuaSessionLock';
 import { CUA_DRIVER_SERVER_NAME } from '../mcp/types';
 import { getBrowserComputerActionCatalogEntry } from '../../shared/utils/browserComputerActionCatalog';
 import { getTaskDeliveryFailure, hasDeliverableProgress } from './taskDeliveryVerdict';
+import { desktopConclusion } from './desktopVerification';
 import { extractTaskOutcome } from './taskOutcomeMarkerStrip';
 
 const logger = createLogger('RunTerminalConclusion');
@@ -34,6 +35,7 @@ type RunTerminalConclusionCode =
 
 export interface RunTerminalConclusion {
   status: 'completed' | 'error';
+  desktopVerification?: 'unverified';
   code?: RunTerminalConclusionCode;
   detail?: string;
 }
@@ -355,7 +357,7 @@ export function resolveRunTerminalConclusion(
     return { status: 'error', code: 'no_output' };
   }
 
-  return { status: 'completed' };
+  return { status: 'completed', ...desktopConclusion(runMessages, finalAssistant) };
 }
 
 /**

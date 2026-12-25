@@ -1,6 +1,7 @@
 import { homedir } from 'node:os';
 import type { EnvAssistNotice, EnvBlockerClass } from '../../../shared/contract/envAssist';
 import { getProviderDisplayName } from '../../../shared/constants';
+import { CONNECTOR_SCRIPT_BLOCKED_CODE } from '../../../shared/constants/envAssist';
 import { NEAR_QUOTA_RESET_MAX_MS } from '../../../shared/constants/envResume';
 import { classifyModelErrorMessage, getModelErrorStatus } from '../../../shared/modelErrorDiagnostics';
 import { hasInsufficientBalanceSignal } from '../../../shared/utils/providerError';
@@ -110,6 +111,12 @@ export function classifyEnvBlocker(input: {
     } else if (process.platform === 'darwin' && input.toolName === 'computer_use' && ['permission_denied', 'ax_unavailable'].includes(String(metadata.failureKind))) {
       blocker = 'perm_accessibility'; target = 'computer'; pane = 'accessibility';
     } else return null;
+  } else if (metadata.code === CONNECTOR_SCRIPT_BLOCKED_CODE && typeof metadata.connectorTarget === 'string') {
+    // A script stopped because its app is refused: same card as that app's connector tools.
+    const calendar = metadata.connectorTarget === 'calendar';
+    blocker = calendar ? 'perm_calendars' : 'perm_automation';
+    target = metadata.connectorTarget;
+    pane = calendar ? 'calendars' : 'automation';
   } else if (parseCuaToolName(input.toolName) !== null && classifyCuaFailure(cuaFailureText(result)) === 'permission') {
     const cuaTarget = cuaPane(cuaFailureText(result), input.cuaPermissions, input.allowGrantedCuaFallback);
     if (!cuaTarget) return null;

@@ -30,3 +30,9 @@ export const AUTOMATION_BUNDLE_IDS = {
   mail: 'com.apple.mail',
   reminders: 'com.apple.reminders',
 } as const;
+
+/** Apps whose connector refusal also stops shell scripts that control the same app. */
+export type ConnectorScriptTarget = 'mail' | 'calendar' | 'reminders';
+
+/** Machine code of a shell script refused because its app's connector access is refused. */
+export const CONNECTOR_SCRIPT_BLOCKED_CODE = 'CONNECTOR_SCRIPT_BLOCKED';

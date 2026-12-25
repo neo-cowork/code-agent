@@ -9,6 +9,7 @@ import {
 } from '../../permissions/envAssist/EnvBlockedError';
 import { isAttendedResume } from '../../permissions/envAssist/nativeToolPermission';
 import { publishEnvAssistToolNotice } from '../../permissions/envAssist/toolNotice';
+import { holdConnectorScriptRefusal } from '../../tools/connectorScriptBypassGate';
 import type { RunRegistry } from '../../runtime/runRegistry';
 import { isQuotaWaitParkableRun } from '../../runtime/quotaWaitParkability';
 import { isUserPresentForegroundTurn } from '../../tools/dispatch/toolResolver';
@@ -134,6 +135,7 @@ export async function publishToolEnvAssistNoticeOrPark(input: {
     }
     : undefined;
 
+  const keepScriptRefusal = holdConnectorScriptRefusal(input.result, input.modelResult);
   try {
     await publishEnvAssistToolNotice({
       toolName: input.toolName,
@@ -150,6 +152,7 @@ export async function publishToolEnvAssistNoticeOrPark(input: {
   } catch (error) {
     throw parking.error ?? error;
   }
+  keepScriptRefusal();
   if (parking.error) {
     parking.error.noticePublished = true;
     throw parking.error;
