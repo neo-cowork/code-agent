@@ -40,4 +40,4 @@
 
 ## 4. 高风险路径与人工审批
 
-触及根目录 `RISK-PATHS` 中任一路径（包括 `src/host/security/*`、`src/host/permissions/*`、`src/host/sandbox/*`、`src/shared/security/*`、`src/host/tools/permissionClassifier.ts`、`src/host/tools/toolExecutor.ts`、`src/renderer/components/PermissionDialog/*`、`src-tauri/permissions/*`、自动更新与 CI 门禁工作流）均判定为 `high` 风险档，必须经过独立审查与人工风险签字后方可合入。
+触及根目录 `RISK-PATHS` 中任一路径（包括 `src/host/security/*`、`src/host/permissions/*`、`src/host/sandbox/*`、`src/shared/security/*`、`src/host/tools/permissionClassifier.ts`、`src/host/tools/toolExecutor.ts`、`src/renderer/components/PermissionDialog/*`、`src-tauri/permissions/*`、自动更新、CI 门禁工作流以及 `RISK-PATHS` / `REVIEW.md` 等审查规则文件）均判定为 `high` 风险档，必须经过独立审查与人工风险签字后方可合入。

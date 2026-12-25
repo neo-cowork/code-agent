@@ -5,6 +5,7 @@ user-invocable: true
 ---
 
 Run everything from `packages/mobile` (or with `npm --prefix packages/mobile`).
+Note: `pretypecheck` / `pretest` / `prebuild` run `scripts/remote-only.mjs`, which requires an SSH session (`SSH_CONNECTION`) or `CI=true` (otherwise exits with `REMOTE_BUILD_REQUIRED`).
 
 1. Build & test:
    - `npm --prefix packages/mobile run typecheck`
