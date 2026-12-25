@@ -38,6 +38,7 @@ import { useWorkbenchCapabilityRegistry } from '../../../hooks/useWorkbenchCapab
 import { useCurrentTurnCapabilityScope } from '../../../hooks/useCurrentTurnCapabilityScope';
 import { useWorkbenchCapabilityQuickActionRunner } from '../../../hooks/useWorkbenchCapabilityQuickActionRunner';
 import {
+  buildWorkbenchMcpRegistryItem,
   getWorkbenchCapabilityBlockedState,
   type WorkbenchCapabilityRegistryItem,
 } from '../../../utils/workbenchCapabilityRegistry';
@@ -115,24 +116,28 @@ export function getCalendarCapabilityRows(
   const ready = Boolean(enabled && calendar.status?.connected && calendar.status.readiness === 'ready');
   const capabilities = new Set(calendar.status?.capabilities || []);
 
+  const readReady = ready && capabilities.has('list_events');
+  const createReady = ready && capabilities.has('create_event');
+  const updateReady = ready && capabilities.has('update_event');
+
   return [
     {
       key: 'read',
       label: copy.calendarRows.read,
-      ready: ready && capabilities.has('list_events'),
-      detail: capabilities.has('list_events') ? copy.calendarCellAvailable : copy.calendarCellUnavailable,
+      ready: readReady,
+      detail: readReady ? copy.calendarCellAvailable : copy.calendarCellUnavailable,
     },
     {
       key: 'create',
       label: copy.calendarRows.create,
-      ready: ready && capabilities.has('create_event'),
-      detail: capabilities.has('create_event') ? copy.calendarCellAvailable : copy.calendarCellUnavailable,
+      ready: createReady,
+      detail: createReady ? copy.calendarCellAvailable : copy.calendarCellUnavailable,
     },
     {
       key: 'update',
       label: copy.calendarRows.update,
-      ready: ready && capabilities.has('update_event'),
-      detail: capabilities.has('update_event') ? copy.calendarCellAvailable : copy.calendarCellUnavailable,
+      ready: updateReady,
+      detail: updateReady ? copy.calendarCellAvailable : copy.calendarCellUnavailable,
     },
   ];
 }
@@ -628,13 +633,16 @@ const TimeCapabilityPanel: React.FC = () => {
                   const displayLabel = capability.kind === 'mcp' && capability.label === capability.id
                     ? getMcpServiceName(capability.id, mcpCatalogServers, t.settings.mcp.grid)
                     : capability.label;
-                  const blockedReason = getWorkbenchCapabilityBlockedState(capability);
-                  const actions = getWorkbenchCapabilityQuickActions(capability, {
+                  const displayCapability = capability.kind === 'mcp' && displayLabel !== capability.label
+                    ? buildWorkbenchMcpRegistryItem({ ...capability, label: displayLabel })
+                    : capability;
+                  const blockedReason = getWorkbenchCapabilityBlockedState(displayCapability);
+                  const actions = getWorkbenchCapabilityQuickActions(displayCapability, {
                     includeUnselected: !capability.selected,
                   });
                   const error = actionErrors[capability.key] || null;
                   const feedback = getWorkbenchCapabilityQuickActionFeedback(
-                    capability,
+                    displayCapability,
                     completedActions[capability.key],
                   );
                   return (

@@ -2,6 +2,7 @@
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { IPC_DOMAINS } from '../../../src/shared/ipc';
 import type { ComputerSurfaceFailureKind } from '../../../src/shared/contract/desktop';
 import type { MCPServerStateSummary } from '../../../src/renderer/hooks/useMcpServerStates';
 
@@ -39,11 +40,13 @@ vi.mock('../../../src/renderer/hooks/useCurrentTurnCapabilityScope', () => ({
   useCurrentTurnCapabilityScope: () => null,
 }));
 
+const ipcMocks = vi.hoisted(() => ({
+  invokeDomain: vi.fn(async (_domain: string, _action: string, _payload?: unknown): Promise<unknown> => []),
+  on: vi.fn(() => () => undefined),
+}));
+
 vi.mock('../../../src/renderer/services/ipcService', () => ({
-  default: {
-    invokeDomain: vi.fn(async () => []),
-    on: vi.fn(() => () => undefined),
-  },
+  default: ipcMocks,
 }));
 
 vi.mock('../../../src/renderer/stores/cronStore', () => ({
@@ -69,7 +72,15 @@ import { localOpsEn, localOpsZh } from '../../../src/renderer/i18n/localOps';
 import { explainFailureKind } from '../../../src/renderer/utils/computerUseWorkbench';
 import { InputAddMenu } from '../../../src/renderer/components/features/chat/ChatInput/InputAddMenu';
 import TimeCapabilityPanel, { getCalendarCapabilityRows } from '../../../src/renderer/components/features/timeCapability/TimeCapabilityPanel';
-import { buildWorkbenchCapabilityRegistry } from '../../../src/renderer/utils/workbenchCapabilityRegistry';
+import { WorkbenchCapabilitySheetLite } from '../../../src/renderer/components/workbench/WorkbenchCapabilitySheetLite';
+import {
+  __resetWorkbenchCapabilityQuickActionStateForTests,
+  useWorkbenchCapabilityQuickActionRunner,
+} from '../../../src/renderer/hooks/useWorkbenchCapabilityQuickActionRunner';
+import {
+  buildWorkbenchCapabilityRegistry,
+  buildWorkbenchMcpRegistryItem,
+} from '../../../src/renderer/utils/workbenchCapabilityRegistry';
 
 const CJK = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]/u;
 
@@ -140,12 +151,16 @@ function seedLastActionFailure(failureKind: string): void {
 
 beforeEach(() => {
   registryServers.current = [];
+  ipcMocks.invokeDomain.mockReset();
+  ipcMocks.invokeDomain.mockResolvedValue([]);
+  __resetWorkbenchCapabilityQuickActionStateForTests();
   useAppStore.setState({ language: 'zh' });
 });
 
 afterEach(() => {
   cleanup();
   setComputerUseSnapshot(null);
+  __resetWorkbenchCapabilityQuickActionStateForTests();
   useAppStore.setState({ language: 'zh' });
 });
 
@@ -183,7 +198,7 @@ describe('Acceptance ⑤: ComputerUseContent last-action card hides internal ide
   );
 });
 
-describe('Acceptance ⑤: registered connector names and calendar cells', () => {
+describe('Acceptance ⑤: registered connector names, catalog names, action errors, and calendar cells', () => {
   const SERVER_CASES: Array<[string, string, string]> = [
     ['filesystem', '本机文件', 'Local files'],
     ['git', 'Git', 'Git'],
@@ -191,6 +206,17 @@ describe('Acceptance ⑤: registered connector names and calendar cells', () => 
     ['docker', 'Docker', 'Docker'],
     ['custom-unregistered-srv', 'custom-unregistered-srv', 'custom-unregistered-srv'],
   ];
+
+  const CATALOG_CASES: Array<[string, string, string]> = [
+    ['exa', 'Exa AI 搜索', 'Exa AI Search'],
+    ['tavily', 'Tavily 搜索', 'Tavily Search'],
+    ['github', 'GitHub', 'GitHub'],
+    ['brave-search', 'Brave 搜索', 'Brave Search'],
+    ['memory', '知识图谱记忆', 'Knowledge graph memory'],
+    ['sequential-thinking', '分步推理', 'Sequential thinking'],
+  ];
+
+  const ALL_SERVICE_CASES = [...SERVER_CASES, ...CATALOG_CASES];
 
   it.each(['zh', 'en'] as const)(
     '%s: blocked sentences use registered names for filesystem, git, sqlite, docker and raw name for unknown',
@@ -227,38 +253,141 @@ describe('Acceptance ⑤: registered connector names and calendar cells', () => 
   );
 
   it.each(['zh', 'en'] as const)(
-    '%s: TimeCapabilityPanel fix list shows registered connector names and no raw ids',
+    '%s: TimeCapabilityPanel fix list shows display names in each row heading, blocked sentence, and reconnect error for registered and catalog services',
     async (language) => {
-      useAppStore.setState({ language });
-      registryServers.current = SERVER_CASES.map(([id]) => ({
-        config: { name: id, type: 'stdio', enabled: false },
-        status: 'disconnected',
-        toolCount: 0,
-        resourceCount: 0,
-      }));
+      // Split into two batches so slice(0, 8) renders every service case
+      for (const batch of [SERVER_CASES, CATALOG_CASES]) {
+        useAppStore.setState({ language });
+        registryServers.current = batch.map(([id]) => ({
+          config: { name: id, type: 'stdio', enabled: true },
+          status: 'disconnected',
+          toolCount: 0,
+          resourceCount: 0,
+        }));
+        ipcMocks.invokeDomain.mockImplementation(async (_domain: string, action: string) => {
+          if (action === 'reconnectServer') return { success: false };
+          return [];
+        });
 
-      render(<TimeCapabilityPanel />);
-      const panel = await screen.findByTestId('time-capability-panel');
-      const text = panel.textContent ?? '';
+        render(<TimeCapabilityPanel />);
+        const panel = await screen.findByTestId('time-capability-panel');
 
-      for (const [id, zhName, enName] of SERVER_CASES) {
-        const expected = language === 'zh' ? zhName : enName;
-        expect(text, `${language}/${id}`).toContain(expected);
-        if (expected !== id) {
-          expect(text, `${language}/${id} raw leak`).not.toContain(id);
+        for (const [id, zhName, enName] of batch) {
+          const expected = language === 'zh' ? zhName : enName;
+          const headingEl = screen.getByText(expected, { exact: true });
+          const row = headingEl.closest('div.border-t') as HTMLElement;
+          expect(row, `${language}/${id} row`).toBeTruthy();
+
+          // Trigger reconnect action on this row to verify fallback error uses display name while IPC sends raw id
+          const reconnectBtn = row.querySelector('button');
+          if (reconnectBtn) {
+            await act(async () => { fireEvent.click(reconnectBtn); });
+          }
+
+          const rowText = row.textContent ?? '';
+          expect(rowText, `${language}/${id} blocked sentence`).toContain(
+            language === 'zh'
+              ? `${expected} 当前状态为 未连接，本轮不会调用。`
+              : `${expected} is not connected, so this message will not use it.`,
+          );
+          expect(rowText, `${language}/${id} reconnect error`).toContain(
+            language === 'zh' ? `${expected} 重连失败` : `Failed to reconnect ${expected}`,
+          );
+          if (expected !== id) {
+            expect(rowText.replaceAll(expected, ''), `${language}/${id} raw leak`).not.toContain(id);
+          }
+          expect(ipcMocks.invokeDomain).toHaveBeenCalledWith(IPC_DOMAINS.MCP, 'reconnectServer', { serverName: id });
         }
+        if (language === 'en') {
+          expect(panel.textContent ?? '').not.toMatch(CJK);
+        }
+        cleanup();
+        __resetWorkbenchCapabilityQuickActionStateForTests();
       }
-      if (language === 'en') {
-        expect(text).not.toMatch(CJK);
+    },
+  );
+
+  it('quick-action runner re-formats stored error message when UI language switches', async () => {
+    let latest: ReturnType<typeof useWorkbenchCapabilityQuickActionRunner> | null = null;
+    function Probe() {
+      latest = useWorkbenchCapabilityQuickActionRunner();
+      return <div data-testid="qa-err">{latest.actionErrors['mcp:exa'] ?? ''}</div>;
+    }
+
+    ipcMocks.invokeDomain.mockImplementation(async (_domain: string, action: string) => {
+      if (action === 'reconnectServer') return { success: false };
+      return [];
+    });
+
+    useAppStore.setState({ language: 'en' });
+    render(<Probe />);
+    const item = buildWorkbenchMcpRegistryItem({
+      kind: 'mcp',
+      id: 'exa',
+      label: 'exa',
+      selected: true,
+      status: 'disconnected',
+      enabled: true,
+      transport: 'stdio',
+      toolCount: 0,
+      resourceCount: 0,
+    });
+
+    await act(async () => {
+      await latest?.runQuickAction(item, { kind: 'retry_mcp', label: 'Reconnect', emphasis: 'primary' });
+    });
+    expect(screen.getByTestId('qa-err').textContent).toBe('Failed to reconnect Exa AI Search');
+
+    await act(async () => useAppStore.setState({ language: 'zh' }));
+    expect(screen.getByTestId('qa-err').textContent).toBe('Exa AI 搜索 重连失败');
+  });
+
+  it.each(['zh', 'en'] as const)(
+    '%s: WorkbenchCapabilitySheetLite shows display name for registered and catalog services',
+    (language) => {
+      useAppStore.setState({ language });
+      for (const [id, zhName, enName] of ALL_SERVICE_CASES) {
+        const expected = language === 'zh' ? zhName : enName;
+        const cap = buildWorkbenchMcpRegistryItem({
+          kind: 'mcp',
+          id,
+          label: id,
+          selected: false,
+          status: 'disconnected',
+          enabled: false,
+          transport: 'stdio',
+          toolCount: 0,
+          resourceCount: 0,
+        });
+        render(
+          <WorkbenchCapabilitySheetLite
+            isOpen
+            capability={cap}
+            runningActionKey={null}
+            onQuickAction={vi.fn(async () => undefined)}
+            onClose={vi.fn()}
+          />,
+        );
+        const dialog = screen.getByRole('dialog', { name: expected });
+        const text = dialog.textContent ?? '';
+        expect(text, `${language}/${id} blocked sentence`).toContain(
+          language === 'zh'
+            ? `${expected} 已停用，本轮不会调用。`
+            : `${expected} is turned off, so this message will not use it.`,
+        );
+        if (expected !== id) {
+          expect(text.replaceAll(expected, ''), `${language}/${id} raw leak`).not.toContain(id);
+        }
+        cleanup();
       }
     },
   );
 
   it.each(['zh', 'en'] as const)(
-    '%s: InputAddMenu "+" connectors submenu shows registered names for filesystem, git, sqlite, docker',
+    '%s: InputAddMenu "+" connectors submenu shows display names for registered and catalog services',
     async (language) => {
       useAppStore.setState({ language });
-      registryServers.current = SERVER_CASES.map(([id]) => ({
+      registryServers.current = ALL_SERVICE_CASES.map(([id]) => ({
         config: { name: id, type: 'stdio', enabled: true },
         status: 'connected',
         toolCount: 2,
@@ -281,7 +410,7 @@ describe('Acceptance ⑤: registered connector names and calendar cells', () => 
       fireEvent.click(connectorsEntry.closest('button') ?? connectorsEntry, { detail: 1 });
 
       const menuText = document.body.textContent ?? '';
-      for (const [id, zhName, enName] of SERVER_CASES) {
+      for (const [id, zhName, enName] of ALL_SERVICE_CASES) {
         const expected = language === 'zh' ? zhName : enName;
         expect(menuText, `${language}/${id}`).toContain(expected);
       }
@@ -289,8 +418,8 @@ describe('Acceptance ⑤: registered connector names and calendar cells', () => 
     },
   );
 
-  it('getCalendarCapabilityRows shows available / currently unavailable instead of raw tool ids', () => {
-    const calendar = {
+  it('getCalendarCapabilityRows respects enabled/connected/readiness and never shows raw tool ids', () => {
+    const readyCalendar = {
       inventory: { id: 'calendar', label: 'Calendar', enabled: true, platformSupported: true },
       status: {
         id: 'calendar',
@@ -301,21 +430,38 @@ describe('Acceptance ⑤: registered connector names and calendar cells', () => 
       },
     };
 
-    const zhRows = getCalendarCapabilityRows(calendar, 'zh');
-    expect(zhRows.map((r) => [r.label, r.detail])).toEqual([
-      ['读取事件', '可用'],
-      ['创建事件', '当前不可用'],
-      ['更新事件', '当前不可用'],
+    const zhRows = getCalendarCapabilityRows(readyCalendar, 'zh');
+    expect(zhRows.map((r) => [r.label, r.ready, r.detail])).toEqual([
+      ['读取事件', true, '可用'],
+      ['创建事件', false, '当前不可用'],
+      ['更新事件', false, '当前不可用'],
     ]);
 
-    const enRows = getCalendarCapabilityRows(calendar, 'en');
-    expect(enRows.map((r) => [r.label, r.detail])).toEqual([
-      ['Read events', 'Available'],
-      ['Create events', 'Currently unavailable'],
-      ['Update events', 'Currently unavailable'],
+    const enRows = getCalendarCapabilityRows(readyCalendar, 'en');
+    expect(enRows.map((r) => [r.label, r.ready, r.detail])).toEqual([
+      ['Read events', true, 'Available'],
+      ['Create events', false, 'Currently unavailable'],
+      ['Update events', false, 'Currently unavailable'],
     ]);
-    for (const row of [...zhRows, ...enRows]) {
-      expect(row.detail).not.toMatch(/list_events|create_event|update_event/);
+
+    // When connector is unauthorized/failed, full static capabilities list must still render as unavailable
+    const failedCalendar = {
+      inventory: { id: 'calendar', label: 'Calendar', enabled: true, platformSupported: true },
+      status: {
+        id: 'calendar',
+        label: 'Calendar',
+        connected: false,
+        readiness: 'failed' as const,
+        capabilities: ['list_events', 'create_event', 'update_event'],
+      },
+    };
+    for (const row of getCalendarCapabilityRows(failedCalendar, 'zh')) {
+      expect(row.ready).toBe(false);
+      expect(row.detail).toBe('当前不可用');
+    }
+    for (const row of getCalendarCapabilityRows(failedCalendar, 'en')) {
+      expect(row.ready).toBe(false);
+      expect(row.detail).toBe('Currently unavailable');
     }
   });
 });

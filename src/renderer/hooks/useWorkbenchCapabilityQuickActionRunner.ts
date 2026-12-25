@@ -1,10 +1,13 @@
 import { getConnectorDeniedRecovery } from '../utils/connectorDeniedRecovery';
-import { useCallback } from 'react';
+import { useCallback, useMemo } from 'react';
 import { create } from 'zustand';
 import { IPC_DOMAINS } from '@shared/ipc';
+import { getBuiltinMcpCatalogPayload } from '@shared/constants/mcpCatalog';
 import { useAppStore } from '../stores/appStore';
-import { defaultLanguage } from '../i18n';
+import { defaultLanguage, languages, type Language } from '../i18n';
 import { quickActionRunnerCopy } from '../i18n/timeCapabilityCopy';
+import { localizeMcpCatalog } from '../utils/catalogText';
+import { getMcpServiceName } from '../utils/getRegisteredServiceName';
 import { useComposerStore } from '../stores/composerStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { useSkillStore } from '../stores/skillStore';
@@ -20,15 +23,62 @@ import {
 const QUICK_ACTION_FEEDBACK_TTL_MS = 10_000;
 const GLOBAL_QUICK_ACTION_SESSION_KEY = '__global__';
 const EMPTY_ACTION_ERRORS = Object.freeze({}) as Record<string, string>;
+const EMPTY_ERROR_ENTRIES = Object.freeze({}) as Record<string, QuickActionErrorEntry>;
 const EMPTY_COMPLETED_ACTIONS = Object.freeze({}) as Record<string, WorkbenchQuickActionCompletion>;
+
+type QuickActionErrorEntry =
+  | { kind: 'reconnect_failed'; serverId: string }
+  | { kind: 'sign_out_failed'; serverId: string }
+  | { kind: 'not_completed' }
+  | { kind: 'action_failed' }
+  | { kind: 'host_message'; message: string };
+
+class QuickActionLocalError extends Error {
+  constructor(readonly entry: Exclude<QuickActionErrorEntry, { kind: 'host_message' }>) {
+    super(entry.kind);
+  }
+}
+
+function formatQuickActionErrorEntry(entry: QuickActionErrorEntry, language: Language): string {
+  const copy = quickActionRunnerCopy[language];
+  if (entry.kind === 'host_message') {
+    return entry.message;
+  }
+  if (entry.kind === 'not_completed') {
+    return copy.notCompleted;
+  }
+  if (entry.kind === 'action_failed') {
+    return copy.actionFailed;
+  }
+  const catalogServers = localizeMcpCatalog(getBuiltinMcpCatalogPayload(), language).servers;
+  const displayName = getMcpServiceName(entry.serverId, catalogServers, languages[language].settings.mcp.grid);
+  return entry.kind === 'reconnect_failed'
+    ? copy.reconnectFailed(displayName)
+    : copy.signOutFailed(displayName);
+}
+
+function formatQuickActionErrors(
+  entries: Record<string, QuickActionErrorEntry>,
+  language: Language,
+): Record<string, string> {
+  const keys = Object.keys(entries);
+  if (keys.length === 0) {
+    return EMPTY_ACTION_ERRORS;
+  }
+  const formatted: Record<string, string> = {};
+  for (const key of keys) {
+    formatted[key] = formatQuickActionErrorEntry(entries[key], language);
+  }
+  return formatted;
+}
 
 interface WorkbenchCapabilityQuickActionState {
   runningActionKeys: Record<string, string | null>;
-  actionErrorsBySession: Record<string, Record<string, string>>;
+  actionErrorsBySession: Record<string, Record<string, QuickActionErrorEntry>>;
   completedActionsBySession: Record<string, Record<string, WorkbenchQuickActionCompletion>>;
   setRunningActionKey: (sessionKey: string, value: string | null) => void;
   clearActionError: (sessionKey: string, capabilityKey: string) => void;
-  setActionError: (sessionKey: string, capabilityKey: string, message: string) => void;
+  setActionError: (sessionKey: string, capabilityKey: string, entry: QuickActionErrorEntry) => void;
   setCompletedAction: (
     sessionKey: string,
     capabilityKey: string,
@@ -64,12 +114,12 @@ const useWorkbenchCapabilityQuickActionState = create<WorkbenchCapabilityQuickAc
       },
     };
   }),
-  setActionError: (sessionKey, capabilityKey, message) => set((state) => ({
+  setActionError: (sessionKey, capabilityKey, entry) => set((state) => ({
     actionErrorsBySession: {
       ...state.actionErrorsBySession,
       [sessionKey]: {
         ...(state.actionErrorsBySession[sessionKey] || {}),
-        [capabilityKey]: message,
+        [capabilityKey]: entry,
       },
     },
   })),
@@ -141,9 +191,10 @@ export function __getWorkbenchCapabilityQuickActionSessionStateForTests(
 ): Pick<WorkbenchCapabilityQuickActionRunner, 'runningActionKey' | 'actionErrors' | 'completedActions'> {
   const sessionKey = getQuickActionSessionKey(sessionId);
   const state = useWorkbenchCapabilityQuickActionState.getState();
+  const language = useAppStore.getState?.()?.language ?? defaultLanguage;
   return {
     runningActionKey: state.runningActionKeys[sessionKey] ?? null,
-    actionErrors: state.actionErrorsBySession[sessionKey] ?? {},
+    actionErrors: formatQuickActionErrors(state.actionErrorsBySession[sessionKey] ?? EMPTY_ERROR_ENTRIES, language),
     completedActions: state.completedActionsBySession[sessionKey] ?? {},
   };
 }
@@ -168,7 +219,11 @@ export function useWorkbenchCapabilityQuickActionRunner(): WorkbenchCapabilityQu
   const language = useAppStore((state) => state.language) ?? defaultLanguage;
   const sessionKey = getQuickActionSessionKey(currentSessionId);
   const runningActionKey = useWorkbenchCapabilityQuickActionState((state) => state.runningActionKeys[sessionKey] ?? null);
-  const actionErrors = useWorkbenchCapabilityQuickActionState((state) => state.actionErrorsBySession[sessionKey] ?? EMPTY_ACTION_ERRORS);
+  const rawActionErrors = useWorkbenchCapabilityQuickActionState((state) => state.actionErrorsBySession[sessionKey] ?? EMPTY_ERROR_ENTRIES);
+  const actionErrors = useMemo(
+    () => formatQuickActionErrors(rawActionErrors, language),
+    [language, rawActionErrors],
+  );
   const completedActions = useWorkbenchCapabilityQuickActionState((state) => state.completedActionsBySession[sessionKey] ?? EMPTY_COMPLETED_ACTIONS);
 
   const runQuickAction = useCallback(async (
@@ -192,7 +247,6 @@ export function useWorkbenchCapabilityQuickActionRunner(): WorkbenchCapabilityQu
     }
 
     try {
-      const runnerCopy = quickActionRunnerCopy[language];
       const completed = await runWorkbenchCapabilityQuickAction(capability, action, {
         mountSkill,
         openSettingsTab,
@@ -203,7 +257,10 @@ export function useWorkbenchCapabilityQuickActionRunner(): WorkbenchCapabilityQu
             { serverName },
           );
           if (!result?.success) {
-            throw new Error(result?.error || runnerCopy.reconnectFailed(serverName));
+            if (result?.error) {
+              throw new Error(result.error);
+            }
+            throw new QuickActionLocalError({ kind: 'reconnect_failed', serverId: serverName });
           }
           return true;
         },
@@ -214,7 +271,10 @@ export function useWorkbenchCapabilityQuickActionRunner(): WorkbenchCapabilityQu
             { serverName },
           );
           if (!result?.success) {
-            throw new Error(result?.error || runnerCopy.signOutFailed(serverName));
+            if (result?.error) {
+              throw new Error(result.error);
+            }
+            throw new QuickActionLocalError({ kind: 'sign_out_failed', serverId: serverName });
           }
           return true;
         },
@@ -256,7 +316,7 @@ export function useWorkbenchCapabilityQuickActionRunner(): WorkbenchCapabilityQu
       if (!completed) {
         useWorkbenchCapabilityQuickActionState
           .getState()
-          .setActionError(nextSessionKey, capability.key, runnerCopy.notCompleted);
+          .setActionError(nextSessionKey, capability.key, { kind: 'not_completed' });
         return;
       }
 
@@ -268,10 +328,14 @@ export function useWorkbenchCapabilityQuickActionRunner(): WorkbenchCapabilityQu
         });
       scheduleCompletionClear(nextSessionKey, capability.key);
     } catch (error) {
-      const message = error instanceof Error ? error.message : quickActionRunnerCopy[language].actionFailed;
+      const entry: QuickActionErrorEntry = error instanceof QuickActionLocalError
+        ? error.entry
+        : error instanceof Error && error.message
+          ? { kind: 'host_message', message: error.message }
+          : { kind: 'action_failed' };
       useWorkbenchCapabilityQuickActionState
         .getState()
-        .setActionError(nextSessionKey, capability.key, message);
+        .setActionError(nextSessionKey, capability.key, entry);
       return;
     } finally {
       useWorkbenchCapabilityQuickActionState
@@ -279,7 +343,7 @@ export function useWorkbenchCapabilityQuickActionRunner(): WorkbenchCapabilityQu
         .setRunningActionKey(nextSessionKey, null);
     }
     onCompleted?.();
-  }, [currentSessionId, language, mountSkill, openSettingsTab, selectedConnectorIds, setSelectedConnectorIds]);
+  }, [currentSessionId, mountSkill, openSettingsTab, selectedConnectorIds, setSelectedConnectorIds]);
 
   return {
     runningActionKey,

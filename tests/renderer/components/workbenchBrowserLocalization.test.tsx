@@ -17,8 +17,16 @@ const nativeMocks = vi.hoisted(() => ({
   getFrontmostDesktopContext: vi.fn(async () => null),
   listRecentNativeDesktopEvents: vi.fn(async () => []),
   getComputerSurfaceState: vi.fn<() => Promise<ComputerSurfaceState | null>>(async () => null),
-  openNativeDesktopSystemSettings: vi.fn(async () => undefined),
-  startNativeDesktopCollector: vi.fn(async () => ({ running: true })),
+  openNativeDesktopSystemSettings: vi.fn(async () => true),
+  startNativeDesktopCollector: vi.fn<() => Promise<NativeDesktopCollectorStatus>>(async () => ({
+    running: true,
+    phase: 'phase-2',
+    intervalSecs: 30,
+    captureScreenshots: true,
+    dedupeWindowSecs: 60,
+    maxRecentEvents: 50,
+    totalEventsWritten: 0,
+  })),
 }));
 
 const ipcMocks = vi.hoisted(() => ({
@@ -28,6 +36,17 @@ const ipcMocks = vi.hoisted(() => ({
     }
     if (action === 'listBrowserProfiles') {
       return [];
+    }
+    if (action === 'startBrowserRelay') {
+      return {
+        enabled: true,
+        status: 'listening',
+        requiresExplicitAuthorization: true,
+        reason: 'Waiting for the Chrome extension to connect.',
+        port: 23001,
+        connectedTabCount: 0,
+        attachedTabCount: 0,
+      };
     }
     return {};
   }),
