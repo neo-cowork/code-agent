@@ -160,16 +160,24 @@ function PermissionEnvAssistCard({ notice }: { notice: EnvAssistNotice }): React
               : notice.sentenceKey === 'env.sentence.loginExpired' ? interpolate(t.env.login.expired, { name: loginName })
               : notice.sentenceKey === 'env.sentence.loginExpiredRetry' ? interpolate(t.env.login.expiredRetry, { name: loginName }) : ''
     : rawSentence.includes('{percent}') ? rawSentence.replace('{percent}', formatPercent(notice)) : rawSentence);
-  const parked = useEnvCardResumesAutomatically(notice) && !isLogin && !modelCopy && Boolean(sentence);
+  const deniedNative = notice.sentenceKey === 'env.sentence.calendarDenied'
+    || notice.sentenceKey === 'env.sentence.mailDenied' || notice.sentenceKey === 'env.sentence.remindersDenied';
+  const parked = useEnvCardResumesAutomatically(notice) && !isLogin && !modelCopy && Boolean(sentence)
+    && !(deniedNative && !notice.parkedToolCallId);
   const autoResumeSuffix = !parked
     ? ''
     : isRuntime
       ? (notice.phase === 'fixing' ? t.env.autoResumeRuntime : '')
       : (notice.phase !== 'resolved' ? t.env.autoResume : '');
+  const resumeSuffix = autoResumeSuffix || (deniedNative && !parked && sentence
+    ? (notice.phase === 'resolved' ? (notice.parkedToolCallId ? '' : t.env.askAgain) : t.env.askAgainAfterAllowing) : '');
   const helperScreenRestartHint = notice.target?.id === 'helperScreen' && notice.phase !== 'resolved'
     ? t.env.helperScreenRestartHint
     : '';
-  const label = modelCopy?.label ?? (isLogin
+  // History can still carry the old Allow label on a button that only opens Settings.
+  const settingsAction = notice.action?.kind === 'open_settings_pane' && notice.action.payload && 'pane' in notice.action.payload
+    && (notice.action.payload.pane === 'automation' || notice.action.payload.pane === 'calendars');
+  const label = modelCopy?.label ?? (settingsAction ? t.env.allow.openSettings : isLogin
     ? notice.phase === 'unconfirmed' && notice.action?.labelKey === 'env.retry.loginExpired'
       ? t.env.login.tryAgain
       : notice.action?.labelKey === 'env.allow.loginExpired' ? t.env.login.signInAgain : ''
@@ -184,7 +192,7 @@ function PermissionEnvAssistCard({ notice }: { notice: EnvAssistNotice }): React
       if (result.notice) useEnvAssistStore.getState().report(result.notice);
       if (request.actionKind === 'open_app_settings' && result.status === 'opened') {
         useAppStore.getState().openSettingsTab('model');
-      } else if (!isLogin && !isRuntime && !modelCopy && result.status !== 'opened') setAvailable(false);
+      } else if (!isLogin && !isRuntime && !modelCopy && result.status !== 'opened' && !result.notice?.action) setAvailable(false);
     } catch { if (!isLogin && !isRuntime && !modelCopy) setAvailable(false); }
     finally { setBusy(false); }
   };
@@ -204,7 +212,7 @@ function PermissionEnvAssistCard({ notice }: { notice: EnvAssistNotice }): React
   };
   return (
     <div data-testid="env-assist-card" data-notice-id={notice.id} className="my-2 rounded-lg border border-border-strong bg-void p-3 text-sm text-text-primary">
-      <p>{autoResumeSuffix ? `${sentence}${autoResumeSuffix}` : sentence}</p>
+      <p>{sentence}{resumeSuffix}</p>
       {helperScreenRestartHint && <p className="mt-1 text-xs text-text-secondary">{helperScreenRestartHint}</p>}
       {notice.progress && <progress className="mt-2 w-full" max={100} value={notice.progress.percent} />}
       {canShowButton && label && (
