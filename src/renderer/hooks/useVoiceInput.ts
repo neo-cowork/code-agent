@@ -7,6 +7,7 @@ import { useState, useRef, useCallback, useEffect } from 'react';
 import { IPC_DOMAINS } from '@shared/ipc';
 import type {
   AppSettings,
+  SpeechFailureDetail,
   SpeechInputSettings,
   SpeechMissingComponent,
   SpeechMissingCredential,
@@ -84,7 +85,9 @@ export interface UseVoiceInputReturn {
   localFailureCode?: VoiceInputFailureCode;
   /** 本机识别缺的那一件（host 结构化字段，和 errorCode 一起设置、一起清空） */
   missingComponent: SpeechMissingComponent | null;
-  missingCredential?: SpeechTranscribeResult['missingCredential'];
+  missingCredential?: SpeechMissingCredential;
+  /** 服务端已知失败的结构化原因（文案和分类都按它，不看原文） */
+  hostFailure?: SpeechFailureDetail;
   /** 最近一次转写结果 */
   lastResult: SpeechTranscribeResult | null;
   /** 当前输入音量，0-1 */
@@ -557,11 +560,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
           message.missingCredential === 'dashscope' || message.missingCredential === 'groq'
             ? message.missingCredential
             : undefined;
-        // Stream upstream errors without missingCredential are network/service failures, not missing credentials.
-        const code = message.code === 'SPEECH_NO_CHANNEL' && !credential && message.message
-          ? VOICE_INPUT_NETWORK_ERROR_CODE
-          : (message.code || 'SPEECH_NO_CHANNEL');
-        failStream(message.message || localFailure('streamRecognitionFailed'), code, credential);
+        failStream(message.message || localFailure('streamRecognitionFailed'), message.code || 'SPEECH_NO_CHANNEL', credential);
       }
     };
 
@@ -835,10 +834,12 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
   }, [status, start, stop]);
 
   const activeMissingCredential = errorCode === 'SPEECH_NO_CHANNEL' ? missingCredential : undefined;
+  // lastResult 在每次新录音、重试和 clearError 时清空，所以它带的原因码只属于当前这条服务端报错。
+  const hostFailure = typeof error === 'string' && lastResult?.success === false ? lastResult.failure : undefined;
   const resolvedError = error
     ? typeof error === 'object'
       ? t.voiceInputFailures[error.local]
-      : (resolveHostSpeechErrorMessage(errorCode, activeMissingCredential, settings.mode, t) ?? error)
+      : (resolveHostSpeechErrorMessage(errorCode, activeMissingCredential, settings.mode, t, hostFailure) ?? error)
     : null;
 
   return {
@@ -858,6 +859,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     localFailureCode: error && typeof error === 'object' ? error.local : undefined,
     missingComponent,
     missingCredential: activeMissingCredential,
+    hostFailure,
     lastResult,
     inputLevel,
     partialText,

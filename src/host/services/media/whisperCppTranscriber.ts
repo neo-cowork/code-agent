@@ -7,7 +7,7 @@ import * as path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { WHISPER_DEFAULT_MODEL } from '@shared/constants/voice';
-import type { SpeechMissingComponent } from '@shared/contract/speech';
+import type { SpeechFailureDetail, SpeechMissingComponent } from '@shared/contract/speech';
 import { findWhisperBinary as findSharedWhisperBinary, findWhisperModel, whisperLanguageArgs } from './whisperBinary';
 
 const execFileAsync = promisify(execFile);
@@ -23,7 +23,6 @@ export const LOCAL_SPEECH_CONFIG = {
 
 export type LocalSpeechErrorCode =
   | 'ABORTED'
-  | 'AUDIO_CONVERT_FAILED'
   | 'EMPTY_RESULT'
   | 'FS_ERROR'
   | 'INVALID_ARGS'
@@ -36,16 +35,19 @@ export class LocalSpeechTranscriptionError extends Error {
   readonly code: LocalSpeechErrorCode;
   /** 本机缺件时指明缺哪一件；message 只是给日志看的短英文，不含命令、链接和路径。 */
   readonly missingComponent?: SpeechMissingComponent;
+  /** 已知失败的稳定原因码与占位符：界面按它取文案，message 原文不变。 */
+  readonly failure?: SpeechFailureDetail;
 
   constructor(
     code: LocalSpeechErrorCode,
     message: string,
-    options?: ErrorOptions & { missingComponent?: SpeechMissingComponent },
+    options?: ErrorOptions & { missingComponent?: SpeechMissingComponent; failure?: SpeechFailureDetail },
   ) {
     super(message, options);
     this.name = 'LocalSpeechTranscriptionError';
     this.code = code;
     if (options?.missingComponent) this.missingComponent = options.missingComponent;
+    if (options?.failure) this.failure = options.failure;
   }
 }
 
@@ -140,7 +142,10 @@ async function convertToWav(
         missingComponent: 'ffmpeg',
       });
     }
-    throw new LocalSpeechTranscriptionError('AUDIO_CONVERT_FAILED', `音频转换失败: ${message}`, { cause: error });
+    throw new LocalSpeechTranscriptionError('UNKNOWN', `音频转换失败: ${message}`, {
+      cause: error,
+      failure: { reason: 'audioConvertFailed', params: { detail: message } },
+    });
   }
 }
 
@@ -185,14 +190,18 @@ export async function transcribeWithWhisperCpp(
   }
 
   if (!fs.existsSync(filePath)) {
-    throw new LocalSpeechTranscriptionError('FS_ERROR', `文件不存在: ${filePath}`);
+    throw new LocalSpeechTranscriptionError('FS_ERROR', `文件不存在: ${filePath}`, {
+      failure: { reason: 'audioFileMissing', params: { path: filePath } },
+    });
   }
 
   const ext = path.extname(filePath).toLowerCase();
   if (!LOCAL_SPEECH_CONFIG.SUPPORTED_FORMATS.includes(ext as typeof LOCAL_SPEECH_CONFIG.SUPPORTED_FORMATS[number])) {
+    const supported = LOCAL_SPEECH_CONFIG.SUPPORTED_FORMATS.join(', ');
     throw new LocalSpeechTranscriptionError(
       'INVALID_ARGS',
-      `不支持的音频格式: ${ext}。支持: ${LOCAL_SPEECH_CONFIG.SUPPORTED_FORMATS.join(', ')}`,
+      `不支持的音频格式: ${ext}。支持: ${supported}`,
+      { failure: { reason: 'audioFormatUnsupported', params: { ext, supported } } },
     );
   }
 
@@ -257,7 +266,9 @@ export async function transcribeWithWhisperCpp(
 
     const text = parseWhisperOutput(stdout, outputFormat);
     if (!text) {
-      throw new LocalSpeechTranscriptionError('EMPTY_RESULT', '转写结果为空，可能音频中没有可识别的语音内容。');
+      throw new LocalSpeechTranscriptionError('EMPTY_RESULT', '转写结果为空，可能音频中没有可识别的语音内容。', {
+        failure: { reason: 'transcriptEmpty' },
+      });
     }
 
     return {
@@ -282,7 +293,7 @@ export async function transcribeWithWhisperCpp(
       throw new LocalSpeechTranscriptionError(
         'TIMEOUT',
         `转写超时（超过 ${LOCAL_SPEECH_CONFIG.TIMEOUT_MS / 1000} 秒）。可尝试：\n- 使用更小的模型（如 base 或 small）\n- 增加线程数\n- 分割长音频`,
-        { cause: error },
+        { cause: error, failure: { reason: 'timeout', params: { seconds: LOCAL_SPEECH_CONFIG.TIMEOUT_MS / 1000 } } },
       );
     }
     const errMsg = error instanceof Error ? error.message : String(error);

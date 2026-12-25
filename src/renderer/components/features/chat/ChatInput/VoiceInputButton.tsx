@@ -119,6 +119,7 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
     localFailureCode,
     missingComponent,
     missingCredential,
+    hostFailure,
     silenceWarning,
   } = voice;
 
@@ -126,7 +127,7 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
   const isTranscribing = status === 'transcribing';
   // 错误分类（现象 8）：host 会把 TLS/网络失败也塞进 SPEECH_NO_CHANNEL，
   // 不能按 code 直接给「去设置」。分类细则见 utils/voiceInputError。
-  const errorKind = classifyVoiceInputError(errorCode, error, missingComponent, missingCredential, localFailureCode);
+  const errorKind = classifyVoiceInputError(errorCode, error, missingComponent, missingCredential, localFailureCode, hostFailure?.reason);
   const browserMicBlocked = errorKind === 'mic-permission' && !isNativeDesktopAvailable();
   const effectiveSettings = settings ?? DEFAULT_SPEECH_INPUT_SETTINGS;
   // 桌面采集页的「一键准备」只会下载默认模型；这次转写用的就是 settings.localModel（hook 原样传给 host）。
@@ -153,7 +154,7 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
             : preparableCopy.lead;
   // 主文案只放本地化人话；裸英文技术串只留在 tooltip（title），不占主文案。
   // 英文界面下绝不把未知原始报错里的中文放进错误卡或按钮 title。
-  const knownHostError = resolveHostSpeechErrorMessage(errorCode, missingCredential, effectiveSettings.mode, t);
+  const knownHostError = resolveHostSpeechErrorMessage(errorCode, missingCredential, effectiveSettings.mode, t, hostFailure);
   const safeRawError = error && (language !== 'en' || !containsCjk(error)) ? error : null;
   const configError = knownHostError ?? safeRawError ?? v.genericError;
   const displayError =

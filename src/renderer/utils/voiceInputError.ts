@@ -16,6 +16,8 @@
 
 import type { Translations } from '../i18n';
 import type {
+  SpeechFailureDetail,
+  SpeechFailureReason,
   SpeechMissingComponent,
   SpeechMissingCredential,
   SpeechTranscriptionMode,
@@ -44,36 +46,39 @@ const localKinds: Record<VoiceInputFailureCode, VoiceInputErrorKind> = {
   streamNotReady: 'network',
 };
 
-const KNOWN_HOST_SPEECH_UNKNOWN_CODES = new Set([
-  'EMPTY_RESULT',
-  'HALLUCINATION',
-  'DISABLED',
-  'AUDIO_TOO_LARGE',
-  'AUDIO_TOO_SHORT',
-  'INVALID_ARGS',
-  'SEGMENT_FAILED',
-  'FS_ERROR',
-  'TIMEOUT',
-  'AUDIO_CONVERT_FAILED',
-  'ABORTED',
-]);
-
 const CJK_RE = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
 
+/** 只用来拦未知原始报错：英文界面不许把它的中文放进错误卡或按钮 title。已知失败一律走结构化字段。 */
 export function containsCjk(message: string): boolean {
   return CJK_RE.test(message);
 }
 
-/** 含 CJK 视为本地化人话，仅保留给未带结构化码的旧路径/未知平台错误兜底。 */
+/** 含 CJK 视为本地化人话，仅保留给不带结构化字段的未知平台错误兜底。 */
 function isLocalizedMessage(message: string): boolean {
   return containsCjk(message);
 }
 
+function hostFailureTemplate(reason: SpeechFailureReason, t: Translations): string {
+  switch (reason) {
+    case 'disabled':
+      return t.voiceInputFailures.disabled;
+    case 'audioTooShort':
+      return t.voiceInputFailures.recordingTooShort;
+    default:
+      return t.hostSpeechErrors[reason];
+  }
+}
+
+/**
+ * 已知服务端语音失败 → 界面语言文案；未知的返回 null，由调用方走原始报错兜底。
+ * 占位符用函数替换：底层原因是原始报错串，不能让其中的 `$` 被当成替换序列。
+ */
 export function resolveHostSpeechErrorMessage(
   errorCode: string | null,
   missingCredential: SpeechMissingCredential | undefined,
   mode: SpeechTranscriptionMode,
   t: Translations,
+  failure?: SpeechFailureDetail,
 ): string | null {
   if (errorCode === 'SPEECH_NO_CHANNEL') {
     if (missingCredential === 'dashscope') return t.hostSpeechErrors.missingDashscopeKey;
@@ -83,32 +88,11 @@ export function resolveHostSpeechErrorMessage(
         : t.voiceInputButton.localUnavailableMissingGroqKey;
     }
   }
-  switch (errorCode) {
-    case 'EMPTY_RESULT':
-      return t.hostSpeechErrors.emptyResult;
-    case 'HALLUCINATION':
-      return t.hostSpeechErrors.hallucination;
-    case 'DISABLED':
-      return t.voiceInputFailures.disabled;
-    case 'AUDIO_TOO_LARGE':
-      return t.hostSpeechErrors.audioTooLarge;
-    case 'AUDIO_TOO_SHORT':
-      return t.voiceInputFailures.recordingTooShort;
-    case 'INVALID_ARGS':
-      return t.hostSpeechErrors.invalidArgs;
-    case 'SEGMENT_FAILED':
-      return t.hostSpeechErrors.segmentFailed;
-    case 'FS_ERROR':
-      return t.hostSpeechErrors.audioFileMissing;
-    case 'TIMEOUT':
-      return t.hostSpeechErrors.timeout;
-    case 'AUDIO_CONVERT_FAILED':
-      return t.hostSpeechErrors.audioConvertFailed;
-    case 'ABORTED':
-      return t.hostSpeechErrors.aborted;
-    default:
-      return null;
-  }
+  if (!failure) return null;
+  const params = failure.params ?? {};
+  return hostFailureTemplate(failure.reason, t).replace(/\{(\w+)\}/g, (placeholder, key: string) => (
+    Object.hasOwn(params, key) ? String(params[key]) : placeholder
+  ));
 }
 
 export function classifyVoiceInputError(
@@ -117,6 +101,7 @@ export function classifyVoiceInputError(
   missingComponent: SpeechMissingComponent | null,
   missingCredential?: SpeechMissingCredential,
   localFailureCode?: VoiceInputFailureCode,
+  hostFailureReason?: SpeechFailureReason,
 ): VoiceInputErrorKind {
   if (errorCode === 'MICROPHONE_PERMISSION_DENIED') return 'mic-permission';
   if (missingComponent) return 'local-setup';
@@ -125,6 +110,8 @@ export function classifyVoiceInputError(
   if ((missingCredential === 'groq' || missingCredential === 'dashscope') && errorCode === 'SPEECH_NO_CHANNEL') {
     return 'config';
   }
+  // 服务端给了稳定原因码的失败都不是配置或网络问题：通用文案 + 重试，和改动前的中文结果一致。
+  if (hostFailureReason) return 'unknown';
   if (localFailureCode) {
     // A host code still takes precedence if it came with a missing message.
     if (localFailureCode === 'transcriptionFailed' || localFailureCode === 'streamRecognitionFailed') {
@@ -132,9 +119,9 @@ export function classifyVoiceInputError(
     }
     return localKinds[localFailureCode];
   }
-  if (errorCode && KNOWN_HOST_SPEECH_UNKNOWN_CODES.has(errorCode)) return 'unknown';
   if (errorCode === 'SPEECH_NO_CHANNEL') {
-    // host 复用了这个 code：未带 missingCredential 的裸平台错误串（TLS/socket 之类）按网络失败处理。
+    // host 复用了这个 code：本地化消息才是真「没有可用通道」，
+    // 裸平台错误串（TLS/socket 之类）按网络失败处理。
     return message !== null && isLocalizedMessage(message) ? 'config' : 'network';
   }
   // 默认档：裸英文技术串按网络失败给文案，其余一律 unknown（通用文案 + 重试）。

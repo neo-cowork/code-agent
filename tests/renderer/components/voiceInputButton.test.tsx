@@ -250,35 +250,42 @@ describe('VoiceInputButton', () => {
     }
   });
 
+  const timeoutZh = '转写超时（超过 300 秒）。可尝试：\n- 使用更小的模型（如 base 或 small）\n- 增加线程数\n- 分割长音频';
   it.each([
-    ['EMPTY_RESULT', '未识别到语音内容', 'No speech was detected'],
-    ['HALLUCINATION', '未识别到有效语音，请重新说话', 'No clear speech was recognized. Please try speaking again.'],
-    ['DISABLED', '语音输入已关闭', 'Voice input is turned off'],
-    ['AUDIO_TOO_LARGE', '音频文件过大（最大 50MB）', 'Audio file is too large (max 50 MB)'],
-    ['AUDIO_TOO_SHORT', '录音时间太短，请说话后再松手', 'The recording was too short. Speak before releasing the button.'],
-    ['INVALID_ARGS', '未提供音频数据', 'Invalid or unsupported audio data'],
-    ['SEGMENT_FAILED', '长语音分段失败: exit 1', 'Could not split the long recording'],
-    ['FS_ERROR', '文件不存在: /tmp/a.wav', 'Audio file is unavailable'],
-    ['TIMEOUT', '转写超时（超过 300 秒）。', 'Speech transcription timed out. Please try again.'],
-    ['AUDIO_CONVERT_FAILED', '音频转换失败: exit 1', 'Could not convert the audio'],
-  ] as const)('host error %s localizes button title in English with zero CJK', async (errorCode, rawZh, expectedEnTitle) => {
+    ['EMPTY_RESULT', '未识别到语音内容', { reason: 'noSpeech' }, 'No speech was detected'],
+    ['HALLUCINATION', '未识别到有效语音，请重新说话', { reason: 'hallucination' }, 'No clear speech was recognized. Please try speaking again.'],
+    ['DISABLED', '语音输入已关闭', { reason: 'disabled' }, 'Voice input is turned off'],
+    ['AUDIO_TOO_LARGE', '音频文件过大（最大 50MB）', { reason: 'audioTooLarge' }, 'Audio file is too large (max 50 MB)'],
+    ['AUDIO_TOO_SHORT', '录音时间太短，请说话后再松手', { reason: 'audioTooShort' }, 'The recording was too short. Speak before releasing the button.'],
+    ['INVALID_ARGS', '未提供音频数据', { reason: 'audioDataMissing' }, 'No audio data was provided'],
+    ['INVALID_ARGS', '不支持的音频格式: .xyz。支持: .wav, .mp3', { reason: 'audioFormatUnsupported', params: { ext: '.xyz', supported: '.wav, .mp3' } }, 'Unsupported audio format: .xyz. Supported: .wav, .mp3'],
+    ['SEGMENT_FAILED', '长语音分段失败: exit 1', { reason: 'segmentFailed', params: { detail: 'exit 1' } }, 'Could not split the long recording'],
+    ['EMPTY_RESULT', '长语音分段结果为空。', { reason: 'segmentsEmpty' }, 'Splitting the long recording produced no audio'],
+    ['EMPTY_RESULT', '转写结果为空，可能音频中没有可识别的语音内容。', { reason: 'transcriptEmpty' }, 'The transcript is empty. The audio may not contain recognizable speech.'],
+    ['FS_ERROR', '文件不存在: /tmp/a.wav', { reason: 'audioFileMissing', params: { path: '/tmp/a.wav' } }, 'The audio file could not be found'],
+    ['TIMEOUT', timeoutZh, { reason: 'timeout', params: { seconds: 300 } }, 'Transcription timed out (over 300 seconds). Try a smaller model, more threads, or a shorter recording.'],
+    ['UNKNOWN', '音频转换失败: exit 1', { reason: 'audioConvertFailed', params: { detail: 'exit 1' } }, 'Could not convert the audio'],
+  ] as const)('host error %s "%s": English title has zero CJK, Chinese title is the host text byte for byte', async (errorCode, hostZh, hostFailure, expectedEnTitle) => {
     const { useAppStore } = await import('../../../src/renderer/stores/appStore');
     const cjk = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
     try {
+      // The hook still hands over the host's Chinese text; the button must not print it in English.
+      setHookState({ status: 'error', error: hostZh, errorCode, hostFailure, canRetry: false });
+
       useAppStore.getState().setLanguage('en');
-      setHookState({
-        status: 'error',
-        error: rawZh,
-        errorCode,
-        canRetry: false,
-      });
       const enView = render(<VoiceInputButton voice={voiceState} />);
-      const enHtml = enView.container.innerHTML;
-      expect(enHtml).toContain(`title="Error: ${expectedEnTitle}"`);
-      expect(enHtml).toContain('Voice to text failed — please retry');
-      expect(enHtml).toContain('Retry');
-      expect(enHtml).not.toMatch(cjk);
+      expect(enView.getByRole('button', { name: 'Voice to text' }).getAttribute('title')).toBe(`Error: ${expectedEnTitle}`);
+      expect(enView.container.textContent).toContain('Voice to text failed — please retry');
+      expect(enView.getByRole('button', { name: 'Retry' })).toBeTruthy();
+      expect(enView.container.innerHTML).not.toMatch(cjk);
       enView.unmount();
+
+      useAppStore.getState().setLanguage('zh');
+      const zhView = render(<VoiceInputButton voice={voiceState} />);
+      expect(zhView.getByRole('button', { name: '语音转文字' }).getAttribute('title')).toBe(`错误: ${hostZh}`);
+      expect(zhView.container.textContent).toContain('语音转文字失败，请重试');
+      expect(zhView.getByRole('button', { name: '重试' })).toBeTruthy();
+      zhView.unmount();
     } finally {
       useAppStore.getState().setLanguage('zh');
     }
