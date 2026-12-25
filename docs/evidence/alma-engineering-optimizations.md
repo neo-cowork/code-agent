@@ -29,6 +29,7 @@
 - `src/host/context/compactModel.ts`：保留 `origin/main` 的 `outputLimit`（`resolveModelMaxOutputTokens` / `RETRY_MAX_TOKENS`）计算，并保留 Stream D 的 `signal?.aborted` 前置中断检查与 `signal` 透传。
 - `src/host/context/compactionService.ts`：保留 `origin/main` 的 `outputLimit` 透传与 `!retriedOutput` 条件，并保留 Stream D 的 `signal` 透传与修复重试前的 `signal?.aborted` 检查。
 - `foreignTurnLiveStateGuard.ts`、`sessionStore.ts`、`builtinHookExecutor.ts`、`hookExecutionEngine.ts`、`hookManager.ts` 均干净自动合并。
+- `src/renderer/stores/sessionStore.ts`：合并后触发 ESLint `max-lines`（`1004/1000`）；收紧 `switchSession` 内 `hydrateSessionSnapshotMessages` 调用的冗余中间变量，降至 `996/1000`，`eslint` 0 error / 0 warning。
 
 ## Test plan
 

@@ -431,25 +431,17 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
             turnCount: session.turnCount || session.messages?.filter((message) => isVisibleHistoryMessage(message) && message.role === 'user').length || 0,
           });
           const streamSnapshot = session.streamSnapshot || null;
-          const activeForRecovery = isSessionActiveForStreamRecovery(session);
           // F4：非 final 的 streamSnapshot 回填成一条 id=snapshot.turnId 的 streaming
           // assistant 消息——切走期间的 partial 立即上屏，本轮剩余流式事件按 turnId
           // 寻址也能命中同一条消息无缝续接。不走 addMessage（它会无条件清掉 snapshot）。
-          const snapshotMessages = mergeStreamSnapshotIntoMessages(
-            hydrateToolCallResults(session.messages || []),
-            streamSnapshot,
-            activeForRecovery,
-          );
           const liveMessages = get().messages;
-          const mergeLiveTail = Boolean(options?.force || liveMessages !== messagesAtHydrationStart);
-          const hydration = hydrateSessionSnapshotMessages({ sessionId, snapshotMessages, liveMessages, mergeLiveTail, fetchRequestedAt, persistedMessages: session.messages || [], onVanishGuardRestore: (event) => logger.warn('VanishGuard restored dropped live messages', { ...event }) });
-          const loadedMessages = hydration.messages;
+          const { messages: loadedMessages, hasLiveTail } = hydrateSessionSnapshotMessages({ sessionId, snapshotMessages: mergeStreamSnapshotIntoMessages(hydrateToolCallResults(session.messages || []), streamSnapshot, isSessionActiveForStreamRecovery(session)), liveMessages, mergeLiveTail: Boolean(options?.force || liveMessages !== messagesAtHydrationStart), fetchRequestedAt, persistedMessages: session.messages || [], onVanishGuardRestore: (event) => logger.warn('VanishGuard restored dropped live messages', { ...event }) });
           // agent live 事件会先点亮 app/task 的纯内存运行态。dev 注入事件不落库，
           // 因而慢快照可能仍返回 idle + 空消息；只要 live 消息在请求期间出现、且
           // renderer 此刻仍明确在跑，就不能让这个旧快照撤掉运行态。若 live 终态
           // 已先到，两个 store 会先回 idle，这里仍允许 snapshot 正常收口。
           const taskStatus = useTaskStore.getState().sessionStates[sessionId]?.status;
-          const preserveLiveRunState = hydration.hasLiveTail && !useTerminalRunGuardStore.getState().hasTerminal(sessionId)
+          const preserveLiveRunState = hasLiveTail && !useTerminalRunGuardStore.getState().hasTerminal(sessionId)
             && (useAppStore.getState().isSessionProcessing(sessionId) || get().runningSessionIds.has(sessionId)
               || taskStatus === 'running' || taskStatus === 'queued' || taskStatus === 'cancelling');
           useAppStore.getState().syncActiveAgentForSession(sessionId, {
