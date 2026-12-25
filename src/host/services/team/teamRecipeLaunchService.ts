@@ -1,8 +1,10 @@
+import { compileDivision, divisionHiddenRoles } from './taskDivision';
+import { divisionCopy } from '@shared/i18n/taskDivision';
 import { teamCheckGap, teamUndeliveredTitle } from '@shared/i18n/teamCheck';
 import { selectPostTeamAssistantSummary } from './teamLeadSummary';
 import { archiveReadable, emitRendererAgentEvent, emitTeamPublication, publishTeamMessage } from './teamMessagePublication';
 import type { Message, SessionStatus } from '@shared/contract';
-import { TEAM_BRIEF_UNSAVED, TEAM_CHECK_GRAPH_INVALID, TEAM_NOTICE_ARCHIVED, TEAM_NOTICE_UNSAVED } from '@shared/constants/teamCheck';
+import { TEAM_BRIEF_UNSAVED, TEAM_CHECK_GRAPH_INVALID, TEAM_NOTICE_ARCHIVED, TEAM_NOTICE_UNSAVED, TEAM_SOURCE_FOLDER_REQUIRED } from '@shared/constants/teamCheck';
 import { TEAM_RECIPES } from '@shared/constants/teamRecipeCatalog';
 import { SERVICE_TIMEOUTS } from '@shared/constants/timeouts';
 import {
@@ -66,6 +68,7 @@ interface TeamRecipeLaunchInput {
 }
 
 interface ValidatedTeamRecipeLaunch extends TeamRecipeLaunchInput {
+  division?: ReturnType<typeof compileDivision>;
   recipe: TeamRecipe;
   session: NonNullable<Awaited<ReturnType<ReturnType<typeof getSessionManager>['getSession']>>>;
   workspace: string;
@@ -434,7 +437,8 @@ async function launchTeamRecipeDeterministic(
   }
 
   const agents = compileRecipeToAgents(input.recipe, input.topic);
-  const checks = input.recipe.members.some(m => m.checkSource !== undefined)
+  const checks = input.division ? [...input.division.sources.map(() => undefined), input.division.sources[0]]
+    : input.recipe.members.some(m => m.checkSource !== undefined)
     ? input.recipe.members.map(m => m.checkSource) : undefined;
   if (checks && input.recipe.lead) agents.push({
     role: input.recipe.lead.roleId, task: input.recipe.lead.briefTemplate.split('{topic}').join(input.topic),
@@ -503,6 +507,10 @@ async function launchTeamRecipeDeterministic(
     workspace: input.workspace,
     cwd: input.workspace,
     ...(checks ? { sourceMessageId } : {}),
+    ...(input.division ? {
+      allowedToolNames: input.session.workingDirectory ? ['Read'] : [],
+      restrictWritesToWorkspace: true,
+    } : {}),
     modelConfig: input.session.modelConfig,
     resolver: getToolResolver(),
     permission: { request: async () => !checks },
@@ -511,7 +519,7 @@ async function launchTeamRecipeDeterministic(
     currentToolCallId: `${parentRunId}-team-recipe`,
   };
 
-  const title = `${input.recipe.name}·${input.topic}`.slice(0, 120);
+  const title = input.division ? input.recipe.name : `${input.recipe.name}·${input.topic}`.slice(0, 120);
   const archiveEntry = {
     projectId: input.session.projectId ?? null, title,
     sourceSessionId: input.sessionId, sourceRoleId: input.recipe.lead?.roleId,
@@ -535,12 +543,14 @@ async function launchTeamRecipeDeterministic(
 
     const drafts = (result?.metadata?.drafts as string[] | undefined) ?? [];
     const reply = checks ? {
-      content: result?.success && result.output ? result.output : teamCheckGap(getHostUiLocale(), result?.error,
+      content: result?.success && result.output ? result.output
+        : result?.error === 'declined' ? divisionCopy[getHostUiLocale()].refused : teamCheckGap(getHostUiLocale(), result?.error,
         (result?.metadata?.outstanding as string[] | undefined) ?? checks.filter((s): s is string => !!s),
         drafts),
       hasMemberOutput: !!result?.success || drafts.length > 0,
     } : formatDeterministicTeamReply(result, getHostUiLocale());
     const publication = await publishTeamMessage(input.sessionId, reply.content, () => {
+      if (input.division && (!input.division.plan.saveBrief || !result?.success)) return TEAM_NOTICE_UNSAVED;
       if (checks && result?.success) return TEAM_BRIEF_UNSAVED;
       // The conversation cannot hold the work so far, so keep it where the user can still open it.
       return reply.hasMemberOutput && archiveReadable({
@@ -592,8 +602,10 @@ async function launchTeamRecipeDeterministic(
 
   const run = checks ? launchAgentTeam(agents, context, {
     sources: checks,
-    openBrief(text) {
-      return !stop.signal.aborted && archiveReadable({ ...archiveEntry, text });
+    division: input.division && { sources: input.division.sources, saveBrief: input.division.plan.saveBrief,
+      hidden: divisionHiddenRoles(input.division, input.workspace) },
+    openBrief(text, onVerified) {
+      return !stop.signal.aborted && (input.division?.plan.saveBrief === false || archiveReadable({ ...archiveEntry, text }, onVerified));
     },
   }) : launchAgentTeam(agents, context);
   void run.then(result => settleDeterministic(result), async (error) => {
@@ -880,8 +892,14 @@ export function applyExcludedMembers(recipe: TeamRecipe, excludeMemberKeys?: str
 }
 
 /** 用户点配方：lead 配方由主理人主会话轮自己起团；其余走确定性 durable 路径。 */
-export async function launchTeamRecipe(args: TeamRecipeLaunchInput): Promise<LaunchTeamRecipeResult> {
-  const baseRecipe = getTeamRecipeService().get(args.recipeId)
+export async function launchTeamRecipe(request: TeamRecipeLaunchInput | { sessionId: string; plan: unknown }): Promise<LaunchTeamRecipeResult> {
+  const division = 'plan' in request ? compileDivision(request.plan) : undefined;
+  let args: TeamRecipeLaunchInput;
+  if ('plan' in request) {
+    if (!division) return { ok: false, error: TEAM_CHECK_GRAPH_INVALID };
+    args = { sessionId: request.sessionId, topic: division.plan.goal, recipeId: division.recipe.id };
+  } else args = request;
+  const baseRecipe = division?.recipe ?? getTeamRecipeService().get(args.recipeId)
     ?? TEAM_RECIPES.find((candidate) => candidate.id === args.recipeId);
   if (!baseRecipe) return { ok: false, error: '配方不存在' };
 
@@ -899,6 +917,9 @@ export async function launchTeamRecipe(args: TeamRecipeLaunchInput): Promise<Lau
 
   const session = await getSessionManager().getSession(args.sessionId);
   if (!session) return { ok: false, error: '会话不存在' };
+  if (division?.sources.some(source => /\.md$/i.test(source)) && !session.workingDirectory?.trim()) {
+    return { ok: false, error: TEAM_SOURCE_FOLDER_REQUIRED };
+  }
 
   if (!getConfiguredApplicationRunRegistry()) {
     return { ok: false, error: '组队功能需要 Durable 运行时' };
@@ -911,10 +932,12 @@ export async function launchTeamRecipe(args: TeamRecipeLaunchInput): Promise<Lau
 
   const input: ValidatedTeamRecipeLaunch = {
     ...args,
+    division,
     recipe,
     session,
     workspace: session.workingDirectory ?? process.cwd(),
   };
+  if (division) return launchTeamRecipeDeterministic(input);
   await persistTeamLead(input);
 
   if (!recipe.lead) {

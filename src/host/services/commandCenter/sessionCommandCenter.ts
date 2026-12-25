@@ -1,4 +1,5 @@
 import { hasBackgroundQuestionAtShutdown } from '../../tools/utils/backgroundQuestionLedger';
+import { ExecutedTaskActionsTracker } from './executedTaskActions';
 import { readableBrowserPage, browserPageFromOutput } from '../../agent/subagentStepCapConclusion';
 import { collectDeliverableFileArtifacts } from '../../tools/artifacts/collectDeliverableFileArtifacts';
 import { hasApprovedRmSettlementTargets, takeApprovedRmLeftovers } from '../../session/approvedRmSettlementTargets';
@@ -62,7 +63,7 @@ export interface SessionCommandTask extends ScreenshotTaskState, Pick<Task, 'lef
   id: string;
   sessionId: string;
   title: string;
-  shortName: string;
+  shortName: string; givenShortName?: string; // 上屏短名（有损归一化）；派活时写的原名，只供 resolve() 精确点名
   laneKey: string;
   submissionKey: string;
   prompt: string;
@@ -81,8 +82,8 @@ export interface SessionCommandTask extends ScreenshotTaskState, Pick<Task, 'lef
   summary?: string;
   /** 模型侧结果文本：detail 规范化后按 SESSION_COMMAND_TASK_RESULT_MODEL_MAX_CHARS 封顶（超限带截断标记）；UI/账本仍读 240 字 summary。 */
   resultText?: string;
-  /** Public result when the model result carries private execution details. */
-  resultDisplayText?: string;
+  resultDisplayText?: string; // Public result when the model result carries private execution details.
+  desktopVerification?: 'unverified';
   sensitiveStepReport?: string;
   browserTakeoverWaiting?: true;
   browserTakeoverServiceKey?: string;
@@ -109,6 +110,8 @@ export interface SessionCommandTask extends ScreenshotTaskState, Pick<Task, 'lef
   deletedTargetBasenames?: string[];
   browserFormReceipt?: 'verified' | 'sent';
   browserFormInterrupted?: boolean;
+  /** Safe labels for mutating desktop/browser actions that succeeded before an abnormal stop (FB-6022). */
+  executedActions?: string[];
 }
 
 /** 谁在 steer：团长的 steer_task 工具（缺省）还是用户在成员视图亲手补的话。 */
@@ -122,7 +125,7 @@ export interface SteerOptions {
 }
 
 export interface SpawnSessionTaskInput extends Pick<SessionCommandTask,
-  'sessionId' | 'title' | 'shortName' | 'laneKey' | 'submissionKey' | 'prompt' | 'workspaceScope' | 'pendingDraftPath'
+  'sessionId' | 'title' | 'shortName' | 'givenShortName' | 'laneKey' | 'submissionKey' | 'prompt' | 'workspaceScope' | 'pendingDraftPath'
 > {
   queueWhenFull?: boolean;
   attachments?: MessageAttachment[];
@@ -203,6 +206,7 @@ export class SessionCommandCenter {
   }>>();
   /** 在途 shell 调用的命令文本（key 同 toolNamesByCallId），只供回收时判断是否可能卡在系统授权框。 */
   private readonly shellCommandsByCallId = new Map<string, string>();
+  private readonly executedActions = new ExecutedTaskActionsTracker();
   /** 子 run 起了后台 Bash 又没再调工具就结束：挂起收尾，等命令退出（见 backgroundShellHold.ts）。 */
   private readonly shellHold = new BackgroundShellHold();
   /** 空闲回收的「在等人」豁免：助手提问未答 / 审批等待未到上限（见 sessionTaskWaitHold.ts）。 */
@@ -281,7 +285,7 @@ export class SessionCommandCenter {
       id,
       sessionId: input.sessionId,
       title: input.title,
-      shortName: input.shortName,
+      shortName: input.shortName, givenShortName: input.givenShortName,
       laneKey: input.laneKey,
       submissionKey: input.submissionKey,
       prompt: input.prompt,
@@ -329,6 +333,10 @@ export class SessionCommandCenter {
     return this.shellHold.runningModelNote(taskId);
   }
 
+  taskAwaitsApproval(taskId: string): boolean {
+    return this.waitHold.taskAwaitsApproval(taskId);
+  }
+
   active(sessionId: string): SessionCommandTask[] {
     return this.list(sessionId).filter((task) => !TERMINAL.has(task.status));
   }
@@ -346,6 +354,7 @@ export class SessionCommandCenter {
     const exact = active.filter((task, index) => (
       task.id.toLocaleLowerCase() === normalized
       || task.shortName.toLocaleLowerCase() === normalized
+      || task.givenShortName?.toLocaleLowerCase() === normalized
       || task.title.toLocaleLowerCase() === normalized
       || (Number.isInteger(ordinal) && ordinal === index + 1)
     ));
@@ -742,6 +751,7 @@ export class SessionCommandCenter {
       const call = event.data as Partial<ToolCall> | undefined;
       if (typeof call?.id === 'string' && typeof call.name === 'string') {
         this.toolNamesByCallId.set(`${taskId}:${call.id}`, call.name);
+        this.executedActions.recordStart(taskId, call.id, call.name, call.arguments as Record<string, unknown> | undefined);
         trackScreenshotCall(task, call.name);
         const disclosure = call.guiTakeoverDisclosure;
         const guiDisclosures = task.progress?.guiDisclosures ?? [];
@@ -771,6 +781,7 @@ export class SessionCommandCenter {
     }
     if (event.type === 'tool_call_end') {
       const result = event.data as ToolResult;
+      this.executedActions.recordEnd(taskId, result.toolCallId, result.success);
       const tool = this.toolNamesByCallId.get(`${taskId}:${result.toolCallId}`);
       if (tool === 'screenshot' && !task.nonScreenshotToolSeen && (task.screenshotCallCount ?? 0) <= 1
         && isBuiltInScreenshotAnalysisResult(result)) {
@@ -956,6 +967,7 @@ export class SessionCommandCenter {
     releaseRunGrantScope(task.sessionId, task.id);
     const cleaned = prepareSettledBackgroundTaskReport(task, detail, modelNote, artifacts);
     ({ detail, modelNote } = cleaned);
+    modelNote = this.executedActions.applyOnSettle(task, status, detail, modelNote, resolveSessionTaskResultLocale());
     const deletedBasenames = status === 'completed' && trackedDelete && deletedPaths?.length
       && !hadNonDeleteActivity && !cleaned.artifacts.length && !task.deliverableArtifacts?.length && !task.userInputCount
       ? extractDeletedTargetBasenames(deletedPaths)

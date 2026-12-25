@@ -30,6 +30,7 @@ import {
   markLoginNoticeUnconfirmed,
   resolveEnvAssistNotice,
   resolveOpenLoginNoticesForTarget,
+  updateNativePermissionNotice,
 } from '../permissions/envAssist/toolNotice';
 import {
   markSkippedLoginToolCall,
@@ -38,8 +39,8 @@ import {
 } from '../permissions/envAssist/loginRecovery';
 import { isRuntimeNotice, libreOfficeResumeProbe, recheckRuntimeNotice, retryRuntimeInstall } from '../permissions/envAssist/runtimeNotice';
 import { createLogger } from '../services/infra/logger';
-import { isAutomationDenialOverridden } from '../services/infra/devFaultLoader';
-import { armEnvResumeOnSessionReturn, clearEnvResumeWaiter, continueParkedEnvRun, recheckOfflineRun, type EnvResumeProbeFactory } from '../runtime/envResumeWaiter';
+import { hasFreshNativeRefusal, nativePermissionPane, readNativeAutomation, recordFreshNativeRefusal } from '../permissions/envAssist/nativeToolPermission';
+import { armEnvResumeOnSessionReturn, clearEnvResumeWaiter, continueParkedEnvRun, isRunParkedOnCall, recheckOfflineRun, type EnvResumeProbeFactory } from '../runtime/envResumeWaiter';
 import { probeOfflineNetwork } from '../permissions/envAssist/probes/offlineProbe';
 import { getApplicationRunRegistry } from '../app/applicationRunRegistry';
 
@@ -150,14 +151,12 @@ function resolveGrantProbe(
 
 /** Passive (never-prompting) probe for the permission a notice is waiting on. */
 function noticeProbe(deps: EnvAssistDependencies, notice: EnvAssistNotice, pane: string): ReadOnlyProbe | null {
-  // New calendar cards (pane calendars) and cards parked before the switch (pane automation) read the same EventKit truth.
-  if (isCalendarNotice(notice)) return async () => calendarOutcome(await calendarAccess(deps.passiveBridge ?? null));
   if (isHelperNotice(notice)) {
     return pane === 'accessibility' || pane === 'screenCapture' ? cuaHelperProbe(deps.cuaHelperState ?? readCuaHelperPermissionState, pane) : null;
   }
   const targetId = notice.target?.id;
-  if (pane === 'automation' && targetId && isAutomationDenialOverridden(targetId)) {
-    return async () => ({ status: 'denied' });
+  if (pane === 'automation' && (targetId === 'mail' || targetId === 'reminders')) {
+    return () => readNativeAutomation(deps.passiveBridge ?? null, targetId);
   }
   return resolveGrantProbe(pane, deps.passiveBridge, automationBundleId(targetId));
 }
@@ -172,8 +171,42 @@ async function openPane(deps: EnvAssistDependencies, notice: EnvAssistNotice, pa
   return deps.open(pane);
 }
 
-/** Every probe that reads granted closes the card, whether the grant came from the button or from System Settings. */
-async function settle<T extends EnvAssistActResult>(deps: EnvAssistDependencies, notice: EnvAssistNotice, result: T): Promise<T> {
+function continueAfterSkip(deps: EnvAssistDependencies, notice: EnvAssistNotice): void {
+  const resume = deps.continueAfterSkip ?? (async (current: EnvAssistNotice) => {
+    const registry = getApplicationRunRegistry();
+    const { sessionId, runId, parkedToolCallId: toolCallId } = current;
+    if (!toolCallId || !await isRunParkedOnCall(registry, { sessionId, runId, toolCallId })) {
+      logger.info('Env-assist skip: the run does not wait on this step', { noticeId: current.id });
+      return;
+    }
+    // The registered continue route also delivers messages the user queued while the run went on.
+    await continueParkedEnvRun({ sessionId, runId });
+  });
+  void resume(notice).catch((error: unknown) => {
+    logger.warn('Env-assist skip continuation failed', { noticeId: notice.id, error: error instanceof Error ? error.message : String(error) });
+  });
+}
+
+async function settle<T extends EnvAssistActResult>(
+  deps: EnvAssistDependencies, notice: EnvAssistNotice, result: T,
+  options?: { fresh?: boolean; calendarAccess?: CalendarAccess },
+): Promise<T> {
+  if (result.outcome?.status === 'denied' && nativePermissionPane(notice) && notice.target) {
+    const access = options?.calendarAccess;
+    if (access === 'restricted') return result;
+    const skip = options?.fresh === true && Boolean(notice.parkedToolCallId)
+      && !hasFreshNativeRefusal(notice.runId, notice.target.id);
+    if (skip) recordFreshNativeRefusal(notice.runId, notice.target.id);
+    try {
+      const updated = await updateNativePermissionNotice(notice, { denied: access !== 'write_only', skipped: skip }, deps.now?.());
+      return updated ? { ...result, notice: updated } : result;
+    } catch (error) {
+      logger.warn('Env-assist permission notice update failed', { noticeId: notice.id, error: error instanceof Error ? error.message : String(error) });
+      return result;
+    } finally {
+      if (skip) continueAfterSkip(deps, notice);
+    }
+  }
   if (result.outcome?.status !== 'granted') return result;
   if (isHelperNotice(notice)) void deps.guide?.hide(helperPane(notice.target?.id));
   // The grant itself already happened; a failed write-back must not turn the click into an error.
@@ -235,6 +268,10 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
     }
     const actionPayload = notice?.action?.payload;
     if (notice?.phase !== 'needs_user' || !actionPayload || !('pane' in actionPayload)) return { status: 'rejected' };
+    if (isCalendarNotice(notice)) {
+      const access = await calendarAccess(deps.passiveBridge ?? null);
+      return settle(deps, notice, { status: 'checked', outcome: calendarOutcome(access) }, { calendarAccess: access });
+    }
     const probe = noticeProbe(deps, notice, actionPayload.pane);
     if (!probe) return { status: 'rejected' };
     return settle(deps, notice, { status: 'checked', outcome: await probe() });
@@ -294,26 +331,7 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
         const declined = await (deps.markDeclined ?? markLoginNoticeDeclined)(notice);
         if (notice.parkedToolCallId) {
           markSkippedLoginToolCall(notice.runId, notice.parkedToolCallId);
-          const resumeAfterSkip = deps.continueAfterSkip ?? (async (currentNotice: EnvAssistNotice) => {
-            const registry = getApplicationRunRegistry();
-            if (!registry.findRecoveredWaitingRun({ sessionId: currentNotice.sessionId })) return;
-            const [{ continueParkedDurableRun }, { getTaskManager }] = await Promise.all([
-              import('../app/durableRunContinuation'),
-              import('../task/TaskManager'),
-            ]);
-            await continueParkedDurableRun({
-              sessionId: currentNotice.sessionId,
-              expectedRunId: currentNotice.runId,
-              runRegistry: registry,
-              taskManager: getTaskManager(),
-            });
-          });
-          void resumeAfterSkip(notice).catch((error: unknown) => {
-            logger.warn('Env-assist skip continuation failed', {
-              noticeId: notice.id,
-              error: error instanceof Error ? error.message : String(error),
-            });
-          });
+          continueAfterSkip(deps, notice);
         }
         return answer({ status: 'checked', outcome: { status: 'denied' }, ...(declined ? { notice: declined } : {}) }, 'reauthorize');
       }
@@ -408,8 +426,8 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
             .catch(() => 'not_available' as const),
           open: deps.open, available: deps.available, sleep: deps.sleep, now: deps.now,
         });
-        if (asked.opened) return answer({ status: 'opened', outcome: calendarOutcome(asked.access) }, 'calendar');
-        return answer(await settle(deps, notice, { status: 'checked', outcome: calendarOutcome(asked.access) }), 'calendar');
+        return answer(await settle(deps, notice, { status: asked.opened ? 'opened' : 'checked', outcome: calendarOutcome(asked.access) },
+          { calendarAccess: asked.access, fresh: asked.prompted && asked.access === 'denied' }), 'calendar');
       }
       if (request.actionKind === 'request_grant') {
         // No grant API exists for files: Settings is the only route.
@@ -420,18 +438,19 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
         // Only "undecided" can show the system dialog. Refused (-1743) never prompts again and a target that isn't running (-600)
         // can't be asked, so both go straight to Settings instead of a click that does nothing (ADR-090 §3 row 1).
         // ponytail: not_running opens Settings rather than launching the target first; launch-then-ask when S4 owns Apple events.
-        if (request.payload.pane === 'automation') {
-          const before = await probe();
-          if ((before.status === 'denied' || before.status === 'not_running') && deps.available()) {
-            return answer({ status: await deps.open('automation') ? 'opened' : 'not_available', outcome: before }, 'grant');
-          }
+        const before = request.payload.pane === 'automation' ? await probe() : undefined;
+        if (before?.status === 'denied' || before?.status === 'not_running') {
+          const opened = deps.available() && await deps.open('automation');
+          return answer(await settle(deps, notice, { status: opened ? 'opened' : 'not_available', outcome: before }), 'grant');
         }
         const token = mintClickToken(notice.id, deps.now);
         const grant = await requestGrant(token, { pane: request.payload.pane, targetBundleId }, deps.grantBridge ?? null, deps.now);
-        return answer(await settle(deps, notice, { status: grant === 'requested' ? 'checked' : grant, outcome: await probe() }), 'grant');
+        return answer(await settle(deps, notice, { status: grant === 'requested' ? 'checked' : grant, outcome: await probe() },
+          { fresh: before?.status === 'undecided' && grant === 'requested' }), 'grant');
       }
       if (!deps.available()) return answer({ status: 'not_available' }, 'open_settings');
-      return answer({ status: await openPane(deps, notice, request.payload.pane) ? 'opened' : 'not_available' }, 'open_settings');
+      const pane = nativePermissionPane(notice);
+      return answer({ status: await (pane ? deps.open(pane) : openPane(deps, notice, request.payload.pane)) ? 'opened' : 'not_available' }, 'open_settings');
     };
     const settled = await run();
     logger.info('Env-assist act settled', {
@@ -481,7 +500,7 @@ export async function grantCalendarFromConnectorClick(): Promise<void> {
  * 用户就在跟前、请求是他自己的，直接弹一次系统框并等答复，不先出卡。凭证仍只在本文件签发；
  * 只有「未决定」才弹（已拒绝/只写/受限不弹，调用方照旧出卡）。调用方负责只在前台、非无人值守、非子代理时调用。
  */
-export async function grantCalendarForForegroundRequest(toolCallId: string, signal?: AbortSignal): Promise<CalendarAccess | 'aborted'> {
+export async function grantCalendarForForegroundRequest(toolCallId: string, signal?: AbortSignal): Promise<{ access: CalendarAccess | 'aborted'; prompted: boolean }> {
   const deps = buildDefaultDependencies();
   const asked = await askCalendarOnce({
     access: () => calendarAccess(deps.passiveBridge ?? null),
@@ -495,12 +514,12 @@ export async function grantCalendarForForegroundRequest(toolCallId: string, sign
     }).catch((error: unknown) => {
       logger.warn('Calendar foreground request: completion failed', { error: error instanceof Error ? error.message : String(error) });
     });
-    return 'aborted';
+    return { access: 'aborted', prompted: asked.prompted };
   }
   const access = asked?.access ?? 'unavailable';
   logger.info('Calendar foreground request: direct dialog', { prompted: asked?.prompted === true, access });
   if (access === 'granted') await settleCalendarGranted('foreground_request');
-  return access;
+  return { access, prompted: asked?.prompted === true };
 }
 
 /** Opener injection is also used by hosts without a desktop; it never grants permission. */

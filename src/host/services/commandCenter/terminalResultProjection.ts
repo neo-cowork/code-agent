@@ -94,13 +94,16 @@ export async function projectTerminalResult(
   const workingDirectory = task.workspaceScope?.primaryRoot;
   const resultDisplayText = task.resultDisplayText ?? (task.rawDetail ? task.detail ?? '' : undefined);
   const resultText = (task.rawDetail || task.sensitiveStepReport ? task.resultText : task.resultDisplayText) ?? task.resultText ?? task.summary;
-  await getSessionManager().addMessageToSession(
-    task.sessionId,
-    buildSessionTaskResultMessage(
-      { id: task.id, shortName: task.shortName, createdAt: task.createdAt, browserTakeoverWaiting: task.browserTakeoverWaiting, resultDisplayText, workingDirectory },
-      status, resultText, `session-task-result-${task.id}`, resolveLocale(), task.deliverableArtifacts, task.outcome,
-    ),
+  const resultMessage = buildSessionTaskResultMessage(
+    { id: task.id, shortName: task.shortName, createdAt: task.createdAt, desktopVerification: task.desktopVerification,
+      browserTakeoverWaiting: task.browserTakeoverWaiting, resultDisplayText, workingDirectory },
+    status, resultText, `session-task-result-${task.id}`, resolveLocale(), task.deliverableArtifacts, task.outcome,
   );
+  await getSessionManager().addMessageToSession(task.sessionId, resultMessage);
+  if (task.desktopVerification && status !== 'cancelled') {
+    const { getTaskManager } = await import('../../task/TaskManager');
+    getTaskManager().broadcastPersistedMessage(task.sessionId, resultMessage);
+  }
   if (task.screenshotReport) {
     const { getTaskManager } = await import('../../task/TaskManager');
     await getTaskManager().deliverForegroundReply(task.sessionId, {

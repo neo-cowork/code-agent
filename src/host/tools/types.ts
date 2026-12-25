@@ -68,6 +68,8 @@ export interface ToolContext {
    */
   restrictWritesToWorkspace?: boolean;
   workingDirectory: string;
+  /** The request's plan for a declared program's parent call. Host-issued; never taken from arguments. */
+  programCall?: import('../protocol/tools').ProgramCall;
 
   requestPermission: (request: PermissionRequestData) => Promise<boolean>;
   /** Per-request rich results used only while a child approval is bridged to its parent. */

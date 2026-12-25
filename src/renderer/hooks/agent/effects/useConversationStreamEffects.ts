@@ -356,9 +356,9 @@ export function applyConversationStreamEvent(
         const freshMsgs = getFreshMessages();
         // 快照点名的是另一条消息（messageId ≠ turnId）且已在列表里（主机封住工具调用后同轮另起的
         // 收尾消息）：内容属于它，不写回这一轮的草稿。messageId 等于 turnId 是累加器的缺省值，
-        // 仍按轮次走重定向（断流续接分段后，没有提交就收尾的轮次，终态快照要落到续答段）。
+        // 仍按轮次走重定向（断流续接分段后，没有提交就收尾的轮次，终态快照要落到续答段）。轮中插进的授权卡会顶掉点名的 id，正文仍属这一轮，不能写进卡里。
         const named = snapshotData.turnId && snapshotData.messageId && snapshotData.messageId !== snapshotData.turnId
-          ? freshMsgs.find((message) => message.id === snapshotData.messageId && message.role === 'assistant')
+          ? freshMsgs.find((message) => message.id === snapshotData.messageId && message.role === 'assistant' && !message.metadata?.envAssist)
           : undefined;
         const targetMessageId = named?.id
           ?? resolveStreamTargetId(state, snapshotData.turnId || snapshotData.messageId || state.currentTurnMessageId);
@@ -765,12 +765,7 @@ export const useConversationStreamEffects = ({
           if (eventSessionId) {
             const d = event.data as GoalCompletePresentationData;
             const appStore = useAppStore.getState();
-            const run = appStore.goalRuns[eventSessionId];
-            const presentation = projectGoalCompletePresentation(
-              d,
-              run,
-              languages[appStore.language],
-            );
+            const presentation = projectGoalCompletePresentation(d, languages[appStore.language]);
             appStore.finishGoalRun(eventSessionId, d.status, presentation.stateReason, d.degraded);
             if (isCurrentSessionEvent && presentation.notice) {
               addMessage(buildGoalNoticeMessage(presentation.notice));

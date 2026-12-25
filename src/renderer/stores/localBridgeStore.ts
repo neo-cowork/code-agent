@@ -3,6 +3,8 @@
 // ============================================================================
 
 import { create } from 'zustand';
+import { getStoreErrorCopy } from '../i18n/storeErrors';
+import { useAppStore } from './appStore';
 
 // ============================================================================
 // Types
@@ -76,7 +78,7 @@ export const useLocalBridgeStore = create<LocalBridgeState>((set, get) => ({
           error: null,
         });
       } else {
-        set({ status: 'error', error: '桥接服务返回错误' });
+        set({ status: 'error', error: getStoreErrorCopy(useAppStore.getState().language).bridgeError });
       }
     } catch {
       set({ status: 'disconnected', error: null });

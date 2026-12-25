@@ -3,7 +3,7 @@
 //
 // 用户在模型设置里启用了 OpenRouter 的看图模型：用它解析 PDF（:free 优先，
 // 免费模型走 OpenRouter 免费的 cloudflare-ai 解析器，避开按页收费的 mistral-ocr）。
-// 没启用：本地 pdftotext 抽可选中文本；prompt 不生效。工具不自己挑付费模型。
+// 没启用或视觉解析失败：本地 pdftotext 抽可选中文本；prompt 不生效。工具不自己挑付费模型。
 // ============================================================================
 
 import fs from 'fs/promises';
@@ -66,9 +66,10 @@ function getPdfVisionModel(): string | null {
 /**
  * 直接调用 OpenRouter API（需要本地 API Key）
  */
-async function callDirectOpenRouter(apiKey: string, body: unknown): Promise<Response> {
+async function callDirectOpenRouter(apiKey: string, body: unknown, signal: AbortSignal): Promise<Response> {
   return fetch(`${MODEL_API_ENDPOINTS.openrouter}/chat/completions`, {
     method: 'POST',
+    signal,
     headers: {
       'Content-Type': 'application/json',
       'Authorization': `Bearer ${apiKey}`,
@@ -82,6 +83,19 @@ async function callDirectOpenRouter(apiKey: string, body: unknown): Promise<Resp
 /**
  * 调用视觉模型处理 PDF（需要本地 OpenRouter API Key + 已启用的看图模型）
  */
+class OpenRouterHttpError extends Error {
+  constructor(readonly status: number) {
+    super(`HTTP ${status}`);
+  }
+}
+
+class EmptyVisionContentError extends Error {
+  constructor() {
+    super('No usable PDF content');
+    this.name = 'EmptyVisionContentError';
+  }
+}
+
 async function processWithVisionModel(
   filePath: string,
   prompt: string,
@@ -123,19 +137,17 @@ async function processWithVisionModel(
   };
 
   ctx.logger.info('[PDF解析] 使用 OpenRouter 视觉模型', { model });
-  const directResponse = await callDirectOpenRouter(apiKey, requestBody);
+  const directResponse = await callDirectOpenRouter(apiKey, requestBody, ctx.abortSignal);
   if (directResponse.ok) {
     const payload: unknown = await directResponse.json();
     const result = VisionCompletionResponseSchema.safeParse(payload);
-    return {
-      content: result.success
-        ? result.data.choices[0]?.message?.content || '无法解析 PDF 内容'
-        : '无法解析 PDF 内容',
-    };
+    const content = result.success ? result.data.choices[0]?.message?.content : undefined;
+    if (!content?.trim()) throw new EmptyVisionContentError();
+    return { content };
   }
-  const errorText = await directResponse.text();
-  ctx.logger.warn('[PDF解析] OpenRouter 失败', { status: directResponse.status, error: errorText });
-  throw new Error(`PDF 解析失败: OpenRouter ${directResponse.status} ${errorText.substring(0, 200)}`);
+  // Release the response stream without reading or logging provider error details.
+  await directResponse.body?.cancel().catch(() => undefined);
+  throw new OpenRouterHttpError(directResponse.status);
 }
 
 export async function executeReadPdf(
@@ -181,7 +193,32 @@ export async function executeReadPdf(
         stage: 'running',
         detail: `正在使用视觉模型处理 PDF (${fileSizeMB} MB)...`,
       });
-      const result = await processWithVisionModel(filePath, prompt, visionModel, ctx);
+      let result: { content: string };
+      try {
+        result = await processWithVisionModel(filePath, prompt, visionModel, ctx);
+      } catch (visionError) {
+        if (isAbortLike(visionError, ctx.abortSignal) || (visionError as NodeJS.ErrnoException | null)?.code === 'ENOENT') throw visionError;
+        await fs.access(filePath);
+        onProgress?.({ stage: 'running', detail: `Reading selectable PDF text (${fileSizeMB} MB)...` });
+        const cause = visionError instanceof OpenRouterHttpError
+          ? { status: visionError.status }
+          : { errorName: visionError instanceof Error ? visionError.name : 'Error' };
+        let text: string;
+        try {
+          text = await extractSelectablePdfText(filePath, ctx.abortSignal, ctx.logger, false);
+        } catch (localError) {
+          if (isAbortLike(localError, ctx.abortSignal)) throw localError;
+          await fs.access(filePath);
+          const visionReason = cause.status ?? (visionError instanceof EmptyVisionContentError
+            ? visionError.message
+            : `request or response failed (${cause.errorName})`);
+          const localReason = localError instanceof Error ? localError.message : String(localError);
+          throw new Error(`PDF 解析失败: OpenRouter ${visionReason}; ${localReason}`, { cause: localError });
+        }
+        ctx.logger.warn('PDF vision failed; local text was used', { model: visionModel, ...cause });
+        return finishPdfResult(filePath, fileSizeMB, 'text', text, ctx, onProgress, undefined, true);
+      }
+      if (ctx.abortSignal.aborted) return { ok: false, error: 'aborted', code: 'ABORTED' };
       return finishPdfResult(filePath, fileSizeMB, 'vision', result.content, ctx, onProgress, visionModel);
     }
 
@@ -193,7 +230,7 @@ export async function executeReadPdf(
     return finishPdfResult(filePath, fileSizeMB, 'text', text, ctx, onProgress);
   } catch (error: unknown) {
     const errMsg = error instanceof Error ? error.message : String(error);
-    const errCode = (error as { code?: string }).code;
+    const errCode = (error as NodeJS.ErrnoException | null)?.code;
     if (errCode === 'ENOENT') {
       if (isChatUploadPath(filePath)) return buildExpiredChatUploadResult(filePath);
       return { ok: false, error: `文件不存在: ${filePath}`, code: 'ENOENT' };
@@ -217,14 +254,27 @@ async function finishPdfResult(
   ctx: ToolContext,
   onProgress?: ToolProgressFn,
   visionModel?: string,
+  visionFailed = false,
 ): Promise<ToolResult<string>> {
   const methodLabel = method === 'vision' ? `视觉模型 (${visionModel})` : '本地文本抽取';
+  // pdftotext ends every page with a form feed. Stating the count keeps the model from checking pages with shell tools.
+  // Extraction only sees selectable text. Say so, name pages that have none (often scans), and never call it the whole document.
+  const pages = method === 'text' ? content.split('\f') : [];
+  const pageCount = Math.max(pages.length - 1, 0);
+  const textlessPages = pages.slice(0, pageCount).flatMap((page, index) => (page.trim() ? [] : [index + 1]));
+  const allPagesHaveText = pageCount > 0 && textlessPages.length === 0;
   let output = `📄 PDF 分析结果\n`;
   output += `文件: ${path.basename(filePath)} (${fileSizeMB} MB)\n`;
+  if (pageCount > 0) output += `页数: ${pageCount}\n`;
   output += `处理方式: ${methodLabel}\n`;
-  if (method === 'text') {
-    output += `说明: prompt 未生效（本地抽取不支持指令）\n`;
+  if (allPagesHaveText) {
+    output += `说明: 以下是全部 ${pageCount} 页中可选中的所有文字，再次提取也不会多出内容，无需核对页数；图片（如扫描件）里的文字不在其中。\n`;
+  } else if (textlessPages.length > 0) {
+    output += `说明: 第 ${textlessPages.join('、')} 页没有可提取的文字（可能是扫描图片），以下文本不含这些页的内容。\n`;
+  } else if (method === 'text') {
+    output += `说明: 以下是从文档中提取的文本。\n`;
   }
+  if (visionFailed) output += 'The vision model could not read this PDF; the text below was extracted locally.\n';
   output += `\n`;
   output += content;
   onProgress?.({ stage: 'completing', percent: 100 });
@@ -245,6 +295,13 @@ async function finishPdfResult(
       }),
       processingMethod: method,
       fileSizeMB: parseFloat(fileSizeMB),
+      // The generated header above is for the model. The renderer rebuilds it in the UI language and keeps the text from here on.
+      fileName: path.basename(filePath),
+      ...(pageCount > 0 ? { pageCount } : {}),
+      ...(method === 'text' ? { allPagesHaveText } : {}),
+      ...(textlessPages.length > 0 ? { textlessPages } : {}),
+      sourceTextOffset: output.length - content.length,
+      ...(visionModel ? { visionModel } : {}),
     },
   };
 }

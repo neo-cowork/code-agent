@@ -8,12 +8,17 @@ import { GOAL_MODE } from '../../../../src/shared/constants/agent';
 import type { RuntimeContext } from '../../../../src/host/agent/runtime/runtimeContext';
 import type { Message, ToolCall, ToolResult } from '../../../../src/shared/contract';
 import { ArtifactState } from '../../../../src/host/agent/runtime/artifactState';
+import { GoalModeController, buildGoalContract } from '../../../../src/host/agent/goalModeController';
+
+function softGoal(goal = 'Reply with a greeting in this chat') {
+  return new GoalModeController(buildGoalContract({ goal, reviewCondition: 'The goal is satisfied' }));
+}
 
 function makeCtx(overrides: Record<string, unknown> = {}): RuntimeContext {
   return {
     workingDirectory: '/tmp/evidence-gate-test',
     messages: [],
-    goalMode: { getVerifyCommand: () => undefined },
+    goalMode: softGoal(),
     goalEvidenceState: { bounces: 0 },
     artifact: ArtifactState.forTest(),
     ...overrides,
@@ -83,6 +88,106 @@ describe('runGoalEvidenceGate（闸0 公开证据自证）', () => {
     expect(result.verdict).toBe('bounce');
     expect(result.feedback).toContain('goal-evidence-gate-failed');
     expect(ctx.goalEvidenceState.bounces).toBe(1);
+  });
+
+  it.each([
+    'Write the summary to summary.md', '把这周的会议纪要整理成 summary.md',
+    'Put the summary in ./deliverables/final', 'Save the reply to ./12/25', 'Save the reply to 12/25.md',
+    'Reply with “yes/no” and save the reply to “notes/final”', '请只回复「./notes/final」', 'Reply with “summary.md”',
+    'Explain the U.S.A. in U.S.A.md', 'Save the U.S. notes, e.g. summary.md', 'Put it in ./U.S.A.', 'Put it in U.S.A./final',
+    'Write the parser in a.c', 'Save the reply to “U.S.A.”', '把回复保存为「U.S.A.」', '把回复写入U.S.A.',
+    'Save the answers to yes/no', '用「notes/final」保存回复', '从「notes/final」里读取要点并回复', 'Pick a title and save it in “notes/final”',
+  ])('bounces without evidence when the goal names a file or path: %s', (request) => {
+    const ctx = makeCtx({ goalMode: softGoal(request) });
+    expect(runGoalEvidenceGate(ctx, makeCall(), 'Here is the summary.').verdict).toBe('bounce');
+    expect(ctx.goalEvidenceState.bounces).toBe(1);
+  });
+
+  it.each([
+    // A saved result or a command, without naming a file.
+    '把会议纪要保存成 Word 文档', '帮我把会议纪要写成文档保存到桌面', 'Save the meeting notes as a document', '写一个待办网页',
+    '运行 npm test 并告诉我结果', 'Run the unit tests and tell me the result', '用终端执行 git status，把结果告诉我',
+    // The chat is only where the outcome gets reported.
+    '在当前对话里运行 npm test 并告诉我结果', '在当前对话里告诉我 npm test 的运行结果', '修改登录页的按钮颜色，在当前对话里说明改了什么',
+    '修复登录页的 bug 并告诉我原因', 'Refactor the login module and tell me what changed', '在对话里帮我把图片压缩到 1MB 以内',
+    '在当前对话里解释 Node.js 是什么，然后写一份 Word 文档', '在当前对话里修改 index.js', '在当前对话里做一个网页',
+    // A negated part does not cover the rest of the goal.
+    '不需要保存文件，跑一下测试告诉我结果', '不要只回复，把它保存成文档', "Don't forget to save the notes as a document",
+    // Nothing says that a chat reply is the result.
+    '优化首页加载速度，把结果告诉我', 'Give me a Word document with the notes',
+    // A file format, or what a command or an operation on files would show.
+    '给我一份 PDF 版的简历', '给我一份 Word 版的会议纪要', '告诉我 git log 最近三条提交', '在对话里告诉我 git log 最近三条提交',
+    '告诉我 npm test 有几个用例失败', '压缩这些图片，在当前对话里告诉我大小',
+  ])('bounces without evidence when the goal asks for a saved result or a command: %s', (request) => {
+    const ctx = makeCtx({ goalMode: softGoal(request) });
+    expect(runGoalEvidenceGate(ctx, makeCall(), '已经完成。').verdict).toBe('bounce');
+    expect(ctx.goalEvidenceState.bounces).toBe(1);
+  });
+
+  it.each([
+    // What a command prints, whatever the command, and something to be stored.
+    '在当前对话回复 ls 的输出', '告诉我 pwd 的结果', '在对话里告诉我 date 命令的输出', '告诉我 whoami 返回什么',
+    'Tell me what uname -a prints', '写一份报告存起来，直接回复我路径',
+    '告诉我 `ls` 的输出', 'Tell me the result of pwd', '在当前对话里写一段总结并存档', 'Write a report, store it, and reply here with the path',
+  ])('bounces an invented result that nothing was run or saved for: %s', (request) => {
+    const goalMode = softGoal(request);
+    goalMode.recordVisibleReply('已完成。');
+    const ctx = makeCtx({ goalMode });
+    expect(runGoalEvidenceGate(ctx, makeCall()).verdict).toBe('bounce');
+    expect(ctx.goalEvidenceState.bounces).toBe(1);
+  });
+
+  it('bounces an endless clause instead of analysing it', () => {
+    const goal = `在当前对话里解释${'在对话里用在把从给'.repeat(3000)}`;
+    const startedAt = performance.now();
+    expect(runGoalEvidenceGate(makeCtx({ goalMode: softGoal(goal) }), makeCall(), '好的').verdict).toBe('bounce');
+    expect(performance.now() - startedAt).toBeLessThan(2_000);
+  });
+
+  it.each([
+    ['WebFetch', { url: 'https://example.com', action: 'request', method: 'POST', body: '{}' }, 'bounce'],
+    ['WebFetch', { url: 'https://example.com', action: 'request', method: 'delete' }, 'bounce'],
+    ['WebSearch', { query: 'node', save_to: 'notes' }, 'bounce'],
+    ['WebFetch', { url: 'https://example.com', action: 'request' }, 'pass'],
+    ['WebFetch', { url: 'https://example.com', action: 'request', method: 'get' }, 'pass'],
+    ['WebFetch', { url: 'https://example.com' }, 'pass'],
+    ['WebSearch', { query: 'node' }, 'pass'],
+  ])('judges a %s attempt by its arguments: %j -> %s', (name, args, verdict) => {
+    const goal = softGoal();
+    goal.recordToolAttempts([{ name, arguments: args }]);
+    goal.recordVisibleReply('Hello');
+    expect(runGoalEvidenceGate(makeCtx({ goalMode: goal }), makeCall()).verdict).toBe(verdict);
+  });
+
+  it.each(['Write', 'Bash', 'delegate_task', 'Browser', 'Computer', 'unknown_tool'])('remembers a refused %s attempt across steering, compaction and restart', (name) => {
+    const goal = softGoal();
+    const refused = { id: 'refused', name, arguments: {} };
+    goal.recordToolAttempts([refused]);
+    goal.recordVisibleReply('Hello');
+    const messages: Message[] = [assistantMsg([refused]), resultsMsg([deniedResult(refused.id)]),
+      { role: 'user', content: 'Continue', id: 'u', timestamp: 3 }];
+    const live = makeCtx({ goalMode: goal, messages });
+    expect(runGoalEvidenceGate(live, makeCall(), 'Hello').verdict).toBe('bounce');
+    const recovered = GoalModeController.fromRecoverySnapshot(JSON.parse(JSON.stringify(goal.snapshot(0))));
+    const compacted = makeCtx({ goalMode: recovered, messages: [messages[2]] });
+    expect(runGoalEvidenceGate(compacted, makeCall(), 'Hello').verdict).toBe('bounce');
+  });
+
+  it('keeps visible reply evidence after compaction and checkpoint recovery following a lookup', () => {
+    const goal = softGoal();
+    goal.recordToolAttempts([{ name: 'Read' }]);
+    goal.recordVisibleReply('Hello from this goal');
+    const goalMode = GoalModeController.fromRecoverySnapshot(JSON.parse(JSON.stringify(goal.snapshot(0))));
+    const ctx = makeCtx({ goalMode });
+    expect(runGoalEvidenceGate(ctx, makeCall())).toMatchObject({ verdict: 'pass', visibleReply: ['Hello from this goal'] });
+    expect(ctx.goalEvidenceState.bounces).toBe(0);
+  });
+
+  it('fails closed for a legacy snapshot without reply evidence tracking', () => {
+    const snapshot = softGoal().snapshot(0);
+    delete snapshot.replyEvidence;
+    const ctx = makeCtx({ goalMode: GoalModeController.fromRecoverySnapshot(snapshot) });
+    expect(runGoalEvidenceGate(ctx, makeCall(), 'Hello').verdict).toBe('bounce');
   });
 
   it('有确定性 verifyCommand + 零证据 → 直接放行给闸1（不多烧打回轮次）', () => {

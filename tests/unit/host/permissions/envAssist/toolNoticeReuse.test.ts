@@ -33,7 +33,11 @@ vi.mock('../../../../../src/host/services/agentEngine/agentEngineEventSink', () 
 vi.mock('../../../../../src/host/runtime/envResumeWaiter', () => ({ armEnvResumeOnSessionReturn: armResume }));
 vi.mock('../../../../../src/host/app/applicationRunRegistry', () => ({ getApplicationRunRegistry: () => ({}) }));
 vi.mock('../../../../../src/host/permissions/envAssist/settingsPane', () => ({ canOpenEnvSettings: () => true }));
-vi.mock('../../../../../src/host/permissions/envAssist/shellBridge/client', () => ({ canRequestEnvGrant: async () => true }));
+vi.mock('../../../../../src/host/permissions/envAssist/shellBridge/client', () => ({
+  canRequestEnvGrant: async () => true,
+  // Not answered yet: EventKit 0, Apple events -1744.
+  resolveShellBridgeClientFromEnv: () => ({ post: async (path: string) => (path === '/v1/passive/calendar' ? { status: 0 } : { code: -1744 }) }),
+}));
 
 const guidance = [
   'Model guidance (not user copy): A permission card has already been shown to the user.',

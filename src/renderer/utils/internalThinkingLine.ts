@@ -12,17 +12,61 @@ export function stripValidationReceipts(text: string): string {
   return text.replace(VALIDATION_BLOCK, '');
 }
 
+// Arguments of the background task tools, plus the path argument named in the
+// folder attachment note. Generic keys such as event_id may be a user's own column.
+const TOOL_ARGUMENT = /\b(?:short_name|lane_key|submission_key|read_only|confirm_before_run|queue_when_full|file_path)\b/;
+const ARGUMENT_ENTRY = /^[ \t]*(?:[-*•]|\d+[.)])?[ \t]*[*\x60"]*[a-z]+(?:_[a-z]+)*[*\x60"]*(?:[ \t]*(?:,|\/|and\b)[ \t]*[*\x60"]*[a-z]+(?:_[a-z]+)*[*\x60"]*)*[ \t]*[:：]/;
+// The last streamed entry may have no colon yet.
+const PARTIAL_ENTRY = /^[ \t]*(?:[-*•]|\d+[.)])[*\x60"a-z_,/ \t]*$/;
+const TASK_CALL_INTRO = /\b(?:delegate|steer|cancel)_task\b.*[:：][ \t]*$/;
+
+/**
+ * A model may list the arguments of a background task call before making it.
+ * Drop the whole list when it names an internal argument or follows the call
+ * name, so `prompt:` and `inputs:` entries are not left behind. The call name
+ * also covers a list that is still streaming and has not named one yet.
+ */
+export function stripToolArgumentPlans(text: string): string {
+  const kept: string[] = [];
+  let plan: string[] = [];
+  let afterCallName = false;
+  const flush = () => {
+    if (!afterCallName && !plan.some(line => TOOL_ARGUMENT.test(line))) kept.push(...plan);
+    plan = [];
+  };
+  for (const line of text.split('\n')) {
+    if (ARGUMENT_ENTRY.test(line) || (afterCallName && PARTIAL_ENTRY.test(line)) || (plan.length > 0 && !line.trim())) {
+      plan.push(line);
+      continue;
+    }
+    flush();
+    kept.push(line);
+    if (line.trim()) afterCallName = TASK_CALL_INTRO.test(line);
+  }
+  flush();
+  return kept.join('\n');
+}
+
+// A model may restate the rule that keeps tool names out of replies.
+const REPLY_RULE = /\b(?:without|no|not|never|avoid(?:ing)?|don['’]t|mention(?:ing)?|naming|expos(?:e|ing)|reveal(?:ing)?)\b[^.\n]{0,60}\btool names?\b|\b(?:without|not|no|avoid) naming (?:the|any) tools?\b|\btool names? out of\b|(?:不要|不能|不得|避免|别)[^。\n]{0,12}工具(?:函数)?名/i;
+
 const PREVIEW_DIRECTIVE = /!preview\b|\binline_actions\b/i;
 const INTERNAL_PATH = /\/(?:Users|home|workspace|private\/var|var\/folders|tmp)\/|[A-Za-z]:\\Users\\|~\//i;
-const TOOL_IDENTIFIER = /\b(?:ListDirectory|Grep|Bash)\b/;
+const TOOL_IDENTIFIER = /\b(?:ListDirectory|Grep|Bash|pdftotext|pdfinfo)\b/;
 const INTERNAL_IDENTIFIER = /\b(?:task_create|task_update|delegate_task|declare_deliverables|docx_generate|excel_generate|old_text|copy_format|output_style|non_programmer_communication_contract)\b/i;
 
 // Read, Write and Edit can also be ordinary English imperatives. Only treat
 // them as tool names in call descriptions, file plans and mid-sentence usage.
 const FILE_TOOL = /\b(?:Read|Write|Edit)\b(?= (?:tool|call|result|operations?|directly|to verify)\b)|[\x60“"'](?:Read|Write|Edit)[\x60”"']|(?:[a-z,+:\u4e00-\u9fff]\s+|re-)\b(?:Read|Write|Edit)\b/;
 
-export function isInternalThinkingLine(line: string): boolean {
-  return line.startsWith('[runtime]') || TOOL_LOOKUP_LINE.test(line) || TOOL_CATALOG_LINE.test(line)
-    || VALIDATION_STATUS.test(line) || PREVIEW_DIRECTIVE.test(line) || INTERNAL_PATH.test(line) || TOOL_IDENTIFIER.test(line)
-    || INTERNAL_IDENTIFIER.test(line) || FILE_TOOL.test(line);
+export function isInternalThinkingLine(line: string, displayLine?: (line: string) => string): boolean {
+  if (line.startsWith('[runtime]') || TOOL_LOOKUP_LINE.test(line) || TOOL_CATALOG_LINE.test(line)
+    || VALIDATION_STATUS.test(line) || PREVIEW_DIRECTIVE.test(line) || TOOL_IDENTIFIER.test(line)
+    || INTERNAL_IDENTIFIER.test(line) || TOOL_ARGUMENT.test(line) || REPLY_RULE.test(line)) return true;
+
+  // Only the digest renders localized references. Never pass raw paths to progress summaries.
+  if (!INTERNAL_PATH.test(line) && !FILE_TOOL.test(line)) return false;
+  if (!displayLine) return true;
+  const visible = displayLine(line);
+  return INTERNAL_PATH.test(visible) || FILE_TOOL.test(visible);
 }

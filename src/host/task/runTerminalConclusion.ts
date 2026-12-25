@@ -14,10 +14,13 @@ import { WAKE_NOOP_TOOL_NAME } from '../../shared/constants/agent';
 import { parseCronRunDigest } from '../../shared/cronRunDigest';
 import { createLogger } from '../services/infra/logger';
 import { getSessionManager } from '../services';
+import { getPermissionModeManager } from '../permissions/modes';
+import { getBackgroundTaskManager } from '../session/backgroundTaskManager';
 import { CUA_READONLY_TOOLS } from '../mcp/cuaSessionLock';
 import { CUA_DRIVER_SERVER_NAME } from '../mcp/types';
 import { getBrowserComputerActionCatalogEntry } from '../../shared/utils/browserComputerActionCatalog';
 import { getTaskDeliveryFailure, hasDeliverableProgress } from './taskDeliveryVerdict';
+import { desktopConclusion } from './desktopVerification';
 import { extractTaskOutcome } from './taskOutcomeMarkerStrip';
 
 const logger = createLogger('RunTerminalConclusion');
@@ -32,6 +35,7 @@ type RunTerminalConclusionCode =
 
 export interface RunTerminalConclusion {
   status: 'completed' | 'error';
+  desktopVerification?: 'unverified';
   code?: RunTerminalConclusionCode;
   detail?: string;
 }
@@ -299,6 +303,8 @@ export function resolveRunTerminalConclusion(
     requireOutput?: boolean;
     includeOutcome?: boolean;
     ignoreDelegatedTaskTurns?: boolean;
+    /** Host fact: the user is at this session. Leave it out for scheduled, background and unattended runs. */
+    attended?: boolean;
   } = {},
 ): RunTerminalConclusion {
   const runMessages = messagesForCurrentRun(messages, options.ignoreDelegatedTaskTurns === true);
@@ -308,7 +314,7 @@ export function resolveRunTerminalConclusion(
   if (wakeFailure) return wakeFailure;
 
   const artifactCount = options.artifactCount ?? deliverableArtifactCount(runMessages);
-  const deliveryFailure = getTaskDeliveryFailure(runMessages, artifactCount);
+  const deliveryFailure = getTaskDeliveryFailure(runMessages, artifactCount, { attended: options.attended });
   if (deliveryFailure) {
     return { status: 'error', code: 'delivery_failure', detail: deliveryFailure };
   }
@@ -351,7 +357,7 @@ export function resolveRunTerminalConclusion(
     return { status: 'error', code: 'no_output' };
   }
 
-  return { status: 'completed' };
+  return { status: 'completed', ...desktopConclusion(runMessages, finalAssistant) };
 }
 
 /**
@@ -364,7 +370,8 @@ export async function resolveStoredRunTerminalConclusion(sessionId: string, runI
     const sessionManager = getSessionManager() as unknown as { getMessages?: (id: string) => Promise<Message[]> };
     if (typeof sessionManager.getMessages !== 'function') return { status: 'completed' };
     const messages = await sessionManager.getMessages(sessionId);
-    const conclusion = resolveRunTerminalConclusion(messages, { ignoreDelegatedTaskTurns: true });
+    const attended = !getBackgroundTaskManager().isTaskRunning(sessionId) && !getPermissionModeManager().isUnattendedSession(sessionId);
+    const conclusion = resolveRunTerminalConclusion(messages, { ignoreDelegatedTaskTurns: true, attended });
     logger.info('[RunTerminalConclusion] terminal verdict', {
       sessionId,
       ...(runId ? { runId } : {}),

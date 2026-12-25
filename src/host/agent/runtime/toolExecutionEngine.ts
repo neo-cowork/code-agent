@@ -3,7 +3,7 @@ import { canonicalToolName } from '../../tools/toolNames';
 import { toolModelCallback } from './toolModelCallback';
 import { settleEnvBlockedTool, peekEnvBlockedNote, executeEnvBlockedToolBatch, wasEnvBlockedSiblingWithdrawn } from './envBlockedTurn';
 import { getToolAttemptTrace, shouldFreezeNonReadWhileAwaitingUser, buildAwaitingUserBlockedResult, AWAITING_USER_FREEZE_NOTICE } from './toolAttemptTrace';
-import { publishParkedEnvAssistNotice, publishToolEnvAssistNoticeOrPark } from './helperEnvBlock';
+import { isAttendedRun, publishParkedEnvAssistNotice, publishToolEnvAssistNoticeOrPark } from './helperEnvBlock';
 import { buildConnectorToolFailureEvent } from './connectorScopeCard';
 import { emitBatchTerminatedToolResult, emitForceFinalSkippedToolResult } from './forceFinalSeal';
 import { mintDelegatedTurnOrigin, mintUserTurnOrigin } from '../messageOrigin';
@@ -30,7 +30,7 @@ import { logCollector } from '../../mcp/logCollector.js';
 import { EXIT_ROLE_FLOW_TOOL_NAME } from '../../tools/modules/roleAuthoring/exitRoleFlow.schema';
 import { canonicalStrictBoundaryToolNames } from '../../tools/skillBoundaryScope';
 import { createLogger } from '../../services/infra/logger';
-import { DESIGN_QUALITY } from '../../../shared/constants';
+import { DESIGN_QUALITY, SCRIPT_RUNTIME } from '../../../shared/constants';
 import { runDesignQualityReview } from '../../quality/designQualityHook';
 import { isFrontendPath } from '../../quality/detect';
 import { readFileSync } from 'node:fs';
@@ -47,6 +47,7 @@ import { minimalCallExample } from './toolArgsMinimalCall';
 import { ToolArgsRepairGate, buildRepairExhaustedMessage } from './toolArgsRepairGate';
 import { TOOL_ARGS_REPAIR_MAX_ATTEMPTS } from '../../../shared/constants/repair';
 import { getToolDefinitionWithCloudMeta } from '../../tools/dispatch/toolDefinitions';
+import { programCallFor } from './contextAssembly/programmaticToolPlan';
 import { getToolSearchService } from '../../services/toolSearch';
 import { MAX_PARALLEL_TOOLS } from '../../agent/loopTypes';
 import type { RuntimeContext } from './runtimeContext';
@@ -725,10 +726,16 @@ export class ToolExecutionEngine {
 
       watchdog.markActivity();
       this.dispatchedCalls.add(toolCall.id);
+      // A declared program's plan travels with the live response object only. Hooks may
+      // have replaced the arguments above; they can never mint or carry a plan.
+      const program = incomingToolCall.name.trim().toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT
+        ? programCallFor(incomingToolCall)
+        : undefined;
       const dispatch = () => this.ctx.toolExecutor.execute(
         toolCall.name,
         toolCall.arguments,
         {
+          ...(program ? { programCall: program } : {}),
           runId: this.ctx.runId,
           turnId: this.ctx.turn.currentTurnId,
           sourceMessageId: this.ctx.messages.findLast((message) => message.role === 'user')?.id,
@@ -845,7 +852,7 @@ export class ToolExecutionEngine {
 
       // Awaited: the Jev advisory scan inside must settle before the result is
       // emitted (tool_call_end) or persisted, so its metadata is deterministic.
-      await publishToolEnvAssistNoticeOrPark({ toolName: toolCall.name, toolCallId: toolCall.id, result: toolResult, modelResult: normalizedResult, sessionId: this.ctx.sessionId, runId: this.ctx.runId, onEvent: this.ctx.onEvent, signal: toolAbortController.signal });
+      await publishToolEnvAssistNoticeOrPark({ toolName: toolCall.name, toolCallId: toolCall.id, result: toolResult, modelResult: normalizedResult, sessionId: this.ctx.sessionId, runId: this.ctx.runId, onEvent: this.ctx.onEvent, attended: () => isAttendedRun(this.ctx), signal: toolAbortController.signal });
       await handleToolResultBookkeeping({
         ctx: this.ctx,
         contextAssembly: this.contextAssembly,
@@ -1055,7 +1062,7 @@ export class ToolExecutionEngine {
       });
 
       const observedToolResult = summarizeArtifactRepairFileEvidenceForObservation(
-        sanitizeToolResultForObservation(toolCall, preservedToolResult),
+        sanitizeToolResultForObservation(toolCall, preservedToolResult, this.ctx.sessionId),
         toolCall,
       );
       logger.debug(` Emitting tool_call_end for ${toolCall.name} (success)`);
@@ -1083,7 +1090,7 @@ export class ToolExecutionEngine {
       return preservedToolResult;
     } catch (error) {
       watchdog.stop();
-      if (settleEnvBlockedTool(error, { runId: this.ctx.runId, toolCallId: toolCall.id, markCancelled: () => this.ctx.control.markCancelled(), toolName: toolCall.name, args: toolCall.arguments, sessionId: this.ctx.sessionId })) {
+      if (settleEnvBlockedTool(error, { runId: this.ctx.runId, toolCallId: toolCall.id, markCancelled: () => this.ctx.control.markCancelled(), toolName: toolCall.name, args: toolCall.arguments, sessionId: this.ctx.sessionId, attended: () => isAttendedRun(this.ctx) })) {
         // The run parks with no tool result, so the card is the only thing the user sees: publish it from the blocker.
         // ponytail: synthetic not_authorized result — calendar and mail_draft park today (envBlockForToolFailure); the card target comes from the blocker.
         await publishParkedEnvAssistNotice({ error, toolName: toolCall.name, sessionId: this.ctx.sessionId, runId: this.ctx.runId, onEvent: this.ctx.onEvent })

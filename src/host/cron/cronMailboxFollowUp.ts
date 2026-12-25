@@ -5,6 +5,7 @@ import { IPC_CHANNELS } from '../../shared/ipc';
 import { getHostUiLocale } from '../config/hostUiLocale';
 import { messageIds } from '../connectors/mailbox/messageHeaders';
 import { broadcastToRenderer } from '../platform';
+import { isWaitOwnedReply } from '../services/mailboxWaitReply/waitStore';
 import { createLogger } from '../services/infra/logger';
 import { getSessionManager } from '../services/infra/sessionManager';
 import { ensureCronReceiptThread } from './cronReceiptThread';
@@ -53,14 +54,20 @@ export function classifyMailboxFollowUp(
   allowedSender: boolean,
   now: number,
 ): 'closed' | 'follow-up' | 'forward' {
+  // A wait owns delivery, but the same reply may also settle an older CC thread.
+  const waitOwned = isWaitOwnedReply(account, { ...mail, sender: senderAddress });
   const toMailbox = mail.to?.some((address) => address.toLowerCase() === account) === true;
-  if (toMailbox && allowedSender) return 'forward';
+  if (toMailbox && allowedSender && !waitOwned) return 'forward';
   const ownIds = messageIds(mail.messageId);
   const references = threadReferences(mail).filter((id) => !ownIds.includes(id));
   // A follow-up from the initiating side can refer to the very same thread.
   if (senderAddress && senderAddress !== account && references.length > 0
       && closeMailboxFollowUps(account, senderAddress, references, now) > 0) {
     logger.info(`mail-follow-up classified uid=${mail.uid} decision=closed reason=thread-reply`);
+    return 'closed';
+  }
+  if (waitOwned) {
+    logger.info(`mail-forward skipped uid=${mail.uid} reason=owned-by-reply-wait`);
     return 'closed';
   }
   if (toMailbox) return 'forward';

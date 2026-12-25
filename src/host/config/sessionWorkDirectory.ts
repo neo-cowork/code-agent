@@ -73,6 +73,8 @@ export interface SessionWorkDirectoryOptions {
    * 参与撞名判定。懒开后纯问答会话的路径永不落盘，只看磁盘会让两个会话共享目录。
    */
   reservedPaths?: readonly string[];
+  /** 数字后缀用尽后改用的唯一后缀；缺省抛错，由调用方兜底。 */
+  exhaustedSuffix?: string;
 }
 
 export interface ReplanSessionWorkDirectoryOptions {
@@ -477,14 +479,17 @@ async function findFreeSessionWorkDirectory(
   baseName: string,
   reserved: Set<string>,
   exemptPath?: string,
+  exhaustedSuffix?: string,
 ): Promise<string> {
   // 豁免快照必须在第一次 await 之前取：搜索进行中被别的规划器占走的路径不算「自己的」。
   const exemptResolved = exemptPath === undefined ? undefined : path.resolve(exemptPath);
   const exemption: SessionWorkDirectoryClaimExemption | undefined = exemptResolved === undefined
     ? undefined
     : { path: exemptResolved, heldAtStart: claimedSessionWorkDirectories.has(exemptResolved) };
-  for (let attempt = 1; attempt <= COLLISION_SUFFIX_LIMIT; attempt++) {
-    const candidate = path.join(root, attempt === 1 ? baseName : `${baseName}-${attempt}`);
+  const names = Array.from({ length: COLLISION_SUFFIX_LIMIT }, (_, index) => (index === 0 ? baseName : `${baseName}-${index + 1}`));
+  if (exhaustedSuffix) names.push(`${baseName}-${exhaustedSuffix}`);
+  for (const name of names) {
+    const candidate = path.join(root, name);
     const resolved = path.resolve(candidate);
     if (candidateIsTaken(resolved, reserved, exemption)) continue;
     if (await existsOnDisk(resolved)) continue;
@@ -541,7 +546,9 @@ export async function planSessionWorkDirectory(
     // 附件名兜底的门槛按清洗后的正文判：只剩恢复提示的消息等同空消息。
     attachments: stripTelemetryRecoveryNoticeOrResidue(options.userMessage ?? '').trim() ? undefined : options.attachments,
   });
-  return findFreeSessionWorkDirectory(root, baseName, resolveReservationSet(root, options.reservedPaths));
+  return findFreeSessionWorkDirectory(
+    root, baseName, resolveReservationSet(root, options.reservedPaths), undefined, options.exhaustedSuffix,
+  );
 }
 
 /**

@@ -13,7 +13,7 @@
 // ============================================================================
 import type { Message } from '@shared/contract';
 import { isStreamRecoveryMessage } from './streamRecoveryMessage';
-import { isToolResultEcho } from './toolResultEcho';
+import { isToolResultEcho } from '@shared/toolResultEcho';
 
 /** host 写在中断正文尾部的协议标记；剥掉后剩下的才是用户看得到的正文。 */
 export const PROTOCOL_MARKERS = /\[cancelled\]|\[approval-withdrawn\]|\[未完成\s*[—-]\s*切换会话中断\]|\[连接中断\s*[—-]\s*部分回答已保留\]/giu;
