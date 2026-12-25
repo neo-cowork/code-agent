@@ -936,6 +936,8 @@ it.each([
   { language: 'en' as const, file: 'mail_send', expected: 'Needs your approval: Request to write mail_send' },
   { language: 'zh' as const, file: 'web_search', expected: `${WAITING_ON_USER_LABELS.zh.approval}：请求写入 web_search` },
   { language: 'en' as const, file: 'web_search', expected: 'Needs your approval: Request to write web_search' },
+  { language: 'zh' as const, file: 'mail_send report.txt', expected: `${WAITING_ON_USER_LABELS.zh.approval}：请求写入 mail_send report.txt` },
+  { language: 'en' as const, file: 'mail_send report.txt', expected: 'Needs your approval: Request to write mail_send report.txt' },
 ])('preserves literal file targets named like tools ($file) in $language approvals', async ({ language, file, expected }) => {
   useAppStore.setState({ language });
   showSession(cronRunSession);

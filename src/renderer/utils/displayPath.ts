@@ -57,6 +57,7 @@ export function middleEllipsis(text: string, maxLen: number): string {
 }
 
 const LITERAL_TARGET_ARG_KEYS = ['file_path', 'path', 'output_path', 'target_path', 'pattern', 'query'] as const;
+const PREVIEW_MAX_LEN = 80;
 
 /** Structured target values (file names, paths, search queries) stay literal in step text. */
 export function literalStepTargets(args?: Record<string, unknown>): string[] | undefined {
@@ -68,8 +69,19 @@ export function literalStepTargets(args?: Record<string, unknown>): string[] | u
     const trimmed = raw.trim();
     if (!trimmed) continue;
     out.add(trimmed);
+    const collapsed = trimmed.replace(/\s+/g, ' ');
+    out.add(collapsed);
+    if (collapsed.length > PREVIEW_MAX_LEN) {
+      out.add(`${collapsed.slice(0, PREVIEW_MAX_LEN)}…`);
+    }
+    const display = formatDisplayPath(trimmed);
+    if (display) out.add(display);
     const base = trimmed.split(/[\\/]+/).filter(Boolean).pop();
-    if (base) out.add(base);
+    if (base) {
+      out.add(base);
+      const displayBase = formatDisplayPath(base);
+      if (displayBase) out.add(displayBase);
+    }
   }
   return out.size > 0 ? [...out] : undefined;
 }

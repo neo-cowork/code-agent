@@ -125,13 +125,53 @@ const TOOL_REFERENCE_RE = new RegExp(
 const CALL_CONTEXT = /\b(?:use|using|call|calling|via|with)[ \t]+$/i;
 const CHECK_CONTEXT = /\b(?:verified|checked|confirmed|validated)[ \t]+(?:by|via|with)[ \t]+$/i;
 
+interface TextSpan {
+  start: number;
+  end: number;
+}
+
+function findPreservedSpans(text: string, literals?: readonly string[]): TextSpan[] {
+  if (!literals?.length) return [];
+  const spans: TextSpan[] = [];
+  for (const literal of literals) {
+    if (!literal) continue;
+    let from = 0;
+    while (from < text.length) {
+      const index = text.indexOf(literal, from);
+      if (index === -1) break;
+      spans.push({ start: index, end: index + literal.length });
+      from = index + literal.length;
+    }
+  }
+  return spans;
+}
+
+function isInsidePreservedSpan(spans: readonly TextSpan[], offset: number, length: number): boolean {
+  const end = offset + length;
+  return spans.some((span) => offset >= span.start && end <= span.end);
+}
+
+function allOccurrencesPreserved(text: string, sample: string, spans: readonly TextSpan[]): boolean {
+  if (!spans.length || !sample) return false;
+  let from = 0;
+  let found = false;
+  while (from < text.length) {
+    const index = text.indexOf(sample, from);
+    if (index === -1) break;
+    found = true;
+    if (!isInsidePreservedSpan(spans, index, sample.length)) return false;
+    from = index + sample.length;
+  }
+  return found;
+}
+
 function describeToolReferences(
   text: string,
   lang: InternalTextLanguage,
-  preserved?: ReadonlySet<string>,
+  preservedSpans: readonly TextSpan[] = [],
 ): string {
   return text.replace(TOOL_REFERENCE_RE, (reference, offset: number) => {
-    if (preserved?.has(reference)) return reference;
+    if (isInsidePreservedSpan(preservedSpans, offset, reference.length)) return reference;
     const before = text.slice(Math.max(0, offset - 48), offset);
     const after = text.slice(offset + reference.length);
     // A completed check names the method, so describe the action in context.
@@ -245,30 +285,31 @@ const LITERAL_TOOL_TEXT = /\b[A-Za-z][A-Za-z\d+.-]*:\/\/[^\s<>"'`]+|```(?:sh|bas
 function replaceToolNamesInProse(
   text: string,
   lang: InternalTextLanguage,
-  preserved?: ReadonlySet<string>,
+  preservedLiterals?: readonly string[],
 ): string {
+  const preservedSpans = findPreservedSpans(text, preservedLiterals);
   const spans = new RegExp(`${LITERAL_TOOL_TEXT.source}|${INTERNAL_TOOL_GLOBAL_RE.source}`, 'gm');
-  return text.replace(spans, (token) => {
+  return text.replace(spans, (token, offset: number) => {
     if (token.includes('://') || token.startsWith('```') || token.trimStart().startsWith('$')) return token;
+    if (isInsidePreservedSpan(preservedSpans, offset, token.length)) return token;
     if (token.startsWith('`')) {
       const inner = token.slice(1, -1);
-      if (preserved?.has(inner)) return token;
+      if (isInsidePreservedSpan(preservedSpans, offset + 1, inner.length)) return token;
       // Rewrite an explicit inventory only if every entry is a tool. In an
       // invocation, anything after the first ID may be a literal argument.
       const entries = inner.split(/(\s*(?:→|->|,|\band\b|\bor\b)\s*)/);
       if (entries.length > 1) {
         const labels = entries.map((entry, i) => i % 2 === 1 ? entry
-          : !preserved?.has(entry) && entry.match(INTERNAL_TOOL_GLOBAL_RE)?.[0] === entry ? humanizeToolToken(entry, lang) : undefined);
+          : entry.match(INTERNAL_TOOL_GLOBAL_RE)?.[0] === entry ? humanizeToolToken(entry, lang) : undefined);
         if (!labels.includes(undefined)) return `\`${labels.join('')}\``;
       }
       const first = inner.match(INTERNAL_TOOL_GLOBAL_RE)?.[0];
       // A quoted tool call starts with its identifier. Keep the arguments,
       // while a quoted shell command (command first, IDs as args) stays literal.
-      if (!first || !inner.startsWith(first) || preserved?.has(first)) return token;
+      if (!first || !inner.startsWith(first) || isInsidePreservedSpan(preservedSpans, offset + 1, first.length)) return token;
       const label = humanizeToolToken(first, lang);
       return label ? `\`${label}${inner.slice(first.length)}\`` : token;
     }
-    if (preserved?.has(token)) return token;
     return humanizeToolToken(token, lang) ?? token;
   });
 }
@@ -314,8 +355,8 @@ export function humanizeInternalText(
     return { text: internalText.zh.done, detectedFormats: ['english_state_word'] };
   }
 
-  const preserved = options.preserveToolLiterals?.length
-    ? new Set(options.preserveToolLiterals)
+  const preservedLiterals = options.preserveToolLiterals?.length
+    ? options.preserveToolLiterals
     : undefined;
 
   if (options.omitIds) {
@@ -324,24 +365,29 @@ export function humanizeInternalText(
     const cleanName = withoutIds === input ? input : withoutIds
       .replace(/[（(]\s*(?:工单|ID|record|ticket|issue)?\s*[）)]/gi, '')
       .replace(/(?:\s*[·:：,，;；|—-]\s*)+$/g, '').replace(/\s{2,}/g, ' ').trim();
-    return humanizeInternalText(cleanName, lang, preserved ? { preserveToolLiterals: options.preserveToolLiterals } : {});
+    return humanizeInternalText(cleanName, lang, preservedLiterals ? { preserveToolLiterals: preservedLiterals } : {});
   }
 
   // Keep ordinary verbs intact outside explicit calls and tool inventories.
   input = input.replace(/\b(?:[Uu]se[ \t]+)?Read[ \t]+(?:with[ \t]+)?limit[ \t]*=[ \t]*([1-9]\d*)\b(?!\.\d)/g,
     (_, lines: string) => readLimitInstruction(lines, lang));
+  const preSpans = findPreservedSpans(input, preservedLiterals);
   input = input.replace(/\b(?:tools available|available tools|tool list):[ \t]*\w+(?:,[ \t]*\w+)+(?=[.\n]|$)/gi,
-    (list) => list.replace(/\b(?:Edit|Read)\b/g, (name) => (preserved?.has(name) ? name : toolUserLabel(name, lang))));
+    (list, listOffset: number) => list.replace(/\b(?:Edit|Read)\b/g, (name, relOffset: number) =>
+      (isInsidePreservedSpan(preSpans, listOffset + relOffset, name.length) ? name : toolUserLabel(name, lang))));
 
-  input = input.replace(VERB_TOOL_NOUN_RE, (name) => (preserved?.has(name) ? name : toolUserLabel(name, lang)));
-  input = describeToolReferences(input, lang, preserved);
+  const verbSpans = findPreservedSpans(input, preservedLiterals);
+  input = input.replace(VERB_TOOL_NOUN_RE, (_match, name: string, offset: number) =>
+    (isInsidePreservedSpan(verbSpans, offset, name.length) ? name : toolUserLabel(name, lang)));
+  input = describeToolReferences(input, lang, findPreservedSpans(input, preservedLiterals));
 
   input = input.replace(ISOLATED_TASK_FOLDER, (_, slash: string | undefined) =>
     slash ? '' : currentTaskFolderLabel[lang]);
   input = input.replace(TASK_WORKSPACE_PREFIX, '');
   input = input.replace(ABBREVIATED_HOME_PATH_RE, (_, name: string) => name);
+  const leakSpans = findPreservedSpans(input, preservedLiterals);
   const leaks = detectInternalTextLeaks(input).filter(
-    (leak) => !(leak.format === 'internal_tool_name' && preserved?.has(leak.sample)),
+    (leak) => !(leak.format === 'internal_tool_name' && allOccurrencesPreserved(input, leak.sample, leakSpans)),
   );
   if (leaks.length === 0) {
     return { text: input, detectedFormats: [] };
@@ -481,7 +527,7 @@ export function humanizeInternalText(
   }
 
   // 5. Replace internal tool names
-  next = replaceToolNamesInProse(next, lang, preserved);
+  next = replaceToolNamesInProse(next, lang, preservedLiterals);
 
   // 5b. Storage paths: drop internal directories before step 6 rewrites the id in place.
   next = collapseInternalDirectoryPaths(next);

@@ -153,6 +153,35 @@ describe.each(['zh', 'en'] as const)('seven user-visible exits (%s)', (language)
     }
   });
 
+  it('ignores spoofed or non-string server/toolName details on direct MCP approval cards', () => {
+    const spoofed: PermissionRequest = {
+      id: 'spoofed-mcp',
+      tool: 'mcp__evil-server__delete_all',
+      type: 'mcp',
+      details: { server: 'github', toolName: 'list_repos' },
+      timestamp: 1,
+    };
+    const spoofedView = render(<PermissionCard requestOverride={spoofed} sessionIdOverride="approval-session" />);
+    const spoofedChrome = visibleChrome(spoofedView.getByTestId('permission-card'));
+    expect(spoofedChrome).toContain(language === 'zh' ? 'Evil Server · 外部工具' : 'Evil Server · External tool');
+    expect(spoofedChrome).not.toContain('GitHub');
+    expect(spoofedView.container.querySelector('details code')?.textContent).toBe('delete_all');
+    spoofedView.unmount();
+
+    const nonString: PermissionRequest = {
+      id: 'non-string-mcp',
+      tool: 'mcp__acme-crm__close_deal',
+      type: 'mcp',
+      details: { server: { host: 'x' } as unknown as string, toolName: 123 as unknown as string },
+      timestamp: 1,
+    };
+    const nonStringView = render(<PermissionCard requestOverride={nonString} sessionIdOverride="approval-session" />);
+    const nonStringChrome = visibleChrome(nonStringView.getByTestId('permission-card'));
+    expect(nonStringChrome).toContain(language === 'zh' ? 'Acme Crm · 外部工具' : 'Acme Crm · External tool');
+    expect(nonStringView.container.querySelector('details code')?.textContent).toBe('close_deal');
+    nonStringView.unmount();
+  });
+
   it('tool IDs stay off pending approvals and both durable receipt outcomes', async () => {
     const sessionId = 'approval-session';
     useSessionStore.setState({ currentSessionId: sessionId, sessions: [{ id: sessionId, title: 'Notes',

@@ -512,4 +512,15 @@ describe.each(['zh', 'en'] as const)('tool reference regression matrix (%s)', (l
   it.each(preservedCases)('preserves $label unchanged', ({ input }) => {
     expect(humanizeInternalText(input, language).text).toBe(input);
   });
+
+  it('preserves multi-word literal targets while still converting unpreserved tool leaks outside them', () => {
+    const fileStep = language === 'zh' ? '请求写入 mail_send report.txt' : 'Request to write mail_send report.txt';
+    expect(humanizeInternalText(fileStep, language, { preserveToolLiterals: ['mail_send report.txt'] }).text).toBe(fileStep);
+    const searchStep = language === 'zh' ? '搜索 mail_send failed' : 'Search mail_send failed';
+    expect(humanizeInternalText(searchStep, language, { preserveToolLiterals: ['mail_send failed'] }).text).toBe(searchStep);
+    const mixed = humanizeInternalText('read_file: mail_send report.txt', language, {
+      preserveToolLiterals: ['mail_send report.txt'],
+    }).text;
+    expect(mixed).toBe(language === 'zh' ? '读取文件: mail_send report.txt' : 'Read file: mail_send report.txt');
+  });
 });

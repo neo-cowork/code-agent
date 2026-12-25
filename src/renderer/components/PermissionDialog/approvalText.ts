@@ -6,18 +6,28 @@ import { formatFilePath, type ApprovalPathContext } from './utils';
 
 /** The original MCP identifier can arrive in either field of a structured request. */
 export function approvalMcpTool({ tool, details }: PermissionRequest): string | McpToolParts | undefined {
-  const server = details.server?.trim();
-  const detailTool = details.toolName?.trim();
+  const server = typeof details.server === 'string' ? details.server.trim() : '';
+  const detailTool = typeof details.toolName === 'string' ? details.toolName.trim() : '';
+  let structured: McpToolParts | undefined;
   if (server && detailTool && !MCP_META_TOOL_NAMES.has(detailTool)) {
     const prefix = `mcp__${server}__`;
     if (detailTool.startsWith(prefix)) {
       const bare = detailTool.slice(prefix.length).trim();
-      if (bare) return { server, tool: bare };
+      if (bare) structured = { server, tool: bare };
     } else if (!isMcpToolName(detailTool)) {
-      return { server, tool: detailTool };
+      structured = { server, tool: detailTool };
     }
   }
-  if (isMcpToolName(tool) && !MCP_META_TOOL_NAMES.has(tool)) return tool;
+  // Directly registered MCP tools carry the real executed identity in `tool`.
+  // Only adopt separate `details.server`/`details.toolName` when they match `tool`,
+  // so attacker-controlled tool parameters can never spoof another server/function.
+  if (isMcpToolName(tool) && !MCP_META_TOOL_NAMES.has(tool)) {
+    if (structured && tool === `mcp__${structured.server}__${structured.tool}`) {
+      return structured;
+    }
+    return tool;
+  }
+  if (structured) return structured;
   if (detailTool && isMcpToolName(detailTool) && !MCP_META_TOOL_NAMES.has(detailTool)) return detailTool;
   return undefined;
 }
