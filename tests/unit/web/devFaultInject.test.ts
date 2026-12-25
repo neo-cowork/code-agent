@@ -200,6 +200,22 @@ describe('connector_auth_invalid', () => {
     expect(injectedLines()[0]).toContain('connector_auth_invalid');
   });
 
+  it('releases an already wrapped connector without rebuilding the registry', async () => {
+    useFault('connector_auth_invalid:mail', devDir);
+    const registry = new ConnectorRegistry('darwin');
+    registry.register({ ...stubMail(), getCachedStatus: () => ({ connected: true, capabilities: [] }) });
+    const mail = registry.get('mail')!;
+    const execute = mail.execute;
+    const cached = mail.getCachedStatus!;
+    await expect(execute('list_accounts', {})).rejects.toMatchObject({ stderr: expect.stringContaining('-1743') });
+    expect(cached()).toMatchObject({ connected: false });
+    fs.mkdirSync(path.join(devDir, 'dev-fault'), { recursive: true });
+    fs.writeFileSync(path.join(devDir, 'dev-fault', 'connector_auth.release'), '');
+    await expect(execute('list_accounts', {})).resolves.toEqual({ data: [] });
+    await expect(mail.getStatus()).resolves.toMatchObject({ connected: true });
+    expect(cached()).toMatchObject({ connected: true });
+  });
+
   it('指定 id：connector_auth_invalid:reminders 只改 reminders，报 Reminders', async () => {
     useFault('connector_auth_invalid:reminders', devDir);
     const registry = new ConnectorRegistry('darwin');
@@ -299,6 +315,11 @@ describe('connector_auth_pending', () => {
     expect(devAutomationWaitCommand(other, APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS)).toBeUndefined();
     await expect(automationProbe(bridge, other)()).resolves.toEqual({ status: 'granted' });
     expect(injectedLines()).toEqual([`dev_fault_inject connector_auth_pending ${id}`]);
+
+    fs.mkdirSync(path.join(devDir, 'dev-fault'), { recursive: true });
+    fs.writeFileSync(path.join(devDir, 'dev-fault', 'connector_auth.release'), '');
+    await expect(probe()).resolves.toEqual({ status: 'granted' });
+    expect(waitCommand()).toBeUndefined();
 
     useFault(`connector_auth_pending:${id}`, prodDir);
     await expect(probe()).resolves.toEqual({ status: 'granted' });

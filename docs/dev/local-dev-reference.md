@@ -200,8 +200,10 @@ NEO_DEV_FAULT=connector_auth_pending:mail bash scripts/run-dev-slot.sh 2 --open-
 | `webserver_exit_once` | 应用打开约 4 秒后后台服务自己退出一次，自动重启后恢复正常；再次启动不会重复（状态记在数据目录 `dev-fault/exit_once.done`，删掉可重来） |
 | `webserver_boot_fail:N`（缺省 3） | 后台服务启动时连续退出 N 次，之后一次正常；计数在数据目录 `dev-fault/boot_fail.count`。单独使用时第一次启动就会失败；和 `webserver_exit_once` 同写时，先正常打开、挂一次，之后重启才连败 N 次，直到出现「后台服务没能自动恢复」的原生弹窗 |
 | `connector_auth_invalid:<id>`（缺省 `mail`，只支持 `mail`、`reminders`） | 指定连接器按「授权失效」失败，走现有的授权提示卡片；该连接器需先在设置里启用。日历走另一套授权机制，不在支持范围（写了会在日志里留一行 unsupported） |
-| `connector_auth_pending:mail` / `connector_auth_pending:reminders` | 已启用的目标连接器视为尚未决定授权。操作只等待，不读取或写入应用数据，不触发系统授权框；等待结束后报告正在等用户授权。去掉开关并重启后再测正常操作。真实系统授权框需在授权尚未决定的包上单独验证 |
+| `connector_auth_pending:mail` / `connector_auth_pending:reminders` | 已启用的目标连接器视为尚未决定授权。操作只等待，不读取或写入应用数据，不触发系统授权框；等待结束后报告正在等用户授权。可在同一进程中解除注入（见表后说明）。真实系统授权框需在授权尚未决定的包上单独验证 |
 | `connector_auth_pending:reminders_data` | 提醒事项的第二个系统框：自动化视为已允许，提醒事项数据的访问还没决定。等待、结束语和上一行一样，但聊天里不出授权卡（卡上的按钮只能请求自动化权限，此时帮不上忙）。邮件没有第二个框，没有对应的值 |
+
+在同一个 Dev 槽进程中，创建 `<dataDir>/dev-fault/connector_auth.release` 可停止 `connector_auth_pending` 和 `connector_auth_invalid` 的注入；后续操作和被动检查读取真实系统权限，不会替你授权。开始下一次故障测试前，先删除该文件。正式版不读取这个文件。
 
 每次命中都会在日志里写一行，含 `dev_fault_inject` 和注入名，排查时直接搜这个词。去掉变量重新打开就恢复正常。
 
