@@ -76,7 +76,15 @@ describe('host-matched shared string contracts (Acceptance ⑤)', () => {
     expect(enDraft.agentPrompt).toContain(TODAY_MIDNIGHT_LABEL);
     expect(enDraft.agentPrompt).toContain(TOMORROW_MIDNIGHT_LABEL);
 
-    const assembled = buildCronAgentPrompt(enDraft.agentPrompt, new Date('2026-11-10T02:00:00Z'), 'Asia/Shanghai');
+    const assembled = buildCronAgentPrompt(
+      enDraft.agentPrompt,
+      undefined,
+      true,
+      new Date('2026-11-10T02:00:00Z'),
+      undefined,
+      undefined,
+      'Asia/Shanghai',
+    );
     expect(assembled).toContain(`${TODAY_MIDNIGHT_LABEL} = `);
     expect(assembled).toContain(`${TOMORROW_MIDNIGHT_LABEL} = `);
   });
