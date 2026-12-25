@@ -308,7 +308,7 @@ export function readDeferredToolInjectionSchemas(
     found.push({
       name: sent.name,
       description: sent.description,
-      input_schema: definition.inputSchema as Record<string, unknown>,
+      input_schema: definition.inputSchema as unknown as Record<string, unknown>,
       sentTokens: measureSentToolTokens(sent, provider),
     });
   }

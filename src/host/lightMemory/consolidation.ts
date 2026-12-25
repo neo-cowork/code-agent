@@ -114,7 +114,7 @@ export interface ConsolidationReport {
   /** Structured outcome separating applied vs no-op vs skipped vs failed vs aborted (PM-474). */
   outcome?: 'applied' | 'no-op' | 'skipped' | 'failed' | 'aborted';
   /** Structured skip/failure reason when consolidation did not apply changes. */
-  skipReason?: 'healthy' | 'missing_model' | 'empty_response' | 'model_failed' | 'aborted' | 'unparsable_plan' | 'safety_guard' | 'dry_run' | 'missing_db' | 'no_actions' | 'apply_failed';
+  skipReason?: 'healthy' | 'missing_model' | 'empty_response' | 'model_failed' | 'aborted' | 'unparsable_plan' | 'safety_guard' | 'dry_run' | 'missing_db' | 'no_actions' | 'apply_failed' | 'audit_append_failed' | 'pending_audit_append_failed';
   /** Explicitly false whenever consolidation was skipped, aborted, dry-run, or failed. */
   markedConsolidated?: boolean;
   /** Diagnostic message explaining why memory was not marked consolidated. */
