@@ -127,9 +127,12 @@ describe('browser submit classification on the element that really receives the 
     ref?: string;
     selector?: string;
     text?: string;
+    /** A reference to another element sent along with `text`; click_text ignores it. */
+    strayRef?: string;
     /** Label the card must show; absent means the click stays without a card. */
     asks?: string;
     form?: 'GET' | 'POST';
+    /** `unknown, cross-origin` is a form whose destination has no host to name. */
     site?: string;
     fired?: number;
   }
@@ -138,6 +141,18 @@ describe('browser submit classification on the element that really receives the 
   const POST_FORM = '<form method="post" action="/register"><button>Continue</button></form>';
   const IFRAME = '<iframe id="frame" src="/frame" style="width:320px;height:160px"></iframe>';
   const WRAPPED_BUTTON = '<button type="button" onclick="hit()">确认发布</button>';
+  // A form exposes its fields as properties, so these hide the DOM members of the same name.
+  const shadowingFields = (...names: string[]) => names.map((name) => `<input type="hidden" name="${name}">`).join('');
+  const SHADOWING_FIELDS = shadowingFields(
+    'querySelector', 'querySelectorAll', 'getAttribute', 'hasAttribute', 'matches', 'getRootNode', 'parentElement',
+    'assignedSlot', 'localName', 'shadowRoot', 'baseURI', 'getClientRects', 'getBoundingClientRect',
+  );
+  // Playwright's own selector click fails on the other names, so only these can reach the page that way.
+  const SELECTOR_SAFE_FIELDS = shadowingFields('querySelector', 'querySelectorAll', 'baseURI');
+  // The frame is offset, and the page has a harmless button where the frame's own coordinates point.
+  const OFFSET_FRAME = `<button type="button" style="position:absolute;left:0;top:0;width:200px;height:60px">Next</button>
+    <div style="position:absolute;left:260px;top:180px">${IFRAME}</div>`;
+  const IN_FRAME = '#frame >> internal:control=enter-frame >> ';
 
   const clickCases: ClickCase[] = [
     { name: 'plain page: script button (targetRef)', html: SCRIPT_BUTTON, ref: '确认发布', asks: '确认发布' },
@@ -167,6 +182,14 @@ describe('browser submit classification on the element that really receives the 
     { name: 'wrapper <div> around a POST form', html: `<div id="target" style="display:inline-block">${POST_FORM}</div>`, selector: '#target', asks: 'Continue', form: 'POST' },
     { name: 'link wrapped around a script button', html: `<a id="target" href="/page#done" style="display:inline-block">${WRAPPED_BUTTON}</a>`, selector: '#target', asks: '确认发布' },
     { name: 'form with fields named action and method', html: '<form method="post" action="/register"><input type="hidden" name="action" value="x"><input type="hidden" name="method" value="get"><button>Continue</button></form>', ref: 'Continue', asks: 'Continue', form: 'POST' },
+    { name: 'POST form whose fields hide DOM methods', html: `<form method="post" action="/register">${SELECTOR_SAFE_FIELDS}<button id="target">Go</button></form>`, selector: '#target', asks: 'Go', form: 'POST' },
+    { name: 'GET form whose fields hide DOM methods', html: `<form>${SHADOWING_FIELDS}<button>提交报名</button></form>`, ref: '提交报名', asks: '提交报名', form: 'GET' },
+    { name: 'wrapper <form> whose fields hide DOM methods', html: `<form id="target" style="display:inline-block">${SELECTOR_SAFE_FIELDS}${WRAPPED_BUTTON}</form>`, selector: '#target', asks: '确认发布' },
+    { name: 'offset iframe: selector on the inner submit button', html: OFFSET_FRAME, frame: POST_FORM, selector: `${IN_FRAME}button`, asks: 'Continue', form: 'POST' },
+    { name: 'offset iframe: selector on an inner wrapper', html: OFFSET_FRAME, frame: `<div id="target" style="display:inline-block">${WRAPPED_BUTTON}</div>`, selector: `${IN_FRAME}#target`, asks: '确认发布' },
+    { name: 'POST form that opens a mail program', html: '<form method="post" action="mailto:events@example.test"><button>Continue</button></form>', ref: 'Continue', asks: 'Continue', form: 'POST', site: 'unknown, cross-origin' },
+    { name: 'POST form with an unparsable action', html: '<form method="post" action="http://["><button>Continue</button></form>', ref: 'Continue', asks: 'Continue', form: 'POST', site: 'unknown, cross-origin' },
+    { name: 'click_text with a stray reference', html: `<button type="button">下一页</button>${POST_FORM}`, text: 'Continue', strayRef: '下一页', asks: 'Continue', form: 'POST' },
 
     { name: 'clickable block whose centre is an icon (selector)', html: '<div id="target" onclick="hit()" style="display:inline-block;width:300px"><svg width="300" height="40"></svg><span>确认发布</span></div>', selector: '#target', asks: '确认发布' },
     { name: 'clickable block whose centre is an icon (targetRef)', html: '<div id="target" onclick="hit()" style="display:inline-block;width:300px"><svg width="300" height="40"></svg><span>确认发布</span></div>', ref: '确认发布', asks: '确认发布' },
@@ -187,7 +210,7 @@ describe('browser submit classification on the element that really receives the 
     for (const tc of clickCases) {
       await openPage(tc.html, tc.frame);
       const params: Record<string, unknown> = tc.text
-        ? { action: 'click_text', text: tc.text }
+        ? { action: 'click_text', text: tc.text, ...(tc.strayRef ? { targetRef: await snapshotRef(tc.strayRef) } : {}) }
         : { action: 'click', ...(tc.ref ? { targetRef: await snapshotRef(tc.ref) } : { selector: tc.selector }) };
       const { result, cardLabel } = await classify(params);
       if (tc.ref) await browserService.clickTargetRef(params.targetRef, tabId);
@@ -220,17 +243,20 @@ describe('browser submit classification on the element that really receives the 
     focus?: string;
     asks?: string | null;
     form?: { method: string; site?: string; crossOrigin?: boolean };
+    /** The form's destination has no host, so the card must not name one. */
+    unknownSite?: boolean;
     fired: number;
-    engine?: string;
   }
 
   const GET_FORM = '<form><input id="f" name="nickname" value="小林"><button>提交报名</button></form>';
+  // On macOS Enter in a select submits its form; elsewhere it opens the options. Neo asks on both.
+  const SELECT_ENTER_SUBMITS = process.platform === 'darwin' ? 1 : 0;
   const keyCases: KeyCase[] = [
     { name: 'GET form, matching button', html: GET_FORM, focus: '#f', asks: '提交报名', form: { method: 'GET' }, fired: 1 },
     { name: 'POST form', html: '<form method="post" action="/r"><input id="f"><button>Go</button></form>', focus: '#f', asks: 'Go', form: { method: 'POST' }, fired: 1 },
     { name: 'cross-origin GET form', html: `<form action="https://${OTHER_SITE}/pay"><input id="f"><button>Go</button></form>`, focus: '#f', asks: 'Go', form: { method: 'GET', site: OTHER_SITE, crossOrigin: true }, fired: 1 },
     { name: 'POST form, checkbox focused', html: '<form method="post" action="/r"><input id="f" type="checkbox"><button>Go</button></form>', focus: '#f', asks: 'Go', form: { method: 'POST' }, fired: 1 },
-    { name: 'GET form, select focused', html: '<form><select id="f"><option>A</select><button>提交报名</button></form>', focus: '#f', asks: '提交报名', form: { method: 'GET' }, fired: 1 },
+    { name: 'GET form, select focused', html: '<form><select id="f"><option>A</select><button>提交报名</button></form>', focus: '#f', asks: '提交报名', form: { method: 'GET' }, fired: SELECT_ENTER_SUBMITS },
     { name: 'submit button outside its form', html: '<button form="g">提交报名</button><form id="g"><input id="f"><button>Go</button></form>', focus: '#f', asks: '提交报名', form: { method: 'GET' }, fired: 1 },
     { name: 'image submit button', html: '<form><input id="f"><input type="image" alt="提交报名"><button>Go</button></form>', focus: '#f', asks: '提交报名', form: { method: 'GET' }, fired: 1 },
     { name: 'submit input with the browser default label', html: '<form><input id="f"><input type="submit"></form>', focus: '#f', asks: 'Submit', form: { method: 'GET' }, fired: 1 },
@@ -238,6 +264,9 @@ describe('browser submit classification on the element that really receives the 
     { name: 'open shadow form', html: shadow('<form><input data-focus><button>提交报名</button></form>'), asks: '提交报名', form: { method: 'GET' }, fired: 1 },
     { name: 'closed shadow POST form', html: shadow('<form method="post" action="/r"><input data-focus><button>Go</button></form>', { mode: 'closed' }), asks: 'Go', form: { method: 'POST' }, fired: 1 },
     { name: 'same-origin iframe form', html: IFRAME, frame: GET_FORM, asks: '提交报名', form: { method: 'GET' }, fired: 1 },
+    { name: 'POST form whose fields hide DOM methods', html: `<form method="post" action="/r">${SHADOWING_FIELDS}<input id="f"><button>Go</button></form>`, focus: '#f', asks: 'Go', form: { method: 'POST' }, fired: 1 },
+    { name: 'form named like the focus property', html: `<form name="activeElement"><input id="f"><button>提交报名</button></form><img name="querySelectorAll">`, focus: '#f', asks: '提交报名', form: { method: 'GET' }, fired: 1 },
+    { name: 'POST form that opens a mail program', html: '<form method="post" action="mailto:events@example.test"><input id="f"><button>Go</button></form>', focus: '#f', asks: 'Go', fired: 1, unknownSite: true },
     { name: 'Shift+Enter', html: GET_FORM, focus: '#f', key: 'Shift+Enter', asks: '提交报名', form: { method: 'GET' }, fired: 1 },
     { name: 'NumpadEnter', html: GET_FORM, focus: '#f', key: 'NumpadEnter', asks: '提交报名', form: { method: 'GET' }, fired: 1 },
     { name: 'focus on the submit button', html: GET_FORM, focus: 'button', asks: '提交报名', form: { method: 'GET' }, fired: 1 },
@@ -278,6 +307,11 @@ describe('browser submit classification on the element that really receives the 
       expect.soft(result.decision, tc.name).toBe(tc.asks ? 'ask' : 'approve');
       if (!tc.asks) continue;
       expect.soft(cardLabel, `${tc.name}: card label`).toBe(tc.asks);
+      if (tc.unknownSite) {
+        expect.soft(result.hostReason, tc.name).toMatchObject({ code: HostReasonCode.PermissionBrowserKeySubmitConfirmationRequired });
+        expect.soft(result.hostReason?.metadata?.site, tc.name).toBeUndefined();
+        continue;
+      }
       expect.soft(result.traceStep?.reason, tc.name).toMatchObject(tc.form
         ? {
             code: HostReasonCode.PermissionBrowserKeySubmitConfirmationRequired,

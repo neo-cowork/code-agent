@@ -1,6 +1,9 @@
 import type { CDPSession, ElementHandle, Page } from 'playwright';
 import type { BrowserTargetRefRegistry } from './targetRefRegistry';
 import type { BrowserTab } from './types';
+import { createLogger } from '../logger';
+
+const logger = createLogger('BrowserSubmitProbe');
 
 type BrowserClickControlKind =
   | 'native_submit'
@@ -28,7 +31,7 @@ interface BrowserSubmitClickProbeResult {
 interface BrowserSubmitClickProbeUnknown {
   status: 'unknown';
   cause: string;
-  /** Labels Neo's own snapshot holds for the clicked reference, never the model-supplied ones. */
+  /** Labels Neo read itself for the clicked target (its snapshot or the live page), never the model-supplied ones. */
   snapshotLabels?: string[];
   /** The page is open, but whatever would receive the key press could not be read. */
   focusUnreadable?: boolean;
@@ -110,6 +113,13 @@ function inspectSubmitControl(
   const INTERACTIVE_SELECTOR = 'button, input, a, select, textarea, label, [role="button"], [role="link"], [role="tab"], [role="checkbox"], [role="radio"], [role="switch"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="searchbox"], [role="combobox"], [role="textbox"], [role="spinbutton"], [role="slider"], [role="option"], [role="treeitem"]';
   const NESTED_CONTROL_SELECTOR = 'button, input, a, select, textarea, [role="button"], [role="link"], [role="tab"]';
 
+  // A form exposes its fields as properties, so a field named "matches" hides the real method.
+  // Members are read from the prototype instead, on every element that may be a form.
+  const dom = <K extends keyof HTMLElement>(el: Element, key: K): HTMLElement[K] => {
+    const value: unknown = Reflect.get(HTMLElement.prototype, key, el);
+    return (typeof value === 'function' ? value.bind(el) : value) as HTMLElement[K];
+  };
+
   const normalize = (value: string | null | undefined): string | undefined => {
     const cleaned = value?.replace(/\s+/g, ' ').trim();
     return cleaned ? cleaned : undefined;
@@ -119,10 +129,10 @@ function inspectSubmitControl(
   const closestAcrossShadow = (start: Element, selector: string): Element | null => {
     let node: Element | null = start;
     while (node) {
-      if (node.matches(selector)) return node;
-      const root = node.getRootNode();
-      node = node.assignedSlot
-        ?? node.parentElement
+      if (dom(node, 'matches')(selector)) return node;
+      const root = dom(node, 'getRootNode')();
+      node = dom(node, 'assignedSlot')
+        ?? dom(node, 'parentElement')
         ?? (root instanceof ShadowRoot ? root.host : null);
     }
     return null;
@@ -132,11 +142,11 @@ function inspectSubmitControl(
   const composedText = (node: Node): string => {
     if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
     if (node instanceof Element) {
-      if (/^(?:script|style|template|noscript)$/.test(node.localName)) return '';
+      if (/^(?:script|style|template|noscript)$/.test(dom(node, 'localName'))) return '';
       const style = getComputedStyle(node);
       if (style.display === 'none' || style.visibility === 'hidden') return '';
       const slotted = node instanceof HTMLSlotElement ? node.assignedNodes({ flatten: true }) : [];
-      const children = slotted.length > 0 ? slotted : Array.from((node.shadowRoot ?? node).childNodes);
+      const children = slotted.length > 0 ? slotted : Array.from(dom(node, 'shadowRoot')?.childNodes ?? dom(node, 'childNodes'));
       const text = children.map(composedText).join('');
       return /^(?:inline|contents)/.test(style.display) ? text : ` ${text} `;
     }
@@ -150,10 +160,10 @@ function inspectSubmitControl(
       // The browser paints its own "Submit" on a submit input that has no value attribute.
       return inputType === 'submit' && !el.hasAttribute('value') ? 'Submit' : normalize(el.value);
     }
-    const composed = [el, ...Array.from(el.querySelectorAll('*'))]
-      .some((node) => node.shadowRoot !== null || node.localName === 'slot');
+    const composed = [el, ...Array.from(dom(el, 'querySelectorAll')('*'))]
+      .some((node) => dom(node, 'shadowRoot') !== null || dom(node, 'localName') === 'slot');
     if (composed) return normalize(composedText(el));
-    return normalize(el instanceof HTMLElement ? el.innerText : el.textContent);
+    return normalize(el instanceof HTMLElement ? dom(el, 'innerText') : el.textContent);
   };
 
   // A srcdoc or about:blank frame has no location host, but it acts with the origin it inherited.
@@ -164,18 +174,18 @@ function inspectSubmitControl(
     : (/^https?:/.test(pageOrigin) ? new URL(pageOrigin).host : null);
 
   const isDisclosingOrSearch = (el: Element, form?: HTMLFormElement | null): boolean => {
-    if (el.hasAttribute('aria-expanded')) return true;
-    const hasPopup = el.getAttribute('aria-haspopup')?.trim().toLowerCase();
+    if (dom(el, 'hasAttribute')('aria-expanded')) return true;
+    const hasPopup = dom(el, 'getAttribute')('aria-haspopup')?.trim().toLowerCase();
     if (hasPopup && hasPopup !== 'false') return true;
     if (closestAcrossShadow(el, 'search, [role="search"]')) return true;
-    if (form?.querySelector('input[type="search"]')
-      && !form.querySelector('input:not([type="hidden"]):not([type="search"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]), textarea, select')) {
+    if (form && dom(form, 'querySelector')('input[type="search"]')
+      && !dom(form, 'querySelector')('input:not([type="hidden"]):not([type="search"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]), textarea, select')) {
       return true;
     }
     return false;
   };
 
-  const roleOf = (el: Element): string => el.getAttribute('role')?.trim().toLowerCase() || '';
+  const roleOf = (el: Element): string => dom(el, 'getAttribute')('role')?.trim().toLowerCase() || '';
 
   const nonSubmit = (
     controlKind: BrowserClickControlKind,
@@ -197,18 +207,19 @@ function inspectSubmitControl(
 
   const labelOf = (el: Element): { visibleText?: string; ariaLabel?: string } => ({
     visibleText: readButtonText(el),
-    ariaLabel: normalize(el.getAttribute('aria-label')),
+    ariaLabel: normalize(dom(el, 'getAttribute')('aria-label')),
   });
 
   const describeSubmit = (
     form: HTMLFormElement,
     submitter: HTMLButtonElement | HTMLInputElement | null,
   ): BrowserSubmitClickProbeResult => {
-    // Attributes, not properties: a field named "action" or "method" shadows the form's own property.
     const attribute = (name: 'method' | 'action'): string | null =>
-      submitter?.getAttribute(`form${name}`) ?? form.getAttribute(name);
+      submitter?.getAttribute(`form${name}`) ?? dom(form, 'getAttribute')(name);
     const method = attribute('method')?.toLowerCase();
-    const actionUrl = new URL(attribute('action') || document.URL, document.baseURI);
+    const action = attribute('action') || window.location.href;
+    const actionUrl = URL.canParse(action, dom(form, 'baseURI')) ? new URL(action, dom(form, 'baseURI')) : null;
+    const crossOrigin = !actionUrl || (actionUrl.protocol !== 'about:' && actionUrl.origin !== pageOrigin);
     const label = submitter ? labelOf(submitter) : {};
     return {
       ...nonSubmit(
@@ -219,10 +230,11 @@ function inspectSubmitControl(
       ),
       isSubmit: true,
       method: method === 'post' || method === 'dialog' ? method.toUpperCase() : 'GET',
-      actionCrossOrigin: actionUrl.protocol !== 'about:' && actionUrl.origin !== pageOrigin,
-      targetHost: actionUrl.host || pageHost,
+      actionCrossOrigin: crossOrigin,
+      // mailto: and the like have no host; naming the current site instead would mislead the user.
+      targetHost: actionUrl?.host || (crossOrigin ? null : pageHost),
       ...(submitter ? {} : {
-        formButtonLabels: Array.from(form.querySelectorAll('button, input[type="button"], [role="button"]'))
+        formButtonLabels: Array.from(dom(form, 'querySelectorAll')('button, input[type="button"], [role="button"]'))
           .flatMap((button) => Object.values(labelOf(button)))
           .filter((text): text is string => Boolean(text)),
       }),
@@ -234,7 +246,7 @@ function inspectSubmitControl(
     || (el instanceof HTMLInputElement && (el.type === 'submit' || el.type === 'image'));
 
   if (input !== 'click') {
-    const editable = element instanceof HTMLElement && element.isContentEditable;
+    const editable = element instanceof HTMLElement && dom(element, 'isContentEditable');
     if (editable || element instanceof HTMLTextAreaElement) return nonSubmit('excluded', true);
     const isField = element instanceof HTMLSelectElement
       || (element instanceof HTMLInputElement && !BUTTON_INPUT_TYPES.has(element.type));
@@ -243,7 +255,9 @@ function inspectSubmitControl(
       if (input === 'space' || !form || PICKER_INPUT_TYPES.has(type)) return nonSubmit('excluded', true);
       // Mirror the browser: a text field presses the first submit button and stops if it is disabled,
       // any other field presses the first enabled one, and a lone text field submits without a button.
-      const controls = Array.from((form.getRootNode() as Document | ShadowRoot).querySelectorAll('button, input'))
+      const root = dom(form, 'getRootNode')();
+      const { querySelectorAll } = (root instanceof ShadowRoot ? ShadowRoot : Document).prototype;
+      const controls = Array.from<Element>(querySelectorAll.call(root as Document, 'button, input'))
         .filter((el): el is HTMLButtonElement | HTMLInputElement =>
           (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) && el.form === form);
       const isTextField = TEXT_INPUT_TYPES.has(type);
@@ -296,9 +310,9 @@ function inspectSubmitControl(
       : nonSubmit('script_button', isDisclosingOrSearch(interactive), labelOf(interactive));
   }
 
-  const isContainer = STRUCTURAL_TAGS.has(element.localName)
-    || Boolean(element.querySelector(NESTED_CONTROL_SELECTOR))
-    || Boolean(element.shadowRoot?.querySelector(NESTED_CONTROL_SELECTOR));
+  const isContainer = STRUCTURAL_TAGS.has(dom(element, 'localName'))
+    || Boolean(dom(element, 'querySelector')(NESTED_CONTROL_SELECTOR))
+    || Boolean(dom(element, 'shadowRoot')?.querySelector(NESTED_CONTROL_SELECTOR));
   const label = isContainer ? {} : labelOf(element);
   const short = (text?: string): string | undefined =>
     text && text.length <= MAX_FALLBACK_TEXT_LENGTH ? text : undefined;
@@ -309,12 +323,21 @@ function inspectSubmitControl(
 }
 
 /**
- * Where a selector click will land: Playwright scrolls the element into view and clicks the middle
- * of its first visible box. Returns null when something else would receive that click.
+ * Where a selector click will land, as fractions of the element's box: Playwright scrolls the element
+ * into view and clicks the middle of its first visible box. Returns null when something else would
+ * receive that click. Self-contained for the same reason as `inspectSubmitControl`.
  */
 function locateClickPoint(element: Element): { x: number; y: number } | null {
-  (element as Element & { scrollIntoViewIfNeeded?: () => void }).scrollIntoViewIfNeeded?.();
-  for (const rect of Array.from(element.getClientRects())) {
+  // See inspectSubmitControl: the fields of a form may hide its DOM members.
+  const dom = <K extends keyof HTMLElement>(el: Element, key: K): HTMLElement[K] => {
+    const value: unknown = Reflect.get(HTMLElement.prototype, key, el);
+    return (typeof value === 'function' ? value.bind(el) : value) as HTMLElement[K];
+  };
+  const root = dom(element, 'getRootNode')();
+  const { elementFromPoint } = (root instanceof ShadowRoot ? ShadowRoot : Document).prototype;
+  (Element.prototype as Element & { scrollIntoViewIfNeeded?: () => void }).scrollIntoViewIfNeeded?.call(element);
+  const box = dom(element, 'getBoundingClientRect')();
+  for (const rect of Array.from(dom(element, 'getClientRects')())) {
     const left = Math.max(rect.left, 0);
     const right = Math.min(rect.right, window.innerWidth);
     const top = Math.max(rect.top, 0);
@@ -322,14 +345,14 @@ function locateClickPoint(element: Element): { x: number; y: number } | null {
     if (right <= left || bottom <= top || (right - left) * (bottom - top) <= 0.99) continue;
     const x = (left + right) / 2;
     const y = (top + bottom) / 2;
-    let node = (element.getRootNode() as Document | ShadowRoot).elementFromPoint(x, y);
+    let node = elementFromPoint.call(root as Document, x, y);
     while (node && node !== element) {
-      const root = node.getRootNode();
-      node = node.assignedSlot
-        ?? node.parentElement
-        ?? (root instanceof ShadowRoot ? root.host : null);
+      const scope = dom(node, 'getRootNode')();
+      node = dom(node, 'assignedSlot')
+        ?? dom(node, 'parentElement')
+        ?? (scope instanceof ShadowRoot ? scope.host : null);
     }
-    return node ? { x, y } : null;
+    return node ? { x: (x - box.left) / box.width, y: (y - box.top) / box.height } : null;
   }
   return null;
 }
@@ -391,7 +414,7 @@ async function withPageSession<T>(page: Page, run: (session: CDPSession) => Prom
   try {
     return await run(session);
   } finally {
-    await session.detach().catch(() => undefined);
+    await session.detach().catch((error) => logger.warn('Submit probe session did not detach', { cause: unreadable(error).cause }));
   }
 }
 
@@ -437,20 +460,23 @@ async function inspectFocusedElement(
   key: BrowserActivationKey,
 ): Promise<BrowserSubmitClickProbeOutcome> {
   return withPageSession(page, async (session) => {
-    const { result } = await session.send('Runtime.evaluate', { expression: 'document.activeElement' });
-    let focused = result.objectId;
+    // A form or image named "activeElement" hides the document's own property, so read the prototype's.
+    const activeElementOf = async (objectId: string | undefined): Promise<string | undefined> =>
+      objectId && (await session.send('Runtime.callFunctionOn', {
+        objectId,
+        functionDeclaration: `function() {
+          return Reflect.get((this instanceof ShadowRoot ? ShadowRoot : Document).prototype, 'activeElement', this);
+        }`,
+      })).result.objectId;
+    let focused = await activeElementOf((await session.send('Runtime.evaluate', { expression: 'document' })).result.objectId);
     if (!focused) throw new Error('page has no focused element');
     for (;;) {
       const node = await describeNode(session, { objectId: focused });
       if (isUnreadableFrame(node)) throw new Error('focus is inside a frame that cannot be read');
       const scope = node.contentDocument ?? authorShadowRoot(node);
-      if (!scope) break;
-      const { result: inner } = await session.send('Runtime.callFunctionOn', {
-        objectId: await resolveNode(session, scope.backendNodeId),
-        functionDeclaration: 'function() { return this.activeElement; }',
-      });
-      if (!inner.objectId) break;
-      focused = inner.objectId;
+      const inner = scope && await activeElementOf(await resolveNode(session, scope.backendNodeId));
+      if (!inner) break;
+      focused = inner;
     }
     return inspectNode(session, focused, key);
   });
@@ -460,17 +486,24 @@ async function probeSelector(page: Page, selector: string): Promise<BrowserSubmi
   const element = await page.$(selector) as ElementHandle<Element> | null;
   if (!element) return { status: 'unknown', cause: 'click target did not resolve to a live element' };
   try {
-    const point = await element.evaluate(locateClickPoint);
-    const hit = point ? await inspectClickPoint(page, point) : null;
-    if (hit && !hitNoControl(hit)) return hit;
     const own = await element.evaluate(inspectSubmitControl, 'click' as const);
-    if (hit) return preferTargetLabel(hit, own);
+    // The click reaches this element or something inside it, so a submit button stays one.
+    if (own.isSubmit) return own;
+    const spot = await element.evaluate(locateClickPoint);
+    // boundingBox() is relative to the page even when the selector points into a frame.
+    const box = spot && await element.boundingBox();
+    if (spot && box) {
+      const hit = await inspectClickPoint(page, { x: box.x + (box.width * spot.x), y: box.y + (box.height * spot.y) })
+        .catch(unreadable);
+      if (hit.status === 'unknown') return { ...hit, snapshotLabels: knownLabels(own.visibleText, own.ariaLabel) };
+      return hitNoControl(hit) ? preferTargetLabel(hit, own) : hit;
+    }
     // Covered or not rendered yet: Playwright waits until the element itself can take the click.
     return own.controlKind === 'other' && !own.controlLabel
       ? { status: 'unknown', cause: 'click target is covered or not visible' }
       : own;
   } finally {
-    await element.dispose().catch(() => undefined);
+    await element.dispose().catch((error) => logger.warn('Submit probe element was not released', { cause: unreadable(error).cause }));
   }
 }
 
@@ -486,8 +519,12 @@ async function probeTargetRef(
   }, targetRef.backendNodeId).catch(unreadable);
   return outcome.status === 'known' ? outcome : {
     ...outcome,
-    snapshotLabels: [targetRef.name, targetRef.textHint].filter((label): label is string => Boolean(label)),
+    snapshotLabels: knownLabels(targetRef.name, targetRef.textHint),
   };
+}
+
+function knownLabels(...labels: Array<string | null | undefined>): string[] {
+  return labels.filter((label): label is string => Boolean(label));
 }
 
 function unreadable(error: unknown): BrowserSubmitClickProbeUnknown {
@@ -508,9 +545,11 @@ export async function probeBrowserSubmitAction(
       return await inspectFocusedElement(page, key)
         .catch((error) => ({ ...unreadable(error), focusUnreadable: true }));
     }
-    if (args.targetRef) return await probeTargetRef(args, tabId, context);
+    // click_text goes by its text alone, whatever else the call carries.
+    const byText = args.action === 'click_text';
+    if (args.targetRef && !byText) return await probeTargetRef(args, tabId, context);
     const { page } = context.getTab(tabId);
-    if (typeof args.selector === 'string' && args.selector) return await probeSelector(page, args.selector);
+    if (typeof args.selector === 'string' && args.selector && !byText) return await probeSelector(page, args.selector);
     if (typeof args.text === 'string' && args.text) return await probeSelector(page, `text=${args.text}`);
     return { status: 'unknown', cause: 'click args have no selector, targetRef, or text' };
   } catch (error) {
