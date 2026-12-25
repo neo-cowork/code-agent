@@ -935,6 +935,62 @@ describe('SessionCommandCenter', () => {
       center.dispose();
     }
   });
+
+  it('publishes a Bash success without moving the update time the ledger reads the start time from', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-25T00:00:00.000Z'));
+    const startedAt = Date.now();
+    const manager = new FakeTaskManager();
+    const center = new SessionCommandCenter(manager as unknown as TaskManager, { projectTerminalResult: vi.fn() });
+    try {
+      const spawned = await center.spawn(input(1, 'start-time'));
+      if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+      const taskId = spawned.task.id;
+      const read = () => getBackgroundTaskLedger().getTask(taskId);
+      manager.emitAgent('session-a', {
+        type: 'task_progress',
+        data: { turnId: 'turn-1', phase: 'tool_running', tool: 'Bash', toolIndex: 0, toolTotal: 1, toolCallId: 'c1', target: 'ls' },
+      }, taskId);
+      manager.emitAgent('session-a', {
+        type: 'tool_call_start',
+        data: { id: 'c1', name: 'Bash', arguments: { command: 'ls' } },
+      } as AgentEvent, taskId);
+      const atStart = read();
+      if (!atStart?.startedAt || !atStart.updatedAt) throw new Error('the step start must be projected with its times');
+      expect(atStart.status).toBe('running');
+
+      // A ten-minute command returns while the task is still working.
+      vi.setSystemTime(new Date(startedAt + 10 * 60 * 1000));
+      const upsertSpy = vi.spyOn(getBackgroundTaskLedger(), 'upsertTask');
+      manager.emitAgent('session-a', {
+        type: 'tool_call_end',
+        data: { toolCallId: 'c1', success: true, output: 'ok' },
+      } as AgentEvent, taskId);
+      expect(upsertSpy).toHaveBeenCalledTimes(1);
+      // The mark travels; the start time and the update time stay where the step start put them.
+      expect(upsertSpy.mock.calls[0][0]).toMatchObject({
+        status: 'running',
+        startedAt: atStart.startedAt,
+        updatedAt: atStart.updatedAt,
+        progress: { lastToolStep: { callId: 'c1', succeeded: true } },
+      });
+      upsertSpy.mockRestore();
+      expect(read()).toMatchObject({
+        status: 'running',
+        startedAt: atStart.startedAt,
+        progress: { lastToolStep: { callId: 'c1', succeeded: true } },
+      });
+
+      // The finished row keeps that start time.
+      vi.setSystemTime(new Date(startedAt + 11 * 60 * 1000));
+      manager.emitTask({ type: 'task_completed', sessionId: 'session-a', data: { taskId, conclusion: 'done' } });
+      await vi.waitFor(() => expect(read()?.status).toBe('completed'));
+      expect(read()?.startedAt).toBe(atStart.startedAt);
+    } finally {
+      center.dispose();
+      vi.useRealTimers();
+    }
+  });
 });
 
 const IDLE_TIMEOUT_ENV = 'CODE_AGENT_SESSION_TASK_IDLE_TIMEOUT_MS';

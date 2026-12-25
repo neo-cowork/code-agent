@@ -458,9 +458,11 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
       // 审批中 / 执行中 / 执行失败 / 被拒未执行的步骤与 currentAction 同口径，不写成「运行了」。
       const plainBashSteps = plainNode?.bashSteps ?? plainTask?.progress?.bashSteps ?? [];
       const stepRows = plainBashSteps.map((step, index) => {
+        // 没有 callId 的旧记录：当前步骤本身也是没有 callId 的 Bash 时，列表末项才是它；
+        // 别的工具在等批准时，不把请求词形串到这条旧命令上。
         const isCurrentBashStep = step.callId
           ? step.callId === plainLastStep?.callId
-          : index === plainBashSteps.length - 1;
+          : !plainLastStep?.callId && isBashToolName(plainLastStep?.tool ?? '') && index === plainBashSteps.length - 1;
         return {
           key: `step-${index}`,
           label: bashStepLabel(step, t, {

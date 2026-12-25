@@ -864,7 +864,8 @@ export class SessionCommandCenter {
       const progress = withSuccessfulToolCall(task.progress, result, tool);
       if (progress !== task.progress) {
         task.progress = progress;
-        task.updatedAt = Date.now();
+        // 只发布进度、不挪 updatedAt：账本把 running 任务的 startedAt 记成 updatedAt
+        // （sessionCommandTaskProjection），挪了就把开始时刻改成结果到达的时刻。
         this.projectTask(task);
       }
       return;

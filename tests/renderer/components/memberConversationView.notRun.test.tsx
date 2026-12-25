@@ -187,4 +187,30 @@ describe.each(CASES)('成员页委派 Bash 未执行 ($name)', ({ t, d, skipped 
     expect(screen.getAllByTestId('member-bash-step').map((node) => node.textContent)).toEqual([copy.ran]);
     legacyView.unmount();
   });
+
+  it('a record without callId: an older Bash step does not take the request wording while another tool waits for approval', async () => {
+    useAppStore.setState({
+      pendingPermissionRequest: {
+        id: 'perm-2', type: 'file_write', tool: 'terminal_write', agentId: 'task-1', details: {}, timestamp: 1,
+      },
+      pendingPermissionSessionId: 'session-1',
+    });
+    useBackgroundTaskStore.setState({
+      tasks: [{
+        id: 'task-1', sessionId: 'session-1', source: 'delegate_task', title: 'calc', summary: '', status: 'running',
+        createdAt: 1, updatedAt: 2, events: [], outputRefs: [],
+        progress: {
+          lastToolStep: { tool: 'terminal_write', target: 'notes.txt', at: 2 },
+          bashSteps: [{ description: d[0], command: 'ls' }],
+        },
+      } as Task],
+    });
+    const view = render(<MemberConversationView sessionId="session-1" />);
+    await waitFor(() => expect(screen.getByTestId('member-bash-steps')).toBeTruthy());
+    // The current action asks for the tool that is waiting; the older Bash row keeps its own description.
+    const waiting = t === zh ? '请求运行命令' : 'Request to run a command';
+    expect(screen.getByTestId('member-current-action').textContent).toBe(waiting);
+    expect(screen.getAllByTestId('member-bash-step').map((node) => node.textContent)).toEqual([d[0]]);
+    view.unmount();
+  });
 });
