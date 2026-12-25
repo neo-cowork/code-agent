@@ -61,7 +61,7 @@ Parameters:
 **Format options for set_cell/set_style:** bold, italic, fontSize, fontColor (hex), fill (hex), numberFormat, alignment, border
 
 ### automate — Live Excel automation via xlwings
-Operates on the currently open Excel workbook. Requires Excel app + xlwings installed.
+Operates on the currently open Excel workbook. Requires the Microsoft Excel app.
 
 Parameters:
 - operation (required): "check" | "get_active" | "read" | "write" | "run_macro" | "create_chart"

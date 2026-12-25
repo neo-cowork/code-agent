@@ -11,7 +11,7 @@ xlwings Bridge - Excel 自动化桥接脚本
 - list_sheets: 列出所有工作表
 - create_chart: 创建图表
 
-依赖: pip install xlwings
+依赖: Neo 托管环境中的 xlwings
 """
 
 import sys
@@ -38,6 +38,17 @@ def check_excel() -> bool:
     except Exception:
         return False
 
+def _resolve_workbook(xw, file_path):
+    if not file_path:
+        return xw.books.active, False
+
+    # Book(path) can attach to a workbook in any Excel instance. xlwings
+    # compares Book wrappers by app and name, even across separate lookups.
+    existing = [book for app in xw.apps for book in app.books]
+    workbook = xw.Book(file_path)
+    return workbook, workbook not in existing
+
+
 def read_range(
     file_path: Optional[str] = None,
     sheet: Optional[str] = None,
@@ -48,12 +59,9 @@ def read_range(
     import xlwings as xw
 
     try:
-        if file_path:
-            wb = xw.Book(file_path)
-        else:
-            wb = xw.books.active
-            if wb is None:
-                return {"success": False, "error": "没有打开的工作簿"}
+        wb, opened_here = _resolve_workbook(xw, file_path)
+        if wb is None:
+            return {"success": False, "error": "没有打开的工作簿"}
 
         ws = wb.sheets[sheet] if sheet else wb.sheets.active
         rng = ws.range(range_addr)
@@ -80,8 +88,7 @@ def read_range(
             "cols": rng.columns.count
         }
 
-        # 如果是打开的文件，不关闭
-        if file_path:
+        if opened_here:
             wb.close()
 
         return result
@@ -99,12 +106,9 @@ def write_range(
     import xlwings as xw
 
     try:
-        if file_path:
-            wb = xw.Book(file_path)
-        else:
-            wb = xw.books.active
-            if wb is None:
-                return {"success": False, "error": "没有打开的工作簿"}
+        wb, opened_here = _resolve_workbook(xw, file_path)
+        if wb is None:
+            return {"success": False, "error": "没有打开的工作簿"}
 
         ws = wb.sheets[sheet] if sheet else wb.sheets.active
         ws.range(range_addr).value = data
@@ -119,7 +123,7 @@ def write_range(
             "sheet": ws.name
         }
 
-        if file_path:
+        if opened_here:
             wb.close()
 
         return result
@@ -135,12 +139,9 @@ def run_macro(
     import xlwings as xw
 
     try:
-        if file_path:
-            wb = xw.Book(file_path)
-        else:
-            wb = xw.books.active
-            if wb is None:
-                return {"success": False, "error": "没有打开的工作簿"}
+        wb, opened_here = _resolve_workbook(xw, file_path)
+        if wb is None:
+            return {"success": False, "error": "没有打开的工作簿"}
 
         macro = wb.macro(macro_name)
 
@@ -156,7 +157,7 @@ def run_macro(
             "workbook": wb.name
         }
 
-        if file_path:
+        if opened_here:
             wb.close()
 
         return result
@@ -197,12 +198,9 @@ def list_sheets(file_path: Optional[str] = None) -> Dict[str, Any]:
     import xlwings as xw
 
     try:
-        if file_path:
-            wb = xw.Book(file_path)
-        else:
-            wb = xw.books.active
-            if wb is None:
-                return {"success": False, "error": "没有打开的工作簿"}
+        wb, opened_here = _resolve_workbook(xw, file_path)
+        if wb is None:
+            return {"success": False, "error": "没有打开的工作簿"}
 
         sheets = [ws.name for ws in wb.sheets]
 
@@ -213,7 +211,7 @@ def list_sheets(file_path: Optional[str] = None) -> Dict[str, Any]:
             "count": len(sheets)
         }
 
-        if file_path:
+        if opened_here:
             wb.close()
 
         return result
@@ -232,12 +230,9 @@ def create_chart(
     import xlwings as xw
 
     try:
-        if file_path:
-            wb = xw.Book(file_path)
-        else:
-            wb = xw.books.active
-            if wb is None:
-                return {"success": False, "error": "没有打开的工作簿"}
+        wb, opened_here = _resolve_workbook(xw, file_path)
+        if wb is None:
+            return {"success": False, "error": "没有打开的工作簿"}
 
         ws = wb.sheets[sheet] if sheet else wb.sheets.active
 
@@ -273,7 +268,7 @@ def create_chart(
             "data_range": data_range
         }
 
-        if file_path:
+        if opened_here:
             wb.close()
 
         return result
@@ -291,6 +286,7 @@ def main():
     # 环境检查
     if args.check:
         result = {
+            "success": True,
             "xlwings_available": check_xlwings(),
             "excel_available": check_excel() if check_xlwings() else False
         }
