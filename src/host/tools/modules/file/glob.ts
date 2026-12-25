@@ -373,10 +373,43 @@ function resolveAppDataRootFilter(
 
 function canonicalIfExists(targetPath: string): string | null {
   try {
-    return realpathSync(targetPath);
+    return realpathSync.native(targetPath);
   } catch {
     return null;
   }
+}
+
+/** Cache directory identity, not just symlinks seen while enumerating entries.
+ * Glob can resolve a literal directory after a wildcard without reading its parent.
+ * The app-data predicate is used once per result-bearing directory and on leaf links only.
+ */
+function filterDiscoveryMatches(
+  searchPath: string, matches: string[], leafLinks: Set<string>, knownSlotRoots: string[],
+): string[] {
+  if (matches.length === 0) return matches;
+  const isAppDataRootEntry = appDataRootDiscoveryFilter();
+  const { roots: homeSlotRoots } = collectForeignSlotTraversalExcludes(path.parse(searchPath).root);
+  const roots = [...new Set([...knownSlotRoots, ...homeSlotRoots])];
+  const blockedDirs = new Map<string, boolean>();
+  return matches.filter(match => {
+    const resolved = path.resolve(searchPath, match);
+    const dir = path.dirname(resolved);
+    let blocked = blockedDirs.get(dir);
+    if (blocked === undefined) {
+      const canonical = canonicalIfExists(dir);
+      blocked = !canonical
+        || isListedPathInsideForeignSlot(dir, roots)
+        || isListedPathInsideForeignSlot(canonical, roots)
+        || isAppDataRootEntry?.(canonical) === true;
+      blockedDirs.set(dir, blocked);
+    }
+    if (blocked) return false;
+    if (!leafLinks.has(resolved)) return true;
+    const canonical = canonicalIfExists(resolved);
+    return canonical !== null
+      && !isListedPathInsideForeignSlot(canonical, roots)
+      && !isAppDataRootEntry?.(canonical);
+  });
 }
 
 class GlobHandler implements ToolHandler<Record<string, unknown>, string> {
@@ -445,7 +478,7 @@ class GlobHandler implements ToolHandler<Record<string, unknown>, string> {
     const listing = { args, pattern, searchPath, offset, limit, sort, respectGitignore };
     const guardTargets = uniqueGuardTargets(searchPath, patternAnalysis.targetBases);
     const slotExcludes = collectPatternSlotExcludes(guardTargets, patternAnalysis.hasAbsoluteBranch);
-    const baseAppDataRootFilter = resolveAppDataRootFilter(guardTargets);
+    const baseAppDataRootFilter = ctx.program ? resolveAppDataRootFilter(guardTargets) : null;
 
     onProgress?.({ stage: 'starting', detail: `glob ${pattern}` });
 
@@ -472,7 +505,7 @@ class GlobHandler implements ToolHandler<Record<string, unknown>, string> {
       }
     }
 
-    const sawSymlink = { value: false };
+    const leafLinks = new Set<string>();
     const list = async (traversalFs: GlobOptions['fs']) => {
       const ignore = [
         ...(respectGitignore && !searchPathMissing
@@ -487,21 +520,12 @@ class GlobHandler implements ToolHandler<Record<string, unknown>, string> {
         fs: traversalFs,
         ...(ctx.program ? { signal: ctx.abortSignal } : {}),
       });
-      const effectiveAppDataFilter = baseAppDataRootFilter
-        ?? (sawSymlink.value ? appDataRootDiscoveryFilter() : null);
-      const foreignRoots = sawSymlink.value && slotExcludes.roots.length === 0
-        ? collectForeignSlotTraversalExcludes(path.parse(searchPath).root).roots
-        : slotExcludes.roots;
-      const matches = found.filter((match) => {
+      const matches = ctx.program ? found.filter((match) => {
         const resolvedMatch = path.resolve(searchPath, match);
-        if (isListedPathInsideForeignSlot(resolvedMatch, foreignRoots)) return false;
-        if (sawSymlink.value && foreignRoots.length > 0) {
-          const canonical = canonicalIfExists(resolvedMatch);
-          if (canonical && isListedPathInsideForeignSlot(canonical, foreignRoots)) return false;
-        }
-        return !effectiveAppDataFilter?.(resolvedMatch);
-      });
-      return { matches, ignore, withheld: foreignRoots.length > 0 || matches.length < found.length };
+        return !isListedPathInsideForeignSlot(resolvedMatch, slotExcludes.roots)
+          && !baseAppDataRootFilter?.(resolvedMatch);
+      }) : filterDiscoveryMatches(searchPath, found, leafLinks, slotExcludes.roots);
+      return { matches, ignore, withheld: slotExcludes.roots.length > 0 || matches.length < found.length };
     };
     if (ctx.program) {
       const result = await pageListing(listing, ctx, ctx.program, list);
@@ -512,19 +536,27 @@ class GlobHandler implements ToolHandler<Record<string, unknown>, string> {
     try {
       // N-SEARCH-PARTIAL-RESULTS：glob（内部 path-scurry）会吞掉 readdir 错误并静默
       // 跳过不可读目录。注入一个 fs shim：失败瞬间记下路径+错误码后原样重抛，
-      // walk 行为不变，但我们拿到了「结果不完整」的诚实标记。只覆盖回调式
-      // readdir（异步 walk 实际走的入口），其余 fs 调用走 path-scurry 默认实现。
+      // walk 行为不变，但我们拿到了「结果不完整」的诚实标记。
+      // Track leaf links without an extra stat per match. Exact matches can use
+      // lstat without a readdir, so record symlinks from both entry points.
       const unreadablePaths: string[] = [];
       const seenUnreadable = new Set<string>();
       const { matches } = await list({
+        promises: {
+          lstat: async (target) => {
+            const stat = await fs.lstat(target);
+            if (stat.isSymbolicLink()) leafLinks.add(path.resolve(target));
+            return stat;
+          },
+        },
         readdir: (
           dirPath: string,
           options: { withFileTypes: true },
           cb: (er: NodeJS.ErrnoException | null, entries?: Dirent[]) => void,
         ) => {
           readdirCb(dirPath, options, (er, entries) => {
-            if (!er && Array.isArray(entries) && entries.some(entry => entry.isSymbolicLink())) {
-              sawSymlink.value = true;
+            for (const entry of entries ?? []) {
+              if (entry.isSymbolicLink()) leafLinks.add(path.resolve(dirPath, entry.name));
             }
             const code = er?.code;
             if ((code === 'EACCES' || code === 'EPERM') && !seenUnreadable.has(dirPath)) {

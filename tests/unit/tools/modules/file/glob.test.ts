@@ -788,6 +788,43 @@ describe('globModule (native)', () => {
       },
     );
 
+    it.for(['missing', 'present'] as const)(
+      'protects app data with different path casing when the planned directory is %s',
+      async (folderState, { skip }) => {
+        const alias = path.join(fakeHome, '.CODE-AGENT');
+        const [actual, alternate] = await Promise.all([fs.stat(dataDir), fs.stat(alias).catch(() => null)]);
+        if (!alternate || actual.ino !== alternate.ino || actual.dev !== alternate.dev) return skip();
+        if (folderState === 'present') await fs.mkdir(plannedDir, { recursive: true });
+        const handler = await globModule.createHandler();
+        const ctx = makeCtx({ workingDir: plannedDir });
+        for (const suffix of ['*', 'config.json']) {
+          const root = await handler.execute({ pattern: `${alias}/${suffix}` }, ctx, allowAll);
+          expect(root).toMatchObject({ ok: false, code: 'APP_DATA_DISCOVERY_REFUSED' });
+          expect(serializeResult(root)).not.toContain('config.json');
+        }
+        const library = await handler.execute({ pattern: `${alias}/library/*.md` }, ctx, allowAll);
+        expect(library).toMatchObject({ ok: true, meta: { matches: [`${alias}/library/report.md`] } });
+      },
+    );
+
+    it.each(['missing', 'present'] as const)(
+      'keeps protected files behind nested directory links out of matches when the planned directory is %s',
+      async (folderState) => {
+        await fs.symlink(dataDir, path.join(nestedDir, 'data-link'), 'junction');
+        await fs.symlink(foreignSlot, path.join(nestedDir, 'slot-link'), 'junction');
+        if (folderState === 'present') await fs.mkdir(plannedDir, { recursive: true });
+        const handler = await globModule.createHandler();
+        const ctx = makeCtx({ workingDir: plannedDir });
+        for (const suffix of ['*/data-link/*', '*/data-link/config.json', '*/slot-link/**/*.json']) {
+          const result = await handler.execute({ pattern: `${desktopDir}/${suffix}` }, ctx, allowAll);
+          expect(result).toMatchObject({ ok: true, meta: { matches: [] } });
+          if (result.ok) expect(result.output).toBe('No files matched the pattern');
+        }
+        const library = await handler.execute({ pattern: `${desktopDir}/*/data-link/library/*.md` }, ctx, allowAll);
+        expect(library).toMatchObject({ ok: true, meta: { matches: [path.join(nestedDir, 'data-link/library/report.md')] } });
+      },
+    );
+
     it('returns ENOENT for an ordinary missing search directory even with a valid absolute pattern', async () => {
       const handler = await globModule.createHandler();
       const missing = path.join(fakeHome, 'missing');

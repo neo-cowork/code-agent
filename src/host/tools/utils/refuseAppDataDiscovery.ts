@@ -14,7 +14,8 @@ const REFUSAL_TEXT =
 
 function canonicalExisting(target: string): string | null {
   try {
-    return fs.realpathSync(target);
+    // The JS implementation preserves caller casing on case-insensitive volumes.
+    return fs.realpathSync.native(target);
   } catch {
     return null;
   }
@@ -36,7 +37,21 @@ function isLexicalAppDataRootTarget(resolvedPath: string): boolean {
   const dataDir = path.resolve(getUserConfigDir());
   const target = path.resolve(resolvedPath);
   const dataKey = canonicalExisting(dataDir) ?? dataDir;
-  return isDataDirOrRootFile(target, dataDir) || isDataDirOrRootFile(target, dataKey);
+  if (isDataDirOrRootFile(target, dataDir) || isDataDirOrRootFile(target, dataKey)) return true;
+  // A case variant is a literal target only if the filesystem resolves it to the
+  // same directory. A differently named symbolic link remains a traversal alias.
+  for (const dir of [target, path.dirname(target)]) {
+    if (![dataDir, dataKey].some(root => root.toLowerCase() === dir.toLowerCase())) continue;
+    if (canonicalExisting(dir) !== dataKey) continue;
+    try {
+      if (fs.lstatSync(dir).isDirectory()) {
+        return target === dir || isDataDirOrRootFile(path.join(dataKey, path.basename(target)), dataKey);
+      }
+    } catch {
+      // The candidate disappeared or became unreadable after resolution.
+    }
+  }
+  return false;
 }
 
 /** True when the resolved path is the data dir, or a regular file directly inside it. */

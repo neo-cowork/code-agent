@@ -567,6 +567,18 @@ describe('槽数据目录读隔离', () => {
       expect(brace.success).toBe(true);
       expectNoForeignLeak(brace, PROD_SENTINEL, path.join(prodSlot, 'config.json'));
       expect(discoveryLeakText(brace)).toContain(desktopPng);
+
+      const nested = path.join(desktopDir, 'shots');
+      mkdirSync(nested);
+      symlinkSync(prodSlot, path.join(nested, 'slot-link'), 'junction');
+      const linked = await executor.execute(
+        'Glob',
+        { pattern: `${desktopDir}/*/slot-link/**/*` },
+        { sessionId: `slot-isolation-abs-link-${folderState}` },
+      );
+      expect(linked.success).toBe(true);
+      expect(discoveryLeakText(linked)).not.toContain('config.json');
+      expect(discoveryLeakText(linked)).not.toContain('notes.md');
     },
   );
 });
