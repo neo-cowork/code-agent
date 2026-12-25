@@ -1,3 +1,4 @@
+import { mailboxWaitReplyCopy } from '../../shared/i18n/mailboxWaitReply';
 import { subagentStepDenial } from '../../shared/i18n/subagentStepDenial';
 import { getHostUiLocale } from '../config/hostUiLocale';
 import { EXCEL_READ_ACTIONS } from '../../shared/constants/excelActions';
@@ -253,6 +254,18 @@ export function evaluateSubagentPolicyDenial(
   toolName: string,
   params: Record<string, unknown>,
 ): { denial: { error: string; reason: string; policyName: string } | null; forceConfirm: boolean } {
+  // Only the original turn can persist a reply wait and stop on uncertain SMTP delivery.
+  // Refuse before approval so a helper cannot send and silently lose the requested wait.
+  if (toolName === 'mail_send' && params.waitForReply === true) {
+    return {
+      forceConfirm: false,
+      denial: {
+        policyName: 'mailbox-reply-wait',
+        reason: 'original-turn-required',
+        error: mailboxWaitReplyCopy[getHostUiLocale()].originalTaskRequired,
+      },
+    };
+  }
   const result = subagentPolicy.check(toolName, params);
   if (result === 'ask') return { denial: null, forceConfirm: false };
   if (result !== 'deny' && result.decision === 'ask') return { denial: null, forceConfirm: result.forceConfirm === true };
