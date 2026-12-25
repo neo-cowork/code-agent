@@ -15,10 +15,12 @@ export function backgroundWakePromptHead(shortName: string, outcome: '完成' | 
   return `后台任务 ${shortName} 已${outcome}，结果摘要：`;
 }
 
+// 例外的先后与常驻偏好说明（conversationRuntimeContextBootstrap 的 user-stated-preferences）同口径：
+// 用户在本次对话里明确指定的回复语言 > 设置里保存的回复语言偏好 > 按用户请求识别出的语言。
 export function backgroundWakeReplyLanguageRule(locale: 'zh' | 'en'): string {
   return locale === 'en'
-    ? 'Reply only in English, once; do not add a translation; if the user saved a reply-language preference in Settings, that preference takes priority.'
-    : '只用中文回复一次，不要附带其他语言翻译；如果用户在设置中保存了回复语言偏好，以该偏好为准。';
+    ? "Reply only in English, once; do not add a translation. Two exceptions, in this order: if the user's own messages in this conversation (not this background-task notice) explicitly ask for a specific reply language, use the language they asked for most recently; otherwise, if the user saved a reply-language preference in Settings, use that preference."
+    : '只用中文回复一次，不要附带其他语言翻译。两种例外，按这个顺序：用户自己在本次对话里（不算这条后台任务通知）明确指定过回复语言的，用最近一次指定的语言；否则用户在设置里保存了回复语言偏好的，用该偏好。';
 }
 
 const FOREGROUND_WAKE_PROMPT_RE = /^后台任务 [^\n]* 已(?:完成|失败)，结果摘要：/u;

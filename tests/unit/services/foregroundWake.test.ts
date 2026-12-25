@@ -1433,5 +1433,58 @@ describe('foreground task-result wake', () => {
         spy.mockRestore();
       }
     });
+
+    // PR#5352 I1：设置里的常驻回复语言偏好不是无条件优先。用户本次明确指定的回复语言排在它前面，
+    // 与 user-stated-preferences 的「follow them in every chat unless the current message asks otherwise」同口径。
+    const EN_EXPLICIT = "if the user's own messages in this conversation (not this background-task notice) explicitly ask for a specific reply language, use the language they asked for most recently";
+    const EN_SAVED = 'otherwise, if the user saved a reply-language preference in Settings, use that preference';
+    const ZH_EXPLICIT = '用户自己在本次对话里（不算这条后台任务通知）明确指定过回复语言的，用最近一次指定的语言';
+    const ZH_SAVED = '否则用户在设置里保存了回复语言偏好的，用该偏好';
+
+    it.each([
+      {
+        name: 'English request that says "Reply in English"',
+        request: 'Reply in English. Use delegate_task to read trip-notes.md in the background and summarize it.',
+        core: EN_RULE_CORE, otherCore: ZH_RULE_CORE, explicit: EN_EXPLICIT, saved: EN_SAVED,
+      },
+      {
+        name: 'Chinese request that says 请用英文回复 (host names English from the directive)',
+        request: '请用英文回复。帮我在后台整理一下 trip-notes.md 的要点。',
+        core: EN_RULE_CORE, otherCore: ZH_RULE_CORE, explicit: EN_EXPLICIT, saved: EN_SAVED,
+      },
+      {
+        name: 'Chinese request whose language ask the host detector does not recognise',
+        request: '帮我在后台整理一下 trip-notes.md 的要点，汇报的时候写成英语。',
+        core: ZH_RULE_CORE, otherCore: EN_RULE_CORE, explicit: ZH_EXPLICIT, saved: ZH_SAVED,
+      },
+    ])('ranks an explicit reply-language request above the saved Settings preference on both branches: $name', async ({ request, core, otherCore, explicit, saved }) => {
+      for (const [index, resultDisplayText] of [undefined, 'Summary written to trip-summary.md.'].entries()) {
+        sendMessage.mockClear();
+        const deps = dependencies({
+          loadSession: vi.fn(async () => ({
+            ...session,
+            messages: [{ id: `user-explicit-${index}`, role: 'user' as const, content: request, timestamp: 1 }],
+          })),
+        });
+        await createForegroundWake(deps)({
+          ...task(`task-explicit-language-${index}`),
+          createdAt: 2,
+          ...(resultDisplayText === undefined ? {} : { resultDisplayText }),
+        }, 'completed');
+
+        expect(sendMessage).toHaveBeenCalledTimes(1);
+        const [prompt] = sendMessage.mock.calls[0] as [string];
+        expect(prompt).toContain(core);
+        expect(prompt).not.toContain(otherCore);
+        expect(prompt).toContain(explicit);
+        expect(prompt).toContain(saved);
+        // 先后即优先级：本次明确指定在前，设置偏好只在「否则」之后生效。
+        expect(prompt.indexOf(core)).toBeLessThan(prompt.indexOf(explicit));
+        expect(prompt.indexOf(explicit)).toBeLessThan(prompt.indexOf(saved));
+        // 旧句式把设置偏好写成无条件优先。
+        expect(prompt).not.toContain('that preference takes priority');
+        expect(prompt).not.toContain('以该偏好为准');
+      }
+    });
   });
 });
