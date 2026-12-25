@@ -449,3 +449,67 @@ it('reports project ids only in directory segments and preserves terminal ids an
   }
   expect(detectInternalTextLeaks('Use proj_abc123def456 or backup-proj_unsorted/x.md.')).toEqual([]);
 });
+
+describe.each(['zh', 'en'] as const)('tool reference regression matrix (%s)', (language) => {
+  const convertedCases: ReadonlyArray<{ label: string; input: string; zh: string; en: string; rawTokens: string[] }> = [
+    {
+      label: 'declared aliases (web_search + ask_user_question)',
+      input: '先用 web_search 查资料，再用 ask_user_question 确认范围',
+      zh: '先用 联网搜索 查资料，再用 询问用户 确认范围',
+      en: '先用 Web search 查资料，再用 Ask a question 确认范围',
+      rawTokens: ['web_search', 'ask_user_question'],
+    },
+    {
+      label: 'declared aliases (memory_write + proposeCanvasOps)',
+      input: 'Next: memory_write and proposeCanvasOps.',
+      zh: 'Next: 保存到记忆 and 建议修改画布.',
+      en: 'Next: Save to memory and Suggest canvas changes.',
+      rawTokens: ['memory_write', 'proposeCanvasOps'],
+    },
+    {
+      label: 'registered names (read_xlsx + get_window_state + MemoryWrite)',
+      input: 'Run read_xlsx, get_window_state, MemoryWrite.',
+      zh: 'Run 读取表格, 查看窗口状态, 保存到记忆.',
+      en: 'Run Read spreadsheet, Inspect window state, Save to memory.',
+      rawTokens: ['read_xlsx', 'get_window_state', 'MemoryWrite'],
+    },
+    {
+      label: 'unregistered mcp__ tool',
+      input: 'Pending: mcp__acme-crm__close_deal.',
+      zh: 'Pending: Acme Crm · 外部工具.',
+      en: 'Pending: Acme Crm · External tool.',
+      rawTokens: ['mcp__acme-crm__close_deal'],
+    },
+    {
+      label: 'dotted MCP service name (r3)',
+      input: 'Pending: mcp__acme.crm__close_invoice.',
+      zh: 'Pending: Acme.crm · 外部工具.',
+      en: 'Pending: Acme.crm · External tool.',
+      rawTokens: ['mcp__acme.crm__close_invoice'],
+    },
+  ];
+
+  it.each(convertedCases)('converts and detects $label', ({ input, zh, en, rawTokens }) => {
+    const expected = language === 'zh' ? zh : en;
+    expect(humanizeInternalText(input, language).text).toBe(expected);
+    const leaks = detectInternalTextLeaks(input);
+    for (const token of rawTokens) {
+      expect(leaks).toContainEqual({ format: 'internal_tool_name', sample: token });
+    }
+  });
+
+  const preservedCases: ReadonlyArray<{ label: string; input: string }> = [
+    { label: 'user identifiers (readFile / taskList)', input: 'Fix readFile and update `taskList`.' },
+    { label: 'ordinary words that are alias keys', input: 'Use search, read, write, edit, append, bash, grep, glob, screenshot, Computer in prose.' },
+    { label: 'file names', input: 'Edit web_search.ts, MemoryWrite.md and read_xlsx.json.' },
+    { label: 'URLs', input: 'https://example.test/web_search?tool=mcp__acme-crm__close_deal&next=ask_user_question' },
+    { label: 'POSIX and Windows paths', input: 'Open ~/notes/web_search, docs/MemoryWrite or C:\\notes\\web_search.' },
+    { label: 'inline shell command', input: 'Run `printf "%s" web_search MemoryWrite` from the repo.' },
+    { label: 'prompt shell line', input: '$ echo web_search mcp__acme-crm__close_deal' },
+    { label: 'fenced bash block', input: '```bash\necho web_search mcp__acme.crm__close_invoice\n```' },
+  ];
+
+  it.each(preservedCases)('preserves $label unchanged', ({ input }) => {
+    expect(humanizeInternalText(input, language).text).toBe(input);
+  });
+});

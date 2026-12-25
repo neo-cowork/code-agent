@@ -347,7 +347,7 @@ export function humanizeInternalText(
     };
   }
 
-  if (SESSION_ID_EXACT_RE.test(trimmed)) {
+  if (SESSION_ID_EXACT_RE.test(trimmed) && !resolveToolUserLabel(trimmed, lang, 'reference')) {
     return {
       text: internalText[lang].session,
       detectedFormats,

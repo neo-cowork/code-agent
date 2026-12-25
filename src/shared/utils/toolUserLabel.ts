@@ -11,6 +11,7 @@ import { APPROVAL_NOTIFICATION_TEXT, type ApprovalNotificationContext } from '..
 import { WAITING_ON_USER_LABELS } from '../i18n/waitingOnUserLabels';
 import { findConnectorToolMetadata, isMcpToolName, MCP_META_TOOL_NAMES } from '../contract/workbenchTools';
 import { RECOMMENDED_MCP_SERVERS } from '../constants/mcpCatalog';
+import { TOOL_ALIASES } from '../constants/toolAliases';
 import { formatMcpServerName, isComputerUseMcpServer, knownMcpServerName, parseMcpToolName } from './mcpToolName';
 import { catalogConnectorToolPhrase } from './catalogConnectorToolLabel';
 
@@ -21,6 +22,19 @@ const indexLabels = (labels: Record<string, string>) => new Map(
   Object.entries(labels).map(([name, label]) => [normalizeToolLabelKey(name), label]),
 );
 const structuredLabels = { zh: indexLabels(exactLabels.zh), en: indexLabels(exactLabels.en) };
+const IDENTIFIER_TOOL_NAME_RE = /_|[a-z0-9][A-Z]/;
+
+function lookupStructuredLabel(name: string, language: 'zh' | 'en'): string | undefined {
+  const direct = structuredLabels[language].get(normalizeToolLabelKey(name));
+  if (direct) return direct;
+  const lower = name.toLowerCase();
+  const target = Object.hasOwn(TOOL_ALIASES, name)
+    ? TOOL_ALIASES[name]
+    : Object.hasOwn(TOOL_ALIASES, lower)
+      ? TOOL_ALIASES[lower]
+      : undefined;
+  return target ? structuredLabels[language].get(normalizeToolLabelKey(target)) : undefined;
+}
 
 // Config-file service names can contain dots even though the add-server form
 // is stricter. This only validates display text, not the registration policy.
@@ -84,13 +98,15 @@ export function resolveToolUserLabel(
     const service = formatMcpServerName(parsed.server);
     return service ? externalToolLabel.named[language](service) : externalToolLabel[language];
   }
-  // Only exact registered spellings count in prose (read_file is a tool;
-  // readFile may be the name of a user's function).
+  // Only exact registered spellings and identifier-shaped declared aliases count in prose
+  // (read_file / web_search are tools; readFile may be a user's function; search is prose).
   if (mode === 'reference') {
     const labels = exactLabels[language];
-    return Object.hasOwn(labels, name) ? labels[name] : undefined;
+    if (Object.hasOwn(labels, name)) return labels[name];
+    if (!IDENTIFIER_TOOL_NAME_RE.test(name) || !Object.hasOwn(TOOL_ALIASES, name)) return undefined;
+    return resolveToolUserLabel(TOOL_ALIASES[name], language, 'structured');
   }
-  return structuredLabels[language].get(normalizeToolLabelKey(name));
+  return lookupStructuredLabel(name, language);
 }
 
 /** Approval copy for host banners; only localized actions, never commands or tool ids. */

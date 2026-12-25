@@ -44,6 +44,7 @@ import type { PermissionRequest } from '../../../src/shared/contract/permission'
 const toolFixtures = [
   ['MemoryWrite', '保存到记忆', 'Save to memory'],
   ['read_xlsx', '读取表格', 'Read spreadsheet'],
+  ['web_search', '联网搜索', 'Web search'],
   ['mcp__github__search_code', 'GitHub', 'GitHub'],
   ['mcp__acme-crm__close_deal', 'Acme Crm · 外部工具', 'Acme Crm · External tool'],
   ['mcp__acme.crm__close_invoice', 'Acme.crm · 外部工具', 'Acme.crm · External tool'],

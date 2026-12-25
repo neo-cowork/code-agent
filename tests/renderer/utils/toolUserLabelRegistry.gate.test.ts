@@ -3,7 +3,9 @@ import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { ToolSchema } from '../../../src/host/protocol/tools';
-import { toolUserLabel } from '../../../src/shared/utils/toolUserLabel';
+import { TOOL_ALIASES } from '../../../src/host/services/toolSearch/deferredTools';
+import { detectInternalTextLeaks } from '../../../src/shared/internalTextLeakDetect';
+import { resolveToolUserLabel, toolUserLabel } from '../../../src/shared/utils/toolUserLabel';
 import { humanizeInternalText } from '../../../src/shared/humanizeInternalText';
 
 const MODULES_DIR = join(__dirname, '../../../src/host/tools/modules');
@@ -43,6 +45,23 @@ async function collectRegistryTools(): Promise<Map<string, boolean>> {
   return found;
 }
 
+async function collectSchemaAliases(): Promise<Set<string>> {
+  const aliases = new Set<string>();
+  for (const file of walkSchemaFiles(MODULES_DIR)) {
+    const mod = (await import(pathToFileURL(file).href)) as Record<string, unknown>;
+    for (const value of Object.values(mod)) {
+      const schema = value as Partial<ToolSchema>;
+      if (!schema || typeof schema !== 'object') continue;
+      if (typeof schema.name !== 'string' || !schema.inputSchema) continue;
+      if (!Array.isArray(schema.aliases)) continue;
+      for (const alias of schema.aliases) {
+        if (typeof alias === 'string' && alias.trim()) aliases.add(alias.trim());
+      }
+    }
+  }
+  return aliases;
+}
+
 describe('registered tool user labels', () => {
   it('requires a shared label in both languages for every non-read tool and every unlisted read tool', async () => {
     const tools = await collectRegistryTools();
@@ -68,6 +87,38 @@ describe('registered tool user labels', () => {
       expect(humanizeInternalText(`Next: ${name}.`, language).text, name).toBe(`Next: ${label}.`);
       expect(label, name).not.toBe(language === 'zh' ? '操作' : 'Action');
     }
+  });
+
+  it.each(['zh', 'en'] as const)('uses the structured label and detects leaks for every identifier-shaped declared alias (%s)', async (language) => {
+    const schemaAliases = await collectSchemaAliases();
+    const declaredAliases = new Set<string>([...Object.keys(TOOL_ALIASES), ...schemaAliases]);
+    const identifierAliases = [...declaredAliases].filter((name) => /_|[a-z0-9][A-Z]/.test(name));
+
+    expect(identifierAliases.length).toBeGreaterThan(0);
+    expect(identifierAliases).toContain('web_search');
+    expect(identifierAliases).toContain('ask_user_question');
+
+    const checked: string[] = [];
+    const missed: string[] = [];
+    for (const alias of identifierAliases) {
+      const structured = resolveToolUserLabel(alias, language, 'structured');
+      if (!structured) continue;
+      checked.push(alias);
+      const prose = `Next: ${alias}.`;
+      const humanized = humanizeInternalText(prose, language).text;
+      const leaks = detectInternalTextLeaks(prose, language);
+      if (
+        humanized !== `Next: ${structured}.`
+        || !leaks.some((hit) => hit.format === 'internal_tool_name' && hit.sample === alias)
+      ) {
+        missed.push(`${alias} -> "${humanized}" (expected "Next: ${structured}.", leaks=${leaks.map((hit) => `${hit.format}:${hit.sample}`).join(',')})`);
+      }
+    }
+
+    expect(checked.length).toBeGreaterThan(0);
+    expect(checked).toContain('web_search');
+    expect(checked).toContain('ask_user_question');
+    expect(missed).toEqual([]);
   });
 
   it.each([
