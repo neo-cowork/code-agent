@@ -19,7 +19,9 @@ export async function settleParentRunTerminal(envelope: RunEnvelope, registry: P
     const guard = getSpawnGuard();
     for (const child of envelope.childRuns ?? []) {
       if (child.status !== 'running' && child.status !== 'waiting' && child.status !== 'paused') continue;
-      if (!stopEverything && child.relation === 'agent' && guard.isDetachedWork(child.childRunId)) continue;
+      // Background work is a detached agent or a task the user delegated; the latter lives with the run owner only.
+      if (!stopEverything && child.relation === 'agent' && (guard.isDetachedWork(child.childRunId)
+        || registry.backgroundRunOwner?.getBackgroundTaskState(child.childRunId))) continue;
       const handle = registry.get(child.childRunId);
       if (handle) await cancelOwnedRun(handle, registry.backgroundRunOwner);
     }
