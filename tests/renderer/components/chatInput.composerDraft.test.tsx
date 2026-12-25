@@ -2214,6 +2214,119 @@ describe('ChatInput keeps unsent text across an in-app unmount/remount (FB-2582)
     },
   );
 
+  it('offline attachment recovery leaves the stored row unclaimed if the box already holds another file', async () => {
+    vi.useFakeTimers();
+    const sid = 'rt-offline-attachment-occupied';
+    const key = composerDraftStorageKey(sid, false)!;
+    const current = makeImageAttachment('current', 'current.png');
+    const restored = makeImageAttachment('poster', 'poster.png');
+    const text = 'Send the poster';
+    const older = 'OLD note';
+    localStorage.setItem(key, JSON.stringify({ v: 2, text, attachments: [restored], older: [{ text: older }] }));
+    writeOfflinePendingSend({ composerKey: key, text, at: Date.now(), clientMessageId: 'offline-occupied', hasAttachments: true });
+    try {
+      const { result, unmount } = renderHook(() => {
+        const [value, setValue] = useState('');
+        const [attachments, setAttachments] = useState([current]);
+        const replayRef = React.useRef(null);
+        const input = { sessionId: sid, sessionless: false, value, setValue, attachments, setAttachments };
+        const draft = useComposerDraftPersistence(input);
+        useOfflinePendingSend({
+          ...input,
+          replayRef,
+          onDiscardDraft: draft.discard,
+          onClaimRestoredDraft: draft.claimRestoredDraft,
+        });
+        return { value, attachments };
+      });
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS); });
+      expect(result.current).toEqual({ value: '', attachments: [current] });
+      expect(readComposerDraftEntries(key).map((entry) => [entry.text, entry.attachments.map(({ name }) => name)])).toEqual(
+        [['', [current.name]], [text, [restored.name]], [older, []]],
+      );
+      unmount();
+    } finally {
+      clearOfflinePendingSend(key);
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([
+    ['switch', 'Send the poster'],
+    ['switch', ''],
+    ['settings', 'Send the poster'],
+    ['settings', ''],
+  ] as const)('offline attachment draft survives %s roundtrip (text=%j)', async (roundtrip, text) => {
+    vi.useFakeTimers();
+    const online = vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    const sid = `rt-offline-attachment-${roundtrip}-${text ? 'text' : 'file'}`;
+    const key = composerDraftStorageKey(sid, false)!;
+    const poster = makeImageAttachment('poster', 'poster.png');
+    const older = 'OLD note';
+    const failedSend = vi.fn(async () => { throw new TypeError('Failed to fetch'); });
+    localStorage.setItem(key, JSON.stringify({ v: 2, text, attachments: [poster], older: [{ text: older }] }));
+    showSession(sid);
+    try {
+      let view = render(<ChatInput onSend={failedSend} />);
+      fireEvent.click(within(screen.getAllByTestId('unsent-draft-notice')[0]).getByTestId('unsent-draft-put-back'));
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: zh.chatInput.sendAria })); });
+      expect(failedSend).toHaveBeenCalledOnce();
+      expect(screen.getByTestId('offline-pending-send-notice').getAttribute('data-offline-send-state')).toBe('waiting');
+      expect(editor().textContent).toContain(poster.name);
+      if (roundtrip === 'settings') {
+        view.unmount();
+        view = render(<ChatInput onSend={failedSend} />);
+      } else {
+        await act(async () => { showSession(`${sid}-other`); });
+        expect(editor().textContent).not.toContain(poster.name);
+        await act(async () => { showSession(sid); });
+      }
+      await act(async () => { await vi.advanceTimersByTimeAsync(600); });
+      expect(readComposerDraftEntries(key).map((entry) => [entry.text, entry.attachments.map(({ name }) => name)])).toEqual(
+        [[text, [poster.name]], [older, []]],
+      );
+      expect(editor().textContent).toContain(poster.name);
+      if (text) expect(editor().textContent).toContain(text);
+      view.unmount();
+    } finally {
+      clearOfflinePendingSend(key);
+      online.mockRestore();
+      vi.useRealTimers();
+    }
+  });
+
+  it.each([false, true])('a send settling after Settings does not resurrect its draft (follow-up typed before settlement: %s)', async (earlyTyping) => {
+    vi.useFakeTimers();
+    try {
+      const sid = `rt-remount-settlement-${earlyTyping}`;
+      const key = composerDraftStorageKey(sid, false)!;
+      const old = 'Earlier unhandled draft';
+      const sent = 'Message that was sent';
+      const followUp = 'Follow-up text to save';
+      localStorage.setItem(key, JSON.stringify({ v: 2, text: old }));
+      showSession(sid);
+      const pending = Promise.withResolvers<boolean>();
+      const first = render(<ChatInput onSend={() => pending.promise} />);
+      typeText(sent);
+      fireEvent.click(screen.getByRole('button', { name: zh.chatInput.sendAria }));
+      expect(readComposerDraftEntries(key).map(({ text }) => text)).toEqual([sent, old]);
+      first.unmount();
+      render(<ChatInput onSend={onSend} />);
+      if (earlyTyping) typeText(followUp);
+      await act(async () => { pending.resolve(true); });
+      if (!earlyTyping) typeText(followUp);
+      await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS); });
+      expect(readComposerDraftEntries(key).map(({ text }) => text)).toEqual([followUp, old]);
+      await act(async () => { fireEvent.click(screen.getByRole('button', { name: zh.chatInput.sendAria })); });
+      expect(readComposerDraftEntries(key).map(({ text }) => text)).toEqual([old]);
+      const notice = screen.getByTestId('unsent-draft-notice');
+      expect(notice.textContent).toContain(old);
+      expect(notice.textContent).not.toContain(sent);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('I1 concurrent trackSend calls settle independently without leaking the earlier draft', async () => {
     const sid = 'rt-i1-tracksend';
     const key = composerDraftStorageKey(sid, false)!;

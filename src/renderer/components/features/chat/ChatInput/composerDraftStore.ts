@@ -146,6 +146,8 @@ export interface ComposerDraftWriter {
     preserveStoredOnEmpty?: () => boolean,
     older?: readonly ComposerDraftEntry[],
   ): ComposerDraftEntry[] | null;
+  /** Update a pending write's older rows without changing its text, attachments, or timing. */
+  replacePendingOlder(key: string, older: readonly ComposerDraftEntry[]): void;
   /** Write whatever schedule() last queued. Used on page hide and before a session switch. */
   flushPending(): void;
   cancel(): void;
@@ -640,6 +642,9 @@ export function createComposerDraftWriter(options: {
       pending = null;
       cancelTimer();
       return commit({ key, text, attachments, isSendInFlight, preserveStoredOnEmpty, older });
+    },
+    replacePendingOlder(key, older) {
+      if (pending?.key === key) pending.older = older;
     },
     flushPending,
     cancel() {

@@ -26,6 +26,9 @@ import {
 
 const EMPTY_ATTACHMENTS: MessageAttachment[] = [];
 const MAX_VISIBLE_DRAFT_NOTICES = 2;
+const DETACHED_SEND_REMOVED_EVENT = 'neo:composer-draft-detached-send-removed';
+
+type DetachedSendRemoved = CustomEvent<{ key: string; entry: ComposerDraftEntry }>;
 
 interface DraftRefill {
   text: string;
@@ -298,8 +301,24 @@ export function useComposerDraftPersistence(args: {
       unclaimedStoredRef.current = next.length > 0 && !hasBoxContent;
       updateStoredEntries(next);
     };
+    const onDetachedSendRemoved = (event: Event) => {
+      const { key: settledKey, entry } = (event as DetachedSendRemoved).detail;
+      if (settledKey !== keyRef.current) return;
+      const older = removeOneMatchingEntry(olderDraftsRef.current, entry);
+      olderDraftsRef.current = older;
+      // The replacement composer may already have scheduled a follow-up draft. Keep
+      // that draft and its deadline, but stop the obsolete row from being written back.
+      writerRef.current?.replacePendingOlder(settledKey, older);
+      const remaining = readComposerDraftEntries(settledKey);
+      if (unclaimedStoredRef.current === true) unclaimedStoredRef.current = remaining.length > 0;
+      updateStoredEntries(remaining);
+    };
     window.addEventListener(COMPOSER_DRAFT_ADOPTED_EVENT, onAdopted);
-    return () => window.removeEventListener(COMPOSER_DRAFT_ADOPTED_EVENT, onAdopted);
+    window.addEventListener(DETACHED_SEND_REMOVED_EVENT, onDetachedSendRemoved);
+    return () => {
+      window.removeEventListener(COMPOSER_DRAFT_ADOPTED_EVENT, onAdopted);
+      window.removeEventListener(DETACHED_SEND_REMOVED_EVENT, onDetachedSendRemoved);
+    };
   }, [updateStoredEntries]);
 
   useEffect(() => {
@@ -605,6 +624,14 @@ export function useComposerDraftPersistence(args: {
     const remaining = (writeFailed || keptByOtherInFlight)
       ? readComposerDraftEntries(sendKey)
       : removeComposerDraftEntry(sendKey, sentEntry);
+    if (!writerRef.current && sendKey && sentEntry && !writeFailed && !keptByOtherInFlight) {
+      // This send outlived its composer mount (e.g. Settings). Notify only the
+      // replacement editor holding the same key; storage has already been updated.
+      window.dispatchEvent(new CustomEvent(DETACHED_SEND_REMOVED_EVENT, {
+        detail: { key: sendKey, entry: sentEntry },
+      }));
+      return;
+    }
     if (isCurrentKey) {
       const nextOlder = keptByOtherInFlight
         ? olderDraftsRef.current
