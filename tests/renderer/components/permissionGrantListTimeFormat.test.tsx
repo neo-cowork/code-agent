@@ -300,7 +300,10 @@ describe('PermissionGrantList registered tool titles', () => {
       view_settings: 'View settings',
       meeting_records: 'View meeting records',
       memory_search: 'Memory search',
+      read_clipboard: 'Read clipboard',
       reminders: 'Reminders',
+      task_list: 'View task list',
+      task_output: 'View task output',
       web_fetch: 'Web fetch',
     },
   };
