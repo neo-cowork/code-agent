@@ -146,7 +146,14 @@ async function requestSummary(
   useMainModel: boolean,
   cacheScopeId: string,
   searchEnabled?: boolean,
+  signal?: AbortSignal,
 ): Promise<{ content: string; truncated?: boolean; usage?: SummaryCallUsage }> {
+  if (signal?.aborted) {
+    const abortError = new Error('Compaction aborted');
+    abortError.name = 'AbortError';
+    throw abortError;
+  }
+
   const modelLimit = resolveModelMaxOutputTokens(config.model, config.provider);
   const limit = maxTokens > COMPACTION_SUMMARY.MAX_TOKENS
     ? Math.min(maxTokens, COMPACTION_SUMMARY.RETRY_MAX_TOKENS, Math.max(COMPACTION_SUMMARY.MAX_TOKENS,
@@ -169,7 +176,7 @@ async function requestSummary(
       maxTokens: outputLimit,
     },
     undefined,
-    undefined,
+    signal,
     {
       // 摘要是旁路：不给主会话前缀打 cache_control。cacheScopeId 只记录。
       cacheRetention: 'none',
@@ -359,6 +366,8 @@ interface CompactSummaryCallOptions {
   searchEnabled?: boolean;
   /** 上下文超长切换到主模型时，按主模型实际窗口重建摘要 prompt */
   buildFallbackPrompt?: (fallbackModel: Pick<ModelConfig, 'provider' | 'model'>) => string;
+  /** Caller cancellation signal; aborts never trigger main-model fallback. */
+  signal?: AbortSignal;
 }
 
 export async function compactModelSummarizeWithMetadata(
@@ -405,9 +414,13 @@ export async function compactModelSummarizeWithMetadata(
       resolution.useMainModel,
       cacheScopeId,
       options?.searchEnabled,
+      options?.signal,
     );
     return toSummaryResult(summary, resolution);
   } catch (error) {
+    if (options?.signal?.aborted) {
+      throw error;
+    }
     if (!options?.useMainModel && !resolution.useMainModel && isContextLengthError(error)) {
       const mainResolution = resolveMainSummaryModel();
       if (
@@ -437,6 +450,7 @@ export async function compactModelSummarizeWithMetadata(
             true,
             options?.cacheScopeId ?? 'compact-summary',
             options?.searchEnabled,
+            options?.signal,
           );
           return toSummaryResult(summary, {
             ...mainResolution,

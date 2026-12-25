@@ -183,4 +183,48 @@ describe('browser session card', () => {
     expect(screen.getByText(question, { selector: 'p', exact: true })).toBeTruthy();
   });
 
+  it.each(['zh', 'en'] as const)('%s selects script-button confirmation card by HostReasonCode without parsing modelText', (language) => {
+    storeState.language = language;
+    storeState.request = {
+      id: `browser-script-code-${language}`,
+      tool: 'Browser',
+      type: 'command',
+      timestamp: 1,
+      details: {
+        action: 'click',
+        browserSessionGrant: { target: null, previousOrigins: [] },
+        preview: { type: 'generic', summary: 'Browser', diff: 'action: click\nformSubmitTarget: 确认发布' },
+      },
+      decisionTrace: {
+        toolName: 'Browser',
+        finalOutcome: 'ask',
+        totalDurationMs: 12,
+        steps: [
+          {
+            layer: 'permission_classifier',
+            rule: 'browser_computer_consequence',
+            result: 'ask',
+            reason: {
+              code: HostReasonCode.PermissionBrowserSubmitClickConfirmationRequired,
+              metadata: { toolName: 'browser_action', site: '127.0.0.1:41234' },
+              modelText: 'unrelated opaque text',
+            },
+            durationMs: 10,
+            timestamp: 1,
+          },
+        ],
+      },
+    };
+    const { container } = render(<PermissionCard />);
+    expect(screen.getByText(language === 'en'
+      ? 'Allow Neo to click this button on 127.0.0.1:41234?'
+      : '允许 Neo 在 127.0.0.1:41234 点击这个按钮吗？', { selector: 'p', exact: true })).toBeTruthy();
+    const reason = screen.getByTestId('browser-session-reason').textContent ?? '';
+    expect(reason).toContain(language === 'en' ? 'applies to this click only' : '仅对这次点击生效');
+    const target = screen.getByText(language === 'en' ? 'Target' : '目标元素', { exact: true }).parentElement;
+    expect(target?.textContent).toContain('确认发布');
+    expect(container.textContent).not.toContain('unrelated opaque text');
+    expect(screen.queryByRole('button', { name: /本次对话允许|Allow for this session|始终允许|Always allow/ })).toBeNull();
+  });
+
 });

@@ -1,3 +1,5 @@
+import { PLUGIN_UI_ERROR_CODES, PluginUiLoadError } from '../i18n/pluginUiErrors';
+
 const allowedLocationsByPlugin = new Map<string, ReadonlySet<string>>();
 
 export function setPluginUiRuntimeAdmission(
@@ -14,6 +16,6 @@ export function clearPluginUiRuntimeAdmission(pluginId: string): void {
 export function assertPluginUiRuntimeAdmission(pluginId: string, location: string): void {
   const allowed = allowedLocationsByPlugin.get(pluginId);
   if (allowed && !allowed.has(location)) {
-    throw new Error('这个插件尝试出现在没有获准的显示位置，已停止装载');
+    throw new PluginUiLoadError(PLUGIN_UI_ERROR_CODES.UNAUTHORIZED_SLOT);
   }
 }

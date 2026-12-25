@@ -14,6 +14,7 @@ import type {
 } from '../../../protocol/tools';
 import { normalizeReminderCreateTime } from '../../reminderCreateTime';
 import { getConnectorRegistry } from '../../../connectors';
+import { stoppableWhileWaiting } from '../../../connectors/native/waitStop';
 import { formatConnectorUnavailableMessage } from './connectorStatusText';
 import {
   appleScriptFailureLogDetail,
@@ -239,7 +240,7 @@ async function executeRemindersCreate(
   }
 
   try {
-    const result = await connector.execute('create_reminder', args);
+    const result = await stoppableWhileWaiting(ctx.abortSignal, () => connector.execute('create_reminder', args));
     const reminder = result.data as CreatedReminder;
     return buildRemindersCreateSuccessResult(reminder, args, ctx);
   } catch (error) {
@@ -254,6 +255,12 @@ async function executeRemindersCreate(
       code: described.code,
       detail: appleScriptFailureLogDetail(error),
     });
+
+    if (described.code === 'awaiting_permission') {
+      const waiting = describeAppleScriptFailure('Reminders', error, { timeoutContext: 'write' });
+      const failure = `${waiting.message} Nothing was created. ${NO_BASH_NO_RETRY_GUIDANCE}`;
+      return buildRemindersCreateFailureResult(failure, args, ctx, described.code);
+    }
 
     let items: CreatedReminder[];
     try {
