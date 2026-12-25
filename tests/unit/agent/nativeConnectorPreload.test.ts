@@ -15,6 +15,7 @@ vi.mock('../../../src/host/permissions/envAssist/shellBridge/client', async (ori
           || body?.targetBundleId === AUTOMATION_BUNDLE_IDS.reminders)) {
         return { code: 0 } as T;
       }
+      if (path === '/v1/passive/reminders') return { status: 3 } as T;
       return fake.client.post<T>(path, body);
     },
   }),

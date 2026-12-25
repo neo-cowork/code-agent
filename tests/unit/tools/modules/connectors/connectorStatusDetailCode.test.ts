@@ -23,6 +23,13 @@ describe('get_status text keeps cause + fix hint from detailCode', () => {
     const { output: out } = formatConnectorStatus('mail', { connected: false, detailCode: 'automation_not_authorized', capabilities: [] });
     expect(out).toContain('Automation');
   });
+  it.each([['mail', 'Mail'], ['reminders', 'Reminders']] as const)('%s waiting for permission points at the macOS dialog, not at a slow app', (id, app) => {
+    const { output, guidance } = formatConnectorStatus(id, { connected: false, detailCode: 'awaiting_permission', capabilities: [] });
+    expect(output).toContain('Answer the macOS dialog');
+    expect(guidance).toContain(`waiting for them to allow ${app}`);
+    expect(guidance).toContain('answer the macOS dialog');
+    expect(output + guidance).not.toMatch(/did not respond|timeout|Connectors page/i);
+  });
   it('timeout points at retry without suggesting reconnect', () => {
     const { output, guidance } = formatConnectorStatus('mail', { connected: false, detailCode: 'timeout', capabilities: [] });
     expect(output).toContain('did not respond in time');

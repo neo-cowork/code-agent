@@ -73,9 +73,27 @@ function stepRender(outcome: ToolStepOutcome | undefined, isBash: boolean): Step
   return ['completed', undefined];
 }
 
-function bashStepLabel(step: BashStep, t: Translations): string {
-  const [status, renderContext] = stepRender(step.notRun ? 'notRun' : step.failed ? 'failed' : undefined, true);
-  return humanizeToolStep('Bash', { command: step.command, description: step.description }, t, undefined, status, undefined, renderContext);
+function bashStepLabel(
+  step: BashStep,
+  t: Translations,
+  options: { working?: boolean; pendingApproval?: boolean } = {},
+): string {
+  const status: ToolStepStatus = options.pendingApproval
+    ? 'pending-approval'
+    : step.failed
+      ? 'failed'
+      : options.working && !step.notRun && !step.succeeded
+        ? 'running'
+        : 'completed';
+  return humanizeToolStep(
+    'Bash',
+    { command: step.command, description: step.description },
+    t,
+    undefined,
+    status,
+    undefined,
+    step.notRun ? { skipped: true } : undefined,
+  );
 }
 
 /**
@@ -317,11 +335,12 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
   // 只有旧快照没有 toolSteps 时才按工具名回退。已淘汰的结局不从 tools 补回。
   const recentActions = useMemo(() => {
     const snapshot = liveContextSnapshot ?? agent?.contextSnapshot;
+    const memberWorking = member?.status === 'running';
     // 去重后的 tools 会把多条 Bash 折成一个名字；每次 Bash 的 description 随快照带来，
     // 逐条过 humanizeToolStep 的描述过滤（命令样/错语种退通用文案），连续命令才分得清。
     const bashRows = [...(snapshot?.bashSteps ?? [])].reverse().map((step, index) => ({
       key: `Bash-step-${index}`,
-      label: bashStepLabel(step, t),
+      label: bashStepLabel(step, t, { working: memberWorking }),
     }));
     const runs = outcomeRuns(snapshot?.toolSteps);
     const toolRow = (tool: string, key: string, outcome: ToolStepOutcome | undefined) => {
@@ -334,7 +353,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
         ? bashRows
         : (runs.get(tool) ?? [undefined]).map((outcome, run) => toolRow(tool, `${tool}-${index}-${run}`, outcome))
     ));
-  }, [liveContextSnapshot, agent?.contextSnapshot, t]);
+  }, [liveContextSnapshot, agent?.contextSnapshot, member?.status, t]);
 
   // D2 运行轨迹：粗粒度生命周期事件早就落库（SwarmRunEventRecord），此前全仓零消费。
   // 只取这位成员的 + 不挂具体成员的 run 级事件，倒序滚动。
@@ -421,32 +440,37 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
     if (!member || !agent) {
       const name = plainNode ? agentNodeLabel(plainNode, t.agentRoleLabels)
         : plainTask ? backgroundTaskLabel(plainTask, t) : '';
-      // N-APPROVAL-PENDING-STATUS-COPY：审批未决亮「请求…」词形；连接器写工具在目标
-      // 还在干活时亮「正在…」词形；终态/读类维持原词形。
-      const activityStatus = plainNode
-        ? resolveAgentActivityStepStatus({
-          step: plainNode.lastToolStep,
-          working: !isAgentNodeTerminalStatus(plainNode.status),
-          activityIds: [plainNode.id],
-          sessionId,
-          permission: permissionState,
-        })
-        : resolveAgentActivityStepStatus({
-          step: plainTask?.progress?.lastToolStep,
-          working: plainTask ? !isTaskTerminalStatus(plainTask.status) : false,
-          activityIds: plainTask ? taskActivityIds(plainTask) : [],
-          sessionId,
-          permission: permissionState,
-        });
-      const currentAction = plainNode
-        ? describeLastToolStep(plainNode.lastToolStep, t, activityStatus)
-        : describeLastToolStep(plainTask?.progress?.lastToolStep, t, activityStatus);
-    // 委派任务的 Bash 步骤逐条一行（任务结束后仍在），描述过同一过滤，缺描述/命令样退通用文案；
-    // 执行失败 / 被拒未执行的步骤按步骤自带的结局换词形，不写成「运行了」。
-    const stepRows = (plainNode?.bashSteps ?? plainTask?.progress?.bashSteps ?? []).map((step, index) => ({
-      key: `step-${index}`,
-      label: bashStepLabel(step, t),
-    }));
+      // N-APPROVAL-PENDING-STATUS-COPY：审批未决亮「请求…」词形；连接器写工具与未落结局的
+      // Bash 在目标还在干活时亮「正在…」词形；终态/读类维持原词形。
+      const plainWorking = plainNode
+        ? !isAgentNodeTerminalStatus(plainNode.status)
+        : plainTask ? !isTaskTerminalStatus(plainTask.status) : false;
+      const plainLastStep = plainNode ? plainNode.lastToolStep : plainTask?.progress?.lastToolStep;
+      const activityStatus = resolveAgentActivityStepStatus({
+        step: plainLastStep,
+        working: plainWorking,
+        activityIds: plainNode ? [plainNode.id] : plainTask ? taskActivityIds(plainTask) : [],
+        sessionId,
+        permission: permissionState,
+      });
+      const currentAction = describeLastToolStep(plainLastStep, t, activityStatus);
+      // 委派任务的 Bash 步骤逐条一行（任务结束后仍在），描述过同一过滤，缺描述/命令样退通用文案；
+      // 审批中 / 执行中 / 执行失败 / 被拒未执行的步骤与 currentAction 同口径，不写成「运行了」。
+      const plainBashSteps = plainNode?.bashSteps ?? plainTask?.progress?.bashSteps ?? [];
+      const stepRows = plainBashSteps.map((step, index) => {
+        // 没有 callId 的旧记录：当前步骤本身也是没有 callId 的 Bash 时，列表末项才是它；
+        // 别的工具在等批准时，不把请求词形串到这条旧命令上。
+        const isCurrentBashStep = step.callId
+          ? step.callId === plainLastStep?.callId
+          : !plainLastStep?.callId && isBashToolName(plainLastStep?.tool ?? '') && index === plainBashSteps.length - 1;
+        return {
+          key: `step-${index}`,
+          label: bashStepLabel(step, t, {
+            working: plainWorking,
+            pendingApproval: activityStatus === 'pending-approval' && isCurrentBashStep && !step.notRun && !step.succeeded,
+          }),
+        };
+      });
     const dispatchedTask = plainNode?.task ?? plainTask?.title ?? '';
     const dispatchedGoal = plainTask ? delegatedTaskGoal(sessionMessages, plainTask.toolCallId) : '';
     // summary 是 240 字单行（侧栏/账本用）；成员页优先读保留换行的完整结果，围栏代码块才能成立

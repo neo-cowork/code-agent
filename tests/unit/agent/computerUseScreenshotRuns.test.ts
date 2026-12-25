@@ -11,7 +11,7 @@
 // 委派、插件激活、预载、工具表收窄、未加载工具自愈、执行链全部走生产代码。
 // ============================================================================
 
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
@@ -93,7 +93,16 @@ import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeCont
 import { desktopVerification } from '../../../src/shared/i18n/desktopVerification';
 import { linesReadBefore } from '../../../src/host/task/desktopVerification';
 import { reviewDesktopReceipt } from '../../../src/host/agent/runtime/desktopClose';
-import { resolveRunTerminalConclusion } from '../../../src/host/task/runTerminalConclusion';
+import { resolveRunTerminalConclusion, resolveStoredRunTerminalConclusion } from '../../../src/host/task/runTerminalConclusion';
+import { failedTaskProgress } from '../../../src/web/routes/failedTaskProgress';
+import { resolveBackgroundRunTerminal } from '../../../src/host/task/backgroundRunOutcome';
+import { parseCronRunDigest } from '../../../src/shared/cronRunDigest';
+import { splitCronRunMessage } from '../../../src/shared/cronRunMessage';
+import { cronAgentRunHasAlert } from '../../../src/host/cron/cronNormalizers';
+import { sanitizePushBody } from '../../../src/host/cron/cronResultDelivery';
+import { formatSessionTaskOutcomeNotDone } from '../../../src/shared/constants/sessionCommandCenter';
+import { parseStatedEventDecisions } from '../../../src/host/cron/cronEventDecisions';
+import { composeExpandedDetailText } from '../../../src/host/services/commandCenter/sessionTaskOutcomeFields';
 import { ModelRouter } from '../../../src/host/model/modelRouter';
 import { resetTaskManager, getTaskManager } from '../../../src/host/task/TaskManager';
 import * as foregroundWake from '../../../src/host/services/commandCenter/foregroundWake';
@@ -194,7 +203,7 @@ describe('desktop receipt', () => {
     }
     expect(linesReadBefore(write, 'Weekly progress')).toBe('');
   });
-  it('keeps host notices and failure accounts, but no other model text', () => {
+  describe('unconfirmed reply', () => {
     const call = (id: string, name: string) => ({ id, name: 'mcp__cua-driver__' + name, arguments: { pid: 101, window_id: 47 } });
     const messages = [
       { role: 'user', content: 'Center the title.' },
@@ -203,25 +212,127 @@ describe('desktop receipt', () => {
         { toolCallId: 'before', success: true, output: 'AXTextArea Weekly progress' }, { toolCallId: 'write', success: true, output: 'Clicked' },
       ] },
     ];
-    const ctx = { messages, control: { forceFinalResponseReason: 'budget' }, turn: { claimDesktopLook: () => false } } as unknown as RuntimeContext;
-    const settle = (raw: string, content = raw, modelText?: string) => {
-      const message = { role: 'assistant', content } as Message;
-      prepareDesktopClose(ctx, raw).settle(message, modelText);
+    const ctx = { messages, auxiliaryRun: true, control: { forceFinalResponseReason: 'budget' }, turn: { claimDesktopLook: () => false } } as unknown as RuntimeContext;
+    const settle = (raw: string, content = raw, modelText?: string, wrapped?: string | null, metadata?: Message['metadata']) => {
+      const message = { role: 'assistant', content, metadata } as Message;
+      prepareDesktopClose(ctx, raw).settle(message, modelText, wrapped);
       expect(message.metadata?.desktopVerification).toBe('unverified');
       expect(message.contentParts).toEqual([{ type: 'text', text: message.content }]);
-      return message.content.replace(new RegExp(Object.values(desktopVerification).map(copy => copy.explanation).join('|')), 'WARNING')
-        .replace(new RegExp(Object.values(desktopVerification).map(copy => copy.earlier).join('|')), 'EARLIER');
+      return message.content.replace(new RegExp(Object.values(desktopVerification).map(copy => copy.explanation).join('|'), 'g'), 'WARNING')
+        .replace(new RegExp(Object.values(desktopVerification).map(copy => copy.earlier).join('|'), 'g'), 'EARLIER');
     };
     const claim = 'The title is centered.\nPlease review the document.';
-    const outcome = (status: string, reason?: string) => `__NEO_TASK_OUTCOME__${JSON.stringify({ status, reason })}`;
-    expect(settle(claim)).toBe('WARNING');
-    expect(settle(claim + '\nWeekly progress\n' + claim)).toBe('WARNING\n\nEARLIER\nWeekly progress');
-    expect(settle(claim, 'Notice.\n\n' + claim + '\n\nreport.docx is missing.', claim)).toBe('WARNING\n\nNotice.\n\nreport.docx is missing.');
-    expect(settle(claim, 'report.docx is missing.', claim)).toBe('report.docx is missing.\n\nWARNING');
-    expect(settle('Done\n- notes.md\nReply "continue".', undefined, '')).toBe('WARNING\n\nDone\n- notes.md\nReply "continue".');
-    expect(settle(outcome('done') + '\n' + claim)).toBe(outcome('done') + '\nWARNING');
-    expect(settle(outcome('partial', 'The footer is unchanged.') + '\n' + claim)).toBe(outcome('partial', 'The footer is unchanged.') + '\nWARNING');
-    expect(settle(outcome('failed') + '\nThe disk is full.')).toBe(outcome('failed') + '\nThe disk is full.\n\nWARNING');
+    const zhClaim = '标题已居中。\n请查看文档。';
+    const outcome = (status: string, reason?: string, extra = {}) => `__NEO_TASK_OUTCOME__${JSON.stringify({ status, reason, ...extra })}`;
+    it('keeps host notices, but no other model text whatever outcome is reported', () => {
+      expect(settle(claim)).toBe('WARNING');
+      expect(settle(claim + '\nWeekly progress\n' + claim)).toBe('WARNING\n\nEARLIER\nWeekly progress');
+      expect(settle(claim, 'Notice.\n\n' + claim + '\n\nreport.docx is missing.', claim, 'Notice.\n\n' + claim)).toBe('WARNING\n\nNotice.\n\nreport.docx is missing.');
+      // A check that replaced the reply keeps its whole sentence, even when the model's text was a part of it.
+      expect(settle('report.docx', 'report.docx could not be found.', 'report.docx', null)).toBe('report.docx could not be found.\n\nWARNING');
+      expect(settle('Done\n- notes.md\nReply "continue".', undefined, '')).toBe('WARNING\n\nDone\n- notes.md\nReply "continue".');
+      expect(settle(outcome('done') + '\n' + claim)).toBe(outcome('done') + '\nWARNING');
+      for (const text of [claim, zhClaim, 'The disk is full.']) {
+        for (const status of ['failed', 'partial']) {
+          // The marker may carry two more accounts of what was completed: its reason and its report of other work.
+          for (const marker of [outcome(status), outcome(status, 'The title is centered, but the footer was not changed'), outcome(status, '标题已居中，但页脚没有改成', { otherWork: text })]) {
+            expect(settle(marker + '\n' + text), marker).toBe(outcome(status) + '\nWARNING');
+            expect(settle(marker + '\n' + text + '\nWeekly progress'), marker).toBe(outcome(status) + '\nWARNING\n\nEARLIER\nWeekly progress');
+          }
+        }
+        expect(settle(outcome('partial', text, { remainingWork: true }) + '\n' + text)).toBe(outcome('partial', undefined, { remainingWork: true }) + '\nWARNING');
+      }
+      // A reason the host wrote stays.
+      const hostOutcome = { status: 'partial', reason: 'report.docx still has placeholder text' } as const;
+      const hostReply = outcome('partial', hostOutcome.reason) + '\nreport.docx is not finished.';
+      expect(settle(outcome('done') + '\n' + claim, hostReply, claim, null, { taskOutcome: hostOutcome })).toBe(hostReply + '\n\nWARNING');
+    });
+    it.each(['failed', 'partial'] as const)('moves a %s status out of a chat reply, which is shown as is', status => {
+      const raw = outcome(status, 'The title is centered, but the footer was not changed') + '\n' + claim;
+      const message = { role: 'assistant', content: raw } as Message;
+      prepareDesktopClose({ ...ctx, auxiliaryRun: undefined } as RuntimeContext, raw).settle(message);
+      const { explanation } = desktopVerification.zh;
+      expect(message).toMatchObject({ content: explanation, contentParts: [{ type: 'text', text: explanation }],
+        metadata: { desktopVerification: 'unverified', taskOutcome: { status } } });
+      expect(message.metadata?.taskOutcome).toEqual({ status });
+      expect(resolveRunTerminalConclusion([...messages, message] as Message[]))
+        .toEqual({ status: 'error', code: 'outcome_not_done', detail: status, desktopVerification: 'unverified' });
+    });
+    it.each([['en', claim], ['zh', zhClaim], ['no claim', 'The disk is full.']])('keeps what a scheduled run signals, not its wording (%s)', (_name, text) => {
+      const folder = mkdtempSync(path.join(tmpdir(), 'cron-reply-'));
+      writeFileSync(path.join(folder, 'report.docx'), 'report');
+      const sessions = store.sessions;
+      const run = (kind: string | undefined, ...input: Parameters<typeof settle>) => {
+        store.sessions = { getSession: () => ({ origin: kind && { kind, id: 'job' } }) };
+        try { return settle(...input); } finally { store.sessions = sessions; }
+      };
+      Object.assign(ctx, { sessionId: 'run', workingDirectory: folder });
+      const first = text.split('\n')[0];
+      // An unfinished run keeps its signal, and its summary says why there is no result.
+      for (const raw of [`${text}\n<cron_summary>\n${text}\noutcome: not_done\n</cron_summary>`, `[cron_summary]${text}\noutcome: not_done[/cron_summary]`,
+        `${text}\noutcome: not_done`]) {
+        const settled = run('cron', raw);
+        expect(parseCronRunDigest(settled), raw).toEqual({ summary: 'WARNING', notDone: true, artifacts: [] });
+        expect(splitCronRunMessage(settled).map(segment => segment.text), raw).toEqual(['WARNING']);
+        expect(settled).not.toContain(first);
+      }
+      // What decides notification, the next comparison and the event ledger survives. The model's wording does not.
+      const snapshot = `<cron_snapshot>${text}</cron_snapshot>`;
+      const decision = (id: string, action: string) => `<cron_event_decision id="${id}" action="${action}" rule="${text}">${text}</cron_event_decision>`;
+      const reply = [text, 'Weekly progress', `<cron_alert>${text}</cron_alert>`, snapshot, decision('mail-1', 'act'), decision('mail-2', 'ignore'),
+        `<cron_summary>\nurgency: can_wait\n${text}\nartifact: ./report.docx\nartifact: ${path.join(folder, 'report.docx')}\nartifact: ghost.docx\n</cron_summary>`].join('\n');
+      const watched = run('heartbeat', reply);
+      expect(cronAgentRunHasAlert({ notifyWhen: 'new mail' }, { isExternalWatch: false, finalAssistantText: watched })).toBe(true);
+      expect(cronAgentRunHasAlert({ urgencyCriteria: 'due today' }, { isExternalWatch: false, finalAssistantText: watched })).toBe(false);
+      expect(watched).toContain(snapshot);
+      expect(parseStatedEventDecisions(watched)).toEqual([{ eventId: 'mail-1', action: 'act', reason: '' }, { eventId: 'mail-2', action: 'ignore', reason: '' }]);
+      expect(parseCronRunDigest(watched)).toEqual({ summary: 'urgency: can_wait\nWARNING', artifacts: ['./report.docx', path.join(folder, 'report.docx')] });
+      expect(watched.replace(snapshot, '')).not.toContain(first);
+      // Text read before the change may be private. It stays in the reply and never moves into what is sent out.
+      expect(splitCronRunMessage(watched).map(({ kind, text: shown }) => [kind, shown]))
+        .toEqual([['alert', 'WARNING'], ['summary', 'WARNING'], ['text', 'WARNING\n\nEARLIER\nWeekly progress']]);
+      expect(sanitizePushBody(watched)).toBe('WARNING');
+      expect(sanitizePushBody(run('cron', `<cron_summary>\nWeekly progress\n</cron_summary>`))).toBe('WARNING');
+      // A host reply that replaced the model's text still carried the model's scheduled-run blocks.
+      const block = `<cron_summary>\n${text}\n</cron_summary>`;
+      expect(run('cron', text + '\n' + block, 'report.docx is missing.\n' + block, text + '\n' + block, null))
+        .toBe('<cron_summary>\nWARNING\n</cron_summary>\nreport.docx is missing.\n\nWARNING');
+      // Nothing reads these blocks in any other session, so none of them comes back there.
+      for (const kind of [undefined, 'manual']) expect(run(kind, reply)).toBe('WARNING\n\nEARLIER\nWeekly progress');
+      rmSync(folder, { recursive: true, force: true });
+    });
+  });
+  it.each(['zh', 'en'] as const)('keeps an unconfirmed claim out of a hand-back report (%s)', locale => {
+    vi.spyOn(getConfigService(), 'getSettings').mockReturnValue({ ...DEFAULT_SETTINGS, ui: { ...DEFAULT_SETTINGS.ui, language: locale } });
+    const claim = locale === 'zh' ? '标题已居中。' : 'The title is centered.';
+    const call = (id: string, name: string) => ({ id, name: 'mcp__cua-driver__' + name, arguments: { pid: 101, window_id: 47 } });
+    const receipt = sensitiveStepHandbackResolution({ kind: 'password' }, 'done_by_user');
+    const messages = [
+      { role: 'user', content: 'Sign in, then center the title.' },
+      { role: 'assistant', content: '', toolCalls: [call('password', 'click'), call('write', 'click')] },
+      { role: 'tool', content: '', toolResults: [
+        { toolCallId: 'password', success: true, output: receipt.result, metadata: { ...receipt.metadata, executionStarted: false } },
+        { toolCallId: 'write', success: true, output: 'Clicked' },
+      ] },
+    ] as Message[];
+    const ctx = { messages, auxiliaryRun: true, control: { forceFinalResponseReason: 'budget' }, turn: { claimDesktopLook: () => false } } as unknown as RuntimeContext;
+    const password = locale === 'zh' ? '密码由你输入，' : 'You entered the password. ';
+    const close = (outcome: Record<string, unknown>) => {
+      const content = '__NEO_TASK_OUTCOME__' + JSON.stringify(outcome) + '\n' + claim;
+      const reply = { role: 'assistant', content } as Message;
+      prepareDesktopClose(ctx, content).settle(reply);
+      const terminal = resolveBackgroundRunTerminal({ messages: [...messages, reply], finalText: reply.content, artifactCount: 0, workingDirectory: undefined, locale });
+      expect(JSON.stringify([terminal, reply])).not.toContain(claim);
+      return terminal;
+    };
+    // The step the user completed is not unfinished work, although the reason that said so is gone.
+    for (const outcome of [{ status: 'done', otherWork: claim }, { status: 'partial', reason: password + claim }]) {
+      const terminal = close(outcome);
+      expect(terminal).toMatchObject({ type: 'task_completed', data: { desktopVerification: 'unverified' } });
+      expect(JSON.stringify(terminal)).toContain(desktopVerification[locale].explanation);
+    }
+    expect(close({ status: 'partial', reason: claim, remainingWork: true })).toMatchObject({ type: 'task_error', data: { desktopVerification: 'unverified' } });
+    vi.restoreAllMocks();
   });
   it.each([
     '无法确认标题已居中',
@@ -517,7 +628,7 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     'structured static follow-up', 'background structured static follow-up', 'structured static partial', 'unknown with read',
     'two-line en', 'background two-line en', 'two-line zh', 'background two-line zh',
     'claim-first en', 'background claim-first en', 'claim-first zh', 'background claim-first zh',
-    'background partial zh', 'background partial en', 'background failed en', 'two-line unread en', 'background two-line unread zh',
+    'background partial zh', 'background partial en', 'background failed zh', 'background failed en', 'partial zh', 'partial en', 'failed zh', 'failed en', 'two-line unread en', 'background two-line unread zh',
     'claim-first old text en', 'background claim-first old text en', 'claim-first old text zh', 'background claim-first old text zh',
     'short follow-up', 'background short follow-up', 'two-line surrounded en', 'background two-line surrounded zh',
     'report wrong receipt', 'background report wrong receipt', 'report follow-up', 'background report follow-up',
@@ -592,11 +703,11 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
     if (expected) steps.push('Done.');
     if (follow || qualified || titleOnly || ['inconclusive', 'structured static partial', 'unknown with read'].includes(scenario)) call('after', read);
     const advice = language === 'en' ? 'Please review the document.' : '请查看文档。';
-    // Another part of the task did not work. The click itself was still never confirmed.
-    const reason = language === 'en' ? 'the footer was not changed' : '页脚没有改成';
-    const unfinished = scenario.startsWith('background partial') ? { status: 'partial', reason }
-      : scenario === 'background failed en' ? { status: 'failed' } : undefined;
-    steps.push(unfinished ? '__NEO_TASK_OUTCOME__' + JSON.stringify(unfinished) + '\n' + (unfinished.reason ? unsupported + '\n' + advice : 'I could not change the footer.')
+    // Another part of the task did not work. The click itself was still never confirmed, whatever the reason says about it.
+    const reason = language === 'en' ? 'The title is centered, but the footer was not changed' : '标题已居中，但页脚没有改成';
+    const unfinishedStatus = /^(?:background )?(partial|failed) (?:zh|en)$/.exec(scenario)?.[1];
+    const unfinished = unfinishedStatus ? { status: unfinishedStatus, reason } : undefined;
+    steps.push(unfinished ? '__NEO_TASK_OUTCOME__' + JSON.stringify(unfinished) + '\n' + unsupported + '\n' + advice
       : claimFirst ? unsupported + '\n' + advice
       : scenario.includes('surrounded') ? unsupported + '\n' + report + '\n' + unsupported + '\n' + advice
       : twoLine ? report + '\n' + unsupported
@@ -719,13 +830,28 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
       expect(terminal).toEqual({ status: 'completed' });
       return;
     }
-    if (unfinished) {
-      // The failure keeps its own status and reason, and every surface also says that the click was not confirmed.
+    if (unfinished && !bg) {
+      // Neo did this one itself. The verdict stays not done, and the terminal result still says the click was not confirmed.
       const warning = language === 'en' ? 'Neo could not confirm the result in the original window.' : 'Neo 未能在原窗口中确认操作结果。';
-      const failure = language === 'en'
-        ? unfinished.reason ? 'This background task is only partly done: the footer was not changed. Add what is missing and I can pick it up again.'
-          : 'This background task is not done: one of its steps did not work. Add what is missing and I can try again.'
-        : '这个后台任务只做完了一部分：页脚没有改成。补上缺少的内容后，可以让我接着做。';
+      const runs = [mainRun!.getMessages(), messages].map(transcript => ({
+        terminal: resolveRunTerminalConclusion(transcript),
+        reply: transcript.filter(m => m.role === 'assistant' && !m.toolCalls?.length).at(-1)?.content,
+      }));
+      const terminal = await resolveStoredRunTerminalConclusion(SESSION_ID);
+      const notice = failedTaskProgress(terminal, 'turn').data;
+      console.info('Foreground', JSON.stringify({ scenario, live: runs[0], reloaded: runs[1], notice }));
+      const verdict = { status: 'error', code: 'outcome_not_done', detail: unfinished.status, desktopVerification: 'unverified' };
+      expect(runs).toEqual([{ terminal: verdict, reply: warning }, { terminal: verdict, reply: warning }]);
+      expect(terminal).toEqual(verdict);
+      expect(notice).toMatchObject({ phase: 'failed', step: formatSessionTaskOutcomeNotDone(language, 'failed'), desktopVerification: 'unverified' });
+      expect(live.at(-1)).toMatchObject({ content: warning, metadata: { desktopVerification: 'unverified' } });
+      expect(JSON.stringify([notice, live, messages])).not.toMatch(/标题已居中|页脚|请查看文档|The title is centered|footer|Please review|neo-look|__NEO/);
+      return;
+    }
+    if (unfinished) {
+      // The failure keeps its own status, and every surface says that the click was not confirmed.
+      const warning = language === 'en' ? 'Neo could not confirm the result in the original window.' : 'Neo 未能在原窗口中确认操作结果。';
+      const failure = formatSessionTaskOutcomeNotDone(language, unfinished.status === 'failed' ? 'failed' : 'partial');
       const surfaces = [live, messages].map(transcript => {
         const row = transcript.find(m => m.metadata?.backgroundTaskResult)?.metadata?.backgroundTaskResult;
         const poll: ToolCall = { id: 'status', name: 'task_status', arguments: {}, result: {
@@ -740,11 +866,16 @@ describe('Computer Use 的 screenshot / ocr_search：主链与后台任务整轮
           reply: last?.content, replyField: last?.metadata?.desktopVerification };
       });
       console.info('Unfinished', JSON.stringify({ scenario, live: surfaces[0], reloaded: surfaces[1] }));
-      const surface = { status: 'failed', outcome: unfinished, field: 'unverified', summary: warning + '\n\n' + failure,
+      const surface = { status: 'failed', outcome: { status: unfinished.status }, field: 'unverified', summary: warning + '\n\n' + failure,
         card: language === 'en' ? 'Line — Failed · Unverified' : '居中　失败 · 未核对',
         reply: warning + '\n\n' + failure, replyField: 'unverified' };
       expect(surfaces).toEqual([surface, surface]);
-      expect(JSON.stringify([result, live.map(m => m.content), messages.map(m => m.content)])).not.toMatch(/标题已居中|The title is centered|neo-look/);
+      // The expanded detail, the text handed to the foreground model and the stored rows follow the same rule.
+      const task = getSessionCommandCenter().list(SESSION_ID)[0];
+      const expanded = composeExpandedDetailText(task);
+      console.info('Detail', JSON.stringify({ scenario, expanded, resultText: task.resultText }));
+      expect(expanded).toBe(failure + '\n\n' + warning);
+      expect(JSON.stringify([task, result, live.map(m => m.content), messages.map(m => m.content)])).not.toMatch(/标题已居中|页脚|请查看文档|The title is centered|footer|Please review|neo-look/);
       return;
     }
     expect(terminal?.status).toBe(scenario === 'failed write' ? 'error' : 'completed');

@@ -287,7 +287,7 @@ const FAILURE_KIND_TONES: Record<string, ComputerUseFailureExplanation['tone']> 
   action_execution_failed: 'blocked',
 };
 
-function explainFailureKind(kind: string, copy: ComputerUseCopy): Omit<ComputerUseFailureExplanation, 'id'> {
+export function explainFailureKind(kind: string, copy: ComputerUseCopy): Omit<ComputerUseFailureExplanation, 'id'> {
   const text = copy.fail.kinds[kind as keyof typeof copy.fail.kinds] ?? copy.fail.kinds.default;
   return { ...text, tone: FAILURE_KIND_TONES[kind] ?? 'warning' };
 }

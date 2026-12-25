@@ -21,6 +21,7 @@ import { executeAgentHook } from './agentHook';
 import { executeHttpHook } from './httpHookExecutor';
 import { maskSensitiveData } from '../security/sensitiveDetector';
 import { createLogger } from '../services/infra/logger';
+import { getCurrentHookIsolation, isHookAllowedInCurrentContext } from './hookIsolation';
 
 const logger = createLogger('HookExecutionEngine');
 
@@ -63,6 +64,18 @@ export async function executeHook(
   context: AnyHookContext,
   env: HookExecutionEnv,
 ): Promise<HookExecutionResult> {
+  if (!isHookAllowedInCurrentContext(context.event)) {
+    const isolation = getCurrentHookIsolation();
+    logger.debug('Hook suppressed by isolation context', {
+      event: context.event,
+      mode: isolation.mode,
+      reason: isolation.reason,
+      sessionId: isolation.sessionId ?? context.sessionId,
+      hookId: getHookId(hook),
+    });
+    return { action: 'allow', message: 'Suppressed by hook isolation context', duration: 0 };
+  }
+
   if (hook.if && 'toolName' in context) {
     const toolInput = 'toolInput' in context ? String(context.toolInput) : '';
     if (!matchesCondition(hook.if, (context as ToolHookContext).toolName, toolInput)) {
@@ -273,6 +286,25 @@ export async function executeHooks(
   context: AnyHookContext,
   env: HookExecutionEnv,
 ): Promise<HookTriggerResult> {
+  if (!isHookAllowedInCurrentContext(context.event)) {
+    const isolation = getCurrentHookIsolation();
+    const hookCount = hookConfigs.reduce((sum, config) => sum + config.hooks.length, 0);
+    if (hookCount > 0) {
+      logger.debug('Hook event suppressed by isolation context', {
+        event: context.event,
+        mode: isolation.mode,
+        reason: isolation.reason,
+        sessionId: isolation.sessionId ?? context.sessionId,
+        hookCount,
+      });
+    }
+    return {
+      shouldProceed: true,
+      results: [],
+      totalDuration: 0,
+    };
+  }
+
   const results: HookExecutionResult[] = [];
   let shouldProceed = true;
   let message: string | undefined;

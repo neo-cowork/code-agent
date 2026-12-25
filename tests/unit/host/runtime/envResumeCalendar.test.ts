@@ -165,6 +165,36 @@ describe('⑤ calendar refusal parks the run and the grant resumes it', () => {
     expect(store.messages.find((m) => m.id === `env-assist:${card.id}`)?.metadata?.envAssist).toMatchObject({ phase: 'resolved' });
   });
 
+  it('④ continues once after a parked Calendar card is refused, recording not run without replay', async () => {
+    const f = await parkedCalendar();
+    f.wire(async () => 'red');
+    const { emitted } = await f.park();
+    const card = emitted.find((e) => e.type === 'env_assist_notice')!.data as { id: string };
+    let handler: HandlerFn | undefined;
+    let resumed: ReturnType<typeof f.continueRun> | undefined;
+    const resume = vi.fn(async () => { await (resumed = f.continueRun({ expectedRunId: 'env-run' })); });
+    const open = vi.fn(async () => true);
+    vi.spyOn(ipcHost, 'handle').mockImplementation((_c, fn) => { handler = fn; });
+    registerEnvAssistHandlers({
+      available: () => true, open, passiveBridge: passive,
+      grantBridge: { ...grant, requestFullAccessToEvents: async () => { tcc.status = 2; } },
+      sleep: async () => undefined, continueAfterSkip: resume,
+      findNotice: async (id) => store.messages.find((m) => m.id === `env-assist:${id}`)?.metadata?.envAssist,
+    });
+    const request = { action: 'act', payload: { noticeId: card.id, actionKind: 'request_grant', payload: { pane: 'calendars' } } };
+    expect(await handler!({} as never, request)).toMatchObject({ data: { notice: { sentenceKey: 'env.sentence.calendarDenied', resume: { mode: 'manual' } } } });
+    expect(await handler!({} as never, request)).toMatchObject({ data: { status: 'rejected' } });
+    expect(resume).toHaveBeenCalledTimes(1);
+    expect(open).not.toHaveBeenCalled();
+    await resumed;
+    await f.resumeIdle();
+    expect(f.counts()).toMatchObject({ executions: 1, resumes: 1, seenCalls: ['env-call'] });
+    expect(f.messages().flatMap((m) => m.toolResults ?? [])).toContainEqual(expect.objectContaining({
+      toolCallId: 'env-call', success: false, error: expect.stringContaining('not run because the user declined'),
+    }));
+    expect(await f.repository.get('env-run')).toMatchObject({ status: 'completed' });
+  });
+
   it('the production resume probe reads the EventKit truth passively (also for runs parked as perm_automation before the switch)', async () => {
     store.bridge = passive;
     for (const klass of ['perm_calendars', 'perm_automation'] as const) {

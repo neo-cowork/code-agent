@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TaskManager, TaskManagerEvent } from '../../../src/host/task/TaskManager';
 import { TaskProgressSchema } from '../../../src/shared/ipc/schemas/backgroundTask';
 import type { AgentEvent } from '../../../src/shared/contract';
+import { AgentFailureCode } from '../../../src/shared/contract/agentFailure';
+import { HostReasonCode } from '../../../src/shared/contract/permission';
 import type { CanUseToolFn, ToolContext } from '../../../src/host/protocol/tools';
 import {
   SessionCommandCenter,
@@ -823,6 +825,172 @@ describe('SessionCommandCenter', () => {
     expect(projected?.progress?.lastToolFailure).toBeUndefined();
     center.dispose();
   });
+
+  it('tracks Bash step states (no result yet, declined, succeeded, ran and failed) from agent events by callId', async () => {
+    const manager = new FakeTaskManager();
+    const center = new SessionCommandCenter(manager as unknown as TaskManager, {
+      projectTerminalResult: vi.fn(),
+      wakeForegroundBrain: vi.fn(),
+    });
+    const spawned = await center.spawn(input(1, 'bash-outcomes'));
+    if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+    const taskId = spawned.task.id;
+    const command = 'python3 -c "print(23+56)"';
+    const readProgress = () => getBackgroundTaskLedger().getTask(taskId)?.progress;
+    const startBash = (callId: string, toolIndex: number) => {
+      manager.emitAgent('session-a', {
+        type: 'task_progress',
+        data: { turnId: 'turn-1', phase: 'tool_running', tool: 'Bash', toolIndex, toolTotal: 3, toolCallId: callId, target: command },
+      }, taskId);
+      manager.emitAgent('session-a', {
+        type: 'tool_call_start',
+        data: { id: callId, name: 'Bash', arguments: { command } },
+      }, taskId);
+    };
+
+    try {
+      // 1. No result yet: step has callId and no outcome marks.
+      startBash('bash-1', 0);
+      expect(readProgress()?.lastToolStep).toMatchObject({ tool: 'Bash', target: command, callId: 'bash-1' });
+      expect(readProgress()?.lastToolStep?.notRun).toBeUndefined();
+      expect(readProgress()?.lastToolStep?.failed).toBeUndefined();
+      expect(readProgress()?.lastToolStep?.succeeded).toBeUndefined();
+      expect(readProgress()?.bashSteps).toEqual([{ command, callId: 'bash-1' }]);
+
+      // 2. Declined by user: marked notRun by callId, never failed or succeeded.
+      manager.emitAgent('session-a', {
+        type: 'tool_call_end',
+        data: {
+          toolCallId: 'bash-1',
+          success: false,
+          error: 'Permission denied by user.',
+          metadata: {
+            executionStarted: false,
+            failureCode: AgentFailureCode.PermissionDenied,
+            denialSource: 'user',
+            hostReason: { code: HostReasonCode.PermissionDeniedByUser, modelText: 'Permission denied by user.' },
+          },
+        },
+      }, taskId);
+      const afterDecline = TaskProgressSchema.parse(readProgress());
+      expect(afterDecline.lastToolStep).toMatchObject({ tool: 'Bash', callId: 'bash-1', notRun: true });
+      expect(afterDecline.lastToolStep?.failed).toBeUndefined();
+      expect(afterDecline.lastToolStep?.succeeded).toBeUndefined();
+      expect(afterDecline.bashSteps).toEqual([{ command, callId: 'bash-1', notRun: true }]);
+
+      // 3. Succeeded (same command text, distinct callId): publishes once and marks only bash-2 succeeded.
+      startBash('bash-2', 1);
+      const upsertSpy = vi.spyOn(getBackgroundTaskLedger(), 'upsertTask');
+      manager.emitAgent('session-a', {
+        type: 'tool_call_end',
+        data: { toolCallId: 'bash-2', success: true, output: '79' },
+      }, taskId);
+      expect(upsertSpy).toHaveBeenCalledTimes(1);
+      upsertSpy.mockRestore();
+      const afterSuccess = TaskProgressSchema.parse(readProgress());
+      expect(afterSuccess.lastToolStep).toMatchObject({ tool: 'Bash', callId: 'bash-2', succeeded: true });
+      expect(afterSuccess.lastToolStep?.notRun).toBeUndefined();
+      expect(afterSuccess.lastToolStep?.failed).toBeUndefined();
+      expect(afterSuccess.bashSteps).toEqual([
+        { command, callId: 'bash-1', notRun: true },
+        { command, callId: 'bash-2', succeeded: true },
+      ]);
+
+      // 4. Ran and failed: marked failed by callId, never notRun or succeeded.
+      startBash('bash-3', 2);
+      manager.emitAgent('session-a', {
+        type: 'tool_call_end',
+        data: { toolCallId: 'bash-3', success: false, error: 'exit code 1', metadata: { executionStarted: true } },
+      }, taskId);
+      const afterFail = TaskProgressSchema.parse(readProgress());
+      expect(afterFail.lastToolStep).toMatchObject({ tool: 'Bash', callId: 'bash-3', failed: true });
+      expect(afterFail.lastToolStep?.notRun).toBeUndefined();
+      expect(afterFail.lastToolStep?.succeeded).toBeUndefined();
+      expect(afterFail.bashSteps).toEqual([
+        { command, callId: 'bash-1', notRun: true },
+        { command, callId: 'bash-2', succeeded: true },
+        { command, callId: 'bash-3', failed: true },
+      ]);
+    } finally {
+      center.dispose();
+    }
+  });
+
+  it('publishes nothing for a success that marks no step and clears no failure', async () => {
+    const manager = new FakeTaskManager();
+    const center = new SessionCommandCenter(manager as unknown as TaskManager, { projectTerminalResult: vi.fn() });
+    const spawned = await center.spawn(input(1, 'silent-success'));
+    if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+    const upsertSpy = vi.spyOn(getBackgroundTaskLedger(), 'upsertTask');
+    upsertSpy.mockClear();
+    try {
+      manager.emitAgent('session-a', {
+        type: 'tool_call_end',
+        data: { toolCallId: 'call-unknown', success: true, output: 'ok' },
+      }, spawned.task.id);
+      expect(upsertSpy).not.toHaveBeenCalled();
+      expect(getBackgroundTaskLedger().getTask(spawned.task.id)?.progress).toBeUndefined();
+    } finally {
+      upsertSpy.mockRestore();
+      center.dispose();
+    }
+  });
+
+  it('publishes a Bash success without moving the update time the ledger reads the start time from', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-25T00:00:00.000Z'));
+    const startedAt = Date.now();
+    const manager = new FakeTaskManager();
+    const center = new SessionCommandCenter(manager as unknown as TaskManager, { projectTerminalResult: vi.fn() });
+    try {
+      const spawned = await center.spawn(input(1, 'start-time'));
+      if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+      const taskId = spawned.task.id;
+      const read = () => getBackgroundTaskLedger().getTask(taskId);
+      manager.emitAgent('session-a', {
+        type: 'task_progress',
+        data: { turnId: 'turn-1', phase: 'tool_running', tool: 'Bash', toolIndex: 0, toolTotal: 1, toolCallId: 'c1', target: 'ls' },
+      }, taskId);
+      manager.emitAgent('session-a', {
+        type: 'tool_call_start',
+        data: { id: 'c1', name: 'Bash', arguments: { command: 'ls' } },
+      } as AgentEvent, taskId);
+      const atStart = read();
+      if (!atStart?.startedAt || !atStart.updatedAt) throw new Error('the step start must be projected with its times');
+      expect(atStart.status).toBe('running');
+
+      // A ten-minute command returns while the task is still working.
+      vi.setSystemTime(new Date(startedAt + 10 * 60 * 1000));
+      const upsertSpy = vi.spyOn(getBackgroundTaskLedger(), 'upsertTask');
+      manager.emitAgent('session-a', {
+        type: 'tool_call_end',
+        data: { toolCallId: 'c1', success: true, output: 'ok' },
+      } as AgentEvent, taskId);
+      expect(upsertSpy).toHaveBeenCalledTimes(1);
+      // The mark travels; the start time and the update time stay where the step start put them.
+      expect(upsertSpy.mock.calls[0][0]).toMatchObject({
+        status: 'running',
+        startedAt: atStart.startedAt,
+        updatedAt: atStart.updatedAt,
+        progress: { lastToolStep: { callId: 'c1', succeeded: true } },
+      });
+      upsertSpy.mockRestore();
+      expect(read()).toMatchObject({
+        status: 'running',
+        startedAt: atStart.startedAt,
+        progress: { lastToolStep: { callId: 'c1', succeeded: true } },
+      });
+
+      // The finished row keeps that start time.
+      vi.setSystemTime(new Date(startedAt + 11 * 60 * 1000));
+      manager.emitTask({ type: 'task_completed', sessionId: 'session-a', data: { taskId, conclusion: 'done' } });
+      await vi.waitFor(() => expect(read()?.status).toBe('completed'));
+      expect(read()?.startedAt).toBe(atStart.startedAt);
+    } finally {
+      center.dispose();
+      vi.useRealTimers();
+    }
+  });
 });
 
 const IDLE_TIMEOUT_ENV = 'CODE_AGENT_SESSION_TASK_IDLE_TIMEOUT_MS';
@@ -1615,9 +1783,9 @@ describe('task_status same-request dedupe', () => {
 
   it('treats a changed result text as a new answer even while the status is unchanged', () => {
     const task = { id: 'task-1', shortName: '任务1', status: 'running' } as SessionCommandTask;
-    recordTaskStatusAnswer(SESSION, 'turn-1', [task], []);
+    recordTaskStatusAnswer(SESSION, 'turn-1', [task], [], new Set());
     // 签名里的 resultText 变了（生产里命令任务的结果文本只在终态出现，这里直接钉签名敏感性）
-    expect(shouldReturnTaskStatusUnchangedHint(SESSION, 'turn-1', [{ ...task, resultText: '新结论' }], [])).toBe(false);
-    expect(shouldReturnTaskStatusUnchangedHint(SESSION, 'turn-1', [task], [])).toBe(true);
+    expect(shouldReturnTaskStatusUnchangedHint(SESSION, 'turn-1', [{ ...task, resultText: '新结论' }], [], new Set())).toBe(false);
+    expect(shouldReturnTaskStatusUnchangedHint(SESSION, 'turn-1', [task], [], new Set())).toBe(true);
   });
 });

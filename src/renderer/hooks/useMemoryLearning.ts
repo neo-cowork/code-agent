@@ -8,6 +8,8 @@ import { IPC_CHANNELS } from '@shared/ipc';
 import { MEMORY_TIMEOUTS } from '@shared/constants';
 import type { MemoryLearnedEvent, MemoryConfirmRequest, MemoryConfirmView } from '@shared/contract/memory';
 import { toast } from './useToast';
+import { getMemoryLearningCopy } from '../i18n/memoryLearningCopy';
+import { useAppStore } from '../stores/appStore';
 import { createLogger } from '../utils/logger';
 import ipcService from '../services/ipcService';
 
@@ -26,28 +28,6 @@ export interface PendingMemoryConfirm {
   authority?: 'directive' | 'memory';
   view?: MemoryConfirmView;
 }
-
-/**
- * 分类标签映射
- */
-const CATEGORY_LABELS: Record<string, string> = {
-  about_me: '关于我',
-  preference: '偏好',
-  frequent_info: '常用信息',
-  learned: '经验',
-};
-
-/**
- * 学习类型标签映射
- */
-const TYPE_LABELS: Record<string, string> = {
-  code_style: '代码风格',
-  pattern: '模式',
-  preference: '偏好',
-  error_solution: '错误解决方案',
-  project_rule: '项目规则',
-  memory_store: '记忆存储',
-};
 
 /**
  * Memory Learning Hook
@@ -79,9 +59,10 @@ export function useMemoryLearning() {
         : event.content;
 
       // 显示 toast 通知
+      const copy = getMemoryLearningCopy(useAppStore.getState().language);
       showToast(
         'info',
-        `我记住了: ${contentPreview}`,
+        copy.toasts.remembered(contentPreview),
         5000 // 5 秒后自动消失
       );
 
@@ -131,14 +112,16 @@ export function useMemoryLearning() {
       dropPendingConfirm(id);
 
       // 显示反馈
+      const copy = getMemoryLearningCopy(useAppStore.getState().language);
       if (confirmed) {
-        showToast('success', '已确认并保存', 3000);
+        showToast('success', copy.toasts.confirmedSaved, 3000);
       } else {
-        showToast('info', '已跳过', 3000);
+        showToast('info', copy.toasts.skipped, 3000);
       }
     } catch (error) {
       logger.error('Failed to respond to confirm', error);
-      showToast('error', '响应失败', 3000);
+      const copy = getMemoryLearningCopy(useAppStore.getState().language);
+      showToast('error', copy.toasts.respondFailed, 3000);
     }
   }, [showToast, dropPendingConfirm]);
 
@@ -202,12 +185,14 @@ export function useMemoryLearning() {
  * 获取分类标签
  */
 export function getCategoryLabel(category: string): string {
-  return CATEGORY_LABELS[category] || category;
+  const categories = getMemoryLearningCopy(useAppStore.getState().language).categories as Record<string, string>;
+  return categories[category] || category;
 }
 
 /**
  * 获取类型标签
  */
 export function getTypeLabel(type: string): string {
-  return TYPE_LABELS[type] || type;
+  const types = getMemoryLearningCopy(useAppStore.getState().language).types as Record<string, string>;
+  return types[type] || type;
 }

@@ -12,7 +12,7 @@
 import { AgentFailureCode, inferAgentFailureCode } from '../../../shared/contract/agentFailure';
 import type { MessageMetadata } from '../../../shared/contract';
 import { stripCardToolCallMarkup } from '../../../shared/modelMarkupStrip';
-import { formatBackgroundTaskStop } from '../../../shared/i18n/backgroundTaskStop';
+import { formatBackgroundTaskStop, formatLastPage, type SentActions } from '../../../shared/i18n/backgroundTaskStop';
 import { describeSubagentStopReason } from '../../agent/subagentFailureReason';
 import { formatSessionTaskCancelledClosing, formatSessionTaskDeliveryFailure, isSessionTaskCommandFailedDetail } from '../../../shared/constants/sessionCommandCenter';
 import { SESSION_TASK_UNVERIFIED_REPORT_LEAD } from '../../../shared/i18n/sessionTaskClosingCopy';
@@ -91,7 +91,10 @@ export function resolveStoppedTaskOutcome(input: {
   /** detail 已是宿主按结构化结局写好的折叠句（见 backgroundRunOutcome）：原样当失败说明，不再按措辞改写。 */
   hostWritten?: boolean;
   requestedFileDelivered?: boolean;
+  /** 停下前已经送出的点击、按键、输入：说明里先请用户核对目标窗口，再谈继续。 */
+  sentActions?: SentActions;
 }): StoppedTaskOutcome {
+  const { sentActions } = input;
   const raw = input.detail?.trim() ?? '';
   if (input.status === 'completed') {
     // 可用结论看剥掉工具调用标记之后的正文。只剩标记时与空结论同一句。
@@ -101,12 +104,13 @@ export function resolveStoppedTaskOutcome(input: {
       const head = formatBackgroundTaskStop({
         lastPage: input.lastUrl,
         stepCap: { iterations: max, maxIterations: max },
+        sentActions,
       });
       return { status: 'failed', detail: detail ? `${head}\n\n它停下前留下的说明：${detail}` : head, notice: head, kind: 'step_cap' };
     }
     if (!detail && input.requestedFileDelivered) return { status: 'completed', detail };
     if (!detail) {
-      const notice = formatBackgroundTaskStop({ lastPage: input.lastUrl });
+      const notice = formatBackgroundTaskStop({ lastPage: input.lastUrl, sentActions });
       return { status: 'failed', detail: notice, notice, kind: 'no_conclusion' };
     }
     const unwrapped = stripUnverifiedLead(detail);
@@ -115,7 +119,7 @@ export function resolveStoppedTaskOutcome(input: {
     }
     if (INTERRUPTED_RESIDUE_RE.test(unwrapped)) {
       const plain = toPlainText(unwrapped.replace(INTERRUPTED_RESIDUE_RE, '').trim());
-      const head = formatBackgroundTaskStop({ lastPage: input.lastUrl });
+      const head = formatBackgroundTaskStop({ lastPage: input.lastUrl, sentActions });
       return {
         status: 'failed',
         detail: plain ? `${head}\n\n${plain}` : head,
@@ -137,7 +141,7 @@ export function resolveStoppedTaskOutcome(input: {
   ));
   if (input.hostWritten || isTerminalDeliveryFailure || isSessionTaskCommandFailedDetail(detail)) return { status: 'failed', detail, notice: detail, kind: 'error' };
   const code = inferAgentFailureCode({ error: detail, defaultCode: AgentFailureCode.Unknown });
-  const reason = describeSubagentStopReason(detail || '执行失败', code);
-  const failedDetail = input.lastUrl ? `${reason} 最后停留在页面${input.lastUrl}。` : reason;
+  const reason = describeSubagentStopReason(detail || '执行失败', code, sentActions);
+  const failedDetail = input.lastUrl ? `${reason}${formatLastPage(input.lastUrl, sentActions?.locale)}` : reason;
   return { status: 'failed', detail: failedDetail, notice: failedDetail, kind: 'error' };
 }

@@ -169,6 +169,22 @@ export async function recheckOfflineRun(sessionId: string, runId: string, regist
 export type SessionReturnRunRegistry = Pick<RunRegistry, 'findRecoveredWaitingRun' | 'getDurableEnvelope'>;
 
 /**
+ * Whether the run still waits on the call a card belongs to. A run is not claimable while it is still parking or, after
+ * a restart, until its lease is reclaimed, so an answer given then waits. A run that moved on to another step is left alone.
+ */
+export async function isRunParkedOnCall(
+  registry: SessionReturnRunRegistry, call: { sessionId: string; runId: string; toolCallId: string },
+): Promise<boolean> {
+  const giveUpAt = Date.now() + ENV_RESUME_RECLAIM_WAIT_MS;
+  let waiting = registry.findRecoveredWaitingRun({ sessionId: call.sessionId });
+  while (!waiting && Date.now() < giveUpAt) {
+    await new Promise<void>((resolve) => { setTimeout(resolve, ENV_RESUME_POLL_INTERVAL_MS).unref?.(); });
+    waiting = registry.findRecoveredWaitingRun({ sessionId: call.sessionId });
+  }
+  return waiting?.runId === call.runId && registry.getDurableEnvelope(call.runId)?.envBlocked?.toolCallId === call.toolCallId;
+}
+
+/**
  * ADR-090 §7 owner decision B: startup never arms or auto-continues (nobody may be
  * present); arming happens when the user comes back to the session. Session load
  * entries (REST GET /sessions/:id, domain session load) call this fire-and-forget:
