@@ -487,9 +487,16 @@ describe('Remaining chat trace components and stores in English', () => {
     };
     const todo = render(<PinnedTodoBar plan={plan} sessionId="s1" />);
     assertNoCjkInTree(todo.container);
-    expect(todo.container.textContent).toContain('2 left');
+    expect(todo.container.textContent).toContain('2 tasks left');
     fireEvent.click(todo.container.querySelector('button')!);
     assertNoCjkInTree(todo.container);
+    const phase = plan.phases[0]!;
+    const oneLeft: TaskPlan = {
+      ...plan,
+      phases: [{ ...phase, steps: phase.steps.map((step, index) => index === 0 ? { ...step, status: 'completed' } : step) }],
+    };
+    todo.rerender(<PinnedTodoBar plan={oneLeft} sessionId="s1" />);
+    expect(todo.container.textContent).toContain('1 task left');
     cleanup();
 
     const exp = render(<ExpandableContent content={'line1\nline2\nline3'} maxLines={1} />);

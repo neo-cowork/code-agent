@@ -3,7 +3,7 @@ import type { PluralTemplates } from './interpolate';
 export interface TurnQualityStripCopy {
   memoryOff: string;
   memoryHint: string;
-  memoryCount: PluralTemplates;
+  memoryCount: string;
   strategy: {
     fast: string;
     deep: string;
@@ -51,7 +51,7 @@ export interface TurnQualityStripCopy {
 export const turnQualityStripZh: TurnQualityStripCopy = {
   memoryOff: '记忆关闭',
   memoryHint: '记忆提示',
-  memoryCount: { one: '记忆 {count}', other: '记忆 {count}' },
+  memoryCount: '记忆 {count}',
   strategy: {
     fast: '快速策略',
     deep: '深度策略',
@@ -99,7 +99,7 @@ export const turnQualityStripZh: TurnQualityStripCopy = {
 export const turnQualityStripEn: TurnQualityStripCopy = {
   memoryOff: 'Memory off',
   memoryHint: 'Memory hint',
-  memoryCount: { one: 'Memory {count}', other: 'Memory {count}' },
+  memoryCount: 'Memory {count}',
   strategy: {
     fast: 'Fast strategy',
     deep: 'Deep strategy',

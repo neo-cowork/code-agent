@@ -54,14 +54,13 @@ function memoryItems(summary: TurnQualitySummary): TurnQualityMemoryItem[] {
 function memoryLabel(summary: TurnQualitySummary, copy: TurnQualityStripCopy): string {
   if (summary.memory.mode === 'off') return copy.memoryOff;
   const items = memoryItems(summary);
-  if (items.length > 0) return interpolatePlural(copy.memoryCount, items.length);
+  if (items.length > 0) return interpolate(copy.memoryCount, { count: items.length });
   const injectedBlocks = summary.memory.blocks.filter(
     (block) => block.injected && block.blockType !== 'user-directives' && block.blockType !== 'failure_journal'
       && (!block.items?.length || block.items.some((item) => !isJournalItem(item))),
   );
   if (injectedBlocks.some((block) => block.blockType === 'memory_hint')) return copy.memoryHint;
-  if (injectedBlocks.length > 0) return interpolatePlural(copy.memoryCount, injectedBlocks.length);
-  return interpolatePlural(copy.memoryCount, 0);
+  return interpolate(copy.memoryCount, { count: injectedBlocks.length });
 }
 
 function memoryTone(summary: TurnQualitySummary): string {

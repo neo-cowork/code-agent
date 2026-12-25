@@ -183,7 +183,7 @@ export const chatTraceEn: ChatTraceCopy = {
     expand: 'Expand task list',
     collapse: 'Collapse task list',
     done: 'Done',
-    remaining: { one: '{count} left', other: '{count} left' },
+    remaining: { one: '{count} task left', other: '{count} tasks left' },
     editHint: 'Only edits this displayed line; does not change the plan',
   },
   expandable: {
