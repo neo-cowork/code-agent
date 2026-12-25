@@ -16,9 +16,9 @@ vi.mock('../../../src/renderer/services/nativeDesktop', () => ({
   isNativeDesktopAvailable: vi.fn(() => true),
   listComputerSurfaceElements: vi.fn(async () => ({ success: true, data: { metadata: { elementCount: 0, elements: [] } } })),
   listRecentNativeDesktopEvents: vi.fn(async () => []),
-  observeComputerSurface: vi.fn(async () => ({ success: false })),
-  openNativeDesktopSystemSettings: vi.fn(async () => undefined),
-  readComputerSurfaceState: vi.fn(async () => ({ success: false })),
+  observeComputerSurface: vi.fn(async () => ({ success: false, error: { code: 'TEST', message: 'test' } })),
+  openNativeDesktopSystemSettings: vi.fn(async () => true),
+  readComputerSurfaceState: vi.fn(async () => ({ success: false, error: { code: 'TEST', message: 'test' } })),
 }));
 
 vi.mock('../../../src/renderer/hooks/useWorkbenchCapabilityRegistry', async () => {
@@ -343,42 +343,44 @@ describe('Acceptance ⑤: registered connector names, catalog names, action erro
   });
 
   it.each(['zh', 'en'] as const)(
-    '%s: WorkbenchCapabilitySheetLite shows display name for registered and catalog services',
+    '%s: WorkbenchCapabilitySheetLite shows display name for registered and catalog services (selected and unselected)',
     (language) => {
       useAppStore.setState({ language });
-      for (const [id, zhName, enName] of ALL_SERVICE_CASES) {
-        const expected = language === 'zh' ? zhName : enName;
-        const cap = buildWorkbenchMcpRegistryItem({
-          kind: 'mcp',
-          id,
-          label: id,
-          selected: false,
-          status: 'disconnected',
-          enabled: false,
-          transport: 'stdio',
-          toolCount: 0,
-          resourceCount: 0,
-        });
-        render(
-          <WorkbenchCapabilitySheetLite
-            isOpen
-            capability={cap}
-            runningActionKey={null}
-            onQuickAction={vi.fn(async () => undefined)}
-            onClose={vi.fn()}
-          />,
-        );
-        const dialog = screen.getByRole('dialog', { name: expected });
-        const text = dialog.textContent ?? '';
-        expect(text, `${language}/${id} blocked sentence`).toContain(
-          language === 'zh'
-            ? `${expected} 已停用，本轮不会调用。`
-            : `${expected} is turned off, so this message will not use it.`,
-        );
-        if (expected !== id) {
-          expect(text.replaceAll(expected, ''), `${language}/${id} raw leak`).not.toContain(id);
+      for (const selected of [false, true]) {
+        for (const [id, zhName, enName] of ALL_SERVICE_CASES) {
+          const expected = language === 'zh' ? zhName : enName;
+          const cap = buildWorkbenchMcpRegistryItem({
+            kind: 'mcp',
+            id,
+            label: id,
+            selected,
+            status: 'disconnected',
+            enabled: false,
+            transport: 'stdio',
+            toolCount: 0,
+            resourceCount: 0,
+          });
+          render(
+            <WorkbenchCapabilitySheetLite
+              isOpen
+              capability={cap}
+              runningActionKey={null}
+              onQuickAction={vi.fn(async () => undefined)}
+              onClose={vi.fn()}
+            />,
+          );
+          const dialog = screen.getByRole('dialog', { name: expected });
+          const text = dialog.textContent ?? '';
+          expect(text, `${language}/${id}/selected=${String(selected)} blocked sentence`).toContain(
+            language === 'zh'
+              ? `${expected} 已停用，本轮不会调用。`
+              : `${expected} is turned off, so this message will not use it.`,
+          );
+          if (expected !== id) {
+            expect(text.replaceAll(expected, ''), `${language}/${id}/selected=${String(selected)} raw leak`).not.toContain(id);
+          }
+          cleanup();
         }
-        cleanup();
       }
     },
   );

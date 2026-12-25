@@ -170,7 +170,7 @@ export const ActivityPanel: React.FC = () => {
 
     setErrors(nextErrors);
     setLoading(false);
-  }, [ap, mode]);
+  }, [ap, language, mode]);
 
   useEffect(() => {
     refresh();

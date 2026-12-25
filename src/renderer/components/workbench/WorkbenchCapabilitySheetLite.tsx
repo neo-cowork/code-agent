@@ -210,7 +210,7 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
   const title = capability.kind === 'mcp' && capability.label === capability.id
     ? getMcpServiceName(capability.id, mcpCatalogServers, t.settings.mcp.grid)
     : capability.label;
-  const displayCapability = capability.kind === 'mcp' && title !== capability.label && !capability.blockedReason
+  const displayCapability = capability.kind === 'mcp' && title !== capability.label
     ? buildWorkbenchMcpRegistryItem({ ...capability, label: title })
     : capability;
   const copy = t.connectorRecovery;
