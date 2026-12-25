@@ -80,6 +80,7 @@ export async function sealBouncedToolCalls(
   // 汇报轮里被拦下的整批（越出本轮工具面的调用 + 同批跳过）标 backgroundWake：模型随即改用只读查看
   // 并给出答案时，renderer 不再显示这条「没有执行」（failureRecovery.dropSelfCorrectedWakeBounces）。
   const wakeBatch = deniedCallIds !== undefined && isBackgroundWakeRun(ctx);
+  const goalCompletionBounce = kind === 'goal' && toolCalls.some(({ name }) => name === 'attempt_completion');
   const results: ToolResult[] = toolCalls.map((toolCall) => {
     if (handedOffCallIds?.has(toolCall.id)) {
       return {
@@ -104,6 +105,7 @@ export async function sealBouncedToolCalls(
         bounced: true,
         ...(deniedCallIds ? { code: deniedCallIds.has(toolCall.id) ? 'TOOL_DISABLED_FOR_RUN' : 'TOOL_BATCH_SKIPPED' } : {}),
         ...(wakeBatch ? { backgroundWake: true } : {}),
+        ...(goalCompletionBounce && toolCall.name !== 'attempt_completion' ? { code: 'GOAL_COMPLETION_BATCH_SKIPPED' } : {}),
       },
     };
   });
