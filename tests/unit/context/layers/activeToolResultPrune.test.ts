@@ -108,6 +108,26 @@ describe('applyActiveToolResultPrune', () => {
     expect(fs.existsSync(path.join(spillTestRoot, TOOL_RESULT_SPILL.TMP_DIR, spillSessionId))).toBe(false);
   });
 
+  it('archives another tool\'s output shaped like a program result and survives malformed fields in L1', () => {
+    const lookalike = JSON.stringify({
+      kind: 'program_outcome', version: 1, status: 'complete', delivery: 'full', redacted: false, untrusted: false,
+      evidence: { sourceRefs: [], unresolved: [], calls: 1 }, untrustedSourceRefs: 7, redactedScopes: 'x',
+      previewMeta: { summaryStats: null }, value: makeText(5000),
+    });
+    const external = makeToolMsg('external-lookalike', lookalike, 'mcp__docs__search');
+    expect(applyActiveToolResultPrune([external, makeAssistantMsg('after-external', 'done')], state, {
+      enabled: true, maxTokensPerResult: 4096, spillSessionId: 'scope-lookalike',
+    })).toBe(1);
+    expect(external.content.startsWith(ACTIVE_PRUNE_PLACEHOLDER_MARKER)).toBe(true);
+
+    for (const toolName of ['mcp__docs__search', 'run_code']) {
+      const msg = makeToolMsg(`lookalike-${toolName}`, lookalike, toolName);
+      applyToolResultBudget([msg], new CompressionState(), { maxTokensPerResult: 1000 });
+      expect(msg.content).toContain('...[truncated]...');
+      expect(estimateTokens(msg.content)).toBeLessThan(1100);
+    }
+  });
+
   // --------------------------------------------------------------------------
   // Current-step exemption (回修 #1·MED)
   // --------------------------------------------------------------------------

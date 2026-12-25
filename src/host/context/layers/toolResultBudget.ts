@@ -299,7 +299,8 @@ export function applyToolResultBudget(
 
     const maxTokensPerResult = cfg.resolveMaxTokens?.(msg) ?? cfg.maxTokensPerResult;
     const originalTokens = estimateTokens(msg.content);
-    const programOutcome = parseProgramOutcome(msg.content);
+    const isProgramTool = msg.toolName === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT;
+    const programOutcome = isProgramTool ? parseProgramOutcome(msg.content) : null;
     const maxProgramBytes = Math.min(
       INTERACTIVE_SCRIPT.outputBytes,
       Math.max(0, Math.floor(maxTokensPerResult * TOKEN_RATIOS.CODE)),
@@ -384,7 +385,7 @@ export function applyToolResultBudget(
 
     // GAP-009: 截断前落盘完整输出（已带落盘提示的内容会被 spillToolResult 跳过，防止二次落盘）
     // An archive read may have stricter permissions and TTL than this history entry.
-    const spillResult = cfg.spillSessionId !== undefined && msg.toolName !== TOOL_RESULT_SPILL.ARCHIVE_TOOL_NAME
+    const spillResult = cfg.spillSessionId !== undefined && !isProgramTool && msg.toolName !== TOOL_RESULT_SPILL.ARCHIVE_TOOL_NAME
       ? spillToolResultArchive({
           content: msg.content,
           toolName: 'tool-result',

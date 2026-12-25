@@ -154,9 +154,8 @@ function assemble(ctx: ContextAssemblyCtx, input: Input, original: ToolDefinitio
     ? [...tools, schemaToDefinition({ ...runCodeDeclaration, description: entryDescription(signatures) }, {})]
     : undefined;
   const limit = runtime.inferenceOptions?.maxInputTokens;
-  const estimatedInputTokens = toolsWithEntry
-    ? estimateInferenceInputTokens(messages, toolsWithEntry)
-    : estimateInferenceInputTokens(messages, tools);
+  // Without an entry there is no program to budget, so ordinary requests skip the estimate.
+  const estimatedInputTokens = toolsWithEntry ? estimateInferenceInputTokens(messages, toolsWithEntry) : 0;
   const overBudget = Boolean(limit && limit > 0 && toolsWithEntry && estimatedInputTokens > limit);
   const contextCeiling = limit && limit > 0
     ? limit

@@ -1,8 +1,9 @@
 import { MAILBOX_SEND_UNCONFIRMED_CODE, SCRIPT_RUNTIME } from '../../../shared/constants';
 import { INTERACTIVE_SCRIPT } from '../../../shared/constants/interactiveScript';
-import { buildProgramOutcome, type ProgramEvidenceSnapshot } from '../scriptRuntime/programOutcome';
+import { archiveAndCompressProgramOutcome, buildProgramOutcome, type ProgramEvidenceSnapshot } from '../scriptRuntime/programOutcome';
 import type { ProgramOutcome } from '../../protocol/tools';
 import { formatChildPath, isCriticalBusinessKey } from '../../security/secretRedaction';
+import { resolveArchivePermissionScope, resolveArchivePrincipal } from '../../utils/toolResultSpill';
 import {
   compressProgramOutcomeToBudget,
   isProgramOutcome,
@@ -589,6 +590,37 @@ function sanitizeProgramOutcomeStrings(
   return Object.fromEntries(out);
 }
 
+function programBudgetBytes(outcome: ProgramOutcome, metadata?: Record<string, unknown>): number {
+  const program = metadata?.program as { remainingOutputBytes?: number } | undefined;
+  return outcome.previewMeta?.budgetBytes ?? program?.remainingOutputBytes ?? INTERACTIVE_SCRIPT.outputBytes;
+}
+
+/**
+ * Rebuild an outcome whose content must not reach the model. Fields are listed, not spread:
+ * a preview carries statistics, scope paths and an archive reference taken from the withheld value.
+ */
+function withholdProgramOutcome(
+  base: ProgramOutcome,
+  status: 'failed' | 'cancelled',
+  errorCode: string,
+  metadata?: Record<string, unknown>,
+): ProgramOutcome {
+  const outcome: ProgramOutcome = {
+    kind: base.kind,
+    version: base.version,
+    status,
+    delivery: 'unavailable',
+    redacted: base.redacted,
+    untrusted: status === 'failed' || base.untrusted,
+    errorCode,
+    evidence: { ...base.evidence, unresolved: [...new Set([...base.evidence.unresolved, errorCode])] },
+  };
+  const budget = programBudgetBytes(base, metadata);
+  return utf8Bytes(outcome) > Math.max(budget, INTERACTIVE_SCRIPT.minEnvelopeBytes)
+    ? compressProgramOutcomeToBudget(outcome, budget)
+    : outcome;
+}
+
 /**
  * Reconcile host-issued ProgramOutcome after content governance (`governToolContent`)
  * and `PostToolUse` hooks settle. Conservatively merges untrusted taint, propagates
@@ -599,6 +631,7 @@ function sanitizeProgramOutcomeStrings(
 export function reconcileProgramOutcomeAfterLifecycle(
   toolCall: Pick<ToolCall, 'name'>,
   result: ToolResult,
+  ctx: Pick<RuntimeContext, 'sessionId' | 'agentId' | 'channelGuest' | 'workspaceScope' | 'workingDirectory' | 'toolScope'>,
 ): ToolResult {
   const isProgram = toolCall.name.trim().toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT;
   const existing = result.metadata?.programOutcome;
@@ -629,20 +662,7 @@ export function reconcileProgramOutcomeAfterLifecycle(
     const errorCode = result.error === 'POST_TOOL_HOOK_REJECTED'
       ? 'POST_TOOL_HOOK_REJECTED'
       : 'CONTENT_BLOCKED';
-    const unresolved = Array.from(new Set([...base.evidence.unresolved, errorCode]));
-    const updated = {
-      ...base,
-      status: 'failed' as const,
-      value: undefined,
-      delivery: 'unavailable' as const,
-      artifactId: undefined,
-      untrusted: true,
-      errorCode,
-      evidence: {
-        ...base.evidence,
-        unresolved,
-      },
-    };
+    const updated = withholdProgramOutcome(base, 'failed', errorCode, result.metadata);
     return {
       ...result,
       success: false,
@@ -711,10 +731,17 @@ export function reconcileProgramOutcomeAfterLifecycle(
         deliveredBytes = utf8Bytes(updated);
       }
     }
-    const program = result.metadata?.program as { remainingOutputBytes?: number } | undefined;
-    const budget = updated.previewMeta?.budgetBytes ?? program?.remainingOutputBytes ?? INTERACTIVE_SCRIPT.outputBytes;
+    const budget = programBudgetBytes(updated, result.metadata);
     if (utf8Bytes(updated) > Math.max(budget, INTERACTIVE_SCRIPT.minEnvelopeBytes)) {
-      updated = compressProgramOutcomeToBudget(updated, budget);
+      updated = archiveAndCompressProgramOutcome(updated, budget, {
+        scope: {
+          sessionId: ctx.sessionId,
+          principalId: resolveArchivePrincipal(ctx),
+          workspace: ctx.workspaceScope?.primaryRoot ?? ctx.workingDirectory,
+          permissionScope: resolveArchivePermissionScope(ctx),
+        },
+        toolCallId: result.toolCallId,
+      });
     }
     return {
       ...result,
@@ -739,14 +766,7 @@ export function attachCancelledProgramOutcome(
   const existing = rawExecutionResult?.metadata?.programOutcome;
   const evidence = rawExecutionResult?.metadata?.programEvidence as ProgramEvidenceSnapshot | undefined;
   const programOutcome = isProgramOutcome(existing)
-    ? {
-        ...existing,
-        status: 'cancelled' as const,
-        value: undefined,
-        delivery: 'unavailable' as const,
-        artifactId: undefined,
-        errorCode: existing.errorCode ?? 'CANCELLED',
-      }
+    ? withholdProgramOutcome(existing, 'cancelled', existing.errorCode ?? 'CANCELLED', rawExecutionResult?.metadata)
     : buildProgramOutcome({
         ok: false,
         errorCode: 'CANCELLED',

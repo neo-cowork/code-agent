@@ -442,7 +442,7 @@ function toSharedManifest(manifest: ContextSurvivorManifest): CompactionSurvivor
       detail: [
         `tool=${archive.toolName}`,
         `reason=${archive.reason}`,
-        `path=${archive.filePath}`,
+        archive.filePath ? `path=${archive.filePath}` : '',
         `bytes=${archive.bytes}`,
         `sha256=${archive.sha256}`,
         archive.sourceMessageId ? `message=${archive.sourceMessageId}` : '',

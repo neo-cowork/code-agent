@@ -431,8 +431,8 @@ function verifyAndReadToolResultArchive(
     }
     if (access.allowedToolNames && access.allowedToolNames.length > 0) {
       const allowed = new Set(access.allowedToolNames.map((name) => name.trim().toLowerCase()));
-      if (!allowed.has('read_tool_result_archive')
-          || [...requiredTools].some((tool) => tool !== archiveRef.toolName.toLowerCase() && !allowed.has(tool))) {
+      if (!allowed.has(TOOL_RESULT_SPILL.ARCHIVE_TOOL_NAME)
+          || [...requiredTools].some((tool) => !allowed.has(tool))) {
         return { ok: false, code: 'ARCHIVE_PERMISSION_REVOKED' };
       }
     }

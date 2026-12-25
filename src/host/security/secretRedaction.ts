@@ -292,7 +292,8 @@ export function sanitizeBusinessValue(
       if (Array.isArray(node)) {
         return node.map((item, idx) => walk(item, formatChildPath(currentPath, idx), undefined, nodeCritical, false));
       }
-      const out: Record<string, unknown> = {};
+      // Object.fromEntries keeps an own `__proto__` key; assignment would drop it.
+      const out: Array<[string, unknown]> = [];
       const usedKeys = new Set<string>();
       for (const [childKey, childValue] of Object.entries(node as Record<string, unknown>)) {
         const keyCheck = scrubObjectKey(childKey);
@@ -311,9 +312,9 @@ export function sanitizeBusinessValue(
         if (keyCheck.hostPathChanged) {
           record(childPath, 'host_path', inCritical);
         }
-        out[finalKey] = walk(childValue, childPath, finalKey, childCritical, false);
+        out.push([finalKey, walk(childValue, childPath, finalKey, childCritical, false)]);
       }
-      return out;
+      return Object.fromEntries(out);
     } finally {
       seen.delete(node);
     }

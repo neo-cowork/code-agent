@@ -182,17 +182,26 @@ export function buildProgramOutcome(input: BuildProgramOutcomeInput): ProgramOut
     return fullCandidate;
   }
 
-  // Value exceeds inline budget: attempt strict scoped archive of full sanitized value.
-  // Never falls back to shared; failure must never promise retrievability.
-  const fullValueJson = JSON.stringify(sanitized.value);
+  return archiveAndCompressProgramOutcome(fullCandidate, effectiveBudget, input);
+}
+
+/** Archive a complete, governed value before reducing it to a model preview. */
+export function archiveAndCompressProgramOutcome(
+  outcome: ProgramOutcome,
+  budgetBytes: number,
+  input: Pick<BuildProgramOutcomeInput, 'scope' | 'toolCallId' | 'sourceMessageId'>,
+): ProgramOutcome {
+  if (outcome.delivery !== 'full' || outcome.value === undefined || !outcome.evidence.sourceTools?.length) {
+    return compressProgramOutcomeToBudget(outcome, budgetBytes);
+  }
   const spill = spillStrictToolResultArchive({
-    content: fullValueJson,
+    content: JSON.stringify(outcome.value),
     toolName: SCRIPT_RUNTIME.PROGRAMMATIC_PARENT,
     sessionId: input.scope?.sessionId,
     principalId: input.scope?.principalId,
     workspace: input.scope?.workspace,
     permissionScope: input.scope?.permissionScope,
-    sourceTools,
+    sourceTools: outcome.evidence.sourceTools,
     untrusted: true,
     toolCallId: input.toolCallId,
     sourceMessageId: input.sourceMessageId,
@@ -207,5 +216,5 @@ export function buildProgramOutcome(input: BuildProgramOutcomeInput): ProgramOut
     ? { artifactId: spill.archiveRef.artifactId, archiveAvailable: true }
     : { archiveAvailable: false, archiveFailureCode: spill.code };
 
-  return compressProgramOutcomeToBudget(fullCandidate, effectiveBudget, archiveInfo);
+  return compressProgramOutcomeToBudget(outcome, budgetBytes, archiveInfo);
 }

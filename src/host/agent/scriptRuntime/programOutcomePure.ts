@@ -64,7 +64,17 @@ export function isProgramOutcome(value: unknown): value is ProgramOutcome {
   const evidence = candidate.evidence;
   if (!evidence || typeof evidence !== 'object' || Array.isArray(evidence)) return false;
   const ev = evidence as Record<string, unknown>;
-  return Array.isArray(ev.sourceRefs) && Array.isArray(ev.unresolved) && typeof ev.calls === 'number';
+  const strings = (list: unknown): boolean => Array.isArray(list) && list.every((entry) => typeof entry === 'string');
+  if (!strings(ev.sourceRefs) || !strings(ev.unresolved) || typeof ev.calls !== 'number') return false;
+  if (ev.sourceTools !== undefined && !strings(ev.sourceTools)) return false;
+  if (candidate.untrustedSourceRefs !== undefined && !strings(candidate.untrustedSourceRefs)) return false;
+  if (candidate.redactedScopes !== undefined && !Array.isArray(candidate.redactedScopes)) return false;
+  const preview = candidate.previewMeta;
+  if (preview === undefined) return true;
+  if (!preview || typeof preview !== 'object' || Array.isArray(preview)) return false;
+  const stats = (preview as Record<string, unknown>).summaryStats;
+  return stats === undefined || (stats !== null && typeof stats === 'object' && !Array.isArray(stats)
+    && Object.values(stats).every((stat) => ['number', 'string', 'boolean'].includes(typeof stat)));
 }
 
 export function parseProgramOutcome(content: string): ProgramOutcome | null {
@@ -83,13 +93,34 @@ export function utf8Bytes(value: unknown): number {
 
 type SummaryStat = number | string | boolean;
 
-function summaryRank(key: string, value: SummaryStat): number {
-  const numeric = typeof value === 'number' || (typeof value === 'string'
-    && /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?$/i.test(value.trim()));
-  if (!numeric) return 3;
-  const words = splitKeyWords(key);
-  if (words.some((word) => /^(?:totals?|sum|subtotal|合计|总计)$/.test(word))) return 0;
-  return isCriticalBusinessKey(key, undefined) ? 1 : 2;
+const AGGREGATE_WORD = /^(?:totals?|sum|subtotal|合计|总计)$/;
+const OVERALL_WORD = /^(?:grand|overall|summary|totals|汇总|总体)$/;
+const NUMERIC_TEXT = /^[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:e[-+]?\d+)?$/i;
+/** Lowest rank that still names an overall figure rather than one row's figure. */
+const LAST_OVERALL_TIER = 1;
+const DETAIL_TIER = 4;
+
+/**
+ * Order statistics by how likely they summarize the whole result. A key inside an array
+ * item or a numbered group is a detail, so it can never outrank a figure outside one.
+ * Only key and value are used: L1 ranks the flattened, already serialized statistics again.
+ */
+function summaryRank(key: string, value: SummaryStat): { tier: number; depth: number; size: number } {
+  const segments = key.replace(/#\d+$/, '').split(/[./]/);
+  const depth = segments.length;
+  if (typeof value === 'boolean' || (typeof value === 'string' && !NUMERIC_TEXT.test(value.trim()))) {
+    return { tier: 2 * DETAIL_TIER, depth, size: 0 };
+  }
+  const leaf = splitKeyWords(segments.at(-1) ?? '');
+  const parents = segments.slice(0, -1);
+  const aggregate = leaf.some((word) => AGGREGATE_WORD.test(word));
+  const overall = [...leaf, ...splitKeyWords(parents.at(-1) ?? '')].some((word) => OVERALL_WORD.test(word));
+  const detail = parents.some((part) => /\d$/.test(part)) || leaf.some((word) => /^\d+$/.test(word));
+  let tier = 3;
+  if (aggregate) tier = overall ? 0 : LAST_OVERALL_TIER;
+  else if (isCriticalBusinessKey(key, undefined)) tier = 2;
+  // Among equally named aggregates the overall figure is the one the others add up to.
+  return { tier: detail ? DETAIL_TIER + tier : tier, depth, size: aggregate ? Math.abs(Number(value)) : 0 };
 }
 
 /** Scan the whole sanitized value before capping the summary, not just a prefix. */
@@ -156,23 +187,21 @@ function compactValueAtLevel(
     return [...head, { _omittedItems: value.length - headCount - 1 }, tail];
   }
   const entries = Object.entries(value as Record<string, unknown>);
-  const out: Record<string, unknown> = {};
   const scalarEntries = entries.filter(([, v]) => typeof v === 'number' || typeof v === 'boolean' || v === null);
   const complexEntries = entries.filter(([, v]) => !(typeof v === 'number' || typeof v === 'boolean' || v === null));
-  for (const [k, v] of scalarEntries) {
-    out[k] = v;
-  }
+  // Object.fromEntries keeps an own `__proto__` key; assignment would drop it.
+  const out: Array<[string, unknown]> = [...scalarEntries];
   const maxComplex = Math.max(4, maxArrayItems * 2);
   let included = 0;
   for (const [k, v] of complexEntries) {
     if (included >= maxComplex) {
-      out._omittedKeys = complexEntries.length - included;
+      out.push(['_omittedKeys', complexEntries.length - included]);
       break;
     }
-    out[k] = compactValueAtLevel(v, maxStringChars, maxArrayItems, maxDepth, depth + 1);
+    out.push([k, compactValueAtLevel(v, maxStringChars, maxArrayItems, maxDepth, depth + 1)]);
     included += 1;
   }
-  return out;
+  return Object.fromEntries(out);
 }
 
 /**
@@ -202,8 +231,13 @@ export function compressProgramOutcomeToBudget(
   const tail = allStats.find(([key]) => key === tailKey);
   // Stable ranking protects named metrics; reserve the edges independently of naming.
   const ranked = allStats.filter((stat) => stat !== tail)
-    .map((stat) => ({ stat, rank: summaryRank(...stat) })).sort((a, b) => a.rank - b.rank);
-  const summaryStats = [...new Set([tail, ranked[0]?.stat, head, ...ranked.map(({ stat }) => stat)])]
+    .map((stat) => ({ stat, rank: summaryRank(...stat) }))
+    .sort((a, b) => a.rank.tier - b.rank.tier || a.rank.depth - b.rank.depth || b.rank.size - a.rank.size);
+  const [best] = ranked;
+  // The tightest budgets keep one statistic: a named overall figure beats a trailing flag or detail.
+  const bestFirst = best && best.rank.tier <= LAST_OVERALL_TIER && !(tail && summaryRank(...tail).tier <= best.rank.tier);
+  const edges = bestFirst ? [best.stat, tail, head] : [tail, best?.stat, head];
+  const summaryStats = [...new Set([...edges, ...ranked.map(({ stat }) => stat)])]
     .filter((stat): stat is [string, SummaryStat] => stat !== undefined)
     .slice(0, INTERACTIVE_SCRIPT.summaryStatsLimit);
   const statsCount = allStats.length + (outcome.evidence.omittedSummaryStats ?? 0);

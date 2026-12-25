@@ -15,6 +15,7 @@ import {
   mkdtempSync,
   mkdirSync,
   readFileSync,
+  readdirSync,
   realpathSync,
   rmSync,
   writeFileSync,
@@ -138,6 +139,11 @@ const programCall = (id: string, code: string): ToolCall => ({
   name: NAME,
   arguments: { code, purpose: 'Inspect multi-source workspace logs' },
 });
+
+/** Letters only, so a generated key never carries a digit. */
+const letters = (index: number) => [...index.toString(26)].map((digit) => String.fromCharCode(97 + parseInt(digit, 26))).join('');
+const numberedTotals = (name: (index: number) => string) =>
+  Object.fromEntries(Array.from({ length: 3000 }, (_, i) => [name(i), i]));
 
 const until = (condition: () => boolean, timeout = 8_000) =>
   vi.waitFor(() => expect(condition()).toBe(true), { timeout, interval: 20 });
@@ -523,6 +529,100 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
     expect(Buffer.byteLength(JSON.stringify(post))).toBeLessThanOrEqual(540);
     expect(post.previewMeta?.summaryStats).toMatchObject({ balance: '123.50', arbitraryTail: 987654 });
   });
+
+  it.each(['flat', 'rows', 'summary'] as const)('验收② r3: keeps the overall total when %s detail fields also say total', (layout) => {
+    const rows = Array.from({ length: 3000 }, (_, i) => ({ file: `module-${i}/errors.log`, total: i }));
+    const overall = 987654;
+    const value = layout === 'flat'
+      ? { ...Object.fromEntries(Array.from({ length: 4500 }, (_, i) => [`module-${i}.total`, i])), grandTotal: overall, ok: true }
+      : layout === 'rows' ? { rows, grandTotal: overall, generatedAt: '2026-12-24' }
+        : { rows, summary: { total: overall, files: rows.length } };
+    const aggregateKey = layout === 'summary' ? 'summary.total' : 'grandTotal';
+    expect(Buffer.byteLength(JSON.stringify(value))).toBeGreaterThan(100 * 1024);
+    for (const budgetBytes of [INTERACTIVE_SCRIPT.outputBytes, 6_000]) {
+      const outcome = buildProgramOutcome({
+        ok: true, rawValue: value, settled: true, cancelled: false, budgetBytes,
+        evidence: { state: 'complete', calls: 1, checked: [], unresolved: [], sourceRefs: ['test-source'] },
+      });
+      expect(outcome.previewMeta?.summaryStats?.[aggregateKey]).toBe(overall);
+      expect(Buffer.byteLength(JSON.stringify(outcome))).toBeLessThanOrEqual(budgetBytes);
+      const tight = compressProgramOutcomeToBudget(parseProgramOutcome(JSON.stringify(outcome))!, 540);
+      expect(tight.previewMeta?.summaryStats?.[aggregateKey]).toBe(overall);
+      expect(Buffer.byteLength(JSON.stringify(tight))).toBeLessThanOrEqual(540);
+    }
+  });
+
+  it.each([
+    ['numbered sibling keys', 'total', () => ({ ...numberedTotals((i) => `module-${i}-total`), total: 987654, ok: true })],
+    ['camel-case sibling keys', 'totalErrors', () => ({ ...numberedTotals((i) => `module${letters(i)}Total`), totalErrors: 987654, ok: true })],
+    ['unnumbered groups', 'summary.total', () => ({
+      ...Object.fromEntries(Array.from({ length: 3000 }, (_, i) => [`module-${letters(i)}`, { total: i }])),
+      summary: { total: 987654 }, ok: true,
+    })],
+    ['an array ending in its own total', '3000.total', () => [
+      ...Array.from({ length: 3000 }, (_, i) => ({ file: `module-${i}/errors.log`, total: i })), { total: 987654 }, { ok: true },
+    ]],
+    ['a non-total overall count', 'summary.errors', () => ({
+      rows: Array.from({ length: 3000 }, (_, i) => ({ file: `module-${i}/errors.log`, total: i })), summary: { errors: 987654 }, ok: true,
+    })],
+  ] as const)('验收② r3: overall figure survives %s', (_name, key, build) => {
+    for (const budgetBytes of [INTERACTIVE_SCRIPT.outputBytes, 6_000]) {
+      const outcome = buildProgramOutcome({
+        ok: true, rawValue: build(), settled: true, cancelled: false, budgetBytes,
+        evidence: { state: 'complete', calls: 1, checked: [], unresolved: [], sourceRefs: ['test-source'] },
+      });
+      expect(outcome.previewMeta?.summaryStats?.[key]).toBe(987654);
+      const tight = compressProgramOutcomeToBudget(parseProgramOutcome(JSON.stringify(outcome))!, 540);
+      expect(tight.previewMeta?.summaryStats?.[key]).toBe(987654);
+      expect(Buffer.byteLength(JSON.stringify(tight))).toBeLessThanOrEqual(540);
+    }
+  });
+
+  it('验收② r3: keeps the overall total over a trailing flag when only one statistic fits', () => {
+    const outcome = buildProgramOutcome({
+      ok: true, settled: true, cancelled: false, budgetBytes: 6_000,
+      rawValue: { rows: Array.from({ length: 3000 }, (_, i) => ({ total: i })), grandTotal: 987654, ok: true },
+      evidence: { state: 'complete', calls: 1, checked: [], unresolved: [], sourceRefs: ['test-source'] },
+    });
+    const sizes = Array.from({ length: 30 }, (_, i) => compressProgramOutcomeToBudget(outcome, 300 + i * 10));
+    const single = sizes.filter((entry) => Object.keys(entry.previewMeta?.summaryStats ?? {}).length === 1);
+    expect(single.length).toBeGreaterThan(0);
+    for (const entry of single) expect(entry.previewMeta?.summaryStats).toEqual({ grandTotal: 987654 });
+  });
+
+  it('验收② r3: keeps an own __proto__ field in the delivered value, its preview and its archive', async () => {
+    const small = buildProgramOutcome({
+      ok: true, rawValue: JSON.parse('{"__proto__":{"errors":7},"note":"kept"}'), settled: true, cancelled: false,
+      evidence: { state: 'complete', calls: 1, checked: [], unresolved: [], sourceRefs: ['test-source'] },
+    });
+    expect(JSON.stringify(small.value)).toBe('{"__proto__":{"errors":7},"note":"kept"}');
+    const app = await createHarness({ remainingInputTokens: 2_500 });
+    const run = await app.execute([programCall('p-own-proto', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      return JSON.parse('{"__proto__":{"errors":7},"blob":"' + 's'.repeat(40000) + '"}');
+    `)]);
+    expect(run.modelOutcome.delivery).toBe('preview');
+    expect(run.modelToolContent).toContain('"__proto__":{"errors":7}');
+    const stored = readdirSync(getToolResultSpillDir(app.session)).find((name) => name.endsWith('.txt'))!;
+    expect(readFileSync(join(getToolResultSpillDir(app.session), stored), 'utf-8')).toContain('"__proto__":{"errors":7}');
+  }, 60_000);
+
+  it('验收② r3: preserves an overall total ahead of repeated row totals in the final model payload', async () => {
+    const app = await createHarness({ remainingInputTokens: 2_500 });
+    const run = await app.execute([programCall('p-repeated-totals', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      const rows = [];
+      for (let i = 0; i < 3000; i++) rows.push({ file: 'module-' + i + '/errors.log', total: i });
+      return { rows, summary: { total: 987654, files: rows.length } };
+    `)]);
+    expect(run.modelOutcome.previewMeta?.summaryStats?.['summary.total']).toBe(987654);
+    const msg = { id: 'repeated-totals', role: 'tool', toolCallId: 'p-repeated-totals', toolName: NAME, content: run.modelToolContent };
+    applyToolResultBudget([msg], new CompressionState(), { maxTokensPerResult: 180 });
+    expect(Buffer.byteLength(msg.content)).toBeLessThanOrEqual(540);
+    expect(parseProgramOutcome(msg.content)?.previewMeta?.summaryStats?.['summary.total']).toBe(987654);
+  }, 60_000);
 
   it('验收②: enforces min(32 KiB, remainingContext), compresses preserving stats/sources/gaps, chunk-verifies 120 KB single-line JSON, and never promises archive on failure', async () => {
     // 1) Remaining context smaller than 32 KiB (~6 KiB remaining after prompt+tools):
@@ -922,6 +1022,19 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
       if (!l1Denied.ok) expect(l1Denied.code).toBe('ARCHIVE_PERMISSION_REVOKED');
     }
 
+    const allowlistedRead = await archiveHandler.execute(
+      { artifact_id: l1Compressed.artifactId },
+      { ...l1ArchiveCtx, allowedToolNames: ['read_tool_result_archive', 'Glob', 'Read', NAME] },
+      allowAll,
+    );
+    expect(allowlistedRead.ok).toBe(true);
+    const withoutParent = await archiveHandler.execute(
+      { artifact_id: l1Compressed.artifactId },
+      { ...l1ArchiveCtx, allowedToolNames: ['read_tool_result_archive', 'Glob', 'Read'] },
+      allowAll,
+    );
+    expect(withoutParent).toMatchObject({ ok: false, code: 'ARCHIVE_PERMISSION_REVOKED' });
+
     // A replay of the original history under a different principal must not rebind the archive.
     const foreignReplay = { ...l1Msg, content: full30k.modelToolContent };
     applyToolResultBudget([foreignReplay], l1State, {
@@ -989,7 +1102,8 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
       };
     `)]);
     expect(Buffer.byteLength(run.modelToolContent)).toBeLessThanOrEqual(budget);
-    expect(run.modelOutcome.previewMeta).toMatchObject({ budgetBytes: budget, deliveredBytes: Buffer.byteLength(run.modelToolContent) });
+    expect(run.modelOutcome.previewMeta).toMatchObject({ budgetBytes: budget, deliveredBytes: Buffer.byteLength(run.modelToolContent), archiveAvailable: true });
+    expect(run.modelOutcome.artifactId).toBeTruthy();
     expect(run.modelOutcome.status).toBe('partial');
     expect(run.modelOutcome.redacted).toBe(true);
     expect(run.modelOutcome.evidence.unresolved).toContain('CRITICAL_VALUE_REDACTED');
@@ -999,6 +1113,51 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
     const delivered = (run.modelOutcome.value as { answer: unknown[] }).answer[0];
     expect(delivered).toEqual({ '[llm-special-token]': '***REDACTED***', '[llm-special-token]#2': 'second' });
     expect(run.modelToolContent).not.toContain('<|endoftext|>');
+  }, 60_000);
+
+  it('验收④ r3: withholds the summary and archive when a user output filter rejects an oversized result', async () => {
+    const app = await createHarness({
+      remainingInputTokens: 2_500,
+      hooks: { PostToolUse: [{ matcher: NAME, hooks: [{
+        type: 'command', filterOutput: true, command: `printf '%s' '${JSON.stringify({ action: 'continue', modifiedOutput: 'filtered' })}'`,
+      }] }] },
+    });
+    const run = await app.execute([programCall('p-withheld-preview', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      return { note: 'WITHHELD-PTC-FIXTURE', blob: 's'.repeat(30 * 1024) };
+    `)]);
+    expect(run.modelOutcome).toMatchObject({ status: 'failed', delivery: 'unavailable', errorCode: 'POST_TOOL_HOOK_REJECTED' });
+    expect(run.modelOutcome.previewMeta?.summaryStats).toBeUndefined();
+    expect(run.modelOutcome.previewMeta?.archiveAvailable).not.toBe(true);
+    expect(run.modelOutcome.artifactId).toBeUndefined();
+    expect(run.modelToolContent).not.toContain('WITHHELD-PTC-FIXTURE');
+  }, 60_000);
+
+  it('验收④ r3: a run cancelled after an oversized result drops the summary and the archive claim', async () => {
+    const app = await createHarness({ remainingInputTokens: 2_500 });
+    const execute = app.executor.execute.bind(app.executor);
+    let built: ProgramOutcome | undefined;
+    vi.spyOn(app.executor, 'execute').mockImplementation(async (...args: Parameters<typeof execute>) => {
+      const result = await execute(...args);
+      if (args[0] === NAME) {
+        built = result.metadata?.programOutcome as ProgramOutcome;
+        app.runAbortController.abort();
+      }
+      return result;
+    });
+    const run = await app.execute([programCall('p-late-cancel', `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      return { note: 'WITHHELD-PTC-FIXTURE', blob: 's'.repeat(30 * 1024) };
+    `)]);
+    // The finished result did carry both before the cancellation.
+    expect(built?.previewMeta).toMatchObject({ archiveAvailable: true, summaryStats: { note: 'WITHHELD-PTC-FIXTURE' } });
+    expect(run.modelOutcome).toMatchObject({ status: 'cancelled', delivery: 'unavailable' });
+    expect(run.modelOutcome.previewMeta?.summaryStats).toBeUndefined();
+    expect(run.modelOutcome.previewMeta?.archiveAvailable).not.toBe(true);
+    expect(run.modelOutcome.artifactId).toBeUndefined();
+    expect(run.modelToolContent).not.toContain('WITHHELD-PTC-FIXTURE');
   }, 60_000);
 
   it('验收④: preserves legitimate tokenCount, redacts synthetic secrets with scope, rejects critical masking as complete, keeps untrusted taint and leaks no raw content or host paths', async () => {
