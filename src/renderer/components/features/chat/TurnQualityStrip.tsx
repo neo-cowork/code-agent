@@ -178,11 +178,22 @@ function resolveStrategyBannerText(
   language: Language,
   copy: TurnQualityStripCopy,
   routeCopy: Translations['rendererHumanPipe']['routeTrace'],
+  providerNames: ProviderDisplayNames,
 ): string {
   if (language !== 'en') return summary.strategy.reason || strategyLabel(summary, copy);
-  if (summary.strategy.decisionReason === 'fallback-availability' || summary.strategy.fallback) {
-    return copy.strategyFallbackReason;
+  const { fallback, decisionReason } = summary.strategy;
+  if (fallback) {
+    const targetLabel = ({ provider, model }: typeof fallback.from) => {
+      const label = resolveProviderIdLabel(provider, providerNames, language);
+      return model ? `${label}/${model}` : label;
+    };
+    const targets = { from: targetLabel(fallback.from), to: targetLabel(fallback.to) };
+    if (fallback.category === 'capability') {
+      return interpolate(routeCopy.fallbackCapability, { ...targets, capability: routeCopy.fallbackCapabilities.other });
+    }
+    return interpolate(decisionReason === 'fallback-availability' ? routeCopy.fallbackUnavailable : routeCopy.fallbackSwitch, targets);
   }
+  if (decisionReason === 'fallback-availability') return copy.strategyFallbackReason;
   if (summary.strategy.profile === 'fast') return routeCopy.summaries.strategyFast;
   if (summary.strategy.profile === 'main') return routeCopy.summaries.strategyMain;
   if (summary.strategy.profile === 'deep') return routeCopy.summaries.strategyDeep;
@@ -398,9 +409,9 @@ export const TurnQualityStrip: React.FC<TurnQualityStripProps> = ({ summary, sho
               );
             })}
           </div>
-          {(summary.strategy.reason || summary.strategy.complexity) && (
+          {(summary.strategy.reason || summary.strategy.complexity || (language === 'en' && summary.strategy.fallback)) && (
             <div className="mb-2 rounded-md border border-badge-info/10 bg-sky-400/[0.04] px-2 py-1.5 text-badge-info/80">
-              {resolveStrategyBannerText(summary, language, copy, routeCopy)}
+              {resolveStrategyBannerText(summary, language, copy, routeCopy, providerNames)}
               {summary.strategy.complexity ? (
                 <span className="ml-2 text-badge-info/50">
                   {summary.strategy.complexity.level} · {summary.strategy.complexity.score}

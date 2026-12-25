@@ -334,6 +334,31 @@ describe('TurnQualityStrip English completeness', () => {
     expect(sessionOffEl.textContent).toContain('No memory injected this turn: Memory is turned off for this conversation');
   });
 
+  it.each([
+    ['capability', 'capability-fallback', 'The original model anthropic/claude lacks a capability this task needs, so openai/gpt-4o took over this task.'],
+    ['timeout', 'strategy-main', 'This task switched from anthropic/claude to openai/gpt-4o.'],
+    [undefined, 'fallback-availability', 'Target strategy model was unavailable and fell back to the current model.'],
+  ] as const)('explains a %s model switch from structured routing data', (category, decisionReason, expected) => {
+    const el = renderExpandedStrip({
+      memory: { mode: 'auto', blocks: [] },
+      strategy: {
+        provider: 'openai',
+        model: 'gpt-4o',
+        reason: '宿主选择理由',
+        decisionReason,
+        ...(category && { fallback: {
+          from: { provider: 'anthropic', model: 'claude' },
+          to: { provider: 'openai', model: 'gpt-4o' },
+          category,
+          reason: '宿主切换理由',
+        } }),
+      },
+      score: { score: 70, max: 100, grade: 'watch', breakdown: hostChineseBreakdown },
+    });
+    assertNoCjkInTree(el);
+    expect(el.textContent).toContain(expected);
+  });
+
   it('handles memory hint, blocks (1/2), items (1/2), suppressed (1/2), tools (1/2), fallback, and warnings (1/2)', () => {
     // 1) memory_hint + 1 block + 1 suppressed + 1 tool + fallback + 1 warning
     const singleSummary: TurnQualitySummary = {
@@ -445,7 +470,7 @@ describe('Remaining chat trace components and stores in English', () => {
   it('renders StreamingIndicator, InlineStrip, PinnedTodoBar, ExpandableContent, ResearchProgress, SemanticResearchIndicator, SessionDiffSummary without CJK', () => {
     const s1 = render(<StreamingIndicator startTime={Date.now()} />);
     assertNoCjkInTree(s1.container);
-    expect(s1.container.querySelector('[aria-label="Generating response"]')).not.toBeNull();
+    expect(s1.container.querySelector('[aria-label="Generating"]')).not.toBeNull();
     cleanup();
 
     useContextCompactionStore.setState({ status: 'active', result: null, error: null });
@@ -579,15 +604,20 @@ describe('Remaining chat trace components and stores in English', () => {
       childSession: { id: 'child-1' },
       workspaceLabel: '历史对话 + 当前文件',
     } as never);
+    const { currentSessionId, isSessionRunning, loadSessions, switchSession } = useSessionStore.getState();
     useSessionStore.setState({
       currentSessionId: 'src-1',
       isSessionRunning: () => false,
       loadSessions: vi.fn().mockResolvedValue(undefined),
       switchSession: vi.fn().mockResolvedValue(undefined),
-    } as never);
+    });
 
-    await useMessageActionStore.getState().createForkFromReply('msg-1', 'isolated_at_anchor');
-    expect(toastSuccess).toHaveBeenCalledWith('Branch created: Conversation history + snapshot at this reply');
-    expect(toastSuccess.mock.calls[0]?.[0]).not.toMatch(CJK_RE);
+    try {
+      await useMessageActionStore.getState().createForkFromReply('msg-1', 'isolated_at_anchor');
+      expect(toastSuccess).toHaveBeenCalledWith('Branch created: Conversation history + snapshot at this reply');
+      expect(toastSuccess.mock.calls[0]?.[0]).not.toMatch(CJK_RE);
+    } finally {
+      useSessionStore.setState({ currentSessionId, isSessionRunning, loadSessions, switchSession });
+    }
   });
 });

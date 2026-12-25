@@ -275,18 +275,18 @@ function formatProviderIdentity(
   if (!identity) return null;
   const parts = [
     identity.sourceLabel
-      ? interpolate(chipCopy.providerIdentity.source, {
+      ? replaceTemplateValues(chipCopy.providerIdentity.source, {
           value: resolveProviderLabel(identity.provider, identity.sourceLabel, language),
         })
       : identity.displayName
-        ? interpolate(chipCopy.providerIdentity.name, { value: identity.displayName })
+        ? replaceTemplateValues(chipCopy.providerIdentity.name, { value: identity.displayName })
         : null,
     identity.transportLabel
-      ? interpolate(chipCopy.providerIdentity.protocol, { value: identity.transportLabel })
+      ? replaceTemplateValues(chipCopy.providerIdentity.protocol, { value: identity.transportLabel })
       : identity.protocol
-        ? interpolate(chipCopy.providerIdentity.protocol, { value: identity.protocol })
+        ? replaceTemplateValues(chipCopy.providerIdentity.protocol, { value: identity.protocol })
         : null,
-    identity.endpoint ? interpolate(chipCopy.providerIdentity.endpoint, { value: identity.endpoint }) : null,
+    identity.endpoint ? replaceTemplateValues(chipCopy.providerIdentity.endpoint, { value: identity.endpoint }) : null,
   ].filter(Boolean);
   return parts.length > 0 ? parts.join(' · ') : null;
 }

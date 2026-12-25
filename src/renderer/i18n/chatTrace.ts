@@ -171,7 +171,7 @@ export const chatTraceZh: ChatTraceCopy = {
 export const chatTraceEn: ChatTraceCopy = {
   generatingSrOnly: 'Generating response',
   copySelection: 'Copy selected text',
-  streamingAria: 'Generating response',
+  streamingAria: 'Generating',
   blockedCapabilitiesTitle: 'Some selected capabilities were unavailable this turn',
   compaction: {
     active: 'Compacting context',
