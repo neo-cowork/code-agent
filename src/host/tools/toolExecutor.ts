@@ -227,7 +227,7 @@ async function browserReferencePreviewArgs(tool: string, params: Record<string, 
       const lookup = probeApprovalBrowser(context).then(browser => browser?.resolveTargetRef(targetRef, tabId));
       const target = (await withTimeout(lookup, BROWSER_TIMEOUTS.APPROVAL_TARGET_LOOKUP, timeoutMessage))?.targetRef;
       const snapshotName = formSubmit && target?.name === target?.selector ? undefined : target?.name;
-      candidates.unshift(snapshotName, target?.textHint, formSubmit ? undefined : target?.selector);
+      candidates.push(snapshotName, target?.textHint, formSubmit ? undefined : target?.selector);
     } catch (error) {
       logger.warn('Browser approval preview target reference could not be resolved', {
         reason: error instanceof Error && error.message === timeoutMessage ? 'timeout' : 'error',

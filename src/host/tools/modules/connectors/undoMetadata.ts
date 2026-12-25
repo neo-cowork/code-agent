@@ -1,4 +1,5 @@
 import type { Connector } from '../../../connectors';
+import { AwaitingAutomationPermission } from '../../../connectors/native/appleScriptFailure';
 
 interface CalendarEventBeforeSnapshot {
   uid: string;
@@ -116,6 +117,7 @@ export async function captureReminderBefore(
       },
     };
   } catch (error) {
+    if (error instanceof AwaitingAutomationPermission) throw error;
     return {
       undoable: false,
       undoUnavailableReason: `Reminder before snapshot unavailable: ${errorMessage(error)}`,

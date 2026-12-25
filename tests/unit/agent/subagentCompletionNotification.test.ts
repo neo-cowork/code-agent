@@ -1,8 +1,16 @@
-import { describe, expect, it } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import { SubagentCompletionFacts } from '../../../src/host/agent/subagentCompletionFacts';
 import {
   buildSubagentCompletionRecord,
   formatSystemReminderForCompletions,
 } from '../../../src/host/agent/subagentCompletionNotification';
+import { createSubagentTurnObservability } from '../../../src/host/agent/subagentTurnTrace';
+import { sensitiveStepHandbackResolution } from '../../../src/host/permissions/cuaSensitiveStep';
+import { enterObserveMode, interceptObserveModeToolCall } from '../../../src/host/tools/observeModeGate';
+import { AgentFailureCode } from '../../../src/shared/contract/agentFailure';
 
 function completion(kind?: 'user_visible' | 'internal' | 'shell') {
   return buildSubagentCompletionRecord({
@@ -106,5 +114,103 @@ describe('subagent completion response contract', () => {
     expect(inline).toContain('先完成你当前正在做的任务');
     expect(formatSystemReminderForCompletions([record])).toBe(inline);
     expect(wake.split('<completion_ack_instruction>').length - 1).toBe(1);
+  });
+});
+
+describe('actions already sent before the helper stopped (FB-6022)', () => {
+  const dirs: string[] = [];
+  afterEach(async () => {
+    await Promise.all(dirs.splice(0).map((dir) => rm(dir, { recursive: true, force: true })));
+  });
+
+  /** Runs tool results through the executor's own recording point, not a hand-filled facts object. */
+  async function helperAfter(calls: Array<[name: string, args: Record<string, unknown>, success?: boolean, metadata?: Record<string, unknown>]>) {
+    const cwd = await mkdtemp(path.join(tmpdir(), 'helper-sent-actions-'));
+    dirs.push(cwd);
+    const completionFacts = new SubagentCompletionFacts(cwd);
+    const observability = createSubagentTurnObservability({
+      sessionId: 'parent', identity: { agentId: 'helper', runId: 'run' }, events: { emit: () => {} },
+      workingDirectory: cwd, traceDir: path.join(cwd, 'traces'), warn: () => {}, completionFacts,
+    });
+    observability.startTurn(1);
+    for (const [index, [name, args, success = true, metadata]] of calls.entries()) {
+      await observability.recordToolResult({ id: `call-${index}`, name, arguments: args }, { success, metadata }, 1);
+    }
+    return { completionFacts, filesChanged: observability.getFilesChanged() };
+  }
+
+  const timedOut = {
+    agentId: 'helper', title: '提交登录', kind: 'user_visible', status: 'failed',
+    error: 'first-byte timeout', failureCode: AgentFailureCode.Timeout,
+  } as const;
+  const payloadOf = (content: string) => JSON.parse(
+    content.split('<subagent_notification>')[1].split('<completion_ack_instruction>')[0],
+  );
+
+  it.each(['wake', 'inline'] as const)('A: Enter sent, then a first-byte timeout asks for a check before any continue offer (%s)', async (delivery) => {
+    const { completionFacts } = await helperAfter([
+      ['mcp__cua-driver__get_window_state', { pid: 4242 }],
+      ['mcp__cua-driver__type_text', { text: 'DO-NOT-LEAK' }],
+      ['mcp__cua-driver__press_key', { key: 'return', pid: 4242 }],
+    ]);
+    const reminder = formatSystemReminderForCompletions(
+      [buildSubagentCompletionRecord({ ...timedOut, completionFacts })], { delivery },
+    );
+    const payload = payloadOf(reminder);
+    expect(payload.executed_actions).toEqual(['输入文本', '按下 Return 键']);
+    const rule: string = payload.executed_actions_note ?? '';
+    expect(rule).toContain('这些操作已经发出、结果还没有确认');
+    expect(rule.indexOf('请用户先查看目标窗口或页面')).toBeGreaterThan(-1);
+    expect(rule.indexOf('才可以提出继续')).toBeGreaterThan(rule.indexOf('请用户先查看目标窗口或页面'));
+    expect(reminder).not.toMatch(/press_key|type_text|cua-driver|4242|DO-NOT-LEAK/);
+  });
+
+  it('B: a timeout without a click, key press or typing keeps the notification exactly as it was', async () => {
+    const { completionFacts } = await helperAfter([
+      ['mcp__cua-driver__get_window_state', {}],
+      ['mcp__cua-driver__scroll', { direction: 'down' }],
+      ['mcp__cua-driver__press_key', { key: 'return' }, false],
+    ]);
+    const { content } = buildSubagentCompletionRecord({ ...timedOut, completionFacts });
+    expect(content).toBe(buildSubagentCompletionRecord(timedOut).content);
+    expect(payloadOf(content)).not.toHaveProperty('executed_actions');
+    expect(payloadOf(content)).not.toHaveProperty('executed_actions_note');
+  });
+
+  it('does not call a step sent when the tool reported success without running it', async () => {
+    const leaveObserveMode = enterObserveMode('observed', () => {});
+    const observed = interceptObserveModeToolCall('observed', 'computer_use', { action: 'act', mutation: { kind: 'click' } });
+    leaveObserveMode();
+    expect(observed?.success).toBe(true);
+    // ToolExecutor.execute stamps executionStarted on every result; toolExecutionEngine.cuaHandback covers that with a real executor.
+    const handedBack = { ...sensitiveStepHandbackResolution({ kind: 'password' }, 'skipped').metadata, executionStarted: false };
+    const { completionFacts } = await helperAfter([
+      ['computer_use', { action: 'act', mutation: { kind: 'click' } }, true, observed?.metadata],
+      ['mcp__cua-driver__type_text', { text: 'DO-NOT-LEAK' }, true, handedBack],
+    ]);
+    expect(completionFacts.sentActions).toBeUndefined();
+    expect(payloadOf(buildSubagentCompletionRecord({ ...timedOut, completionFacts }).content)).not.toHaveProperty('executed_actions');
+  });
+
+  it('C: a denial after files were written still lists the files and the denied step', async () => {
+    const { completionFacts, filesChanged } = await helperAfter([['Write', { file_path: 'helper-note.md', content: 'x' }]]);
+    await writeFile(path.join(completionFacts.cwd, 'helper-note.md'), 'x');
+    completionFacts.recordDenial({ description: 'Copy the note outside' });
+    const { content } = buildSubagentCompletionRecord({
+      ...timedOut, error: 'Subagent stopped: permission-denied', failureCode: AgentFailureCode.PermissionDenied,
+      completionFacts, filesChanged,
+    });
+    const payload = payloadOf(content);
+    expect(payload.files_written).toEqual(['helper-note.md']);
+    expect(payload.denied_step).toBe('Copy the note outside');
+    expect(payload).not.toHaveProperty('executed_actions');
+    expect(content).toContain('有 files_written 时，必须逐一说出已经写好的文件名，即使任务中止也绝不能说没有执行或没有改动。');
+    expect(content).toContain('有 denied_step 时，必须用通俗的话说明具体哪一步未获批准');
+  });
+
+  it.each(['completed', 'stalled'] as const)('does not ask for a check while the helper is %s', async (status) => {
+    const { completionFacts } = await helperAfter([['Browser', { action: 'click', selector: '#pay' }]]);
+    const { content } = buildSubagentCompletionRecord({ agentId: 'helper', status, output: 'ok', completionFacts });
+    expect(payloadOf(content)).not.toHaveProperty('executed_actions');
   });
 });

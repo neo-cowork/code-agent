@@ -30,6 +30,7 @@ type HostConnectorCopy = {
   now: (time: string, zone: string) => string;
   appleScriptFailure: {
     not_authorized: string;
+    awaiting_permission: string;
     not_found: string;
     timeout: string;
     read_failed: string;
@@ -119,6 +120,7 @@ const copy: Record<Locale, HostConnectorCopy> = {
     now: (time, zone) => `现在：${time}；时区：${zone}。以下时间均按该时区显示。`,
     appleScriptFailure: {
       not_authorized: '请在系统设置中允许 Neo 访问此应用。',
+      awaiting_permission: '请在 macOS 弹出的窗口中允许访问，然后再问一次。',
       not_found: '找不到所需的项目。',
       timeout: '应用没有及时确认操作。请先查看应用，再决定是否重试。',
       read_failed: '应用未能完成此操作。',
@@ -245,6 +247,7 @@ const copy: Record<Locale, HostConnectorCopy> = {
     now: (time, zone) => `Now: ${time}. Time zone: ${zone}. Times below use this time zone.`,
     appleScriptFailure: {
       not_authorized: 'Allow Neo to access this app in System Settings.',
+      awaiting_permission: 'Answer the macOS dialog, then ask again.',
       not_found: 'The requested item could not be found.',
       timeout: 'The app did not confirm the action. Check the app before retrying.',
       read_failed: 'The app could not complete the request.',
