@@ -61,8 +61,12 @@ const REPORT_LAYOUT_RE = /(^\s*(?:[-*•]\s*)?|[，,；;：:]\s*)(?:可以?|再|
 /** 清单条目、出处行、单独一行文件名本身只是在列东西。 */
 const BULLET_RE = /^\s*(?:[-*•]|\d+[.)、）]|（\d+）|【)/u;
 const LISTING_LINE_RE = new RegExp(String.raw`${BULLET_RE.source}|^\s*\S+\.[A-Za-z]{2,4}\s*$`, 'u');
-/** 「- a.html：做成响应式布局」：条目在说要把这一页做成什么。「做成 12 单」「设计稿」只是内容。 */
-const ITEM_DEMAND_RE = /(?:^|[：:—–-])\s*(?:请|需?要|再|先)?\s*(?:(?:做|制作|生成|创建|新建|写|设计|开发|实现|搭建|建|画)(?:成|为|一[个张页份版](?!月|星期|季度))(?!的|了|过|\s*\d)|(?:please\s+)?(?:make|build|create|write|implement|design|turn|convert)\s+(?:it|this|them|the|an?)\b)/iu;
+/** 「- a.html：做成响应式布局」「- a.html：生成首页」：条目在说要把这一页做成什么。「做成 12 单」「实现营收 300 万」「制作流程」只是内容。 */
+const ITEM_DEMAND_RE = new RegExp(String.raw`(?:^|[：:—–-])\s*(?:请|需?要|再|先)?\s*(?:${CHANGE_RE.source}|必须|务必|应该|应当`
+  + String.raw`|(?:生成|制作|创建|新建|编写|撰写|设计|开发|实现|搭建)(?!了|过|的|中|后|[^，,。；;\d]{0,3}\d|[^，,。；;]{0,4}(?:要求|结构|格式|说明|建议|规范|流程|进度|时间|日期|方案|稿|记录|情况|费用|成本|周期|团队|部门|小组|人员|文档|思路)|\s*$)`
+  + String.raw`|(?:做|写|建|画)(?:(?:成|为|一[个张页份版](?!月|星期|季度))(?!的|了|过|\s*\d)|(?!了|过|的)[^，,。；;]{0,8}页面?\s*$)`
+  + String.raw`|(?:it\s+)?(?:should|must|needs?\s+to)\b`
+  + String.raw`|(?:please\s+)?(?:make|build|create|generate|produce|write|implement|design|develop|turn|convert)\s+(?:(?:it|this|them|the|an?)\b|(?:[a-z-]+\s+){0,3}(?:page|site|website)\b))`, 'iu');
 /** 清单的引言只在交代手上有什么时不算要求；带这些词就还要看。 */
 const REQUEST_WORD_RE = /请|需|要|应|让|把|给|为|对|向|支持|\b(?:please|should|must|need)/iu;
 
@@ -156,14 +160,19 @@ const splitClauses = (sentence: string) => sentence
   .replace(new RegExp(String.raw`(${FILE_NAME_RE.source})\s*[，,]\s*(?=(?:and\s+|和)?${FILE_NAME_RE.source})`, 'giu'), '$1、')
   .split(CLAUSE_SPLIT_RE);
 
-/** 写了目录的名字要连目录一起对上：out/a.html 不是根目录的 a.html。只有文件名的一方不比目录。 */
-const sameFolder = (prefix: string, file: string) => {
-  const folder = /([^/]*)\/$/u.exec(prefix.replace(/\\/g, '/'))?.[1];
-  const parent = file.normalize('NFC').replace(/\\/g, '/').split('/').at(-2);
-  return !folder || folder === '.' || parent === undefined || folder.endsWith(parent);
-};
 /** 名字前面紧挨着这些字才算从这里开始：「保存为周报.md」点的是 周报.md，「销售周报.md」「new-a.html」点的不是。 */
 const NAME_STARTS_AFTER_RE = /(?:^|[\\/]|[成为到入进出在是叫名取读看遍下从由把将和与及对按以给开据于考照用写做份个件])$/u;
+/** 写了目录的名字要连目录逐级对上：new/site/a.html 不是 old/site/a.html。请求里最前一级可能粘着「保存为」；只有文件名的一方不比目录。 */
+const sameFolder = (prefix: string, file: string) => {
+  const asked = prefix.replace(/\\/g, '/').split('/').slice(0, -1).filter((part, index) => index === 0 || part !== '.');
+  const actual = file.normalize('NFC').replace(/\\/g, '/').split('/').slice(0, -1);
+  if (actual.length === 0) return true;
+  return asked.reverse().every((part, index) => {
+    const folder = actual.at(-1 - index);
+    if (index < asked.length - 1) return part === folder;
+    return /^$|(?:^|[^\w.])[.~]+$/u.test(part) || (folder !== undefined && part.endsWith(folder) && NAME_STARTS_AFTER_RE.test(part.slice(0, part.length - folder.length)));
+  });
+};
 const namesExactly = (token: string, file: string) => {
   const [whole, name] = [token.normalize('NFC'), basename(file).normalize('NFC')];
   const prefix = whole.slice(0, whole.length - name.length);

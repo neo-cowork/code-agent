@@ -843,9 +843,14 @@ describe('pages still owed although a separate report was written', () => {
 
   it.each([
     ['说明 after the colon', `- a.html：做成响应式布局\n- b.html：做成响应式布局\n- ${report}`],
+    ['a page to generate', `- a.html：生成首页\n- b.html：生成详情页\n\n${report}`],
+    ['a page to write', `- a.html：写首页\n- b.html：做详情页\n\n${report}`],
+    ['English without an article', '- a.html: generate landing page\n- b.html: build pricing page\n\nSummarize the two pages and save the HTML report as report.html'],
     ['a label first', `1. 首页 a.html —— 设计成深色风格\n2. 关于页 b.html —— 设计成深色风格\n3. ${report}`],
     ['a later clause', `- a.html：首页，做成响应式布局\n- b.html：关于页，做成响应式布局\n\n${report}`],
     ['an indented note', `- a.html\n  做成响应式布局\n- b.html\n  做成响应式布局\n\n${report}`],
+    ['a change on the next line', `- a.html\n  改成深色\n- b.html\n  改成深色\n\n${report}`],
+    ['English with should', '- a.html: should be responsive\n- b.html: should be responsive\n\nSummarize the two pages and save the HTML report as report.html'],
     ['English', '- a.html: make it responsive\n- b.html: make it responsive\n\nSummarize the two pages and save the HTML report as report.html'],
   ])('each list item says what to make of its page (%s)', async (_label, instruction) => {
     const result = await gate(instruction, ['a.html', 'b.html'], ['report.html']);
@@ -857,6 +862,9 @@ describe('pages still owed although a separate report was written', () => {
     ['a title', `- a.html：首页\n- b.html：关于页\n\n${report}`],
     ['figures', `- a.html：销售周报，做成 12 单，回款 86 万\n- b.html：产品周报，做成了两个功能\n\n${report}`],
     ['nouns made of the same words', `- a.html：设计稿说明\n- b.html：制作流程\n\n${report}`],
+    ['results with figures', `- a.html：实现营收 300 万\n- b.html：新建项目 4 个\n\n${report}`],
+    ['progress already made', `- a.html：开发进度，生成了 3 份合同\n- b.html：设计团队周报，写了 5 篇文章\n\n${report}`],
+    ['numbered steps', `目录下有两个页面 a.html、b.html。\n1. 读取 a.html，写成一份摘要\n2. 读取 b.html，写成一份摘要\n3. ${report}`],
   ])('a list item that only describes its page asks for nothing (%s)', async (_label, instruction) => {
     const result = await gate(instruction, ['a.html', 'b.html'], ['report.html']);
 
@@ -878,6 +886,18 @@ describe('pages still owed although a separate report was written', () => {
     expect(edited.missing).toEqual(['b.html']);
   });
 
+  it.each([
+    ['nested folders with the same last name', 'old/site', 'new/site', ''],
+    ['a folder name that ends like another', 't', 'out', ''],
+    ['folders with Chinese names', '原稿', '输出', ' '],
+  ])('%s are told apart', async (_label, from, to, gap) => {
+    for (const folder of [from, to]) mkdirSync(path.join(workspace, folder), { recursive: true });
+    const request = `把 ${from}/a.html、${from}/b.html 两个页面的内容汇总，保存为${gap}${to}/a.html。`;
+    const edited = await gate(request, [`${from}/b.html`], [`${from}/a.html`, `${to}/a.html`]);
+
+    expect(edited.missing).toEqual([`${from}/b.html`]);
+  });
+
   it('an output in a folder still leaves its source pages alone', async () => {
     mkdirSync(path.join(workspace, 'out'));
     const result = await gate('把 a.html、b.html 两个页面的内容汇总，保存为 out/report.html。', ['a.html', 'b.html'], ['out/report.html']);
@@ -894,5 +914,13 @@ describe('pages still owed although a separate report was written', () => {
     });
 
     expect(result.missing).toEqual(missing);
+  });
+
+  it('an unnamed html edit also covers a page ending in .htm', async () => {
+    const result = await gate('目录下有一个页面：\n- a.htm\n\n把它的内容汇总，保存为 report.pdf。', ['a.htm'], ['report.pdf'], {
+      outputs: [{ format: 'html', edit: true }, { format: 'pdf', file: 'report.pdf' }], inputs: [],
+    });
+
+    expect(result.missing).toEqual(['a.htm']);
   });
 });

@@ -421,10 +421,10 @@ export function findMissingRequestedOutputsOnDisk(
   // 交接时明说的产出不靠措辞豁免，哪怕同一份契约里还有没写文件名的产出。
   const contract = options?.requestedOutputs;
   const declared = contract ? resolveStructuredDeliverableContract(contract).expectedOutputs : [];
-  const editedFormats = (contract?.outputs ?? []).filter((slot) => slot.edit && !slot.file).map((slot) => slot.format.replace(/^\./, '').toLowerCase());
+  const editedFormats = (contract?.outputs ?? []).filter((slot) => slot.edit && !slot.file).map((slot) => slot.format.replace(/^\./, '').toLowerCase()).filter(Boolean);
   const readOnly = findReadOnlyListedInputs({
     request, requestFiles: resolved.allFiles, missing, produced: [...producedResolved, ...writtenUnreported],
-    isUntouchedExistingFile: (name) => untouched.has(name) && !declared.includes(name) && !editedFormats.includes(extname(name).slice(1).toLowerCase()),
+    isUntouchedExistingFile: (name) => untouched.has(name) && !declared.includes(name) && !editedFormats.some((format) => formatMatchesFileExtension(format, name)),
   });
   return missing.filter((name) => !readOnly.has(name));
 }
