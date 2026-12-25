@@ -71,6 +71,10 @@ describe('toolExecutionPresentation', () => {
     [en, 'timeout', 'try a smaller album'],
     [zh, 'not_found', '检查相册名称'],
     [en, 'not_found', 'Check the album name'],
+    [zh, 'PHOTOS_DISABLED', '在能力中心的连接器中启用照片'],
+    [en, 'PHOTOS_DISABLED', 'Enable Photos in Capability Hub > Connectors'],
+    [zh, 'PHOTO_ARCHIVE_UNAVAILABLE', '当前安装的版本无法整理照片'],
+    [en, 'PHOTO_ARCHIVE_UNAVAILABLE', 'Photo organizing is unavailable in this installation'],
   ] as const)('keeps the localized Photos next step in folded and expanded failures ($1)', (t, code, nextStep) => {
     const metadata = { code };
     const error = 'Command failed: osascript';

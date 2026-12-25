@@ -23,6 +23,7 @@ import type { ConnectorExecutionResult } from '../../connectors/base';
 import { appleScriptFailureLogDetail, describeAppleScriptFailure, type AppleScriptFailureCode } from '../../connectors/native/appleScriptFailure';
 import { NATIVE_APP_NAMES } from '../../connectors/native/appNames';
 import { getConfigService } from '../core/configService';
+import { PHOTO_ARCHIVE_FAILURE_COPY } from '../../../shared/i18n/photoArchive';
 
 const logger = createLogger('PhotoLibraryTagger');
 
@@ -258,7 +259,7 @@ export interface ArchiveAlbumOptions {
 export interface ArchiveAlbumReport {
   ok: boolean;
   error?: string;
-  code?: Exclude<AppleScriptFailureCode, 'read_failed'>;
+  code?: Exclude<AppleScriptFailureCode, 'read_failed'> | 'PHOTOS_DISABLED' | 'PHOTO_ARCHIVE_UNAVAILABLE';
   exportDir?: string;
   processed: number;
   failed: number;
@@ -282,12 +283,13 @@ export async function archiveAlbum(options: ArchiveAlbumOptions): Promise<Archiv
     };
   }
 
-  const english = getConfigService().getSettings().ui?.language === 'en';
+  const copy = PHOTO_ARCHIVE_FAILURE_COPY[getConfigService().getSettings().ui?.language === 'en' ? 'en' : 'zh'];
   const binary = findVisionTaggerBinary();
   if (!binary) {
     return {
       ok: false,
-      error: english ? 'Photo organizing is unavailable in this installation.' : '当前安装的版本无法整理照片。',
+      error: copy.PHOTO_ARCHIVE_UNAVAILABLE,
+      code: 'PHOTO_ARCHIVE_UNAVAILABLE',
       processed: 0,
       failed: 0,
       faceCount: 0,
@@ -307,7 +309,8 @@ export async function archiveAlbum(options: ArchiveAlbumOptions): Promise<Archiv
   if (!photosConnector) {
     return {
       ok: false,
-      error: english ? 'Enable Photos in Capability Hub > Connectors, then try again.' : '请在能力中心的连接器中启用照片，然后再试一次。',
+      error: copy.PHOTOS_DISABLED,
+      code: 'PHOTOS_DISABLED',
       processed: 0,
       failed: 0,
       faceCount: 0,

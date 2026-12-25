@@ -117,10 +117,12 @@ export function describeAppleScriptFailure(
   const app = typeof connectorLabel === 'string' ? connectorLabel : connectorLabel.en;
   const message = error instanceof Error ? error.message : typeof error === 'string' ? error : '';
   const stderr = typeof fields.stderr === 'string' ? fields.stderr : '';
-  // The export command repeats the album name; it is not diagnostic text.
-  const text = app === NATIVE_APP_NAMES.photos.en && message.startsWith('Command failed:')
+  // Photos includes the album name in both the command and the diagnostic. When stderr ends
+  // with an AppleScript error number, classify from the number rather than the quoted name.
+  const photosStatus = app === NATIVE_APP_NAMES.photos.en ? /\((-\d+)\)\s*$/.exec(stderr)?.[1] : undefined;
+  const text = photosStatus ?? (app === NATIVE_APP_NAMES.photos.en && message.startsWith('Command failed:')
     ? stderr
-    : `${message}\n${stderr}`;
+    : `${message}\n${stderr}`);
   let code: AppleScriptFailureCode = 'read_failed';
   if (error instanceof AwaitingAutomationPermission) code = error.code;
   else if (isAppleEventsDenied(text) || /not authorized/i.test(text)) code = 'not_authorized';

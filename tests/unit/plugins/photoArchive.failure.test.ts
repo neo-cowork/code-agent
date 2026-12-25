@@ -17,6 +17,7 @@ const seam = vi.hoisted(() => ({
   stderr: '',
   killed: false,
   exportDirs: [] as string[],
+  binaryAvailable: true,
   execFile: vi.fn(),
   tempRoot: '',
 }));
@@ -32,7 +33,7 @@ vi.mock('fs', async (load) => {
   const fs = await load<typeof import('fs')>();
   return {
     ...fs,
-    existsSync: (file: string) => file.endsWith('/vision-tagger') || fs.existsSync(file),
+    existsSync: (file: string) => file.endsWith('/vision-tagger') ? seam.binaryAvailable : fs.existsSync(file),
     statSync: (file: string) => fs.statSync(file.endsWith('/vision-tagger') ? process.execPath : file),
   };
 });
@@ -63,6 +64,7 @@ beforeEach(() => {
   vi.setSystemTime(testTime);
   seam.tempRoot = mkdtempSync(join(systemTemp, 'photos-failure-test-'));
   seam.automation = 0;
+  seam.binaryAvailable = true;
   seam.exportDirs = [];
   seam.execFile.mockReset().mockImplementation((cmd, args: string[], options, cb) => {
     expect(cmd).toBe('osascript');
@@ -126,7 +128,8 @@ const cases = [
     en: 'Photos did not respond in time. Check for a pending macOS permission dialog, then try a smaller album.',
   },
   {
-    code: 'not_found', status: 'photos_unavailable', automation: 0, killed: false, stderr: 'execution error: Can’t get album. (-1728)',
+    code: 'not_found', status: 'photos_unavailable', automation: 0, killed: false,
+    stderr: '34:96: execution error: Photos got an error: Can’t get album whose name = "Test album not authorized -1728". (-1728)',
     zh: '在“照片”中找不到指定的相册。请检查相册名称，然后再试一次。',
     en: 'The album wasn’t found in Photos. Check the album name and try again.',
   },
@@ -165,6 +168,24 @@ for (const language of ['zh', 'en'] as const) {
       expect(seam.exportDirs).toHaveLength(1);
       expect(existsSync(seam.exportDirs[0])).toBe(false);
       expect(readdirSync(seam.tempRoot)).toEqual([]);
+    });
+
+    it('tells users to enable Photos before exporting', async () => {
+      getConnectorRegistry().configure([]);
+      expect(await archive()).toEqual({
+        ok: false, code: 'PHOTOS_DISABLED',
+        error: language === 'en' ? 'Enable Photos in Capability Hub > Connectors, then try again.' : '请在能力中心的连接器中启用照片，然后再试一次。',
+      });
+      expect(seam.execFile).not.toHaveBeenCalled();
+    });
+
+    it('reports unavailable photo organizing when its helper is missing', async () => {
+      seam.binaryAvailable = false;
+      expect(await archive()).toEqual({
+        ok: false, code: 'PHOTO_ARCHIVE_UNAVAILABLE',
+        error: language === 'en' ? 'Photo organizing is unavailable in this installation.' : '当前安装的版本无法整理照片。',
+      });
+      expect(seam.execFile).not.toHaveBeenCalled();
     });
 
     it.each(cases)('probe and repair for $code keep safe summaries and IPC status', async (scenario) => {
