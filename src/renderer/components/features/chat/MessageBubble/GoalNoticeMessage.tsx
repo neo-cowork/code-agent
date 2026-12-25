@@ -3,7 +3,6 @@
 // ============================================================================
 // 渲染宿主落库的目标卡片行（metadata.goalNotice）：开启目标 / 目标已完成 / 目标已中止。
 // 卡片内容随消息的 metadata 传来，这里按 kind 出不同样式（参考 SkillStatusMessage）。
-// 旧版本写在正文里的回执由投影先读成同一个 metadata，这里不认识第二种形状。
 // ============================================================================
 
 import React, { useCallback } from 'react';
@@ -79,10 +78,9 @@ function VerificationCardLine({ notice }: { notice: GoalNoticePayload }) {
 function DegradedBadge({ notice }: { notice: GoalNoticePayload }) {
   const { t } = useI18n();
   if (!notice.degraded) return null;
-  // Gate 1 reasons can include raw commands and process output.
-  const card = notice.verificationCard;
-  const commandFailure = card?.status === 'failed'
-    || (card?.status === 'not_run' && (card.commands?.length ?? 0) > 0);
+  // A reason that carries commands or process output is not stored (goalNoticeJournal). A failed
+  // check never shows one.
+  const commandFailure = notice.verificationCard?.status === 'failed';
   return (
     <div className="pl-6 flex flex-col gap-0.5">
       <span className="inline-flex w-fit items-center rounded-sm bg-amber-500/10 px-1.5 py-0.5 text-[11px] text-badge-warning/80">

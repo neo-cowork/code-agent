@@ -73,20 +73,15 @@ describe('runReadOnlySideChat', () => {
       id: 'goal-end:u-1', role: 'system', content: '',
       metadata: { goalNotice: { kind: 'aborted', goal: '', reasonCode: 'GOAL_ABORT_TURN_LIMIT' } },
     } as unknown as Message;
-    // 上一版（#5320）写在正文里的回执。
-    const legacyReceipt = {
-      id: 'goal-receipt:run-old', role: 'system', isMeta: true,
-      content: JSON.stringify({ __goalNotice: { kind: 'met', goal: '把项目周报整理成三条要点', turns: 1, verificationCard: { status: 'not_run' } } }),
-    } as unknown as Message;
     await runReadOnlySideChat(
-      { executor: { execute }, baseContext, parentMessages: [parentMessages[0], startCard, legacyReceipt, receipt, parentMessages[1]] },
+      { executor: { execute }, baseContext, parentMessages: [parentMessages[0], startCard, receipt, parentMessages[1]] },
       'q',
     );
     const { config } = execute.mock.calls[0][0] as SubagentExecutionRequest;
-    // 继承的只有对话行：三张卡都不在上下文里（既没有载荷文字，也没有「system: 」空行）。
+    // 继承的只有对话行：两张卡都不在上下文里（既没有载荷文字，也没有「system: 」空行）。
     expect(config.systemPrompt).toContain(
       '<conversation-context>\nuser: 帮我重构 foo.ts\nassistant: 好的，正在拆分 foo.ts 的 god function\n</conversation-context>',
     );
-    expect(config.systemPrompt).not.toMatch(/__goalNotice|system:/);
+    expect(config.systemPrompt).not.toMatch(/goalNotice|GOAL_ABORT|system:/);
   });
 });

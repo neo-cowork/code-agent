@@ -137,7 +137,7 @@ import { DEFAULT_MODEL, getContextWindow } from '../../../src/shared/constants';
 import type { AgentApplicationService } from '../../../src/shared/contract/appService';
 import type { CompactResult } from '../../../src/shared/contract/contextHealth';
 import { GoalNoticeJournal } from '../../../src/host/agent/runtime/goalNoticeJournal';
-import { createHostReason, HostReasonCode, isGoalNoticeMessage, parseGoalNoticeMessageId, type AgentEvent, type Message } from '../../../src/shared/contract';
+import { createHostReason, HostReasonCode, parseGoalNoticeMessageId, type AgentEvent, type Message } from '../../../src/shared/contract';
 
 async function unsupportedAppServiceOperation(): Promise<never> {
   throw new Error('not implemented');
@@ -640,13 +640,13 @@ describe('resolveContextHealthForSession', () => {
       placed.push({ ...receipt, timestamp: (openingNumber + 1) * 10 + 1 });
     }
     // 写入先后：开启话落库后才开始跑、才写开始卡；回执在那一轮的回答之后。
-    // 上一版（#5320）写在正文里的回执各放一张：m3 那一轮（会被压掉）与 m7 那一轮（保留）。
-    const legacyReceipt = (run: number) => ({
-      id: `goal-receipt:run-old-${run}`, role: 'system', isMeta: true, timestamp: (run + 1) * 10 + 1,
-      content: JSON.stringify({
-        __goalNotice: { kind: 'met', goal: '把项目周报整理成三条要点', turns: 2, verificationCard: { status: 'not_run' } },
-      }),
-    }) as Message;
+    // 分支会话里复制来的卡片，行 id 重新铸过，不再带开启话的 id：m3 那一轮（会被压掉）与 m7 那一轮（保留）各一对。
+    const copied = new Map<number, Message>();
+    for (const openingNumber of [3, 7]) {
+      const [start, receipt] = await goalCardRows(`m${openingNumber}`, 'met');
+      copied.set(openingNumber, { ...start, id: `msg_fork_1700000000000_${openingNumber}_start`, timestamp: openingNumber * 10 });
+      copied.set(openingNumber + 1, { ...receipt, id: `msg_fork_1700000000000_${openingNumber}_end`, timestamp: (openingNumber + 1) * 10 + 1 });
+    }
     const byArrival = base.flatMap((row) => {
       const number = Number(row.id.slice(1));
       const [owner, kind] = number % 2 === 1 ? [row.id, 'start'] : [`m${number - 1}`, 'end'];
@@ -654,7 +654,8 @@ describe('resolveContextHealthForSession', () => {
         const parsed = parseGoalNoticeMessageId(card.id);
         return parsed?.openingMessageId === owner && parsed.kind === kind;
       });
-      return number === 4 || number === 8 ? [row, ...cards, legacyReceipt(number - 1)] : [row, ...cards];
+      const copy = copied.get(number);
+      return copy ? [row, ...cards, copy] : [row, ...cards];
     });
     const messages = order(byArrival);
     const appService = makeAppService(sessionId, messages, DEFAULT_MODEL);
@@ -687,21 +688,20 @@ describe('resolveContextHealthForSession', () => {
     // 摘要模型的输入：没有卡片行，也没有卡片里的原因码。
     const summaryPrompt = compactMocks.compactModelSummarizeWithMetadata.mock.calls[0][0] as string;
     expect(summaryPrompt).toContain('[user m1]');
-    expect(summaryPrompt).not.toMatch(/\[system goal-(?:start|end):/);
-    expect(summaryPrompt).not.toMatch(/GOAL_ABORT|evidence_|__goalNotice|goal-receipt/);
-    // 活跃 orchestrator：拿到压缩后的对话，没有卡片（两种形状都没有）。
+    expect(summaryPrompt).not.toMatch(/\[system (?:goal-(?:start|end):|msg_fork_)/);
+    expect(summaryPrompt).not.toMatch(/GOAL_ABORT|evidence_|goalNotice/);
+    // 活跃 orchestrator：拿到压缩后的对话，没有卡片。
     const live = orchestrator.getMessages();
     expect(live.some((m) => m.compaction?.type === 'compaction')).toBe(true);
     expect(live.some((m) => m.metadata?.goalNotice)).toBe(false);
-    expect(live.some((m) => isGoalNoticeMessage(m))).toBe(false);
-    // 库里：保留窗口（m7 起）原样，窗口里的卡片回到原位——旧版回执按落库先后归到它前面最近的那句
-    // 开启话（m7），排在那一轮最后一条留下的回复之后；被压掉的那几轮，卡片（两种形状）随之移除。
+    // 库里：保留窗口（m7 起）原样，窗口里的卡片回到原位——复制来的卡按落库先后归到它前面最近的那句
+    // 开启话（m7）：开始卡紧随其后，回执排在那一轮最后一条留下的回复之后；被压掉的那几轮，卡片随之移除。
     const storedIds = compactMocks.state.persistedMessages
       .filter((message) => message.compaction?.type !== 'compaction')
       .map((message) => message.id);
     expect(storedIds).toEqual([
       ...(anchor ? [] : [
-        'm7', 'm8', 'goal-receipt:run-old-7',
+        'm7', 'msg_fork_1700000000000_7_start', 'm8', 'msg_fork_1700000000000_7_end',
         // Same timestamp: keep these start rows after their user anchor so rewind hides them.
         'm9', 'goal-start:m9',
       ]),

@@ -20,7 +20,7 @@ const goalCards: CachedMessage[] = [
     metadata: {
       goalNotice: {
         kind: 'met', goal: GOAL, turns: 5, tokensUsed: 31_076, durationMs: 45_395,
-        verificationCard: { status: 'not_run', summary: 'No verification command was executed.', counts: { passed: 0, failed: 0, notRun: 1, total: 1 }, requiredStatus: 'not_run', commands: [], evidenceRefIds: ['evidence_568c5052'], skippedChecks: [] },
+        verificationCard: { status: 'not_run' },
       },
     },
   },
@@ -31,15 +31,6 @@ const goalCards: CachedMessage[] = [
   {
     id: 'goal-end:u-2', role: 'system', content: '', timestamp: 90,
     metadata: { goalNotice: { kind: 'aborted', goal: '', reasonCode: HostReasonCode.GoalAbortTurnLimit } },
-  },
-  // 上一版（#5320）写在正文里的回执：卡片数据在 JSON 正文里。
-  {
-    id: 'goal-receipt:run-old', role: 'system', timestamp: 45,
-    content: JSON.stringify({
-      __goalNotice: {
-        kind: 'met', goal: GOAL, turns: 2, verificationCard: { status: 'not_run', summary: 'No verification command was executed.' },
-      },
-    }),
   },
 ];
 
@@ -59,7 +50,7 @@ describe('导出 Markdown 与目标卡片行', () => {
       totalTokens: 0,
       metadata: { title: '项目周报' },
       messages: [
-        goalCards[0], conversation[0], conversation[1], goalCards[1], goalCards[4], goalCards[2], conversation[2], conversation[3], goalCards[3],
+        goalCards[0], conversation[0], conversation[1], goalCards[1], goalCards[2], conversation[2], conversation[3], goalCards[3],
       ],
     }, { style, includeMetadata: false, includeTimestamps: false });
 
@@ -69,7 +60,7 @@ describe('导出 Markdown 与目标卡片行', () => {
     expect(result.markdown).toContain('这次没能做完。');
     expect(result.markdown).not.toContain('System');
     expect(result.markdown).not.toContain('system:');
-    expect(result.markdown).not.toMatch(/goal-(?:start|end|receipt)|__goalNotice/);
+    expect(result.markdown).not.toMatch(/goal-(?:start|end)|goalNotice/);
     expect(result.markdown).not.toMatch(/GOAL_ABORT|evidence_|not_run|No verification command/);
   });
 

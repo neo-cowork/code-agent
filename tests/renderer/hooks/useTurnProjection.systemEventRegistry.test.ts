@@ -16,6 +16,7 @@
 // ============================================================================
 import { describe, expect, it, vi } from 'vitest';
 import type { Message, MessageMetadata } from '../../../src/shared/contract';
+import { isGoalNoticeMessage } from '../../../src/shared/contract/message';
 import {
   USER_VISIBLE_SYSTEM_EVENT_REGISTRY,
   type UserVisibleSystemEventKey,
@@ -446,7 +447,7 @@ describe('目标开始卡与回执按登记表投影', () => {
     metadata: {
       goalNotice: {
         kind: 'met', goal: GOAL, turns: 2, tokensUsed: 1234, durationMs: 700,
-        verificationCard: { status: 'passed', summary: 'Command exited 0.', counts: { passed: 1, failed: 0, notRun: 0, total: 1 }, requiredStatus: 'passed', commands: [], evidenceRefIds: ['evidence_1'], skippedChecks: [] },
+        verificationCard: { status: 'passed' },
       },
     },
   }) as Message;
@@ -539,35 +540,30 @@ describe('目标开始卡与回执按登记表投影', () => {
     expect(nodes([...goalTurn(), receiptRow(), receiptRow()]).filter((node) => node.subtype === 'goal_notice')).toHaveLength(1);
   });
 
-  it('上一版写在正文里的回执（isMeta 的 system 行）读成同一张卡：钉在结论上方，节点带着读出的卡片内容', () => {
-    const legacy = {
-      id: 'goal-receipt:run-1', role: 'system', isMeta: true, timestamp: 2_700,
-      content: JSON.stringify({ __goalNotice: { kind: 'met', goal: GOAL, turns: 2, verificationCard: { status: 'not_run' } } }),
-    } as Message;
-    expect(nodeIds([...goalTurn(), legacy])).toEqual([['u-goal', 'a2-tc-tc-1', 'goal-receipt:run-1', 'a3-text']]);
-    expect(nodes([...goalTurn(), legacy]).find((node) => node.id === 'goal-receipt:run-1')).toMatchObject({
-      type: 'system', subtype: 'goal_notice', content: '',
-      metadata: { goalNotice: { kind: 'met', goal: GOAL, turns: 2, verificationCard: { status: 'not_run' } } },
-    });
-  });
+  // 卡片内容只写在 metadata.goalNotice 里：正文里的同名 JSON 不论出现在哪种行上都只是正文。
+  const bodyJsonRows = () => {
+    const content = JSON.stringify({ __goalNotice: { kind: 'met', goal: GOAL } });
+    return [
+      { id: 'user-paste', role: 'user', content, timestamp: 2_750 },
+      { id: 'system-body', role: 'system', content, timestamp: 2_760 },
+      { id: 'hidden-system-body', role: 'system', isMeta: true, content, timestamp: 2_770 },
+    ] as Message[];
+  };
 
-  it('同一段 JSON 正文出现在用户行、或不是完成回执的形状时，不成卡也不留兜底', () => {
+  it('正文里写着卡片 JSON 的行不成卡：用户行照常显示原文，可见或隐藏的 system 行都不投', () => {
     const spy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
-      const pasted = {
-        id: 'user-paste', role: 'user', timestamp: 2_750,
-        content: JSON.stringify({ __goalNotice: { kind: 'met', goal: GOAL } }),
-      } as Message;
-      const localOnly = {
-        id: 'goal-local', role: 'system', source: 'goal', timestamp: 2_700,
-        content: JSON.stringify({ __goalNotice: { kind: 'start', goal: GOAL } }),
-      } as Message;
-      const projected = nodes([...goalTurn(), pasted, localOnly]);
+      const projected = nodes([...goalTurn(), ...bodyJsonRows()]);
       expect(projected.filter((node) => node.subtype === 'goal_notice')).toHaveLength(0);
-      expect(projected.some((node) => node.type === 'user' && node.content === pasted.content)).toBe(true);
+      expect(projected.filter((node) => node.content.includes('__goalNotice')).map((node) => node.id)).toEqual(['user-paste']);
       expect(spy).not.toHaveBeenCalled();
     } finally {
       spy.mockRestore();
     }
+  });
+
+  it('读行入口共用的判据只认 metadata.goalNotice', () => {
+    expect([startRow(), receiptRow(), ...bodyJsonRows()].map((row) => isGoalNoticeMessage(row)))
+      .toEqual([true, true, false, false, false]);
   });
 });

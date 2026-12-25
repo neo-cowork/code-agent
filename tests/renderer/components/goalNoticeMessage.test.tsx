@@ -6,8 +6,9 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { GoalNoticeMessage } from '../../../src/renderer/components/features/chat/MessageBubble/GoalNoticeMessage';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { languages } from '../../../src/renderer/i18n';
-import { HostReasonCode } from '../../../src/shared/contract';
+import { HostReasonCode, type GoalGateVerificationCard, type Message } from '../../../src/shared/contract';
 import type { GoalNoticeMetadata } from '../../../src/shared/contract/message';
+import { GoalNoticeJournal } from '../../../src/host/agent/runtime/goalNoticeJournal';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
 
 describe('GoalNoticeMessage', () => {
@@ -17,25 +18,41 @@ describe('GoalNoticeMessage', () => {
     useAppStore.setState({ language: originalLanguage });
   });
 
-  /** A receipt as the previous build stored it: the card data sits in the row's own text, with counters, an English summary and evidence ids. */
-  const historical = '{"__goalNotice":{"kind":"met","goal":"Weekly report","turns":2,"tokensUsed":1234,"verificationCard":{"status":"not_run","summary":"No verification command was executed.","counts":{"passed":0,"failed":0,"notRun":1,"total":1},"requiredStatus":"not_run","commands":[],"evidenceRefIds":["evidence_568c5052"],"skippedChecks":[]}}}';
-
-  /** An older payload that still carries the whole card. The host now stores only the status. */
-  const unchecked: GoalNoticeMetadata = {
-    kind: 'met',
-    goal: 'Weekly report',
-    turns: 2,
-    tokensUsed: 1234,
-    verificationCard: {
-      status: 'not_run',
-      summary: 'No verification command was executed.',
-      counts: { passed: 0, failed: 0, notRun: 1, total: 1 },
-      requiredStatus: 'not_run',
-      commands: [],
-      evidenceRefIds: ['evidence_568c5052'],
-      skippedChecks: [],
-    },
+  /** What the gate reports when no verification command ran: counters, an English summary and evidence ids. */
+  const unchecked: GoalGateVerificationCard = {
+    status: 'not_run',
+    summary: 'No verification command was executed.',
+    counts: { passed: 0, failed: 0, notRun: 1, total: 1 },
+    requiredStatus: 'not_run',
+    commands: [],
+    evidenceRefIds: ['evidence_568c5052'],
+    skippedChecks: [],
   };
+
+  /** The receipt row the host stores for this gate card and outcome, written by the production journal. */
+  async function storedReceipt(card?: GoalGateVerificationCard, degradedReason?: string): Promise<Message> {
+    const goal = 'Weekly report';
+    const written: Message[] = [];
+    const journal = new GoalNoticeJournal({
+      goal,
+      visible: true,
+      resumed: false,
+      resumedElapsedMs: undefined,
+      messages: [{ id: 'u-goal', role: 'user', content: goal, timestamp: 100 }],
+      persist: async (message) => { written.push(message); },
+      emit: () => {},
+    });
+    await journal.open(goal);
+    if (card) {
+      journal.observe({ type: 'goal_gate', data: { gate: 1, pass: card.status === 'passed', verificationCard: card } });
+    }
+    journal.observe({
+      type: 'goal_complete',
+      data: { status: 'met', turns: 2, tokensUsed: 1234, ...(degradedReason ? { degraded: true, degradedReason } : {}) },
+    });
+    await journal.settle();
+    return written.find(({ metadata }) => metadata?.goalNotice?.kind === 'met')!;
+  }
 
   describe.each(['zh', 'en'] as const)('%s completion receipts', (language) => {
     const copy = languages[language].goalNotice;
@@ -49,67 +66,55 @@ describe('GoalNoticeMessage', () => {
       return container;
     }
 
-    it('reads a stored unchecked receipt as unchecked in the current language', () => {
+    it('reads a reopened receipt as unchecked in the current language, and only once', async () => {
       expect(new Set([copy.checkPassed, copy.checkFailed, copy.checkNotRun]).size).toBe(3);
-      expect(receipt(unchecked, copy.checkNotRun).querySelector('.lucide-shield')).toBeTruthy();
-    });
-
-    it('shows a receipt stored by the previous build (card data in the row text) the same way, and only once', () => {
-      // 上一版把回执写在正文里（isMeta 的 system 行）。同一行被送达两次、连同一段正文的用户行，只投一张卡。
-      const row = { id: 'goal-receipt:run-1', role: 'system', isMeta: true, content: historical, timestamp: 123 } as const;
-      const { turns } = projectTurns(
-        [row, row, { ...row, id: 'user-row', role: 'user', isMeta: false }],
-        'reopened-session',
-        false,
-      );
+      const row = await storedReceipt(unchecked);
+      expect(JSON.stringify(row)).not.toMatch(/evidence_|required|No verification command was executed/);
+      const { turns } = projectTurns([row, row, { ...row, id: 'user-row', role: 'user' }], 'reopened-session', false);
       const notices = turns.flatMap(({ nodes }) => nodes).filter(({ subtype }) => subtype === 'goal_notice');
       expect(notices).toHaveLength(1);
-      expect(notices[0].id).toBe('goal-receipt:run-1');
-      expect(notices[0].metadata?.goalNotice).toMatchObject({
-        kind: 'met', goal: 'Weekly report', turns: 2, tokensUsed: 1234,
-        verificationCard: { status: 'not_run', evidenceRefIds: ['evidence_568c5052'] },
-      });
+      expect(notices[0].metadata?.goalNotice).toMatchObject({ kind: 'met', goal: 'Weekly report', turns: 2, tokensUsed: 1234 });
       expect(receipt(notices[0].metadata!.goalNotice as GoalNoticeMetadata, copy.checkNotRun).querySelector('.lucide-shield')).toBeTruthy();
     });
 
-    it('hides the failed command in both the summary and the degradation reason', () => {
+    it('shows unchecked when the goal ended without any gate card', async () => {
+      const row = await storedReceipt();
+      expect(row.metadata!.goalNotice!.verificationCard).toBeUndefined();
+      receipt(row.metadata!.goalNotice!, copy.checkNotRun);
+    });
+
+    it('hides the failed command in both the summary and the degradation reason', async () => {
       const summary = 'test: npm test exited 1.';
-      const card = receipt({
-        kind: 'met', goal: 'Weekly report', degraded: true, degradedReason: 'Repair limit: ' + summary,
-        verificationCard: {
-          status: 'failed', failureType: 'test', summary,
-          counts: { passed: 1, failed: 1, notRun: 1, total: 3 },
-          requiredStatus: 'failed', commands: [],
-          evidenceRefIds: ['evidence_a', 'evidence_b', 'evidence_c', 'evidence_d'], skippedChecks: [],
-        },
-      }, copy.checkFailed);
+      const row = await storedReceipt({
+        status: 'failed', failureType: 'test', summary,
+        counts: { passed: 1, failed: 1, notRun: 1, total: 3 },
+        requiredStatus: 'failed', commands: [],
+        evidenceRefIds: ['evidence_a', 'evidence_b', 'evidence_c', 'evidence_d'], skippedChecks: [],
+      }, 'Repair limit: ' + summary);
+      const card = receipt(row.metadata!.goalNotice!, copy.checkFailed);
       expect(card.querySelector('.lucide-shield-alert')).toBeTruthy();
       expect(card.textContent).toContain(copy.degradedBadge);
       expect(card.textContent).not.toMatch(/npm test|exited|Repair limit/);
     });
 
-    it('hides process output when the command could not start', () => {
-      const card = receipt({
-        ...unchecked, degraded: true, degradedReason: 'spawn missing-tool ENOENT',
-        verificationCard: {
-          ...unchecked.verificationCard!,
-          commands: [
-            { id: 'check', command: 'missing-tool', kind: 'test', reason: 'verify', required: true, pass: false },
-          ],
-        },
-      }, copy.checkNotRun);
+    it('hides process output when the command could not start', async () => {
+      const row = await storedReceipt({
+        ...unchecked,
+        commands: [
+          { id: 'check', command: 'missing-tool', kind: 'test', reason: 'verify', required: true, pass: false },
+        ],
+      }, 'spawn missing-tool ENOENT');
+      const card = receipt(row.metadata!.goalNotice!, copy.checkNotRun);
       expect(card.textContent).toContain(copy.degradedBadge);
       expect(card.textContent).not.toMatch(/spawn|missing-tool|ENOENT/);
     });
 
-    it('keeps the reviewer reason after a successful check', () => {
-      const card = receipt({
-        ...unchecked, degraded: true, degradedReason: 'Missing dates',
-        verificationCard: {
-          ...unchecked.verificationCard!, status: 'passed', requiredStatus: 'passed',
-          counts: { passed: 1, failed: 0, notRun: 0, total: 1 }, summary: 'Command exited 0.',
-        },
-      }, copy.checkPassed);
+    it('keeps the reviewer reason after a successful check', async () => {
+      const row = await storedReceipt({
+        ...unchecked, status: 'passed', requiredStatus: 'passed',
+        counts: { passed: 1, failed: 0, notRun: 0, total: 1 }, summary: 'Command exited 0.',
+      }, 'Missing dates');
+      const card = receipt(row.metadata!.goalNotice!, copy.checkPassed);
       expect(card.textContent).toContain(copy.degradedReasonPrefix + 'Missing dates');
       expect(card.textContent).not.toContain('Command exited');
     });
@@ -120,11 +125,6 @@ describe('GoalNoticeMessage', () => {
         verificationCard: { status } as GoalNoticeMetadata['verificationCard'],
       }, copy.checkNotRun);
       expect(card.textContent).toContain('Missing dates');
-    });
-
-    it('shows unchecked for an older receipt without a verification card', () => {
-      const card = receipt({ kind: 'met', goal: 'Weekly report' }, copy.checkNotRun);
-      expect(card.querySelector('.lucide-shield-check')).toBeNull();
     });
 
     it('translates a stored abort reason and suggestion in the current language', () => {
