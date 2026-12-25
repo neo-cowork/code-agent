@@ -10,7 +10,8 @@
 // 新 run 已注册的岛（那会让新 run 的审批不可达）。
 // ============================================================================
 
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect } from 'vitest';
+import { getSpawnGuard, resetSpawnGuard } from '../../../src/host/agent/spawnGuard';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
 import {
   registerForegroundPermissionIsland,
@@ -46,6 +47,8 @@ function ask(island: OrchestratorPermissionIsland, sessionId: string): Promise<u
 }
 
 describe('reregisterForegroundPermissionIsland（迟到的后台审批把岛挂回注册表）', () => {
+  afterEach(() => { resetSpawnGuard(); });
+
   const sessionId = 'sess-late-ask';
 
   it('注册表为空时挂回自己：迟到的审批可被发现、可被应答', async () => {
@@ -142,6 +145,7 @@ describe('reregisterForegroundPermissionIsland（迟到的后台审批把岛挂�
       onEvent: (event) => { oldEvents.push(event); },
     });
     const newRunIsland = makeIsland();
+    getSpawnGuard().register('bg-agent-1', 'helper', 'Tidy notes', new Promise(() => {}), new AbortController(), { treeId: sessionId, background: true });
     try {
       registerForegroundPermissionIsland(sessionId, oldIsland);
       const fgApproval = oldIsland.requestPermission({

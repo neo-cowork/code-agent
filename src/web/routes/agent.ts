@@ -2252,7 +2252,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
 
     try {
       beginSteerSupersede(targetSessionId, clientMessageId);
-      supersedeForegroundInteractiveApprovals(targetSessionId, isSupplement ? { skipBackgroundLanes: true } : undefined);
+      supersedeForegroundInteractiveApprovals(targetSessionId, isSupplement ? { keepBackgroundHelpers: true } : undefined);
       if (!isSupplement) {
         getTaskManager().supersedeBackgroundApprovalsForSteer(targetSessionId);
       }

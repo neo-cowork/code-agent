@@ -26,6 +26,9 @@ import { resetSessionTaskConcurrencyPoolForTest } from '../../../src/host/servic
 import { executeCancelTask, executeDelegateTask } from '../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
 import { executeCloseAgent } from '../../../src/host/tools/modules/multiagent/closeAgent';
 import type { ToolContext } from '../../../src/host/protocol/tools';
+import type { ToolContext as ExecutorToolContext } from '../../../src/host/tools/types';
+import { buildCanUseToolFromLegacy } from '../../../src/host/tools/dispatch/shadowAdapter';
+import { observeWorkflowChildApprovals } from '../../../src/host/agent/workflowToolApprovals';
 import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
 import { overrideBrowserWindowInteractionProbe } from '../../../src/host/platform/windowBridge';
 import { RunRegistry } from '../../../src/host/runtime/runRegistry';
@@ -72,7 +75,7 @@ const mockDb = vi.hoisted(() => ({
   getSessionForkContextHandoff: vi.fn(() => null),
 }));
 
-vi.mock('../../../src/host/model/quickModel', () => ({ isQuickModelAvailable: () => false, quickTask: vi.fn() }));
+vi.mock('../../../src/host/model/quickModel', () => ({ isQuickModelAvailable: () => false, quickTask: vi.fn(async () => ({ success: false })) }));
 vi.mock('../../../src/cli/adapter', () => ({
   createCLIAgent: vi.fn(async () => ({
     getConfig: () => ({
@@ -133,6 +136,21 @@ function toolCtx(sessionId: string): ToolContext {
 }
 const permitAll = async () => ({ allow: true as const });
 
+/** Registers a sub-agent with the host the way spawn_agent does and returns the identity its cards carry. */
+function subAgent(sessionId: string, agentId: string, background = true): { agentId: string; runId: string } {
+  getSpawnGuard().register(agentId, 'explore', 'Tidy the drafts', new Promise(() => {}), new AbortController(), { treeId: sessionId, background });
+  return { agentId, runId: `run-${agentId}` };
+}
+
+/** A confirmation raised from inside a tool of the main turn, forwarded by the real protocol adapter. It carries that turn's runId. */
+function askFromInsideForegroundTool(sessionId: string, ask: OrchestratorPermissionIsland['requestPermission']) {
+  const context = {
+    sessionId, runId: 'run-main-turn', workingDirectory: '/tmp/followup',
+    requestPermission: async (request: Parameters<typeof ask>[0]) => (await ask(request)).approved,
+  } as unknown as ExecutorToolContext;
+  return buildCanUseToolFromLegacy(context, 'github_pr')('github_pr', { action: 'merge', pr: 42 }, 'dangerous: merge pull request #42');
+}
+
 /** The main chat's own orchestrator, alive between turns the way TaskManager keeps it on the desktop. */
 function makeIdleDesktopChat(sessionId: string) {
   const manager = getTaskManager();
@@ -142,8 +160,9 @@ function makeIdleDesktopChat(sessionId: string) {
   vi.spyOn(manager, 'startTask').mockImplementation(async (_sessionId, message, attachments, options, metadata, clientMessageId) => {
     await chat.sendMessage(message, attachments, options, metadata, clientMessageId);
   });
+  const helper = subAgent(sessionId, 'helper-desktop-1');
   const askAsHelper = () => chat.requestInteractiveToolPermission({
-    type: 'command', tool: 'Bash', sessionId, agentId: 'helper-desktop-1', runId: 'run-helper-1',
+    type: 'command', tool: 'Bash', sessionId, ...helper,
     forceConfirm: true, details: { command: 'rm old.md' },
   });
   return { chat, askAsHelper };
@@ -496,6 +515,80 @@ describe('Background approvals survive ordinary follow-ups and supplement steers
     }
   });
 
+  // ── the main turn's own cards are not background work, whatever ids they carry ──
+
+  const foregroundAsks = [
+    ['a confirmation from inside a main-turn tool', (sessionId: string, ask: OrchestratorPermissionIsland['requestPermission']) =>
+      askFromInsideForegroundTool(sessionId, ask).then((result) => result.allow)],
+    ['a sub-agent the main turn is waiting for', (sessionId: string, ask: OrchestratorPermissionIsland['requestPermission']) =>
+      ask({ type: 'command', tool: 'Bash', sessionId, ...subAgent(sessionId, 'inline-agent', false), forceConfirm: true, details: { command: 'rm 旧草稿1.md' } })
+        .then((result) => result.approved)],
+  ] as const;
+
+  it.each(foregroundAsks)('a supplement on a live turn still withdraws %s', async (_name, raise) => {
+    const sessionId = 'foreground-card-supplement';
+    let finishLiveRun!: () => void;
+    mockRun.mockImplementationOnce(() => new Promise<void>((resolve) => { finishLiveRun = resolve; }));
+    const controller = new AbortController();
+    try {
+      const live = await post('run', { sessionId, prompt: '合并这个改动' }, controller.signal);
+      await waitForCondition(() => capturedPermissions.length === 1);
+      const allowed = raise(sessionId, capturedPermissions[0]);
+      await waitForCondition(() => listForegroundPermissionRequests().some((r) => r.sessionId === sessionId));
+      const card = listForegroundPermissionRequests().find((r) => r.sessionId === sessionId)!;
+
+      const interrupted = await post('interrupt', { sessionId, content: '顺便问一下进度', context: { runtimeInput: { mode: 'supplement' } } });
+      expect(interrupted.status).toBe(200);
+
+      expect(listForegroundPermissionRequests().map((r) => r.id)).not.toContain(card.id);
+      expect(deliverForegroundPermissionResponse(sessionId, card.id, 'allow')).not.toBe('delivered');
+      await expect(allowed).resolves.toBe(false);
+      finishLiveRun();
+      await live.text();
+    } finally {
+      finishLiveRun?.();
+      controller.abort();
+      drainForegroundPermissionIsland(sessionId);
+      clearSteerSupersede(sessionId);
+    }
+  });
+
+  it.each(foregroundAsks)('a plain next message still withdraws %s left over from the previous turn', async (_name, raise) => {
+    const sessionId = 'foreground-card-next-turn';
+    let allowed!: Promise<boolean>;
+    mockRun.mockImplementationOnce(async () => { allowed = raise(sessionId, capturedPermissions[0]); });
+    try {
+      await (await post('run', { sessionId, prompt: '合并这个改动' })).text();
+      await (await post('run', { sessionId, prompt: '今天星期几' })).text();
+      expect(listForegroundPermissionRequests().filter((r) => r.sessionId === sessionId)).toEqual([]);
+      await expect(allowed).resolves.toBe(false);
+    } finally {
+      drainForegroundPermissionIsland(sessionId);
+      clearSteerSupersede(sessionId);
+    }
+  });
+
+  it('an ordinary follow-up keeps the card of an agent that a running workflow started', async () => {
+    const sessionId = 'workflow-agent-card';
+    const identity = { agentId: 'workflow-agent-1', runId: 'run-main-turn' };
+    const release = observeWorkflowChildApprovals(sessionId, identity.agentId, () => {});
+    let approval!: ReturnType<OrchestratorPermissionIsland['requestPermission']>;
+    mockRun.mockImplementationOnce(async () => {
+      approval = capturedPermissions[0]({ type: 'command', tool: 'Bash', sessionId, ...identity, forceConfirm: true, details: { command: 'rm 旧草稿1.md' } });
+    });
+    try {
+      await (await post('run', { sessionId, prompt: '跑整理流程' })).text();
+      const card = listForegroundPermissionRequests().find((r) => r.sessionId === sessionId)!;
+      await (await post('run', { sessionId, prompt: '今天星期几' })).text();
+      expect(deliverForegroundPermissionResponse(sessionId, card.id, 'allow')).toBe('delivered');
+      await expect(approval).resolves.toMatchObject({ approved: true, approvalSource: 'user' });
+    } finally {
+      release();
+      drainForegroundPermissionIsland(sessionId);
+      clearSteerSupersede(sessionId);
+    }
+  });
+
   // ── redirect / no mode: today's behaviour stays ──────────────────────────
 
   it.each([
@@ -542,7 +635,7 @@ describe('Background approvals survive ordinary follow-ups and supplement steers
       mockRun
         .mockImplementationOnce(async () => {
           helperApproval = capturedPermissions[0]({
-            type: 'command', tool: 'Bash', sessionId, agentId: 'helper-r', runId: 'helper-run-r',
+            type: 'command', tool: 'Bash', sessionId, ...subAgent(sessionId, 'helper-r'),
             forceConfirm: true, details: { command: 'rm 旧草稿1.md' },
           });
         })
@@ -584,7 +677,7 @@ describe('Background approvals survive ordinary follow-ups and supplement steers
       });
       try {
         const helperApproval = olderIsland.requestPermission({
-          type: 'command', tool: 'Bash', sessionId, agentId: 'helper-parked', runId: 'run-parked',
+          type: 'command', tool: 'Bash', sessionId, ...subAgent(sessionId, 'helper-parked'),
           forceConfirm: true, details: { command: 'rm 旧草稿1.md' },
         });
         expect(repo.insert).toHaveBeenCalledTimes(1);
@@ -627,7 +720,7 @@ describe('Background approvals survive ordinary follow-ups and supplement steers
         .mockImplementationOnce(async () => {
           const ask1 = capturedPermissions[0];
           helperApproval = ask1({
-            type: 'command', tool: 'Bash', sessionId, agentId: 'helper-1', runId: 'helper-run-1',
+            type: 'command', tool: 'Bash', sessionId, ...subAgent(sessionId, 'helper-1'),
             forceConfirm: true, details: { command: 'rm 旧草稿1.md' },
           });
         })
@@ -724,7 +817,7 @@ describe('Background approvals survive ordinary follow-ups and supplement steers
 
       // NOW the helper from Turn 1 raises its very first card -> emitIslandEvent reregisters Turn 1's island into retained
       const lateHelperApproval = turn1Ask({
-        type: 'command', tool: 'Bash', sessionId, agentId: 'late-helper-1', runId: 'late-run-1',
+        type: 'command', tool: 'Bash', sessionId, ...subAgent(sessionId, 'late-helper-1'),
         forceConfirm: true, details: { command: 'rm 旧草稿1.md' },
       });
 
@@ -771,7 +864,7 @@ describe('Background approvals survive ordinary follow-ups and supplement steers
       registerForegroundPermissionIsland(sessionId, newerIsland);
 
       const helperApproval = capturedPermissions[0]({
-        type: 'command', tool: 'Bash', sessionId, agentId: 'helper-late', runId: 'run-late',
+        type: 'command', tool: 'Bash', sessionId, ...subAgent(sessionId, 'helper-late'),
         forceConfirm: true, details: { command: 'rm 旧草稿1.md' },
       });
       await waitForCondition(() => listForegroundPermissionRequests().length === 1);
@@ -826,7 +919,7 @@ describe('Background approvals survive ordinary follow-ups and supplement steers
     mockRun
       .mockImplementationOnce(async () => {
         helperApproval = capturedPermissions[0]({
-          type: 'command', tool: 'Bash', sessionId, agentId: 'helper-stop', runId: 'run-stop',
+          type: 'command', tool: 'Bash', sessionId, ...subAgent(sessionId, 'helper-stop'),
           forceConfirm: true, details: { command: 'rm helper.md' },
         }).then((res) => { if (res.approved) helperExecuted = true; return res; });
       })

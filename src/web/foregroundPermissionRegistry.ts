@@ -59,11 +59,11 @@ export function registerForegroundPermissionIsland(
   sessionId: string,
   island: OrchestratorPermissionIsland,
 ): void {
-  // 同会话新 run 注册时，只解除上一座岛里前台轮次的过期请求（skipBackgroundLanes），
-  // 仍挂着后台 lane 审批的旧岛保留在 retained 里，直到它的最后一条请求结算或用户显式 Stop/改向。
+  // 同会话新 run 注册时，只解除上一座岛里主对话自己的过期请求（keepBackgroundHelpers），
+  // 仍挂着后台助手审批的旧岛保留在 retained 里，直到它的最后一条请求结算或用户显式 Stop/改向。
   const previous = sessionIslands.get(sessionId)?.active;
   const older = previous === island ? undefined : previous;
-  older?.drainPendingPermissions('deny', { skipBackgroundLanes: true });
+  older?.drainPendingPermissions('deny', { keepBackgroundHelpers: true });
   // drain 会同步发收卡事件，已收线的旧岛可能借此注销自己并删掉整条记录：解除完再取记录，
   // 否则新岛会挂在一条已不在表里的记录上，这一轮的卡全都点不到。
   const entry = getOrCreateSessionIslands(sessionId);
@@ -95,7 +95,7 @@ export function unregisterForegroundPermissionIsland(
 
 export function supersedeForegroundInteractiveApprovals(
   sessionId: string,
-  options?: { skipBackgroundLanes?: boolean },
+  options?: { keepBackgroundHelpers?: boolean },
 ): void {
   for (const island of allIslandsForSession(sessionId)) {
     island.supersedeInteractivePendingApprovals(options);

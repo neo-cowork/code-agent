@@ -233,7 +233,7 @@ export class AgentOrchestrator {
     // 否则上一轮被权限 Promise 卡住的 agentLoop 会冻结到 60s 超时（确认死锁）。
     // 后台助手还在等的卡不因普通消息或补充而收回；改向起的这一轮、后台任务自己的 orchestrator 照旧整岛解除。
     const drainAll = this.backgroundTaskId || (!isSupplement(messageMetadata) && isSteerStartedTurn(this.sessionId, clientMessageId));
-    this.permissions.drainPendingPermissions('deny', drainAll ? undefined : { skipBackgroundLanes: true });
+    this.permissions.drainPendingPermissions('deny', drainAll ? undefined : { keepBackgroundHelpers: true });
 
     const settings = this.configService.getSettings();
     const sessionManager = getSessionManager();
@@ -436,7 +436,7 @@ export class AgentOrchestrator {
     if (this.agentLoop) {
       try {
         beginSteerSupersede(sessionId, clientMessageId, this.backgroundTaskId && messageMetadata?.relayedInput ? { preserveExisting: true } : undefined);
-        this.permissions.supersedeInteractivePendingApprovals({ skipBackgroundLanes: !this.backgroundTaskId && isSupplement(messageMetadata) });
+        this.permissions.supersedeInteractivePendingApprovals({ keepBackgroundHelpers: !this.backgroundTaskId && isSupplement(messageMetadata) });
         if (sessionId && !this.backgroundTaskId && !isSupplement(messageMetadata)) (await import('../task/TaskManager')).getTaskManager().supersedeBackgroundApprovalsForSteer(sessionId);
         const outcome = await steerOrQueue(this.agentLoop, {
           sessionId, content: effectiveMessage, displayContent: newMessage, clientMessageId, attachments: attachments as MessageAttachment[] | undefined, metadata: messageMetadata, expectedTurnId,
@@ -444,7 +444,7 @@ export class AgentOrchestrator {
         while (this.pendingSteerMessages.length > 0) {
           const queued = this.pendingSteerMessages.shift()!;
           beginSteerSupersede(sessionId, queued.clientMessageId, this.backgroundTaskId && queued.messageMetadata?.relayedInput ? { preserveExisting: true } : undefined);
-          this.permissions.supersedeInteractivePendingApprovals({ skipBackgroundLanes: !this.backgroundTaskId && isSupplement(queued.messageMetadata) });
+          this.permissions.supersedeInteractivePendingApprovals({ keepBackgroundHelpers: !this.backgroundTaskId && isSupplement(queued.messageMetadata) });
           if (sessionId && !this.backgroundTaskId && !isSupplement(queued.messageMetadata)) (await import('../task/TaskManager')).getTaskManager().supersedeBackgroundApprovalsForSteer(sessionId);
           await steerOrQueue(this.agentLoop, {
             sessionId, content: queued.content, displayContent: queued.displayContent, clientMessageId: queued.clientMessageId, attachments: queued.attachments, metadata: queued.messageMetadata, expectedTurnId: queued.expectedTurnId,
