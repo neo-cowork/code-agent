@@ -132,8 +132,8 @@ describe('env-assist grant button follows real bridge reachability', () => {
     const restarted = await startFakeBridge({ port: initial.port });
     actions.push(await cardActionKind(publish));
     expect(actions[2]).toBe('request_grant');
-    expect(initial.requests).toEqual([`POST ${PROBE_PATH}`]);
-    expect(restarted.requests).toEqual([`POST ${PROBE_PATH}`]);
+    expect(initial.requests).toEqual([`POST ${PROBE_PATH}`, 'POST /v1/passive/calendar']);
+    expect(restarted.requests).toEqual([`POST ${PROBE_PATH}`, 'POST /v1/passive/calendar']);
     printEvidence('stop-restart', { actions, stoppedWarns, initialRequests: initial.requests, restartedRequests: restarted.requests });
   }, 15000);
 
