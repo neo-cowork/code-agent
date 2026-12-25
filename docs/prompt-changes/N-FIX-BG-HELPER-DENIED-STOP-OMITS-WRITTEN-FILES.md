@@ -13,3 +13,5 @@ A preserved branch requires a merge. A denied step can be reported even when the
 When background work fails or is cancelled after a click, key press or typing went through, the parent is now told to say that the action was already sent and its result is unconfirmed, to ask the user to check the target window or page first, and only then to offer to continue. This applies to delegated tasks (the executed-action note in the result text) and to background helpers (`executed_actions` and `executed_actions_note` in the notification).
 
 The stop note shown in the chat follows the same order. Runs that sent nothing, or only scrolled or opened an app, keep their previous wording, as do denied steps and written files.
+
+The wake turn for such a failure no longer offers `wake_noop`, because that call hides the whole turn and with it the warning. Other wake turns are unchanged.

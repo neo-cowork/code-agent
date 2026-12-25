@@ -123,6 +123,8 @@ import { SessionCommandCenter, type SessionCommandTask } from '../../../../src/h
 import { createForegroundWake } from '../../../../src/host/services/commandCenter/foregroundWake';
 vi.mock('../../../../src/host/services/commandCenter/sessionTaskResultLocale', () => ({ resolveSessionTaskResultLocale: () => h.locale }));
 
+interface WakeOptions { allowedToolNames: string[]; turnSystemContext: string[] }
+
 describe('ExecutedTaskActionsTracker', () => {
   it('captures mutating desktop and browser actions without leaking secrets or bare printable keys', () => {
     const tracker = new ExecutedTaskActionsTracker();
@@ -250,6 +252,7 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
     expect(note).not.toContain('让它重试');
 
     const prompts: string[] = [];
+    const wakeOptions: WakeOptions[] = [];
     const wake = createForegroundWake({
       getTaskManager: () => ({
         getSessionState: () => ({ status: 'idle' }),
@@ -258,7 +261,7 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
         getOrCreateCurrentOrchestrator: () => ({
           isProcessing: () => false,
           getMessages: () => [],
-          sendMessage: async (prompt: string) => { prompts.push(prompt); },
+          sendMessage: async (prompt: string, _attachments: unknown, options: WakeOptions) => { prompts.push(prompt); wakeOptions.push(options); },
         }),
         setSessionContext: () => undefined,
         deliverForegroundReply: async () => undefined,
@@ -289,6 +292,14 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
     expect(prompts[0]).toContain('这些操作已经发出、结果还没有确认');
     expect(ask).toBeGreaterThan(-1);
     expect(prompts[0].indexOf('才可以提出继续')).toBeGreaterThan(ask);
+    // wake_noop hides the whole turn, so this report must not be able to end with it.
+    expect(wakeOptions[0].allowedToolNames).toContain('task_status');
+    expect(wakeOptions[0].allowedToolNames).not.toContain('wake_noop');
+    expect(wakeOptions[0].turnSystemContext.join('\n')).not.toContain('wake_noop');
+    // Nothing sent: the parent may still decide there is nothing worth saying.
+    await wake({ ...task, id: 'nothing-sent', executedActions: undefined, sentActions: undefined }, 'failed');
+    expect(wakeOptions[1].allowedToolNames).toContain('wake_noop');
+    expect(wakeOptions[1].turnSystemContext.join('\n')).toContain('只调用 wake_noop');
   });
 
   it('does not record a denied press_key that never executed', async () => {
@@ -334,6 +345,7 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
     expect(task.resultText).not.toContain('DO-NOT-LEAK-PASSWORD');
 
     const prompts: string[] = [];
+    const wakeOptions: WakeOptions[] = [];
     const wake = createForegroundWake({
       getTaskManager: () => ({
         getSessionState: () => ({ status: 'idle' }),
@@ -342,7 +354,7 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
         getOrCreateCurrentOrchestrator: () => ({
           isProcessing: () => false,
           getMessages: () => [],
-          sendMessage: async (prompt: string) => { prompts.push(prompt); },
+          sendMessage: async (prompt: string, _attachments: unknown, options: WakeOptions) => { prompts.push(prompt); wakeOptions.push(options); },
         }),
         setSessionContext: () => undefined,
         deliverForegroundReply: async () => undefined,

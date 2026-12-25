@@ -342,7 +342,7 @@ export class ExecutedTaskActionsTracker {
   }
 
   applyOnSettle(
-    task: { id: string; executedActions?: string[] },
+    task: { id: string; executedActions?: string[]; sentActions?: true },
     status: 'completed' | 'failed' | 'cancelled',
     detail: string | undefined,
     modelNote: string | undefined,
@@ -351,6 +351,7 @@ export class ExecutedTaskActionsTracker {
     const actions = this.take(task.id);
     if ((status !== 'failed' && status !== 'cancelled') || !actions?.length) return modelNote;
     task.executedActions = formatExecutedTaskActions(actions, locale);
+    if (selectSentActions(actions, locale)) task.sentActions = true;
     return [modelNote ?? detail, formatExecutedTaskActionsNote(actions, locale)].filter(Boolean).join('\n');
   }
 }
