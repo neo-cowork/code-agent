@@ -15,6 +15,7 @@ import { saveCanvasDoc } from './designCanvasPersistence';
 import { groupKey } from './variantSpine';
 import { resolveDesignDir, readWorkspaceBinaryAsBlobUrl } from './designFiles';
 import { nextVariantNodeId } from './useDesignCanvasGeneration';
+import { AGENT_CANVAS_REPLIES_MODEL } from '../../i18n/designModelText';
 
 /**
  * 抽视频首帧当封面（JPEG data URL，缩到 maxWidth）。失败返回 null（封面是增强，不阻塞落节点）。
@@ -95,7 +96,7 @@ export async function generateVideoToCanvas(
     let runDir = useDesignCanvasStore.getState().runDir;
     if (!runDir) {
       const baseDir = await resolveDesignDir();
-      if (!baseDir) return { ok: false, error: '无法解析设计目录' };
+      if (!baseDir) return { ok: false, error: AGENT_CANVAS_REPLIES_MODEL.videoResolveDirFailed };
       runDir = `${baseDir.replace(/\/+$/, '')}/run-${Date.now()}`;
       try {
         await window.domainAPI?.invoke(IPC_DOMAINS.WORKSPACE, 'createFolder', { dirPath: runDir });
@@ -126,12 +127,12 @@ export async function generateVideoToCanvas(
       });
       if (!res?.success) {
         useDesignCanvasStore.getState().setGenerating(false);
-        return { ok: false, error: res?.error?.message || '出视频失败' };
+        return { ok: false, error: res?.error?.message || AGENT_CANVAS_REPLIES_MODEL.videoFailed };
       }
       // 画布期间被切到别的 run 则丢弃回灌（与表单态一致）。
       if (useDesignCanvasStore.getState().runDir !== runDir) {
         useDesignCanvasStore.getState().setGenerating(false);
-        return { ok: false, error: '画布已切换，已放弃落地' };
+        return { ok: false, error: AGENT_CANVAS_REPLIES_MODEL.videoCanvasSwitched };
       }
 
       // 抽首帧当封面（增强，失败不阻塞）：blob URL 喂 <video> → canvas → JPEG data URL，
@@ -182,9 +183,9 @@ export async function generateVideoToCanvas(
       };
     } catch (e) {
       useDesignCanvasStore.getState().setGenerating(false);
-      return { ok: false, error: e instanceof Error ? e.message : '出视频失败' };
+      return { ok: false, error: e instanceof Error ? e.message : AGENT_CANVAS_REPLIES_MODEL.videoFailed };
     }
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : '出视频失败' };
+    return { ok: false, error: e instanceof Error ? e.message : AGENT_CANVAS_REPLIES_MODEL.videoFailed };
   }
 }

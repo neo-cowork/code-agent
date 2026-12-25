@@ -20,6 +20,7 @@ import { isDesignCanvasActiveForSession } from '../../components/design/designCa
 import { buildCanvasSnapshot } from '../../components/design/buildCanvasSnapshot';
 import { isReferenceNode, isVideoNode, type CanvasNode } from '../../components/design/designCanvasTypes';
 import { useSessionStore } from '../../stores/sessionStore';
+import { AGENT_DESIGN_REMINDER_MODEL } from '../../i18n/designModelText';
 
 /**
  * Direct routing 目前不走 AppService 的 turnSystemContext，所以仍需要把 brief
@@ -28,12 +29,10 @@ import { useSessionStore } from '../../stores/sessionStore';
 function formatDesignBriefReminder(brief: DesignBrief): string {
   const lines = [
     '<system-reminder kind="design-brief-json">',
-    '当前会话已锁定 design brief，按此结构化 JSON 直接出 artifact。',
+    AGENT_DESIGN_REMINDER_MODEL.designBriefIntro,
   ];
   if (brief.referenceScreenshot) {
-    lines.push(
-      '用户选择「匹配参考截图」模式：请查看用户在本轮附带的参考截图，从图中提取配色/字体/版式/间距并尽力复刻，而不是套用预设方向。',
-    );
+    lines.push(AGENT_DESIGN_REMINDER_MODEL.referenceScreenshotHint);
   }
   lines.push(JSON.stringify(brief, null, 2), '</system-reminder>');
   return lines.join('\n');
@@ -50,7 +49,7 @@ function formatDesignAcceptanceContractReminder(contract: DesignAcceptanceContra
   if (!payload) return null;
   return [
     '<system-reminder kind="design-acceptance-contract-json">',
-    '当前 turn 携带验收/约束契约：这是给 agent 收敛产物的隐藏意图，用于自检、QA 修复和 handoff，不要把它当成给用户看的开发规格。',
+    AGENT_DESIGN_REMINDER_MODEL.acceptanceContractIntro,
     payload,
     '</system-reminder>',
   ].join('\n');

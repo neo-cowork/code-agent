@@ -26,6 +26,7 @@ import { openSurfaceForArtifact } from '../../services/surfaceIntentDispatcher';
 import { splitCanvasProposalOps, type CanvasApprovalReason } from './canvasProposalApproval';
 import { useI18n } from '../../hooks/useI18n';
 import { interpolatePlural } from '../../i18n/interpolate';
+import { AGENT_CANVAS_REPLIES_MODEL } from '../../i18n/designModelText';
 import { generateMessageId } from '@shared/utils/id';
 
 function makeGenId(): (kind: string, index: number) => string {
@@ -102,7 +103,11 @@ export function useCanvasProposalReview(): CanvasProposalReview {
         } else if (useDesignCanvasStore.getState().ownerSessionId !== request.sessionId) {
           // 画布属另一会话（或无主但非当前会话）→ 拒绝并解阻 agent（H2-R2 跨会话隔离）。
           // 防会话 B 的 agent 改/烧钱出图到会话 A 的画布，或背景会话抢当前画布。
-          void controllerDeps().respond({ requestId: request.requestId, verdict: 'reject', feedback: '画布当前不属于该会话，提议被隔离拒绝' });
+          void controllerDeps().respond({
+            requestId: request.requestId,
+            verdict: 'reject',
+            feedback: AGENT_CANVAS_REPLIES_MODEL.proposalSessionMismatch,
+          });
           return;
         }
       }
@@ -201,7 +206,11 @@ export function useCanvasProposalReview(): CanvasProposalReview {
             });
           }
         } catch {
-          await deps.respond({ requestId: request.requestId, verdict: 'reject', feedback: '画布免批落地失败' });
+          await deps.respond({
+            requestId: request.requestId,
+            verdict: 'reject',
+            feedback: AGENT_CANVAS_REPLIES_MODEL.proposalDirectApplyFailed,
+          });
         } finally {
           useCanvasProposalStore.getState().setApplying(null);
         }

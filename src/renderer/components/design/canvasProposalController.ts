@@ -2,6 +2,7 @@
 import type { CanvasOpProposal, CanvasProposalDecision, ProposeGenerateImageOp } from '../../../shared/contract/canvasProposal';
 import { normalizeProposal, isGenerateOp } from '../../../shared/contract/canvasProposal';
 import type { ProposalApplyResult, ProposalApplyOpts } from './applyCanvasProposal';
+import { AGENT_CANVAS_REPLIES_MODEL } from '../../i18n/designModelText';
 
 export interface ProposalControllerDeps {
   /** store.applyProposalBatch（D3-B 整批单次快照，仅 Layer1 op）。 */
@@ -128,7 +129,13 @@ export async function applyProposal(
     // 兜底：Phase A 同步抛错等未应答情形才补发 reject 让 agent 解阻（R3 LOW-1：已应答则不补，
     // 否则画布改动已落地却补 reject 会与 agent 认知 desync）。best-effort，respond 再失败也吞掉。
     if (!responded) {
-      try { await deps.respond({ requestId: proposal.requestId, verdict: 'reject', feedback: '画布应用内部错误' }); } catch { /* ignore */ }
+      try {
+        await deps.respond({
+          requestId: proposal.requestId,
+          verdict: 'reject',
+          feedback: AGENT_CANVAS_REPLIES_MODEL.proposalApplyInternalError,
+        });
+      } catch { /* ignore */ }
     }
     throw err instanceof Error ? err : new Error(String(err));
   }
