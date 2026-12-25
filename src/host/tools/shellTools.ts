@@ -10,6 +10,74 @@ const unescapeWords = (text: string): string => unescape(text.replace(/\\([\\"']
 
 const splitLines = (text: string): string[] => text.split(/(?<=\n)/);
 
+/** Options of `xargs` without a value, then one that takes the rest of the word or the next one, or only the rest. */
+const XARGS_OPTIONS = /^-([0oprtx]*)(?:([EIJLnPRSsad])([\s\S]*)|([iel])(.*))?$/;
+const ITEM_PIECE = /'([^'\n]*)'|"([^"\n]*)"|\\([\s\S])|([^ \t\n'"\\]+)|([ \t]*\n)|([ \t]+)|[\s\S]/g;
+
+/** What `xargs` was told: what ends an item, how many go together, and which word they are put in place of. */
+interface ItemRules { ends?: string; stop?: string; words: number; lines: number; hole?: string; isList: boolean }
+
+export function readItemRules(args: string[]): { rules: ItemRules; command: string[] } {
+  const rules: ItemRules = { words: Infinity, lines: Infinity, isList: false };
+  const count = (text: string) => Math.max(1, Math.floor(Number(text)) || Infinity);
+  let at = 0;
+  for (; /^-./.test(args[at] ?? ''); at += 1) {
+    if (args[at] === '--null') rules.ends = '\0';
+    if (args[at].startsWith('--')) continue;
+    const [, plain = '', letter = '', rest = '', optional, own] = XARGS_OPTIONS.exec(args[at]) ?? [];
+    const value = letter ? rest || (args[at += 1] ?? '') : '';
+    if (plain.includes('0')) rules.ends = '\0';
+    if (letter === 'd') rules.ends = unescape(value);
+    else if (letter === 'E') rules.stop = value || undefined;
+    else if (letter === 'n') rules.words = count(value);
+    else if (letter === 'L') rules.lines = count(value);
+    else if (letter === 'I' || letter === 'J') Object.assign(rules, { hole: value, isList: letter === 'J' });
+    else if (optional === 'i') Object.assign(rules, { hole: own || '{}', isList: false });
+  }
+  return { rules, command: args.slice(at) };
+}
+
+/** The items as `xargs` reads them: `undefined` ends a line, `null` the text. It takes off quotes and backslashes, unless it was told what ends an item. */
+function* readItems(text: string, { ends, stop, hole, isList }: ItemRules): Generator<string | undefined | null> {
+  const isFilled = hole !== undefined && !isList;
+  if (ends !== undefined) {
+    const items = text.split(ends);
+    for (const [index, item] of items.entries()) if (item || (isFilled && index < items.length - 1)) yield* [item, undefined];
+    yield null;
+    return;
+  }
+  let word: string | undefined;
+  for (const [piece, single, double, escaped, plain, line, blank] of text.matchAll(ITEM_PIECE)) {
+    const part = single ?? double ?? escaped ?? plain;
+    if (part !== undefined) word = `${word ?? ''}${part}`;
+    else if (line === undefined && blank === undefined) return; // A quote that its line does not end: nothing more is started.
+    else {
+      if (word !== undefined && word === stop) break;
+      if (word !== undefined) yield word;
+      word = undefined;
+      // Behind a blank a line goes on in the next one. With `-I` it does not, and a line of blanks is an empty item.
+      if (line !== undefined && piece !== '\n' && isFilled) yield '';
+      if (line !== undefined && (piece === '\n' || isFilled)) yield undefined;
+    }
+  }
+  yield* word === undefined || word === stop ? [null] : [word, null];
+}
+
+/** The items for each command that `xargs` starts. With `-I` those of one line become one. */
+export function* itemGroups(text: string, rules: ItemRules): Generator<string[]> {
+  const isFilled = rules.hole !== undefined && !rules.isList;
+  let group: string[] = [];
+  let lines = 0;
+  for (const item of readItems(text, rules)) {
+    if (item || (item === '' && (!isFilled || group.length === 0))) group.push(item);
+    else if (group.length > 0) lines += 1;
+    if (item !== null && group.length < rules.words && lines < (isFilled ? 1 : rules.lines)) continue;
+    if (group.length > 0) yield isFilled ? [group.join(' ')] : group;
+    group = [];
+    lines = 0;
+  }
+}
+
 // ---------------------------------------------------------------------------
 // Patterns
 // ---------------------------------------------------------------------------

@@ -227,6 +227,15 @@ describe('ToolExecutor and scripts for a refused Mail, Calendar or Reminders', (
       ['words given to the script', [`osascript - "${addressed}" "${text}" <<'EOF'`, 'on run argv',
         '  tell application (item 1 of argv) to make new note with properties {name:item 2 of argv}', 'end run', 'EOF'].join('\n')],
       ['a variable that gets a new value', `osascript -e 'set a to "${text}"' -e 'display dialog a' -e 'set a to "${addressed}"' -e 'tell application a to activate'`],
+      ['a field of a Python class', ["python3 - <<'E'", 'import subprocess', 'class Job:', `    app = "${addressed}"`, `    label = "${text}"`, '    def go(self):',
+        `        subprocess.run(["osascript", "-e", f'tell application "{self.app}" to activate'])`, 'Job().go()', 'E'].join('\n')],
+      ['a field of a Python dataclass', ["python3 - <<'E'", 'import subprocess', 'from dataclasses import dataclass', '@dataclass', 'class Job:', `    app: str = "${addressed}"`,
+        `    label: str = "${text}"`, '    def go(self):', `        subprocess.run(["osascript", "-e", 'quit app "%s"' % self.app])`, 'Job().go()', 'E'].join('\n')],
+      ['a field of a Node class', ["node - <<'E'", `class Job { app = "${addressed}"; label = "${text}"; go() { require("child_process").execFileSync("osascript", ["-e", "quit app " + JSON.stringify(this.app)]); } }`,
+        'new Job().go();', 'E'].join('\n')],
+      ['a field of a Node object', ["node - <<'E'", `const job = { app: "${addressed}", label: "${text}", go() { require("child_process").execFileSync("osascript", ["-e", "quit app " + JSON.stringify(this.app)]); } };`,
+        'job.go();', 'E'].join('\n')],
+      ['an item that xargs takes quotes off', `echo 'tell application \\"${addressed}\\" to activate' | xargs -I{} osascript -e '{}'; echo '${text}'`],
     ];
     it.each(oneOfTwo('Notes', 'Reminders'))('asks once for a Notes script that only mentions Reminders in %s', async (_form, command) => {
       Object.assign(bridge, { mail: -1743, reminders: -1743, calendar: 2 });

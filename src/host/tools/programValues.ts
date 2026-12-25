@@ -1,5 +1,7 @@
 // Follows values in Python, Node, Ruby, Perl and Swift code that was rewritten in JavaScript syntax. A value the text does
 // not settle becomes a mark: a script with an unknown title still shows its app, and an unknown path is still the same path.
+import { ProgramObjects, SELF } from './programObjects';
+import type { ProgramLanguage } from './programSyntax';
 import { type Block, contentOf, isInBrackets, quoteWord, READS, READS_FROM, ScriptValues, split, type Value } from './scriptValues';
 
 interface Argument { label?: string; value: Value }
@@ -35,8 +37,9 @@ const MAX_COMMANDS = 20;
 const MAX_CALLS = 20;
 const MAX_WAYS = 40;
 const MAX_SOURCES = 200;
+const MAX_PATH = 3;
 // Calls whose result says the same as their first argument, or is the path they were given.
-const PASSES_ON = /^(?:str|String|list|tuple|sorted|Array|dedent|cleandoc|split|raw|from|Path|PurePath|Pathname|URL|open|openSync|createWriteStream|expanduser|abspath|realpath|expand_path|fsencode|Data)$/;
+const PASSES_ON = /^(?:str|String|list|tuple|sorted|Array|dedent|cleandoc|split|raw|from|Path|PurePath|Pathname|URL|open|openSync|createWriteStream|freeze|seal|structuredClone|copy|deepcopy|expanduser|abspath|realpath|expand_path|fsencode|Data)$/;
 const QUOTES = /^(?:quote|escape|shellescape|shelljoin)$/;
 const WRITES_JSON = /^(?:stringify|dumps)$/;
 const PATH_MODULE = /(?:^|\.)path$|^posixpath$|^File$/;
@@ -47,6 +50,12 @@ const BEFORE_KEY = /(?:[\w$)\]] ?\[|(?:\. ?(?:get|fetch)|\bgetenv) ?\() ?$/;
 /** What a process or a file is read or written through is the same thing under another name. */
 const HANDLE = /^(?:std(?:in|out|err)|buffer|raw|fileHandleFor\w+)$/;
 const STANDARD_INPUT = /(?:^|[.$])(?:stdin|STDIN)$/;
+/** A class, or something made of it: which one is meant. */
+const OBJECT = /^\{object (\d+)\}$/;
+const FIELD_SET = /(?<![\w.$\])])([\w$]+)(?: ?\. ?([\w$]+)| ?\[ ?"(\d+)" ?\]) ?=(?![=>]) ?/g;
+const FIELD_GIVEN = /(?:(?<![\w.$\])])([\w$]+)\. ?set ?\(|\bsetattr ?\( ?([\w$]+) ?,) ?"(\d+)" ?, ?/g;
+const FIELDS_JOINED = /(?:(?<![\w.$\])])([\w$]+)\. ?(?:update|merge) ?\(|\bObject\. ?assign ?\( ?([\w$]+) ?,)/g;
+const NOTHING = /^(?:None|null|undefined|nil)?$/;
 const PERL_FILE_MODE = /^[<>+|-]*(?::.*)?$/s;
 
 /** Below zero when the first one comes first. */
@@ -68,9 +77,96 @@ function openingBracket(text: string): number {
 export class ProgramValues extends ScriptValues {
   private readonly marks = new Map<string, string>();
   private readonly sources = new Map<string, Value>();
+  /** The fields that lead from something unknown to an unknown field of it. */
+  private readonly paths = new Map<string, string[]>();
+  private readonly objects: ProgramObjects;
+  /** Fields that are set through the name of a record or object: `job.app = "Mail"`. */
+  private readonly fieldsSet = new Map<string, Array<{ owner: string; at: number; value: Value }>>();
+  /** The blocks in which each field of `self` is set. */
+  private readonly setIn = new Map<string, { count: number; blocks: Set<unknown> }>();
+  private readonly joinedOwners = new Set<string>();
+  /** Records whose fields an object takes over: `Object.assign(this, options)`. */
+  private readonly takenOver: Value[] = [];
+  private readonly fieldValues = new Map<string, Value[]>();
+  private readonly isPerl: boolean;
 
-  constructor(code: string, strings: string[], private readonly isPerl: boolean) {
-    super(code, strings, 'program');
+  constructor(code: string, strings: string[], private readonly language: ProgramLanguage) {
+    const objects = new ProgramObjects(language === 'perl' || language === 'swift' ? '' : code);
+    super(code, strings, 'program', [], objects);
+    this.objects = objects;
+    this.isPerl = language === 'perl';
+    const { steps } = this;
+    this.hideClassFields();
+    this.readOuterNames();
+    this.readFieldsSet();
+    this.steps = steps;
+  }
+
+  /** What a class sets has a name only in the class. */
+  private hideClassFields(): void {
+    const places = new Map<string, Set<number>>();
+    for (const { name, at } of this.objects.classFields()) places.set(name, (places.get(name) ?? new Set()).add(at));
+    for (const [name, hidden] of places) {
+      const others = (this.assigned.get(name) ?? []).filter(({ at }) => !hidden.has(at));
+      if (others.length > 0) this.assigned.set(name, others);
+      else this.assigned.delete(name);
+    }
+  }
+
+  /** A function can set a name of the code around it. That happens where it is called. */
+  private readOuterNames(): void {
+    const { code } = this;
+    const shared = new Map<Block, Set<string>>();
+    for (const { 1: names, index } of code.matchAll(/\b(?:global|nonlocal) ([\w, ]{1,200})/g)) {
+      const block = this.handlerAt(index);
+      if (block) shared.set(block, new Set([...shared.get(block) ?? [], ...names.split(',').map((name) => name.trim())]));
+    }
+    const named = new Set([...this.handlers.values()].flat().map(({ block }) => block));
+    for (const [name, list] of this.assigned) {
+      if (name.startsWith('self_')) continue;
+      const owners = new Set(list.filter(({ at }) => at === this.handlerAt(at)?.start || /\b(?:const|let|var|my) $/.test(code.slice(Math.max(0, at - 6), at))).map(({ at }) => this.handlerAt(at)));
+      const isOuter = (block: Block) => (this.language === 'python' ? shared.get(block)?.has(name) : !owners.has(block) && !(this.language === 'ruby' && named.has(block)));
+      let count = 0;
+      for (const { at, value, adds, isLoose } of list) {
+        const block = this.handlerAt(at);
+        if (!block || !isOuter(block)) continue;
+        for (const call of block.calls) if ((count += 1) < MAX_SOURCES) list.push({ at: call, value, adds, isLoose: isLoose || this.blockAt(at) !== block });
+      }
+      if (count > 0) list.sort((a, b) => b.at - a.at);
+    }
+  }
+
+  /** `job.app = "Mail"` sets the name `job.app`. */
+  private readFieldsSet(): void {
+    const { code } = this;
+    const set = (owner: string, key: string, at: number, value: Value) => {
+      this.assign(SELF.test(owner) ? `self_${key}` : `${owner}.${key}`, at, value);
+      const known = this.fieldsSet.get(key);
+      if (known) known.push({ owner, at, value });
+      else this.fieldsSet.set(key, [{ owner, at, value }]);
+    };
+    const literal = (index: string) => this.text(`"${index}"`) ?? '';
+    for (const { 0: whole, 1: owner, 2: name, 3: index, index: at } of code.matchAll(FIELD_SET)) {
+      set(owner, name ?? literal(index), at, { code: this.expressionAt(at + whole.length), at });
+    }
+    for (const { 0: whole, 1: first, 2: second, 3: index, index: at } of code.matchAll(FIELD_GIVEN)) set(first ?? second, literal(index), at, { code: this.expressionAt(at + whole.length), at });
+    for (const { 0: whole, 1: first, 2: second, index: at } of code.matchAll(FIELDS_JOINED)) {
+      for (const { label, value } of this.argumentsAt(at + whole.indexOf('('))) {
+        if (!label && !SELF.test(value.code) && SELF.test(first ?? second)) this.takenOver.push(value);
+        for (const field of label ? [{ key: label, value }] : this.fields(value)) set(first ?? second, field.key, at, field.value);
+      }
+    }
+  }
+
+  /** What sets `job` sets the name `job.app` too. */
+  private joinOwner(name: string, owner: string, key: string): void {
+    const own = this.assigned.get(name);
+    if (!own || this.joinedOwners.has(name)) return;
+    this.joinedOwners.add(name);
+    const known = (this.assigned.get(owner) ?? []).filter(({ adds }) => !adds);
+    this.steps -= known.length >> 4;
+    for (const { at, value, isLoose } of known) own.push({ at, value: value.code || value.parts || value.list ? { code: '', at: value.at, parts: [value], item: { key } } : value, adds: false, isLoose });
+    own.sort((first, second) => second.at - first.at);
   }
 
   /** Where the bracket that opens here closes. */
@@ -134,11 +230,21 @@ export class ProgramValues extends ScriptValues {
 
   /** Follows values as they are on one way through the program, or on any. */
   along<T>(way: Way | undefined, read: () => T): T {
-    const before = this.chosen;
+    const { chosen: before, followed } = this;
+    this.followed = new Map();
     this.chosen = new Map((way?.turns ?? []).flatMap(({ block, chosen }) => (chosen === undefined ? [] : [[block, chosen] as const])));
     const result = read();
     this.chosen = before;
+    this.followed = followed;
     return result;
+  }
+
+  /** Reads one call with half of the work that is left, so that one that takes long does not hide the others. */
+  portion(read: () => void): void {
+    const kept = this.steps >> 1;
+    this.steps -= kept;
+    read();
+    this.steps += kept; // What it took beyond its half is missing from the rest.
   }
 
   /** Does everything at the later positions run after this, with no branch or loop that could leave it out? */
@@ -226,6 +332,14 @@ export class ProgramValues extends ScriptValues {
       for (const { 0: name, index } of code.matchAll(/"\d+"|[A-Za-z_$][\w$]*/g)) {
         const text = this.text(name);
         const source = text === undefined ? undefined : this.sources.get(text);
+        // Of an object only the field counts that is read.
+        const [, field] = text === undefined && !this.isOutside(name) ? /^\. ?([\w$]+)(?![\w$]| ?\()/.exec(code.slice(index + name.length, index + name.length + 100)) ?? [] : [];
+        const values = field && !seen.has(`${at} ${name}.${field}`) ? this.fieldAt(name, field, at, 0) : [];
+        if (values.length > 0) {
+          seen.add(`${at} ${name}.${field}`);
+          for (const value of values) look(value);
+          continue;
+        }
         if (text !== undefined && !source) for (const one of [text, ...[...text.matchAll(READS_FROM)].map(([, file]) => file)]) found.add(one);
         if (text !== undefined && BEFORE_KEY.test(code.slice(Math.max(0, index - 20), index))) keys.add(text);
         const key = `${at} ${name}`;
@@ -245,26 +359,89 @@ export class ProgramValues extends ScriptValues {
   }
 
   private returnsOf(name: string): Value[] {
-    const handler = this.handlers.get(name);
-    return handler ? this.returns(handler) : [];
+    return this.each(this.handlersOf(name, 0, ''), (handler) => this.returns(handler));
   }
 
-  protected override pick(list: Value, item: NonNullable<Value['item']>): Value[] {
-    if (typeof item === 'object') return this.field([list], item.key, 0);
+  protected override pick(list: Value, item: NonNullable<Value['item']>, depth = 0): Value[] {
+    if (typeof item === 'object') return this.field([list], item.key, depth + 1);
     if (this.text(list.code) !== undefined) return [list]; // The lines of a text, or a part of something unknown.
     return list.code.startsWith('{') ? this.fields(list).map(({ value }) => value) : super.pick(list, item);
   }
 
   protected override reaching(name: string, at: number, depth: number): Value[] {
+    const own = this.objects.at(at);
     // A field of an object is set in one method and read in another.
-    if (name.startsWith('self_')) return (this.assigned.get(name) ?? []).map(({ value }) => value);
-    return super.reaching(name, at, depth);
+    if (name.startsWith('self_')) return this.valuesOf(own, name.slice('self_'.length));
+    if (own < 0 || !this.objects.name(own)) return super.reaching(name, at, depth);
+    // In the class itself its fields are plain names, for Ruby in its methods too.
+    const isRuby = this.language === 'ruby';
+    const field = isRuby || this.objects.at(this.handlerAt(at)?.start ?? 0) !== own ? this.objects.field(own, name, isRuby ? undefined : at) : undefined;
+    if (field && field.at !== at) return [field];
+    const found = super.reaching(name, at, depth);
+    return found.length > 0 || !isRuby ? found : this.valuesOf(own, name);
+  }
+
+  /** The values a field can have in a class or object, whichever of its methods or names sets it. */
+  private valuesOf(index: number, key: string): Value[] {
+    const { objects } = this;
+    const place = `${index} ${key}`;
+    const known = this.fieldValues.get(place);
+    this.steps -= (known?.length ?? 0) >> 2;
+    if (known) return known;
+    const family = objects.family(index);
+    const isOwn = (at: number) => objects.family(objects.at(at)) === family;
+    const found = (this.assigned.get(`self_${key}`) ?? []).filter(({ at }) => isOwn(at)).map(({ value }) => value);
+    this.fieldValues.set(place, found);
+    if (this.isPerl) for (const { at, value } of this.assigned.get('self') ?? []) if (value.code.startsWith('{')) found.push({ code: '', at, parts: [value], item: { key } });
+    if (index < 0) return found;
+    for (const value of this.takenOver) if (isOwn(value.at)) found.push({ code: '', at: value.at, parts: [value], item: { key } });
+    for (const { owner, value } of this.fieldsSet.get(key) ?? []) if (objects.madeBy(owner).some((one) => objects.family(one) === family)) found.push(value);
+    const taken = new Set<number>();
+    for (const one of objects.relatives(index)) {
+      if ((this.steps -= 1) < 0) break;
+      const given = objects.isData(one) ? this.given(one, key) : undefined;
+      found.push(...given?.flatMap((value) => value ?? []) ?? []);
+      if (given && given.length > 0 && !given.includes(undefined)) continue; // The default is never used.
+      for (const from of objects.chain(one)) {
+        const value = objects.field(from, key);
+        if (this.isSetAtStart(from, key) || taken.has(from)) break;
+        if (value === undefined) continue;
+        taken.add(from);
+        if (!NOTHING.test(value.code)) found.push(value);
+        break;
+      }
+    }
+    // `@property def app(self)`, `get app()`: reading the field calls it.
+    for (const getter of found.length === 0 ? this.handlers.get(key) ?? [] : []) if (isOwn(getter.block.start)) found.push(...this.returns(getter));
+    return found;
+  }
+
+  /** Does the constructor always set the field? */
+  private isSetAtStart(index: number, key: string): boolean {
+    const makers = (this.handlers.get(this.objects.name(index) ?? '') ?? []).map(({ block }) => block);
+    const set = this.assigned.get(`self_${key}`);
+    if (makers.length === 0 || !set) return false;
+    let known = this.setIn.get(key);
+    if (known?.count !== set.length) this.setIn.set(key, known = { count: set.length, blocks: new Set(set.map(({ at }) => this.blockAt(at))) });
+    return makers.some((block) => known.blocks.has(block));
+  }
+
+  /** What each call of a constructor made of the fields gives for one of them. */
+  private given(index: number, key: string): Array<Value | undefined> {
+    const place = this.objects.fieldNames(index).indexOf(key);
+    return place < 0 ? [] : this.objects.callsOf(index).map((open) => {
+      const args = this.argumentsAt(open);
+      this.steps -= args.length;
+      return args.find(({ label }) => label === key)?.value ?? args.filter(({ label }) => !label)[place]?.value;
+    });
   }
 
   protected override rest(text: string, at: number, depth: number): Value[] {
     const next = (code: string, item?: Value['item']) => this.follow({ code, at, item }, depth + 1);
     const kept = (values: Value[]) => (values.length > 0 ? values : [this.unknown(text, at)]);
     if (/^[\w$]+$/.test(text)) {
+      const object = SELF.test(text) ? this.objects.at(at) : this.assigned.has(text) ? -1 : this.objects.classNamed(text) ?? -1;
+      if (object >= 0) return [{ code: `{object ${object}}`, at }];
       const reached = this.reaching(text, at, depth + 1).filter(({ code, parts, list }) => code || parts || list);
       return reached.length > 0 ? kept(this.each(reached, (value) => this.follow(value, depth + 1))) : [this.unknown(text, at, this.scopeAt(at))];
     }
@@ -280,16 +457,28 @@ export class ProgramValues extends ScriptValues {
     if (open > 0 && text.endsWith(']')) {
       const owner = text.slice(0, open).trim();
       const index = text.slice(open + 1, -1).trim();
-      if (this.isOutside(owner)) return [this.unknown(text, at, 0)];
       const key = this.text(index);
-      if (key !== undefined) return kept(this.field(next(owner), key, depth));
+      if (this.isOutside(owner) && !this.assigned.has(`${owner}.${key}`)) return [this.unknown(text, at, 0)];
+      if (key !== undefined) return kept(this.fieldAt(owner, key, at, depth));
       const [, from] = /^(\d+) ?(?::|\.\.)/.exec(index) ?? [];
       if (from !== undefined) return kept(this.from(next(owner), Number(from)));
       return kept(index.includes(':') ? next(owner) : next(owner, /^-?\d+$/.test(index) ? Number(index) : 'any'));
     }
     const field = /^(.+)\. ?([\w$]+)$/s.exec(text);
-    if (!field || this.isOutside(field[1])) return [this.unknown(text, at, 0)];
-    return kept(this.field(next(field[1]), field[2], depth));
+    if (!field || (this.isOutside(field[1]) && !this.assigned.has(`${field[1]}.${field[2]}`))) return [this.unknown(text, at, 0)];
+    return kept(this.fieldAt(field[1].trim(), field[2], at, depth));
+  }
+
+  /** `job.app`: what was set by that name, or else the field of what the name stands for. */
+  private fieldAt(owner: string, key: string, at: number, depth: number): Value[] {
+    const name = `${owner}.${key}`;
+    const isShared = owner.startsWith('self_');
+    if (!isShared) this.joinOwner(name, owner, key);
+    const set = this.assigned.has(name) ? this.each(this.reaching(name, at, depth + 1), (value) => this.follow(value, depth + 1)) : [];
+    if (set.length > 0 && !isShared) return set;
+    const found = [...set, ...this.field(this.follow({ code: owner, at }, depth + 1), key, depth)];
+    // `{ get app() { ... } }`
+    return found.length > 0 ? found : this.each(this.objects.madeBy(owner), (one) => this.each(this.valuesOf(one, key), (value) => this.follow(value, depth + 1)));
   }
 
   /** A list without its first items. A text stays as it is. */
@@ -300,7 +489,7 @@ export class ProgramValues extends ScriptValues {
   /** A name nothing in this program sets: a module, or a class of one. */
   private isOutside(owner: string): boolean {
     const [, first] = /^([\w$]+)(?: ?\. ?[\w$]+)*$/.exec(owner) ?? [];
-    return first !== undefined && !this.assigned.has(first);
+    return first !== undefined && !this.assigned.has(first) && !first.startsWith('self_') && !SELF.test(first) && this.objects.classNamed(first) === undefined;
   }
 
   private scopeAt(at: number): number {
@@ -311,10 +500,28 @@ export class ProgramValues extends ScriptValues {
   private field(owners: Value[], key: string, depth: number): Value[] {
     return this.each(owners, (owner) => {
       const text = this.text(owner.code);
-      if (text === undefined) return this.each(this.fields(owner), (one) => (one.key === key ? this.follow(one.value, depth + 1) : []));
+      const object = OBJECT.exec(owner.code)?.[1];
+      if (object) return this.each(this.valuesOf(Number(object), key), (value) => this.follow(value, depth + 1));
+      if (text === undefined) return this.fieldOf(owner, key, depth);
       // A field of something unknown remembers which one it is, and is told apart from the others.
-      return [this.sources.has(text) && !HANDLE.test(key) ? this.unknown(owner.code, 0, key) : owner];
+      const path = this.paths.get(text) ?? [];
+      if (!this.sources.has(text) || HANDLE.test(key) || path.includes(key) || path.length >= MAX_PATH) return [owner];
+      const field = this.unknown(owner.code, 0, key);
+      this.paths.set(this.text(field.code) ?? '', [...path, key]);
+      return [field];
     });
+  }
+
+  /** The last field of that name counts, also when it comes from a record that is spread out. */
+  private fieldOf(record: Value, key: string, depth: number): Value[] {
+    for (const member of [...this.members(record)].reverse()) {
+      if ((this.steps -= 1) < 0) break;
+      const [, spread] = /^(?:\.\.\.|\*\*)(.+)$/s.exec(member.code) ?? [];
+      const found = spread ? this.field(this.follow({ code: spread, at: member.at }, depth + 1), key, depth + 1)
+        : this.each(this.fields({ code: `{${member.code}}`, at: member.at }), (one) => (one.key === key ? this.follow(one.value, depth + 1) : []));
+      if (found.length > 0) return found;
+    }
+    return [];
   }
 
   private joined(values: Value[], link: Value, at: number, depth: number): Value[] {
@@ -354,8 +561,13 @@ export class ProgramValues extends ScriptValues {
     const next = (code: string) => this.follow({ code, at }, depth + 1);
     const name = /[\w$]+$/.exec(callee)?.[0] ?? '';
     const owner = callee.slice(0, callee.length - name.length).replace(/ ?\. ?$/, '');
-    const handler = this.handlers.get(name);
-    if (handler) return this.each(this.returns(handler), (value) => this.follow(value, depth + 1));
+    const made = owner ? undefined : this.objects.classNamed(name);
+    if (made !== undefined) return [{ code: `{object ${made}}`, at }];
+    if (/^(?:dict|SimpleNamespace)$/.test(name)) return [{ code: `{${args.map((arg) => (LABEL.test(arg) ? arg : `...${arg}`)).join(',')}}`, at }];
+    if (name === 'assign' && owner === 'Object') return [{ code: `{${args.map((arg) => `...${arg}`).join(',')}}`, at }];
+    const handlers = this.handlersOf(name, at, owner);
+    if (handlers.length > 0) return this.each(handlers, (handler) => this.each(this.returns(handler), (value) => this.follow(value, depth + 1)));
+    if (name === 'getattr' && !owner && args.length > 1) return this.fieldAt(args[0], next(args[1]).flatMap(({ code }) => this.text(code) ?? [])[0] ?? '', at, depth);
     const first = args[0]?.replace(LABEL, '').trim();
     if (READS_FILE.test(name)) {
       if (STANDARD_INPUT.test(owner) || (first === '0' && !this.isPerl)) return [this.known(contentOf('/dev/stdin'), at)];
@@ -393,6 +605,7 @@ export class ProgramValues extends ScriptValues {
       return isMode ? next(args[1]) : given;
     }
     if (!owner || this.isOutside(owner)) return [];
+    if ((name === 'get' || name === 'fetch') && this.assigned.has(`${owner}.${this.text(first ?? '')}`)) return this.fieldAt(owner, this.text(first ?? '') ?? '', at, depth);
     const owners = next(owner);
     if (name === 'format') return this.formatted(owners, /\{\{|\}\}|\{(\w*)(?:![rsa])?(?::[^{}]*)?\}/g, args.join(','), at, depth);
     if (name === 'concat') return this.follow({ code: '', at, parts: [...owners, ...args.map((code) => ({ code, at }))] }, depth + 1);

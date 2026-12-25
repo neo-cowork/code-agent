@@ -41,7 +41,7 @@ const PATTERN: Partial<Record<ScriptLanguage, RegExp>> = {
   perl: /(?<![\w$@%&>-])(?:s|tr|y)\/(?:\\.|[^/\\\n])*\/(?:\\.|[^/\\\n])*\/\w*|(?:(?<![\w$@%&>-])(?:m|qr)|(?<=[~(,] ?))\/(?:\\.|[^/\\\n])+\/\w*/y,
 };
 const INTERPOLATION: Partial<Record<ScriptLanguage, RegExp>> = {
-  javascript: /\$\{/y, ruby: /#\{/y, python: /\{/y, swift: /\\\(/y, perl: /\$(?:\{(?<braced>\w+)\}|(?<bare>[A-Za-z_]\w*))/y,
+  javascript: /\$\{/y, ruby: /#\{/y, python: /\{/y, swift: /\\\(/y, perl: /\$(?:\{(?<braced>\w+)\}|(?<bare>[A-Za-z_]\w*(?:(?:->)?(?:\{\w+\}|\[-?\d+\])){0,5}))/y,
 };
 const TOKEN = /[\w$]+|[ \t\r]+|[\s\S]/y;
 const PLAIN_TEXT = /[^\\"'`{}$#()[\]<>|!/]+/y;

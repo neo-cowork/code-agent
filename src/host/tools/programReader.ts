@@ -176,7 +176,7 @@ export function readProgram(text: string, language: ProgramLanguage, given: Give
   });
   const code = withGiven(ownCode, texts, outside, language, given);
   const strings = [...texts];
-  const values = new ProgramValues(code, texts, language === 'perl');
+  const values = new ProgramValues(code, texts, language);
   // A name in an import is not used yet.
   const used = [lexed.code, loaded].map((part) => (language === 'python' ? part.replace(/\bfrom [\w.]+ import (?:\([^)]*\)|[^\n;]*)/g, '') : part));
   // A class can be looked up by its name.
@@ -265,7 +265,9 @@ export function readProgram(text: string, language: ProgramLanguage, given: Give
     const [first, ...rest] = [...(owner ? owner.split('.') : []), name];
     const called = [outside.get(first) ?? first, ...rest].join('.');
     const ways = values.waysTo(at);
-    for (const way of ways.length > 0 ? ways : [undefined]) values.along(way, () => readCall(name, called, owner, at, at + match[0].length - 1, way));
+    values.portion(() => {
+      for (const way of ways.length > 0 ? ways : [undefined]) values.along(way, () => readCall(name, called, owner, at, at + match[0].length - 1, way));
+    });
   }
   inputs.sort((first, second) => compareMoments(first.moment, second.moment));
   for (const start of starts) start.input = gather([start.input, ...inputs.filter((input) => reads(start, input)).map(({ text: typed }) => typed)]);

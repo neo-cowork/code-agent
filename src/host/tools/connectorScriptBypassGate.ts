@@ -382,9 +382,15 @@ class ScriptFinder {
     // What it works out in a way that cannot be followed is made from the strings that can reach it, and from the files they name.
     const isName = (name: string) => name.length < MAX_NAME && !/^-?$|\n/.test(name);
     const made = (from: string[], files: string[], texts: Text[], key?: string) => shell.unknown(from, [...texts, ...files.filter(isName).slice(0, MAX_NAMES).flatMap((file) => shell.readFile(file))], key);
+    // A text that doubles has the same unknown value in it thousands of times.
+    const filled = new Map<string, string>();
     const fill = (value: string) => this.fill(value, shell, typed).replace(UNKNOWN_IN_PROGRAM, (mark) => {
+      const known = filled.get(mark);
+      if (known !== undefined) return known;
       const from = madeFrom(mark);
-      return made(from.strings, from.strings.filter((one) => !from.keys.has(one)), [typed], `${text}${mark}`);
+      const put = made(from.strings, from.strings.filter((one) => !from.keys.has(one)), [typed], `${text}${mark}`);
+      filled.set(mark, put);
+      return put;
     });
     const outputs: Text[] = [];
     this.add(eventKitTargets(code));

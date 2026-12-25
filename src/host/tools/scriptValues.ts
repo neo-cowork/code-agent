@@ -27,9 +27,16 @@ export interface Value {
   /** A list whose items were written in different places. */
   list?: Value[];
 }
-interface Assignment { at: number; value: Value; /** `x += 1`, `x.append(1)`: the value before it stays. */ adds: boolean }
+interface Assignment { at: number; value: Value; /** `x += 1`, `x.append(1)`: the value before it stays. */ adds: boolean; /** It may not happen. */ isLoose?: boolean }
 interface Handler { block: Block; body: number; params: Param[] }
 interface Param { label?: string; name: string; fallback: string }
+/** Says what a call means when functions of several classes have the same name. */
+interface Callees {
+  /** A class without a constructor is made by the one of another class. */
+  nameOf(called: string): string;
+  /** Which of the functions that start here `owner.name()` calls. */
+  pick(owner: string, at: number, starts: number[]): number[];
+}
 
 const OPERAND = /"\d+"|[\w$]+|\|[^|\n]{1,120}\|/y;
 const JOINED_OPERAND = / ?& ?(?:quoted form of )?/y;
@@ -155,16 +162,20 @@ export class ScriptValues {
   private readonly pairs: Int32Array;
   private readonly ends: Int32Array;
   private readonly blocks: Block[] = [];
-  protected readonly handlers = new Map<string, Handler>();
+  protected readonly handlers = new Map<string, Handler[]>();
   protected readonly assigned = new Map<string, Assignment[]>();
   protected steps = MAX_STEPS;
   /** Functions written as the argument of a `map`, by their text. */
   protected readonly mappers = new Map<string, Handler>();
+  /** Where the expression starts that ends at a dot. */
+  private readonly owners = new Map<number, number>();
   private readonly returned = new Map<Handler, Value[]>();
   /** While one way through a program is followed: the call that led into a function, the round that a loop is in. */
   protected chosen: ReadonlyMap<Block, number> = new Map();
+  /** What expressions gave on that way, and how deep it was looked for. */
+  protected followed = new Map<string, { depth: number; values: Value[] }>();
 
-  constructor(protected readonly code: string, private readonly strings: string[], private readonly syntax: ScriptSyntax, given: string[] = []) {
+  constructor(protected readonly code: string, private readonly strings: string[], private readonly syntax: ScriptSyntax, given: string[] = [], private readonly callees?: Callees) {
     const open: number[] = [];
     this.pairs = new Int32Array(code.length).fill(-1);
     for (let at = 0; at < code.length; at += 1) {
@@ -222,9 +233,15 @@ export class ScriptValues {
       const open = this.pairs[start - 1] ?? -1;
       if (open >= 0 && open < start) start = open;
       while (start > 0 && /[\w$"]/.test(this.code[start - 1])) start -= 1;
-      if (this.code[start - 1] !== '.') return this.code.slice(start, end).trim();
+      if (this.code[start - 1] !== '.') break;
       start -= 1;
+      const known = this.owners.get(start);
+      if (known === undefined) continue;
+      start = known;
+      break;
     }
+    this.owners.set(end, start);
+    return this.code.slice(start, end).trim();
   }
 
   resolve(value: Value): string[] {
@@ -256,12 +273,13 @@ export class ScriptValues {
     return /^[[{]/.test(code) ? listed(code.slice(1, -1)).map((member) => ({ code: member, at })) : [];
   }
 
-  /** The fields of a record: `{app: "Mail"}`. A name in quotes is a name too. */
+  /** The fields of a record: `{app: "Mail"}`. A name in quotes is a name too, and `{app}` is short for `{app: app}`. */
   protected fields(record: Value): Array<{ key: string; value: Value }> {
     if (record.list || !record.code.startsWith('{')) return [];
     return this.members(record).flatMap(({ code, at }) => {
       const [name, ...rest] = code.split(':');
-      return rest.length > 0 ? [{ key: this.text(name.trim()) ?? name.trim(), value: { code: rest.join(':'), at } }] : [];
+      if (rest.length === 0) return this.syntax !== 'applescript' && /^[\w$]+$/.test(name) ? [{ key: name, value: { code: name, at } }] : [];
+      return [{ key: this.text(name.trim()) ?? name.trim(), value: { code: rest.join(':'), at } }];
     });
   }
 
@@ -274,10 +292,31 @@ export class ScriptValues {
     // A long expression takes as much work as many short ones.
     if (depth > MAX_DEPTH || (this.steps -= 1 + (text.length >> 9)) < 0) return [];
     if (item !== undefined) {
-      return this.each(this.follow({ ...value, item: undefined }, depth + 1), (list) => this.each(this.pick(list, item), (picked) => this.follow(picked, depth + 1)));
+      return this.each(this.follow({ ...value, item: undefined }, depth + 1), (list) => this.each(this.pick(list, item, depth), (picked) => this.follow(picked, depth + 1)));
     }
     if (!value.parts && /^[[{]/.test(text) && closing(text) === text.length - 1) return [{ code: text, at }];
+    if (value.parts || text.length > MAX_EXPRESSION_CHARS) return this.evaluate(value, text, depth);
+    // The same expression is often met again. What was found with more steps left to go is complete here too.
+    const place = `${at} ${text}`;
+    const known = this.followed.get(place);
+    if (known && known.depth <= depth) {
+      this.steps -= known.values.length >> 3;
+      return known.values;
+    }
+    const values = this.distinct(this.evaluate(value, text, depth));
+    if (this.steps > 0) this.followed.set(place, { depth, values });
+    return values;
+  }
 
+  /** The same text can come from several sides. */
+  private distinct(values: Value[]): Value[] {
+    if (values.length < 2) return values;
+    this.steps -= values.length >> 2;
+    return [...new Map(values.map((value) => [value.list || value.parts ? value : this.text(value.code) ?? `${value.at} ${value.code}`, value])).values()];
+  }
+
+  private evaluate(value: Value, text: string, depth: number): Value[] {
+    const { at } = value;
     const items = value.parts || this.syntax !== 'program' ? [] : listed(text);
     if (items.length > 1) return [{ code: '', at, list: items.map((code) => ({ code, at })) }]; // `("a", "b")`
     const choice = value.parts || this.syntax === 'applescript' ? [] : choices(text);
@@ -309,7 +348,7 @@ export class ScriptValues {
     return this.text(side.code) === undefined ? this.members(side) : [side];
   }
 
-  protected pick(list: Value, item: NonNullable<Value['item']>): Value[] {
+  protected pick(list: Value, item: NonNullable<Value['item']>, _depth = 0): Value[] {
     if (typeof item === 'object') return this.fields(list).filter(({ key }) => key === item.key).map(({ value }) => value);
     const all = this.members(list);
     return item === 'any' ? all : all.slice(item).slice(0, 1);
@@ -335,8 +374,8 @@ export class ScriptValues {
     if (sameApp) return next(sameApp[1]);
     const reads = isJavaScript ? null : APPLESCRIPT_READS.exec(text);
     if (reads) return next(reads[3]).flatMap(({ code }) => this.text(code) ?? []).map((source) => this.known(contentOf(`${reads[1] ? '|' : reads[2] ? '$' : ''}${source}`), at));
-    const called = isJavaScript ? null : this.handlers.get(this.key(APPLESCRIPT_CALL.exec(text)?.[1] ?? ''));
-    if (called) return this.each(this.returns(called), (value) => this.follow(value, depth + 1));
+    const called = isJavaScript ? [] : this.handlersOf(APPLESCRIPT_CALL.exec(text)?.[1] ?? '');
+    if (called.length > 0) return this.each(this.returns(called[0]), (value) => this.follow(value, depth + 1));
 
     const field = isJavaScript ? /^(?<record>.+)\. ?(?<key>[\w$]+)$/s.exec(text) : /^(?<key>\w+) of (?<record>.+)$/s.exec(text);
     if (field?.groups) {
@@ -362,7 +401,7 @@ export class ScriptValues {
         if (caller !== undefined && assignment.at === scope?.start && assignment.value.at !== caller && assignment.value.at !== scope.start) continue;
         found.push(assignment);
         const block = this.blockAt(assignment.at);
-        if (!assignment.adds && (!block || (block.start <= reader && reader < block.end))) settled = assignment.at;
+        if (!assignment.adds && !assignment.isLoose && (!block || (block.start <= reader && reader < block.end))) settled = assignment.at;
       }
       return settled;
     };
@@ -370,7 +409,9 @@ export class ScriptValues {
     for (let block = this.blockAt(at); block && block !== scope; block = this.outside(block)) {
       if (block.kind === 'loop' && settled < block.start) collect(block.end, at, block.start, true);
     }
-    const outer = settled < 0 && scope ? this.each(caller === undefined ? scope.calls : [caller], (call) => this.reaching(name, call, depth + 1)) : [];
+    let outer = settled < 0 && scope ? this.each(caller === undefined ? scope.calls : [caller], (call) => this.reaching(name, call, depth + 1)) : [];
+    // A function that is called from elsewhere still knows the names around it.
+    if (outer.length === 0 && settled < 0 && scope && this.syntax !== 'applescript') outer = this.reaching(name, scope.start - 1, depth + 1);
     const bases = [...this.each(found.filter(({ adds }) => !adds), (assignment) => this.inRound(assignment, depth)), ...outer];
     const added = found.filter(({ adds }) => adds).sort((a, b) => a.at - b.at).map(({ value }) => value);
     if (added.length === 0) return bases;
@@ -450,7 +491,7 @@ export class ScriptValues {
   }
 
   /** Gives a name a value. The names in `[a, b]` get its items, those in `{app, label: b, c = "x"}` its fields. */
-  private assign(name: string, at: number, value: Value, adds = false): void {
+  protected assign(name: string, at: number, value: Value, adds = false): void {
     if (/^[[{]/.test(name)) {
       for (const [index, one] of listed(name.slice(1, closing(name))).entries()) {
         const isList = name.startsWith('[');
@@ -475,7 +516,7 @@ export class ScriptValues {
   }
 
   /** The expression that starts here, up to the end of its statement or of the brackets around it. */
-  private expressionAt(start: number): string {
+  protected expressionAt(start: number): string {
     return this.code.slice(start, this.ends[Math.min(start, this.code.length)]);
   }
 
@@ -488,31 +529,41 @@ export class ScriptValues {
     const runsFirst = this.syntax !== 'program' && name.toLowerCase() === 'run';
     for (const param of handler.params) this.assign(param.name, block.start, { code: '', at: block.start }); // Hides an outer value of that name.
     if (runsFirst) block.calls.push(this.code.length);
-    else if (name) this.handlers.set(this.key(name), handler);
+    else if (name) this.handlers.set(this.key(name), [...this.handlers.get(this.key(name))?.slice(1 - MAX_JOINED) ?? [], handler]);
     if (runsFirst && params.length === 1) this.assign(params[0], block.start, { code: `{${given.join(',')}}`, at: block.start });
     return handler;
+  }
+
+  /** The functions that a call by this name can start. It stands at this position, or its owner is known. */
+  protected handlersOf(called: string, at = 0, owner?: string): Handler[] {
+    const all = this.handlers.get(this.key(this.callees?.nameOf(called) ?? called)) ?? [];
+    if (all.length < 2 || !this.callees) return all.slice(-1);
+    const starts = this.callees.pick(owner ?? (this.code[at - 1] === '.' ? this.ownerAt(at - 1) : ''), at, all.map(({ block }) => block.start));
+    return all.filter(({ block }) => starts.includes(block.start));
   }
 
   /** Every call gives a handler's parameters the arguments at their positions, or the ones that carry their names. */
   private readCalls(): void {
     for (const match of this.handlers.size > 0 ? this.code.matchAll(/(?<![\w$])([\w$]+) ?\(/g) : []) {
-      const handler = this.handlers.get(this.key(match[1]));
+      if (!this.handlers.has(this.key(this.callees?.nameOf(match[1]) ?? match[1]))) continue;
       const open = match.index + match[0].length - 1;
       const close = this.closeOf(open);
       const isDefinition = /(?:^|\n) ?(?:on|to) $|\bfunction $/i.test(this.code.slice(Math.max(0, match.index - 12), match.index));
-      if (!handler || close === undefined || isDefinition) continue;
-      handler.block.calls.push(match.index);
+      if (close === undefined || isDefinition) continue;
       const args = listed(this.code.slice(open + 1, Math.min(close, open + MAX_EXPRESSION_CHARS)));
       const placed = this.syntax === 'program' ? args.filter((arg) => !LABEL.test(arg)) : args;
-      handler.params.forEach(({ label, name, fallback }, index) => {
-        const named = placed.length === args.length ? undefined : args.find((arg) => {
-          const given = LABEL.exec(arg)?.[1];
-          return given !== undefined && (given === label || given === name);
+      for (const { block, params } of this.handlersOf(match[1], match.index)) {
+        block.calls.push(match.index);
+        params.forEach(({ label, name, fallback }, index) => {
+          const named = placed.length === args.length ? undefined : args.find((arg) => {
+            const given = LABEL.exec(arg)?.[1];
+            return given !== undefined && (given === label || given === name);
+          });
+          this.assign(name, block.start, { code: named?.slice(named.indexOf(':') + 1) ?? placed[index] ?? fallback, at: match.index });
         });
-        this.assign(name, handler.block.start, { code: named?.slice(named.indexOf(':') + 1) ?? placed[index] ?? fallback, at: match.index });
-      });
+      }
     }
-    for (const { block, params } of this.syntax === 'program' ? this.handlers.values() : []) {
+    for (const { block, params } of this.syntax === 'program' ? [...this.handlers.values()].flat() : []) {
       if (block.calls.length > 0) continue;
       block.calls.push(this.code.length); // Defined but not called here: it was written to be called.
       for (const { name, fallback } of params) this.assign(name, block.start, { code: fallback, at: this.code.length });

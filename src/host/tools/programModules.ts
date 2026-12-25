@@ -51,13 +51,17 @@ function usedPart(code: string, wanted: ReadonlySet<string>): string {
     return STARTED_ITSELF.test(condition) || wordsOf(condition).some((word) => guards.has(word));
   };
   const seen = new Set(wanted);
+  const partOf = (text: string, head = '') => {
+    const [, first, second] = FUNCTION.exec(text) ?? [];
+    return { text, head, name: first ?? second, words: text, isUsed: false };
+  };
   const parts = statements(code).filter((part) => !isGuarded(part)).flatMap((part) => {
     const head = CLASS.exec(part)?.[0];
+    if (!head) return [partOf(part)];
     // The functions of a class count one by one.
-    return head ? statements(part.slice(head.length, part.lastIndexOf('}'))) : [part];
-  }).map((text) => {
-    const [, first, second] = FUNCTION.exec(text) ?? [];
-    return { text, name: first ?? second, isUsed: false };
+    const members = statements(part.slice(head.length, part.lastIndexOf('}')));
+    const [, name] = /\bclass ([\w$]+)/.exec(head) ?? [];
+    return name ? [{ text: '', head, name, words: head, isUsed: false }, ...members.map((text) => partOf(text, head))] : members.map((text) => partOf(text));
   });
   for (let isChanged = true; isChanged;) {
     isChanged = false;
@@ -65,12 +69,11 @@ function usedPart(code: string, wanted: ReadonlySet<string>): string {
       if (part.isUsed || (part.name !== undefined && !seen.has(part.name))) continue;
       part.isUsed = true;
       isChanged = true;
-      const words = wordsOf(part.text);
-      if (words.length === 0) continue;
-      for (const word of words) if (word !== part.name) seen.add(word);
+      for (const word of wordsOf(part.words)) if (word !== part.name) seen.add(word);
     }
   }
-  return parts.filter(({ isUsed }) => isUsed).map(({ text }) => text).join('\n');
+  const used = parts.filter(({ isUsed }) => isUsed);
+  return used.map(({ text, head }, index) => `${head && used[index - 1]?.head !== head ? `${head}\n` : ''}${text}${head && used[index + 1]?.head !== head ? '\n}' : ''}`).join('\n');
 }
 
 class Linker {
@@ -167,17 +170,18 @@ class Linker {
   /** `export function a`, `export default a`, `module.exports = { a }`, `exports.a = ...`: which name stands for what. */
   private exported(code: string, exports: Map<string, string>): string {
     return code
-      .replace(/\b(?:export default|module\.exports ?=) (?=function ?\(|\(|[\w$]+ ?=>)/g, 'default_export = ')
+      .replace(/\b(?:export default|module\.exports ?=) (?=function ?\(|[({]|[\w$]+ ?=>)/g, 'default_export = ')
       .replace(/\bdefault_export = |\bexport default (?:function\*? |class )?([\w$]+)|\bmodule\.exports ?= ?([\w$]+)(?= ?(?:[;\n]|$))/g, (whole, first?: string, second?: string) => {
         exports.set('default', first ?? second ?? 'default_export');
         return whole.replace('export default ', '');
       })
-      .replace(/(?:\bexport|\bmodule\.exports ?=) ?\{([^{}]*)\}/g, (whole, list: string) => {
+      .replace(/(?:\bexport|\bdefault_export =) ?\{([^{}]*)\}/g, (whole, list: string) => {
+        const isList = whole.startsWith('export');
         for (const [name, own] of namePairs(list)) {
-          if (whole.startsWith('export')) exports.set(own, name);
+          if (isList) exports.set(own, name);
           else exports.set(name, own);
         }
-        return '';
+        return isList ? '' : whole;
       })
       .replace(/(?<![\w$.])(?:module\.)?exports\.([\w$]+) ?=(?!=)/g, (_whole, name: string) => {
         exports.set(name, name);

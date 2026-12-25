@@ -5,7 +5,7 @@ import path from 'node:path';
 import { gather, quoteWord } from './scriptValues';
 import { shellScript } from '../security/shellOptions';
 import { type Assignment, type Command, parseShell, type Redirect, type Variable, type Word } from './shellSyntax';
-import { globPattern, matchesGlob, printed, readsInput, readSed, TEXT_TOOLS, toolOutput } from './shellTools';
+import { globPattern, itemGroups, matchesGlob, printed, readItemRules, readsInput, readSed, TEXT_TOOLS, toolOutput } from './shellTools';
 
 /** Read only when it is needed: a file, or what a command prints. */
 export type Text = string | (() => string);
@@ -697,25 +697,17 @@ export class Shell {
   }
 
   private runForItems(args: string[]): void {
-    let at = 0;
-    let hole: string | undefined;
-    let count = Infinity;
-    let end: string | undefined;
-    for (; at < args.length && /^-./.test(args[at]); at += 1) {
-      const [, letter, value] = /^-([IiJ])(.*)$/s.exec(args[at]) ?? [];
-      if (letter) hole = value || (letter === 'i' ? '{}' : args[at += 1]);
-      else if (/^-[nL]/.test(args[at])) count = Math.max(1, Math.floor(Number(args[at].slice(2) || args[at += 1])) || Infinity);
-      else if (args[at] === '-0' || args[at] === '--null') end = '\0';
-      else if (args[at] === '-d') end = printed([args[at += 1] ?? '']);
-      else if (/^-[PEsRSa]$/.test(args[at])) at += 1;
+    const { rules, command } = readItemRules(args);
+    const { hole, isList } = rules;
+    const place = hole !== undefined && command.includes(hole) ? command.indexOf(hole) : command.length;
+    let rounds = 0;
+    for (const items of itemGroups(read(this.input.take()), rules)) {
+      if ((rounds += 1) > MAX_ROUNDS || !this.spend(1)) return;
+      this.execute(hole !== undefined && !isList ? command.map((word) => word.replaceAll(hole, () => items[0]))
+        : [...command.slice(0, place), ...items, ...command.slice(place + 1)], new Map());
     }
-    const words = args.slice(at);
-    const text = read(this.input.take());
-    const items = (end ?? hole) !== undefined ? text.split(end ?? '\n').map((item) => item.trim())
-      : [...text.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map(([, double, single, bare]) => double ?? single ?? bare);
-    const filled = items.filter(Boolean).slice(0, MAX_ROUNDS);
-    if (hole) for (const item of filled) this.execute(words.map((word) => word.replaceAll(hole, item)), new Map());
-    else for (let from = 0; from < Math.max(1, filled.length) && this.spend(1); from += count) this.execute([...words, ...filled.slice(from, from + count)], new Map());
+    // Some versions start it once without any item.
+    if (rounds === 0 && hole === undefined) this.execute(command, new Map());
   }
 
   private runForFiles(args: string[]): void {
