@@ -529,8 +529,9 @@ describe('the closing check of the task itself', () => {
     expect(others).toEqual([]);
   });
 
-  it('the names on the list are exact', async () => {
-    expect(await missing(`按区域出一份${TOTALS}`, [TOTALS], 'delegated-task', { outputs: [{ format: 'xlsx', file: `out/${TOTALS}` }], inputs: [SALES] })).toEqual([`out/${TOTALS}`]);
+  it('a file on the list is not the one of that name in a folder', async () => {
+    await mkdir(join(workspace, 'out'));
+    expect(await missing(`按区域出一份${TOTALS}`, [`out/${TOTALS}`], 'delegated-task', list([TOTALS])[0])).toEqual([TOTALS]);
   });
 
   it('a turn in the chat itself is checked as before', async () => {
