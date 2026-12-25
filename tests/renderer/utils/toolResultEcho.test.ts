@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { isToolResultEcho } from '../../../src/renderer/utils/toolResultEcho';
+import { isToolResultEcho } from '../../../src/shared/toolResultEcho';
 
 describe('isToolResultEcho', () => {
   it('detects a full tool-result array echo', () => {
