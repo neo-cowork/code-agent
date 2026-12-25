@@ -4,6 +4,7 @@ import { mkdir, rm, utimes, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 
+import { runDeliverableDiskCheckGate } from '../../../src/host/agent/runtime/deliverableDiskCheck';
 import { separateFileNames } from '../../../src/host/agent/runtime/gluedFileNames';
 import { reconcileFinalOutputs } from '../../../src/host/agent/runtime/requestedOutputs';
 import type { RequestedOutputs } from '../../../src/host/task/requestedOutputSlots';
@@ -351,19 +352,21 @@ describe('a file the user asked for was not saved: stays failed', () => {
 });
 
 // What the task lists, saved or found in the project says which file is meant. No wording has to be known for that.
+const REGION_TOTALS = '区域汇总.xlsx';
+const SAVING = [
+  '出一份', '按区域出一份', '出个', '弄一份', '弄个', '搞一份', '整一份', '拉一份', '汇总到', '统计到', '整理到', '归到', '起名', '最后得到', '结果放', '发我', '准备一份', '来一份', '交一份', '完成',
+  '折腾出', '攒一份最新的',
+];
+const READING = ['瞅瞅', '照着', '围绕', '过一遍', '捋一捋', '手上这份'];
+const UNLISTED_REQUESTS = [
+  ...SAVING.map((wording) => `读取 ${SALES}，按区域算总额，${wording}${REGION_TOTALS}。`),
+  ...READING.map((wording) => `${wording}${SALES}，按区域算总额，另存为 ${REGION_TOTALS}。`),
+  `把${SALES}整理一下，按区域出一份${REGION_TOTALS}，在后台做，做完告诉我`,
+];
+
 describe('wording that is on no word list', () => {
-  const TOTALS = '区域汇总.xlsx';
-  const SAVING = [
-    '出一份', '按区域出一份', '出个', '弄一份', '弄个', '搞一份', '整一份', '拉一份', '汇总到', '统计到', '整理到', '归到', '起名', '最后得到', '结果放', '发我', '准备一份', '来一份', '交一份', '完成',
-    '折腾出', '攒一份最新的',
-  ];
-  const READING = ['瞅瞅', '照着', '围绕', '过一遍', '捋一捋', '手上这份'];
-  const requests = [
-    ...SAVING.map((wording) => `读取 ${SALES}，按区域算总额，${wording}${TOTALS}。`),
-    ...READING.map((wording) => `${wording}${SALES}，按区域算总额，另存为 ${TOTALS}。`),
-    `把${SALES}整理一下，按区域出一份${TOTALS}，在后台做，做完告诉我`,
-  ];
-  const cases = requests.flatMap((request) => [{ request, listing: 'with a list', contracts: list([TOTALS]) }, { request, listing: 'without a list', contracts: [] }])
+  const TOTALS = REGION_TOTALS;
+  const cases = UNLISTED_REQUESTS.flatMap((request) => [{ request, listing: 'with a list', contracts: list([TOTALS]) }, { request, listing: 'without a list', contracts: [] }])
     .flatMap((row) => reports.map((report) => ({ ...row, report })));
 
   it.each(cases)('delivered: $request ($listing, $report)', async ({ request, contracts, report }) => {
@@ -451,7 +454,7 @@ describe('wording that is on no word list', () => {
 
 // When the report breaks off, the task's own last message stays the only answer the user sees.
 describe('the last message of the task itself', () => {
-  const TOTALS = '区域汇总.xlsx';
+  const TOTALS = REGION_TOTALS;
   async function lastMessage(request: string, saved: string[], source: 'delegated-task' | null, reply: string, requestedOutputs?: RequestedOutputs): Promise<string> {
     add('user', request, { timestamp: Date.now() - 1_000 });
     add('user', '按区域汇总', { isMeta: true, metadata: source ? { relayedInput: { source, taskId: 'task' } } : undefined });
@@ -487,6 +490,51 @@ describe('the last message of the task itself', () => {
 
   it('a turn in the chat itself is checked as before', async () => {
     expect(await lastMessage(`${SALES}按区域汇总，另存为 ${TOTALS}`, [TOTALS], null, `Saved as ${TOTALS}.`)).toBe(`- ${SALES} · 未核实`);
+  });
+});
+
+/** Without a list the task is given the user's own words, and its closing check reads the file names from them. */
+describe('the closing check of the task itself', () => {
+  const TOTALS = REGION_TOTALS;
+  async function missing(request: string, saved: string[], source: 'delegated-task' | null = 'delegated-task', requestedOutputs?: RequestedOutputs): Promise<string[]> {
+    const command = { toolCalls: [{ id: 'call', name: 'Bash', arguments: { command: 'python3 totals.py' } }] };
+    add('user', request, { timestamp: Date.now() - 1_000, isMeta: source !== null, metadata: source ? { relayedInput: { source, taskId: 'task' } } : undefined });
+    add('assistant', '', command);
+    add('tool', '', { toolResults: [{ toolCallId: 'call', success: true, output: saved.map((file) => `saved ${join(workspace, file)}`).join('\n') }] });
+    for (const file of saved) await writeFile(join(workspace, file), 'totals');
+    // The second round comes after the prompt that asks the model to repair the first one.
+    const check = () => runDeliverableDiskCheckGate({ workingDirectory: workspace, messages, requestedOutputs, finalText: `已保存 ${saved.join('、')}。`, repairsUsed: 0 });
+    const first = await check();
+    add('system', '<deliverable-disk-check>');
+    expect((await check()).missing).toEqual(first.missing);
+    return first.missing.map(({ claim }) => claim.claimed);
+  }
+
+  // This check looks at a request only when it knows one of its verbs: 在后台做.
+  const requests = [...SAVING.map((wording) => `把${SALES}按区域算总额，${wording}${TOTALS}，在后台做`), ...READING.map((wording) => `${wording}${SALES}，按区域算总额，另存为 ${TOTALS}，在后台做`)];
+
+  it.each(requests)('the file is there: %s', async (request) => {
+    expect(await missing(request, [TOTALS])).toEqual([]);
+  });
+
+  it.each(requests)('another file is there: %s', async (request) => {
+    expect((await missing(request, ['备注.xlsx'])).join()).toContain(TOTALS);
+  });
+
+  it.each([
+    [`瞅瞅${SALES}，生成${TOTALS}和明细.xlsx，在后台做`, '明细.xlsx'], [`瞅瞅${SALES}，出一份${TOTALS}，再弄一份明细.xlsx，在后台做`, '明细.xlsx'], [`更新${SALES}，另外出一份${TOTALS}，在后台做`, SALES],
+  ])('one of two files is missing: %s', async (request, file) => {
+    const [name, ...others] = await missing(request, [TOTALS]);
+    expect(name).toContain(file);
+    expect(others).toEqual([]);
+  });
+
+  it('the names on the list are exact', async () => {
+    expect(await missing(`按区域出一份${TOTALS}`, [TOTALS], 'delegated-task', { outputs: [{ format: 'xlsx', file: `out/${TOTALS}` }], inputs: [SALES] })).toEqual([`out/${TOTALS}`]);
+  });
+
+  it('a turn in the chat itself is checked as before', async () => {
+    expect(await missing(`瞅瞅${SALES}，出一份${TOTALS}，做完告诉我`, [TOTALS], null)).toEqual([`瞅瞅${SALES}`, `出一份${TOTALS}`]);
   });
 });
 
