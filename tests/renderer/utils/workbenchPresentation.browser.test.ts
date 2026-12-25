@@ -110,7 +110,6 @@ describe('browser workbench presentation', () => {
 
     expect(rows).toEqual(expect.arrayContaining([
       expect.objectContaining({ label: 'Status', value: 'Running', tone: 'ready' }),
-      expect.objectContaining({ label: 'Session', value: 'session-preview' }),
       expect.objectContaining({ label: 'Mode', value: 'headless' }),
       expect.objectContaining({ label: 'Provider', value: 'System Chrome via CDP' }),
       expect.objectContaining({ label: 'Profile', value: 'isolated / profile-preview' }),
@@ -119,12 +118,15 @@ describe('browser workbench presentation', () => {
       expect.objectContaining({ label: 'Proxy', value: 'http / us-west / bypass 2' }),
       expect.objectContaining({ label: 'Bridge', value: 'connected / :23001 / 1 tab bridge', tone: 'ready' }),
       expect.objectContaining({ label: 'Tab', value: 'Docs' }),
-      expect.objectContaining({ label: 'Trace', value: 'trace-preview' }),
       expect.objectContaining({
         label: 'Recovery',
         value: 'DOM snapshot: 1 headings · 3 interactive · Accessibility snapshot: available',
       }),
     ]));
+    expect(rows.map((r) => r.label)).not.toContain('Session');
+    expect(rows.map((r) => r.label)).not.toContain('Trace');
+    expect(JSON.stringify(rows)).not.toContain('session-preview');
+    expect(JSON.stringify(rows)).not.toContain('trace-preview');
     expect(JSON.stringify(rows)).not.toContain('/Users/linchen/Library');
     expect(JSON.stringify(rows)).not.toContain('/Users/linchen/Downloads/ai/code-agent/.workbench');
     expect(JSON.stringify(rows)).not.toContain('127.0.0.1:7890');
@@ -209,15 +211,17 @@ describe('browser workbench presentation', () => {
       blocked: false,
     };
 
-    expect(buildBrowserWorkbenchStatusRows({
+    const desktopRows = buildBrowserWorkbenchStatusRows({
       mode: 'desktop',
       browserSession,
-    })).toEqual(expect.arrayContaining([
+    });
+    expect(desktopRows).toEqual(expect.arrayContaining([
       expect.objectContaining({ label: 'Surface', value: 'Manual foreground fallback', tone: 'neutral' }),
       expect.objectContaining({ label: 'App', value: 'Google Chrome' }),
       expect.objectContaining({ label: 'Window', value: 'Example Docs' }),
-      expect.objectContaining({ label: 'Trace', value: 'trace-computer' }),
     ]));
+    expect(desktopRows.map((r) => r.label)).not.toContain('Trace');
+    expect(JSON.stringify(desktopRows)).not.toContain('trace-computer');
     expect(getBrowserWorkbenchOperationalHint({
       mode: 'desktop',
       browserSession,

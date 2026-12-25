@@ -239,6 +239,8 @@ export function resolveBackgroundRunTerminal(input: {
     requireOutput: false,
     includeOutcome: false,
   });
+  // Unfinished work elsewhere does not confirm the desktop change.
+  const desktopField = sharedConclusion.desktopVerification ? { desktopVerification: sharedConclusion.desktopVerification } : {};
   const deliveryFailure = getTaskDeliveryFailure(messages, input.artifactCount);
   const serviceKey = resolveBrowserTakeoverTaskHandoff(input.sessionId, messages, deliveryFailure);
   if (serviceKey) return { type: 'task_waiting_for_user', data: { serviceKey, detail: BROWSER_TAKEOVER_TASK_COPY[locale].reason } };
@@ -263,7 +265,7 @@ export function resolveBackgroundRunTerminal(input: {
   const markerNote = parsed.text ? '' : removeTaskOutcomeMarkerTokens(parsed.otherWork ?? '');
   const text = sensitiveStepReport ?? parsed.text;
   if (!handback && deliveryFailure === 'mail_send_blocked') {
-    return { type: 'task_error', data: { error: describeMailSendBlocked(messages, locale), verdict: deliveryFailure } };
+    return { type: 'task_error', data: { ...desktopField, error: describeMailSendBlocked(messages, locale), verdict: deliveryFailure } };
   }
   if (deliveryFailure === 'user_denied') {
     // Even a failed command can create a file by redirection without producing an artifact.
@@ -288,8 +290,7 @@ export function resolveBackgroundRunTerminal(input: {
     const account = text || markerNote || outcome?.reason;
     const conclusion = !handback && account && input.artifactCount === 0 && claimsDoneWithoutAction(messages, input.finalText)
       ? `${SESSION_TASK_UNVERIFIED_REPORT_LEAD[locale]}\n\n${account}` : account;
-    return { type: 'task_completed', data: { ...reportField,
-      ...(sharedConclusion.desktopVerification ? { desktopVerification: sharedConclusion.desktopVerification } : {}),
+    return { type: 'task_completed', data: { ...reportField, ...desktopField,
       conclusion: conclusion || undefined, ...(outcome ? { outcome } : {}) } };
   }
   const verdict = sessionTaskDeliveryFailureCode(deliveryFailure);
@@ -298,7 +299,7 @@ export function resolveBackgroundRunTerminal(input: {
   if (verdict === 'directory_no_project' && verdictSentence) {
     // Both the card and its details use the verified reason. The worker's prose can
     // suggest project setup that the current client cannot perform.
-    return { type: 'task_error', data: { error: verdictSentence, verdict } };
+    return { type: 'task_error', data: { ...desktopField, error: verdictSentence, verdict } };
   }
   if (deliveryFailure === 'command_failed' || reportedNotDone) {
     const command = describeFailedCommand(messages, input.workingDirectory, locale, reportedNotDone !== undefined);
@@ -316,8 +317,7 @@ export function resolveBackgroundRunTerminal(input: {
       data: {
         // 宿主有更具体的白话判决时沿用它；助手自报 done 的 reason 绝不放进「没做完」句。
         ...reportField,
-        // Unfinished work elsewhere does not confirm the desktop change.
-        ...(sharedConclusion.desktopVerification ? { desktopVerification: sharedConclusion.desktopVerification } : {}),
+        ...desktopField,
         error: withAutomationPromptTimeoutHint(baseError, locale, hasActiveAutomationPromptFailure(messages)),
         ...(rawDetail ? { rawDetail } : {}),
         ...(outcome ? { outcome } : {}),
@@ -333,6 +333,7 @@ export function resolveBackgroundRunTerminal(input: {
     type: 'task_error',
     data: {
       ...reportField,
+      ...desktopField,
       error: verdictSentence
         ?? (deliveryFailure
           ? (sensitiveStepReport ? CUA_HAND_BACK_REMAINING_WORK[locale] : text || formatSessionTaskOutcomeNotDone(locale, 'failed'))
