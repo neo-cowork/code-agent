@@ -270,7 +270,7 @@ export async function approveCard(page: Page, card?: CardLocator): Promise<strin
   // 类别取卡片上由请求字段写出的 data-private-read；卡上的文字含邮箱显示名这类外来内容，不能拿来判断。
   const { allow } = decisionCardZh.decisionCard.permission.privateRead;
   const isPrivateRead = card && await cardButton(card, allow).count() > 0;
-  const mayRead = isPrivateRead && await card.getAttribute('data-private-read', { timeout: 10_000 }) === 'meeting_records';
+  const mayRead = isPrivateRead && await card?.getAttribute('data-private-read', { timeout: 10_000 }) === 'meeting_records';
   for (const label of isPrivateRead ? (mayRead ? [allow] : []) : ['始终允许', '允许', '允许仅这一次']) {
     if (card && await cardButton(card, label).count()) { await clickCardButton(page, label, card); return label; }
   }
