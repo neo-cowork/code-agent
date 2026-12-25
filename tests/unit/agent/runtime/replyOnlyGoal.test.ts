@@ -1480,4 +1480,83 @@ describe('isReplyOnlyGoal', () => {
       .flatMap((next) => [', ', ' and ', '. ', ', then ', ', also '].map((join) => `Explain in chat what a .gitignore file is for${join}${next}`));
     expect([...chinese, ...english].filter((goal) => verdicts(goal).includes(true))).toEqual([]);
   });
+
+  it.each([
+    // Word as the thing to hand over
+    '在当前对话里写一份 Microsoft Word，直接回复我', 'Make me a Word of these notes, reply here',
+    '在对话里给我一份 MS Word 的会议纪要', 'Write a report in Microsoft Word, reply here', 'Give me a Word with the notes, reply here',
+    '做一个 PowerPoint，直接回复我',
+  ])('wants evidence when Word is what the goal asks for: %s', (goal) => expect(verdicts(goal)).toEqual([false, false]));
+
+  it.each([
+    'Reply here with the word hello', 'Explain the word serendipity in chat', 'Give me a word of encouragement, reply here',
+    'In a word, what is Node.js? Reply here.', '在对话里介绍 Microsoft Word', 'Tell me in chat what Microsoft Word is',
+  ])('leaves the ordinary word, and a question about the program, to the reply: %s', (goal) => expect(verdicts(goal)).toEqual([true, true]));
+
+  it.each([
+    // no comma between the question and the next request
+    '在对话里解释 package.json 是什么帮我初始化一个', '在对话里解释 package.json 是什么、帮我初始化一个',
+    '在对话里解释 package.json 是什么也帮我初始化一个', '在对话里解释 package.json 是什么也初始化一个', '在对话里解释 package.json 是什么初始化一个',
+    '在对话里解释 package.json 里帮我加一个 lint 脚本有什么用', '在对话里解释 .gitignore 是什么、也加一份到仓库',
+    'Explain in chat what a .gitignore file is for or write one for me', 'Explain in chat what package.json is or generate one',
+    'Explain in chat what tsconfig.json is used for plus generate one',
+  ])('checks what follows the name of a file that is only asked about: %s', (goal) => expect(verdicts(goal)).toEqual([false, false]));
+
+  it.each([
+    '在对话里解释 package.json 是什么', 'Explain in chat what a .gitignore file is for', '在对话里解释 package.json 是什么、有什么用',
+    '在对话里解释 package.json 是什么、一般放在哪里', '在对话里解释 package.json 的作用和格式', '在对话里解释 package.json 是什么，也说说它的历史',
+    'Explain in chat what a .gitignore file is for or when to use it', 'Explain in chat what package.json is for and who reads it',
+  ])('still takes the rest of the question for a question: %s', (goal) => expect(verdicts(goal)).toEqual([true, true]));
+
+  it.each([
+    '翻译成英文：早上好，然后帮我发给老板', '润色：明天交报告，然后帮我发给老板，直接回复我', 'Translate into French: good morning, then email it to my boss',
+    // a file, a command, a deletion
+    '翻译成英文：早上好，然后新建一个文件', '翻译成英文：早上好，接着运行 npm test', '翻译成英文：早上好，再删除原文', '翻译成英文：早上好并发给老板',
+    'Translate into French: good morning, and then create a file with it', 'Translate into French: good morning, then run npm test',
+    'Translate into French: good morning. Then delete the original', '翻译成英文：早上好，帮我发给老板', '翻译这句话，完成后：保存到桌面',
+    // the material ends at the closing quote
+    '翻译成英文：「早上好」，然后帮我发给老板', '翻译成英文：「早上好」帮我发给老板', 'Translate into French: “good morning”. Email it to my boss',
+  ])('checks what follows material to translate or polish: %s', (goal) => expect(verdicts(goal)).toEqual([false, false]));
+
+  it.each([
+    '翻译成英文：早上好', 'Translate into French: good morning', '翻译成英文：早上好，很高兴认识你', '翻译成英文：帮我保存一下',
+    '翻译成英文：「好的，然后帮我发给老板」', 'Translate into French: “good morning, then email it to my boss”', '翻译成英文：先吃饭，再洗碗',
+    'Translate into German: first we eat, then we sleep', 'Translate into Spanish: a black and white photo', '润色：明天交报告，直接回复我',
+  ])('still leaves pure translating and polishing to the reply: %s', (goal) => expect(verdicts(goal)).toEqual([true, true]));
+
+  it.each([
+    // a refusal does not cover the request after it
+    '不用问我直接删除旧日志，直接回复我结果', "Don't ask me just delete the old logs, reply here", 'Explain Node.js in chat, no files. Run the tests.',
+    'Do not finish without running the tests, reply here', '不得不删除旧日志，删完在对话里回复好了',
+    // the subject of an explanation, or a how-to, ends where the next request starts
+    '在对话里解释 Node.js 是什么、帮我建一个项目', '在对话里解释 Node.js 是什么顺便帮我建一个项目', '在对话里解释 Node.js 是什么，初始化一个项目',
+    'Explain in chat what Node.js is or write a script for me', '告诉我怎么建文件夹顺便建一个', '不管什么格式都导出一份，直接回复我',
+    // a description before 的
+    '写一份报告存到桌面再给我详细的说明，直接回复我',
+    // what an “about” clause stands before
+    '写一份关于团建的 PPT，直接回复我', 'Write a poem about spring as a PDF, reply here', 'Reply here with a PDF of the summary',
+    // an explanation next to a result, a fact about this machine, a saved copy or a document
+    '告诉我 pwd 的结果和意思', '告诉我 src 里 ls 返回什么', 'Tell me what ls prints in Downloads', '告诉我当前分支叫什么和它的作用',
+    '在对话里解释一下光合作用再存起来', '告诉我桌面上那份报告里的建议',
+    // an opening that is not background, and a task in quotes
+    '现在初始化项目，直接回复我', 'For my project set up ESLint, reply here', '在对话里完成「新建一个文件」',
+  ])('checks what other left-out text stands next to: %s', (goal) => expect(verdicts(goal)).toEqual([false, false]));
+
+  it.each([
+    '不要废话，直接告诉我答案：地球有多大', 'Do not use jargon, just explain recursion in chat', '告诉我怎么下载、安装 Node.js', '告诉我怎么先导出再导入数据',
+    '在对话里说说导入、导出的区别', '推荐三本关于设计、开发的书，直接回复我', '写一段话感谢同事帮我搬家，直接回复我', '在对话里帮我出一道数学题',
+    'Tell me whether to fix or replace my laptop, reply here', 'Give me three ideas and rank them, reply here', '告诉我 JavaScript 里 parseInt 返回什么',
+    '告诉我当前目录和工作目录有什么区别', '今天是我妈生日，写一句祝福，直接回复我', '在对话里帮我完成「春眠不觉晓」的下一句',
+  ])('does not take the rest of one request for a second one: %s', (goal) => expect(verdicts(goal)).toEqual([true, true]));
+
+  // Whatever is explained, translated or refused first, a second request must show.
+  it('wants evidence when work is joined to a request that a reply settles', () => {
+    const chinese = ['在对话里解释 Node.js 是什么', '在对话里解释 package.json 是什么', '翻译成英文：早上好', '直接告诉我怎么学英语', '写一句生日祝福，直接回复我', '不要文件，在对话里讲个笑话']
+      .flatMap((first) => ['、', '也', '顺便', '或者', '再', '并', '，', '，然后', '。', ''].flatMap((join) =>
+        ['帮我初始化一个', '帮我建一个文件', '帮我删掉旧日志'].map((next) => `${first}${join}${next}`)));
+    const english = ['Explain in chat what Node.js is', 'Explain in chat what a .gitignore file is for', 'Translate into French: good morning', 'Write a haiku about rain and reply here', 'Tell me a joke, just reply']
+      .flatMap((first) => [' or ', ' and ', ', or ', ', then ', ' and then ', ' also ', ' plus ', '. ', ', '].flatMap((join) =>
+        ['save it to my desktop', 'run the tests', 'set one up for me'].map((next) => `${first}${join}${next}`)));
+    expect([...chinese, ...english].filter((goal) => verdicts(goal).includes(true))).toEqual([]);
+  });
 });

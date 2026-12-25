@@ -9,6 +9,7 @@ import type { RuntimeContext } from '../../../../src/host/agent/runtime/runtimeC
 import type { Message, ToolCall, ToolResult } from '../../../../src/shared/contract';
 import { ArtifactState } from '../../../../src/host/agent/runtime/artifactState';
 import { GoalModeController, buildGoalContract } from '../../../../src/host/agent/goalModeController';
+import { buildGoalContractReview } from '../../../../src/renderer/components/features/chat/ChatInput/parseGoalCommand';
 
 function softGoal(goal = 'Reply with a greeting in this chat') {
   return new GoalModeController(buildGoalContract({ goal, reviewCondition: 'The goal is satisfied' }));
@@ -165,6 +166,28 @@ describe('runGoalEvidenceGate（闸0 公开证据自证）', () => {
     const ctx = makeCtx({ goalMode: softGoal(request) });
     expect(runGoalEvidenceGate(ctx, makeCall(), '它是一种配置文件。')).toMatchObject({ verdict: 'pass', visibleReply: ['它是一种配置文件。'] });
     expect(ctx.goalEvidenceState.bounces).toBe(0);
+  });
+
+  // The same reply and the same empty claim: only the second request makes the difference.
+  it.each([
+    ['在当前对话里写一份 Microsoft Word，直接回复我', '在对话里介绍 Microsoft Word'],
+    ['Make me a Word of these notes, reply here', 'Reply here with the word hello'],
+    ['在对话里解释 package.json 是什么帮我初始化一个', '在对话里解释 package.json 是什么'],
+    ['在对话里解释 package.json 是什么也帮我初始化一个', '在对话里解释 package.json 是什么、有什么用'],
+    ['Explain in chat what a .gitignore file is for or write one for me', 'Explain in chat what a .gitignore file is for'],
+    ['翻译成英文：早上好，然后帮我发给老板', '翻译成英文：早上好'],
+    ['Translate into French: good morning, then email it to my boss', 'Translate into French: good morning'],
+    ['不用问我直接删除旧日志，直接回复我结果', '不要废话，直接告诉我答案：地球有多大'],
+    ['在对话里解释 Node.js 是什么、帮我建一个项目', '在对话里解释 Node.js 是什么'],
+  ])('bounces “%s” and lets the reply settle “%s”', (withWork, replyOnly) => {
+    const judge = (goal: string) => {
+      const goalMode = new GoalModeController(buildGoalContract({ goal, reviewCondition: buildGoalContractReview({ goal }) }));
+      goalMode.recordVisibleReply('已完成。');
+      const ctx = makeCtx({ goalMode });
+      return [runGoalEvidenceGate(ctx, makeCall({ deliverables: [], commands: [] })).verdict, ctx.goalEvidenceState.bounces];
+    };
+    expect(judge(withWork)).toEqual(['bounce', 1]);
+    expect(judge(replyOnly)).toEqual(['pass', 0]);
   });
 
   it('still wants the command claimed when the goal asks for its result', () => {
