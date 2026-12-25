@@ -59,6 +59,8 @@ keyless 确定性假模型（`CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1`）真会话的
 
 ## 重录确认
 
+- N-FIX-GOAL-REPLY-ONLY-EVIDENCE-GATE-LOOP：模型可见变化仅在 `/goal` 路径（收尾工具说明、续跑、审计和软评审）。`npm run acceptance:snapshot-replay:record` 重录 8 会话 17 轮并自验通过，已提交快照无字节差异；现有语料未走 `/goal`，该路径另由闸0→闸2测试覆盖。
+
 - 2026-12-24 / PR #5311（feat/workspace-context-worktree）/ 敏感变更：`src/host/agent/runtime/contextAssembly/messageBuild.ts`（仅当 `projectMemoryPolicy === 'space_only'` 时跳过全局 `<memory_index>` 与全局 session stats，并在 `memoryPolicy === 'isolated'` 时等价走既有 `memoryMode === 'off'` 分支；确定性假模型录制语料 8 会话 17 轮均走默认策略，未触及 `space_only`/`isolated` 分支）。本机 `npm run acceptance:snapshot-replay:record` 重录 8 会话 17 轮并自验通过；与已提交快照比对仅含跨日日期锚（`2026-12-23`→`2026-12-24`）、时区（`America/Los_Angeles`→`Asia/Singapore`）与 keyless 口径 `decide` 延迟工具项，语义差异为 0。快照本体不更新，重录字节已丢弃，以本行作为同 PR 快照目录更新。
 
 - 2026-12-23 / PR #5286（test/neo-hidden-wk-1222）/ 敏感变更：`src/host/agent/messageHandling/contextBuilder.ts`、`src/host/agent/runtime/contextAssembly/inferenceStream.ts`、`src/host/prompts/systemReminders.ts`、`src/host/tools/modules/commandCenter/sessionCommandCenter.schema.ts`（`delegate_task` 增加可选 `read_only` 与 `outputs.items.properties`，以及后台交付契约/前台唤醒边界调整；确定性假模型录制语料 8 会话 17 轮走 `StandaloneAgentAdapter`，不加载 `delegate_task` 工具也不触发相关系统提醒）。本机 `npm run acceptance:snapshot-replay:record` 重录 8 会话 17 轮并自验通过；8 会话 `blobs.json` 经日期锚、时区（`America/Los_Angeles`→`Asia/Singapore`）与 Jev `decide` 工具项归一化后语义差异为 0。快照本体不更新，重录字节已丢弃，以本行作为同 PR 快照目录更新。
