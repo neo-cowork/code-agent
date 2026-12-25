@@ -1,4 +1,4 @@
-import { isBackgroundWakeRun } from '../backgroundWakeMessage';
+import { inabilityGatePrompt, isBackgroundWakeRun } from '../backgroundWakeMessage';
 // ContextAssembly - Persistent system context stack and context event ledger.
 import type { Message } from '../../../../shared/contract';
 import { callOpensUserQuestionCard } from '../../../../shared/constants/tools';
@@ -19,6 +19,7 @@ import { MAX_STEPS_REASON } from '../maxStepsFallback';
 import { getHarnessKnob } from '../harnessKnobs';
 import { createLogger } from '../../../services/infra/logger';
 import { detectReplyEgressLeaks } from '../../../../shared/replyEgressLeakDetect';
+import { extractUserRequest } from '../../../../shared/utils/turnScaffold';
 import { prepareDesktopClose } from '../desktopSettlement';
 import { userFacingMessage, visibleAssistantText } from '../narrationSuppression';
 import {
@@ -294,8 +295,7 @@ export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Mes
     if (isBackgroundWakeRun(ctx.runtime)) {
       const { normalizeBackgroundTaskReportText } = await import('../../../services/commandCenter/backgroundTaskReportCleanup');
       const { pptSampleComposeAction } = await import('../../../services/commandCenter/pptSample');
-      const composeLink = pptSampleComposeAction(ctx.runtime.messages);
-      const keepActionLink = composeLink ? (link: string) => link === composeLink : undefined;
+      const keepActionLink = pptSampleComposeAction(ctx.runtime.messages);
       if (message.thinking) message.thinking = normalizeBackgroundTaskReportText(message.thinking, ctx.runtime.workingDirectory);
       const clean = normalizeBackgroundTaskReportText(message.content, ctx.runtime.workingDirectory, keepActionLink);
       if (clean !== undefined && clean !== message.content) {
@@ -309,7 +309,11 @@ export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Mes
       }
     }
     try {
-      const leak = detectReplyEgressLeaks(message.content, ctx.runtime.turn?.runUserPrompt ?? '', {
+      // A wake prompt is host text in Chinese; what language this user speaks is in their own last request.
+      const request = inabilityGatePrompt({
+        messages: ctx.runtime.messages, turn: { runUserPrompt: extractUserRequest(ctx.runtime.turn?.runUserPrompt ?? '') },
+      });
+      const leak = detectReplyEgressLeaks(message.content, request, {
         hasToolCalls: (message.toolCalls?.length ?? 0) > 0,
       });
       const suppress = (message.toolCalls?.length ?? 0) > 0 && leak.categories.includes('english_reply_to_zh');
@@ -331,6 +335,10 @@ export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Mes
         messageId: message.id,
         error: error instanceof Error ? error.message : String(error),
       });
+    }
+    if (message.toolCalls?.length && isBackgroundWakeRun(ctx.runtime)) {
+      const { showPptSamples } = await import('../../../services/commandCenter/pptSample');
+      showPptSamples(ctx.runtime.messages, message);
     }
   }
 

@@ -34,9 +34,7 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
   let wakeDraft = '';
   const closeWakeSegment = (publish: boolean) => {
     if (!wakeDraft) return;
-    const composeLink = pptSampleComposeAction(ctx.runtime.messages);
-    const keepActionLink = composeLink ? (link: string) => link === composeLink : undefined;
-    const clean = normalizeBackgroundTaskReportText(wakeDraft, ctx.runtime.workingDirectory, keepActionLink);
+    const clean = normalizeBackgroundTaskReportText(wakeDraft, ctx.runtime.workingDirectory, pptSampleComposeAction(ctx.runtime.messages));
     wakeDraft = '';
     if (!clean) return;
     ctx.runtime.turn.appendStreamedContent(clean);

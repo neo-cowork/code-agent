@@ -3,6 +3,7 @@ import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/re
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Message } from '../../../src/shared/contract';
 import { hydrateToolCallResults } from '../../../src/renderer/utils/messageHydration';
+import { showPptSamples } from '../../../src/host/services/commandCenter/pptSample';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
 import { TurnCard } from '../../../src/renderer/components/features/chat/TurnCard';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
@@ -51,7 +52,7 @@ function taskResult(pptSamples?: string[]): Message {
 
 const wakePrompt: Message = {
   id: 'wake', role: 'user', isMeta: true, content: `后台任务 ${shortName} 已完成，结果摘要：${workerReport}`, timestamp: 11,
-  metadata: { relayedInput: { source: 'background-wake', taskId }, pptSampleComposeChoice: true },
+  metadata: { relayedInput: { source: 'background-wake', taskId }, pptSamples: files },
 };
 const reply: Message = {
   id: 'reply', role: 'assistant', content: wakeReply, timestamp: 12,
@@ -112,6 +113,34 @@ describe('projectTurns · packaged PPT sample preview', () => {
     expect(textAsks).toEqual([]);
     expect(questions).toBe(1);
     expect(fileCards).toEqual(['corporate.png', 'minimal.png', 'bold-editorial.png']);
+  });
+
+  it.each([
+    ['no text', ''],
+    ['text but no images', 'The style samples are ready. Pick the one you like.'],
+    ['two of the three images', images.replace(`![corporate](<${files[0]}>)`, '')],
+  ])('shows one message with three samples and one question, live and reopened folded, when the model asked with %s', async (_what, content) => {
+    useAppStore.setState({ disclosureLevel: 'standard', language: 'en' });
+    const asked: Message = {
+      ...reply, content, contentParts: [...(content ? [{ type: 'text' as const, text: content }] : []), { type: 'tool_call', toolCallId: 'style' }],
+    };
+    // The host step every wake reply passes before it is saved and sent to the chat.
+    showPptSamples([...dispatch, wakePrompt], asked);
+
+    const live = project([...dispatch, taskResult(files), wakePrompt, asked]);
+    expect(live.withSamples).toHaveLength(1);
+    expect(live.withSamples[0]).toContain('reply');
+    expect(live.textAsks).toEqual([]);
+    expect(live.questions).toBe(1);
+
+    const saved = JSON.parse(JSON.stringify([...dispatch, taskResult(files), wakePrompt, asked, ...choice])) as Message[];
+    const { turns, questions } = project(saved);
+    expect(questions).toBe(1);
+    const { container } = render(<TurnCard turn={turns[0]} defaultExpanded={false} />);
+    // Inline samples only; the file cards below the reply have their own thumbnails.
+    const samples = () => [...container.querySelectorAll('img')].filter((img) => themes.includes(img.alt));
+    await waitFor(() => expect(samples().map((img) => img.alt)).toEqual(themes), { timeout: 5_000 });
+    expect(new Set(samples().map((img) => img.closest('[data-trace-node-type="assistant_text"]'))).size).toBe(1);
   });
 
   it('keeps the file cards with the reply when the user wrote something in between', () => {

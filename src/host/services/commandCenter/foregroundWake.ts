@@ -3,7 +3,7 @@ import { stripCardToolCallMarkup } from '../../../shared/modelMarkupStrip';
 import { normalizeBackgroundTaskReportText } from './backgroundTaskReportCleanup';
 import { findMissingRequestedOutputsOnDisk, requestedOutputs } from '../../agent/runtime/requestedOutputs';
 import { hasUserDeclinedBackground } from '../../agent/runtime/toolRunPolicy';
-import { composedDeck, pptSampleReport } from './pptSample';
+import { composedDeck, pptSampleImages, pptSampleReport } from './pptSample';
 import type { AgentEvent, Message, TaskProgressData } from '../../../shared/contract';
 import type { SystemEventMessageMetadata } from '../../../shared/contract/systemEventRegistry';
 import {
@@ -919,9 +919,8 @@ export function createForegroundWake(
       });
       try {
         const helpers = status === 'completed' ? reportedCompletionHelpers(sessionId, task.id, task.shortName) : undefined;
-        const wakeMetadata = status === 'completed' && pptSampleReport(task).includes('(!send)')
-          ? { ...relayedInputMetadata('background-wake', task), pptSampleComposeChoice: true as const }
-          : relayedInputMetadata('background-wake', task);
+        const pptSamples = pptSampleImages(task);
+        const wakeMetadata = { ...relayedInputMetadata('background-wake', task), ...(pptSamples ? { pptSamples } : {}) };
         await withBackgroundCompletionWake(sessionId, () =>
           orchestrator.sendMessage(wakePrompt(task, status) + (task.options?.pptSample ? '' : requestedOutputs(originalUserRequest, {
             workingDirectory: session.workingDirectory,

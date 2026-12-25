@@ -181,11 +181,14 @@ function fileActionSuffix(original: string, action: string, candidate: string): 
   return `(!${action}:${encodeURI(candidate).replace(/#/g, '%23').replace(/\?/g, '%3F').replace(/\(/g, '%28').replace(/\)/g, '%29')})`;
 }
 
+/** The link to show for a host-authored action; undefined unwraps the link to plain text. */
+type KeepActionLink = (link: string) => string | undefined;
+
 function normalizeProseSegment(
   segment: string,
   workingDirectory: string | undefined,
   allowFileLinks: boolean,
-  keepActionLink?: (link: string) => boolean,
+  keepActionLink?: KeepActionLink,
 ): string {
   if (!segment.includes('(!')) return shortenReportPaths(segment, workingDirectory);
 
@@ -212,7 +215,7 @@ function normalizeProseSegment(
         const action = /^\(!(?:send|add|ticket)\)/.exec(segment.slice(closeBracket + 1));
         if (action) {
           const link = segment.slice(index, closeBracket + 1 + action[0].length);
-          out += keepActionLink?.(link) ? link : plainTextFromMarkdownLabel(segment.slice(index + 1, closeBracket));
+          out += keepActionLink?.(link) ?? plainTextFromMarkdownLabel(segment.slice(index + 1, closeBracket));
           index = closeBracket + 1 + action[0].length;
           continue;
         }
@@ -310,7 +313,7 @@ function transformOutsideFencedCode(
   text: string | undefined,
   workingDirectory: string | undefined,
   allowFileLinks: boolean,
-  keepActionLink?: (link: string) => boolean,
+  keepActionLink?: KeepActionLink,
 ): string | undefined {
   if (!text) return text;
   return text
@@ -326,7 +329,7 @@ function transformOutsideFencedCode(
 export function normalizeBackgroundTaskReportText(
   text: string | undefined,
   workingDirectory?: string,
-  keepActionLink?: (link: string) => boolean,
+  keepActionLink?: KeepActionLink,
 ): string | undefined {
   return transformOutsideFencedCode(text, workingDirectory, true, keepActionLink);
 }

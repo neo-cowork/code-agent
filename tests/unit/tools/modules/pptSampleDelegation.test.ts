@@ -4,6 +4,8 @@ import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AgentOrchestrator } from '../../../../src/host/agent/agentOrchestrator';
+import { ArtifactState } from '../../../../src/host/agent/runtime/artifactState';
+import { recordDeclareDeliverables } from '../../../../src/host/agent/runtime/declareDeliverablesGate';
 import { runDeliverableDiskCheckGate } from '../../../../src/host/agent/runtime/deliverableDiskCheck';
 import { reconcileFinalOutputs } from '../../../../src/host/agent/runtime/requestedOutputs';
 import type { RuntimeContext } from '../../../../src/host/agent/runtime/runtimeContext';
@@ -12,6 +14,7 @@ import type { Message } from '../../../../src/shared/contract';
 import type { CanUseToolFn, ToolContext } from '../../../../src/host/protocol/tools';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
 import { executeDelegateTask } from '../../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
+import { chatInputEn } from '../../../../src/renderer/i18n/chatInput';
 import { getSessionCommandCenter, resetSessionCommandCenterForTest, type SessionCommandTask } from '../../../../src/host/services/commandCenter/sessionCommandCenter';
 import { createForegroundWake, type ForegroundWakeDependencies } from '../../../../src/host/services/commandCenter/foregroundWake';
 
@@ -263,6 +266,7 @@ it.each([
   '继续',
   '我选择了建议项：『用 minimal 合成整套 PPT』。请按该选项的语义继续；若该选项表示由我自行处理，则本轮到此为止，不要代替我执行。',
   '继续，用 delegate_task 合成选好的 minimal 风格 8 页 PPTX。',
+  chatInputEn.chatInput.iactChipConfirmation.replace('{label}', 'Build the full deck in the minimal style'),
 ])('uses the answered style in the same workspace for %s', async content => {
   const { spawn, directory } = await afterChoice(content);
   judge.mockResolvedValue(answer('COMPOSE'));
@@ -284,6 +288,7 @@ it.each([
   ['请生成一份招聘介绍 PPT', 'OTHER'],
   ['请用 minimal 生成一份招聘介绍 PPT', 'OTHER'],
   ['继续，但改用 corporate 风格合成', 'COMPOSE'],
+  ['Continue, but use Bold Editorial instead', 'COMPOSE'],
 ])('does not hijack %s after style selection (judge %s)', async (content, step) => {
   const { spawn } = await afterChoice(content);
   judge.mockResolvedValue(answer(step));
@@ -486,6 +491,45 @@ it.each([
   }
 });
 
+it.each([
+  ['the packaged preview was dispatched', 'PREVIEW', ['q3.pptx', 'theme-samples/a.png', 'q3/theme-samples/b.png'], 'The samples are being made in the background.', []],
+  ['the packaged preview was dispatched and the reply names the later deck', 'PREVIEW', ['q3.pptx'], 'I will save q3.pptx once you pick a style.', []],
+  ['a report declared next to the preview is missing', 'PREVIEW', ['q3.pptx', 'notes.docx'], 'The samples are being made.', ['notes.docx']],
+  ['an ordinary task was delegated instead', 'OTHER', ['q3.pptx', 'theme-samples/a.png'], 'The samples are being made.', ['q3.pptx', 'theme-samples/a.png']],
+] as const)('holds the foreground turn to its declared files when %s', async (_when, step, declared, finalText, missing) => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'declared-deck-')));
+  try {
+    const scoped = createWorkspaceScope('slides', [{ sourceId: 'project', path: root, role: 'primary', access: 'read_write' }]);
+    const asked: Message = { id: 'first', role: 'user', content: request + delegate, timestamp: Date.now() - 1000 };
+    messages.getMessages.mockResolvedValue([asked]);
+    judge.mockResolvedValue(answer(step));
+    const artifact = ArtifactState.forTest();
+    const declare = { id: 'declare', name: 'declare_deliverables', arguments: { final_artifacts: [...declared] } };
+    recordDeclareDeliverables({ workingDirectory: root, sessionId: 'chat', turnTrace: { record: vi.fn() }, artifact } as unknown as RuntimeContext, [declare]);
+    const receipt = await executeDelegateTask(args, { ...ctx, workspace: root, workspaceScope: scoped, workingDir: root }, allow);
+    expect(receipt.ok).toBe(true);
+    const turn: Message[] = [
+      asked,
+      { id: 'plan', role: 'assistant', content: '', timestamp: Date.now(), toolCalls: [declare, { id: 'delegate', name: 'delegate_task', arguments: args }] },
+      { id: 'receipt', role: 'tool', content: '', timestamp: Date.now(), toolResults: [
+        { toolCallId: 'declare', success: true, output: 'ok' },
+        { toolCallId: 'delegate', success: receipt.ok, output: receipt.ok ? String(receipt.output) : '', metadata: receipt.meta },
+      ] },
+    ];
+    const gate = (repairsUsed: number) => runDeliverableDiskCheckGate({
+      workingDirectory: root, messages: turn, declaredDeliverables: artifact.declaredDeliverables, finalText, repairsUsed, artifact,
+    });
+    const [firstPass, settled] = [await gate(0), await gate(1)];
+    expect(firstPass.action).toBe(missing.length ? 'repair' : 'pass');
+    expect(firstPass.missing.map(item => item.claim.claimed)).toEqual(missing);
+    // After the one repair round the turn is reported as failed, or its reply goes out untouched.
+    if (missing.length) for (const file of missing) expect('content' in settled ? settled.content : '').toContain(path.basename(file));
+    else expect(settled).toMatchObject({ action: 'pass', content: finalText });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
 it('keeps ordinary drafted outputs but ignores the model ownership flag', async () => {
   messages.getMessages.mockResolvedValue([{ ...first, content: 'Write a report' }]);
   const outputs = [{ format: 'pdf', file: 'report.pdf' }];
@@ -618,7 +662,7 @@ it('keeps packaged preview wakes free of checklists, file-link footers and PPTX 
     const [previewPrompt, , previewOptions, previewMeta] = previewWake.calls[0] as [string, unknown, { requestedOutputs?: RuntimeContext['requestedOutputs'] }, Message['metadata']];
     expect(previewPrompt).not.toContain('Check these filenames');
     expect(previewMeta?.relayedInput?.source).toBe('background-wake');
-    expect(previewMeta?.pptSampleComposeChoice).toBe(true);
+    expect(previewMeta?.pptSamples).toEqual(files);
 
     const wakeMessages: Message[] = [
       asked,
@@ -643,7 +687,7 @@ it('keeps packaged preview wakes free of checklists, file-link footers and PPTX 
     expect(assistantMessage.content).toBe(replyText);
 
     const incompleteWake = await wakeAfterCompose({ ...preview, status: 'completed', resultText: 'no images' }, [asked]);
-    expect((incompleteWake.calls[0][3] as Message['metadata'])?.pptSampleComposeChoice).toBeUndefined();
+    expect((incompleteWake.calls[0][3] as Message['metadata'])?.pptSamples).toBeUndefined();
 
     // Ordinary delegation keeps its filename checklist and contract.
     const ordinaryOutputs = [{ format: 'pdf', file: 'report.pdf' }, { format: 'md', file: 'summary.md' }];
@@ -655,7 +699,7 @@ it('keeps packaged preview wakes free of checklists, file-link footers and PPTX 
     const [ordinaryPrompt, , ordinaryOptions, ordinaryMeta] = ordinaryWake.calls[0] as [string, unknown, { requestedOutputs?: RuntimeContext['requestedOutputs'] }, Message['metadata']];
     expect(ordinaryPrompt).toContain('Check these filenames from the request: report.pdf, summary.md.');
     expect(ordinaryOptions?.requestedOutputs).toEqual({ outputs: ordinaryOutputs, inputs: [] });
-    expect(ordinaryMeta?.pptSampleComposeChoice).toBeUndefined();
+    expect(ordinaryMeta?.pptSamples).toBeUndefined();
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
