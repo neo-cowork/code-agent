@@ -424,6 +424,12 @@ describe('wording that is on no word list', () => {
       await finish(task, 'completed', report);
       expectDelivered(task);
     });
+    // Another task may make the table. This one was to read, and the workbook it read is there.
+    it.each(reports)('the workbook in the request is not missing, although a table is wished for as well (%s)', async (report) => {
+      const [task] = await askInBackground(`瞅瞅${SALES}，出一份表格`, 1, readOnly);
+      await finish(task, 'completed', report);
+      expectDelivered(task);
+    });
     it.each([`瞅瞅${SALES}，出一份${TOTALS}`, `瞅瞅${SALES}，出一份华东${SALES}`])('the user asked for a file all the same: %s', async (request) => {
       const [task] = await askInBackground(request, 1, readOnly);
       await finish(task, 'completed', 'model_error');
