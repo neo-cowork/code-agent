@@ -18,12 +18,14 @@ import {
   GOAL_EVIDENCE_INSUFFICIENT_FALLBACK_REASON,
   GOAL_EVIDENCE_MISSING_ACTION_PROBLEM,
   GOAL_EVIDENCE_NOTHING_CLAIMED_PROBLEM,
+  GOAL_EVIDENCE_VISIBLE_REPLY_REASON,
   formatExhaustedEvidenceReason,
   formatMissingFileProblem,
   formatVerifiedEvidenceReason,
 } from '../../../shared/i18n/goalEvidenceGate';
 import { evaluateWorkspaceHygiene } from './workspaceHygiene';
 import type { RuntimeContext } from './runtimeContext';
+import { isReplyOnlyGoal, quotedRepliesRequested } from './replyOnlyGoal';
 import { canonicalizeWorkspacePath } from '../../runtime/workspaceScope';
 
 /** 2d: goal evidence gate 打回计数（ADR-038 批2d，owner=goalEvidenceGate） */
@@ -33,6 +35,9 @@ export interface GoalEvidenceGateResult {
   verdict: 'pass' | 'bounce' | 'exhausted_release';
   reason: string;
   feedback?: string;
+  visibleReply?: readonly string[];
+  /** Quoted texts the goal wants repeated, for the reviewer's verbatim check. */
+  quotedReplies?: readonly string[];
   evidenceRefs: EvidenceRef[];
 }
 
@@ -240,11 +245,12 @@ function collectChangedRepositoryEvidence(ctx: RuntimeContext): EvidenceRef[] {
  * 1. 模型自报 deliverables → 逐个 fs 核验文件存在
  * 2. 模型自报 commands → 逐条与会话内成功的命令、浏览器步骤或会话检索匹配
  * 3. declare_deliverables 事先声明的 finalArtifacts（若有）→ 同样核验存在
- * 三类全空 = 只声称不举证 → 打回。
+ * 三类全空且没有可交给后续核验的回复或命令 → 打回。
  */
 export function runGoalEvidenceGate(
   ctx: RuntimeContext,
   completionCall: ToolCall,
+  visibleTurnText?: string,
 ): GoalEvidenceGateResult {
   const claimed = parseClaimedEvidence(completionCall);
   const declaredArtifacts = ctx.artifact.declaredDeliverables?.finalArtifacts ?? [];
@@ -291,12 +297,27 @@ export function runGoalEvidenceGate(
   const nothingClaimed = filesToVerify.length === 0 && claimed.commands.length === 0;
   if (nothingClaimed) {
     // 有确定性 verifyCommand 的 goal：闸1 会真验，不为"没自报"多烧两轮打回。
-    // 纯软目标（只有 review 闸，LLM 评审可被话术糊弄）才强制自证。
+    // 无验证命令时，只有真实可见的回复可以作为软评审依据。
     if (ctx.goalMode?.getVerifyCommand()) {
       return {
         verdict: 'pass',
         reason: GOAL_EVIDENCE_DEFERRED_REASON,
         evidenceRefs,
+      };
+    }
+    const goal = ctx.goalMode;
+    const previousReplies = goal?.getReplyEvidence();
+    const condition = goal?.getReviewCondition();
+    if (goal && condition && previousReplies && !ctx.artifact.declaredDeliverables
+      && (previousReplies.length > 0 || visibleTurnText)
+      && isReplyOnlyGoal(goal.getGoal(), condition)) {
+      return {
+        verdict: 'pass',
+        reason: GOAL_EVIDENCE_VISIBLE_REPLY_REASON,
+        evidenceRefs,
+        visibleReply: visibleTurnText && previousReplies.at(-1) !== visibleTurnText
+          ? [...previousReplies, visibleTurnText] : [...previousReplies],
+        quotedReplies: quotedRepliesRequested(goal.getGoal()),
       };
     }
     problems.push(GOAL_EVIDENCE_NOTHING_CLAIMED_PROBLEM);

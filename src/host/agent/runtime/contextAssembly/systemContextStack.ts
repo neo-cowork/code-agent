@@ -20,7 +20,7 @@ import { getHarnessKnob } from '../harnessKnobs';
 import { createLogger } from '../../../services/infra/logger';
 import { detectReplyEgressLeaks } from '../../../../shared/replyEgressLeakDetect';
 import { prepareDesktopClose } from '../desktopSettlement';
-import { userFacingMessage } from '../narrationSuppression';
+import { userFacingMessage, visibleAssistantText } from '../narrationSuppression';
 import {
   logger,
   MAX_PERSISTENT_SYSTEM_CONTEXT_ITEMS,
@@ -454,6 +454,7 @@ export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Mes
     });
     if (attempted) throw new MessagePersistenceError();
   }
+  ctx.runtime.goalMode?.recordVisibleReply(visibleAssistantText(stored));
 }
 
 /**

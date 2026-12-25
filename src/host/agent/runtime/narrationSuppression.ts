@@ -1,11 +1,12 @@
 import type { Message } from '../../../shared/contract';
 import { detectReplyEgressLeaks } from '../../../shared/replyEgressLeakDetect';
+import { isToolResultEcho } from '../../../shared/toolResultEcho';
 
 /**
  * 中文对话里，工具调用间的英文过渡句不给用户看（不翻译、不重写，原文留在 metadata）。
  * 只认「带工具调用 + english_reply_to_zh」；最终答复与用户要求英文的情形仍走观测。
  */
-function isEnglishNarrationForZh(content: string, userPrompt: string, hasToolCalls: boolean): boolean {
+export function isEnglishNarrationForZh(content: string, userPrompt: string, hasToolCalls: boolean): boolean {
   if (!hasToolCalls || !content) return false;
   return detectReplyEgressLeaks(content, userPrompt, { hasToolCalls: true }).categories.includes('english_reply_to_zh');
 }
@@ -21,6 +22,18 @@ export function userFacingMessage(message: Message): Message {
       : {}),
     metadata: { ...message.metadata, suppressedNarration: message.content },
   };
+}
+
+/** Text persisted for the chat, excluding ordered tool-only parts and result echoes. */
+export function visibleAssistantText(message: Message): string {
+  if (message.role !== 'assistant' || message.isMeta) return '';
+  const { content, contentParts } = userFacingMessage(message);
+  if (!contentParts?.some((part) => part.type === 'tool_call')) {
+    return isToolResultEcho(content) ? '' : content.trim();
+  }
+  const textParts = contentParts.flatMap((part) => part.type === 'text' ? [part.text.trim()] : []);
+  const texts = !textParts.some(Boolean) && textParts.length ? [content.trim()] : textParts;
+  return texts.filter((text) => text && !isToolResultEcho(text)).join('\n\n');
 }
 
 const CJK_RE = /[\u3400-\u9fff]/;
