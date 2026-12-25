@@ -598,7 +598,7 @@ describe('createAgentRouter', () => {
     };
   });
 
-  it('a new /api/run cancels a previous background task awaiting approval without cancelling unrelated work', async () => {
+  it('a plain new /api/run leaves a previous background task awaiting approval running and clickable', async () => {
     const sessionId = 'background-approval-new-message';
     const post = () => fetch(`${baseUrl}/api/run`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
@@ -634,8 +634,16 @@ describe('createAgentRouter', () => {
     const unrelatedCancel = vi.fn();
     const manager = getTaskManager();
     const runs = (manager as unknown as { backgroundRuns: Map<string, unknown> }).backgroundRuns;
+    const owners = (manager as unknown as { backgroundPermissionOwners: Map<string, string> }).backgroundPermissionOwners;
+    owners.set(request.id, 'waiting-task');
     runs.set('waiting-task', { taskId: 'waiting-task', sessionId, status: 'running', orchestrator: {
-      getPendingPermissionRequests: () => island.listPendingRequests(), cancel,
+      getPendingPermissionRequests: () => island.listPendingRequests(),
+      handlePermissionResponse: (
+        id: string,
+        resp: Parameters<typeof island.handlePermissionResponse>[1],
+        updatedArgs?: Record<string, unknown>,
+      ) => island.handlePermissionResponse(id, resp, updatedArgs),
+      cancel,
     } });
     runs.set('unrelated-task', { taskId: 'unrelated-task', sessionId, status: 'running', orchestrator: {
       getPendingPermissionRequests: () => [], cancel: unrelatedCancel,
@@ -644,14 +652,19 @@ describe('createAgentRouter', () => {
       const second = await post();
       expect(second.status).toBe(200);
       await second.text();
-      expect(cancelled).toBe(true);
+      expect(cancelled).toBe(false);
       expect(unrelatedCancel).not.toHaveBeenCalled();
-      await expect(approval).resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
       expect(db.prepare('SELECT status, feedback FROM pending_approvals WHERE id = ?').get(request.id))
-        .toEqual({ status: 'rejected', feedback: 'run cancelled' });
-      expect(events).toContainEqual({ type: 'permission_request', data: { ...request, resolved: true } });
+        .toEqual({ status: 'pending', feedback: null });
+      expect(events).not.toContainEqual({ type: 'permission_request', data: expect.objectContaining({ id: request.id, resolved: true }) });
+      expect(manager.listPendingPermissionRequests().map((item) => item.id)).toContain(request.id);
+      expect(manager.handlePermissionResponse(sessionId, request.id, 'allow')).toBe('delivered');
+      await expect(approval).resolves.toMatchObject({ approved: true, approvalSource: 'user' });
+      expect(db.prepare('SELECT status, feedback FROM pending_approvals WHERE id = ?').get(request.id))
+        .toEqual({ status: 'approved', feedback: null });
     } finally {
       island.drainPendingPermissions();
+      owners.delete(request.id);
       runs.delete('waiting-task'); runs.delete('unrelated-task'); db.close();
     }
   });

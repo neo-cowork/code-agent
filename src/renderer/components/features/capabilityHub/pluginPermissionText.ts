@@ -1,6 +1,9 @@
 import type { CapabilityPackagePermission } from '@shared/contract/capabilityPackage';
+import { languages } from '../../../i18n';
+import { useAppStore } from '../../../stores/appStore';
 
 export interface PluginPermissionText {
+  colon?: string;
   labels: Record<CapabilityPackagePermission, string>;
   descriptions: Record<CapabilityPackagePermission, string>;
   optionalSuffix: string;
@@ -22,5 +25,6 @@ export function formatPluginPermissionDescription(
   entry: PluginPermissionEntry,
   text: PluginPermissionText,
 ): string {
-  return `${formatPluginPermissionLabel(entry, text)}：${text.descriptions[entry.permission]}`;
+  const colon = text.colon ?? languages[useAppStore.getState().language].punctuation.colon;
+  return `${formatPluginPermissionLabel(entry, text)}${colon}${text.descriptions[entry.permission]}`;
 }

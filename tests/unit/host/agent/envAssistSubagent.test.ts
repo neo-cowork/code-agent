@@ -226,6 +226,8 @@ async function realAutomationFailure(tool: AutomationConnectorTool): Promise<{
   return protoFailure(moduleResult);
 }
 
+import * as shellBridge from '../../../../src/host/permissions/envAssist/shellBridge/client';
+
 function toolResponse(name: string) {
   return {
     type: 'tool_use',
@@ -298,6 +300,24 @@ describe('SubagentExecutor environment notice', () => {
     expect(text).toMatch(/do not.*quote/i);
     expect(text).toContain("user's language");
     expect(text).toContain('ask again');
+  });
+
+  it.each(['calendar', 'mail', 'reminders_create'] as const)('⑤ tells the child model what to do after a refusal (%s)', async (tool) => {
+    mocks.toolResult.current = await realAutomationFailure(tool);
+    const grant = vi.spyOn(shellBridge, 'canRequestEnvGrant').mockResolvedValue(true);
+    const bridge = vi.spyOn(shellBridge, 'resolveShellBridgeClientFromEnv').mockReturnValue({
+      post: async <T,>(route: string) => (route === '/v1/passive/calendar' ? { status: 2 } : { code: -1743 }) as T,
+    });
+    try {
+      mocks.responses.push(toolResponse(tool), textResponse('I skipped that part because access is off.'));
+      await new SubagentExecutor().execute(createRequest(tool));
+      const text = JSON.stringify(mocks.inference.mock.calls[1][0]);
+      expect(text).toContain('Finish what you can');
+      expect(text).toContain('which part was not done');
+      expect(text).toContain('Open System Settings button');
+      expect(text).not.toMatch(/allow button|allow it with that button/i);
+      expect(persistence.messages[0]?.metadata?.envAssist?.sentenceKey).toBe(`env.sentence.${AUTOMATION_FAILURE_CASES[tool].target}Denied`);
+    } finally { bridge.mockRestore(); grant.mockRestore(); }
   });
 
   it.each(['calendar', 'mail', 'reminders'] as const)('publishes the expected parent card state when the delegated %s tool retries', async (tool) => {

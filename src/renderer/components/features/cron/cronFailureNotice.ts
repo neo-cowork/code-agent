@@ -13,6 +13,7 @@ import { localizeDecisionText } from '@shared/cronEventDecisionText';
 import { parseScheduledJobName } from '@shared/i18n/cronNotificationTitle';
 import type { NotificationShowEvent } from '@shared/ipc';
 import { type PluralTemplates } from '../../../i18n/interpolate';
+import { getCronScheduleCopy } from '../../../i18n/cronScheduleCopy';
 import { cronTrustFailureSentence } from '../../../i18n/cronTrustFailure';
 
 interface CronFailureCopy {
@@ -60,8 +61,12 @@ function formatCronResetAt(
     && date.getMonth() === now.getMonth()
     && date.getDate() === now.getDate();
   if (sameDay) return time;
-  if (language === 'zh') return `${date.getMonth() + 1} 月 ${date.getDate()} 日 ${time}`;
-  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${time}`;
+  return getCronScheduleCopy(language).formatResetDateTime(
+    date.getFullYear(),
+    date.getMonth() + 1,
+    date.getDate(),
+    time,
+  );
 }
 
 export function cronFailureSentence(
