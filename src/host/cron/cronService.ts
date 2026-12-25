@@ -891,7 +891,8 @@ export class CronService implements Disposable {
         const wakeStop = wakeStoppedExecutionStatus(definition.action.type, result);
         execution.status = wakeStop ?? 'completed';
         execution.result = wakeStop ? undefined : result;
-        if (!wakeStop) { applyCronRunOutcome(execution, result); if (definition.action.type !== 'agent' && definition.action.type !== 'demonstration') await this.deliverCronResult(definition, result, execution.id); }
+        applyCronRunOutcome(execution, result);
+        if (!wakeStop && definition.action.type !== 'agent' && definition.action.type !== 'demonstration') await this.deliverCronResult(definition, result, execution.id);
       }
     } catch (error) {
       execution.error = cronFailureSourceText(error);
@@ -1133,7 +1134,7 @@ export class CronService implements Disposable {
       const wakeStop = wakeStoppedExecutionStatus(current.action.type, result);
       execution.status = wakeStop ?? 'completed';
       execution.result = wakeStop ? undefined : result;
-      if (!wakeStop) applyCronRunOutcome(execution, result);
+      applyCronRunOutcome(execution, result);
     } catch (error) {
       execution.status = 'failed';
       execution.error = cronFailureSourceText(error);

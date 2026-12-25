@@ -208,7 +208,8 @@ function shouldCloseWakeDurableRunOnStartup(
   // Any wake approval run (claimed approval or auto-rejected card) can never be Continued.
   if (isWakeApprovalRun(db, sessionId, runId)) return true;
   // Heal rows left by older builds whose wake record is already settled as finished.
-  if (automation && SETTLED_WAKE_STATUSES.has(automation.status)) {
+  // Limit this non-approval branch to user_stop parks so env_blocked/quota_wait parks keep recovery.
+  if (automation && SETTLED_WAKE_STATUSES.has(automation.status) && getRunInterruptCause(envelope) === 'user_stop') {
     const settledAt = automation.last_run_at ?? automation.updated_at;
     return isOriginalWakeRootRun(db, sessionId, runId, envelope.createdAt, settledAt);
   }

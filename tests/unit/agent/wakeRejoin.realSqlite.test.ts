@@ -131,7 +131,8 @@ describe('wake rejoin through SQLite startup and native recovery', () => {
       status: 'completed', now: now - 118_000,
       event: { type: 'run_completed', payload: {}, recordedAt: now - 118_000 },
     });
-    if (fault === 'user stop parked' || fault === 'user stop auto-rejected' || fault === 'old completed parked') {
+    if (fault === 'user stop parked' || fault === 'user stop auto-rejected'
+      || fault === 'old completed parked' || fault === 'old completed without claim') {
       await first.parkDurable(runId, { reason: 'user_stop', now: now - 118_000 });
       await first.releaseDurable(runId, undefined, now - 117_000);
     }
@@ -157,11 +158,14 @@ describe('wake rejoin through SQLite startup and native recovery', () => {
       VALUES (?,?,?,'running',?,?)`).run(executionId, jobId, sessionId, now - 700, now - 600);
     const config = fault === 'old completed parked'
       ? { roleId, trigger, wakeClaim: { requestId, runId }, decision: 'report' }
-      : { roleId, trigger, ownerProcess: { pid: 99999999, stampedAt: now }, wakeRecovery: { startedAt: now - 600, executionId } };
+      : fault === 'old completed without claim'
+        ? { roleId, trigger, decision: 'report' }
+        : { roleId, trigger, ownerProcess: { pid: 99999999, stampedAt: now }, wakeRecovery: { startedAt: now - 600, executionId } };
+    const settledOld = fault === 'old completed parked' || fault === 'old completed without claim';
     db().prepare(`INSERT INTO session_automations(id,type,status,title,result_session_id,config_json,created_at,updated_at)
       VALUES (?,'role_wake',?,'Digest',?,?,?,?)`).run('role_wake:' + sessionId,
-      fault === 'old completed parked' ? 'completed' : 'running', sessionId, JSON.stringify(config), now - 600, now);
-    if (fault !== 'old completed parked') {
+      settledOld ? 'completed' : 'running', sessionId, JSON.stringify(config), now - 600, now);
+    if (!settledOld) {
       service.getPendingApprovalRepo().insert({ id: requestId, kind: 'tool_approval', agentId: null, agentName: null,
         coordinatorId: sessionId, submittedAt: now, payload: { sessionId, toolCallId, tool: 'Write', type: 'file_write',
           permissionLevel: 'write', nativeRunId: fault === 'different run' ? 'other' : runId,
@@ -533,6 +537,23 @@ describe('wake rejoin through SQLite startup and native recovery', () => {
     expect(afterSecondCompletedStart?.status).toBe('cancelled');
     expect(afterSecondCompletedStart?.cursor.nextEventSeq).toBe(completedSeq);
     expect(afterSecondCompletedStart?.terminal?.at).toBe(completedTerminalAt);
+
+    // Independently cover the settled-record user_stop branch without wakeClaim or pending_approvals.
+    resetApplicationRunRegistryForTests();
+    service.close();
+    rmSync(dir, { recursive: true, force: true });
+    dir = realpathSync(mkdtempSync(join(tmpdir(), 'wake-rejoin-old-noclaim-')));
+    vi.stubEnv('CODE_AGENT_DATA_DIR', dir);
+    vi.stubEnv('CODE_AGENT_HOME', dir);
+    service = state.service = new DatabaseService(dir);
+    await service.initialize();
+
+    const recoverNoClaim = await boot('cadence', 'old completed without claim');
+    expect(isWakeApprovalRun(db(), sessionId, runId)).toBe(false);
+    await recoverNoClaim();
+    const afterNoClaim = await service.getDurableRunRepository().get(runId);
+    expect(afterNoClaim?.status).toBe('cancelled');
+    expect(afterNoClaim?.terminal?.at).toBeTypeOf('number');
   });
 
   it('keeps an approvable wake parked by Stop and quit open so it can be approved after restart', async () => {
