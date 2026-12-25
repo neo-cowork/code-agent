@@ -4,12 +4,14 @@
 import { analyzeRequestedOutputs, EXACT_DELIVERABLE_NAME_RE, maskAndNormalizeRequest, NON_RELATIVE_PATH_RES, PATH_TOKEN_RE, QUOTED_SPAN_RE } from './requestedOutputParser';
 
 interface WrittenFolder {
-  /** Possible spellings: a sentence may end right behind the path, and Chinese text runs into it. */
-  paths: string[];
+  /** "north/ and south/" are two places. Each has its possible spellings: a sentence may end right behind the path, and Chinese text runs into it. */
+  places: string[][];
   /** The files the user wants there. Absent: every file of the request that is not given a folder of its own. */
   files?: string[];
-  /** The wording also fits a folder to read from. */
-  unclear: boolean;
+  /** The files stand right with the folder, so another folder does not make up for this one. */
+  isNamedWithFile: boolean;
+  /** The wording also fits a folder to read from, and what it rather sounds like. */
+  unclear?: 'to save' | 'to read';
 }
 
 interface WrittenPaths {
@@ -20,7 +22,7 @@ interface WrittenPaths {
   savedToFolder: string[];
 }
 
-type Role = 'output' | 'unclear' | 'none';
+type Role = 'output' | 'none' | NonNullable<WrittenFolder['unclear']>;
 
 const DATA_FILE_RE = /\.(?:csv|tsv|json|md|txt|xml|ya?ml|log|py|js|ts|xls|doc|ppt|parquet)$/iu;
 const UNIT_RE = /^(?:[$€£¥]|USD|CNY|RMB|EUR|GBP|JPY|HKD|\p{Script=Han}?元|kg|t|pcs|units?|[件吨台人])\//iu;
@@ -60,6 +62,8 @@ const FILES_ONLY_RE = new RegExp(`^(?:\\s*the\\b)?${FILE_LIST}$`, 'iu');
 const EVERY_FILE_RE = new RegExp(`\\b(?:them|all|everything|both|files)\\b|它们|都|全部|所有|(?:${FOLDER_WORD}|location|位置|路径)\\s*(?:is|:|：|为|是)?\\s*$`, 'iu');
 /** "Put it in reports/ and also create b.pdf": the second file is not meant for the folder. */
 const NEW_WISH_RE = /\b(?:also|creat|mak|produc|generat|export|writ)|生成|制作|创建|新建|导出|另外|还/iu;
+const MOVE_RE = /\bmov(?:e|ing)\b|移/iu;
+const OR_RE = /\bor\b|或/iu;
 const TAKE_FILES_RE = new RegExp(`[把将]${FILE_LIST}$`, 'u');
 // What may stand between the verb and the place: "save the results in", 导出结果到.
 const OBJECT_RE = /^\s*(?:(?:it|them|this|that|everything|(?:the|all|your)\s+(?:results?|files?|reports?|workbooks?|summary|totals|output|spreadsheets?|copy))|它们?|(?:汇总|统计)?(?:结果|文件|表格?|报告))?\s*$/iu;
@@ -67,15 +71,18 @@ const OBJECT_RE = /^\s*(?:(?:it|them|this|that|everything|(?:the|all|your)\s+(?:
 const NAME_ENDS_RE = new RegExp(`^["”」』'’\`]?\\s*(?:$|[，,、)）]|里|下|内|中|并|然后|再|后|即可|${FOLDER_WORD}|(?:as|and|then|when|once|after)\\b)`, 'iu');
 const CONNECTOR_ONLY_RE = /^["”」』'’`\s]*(?:and|or|和|与|及|以及|或|、|&)?(?:\s+(?:in|to|into|also))*["“「『'‘`\s]*$/iu;
 
-interface MaskedFolder extends WrittenFolder {
+interface MaskedFolder {
+  paths: string[];
   isPath: boolean;
+  /** Set by "save a.xlsx to reports/". */
+  files?: string[];
 }
 
 function toFolder(raw: string): MaskedFolder | undefined {
   if (/^[./]?\/*$/.test(raw) || SHORTHAND_RE.test(raw) || DATA_FILE_RE.test(raw.replace(/[.,;:!?]+$/, ''))) return undefined;
   const paths = [...new Set([raw, raw.replace(/[.,;:!?]+$/, '')])];
   const isPath = PATH_START_RE.test(raw) || paths.some((path) => path.endsWith('/'));
-  return !isPath && UNIT_RE.test(raw) ? undefined : { paths, isPath, unclear: false };
+  return !isPath && UNIT_RE.test(raw) ? undefined : { paths, isPath };
 }
 
 /** Replaces every path in the text by a token, so the wording around it can be read. */
@@ -168,18 +175,19 @@ export function analyzeWrittenPaths(request: string): WrittenPaths {
     if (cue.groups?.unclear && isOutput(cues.at(-2)?.groups?.file) && /在$/u.test(cue[0])) return 'output';
     if (isNextTo && !cue.groups?.unclear) return 'output';
     // "Save the sales in data/ as region-summary.xlsx" also fits a folder to read from.
-    return isPath ? 'unclear' : 'none';
+    if (!isPath) return 'none';
+    return cue.groups?.save ? 'to save' : 'to read';
   };
 
   /** The files a folder is meant for: named with it, else earlier in the request, else later in the sentence. */
-  const filesFor = (folder: MaskedFolder, before: string, since: string, after: string, earlier: string): string[] | undefined => {
-    if (folder.files) return folder.files;
-    if (!CUE_RE_ONCE.test(before)) return listsIn(after).at(0);
-    const near = listsIn(before).at(-1) ?? listsIn(since).at(-1);
-    if (near) return near;
-    if (EVERY_FILE_RE.test(before)) return undefined;
+  const filesFor = (folder: MaskedFolder, before: string, since: string, after: string, earlier: string): Pick<WrittenFolder, 'files' | 'isNamedWithFile'> => {
+    const near = folder.files ?? (CUE_RE_ONCE.test(before) ? listsIn(before).at(-1) ?? listsIn(since).at(-1) : undefined);
+    // A file that is moved ends up in one of its folders only.
+    if (near) return { files: near, isNamedWithFile: !MOVE_RE.test(before) };
+    if (!CUE_RE_ONCE.test(before)) return { files: listsIn(after).at(0), isNamedWithFile: false };
+    if (EVERY_FILE_RE.test(before)) return { isNamedWithFile: false };
     const sameWish = NEW_WISH_RE.exec(after);
-    return listsIn(sameWish ? after.slice(0, sameWish.index) : after).at(0) ?? listsIn(earlier).at(-1);
+    return { files: listsIn(sameWish ? after.slice(0, sameWish.index) : after).at(0) ?? listsIn(earlier).at(-1), isNamedWithFile: false };
   };
 
   const found: WrittenFolder[] = [];
@@ -192,7 +200,9 @@ export function analyzeWrittenPaths(request: string): WrittenPaths {
       const end = match.index + match[0].length;
       const between = sentence.slice(previous.end, match.index).replace(/[（(][^()（）]*[)）]/gu, ' ');
       if (previous.folder && CONNECTOR_ONLY_RE.test(between)) {
-        found.push({ ...previous.folder, paths: folder.paths });
+        const { places } = previous.folder;
+        if (OR_RE.test(between)) places[places.length - 1] = [...places[places.length - 1], ...folder.paths];
+        else places.push(folder.paths);
         previous = { ...previous, end };
         return;
       }
@@ -200,7 +210,7 @@ export function analyzeWrittenPaths(request: string): WrittenPaths {
       const after = sentence.slice(end, tokens[index + 1]?.index);
       const role = roleOf(folder, before, after);
       const written = role === 'none' ? undefined : {
-        paths: spellings(folder, sentence.slice(end)), unclear: role === 'unclear', files: filesFor(folder, before, between, after, earlier),
+        places: [spellings(folder, sentence.slice(end))], unclear: role === 'output' ? undefined : role, ...filesFor(folder, before, between, after, earlier),
       };
       if (written) found.push(written);
       previous = { end, folder: written };

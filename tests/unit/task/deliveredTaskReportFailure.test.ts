@@ -19,6 +19,7 @@ import type { AgentRunOptions } from '../../../src/host/research/types';
 import { MessageDeltaAccumulator } from '../../../src/host/protocol/messageDeltaAccumulator';
 import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
 import { createForegroundWake, type ForegroundWakeDependencies } from '../../../src/host/services/commandCenter/foregroundWake';
+import type { PptSampleJob } from '../../../src/host/services/commandCenter/pptSample';
 import { SessionCommandCenter } from '../../../src/host/services/commandCenter/sessionCommandCenter';
 import { getSessionManager } from '../../../src/host/services/infra/sessionManager';
 import { withBackgroundPrimaryRun } from '../../../src/host/session/backgroundSettlementHold';
@@ -31,7 +32,7 @@ import { MAX_CONSECUTIVE_WAKES } from '../../../src/shared/constants';
 import type { AgentEvent, Message, MessageMetadata } from '../../../src/shared/contract';
 import { SESSION_TASK_UNVERIFIED_REPORT_LEAD } from '../../../src/shared/i18n/sessionTaskClosingCopy';
 
-type Report = 'replied' | 'model_error' | 'no_output' | 'partial';
+type Report = 'replied' | 'model_error' | 'no_output' | 'partial' | 'cut_off';
 type FinalizerModules = Parameters<RunFinalizer['setModules']>;
 type WakeTaskManager = ReturnType<ForegroundWakeDependencies['getTaskManager']>;
 
@@ -60,7 +61,7 @@ function persist(event: AgentEvent, primaryRunId?: string): Promise<void> {
 }
 
 function recordReport(report: Report): void {
-  if (report === 'replied') add('assistant', 'The regional totals are saved.');
+  if (report === 'replied' || report === 'cut_off') add('assistant', 'The regional totals are saved.');
   if (report === 'partial') add('assistant', 'Part of this is missing.', { metadata: { taskOutcome: { status: 'partial', reason: 'missing part' } } });
   if (report === 'model_error') {
     add('assistant', '', { metadata: { agentError: { category: 'bad_request', rawMessage: 'HTTP 400', timestamp: Date.now() } } });
@@ -72,7 +73,7 @@ async function reportTurn(prompt: string, _files: unknown, options?: AgentRunOpt
   const report = reports.shift() ?? 'replied';
   add('user', prompt, { isMeta: true, metadata });
   recordReport(report);
-  if (report === 'model_error' || report === 'no_output') {
+  if (report === 'model_error' || report === 'no_output' || report === 'cut_off') {
     options?.terminalErrorSink?.({ message: 'HTTP 400' });
     if (hostFinalizesReport) await finalizeFailedReport(options?.requestedOutputs);
   }
@@ -163,19 +164,19 @@ afterEach(async () => {
  * One user turn that hands `count` jobs to the background and ends. The request is a second old, as with a real task:
  * Linux stamps new files a few milliseconds behind Date.now(), so a file saved right away would look older than it.
  */
-function askInBackground(request: string, count = 1, contracts: RequestedOutputs[] = []): Promise<string[]> {
+function askInBackground(request: string, count = 1, contracts: RequestedOutputs[] = [], pptSample?: PptSampleJob): Promise<string[]> {
   add('user', request, { timestamp: Date.now() - 1_000 });
-  return delegate(count, contracts);
+  return delegate(count, contracts, pptSample);
 }
 
-async function delegate(count = 1, contracts: RequestedOutputs[] = []): Promise<string[]> {
+async function delegate(count = 1, contracts: RequestedOutputs[] = [], pptSample?: PptSampleJob): Promise<string[]> {
   const parentRunId = randomUUID();
   const ids: string[] = [];
   await withBackgroundPrimaryRun(sessionId, parentRunId, async () => {
     for (let index = 0; index < count; index++) {
       const spawned = await center.spawn({
         sessionId, parentRunId, title: `Regional sales ${messages.length}.${index}`, shortName: `Sales ${index}`, prompt: `Total the sales by region, part ${messages.length}.${index}.`,
-        laneKey: randomUUID(), submissionKey: randomUUID(), options: contracts[index] && { mode: 'normal', requestedOutputs: contracts[index] },
+        laneKey: randomUUID(), submissionKey: randomUUID(), options: (contracts[index] || pptSample) && { mode: 'normal', requestedOutputs: contracts[index], pptSample },
         workspaceScope: createWorkspaceScope('sales', [{ sourceId: 'sales', path: workspace, role: 'primary', access: 'read_write' }]),
       });
       if (spawned.outcome !== 'started') throw new Error(spawned.outcome);
@@ -243,6 +244,20 @@ describe('the task result decides the session status when its report turn fails'
     await finish(task, 'completed', report);
     expect(stored).toEqual(['error']);
     expect(broadcastStatuses()).toEqual(['error']);
+  });
+
+  it.each(['model_error', 'no_output'] as const)('a merged deck the host cannot find stays failed after a %s report, a preview owes no file', async (report) => {
+    const directory = join(workspace, 'q3-deck');
+    await mkdir(directory);
+    await writeFile(join(directory, 'q3-deck.pptx'), 'last week');
+    await utimes(join(directory, 'q3-deck.pptx'), 1, 1);
+    const [merge] = await askInBackground('Use the minimal style.', 1, [], { stage: 'compose', directory, theme: 'minimal' });
+    await finish(merge, 'completed', report);
+    expect(stored).toEqual(['error']);
+    expect(broadcastStatuses()).toEqual(['error']);
+    const [preview] = await askInBackground('Show me three styles.', 1, [], { stage: 'preview', directory });
+    await finish(preview, 'completed', report);
+    expect(stored).toEqual(['error', 'completed']);
   });
 
   it.each(['model_error', 'no_output'] as const)('files still missing at the last allowed report stay failed after a %s report', async (report) => {
@@ -318,6 +333,16 @@ describe('the failed report leaves one note and no second warning about a delive
     await finish(task, 'completed', 'no_output');
     expect(visibleReplies()).toEqual(['- month-summary.xlsx · not verified']);
     expect(failureNotes()).toEqual([task]);
+    expect(stored).toEqual(['error']);
+    expect(broadcastStatuses()).toEqual(['error']);
+  });
+
+  it('a report that broke off behind its text counts as before', async () => {
+    const [task] = await askInBackground(`Total the sales by region, then save ${SUMMARY_FILE} and month-summary.xlsx.`);
+    await saveSummary();
+    await finish(task, 'completed', 'cut_off');
+    expect(visibleReplies()).toEqual(['The regional totals are saved.', '- month-summary.xlsx · not verified']);
+    expect(stored).toEqual(['completed']);
   });
 
   it.each([
@@ -328,6 +353,7 @@ describe('the failed report leaves one note and no second warning about a delive
     await leaveFile();
     await finish(task, 'completed', 'no_output');
     expect(visibleReplies()).toEqual([`- ${SUMMARY_FILE} · not verified`]);
+    expect(stored).toEqual(['error']);
   });
 
   describe('a file saved in a folder the user named', () => {
@@ -356,6 +382,7 @@ describe('the failed report leaves one note and no second warning about a delive
       const [task] = await askInBackground(`Total the sales by region and save ${SUMMARY_FILE} in ${outside}.`);
       await finish(task, 'completed', 'no_output');
       expect(visibleReplies()).toEqual([`- ${SUMMARY_FILE} · not verified`]);
+      expect(stored).toEqual(['error']);
     });
 
     it.each([
@@ -400,6 +427,7 @@ describe('the failed report leaves one note and no second warning about a delive
       await deliver(task, join(workspace, 'north', 'totals.xlsx'));
       await finish(task, 'completed', 'no_output');
       expect(visibleReplies()).toEqual(['- south/totals.xlsx · not verified']);
+      expect(stored).toEqual(['error']);
     });
   });
 
@@ -571,6 +599,24 @@ describe('the failed report leaves one note and no second warning about a delive
         expect(stored.at(-1)).toBe('error');
       });
 
+      it.each([
+        ['and this task saved nothing', async () => undefined, 'error'],
+        ['but this task saved it too', (own: string, file: string) => deliver(own, file), 'completed'],
+        ['and this task changed it since, without a record', async (_own: string, file: string) => { await nextRequest(); await writeFile(file, 'more totals'); }, 'completed'],
+      ])('a later one saved to the same path, %s', async (_name, work, status) => {
+        const file = join(workspace, 'reports/total.xlsx');
+        const [own] = await askInBackground('Total this year and save reports/total.xlsx.');
+        await nextRequest();
+        const [other] = await askInBackground('Total last year and save reports/total.xlsx.');
+        await deliver(other, file);
+        await finish(other, 'completed', 'replied');
+        await work(own, file);
+        await finish(own, 'completed', 'model_error');
+        expect(failureNotes()).toEqual([own]);
+        expect(stored.at(-1)).toBe(status);
+        expect(broadcastStatuses().at(-1)).toBe(status);
+      });
+
       it('one that still runs does not hide the missing file', async () => {
         const [own] = await askInBackground(request, 1, list('reports/b.xlsx'));
         await nextRequest();
@@ -616,6 +662,7 @@ describe('the failed report leaves one note and no second warning about a delive
         'a file name that comes after the folder to read': `Save the sales in data/ as ${SUMMARY_FILE} in the reports folder.`,
         'a folder to stay out of': `不要放到 data/，在 reports 文件夹里另存为 ${SUMMARY_FILE}。`,
         'a unit behind the file name': `Save ${SUMMARY_FILE} in USD/ton in the reports folder.`,
+        'a folder with a template': `Save ${SUMMARY_FILE} like the layout in data/, in the reports folder.`,
         'shorthand': `Save ${SUMMARY_FILE} w/ totals by region in the reports folder.`,
       };
       const rows = Object.entries(wordings).flatMap(([wording, request]) => Object.entries({ 'lists the folder path': list(IN_FOLDER), 'has no list': list() })
@@ -636,15 +683,31 @@ describe('the failed report leaves one note and no second warning about a delive
         ['a folder in a sentence of its own', `Total the sales in data/ and save ${SUMMARY_FILE}. Put it in reports/.`],
         ['a folder that does not exist yet, in an unclear wording', `Save the totals by region in reports/ as ${SUMMARY_FILE}.`],
       ].flatMap(([name, request]) => Object.entries({ ...lists, 'lists where it saved it': list(`drafts/${SUMMARY_FILE}`) })
-        .map(([listing, contracts]) => ({ name, request, listing, contracts }))),
-      )('$name, but the file is in drafts and the task $listing: stays failed', async ({ request, contracts }) => {
+        .flatMap(([listing, contracts]) => failures.map((report) => ({ name, request, listing, contracts, report })))),
+      )('$name, but the file is in drafts and the task $listing, $report report: stays failed', async ({ request, contracts, report }) => {
         const [task] = await askInBackground(request, 1, contracts);
         await deliver(task, join(workspace, 'drafts', SUMMARY_FILE));
-        await finish(task, 'completed', 'model_error');
+        await finish(task, 'completed', report);
         expect(stored).toEqual(['error']);
         expect(broadcastStatuses()).toEqual(['error']);
         expect(visibleReplies().join('\n')).toMatch(/region-summary\.xlsx · (?:not verified|未核实)/);
         expect(failureNotes()).toEqual([task]);
+      });
+
+      it.each([
+        ['a folder that already holds older reports is still the place', 'last-year.xlsx', 'drafts', 'orders.csv', false],
+        ['a folder that holds the input is not the place', 'orders.csv', 'drafts', 'reports/orders.csv', true],
+        ['a folder that holds the input, listed by its bare name, is not the place', 'orders.csv', 'drafts', 'orders.csv', true],
+      ])('"save the totals in reports/ as": %s', async (_name, inFolder, savedIn, input, delivered) => {
+        await mkdir(join(workspace, 'reports'));
+        await writeFile(join(workspace, 'reports', inFolder), 'older');
+        if (!delivered) await writeFile(join(workspace, input), 'orders');
+        const contract = { ...list(`${savedIn}/${SUMMARY_FILE}`)[0], inputs: [input] };
+        const [task] = await askInBackground(`Save the totals by region in reports/ as ${SUMMARY_FILE}.`, 1, [contract]);
+        await deliver(task, join(workspace, savedIn, SUMMARY_FILE));
+        await finish(task, 'completed', 'model_error');
+        if (delivered) expectDelivered(task);
+        else expectFailed(`${savedIn}/${SUMMARY_FILE}`);
       });
     });
 
@@ -696,6 +759,12 @@ describe('the failed report leaves one note and no second warning about a delive
         ['another file is wished for without a folder', 'Create report.pdf and save a.xlsx in reports/', ['reports/a.xlsx', 'report.pdf'], []],
         ['a file is wished for behind the folder', 'Save a.xlsx. Put it in reports/. Also create b.xlsx.', ['reports/a.xlsx', 'b.xlsx'], []],
         ['the folder is for all of them', 'Save a.xlsx. Then save b.xlsx. Put them in reports/', ['reports/a.xlsx', 'b.xlsx'], ['b.xlsx']],
+        ['the file belongs in two folders, and is in one', 'Save a.xlsx in north/ and south/', ['north/a.xlsx'], ['a.xlsx']],
+        ['the file belongs in two folders, and is in both', 'Save a.xlsx in north/ and south/', ['north/a.xlsx', 'south/a.xlsx'], []],
+        ['the file belongs in two folders, one behind the other', 'Save a.xlsx in north/ and save a.xlsx in south/', ['south/a.xlsx'], ['a.xlsx']],
+        ['the file may go to either folder', 'Save a.xlsx in north/ or south/', ['south/a.xlsx'], []],
+        ['the file is moved on', 'Save a.xlsx in drafts/, then move a.xlsx to reports/', ['reports/a.xlsx'], []],
+        ['two files, two folders', 'Save a.xlsx and b.xlsx in north/ and south/', ['north/a.xlsx', 'south/b.xlsx'], []],
         ['the folder is only for the first file', 'Save a.xlsx in reports/ and b.xlsx in the project folder.', ['reports/a.xlsx', 'b.xlsx'], []],
       ])('%s', async (_name, request, saved, missing) => {
         const [task] = await askInBackground(request);
@@ -859,6 +928,7 @@ describe('the failed report leaves one note and no second warning about a delive
       await finish(task, 'completed', 'no_output');
       expect(visibleReplies()).toEqual(['- south/totals.xlsx · not verified']);
       expect(failureNotes()).toEqual([task]);
+      expect(stored).toEqual(['error']);
     });
 
     it.each(['model_error', 'no_output'] as const)('both are delivered under one bare name: completed after a %s report', async (report) => {
@@ -903,6 +973,7 @@ describe('the failed report leaves one note and no second warning about a delive
     await saveSummary();
     await finish(task, 'completed', 'no_output', `${SESSION_TASK_UNVERIFIED_REPORT_LEAD.en} Regional totals saved.`);
     expect(visibleReplies()).toEqual([`- ${SUMMARY_FILE} · not verified`]);
+    expect(stored).toEqual(['error']);
   });
 
   it('a failed task keeps the warning for the file it left behind', async () => {

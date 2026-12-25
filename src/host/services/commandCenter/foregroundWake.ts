@@ -1,6 +1,6 @@
 import { findMissingRequestedOutputsOnDisk, requestedOutputs, undeliveredOutputs } from '../../agent/runtime/requestedOutputs';
 import { hasUserDeclinedBackground } from '../../agent/runtime/toolRunPolicy';
-import { composedDeck, pptSampleReport } from './pptSample';
+import { composedDeck, pptSampleReport, undeliveredDeck } from './pptSample';
 import type { AgentEvent, Message, TaskProgressData } from '../../../shared/contract';
 import type { SystemEventMessageMetadata } from '../../../shared/contract/systemEventRegistry';
 import {
@@ -908,7 +908,7 @@ export function createForegroundWake(
           }), undefined, options, relayedInputMetadata('background-wake', task)),
         status === 'failed', task.id, helpers,
         // Not `allowContinuationDelegate`: at the wake limit the turn may not continue, yet files can still be missing.
-        task.options?.pptSample ? [] : undeliveredOutputs(originalUserRequest, session.workingDirectory, taskProducedPaths, {
+        task.options?.pptSample ? undeliveredDeck(task.options.pptSample) : undeliveredOutputs(originalUserRequest, session.workingDirectory, taskProducedPaths, {
           turnStartedAt, contract: task.options?.requestedOutputs, hasProducingAction: !isUnverifiedNoActionReport,
           ...otherTasksOfRequest(sessionId, task.id, turnStartedAt, session.messages),
         }));

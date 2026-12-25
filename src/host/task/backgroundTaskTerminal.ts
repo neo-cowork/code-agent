@@ -223,12 +223,15 @@ export function formatRunTerminalConclusionFailure(conclusion: RunTerminalConclu
  * A wake only reports a task that has already ended, so the task's result decides the session status.
  * When the task completed, a report turn that hit a model error or said nothing leaves its own note in
  * the chat and does not turn the delivered work into a failure. Any other verdict stands, and so does
- * one where the task or a parallel sibling failed or requested files are still missing. A primary run
- * (it has a run id) owns its own result even when it starts inside the wake's async scope.
+ * one where the task or a parallel sibling failed or requested files are still missing. The line in which
+ * the host names those files is not a report, so it does not turn an empty one into a success. A primary
+ * run (it has a run id) owns its own result even when it starts inside the wake's async scope.
  */
 function taskResultOverReportFailure(sessionId: string, runId: string | undefined, conclusion: RunTerminalConclusion): RunTerminalConclusion {
-  if (runId || (conclusion.code !== 'model_error' && conclusion.code !== 'no_output')) return conclusion;
+  if (runId) return conclusion;
   const wake = backgroundWakeForSession(sessionId);
+  if (conclusion.status === 'completed' && wake?.onlyHostWarned && wake.undelivered?.length) return { status: 'error', code: 'no_output' };
+  if (conclusion.code !== 'model_error' && conclusion.code !== 'no_output') return conclusion;
   if (!wake || wake.undelivered?.length || !isCompletedTaskReport(sessionId)) return conclusion;
   logger.info('Report turn failed after its task completed; the task result decides the status', {
     sessionId, taskId: wake.taskId, code: conclusion.code,

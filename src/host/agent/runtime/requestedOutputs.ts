@@ -16,6 +16,7 @@ import { analyzeRequestedOutputs, extractRawExternalPathTokens } from './request
 import { analyzeWrittenPaths } from './writtenPaths';
 import { resolveStructuredDeliverableContract, type RequestedOutputs } from '../../task/requestedOutputSlots';
 import { isCompletedTaskReport } from '../../session/backgroundSettlementHold';
+import type { otherTasksOfRequest } from '../../task/otherTasksOfRequest';
 import { backgroundWakeForSession } from '../../task/backgroundCompletionWakeScope';
 import { expandTilde } from '../../tools/utils/resolveInputPath';
 
@@ -438,6 +439,7 @@ const sameFileName = (file: string) => (other: string) => basename(other).normal
  *   name the task recorded as its deliverable. A name the task has nothing to do with is looked up among the files of
  *   the other tasks that completed for the same request (`siblingPaths`).
  * - A folder the user wrote out as the place for that name counts instead of the list and the record.
+ * - A file that only a task of another request saved (`otherRequestFiles`) is not this request's file.
  * - Everything else, such as several candidates, gets the strict check only. Folders described in words are not
  *   interpreted.
  */
@@ -445,10 +447,10 @@ export function undeliveredOutputs(
   request: string,
   workingDirectory: string | undefined,
   producedPaths: readonly string[],
-  input: { turnStartedAt: number; contract?: RequestedOutputs; hasProducingAction: boolean; othersRunning: boolean; siblingPaths: readonly string[] },
+  input: { turnStartedAt: number; contract?: RequestedOutputs; hasProducingAction: boolean } & ReturnType<typeof otherTasksOfRequest>,
 ): string[] {
   if (!workingDirectory?.trim()) return [];
-  const { turnStartedAt, contract, hasProducingAction, othersRunning, siblingPaths } = input;
+  const { turnStartedAt, contract, hasProducingAction, othersRunning, siblingPaths, otherRequestFiles } = input;
   const analysis = analyzeRequestedOutputs(request);
   const listed = contract ? resolveStructuredDeliverableContract(contract).expectedOutputs : [];
   // The strict check skips a project folder that is gone, but then its files are gone too.
@@ -465,13 +467,22 @@ export function undeliveredOutputs(
       return undefined;
     }
   };
+  const ownFiles = new Set([...producedPaths, ...siblingPaths].map(locate));
+  /** Still as the task of another request left it, and no task of this request recorded it. */
+  const isOfOtherRequest = (file: string) => {
+    const path = locate(file);
+    return !ownFiles.has(path) && otherRequestFiles.some((other) => locate(other.path) === path && (stat(path)?.mtimeMs ?? Infinity) <= other.endedAt);
+  };
   const isFresh = (file: string) => {
     const info = stat(file);
-    return Boolean(info?.isFile() && info.size > 0 && info.mtimeMs >= turnStartedAt);
+    return Boolean(info?.isFile() && info.size > 0 && info.mtimeMs >= turnStartedAt) && !isOfOtherRequest(file);
   };
-  const strictlyMissing = (requestedOutputs?: RequestedOutputs) => findMissingRequestedOutputsOnDisk(request, workingDirectory, producedPaths, {
-    turnStartedAt, hasProducingAction, requestedOutputs, contractScope: 'user_request',
-  });
+  const strictlyMissing = (requestedOutputs: RequestedOutputs) => [...new Set([
+    ...findMissingRequestedOutputsOnDisk(request, workingDirectory, producedPaths, {
+      turnStartedAt, hasProducingAction, requestedOutputs, contractScope: 'user_request',
+    }),
+    ...resolveStructuredDeliverableContract(requestedOutputs).expectedOutputs.filter(isOfOtherRequest),
+  ])];
 
   // A file on both lists is one the task edits, so it is owed like any other output.
   const inputPaths = (contract?.inputs ?? []).filter((file) => !listed.some((output) => locate(output) === locate(file)));
@@ -488,7 +499,7 @@ export function undeliveredOutputs(
   ])].filter((name) => !inputs.has(name) && !inputPaths.some((file) => locate(file) === name));
 
   const notOutputs = new Set([...inputPaths, ...[...analysis.excludedFiles].filter((name) => !isBareName(name))].map(locate));
-  // "Save the sales in data/ as X" can mean either folder. One that holds something else is a folder to read from.
+  const knownInputs = [...inputPaths, ...[...analysis.excludedFiles].filter((name) => !asked.includes(name))];
   const holdsOtherFiles = (folder: string) => {
     try {
       return readdirSync(locate(folder)).some((file) => !file.startsWith('.') && !asked.some(sameFileName(file)));
@@ -496,17 +507,35 @@ export function undeliveredOutputs(
       return false;
     }
   };
-  const folders = written.folders.filter(({ paths, unclear }) => !paths.some((path) => stat(path)?.isFile() || (unclear && holdsOtherFiles(path))));
-  const foldersFor = (name: string) => {
+  // "Save the totals in reports/ as X", "the sales are stored in data/": both can be a folder to read from. It is one
+  // when an input is in it. With no input known elsewhere, or a wording that rather tells where files are, any file will do.
+  const isReadFrom = (folder: string, unclear: 'to save' | 'to read') => (
+    knownInputs.some((file) => isWithinDirectory(locate(file), locate(folder)) || existsSync(join(locate(folder), basename(file))))
+    || ((unclear === 'to read' || !knownInputs.some(stat)) && holdsOtherFiles(folder))
+  );
+  const folders = written.folders.map((folder) => ({
+    ...folder,
+    places: folder.places.filter((paths) => !paths.some((path) => stat(path)?.isFile() || (folder.unclear && isReadFrom(path, folder.unclear)))),
+  })).filter(({ places }) => places.length > 0);
+  // The project folder may itself be the one the user names.
+  const isProjectFolder = (folder: string) => folder.replace(/\/+$/, '') === basename(resolve(workingDirectory));
+  /** Undefined: the user wrote no folder for this file. */
+  const isInItsFolders = (name: string): boolean | undefined => {
     const own = folders.filter(({ files }) => files?.some(sameFileName(name)));
-    return (own.length > 0 ? own : folders.filter(({ files }) => !files)).flatMap(({ paths }) => paths);
+    const wanted = own.length > 0 ? own : folders.filter(({ files }) => !files);
+    if (wanted.length === 0) return undefined;
+    const isIn = ({ places, files }: typeof wanted[number]) => {
+      const holds = (paths: string[]) => paths.some((folder) => isFresh(join(locate(folder), name)) || (isProjectFolder(folder) && isFresh(name)));
+      // One file for north/ and south/ goes to both. Two files may be meant for one each.
+      return (files ?? asked).length === 1 ? places.every(holds) : places.some(holds);
+    };
+    const named = wanted.filter((folder) => folder.isNamedWithFile);
+    return (named.length > 0 && named.every(isIn)) || wanted.some((folder) => !folder.isNamedWithFile && isIn(folder));
   };
   const isDelivered = (name: string): boolean => {
     if (isBareName(name) && asked.filter(sameFileName(name)).length === 1) {
-      const places = foldersFor(name);
-      // The project folder may itself be the one the user names.
-      const isProjectFolder = (folder: string) => folder.replace(/\/+$/, '') === basename(resolve(workingDirectory));
-      if (places.length > 0) return hasProducingAction && places.some((folder) => isFresh(join(locate(folder), name)) || (isProjectFolder(folder) && isFresh(name)));
+      const isInPlace = isInItsFolders(name);
+      if (isInPlace !== undefined) return hasProducingAction && isInPlace;
       const entries = listed.filter(sameFileName(name));
       const planned = entries.some((file) => !isBareName(file));
       const recorded = producedPaths.filter(sameFileName(name));
@@ -920,7 +949,11 @@ export async function failedOutputSummary(ctx: RuntimeContext): Promise<string> 
   if (resolved.source === 'parser_fallback' && resolved.parserAnalysis && isReadOnlyMention(resolved.parserAnalysis)) return '';
   const names = resolved.targetFiles;
   if (names.length < 1) return '';
-  return (await stoppedFileSummary(ctx, request, !/[一-鿿]/.test(request))).trim();
+  const summary = (await stoppedFileSummary(ctx, request, !/[一-鿿]/.test(request))).trim();
+  const wake = backgroundWakeForSession(ctx.sessionId);
+  const turn = ctx.messages.slice(ctx.messages.findLastIndex(({ role }) => role === 'user') + 1);
+  if (wake) wake.onlyHostWarned = Boolean(summary) && !turn.some(({ role, content }) => role === 'assistant' && content.trim());
+  return summary;
 }
 
 export async function reconcileFinalOutputs(ctx: RuntimeContext, message: Message): Promise<void> {
