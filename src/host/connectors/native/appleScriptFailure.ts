@@ -23,7 +23,15 @@ export function isAppleEventsDenied(error: unknown): boolean {
   return APPLE_EVENTS_DENIED_PATTERN.test(message) || APPLE_EVENTS_DENIED_PATTERN.test(stderr);
 }
 
-export type AppleScriptFailureCode = 'not_authorized' | 'not_found' | 'timeout' | 'read_failed';
+export type AppleScriptFailureCode = 'not_authorized' | 'not_found' | 'timeout' | 'read_failed' | 'awaiting_permission';
+
+export class AwaitingAutomationPermission extends Error {
+  readonly code = 'awaiting_permission';
+
+  constructor() {
+    super('awaiting_permission');
+  }
+}
 
 const APPLE_SCRIPT_NOT_FOUND_PATTERN = /-1728|can['’]t get/i;
 
@@ -47,6 +55,11 @@ function describeAppleScriptFailureText(
   app: string,
   timeoutContext?: 'calendar_list_events' | 'list_reminders' | 'write',
 ): string {
+  if (code === 'awaiting_permission') {
+    return english
+      ? `Waiting for you to allow ${label}. ${timeoutContext === 'write' ? '' : 'The data was not read yet. '}Answer the macOS dialog, then ask again.`
+      : `正在等待你允许访问${label}。${timeoutContext === 'write' ? '' : '尚未读取数据。'}请回答 macOS 的授权提示，然后再问一次。`;
+  }
   if (english) {
     switch (code) {
       case 'not_authorized':
@@ -103,7 +116,8 @@ export function describeAppleScriptFailure(
     typeof fields.stderr === 'string' ? fields.stderr : '',
   ].join('\n');
   let code: AppleScriptFailureCode = 'read_failed';
-  if (isAppleEventsDenied(text) || /not authorized/i.test(text)) code = 'not_authorized';
+  if (error instanceof AwaitingAutomationPermission) code = error.code;
+  else if (isAppleEventsDenied(text) || /not authorized/i.test(text)) code = 'not_authorized';
   else if (APPLE_SCRIPT_NOT_FOUND_PATTERN.test(text)) code = 'not_found';
   else if (fields.killed === true || fields.signal === 'SIGTERM' || fields.code === 'ETIMEDOUT') code = 'timeout';
   let english: boolean;
@@ -132,7 +146,8 @@ export function describeAppleScriptFailure(
 export function isAppleScriptFailure(error: unknown): boolean {
   if (typeof error !== 'object' || error === null) return false;
   const e = error as { message?: unknown; stderr?: unknown; killed?: unknown; signal?: unknown; code?: unknown };
-  return (typeof e.message === 'string' && e.message.startsWith('Command failed:'))
+  return error instanceof AwaitingAutomationPermission
+    || (typeof e.message === 'string' && e.message.startsWith('Command failed:'))
     || typeof e.stderr === 'string'
     || e.killed === true
     || (typeof e.signal === 'string' && e.signal !== '')

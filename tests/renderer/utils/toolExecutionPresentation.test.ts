@@ -42,6 +42,25 @@ describe('toolExecutionPresentation', () => {
     expect(resolveCollapsedFailureSummary(call, translations)).toBeNull();
   });
 
+  it.each([
+    [zh, '等你允许访问邮件', '等你允许访问提醒事项', '请在 macOS 弹出的窗口中允许访问，然后再问一次。'],
+    [en, 'Waiting for you to allow Mail', 'Waiting for you to allow Reminders', 'Answer the macOS dialog, then ask again.'],
+  ] as const)('⑤ uses the pending-authorization copy in the folded and expanded tool row', (t, mail, reminders, detail) => {
+    for (const name of ['mail', 'mail_draft', 'mail_send', 'reminders', 'reminders_create', 'reminders_update', 'reminders_delete']) {
+      const metadata = { code: 'awaiting_permission' };
+      const error = 'Waiting for permission.';
+      const call = makeToolCall({ name, result: { toolCallId: 'tool-1', success: false, error, metadata } });
+      const summary = name.startsWith('mail') ? mail : reminders;
+      expect(humanizeToolError(error, name, t, metadata)).toEqual({ summary, detail });
+      const folded = humanizeToolFailureReason(call, t);
+      expect(resolveCollapsedFailureSummary(call, t)).toBeNull();
+      expect(humanizeToolFailureReason({ ...call, result: { ...call.result!, userMessage: 'Generic result' } }, t)).toBe(folded);
+      expect(folded).toContain(summary);
+      expect(folded).toContain(detail);
+      expect(folded).not.toMatch(/timed out|timeout|did not respond|超时/i);
+    }
+  });
+
   it('classifies tool source for builtin, mcp, computer, and memory tools', () => {
     expect(getToolCapabilitySource('Read')).toBe('builtin');
     expect(getToolCapabilitySource('mcp__github__get_issue')).toBe('mcp');

@@ -468,6 +468,7 @@ export const zhSettingsSystem = {
           platform_unsupported: '仅支持在 Mac 上使用。',
           unchecked: '{name}已开启，Neo 第一次用到时会检查访问权限。',
           ready: '已允许访问{name}。',
+          awaiting_permission: '等你允许访问{name}。请在 macOS 弹出的窗口中允许访问，然后再检查一次。',
           automation_not_authorized: '{name}的访问被拒绝了。请在“系统设置 > 隐私与安全性 > 自动化”里允许 Neo，然后再检查一次。',
           not_found: '在{name}里没找到 Neo 需要的账户或列表。请先在{name}应用里设置好，再检查一次。',
           timeout: '{name}没有及时响应。请打开{name}，处理掉可能出现的授权提示，再检查一次。',

@@ -6,6 +6,7 @@ import type { RunRegistry } from '../runtime/runRegistry';
 import { NativeRecoveryHost, isNativeRecoveryDescriptor, type NativeRecoveryHostPorts } from '../runtime/nativeRecoveryHost';
 import { settleModelOpsForManualContinue } from '../runtime/recoveredWaitingRun';
 import { createApplicationNativeRecoveryPorts } from './nativeRecoveryHost';
+import { recordAttendedResume } from '../permissions/envAssist/nativeToolPermission';
 import { resolveEnvAssistNotice } from '../permissions/envAssist/toolNotice';
 import { noteRestartApproval } from '../permissions/parkedCallApproval';
 import { createLogger } from '../services/infra/logger';
@@ -100,6 +101,7 @@ export async function continueEnvBlockedRun(input: {
   attemptFence?.throwIfFenced();
   const loaded = await registry.getDurableRehydrationPlan(runId);
   const plan = { ...loaded, envelope: { ...loaded.envelope, envBlocked: cleanEnvBlocked } };
+  if ('attended' in cleanEnvBlocked && cleanEnvBlocked.attended) recordAttendedResume(runId);
   if ('approvedCallKey' in cleanEnvBlocked && typeof cleanEnvBlocked.approvedCallKey === 'string') {
     noteRestartApproval(runId, parked.sessionId, cleanEnvBlocked.approvedCallKey);
   }

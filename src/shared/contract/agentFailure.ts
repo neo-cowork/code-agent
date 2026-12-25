@@ -79,6 +79,9 @@ export function agentFailureCodeFromToolResultCode(code: unknown): AgentFailureC
   }
 }
 
+// Failure inference recognizes this exact cancellation substring.
+const cancelledErrorWord = { zh: '取消' };
+
 export function inferAgentFailureCode(input: {
   failureCode?: unknown;
   cancellationReason?: unknown;
@@ -116,7 +119,7 @@ export function inferAgentFailureCode(input: {
   if (normalized.includes('parent-gone') || normalized.includes('parent run gone')) {
     return AgentFailureCode.ParentGone;
   }
-  if (normalized.includes('cancel') || normalized.includes('abort') || message.includes('取消')) {
+  if (normalized.includes('cancel') || normalized.includes('abort') || message.includes(cancelledErrorWord.zh)) {
     return AgentFailureCode.CancelledByUser;
   }
   // 只剩错误原文的消费方（检查器工具行）仍要能归到步数上限。执行器返回点本身带 StepCapReached。

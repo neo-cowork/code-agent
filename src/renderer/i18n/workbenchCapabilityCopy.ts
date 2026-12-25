@@ -49,3 +49,13 @@ export const workbenchMcpBlockedCopy: Record<Language, WorkbenchMcpBlockedCopy> 
     statusDetail: (label, status) => `${label} is ${STATUS_PHRASES_EN[status]}, so this message will not use it.`,
   },
 };
+
+// catalog 之外的补充描述：英文翻译通过 translateCatalogText 精确匹配这里的中文字节，保持原样。
+export const EXTRA_MCP_DESCRIPTIONS: Record<string, string> = {
+  filesystem: '本地文件与目录的读写、搜索和管理',
+  git: '本地 Git 仓库的提交、分支、历史与差异操作',
+  sqlite: '本地 SQLite 数据库的查询与分析',
+  docker: 'Docker 容器、镜像与编排管理',
+  argus: '桌面自动化：截图、点击、输入等本机操作',
+  'cua-driver': '桌面操作（Computer Use）驱动，执行点击、输入、滚动',
+};

@@ -18,7 +18,7 @@ import {
   redactBrowserComputerInputPayloadsInValue,
 } from '../../shared/utils/browserComputerRedaction';
 import type { AgentPointerEvent } from '../../shared/contract/desktop';
-import { isRelayedInputMessage } from '../../shared/contract/message';
+import { isGoalNoticeMessage, isRelayedInputMessage } from '../../shared/contract/message';
 import { getAgentPointerLabel } from '../../shared/utils/agentPointer';
 import {
   buildAgentPointerTimeline,
@@ -569,7 +569,8 @@ export function exportSessionToMarkdown(
   try {
     // Filter and slice messages
     // 宿主转交的任务说明/回写通知在聊天里不显示，也不能以「User」进导出。
-    let messages = session.messages.filter((m) => !isRelayedInputMessage(m));
+    // /goal 卡片行正文恒空、只供界面展示，导出里不出空的「System」段。
+    let messages = session.messages.filter((m) => !isRelayedInputMessage(m) && !isGoalNoticeMessage(m));
 
     if (filterRoles && filterRoles.length > 0) {
       messages = messages.filter(m => filterRoles.includes(m.role));

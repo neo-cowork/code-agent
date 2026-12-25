@@ -17,6 +17,7 @@
 // ============================================================================
 
 import type { Message } from '../../shared/contract';
+import { isGoalNoticeMessage } from '../../shared/contract/message';
 import type {
   SubagentExecutionContext,
   SubagentExecutionRequest,
@@ -49,7 +50,8 @@ function renderContent(content: unknown): string {
 }
 
 function buildInheritedSystemPrompt(parentMessages: Message[]): string {
-  const recent = parentMessages.slice(-RECENT_CONTEXT_MESSAGES);
+  // 目标开始卡与回执是只供界面展示的落库行，不渲进侧聊继承的上下文。
+  const recent = parentMessages.filter((message) => !isGoalNoticeMessage(message)).slice(-RECENT_CONTEXT_MESSAGES);
   const transcript = recent
     .map((m) => `${(m as { role?: string }).role ?? 'unknown'}: ${renderContent((m as { content?: unknown }).content)}`)
     .join('\n');

@@ -433,7 +433,7 @@ export class TaskManager extends EventEmitter {
     return cancelBackgroundRun(this.backgroundRuns, taskId, reason);
   }
 
-  /** A new message withdraws only background tasks currently waiting for approval. */
+  /** An idle-foreground redirect withdraws only background tasks currently waiting for approval. */
   cancelBackgroundTasksAwaitingApproval(sessionId: string): void {
     cancelBackgroundApprovalsForNewMessage(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'));
   }
@@ -489,7 +489,7 @@ export class TaskManager extends EventEmitter {
 
     if (state.status === 'queued') {
       await this.cancelTask(sessionId, { keepBackground: true });
-      withdrawBackgroundApprovalsForIdleSteer(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'), clientMessageId);
+      withdrawBackgroundApprovalsForIdleSteer(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'), clientMessageId, messageMetadata?.workbench?.runtimeInputMode);
       await this.startTask(sessionId, message, attachments, options, messageMetadata, clientMessageId);
       return { outcome: 'steered' };
     }
@@ -499,7 +499,7 @@ export class TaskManager extends EventEmitter {
       if (!wrapper) {
         logger.warn(`No orchestrator found for session ${sessionId}; starting a fresh task for interrupt`);
         this.cleanupSession(sessionId);
-        withdrawBackgroundApprovalsForIdleSteer(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'), clientMessageId);
+        withdrawBackgroundApprovalsForIdleSteer(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'), clientMessageId, messageMetadata?.workbench?.runtimeInputMode);
         await this.startTask(sessionId, message, attachments, options, messageMetadata, clientMessageId);
         return { outcome: 'steered' };
       }
@@ -514,7 +514,7 @@ export class TaskManager extends EventEmitter {
       );
     }
 
-    withdrawBackgroundApprovalsForIdleSteer(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'), clientMessageId);
+    withdrawBackgroundApprovalsForIdleSteer(sessionId, this.backgroundRuns, (taskId) => this.cancelBackgroundTask(taskId, 'approval-withdrawn'), clientMessageId, messageMetadata?.workbench?.runtimeInputMode);
     await this.startTask(sessionId, message, attachments, options, messageMetadata, clientMessageId);
     return { outcome: 'steered' };
   }
