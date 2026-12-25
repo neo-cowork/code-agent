@@ -18,6 +18,7 @@ import {
 } from '../../../src/shared/constants/skillCatalog';
 import { TEAM_RECIPES } from '../../../src/shared/constants/teamRecipeCatalog';
 import { MCP_CATALOG_EN_ENTRIES } from '../../../src/shared/i18n/mcpCatalogCopy';
+import { SKILL_CATALOG_EN_ENTRIES } from '../../../src/shared/i18n/skillCatalogCopy';
 import { TEAM_RECIPE_CATALOG_EN_ENTRIES } from '../../../src/shared/i18n/teamRecipeCatalogCopy';
 import modelCatalog from '../../../src/shared/model-catalog.json';
 
@@ -76,7 +77,7 @@ describe('能力中心目录数据跟随界面语言（FB-1301）', () => {
 
     const seen = new Map<string, string>();
     const conflicts: string[] = [];
-    for (const [zh, en] of [...MCP_CATALOG_EN_ENTRIES, ...TEAM_RECIPE_CATALOG_EN_ENTRIES]) {
+    for (const [zh, en] of [...MCP_CATALOG_EN_ENTRIES, ...SKILL_CATALOG_EN_ENTRIES, ...TEAM_RECIPE_CATALOG_EN_ENTRIES]) {
       const prev = seen.get(zh);
       if (prev !== undefined && prev !== en) {
         conflicts.push(`${zh}: "${prev}" vs "${en}"`);
