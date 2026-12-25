@@ -533,7 +533,8 @@ export function createApplicationNativeRecoveryPorts(
         const envNote = input.plan.envelope.envBlocked;
         if (persisted && envNote?.toolCallId === persisted.toolCall.id
           && (isHelperEnvBlocker(envNote) || (envNote.class === 'perm_automation'
-            && isNativeAutomationTarget(envNote.target) && !isNativeAutomationRead(toolName)))) {
+            && isNativeAutomationTarget(envNote.target) && nativeToolPermissionTarget(toolName) === envNote.target
+            && !isNativeAutomationRead(toolName)))) {
           return { stored: 'forbidden', current: 'forbidden' };
         }
         return {
@@ -587,7 +588,7 @@ export function createApplicationNativeRecoveryPorts(
           if (failure) throw failure;
         }
         const automationReplay = envNote?.class === 'perm_automation' && envNote.toolCallId === persisted.toolCall.id
-          && isNativeAutomationRead(persisted.toolCall.name);
+          && envNote.target === persisted.toolCall.name && isNativeAutomationRead(persisted.toolCall.name);
         const needsApproval = automationReplay && !result.success && result.metadata?.recoveryApprovalRequired === true;
         const toolResult: ToolResult = needsApproval ? {
           toolCallId: persisted.toolCall.id, success: false, duration: 0, error: AUTOMATION_READ_APPROVAL_NOT_RUN,
@@ -652,6 +653,7 @@ export function createApplicationNativeRecoveryPorts(
           requireParkedWriteConfirmation(input.plan.envelope.runId, persisted.toolCall.name);
         }
         const errorText = declined ? NATIVE_PERMISSION_SKIPPED_NOT_RUN
+          : automationBlocked && isNativeAutomationRead(persisted.toolCall.name) ? AUTOMATION_READ_APPROVAL_NOT_RUN
           : automationBlocked ? (persisted.toolCall.name === 'mail_draft' ? MAIL_PERMISSION_REFUSED_NOT_RUN : AUTOMATION_WRITE_NOT_RUN)
           : refusedHelper ? HELPER_PERMISSION_REFUSED_NOT_RUN(parkedHere.target)
           : runtimeReady ? RUNTIME_READY_NOT_RUN

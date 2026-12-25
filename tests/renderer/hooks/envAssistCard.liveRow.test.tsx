@@ -7,13 +7,17 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import type { AgentEvent, Message, ToolResult } from '../../../src/shared/contract';
 import type { EnvAssistNotice } from '../../../src/shared/contract/envAssist';
 
-const host = vi.hoisted(() => ({ rows: [] as unknown[], dialogOpen: false }));
+const host = vi.hoisted(() => ({ rows: [] as unknown[], dialogOpen: false, remindersDataPending: false }));
 vi.mock('../../../src/host/permissions/envAssist/shellBridge/client', () => ({
   canRequestEnvGrant: async () => true,
   // EventKit "denied" is 2, an Apple events refusal is -1743. An open macOS dialog keeps the shell from answering at all.
   resolveShellBridgeClientFromEnv: () => ({
     post: () => (host.dialogOpen ? new Promise(() => undefined) : Promise.resolve({ status: 2, code: -1743 })),
   }),
+}));
+vi.mock('../../../src/host/connectors/native/passiveAutomation', async (original) => ({
+  ...await original<typeof import('../../../src/host/connectors/native/passiveAutomation')>(),
+  isDataAccessPending: () => host.remindersDataPending,
 }));
 vi.mock('../../../src/host/permissions/envAssist/settingsPane', () => ({ canOpenEnvSettings: () => true }));
 vi.mock('../../../src/host/services/infra/sessionManager', () => ({
@@ -217,6 +221,7 @@ describe('a permission card reaches the open chat as its own row', () => {
     });
     accumulator = new MessageDeltaAccumulator();
     host.dialogOpen = false;
+    host.remindersDataPending = false;
     clock = 1_798_081_000_000;
     const user: Message = { id: 'row-user', role: 'user', content: '看看明天的日程，再把会议纪要总结成三条。', timestamp: clock };
     host.rows = [user];
@@ -314,8 +319,9 @@ describe('a permission card reaches the open chat as its own row', () => {
     expect(runningAfterCard).toBe(true);
   });
 
-  it.each(['reminders', 'reminders_update', 'reminders_delete'])('adds no card for %s while macOS waits for an answer', async (tool) => {
+  it.each(['reminders', 'reminders_update', 'reminders_delete'])('adds no card for %s while the Reminders data dialog is waiting for an answer', async (tool) => {
     host.dialogOpen = true;
+    host.remindersDataPending = true;
     openToolTurn(tool, false);
     closeToolTurn(await refuse(tool, 'awaiting_permission'), false);
     finishRun();

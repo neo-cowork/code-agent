@@ -442,7 +442,7 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
         const before = request.payload.pane === 'automation'
           ? await (isNativeAutomationTarget(target) ? readNativeAutomation(deps.passiveBridge ?? null, target) : probe())
           : undefined;
-        if (before?.status === 'granted') {
+        if (target === 'reminders' && before?.status === 'granted') {
           return answer(await settle(deps, notice, { status: 'checked', outcome: await probe() }), 'grant');
         }
         if (before?.status === 'denied' || before?.status === 'not_running') {
@@ -587,7 +587,7 @@ export const envResumeProbeFactory: EnvResumeProbeFactory = (block, scope) => {
       const outcome = await readNativeAutomationReadiness(passive, target);
       const { status } = outcome;
       if (status === 'unavailable' && outcome.reason === 'reminders_data_blocked') return 'red';
-      if (status === 'granted') return 'green';
+      if (status === 'granted') return scope ? { status: 'green', settleAutomationNotice: true } : 'green';
       if (status === 'denied' && awaiting && scope) return 'declined';
       if (status === 'undecided') awaiting = true;
       // The open system dialog can keep the bridge busy until the user answers.

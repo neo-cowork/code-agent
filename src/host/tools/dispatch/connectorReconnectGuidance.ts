@@ -100,8 +100,8 @@ export function withConnectorReconnectGuidance<T>(
   const connectorId = findConnectorIdForToolName(toolName);
   if (!connectorId) return result;
   if (connectorId === 'reminders' && !result.ok) {
-    if (isDataAccessRefused(AUTOMATION_BUNDLE_IDS.reminders)
-      && ['not_authorized', 'awaiting_permission', 'read_failed', 'CONNECTOR_FAILED', undefined].includes(result.code)) {
+    if (result.code === 'reminders_data_refused' || (isDataAccessRefused(AUTOMATION_BUNDLE_IDS.reminders)
+      && ['not_authorized', 'awaiting_permission', 'read_failed', 'CONNECTOR_FAILED', undefined].includes(result.code))) {
       const locale = getHostUiLocale();
       const userMessage = remindersDataRefusedCopy[locale];
       // Do not keep an Automation preview or reconnect instruction on the receipt.

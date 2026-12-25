@@ -79,7 +79,7 @@ export async function publishEnvAssistToolNotice(input: {
     : classifyEnvBlocker({ ...input, runId: input.runId, cuaPermissions, allowGrantedCuaFallback: input.allowGrantedCuaFallback });
   if (!notice) return null;
   const awaitingAutomation = notice.class === 'perm_automation' && input.result.metadata?.code === 'awaiting_permission';
-  const parkedToolCallId = input.parkedToolCallId ?? await input.prepareParkedToolCallId?.(notice);
+  const parkedToolCallId = input.parkedToolCallId ?? (awaitingAutomation ? undefined : await input.prepareParkedToolCallId?.(notice));
   if (parkedToolCallId) notice.parkedToolCallId = parkedToolCallId;
   // Diagnostics remain in the connector's host log. Neither events nor model input get the raw error.
   const pane = nativePermissionPane(notice);
@@ -94,7 +94,7 @@ export async function publishEnvAssistToolNotice(input: {
       : target === 'calendar' ? await calendarAccess(bridge) : (await readNativeAutomation(bridge, target)).status;
     const fresh = hasFreshNativeRefusal(input.runId, target);
     const denied = access === 'denied' || ((access === 'not_running' || access === 'unavailable')
-      && (fresh || (isNativeAutomationTarget(target) && input.result.metadata?.code === 'not_authorized')));
+      && (fresh || (parkedToolCallId && isNativeAutomationTarget(target) && input.result.metadata?.code === 'not_authorized')));
     if (denied) notice.sentenceKey = nativeDeniedSentence(notice) ?? notice.sentenceKey;
     if (denied && input.attended?.()) attendedRefusal = target;
     // Keep a denied card reusable even where System Settings cannot be opened from this host.

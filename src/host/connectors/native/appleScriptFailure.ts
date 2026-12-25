@@ -23,6 +23,12 @@ export function isAppleEventsDenied(error: unknown): boolean {
   return APPLE_EVENTS_DENIED_PATTERN.test(message) || APPLE_EVENTS_DENIED_PATTERN.test(stderr);
 }
 
+/** An explicit data denial is not the Apple Events -1743 Automation denial. */
+export function isRemindersDataAccessDenied(error: unknown): boolean {
+  const stderr = (error as { stderr?: unknown } | null)?.stderr;
+  return typeof stderr === 'string' && /not authorized to access reminders\b/i.test(stderr);
+}
+
 export type AppleScriptFailureCode = 'not_authorized' | 'not_found' | 'timeout' | 'read_failed' | 'awaiting_permission';
 
 export class AwaitingAutomationPermission extends Error {

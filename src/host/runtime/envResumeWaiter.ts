@@ -10,7 +10,7 @@ import type { RunRegistry } from './runRegistry';
 
 type EnvResumeProbeStatus = 'green' | 'red' | 'declined' | 'unavailable' | 'failed';
 /** `progress` (runtime installs): each new value restarts the stall window; `failed` ends the wait without resuming. */
-export type EnvResumeProbe = () => Promise<EnvResumeProbeStatus | { status: EnvResumeProbeStatus; progress?: number }>;
+export type EnvResumeProbe = () => Promise<EnvResumeProbeStatus | { status: EnvResumeProbeStatus; progress?: number; settleAutomationNotice?: true }>;
 type Block = NonNullable<RunEnvelope['envBlocked']>;
 type Continuer = (input: {
   sessionId: string;
@@ -127,7 +127,8 @@ export function armEnvResumeOnPark(input: {
         });
         try {
           const { class: kind, target, toolCallId } = input.envBlocked;
-          if (kind === 'perm_automation' && isNativeAutomationTarget(target) && toolCallId) {
+          if (kind === 'perm_automation' && isNativeAutomationTarget(target) && toolCallId
+            && (result === 'declined' || (typeof outcome !== 'string' && outcome.settleAutomationNotice))) {
             if (result === 'declined') recordFreshNativeRefusal(input.runId, target);
             try {
               const { settleParkedAutomationNotice } = await import('../permissions/envAssist/toolNotice');
