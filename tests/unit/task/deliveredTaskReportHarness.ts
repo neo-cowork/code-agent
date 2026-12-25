@@ -1,7 +1,7 @@
 // Shared set-up for the tests in which a background task ended and its hidden report turn failed.
 // Real path: SessionCommandCenter -> createForegroundWake -> persistTaskManagerEvent. Only the model turn is scripted.
 import { randomUUID } from 'node:crypto';
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, vi } from 'vitest';
@@ -211,3 +211,23 @@ export const saveSummary = () => writeFile(join(workspace, SUMMARY_FILE), 'total
 export const visibleReplies = () => messages
   .filter((message) => message.role === 'assistant' && !message.isMeta && message.content && message.content !== 'Started in the background.')
   .map((message) => message.content);
+
+/** A file that was in the project before the user asked. */
+export async function saveEarlier(file: string): Promise<void> {
+  await mkdir(dirname(join(workspace, file)), { recursive: true });
+  await writeFile(join(workspace, file), 'orders');
+  await utimes(join(workspace, file), 1_000, 1_000);
+}
+
+export function expectDelivered(task: string): void {
+  expect(stored).toEqual(['completed']);
+  expect(broadcastStatuses()).toEqual(['completed']);
+  expect(visibleReplies()).toEqual([]);
+  expect(failureNotes()).toEqual([task]);
+}
+
+export function expectFailed(task: string): void {
+  expect(stored).toEqual(['error']);
+  expect(broadcastStatuses()).toEqual(['error']);
+  expect(failureNotes()).toEqual([task]);
+}

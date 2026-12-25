@@ -1,7 +1,7 @@
 // Chinese requests need no space in front of a file name. 读取季度销售.xlsx names the workbook, not a file 读取季度销售.xlsx
 // that the task failed to deliver.
-import { mkdir, rm, utimes, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
+import { mkdir, rm, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it } from 'vitest';
 
 import { runDeliverableDiskCheckGate } from '../../../src/host/agent/runtime/deliverableDiskCheck';
@@ -9,7 +9,7 @@ import { separateFileNames } from '../../../src/host/agent/runtime/gluedFileName
 import { reconcileFinalOutputs } from '../../../src/host/agent/runtime/requestedOutputs';
 import type { RequestedOutputs } from '../../../src/host/task/requestedOutputSlots';
 import {
-  SUMMARY_FILE, add, askInBackground, broadcastStatuses, deliver, failureNotes, finish, letHostFinalizeReports, messages, setUpTaskReports, stored, visibleReplies, workspace,
+  SUMMARY_FILE, add, askInBackground, deliver, expectDelivered, expectFailed, finish, letHostFinalizeReports, messages, saveEarlier, setUpTaskReports, stored, visibleReplies, workspace,
 } from './deliveredTaskReportHarness';
 
 const SALES = '季度销售.xlsx';
@@ -33,30 +33,10 @@ const list = (outputs: string[], inputs = [SALES]): RequestedOutputs[] => [{ out
 
 setUpTaskReports();
 
-/** A file that was in the project before the user asked. */
-async function saveEarlier(file: string): Promise<void> {
-  await mkdir(dirname(join(workspace, file)), { recursive: true });
-  await writeFile(join(workspace, file), 'orders');
-  await utimes(join(workspace, file), 1_000, 1_000);
-}
-
 beforeEach(async () => {
   letHostFinalizeReports();
   await saveEarlier(SALES);
 });
-
-function expectDelivered(task: string): void {
-  expect(stored).toEqual(['completed']);
-  expect(broadcastStatuses()).toEqual(['completed']);
-  expect(visibleReplies()).toEqual([]);
-  expect(failureNotes()).toEqual([task]);
-}
-
-function expectFailed(task: string): void {
-  expect(stored).toEqual(['error']);
-  expect(broadcastStatuses()).toEqual(['error']);
-  expect(failureNotes()).toEqual([task]);
-}
 
 describe('the file is delivered, and only the report failed: completed, one note, no warning', () => {
   const requests: Array<[request: string, files?: string[]]> = [
@@ -452,6 +432,55 @@ describe('wording that is on no word list', () => {
   });
 });
 
+describe('the user writes out where a file goes, or what its whole name is', () => {
+  const PART = '汇总.xlsx';
+  const WHOLE = `华东${PART}`;
+  // The lines name only files from the list.
+  const contracts = [{ listing: 'no list', contract: [], lines: [`- ${WHOLE} · 未核实`] }, { listing: 'a list', contract: list([PART]), lines: [] }];
+  const named = [`按区域汇总${SALES}，文件名必须是“${WHOLE}”`, `按区域汇总${SALES}，文件名必须是${WHOLE}`, `按区域汇总${SALES}，存成「${WHOLE}」`, `读取 ${SALES}，另存为"${WHOLE}"`].flatMap((request) => contracts.map((row) => ({ request, ...row })));
+
+  it.each(named)('another name is not that file: $request ($listing)', async ({ request, contract, lines }) => {
+    const [task] = await askInBackground(request, 1, contract);
+    await deliver(task, join(workspace, PART));
+    await finish(task, 'completed', 'model_error');
+    expectFailed(task);
+    expect(visibleReplies()).toEqual(lines);
+  });
+
+  it.each(named)('the file is there: $request ($listing)', async ({ request }) => {
+    const [task] = await askInBackground(request, 1, list([WHOLE]));
+    await deliver(task, join(workspace, WHOLE));
+    await finish(task, 'completed', 'model_error');
+    expectDelivered(task);
+  });
+
+  it.each(contracts)('a quoted wish is still a wish ($listing)', async ({ contract }) => {
+    const [task] = await askInBackground(`老板说“按区域出一份${PART}”`, 1, contract);
+    await deliver(task, join(workspace, PART));
+    await finish(task, 'completed', 'model_error');
+    expectDelivered(task);
+  });
+
+  it.each([['Save ./report.xlsx.', 'report.xlsx', 'completed'], ['Save ./report.xlsx.', 'drafts/report.xlsx', 'error'], [`按区域汇总${SALES}，保存到./report.xlsx`, 'drafts/report.xlsx', 'error']])('%s, saved as %s: %s', async (request, saved, status) => {
+    await mkdir(join(workspace, 'drafts'));
+    const [task] = await askInBackground(request);
+    await deliver(task, join(workspace, saved));
+    await finish(task, 'completed', 'model_error');
+    expect(stored).toEqual([status]);
+    expect(visibleReplies()).toEqual(status === 'error' ? [expect.stringMatching(/^- report\.xlsx · (?:未核实|not verified)$/)] : []);
+  });
+
+  it.each([['an empty folder', [], 'error'], ['a file further down', ['archive/2023/sales.xlsx'], 'completed']] as const)('reports/ holds %s', async (_name, files, status) => {
+    await mkdir(join(workspace, 'reports/archive'), { recursive: true });
+    await mkdir(join(workspace, 'drafts'));
+    for (const file of files) await saveEarlier(`reports/${file}`);
+    const [task] = await askInBackground(`Save the totals by region in reports/ as ${SUMMARY_FILE}.`);
+    await deliver(task, join(workspace, 'drafts', SUMMARY_FILE));
+    await finish(task, 'completed', 'model_error');
+    expect(stored).toEqual([status]);
+  });
+});
+
 // When the report breaks off, the task's own last message stays the only answer the user sees.
 describe('the last message of the task itself', () => {
   const TOTALS = REGION_TOTALS;
@@ -532,6 +561,15 @@ describe('the closing check of the task itself', () => {
   it('a file on the list is not the one of that name in a folder', async () => {
     await mkdir(join(workspace, 'out'));
     expect(await missing(`按区域出一份${TOTALS}`, [`out/${TOTALS}`], 'delegated-task', list([TOTALS])[0])).toEqual([TOTALS]);
+  });
+
+  it('a question asks for no file', async () => {
+    expect(await missing(`帮我算一下${SALES}里各区域的总额，在后台做`, [])).toEqual([]);
+  });
+
+  it('a file at another place is not the one written out', async () => {
+    await mkdir(join(workspace, 'drafts'));
+    expect(await missing('做一份报告，保存到 ./report.xlsx', ['drafts/report.xlsx'])).toEqual(['report.xlsx']);
   });
 
   it('a turn in the chat itself is checked as before', async () => {

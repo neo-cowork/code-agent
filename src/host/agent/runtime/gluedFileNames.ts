@@ -26,7 +26,7 @@ const NO_EDITS_RE = new RegExp(`${NO_EDIT}|\\b(?:do\\s+not|don['’]t|never|with
 const SOURCE = '附件|数据源|来源|[源原](?:始)?(?:文件|数据|表)';
 const CHANGES_RE = new RegExp(`${SAVE_WORD}|更新|修改|编辑|覆盖|替换`, 'u');
 /** 结果存为, 汇总成, 生成一份: the file to save comes next. */
-const SAVE_END_RE = new RegExp(`(?:${SAVE_WORD}|(?:结果|最终)的?(?:文件|版本?)?(?:是|在|[:：])|文件名|给我|[需还只想]要|要(?=一[份个张]))(?:到|至|进|入|在|成|为|作|名|是|给我|附件|一[份个张]|个|新的?|文件|表格|工作簿|[:：]|\\s)*$`, 'u');
+const SAVE_END_RE = new RegExp(`(?:${SAVE_WORD}|(?:结果|最终)的?(?:文件|版本?)?(?:是|在|[:：])|文件名(?:必须|统一|[要得就请用]|应该?)*|给我|[需还只想]要|要(?=一[份个张]))(?:到|至|进|入|在|成|为|作|名|是|给我|附件|一[份个张]|个|新的?|文件|表格|工作簿|[:：]|\\s)*$`, 'u');
 const AFTER_READ = '(?:一下|下|了|我的|这[份个张]|那[份个张]|文件|表格?|工作簿|数据|里的|中的|的|[“"「『《]|\\s)*$';
 /** 源文件：, 数据在, 我上传了, 不要改动: says so by itself, whatever else the clause asks for. */
 const SOURCE_END_RE = new RegExp(`(?:(?:${SOURCE})(?:在|是|为|叫|[:：])|(?:数据|内容)在|这[份个张]?(?:文件|表格?)?是|(?:来|取|源)自|(?:上传|发|给)[你我]?[了过的]|^\\s*输入(?:文件)?(?:是|为|[:：])?|(?<![要需应还])有(?:一?[个份张])?(?:文件|表格?|工作簿)?叫?|${NO_EDIT})${AFTER_READ}`, 'u');
@@ -43,8 +43,12 @@ const JOINED_ONLY_RE = new RegExp(`^${JOINED}$`, 'u');
 const LIST_BEFORE_RE = new RegExp(`(?:(?:[\\w-]+|[^\\s，。；、.]*\\p{Script=Han})\\.[A-Za-z]{2,5}["”」』》]?\\s*${JOINED}\\s*["“「『《]?)+$`, 'u');
 /** 生成华东, 一份华东, "a.xlsx和华东": what stands last here is the start of a longer name. 生成的, 一份最新的 are not. */
 const NAME_START_RE = new RegExp(`(?:生成|制作|创建|新建|导出|输出|[存名]为|一[份个张]|\\.[A-Za-z]{2,5}["”」』》]?\\s*${JOINED})\\s*((?![的了完好后])[^\\s，,。；;]+)(?<!的)$`, 'u');
-/** Far more than the words of one clause. Keeps the patterns fast on a long request. */
-const NEAR = 300;
+/** “华东, 文件名是华东: the user marks where the name starts, so nothing in it is wording. */
+const MARKED_START_RE = /(?:[“"「『《`]|文件名(?:必须|统一|[要得就请用]|应该?)*(?:是|为|叫|[:：])\s*)([^\s，,。；;“”"「」『』《》`]+)$/u;
+/** “按区域出一份汇总.xlsx” quotes a whole wish, not a name. */
+const WISH_RE = new RegExp(`(?:一|[出弄搞做来])[份个张]|(?:${SAVE_WORD})(?:到|成|为|[:：])?$`, 'u');
+/** Far more than the words of one clause or a file name can have. Keeps a long request fast. */
+export const NEAR = 300;
 const CLAUSE_END_RE = /[，,。；;！!？?\n]|\.\s/u;
 
 /** 不要另存为, 别生成. */
@@ -76,7 +80,9 @@ function isEditedInPlace({ targetFiles, excludedFiles }: Analysis, file: string,
  * The request with a space around file names that stand right behind their wording, and the files it asks for.
  * The parser may read the separated text differently, so `targets` keeps every file that it took for an output before.
  */
-export function separateFileNames(request: string, { isOutput, isKnown, hasDelivered }: KnownFiles): { request: string; targets: string[] } {
+export function separateFileNames(userRequest: string, { isOutput, isKnown, hasDelivered }: KnownFiles): { request: string; targets: string[] } {
+  // The parser finds no file at all in 保存到./汇总.xlsx.
+  const request = userRequest.replace(/(?<=\p{Script=Han})(?=\.\/)/gu, ' ');
   const analysis = analyzeRequestedOutputs(request);
   const { targetFiles, excludedFiles } = analysis;
   if (!/\p{Script=Han}/u.test(request)) return { request, targets: [...targetFiles] };
@@ -88,11 +94,13 @@ export function separateFileNames(request: string, { isOutput, isKnown, hasDeliv
     const before = text.slice(0, at);
     const after = text.slice(at + written.length);
     const longest = (written.includes('/') ? written.indexOf('/') : written.lastIndexOf('.')) - 1;
-    const lengths = Array.from({ length: Math.max(longest, 0) }, (_, index) => index + 1);
+    const lengths = Array.from({ length: Math.max(longest, 0) }, (_, index) => index + 1).slice(-NEAR);
     /** The known file at the end is the one the user means. */
     const isMeant = (length: number): boolean => {
       const [wording, file] = [written.slice(0, length), written.slice(length)];
       const words = (before + wording).slice(-NEAR);
+      const marked = MARKED_START_RE.exec(words)?.[1];
+      if (marked !== undefined && !WISH_RE.test(marked)) return false;
       const nameStart = SAVE_END_RE.test(words) ? undefined : NAME_START_RE.exec(words)?.[1];
       // 汇总.xlsx和华东汇总.xlsx are two files. With 华东汇总.xlsx alone, the file on the task's list is the one meant.
       if (isOutput(file)) return nameStart === undefined || !request.replaceAll(nameStart + file, ' ').includes(file);
@@ -146,7 +154,8 @@ const ENGLISH_EDIT = '\\b(?:updat|edit|modif|chang|append|insert|remov|delet|rep
 const CHANGE_RE = new RegExp(`更新|修改|编辑|覆盖|替换|改|(?<![增累])加(?!总|起来|和)|删|去掉|补|填|插入|${ENGLISH_EDIT}`, 'iu');
 /** Could be a change, or a step on the way to the other file. */
 const MAYBE_CHANGE_RE = /排序|调整|标[注记红黄]|需要|应该|\b(?:sort|format|highlight|clean)\w*|\b(?:needs?|should|must)\b/iu;
-const ENGLISH_SAVE_RE = /\b(?:sav|writ|creat|mak|produc|generat|export|stor|put|output|deliver)\w*\b/iu;
+/** "The product sales per store" saves nothing. */
+const ENGLISH_SAVE_RE = /\b(?:sav|writ|creat|mak|produc(?!ts?\b)|generat|export|(?<!\b(?:per|by|each|every|the|a|which|of)\s+)stor(?!es\b)|put|output|deliver)\w*\b/iu;
 const ENGLISH_SOURCE_END_RE = /\b(?:(?:from|of|with|using|based\s+on)|(?:do\s+not|don['’]t|never|without)\s+(?:chang|edit|modif|touch|overwrit|updat|alter|delet|replac)\w*)\s+(?:(?:the|my|our)\s+)?$/iu;
 /** X不要动, X是原始数据, "X stays unchanged": says about X that it is kept as it is. */
 const KEPT_AFTER_RE = new RegExp(`^[\\s"”」』》]*(?:(?:文件|表格?)?(?:请|也|里的?|中的?|都|本身|必须)*(?:${NO_EDIT}(?:它|了|的)?(?=\\s*(?:[，,。；;、！!]|$))|(?:保持|维持)(?:不变|原样|原状)|不变|(?:[只仅]?(?:是|作为?|当作?)|[仅只]?供)(?:一[份个张])?(?:${SOURCE}|参考|输入))|(?:(?:must|should|has\\s+to|is\\s+to)\\s+)?(?:stays?|remains?|keeps?)\\b|(?:is|are)\\s+(?:only\\s+|just\\s+)?(?:the|my|our|a)\\s+(?:source|input|reference|original))`, 'iu');

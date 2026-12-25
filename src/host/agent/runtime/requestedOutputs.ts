@@ -1,7 +1,7 @@
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import type { Message } from '../../../shared/contract';
 import { collectToolArtifactsFromMetadata } from '../../../shared/contract/artifactBlob';
-import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
+import { existsSync, realpathSync, statSync } from 'node:fs';
 import { lstat } from 'node:fs/promises';
 import os from 'node:os';
 import { basename, dirname, extname, isAbsolute, join, resolve, sep } from 'node:path';
@@ -13,7 +13,9 @@ import { runTouchedPathValues } from './deliverableDiskCheck';
 import type { RuntimeContext } from './runtimeContext';
 
 import { analyzeRequestedOutputs, extractRawExternalPathTokens } from './requestedOutputParser';
-import { isChangedAsWell, isMaterialFor, isOnlyRead, separateFileNames } from './gluedFileNames';
+import { asksForFile } from './fileWishes';
+import { holdsOtherFiles } from './folderFiles';
+import { isChangedAsWell, isMaterialFor, isOnlyRead, NEAR, separateFileNames } from './gluedFileNames';
 import { analyzeWrittenPaths } from './writtenPaths';
 import { resolveStructuredDeliverableContract, type RequestedOutputs } from '../../task/requestedOutputSlots';
 import { isCompletedTaskReport } from '../../session/backgroundSettlementHold';
@@ -475,6 +477,8 @@ export function undeliveredOutputs(
     const info = stat(file);
     return Boolean(info?.isFile() && info.size > 0 && info.mtimeMs >= turnStartedAt) && !isOfOtherRequest(file);
   };
+  const inOwnWords = analyzeRequestedOutputs(userRequest);
+  if (!contract?.outputs.length && !asksForFile(userRequest, inOwnWords.allFiles, (file) => Boolean(stat(file)?.isFile()) && !isFresh(file))) return [];
   // A file on both lists is one the task edits, so it is owed like any other output.
   const inputPaths = (contract?.inputs ?? []).filter((file) => !listed.some((output) => locate(output) === locate(file)));
   const isAmong = (files: readonly string[], file: string) => files.some(isBareName(file) ? sameFileName(file) : (other) => locate(other) === locate(file));
@@ -482,7 +486,7 @@ export function undeliveredOutputs(
   const isKnown = (file: string) => isOutput(file) || isAmong(inputPaths, file) || Boolean(stat(file)?.isFile());
   const saved = [...listed, ...producedPaths, ...siblingPaths].filter(isFresh);
   // Not every tool records what it saves. A file that is there under the end of a written name counts as well.
-  const hasSaved = saved.length > 0 || analyzeRequestedOutputs(userRequest).allFiles.some((name) => [...name].some((_, at) => isFresh(name.slice(at))));
+  const hasSaved = saved.length > 0 || inOwnWords.allFiles.map((name) => name.slice(-NEAR)).some((name) => [...name].some((_, at) => isFresh(name.slice(at))));
   const hasDelivered = contract?.readOnly ? listed.length === 0 : hasSaved && listed.every((file) => saved.some(sameFileName(file)));
   const { request, targets } = separateFileNames(userRequest, { isOutput, isKnown, hasDelivered });
   const analysis = analyzeRequestedOutputs(request);
@@ -496,7 +500,7 @@ export function undeliveredOutputs(
   const inputs = requestedFilesListedAsInputs(request, workingDirectory, inputPaths);
   const written = analyzeWrittenPaths(request);
   // The separated text can look like a mere check although the user's own words ask for a file.
-  const named = analysis.isReadOnlyVerification && analyzeRequestedOutputs(userRequest).isReadOnlyVerification ? [] : [...new Set([
+  const named = analysis.isReadOnlyVerification && inOwnWords.isReadOnlyVerification ? [] : [...new Set([
     ...targets, ...analysis.targetFiles,
     // The parser reads "save X to …" as an input. The task's list and the folder behind it know better.
     ...[...analysis.excludedFiles].filter((name) => isBareName(name) && !analysis.targetFiles.some(sameFileName(name))
@@ -515,18 +519,11 @@ export function undeliveredOutputs(
 
   const notOutputs = new Set([...inputPaths, ...[...analysis.excludedFiles].filter((name) => !isBareName(name))].map(locate));
   const knownInputs = [...inputPaths, ...[...analysis.excludedFiles].filter((name) => !asked.includes(name))];
-  const holdsOtherFiles = (folder: string) => {
-    try {
-      return readdirSync(locate(folder)).some((file) => !file.startsWith('.') && !asked.some(sameFileName(file)));
-    } catch {
-      return false;
-    }
-  };
   // "Save the totals in reports/ as X", "the sales are stored in data/": both can be a folder to read from. It is one
   // when an input is in it. With no input known elsewhere, or a wording that rather tells where files are, any file will do.
   const isReadFrom = (folder: string, unclear: 'to save' | 'to read') => (
     knownInputs.some((file) => isWithinDirectory(locate(file), locate(folder)) || existsSync(join(locate(folder), basename(file))))
-    || ((unclear === 'to read' || !knownInputs.some(stat)) && holdsOtherFiles(folder))
+    || ((unclear === 'to read' || !knownInputs.some(stat)) && holdsOtherFiles(locate(folder), (file) => asked.some(sameFileName(file))))
   );
   const folders = written.folders.map((folder) => ({
     ...folder,
@@ -548,6 +545,8 @@ export function undeliveredOutputs(
     return (named.length > 0 && named.every(isIn)) || wanted.some((folder) => !folder.isNamedWithFile && isIn(folder));
   };
   const isDelivered = (name: string): boolean => {
+    // ./report.xlsx: written out as well, although the parser drops the dot.
+    if (userRequest.includes(`./${name}`) && !userRequest.includes(`../${name}`)) return hasProducingAction && isFresh(name);
     if (isBareName(name) && asked.filter(sameFileName(name)).length === 1) {
       const isInPlace = isInItsFolders(name);
       if (isInPlace !== undefined) return hasProducingAction && isInPlace;
