@@ -248,6 +248,7 @@ describe('a file the user asked for was not saved: stays failed', () => {
     await deliver(task, join(workspace, SUMMARY_FILE));
     await finish(task, 'completed', report);
     expectFailed(task);
+    expect(visibleReplies()).toEqual([`- ${SALES} · 未核实`]);
   });
 
   it('two workbooks to change, and only the other file is saved: both are named', async () => {
@@ -259,17 +260,18 @@ describe('a file the user asked for was not saved: stays failed', () => {
     expect(visibleReplies()).toEqual([`- ${SALES} · 未核实\n- ${LAST_YEAR} · 未核实`]);
   });
 
-  it.each(MATERIAL)('nothing is saved: %s', async (request) => {
+  it.each(MATERIAL.flatMap((request) => reports.map((report) => ({ request, report }))))('nothing is saved: $request ($report)', async ({ request, report }) => {
     const [task] = await askInBackground(request);
-    await finish(task, 'completed', 'model_error');
+    await finish(task, 'completed', report);
     expectFailed(task);
     expect(visibleReplies()).toEqual([`- ${SUMMARY_FILE} · 未核实`]);
   });
 
-  it.each([`${SALES}加一行合计`, `${SALES} 更新一下`])('the workbook opens the sentence and is not changed: %s', async (request) => {
+  it.each([`${SALES}加一行合计`, `${SALES} 更新一下`].flatMap((request) => reports.map((report) => ({ request, report }))))('the workbook opens the sentence and is not changed: $request ($report)', async ({ request, report }) => {
     const [task] = await askInBackground(request);
-    await finish(task, 'completed', 'model_error');
+    await finish(task, 'completed', report);
     expectFailed(task);
+    expect(visibleReplies()).toEqual([`- ${SALES} · 未核实`]);
   });
 
   it.each(['保存', '另存', '存放', '转移'].flatMap((verb) => [[verb, SUMMARY_FILE], [verb, `${SUMMARY_FILE} 和 b.xlsx`]]))('把 … %s到 reports/: %s, not all of it is there', async (verb, files) => {
