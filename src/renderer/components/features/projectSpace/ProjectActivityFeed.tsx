@@ -63,7 +63,7 @@ export const ProjectActivityFeed: React.FC<ProjectActivityFeedProps> = ({
     const projectSessions = sessions
       .filter((session) => session.projectId === projectId)
       .map((session) => ({ id: session.id, title: getDisplaySessionTitle(session.title, language), updatedAt: session.updatedAt }));
-    return buildProjectActivityFeed({ sessions: projectSessions, cards, artifacts });
+    return buildProjectActivityFeed({ sessions: projectSessions, cards, artifacts, language });
   }, [sessions, cards, artifacts, projectId, language]);
 
   if (loaded && entries.length === 0) {

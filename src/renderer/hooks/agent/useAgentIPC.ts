@@ -7,7 +7,6 @@ import type { Message } from '@shared/contract';
 import type {
   ConversationEnvelope,
   ConversationEnvelopeContext,
-  RuntimeInputMode,
   WorkbenchMessageMetadata,
 } from '@shared/contract/conversationEnvelope';
 import type { MessageMetadata } from '@shared/contract/message';
@@ -36,6 +35,9 @@ import ipcService from '../../services/ipcService';
 import { flushPendingSessionPins } from '../../services/sessionPinQueue';
 import { typedInvokeDomain } from '../../services/typedInvoke';
 import { useI18n } from '../useI18n';
+import { defaultLanguage, type Language } from '../../i18n';
+import { agentRoutingCopy } from '../../i18n/agentRouting';
+import { sidebarZh } from '../../i18n/sidebar';
 import { interpolate } from '../../i18n/interpolate';
 import {
   applyDesignAcceptanceContractToContent,
@@ -103,19 +105,19 @@ type DirectRoutingResolution =
       missingTargetIds: string[];
     };
 
-export function getRuntimeFollowupFailureMessage(error: unknown): string {
+export function getRuntimeFollowupFailureMessage(
+  error: unknown,
+  language: Language = useAppStore.getState().language,
+): string {
+  const copy = agentRoutingCopy[language] ?? agentRoutingCopy[defaultLanguage];
   const raw = error instanceof Error ? error.message : String(error || 'Unknown error');
   if (/already cancelling/i.test(raw)) {
-    return '上一轮还在暂停或收尾，等它回到运行中再发。草稿还在输入框里。';
+    return copy.followupCancelling;
   }
   if (/agent not initialized|no active session|not initialized/i.test(raw)) {
-    return '当前任务还没准备好接收引导消息，稍后再发一次。';
+    return copy.followupNotReady;
   }
-  return `引导消息没发出去：${raw}`;
-}
-
-export function getRuntimeInputSuccessMessage(mode: RuntimeInputMode): string {
-  return mode === 'redirect' ? '已改道处理' : '已加入当前任务';
+  return interpolate(copy.followupFailed, { reason: raw });
 }
 
 export interface SendMessageOptions {
@@ -279,7 +281,8 @@ export function useAgentIPC({
   setIsProcessing,
   setSessionProcessing,
 }: UseAgentIPCArgs) {
-  const { t } = useI18n();
+  const { t, language = defaultLanguage } = useI18n();
+  const routingCopy = agentRoutingCopy[language] ?? agentRoutingCopy[defaultLanguage];
   usePendingStopReplay({ currentSessionId, setSessionProcessing });
   // Send a message to the agent
   // Turn-based model: 不再预创建 placeholder，等待后端 turn_start 事件
@@ -308,7 +311,7 @@ export function useAgentIPC({
         getPendingSessionCreate: () => useSessionStore.getState().getPendingSessionCreate(),
         createFallbackSession: async () => {
           logger.warn('sendMessage - no current session, creating fallback');
-          const created = await useSessionStore.getState().createSession('新对话');
+          const created = await useSessionStore.getState().createSession(sidebarZh.sidebar.newSessionTitle);
           if (!created) {
             const tempId = `web-session-${Date.now()}`;
             logger.warn('sendMessage - session creation failed, using temp sessionId', { tempId });
@@ -376,10 +379,10 @@ export function useAgentIPC({
       if (!preflightError && directRouting.kind === 'error') {
         const errorContent =
           directRouting.reason === 'attachments-not-supported'
-            ? 'Direct 路由暂不支持附件，先去掉附件，或切回 Auto / Parallel。'
+            ? routingCopy.directAttachmentsUnsupported
             : directRouting.reason === 'missing-target'
-              ? 'Direct 模式还没选中 agent，先在输入框上方选一个目标 agent。'
-              : 'Direct 模式选中的 agent 当前不可用，先检查 swarm 是否仍在运行。';
+              ? routingCopy.directMissingTarget
+              : routingCopy.directTargetUnavailable;
 
         addMessage({
           id: generateMessageId(),
@@ -475,7 +478,7 @@ export function useAgentIPC({
               role: 'assistant',
               content: externalLabel
                 ? interpolate(t.expert.memberBar.rejectExternalEngine, { engine: externalLabel })
-                : 'Direct 路由发送失败，消息未送达，也没有写入当前 Team 记录。请重试，或切回 Auto / Parallel。',
+                : routingCopy.directSendFailed,
               timestamp: Date.now(),
             });
             return { outcome: 'failed' as const };
@@ -500,16 +503,22 @@ export function useAgentIPC({
 
           const undeliveredTargetIds = [...directRouting.missingTargetIds, ...failedTargetIds];
           if (undeliveredTargetIds.length > 0 || unpersistedTargetIds.length > 0) {
+            const listSep = t.punctuation.listSeparator;
             const details = [
-              undeliveredTargetIds.length > 0 ? `未送达 ${undeliveredTargetIds.join('、')}` : '',
-              unpersistedTargetIds.length > 0
-                ? `已送达但未写入 Team 记录 ${unpersistedTargetIds.join('、')}`
+              undeliveredTargetIds.length > 0
+                ? interpolate(routingCopy.directUndelivered, { targets: undeliveredTargetIds.join(listSep) })
                 : '',
-            ].filter(Boolean).join('；');
+              unpersistedTargetIds.length > 0
+                ? interpolate(routingCopy.directUnpersisted, { targets: unpersistedTargetIds.join(listSep) })
+                : '',
+            ].filter(Boolean).join(routingCopy.directDetailSeparator);
             addDirectMessage({
               id: generateMessageId(),
               role: 'assistant',
-              content: `已发送给 ${deliveredTargets.map((target) => target.name).join('、')}。${details}。`,
+              content: interpolate(routingCopy.directPartialDelivery, {
+                delivered: deliveredTargets.map((target) => target.name).join(listSep),
+                details,
+              }),
               timestamp: Date.now(),
             });
           }
@@ -518,7 +527,7 @@ export function useAgentIPC({
           addDirectMessage({
             id: generateMessageId(),
             role: 'assistant',
-            content: 'Direct 路由发送失败，消息未送达，也没有写入当前 Team 记录。请重试，或切回 Auto / Parallel。',
+            content: routingCopy.directSendFailed,
             timestamp: Date.now(),
           });
           logger.error('direct routing send failed', error);

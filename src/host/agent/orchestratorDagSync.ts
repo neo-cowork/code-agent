@@ -10,6 +10,7 @@ import { getPredefinedAgent } from './agentDefinition';
 import { createLogger } from '../services/infra/logger';
 import { TaskDAG } from '../scheduler/TaskDAG';
 import { sendDAGInitEvent, sendDAGToRenderer } from '../scheduler/dagEventBridge';
+import { stripLoopTurnDirectives } from '../loop/loopPrompt';
 import {
   mapAgentEventToDAGStatus,
   mapAutoAgentStatusToDAGStatus,
@@ -73,14 +74,15 @@ export function initRunDag(input: {
   broadcastDAGEvent?: BroadcastDAGEvent;
 }): { dagId: string; dagAwareOnEvent: (event: AgentEvent) => void } {
   const { content, onEvent, broadcastDAGEvent } = input;
+  const displayContent = stripLoopTurnDirectives(content);
   const dagId = `conv-${input.sessionId ?? ''}:${input.runId ?? randomUUID()}`;
-  const dag = new TaskDAG(dagId, content.substring(0, 50) + (content.length > 50 ? '...' : ''));
+  const dag = new TaskDAG(dagId, displayContent.substring(0, 50) + (displayContent.length > 50 ? '...' : ''));
   dag.addAgentTask('main', {
     role: 'general-purpose',
     prompt: content,
   }, {
     name: '对话处理',
-    description: content.substring(0, 100),
+    description: displayContent.substring(0, 100),
   });
 
   lastInitTime = Math.max(Date.now(), lastInitTime + 1);

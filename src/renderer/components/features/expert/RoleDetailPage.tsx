@@ -34,6 +34,7 @@ import { goToExpertThread } from "../../../utils/inviteExpert";
 import { formatLocalDateTime } from "../../../utils/i18nTime";
 import { useI18n } from "../../../hooks/useI18n";
 import { translateCatalogText } from "../../../utils/catalogText";
+import { connectorDisplayName } from "../../../utils/connectorDisplayName";
 import { useLocalizeRole } from "../../../hooks/useLocalizeRole";
 import { useMcpServerStates } from "../../../hooks/useMcpServerStates";
 import { resolveSessionConnectorIds } from "@shared/contract/expertConnectors";
@@ -133,7 +134,7 @@ function definitionBody(definition: string | null): string {
  * resolveSessionConnectorIds 的同一口径——UI 不自己定义第二套规则。
  */
 const RecommendedConnectors: React.FC<{ connectors?: RoleRecommendedConnector[] }> = ({ connectors }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const skillsText = t.expert.roleSkills;
   const openSettingsTab = useAppStore((state) => state.openSettingsTab);
   const mcpServerStates = useMcpServerStates();
@@ -154,7 +155,9 @@ const RecommendedConnectors: React.FC<{ connectors?: RoleRecommendedConnector[] 
           return (
             <li key={connector.id} className="rounded border border-zinc-800 bg-zinc-900/40 px-3 py-2">
               <div className="flex flex-wrap items-center gap-2">
-                <span className="text-sm text-zinc-100">{connector.label}</span>
+                <span className="text-sm text-zinc-100">
+                  {connectorDisplayName(connector.id, language, [{ id: connector.id, label: connector.label }])}
+                </span>
                 <span className={`rounded px-1.5 py-0.5 text-[10px] ${connector.level === 'core' ? 'bg-emerald-500/15 text-badge-success' : 'bg-zinc-700/60 text-zinc-300'}`}>
                   {connector.level === 'core' ? skillsText.connectorCore : skillsText.connectorOptional}
                 </span>
@@ -174,7 +177,7 @@ const RecommendedConnectors: React.FC<{ connectors?: RoleRecommendedConnector[] 
                   </button>
                 )}
               </div>
-              {connector.reason ? <p className="mt-1 text-xs text-zinc-500">{connector.reason}</p> : null}
+              {connector.reason ? <p className="mt-1 text-xs text-zinc-500">{translateCatalogText(connector.reason, language)}</p> : null}
             </li>
           );
         })}

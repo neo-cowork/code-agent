@@ -1,5 +1,6 @@
 import type { NeoWorkCard } from '@shared/contract/tag';
 import type { ProjectArtifact } from '@shared/contract/project';
+import { defaultLanguage, languages, type Language } from '../../../i18n';
 
 // ============================================================================
 // 项目协作空间（批P）：动态流三源合并（会话进展 / @neo topic 变更 / 产物生成）。
@@ -47,18 +48,20 @@ export interface BuildProjectActivityFeedInput {
   cards: Array<Pick<NeoWorkCard, 'id' | 'title' | 'status' | 'updatedAt' | 'sourceConversationId'>>;
   artifacts: Array<Pick<ProjectArtifact, 'id' | 'title' | 'sessionId' | 'createdAt'>>;
   limit?: number;
+  language?: Language;
 }
 
 /** 三源按时间倒序合并；无效时间戳（<=0）条目丢弃，标题缺失给兜底文案。 */
 export function buildProjectActivityFeed(input: BuildProjectActivityFeedInput): ProjectActivityEntry[] {
   const limit = input.limit ?? PROJECT_ACTIVITY_FEED_LIMIT;
+  const copy = languages[input.language ?? defaultLanguage].projectSpace;
   const entries: ProjectActivityEntry[] = [];
   for (const session of input.sessions) {
     if (!(session.updatedAt > 0)) continue;
     entries.push({
       kind: 'session',
       id: session.id,
-      title: session.title?.trim() || '未命名会话',
+      title: session.title?.trim() || copy.untitledSession,
       at: session.updatedAt,
       sessionId: session.id,
     });
@@ -79,7 +82,7 @@ export function buildProjectActivityFeed(input: BuildProjectActivityFeedInput): 
     entries.push({
       kind: 'artifact',
       id: artifact.id,
-      title: artifact.title?.trim() || '未命名产物',
+      title: artifact.title?.trim() || copy.untitledArtifact,
       at: artifact.createdAt,
       sessionId: artifact.sessionId,
     });

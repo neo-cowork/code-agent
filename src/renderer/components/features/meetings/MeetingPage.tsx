@@ -47,7 +47,7 @@ function minutesStatusText(meeting: MeetingSummaryRecord, copy: Copy): string | 
 const Quote: React.FC<{ text: string; copy: Copy }> = ({ text, copy }) => (
   <div className="mt-1 flex gap-1.5 text-[11px] leading-relaxed text-zinc-500">
     <MessageSquareQuote className="mt-0.5 h-3 w-3 shrink-0" aria-label={copy.quote} />
-    <span>「{text}」</span>
+    <span>{interpolate(copy.quoteText, { text })}</span>
   </div>
 );
 

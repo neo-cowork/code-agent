@@ -1,4 +1,5 @@
-import { ROLE_ASSETS, ROLE_PROACTIVITY } from "@shared/constants";
+import { ROLE_ASSETS } from "@shared/constants";
+import { STORED_WAKE_TRIGGER_PREFIXES } from "../../../i18n/roleWakeStored";
 
 type WakeLabels = Record<'cadence' | 'event' | 'fallback', string>;
 type DecisionLabels = Record<'advance' | 'report' | 'suggest', string>;
@@ -28,7 +29,7 @@ function formatWakeSummary(value: string, labels: WakeLabels): string {
     return decision + labels.fallback;
   }
   for (const trigger of ['cadence', 'event'] as const) {
-    const stored = `${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}（${trigger} 触发）`;
+    const stored = STORED_WAKE_TRIGGER_PREFIXES[trigger];
     if (summary.startsWith(stored)) return decision + labels[trigger] + summary.slice(stored.length);
   }
   return value;
