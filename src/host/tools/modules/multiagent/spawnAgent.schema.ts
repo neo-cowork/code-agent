@@ -6,7 +6,11 @@ import {
 } from './agentDescription';
 import { EXPLORE_AGENT_DESCRIPTION } from '../../../../shared/constants';
 
+const displayNameLanguage = "Write the entire display name in the language of the user's request (English for an English request, Chinese for a Chinese request). Do not mix languages or take the name's language from the source material.";
+
 const baseDescription = `Launch a sub-agent for a focused task. Sub-agents run in isolated sessions with their own context window and return only their final result to you.
+
+The user sees each helper's \`name\` in the activity panel. ${displayNameLanguage}
 
 ## When to spawn (autonomous judgment)
 Consider spawning sub-agents when:
@@ -99,7 +103,7 @@ const spawnInputSchema = {
     },
     name: {
       type: 'string',
-      description: 'Optional short display name for this helper. Write it in the language of the user\'s request.',
+      description: `Optional short display name for this helper. ${displayNameLanguage}`,
     },
     customPrompt: {
       type: 'string',
@@ -147,7 +151,7 @@ const spawnInputSchema = {
     agents: {
       type: 'array',
       description:
-        'Array of agents for parallel execution. When spawning multiple instances of the same role, give each a distinct display name written in the language of the user\'s request (e.g. Role-ScopeA / Role-ScopeB) so the member bar can tell them apart.',
+        `Array of agents for parallel execution. Give each helper a short display name that describes its assignment. ${displayNameLanguage} Use distinct names when the same role appears more than once.`,
       items: {
         type: 'object',
         properties: {
@@ -155,8 +159,7 @@ const spawnInputSchema = {
           task: { type: 'string' },
           name: {
             type: 'string',
-            description:
-              'Optional display name for this agent instance. Write it in the language of the user\'s request, and prefer distinct names when the same role appears more than once (e.g. Role-ScopeA / Role-ScopeB).',
+            description: `Optional short display name for this agent instance. ${displayNameLanguage}`,
           },
           maxBudget: { type: 'number' },
           ownedPaths: {

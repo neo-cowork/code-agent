@@ -103,6 +103,8 @@ describe('multiagent protocol schemas', () => {
     const agentsDescription = properties.agents?.description ?? '';
     const agentItemNameDescription = properties.agents?.items?.properties?.name?.description ?? '';
 
+    expect(schema!.description).toMatch(/English for an English request, Chinese for a Chinese request/);
+    expect(schema!.dynamicDescription?.()).toMatch(/Do not mix languages/);
     expect(topNameDescription).toMatch(/language of the user(?:'s)? request/i);
     expect(agentsDescription).toMatch(/language of the user(?:'s)? request/i);
     expect(agentItemNameDescription).toMatch(/language of the user(?:'s)? request/i);
