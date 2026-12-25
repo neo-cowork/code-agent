@@ -18,12 +18,15 @@ const QUESTIONS = [
   `唠唠${SALES}里的华东`, `${SALES}和${LAST_YEAR}差在哪`, `数据都保存在${SALES}里，哪个区域最好`, `这是刚导出的${SALES}，哪个区域最差`, `我昨天更新了${SALES}，说说哪个区域最好`, `${SALES}最近改了哪些地方`,
   `${SALES}里加拿大的总额是多少`, `因为这个表格太长，挑重点讲讲${SALES}`, `琢磨琢磨${SALES}，不要写脚本文件，也不要删除任何文件`, `瞅瞅${SALES}，不要生成新表.xlsx`, `瞅瞅${SALES}，不要生成新表.csv，直接说结论`,
   `Which product sold best in ${SALES}?`, `How did sales change by region in ${SALES}?`, `Total the sales per store in ${SALES}.`, `Explain ${SALES} without changing it.`,
+  `Look into ${SALES} and tell me the average order and store count.`, `给张总讲讲${SALES}`, `弄不懂${SALES}里的第三列，讲讲`, `把收入最高的区域从${SALES}里挑出来念给我`,
+  `${SALES}里哪些客户都流失了`, `${SALES}里全年目标完成了几成`, `帮我复盘一下${SALES}，总结成三点`, `List all columns in ${SALES} and what they mean.`,
 ];
 const NOTHING_DONE = [
   `给${SALES}加一行合计`, `把${SALES}按金额排序`, `${SALES}按区域汇总，导出一份表格`, `把合计输入${SALES}`, `汇总到华东${SALES}`, `瞅瞅${SALES}，出一份华东${SALES}`,
   `瞅瞅${SALES}，出一份表格`, `瞅瞅${SALES}，汇总成华东${SALES}`, `${SALES}删掉空行再告诉我哪个区域最高`, `把${LAST_YEAR}的数据挪到${SALES}`, `按区域汇总${SALES} → ${LAST_YEAR}`, `按区域汇总${SALES}，结果放${LAST_YEAR}`,
   `要更新的文件：${SALES}`, `能不能给${SALES}加一行合计，看看哪个区域最高`, `瞅瞅${SALES}，重新做一份`, `瞅瞅${SALES}，出汇总.csv`, `不要改动${SALES}另存为新表.xlsx`, `瞅瞅data/${SALES}，哪个区域最好`,
-  `Look at ${SALES} and add a total row.`, `Total ${LAST_YEAR} by region into ${SALES}.`, `Look at ${SALES}, I want a new spreadsheet with the totals.`,
+  `Look at ${SALES} and add a total row.`, `Total ${LAST_YEAR} by region into ${SALES}.`, `Look at ${SALES}, I want a new spreadsheet with the totals.`, `Read ${LAST_YEAR} and sort ${SALES}.`, `${SALES}的错别字改掉`,
+  `${SALES}的字体统一成宋体`, `${SALES}里重复的行合并掉`, `${SALES}里华东的行挪到最前面`, `Hide the cost column in ${SALES}.`,
 ];
 
 setUpTaskReports();

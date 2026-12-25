@@ -43,8 +43,10 @@ const JOINED_ONLY_RE = new RegExp(`^${JOINED}$`, 'u');
 const LIST_BEFORE_RE = new RegExp(`(?:(?:[\\w-]+|[^\\s，。；、.]*\\p{Script=Han})\\.[A-Za-z]{2,5}["”」』》]?\\s*${JOINED}\\s*["“「『《]?)+$`, 'u');
 /** 生成华东, 一份华东, "a.xlsx和华东": what stands last here is the start of a longer name. 生成的, 一份最新的 are not. */
 const NAME_START_RE = new RegExp(`(?:生成|制作|创建|新建|导出|输出|[存名]为|一[份个张]|\\.[A-Za-z]{2,5}["”」』》]?\\s*${JOINED})\\s*((?![的了完好后])[^\\s，,。；;]+)(?<!的)$`, 'u');
-/** “华东, 文件名是华东: the user marks where the name starts, so nothing in it is wording. */
-const MARKED_START_RE = /(?:[“"「『《`]|文件名(?:必须|统一|[要得就请用]|应该?)*(?:是|为|叫|[:：])\s*)([^\s，,。；;“”"「」『』《》`]+)$/u;
+/** “华东汇总.xlsx”, 文件名是华东汇总.xlsx: the user marks where the name starts, so nothing in it is wording. */
+const QUOTED_START_RE = /[“"「『《`]([^\s，,。；;“”"「」『』《》`]+)$/u;
+const QUOTE_END_RE = /^["”」』》`]/u;
+const TOLD_START_RE = /文件名(?:必须|统一|[要得就请用]|应该?)*(?:是|为|叫|[:：])\s*([^\s，,。；;“”"「」『』《》`]+)$/u;
 /** “按区域出一份汇总.xlsx” quotes a whole wish, not a name. */
 const WISH_RE = new RegExp(`(?:一|[出弄搞做来])[份个张]|(?:${SAVE_WORD})(?:到|成|为|[:：])?$`, 'u');
 /** Far more than the words of one clause or a file name can have. Keeps a long request fast. */
@@ -99,7 +101,7 @@ export function separateFileNames(userRequest: string, { isOutput, isKnown, hasD
     const isMeant = (length: number): boolean => {
       const [wording, file] = [written.slice(0, length), written.slice(length)];
       const words = (before + wording).slice(-NEAR);
-      const marked = MARKED_START_RE.exec(words)?.[1];
+      const marked = (QUOTE_END_RE.test(after) ? QUOTED_START_RE : TOLD_START_RE).exec(words)?.[1];
       if (marked !== undefined && !WISH_RE.test(marked)) return false;
       const nameStart = SAVE_END_RE.test(words) ? undefined : NAME_START_RE.exec(words)?.[1];
       // 汇总.xlsx和华东汇总.xlsx are two files. With 华东汇总.xlsx alone, the file on the task's list is the one meant.

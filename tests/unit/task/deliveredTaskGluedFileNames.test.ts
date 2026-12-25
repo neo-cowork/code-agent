@@ -454,8 +454,8 @@ describe('the user writes out where a file goes, or what its whole name is', () 
     expectDelivered(task);
   });
 
-  it.each(contracts)('a quoted wish is still a wish ($listing)', async ({ contract }) => {
-    const [task] = await askInBackground(`老板说“按区域出一份${PART}”`, 1, contract);
+  it.each([`老板说“按区域出一份${PART}”`, `老板说"按区域"弄${PART}`, `老板说“按区域弄${PART}，做完告诉他”`].flatMap((request) => contracts.map((row) => ({ request, ...row }))))('a quoted wish is still a wish: $request ($listing)', async ({ request, contract }) => {
+    const [task] = await askInBackground(request, 1, contract);
     await deliver(task, join(workspace, PART));
     await finish(task, 'completed', 'model_error');
     expectDelivered(task);
