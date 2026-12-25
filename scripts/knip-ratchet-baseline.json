@@ -8137,11 +8137,6 @@
       "kind": "type"
     },
     {
-      "file": "src/shared/contract/handoff.ts",
-      "name": "getHandoffProposalStatusLabel",
-      "kind": "export"
-    },
-    {
       "file": "src/shared/contract/imageConsistency.ts",
       "name": "RegionLockStatus",
       "kind": "type"
@@ -8164,16 +8159,6 @@
     {
       "file": "src/shared/contract/mcpCatalog.ts",
       "name": "RecommendedMcpConnectionTemplate",
-      "kind": "type"
-    },
-    {
-      "file": "src/shared/contract/memory.ts",
-      "name": "MEMORY_CATEGORIES",
-      "kind": "export"
-    },
-    {
-      "file": "src/shared/contract/memory.ts",
-      "name": "MemoryCategoryInfo",
       "kind": "type"
     },
     {

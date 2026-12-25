@@ -36,21 +36,31 @@ function isHarnessKnobKey(key: string): key is HarnessKnobKey {
   return Object.prototype.hasOwnProperty.call(HARNESS_KNOB_DEFAULTS, key);
 }
 
+// Diagnostics used when the validator rejects malformed input.
+const harnessKnobDiagnostic = {
+  zh: {
+    notObject: 'harness.knobs 必须是对象。',
+    unknownKey: (key: string, keys: string) => `harness.knobs 未知旋钮：${key}（可用：${keys}）`,
+    notPositive: (key: string) => `harness.knobs.${key} 必须是正有限数。`,
+    outOfRange: (key: string) => `harness.knobs.${key} 是比例，必须 ≤ 1。`,
+  },
+};
+
 /** 校验外部输入（评测请求 / profile 文件）；未知键、非正数、比例越界一律拒收。 */
 export function validateHarnessKnobs(value: unknown): HarnessKnobs {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new Error('harness.knobs 必须是对象。');
+    throw new Error(harnessKnobDiagnostic.zh.notObject);
   }
   const out: HarnessKnobs = {};
   for (const [key, raw] of Object.entries(value)) {
     if (!isHarnessKnobKey(key)) {
-      throw new Error(`harness.knobs 未知旋钮：${key}（可用：${HARNESS_KNOB_KEYS.join(', ')}）`);
+      throw new Error(harnessKnobDiagnostic.zh.unknownKey(key, HARNESS_KNOB_KEYS.join(', ')));
     }
     if (typeof raw !== 'number' || !Number.isFinite(raw) || raw <= 0) {
-      throw new Error(`harness.knobs.${key} 必须是正有限数。`);
+      throw new Error(harnessKnobDiagnostic.zh.notPositive(key));
     }
     if (RATIO_KEYS.has(key) && raw > 1) {
-      throw new Error(`harness.knobs.${key} 是比例，必须 ≤ 1。`);
+      throw new Error(harnessKnobDiagnostic.zh.outOfRange(key));
     }
     out[key] = raw;
   }
