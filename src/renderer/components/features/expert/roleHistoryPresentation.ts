@@ -1,6 +1,6 @@
 import { ROLE_ASSETS, ROLE_PROACTIVITY } from "@shared/constants";
 
-type WakeLabels = Record<'cadence' | 'event' | 'fallback', string>;
+type WakeLabels = Record<'cadence' | 'event' | 'fallback' | 'firstWake', string> & { proactive?: string };
 type DecisionLabels = Record<'advance' | 'report' | 'suggest', string>;
 
 /** Only the summary prefix is a status; quoted tags elsewhere remain user text. */
@@ -24,12 +24,17 @@ export function formatRoleHistoryLine(line: string, labels: DecisionLabels, wake
 function formatWakeSummary(value: string, labels: WakeLabels): string {
   const decision = value.match(/^\[(advance|report|suggest)\]\s*/)?.[0] ?? '';
   const summary = value.slice(decision.length);
+  if (summary === ROLE_ASSETS.FIRST_WAKE_HISTORY_FALLBACK_SUMMARY) return decision + labels.firstWake;
+  const prefix = ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX;
+  if (labels.proactive && summary === prefix) return decision + labels.proactive;
   if (summary.match(ROLE_ASSETS.WAKE_TASK_PROMPT_PATTERN)?.index === 0 || summary === ROLE_ASSETS.WAKE_HISTORY_FALLBACK_SUMMARY) {
     return decision + labels.fallback;
   }
   for (const trigger of ['cadence', 'event'] as const) {
     const stored = `${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}（${trigger} 触发）`;
     if (summary.startsWith(stored)) return decision + labels[trigger] + summary.slice(stored.length);
+    // The serialized trigger label is stable; the Chinese view keeps it as before.
+    if (labels.proactive && summary === `${prefix}(${trigger})`) return decision + labels[trigger];
   }
   return value;
 }

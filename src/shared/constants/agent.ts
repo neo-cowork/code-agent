@@ -1,3 +1,10 @@
+// Delivery checks match these exact path segments.
+const inputMaterialsNames = {
+  zh: {
+    INPUT_MATERIALS_DIR_NAMES: ['资料'],
+  },
+} as const;
+
 /** 隐藏唤醒回合的「无话可说」出口工具名（N-TASKWAKE）；host 与 renderer 共用，放 shared 以免 runtime 反向依赖 commandCenter 服务图。 */
 export const WAKE_NOOP_TOOL_NAME = 'wake_noop';
 
@@ -195,7 +202,7 @@ export const TURN_OUTCOME = {
    * 输入资料目录名：路径里带这些段的文件是「引用输入」不是交付物，
    * 最终回复提到它们（如「已读取 资料/周报.md」）不进落盘核对。
    */
-  INPUT_MATERIALS_DIR_NAMES: ['资料'],
+  INPUT_MATERIALS_DIR_NAMES: inputMaterialsNames.zh.INPUT_MATERIALS_DIR_NAMES,
   /**
    * 单次落盘核对处理的声称路径上限。declare_deliverables 没有数量上限，
    * 超出的声称不核对、不参与 verified 提升——收尾同步 IO 必须有界（ai-review #2007）。

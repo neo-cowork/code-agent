@@ -44,12 +44,25 @@ import { getAuthService } from '@host/services/auth/authService';
 import { assertAiReviewDimensionsComplete, isAiReviewDimension } from '@host/testing/judge/dimensions';
 import type { AnnotationRow } from '@host/services/core/databaseService';
 import { registerEvaluationBaselineHandlers } from './evaluationBaseline.ipc';
+import { getConfigService } from '@host/services/core/configService';
+import { postLaunchDisabledCopy } from '@shared/i18n/postLaunchDisabled';
 import { isPostLaunchReflowEnabled } from '@host/testing/postlaunch/postLaunchGate';
 import { checkPostLaunchReflowGates, isPostLaunchConsentScope } from '@host/testing/postlaunch/postLaunchReflowGate';
 import { getDatabase } from '@host/services/core/databaseService';
 import { POST_LAUNCH_REFLOW_DISABLED_MESSAGE } from '@shared/contract/postLaunchScore';
 
 const logger = createLogger('EvaluationIPC');
+
+function readHostUiLocale(): 'zh' | 'en' {
+  try {
+    return getConfigService().getSettings().ui?.language === 'en' ? 'en' : 'zh';
+  } catch (error) {
+    logger.warn('ui.language unreadable, falling back to zh', {
+      reason: error instanceof Error ? error.message : String(error),
+    });
+    return 'zh';
+  }
+}
 /**
  * 注册评测实验相关 IPC handlers
  */
@@ -130,7 +143,7 @@ export function registerEvaluationHandlers(
     const denied = getChannelAccessIpcError(EVALUATION_CHANNELS.SAVE_CASE, 'Evaluation case bank write');
     if (denied) return denied;
     if (payload?.action === 'create-draft' && payload.postLaunchReflow) {
-      if (!isPostLaunchReflowEnabled()) throw new Error(POST_LAUNCH_REFLOW_DISABLED_MESSAGE);
+      if (!isPostLaunchReflowEnabled()) throw new Error(readHostUiLocale() === 'en' ? postLaunchDisabledCopy.en.reflow : POST_LAUNCH_REFLOW_DISABLED_MESSAGE);
       const sessionId = payload.sourceSessionId?.trim();
       if (!sessionId) throw new Error('回流草稿缺少来源会话');
       const db = getDatabase().getDb();

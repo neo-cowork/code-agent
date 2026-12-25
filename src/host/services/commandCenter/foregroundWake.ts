@@ -8,13 +8,13 @@ import type { AgentEvent, Message, TaskProgressData } from '../../../shared/cont
 import type { SystemEventMessageMetadata } from '../../../shared/contract/systemEventRegistry';
 import {
   BACKGROUND_WAKE_DEFER_NOTICE_MS,
-  BACKGROUND_WAKE_DEFER_PROGRESS,
   BACKGROUND_WAKE_DEFER_TASK_TITLE_MAX_CHARS,
   BACKGROUND_WAKE_OWNER_RETRY_INTERVAL_MS,
   BACKGROUND_WAKE_OWNER_RETRY_MAX_ATTEMPTS,
   BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_INTERVAL_MS,
   BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_MAX_ATTEMPTS,
   formatBackgroundWakeDeferredNote,
+  formatBackgroundWakeDeferredProgress,
   MAX_CONSECUTIVE_WAKES,
   SESSION_COMMAND_CENTER_WAKE_MAX_ITERATIONS,
 } from '../../../shared/constants/sessionCommandCenter';
@@ -28,6 +28,7 @@ import { releaseFailedChildWithoutWake } from '../../session/backgroundSettlemen
 import { withBackgroundCompletionWake } from '../../task/backgroundCompletionWakeScope';
 import { moveWithheldCompletionNotice, reportedCompletionHelpers, settleWakeCompletionNotice, takeWithheldCompletionNoticeMarks } from '../../task/backgroundWakeCompletionNotice';
 import { truncateObserveText } from '../../tools/observeModeGate';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import { withSessionCommandCenterBrain } from '../../app/sessionCommandCenterBrain';
 import { getDatabase } from '../core/databaseService';
 import { QueuedInputRepository } from '../core/repositories/QueuedInputRepository';
@@ -380,7 +381,7 @@ export function createForegroundWake(
         turnId: `background-wake-deferred-${pending.task.id}`,
         phase: 'thinking',
         ...base,
-        step: BACKGROUND_WAKE_DEFER_PROGRESS[pending.status],
+        step: formatBackgroundWakeDeferredProgress(pending.status, getHostUiLocale()),
       },
     });
   };
@@ -397,6 +398,7 @@ export function createForegroundWake(
         formatBackgroundWakeDeferredNote(
           deferredTitle,
           pending.status,
+          getHostUiLocale(),
         ),
         { taskId: pending.task.id, outcome: pending.status, title: deferredTitle },
       ).catch((error) => {
@@ -478,7 +480,9 @@ export function createForegroundWake(
       const pendingWake = pendingBySession.get(sessionId);
       if (!pendingWake) return;
       const progress = event.data as TaskProgressData;
-      if (progress.step === BACKGROUND_WAKE_DEFER_PROGRESS[pendingWake.status]) return;
+      // A locale change must not cause a previously emitted deferred step to loop.
+      if (progress.step === formatBackgroundWakeDeferredProgress(pendingWake.status, 'zh')
+        || progress.step === formatBackgroundWakeDeferredProgress(pendingWake.status, 'en')) return;
       // 真实前台进度（工具/百分比/生成/失败）优先原样放行；只替换无工具信息的「分析请求中」文案
       const hasForegroundDetail = progress.phase !== 'thinking'
         || progress.tool !== undefined || progress.toolIndex !== undefined
