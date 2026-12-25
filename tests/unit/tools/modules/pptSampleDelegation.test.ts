@@ -292,6 +292,17 @@ it.each([
   expect(input.prompt).not.toContain('backgrounds were skipped');
 });
 
+it('composes in the recommended style when the user leaves the pick to Neo', async () => {
+  const { spawn, directory } = await afterChoice('继续');
+  const [ask, chosen] = structuredClone(styleAnswer(directory));
+  (ask.toolCalls![0].arguments.questions as Array<{ options: object[] }>)[0].options.push({ label: '直接做（用推荐风格）', description: '不用选，直接出整套' });
+  chosen.toolResults![0].output = 'User responses:\n[风格]: 直接做（用推荐风格）';
+  messages.getMessages.mockResolvedValue([first, ask, chosen, { role: 'user', content: '继续', id: 'next' }]);
+  judge.mockResolvedValue(answer('COMPOSE'));
+  await executeDelegateTask({ ...args, title: '合成整套 PPT' }, { ...ctx, sourceMessageId: 'next' }, allow);
+  expect(spawn.mock.calls[0][0].options?.pptSample).toEqual({ stage: 'compose', directory, theme: 'minimal' });
+});
+
 it.each([
   ['请生成一份招聘介绍 PPT', 'OTHER'],
   ['请用 minimal 生成一份招聘介绍 PPT', 'OTHER'],

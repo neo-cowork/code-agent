@@ -373,6 +373,25 @@ describe('systemContextStack.addAndPersistMessage', () => {
     expect(reply.contentParts).toEqual([{ type: 'text', text: saved }]);
   });
 
+  const themed = [{ label: 'corporate (推荐)', description: '' }, { label: 'minimal', description: '' }, { label: 'bold-editorial', description: '' }];
+  const unmarked = [{ label: 'corporate', description: '' }, ...themed.slice(1)];
+  it.each([
+    ['the option marked as recommended', themed, { label: 'Just build it (recommended style)', description: 'A minimal effort choice.' }, 'corporate'],
+    ['the theme its own text names', unmarked, { label: '直接做（用推荐风格）', description: 'Build on the recommended style, which is corporate.' }, 'corporate'],
+    ['no theme when nothing says which one', unmarked, { label: 'Just build it (recommended style)', description: 'Skip the choice.' }, undefined],
+    ['no theme for any other extra option', themed, { label: 'None of these', description: 'Show me other styles than corporate.' }, undefined],
+  ])('reads the fourth style option as %s', async (_what, options, extra, theme) => {
+    ui.language = 'en';
+    const { ctx } = makePptWake('Make a deck, show me 3 styles first');
+    ctx.runtime.messages.push(
+      { id: 'ask', role: 'assistant', timestamp: 2, content: pptImages.join('\n\n'), toolCalls: [{ id: 'style', name: 'AskUserQuestion', arguments: { questions: [{ header: 'Style', question: 'Which style?', options: [...options, extra] }] } }] },
+      { id: 'answer', role: 'tool', timestamp: 3, content: '', toolResults: [{ toolCallId: 'style', success: true, output: `User responses:\n[Style]: ${extra.label}` }] },
+    );
+    const reply: Message = { id: 'reply', role: 'assistant', timestamp: 4, content: 'Got it.' };
+    await addAndPersistMessage(ctx, reply);
+    expect(reply.content).toBe(theme ? `Got it.\n\n[Build the full slide deck in the ${theme} style](!send)` : 'Got it.');
+  });
+
   it('persists to ctx.runtime.sessionId instead of the global current session', async () => {
     const ctx = makeCtx('runtime-session-1');
     const message: Message = {

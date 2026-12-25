@@ -183,6 +183,15 @@ describe('projectTurns · packaged PPT sample preview', () => {
     expect(project([...dispatch, taskResult(files), wakePrompt, ...replies]).withSamples).toContain(copyId);
   });
 
+  it.each(['[PPTX](</work/Q3 report/deck.pptx>)', '[PPTX](/work/Q3 report/deck.pptx)'])('shows the delivered deck link once when the helper reported it as %s', (summary) => {
+    const delivered = taskResult();
+    Object.assign(delivered.metadata!.backgroundTaskResult!, { summary, artifacts: [{ artifactId: 'deck', kind: 'file', role: 'deliverable', sourceTool: 'Bash', label: 'deck.pptx', path: '/work/Q3 report/deck.pptx' }] });
+    const report: Message = { id: 'delivered', role: 'assistant', timestamp: 12, content: 'The 8-slide deck is ready in the minimal style.\n\n[PPTX](</work/Q3 report/deck.pptx>)' };
+    const { turns } = project([...dispatch, delivered, report]);
+    const links = turns.flatMap((turn) => turn.nodes).filter((node) => node.type === 'assistant_text' && node.content.includes('[PPTX]'));
+    expect(links.map((node) => node.content)).toEqual([report.content]);
+  });
+
   it('does not take an earlier message with the same samples for the reply of a new preview', () => {
     const { withSamples } = project([...dispatch, { ...reply, timestamp: 5, toolCalls: undefined }, taskResult(files), wakePrompt]);
     expect(withSamples).toContain(copyId);

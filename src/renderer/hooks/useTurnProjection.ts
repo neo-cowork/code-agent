@@ -126,7 +126,7 @@ function anchorVoiceTaskArtifactsToCompletionBroadcast(
 ): void {
   const normalize = (value: string) => value
     .toLocaleLowerCase()
-    .replace(/[`*_「」『』“”‘’\s，。！？、：；,.!?:;()（）[\]【】]/g, '');
+    .replace(/[`*_「」『』“”‘’\s，。！？、：；,.!?:;()（）[\]【】<>]/g, '');
 
   for (const { nodeId: artifactNodeId, summary, isVoice, pptSamples } of artifactAnchors.values()) {
     const sourceTurn = turns.find((turn) => turn.nodes.some((node) => node.id === artifactNodeId));

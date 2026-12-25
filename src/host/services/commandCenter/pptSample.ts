@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import type { Message } from '../../../shared/contract';
+import { normalizeUserQuestionOption, type UserQuestionOption } from '../../../shared/contract/askUserQuestion';
 import type { WorkspaceScope } from '../../../shared/contract/project';
 import { PPT_STEP_JUDGE } from '../../../shared/constants';
 import { callOpensUserQuestionCard } from '../../../shared/constants/tools';
@@ -42,12 +43,32 @@ const isStyleQuestion = (call: { name: string; arguments: unknown }) => {
   return themes.every(t => asked.includes(t));
 };
 
+/** The theme a text names, when it names exactly one. */
+const onlyTheme = (text: string): Theme | undefined => {
+  const named = themes.filter(t => themeText(text).includes(t));
+  return named.length === 1 ? named[0] : undefined;
+};
+
+/**
+ * The style question also offers "just build it in the recommended style" beside the three themes. That choice means
+ * the option marked as recommended, or the one theme its own description names. Any other option names no theme.
+ */
+function recommendedTheme(args: Record<string, unknown>, answer: string): Theme | undefined {
+  const questions = Array.isArray(args.questions) ? args.questions as Array<{ options?: UserQuestionOption[] } | null> : [];
+  const options = questions.flatMap(q => Array.isArray(q?.options) ? q.options : [])
+    .filter(o => typeof o?.label === 'string').map(normalizeUserQuestionOption);
+  const chosen = options.find(o => themeText(o.label).trim() === answer);
+  if (!chosen || !(chosen.recommended || /推荐|recommended/i.test(chosen.label))) return undefined;
+  return options.filter(o => o.recommended).map(o => onlyTheme(o.label)).find(Boolean) ?? onlyTheme(chosen.description ?? '');
+}
+
 function selectedTheme(history: readonly Message[]): Theme | undefined {
   const call = history.flatMap(m => m.role === 'assistant' ? m.toolCalls ?? [] : []).findLast(isStyleQuestion);
   if (!call) return;
   const answer = history.flatMap(m => m.toolResults ?? []).find(r => r.toolCallId === call.id && r.success);
   const label = themeText(answer?.output?.match(/^User responses:\n\[[^\]]+\]: (.*)$/)?.[1]?.trim() ?? '');
-  return themes.find(t => label === t || (label.startsWith(t) && /^[\s(（—–:：·/|]/.test(label.slice(t.length))));
+  return themes.find(t => label === t || (label.startsWith(t) && /^[\s(（—–:：·/|]/.test(label.slice(t.length))))
+    ?? recommendedTheme(call.arguments, label);
 }
 
 /**
