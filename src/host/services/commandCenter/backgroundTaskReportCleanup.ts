@@ -376,13 +376,19 @@ export function syncBackgroundTaskScreenshotPolicy(
 
 export function collectBackgroundTaskDeliverables(
   artifacts: readonly NormalizedToolArtifactMeta[] | undefined,
-  task: { id?: string; prompt: string; options?: { browserShellDetourUserPrompt?: string; requestedOutputs?: RequestedOutputs } },
+  task: {
+    id?: string;
+    prompt: string;
+    options?: { browserShellDetourUserPrompt?: string; requestedOutputs?: RequestedOutputs };
+    workspaceScope?: { primaryRoot?: string };
+  },
 ): NormalizedToolArtifactMeta[] {
   return filterBackgroundTaskDeliverables(
     artifacts,
     shouldKeepBackgroundTaskScreenshots(task),
     extractOriginalUserRequest(task),
     task.options?.requestedOutputs,
+    task.workspaceScope?.primaryRoot,
   );
 }
 
@@ -498,6 +504,7 @@ function filterBackgroundTaskDeliverables<
   keepScreenshots: boolean,
   originalUserRequest?: string,
   requestedOutputs?: RequestedOutputs,
+  workingDirectory?: string,
 ): T[] {
   if (!artifacts?.length) return [];
   const adjusted = artifacts.map((artifact) => {
@@ -505,7 +512,7 @@ function filterBackgroundTaskDeliverables<
       return { ...artifact, role: 'material' };
     }
     const fileRef = artifact.path || artifact.name || artifact.label;
-    if (fileRef && isSubstituteOrProcessFileForRequest(fileRef, originalUserRequest, requestedOutputs)) {
+    if (fileRef && isSubstituteOrProcessFileForRequest(fileRef, originalUserRequest, requestedOutputs, workingDirectory)) {
       return { ...artifact, role: 'material' };
     }
     return artifact;

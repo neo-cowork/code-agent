@@ -335,6 +335,22 @@ it.each([['json', 'data.json'], ['py', 'export.py']])('delivers a %s slot althou
   expect(first().versions.map(version => readFileSync(version.files[0].copy ?? '', 'utf8'))).toEqual(['whole']);
 });
 
+it.each([['note', 'job', 'delivered'], ['markdown', 'job', 'delivered'], ['note', 'job/tmp', 'needsYou']])('judges scratch folders for a %s slot inside the workspace only: %s', async (format, folder, status) => {
+  // Real-run session m4: the workspace itself sat below a folder called tmp and the finished document was dropped.
+  const root = join(dir, 'work', 'tmp', 'job');
+  mkdirSync(join(root, 'tmp'), { recursive: true });
+  db.prepare('UPDATE sessions SET working_directory=?').run(root);
+  const run = await spawn('note', 'brief', false, false, {
+    workspaceScope: createWorkspaceScope('project', [{ sourceId: 'main', role: 'primary', access: 'read_write', path: root }]),
+    options: { mode: 'normal', requestedOutputs: bindRequestedOutputs({ outputs: [{ format }] }) } });
+  const name = join('work', 'tmp', folder, 'summary.md');
+  writeFileSync(join(dir, name), 'body');
+  const target = ownWrite(run, name);
+  await settle(run);
+  expect(first()).toMatchObject({ status, expected: status === 'delivered' ? [target] : [] });
+  expect(first().versions).toHaveLength(status === 'delivered' ? 1 : 0);
+});
+
 it('does not let a working file stand in for a document slot', async () => {
   for (const [index, format] of ['pdf', 'brief'].entries()) {
     const run = await spawn('script-' + index, 'lane-' + index, false, false, {
