@@ -413,6 +413,19 @@ describe('wording that is on no word list', () => {
     expect(visibleReplies()).toEqual([`- ${missing} · 未核实`]);
   });
 
+  it.each([`汇总到华东${SALES}`, `弄华东${SALES}`])('nothing is saved, and the list names only a format: %s', async (request) => {
+    const [task] = await askInBackground(request, 1, [{ outputs: [{ format: 'xlsx' }], inputs: [SALES] }]);
+    await finish(task, 'completed', 'model_error');
+    expectFailed(task);
+  });
+
+  it('a.xlsx is no part of data.xlsx', async () => {
+    const [task] = await askInBackground(`读取 ${SALES}，折腾出data.xlsx`, 1, list(['a.xlsx']));
+    await deliver(task, join(workspace, 'a.xlsx'));
+    await finish(task, 'completed', 'model_error');
+    expectFailed(task);
+  });
+
   describe('the list says read-only', () => {
     const readOnly: RequestedOutputs[] = [{ outputs: [], inputs: [SALES], readOnly: true }];
     it.each(reports)('an answer is enough (%s)', async (report) => {
