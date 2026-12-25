@@ -39,6 +39,13 @@ import { measureSentToolTokens } from '../../services/toolSearch/sentToolSchema'
 import { isDecideToolAvailable } from '../modules/network/decideAvailability';
 import { isToolAvailable, unavailableUnlockHintLine } from '../modules/network/toolAvailability';
 import { EVENT_REPLY_TOOL_NAME, isEventReplySession } from '../eventReplySession';
+import {
+  projectActiveToolDefinitions,
+  resolveActiveToolSet,
+} from '../activeToolSet';
+import { createLogger } from '../../services/infra/logger';
+
+const logger = createLogger('ToolDefinitions');
 
 type LegacyPermissionLevel = 'read' | 'write' | 'execute' | 'network';
 
@@ -183,19 +190,48 @@ export function getLoadedDeferredToolDefinitions(
   if (includeForegroundPageRead) loadedNames.add('web_fetch');
   const cloudToolMeta = getCloudConfigService().getAllToolMeta();
   const decideAvailable = isDecideToolAvailable();
+  const protocolSchemas = getProtocolToolSchemas();
+  const mcpAllDefinitions = getMCPClient().getToolDefinitions();
 
-  const protocolDefinitions = getProtocolToolSchemas()
-    .filter((schema) => loadedNames.has(schema.name))
-    .filter((schema) => schema.name !== 'decide' || decideAvailable)
-    // key-gated 工具即便被 select/preload 标记 loaded，key 缺失也不进表（handler 兜底报错）
-    .filter((schema) => isToolAvailable(schema.name))
+  // Build the non-core catalog so companion closure expands deferred parent
+  // tools without duplicating CORE_TOOLS or pulling unavailable tools onto the wire.
+  const deferredCatalog = new Set<string>();
+  for (const schema of protocolSchemas) {
+    if (!core.has(schema.name)) deferredCatalog.add(schema.name);
+  }
+  for (const definition of mcpAllDefinitions) {
+    if (
+      !core.has(definition.name) &&
+      definition.name.trim().toLowerCase() !== SCRIPT_RUNTIME.PROGRAMMATIC_PARENT
+    ) {
+      deferredCatalog.add(definition.name);
+    }
+  }
+
+  const resolution = resolveActiveToolSet({
+    requestedTools: loadedNames,
+    catalog: deferredCatalog,
+    isAvailable: (name) => (name !== 'decide' || decideAvailable) && isToolAvailable(name),
+  });
+  if (resolution.blockedCompanions.length > 0) {
+    logger.debug('Blocked or missing tool companions for active deferred tool set', {
+      blockedCompanions: resolution.blockedCompanions,
+    });
+  }
+
+  const activeSet = new Set(resolution.activeTools);
+  const protocolDefinitions = protocolSchemas
+    .filter((schema) => activeSet.has(schema.name))
     .map((schema) => schemaToDefinition(schema, cloudToolMeta, descriptionContext));
 
-  const mcpDefinitions = getMCPClient()
-    .getToolDefinitions()
-    .filter((definition) => loadedNames.has(definition.name) && definition.name.trim().toLowerCase() !== SCRIPT_RUNTIME.PROGRAMMATIC_PARENT);
+  const mcpDefinitions = mcpAllDefinitions
+    .filter(
+      (definition) =>
+        activeSet.has(definition.name) &&
+        definition.name.trim().toLowerCase() !== SCRIPT_RUNTIME.PROGRAMMATIC_PARENT,
+    );
 
-  return [...protocolDefinitions, ...mcpDefinitions];
+  return projectActiveToolDefinitions([...protocolDefinitions, ...mcpDefinitions], resolution);
 }
 
 /**
