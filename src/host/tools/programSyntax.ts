@@ -5,7 +5,7 @@ import { split } from './scriptValues';
 
 export type ProgramLanguage = Exclude<ScriptLanguage, 'applescript'>;
 /** `outside` says which module or function a name of the program stands for; `*` lists the modules imported whole. */
-interface ProgramCode { code: string; outside: Map<string, string>; whole: string[] }
+export interface ProgramCode { code: string; outside: Map<string, string>; whole: string[] }
 
 const MAX_BRACKETS = 20;
 const PROCESS_MODULE = /^(?:node:)?(child_process|execa|shelljs|cross-spawn)$/;
@@ -76,24 +76,35 @@ function pythonBrackets(inner: string, open: string, depth: number): string {
 function pythonStatement(text: string): string {
   const code = inBrackets(text, pythonBrackets)
     .replace(/\blambda ?([^:]{0,200}):/g, '($1) =>')
-    .replace(/^(\w+) ?:[^=]{1,200}=(?!=)/, '$1 =')
-    .replace(/^\(?(\w+(?: ?, ?\w+)+)\)? ?=(?!=)/, '[$1] =');
+    .replace(/^((?:self\.|cls\.)?\w+) ?:[^=]{1,200}=(?!=)/, '$1 =')
+    .replace(/^\(?([\w.]+(?: ?, ?[\w.]+)+)\)? ?=(?!=)/, '[$1] =');
   // `return a, b` gives one tuple.
-  const [, target, given = ''] = /^((?:\[[^\]]{0,200}\]|\w+) ?=(?!=)|return\b)(.*)$/s.exec(code) ?? [];
+  const [, target, given = ''] = /^((?:\[[^\]]{0,200}\]|[\w.]+) ?=(?!=)|return\b)(.*)$/s.exec(code) ?? [];
   return target && split(given, ',').length > 1 ? `${target} [${given.trim()}]` : code;
 }
 
-function fromPython(raw: string): string {
+/** `Job = namedtuple("Job", "app label")` in the longer form of a class. */
+const NAMED_TUPLE = /^( *)(\w+) ?= ?(?:\w+\.)?namedtuple ?\( ?"\d+" ?, ?(?:"(\d+)"|[[(]([^\])\n]{0,1000})[\])]) ?\)/gm;
+
+function fromPython(source: string, strings: string[]): string {
+  const raw = source.replace(NAMED_TUPLE, (_whole, indent: string, name: string, list: string | undefined, items = '') => {
+    const names = list ? (strings[Number(list)] ?? '').split(/[\s,]+/) : [...String(items).matchAll(/"(\d+)"/g)].map(([, item]) => strings[Number(item)]);
+    return [`${indent}@dataclass`, `${indent}class ${name}:`, ...names.map((field) => `${indent}  ${field}: str`)].join('\n');
+  });
   const out: string[] = [];
-  const open: Array<{ indent: number; className?: string }> = [];
+  const open: Array<{ indent: number; className?: string; base?: string }> = [];
   for (const line of joinLines(raw.replace(/\\\r?\n/g, ' ')).split('\n')) {
-    const text = line.trim().replace(/\s+/g, ' ');
+    let text = line.trim().replace(/\s+/g, ' ');
     if (!text) continue;
     const indent = line.length - line.trimStart().length;
     while (open.length > 0 && indent <= (open.at(-1)?.indent ?? 0)) {
       open.pop();
       out.push('}');
     }
+    // `super().__init__(app)`, `Base.__init__(self, app)`, `cls(app)`
+    const around = open.filter(({ className }) => className).at(-1);
+    text = text.replace(/\b(?:super ?\([^()]{0,200}\)|(\w+))\.__init__ ?\((?: ?self ?,?)?/g, (_whole, owner: string | undefined) => `${owner ?? around?.base ?? 'object'}(`);
+    if (around) text = text.replace(/(?<![\w.])(?:cls|type ?\( ?self ?\)|self\.__class__) ?\(/g, `${around.className}(`);
     const [whole = '', word] = PYTHON_BLOCK.exec(text) ?? [];
     const [head, ...rest] = word ? split(text.slice(whole.length), ':') : [];
     if (!word || rest.length === 0) {
@@ -101,11 +112,12 @@ function fromPython(raw: string): string {
       continue;
     }
     const body = rest.join(':').trim();
-    const className = word === 'class' ? /^\w+/.exec(head)?.[0] : undefined;
-    out.push(`${pythonHead(word, head, open.at(-1)?.className)} {${body ? ` ${pythonStatement(body)} }` : ''}`);
-    if (!body) open.push({ indent, className });
+    const [, className, given = ''] = word === 'class' ? /^(\w+)(?: ?\(([^()]*)\))?/.exec(head) ?? [] : [];
+    const bases = split(given, ',').map((name) => name.trim()).filter((name) => /^[\w.]+$/.test(name));
+    out.push(`${className ? `class ${className}${bases.length > 0 ? ` extends ${bases.join(', ')}` : ''}` : pythonHead(word, head, open.at(-1)?.className)} {${body ? ` ${pythonStatement(body)} }` : ''}`);
+    if (!body) open.push({ indent, className, base: /\w+$/.exec(bases[0] ?? '')?.[0] });
   }
-  return [...out, ...open.map(() => '}')].join('\n').replace(/\b(?:self|cls)\.(\w+)\b(?! ?\()/g, 'self_$1');
+  return [...out, ...open.map(() => '}')].join('\n').replace(/\btype ?\( ?self ?\)|\bself\.__class__\b/g, 'self').replace(/\b(?:self|cls)\.(\w+)\b(?! ?\()/g, 'self_$1');
 }
 
 function pythonHead(word: string, head: string, className: string | undefined): string {
@@ -144,19 +156,52 @@ function pythonImports(code: string, outside: Map<string, string>, whole: string
 // JavaScript
 // ---------------------------------------------------------------------------
 
+/** Gives a constructor the name of its class, and `super(...)` the name of the class it calls. */
+function nameConstructors(code: string): string {
+  const open: Array<{ name?: string; base?: string }> = [];
+  return code.replace(/\bclass ([\w$]+)(?: extends ([\w$.]+))?[^{}]{0,200}\{|\bconstructor ?\(|\bsuper ?\(|\bthis(?:\.constructor)? ?\(|[{}]/g, (whole, name?: string, base?: string) => {
+    if (whole === '}') open.pop();
+    else if (whole === '{' || name) open.push({ name, base: base?.split('.').at(-1) });
+    else if (whole.startsWith('t')) return `${open.filter((one) => one.name).at(-1)?.name ?? 'this'}(`;
+    else if (whole.startsWith('c')) return open.at(-1)?.name ? `function ${open.at(-1)?.name}(` : whole;
+    else return `${open.filter((one) => one.name).at(-1)?.base ?? 'super'}(`;
+    return whole;
+  });
+}
+
+/** Drops the types of parameters, and sets the fields that a constructor takes: `constructor(private app: string) {}`. */
+function untyped(code: string): string {
+  return code
+    .replace(/\b(?:const )?enum ([\w$]+) ?\{([^{}]{0,5000})\}/g, (_whole, name: string, items: string) => `const ${name} = {${items.replace(/ ?= ?/g, ': ')}}`)
+    .replace(/\) ?: ?[\w$][\w$<>[\]|&., ]{0,100}?(?= ?(?:=>|\{))/g, ')')
+    .replace(/\(([^()]{0,1000})\)( ?(?:=>|\{))/g, (whole, params: string, end: string) => {
+      if (!params.includes(':')) return whole;
+      const fields: string[] = [];
+      const names = split(params, ',').map((param) => param.replace(/^( ?)((?:(?:private|public|protected|readonly) )*)([\w$]+)\?? ?: ?[^=]+?(?=$| ?=)/, (_all, gap: string, kind: string, name: string) => {
+        if (kind) fields.push(`this.${name} = ${name};`);
+        return `${gap}${name}`;
+      }));
+      return `(${names.join(',')})${end}${end.endsWith('{') ? fields.join(' ') : ''}`;
+    });
+}
+
 function fromJavaScript(source: string, strings: string[], outside: Map<string, string>): string {
   const moduleOf = (literal: string) => PROCESS_MODULE.exec(strings[Number(literal)] ?? '')?.[1].replace('-', '_');
-  const code = source
-    .replace(/\b(?:await|async|new) /g, '')
+  const code = nameConstructors(untyped(source)
+    .replace(/\b(?:await|async|new) /g, '').replace(/(?<![\w$])#(?=[A-Za-z_$])/g, '')
+    .replace(/(?<![\w$.])(?:(?:const|let|var) )?([\w$]+) ?= ?class\b(?: (?!extends\b)[\w$]+)?/g, 'class $1'))
     .replace(/\?\.(?=[\w$])/g, '.')
     .replace(/ ?\n ?\./g, '.')
+    .replace(/\brequire ?\( ?"(\d+)" ?\) ?(?=\.)/g, (whole, literal: string) => (/^(?:node:)?fs(?:\/promises|-extra)?$/.test(strings[Number(literal)] ?? '') ? 'fs' : whole))
+    .replace(/\b(const|let|var) ([\w$]+) ?: ?[\w$<>[\]|&., ]{1,200}? ?=(?![=>])/g, '$1 $2 =')
     .replace(/\b(?:require|import) ?\( ?\(?"(\d+)"\)? ?\)/g, (whole, literal: string) => moduleOf(literal) ?? whole)
     .replace(/(?<![\w$])(?:(?:require ?\( ?"\d+" ?\)|[\w$]+)\.)?promisify ?\( ?([\w$.]+) ?\)/g, '$1')
-    .replace(/\bthis\.([\w$]+)(?![\w$]| ?\()/g, 'self_$1')
-    .replace(/\bclass ([\w$]+)([^{]{0,200}\{)([^}]{0,2000}?)\bconstructor ?\(/g, 'class $1$2$3function $1(')
-    .replace(/(?<=[\n;{},] ?(?:static )?)(?!(?:if|for|while|switch|catch|function|return)\b)([\w$]+) ?(\([^()]{0,400}\)) ?\{/g, 'function $1$2 {')
+    // zx puts quotes around what is filled in: $`echo ${text}`.
+    .replace(/(?<![\w$.])\$ ?(\("\d+"(?:\+\([^()\n]{0,200}(?:\([^()\n]{0,200}\)[^()\n]{0,200}){0,5}\)|\+"\d+"){1,50}\))/g, (_whole, template: string) => `$${template.replaceAll('+(', '+quote(')}`)
+    .replace(/\bthis\.constructor\b/g, 'this').replace(/\bthis\.([\w$]+)(?![\w$]| ?\()/g, 'self_$1')
+    .replace(/(?<=[\n;{},] ?(?:static )?(?:get )?)(?!(?:if|for|while|switch|catch|function|return)\b)([\w$]+) ?(\([^()]{0,400}\)) ?\{/g, 'function $1$2 {')
     .replace(/(\bfunction\b ?[\w$]* ?)?\(([^()]{0,400})\)(?= ?(?:=>|\{))/g, (whole, named: string | undefined, params: string) => (
-      params.includes('=') ? `${named ?? ''}(${params.replace(/ ?= ?/g, ': ')})` : whole));
+      params.includes('=') ? `${named ?? ''}(${split(params, ',').map((param) => param.replace(/^( ?[\w$]+) ?= ?/, '$1: ')).join(',')})` : whole));
   const named = (names: string, module: string) => {
     for (const item of names.split(',')) {
       const [, name, own] = /^([\w$]+)(?: ?(?:as|:) ?([\w$]+))?$/.exec(item.trim()) ?? [];
@@ -189,10 +234,15 @@ function rubyBlock(before: string, names: string | undefined): { open: string; c
   return { open: `${before}\n{`, close: '}' };
 }
 
-function fromRuby(source: string): string {
+function fromRuby(source: string, strings: string[]): string {
+  const own = new Set([...source.matchAll(/^ *(?:class (\w+)|(\w+) ?= ?Struct\.new\b)/gm)].map(([, name, struct]) => name ?? struct));
   const code = joinLines(source, '([')
+    .replace(/\[ ?:(\w+) ?\]/g, (_whole, key: string) => `["${strings.push(key) - 1}"]`)
     .replace(/::/g, '.').replace(/&\./g, '.').replace(/ ?\n ?\./g, '.').replace(/=>/g, ':')
     .replace(/^( *)(\w+(?: ?, ?\w+)+) ?=(?!=)/gm, '$1[$2] =').replace(/@{1,2}(\w+)/g, 'self_$1').replace(/(\w)[?!](?=[ .()\n])/g, '$1')
+    .replace(/^( *)(\w+) ?= ?Struct\.new ?\(([^()\n]{0,1000})\)( do$)?/gm, (_whole, _indent: string, name: string, fields: string, block?: string) => (
+      ['@dataclass', `class ${name}`, ...[...fields.matchAll(/(?<!\w ?):(\w+)/g)].map(([, field]) => field), ...(block ? [] : ['end'])].join('\n')))
+    .replace(/\b(\w+)\.new\b ?(\()?/g, (whole, name: string, bracket?: string) => (own.has(name) ? `${name}(${bracket ? '' : ')'}` : whole))
     // A block in braces with names; one without names is read as it stands.
     .replace(/ ?\{ ?\|([^|\n]{0,200})\|/g, ' do |$1|\n\uE000');
   const out: string[] = [];
@@ -202,8 +252,10 @@ function fromRuby(source: string): string {
     if (text === '}' && out.length > 0 && !/[{}]\)?$|^return\b/.test(out[out.length - 1])) out.push(`return ${out.pop()}`);
     out.push(text);
   };
+  const classes: Array<{ name: string; depth: number }> = [];
   for (const raw of code.split(/[\n;]/)) {
     let line = raw.trim();
+    while (open.length <= (classes.at(-1)?.depth ?? -1)) classes.pop();
     if (line.startsWith('\uE000')) {
       braces.push(open.pop() ?? '}');
       line = line.slice(1).trim();
@@ -220,12 +272,17 @@ function fromRuby(source: string): string {
     const branch = /^(?:\w+ ?= ?)?(if|unless|while|until|elsif) (.+?)(?: then| do)?$/s.exec(line);
     if (def) {
       const params = split(def[2] ?? def[3] ?? '', ',').map((param) => param.trim().replace(/^[*&]+/, '').replace(/ ?= ?/, ': ').replace(/:$/, ''));
-      out.push(`function ${def[1].replace(/\W/g, '')}(${params.filter(Boolean).join(', ')}) {`);
+      out.push(`function ${def[1] === 'initialize' && classes.length > 0 ? classes.at(-1)?.name : def[1].replace(/\W/g, '')}(${params.filter(Boolean).join(', ')}) {`);
       open.push('}');
     } else if (branch) {
       if (branch[1] === 'elsif') out.push('}');
       else open.push('}');
       out.push(`${branch[1] === 'elsif' ? 'else if' : branch[1] === 'while' || branch[1] === 'until' ? 'while' : 'if'} (${branch[2]}) {`);
+    } else if (/^class \w/.test(line)) {
+      const [, name = '', base] = /^class (\w+)(?: ?< ?(?:\w+\.)*(\w+))?/.exec(line) ?? [];
+      classes.push({ name, depth: open.length });
+      out.push(`class ${name}${base ? ` extends ${base}` : ''} {`);
+      open.push(' }'); // Gives nothing back.
     } else if (/^else$/.test(line)) out.push('}', 'else {');
     else if (/^(?:when|in|rescue|ensure)\b/.test(line)) out.push('}', 'catch () {');
     else if (/^(?:\w+ ?= ?)?(?:begin|case|class|module)\b/.test(line)) {
@@ -239,14 +296,32 @@ function fromRuby(source: string): string {
       open.push(block.close);
     } else out.push(line);
   }
-  return out.join('\n').replace(BARE_CALL, '$1$2($3)');
+  return nameConstructors(out.join('\n').replace(BARE_CALL, '$1$2($3)'));
+}
+
+/** `$job{app}` and `$job->{app}` are fields, `{app => "Mail"}` and `%job = (app => "Mail")` records. An object is a record named `$self`. */
+function perlRecords(source: string, strings: string[]): string {
+  const open: boolean[] = [];
+  return source
+    .replace(/\$(?!ENV\b)(\w+)((?: ?(?:-> ?)?\{ ?(?:"\d+"|\w+) ?\}){1,5})/g, (_whole, name: string, path: string) => {
+      const keys = [...path.matchAll(/"(\d+)"|\w+/g)].map(([key, index]) => (index ? strings[Number(index)] ?? '' : key));
+      const field = name === 'self' ? `$self_${(keys.shift() ?? '').replace(/\W/g, '_')}` : `$${name}`;
+      return `${field}${keys.map((key) => `["${strings.push(key) - 1}"]`).join('')}`;
+    })
+    .replace(/\bbless ?\(? ?(?=\{)/g, 'self = ')
+    .replace(/(%\w+ ?= ?)\(|(\{)(?= ?(?:"\d+"|\w+) ?=>)|[([{)\]}]|=>/g, (whole, hash?: string, record?: string) => {
+      if (whole === '=>') return open.at(-1) ? ':' : ',';
+      if (!')]}'.includes(whole)) open.push(hash !== undefined || record !== undefined);
+      else if (open.pop()) return '}';
+      return hash ? `${hash}{` : whole;
+    });
 }
 
 function fromPerl(source: string, strings: string[]): string {
-  return source
+  return perlRecords(source, strings)
     .replace(/\bsub(?: (\w+))? ?\{((?:\s?my (?:\([^)]{0,200}\)|\$\w+) ?= ?(?:@_|shift(?: ?@_| ?\( ?\))?) ?;)*)/g, (_whole, name: string | undefined, heads: string) => (
       `function ${name ?? ''}(${[...heads.matchAll(/[$@%](?!_)(\w+)/g)].map((head) => head[1]).join(', ')}) {`))
-    .replace(/=>/g, ',').replace(/->|::/g, '.').replace(/ ?(?<![.\w] ?\.)\.=/g, ' +=')
+    .replace(/->|::/g, '.').replace(/ ?(?<![.\w] ?\.)\.=/g, ' +=')
     .replace(/(?<=["\w)\]}]) ?(?<!\d)\.(?=[$@("\w]| [$@("\w])(?=(?: ?[$@("]| ))/g, '+')
     .replace(/\\(?=[$@%])/g, '').replace(/[$@%&](?=\{?[A-Za-z_])(?!\$?(?:shell\(|pattern\b))/g, '')
     .replace(/\bmy \(([\w, ]{1,200})\) ?=/g, '[$1] =')
@@ -293,9 +368,9 @@ export function toProgramCode({ code: raw, strings }: LexedScript, language: Pro
   let code: string;
   if (language === 'python') {
     pythonImports(raw, outside, whole);
-    code = fromPython(raw);
+    code = fromPython(raw, strings);
   } else if (language === 'javascript') code = fromJavaScript(raw, strings, outside);
-  else code = language === 'ruby' ? fromRuby(raw) : language === 'perl' ? fromPerl(raw, strings) : fromSwift(raw);
+  else code = language === 'ruby' ? fromRuby(raw, strings) : language === 'perl' ? fromPerl(raw, strings) : fromSwift(raw);
   code = collapseGaps(code);
   // `run = subprocess.run`, `const cp = child_process`: the name stands for what it was given.
   for (const [, name, target] of code.matchAll(/(?<![\w.$])([\w$]+) ?= ?([\w$]+(?:\.[\w$]+){0,3})(?= ?(?:[;\n]|$))/g)) {
