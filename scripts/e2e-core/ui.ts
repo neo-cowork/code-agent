@@ -266,14 +266,13 @@ export async function openFolderSession(
 /** 审批卡上的「同意」按钮：能长期记住的是「始终允许」，其余是「允许」，沙盒拦截卡是「允许仅这一次」。 */
 export async function approveCard(page: Page, card?: CardLocator): Promise<string> {
   card ??= (await currentPermissionCard(page)) ?? undefined;
-  for (const label of ['始终允许', '允许', '允许仅这一次']) {
-    if (card && await cardButton(card, label).count()) { await clickCardButton(page, label, card); return label; }
-  }
   // 私人内容读取卡只放行会议记录：隔离服务的会议库是空的测试数据；邮件、日程、提醒事项会读到这台 Mac 的真实数据。
-  const { allow, meeting_records: meetings } = decisionCardZh.decisionCard.permission.privateRead;
-  if (card && await cardButton(card, allow).count() && (await card.innerText({ timeout: 10_000 })).includes(meetings.question)) {
-    await clickCardButton(page, allow, card);
-    return allow;
+  // 类别取卡片上由请求字段写出的 data-private-read；卡上的文字含邮箱显示名这类外来内容，不能拿来判断。
+  const { allow } = decisionCardZh.decisionCard.permission.privateRead;
+  const isPrivateRead = card && await cardButton(card, allow).count() > 0;
+  const mayRead = isPrivateRead && await card.getAttribute('data-private-read', { timeout: 10_000 }) === 'meeting_records';
+  for (const label of isPrivateRead ? (mayRead ? [allow] : []) : ['始终允许', '允许', '允许仅这一次']) {
+    if (card && await cardButton(card, label).count()) { await clickCardButton(page, label, card); return label; }
   }
   throw new Error('审批卡上没有「允许」/「允许仅这一次」按钮');
 }

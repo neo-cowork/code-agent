@@ -668,6 +668,7 @@ export function PermissionCard({
   return (
     <DecisionCard
       testId="permission-card"
+      privateRead={scope?.category}
       className={scope?.category === 'mail' ? 'w-full animate-slideUp [overflow-wrap:anywhere]' : 'w-full animate-slideUp'}
       pinActions
       tone={safeDefaultDeny && !editable && (described.kind !== 'shell' || showDangerBadge || faceConsequence) ? 'danger' : 'amber'}
