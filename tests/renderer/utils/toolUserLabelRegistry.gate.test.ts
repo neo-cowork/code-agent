@@ -4,19 +4,13 @@ import { join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import type { ToolSchema } from '../../../src/host/protocol/tools';
 import { toolUserLabel } from '../../../src/shared/utils/toolUserLabel';
+import { humanizeInternalText } from '../../../src/shared/humanizeInternalText';
 
 const MODULES_DIR = join(__dirname, '../../../src/host/tools/modules');
 
 // Existing read-level tools without a shared label. Shrink only: new tools must have labels.
 const FALLBACK_ALLOWLIST = new Set<string>([
-  'Blob', 'EpisodicRecall', 'History',
-  'SessionManager', 'Skill', 'attempt_completion', 'collect_agent',
-  'diagnostics', 'exit_role_flow', 'list_experts',
-  'local_speech_to_text', 'lsp', 'plan_recover_recent_work',
-  'plan_review', 'read_clipboard', 'read_docx', 'read_tool_result_archive',
-  'read_xlsx', 'recommend_capability', 'space_list', 'space_query',
-  'task_get', 'task_list', 'task_output', 'terminal_list',
-  'terminal_open', 'terminal_read', 'terminal_wait', 'wait_agent', 'wake_noop',
+  'Blob', 'History', 'Skill', 'diagnostics', 'lsp',
 ]);
 
 function walkSchemaFiles(dir: string): string[] {
@@ -64,6 +58,16 @@ describe('registered tool user labels', () => {
     const stale = [...FALLBACK_ALLOWLIST].filter((name) => registered.get(name) !== false
       || toolUserLabel(name, 'zh') !== '操作' || toolUserLabel(name, 'en') !== 'Action');
     expect(stale).toEqual([]);
+  });
+
+  it.each(['zh', 'en'] as const)('uses the structured label for every identifier-shaped registry tool in prose (%s)', async (language) => {
+    const registered = await collectRegistryTools();
+    for (const name of registered.keys()) {
+      if (!/_|[a-z0-9][A-Z]/.test(name)) continue;
+      const label = toolUserLabel(name, language);
+      expect(humanizeInternalText(`Next: ${name}.`, language).text, name).toBe(`Next: ${label}.`);
+      expect(label, name).not.toBe(language === 'zh' ? '操作' : 'Action');
+    }
   });
 
   it.each([

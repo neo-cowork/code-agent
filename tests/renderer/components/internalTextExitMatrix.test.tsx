@@ -43,6 +43,7 @@ import type { PermissionRequest } from '../../../src/shared/contract/permission'
 
 const toolFixtures = [
   ['MemoryWrite', '保存到记忆', 'Save to memory'],
+  ['read_xlsx', '读取表格', 'Read spreadsheet'],
   ['mcp__github__search_code', 'GitHub', 'GitHub'],
   ['mcp__acme-crm__close_deal', 'Acme Crm · 外部工具', 'Acme Crm · External tool'],
   ['mcp__kdocs__sheet.update_range_data', '写入金山文档', 'Write to Kingsoft Docs'],
@@ -223,7 +224,10 @@ describe.each(['zh', 'en'] as const)('seven user-visible exits (%s)', (language)
       useMemberViewStore.setState({ viewingMemberId: null });
       useBackgroundTaskStore.setState({ tasks: [] });
     }
-    assertToolExit('system banner', sanitizeNotificationText(taskText));
+    const banner = sanitizeNotificationText(taskText);
+    assertToolExit('system banner', banner);
+    // The notification formatter can strip underscores even when the label was never applied.
+    for (const [, zh, en] of toolFixtures) expect(banner).toContain(language === 'zh' ? zh : en);
   });
 
   it('1 tool card, status variants and grouped line', () => {
