@@ -1,7 +1,13 @@
 import type { InstalledCapabilityPackage } from '@shared/contract/capabilityPackage';
 import { IPC_CHANNELS } from '@shared/ipc';
 import { UI_SLOT_CONTRACTS, type UiSlotName } from '@shared/contract/uiSlots';
+import {
+  getPluginUiChromeCopy,
+  PLUGIN_UI_ERROR_CODES,
+  PluginUiLoadError,
+} from '../i18n/pluginUiErrors';
 import ipcService from '../services/ipcService';
+import { useAppStore } from '../stores/appStore';
 import { acquireRemoteRendererBundle } from '../internalFeatures/remoteRendererBundle';
 import { RENDERER_INTERNAL_SDK_VERSION } from '../internalFeatures/internalSdkVersion';
 import {
@@ -36,20 +42,20 @@ function requestedLocations(plugin: InstalledCapabilityPackage): UiSlotName[] {
   if (!requested.every((name): name is UiSlotName => (
     Object.prototype.hasOwnProperty.call(UI_SLOT_CONTRACTS, name)
   ))) {
-    throw new Error('这个插件申请了当前版本不支持的显示位置，请重新安装');
+    throw new PluginUiLoadError(PLUGIN_UI_ERROR_CODES.UNSUPPORTED_SLOT);
   }
   return requested;
 }
 
 function assertRendererAdmission(plugin: InstalledCapabilityPackage): UiSlotName[] {
   const detail = plugin.pluginUi;
-  if (!detail) throw new Error('这个插件缺少界面文件，请重新安装');
+  if (!detail) throw new PluginUiLoadError(PLUGIN_UI_ERROR_CODES.MISSING_ASSETS);
   if (detail.sdkVersion.renderer !== RENDERER_INTERNAL_SDK_VERSION) {
-    throw new Error('这个插件的界面版本与当前应用不匹配，请重新安装');
+    throw new PluginUiLoadError(PLUGIN_UI_ERROR_CODES.SDK_VERSION_MISMATCH);
   }
   const requested = requestedLocations(plugin);
   if (detail.sourceTrust.level === 'unsigned' && requested.some((name) => !unsignedLocations.has(name))) {
-    throw new Error('这个插件的来源未经验证，不能出现在产品主界面中');
+    throw new PluginUiLoadError(PLUGIN_UI_ERROR_CODES.UNSIGNED_MAIN_SURFACE);
   }
   return requested;
 }
@@ -60,7 +66,7 @@ function assertRegisteredLocations(pluginId: string, requested: readonly UiSlotN
     slots.get(name)?.occupants.some((occupant) => occupant.pluginId === pluginId)
   ));
   if (used.some((name) => !allowed.has(name))) {
-    throw new Error('这个插件尝试出现在没有获准的显示位置，已停止装载');
+    throw new PluginUiLoadError(PLUGIN_UI_ERROR_CODES.UNAUTHORIZED_SLOT);
   }
 }
 
@@ -103,7 +109,7 @@ async function loadPlugin(plugin: InstalledCapabilityPackage): Promise<boolean> 
         readModule: (value) => {
           const remote = value as Partial<PluginUiRemote> | undefined;
           if (typeof remote?.activate !== 'function') {
-            throw new Error('这个插件没有提供可装载的界面入口');
+            throw new PluginUiLoadError(PLUGIN_UI_ERROR_CODES.MISSING_ENTRY);
           }
           return remote as PluginUiRemote;
         },
@@ -112,7 +118,7 @@ async function loadPlugin(plugin: InstalledCapabilityPackage): Promise<boolean> 
       const remote = await bundle.promise;
       const result = await remote.activate();
       if (result !== undefined) {
-        throw new Error('这个插件没有按约定接入应用，已停止装载');
+        throw new PluginUiLoadError(PLUGIN_UI_ERROR_CODES.INVALID_ACTIVATE_RETURN);
       }
       assertRegisteredLocations(plugin.id, requested);
     });
@@ -133,7 +139,7 @@ function packageList(result: unknown): InstalledCapabilityPackage[] {
     error?: string;
   } | null | undefined;
   if (!envelope?.success || !Array.isArray(envelope.data)) {
-    throw new Error(envelope?.error || '插件列表读取失败');
+    throw new Error(envelope?.error || getPluginUiChromeCopy(useAppStore.getState().language).listLoadFailed);
   }
   return envelope.data;
 }
