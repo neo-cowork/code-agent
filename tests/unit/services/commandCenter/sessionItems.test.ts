@@ -176,7 +176,7 @@ function ownWrite(task: SessionCommandTask, fileName: string) {
   const target = join(dir, fileName);
   observe!(sessionId, { type: 'tool_call_start', sessionId, data: { id: fileName, name: 'Write', arguments: { file_path: target } } } as AgentEvent, task.id);
   observe!(sessionId, { type: 'tool_call_end', sessionId, data: { toolCallId: fileName, success: true, metadata: { artifact: {
-    kind: 'text', role: 'deliverable', sourceTool: 'Write', createdAt: new Date().toISOString(), name: fileName, path: target, mimeType: 'text/markdown',
+    kind: 'text', role: resolveWrittenFileArtifactRole(target), sourceTool: 'Write', createdAt: new Date().toISOString(), name: fileName, path: target, mimeType: 'text/markdown',
   } } } } as AgentEvent, task.id);
   return target;
 }
@@ -242,31 +242,18 @@ it('keeps the item waiting when a run declares a format and returns text alone',
     .toEqual([['run', 'guide']]);
 });
 
-it('delivers format-only slots across format aliases and case variants', async () => {
-  const pairs = [
-    ['markdown', 'brief.md'],
-    ['image', 'cover.png'],
-    ['html', 'page.htm'],
-    ['jpg', 'photo.jpeg'],
-    ['ppt', 'deck.pptx'],
-    ['.MARKDOWN', 'NOTES.MD'],
-    ['word', 'memo.docx'],
-    ['excel', 'sheet.xlsx'],
-    ['powerpoint', 'slides.ppt'],
-  ] as const;
-  for (const [index, [format, fileName]] of pairs.entries()) {
-    const lane = `alias-${index}`;
-    const slot = { mode: 'normal' as const, requestedOutputs: bindRequestedOutputs({ outputs: [{ format }] }) };
-    const run = await spawn(`sub-${index}`, lane, false, false, { options: slot });
-    const target = join(dir, fileName);
-    writeFileSync(target, `body-${index}`);
-    ownWrite(run, fileName);
-    await settle(run);
-    const item = list().find(entry => entry.expected.includes(target)) ?? first();
-    expect(item, `${format} -> ${fileName}`).toMatchObject({ status: 'delivered', expected: [target] });
-    expect(item.versions, `${format} -> ${fileName}`).toHaveLength(1);
-    expect(readFileSync(item.versions[0].files[0].copy ?? '', 'utf8')).toBe(`body-${index}`);
-  }
+it.each([
+  ['markdown', 'brief.md'], ['image', 'cover.png'], ['html', 'page.htm'], ['jpg', 'photo.jpeg'], ['ppt', 'deck.pptx'],
+  ['.MARKDOWN', 'NOTES.MD'], ['word', 'memo.docx'], ['excel', 'sheet.xlsx'], ['powerpoint', 'slides.ppt'],
+])('delivers a slot that only says %s when the run writes %s', async (format, fileName) => {
+  const run = await spawn('alias', 'brief', false, false, {
+    options: { mode: 'normal', requestedOutputs: bindRequestedOutputs({ outputs: [{ format }] }) } });
+  writeFileSync(join(dir, fileName), 'body');
+  const target = ownWrite(run, fileName);
+  await settle(run);
+  expect(list()).toHaveLength(1);
+  expect(first()).toMatchObject({ status: 'delivered', reason: null, missing: null, expected: [target] });
+  expect(first().versions.map(version => readFileSync(version.files[0].copy ?? '', 'utf8'))).toEqual(['body']);
 });
 
 it('revises an existing delivered item on the same lane with a format-only markdown slot', async () => {
@@ -283,7 +270,7 @@ it('revises an existing delivered item on the same lane with a format-only markd
   expect(first().versions.map(version => readFileSync(version.files[0].copy ?? '', 'utf8'))).toEqual(['second', 'first']);
 });
 
-it('delivers an unrecognised format-only slot when a file is written and keeps strict guards', async () => {
+it('delivers an unrecognised format-only slot when a file is written', async () => {
   // Unrecognised format with a deliverable file -> delivered, 1 version.
   const custom = { mode: 'normal' as const, requestedOutputs: bindRequestedOutputs({ outputs: [{ format: 'brief' }] }) };
   const customRun = await spawn('custom', 'lane-custom', false, false, { options: custom });
@@ -295,7 +282,9 @@ it('delivers an unrecognised format-only slot when a file is written and keeps s
   expect(customItem).toMatchObject({ status: 'delivered', expected: [customTarget] });
   expect(customItem?.versions).toHaveLength(1);
   expect(readFileSync(customItem?.versions[0].files[0].copy ?? '', 'utf8')).toBe('custom-body');
+});
 
+it('keeps an unmet format-only slot waiting for text, a different format or one file of two', async () => {
   // Recognised markdown format with text-only answer -> needsYou, no version.
   const mdSlot = { mode: 'normal' as const, requestedOutputs: bindRequestedOutputs({ outputs: [{ format: 'markdown' }] }) };
   await settle(await spawn('md-text', 'lane-md-text', false, false, { options: mdSlot }));
@@ -328,6 +317,48 @@ it('delivers an unrecognised format-only slot when a file is written and keeps s
   await settle(mixedRun);
   expect(first()).toMatchObject({ status: 'needsYou', reason: 'missing', missing: '*.summary' });
   expect(first().versions).toHaveLength(0);
+});
+
+it.each([['json', 'data.json'], ['py', 'export.py']])('delivers a %s slot although that file type is otherwise working material', async (format, fileName) => {
+  const slot = { mode: 'normal' as const, requestedOutputs: bindRequestedOutputs({ outputs: [{ format }] }) };
+  const failed = await spawn('half', 'data', false, false, { options: slot });
+  writeFileSync(join(dir, fileName), 'half');
+  const target = ownWrite(failed, fileName);
+  await settle(failed, 'task_error', { error: 'unavailable', outcome: { status: 'partial' } });
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'partial', expected: [target], versions: [] });
+  const run = await spawn('whole', 'data', false, false, { options: slot });
+  writeFileSync(target, 'whole');
+  ownWrite(run, fileName);
+  await settle(run);
+  expect(list()).toHaveLength(1);
+  expect(first()).toMatchObject({ status: 'delivered', expected: [target] });
+  expect(first().versions.map(version => readFileSync(version.files[0].copy ?? '', 'utf8'))).toEqual(['whole']);
+});
+
+it('does not let a working file stand in for a document slot', async () => {
+  for (const [index, format] of ['pdf', 'brief'].entries()) {
+    const run = await spawn('script-' + index, 'lane-' + index, false, false, {
+      options: { mode: 'normal', requestedOutputs: bindRequestedOutputs({ outputs: [{ format }] }) } });
+    writeFileSync(join(dir, 'make.py'), 'print()');
+    ownWrite(run, 'make.py');
+    await settle(run);
+    expect(first()).toMatchObject({ status: 'needsYou', reason: 'missing', missing: '*.' + format, versions: [] });
+  }
+});
+
+it('keeps waiting for the missing format when a chat turn edits the file that was written', async () => {
+  const run = await spawn('two formats', 'brief', false, false, {
+    options: { mode: 'normal', requestedOutputs: bindRequestedOutputs({ outputs: [{ format: 'markdown' }, { format: 'pdf' }] }) } });
+  writeFileSync(file(), 'only one');
+  ownWrite(run, 'brief.md');
+  await settle(run);
+  expect(first()).toMatchObject({ status: 'needsYou', missing: '*.pdf', expected: [file()] });
+  const at = run.createdAt + 100;
+  db.prepare('INSERT INTO file_checkpoints(id,session_id,message_id,file_path,file_existed,created_at) VALUES(?,?,?,?,1,?)')
+    .run('edit', sessionId, 'edit', file(), at);
+  writeFileSync(file(), 'edited');
+  recordChatRevision(sessionId, 'chat', at, at, ['edit']);
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'missing', missing: '*.pdf', versions: [] });
 });
 
 it('fills a format-only slot on a failed first run and delivers on the follow-up run', async () => {

@@ -63,8 +63,13 @@ function normalizeContractFormat(format: string): string {
 }
 
 export function isKnownContractFormat(format: string): boolean {
+  return Object.hasOwn(CONTRACT_FORMAT_EXTENSION_GROUPS, normalizeContractFormat(format));
+}
+
+/** The extensions a declared format covers. A name outside the groups stands for its own extension only. */
+export function contractFormatExtensions(format: string): string[] {
   const normalized = normalizeContractFormat(format);
-  return Boolean(normalized && Object.prototype.hasOwnProperty.call(CONTRACT_FORMAT_EXTENSION_GROUPS, normalized));
+  return isKnownContractFormat(normalized) ? [...CONTRACT_FORMAT_EXTENSION_GROUPS[normalized]] : [normalized];
 }
 
 function normalizeContractComparablePath(filePath: string): string {
@@ -95,10 +100,7 @@ function matchesContractPath(candidatePath: string, contractPath: string): boole
 export function formatMatchesFileExtension(format: string, filePath: string): boolean {
   const ext = extname(filePath).slice(1).toLowerCase();
   if (!ext) return false;
-  const normalizedFormat = normalizeContractFormat(format);
-  if (!normalizedFormat) return false;
-  const group = CONTRACT_FORMAT_EXTENSION_GROUPS[normalizedFormat];
-  return group ? group.has(ext) : ext === normalizedFormat;
+  return contractFormatExtensions(format).includes(ext);
 }
 
 function canonicalContractFormat(rawFormat: string): string {
@@ -106,11 +108,8 @@ function canonicalContractFormat(rawFormat: string): string {
   if (format === 'png' || format === 'jpg' || format === 'jpeg' || format === 'webp' || format === 'gif' || format === 'svg') return 'image';
   if (format === 'mp4' || format === 'mov' || format === 'webm') return 'video';
   if (format === 'wav' || format === 'mp3') return 'audio';
-  if (format === 'ppt' || format === 'powerpoint') return 'pptx';
+  if (format === 'ppt') return 'pptx';
   if (format === 'htm') return 'html';
-  if (format === 'word' || format === 'doc') return 'docx';
-  if (format === 'excel' || format === 'xls') return 'xlsx';
-  if (format === 'markdown') return 'md';
   return format;
 }
 

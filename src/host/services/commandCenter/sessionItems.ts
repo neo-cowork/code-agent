@@ -200,22 +200,15 @@ function orderUnnamedSlots(outputs: readonly OutputSlot[]): OutputSlot[] {
 function claimUnnamedSlot(
   workspace: string,
   slot: OutputSlot,
-  pools: readonly (readonly string[])[],
+  candidates: readonly string[],
   claimed: Set<string>,
+  working: readonly string[] = [],
 ): string | undefined {
-  const pick = (predicate: (name: string) => boolean) => {
-    for (const pool of pools) {
-      const hit = pool.find(name => !claimed.has(path.resolve(workspace, name)) && predicate(name));
-      if (hit) {
-        claimed.add(path.resolve(workspace, hit));
-        return hit;
-      }
-    }
-    return undefined;
-  };
-  const exact = pick(name => formatMatchesFileExtension(slot.format, name));
-  if (exact || isKnownContractFormat(slot.format)) return exact;
-  return pick(() => true);
+  const free = (name: string) => !claimed.has(path.resolve(workspace, name));
+  const hit = [...candidates, ...working].find(name => free(name) && formatMatchesFileExtension(slot.format, name))
+    ?? (isKnownContractFormat(slot.format) ? undefined : candidates.find(free));
+  if (hit) claimed.add(path.resolve(workspace, hit));
+  return hit;
 }
 
 function intake(s: Scope, task: Run, terminal: boolean) {
@@ -229,10 +222,9 @@ function intake(s: Scope, task: Run, terminal: boolean) {
   let row = link ? rows(s, 'id=?', link.item_id)[0] : rows(s, "lane=? AND status <> 'done'", task.laneKey ?? '')[0];
   if (link && (!row || row.status === 'done')) return;
   const outputs = task.options?.requestedOutputs?.outputs ?? [];
-  const actual = terminal ? task.deliverableArtifacts?.flatMap(a => {
-    if (!a.path || a.role !== 'deliverable') return [];
-    return currentArtifact(workspace, a.path, task.workspaceScope) ?? [];
-  }) ?? [] : [];
+  const onDisk = (accept: (role: DeliveredFile['role'], file: string) => boolean) => task.deliverableArtifacts?.flatMap(a =>
+    a.path && accept(a.role, a.path) ? currentArtifact(workspace, a.path, task.workspaceScope) ?? [] : []) ?? [];
+  const actual = terminal ? onDisk(role => role === 'deliverable') : [];
   // A revision may mention just the file being edited. Keep the other required
   // outputs on the item even across partial results, retries and text turns.
   const existing = row ? JSON.parse(row.expected) as string[] : [];
@@ -240,10 +232,11 @@ function intake(s: Scope, task: Run, terminal: boolean) {
   // passed the final check, so its receipts arrive as plain writes and no version is kept.
   const opening = terminal && task.status === 'failed'
     && (!row || (outputs.some(slot => !slot.file) && !history(s, row.id).length));
-  const produced = opening ? task.deliverableArtifacts?.flatMap(a => {
-    if (!a.path || (a.role !== 'deliverable' && resolveWrittenFileArtifactRole(a.path) !== 'deliverable')) return [];
-    return currentArtifact(workspace, a.path, task.workspaceScope) ?? [];
-  }) ?? [] : [];
+  const produced = opening
+    ? onDisk((role, file) => role === 'deliverable' || resolveWrittenFileArtifactRole(file) === 'deliverable') : [];
+  // Data and script files count as working files. A slot that declares such a format asks for one all the same.
+  const working = opening || task.status === 'completed'
+    ? onDisk((_role, file) => resolveWrittenFileArtifactRole(file) === 'material') : [];
   const declarations = new Set(existing);
   // With nothing declared, the documents the first run wrote are the job.
   if (!outputs.length) for (const name of produced) declarations.add(name);
@@ -262,12 +255,9 @@ function intake(s: Scope, task: Run, terminal: boolean) {
   // An unnamed slot is filled by the first matching document written, and keeps that file from then on.
   if (!(row && (task.status === 'queued' || neverStarted))) {
     const claimed = reserveNamedSlots(workspace, outputs, expected);
-    const written = [...new Set([...produced, ...actual])];
     for (const slot of orderUnnamedSlots(outputs)) {
-      const matched = claimUnnamedSlot(workspace, slot, [expected, written], claimed);
-      if (matched && !expected.some(name => path.resolve(workspace, name) === path.resolve(workspace, matched))) {
-        expected.push(matched);
-      }
+      const matched = claimUnnamedSlot(workspace, slot, [...expected, ...produced, ...actual], claimed, working);
+      if (matched && !expected.includes(matched)) expected.push(matched);
     }
   }
   const submission = task.submissionKey || task.id;
@@ -327,7 +317,7 @@ function intake(s: Scope, task: Run, terminal: boolean) {
     const available = required.filter(name => Boolean(current(name)));
     const used = reserveNamedSlots(workspace, outputs, available);
     // A run that answers in text alone or misses an unnamed slot has not delivered what the slot asks for.
-    const unmet = orderUnnamedSlots(outputs).find(slot => !claimUnnamedSlot(workspace, slot, [available], used));
+    const unmet = orderUnnamedSlots(outputs).find(slot => !claimUnnamedSlot(workspace, slot, available, used));
     if (unmet) {
       next.status = 'needsYou';
       next.reason = 'missing';
@@ -375,6 +365,8 @@ export function recordChatRevision(sessionId: string, runId: string, startedAt: 
       const versions = history(s, row.id);
       const previous = versions.find(version => version.files.length);
       if (versions[0]?.startedAt >= startedAt || (!previous && row.reason !== 'missing')) continue;
+      // A slot still waiting for a document in its own format is not filled by editing another file.
+      if (row.missing?.startsWith('*.')) continue;
       const files = new Set(previous?.files.map(f => f.path));
       for (const required of JSON.parse(row.expected) as string[]) files.add(path.resolve(s.workspace, required));
       if (![...files, ...pageAssetPaths(s.workspace, [...files], reach)].some(name => written.has(name))) continue;
