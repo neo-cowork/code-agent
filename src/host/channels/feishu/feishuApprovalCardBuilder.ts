@@ -10,6 +10,7 @@ import { PARKED_APPROVAL_CLOSURE_SENTENCES } from '../../../shared/parkedApprova
 import { toolUserLabel } from '../../../shared/utils/toolUserLabel';
 import { guardOutboundText } from '../../security/sensitiveDataGuard';
 import { createLogger } from '../../services/infra/logger';
+import type { FeishuApprovalCardFacts } from './feishuApprovalCardStore';
 import { isRecord, readRecordField } from './feishuMessageEvent';
 
 const logger = createLogger('ApprovalFeishuCard');
@@ -301,8 +302,7 @@ export function buildApprovalParkedCard(input: {
   taskName?: string | null;
   isRoleWake?: boolean;
   sessionId?: string | null;
-  /** Facts the approval decides on beyond its target: how much folder access and why, or where a reply goes. */
-  facts?: Pick<Partial<ToolApprovalPayload>, 'requestedAccess' | 'accessReason' | 'replyDestination'> | null;
+  facts?: FeishuApprovalCardFacts | null;
   buttons?: FeishuCardButton[];
 }): Record<string, unknown> {
   const copy = FEISHU_APPROVAL_CARD_TEXT[input.locale];

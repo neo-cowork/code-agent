@@ -16,6 +16,7 @@ type UnattendedPrivateChatNoSendReason =
   | 'matched_telegram_chat'
   | 'chat_revoked'
   | 'result_channel_not_private_chat'
+  | 'result_person_not_confirmed'
   | 'multiple_confirmed_chats'
   | 'no_confirmed_chat';
 
@@ -122,6 +123,18 @@ function namesDm(row: { chat: string; sender: string | null }, recipient: string
 }
 
 /**
+ * True when a result recipient is a person rather than a group: an open ID always is, and a chat ID is
+ * when it was once paired. Revoking a chat deletes its confirmed row, so the pairing record is what remains.
+ */
+function namesPerson(db: Database.Database, recipient: string): boolean {
+  if (recipient.startsWith('ou_')) return true;
+  return hasTable(db, 'pending_approvals') && Boolean(db
+    .prepare(`SELECT 1 FROM pending_approvals
+      WHERE kind = 'channel_pairing' AND status = 'approved' AND json_extract(payload_json, '$.chatId') = ? LIMIT 1`)
+    .get(recipient));
+}
+
+/**
  * Re-check that a previously selected Feishu private chat is still confirmed in SQLite, still the
  * expert's chosen chat when a binding picked it, and still allowed by the active Feishu channel
  * (`matchesReportTarget`).
@@ -169,8 +182,9 @@ export function isConfirmedFeishuDmAllowed(
  *   (b) job `resultChannel` (`<account type or name>:<chat id or Feishu open ID>`) naming a confirmed private chat
  *   (c) exactly one confirmed private chat exists across Feishu and Telegram combined
  *   (d) otherwise send nothing, returning a distinct reason code without chat or sender IDs.
- * A `resultChannel` that names no confirmed private chat (a group, say) falls through to (c) on purpose:
- * it says where results go, while approvals only ever go to a chat the user confirmed in Neo.
+ * A `resultChannel` that names a group falls through to (c) on purpose: it says where results go, while
+ * approvals only ever go to a chat the user confirmed in Neo. One that names a person whose chat is not
+ * (or no longer) confirmed sends nothing: another person must not get that approval instead.
  * If the matched chat is Telegram, returns `matched_telegram_chat` (never sends).
  */
 export function resolveUnattendedPrivateChatTarget(input: {
@@ -275,6 +289,9 @@ export function resolveUnattendedPrivateChatTarget(input: {
       });
       if (revokedMatch) {
         return { ok: false, reason: 'chat_revoked' };
+      }
+      if (namesPerson(db, parsed.chatId)) {
+        return { ok: false, reason: 'result_person_not_confirmed' };
       }
     }
     unmatchedResultChannel = true;

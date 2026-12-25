@@ -83,6 +83,11 @@ export async function loadSessionForRelay(sessionId: string): Promise<RelaySessi
   };
 }
 
+/** Local, immediate form of the same check, for the Feishu callback: it must answer within 3 seconds. */
+export function isSessionReachable(sessionId: string): boolean {
+  return getSessionManager().sessionExists(sessionId);
+}
+
 export function loadCronJobMeta(jobId: string, db: Database.Database | null): CronJobMeta | null {
   if (!db) return null;
   try {

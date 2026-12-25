@@ -40,6 +40,7 @@ import {
   buildApprovalFinalCardText,
   buildApprovalParkedCard,
   classifyLedgerApprovalOutcome,
+  sanitizeFeishuOutboundText,
   selectParkedStepText,
   type FeishuApprovalSendResult,
   type FeishuCardButton,
@@ -60,6 +61,7 @@ import {
 import {
   decideValidatedUnattendedApproval,
   isChannelOperatorAllowed,
+  isSessionReachable,
   loadCronJobMeta,
   loadSessionForRelay,
   resolveChannelFeishuTarget,
@@ -289,7 +291,15 @@ export class ApprovalFeishuRelay {
       }
 
       if (!db) return;
-      const payload = readParkedPayload(db, event.id);
+      const ledgerRow = tryGetPendingApprovalRepo(db)?.getById(event.id);
+      if (ledgerRow?.status !== 'pending') {
+        // Without its stored approval a card could be tapped but never decided.
+        logger.warn('Unattended approval not mirrored to Feishu', { approvalId: event.id, reason: 'no_pending_approval' });
+        return;
+      }
+      const payload = parseParkedApprovalPayload(ledgerRow.payloadJson);
+      // Mask before storing: the record of secrets seen in a session does not survive a restart, the card does.
+      const mask = (text: string | null | undefined) => (text ? sanitizeFeishuOutboundText(text, event.sessionId) : null);
       const noButtons = needsUserAtComputer(payload);
       const { displayAction, argsPreview } = selectParkedStepText(event.tool, payload);
       const riskClass = event.riskClass ?? payload?.riskClass ?? null;
@@ -311,9 +321,14 @@ export class ApprovalFeishuRelay {
         bindingGeneration: resolution.target.binding?.generation ?? null,
         routeKind: 'unattended_dm',
         tool: event.tool,
-        taskName,
-        actionLabel: displayAction,
-        argsPreview,
+        taskName: mask(taskName),
+        actionLabel: mask(displayAction),
+        argsPreview: mask(argsPreview),
+        facts: {
+          requestedAccess: payload?.requestedAccess,
+          accessReason: mask(payload?.accessReason) ?? undefined,
+          replyDestination: mask(payload?.replyDestination) ?? undefined,
+        },
         riskClass,
         noButtons,
         isRoleWake,
@@ -394,17 +409,16 @@ export class ApprovalFeishuRelay {
         const db = tryGetRelayDb();
         if (!db) break;
         const repo = tryGetPendingApprovalRepo(db);
+        if (!repo) break;
         const channels = getChannelManager();
         for (const card of listPendingFeishuApprovalCards(db)) {
           if (card.routeKind !== 'unattended_dm') continue;
-          const reachable = card.sessionId !== null && await this.isSessionReachable(card.sessionId);
-          const ledgerRow = repo?.getById(card.approvalId) ?? null;
-          if (ledgerRow && ledgerRow.status !== 'pending') {
+          if (repo.getById(card.approvalId)?.status !== 'pending') {
             markFeishuApprovalCardClosedWithoutSend(db, card.approvalId);
             continue;
           }
           // Keep the card queued while its session is out of reach (deleted, or another user is signed in).
-          if (!reachable || !card.sessionId) {
+          if (!card.sessionId || !isSessionReachable(card.sessionId)) {
             logger.info('Pending Feishu approval card held back', {
               approvalId: card.approvalId,
               reason: 'session_unavailable',
@@ -459,7 +473,7 @@ export class ApprovalFeishuRelay {
             taskName: card.taskName,
             isRoleWake: card.isRoleWake,
             sessionId: card.sessionId,
-            facts: ledgerRow ? parseParkedApprovalPayload(ledgerRow.payloadJson) : null,
+            facts: card.facts,
             buttons,
           });
 
@@ -490,15 +504,6 @@ export class ApprovalFeishuRelay {
       logger.warn('Failed to flush pending Feishu approval cards', err);
     } finally {
       this.flushing = false;
-    }
-  }
-
-  private async isSessionReachable(sessionId: string): Promise<boolean> {
-    try {
-      return Boolean(await loadSessionForRelay(sessionId));
-    } catch (err) {
-      logger.warn('Failed to read the session of a pending Feishu approval card', err);
-      return false;
     }
   }
 
@@ -627,7 +632,7 @@ export class ApprovalFeishuRelay {
       const target = cardDmTarget(stored);
       if (!target || !isConfirmedFeishuDmAllowed(db, getChannelManager(), target)) return deny('pairing_revoked');
       try {
-        if (!(await loadSessionForRelay(decoded.sessionId))) return deny('session_unavailable');
+        if (!isSessionReachable(decoded.sessionId)) return deny('session_unavailable');
       } catch (err) {
         logger.warn('Feishu approval click could not read its session', err);
         return { toast: { type: 'warning', content: copy.toastRetry } };

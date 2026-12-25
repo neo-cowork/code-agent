@@ -1,8 +1,12 @@
 import type Database from 'better-sqlite3';
 import { INTERACTION_TIMEOUTS } from '../../../shared/constants';
+import type { ToolApprovalPayload } from '../../../shared/contract/pendingApproval';
 
 type FeishuApprovalCardRouteKind = 'unattended_dm' | 'channel';
 type FeishuApprovalCardSendState = 'pending' | 'ambiguous' | 'sent' | 'failed' | 'closed';
+
+/** What the approval decides on beyond its target: how much folder access and why, or where a reply goes. */
+export type FeishuApprovalCardFacts = Pick<ToolApprovalPayload, 'requestedAccess' | 'accessReason' | 'replyDestination'>;
 
 export interface FeishuApprovalCardRow {
   approvalId: string;
@@ -19,6 +23,7 @@ export interface FeishuApprovalCardRow {
   taskName: string | null;
   actionLabel: string | null;
   argsPreview: string | null;
+  facts: FeishuApprovalCardFacts | null;
   riskClass: string | null;
   noButtons: boolean;
   isRoleWake: boolean;
@@ -44,6 +49,7 @@ export interface InsertFeishuApprovalCardInput {
   taskName?: string | null;
   actionLabel?: string | null;
   argsPreview?: string | null;
+  facts?: FeishuApprovalCardFacts | null;
   riskClass?: string | null;
   noButtons?: boolean;
   isRoleWake?: boolean;
@@ -65,6 +71,7 @@ type RawCardRow = {
   task_name: string | null;
   action_label: string | null;
   args_preview: string | null;
+  facts_json: string | null;
   risk_class: string | null;
   no_buttons: number;
   is_role_wake: number;
@@ -93,6 +100,7 @@ function mapRow(row: RawCardRow): FeishuApprovalCardRow {
     taskName: row.task_name,
     actionLabel: row.action_label,
     argsPreview: row.args_preview,
+    facts: row.facts_json ? JSON.parse(row.facts_json) as FeishuApprovalCardFacts : null,
     riskClass: row.risk_class,
     noButtons: row.no_buttons === 1,
     isRoleWake: row.is_role_wake === 1,
@@ -122,6 +130,7 @@ function ensureFeishuApprovalCardTable(db: Database.Database): void {
       task_name TEXT,
       action_label TEXT,
       args_preview TEXT,
+      facts_json TEXT,
       risk_class TEXT,
       no_buttons INTEGER NOT NULL DEFAULT 0,
       is_role_wake INTEGER NOT NULL DEFAULT 0,
@@ -150,10 +159,10 @@ export function insertFeishuApprovalCard(
     .prepare(`
       INSERT OR IGNORE INTO feishu_approval_cards (
         approval_id, session_id, account_id, chat_id, sender_id, target_hash,
-        binding_role, binding_generation, route_kind, tool, task_name, action_label, args_preview, risk_class,
+        binding_role, binding_generation, route_kind, tool, task_name, action_label, args_preview, facts_json, risk_class,
         no_buttons, is_role_wake, message_id, send_state, final_state, retry_at,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)
     `)
     .run(
       input.approvalId,
@@ -169,6 +178,7 @@ export function insertFeishuApprovalCard(
       input.taskName ?? null,
       input.actionLabel ?? null,
       input.argsPreview ?? null,
+      input.facts ? JSON.stringify(input.facts) : null,
       input.riskClass ?? null,
       input.noButtons ? 1 : 0,
       input.isRoleWake ? 1 : 0,
