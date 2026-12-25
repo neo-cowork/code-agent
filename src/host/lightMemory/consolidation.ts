@@ -39,6 +39,7 @@ import { skipAutomaticMemory } from '../memory/automaticMemoryPolicy';
 import { memoryEntryMetadata } from '../memory/memoryEntryMetadata';
 import { readInjectionFeedback } from '../memory/memoryInjectionFeedback';
 import type { MemoryRecord } from '../services/core/repositories';
+import { canMarkConsolidated, isMemoryAbortError } from './extractionGuard';
 
 const logger = createLogger('MemoryConsolidation');
 
@@ -110,6 +111,14 @@ export interface ConsolidationReport {
   dryRun: boolean;
   /** Why it triggered, was skipped, or was blocked. */
   reason: string;
+  /** Structured outcome separating applied vs no-op vs skipped vs failed vs aborted (PM-474). */
+  outcome?: 'applied' | 'no-op' | 'skipped' | 'failed' | 'aborted';
+  /** Structured skip/failure reason when consolidation did not apply changes. */
+  skipReason?: 'healthy' | 'missing_model' | 'empty_response' | 'model_failed' | 'aborted' | 'unparsable_plan' | 'safety_guard' | 'dry_run' | 'missing_db' | 'no_actions' | 'apply_failed';
+  /** Explicitly false whenever consolidation was skipped, aborted, dry-run, or failed. */
+  markedConsolidated?: boolean;
+  /** Diagnostic message explaining why memory was not marked consolidated. */
+  diagnosticReason?: string;
   before: { fileCount: number; indexLineCount: number };
   after: { fileCount: number; indexLineCount: number };
   actions: ConsolidationAction[];
@@ -463,13 +472,20 @@ async function appendAudit(
   if (report.dryRun) return report;
   const auditPath = path.join(getMemoryDir(), MEMORY_CONSOLIDATION.AUDIT_FILENAME);
   const auditId = options.auditId || `mem_consolidation_${randomUUID()}`;
+  const persistedOutcome: 'pending' | 'applied' | 'failed' | 'no-op' | 'skipped' = options.outcome
+    || (report.outcome === 'aborted'
+      ? 'skipped'
+      : report.outcome
+        || (report.applied ? 'applied' : report.error ? 'failed' : report.triggered ? 'no-op' : 'skipped'));
   await fs.mkdir(path.dirname(auditPath), { recursive: true });
   await fs.appendFile(auditPath, `${JSON.stringify({
     schemaVersion: 2,
     auditId,
     at: Date.now(),
-    outcome: options.outcome
-      || (report.applied ? 'applied' : report.error ? 'failed' : report.triggered ? 'no-op' : 'skipped'),
+    outcome: persistedOutcome,
+    ...(report.skipReason ? { skipReason: report.skipReason } : {}),
+    ...(report.markedConsolidated !== undefined ? { markedConsolidated: report.markedConsolidated } : {}),
+    ...(report.diagnosticReason ? { diagnosticReason: report.diagnosticReason } : {}),
     reason: report.reason,
     before: report.before,
     after: report.after,
@@ -508,10 +524,12 @@ export async function consolidateLightMemory(
     db?: ConsolidationMemoryDatabase;
     workingDirectory?: string;
     instructionFiles?: ConsolidationInstructionFile[];
+    signal?: AbortSignal;
   },
 ): Promise<ConsolidationReport> {
   const dryRun = opts?.dryRun ?? false;
   const force = opts?.force ?? false;
+  const callerSignal = opts?.signal;
 
   const [health, allFiles] = await Promise.all([getLightMemoryHealth(), listMemoryFiles()]);
   const files = allFiles.filter((file) => (file.status || 'active') === 'active'
@@ -554,7 +572,20 @@ export async function consolidateLightMemory(
     }
     return finish({
       triggered: false, applied: false, dryRun, reason: trigger.reason,
+      outcome: 'skipped', skipReason: 'healthy', markedConsolidated: false,
+      diagnosticReason: `Consolidation skipped (${trigger.reason}); not marked consolidated.`,
       before, after: before, actions: [], conflicts: [], diff: 'Skipped — memory healthy.',
+    });
+  }
+
+  if (callerSignal?.aborted) {
+    const diagnosticReason = 'Consolidation aborted before LLM call; not marked consolidated.';
+    logger.warn(diagnosticReason, { reason: trigger.reason });
+    return finish({
+      triggered: false, applied: false, dryRun, reason: trigger.reason,
+      outcome: 'aborted', skipReason: 'aborted', markedConsolidated: false, diagnosticReason,
+      before, after: before, actions: [], conflicts: [], diff: 'Aborted before LLM call.',
+      error: 'Consolidation aborted',
     });
   }
 
@@ -575,35 +606,79 @@ export async function consolidateLightMemory(
     + `\n\n只读指令层：\n${buildInstructionDump(instructionFiles)}`;
   let planRaw: string;
   const controller = new AbortController();
+  const onCallerAbort = () => controller.abort();
+  callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
   try {
     const result = await withTimeout(
       memoryTask(prompt, MEMORY_CONSOLIDATION.MAX_TOKENS, controller.signal),
       MEMORY_CONSOLIDATION.TIMEOUT_MS,
       'Consolidation LLM timed out',
     );
-    if (!result.success || !result.content) {
+    if (callerSignal?.aborted) {
+      const diagnosticReason = 'Consolidation aborted during LLM call; not marked consolidated.';
+      logger.warn(diagnosticReason, { reason: trigger.reason });
       return finish({
         triggered: true, applied: false, dryRun, reason: trigger.reason,
-        before, after: before, actions: [], conflicts: [], diff: 'LLM call failed.',
-        error: result.error ?? 'quick model unavailable',
+        outcome: 'aborted', skipReason: 'aborted', markedConsolidated: false, diagnosticReason,
+        before, after: before, actions: [], conflicts: [], diff: 'Aborted during LLM call.',
+        error: 'Consolidation aborted',
       }, { instructionPaths: instructionFiles.map((file) => file.path), instructionsBefore });
     }
-    planRaw = result.content;
+    const trimmedContent = typeof result.content === 'string' ? result.content.trim() : '';
+    if (!result.success || !trimmedContent) {
+      const isMissingModel = result.failureReason === 'not_configured'
+        || result.failureReason === 'limiter_unavailable';
+      const isEmpty = result.failureReason === 'empty_response' || (result.success && !trimmedContent);
+      const skipReason = isMissingModel ? 'missing_model' : isEmpty ? 'empty_response' : 'model_failed';
+      const outcome = isMissingModel ? 'skipped' : 'failed';
+      const errorText = result.error ?? (isEmpty ? 'empty response from quick model' : 'quick model unavailable');
+      const diagnosticReason = isMissingModel
+        ? `Consolidation skipped: memory model unavailable (${errorText}); not marked consolidated.`
+        : isEmpty
+          ? `Consolidation failed: memory model returned empty output (${errorText}); not marked consolidated.`
+          : `Consolidation failed: memory model call failed (${errorText}); not marked consolidated.`;
+      logger.warn(diagnosticReason, { skipReason, failureReason: result.failureReason });
+      return finish({
+        triggered: true, applied: false, dryRun, reason: trigger.reason,
+        outcome, skipReason, markedConsolidated: false, diagnosticReason,
+        before, after: before, actions: [], conflicts: [],
+        diff: isEmpty ? 'LLM returned empty output.' : 'LLM call failed.',
+        error: errorText,
+      }, { instructionPaths: instructionFiles.map((file) => file.path), instructionsBefore });
+    }
+    planRaw = trimmedContent;
   } catch (error) {
+    if (isMemoryAbortError(error, callerSignal)) {
+      const diagnosticReason = 'Consolidation aborted during LLM call; not marked consolidated.';
+      logger.warn(diagnosticReason, { reason: trigger.reason });
+      return finish({
+        triggered: true, applied: false, dryRun, reason: trigger.reason,
+        outcome: 'aborted', skipReason: 'aborted', markedConsolidated: false, diagnosticReason,
+        before, after: before, actions: [], conflicts: [], diff: 'Aborted during LLM call.',
+        error: 'Consolidation aborted',
+      }, { instructionPaths: instructionFiles.map((file) => file.path), instructionsBefore });
+    }
+    const diagnosticReason = `Consolidation failed: LLM call threw (${String(error)}); not marked consolidated.`;
+    logger.warn(diagnosticReason, { reason: trigger.reason });
     return finish({
       triggered: true, applied: false, dryRun, reason: trigger.reason,
+      outcome: 'failed', skipReason: 'model_failed', markedConsolidated: false, diagnosticReason,
       before, after: before, actions: [], conflicts: [], diff: 'LLM call errored.',
       error: String(error),
     }, { instructionPaths: instructionFiles.map((file) => file.path), instructionsBefore });
   } finally {
+    callerSignal?.removeEventListener('abort', onCallerAbort);
     controller.abort();
   }
 
   const activeFilenames = new Set(files.map((file) => file.filename));
   const parsedPlan = parsePlan(planRaw, activeFilenames);
   if (!parsedPlan) {
+    const diagnosticReason = 'Consolidation failed: model response could not be parsed as a valid plan; not marked consolidated.';
+    logger.warn(diagnosticReason, { reason: trigger.reason });
     return finish({
       triggered: true, applied: false, dryRun, reason: trigger.reason,
+      outcome: 'failed', skipReason: 'unparsable_plan', markedConsolidated: false, diagnosticReason,
       before, after: before, actions: [], conflicts: [], diff: 'Plan unparsable.',
       error: `unparsable plan: ${planRaw.slice(0, 160)}`,
     }, { instructionPaths: instructionFiles.map((file) => file.path), instructionsBefore });
@@ -671,6 +746,8 @@ export async function consolidateLightMemory(
     }
     return finish({
       triggered: true, applied: false, dryRun, reason: trigger.reason,
+      outcome: 'failed', skipReason: 'safety_guard', markedConsolidated: false,
+      diagnosticReason: `Consolidation blocked by safety guard (${netReduction} > ${maxRemovals}); not marked consolidated.`,
       before, after: { fileCount: afterCount, indexLineCount: health.indexLineCount },
       actions: plan.actions, conflicts: plan.conflicts, diff,
       error: `safety guard: plan removes ${netReduction} files net (> ${maxRemovals}); not applied`,
@@ -708,6 +785,10 @@ export async function consolidateLightMemory(
     }
     return finish({
       triggered: true, applied: false, dryRun, reason: trigger.reason,
+      outcome: 'no-op', skipReason: dryRun ? 'dry_run' : 'no_actions', markedConsolidated: false,
+      diagnosticReason: dryRun
+        ? 'Dry-run preview generated; no files modified and not marked consolidated.'
+        : 'Consolidation completed with no safe actions to apply; not marked consolidated.',
       before, after: { fileCount: afterCount, indexLineCount: health.indexLineCount },
       actions: plan.actions, conflicts: plan.conflicts, diff,
     }, { instructionPaths: instructionFiles.map((file) => file.path), instructionsBefore });
@@ -719,6 +800,10 @@ export async function consolidateLightMemory(
       applied: false,
       dryRun: false,
       reason: trigger.reason,
+      outcome: 'failed',
+      skipReason: 'missing_db',
+      markedConsolidated: false,
+      diagnosticReason: 'Consolidation skipped: memory DB ledger unavailable; not marked consolidated.',
       before,
       after: before,
       actions: plan.actions,
@@ -847,13 +932,18 @@ export async function consolidateLightMemory(
       netReduction,
       mirrored: mirror.mirrored,
     });
-    return finish({
+    const appliedReport: ConsolidationReport = {
       triggered: true, applied: true, dryRun: false, reason: trigger.reason,
+      outcome: 'applied',
       before,
       after: { fileCount: afterCount, indexLineCount: afterHealth.indexLineCount },
       actions: plan.actions,
       conflicts: plan.conflicts,
       diff,
+    };
+    return finish({
+      ...appliedReport,
+      markedConsolidated: canMarkConsolidated(appliedReport),
     }, {
       instructionPaths: instructionFiles.map((file) => file.path),
       instructionsBefore,
@@ -866,6 +956,8 @@ export async function consolidateLightMemory(
     logger.error('Consolidation apply failed', { error });
     return finish({
       triggered: true, applied: false, dryRun: false, reason: trigger.reason,
+      outcome: 'failed', skipReason: 'apply_failed', markedConsolidated: false,
+      diagnosticReason: `Consolidation apply failed (${String(error)}); not marked consolidated.`,
       before, after: { fileCount: afterCount, indexLineCount: health.indexLineCount },
       actions: plan.actions,
       conflicts: plan.conflicts,
