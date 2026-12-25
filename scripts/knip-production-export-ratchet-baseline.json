@@ -10312,16 +10312,6 @@
       "kind": "export"
     },
     {
-      "file": "src/renderer/components/features/chat/goalNotice.ts",
-      "name": "encodeGoalNotice",
-      "kind": "export"
-    },
-    {
-      "file": "src/renderer/components/features/chat/goalNotice.ts",
-      "name": "GoalNoticeKind",
-      "kind": "type"
-    },
-    {
       "file": "src/renderer/components/features/chat/GoalStatusBar.tsx",
       "name": "GoalStatusBarView",
       "kind": "export"
