@@ -515,21 +515,25 @@ it.each([
   ['the packaged preview was dispatched and the reply names the later deck', 'PREVIEW', ['q3.pptx'], 'I will save q3.pptx once you pick a style.', []],
   ['a report declared next to the preview is missing', 'PREVIEW', ['q3.pptx', 'notes.docx'], 'The samples are being made.', ['notes.docx']],
   ['an ordinary task was delegated instead', 'OTHER', ['q3.pptx', 'theme-samples/a.png'], 'The samples are being made.', ['q3.pptx', 'theme-samples/a.png']],
-] as const)('holds the foreground turn to its declared files when %s', async (_when, step, declared, finalText, missing) => {
+  ['the user also named a separate deck', 'PREVIEW', ['q3.pptx', 'training.pptx'], 'The samples are being made.', ['training.pptx'], '，另外现在就直接交付 training.pptx'],
+  ['the user named the previewed deck', 'PREVIEW', ['slide-deck/q3-review.pptx'], 'The samples are being made.', [], '，成稿保存为 q3.pptx'],
+  ['the plan names one of two declared decks', 'PREVIEW', ['q3.pptx', 'training.pptx'], 'The samples are being made.', ['training.pptx'], '', '。成稿 q3.pptx 等用户选完再做'],
+] as const)('holds the foreground turn to its declared files when %s', async (_when, step, declared, finalText, missing, alsoAsked = '', alsoPlanned = '') => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'declared-deck-')));
   try {
     const scoped = createWorkspaceScope('slides', [{ sourceId: 'project', path: root, role: 'primary', access: 'read_write' }]);
-    const asked: Message = { id: 'first', role: 'user', content: request + delegate, timestamp: Date.now() - 1000 };
+    const asked: Message = { id: 'first', role: 'user', content: request + delegate + alsoAsked, timestamp: Date.now() - 1000 };
+    const plan = { ...args, prompt: args.prompt + alsoPlanned };
     messages.getMessages.mockResolvedValue([asked]);
     judge.mockResolvedValue(answer(step));
     const artifact = ArtifactState.forTest();
     const declare = { id: 'declare', name: 'declare_deliverables', arguments: { final_artifacts: [...declared] } };
     recordDeclareDeliverables({ workingDirectory: root, sessionId: 'chat', turnTrace: { record: vi.fn() }, artifact } as unknown as RuntimeContext, [declare]);
-    const receipt = await executeDelegateTask(args, { ...ctx, workspace: root, workspaceScope: scoped, workingDir: root }, allow);
+    const receipt = await executeDelegateTask(plan, { ...ctx, workspace: root, workspaceScope: scoped, workingDir: root }, allow);
     expect(receipt.ok).toBe(true);
     const turn: Message[] = [
       asked,
-      { id: 'plan', role: 'assistant', content: '', timestamp: Date.now(), toolCalls: [declare, { id: 'delegate', name: 'delegate_task', arguments: args }] },
+      { id: 'plan', role: 'assistant', content: '', timestamp: Date.now(), toolCalls: [declare, { id: 'delegate', name: 'delegate_task', arguments: plan }] },
       { id: 'receipt', role: 'tool', content: '', timestamp: Date.now(), toolResults: [
         { toolCallId: 'declare', success: true, output: 'ok' },
         { toolCallId: 'delegate', success: receipt.ok, output: receipt.ok ? String(receipt.output) : '', metadata: receipt.meta },

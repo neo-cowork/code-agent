@@ -323,6 +323,20 @@ describe('systemContextStack.addAndPersistMessage', () => {
     expect(sessionManagerState.addMessageToSession).toHaveBeenCalledWith('ppt-wake', expect.objectContaining({ id: 'ask', content: expected }));
   });
 
+  it('adds nothing when the samples are shown with bare paths that contain spaces, and never leaves a broken copy', async () => {
+    const bare = pptImages.map((image) => image.replace('(<', '(').replace('>)', ')'));
+    expect(bare[0]).toContain('/Q3 report/');
+    const shown = makePptWake('Make a deck, show me 3 styles first').ctx;
+    const complete: Message = { id: 'ask', role: 'assistant', timestamp: 2, content: `${words}\n\n${bare.join('\n\n')}`, toolCalls: [styleQuestion(pptThemes)] };
+    await addAndPersistMessage(shown, complete);
+    expect(complete.content).toBe(`${words}\n\n${bare.join('\n\n')}`);
+
+    const partly = makePptWake('Make a deck, show me 3 styles first').ctx;
+    const two: Message = { id: 'ask', role: 'assistant', timestamp: 2, content: `${words}\n\n${bare.slice(0, 2).join('\n\n')}`, toolCalls: [styleQuestion(pptThemes)] };
+    await addAndPersistMessage(partly, two);
+    expect(two.content).toBe([words, ...pptImages].join('\n\n'));
+  });
+
   it('leaves the style question alone when the samples are already shown, and any other question', async () => {
     const full = `${words}\n\n${pptImages.join('\n\n')}`;
     const shown = makePptWake('Make a deck, show me 3 styles first').ctx;

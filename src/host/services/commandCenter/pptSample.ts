@@ -335,7 +335,10 @@ export function pptSampleComposeAction(messages: readonly Message[]): ((link: st
   return link => accepted.includes(link.toLowerCase()) ? composeLink(theme) : undefined;
 }
 
-const MARKDOWN_IMAGE = /!\[[^\]\n]*\]\((?:<([^>\n]+)>|([^)\s]+))\)/g;
+// The chat also renders a bare absolute PNG path with spaces (normalizeLocalPngImages in the renderer).
+const MARKDOWN_IMAGE = /!\[[^\]\n]*\]\((?:<([^>\n]+)>|([^)\s]+|(?:\/|[a-z]:[/\\])[^()<>\r\n\t"?#]*?\.png))\)/gi;
+/** Any image link that ends at one of the samples, however its path is written. */
+const SAMPLE_IMAGE = new RegExp(`!\\[[^\\]\\n]*\\]\\((?:(?!!\\[)[^\\n])*?theme-samples[/\\\\](?:${themes.join('|')})\\.png>?\\)`, 'g');
 
 /** What the chat shows as one text of this message: its ordered text parts, or the content when there are none. */
 function shownTexts(message: Message): string[] {
@@ -361,10 +364,8 @@ export function showPptSamples(messages: readonly Message[], message: Message): 
   const earlier = wake.replies.filter(reply => reply.role === 'assistant' && !reply.isMeta && !reply.metadata?.narrationSuppressed);
   if (earlier.some(reply => shownTexts(reply).some(showsAll))) return;
   // A sample the model did include may have a relative or encoded path; drop it so each one appears exactly once.
-  const isSample = (target: string) => themes.some(t => target.endsWith(`theme-samples/${t}.png`));
   const words = hidden ? '' : shownTexts(message).join('\n\n')
-    .replace(MARKDOWN_IMAGE, (image, angled: string | undefined, bare: string | undefined) => isSample(angled ?? bare ?? '') ? '' : image)
-    .replace(/\n{3,}/g, '\n\n').trim();
+    .replace(SAMPLE_IMAGE, '').replace(/\n{3,}/g, '\n\n').trim();
   message.content = [words, imageBlock(wake.samples)].filter(Boolean).join('\n\n');
   if (message.contentParts) {
     message.contentParts = [{ type: 'text', text: message.content }, ...message.contentParts.filter(part => part.type !== 'text')];

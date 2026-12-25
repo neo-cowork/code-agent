@@ -5,12 +5,33 @@ import type { Message } from '../../../shared/contract';
 import { createLogger } from '../../services/infra/logger';
 import type { DeliverableDiskCheckResult } from './deliverableDiskCheck';
 import { currentMessages } from './documentEvidenceBoundary';
+import { analyzeRequestedOutputs } from './requestedOutputParser';
 
 const logger = createLogger('PptPreviewTurn');
 
 const DECK_PATTERN = /\.pptx$/i;
 const IMAGE_PATTERN = /\.(?:png|jpe?g|webp)$/i;
 const PACKAGED_SAMPLE_PATTERN = /(?:^|[\\/])theme-samples[\\/][^\\/]+$/;
+
+const fileKey = (file: string) => basename(file).normalize('NFC').toLowerCase();
+const deckKeys = (files: readonly unknown[]) => new Set(files
+  .filter((file): file is string => typeof file === 'string' && DECK_PATTERN.test(file.trim())).map((file) => fileKey(file.trim())));
+
+/**
+ * One preview stands for one later deck. When the user named or the model declared more decks than that, a deck the
+ * replaced plan does not mention is a separate one if the user named it, or if the plan does mention another.
+ */
+function separateDecks(active: readonly Message[], previews: number, plans: readonly string[]): (file: string) => boolean {
+  const named = deckKeys(active.filter((message) => message.role === 'user' && !message.isMeta)
+    .flatMap((message) => analyzeRequestedOutputs(message.content).targetFiles));
+  const declared = deckKeys(active.flatMap((message) => message.toolCalls ?? [])
+    .filter((call) => call.name === 'declare_deliverables')
+    .flatMap((call) => (Array.isArray(call.arguments.final_artifacts) ? call.arguments.final_artifacts as unknown[] : [])));
+  if (Math.max(named.size, declared.size) <= previews) return () => false;
+  const planned = (key: string) => plans.some((plan) => plan.toLowerCase().includes(key));
+  const planNamesOne = [...named, ...declared].some(planned);
+  return (file) => !planned(fileKey(file)) && (named.has(fileKey(file)) || (named.size === 0 && planNamesOne));
+}
 
 /**
  * Tells which files a turn does not owe because it dispatched the packaged preview: the later deck, and sample
@@ -26,7 +47,8 @@ export function filesLeftToPptPreview(messages: readonly Message[]): ((file: str
   const replacedPlans = active.flatMap((message) => message.toolCalls ?? [])
     .filter((call) => dispatched.has(call.id))
     .map((call) => JSON.stringify(call.arguments ?? {}).normalize('NFC'));
-  return (file) => DECK_PATTERN.test(file) || (IMAGE_PATTERN.test(file)
+  const separate = separateDecks(active, dispatched.size, replacedPlans);
+  return (file) => (DECK_PATTERN.test(file) && !separate(file)) || (IMAGE_PATTERN.test(file)
     && (PACKAGED_SAMPLE_PATTERN.test(file) || replacedPlans.some((plan) => plan.includes(basename(file).normalize('NFC')))));
 }
 
