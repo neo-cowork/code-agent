@@ -1,11 +1,12 @@
-// English-UI GPT-1 / NanoGPT teaching copy: the demo payload stays Chinese on purpose
-// (see labI18nRatchet.test.ts), but every Chinese quote in the English blocks must carry
-// an adjacent English gloss, and glossary cards must not print Chinese.
+// English-UI GPT-1 / NanoGPT teaching copy and samples: zero CJK in English dictionaries
+// and samples; English tokenizer splits default input into whole words with matching printed IDs,
+// and every English chat suggestion matches its own reply instead of the fallback.
 import { describe, it, expect } from 'vitest';
 import { labGpt1En } from '../../../src/renderer/i18n/labGpt1';
 import { labNanogptEn } from '../../../src/renderer/i18n/labNanogpt';
+import { labSamplesEn } from '../../../src/renderer/i18n/labSamples';
 
-const CJK = /[぀-ヿ㐀-鿿]/;
+const CJK = /[\u3040-\u30ff\u3400-\u9fff\u3000-\u303f\uff00-\uffef]/;
 
 function walk(node: unknown, path: string, out: Array<[string, string]>): void {
   if (typeof node === 'string') {
@@ -23,28 +24,37 @@ function strings(root: unknown, name: string): Array<[string, string]> {
   return out;
 }
 
-const ALLOW: Record<string, string> = {
-  'labGpt1En.labGpt1.tokenizerStage.whyExample': 'demo IDs for Chinese characters, glossed inline',
-  'labGpt1En.labGpt1.tokenizerStage.ruleCommonDesc': 'Chinese word example, glossed inline',
-  'labGpt1En.labGpt1.tokenizerStage.demoStep1Example': 'Chinese sample sentence, translated inline',
-  'labGpt1En.labGpt1.tokenizerStage.encodeExampleFrom': 'Chinese demo token, glossed inline',
-  'labGpt1En.labGpt1.tokenizerStage.decodeExampleTo': 'Chinese demo token, glossed inline',
-  'labGpt1En.labGpt1.modelArchitecture.layers.attention.description': 'Chinese disambiguation example, glossed inline',
-  'labGpt1En.labGpt1.modelArchitecture.workflowStep1Desc': 'Chinese demo token, glossed inline',
-  'labGpt1En.labGpt1.modelArchitecture.workflowStep2Desc': 'Chinese demo tokens, glossed inline',
-  'labGpt1En.labGpt1.modelArchitecture.workflowStep4Desc': 'Chinese demo token, glossed inline',
-  'labGpt1En.labGpt1.inferenceTest.howStep1': 'Chinese demo greeting, glossed inline',
-  'labGpt1En.labGpt1.inferenceTest.howStep2': 'Chinese candidate characters, glossed inline',
-  'labGpt1En.labGpt1.inferenceTest.howStep3': 'Chinese candidate character, glossed inline',
-  'labGpt1En.labGpt1.inferenceTest.processYouSay': 'Chinese demo greeting, glossed inline',
-  'labGpt1En.labGpt1.inferenceTest.processCandidates': 'Chinese candidate characters, glossed inline',
-  'labGpt1En.labGpt1.inferenceTest.chatSamplesNote': 'Chinese quick-reply samples, translated inline with reply gist',
-  'labGpt1En.labGpt1.inferenceTest.processResult': 'Chinese demo reply, glossed inline',
-  'labNanogptEn.labNanogpt.tokenizer.inputNote': 'Chinese sample sentence, translated inline',
-};
+const ALLOW: Record<string, string> = {};
+
+function tokenizeWithVocab(text: string, vocab: Record<string, number>): Array<{ token: string; id: number; known: boolean }> {
+  const result: Array<{ token: string; id: number; known: boolean }> = [];
+  const maxLen = Math.max(1, ...Object.keys(vocab).map((k) => k.length));
+  let remaining = text;
+  while (remaining.length > 0) {
+    let matched = false;
+    for (let len = Math.min(maxLen, remaining.length); len >= 1; len--) {
+      const sub = remaining.slice(0, len);
+      if (vocab[sub] !== undefined) {
+        result.push({ token: sub, id: vocab[sub], known: true });
+        remaining = remaining.slice(len);
+        matched = true;
+        break;
+      }
+    }
+    if (!matched) {
+      result.push({ token: remaining[0], id: -1, known: false });
+      remaining = remaining.slice(1);
+    }
+  }
+  return result;
+}
 
 describe('English lab teaching copy (GPT-1 / NanoGPT)', () => {
-  const all = [...strings(labGpt1En, 'labGpt1En'), ...strings(labNanogptEn, 'labNanogptEn')];
+  const all = [
+    ...strings(labGpt1En, 'labGpt1En'),
+    ...strings(labNanogptEn, 'labNanogptEn'),
+    ...strings(labSamplesEn, 'labSamplesEn'),
+  ];
   const cjk = all.filter(([, v]) => CJK.test(v));
   const isGlossaryZh = ([p]: [string, string]) => /\.terms\[\d+\]\.zh$/.test(p);
 
@@ -54,14 +64,67 @@ describe('English lab teaching copy (GPT-1 / NanoGPT)', () => {
     expect(zhs.filter(([, v]) => v !== '')).toEqual([]);
   });
 
-  it('every CJK string is allow-listed and keeps an English gloss', () => {
+  it('every English lab string and sample has zero CJK', () => {
     const paths = cjk.map(([p]) => p);
     expect(paths.filter((p) => !(p in ALLOW))).toEqual([]);
     expect(Object.keys(ALLOW).filter((p) => !paths.includes(p))).toEqual([]);
-    const unglossed = cjk.filter(([, v]) => {
-      const rest = v.replace(/[^\sA-Za-z]*[぀-ヿ㐀-鿿][^\sA-Za-z]*/g, ' ');
-      return (rest.match(/[A-Za-z]{2,}/g) ?? []).length < 2;
-    });
-    expect(unglossed.map(([p]) => p)).toEqual([]);
+  });
+
+  it('English GPT-1 tokenizer splits default input into whole words with no unknown tokens and printed IDs match', () => {
+    const { defaultInput, vocab } = labSamplesEn.labSamples.gpt1.tokenizer;
+    const tokens = tokenizeWithVocab(defaultInput, vocab);
+
+    expect(tokens.every((t) => t.known)).toBe(true);
+    const words = tokens.map((t) => t.token).filter((t) => /^[A-Za-z]+$/.test(t));
+    expect(words).toEqual(['Hello', 'how', 'is', 'the', 'weather', 'today']);
+
+    const tk = labGpt1En.labGpt1.tokenizerStage;
+    expect(tk.demoStep1Example).toBe(`"${defaultInput}"`);
+    expect(tk.demoStep2Example).toBe(`[${tokens.map((t) => t.id).join(', ')}]`);
+
+    const encodeSource = tk.encodeExampleFrom.replace(/^"|"$/g, '');
+    const encodeTokens = tokenizeWithVocab(encodeSource, vocab);
+    expect(encodeTokens.every((t) => t.known)).toBe(true);
+    expect(tk.encodeExampleTo).toBe(`[${encodeTokens.map((t) => t.id).join(', ')}]`);
+    expect(tk.decodeExampleFrom).toBe(tk.encodeExampleTo);
+    expect(tk.decodeExampleTo).toBe(tk.encodeExampleFrom);
+  });
+
+  it('every English GPT-1 chat suggestion matches its own response rather than fallback', () => {
+    const { suggestions, responses, defaults } = labSamplesEn.labSamples.gpt1.inference;
+    expect(suggestions.length).toBe(3);
+    for (const suggestion of suggestions) {
+      const normalized = suggestion.toLowerCase().trim();
+      const matchedEntry = Object.entries(responses).find(
+        ([key]) => normalized.includes(key) || key.includes(normalized),
+      );
+      expect(matchedEntry, `Suggestion "${suggestion}" must match a response key`).toBeDefined();
+      const reply = matchedEntry![1][0];
+      expect(defaults).not.toContain(reply);
+      expect(CJK.test(reply)).toBe(false);
+    }
+  });
+
+  it('English nanoGPT Shakespeare preview uses real opening lines and official char IDs', () => {
+    const dp = labSamplesEn.labSamples.nanogpt.dataPreparation;
+    expect(dp.shakespearePreview).toContain('First Citizen:');
+    expect(dp.tokenizedPreview).toEqual([
+      { char: 'F', id: 18 },
+      { char: 'i', id: 47 },
+      { char: 'r', id: 56 },
+      { char: 's', id: 57 },
+      { char: 't', id: 58 },
+      { char: ':', id: 10 },
+      { char: '\n', id: 0 },
+    ]);
+  });
+
+  it('English nanoGPT tokenizer comparison counts match its sample tokens', () => {
+    const sample = labSamplesEn.labSamples.nanogpt.tokenizer;
+    const copy = labNanogptEn.labNanogpt.tokenizer;
+    expect(Number(copy.charSeqLength)).toBe(sample.charTokens.length);
+    expect(Number(copy.bpeSeqLength)).toBe(sample.bpeTokens.length);
+    expect(sample.charTokens.map((t) => t.text).join('')).toBe(sample.sampleText);
+    expect(sample.bpeTokens.map((t) => t.text).join('')).toBe(sample.sampleText);
   });
 });

@@ -6,17 +6,14 @@ import { languages } from '../../../src/renderer/i18n';
 // 汉字 + 中文标点（含全角空格、全角冒号、顿号、书名号）
 const CJK = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\u3000-\u303f\uff00-\uffef]/u;
 
-// 英文界面里本来就该出现中文的地方：语言自己的名字、会议软件在系统里的中文窗口名、
-// 教学实验页里拿中文句子当样例的演示数据。只按键路径前缀放行，新增的英文文案不在其列。
+// 英文界面里本来就该出现中文的地方：语言自己的名字、会议软件在系统里的中文窗口名。
+// 只按键路径前缀放行，新增的英文文案不在其列。
 const EXPECTED_CJK_PREFIXES = [
   'settings.appearance.languageBadges.',
   'settings.voiceInput.languages.',
   'settings.nativeDesktop.meetingAppNames.',
   'language.options.',
   'voice.settings.languageZh',
-  'labGpt1.',
-  'labNanogpt.',
-  'labLlamafactory.',
 ];
 
 function cjkEntries(value: unknown, path: string, out: string[]): string[] {

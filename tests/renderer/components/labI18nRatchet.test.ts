@@ -30,7 +30,10 @@ const ZERO_TOLERANCE: string[] = [
   'features/lab/alignment/stages/SFTStage.tsx',
   'features/lab/gpt1/GPT1Lab.tsx',
   'features/lab/gpt1/RealModePanel.tsx',
+  'features/lab/gpt1/stages/DataPreparation.tsx',
+  'features/lab/gpt1/stages/InferenceTest.tsx',
   'features/lab/gpt1/stages/ModelArchitecture.tsx',
+  'features/lab/gpt1/stages/TokenizerStage.tsx',
   'features/lab/gpt1/stages/TrainingLoop.tsx',
   'features/lab/llamafactory/LLaMAFactoryLab.tsx',
   'features/lab/llamafactory/stages/IntroStage.tsx',
@@ -41,24 +44,16 @@ const ZERO_TOLERANCE: string[] = [
   'features/lab/llamafactory/stages/SFTStage.tsx',
   'features/lab/nanogpt/NanoGPTLab.tsx',
   'features/lab/nanogpt/RealModePanel.tsx',
+  'features/lab/nanogpt/stages/DataPreparation.tsx',
+  'features/lab/nanogpt/stages/Finetuning.tsx',
+  'features/lab/nanogpt/stages/Inference.tsx',
   'features/lab/nanogpt/stages/ModelArchitecture.tsx',
   'features/lab/nanogpt/stages/Pretraining.tsx',
+  'features/lab/nanogpt/stages/Tokenizer.tsx',
 ];
 
-/**
- * 训练数据/演示内容文件：登记精确的中文字面量命中数（非注释）。
- * 每一项都是"喂给模型/算法当输入数据"的内容（样例对话、tokenizer 词表、SFT/DPO/RM 偏好样本、
- * 莎士比亚语料等），不是解释给用户看的 UI 文案，故意保留原文。
- */
-const CONTENT_ALLOWLIST: Record<string, number> = {
-  'features/lab/gpt1/stages/DataPreparation.tsx': 8, // 样例对话训练语料（sampleDialogues）
-  'features/lab/gpt1/stages/InferenceTest.tsx': 11, // 模拟已训练模型的候选回复查找表
-  'features/lab/gpt1/stages/TokenizerStage.tsx': 7, // mockVocab 词表 + 绑定的默认输入文本
-  'features/lab/nanogpt/stages/DataPreparation.tsx': 15, // 莎士比亚语料预览 + 分词映射样本
-  'features/lab/nanogpt/stages/Finetuning.tsx': 8, // 微调前后生成文本对比样本
-  'features/lab/nanogpt/stages/Inference.tsx': 31, // 候选 token 概率分布 + 生成文本样例
-  'features/lab/nanogpt/stages/Tokenizer.tsx': 10, // 示例文本 + 字符/子词分词映射
-};
+/** 所有实验室演示数据均已迁入 src/renderer/i18n/labSamples.ts，TSX 不再允许任何中文字面量。 */
+const CONTENT_ALLOWLIST: Record<string, number> = {};
 
 const HAN_RE = /[一-鿿]/;
 // 反逃逸：一-鿿 区间的 unicode 转义写法同样算中文字面量（settings 批7实测 '打开' 绕闸）
