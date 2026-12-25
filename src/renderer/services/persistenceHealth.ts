@@ -54,7 +54,12 @@ export function shouldShowPersistenceWarning(health: PersistenceHealth | null | 
 }
 
 export function getPersistenceWarningText(health: PersistenceHealth | null | undefined): string {
-  return health?.message?.trim() || getStoreErrorCopy(useAppStore.getState().language).persistenceFallbackWarning;
+  const message = health?.message?.trim();
+  const language = useAppStore.getState().language;
+  if (!message || message === getStoreErrorCopy('zh').persistenceFallbackWarning) {
+    return getStoreErrorCopy(language).persistenceFallbackWarning;
+  }
+  return message;
 }
 
 export interface PersistenceBannerCopy {

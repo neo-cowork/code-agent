@@ -47,12 +47,41 @@ interface PluginImportCopy {
     noToolListReturned: string;
     missingActivateExport: string;
     permissionRequired: (operation: string, permission: string) => string;
+    operations: {
+      tool: (name: string) => string;
+      localStorage: string;
+      systemNotification: string;
+      readCredentials: string;
+    };
     registerToolMissingName: string;
     toolMissingExecute: (name: string) => string;
     registerToolModuleMissingName: string;
     toolMissingCreateHandler: (name: string) => string;
     probeNoHostPrimitives: string;
+    scriptTooLarge: (bytes: string, limit: string) => string;
+    scriptSyntaxError: (detail: string) => string;
+    scriptDynamicImportBlocked: string;
+    scriptNondeterministic: (call: string) => string;
+    scriptNondetDateNoArg: string;
+    scriptNondetDateCall: string;
+    scriptNondetDateTag: string;
+    scriptCodegenEscape: (escape: string) => string;
+    scriptParseFailed: (detail: string) => string;
+    sandboxTimeout: (ms: string) => string;
+    sandboxCpuLimit: (ms: string) => string;
+    sandboxCpuMonitorUnavailable: (detail: string) => string;
+    sandboxExitCode: (code: string) => string;
   };
+  symlinkRejected: (relativePath: string) => string;
+  contentHashCheckFailed: (detail: string) => string;
+  registryPermissionRequired: (id: string, operation: string, permission: string) => string;
+  registryOperations: {
+    registerTool: (name: string) => string;
+    accessStorage: string;
+    sendNotification: string;
+    readCredentials: string;
+  };
+  activationRollbackFailed: (detail: string) => string;
   bundledAlreadyInstalled: (name: string) => string;
   bundledActivateFailed: (name: string) => string;
   bundledNotInstalled: (name: string) => string;
@@ -102,7 +131,26 @@ type StaticImportErrorCode =
   | 'version_record_not_found'
   | 'manual_uninstall_not_found'
   | 'runtime_uninstall_failed'
-  | 'builtin_uninstall_not_found';
+  | 'builtin_uninstall_not_found'
+  | 'receipt_missing'
+  | 'receipt_invalid'
+  | 'receipt_permissions_changed'
+  | 'receipt_hash_changed'
+  | 'trust_check_no_result'
+  | 'package_load_failed'
+  | 'package_id_conflict_builtin'
+  | 'previous_version_deactivate_failed'
+  | 'package_activate_failed'
+  | 'version_state_invalid'
+  | 'existing_version_hash_mismatch'
+  | 'plugin_changed_before_save'
+  | 'legacy_migration_failed'
+  | 'internal_feature_missing_contract'
+  | 'internal_feature_host_entry_outside'
+  | 'internal_feature_host_missing_activate'
+  | 'internal_feature_host_missing_deactivate'
+  | 'installed_ui_plugin_not_found'
+  | 'awaiting_plugin_not_found';
 
 const ZH_COPY: PluginImportCopy = {
   sandboxSummaries: {
@@ -156,6 +204,25 @@ const ZH_COPY: PluginImportCopy = {
     manual_uninstall_not_found: '找不到可卸载的手动插件',
     runtime_uninstall_failed: '插件运行时卸载失败',
     builtin_uninstall_not_found: '找不到可卸载的内置插件',
+    receipt_missing: '能力包缺少安装审批凭据，请从能力中心导入',
+    receipt_invalid: '能力包安装审批凭据无效，请重新导入',
+    receipt_permissions_changed: '能力包权限声明已变化，请重新导入并确认',
+    receipt_hash_changed: '能力包内容在审批后发生变化，请重新导入',
+    trust_check_no_result: '插件信任校验没有返回结果',
+    package_load_failed: '能力包加载失败',
+    package_id_conflict_builtin: '能力包 ID 与内置能力冲突',
+    previous_version_deactivate_failed: '旧版本无法安全停用，已保留原能力包',
+    package_activate_failed: '能力包激活失败',
+    version_state_invalid: '插件版本记录无效',
+    existing_version_hash_mismatch: '已有版本的内容与记录不一致，已拒绝覆盖',
+    plugin_changed_before_save: '插件在保存前发生变化，请重新导入',
+    legacy_migration_failed: '旧插件迁移失败，已保留原目录',
+    internal_feature_missing_contract: '插件清单缺少 internalFeature 契约',
+    internal_feature_host_entry_outside: '插件 host 入口超出插件目录',
+    internal_feature_host_missing_activate: '插件 host 入口必须导出 activate(ctx)',
+    internal_feature_host_missing_deactivate: '插件 host activate(ctx) 必须返回 deactivate()',
+    installed_ui_plugin_not_found: '找不到已安装的界面插件',
+    awaiting_plugin_not_found: '找不到等待启动的插件',
   },
   invalidManifestJson: (filename) => `插件清单 ${filename} 不是合法 JSON`,
   missingManifestField: (field, label) => `插件清单缺少${label}（${field}）`,
@@ -193,12 +260,44 @@ const ZH_COPY: PluginImportCopy = {
     noToolListReturned: '入口探针没有返回工具清单',
     missingActivateExport: '入口必须导出 activate(api)',
     permissionRequired: (operation, permission) => `${operation} 需要在 permissions 声明 ${permission}`,
+    operations: {
+      tool: (name) => `工具 ${name}`,
+      localStorage: '本地存储',
+      systemNotification: '系统通知',
+      readCredentials: '读取服务凭据',
+    },
     registerToolMissingName: 'registerTool 缺少工具名',
     toolMissingExecute: (name) => `工具 ${name} 缺少 execute`,
     registerToolModuleMissingName: 'registerToolModule 缺少工具名',
     toolMissingCreateHandler: (name) => `工具 ${name} 缺少 createHandler`,
     probeNoHostPrimitives: '插件探针不允许调用宿主原语',
+    scriptTooLarge: (bytes, limit) => `脚本体积 ${bytes} 字节超过上限 ${limit} 字节`,
+    scriptSyntaxError: (detail) => `脚本语法错误: ${detail}`,
+    scriptDynamicImportBlocked: '脚本禁止使用动态 import()（沙箱不提供模块加载）',
+    scriptNondeterministic: (call) =>
+      `脚本含非确定性调用 ${call}，会破坏 resumable 重放（缓存键依赖脚本确定性）；如需时间/随机值请由 args 传入`,
+    scriptNondetDateNoArg: 'new Date()（无参取当前时间）',
+    scriptNondetDateCall: 'Date()（当前时间）',
+    scriptNondetDateTag: 'Date``（当前时间）',
+    scriptCodegenEscape: (escape) =>
+      `脚本禁止使用 codegen/global escape 形态 ${escape}（workflow 沙箱只开放 agent/parallel/pipeline/phase/log/args/budget 原语）`,
+    scriptParseFailed: (detail) => `脚本解析失败: ${detail}`,
+    sandboxTimeout: (ms) => `process sandbox 执行超时 ${ms}ms`,
+    sandboxCpuLimit: (ms) => `process sandbox CPU 时间超限 ${ms}ms`,
+    sandboxCpuMonitorUnavailable: (detail) => `process sandbox CPU 监控不可用: ${detail}`,
+    sandboxExitCode: (code) => `process sandbox 退出码 ${code}`,
   },
+  symlinkRejected: (relativePath) => `能力包包含符号链接，已拒绝：${relativePath}`,
+  contentHashCheckFailed: (detail) => `插件内容哈希校验未通过：${detail}`,
+  registryPermissionRequired: (id, operation, permission) =>
+    `能力包 ${id} 在${operation}前必须声明 '${permission}' 权限`,
+  registryOperations: {
+    registerTool: (name) => `注册工具 ${name}`,
+    accessStorage: '访问插件存储',
+    sendNotification: '发送系统通知',
+    readCredentials: '读取服务凭据',
+  },
+  activationRollbackFailed: (detail) => `${detail}；旧版本恢复失败`,
   bundledAlreadyInstalled: (name) => `${name} 插件已经安装`,
   bundledActivateFailed: (name) => `${name} 插件激活失败`,
   bundledNotInstalled: (name) => `${name} 插件尚未安装`,
@@ -265,6 +364,25 @@ const EN_COPY: PluginImportCopy = {
     manual_uninstall_not_found: 'No manually imported plugin was found to uninstall.',
     runtime_uninstall_failed: 'Failed to unload the plugin at runtime.',
     builtin_uninstall_not_found: 'No built-in plugin was found to uninstall.',
+    receipt_missing: 'Plugin package is missing its install approval receipt. Import it again from Plugins.',
+    receipt_invalid: 'Plugin package install approval receipt is invalid. Import it again.',
+    receipt_permissions_changed: 'Plugin package permissions have changed. Import and confirm it again.',
+    receipt_hash_changed: 'Plugin package contents changed after approval. Import it again.',
+    trust_check_no_result: 'Plugin trust verification did not return a result.',
+    package_load_failed: 'Failed to load plugin package.',
+    package_id_conflict_builtin: 'Plugin ID conflicts with a built-in plugin.',
+    previous_version_deactivate_failed: 'Could not safely deactivate the previous version; kept the existing plugin.',
+    package_activate_failed: 'Failed to activate plugin package.',
+    version_state_invalid: 'Plugin version record is invalid.',
+    existing_version_hash_mismatch: 'Existing version contents do not match the saved record; overwrite rejected.',
+    plugin_changed_before_save: 'The plugin changed before it could be saved. Import it again.',
+    legacy_migration_failed: 'Failed to migrate the legacy plugin; the original folder was kept.',
+    internal_feature_missing_contract: 'Plugin manifest is missing the internalFeature contract.',
+    internal_feature_host_entry_outside: 'Plugin host entry file must stay inside the plugin directory.',
+    internal_feature_host_missing_activate: 'Plugin host entry file must export activate(ctx).',
+    internal_feature_host_missing_deactivate: 'Plugin host activate(ctx) must return deactivate().',
+    installed_ui_plugin_not_found: 'Installed UI plugin not found.',
+    awaiting_plugin_not_found: 'No plugin waiting to start was found.',
   },
   invalidManifestJson: (filename) => `Plugin manifest ${filename} is not valid JSON.`,
   missingManifestField: (field) => {
@@ -306,12 +424,45 @@ const EN_COPY: PluginImportCopy = {
     noToolListReturned: 'the entry check did not return a tool list.',
     missingActivateExport: 'the entry file must export activate(api).',
     permissionRequired: (operation, permission) => `${operation} requires declaring "${permission}" in permissions.`,
+    operations: {
+      tool: (name) => `tool "${name}"`,
+      localStorage: 'local storage',
+      systemNotification: 'system notification',
+      readCredentials: 'reading service credentials',
+    },
     registerToolMissingName: 'registerTool is missing a tool name.',
     toolMissingExecute: (name) => `tool "${name}" is missing an execute function.`,
     registerToolModuleMissingName: 'registerToolModule is missing a tool name.',
     toolMissingCreateHandler: (name) => `tool "${name}" is missing a createHandler function.`,
     probeNoHostPrimitives: 'the plugin check is not allowed to call host primitives.',
+    scriptTooLarge: (bytes, limit) => `script size (${bytes} bytes) exceeds the ${limit}-byte limit.`,
+    scriptSyntaxError: (detail) => `script syntax error: ${detail}`,
+    scriptDynamicImportBlocked: 'dynamic import() is not allowed in the sandbox.',
+    scriptNondeterministic: (call) =>
+      `script contains non-deterministic call ${call}; pass time or random values via arguments instead.`,
+    scriptNondetDateNoArg: 'new Date() (current time without arguments)',
+    scriptNondetDateCall: 'Date() (current time)',
+    scriptNondetDateTag: 'Date`` (current time)',
+    scriptCodegenEscape: (escape) => `disallowed dynamic code or global access (${escape}) in the sandbox.`,
+    scriptParseFailed: (detail) => `failed to parse script: ${detail}`,
+    sandboxTimeout: (ms) => `sandbox check timed out after ${ms}ms.`,
+    sandboxCpuLimit: (ms) => `sandbox check exceeded the CPU time limit (${ms}ms).`,
+    sandboxCpuMonitorUnavailable: (detail) => `sandbox CPU monitoring is unavailable: ${detail}`,
+    sandboxExitCode: (code) => `sandbox check exited with code ${code}.`,
   },
+  symlinkRejected: (relativePath) =>
+    `Plugin package contains a symbolic link and was rejected: ${relativePath}`,
+  contentHashCheckFailed: (detail) => `Plugin content hash check failed: ${detail}`,
+  registryPermissionRequired: (id, operation, permission) =>
+    `Plugin "${id}" must declare the "${permission}" permission before ${operation}.`,
+  registryOperations: {
+    registerTool: (name) => `registering tool "${name}"`,
+    accessStorage: 'accessing plugin storage',
+    sendNotification: 'sending system notifications',
+    readCredentials: 'reading service credentials',
+  },
+  activationRollbackFailed: (detail) =>
+    `${detail.replace(/\.$/, '')}; failed to restore the previous version.`,
   bundledAlreadyInstalled: (name) => `${name} is already installed.`,
   bundledActivateFailed: (name) => `Failed to activate ${name}.`,
   bundledNotInstalled: (name) => `${name} is not installed yet.`,
@@ -374,6 +525,34 @@ function translateValidatorMessage(raw: string, copy: PluginImportCopy): string 
   return raw;
 }
 
+function translateProbeOperation(rawOperation: string, copy: PluginImportCopy): string {
+  const ops = copy.probeInner.operations;
+  if (rawOperation === ZH_COPY.probeInner.operations.localStorage) return ops.localStorage;
+  if (rawOperation === ZH_COPY.probeInner.operations.systemNotification) return ops.systemNotification;
+  if (rawOperation === ZH_COPY.probeInner.operations.readCredentials) return ops.readCredentials;
+  const toolMatch = rawOperation.match(/^工具 (.+)$/u);
+  if (toolMatch) return ops.tool(toolMatch[1]);
+  return rawOperation;
+}
+
+function translateRegistryOperation(rawOperation: string, copy: PluginImportCopy): string {
+  const ops = copy.registryOperations;
+  if (rawOperation === ZH_COPY.registryOperations.accessStorage) return ops.accessStorage;
+  if (rawOperation === ZH_COPY.registryOperations.sendNotification) return ops.sendNotification;
+  if (rawOperation === ZH_COPY.registryOperations.readCredentials) return ops.readCredentials;
+  const toolMatch = rawOperation.match(/^注册工具 (.+)$/u);
+  if (toolMatch) return ops.registerTool(toolMatch[1]);
+  return rawOperation;
+}
+
+function translateNondetCall(rawCall: string, copy: PluginImportCopy): string {
+  const p = copy.probeInner;
+  if (rawCall === ZH_COPY.probeInner.scriptNondetDateNoArg) return p.scriptNondetDateNoArg;
+  if (rawCall === ZH_COPY.probeInner.scriptNondetDateCall) return p.scriptNondetDateCall;
+  if (rawCall === ZH_COPY.probeInner.scriptNondetDateTag) return p.scriptNondetDateTag;
+  return rawCall;
+}
+
 function translateProbeInner(raw: string, copy: PluginImportCopy): string {
   const p = copy.probeInner;
   if (raw === ZH_COPY.probeInner.noToolsRegistered) return p.noToolsRegistered;
@@ -383,13 +562,39 @@ function translateProbeInner(raw: string, copy: PluginImportCopy): string {
   if (raw === ZH_COPY.probeInner.registerToolMissingName) return p.registerToolMissingName;
   if (raw === ZH_COPY.probeInner.registerToolModuleMissingName) return p.registerToolModuleMissingName;
   if (raw === ZH_COPY.probeInner.probeNoHostPrimitives) return p.probeNoHostPrimitives;
+  if (raw === ZH_COPY.probeInner.scriptDynamicImportBlocked) return p.scriptDynamicImportBlocked;
 
   const permReq = raw.match(/^(.+) 需要在 permissions 声明 (.+)$/u);
-  if (permReq) return p.permissionRequired(permReq[1], permReq[2]);
+  if (permReq) return p.permissionRequired(translateProbeOperation(permReq[1], copy), permReq[2]);
   const missingExec = raw.match(/^工具 (.+) 缺少 execute$/u);
   if (missingExec) return p.toolMissingExecute(missingExec[1]);
   const missingHandler = raw.match(/^工具 (.+) 缺少 createHandler$/u);
   if (missingHandler) return p.toolMissingCreateHandler(missingHandler[1]);
+
+  const tooLarge = raw.match(/^脚本体积 (\d+) 字节超过上限 (\d+) 字节$/u);
+  if (tooLarge) return p.scriptTooLarge(tooLarge[1], tooLarge[2]);
+  const syntaxErr = raw.match(/^脚本语法错误: (.+)$/su);
+  if (syntaxErr) return p.scriptSyntaxError(syntaxErr[1]);
+  const nondet = raw.match(
+    /^脚本含非确定性调用 (.+)，会破坏 resumable 重放（缓存键依赖脚本确定性）；如需时间\/随机值请由 args 传入$/su,
+  );
+  if (nondet) return p.scriptNondeterministic(translateNondetCall(nondet[1], copy));
+  const codegen = raw.match(
+    /^脚本禁止使用 codegen\/global escape 形态 (.+)（workflow 沙箱只开放 agent\/parallel\/pipeline\/phase\/log\/args\/budget 原语）$/su,
+  );
+  if (codegen) return p.scriptCodegenEscape(codegen[1]);
+  const parseErr = raw.match(/^脚本解析失败: (.+)$/su);
+  if (parseErr) return p.scriptParseFailed(parseErr[1]);
+
+  const sbTimeout = raw.match(/^process sandbox 执行超时 (\d+)ms$/u);
+  if (sbTimeout) return p.sandboxTimeout(sbTimeout[1]);
+  const sbCpu = raw.match(/^process sandbox CPU 时间超限 (\d+)ms$/u);
+  if (sbCpu) return p.sandboxCpuLimit(sbCpu[1]);
+  const sbCpuMon = raw.match(/^process sandbox CPU 监控不可用: (.+)$/su);
+  if (sbCpuMon) return p.sandboxCpuMonitorUnavailable(sbCpuMon[1]);
+  const sbExit = raw.match(/^process sandbox 退出码 (-?\d+)$/u);
+  if (sbExit) return p.sandboxExitCode(sbExit[1]);
+
   return raw;
 }
 
@@ -423,8 +628,23 @@ function resolveSingleImportError(raw: string, language: Language): string {
   const uiVal = raw.match(/^界面文件不合规：(.+)$/su);
   if (uiVal) return copy.validationFieldPrefix.pluginUi(translateValidatorMessage(uiVal[1], copy));
 
-  const otherVal = raw.match(/^([A-Za-z0-9_.]+) 不合规：(.+)$/su);
+  const otherVal = raw.match(/^([A-Za-z0-9_.\[\]]+) 不合规：(.+)$/su);
   if (otherVal) return copy.validationFieldPrefix.other(otherVal[1], translateValidatorMessage(otherVal[2], copy));
+
+  const symlink = raw.match(/^能力包包含符号链接，已拒绝：(.+)$/u);
+  if (symlink) return copy.symlinkRejected(symlink[1]);
+
+  const hashCheck = raw.match(/^插件内容哈希校验未通过：(.+)$/su);
+  if (hashCheck) return copy.contentHashCheckFailed(resolvePluginImportError(hashCheck[1], language));
+
+  const regPerm = raw.match(/^能力包 (.+) 在(.+)前必须声明 '([^']+)' 权限$/u);
+  if (regPerm) {
+    return copy.registryPermissionRequired(
+      regPerm[1],
+      translateRegistryOperation(regPerm[2], copy),
+      regPerm[3],
+    );
+  }
 
   const hostMismatch = raw.match(/^这个插件与当前应用的内部接口不匹配，请用当前版本重新构建(?:（插件构建于 Neo (.+)）)?$/u);
   if (hostMismatch) return copy.internalHostMismatch(hostMismatch[1]);
@@ -463,16 +683,29 @@ function resolveSingleImportError(raw: string, language: Language): string {
 
 const UNSIGNED_SLOT_ZH_RE =
   /^这个插件的来源未经验证，不能挂到 (.+)；手工导入的未签名插件只能使用 [a-z]+\.page 或 settings\.section$/u;
+const ROLLBACK_FAILED_ZH_RE = /^(.+)；旧版本恢复失败$/su;
+const SANDBOX_FAILED_ZH_RE = /^沙箱校验没通过：(.+)$/su;
 
 export function resolvePluginImportError(raw: string, language: Language): string {
   const trimmed = raw.trim();
   if (!trimmed) return raw;
 
-  if (ZH_STATIC_ERROR_TO_CODE.has(trimmed) || UNSIGNED_SLOT_ZH_RE.test(trimmed) || !trimmed.includes('；')) {
+  const copy = language === 'en' ? EN_COPY : ZH_COPY;
+
+  const rollbackFailed = trimmed.match(ROLLBACK_FAILED_ZH_RE);
+  if (rollbackFailed) {
+    return copy.activationRollbackFailed(resolvePluginImportError(rollbackFailed[1], language));
+  }
+
+  if (
+    ZH_STATIC_ERROR_TO_CODE.has(trimmed)
+    || UNSIGNED_SLOT_ZH_RE.test(trimmed)
+    || SANDBOX_FAILED_ZH_RE.test(trimmed)
+    || !trimmed.includes('；')
+  ) {
     return resolveSingleImportError(trimmed, language);
   }
 
-  const copy = language === 'en' ? EN_COPY : ZH_COPY;
   const parts = trimmed.split('；');
   const translated = parts.map((part) => resolveSingleImportError(part, language));
   const changed = translated.some((item, index) => item !== parts[index]);

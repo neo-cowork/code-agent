@@ -6,7 +6,7 @@ import type {
 } from '@shared/contract/capabilityPackage';
 import { useAppStore } from '../../../../stores/appStore';
 import { useI18n } from '../../../../hooks/useI18n';
-import { resolvePluginUiErrorMessage } from '../../../../i18n/pluginUiErrors';
+import { resolvePluginImportError } from '../../../../i18n/pluginImportCopy';
 import { getPluginDisplayName } from './pluginDisplayName';
 import { Button } from '../../../primitives';
 import { PluginCard, PluginCardPill } from '../../capabilityHub/PluginCard';
@@ -68,9 +68,9 @@ export const CapabilityPackageCard: React.FC<CapabilityPackageCardProps> = ({
       {isActiveInternal ? (
         <p className="mt-3 text-xs text-badge-success">{t.internalFeatures.activeHint}</p>
       ) : null}
-      {isFailedRendererPlugin && plugin.error ? (
+      {plugin.state === 'error' && plugin.error ? (
         <p className="mt-3 text-xs text-badge-danger">
-          {t.internalFeatures.startErrorPrefix}{resolvePluginUiErrorMessage(plugin.error, language)}
+          {t.internalFeatures.startErrorPrefix}{resolvePluginImportError(plugin.error, language)}
         </p>
       ) : null}
     </>

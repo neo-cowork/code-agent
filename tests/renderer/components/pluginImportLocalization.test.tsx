@@ -2,11 +2,15 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { CapabilityPackagePreview } from '../../../src/shared/contract/capabilityPackage';
+import type {
+  CapabilityPackagePreview,
+  InstalledCapabilityPackage,
+} from '../../../src/shared/contract/capabilityPackage';
 import {
   resolvePluginImportError,
   resolvePluginSandboxSummary,
 } from '../../../src/renderer/i18n/pluginImportCopy';
+import { CapabilityPackageCard } from '../../../src/renderer/components/features/settings/tabs/CapabilityPackageCard';
 import { PluginInstallDisclosure } from '../../../src/renderer/components/features/settings/tabs/PluginInstallDisclosure';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { en } from '../../../src/renderer/i18n/en';
@@ -192,7 +196,9 @@ describe('G2: Plugin import refusal error localization', () => {
       '界面文件不合规：插件界面文件不存在：dist/renderer/index.js；uiSlots 不合规：插件申请的座位 "bad.slot" 不存在，请检查 uiSlots。',
       ['dist/renderer/index.js', 'bad.slot', '; '],
     ],
-    // entry & sandbox probe
+    ['hooks[0] 不合规：Hook entry must be an object', ['Invalid hooks[0]', 'Hook entry must be an object']],
+    ['hooks[0].event 不合规：Hook must have a string \'event\' field', ['Invalid hooks[0].event', "Hook must have a string 'event' field"]],
+    // entry & sandbox probe (real host operations from sandboxProbeScript)
     ['入口代码超过 48 KB，已拒绝', ['48 KB']],
     ['当前只支持 CommonJS 插件，入口需使用 module.exports', ['module.exports']],
     ['入口代码无法按 CommonJS 解析：Unexpected token', ['Unexpected token']],
@@ -202,13 +208,66 @@ describe('G2: Plugin import refusal error localization', () => {
     ['沙箱校验没通过：插件没有注册任何工具', ['Sandbox check failed', 'tools']],
     ['沙箱校验没通过：入口探针没有返回工具清单', ['tool list']],
     ['沙箱校验没通过：入口必须导出 activate(api)', ['activate(api)']],
-    ['沙箱校验没通过：fs.read 需要在 permissions 声明 filesystem', ['fs.read', 'filesystem']],
+    ['沙箱校验没通过：工具 ping 需要在 permissions 声明 network', ['tool "ping"', 'network']],
+    ['沙箱校验没通过：本地存储 需要在 permissions 声明 storage', ['local storage', 'storage']],
+    ['沙箱校验没通过：系统通知 需要在 permissions 声明 notification', ['system notification', 'notification']],
+    ['沙箱校验没通过：读取服务凭据 需要在 permissions 声明 network', ['reading service credentials', 'network']],
     ['沙箱校验没通过：registerTool 缺少工具名', ['registerTool']],
     ['沙箱校验没通过：工具 demo 缺少 execute', ['demo', 'execute']],
     ['沙箱校验没通过：registerToolModule 缺少工具名', ['registerToolModule']],
     ['沙箱校验没通过：工具 demo 缺少 createHandler', ['demo', 'createHandler']],
     ['沙箱校验没通过：插件探针不允许调用宿主原语', ['host primitives']],
+    ['沙箱校验没通过：脚本体积 65536 字节超过上限 32768 字节', ['65536', '32768']],
+    ['沙箱校验没通过：脚本语法错误: Unexpected token', ['Unexpected token']],
+    ['沙箱校验没通过：脚本禁止使用动态 import()（沙箱不提供模块加载）', ['import()']],
+    [
+      '沙箱校验没通过：脚本含非确定性调用 new Date()（无参取当前时间），会破坏 resumable 重放（缓存键依赖脚本确定性）；如需时间/随机值请由 args 传入',
+      ['new Date()', 'non-deterministic'],
+    ],
+    [
+      '沙箱校验没通过：脚本含非确定性调用 Math.random()，会破坏 resumable 重放（缓存键依赖脚本确定性）；如需时间/随机值请由 args 传入',
+      ['Math.random()', 'non-deterministic'],
+    ],
+    [
+      '沙箱校验没通过：脚本禁止使用 codegen/global escape 形态 eval（workflow 沙箱只开放 agent/parallel/pipeline/phase/log/args/budget 原语）',
+      ['eval', 'sandbox'],
+    ],
+    ['沙箱校验没通过：脚本解析失败: Unexpected end of input', ['Unexpected end of input']],
+    ['沙箱校验没通过：process sandbox 执行超时 5000ms', ['5000ms']],
+    ['沙箱校验没通过：process sandbox CPU 时间超限 2000ms', ['2000ms']],
+    ['沙箱校验没通过：process sandbox CPU 监控不可用: unsupported', ['unsupported']],
+    ['沙箱校验没通过：process sandbox 退出码 1', ['code 1']],
     ['沙箱校验没通过：Unexpected probe crash', ['Sandbox check failed', 'Unexpected probe crash']],
+    // pluginApprovalReceipt.ts & pluginPackageTrust.ts
+    ['能力包包含符号链接，已拒绝：link.js', ['symbolic link', 'link.js']],
+    ['能力包缺少安装审批凭据，请从能力中心导入', ['approval receipt']],
+    ['能力包安装审批凭据无效，请重新导入', ['approval receipt']],
+    ['能力包权限声明已变化，请重新导入并确认', ['permissions']],
+    ['能力包内容在审批后发生变化，请重新导入', ['changed after approval']],
+    ['插件内容哈希校验未通过：能力包包含符号链接，已拒绝：sub/link.js', ['hash check failed', 'sub/link.js']],
+    ['插件信任校验没有返回结果', ['trust verification']],
+    // pluginRegistry.ts
+    ["能力包 net-tool 在注册工具 ping 前必须声明 'network' 权限", ['net-tool', 'ping', 'network']],
+    ["能力包 kv-tool 在访问插件存储前必须声明 'storage' 权限", ['kv-tool', 'storage']],
+    ["能力包 alert-tool 在发送系统通知前必须声明 'notification' 权限", ['alert-tool', 'notification']],
+    ["能力包 cred-tool 在读取服务凭据前必须声明 'network' 权限", ['cred-tool', 'network']],
+    ['能力包加载失败', ['load plugin']],
+    ['能力包 ID 与内置能力冲突', ['built-in plugin']],
+    ['旧版本无法安全停用，已保留原能力包', ['deactivate']],
+    ['能力包激活失败', ['activate plugin']],
+    ['能力包激活失败；旧版本恢复失败', ['activate plugin', 'restore the previous version']],
+    ['Custom activation crash；旧版本恢复失败', ['Custom activation crash', 'restore the previous version']],
+    // pluginPackageVersionStore.ts & internalFeatureHostRuntime.ts
+    ['插件版本记录无效', ['version record']],
+    ['已有版本的内容与记录不一致，已拒绝覆盖', ['overwrite rejected']],
+    ['插件在保存前发生变化，请重新导入', ['changed before it could be saved']],
+    ['旧插件迁移失败，已保留原目录', ['migrate']],
+    ['插件清单缺少 internalFeature 契约', ['internalFeature']],
+    ['插件 host 入口超出插件目录', ['plugin directory']],
+    ['插件 host 入口必须导出 activate(ctx)', ['activate(ctx)']],
+    ['插件 host activate(ctx) 必须返回 deactivate()', ['deactivate()']],
+    ['找不到已安装的界面插件', ['UI plugin']],
+    ['找不到等待启动的插件', ['waiting to start']],
     // confirm / bundled / versionRuntime
     ['找不到可安装的内置插件', ['Built-in plugin']],
     ['Computer Use 插件当前只支持 macOS', ['macOS']],
@@ -267,5 +326,77 @@ describe('G2: Plugin import refusal error localization', () => {
 
     const errBanner = await screen.findByText('Import confirmation has expired. Select the plugin again.');
     expect(errBanner.textContent).not.toMatch(CJK_RE);
+  });
+
+  it.each([
+    ['能力包激活失败', ['Failed to activate plugin package.']],
+    ['能力包激活失败；旧版本恢复失败', ['Failed to activate plugin package', 'restore the previous version']],
+    ["能力包 my-plugin 在注册工具 ping 前必须声明 'network' 权限", ['my-plugin', 'ping', 'network']],
+    ['插件版本记录无效', ['version record is invalid']],
+    ['能力包包含符号链接，已拒绝：link.js', ['symbolic link', 'link.js']],
+  ] as const)(
+    'CapabilityPackageCard localizes activation/install error "%s" in zh and en',
+    (zhError, expectedEnSnippets) => {
+      const cardPlugin: InstalledCapabilityPackage = {
+        id: 'my-plugin',
+        name: 'My Plugin',
+        version: '1.0.0',
+        description: 'Test plugin',
+        permissions: [],
+        state: 'error',
+        surface: 'tools',
+        toolNames: [],
+        error: zhError,
+      };
+      const callbacks = {
+        onInstall: vi.fn(),
+        onUninstall: vi.fn(),
+        onReinstall: vi.fn(),
+        onRunVersion: vi.fn(),
+      };
+
+      useAppStore.setState({ language: 'zh' });
+      const { rerender } = render(
+        <CapabilityPackageCard plugin={cardPlugin} busyKey={null} packageBusy={false} {...callbacks} />,
+      );
+      expect(screen.getByText(`${zh.internalFeatures.startErrorPrefix}${zhError}`)).toBeTruthy();
+
+      useAppStore.setState({ language: 'en' });
+      rerender(
+        <CapabilityPackageCard plugin={cardPlugin} busyKey={null} packageBusy={false} {...callbacks} />,
+      );
+      const card = screen.getByTestId('capability-package-my-plugin');
+      expect(card.textContent).not.toMatch(CJK_RE);
+      for (const snippet of expectedEnSnippets) {
+        expect(card.textContent).toContain(snippet);
+      }
+    },
+  );
+
+  it('CapabilityPackageCard prints unknown error strings unchanged in both languages', () => {
+    const unknown = 'EIO: unexpected disk read failure';
+    const cardPlugin: InstalledCapabilityPackage = {
+      id: 'unknown-err-plugin',
+      name: 'Unknown Err Plugin',
+      version: '1.0.0',
+      description: 'Test plugin',
+      permissions: [],
+      state: 'error',
+      surface: 'ui',
+      toolNames: [],
+      error: unknown,
+    };
+    const callbacks = {
+      onInstall: vi.fn(),
+      onUninstall: vi.fn(),
+      onReinstall: vi.fn(),
+      onRunVersion: vi.fn(),
+    };
+
+    useAppStore.setState({ language: 'en' });
+    render(
+      <CapabilityPackageCard plugin={cardPlugin} busyKey={null} packageBusy={false} {...callbacks} />,
+    );
+    expect(screen.getByText(`${en.internalFeatures.startErrorPrefix}${unknown}`)).toBeTruthy();
   });
 });
