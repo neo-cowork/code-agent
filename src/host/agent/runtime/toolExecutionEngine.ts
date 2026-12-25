@@ -845,7 +845,7 @@ export class ToolExecutionEngine {
 
       // Awaited: the Jev advisory scan inside must settle before the result is
       // emitted (tool_call_end) or persisted, so its metadata is deterministic.
-      await publishToolEnvAssistNoticeOrPark({ toolName: toolCall.name, toolCallId: toolCall.id, result: toolResult, modelResult: normalizedResult, sessionId: this.ctx.sessionId, runId: this.ctx.runId, onEvent: this.ctx.onEvent, attended: isAttendedRun(this.ctx), signal: toolAbortController.signal });
+      await publishToolEnvAssistNoticeOrPark({ toolName: toolCall.name, toolCallId: toolCall.id, result: toolResult, modelResult: normalizedResult, sessionId: this.ctx.sessionId, runId: this.ctx.runId, onEvent: this.ctx.onEvent, attended: () => isAttendedRun(this.ctx), signal: toolAbortController.signal });
       await handleToolResultBookkeeping({
         ctx: this.ctx,
         contextAssembly: this.contextAssembly,
@@ -1083,7 +1083,7 @@ export class ToolExecutionEngine {
       return preservedToolResult;
     } catch (error) {
       watchdog.stop();
-      if (settleEnvBlockedTool(error, { runId: this.ctx.runId, toolCallId: toolCall.id, markCancelled: () => this.ctx.control.markCancelled(), toolName: toolCall.name, args: toolCall.arguments, sessionId: this.ctx.sessionId, attended: isAttendedRun(this.ctx) })) {
+      if (settleEnvBlockedTool(error, { runId: this.ctx.runId, toolCallId: toolCall.id, markCancelled: () => this.ctx.control.markCancelled(), toolName: toolCall.name, args: toolCall.arguments, sessionId: this.ctx.sessionId, attended: () => isAttendedRun(this.ctx) })) {
         // The run parks with no tool result, so the card is the only thing the user sees: publish it from the blocker.
         // ponytail: synthetic not_authorized result — calendar and mail_draft park today (envBlockForToolFailure); the card target comes from the blocker.
         await publishParkedEnvAssistNotice({ error, toolName: toolCall.name, sessionId: this.ctx.sessionId, runId: this.ctx.runId, onEvent: this.ctx.onEvent })

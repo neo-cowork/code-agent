@@ -46,8 +46,8 @@ export async function publishEnvAssistToolNotice(input: {
   parkedToolCallId?: string;
   prepareParkedToolCallId?: (notice: EnvAssistNotice) => Promise<string | undefined>;
   allowGrantedCuaFallback?: (pane: 'screenCapture' | 'accessibility') => boolean;
-  /** The user was at this run when the tool failed. */
-  attended?: boolean;
+  /** Whether the user is at this run; asked only once access reads as denied. */
+  attended?: () => boolean;
   onEvent: (event: AgentEvent) => void;
   /** The call's own abort signal: a run that waits for a runtime install stops waiting when it fires. */
   signal?: AbortSignal;
@@ -92,7 +92,7 @@ export async function publishEnvAssistToolNotice(input: {
     const fresh = hasFreshNativeRefusal(input.runId, target);
     const denied = access === 'denied' || (fresh && (access === 'not_running' || access === 'unavailable'));
     if (denied) notice.sentenceKey = nativeDeniedSentence(notice) ?? notice.sentenceKey;
-    if (denied && input.attended) attendedRefusal = target;
+    if (denied && input.attended?.()) attendedRefusal = target;
     // Keep a denied card reusable even where System Settings cannot be opened from this host.
     if (!settingsAvailable) {
       if (!denied) notice.phase = 'unsupported';

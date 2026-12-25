@@ -98,7 +98,7 @@ export async function publishToolEnvAssistNoticeOrPark(input: {
   sessionId: string;
   runId?: string;
   onEvent: (event: AgentEvent) => void;
-  attended?: boolean;
+  attended?: () => boolean;
   signal?: AbortSignal;
 }): Promise<void> {
   const parking: { error?: EnvBlockedError } = {};

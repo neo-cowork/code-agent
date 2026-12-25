@@ -19,7 +19,7 @@ export { executeEnvBlockedToolBatch, wasEnvBlockedSiblingWithdrawn } from './env
 const logger = createLogger('EnvBlockedTurn');
 
 export function settleEnvBlockedTool(error: unknown, input: {
-  runId?: string; toolCallId: string; markCancelled: () => void; toolName?: string; args?: unknown; sessionId?: string; attended?: boolean;
+  runId?: string; toolCallId: string; markCancelled: () => void; toolName?: string; args?: unknown; sessionId?: string; attended?: () => boolean;
 }): boolean {
   if (!(error instanceof EnvBlockedError)) return false;
   if (!input.runId || error.toolCallId !== input.toolCallId
@@ -34,7 +34,7 @@ export function settleEnvBlockedTool(error: unknown, input: {
     ...(error.class === 'perm_automation' && input.toolName === 'mail_draft' && error.approvedCallArgs !== undefined
       ? { approvedCallKey: callKey(input.toolName, error.approvedCallArgs) }
       : {}),
-    ...(input.attended ? { attended: true as const } : {}),
+    ...(input.attended?.() ? { attended: true as const } : {}),
   });
   if (firstBlocker) withdrawEnvBlockedToolBatch({
     runId: input.runId,

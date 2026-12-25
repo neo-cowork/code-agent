@@ -257,10 +257,9 @@ describe('① probe factory and bridge-less web build', () => {
 });
 
 describe('a parked Mail draft whose card click is refused', () => {
-  async function refusedOnCard(setup?: () => void) {
+  async function refusedOnCard() {
     const f = await parkedMail();
     f.reissue.declinedByUser = true;
-    setup?.();
     f.wire(async () => 'red');
     const { emitted: parkedEvents } = await f.park();
     const parkedCard = parkedEvents.find((e) => e.type === 'env_assist_notice')!.data as EnvAssistNotice;
@@ -270,7 +269,7 @@ describe('a parked Mail draft whose card click is refused', () => {
     let resumedRun: ReturnType<typeof f.continueRun> | undefined;
     let handler: HandlerFn | undefined;
     vi.spyOn(ipcHost, 'handle').mockImplementation((_channel, fn) => { handler = fn; });
-    const refuse = async () => { code = -1743; store.bridge = mailBridge(-1743); return code; };
+    const refuse = async () => { code = -1743; store.bridge = mailBridge(-1743); };
     registerEnvAssistHandlers({
       available: () => true, open: async () => true, sleep: async () => undefined,
       passiveBridge: { ...mailBridge(0), AEDeterminePermissionToAutomateTarget: async () => code },
