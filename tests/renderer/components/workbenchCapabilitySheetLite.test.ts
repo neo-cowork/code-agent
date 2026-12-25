@@ -151,7 +151,7 @@ describe('WorkbenchCapabilitySheetLite', () => {
 
     expect(html).toContain('当前已停用');
     expect(html).toContain('已停用');
-    expect(html).toContain('github 已停用，本轮不会调用。');
+    expect(html).toContain('GitHub 已停用，本轮不会调用。');
     expect(html).toContain('在连接器页重新启用后再试。');
     expect(html).not.toContain('懒加载');
     expect(html).not.toContain('需要时自动连接');
@@ -162,7 +162,7 @@ describe('WorkbenchCapabilitySheetLite', () => {
     const html = renderMcpSheet({ enabled: false, status: 'disconnected' });
 
     expect(html).toContain('当前已停用');
-    expect(html).toContain('github 已停用，本轮不会调用。');
+    expect(html).toContain('GitHub 已停用，本轮不会调用。');
     expect(html).not.toContain('懒加载');
     expect(html).not.toContain('未连接');
   });
@@ -172,7 +172,7 @@ describe('WorkbenchCapabilitySheetLite', () => {
 
     expect(html).toContain('当前已启用');
     expect(html).toContain('需要时自动连接');
-    expect(html).toContain('github 需要时自动连接，目前还没连上。');
+    expect(html).toContain('GitHub 需要时自动连接，目前还没连上。');
     expect(html).not.toContain('懒加载');
     expect(html).not.toContain('已停用');
   });
