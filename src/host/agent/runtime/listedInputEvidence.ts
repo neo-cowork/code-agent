@@ -96,6 +96,12 @@ const ANNOUNCES_SET_RE = new RegExp(String.raw`(?<!重新)${MAKE}(?:了|出|好|
 const MAKES_WHAT_FOLLOWS_RE = new RegExp(String.raw`${MAKE}(?:了|出|为|成)*\s*[：:]\s*$|(?:^|[，,])\s*(?:请|再|并|然后|接着|最后|直接)*(?:生成|制作|创建|新建|设计|开发|实现|搭建)[.\s]*$`, 'iu');
 /** 没报数也没说「以下」，但要的就是页面或成品：「做个小网站」「需要首页和关于页」「产物清单」。 */
 const WANTS_PAGES_RE = new RegExp(String.raw`(?:${MAKE}|要有|需要|想要)[^，,。；;]{0,8}(?:网站|站点|页|${PAGE_NOUN})|产物|成果|成品|\b(?:deliverables?|outputs?)\b|\b(?:need|want|create|make|build|implement|design)\b[^.;]{0,40}\b(?:pages?|website|site)\b`, 'iu');
+/** 「已保存到工作区」「已生成以下页面」说的是做完的事，不是要求。 */
+const ALREADY_DONE_RE = /已经?(?:保存|另存|存|写|生成|制作|创建|输出|导出|产出|交付|下载|抓取)/gu;
+/** 整行只有一个文件名，后面顶多带一句括号说明：「- 周报.md（Markdown）。」 */
+const NAME_ONLY_LINE_RE = new RegExp(String.raw`^\s*(?:(?:${BULLET_RE.source})\s*)?(${FILE_NAME_RE.source})\s*(?:（[^（）]{0,80}）|\([^()]{0,80}\))?[。.：:\s]*$`, 'iu');
+/** 句尾说了存到哪、还没写文件名：「保存到工作区根目录：」「save it to:」。「已保存到」说的是手上的文件。 */
+const SAVES_BELOW_RE = /(?<!已|已经|保|另)(?:保存|另存|存|写|输出|导出|交付|放)(?:文件)?(?:到|为|至|在|成|入|进|于)[^，,。；;]{0,30}$|(?:输出|目标|保存|交付)(?:的?(?:文件|路径|位置|地址|名称?))+[^，,。；;]{0,6}$|\b(?:save|write|export|output)\b[^.;]{0,40}\b(?:to|as|in|at|under)\b[^.;]{0,30}$/iu;
 /** 「先逐个读取」没带宾语，读的是上面那份清单。 */
 const READS_EACH_RE = /(?:逐个|逐一|依次|全部|都|先)\s*(?:读取?|阅读|看)(?:完|过|一遍|一下)*\s*$/u;
 
@@ -239,11 +245,31 @@ function introducesMaterial(sentence: string, names: RegExp): boolean {
 }
 
 /** 这句话要求产出、名字列在后面。产出动词和解析器用同一个判断，用什么标点收尾都不影响。 */
-function opensProduceList(sentence: string, names: RegExp): boolean {
+function opensProduceList(text: string, names: RegExp): boolean {
+  const sentence = text.replace(ALREADY_DONE_RE, ' ');
   if (MAKES_WHAT_FOLLOWS_RE.test(sentence)) return true;
   if (splitClauses(sentence).some((clause) => ANNOUNCES_SET_RE.test(clause) && !DIGEST_OF_PAGES_RE.test(clause) && !clause.match(FILE_NAME_RE))) return true;
   return !sentence.match(FILE_NAME_RE) && !introducesMaterial(sentence, names)
     && (PRODUCE_RE.test(sentence) || WANTS_PAGES_RE.test(sentence) || analyzeRequestedOutputs(sentence).hasNewOutputObligation);
+}
+
+/** 「……合并成周报，保存到工作区根目录：」换行才写路径：紧跟着列的全是新文件时，列的就是产出；列了手上的页面就不按这条算。 */
+function savedOnNextLines(lines: readonly string[], index: number, pages: RegExp): string[] {
+  const last = lines[index].split(SENTENCE_SPLIT_RE).flatMap(splitClauses).filter((clause) => clause.trim()).pop() ?? '';
+  if (!SAVES_BELOW_RE.test(last) || last.match(FILE_NAME_RE)) return [];
+  const names: string[] = [];
+  let bulleted: boolean | undefined;
+  for (let next = index + 1; next < lines.length; next += 1) {
+    const line = lines[next];
+    if (!line.trim()) continue;
+    // 路径单独一行、下面另起一份带符号的清单：清单是别的内容，不接着算。
+    bulleted ??= BULLET_RE.test(line);
+    const name = BULLET_RE.test(line) === bulleted ? NAME_ONLY_LINE_RE.exec(line)?.[1] : undefined;
+    if (!name) break;
+    if (pages.test(name)) return [];
+    names.push(name);
+  }
+  return names;
 }
 
 /** 名字前面那几句话里，离得最近、说得准的一句决定这串名字是不是要产出的；都说不准返回 undefined。 */
@@ -265,7 +291,8 @@ function namedOutputs(lines: readonly string[], pages: RegExp): { names: string[
   let inProduceList = false;
   let leadIn: string[] = [];
   let afterItem = false;
-  for (const line of lines) {
+  for (const [index, line] of lines.entries()) {
+    names.push(...savedOnNextLines(lines, index, pages));
     const isItem = LISTING_LINE_RE.test(line);
     const isNote: boolean = afterItem && /^\s/u.test(line);
     for (const sentence of line.split(SENTENCE_SPLIT_RE)) {

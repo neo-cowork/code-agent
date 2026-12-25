@@ -924,3 +924,54 @@ describe('pages still owed although a separate report was written', () => {
     expect(result.missing).toEqual(['a.htm']);
   });
 });
+
+describe('the report path is written on the line after the instruction to save it', () => {
+  const list = '- a.html\n- b.html';
+
+  it('a real delegated request with the file name moved to its own line', async () => {
+    const instruction = `把三个页面内容合并整理成一份中文周报，保存为：
+${workspace}/本周周报.md（Markdown，可直接阅读）。
+
+三个源文件（都在同一 workspace 目录，请自行 Read 确认内容，不要只依赖下面的摘录）：
+1. 页面1-销售周报.html：销售周报——本周新签 12 单，回款 86 万，重点客户 3 家已跟进。
+2. 页面2-产品周报.html：产品周报——本周上线 2 个功能，修复 9 个问题，下周计划发布新版本。
+3. 页面3-客服周报.html：客服周报——本周受理 340 个咨询，满意度 96%，主要问题集中在登录。
+
+要求：
+- 按销售、产品、客服三个板块分节整理，保留全部原始数据，不得编造任何未出现在源文件中的数字、结论或计划。
+- 结尾加一个简短的「本周概览」小结，只汇总源文件已有信息（例如三条要点），不引入新判断。
+- 语言简洁、面向非技术读者。`;
+    const result = await gate(instruction, PAGES, ['本周周报.md']);
+
+    expect(result.missing).toEqual([]);
+  });
+
+  it.each([
+    ['a relative name', `目录下有两个页面：\n${list}\n\n把两个页面的内容整理合并成一份周报，保存到工作区根目录：\n说明.md`],
+    ['a bullet after a blank line', `目录下有两个页面：\n${list}\n\n把两个页面的内容整理合并成一份周报，写入工作区：\n\n- 说明.md`],
+    ['English', `The folder has two pages:\n${list}\n\nMerge the two pages into one weekly report and save it to:\n说明.md`],
+    ['other material saved earlier', `目录下有两个页面：\n${list}\n\n补充数据已保存到工作区根目录\n- 数据.csv\n\n把两个页面的内容整理合并成一份周报，保存为 说明.md`],
+    ['other material saved earlier, with a colon', `目录下有两个页面：\n${list}\n\n补充数据已保存到工作区根目录：\n- 数据.csv\n\n把两个页面的内容整理合并成一份周报，保存为 说明.md`],
+    ['pages generated earlier', `已生成以下两个页面：\n${list}\n\n把两个页面的内容整理合并成一份周报，保存为 说明.md`],
+  ])('the listed pages are only read (%s)', async (_label, instruction) => {
+    const result = await gate(instruction, ['a.html', 'b.html'], ['说明.md']);
+
+    expect(result.missing).toEqual([]);
+  });
+
+  it.each([
+    ['the pages themselves are listed there', `把两个页面的内容整理合并，保存到工作区根目录：\n${list}\n- 说明.md`],
+    ['the pages are to be made', `参考 brief.md 的内容，生成两个页面：\n${list}\n\n说明整理后保存到工作区根目录：\n说明.md`],
+    ['the pages are to be changed', `把两个页面都改成深色：\n${list}\n\n改动整理成一份说明，保存到工作区根目录：\n说明.md`],
+  ])('the listed pages stay owed when %s', async (_label, instruction) => {
+    const result = await gate(instruction, ['a.html', 'b.html'], ['说明.md']);
+
+    expect(result.missing).toEqual(['a.html', 'b.html']);
+  });
+
+  it('a report named there that was never written is the only missing file', async () => {
+    const result = await gate(`目录下有两个页面：\n${list}\n\n把两个页面的内容整理合并成一份周报，保存到工作区根目录：\n周报.html`, ['a.html', 'b.html'], ['说明.md']);
+
+    expect(result.missing).toEqual(['周报.html']);
+  });
+});
