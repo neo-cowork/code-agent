@@ -8,6 +8,7 @@ import {
   type HelperEnvBlockerTarget,
 } from '../../permissions/envAssist/EnvBlockedError';
 import { publishEnvAssistToolNotice } from '../../permissions/envAssist/toolNotice';
+import { holdConnectorScriptRefusal } from '../../tools/connectorScriptBypassGate';
 import type { RunRegistry } from '../../runtime/runRegistry';
 import { isQuotaWaitParkableRun } from '../../runtime/quotaWaitParkability';
 import { envBlockedNotes, peekEnvBlockedNote } from './envBlockedNotes';
@@ -125,6 +126,7 @@ export async function publishToolEnvAssistNoticeOrPark(input: {
     }
     : undefined;
 
+  const keepScriptRefusal = holdConnectorScriptRefusal(input.result, input.modelResult);
   try {
     await publishEnvAssistToolNotice({
       toolName: input.toolName,
@@ -140,6 +142,7 @@ export async function publishToolEnvAssistNoticeOrPark(input: {
   } catch (error) {
     throw parking.error ?? error;
   }
+  keepScriptRefusal();
   if (parking.error) {
     parking.error.noticePublished = true;
     throw parking.error;

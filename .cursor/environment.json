@@ -1,0 +1,4 @@
+{
+  "install": "if [ -f /opt/nvm/nvm.sh ]; then . /opt/nvm/nvm.sh --no-use && nvm install 24.15.0 && nvm alias default 24.15.0 && ln -sfn /opt/nvm/versions/node/v24.15.0 /opt/nvm/current && export PATH=\"/opt/nvm/current/bin:$PATH\"; fi && npm ci --ignore-scripts --replace-registry-host=always && npm ci --prefix vercel-api --ignore-scripts --replace-registry-host=always && npm run rebuild-native:system && (npx playwright install chromium || true)",
+  "terminals": []
+}
