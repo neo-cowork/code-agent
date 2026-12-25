@@ -64,7 +64,7 @@ import { roleFirstWakeZh } from './roleFirstWake';
 import { roleWakeProposalsZh } from './roleWakeProposals';
 import { permissionRuleNlZh } from './permissionRuleNl';
 import { sessionTaskPresentationZh } from './sessionTaskPresentation'; import { toolResultSummaryZh } from './toolResultSummary'; import { codeBlockZh } from './codeBlock';
-import { confirmPromptsZh } from './confirmPrompts';
+import { confirmPromptsZh } from './confirmPrompts'; import { chatTraceZh } from './chatTrace';
 
 export const zh = {
   expertHome: { archived: '请先恢复已归档的工作区，再新建主聊。', choose: '选择要继续的主聊', cancel: '取消', quick: '快速对话', open: '打开', unfinished: '未完成的支线', error: '无法打开主聊，请重试' },
@@ -83,7 +83,7 @@ export const zh = {
   ...workbenchTabsZh,
   ...receiptPresentationZh,
   ...renderHumanPipeZh,
-  ...outcomeWordsZh, ...delegationFailedActionsZh,
+  chatTrace: chatTraceZh, ...outcomeWordsZh, ...delegationFailedActionsZh,
   ...catalogCopyZh,
   ...jevAdvisoryZh,
   ...workflowStallZh,
