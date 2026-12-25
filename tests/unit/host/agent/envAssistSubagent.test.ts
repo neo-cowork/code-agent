@@ -297,6 +297,19 @@ describe('SubagentExecutor environment notice', () => {
     expect(text).toContain('ask again');
   });
 
+  it('keeps a delegated Reminders-data refusal on the tool result without an Automation card', async () => {
+    const guidance = 'Allow access in System Settings > Privacy & Security > Reminders, then try again.';
+    mocks.toolResult.current = { ...await realAutomationFailure('reminders'), error: guidance, metadata: { code: 'reminders_data_refused' } };
+    mocks.responses.push(toolResponse('reminders'), textResponse('Reminder access is off.'));
+    const request = createRequest('reminders');
+    await new SubagentExecutor().execute(request);
+    const text = JSON.stringify(mocks.inference.mock.calls[1][0]);
+    expect(text).toContain(guidance);
+    expect(text).not.toMatch(/permission card.*already been shown/i);
+    expect(request.context.events.emit.mock.calls.filter(([event]) => event === 'env_assist_notice')).toHaveLength(0);
+    expect(persistence.messages).toHaveLength(0);
+  });
+
   it.each(['calendar', 'mail', 'reminders_create'] as const)('⑤ tells the child model what to do after a refusal (%s)', async (tool) => {
     mocks.toolResult.current = await realAutomationFailure(tool);
     const grant = vi.spyOn(shellBridge, 'canRequestEnvGrant').mockResolvedValue(true);

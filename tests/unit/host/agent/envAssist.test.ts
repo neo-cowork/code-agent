@@ -268,6 +268,16 @@ describe('environment notices through the production tool_call_end path', () => 
     expect(serviceMocks.messages).toHaveLength(1);
   });
 
+  it('keeps Reminders data refusal guidance out of the Automation notice path', async () => {
+    const guidance = 'Allow access in System Settings > Privacy & Security > Reminders, then try again.';
+    const { ctx, engine } = makeEngine(vi.fn(async () => ({ success: false, error: guidance, metadata: { code: 'reminders_data_refused' } })));
+    const [result] = await engine.executeToolsWithHooks([{ id: 'data-denied', name: 'reminders', arguments: { action: 'list_reminders' } }]);
+    expect(result.error).toBe(guidance);
+    expect(result.metadata?.envAssist).toBeUndefined();
+    expect(events(ctx).filter((event) => event.type === 'env_assist_notice')).toHaveLength(0);
+    expect(serviceMocks.messages).toHaveLength(0);
+  });
+
   it.each([
     ['screenshot', { failureCause: 'screen_recording_permission' }, 'perm_screen_recording'],
     ['computer_use', { failureKind: 'permission_denied' }, 'perm_accessibility'],

@@ -28,7 +28,7 @@ import { makeEngine } from '../host/runtime/envResumeContext';
 vi.unmock('better-sqlite3');
 const { fake, automation } = await vi.hoisted(async () => ({
   fake: (await import('../connectors/fakeCalendarBridge')).createFakeCalendarBridge(),
-  automation: { status: -1744, script: vi.fn() },
+  automation: { status: -1744, parkable: true, script: vi.fn() },
 }));
 vi.mock('../../../src/host/permissions/envAssist/shellBridge/client', async (orig) => ({
   ...(await orig<object>()),
@@ -45,7 +45,7 @@ vi.mock('../../../src/host/connectors/native/osascript', async (orig) => ({ ...(
 vi.mock('../../../src/host/app/applicationRunRegistry', async (orig) => ({
   ...(await orig<object>()),
   getConfiguredApplicationRunRegistry: () => ({
-    hasDurableOwner: () => true,
+    hasDurableOwner: () => automation.parkable,
     getDurableEnvelope: () => ({}),
     getDurableCheckpointState: () => ({ schemaVersion: 1, kind: 'native', sourceMessageId: 'user', provider: 'openai', model: 'fixture',
       workspace: { root: '/tmp', cwd: '/tmp', fingerprint: 'fixture' }, logicalOperationId: 'call', operationId: 'tool:call',
@@ -110,6 +110,7 @@ beforeEach(() => {
   });
   fake.reset(); fake.state.status = 0; fake.state.answer = 2;
   automation.status = -1744;
+  automation.parkable = true;
   automation.script.mockReset().mockImplementation(async () => { automation.status = -1743; throw appleEventsDeniedError('Mail or Reminders'); });
   resetCalendarConnectorReadiness(); resetMailConnectorReadiness(); resetRemindersConnectorReadiness();
   const protocol = getProtocolRegistry();
@@ -123,7 +124,9 @@ beforeEach(() => {
 });
 afterEach(() => { clearFreshNativeRefusals(runId); getBackgroundTaskManager().moveToForeground(sessionId); vi.restoreAllMocks(); });
 
-const alreadyDenied = () => { fake.state.status = 2; automation.status = -1743; };
+// These tests judge a terminal result, not a waiting run. A previously denied write now
+// parks when it has a durable owner; use the ordinary failure path for these conclusions.
+const alreadyDenied = () => { fake.state.status = 2; automation.status = -1743; automation.parkable = false; };
 const writeFailed = { status: 'error', code: 'delivery_failure', detail: 'write_failed' };
 
 describe('a write the user refused macOS access for, in a run they are watching', () => {
