@@ -1,5 +1,5 @@
 import type { CalendarSettingResult, EnvAssistNotice, EnvAssistActResult } from '../../shared/contract/envAssist';
-import { AUTOMATION_BUNDLE_IDS } from '../../shared/constants/envAssist';
+import { AUTOMATION_BUNDLE_IDS, ENV_ASSIST_BRIDGE_PROBE_TIMEOUT_MS } from '../../shared/constants/envAssist';
 import { getRunInterruptCause } from '../../shared/contract/durableRun';
 import type { ModelProvider } from '../../shared/contract/model';
 import { getProviderDisplayName } from '../../shared/constants';
@@ -466,7 +466,7 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
   },
 });
 
-function buildDefaultDependencies(): EnvAssistDependencies {
+function buildDefaultDependencies(calendarTimeoutMs?: number): EnvAssistDependencies {
   const client = resolveShellBridgeClientFromEnv();
   if (!client) {
     return { ...defaults, passiveBridge: null, grantBridge: null, cuaHelperGrantBridge: createCuaHelperGrantBridge() };
@@ -474,7 +474,7 @@ function buildDefaultDependencies(): EnvAssistDependencies {
   return {
     ...defaults,
     cuaHelperGrantBridge: createCuaHelperGrantBridge(),
-    passiveBridge: createShellPassiveBridge(client),
+    passiveBridge: createShellPassiveBridge(client, calendarTimeoutMs),
     grantBridge: createDefaultGrantBridge(client),
     guide: createShellPermissionGuide(client),
   };
@@ -484,15 +484,23 @@ function buildDefaultDependencies(): EnvAssistDependencies {
  * Connector page「修复权限」on the calendar (the user's click, via connector IPC): the same calendar exit as the card
  * and the reminder switch — one click token, one dialog, poll; refused opens Privacy → Calendars; granted settles every card.
  */
-export async function grantCalendarFromConnectorClick(): Promise<void> {
-  const deps = buildDefaultDependencies();
+export async function grantCalendarFromConnectorClick(): Promise<CalendarAccess> {
+  const deps = buildDefaultDependencies(ENV_ASSIST_BRIDGE_PROBE_TIMEOUT_MS);
+  const access = () => calendarAccess(deps.passiveBridge ?? null);
+  let promptFailed = false;
   const asked = await askCalendarFromClick({
-    access: () => calendarAccess(deps.passiveBridge ?? null),
-    prompt: () => requestGrant(mintClickToken('connector:calendar'), { pane: 'calendars' }, deps.grantBridge ?? null)
-      .catch(() => 'not_available' as const),
+    access,
+    prompt: async () => {
+      const result = await requestGrant(mintClickToken('connector:calendar'), { pane: 'calendars' }, deps.grantBridge ?? null)
+        .catch(() => 'not_available' as const);
+      promptFailed = result !== 'requested';
+      return result;
+    },
     open: deps.open, available: deps.available,
   });
   if (asked.access === 'granted') await settleCalendarGranted('connector_repair');
+  // A responsive shell may fail to raise the dialog. Confirm access rather than reporting desktop-only.
+  return promptFailed ? access() : asked.access;
 }
 
 /**
