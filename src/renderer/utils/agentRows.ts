@@ -52,8 +52,21 @@ export interface MemberRowSource {
   lastActivityAt?: number;
   error?: string | null;
   failureCategory?: string | null;
-  agent?: { error?: string | null };
+  agent?: {
+    error?: string | null;
+    worktreePath?: string;
+    worktreeBranch?: string;
+    parentWorktreePath?: string;
+  };
   record?: { status?: import('@shared/contract/swarmTrace').SwarmRunAgentRecord['status']; runId?: string; error?: string | null; failureCategory?: string | null };
+}
+
+export interface AgentRowWorktreeInfo {
+  status: 'active' | 'preserved';
+  path?: string;
+  branch?: string;
+  parentPath?: string;
+  changedFileCount?: number;
 }
 
 export interface AgentRow {
@@ -79,6 +92,8 @@ export interface AgentRow {
   tokens?: number;
   /** Swarm 账本记录的改动文件；只读 explore 为 []。 */
   filesChanged?: readonly string[];
+  /** Preserved or active isolated git copy for this member, ready for review integration. */
+  worktreeInfo?: AgentRowWorktreeInfo;
   /** 原始引用：成员视图 / 行级停 / 头像用。 */
   member?: MemberRowSource;
   node?: AgentTreeNode;
@@ -162,6 +177,30 @@ function taskLinkedNodeId(task: Task, nodeIds: ReadonlySet<string>): string | un
   return undefined;
 }
 
+function memberWorktreeInfo(member: MemberRowSource): AgentRowWorktreeInfo | undefined {
+  const path = member.agent?.worktreePath;
+  const branch = member.agent?.worktreeBranch;
+  if (!path && !branch) return undefined;
+  return {
+    status: member.status === 'running' ? 'active' : 'preserved',
+    ...(path ? { path } : {}),
+    ...(branch ? { branch } : {}),
+    ...(member.agent?.parentWorktreePath ? { parentPath: member.agent.parentWorktreePath } : {}),
+    ...(member.filesChanged?.length ? { changedFileCount: member.filesChanged.length } : {}),
+  };
+}
+
+function nodeWorktreeInfo(node: AgentTreeNode): AgentRowWorktreeInfo | undefined {
+  const wt = node.worktreeState;
+  if (!wt || (wt.status !== 'active' && wt.status !== 'preserved')) return undefined;
+  return {
+    status: wt.status,
+    ...(wt.path ? { path: wt.path } : {}),
+    ...(wt.branch ? { branch: wt.branch } : {}),
+    ...(wt.changedFiles?.length ? { changedFileCount: wt.changedFiles.length } : {}),
+  };
+}
+
 export function buildAgentRows(input: {
   members: MemberRowSource[];
   nodes: AgentTreeNode[];
@@ -208,6 +247,7 @@ export function buildAgentRows(input: {
       failureCode,
       stoppable: member.status === 'running',
       filesChanged: member.filesChanged,
+      worktreeInfo: memberWorktreeInfo(member),
       member,
     });
   }
@@ -225,6 +265,14 @@ export function buildAgentRows(input: {
       if (row) {
         row.node = candidate;
         row.outcomeKey = outcome;
+        const fromNode = nodeWorktreeInfo(candidate);
+        if (fromNode) {
+          row.worktreeInfo = {
+            ...row.worktreeInfo,
+            ...fromNode,
+            parentPath: row.worktreeInfo?.parentPath,
+          };
+        }
         const traceId = member.record?.runId;
         const legacyUnnamed = t === languages.en && member.name === member.roleId
           && !parseSwarmTraceStorageId(traceId ?? '');
@@ -264,6 +312,7 @@ export function buildAgentRows(input: {
       failureCode: status === 'failed' || status === 'cancelled' ? node.failureCode : undefined,
       stoppable: status === 'working',
       tokens: node.budgetSummary.tokensUsed,
+      worktreeInfo: nodeWorktreeInfo(candidate),
       node: candidate,
       outcomeKey: outcome,
     });

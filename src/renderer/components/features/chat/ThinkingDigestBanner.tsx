@@ -21,7 +21,9 @@ export interface TurnThinkingSegment {
 /** 收集一轮内全部有效 reasoning 段，继续维持单个合并横幅。 */
 export function getTurnThinkingSegments(
   turn: TraceTurn, questionUnavailable?: string, decisionTimeout?: string, denied?: DeniedRequests,
+  language?: 'zh' | 'en',
 ): TurnThinkingSegment[] {
+  const displayLine = language ? (line: string) => humanizeInternalText(line, language).text : undefined;
   const segments: TurnThinkingSegment[] = [];
   let missedQuestion = false;
   for (let index = 0; index < turn.nodes.length; index += 1) {
@@ -30,7 +32,7 @@ export function getTurnThinkingSegments(
       missedQuestion = true;
     }
     if (node.type !== 'assistant_text') continue;
-    const text = sanitizeThinkingForDisplay(node.thinking || node.reasoning)?.trim();
+    const text = sanitizeThinkingForDisplay(node.thinking || node.reasoning, displayLine)?.trim();
     if (!text) continue;
 
     const followingNode = turn.nodes.slice(index + 1).find((candidate) => (
@@ -97,9 +99,9 @@ export const PendingThinkingLine: React.FC<{
   const seconds = Math.max(1, Math.ceil(elapsedMs / 1000));
   const duration = t.chat.thinkingDurationSeconds.replace('{seconds}', String(seconds));
   return (
-    <div className="py-0.5 text-sm text-zinc-500" data-testid="thinking-digest" data-synthetic="true">
+    <div className="py-0.5 text-xs leading-5 text-zinc-500" data-testid="thinking-digest" data-synthetic="true">
       <div className="flex min-w-0 items-center gap-2 py-0.5 text-zinc-500">
-        <Brain className="h-4 w-4 shrink-0" />
+        <Brain className="h-3.5 w-3.5 shrink-0" />
         <span className="min-w-0 truncate font-medium streaming-thinking-shimmer">
           {t.chat.thinkingActiveWithDuration.replace('{duration}', duration)}
         </span>
@@ -195,7 +197,7 @@ export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
 
   return (
     <div
-      className="py-0.5 text-sm text-zinc-500"
+      className="py-0.5 text-xs leading-5 text-zinc-500"
       data-testid="thinking-digest"
       data-user-interacted={userInteracted ? 'true' : 'false'}
     >
@@ -209,7 +211,7 @@ export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
         aria-expanded={expanded}
         title={expanded ? t.chat.collapseThinking : t.chat.expandThinking}
       >
-        <Brain className="h-4 w-4 shrink-0" />
+        <Brain className="h-3.5 w-3.5 shrink-0" />
         <span
           className={`min-w-0 truncate font-medium ${activeSegmentId ? 'streaming-thinking-shimmer' : ''}`}
         >
@@ -227,7 +229,7 @@ export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
       >
         <div
           ref={scrollerRef}
-          className="thinking-digest-scroller ml-7 mt-1 space-y-1 overflow-y-auto text-[13px] leading-[1.4] text-zinc-500"
+          className="thinking-digest-scroller ml-6 mt-1 space-y-1 overflow-y-auto text-xs leading-5 text-zinc-500"
           onScroll={(event) => {
             shouldFollowBottomRef.current = isThinkingScrollerPinnedToBottom(event.currentTarget);
           }}

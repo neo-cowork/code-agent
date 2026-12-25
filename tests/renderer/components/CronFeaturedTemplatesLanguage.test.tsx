@@ -131,4 +131,42 @@ describe('推荐模板：名称跟随 UI 语言', () => {
     fireEvent.click(button);
     expect(createJob).not.toHaveBeenCalled();
   });
+
+  it('带旧版中文提示词与旧版英文提示词的存量任务在中英文 UI 下都仍被认作已开启', () => {
+    const OLD_ZH_JOB: CronJobDefinition = {
+      ...storedJob('zh'),
+      id: 'legacy-zh',
+      name: '每日回顾',
+      action: {
+        type: 'agent',
+        agentType: 'default',
+        prompt:
+          '请回顾我今天的工作进展，整理已完成、未完成和需要继续跟进的事项，指出阻塞、风险和明天最该优先推进的事情。',
+      },
+    };
+    const OLD_EN_JOB: CronJobDefinition = {
+      ...storedJob('en'),
+      id: 'legacy-en',
+      name: 'Daily lookahead',
+      action: {
+        type: 'agent',
+        agentType: 'default',
+        prompt:
+          'Please organize my schedule, to-dos, and priorities for the rest of today and tomorrow. ' +
+          'Flag time conflicts, approaching deadlines, and anything I should prepare for or follow up on ahead of time. Write your reply in English.',
+      },
+    };
+
+    useCronStore.setState({ jobs: [OLD_ZH_JOB, OLD_EN_JOB] });
+
+    useAppStore.setState({ language: 'zh' });
+    const { rerender } = render(<CronFeaturedTemplates />);
+    expect((screen.getByTestId('cron-featured-daily-review') as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId('cron-featured-daily-lookahead') as HTMLButtonElement).disabled).toBe(true);
+
+    useAppStore.setState({ language: 'en' });
+    rerender(<CronFeaturedTemplates />);
+    expect((screen.getByTestId('cron-featured-daily-review') as HTMLButtonElement).disabled).toBe(true);
+    expect((screen.getByTestId('cron-featured-daily-lookahead') as HTMLButtonElement).disabled).toBe(true);
+  });
 });

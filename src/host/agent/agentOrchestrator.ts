@@ -1,3 +1,6 @@
+import { bindMailboxReplyContinuation, mailboxReplyTelemetryText } from '../services/mailboxWaitReply/replyContinuation';
+import { RepeatedFirstOutputTimeout, summarizeModelErrorForUser } from '../../shared/modelErrorDiagnostics';
+import { getHostUiLocale, getHostUiSurface } from '../config/hostUiLocale';
 import { takeApprovedRmLeftovers } from '../session/approvedRmSettlementTargets';
 import type { RunCancelReason } from '../runtime/runContext';
 import { cancelTimeWakesOnUserReturn } from '../services/wake/userReturn';
@@ -6,15 +9,11 @@ import { cancelTimeWakesOnUserReturn } from '../services/wake/userReturn';
 // ============================================================================
 
 import type {
-  AgentEvent,
-  Message, MessageAttachment, MessageMetadata,
-  PermissionRequest,
-  PermissionResponse,
-  ModelConfig,
+  AgentEvent, Message, MessageAttachment, MessageMetadata, PermissionRequest, PermissionResponse, ModelConfig,
 } from '../../shared/contract';
 import type { AgentRunOptions, ResearchUserSettings } from '../research/types';
 import { shouldDeliverAgentEvent } from '../protocol/events/eventFilter';
-import { consumeSystemRunTerminalError } from './runtime/systemInitiatedRun';
+import { consumeSystemRunTerminalError } from './runtime/systemInitiatedRun'; import { withOrchestratorTelemetryTurnSource } from './runtime/telemetryTurnSource';
 import { AgentLoop } from './agentLoop';
 import { buildGoalContract } from './goalModeController';
 import { getPromptForTask } from '../prompts/builder';
@@ -55,9 +54,10 @@ import { observeSpawnDenial } from './orchestrator/spawnDenialTimeout';
 import { createTerminalEventTracker, finalizeOrParkDurableRun } from './orchestrator/durableRunTerminal';
 import { getUserPresenceToolNames } from '../tools/dispatch/toolDefinitions';
 import { OrchestratorRunSettings } from './orchestratorRunSettings';
+import { persistTurnInput } from './orchestrator/persistTurnInput';
 import { OrchestratorMessageHistory } from './orchestratorMessageHistory';
 import { OrchestratorPermissionIsland } from './orchestratorPermissions';
-import { beginSteerSupersede, clearSteerSupersede } from './steerSupersedeRegistry';
+import { beginSteerSupersede, clearSteerSupersede, isSteerStartedTurn } from './steerSupersedeRegistry';
 import { applyTurnSystemContext, buildChannelReplyStyleContext, buildLiveVoicePermissionNotice } from './orchestratorTurnContext';
 import {
   resolveExplicitAgentRouting,
@@ -83,6 +83,7 @@ import { executingBackgroundPrimaryRunId } from '../session/backgroundSettlement
 import { selectBackgroundWorkspaceScope } from '../runtime/workspaceAuthority';
 import type { RunRegistry } from '../runtime/runRegistry';
 import { getProjectService } from '../services/project/projectService';
+import { resolveEffectiveMemoryMode, resolveProjectMemoryPolicySafe } from './sessionMemoryPolicy';
 import { getProjectSourceTrustFailureMarker } from '../services/project/projectSourceTrustError';
 import { getModelAuthFailureMarker } from '../model/errorClassifier';
 import { resolveWorkspacePath } from '../runtime/workspaceScope';
@@ -98,6 +99,8 @@ import { resolveAgentRouting } from './orchestrator/agentRoutingResolver';
 export type { AgentOrchestratorConfig } from './orchestrator/types';
 
 const logger = createLogger('AgentOrchestrator');
+/** 用户只是补充一句（不是改向）：后台还在等批准的事不动。 */
+const isSupplement = (metadata?: MessageMetadata): boolean => metadata?.workbench?.runtimeInputMode === 'supplement';
 
 // ----------------------------------------------------------------------------
 // Agent Orchestrator
@@ -171,7 +174,7 @@ export class AgentOrchestrator {
     this.toolExecutor = new ToolExecutor({
       forcePermissionHandler: config.forcePermissionHandler,
       requestPermission: config.forcePermissionHandler
-        ? (request) => this.permissions.requestPermission({ ...request, forceConfirm: true, forceConfirmBoundaryOnly: false })
+        ? (request, signal) => this.permissions.requestPermission({ ...request, forceConfirm: true, forceConfirmBoundaryOnly: false }, signal)
         : this.permissions.requestPermission.bind(this.permissions),
       workingDirectory: this.workingDirectory,
       ledgerOrigin: 'desktop',
@@ -226,19 +229,25 @@ export class AgentOrchestrator {
   }
 
   private async executeMessage(content: string, attachments: unknown[] | undefined, options: AgentRunOptions | undefined, messageMetadata: MessageMetadata | undefined, clientMessageId: string | undefined, persistUserMessage: boolean): Promise<void> {
-    // 新用户消息到达：任何仍挂起的权限请求都已过期。先 deny 解除，
+    // 新用户消息到达：上一轮前台仍挂起的权限请求已过期。先 deny 解除，
     // 否则上一轮被权限 Promise 卡住的 agentLoop 会冻结到 60s 超时（确认死锁）。
-    this.permissions.drainPendingPermissions('deny');
+    // 后台助手还在等的卡不因普通消息或补充而收回；改向起的这一轮、后台任务自己的 orchestrator 照旧整岛解除。
+    const drainAll = this.backgroundTaskId || (!isSupplement(messageMetadata) && isSteerStartedTurn(this.sessionId, clientMessageId));
+    this.permissions.drainPendingPermissions('deny', drainAll ? undefined : { keepBackgroundHelpers: true });
 
     const settings = this.configService.getSettings();
     const sessionManager = getSessionManager();
     const sessionId = await this.resolveSessionId();
+    const mailboxReply = bindMailboxReplyContinuation(sessionId, options, messageMetadata);
+    if (mailboxReply === 'cancelled') return;
+    if (mailboxReply) ({ content, options, metadata: messageMetadata } = mailboxReply);
+
     if (persistUserMessage && (!this.backgroundTaskId || messageMetadata?.memberInput) && !messageMetadata?.relayedInput) clearSteerSupersede(sessionId, clientMessageId, { fromNewUserTurn: true });
     const priorMessages = [...this.messageHistory.getMessages()];
     if (sessionId) { (await import('../tools/shell/foregroundTier')).resetShortTierWait(sessionId); await cancelTimeWakesOnUserReturn(sessionId, options); }
 
     if (persistUserMessage) {
-      const userMessage: Message = { id: clientMessageId ?? this.generateId(), role: 'user', content: options?.displayContent ?? content, timestamp: Date.now(), attachments: attachments as MessageAttachment[] | undefined, metadata: messageMetadata };
+      const userMessage: Message = { id: clientMessageId ?? this.generateId(), role: 'user', content: options?.displayContent ?? content, timestamp: Date.now(), attachments: attachments as MessageAttachment[] | undefined, metadata: messageMetadata, ...(mailboxReply ? { source: 'automation' as const } : {}) };
       this.applyHistoryVisibility(userMessage, options?.inputHistoryVisibility ? { ...options, historyVisibility: options.inputHistoryVisibility } : options);
 
       this.addMessage(userMessage);
@@ -247,15 +256,7 @@ export class AgentOrchestrator {
       // 录制开轮已下沉到 AgentLoop.run —— 那才是所有入口（桌面 /api/run、CLI、
       // 通道）的唯一汇聚点；这里再调一次会给同一轮多插一条空 turn。
 
-      try {
-        if (sessionId) {
-          await sessionManager.addMessageToSession(sessionId, userMessage);
-        } else {
-          await sessionManager.addMessage(userMessage);
-        }
-      } catch (error) {
-        logger.error('Failed to save user message:', error);
-      }
+      await persistTurnInput(sessionManager, sessionId, userMessage, Boolean(mailboxReply));
     }
 
     // 排队恢复的显式模型优先于 E4 会话 override；旧 envelope 仍沿用原解析链。
@@ -322,7 +323,7 @@ export class AgentOrchestrator {
     }
 
     // K2：IM 通道/带外部载荷的消息没有可信的用户原话，来源随 options 下传到 run 盖章处。
-    runOptions = stampInputProvenance(runOptions, messageMetadata);
+    runOptions = withOrchestratorTelemetryTurnSource(stampInputProvenance(runOptions, messageMetadata), content, messageMetadata, this.backgroundTaskId);
 
     // Route to appropriate mode
     const mode = options?.mode ?? 'normal';
@@ -435,16 +436,16 @@ export class AgentOrchestrator {
     if (this.agentLoop) {
       try {
         beginSteerSupersede(sessionId, clientMessageId, this.backgroundTaskId && messageMetadata?.relayedInput ? { preserveExisting: true } : undefined);
-        this.permissions.supersedeInteractivePendingApprovals();
-        if (sessionId && !this.backgroundTaskId) (await import('../task/TaskManager')).getTaskManager().supersedeBackgroundApprovalsForSteer(sessionId);
+        this.permissions.supersedeInteractivePendingApprovals({ keepBackgroundHelpers: !this.backgroundTaskId && isSupplement(messageMetadata) });
+        if (sessionId && !this.backgroundTaskId && !isSupplement(messageMetadata)) (await import('../task/TaskManager')).getTaskManager().supersedeBackgroundApprovalsForSteer(sessionId);
         const outcome = await steerOrQueue(this.agentLoop, {
           sessionId, content: effectiveMessage, displayContent: newMessage, clientMessageId, attachments: attachments as MessageAttachment[] | undefined, metadata: messageMetadata, expectedTurnId,
         });
         while (this.pendingSteerMessages.length > 0) {
           const queued = this.pendingSteerMessages.shift()!;
           beginSteerSupersede(sessionId, queued.clientMessageId, this.backgroundTaskId && queued.messageMetadata?.relayedInput ? { preserveExisting: true } : undefined);
-          this.permissions.supersedeInteractivePendingApprovals();
-          if (sessionId && !this.backgroundTaskId) (await import('../task/TaskManager')).getTaskManager().supersedeBackgroundApprovalsForSteer(sessionId);
+          this.permissions.supersedeInteractivePendingApprovals({ keepBackgroundHelpers: !this.backgroundTaskId && isSupplement(queued.messageMetadata) });
+          if (sessionId && !this.backgroundTaskId && !isSupplement(queued.messageMetadata)) (await import('../task/TaskManager')).getTaskManager().supersedeBackgroundApprovalsForSteer(sessionId);
           await steerOrQueue(this.agentLoop, {
             sessionId, content: queued.content, displayContent: queued.displayContent, clientMessageId: queued.clientMessageId, attachments: queued.attachments, metadata: queued.messageMetadata, expectedTurnId: queued.expectedTurnId,
           });
@@ -479,7 +480,7 @@ export class AgentOrchestrator {
 
     this.isInterrupting = false;
 
-    if (sessionId && !this.backgroundTaskId) { beginSteerSupersede(sessionId, clientMessageId, { startsNewTurn: true }); this.permissions.supersedeInteractivePendingApprovals(); (await import('../task/TaskManager')).getTaskManager().cancelBackgroundTasksAwaitingApproval(sessionId); }
+    if (sessionId && !this.backgroundTaskId && !isSupplement(messageMetadata)) { beginSteerSupersede(sessionId, clientMessageId, { startsNewTurn: true }); this.permissions.supersedeInteractivePendingApprovals(); (await import('../task/TaskManager')).getTaskManager().cancelBackgroundTasksAwaitingApproval(sessionId); }
     const pending = this.pendingSteerMessages.splice(0);
     await this.sendMessage(newMessage, attachments, options?.displayContent ? { ...options, displayContent: newMessage } : options, messageMetadata, clientMessageId);
     this.queuePendingSteer(pending, sessionId, 'after interrupt');
@@ -775,7 +776,9 @@ export class AgentOrchestrator {
       onEvent({
         type: 'error',
         data: {
-          message: error instanceof Error ? error.message : 'Unknown error',
+          message: error instanceof RepeatedFirstOutputTimeout
+            ? summarizeModelErrorForUser(error.message, undefined, getHostUiLocale(), getHostUiSurface(), true)
+            : error instanceof Error ? error.message : 'Unknown error',
           // 同一次失败会经由多个出口各发一条 error（这里 + runFinalizer 的 RUN_FAILED）。
           // 渲染侧按后到的覆盖，所以每一条都得带这一轮真跑的模型，缺一条就把前面
           // 带对的那条盖掉——真机 2026-08-01：卡片指认了一个根本没跑过的模型。
@@ -913,19 +916,16 @@ export class AgentOrchestrator {
       ? getTelemetryCollector().createAdapter(sessionId, 'main')
       : undefined;
     let sessionMemoryMode: import('../../shared/contract/session').SessionMemoryMode = 'auto';
+    let projectMemoryPolicy: import('../../shared/contract/project').ProjectMemoryPolicy = 'default';
     let suppressedMemoryEntryIds: string[] | undefined;
     if (sessionId) {
       try {
         const session = await getSessionManager().getSession(sessionId);
-        sessionMemoryMode = session?.memoryMode ?? 'auto';
-        suppressedMemoryEntryIds = session?.suppressedMemoryEntryIds?.length
-          ? [...session.suppressedMemoryEntryIds]
-          : undefined;
+        projectMemoryPolicy = resolveProjectMemoryPolicySafe(session?.projectId);
+        sessionMemoryMode = resolveEffectiveMemoryMode(session?.memoryMode, projectMemoryPolicy);
+        suppressedMemoryEntryIds = session?.suppressedMemoryEntryIds?.length ? [...session.suppressedMemoryEntryIds] : undefined;
       } catch (error) {
-        logger.warn('Failed to read session memory preferences; using defaults', {
-          sessionId,
-          error: error instanceof Error ? error.message : String(error),
-        });
+        logger.warn('Failed to read session memory preferences; using defaults', { sessionId, error: error instanceof Error ? error.message : String(error) });
       }
     }
 
@@ -964,7 +964,7 @@ export class AgentOrchestrator {
     // 新增一处就顶破基线）。
     const boundaryAllowedToolNames = resolveRoleChatToolFace(
       content, options?.allowedToolNames, routedRole?.tools, routedRole?.id, options?.foregroundToolFace === true,
-      options?.turnExtraToolNames,
+      options?.turnExtraToolNames, this.messageHistory.getMessagesForRun(),
     );
     if (roleToolBoundary) {
       logger.info('[RoleBoundary] foreground role tool allowlist applied', {
@@ -1078,6 +1078,7 @@ export class AgentOrchestrator {
       requestedAgentId,
       publishContextHealth: options?.runRegistration !== 'auxiliary',
       memoryMode: sessionMemoryMode,
+      projectMemoryPolicy,
       suppressedMemoryEntryIds,
       workingDirectory: runWorkingDirectory,
       projectConfigDirectory: workspaceScope?.primaryRoot ?? runWorkingDirectory,
@@ -1098,8 +1099,9 @@ export class AgentOrchestrator {
       includeSessionRecovery: options?.includeSessionRecovery,
       // ADR-068 D4 断流续接分档：调用方显式声明（loop 轮）或会话已标无人值守（cron/heartbeat/channel）
       unattendedTurn: options?.unattended === true || getPermissionModeManager().isUnattendedSession(sessionId ?? undefined),
-      auxiliaryRun,
+      auxiliaryRun, telemetryTurnSource: options?.telemetryTurnSource,
       approvalQuoteMessageId: options?.approvalQuoteMessageId,
+      requestedOutputs: options?.requestedOutputs,
       deniedToolNames,
       allowedToolNames: boundaryAllowedToolNames,
       foregroundToolFace: options?.foregroundToolFace === true && !roleToolBoundary,
@@ -1138,7 +1140,7 @@ export class AgentOrchestrator {
       logger.info('========== Starting agent loop ==========');
       // 第二个参数是用户原话：telemetry 的 user_prompt 只能存它，别存拼了
       // turnSystemContext 的 effectiveContent（backfill 会把那一列写回消息流）。
-      const runPromise = runLoop.run(effectiveContent, options?.historyVisibility === 'meta' ? options.displayContent ?? content : content);
+      const runPromise = runLoop.run(effectiveContent, mailboxReplyTelemetryText(content, options));
       this.activeRunPromise = runPromise;
       await runPromise;
       runCompletedNormally = true;
@@ -1156,6 +1158,7 @@ export class AgentOrchestrator {
         }
       }
     } finally {
+      this.permissions.drainPendingPermissions('deny', { skipBackgroundLanes: options?.runRegistration !== 'auxiliary', sessionId });
       // N-PERM-POLICYVERSION：run 终点丢权限快照（begin 在角色档写入之后、try 体内，
       // 与这里严格配对；begin 未执行的异常路径 endRunPolicy 是 no-op）。
       if (!runCompletedNormally && sessionId && options?.runRegistration !== 'auxiliary') {
@@ -1164,9 +1167,7 @@ export class AgentOrchestrator {
       if (!runCompletedNormally && sessionId) releaseRunGrantScope(sessionId, nativeRunId);
       endRunPolicy(nativeRunId);
       // 只钳这一轮：下一轮换成别的专家（或回到主会话）时回到会话自己的档。
-      if (rolePresetSessionId) {
-        getPermissionModeManager().clearRolePresetSession(rolePresetSessionId);
-      }
+      if (rolePresetSessionId) getPermissionModeManager().clearRolePresetSession(rolePresetSessionId);
       if (registeredRun && this.runRegistry?.hasDurableOwner(nativeRunId)) {
         await finalizeOrParkDurableRun({
           registry: this.runRegistry, runId: nativeRunId, handle: registeredRun, sessionId,

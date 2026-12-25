@@ -251,9 +251,9 @@ toolStepHumanize: {
   ...toolStepVerbsZh,
   excelRead: '读取 {target}', excelWrite: '写入 {target}',
   declared: { tmeetMeetingListUpcoming: '查了待开始/进行中的会议', tmeetMeetingListEnded: '查了近 30 天已结束的会议',
-    tmeetMeetingCreate: '创建了一场会议', tmeetMeetingSearch: '搜索了会议', tmeetRecordList: '查了腾讯会议录制', tmeetRecordRead: '读了腾讯会议转写和纪要', feishuMinutesSearch: '搜了飞书妙记', feishuMinutesRead: '读了一条飞书妙记', meetingRecords: '查了会议记录', listScheduledTasks: '查看了定时任务', viewSettings: '查看了 Neo 设置', changeSetting: '修改了 Neo 设置' },
+    tmeetMeetingCreate: '创建了一场会议', tmeetMeetingSearch: '搜索了会议', tmeetRecordList: '查了腾讯会议录制', tmeetRecordRead: '读了腾讯会议转写和纪要', feishuMinutesSearch: '搜了飞书妙记', feishuMinutesRead: '读了一条飞书妙记', meetingRecords: '查了会议记录', listScheduledTasks: '查看了定时任务', viewSettings: '查看了 Neo 设置', changeSetting: '修改了 Neo 设置', runCode: '运行了脚本' },
   intent: { tmeetMeetingListUpcoming: '查待开始/进行中的会议', tmeetMeetingListEnded: '查近 30 天已结束的会议',
-    tmeetMeetingCreate: '创建会议', tmeetMeetingSearch: '搜索会议', tmeetRecordList: '查腾讯会议录制', tmeetRecordRead: '读腾讯会议转写和纪要', feishuMinutesSearch: '搜飞书妙记', feishuMinutesRead: '读一条飞书妙记', meetingRecords: '查会议记录', listScheduledTasks: '查看定时任务', viewSettings: '查看 Neo 设置', changeSetting: '修改 Neo 设置' },
+    tmeetMeetingCreate: '创建会议', tmeetMeetingSearch: '搜索会议', tmeetRecordList: '查腾讯会议录制', tmeetRecordRead: '读腾讯会议转写和纪要', feishuMinutesSearch: '搜飞书妙记', feishuMinutesRead: '读一条飞书妙记', meetingRecords: '查会议记录', listScheduledTasks: '查看定时任务', viewSettings: '查看 Neo 设置', changeSetting: '修改 Neo 设置', runCode: '运行脚本' },
   read: '读取了 {target}', readFallback: '读取了一个文件',
   write: '写入了 {target}',
   writeFallback: '写入了一个文件',
@@ -396,6 +396,11 @@ turnCard: {
   sharedCurrentDetail: '新任务读取当前工作区，不修改源任务。',
   isolatedAtAnchor: '历史对话 + 锚点文件',
   isolatedAtAnchorDetail: '从该回复完成时的文件证据创建隔离工作区。',
+  failedIncompleteTitle: '这次任务没有顺利完成',
+  failedIncompleteDetail: '执行过程意外中断，尚未确认交付结果。你可以直接重试或让 Neo 接着未完成部分继续。',
+  retryTurn: '重试',
+  continueTurn: '继续',
+  continueTurnPrompt: '请接着刚才未完成的步骤继续，并核对所需交付文件。',
 },
 turnFeedback: {
   helpful: '这一轮回答有帮助',
@@ -415,6 +420,7 @@ turnHooks: {
   stopBlocked: '要求继续',
   running: '{event} · 正在检查…',
   errored: '{count} 个出错',
+  timedOut: '{count} 个超时',
   momentCount: { one: '{count} 个阶段', other: '{count} 个阶段' },
   hookCount: { one: '{count} 次检查', other: '{count} 次检查' },
   eventLabels: hookEventLabelsZh,
@@ -475,7 +481,7 @@ livePreview: {
 },
 // 回合时间线区块标题（TraceNodeRenderer 的 ArtifactOwnershipNode / SkillActivityNode）。
 // 产物卡面向非程序员协作者，不用 Outputs/Sources/Skills 这类英文技术词。
-turnSections: { outputs: '产物', sources: '来源', executed: '操作记录', skills: '技能' },
+turnSections: { outputs: '产物', partialOutputs: '过程中生成的文件（任务未完成）', partialOutputsHint: '以下文件已生成，但任务未完成或尚未通过完整核验，可先点击预览检查。', supportingFiles: '过程与参考文件', sources: '来源', executed: '操作记录', skills: '技能' },
 // 分叉子会话首段用户输入上方的轻量来源提示（取代原顶部分支导航栏）。
 forkSourceHint: { source: '由此分支 · {parentTitle}', imported: '续接自 {source} 导入的对话 · {parentTitle}', originalChat: '原对话' },
 // 定时任务运行记录会话（origin cron/heartbeat）：首气泡上方的来源小标 + 气泡下方的
@@ -743,9 +749,9 @@ toolStepHumanize: {
   ...toolStepVerbsEn,
   excelRead: 'Read {target}', excelWrite: 'Write {target}',
   declared: { tmeetMeetingListUpcoming: 'Checked upcoming/in-progress meetings', tmeetMeetingListEnded: 'Checked meetings ended in the last 30 days',
-    tmeetMeetingCreate: 'Created a meeting', tmeetMeetingSearch: 'Searched meetings', tmeetRecordList: 'Checked Tencent Meeting recordings', tmeetRecordRead: 'Read a Tencent Meeting transcript', feishuMinutesSearch: 'Searched Feishu Minutes', feishuMinutesRead: 'Read a Feishu Minutes record', meetingRecords: 'Checked meeting records', listScheduledTasks: 'Checked scheduled tasks', viewSettings: 'Checked Neo settings', changeSetting: 'Changed a Neo setting' },
+    tmeetMeetingCreate: 'Created a meeting', tmeetMeetingSearch: 'Searched meetings', tmeetRecordList: 'Checked Tencent Meeting recordings', tmeetRecordRead: 'Read a Tencent Meeting transcript', feishuMinutesSearch: 'Searched Feishu Minutes', feishuMinutesRead: 'Read a Feishu Minutes record', meetingRecords: 'Checked meeting records', listScheduledTasks: 'Checked scheduled tasks', viewSettings: 'Checked Neo settings', changeSetting: 'Changed a Neo setting', runCode: 'Ran a script' },
   intent: { tmeetMeetingListUpcoming: 'Check upcoming/in-progress meetings', tmeetMeetingListEnded: 'Check meetings ended in the last 30 days',
-    tmeetMeetingCreate: 'Create a meeting', tmeetMeetingSearch: 'Search meetings', tmeetRecordList: 'Check Tencent Meeting recordings', tmeetRecordRead: 'Read a Tencent Meeting transcript', feishuMinutesSearch: 'Search Feishu Minutes', feishuMinutesRead: 'Read a Feishu Minutes record', meetingRecords: 'Check meeting records', listScheduledTasks: 'Check scheduled tasks', viewSettings: 'Check Neo settings', changeSetting: 'Change a Neo setting' },
+    tmeetMeetingCreate: 'Create a meeting', tmeetMeetingSearch: 'Search meetings', tmeetRecordList: 'Check Tencent Meeting recordings', tmeetRecordRead: 'Read a Tencent Meeting transcript', feishuMinutesSearch: 'Search Feishu Minutes', feishuMinutesRead: 'Read a Feishu Minutes record', meetingRecords: 'Check meeting records', listScheduledTasks: 'Check scheduled tasks', viewSettings: 'Check Neo settings', changeSetting: 'Change a Neo setting', runCode: 'Run a script' },
   read: 'Read {target}',
   readFallback: 'Read a file',
   write: 'Wrote {target}',
@@ -891,6 +897,11 @@ turnCard: {
   sharedCurrentDetail: 'The child reads the current workspace without changing the source task.',
   isolatedAtAnchor: 'History + anchor files',
   isolatedAtAnchorDetail: 'Build an isolated workspace from evidence captured when this reply completed.',
+  failedIncompleteTitle: 'This task did not finish',
+  failedIncompleteDetail: 'Execution stopped unexpectedly before delivery could be confirmed. You can retry or ask Neo to continue where it left off.',
+  retryTurn: 'Retry',
+  continueTurn: 'Continue',
+  continueTurnPrompt: 'Please continue from the unfinished steps and verify the requested deliverables.',
 },
 turnFeedback: {
   helpful: 'This answer was helpful',
@@ -911,6 +922,7 @@ turnHooks: {
   stopBlocked: 'Asked to continue',
   running: '{event} · Checking…',
   errored: '{count} failed',
+  timedOut: '{count} timed out',
   momentCount: { one: '{count} stage', other: '{count} stages' },
   hookCount: { one: '{count} check', other: '{count} checks' },
   eventLabels: hookEventLabelsEn,
@@ -974,7 +986,7 @@ livePreview: {
   loadingPage: 'Loading…',
 },
 // Turn timeline section titles (TraceNodeRenderer's ArtifactOwnershipNode / SkillActivityNode).
-turnSections: { outputs: 'Outputs', sources: 'Sources', executed: 'Activity', skills: 'Skills' },
+turnSections: { outputs: 'Outputs', partialOutputs: 'Intermediate files (task incomplete)', partialOutputsHint: 'These files were generated, but the task did not complete or pass full verification yet. Click to inspect.', supportingFiles: 'Process & reference files', sources: 'Sources', executed: 'Activity', skills: 'Skills' },
 forkSourceHint: { source: 'Branched from · {parentTitle}', imported: 'Continued from a chat imported from {source} · {parentTitle}', originalChat: 'the original chat' },
 
 // Scheduled-run record session (origin cron/heartbeat): the small muted origin

@@ -37,6 +37,7 @@ import { IPC_CHANNELS } from '../shared/ipc';
 import type { SwarmTraceRepo } from '../shared/contract/swarmTrace';
 import type { PendingApprovalRepository } from '../host/services/core/repositories/PendingApprovalRepository';
 import { reconcileRecentPlanApprovalStarts } from '../host/services/planning/planApprovalService';
+import { getSessionCommandCenter } from '../host/services/commandCenter/sessionCommandCenter';
 import { getTaskManager } from '../host/task/TaskManager';
 import { getSessionManager } from '../host/services/infra/sessionManager';
 import { notificationService } from '../host/services/infra/notificationService';
@@ -427,7 +428,10 @@ async function initializeServices(): Promise<void> {
     ]);
     for (const envPath of candidates) {
       if (fs.existsSync(envPath)) {
-        dotenv.config({ path: envPath });
+        const parsed = dotenv.config({ path: envPath }).parsed;
+        const { registerEnvSecretTaints } = await import('../host/security/secretTaintRegistry');
+        if (parsed) registerEnvSecretTaints(parsed, `dotenv:${envPath}`);
+        registerEnvSecretTaints(process.env, 'process.env');
         logger.info(`.env loaded from ${envPath}`);
         break;
       }
@@ -1211,7 +1215,7 @@ async function main(): Promise<void> {
     // 强停后的真取消由下面的 reap 步骤执行。
     // stop 意图（「停止并退出」）：不再 60s 排空，改为先 cancel 所有 run（停止按钮同款路径）、等短宽限、
     // 再补一次空闲浏览器清理（stopIntentShutdownCancel）；其余意图走原排空。
-    if (getDaemonQuitIntent() === 'stop') await (await import('../host/runtime/stopIntentShutdownCancel')).cancelRunsOnStopIntentShutdown(runRegistry, { watchdogActive: isDrainWatchdogActive(shellPipeAttached), withCap });
+    if (getDaemonQuitIntent() === 'stop') await (await import('../host/runtime/stopIntentShutdownCancel')).cancelRunsOnStopIntentShutdown(runRegistry, { manager: getTaskManager(), center: getSessionCommandCenter(), watchdogActive: isDrainWatchdogActive(shellPipeAttached), withCap });
     else await drainPendingOpsForShutdown({
       getPendingOps: () => runRegistry.size + (getBackgroundTaskLedger().hasActiveTasks() ? 1 : 0),
       watchdogActive: isDrainWatchdogActive(shellPipeAttached),

@@ -155,6 +155,7 @@ export interface DetachedTurnInput {
   systemPromptHash?: string;
   agentId?: string;
   parentTurnId?: string;
+  turnSource?: import('../../shared/contract/telemetry').TelemetryTurnSource;
   startTime: number;
   endTime: number;
   modelCalls?: TelemetryModelCall[];
@@ -169,6 +170,7 @@ export interface DetachedTurnBuffer {
   userPrompt: string;
   agentId?: string;
   parentTurnId?: string;
+  turnSource?: import('../../shared/contract/telemetry').TelemetryTurnSource;
   startTime: number;
   modelCalls: TelemetryModelCall[];
   toolCalls: DetachedToolCallInput[];

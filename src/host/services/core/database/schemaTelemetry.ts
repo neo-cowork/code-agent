@@ -37,13 +37,15 @@ export function applyTelemetrySchema(db: BetterSqlite3.Database, logger: Logger)
       status TEXT DEFAULT 'recording',
       agent_version TEXT,
       prompt_version TEXT,
-      tool_schema_version TEXT
+      tool_schema_version TEXT,
+      synced_at INTEGER
     )
   `);
   safeAlter(db, `ALTER TABLE telemetry_sessions ADD COLUMN user_id TEXT`, logger);
   // 来源标记（N-EVAL-POSTLAUNCH-K2）：headless = neo CLI / 评测真跑桥等脚本发起的会话，
   // 与真实用户会话同为 session_type='chat'，只能靠这一列分开（上线后评测按它剔分母）。
   safeAlter(db, `ALTER TABLE telemetry_sessions ADD COLUMN origin_kind TEXT`, logger);
+  safeAlter(db, `ALTER TABLE telemetry_sessions ADD COLUMN synced_at INTEGER`, logger);
 
   // Telemetry Turns - 一行/轮次
   db.exec(`
@@ -83,9 +85,11 @@ export function applyTelemetrySchema(db: BetterSqlite3.Database, logger: Logger)
 ,
       turn_type TEXT NOT NULL DEFAULT 'user',
       parent_turn_id TEXT,
-      turn_source TEXT
+      turn_source TEXT,
+      agent_id TEXT DEFAULT 'main'
     )
   `);
+  safeAlter(db, `ALTER TABLE telemetry_turns ADD COLUMN agent_id TEXT DEFAULT 'main'`, logger);
 
   // Telemetry Model Calls - 一行/模型调用
   db.exec(`
@@ -105,9 +109,17 @@ export function applyTelemetrySchema(db: BetterSqlite3.Database, logger: Logger)
       tool_call_count INTEGER DEFAULT 0,
       truncated INTEGER DEFAULT 0,
       error TEXT,
-      fallback_info TEXT
+      fallback_info TEXT,
+      prompt TEXT,
+      completion TEXT,
+      cache_read_tokens INTEGER DEFAULT 0,
+      cache_creation_tokens INTEGER DEFAULT 0
     )
   `);
+  safeAlter(db, `ALTER TABLE telemetry_model_calls ADD COLUMN prompt TEXT`, logger);
+  safeAlter(db, `ALTER TABLE telemetry_model_calls ADD COLUMN completion TEXT`, logger);
+  safeAlter(db, `ALTER TABLE telemetry_model_calls ADD COLUMN cache_read_tokens INTEGER DEFAULT 0`, logger);
+  safeAlter(db, `ALTER TABLE telemetry_model_calls ADD COLUMN cache_creation_tokens INTEGER DEFAULT 0`, logger);
 
   // Telemetry Tool Calls - 一行/工具调用
   db.exec(`

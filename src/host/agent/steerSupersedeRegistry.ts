@@ -301,6 +301,13 @@ export function hasActiveSteerSupersede(sessionId: string | null | undefined): b
   return Boolean(sessionId && steers.has(sessionId));
 }
 
+/** 这一轮是不是改向自己起的（同一条消息，或改向没带消息 id 时紧跟着的那一轮）。 */
+export function isSteerStartedTurn(sessionId: string | null | undefined, userMessageId?: string): boolean {
+  const entry = sessionId ? steers.get(sessionId) : undefined;
+  if (!entry) return false;
+  return userMessageId === undefined ? entry.skipNextClear === true : entry.steerMessageId === userMessageId;
+}
+
 /**
  * 改向作废了一张卡：记下它的操作指纹。各审批岛在作废时逐张调用。
  * 只记进已开始的改向（改向入口先 beginSteerSupersede）；没有改向在场的作废不留记录。

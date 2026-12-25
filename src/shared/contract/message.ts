@@ -288,6 +288,12 @@ export type AgentErrorCategory =
   | 'request_feature_rejected'
   /** headless run 在任何 assistant 回复前被 SIGTERM/SIGINT 打断。 */
   | 'interrupted'
+  /** 组队总稿已复核并存进资料库，但结论没能写进会话。 */
+  | 'team_brief_unsaved'
+  /** 组队的其他收尾说明没能写进会话，但连同已有内容存进了资料库，标为未交付。 */
+  | 'team_notice_archived'
+  /** 组队的其他收尾说明（缺口、失败、汇总）没能写进会话，也没有可看的留存。 */
+  | 'team_notice_unsaved'
   | 'generic';
 
 /**
@@ -333,6 +339,9 @@ export interface InputRedirectReceiptMetadata {
 }
 
 export interface MessageMetadata {
+  desktopVerification?: 'unverified';
+  desktopEvidence?: { writeId: string; readId: string; status: 'confirmed' };
+  mailboxWait?: { kind: 'waiting' | 'stopped' | 'expired'; id: string } | { kind: 'reply'; id: string; sender: string; text: string };
   /** Structured helper outcome preserved when the marker itself is stripped before persistence. */
   taskOutcome?: TaskOutcome & { remainingWork?: true; otherWork?: string };
   /** Host-verified provenance of a delivered cross-session delegation. */
@@ -343,7 +352,7 @@ export interface MessageMetadata {
    * background-wake = 后台任务结束后唤醒前台汇报的回写通知。
    * 凡按 role==='user' 取「用户原话」的地方都用 isRelayedInputMessage 跳过它。
    */
-  relayedInput?: { source: 'delegated-task' | 'background-wake'; taskId: string; title?: string };
+  relayedInput?: { source: 'delegated-task' | 'background-wake' | 'mailbox-reply'; taskId: string; title?: string };
   /** Host-generated preamble only; never infer this marker from assistant prose. */
   backgroundTaskPreannounce?: { text: string; title?: string; toolCallId?: string };
   /** Derived by the renderer for the handoff reply; never persisted. */
@@ -413,7 +422,7 @@ export interface MessageMetadata {
    * 仅宿主收尾闸落定失败时写入（用户亲手批准写入的豁免残留不写），供终态判决消费。
    */
   deliverableCheckFailure?: {
-    kinds: Array<'not_on_disk' | 'empty' | 'placeholder' | 'markdown_residue' | 'none_produced'>;
+    kinds: Array<'not_on_disk' | 'empty' | 'placeholder' | 'markdown_residue' | 'slide_background' | 'none_produced'>;
   };
   /** Stable join keys for reconstructing a persisted message's runtime turn. */
   correlation?: {
@@ -452,6 +461,8 @@ export interface MessageMetadata {
   agentError?: AgentErrorMetadata;
   envAssist?: EnvAssistNotice;
   automation?: SessionAutomationMessageMetadata;
+  /** UTF-16 length of the original /loop body before buildTurnPrompt appends directives. */
+  loopUserPromptLength?: number;
   mailboxFollowUp?: MailboxFollowUpReceipt;
   /**
    * 角色醒来主动消息的打扰理由。解析自 <rationale>/<evidence>；
@@ -530,6 +541,8 @@ export interface MessageMetadata {
   /** A forwarded mail's result stays in this conversation because the expert cannot send mail. */
   mailForwardReplyWithheld?: true;
   mailForwardReference?: MailboxForwardReference;
+  /** Hidden note: the user took the computer back while Neo was operating it. */
+  computerUseStopped?: true;
   /** Deterministic run-session notice when a chat-created cron job's source chat was archived or deleted. */
   cronSourceChatUnavailable?: true;
   /** Persisted receipt after the user confirms an existing expert edit. */
@@ -558,6 +571,7 @@ export interface MessageMetadata {
   backgroundTaskInterrupted?: { taskId: string };
   /** 后台任务统一终态投影，供后续 turn 做短名指代与状态追问。 */
   backgroundTaskResult?: {
+    desktopVerification?: 'unverified';
     source: 'agent-result';
     taskId: string;
     shortName: string;

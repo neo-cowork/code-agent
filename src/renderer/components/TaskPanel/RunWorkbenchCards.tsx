@@ -7,7 +7,6 @@ import { HumanizedText } from '../HumanizedText';
 import type React from 'react';
 import { useState } from 'react';
 import { BackgroundTaskSchemas } from '@shared/ipc/schemas';
-import { getLongTaskStatusLabel } from '@shared/contract/productClosure';
 import {
   AlertTriangle,
   ArrowUpRight,
@@ -56,8 +55,9 @@ function runStatusClass(status: RunUiStatus): string {
     case 'verifying':
       return 'border-badge-warning/20 bg-amber-500/10 text-badge-warning';
     case 'blocked':
-    case 'cancelled':
       return 'border-red-500/20 bg-red-500/10 text-badge-danger';
+    case 'cancelled':
+      return 'border-zinc-700/60 bg-zinc-500/10 text-zinc-400';
     case 'planning':
     case 'running':
     default:
@@ -192,7 +192,7 @@ function getTaskStatusClass(status: TaskRecord['status']): string {
     case 'user_action':
       return 'text-badge-warning';
     case 'cancelled':
-      return 'text-zinc-600 line-through';
+      return 'text-zinc-500';
     default:
       return 'text-zinc-500';
   }
@@ -256,6 +256,42 @@ function dependencySummaryLabel(
   return parts.length > 0 ? parts.join(t.taskPanel.taskDependencySummarySeparator) : null;
 }
 
+interface GroupedBackgroundTask {
+  task: TaskRecord;
+  repeatCount: number;
+}
+
+function groupBackgroundTasks(tasks: TaskRecord[], language: 'zh' | 'en'): GroupedBackgroundTask[] {
+  const groups: GroupedBackgroundTask[] = [];
+  const cancelledIndexByKey = new Map<string, number>();
+
+  for (const task of tasks) {
+    const canFold = task.status === 'cancelled'
+      && !task.outputRefs?.length
+      && !task.failureDetail
+      && !task.failureNextStep
+      && !task.failureCategory
+      && !task.outcomeKey
+      && !task.cronIncomplete;
+    if (!canFold) {
+      groups.push({ task, repeatCount: 1 });
+      continue;
+    }
+    const rail = deriveTaskRailView(task, null, language);
+    const title = getDisplaySessionTitle(rail.title, language);
+    const key = `${task.scope}\u0000${title}\u0000${rail.currentAction ?? ''}`;
+    const existingIndex = cancelledIndexByKey.get(key);
+    if (existingIndex !== undefined) {
+      groups[existingIndex].repeatCount += 1;
+      continue;
+    }
+    cancelledIndexByKey.set(key, groups.length);
+    groups.push({ task, repeatCount: 1 });
+  }
+
+  return groups;
+}
+
 export const TaskDashboardSummary = ({
   tasks,
   run,
@@ -265,7 +301,7 @@ export const TaskDashboardSummary = ({
   run?: RunUiState | null;
   showOutputRefs?: boolean;
 }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const rw = t.taskStatusPanels.runWorkbench;
   if (tasks.length === 0) {
     // 即便 agent 还没产出计划/待办，活跃回合也不该显示「暂无任务」
@@ -292,6 +328,7 @@ export const TaskDashboardSummary = ({
 
   const sessionTask = tasks.find((task) => task.scope === 'session') || null;
   const backgroundTasks = tasks.filter((task) => task.scope !== 'session');
+  const groupedBackgroundTasks = groupBackgroundTasks(backgroundTasks, language === 'en' ? 'en' : 'zh');
 
   return (
     <div className="space-y-2">
@@ -315,8 +352,8 @@ export const TaskDashboardSummary = ({
             <span className="text-[10px] text-zinc-600">{backgroundTasks.length}</span>
           </div>
           <div className="space-y-1.5">
-            {backgroundTasks.slice(0, 3).map((task) => (
-              <TaskRecordRow key={task.id} task={task} showOutputRefs={showOutputRefs} />
+            {groupedBackgroundTasks.slice(0, 3).map(({ task, repeatCount }) => (
+              <TaskRecordRow key={task.id} task={task} repeatCount={repeatCount} showOutputRefs={showOutputRefs} />
             ))}
           </div>
         </div>
@@ -324,6 +361,18 @@ export const TaskDashboardSummary = ({
     </div>
   );
 };
+
+/** The words of the team's launch card and progress panel. */
+function memberStatusLabel(status: SubagentRunView['status'], t: Translations): string {
+  const { states } = t.expert.teamRecord;
+  switch (status) {
+    case 'running': case 'failed': case 'cancelled': return states[status];
+    case 'completed': return t.outcomeWords.completed.badge.label;
+    case 'waiting_approval': return t.taskStatusPanels.runWorkbench.statusWaitingApproval;
+    case 'blocked': return t.taskStatusPanels.runWorkbench.statusBlocked;
+    default: return states.pending;
+  }
+}
 
 export const SubagentRunRows = ({
   subagents,
@@ -363,7 +412,7 @@ export const SubagentRunRows = ({
         >
           <div className="flex min-w-0 items-center gap-2">
             <span className={`text-[10px] ${subagentStatusClass(agent.status)}`}>
-              {getLongTaskStatusLabel(agent.status)}
+              {memberStatusLabel(agent.status, t)}
             </span>
             <span className="min-w-0 flex-1 truncate text-xs font-medium text-zinc-200">
               {agent.role}
@@ -393,11 +442,13 @@ export const SubagentRunRows = ({
 const TaskRecordRow = ({
   task,
   run,
+  repeatCount = 1,
   showOutputRefs = true,
 }: {
   task: TaskRecord;
   run?: RunUiState | null;
   primary?: boolean;
+  repeatCount?: number;
   showOutputRefs?: boolean;
 }) => {
   const { t, language } = useI18n();
@@ -444,6 +495,14 @@ const TaskRecordRow = ({
             {statusLabel}
           </span>
           <span className="min-w-0 flex-1 truncate text-xs text-zinc-200">{getDisplaySessionTitle(rail.title, language)}</span>
+          {repeatCount > 1 && (
+            <span
+              data-testid="task-record-repeat-count"
+              className="shrink-0 text-[10px] tabular-nums text-zinc-500"
+            >
+              ×{repeatCount}
+            </span>
+          )}
         </div>
       )}
 

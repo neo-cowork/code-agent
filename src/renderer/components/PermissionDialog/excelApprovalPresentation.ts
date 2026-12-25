@@ -50,6 +50,30 @@ export function describeExcelWorkbookApproval(request: PermissionRequest, t: Tra
   if (action === 'edit') return { title: c.titleEdit, question: fill(c.questionEdit), consequence: c.consequenceChange };
   if (action === 'generate') return { title: c.titleGenerate, question: fill(c.questionGenerate), consequence: c.consequenceChange };
   if (action !== 'automate') return { title: c.titleOther, question: fill(c.questionOther), consequence: c.consequenceAutomation };
+  if (details.app === 'numbers') {
+    const n = c.numbers;
+    const title = n.title;
+    const name = (value: unknown) => redactCredentialText(text(value)) || n.unique;
+    const fields: Record<string, string> = {
+      document: name(details.document), sheet: name(details.sheet), table: name(details.table),
+      range: redactCredentialText(text(details.range)), index: String(details.index ?? ''),
+      count: String(details.count ?? 1),
+    };
+    const format = (template: string) => template.replace(/\{(\w+)\}/gu, (_, key: string) => fields[key]);
+    const consequence = format(n.target);
+    const describe = (template: string) => ({ title, question: format(template), consequence });
+    switch (details.operation) {
+      case 'list_documents': return { title, question: n.list, consequence: undefined };
+      case 'read': return describe(n.read);
+      case 'write': return describe(n.write);
+      case 'set_formula': return describe(n.formula);
+      case 'insert_rows': return describe(n.insertRows);
+      case 'insert_columns': return describe(n.insertColumns);
+      case 'delete_rows': return describe(n.deleteRows);
+      case 'delete_columns': return describe(n.deleteColumns);
+      default: return describe(t.decisionCard.permission.genericApprovalQuestion);
+    }
+  }
   switch (text(details.operation)) {
     case 'run_macro':
       return {

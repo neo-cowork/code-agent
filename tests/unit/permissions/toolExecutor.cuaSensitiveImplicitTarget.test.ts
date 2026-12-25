@@ -57,7 +57,11 @@ function cuaActionDefinition(bareTool: string) {
 describe('ToolExecutor cua sensitive step: input with no resolvable target (driver 0.14.2, no focus / subrole)', () => {
   let db: Database.Database;
 
-  beforeEach(() => {
+  beforeEach(async () => {
+    const { getSessionManager } = await import('../../../src/host/services/infra/sessionManager');
+    vi.spyOn(getSessionManager(), 'getMessages').mockResolvedValue([
+      { id: 'login', role: 'user', content: '用户名 leo', timestamp: 1 },
+    ]);
     resetDecisionHistory();
     resetPermissionModeManager();
     resetCuaNarrationCacheForTest();
@@ -82,6 +86,7 @@ describe('ToolExecutor cua sensitive step: input with no resolvable target (driv
   });
 
   afterEach(() => {
+    vi.restoreAllMocks();
     resetPermissionModeManager();
     db.close();
   });

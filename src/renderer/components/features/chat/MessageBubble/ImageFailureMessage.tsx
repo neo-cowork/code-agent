@@ -15,7 +15,7 @@ async function classifyFailure(src: string, signal: AbortSignal) {
 }
 
 // Mounted only for the failed attempt. Retry unmounts it and cancels any stale probe.
-export function ImageFailureMessage({ src }: { src: string }) {
+export function ImageFailureMessage({ src, isHeic }: { src: string; isHeic: boolean }) {
   const { t } = useI18n();
   const [cause, setCause] = useState<'corrupt' | 'unavailable' | undefined>(
     src.startsWith('data:') ? 'corrupt' : undefined,
@@ -30,6 +30,11 @@ export function ImageFailureMessage({ src }: { src: string }) {
   }, [src]);
 
   const copy = t.attachmentPreview;
+  if (isHeic && !cause) return <span role="status">{t.common.loading}</span>;
+  if (isHeic && cause === 'corrupt') return <>
+    <span className="text-xs text-zinc-400">{copy.imageUnsupported}</span>
+    <span className="text-2xs text-zinc-400">{copy.imageUnsupportedHint}</span>
+  </>;
   return <>
     <span className="text-xs text-zinc-400">{cause === 'corrupt' ? copy.imageCorrupt : copy.imageUnavailable}</span>
     {cause && <span className="text-2xs text-zinc-600">

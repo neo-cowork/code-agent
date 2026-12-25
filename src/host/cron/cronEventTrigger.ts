@@ -87,6 +87,7 @@ interface ChannelEventRecord {
   listen?: true;
   /** mail 源（connector:mail）附加字段；正文进批后才按需补取。 */
   mail?: MailEventFields;
+  mailPermissionCatchUp?: MailEventRecord['mailPermissionCatchUp'];
   /** webhook 源（云端中继投递）标记；请求体只进 untrusted 块，块前用 webhook 版说明行。 */
   webhook?: true;
 }
@@ -497,8 +498,15 @@ export class CronEventTrigger {
     try {
       const loaded = this.watermarkStore.load(jobId);
       if (loaded.status !== 'found') return;
-      const kept = loaded.watermark.seenKeys.filter((key) => !mailKeys.has(key));
-      this.watermarkStore.save(jobId, loaded.watermark.binding, kept, this.now());
+      const { binding, seenKeys } = loaded.watermark;
+      const kept = seenKeys.filter((key) => !mailKeys.has(key));
+      if (events.some((event) => event.mailPermissionCatchUp && event.mail
+        && `${event.mail.account}|${event.mail.mailbox}` === binding)) {
+        // Restore the scan window before rolling back the pending keys. A normal
+        // scan at startup could otherwise never see the older abandoned mail.
+        this.watermarkStore.catchUp?.save(jobId, binding, true);
+      }
+      if (this.watermarkStore.save(jobId, binding, kept, this.now()) !== 'ok') return;
       console.warn(`[CronEventTrigger] Rolled back mail watermark for job ${jobId}: ${mailKeys.size} abandoned message(s) will be queued again on next start`);
     } catch (error) {
       console.error(`[CronEventTrigger] Mail watermark rollback failed for job ${jobId}:`, error);
@@ -677,8 +685,10 @@ export class CronEventTrigger {
     // 邮件转交专家：其余邮件原样回到队首等下一趟（不合批、不丢）。
     const carried = batch.slice(0, onePerRun ? 1 : CRON_EVENT_TRIGGER.MAX_EVENTS_PER_RUN);
     const overflow = batch.slice(carried.length);
-    const requeued = overflow.filter((event) => onePerRun || state.heldIds.has(event.messageId));
-    const droppedOverflow = overflow.filter((event) => !onePerRun && !state.heldIds.has(event.messageId));
+    // A wide permission catch-up is intentional; carry its overflow in subsequent runs.
+    const shouldRequeue = (event: ChannelEventRecord) => onePerRun || event.mailPermissionCatchUp || state.heldIds.has(event.messageId);
+    const requeued = overflow.filter(shouldRequeue);
+    const droppedOverflow = overflow.filter((event) => !shouldRequeue(event));
     const droppedCount = droppedBeforeFlush + droppedOverflow.length;
     for (const event of droppedOverflow) {
       if (droppedEvents.length < CRON_EVENT_DECISIONS.MAX_PENDING_DROPPED_IDS) {

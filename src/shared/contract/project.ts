@@ -13,6 +13,9 @@
 /** 项目状态：派生自 goal/session 活跃度，或用户显式归档 */
 export type ProjectStatus = 'active' | 'idle' | 'archived';
 
+/** 空间级记忆策略：default = 全局+本空间，space_only = 仅本空间，isolated = 完全隔离（不用记忆） */
+export type ProjectMemoryPolicy = 'default' | 'space_only' | 'isolated';
+
 /** 项目目标状态 */
 export type ProjectGoalStatus = 'active' | 'met' | 'aborted' | 'archived';
 
@@ -23,6 +26,7 @@ export interface Project {
   workspaceKey?: string | null; // getProjectKey(workspacePath)，接管项目记忆目录
   status: ProjectStatus;
   description?: string;
+  memoryPolicy?: ProjectMemoryPolicy;
   createdAt: number;
   updatedAt: number;
   archivedAt?: number | null;
@@ -247,6 +251,9 @@ export const UNSORTED_PROJECT_NAME = '未分类';
  */
 export const SESSION_PROJECT_PINNED_METADATA_KEY = 'projectPinned';
 
+/** Run origin metadata: a sidebar project, not the runtime's project authority. */
+export const CRON_SIDEBAR_PROJECT_METADATA_KEY = 'sidebarProjectId';
+
 /**
  * 创建会话时显式指定的项目不存在、已删除或已归档。
  * host 抛这个稳定 code，renderer 译成用户可见文案；不许静默落到未分类。
@@ -295,6 +302,7 @@ export interface UpdateProjectInput {
   revision: number;
   name: string;
   description?: string | null;
+  memoryPolicy?: ProjectMemoryPolicy;
   sources: ProjectSourceInput[];
   /** User-confirmed removals whose current Git working tree is dirty. */
   confirmedDirtySourceIds?: string[];

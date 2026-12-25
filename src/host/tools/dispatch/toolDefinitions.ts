@@ -23,7 +23,7 @@ import type {
   ToolSchema,
   PermissionLevel,
 } from '../../protocol/tools';
-import { getProtocolToolSchemas } from '../protocolToolRegistration';
+import { getProtocolDeclaration, getProtocolToolSchemas, hasProtocolTool } from '../protocolToolRegistration';
 import { getCloudConfigService } from '../../services/cloud';
 import { getMCPClient } from '../../mcp';
 import { CORE_TOOLS, DEFERRED_TOOLS_META } from '../../services/toolSearch/deferredTools';
@@ -32,12 +32,21 @@ import { isBashToolName } from '../toolNames';
 import { getConfigService } from '../../services/core/configService';
 import { hasConfiguredExternalSearchCredential } from '../../services/search/searchSourceRegistry';
 import { estimateTokens } from '../../context/tokenEstimator';
+import { SCRIPT_RUNTIME } from '../../../shared/constants/scriptRuntime';
 import { DEFERRED_TOOL_LOADING } from '../../../shared/constants/tools';
 import type { InjectedToolSchema } from '../../services/toolSearch/singleInjectionCeiling';
 import { measureSentToolTokens } from '../../services/toolSearch/sentToolSchema';
 import { isDecideToolAvailable } from '../modules/network/decideAvailability';
 import { isToolAvailable, unavailableUnlockHintLine } from '../modules/network/toolAvailability';
 import { EVENT_REPLY_TOOL_NAME, isEventReplySession } from '../eventReplySession';
+import {
+  TOOL_COMPANIONS,
+  projectActiveToolDefinitions,
+  resolveActiveToolSet,
+} from '../activeToolSet';
+import { createLogger } from '../../services/infra/logger';
+
+const logger = createLogger('ToolDefinitions');
 
 type LegacyPermissionLevel = 'read' | 'write' | 'execute' | 'network';
 
@@ -75,11 +84,17 @@ function resolveToolDescription(
   return cloudDescription || dynamicDescription || staticDescription;
 }
 
+const origins = new WeakMap<ToolDefinition, ToolSchema>();
+
+export function definitionOrigin(definition: ToolDefinition): ToolSchema | undefined {
+  return origins.get(definition);
+}
+
 /**
  * 把 protocol ToolSchema 映射成 ToolDefinition，合并 cloud meta。
  * description 优先级: cloud || dynamicDescription(context) || static schema.description
  */
-function schemaToDefinition(
+export function schemaToDefinition(
   schema: ToolSchema,
   cloudMeta: Record<string, { description?: string }>,
   descriptionContext?: ToolDescriptionContext,
@@ -90,7 +105,7 @@ function schemaToDefinition(
     schema.dynamicDescription?.(descriptionContext),
     schema.description,
   );
-  return {
+  const definition: ToolDefinition = {
     name: schema.name,
     description,
     inputSchema: schema.inputSchema as unknown as ToolDefinition['inputSchema'],
@@ -106,6 +121,8 @@ function schemaToDefinition(
     requiresUserPresence: schema.requiresUserPresence === true,
     aliases: schema.aliases ? [...schema.aliases] : undefined,
   };
+  origins.set(definition, schema);
+  return definition;
 }
 
 /**
@@ -161,6 +178,41 @@ export function getDeferredToolDefinitions(): ToolDefinition[] {
  * 只返回已通过 tool_search 加载的延迟工具。decide 无可用 Jev 路由时即便被
  * select/preload 标记为 loaded 也不进表（handler 兜底返回清晰错误）。
  */
+function resolveDeferredActiveToolSet(
+  requestedNames: ReadonlySet<string>,
+  protocolSchemas: ReturnType<typeof getProtocolToolSchemas>,
+  mcpAllDefinitions: ReturnType<ReturnType<typeof getMCPClient>['getToolDefinitions']>,
+  core: ReadonlySet<string>,
+  decideAvailable: boolean,
+  skipCompanionsFor?: ReadonlySet<string>,
+) {
+  // Build the non-core catalog so companion closure expands deferred parent
+  // tools without duplicating CORE_TOOLS or pulling unavailable tools onto the wire.
+  const deferredCatalog = new Set<string>();
+  for (const schema of protocolSchemas) {
+    if (!core.has(schema.name)) deferredCatalog.add(schema.name);
+  }
+  for (const definition of mcpAllDefinitions) {
+    if (
+      !core.has(definition.name) &&
+      definition.name.trim().toLowerCase() !== SCRIPT_RUNTIME.PROGRAMMATIC_PARENT
+    ) {
+      deferredCatalog.add(definition.name);
+    }
+  }
+  const companions = skipCompanionsFor && skipCompanionsFor.size > 0
+    ? Object.fromEntries(
+        Object.entries(TOOL_COMPANIONS).filter(([parent]) => !skipCompanionsFor.has(parent)),
+      )
+    : TOOL_COMPANIONS;
+  return resolveActiveToolSet({
+    requestedTools: requestedNames,
+    catalog: deferredCatalog,
+    isAvailable: (name) => (name !== 'decide' || decideAvailable) && isToolAvailable(name),
+    companions,
+  });
+}
+
 export function getLoadedDeferredToolDefinitions(
   descriptionContext?: ToolDescriptionContext,
   includeForegroundPageRead = false,
@@ -174,35 +226,78 @@ export function getLoadedDeferredToolDefinitions(
   if (includeForegroundPageRead) loadedNames.add('web_fetch');
   const cloudToolMeta = getCloudConfigService().getAllToolMeta();
   const decideAvailable = isDecideToolAvailable();
+  const protocolSchemas = getProtocolToolSchemas();
+  const mcpAllDefinitions = getMCPClient().getToolDefinitions();
 
-  const protocolDefinitions = getProtocolToolSchemas()
-    .filter((schema) => loadedNames.has(schema.name))
-    .filter((schema) => schema.name !== 'decide' || decideAvailable)
-    // key-gated 工具即便被 select/preload 标记 loaded，key 缺失也不进表（handler 兜底报错）
-    .filter((schema) => isToolAvailable(schema.name))
+  const resolution = resolveDeferredActiveToolSet(
+    loadedNames,
+    protocolSchemas,
+    mcpAllDefinitions,
+    core,
+    decideAvailable,
+    toolSearchService.getCompanionExpansionSuppressed(),
+  );
+  if (resolution.blockedCompanions.length > 0) {
+    logger.debug('Blocked or missing tool companions for active deferred tool set', {
+      blockedCompanions: resolution.blockedCompanions,
+    });
+  }
+
+  const activeSet = new Set(resolution.activeTools);
+  const protocolDefinitions = protocolSchemas
+    .filter((schema) => activeSet.has(schema.name))
     .map((schema) => schemaToDefinition(schema, cloudToolMeta, descriptionContext));
 
-  const mcpDefinitions = getMCPClient()
-    .getToolDefinitions()
-    .filter((definition) => loadedNames.has(definition.name));
+  const mcpDefinitions = mcpAllDefinitions
+    .filter(
+      (definition) =>
+        activeSet.has(definition.name) &&
+        definition.name.trim().toLowerCase() !== SCRIPT_RUNTIME.PROGRAMMATIC_PARENT,
+    );
 
-  return [...protocolDefinitions, ...mcpDefinitions];
+  return projectActiveToolDefinitions([...protocolDefinitions, ...mcpDefinitions], resolution);
 }
 
 /**
  * Schema getLoadedDeferredToolDefinitions would send for these names.
  * Description uses the same cloud || dynamic || static resolution as rendering.
  * sentTokens counts the provider-normalized wire, not the static description alone.
+ * When `options.expandCompanions` is true, also includes any newly exposed companion
+ * schemas brought in by loading `names` relative to currently loaded deferred tools.
  */
 export function readDeferredToolInjectionSchemas(
   names: readonly string[],
   descriptionContext?: ToolDescriptionContext,
   provider?: string,
+  options?: { expandCompanions?: boolean },
 ): InjectedToolSchema[] {
-  const wanted = new Set(names);
+  const protocolSchemas = getProtocolToolSchemas();
+  const mcp = getMCPClient() as { getToolDefinitions?: () => Array<{ name: string; description: string; inputSchema: unknown }> };
+  const mcpAllDefinitions = (mcp.getToolDefinitions?.() ?? []) as ReturnType<ReturnType<typeof getMCPClient>['getToolDefinitions']>;
+  let wanted = new Set(names);
+  if (options?.expandCompanions && names.length > 0) {
+    const core = new Set(CORE_TOOLS);
+    const decideAvailable = isDecideToolAvailable();
+    const service = getToolSearchService();
+    const suppressed = service.getCompanionExpansionSuppressed();
+    const requested = new Set(names);
+    // Only committed (budget-approved) loads may populate beforeActive so concurrent
+    // bidirectional companion loads can never mask each other's token cost.
+    const committedLoaded = new Set(
+      service.getCommittedDeferredTools().filter((name) => !core.has(name)),
+    );
+    const beforeLoaded = new Set([...committedLoaded].filter((name) => !requested.has(name)));
+    const afterLoaded = new Set([...committedLoaded, ...names.filter((name) => !core.has(name))]);
+    const beforeActive = new Set(
+      resolveDeferredActiveToolSet(beforeLoaded, protocolSchemas, mcpAllDefinitions, core, decideAvailable, suppressed).activeTools,
+    );
+    const afterActive = resolveDeferredActiveToolSet(afterLoaded, protocolSchemas, mcpAllDefinitions, core, decideAvailable, suppressed).activeTools;
+    // Strict delta: do not double-count tools already exposed as companions before this load.
+    wanted = new Set(afterActive.filter((toolName) => !beforeActive.has(toolName)));
+  }
   const cloudToolMeta = getCloudConfigService().getAllToolMeta();
   const found: InjectedToolSchema[] = [];
-  for (const schema of getProtocolToolSchemas()) {
+  for (const schema of protocolSchemas) {
     if (!wanted.has(schema.name)) continue;
     const definition = schemaToDefinition(schema, cloudToolMeta, descriptionContext);
     found.push({
@@ -212,9 +307,12 @@ export function readDeferredToolInjectionSchemas(
       sentTokens: measureSentToolTokens(definition, provider),
     });
   }
-  const mcp = getMCPClient() as { getToolDefinitions?: () => Array<{ name: string; description: string; inputSchema: unknown }> };
-  for (const definition of mcp.getToolDefinitions?.() ?? []) {
-    if (!wanted.has(definition.name) || found.some((schema) => schema.name === definition.name)) continue;
+  for (const definition of mcpAllDefinitions) {
+    if (
+      !wanted.has(definition.name) ||
+      definition.name.trim().toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT ||
+      found.some((schema) => schema.name === definition.name)
+    ) continue;
     const sent = {
       name: definition.name,
       description: definition.description,
@@ -223,7 +321,7 @@ export function readDeferredToolInjectionSchemas(
     found.push({
       name: sent.name,
       description: sent.description,
-      input_schema: definition.inputSchema as Record<string, unknown>,
+      input_schema: definition.inputSchema as unknown as Record<string, unknown>,
       sentTokens: measureSentToolTokens(sent, provider),
     });
   }
@@ -471,6 +569,13 @@ export function getDeferredToolsSummary(
  * @returns ToolDefinition 或 undefined（未注册）
  */
 export function getToolDefinitionWithCloudMeta(name: string): ToolDefinition | undefined {
+  if (name.trim().toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT) {
+    // The reserved program resolves only where its executable side is registered, and
+    // always as the host's own declaration. No tool table lists it: the request plan
+    // alone decides whether to send it. Cloud text never stands in for its contract.
+    const declaration = getProtocolDeclaration(name);
+    return declaration && hasProtocolTool(name) ? schemaToDefinition(declaration, {}) : undefined;
+  }
   const schemas = getProtocolToolSchemas();
   const schema = findSchemaByName(schemas, name);
   if (!schema) {
@@ -489,7 +594,7 @@ export function getAllToolDefinitions(
   const cloudToolMeta = getCloudConfigService().getAllToolMeta();
   return [
     ...getProtocolToolSchemas().map((schema) => schemaToDefinition(schema, cloudToolMeta, descriptionContext)),
-    ...getMCPClient().getToolDefinitions(),
+    ...getMCPClient().getToolDefinitions().filter(tool => tool.name.trim().toLowerCase() !== SCRIPT_RUNTIME.PROGRAMMATIC_PARENT),
   ];
 }
 

@@ -32,11 +32,6 @@ import { generateAutoContinuationPrompt as buildAutoContinuationPrompt } from '.
 import { type AgentLoopConfig, type ModelResponse, WRITE_TOOLS } from '../../agent/loopTypes';
 import { buildDynamicPromptV2 } from '../../prompts/builder';
 import { detectTaskFeatures } from '../../prompts/systemReminders';
-import {
-  advanceTodoStatus,
-  setSessionTodos,
-  syncTodosToSessionTasks,
-} from '../../agent/todoParser';
 import { decideNextAction, getContextRatio, type LoopState } from '../loopDecision';
 import type { RuntimeContext } from './runtimeContext';
 import type { ToolExecutionEngine } from './toolExecutionEngine';
@@ -56,7 +51,7 @@ import {
 import {
   hasActiveSessionTodos,
   queueRuntimeDiagnostic,
-  todosFromPlan,
+  seedSessionFromPlan,
 } from './conversationRuntimePlanning';
 import {
   bootstrapDesktopDerivedContext,
@@ -67,7 +62,7 @@ import {
 import { isStartupAborted, raceStartupStep, startupStepAbandoned } from './startupAssemblyGuard';
 import { watchFirstModelRequest, noteFirstModelRequestPhase } from './firstModelRequestWatch';
 import { resolveStickyStrictSkillInvocation, resolveNaturalLanguageCreateRoleInvocation, dropDelegatedPromptAliasHit } from './conversationRuntimeStickySkill';
-import { isBackgroundWakeMessage } from './backgroundWakeMessage';
+import { isBackgroundWakeMessage } from './backgroundWakeMessage'; import { resolveRuntimeTelemetryTurnSource } from './telemetryTurnSource';
 import { buildStrictToolsetNotice } from '../../tools/skillBoundaryScope';
 import { extractUserRequest } from '../turnScaffold';
 import { TOOL_ARGS_REPAIR_MAX_ATTEMPTS } from '../../../shared/constants/repair';
@@ -167,6 +162,14 @@ export class ConversationRuntime {
     }
   }
 
+  private resolveHookTurnId(): string | undefined {
+    if (this.ctx.turn.currentTurnId) return this.ctx.turn.currentTurnId;
+    const latestVisibleUser = this.ctx.messages.findLast(
+      (message) => message.role === 'user' && !message.isMeta && message.visibility !== 'rewound',
+    );
+    return latestVisibleUser?.id || undefined;
+  }
+
   async initializeUserHooks(): Promise<void> {
     if (this.flowState.userHooksInitialized) return;
 
@@ -176,23 +179,31 @@ export class ConversationRuntime {
         || process.cwd();
       this.ctx.hookManager = createHookManager({
         workingDirectory: hookWorkingDirectory,
+        workspaceScope: this.ctx.workspaceScope,
         onTrigger: (entry) => {
+          // Delegated/background and meta runs share the sessionId; keep their hook
+          // events out of the foreground chat transcript so they never mix into the
+          // foreground turn's banner.
+          if (this.ctx.auxiliaryRun === true || this.ctx.historyVisibility === 'meta') return;
+          const turnId = this.resolveHookTurnId();
           this.ctx.onEvent({
             type: 'hook_trigger',
             data: {
               ...entry,
               sessionId: this.ctx.sessionId,
-              ...(this.ctx.turn.currentTurnId ? { turnId: this.ctx.turn.currentTurnId } : {}),
+              ...(turnId ? { turnId } : {}),
             },
           });
         },
         onStart: (info) => {
+          if (this.ctx.auxiliaryRun === true || this.ctx.historyVisibility === 'meta') return;
+          const turnId = this.resolveHookTurnId();
           this.ctx.onEvent({
             type: 'hook_started',
             data: {
               ...info,
               sessionId: this.ctx.sessionId,
-              ...(this.ctx.turn.currentTurnId ? { turnId: this.ctx.turn.currentTurnId } : {}),
+              ...(turnId ? { turnId } : {}),
             },
           });
         },
@@ -522,8 +533,8 @@ export class ConversationRuntime {
         // Telemetry: record turn start (only first iteration has the real user prompt)
         // 存的必须是用户原话：这一列会被 sessionManager.backfillUserPromptsFromTelemetry
         // 反向写回用户可见的消息流，存模型面拼装体等于把脚手架直接讲给用户听。
-        // turnSource：带外委托标记在（ADR-072 K1C）→ 该轮遥测记 'delegation'。
-        this.ctx.telemetryAdapter?.onTurnStart(this.ctx.turn.currentTurnId, iterations, iterations === 1 ? (displayPrompt ?? userMessage) : '', iterations > 1 ? userTurnId : undefined, this.ctx.delegationOrigin ? 'delegation' : undefined);
+        // turnSource：显式区分真实用户（'user'）与委托/后台任务/唤醒/元轮，绝不留 NULL 混同。
+        this.ctx.telemetryAdapter?.onTurnStart(this.ctx.turn.currentTurnId, iterations, iterations === 1 ? (displayPrompt ?? userMessage) : '', iterations > 1 ? userTurnId : undefined, resolveRuntimeTelemetryTurnSource(this.ctx, userMessage));
 
         // Debug snapshot: 记录 turn 起始时的 messages 快照，post-inference 直接从 response.usage 取 token
         const turnStartMessageSnapshot = this.ctx.messages.slice();
@@ -542,6 +553,7 @@ export class ConversationRuntime {
         let response: ModelResponse;
         if (verification) {
           response = { type: 'tool_use', toolCalls: [verification], content: '' };
+          this.ctx.goalMode?.recordToolAttempts(response.toolCalls ?? []);
         } else {
           // 1. Call model
           logger.debug('[AgentLoop] Calling inference...');
@@ -651,6 +663,7 @@ export class ConversationRuntime {
         if (forceExecResult.shouldContinue) continue;
         response = forceExecResult.response;
         const wasForceExecuted = forceExecResult.wasForceExecuted;
+        if (wasForceExecuted) this.ctx.goalMode?.recordToolAttempts(response.toolCalls ?? []);
 
         // 2a-2. L3 空输出自动续接（doom loop 防护，带上限）：空文本既不该收尾也不该
         // 静默断流，注入续接提示让模型给出可用回答；连续超限则放行自然退出。
@@ -999,26 +1012,7 @@ export class ConversationRuntime {
             const hasActivePlan = existingPlan && !sessionScopedPlanningService.plan.isComplete();
 
             if (hasActivePlan && existingPlan) {
-              const { todos: seededTodos } = advanceTodoStatus(todosFromPlan(existingPlan));
-              setSessionTodos(this.ctx.sessionId, seededTodos);
-              const taskSync = syncTodosToSessionTasks(this.ctx.sessionId, seededTodos);
-              this.ctx.onEvent({ type: 'todo_update', data: seededTodos });
-              this.ctx.onEvent({
-                type: 'task_update',
-                data: {
-                  tasks: taskSync.tasks,
-                  action: 'sync',
-                  taskIds: [
-                    ...taskSync.created.map((task) => task.id),
-                    ...taskSync.updated.map((task) => task.id),
-                  ],
-                  source: 'planning_bootstrap',
-                },
-              });
-              queueRuntimeDiagnostic(
-                this.ctx,
-                `已从当前计划同步 ${seededTodos.length} 条待办，右侧进度不再回退成工具活动`,
-              );
+              seedSessionFromPlan(this.ctx, existingPlan);
             }
           }
 

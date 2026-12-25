@@ -805,6 +805,7 @@ describe('Loop recovery handler (N-LOOP-DURABLE-K2 刀2-c)', () => {
       expect.stringContaining('第 1 轮'),
       undefined,
       expect.objectContaining({ historyVisibility: 'meta' }),
+      { loopUserPromptLength: '盯构建'.length },
     );
     expect((await repository.get('loop_dispatch'))?.status).toBe('completed');
     expect((await repository.get('loop_dispatch'))?.terminal?.reason).toBe('condition_met');
@@ -843,6 +844,7 @@ describe('Loop recovery handler (N-LOOP-DURABLE-K2 刀2-c)', () => {
       expect.stringContaining('第 2 轮'),
       undefined,
       expect.objectContaining({ historyVisibility: 'meta' }),
+      { loopUserPromptLength: '盯构建'.length },
     );
     recoveredRegistry.clear();
     db.close();

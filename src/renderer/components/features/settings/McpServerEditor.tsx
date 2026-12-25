@@ -7,6 +7,7 @@ import { Server, Terminal, Globe, Code, Plus, Trash2, Eye, EyeOff } from 'lucide
 import { Modal, ModalFooter, Input, Textarea, Badge, Button } from '../../primitives';
 import { useI18n } from '../../../hooks/useI18n';
 import { MCP_SECRET_REF_PREFIX } from '@shared/constants';
+import type { McpAuthMode } from '@shared/contract/mcpCatalog';
 import { isSensitiveMcpCredentialKey } from '@shared/security/mcpSecretKeys';
 
 // ============================================================================
@@ -16,7 +17,7 @@ import { isSensitiveMcpCredentialKey } from '@shared/security/mcpSecretKeys';
 export interface McpServerConfig {
   name: string;
   type: 'stdio' | 'sse' | 'http';
-  auth?: 'oauth';
+  auth?: McpAuthMode;
   // stdio fields
   command?: string;
   args?: string[];

@@ -18,15 +18,26 @@ export interface Toast {
   duration?: number;
   /** 可选动作按钮（如「不再提示」）；点击后 toast 立即关闭 */
   action?: ToastAction;
+  /** 可选去重键：相同 dedupeKey 的新提示会原地替换旧提示并重置计时，避免叠加重复警告 */
+  dedupeKey?: string;
 }
 
 interface ToastStore {
   toasts: Toast[];
-  addToast: (type: ToastType, message: string, duration?: number, action?: ToastAction) => string;
+  addToast: (type: ToastType, message: string, duration?: number, action?: ToastAction, dedupeKey?: string) => string;
   removeToast: (id: string) => void;
 }
 
 let nextId = 0;
+const toastTimers = new Map<string, ReturnType<typeof setTimeout>>();
+
+function clearToastTimer(id: string): void {
+  const timer = toastTimers.get(id);
+  if (timer !== undefined) {
+    clearTimeout(timer);
+    toastTimers.delete(id);
+  }
+}
 
 /**
  * 同一条 finding 重复几十遍的折叠（现象 11 渲染侧收敛）：
@@ -63,37 +74,60 @@ export function dedupeRepeatedListItems(message: string): string {
 
 export const useToastStore = create<ToastStore>((set) => ({
   toasts: [],
-  addToast: (type, message, duration = 4000, action) => {
-    const id = `toast-${++nextId}`;
-    set((state) => ({
-      toasts: [...state.toasts, { id, type, message: dedupeRepeatedListItems(message), duration, action }],
-    }));
+  addToast: (type, message, duration = 4000, action, dedupeKey) => {
+    const normalizedMessage = dedupeRepeatedListItems(message);
+    let resolvedId = `toast-${++nextId}`;
+    set((state) => {
+      if (dedupeKey) {
+        const existingIndex = state.toasts.findIndex((t) => t.dedupeKey === dedupeKey);
+        if (existingIndex >= 0) {
+          const existing = state.toasts[existingIndex];
+          clearToastTimer(existing.id);
+          resolvedId = existing.id;
+          const next = [...state.toasts];
+          next[existingIndex] = { id: resolvedId, type, message: normalizedMessage, duration, action, dedupeKey };
+          return { toasts: next };
+        }
+      }
+      return {
+        toasts: [
+          ...state.toasts,
+          { id: resolvedId, type, message: normalizedMessage, duration, action, ...(dedupeKey ? { dedupeKey } : {}) },
+        ],
+      };
+    });
     // duration <= 0 keeps the toast until the caller removes it.
     if (duration > 0) {
-      setTimeout(() => {
+      const idToRemove = resolvedId;
+      const timer = setTimeout(() => {
+        toastTimers.delete(idToRemove);
         set((state) => ({
-          toasts: state.toasts.filter((t) => t.id !== id),
+          toasts: state.toasts.filter((t) => t.id !== idToRemove),
         }));
       }, duration);
+      toastTimers.set(idToRemove, timer);
     }
-    return id;
+    return resolvedId;
   },
-  removeToast: (id) =>
+  removeToast: (id) => {
+    clearToastTimer(id);
     set((state) => ({
       toasts: state.toasts.filter((t) => t.id !== id),
-    })),
+    }));
+  },
 }));
 
 /** Convenience function for showing toasts (can be called from non-React code) */
 export const toast = {
-  success: (msg: string, duration?: number, action?: ToastAction) =>
-    useToastStore.getState().addToast('success', msg, duration, action),
+  success: (msg: string, duration?: number, action?: ToastAction, dedupeKey?: string) =>
+    useToastStore.getState().addToast('success', msg, duration, action, dedupeKey),
   // action 可选：信任门这类「原地可修」的失败给一个动作按钮，别让用户跑到别处去解决
-  error: (msg: string, action?: ToastAction, duration = 6000) =>
-    useToastStore.getState().addToast('error', msg, duration, action),
-  info: (msg: string, duration?: number) => useToastStore.getState().addToast('info', msg, duration),
-  warning: (msg: string, action?: ToastAction, duration = 5000) =>
-    useToastStore.getState().addToast('warning', msg, duration, action),
+  error: (msg: string, action?: ToastAction, duration = 6000, dedupeKey?: string) =>
+    useToastStore.getState().addToast('error', msg, duration, action, dedupeKey),
+  info: (msg: string, duration?: number, dedupeKey?: string) =>
+    useToastStore.getState().addToast('info', msg, duration, undefined, dedupeKey),
+  warning: (msg: string, action?: ToastAction, duration = 5000, dedupeKey?: string) =>
+    useToastStore.getState().addToast('warning', msg, duration, action, dedupeKey),
   /** Typed entry used by the old uiStore.showToast call shape. Renders here, not in uiStore. */
   show: (type: ToastType, message: string, duration = 5000): string => {
     if (type === 'error') return toast.error(message, undefined, duration);

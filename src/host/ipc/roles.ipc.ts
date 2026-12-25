@@ -18,6 +18,7 @@
 // - action 'restoreDeletedRole' -> 从回收站整份还原（roleId 被重新占用时拒绝且不覆盖）
 // ============================================================================
 
+import { isCronJobLoginWallPaused } from '../../shared/utils/cronLoginWallPause';
 import { createHash } from 'crypto';
 import * as fs from 'fs/promises';
 import * as path from 'path';
@@ -168,6 +169,7 @@ function shortExecutionError(raw: unknown): string | undefined {
 
 function getBoundActionType(action: unknown, roleId: string): RoleBoundCronJob['actionType'] | null {
   if (!isRecord(action) || action.roleId !== roleId) return null;
+  if (action.type === 'demonstration') return action.type;
   if (action.type === 'agent') return 'agent';
   if (action.type === 'role-wake') return 'role_wake';
   return null;
@@ -192,7 +194,7 @@ function handleListBoundCronJobs(roleId: string): RoleBoundCronJob[] {
       LIMIT 1
     )
   `).all() as CronBindingRow[];
-  const nextRuns = new Map(getCronService().listJobs().map((job) => [job.id, job.nextRunAt]));
+  const jobs = new Map(getCronService().listJobs().map((job) => [job.id, job]));
   const bindings: RoleBoundCronJob[] = [];
   for (const row of rows) {
     const actionType = getBoundActionType(parseJsonValue(row.action), roleId);
@@ -205,10 +207,11 @@ function handleListBoundCronJobs(roleId: string): RoleBoundCronJob[] {
       name: row.name,
       schedule,
       enabled: Boolean(row.enabled),
-      ...(nextRuns.get(row.id) !== undefined ? { nextRunAt: nextRuns.get(row.id) } : {}),
+      ...(jobs.get(row.id)?.nextRunAt !== undefined ? { nextRunAt: jobs.get(row.id)?.nextRunAt } : {}),
       ...(typeof row.last_run_at === 'number' ? { lastRunAt: row.last_run_at } : {}),
       ...(lastStatus ? { lastStatus } : {}),
       ...(lastError ? { lastError } : {}),
+      ...(actionType === 'demonstration' && isCronJobLoginWallPaused(jobs.get(row.id)) ? { loginPaused: true } : {}),
       actionType,
     });
   }

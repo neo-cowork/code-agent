@@ -598,7 +598,7 @@ describe('createAgentRouter', () => {
     };
   });
 
-  it('a new /api/run cancels a previous background task awaiting approval without cancelling unrelated work', async () => {
+  it('a plain new /api/run leaves a previous background task awaiting approval running and clickable', async () => {
     const sessionId = 'background-approval-new-message';
     const post = () => fetch(`${baseUrl}/api/run`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
@@ -634,8 +634,16 @@ describe('createAgentRouter', () => {
     const unrelatedCancel = vi.fn();
     const manager = getTaskManager();
     const runs = (manager as unknown as { backgroundRuns: Map<string, unknown> }).backgroundRuns;
+    const owners = (manager as unknown as { backgroundPermissionOwners: Map<string, string> }).backgroundPermissionOwners;
+    owners.set(request.id, 'waiting-task');
     runs.set('waiting-task', { taskId: 'waiting-task', sessionId, status: 'running', orchestrator: {
-      getPendingPermissionRequests: () => island.listPendingRequests(), cancel,
+      getPendingPermissionRequests: () => island.listPendingRequests(),
+      handlePermissionResponse: (
+        id: string,
+        resp: Parameters<typeof island.handlePermissionResponse>[1],
+        updatedArgs?: Record<string, unknown>,
+      ) => island.handlePermissionResponse(id, resp, updatedArgs),
+      cancel,
     } });
     runs.set('unrelated-task', { taskId: 'unrelated-task', sessionId, status: 'running', orchestrator: {
       getPendingPermissionRequests: () => [], cancel: unrelatedCancel,
@@ -644,14 +652,19 @@ describe('createAgentRouter', () => {
       const second = await post();
       expect(second.status).toBe(200);
       await second.text();
-      expect(cancelled).toBe(true);
+      expect(cancelled).toBe(false);
       expect(unrelatedCancel).not.toHaveBeenCalled();
-      await expect(approval).resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
       expect(db.prepare('SELECT status, feedback FROM pending_approvals WHERE id = ?').get(request.id))
-        .toEqual({ status: 'rejected', feedback: 'run cancelled' });
-      expect(events).toContainEqual({ type: 'permission_request', data: { ...request, resolved: true } });
+        .toEqual({ status: 'pending', feedback: null });
+      expect(events).not.toContainEqual({ type: 'permission_request', data: expect.objectContaining({ id: request.id, resolved: true }) });
+      expect(manager.listPendingPermissionRequests().map((item) => item.id)).toContain(request.id);
+      expect(manager.handlePermissionResponse(sessionId, request.id, 'allow')).toBe('delivered');
+      await expect(approval).resolves.toMatchObject({ approved: true, approvalSource: 'user' });
+      expect(db.prepare('SELECT status, feedback FROM pending_approvals WHERE id = ?').get(request.id))
+        .toEqual({ status: 'approved', feedback: null });
     } finally {
       island.drainPendingPermissions();
+      owners.delete(request.id);
       runs.delete('waiting-task'); runs.delete('unrelated-task'); db.close();
     }
   });
@@ -998,6 +1011,64 @@ describe('createAgentRouter', () => {
       expect(lastUserContent()).toContain('<user_request>\n桌面上的问题');
       expect(lastUserContent()).not.toContain(SOURCE_LINE);
     } finally { await disconnectAndStop(controller); }
+  });
+
+  it.each([
+    ['after an emergency stop the next model request says the user stopped it', { origin: 'computer_takeover' }, true],
+    ['after an ordinary Stop the next model request carries no such note', {}, false],
+  ])('%s', async (_label, extra, noted) => {
+    const sessionId = 'session-existing';
+    const stored: Message[] = [];
+    mockDb.addMessage.mockImplementation((_sessionId: string, message: Message) => { stored.push(message); });
+    mockDb.getRecentMessages.mockImplementation(() => [...stored]);
+    const persistUser = vi.fn(async (_sessionId: string, message: Message) => { stored.push(message); });
+    await closeServer();
+    await startAgentApi({ tryGetSessionManager: async () => ({ addMessageToSession: persistUser }) });
+    const controllers: AbortController[] = [];
+    const send = async (prompt: string) => {
+      mockCreateAgentLoop.mockClear();
+      const controller = new AbortController();
+      controllers.push(controller);
+      const response = await fetch(`${baseUrl}/api/run`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ prompt, sessionId }), signal: controller.signal,
+      });
+      expect(response.ok).toBe(true);
+      await vi.waitFor(() => expect(mockCreateAgentLoop).toHaveBeenCalled());
+      const messages = mockCreateAgentLoop.mock.calls.at(-1)![2] as Message[];
+      return String(messages.at(-1)!.content);
+    };
+    try {
+      expect(await send('Click through my report')).not.toContain('<computer_use_stopped>');
+      const stopped = await fetch(`${baseUrl}/api/cancel`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId, ...extra }),
+      });
+      expect(await stopped.json()).toMatchObject({ message: 'Cancelled', sessionId });
+      // A stop that waited for the connection can arrive again after the run is gone.
+      await fetch(`${baseUrl}/api/cancel`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId, ...extra }),
+      });
+      expect(stored.filter((message) => message.metadata?.computerUseStopped)).toHaveLength(noted ? 1 : 0);
+
+      const next = await send('What happened just now?');
+      expect(next).toContain('What happened just now?');
+      if (noted) {
+        expect(next.split('<computer_use_stopped>')).toHaveLength(2);
+        expect(next).toContain('The user stopped you while you were operating their computer');
+        expect(next).toContain('Do not retry it and do not continue operating the computer on your own.');
+        expect(next).toContain('ask what they want to do next');
+      } else {
+        expect(next).not.toContain('<computer_use_stopped>');
+      }
+    } finally {
+      await fetch(`${baseUrl}/api/cancel`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId }),
+      });
+      controllers.forEach((controller) => controller.abort());
+      mockDb.addMessage.mockReset();
+    }
   });
 
   // 爸 2026-09-16 真机：回复早已显示，手机执行条还挂 3 秒——agent_complete 排在执行后的云端同步之后，

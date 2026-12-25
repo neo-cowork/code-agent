@@ -1,3 +1,4 @@
+import { reconcileFinalOutputs } from './requestedOutputs';
 import { continueList } from '../../../shared/utils/continuedList';
 import { getHostTurnProgress } from '../../../shared/i18n/hostTurnProgress';
 import { peekEnvBlockedNote, envBlockedCancelledClosures } from './envBlockedTurn';
@@ -27,8 +28,8 @@ import type { ContextAssembly } from './contextAssembly';
 import type { RunFinalizer } from './runFinalizer';
 import type { ToolExecutionEngine } from './toolExecutionEngine';
 import { generateMessageId } from '../../../shared/utils/id';
-import { getAttachmentId } from '../../../shared/utils/messageAttachments';
-import { hasDesktopAppshotBlock } from '../../../shared/contract/appshot';
+import { hasAppshot, prepareDesktopClose } from './desktopSettlement';
+import { guideDesktopObservation } from '../../task/desktopVerification';
 import { getSessionManager } from '../../services';
 import { extractArtifacts } from '../artifactExtractor';
 import { applyDeclareDeliverablesOutcome, recordDeclareDeliverables } from './declareDeliverablesGate';
@@ -443,22 +444,15 @@ export class MessageProcessor {
       }
     }
 
-    const strippedRawContent = this.contextAssembly.stripInternalFormatMimicry(response.content || '');
+    const desktop = prepareDesktopClose(this.ctx, response.content || '');
+    const strippedRawContent = this.contextAssembly.stripInternalFormatMimicry(desktop.content);
     const handoffTail = extractHandoffProposalTail(strippedRawContent);
     const roleOpenStrip = stripRoleOpenLinkTail(handoffTail.cleanedContent, collectProposedRoleIds(this.ctx.messages));
     const strippedContent = roleOpenStrip.content;
     if (roleOpenStrip.removedLine) logger.info('[RoleOpenLinkStrip] dropped stray open-link tail line', { roleId: roleOpenStrip.roleId, length: roleOpenStrip.removedLine.length, sessionId: this.ctx.sessionId });
     const latestUserMessage = [...this.ctx.messages].reverse()
       .find((message) => message.role === 'user' && message.visibility !== 'rewound');
-    const latestUserContent = latestUserMessage?.content;
-    const hasAppshotEvidence =
-      (typeof latestUserContent === 'string' && hasDesktopAppshotBlock(latestUserContent)) ||
-      // 缺 id 的历史附件（持久化/回放脏数据，后台槽会继承主会话历史）必须走
-      // getAttachmentId 兜底——裸 `attachment.id.startsWith` 曾让一条脏附件炸穿
-      // 整轮纯文本收尾（2026-08-07 converter.ts 同型事故；realrun20 07/08 占位
-      // 子代理 `reading 'startsWith'` 失败的落点就是这里）。
-      latestUserMessage?.attachments?.some((attachment) => getAttachmentId(attachment).startsWith('appshot-')) ||
-      false;
+    const hasAppshotEvidence = hasAppshot(latestUserMessage);
     // 后台任务按执行记录核对，所有动作都管；按桌面词判的那道只留给其他 run：它加在最前面的提示会把
     // 结局标记挤出第一行。退回一次后仍没动手的，由 backgroundRunOutcome 在交付时标明。
     const taskMessages = this.ctx.auxiliaryRun ? messagesOfCurrentTask(this.ctx.messages) : undefined;
@@ -478,12 +472,13 @@ export class MessageProcessor {
       iterations,
       hasDesktopEvidence: hasAppshotEvidence,
     });
-    if (desktopClaimGate.action === 'retry') {
-      logger.warn('[DesktopActionClaimGate] retrying text response without desktop tool evidence', {
-        reason: desktopClaimGate.reason,
+    const desktopReminder = desktop.reminder ?? desktopClaimGate.repairPrompt;
+    if (desktopReminder) {
+      logger.warn('[DesktopActionClaimGate] retrying text response for missing desktop evidence', {
+        reason: desktopClaimGate.reason ?? 'missing_window_observation',
         sessionId: this.ctx.sessionId,
       });
-      this.contextAssembly.injectSystemMessage(desktopClaimGate.repairPrompt, 'desktop-claim-guard');
+      this.contextAssembly.injectSystemMessage(desktopReminder, 'desktop-claim-guard');
       return 'continue';
     }
 
@@ -534,13 +529,13 @@ export class MessageProcessor {
     // 且文档类正文无残留占位符（N-ARTIFACT-PLACEHOLDER-GATE）；缺漏有界补一轮，仍缺在 final 如实说明。
     // artifact 槽透传核对结果（PR#2079 Round 2 Nit）：闸在落定结论上写入，turnOutcomeStamp
     // 收尾复用同一份结论，不把 office 交付物重新解析一遍；repair/forced-final 不写。
-    let deliverableCheckedContent = gated.content;
+    let deliverableCheckedContent = gated.content; let hostReplaced: true | undefined;
     let deliverableExhaustion: ReturnType<typeof resolveDeliverableContentExhaustion>;
     let replyFileArtifacts: ToolArtifact[] | undefined;
     if (!isForcedFinalTextPass) {
       const gate = await applyDeliverableCloseGates({
         workingDirectory: this.ctx.workingDirectory, messages: this.ctx.messages,
-        declaredDeliverables: this.ctx.artifact?.declaredDeliverables, finalText: gated.content,
+        declaredDeliverables: this.ctx.artifact?.declaredDeliverables, requestedOutputs: this.ctx.requestedOutputs, finalText: gated.content,
         diskRepairsUsed: this.guardState.deliverableRepairCount, visualRepairsUsed: this.guardState.artifactRenderRepairCount,
         nudgeManager: this.ctx.nudgeManager, artifact: this.ctx.artifact, abortSignal: this.ctx.control.runAbortController?.signal,
       });
@@ -558,18 +553,19 @@ export class MessageProcessor {
       replyFileArtifacts = await collectReplyFileArtifacts({
         messages: this.ctx.messages, workingDirectory: this.ctx.workingDirectory,
         finalText: gate.exhaustedContentFindings ? gated.content : gate.content,
-        excludedPaths: gate.exhaustedContentFindings?.map(item => item.claim.resolved),
+        excludedPaths: gate.exhaustedContentFindings?.map(item => item.claim.resolved), requestedOutputs: this.ctx.requestedOutputs,
       });
       deliverableExhaustion = resolveDeliverableContentExhaustion(gate.exhaustedContentFindings, {
         originalContent: gated.content, otherMissing: gate.otherMissing, replyFileArtifacts, workingDirectory: this.ctx.workingDirectory,
       });
-      deliverableCheckedContent = deliverableExhaustion?.content ?? gate.content;
+      deliverableCheckedContent = deliverableExhaustion?.content ?? gate.content; hostReplaced = gate.replaced;
     }
 
     const merged = !deliverableExhaustion && this.ctx.stoppedListPrefix && iterations === 1 && !response.contentParts?.some(part => part.type !== 'text')
       ? continueList(this.ctx.stoppedListPrefix, deliverableCheckedContent, 'final') : deliverableCheckedContent;
     const assistantMessage = this.buildAssistantMessageFromResponse(response, merged);
     if (replyFileArtifacts || deliverableExhaustion) assistantMessage.metadata = { ...assistantMessage.metadata, ...(replyFileArtifacts ? { replyFileArtifacts } : {}), ...(deliverableExhaustion ? { taskOutcome: deliverableExhaustion.taskOutcome } : {}) };
+    desktop.settle(assistantMessage, strippedContent, hostReplaced ? null : gated.content);
     const finalContent = assistantMessage.content;
     const replacement = limitHandoffReplacement(this.ctx, finalContent)
       ?? (isForcedFinalTextPass && !finalContent.trim() ? buildForcedFinalAssistantContent(this.ctx.control.forceFinalResponseReason ?? '', this.ctx) : undefined);
@@ -599,7 +595,7 @@ export class MessageProcessor {
       return 'break';
     }
 
-    // Artifact extraction
+    await reconcileFinalOutputs(this.ctx, assistantMessage);
     const artifacts = extractArtifacts(assistantMessage.content);
     if (artifacts.length > 0) assistantMessage.artifacts = artifacts;
 
@@ -825,7 +821,7 @@ export class MessageProcessor {
     if (this.ctx.control.isCancelled || this.ctx.control.isInterrupted || this.ctx.control.runAbortController?.signal.aborted) {
       logger.info('[AgentLoop] Run stop detected after tool execution; persisting cancelled tool-call closures');
       if (peekEnvBlockedNote(this.ctx.runId) && toolResults.length) {
-        const historyResults = sanitizeToolResultsForHistoryWithCalls(toolResults, toolCalls);
+        const historyResults = sanitizeToolResultsForHistoryWithCalls(toolResults, toolCalls, this.ctx.sessionId);
         await this.contextAssembly.addAndPersistMessage({
           id: `${assistantMessage.id}:env-blocked-results`, role: 'tool', timestamp: Date.now(),
           content: serializeToolResultsForModel(historyResults), toolResults: historyResults,
@@ -875,7 +871,7 @@ export class MessageProcessor {
     });
 
     const sanitizedResults = withCaptureGuidance(
-      sanitizeToolResultsForHistoryWithCalls(toolResults, toolCalls), toolCalls, this.ctx.messages, this.ctx.sessionId, this.ctx.workingDirectory,
+      sanitizeToolResultsForHistoryWithCalls(toolResults, toolCalls, this.ctx.sessionId), toolCalls, this.ctx.messages, this.ctx.sessionId, this.ctx.workingDirectory,
     );
     const artifactRepairResults = this.ctx.artifact.repairGuard
       ? sanitizedResults.map((result: ToolResult) => {
@@ -900,20 +896,19 @@ export class MessageProcessor {
         })
       : sanitizedResults;
 
-    // 工具结果原样落库：新鲜 observation 是模型下一轮推理的直接依据，
-    // 不得在零上下文压力时预先截断（此前 compressToolResult 300→200 token 的
-    // eager 压缩会把 image_analyze 等大结果砍成 "[truncated]" 存根且无落盘引用，
-    // 模型看不到完整结果 → 重复调用 + 自述"被截断"）。
+    // 不提前截断观察结果，否则模型会因信息不全重复调用。
     // 超大文本结果统一由管线的窗口派生 L1 toolResultBudget（+ GAP-009 落盘提示）
     // 在 API view 投影时处理；bash/MCP 在工具层已有 30K/50K 字符上限。
     const toolMessage: Message = {
       id: this.contextAssembly.generateId(),
       role: 'tool',
-      content: serializeToolResultsForModel(artifactRepairResults),
+      content: '',
       timestamp: Date.now(),
       toolResults: artifactRepairResults,
       ...(isTerminalWakeNoop ? { isMeta: true } : {}),
     };
+    guideDesktopObservation(this.ctx.messages, toolMessage);
+    toolMessage.content = serializeToolResultsForModel(artifactRepairResults);
     await this.contextAssembly.addAndPersistMessage(toolMessage);
     this.applyDeferredSkillActivations(toolResults);
 

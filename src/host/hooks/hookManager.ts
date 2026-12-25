@@ -3,6 +3,7 @@
 // ============================================================================
 
 import type { Message } from '../../shared/contract';
+import type { WorkspaceScope } from '../../shared/contract/project';
 import type { HookActivitySource, HookActivityType, HookFailure } from '../../shared/contract/agent';
 import type {
   HookEvent,
@@ -38,6 +39,7 @@ import {
   executeHooks as runHooks,
   type HookTriggerResult as EngineHookTriggerResult,
 } from './hookExecutionEngine';
+import { getCurrentHookIsolation, isHookAllowedInCurrentContext } from './hookIsolation';
 import { maskSensitiveData } from '../security/sensitiveDetector';
 import { createLogger } from '../services/infra/logger';
 
@@ -52,6 +54,8 @@ const logger = createLogger('HookManager');
 export interface HookManagerConfig {
   /** Working directory for loading configs */
   workingDirectory: string;
+  /** Multi-source WorkspaceScope for scanning trusted additional roots (e.g., AGENTS.md) */
+  workspaceScope?: WorkspaceScope;
   /** Merge strategy for hooks from multiple sources */
   mergeStrategy?: MergeStrategy;
   /** AI completion function for prompt hooks */
@@ -392,6 +396,7 @@ export class HookManager {
       sessionId,
       timestamp: Date.now(),
       workingDirectory: this.config.workingDirectory,
+      workspaceScope: this.config.workspaceScope,
     };
 
     // 执行用户配置的钩子
@@ -401,6 +406,7 @@ export class HookManager {
     const builtinContext: BuiltinHookContext = {
       sessionId,
       workingDirectory: this.config.workingDirectory,
+      workspaceScope: this.config.workspaceScope,
     };
 
     const builtinResults = await getBuiltinHookExecutor().executeForEvent(
@@ -814,6 +820,18 @@ export class HookManager {
       return this.createAllowResult();
     }
 
+    if (!isHookAllowedInCurrentContext(event)) {
+      const isolation = getCurrentHookIsolation();
+      logger.debug('Tool hook event suppressed by isolation context', {
+        event,
+        toolName,
+        mode: isolation.mode,
+        reason: isolation.reason,
+        sessionId: isolation.sessionId ?? context.sessionId,
+      });
+      return this.createAllowResult();
+    }
+
     const matchingHooks = getHooksForTool(this.hooks, event, toolName);
     const metadata = { ...summarizeHookActivity(matchingHooks), toolName };
     this.emitHookStart(event, metadata);
@@ -830,6 +848,17 @@ export class HookManager {
     context: AnyHookContext
   ): Promise<HookTriggerResult> {
     if (!this.config.enabled || !this.initialized) {
+      return this.createAllowResult();
+    }
+
+    if (!isHookAllowedInCurrentContext(event)) {
+      const isolation = getCurrentHookIsolation();
+      logger.debug('Hook event suppressed by isolation context', {
+        event,
+        mode: isolation.mode,
+        reason: isolation.reason,
+        sessionId: isolation.sessionId ?? context.sessionId,
+      });
       return this.createAllowResult();
     }
 

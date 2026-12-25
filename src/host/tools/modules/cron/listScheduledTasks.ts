@@ -57,6 +57,7 @@ export const listScheduledTasksModule: ToolModule<Record<string, unknown>, strin
               enabled: job.enabled && !loginWall,
               ...(loginWall ? { pausedUntilSignIn: loginWall.siteOrigin } : {}),
               ...(job.enabled && !loginWall && job.mailSourceIssue === 'not-authorized' ? { mailAccessLost: true } : {}),
+              ...(job.enabled && !loginWall && job.mailSourceIssue === 'authorization-pending' ? { mailAccessPending: true } : {}),
               schedule: formatCronScheduleLabel(job.schedule, language),
               nextRunAt,
               nextRunLocal: nextRunAt == null ? null : new Date(nextRunAt).toString(),

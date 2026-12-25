@@ -33,6 +33,9 @@ export interface AgentTeamCheckpointNode {
   result?: AgentTaskResult;
   error?: string;
   worktreeRef?: string;
+  worktreeBranch?: string;
+  parentWorktreePath?: string;
+  worktreeBaseCommit?: string;
   artifactRefs: string[];
   definition?: AgentTask;
   received?: number;
@@ -70,6 +73,7 @@ type ResumeContext = Pick<SubagentExecutionContext,
 export interface AgentTeamCheckpointState {
   resume?: ResumeContext;
   revisions?: string[];
+  brief?: { taskId: string; itemId: string };
   schemaVersion: typeof AGENT_TEAM_CHECKPOINT_SCHEMA_VERSION;
   kind: 'agent_team';
   teamId: string;
@@ -105,11 +109,14 @@ export type TeamReview = {
 };
 
 export type TeamHandoff =
-  | { kind: 'assign' | 'submit' | 'block' | 'cancel'; taskId: string; revision?: number }
+  | { kind: 'assign' | 'submit' | 'block' | 'cancel'; taskId: string; revision?: number; correction?: boolean }
   | { kind: 'revise'; revision: number; audience: string[] }
+  | { kind: 'checked'; reviewerId: string; taskId: string; round: number }
   | TeamReview;
 
 export interface AgentTeamDurableController {
+  recordBrief?(itemId: string): Promise<void>;
+  prepareCorrection?(reviewerId: string, now?: number): Promise<AgentTask[]>;
   recordReview?(review: TeamReview, now?: number): Promise<void>;
   readonly scope: SwarmRunScope;
   readonly ownerEpoch: number;
@@ -120,7 +127,13 @@ export interface AgentTeamDurableController {
   markApprovalWaiting(approvalId: string, now?: number): Promise<void>;
   resolveApproval(approvalId: string, status: 'approved' | 'rejected' | 'cancelled', now?: number): Promise<void>;
   markNodeDispatched(task: AgentTask, now?: number): Promise<void>;
-  markNodeWorktree(taskId: string, worktreeRef: string, now?: number): Promise<void>;
+  markNodeWorktree(
+    taskId: string,
+    worktreeRef: string,
+    now?: number,
+    meta?: { worktreeBranch?: string; parentWorktreePath?: string; baseCommit?: string },
+  ): Promise<void>;
+  prepareMemberResume?(taskId: string, followUpMessage: string, now?: number): Promise<void>;
   markNodeTerminal(task: AgentTask, result: AgentTaskResult, now?: number): Promise<void>;
   revise?(id: string, body: string, now?: number): Promise<AgentTeamMailboxMessage[]>;
   enqueueMessage(agentId: string, body: string, from?: string, type?: string, now?: number, origin?: AgentTeamMailboxMessage['origin']): Promise<AgentTeamMailboxMessage>;

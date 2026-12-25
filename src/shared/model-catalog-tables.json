@@ -1,5 +1,5 @@
 {
-  "updated": "2026-12-20",
+  "updated": "2026-12-24",
   "source": "https://models.dev/api.json",
   "defaults": {
     "openai": "gpt-6.2-sol",
@@ -258,7 +258,7 @@
     "gemini-4-hydrogen": 65536,
     "gemini-helium": 65536,
     "gemini-4-neon": 65536,
-    "gemini-4-carbon": 32768,
+    "gemini-4-carbon": 65536,
     "gemini-3.8-flash": 65536,
     "gemini-3.5-flash-lite": 65536,
     "gemini-3.1-pro-preview": 65536,
@@ -856,13 +856,13 @@
       "cacheWrite": 0.083333
     },
     "deepseek/deepseek-v4.1-flash": {
-      "input": 0.05,
-      "output": 0.48,
-      "cacheRead": 0.018
+      "input": 0.13,
+      "output": 0.59,
+      "cacheRead": 0.002
     },
     "deepseek/deepseek-v4-pro": {
-      "input": 0.881228,
-      "output": 1.5082,
+      "input": 0.87894,
+      "output": 1.5146,
       "cacheRead": 0.2
     },
     "sonar-pro": {

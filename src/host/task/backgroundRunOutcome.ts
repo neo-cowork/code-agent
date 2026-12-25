@@ -121,12 +121,21 @@ function resolveSensitiveStepReport(messages: readonly Message[], locale: Sessio
   };
 }
 
+/** A partial report whose reason only names a step the user has already completed leaves nothing unfinished. */
+export function leavesOnlyHandedBackSteps(
+  messages: readonly Message[],
+  outcome: TaskOutcome | undefined,
+  handback = resolveSensitiveStepReport(messages, 'en'),
+): boolean {
+  return Boolean(handback?.canSettleAsCompleted && outcome?.status === 'partial' && outcome.reason && handback.isSensitive(outcome.reason));
+}
+
 type BackgroundRunTerminal = (
   | { type: 'task_cancelled'; data: { detail: string; conclusion?: string } }
   | { type: 'task_waiting_for_user'; data: { detail: string; serviceKey: string } }
   | { type: 'task_error'; data: { error: string; rawDetail?: string; outcome?: TaskOutcome; verdict?: SessionTaskDeliveryFailure } }
   | { type: 'task_completed'; data: { conclusion?: string; outcome?: TaskOutcome } }
-) & { data: { sensitiveStepReport?: string } };
+) & { data: { sensitiveStepReport?: string; desktopVerification?: 'unverified' } };
 
 function hasActiveAutomationPromptFailure(messages: readonly Message[]): boolean {
   const callsById = new Map<string, string>();
@@ -246,8 +255,7 @@ export function resolveBackgroundRunTerminal(input: {
   // independently unfinished work ahead of any correction to the child verdict.
   const outcome: TaskOutcome | undefined = handback
     ? { status: parsed.remainingWork || !handback.onlyCompletedHandbacks ? 'partial'
-      : !deliveryFailure && handback.canSettleAsCompleted && parsed.outcome?.status === 'partial'
-        && parsed.outcome.reason && handback.isSensitive(parsed.outcome.reason) ? 'done'
+      : !deliveryFailure && leavesOnlyHandedBackSteps(messages, parsed.outcome, handback) ? 'done'
         : parsed.outcome?.status ?? (deliveryFailure ? 'failed' : 'done') }
     : parsed.outcome;
   // 助手有时把写给用户的说明全塞进结局标记，正文留空：标记一剥就成了「没有留下最终结果」。
@@ -280,7 +288,9 @@ export function resolveBackgroundRunTerminal(input: {
     const account = text || markerNote || outcome?.reason;
     const conclusion = !handback && account && input.artifactCount === 0 && claimsDoneWithoutAction(messages, input.finalText)
       ? `${SESSION_TASK_UNVERIFIED_REPORT_LEAD[locale]}\n\n${account}` : account;
-    return { type: 'task_completed', data: { ...reportField, conclusion: conclusion || undefined, ...(outcome ? { outcome } : {}) } };
+    return { type: 'task_completed', data: { ...reportField,
+      ...(sharedConclusion.desktopVerification ? { desktopVerification: sharedConclusion.desktopVerification } : {}),
+      conclusion: conclusion || undefined, ...(outcome ? { outcome } : {}) } };
   }
   const verdict = sessionTaskDeliveryFailureCode(deliveryFailure);
   const verdictSentence = verdict === 'mail_send_blocked' ? describeMailSendBlocked(messages, locale)
@@ -306,6 +316,8 @@ export function resolveBackgroundRunTerminal(input: {
       data: {
         // 宿主有更具体的白话判决时沿用它；助手自报 done 的 reason 绝不放进「没做完」句。
         ...reportField,
+        // Unfinished work elsewhere does not confirm the desktop change.
+        ...(sharedConclusion.desktopVerification ? { desktopVerification: sharedConclusion.desktopVerification } : {}),
         error: withAutomationPromptTimeoutHint(baseError, locale, hasActiveAutomationPromptFailure(messages)),
         ...(rawDetail ? { rawDetail } : {}),
         ...(outcome ? { outcome } : {}),

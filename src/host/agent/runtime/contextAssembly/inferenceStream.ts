@@ -53,6 +53,25 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
   const unattendedRun = ctx.runtime.unattendedTurn === true || ctx.runtime.budgetScope === 'unattended' || Boolean(ctx.runtime.goalMode);
   const streamReconnectMax = unattendedRun ? (ctx.inferenceRecovery.consecutiveStreamBreakRounds >= UNATTENDED_STREAM_BREAK_CIRCUIT ? 0 : UNATTENDED_STREAM_RECONNECT_MAX) : undefined;
   let streamBrokeThisRound = false;
+  // 追踪本轮流式阶段已通过 stream_tool_call_start 推给前端的工具调用，
+  // 断流或流报错时补发失败态 tool_call_end，避免前端长期停留在“正在写入”（NEO-082）。
+  const activeStreamedToolCalls = new Map<string, string>();
+  const closePendingStreamedToolCalls = (errorMessage: string): void => {
+    if (activeStreamedToolCalls.size === 0) return;
+    for (const [toolCallId] of activeStreamedToolCalls) {
+      ctx.runtime.onEvent({
+        type: 'tool_call_end',
+        data: {
+          toolCallId,
+          success: false,
+          output: '',
+          error: errorMessage,
+          duration: 0,
+        },
+      });
+    }
+    activeStreamedToolCalls.clear();
+  };
   const streamCallback: StreamCallback = async (chunk) => {
     if (inferenceAbortController.signal.aborted || ctx.runtime.control.isCancelled) return;
     // Never buffer model prose, reasoning or tool previews for a host-owned reply.
@@ -74,7 +93,7 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
       const latestUserMessage = [...modelMessages].reverse().find((message) => message.role === 'user');
       commandCenterPreannounce = emitCommandCenterToolStart({
         toolName: chunk.toolCall?.name,
-        locale: getConfigService().getSettings().ui.language,
+        locale: getConfigService().getSettings().ui?.language ?? 'zh',
         commandCenterEnabled: ctx.runtime.allowedToolNames?.includes('delegate_task') === true,
         streamedContent: ctx.runtime.turn.lastStreamedContent,
         existingPreannounce: commandCenterPreannounce, messages: ctx.runtime.messages,
@@ -82,15 +101,19 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
         emitPreview: (preview) => {
           if (ctx.runtime.turn.noteSubmissionCommandCenterPreannounce(preview)) emitAssistantMessageDelta(ctx, 'content', preview);
         },
-        emitToolStart: () => ctx.runtime.onEvent({
-          type: 'stream_tool_call_start',
-          data: {
-            index: chunk.toolCall?.index,
-            id: chunk.toolCall?.id,
-            name: chunk.toolCall?.name,
-            turnId: ctx.runtime.turn.currentTurnId,
-          },
-        }),
+        emitToolStart: () => {
+          const toolCallId = chunk.toolCall?.id || `pending_${chunk.toolCall?.index ?? 0}`;
+          activeStreamedToolCalls.set(toolCallId, chunk.toolCall?.name || '');
+          ctx.runtime.onEvent({
+            type: 'stream_tool_call_start',
+            data: {
+              index: chunk.toolCall?.index,
+              id: chunk.toolCall?.id,
+              name: chunk.toolCall?.name,
+              turnId: ctx.runtime.turn.currentTurnId,
+            },
+          });
+        },
       });
     } else if (chunk.type === 'tool_call_delta') {
       noteStreamProgress(ctx.runtime.sessionId);
@@ -128,6 +151,7 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
     } else if (chunk.type === 'stream_break') {
       // ADR-068 刀 3 B2：adapter 决定断流重发（续答属新一次生成）。先保 partial 再收
       // 续写 delta，续答另起一段不 append 拼缝（D2）。UI 信号是刀 4，这里只落库。
+      closePendingStreamedToolCalls(chunk.error || 'stream interrupted');
       closeWakeSegment(true);
       await persistStreamedPartialBeforeResend(ctx, STREAM_BREAK_SEGMENT_MARKER, `断流续接：${chunk.error ?? 'unknown'}`);
     } else if (chunk.type === 'reconnecting') {
@@ -151,6 +175,7 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
       // ADR-068 as-built 备注 1 收编：streamCallback 原本没有 error 分支，流中断对日志
       // 不可见。renderer 呈现仍是刀 4；这里先让中断在日志层可见（带 provider 摘要的
       // 用户向文案 + errorCode）。
+      closePendingStreamedToolCalls(chunk.error || 'stream error');
       logger.warn('[AgentLoop] 流式中断（streamCallback error 分支）:', chunk.error ?? 'unknown', chunk.errorCode ?? '');
     }
   };
@@ -159,6 +184,7 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
   return {
     streamCallback,
     streamReconnectMax,
+    unattendedRun,
     // Persist the renderer-visible bytes with their deltaSeq watermark, not the raw provider accumulator.
     get onSnapshot() {
       if (holdContent || hostReply || !ctx.runtime.runId) return undefined;
@@ -168,6 +194,13 @@ export function createInferenceStream(ctx: ContextAssemblyCtx, modelMessages: Mo
     },
     settle(roundSucceeded: boolean) {
       capture?.dispose();
+      // Stop already settles these previews through turn cancellation; a failed
+      // tool result would override that outcome in the renderer.
+      if (roundSucceeded || ctx.runtime.control.cancelReason === 'user') {
+        activeStreamedToolCalls.clear();
+      } else {
+        closePendingStreamedToolCalls('stream interrupted');
+      }
       if (!roundSucceeded) {
         closeWakeSegment(false);
         narrationHold.settle(false);

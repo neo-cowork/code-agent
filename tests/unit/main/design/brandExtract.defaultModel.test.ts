@@ -3,6 +3,7 @@ import { DEFAULT_MODELS, DEFAULT_PROVIDER, MODEL_MAX_TOKENS } from '../../../../
 
 const h = vi.hoisted(() => ({
   getVisionPreflightCandidates: vi.fn((_seed: unknown) => [] as unknown[]),
+  inference: vi.fn().mockResolvedValue({ content: '{}' }),
   settings: {
     models: {
       default: '' as string,
@@ -16,9 +17,7 @@ vi.mock('../../../../src/host/model/modelRouter', () => ({
     getVisionPreflightCandidates(seed: unknown) {
       return h.getVisionPreflightCandidates(seed);
     }
-    inference() {
-      return Promise.resolve({ content: '' });
-    }
+    inference = h.inference;
   },
 }));
 
@@ -48,6 +47,12 @@ describe('brandExtract vision seed', () => {
     vi.stubGlobal('fetch', vi.fn(async () => {
       throw new Error('network blocked');
     }));
+  });
+
+  it.each([[16384, 8192], [4096, 4096]])('brand extraction caps vision output for maxTokens=%i', async (maxTokens, expected) => {
+    h.getVisionPreflightCandidates.mockReturnValue([{ provider: 'openai', model: 'vision-model', maxTokens }]);
+    await extractBrandFromImage({ dataUrl });
+    expect(h.inference.mock.calls.at(-1)?.[2].maxTokens).toBe(expected);
   });
 
   it('seeds candidates from the configured user provider and model', async () => {

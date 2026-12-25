@@ -840,14 +840,16 @@ export function createAgentLoop(
     agentId: config.agentOverride?.id ?? 'default',
     agentName: config.agentOverride?.name ?? 'default',
     requestedAgentId: config.requestedAgentId,
-    // 会话记忆档透传：AgentLoop ctx 据此关读（注入跳过 + 上面并入的记忆工具 denylist）
+    // 会话记忆档与空间策略透传：AgentLoop ctx 据此关读（注入跳过 + 上面并入的记忆工具 denylist）
     // 也关写（persistLongTermMemory 强制 false）
-    memoryMode: config.memoryMode,
+    memoryMode: config.projectMemoryPolicy === 'isolated' ? 'off' : config.memoryMode,
+    projectMemoryPolicy: config.projectMemoryPolicy,
+    suppressedMemoryEntryIds: config.suppressedMemoryEntryIds,
     deniedToolNames: Array.from(new Set([
       ...(config.taskManagerToolsEnabled ? [] : CLI_TASK_MANAGER_TOOL_DENYLIST),
-      // memoryMode='off' 时记忆/历史类工具同样收出工具面（与桌面 orchestrator 的
+      // memoryMode='off' 或空间策略 isolated 时记忆/历史类工具同样收出工具面（与桌面 orchestrator 的
       // assembleTurnDenylist 同源；这条公共路径不经 orchestrator）
-      ...(config.memoryMode === 'off' ? MEMORY_OFF_DENYLIST : []),
+      ...((config.memoryMode === 'off' || config.projectMemoryPolicy === 'isolated') ? MEMORY_OFF_DENYLIST : []),
       ...(config.deniedToolNames ?? []),
       ...(config.agentOverride?.deniedToolNames ?? []),
     ])),

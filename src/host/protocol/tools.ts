@@ -100,6 +100,124 @@ export interface ToolDescriptionContext extends SharedToolDescriptionContext {
   readonly model?: string;
 }
 
+export type ProgramRange = readonly [number, number];
+
+/** What a program receives in place of display text. The host issues every field. */
+export interface ProgramPage {
+  readonly ok: true;
+  readonly data: unknown;
+  readonly coverage: {
+    readonly scopeId: string;
+    readonly snapshot: string;
+    /** About the whole source: `truncated` ended early, `unknown` cannot be vouched for. */
+    readonly state: 'complete' | 'more' | 'truncated' | 'unknown';
+    readonly next?: string;
+    readonly coveredRanges: readonly ProgramRange[];
+    readonly observed: number;
+    readonly expected?: number;
+  };
+  readonly sourceRefs: readonly string[];
+}
+
+export interface ProgramFailure {
+  readonly ok: false;
+  readonly code: string;
+  readonly retryable: boolean;
+  readonly execution: 'not_started' | 'completed' | 'unknown';
+}
+
+/** Facts a handler reports with its data. Paths stay in the host ledger. */
+export type ProgramSource = {
+  readonly snapshot: string;
+  /** Rows or entries on this page, then everything this cursor chain returned. */
+  readonly ranges: readonly ProgramRange[];
+  readonly covered: readonly ProgramRange[];
+  /** Known only once the end of the source was reached. */
+  readonly total?: number;
+  readonly next?: string;
+  /** Reasons the source cannot be called complete even when every range is covered. */
+  readonly flaws?: readonly string[];
+} & ({ readonly file: string } | { readonly targets: readonly string[] });
+
+/** Present only while a program's child call runs. Direct calls never see it. */
+export interface ProgramPort {
+  readonly id: string;
+  /** Whether a path, once its links are followed, stays in this program's workspace. */
+  allows(target: string): boolean;
+  /** Reports the file and version a handler opened, whether or not a page follows. */
+  opened(file: string, snapshot: string): void;
+  page(data: unknown, source: ProgramSource): ProgramPage;
+}
+
+/** Host-only planning declaration. Ordinary schemas grant no programmatic access. */
+export interface ProgrammaticDeclaration extends ToolSchema {
+  readonly children: readonly {
+    readonly schema: ToolSchema;
+    readonly version: number;
+    readonly scope: 'workspace';
+    readonly effect: 'read';
+    readonly signature: string;
+  }[];
+}
+
+/** One run's program budget. Every program in the run spends it together. */
+export interface ProgramBudget {
+  run(program: {
+    readonly code: string;
+    readonly parentId: string;
+    readonly depth: number;
+    readonly signal: AbortSignal;
+    readonly deadlineAt: number;
+    readonly timeoutMs?: number;
+    readonly names: readonly string[];
+    /** A host-owned page boundary. The program can never select or configure it. */
+    readonly read: (name: string, args: Record<string, unknown>, signal: AbortSignal) => Promise<unknown>;
+  }): Promise<ProgramOutcome>;
+}
+
+export type ProgramOutcome =
+  | { ok: true; result: unknown; stats: ProgramStats }
+  | { ok: false; error: string; stats: ProgramStats }
+  // Refused before a process existed: nothing ran, so there is nothing to report.
+  | { ok: false; error: string };
+
+/** Module-internal: read these through ProgramOutcome. */
+interface ProgramStats {
+  readonly pid: number;
+  readonly peakRss: number;
+  readonly cpuMs: number;
+  readonly peakBacklog: number;
+  readonly calls: number;
+  readonly peakActive: number;
+}
+
+/** The request's plan for one declared parent call. */
+export interface ProgramPlan {
+  /** Child tools this request bound. */
+  readonly children: readonly string[];
+  readonly turn: ProgramBudget;
+  /** The session, turn and workspace the request was assembled for. */
+  readonly scope: { readonly sessionId: string; readonly turnId: string; readonly workspace: string };
+}
+
+/**
+ * Host-issued handle for one declared parent call. The engine hands it to the executor,
+ * which hands it to the handler. Tool arguments can never produce one.
+ */
+export interface ProgramCall {
+  /** The live parent call this handle was issued for. It starts nothing under another id. */
+  readonly parentCallId: string;
+  /**
+   * `drift`: identity, workspace or version moved since the request.
+   * `revoked`: current authorization no longer admits the request's plan.
+   */
+  state(): 'valid' | 'drift' | 'revoked';
+  /** True once this handle started its one program. A spent handle starts nothing. */
+  spent(): boolean;
+  /** Hands over the plan once, and only while it is valid. */
+  take(): ProgramPlan | undefined;
+}
+
 export interface ToolSchema {
   readonly name: string;
   readonly description: string;
@@ -309,6 +427,12 @@ export interface ToolContext {
 
   /** Plan mode 控制器，给 EnterPlanMode/ExitPlanMode 用 */
   readonly planMode?: PlanModeController;
+  /**
+   * The request's plan for a declared program's parent call. Issued by the host for the
+   * outermost call only: a child never carries its parent's plan, and no argument can
+   * supply one. Absent = no program may start.
+   */
+  readonly programCall?: ProgramCall;
 
   /** subagent 上下文 snapshot（仅当 tool 在 subagent 内运行时设置）*/
   readonly subagent?: SubagentSnapshot;
@@ -347,7 +471,11 @@ export interface ToolContext {
   readonly executeTool?: (
     toolName: string,
     params: Record<string, unknown>,
+    // Host controls only. Never spread script arguments into this object.
+    controls?: { signal?: AbortSignal; deadline?: AbortSignal; revoked?: AbortSignal; cpuLimit?: AbortSignal },
   ) => Promise<{ success: boolean; error?: string; result?: unknown }>;
+  /** Set for a program's child: return `page` instead of formatting text. */
+  readonly program?: ProgramPort;
   /** 当前 turn 的显式工具作用域 */
   readonly toolScope?: WorkbenchToolScope;
   /** 当前 turn 的结构化执行意图 */
@@ -456,7 +584,7 @@ export interface ToolProgress {
 // ----------------------------------------------------------------------------
 
 export type ToolResult<Output = unknown> =
-  | { ok: true; output: Output; meta?: Record<string, unknown> }
+  | { ok: true; output: Output; page?: ProgramPage; meta?: Record<string, unknown> }
   | { ok: false; error: string; userMessage?: string; code?: string; meta?: Record<string, unknown> };
 
 // ----------------------------------------------------------------------------

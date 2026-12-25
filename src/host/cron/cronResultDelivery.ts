@@ -483,6 +483,7 @@ async function pushCronResult(
   targetChannel: string | undefined,
   incomplete: boolean,
   call?: JevSystemOneCall,
+  executionSessionId?: string,
 ): Promise<CronResultDeliveryOutcome & { longBody?: string }> {
   if (!targetChannel) return { delivered: false };
   if (!result) return { delivered: false, note: 'empty-result' };
@@ -553,7 +554,16 @@ async function pushCronResult(
 
     // 出站掩码（N-OUTBOUND-SENSITIVE-GUARD）：真发出去的正文过 shape-only 掩码；
     // 去重键 dedupBody 与 execution.result 仍持原文——原文只留本地，出口只见掩码。
-    const sent = await channelManager.sendMessage(targetAccount.id, chatId, guardOutboundText(body).text);
+    const resultSessionId = result && typeof result === 'object'
+      && typeof (result as { sessionId?: unknown }).sessionId === 'string'
+      ? (result as { sessionId: string }).sessionId
+      : undefined;
+    const sessionId = resultSessionId || executionSessionId;
+    const sent = await channelManager.sendMessage(
+      targetAccount.id,
+      chatId,
+      guardOutboundText(body, sessionId ? { sessionId } : undefined).text,
+    );
     // 🔴 返回值必须看：原实现忽略它，发送被平台拒绝（无效 receive_id / 不在出站白名单）时
     // 表现为「任务成功、结果没到」，而无人值守场景没有人会发现。
     if (!sent.success) return fail(`channel rejected the message: ${sent.error ?? 'unknown error'}`);
@@ -597,7 +607,7 @@ export async function deliverCronResultToChannel(
   const targetChannel = resolveTargetChannel(definition);
   const { longBody, ...outcome }: CronResultDeliveryOutcome & { longBody?: string } = gate && 'skip' in gate
     ? { delivered: false, ...(targetChannel ? { note: gate.skip } : {}) }
-    : await pushCronResult(definition, result, executionId, targetChannel, gate?.incomplete ?? false, call);
+    : await pushCronResult(definition, result, executionId, targetChannel, gate?.incomplete ?? false, call, execution?.sessionId);
   if (outcome.delivered) {
     await rememberPushedBody(definition, targetChannel, outcome.pushedBody, longBody, persistence);
   }

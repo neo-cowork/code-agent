@@ -79,20 +79,9 @@ describe('plan_recover_recent_work behavior', () => {
     }
   });
 
-  it('happy path → 输出 1:1 复刻 legacy + 透传 emit task_update', async () => {
+  it('reports clues without emitting task or plan updates', async () => {
     recoverRecentWorkIntoPlanningMock.mockResolvedValue({
-      taskSync: {
-        created: [{ id: 't1' }],
-        updated: [{ id: 't2' }],
-        totalCandidates: 5,
-        tasks: [{ id: 't1' }, { id: 't2' }],
-      },
-      planningSync: { addedSteps: [{ id: 's1' }], updatedSteps: [] },
-      planChanged: true,
-      workspaceResult: { items: [{}, {}], warnings: [] },
-      createdWorkspacePhase: true,
-      createdWorkspaceReviewStep: false,
-      updatedWorkspaceNotes: false,
+      text: 'Sales report', taskCandidates: 1, workspaceMatches: 2,
     });
 
     const emitFn = vi.fn();
@@ -110,40 +99,19 @@ describe('plan_recover_recent_work behavior', () => {
 
     expect(result.ok).toBe(true);
     if (result.ok) {
-      expect(result.output).toContain('Recovered recent work signals into planning.');
-      expect(result.output).toContain('Desktop-derived tasks: 5 candidates, 1 created, 1 updated.');
-      expect(result.output).toContain('Planning bridge: 1 steps added, 0 steps updated.');
-      expect(result.output).toContain('Workspace matches: 2 relevant merged items.');
-      expect(result.output).toContain('Added a dedicated "Recovered Workspace Activity" phase.');
-      expect(result.meta?.taskCandidates).toBe(5);
-      expect(result.meta?.createdTasks).toBe(1);
-      expect(result.meta?.planChanged).toBe(true);
+      expect(result.output).toBe('Sales report');
+      expect(result.meta).toEqual({ taskCandidates: 1, workspaceMatches: 2 });
     }
 
-    expect(emitFn).toHaveBeenCalledWith('task_update', expect.objectContaining({
-      action: 'sync',
-      source: 'recovered_work',
-      taskIds: ['t1', 't2'],
-    }));
-    expect(publishPlanningStateToRendererMock).toHaveBeenCalled();
+    expect(emitFn).not.toHaveBeenCalled();
+    expect(publishPlanningStateToRendererMock).not.toHaveBeenCalled();
     expect(onProgress).toHaveBeenCalledWith({ stage: 'starting', detail: 'plan_recover_recent_work' });
     expect(onProgress).toHaveBeenCalledWith({ stage: 'completing', percent: 100 });
   });
 
-  it('无变更 + 无 workspace → "No additional planning mutations were needed."', async () => {
+  it('reports an empty search without publishing a plan', async () => {
     recoverRecentWorkIntoPlanningMock.mockResolvedValue({
-      taskSync: {
-        created: [],
-        updated: [],
-        totalCandidates: 0,
-        tasks: [],
-      },
-      planningSync: { addedSteps: [], updatedSteps: [] },
-      planChanged: false,
-      workspaceResult: undefined,
-      createdWorkspacePhase: false,
-      createdWorkspaceReviewStep: false,
-      updatedWorkspaceNotes: false,
+      text: 'Observed window titles: 0', taskCandidates: 0, workspaceMatches: 0,
     });
     const handler = await planRecoverRecentWorkModule.createHandler();
     const result = await handler.execute(
@@ -153,7 +121,7 @@ describe('plan_recover_recent_work behavior', () => {
     );
     expect(result.ok).toBe(true);
     if (result.ok) {
-      expect(result.output).toContain('No additional planning mutations were needed.');
+      expect(result.output).toContain('Observed window titles: 0');
     }
     expect(publishPlanningStateToRendererMock).not.toHaveBeenCalled();
   });

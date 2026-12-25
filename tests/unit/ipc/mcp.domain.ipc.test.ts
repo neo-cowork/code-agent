@@ -16,6 +16,7 @@ const env = vi.hoisted(() => ({
     getTools: vi.fn((): unknown => [{ name: 't1' }]),
     getResources: vi.fn((): unknown => [{ uri: 'r1' }]),
     getServerStates: vi.fn((): unknown[] => []),
+    getServerState: vi.fn((_name: string): unknown => undefined),
     reconnect: vi.fn(async (_name: string): Promise<unknown> => ({ success: true })),
   },
   refresh: vi.fn(async () => {}),

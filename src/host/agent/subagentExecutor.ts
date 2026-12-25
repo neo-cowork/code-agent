@@ -7,6 +7,7 @@ import { cloudSingleRequestOptions, observeCloudRequest, trackCloudRequest } fro
 import { modelVisibleToolOutput } from '../tools/toolResultMessageContent';
 import { markSubagentToolOutcome, noteSubagentToolCall, toolStepOutcome, type SubagentToolSteps } from './bashStepOutcome';
 import { publishEnvAssistToolNotice } from '../permissions/envAssist/toolNotice';
+import { holdConnectorScriptRefusal } from '../tools/connectorScriptBypassGate';
 import { buildConnectorToolFailureEvent } from './runtime/connectorScopeCard';
 import { resolveSubagentPreset } from './subagentFirstRunPreset';
 import type { AgentMessageOrigin } from './messageOrigin';
@@ -26,6 +27,7 @@ import {
 } from './agentDefinition';
 import { routeExternalSubagentExecution } from './subagentExecutionRouter';
 import { attachGuiTakeoverDisclosures } from './runtime/guiTakeoverDisclosure';
+import { endCuaTakeover } from '../mcp/cuaTakeoverWindow';
 import { compactSubagentMessages } from './subagentCompaction';
 import { SubagentContextProjection } from './subagentContextProjection';
 import { VISION_IMAGE } from '../../shared/constants/vision';
@@ -151,7 +153,7 @@ export class SubagentExecutor {
     if (externalExecution) return externalExecution;
     return withSubagentRunOwner(request, (ownedRequest) => runSubagentExecutionWithTrace(
       ownedRequest,
-      () => this.executeInternal(ownedRequest.prompt, ownedRequest.config, ownedRequest.context),
+      (bindOwnership) => this.executeInternal(ownedRequest.prompt, ownedRequest.config, ownedRequest.context, bindOwnership),
     ));
   }
 
@@ -159,6 +161,7 @@ export class SubagentExecutor {
     prompt: string,
     config: SubagentConfig,
     context: SubagentExecutionContext,
+    bindOwnership: (agentId: string) => void = () => {},
   ): Promise<SubagentResult> {
     // ADR-019 批 1：单一防御点——subagent 永不继承父会话的 adaptive 标志。
     // 所有 spawn 路径（Task 工具 / spawn_agent / parallel coordinator）都经过
@@ -262,13 +265,14 @@ export class SubagentExecutor {
       parentRemainingBudget: context.parentRemainingBudget, executionTopology: context.executionTopology,
     });
     const executionAgentId = context.executionAgentId || context.spawnGuardId || pipelineContext.agentId;
+    bindOwnership(executionAgentId);
     // peek 与 drain 必须是同一个 id。spawnGuardId 为空时 peek 会落到 executionAgentId，
     // drain 若只认 spawnGuardId，续跑看得见消息却取不走。
     const memberInputQueueId = context.spawnGuardId || executionAgentId;
     const answerLedger = createMemberAnswerLedger(memberInputQueueId, context.swarmRunScope);
     const executionRunId = context.runId || context.swarmRunScope?.runId || context.traceContext?.runId || agentTask.id;
     const turnObservability = createSubagentTurnObservability({
-      sessionId, events: context.events,
+      sessionId, events: context.events, changedPaths: context.completionFacts?.changed,
       identity: { agentId: executionAgentId, runId: executionRunId, parentToolUseId: context.parentToolUseId },
       workingDirectory: context.worktreePath || context.cwd, warn: (message, error) => logger.warn(`[${config.name}] ${message}`, error),
     });
@@ -955,7 +959,9 @@ export class SubagentExecutor {
                   subagentPolicy,
                 },
               ).finally(markToolEnd);
+              const keepScriptRefusal = holdConnectorScriptRefusal(result);
               await publishEnvAssistToolNotice({ toolName: toolCall.name, result, sessionId: context.sessionId, runId: executionRunId, onEvent: (event) => context.events.emit(event.type, event.data), signal: effectiveSignal });
+              keepScriptRefusal();
               descendantUsage = addSubagentUsage(descendantUsage, result.metadata);
               const outcome = toolStepOutcome(result);
               textToolCallGuard.recordOutcome(toolCall, outcome);
@@ -1116,6 +1122,7 @@ export class SubagentExecutor {
     } catch (error) {
       return handleSubagentFailure(completionDeps, { error, iterations, latestContextSnapshot });
     } finally {
+      endCuaTakeover({ sessionId: context.sessionId, runId: executionRunId, agentId: executionAgentId });
       turnObservability.endRun(terminal.status, terminal.error);
     }
   }

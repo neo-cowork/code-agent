@@ -46,7 +46,9 @@ export function SurfaceSessionHeader({
   now,
 }: SurfaceSessionHeaderProps) {
   const state = session.session.state;
-  const elapsed = formatSurfaceDuration(Math.max(0, now - session.session.startedAt), language);
+  const ended = state === 'completed' || state === 'failed';
+  const elapsed = formatSurfaceDuration(
+    Math.max(0, (ended ? session.session.heartbeatAt : now) - session.session.startedAt), language);
   const heartbeat = formatSurfaceRelativeTime(session.session.heartbeatAt, now, copy);
   const target = surfaceTargetLabel(session.session.activeTarget, copy);
 
@@ -69,7 +71,7 @@ export function SurfaceSessionHeader({
             {copy.surface[session.session.surface]} · {surfaceProviderLabel(session, copy)}
           </div>
           <div className="mt-1 text-[10px] text-zinc-600">
-            {formatSurfaceExecutionCopy(copy.timing.elapsed, { time: elapsed })}
+            {formatSurfaceExecutionCopy(ended ? copy.timing.ended : copy.timing.elapsed, { time: elapsed })}
           </div>
         </div>
       </div>

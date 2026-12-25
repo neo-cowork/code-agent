@@ -9,6 +9,8 @@ import { isSecondaryPageActive } from '../utils/secondaryPageActive';
 import { useWorkbenchFocusStore } from '../stores/workbenchFocusStore';
 import { useCronStore } from '../stores/cronStore';
 import { useTaskNoticeStore } from '../stores/taskNoticeStore';
+import { useBackgroundTaskStore } from '../stores/backgroundTaskStore';
+import { isTaskTerminalStatus } from '../utils/agentActivity';
 import { toast } from './useToast';
 import { createMissedAlertQueue } from './missedAlertsOnReturn';
 import ipcService from '../services/ipcService';
@@ -24,6 +26,7 @@ import {
   postOsNotification,
   registerNotificationClick,
   reportNotificationHandled,
+  retractNeedsInputFallbackToastsForSession,
   retractOsNotification,
 } from '../utils/osNotification';
 import { notificationToastText } from '../utils/notificationToastText';
@@ -190,6 +193,12 @@ export function useCronOsNotification(
       // 时渲染聊天列，且右栏不可见时 store 会被复位）——不能算「正看着该会话」。
       && !useWorkbenchFocusStore.getState().workbenchFocused
       && useSessionStore.getState().currentSessionId === event.sessionId;
+    const hasLiveBackgroundTasks = (sessionId: string | undefined): boolean => Boolean(
+      sessionId
+      && useBackgroundTaskStore.getState().tasks.some(
+        (task) => task.sessionId === sessionId && !isTaskTerminalStatus(task.status),
+      ),
+    );
     const postBanner = (event: NotificationShowEvent, notice: { title: string; body: string }) => {
       void postOsNotification(notice, {
         id: event.id,
@@ -205,7 +214,8 @@ export function useCronOsNotification(
             if (task?.kind !== 'completed' || !event.sessionId
               || isSecondaryPageActive(useAppStore.getState())
               || useWorkbenchFocusStore.getState().workbenchFocused
-              || useSessionStore.getState().currentSessionId === event.sessionId) return;
+              || useSessionStore.getState().currentSessionId === event.sessionId
+              || hasLiveBackgroundTasks(event.sessionId)) return;
             useTaskNoticeStore.getState().complete({
               id: event.id, sessionId: event.sessionId, title: task.title, duration: task.duration,
               open: () => onOpenSessionRef.current(event.sessionId),
@@ -273,6 +283,30 @@ export function useCronOsNotification(
       }
       await routeClick(event);
     };
+    // NEO-033：任务结束/取消/失败或审批已裁决时，撤下该会话残留的待审批兜底通知与离线提醒队列，
+    // 防止切到其他会话后仍显示已结束任务的「需要授权」浮层。
+    const unsubscribeAgentTerminal = ipcService.on('agent:event', (event: { type?: string; sessionId?: string; data?: unknown }) => {
+      const eventSessionId = event?.sessionId;
+      if (!eventSessionId) return;
+      if (event.type === 'agent_complete' || event.type === 'agent_cancelled' || event.type === 'error') {
+        missedRef.current.removeNeedsInputForSession(eventSessionId);
+        retractNeedsInputFallbackToastsForSession?.(eventSessionId);
+        return;
+      }
+      if (event.type === 'permission_request' && event.data && typeof event.data === 'object' && (event.data as { resolved?: boolean }).resolved === true) {
+        missedRef.current.removeNeedsInputForSession(eventSessionId);
+        retractNeedsInputFallbackToastsForSession?.(eventSessionId);
+      }
+    });
+    const unsubscribePermissionSync = ipcService.on(
+      IPC_CHANNELS.PERMISSION_SYNC,
+      (payload: { sessionId?: string; request?: { resolved?: boolean } }) => {
+        if (payload?.sessionId && payload.request?.resolved === true) {
+          missedRef.current.removeNeedsInputForSession(payload.sessionId);
+          retractNeedsInputFallbackToastsForSession?.(payload.sessionId);
+        }
+      },
+    );
     const unsubscribe = ipcService.on(
       IPC_CHANNELS.NOTIFICATION_SHOW,
       (event: NotificationShowEvent) => {
@@ -304,6 +338,10 @@ export function useCronOsNotification(
         // 预算窗口折起弹窗时单独送达的未读标记：只供侧栏圆点，不弹 OS 通知、不作点击目标。
         if (event.attentionOnly) {
           reportNotificationHandled({ mode: 'renderer-early-return', reason: 'attention-only', dispatched: false });
+          return;
+        }
+        if (event.chatNotice?.kind === 'completed' && hasLiveBackgroundTasks(event.sessionId)) {
+          reportNotificationHandled({ mode: 'renderer-early-return', reason: 'background-tasks-active', dispatched: false });
           return;
         }
         lastEventRef.current = event;
@@ -374,6 +412,8 @@ export function useCronOsNotification(
       window.removeEventListener('focus', flushMissed);
       document.removeEventListener('visibilitychange', flushMissed);
       unsubscribe?.();
+      unsubscribeAgentTerminal?.();
+      unsubscribePermissionSync?.();
       needsInputFold.dispose();
       void unregister?.();
     };

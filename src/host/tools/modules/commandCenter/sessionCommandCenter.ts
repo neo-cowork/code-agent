@@ -35,6 +35,7 @@ import {
   takeOverflowReceiptForQueueReply,
 } from './overflowQueueChoice';
 import { getAgentTreeSnapshot } from '../../../agent/agentTreeService';
+import { isAgentAwaitingApproval } from '../../../agent/attendedLiveApprovals';
 import { formatBackgroundSubagentRows } from './backgroundSubagentTaskRows';
 import {
   dropTaskStatusRecordIfIdle,
@@ -157,7 +158,8 @@ function sessionTaskMeta(
       outcome,
       tasks: tasks.map((task) => {
         const detail = stripInlineFileActionsForPlainText(task.resultDisplayText ?? task.resultText ?? task.detail ?? task.summary);
-        return { ...(includeTaskIds ? { taskId: task.id } : {}), shortName: task.shortName, status: task.status, ...(detail ? { detail } : {}) };
+        return { ...(task.desktopVerification ? { desktopVerification: task.desktopVerification } : {}),
+          ...(includeTaskIds ? { taskId: task.id } : {}), shortName: task.shortName, status: task.status, ...(detail ? { detail } : {}) };
       }),
     },
   };
@@ -332,6 +334,7 @@ export async function executeDelegateTask(
     sessionId: session,
     title,
     shortName,
+    givenShortName: rawShortName,
     laneKey,
     submissionKey,
     prompt: !pptSample && isDelegatedTaskPrompt(prompt) ? prompt : buildDelegatedTaskPrompt(plan, originalRequest),
@@ -566,6 +569,11 @@ export async function executeTaskStatus(
     const held = center.heldShellStatusForModel(task.id);
     return held === undefined ? task : { ...task, resultText: held };
   });
+  // 还挂着审批卡的任务 / 助手：说成「等待用户确认」，不混进「进行中」。
+  const awaitingApproval = new Set([
+    ...tasks.filter((task) => task.status === 'running' && center.taskAwaitsApproval(task.id)),
+    ...backgroundSubagents.filter((node) => ['running', 'running-recovered'].includes(node.status) && isAgentAwaitingApproval(node.id)),
+  ].map((item) => item.id));
   // 序号口径必须与 resolve() 一致：只有活跃任务编号（cancel_task/steer 的 target 序号），已结束的不编号
   const activeIds = center.active(session).map((task) => task.id);
   const taskRows = modelTasks.map((task) => {
@@ -573,11 +581,11 @@ export async function executeTaskStatus(
     const resultText = task.resultText ?? task.summary;
     const activeIndex = activeIds.indexOf(task.id);
     const label = activeIndex >= 0 ? `${activeIndex + 1}.` : '-';
-    return `${label} ${task.shortName}：${sessionTaskStatusLabel(task.status)}${resultText ? `：${resultText}` : ''}`;
+    return `${label} ${task.shortName}：${sessionTaskStatusLabel(awaitingApproval.has(task.id) ? 'awaiting_approval' : task.status)}${resultText ? `：${resultText}` : ''}`;
   });
   const result: ToolResult<string> = {
     ok: true,
-    output: [...taskRows, ...formatBackgroundSubagentRows(backgroundSubagents, snapshot.generatedAt, tasks.some((task) => task.status === 'running'))].join('\n'),
+    output: [...taskRows, ...formatBackgroundSubagentRows(backgroundSubagents, snapshot.generatedAt, tasks.some((task) => task.status === 'running'), awaitingApproval)].join('\n'),
     meta: {
       ...sessionTaskMeta('status', tasks),
       ...(tasks.length ? { sessionTaskWorkspaceRoots: [...new Set(tasks.map((task) => task.workspaceScope.primaryRoot))] } : {}),
@@ -586,13 +594,13 @@ export async function executeTaskStatus(
   // 一条用户消息可触发多轮模型迭代。只缩短模型输出，保留卡片展示与折叠所用的 meta。
   if (!ctx.sourceMessageId) {
     ctx.logger?.debug('task_status dedupe skipped: no sourceMessageId in tool context', { sessionId: session });
-    recordTaskStatusAnswer(session, ctx.sourceMessageId, modelTasks, backgroundSubagents);
+    recordTaskStatusAnswer(session, ctx.sourceMessageId, modelTasks, backgroundSubagents, awaitingApproval);
     return result;
   }
-  if (shouldReturnTaskStatusUnchangedHint(session, ctx.sourceMessageId, modelTasks, backgroundSubagents)) {
-    return { ok: true, output: taskStatusUnchangedHint(modelTasks, backgroundSubagents), meta: result.meta };
+  if (shouldReturnTaskStatusUnchangedHint(session, ctx.sourceMessageId, modelTasks, backgroundSubagents, awaitingApproval)) {
+    return { ok: true, output: taskStatusUnchangedHint(modelTasks, backgroundSubagents, awaitingApproval), meta: result.meta };
   }
-  recordTaskStatusAnswer(session, ctx.sourceMessageId, modelTasks, backgroundSubagents);
+  recordTaskStatusAnswer(session, ctx.sourceMessageId, modelTasks, backgroundSubagents, awaitingApproval);
   return result;
 }
 

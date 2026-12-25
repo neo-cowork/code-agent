@@ -226,6 +226,8 @@ export interface SessionAutomationSessionSummary {
 }
 
 export interface SessionAutomationMessageMetadata {
+  /** Only the explicit composer or /loop handoff text. Never grants preapproval. */
+  userAuthoredHandoff?: boolean;
   automationId: string;
   automationType: SessionAutomationType;
   event: SessionAutomationEventKind;

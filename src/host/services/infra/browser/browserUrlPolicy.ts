@@ -10,9 +10,12 @@ export function validateBrowserWorkbenchUrl(
   if (isBrowserWorkbenchUrlAllowed(url, policy)) {
     return { allowed: true };
   }
+  const isFileUrl = url.trim().toLowerCase().startsWith('file:');
   return {
     allowed: false,
-    reason: `URL is blocked by Browser Workbench policy: ${url}`,
+    reason: isFileUrl
+      ? `URL is blocked by Browser Workbench policy: ${url}. For local HTML files, use validate_html_in_app instead of Browser.`
+      : `URL is blocked by Browser Workbench policy: ${url}`,
   };
 }
 

@@ -6,6 +6,7 @@
 // 也不因为「看起来完成了」以外的措辞翻转结局。
 
 import type { Message, ToolCall, ToolResult } from '../../shared/contract';
+import type { ComputerUseActionResultV1 } from '../../shared/contract/desktop';
 import { collectToolArtifactsFromMetadata } from '../../shared/contract/artifactBlob';
 import { PLAN_APPROVAL_CONFIRMATION_TYPE } from '../../shared/contract/planApproval';
 import { isDeliverableArtifact } from '../../shared/contract/artifactRoleRegistry';
@@ -13,10 +14,13 @@ import { WAKE_NOOP_TOOL_NAME } from '../../shared/constants/agent';
 import { parseCronRunDigest } from '../../shared/cronRunDigest';
 import { createLogger } from '../services/infra/logger';
 import { getSessionManager } from '../services';
+import { getPermissionModeManager } from '../permissions/modes';
+import { getBackgroundTaskManager } from '../session/backgroundTaskManager';
 import { CUA_READONLY_TOOLS } from '../mcp/cuaSessionLock';
 import { CUA_DRIVER_SERVER_NAME } from '../mcp/types';
 import { getBrowserComputerActionCatalogEntry } from '../../shared/utils/browserComputerActionCatalog';
 import { getTaskDeliveryFailure, hasDeliverableProgress } from './taskDeliveryVerdict';
+import { desktopConclusion } from './desktopVerification';
 import { extractTaskOutcome } from './taskOutcomeMarkerStrip';
 
 const logger = createLogger('RunTerminalConclusion');
@@ -31,6 +35,7 @@ type RunTerminalConclusionCode =
 
 export interface RunTerminalConclusion {
   status: 'completed' | 'error';
+  desktopVerification?: 'unverified';
   code?: RunTerminalConclusionCode;
   detail?: string;
 }
@@ -196,13 +201,19 @@ function isMutatingComputerUseCall(call: ToolCall | undefined): boolean {
   return entry?.risk !== 'read';
 }
 
+/** 滚动送达但画面没动，多半是已经到底，没有留下做了一半的事，不能让整轮已给出的答案作废。只认宿主写的结构化标记；带的期望没满足时宿主写的是 verification_failed，不豁免。 */
+function isUnchangedScroll(result: ToolResult): boolean {
+  const action = result.metadata?.computerUseActionResultV1 as Partial<ComputerUseActionResultV1> | undefined;
+  return action?.error?.kind === 'scroll_unchanged';
+}
+
 /** 只看最后一个桌面写动作：点歪后被成功重试救援时不报失败；最后一次仍没落点/被拒才算。 */
 function lastMutatingComputerUseResult(messages: readonly Message[]): ToolResult | undefined {
   const calls = toolCallsById(messages);
   let last: ToolResult | undefined;
   for (const message of messages) {
     for (const result of message.toolResults ?? []) {
-      if (isMutatingComputerUseCall(calls.get(result.toolCallId))) last = result;
+      if (isMutatingComputerUseCall(calls.get(result.toolCallId)) && !isUnchangedScroll(result)) last = result;
     }
   }
   return last;
@@ -215,17 +226,51 @@ function lastMutatingComputerUseResult(messages: readonly Message[]): ToolResult
  * - 计划等用户批准（planApprovalRunBoundary 的 run 硬边界；宿主合成的审批卡把结果挂在
  *   toolCall.result 上，没有单独的 tool 消息）。
  */
-function isAcceptedPreannouncedDelegate(messages: readonly Message[], result: ToolResult): boolean {
+function isAcceptedDelegateResult(result: ToolResult): boolean {
+  if (!result.success) return false;
   const sessionTask = result.metadata?.sessionTask;
   if (!sessionTask || typeof sessionTask !== 'object') return false;
   const outcome = (sessionTask as { outcome?: unknown }).outcome;
-  if (outcome !== 'accepted' && outcome !== 'queued') return false;
+  return outcome === 'accepted' || outcome === 'queued';
+}
+
+function isAcceptedPreannouncedDelegate(messages: readonly Message[], result: ToolResult): boolean {
+  if (!isAcceptedDelegateResult(result)) return false;
   return messages.some((message) => (
     message.role === 'assistant'
     && !message.isMeta
     && typeof message.metadata?.backgroundTaskPreannounce?.text === 'string'
     && message.metadata.backgroundTaskPreannounce.text.trim().length > 0
   ));
+}
+
+/**
+ * Whether the latest run handed work off to a delegated background task
+ * (accepted/queued `delegate_task`), so the foreground turn itself must not emit
+ * a top-level task completion notification.
+ */
+function isForegroundDelegateHandoffTurn(messages: readonly Message[]): boolean {
+  const runMessages = messagesForCurrentRun(messages, true);
+  if (runMessages.length === 0) return false;
+  for (const message of runMessages) {
+    const results = [
+      ...(message.toolResults ?? []),
+      ...(message.toolCalls ?? []).flatMap((call) => (call.result ? [call.result] : [])),
+    ];
+    if (results.some(isAcceptedDelegateResult)) return true;
+  }
+  return false;
+}
+
+export async function isStoredRunDelegateHandoff(sessionId: string): Promise<boolean> {
+  try {
+    const sessionManager = getSessionManager() as unknown as { getMessages?: (id: string) => Promise<Message[]> };
+    if (typeof sessionManager.getMessages !== 'function') return false;
+    const messages = await sessionManager.getMessages(sessionId);
+    return isForegroundDelegateHandoffTurn(messages);
+  } catch {
+    return false;
+  }
 }
 
 function hasIntentionalNoAssistantOutput(messages: readonly Message[]): boolean {
@@ -258,6 +303,8 @@ export function resolveRunTerminalConclusion(
     requireOutput?: boolean;
     includeOutcome?: boolean;
     ignoreDelegatedTaskTurns?: boolean;
+    /** Host fact: the user is at this session. Leave it out for scheduled, background and unattended runs. */
+    attended?: boolean;
   } = {},
 ): RunTerminalConclusion {
   const runMessages = messagesForCurrentRun(messages, options.ignoreDelegatedTaskTurns === true);
@@ -267,7 +314,7 @@ export function resolveRunTerminalConclusion(
   if (wakeFailure) return wakeFailure;
 
   const artifactCount = options.artifactCount ?? deliverableArtifactCount(runMessages);
-  const deliveryFailure = getTaskDeliveryFailure(runMessages, artifactCount);
+  const deliveryFailure = getTaskDeliveryFailure(runMessages, artifactCount, { attended: options.attended });
   if (deliveryFailure) {
     return { status: 'error', code: 'delivery_failure', detail: deliveryFailure };
   }
@@ -310,7 +357,7 @@ export function resolveRunTerminalConclusion(
     return { status: 'error', code: 'no_output' };
   }
 
-  return { status: 'completed' };
+  return { status: 'completed', ...desktopConclusion(runMessages, finalAssistant) };
 }
 
 /**
@@ -323,7 +370,8 @@ export async function resolveStoredRunTerminalConclusion(sessionId: string, runI
     const sessionManager = getSessionManager() as unknown as { getMessages?: (id: string) => Promise<Message[]> };
     if (typeof sessionManager.getMessages !== 'function') return { status: 'completed' };
     const messages = await sessionManager.getMessages(sessionId);
-    const conclusion = resolveRunTerminalConclusion(messages, { ignoreDelegatedTaskTurns: true });
+    const attended = !getBackgroundTaskManager().isTaskRunning(sessionId) && !getPermissionModeManager().isUnattendedSession(sessionId);
+    const conclusion = resolveRunTerminalConclusion(messages, { ignoreDelegatedTaskTurns: true, attended });
     logger.info('[RunTerminalConclusion] terminal verdict', {
       sessionId,
       ...(runId ? { runId } : {}),

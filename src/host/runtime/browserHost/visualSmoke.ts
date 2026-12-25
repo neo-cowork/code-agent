@@ -83,10 +83,28 @@ function validAction(step: BrowserInteractionStep): boolean {
   }
 }
 
+async function waitForCanvasPaint<T>(
+  page: import('playwright').Page,
+  operationDeadline: number,
+  read: () => Promise<T>,
+  needsPaint: (sample: T) => boolean,
+): Promise<T> {
+  const deadline = Math.min(operationDeadline, Date.now() + limits.canvasPaint);
+  let sample = await read();
+  while (needsPaint(sample)) {
+    const remaining = deadline - Date.now();
+    if (remaining <= 0) break;
+    await page.waitForTimeout(Math.min(100, remaining));
+    sample = await read();
+  }
+  return sample;
+}
+
 async function runInteractionStep(
   page: import('playwright').Page,
   step: BrowserInteractionStep,
   viewport: BrowserViewportName,
+  operationDeadline: number,
 ): Promise<BrowserInteractionStepResult> {
   const startedAt = Date.now();
   const failures: string[] = [];
@@ -180,7 +198,7 @@ async function runInteractionStep(
       }
       if (step.expect.nonblankCanvasMin && step.expect.nonblankCanvasMin > 0) {
         const min = step.expect.nonblankCanvasMin;
-        const nonblank = await page.evaluate(() => {
+        const countNonblank = () => page.evaluate(() => {
           let count = 0;
           for (const canvas of Array.from(document.querySelectorAll('canvas'))) {
             try {
@@ -201,6 +219,7 @@ async function runInteractionStep(
           }
           return count;
         });
+        const nonblank = await waitForCanvasPaint(page, operationDeadline, countNonblank, count => count < min);
         if (nonblank >= min) {
           checks.push(`${labelPrefix} nonblank canvas ${nonblank} ≥ ${min}`);
         } else {
@@ -260,7 +279,8 @@ export async function visualSmoke(
     signal.throwIfAborted();
     const { chromium } = playwright;
     const startedAt = Date.now();
-    const remaining = () => Math.max(1200, timeoutMs - (Date.now() - startedAt));
+    const operationDeadline = startedAt + timeoutMs;
+    const remaining = () => Math.max(1200, operationDeadline - Date.now());
     let page: import('playwright').Page | null = null;
 
     const cleanupSystemChromeAttempt = async () => {
@@ -359,7 +379,8 @@ export async function visualSmoke(
       });
       await page.waitForTimeout(350);
 
-      const probe = await page.evaluate((viewportName) => {
+      const viewportPage = page;
+      const readViewport = () => viewportPage.evaluate((viewportName) => {
         const viewport = { width: window.innerWidth, height: window.innerHeight };
         const documentElement = document.documentElement;
         const body = document.body;
@@ -452,6 +473,10 @@ export async function visualSmoke(
         };
       }, viewport.name);
 
+      const probe = await waitForCanvasPaint(page, operationDeadline, readViewport, ({ canvases }) =>
+        canvases.some(canvas => canvas.sampledPixels > 0)
+        && !canvases.some(canvas => canvas.coloredPixels > 0));
+
       const canvasCount = probe.canvases.length;
       const visibleCanvasCount = probe.canvases.filter((canvas) =>
         canvas.width >= 16
@@ -541,7 +566,7 @@ export async function visualSmoke(
         ? []
         : interactions.filter((step) => stepAppliesToViewport(step, viewport.name));
       for (const step of applicableSteps) {
-        const stepResult = await runInteractionStep(page, step, viewport.name);
+        const stepResult = await runInteractionStep(page, step, viewport.name, operationDeadline);
         interactionResults.push(stepResult);
         for (const check of stepResult.checks) {
           checks.push(`interaction ${check}`);

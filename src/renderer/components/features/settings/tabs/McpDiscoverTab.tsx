@@ -5,6 +5,7 @@
 import React, { useMemo, useState } from 'react';
 import { Check, Link2, Loader2, Plug } from 'lucide-react';
 import type { McpCatalogPayload, RecommendedMcpServerEntry } from '@shared/contract/mcpCatalog';
+import { WPS_PERSONAL_AUTH_MODE } from '@shared/constants';
 import { getMcpRuntimeBadge, groupRecommendedMcpServersByCategory, MCP_OAUTH_CREDENTIAL } from '@shared/constants/mcpCatalog';
 import { Button, Modal } from '../../../primitives';
 import { isWebMode } from '../../../../utils/platform';
@@ -144,11 +145,13 @@ export const McpDiscoverTab: React.FC<McpDiscoverTabProps> = ({
           const reasonId = `mcp-discover-add-disabled-reason-${activeEntry.id}`;
           const credentials = activeEntry.requiredCredentials;
           let setupText = labels.noConfig;
-          if (credentials?.length) {
+          if (activeEntry.connection?.auth === WPS_PERSONAL_AUTH_MODE) {
+            setupText = t.settings.mcpPersonalAccount.setup;
+          } else if (credentials?.length) {
             setupText = labels.grid.secretInNextStep;
             if (disabledReason !== undefined) {
               const names = credentials.map((name) => name === MCP_OAUTH_CREDENTIAL ? labels.grid.browserSignIn : name);
-              setupText = labels.requiredCredentialsPrefix + names.join(language === 'zh' ? '、' : ', ');
+              setupText = labels.requiredCredentialsPrefix + names.join(t.punctuation.listSeparator);
             }
           }
           const description = disabledReason !== undefined && language === 'en' && activeEntry.id === 'notion'
@@ -204,8 +207,13 @@ export const McpDiscoverTab: React.FC<McpDiscoverTabProps> = ({
                       className="mt-3"
                       data-testid={action === 'add' ? `mcp-discover-add-${activeEntry.id}` : undefined}
                       onClick={() => {
-                        if (isEnable) onEnableBuiltin(activeEntry.id);
-                        else onAdd(activeEntry);
+                        if (isEnable) {
+                          onEnableBuiltin(activeEntry.id);
+                          return;
+                        }
+                        // This dialog sits above the page, so the editor would open underneath it.
+                        setActiveEntryId(null);
+                        onAdd(activeEntry);
                       }}
                       loading={isLoading}
                       disabled={disabledReason !== undefined}

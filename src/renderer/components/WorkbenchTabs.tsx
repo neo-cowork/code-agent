@@ -41,6 +41,8 @@ import { useSessionStore } from '../stores/sessionStore';
 import { useI18n } from '../hooks/useI18n';
 import { useKeybindingsSettings } from '../hooks/useKeybindingsSettings';
 import { useWorkbenchBrowserSession } from '../hooks/useWorkbenchBrowserSession';
+import { useSurfaceExecutionStore } from '../stores/surfaceExecutionStore';
+import { selectBrowserEndedSession } from './workbench/browserEndedSession';
 import { claimDesignCanvasForSession } from './design/designCanvasLaunch';
 import { ConfirmDialog } from './composites/ConfirmDialog';
 import { RailTabShell } from './composites/RailTabShell';
@@ -256,17 +258,37 @@ export const WorkbenchTabs: React.FC<{ children?: React.ReactNode; focusable?: b
   const clearArtifactFollowAttention = useArtifactFollowStore((s) => s.clearAttention);
   // 二期 N2：浏览器页签动态显示当前页标题（无页面回落「浏览器」）。
   const browserSession = useWorkbenchBrowserSession();
+  const terminalSurfaceSession = useSurfaceExecutionStore((state) => selectBrowserEndedSession(
+    state.sessionsByScope,
+    currentSessionId,
+    browserSession.browserSurfaceSessionId,
+    browserSession.managedSession.activeTab?.url,
+    null,
+  ));
+  const terminalTarget = terminalSurfaceSession?.session.activeTarget;
+  const terminalBrowserTarget = terminalTarget?.kind === 'browser' ? terminalTarget : null;
   // 有机跳转后 managed tab 先于 surface activeTarget 更新；页签标题跟地址栏同源
-  const browserTabLabel = browserSession.managedSession.activeTab?.title
-    || browserSession.browserSurfaceTitle
-    || browserSession.preview?.title
-    || t.workbenchTabs.browserLabel;
-  const browserTabTitle = browserSession.managedSession.activeTab?.url
-    || browserSession.browserSurfaceOrigin
-    || browserSession.preview?.url
-    || t.workbenchTabs.browserTitle;
+  // 同一会话并行两扇窗时 managed 只描述其中一扇，不是当前展示的那扇就不能拿来命名；
+  // 结束留影或归属另一会话时同样不得借用对方的 managed/preview 元数据，避免串会话。
+  const shownManaged = (
+    browserSession.managedTabIsOther
+    || Boolean(terminalSurfaceSession)
+    || !browserSession.ownedByCurrentSession
+  ) ? null : browserSession;
+  const browserTabLabel = terminalSurfaceSession
+    ? terminalBrowserTarget?.title || t.workbenchTabs.browserLabel
+    : shownManaged?.managedSession.activeTab?.title
+      || browserSession.browserSurfaceTitle
+      || shownManaged?.preview?.title
+      || t.workbenchTabs.browserLabel;
+  const browserTabTitle = terminalSurfaceSession
+    ? terminalBrowserTarget?.origin || t.workbenchTabs.browserTitle
+    : shownManaged?.managedSession.activeTab?.url
+      || browserSession.browserSurfaceOrigin
+      || shownManaged?.preview?.url
+      || t.workbenchTabs.browserTitle;
   // 与动态标题同一 managed/preview 数据源；失败由 RailTabShell 回落 Globe
-  const browserFaviconUrl = browserSession.managedSession.activeTab?.faviconUrl
+  const browserFaviconUrl = shownManaged?.managedSession.activeTab?.faviconUrl
     || null;
   // 「＋」弹出层只列还没打开的视图；切换/关闭都在 tab 条上直接完成。
   const [menuOpen, setMenuOpen] = useState(false);
@@ -442,6 +464,7 @@ export const WorkbenchTabs: React.FC<{ children?: React.ReactNode; focusable?: b
         tabs={metas.map((meta) => ({
           id: meta.id,
           label: meta.label,
+          title: meta.title,
           icon: meta.icon,
           iconClassName: meta.iconClassName,
           iconSrc: meta.iconSrc,

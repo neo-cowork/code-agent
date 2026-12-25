@@ -11,6 +11,9 @@ export const APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS = 90_000;
 /** Authorized warm Mail.app can still stall 16-27s on the main thread when creating a new outgoing message. */
 export const MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS = 45_000;
 
+/** Includes queueing and the permission prompt, below the tool watchdog. */
+export const MAIL_WRITE_TOTAL_BUDGET_MS = 110_000;
+
 /** Loopback request timeout when calling the desktop shell env-assist endpoint. */
 export const ENV_ASSIST_BRIDGE_TIMEOUT_MS = 15_000;
 
@@ -19,6 +22,7 @@ export const ENV_ASSIST_BRIDGE_PROBE_TIMEOUT_MS = 2_000;
 
 /** Calendar setting grant (ADR-090 perm_calendars): passive re-read cadence and how long one click waits for the dialog. */
 export const ENV_ASSIST_CALENDAR_POLL_MS = 1_000;
+export const ENV_ASSIST_AUTOMATION_OBSERVE_MS = 100;
 export const ENV_ASSIST_CALENDAR_CONFIRM_MS = 60_000;
 
 /** macOS bundle identifiers for native Apple Events automation targets. */
@@ -26,3 +30,9 @@ export const AUTOMATION_BUNDLE_IDS = {
   mail: 'com.apple.mail',
   reminders: 'com.apple.reminders',
 } as const;
+
+/** Apps whose connector refusal also stops shell scripts that control the same app. */
+export type ConnectorScriptTarget = 'mail' | 'calendar' | 'reminders';
+
+/** Machine code of a shell script refused because its app's connector access is refused. */
+export const CONNECTOR_SCRIPT_BLOCKED_CODE = 'CONNECTOR_SCRIPT_BLOCKED';

@@ -441,6 +441,13 @@ describe('readModule (native)', () => {
       expect(result.error).not.toContain('附件已失效');
     });
 
+    it.each(['missing.PNG', 'missing.mp4', 'missing.wav'])('reports missing media before format hints for %s', async name => {
+      const file = path.join(tmpDir, name);
+      const handler = await readModule.createHandler();
+      const result = await handler.execute({ file_path: file }, makeCtx(), allowAll);
+      expect(result).toMatchObject({ ok: false, code: 'ENOENT', error: `File not found: ${file}` });
+    });
+
     it('rejects .xlsx with redirect hint', async () => {
       const file = path.join(tmpDir, 'data.xlsx');
       const handler = await readModule.createHandler();
@@ -461,6 +468,22 @@ describe('readModule (native)', () => {
         expect(result.error).toContain('call it before you answer; do not stop at this refusal');
         expect(result.code).toBe('BINARY_FILE_NOT_TEXT');
       }
+    });
+
+    it('reads slide text only, without registering an editable text version', async () => {
+      const { default: JSZip } = await import('jszip');
+      const file = path.join(tmpDir, 'sample.pptx');
+      const zip = new JSZip();
+      zip.file('ppt/presentation.xml', '<p:presentation/>');
+      zip.file('ppt/slides/slide2.xml', '<a:t>甲&amp;乙</a:t>');
+      zip.file('ppt/notesSlides/notesSlide2.xml', '<a:t>private note</a:t>');
+      const data = await zip.generateAsync({ type: 'nodebuffer' });
+      await fs.writeFile(file, data);
+      const handler = await readModule.createHandler();
+      const result = await handler.execute({ file_path: file }, makeCtx(), allowAll);
+      expect(result.ok && result.output).toContain('甲&乙');
+      expect(result.ok && result.output).not.toContain('private note');
+      expect(await fs.readFile(file)).toEqual(data);
     });
 
     it('rejects .pptx without naming a fake text reader', async () => {

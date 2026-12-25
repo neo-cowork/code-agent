@@ -6,6 +6,7 @@
 // 动作 = 工具名末段动词 + 名词小表；认不出来就退到「写入/读取 + 连接器名」，绝不回落原名。
 // ============================================================================
 
+import { connectorAccessZh, connectorActionZh, pastZh, progressZh } from '../i18n/toolProgress';
 import { RECOMMENDED_MCP_SERVERS } from '../constants/mcpCatalog';
 
 type Language = 'zh' | 'en';
@@ -42,7 +43,43 @@ const PARAM_LABELS: Record<string, { zh: string; en: string }> = {
   location: { zh: '地点', en: 'Location' },
   content: { zh: '内容', en: 'Content' },
   text: { zh: '内容', en: 'Content' },
+  // Online sheets count rows and columns from 0; the card says so instead of showing a cell that looks off by one.
+  formula: { zh: '写入', en: 'Write' },
+  rowFrom: { zh: '起始行（从 0 数）', en: 'First row (from 0)' },
+  row_from: { zh: '起始行（从 0 数）', en: 'First row (from 0)' },
+  rowTo: { zh: '结束行', en: 'Last row' },
+  row_to: { zh: '结束行', en: 'Last row' },
+  colFrom: { zh: '起始列（从 0 数）', en: 'First column (from 0)' },
+  col_from: { zh: '起始列（从 0 数）', en: 'First column (from 0)' },
+  colTo: { zh: '结束列', en: 'Last column' },
+  col_to: { zh: '结束列', en: 'Last column' },
 };
+
+const SHEET_OPERATION_PREFIX = 'cell_operation_type_';
+const SHEET_OPERATIONS: Record<string, { zh: string; en: string }> = {
+  formula: { zh: '写入内容', en: 'Write content' },
+  format: { zh: '调整格式', en: 'Change formatting' },
+  merge: { zh: '合并单元格', en: 'Merge cells' },
+  picture: { zh: '插入图片', en: 'Insert a picture' },
+};
+
+/** `cell_operation_type_merge` and `merge` are the same online-sheet operation. */
+export function sheetOperationCode(value: string): string {
+  return value.startsWith(SHEET_OPERATION_PREFIX) ? value.slice(SHEET_OPERATION_PREFIX.length) : value;
+}
+
+/** Online-sheet operation codes in plain words; undefined for any other argument or value. */
+export function sheetOperationLabel(key: string, value: string, language: Language): string | undefined {
+  if (key !== 'opType' && key !== 'op_type') return undefined;
+  const code = sheetOperationCode(value);
+  if (Object.hasOwn(SHEET_OPERATIONS, code)) return SHEET_OPERATIONS[code][language];
+  return code === value ? undefined : { zh: '其他更改', en: 'Other change' }[language];
+}
+
+/** Undefined when the argument has no user-facing word. */
+export function catalogConnectorParamLabel(key: string, language: Language): string | undefined {
+  return Object.hasOwn(PARAM_LABELS, key) ? PARAM_LABELS[key][language] : undefined;
+}
 
 // 与 host classifyConnectorTool 同源：只认目录里声明了 readOnlyTools 的连接器。
 const CONNECTORS = new Map(RECOMMENDED_MCP_SERVERS
@@ -93,15 +130,15 @@ export function catalogConnectorToolPhrase(
       const forms = write ? ['Write to', 'Writing to', 'Wrote to'] : ['Read from', 'Reading from', 'Read from'];
       return `${forms[tense === 'imperative' ? 0 : tense === 'progressive' ? 1 : 2]} ${name}`;
     }
-    const base = `${write ? '写入' : '读取'}${name}`;
-    return tense === 'progressive' ? `正在${base}` : tense === 'past' ? `已${base}` : base;
+    const base = connectorAccessZh(name, write);
+    return tense === 'progressive' ? progressZh(base) : tense === 'past' ? pastZh(base) : base;
   }
   if (en) {
     const verb = tool.verb.en[tense === 'imperative' ? 0 : tense === 'progressive' ? 1 : 2];
     return `${verb} ${tool.verb.access === 'read' ? tool.noun.many : tool.noun.one} in ${name}`;
   }
-  const base = `在${name}${tool.verb.zh}${tool.noun.zh}`;
-  return tense === 'progressive' ? `正在${base.slice(1)}` : tense === 'past' ? `已${base}` : base;
+  const base = connectorActionZh(name, tool.verb.zh + tool.noun.zh);
+  return tense === 'progressive' ? progressZh(base.slice(1)) : tense === 'past' ? pastZh(base) : base;
 }
 
 /** 审批卡预览的「参数名: 值」逐行 → [label | null, value]；认识的键给本地化标签，不认识的只留值。 */
@@ -122,8 +159,7 @@ export function catalogConnectorParamRows(
       if (line.trim()) rows.push({ label: null, value: line.trim() });
       continue;
     }
-    const known = PARAM_LABELS[line.slice(0, at).trim()];
-    rows.push({ label: known ? known[language] : null, value: line.slice(at + 1).trim() });
+    rows.push({ label: catalogConnectorParamLabel(line.slice(0, at).trim(), language) ?? null, value: line.slice(at + 1).trim() });
   }
   return rows.filter((row) => row.value);
 }

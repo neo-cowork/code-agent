@@ -29,6 +29,7 @@ type CronExpertThreadReceiptInput = {
   error?: unknown;
   automationType: SessionAutomationType;
   workingDirectory?: string;
+  useQuickChats?: boolean;
 };
 
 function truncateText(value: string, maxChars: number): string {
@@ -75,6 +76,7 @@ export async function appendCronAgentExpertThreadReceipt(
   const sessionManager = getSessionManager();
   const expertThreadSessionId = await ensureCronReceiptThread({
     roleId: input.roleId, title: input.roleId, workingDirectory: input.workingDirectory,
+    workspaceSessionId: input.useQuickChats ? undefined : input.cronSessionId,
   });
   const message: Message = {
     id: `cron-expert-receipt:${input.executionId ?? input.cronSessionId}`,

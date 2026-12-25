@@ -1,11 +1,13 @@
+use super::escape::{register_temporary_escape, LIFECYCLE};
 use super::{
-    agent_halo_hide, resolve_cursor_sample, show_overlay, AgentHaloState, CursorSample, HALO_LABEL,
+    annotate, hide_overlay, on_temporary_escape, resolve_cursor_sample, show_overlay,
+    AgentHaloState, CursorSample, HALO_LABEL,
 };
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State, WebviewWindow};
-use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_global_shortcut::GlobalShortcutExt;
 
-const POINTER_THRESHOLD_PX: f64 = 10.0;
+pub(super) const POINTER_THRESHOLD_PX: f64 = 10.0;
 
 #[derive(Debug, PartialEq)]
 enum Tick {
@@ -30,30 +32,6 @@ fn tick(elapsed_ms: u64, duration_ms: u64, pointer_delta_px: f64, esc_pressed: b
     }
 }
 
-// Only the caller that successfully acquired Escape may release it.
-pub(crate) fn register_temporary_escape(
-    app: &AppHandle,
-    pressed: impl Fn(&AppHandle) + Send + Sync + 'static,
-) -> bool {
-    if app.global_shortcut().is_registered("Escape") {
-        eprintln!("Temporary Escape unavailable: shortcut already registered");
-        return false;
-    }
-    match app
-        .global_shortcut()
-        .on_shortcut("Escape", move |app, _, event| {
-            if event.state == ShortcutState::Pressed {
-                pressed(app);
-            }
-        }) {
-        Ok(()) => true,
-        Err(err) => {
-            eprintln!("Temporary Escape unavailable: {err}");
-            false
-        }
-    }
-}
-
 struct Countdown {
     id: String,
     started: Instant,
@@ -71,33 +49,19 @@ pub(super) struct CountdownState {
     owned: bool,
 }
 
-// Escape is process-wide. Serialize first-show/registration through insertion,
-// and last-removal through unregister, without holding the cursor poller's lock
-// across window or shortcut calls. The deadline fallback uses the same lock.
-#[derive(Default)]
-struct EscapeLease(bool);
-
-impl EscapeLease {
-    fn acquire(&mut self, register: impl FnOnce() -> bool) {
-        if !self.0 {
-            self.0 = register();
-        }
-    }
-
-    fn release(&mut self, unregister: impl FnOnce() -> bool) {
-        if self.0 && unregister() {
-            self.0 = false;
-        }
-    }
-}
-
-static LIFECYCLE: tauri::async_runtime::Mutex<EscapeLease> =
-    tauri::async_runtime::Mutex::const_new(EscapeLease(false));
-
 pub(super) fn set_owner(state: &AgentHaloState, owned: bool) -> bool {
     let mut guard = state.countdown.lock().unwrap();
     guard.owned = owned;
     !guard.active.is_empty()
+}
+
+pub(super) fn owned(state: &AgentHaloState) -> bool {
+    state.countdown.lock().unwrap().owned
+}
+
+/// Never waits: a busy state means a countdown is changing right now.
+pub(super) fn active(state: &AgentHaloState) -> bool {
+    state.countdown.try_lock().map_or(true, |guard| !guard.active.is_empty())
 }
 
 #[tauri::command]
@@ -121,13 +85,12 @@ pub async fn start_halo_countdown(
     };
     if first {
         show_overlay(app.clone(), state.clone())?;
+    }
+    annotate::withdraw_live(&app);
+    if first {
         lease.acquire(|| {
             register_temporary_escape(&app, |app| {
-                let state = app.state::<AgentHaloState>();
-                let mut guard = state.countdown.lock().unwrap();
-                if let Some(c) = guard.active.first_mut() {
-                    update(app, c, None, true);
-                }
+                on_temporary_escape(app);
             })
         });
     }
@@ -175,7 +138,7 @@ pub async fn end_halo_countdown(app: AppHandle, grace_id: String) {
         }
     });
     if hide {
-        let _ = agent_halo_hide(state);
+        let _ = hide_overlay(&state);
     }
 }
 
@@ -183,6 +146,16 @@ fn clear(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(HALO_LABEL) {
         let _ = window.eval("document.getElementById('grace')?.remove()");
     }
+}
+
+pub(super) fn on_escape(app: &AppHandle) -> bool {
+    let state = app.state::<AgentHaloState>();
+    let mut guard = state.countdown.lock().unwrap();
+    if let Some(c) = guard.active.first_mut() {
+        update(app, c, None, true);
+        return true;
+    }
+    false
 }
 
 pub(super) fn poll(app: &AppHandle, window: &WebviewWindow, sample: CursorSample) {
@@ -237,28 +210,8 @@ fn update(
 
 #[cfg(test)]
 mod tests {
+    use super::super::{takeover, MonitorLayout};
     use super::*;
-
-    #[test]
-    fn overlapping_starts_cannot_lose_escape_ownership() {
-        let mut first = LIFECYCLE.try_lock().unwrap();
-        first.acquire(|| {
-            assert!(LIFECYCLE.try_lock().is_err());
-            true
-        });
-        drop(first);
-        let mut second = LIFECYCLE.try_lock().unwrap();
-        second.acquire(|| panic!("already registered"));
-        let mut releases = 0;
-        second.release(|| {
-            releases += 1;
-            true
-        });
-        second.release(|| panic!("already released"));
-        assert_eq!(releases, 1);
-        second.acquire(|| false);
-        second.release(|| panic!("never acquired"));
-    }
 
     #[test]
     fn ticks_3_2_1_then_elapsed() {
@@ -266,6 +219,28 @@ mod tests {
             assert_eq!(tick(ms, 3000, 9.0, false), Tick::Ticking { remaining_secs });
         }
         assert_eq!(tick(3000, 3000, 0.0, false), Tick::Elapsed);
+    }
+
+    #[test]
+    fn the_overlay_stays_while_a_countdown_needs_it() {
+        let state = AgentHaloState::default();
+        let _ = state.lifecycle.lock().unwrap().request_show();
+        let layout = MonitorLayout { origin_x: 0, origin_y: 0, width: 100, height: 100, scale: 1.0 };
+        state.countdown.lock().unwrap().active.push(Countdown {
+            id: "grace".into(),
+            started: Instant::now(),
+            duration: 3000,
+            origin: CursorSample { layout, local_x: 0.0, local_y: 0.0 },
+            title: String::new(),
+            hint: String::new(),
+            displayed: 0,
+            cancelled: false,
+        });
+        takeover::release_overlay(&state);
+        assert!(state.lifecycle.lock().unwrap().desired.visible);
+        state.countdown.lock().unwrap().active.clear();
+        takeover::release_overlay(&state);
+        assert!(!state.lifecycle.lock().unwrap().desired.visible);
     }
 
     #[test]

@@ -4,6 +4,7 @@ import { getDatabase } from '../services/core/databaseService';
 import { createLogger } from '../services/infra/logger';
 import { getSessionAutomationService } from '../services/sessionAutomation/sessionAutomationService';
 import { classifyConnectorTool } from './connectorToolAccess';
+import { resolveConnectorWriteTarget } from './connectorWriteTarget';
 
 const logger = createLogger('ConnectorApprovalDetails');
 
@@ -41,6 +42,7 @@ function classifyLocalConnectorTool(
 export function connectorApprovalDetails(request: Pick<PermissionRequest, 'type' | 'tool' | 'sessionId' | 'details'>): PermissionRequest['details'] {
   const details = { ...request.details };
   delete details.connectorAccess;
+  delete details.connectorWriteTarget;
   delete details.localConnector;
   delete details.purpose;
   delete details.calendarBatchReadScopes;
@@ -51,6 +53,10 @@ export function connectorApprovalDetails(request: Pick<PermissionRequest, 'type'
   const access = classifyConnectorTool(request.tool);
   if (!access) return details;
   details.connectorAccess = access;
+  if (access.access === 'write') {
+    const target = resolveConnectorWriteTarget(request.tool, access.connectorId, { ...request.details }, request.sessionId);
+    if (target) details.connectorWriteTarget = target;
+  }
   if (!request.sessionId) return details;
   try {
     const session = getDatabase().getSession(request.sessionId);
