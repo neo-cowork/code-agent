@@ -527,6 +527,16 @@ describe('findings of the third-round pre-review', () => {
 
     expect(result.missing).toEqual(['b.html']);
   });
+
+  it.each([
+    ['another html file with no name', 'html', 'report.html'],
+    ['a markdown file with no name', 'markdown', 'report.md'],
+  ])('a page declared next to %s stays owed as well', async (_label, format, written) => {
+    const contract: RequestedOutputs = { outputs: [{ format: 'html', file: 'b.html' }, { format }], inputs: [] };
+    const result = await gate(`${twoPages}读取这两个页面，汇总后保存为 ${written}。${closing}`, ['a.html', 'b.html'], [written], contract);
+
+    expect(result.missing).toEqual(['b.html']);
+  });
 });
 
 const listZh = (separator: string, bullet: (index: number) => string) =>
