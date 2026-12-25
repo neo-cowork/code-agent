@@ -1,7 +1,11 @@
-import { describe, expect, it } from 'vitest';
+// @vitest-environment jsdom
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { afterEach, describe, expect, it } from 'vitest';
 import type { Message } from '../../../src/shared/contract';
 import { hydrateToolCallResults } from '../../../src/renderer/utils/messageHydration';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
+import { TurnCard } from '../../../src/renderer/components/features/chat/TurnCard';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 
 // Message shapes saved by a real run of the packaged PPT preview (chat model, background worker, wake reply).
 const taskId = 'session-work-1798164540064-zptm3k';
@@ -74,6 +78,29 @@ function project(messages: Message[]) {
 const copyId = `session-task-result-${taskId}-artifact-ownership-completion`;
 
 describe('projectTurns · packaged PPT sample preview', () => {
+  afterEach(() => {
+    cleanup();
+    useAppStore.setState({ disclosureLevel: 'standard', language: 'zh' });
+  });
+
+  it.each(['simple', 'standard'] as const)('keeps the samples in one message when a reopened session folds the turn (%s)', async (disclosureLevel) => {
+    useAppStore.setState({ disclosureLevel, language: 'zh' });
+    const { turns } = project([...dispatch, taskResult(files), wakePrompt, reply, ...choice]);
+    const { container } = render(<TurnCard turn={turns[0]} defaultExpanded={false} />);
+    const sampleMessages = () => [...container.querySelectorAll('[data-trace-node-type="assistant_text"]')]
+      .filter((node) => themes.every((theme) => node.querySelector(`img[alt="${theme}"]`)));
+    const fold = screen.getByRole('button', { name: /用时/ });
+
+    expect(fold.getAttribute('aria-expanded')).toBe('false');
+    // Markdown renders after its lazy chunk loads.
+    await waitFor(() => expect(sampleMessages()).toHaveLength(1), { timeout: 5_000 });
+    expect(container.textContent).not.toContain('样张生成已在后台进行中');
+    expect(container.textContent).toContain('已选 minimal 极简风');
+    fireEvent.click(fold);
+    expect(sampleMessages()).toHaveLength(1);
+    expect(container.textContent).toContain('样张生成已在后台进行中');
+  });
+
   it.each([
     ['while the style question is open', []],
     ['after the style is chosen', choice],

@@ -13,7 +13,7 @@ import { getTurnFinalTextNode, getTurnSegments, getTurnUserNode } from '../../..
 /** Keep the first question and last segment answer in their dedicated slots. */
 export function getFoldAnchors(turn: TraceTurn, voice: boolean, externalStatus: boolean) {
   const segments = voice || externalStatus ? [] : getTurnSegments(turn, voice);
-  const middleIds = new Set<string>();
+  const middleIds = new Set(turn.nodes.filter((node) => node.visibleWhenFolded).map((node) => node.id));
   for (const [index, segment] of segments.entries()) {
     if (index > 0) middleIds.add(segment.user.id);
     if (index < segments.length - 1 && segment.answer) middleIds.add(segment.answer.id);

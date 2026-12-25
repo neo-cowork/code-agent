@@ -143,11 +143,13 @@ function anchorVoiceTaskArtifactsToCompletionBroadcast(
       && node.timestamp >= artifactNode.timestamp
     )));
     // 样张预览的前台回复由宿主要求展示同样的三张图，措辞与任务报告不同也是同一次汇报，不再补副本。
-    const sampleReplyTurn = pptSamples?.length
-      ? turns.find((turn) => turn.nodes.some((node) => node.type === 'assistant_text'
+    const sampleReply = pptSamples?.length
+      ? turns.flatMap((turn) => turn.nodes).find((node) => node.type === 'assistant_text'
           && node.timestamp >= artifactNode.timestamp
-          && pptSamples.every((file) => node.content.includes(file))))
+          && pptSamples.every((file) => node.content.includes(file)))
       : undefined;
+    if (sampleReply) sampleReply.visibleWhenFolded = true;
+    const sampleReplyTurn = sampleReply && turns.find((turn) => turn.nodes.includes(sampleReply));
     const completionTurn = sampleReplyTurn ?? matchingCompletionTurn ?? laterVoiceCompletionTurn;
 
     if (!completionTurn) {
