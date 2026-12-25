@@ -299,7 +299,6 @@ describe('swarmTimeline i18n (Acceptance ③)', () => {
           result: {
             success: true,
             totalTime: 100,
-            agentResults: new Map(),
             aggregation: {
               summary: 'Merged summary ready',
               filesChanged: [],
