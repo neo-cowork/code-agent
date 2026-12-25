@@ -222,6 +222,7 @@ describe('runGoalEvidenceGate（闸0 公开证据自证）', () => {
     ['WebFetch', { url: 'https://example.com', action: 'request', method: 'get' }, 'pass'],
     ['WebFetch', { url: 'https://example.com' }, 'pass'],
     ['WebSearch', { query: 'node' }, 'pass'],
+    ['AskUserQuestion', { questions: [] }, 'pass'],
     ['Bash', { command: 'ls -la' }, 'pass'],
     ['Bash', { command: 'ls && cat package.json' }, 'pass'],
     ['Bash', { command: 'npm init -y' }, 'bounce'],

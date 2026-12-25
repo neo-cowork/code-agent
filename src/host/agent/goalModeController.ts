@@ -72,6 +72,7 @@ export interface GoalRecoverySnapshot {
 const GOAL_LOOKUP_TOOLS = new Set([
   'attempt_completion', 'Read', 'Glob', 'Grep', 'ListDirectory',
   'EpisodicRecall', 'ToolSearch', 'WebSearch', 'WebFetch',
+  'AskUserQuestion', // asking what kind of weekend the user wants leaves nothing behind either
 ]);
 
 // “Safe” in commandSafety means no approval prompt: `npm version patch`, `git tag v1`, `sort -o` and `find -fprint0` pass
