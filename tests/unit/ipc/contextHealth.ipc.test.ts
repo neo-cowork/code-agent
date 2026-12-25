@@ -713,6 +713,34 @@ describe('resolveContextHealthForSession', () => {
       .toMatchObject({ kind: 'aborted', reasonCode: HostReasonCode.GoalAbortTurnLimit });
   });
 
+  it('手动压缩切在目标执行中补充的那句话上：补充不算新的一轮，回执跟着留下的答复走', async () => {
+    const sessionId = 'session-compact-goal-supplement';
+    const [start, receipt] = await goalCardRows('m9', 'met');
+    // m9 开启目标，m11 是执行中补充的要求，m12 是目标的最终答复，回执在它之后。
+    const messages: Message[] = Array.from({ length: 16 }, (_, index) => ({
+      id: `m${index + 1}`,
+      role: index % 2 === 0 ? 'user' as const : 'assistant' as const,
+      content: `历史消息 ${index + 1}\n${'这是一段需要被压缩的长上下文。'.repeat(260)}`,
+      timestamp: (index + 1) * 10,
+      ...(index === 10 ? { metadata: { workbench: { runtimeInputMode: 'supplement' as const } } } : {}),
+    })).flatMap((row): Message[] => {
+      if (row.id === 'm9') return [row, { ...start, timestamp: row.timestamp }];
+      return row.id === 'm12' ? [row, { ...receipt, timestamp: row.timestamp + 1 }] : [row];
+    });
+    registerContextHealthHandlers({
+      getAppService: () => makeAppService(sessionId, messages, DEFAULT_MODEL),
+      getTaskManager: () => null,
+      getSystemPromptForSession: () => '',
+    });
+
+    const result = await compactMocks.handlers.get('context:compact-from')!({}, 'm11') as CompactResult;
+
+    expect(result.success).toBe(true);
+    expect(compactMocks.state.persistedMessages
+      .filter((message) => message.compaction?.type !== 'compaction')
+      .map((message) => message.id)).toEqual(['m11', 'm12', 'goal-end:m9', 'm13', 'm14', 'm15', 'm16']);
+  });
+
   it('rejects compact-current when preserving the latest user leaves no safe span', async () => {
     const sessionId = 'session-compact-current-no-safe-span';
     const messages: Message[] = [

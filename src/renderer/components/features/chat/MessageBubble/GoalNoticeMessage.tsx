@@ -9,6 +9,7 @@ import React, { useCallback } from 'react';
 import { Target, CheckCircle2, AlertTriangle, MessageSquarePlus, RotateCcw, Shield, ShieldCheck, ShieldAlert } from 'lucide-react';
 import { useI18n } from '../../../../hooks/useI18n';
 import type { Translations } from '../../../../i18n';
+import { parseGoalNoticeMessageId } from '@shared/contract/message';
 import type { GoalNoticePayload } from '../goalNotice';
 import { resolveHostReasonCopy } from '../../../../utils/hostReasonPresentation';
 import { useMessageActionStore } from '../../../../stores/messageActionStore';
@@ -100,9 +101,13 @@ export const GoalNoticeMessage: React.FC<GoalNoticeMessageProps> = ({ notice, me
   const isRunning = useSessionStore((state) => (
     sessionId ? state.runningSessionIds.has(sessionId) : false
   ));
+  // 重试的是开启这个目标的那句话，回执的 id 里带着它。不能从回执往回找最近一问：目标执行中可能
+  // 补充过别的话；开启话被手动压缩掉之后，前面剩下的是别的问题，这时重试不可用。
+  const retryTargetId = messageId ? parseGoalNoticeMessageId(messageId)?.openingMessageId ?? messageId : undefined;
+  const canRetry = useSessionStore((state) => state.messages.some((message) => message.id === retryTargetId));
   const handleRetry = useCallback(() => {
-    if (messageId) useMessageActionStore.getState().regenerateMessage(messageId);
-  }, [messageId]);
+    if (retryTargetId) useMessageActionStore.getState().regenerateMessage(retryTargetId);
+  }, [retryTargetId]);
   const handleNewSession = useCallback(() => {
     void useSessionStore.getState().createSession();
   }, []);
@@ -154,7 +159,7 @@ export const GoalNoticeMessage: React.FC<GoalNoticeMessageProps> = ({ notice, me
         <button /* ds-allow:button: goal 中止卡的紧凑操作行沿用 AgentErrorCard 小按钮 */
           type="button"
           onClick={handleRetry}
-          disabled={!messageId || isRunning}
+          disabled={!canRetry || isRunning}
           className={ACTION_BUTTON_CLASS}
         >
           <RotateCcw className="h-3 w-3" />

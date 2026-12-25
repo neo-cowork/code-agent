@@ -535,6 +535,18 @@ describe('goal 开始卡与回执落库（真实 AgentLoop.run + 临时 SQLite�
     expect(cardNodes([...reloaded, receiptRow]).cards).toHaveLength(2);
   });
 
+  it('待上传云端的消息里没有目标卡：上传不带 metadata，传上去只会是一条认不出来的空 system 行', async () => {
+    const repo = openRepository();
+    repo.addMessage(SESSION, userRow('u-1', GOAL, T0));
+    await runGoal([userRow('u-1', GOAL, T0)], { script: 'complete', persist: persistWith(repo) });
+
+    const reopened = reopen();
+    const stored = rows(reopened);
+    expect(storedCards(stored).map((card) => card.kind)).toEqual(['start', 'met']);
+    expect(reopened.getUnsyncedMessages().map((message) => message.id))
+      .toEqual(stored.filter((message) => !message.metadata?.goalNotice).map((message) => message.id));
+  });
+
   it('重启后重开：同一会话里第二个目标各写各的卡，重载后两对卡片都在原位', async () => {
     let repo = openRepository();
     repo.addMessage(SESSION, userRow('u-1', GOAL, T0));

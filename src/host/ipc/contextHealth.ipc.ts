@@ -312,7 +312,9 @@ function resolveCompactAnchorMessageId(
 function restoreGoalNoticeCards(retained: Message[], stored: Message[]): Message[] {
   const restored = [...retained];
   const storedIndexById = new Map(stored.map((row, index) => [row.id, index]));
-  const isTurnOpener = (message: Message) => message.role === 'user' && !message.isMeta;
+  // What the user adds while the goal runs belongs to the same turn, as on screen.
+  const isTurnOpener = (message: Message) => message.role === 'user' && !message.isMeta
+    && message.metadata?.workbench?.runtimeInputMode !== 'supplement';
   const keptIndex = (id: string) => restored.findIndex((message) => message.id === id);
   stored.forEach((row, rowIndex) => {
     if (!isGoalNoticeMessage(row)) return;

@@ -6,6 +6,7 @@ import { HostReasonCode, type Message } from '../../../src/shared/contract';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
 import { TurnCard } from '../../../src/renderer/components/features/chat/TurnCard';
 import { useAppStore, type DisclosureLevel } from '../../../src/renderer/stores/appStore';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { getLastConversationTurnIndex } from '../../../src/renderer/utils/conversationTurns';
 import { useWorkDetailPolicy } from '../../../src/renderer/utils/workDetailPolicy';
 
@@ -229,18 +230,20 @@ describe('TurnCard 目标卡片的落位', () => {
     expect(text).not.toMatch(/\bsystem\b/i);
   });
 
-  it('中止回执上的「重试」把回执行 id 交给消息动作 store 的 regenerateMessage', () => {
+  it('中止回执上的「重试」把开启话的 id 交给消息动作 store 的 regenerateMessage', () => {
     const aborted: Message = {
       id: 'goal-end:u-goal', role: 'system', content: '', timestamp: 2_601,
       metadata: { goalNotice: { kind: 'aborted', goal: '', reasonCode: HostReasonCode.GoalAbortTurnLimit } },
     };
+    useSessionStore.setState({ messages: [request, startCard, finalText, aborted] });
     const { view } = draw([request, startCard, finalText, aborted], true);
     const retry = [...view.baseElement.querySelectorAll('button')]
       .find((button) => button.textContent?.includes('重试'));
 
     expect(retry).toBeTruthy();
     fireEvent.click(retry!);
-    expect(messageActions.regenerateMessage).toHaveBeenCalledWith('goal-end:u-goal');
+    expect(messageActions.regenerateMessage).toHaveBeenCalledWith('u-goal');
+    useSessionStore.setState({ messages: [] });
   });
 
   /** 画出来的节点 id，按画面上的先后；画完即清，便于同一用例里再画一次。 */

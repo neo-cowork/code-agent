@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { cleanup, render } from '@testing-library/react';
-import { afterEach, describe, expect, it } from 'vitest';
+import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { GoalNoticeMessage } from '../../../src/renderer/components/features/chat/MessageBubble/GoalNoticeMessage';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useMessageActionStore } from '../../../src/renderer/stores/messageActionStore';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { languages } from '../../../src/renderer/i18n';
 import { HostReasonCode, type GoalGateVerificationCard, type Message } from '../../../src/shared/contract';
 import type { GoalNoticeMetadata } from '../../../src/shared/contract/message';
@@ -145,6 +147,48 @@ describe('GoalNoticeMessage', () => {
       const { container } = render(<GoalNoticeMessage notice={{ kind: 'aborted', goal: '' }} />);
       expect(container.textContent).toContain(generic.title);
       expect(container.textContent).toContain(generic.suggestion);
+    });
+  });
+
+  describe('retry on an aborted card', () => {
+    const goal: Message = { id: 'u-goal', role: 'user', content: 'Turn the weekly report into three bullet points', timestamp: 10 };
+    const supplement: Message = {
+      id: 'u-more', role: 'user', content: 'Keep the dates', timestamp: 20, metadata: { workbench: { runtimeInputMode: 'supplement' } },
+    };
+    const unrelated: Message = { id: 'u-old', role: 'user', content: 'Rename the photos', timestamp: 1 };
+    const reply: Message = { id: 'a-final', role: 'assistant', content: 'I stopped here.', timestamp: 30 };
+    const aborted: Message = {
+      id: 'goal-end:u-goal', role: 'system', content: '', timestamp: 31,
+      metadata: { goalNotice: { kind: 'aborted', goal: '', reasonCode: HostReasonCode.GoalAbortTurnLimit } },
+    };
+
+    /** The card in a session that holds these messages, wired to the real message actions. */
+    function retryButton(messages: Message[]) {
+      const send = vi.fn();
+      useAppStore.setState({ language: 'en' });
+      useSessionStore.setState({ messages });
+      useMessageActionStore.getState().register(send, () => messages);
+      render(<GoalNoticeMessage notice={aborted.metadata!.goalNotice!} messageId={aborted.id} />);
+      return { send, button: screen.getByRole('button', { name: languages.en.agentError.actions.retry }) as HTMLButtonElement };
+    }
+
+    afterEach(() => {
+      useMessageActionStore.getState().unregister();
+      useSessionStore.setState({ messages: [] });
+    });
+
+    it('sends the request that opened the goal, not what was added while it ran', () => {
+      const { send, button } = retryButton([unrelated, goal, supplement, reply, aborted]);
+      expect(button.disabled).toBe(false);
+      fireEvent.click(button);
+      expect(send.mock.calls).toEqual([[goal.content]]);
+    });
+
+    it('never sends an earlier request once compaction removed the one that opened the goal', () => {
+      const { send, button } = retryButton([unrelated, reply, aborted]);
+      fireEvent.click(button);
+      expect(send).not.toHaveBeenCalled();
+      expect(button.disabled).toBe(true);
     });
   });
 
