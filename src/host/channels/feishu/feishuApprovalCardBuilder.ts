@@ -242,6 +242,7 @@ function repeatsCommand(description: string, command: string): boolean {
   if (whole.includes(words)) return true;
   const parts = command.split(/[;&|\n]+/).map(normalize).filter((part) => part.includes(' '));
   return [whole, ...parts].some((part) => {
+    if (!words.includes(part)) return false;
     const escaped = part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     return new RegExp(`(?<!\\w)${escaped}(?!\\w)`).test(words);
   });
