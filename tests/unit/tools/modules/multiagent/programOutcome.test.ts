@@ -863,6 +863,31 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
     expect(zeroOutcome.errorCode).toBeUndefined();
   }, 60_000);
 
+  it('验收③ r4: a call without a session reads back the full listing it was told to fetch, with PTC off', async () => {
+    vi.stubEnv('CODE_AGENT_PTC_ENABLED', '');
+    const dir = realpathSync(mkdtempSync(join(tmpdir(), 'ptc04a-sessionless-')));
+    tempDirs.push(dir);
+    for (const name of ['a.log', 'b.log', 'c.log']) writeFileSync(join(dir, name), name, 'utf-8');
+    const executor = new ToolExecutor({ workingDirectory: dir, requestPermission: async () => ({ approved: true }) });
+    executor.setAuditEnabled(false);
+
+    const listing = await executor.execute('Glob', { pattern: '*.log', path: dir, limit: 1 }, {});
+    expect(listing.success).toBe(true);
+    expect(listing.output).not.toContain('c.log');
+    const artifactId = /archive=([^;\s]+)/.exec(String(listing.output))?.[1];
+    expect(artifactId).toMatch(/^tool_result:protocol-unknown:Glob:/);
+
+    const readBack = await executor.execute('read_tool_result_archive', { artifact_id: artifactId }, {});
+    expect(readBack).toMatchObject({ success: true });
+    for (const name of ['a.log', 'b.log', 'c.log']) expect(readBack.output).toContain(name);
+
+    const otherSession = await executor.execute(
+      'read_tool_result_archive', { artifact_id: artifactId }, { sessionId: 'ptc04a-named-session' },
+    );
+    expect(otherSession.success).toBe(false);
+    expect(otherSession.error).toContain('ARCHIVE_CROSS_SESSION');
+  });
+
   it('验收③: enforces strict principal/session/workspace/permission/expiry/integrity archive binding and verifiable deletion & retention', async () => {
     const app = await createHarness({ remainingInputTokens: 2_500 });
     const run = await app.execute([programCall('p-strict-archive', `

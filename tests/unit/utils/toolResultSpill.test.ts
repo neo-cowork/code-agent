@@ -50,6 +50,43 @@ describe('toolResultSpill (GAP-009)', () => {
       .toMatchObject({ ok: true, content: 'ordinary legacy output' });
   });
 
+  it('lets a tool context without a session read back the ordinary archive it wrote', () => {
+    const sessionId = 'protocol-unknown';
+    const archive = spillToolResultArchive({
+      content: 'sessionless full output', toolName: 'Bash', sessionId, toolCallId: 'sessionless-call',
+    });
+    expect(archive).not.toBeNull();
+    const { artifactId } = archive!.archiveRef;
+
+    expect(resolveAndReadToolResultArchive(artifactId, { sessionId }))
+      .toMatchObject({ ok: true, content: 'sessionless full output' });
+    expect(findToolResultArchiveRef(artifactId, sessionId)).toEqual(archive!.archiveRef);
+    // A named session still cannot reach it.
+    expect(resolveAndReadToolResultArchive(artifactId, { sessionId: 'named-session' }))
+      .toEqual({ ok: false, code: 'ARCHIVE_CROSS_SESSION' });
+  });
+
+  it.each(['protocol-unknown', TOOL_RESULT_SPILL.SHARED_SESSION])(
+    'still refuses a strict sidecar placed in the %s directory',
+    (sessionId) => {
+      const access = { sessionId, principalId: 'owner:primary', workspace: '/sample-workspace' };
+      const archive = spillToolResultArchive({
+        content: 'strict output', toolName: 'run_code', sessionId, toolCallId: 'planted-call',
+      });
+      expect(archive).not.toBeNull();
+      const { archiveRef, filePath } = archive!;
+      fs.writeFileSync(
+        `${filePath}.archive.json`,
+        JSON.stringify({ ...archiveRef, strict: true, principalId: access.principalId }),
+        'utf-8',
+      );
+
+      expect(resolveAndReadToolResultArchive(archiveRef.artifactId, access))
+        .toEqual({ ok: false, code: 'ARCHIVE_SESSION_REQUIRED' });
+      expect(findToolResultArchiveRef(archiveRef.artifactId, sessionId)).toBeNull();
+    },
+  );
+
   it('keeps a strict archive immutable when a spill is projected again', () => {
     const options = {
       content: 'strict output', toolName: 'run_code', sessionId: 'stable', toolCallId: 'stable-call',

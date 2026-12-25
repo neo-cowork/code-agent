@@ -518,7 +518,9 @@ export function resolveAndReadToolResultArchive(
   if (access.revoked) return { ok: false, code: 'ARCHIVE_PERMISSION_REVOKED' };
   const parsedSessionId = parseArchiveSessionId(artifactId);
 
-  if (isValidStrictSessionId(access.sessionId)) {
+  // Any caller may look in the directory its own spills go to, including a tool context without a
+  // session. Strict refs found there are still held to the full binding by the verifier.
+  if (access.sessionId) {
     const own = findArchiveInSessionDir(artifactId, access.sessionId);
     if (own) return verifyAndReadToolResultArchive(own, access);
   }
@@ -556,10 +558,10 @@ export function findToolResultArchiveRef(
   artifactId: string,
   sessionId?: string,
 ): ToolResultArchiveRef | null {
-  if (isValidStrictSessionId(sessionId)) {
+  if (sessionId) {
     const own = findArchiveInSessionDir(artifactId, sessionId);
     if (own) {
-      if (own.strict && own.sessionId !== sessionId) return null;
+      if (own.strict && (!isValidStrictSessionId(sessionId) || own.sessionId !== sessionId)) return null;
       return own;
     }
   }
