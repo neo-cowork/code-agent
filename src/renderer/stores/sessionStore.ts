@@ -23,9 +23,10 @@ import { useDesignCanvasStore } from '../components/design/designCanvasStore';
 import { clearConversationTerminalFrames, forgetConversationFramesInMemory } from './sessionTerminalFrames';
 import { executeCreateSession, observeSessionDraftUsage } from './sessionCreate';
 import { bumpSessionsLocalVersion, executeLoadOlderSessions, executeLoadSessions, resetSessionListLoadState, useSessionListLoadStore, withOpenedSessionOutsideWindow } from './sessionListPagination';
-import { hydrateSequencedStreamRecovery, mergeSnapshotWithLiveTail, withBufferedStreamDeltas } from './sessionSnapshotMerge';
+import { hydrateSessionSnapshotMessages } from './sessionSnapshotMerge';
+import { clearSessionLedger, noteLiveMessageWritten } from './threadStateLedger';
 import { clearAllTurnSequencedDeltaBuffers } from './streamTurnWatermark';
-import { clearFailedSend, mergeFailedSendOutbox } from './failedSendOutbox';
+import { clearFailedSend } from './failedSendOutbox';
 import { groupRunsByTask, type CronRunGroups } from '@shared/cronRunDigest';
 import { recoveryLoadLightsTurn, runtimeStatusCountsAsRunning } from './parkedContinueTurn';
 import { hostStampPredatesTerminal, useTerminalRunGuardStore } from './terminalRunGuardStore';
@@ -409,6 +410,8 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
       });
       // 从 set 后的引用观察 hydration 在途事件；切换前引用可能属于上一会话。
       const messagesAtHydrationStart = get().messages;
+      // Capture fetchRequestedAt BEFORE the IPC snapshot load starts (Alma PM-011 fence).
+      const fetchRequestedAt = Date.now();
       try {
         const [session, sessionTasks] = await Promise.all([
           invokeSession<Session & { messages?: Message[]; todos?: TodoItem[]; activeRun?: boolean } | null>('load', { sessionId }),
@@ -438,18 +441,15 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
             activeForRecovery,
           );
           const liveMessages = get().messages;
-          const hasLiveMessagesDuringHydration = liveMessages !== messagesAtHydrationStart;
-          // force 也要比较请求前已上屏但尚未落库的 live 消息。
-          const snapshotMerge = options?.force || hasLiveMessagesDuringHydration
-            ? mergeSnapshotWithLiveTail(snapshotMessages, withBufferedStreamDeltas(liveMessages))
-            : null;
-          const loadedMessages = mergeFailedSendOutbox(sessionId, snapshotMerge?.messages ?? hydrateSequencedStreamRecovery(snapshotMessages), session.messages || []);
+          const mergeLiveTail = Boolean(options?.force || liveMessages !== messagesAtHydrationStart);
+          const hydration = hydrateSessionSnapshotMessages({ sessionId, snapshotMessages, liveMessages, mergeLiveTail, fetchRequestedAt, persistedMessages: session.messages || [], onVanishGuardRestore: (event) => logger.warn('VanishGuard restored dropped live messages', { ...event }) });
+          const loadedMessages = hydration.messages;
           // agent live 事件会先点亮 app/task 的纯内存运行态。dev 注入事件不落库，
           // 因而慢快照可能仍返回 idle + 空消息；只要 live 消息在请求期间出现、且
           // renderer 此刻仍明确在跑，就不能让这个旧快照撤掉运行态。若 live 终态
           // 已先到，两个 store 会先回 idle，这里仍允许 snapshot 正常收口。
           const taskStatus = useTaskStore.getState().sessionStates[sessionId]?.status;
-          const preserveLiveRunState = snapshotMerge?.hasLiveTail === true && !useTerminalRunGuardStore.getState().hasTerminal(sessionId)
+          const preserveLiveRunState = hydration.hasLiveTail && !useTerminalRunGuardStore.getState().hasTerminal(sessionId)
             && (useAppStore.getState().isSessionProcessing(sessionId) || get().runningSessionIds.has(sessionId)
               || taskStatus === 'running' || taskStatus === 'queued' || taskStatus === 'cancelling');
           useAppStore.getState().syncActiveAgentForSession(sessionId, {
@@ -551,6 +551,7 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
         // 乐观更新早于落库：落库后再通知，侧栏空空间目录才能读到最新可见会话数。
         notifyProjectSpaceList('sessions');
         clearFailedSend(sessionId);
+        clearSessionLedger(sessionId);
         removeComposerDraft(composerDraftStorageKey(sessionId, false));
 
         // 清理该会话的设计态：design-active 标记 + 画布属主，避免悬空。
@@ -657,6 +658,7 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
         set({ streamSnapshot: null });
         return;
       }
+      noteLiveMessageWritten(get().currentSessionId, message);
 
       set((state) => ({
         messages: hydrateToolCallResults([...state.messages, message]),
@@ -681,6 +683,7 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
     },
 
     updateMessage: (id: string, updates: Partial<Message>) => {
+      noteLiveMessageWritten(get().currentSessionId, { id, metadata: updates.metadata });
       set((state) => ({
         messages: state.messages.map((msg) =>
           msg.id === id ? { ...msg, ...updates } : msg
@@ -754,6 +757,7 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
       const frameError = await clearConversationTerminalFrames(get().currentSessionId);
       if (frameError) { set({ error: frameError }); return; }
       useAppshotsStore.getState().clear();
+      clearSessionLedger(get().currentSessionId ?? '');
       set({
         messages: [],
         todos: [],

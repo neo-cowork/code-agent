@@ -4,6 +4,16 @@ import { isPersistedStreamInterruptionMessage } from '../utils/streamInterruptio
 import { isStreamRecoveryMessage, stripStreamRecoveryMarker } from '../utils/streamRecoveryMessage';
 import { useStreamingMessageAccumulatorStore } from './streamingMessageAccumulatorStore';
 import { reconcileNumberedRecoveryDrafts } from './streamTurnRecovery';
+import { mergeFailedSendOutbox } from './failedSendOutbox';
+import {
+  getLiveWriteTime,
+  getMessageSendKey,
+  isPendingReplacement,
+  isTombstoned,
+  preserveMessageSendKey,
+  reconcileHydrationSnapshot,
+  type VanishGuardEvent,
+} from './threadStateLedger';
 
 /** 短前言（「好的。」）不能当成同一条流式草稿的前缀。 */
 const STREAMING_COUNTERPART_MIN_PREFIX = 32;
@@ -232,7 +242,7 @@ function mergeAssistantPair(
   const adoptPersistedInterruptedId = !isStreamRecoveryMessage(snapshotMessage)
     && isPersistedStreamInterruptionMessage(snapshotMessage);
   const content = sequencedText?.content ?? mergedContentOf(snapshotMessage, liveMessage);
-  return {
+  const merged: Message = {
     ...snapshotMessage,
     ...liveMessage,
     ...(adoptPersistedInterruptedId ? { id: snapshotMessage.id } : {}),
@@ -247,6 +257,7 @@ function mergeAssistantPair(
     // 所有数组载荷统一处理，不逐个点名（见 mergeArrayPayloads 的注释）。
     ...mergeArrayPayloads(snapshotMessage, liveMessage, content),
   };
+  return preserveMessageSendKey(liveMessage, merged);
 }
 
 /**
@@ -342,15 +353,70 @@ export function hydrateSequencedStreamRecovery(snapshot: Message[]): Message[] {
   return reconcileNumberedRecoveryDrafts(snapshot, [], mergeAssistantPair).snapshot;
 }
 
-export function mergeSnapshotWithLiveTail(loadedSnapshot: Message[], loadedLive: Message[]) {
-  const loadedById = new Map(loadedSnapshot.map((message) => [message.id, message]));
-  const hasLiveTail = loadedLive.some((message) => liveMessageExtendsSnapshot(loadedById.get(message.id), message));
+export function hydrateSessionSnapshotMessages(params: {
+  sessionId: string;
+  snapshotMessages: Message[];
+  liveMessages: Message[];
+  mergeLiveTail: boolean;
+  fetchRequestedAt: number;
+  persistedMessages: Message[];
+  onVanishGuardRestore?: (event: VanishGuardEvent) => void;
+}): { messages: Message[]; hasLiveTail: boolean } {
+  return reconcileHydrationSnapshot({
+    sessionId: params.sessionId,
+    snapshotMessages: params.snapshotMessages,
+    liveMessages: params.mergeLiveTail ? withBufferedStreamDeltas(params.liveMessages) : params.liveMessages,
+    mergeLiveTail: params.mergeLiveTail,
+    fetchRequestedAt: params.fetchRequestedAt,
+    mergeWithLiveTail: mergeSnapshotWithLiveTail,
+    hydrateFallback: hydrateSequencedStreamRecovery,
+    mergeOutbox: mergeFailedSendOutbox,
+    persistedMessages: params.persistedMessages,
+    onVanishGuardRestore: params.onVanishGuardRestore,
+  });
+}
+
+export interface MergeSnapshotOptions {
+  sessionId?: string;
+  /** Timestamp (ms epoch) captured BEFORE snapshot fetch started. */
+  fetchRequestedAt?: number;
+}
+
+export function mergeSnapshotWithLiveTail(
+  loadedSnapshot: Message[],
+  loadedLive: Message[],
+  options?: MergeSnapshotOptions,
+) {
+  const sessionId = options?.sessionId;
+  const fetchRequestedAt = options?.fetchRequestedAt;
+  const effectiveSnapshot = sessionId
+    ? loadedSnapshot.filter((message) => !isTombstoned(sessionId, message.id))
+    : loadedSnapshot;
+  const loadedById = new Map(effectiveSnapshot.map((message) => [message.id, message]));
+  const hasLiveTail = loadedLive.some((message) => {
+    if (sessionId && isTombstoned(sessionId, message.id)) return false;
+    return liveMessageExtendsSnapshot(loadedById.get(message.id), message);
+  });
   // 活跃 run 的带序号快照按序号重建它那一轮，那一轮的草稿不再参与下面按正文的配对。
-  const { snapshot, live } = reconcileNumberedRecoveryDrafts(loadedSnapshot, loadedLive, mergeAssistantPair);
+  const { snapshot, live } = reconcileNumberedRecoveryDrafts(effectiveSnapshot, loadedLive, mergeAssistantPair);
   const snapshotById = new Map(snapshot.map((message) => [message.id, message]));
   const liveById = new Map(live.map((message) => [message.id, message]));
   const merged = snapshot.map((message) => {
     const sameIdLive = liveById.get(message.id);
+    if (!sameIdLive && message.role === 'user') {
+      const snapKey = getMessageSendKey(message);
+      const sendKeyLive = [...liveById.values()].find((candidate) => (
+        !snapshotById.has(candidate.id)
+        && candidate.role === 'user'
+        && getMessageSendKey(candidate) === snapKey
+      ));
+      if (sendKeyLive) {
+        liveById.delete(sendKeyLive.id);
+        const liveTime = sessionId ? getLiveWriteTime(sessionId, sendKeyLive.id) : undefined;
+        const keepLive = fetchRequestedAt !== undefined && liveTime !== undefined && !(fetchRequestedAt > liveTime);
+        return preserveMessageSendKey(sendKeyLive, keepLive ? sendKeyLive : message);
+      }
+    }
     const liveMessage = sameIdLive
       ?? findLiveCounterpart(message, snapshot, live, liveById, snapshotById);
     if (!liveMessage) return message;
@@ -374,8 +440,13 @@ export function mergeSnapshotWithLiveTail(loadedSnapshot: Message[], loadedLive:
     liveById.delete(liveMessage.id);
     return mergeAssistantPair(message, liveMessage);
   });
+  const remainingTail = sessionId
+    ? [...liveById.values()].filter((message) => (
+      !isTombstoned(sessionId, message.id) && !isPendingReplacement(sessionId, message.id)
+    ))
+    : [...liveById.values()];
   return {
-    messages: hydrateToolCallResults(mergeLiveTailMessages(merged, [...liveById.values()], live)),
+    messages: hydrateToolCallResults(mergeLiveTailMessages(merged, remainingTail, live)),
     hasLiveTail,
   };
 }

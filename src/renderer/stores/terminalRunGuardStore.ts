@@ -24,26 +24,40 @@ import { create } from 'zustand';
 export interface TerminalRunRecord {
   /** 终态 session:updated 携带的宿主 updatedAt 戳；只有 agent 事件终局时为 null。 */
   stamp: number | null;
+  /** Optional broadcast discriminator; 'reset' means unstuck/flag-sync only, not completion. */
+  reason?: string;
+}
+
+export interface MarkTerminalOptions {
+  reason?: string;
+}
+
+export function isResetTerminalSignal(options?: MarkTerminalOptions): boolean {
+  return options?.reason === 'reset';
 }
 
 interface TerminalRunGuardState {
   terminalBySession: Map<string, TerminalRunRecord>;
   unendedRuns: Set<string>;
-  markTerminal: (sessionId: string, stamp?: number | null) => void;
+  markTerminal: (sessionId: string, stamp?: number | null, options?: MarkTerminalOptions) => void;
   rearmForNewRun: (sessionId: string) => void;
   markRunEndObserved: (sessionId: string) => void;
   hasTerminal: (sessionId: string) => boolean;
   hasUnendedRun: (sessionId: string) => boolean;
+  isLastTerminalReset: (sessionId: string) => boolean;
 }
 
 export const useTerminalRunGuardStore = create<TerminalRunGuardState>((set, get) => ({
   terminalBySession: new Map<string, TerminalRunRecord>(),
   unendedRuns: new Set<string>(),
-  markTerminal: (sessionId, stamp = null) => {
+  markTerminal: (sessionId, stamp = null, options) => {
     const previous = get().terminalBySession.get(sessionId);
     // 同一收尾窗口 agent_complete 与终态广播都会到：戳取有值的一方（广播更知情）。
     // 注意：终态广播本身不动 unendedRuns——广播健康不代表 run 流把终局事件送到了。
-    const merged: TerminalRunRecord = { stamp: stamp ?? previous?.stamp ?? null };
+    const merged: TerminalRunRecord = {
+      stamp: stamp ?? previous?.stamp ?? null,
+      reason: options?.reason,
+    };
     set((state) => ({ terminalBySession: new Map(state.terminalBySession).set(sessionId, merged) }));
   },
   rearmForNewRun: (sessionId) => {
@@ -65,6 +79,7 @@ export const useTerminalRunGuardStore = create<TerminalRunGuardState>((set, get)
   },
   hasTerminal: (sessionId) => get().terminalBySession.has(sessionId),
   hasUnendedRun: (sessionId) => get().unendedRuns.has(sessionId),
+  isLastTerminalReset: (sessionId) => get().terminalBySession.get(sessionId)?.reason === 'reset',
 }));
 
 /**
