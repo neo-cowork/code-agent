@@ -223,17 +223,27 @@ describe('runGoalEvidenceGate（闸0 公开证据自证）', () => {
     ['Bash', { command: 'ls && npm test' }, 'bounce'],
     ['Bash', { command: 'curl https://example.com' }, 'pass'],
     ['Bash', { command: 'curl -X POST -d a=1 https://example.com' }, 'bounce'],
-    // these need no approval, and still leave something behind
-    ...['npm version patch', 'npm pack', 'git tag v1', 'git config user.name x', 'git diff --output=out.txt', 'sort -o out.txt in.txt', 'uniq in.txt out.txt',
-      'find . -fprint0 out.txt', "sed -n 'w out.txt' in.txt", 'docker network rm n', 'curl --stderr out.txt https://example.com', 'ls && git tag v1']
-      .map((command) => ['Bash', { command }, 'bounce'] as const),
-    ...["find . -name '*.ts'", 'git status --short', 'git log --oneline -5', 'cat package.json | head -5'].map((command) => ['Bash', { command }, 'pass'] as const),
   ])('judges a %s attempt by its arguments: %j -> %s', (name, args, verdict) => {
     const goal = softGoal();
     goal.recordToolAttempts([{ name, arguments: args }]);
     goal.recordVisibleReply('Hello');
     expect(runGoalEvidenceGate(makeCtx({ goalMode: goal }), makeCall()).verdict).toBe(verdict);
   });
+
+  const judgeAfter = (command: string) => {
+    const goal = softGoal();
+    goal.recordToolAttempts([{ name: 'Bash', arguments: { command } }]);
+    goal.recordVisibleReply('Hello');
+    return runGoalEvidenceGate(makeCtx({ goalMode: goal }), makeCall()).verdict;
+  };
+
+  it.each([
+    'npm version patch', 'npm pack', 'git tag v1', 'git config user.name x', 'git diff --output=out.txt', 'sort -o out.txt in.txt', 'uniq in.txt out.txt',
+    'find . -fprint0 out.txt', "sed -n 'w out.txt' in.txt", 'docker network rm n', 'curl --stderr out.txt https://example.com', 'ls && git tag v1',
+  ])('counts a command as an action when it needs no approval but leaves something behind: %s', (command) => expect(judgeAfter(command)).toBe('bounce'));
+
+  it.each(["find . -name '*.ts'", 'git status --short', 'git log --oneline -5', 'cat package.json | head -5'])(
+    'keeps the reply after only looking around: %s', (command) => expect(judgeAfter(command)).toBe('pass'));
 
   it.each(['Write', 'Bash', 'delegate_task', 'Browser', 'Computer', 'unknown_tool'])('remembers a refused %s attempt across steering, compaction and restart', (name) => {
     const goal = softGoal();
