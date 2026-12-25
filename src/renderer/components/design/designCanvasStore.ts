@@ -48,7 +48,7 @@ import { useAppStore } from '../../stores/appStore';
 /** 图解层选中引用（形状或连线，统一一个字段，互斥于节点选择）。 */
 export type SelectedDiagram = { type: 'shape' | 'connector'; id: string } | null;
 
-export type CanvasErrorCode =
+type CanvasErrorCode =
   | 'exportImageMissing'
   | 'exportImageFailed'
   | 'exportPdfMissing'
