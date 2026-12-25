@@ -44,6 +44,7 @@ import {
   buildSubagentCompletionRecord,
   formatSystemReminderForCompletions,
 } from '../../../src/host/agent/subagentCompletionNotification';
+import { backgroundWakePromptHead } from '../../../src/host/agent/runtime/backgroundWakeMessage';
 
 const CJK_RE = /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/;
 
@@ -151,6 +152,72 @@ describe('initRunDag', () => {
       expected: '后台任务已完成',
     },
     {
+      name: 'completed single task with stalled words in output (en)',
+      locale: 'en' as const,
+      records: [makeCompletionRecord({ status: 'completed', output: 'Checked report: 2 background tasks stalled in vendor pipeline' })],
+      expected: 'Background task completed',
+    },
+    {
+      name: 'completed single task with stalled words in output (zh)',
+      locale: 'zh' as const,
+      records: [makeCompletionRecord({ status: 'completed', output: 'Checked report: 2 background tasks stalled in vendor pipeline' })],
+      expected: '后台任务已完成',
+    },
+    {
+      name: 'failed single task (en)',
+      locale: 'en' as const,
+      records: [makeCompletionRecord({ status: 'failed', error: 'Network error' })],
+      expected: 'Background task failed',
+    },
+    {
+      name: 'failed single task (zh)',
+      locale: 'zh' as const,
+      records: [makeCompletionRecord({ status: 'failed', error: 'Network error' })],
+      expected: '后台任务执行失败',
+    },
+    {
+      name: 'cancelled single task (en)',
+      locale: 'en' as const,
+      records: [makeCompletionRecord({ status: 'cancelled' })],
+      expected: 'Background task cancelled',
+    },
+    {
+      name: 'cancelled single task (zh)',
+      locale: 'zh' as const,
+      records: [makeCompletionRecord({ status: 'cancelled' })],
+      expected: '后台任务已取消',
+    },
+    {
+      name: 'killed single task (en)',
+      locale: 'en' as const,
+      records: [makeCompletionRecord({ status: 'killed' })],
+      expected: 'Background task stopped',
+    },
+    {
+      name: 'killed single task (zh)',
+      locale: 'zh' as const,
+      records: [makeCompletionRecord({ status: 'killed' })],
+      expected: '后台任务已中止',
+    },
+    {
+      name: 'completed + failed batch (en)',
+      locale: 'en' as const,
+      records: [
+        makeCompletionRecord({ agentId: 'wf-1', status: 'completed' }),
+        makeCompletionRecord({ agentId: 'wf-2', status: 'failed', error: 'Boom' }),
+      ],
+      expected: 'Background tasks updated with failures',
+    },
+    {
+      name: 'completed + failed batch (zh)',
+      locale: 'zh' as const,
+      records: [
+        makeCompletionRecord({ agentId: 'wf-1', status: 'completed' }),
+        makeCompletionRecord({ agentId: 'wf-2', status: 'failed', error: 'Boom' }),
+      ],
+      expected: '后台任务有更新（含失败）',
+    },
+    {
       name: 'stalled single task (en)',
       locale: 'en' as const,
       records: [makeCompletionRecord({ status: 'stalled' })],
@@ -226,5 +293,54 @@ describe('initRunDag', () => {
     expect(meta.description).not.toContain('<system-reminder>');
     expect(graphName).not.toMatch(CJK_RE);
     expect(meta.description).not.toMatch(CJK_RE);
+  });
+
+  it.each([
+    {
+      name: 'foregroundWake completed (en)',
+      locale: 'en' as const,
+      outcome: '完成' as const,
+      expected: 'Background task completed',
+    },
+    {
+      name: 'foregroundWake completed (zh)',
+      locale: 'zh' as const,
+      outcome: '完成' as const,
+      expected: '后台任务已完成',
+    },
+    {
+      name: 'foregroundWake failed (en)',
+      locale: 'en' as const,
+      outcome: '失败' as const,
+      expected: 'Background task failed',
+    },
+    {
+      name: 'foregroundWake failed (zh)',
+      locale: 'zh' as const,
+      outcome: '失败' as const,
+      expected: '后台任务执行失败',
+    },
+  ])('replaces foregroundWake prompt with localized summary for $name while preserving payload.prompt', ({ locale, outcome, expected }) => {
+    localeState.locale = locale;
+    const wakeText = `${backgroundWakePromptHead('Weekly summary', outcome)}Saved weekly-summary.md。本通知不提供审批统计，子任务自身也看不到是否弹过确认卡。不要写退出码。`;
+    const snapshot = String(wakeText);
+
+    initRunDag({ runId: 'r-fg-wake', sessionId: 'sess-fg-wake', content: wakeText, onEvent: vi.fn() });
+
+    const graphName = String(TaskDAGCtor.mock.calls[0]?.[1] ?? '');
+    const payload = addAgentTask.mock.calls[0]?.[1] as { prompt: string };
+    const meta = addAgentTask.mock.calls[0]?.[2] as { description: string };
+
+    expect(payload.prompt).toBe(snapshot);
+    expect(graphName).toBe(expected);
+    expect(meta.description).toBe(expected);
+    for (const shown of [graphName, meta.description]) {
+      expect(shown).not.toContain('Saved weekly-summary.md');
+      expect(shown).not.toContain('本通知不提供审批统计');
+      expect(shown).not.toContain('Weekly summary');
+      if (locale === 'en') {
+        expect(shown).not.toMatch(CJK_RE);
+      }
+    }
   });
 });

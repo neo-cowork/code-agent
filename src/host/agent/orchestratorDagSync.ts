@@ -14,6 +14,8 @@ import { stripLoopTurnDirectives } from '../loop/loopPrompt';
 import { extractUserRequest, stripSystemReminderBlocks } from '../../shared/utils/turnScaffold';
 import { getHostUiLocale } from '../config/hostUiLocale';
 import { runDagWakeCopy, type RunDagWakeKind } from '../../shared/i18n/runDagDisplay';
+import { isBackgroundWakeMessage, parseForegroundWakeOutcome } from './runtime/backgroundWakeMessage';
+import type { SubagentCompletionStatus } from './subagentCompletionNotification';
 import {
   mapAgentEventToDAGStatus,
   mapAutoAgentStatusToDAGStatus,
@@ -64,25 +66,74 @@ export function syncDAGStatus(
   }
 }
 
+const SUBAGENT_NOTIFICATION_RE = /<subagent_notification>([\s\S]*?)<\/subagent_notification>/g;
+const COMPLETION_ACK_RE = /<completion_ack_instruction>[\s\S]*?<\/completion_ack_instruction>/g;
+const SYSTEM_REMINDER_BLOCK_RE = /<system-reminder\b[^>]*>([\s\S]*?)<\/system-reminder>/g;
+const VALID_SUBAGENT_STATUSES = new Set<SubagentCompletionStatus>([
+  'completed',
+  'failed',
+  'cancelled',
+  'killed',
+  'stalled',
+]);
+
+function extractSubagentNotificationStatuses(content: string): SubagentCompletionStatus[] {
+  const statuses: SubagentCompletionStatus[] = [];
+  for (const reminderMatch of content.matchAll(SYSTEM_REMINDER_BLOCK_RE)) {
+    const reminderBody = reminderMatch[1] ?? '';
+    for (const notificationMatch of reminderBody.matchAll(SUBAGENT_NOTIFICATION_RE)) {
+      const jsonBody = (notificationMatch[1] ?? '').replace(COMPLETION_ACK_RE, '').trim();
+      if (!jsonBody) continue;
+      try {
+        const parsed = JSON.parse(jsonBody) as { status?: unknown };
+        if (typeof parsed.status === 'string' && VALID_SUBAGENT_STATUSES.has(parsed.status as SubagentCompletionStatus)) {
+          statuses.push(parsed.status as SubagentCompletionStatus);
+        }
+      } catch {
+        // Ignore malformed payloads; fall back to neutral updated status below.
+      }
+    }
+  }
+  return statuses;
+}
+
 function classifyReminderWake(content: string): { kind: RunDagWakeKind; count: number } {
-  const stalledMatch = content.match(/\b(\d+)\s+background tasks?\s+stalled\b/i);
-  if (stalledMatch) {
-    return { kind: 'stalled', count: Number(stalledMatch[1]) || 1 };
+  const statuses = extractSubagentNotificationStatuses(content);
+  if (statuses.length === 0) {
+    return { kind: 'updated', count: 1 };
   }
-  const completedMatch = content.match(/\b(\d+)\s+background tasks?\s+completed\b/i);
-  if (completedMatch) {
-    return { kind: 'completed', count: Number(completedMatch[1]) || 1 };
+  const count = statuses.length;
+  if (statuses.every((status) => status === 'completed')) {
+    return { kind: 'completed', count };
   }
-  const updatedMatch = content.match(/\b(\d+)\s+background task updates?\b/i);
-  if (updatedMatch) {
-    return { kind: 'updated', count: Number(updatedMatch[1]) || 1 };
+  if (statuses.every((status) => status === 'failed')) {
+    return { kind: 'failed', count };
   }
-  return { kind: 'updated', count: 1 };
+  if (statuses.every((status) => status === 'cancelled')) {
+    return { kind: 'cancelled', count };
+  }
+  if (statuses.every((status) => status === 'killed' || status === 'cancelled')) {
+    return { kind: 'killed', count };
+  }
+  if (statuses.every((status) => status === 'stalled')) {
+    return { kind: 'stalled', count };
+  }
+  if (statuses.includes('failed')) {
+    return { kind: 'mixed_failed', count };
+  }
+  return { kind: 'updated', count };
 }
 
 function formatRunDagDisplayContent(content: string): string {
   const extracted = extractUserRequest(content);
   const withoutLoop = stripLoopTurnDirectives(extracted);
+  if (isBackgroundWakeMessage({ content: withoutLoop })) {
+    const outcome = parseForegroundWakeOutcome(withoutLoop);
+    if (outcome) {
+      const locale = getHostUiLocale();
+      return runDagWakeCopy[locale][outcome].one;
+    }
+  }
   if (
     !withoutLoop.includes('<system-reminder')
     && !(withoutLoop.trim().length === 0 && content.includes('<system-reminder'))

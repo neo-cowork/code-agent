@@ -15,15 +15,21 @@ export function backgroundWakePromptHead(shortName: string, outcome: '完成' | 
   return `后台任务 ${shortName} 已${outcome}，结果摘要：`;
 }
 
-const FOREGROUND_WAKE_PROMPT_RE = /^后台任务 [^\n]* 已(?:完成|失败)，结果摘要：/u;
+const FOREGROUND_WAKE_PROMPT_RE = /^后台任务 [^\n]* 已(完成|失败)，结果摘要：/u;
 const IDLE_WAKE_AUTOMATION_PREFIX = 'background-subagent:';
+
+export function parseForegroundWakeOutcome(content: string): 'completed' | 'failed' | null {
+  const match = FOREGROUND_WAKE_PROMPT_RE.exec(content);
+  if (!match) return null;
+  return match[1] === '失败' ? 'failed' : 'completed';
+}
 
 export function isBackgroundWakeMessage(message: {
   content?: unknown;
   metadata?: { automation?: { automationId?: string } } | null;
 }): boolean {
   if (message.metadata?.automation?.automationId?.startsWith(IDLE_WAKE_AUTOMATION_PREFIX)) return true;
-  return typeof message.content === 'string' && FOREGROUND_WAKE_PROMPT_RE.test(message.content);
+  return typeof message.content === 'string' && parseForegroundWakeOutcome(message.content) !== null;
 }
 
 /**
