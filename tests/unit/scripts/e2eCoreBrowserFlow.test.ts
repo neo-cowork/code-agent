@@ -56,9 +56,12 @@ const completion = (atMs: number, latencyMs: number, outputTokens: number, sessi
   `data: ${JSON.stringify({ channel: 'telemetry:event', args: {
     type: 'model_call', sessionId, data: { timestamp: start + atMs, latencyMs, outputTokens },
   } })}\n\n`;
-const streamDelta = (firstAtMs: number, sessionId = 'current') => `data: ${JSON.stringify({
-  channel: 'agent:event', args: { type: 'message_delta', sessionId, data: { turnId: `${sessionId}-${firstAtMs}` } },
+const streamEvent = (type: string, firstAtMs: number, sessionId = 'current', extra: Record<string, unknown> = {}) => `data: ${JSON.stringify({
+  channel: 'agent:event', args: { type, sessionId, data: { turnId: `${sessionId}-${firstAtMs}`, ...extra } },
 })}\n\n`;
+const streamDelta = (firstAtMs: number, sessionId = 'current') => streamEvent('message_delta', firstAtMs, sessionId);
+const tokenEstimate = (firstAtMs: number, sessionId = 'current') =>
+  streamEvent('stream_token_estimate', firstAtMs, sessionId, { inputTokens: 0, outputTokens: 120 });
 const firstByteTimeoutLog = JSON.stringify({
   timestamp: new Date(start + 100).toISOString(), sessionId: 'current', message: 'first-byte timeout',
 });
@@ -70,6 +73,24 @@ it.each([
     scenario: 'foreground stream never completes',
     logs: [firstOutput(8_000, 6_760)],
     sse: streamDelta(8_000),
+    expected: `${foregroundOpen}，尚未交接后台，${modelBranch}`,
+  },
+  {
+    scenario: 'trailing stream_token_estimate after message_delta confirms an active stream',
+    logs: [firstOutput(8_000, 6_760)],
+    sse: streamDelta(8_000) + tokenEstimate(8_000),
+    expected: `${foregroundOpen}，尚未交接后台，${modelBranch}`,
+  },
+  {
+    scenario: 'trailing stream_token_estimate after stream_tool_call_delta confirms an active stream',
+    logs: [firstOutput(8_000, 6_760)],
+    sse: streamEvent('stream_tool_call_delta', 8_000) + tokenEstimate(8_000),
+    expected: `${foregroundOpen}，尚未交接后台，${modelBranch}`,
+  },
+  {
+    scenario: 'stream_token_estimate alone confirms an active stream while narrationHold buffers text',
+    logs: [firstOutput(8_000, 6_760)],
+    sse: tokenEstimate(8_000),
     expected: `${foregroundOpen}，尚未交接后台，${modelBranch}`,
   },
   {
@@ -103,9 +124,22 @@ it.each([
     expected: '模型请求首字后已过 82 秒（首字 6.8 秒），未采集到完成记录，尚未交接后台',
   },
   {
+    scenario: 'a capture written after the wait ended does not prove the stream was open',
+    logs: [firstOutput(8_000, 6_760)],
+    sse: tokenEstimate(8_000),
+    sseAgeMs: -1_000,
+    expected: '模型请求首字后已过 82 秒（首字 6.8 秒），未采集到完成记录，尚未交接后台',
+  },
+  {
     scenario: 'recent activity from another turn does not prove the stream is open',
     logs: [firstOutput(8_000, 6_760)],
     sse: streamDelta(9_000),
+    expected: '模型请求首字后已过 82 秒（首字 6.8 秒），未采集到完成记录，尚未交接后台',
+  },
+  {
+    scenario: 'stream_token_estimate from another turn does not prove the stream is open',
+    logs: [firstOutput(8_000, 6_760)],
+    sse: tokenEstimate(9_000),
     expected: '模型请求首字后已过 82 秒（首字 6.8 秒），未采集到完成记录，尚未交接后台',
   },
   {

@@ -354,7 +354,7 @@ type RequestSpan = { start: number; end: number };
 function occupiedModelTime(spans: RequestSpan[], waitStartedAt: number): number {
   let occupied = 0;
   let coveredUntil = waitStartedAt;
-  for (const { start, end } of spans.sort((a, b) => a.start - b.start)) {
+  for (const { start, end } of [...spans].sort((a, b) => a.start - b.start)) {
     occupied += Math.max(0, end - Math.max(coveredUntil, start));
     coveredUntil = Math.max(coveredUntil, end);
   }
@@ -380,7 +380,7 @@ function slowTakeoverModelOutput(
 
   const seconds = (ms: number) => Math.round(ms / 100) / 10;
   const first = (output: FirstOutput | undefined) => output ? `（首字 ${seconds(output.delay)} 秒）` : '';
-  const outputs = firstOutputs.sort((a, b) => a.at - b.at);
+  const outputs = [...firstOutputs].sort((a, b) => a.at - b.at);
   const details = calls.map((call) => {
     // Telemetry records completion time, not dispatch time. Match using the
     // session and inferred interval; a later delegated request can reuse the session ID.
@@ -392,10 +392,13 @@ function slowTakeoverModelOutput(
   // A missing model_call is not evidence of a live stream: capture can disconnect
   // and completion telemetry can be suppressed. Require a recent final SSE write
   // containing output from the exact same turn before counting an open interval.
+  // EventBatcher flushes message_delta / stream_tool_call_delta before emitting
+  // stream_token_estimate immediately after, and narrationHold can hold text
+  // deltas while stream_token_estimate still flows for the same turn.
   const lastData = lines.findLast((line) => line.startsWith('data:'));
   const latest = lastData && diagnosticJson<TakeoverSseEvent>(lastData.slice(5));
   const recentDelta = latest && latest.channel === 'agent:event'
-    && ['message_delta', 'stream_tool_call_delta'].includes(latest.args?.type ?? '')
+    && ['message_delta', 'stream_tool_call_delta', 'stream_token_estimate'].includes(latest.args?.type ?? '')
     && lastWriteAt !== null && lastWriteAt <= waitEndedAt && waitEndedAt - lastWriteAt <= STREAM_EVIDENCE_FRESHNESS_MS
     ? latest.args : undefined;
   const handedOff = events?.some((e) => e.tool_name === 'delegate_task' && e.phase === 'complete' && e.status === 'success');
