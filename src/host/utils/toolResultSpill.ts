@@ -585,7 +585,10 @@ export function findToolResultArchiveRef(
   return null;
 }
 
-/** Delete all tool-result spill archives for a deleted session. Never touches `shared`. */
+/**
+ * Delete all tool-result spill archives for a deleted session. Never touches `shared`, nor files
+ * whose sidecar names another session: distinct ids can map to one sanitized directory.
+ */
 export async function removeSessionToolResultSpills(
   sessionId: string | undefined,
 ): Promise<ToolResultSpillCleanupResult> {
@@ -597,9 +600,15 @@ export async function removeSessionToolResultSpills(
   let removedDir = false;
   try {
     const entries = fs.readdirSync(spillDir, { withFileTypes: true });
+    const foreign = new Set<string>();
+    for (const { name } of entries) {
+      if (!name.endsWith('.archive.json')) continue;
+      const owner = readArchiveRefSidecar(path.join(spillDir, name))?.sessionId;
+      if (owner !== undefined && owner !== sessionId) foreign.add(name).add(name.slice(0, -'.archive.json'.length));
+    }
     for (const entry of entries) {
       const target = path.join(spillDir, entry.name);
-      if (!entry.isFile() || entry.isSymbolicLink()) continue;
+      if (!entry.isFile() || entry.isSymbolicLink() || foreign.has(entry.name)) continue;
       fs.rmSync(target, { force: true });
       deletedFiles += 1;
     }

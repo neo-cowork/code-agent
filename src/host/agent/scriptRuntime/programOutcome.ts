@@ -11,12 +11,13 @@ import type {
   ProgramOutcomeStatus,
   ProgramOutcomeUnresolvedItem,
 } from '../../protocol/tools';
-import { sanitizeBusinessValue } from '../../security/secretRedaction';
+import { rewriteBusinessStrings, sanitizeBusinessValue } from '../../security/secretRedaction';
+import { stripSpecialTokenLiterals } from '../../security/untrustedContentBoundary';
 import {
   spillStrictToolResultArchive,
   type StrictSpillFailureCode,
 } from '../../utils/toolResultSpill';
-import { compressProgramOutcomeToBudget, utf8Bytes } from './programOutcomePure';
+import { addRewriteScopes, compressProgramOutcomeToBudget, utf8Bytes } from './programOutcomePure';
 
 const UNKNOWN_TERMINALS = new Set(['UNFINISHED', 'PROCESS_EXIT', 'PIPE_FAILED', 'MONITOR_FAILED']);
 
@@ -185,7 +186,21 @@ export function buildProgramOutcome(input: BuildProgramOutcomeInput): ProgramOut
   return archiveAndCompressProgramOutcome(fullCandidate, effectiveBudget, input);
 }
 
-/** Archive a complete, governed value before reducing it to a model preview. */
+/**
+ * Reading an archive back strips model control tokens, and later governance sees only the preview.
+ * Report every such field while the whole value is at hand. The value keeps its tokens, because
+ * content governance decides on them whether to block the result.
+ */
+function reportControlTokens(outcome: ProgramOutcome, json: string): ProgramOutcome {
+  if (stripSpecialTokenLiterals(json).found.length === 0) return outcome;
+  const scopes = new Map<string, NonNullable<ProgramOutcome['redactedScopes']>[number]>();
+  rewriteBusinessStrings(outcome.value, (text) => stripSpecialTokenLiterals(text).text, (path, critical) => {
+    scopes.set(path, { path, reason: 'input_sanitizer', critical: critical || scopes.get(path)?.critical === true });
+  }, '$', true);
+  return addRewriteScopes(outcome, [...scopes.values()]);
+}
+
+/** Archive a complete value before reducing it to a model preview. */
 export function archiveAndCompressProgramOutcome(
   outcome: ProgramOutcome,
   budgetBytes: number,
@@ -194,8 +209,9 @@ export function archiveAndCompressProgramOutcome(
   if (outcome.delivery !== 'full' || outcome.value === undefined || !outcome.evidence.sourceTools?.length) {
     return compressProgramOutcomeToBudget(outcome, budgetBytes);
   }
+  const content = JSON.stringify(outcome.value);
   const spill = spillStrictToolResultArchive({
-    content: JSON.stringify(outcome.value),
+    content,
     toolName: SCRIPT_RUNTIME.PROGRAMMATIC_PARENT,
     sessionId: input.scope?.sessionId,
     principalId: input.scope?.principalId,
@@ -216,5 +232,5 @@ export function archiveAndCompressProgramOutcome(
     ? { artifactId: spill.archiveRef.artifactId, archiveAvailable: true }
     : { archiveAvailable: false, archiveFailureCode: spill.code };
 
-  return compressProgramOutcomeToBudget(outcome, budgetBytes, archiveInfo);
+  return compressProgramOutcomeToBudget(reportControlTokens(outcome, content), budgetBytes, archiveInfo);
 }

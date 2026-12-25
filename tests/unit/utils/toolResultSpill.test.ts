@@ -367,6 +367,21 @@ describe('toolResultSpill (GAP-009)', () => {
         .toEqual({ ok: false, code: 'ARCHIVE_INVALID' });
     });
 
+    it('deleting a session keeps the archives of another session that shares its directory', async () => {
+      const write = (sessionId: string) => spillToolResultArchive({
+        content: `output of ${sessionId}`, toolName: 'Bash', sessionId, toolCallId: `call-${sessionId}`,
+      })!.archiveRef;
+      const deletedRef = write('team:a');
+      const keptRef = write('team_a');
+      expect(getToolResultSpillDir('team:a')).toBe(getToolResultSpillDir('team_a'));
+
+      expect(await removeSessionToolResultSpills('team:a')).toEqual({ deletedFiles: 2, removedDir: false });
+      expect(fs.existsSync(deletedRef.filePath)).toBe(false);
+      expect(resolveAndReadToolResultArchive(keptRef.artifactId, { sessionId: 'team_a' }))
+        .toMatchObject({ ok: true, content: 'output of team_a' });
+      expect(await removeSessionToolResultSpills('team_a')).toEqual({ deletedFiles: 2, removedDir: true });
+    });
+
     it('supports session deletion and auditable TTL + quota retention sweeps', async () => {
       const now = 1_700_000_000_000;
       const ws = path.join(testRoot, 'ws-ret');

@@ -91,6 +91,7 @@ import { RunStatsState } from '../../../../../src/host/agent/runtime/runStatsSta
 import { ArtifactState } from '../../../../../src/host/agent/runtime/artifactState';
 import { AntiPatternDetector } from '../../../../../src/host/agent/antiPattern/detector';
 import { beginToolPlanning } from '../../../../../src/host/agent/runtime/contextAssembly/programmaticToolPlan';
+import { estimateTokens } from '../../../../../src/host/context/tokenEstimator';
 import { estimateInferenceInputTokens } from '../../../../../src/host/agent/runtime/contextAssembly/inferenceInputBudget';
 import { buildContextTranscriptEntries } from '../../../../../src/host/agent/runtime/contextAssembly/transcriptProjection';
 import type { ContextAssemblyCtx } from '../../../../../src/host/agent/runtime/contextAssembly/shared';
@@ -590,6 +591,24 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
     expect(single.length).toBeGreaterThan(0);
     for (const entry of single) expect(entry.previewMeta?.summaryStats).toEqual({ grandTotal: 987654 });
   });
+
+  it('验收② r4: a token-dense result never exceeds the remaining context', async () => {
+    const remainingInputTokens = 2_500;
+    const app = await createHarness({ remainingInputTokens });
+    const run = await app.execute([programCall('p-dense', `
+      let seed = 7;
+      let dense = '';
+      for (let i = 0; i < 5000; i++) {
+        seed = (seed * 1103515245 + 12345) % 2147483648;
+        dense += 'aZ9bY8cX7dW6eV5'[seed % 15];
+      }
+      return { dense, tailTotal: 1099 };
+    `)]);
+    expect(run.results[0].success).toBe(true);
+    expect(estimateTokens(run.modelToolContent)).toBeLessThanOrEqual(remainingInputTokens);
+    expect(run.modelOutcome).toMatchObject({ delivery: 'preview', artifactId: expect.any(String) });
+    expect(run.modelOutcome.previewMeta?.summaryStats?.tailTotal).toBe(1099);
+  }, 60_000);
 
   it('验收② r4: the smallest envelope holds its byte limit and still counts every gap', () => {
     const codes = ['READ_INCOMPLETE', 'LISTING_TRUNCATED', 'UNREAD_FILE', 'UNREAD_RANGE'];
@@ -1136,8 +1155,27 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
     expect(run.modelToolContent).not.toContain('<|endoftext|>');
   }, 60_000);
 
+  it.each([
+    ['note', false],
+    ['answer', true],
+  ] as const)('验收④ r4: reports a control token in the omitted part of an oversized %s', async (field, critical) => {
+    const app = await createHarness({ remainingInputTokens: 6_000 });
+    const run = await app.execute([programCall(`p-hidden-${field}`, `
+      const list = await tools.Glob({ pattern: '*.log' });
+      for (const p of list.data.paths) await tools.Read({ file_path: p });
+      return { ${field}: 'x'.repeat(30000) + '<|endof' + 'text|>' + 'y'.repeat(30000), tailTotal: 1099 };
+    `)]);
+    const { modelOutcome } = run;
+    expect(modelOutcome.delivery).toBe('preview');
+    expect(run.modelToolContent).not.toContain('llm-special-token');
+    expect(modelOutcome.redacted).toBe(true);
+    expect(modelOutcome.redactedScopes).toEqual([{ path: `$.${field}`, reason: 'input_sanitizer', critical }]);
+    expect(modelOutcome.status).toBe(critical ? 'partial' : 'complete');
+    expect(modelOutcome.evidence.unresolved.includes('CRITICAL_VALUE_REDACTED')).toBe(critical);
+  }, 60_000);
+
   it('验收④ r1: accounts for nested key collisions and fits enlarged redaction scopes in the context budget', async () => {
-    const app = await createHarness({ remainingInputTokens: 2_500 });
+    const app = await createHarness({ remainingInputTokens: 6_500 });
     const budget = app.planning.plan(app.request).remainingOutputBytes!;
     const run = await app.execute([programCall('p-lifecycle-budget', `
       const list = await tools.Glob({ pattern: '*.log' });

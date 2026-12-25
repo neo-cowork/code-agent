@@ -204,6 +204,28 @@ function compactValueAtLevel(
   return Object.fromEntries(out);
 }
 
+type RedactionScope = NonNullable<ProgramOutcome['redactedScopes']>[number];
+
+/** Merge the paths a content rewrite changed. A rewritten critical value cannot stay complete. */
+export function addRewriteScopes(outcome: ProgramOutcome, rewrites: readonly RedactionScope[]): ProgramOutcome {
+  const rewritten = new Set(rewrites.map((scope) => scope.path));
+  // The same rewrite may already be reported for the whole value before it was reduced to a preview.
+  const prior = (outcome.redactedScopes ?? [])
+    .filter((scope) => scope.reason !== 'input_sanitizer' || !rewritten.has(scope.path));
+  const scopes = [...prior, ...rewrites].sort((a, b) => Number(b.critical) - Number(a.critical));
+  const critical = rewrites.some((scope) => scope.critical);
+  return {
+    ...outcome,
+    ...(scopes.length ? { redactedScopes: scopes } : {}),
+    redacted: outcome.redacted || rewrites.length > 0,
+    status: critical && outcome.status === 'complete' ? 'partial' : outcome.status,
+    evidence: critical ? {
+      ...outcome.evidence,
+      unresolved: [...new Set([...outcome.evidence.unresolved, 'CRITICAL_VALUE_REDACTED'])],
+    } : outcome.evidence,
+  };
+}
+
 /**
  * Compress a host-issued ProgramOutcome so its serialized UTF-8 byte length fits
  * inside `min(32 KiB, budgetBytes)` (floored at `INTERACTIVE_SCRIPT.minEnvelopeBytes`)

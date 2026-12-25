@@ -5,6 +5,7 @@ import type { ProgramOutcome } from '../../protocol/tools';
 import { rewriteBusinessStrings } from '../../security/secretRedaction';
 import { resolveArchivePermissionScope, resolveArchivePrincipal } from '../../utils/toolResultSpill';
 import {
+  addRewriteScopes,
   compressProgramOutcomeToBudget,
   isProgramOutcome,
   recordCancelledProgramOutcome,
@@ -670,22 +671,13 @@ export function reconcileProgramOutcomeAfterLifecycle(
   }
 
   if (mergedUntrusted !== base.untrusted || rewrites.size > 0) {
-    const scopes = [...(priorScopes ?? []), ...rewrites.values()]
-      .sort((a, b) => Number(b.critical) - Number(a.critical));
-    const criticalRewritten = [...rewrites.values()].some((scope) => scope.critical);
-    let updated: ProgramOutcome = {
+    let updated = addRewriteScopes({
       ...base,
       ...(updatedValue !== undefined ? { value: updatedValue } : {}),
       ...(updatedPreviewMeta ? { previewMeta: updatedPreviewMeta } : {}),
-      ...(scopes.length ? { redactedScopes: scopes } : {}),
-      redacted: base.redacted || rewrites.size > 0,
-      status: criticalRewritten && base.status === 'complete' ? 'partial' : base.status,
-      evidence: criticalRewritten ? {
-        ...base.evidence,
-        unresolved: [...new Set([...base.evidence.unresolved, 'CRITICAL_VALUE_REDACTED'])],
-      } : base.evidence,
+      ...(priorScopes ? { redactedScopes: priorScopes } : {}),
       untrusted: mergedUntrusted,
-    };
+    }, [...rewrites.values()]);
     let previewMeta = updated.previewMeta;
     if (previewMeta) {
       // Updating the length field itself can change the serialized byte count.

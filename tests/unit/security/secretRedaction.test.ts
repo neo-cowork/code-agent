@@ -96,6 +96,24 @@ describe('tool result 脱敏（transcript / 导出 / 事件流）', () => {
     note: 'MAX_TOKENS = 128000',
   }, null, 2);
 
+  it.each([undefined, 2])('masks a URL credential inside JSON without swallowing later fields (indent %s)', (indent) => {
+    const value = {
+      site: 'https://acme.test', email: 'ops@acme.test', link: 'https://acme.test/x?token=abcdef123456',
+      nested: ['https://user:hunter2secret@acme.test/y'], tailTotal: 1099,
+    };
+    const once = redactSecrets(JSON.stringify(value, null, indent));
+    expect(JSON.parse(once)).toEqual({
+      ...value, link: 'https://acme.test/x?token=***REDACTED***', nested: ['https://***REDACTED***@acme.test/y'],
+    });
+    // Masking the masked text again must not eat the closing quote either.
+    expect(redactSecrets(once)).toBe(once);
+  });
+
+  it('still masks a URL credential that itself contains a quote', () => {
+    expect(redactSecrets('https://user:hun"ter2@acme.test/x?password=ab"cdef&b=1'))
+      .toBe('https://***REDACTED***@acme.test/x?password=***REDACTED***&b=1');
+  });
+
   it('redactToolResultSecrets 脱敏 output/error 里的密钥，正常内容原样保留', () => {
     const result: ToolResult = {
       toolCallId: 'call-1',

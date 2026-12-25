@@ -17,7 +17,6 @@ import { filterToolsByRunPolicy } from '../toolRunPolicy';
 import { fingerprintToolTable } from '../toolTableFingerprint';
 import { filterToolsForArtifactRepair } from './inferenceArtifactRepair';
 import { resolveContextWindow, resolveModelMaxOutputTokens } from '../../../model/modelLimits';
-import { TOKEN_RATIOS } from '../../../context/tokenEstimator';
 import { resolveArchivePrincipal } from '../../../utils/toolResultSpill';
 import { estimateInferenceInputTokens } from './inferenceInputBudget';
 import { logger, type ContextAssemblyCtx } from './shared';
@@ -164,10 +163,9 @@ function assemble(ctx: ContextAssemblyCtx, input: Input, original: ToolDefinitio
         resolveContextWindow(model, provider) - resolveModelMaxOutputTokens(model, provider),
       );
   const remainingTokens = Math.max(0, contextCeiling - estimatedInputTokens);
-  const remainingOutputBytes = Math.min(
-    INTERACTIVE_SCRIPT.outputBytes,
-    Math.floor(remainingTokens * TOKEN_RATIOS.CODE),
-  );
+  // A token covers at least one byte, so this many bytes can never exceed the remaining tokens.
+  // An average ratio would overshoot on dense text, and the next request would be refused.
+  const remainingOutputBytes = Math.min(INTERACTIVE_SCRIPT.outputBytes, remainingTokens);
   function reason() {
     if (mode === 'off') return 'configuration';
     if (runtime.channelGuest || runtime.unattendedTurn || runtime.auxiliaryRun || runtime.budgetScope === 'unattended'
