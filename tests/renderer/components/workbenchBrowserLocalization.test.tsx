@@ -154,8 +154,19 @@ describe('Acceptance ③: model input snapshot stays byte-identical across UI la
       supportsPermissionChecks: true,
       supportsFrontmostContext: true,
       supportsBrowserContext: false,
+      supportsSystemSettingsLinks: true,
+      supportsBackgroundCollection: true,
+      phase: 'phase-2',
     });
-    nativeMocks.getNativeDesktopCollectorStatus.mockResolvedValue({ running: false });
+    nativeMocks.getNativeDesktopCollectorStatus.mockResolvedValue({
+      running: false,
+      phase: 'phase-2',
+      intervalSecs: 30,
+      captureScreenshots: true,
+      dedupeWindowSecs: 60,
+      maxRecentEvents: 50,
+      totalEventsWritten: 0,
+    });
     nativeMocks.getNativeDesktopPermissionStatus.mockResolvedValue({
       schemaVersion: 1,
       platform: 'darwin',
@@ -321,6 +332,7 @@ describe('Acceptance ④: language switch on notices/errors, permission states, 
           content: 'Body',
           source: 'manual',
           tags: [],
+          metadata: {},
           createdAt: now - ageMs,
           updatedAt: now - ageMs,
         };
