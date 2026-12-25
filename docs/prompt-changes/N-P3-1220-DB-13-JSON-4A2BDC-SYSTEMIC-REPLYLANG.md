@@ -6,14 +6,14 @@
 
 这句话同时写明先后顺序，与设置里常驻偏好的既有约定一致：
 
-1. 用户在本次对话里明确指定过回复语言的，用最近一次指定的语言。
+1. 用户发起这项任务的那条消息里明确指定了回复语言，或者在本次对话里提过仍然有效的长期要求的，用那种语言。只针对之前某一次回复的要求不算。
 2. 否则，用户在设置里保存了回复语言偏好的，用该偏好。
 3. 否则，用 Host 点名的语言，只回复一次，不附带其他语言的翻译。
 
 英文请求时模型收到的句子是：
 
-> Reply only in English, once; do not add a translation. Two exceptions, in this order: if the user's own messages in this conversation (not this background-task notice) explicitly ask for a specific reply language, use the language they asked for most recently; otherwise, if the user saved a reply-language preference in Settings, use that preference.
+> Reply only in English, once; do not add a translation. Two exceptions, in this order: if the user's own message that started this task (not this background-task notice) explicitly asks for a specific reply language, or the user earlier gave a standing reply-language instruction in this conversation that still applies, use that language (a one-time request made for an earlier reply does not count); otherwise, if the user saved a reply-language preference in Settings, use that preference.
 
 中文请求时收到对应的中文句。系统提示词和沟通约定没有改动。
 
-回归测试见 `tests/unit/services/foregroundWake.test.ts` 的 `explicit reply-language instruction on wake prompts`，经 `createForegroundWake` 覆盖两个通知分支、中英文请求、界面语言回退、隐藏通知不作语言来源，以及明确指定语言排在设置偏好之前。
+回归测试见 `tests/unit/services/foregroundWake.test.ts` 的 `explicit reply-language instruction on wake prompts`，经 `createForegroundWake` 覆盖两个通知分支、中英文请求、界面语言回退、隐藏通知不作语言来源、明确指定语言排在设置偏好之前，以及上一项任务的单次语言要求不带到下一项任务。
