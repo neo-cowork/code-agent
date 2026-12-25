@@ -12,7 +12,7 @@ import { Virtuoso, type ListRange, type VirtuosoHandle } from 'react-virtuoso';
 import type { TraceProjection, TraceTurn } from '@shared/contract/trace';
 import type { SearchMatch } from './ChatSearchBar';
 import { TurnCard } from './TurnCard';
-import { getActiveConversationTurnIndex, getLastConversationTurnIndex } from '../../../utils/conversationTurns';
+import { getActiveConversationTurnIndex, getLastConversationTurnIndex, getPreviousConversationTurn } from '../../../utils/conversationTurns';
 import { TurnRail } from './TurnRail';
 import { useTurnRailJump } from './useTurnRailJump';
 import { useLaunchCardReveal } from './useLaunchCardReveal';
@@ -1086,7 +1086,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
       const shouldFollowOutput = index === outputFollowTurnIndex;
       const { hasSearchMatch, isActiveMatchTurn } = turnSearchMatchFlags(turn, searchMatches, activeMatchIndex);
       const exposesSessionRuntime = isLast || isStreaming;
-      const previousTurn = index > 0 ? projection.turns[index - 1] : null;
+      const previousTurn = getPreviousConversationTurn(projection.turns, index);
 
       return (
         <div className="w-full chat-col-pad" data-trace-turn-id={turn.turnId}>

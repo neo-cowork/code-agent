@@ -436,7 +436,7 @@ export async function handleGoalCompletionGate(
       // 可用性降级链：powerful tier 没配 key 时，闸2 降级用主 run 的模型
       parentModelConfig: ctx.modelConfig,
       ...(visibleReply
-        ? { replyEvidence: { messages: visibleReply, claimedSummary: summary, quotedReplies: evidenceVerdict.quotedReplies } }
+        ? { replyEvidence: { messages: visibleReply, claimedSummary: summary, quotedReplies: evidenceVerdict.quotedReplies, lookupCommands: ctx.goalMode.getLookupCommands() } }
         : { candidateAnswer: buildCandidateAnswer(ctx, summary, response?.content, verifiedRecallRecords.length > 0) }),
       ...(verifiedRecallRecords.length ? { verifiedRecallRecords } : {}),
       ...(verifiedBrowserRecords.length > 0 ? { verifiedBrowserRecords } : {}),

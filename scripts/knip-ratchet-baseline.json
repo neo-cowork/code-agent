@@ -6222,11 +6222,6 @@
       "kind": "export"
     },
     {
-      "file": "src/renderer/components/features/chat/goalNotice.ts",
-      "name": "GoalNoticeKind",
-      "kind": "type"
-    },
-    {
       "file": "src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/bashOutputPreview.ts",
       "name": "BASH_PREVIEW_LINES_PENDING",
       "kind": "export"
