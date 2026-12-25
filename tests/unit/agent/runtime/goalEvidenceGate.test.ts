@@ -167,6 +167,12 @@ describe('runGoalEvidenceGate（闸0 公开证据自证）', () => {
     expect(ctx.goalEvidenceState.bounces).toBe(0);
   });
 
+  it('still wants the command claimed when the goal asks for its result', () => {
+    const goalMode = softGoal('运行 ls，把结果告诉我');
+    goalMode.recordToolAttempts([{ name: 'Bash', arguments: { command: 'ls' } }]);
+    expect(runGoalEvidenceGate(makeCtx({ goalMode }), makeCall(), '里面有两个文件。').verdict).toBe('bounce');
+  });
+
   it('bounces an endless clause instead of analysing it', () => {
     const goal = `在当前对话里解释${'在对话里用在把从给'.repeat(3000)}`;
     const startedAt = performance.now();
@@ -182,6 +188,13 @@ describe('runGoalEvidenceGate（闸0 公开证据自证）', () => {
     ['WebFetch', { url: 'https://example.com', action: 'request', method: 'get' }, 'pass'],
     ['WebFetch', { url: 'https://example.com' }, 'pass'],
     ['WebSearch', { query: 'node' }, 'pass'],
+    ['Bash', { command: 'ls -la' }, 'pass'],
+    ['Bash', { command: 'ls && cat package.json' }, 'pass'],
+    ['Bash', { command: 'npm init -y' }, 'bounce'],
+    ['Bash', { command: 'ls > files.txt' }, 'bounce'],
+    ['Bash', { command: 'ls && npm test' }, 'bounce'],
+    ['Bash', { command: 'curl https://example.com' }, 'pass'],
+    ['Bash', { command: 'curl -X POST -d a=1 https://example.com' }, 'bounce'],
   ])('judges a %s attempt by its arguments: %j -> %s', (name, args, verdict) => {
     const goal = softGoal();
     goal.recordToolAttempts([{ name, arguments: args }]);

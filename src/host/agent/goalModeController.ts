@@ -6,6 +6,7 @@
 import { GOAL_MODE, SWARM_GOAL } from '../../shared/constants';
 import { HostReasonCode, type ToolCall } from '../../shared/contract';
 import { createLogger } from '../services/infra/logger';
+import { isKnownSafeCommand } from '../security/commandSafety';
 
 const logger = createLogger('GoalModeController');
 
@@ -75,6 +76,8 @@ type ToolAttempt = Pick<ToolCall, 'name'> & Partial<Pick<ToolCall, 'arguments'>>
 
 /** A lookup tool stops being one when its arguments write a file or change a remote service. */
 function isLookupAttempt({ name, arguments: args }: ToolAttempt): boolean {
+  // `ls` looks around just as ListDirectory does; any command not known to be read-only counts as an action.
+  if (name === 'Bash') return typeof args?.command === 'string' && isKnownSafeCommand(args.command);
   if (!GOAL_LOOKUP_TOOLS.has(name)) return false;
   if (name === 'WebSearch') return !args?.save_to;
   if (name === 'WebFetch' && args?.action === 'request') {
