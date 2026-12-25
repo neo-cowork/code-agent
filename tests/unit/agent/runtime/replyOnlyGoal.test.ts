@@ -593,6 +593,27 @@ Tell me what makes my laptop slow
 在对话里解释package.json是什么
 在这个对话里给我解释下 package.json 是什么
 解释 Package.json 是什么，直接回复
+在对话里解释 main.py 是什么
+在对话里告诉我 README.md 应该怎么组织
+在对话里告诉我 PDF 文件是什么
+给我一句适合写在贺卡上的话，直接回复我
+写一段放我歌单简介里的文案，直接回复我
+写一句挂在我网店首页的标语，直接回复我
+Write a joke I can put on my desk, reply here
+在对话里解释邮件附件是什么
+写一句提醒对方查收附件的话，直接回复我
+告诉我怎么用电脑看电视
+在对话里推荐一个日历软件
+告诉我邮箱是什么
+写一段打开话题的开场白，直接回复我
+写一封催对方回邮件的信，直接回复我
+在对话里告诉我 TCP/IP 里有哪些协议
+给我五个适合打印的谜语，直接回复我
+Explain in chat what an email attachment is
+Tell me how to organize my inbox, reply here
+What does HTML stand for? Reply here.
+在对话里告诉我 README.md 应该包含什么
+告诉我怎么管理待办事项，直接回复
 `;
 
 const NEEDS_MORE_THAN_A_REPLY = `
@@ -1144,6 +1165,25 @@ Just reply with a haiku, and keep it on my laptop as well
 帮我写一份周报放我电脑上，写好直接回复我
 告诉我测试结果
 在对话里告诉我构建结果
+写一份周报，我回家用电脑看，直接回复我
+写一份周报，弄成附件给我，直接回复我
+写一份周报让我以后还能找到，直接回复我
+写一份周报，同事也要能打开，直接回复我
+看看我日历上明天有什么安排，告诉我
+告诉我我的邮箱有几封未读
+Tell me what LS prints
+在对话里告诉我 app/main 里有什么
+Write a weekly report I can print, reply here
+Write a weekly report as an attachment, reply here
+写一份周报做成附件，直接回复我
+给我一份周报附件，直接回复我
+写一份周报，我用手机打开，直接回复我
+写一份周报，方便我随时打开，直接回复我
+告诉我我的日程里今天有什么
+Tell me what is on my calendar today
+Write a weekly report I can download, reply here
+Send me a weekly report as an attachment and reply here
+在对话里告诉我 app/models 下面有哪些
 `;
 
 const goals = (block: string) => block.trim().split('\n');

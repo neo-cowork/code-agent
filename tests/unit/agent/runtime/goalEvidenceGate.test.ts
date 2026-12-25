@@ -132,6 +132,7 @@ describe('runGoalEvidenceGate（闸0 公开证据自证）', () => {
     // Something to be put outside the chat, however that is said.
     '写一份周报放我电脑上，直接回复我', '写一份周报，写完收好，直接回复我', '直接回复我一首诗，并放到我的文件夹',
     'Write a weekly report and put it on my computer, just reply to me',
+    '写一份周报做成附件，直接回复我', '写一份周报，方便我随时打开，直接回复我',
     // An actual file, or another request next to a question about one.
     '在对话里告诉我 package.json 里写了什么', '在对话里解释我项目里的 package.json 是什么', '在对话里解释 package.json 是什么，写进 notes.md',
     '在对话里解释 package.json 是什么，再帮我建一个', 'Explain in chat what package.json is and then create one',

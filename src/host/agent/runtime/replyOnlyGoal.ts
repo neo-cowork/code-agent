@@ -63,7 +63,7 @@ const SHAPE = requestStart(
   '做(?!什么|到)|制作|创建|新建|设计|画|绘制|整理|改(?=成|为|一下|得|掉)|修改|更新|编辑|优化|转(?=成|为|换)',
   'create|make|generate|produce|prepare|improve|design|draw|build|organi[sz]e|convert|turn',
 );
-const ARTIFACT = '(?:(?:文件(?!系统)|文档|网页|网站|页面|桌面|PPT|Word|Excel|PDF|幻灯片|演示文稿|电子表格|图片|照片|头像|壁纸|图标|插画|海报|视频|音频|动画|应用|小程序|软件|游戏|看板|仓库|目录|文件夹)(?!\\s*(?:名|标题|设计|开发|大纲|文案))|\\b(?:files?|documents?|docs?|web ?(?:page|site)s?|(?<!-)pages?|sites?|slides?|slide deck|presentations?|spreadsheets?|images?|pictures?|photos?|posters?|videos?|apps?|applications?|games?|dashboards?|repos?|repository|folders?|directory|desktop)\\b)';
+const ARTIFACT = '(?:(?:文件(?!系统)|附件|文档|网页|网站|页面|桌面|PPT|Word|Excel|PDF|幻灯片|演示文稿|电子表格|图片|照片|头像|壁纸|图标|插画|海报|视频|音频|动画|应用|小程序|软件|游戏|看板|仓库|目录|文件夹)(?!\\s*(?:名|标题|设计|开发|大纲|文案))|\\b(?:files?|attachments?|documents?|docs?|web ?(?:page|site)s?|(?<!-)pages?|sites?|slides?|slide deck|presentations?|spreadsheets?|images?|pictures?|photos?|posters?|videos?|apps?|applications?|games?|dashboards?|repos?|repository|folders?|directory|desktop)\\b)';
 const CODE = '(?:脚本|程序|代码|函数|接口|组件|模块|功能|插件|服务|测试|\\b(?:script|program|code|function|component|module|feature|plugin|service|tests?)\\b)';
 const ABOUT = /关于|有关|介绍|说明|解释|描述|\b(?:about|of|for|on|explaining|describing|that)\b|(?<=\b(?:reminder|joke|slogan|line|sentence|message|poem|tip|wish|riddle|caption)s?) to\b(?! (?:an?|the|my|our|disk|save|store|put|print|export|be)\b)/iu;
 
@@ -78,11 +78,12 @@ const ELSEWHERE = [
   // A result can only be reported once the command has run.
   /(?:运行|执行|跑)(?!过)[^，、]{0,40}(?:结果|输出|日志|报错)|的(?:运行|执行)(?:结果|输出)|(?:测试|构建|编译)[^，]{0,4}通过(?!什么)|退出码/u,
   /(?<![\w./-])[a-z][\w-]*(?: [\w.:/-]+){1,4}\s*(?:的(?:输出|结果)|通?过(?:了|没)|报错)/u,
+  /(?<![\w./-])[a-z][\w-]*(?:\/[a-z][\w-]*)+\s*(?:里面?|下面?|中|目录)有/u,
   /\boutput of\b|\bresults? (?:of|from) (?:running|executing|the (?:command|tests?|build|script))\b|\b(?:tests?|build) pass(?:es)?\b|\bexit code\b/iu,
 ];
 // What a command would print, or what is on this machine, cannot be known without looking.
 const COMMAND = /(?<![\w./-])(?:git|npm|npx|pnpm|yarn|node|python3?|pip3?|pytest|cargo|docker|kubectl|brew|curl|tsc|eslint|vitest|jest|make (?=test|build|install)|go (?=run|test|build))\s*[a-z-][\w.:/-]*/u;
-const LOCAL_STATE = /(?:这个|本|咱们?的?)\s*(?:项目|仓库|代码库|工程)|(?:最近|上)(?:一|几|两|三|\d)?次?(?:提交|构建|部署)|\bthis (?:project|repo|repository|codebase)\b|\b(?:the|this|my|our) (?:build|test|server|deploy(?:ment)?) (?:logs?|output|status|report)\b|当前\s*(?:git\s*)?(?:目录|文件夹|仓库|分支|工作区)|(?:磁盘|硬盘|内存|CPU|端口|进程)[^，]{0,6}(?:还剩|剩余|占用|使用率)|覆盖率[^，]{0,4}(?:多少|几)|(?:用例|构建|编译)[^，]{0,6}(?:失败|通过|报错|成功)|(?:桌面|仓库|项目|目录|文件夹|代码库|这台(?:电脑|机器|\s*Mac))[^，]{0,8}(?:有(?:多少|几|哪些|没有)|多大|大小)|(?:这台|本)(?:电脑|机器|机|\s*Mac)[^，]{0,6}(?:主机名|用户名|版本|IP|型号)|\bgit\s*(?:状态|分支)|(?:测试|构建|编译)的?(?:结果|日志)|装了[^，]{0,4}(?:什么|哪|多少|几)|(?:(?:(?<!告诉|给|回复)我的?|咱们?的?|[这那]台|本)\s*(?:电脑|机器|笔记本|Mac)|(?:现在|当前)\s*(?:电脑|机器|系统))(?![^，]*(?:好|适|推荐|该|原因|意思))[^，]{0,10}(?:什么|几|多少|哪|多久|多大|有没有)|\b(?:is|are) installed\b|\b(?:what|which|how (?:much|many|long|full))\b(?! to\b)(?![^,]*\b(?:best|better|good|should|can|could|causes?|makes?)\b)[^,]*\b(?:my|this) (?:machine|computer|mac(?:book)?|laptop|pc|system)\b|\bcurrent (?:git )?(?:branch|directory|folder|repo|repository)\b|\bhow (?:many|much|big|large)\b[^,]*\b(?:this|the|my|current) (?:repo|repository|folder|directory|project|desktop|disk)\b/iu;
+const LOCAL_STATE = /(?:这个|本|咱们?的?)\s*(?:项目|仓库|代码库|工程)|(?:最近|上)(?:一|几|两|三|\d)?次?(?:提交|构建|部署)|\bthis (?:project|repo|repository|codebase)\b|\b(?:the|this|my|our) (?:build|test|server|deploy(?:ment)?) (?:logs?|output|status|report)\b|当前\s*(?:git\s*)?(?:目录|文件夹|仓库|分支|工作区)|(?:磁盘|硬盘|内存|CPU|端口|进程)[^，]{0,6}(?:还剩|剩余|占用|使用率)|覆盖率[^，]{0,4}(?:多少|几)|(?:用例|构建|编译)[^，]{0,6}(?:失败|通过|报错|成功)|(?:桌面|仓库|项目|目录|文件夹|代码库|这台(?:电脑|机器|\s*Mac))[^，]{0,8}(?:有(?:多少|几|哪些|没有)|多大|大小)|(?:这台|本)(?:电脑|机器|机|\s*Mac)[^，]{0,6}(?:主机名|用户名|版本|IP|型号)|\bgit\s*(?:状态|分支)|(?:测试|构建|编译)的?(?:结果|日志)|装了[^，]{0,4}(?:什么|哪|多少|几)|(?<!告诉|给|回复)我的?\s*(?:日历|日程|邮箱|邮件|待办|备忘录|相册)[^，]{0,8}(?:什么|几|多少|哪|有没有)|\bmy (?:calendar|inbox|schedule|reminders)\b|(?:(?:(?<!告诉|给|回复)我的?|咱们?的?|[这那]台|本)\s*(?:电脑|机器|笔记本|Mac)|(?:现在|当前)\s*(?:电脑|机器|系统))(?![^，]*(?:好|适|推荐|该|原因|意思))[^，]{0,10}(?:什么|几|多少|哪|多久|多大|有没有)|\b(?:is|are) installed\b|\b(?:what|which|how (?:much|many|long|full))\b(?! to\b)(?![^,]*\b(?:best|better|good|should|can|could|causes?|makes?)\b)[^,]*\b(?:my|this) (?:machine|computer|mac(?:book)?|laptop|pc|system)\b|\bcurrent (?:git )?(?:branch|directory|folder|repo|repository)\b|\bhow (?:many|much|big|large)\b[^,]*\b(?:this|the|my|current) (?:repo|repository|folder|directory|project|desktop|disk)\b/iu;
 // ... unless the goal asks what the command is or how it is used.
 const ABOUT_COMMAND = /是什么(?!情况|状态|结果|样)|做什么|干什么|干嘛|意思|用法|用途|作用|区别|含义|原理|参数|选项|命令$|示例|例子|写法|建议|解释|讲解|介绍|比较|对比|翻译|\b(?:means?|does|do|when|why|difference|explain|describe|compare|translate|options?|flags?|examples?|used)\b/iu;
 
@@ -108,7 +109,7 @@ const SETTINGS_NAME = '[`"\'「『“‘]?(?<![\\w./\\\\~-])(?:[\\w-]+(?:\\.[\\w
 const ONE_OF_OURS = '(?:(?<=(?:[A-Za-z][\\w.+#]*|前端|后端|一个|每个|普通)\\s*(?:项目|工程|仓库|应用)(?:里面?|中)?的?\\s*)|(?<!(?:[这那本该的里中上改]|[这那][个份]|(?<!告诉|回复|给)我|[我咱]们|咱|修改|编辑|更新|删除|打开|读取?|创建|新建|生成|写|[写建看读改]一?[个份下])\\s*))';
 const ASKED_ABOUT = [
   `${ONE_OF_OURS}(${TOPIC_NAMES})\\s*(?:这[个种类])?\\s*(?:配置)?(?:文件)?(?:到底|究竟|主要|分别|各自|都|\\s)*`
-  + '(?:是(?:用来|拿来)?(?:什么(?!内容|版本|情况|状态|时候|样)|啥|干|做什么|做啥)|(?:有|起)(?:什么|啥)(?:作用|用|区别|不同|差别|好处)|的?(?:作用|用途|用处|区别|差别|含义|意思|好处)|(?:一般|通常)|为什么|怎么[写读用念]|各?(?:管|负责)(?:什么|啥))',
+  + '(?:是(?:用来|拿来)?(?:什么(?!内容|版本|情况|状态|时候|样)|啥|干|做什么|做啥)|(?:有|起)(?:什么|啥)(?:作用|用|区别|不同|差别|好处)|的?(?:作用|用途|用处|区别|差别|含义|意思|好处)|(?:一般|通常|应该)|为什么|怎么(?:[写读用念]|组织|命名)|各?(?:管|负责)(?:什么|啥))',
   `${ONE_OF_OURS}(${TOPIC_NAMES})\\s*(?:文件)?(?:里面?|中)的?[^，,。；;？?\\n]{1,40}?(?:是(?:用来)?(?:什么意思|干什么|干嘛|做什么)|(?:有|起)什么(?:作用|用|区别|不同)|的?(?:作用|用途|区别|含义|意思)|怎么[写配])`,
   `(?:什么是|为什么[^，,。；;？?\\n]{0,12}?(?:要|会|需要|得|该|都|有|用|写|提交)(?:有|用|写|提交|放|加)?)\\s*(${TOPIC_NAMES})`,
   `\\bwhat(?:['’]s| is| are)\\s+(?:an? |the )?(${TOPIC_NAMES})(?: files?)?(?: (?:used )?for)?(?=\\s*(?:$|[,.;?!]|(?:in (?:this |the |our )?)?chat\\b|here\\b|in (?:an? )?[A-Z]))`,
@@ -179,6 +180,7 @@ const ENDS_EN = '(?=\\s*(?:$|[?.!)]|(?:here|now|right now|today|currently|for me
 const ASKS_EN = '\\b[Ww]hat (?:(?:does|do|did|will|would) )?';
 const PRINTS_EN = new RegExp([
   `${ASKS_EN}${PROGRAM_EN}(?: [\\w.:/~=+-]+){0,4}? (?:prints?|outputs?|printed)\\b(?! (?:when|if)\\b)`,
+  '\\b[Ww]hat (?:does )?[A-Z]{2,8} (?:prints?|outputs?)\\b',
   '\\b[Ww]hat (?:does |did )?which [a-z][\\w-]* (?:returns?|shows?|returned)\\b',
   `${ASKS_EN}${PROGRAM_EN}${FLAGS_EN} (?:returns?|shows?|displays?|lists?|reports?|returned)${ENDS_EN}`,
   `\\bresults? (?:of|from) ${PROGRAM_EN}${FLAGS_EN}${ENDS_EN}`,
@@ -225,7 +227,7 @@ const PLACES_ZH = [
   `${MOVE_ZH}${OURS_ZH}${PLACE_ZH}`,
   `(?:放|搁|丢|扔|塞|拷|(?:收|归|存|转|搬)(?=到|进|入))(?:一?份|个)?(?:到|在|进|去)?(?![^，]{0,10}(?:${TEXT_SPOT}))[^，]{1,12}(?:上|里|中|内|盘|地方)\\s*$`,
   `${PLACE_ZH}(?:上|里|中|内)?面?(?:也|再|都|给我|帮我|要|得|能|可以|\\s)*(?:放|搁|存|留|找到|找得到|看到|打开|来(?=一?份)|有(?:一?份|\\s*$))`,
-  '(?:留|备)(?:个|一个|一)?(?:底|档|份)|(?:收|放|搁|保管|归置)(?:好|起来|妥当)(?!处|友|感|玩|看|听|吃|评|事)|(?:留|收|存|放)着\\s*$|留存|备查|备用\\s*$',
+  '(?:留|备)(?:个|一个|一)?(?:底|档|份)|(?:收|放|搁|保管|归置)(?:好|起来|妥当)(?!处|友|感|玩|看|听|吃|评|事)|(?:留|收|存|放)着\\s*$|留存|备查|备用\\s*$|用\\s*(?:电脑|手机|平板)(?:看|打开|查看)|(?:能|可以|方便)(?:我|以后|再|随时)*(?:找到|找得到|打开)\\s*$|[弄做转存]成附件',
 ];
 // In a request to write, a place counts anywhere; otherwise the clause itself has to ask for the move.
 const WRITES_TO_PLACE = new RegExp(`${PLACES_ZH.join('|')}`
@@ -237,7 +239,7 @@ const MOVE_EN = '(?:put|leave|drop|place|keep|stick|park|stash|stow|tuck|file|st
 const WHERE_EN = `(?:on ?to|on|into|in|to|at|inside|under) (?:(?:my|the|our|your|this|that|a) )?(?:[\\w-]+ ){0,2}?${PLACE_EN}\\b`;
 const PLACES_EN = `${MOVE_EN}\\b(?: [^, ]+){0,4}? ${WHERE_EN}|(?:put|keep|leave|store|stash|tuck|stow|file) (?:it|them|this|that|one|a copy|the [\\w-]+) (?:somewhere|there|away|aside|safe|safely|for later|on file)\\b|(?:i (?:want|need|would like)|have) (?:it|them|this|one|a copy) ${WHERE_EN}|(?:keep|hang on to|hold on to|leave|save|store|make) (?:me )?(?:a|one|another) (?:copy|backup)\\b`;
 const WRITES_TO_PLACE_EN = new RegExp(`\\b(?:${PLACES_EN})|\\b(?:(?:it|them|one|a copy) (?:on|in)|on ?to|into|to|\\b(?:i|we) (?:can|could|will|want to) (?:open|find|see|read|view|edit|print|access|use) (?:it |them )?(?:on|in|from)) (?:my|our|the) (?:[\\w-]+ )?${PLACE_EN}\\b`
-  + '|^(?:(?!\\b(?:about|for|describing|explaining|that)\\b)[^,])*\\bon (?:my|our) (?:computer|laptop|desktop|mac(?:book)?|pc|drive|disk)\\b', 'iu');
+  + '|\\bas an attachment\\b|\\b(?:i|we) (?:can|could) (?:print|download|open)\\s*$|^(?:(?!\\b(?:about|for|describing|explaining|that)\\b)[^,])*\\bon (?:my|our) (?:computer|laptop|desktop|mac(?:book)?|pc|drive|disk)\\b', 'iu');
 const ASKS_TO_PLACE_EN = new RegExp(`^${LEAD_EN}(?:${PLACES_EN})`, 'iu');
 
 // “写一句提醒大家收好文件的话” writes a sentence; what stands before 的 only says what it is about.
