@@ -35,6 +35,18 @@ interface CapturedLoopCall {
 const mockCreateAgentLoop = vi.fn();
 const mockCreateRunToolExecutor = vi.fn(() => ({ execute: vi.fn() }));
 const mockBroadcastSSE = vi.hoisted(() => vi.fn());
+/** Lets a test act between listing a file and copying it. */
+const beforeCopy = vi.hoisted(() => ({ hook: undefined as ((from: string) => void) | undefined }));
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    copyFile: async (...args: Parameters<typeof actual.copyFile>) => {
+      beforeCopy.hook?.(String(args[0]));
+      await actual.copyFile(...args);
+    },
+  };
+});
 const projectScopes = new Map<string, WorkspaceScope>();
 let activeDb: BetterSqlite3.Database | null = null;
 let storedSessions = new Map<string, Session>();
@@ -437,7 +449,7 @@ describe('cloud run per-run managed workspace (N-CLOUD-RUN-RETENTION-SRV-WORKSPA
     expect((await postRun({ ...cloud, prompt: 'Create a report' })).status).toBe(200);
     const formerCwd = capturedCalls[0].workingDirectory;
     sessions.get(sessionId)!.engine = { kind: 'mimo_code', cwd: formerCwd, permissionProfile: 'read_only', origin: 'manual', updatedAt: Date.now() };
-    // The registry still builds a real adapter; only the child process is replaced.
+    // The registry still builds a real adapter; its run is replaced, so this covers what the route hands over.
     const externalRun = vi.spyOn(MimoCliAdapter.prototype, 'run')
       .mockResolvedValue({ runId: 'external-run', sessionId, engine: 'mimo_code', status: 'completed', outputText: 'The report is ready.' });
     onTestFinished(() => externalRun.mockRestore());
@@ -605,6 +617,91 @@ describe('cloud run per-run managed workspace (N-CLOUD-RUN-RETENTION-SRV-WORKSPA
 
     expect((await postRun({ ...cloud, prompt: 'Third' })).status).toBe(200);
     expect(await fs.readdir(capturedCalls[2].workingDirectory)).toEqual([]);
+  });
+
+  it('leaves a folder alone that another session took over: no late files from it, no run registered on it', async () => {
+    const cloud = { protocolVersion: 'environment-selection/1', environmentSelection: CLOUD_ENV_SELECTION };
+    sessions.set('previous-owner', makeSession({ id: 'previous-owner', title: '目录被接管' }));
+    loopBehavior = finishAtOnce;
+    expect((await postRun({ ...cloud, sessionId: 'previous-owner', prompt: 'First' })).status).toBe(200);
+    expect((await postRun({ ...cloud, sessionId: 'previous-owner', prompt: 'Second' })).status).toBe(200);
+    const taken = listLedgerRuns('previous-owner')[0].workspace_path!;
+    sessions.set('new-owner', makeSession({ id: 'new-owner', workingDirectory: taken }));
+    writeFileSync(path.join(taken, 'private.md'), 'belongs to the other session');
+
+    expect((await postRun({ ...cloud, sessionId: 'new-owner', prompt: 'Work here' })).status).toBe(200);
+    expect(capturedCalls[2].workingDirectory).toBe(taken);
+    expect(listLedgerRuns('new-owner')[0].workspace_path).toBeNull();
+
+    recordedOtherSessions.set('new-owner', taken);
+    expect((await postRun({ ...cloud, sessionId: 'previous-owner', prompt: 'Third' })).status).toBe(200);
+    expect(await fs.readdir(capturedCalls[3].workingDirectory)).toEqual([]);
+  });
+
+  it('does not register a folder that something else created first', async () => {
+    const sessionId = 'name-taken-at-start';
+    sessions.set(sessionId, makeSession({ id: sessionId, title: '被抢建' }));
+    const start = runRegistry.startDurable.bind(runRegistry);
+    let foreign = '';
+    vi.spyOn(runRegistry, 'startDurable').mockImplementationOnce(async (input, now) => {
+      foreign = input.workspace!;
+      mkdirSync(foreign, { recursive: true });
+      writeFileSync(path.join(foreign, 'foreign.md'), 'not ours');
+      return start(input, now);
+    });
+    const response = await postRun({
+      sessionId, prompt: 'Create a report', protocolVersion: 'environment-selection/1', environmentSelection: CLOUD_ENV_SELECTION,
+    });
+    expect(response.status).toBe(500);
+    const body = JSON.parse(response.text) as { code: string; error: string };
+    expect(body.code).toBe('RUN_WORKSPACE_UNAVAILABLE');
+    expect(body.error).not.toContain(tempRoot);
+    expect(listLedgerRuns(sessionId)).toEqual([expect.objectContaining({ state: 'failed', workspace_path: null })]);
+    expect(await fs.readdir(foreign)).toEqual(['foreign.md']);
+    expect(sessions.get(sessionId)?.workingDirectory).toBeUndefined();
+  });
+
+  it('points links into the copied folder at the copy and leaves links to other places alone', async () => {
+    const sessionId = 'links';
+    sessions.set(sessionId, makeSession({ id: sessionId, title: '链接' }));
+    const cloud = { sessionId, protocolVersion: 'environment-selection/1', environmentSelection: CLOUD_ENV_SELECTION };
+    const outside = path.join(tempRoot, 'outside.md');
+    writeFileSync(outside, 'outside');
+    loopBehavior = async (index, cwd, onEvent) => {
+      if (index === 0) {
+        mkdirSync(path.join(cwd, 'nested'));
+        writeFileSync(path.join(cwd, 'report.md'), 'first version');
+        symlinkSync(path.join(cwd, 'report.md'), path.join(cwd, 'nested', 'absolute'));
+        symlinkSync(path.join(await fs.realpath(cwd), 'report.md'), path.join(cwd, 'canonical'));
+        symlinkSync(path.join('..', path.basename(cwd), 'report.md'), path.join(cwd, 'roundabout'));
+        symlinkSync(outside, path.join(cwd, 'outside'));
+      } else {
+        for (const link of ['nested/absolute', 'canonical', 'roundabout']) writeFileSync(path.join(cwd, link), `changed through ${link}`);
+      }
+      onEvent({ type: 'turn_end', data: null });
+    };
+    expect((await postRun({ ...cloud, prompt: 'First' })).status).toBe(200);
+    expect((await postRun({ ...cloud, prompt: 'Second' })).status).toBe(200);
+    const [first, second] = capturedCalls.map((call) => call.workingDirectory);
+    expect(readFileSync(path.join(first, 'report.md'), 'utf8')).toBe('first version');
+    expect(readFileSync(path.join(second, 'report.md'), 'utf8')).toBe('changed through roundabout');
+    expect(readlinkSync(path.join(second, 'nested', 'absolute'))).toBe(path.join(second, 'report.md'));
+    expect(readlinkSync(path.join(second, 'outside'))).toBe(outside);
+  });
+
+  it('skips a file that a background task removes during the copy', async () => {
+    const sessionId = 'vanishing';
+    sessions.set(sessionId, makeSession({ id: sessionId, title: '临时文件' }));
+    const cloud = { sessionId, protocolVersion: 'environment-selection/1', environmentSelection: CLOUD_ENV_SELECTION };
+    loopBehavior = async (index, cwd, onEvent) => {
+      if (index === 0) for (const name of ['report.md', 'write.tmp']) writeFileSync(path.join(cwd, name), name);
+      onEvent({ type: 'turn_end', data: null });
+    };
+    expect((await postRun({ ...cloud, prompt: 'First' })).status).toBe(200);
+    beforeCopy.hook = (from) => { if (from.endsWith('write.tmp')) rmSync(from); };
+    onTestFinished(() => { beforeCopy.hook = undefined; });
+    expect((await postRun({ ...cloud, prompt: 'Second' })).status).toBe(200);
+    expect(await fs.readdir(capturedCalls[1].workingDirectory)).toEqual(['report.md']);
   });
 
   it('never registers one path for two runs and still finds a name after 100 collisions', async () => {

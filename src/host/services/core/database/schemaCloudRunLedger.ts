@@ -99,6 +99,8 @@ export function applyCloudRunLedgerSchema(db: BetterSqlite3.Database, logger: Lo
   safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN workspace_predecessor_path TEXT', logger);
 
   db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_cloud_workspace_path ON cloud_runs(workspace_path)
+    WHERE workspace_path IS NOT NULL;
     CREATE UNIQUE INDEX IF NOT EXISTS idx_cloud_execution ON cloud_runs(execution_run_id)
       WHERE execution_run_id IS NOT NULL;
 

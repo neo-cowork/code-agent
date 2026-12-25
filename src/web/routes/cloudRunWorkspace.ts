@@ -44,8 +44,9 @@ interface CloudRunWorkspacePlan {
 export class CloudRunWorkspaceError extends Error {
   readonly code = 'RUN_WORKSPACE_UNAVAILABLE';
 
+  /** The cause can name files on the host; it goes to the log, not to the client. */
   constructor(cause: unknown) {
-    super(cause instanceof Error ? cause.message : String(cause), { cause });
+    super('Cloud run workspace could not be prepared', { cause });
     this.name = 'CloudRunWorkspaceError';
   }
 }
@@ -67,6 +68,21 @@ async function statIfPresent(target: string) {
   }
 }
 
+/** Compares the written paths only; it must not follow the link being copied. */
+function relativeInside(root: string, target: string): string | undefined {
+  const relative = path.relative(root, target);
+  return relative === '..' || relative.startsWith(`..${path.sep}`) || path.isAbsolute(relative) ? undefined : relative;
+}
+
+/** A link into the copied folder must lead to the copy, or the new run would still read and write the old files. */
+async function linkTargetInCopy(source: string, destination: string, from: string, to: string): Promise<string> {
+  const target = await fs.readlink(from);
+  if (relativeInside(destination, path.resolve(path.dirname(to), target)) !== undefined) return target;
+  const resolved = path.resolve(path.dirname(from), target);
+  const inside = relativeInside(source, resolved) ?? relativeInside(await fs.realpath(source), resolved);
+  return inside === undefined ? target : path.join(destination, inside);
+}
+
 interface LateCopy {
   cutoff: number;
   seenInLaterSeeds: ReadonlySet<string>;
@@ -83,28 +99,33 @@ async function seedDirectory(
     const relative = path.join(relativeDir, entry.name);
     const from = path.join(source, relative);
     const to = path.join(destination, relative);
-    if (entry.isDirectory()) {
-      // Never traverse a destination symlink imported from the newer run.
-      const existing = late && await statIfPresent(to);
-      if (existing && !existing.isDirectory()) continue;
-      if (!late) {
-        await fs.mkdir(to);
+    try {
+      if (entry.isDirectory()) {
+        // Never traverse a destination symlink imported from the newer run.
+        const existing = late && await statIfPresent(to);
+        if (existing && !existing.isDirectory()) continue;
+        if (!late) {
+          await fs.mkdir(to);
+          entries.add(relative);
+        }
+        await seedDirectory(source, destination, entries, late, relative);
+      } else if (entry.isFile() || entry.isSymbolicLink()) {
+        if (late) {
+          if (late.seenInLaterSeeds.has(relative) || await statIfPresent(to)) continue;
+          const stat = await statIfPresent(from);
+          if (!stat || stat.mtimeMs <= late.cutoff) continue;
+          await fs.mkdir(path.dirname(to), { recursive: true });
+        }
+        if (entry.isSymbolicLink()) {
+          await fs.symlink(await linkTargetInCopy(source, destination, from, to), to);
+        } else {
+          await fs.copyFile(from, to, fsConstants.COPYFILE_FICLONE | fsConstants.COPYFILE_EXCL);
+        }
         entries.add(relative);
       }
-      await seedDirectory(source, destination, entries, late, relative);
-    } else if (entry.isFile() || entry.isSymbolicLink()) {
-      if (late) {
-        if (late.seenInLaterSeeds.has(relative) || await statIfPresent(to)) continue;
-        const stat = await statIfPresent(from);
-        if (!stat || stat.mtimeMs <= late.cutoff) continue;
-        await fs.mkdir(path.dirname(to), { recursive: true });
-      }
-      if (entry.isSymbolicLink()) {
-        await fs.symlink(await fs.readlink(from), to);
-      } else {
-        await fs.copyFile(from, to, fsConstants.COPYFILE_FICLONE | fsConstants.COPYFILE_EXCL);
-      }
-      entries.add(relative);
+    } catch (error) {
+      // A background task of the earlier run removed it while we were copying.
+      if ((error as NodeJS.ErrnoException).code !== 'ENOENT' || await statIfPresent(from)) throw error;
     }
   }
 }
@@ -123,21 +144,24 @@ export async function planCloudRunWorkspace(input: PlanCloudRunWorkspaceInput): 
 
   const registered = ledger.listSessionWorkspaces(record.accountId, sessionId).filter((run) => run.runId !== cloudRunId);
   const registeredPaths = new Set(registered.map((run) => run.workspacePath));
-  const reserved = new Set(input.reservedPaths.map((dir) => path.resolve(dir)));
+  // Recorded by another session, as its current folder or as the folder of one of its runs.
+  const takenByOthers = new Set([
+    ...input.reservedPaths.map((dir) => path.resolve(dir)),
+    ...ledger.listWorkspacePaths().filter((dir) => !registeredPaths.has(dir)),
+  ]);
   const stored = persistedSession?.workingDirectory?.trim() ?? '';
   const source = stored && !isLegacyDefaultWorkDirectory(stored) ? path.resolve(stored) : undefined;
   const requested = input.requestedWorkingDirectory ? path.resolve(input.requestedWorkingDirectory) : undefined;
   const isOwnPlan = source !== undefined && path.dirname(source) === path.resolve(getDefaultWorkDirectory())
-    && isPlannedSessionWorkDirectory(source) && !reserved.has(source);
-  if (source && (reserved.has(source) || (!registeredPaths.has(source) && !isOwnPlan))) return;
-  const isPriorPlan = requested !== undefined && !reserved.has(requested)
+    && isPlannedSessionWorkDirectory(source) && !takenByOthers.has(source);
+  if (source && (takenByOthers.has(source) || (!registeredPaths.has(source) && !isOwnPlan))) return;
+  const isPriorPlan = requested !== undefined && !takenByOthers.has(requested)
     && registered.some((run) => run.seedEntries !== null && run.predecessorPath === requested);
   if (requested && !registeredPaths.has(requested) && !(isOwnPlan && requested === source) && !isPriorPlan) return;
 
-  // A registered name stays taken for every session, even after its folder is gone:
-  // one path must never stand for two runs.
-  for (const dir of ledger.listWorkspacePaths()) reserved.add(dir);
-  if (source) reserved.add(source);
+  // A registered name stays taken even after its folder is gone: one path must
+  // never stand for two runs.
+  const reserved = new Set([...takenByOthers, ...registeredPaths, ...(source ? [source] : [])]);
   const failWith = (workspacePath?: string) => (error: unknown): never => {
     logger.error('[CloudRunWorkspace] Failed to prepare managed cloud run workspace; leaving directory untouched', {
       cloudRunId, sessionId, workspacePath, reason: 'workspace_prepare_failed', error,
@@ -162,10 +186,11 @@ export async function planCloudRunWorkspace(input: PlanCloudRunWorkspaceInput): 
     // Keep a provenance alias for a pre-cloud session plan without registering
     // that original directory as a run workspace eligible for future cleanup.
     const predecessor = isOwnPlan && !registeredPaths.has(source) ? source : undefined;
-    ledger.setWorkspacePath(cloudRunId, workspacePath, predecessor);
     await materializeSessionWorkDirectory(path.dirname(workspacePath));
     // Unlike the normal idempotent materializer, this must never reuse an existing leaf.
+    // Register only what this run created: the row can never be changed afterwards.
     await fs.mkdir(workspacePath);
+    ledger.setWorkspacePath(cloudRunId, workspacePath, predecessor);
 
     const entries = new Set<string>();
     if (source) {
@@ -185,7 +210,8 @@ export async function planCloudRunWorkspace(input: PlanCloudRunWorkspaceInput): 
           const folder = nextStart === undefined ? null : await statIfPresent(earlier.workspacePath);
           // Created after the next run started: the original folder is gone and
           // something else, possibly another session, now uses its name.
-          if (nextStart !== undefined && folder?.isDirectory() && folder.birthtimeMs <= nextStart) {
+          if (nextStart !== undefined && !takenByOthers.has(earlier.workspacePath)
+              && folder?.isDirectory() && folder.birthtimeMs <= nextStart) {
             await seedDirectory(earlier.workspacePath, workspacePath, entries, { cutoff: nextStart, seenInLaterSeeds: seen });
           }
           // A missing path that a later run received is a deletion, even if a

@@ -751,6 +751,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
             },
             attachments: body.attachments,
             reservedPaths: workDirReservations,
+            exhaustedSuffix: transport.cloudRunId?.slice(0, 8),
           })
           : await ensureDefaultWebWorkingDirectory();
         if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_run_setup');

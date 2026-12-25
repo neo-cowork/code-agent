@@ -367,6 +367,10 @@ describe('CloudRunLedger (ADR-087 S1)', () => {
       const rOtherAcct = ledger.admit({ sessionId: 'sess_a', trigger: 'manual', requestJson: '{"prompt":"o"}' }).record;
       ledger.setWorkspacePath(rOtherAcct.runId, '/tmp/work/other-acct');
 
+      // 一条路径只能登记给一次 run
+      const rDuplicate = ledger.admit({ sessionId: 'sess_dup', trigger: 'manual', requestJson: '{"prompt":"d"}' }).record;
+      expect(() => ledger.setWorkspacePath(rDuplicate.runId, '/tmp/work/other-acct')).toThrow(/UNIQUE constraint/);
+
       // 取名时要避开的占用不分会话和账户
       expect(ledger.listWorkspacePaths()).toEqual(expect.arrayContaining(['/tmp/work/b1', '/tmp/work/other-acct']));
 
