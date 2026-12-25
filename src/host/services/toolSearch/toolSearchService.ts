@@ -50,6 +50,7 @@ function normalizeToolName(name: string): string {
  */
 export class ToolSearchService {
   private loadedDeferredTools: Set<string> = new Set();
+  private readonly companionExpansionSuppressed = new Set<string>();
   private readonly insertOwner = new Map<string, { token: number; sessionId: string }>();
   private nextInsertToken = 1;
   private readonly roundBySession = new Map<string, number>();
@@ -411,6 +412,21 @@ export class ToolSearchService {
     return Array.from(this.loadedDeferredTools);
   }
 
+  /**
+   * Mark explicitly selected tools whose automatic companion expansion would
+   * push the single-injection token total past its ceiling, so wire assembly
+   * emits only the selected tool and stays aligned with budget measurement.
+   */
+  suppressCompanionExpansion(names: Iterable<string>): void {
+    for (const name of names) {
+      this.companionExpansionSuppressed.add(name);
+    }
+  }
+
+  getCompanionExpansionSuppressed(): ReadonlySet<string> {
+    return this.companionExpansionSuppressed;
+  }
+
   /** Advance one session's turn clock. Other sessions keep their own clocks. */
   beginRound(sessionId = DEFAULT_EVICTION_SESSION): void {
     this.roundBySession.set(sessionId, this.sessionRound(sessionId) + 1);
@@ -498,6 +514,7 @@ export class ToolSearchService {
    */
   resetLoadedTools(): void {
     this.loadedDeferredTools.clear();
+    this.companionExpansionSuppressed.clear();
     this.insertOwner.clear();
     this.roundBySession.clear();
     this.lastUsedBySession.clear();
@@ -748,6 +765,7 @@ export class ToolSearchService {
 
   private unloadDeferredTool(name: string): void {
     this.loadedDeferredTools.delete(name);
+    this.companionExpansionSuppressed.delete(name);
     this.insertOwner.delete(name);
     for (const used of this.lastUsedBySession.values()) used.delete(name);
   }

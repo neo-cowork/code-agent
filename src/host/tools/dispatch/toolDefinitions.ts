@@ -40,6 +40,7 @@ import { isDecideToolAvailable } from '../modules/network/decideAvailability';
 import { isToolAvailable, unavailableUnlockHintLine } from '../modules/network/toolAvailability';
 import { EVENT_REPLY_TOOL_NAME, isEventReplySession } from '../eventReplySession';
 import {
+  TOOL_COMPANIONS,
   projectActiveToolDefinitions,
   resolveActiveToolSet,
 } from '../activeToolSet';
@@ -183,6 +184,7 @@ function resolveDeferredActiveToolSet(
   mcpAllDefinitions: ReturnType<ReturnType<typeof getMCPClient>['getToolDefinitions']>,
   core: ReadonlySet<string>,
   decideAvailable: boolean,
+  skipCompanionsFor?: ReadonlySet<string>,
 ) {
   // Build the non-core catalog so companion closure expands deferred parent
   // tools without duplicating CORE_TOOLS or pulling unavailable tools onto the wire.
@@ -198,10 +200,16 @@ function resolveDeferredActiveToolSet(
       deferredCatalog.add(definition.name);
     }
   }
+  const companions = skipCompanionsFor && skipCompanionsFor.size > 0
+    ? Object.fromEntries(
+        Object.entries(TOOL_COMPANIONS).filter(([parent]) => !skipCompanionsFor.has(parent)),
+      )
+    : TOOL_COMPANIONS;
   return resolveActiveToolSet({
     requestedTools: requestedNames,
     catalog: deferredCatalog,
     isAvailable: (name) => (name !== 'decide' || decideAvailable) && isToolAvailable(name),
+    companions,
   });
 }
 
@@ -227,6 +235,7 @@ export function getLoadedDeferredToolDefinitions(
     mcpAllDefinitions,
     core,
     decideAvailable,
+    toolSearchService.getCompanionExpansionSuppressed(),
   );
   if (resolution.blockedCompanions.length > 0) {
     logger.debug('Blocked or missing tool companions for active deferred tool set', {
@@ -265,22 +274,24 @@ export function readDeferredToolInjectionSchemas(
   const protocolSchemas = getProtocolToolSchemas();
   const mcp = getMCPClient() as { getToolDefinitions?: () => Array<{ name: string; description: string; inputSchema: unknown }> };
   const mcpAllDefinitions = (mcp.getToolDefinitions?.() ?? []) as ReturnType<ReturnType<typeof getMCPClient>['getToolDefinitions']>;
-  const wanted = new Set(names);
+  let wanted = new Set(names);
   if (options?.expandCompanions && names.length > 0) {
     const core = new Set(CORE_TOOLS);
     const decideAvailable = isDecideToolAvailable();
+    const service = getToolSearchService();
+    const suppressed = service.getCompanionExpansionSuppressed();
+    const requested = new Set(names);
     const currentlyLoaded = new Set(
-      getToolSearchService().getLoadedDeferredTools().filter((name) => !core.has(name)),
+      service.getLoadedDeferredTools().filter((name) => !core.has(name)),
     );
-    const beforeLoaded = new Set([...currentlyLoaded].filter((name) => !wanted.has(name)));
-    const afterLoaded = new Set([...currentlyLoaded, ...[...wanted].filter((name) => !core.has(name))]);
+    const beforeLoaded = new Set([...currentlyLoaded].filter((name) => !requested.has(name)));
+    const afterLoaded = new Set([...currentlyLoaded, ...names.filter((name) => !core.has(name))]);
     const beforeActive = new Set(
-      resolveDeferredActiveToolSet(beforeLoaded, protocolSchemas, mcpAllDefinitions, core, decideAvailable).activeTools,
+      resolveDeferredActiveToolSet(beforeLoaded, protocolSchemas, mcpAllDefinitions, core, decideAvailable, suppressed).activeTools,
     );
-    const afterActive = resolveDeferredActiveToolSet(afterLoaded, protocolSchemas, mcpAllDefinitions, core, decideAvailable).activeTools;
-    for (const toolName of afterActive) {
-      if (!beforeActive.has(toolName)) wanted.add(toolName);
-    }
+    const afterActive = resolveDeferredActiveToolSet(afterLoaded, protocolSchemas, mcpAllDefinitions, core, decideAvailable, suppressed).activeTools;
+    // Strict delta: do not double-count tools already exposed as companions before this load.
+    wanted = new Set(afterActive.filter((toolName) => !beforeActive.has(toolName)));
   }
   const cloudToolMeta = getCloudConfigService().getAllToolMeta();
   const found: InjectedToolSchema[] = [];

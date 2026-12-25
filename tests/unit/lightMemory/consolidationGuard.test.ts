@@ -8,7 +8,23 @@ const mocks = vi.hoisted(() => ({
   configDir: '',
   memoryTask: vi.fn(),
   warn: vi.fn(),
+  failAppendOnCall: 0,
+  appendCallCount: 0,
 }));
+
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>();
+  return {
+    ...actual,
+    appendFile: async (...args: Parameters<typeof actual.appendFile>) => {
+      mocks.appendCallCount += 1;
+      if (mocks.failAppendOnCall > 0 && mocks.appendCallCount === mocks.failAppendOnCall) {
+        throw Object.assign(new Error('disk full'), { code: 'ENOSPC' });
+      }
+      return actual.appendFile(...args);
+    },
+  };
+});
 
 vi.mock('../../../src/host/config/configPaths', () => ({
   getUserConfigDir: () => mocks.configDir,
@@ -279,5 +295,40 @@ describe('consolidateLightMemory silent-degradation guard (PM-474)', () => {
     expect(report.outcome).toBe('failed');
     expect(report.skipReason).toBe('pending_audit_append_failed');
     expect(report.markedConsolidated).toBe(false);
+  });
+
+  it('marks failure and markedConsolidated=false when final audit append fails after apply', async () => {
+    mocks.appendCallCount = 0;
+    mocks.failAppendOnCall = 2;
+    try {
+      mocks.memoryTask.mockResolvedValueOnce({
+        success: true,
+        content: JSON.stringify({
+          actions: [{
+            kind: 'merge',
+            sources: ['a.md', 'b.md'],
+            result: {
+              filename: 'merged-topic-ab',
+              name: 'Merged Topic',
+              description: 'Merged facts',
+              type: 'project',
+              content: 'Fact A stays intact and Fact B stays intact with full context preserved.',
+            },
+            reason: 'Identical topic.',
+          }],
+          conflicts: [],
+        }),
+      });
+
+      const report = await consolidateLightMemory({ force: true, workingDirectory: root, db: new FakeMemoryDb() });
+      expect(report.applied).toBe(false);
+      expect(report.outcome).toBe('failed');
+      expect(report.skipReason).toBe('audit_append_failed');
+      expect(report.markedConsolidated).toBe(false);
+      expect(report.diagnosticReason).toContain('ENOSPC');
+    } finally {
+      mocks.failAppendOnCall = 0;
+      mocks.appendCallCount = 0;
+    }
   });
 });

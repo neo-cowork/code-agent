@@ -342,4 +342,22 @@ describe('getLoadedDeferredToolDefinitions companion integration', () => {
       'terminal_write',
     ]);
   });
+
+  it('uses strict active-set delta and honors suppressCompanionExpansion for wire parity', () => {
+    const service = getToolSearchService();
+    service.selectTool('terminal_open');
+    // terminal_read is already exposed as a companion of terminal_open.
+    service.selectTool('terminal_read');
+    const strictDelta = readDeferredToolInjectionSchemas(
+      ['terminal_read'],
+      undefined,
+      undefined,
+      { expandCompanions: true },
+    );
+    expect(strictDelta).toEqual([]);
+
+    service.suppressCompanionExpansion(['terminal_open']);
+    const names = getLoadedDeferredToolDefinitions().map((definition) => definition.name);
+    expect(names).toEqual(['terminal_open', 'terminal_read']);
+  });
 });

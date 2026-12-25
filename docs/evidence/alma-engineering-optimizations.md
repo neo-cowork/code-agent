@@ -33,7 +33,7 @@
 - **PR #5360 审查与 CI 返修（2 CI + 5 Important）**：
   1. 将 4 个新增 `tests/host/**` 测试移入 CI 全覆盖目录 `tests/unit/**`，修复 `tests/scripts/swarmCiTestSelection.test.ts`。
   2. `src/renderer/stores/threadStateLedger.ts`：`reconcileHydrationSnapshot` 改为在 `mergeOutbox` 之前执行 `applyVanishGuard`，避免复活已被 DB 接收的本地失败发送错误卡，修复 `useAgentIPC.failedOutbox.test.tsx`。
-  3. `src/host/tools/dispatch/toolDefinitions.ts` + `src/host/tools/modules/search/toolSearch.ts`：抽取 `resolveDeferredActiveToolSet` 并在 `readDeferredToolInjectionSchemas` 支持 `{ expandCompanions: true }`，使关键词自动注入（`!options.explicitSelect`）的 520-token 预算校验覆盖伴随工具闭包增量并在超限时整体回滚（显式 `select:<tool>` 维持原定单工具动态目录契约，`singleInjectionCeiling.test.ts` 全绿）。
+  3. `src/host/tools/dispatch/toolDefinitions.ts` + `src/host/tools/modules/search/toolSearch.ts` + `src/host/services/toolSearch/toolSearchService.ts`：抽取 `resolveDeferredActiveToolSet` 并在 `readDeferredToolInjectionSchemas` 支持 `{ expandCompanions: true }`（严格计算 `afterActive \ beforeActive` 差集）；无论关键词自动注入还是显式 `select:<tool>` 均按完整新增闭包计量预算。当显式选择单项工具自身未超上限而自动展开伴随工具导致超限时，登记 `suppressCompanionExpansion` 使实际下发与预算校验严格一致；`singleInjectionCeiling.test.ts` 全绿。
   4. `src/renderer/stores/threadStateLedger.ts`、`sessionStoreBroadcasts.ts`、`foreignTurnLiveStateGuard.ts`、`closeFinishedRunState.ts`、`terminalRunGuardStore.ts`：移除生产写入端不存在的 `optimistic-` / `fromNewChatPreview` 与 `reason: 'reset'` 死分支，对齐真实生产事件与消息身份。
   5. `src/host/lightMemory/consolidation.ts`：新增 `safeConsolidationErrorCode` 仅向审计 JSONL 写入稳定错误码/类别（不落原始 HTTP 响应体）；仅在最终审计追加成功后才计算 `markedConsolidated`，并补齐 pending/final 审计追加失败时的 `outcome: 'failed'`、`skipReason`、`applied: false`、`markedConsolidated: false`。
 
