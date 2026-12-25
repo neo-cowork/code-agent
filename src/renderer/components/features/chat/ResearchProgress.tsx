@@ -27,12 +27,12 @@ import { interpolate } from '../../../i18n/interpolate';
 
 export type ResearchPhase = 'planning' | 'researching' | 'reporting' | 'complete' | 'error';
 
-export interface ResearchStep {
+interface ResearchStep {
   title: string;
   status: 'running' | 'completed' | 'failed';
 }
 
-export interface ResearchProgressProps {
+interface ResearchProgressProps {
   phase: ResearchPhase;
   message: string;
   percent: number;
