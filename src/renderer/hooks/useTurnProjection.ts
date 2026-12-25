@@ -22,6 +22,7 @@ import { isModelFallbackNoticeContent } from '../components/features/chat/fallba
 import { isContextCompressionSignalContent } from '../components/features/chat/contextCompressionSignal';
 import { measureStreamingPerformanceTiming } from '../utils/streamingPerformanceMetrics';
 import { isToolResultEcho } from '@shared/toolResultEcho';
+import { pptComposedReplyId } from '@shared/constants/sessionCommandCenter';
 import { isDelegationTool } from '../utils/agentActivity';
 import { projectStoppedDispatches } from '../utils/stoppedDispatches';
 import { settleStoppedPartialNotes } from '../utils/stoppedPartialNote';
@@ -57,6 +58,7 @@ function isPersistedExecutionResult(
 }
 
 interface BackgroundArtifactAnchor {
+  taskId: string;
   isVoice: boolean;
   nodeId: string;
   summary: string;
@@ -107,7 +109,7 @@ function projectBackgroundTaskArtifacts(message: Message, turns: TraceTurn[]): B
     },
   });
   matchedTurn.endTime = message.timestamp;
-  return { nodeId, summary: result.summary, isVoice: Boolean(voiceTurn), pptSamples: result.pptSamples };
+  return { taskId: result.taskId, nodeId, summary: result.summary, isVoice: Boolean(voiceTurn), pptSamples: result.pptSamples };
 }
 
 /** 样张预览的前台回复由宿主要求展示同样的三张图，措辞与任务报告不同也是同一次汇报。 */
@@ -126,9 +128,9 @@ function anchorVoiceTaskArtifactsToCompletionBroadcast(
 ): void {
   const normalize = (value: string) => value
     .toLocaleLowerCase()
-    .replace(/[`*_「」『』“”‘’\s，。！？、：；,.!?:;()（）[\]【】<>]/g, '');
+    .replace(/[`*_「」『』“”‘’\s，。！？、：；,.!?:;()（）[\]【】]/g, '');
 
-  for (const { nodeId: artifactNodeId, summary, isVoice, pptSamples } of artifactAnchors.values()) {
+  for (const { taskId, nodeId: artifactNodeId, summary, isVoice, pptSamples } of artifactAnchors.values()) {
     const sourceTurn = turns.find((turn) => turn.nodes.some((node) => node.id === artifactNodeId));
     const artifactNode = sourceTurn?.nodes.find((node) => node.id === artifactNodeId);
     if (!sourceTurn || !artifactNode) continue;
@@ -151,7 +153,9 @@ function anchorVoiceTaskArtifactsToCompletionBroadcast(
     // 前台回复已展示全部样张时不再补副本。
     const sampleReply = pptSamples?.length ? findSampleReply(turns, pptSamples, artifactNode.timestamp) : undefined;
     const sampleReplyTurn = sampleReply && turns.find((turn) => turn.nodes.includes(sampleReply));
-    const completionTurn = sampleReplyTurn ?? matchingCompletionTurn ?? laterVoiceCompletionTurn;
+    // 合成好的 PPT 由宿主按固定 id 回复，措辞与任务自己的报告无关。
+    const composedReplyTurn = turns.find((turn) => turn.nodes.some((node) => node.messageId === pptComposedReplyId(taskId)));
+    const completionTurn = sampleReplyTurn ?? composedReplyTurn ?? matchingCompletionTurn ?? laterVoiceCompletionTurn;
 
     if (!completionTurn) {
       const artifactIndex = sourceTurn.nodes.findIndex((node) => node.id === artifactNodeId);

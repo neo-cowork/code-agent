@@ -16,6 +16,7 @@ import {
   BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_MAX_ATTEMPTS,
   formatBackgroundWakeDeferredNote,
   MAX_CONSECUTIVE_WAKES,
+  pptComposedReplyId,
   SESSION_COMMAND_CENTER_WAKE_MAX_ITERATIONS,
 } from '../../../shared/constants/sessionCommandCenter';
 import type { AgentOrchestrator } from '../../agent/agentOrchestrator';
@@ -796,7 +797,7 @@ export function createForegroundWake(
       const deck = status === 'completed' ? await composedDeck(task) : undefined;
       if (deck) {
         await manager.deliverForegroundReply(sessionId, {
-          id: `session-ppt-composed-${task.id}`,
+          id: pptComposedReplyId(task.id),
           role: 'assistant',
           content: formatPptComposedReply(resolveFixedReplyLocale(), deck),
           timestamp: Date.now(),

@@ -2,6 +2,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { Message } from '../../../src/shared/contract';
+import { pptComposedReplyId } from '../../../src/shared/constants/sessionCommandCenter';
 import { hydrateToolCallResults } from '../../../src/renderer/utils/messageHydration';
 import { showPptSamples } from '../../../src/host/services/commandCenter/pptSample';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
@@ -183,13 +184,20 @@ describe('projectTurns · packaged PPT sample preview', () => {
     expect(project([...dispatch, taskResult(files), wakePrompt, ...replies]).withSamples).toContain(copyId);
   });
 
-  it.each(['[PPTX](</work/Q3 report/deck.pptx>)', '[PPTX](/work/Q3 report/deck.pptx)'])('shows the delivered deck link once when the helper reported it as %s', (summary) => {
+  it.each([
+    ['the link alone', '[PPTX](</work/Q3 report/deck.pptx>)'],
+    ['a link without angle brackets', '[PPTX](/work/Q3 report/deck.pptx)'],
+    ['a report in its own words', 'Your full 8-slide deck is built.\n\n[PPTX](</work/Q3 report/deck.pptx>)\n\n- 8 slides: cover, summary, revenue'],
+  ])('shows the delivered deck link once when the helper reported %s', (_what, summary) => {
     const delivered = taskResult();
     Object.assign(delivered.metadata!.backgroundTaskResult!, { summary, artifacts: [{ artifactId: 'deck', kind: 'file', role: 'deliverable', sourceTool: 'Bash', label: 'deck.pptx', path: '/work/Q3 report/deck.pptx' }] });
-    const report: Message = { id: 'delivered', role: 'assistant', timestamp: 12, content: 'The 8-slide deck is ready in the minimal style.\n\n[PPTX](</work/Q3 report/deck.pptx>)' };
+    const report: Message = { id: pptComposedReplyId(taskId), role: 'assistant', timestamp: 12, content: 'The 8-slide deck is ready in the minimal style.\n\n[PPTX](</work/Q3 report/deck.pptx>)' };
     const { turns } = project([...dispatch, delivered, report]);
     const links = turns.flatMap((turn) => turn.nodes).filter((node) => node.type === 'assistant_text' && node.content.includes('[PPTX]'));
     expect(links.map((node) => node.content)).toEqual([report.content]);
+    // The reply about another task does not stand in for this one's report.
+    const other = project([...dispatch, delivered, { ...report, id: pptComposedReplyId('another-task'), content: 'Ready.' }]);
+    expect(other.turns.flatMap((turn) => turn.nodes).some((node) => node.type === 'assistant_text' && node.content === summary)).toBe(true);
   });
 
   it('does not take an earlier message with the same samples for the reply of a new preview', () => {
