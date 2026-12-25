@@ -51,9 +51,31 @@ const UNSEEN: string[] = [
   `Summarise the refund terms on ${u}.`, `Pull out the tuition figures from ${u}`,
 ];
 
-export const PAGE_QUESTIONS: Array<[string, string]> = [
-  ...REPLAYED, ...HOSTS, ...[...UNSEEN, ...NAMED_PARTS].map((question): [string, string] => [question, u]),
+const REPLAYED_PAGE_LABELS = [
+  '详情页', '商品详情页', '注册页', '登录页面', '定价页', '价格页面', '帮助页面', '招聘页',
+  '关于我们页面', '联系我们页面', '下载页', '活动页', '搜索结果页', '相关页面', '列表页', '产品页',
 ];
+// Novel labels written before the referent step, never named by production code.
+const NEW_ZH_LABELS = ['苗圃轮作索引页', '航标灯质公告页', '香料溯源说明页', '冰芯样品借阅页'];
+const NEW_EN_LABELS = [
+  'tidal harmonics worksheet page', 'ceramic glaze register page', 'porch lantern inventory page', 'amber specimen ticket page',
+];
+export const DESCRIBED_PAGES = [
+  ...[...REPLAYED_PAGE_LABELS, ...NEW_ZH_LABELS].flatMap(label => [
+    `${u} 这个${label}的标题是什么？`, `${u} 是一个${label}，写了什么`, `看看这个${label} ${u} 讲了什么`,
+  ]),
+  ...NEW_EN_LABELS.flatMap(label => [
+    `What does this ${label} ${u} say?`, `${u} is a ${label}, what does it say?`, `Summarize the ${label} ${u}`,
+  ]),
+  `看看商品详情页 ${u} 讲了什么`, `What does this related pages directory ${u} say?`,
+  `${u} 上的链接指向哪些网站？`, `${u} 的首页大标题是什么？`, `Does ${u} list all its subpages?`,
+];
+
+export const PAGE_QUESTIONS: Array<[string, string]> = [
+  ...REPLAYED, ...HOSTS, ...[...UNSEEN, ...NAMED_PARTS, ...DESCRIBED_PAGES].map((question): [string, string] => [question, u]),
+];
+
+export const UNCLEAR_PAGE_QUESTION = `${u} 详情页写了什么？`;
 
 /** Work beyond one static read. These stay on the background route. */
 export const BACKGROUND_REQUESTS: string[] = [
@@ -66,4 +88,10 @@ export const BACKGROUND_REQUESTS: string[] = [
   `Open ${u}, hit the button and tell me what happens`,
   `Open ${u}, click links and tell me what they say`, `Open ${u}, refresh page and tell me the title`,
   `Open ${u}, submit form and tell me the result`, `Read ${u} and send results to my boss`,
+  `${u} 列表里每个商品的详情页都总结一下`, `总结 ${u} 链接到的详情页`, `${u} 的注册页写了什么`,
+  `What does the careers page of ${u} say?`, `看看这个注册页 ${u}，然后点击登录`,
+  `${u} 这个列表页的标题和所有子页面的第一段`, `Summarize the login page ${u}, then fill in the form`,
+  `What does this ceramic glaze register page ${u} say? Then save it to a PDF.`,
+  `看看这个产品页 ${u} 长什么样`, `Use curl to read this pricing page ${u}`,
+  `总结所有子页面 ${u} 的第一段`, `Summarize the first three pages ${u}`,
 ];

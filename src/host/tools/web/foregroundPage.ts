@@ -15,7 +15,11 @@ function withoutAttachedQuestion(link: string): string {
     && /^https?:\/\/(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?$/i.test(host) ? host : link;
 }
 
-function publicPageRequest(text: string): { url: string; kind: 'page' | 'linked-pages' } | undefined {
+type ForegroundPageRequest =
+  | { kind: 'supplied-page' | 'unclear'; url: string }
+  | { kind: 'other-pages'; url?: never };
+
+export function foregroundPageRequest(text: string): ForegroundPageRequest | undefined {
   const links = text.match(/https?:\/\/[^\s<>"'，。！？、；（）]+/giu);
   if (links?.length !== 1 || (text.match(/https?:\/\//gi)?.length ?? 0) !== 1) return;
   // An English question mark after the link can be punctuation. Never
@@ -32,21 +36,11 @@ function publicPageRequest(text: string): { url: string; kind: 'page' | 'linked-
   if (!url.hostname.includes('.') && !url.hostname.includes(':')) return;
   if (isPrivateOrLocalHost(url.hostname) || /\.(?:internal|local|lan)\.?$/i.test(url.hostname)) return;
   const kind = pageRequestKind(text.replace(raw, ' @ '));
-  return kind && { url: url.href, kind };
-}
-
-/** The one public page this message asks about, when a single static read can answer it. */
-export function foregroundPageUrl(text: string): string | undefined {
-  const request = publicPageRequest(text);
-  return request?.kind === 'page' ? request.url : undefined;
-}
-
-/** The message asks to read other pages that its one public link leads to, and nothing else. */
-export function asksForLinkedPages(text: string): boolean {
-  return publicPageRequest(text)?.kind === 'linked-pages';
+  if (!kind) return;
+  return kind === 'other-pages' ? { kind } : { kind, url: url.href };
 }
 
 export function matchesForegroundPage(prompt: string | undefined, target: unknown): boolean {
   return !!prompt && typeof target === 'string' && URL.canParse(target)
-    && foregroundPageUrl(extractUserRequest(prompt)) === new URL(target).href;
+    && foregroundPageRequest(extractUserRequest(prompt))?.url === new URL(target).href;
 }

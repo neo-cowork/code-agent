@@ -3,7 +3,7 @@
   "messageRefs": [
     {
       "kind": "content",
-      "contentHash": "0cdf290f220acf227275051a9afb5f6909b6e49bf360a307d99d7ce83c17a43a",
+      "contentHash": "34334076281925e497c4e1d085076fcdf354c72ff9b6c16a2b32e052a5488772",
       "reason": "system_prompt_fallback"
     },
     {
@@ -38,7 +38,7 @@
       ]
     }
   ],
-  "toolSchemaHash": "29aebe59124a24e388c56a133689a5001fd0fe290b021515b9078d5d06039460",
+  "toolSchemaHash": "4ab63a389ed3237b7d4db461a850fbb2ac35e147db73dbf4208d1d23548be127",
   "toolNames": [
     "Append",
     "AskUserQuestion",
@@ -84,7 +84,7 @@
     "projectedCount": 0,
     "sent": false,
     "executableCount": 0,
-    "toolHash": "ec668e9a72d41220add48f72a9cad05c149980d9aa8b1e0f437bf80d5c95f50e",
+    "toolHash": "a44de878282e04e5d124d235a12a4d0f7d053c3f3f59e3f74fc20d469a1044dc",
     "searchHash": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
   }
 }

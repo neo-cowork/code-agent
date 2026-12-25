@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { FOREGROUND_NETWORK_REPLIES as replies } from '../../../shared/i18n/foregroundNetworkReplies';
 import { BACKGROUND_STILL_RUNNING_SENTENCE, BACKGROUND_STILL_RUNNING_SENTENCE_EN } from '../../services/commandCenter/delegationGuidance';
-import { asksForLinkedPages } from '../../tools/web/foregroundPage';
+import { foregroundPageRequest } from '../../tools/web/foregroundPage';
 import { extractUserRequest } from '../turnScaffold';
 import { canHandOffToBackground } from './toolRunPolicy';
 import type { RuntimeContext } from './runtimeContext';
@@ -22,7 +22,7 @@ export function networkHandoff(ctx: RuntimeContext): ToolCall | undefined {
   if (!ctx.foregroundToolFace || ctx.delegationOrigin || ctx.goalMode || ctx.control.forceFinalResponseReason
     || !ctx.allowedToolNames?.includes('delegate_task')) return;
   const prompt = extractUserRequest(ctx.turn.runUserPrompt).trim();
-  const linkedPages = !NEEDS_MODEL.test(prompt) && !hasAttachment(ctx) && asksForLinkedPages(prompt);
+  const linkedPages = !NEEDS_MODEL.test(prompt) && !hasAttachment(ctx) && foregroundPageRequest(prompt)?.kind === 'other-pages';
   if (!linkedPages && (!/^(?:please )?(?:verify|check) online (?:whether|if) [\w -]{3,140}[?.]?$/i.test(prompt)
     || /\b(?:before|after|confirm|approval|permission|ask|then|and|without|instead|unless|only|wait|background|first)\b/i.test(prompt))) return;
   if (!canHandOffToBackground(ctx)) return;
@@ -50,7 +50,7 @@ export function networkReply(ctx: RuntimeContext, calls: ToolCall[], results: To
   const request = extractUserRequest(ctx.turn.runUserPrompt);
   const language = HAS_CHINESE.test(request) ? 'zh' : 'en';
   if (call.id === handoff?.id) {
-    const words = asksForLinkedPages(request) ? replies[language].pages : replies.en;
+    const words = foregroundPageRequest(request)?.kind === 'other-pages' ? replies[language].pages : replies.en;
     if (!result.success) return words.failed;
     const receipt = result.metadata?.sessionTask as { outcome?: string; tasks?: { taskId?: string; status?: string }[] } | undefined;
     if (receipt?.outcome === 'declined') return words.declined;

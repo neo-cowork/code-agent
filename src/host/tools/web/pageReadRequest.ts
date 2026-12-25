@@ -2,13 +2,14 @@
 //
 // Decide by the kind of request and leave the thing asked about open:
 //   1. mask words the user only mentions, so they are never instructions;
-//   2. refuse work one static read cannot do (beyondOnePageRead.ts);
-//   3. accept any other question or read, quote, summarise, extract or
-//      translate request about the page.
+//   2. distinguish labels for the link from requests about other pages;
+//   3. refuse actions and other non-static work using the original wording;
+//   4. require a question or reading request, not just a link or description.
 // Do not list what users may ask about. A missed refusal stays contained: the
 // host binds web_fetch to this one URL, and the turn rule hands anything
 // beyond the static text to delegate_task.
-import { workBeyondOnePageRead } from './beyondOnePageRead';
+import { needsMoreThanStaticText } from './beyondOnePageRead';
+import { resolvePageReferent, type PageReferent } from './pageReadReferent';
 
 /** Longer text is pasted material rather than a question about a page. */
 const MAX_REQUEST_LENGTH = 400;
@@ -111,12 +112,12 @@ function asksAboutPage(sentences: string[]): boolean {
 }
 
 /**
- * "page": one static read answers it. "linked-pages": it also reads other pages
- * the linked one leads to. Undefined: anything else, or the intent is unclear.
+ * Classify a reading request by its referent. Undefined means the message
+ * does not ask for a static read, not that the page label was ambiguous.
  *
  * @param request the user's message with its only link replaced by "@"
  */
-export function pageRequestKind(request: string): 'page' | 'linked-pages' | undefined {
+export function pageRequestKind(request: string): PageReferent | undefined {
   if (request.length > MAX_REQUEST_LENGTH) return;
   // A link inside pasted markup such as <attachment> is material, not a request.
   if (/<([a-z][\w-]*)\b[^>]*>[^]*@[^]*<\/\1/i.test(request)) return;
@@ -127,12 +128,13 @@ export function pageRequestKind(request: string): 'page' | 'linked-pages' | unde
   if (PAGE_RULED_OUT.some(form => form.test(plain))) return;
   const text = RULED_OUT.reduce((value, form) => value.replace(form, ' # '), plain)
     .replace(/ +/g, ' ').replace(COURTESY, '$1').trim();
+  const referent = resolvePageReferent(text);
   const zh = markChinese(text);
   const steps = parts(zh, /[，。,!?！？；;\n]/).filter(clause => /^[»›]/.test(clause));
   if (steps.some(step => !ZH_STEP_READS.test(step)) || EN_STEP.test(text)) return;
   const sentences = parts(text, SENTENCE_END);
   const instructions = sentences.filter(sentence => !EN_QUESTION.test(sentence));
-  const beyond = workBeyondOnePageRead(text, zh, instructions);
-  if (beyond === 'other' || !asksAboutPage(sentences)) return;
-  return beyond ?? 'page';
+  if (needsMoreThanStaticText(text, zh, instructions)) return;
+  if (!asksAboutPage(sentences) && !asksAboutPage(parts(referent.question, SENTENCE_END))) return;
+  return referent.kind;
 }

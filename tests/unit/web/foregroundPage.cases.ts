@@ -3,12 +3,12 @@ import { withSessionCommandCenterBrain } from '../../../src/host/app/sessionComm
 import { getSessionCommandCenter } from '../../../src/host/services/commandCenter/sessionCommandCenter';
 import { getTextForegroundToolNames } from '../../../src/host/tools/protocolRegistry';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
-import { BACKGROUND_REQUESTS, PAGE_QUESTIONS } from '../tools/foregroundPage.table';
+import { BACKGROUND_REQUESTS, DESCRIBED_PAGES, PAGE_QUESTIONS, UNCLEAR_PAGE_QUESTION } from '../tools/foregroundPage.table';
 
 type Face = { allowedToolNames?: string[]; foregroundToolFace?: boolean };
 
 export function foregroundPageCases(baseUrl: () => string, mockRun: ReturnType<typeof vi.fn>, config: () => Face) {
-  it.each(PAGE_QUESTIONS)('Web and desktop bind the complete page URL for %s', async (prompt, url) => {
+  it.each([...PAGE_QUESTIONS, [UNCLEAR_PAGE_QUESTION, 'https://example.com'] as const])('Web and desktop bind the complete page URL for %s', async (prompt, url) => {
     mockRun.mockResolvedValueOnce(undefined);
     const response = await fetch(`${baseUrl()}/api/run`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
@@ -17,6 +17,18 @@ export function foregroundPageCases(baseUrl: () => string, mockRun: ReturnType<t
     await response.text();
     expect(response.ok).toBe(true);
     const desktop = withSessionCommandCenterBrain(undefined, prompt);
+    const webPrompt = String(mockRun.mock.calls.at(-1)?.[0]);
+    const desktopRules = desktop.turnSystemContext?.join(' ');
+    const unclearRule = 'If it is unclear which page';
+    if (prompt === UNCLEAR_PAGE_QUESTION) {
+      expect(config().allowedToolNames).toContain('delegate_task');
+      expect(desktop.allowedToolNames).toContain('delegate_task');
+      expect(webPrompt).toContain(unclearRule);
+      expect(desktopRules).toContain(unclearRule);
+    } else if (DESCRIBED_PAGES.includes(prompt)) {
+      expect(webPrompt).not.toContain(unclearRule);
+      expect(desktopRules).not.toContain(unclearRule);
+    }
     const outbound = vi.fn<typeof fetch>().mockImplementation(async () => new Response(
       '<title>Page title</title><p>First paragraph.</p><p>Published 2026-12-20 by Alex Example</p>', { headers: { 'content-type': 'text/html' } },
     ));

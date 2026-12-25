@@ -1,6 +1,6 @@
 // The closed side of the single-page read: work one static read of the linked
 // page cannot do. It covers page actions and sign-in, live rendering and
-// repeated checks, other pages and sources, files and commands. List kinds of
+// repeated checks, other sources, files and commands. List kinds of
 // work here, never the things a user may ask about.
 //
 // Input comes from pageReadRequest.ts: lower case, the link is "@", words the
@@ -35,18 +35,6 @@ const zhVerb = (verbs: string, nouns = '') => `${ZH_AT}(?:${verbs})(?![@#]?(?:${
 /** A verb that can also label part of the page. `parts` are labels even when nothing is asked. */
 const zhService = (verbs: string, parts = '') => `${ZH_AT}(?:${verbs})(?![@#]?(?:${ZH_SUFFIX}${parts && `|${parts}`}|(?:${ZH_DETAIL}|${ZH_OBJECT})${ZH_ASKED}|(?<=发布|@..)(?:${ZH_DETAIL})))${ZH_TOPIC}|»(?:${verbs})`;
 const ZH_FILE = '(?:ppt|幻灯片|演示|文档|文件|excel|word|pdf|csv|海报|视频|思维导图|脑图|网页|网站|小程序|程序|脚本|报告|周报|日报|邮件|推文)';
-const ZH_MANY = '(?:各|每一?|所有|全部|多|这些|那些|这几|那几|其[他它余]|前[几\\d一二两三四五六七八九十]+|[\\d两三四五六七八九十]+)[篇条个则]?';
-const ZH_OTHER_PAGE = `(?:${ZH_MANY}|关于我们?|联系我们?|定价|价格|招聘|帮助|登录|注册|详情|[上下]一个?|第[二两三四五六七八九十\\d]+个?|子|下级|二级|别的|另一个?|相关|列出的|链接[到的]|指向的)的?(?:子?页面|子?网页|子页|页|网站|站点)(?!脚|眉|码|数|边)`;
-const ZH_OTHER_ITEM = `${ZH_MANY}(?:文章|帖子|新闻|博客|博文|链接)`;
-/** 列出的前三个网页是哪些 only names the pages, which the listing page answers. */
-const ZH_NAMED_ONLY = '(?!的?(?:名称|名字|标题|作者|网址|链接)|(?:分别)?(?:是|叫)(?:哪|什么|啥|谁))';
-
-/** Reading other pages the linked page leads to, and nothing else. */
-const ZH_LINKED_PAGES = any(
-  `(?<!哪些|哪几个)${ZH_OTHER_PAGE}${ZH_NAMED_ONLY}|(?:多少|几)个?子?(?:页面|网页)|(?:列出|链接|指向)的#的?(?:内容|正文)|详情页`,
-  `(?:总结|概括|归纳|阅读|读|看看|看完|翻译|打开|点开)${IN}{0,16}?${ZH_OTHER_ITEM}${ZH_NAMED_ONLY}|${ZH_OTHER_ITEM}${ZH_NAMED_ONLY}${IN}{0,6}(?:内容|讲|说|写|正文|摘要|全文)`,
-);
-
 const ZH_BEYOND = any(
   // Page actions, sign-in and transactions.
   zhVerb('点击|单击|双击|(?<![一二两三四五六七八九十几\\d要重优缺特观])点(?![击评名缀心出明题子滴状阵亮火燃餐菜单歌播数赞的])|按下|按(?=按钮|[一那这第]|确[定认]|提交|回车)|长按|摁|戳|轻触|敲(?=回车|一下)|勾选|选中|选(?=[第那这中一个])|拖动|翻到|切换|展开'),
@@ -90,17 +78,6 @@ const EN_MEASURE = '(?! (?:rates?|counts?|speed|depth|size|times?|through|bars?|
 const EN_CONTROL = '(?! (?:buttons?|labels?|fields?|box|page|fees?|process|steps?|requirements?|required|needed|instructions?|deadlines?|dates?|rates?|counts?|options?|polic(?:y|ies)|hours|size|speed|time|price)\\b)';
 const enVerb = (verbs: string, nouns = EN_DESCRIBES) => `${EN_AT}(?:${verbs})\\b${nouns}`;
 const EN_FILE = '(?:slides?|slide ?show|slide deck|deck|presentation|power ?point|pptx?|docx?|document|word (?:doc|document|file)|files?|spreadsheet|excel(?: \\w+)?|xlsx|csv|pdf|video|podcast|poster|infographic|report|newsletter|e-?mail|web ?site|web ?page|app|script|program|blog post)';
-const EN_MANY = '(?:each|every|all(?: of)?(?: the| its)?|other|another|both|multiple|several|many|various|linked|listed|child|related|next|previous|remaining|(?:first|last|top|next) (?:\\d+|two|three|four|five|six|seven|eight|nine|ten|few)|\\d+|two|three|four|five|six|seven|eight|nine|ten) (?:[\\w-]+ ){0,2}?';
-const EN_ITEM = '(?:articles?|posts?|stories|links?|items?|entries)\\b';
-const EN_PAGES = '(?:(?:web ?)?pages?|(?:web ?)?sites?)\\b';
-
-const EN_LINKED_PAGES = any(
-  "\\b(?!(?:web|home|landing|front|main|this|that|the|whole|entire|full|same|single|current|start|title|one|a) )(?:[a-z'-]+|#) page (?:of|on|from)\\b|\\band (?:the|its) (?!web|home|landing|main|whole|entire)(?:[a-z'-]+|#) page\\b",
-  `\\b(?:pages?|sites?|articles?|links?|that|which) (?:it|@|this page|this site|the page) links? to\\b|\\b(?:articles?|posts?|stories|pages?|sites?) linked (?:from|on|to|in|by)\\b|\\bsub-?pages?\\b|\\bhow many (?:web ?)?pages\\b|\\bbehind (?:the |each )?(?:\\w+ )?links?\\b`,
-  `\\b(?:summari[sz]e|read|open|explain|translate|review)\\b${IN}{0,30}?\\b${EN_MANY}${EN_ITEM}|\\b(?:contents?|summary|text) of (?:the )?${EN_MANY}${EN_ITEM}|\\bdo (?:the )?${EN_MANY}${EN_ITEM}${IN}*\\b(?:say|cover|discuss)\\b`,
-  '\\b(?:summari[sz]e|read|visit|translate) (?:each|all|both|every one)(?: one| of them)?(?=$|[,.;!?\\n])|\\b(?:whole|entire) (?:web ?)?site\\b|\\bsite-?wide\\b|\\b(?:on|across|throughout) the site\\b(?! ?@)',
-);
-
 const EN_BEYOND = any(
   // Page actions, sign-in and transactions.
   enVerb('click|tap|double-click|right-click|hover|scroll|swipe|drag|dismiss|fill|tick|uncheck|curl', EN_MEASURE),
@@ -146,26 +123,10 @@ const EN_INSTRUCTION_BEYOND = any(
   `\\b(?:online|elsewhere|on the web(?! ?page)|on the internet|on (?:google|bing|reddit))\\b|\\b(?:and|also|plus) ${IN}*\\b(?:weather|forecast|stock price|exchange rate)\\b${IN}*\\b(?:today|now|tonight|tomorrow)\\b`,
 );
 
-const EN_PAGE_SET = new RegExp(`\\b${EN_MANY}${EN_PAGES}`);
-/** "What are the first three pages listed on @" only names the pages. */
-const EN_NAMED_ONLY = any(
-  `^(?:what are|which are|list|name|tell me|show me|give me|find)(?: (?!of\\b)[\\w-]+){0,5} ${EN_PAGES}(?!.*\\b(?:say|about|contents?|cover|summary)\\b)`,
-  `^(?:which|what) (?:other )?(?:[\\w-]+ )?${EN_PAGES}`, '\\bdoes @ (?:link to|mention|list|name|reference|recommend)\\b',
-);
 const ANOTHER_SITE = /(?:\b(?:and|with|or|to|vs\.?|versus)|[和与跟同及、]) ?(?:www\.)?[a-z0-9-]+\.(?:com|org|net|edu|gov|io|ai|co|cn|dev|app|info)\b/;
 
-/**
- * What the request needs besides one static read: only other pages it leads to,
- * or any other kind of work.
- *
- * @param text the request with English spacing
- * @param zh the same request without spaces around Chinese, with "»" and "›"
- * @param instructions the sentences of `text` that are not questions
- */
-export function workBeyondOnePageRead(text: string, zh: string, instructions: string[]): 'linked-pages' | 'other' | undefined {
-  const plainZh = zh.replace(/›/g, '');
-  if (ZH_BEYOND.test(plainZh) || EN_BEYOND.test(text) || ANOTHER_SITE.test(text)
-    || instructions.some(sentence => EN_INSTRUCTION_BEYOND.test(sentence))) return 'other';
-  if (ZH_LINKED_PAGES.test(plainZh) || EN_LINKED_PAGES.test(text)
-    || (EN_PAGE_SET.test(text) && !EN_NAMED_ONLY.test(text))) return 'linked-pages';
+/** Refusals independent of which page the user means. Inspect the original wording. */
+export function needsMoreThanStaticText(text: string, zh: string, instructions: string[]): boolean {
+  return ZH_BEYOND.test(zh.replace(/›/g, '')) || EN_BEYOND.test(text) || ANOTHER_SITE.test(text)
+    || instructions.some(sentence => EN_INSTRUCTION_BEYOND.test(sentence));
 }
