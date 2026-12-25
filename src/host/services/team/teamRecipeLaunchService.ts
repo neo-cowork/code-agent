@@ -912,7 +912,7 @@ export async function launchTeamRecipe(request: TeamRecipeLaunchInput | { sessio
   // 收窄会让"存的时候合法、跑的时候被拒"，且本片的边界是只改查表顺序。
   // 更严的持久化角色口径只用于自建/编辑期（teamRecipeService 的 create/update）。
   const knownRoleIds = new Set(listAllAgents().map((agent) => agent.id));
-  const errors = validateTeamRecipe(recipe, knownRoleIds);
+  const errors = validateTeamRecipe(recipe, knownRoleIds, getHostUiLocale());
   if (errors.length > 0) return { ok: false, error: errors.map((error) => error.reason).join('; ') };
 
   const session = await getSessionManager().getSession(args.sessionId);
