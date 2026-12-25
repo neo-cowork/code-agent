@@ -19,6 +19,8 @@ const INTERNAL = ['builtin.', 'Playwright', 'open -a', 'open <url>', 'osascript'
 
 describe('toPlainTaskGoal', () => {
   it.each([
+    ['Compare GitHub and GitLab pricing.', 'Compare GitHub and GitLab pricing.'],
+    ['Use read_xlsx. Compare GitHub and GitLab pricing.', 'Compare GitHub and GitLab pricing.'],
     [RUN_A, '用 Neo 应用自带的浏览器面板打开并显示这个页面：http://127.0.0.1:54542/'],
     [RUN_B, '用 Neo 自带的浏览器面板打开这个本地报名页：http://127.0.0.1:54542/'],
     ['用 Neo 自带的浏览器面板（builtin.browserControl 插件里的 Playwright 浏览器工具，先通过 ToolSearch 加载相关工具）打开本地页面 http://127.0.0.1:62450/ ，这是一个读书会报名页。\n\n要求：\n1. 必须在内置面板里打开',

@@ -1,5 +1,4 @@
 import { ApprovalTechnicalDetails } from '../../PermissionDialog/ApprovalTechnicalDetails';
-import { humanizeInternalText } from '@shared/humanizeInternalText';
 import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
 // ============================================================================
 // AutomationReviewInbox —— 自动化页首的「待过目」收件箱（三件套 A4，独立卡片区）。
@@ -119,8 +118,9 @@ function parkedToolTitle(
     : undefined;
   // The host may have already composed the target-specific approval title.
   // On restart displayTool can also be the original ID with only a prefix.
-  const hostTitle = item.displayTool && name !== item.tool && /[\s\p{Script=Han}]/u.test(name)
-    ? humanizeInternalText(name, language).text : undefined;
+  // Destinations and paths in composed titles are literal approval targets.
+  const hostTitle = item.displayTool && name !== item.tool && !name.startsWith('mcp_') && /[\s\p{Script=Han}]/u.test(name)
+    ? name : undefined;
   const displayName = bashDesc ?? hostTitle
     ?? (knownTool === 'bash' || knownTool === 'write'
       ? copy.parkedVoided.tools[knownTool]

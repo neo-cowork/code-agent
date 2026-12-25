@@ -1,3 +1,8 @@
+/** The user-configured MCP service slug accepted at registration. */
+export function isMcpServerSlug(name: string): boolean {
+  return /^[a-zA-Z0-9_-]+$/.test(name);
+}
+
 // mcp 工具命名：现行 mcp__server__tool（双下划线），历史遗留 mcp_server_tool（单下划线）。
 export function parseMcpToolName(name: string): { server: string; tool: string } | null {
   if (name.startsWith('mcp__')) {

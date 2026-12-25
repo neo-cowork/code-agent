@@ -16,8 +16,9 @@ export function approvalMcpLabel(tool: string, language: 'zh' | 'en'): string | 
   return isMcpToolName(name) && !MCP_META_TOOL_NAMES.has(name) ? toolUserLabel(name, language) : undefined;
 }
 
-export function resolvedApprovalLabel({ toolName, summary }: ResolvedParkedApprovalReceipt, language: 'zh' | 'en'): string {
+export function resolvedApprovalLabel({ toolName, summary, summaryIsTarget }: ResolvedParkedApprovalReceipt, language: 'zh' | 'en'): string {
   const text = summary.trim();
+  if (summaryIsTarget && text) return text;
   if (!text || text === toolName) return toolUserLabel(toolName, language);
   // A legacy wrapper could store the fully-qualified function in its place.
   // Other nonempty values belong to the target (even a file called mail_send).

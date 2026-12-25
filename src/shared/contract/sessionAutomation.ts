@@ -289,6 +289,8 @@ export interface ResolvedParkedApprovalReceipt {
   toolName: string;
   /** Short command/path summary from the permission ledger (at most 80 characters). */
   summary: string;
+  /** A recorded argument, not an old display fallback, even if it equals the tool name. */
+  summaryIsTarget?: true;
   /** Epoch milliseconds when the resolved decision was recorded. */
   resolvedAt: number;
 }

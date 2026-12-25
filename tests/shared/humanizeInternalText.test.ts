@@ -3,6 +3,14 @@ import { humanizeInternalText } from '../../src/shared/humanizeInternalText';
 import { detectInternalTextLeaks, type InternalTextFormat } from '../../src/shared/internalTextLeakDetect';
 
 describe('humanizeInternalText', () => {
+  it.each([
+    ['zh', '`读取文件 → 写入文件`'],
+    ['en', '`Read file → Write file`'],
+  ] as const)('names every tool in an inline inventory without rewriting commands (%s)', (lang, expected) => {
+    expect(humanizeInternalText('`read_file → write_file`', lang).text).toBe(expected);
+    const command = '`cp read_file write_file`';
+    expect(humanizeInternalText(command, lang).text).toBe(command);
+  });
   it.each(['zh', 'en'] as const)('distinguishes file verification from prose in resumed thinking (%s)', (lang) => {
     const report = 'The report file is 合同审查报告.md in the working folder. ';
     const method = lang === 'en' ? 'reading the file' : '读取文件';

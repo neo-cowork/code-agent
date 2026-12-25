@@ -11,7 +11,7 @@ import { APPROVAL_NOTIFICATION_TEXT, type ApprovalNotificationContext } from '..
 import { WAITING_ON_USER_LABELS } from '../i18n/waitingOnUserLabels';
 import { findConnectorToolMetadata, isMcpToolName, MCP_META_TOOL_NAMES } from '../contract/workbenchTools';
 import { RECOMMENDED_MCP_SERVERS } from '../constants/mcpCatalog';
-import { formatMcpServerName, isComputerUseMcpServer, knownMcpServerName, parseMcpToolName } from './mcpToolName';
+import { formatMcpServerName, isComputerUseMcpServer, isMcpServerSlug, knownMcpServerName, parseMcpToolName } from './mcpToolName';
 import { catalogConnectorToolPhrase } from './catalogConnectorToolLabel';
 
 const catalogServers = new Map(RECOMMENDED_MCP_SERVERS.map(server => [server.id, server]));
@@ -19,7 +19,7 @@ const catalogServers = new Map(RECOMMENDED_MCP_SERVERS.map(server => [server.id,
 /** Only well-formed server/function identifiers may contribute to an approval label. */
 function validMcpTool(name: string) {
   const parsed = parseMcpToolName(name);
-  if (!parsed || !/^[a-z\d]+(?:[-_][a-z\d]+)*$/i.test(parsed.server)
+  if (!parsed || !isMcpServerSlug(parsed.server)
     || !/^[\w-]+(?:\.[\w-]+)*$/.test(parsed.tool)) return undefined;
   return parsed;
 }
@@ -64,7 +64,8 @@ export function resolveToolUserLabel(toolName: string | undefined, language: 'zh
     if (known) return known;
     const server = catalogServers.get(parsed.server);
     if (server) return en ? server.displayNameEn ?? formatMcpServerName(parsed.server) : server.name;
-    return externalToolLabel.named[language](formatMcpServerName(parsed.server));
+    const service = formatMcpServerName(parsed.server);
+    return service ? externalToolLabel.named[language](service) : externalToolLabel[language];
   }
   const key = name.toLowerCase().replace(/[-_\s]/g, '');
   const labels = en ? TOOL_USER_LABELS_EN : TOOL_USER_LABELS;

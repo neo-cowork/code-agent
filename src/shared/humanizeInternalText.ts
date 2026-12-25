@@ -241,6 +241,14 @@ function replaceToolNamesInProse(text: string, lang: InternalTextLanguage): stri
     if (token.includes('://') || token.startsWith('```') || token.trimStart().startsWith('$')) return token;
     if (token.startsWith('`')) {
       const inner = token.slice(1, -1);
+      // Rewrite an explicit inventory only if every entry is a tool. In an
+      // invocation, anything after the first ID may be a literal argument.
+      const entries = inner.split(/(\s*(?:→|->|,|\band\b|\bor\b)\s*)/);
+      if (entries.length > 1 && entries.every((entry, i) => i % 2 === 1
+        || (entry.match(INTERNAL_TOOL_GLOBAL_RE)?.[0] === entry
+          && entry.split('/').every(name => resolveToolUserLabel(name, lang))))) {
+        return `\`${entries.map((entry, i) => i % 2 === 1 ? entry : humanizeToolToken(entry, lang)).join('')}\``;
+      }
       const first = inner.match(INTERNAL_TOOL_GLOBAL_RE)?.[0];
       // A quoted tool call starts with its identifier. Keep the arguments,
       // while a quoted shell command (command first, IDs as args) stays literal.

@@ -16,11 +16,15 @@ export function projectResolvedParkedApprovals(
         ? 'rejected'
         : null;
     if (!resolvedDecision) return [];
+    const summary = decision.summary?.trim() ?? '';
     return [{
       id: decision.id,
       decision: resolvedDecision,
       toolName: decision.toolName,
-      summary: decision.summary?.trim() ?? '',
+      summary,
+      // recordDecision writes a trace together with the command/path/pattern;
+      // its summary is never a display fallback. Older untagged data can be.
+      ...(summary && decision.trace ? { summaryIsTarget: true as const } : {}),
       resolvedAt: decision.recordedAt,
     }];
   });

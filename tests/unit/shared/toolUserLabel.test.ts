@@ -1,9 +1,15 @@
 // N-FIX-UI-RAW-TOOL-NAMES-EXPOSED：host 通知/收件箱不得把内部工具名、原始命令露给用户
 import { describe, expect, it } from 'vitest';
 import { runCodeDeclaration } from '../../../src/host/tools/programmaticDeclaration';
-import { permissionNotice, toolUserLabel } from '../../../src/shared/utils/toolUserLabel';
+import { externalApprovalFunction, permissionNotice, toolUserLabel } from '../../../src/shared/utils/toolUserLabel';
 
 describe('toolUserLabel', () => {
+  it('names valid registered service slugs with repeated separators and preserves the approval function', () => {
+    const tool = 'mcp__team--crm__close_deal';
+    expect(toolUserLabel(tool, 'zh')).toBe('Team Crm · 外部工具');
+    expect(toolUserLabel(tool, 'en')).toBe('Team Crm · External tool');
+    expect(externalApprovalFunction(tool)).toBe('close_deal');
+  });
   it.each(['approval', 'parked', 'first_wake', 'role_wake'] as const)(
     'omits English session names from Chinese %s notices without losing the action or instructions',
     context => {
