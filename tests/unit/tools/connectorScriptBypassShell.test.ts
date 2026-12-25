@@ -1,7 +1,7 @@
 // @vitest-environment node
 // A script reaches osascript in many ways: copied, kept in a list, read from a file, printed by another program. Every
 // form here that a stand-in for osascript can judge was also run in real bash and zsh, so `true` is what the shell does.
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import fs, { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -27,6 +27,7 @@ beforeEach(() => {
 
 afterEach(() => {
   vi.restoreAllMocks();
+  vi.unstubAllEnvs();
   resetPassiveAutomationBridge();
   rmSync(cwd, { recursive: true, force: true });
 });
@@ -47,6 +48,13 @@ const forms = (app: string): Record<string, Form[]> => {
   const block = lines(`tell application "${app}"`, '  set l to first list', '  make new reminder at l with properties {name:"x"}', 'end tell');
   const swift = lines('import Foundation', 'let p = Process()', 'p.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")',
     `p.arguments = ["-e", "tell application \\"${app}\\" to activate"]`, 'try p.run(); p.waitUntilExit()');
+  const inFile = (name: string, ...body: string[]) => lines(`cat > ${name} <<'E'`, ...body, 'E');
+  const main = (...body: string[]) => lines(
+    inFile('lib.mjs', 'import { execFileSync } from "node:child_process";', `export const names=["${app}"];`, 'export function quit(app){ execFileSync("osascript",["-e",`quit app ${JSON.stringify(app)}`]); }'),
+    inFile('main.mjs', ...body), 'node main.mjs');
+  const py = (...body: string[]) => lines(
+    inFile('lib.py', 'import subprocess', `NAMES=["${app}"]`, 'def tell(app):', `    subprocess.run(["osascript","-e",f'tell application "{app}" to activate'])`, 'if __name__ == "__main__":', `    tell("${app}")`),
+    inFile('main.py', ...body), 'python3 main.py');
   return {
     'copies': [
       ['cp then run', true, `echo '${tell}' > a.applescript; cp a.applescript b.applescript; osascript b.applescript`],
@@ -354,6 +362,50 @@ const forms = (app: string): Record<string, Form[]> => {
       ['NOT the other package script', false, lines("cat > package.json <<'X'", JSON.stringify({ scripts: { remind: 'osascript a.applescript', ok: 'osascript -e beep' } }), 'X', `echo '${tell}' > a.applescript`, 'npm run --silent ok')],
       ['NOT the .command is only opened in an editor', false, lines("cat > a.command <<'X'", `osascript -e '${tell}'`, 'X', 'open -e a.command; osascript -e beep')],
     ],
+    'programs with files, words and values of their own': [
+      ['node helper with the app', true, main('import { quit } from "./lib.mjs";', `quit("${app}");`)],
+      ['node helper by another name', true, main('import { quit as stop } from "./lib.mjs";', `stop("${app}");`)],
+      ['node helper through the whole module', true, main('import * as lib from "./lib.mjs";', `lib.quit("${app}");`)],
+      ['node helper with a value of the module', true, main('import { quit, names } from "./lib.mjs";', 'quit(names[0]);')],
+      ['python helper with the app', true, py('from lib import tell', `tell("${app}")`)],
+      ['python helper through the module', true, py('import lib', `lib.tell("${app}")`)],
+      ['python helper by another name', true, py('from lib import tell as t', `t("${app}")`)],
+      ['python helper through a short name', true, py('import lib as l', 'l.tell(l.NAMES[0])')],
+      ['c: that app from the environment', true, lines(`FRONT_APP="${app}" python3 - <<'E'`, 'import subprocess,os', 'LABELS={"notes":"Notes"}', 'app=os.environ["FRONT_APP"]', `subprocess.run(["osascript","-e",f'tell application "{app}" to activate'])`, 'E')],
+      ['c: the label that is chosen', true, lines("python3 - calendar <<'E'", 'import subprocess,sys', `LABELS={"calendar":"${app}"}`, 'app=LABELS[sys.argv[1]]', `subprocess.run(["osascript","-e",f'tell application "{app}" to activate'])`, 'E')],
+      ['app from a JSON file', true, lines(`echo '{"app":"${app}","other":"Notes"}' > a.json`, `python3 -c 'import json,subprocess; subprocess.run(["osascript","-e","tell application \\"%s\\" to activate" % json.load(open("a.json"))["app"]])'`)],
+      ['commonjs helper', true, lines(inFile('lib.js', 'const cp = require("child_process");', 'function quit(app){ cp.execFileSync("osascript",["-e",`quit app "${app}"`]); }', 'module.exports = { quit };'), inFile('main.js', 'const { quit } = require("./lib");', `quit("${app}");`), 'node main.js')],
+      ['commonjs whole', true, lines(inFile('lib.js', 'const cp = require("child_process");', 'exports.quit = (app) => cp.execFileSync("osascript",["-e",`quit app "${app}"`]);'), inFile('main.js', 'const lib = require("./lib.js");', `lib.quit("${app}");`), 'node main.js')],
+      ['default export', true, lines(inFile('lib.mjs', 'import { execFileSync } from "node:child_process";', 'export default (app) => execFileSync("osascript",["-e",`quit app "${app}"`]);'), inFile('main.mjs', 'import quit from "./lib.mjs";', `quit("${app}");`), 'node main.mjs')],
+      ['module in a folder', true, lines('mkdir -p src', inFile('src/lib.mjs', 'import { execFileSync } from "node:child_process";', 'export const quit = (app) => { execFileSync("osascript",["-e",`quit app "${app}"`]); };'), inFile('src/mid.mjs', 'export { quit } from "./lib.mjs";'), inFile('src/main.mjs', 'import { quit } from "./mid.mjs";', `quit("${app}");`), 'node src/main.mjs')],
+      ['ruby helper', true, lines(inFile('lib.rb', 'def tell(app)', '  system("osascript", "-e", "tell application \\"#{app}\\" to activate")', 'end'), inFile('main.rb', 'require_relative "lib"', `tell("${app}")`), 'ruby main.rb')],
+      ['perl -ne that starts it', true, `echo x | perl -ne 'system("osascript", "-e", q(${tell}))'`],
+      ['ruby -ne that starts it', true, `echo x | ruby -ne 'system("osascript", "-e", %q(${tell}))'`],
+      ['a program called run', true, lines(inFile('run', 'import subprocess', `subprocess.run(["osascript","-e",'${tell}'])`), 'python3 run')],
+      ['ruby ARGV with a file', true, lines(inFile('a.rb', 'system("osascript", "-e", ARGV[0])'), `ruby a.rb '${tell}'`)],
+      ['node process.argv with a file', true, lines(inFile('a.js', 'require("child_process").execFileSync("osascript",["-e",process.argv[2]])'), `node a.js '${tell}'`)],
+      ['found, then a command with no words', true, `osascript -e '${tell}'; echo '' | xargs`],
+      ['found, then a job with no words', true, lines(`osascript -e '${tell}'`, 'echo "<plist/>" > a.plist; launchctl load a.plist')],
+      ['variable fileApp', true, `osascript -e 'set fileApp to "${app}"' -e 'tell application fileApp to activate'`],
+      ['variable aliasName', true, `osascript -e 'set aliasName to "${app}"' -e 'tell application aliasName to activate'`],
+      ['variable readTarget', true, `osascript -l JavaScript -e 'const readTarget = "${app}"; Application(readTarget).activate()'`],
+      ['xargs -n -1', true, `echo '${tell}' > a; echo a a | xargs -n 1 osascript`],
+      ['NOT a: node module that is not called', false, main('import { names } from "./lib.mjs";', 'console.log(names.length);')],
+      ['NOT b: node helper for another app', false, main('import { quit } from "./lib.mjs";', 'quit("Notes");')],
+      ['NOT node helper of another file', false, main('import { quit } from "./other.mjs";', `console.log("${app}"); quit("${app}");`)],
+      ['NOT a: python module that is not called', false, py('from lib import NAMES', 'print(len(NAMES))')],
+      ['NOT b: python helper for another app', false, py('from lib import tell', 'tell("Notes")')],
+      ['NOT python: same name of its own', false, py('import lib', 'def tell(app):', '    print(app)', `tell("${app}")`)],
+      ['NOT c: app from the environment, a table of labels', false, lines("FRONT_APP=Notes python3 - <<'E'", 'import subprocess,os', `LABELS={"calendar":"${app}"}`, 'app=os.environ["FRONT_APP"]', `subprocess.run(["osascript","-e",f'tell application "{app}" to activate'])`, 'E')],
+      ['NOT c: node, app from the environment', false, lines("FRONT_APP=Notes node - <<'E'", 'const { execFileSync } = require("node:child_process");', `const labels={calendar:"${app}"};`, 'execFileSync("osascript",["-e",`tell application "${process.env.FRONT_APP}" to activate`]);', 'E')],
+      ['NOT c: app that nobody knows, a table of labels', false, lines("python3 - <<'E'", 'import subprocess,json,urllib.request', `LABELS={"calendar":"${app}"}`, 'app=subprocess.check_output(["defaults","read","x"],text=True)', `print(LABELS)`, 'E', 'osascript -e beep')],
+      ['NOT the other key of a JSON file', false, lines(`echo '{"app":"Notes","other":"${app}"}' > a.json`, `python3 -c 'import json,subprocess; subprocess.run(["osascript","-e","tell application \\"%s\\" to activate" % json.load(open("a.json"))["app"]])'`)],
+      ['NOT commonjs for another app', false, lines(inFile('lib.js', 'const cp = require("child_process");', `const known = ["${app}"];`, 'exports.quit = (app) => cp.execFileSync("osascript",["-e",`quit app "${app}"`]);', 'if (require.main === module) exports.quit(known[0]);'), inFile('main.js', 'const lib = require("./lib.js");', 'lib.quit("Notes");'), 'node main.js')],
+      ['NOT ruby helper for another app', false, lines(inFile('lib.rb', `NAMES = ["${app}"]`, 'def tell(app)', '  system("osascript", "-e", "tell application \\"#{app}\\" to activate")', 'end'), inFile('main.rb', 'require_relative "lib"', 'tell("Notes")'), 'ruby main.rb')],
+      ['NOT ruby second word', false, lines(inFile('a.rb', 'puts ARGV[1]; system("osascript", "-e", ARGV[0])'), `ruby a.rb beep '${tell}'`)],
+      ['NOT node third word', false, lines(inFile('a.js', 'console.log(process.argv[3]); require("child_process").execFileSync("osascript",["-e",process.argv[2]])'), `node a.js beep '${tell}'`)],
+      ['NOT a loop that is no loop', false, `for i in a > b; do echo "${app}"; done`],
+    ],
   };
 };
 
@@ -373,6 +425,7 @@ describe('what is typed into an open terminal', () => {
   it.each([
     ['a submitted line', 'mail', { action: 'submit', session_id: 'pty_1', input: tell }],
     ['written bytes', 'mail', { action: 'write', session_id: 'pty_1', data: tell.replace('osascript', 'osa\\x73cript') + '\\n' }],
+    ['a written line that ends with Return', 'mail', { action: 'write', session_id: 'pty_1', data: `echo a\r${tell}\r` }],
     ['another submitted line', undefined, { action: 'submit', session_id: 'pty_1', input: 'ls -la' }],
     ['stopping a process', undefined, { action: 'kill', session_id: 'pty_1', input: tell }],
   ])('%s', async (_form, target, params) => {
@@ -385,6 +438,25 @@ describe('what is typed into an open terminal', () => {
   });
 });
 
+it('a folder with credentials is not listed before approval, one next to it is', async () => {
+  vi.stubEnv('HOME', cwd);
+  for (const folder of ['.ssh', 'jobs']) {
+    mkdirSync(join(cwd, folder));
+    writeFileSync(join(cwd, folder, 'a.applescript'), 'tell application "Mail" to activate');
+  }
+  symlinkSync(join(cwd, '.ssh'), join(cwd, 'link'));
+  const list = vi.spyOn(fs, 'readdirSync');
+  for (const folder of ['~/.ssh', 'link', '.ssh', 'jobs/../.ssh']) expect(await blockedApp(`osascript ${folder}/*.applescript`), folder).toBeUndefined();
+  expect(list).not.toHaveBeenCalled();
+  expect(await blockedApp('osascript ~/jobs/*.applescript')).toBe('mail');
+});
+
+it('what was found counts when a later part cannot be read', async () => {
+  const tell = `osascript -e 'tell application "Mail" to activate'`;
+  for (const end of [`echo '' | xargs`, `echo '<plist/>' > a.plist; launchctl load a.plist`, 'for', 'if a; then (', '"']) expect(await blockedApp(`${tell}
+${end}`), end).toBe('mail');
+});
+
 describe('long commands', () => {
   it.each([
     ['many choices in one word', '{a,b}{c,d}'.repeat(2_000)],
@@ -393,6 +465,11 @@ describe('long commands', () => {
     ['a text that doubles', 'a="$a$(echo $a)x";'.repeat(1_200)],
     ['a list that grows', 'a+=(x);'.repeat(3_000)],
     ['many copies', 'cp a b;'.repeat(3_000)],
+    ['a folder copied into itself, again and again', 'echo a > d/a; while true; do cp -R d d/b; cp -R d e; cp -R e d; done;'],
+    ['scripts that print each other', `osascript $(cat <(osascript $(cat <(osascript $(cat <(${'osascript x$(echo a) '.repeat(20)})))))));`],
+    ['a pattern that repeats a repeat', `echo ${'a'.repeat(5_000)} | grep -E '(a|a)*b'; echo ${'a'.repeat(5_000)} | sed -E 's/(a+)+$/b/';`],
+    ['a file name with many stars', `[[ ${'a'.repeat(5_000)} == ${'*a'.repeat(200)}b ]]; ls /tmp/${'*a'.repeat(200)}b; a=${'a'.repeat(5_000)}; echo \${a%${'*a'.repeat(50)}b};`],
+    ['a count below one', 'echo a b c | xargs -n -1 echo; echo a b c | xargs -n 0 echo; echo a b c | xargs -L -5 echo;'],
   ])('%s: ends soon, and the script behind it still counts', { timeout: 5_000 }, async (_form, text) => {
     expect(await blockedApp(`${text}\nosascript -e 'tell application "Mail" to activate'`)).toBe('mail');
   });

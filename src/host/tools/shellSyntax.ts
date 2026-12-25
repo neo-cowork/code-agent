@@ -258,7 +258,11 @@ class Parser {
     let items: Word[] | undefined;
     if (this.takeWord('in')) {
       items = [];
-      for (this.skipBlanks(); !this.isAtEnd(); this.skipBlanks()) items.push(this.word());
+      for (this.skipBlanks(); !this.isAtEnd(); this.skipBlanks()) {
+        const start = this.at;
+        items.push(this.word());
+        if (this.at === start) this.at += 1; // `<` or `>`, which do not belong here.
+      }
     }
     return { kind: 'loop', name, items, body: this.loopBody() };
   }
@@ -329,9 +333,11 @@ class Parser {
       this.skipBlanks();
       if (this.redirect(redirects)) continue;
       if (this.isAtEnd() || (this.closesLikeZsh && this.braces > 0 && this.reserved() === '}')) break;
+      const start = this.at;
       const assignment = this.assignment(words.length === 0);
       if (assignment) sets.push(assignment);
       else words.push(this.word());
+      if (this.at === start) this.at += 1;
     }
     return { kind: 'run', sets, words, ...(redirects.length > 0 ? { redirects } : {}) };
   }

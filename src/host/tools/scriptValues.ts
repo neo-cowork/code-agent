@@ -54,8 +54,8 @@ const LABEL = /^([\w$]+) ?:(?!:)/;
 const ITEM = /^(?:text )?item (-?\w+) of (.+)$/is;
 const NAMED_ITEM = /^(first|second|third|last|some) item of (.+)$/is;
 const NAMED_ITEMS: Readonly<Record<string, number>> = { first: 0, second: 1, third: 2, last: -1 };
-const SAME_APP = /^(?:(?:path to|(?:id|name) of) app(?:lication)?(?: id)?|POSIX path of|contents of|(?:POSIX )?file|alias) ?(.+)$/is;
-const APPLESCRIPT_READS = /^(?:read(?: (?:POSIX )?file| alias)?|(do shell script)|(system attribute)) ?(.+)$/is;
+const SAME_APP = /^(?:(?:path to|(?:id|name) of) app(?:lication)?(?: id)?|POSIX path of|contents of|(?:POSIX )?file|alias)(?![\w$]) ?(.+)$/is;
+const APPLESCRIPT_READS = /^(?:read(?: (?:POSIX )?file| alias)?|(do shell script)|(system attribute))(?![\w$]) ?(.+)$/is;
 const APPLESCRIPT_CALL = /^(?:my )?(\w+) ?\(.*\)$/is;
 
 const MAX_DEPTH = 40;

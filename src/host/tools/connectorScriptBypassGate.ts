@@ -22,6 +22,7 @@ import { evaluateToolSlotDataDirAccess } from '../security/slotDataDirGuard';
 import { isAutomationDenialOverridden } from '../services/infra/devFaultLoader';
 import { createLogger } from '../services/infra/logger';
 import { readScript } from './appleScriptReader';
+import { decodePtyInput } from './modules/shell/ptyInput';
 import { readProgram, UNKNOWN_IN_PROGRAM } from './programReader';
 import { hasMark, once, programName, read, Shell, type Text } from './shellReader';
 import { gather, READS, READS_FROM } from './scriptValues';
@@ -73,6 +74,23 @@ function targetsNamedIn(text: string): ScriptTarget[] {
     }
     return false;
   })).map(([target]) => target);
+}
+
+/** What a JSON text holds at the keys that are asked for: `jq -r .app`, `data["app"]`. Any other text has no such keys. */
+function valuesAt(text: string, keys: ReadonlySet<string>): string[] | undefined {
+  if (!/^\s*[{[]/.test(text)) return undefined;
+  const found: string[] = [];
+  const look = (value: unknown, isWanted: boolean): void => {
+    if (typeof value === 'string' && isWanted) found.push(value);
+    if (typeof value !== 'object' || value === null) return;
+    for (const [key, item] of Object.entries(value)) look(item, isWanted || (!Array.isArray(value) && keys.has(key)));
+  };
+  try {
+    look(JSON.parse(text), false);
+  } catch {
+    return undefined; // Too deep, or no JSON after all.
+  }
+  return found.length > 0 ? found : undefined;
 }
 
 /** `tell application \"Mail\"` and `Application('Mail')` in a text that is no script itself but may print one. */
@@ -149,6 +167,18 @@ function readStoredFile(file: string, cwd: string): Buffer | undefined {
   }
 }
 
+/** The names in a folder; none for one that may not be read before approval. */
+function listStoredFolder(folder: string, cwd: string): string[] {
+  try {
+    const real = fs.realpathSync(folder);
+    // A file in it stands for the folder: folders with credentials and those of another Neo are protected as a whole.
+    if ([folder, real].some((one) => isOffLimits(one, cwd) || isOffLimits(path.join(one, 'any'), cwd))) return [];
+    return fs.readdirSync(real).slice(0, MAX_LISTED_FILES);
+  } catch {
+    return []; // Missing or unreadable here.
+  }
+}
+
 /** A compiled script is no text; its bytes stay as they are. */
 function asText(bytes: Buffer = Buffer.alloc(0)): string {
   return bytes.toString(bytes.includes(0) || bytes.toString('latin1', 0, COMPILED_JAVASCRIPT.length) === COMPILED_JAVASCRIPT ? 'latin1' : 'utf8');
@@ -197,17 +227,18 @@ const valueOf = (name: string, shell: Shell): string | undefined => {
 };
 
 class ScriptFinder {
-  readonly found = new Set<ScriptTarget>();
+  private readonly found = new Set<ScriptTarget>();
   private readonly work = { left: MAX_COMMANDS };
   private nested = 0;
 
   constructor(private readonly cwd: string) {}
 
-  find(command: string, isTyped: boolean): ScriptTarget[] {
+  /** Reads a command as far as it can be read. What was found until then stays in `targets`. */
+  find(command: string, isTyped: boolean): void {
     const shell = Shell.open({
       readStored: remember((file) => this.stored(file)),
       isFolder: remember((file) => tryRead(() => fs.statSync(file).isDirectory(), false)),
-      listFolder: remember((folder) => tryRead(() => fs.readdirSync(folder).slice(0, MAX_LISTED_FILES), [])),
+      listFolder: remember((folder) => listStoredFolder(folder, this.cwd)),
       variables: { HOME: homedir(), SHELL: process.env.SHELL ?? '/bin/zsh', TMPDIR: process.env.TMPDIR ?? '/tmp/' },
       work: this.work,
     }, (words, from) => this.start(words, from), this.cwd, isTyped);
@@ -217,6 +248,9 @@ class ScriptFinder {
       // Not read to its end: what is written out in it still counts.
       if (this.work.left < 0 && RAN_BY_NAME.test(command)) this.addApps(addressesIn(command));
     }
+  }
+
+  get targets(): ScriptTarget[] {
     return TARGETS.filter((target) => this.found.has(target));
   }
 
@@ -234,9 +268,9 @@ class ScriptFinder {
     this.add(names.flatMap((name) => targetOfName(name) ?? []));
   }
 
-  /** The same large script started a thousand times is not read a thousand times. */
+  /** The same script started a thousand times is not read a thousand times, nor scripts that keep naming each other. */
   private canRead(length: number): boolean {
-    this.work.left -= Math.floor(length / PROGRAM_CHARS);
+    this.work.left -= 1 + length / PROGRAM_CHARS;
     return this.nested <= MAX_NESTED_SCRIPTS && this.work.left >= 0;
   }
 
@@ -254,8 +288,11 @@ class ScriptFinder {
     const [apps, scripts, files, shellCommands] = [reading.apps, reading.scripts, reading.files, reading.shellCommands].map((values) => [...new Set(values)].map((value) => this.fill(value, shell)));
     this.add(eventKitTargets(code));
     this.addApps(apps);
-    // An app chosen by a program: any app that program was told about.
-    for (const { words, texts } of apps.flatMap((name) => shell.originsOf(name))) this.add([...words, ...texts.map(read)].flatMap(targetsNamedIn));
+    // An app chosen by a program: any app among the values it was made from.
+    for (const { words, texts } of apps.flatMap((name) => shell.originsOf(name))) {
+      const keys = new Set(words.flatMap((word) => word.split(/[^\p{L}\d_-]+/u)));
+      this.add([...words, ...texts.map(read)].flatMap((source) => valuesAt(source, keys) ?? [source]).flatMap(targetsNamedIn));
+    }
     this.deeper(() => {
       for (const command of shellCommands) shell.runLine(command);
       for (const script of scripts) this.readScript(script, isJavaScript, shell);
@@ -301,10 +338,16 @@ class ScriptFinder {
   /** Runs a program and gives what it prints, as far as that is written in it. */
   private runProgram(runner: string, args: string[], shell: Shell): Text {
     const isPython = runner.startsWith('python');
-    // With -p and -n the program is run for each line of its input: `perl -pe 's/a/b/'`.
-    if (/^(?:perl|ruby)$/.test(runner) && args.some((arg) => /^-\w*[pn]\w*$/.test(arg))) return shell.guessChanges([runner, ...args]);
+    const isScripting = runner === 'ruby' || runner === 'perl';
     const inlineOption = isPython ? PYTHON_INLINE : PROGRAM_INLINE;
     const inline: string[] = [];
+    let isFilter = false;
+    // `sys.argv` starts with the file or `-c`, `process.argv` with node itself, `ARGV` with the first word behind the program.
+    const start = (text: string, file: string | undefined, rest: string[]): Text => {
+      const words = isScripting ? rest : isPython || runner === 'swift' ? [file ?? '-c', ...rest] : [runner, ...(file === undefined ? [] : [file]), ...rest];
+      const printed = this.readProgram(text, runner, shell, words, file === undefined ? '.' : path.dirname(file));
+      return isFilter ? shell.guessChanges([runner, ...args]) : printed;
+    };
     for (let index = 0; index < args.length; index += 1) {
       const arg = args[index];
       if (inline.length === 0 && (isPython ? arg === '-m' : CHECKS_SYNTAX.test(arg))) {
@@ -312,46 +355,59 @@ class ScriptFinder {
         if (isPython && shell.hasFile(own)) return this.runProgram(runner, [own, ...args.slice(index + 2)], shell);
         return shell.guessChanges([runner, ...args]);
       }
+      // With -p and -n the program is run for each line of its input: `perl -pe 's/a/b/'`.
+      isFilter ||= isScripting && /^-(?![MI])\w*[pn]\w*$/.test(arg);
       const isInline = inlineOption.test(arg);
       if (isInline || /^--(?:eval|print)=/.test(arg)) {
         inline.push(isInline ? args[index += 1] ?? '' : arg.slice(arg.indexOf('=') + 1));
-        if (isPython) return this.readProgram(inline[0], runner, shell, ['-c', ...args.slice(index + 1)]);
-      } else if (inline.length > 0) return this.readProgram(inline.join('\n'), runner, shell, args.slice(arg === '--' ? index + 1 : index));
-      else if (!arg.startsWith('-') && arg !== 'run') {
-        const texts = shell.readFile(arg);
-        const printed = texts.map((text) => this.readProgram(read(text), runner, shell, args.slice(index)));
-        if (printed.length > 0) return printed[0];
-      } else if (arg === '-') return this.readProgram(read(shell.takeInput()), runner, shell, args.slice(index));
+        if (isPython) return start(inline[0], undefined, args.slice(index + 1));
+      } else if (inline.length > 0) return start(inline.join('\n'), undefined, args.slice(arg === '--' ? index + 1 : index));
+      else if (arg === '-') return start(read(shell.takeInput()), '-', args.slice(index + 1));
+      else if (!arg.startsWith('-') && !(arg === 'run' && /^(?:bun|deno)$/.test(runner))) {
+        const [printed] = shell.readFile(arg).map((text) => start(read(text), arg, args.slice(index + 1)));
+        if (printed !== undefined) return printed;
+      }
     }
-    return this.readProgram(inline.length > 0 ? inline.join('\n') : read(shell.takeInput()), runner, shell, []);
+    return start(inline.length > 0 ? inline.join('\n') : read(shell.takeInput()), undefined, []);
   }
 
   /** Apps a program addresses through a library, or through the commands it starts. What it only prints or writes is text. */
-  private readProgram(text: string, runner: string, shell: Shell, words: string[]): Text {
+  private readProgram(text: string, runner: string, shell: Shell, words: string[], folder: string): Text {
     if (!this.canRead(text.length)) return '';
     const language = runner.startsWith('python') ? 'python' : runner === 'ruby' || runner === 'perl' || runner === 'swift' ? runner : 'javascript';
-    const { code, apps, scripts, steps, prints, strings, modules } = readProgram(text, language, { words, variable: (name) => valueOf(name, shell) });
+    const { code, apps, scripts, steps, prints, strings, madeFrom } = readProgram(text, language, {
+      words, folder, variable: (name) => valueOf(name, shell), load: (name, from) => this.loadModule(name, from, shell),
+    });
     const typed = shell.peekInput();
-    // What it works out in a way that cannot be followed is made from its own strings and from what it was given.
-    const folder = path.dirname(words[0] ?? '');
-    const loaded = modules.filter((name) => name.length < MAX_NAME).slice(0, MAX_NAMES)
-      .flatMap((name) => MODULE_ENDINGS.map((ending) => path.join(folder, name + ending)).find((file) => shell.hasFile(file)) ?? []);
-    const files = [...loaded, ...strings, ...words].filter((name) => name.length < MAX_NAME && !/^-?$|\n/.test(name)).slice(0, MAX_NAMES);
-    const made = { words: [...strings, ...words], texts: [typed, ...files.flatMap((name) => shell.readFile(name))] };
-    const fill = (value: string) => this.fill(value, shell, typed).replace(UNKNOWN_IN_PROGRAM, (mark) => shell.unknown(made.words, made.texts, `${text}${mark}`));
+    // What it works out in a way that cannot be followed is made from the strings that can reach it, and from the files they name.
+    const isName = (name: string) => name.length < MAX_NAME && !/^-?$|\n/.test(name);
+    const made = (from: string[], texts: Text[], key?: string) => shell.unknown(from, [...texts, ...from.filter(isName).slice(0, MAX_NAMES).flatMap((file) => shell.readFile(file))], key);
+    const fill = (value: string) => this.fill(value, shell, typed).replace(UNKNOWN_IN_PROGRAM, (mark) => made(madeFrom(mark), [typed], `${text}${mark}`));
+    const outputs: Text[] = [];
     this.add(eventKitTargets(code));
     this.addApps(apps.map(fill));
     this.deeper(() => {
       for (const { written, command, input } of steps) {
         if ((this.work.left -= 1) < 0) break;
         for (const { path: file, read: content } of written) shell.writeFile(fill(file), () => fill(content()));
-        if (typeof command === 'string') shell.runLine(fill(command), fill(input));
-        else if (command) shell.runWords(command.map(fill), fill(input));
+        if (typeof command === 'string') outputs.push(shell.runLine(fill(command), fill(input)));
+        else if (command) outputs.push(shell.runWords(command.map(fill), fill(input)));
       }
       for (const script of new Set(scripts)) this.readScript(fill(script), false, shell);
-      for (const file of loaded) for (const module of shell.readFile(file)) this.readProgram(read(module), runner, shell, [file]);
     });
-    return prints === undefined ? shell.unknown(made.words, made.texts) : once(() => fill(prints()));
+    const printed = prints && once(() => fill(prints()));
+    if (printed && outputs.length === 0) return printed;
+    // What it prints can hold any script that is written in it, and what its commands print.
+    return made(strings.filter((one) => addressesIn(one).length > 0), [typed, ...(printed ? [printed] : []), ...outputs]);
+  }
+
+  /** A file of its own that a program loads: `import x from './x.mjs'`, `import x`, `require_relative 'x'`. */
+  private loadModule(name: string, folder: string, shell: Shell): { file: string; text: string } | undefined {
+    if (name.length >= MAX_NAME) return undefined;
+    const base = path.isAbsolute(name) ? name : path.join(folder, name);
+    const file = [...MODULE_ENDINGS.map((ending) => base + ending), base.replace(/\.js$/, '.ts')].find((one) => shell.hasFile(one));
+    const text = file === undefined ? '' : shell.readFile(file).map(read).join('\n');
+    return file !== undefined && this.canRead(text.length) ? { file, text } : undefined;
   }
 
   /** Puts in what a script reads from a file, from its input, from a command or from an environment variable. */
@@ -486,8 +542,9 @@ function commandIn(toolName: string, params: Record<string, unknown>): { text: s
   let text: unknown;
   if (!isTyped) text = params.command;
   else if (toolName === 'terminal_write' || (toolName === 'Process' && params.action === 'submit')) text = params.input;
-  else if (toolName === 'Process' && params.action === 'write' && typeof params.data === 'string') text = unescape(params.data);
-  return typeof text === 'string' ? { text, isTyped } : undefined;
+  else if (toolName === 'Process' && params.action === 'write' && typeof params.data === 'string') text = decodePtyInput(params.data);
+  if (typeof text !== 'string') return undefined;
+  return { text: isTyped ? text.replace(/\r\n?/g, '\n') : text, isTyped }; // Return is a carriage return there.
 }
 
 /** Refuse a shell call that runs a script controlling an app the user has not allowed, before any approval is asked. */
@@ -499,14 +556,14 @@ export async function checkConnectorScriptBypass(
 ): Promise<ToolExecutionResult | undefined> {
   const command = commandIn(toolName, params);
   if (!command) return undefined;
-  let targets: ScriptTarget[] = [];
+  const finder = new ScriptFinder(cwd);
   try {
-    targets = new ScriptFinder(cwd).find(command.text, command.isTyped);
+    finder.find(command.text, command.isTyped);
   } catch (error) {
     // Not readable here is no reason to refuse a command; it goes to approval as before.
     logger.warn('Command could not be read for connector scripts', { sessionId, toolName, reason: error instanceof Error ? error.name : 'unknown' });
   }
-  for (const target of targets) {
+  for (const target of finder.targets) {
     const reason = await refusalReason(target, sessionId);
     if (!reason) continue;
     logger.warn('Connector script refused', { sessionId, toolName, target, reason });

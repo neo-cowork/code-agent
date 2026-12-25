@@ -18,7 +18,7 @@ const escapeAll = (text: string): string => text.replace(/[\\^$.*+?()[\]{}|/-]/g
 
 interface Pattern { source: string; repeats: boolean }
 
-/** A pattern of sed or grep in JavaScript form. Two repetitions in one pattern can take forever, so those stay unknown. */
+/** A pattern of sed or grep in JavaScript form. Two repetitions, or one of a group, can take forever, so those stay unknown. */
 function readPattern(source: string, kind: 'basic' | 'extended' | 'fixed'): Pattern | undefined {
   if (kind === 'fixed') return { source: escapeAll(source), repeats: false };
   let out = '';
@@ -35,15 +35,16 @@ function readPattern(source: string, kind: 'basic' | 'extended' | 'fixed'): Patt
     }
     const isEscaped = character === '\\' && at + 1 < source.length;
     const letter = isEscaped ? source[at += 1] : character;
+    const isGroup = /(?:^|[^\\])(?:\\\\)*\)$/.test(out.slice(-9));
     if ('(){}|+?'.includes(letter)) {
       const isSpecial = isEscaped === (kind === 'basic');
-      if (isSpecial && '{+?'.includes(letter)) repeats += 1;
+      if (isSpecial && '{+?'.includes(letter)) repeats += isGroup ? 2 : 1;
       out += isSpecial ? letter : `\\${letter}`;
     } else if (isEscaped) {
       if (/[1-9]/.test(letter)) return undefined;
       out += /[ntsSwWbB.*^$[\]\\]/.test(letter) ? `\\${letter}` : escapeAll(letter);
     } else {
-      if (letter === '*' && out !== '' && out !== '^') repeats += 1;
+      if (letter === '*' && out !== '' && out !== '^') repeats += isGroup ? 2 : 1;
       out += letter === '*' && (out === '' || out === '^') ? '\\*' : letter === '/' ? '\\/' : letter;
     }
   }
@@ -65,6 +66,30 @@ export function globPattern(glob: string, isLazy = false): string {
   return [...glob.matchAll(/\\([\s\S])|(\[!?[^\]]+\])|([\s\S])/g)].map(([, escaped, set, character]) => (
     escaped ? escapeAll(escaped) : set ? `${set.replace(/^\[!/, '[^').replace(/\\/g, '\\\\')}`
       : character === '*' ? `[\\s\\S]*${isLazy ? '?' : ''}` : character === '?' ? '[\\s\\S]' : escapeAll(character))).join('');
+}
+
+/** Does a file name fit a shell pattern? Goes back to the last `*` only, so a pattern with many of them stays quick. */
+export function matchesGlob(name: string, glob: string): boolean {
+  const pieces = [...glob.matchAll(/\\([\s\S])|(\[!?[^\]]+\])|([\s\S])/g)].map(([piece, escaped, set]) => (
+    escaped ? escaped : set ? new RegExp(`^${globPattern(set)}$`) : piece === '*' || piece === '?' ? { any: piece } : piece));
+  let at = 0;
+  let piece = 0;
+  let back: { at: number; piece: number } | undefined;
+  while (at < name.length) {
+    const wanted = pieces[piece];
+    if (typeof wanted === 'object' && 'any' in wanted && wanted.any === '*') {
+      back = { at, piece };
+      piece += 1;
+    } else if (wanted !== undefined && (typeof wanted === 'string' ? wanted === name[at] : 'any' in wanted || wanted.test(name[at]))) {
+      at += 1;
+      piece += 1;
+    } else if (back) {
+      back.at += 1;
+      ({ at } = back);
+      piece = back.piece + 1;
+    } else return false;
+  }
+  return pieces.slice(piece).every((rest) => typeof rest === 'object' && 'any' in rest && rest.any === '*');
 }
 
 // ---------------------------------------------------------------------------

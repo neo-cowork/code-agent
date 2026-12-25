@@ -40,6 +40,14 @@ const calendar = `osascript -e 'tell application "Calendar" to get name of calen
 const unrelated = `osascript -e 'return (current date) as text'`;
 const refused = { success: false, metadata: { code: 'CONNECTOR_SCRIPT_BLOCKED' } };
 
+/** A module of its own that can quit an app and knows the names of two, and the program that loads it. */
+const helperPrograms = {
+  python: (...body: string[]) => ["cat > apps.py <<'E'", 'import subprocess', 'KNOWN = ["Reminders", "Calendar"]', 'def quit_app(app):',
+    `    subprocess.run(["osascript", "-e", f'quit app "{app}"'])`, 'E', "cat > main.py <<'E'", ...body, 'E', 'python3 main.py'].join('\n'),
+  node: (...body: string[]) => ["cat > apps.mjs <<'E'", 'import { execFileSync } from "node:child_process";', 'export const known = ["Reminders", "Calendar"];',
+    `export function quit(app) { execFileSync("osascript", ["-e", 'quit app "' + app + '"']); }`, 'E', "cat > main.mjs <<'E'", ...body, 'E', 'node main.mjs'].join('\n'),
+};
+
 describe('ToolExecutor and scripts for a refused Mail, Calendar or Reminders', () => {
   const connectorSchemas = [remindersCreateSchema, calendarSchema, mailSchema];
   const schemas = [...connectorSchemas, processSchema, terminalWriteSchema];
@@ -178,6 +186,11 @@ describe('ToolExecutor and scripts for a refused Mail, Calendar or Reminders', (
         'copy = subprocess.Popen(["pbcopy"], stdin=subprocess.PIPE)', `copy.communicate(b'tell application "Mail" to activate')`, 'PY'].join('\n')],
       ['a Reminders script is copied and another one runs', `echo 'tell application "Reminders" to activate' > a; cp a b; osascript -e 'display notification "copied"'`],
       ['an array holds a Reminders script and another item runs', `s=('beep' 'tell application "Reminders" to activate'); osascript -e "\${s[0]}"`],
+      ['python loads a helper that can quit an app and does not call it', helperPrograms.python('from apps import KNOWN', 'print(len(KNOWN))')],
+      ['node loads a helper that can quit an app and does not call it', helperPrograms.node('import { known } from "./apps.mjs";', 'console.log(known.length);')],
+      ['python calls that helper for Notes', helperPrograms.python('from apps import quit_app', 'quit_app("Notes")')],
+      ['node calls that helper for Notes', helperPrograms.node('import { quit } from "./apps.mjs";', 'quit("Notes");')],
+      ['the app comes from the environment and labels name others', ["FRONT_APP=Notes python3 - <<'E'", 'import os, subprocess', 'LABELS = {"reminders": "Reminders"}', `subprocess.run(["osascript", "-e", 'quit app "%s"' % os.environ["FRONT_APP"]])`, 'E'].join('\n')],
       ['node writes a guide and lists files', `node -e 'require("fs").writeFileSync("guide.md", "osascript: tell application \\"Mail\\" to activate"); require("child_process").execSync("ls")'`],
     ])('asks once, like for any command, when %s', async (_form, command) => {
       Object.assign(bridge, { mail: -1743, reminders: -1743, calendar: 2 });
@@ -195,6 +208,9 @@ describe('ToolExecutor and scripts for a refused Mail, Calendar or Reminders', (
       ['a node line with escaped quotes', 'calendar', `node -e "require('child_process').execSync('osascript -e \\'tell application \\"Calendar\\" to activate\\'')"`],
       ['a script is written and run by its path', 'reminders', ["cat > /tmp/r.sh <<'EOF'", '#!/bin/bash', reminder, 'EOF', 'chmod +x /tmp/r.sh && /tmp/r.sh'].join('\n')],
       ['python runs the script it wrote', 'reminders', ["python3 - <<'PY'", 'import subprocess', `open("a.applescript", "w").write('tell application "Reminders" to activate')`, 'subprocess.run(["osascript", "a.applescript"])', 'PY'].join('\n')],
+      ['python calls a helper for Reminders', 'reminders', helperPrograms.python('from apps import quit_app', 'quit_app("Reminders")')],
+      ['node calls a helper for Calendar', 'calendar', helperPrograms.node('import { quit, known } from "./apps.mjs";', 'quit(known[1]);')],
+      ['a command without words follows', 'reminders', `osascript -e 'tell application "Reminders" to activate'; echo '' | xargs`],
     ])('refuses before approval when %s', async (_form, target, command) => {
       Object.assign(bridge, { mail: -1743, reminders: -1743, calendar: 2 });
       const { tool, scriptRequests, dispatchTool } = executor();

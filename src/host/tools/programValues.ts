@@ -1,6 +1,6 @@
 // Follows values in Python, Node, Ruby, Perl and Swift code that was rewritten in JavaScript syntax. A value the text does
 // not settle becomes a mark: a script with an unknown title still shows its app, and an unknown path is still the same path.
-import { type Block, contentOf, isInBrackets, quoteWord, READS, ScriptValues, split, type Value } from './scriptValues';
+import { type Block, contentOf, isInBrackets, quoteWord, READS, READS_FROM, ScriptValues, split, type Value } from './scriptValues';
 
 interface Argument { label?: string; value: Value }
 
@@ -34,6 +34,7 @@ const LABEL = /^([\w$]+) ?:(?!:)/;
 const MAX_COMMANDS = 20;
 const MAX_CALLS = 20;
 const MAX_WAYS = 40;
+const MAX_SOURCES = 200;
 // Calls whose result says the same as their first argument, or is the path they were given.
 const PASSES_ON = /^(?:str|String|list|tuple|sorted|Array|dedent|cleandoc|split|raw|from|Path|PurePath|Pathname|URL|open|openSync|createWriteStream|expanduser|abspath|realpath|expand_path|fsencode|Data)$/;
 const QUOTES = /^(?:quote|escape|shellescape|shelljoin)$/;
@@ -62,6 +63,7 @@ function openingBracket(text: string): number {
 
 export class ProgramValues extends ScriptValues {
   private readonly marks = new Map<string, string>();
+  private readonly sources = new Map<string, Value>();
 
   constructor(code: string, strings: string[], private readonly isPerl: boolean) {
     super(code, strings, 'program');
@@ -194,12 +196,44 @@ export class ProgramValues extends ScriptValues {
     return lines;
   }
 
-  /** The same expression at the same place gets the same mark. */
-  private unknown(text: string, at = 0): Value {
-    const key = `${at} ${text}`;
-    const mark = this.marks.get(key) ?? this.known(`${MARK}${this.marks.size}${MARK}`, 0).code;
-    this.marks.set(key, mark);
+  /** The same expression at the same place gets the same mark. One that means the same everywhere has no place. */
+  private unknown(text: string, at: number, place = at): Value {
+    const key = `${place} ${text}`;
+    let mark = this.marks.get(key);
+    if (!mark) {
+      const name = `${MARK}${this.marks.size}${MARK}`;
+      mark = this.known(name, 0).code;
+      this.marks.set(key, mark);
+      this.sources.set(name, { code: text, at });
+    }
     return { code: mark, at: 0 };
+  }
+
+  /** The strings an unknown value can be made of: those in its expression, those its names were given, and the keys it is asked for. */
+  madeFrom(mark: string): string[] {
+    const found = new Set<string>();
+    const seen = new Set<string>();
+    const look = ({ code, at, parts = [], list = [] }: Value) => {
+      for (const value of [...parts, ...list]) look(value);
+      for (const [name] of code.matchAll(/"\d+"|[A-Za-z_$][\w$]*/g)) {
+        const text = this.text(name);
+        const source = text === undefined ? undefined : this.sources.get(text);
+        if (text !== undefined && !source) for (const one of [text, ...[...text.matchAll(READS_FROM)].map(([, file]) => file)]) found.add(one);
+        const key = `${at} ${name}`;
+        if (seen.size >= MAX_SOURCES || seen.has(key)) continue;
+        seen.add(key);
+        if (source) look(source);
+        else if (text === undefined) for (const value of [...this.reaching(name, at, 0), ...this.returnsOf(name)]) look(value);
+      }
+    };
+    const source = this.sources.get(mark);
+    if (source) look(source);
+    return [...found];
+  }
+
+  private returnsOf(name: string): Value[] {
+    const handler = this.handlers.get(name);
+    return handler ? this.returns(handler) : [];
   }
 
   protected override pick(list: Value, item: number | 'any'): Value[] {
@@ -218,7 +252,7 @@ export class ProgramValues extends ScriptValues {
     const kept = (values: Value[]) => (values.length > 0 ? values : [this.unknown(text, at)]);
     if (/^[\w$]+$/.test(text)) {
       const reached = this.reaching(text, at, depth + 1).filter(({ code, parts, list }) => code || parts || list);
-      return reached.length > 0 ? kept(this.each(reached, (value) => this.follow(value, depth + 1))) : [this.unknown(text, this.scopeAt(at))];
+      return reached.length > 0 ? kept(this.each(reached, (value) => this.follow(value, depth + 1))) : [this.unknown(text, at, this.scopeAt(at))];
     }
     const spread = /^(?:\.\.\.|\*{1,2}|\\)/.exec(text);
     if (spread) return next(text.slice(spread[0].length));
@@ -232,7 +266,7 @@ export class ProgramValues extends ScriptValues {
     if (open > 0 && text.endsWith(']')) {
       const owner = text.slice(0, open).trim();
       const index = text.slice(open + 1, -1).trim();
-      if (this.isOutside(owner)) return [this.unknown(text)];
+      if (this.isOutside(owner)) return [this.unknown(text, at, 0)];
       const key = this.text(index);
       if (key !== undefined) return kept(this.field(next(owner), key, depth));
       const [, from] = /^(\d+) ?(?::|\.\.)/.exec(index) ?? [];
@@ -240,7 +274,7 @@ export class ProgramValues extends ScriptValues {
       return kept(index.includes(':') ? next(owner) : next(owner, /^-?\d+$/.test(index) ? Number(index) : 'any'));
     }
     const field = /^(.+)\. ?([\w$]+)$/s.exec(text);
-    if (!field || this.isOutside(field[1])) return [this.unknown(text)];
+    if (!field || this.isOutside(field[1])) return [this.unknown(text, at, 0)];
     return kept(this.field(next(field[1]), field[2], depth));
   }
 
@@ -261,8 +295,13 @@ export class ProgramValues extends ScriptValues {
 
   /** A record's field. A text stands for the file or process it names, and so do that one's fields. */
   private field(owners: Value[], key: string, depth: number): Value[] {
-    return this.each(owners, (owner) => (this.text(owner.code) !== undefined ? [owner]
-      : this.each(this.fields(owner), (one) => (one.key === key ? this.follow(one.value, depth + 1) : []))));
+    return this.each(owners, (owner) => {
+      const text = this.text(owner.code);
+      if (text === undefined) return this.each(this.fields(owner), (one) => (one.key === key ? this.follow(one.value, depth + 1) : []));
+      const source = this.sources.get(text);
+      if (source && !source.list?.some(({ code }) => this.text(code) === key)) source.list = [...source.list ?? [], this.known(key, 0)];
+      return [owner];
+    });
   }
 
   private joined(values: Value[], link: Value, at: number, depth: number): Value[] {
@@ -349,7 +388,7 @@ export class ProgramValues extends ScriptValues {
       const wanted = next(first ?? '').map(({ code }) => this.text(code) ?? '').find((text) => text && !isUnknown(text));
       return this.each(owners, (value) => {
         const text = this.text(value.code);
-        if (text?.includes(READS)) return [this.unknown('', at)]; // What is in the file is not read yet.
+        if (text?.includes(READS)) return [this.unknown([value.code, ...args].join(','), at)]; // What is in the file is not read yet.
         return text === undefined || wanted === undefined ? [value]
           : this.joined(text.split(wanted, MAX_COMMANDS).map((piece) => this.known(piece, at)), { code: args[1], at }, at, depth);
       });

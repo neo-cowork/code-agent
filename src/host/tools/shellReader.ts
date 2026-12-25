@@ -5,7 +5,7 @@ import path from 'node:path';
 import { gather, quoteWord } from './scriptValues';
 import { shellScript } from '../security/shellOptions';
 import { type Assignment, type Command, parseShell, type Redirect, type Variable, type Word } from './shellSyntax';
-import { globPattern, printed, readsInput, readSed, TEXT_TOOLS, toolOutput } from './shellTools';
+import { globPattern, matchesGlob, printed, readsInput, readSed, TEXT_TOOLS, toolOutput } from './shellTools';
 
 /** Read only when it is needed: a file, or what a command prints. */
 export type Text = string | (() => string);
@@ -207,6 +207,8 @@ export class Shell {
     for (const [file, written] of known ? [] : [...this.disk.files]) {
       if (!file.startsWith(`${source}/`)) continue;
       isFolder = true;
+      // No folder is copied into itself, and copying one back and forth ends with the work that is left.
+      if (file.startsWith(`${end}/`) || !this.spend(1)) continue;
       this.disk.files.set(end + file.slice(source.length), written);
     }
     if (known) this.disk.files.set(end, known);
@@ -420,7 +422,7 @@ export class Shell {
       for (const set of sets) this.assign(set);
       return;
     }
-    for (const line of this.product(words.flatMap(expandBraces).map((word) => this.fields(word)))) {
+    for (const line of this.lines(words)) {
       if (!this.spend(1)) return;
       const name = line.length > 0 ? read(line[0]) : '';
       const isLasting = line.length === 0 || DECLARES.has(name);
@@ -429,7 +431,7 @@ export class Shell {
         if (isLasting) this.assign(set);
         else if (set.value) environment.set(set.name, this.texts(set.value)[0] ?? '');
       }
-      if (line.length > 0) this.execute(line, environment);
+      this.execute(line, environment);
     }
     if (this.channels.length > 0) this.drain();
   }
@@ -449,6 +451,7 @@ export class Shell {
   }
 
   private execute(line: Text[], environment: Map<string, Text>): void {
+    if (line.length === 0) return;
     const word = read(line[0]);
     const name = programName(word);
     const texts = line.slice(1);
@@ -465,7 +468,8 @@ export class Shell {
       return;
     }
     const args = texts.map(read);
-    if (!this.spend(args.reduce((sum, arg) => sum + arg.length, 0) / CHARS)) return;
+    // Each word can name a file, so more files make a command more work.
+    if (!this.spend(args.reduce((sum, arg) => sum + arg.length + (this.disk.files.size >> 2), 0) / CHARS)) return;
     if (name in WRAPPERS && !(name === 'command' && /^-[vV]/.test(args[0] ?? ''))) this.unwrap(name, args, environment);
     else if (!this.builtin(name, args, environment) && !this.changesFiles(name, args)) this.runProgram(name, [word, ...args], environment);
   }
@@ -700,7 +704,7 @@ export class Shell {
     for (; at < args.length && /^-./.test(args[at]); at += 1) {
       const [, letter, value] = /^-([IiJ])(.*)$/s.exec(args[at]) ?? [];
       if (letter) hole = value || (letter === 'i' ? '{}' : args[at += 1]);
-      else if (/^-[nL]/.test(args[at])) count = Number(args[at].slice(2) || args[at += 1]) || Infinity;
+      else if (/^-[nL]/.test(args[at])) count = Math.max(1, Math.floor(Number(args[at].slice(2) || args[at += 1])) || Infinity);
       else if (args[at] === '-0' || args[at] === '--null') end = '\0';
       else if (args[at] === '-d') end = printed([args[at += 1] ?? '']);
       else if (/^-[PEsRSa]$/.test(args[at])) at += 1;
@@ -710,8 +714,8 @@ export class Shell {
     const items = (end ?? hole) !== undefined ? text.split(end ?? '\n').map((item) => item.trim())
       : [...text.matchAll(/"([^"]*)"|'([^']*)'|(\S+)/g)].map(([, double, single, bare]) => double ?? single ?? bare);
     const filled = items.filter(Boolean).slice(0, MAX_ROUNDS);
-    if (hole !== undefined) for (const item of filled) this.execute(words.map((word) => word.replaceAll(hole, item)), new Map());
-    else for (let from = 0; from < Math.max(1, filled.length); from += count) this.execute([...words, ...filled.slice(from, from + count)], new Map());
+    if (hole) for (const item of filled) this.execute(words.map((word) => word.replaceAll(hole, item)), new Map());
+    else for (let from = 0; from < Math.max(1, filled.length) && this.spend(1); from += count) this.execute([...words, ...filled.slice(from, from + count)], new Map());
   }
 
   private runForFiles(args: string[]): void {
@@ -778,8 +782,8 @@ export class Shell {
     const names = new Set(this.world.listFolder(full));
     for (const file of this.disk.files.keys()) if (path.dirname(file) === full) names.add(path.basename(file));
     if (!this.spend((names.size + this.disk.files.size) >> 5)) return [];
-    const name = new RegExp(`^${globPattern(pattern.slice(folder.length))}$`);
-    return [...names].filter((one) => !one.startsWith('.') && one.length < MAX_LISTED && name.test(one)).sort().slice(0, MAX_LISTED).map((one) => folder + one);
+    const glob = pattern.slice(folder.length);
+    return [...names].filter((one) => !one.startsWith('.') && matchesGlob(one, glob)).sort().slice(0, MAX_LISTED).map((one) => folder + one);
   }
 
   private channel(body: Command, isRead: boolean): string {
@@ -914,7 +918,7 @@ export class Shell {
     if (by === '@') return given.includes('Q') ? quoteWord(text) : text;
     if (by === '^' || by === ',') return text.slice(0, 1)[by === '^' ? 'toUpperCase' : 'toLowerCase']() + text.slice(1);
     if (by === '//' && !/[*?[\\]/.test(given)) return given ? gather(text.split(given), put) : text;
-    if (text.length > MAX_CHANGED_CHARS || (given.match(/\*/g)?.length ?? 0) > 1) return this.unknown([given, put], [text]);
+    if (text.length > (given.includes('*') ? MAX_PATH : MAX_CHANGED_CHARS) || (given.match(/\*/g)?.length ?? 0) > 1) return this.unknown([given, put], [text]);
     const isLong = by === '##' || by === '%%' || by.startsWith('/');
     const glob = globPattern(given, !isLong);
     if (by.startsWith('%')) return new RegExp(`^([\\s\\S]*${isLong ? '?' : ''})${glob}$`).exec(text)?.[1] ?? text;

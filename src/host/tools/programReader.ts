@@ -1,5 +1,7 @@
 // Reads Python, Node, Ruby, Perl or Swift source far enough to say which commands it starts, which scripts it hands to
 // macOS and which files it writes. Only what reaches one of those calls counts; other strings and comments are just text.
+import { dirname } from 'node:path';
+import { linkProgram } from './programModules';
 import { toProgramCode, type ProgramLanguage } from './programSyntax';
 import { compareMoments, isUnknown, type Moment, type Opening, ProgramValues, type Way } from './programValues';
 
@@ -15,15 +17,22 @@ interface ProgramReading {
   scripts: string[];
   /** What it starts, in the order that happens; the last step is its end. */
   steps: Iterable<Step>;
-  /** What it prints; `undefined` when it prints nothing here, or a command that it starts may print too. */
+  /** What it prints itself; `undefined` when that is not known. */
   prints?: () => string;
   strings: string[];
-  /** Files that may be loaded into it, without their ending. */
-  modules: string[];
+  /** The strings that an unknown value in any of these can be made of. */
+  madeFrom: (mark: string) => string[];
 }
 
-/** The words behind a program's name, or behind `-c`, and the variables of the shell that starts it. */
-interface Given { words: string[]; variable: (name: string) => string | undefined }
+interface Given {
+  /** The list a program finds in `sys.argv`, `process.argv`, `ARGV`. */
+  words: string[];
+  /** The variables of the shell that starts it. */
+  variable: (name: string) => string | undefined;
+  /** Where it looks for files of its own. */
+  folder: string;
+  load: (name: string, folder: string) => { file: string; text: string } | undefined;
+}
 
 interface Step {
   /** Files written since the step before. Each says what is in it now, while later steps are taken too. */
@@ -138,8 +147,6 @@ const RUNNERS: Record<ProgramLanguage, Runner[]> = {
   ],
   swift: [{ calls: /^Process\.(?:run|launchedProcess)$/, from: 0, to: Infinity }],
 };
-const LOADS_PYTHON = /(?:^|[\n;:]) *(?:from ([\w.]+) import\b|import ([\w., ]+))/g;
-const LOADS = /\b(?:from|import|require|require_relative|load|do) ?\(? ?"(\d+)"/g;
 const COMMAND_LABEL = /^(?:args|arguments|launchPath)$/;
 const APPEND_MODE = /^(?:a[+bt]{0,2}|[+]?>>.*)$/;
 const PERL_PIPE = /^\s*\|-?|-?\|\s*$/;
@@ -155,18 +162,20 @@ const CALL_NAME = /^(?:run|call|check_\w+|Popen|get\w*output|system|popen\w*|spa
 
 export function readProgram(text: string, language: ProgramLanguage, given: Given): ProgramReading {
   const lexed = lexScript(text, language, language === 'python');
-  const { code: ownCode, outside, whole } = toProgramCode(lexed, language);
-  const code = withGiven(ownCode, lexed.strings, outside, language, given);
-  const strings = [...lexed.strings];
-  const values = new ProgramValues(code, lexed.strings, language === 'perl');
+  const { code: ownCode, loaded, outside, strings: texts, whole } = linkProgram({ ...toProgramCode(lexed, language), strings: lexed.strings }, language, given.folder, (name, folder) => {
+    const module = given.load(name, folder);
+    if (!module) return undefined;
+    const own = lexScript(module.text, language, language === 'python');
+    return { file: module.file, folder: dirname(module.file), program: { ...toProgramCode(own, language), strings: own.strings } };
+  });
+  const code = withGiven(ownCode, texts, outside, language, given);
+  const strings = [...texts];
+  const values = new ProgramValues(code, texts, language === 'perl');
   // A name in an import is not used yet.
-  const used = language === 'python' ? lexed.code.replace(/\bfrom [\w.]+ import (?:\([^)]*\)|[^\n;]*)/g, '') : lexed.code;
+  const used = [lexed.code, loaded].map((part) => (language === 'python' ? part.replace(/\bfrom [\w.]+ import (?:\([^)]*\)|[^\n;]*)/g, '') : part));
   // A class can be looked up by its name.
-  const looked = [...lexed.code.matchAll(/\b(?:lookUpClass|NSClassFromString) ?\( ?"(\d+)"/g)].map(([, name]) => strings[Number(name)]);
-  const modules = language === 'python'
-    ? [...lexed.code.matchAll(LOADS_PYTHON)].flatMap(([, from, names]) => (from ? [from] : names.split(',').map((name) => name.trim().split(' ')[0]))).map((name) => name.replaceAll('.', '/'))
-    : [...lexed.code.matchAll(LOADS)].map(([, name]) => strings[Number(name)]);
-  const reading = { code: [used, ...looked].join('\n'), apps: [] as string[], scripts: [] as string[], strings, modules };
+  const looked = [...code.matchAll(/\b(?:lookUpClass|NSClassFromString) ?\( ?"(\d+)"/g)].map(([, name]) => strings[Number(name)]);
+  const reading = { code: [...used, ...looked].join('\n'), apps: [] as string[], scripts: [] as string[], strings, madeFrom: (mark: string) => values.madeFrom(mark) };
   const prints: Array<{ text: string; moment: Moment }> = [];
   const writes: Write[] = [];
   const starts: Start[] = [];
@@ -255,7 +264,6 @@ export function readProgram(text: string, language: ProgramLanguage, given: Give
   inputs.sort((first, second) => compareMoments(first.moment, second.moment));
   for (const start of starts) start.input = gather([start.input, ...inputs.filter((input) => reads(start, input)).map(({ text: typed }) => typed)]);
   starts.push({ input: '', moment: atEnd, positions: [code.length], from: code.length, to: code.length, readsFrom: [] });
-  const isOnlyPrinting = prints.length > 0 && starts.length === 1;
   prints.sort((first, second) => compareMoments(first.moment, second.moment));
-  return { ...reading, steps: takeSteps(starts, writes, values), prints: isOnlyPrinting ? () => gather(prints.map(({ text: one }) => one)) : undefined };
+  return { ...reading, steps: takeSteps(starts, writes, values), prints: prints.length > 0 ? () => gather(prints.map(({ text: one }) => one)) : undefined };
 }

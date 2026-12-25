@@ -5,7 +5,7 @@ import { split } from './scriptValues';
 
 export type ProgramLanguage = Exclude<ScriptLanguage, 'applescript'>;
 /** `outside` says which module or function a name of the program stands for; `*` lists the modules imported whole. */
-interface ProgramCode { code: string; outside: Map<string, string>; whole: string[] }
+export interface ProgramCode { code: string; outside: Map<string, string>; whole: string[] }
 
 const MAX_BRACKETS = 20;
 const PROCESS_MODULE = /^(?:node:)?(child_process|execa|shelljs|cross-spawn)$/;
