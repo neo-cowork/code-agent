@@ -27,7 +27,7 @@ type HookIsolationMode = 'standard' | 'isolated';
  *   that can read conversation content or inject/persist cross-session state.
  *   Suppressed in `'isolated'` mode unless explicitly allowlisted.
  */
-export type HookIsolationClass = 'safety-gate' | 'conversation-side-effect';
+type HookIsolationClass = 'safety-gate' | 'conversation-side-effect';
 
 export interface HookIsolationContext {
   /** Isolation mode for the current async execution chain. */
@@ -49,7 +49,7 @@ export interface HookIsolationContext {
  * Using `Record<HookEvent, HookIsolationClass>` enforces compile-time
  * exhaustiveness whenever a new event is added to `HookEvent`.
  */
-export const HOOK_ISOLATION_CLASSIFICATION: Readonly<Record<HookEvent, HookIsolationClass>> = Object.freeze({
+const HOOK_ISOLATION_CLASSIFICATION: Readonly<Record<HookEvent, HookIsolationClass>> = Object.freeze({
   // Safety / security gates & permission denial audit — NEVER bypassed
   PreToolUse: 'safety-gate',
   PermissionRequest: 'safety-gate',
@@ -82,34 +82,13 @@ export const HOOK_ISOLATION_CLASSIFICATION: Readonly<Record<HookEvent, HookIsola
 /**
  * Hook events that MUST execute even under `'isolated'` mode.
  */
-export const SAFETY_GATE_HOOK_EVENTS: ReadonlySet<HookEvent> = new Set<HookEvent>(
+const SAFETY_GATE_HOOK_EVENTS: ReadonlySet<HookEvent> = new Set<HookEvent>(
   (Object.entries(HOOK_ISOLATION_CLASSIFICATION) as Array<[HookEvent, HookIsolationClass]>)
     .filter(([, classification]) => classification === 'safety-gate')
     .map(([event]) => event),
 );
 
-/**
- * Hook events suppressed under `'isolated'` mode unless explicitly allowlisted.
- */
-export const CONVERSATION_HOOK_EVENTS: ReadonlySet<HookEvent> = new Set<HookEvent>(
-  (Object.entries(HOOK_ISOLATION_CLASSIFICATION) as Array<[HookEvent, HookIsolationClass]>)
-    .filter(([, classification]) => classification === 'conversation-side-effect')
-    .map(([event]) => event),
-);
-
-/**
- * Declared `HookEvent` values that currently have zero dispatch callers in
- * `HookManager` / host runtime (audited following Alma PM-485).
- *
- * Kept classified above so isolation stays exhaustive; fenced by tests so
- * accidental removal or wiring updates stay explicit.
- */
-export const UNWIRED_HOOK_EVENTS: ReadonlySet<HookEvent> = new Set<HookEvent>([
-  'Setup',
-  'Notification',
-]);
-
-export const DEFAULT_HOOK_ISOLATION_CONTEXT: Readonly<HookIsolationContext> = Object.freeze({
+const DEFAULT_HOOK_ISOLATION_CONTEXT: Readonly<HookIsolationContext> = Object.freeze({
   mode: 'standard',
 });
 
@@ -136,21 +115,6 @@ export function runWithHookIsolation<T>(context: HookIsolationContext, fn: () =>
  */
 export function getCurrentHookIsolation(): HookIsolationContext {
   return hookIsolationStorage.getStore() ?? DEFAULT_HOOK_ISOLATION_CONTEXT;
-}
-
-/**
- * Look up the isolation classification for a hook event.
- */
-export function getHookIsolationClass(hookEvent: HookEvent): HookIsolationClass {
-  return HOOK_ISOLATION_CLASSIFICATION[hookEvent];
-}
-
-/**
- * Whether `hookEvent` is a safety/security gate hook that can never be
- * suppressed by isolation mode.
- */
-export function isSafetyGateHook(hookEvent: HookEvent): boolean {
-  return SAFETY_GATE_HOOK_EVENTS.has(hookEvent);
 }
 
 /**

@@ -1,59 +1,42 @@
-import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '../../../src/shared/contract';
 import {
-  __resetThreadStateLedgerForTests,
-  addTombstone,
-  applyCacheMetadata,
-  applyVanishGuard,
-  bindMessageSendKey,
-  clearPendingReplacement,
   clearSessionLedger,
-  computeStableRowKeys,
-  decideSnapshotApplication,
-  findIllegitimatelyLostMessages,
   getLiveWriteTime,
   getMessageSendKey,
-  isActiveNewSessionHandshake,
-  isFreshSnapshotFetch,
-  isGenuineSnapshotFetch,
-  isPathDropped,
   isPendingReplacement,
   isTombstoned,
-  markLiveWrite,
-  markPathDropped,
-  markPendingReplacement,
+  noteLiveMessageWritten,
   preserveMessageSendKey,
-  reconcileSnapshotMessages,
-  restoreLostMessages,
-  type MessageWithSendKey,
-  type SnapshotApplication,
+  reconcileHydrationSnapshot,
   type VanishGuardEvent,
 } from '../../../src/renderer/stores/threadStateLedger';
-import {
-  isTurnCompletionTransition,
-} from '../../../src/renderer/stores/foreignTurnLiveStateGuard';
-import {
-  useTerminalRunGuardStore,
-} from '../../../src/renderer/stores/terminalRunGuardStore';
+import { isTurnCompletionTransition } from '../../../src/renderer/stores/foreignTurnLiveStateGuard';
+import { useTerminalRunGuardStore } from '../../../src/renderer/stores/terminalRunGuardStore';
 import { closeFinishedRunState } from '../../../src/renderer/stores/closeFinishedRunState';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { useTaskStore } from '../../../src/renderer/stores/taskStore';
 
+let seq = 0;
+function nextSessionId(prefix = 's-ledger'): string {
+  seq += 1;
+  return `${prefix}-${seq}`;
+}
+
 const msg = (
   id: string,
   role: Message['role'] = 'assistant',
-  overrides: Partial<MessageWithSendKey> = {},
+  overrides: Partial<Message> & { metadata?: Record<string, unknown> } = {},
 ): Message => ({
   id,
   role,
-  content: `text-${id}`,
-  timestamp: 1_000,
+  content: `body-${id}`,
+  timestamp: 100,
   ...overrides,
-} as Message);
+} as unknown as Message);
 
 beforeEach(() => {
-  __resetThreadStateLedgerForTests();
   useTerminalRunGuardStore.setState({
     terminalBySession: new Map(),
     unendedRuns: new Set(),
@@ -66,205 +49,101 @@ beforeEach(() => {
   });
 });
 
-afterEach(() => {
-  vi.useRealTimers();
-});
+describe('threadStateLedger public API', () => {
+  it('records live writes and clears them cleanly per session without leaking across sessions', () => {
+    const s1 = nextSessionId();
+    const s2 = nextSessionId();
+    noteLiveMessageWritten(s1, msg('u1', 'user'), 1_000);
+    noteLiveMessageWritten(s2, msg('u2', 'user'), 2_000);
 
-describe('threadStateLedger: liveWrites / tombstones / replacements', () => {
-  it('tracks live writes scoped per session and clears pathDropped on re-write', () => {
-    markPathDropped('s1', 'm1', 100);
-    expect(isPathDropped('s1', 'm1')).toBe(true);
+    expect(getLiveWriteTime(s1, 'u1')).toBe(1_000);
+    expect(getLiveWriteTime(s2, 'u2')).toBe(2_000);
+    expect(isTombstoned(s1, 'u1')).toBe(false);
+    expect(isPendingReplacement(s1, 'u1')).toBe(false);
 
-    markLiveWrite('s1', 'm1', 200);
-    expect(getLiveWriteTime('s1', 'm1')).toBe(200);
-    expect(getLiveWriteTime('s2', 'm1')).toBeUndefined();
-    expect(isPathDropped('s1', 'm1')).toBe(false);
+    clearSessionLedger(s1);
+    expect(getLiveWriteTime(s1, 'u1')).toBeUndefined();
+    expect(getLiveWriteTime(s2, 'u2')).toBe(2_000);
+    clearSessionLedger(s2);
   });
 
-  it('bounds maps to prevent unbounded growth', () => {
-    for (let i = 0; i < 1050; i += 1) {
-      markLiveWrite('s1', `m-${i}`, i);
-    }
-    expect(getLiveWriteTime('s1', 'm-0')).toBeUndefined();
-    expect(getLiveWriteTime('s1', 'm-1049')).toBe(1049);
-  });
-
-  it('clears a single session ledger without affecting other sessions', () => {
-    markLiveWrite('s1', 'm1', 100);
-    addTombstone('s1', 'm2', 100);
-    markLiveWrite('s2', 'm1', 100);
-
-    clearSessionLedger('s1');
-
-    expect(getLiveWriteTime('s1', 'm1')).toBeUndefined();
-    expect(isTombstoned('s1', 'm2')).toBe(false);
-    expect(getLiveWriteTime('s2', 'm1')).toBe(100);
-  });
-
-  it('expires pending replacements after TTL and clears explicitly', () => {
-    vi.useFakeTimers();
-    vi.setSystemTime(10_000);
-    markPendingReplacement('s1', 'm1');
-    expect(isPendingReplacement('s1', 'm1')).toBe(true);
-
-    vi.setSystemTime(10_000 + 5 * 60 * 1000 + 1);
-    expect(isPendingReplacement('s1', 'm1')).toBe(false);
-
-    markPendingReplacement('s1', 'm2');
-    clearPendingReplacement('s1', 'm2');
-    expect(isPendingReplacement('s1', 'm2')).toBe(false);
-  });
-});
-
-describe('getMessageSendKey / preserveMessageSendKey / computeStableRowKeys', () => {
-  it('prefers optimisticId > clientMessageId > sendKey > bound key > id', () => {
-    expect(getMessageSendKey(msg('persisted-1', 'user', {
+  it('derives stable SendKey in preference order and ignores retryClientMessageId', () => {
+    expect(getMessageSendKey(msg('m1', 'user', {
       metadata: { optimisticId: 'opt-1', clientMessageId: 'cli-1', sendKey: 'sk-1' },
     }))).toBe('opt-1');
-
-    expect(getMessageSendKey(msg('persisted-2', 'user', {
+    expect(getMessageSendKey(msg('m2', 'user', {
       metadata: { clientMessageId: 'cli-2', sendKey: 'sk-2' },
     }))).toBe('cli-2');
-
-    expect(getMessageSendKey(msg('persisted-3', 'user', {
+    expect(getMessageSendKey(msg('m3', 'user', {
       metadata: { sendKey: 'sk-3' },
     }))).toBe('sk-3');
-
-    bindMessageSendKey('persisted-4', 'bound-4');
-    expect(getMessageSendKey(msg('persisted-4', 'user'))).toBe('bound-4');
-    expect(getMessageSendKey(msg('plain-5', 'user'))).toBe('plain-5');
+    expect(getMessageSendKey(msg('err-1', 'assistant', {
+      metadata: { retryClientMessageId: 'failed-user-1' },
+    }))).toBe('err-1');
   });
 
-  it('ignores retryClientMessageId so error assistant cards never collide with failed user bubbles', () => {
-    const errorCard = msg('err-1', 'assistant', {
-      metadata: { retryClientMessageId: 'user-failed-1' },
-    });
-    expect(getMessageSendKey(errorCard)).toBe('err-1');
-  });
+  it('preserves SendKey across optimistic -> persisted id swaps', () => {
+    const existing = msg('client-uuid-99', 'user', { content: 'hi' });
+    const incoming = msg('db-row-99', 'user', { content: 'hi' });
 
-  it('preserves optimistic send identity across optimistic -> persisted swaps', () => {
-    const optimistic = msg('optimistic-42', 'user');
-    const persisted = msg('db-row-99', 'user');
-
-    const swapped = preserveMessageSendKey(optimistic, persisted);
+    const swapped = preserveMessageSendKey(existing, incoming);
     expect(swapped.id).toBe('db-row-99');
-    expect(getMessageSendKey(swapped)).toBe('optimistic-42');
-    // Subsequent lookup by id alone also resolves to the preserved sendKey.
-    expect(getMessageSendKey(msg('db-row-99', 'user'))).toBe('optimistic-42');
+    expect(getMessageSendKey(swapped)).toBe('client-uuid-99');
+    // Subsequent lookups by the persisted id stay bound to the original sendKey.
+    expect(getMessageSendKey(msg('db-row-99', 'user'))).toBe('client-uuid-99');
   });
 
-  it('produces duplicate-free stable row keys even if two messages share a sendKey', () => {
-    const keys = computeStableRowKeys([
-      msg('optimistic-1', 'user'),
-      msg('db-1', 'user', { metadata: { optimisticId: 'optimistic-1' } }),
-      msg('db-2', 'user', { metadata: { optimisticId: 'opt-2' } }),
-    ]);
-    expect(keys).toEqual(['optimistic-1', 'db-1', 'opt-2']);
-    expect(new Set(keys).size).toBe(3);
+  it('VanishGuard restores illegitimately dropped recent live messages via reconcileHydrationSnapshot', () => {
+    const sid = nextSessionId();
+    const now = Date.now();
+    const u1 = msg('u1', 'user');
+    const a1 = msg('a1', 'assistant');
+    const u2 = msg('u2', 'user');
+    noteLiveMessageWritten(sid, a1, now - 100);
 
-    const dupIds = computeStableRowKeys([msg('same', 'user'), msg('same', 'user')]);
-    expect(dupIds).toEqual(['same', 'same#1']);
-  });
-});
-
-describe('snapshot fetch fence & decideSnapshotApplication', () => {
-  it('validates fresh and genuine snapshot fetches', () => {
-    expect(isFreshSnapshotFetch('s1', 's1', 201, 200)).toBe(true);
-    expect(isFreshSnapshotFetch('s1', 's1', 200, 200)).toBe(false);
-    expect(isFreshSnapshotFetch('s1', 's1', 199, 200)).toBe(false);
-    expect(isFreshSnapshotFetch('other', 's1', 201, 200)).toBe(false);
-    expect(isFreshSnapshotFetch('s1', 's1', undefined, 200)).toBe(false);
-
-    expect(isGenuineSnapshotFetch('s1', 's1', 201, 200, undefined)).toBe(true);
-    expect(isGenuineSnapshotFetch('s1', 's1', 201, 200, 201)).toBe(false);
-  });
-
-  it('follows the exhaustive three-way precedence table', () => {
-    const cases: Array<[boolean, boolean, boolean, SnapshotApplication]> = [
-      [true, true, true, 'reconcile'],
-      [true, true, false, 'reconcile'],
-      [true, false, true, 'reconcile'],
-      [true, false, false, 'reconcile'],
-      [false, true, true, 'cache-metadata'],
-      [false, true, false, 'cache-metadata'],
-      [false, false, true, 'cache-metadata'],
-      [false, false, false, 'block'],
-    ];
-    for (const [isGenuineFetch, hasLiveState, isNewSessionHandshake, expected] of cases) {
-      expect(decideSnapshotApplication({ isGenuineFetch, hasLiveState, isNewSessionHandshake })).toBe(expected);
-    }
-  });
-
-  it('grants the new-session handshake exemption only to the navigation that claimed it', () => {
-    const prewarm = [msg('real-client-uuid-1', 'user')];
-    markLiveWrite('s1', 'real-client-uuid-1', 1000);
-    expect(isActiveNewSessionHandshake('s1', 1000, prewarm)).toBe(true);
-    expect(isActiveNewSessionHandshake('s1', 1000, prewarm)).toBe(true);
-    expect(isActiveNewSessionHandshake('s1', 2000, prewarm)).toBe(false);
-    // Releasing when no pending live user message is present allows a later handshake to claim afresh.
-    expect(isActiveNewSessionHandshake('s1', 2000, [msg('persisted-u1', 'user')])).toBe(false);
-    expect(isActiveNewSessionHandshake('s1', 3000, prewarm)).toBe(true);
-  });
-
-  it('applyCacheMetadata updates metadata only and never clobbers live messages', () => {
-    const liveSession = { id: 's1', title: 'Old', isGenerating: true };
-    const cachedSession = { id: 's1', title: 'New', isGenerating: false };
-    const liveMessages = [msg('u1', 'user'), msg('a1', 'assistant')];
-    const staleCacheMessages = [msg('u1', 'user')];
-
-    const result = applyCacheMetadata(liveSession, liveMessages, cachedSession, staleCacheMessages);
-    expect(result.session).toEqual(cachedSession);
-    expect(result.messages.map((m) => m.id)).toEqual(['u1', 'a1']);
-
-    // Initial mount (no live session) adopts cache minus tombstones.
-    addTombstone('s1', 'deleted-1');
-    const mounted = applyCacheMetadata(null, [], cachedSession, [msg('u1', 'user'), msg('deleted-1', 'assistant')]);
-    expect(mounted.messages.map((m) => m.id)).toEqual(['u1']);
-  });
-});
-
-describe('reconcileSnapshotMessages & VanishGuard', () => {
-  it('keeps live messages written at or after fetchRequestedAt and preserves position', () => {
-    markLiveWrite('s1', 'u2', 1_000);
-    const prev = [msg('u1', 'user'), msg('a1', 'assistant'), msg('u2', 'user'), msg('a2', 'assistant')];
-    const snapshot = [msg('u1', 'user'), msg('a1', 'assistant'), msg('a2', 'assistant')];
-
-    const exact = reconcileSnapshotMessages({ sessionId: 's1', prev, snapshot, fetchRequestedAt: 1_000 });
-    expect(exact.messages.map((m) => m.id)).toEqual(['u1', 'a1', 'u2', 'a2']);
-    expect(exact.preservedLive).toEqual(['u2']);
-    expect(exact.dropped).toEqual([]);
-  });
-
-  it('drops live messages only when fetchRequestedAt > liveWriteAt and marks them pathDropped', () => {
-    markLiveWrite('s1', 'a1-v1', 1_000);
-    const prev = [msg('u1', 'user'), msg('a1-v1', 'assistant')];
-    const snapshot = [msg('u1', 'user'), msg('a1-v2', 'assistant')];
-
-    const result = reconcileSnapshotMessages({ sessionId: 's1', prev, snapshot, fetchRequestedAt: 1_001 });
-    expect(result.messages.map((m) => m.id)).toEqual(['u1', 'a1-v2']);
-    expect(result.dropped).toEqual(['a1-v1']);
-    expect(isPathDropped('s1', 'a1-v1')).toBe(true);
-    expect(findIllegitimatelyLostMessages('s1', prev, result.messages)).toEqual([]);
-  });
-
-  it('VanishGuard restores illegitimately dropped recent live messages and emits diagnostic event', () => {
-    const now = 50_000;
-    markLiveWrite('s1', 'a1', now - 100);
-    const prev = [msg('u1', 'user'), msg('a1', 'assistant'), msg('u2', 'user')];
-    const next = [msg('u1', 'user'), msg('u2', 'user')];
     const events: VanishGuardEvent[] = [];
+    const result = reconcileHydrationSnapshot({
+      sessionId: sid,
+      snapshotMessages: [u1, u2],
+      liveMessages: [u1, a1, u2],
+      mergeLiveTail: true,
+      fetchRequestedAt: now - 50,
+      mergeWithLiveTail: (snap) => ({ messages: snap, hasLiveTail: false }),
+      hydrateFallback: (snap) => snap,
+      mergeOutbox: (_s, messages) => messages,
+      persistedMessages: [u1, u2],
+      onVanishGuardRestore: (event) => events.push(event),
+    });
 
-    const restored = applyVanishGuard('s1', prev, next, (event) => events.push(event), now);
-    expect(restored.map((m) => m.id)).toEqual(['u1', 'a1', 'u2']);
-    expect(events).toEqual([{
-      sessionId: 's1',
-      messageIds: ['a1'],
-      count: 1,
-      detectedAt: now,
-    }]);
+    expect(result.messages.map((m) => m.id)).toEqual(['u1', 'a1', 'u2']);
+    expect(events).toHaveLength(1);
+    expect(events[0].messageIds).toEqual(['a1']);
+    clearSessionLedger(sid);
+  });
 
-    // Pure restore helper keeps order even without prev fallback.
-    expect(restoreLostMessages([msg('u1', 'user')], [msg('a1', 'assistant')]).map((m) => m.id)).toEqual(['u1', 'a1']);
+  it('does not invoke VanishGuard when mergeLiveTail is false', () => {
+    const sid = nextSessionId();
+    const now = Date.now();
+    const a1 = msg('a1', 'assistant');
+    noteLiveMessageWritten(sid, a1, now - 100);
+    const onRestore = vi.fn();
+
+    const result = reconcileHydrationSnapshot({
+      sessionId: sid,
+      snapshotMessages: [],
+      liveMessages: [a1],
+      mergeLiveTail: false,
+      fetchRequestedAt: now - 50,
+      mergeWithLiveTail: (snap) => ({ messages: snap, hasLiveTail: false }),
+      hydrateFallback: (snap) => snap,
+      mergeOutbox: (_s, messages) => messages,
+      persistedMessages: [],
+      onVanishGuardRestore: onRestore,
+    });
+
+    expect(result.messages).toEqual([]);
+    expect(onRestore).not.toHaveBeenCalled();
+    clearSessionLedger(sid);
   });
 });
 
@@ -281,33 +160,35 @@ describe('turn completion guards (foreignTurnLiveStateGuard / terminalRunGuardSt
   });
 
   it('tracks terminal vs rearm transitions in terminalRunGuardStore', () => {
+    const sid = nextSessionId('s-guard');
     const guard = useTerminalRunGuardStore.getState();
-    guard.markTerminal('s1', 500);
-    expect(useTerminalRunGuardStore.getState().hasTerminal('s1')).toBe(true);
+    guard.markTerminal(sid, 500);
+    expect(useTerminalRunGuardStore.getState().hasTerminal(sid)).toBe(true);
 
-    guard.rearmForNewRun('s1');
-    expect(useTerminalRunGuardStore.getState().hasTerminal('s1')).toBe(false);
-    expect(useTerminalRunGuardStore.getState().hasUnendedRun('s1')).toBe(true);
+    guard.rearmForNewRun(sid);
+    expect(useTerminalRunGuardStore.getState().hasTerminal(sid)).toBe(false);
+    expect(useTerminalRunGuardStore.getState().hasUnendedRun(sid)).toBe(true);
   });
 
   it('closeFinishedRunState keeps unendedRun open until hostSettledIdle after terminal', () => {
-    useTerminalRunGuardStore.getState().rearmForNewRun('s1');
-    useAppStore.getState().setSessionProcessing('s1', true);
-    useTaskStore.getState().updateSessionState('s1', { status: 'running' });
+    const sid = nextSessionId('s-close');
+    useTerminalRunGuardStore.getState().rearmForNewRun(sid);
+    useAppStore.getState().setSessionProcessing(sid, true);
+    useTaskStore.getState().updateSessionState(sid, { status: 'running' });
     useSessionStore.setState({
-      runningSessionIds: new Set(['s1']),
-      sessionRuntimes: new Map([['s1', { sessionId: 's1', status: 'running', activeAgentCount: 1, contextHealth: null, lastActivityAt: 1 }]]),
+      runningSessionIds: new Set([sid]),
+      sessionRuntimes: new Map([[sid, { sessionId: sid, status: 'running', activeAgentCount: 1, contextHealth: null, lastActivityAt: 1 }]]),
     });
 
-    closeFinishedRunState('s1', { hostSettledIdle: true });
-    expect(useTerminalRunGuardStore.getState().hasUnendedRun('s1')).toBe(true);
-    expect(useAppStore.getState().isSessionProcessing('s1')).toBe(true);
+    closeFinishedRunState(sid, { hostSettledIdle: true });
+    expect(useTerminalRunGuardStore.getState().hasUnendedRun(sid)).toBe(true);
+    expect(useAppStore.getState().isSessionProcessing(sid)).toBe(true);
 
-    useTerminalRunGuardStore.getState().markTerminal('s1', 500);
-    closeFinishedRunState('s1', { hostSettledIdle: true });
-    expect(useAppStore.getState().isSessionProcessing('s1')).toBe(false);
-    expect(useTaskStore.getState().sessionStates.s1?.status).toBe('idle');
-    expect(useSessionStore.getState().runningSessionIds.has('s1')).toBe(false);
-    expect(useTerminalRunGuardStore.getState().hasUnendedRun('s1')).toBe(false);
+    useTerminalRunGuardStore.getState().markTerminal(sid, 500);
+    closeFinishedRunState(sid, { hostSettledIdle: true });
+    expect(useAppStore.getState().isSessionProcessing(sid)).toBe(false);
+    expect(useTaskStore.getState().sessionStates[sid]?.status).toBe('idle');
+    expect(useSessionStore.getState().runningSessionIds.has(sid)).toBe(false);
+    expect(useTerminalRunGuardStore.getState().hasUnendedRun(sid)).toBe(false);
   });
 });

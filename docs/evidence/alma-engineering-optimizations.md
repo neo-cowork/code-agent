@@ -19,9 +19,9 @@
    - 新增 `tests/unit/hooks/hookIsolation.test.ts`（含显式类型化 hoisted mocks，自 `tests/host/hooks/` 移入既有 CI 分片目录）。
 
 4. **Stream D · 上下文压缩生命周期 / 缺口审计 / 轻记忆水位 / 回复噪声护栏（`55d3dfa554` / `f98709ee72`，源自 `6b08445b5b` / `9a566ea686`）**
-   - 新增 `src/host/context/compactionLifecycle.ts`、`src/host/context/compactionGapAudit.ts`、`src/host/lightMemory/extractionGuard.ts`、`src/shared/utils/replyNoiseGuard.ts`。
+   - 新增 `src/host/context/compactionLifecycle.ts`、`src/host/context/compactionGapAudit.ts`、`src/host/lightMemory/extractionGuard.ts`（`replyNoiseGuard.ts` 待后续接入真实回复消费者再单独立项，已自本 PR 移除）。
    - 接入 `compactModel.ts`、`compactionService.ts`、`consolidation.ts`，并保留单次关闭 tracker、收紧真实 POSIX/Node errno 正则、早期跳过显式标记 `outcome: 'skipped'`。
-   - 新增 `tests/unit/context/compactionLifecycleAndGapAudit.test.ts`、`tests/unit/lightMemory/consolidationGuard.test.ts`、`tests/shared/replyNoiseGuard.test.ts`（前两项自 `tests/host/` 移入既有 CI 分片目录）。
+   - 新增 `tests/unit/context/compactionLifecycleAndGapAudit.test.ts`、`tests/unit/lightMemory/consolidationGuard.test.ts`（自 `tests/host/` 移入既有 CI 分片目录）。
 
 ### 冲突与漂移处理（相对 `origin/main` `bc46386535`）
 
@@ -36,13 +36,19 @@
   3. `src/host/tools/dispatch/toolDefinitions.ts` + `src/host/tools/modules/search/toolSearch.ts` + `src/host/services/toolSearch/toolSearchService.ts`：抽取 `resolveDeferredActiveToolSet` 并在 `readDeferredToolInjectionSchemas` 支持 `{ expandCompanions: true }`（严格计算 `afterActive \ beforeActive` 差集，且 `beforeLoaded` 仅取已通过预算校验的 `getCommittedDeferredTools()`，防止双向伴随工具并发加载互相遮蔽预算）；无论关键词自动注入还是显式 `select:<tool>` 均按完整新增闭包计量预算。当显式选择单项工具自身未超上限而自动展开伴随工具导致超限时，登记 `suppressCompanionExpansion`（并在 `unloadDeferredTool` / `releaseSession` / `resetLoadedTools` 中清理）使实际下发与预算校验严格一致；`singleInjectionCeiling.test.ts` 与并发双向伴随测试全绿。
   4. `src/renderer/stores/threadStateLedger.ts`、`sessionStoreBroadcasts.ts`、`foreignTurnLiveStateGuard.ts`、`closeFinishedRunState.ts`、`terminalRunGuardStore.ts`：移除生产写入端不存在的 `optimistic-` / `fromNewChatPreview` 与 `reason: 'reset'` 死分支，对齐真实生产事件与消息身份。
   5. `src/host/lightMemory/consolidation.ts`：新增 `safeConsolidationErrorCode` 仅向审计 JSONL 写入稳定错误码/类别（不落原始 HTTP 响应体）；仅在最终审计追加成功后才计算 `markedConsolidated`，并补齐 pending/final 审计追加失败时的 `outcome: 'failed'`、`skipReason`、`applied: false`、`markedConsolidated: false`。
+- **生产可达性收口（Knip strict production profile）**：
+  - 移除暂未接入生产消费方的 `src/shared/utils/replyNoiseGuard.ts` 与 `tests/shared/replyNoiseGuard.test.ts`。
+  - `src/host/hooks/hookIsolation.ts` 的 `runWithHookIsolation` 接入 `src/host/testing/judge/postLaunchJudge.ts`（`mode: 'isolated', reason: 'post_launch_judge'`），并清理仅测试使用的内部导出。
+  - `src/host/context/compactionLifecycle.ts` 删除未使用的 `compactionLifecycleTracker`，在 `compactionService.ts` 接入 `classifyCompactionOutcome` 与 `shouldTripCompactionFailureBreaker`。
+  - `src/host/lightMemory/extractionGuard.ts` 的 `evaluateExtractionWatermark` 接入 `consolidation.ts`。
+  - `src/renderer/stores/sessionStore.ts` 显式透传 `mergeSnapshotWithLiveTail` 进 `hydrateSessionSnapshotMessages`，清理 `threadStateLedger.ts` 与 `activeToolSet.ts` 仅测试使用的导出并改由生产公开接口覆盖测试。
 
 ## Test plan
 
 严格串行执行（`GOMAXPROCS=2`、`--maxWorkers=2`）：
 
 - **新增测试套件（7 文件，80/80 通过，7.40s）**：
-  - `npx vitest run --maxWorkers=2 tests/renderer/stores/threadStateLedger.test.ts tests/renderer/stores/threadStateLedger.fence.test.ts tests/unit/tools/activeToolSet.test.ts tests/unit/hooks/hookIsolation.test.ts tests/unit/context/compactionLifecycleAndGapAudit.test.ts tests/unit/lightMemory/consolidationGuard.test.ts tests/shared/replyNoiseGuard.test.ts`
+  - `npx vitest run --maxWorkers=2 tests/renderer/stores/threadStateLedger.test.ts tests/renderer/stores/threadStateLedger.fence.test.ts tests/unit/tools/activeToolSet.test.ts tests/unit/hooks/hookIsolation.test.ts tests/unit/context/compactionLifecycleAndGapAudit.test.ts tests/unit/lightMemory/consolidationGuard.test.ts`
 - **既有受影响套件（30 文件，417/417 通过，13.28s）**：
   - `tests/renderer/stores/sessionSnapshotMerge*.test.ts`、`tests/unit/hooks`、`tests/unit/context/compactionService*.test.ts`、`tests/unit/lightMemory/consolidation.test.ts`、`tests/unit/protocol/toolDefinitions.test.ts`、`tests/unit/tools/toolDefinitions.deferredSummary.test.ts`、`tests/unit/plugins/pluginRegistry.toolSearchIntegration.test.ts`、`tests/unit/services/toolSearchService.test.ts`、`tests/unit/services/toolSearchExplore.test.ts`、`tests/unit/tools/modules/search/toolSearch.test.ts`
 - **静态与契约门禁**：

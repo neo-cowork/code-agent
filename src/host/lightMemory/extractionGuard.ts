@@ -14,13 +14,13 @@ type MemoryExtractionOutcome =
   | 'skipped_disabled'
   | 'failed';
 
-export interface ExtractionWatermarkDecision {
+interface ExtractionWatermarkDecision {
   outcome: MemoryExtractionOutcome;
   shouldAdvanceWatermark: boolean;
   reason: string;
 }
 
-export interface EvaluateExtractionWatermarkInput {
+interface EvaluateExtractionWatermarkInput {
   ranModel: boolean;
   disabled?: boolean;
   missingModel?: boolean;

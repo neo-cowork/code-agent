@@ -30,7 +30,7 @@ type MessageSendKeyMetadata = NonNullable<Message['metadata']> & {
   slotId?: string;
 };
 
-export type MessageWithSendKey = Omit<Message, 'metadata'> & {
+type MessageWithSendKey = Omit<Message, 'metadata'> & {
   metadata?: MessageSendKeyMetadata;
 };
 
@@ -44,8 +44,6 @@ const pathDropped = new Map<string, number>();
 const pendingReplacements = new Map<string, number>();
 /** Side-table preserving optimistic/client sendKey across id swaps. */
 const messageSendKeys = new Map<string, string>();
-/** Which navigation fence claimed a session's new-session handshake. */
-const newSessionHandshakeStamps = new Map<string, number>();
 
 function scopedKey(sessionId: string, messageId: string): string {
   return `${sessionId}\0${messageId}`;
@@ -80,11 +78,7 @@ function readMetadataRecord(metadata: Message['metadata'] | undefined): Readonly
   return metadata as unknown as Readonly<Record<string, unknown>>;
 }
 
-// ============================================================================
-// Live write / Tombstone / Replacement ledger
-// ============================================================================
-
-export function markLiveWrite(sessionId: string, messageId: string, at: number = Date.now()): void {
+function markLiveWrite(sessionId: string, messageId: string, at: number = Date.now()): void {
   if (!sessionId || !messageId) return;
   const key = scopedKey(sessionId, messageId);
   liveWrites.set(key, at);
@@ -98,40 +92,14 @@ export function getLiveWriteTime(sessionId: string, messageId: string): number |
   return liveWrites.get(scopedKey(sessionId, messageId));
 }
 
-export function addTombstone(sessionId: string, messageId: string, at: number = Date.now()): void {
-  if (!sessionId || !messageId) return;
-  const key = scopedKey(sessionId, messageId);
-  tombstones.set(key, at);
-  boundMap(tombstones);
-}
-
 export function isTombstoned(sessionId: string, messageId: string): boolean {
   if (!sessionId || !messageId) return false;
   return tombstones.has(scopedKey(sessionId, messageId));
 }
 
-export function markPathDropped(sessionId: string, messageId: string, at: number = Date.now()): void {
-  if (!sessionId || !messageId) return;
-  const key = scopedKey(sessionId, messageId);
-  pathDropped.set(key, at);
-  boundMap(pathDropped);
-}
-
-export function isPathDropped(sessionId: string, messageId: string): boolean {
+function isPathDropped(sessionId: string, messageId: string): boolean {
   if (!sessionId || !messageId) return false;
   return pathDropped.has(scopedKey(sessionId, messageId));
-}
-
-export function markPendingReplacement(sessionId: string, messageId: string, at: number = Date.now()): void {
-  if (!sessionId || !messageId) return;
-  const key = scopedKey(sessionId, messageId);
-  pendingReplacements.set(key, at);
-  boundMap(pendingReplacements);
-}
-
-export function clearPendingReplacement(sessionId: string, messageId: string): void {
-  if (!sessionId || !messageId) return;
-  pendingReplacements.delete(scopedKey(sessionId, messageId));
 }
 
 export function isPendingReplacement(sessionId: string, messageId: string, now: number = Date.now()): boolean {
@@ -152,17 +120,6 @@ export function clearSessionLedger(sessionId: string): void {
   deleteSessionPrefix(tombstones, sessionId);
   deleteSessionPrefix(pathDropped, sessionId);
   deleteSessionPrefix(pendingReplacements, sessionId);
-  newSessionHandshakeStamps.delete(sessionId);
-}
-
-/** Test-only reset for deterministic test isolation. */
-export function __resetThreadStateLedgerForTests(): void {
-  liveWrites.clear();
-  tombstones.clear();
-  pathDropped.clear();
-  pendingReplacements.clear();
-  messageSendKeys.clear();
-  newSessionHandshakeStamps.clear();
 }
 
 export function noteLiveMessageWritten(
@@ -200,7 +157,7 @@ export function getMessageSendKey(message: Pick<Message, 'id' | 'metadata'>): st
   return messageSendKeys.get(message.id) ?? message.id;
 }
 
-export function bindMessageSendKey(messageId: string, sendKey: string): void {
+function bindMessageSendKey(messageId: string, sendKey: string): void {
   if (!messageId || !sendKey) return;
   messageSendKeys.set(messageId, sendKey);
   boundMap(messageSendKeys);
@@ -246,118 +203,8 @@ export function preserveMessageSendKey(existing: Message, incoming: Message): Me
   return incoming;
 }
 
-/**
- * Computes duplicate-free list keys derived from getMessageSendKey.
- * Falls back to message.id and then `${message.id}#${index}` if duplicates collide.
- */
-export function computeStableRowKeys(messages: readonly Pick<Message, 'id' | 'metadata'>[]): string[] {
-  const rawKeys = messages.map((message) => getMessageSendKey(message));
-  const counts = new Map<string, number>();
-  for (const key of rawKeys) {
-    counts.set(key, (counts.get(key) ?? 0) + 1);
-  }
-  const used = new Set<string>();
-  return messages.map((message, index) => {
-    const candidate = (counts.get(rawKeys[index]) ?? 0) > 1 ? message.id : rawKeys[index];
-    if (!used.has(candidate)) {
-      used.add(candidate);
-      return candidate;
-    }
-    const fallback = `${message.id}#${index}`;
-    used.add(fallback);
-    return fallback;
-  });
-}
-
 // ============================================================================
-// Snapshot Fetch Fence & Metadata-Only Guard (Alma PM-011)
-// ============================================================================
-
-export function isFreshSnapshotFetch(
-  snapshotSessionId: string,
-  expectedSessionId: string | undefined,
-  fetchRequestedAt: number | undefined,
-  entryFence: number,
-): boolean {
-  return snapshotSessionId === expectedSessionId
-    && typeof fetchRequestedAt === 'number'
-    && fetchRequestedAt > entryFence;
-}
-
-export function isGenuineSnapshotFetch(
-  snapshotSessionId: string,
-  expectedSessionId: string | undefined,
-  fetchRequestedAt: number | undefined,
-  entryFence: number,
-  lastAppliedFetchStamp: number | undefined,
-): boolean {
-  return isFreshSnapshotFetch(snapshotSessionId, expectedSessionId, fetchRequestedAt, entryFence)
-    && fetchRequestedAt !== lastAppliedFetchStamp;
-}
-
-export type SnapshotApplication = 'reconcile' | 'block' | 'cache-metadata';
-
-/**
- * Three-way fold-in precedence (Alma PM-011):
- *   1. Genuine post-fence fetch -> reconcile (with timestamp fence).
- *   2. No live state and not the owning new-session handshake -> block.
- *   3. Otherwise -> cache-metadata (never replace the live message array).
- */
-export function decideSnapshotApplication(input: {
-  isGenuineFetch: boolean;
-  hasLiveState: boolean;
-  isNewSessionHandshake: boolean;
-}): SnapshotApplication {
-  if (input.isGenuineFetch) return 'reconcile';
-  if (!input.hasLiveState && !input.isNewSessionHandshake) return 'block';
-  return 'cache-metadata';
-}
-
-export function isActiveNewSessionHandshake(
-  sessionId: string | undefined,
-  entryFence: number,
-  cachedMessages: readonly Message[] | null | undefined,
-): boolean {
-  if (!sessionId) return false;
-  const hasLivePendingUser = Boolean(cachedMessages?.some((message) => (
-    message.role === 'user' && getLiveWriteTime(sessionId, message.id) !== undefined
-  )));
-  if (!hasLivePendingUser) {
-    newSessionHandshakeStamps.delete(sessionId);
-    return false;
-  }
-  const claimedBy = newSessionHandshakeStamps.get(sessionId);
-  if (claimedBy === undefined) {
-    newSessionHandshakeStamps.set(sessionId, entryFence);
-    return true;
-  }
-  return claimedBy === entryFence;
-}
-
-/**
- * Apply metadata from a cache-originated snapshot without ever touching the
- * live message list for the same session.
- */
-export function applyCacheMetadata<T extends { id: string }>(
-  prevSession: T | null,
-  prevMessages: Message[],
-  cachedSession: T,
-  cachedMessages: Message[],
-): { session: T; messages: Message[] } {
-  if (!prevSession || prevSession.id !== cachedSession.id) {
-    return {
-      session: cachedSession,
-      messages: cachedMessages.filter((message) => !isTombstoned(cachedSession.id, message.id)),
-    };
-  }
-  return {
-    session: cachedSession,
-    messages: prevMessages,
-  };
-}
-
-// ============================================================================
-// Timestamp-Fenced Snapshot Reconciliation & VanishGuard (Alma PM-011)
+// VanishGuard & Hydration Coordination (Alma PM-011)
 // ============================================================================
 
 function correlationTurnIdOf(message: Pick<Message, 'metadata'>): string | undefined {
@@ -386,92 +233,6 @@ function insertHeldMessage(
   return [...messages, held];
 }
 
-export interface ReconcileMessagesResult {
-  messages: Message[];
-  dropped: string[];
-  preservedLive: string[];
-  filteredTombstones: string[];
-}
-
-/**
- * Reconciles live messages with a server snapshot under the timestamp fence:
- *   - Tombstoned messages are always excluded (never resurrected).
- *   - If fetchRequestedAt > liveWriteAt, the snapshot is authoritative and may drop the live message
- *     (recorded in pathDropped so VanishGuard won't resurrect it).
- *   - Otherwise (liveWriteAt >= fetchRequestedAt), strictly merge-only: keep live messages and
- *     prefer the live copy when present on both sides.
- */
-export function reconcileSnapshotMessages(params: {
-  sessionId: string;
-  prev: readonly Message[];
-  snapshot: readonly Message[];
-  fetchRequestedAt: number;
-}): ReconcileMessagesResult {
-  const { sessionId, prev, snapshot, fetchRequestedAt } = params;
-  const dropped: string[] = [];
-  const preservedLive: string[] = [];
-  const filteredTombstones: string[] = [];
-
-  const prevById = new Map(prev.map((message) => [message.id, message] as const));
-  const prevBySendKey = new Map<string, Message>();
-  for (const message of prev) {
-    const key = getMessageSendKey(message);
-    if (!prevBySendKey.has(key)) prevBySendKey.set(key, message);
-  }
-
-  let merged: Message[] = [];
-  for (const snapMessage of snapshot) {
-    if (isTombstoned(sessionId, snapMessage.id)) {
-      filteredTombstones.push(snapMessage.id);
-      continue;
-    }
-    const snapKey = getMessageSendKey(snapMessage);
-    const liveCopy = prevById.get(snapMessage.id) ?? prevBySendKey.get(snapKey);
-    if (!liveCopy) {
-      merged.push(snapMessage);
-      continue;
-    }
-    const liveTime = getLiveWriteTime(sessionId, liveCopy.id);
-    const snapshotIsNewer = liveTime === undefined || fetchRequestedAt > liveTime;
-    const chosenBase = snapshotIsNewer ? snapMessage : liveCopy;
-    const chosen = preserveMessageSendKey(liveCopy, chosenBase);
-    if (!snapshotIsNewer && liveCopy.id !== snapMessage.id) {
-      preservedLive.push(liveCopy.id);
-    }
-    merged.push(chosen);
-  }
-
-  const mergedIds = new Set(merged.map((message) => message.id));
-  const mergedSendKeys = new Set(merged.map((message) => getMessageSendKey(message)));
-
-  for (let index = 0; index < prev.length; index += 1) {
-    const liveMessage = prev[index];
-    if (mergedIds.has(liveMessage.id)) continue;
-    if (isTombstoned(sessionId, liveMessage.id)) {
-      filteredTombstones.push(liveMessage.id);
-      continue;
-    }
-    const liveKey = getMessageSendKey(liveMessage);
-    if (mergedSendKeys.has(liveKey)) {
-      // Superseded by persisted message carrying the same SendKey (optimistic -> persisted swap).
-      continue;
-    }
-
-    const liveTime = getLiveWriteTime(sessionId, liveMessage.id);
-    if (liveTime !== undefined && !(fetchRequestedAt > liveTime)) {
-      merged = insertHeldMessage(merged, liveMessage, prev, index);
-      mergedIds.add(liveMessage.id);
-      mergedSendKeys.add(liveKey);
-      preservedLive.push(liveMessage.id);
-    } else if (liveTime !== undefined) {
-      dropped.push(liveMessage.id);
-      markPathDropped(sessionId, liveMessage.id);
-    }
-  }
-
-  return { messages: merged, dropped, preservedLive, filteredTombstones };
-}
-
 function filterTombstonedMessages(sessionId: string, messages: readonly Message[]): Message[] {
   if (!sessionId || messages.length === 0) return [...messages];
   return messages.filter((message) => !isTombstoned(sessionId, message.id));
@@ -484,12 +245,7 @@ export interface VanishGuardEvent {
   detectedAt: number;
 }
 
-/**
- * Last-resort VanishGuard: returns recently live-written messages that disappeared
- * from `prev` -> `next` without tombstone, path-drop, pending-replacement, SendKey
- * continuity, or turn continuity proof.
- */
-export function findIllegitimatelyLostMessages(
+function findIllegitimatelyLostMessages(
   sessionId: string,
   prev: readonly Message[],
   next: readonly Message[],
@@ -520,8 +276,7 @@ export function findIllegitimatelyLostMessages(
   });
 }
 
-/** Restores lost messages at their original positions relative to surviving rows in `prev`. */
-export function restoreLostMessages(
+function restoreLostMessages(
   next: readonly Message[],
   lost: readonly Message[],
   prev?: readonly Message[],
@@ -540,7 +295,7 @@ export function restoreLostMessages(
   return restored;
 }
 
-export function applyVanishGuard(
+function applyVanishGuard(
   sessionId: string,
   prev: readonly Message[],
   next: readonly Message[],
@@ -567,7 +322,8 @@ export function applyVanishGuard(
  * Coordinates snapshot hydration for sessionStore.switchSession:
  *   - filters tombstoned messages from incoming snapshots
  *   - runs mergeSnapshotWithLiveTail when force-reloading or live events arrived in flight
- *   - applies VanishGuard self-heal restore if any recent live message was dropped illegally
+ *   - applies VanishGuard self-heal restore before outbox pruning so legitimate
+ *     deletions of DB-accepted failed-send error cards are never reverted
  */
 export function reconcileHydrationSnapshot(params: {
   sessionId: string;

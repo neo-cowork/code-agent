@@ -152,8 +152,6 @@ export class CompactionLifecycleTracker {
   }
 }
 
-const compactionLifecycleTracker = new CompactionLifecycleTracker();
-
 export interface PairedCompactionLifecycleInput<T> {
   sessionId: string;
   signal?: AbortSignal;

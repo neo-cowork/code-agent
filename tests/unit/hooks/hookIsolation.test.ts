@@ -9,15 +9,8 @@ import {
   type PermissionRequestContext,
 } from '../../../src/host/protocol/events';
 import {
-  HOOK_ISOLATION_CLASSIFICATION,
-  SAFETY_GATE_HOOK_EVENTS,
-  CONVERSATION_HOOK_EVENTS,
-  UNWIRED_HOOK_EVENTS,
-  DEFAULT_HOOK_ISOLATION_CONTEXT,
   runWithHookIsolation,
   getCurrentHookIsolation,
-  getHookIsolationClass,
-  isSafetyGateHook,
   isHookAllowedInCurrentContext,
 } from '../../../src/host/hooks/hookIsolation';
 import type { ParsedHookConfig } from '../../../src/host/hooks/configParser';
@@ -155,35 +148,23 @@ function makePermissionRequestContext(sessionId = 'sess-1'): PermissionRequestCo
 }
 
 const ALL_DECLARED_EVENTS = Object.keys(HOOK_EVENT_DESCRIPTIONS) as HookEvent[];
+const EXPECTED_SAFETY_GATES = new Set<HookEvent>([
+  'PreToolUse',
+  'PermissionRequest',
+  'PermissionDenied',
+]);
+const EXPECTED_UNWIRED_EVENTS = new Set<HookEvent>([
+  'Setup',
+  'Notification',
+]);
 
 describe('hookIsolation — classification & invariants', () => {
-  it('exhaustively classifies every HookEvent in HOOK_EVENT_DESCRIPTIONS', () => {
-    const classifiedKeys = Object.keys(HOOK_ISOLATION_CLASSIFICATION).sort();
-    const declaredKeys = [...ALL_DECLARED_EVENTS].sort();
-
-    expect(classifiedKeys).toEqual(declaredKeys);
-
-    for (const event of ALL_DECLARED_EVENTS) {
-      const cls = getHookIsolationClass(event);
-      expect(['safety-gate', 'conversation-side-effect']).toContain(cls);
-    }
-  });
-
-  it('keeps SAFETY_GATE_HOOK_EVENTS and CONVERSATION_HOOK_EVENTS disjoint and complete', () => {
-    for (const event of ALL_DECLARED_EVENTS) {
-      const isSafety = SAFETY_GATE_HOOK_EVENTS.has(event);
-      const isConversation = CONVERSATION_HOOK_EVENTS.has(event);
-      expect(isSafety !== isConversation).toBe(true);
-      expect(isSafetyGateHook(event)).toBe(isSafety);
-    }
-
-    expect(SAFETY_GATE_HOOK_EVENTS.size + CONVERSATION_HOOK_EVENTS.size).toBe(ALL_DECLARED_EVENTS.length);
-  });
-
-  it('keeps core security/permission gates in SAFETY_GATE_HOOK_EVENTS', () => {
-    expect(SAFETY_GATE_HOOK_EVENTS.has('PreToolUse')).toBe(true);
-    expect(SAFETY_GATE_HOOK_EVENTS.has('PermissionRequest')).toBe(true);
-    expect(SAFETY_GATE_HOOK_EVENTS.has('PermissionDenied')).toBe(true);
+  it('allows only the 3 safety-gate events under isolated mode with empty allowEvents', () => {
+    runWithHookIsolation({ mode: 'isolated', reason: 'exhaustiveness-check', allowEvents: [] }, () => {
+      for (const event of ALL_DECLARED_EVENTS) {
+        expect(isHookAllowedInCurrentContext(event), event).toBe(EXPECTED_SAFETY_GATES.has(event));
+      }
+    });
   });
 
   it('fences PM-485 unwired HookEvent declarations against silent drift', () => {
@@ -194,7 +175,7 @@ describe('hookIsolation — classification & invariants', () => {
     ]);
 
     for (const event of ALL_DECLARED_EVENTS) {
-      if (UNWIRED_HOOK_EVENTS.has(event)) {
+      if (EXPECTED_UNWIRED_EVENTS.has(event)) {
         const methodName = `trigger${event}` as keyof HookManager;
         expect(typeof HookManager.prototype[methodName]).toBe('undefined');
         continue;
@@ -216,7 +197,7 @@ describe('hookIsolation — classification & invariants', () => {
 
 describe('hookIsolation — AsyncLocalStorage semantics', () => {
   it('defaults to standard mode and allows every declared hook event', () => {
-    expect(getCurrentHookIsolation()).toEqual(DEFAULT_HOOK_ISOLATION_CONTEXT);
+    expect(getCurrentHookIsolation()).toEqual({ mode: 'standard' });
     expect(getCurrentHookIsolation().mode).toBe('standard');
 
     for (const event of ALL_DECLARED_EVENTS) {
@@ -232,12 +213,12 @@ describe('hookIsolation — AsyncLocalStorage semantics', () => {
         allowEvents: [],
       });
 
-      for (const event of SAFETY_GATE_HOOK_EVENTS) {
-        expect(isHookAllowedInCurrentContext(event), `Safety gate ${event} must stay allowed`).toBe(true);
-      }
-
-      for (const event of CONVERSATION_HOOK_EVENTS) {
-        expect(isHookAllowedInCurrentContext(event), `Conversation hook ${event} must be suppressed`).toBe(false);
+      for (const event of ALL_DECLARED_EVENTS) {
+        if (EXPECTED_SAFETY_GATES.has(event)) {
+          expect(isHookAllowedInCurrentContext(event), `Safety gate ${event} must stay allowed`).toBe(true);
+        } else {
+          expect(isHookAllowedInCurrentContext(event), `Conversation hook ${event} must be suppressed`).toBe(false);
+        }
       }
     });
 

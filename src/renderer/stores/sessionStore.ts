@@ -23,7 +23,7 @@ import { useDesignCanvasStore } from '../components/design/designCanvasStore';
 import { clearConversationTerminalFrames, forgetConversationFramesInMemory } from './sessionTerminalFrames';
 import { executeCreateSession, observeSessionDraftUsage } from './sessionCreate';
 import { bumpSessionsLocalVersion, executeLoadOlderSessions, executeLoadSessions, resetSessionListLoadState, useSessionListLoadStore, withOpenedSessionOutsideWindow } from './sessionListPagination';
-import { hydrateSessionSnapshotMessages } from './sessionSnapshotMerge';
+import { hydrateSessionSnapshotMessages, mergeSnapshotWithLiveTail } from './sessionSnapshotMerge';
 import { clearSessionLedger, noteLiveMessageWritten } from './threadStateLedger';
 import { clearAllTurnSequencedDeltaBuffers } from './streamTurnWatermark';
 import { clearFailedSend } from './failedSendOutbox';
@@ -435,7 +435,7 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
           // assistant 消息——切走期间的 partial 立即上屏，本轮剩余流式事件按 turnId
           // 寻址也能命中同一条消息无缝续接。不走 addMessage（它会无条件清掉 snapshot）。
           const liveMessages = get().messages;
-          const { messages: loadedMessages, hasLiveTail } = hydrateSessionSnapshotMessages({ sessionId, snapshotMessages: mergeStreamSnapshotIntoMessages(hydrateToolCallResults(session.messages || []), streamSnapshot, isSessionActiveForStreamRecovery(session)), liveMessages, mergeLiveTail: Boolean(options?.force || liveMessages !== messagesAtHydrationStart), fetchRequestedAt, persistedMessages: session.messages || [], onVanishGuardRestore: (event) => logger.warn('VanishGuard restored dropped live messages', { ...event }) });
+          const { messages: loadedMessages, hasLiveTail } = hydrateSessionSnapshotMessages({ sessionId, snapshotMessages: mergeStreamSnapshotIntoMessages(hydrateToolCallResults(session.messages || []), streamSnapshot, isSessionActiveForStreamRecovery(session)), liveMessages, mergeLiveTail: Boolean(options?.force || liveMessages !== messagesAtHydrationStart), fetchRequestedAt, persistedMessages: session.messages || [], mergeWithLiveTail: mergeSnapshotWithLiveTail, onVanishGuardRestore: (event) => logger.warn('VanishGuard restored dropped live messages', { ...event }) });
           // agent live 事件会先点亮 app/task 的纯内存运行态。dev 注入事件不落库，
           // 因而慢快照可能仍返回 idle + 空消息；只要 live 消息在请求期间出现、且
           // renderer 此刻仍明确在跑，就不能让这个旧快照撤掉运行态。若 live 终态

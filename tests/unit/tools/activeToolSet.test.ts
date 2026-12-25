@@ -1,14 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   TOOL_COMPANIONS,
-  compareToolNames,
-  expandActiveToolCompanions,
-  findBlockedCompanions,
   projectActiveToolDefinitions,
   resolveActiveToolSet,
   sortToolDefinitionsDeterministically,
-  sortToolNamesDeterministically,
 } from '../../../src/host/tools/activeToolSet';
+
+const cmpTool = (a: string, b: string): number => (a < b ? -1 : a > b ? 1 : 0);
 import { ToolRegistry } from '../../../src/host/tools/registry';
 import { registerMigratedTools } from '../../../src/host/tools/modules';
 import { resetProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
@@ -246,14 +244,14 @@ describe('resolveActiveToolSet', () => {
     expect(resB.activeTools).toEqual(resC.activeTools);
 
     // Strictly sorted by UTF-16 code-unit order (locale-independent).
-    const sorted = [...resA.activeTools].sort(compareToolNames);
+    const sorted = [...resA.activeTools].sort(cmpTool);
     expect(resA.activeTools).toEqual(sorted);
-    expect(sortToolNamesDeterministically(['z', 'a', 'B', 'a'])).toEqual(['B', 'a', 'z']);
+    expect(sortToolDefinitionsDeterministically([{ name: 'z' }, { name: 'a' }, { name: 'B' }]).map((d) => d.name)).toEqual(['B', 'a', 'z']);
   });
 
-  it('supports expandActiveToolCompanions and projectActiveToolDefinitions helpers', () => {
+  it('supports projectActiveToolDefinitions with deterministic resolution output', () => {
     const catalog = new Set(['Read', 'terminal_write', 'terminal_read', 'terminal_wait', 'Write']);
-    const expanded = expandActiveToolCompanions(['terminal_write', 'Read'], catalog);
+    const expanded = resolveActiveToolSet({ requestedTools: ['terminal_write', 'Read'], catalog }).activeTools;
     expect(expanded).toEqual(['Read', 'terminal_read', 'terminal_wait', 'terminal_write']);
 
     const defs = [
@@ -277,15 +275,15 @@ describe('resolveActiveToolSet', () => {
       .toEqual([{ name: 'A' }, { name: 'a' }, { name: 'b' }]);
   });
 
-  it('findBlockedCompanions audits post-policy wire tool lists accurately', () => {
+  it('reports policy-blocked companions via resolveActiveToolSet', () => {
     const catalog = registeredCatalog();
-    const blocked = findBlockedCompanions(
-      ['terminal_write', 'terminal_read'],
+    const resolution = resolveActiveToolSet({
+      requestedTools: ['terminal_write', 'terminal_read'],
       catalog,
-      { disallowed: ['terminal_wait'] },
-    );
+      disallowed: ['terminal_wait'],
+    });
 
-    expect(blocked).toEqual([
+    expect(resolution.blockedCompanions).toEqual([
       { tool: 'terminal_write', companion: 'terminal_wait', reason: 'disallowed' },
     ]);
   });
@@ -333,7 +331,7 @@ describe('getLoadedDeferredToolDefinitions companion integration', () => {
       undefined,
       undefined,
       { expandCompanions: true },
-    ).map((s) => s.name).sort(compareToolNames);
+    ).map((s) => s.name).sort(cmpTool);
     expect(expandedSchemas).toEqual([
       'terminal_list',
       'terminal_open',
@@ -373,13 +371,13 @@ describe('getLoadedDeferredToolDefinitions companion integration', () => {
       undefined,
       undefined,
       { expandCompanions: true },
-    ).map((s) => s.name).sort(compareToolNames);
+    ).map((s) => s.name).sort(cmpTool);
     const deltaForRead = readDeferredToolInjectionSchemas(
       ['tmeetRecordRead'],
       undefined,
       undefined,
       { expandCompanions: true },
-    ).map((s) => s.name).sort(compareToolNames);
+    ).map((s) => s.name).sort(cmpTool);
 
     expect(deltaForList).toEqual(['tmeetRecordList', 'tmeetRecordRead']);
     expect(deltaForRead).toEqual(['tmeetRecordList', 'tmeetRecordRead']);

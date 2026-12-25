@@ -42,7 +42,8 @@ import {
   type CompactionGapAuditResult,
 } from './compactionGapAudit';
 import {
-  isCompactionAbortError,
+  classifyCompactionOutcome,
+  shouldTripCompactionFailureBreaker,
   withPairedCompactionLifecycle,
   type CompactionLifecycleTracker,
   type CompactionOutcomeKind,
@@ -1058,11 +1059,16 @@ export async function compactMessagesWithSummary(
         fileReadTracker.forgetShownRanges();
         return result;
       } catch (error) {
-        if (isCompactionAbortError(error, signal)) {
-          setOutcome('aborted');
+        const failureOutcome = classifyCompactionOutcome({ success: false, error, signal });
+        setOutcome(failureOutcome);
+        if (failureOutcome === 'aborted') {
           return buildAbortedResult();
         }
-        setOutcome('failed');
+        logger.warn('Compaction failed', {
+          sessionId: options.sessionId,
+          outcome: failureOutcome,
+          tripFailureBreaker: shouldTripCompactionFailureBreaker(failureOutcome),
+        });
         throw error;
       }
     },

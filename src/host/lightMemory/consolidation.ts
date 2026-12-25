@@ -39,7 +39,7 @@ import { skipAutomaticMemory } from '../memory/automaticMemoryPolicy';
 import { memoryEntryMetadata } from '../memory/memoryEntryMetadata';
 import { readInjectionFeedback } from '../memory/memoryInjectionFeedback';
 import type { MemoryRecord } from '../services/core/repositories';
-import { canMarkConsolidated, isMemoryAbortError } from './extractionGuard';
+import { canMarkConsolidated, evaluateExtractionWatermark, isMemoryAbortError } from './extractionGuard';
 
 const logger = createLogger('MemoryConsolidation');
 
@@ -648,6 +648,12 @@ export async function consolidateLightMemory(
       const isMissingModel = result.failureReason === 'not_configured'
         || result.failureReason === 'limiter_unavailable';
       const isEmpty = result.failureReason === 'empty_response' || (result.success && !trimmedContent);
+      const watermark = evaluateExtractionWatermark({
+        ranModel: !isMissingModel,
+        missingModel: isMissingModel,
+        emptyRun: isEmpty,
+        error: !isMissingModel && !isEmpty ? (result.failureReason ?? 'model_failed') : undefined,
+      });
       const skipReason = isMissingModel ? 'missing_model' : isEmpty ? 'empty_response' : 'model_failed';
       const outcome = isMissingModel ? 'skipped' : 'failed';
       const safeReason = safeConsolidationErrorCode(
@@ -663,7 +669,7 @@ export async function consolidateLightMemory(
       logger.warn(diagnosticReason, { skipReason, failureReason: result.failureReason });
       return finish({
         triggered: true, applied: false, dryRun, reason: trigger.reason,
-        outcome, skipReason, markedConsolidated: false, diagnosticReason,
+        outcome, skipReason, markedConsolidated: watermark.shouldAdvanceWatermark, diagnosticReason,
         before, after: before, actions: [], conflicts: [],
         diff: isEmpty ? 'LLM returned empty output.' : 'LLM call failed.',
         error: errorText,

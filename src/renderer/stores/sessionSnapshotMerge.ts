@@ -360,6 +360,7 @@ export function hydrateSessionSnapshotMessages(params: {
   mergeLiveTail: boolean;
   fetchRequestedAt: number;
   persistedMessages: Message[];
+  mergeWithLiveTail?: typeof mergeSnapshotWithLiveTail;
   onVanishGuardRestore?: (event: VanishGuardEvent) => void;
 }): { messages: Message[]; hasLiveTail: boolean } {
   return reconcileHydrationSnapshot({
@@ -368,7 +369,7 @@ export function hydrateSessionSnapshotMessages(params: {
     liveMessages: params.mergeLiveTail ? withBufferedStreamDeltas(params.liveMessages) : params.liveMessages,
     mergeLiveTail: params.mergeLiveTail,
     fetchRequestedAt: params.fetchRequestedAt,
-    mergeWithLiveTail: mergeSnapshotWithLiveTail,
+    mergeWithLiveTail: params.mergeWithLiveTail ?? mergeSnapshotWithLiveTail,
     hydrateFallback: hydrateSequencedStreamRecovery,
     mergeOutbox: mergeFailedSendOutbox,
     persistedMessages: params.persistedMessages,
@@ -376,7 +377,7 @@ export function hydrateSessionSnapshotMessages(params: {
   });
 }
 
-export interface MergeSnapshotOptions {
+interface MergeSnapshotOptions {
   sessionId?: string;
   /** Timestamp (ms epoch) captured BEFORE snapshot fetch started. */
   fetchRequestedAt?: number;

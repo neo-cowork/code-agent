@@ -54,7 +54,7 @@ type BlockedCompanionReason =
   | 'unavailable'
   | 'missing_from_catalog';
 
-export interface BlockedCompanion {
+interface BlockedCompanion {
   /** Active parent tool whose companion could not be exposed. */
   readonly tool: string;
   /** Companion tool declared in TOOL_COMPANIONS. */
@@ -98,12 +98,12 @@ export interface ActiveToolSetResolution {
  * Matches Neo's wire sorting in `inference.ts` and `toolDefinitions.ts` so
  * prompt-cache prefixes never drift across machines or locales.
  */
-export function compareToolNames(a: string, b: string): number {
+function compareToolNames(a: string, b: string): number {
   return a < b ? -1 : a > b ? 1 : 0;
 }
 
 /** Deduplicate and sort tool names deterministically for prompt-cache stability. */
-export function sortToolNamesDeterministically(names: Iterable<string>): string[] {
+function sortToolNamesDeterministically(names: Iterable<string>): string[] {
   return Array.from(new Set(names)).sort(compareToolNames);
 }
 
@@ -222,18 +222,6 @@ export function resolveActiveToolSet(input: ActiveToolSetInput): ActiveToolSetRe
 }
 
 /**
- * Expand a set of active tool names with their transitive companions present in
- * `catalog`, returned in deterministic cache-stable order.
- */
-export function expandActiveToolCompanions(
-  activeToolNames: Iterable<string>,
-  catalog: ReadonlySet<string>,
-  companions: Readonly<Record<string, readonly string[]>> = TOOL_COMPANIONS,
-): string[] {
-  return [...resolveActiveToolSet({ requestedTools: activeToolNames, catalog, companions }).activeTools];
-}
-
-/**
  * Project full catalog tool definitions down to the resolved active wire set
  * in deterministic code-unit order.
  */
@@ -253,43 +241,4 @@ export function projectActiveToolDefinitions<T extends { name: string }>(
     if (definition) projected.push(definition);
   }
   return projected;
-}
-
-/**
- * Audit an already-filtered active tool list (e.g., after run-policy narrowing)
- * to identify any active parent tool missing a companion and why.
- */
-export function findBlockedCompanions(
-  activeToolNames: Iterable<string>,
-  catalog: ReadonlySet<string>,
-  options?: {
-    disallowed?: Iterable<string>;
-    allowed?: Iterable<string>;
-    isAvailable?: (toolName: string) => boolean;
-    companions?: Readonly<Record<string, readonly string[]>>;
-  },
-): BlockedCompanion[] {
-  const activeSet = new Set(activeToolNames);
-  const disallowed = normalizeLowerSet(options?.disallowed);
-  const allowed = normalizeLowerSet(options?.allowed);
-  const companions = options?.companions ?? TOOL_COMPANIONS;
-  const blockedMap = new Map<string, BlockedCompanion>();
-
-  for (const parent of activeSet) {
-    const required = companions[parent];
-    if (!required) continue;
-    for (const companion of required) {
-      if (activeSet.has(companion)) continue;
-      const reason = checkToolAdmission(companion, catalog, disallowed, allowed, options?.isAvailable)
-        ?? 'not_allowed';
-      const key = `${parent}\0${companion}`;
-      if (!blockedMap.has(key)) {
-        blockedMap.set(key, { tool: parent, companion, reason });
-      }
-    }
-  }
-
-  return Array.from(blockedMap.values()).sort(
-    (a, b) => compareToolNames(a.tool, b.tool) || compareToolNames(a.companion, b.companion),
-  );
 }
