@@ -3,6 +3,7 @@ import {
   HOOK_EVENT_DESCRIPTIONS,
   type HookEvent,
   type AnyHookContext,
+  type HookExecutionResult,
   type ToolHookContext,
   type UserPromptContext,
   type PermissionRequestContext,
@@ -19,8 +20,11 @@ import {
   isSafetyGateHook,
   isHookAllowedInCurrentContext,
 } from '../../../src/host/hooks/hookIsolation';
+import type { ParsedHookConfig } from '../../../src/host/hooks/configParser';
 import type { MergedHookConfig } from '../../../src/host/hooks/merger';
 import type { HookExecutionEnv } from '../../../src/host/hooks/hookExecutionEngine';
+import type { AICompletionFn, PromptHookOptions } from '../../../src/host/hooks/promptHook';
+import type { ScriptExecutorOptions } from '../../../src/host/hooks/scriptExecutor';
 
 const {
   mockLoggerDebug,
@@ -35,17 +39,21 @@ const {
   mockLoggerWarn: vi.fn(),
   mockLoggerInfo: vi.fn(),
   mockLoggerError: vi.fn(),
-  mockExecutePromptHook: vi.fn(async () => ({
-    action: 'allow' as const,
+  mockExecutePromptHook: vi.fn<
+    (options: PromptHookOptions, context: AnyHookContext, aiCompletion: AICompletionFn) => Promise<HookExecutionResult>
+  >(async () => ({
+    action: 'allow',
     message: 'prompt-hook-ran',
     duration: 1,
   })),
-  mockExecuteScript: vi.fn(async () => ({
-    action: 'block' as const,
+  mockExecuteScript: vi.fn<
+    (options: ScriptExecutorOptions, context: AnyHookContext) => Promise<HookExecutionResult>
+  >(async () => ({
+    action: 'block',
     message: 'blocked-by-security-gate',
     duration: 1,
   })),
-  mockLoadAllHooksConfig: vi.fn(async () => []),
+  mockLoadAllHooksConfig: vi.fn<() => Promise<ParsedHookConfig[]>>(async () => []),
 }));
 
 vi.mock('../../../src/host/services/infra/logger', async (importOriginal) => {
@@ -62,18 +70,20 @@ vi.mock('../../../src/host/services/infra/logger', async (importOriginal) => {
 });
 
 vi.mock('../../../src/host/hooks/promptHook', () => ({
-  executePromptHook: (...args: unknown[]) => mockExecutePromptHook(...(args as [])),
+  executePromptHook: (options: PromptHookOptions, context: AnyHookContext, aiCompletion: AICompletionFn) =>
+    mockExecutePromptHook(options, context, aiCompletion),
 }));
 
 vi.mock('../../../src/host/hooks/scriptExecutor', () => ({
-  executeScript: (...args: unknown[]) => mockExecuteScript(...(args as [])),
+  executeScript: (options: ScriptExecutorOptions, context: AnyHookContext) =>
+    mockExecuteScript(options, context),
 }));
 
 vi.mock('../../../src/host/hooks/configParser', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../src/host/hooks/configParser')>();
   return {
     ...actual,
-    loadAllHooksConfig: (...args: unknown[]) => mockLoadAllHooksConfig(...(args as [])),
+    loadAllHooksConfig: () => mockLoadAllHooksConfig(),
   };
 });
 
@@ -546,7 +556,7 @@ describe('hookExecutionEngine + BuiltinHookExecutor + HookManager integration', 
     expect(isoRes.results).toHaveLength(0);
     expect(stdRes.results).toHaveLength(1);
     expect(mockExecutePromptHook).toHaveBeenCalledTimes(1);
-    const calledContext = mockExecutePromptHook.mock.calls[0][1] as AnyHookContext;
+    const calledContext = mockExecutePromptHook.mock.calls[0][1];
     expect(calledContext.sessionId).toBe('normal-session');
   });
 });
