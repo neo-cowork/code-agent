@@ -40,7 +40,7 @@ vi.mock('../../../src/renderer/services/rolesClient', async (importOriginal) => 
 });
 
 vi.mock('../../../src/renderer/services/teamRecipeClient', () => ({
-  listTeamRecipes: (...args: unknown[]) => roleServiceMock.listTeamRecipes(...args),
+  listTeamRecipes: () => roleServiceMock.listTeamRecipes(),
   createTeamRecipe: vi.fn(),
   updateTeamRecipe: vi.fn(),
   deleteTeamRecipe: vi.fn(),
@@ -59,7 +59,7 @@ import { useConnectorRequiredStore } from '../../../src/renderer/stores/connecto
 const CJK_RE = /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/;
 
 describe('connectorDisplayName & bilingual connector surfaces (Acceptance ④)', () => {
-  const sendPrompt = vi.fn(async () => undefined);
+  const sendPrompt = vi.fn<(content: string) => Promise<void>>(async () => undefined);
 
   beforeEach(() => {
     vi.clearAllMocks();
@@ -170,12 +170,12 @@ describe('connectorDisplayName & bilingual connector surfaces (Acceptance ④)',
 
     const entry = Object.values(useConnectorRequiredStore.getState().entries)[0]!;
     const resumed = resumeConnectorTask(entry, [
-      { id: 'feishu', label: '飞书', connected: true },
-      { id: 'tmeet', label: '腾讯会议', connected: true },
+      { id: 'feishu', label: '飞书', connected: true, capabilities: [] },
+      { id: 'tmeet', label: '腾讯会议', connected: true, capabilities: [] },
     ]);
     expect(resumed).toBe(true);
     expect(sendPrompt).toHaveBeenCalledTimes(1);
-    const sent = sendPrompt.mock.calls[0]?.[0] as string;
+    const sent = sendPrompt.mock.calls[0]?.[0] ?? '';
     expect(sent).toContain(expectedName);
     if (lang === 'en') {
       expect(sent).not.toMatch(CJK_RE);

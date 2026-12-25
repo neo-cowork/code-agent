@@ -78,6 +78,9 @@ describe('swarmTimeline i18n (Acceptance ③)', () => {
         event: makeEvent('swarm:launch:requested', {
           launchRequest: {
             id: 'lr-1',
+            sessionId: 'session-1',
+            runId: 'run-1',
+            treeId: 'tree-1',
             status: 'pending',
             requestedAt: 1,
             summary: 'Run two assistants',
@@ -102,6 +105,9 @@ describe('swarmTimeline i18n (Acceptance ③)', () => {
         event: makeEvent('swarm:launch:approved', {
           launchRequest: {
             id: 'lr-1',
+            sessionId: 'session-1',
+            runId: 'run-1',
+            treeId: 'tree-1',
             status: 'approved',
             requestedAt: 1,
             summary: 'Run two assistants',
@@ -127,6 +133,9 @@ describe('swarmTimeline i18n (Acceptance ③)', () => {
         event: makeEvent('swarm:launch:rejected', {
           launchRequest: {
             id: 'lr-1',
+            sessionId: 'session-1',
+            runId: 'run-1',
+            treeId: 'tree-1',
             status: 'rejected',
             requestedAt: 1,
             summary: 'Run two assistants',
@@ -287,7 +296,20 @@ describe('swarmTimeline i18n (Acceptance ③)', () => {
       {
         name: 'completed with aggregation',
         event: makeEvent('swarm:completed', {
-          result: { success: true, totalTime: 100, agentResults: new Map(), aggregation: { summary: 'Merged summary ready', filesChanged: [] } },
+          result: {
+            success: true,
+            totalTime: 100,
+            agentResults: new Map(),
+            aggregation: {
+              summary: 'Merged summary ready',
+              filesChanged: [],
+              totalCost: 0,
+              totalDuration: 100,
+              speedup: 1,
+              successRate: 1,
+              totalIterations: 1,
+            },
+          },
         }, 28),
         zhTitle: '编排完成',
         zhSummary: 'Merged summary ready',
@@ -422,7 +444,9 @@ describe('swarmTimeline i18n (Acceptance ③)', () => {
         sessionId: 'session-1',
         activeTurnIndex: -1,
         turns: [{
+          turnNumber: 1,
           turnId: 'turn-1',
+          status: 'completed' as const,
           startTime: 200,
           endTime: 300,
           nodes: [{
@@ -430,11 +454,11 @@ describe('swarmTimeline i18n (Acceptance ③)', () => {
             type: 'user' as const,
             timestamp: 200,
             content: 'Run in parallel',
-            metadata: { workbench: { routingMode: 'parallel' } },
+            metadata: { workbench: { routingMode: 'parallel' as const } },
           }],
         }],
       },
-      capabilities: { skills: [], connectors: [], mcpServers: [], experts: [] },
+      capabilities: { skills: [], connectors: [], mcpServers: [] },
       launchRequests: [],
       swarmEvents: events,
       routingEvents: [],

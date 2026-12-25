@@ -1,6 +1,7 @@
 import type { NeoWorkCard } from '@shared/contract/tag';
 import type { ProjectArtifact } from '@shared/contract/project';
-import { defaultLanguage, languages, type Language } from '../../../i18n';
+import { defaultLanguage, type Language } from '../../../i18n';
+import { projectSpaceFallbackCopy } from '../../../i18n/projectSpaceFallback';
 
 // ============================================================================
 // 项目协作空间（批P）：动态流三源合并（会话进展 / @neo topic 变更 / 产物生成）。
@@ -54,7 +55,7 @@ export interface BuildProjectActivityFeedInput {
 /** 三源按时间倒序合并；无效时间戳（<=0）条目丢弃，标题缺失给兜底文案。 */
 export function buildProjectActivityFeed(input: BuildProjectActivityFeedInput): ProjectActivityEntry[] {
   const limit = input.limit ?? PROJECT_ACTIVITY_FEED_LIMIT;
-  const copy = languages[input.language ?? defaultLanguage].projectSpace;
+  const copy = projectSpaceFallbackCopy[input.language ?? defaultLanguage] ?? projectSpaceFallbackCopy[defaultLanguage];
   const entries: ProjectActivityEntry[] = [];
   for (const session of input.sessions) {
     if (!(session.updatedAt > 0)) continue;
