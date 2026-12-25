@@ -24,6 +24,8 @@ vi.mock('../../../../../src/host/services/toolSearch/toolSearchService', () => (
     searchTools: searchToolsMock,
     rollbackInserted: rollbackInsertedMock,
     getLoadedDeferredTools: () => [],
+    getCommittedDeferredTools: () => [],
+    markBudgetApproved: vi.fn(),
     getCompanionExpansionSuppressed: () => new Set<string>(),
     suppressCompanionExpansion: vi.fn(),
   }),

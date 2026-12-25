@@ -402,6 +402,7 @@ function enforceSingleInjectionCeiling(
       });
       if (requestedBounded.fitsSchemas) {
         getToolSearchService().suppressCompanionExpansion(freshNames);
+        getToolSearchService().markBudgetApproved(insertedLoads);
         return { ok: true, output: requestedBounded.text };
       }
       getToolSearchService().rollbackInserted(insertedLoads, options.sessionId);
@@ -413,9 +414,13 @@ function enforceSingleInjectionCeiling(
         name: freshNames[0] || result.tools[0]?.name || 'tool',
       };
     }
+    getToolSearchService().markBudgetApproved(insertedLoads);
     return { ok: true, output: bounded.text };
   }
-  if (bounded.fitsSchemas) return { ok: true, output: bounded.text };
+  if (bounded.fitsSchemas) {
+    getToolSearchService().markBudgetApproved(insertedLoads);
+    return { ok: true, output: bounded.text };
+  }
 
   const overCeiling = new Set(freshNames);
   getToolSearchService().rollbackInserted(insertedLoads, options.sessionId);

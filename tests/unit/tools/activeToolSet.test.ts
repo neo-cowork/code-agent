@@ -345,8 +345,9 @@ describe('getLoadedDeferredToolDefinitions companion integration', () => {
 
   it('uses strict active-set delta and honors suppressCompanionExpansion for wire parity', () => {
     const service = getToolSearchService();
-    service.selectTool('terminal_open');
-    // terminal_read is already exposed as a companion of terminal_open.
+    const openRes = service.selectTool('terminal_open');
+    service.markBudgetApproved(openRes.insertedLoads ?? []);
+    // terminal_read is already exposed as a companion of committed terminal_open.
     service.selectTool('terminal_read');
     const strictDelta = readDeferredToolInjectionSchemas(
       ['terminal_read'],
@@ -359,5 +360,28 @@ describe('getLoadedDeferredToolDefinitions companion integration', () => {
     service.suppressCompanionExpansion(['terminal_open']);
     const names = getLoadedDeferredToolDefinitions().map((definition) => definition.name);
     expect(names).toEqual(['terminal_open', 'terminal_read']);
+  });
+
+  it('prevents concurrent unapproved bidirectional companions from masking each other in budget delta', () => {
+    const service = getToolSearchService();
+    // Both inserted before either passes budget validation (concurrent parallel ToolSearch).
+    service.selectTool('tmeetRecordList');
+    service.selectTool('tmeetRecordRead');
+
+    const deltaForList = readDeferredToolInjectionSchemas(
+      ['tmeetRecordList'],
+      undefined,
+      undefined,
+      { expandCompanions: true },
+    ).map((s) => s.name).sort(compareToolNames);
+    const deltaForRead = readDeferredToolInjectionSchemas(
+      ['tmeetRecordRead'],
+      undefined,
+      undefined,
+      { expandCompanions: true },
+    ).map((s) => s.name).sort(compareToolNames);
+
+    expect(deltaForList).toEqual(['tmeetRecordList', 'tmeetRecordRead']);
+    expect(deltaForRead).toEqual(['tmeetRecordList', 'tmeetRecordRead']);
   });
 });

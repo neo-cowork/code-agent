@@ -281,11 +281,13 @@ export function readDeferredToolInjectionSchemas(
     const service = getToolSearchService();
     const suppressed = service.getCompanionExpansionSuppressed();
     const requested = new Set(names);
-    const currentlyLoaded = new Set(
-      service.getLoadedDeferredTools().filter((name) => !core.has(name)),
+    // Only committed (budget-approved) loads may populate beforeActive so concurrent
+    // bidirectional companion loads can never mask each other's token cost.
+    const committedLoaded = new Set(
+      service.getCommittedDeferredTools().filter((name) => !core.has(name)),
     );
-    const beforeLoaded = new Set([...currentlyLoaded].filter((name) => !requested.has(name)));
-    const afterLoaded = new Set([...currentlyLoaded, ...names.filter((name) => !core.has(name))]);
+    const beforeLoaded = new Set([...committedLoaded].filter((name) => !requested.has(name)));
+    const afterLoaded = new Set([...committedLoaded, ...names.filter((name) => !core.has(name))]);
     const beforeActive = new Set(
       resolveDeferredActiveToolSet(beforeLoaded, protocolSchemas, mcpAllDefinitions, core, decideAvailable, suppressed).activeTools,
     );
