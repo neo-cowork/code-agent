@@ -25,7 +25,6 @@
     "src/renderer/components/LivePreview/LivePreviewFrame.tsx": 5,
     "src/renderer/components/LivePreview/TweakPanel.tsx": 4,
     "src/renderer/components/WorkbenchTabs.tsx": 2,
-    "src/renderer/slots/pluginUiSdk.tsx": 2,
     "src/shared/contract/agentFailure.ts": 1,
     "src/shared/contract/agentWake.ts": 4,
     "src/shared/contract/appshot.ts": 5,

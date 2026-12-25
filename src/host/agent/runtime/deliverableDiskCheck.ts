@@ -1213,7 +1213,7 @@ export function appendRequestedNoneProduced(
 
 // Cron reads these blocks from the final message. Preserve each complete block
 // once, in source order, without carrying over the model's delivery claim.
-const cronResultBlocks = new RegExp([
+export const cronResultBlocks = new RegExp([
   CRON_SUMMARY_TAG_PATTERN, EXTERNAL_WATCH.ALERT_TAG_PATTERN,
   CRON_AGENT_SNAPSHOT.TAG_PATTERN, CRON_EVENT_DECISION_BLOCK_PATTERN,
 ].map(pattern => pattern.source).join('|'), 'gi');
@@ -1223,7 +1223,7 @@ export function withCronResultBlocks(note: string, original: string): string {
 }
 
 export type DeliverableDiskCheckGateResult =
-  | { action: 'pass'; content: string; missing: DeliverableMissing[]; check: DeliverableDiskCheckResult; exhaustedContentFindings?: DeliverableMissing[] }
+  | { action: 'pass'; content: string; replaced?: true; missing: DeliverableMissing[]; check: DeliverableDiskCheckResult; exhaustedContentFindings?: DeliverableMissing[] }
   | { action: 'repair'; prompt: string; missing: DeliverableMissing[]; check: DeliverableDiskCheckResult };
 
 /**
@@ -1311,5 +1311,5 @@ export async function runDeliverableDiskCheckGate(input: {
     ? [heading, '', ...check.missing.map((item) => `- ${englishDeliveryIssue(item, input.workingDirectory)}`)].join('\n')
     : appendUndeliveredNote(heading, check.missing, input.workingDirectory);
   const exhaustedContentFindings = remaining.filter((item) => item.kind === 'placeholder' || item.kind === 'markdown_residue');
-  return { action: 'pass', content: withCronResultBlocks(note, input.finalText), missing: check.missing, check, ...(exhaustedContentFindings.length ? { exhaustedContentFindings } : {}) };
+  return { action: 'pass', content: withCronResultBlocks(note, input.finalText), replaced: true, missing: check.missing, check, ...(exhaustedContentFindings.length ? { exhaustedContentFindings } : {}) };
 }
