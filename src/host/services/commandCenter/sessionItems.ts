@@ -2,7 +2,6 @@ import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
 import { repeatedTargets } from '../checkpoint/repeatedWriteTargets';
 import { randomUUID } from 'node:crypto';
 import path from 'node:path';
-import { realpathSync } from 'node:fs';
 import type Database from 'better-sqlite3';
 import type { ItemDecision, ItemReceipt, ItemVersion, ItemWait, SessionItem } from '../../../shared/contract/sessionItem';
 import { getAuthService } from '../auth/authService';
@@ -131,15 +130,17 @@ function listSessionItems(sessionId: string, pending: Pending): SessionItem[] {
 
 // Check exact membership as well as ownership. A path prefix alone never authorizes a read.
 export function checkItemPreview(file: string, write = false): void {
+  // Follow links and take the letter case from the disk, also above a file that does not exist yet.
   const canonical = (name: string) => {
-    try { return realpathSync(name); } catch (error) {
+    try { return canonicalizeWorkspacePath(name); } catch (error) {
       noteUnavailable('preview', error);
       return path.resolve(name);
     }
   };
   const root = canonical(itemRoot());
   const resolved = canonical(file);
-  if (!resolved.startsWith(root + path.sep) && !path.resolve(file).startsWith(itemRoot() + path.sep)) return;
+  const inside = (name: string, folder: string) => name === folder || name.startsWith(folder + path.sep);
+  if (!inside(resolved, root) && !inside(path.resolve(file), itemRoot())) return;
   const [id] = path.relative(root, resolved).split(path.sep);
   const row = getDatabase().getDb()?.prepare('SELECT session_id FROM session_items WHERE id=?').get(id) as {session_id:string} | undefined;
   const s = row && scope(row.session_id);

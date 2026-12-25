@@ -292,6 +292,10 @@ const FIND_FILE_PRUNE_DIRS = new Set(['node_modules', '.git', 'dist', '.build', 
 const FIND_FILE_MAX_DEPTH = 6;
 const FIND_FILE_MAX_RESULTS = 5;
 
+function mayOpen(file: string): boolean {
+  try { checkItemPreview(file); return true; } catch { return false; }
+}
+
 async function handleFindFile(payload: { dirPath: string; name: string }): Promise<Array<{ name: string; path: string }>> {
   const fs = await import('fs/promises');
   const pathModule = await import('path');
@@ -313,7 +317,7 @@ async function handleFindFile(payload: { dirPath: string; name: string }): Promi
         if (!FIND_FILE_PRUNE_DIRS.has(entry.name)) {
           await walk(fullPath, depth + 1);
         }
-      } else if (entry.name === payload.name) {
+      } else if (entry.name === payload.name && mayOpen(fullPath)) {
         results.push({ name: entry.name, path: fullPath });
       }
     }
@@ -778,6 +782,20 @@ interface WorkspaceRouteCtx {
  * INTERNAL_ERROR（Error 取 message、非 Error 取 String(error)），均为装配器缺省。请求体为 null / 非对象时，原实现在
  * try 外解构抛错（IPC 调用 reject），现返回 INVALID_ACTION。
  */
+// Payload fields that name a file or folder, at any depth: `filePath`, `files[].path`, `outputDir`, `cwd`.
+const PATH_FIELD = /(?:paths?|dir|directory|cwd)$/i;
+const SAVED_COPY_WRITES = new Set(['writeFile', 'createFile', 'publishVersion', 'createShareLink', 'updateShareLinkTtl', 'pushShareLink']);
+
+function checkPayloadPaths(value: unknown, write: boolean, field = ''): void {
+  if (typeof value === 'string') {
+    if (!PATH_FIELD.test(field)) return;
+    // Some handlers trim a folder name before they use it, so check the name both ways.
+    for (const name of new Set([value, value.trim()])) if (name) checkItemPreview(name, write || field.startsWith('output'));
+  } else if (value && typeof value === 'object') {
+    for (const [key, child] of Object.entries(value)) checkPayloadPaths(child, write, Array.isArray(value) ? field : key);
+  }
+}
+
 const workspaceRoutes = defineDomainRoutes<WorkspaceDomainRequest, WorkspaceRouteCtx>(WorkspaceSchemas.REQUEST, {
   ...{
     classifyPreviewFile: (_ctx: unknown, payload: unknown) => classifyPreviewFile(payload as { filePath?: string }),
@@ -1114,13 +1132,10 @@ const workspaceRoutes = defineDomainRoutes<WorkspaceDomainRequest, WorkspaceRout
   },
 }, {
   guard(action, _ctx, payload) {
-    const file = (payload as { filePath?: unknown })?.filePath;
-    if (typeof file === 'string') {
-      try {
-        checkItemPreview(file, action === 'writeFile');
-      } catch {
-        return { success: false, error: { code: 'not_found', message: 'not_found' } };
-      }
+    try {
+      checkPayloadPaths(payload, SAVED_COPY_WRITES.has(action));
+    } catch {
+      return { success: false, error: { code: 'not_found', message: 'not_found' } };
     }
     return null;
   },

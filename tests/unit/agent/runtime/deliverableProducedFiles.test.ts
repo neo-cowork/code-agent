@@ -584,6 +584,13 @@ describe('a named file on disk is recognised through the declared format', () =>
     expect(namedRequestedFileWrittenThisTurn(`Save it as ${name}, please`, workRoot, format, turnStart)).toBe(true);
   });
 
+  it('reads an unknown format name literally', () => {
+    writeFileSync(path.join(workRoot, 'main.c++'), 'body');
+    writeFileSync(path.join(workRoot, 'data.axb'), 'body');
+    expect(namedRequestedFileWrittenThisTurn('Save main.c++', workRoot, 'c++', turnStart)).toBe(true);
+    expect(namedRequestedFileWrittenThisTurn('Save data.axb', workRoot, 'a.b', turnStart)).toBe(false);
+  });
+
   it('still rejects another format, an old file and a missing file', () => {
     writeFileSync(path.join(workRoot, 'notes.md'), 'body');
     writeFileSync(path.join(workRoot, 'old.docx'), 'body');

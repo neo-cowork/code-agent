@@ -10,11 +10,12 @@
 import { htmlAssetRefs } from '@shared/utils/htmlAssetRefs';
 import { ITEM_VERSION_DIRECTORY } from '@shared/constants/itemVersions';
 
-// The folder one saved version was written to: its item and its version under the shared root.
+// The folder one saved version was written to: its item and its version under the shared root. The numbered
+// folder below them tells it apart from any other folder with the same name as the shared root.
 export function savedCopyFolder(file: string): string | undefined {
   const segments = file.split(/[\\/]/);
-  const at = segments.indexOf(ITEM_VERSION_DIRECTORY);
-  return at < 0 || segments.length < at + 4 ? undefined : segments.slice(0, at + 3).join('/');
+  const at = segments.findIndex((name, i) => name === ITEM_VERSION_DIRECTORY && /^(?:file-)?\d+$/.test(segments[i + 3] ?? ''));
+  return at < 0 ? undefined : segments.slice(0, at + 3).join('/');
 }
 
 /**

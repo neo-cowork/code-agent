@@ -44,6 +44,15 @@ describe('inlineHtmlAssets — Bug: 多文件产物预览丢样式/脚本', () =
     expect(out).toContain('href="..\\..\\..\\..\\..\\work\\secret.css"');
   });
 
+  it('finds the version folder when a folder above or inside it has the same name', () => {
+    expect(savedCopyFolder('/work/item-versions/a/b/.neo/item-versions/item-1/version-2/0/page.html'))
+      .toBe('/work/item-versions/a/b/.neo/item-versions/item-1/version-2');
+    expect(savedCopyFolder('/data/item-versions/item-1/version-2/0/item-versions/page.html')).toBe('/data/item-versions/item-1/version-2');
+    expect(savedCopyFolder('/data/item-versions/item-1/version-2/file-1/page.html')).toBe('/data/item-versions/item-1/version-2');
+    // A project folder that only shares the name holds ordinary files.
+    expect(savedCopyFolder('/work/item-versions/docs/drafts/pages/page.html')).toBeUndefined();
+  });
+
   it('inlines same-dir relative <link> and <script src> resolved against the file dir', async () => {
     const html = [
       '<head><link rel="stylesheet" href="style.css"></head>',

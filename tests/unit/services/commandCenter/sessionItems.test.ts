@@ -1,9 +1,14 @@
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
+import JSZip from 'jszip';
+import { registerCaptureHandlers } from '../../../../src/host/ipc/capture.ipc';
+import { registerLibraryHandlers } from '../../../../src/host/ipc/library.ipc';
+import { registerWorkspaceHandlers } from '../../../../src/host/ipc/workspace.ipc';
+import { IPC_DOMAINS, type IPCResponse } from '../../../../src/shared/ipc';
 import type { AgentEvent } from '../../../../src/shared/contract';
 import { applyTestSessionSchema } from '../../../utils/applyTestSessionSchema';
 import { FileCheckpointService } from '../../../../src/host/services/checkpoint/fileCheckpointService';
@@ -1502,4 +1507,92 @@ it('notes a page script it cannot keep and never copies one from outside the wor
   } finally {
     rmSync(outside, { recursive: true, force: true });
   }
+});
+
+// Requests go through the registered handlers, the way the app and the web server send them.
+type Handler = (event: null, request: unknown) => Promise<unknown>;
+function channels() {
+  const handlers = new Map<string, Handler>();
+  const ipc = { handle: (name: string, handler: Handler) => handlers.set(name, handler) } as never;
+  registerWorkspaceHandlers(ipc, () => null, () => null, () => null);
+  registerCaptureHandlers(ipc);
+  registerLibraryHandlers(ipc);
+  return handlers;
+}
+const request = async (domain: string, action: string, payload: unknown) =>
+  await channels().get(domain)?.(null, { action, payload }) as IPCResponse;
+const workspace = (action: string, payload: unknown) => request(IPC_DOMAINS.WORKSPACE, action, payload);
+const refused = { success: false, error: { code: 'not_found', message: 'not_found' } };
+const versionsRoot = () => join(dir, 'data', ITEM_VERSION_DIRECTORY);
+async function savedCopy() {
+  await deliver('private');
+  return first().versions[0].files[0].copy ?? '';
+}
+
+it.each<[string, (copy: string) => unknown]>([
+  ['exportBundle', copy => ({ files: [{ path: copy }], outputDir: join(dir, 'out') })],
+  ['exportBundle', copy => ({ files: [{ path: file() }], outputDir: ` ${dirname(copy)} ` })],
+  ['exportBundle', () => ({ files: [{ path: file() }], outputDir: versionsRoot() })],
+  ['listFiles', () => ({ dirPath: versionsRoot() })],
+  ['listFiles', copy => ({ dirPath: dirname(copy) })],
+  ['findFile', () => ({ dirPath: versionsRoot(), name: 'brief.md' })],
+  ['setCurrent', () => ({ dir: ` ${versionsRoot()}` })],
+  ['exportCanvasPptx', copy => ({ images: [{ imagePath: copy }], outputName: 'x' })],
+  ['createFolder', copy => ({ dirPath: join(dirname(copy), 'new') })],
+])('⑤ refuses %s on the saved versions of another user', async (action, payload) => {
+  const copy = await savedCopy();
+  harness.owner = 'other';
+  expect(await workspace(action, payload(copy))).toEqual(refused);
+  expect(readdirSync(dirname(copy))).toEqual(['brief.md']);
+  expect(readdirSync(versionsRoot())).toHaveLength(1);
+});
+
+it('⑤ never bundles or finds a saved version reached through its parent folder', async () => {
+  const copy = await savedCopy();
+  writeFileSync(join(dir, 'open.md'), 'open');
+  harness.owner = 'other';
+  const relative = { path: copy.slice(dir.length + 1) };
+  const bundle = await workspace('exportBundle', { files: [relative, { path: 'open.md' }], workingDirectory: dir, outputDir: join(dir, 'out') });
+  const zip = await JSZip.loadAsync(readFileSync((bundle.data as { filePath: string }).filePath));
+  expect(Object.keys(zip.files).filter(name => name.endsWith('.md'))).toEqual(['files/open.md']);
+  expect(await workspace('exportBundle', { files: [relative], workingDirectory: dir, outputDir: join(dir, 'out') })).toMatchObject({ success: false });
+  expect(await workspace('findFile', { dirPath: dir, name: 'brief.md' })).toEqual({ success: true, data: [{ name: 'brief.md', path: file() }] });
+});
+
+it('⑤ recognises a saved version named in another letter case or through a linked folder', async () => {
+  const copy = await savedCopy();
+  harness.owner = 'other';
+  const shouted = copy.replace(ITEM_VERSION_DIRECTORY, ITEM_VERSION_DIRECTORY.toUpperCase());
+  // Only a disk that ignores case has a file here.
+  if (existsSync(shouted)) expect(await workspace('readFile', { filePath: shouted })).toEqual(refused);
+  symlinkSync(dirname(copy), join(dir, 'linked'));
+  for (const [action, name] of [['readFile', 'brief.md'], ['createFile', 'new.md']]) {
+    expect(await workspace(action, { filePath: join(dir, 'linked', name) })).toEqual(refused);
+  }
+  expect(readdirSync(dirname(copy))).toEqual(['brief.md']);
+});
+
+it('⑤ refuses capture and library import of another user’s saved version', async () => {
+  const copy = await savedCopy();
+  harness.owner = 'other';
+  expect(await request(IPC_DOMAINS.CAPTURE, 'importFiles', { filePaths: [copy] }))
+    .toMatchObject({ data: [{ path: copy, success: false, error: 'not_found' }] });
+  expect(await request(IPC_DOMAINS.LIBRARY, 'importFiles', { paths: [copy] }))
+    .toMatchObject({ data: { items: [], errors: [{ path: copy, message: 'not_found' }] } });
+});
+
+it('⑤ lets the owner read and export a saved version but never publish, share or change it', async () => {
+  const copy = await savedCopy();
+  expect(await workspace('readFile', { filePath: copy })).toEqual({ success: true, data: 'private' });
+  const bundle = await workspace('exportBundle', { files: [{ path: copy }], outputDir: join(dir, 'out') });
+  const zip = await JSZip.loadAsync(readFileSync((bundle.data as { filePath: string }).filePath));
+  expect(await zip.file('files/brief.md')?.async('string')).toBe('private');
+  for (const action of ['writeFile', 'createFile', 'publishVersion', 'createShareLink', 'updateShareLinkTtl', 'pushShareLink']) {
+    expect(await workspace(action, { filePath: copy, content: 'changed' })).toEqual(refused);
+  }
+  expect(await workspace('importDesignImage', { dataUrl: '', outputPath: copy })).toEqual(refused);
+  expect(readFileSync(copy, 'utf8')).toBe('private');
+  // Folders and files of the workspace itself stay open to every action.
+  expect(await workspace('listFiles', { dirPath: dir })).toMatchObject({ success: true, data: expect.arrayContaining([expect.objectContaining({ name: 'brief.md' })]) });
+  expect(await workspace('writeFile', { filePath: file(), content: 'next' })).toMatchObject({ success: true });
 });

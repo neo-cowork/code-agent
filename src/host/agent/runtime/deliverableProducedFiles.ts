@@ -193,7 +193,8 @@ export async function collectReplyFileArtifacts(input: ProducedFileInput & {
  */
 export function namedRequestedFileWrittenThisTurn(text: string, workingDirectory: string, format: string, turnStartedAt: number): boolean {
   // Longest first, so `docx` is not read as `doc`.
-  const extension = contractFormatExtensions(format).sort((a, b) => b.length - a.length).join('|');
+  const extension = contractFormatExtensions(format).sort((a, b) => b.length - a.length)
+    .map(name => name.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
   const re = new RegExp(String.raw`([^\s"'「」]+\.(?:${extension}))`, 'gi');
   const root = resolve(workingDirectory);
   for (const match of text.matchAll(re)) {

@@ -208,4 +208,22 @@ describe('createExtractRouter', () => {
       body: { error: "docx extraction failed: Can't find end of central directory" },
     });
   });
+
+  it('answers 404 on every route for a saved version the caller does not own', async () => {
+    const dataDir = path.dirname(makeTempFile('unused'));
+    vi.stubEnv('CODE_AGENT_DATA_DIR', dataDir);
+    try {
+      const copy = path.join(dataDir, 'item-versions', 'item', 'version', '0', 'brief.docx');
+      fs.mkdirSync(path.dirname(copy), { recursive: true });
+      fs.writeFileSync(copy, 'private');
+      const read = vi.fn(async () => ({ text: 'private' }));
+      await startExtractApi(new Map(['extract-pdf-text', 'extract-excel-text', 'extract-excel-json', 'extract-docx-html'].map(name => [name, read])));
+      for (const route of ['pdf', 'excel', 'excel-json', 'docx-html']) {
+        await expect(postJson(`/api/extract/${route}`, { filePath: copy })).resolves.toEqual({ status: 404, body: { error: 'not_found' } });
+      }
+      expect(read).not.toHaveBeenCalled();
+    } finally {
+      vi.unstubAllEnvs();
+    }
+  });
 });

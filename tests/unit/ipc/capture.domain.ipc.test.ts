@@ -40,6 +40,8 @@ vi.mock('../../../src/host/platform', () => ({ dialog: h.dialog }));
 vi.mock('../../../src/host/services/connectors/wechatWatcher', () => ({
   getWeChatWatcher: () => { if (h.watcherThrows) throw new Error('no watcher'); return h.watcher; },
 }));
+// 归属检查要真 fs 与真库，由 sessionItems.test.ts 用真 SQLite 覆盖；这里的 fs 只有两个假函数。
+vi.mock('../../../src/host/services/commandCenter/sessionItems', () => ({ checkItemPreview: vi.fn() }));
 vi.mock('fs', () => ({ default: { promises: h.fs }, promises: h.fs }));
 vi.mock('child_process', () => ({ execFile: vi.fn() }));
 vi.mock('../../../src/host/services/infra/logger', () => ({

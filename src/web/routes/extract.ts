@@ -22,7 +22,6 @@ const SpeechTranscribeBodySchema = z.object({
 
 function readFilePathBody(body: unknown): { filePath?: string } {
   const parsed = FilePathBodySchema.safeParse(body);
-  if (parsed.success && parsed.data.filePath) checkItemPreview(parsed.data.filePath);
   return parsed.success ? parsed.data : {};
 }
 
@@ -44,6 +43,17 @@ function readSpeechTranscribeBody(body: unknown): {
 export function createExtractRouter(deps: ExtractDeps): Router {
   const router = Router();
   const { handlers } = deps;
+
+  // Answer like the other file routes when the caller does not own a saved version.
+  router.use('/extract', (req, res, next) => {
+    try {
+      checkItemPreview(readFilePathBody(req.body as unknown).filePath ?? '');
+    } catch {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
+    next();
+  });
 
   router.post('/extract/pdf', async (req: Request, res: Response) => {
     try {
