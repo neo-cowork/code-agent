@@ -13,6 +13,8 @@ import type {
 } from '../../../protocol/tools';
 import { createVirtualArtifact } from '../../artifacts/artifactMeta';
 import { getInputSanitizer } from '../../../security/inputSanitizer';
+import { redactSecrets, rewriteBusinessStrings } from '../../../security/secretRedaction';
+import { stripSpecialTokenLiterals } from '../../../security/untrustedContentBoundary';
 import {
   resolveAndReadToolResultArchive,
   resolveArchivePermissionScope,
@@ -97,6 +99,17 @@ function formatArchiveLines(
   return { output, lineCount: selectedLines.length, totalLines: lines.length, truncatedLines };
 }
 
+/** Replacing tokens in the serialized text would merge fields whose names are different tokens. */
+function stripControlTokensByField(json: string): string | null {
+  let value: unknown;
+  try {
+    value = JSON.parse(json);
+  } catch {
+    return null;
+  }
+  return JSON.stringify(rewriteBusinessStrings(value, (text) => stripSpecialTokenLiterals(text).text, () => {}, '$', false));
+}
+
 function redactHostPathFromRef(archiveRef: ToolResultArchiveRef): Omit<ToolResultArchiveRef, 'filePath'> & { filePath?: string } {
   if (!archiveRef.strict) return archiveRef;
   const { filePath: _omitted, ...safeRef } = archiveRef;
@@ -160,11 +173,14 @@ class ToolResultArchiveHandler implements ToolHandler<Record<string, unknown>, s
           meta: { memoryTainted: true },
         };
       }
-      content = sanitized.sanitized;
+      content = (sanitized.strippedSpecialTokens.length > 0 ? stripControlTokensByField(content) : null)
+        ?? sanitized.sanitized;
     }
     const isChunkMode = args.chunk_offset !== undefined || args.chunk_size !== undefined;
 
     if (isChunkMode) {
+      // Later redaction sees one chunk at a time and cannot recognize a credential cut in two.
+      content = redactSecrets(content);
       const chunkOffset = normalizeNonNegativeInteger(args.chunk_offset, 0);
       const chunkSize = normalizePositiveInteger(
         args.chunk_size,

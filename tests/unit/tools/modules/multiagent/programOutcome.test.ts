@@ -12,6 +12,7 @@
 // services, and an optional disk hold gate in front of real Read for cancellation tests.
 
 import {
+  existsSync,
   mkdtempSync,
   mkdirSync,
   readFileSync,
@@ -590,6 +591,29 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
     for (const entry of single) expect(entry.previewMeta?.summaryStats).toEqual({ grandTotal: 987654 });
   });
 
+  it('验收② r4: the smallest envelope holds its byte limit and still counts every gap', () => {
+    const codes = ['READ_INCOMPLETE', 'LISTING_TRUNCATED', 'UNREAD_FILE', 'UNREAD_RANGE'];
+    const outcome = buildProgramOutcome({
+      ok: true, settled: true, cancelled: false, budgetBytes: 0,
+      rawValue: { ...numberedTotals((i) => `m${i}`), total: SYNTHETIC_KEY },
+      evidence: {
+        state: 'partial', calls: 128, checked: [], unresolved: codes.map((code) => ({ code })),
+        sourceRefs: Array.from({ length: 128 }, (_, i) => `source-${i}`),
+      },
+      trust: { untrusted: true, unknownExecution: false, usedTools: ['Read'], untrustedSourceRefs: ['source-1'] },
+    });
+    const tight = [0, 270, 300].map((budget) => ({ budget, entry: compressProgramOutcomeToBudget(outcome, budget) }));
+    for (const { budget, entry } of [{ budget: 0, entry: outcome }, ...tight]) {
+      expect(Buffer.byteLength(JSON.stringify(entry), 'utf8'))
+        .toBeLessThanOrEqual(Math.max(budget, INTERACTIVE_SCRIPT.minEnvelopeBytes));
+      expect(entry).toMatchObject({ status: 'partial', delivery: 'unavailable', redacted: true, untrusted: true });
+      expect(entry.evidence).toMatchObject({ calls: 128, omittedSourceRefs: 128 });
+      // Four source gaps plus the masked critical total.
+      expect(entry.evidence.unresolved.length + (entry.evidence.omittedUnresolved ?? 0)).toBe(codes.length + 1);
+      expect(parseProgramOutcome(JSON.stringify(entry))).not.toBeNull();
+    }
+  });
+
   it('验收② r3: keeps an own __proto__ field in the delivered value, its preview and its archive', async () => {
     const small = buildProgramOutcome({
       ok: true, rawValue: JSON.parse('{"__proto__":{"errors":7},"note":"kept"}'), settled: true, cancelled: false,
@@ -1091,7 +1115,7 @@ describe.runIf(process.platform === 'darwin' || (process.platform === 'linux' &&
     });
     expect(sweep.deletedExpired).toBeGreaterThanOrEqual(1);
     expect(sweep.failed).toBe(0);
-    expect(() => readFileSync(getToolResultSpillDir(app2.session))).toThrow();
+    expect(existsSync(getToolResultSpillDir(app2.session))).toBe(false);
   }, 60_000);
 
   it.each([

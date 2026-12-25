@@ -2,7 +2,7 @@ import { MAILBOX_SEND_UNCONFIRMED_CODE, SCRIPT_RUNTIME } from '../../../shared/c
 import { INTERACTIVE_SCRIPT } from '../../../shared/constants/interactiveScript';
 import { archiveAndCompressProgramOutcome, buildProgramOutcome, type ProgramEvidenceSnapshot } from '../scriptRuntime/programOutcome';
 import type { ProgramOutcome } from '../../protocol/tools';
-import { formatChildPath, isCriticalBusinessKey } from '../../security/secretRedaction';
+import { rewriteBusinessStrings } from '../../security/secretRedaction';
 import { resolveArchivePermissionScope, resolveArchivePrincipal } from '../../utils/toolResultSpill';
 import {
   compressProgramOutcomeToBudget,
@@ -555,41 +555,6 @@ export class SessionToolLifecycle {
   }
 }
 
-function sanitizeProgramOutcomeStrings(
-  value: unknown,
-  sanitizeStr: (text: string) => string,
-  record: (path: string, critical: boolean) => void,
-  path: string,
-  critical: boolean,
-  onKey?: (original: string, sanitized: string) => void,
-): unknown {
-  if (typeof value === 'string') {
-    const cleaned = sanitizeStr(value);
-    if (cleaned !== value) record(path, critical);
-    return cleaned;
-  }
-  if (!value || typeof value !== 'object') return value;
-  if (Array.isArray(value)) {
-    return value.map((item, index) => sanitizeProgramOutcomeStrings(
-      item, sanitizeStr, record, formatChildPath(path, index), critical,
-    ));
-  }
-  const out = new Map<string, unknown>();
-  for (const [key, child] of Object.entries(value)) {
-    const cleanKey = sanitizeStr(key);
-    let finalKey = cleanKey;
-    for (let suffix = 2; out.has(finalKey); suffix++) finalKey = `${cleanKey}#${suffix}`;
-    const childPath = formatChildPath(path, finalKey);
-    // The root object is a container, not itself a critical field. Named
-    // critical fields, however, retain their classification in descendants.
-    const childCritical = (path !== '$' && critical) || isCriticalBusinessKey(key, child);
-    if (finalKey !== key) record(childPath, childCritical);
-    onKey?.(key, finalKey);
-    out.set(finalKey, sanitizeProgramOutcomeStrings(child, sanitizeStr, record, childPath, childCritical));
-  }
-  return Object.fromEntries(out);
-}
-
 function programBudgetBytes(outcome: ProgramOutcome, metadata?: Record<string, unknown>): number {
   const program = metadata?.program as { remainingOutputBytes?: number } | undefined;
   return outcome.previewMeta?.budgetBytes ?? program?.remainingOutputBytes ?? INTERACTIVE_SCRIPT.outputBytes;
@@ -688,10 +653,10 @@ export function reconcileProgramOutcomeAfterLifecycle(
     const record = (path: string, critical: boolean) => {
       rewrites.set(path, { path, reason: 'input_sanitizer', critical: critical || rewrites.get(path)?.critical === true });
     };
-    updatedValue = sanitizeProgramOutcomeStrings(base.value, cleanString, record, '$', true);
+    updatedValue = rewriteBusinessStrings(base.value, cleanString, record, '$', true);
     if (base.previewMeta?.summaryStats) {
       let summaryTailKey: string | undefined;
-      const summaryStats = sanitizeProgramOutcomeStrings(
+      const summaryStats = rewriteBusinessStrings(
         base.previewMeta.summaryStats, cleanString, record, '$.previewMeta.summaryStats', false,
         (key, finalKey) => { if (key === base.previewMeta?.summaryTailKey) summaryTailKey = finalKey; },
       ) as Record<string, number | string | boolean>;

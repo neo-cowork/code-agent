@@ -263,6 +263,64 @@ describe('toolResultArchiveModule', () => {
     expect(rebuilt).toBe(payload);
   });
 
+  it.each([
+    ['ordinary', (content: string) => spillToolResultArchive({
+      content, toolName: 'Bash', sessionId: 'test-session', toolCallId: 'call-split-secret',
+    })?.archiveRef],
+    ['strict', (content: string) => {
+      const written = spillStrictToolResultArchive({
+        content, toolName: 'run_code', sessionId: 'test-session', principalId: 'owner:primary',
+        workspace: process.cwd(), toolCallId: 'call-split-secret',
+      });
+      return written.ok ? written.archiveRef : undefined;
+    }],
+  ] as const)('masks a credential split across two chunks of an %s archive', async (_kind, write) => {
+    const credential = `sk-proj-${'x'.repeat(32)}`;
+    const archiveRef = write(`${'a'.repeat(90)} ${credential} tail=1099`);
+    expect(archiveRef).toBeDefined();
+
+    const handler = await toolResultArchiveModule.createHandler();
+    let combined = '';
+    let offset: number | undefined = 0;
+    while (offset !== undefined) {
+      const res = await handler.execute(
+        { artifact_id: archiveRef!.artifactId, chunk_offset: offset, chunk_size: 100 }, makeCtx(), allowAll,
+      );
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      const chunk = res.meta?.chunk as { length: number; nextOffset?: number };
+      combined += res.output.slice(-chunk.length);
+      offset = chunk.nextOffset;
+    }
+
+    expect(combined).not.toContain('xxxx');
+    expect(combined).toBe(`${'a'.repeat(90)} sk-***REDACTED*** tail=1099`);
+  });
+
+  it.each([{ chunk_offset: 0, chunk_size: 4096 }, {}])(
+    'keeps every field whose name is a different control token (%o)',
+    async (paging) => {
+      const written = spillStrictToolResultArchive({
+        content: JSON.stringify({ '<|fim_prefix|>': 1, '<|fim_suffix|>': { note: 'a <|endoftext|> b' }, tailTotal: 1099 }),
+        toolName: 'run_code',
+        sessionId: 'test-session',
+        principalId: 'owner:primary',
+        workspace: process.cwd(),
+        toolCallId: 'call-token-keys',
+      });
+      expect(written.ok).toBe(true);
+      if (!written.ok) return;
+
+      const handler = await toolResultArchiveModule.createHandler();
+      const res = await handler.execute({ artifact_id: written.archiveRef.artifactId, ...paging }, makeCtx(), allowAll);
+      expect(res.ok).toBe(true);
+      if (!res.ok) return;
+      expect(res.output).not.toContain('<|');
+      const parsed = JSON.parse(res.output.slice(res.output.indexOf('{'))) as Record<string, unknown>;
+      expect(Object.values(parsed)).toEqual([1, { note: 'a [llm-special-token] b' }, 1099]);
+    },
+  );
+
   it('sanitizes control tokens and marks memoryTainted on strict archive reads', async () => {
     const written = spillStrictToolResultArchive({
       content: 'prefix <|endoftext|> suffix',

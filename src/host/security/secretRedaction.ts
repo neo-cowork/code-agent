@@ -206,7 +206,7 @@ function scrubHostPaths(text: string, hostPaths: readonly string[]): { text: str
   return { text: current, changed };
 }
 
-export function formatChildPath(parentPath: string, key: string | number): string {
+function formatChildPath(parentPath: string, key: string | number): string {
   if (typeof key === 'number') return `${parentPath}[${key}]`;
   return /^[A-Za-z_$][A-Za-z0-9_$]*$/.test(key) ? `${parentPath}.${key}` : `${parentPath}[${JSON.stringify(key)}]`;
 }
@@ -327,6 +327,45 @@ export function sanitizeBusinessValue(
     redactedScopes,
     criticalRedacted: redactedScopes.some((entry) => entry.critical),
   };
+}
+
+/**
+ * Rewrite every string and key of a JSON-like value field by field, reporting each changed path.
+ * Keys that become equal after the rewrite get a `#n` suffix, so no field is lost.
+ */
+export function rewriteBusinessStrings(
+  value: unknown,
+  sanitizeStr: (text: string) => string,
+  record: (path: string, critical: boolean) => void,
+  path: string,
+  critical: boolean,
+  onKey?: (original: string, sanitized: string) => void,
+): unknown {
+  if (typeof value === 'string') {
+    const cleaned = sanitizeStr(value);
+    if (cleaned !== value) record(path, critical);
+    return cleaned;
+  }
+  if (!value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    return value.map((item, index) => rewriteBusinessStrings(
+      item, sanitizeStr, record, formatChildPath(path, index), critical,
+    ));
+  }
+  const out = new Map<string, unknown>();
+  for (const [key, child] of Object.entries(value)) {
+    const cleanKey = sanitizeStr(key);
+    let finalKey = cleanKey;
+    for (let suffix = 2; out.has(finalKey); suffix++) finalKey = `${cleanKey}#${suffix}`;
+    const childPath = formatChildPath(path, finalKey);
+    // The root object is a container, not itself a critical field. Named
+    // critical fields, however, retain their classification in descendants.
+    const childCritical = (path !== '$' && critical) || isCriticalBusinessKey(key, child);
+    if (finalKey !== key) record(childPath, childCritical);
+    onKey?.(key, finalKey);
+    out.set(finalKey, rewriteBusinessStrings(child, sanitizeStr, record, childPath, childCritical));
+  }
+  return Object.fromEntries(out);
 }
 
 /** 通用脱敏（streamSnapshot 恢复快照仍用它：快照可能回灌/重放，保持旧行为）。 */

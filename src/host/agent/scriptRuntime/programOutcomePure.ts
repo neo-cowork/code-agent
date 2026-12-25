@@ -207,7 +207,7 @@ function compactValueAtLevel(
 /**
  * Compress a host-issued ProgramOutcome so its serialized UTF-8 byte length fits
  * inside `min(32 KiB, budgetBytes)` (floored at `INTERACTIVE_SCRIPT.minEnvelopeBytes`)
- * while preserving status, unresolved codes, key stats, redaction/untrusted flags,
+ * while preserving status, unresolved codes (or how many were dropped), key stats, redaction/untrusted flags,
  * valid artifactId, and as many sourceRefs as fit (explicitly stating `omittedSourceRefs`
  * whenever any refs must be omitted).
  */
@@ -262,6 +262,8 @@ export function compressProgramOutcomeToBudget(
     statsLimit?: number;
     includePreviewMeta?: boolean;
     minimal?: boolean;
+    /** Set only by the last resort: keep this many codes and count source and code gaps only. */
+    unresolvedLimit?: number;
   }): ProgramOutcome => {
     const keptRefs = opts.sourceRefLimit !== undefined
       ? allSourceRefs.slice(0, opts.sourceRefLimit)
@@ -272,10 +274,15 @@ export function compressProgramOutcomeToBudget(
     const omittedRefCount = priorOmitted + allSourceRefs.length - keptRefs.length;
     const omittedStatsCount = statsCount - keptStats.length;
     const omittedScopeCount = priorOmittedScopes + redactedScopes.length - keptScopes.length;
+    const lastResort = opts.unresolvedLimit !== undefined;
+    const unresolved = outcome.evidence.unresolved.slice(0, opts.unresolvedLimit);
+    const omittedUnresolvedCount = (outcome.evidence.omittedUnresolved ?? 0)
+      + outcome.evidence.unresolved.length - unresolved.length;
     const omissions = {
       ...(omittedRefCount > 0 ? { omittedSourceRefs: omittedRefCount } : {}),
-      ...(omittedStatsCount > 0 ? { omittedSummaryStats: omittedStatsCount } : {}),
-      ...(omittedScopeCount > 0 ? { omittedRedactedScopes: omittedScopeCount } : {}),
+      ...(omittedStatsCount > 0 && !lastResort ? { omittedSummaryStats: omittedStatsCount } : {}),
+      ...(omittedScopeCount > 0 && !lastResort ? { omittedRedactedScopes: omittedScopeCount } : {}),
+      ...(omittedUnresolvedCount > 0 ? { omittedUnresolved: omittedUnresolvedCount } : {}),
     };
     const evidence: ProgramOutcomeEvidence = opts.compactEvidence
       ? {
@@ -284,7 +291,7 @@ export function compressProgramOutcomeToBudget(
           ...(opts.includePreviewMeta !== false && outcome.evidence.sourceTools?.length
             ? { sourceTools: outcome.evidence.sourceTools }
             : {}),
-          unresolved: outcome.evidence.unresolved,
+          unresolved,
           calls: outcome.evidence.calls,
           ...(!opts.minimal && outcome.evidence.coverageState ? { coverageState: outcome.evidence.coverageState } : {}),
         }
@@ -415,7 +422,7 @@ export function compressProgramOutcomeToBudget(
     if (fitted) return fitted;
   }
 
-  return buildEnvelope({
+  const smallest = (unresolvedLimit?: number): ProgramOutcome => buildEnvelope({
     delivery: 'unavailable',
     value: undefined,
     compactEvidence: true,
@@ -425,5 +432,12 @@ export function compressProgramOutcomeToBudget(
     statsLimit: 0,
     includePreviewMeta: false,
     minimal: true,
+    unresolvedLimit,
   });
+  let envelope = smallest();
+  // Statistic and scope counters go first, then trailing gap codes, whose number stays stated.
+  for (let kept = outcome.evidence.unresolved.length; kept >= 0 && utf8Bytes(envelope) > effectiveBudget; kept--) {
+    envelope = smallest(kept);
+  }
+  return envelope;
 }

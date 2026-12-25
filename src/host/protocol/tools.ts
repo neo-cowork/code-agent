@@ -229,6 +229,8 @@ export interface ProgramOutcomeEvidence {
   /** Host-recorded tool names whose reads produced this outcome (never script-supplied). */
   readonly sourceTools?: readonly string[];
   readonly unresolved: readonly string[];
+  /** Number of unresolved codes omitted because even the smallest envelope had no room for them. */
+  readonly omittedUnresolved?: number;
   readonly unresolvedDetails?: readonly ProgramOutcomeUnresolvedItem[];
   readonly calls: number;
   readonly checked?: readonly ProgramOutcomeCheckedItem[];

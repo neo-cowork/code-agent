@@ -22,7 +22,8 @@ export const INTERACTIVE_SCRIPT = Object.freeze({
   /**
    * Smallest valid serialized envelope for a host-issued ProgramOutcome (UTF-8 bytes).
    * When remaining context budget falls below this floor, the outcome still preserves
-   * kind/version/status/delivery/evidence(calls, unresolved, omittedSourceRefs)/redacted/untrusted.
+   * kind/version/status/delivery/redacted/untrusted and evidence(calls, omittedSourceRefs, unresolved codes
+   * that fit plus omittedUnresolved).
    */
   minEnvelopeBytes: 256,
   calls: SCRIPT_RUNTIME.PROGRAMMATIC_MAX_CHILDREN,
