@@ -22,14 +22,6 @@ const PHASE_BY_STATUS: Record<NeoWorkCardStatus, NeoWorkCardPhase> = {
   archived: 'closed',
 };
 
-export const NEO_WORK_CARD_PHASE_LABEL: Record<NeoWorkCardPhase, string> = {
-  running: '运行中',
-  needs_input: '待你确认',
-  done: '已完成',
-  failed: '失败',
-  closed: '已结束',
-};
-
 export const NEO_WORK_CARD_PHASE_CHIP_STYLE: Record<NeoWorkCardPhase, string> = {
   running: 'border-badge-success/30 bg-emerald-400/10 text-badge-success',
   needs_input: 'border-badge-warning/30 bg-amber-400/10 text-badge-warning',
