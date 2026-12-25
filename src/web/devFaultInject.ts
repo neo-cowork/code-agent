@@ -39,6 +39,16 @@ function authInvalidTarget(): string | undefined {
   return faults.get('connector_auth_invalid') ?? DEFAULT_CONNECTOR_ID;
 }
 
+function authIsPending(connectorId: string, ctx: FaultContext): boolean {
+  return ctx.active() && Object.hasOwn(APPLE_EVENTS_CONNECTORS, connectorId)
+    && parseFaults().get('connector_auth_pending') === connectorId;
+}
+
+// Only Reminders has a second system dialog, for the reminders themselves.
+function dataIsPending(connectorId: string, ctx: FaultContext): boolean {
+  return ctx.active() && connectorId === 'reminders' && parseFaults().get('connector_auth_pending') === 'reminders_data';
+}
+
 function stateFile(dataDir: string, name: string): string {
   return path.join(dataDir, STATE_DIR, name);
 }
@@ -215,6 +225,16 @@ export const devFaultHooks: DevFaultHooks = {
     if (!Object.hasOwn(APPLE_EVENTS_CONNECTORS, connectorId) || authInvalidTarget() !== connectorId) return false;
     hit(ctx, 'connector_auth_invalid', `${connectorId} passive_automation_denied`);
     return true;
+  },
+
+  isAutomationPending: authIsPending,
+  isDataAccessPending: dataIsPending,
+
+  automationWaitCommand(connectorId, timeoutMs, ctx) {
+    const data = dataIsPending(connectorId, ctx);
+    if (!data && !authIsPending(connectorId, ctx)) return undefined;
+    hit(ctx, 'connector_auth_pending', data ? `${connectorId}_data` : connectorId);
+    return ['/bin/sleep', [String(Math.ceil(timeoutMs / 1000) + 1)]];
   },
 
   // auth_user_blank:<ms>：env 布防，<dataDir>/dev-fault/auth_user_blank.start 出现即触发——

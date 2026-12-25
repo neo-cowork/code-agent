@@ -12,6 +12,7 @@ import { getProjectSkillPreferenceStore } from '../services/skills/projectSkillP
 import { RECOMMENDED_REPOSITORIES } from '../services/skills/skillRepositories';
 import { getCloudConfigService } from '../services/cloud';
 import type { SkillRepository } from '../../shared/contract/skillRepository';
+import { SKILL_FOLDER_TRUST_ERROR_MARKER } from '../../shared/i18n/skillFolderTrustMarker';
 import { createLogger } from '../services/infra/logger';
 import { getConfigService } from '../services/core/configService';
 import { getComboRecorder } from '../services/skills/comboRecorder';
@@ -237,7 +238,7 @@ async function handleSkillList(workspacePath?: string) {
  */
 async function ensureSkillPreferenceDirTrusted(workingDirectory: string): Promise<void> {
   if (!(await isProjectConfigTrusted(workingDirectory, 'project-skill-preferences'))) {
-    throw new Error(`该目录未被信任，无法为其配置技能：${workingDirectory}。先在该目录打开会话并信任此项目。`);
+    throw new Error(`${SKILL_FOLDER_TRUST_ERROR_MARKER}，无法为其配置技能：${workingDirectory}。先在该目录打开会话并信任此项目。`);
   }
 }
 

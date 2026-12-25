@@ -85,7 +85,9 @@ export async function harness(
   const resumedEvents: AgentEvent[] = [];
   const resumedResults: Array<{ toolCallId: string; success: boolean; output?: string; error?: string }> = [];
   /** mail only: how the resumed model turn re-issues the draft (default: identical arguments, same run, once). */
-  const reissue: { args?: Record<string, unknown>; runId?: string; twice?: boolean; tool?: string; force?: boolean; preapproveInitial?: boolean } = {};
+  const reissue: { args?: Record<string, unknown>; runId?: string; twice?: boolean; tool?: string; force?: boolean; preapproveInitial?: boolean;
+    /** The run is the user's own foreground turn; after the refusal the model tries once more through the engine, then replies. */
+    declinedByUser?: boolean } = {};
   const schema: ToolSchema = { name, description: 'Environment recovery fixture', inputSchema: { type: 'object', properties: {} }, outputSchema: { type: 'string' }, category: 'network', permissionLevel: sideEffect ? 'write' : 'read', readOnly: !sideEffect, requiresPermission: false };
   const mailConnector = {
     id: 'mail', label: 'Mail', capabilities: ['draft_message'], getStatus: async () => ({ connected: true, capabilities: [] }),
@@ -177,6 +179,17 @@ export async function harness(
             await sleep(firstChunkMs);
             return { text: 'fixture-chunk' };
           });
+        }
+        if (reissue.declinedByUser) {
+          sessions.addMessage(sessionId, { id: 'env-assistant-2', role: 'assistant', content: '', timestamp: Date.now(), toolCalls: [{ id: 'env-call-2', name, arguments: callArgs }] });
+          const { ctx, engine } = makeEngine(executor().execute.bind(executor()) as never);
+          Object.assign(ctx, { workingDirectory: workspace, runId, sessionId, messages: messages() });
+          const again = await engine.executeToolsWithHooks([{ id: 'env-call-2', name, arguments: callArgs }]);
+          sessions.addMessage(sessionId, { id: 'env-tool-2', role: 'tool', content: '', timestamp: Date.now() + 1, toolResults: again });
+          sessions.addMessage(sessionId, { id: 'env-reply', role: 'assistant', content: 'The draft was not saved because access to Mail is off.', timestamp: Date.now() + 2 });
+          await finalizeOrParkDurableRun({ registry, runId, handle, sessionId, completed: true });
+          registry.unregister(runId, handle);
+          return;
         }
         sessions.addMessage(sessionId, { id: 'env-assistant-2', role: 'assistant', content: '', timestamp: Date.now(), toolCalls: [{ id: 'env-call-2', name, arguments: callArgs }] });
         const again = await executor(reissue.force).execute(reissue.tool ?? name, reissue.args ?? callArgs, { runId: reissue.runId ?? runId, sessionId, sourceMessageId: sourceId, currentToolCallId: 'env-call-2' });
@@ -283,6 +296,7 @@ export async function harness(
       const { ctx, engine } = makeEngine(executor().execute.bind(executor()) as never);
       Object.assign(ctx, { workingDirectory: workspace, runId, sessionId, messages: messages() });
       if (reissue.preapproveInitial) ctx.control.preApprovedTools.add('mail_draft');
+      if (reissue.declinedByUser) Object.assign(ctx, { foregroundToolFace: true });
       const emitted: AgentEvent[] = []; Object.assign(ctx, { onEvent: (event: AgentEvent) => { emitted.push(event); } });
       await engine.executeToolsWithHooks(toolCalls);
       if (!ctx.control.isCancelled) throw new Error(`Engine did not cancel: ${JSON.stringify(emitted)}`);

@@ -1158,11 +1158,13 @@ export function applySchema(db: BetterSqlite3.Database, logger: Logger): void {
       job_id TEXT,
       event_name TEXT,
       reason TEXT NOT NULL DEFAULT '',
+      tool_scope_json TEXT,
       status TEXT NOT NULL DEFAULT 'pending',
       created_at INTEGER NOT NULL,
       fired_at INTEGER
     )
   `);
+  safeAlter(db, 'ALTER TABLE agent_wakes ADD COLUMN tool_scope_json TEXT', logger);
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_agent_wakes_pending
     ON agent_wakes (status, due_at)

@@ -3,7 +3,7 @@ import type { StreamingMessageDelta } from '../stores/streamingMessageAccumulato
 import { deriveStreamInterruptionReason, stripStreamBreakMarker } from './streamInterruptionPresentation';
 import { getStreamRecoveryTurnEnd } from './streamRecoveryMessage';
 import { PROTOCOL_MARKERS } from './stoppedPartialYield';
-import { isToolResultEcho } from './toolResultEcho';
+import { isToolResultEcho } from '@shared/toolResultEcho';
 
 export function hasInterruptedReplyBody(content: string): boolean {
   const body = stripStreamBreakMarker(content).replace(PROTOCOL_MARKERS, '').trim();
