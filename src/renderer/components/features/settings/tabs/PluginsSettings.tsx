@@ -25,10 +25,8 @@ import type {
   MarketplacePluginEntry,
   PluginScope,
 } from '@shared/contract/marketplace';
-import type {
-  CapabilityPackagePreview,
-  InstalledCapabilityPackage,
-} from '@shared/contract/capabilityPackage';
+import type { CapabilityPackagePreview, InstalledCapabilityPackage } from '@shared/contract/capabilityPackage';
+import { resolvePluginImportError } from '../../../../i18n/pluginImportCopy';
 import type { SkillCautionConfirmationRequired } from '@shared/contract/skillInstallCaution';
 import { useAuthStore } from '../../../../stores/authStore';
 import { useInternalFeatureStore } from '../../../../internalFeatures/internalFeatureStore';
@@ -219,12 +217,12 @@ export const PluginsSettings: React.FC = () => {
       setNotice({ type: 'success', text });
       await reload(!keepNotice);
     } catch (error) {
-      const text = error instanceof Error ? error.message : String(error);
+      const text = resolvePluginImportError(error instanceof Error ? error.message : String(error), language);
       setNotice({ type: 'error', text });
     } finally {
       setBusyKey(null);
     }
-  }, [reload]);
+  }, [language, reload]);
 
   const handleAddMarketplace = useCallback(() => {
     const source = newMarketplaceSource.trim();
@@ -410,12 +408,12 @@ export const PluginsSettings: React.FC = () => {
         if (!result.success) throw new Error(result.error);
         if (result.data) await continueStagedPackage(result.data);
       } catch (error) {
-        setNotice({ type: 'error', text: error instanceof Error ? error.message : String(error) });
+        setNotice({ type: 'error', text: resolvePluginImportError(error instanceof Error ? error.message : String(error), language) });
       } finally {
         setPackageBusy(false);
       }
     })();
-  }, [continueStagedPackage, pluginsText.manualImport.action, pluginsText.manualImport.importUnavailable]);
+  }, [continueStagedPackage, language, pluginsText.manualImport.action, pluginsText.manualImport.importUnavailable]);
 
   const handleUninstallCapabilityPackage = useCallback(async (plugin: InstalledCapabilityPackage) => {
     if (!await requestConfirm({ title: t.confirmPrompts.uninstallPlugin, confirmText: t.confirmPrompts.uninstall, variant: 'danger',
@@ -449,12 +447,12 @@ export const PluginsSettings: React.FC = () => {
         if (!result.success) throw new Error(result.error);
         await continueStagedPackage(result.data);
       } catch (error) {
-        setNotice({ type: 'error', text: error instanceof Error ? error.message : String(error) });
+        setNotice({ type: 'error', text: resolvePluginImportError(error instanceof Error ? error.message : String(error), language) });
       } finally {
         setPackageBusy(false);
       }
     })();
-  }, [continueStagedPackage]);
+  }, [continueStagedPackage, language]);
 
   const visibleNotice = notice?.text.trim() ? notice : null;
 
