@@ -493,7 +493,7 @@ function removeComposerDraftAt(
 /** Remove the specific sent draft entry from storage, preserving newer typing and older drafts. */
 export function removeComposerDraftEntry(
   key: string | null,
-  targetEntry: ComposerDraftEntry | null,
+  targetEntry: ComposerDraftEntry,
   storage?: ComposerDraftStorage,
 ): ComposerDraftEntry[] {
   if (!key) return [];
@@ -501,7 +501,6 @@ export function removeComposerDraftEntry(
   if (!target) return [];
   const entries = readComposerDraftEntries(key, target);
   if (entries.length === 0) return [];
-  if (!targetEntry) return removeComposerDraftAt(key, 0, target);
   let matchIndex = entries.findIndex((entry) => isSameComposerDraftEntry(entry, targetEntry));
   if (matchIndex === -1) {
     matchIndex = entries.findIndex((entry) => (

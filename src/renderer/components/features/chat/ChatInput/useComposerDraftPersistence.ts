@@ -498,9 +498,14 @@ export function useComposerDraftPersistence(args: {
       sendOlder,
     );
     const writeFailed = hasCurrent && sendOlder.length > 0 && !committed;
-    const sentEntry: ComposerDraftEntry | null = hasCurrent
-      ? (committed?.[0] ?? { text: valueRef.current, attachments: [...attachmentsRef.current], dropped: [] })
-      : (storedEntriesRef.current[0] ?? readComposerDraftEntries(sendKey)[0] ?? null);
+    let sentEntry: ComposerDraftEntry | null = null;
+    if (hasCurrent) {
+      sentEntry = committed?.[0] ?? { text: valueRef.current, attachments: [...attachmentsRef.current], dropped: [] };
+    } else if (!unclaimedStoredRef.current && !hasInFlightSendForKey(inFlightSendsRef.current, sendKey)) {
+      // Allow a claimed draft whose refill has not rendered yet. A chip or screenshot
+      // sent from an empty box does not own the notice rows or another pending send.
+      sentEntry = storedEntriesRef.current[0] ?? readComposerDraftEntries(sendKey)[0] ?? null;
+    }
     const refill: DraftRefill | null = refillText === null ? null : {
       text: refillText,
       attachmentIds: attachmentsRef.current.map((attachment) => attachment.id),
@@ -621,9 +626,9 @@ export function useComposerDraftPersistence(args: {
     );
     // Remove only the draft that was actually sent from the session that sent. If the user
     // switched sessions mid-send, the current session's stored drafts and notice stay untouched.
-    const remaining = (writeFailed || keptByOtherInFlight)
-      ? readComposerDraftEntries(sendKey)
-      : removeComposerDraftEntry(sendKey, sentEntry);
+    const remaining = sentEntry && !writeFailed && !keptByOtherInFlight
+      ? removeComposerDraftEntry(sendKey, sentEntry)
+      : readComposerDraftEntries(sendKey);
     if (!writerRef.current && sendKey && sentEntry && !writeFailed && !keptByOtherInFlight) {
       // This send outlived its composer mount (e.g. Settings). Notify only the
       // replacement editor holding the same key; storage has already been updated.

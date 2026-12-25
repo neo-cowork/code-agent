@@ -20,6 +20,7 @@ import { openInitialSession } from '../../../src/renderer/stores/sessionBootDraf
 import { ChatInput } from '../../../src/renderer/components/features/chat/ChatInput';
 import ipcService from '../../../src/renderer/services/ipcService';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
+import { useAppshotsStore } from '../../../src/renderer/stores/appshotsStore';
 import { useComposerStore } from '../../../src/renderer/stores/composerStore';
 import { useSessionStore, type SessionWithMeta } from '../../../src/renderer/stores/sessionStore';
 import { UnsentDraftNotice } from '../../../src/renderer/components/features/chat/ChatInput/UnsentDraftNotice';
@@ -1634,7 +1635,8 @@ describe('ChatInput keeps unsent text across an in-app unmount/remount (FB-2582)
   beforeEach(() => {
     localStorage.clear();
     activeLocale = 'zh';
-    useComposerStore.setState({ pendingComposerPrefill: null });
+    useComposerStore.setState({ pendingComposerPrefill: null, pendingCommand: null });
+    useAppshotsStore.getState().clear();
     vi.spyOn(ipcService, 'invokeDomain').mockImplementation((domain: string, action: string) => {
       if (domain === IPC_DOMAINS.QUEUED_INPUT && action === 'list') return Promise.resolve([]);
       return Promise.reject(new Error('no bridge'));
@@ -1714,6 +1716,72 @@ describe('ChatInput keeps unsent text across an in-app unmount/remount (FB-2582)
     } else {
       expect(screen.queryByTestId('unsent-draft-notice')).toBeNull();
     }
+  });
+
+  it.each([
+    { kind: 'command chip', count: 1, success: true },
+    { kind: 'command chip', count: 2, success: true },
+    { kind: 'screenshot only', count: 1, success: true },
+    { kind: 'screenshot only', count: 2, success: true },
+    { kind: 'command chip', count: 2, success: false },
+  ])('empty composer send ($kind, drafts=$count, success=$success) preserves every unhandled row', async ({ kind, count, success }) => {
+    const sid = 'rt-empty-send';
+    const key = composerDraftStorageKey(sid, false)!;
+    const texts = ['NEW two', 'OLD one'].slice(0, count);
+    const stored = JSON.stringify({
+      v: 2,
+      text: texts[0],
+      ...(count > 1 ? { older: texts.slice(1).map((text) => ({ text })) } : {}),
+    });
+    localStorage.setItem(key, stored);
+    showSession(sid);
+
+    const submit = vi.fn(async () => success);
+    const expectRows = () => {
+      const rows = screen.getAllByTestId('unsent-draft-notice');
+      expect(rows).toHaveLength(count);
+      rows.forEach((row, index) => expect(row.textContent).toContain(texts[index]));
+    };
+    render(<ChatInput onSend={submit} />);
+    expectRows();
+
+    const screenshot = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+    act(() => {
+      if (kind === 'command chip') {
+        useComposerStore.getState().setPendingCommand({ id: 'workflow', name: 'workflow' });
+      } else {
+        useAppshotsStore.getState().setPending({
+          requestId: 'empty-send-capture',
+          appName: 'Test window',
+          screenshotPath: '/tmp/empty-send-capture.png',
+          screenshotDataUrl: screenshot,
+          textSource: 'none',
+          windowFrame: { x: 0, y: 0, width: 10, height: 10 },
+          capturedAtMs: 100,
+        }, sid);
+      }
+    });
+    expectRows();
+    await act(async () => {
+      if (kind === 'command chip') {
+        fireEvent.click(screen.getByRole('button', { name: zh.chatInput.sendAria }));
+      } else {
+        fireEvent.keyDown(editor(), { key: 'Enter' });
+      }
+    });
+
+    expect(submit).toHaveBeenCalledTimes(1);
+    expect(submit).toHaveBeenCalledWith(expect.objectContaining(kind === 'command chip'
+      ? { content: '/workflow' }
+      : {
+        content: expect.stringContaining('<appshot '),
+        attachments: [expect.objectContaining({ type: 'image', data: screenshot })],
+      }));
+    expect(readComposerDraftEntries(key).map((entry) => entry.text)).toEqual(texts);
+    expect(localStorage.getItem(key)).toBe(stored);
+    if (success) expect(editor().textContent).toBe('');
+    else expect(useComposerStore.getState().pendingCommand?.id).toBe('workflow');
+    expectRows();
   });
 
   it('real ChatInput renders both rows and supports row-level put-back and discard without editing ChatInput', () => {
