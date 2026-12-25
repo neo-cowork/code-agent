@@ -1,17 +1,29 @@
 import { isMcpToolName, MCP_META_TOOL_NAMES } from '@shared/contract/workbenchTools';
 import type { PermissionRequest } from './types';
 import type { ResolvedParkedApprovalReceipt } from '@shared/contract/sessionAutomation';
-import { resolveToolUserLabel, toolUserLabel } from '@shared/utils/toolUserLabel';
+import { mcpToolPartsLabel, resolveToolUserLabel, toolUserLabel, type McpToolParts } from '@shared/utils/toolUserLabel';
 import { formatFilePath, type ApprovalPathContext } from './utils';
 
 /** The original MCP identifier can arrive in either field of a structured request. */
-export function approvalMcpTool({ tool, details }: PermissionRequest): string | undefined {
+export function approvalMcpTool({ tool, details }: PermissionRequest): string | McpToolParts | undefined {
+  const server = details.server?.trim();
+  const detailTool = details.toolName?.trim();
+  if (server && detailTool && !MCP_META_TOOL_NAMES.has(detailTool)) {
+    const prefix = `mcp__${server}__`;
+    if (detailTool.startsWith(prefix)) {
+      const bare = detailTool.slice(prefix.length).trim();
+      if (bare) return { server, tool: bare };
+    } else if (!isMcpToolName(detailTool)) {
+      return { server, tool: detailTool };
+    }
+  }
   if (isMcpToolName(tool) && !MCP_META_TOOL_NAMES.has(tool)) return tool;
-  if (details.toolName && isMcpToolName(details.toolName) && !MCP_META_TOOL_NAMES.has(details.toolName)) return details.toolName;
-  return details.server && details.toolName ? `mcp__${details.server}__${details.toolName}` : undefined;
+  if (detailTool && isMcpToolName(detailTool) && !MCP_META_TOOL_NAMES.has(detailTool)) return detailTool;
+  return undefined;
 }
 
-export function approvalMcpLabel(tool: string, language: 'zh' | 'en'): string | undefined {
+export function approvalMcpLabel(tool: string | McpToolParts, language: 'zh' | 'en'): string | undefined {
+  if (typeof tool !== 'string') return mcpToolPartsLabel(tool, language);
   const name = tool.trim();
   return isMcpToolName(name) && !MCP_META_TOOL_NAMES.has(name) ? toolUserLabel(name, language) : undefined;
 }

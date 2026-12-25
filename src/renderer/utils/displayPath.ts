@@ -55,3 +55,21 @@ export function middleEllipsis(text: string, maxLen: number): string {
   const tail = Math.floor(budget / 2);
   return `${text.slice(0, head)}…${text.slice(text.length - tail)}`;
 }
+
+const LITERAL_TARGET_ARG_KEYS = ['file_path', 'path', 'output_path', 'target_path', 'pattern', 'query'] as const;
+
+/** Structured target values (file names, paths, search queries) stay literal in step text. */
+export function literalStepTargets(args?: Record<string, unknown>): string[] | undefined {
+  if (!args) return undefined;
+  const out = new Set<string>();
+  for (const key of LITERAL_TARGET_ARG_KEYS) {
+    const raw = args[key];
+    if (typeof raw !== 'string') continue;
+    const trimmed = raw.trim();
+    if (!trimmed) continue;
+    out.add(trimmed);
+    const base = trimmed.split(/[\\/]+/).filter(Boolean).pop();
+    if (base) out.add(base);
+  }
+  return out.size > 0 ? [...out] : undefined;
+}

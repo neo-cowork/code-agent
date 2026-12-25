@@ -36,18 +36,67 @@ function lookupStructuredLabel(name: string, language: 'zh' | 'en'): string | un
   return target ? structuredLabels[language].get(normalizeToolLabelKey(target)) : undefined;
 }
 
+export interface McpToolParts {
+  server: string;
+  tool: string;
+}
+
 // Config-file service names can contain dots even though the add-server form
 // is stricter. This only validates display text, not the registration policy.
 const mcpDisplayId = /^[\w-]+(?:\.[\w-]+)*$/;
 
+function validMcpParts(parts: McpToolParts): McpToolParts | undefined {
+  const server = parts.server.trim();
+  const tool = parts.tool.trim();
+  return server && tool && mcpDisplayId.test(server) && mcpDisplayId.test(tool)
+    ? { server, tool }
+    : undefined;
+}
+
 /** Only well-formed server/function identifiers may contribute to an approval label. */
 function validMcpTool(name: string) {
   const parsed = parseMcpToolName(name);
-  return parsed && mcpDisplayId.test(parsed.server) && mcpDisplayId.test(parsed.tool) ? parsed : undefined;
+  return parsed ? validMcpParts(parsed) : undefined;
+}
+
+function labelForMcpParts(parts: McpToolParts, language: 'zh' | 'en'): string {
+  const en = language === 'en';
+  if (isComputerUseMcpServer(parts.server)) {
+    return exactLabels[language].computer_use;
+  }
+  // Structured server names may legitimately contain `__` (e.g. `github__staging`);
+  // never re-join and re-split them on `__` inside catalog phrase parsing.
+  if (!parts.server.includes('__')) {
+    const phrase = catalogConnectorToolPhrase(`mcp__${parts.server}__${parts.tool}`, language);
+    if (phrase) return phrase;
+  }
+  const known = knownMcpServerName(parts.server);
+  if (known) return known;
+  const server = catalogServers.get(parts.server);
+  if (server) return en ? server.displayNameEn ?? formatMcpServerName(parts.server) : server.name;
+  const service = formatMcpServerName(parts.server);
+  return service ? externalToolLabel.named[language](service) : externalToolLabel[language];
+}
+
+/** Localized label for a structured MCP request whose server and tool fields arrived separately. */
+export function mcpToolPartsLabel(parts: McpToolParts, language: 'zh' | 'en' = 'zh'): string {
+  const valid = validMcpParts(parts);
+  return valid ? labelForMcpParts(valid, language) : externalToolLabel[language];
 }
 
 /** Closed approval detail: a service name or generic action is not the function being authorized. */
-export function externalApprovalFunction(name: string): string | undefined {
+export function externalApprovalFunction(name: string | McpToolParts): string | undefined {
+  if (typeof name !== 'string') {
+    const server = name.server.trim();
+    const tool = name.tool.trim();
+    if (!tool || MCP_META_TOOL_NAMES.has(tool)) return undefined;
+    const valid = validMcpParts({ server, tool });
+    if (!valid) return server ? `mcp__${server}__${tool}` : undefined;
+    if (!valid.server.includes('__') && catalogConnectorToolPhrase(`mcp__${valid.server}__${valid.tool}`)) {
+      return undefined;
+    }
+    return valid.tool;
+  }
   const trimmed = name.trim();
   if (MCP_META_TOOL_NAMES.has(trimmed) || findConnectorToolMetadata(trimmed)?.action) return undefined;
   const parsed = validMcpTool(trimmed);
@@ -86,17 +135,7 @@ export function resolveToolUserLabel(
     return connector.action ? connectorLabel[language](displayName, connector.action[language]) : displayName;
   }
   if (parsed) {
-    if (isComputerUseMcpServer(parsed.server)) {
-      return exactLabels[language].computer_use;
-    }
-    const phrase = catalogConnectorToolPhrase(`mcp__${parsed.server}__${parsed.tool}`, language);
-    if (phrase) return phrase;
-    const known = knownMcpServerName(parsed.server);
-    if (known) return known;
-    const server = catalogServers.get(parsed.server);
-    if (server) return en ? server.displayNameEn ?? formatMcpServerName(parsed.server) : server.name;
-    const service = formatMcpServerName(parsed.server);
-    return service ? externalToolLabel.named[language](service) : externalToolLabel[language];
+    return labelForMcpParts(parsed, language);
   }
   // Only exact registered spellings and identifier-shaped declared aliases count in prose
   // (read_file / web_search are tools; readFile may be a user's function; search is prose).

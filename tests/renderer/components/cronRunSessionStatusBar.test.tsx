@@ -930,3 +930,21 @@ it.each([
   const status = await screen.findByTestId('cron-run-status-text');
   expect(status.textContent).toBe(expected);
 });
+
+it.each([
+  { language: 'zh' as const, file: 'mail_send', expected: `${WAITING_ON_USER_LABELS.zh.approval}：请求写入 mail_send` },
+  { language: 'en' as const, file: 'mail_send', expected: 'Needs your approval: Request to write mail_send' },
+  { language: 'zh' as const, file: 'web_search', expected: `${WAITING_ON_USER_LABELS.zh.approval}：请求写入 web_search` },
+  { language: 'en' as const, file: 'web_search', expected: 'Needs your approval: Request to write web_search' },
+])('preserves literal file targets named like tools ($file) in $language approvals', async ({ language, file, expected }) => {
+  useAppStore.setState({ language });
+  showSession(cronRunSession);
+  getExecutionsMock.mockResolvedValue([makeExecution({ status: 'running' })]);
+  listParkedApprovalsMock.mockResolvedValue([{
+    id: `write-approval-literal-${file}-${language}`, kind: 'tool_approval', sessionId: 'session-1', tool: 'Write',
+    displayTool: 'Write', argsPreview: `reports/${file}`, requestedAt: 1, status: 'pending',
+  }]);
+  render(<CronRunSessionStatusBar sessionId="session-1" />);
+  const status = await screen.findByTestId('cron-run-status-text');
+  expect(status.textContent).toBe(expected);
+});

@@ -125,8 +125,13 @@ const TOOL_REFERENCE_RE = new RegExp(
 const CALL_CONTEXT = /\b(?:use|using|call|calling|via|with)[ \t]+$/i;
 const CHECK_CONTEXT = /\b(?:verified|checked|confirmed|validated)[ \t]+(?:by|via|with)[ \t]+$/i;
 
-function describeToolReferences(text: string, lang: InternalTextLanguage): string {
+function describeToolReferences(
+  text: string,
+  lang: InternalTextLanguage,
+  preserved?: ReadonlySet<string>,
+): string {
   return text.replace(TOOL_REFERENCE_RE, (reference, offset: number) => {
+    if (preserved?.has(reference)) return reference;
     const before = text.slice(Math.max(0, offset - 48), offset);
     const after = text.slice(offset + reference.length);
     // A completed check names the method, so describe the action in context.
@@ -237,27 +242,33 @@ function humanizeToolToken(token: string, lang: InternalTextLanguage): string | 
 // Backticks alone do not imply shell: internal identifiers are often quoted that way.
 const LITERAL_TOOL_TEXT = /\b[A-Za-z][A-Za-z\d+.-]*:\/\/[^\s<>"'`]+|```(?:sh|bash|zsh|shell|fish|SH|BASH|ZSH|SHELL|FISH)\b[\s\S]*?```|`[^`\r\n]+`|^[ \t]*\$[ \t]+[^\r\n]*/;
 
-function replaceToolNamesInProse(text: string, lang: InternalTextLanguage): string {
+function replaceToolNamesInProse(
+  text: string,
+  lang: InternalTextLanguage,
+  preserved?: ReadonlySet<string>,
+): string {
   const spans = new RegExp(`${LITERAL_TOOL_TEXT.source}|${INTERNAL_TOOL_GLOBAL_RE.source}`, 'gm');
   return text.replace(spans, (token) => {
     if (token.includes('://') || token.startsWith('```') || token.trimStart().startsWith('$')) return token;
     if (token.startsWith('`')) {
       const inner = token.slice(1, -1);
+      if (preserved?.has(inner)) return token;
       // Rewrite an explicit inventory only if every entry is a tool. In an
       // invocation, anything after the first ID may be a literal argument.
       const entries = inner.split(/(\s*(?:→|->|,|\band\b|\bor\b)\s*)/);
       if (entries.length > 1) {
         const labels = entries.map((entry, i) => i % 2 === 1 ? entry
-          : entry.match(INTERNAL_TOOL_GLOBAL_RE)?.[0] === entry ? humanizeToolToken(entry, lang) : undefined);
+          : !preserved?.has(entry) && entry.match(INTERNAL_TOOL_GLOBAL_RE)?.[0] === entry ? humanizeToolToken(entry, lang) : undefined);
         if (!labels.includes(undefined)) return `\`${labels.join('')}\``;
       }
       const first = inner.match(INTERNAL_TOOL_GLOBAL_RE)?.[0];
       // A quoted tool call starts with its identifier. Keep the arguments,
       // while a quoted shell command (command first, IDs as args) stays literal.
-      if (!first || !inner.startsWith(first)) return token;
+      if (!first || !inner.startsWith(first) || preserved?.has(first)) return token;
       const label = humanizeToolToken(first, lang);
       return label ? `\`${label}${inner.slice(first.length)}\`` : token;
     }
+    if (preserved?.has(token)) return token;
     return humanizeToolToken(token, lang) ?? token;
   });
 }
@@ -293,7 +304,7 @@ function summarizeParsedJson(
 export function humanizeInternalText(
   input: string,
   lang: InternalTextLanguage = 'zh',
-  options: { omitIds?: boolean } = {},
+  options: { omitIds?: boolean; preserveToolLiterals?: readonly string[] } = {},
 ): HumanizedInternalTextResult {
   if (!input) {
     return { text: input, detectedFormats: [] };
@@ -303,29 +314,35 @@ export function humanizeInternalText(
     return { text: internalText.zh.done, detectedFormats: ['english_state_word'] };
   }
 
+  const preserved = options.preserveToolLiterals?.length
+    ? new Set(options.preserveToolLiterals)
+    : undefined;
+
   if (options.omitIds) {
     const withoutIds = input.replace(UUID_GLOBAL_RE, '').replace(SESSION_ID_GLOBAL_RE, '')
       .replace(CALL_ID_GLOBAL_RE, '').replace(OU_ID_GLOBAL_RE, '');
     const cleanName = withoutIds === input ? input : withoutIds
       .replace(/[（(]\s*(?:工单|ID|record|ticket|issue)?\s*[）)]/gi, '')
       .replace(/(?:\s*[·:：,，;；|—-]\s*)+$/g, '').replace(/\s{2,}/g, ' ').trim();
-    return humanizeInternalText(cleanName, lang);
+    return humanizeInternalText(cleanName, lang, preserved ? { preserveToolLiterals: options.preserveToolLiterals } : {});
   }
 
   // Keep ordinary verbs intact outside explicit calls and tool inventories.
   input = input.replace(/\b(?:[Uu]se[ \t]+)?Read[ \t]+(?:with[ \t]+)?limit[ \t]*=[ \t]*([1-9]\d*)\b(?!\.\d)/g,
     (_, lines: string) => readLimitInstruction(lines, lang));
   input = input.replace(/\b(?:tools available|available tools|tool list):[ \t]*\w+(?:,[ \t]*\w+)+(?=[.\n]|$)/gi,
-    (list) => list.replace(/\b(?:Edit|Read)\b/g, (name) => toolUserLabel(name, lang)));
+    (list) => list.replace(/\b(?:Edit|Read)\b/g, (name) => (preserved?.has(name) ? name : toolUserLabel(name, lang))));
 
-  input = input.replace(VERB_TOOL_NOUN_RE, (name) => toolUserLabel(name, lang));
-  input = describeToolReferences(input, lang);
+  input = input.replace(VERB_TOOL_NOUN_RE, (name) => (preserved?.has(name) ? name : toolUserLabel(name, lang)));
+  input = describeToolReferences(input, lang, preserved);
 
   input = input.replace(ISOLATED_TASK_FOLDER, (_, slash: string | undefined) =>
     slash ? '' : currentTaskFolderLabel[lang]);
   input = input.replace(TASK_WORKSPACE_PREFIX, '');
   input = input.replace(ABBREVIATED_HOME_PATH_RE, (_, name: string) => name);
-  const leaks = detectInternalTextLeaks(input);
+  const leaks = detectInternalTextLeaks(input).filter(
+    (leak) => !(leak.format === 'internal_tool_name' && preserved?.has(leak.sample)),
+  );
   if (leaks.length === 0) {
     return { text: input, detectedFormats: [] };
   }
@@ -464,7 +481,7 @@ export function humanizeInternalText(
   }
 
   // 5. Replace internal tool names
-  next = replaceToolNamesInProse(next, lang);
+  next = replaceToolNamesInProse(next, lang, preserved);
 
   // 5b. Storage paths: drop internal directories before step 6 rewrites the id in place.
   next = collapseInternalDirectoryPaths(next);

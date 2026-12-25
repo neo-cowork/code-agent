@@ -1,9 +1,16 @@
 // N-FIX-UI-RAW-TOOL-NAMES-EXPOSED：host 通知/收件箱不得把内部工具名、原始命令露给用户
 import { describe, expect, it } from 'vitest';
 import { runCodeDeclaration } from '../../../src/host/tools/programmaticDeclaration';
-import { externalApprovalFunction, permissionNotice, toolUserLabel } from '../../../src/shared/utils/toolUserLabel';
+import { externalApprovalFunction, mcpToolPartsLabel, permissionNotice, toolUserLabel } from '../../../src/shared/utils/toolUserLabel';
 
 describe('toolUserLabel', () => {
+  it('preserves structured MCP server names containing double underscores without splitting on __', () => {
+    const parts = { server: 'github__staging', tool: 'close_deal' };
+    expect(mcpToolPartsLabel(parts, 'zh')).toBe('Github Staging · 外部工具');
+    expect(mcpToolPartsLabel(parts, 'en')).toBe('Github Staging · External tool');
+    expect(externalApprovalFunction(parts)).toBe('close_deal');
+  });
+
   it('names valid registered service slugs with repeated separators and preserves the approval function', () => {
     const tool = 'mcp__team--crm__close_deal';
     expect(toolUserLabel(tool, 'zh')).toBe('Team Crm · 外部工具');

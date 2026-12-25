@@ -1,8 +1,8 @@
 import React from 'react';
-import { externalApprovalFunction } from '@shared/utils/toolUserLabel';
+import { externalApprovalFunction, type McpToolParts } from '@shared/utils/toolUserLabel';
 import { useI18n } from '../../hooks/useI18n';
 
-export function ApprovalTechnicalDetails({ tool, rule }: { tool?: string; rule?: string }) {
+export function ApprovalTechnicalDetails({ tool, rule }: { tool?: string | McpToolParts; rule?: string }) {
   const { t } = useI18n();
   const text = rule ?? (tool ? externalApprovalFunction(tool) : undefined);
   if (!text) return null;

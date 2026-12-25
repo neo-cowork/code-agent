@@ -131,6 +131,28 @@ describe.each(['zh', 'en'] as const)('seven user-visible exits (%s)', (language)
     }
   });
 
+  it('keeps structured MCP server names with double underscores intact on live approval cards', () => {
+    for (const tool of ['mcp', 'mcp__github__staging__close_deal'] as const) {
+      const request: PermissionRequest = {
+        id: `structured-${tool}`,
+        tool,
+        type: 'mcp',
+        details: { server: 'github__staging', toolName: 'close_deal' },
+        timestamp: 1,
+      };
+      const view = render(<PermissionCard requestOverride={request} sessionIdOverride="approval-session" />);
+      const chrome = visibleChrome(view.getByTestId('permission-card'));
+      expect(chrome).toContain(language === 'zh' ? 'Github Staging · 外部工具' : 'Github Staging · External tool');
+      expect(chrome).not.toContain('GitHub');
+      expect(chrome).not.toContain('staging__close_deal');
+      expect(chrome).not.toContain('close_deal');
+      const details = view.container.querySelector<HTMLDetailsElement>('details');
+      expect(details?.open).toBe(false);
+      expect(details?.querySelector('code')?.textContent).toBe('close_deal');
+      view.unmount();
+    }
+  });
+
   it('tool IDs stay off pending approvals and both durable receipt outcomes', async () => {
     const sessionId = 'approval-session';
     useSessionStore.setState({ currentSessionId: sessionId, sessions: [{ id: sessionId, title: 'Notes',
