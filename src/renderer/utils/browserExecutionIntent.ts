@@ -3,7 +3,10 @@ import type {
   BrowserSessionMode,
 } from '@shared/contract/conversationEnvelope';
 import type { BrowserWorkbenchState } from '../hooks/useWorkbenchBrowserSession';
-import { formatBrowserWorkbenchBlockedState } from '../i18n/browserWorkbenchCopy';
+import {
+  browserSessionCopy,
+  formatBrowserWorkbenchBlockedState,
+} from '../i18n/browserWorkbenchCopy';
 
 export function buildBrowserSessionIntentSnapshot(args: {
   mode: Exclude<BrowserSessionMode, 'none'>;
@@ -18,7 +21,12 @@ export function buildBrowserSessionIntentSnapshot(args: {
     : null;
   // Keep host/model-visible blocked sentences byte-identical in Chinese regardless of UI language.
   const hostBlocked = browserSession.blockedFact
-    ? formatBrowserWorkbenchBlockedState(browserSession.blockedFact, 'zh')
+    ? browserSession.blockedFact.kind === 'managed_not_running'
+      ? {
+          detail: browserSessionCopy.zh.blocked.managedDetailWithTools('browser_action', 'computer_use'),
+          hint: browserSessionCopy.zh.blocked.managedHint,
+        }
+      : formatBrowserWorkbenchBlockedState(browserSession.blockedFact, 'zh')
     : null;
   const blockedDetail = hostBlocked?.detail ?? browserSession.blockedDetail;
   const blockedHint = hostBlocked?.hint ?? browserSession.blockedHint;

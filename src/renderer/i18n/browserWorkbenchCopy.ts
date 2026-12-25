@@ -67,6 +67,7 @@ interface BrowserSessionCopy {
   };
   blocked: {
     managedDetail: string;
+    managedDetailWithTools: (browserTool: string, computerTool: string) => string;
     managedHint: string;
     desktopDetailPrefix: string;
     desktopDetailSuffix: string;
@@ -129,7 +130,9 @@ const BROWSER_SESSION_ZH: BrowserSessionCopy = {
     computerSurfaceUnknownDetail: 'Computer Surface 状态未返回。',
   },
   blocked: {
-    managedDetail: '托管浏览器还没启动，本轮如果走 browser_action / computer_use 的智能浏览器路径会直接失败。',
+    managedDetail: '托管浏览器还没启动，本轮如果走浏览器操作 / 桌面操作的智能浏览器路径会直接失败。',
+    managedDetailWithTools: (browserTool, computerTool) =>
+      `托管浏览器还没启动，本轮如果走 ${browserTool} / ${computerTool} 的智能浏览器路径会直接失败。`,
     managedHint: '先启动托管浏览器；如果你是想借当前桌面上的浏览器标签页，改选 Desktop。',
     desktopDetailPrefix: '当前桌面浏览器上下文未就绪：',
     desktopDetailSuffix: '。',
@@ -206,6 +209,8 @@ const BROWSER_SESSION_EN: BrowserSessionCopy = {
   },
   blocked: {
     managedDetail: 'The managed browser is not running yet, so browser actions in this turn will fail.',
+    managedDetailWithTools: () =>
+      'The managed browser is not running yet, so browser actions in this turn will fail.',
     managedHint: 'Start the managed browser first, or switch to Desktop to use a browser tab already open on your computer.',
     desktopDetailPrefix: 'Desktop browser context is not ready: ',
     desktopDetailSuffix: '.',
