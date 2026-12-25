@@ -121,6 +121,15 @@ function resolveSensitiveStepReport(messages: readonly Message[], locale: Sessio
   };
 }
 
+/** A partial report whose reason only names a step the user has already completed leaves nothing unfinished. */
+export function leavesOnlyHandedBackSteps(
+  messages: readonly Message[],
+  outcome: TaskOutcome | undefined,
+  handback = resolveSensitiveStepReport(messages, 'en'),
+): boolean {
+  return Boolean(handback?.canSettleAsCompleted && outcome?.status === 'partial' && outcome.reason && handback.isSensitive(outcome.reason));
+}
+
 type BackgroundRunTerminal = (
   | { type: 'task_cancelled'; data: { detail: string; conclusion?: string } }
   | { type: 'task_waiting_for_user'; data: { detail: string; serviceKey: string } }
@@ -246,8 +255,7 @@ export function resolveBackgroundRunTerminal(input: {
   // independently unfinished work ahead of any correction to the child verdict.
   const outcome: TaskOutcome | undefined = handback
     ? { status: parsed.remainingWork || !handback.onlyCompletedHandbacks ? 'partial'
-      : !deliveryFailure && handback.canSettleAsCompleted && parsed.outcome?.status === 'partial'
-        && parsed.outcome.reason && handback.isSensitive(parsed.outcome.reason) ? 'done'
+      : !deliveryFailure && leavesOnlyHandedBackSteps(messages, parsed.outcome, handback) ? 'done'
         : parsed.outcome?.status ?? (deliveryFailure ? 'failed' : 'done') }
     : parsed.outcome;
   // 助手有时把写给用户的说明全塞进结局标记，正文留空：标记一剥就成了「没有留下最终结果」。
