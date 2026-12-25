@@ -58,8 +58,8 @@ type ApprovalKind =
   | 'generic';
 
 type BrowserFormSubmit =
-  | { kind: 'form'; site: string; method: string; crossOrigin: boolean }
-  | { kind: 'form'; site: null }
+  | { kind: 'form'; site: string; method: string; crossOrigin: boolean; byKey?: boolean }
+  | { kind: 'form'; site: null; byKey?: boolean }
   | { kind: 'button'; site: string | null };
 
 interface ApprovalDescription {
@@ -350,16 +350,19 @@ function validBrowserSiteHost(site: unknown): string | null {
 // Consequence traces record the effective submitter action, which can differ from the tab origin.
 function describeBrowserFormSubmit(request: PermissionRequest): BrowserFormSubmit | undefined {
   const { action, browserSessionGrant } = request.details;
-  if ((action !== 'click' && action !== 'click_text') || browserSessionGrant?.target) return undefined;
+  if ((action !== 'click' && action !== 'click_text' && action !== 'press_key') || browserSessionGrant?.target) return undefined;
   const consequenceSteps = (request.decisionTrace?.steps ?? [])
     .filter((step) => step.rule === 'browser_computer_consequence' && step.result === 'ask');
-  for (const step of consequenceSteps) {
-    if (
-      typeof step.reason === 'object'
-      && step.reason !== null
-      && step.reason.code === HostReasonCode.PermissionBrowserSubmitClickConfirmationRequired
-    ) {
-      return { kind: 'button', site: validBrowserSiteHost(step.reason.metadata?.site) };
+  for (const { reason } of consequenceSteps) {
+    if (typeof reason !== 'object' || reason === null) continue;
+    const site = validBrowserSiteHost(reason.metadata?.site);
+    if (reason.code === HostReasonCode.PermissionBrowserSubmitClickConfirmationRequired) {
+      return { kind: 'button', site };
+    }
+    if (reason.code === HostReasonCode.PermissionBrowserKeySubmitConfirmationRequired) {
+      return site
+        ? { kind: 'form', site, method: String(reason.metadata?.method ?? 'GET'), crossOrigin: reason.metadata?.crossOrigin === true, byKey: true }
+        : { kind: 'form', site: null, byKey: true };
     }
   }
   const reasons = consequenceSteps

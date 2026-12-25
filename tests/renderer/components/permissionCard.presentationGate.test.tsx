@@ -1106,6 +1106,51 @@ describe('PermissionCard presentation gate (production host request shapes)', ()
     }
   });
 
+  it.each([
+    {
+      label: 'same-origin GET form', method: 'GET', crossOrigin: false,
+      zh: ['允许向 127.0.0.1:41234 提交此表单？', '这次按键会向 127.0.0.1:41234 提交表单（GET）'],
+      en: ['Allow submitting this form to 127.0.0.1:41234?', 'This key press will submit a form (GET) to 127.0.0.1:41234'],
+    },
+    {
+      label: 'cross-origin POST form', method: 'POST', crossOrigin: true,
+      zh: ['允许向 127.0.0.1:41234 提交此表单？', '这次按键会向 127.0.0.1:41234 跨站提交表单（POST）'],
+      en: ['Allow submitting this form to 127.0.0.1:41234?', 'This key press will submit a cross-origin form (POST) to 127.0.0.1:41234'],
+    },
+    {
+      label: 'unreadable focus', method: null, crossOrigin: false,
+      zh: ['无法确认接收网站。允许提交此表单吗？', '这次按键可能会提交表单，但无法确认目标网站'],
+      en: ['The destination site could not be confirmed. Allow submitting this form?', 'This key press may submit a form, but the destination site could not be confirmed'],
+    },
+  ])('renders the Enter-submits-a-form card via executor path: $label', async (tc) => {
+    const browser = browserPool.acquire('primary');
+    const probe = vi.spyOn(browser, 'probeSubmitClick').mockResolvedValue(tc.method
+      ? {
+          status: 'known', isSubmit: true, method: tc.method, actionCrossOrigin: tc.crossOrigin, targetHost: '127.0.0.1:41234',
+          visibleText: '提交报名', controlLabel: '提交报名', controlKind: 'native_submit', isNonSubmittingControl: false,
+        }
+      : { status: 'unknown', cause: 'focus is inside a frame that cannot be read', focusUnreadable: true });
+    const origin = `executor:Browser press_key ${tc.label}`;
+    try {
+      await askThroughExecutor('Browser', { action: 'press_key', key: 'Enter', engine: 'managed' }, origin, false);
+    } finally {
+      probe.mockRestore();
+    }
+    const { request } = captured.find((entry) => entry.origin === origin)!;
+    const lines: string[] = [];
+    for (const language of LANGUAGES) {
+      const { text } = renderCard(request, language);
+      lines.push(`${language}: ${text}`);
+      const [question, reason] = tc[language];
+      expect(screen.getByText(question, { selector: 'p', exact: true })).toBeTruthy();
+      expect(screen.getByTestId('browser-session-reason').textContent).toContain(reason);
+      const target = screen.getByText(language === 'zh' ? '目标元素' : 'Target', { exact: true }).parentElement;
+      expect(target?.textContent).toContain(tc.method ? '提交报名' : (language === 'zh' ? '提交按钮' : 'Submit button'));
+      expect(text).not.toMatch(/browser_action|\bBrowser\b|press_key|tref_|本次对话允许|始终允许|for this session|Always allow/u);
+    }
+    process.stdout.write(`rendered Enter submit card (${tc.label}):\n${lines.join('\n')}\n`);
+  });
+
   it('a resolved-site open request still renders the dedicated browser card', () => {
     const navigate = captured.find((c) => c.origin === 'executor:Browser navigate')!;
     const request = {

@@ -10,6 +10,11 @@ export const browserSessionGrantZh = {
   formSubmit: '这次点击会向 {site} 提交表单（{method}）。提交操作仅本次允许，下次仍会询问。',
   formSubmitCrossOrigin: '这次点击会向 {site} 跨站提交表单（{method}）。提交操作仅本次允许，下次仍会询问。',
   formSubmitUnknownSite: '这次点击可能会提交表单，但无法确认目标网站。允许仅对当前操作生效，下次仍会询问。',
+  keySubmit: {
+    formSubmit: '这次按键会向 {site} 提交表单（{method}）。提交操作仅本次允许，下次仍会询问。',
+    formSubmitCrossOrigin: '这次按键会向 {site} 跨站提交表单（{method}）。提交操作仅本次允许，下次仍会询问。',
+    formSubmitUnknownSite: '这次按键可能会提交表单，但无法确认目标网站。允许仅对当前操作生效，下次仍会询问。',
+  },
   buttonClickQuestion: '允许 Neo 在 {site} 点击这个按钮吗？',
   buttonClickUnknownQuestion: '无法确认当前网站。允许 Neo 点击这个按钮吗？',
   buttonClick: '这个按钮可能会提交、发布或触发对外操作。允许仅对这次点击生效，下次仍会询问。',
@@ -28,6 +33,11 @@ export const browserSessionGrantEn: typeof browserSessionGrantZh = {
   formSubmit: 'This click will submit a form ({method}) to {site}. Allowing applies to this action only; Neo will ask again next time.',
   formSubmitCrossOrigin: 'This click will submit a cross-origin form ({method}) to {site}. Allowing applies to this action only; Neo will ask again next time.',
   formSubmitUnknownSite: 'This click may submit a form, but the destination site could not be confirmed. Allowing applies to this action only; Neo will ask again next time.',
+  keySubmit: {
+    formSubmit: 'This key press will submit a form ({method}) to {site}. Allowing applies to this action only; Neo will ask again next time.',
+    formSubmitCrossOrigin: 'This key press will submit a cross-origin form ({method}) to {site}. Allowing applies to this action only; Neo will ask again next time.',
+    formSubmitUnknownSite: 'This key press may submit a form, but the destination site could not be confirmed. Allowing applies to this action only; Neo will ask again next time.',
+  },
   buttonClickQuestion: 'Allow Neo to click this button on {site}?',
   buttonClickUnknownQuestion: 'The current site could not be confirmed. Allow Neo to click this button?',
   buttonClick: 'This button may submit, publish, or send information. Allowing applies to this click only; Neo will ask again next time.',

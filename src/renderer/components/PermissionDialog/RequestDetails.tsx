@@ -145,12 +145,13 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
   const browser = details.browserSessionGrant;
   const browserCopy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
   const browserSite = browser?.target ? browser.target.slice(browser.target.indexOf('@') + 1) : undefined;
+  const submitCopy = formSubmit?.kind === 'form' && formSubmit.byKey ? browserCopy.keySubmit : browserCopy;
   const formSubmitReason = formSubmit?.kind === 'button'
     ? (formSubmit.site ? browserCopy.buttonClick : browserCopy.buttonClickUnknownSite)
     : formSubmit?.site
-      ? (formSubmit.crossOrigin ? browserCopy.formSubmitCrossOrigin : browserCopy.formSubmit)
+      ? (formSubmit.crossOrigin ? submitCopy.formSubmitCrossOrigin : submitCopy.formSubmit)
         .replace('{method}', formSubmit.method).replace('{site}', formSubmit.site)
-      : formSubmit ? browserCopy.formSubmitUnknownSite : null;
+      : formSubmit ? submitCopy.formSubmitUnknownSite : null;
   const submitTarget = formSubmit
     ? /^formSubmitTarget: ([^\r\n]+)/mu.exec(details.preview?.diff ?? '')?.[1]
     : undefined;

@@ -70,6 +70,7 @@ export enum HostReasonCode {
   PermissionDeniedPeermsgLaunder = 'PERMISSION_DENIED_PEERMSG_LAUNDER',
   PermissionLaunderRetryConfirmationRequired = 'PERMISSION_LAUNDER_RETRY_CONFIRMATION_REQUIRED',
   PermissionBrowserSubmitClickConfirmationRequired = 'PERMISSION_BROWSER_SUBMIT_CLICK_CONFIRMATION_REQUIRED',
+  PermissionBrowserKeySubmitConfirmationRequired = 'PERMISSION_BROWSER_KEY_SUBMIT_CONFIRMATION_REQUIRED',
   PermissionDeniedTimeout = 'PERMISSION_DENIED_TIMEOUT',
   PermissionDeniedCancelled = 'PERMISSION_DENIED_CANCELLED',
   PermissionDeniedFailClosed = 'PERMISSION_DENIED_FAIL_CLOSED',
