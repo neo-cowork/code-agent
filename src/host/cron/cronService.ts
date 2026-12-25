@@ -40,6 +40,7 @@ import { cronPreapprovalMetadata } from './cronPreapproval';
 import { executeCronAgentAction } from './cronAgentAction';
 import { deleteMailboxDigestJobState, normalizeAndAssertMailboxDigestOnSave, prepareMailboxDigestOnSave } from './cronMailboxDigestSource';
 import { applyCronRunOutcome, attachCronRunCost, createCronRunCostMeterForExecution, markWakeFlatFee } from './cronRunCostMeter';
+import { wakeStoppedExecutionStatus } from '../services/roleAssets/roleWakeCancellation';
 import { getEventBus } from '../services/eventing/bus';
 import { persistCronMissedTrace } from './cronMissedTrace';
 import {
@@ -886,15 +887,11 @@ export class CronService implements Disposable {
       } else {
         const result = await this.executeAction(definition, definition.action, definition.timeout ?? undefined, execution.id, eventPayloadBlock, trigger,
           ...(definition.action.type === 'demonstration' && !manual ? [execution.scheduledAt] as const : []));
-        if (isCronAgentActionResult(result)) {
-          execution.sessionId = result.sessionId;
-        }
-        execution.status = 'completed';
-        execution.result = result;
-        applyCronRunOutcome(execution, result);
-        if (definition.action.type !== 'agent' && definition.action.type !== 'demonstration') {
-          await this.deliverCronResult(definition, result, execution.id);
-        }
+        if (isCronAgentActionResult(result)) execution.sessionId = result.sessionId;
+        const wakeStop = wakeStoppedExecutionStatus(definition.action.type, result);
+        execution.status = wakeStop ?? 'completed';
+        execution.result = wakeStop ? undefined : result;
+        if (!wakeStop) { applyCronRunOutcome(execution, result); if (definition.action.type !== 'agent' && definition.action.type !== 'demonstration') await this.deliverCronResult(definition, result, execution.id); }
       }
     } catch (error) {
       execution.error = cronFailureSourceText(error);
@@ -1132,12 +1129,11 @@ export class CronService implements Disposable {
 
     try {
       const result = await this.executeAction(current, current.action, current.timeout ?? undefined, execution.id, eventPayloadBlock, execution.trigger);
-      if (isCronAgentActionResult(result)) {
-        execution.sessionId = result.sessionId;
-      }
-      execution.status = 'completed';
-      execution.result = result;
-      applyCronRunOutcome(execution, result);
+      if (isCronAgentActionResult(result)) execution.sessionId = result.sessionId;
+      const wakeStop = wakeStoppedExecutionStatus(current.action.type, result);
+      execution.status = wakeStop ?? 'completed';
+      execution.result = wakeStop ? undefined : result;
+      if (!wakeStop) applyCronRunOutcome(execution, result);
     } catch (error) {
       execution.status = 'failed';
       execution.error = cronFailureSourceText(error);
