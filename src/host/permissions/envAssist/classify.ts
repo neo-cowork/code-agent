@@ -1,7 +1,7 @@
 import { homedir } from 'node:os';
 import type { EnvAssistNotice, EnvBlockerClass } from '../../../shared/contract/envAssist';
 import { getProviderDisplayName } from '../../../shared/constants';
-import { AUTOMATION_BUNDLE_IDS, CONNECTOR_SCRIPT_BLOCKED_CODE } from '../../../shared/constants/envAssist';
+import { CONNECTOR_SCRIPT_BLOCKED_CODE } from '../../../shared/constants/envAssist';
 import { NEAR_QUOTA_RESET_MAX_MS } from '../../../shared/constants/envResume';
 import { classifyModelErrorMessage, getModelErrorStatus } from '../../../shared/modelErrorDiagnostics';
 import { hasInsufficientBalanceSignal } from '../../../shared/utils/providerError';
@@ -9,7 +9,6 @@ import { detectUsageLimit } from '../../../shared/utils/usageLimitDetection';
 import { getModelUnavailableMarker } from '../../model/errorClassifier';
 import { isQuotaSuspendWaitMs, isQuotaWaitSuspendError } from '../../model/providers/quotaWaitSuspend';
 import { classifyCuaFailure } from '../../mcp/cuaFailureStats';
-import { isDataAccessPending } from '../../connectors/native/passiveAutomation';
 // The task requires reusing the exact proof bash.ts uses for sandbox write denials; no modules/ wrapper exports it.
 // eslint-disable-next-line no-restricted-imports
 import { sandboxDeniedWritePath } from '../../tools/shell/sandboxFailureDiagnostics';
@@ -21,7 +20,7 @@ import type { CuaHelperPermissionState } from './cua/helperPermissionState';
 import { resolveLoginExpiredTarget } from './loginRecovery';
 import { detectScreenshotFailureCause } from './screenshotFailureCause';
 
-import { nativeToolPermissionTarget } from './nativeToolPermission';
+import { isNativeAutomationFailure, isNativeAutomationTarget, nativeToolPermissionTarget } from './nativeToolPermission';
 
 const FILE_READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'ListDirectory']);
 const READ_ONLY_COMMANDS = 'ls|cat|head|tail|stat|du|wc|file|find|grep|tree|less|more|cd';
@@ -90,16 +89,12 @@ export function classifyEnvBlocker(input: {
   let target: string;
   let pane: 'automation' | 'calendars' | 'accessibility' | 'screenCapture' | 'filesAndFolders';
   const nativeTarget = nativeToolPermissionTarget(input.toolName);
-  const notAuthorized = (result.code ?? metadata.code) === 'not_authorized';
-  const awaitingPermission = (result.code ?? metadata.code) === 'awaiting_permission';
-  if (nativeTarget === 'calendar' && notAuthorized) {
+  const code = result.code ?? metadata.code;
+  if (nativeTarget === 'calendar' && code === 'not_authorized') {
     blocker = 'perm_calendars';
     target = 'calendar';
     pane = 'calendars';
-  } else if (nativeTarget && nativeTarget !== 'calendar' && (notAuthorized || awaitingPermission)) {
-    // The card's button asks for Automation. When that is already allowed and macOS asks about the reminders
-    // themselves, the button cannot help, so the tool row and the reply point to the dialog without a card.
-    if (awaitingPermission && nativeTarget === 'reminders' && isDataAccessPending(AUTOMATION_BUNDLE_IDS.reminders)) return null;
+  } else if (isNativeAutomationTarget(nativeTarget) && isNativeAutomationFailure(nativeTarget, code)) {
     blocker = 'perm_automation';
     target = nativeTarget;
     pane = 'automation';

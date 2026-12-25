@@ -39,7 +39,7 @@ import {
 } from '../permissions/envAssist/loginRecovery';
 import { isRuntimeNotice, libreOfficeResumeProbe, recheckRuntimeNotice, retryRuntimeInstall } from '../permissions/envAssist/runtimeNotice';
 import { createLogger } from '../services/infra/logger';
-import { hasFreshNativeRefusal, nativePermissionPane, readNativeAutomation, recordFreshNativeRefusal } from '../permissions/envAssist/nativeToolPermission';
+import { hasFreshNativeRefusal, isNativeAutomationTarget, nativePermissionPane, readNativeAutomation, readNativeAutomationReadiness, recordFreshNativeRefusal } from '../permissions/envAssist/nativeToolPermission';
 import { armEnvResumeOnSessionReturn, clearEnvResumeWaiter, continueParkedEnvRun, isRunParkedOnCall, recheckOfflineRun, type EnvResumeProbeFactory } from '../runtime/envResumeWaiter';
 import { probeOfflineNetwork } from '../permissions/envAssist/probes/offlineProbe';
 import { getApplicationRunRegistry } from '../app/applicationRunRegistry';
@@ -155,8 +155,8 @@ function noticeProbe(deps: EnvAssistDependencies, notice: EnvAssistNotice, pane:
     return pane === 'accessibility' || pane === 'screenCapture' ? cuaHelperProbe(deps.cuaHelperState ?? readCuaHelperPermissionState, pane) : null;
   }
   const targetId = notice.target?.id;
-  if (pane === 'automation' && (targetId === 'mail' || targetId === 'reminders')) {
-    return () => readNativeAutomation(deps.passiveBridge ?? null, targetId);
+  if (pane === 'automation' && isNativeAutomationTarget(targetId)) {
+    return () => readNativeAutomationReadiness(deps.passiveBridge ?? null, targetId);
   }
   return resolveGrantProbe(pane, deps.passiveBridge, automationBundleId(targetId));
 }
@@ -438,7 +438,13 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
         // Only "undecided" can show the system dialog. Refused (-1743) never prompts again and a target that isn't running (-600)
         // can't be asked, so both go straight to Settings instead of a click that does nothing (ADR-090 §3 row 1).
         // ponytail: not_running opens Settings rather than launching the target first; launch-then-ask when S4 owns Apple events.
-        const before = request.payload.pane === 'automation' ? await probe() : undefined;
+        const target = notice.target?.id;
+        const before = request.payload.pane === 'automation'
+          ? await (isNativeAutomationTarget(target) ? readNativeAutomation(deps.passiveBridge ?? null, target) : probe())
+          : undefined;
+        if (before?.status === 'granted') {
+          return answer(await settle(deps, notice, { status: 'checked', outcome: await probe() }), 'grant');
+        }
         if (before?.status === 'denied' || before?.status === 'not_running') {
           const opened = deps.available() && await deps.open('automation');
           return answer(await settle(deps, notice, { status: opened ? 'opened' : 'not_available', outcome: before }), 'grant');
@@ -572,13 +578,22 @@ export const envResumeProbeFactory: EnvResumeProbeFactory = (block, scope) => {
       return access === 'granted' ? 'green' : access === 'unavailable' ? 'unavailable' : 'red';
     };
   }
-  const bundleId = block.class === 'perm_automation' ? automationBundleId(block.target) : undefined;
-  if (!bundleId) logger.warn('Env resume probe unavailable', { reason: 'unsupported_target', class: block.class, target: block.target });
-  const client = bundleId ? resolveShellBridgeClientFromEnv() : null; // logs env_assist_bridge:no_shell itself
-  const probe = bundleId && client ? automationProbe(createShellPassiveBridge(client), bundleId) : null;
-  return async () => {
-    if (!probe) return 'unavailable';
-    const { status } = await probe();
-    return status === 'granted' ? 'green' : status === 'unavailable' ? 'unavailable' : 'red';
-  };
+  const target = block.target;
+  if (block.class === 'perm_automation' && isNativeAutomationTarget(target)) {
+    const client = resolveShellBridgeClientFromEnv(); // logs env_assist_bridge:no_shell itself
+    const passive = client ? createShellPassiveBridge(client) : null;
+    let awaiting = block.permissionCode === 'awaiting_permission';
+    return async () => {
+      const outcome = await readNativeAutomationReadiness(passive, target);
+      const { status } = outcome;
+      if (status === 'unavailable' && outcome.reason === 'reminders_data_blocked') return 'red';
+      if (status === 'granted') return 'green';
+      if (status === 'denied' && awaiting && scope) return 'declined';
+      if (status === 'undecided') awaiting = true;
+      // The open system dialog can keep the bridge busy until the user answers.
+      return status === 'unavailable' && !awaiting ? 'unavailable' : 'red';
+    };
+  }
+  logger.warn('Env resume probe unavailable', { reason: 'unsupported_target', class: block.class, target });
+  return async () => 'unavailable';
 };

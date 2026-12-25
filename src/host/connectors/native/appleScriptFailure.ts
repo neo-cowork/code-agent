@@ -117,9 +117,10 @@ export function describeAppleScriptFailure(
   ].join('\n');
   let code: AppleScriptFailureCode = 'read_failed';
   if (error instanceof AwaitingAutomationPermission) code = error.code;
-  else if (isAppleEventsDenied(text) || /not authorized/i.test(text)) code = 'not_authorized';
-  else if (APPLE_SCRIPT_NOT_FOUND_PATTERN.test(text)) code = 'not_found';
   else if (fields.killed === true || fields.signal === 'SIGTERM' || fields.code === 'ETIMEDOUT') code = 'timeout';
+  // The failed command line can echo model-supplied text, unlike the native diagnostic in stderr.
+  else if (isAppleEventsDenied(fields.stderr ?? text) || /not authorized/i.test(typeof fields.stderr === 'string' ? fields.stderr : text)) code = 'not_authorized';
+  else if (APPLE_SCRIPT_NOT_FOUND_PATTERN.test(text)) code = 'not_found';
   let english: boolean;
   try {
     english = getConfigService().getSettings().ui?.language === 'en';

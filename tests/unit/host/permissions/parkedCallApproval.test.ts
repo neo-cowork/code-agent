@@ -15,7 +15,7 @@ describe('parked call approval credential', () => {
     expect(ask({ params: { content: 'body', to: ['a@x.com'], subject: 'S' } })?.ledgerReason).toBe('parked_call_approval');
     expect(ask()).toBeNull();
   });
-  it('only mail_draft is ever recorded (mail_send never)', () => {
+  it('mail_send cannot reuse confirmation without a qualifying blocker', () => {
     recordParkedCallApproval({ sessionId: 's', runId: 'r', tool: 'mail_send', args });
     expect(ask({ toolName: 'mail_send' })).toBeNull();
   });
@@ -37,6 +37,20 @@ describe('parked call approval credential', () => {
     recordParkedCallApproval({ sessionId: 's', runId: 'r', tool: 'mail_draft', args });
     clearParkedCallApprovals('r');
     expect(ask()).toBeNull();
+  });
+});
+
+describe('Automation continuation credentials', () => {
+  it('mail_send asks again: a parked Automation write has no reusable credential', () => {
+    recordParkedCallApproval({ sessionId: 's', runId: 'r', tool: 'mail_send', args, blockerClass: 'perm_automation' });
+    expect(ask({ toolName: 'mail_send' })).toBeNull();
+  });
+  it.each(['mail', 'reminders'])('%s changed arguments ask again without spending the original credential', (tool) => {
+    const original = { action: tool === 'mail' ? 'list_messages' : 'list_reminders', limit: 3 };
+    recordParkedCallApproval({ sessionId: 's', runId: 'r', tool, args: original, blockerClass: 'perm_automation' });
+    expect(ask({ toolName: tool, params: { ...original, limit: 5 } })).toBeNull();
+    expect(ask({ toolName: tool, params: original })?.ledgerReason).toBe('parked_call_approval');
+    expect(ask({ toolName: tool, params: original })).toBeNull();
   });
 });
 

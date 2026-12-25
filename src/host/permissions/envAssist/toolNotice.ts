@@ -14,7 +14,7 @@ import { canRequestEnvGrant } from './shellBridge/client';
 import { followRuntimeInstall, holdForRuntimeInstall, isRuntimeNotice, watchOfflineRuntimeCard, runtimeBlockerFor, runtimeModelGuidance, runtimeNoticeFor } from './runtimeNotice';
 import { queueNoticeWrite } from './noticeWriteQueue';
 import { calendarAccess } from './probes/passiveProbes';
-import { attendedRefusalMetadata, hasFreshNativeRefusal, nativeDeniedSentence, nativePermissionAction, nativePermissionPane, nativeToolPassiveBridge, readNativeAutomation } from './nativeToolPermission';
+import { attendedRefusalMetadata, hasFreshNativeRefusal, isNativeAutomationTarget, nativeDeniedSentence, nativePermissionAction, nativePermissionPane, nativeToolPassiveBridge, readNativeAutomation } from './nativeToolPermission';
 
 function permissionModelInstruction(notice: EnvAssistNotice): string {
   if (notice.sentenceKey === 'env.sentence.filesDelete') {
@@ -79,7 +79,7 @@ export async function publishEnvAssistToolNotice(input: {
     : classifyEnvBlocker({ ...input, runId: input.runId, cuaPermissions, allowGrantedCuaFallback: input.allowGrantedCuaFallback });
   if (!notice) return null;
   const awaitingAutomation = notice.class === 'perm_automation' && input.result.metadata?.code === 'awaiting_permission';
-  const parkedToolCallId = awaitingAutomation ? undefined : input.parkedToolCallId ?? await input.prepareParkedToolCallId?.(notice);
+  const parkedToolCallId = input.parkedToolCallId ?? await input.prepareParkedToolCallId?.(notice);
   if (parkedToolCallId) notice.parkedToolCallId = parkedToolCallId;
   // Diagnostics remain in the connector's host log. Neither events nor model input get the raw error.
   const pane = nativePermissionPane(notice);
@@ -93,7 +93,8 @@ export async function publishEnvAssistToolNotice(input: {
     const access = awaitingAutomation ? 'undecided'
       : target === 'calendar' ? await calendarAccess(bridge) : (await readNativeAutomation(bridge, target)).status;
     const fresh = hasFreshNativeRefusal(input.runId, target);
-    const denied = access === 'denied' || (fresh && (access === 'not_running' || access === 'unavailable'));
+    const denied = access === 'denied' || ((access === 'not_running' || access === 'unavailable')
+      && (fresh || (isNativeAutomationTarget(target) && input.result.metadata?.code === 'not_authorized')));
     if (denied) notice.sentenceKey = nativeDeniedSentence(notice) ?? notice.sentenceKey;
     if (denied && input.attended?.()) attendedRefusal = target;
     // Keep a denied card reusable even where System Settings cannot be opened from this host.
@@ -213,6 +214,17 @@ export async function updateNativePermissionNotice(
     emitExternalAgentEvent(notice.sessionId, { type: 'env_assist_notice', data: updated });
   });
   return updated;
+}
+
+export async function settleParkedAutomationNotice(sessionId: string, runId: string, toolCallId: string, declined: boolean): Promise<void> {
+  const messages = await getSessionManager().getMessages(sessionId);
+  const notice = messages.findLast((message) => {
+    const card = message.metadata?.envAssist;
+    return card?.class === 'perm_automation' && card.runId === runId && card.parkedToolCallId === toolCallId;
+  })?.metadata?.envAssist;
+  if (!notice) return;
+  if (declined) await updateNativePermissionNotice(notice, { denied: true, skipped: true });
+  else await resolveEnvAssistNotice(notice);
 }
 
 /** Once a probe reads granted (or a model switch is confirmed): persist "done" and broadcast live. */

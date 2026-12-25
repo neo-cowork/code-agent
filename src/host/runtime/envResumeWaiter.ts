@@ -3,11 +3,12 @@ import type { RunEnvelope } from '../../shared/contract/durableRun';
 import { getRunInterruptCause, hasCalendarAutoRecoveryFallback, isCalendarEnvBlock } from '../../shared/contract/durableRun';
 import { ENV_RESUME_POLL_INTERVAL_MS, ENV_RESUME_RECLAIM_WAIT_MS, ENV_RESUME_RUNTIME_STALL_MS, ENV_RESUME_TIMEOUT_MS, OFFLINE_RESUME_POLL_INTERVAL_MS } from '../../shared/constants/envResume';
 import { OAUTH_FLOW_TIMEOUT_MS } from '../connectors/oauth/oauthCoordinator';
+import { isNativeAutomationTarget, recordFreshNativeRefusal } from '../permissions/envAssist/nativeToolPermission';
 import { probeOfflineNetwork } from '../permissions/envAssist/probes/offlineProbe';
 import { createLogger } from '../services/infra/logger';
 import type { RunRegistry } from './runRegistry';
 
-type EnvResumeProbeStatus = 'green' | 'red' | 'unavailable' | 'failed';
+type EnvResumeProbeStatus = 'green' | 'red' | 'declined' | 'unavailable' | 'failed';
 /** `progress` (runtime installs): each new value restarts the stall window; `failed` ends the wait without resuming. */
 export type EnvResumeProbe = () => Promise<EnvResumeProbeStatus | { status: EnvResumeProbeStatus; progress?: number }>;
 type Block = NonNullable<RunEnvelope['envBlocked']>;
@@ -117,7 +118,7 @@ export function armEnvResumeOnPark(input: {
         lastProgress = outcome.progress;
         armDeadline();
       }
-      if (result === 'green') {
+      if (result === 'green' || result === 'declined') {
         const fn = continuer;
         if (!fn) { stop('continuer_unavailable'); return; }
         clearEnvResumeWaiter(input.runId);
@@ -125,6 +126,16 @@ export function armEnvResumeOnPark(input: {
           runId: input.runId, sessionId: input.sessionId, class: input.envBlocked.class, target: input.envBlocked.target,
         });
         try {
+          const { class: kind, target, toolCallId } = input.envBlocked;
+          if (kind === 'perm_automation' && isNativeAutomationTarget(target) && toolCallId) {
+            if (result === 'declined') recordFreshNativeRefusal(input.runId, target);
+            try {
+              const { settleParkedAutomationNotice } = await import('../permissions/envAssist/toolNotice');
+              await settleParkedAutomationNotice(input.sessionId, input.runId, toolCallId, result === 'declined');
+            } catch (error) {
+              logger.warn('Could not settle parked Automation card', { runId: input.runId, error });
+            }
+          }
           await fn({
             sessionId: input.sessionId,
             runId: input.runId,

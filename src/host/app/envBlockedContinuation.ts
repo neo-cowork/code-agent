@@ -116,8 +116,9 @@ export async function continueEnvBlockedRun(input: {
       try {
         // NativeRecoveryHost admits only automatic read-only replay here. A changed
         // permission requirement is denied rather than inferring fresh consent.
+        let approvalRequired = false;
         const executor = new ToolExecutor({
-          requestPermission: async () => false,
+          requestPermission: async () => { approvalRequired = true; return false; },
           workingDirectory: handle.context.cwd, runContext: handle.context,
         });
         const result = await executor.execute(tool.name, tool.arguments, {
@@ -125,7 +126,7 @@ export async function continueEnvBlockedRun(input: {
           currentToolCallId: tool.toolCallId, turnId: tool.toolCallId,
         });
         attemptFence?.throwIfFenced();
-        return result;
+        return approvalRequired ? { ...result, metadata: { ...result.metadata, recoveryApprovalRequired: true } } : result;
       } finally {
         attemptFence?.signal.removeEventListener('abort', releaseHandle);
         registry.unregister(runId, handle);

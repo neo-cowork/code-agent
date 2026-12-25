@@ -24,6 +24,7 @@ import { getDenialRegistry } from '../security/denialRegistry';
 import { emitExternalAgentEvent } from '../services/agentEngine/agentEngineEventSink';
 import { createLogger } from '../services/infra/logger';
 import { isNativeReadOnlyConnectorTool } from './connectorToolAccess';
+import { isNativeAutomationRead } from './envAssist/nativeToolPermission';
 
 const logger = createLogger('ParkedCallApproval');
 const PARKED_APPROVAL_TOOL = 'mail_draft';
@@ -38,6 +39,18 @@ const credentials = new Map<string, Map<string, ParkedCredential>>();
 // A consumed or expired credential still identifies a same-process resume.
 const recordedRuns = new Set<string>();
 const restartNotes = new Map<string, { sessionId: string; key: string }>();
+const writeReissues = new Map<string, Set<string>>();
+
+/** A parked write is a new confirmation, not a reuse of any in-app permission shortcut. */
+export function requireParkedWriteConfirmation(runId: string, tool: string): void {
+  const tools = writeReissues.get(runId) ?? new Set<string>();
+  tools.add(tool);
+  writeReissues.set(runId, tools);
+}
+
+export function isParkedWriteConfirmationRequired(runId: string | undefined, tool: string): boolean {
+  return !!runId && writeReissues.get(runId)?.has(tool) === true;
+}
 
 function canonical(value: unknown): string {
   if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`;
@@ -55,7 +68,8 @@ export const callKey = (tool: string, args: unknown) => createHash('sha256').upd
 export function canRecordParkedCallApproval(tool: string, blockerClass?: EnvBlockedError['class']): boolean {
   return tool === PARKED_APPROVAL_TOOL
     || blockerClass === 'login_expired'
-    || (tool === 'calendar' && blockerClass === 'perm_calendars');
+    || (tool === 'calendar' && blockerClass === 'perm_calendars')
+    || (blockerClass === 'perm_automation' && isNativeAutomationRead(tool));
 }
 
 function addCredential(input: {
@@ -121,6 +135,7 @@ export function consumeRestartApprovalNote(input: {
 export function clearParkedCallApprovals(runId: string): void {
   credentials.delete(runId);
   recordedRuns.delete(runId);
+  writeReissues.delete(runId);
   restartNotes.delete(runId);
 }
 

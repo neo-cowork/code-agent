@@ -21,6 +21,8 @@ import {
   type OsSandboxPermissionMode,
 } from '../sandbox/osSandboxPolicy';
 import { isBashToolName } from './toolNames';
+import { canParkUnstartedNativeWrite, parkUnstartedNativeWrite } from '../agent/runtime/envBlockedTurn';
+import { withConnectorReconnectGuidance } from './dispatch/connectorReconnectGuidance';
 
 interface ApprovalRequestDetailsInputs {
   params: Record<string, unknown>;
@@ -36,8 +38,9 @@ interface ApprovalRequestDetailsInputs {
   deterministicAskReason: string | undefined;
   bashWorkingDirectory: string;
   effectiveSessionId: string | undefined;
+  effectiveRunId: string | undefined;
   approvalQuoteMessageId: string | undefined;
-  options: Pick<ToolContext, 'currentToolCallId'>;
+  options: Pick<ToolContext, 'currentToolCallId' | 'sourceMessageId' | 'abortSignal'>;
   cuaSensitiveStep: CuaSensitiveStep | null;
   exactCommandTarget: string | null | undefined;
   folderGrant: string | undefined;
@@ -71,6 +74,7 @@ export async function decorateApprovalRequest(
     deterministicAskReason,
     bashWorkingDirectory,
     effectiveSessionId,
+    effectiveRunId,
     approvalQuoteMessageId,
     options,
     cuaSensitiveStep,
@@ -112,14 +116,19 @@ export async function decorateApprovalRequest(
   }
   if (executionToolName === 'reminders_update' || executionToolName === 'reminders_delete') {
     if (executionToolName === 'reminders_delete') { delete permissionRequest.details.title; delete permissionRequest.details.remind_at_ms; }
-    const { remindersApprovalDetails, remindersAwaitingPermissionResult, remindersUpdateNoChangeError } = await import('./modules/connectors/remindersApprovalDetails');
+    const { remindersApprovalDetails, remindersAutomationFailureResult, remindersUpdateNoChangeError } = await import('./modules/connectors/remindersApprovalDetails');
     // 空更新（模型只传了认不出的字段名）：不弹一张拿旧时间冒充修改的卡，直接让模型补字段重试。
     const noChangeError = executionToolName === 'reminders_update' ? remindersUpdateNoChangeError(params) : null;
     if (noChangeError) return { kind: 'early', result: { success: false, error: noChangeError, metadata: { code: 'INVALID_ARGS' } } };
-    try { Object.assign(permissionRequest.details, await remindersApprovalDetails(executionToolName, params)); }
+    try { Object.assign(permissionRequest.details, await remindersApprovalDetails(executionToolName, params, canParkUnstartedNativeWrite(effectiveRunId))); }
     catch (error) {
-      return { kind: 'early', result: remindersAwaitingPermissionResult(executionToolName, error)
-        ?? { success: false, error: error instanceof Error ? error.message : String(error) } };
+      const permission = remindersAutomationFailureResult(executionToolName, error);
+      if (!permission) return { kind: 'early', result: { success: false, error: error instanceof Error ? error.message : String(error) } };
+      const failure = withConnectorReconnectGuidance(executionToolName, permission);
+      if (failure.ok) throw new Error('Unexpected successful Reminders permission result', { cause: error });
+      await parkUnstartedNativeWrite({ toolName: executionToolName, code: failure.code, runId: effectiveRunId, toolCallId: options.currentToolCallId,
+        sourceMessageId: options.sourceMessageId ?? approvalQuoteMessageId, signal: options.abortSignal });
+      return { kind: 'early', result: { success: false, error: failure.error, userMessage: failure.userMessage, metadata: { ...failure.meta, code: failure.code } } };
     }
   }
   // 邮件草稿/发送没有真实收件人：不弹一张批了也必然失败的卡，直接让模型去问用户要地址。

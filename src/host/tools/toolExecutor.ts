@@ -46,7 +46,7 @@ import { isLocalConnectorCreate, isNativeReadOnlyConnectorTool } from '../permis
 import { CONNECTOR_EXTERNAL_WRITE_RULE } from './connectorTokenWrite';
 import { resolvePreAskGrant } from '../permissions/preAskGrant';
 import { consumeRunScopedApproval } from '../permissions/runGrantScope';
-import { canRecordParkedCallApproval, consumeRestartApprovalNote, publishParkedReuseNotice, resolveParkedCallApproval } from '../permissions/parkedCallApproval';
+import { canRecordParkedCallApproval, consumeRestartApprovalNote, isParkedWriteConfirmationRequired, publishParkedReuseNotice, resolveParkedCallApproval } from '../permissions/parkedCallApproval';
 import { classifyFileWrite, fullAccessConfirmationReason } from './fileWriteClassification';
 import { BROWSER_TIMEOUTS } from '../../shared/constants/timeouts';
 import { withTimeout } from '../services/infra/timeoutController';
@@ -2188,9 +2188,8 @@ export class ToolExecutor {
     escalations.nlForcesAsk = nlRule.kind === 'ask' || nlRule.kind === 'handback' || nlExecPolicy === 'prompt';
     // Read the current flags at each phase (scheduled write and classifier update them below).
     const shortcutInputs = () => ({
-      ...escalations,
-      boundaryViolation: Boolean(boundaryViolation),
-      commandAnalysisFailedReason: Boolean(commandAnalysisFailedReason),
+      ...escalations, parkedWriteReissue: isParkedWriteConfirmationRequired(effectiveRunId, executionToolName),
+      boundaryViolation: Boolean(boundaryViolation), commandAnalysisFailedReason: Boolean(commandAnalysisFailedReason),
       shellDesktopAutomation: Boolean(shellDesktopAutomation),
       forcePermissionHandler: this.forcePermissionHandler,
       nlExecPolicyPrompt: nlExecPolicy === 'prompt',
@@ -2713,7 +2712,7 @@ export class ToolExecutor {
         outboundMask,
         deterministicAskReason,
         bashWorkingDirectory,
-        effectiveSessionId,
+        effectiveSessionId, effectiveRunId,
         approvalQuoteMessageId,
         options,
         cuaSensitiveStep,

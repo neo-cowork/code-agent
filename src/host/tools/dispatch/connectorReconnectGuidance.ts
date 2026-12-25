@@ -4,6 +4,9 @@ import { CALENDAR_DISCONNECTED_ANSWER_EN, CONNECTOR_EXIT_PREFIX, getConnectorRec
 import type { NativeConnectorDetailCode } from '../../../shared/ipc/types';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { createLogger } from '../../services/infra/logger';
+import { AUTOMATION_BUNDLE_IDS } from '../../../shared/constants/envAssist';
+import { isDataAccessPending, isDataAccessRefused } from '../../connectors/native/passiveAutomation';
+import { remindersDataPendingCopy, remindersDataRefusedCopy } from '../../../shared/i18n/hostConnectorCopy';
 
 const logger = createLogger('ConnectorAvailability');
 // 真实入口：连接器页在「能力中心」里的「连接器」tab（renderer capabilityHub.ts title/tabConnectors）。
@@ -96,6 +99,21 @@ export function withConnectorReconnectGuidance<T>(
 ): ToolResult<T> {
   const connectorId = findConnectorIdForToolName(toolName);
   if (!connectorId) return result;
+  if (connectorId === 'reminders' && !result.ok) {
+    if (isDataAccessRefused(AUTOMATION_BUNDLE_IDS.reminders)
+      && ['not_authorized', 'awaiting_permission', 'read_failed', 'CONNECTOR_FAILED', undefined].includes(result.code)) {
+      const locale = getHostUiLocale();
+      const userMessage = remindersDataRefusedCopy[locale];
+      // Do not keep an Automation preview or reconnect instruction on the receipt.
+      return { ok: false, code: 'reminders_data_refused', userMessage, error: remindersDataRefusedCopy[requestLanguage ?? locale] };
+    }
+    if ((result.code === 'not_authorized' || result.code === 'awaiting_permission')
+      && isDataAccessPending(AUTOMATION_BUNDLE_IDS.reminders)) {
+      const locale = getHostUiLocale();
+      return { ok: false, code: 'awaiting_permission', userMessage: remindersDataPendingCopy[locale],
+        error: result.code === 'awaiting_permission' ? result.error : remindersDataPendingCopy[requestLanguage ?? locale] };
+    }
+  }
   const status = result.meta?.status as { connected?: boolean; unavailable?: boolean; readiness?: string; detailCode?: NativeConnectorDetailCode } | undefined;
   const existing = result.meta?.modelGuidance;
   // The status formatter already supplies the appropriate output, preview and model guidance.

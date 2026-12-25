@@ -12,7 +12,7 @@ const frozen = {
     'peerOriginForcesConfirmation', 'launderRetryForcesAsk', 'commandAnalysisFailedReason',
     'shellDesktopAutomation', 'consequenceForcesClassification', 'argumentForcesClassification',
     'cuaAppGrantForcesClassification', 'forcePermissionHandler', 'unresolvedWriteTargetForcesAsk',
-    'policyForcesConfirmation', 'readOnlyForcesConfirmation',
+    'policyForcesConfirmation', 'readOnlyForcesConfirmation', 'parkedWriteReissue',
   ],
   preApproved: [
     'scheduleWriteGrantRequired', 'nlForcesAsk', 'boundaryViolation', 'guardFabricForcesApproval',
@@ -20,7 +20,7 @@ const frozen = {
     'commandAnalysisFailedReason', 'shellDesktopAutomation', 'consequenceForcesClassification',
     'argumentForcesClassification', 'cuaAppGrantForcesClassification', 'forcePermissionHandler',
     'unresolvedWriteTargetForcesAsk',
-    'policyForcesConfirmation', 'readOnlyForcesConfirmation',
+    'policyForcesConfirmation', 'readOnlyForcesConfirmation', 'parkedWriteReissue',
   ],
   topologyAsk: [
     'topologyOnly',
@@ -84,7 +84,7 @@ const frozen = {
   approvalTrigger: [
     'requiresPermission', 'fullAccessReason', 'scheduleWriteGrantRequired',
     'readArgumentForcesClassification', 'cuaAppGrantForcesClassification', 'peerOriginForcesConfirmation',
-    'launderRetryForcesAsk', 'nlForcesAsk', 'guardFabricAskRule', 'guardProtectedRead',
+    'launderRetryForcesAsk', 'nlForcesAsk', 'guardFabricAskRule', 'guardProtectedRead', 'parkedWriteReissue',
   ],
   approvalEntry: [
     'scheduleWriteGrantRequired', 'commandAnalysisFailedReason', 'forcePermissionHandler',
@@ -92,18 +92,18 @@ const frozen = {
     'policyForcesConfirmation', 'unresolvedWriteTargetForcesAsk', 'boundaryViolation',
     'readOnlyForcesConfirmation', 'shellDesktopAutomation', 'consequenceForcesClassification',
     'argumentForcesClassification', 'peerOriginForcesConfirmation', 'launderRetryForcesAsk', 'nlForcesAsk',
-    'noShortcut',
+    'noShortcut', 'parkedWriteReissue',
   ],
   classifier: [
     'scheduleWriteGrantRequired', 'forcePermissionHandler', 'actionForcesConfirmation',
-    'guardFabricForcesApproval', 'computerApp', 'nlForcesAsk',
+    'guardFabricForcesApproval', 'computerApp', 'nlForcesAsk', 'parkedWriteReissue',
   ],
   parked: [
     'commandAnalysisFailedReason', 'classifierFailedReason', 'guardFabricForcesApproval',
     'actionForcesConfirmation', 'policyForcesConfirmation', 'unresolvedWriteTargetForcesAsk',
     'boundaryViolation', 'readOnlyForcesConfirmation', 'peerOriginForcesConfirmation',
     'launderRetryForcesAsk', 'nlForcesAsk', 'cuaSensitiveStep', 'deterministicAskReason',
-    'forcePermissionHandler', 'scheduleWriteGrantRequired', 'shouldForceConfirm',
+    'forcePermissionHandler', 'scheduleWriteGrantRequired', 'shouldForceConfirm', 'parkedWriteReissue',
   ],
   preAsk: [
     'commandAnalysisFailedReason', 'classifierFailedReason', 'guardFabricForcesApproval',
@@ -111,18 +111,18 @@ const frozen = {
     'boundaryViolation', 'readOnlyForcesConfirmation', 'peerOriginForcesConfirmation',
     'launderRetryForcesAsk', 'nlForcesAsk', 'cuaSensitiveStep', 'deterministicAskReason',
     'forcePermissionHandler', 'scheduleWriteGrantRequired', 'shouldForceConfirm',
-    'boundaryAskForcesConfirmation',
+    'boundaryAskForcesConfirmation', 'parkedWriteReissue',
   ],
   forceConfirm: [
     'readOnlyForcesConfirmation', 'guardFabricForcesApproval', 'boundaryAskForcesConfirmation',
     'actionForcesConfirmation', 'unresolvedWriteTargetForcesAsk', 'subagentForcesConfirmation',
     'nlForcesAsk',
-    'policyForcesConfirmation',
+    'policyForcesConfirmation', 'parkedWriteReissue',
   ],
   boundaryOnly: [
     'nlForcesAsk', 'subagentForcesConfirmation', 'readOnlyForcesConfirmation', 'guardFabricForcesApproval',
     'actionForcesConfirmation', 'unresolvedWriteTargetForcesAsk', 'peerOriginForcesConfirmation',
-    'policyForcesConfirmation',
+    'policyForcesConfirmation', 'parkedWriteReissue',
   ],
 } satisfies Record<Shortcut, string[]>;
 

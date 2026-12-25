@@ -11,6 +11,7 @@ export class EnvBlockedError extends Error {
     blockerClass: ToolEnvBlockerClass,
     readonly target: string,
     readonly toolCallId: string,
+    readonly permissionCode?: 'not_authorized' | 'awaiting_permission',
   ) {
     super('env_blocked');
     this.name = 'EnvBlockedError';

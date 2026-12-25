@@ -4,19 +4,37 @@ import type { EnvAssistNotice } from '../../../shared/contract/envAssist';
 import { getConfiguredApplicationRunRegistry } from '../../app/applicationRunRegistry';
 import { isQuotaWaitParkableRun } from '../../runtime/quotaWaitParkability';
 import { isAutomationDenialOverridden } from '../../services/infra/devFaultLoader';
-import { automationProbe, calendarAccess } from './probes/passiveProbes';
+import { isDataAccessPending, isDataAccessRefused } from '../../connectors/native/passiveAutomation';
+import { automationProbe, calendarAccess, remindersDataAccess } from './probes/passiveProbes';
 import { createShellPassiveBridge } from './probes/shellPassiveBridge';
-import type { PassiveBridge, ProbeResult } from './probes/types';
+import type { PassiveBridge, ProbeResult, RemindersDataBridge } from './probes/types';
 import { resolveShellBridgeClientFromEnv } from './shellBridge/client';
 
-type NativeTarget = 'calendar' | 'mail' | 'reminders';
+type AutomationTarget = 'mail' | 'reminders';
+type NativeTarget = 'calendar' | AutomationTarget;
 const toolTargets = new Map<string, NativeTarget>([
   ['calendar', 'calendar'], ['calendar_create_event', 'calendar'], ['calendar_update_event', 'calendar'], ['calendar_delete_event', 'calendar'],
-  ['mail', 'mail'], ['mail_draft', 'mail'], ['reminders_create', 'reminders'],
+  ['mail', 'mail'], ['mail_draft', 'mail'], ['mail_send', 'mail'],
+  ['reminders', 'reminders'], ['reminders_create', 'reminders'], ['reminders_update', 'reminders'], ['reminders_delete', 'reminders'],
 ]);
 
 export function nativeToolPermissionTarget(toolName: string): NativeTarget | undefined {
   return toolTargets.get(toolName);
+}
+
+export function isNativeAutomationTarget(target: string | undefined): target is AutomationTarget {
+  return target === 'mail' || target === 'reminders';
+}
+
+export function isNativeAutomationRead(tool: string): boolean {
+  return isNativeAutomationTarget(tool) && nativeToolPermissionTarget(tool) === tool;
+}
+
+export function isNativeAutomationFailure(target: AutomationTarget, code: unknown): code is 'not_authorized' | 'awaiting_permission' {
+  if (code !== 'not_authorized' && code !== 'awaiting_permission') return false;
+  // These answers are recorded only after Automation itself grants access.
+  return target !== 'reminders' || !(isDataAccessPending(AUTOMATION_BUNDLE_IDS.reminders)
+    || isDataAccessRefused(AUTOMATION_BUNDLE_IDS.reminders));
 }
 
 export function nativePermissionPane(notice: EnvAssistNotice): 'calendars' | 'automation' | undefined {
@@ -47,6 +65,20 @@ export function nativeToolPassiveBridge(): PassiveBridge | null {
 export function readNativeAutomation(bridge: PassiveBridge | null, target: keyof typeof AUTOMATION_BUNDLE_IDS): Promise<ProbeResult> {
   if (isAutomationDenialOverridden(target)) return Promise.resolve({ status: 'denied' });
   return automationProbe(bridge, AUTOMATION_BUNDLE_IDS[target])();
+}
+
+/** Only Automation can be requested from the card. Check data separately before declaring a grant. */
+export async function readNativeAutomationReadiness(bridge: (PassiveBridge & Partial<RemindersDataBridge>) | null, target: AutomationTarget): Promise<ProbeResult> {
+  const outcome = await readNativeAutomation(bridge, target);
+  if (outcome.status !== 'granted' || target !== 'reminders') return outcome;
+  const readDataAccess = bridge?.EKAuthorizationStatusForReminders?.bind(bridge);
+  const data = await remindersDataAccess(readDataAccess ? { EKAuthorizationStatusForReminders: readDataAccess } : null);
+  // An undetermined data grant can only be triggered by using Reminders, not by the Automation button.
+  if (data === 'refused' || (data === 'unavailable' && isDataAccessRefused(AUTOMATION_BUNDLE_IDS.reminders))
+    || ((data === 'undecided' || data === 'unavailable') && isDataAccessPending(AUTOMATION_BUNDLE_IDS.reminders))) {
+    return { status: 'unavailable', reason: 'reminders_data_blocked' };
+  }
+  return outcome;
 }
 
 const refusals = new Map<string, Set<string>>();

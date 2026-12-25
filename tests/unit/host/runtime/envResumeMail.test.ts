@@ -8,9 +8,9 @@ import path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 vi.unmock('better-sqlite3');
 import type { Message } from '../../../../src/shared/contract';
-import type { PassiveBridge } from '../../../../src/host/permissions/envAssist/probes/types';
+import type { PassiveBridge, RemindersDataBridge } from '../../../../src/host/permissions/envAssist/probes/types';
 
-const store = vi.hoisted(() => ({ bridge: null as PassiveBridge | null, db: {} as Record<string, unknown>, classifierFails: false }));
+const store = vi.hoisted(() => ({ bridge: null as (PassiveBridge & Partial<RemindersDataBridge>) | null, db: {} as Record<string, unknown>, classifierFails: false, persistNotice: false, remindersData: undefined as 'pending' | 'refused' | undefined }));
 vi.mock('../../../../src/host/tools/toolPermissionClassification', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../../src/host/tools/toolPermissionClassification')>();
   return { ...actual, resolveToolPermissionClassification: async (...args: Parameters<typeof actual.resolveToolPermissionClassification>) => {
@@ -22,8 +22,21 @@ vi.mock('../../../../src/host/services/core/databaseService', () => ({ getDataba
 vi.mock('../../../../src/host/services/infra/sessionManager', () => ({
   getSessionManager: () => ({
     getMessages: async (sessionId: string) => (store.db.getMessages as ((id: string) => Message[]) | undefined)?.(sessionId) ?? [],
-    addMessageToSession: async () => undefined,
+    addMessageToSession: async (id: string, message: Message) => {
+      if (!store.persistNotice) return;
+      const get = store.db.getMessages as (sid: string) => Message[];
+      if (get(id).some((m) => m.id === message.id)) {
+        (store.db.updateMessage as (mid: string, m: Message, sid: string) => void)(message.id, message, id);
+      } else {
+        (store.db.addMessage as (sid: string, m: Message) => void)(id, message);
+      }
+    },
   }),
+}));
+vi.mock('../../../../src/host/connectors/native/passiveAutomation', async (importOriginal) => ({
+  ...await importOriginal<typeof import('../../../../src/host/connectors/native/passiveAutomation')>(),
+  isDataAccessPending: () => store.remindersData === 'pending',
+  isDataAccessRefused: () => store.remindersData === 'refused',
 }));
 const emitted = vi.hoisted(() => [] as Array<{ type: string; data?: unknown }>);
 vi.mock('../../../../src/host/services/agentEngine/agentEngineEventSink', () => ({ emitExternalAgentEvent: (_session: string, event: { type: string; data?: unknown }) => { emitted.push(event); } }));
@@ -31,13 +44,19 @@ vi.mock('../../../../src/host/permissions/envAssist/settingsPane', () => ({ canO
 // Only the bridge handle is faked; with no bridge the real resolver runs so its degrade log is the evidence.
 vi.mock('../../../../src/host/permissions/envAssist/shellBridge/client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('../../../../src/host/permissions/envAssist/shellBridge/client')>();
-  return { ...actual, resolveShellBridgeClientFromEnv: (...args: Parameters<typeof actual.resolveShellBridgeClientFromEnv>) => (store.bridge ? {} as never : actual.resolveShellBridgeClientFromEnv(...args)) };
+  return { ...actual, canRequestEnvGrant: async () => store.bridge !== null, resolveShellBridgeClientFromEnv: (...args: Parameters<typeof actual.resolveShellBridgeClientFromEnv>) => (store.bridge ? {} as never : actual.resolveShellBridgeClientFromEnv(...args)) };
 });
-vi.mock('../../../../src/host/permissions/envAssist/probes/shellPassiveBridge', () => ({ createShellPassiveBridge: () => store.bridge }));
-const warn = vi.hoisted(() => vi.fn());
+vi.mock('../../../../src/host/permissions/envAssist/probes/shellPassiveBridge', () => ({
+  createShellPassiveBridge: () => store.bridge && {
+    ...store.bridge,
+    AEDeterminePermissionToAutomateTarget: (id: string, ask: false) => store.bridge!.AEDeterminePermissionToAutomateTarget(id, ask),
+    EKAuthorizationStatusForReminders: () => store.bridge?.EKAuthorizationStatusForReminders?.() ?? Promise.resolve(-1),
+  },
+}));
+const { info, warn } = vi.hoisted(() => ({ info: vi.fn(), warn: vi.fn() }));
 vi.mock('../../../../src/host/services/infra/logger', async (importOriginal) => ({
   ...await importOriginal<typeof import('../../../../src/host/services/infra/logger')>(),
-  createLogger: () => ({ debug: vi.fn(), info: vi.fn(), error: vi.fn(), warn }),
+  createLogger: () => ({ debug: vi.fn(), info, error: vi.fn(), warn }),
 }));
 
 import { harness, databasePorts, MAIL_DRAFT_ARGS } from './envResumeHarness';
@@ -61,7 +80,8 @@ let workspace = '';
 afterEach(() => {
   const cards = fixture?.approvalCardDetails();
   fixture?.close(); fixture = undefined; registerEnvResumeContinuer(null); vi.useRealTimers(); vi.restoreAllMocks();
-  warn.mockClear(); store.classifierFails = false; store.bridge = null; asked.length = 0; emitted.length = 0;
+  warn.mockClear(); info.mockClear(); store.classifierFails = false; store.persistNotice = false; store.remindersData = undefined;
+  store.bridge = null; asked.length = 0; emitted.length = 0;
   if (workspace) rmSync(workspace, { recursive: true, force: true });
   for (const card of cards ?? []) expect(card).not.toHaveProperty('approvedBeforeRestart');
 });
@@ -253,6 +273,144 @@ describe('① probe factory and bridge-less web build', () => {
       await settled(f);
       expect(f.mailSaved().saved).toBe(1);
     } finally { Object.assign(process.env, saved); }
+  });
+});
+
+const automationTools = ['mail', 'mail_draft', 'mail_send', 'reminders', 'reminders_create', 'reminders_update', 'reminders_delete'];
+
+async function automationFixture(tool: string, code: string, blockLookup = false) {
+  vi.useFakeTimers();
+  workspace = realpathSync(mkdtempSync(path.join(tmpdir(), 'env-resume-automation-')));
+  fixture = await harness(workspace, ':memory:', false, false, false, undefined, undefined, {
+    automation: { tool, code, blockLookup, write: tool !== 'mail' && tool !== 'reminders' },
+  });
+  store.db = databasePorts.current;
+  store.persistNotice = true;
+  fixture.wireFactory(envResumeProbeFactory);
+  return fixture;
+}
+
+function permissionCards(f: NonNullable<typeof fixture>) {
+  return f.messages().flatMap((m) => m.metadata?.envAssist ? [m.metadata.envAssist] : []);
+}
+
+async function grantAutomation(f: NonNullable<typeof fixture>) {
+  store.bridge = { ...mailBridge(0), EKAuthorizationStatusForReminders: async () => 3 };
+  f.green();
+  await vi.advanceTimersByTimeAsync(ENV_RESUME_POLL_INTERVAL_MS);
+  await settled(f);
+}
+
+describe('Mail and Reminders Automation: production resolver and continuation', () => {
+  for (const code of ['not_authorized', 'awaiting_permission']) {
+    it.each(automationTools)('parks %s on ' + code, async (tool) => {
+      store.bridge = mailBridge(code === 'not_authorized' ? -1743 : -1744);
+      const f = await automationFixture(tool, code);
+      await f.park();
+      const target = tool.startsWith('mail') ? 'mail' : 'reminders';
+      expect((await f.repository.get('env-run'))?.envBlocked).toMatchObject({ class: 'perm_automation', target, toolCallId: 'env-call' });
+      expect(permissionCards(f)).toEqual([expect.objectContaining({ target: { id: target, labelKey: `env.target.${target}` }, parkedToolCallId: 'env-call' })]);
+      expect(permissionCards(f)[0].sentenceKey).toBe(`env.sentence.${target}${code === 'not_authorized' ? 'Denied' : ''}`);
+      expect(toolTexts(f)).toHaveLength(0);
+    });
+  }
+
+  it.each(['mail', 'reminders'])('replays %s once and publishes the stored result without a second approval', async (tool) => {
+    store.bridge = mailBridge(-1744);
+    const f = await automationFixture(tool, 'awaiting_permission');
+    await f.park();
+    await grantAutomation(f);
+    expect(f.counts()).toMatchObject({ resumes: 1, seenCalls: ['env-call', 'env-call'] });
+    expect(info).toHaveBeenCalledWith('Environment auto-continue armed', expect.objectContaining({ target: tool }));
+    expect(info).toHaveBeenCalledWith('Environment auto-continue continuing', expect.objectContaining({ target: tool }));
+    expect(f.approvalCards()).toEqual([tool]);
+    expect(toolTexts(f)).toEqual([expect.objectContaining({ toolCallId: 'env-call', success: true })]);
+    const receipt = f.messages().find((m) => m.id.includes(':replayed-tool-result:'));
+    expect(emitted).toContainEqual({ type: 'message', data: expect.objectContaining({ id: receipt?.id, toolResults: receipt?.toolResults }) });
+    expect(permissionCards(f)).toEqual([expect.objectContaining({ phase: 'resolved' })]);
+  });
+
+  it.each(['mail_send', 'reminders_create', 'reminders_update', 'reminders_delete'])('%s asks again after grant and is never replayed', async (tool) => {
+    store.bridge = mailBridge(-1744);
+    const f = await automationFixture(tool, 'awaiting_permission');
+    await f.park();
+    await grantAutomation(f);
+    expect(f.approvalCards()).toEqual([tool, tool]);
+    expect(f.approvalCardDetails().at(-1)).toMatchObject({ forceConfirm: true });
+    expect(f.counts()).toMatchObject({ resumes: 1, seenCalls: ['env-call', 'env-call-2'] });
+    expect(toolTexts(f)).toMatchObject([
+      { toolCallId: 'env-call', success: false, error: expect.stringContaining('call this tool again once with the same arguments') },
+      { toolCallId: 'env-call-2', success: true },
+    ]);
+  });
+
+  it.each(['awaiting_permission', 'not_authorized'])('parks before confirmation when the delete preview lookup gives %s', async (code) => {
+    store.bridge = mailBridge(code === 'not_authorized' ? -1743 : -1744);
+    const f = await automationFixture('reminders_delete', code, true);
+    await f.park();
+    expect(f.approvalCards()).toEqual([]);
+    expect(f.counts().seenCalls).toEqual([]);
+    await grantAutomation(f);
+    expect(f.approvalCards()).toEqual(['reminders_delete']);
+    expect(f.counts().seenCalls).toEqual(['env-call-2']);
+    expect(toolTexts(f).find((r) => r.toolCallId === 'env-call')?.error).toContain('not run:');
+  });
+
+  it.each(['mail', 'reminders'])('settles an expired %s read as not run and asks again through the normal path', async (tool) => {
+    store.bridge = mailBridge(-1744);
+    const f = await automationFixture(tool, 'awaiting_permission');
+    await f.park();
+    await vi.advanceTimersByTimeAsync(PARKED_CALL_APPROVAL_TTL_MS + 1);
+    store.bridge = { ...mailBridge(0), EKAuthorizationStatusForReminders: async () => 3 };
+    f.green();
+    f.reissue.args = { action: tool === 'mail' ? 'list_messages' : 'list_reminders', limit: 3 };
+    await f.continueRun();
+    await settled(f);
+    expect(f.approvalCards()).toEqual([tool, tool]);
+    expect(f.counts().seenCalls).toEqual(['env-call', 'env-call-2']);
+    expect(toolTexts(f)[0]?.error).toContain('not run: this read still needs confirmation');
+  });
+
+  it('a late TCC refusal settles the parked call and card exactly once, without dispatching the write', async () => {
+    store.bridge = mailBridge(-1744);
+    const f = await automationFixture('reminders_update', 'awaiting_permission');
+    await f.park();
+    await vi.advanceTimersByTimeAsync(ENV_RESUME_POLL_INTERVAL_MS);
+    expect(f.counts().resumes).toBe(0);
+    store.bridge = mailBridge(-1743);
+    await vi.advanceTimersByTimeAsync(ENV_RESUME_POLL_INTERVAL_MS * 2);
+    await settled(f);
+    expect(f.counts()).toMatchObject({ resumes: 1, seenCalls: ['env-call'] });
+    expect(toolTexts(f)).toEqual([expect.objectContaining({ success: false, error: expect.stringContaining('tell the user which part was skipped') })]);
+    expect(permissionCards(f)).toEqual([expect.objectContaining({ sentenceKey: 'env.sentence.remindersDenied', resume: { mode: 'manual' } })]);
+    expect(permissionCards(f)[0]).not.toHaveProperty('parkedToolCallId');
+  });
+
+  it('a non-durable run receives the ordinary pending failure and no parked card', async () => {
+    const f = await automationFixture('mail', 'awaiting_permission');
+    const { results, emitted, ctx } = await f.runUnparkable();
+    expect(ctx.control.isCancelled).toBe(false);
+    expect(results).toEqual([expect.objectContaining({ success: false, metadata: expect.objectContaining({ code: 'awaiting_permission' }) })]);
+    expect(emitted.find((e) => e.type === 'env_assist_notice')?.data).not.toHaveProperty('parkedToolCallId');
+  });
+
+  it('an ordinary write timeout does not park or show an Automation card', async () => {
+    const f = await automationFixture('mail_send', 'timeout');
+    const { ctx, results, emitted } = await f.park(undefined, false);
+    expect(ctx.control.isCancelled).toBe(false);
+    expect(results).toEqual([expect.objectContaining({ success: false, metadata: expect.objectContaining({ code: 'timeout' }) })]);
+    expect(emitted.some((e) => e.type === 'env_assist_notice')).toBe(false);
+  });
+
+  it.each(['pending', 'refused'] as const)('Reminders data %s neither parks nor shows an Automation card', async (data) => {
+    store.remindersData = data;
+    store.bridge = { ...mailBridge(0), EKAuthorizationStatusForReminders: async () => data === 'pending' ? 0 : 2 };
+    const f = await automationFixture('reminders_update', data === 'pending' ? 'awaiting_permission' : 'not_authorized');
+    const { ctx, results, emitted } = await f.park(undefined, false);
+    expect(ctx.control.isCancelled).toBe(false);
+    expect(emitted.some((e) => e.type === 'env_assist_notice')).toBe(false);
+    if (data === 'refused') expect(results[0]?.userMessage).toMatch(/隐私与安全性 > 提醒事项|Privacy & Security > Reminders/);
+    expect(await envResumeProbeFactory({ class: 'perm_automation', target: 'reminders', toolCallId: 'env-call' })()).toBe('red');
   });
 });
 

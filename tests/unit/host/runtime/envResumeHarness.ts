@@ -12,6 +12,7 @@ import { DurableRunKernel } from '../../../../src/host/runtime/durableRunKernel'
 import { createApplicationNativeRecoveryPorts } from '../../../../src/host/app/nativeRecoveryHost';
 import { continueParkedDurableRun } from '../../../../src/host/app/durableRunContinuation';
 import { finalizeOrParkDurableRun } from '../../../../src/host/agent/orchestrator/durableRunTerminal';
+import { AwaitingAutomationPermission } from '../../../../src/host/connectors/native/appleScriptFailure';
 import { EnvBlockedError } from '../../../../src/host/permissions/envAssist/EnvBlockedError';
 import { getProtocolRegistry } from '../../../../src/host/tools/protocolRegistry';
 import { getToolDefinitionWithCloudMeta } from '../../../../src/host/tools/dispatch/toolDefinitions';
@@ -45,6 +46,7 @@ export interface CuaHarnessOptions {
 
 /** Kill-timing options. The 1339ms first chunk is the measured cold model delay, owned by the kill test. */
 export interface EnvResumeHarnessOptions {
+  automation?: { tool: string; code: string; write: boolean; blockLookup?: boolean };
   leaseDurationMs?: number;
   modelFirstChunkMs?: number;
   killAfterModelStartMs?: number;
@@ -77,18 +79,23 @@ export async function harness(
   registry.configureDurableKernel(kernel);
   const sessionId = 'env-session', runId = 'env-run', sourceId = 'env-source', toolCallId = 'env-call';
   // calendar: the real tool name, failing the way the native connector does (not_authorized), so the resolver decides to park.
-  const name = cua ? cua.toolName : mail ? 'mail_draft' : calendar ? 'calendar' : sideEffect ? 'env_fixture_write' : 'env_fixture_read';
+  const automation = options?.automation;
+  const name = automation ? automation.tool : cua ? cua.toolName : mail ? 'mail_draft' : calendar ? 'calendar' : sideEffect ? 'env_fixture_write' : 'env_fixture_read';
   const protocol = getProtocolRegistry();
   let blocked = true, executions = 0, resumes = 0;
   const seenCalls: string[] = [], seenRuns: string[] = [];
-  const callArgs: Record<string, unknown> = cua ? (cua.args ?? {}) : mail ? MAIL_DRAFT_ARGS : {};
+  const callArgs: Record<string, unknown> = automation
+    ? (automation.write ? name.startsWith('mail') ? MAIL_DRAFT_ARGS : { title: 'Fixture', list: 'Fixture', reminder_id: '1', completed: true }
+      : { action: name === 'mail' ? 'list_messages' : 'list_reminders' })
+    : cua ? (cua.args ?? {}) : mail ? MAIL_DRAFT_ARGS : {};
   const resumedEvents: AgentEvent[] = [];
   const resumedResults: Array<{ toolCallId: string; success: boolean; output?: string; error?: string }> = [];
   /** mail only: how the resumed model turn re-issues the draft (default: identical arguments, same run, once). */
   const reissue: { args?: Record<string, unknown>; runId?: string; twice?: boolean; tool?: string; force?: boolean; preapproveInitial?: boolean;
     /** The run is the user's own foreground turn; after the refusal the model tries once more through the engine, then replies. */
     declinedByUser?: boolean } = {};
-  const schema: ToolSchema = { name, description: 'Environment recovery fixture', inputSchema: { type: 'object', properties: {} }, outputSchema: { type: 'string' }, category: 'network', permissionLevel: sideEffect ? 'write' : 'read', readOnly: !sideEffect, requiresPermission: false };
+  const write = automation?.write ?? sideEffect;
+  const schema: ToolSchema = { name, description: 'Environment recovery fixture', inputSchema: { type: 'object', properties: {} }, outputSchema: { type: 'string' }, category: automation ? 'mcp' : 'network', permissionLevel: write ? 'write' : 'read', readOnly: !write, requiresPermission: !!automation && write };
   const mailConnector = {
     id: 'mail', label: 'Mail', capabilities: ['draft_message'], getStatus: async () => ({ connected: true, capabilities: [] }),
     execute: async (_action: string, payload: Record<string, unknown>) => {
@@ -98,7 +105,7 @@ export async function harness(
       return { data: { subject: payload.subject, to: payload.to, cc: [], bcc: [], attachments: [], saved: true } };
     },
   };
-  const approvalCardDetails: Array<{ tool: string; approvedBeforeRestart?: unknown }> = [];
+  const approvalCardDetails: Array<{ tool: string; approvedBeforeRestart?: unknown; forceConfirm?: boolean }> = [];
   const mailAttempts: string[] = []; let saved = 0;
   const hangAfterCheckpoint = async () => {
     const latest = await repository.getLatest(runId);
@@ -120,13 +127,28 @@ export async function harness(
   const registeredMailSend = mail && !protocol.has('mail_send');
   if (registeredMailSend) protocol.register(mailSendSchema, async () => (await import('../../../../src/host/tools/modules/connectors/mailSend')).mailSendModule);
   if (mail) getConnectorRegistry().register(mailConnector);
-  else if (!cua) protocol.register(schema, async () => ({ schema, createHandler: () => ({ schema, execute: async (_args, context) => {
+  else if (!cua) protocol.register(schema, async () => ({ schema, createHandler: () => ({ schema, execute: async (args, context, canUseTool) => {
+    if (automation) {
+      const permit = await canUseTool(name, args);
+      if (!permit.allow) return { ok: false, error: 'Approval required', code: 'PERMISSION_DENIED' };
+    }
     executions++; seenCalls.push(context.currentToolCallId!); seenRuns.push(context.runId!);
     if (blocked && calendar) return { ok: false, error: 'Calendar not authorized', code: 'not_authorized' };
+    if (blocked && automation) return { ok: false, error: 'Fixture connector result', code: automation.code };
     if (blocked) throw new EnvBlockedError('perm_automation', 'mail', context.currentToolCallId!);
     if (calendar && options?.calendarExecute) return await options.calendarExecute();
     return { ok: true, output: 'green tool result' };
   } }) }));
+  if (automation && (name === 'reminders_update' || name === 'reminders_delete')) getConnectorRegistry().register({
+    id: 'reminders', label: 'Fixture', capabilities: ['get_reminder'], getStatus: async () => ({ connected: true, capabilities: [] }),
+    execute: async () => {
+      if (blocked && automation.blockLookup) {
+        if (automation.code === 'awaiting_permission') throw new AwaitingAutomationPermission();
+        throw Object.assign(new Error('Command failed: lookup'), { stderr: 'Not authorized to send Apple events (-1743)' });
+      }
+      return { data: { title: 'Fixture' } };
+    },
+  });
   setToolLedgerSink({
     appendToolExecutionBegin: (input) => events.appendBegin(input),
     appendToolExecutionComplete: (input) => events.appendComplete(input),
@@ -157,7 +179,8 @@ export async function harness(
         sessions.updateSession(sessionId, { status: 'idle' });
         return;
       }
-      if (mail) {
+      if (mail || (automation && !history.some((m) => m.toolResults?.some((r) => r.toolCallId === toolCallId
+        && (r.success || r.error?.includes('user declined')))))) {
         // The model's next turn: it reads the recorded "not run" result and issues mail_draft again, once, through the production executor.
         if (options?.modelFirstChunkMs !== undefined) {
           const firstChunkMs = options.modelFirstChunkMs;
@@ -211,14 +234,16 @@ export async function harness(
   databasePorts.current = {
     getSession: (id: string) => sessions.getSession(id),
     getMessages: () => messages(),
+    updateMessage: (id: string, message: Message, session: string) => sessions.updateMessage(id, message, session),
     getToolExecutionsBySession: (id: string) => events.getBySession(id),
     addMessage: (id: string, message: Message) => sessions.addMessage(id, message),
     appendToolExecutionComplete: (input: Parameters<typeof events.appendComplete>[0]) => events.appendComplete(input),
   };
   const executor = (forcePermissionHandler = false) => {
-    const instance = new ToolExecutor({ workingDirectory: workspace, forcePermissionHandler, requestPermission: mail ? async (request) => {
+    const instance = new ToolExecutor({ workingDirectory: workspace, forcePermissionHandler, requestPermission: mail || automation ? async (request) => {
       const { approvedBeforeRestart } = request.details;
-      approvalCardDetails.push({ tool: request.tool, ...(approvedBeforeRestart !== undefined ? { approvedBeforeRestart } : {}) });
+      approvalCardDetails.push({ tool: request.tool, ...(approvedBeforeRestart !== undefined ? { approvedBeforeRestart } : {}),
+        ...(automation ? { forceConfirm: request.forceConfirm === true } : {}) });
       return { approved: true, approvalSource: 'user' as const };
     } : async () => false });
     instance.setAuditEnabled(false); return instance;
@@ -245,7 +270,7 @@ export async function harness(
     sessionId, runRegistry: registry, taskManager: tasks, getMessages: async () => messages(),
     ...(extra?.expectedRunId ? { expectedRunId: extra.expectedRunId } : {}),
     ...(extra?.autoRecovery ? { autoRecovery: extra.autoRecovery } : {}),
-    envRecoveryPorts: extra?.ports ?? ports,
+    envRecoveryPorts: extra?.ports ?? (automation ? undefined : ports),
   });
   return { db, registry, repository, sessions, messages, tasks, ports, continueRun, kernel, reissue,
     counts: () => ({ executions, resumes, seenCalls, seenRuns }),
@@ -286,7 +311,7 @@ export async function harness(
         if (parentHandle) registry.unregister('env-parent-run', parentHandle);
       }
     },
-    park: async (siblingToolCallId?: string) => {
+    park: async (siblingToolCallId?: string, expectPark = true) => {
       const toolCalls = [toolCallId, ...(siblingToolCallId ? [siblingToolCallId] : [])]
         .map((id) => ({ id, name, arguments: callArgs }));
       sessions.createSessionWithId(sessionId, { title: 'Environment fixture', modelConfig: { provider: 'openai', model: 'fixture' }, workingDirectory: workspace });
@@ -298,18 +323,22 @@ export async function harness(
       if (reissue.preapproveInitial) ctx.control.preApprovedTools.add('mail_draft');
       if (reissue.declinedByUser) Object.assign(ctx, { foregroundToolFace: true });
       const emitted: AgentEvent[] = []; Object.assign(ctx, { onEvent: (event: AgentEvent) => { emitted.push(event); } });
-      await engine.executeToolsWithHooks(toolCalls);
+      const results = await engine.executeToolsWithHooks(toolCalls);
+      if (!expectPark) {
+        await finalizeOrParkDurableRun({ registry, runId, handle, sessionId, completed: !ctx.control.isCancelled, cancelled: ctx.control.isCancelled });
+        return { ctx, emitted, results };
+      }
       if (!ctx.control.isCancelled) throw new Error(`Engine did not cancel: ${JSON.stringify(emitted)}`);
       await finalizeOrParkDurableRun({ registry, runId, handle, sessionId, completed: false, cancelled: ctx.control.isCancelled });
       out('PARK_ENVELOPE', db.prepare('SELECT envelope_json FROM durable_runs').all());
       out('PARK_EVENT', db.prepare("SELECT event_type,event_json FROM durable_run_events WHERE event_type='run_interrupted'").all());
-      return { ctx, emitted };
+      return { ctx, emitted, results };
     },
     dump: () => {
       out('MESSAGES', db.prepare('SELECT id,role,content,tool_calls,tool_results FROM messages ORDER BY timestamp').all());
       out('TOOL_EVENTS', db.prepare('SELECT * FROM tool_execution_events').all());
       out('COUNTS', { executions, resumes, seenCalls, seenRuns });
     },
-    close: () => { clearParkedCallApprovals(runId); clearHelperBlockerParks(runId); registry.clear(); db.close(); if (mail) getConnectorRegistry().unregister('mail'); if (registeredMailSend) protocol.unregister('mail_send'); if (!cua && (!mail || registeredMailDraft)) protocol.unregister(name); },
+    close: () => { clearParkedCallApprovals(runId); clearHelperBlockerParks(runId); registry.clear(); db.close(); if (mail) getConnectorRegistry().unregister('mail'); if (automation && (name === 'reminders_update' || name === 'reminders_delete')) getConnectorRegistry().unregister('reminders'); if (registeredMailSend) protocol.unregister('mail_send'); if (!cua && (!mail || registeredMailDraft)) protocol.unregister(name); },
   };
 }

@@ -463,7 +463,7 @@ export class RunRegistry implements AgentTeamDurableParentHost {
     sourceMessageId: string;
     toolName: string;
     logicalOperationId: string;
-    providerOperationId: string;
+    providerOperationId?: string;
     sideEffect: boolean;
     status: PendingOperation['status'];
     resultRef?: string;

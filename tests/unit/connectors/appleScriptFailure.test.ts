@@ -52,6 +52,11 @@ describe('describeAppleScriptFailure', () => {
     }
   });
 
+  it('never treats an ordinary timeout as denied even if the failed command echoes permission wording', () => {
+    const timeout = Object.assign(new Error('Command failed: request text contained -1743'), { killed: true, stderr: '' });
+    expect(describeAppleScriptFailure('Mail', timeout).code).toBe('timeout');
+  });
+
   it('treats ETIMEDOUT code as timeout', () => {
     expect(describeAppleScriptFailure('Mail', Object.assign(new Error('x'), { code: 'ETIMEDOUT' })).code).toBe('timeout');
   });
