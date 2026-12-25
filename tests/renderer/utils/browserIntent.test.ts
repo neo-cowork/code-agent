@@ -123,3 +123,11 @@ it.each([
 ])('still keeps a delegated browser task off the task panel: %s', (prompt) => {
   expect(revealsTaskPanel(prompt)).toBe(false);
 });
+
+it.each([
+  '把这些标签页整理成一份清单，放后台去做',
+  '后台把这几个链接的内容汇总成一份总结，做完叫我',
+  'Summarize these tabs into a report in the background',
+])('tabs and links only exist in a browser, so the hand-off is browser work: %s', (prompt) => {
+  expect(browserIntent(prompt)).toBe('inline');
+});

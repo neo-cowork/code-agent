@@ -13,6 +13,7 @@ vi.mock('../../../../src/host/services/infra/logger', () => {
 });
 
 import { runDeliverableDiskCheckGate } from '../../../../src/host/agent/runtime/deliverableDiskCheck';
+import type { RequestedOutputs } from '../../../../src/host/task/requestedOutputSlots';
 import type { Message } from '../../../../src/shared/contract';
 
 const PAGES = ['页面1-销售周报.html', '页面2-产品周报.html', '页面3-客服周报.html'];
@@ -114,7 +115,7 @@ afterEach(() => {
 });
 
 /** 输入页早于本轮；written 是本轮由 Write 成功写出的文件。 */
-async function gate(instruction: string, inputs: readonly string[], written: readonly string[]) {
+async function gate(instruction: string, inputs: readonly string[], written: readonly string[], requestedOutputs?: RequestedOutputs) {
   const turnStartedAt = Date.now() - 60_000;
   const old = new Date(turnStartedAt - 3_600_000);
   for (const name of inputs) {
@@ -138,7 +139,7 @@ async function gate(instruction: string, inputs: readonly string[], written: rea
     },
   ];
   const finalText = '周报写好了，内容覆盖销售、产品、客服三个板块。';
-  const result = await runDeliverableDiskCheckGate({ workingDirectory: workspace, messages, finalText, repairsUsed: 1 });
+  const result = await runDeliverableDiskCheckGate({ workingDirectory: workspace, messages, requestedOutputs, finalText, repairsUsed: 1 });
   return {
     missing: result.missing.map((item) => item.claim.claimed),
     reply: result.action === 'pass' ? result.content : undefined,
@@ -463,6 +464,68 @@ describe('what the run wrote decides before the wording does', () => {
     const result = await gate(instruction, ['a.html', 'b.html'], ['说明.md']);
 
     expect(result.missing).toEqual(['a.html', 'b.html']);
+  });
+});
+
+describe('findings of the third-round pre-review', () => {
+  const twoPages = '目录下有两个页面：\n- a.html\n- b.html\n\n';
+  // 末句只为让收尾门认出这轮要过文件核对，不含文件名，不影响清单怎么判。
+  const closing = '\n完成后确认文件已保存。';
+
+  it('an output whose name merely ends like a listed page does not hide that the page was edited', async () => {
+    const result = await gate(`${twoPages}读取两个页面并修好排版，汇总后保存为 new-a.html。${closing}`, ['b.html'], ['a.html', 'new-a.html']);
+
+    expect(result.missing).toEqual(['b.html']);
+  });
+
+  it.each([
+    ['销售周报.md', '周报.md'],
+    ['monthly-report.md', 'report.md'],
+  ])('the requested %s is not accounted for by a file called %s', async (requested, written) => {
+    const result = await gate(`${twoPages}把两个页面的内容汇总，保存为 ${requested}。${closing}`, ['a.html', 'b.html'], [written]);
+
+    expect(result.missing).toEqual(['a.html', 'b.html']);
+  });
+
+  it.each([
+    ['保存为销售周报.md', '销售周报.md'],
+    ['保存到 out-周报.md', 'out-周报.md'],
+    ['保存为周报.md，写完重新读一遍周报.md', '周报.md'],
+    ['存成一份周报.md', '周报.md'],
+  ])('an output name glued to the words before it is still recognised: %s', async (ask, written) => {
+    const result = await gate(`${twoPages}把两个页面的内容汇总，${ask}。${closing}`, ['a.html', 'b.html'], [written]);
+
+    expect(result.missing).toEqual([]);
+    expect(result.reply).toBe(result.finalText);
+  });
+
+  it.each([
+    '把这两个页面的内容汇总成 说明.md。不要忘记把两个页面改成深色。',
+    '把两个页面的内容汇总成 说明.md。不能不更新这两个页面。',
+    '把两个页面的内容汇总成 说明.md。不要漏掉两个页面的深色改造。',
+    "Save a summary of both pages as 说明.md. Don't forget to update both pages.",
+    'Save a summary of both pages as 说明.md. Never skip updating both pages.',
+  ])('a double negative is a request, not a protection: %s', async (ask) => {
+    const result = await gate(`${twoPages}${ask}${closing}`, ['a.html', 'b.html'], ['说明.md']);
+
+    expect(result.missing).toEqual(['a.html', 'b.html']);
+  });
+
+  it.each([
+    '把两个页面的内容汇总成 说明.md。不要遗漏每个页面的要点，不要不小心改动原页面。',
+    '把两个页面的内容汇总成 说明.md。不要遗漏或改动两个页面里的任何数字。',
+    "Save a summary of both pages as 说明.md. Don't miss any number and do not modify the pages.",
+  ])('a reminder to leave nothing out still reads as protection: %s', async (ask) => {
+    const result = await gate(`${twoPages}${ask}${closing}`, ['a.html', 'b.html'], ['说明.md']);
+
+    expect(result.missing).toEqual([]);
+  });
+
+  it('a page declared as an output in the hand-off contract stays owed whatever the wording says', async () => {
+    const contract: RequestedOutputs = { outputs: [{ format: 'html', file: 'b.html' }, { format: 'markdown', file: 'report.md' }], inputs: [] };
+    const result = await gate(`${twoPages}读取这两个页面，汇总后保存为 report.md。${closing}`, ['a.html', 'b.html'], ['report.md'], contract);
+
+    expect(result.missing).toEqual(['b.html']);
   });
 });
 

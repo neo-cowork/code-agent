@@ -9,7 +9,12 @@ const SENTENCE_SPLIT_RE = /[。！？；!?;\n]+|\.\s/u;
 /** 一句里换了一件事说：逗号，或「并」「然后」「……后」。 */
 const CLAUSE_SPLIT_RE = /[，,]|(?<!合)(?=并(?!列|排))|(?=同时|然后|顺便|\bthen\b)|(?<=[^最然以之今]后)(?![台续面端来期果])|(?=\band\s+(?:save|write|create|store|put|make|give|list|describe|record|explain|document|summar\w*|merge)\b)/iu;
 // 「不要覆盖原页面」「不得新增数字」是保护说明，不是改动要求。同一句里转折出来的要求不归它管。
-const NEGATED_RE = /(?:不要|不得|请勿|切勿|勿|无需|不用|不必|禁止|不能|不可|不许|不做|不进行|绝不|\bdon'?t\b|\bdo\s+not\b|\bnever\b|\bwithout\b)(?:(?!但|而|不过|却|请|然后|并|\b(?:but|instead|then|please|just|only)\b)[^，,。；;！？!?\n（）()])*/giu;
+const NEGATOR = String.raw`(?:不要|不得|请勿|切勿|勿|无需|不用|不必|禁止|不能|不可|不许|不做|不进行|绝不|\bdon'?t\b|\bdo\s+not\b|\bnever\b|\bwithout\b)`;
+const NEGATED_RE = new RegExp(String.raw`${NEGATOR}((?:(?!但|而|不过|却|请|然后|并|\b(?:but|instead|then|please|just|only)\b|${NEGATOR})[^，,。；;！？!?\n（）()])*)`, 'giu');
+/** 「不要忘记改」「不能不改」「don't forget to」是要求；「不要漏掉……」「never skip」后面跟着改动才是。 */
+const DEMAND_AFTER_NEGATION_RE = /^\s*(?:忘|不(?!小心|经意)|(?:forget|fail|neglect)\b)/iu;
+const LEFT_OUT_RE = /^\s*(?:遗漏|漏|落下|(?:skip|miss|omit)\b)/iu;
+const CHANGING_RE = /\b(?:updat|modify|chang|edit|rewrit|redo|restyl|redesign|add|remov|delet|replac|fix|convert|translat|insert|append)ing\b/iu;
 const QUOTED_RE = /「[^」\n]*」|『[^』\n]*』|“[^”\n]*”/gu;
 // 「输出要求」「生成格式」是小节名。
 const PRODUCE_RE = /(?:生成|制作|创建|新建|输出|导出|保存|另存|存[为成]|命名为|产出|交付|写(?=出|入|进|到|成|作|好|一|份|下|以|这|两|三|[：:])|文件名|目标文件|(?<!已)(?:下载|抓取)(?!的)|(?<=\s)-o(?=\s)|--output|\b(?:create|generate|produce|make|build|write|save|export|output|deliver|download|fetch)\b)(?!要求|结构|格式|说明|建议|规范)/iu;
@@ -70,6 +75,12 @@ const LOOK_BACK_CHARS = 400;
 
 const escapeRegExp = (value: string) => value.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
+/** 去掉保护说明；双重否定去掉的只是否定词，后面的要求留下。「不要遗漏或改动数字」里两样都不许做，不算要求。 */
+const withoutProtections = (text: string) => text.replace(NEGATED_RE, (_all, rest: string) => {
+  const [leftOut] = LEFT_OUT_RE.test(rest) ? rest.split(/或|、|\bor\b/iu) : [''];
+  return DEMAND_AFTER_NEGATION_RE.test(rest) || CHANGE_RE.test(leftOut) || CHANGING_RE.test(leftOut) ? rest : ' ';
+});
+
 const withoutNames = (text: string) => text.replace(FILE_NAME_RE, ' ');
 
 /** 并列文件名之间、括号里头的逗号不是换了一件事说。 */
@@ -77,6 +88,13 @@ const splitClauses = (sentence: string) => sentence
   .replace(/（[^）]*）?|\([^)]*\)?/gu, (note) => note.replace(/[，,]/gu, ' '))
   .replace(new RegExp(String.raw`(${FILE_NAME_RE.source})\s*[，,]\s*(?=(?:and\s+|和)?${FILE_NAME_RE.source})`, 'giu'), '$1、')
   .split(CLAUSE_SPLIT_RE);
+
+/** 名字前面紧挨着这些字才算从这里开始：「保存为周报.md」点的是 周报.md，「销售周报.md」「new-a.html」点的不是。 */
+const NAME_STARTS_AFTER_RE = /(?:^|[\\/]|[成为到入进出在是叫名取读看遍下从由把将和与及对按以给开据于考照用写做份个件])$/u;
+const namesExactly = (token: string, file: string) => {
+  const [whole, name] = [token.normalize('NFC'), basename(file).normalize('NFC')];
+  return whole.endsWith(name) && NAME_STARTS_AFTER_RE.test(whole.slice(0, whole.length - name.length));
+};
 
 type ClauseUse = 'reads' | 'touches' | 'elsewhere';
 
@@ -145,7 +163,7 @@ export function findReadOnlyListedInputs(input: {
   const none = new Set<string>();
   const existing = input.missing.filter(input.isUntouchedExistingFile);
   if (existing.length === 0 || input.produced.length === 0 || UNBROKEN_RUN_RE.test(input.request)) return none;
-  const lines = input.request.replace(NEGATED_RE, ' ').replace(QUOTED_RE, (quoted) => (quoted.match(FILE_NAME_RE) ? quoted : ' ')).split('\n');
+  const lines = withoutProtections(input.request).replace(QUOTED_RE, (quoted) => (quoted.match(FILE_NAME_RE) ? quoted : ' ')).split('\n');
   const filled = lines.filter((line) => line.trim());
   const endsWithName = (token: string, name: string) => token.normalize('NFC').endsWith(basename(name).normalize('NFC'));
   const isListed = (token: string) => existing.some((name) => endsWithName(token, name));
@@ -169,12 +187,12 @@ export function findReadOnlyListedInputs(input: {
   // 「销售周报.html」不算点到了新写的「周报.html」：解析器认得全名的只按全名比，认不得的（如 .md）才看词尾。
   const parsed = input.requestFiles.map((name) => name.normalize('NFC'));
   const namesFile = (token: string, file: string) => (parsed.some((name) => token.normalize('NFC').endsWith(name))
-    ? parsed.some((name) => token.normalize('NFC').endsWith(name) && `/${file}`.endsWith(`/${name}`))
+    ? parsed.some((name) => token.normalize('NFC').endsWith(name) && `/${file.replace(/\\/g, '/')}`.endsWith(`/${name}`))
     : endsWithName(token, file));
   const isEditedPage = (file: string) => (input.request.match(FILE_NAME_RE) ?? []).some((token) => namesFile(token, file))
-    && !outputs.some((token) => endsWithName(token, file));
+    && !outputs.some((token) => namesExactly(token, file));
   if (input.produced.some(isEditedPage)) return none;
   const accounted = [...input.produced, ...input.missing.filter((name) => !inputs.has(name))];
-  if (separate.length === 0 || !separate.every((output) => accounted.some((name) => endsWithName(output, name)))) return none;
+  if (separate.length === 0 || !separate.every((output) => accounted.some((name) => namesExactly(output, name)))) return none;
   return inputs;
 }

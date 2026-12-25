@@ -414,6 +414,8 @@ export function findMissingRequestedOutputsOnDisk(
       missing.push(name);
     }
   }
+  // 交接时明说的产出不靠措辞豁免。
+  if (resolved.source === 'structured') return missing;
   const readOnly = findReadOnlyListedInputs({
     request, requestFiles: resolved.allFiles, missing, produced: [...producedResolved], isUntouchedExistingFile: (name) => untouched.has(name),
   });
