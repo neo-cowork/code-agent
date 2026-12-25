@@ -63,7 +63,7 @@ export interface SessionCommandTask extends ScreenshotTaskState, Pick<Task, 'lef
   id: string;
   sessionId: string;
   title: string;
-  shortName: string;
+  shortName: string; givenShortName?: string; // 上屏短名（有损归一化）；派活时写的原名，只供 resolve() 精确点名
   laneKey: string;
   submissionKey: string;
   prompt: string;
@@ -125,7 +125,7 @@ export interface SteerOptions {
 }
 
 export interface SpawnSessionTaskInput extends Pick<SessionCommandTask,
-  'sessionId' | 'title' | 'shortName' | 'laneKey' | 'submissionKey' | 'prompt' | 'workspaceScope' | 'pendingDraftPath'
+  'sessionId' | 'title' | 'shortName' | 'givenShortName' | 'laneKey' | 'submissionKey' | 'prompt' | 'workspaceScope' | 'pendingDraftPath'
 > {
   queueWhenFull?: boolean;
   attachments?: MessageAttachment[];
@@ -285,7 +285,7 @@ export class SessionCommandCenter {
       id,
       sessionId: input.sessionId,
       title: input.title,
-      shortName: input.shortName,
+      shortName: input.shortName, givenShortName: input.givenShortName,
       laneKey: input.laneKey,
       submissionKey: input.submissionKey,
       prompt: input.prompt,
@@ -333,6 +333,10 @@ export class SessionCommandCenter {
     return this.shellHold.runningModelNote(taskId);
   }
 
+  taskAwaitsApproval(taskId: string): boolean {
+    return this.waitHold.taskAwaitsApproval(taskId);
+  }
+
   active(sessionId: string): SessionCommandTask[] {
     return this.list(sessionId).filter((task) => !TERMINAL.has(task.status));
   }
@@ -350,6 +354,7 @@ export class SessionCommandCenter {
     const exact = active.filter((task, index) => (
       task.id.toLocaleLowerCase() === normalized
       || task.shortName.toLocaleLowerCase() === normalized
+      || task.givenShortName?.toLocaleLowerCase() === normalized
       || task.title.toLocaleLowerCase() === normalized
       || (Number.isInteger(ordinal) && ordinal === index + 1)
     ));

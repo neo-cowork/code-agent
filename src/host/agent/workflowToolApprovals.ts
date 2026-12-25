@@ -17,6 +17,11 @@ export function observeWorkflowChildApprovals(
   };
 }
 
+/** True while a running workflow still owns this agent call. */
+export function isLiveWorkflowChild(sessionId: string | undefined, agentId: string): boolean {
+  return Boolean(sessionId) && children.has(JSON.stringify([sessionId, agentId]));
+}
+
 export function beginWorkflowChildApproval(
   { sessionId, agentId, id }: { sessionId?: string; agentId?: string; id: string },
 ): () => void {

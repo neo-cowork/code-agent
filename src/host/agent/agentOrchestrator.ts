@@ -57,7 +57,7 @@ import { OrchestratorRunSettings } from './orchestratorRunSettings';
 import { persistTurnInput } from './orchestrator/persistTurnInput';
 import { OrchestratorMessageHistory } from './orchestratorMessageHistory';
 import { OrchestratorPermissionIsland } from './orchestratorPermissions';
-import { beginSteerSupersede, clearSteerSupersede } from './steerSupersedeRegistry';
+import { beginSteerSupersede, clearSteerSupersede, isSteerStartedTurn } from './steerSupersedeRegistry';
 import { applyTurnSystemContext, buildChannelReplyStyleContext, buildLiveVoicePermissionNotice } from './orchestratorTurnContext';
 import {
   resolveExplicitAgentRouting,
@@ -99,6 +99,8 @@ import { resolveAgentRouting } from './orchestrator/agentRoutingResolver';
 export type { AgentOrchestratorConfig } from './orchestrator/types';
 
 const logger = createLogger('AgentOrchestrator');
+/** 用户只是补充一句（不是改向）：后台还在等批准的事不动。 */
+const isSupplement = (metadata?: MessageMetadata): boolean => metadata?.workbench?.runtimeInputMode === 'supplement';
 
 // ----------------------------------------------------------------------------
 // Agent Orchestrator
@@ -227,9 +229,11 @@ export class AgentOrchestrator {
   }
 
   private async executeMessage(content: string, attachments: unknown[] | undefined, options: AgentRunOptions | undefined, messageMetadata: MessageMetadata | undefined, clientMessageId: string | undefined, persistUserMessage: boolean): Promise<void> {
-    // 新用户消息到达：任何仍挂起的权限请求都已过期。先 deny 解除，
+    // 新用户消息到达：上一轮前台仍挂起的权限请求已过期。先 deny 解除，
     // 否则上一轮被权限 Promise 卡住的 agentLoop 会冻结到 60s 超时（确认死锁）。
-    this.permissions.drainPendingPermissions('deny');
+    // 后台助手还在等的卡不因普通消息或补充而收回；改向起的这一轮、后台任务自己的 orchestrator 照旧整岛解除。
+    const drainAll = this.backgroundTaskId || (!isSupplement(messageMetadata) && isSteerStartedTurn(this.sessionId, clientMessageId));
+    this.permissions.drainPendingPermissions('deny', drainAll ? undefined : { keepBackgroundHelpers: true });
 
     const settings = this.configService.getSettings();
     const sessionManager = getSessionManager();
@@ -432,16 +436,16 @@ export class AgentOrchestrator {
     if (this.agentLoop) {
       try {
         beginSteerSupersede(sessionId, clientMessageId, this.backgroundTaskId && messageMetadata?.relayedInput ? { preserveExisting: true } : undefined);
-        this.permissions.supersedeInteractivePendingApprovals();
-        if (sessionId && !this.backgroundTaskId) (await import('../task/TaskManager')).getTaskManager().supersedeBackgroundApprovalsForSteer(sessionId);
+        this.permissions.supersedeInteractivePendingApprovals({ keepBackgroundHelpers: !this.backgroundTaskId && isSupplement(messageMetadata) });
+        if (sessionId && !this.backgroundTaskId && !isSupplement(messageMetadata)) (await import('../task/TaskManager')).getTaskManager().supersedeBackgroundApprovalsForSteer(sessionId);
         const outcome = await steerOrQueue(this.agentLoop, {
           sessionId, content: effectiveMessage, displayContent: newMessage, clientMessageId, attachments: attachments as MessageAttachment[] | undefined, metadata: messageMetadata, expectedTurnId,
         });
         while (this.pendingSteerMessages.length > 0) {
           const queued = this.pendingSteerMessages.shift()!;
           beginSteerSupersede(sessionId, queued.clientMessageId, this.backgroundTaskId && queued.messageMetadata?.relayedInput ? { preserveExisting: true } : undefined);
-          this.permissions.supersedeInteractivePendingApprovals();
-          if (sessionId && !this.backgroundTaskId) (await import('../task/TaskManager')).getTaskManager().supersedeBackgroundApprovalsForSteer(sessionId);
+          this.permissions.supersedeInteractivePendingApprovals({ keepBackgroundHelpers: !this.backgroundTaskId && isSupplement(queued.messageMetadata) });
+          if (sessionId && !this.backgroundTaskId && !isSupplement(queued.messageMetadata)) (await import('../task/TaskManager')).getTaskManager().supersedeBackgroundApprovalsForSteer(sessionId);
           await steerOrQueue(this.agentLoop, {
             sessionId, content: queued.content, displayContent: queued.displayContent, clientMessageId: queued.clientMessageId, attachments: queued.attachments, metadata: queued.messageMetadata, expectedTurnId: queued.expectedTurnId,
           });
@@ -476,7 +480,7 @@ export class AgentOrchestrator {
 
     this.isInterrupting = false;
 
-    if (sessionId && !this.backgroundTaskId) { beginSteerSupersede(sessionId, clientMessageId, { startsNewTurn: true }); this.permissions.supersedeInteractivePendingApprovals(); (await import('../task/TaskManager')).getTaskManager().cancelBackgroundTasksAwaitingApproval(sessionId); }
+    if (sessionId && !this.backgroundTaskId && !isSupplement(messageMetadata)) { beginSteerSupersede(sessionId, clientMessageId, { startsNewTurn: true }); this.permissions.supersedeInteractivePendingApprovals(); (await import('../task/TaskManager')).getTaskManager().cancelBackgroundTasksAwaitingApproval(sessionId); }
     const pending = this.pendingSteerMessages.splice(0);
     await this.sendMessage(newMessage, attachments, options?.displayContent ? { ...options, displayContent: newMessage } : options, messageMetadata, clientMessageId);
     this.queuePendingSteer(pending, sessionId, 'after interrupt');
