@@ -3,7 +3,9 @@ import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, render, waitFor } from '@testing-library/react';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
-import type { BrowserWorkbenchState } from '../../../src/renderer/hooks/useWorkbenchBrowserSession';
+import type { useWorkbenchBrowserSession } from '../../../src/renderer/hooks/useWorkbenchBrowserSession';
+
+type MockBrowserSession = ReturnType<typeof useWorkbenchBrowserSession>;
 
 const SESSION_ID = 'browser_session_1798183059999_7pybz3';
 const ISOLATED_PROFILE_ID = `isolated-${SESSION_ID}`;
@@ -11,7 +13,7 @@ const MANAGED_TRACE_ID = 'trace_managed_999';
 const DESKTOP_TRACE_ID = 'trace_desktop_888';
 
 const browserSessionMock = vi.hoisted(() => ({
-  current: null as BrowserWorkbenchState | null,
+  current: null as MockBrowserSession | null,
 }));
 
 const ipcMocks = vi.hoisted(() => ({
@@ -43,7 +45,7 @@ import { useComposerStore } from '../../../src/renderer/stores/composerStore';
 import { BrowserSurfaceContent } from '../../../src/renderer/components/features/browser/BrowserSurfaceContent';
 import { WorkspaceSettings } from '../../../src/renderer/components/features/settings/tabs/WorkspaceSettings';
 
-function buildManagedBrowserState(): BrowserWorkbenchState {
+function buildManagedBrowserState(): MockBrowserSession {
   const trace = {
     id: MANAGED_TRACE_ID,
     targetKind: 'browser' as const,
@@ -59,22 +61,26 @@ function buildManagedBrowserState(): BrowserWorkbenchState {
     evidenceSummary: ['DOM snapshot: 1 headings'],
   };
   return {
-    loading: false,
-    refreshing: false,
+    mode: 'managed',
     refresh: vi.fn(async () => undefined),
     probePermissions: vi.fn(async () => undefined),
     busyActionKind: null,
-    notice: null,
-    error: null,
+    actionError: null,
+    ownedByCurrentSession: true,
+    browserSurfaceSessionId: null,
+    browserSurfaceTitle: null,
+    browserSurfaceOrigin: null,
+    managedTabIsOther: false,
     managedSession: {
       running: true,
       sessionId: SESSION_ID,
       tabCount: 1,
       activeTab: {
-        index: 0,
+        id: 'tab-1',
         url: 'https://example.com',
         title: 'Example Domain',
-        active: true,
+        canGoBack: false,
+        canGoForward: false,
       },
       mode: 'visible',
       provider: 'system-chrome-cdp',
@@ -82,12 +88,7 @@ function buildManagedBrowserState(): BrowserWorkbenchState {
       profileMode: 'isolated',
       profileId: ISOLATED_PROFILE_ID,
       lastTrace: trace,
-    } as BrowserWorkbenchState['managedSession'],
-    capabilities: null,
-    collectorStatus: null,
-    permissions: null,
-    frontmost: null,
-    recentEvents: [],
+    },
     computerSurface: {
       id: 'surface-1',
       mode: 'foreground_fallback',
@@ -119,21 +120,22 @@ function buildManagedBrowserState(): BrowserWorkbenchState {
       requestedProvider: 'auto',
       profileMode: 'isolated',
       profileId: ISOLATED_PROFILE_ID,
-    } as BrowserWorkbenchState['preview'],
+    },
     readinessItems: [],
     blocked: false,
-    blockedDetail: null,
-    blockedHint: null,
+    blockedDetail: undefined,
+    blockedHint: undefined,
     blockedFact: null,
     repairActions: [],
     runRepairAction: vi.fn(async () => undefined),
   };
 }
 
-function buildDesktopBrowserState(): BrowserWorkbenchState {
+function buildDesktopBrowserState(): MockBrowserSession {
   const base = buildManagedBrowserState();
   return {
     ...base,
+    mode: 'desktop',
     preview: {
       mode: 'desktop',
       frontmostApp: 'Google Chrome',
@@ -181,7 +183,7 @@ describe('BrowserSurfaceContent and WorkspaceSettings never render trace or brow
       useComposerStore.setState({ browserSessionMode: 'managed' });
       browserSessionMock.current = buildManagedBrowserState();
 
-      const { container } = render(<BrowserSurfaceContent active />);
+      const { container } = render(<BrowserSurfaceContent />);
       expect(container.textContent).toContain('Example Domain');
       assertNoInternalBrowserIds(container, `BrowserSurfaceContent(${language})`);
     },
