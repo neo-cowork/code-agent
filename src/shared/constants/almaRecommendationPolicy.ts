@@ -7,6 +7,7 @@ import type {
   AlmaFeaturedPluginEntry,
   AlmaPluginRecommendationTier,
 } from './almaPluginRegistry';
+import { ALMA_RECOMMENDATION_COPY } from '../i18n/almaCatalogCopy';
 
 // UI 侧 Alma 展示已整体下架（ADR-049 §收窄），此类型只剩模块内使用，不再对外导出
 type AlmaRecommendationPolicyTier =
@@ -38,10 +39,7 @@ export interface AlmaRecommendationPolicy {
 }
 
 const ALMA_RECOMMENDATION_TIER_LABELS: Record<AlmaRecommendationPolicyTier, string> = {
-  default_visible: '默认展示',
-  conditional: '条件推荐',
-  not_default: '暂不默认',
-  unsupported: '暂不支持',
+  ...ALMA_RECOMMENDATION_COPY.tierLabels,
 };
 
 function getPolicyAction(tier: AlmaRecommendationPolicyTier): AlmaRecommendationAction {
@@ -103,8 +101,8 @@ export function getAlmaMcpRecommendationPolicy(
     action: getPolicyAction(tier),
     reason: entry.riskNote || (
       entry.officialFeatured
-        ? '来自 Alma MCP registry featured；安装和启用仍按 code-agent 风险策略处理。'
-        : 'code-agent 本地 curated MCP 条目，不属于 Alma 官方精选。'
+        ? ALMA_RECOMMENDATION_COPY.mcpFeaturedReason
+        : ALMA_RECOMMENDATION_COPY.mcpCuratedReason
     ),
     riskNote: entry.riskNote,
   };
@@ -121,7 +119,7 @@ export function getAlmaSkillRecommendationPolicy(
     tier,
     source: 'alma_bundled_skill',
     label: mapping.recommendation === 'covered'
-      ? '已覆盖'
+      ? ALMA_RECOMMENDATION_COPY.coveredLabel
       : ALMA_RECOMMENDATION_TIER_LABELS[tier],
     action: mapping.recommendation === 'covered'
       ? 'reference_only'

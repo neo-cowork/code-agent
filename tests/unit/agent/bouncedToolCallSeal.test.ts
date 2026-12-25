@@ -131,6 +131,16 @@ describe('sealBouncedToolCalls wording', () => {
     expect(results[1].metadata?.code).toBe('TOOL_BATCH_SKIPPED');
   });
 
+  it('records a localized-reason code for the real sibling skipped by goal completion', async () => {
+    const [completion, sibling] = await seal('goal', undefined, '', {
+      id: 'c1', name: 'attempt_completion', arguments: { summary: 'Done' },
+    });
+    expect(completion.metadata).toEqual({ skipped: true, bounced: true });
+    expect(sibling).toMatchObject({ success: false, metadata: {
+      code: 'GOAL_COMPLETION_BATCH_SKIPPED', skipped: true, bounced: true,
+    } });
+  });
+
   it('goal / repair bounce texts also stay free of mechanism tokens', async () => {
     for (const kind of ['goal', 'repair'] as const) {
       for (const r of await seal(kind)) expect(r.error).not.toMatch(BANNED);
