@@ -458,11 +458,12 @@ export class BackgroundSubagentRegistry {
       && !(autoReportsToUser && stripCardToolCallMarkup(entry.result?.output ?? '').trim())) {
       try {
         // 给用户的白话说明只在这条用户可见通道里生成；entry.error / durable terminal.reason 保留原始错误。
-        const plain = entry.result?.stopHint?.kind === 'step_cap'
-          ? entry.result.stopHint.conclusion
-          : describeSubagentStopReason(entry.error ?? record.summary, entry.failureCode ?? AgentFailureCode.Unknown,
-            // stopKind 的结论是 attachCompletion 写好的整句，已经带上了核对提醒。
-            entry.result?.stopKind ? undefined : completionFacts?.sentActions);
+        // stopKind / step_cap 的结论是宿主写好的整句（已带核对提醒），原样用，不按失败码再改写。
+        const closing = entry.result?.stopHint?.kind === 'step_cap' ? entry.result.stopHint.conclusion
+          : entry.result?.stopKind ? entry.error : undefined;
+        const plain = closing ?? describeSubagentStopReason(
+          entry.error ?? record.summary, entry.failureCode ?? AgentFailureCode.Unknown, completionFacts?.sentActions,
+        );
         await recordBackgroundTaskStopNote(entry.sessionId, record.title, plain, {
           taskId: entry.agentId,
           kind: entry.result?.stopKind ?? (entry.result?.stopHint?.kind === 'step_cap' ? 'step_cap' : 'error'),

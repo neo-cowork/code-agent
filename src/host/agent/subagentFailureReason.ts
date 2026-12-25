@@ -21,6 +21,18 @@ const REASON_BY_CODE: Partial<Record<AgentFailureCode, string>> = {
   [AgentFailureCode.CancelledByParent]: '被取消了',
 };
 
+const REASON_BY_CODE_EN: Partial<Record<AgentFailureCode, string>> = {
+  [AgentFailureCode.Timeout]: 'it ran too long and was stopped automatically',
+  [AgentFailureCode.ModelError]: 'the model service had a temporary error or was too busy',
+  [AgentFailureCode.BudgetExhausted]: 'it used up its budget',
+  [AgentFailureCode.StepCapReached]: 'it reached its step limit',
+  [AgentFailureCode.PermissionDenied]: 'a step it needed was not approved',
+  [AgentFailureCode.ToolUnavailable]: 'something it needed is not available',
+  [AgentFailureCode.ParentGone]: 'the chat that started it has ended',
+  [AgentFailureCode.CancelledByUser]: 'it was cancelled',
+  [AgentFailureCode.CancelledByParent]: 'it was cancelled',
+};
+
 const RETRYABLE_CODES: ReadonlySet<AgentFailureCode> = new Set([
   AgentFailureCode.Timeout,
   AgentFailureCode.ModelError,
@@ -33,6 +45,10 @@ const RETRYABLE_CODES: ReadonlySet<AgentFailureCode> = new Set([
  */
 export function describeSubagentStopReason(rawError: string, code: AgentFailureCode, sentActions?: SentActions): string {
   const retryable = RETRYABLE_CODES.has(code);
+  if (sentActions?.locale === 'en') {
+    const reason = REASON_BY_CODE_EN[code] ?? 'it ran into an unexpected error';
+    return formatCheckBeforeContinue(`The background task stopped partway: ${reason}.`, sentActions, retryable);
+  }
   // 已经是中文的句子（步数用尽结论、取消说明等）本身就是给用户看的，原样放行不重复包装。
   if (HAN_RE.test(rawError) && !/\b(?:Error|Exception|provider|inference|HTTP|stack)\b/i.test(rawError)) {
     return sentActions ? formatCheckBeforeContinue(rawError.trim(), sentActions, retryable) : rawError.trim();

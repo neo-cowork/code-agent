@@ -4,6 +4,8 @@ import type { SentActions } from '../../../shared/i18n/backgroundTaskStop';
 export interface ExecutedTaskAction {
   action: string;
   key?: string;
+  /** A batch that only looked, moved or scrolled. */
+  nothingSent?: true;
 }
 
 const EXECUTED_TASK_ACTIONS_LIMIT = 12;
@@ -103,6 +105,9 @@ const MODIFIER_NAMES: Record<string, string> = {
   shift: 'Shift',
 };
 
+/** Shift, Alt and Option still type a character, so only a command modifier makes a printable key safe to name. */
+const COMMAND_MODIFIERS = new Set(['Cmd', 'Super', 'Ctrl']);
+
 function normalizeModifier(raw: unknown): string | undefined {
   if (typeof raw !== 'string') return undefined;
   return MODIFIER_NAMES[raw.trim().toLowerCase()];
@@ -122,7 +127,7 @@ function safeKeyLabel(rawKey: unknown, rawModifiers?: unknown): string | undefin
   if (named) {
     return modifiers.length ? `${modifiers.join('+')}+${named}` : named;
   }
-  if (modifiers.length > 0 && /^[a-z0-9]$/i.test(trimmed)) {
+  if (modifiers.some((m) => m && COMMAND_MODIFIERS.has(m)) && /^[a-z0-9]$/i.test(trimmed)) {
     return `${modifiers.join('+')}+${trimmed.toUpperCase()}`;
   }
   return undefined;
@@ -131,6 +136,7 @@ function safeKeyLabel(rawKey: unknown, rawModifiers?: unknown): string | undefin
 function safeHotkeyLabel(rawKeys: unknown): string | undefined {
   if (!Array.isArray(rawKeys) || rawKeys.length === 0 || rawKeys.length > 4) return undefined;
   let hasModifier = false;
+  let hasPrintable = false;
   const parts: string[] = [];
   for (const item of rawKeys) {
     if (typeof item !== 'string') return undefined;
@@ -148,11 +154,13 @@ function safeHotkeyLabel(rawKeys: unknown): string | undefined {
       continue;
     }
     if (/^[a-z0-9]$/i.test(trimmed)) {
+      hasPrintable = true;
       parts.push(trimmed.toUpperCase());
       continue;
     }
     return undefined;
   }
+  if (hasPrintable && !parts.some((part) => COMMAND_MODIFIERS.has(part))) return undefined;
   return hasModifier ? parts.join('+') : undefined;
 }
 
@@ -192,6 +200,11 @@ export function describeMutatingDesktopAction(
     if (kind === 'hotkey') {
       const key = safeHotkeyLabel(mutation?.keys ?? args?.keys);
       return key ? { action: 'hotkey', key } : { action: 'hotkey' };
+    }
+    if (kind === 'computer_batch') {
+      const steps = Array.isArray(args?.actions) ? args.actions as Array<{ action?: unknown } | null> : [];
+      const sent = steps.some((step) => typeof step?.action === 'string' && SENT_ACTIONS.has(step.action));
+      return sent ? { action: kind } : { action: kind, nothingSent: true };
     }
     return { action: kind };
   }
@@ -284,7 +297,7 @@ export function selectSentActions(
   locale: 'zh' | 'en',
 ): SentActions | undefined {
   const distinct = new Map((actions ?? [])
-    .filter((item) => SENT_ACTIONS.has(item.action))
+    .filter((item) => SENT_ACTIONS.has(item.action) && !item.nothingSent)
     .map((item) => [formatOne(item, locale), item]));
   return distinct.size ? { labels: formatExecutedTaskActions([...distinct.values()], locale), locale } : undefined;
 }

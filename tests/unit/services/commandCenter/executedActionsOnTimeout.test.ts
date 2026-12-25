@@ -162,6 +162,23 @@ describe('ExecutedTaskActionsTracker', () => {
     expect(note).not.toMatch(/\bp\b/);
   });
 
+  it('never labels a key press that types a character, even with Shift or Option held', () => {
+    const tracker = new ExecutedTaskActionsTracker();
+    const calls: Array<[string, Record<string, unknown>]> = [
+      ['mcp__cua-driver__press_key', { key: 'p', modifiers: ['shift'] }],
+      ['mcp__cua-driver__press_key', { key: '7', modifiers: ['option', 'shift'] }],
+      ['mcp__cua-driver__hotkey', { keys: ['shift', 'q'] }],
+      ['mcp__cua-driver__press_key', { key: 'v', modifiers: ['cmd', 'shift'] }],
+      ['mcp__cua-driver__press_key', { key: 'tab', modifiers: ['shift'] }],
+    ];
+    calls.forEach(([name, args], i) => {
+      tracker.recordStart('typed', `c${i}`, name, args);
+      tracker.recordEnd('typed', `c${i}`, true);
+    });
+    expect(tracker.sentActions('typed', 'en')?.labels)
+      .toEqual(['key press', 'hotkey', 'pressed Cmd+Shift+V', 'pressed Shift+Tab']);
+  });
+
   it('caps formatted actions and formats bilingual notes', () => {
     for (const [locale, tail] of [['zh', '另有 2 步'], ['en', '2 more steps']] as const) {
       const tracker = new ExecutedTaskActionsTracker();
@@ -187,6 +204,12 @@ describe('ExecutedTaskActionsTracker', () => {
     const scrolled = settle('scroll', 'mcp__cua-driver__scroll', { direction: 'down' });
     expect(scrolled.sent).toBeUndefined();
     expect(scrolled.note).not.toContain('check the target window or page first');
+    const batch = (id: string, ...actions: string[]) => settle(id, 'computer_use', {
+      action: 'computer_batch', actions: actions.map((action) => ({ action })),
+    });
+    expect(batch('batch-scroll', 'scroll', 'move').sent).toBeUndefined();
+    expect(batch('batch-empty').sent).toBeUndefined();
+    expect(batch('batch-click', 'move', 'click').sent?.labels).toEqual(['desktop action batch']);
     const clicked = settle('click', 'computer_use', { action: 'smart_click', text: 'Pay now' });
     expect(clicked.sent).toEqual({ labels: ['click'], locale: 'en' });
     expect(clicked.note).toContain('check the target window or page first');
