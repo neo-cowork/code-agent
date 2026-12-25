@@ -3,6 +3,8 @@ import { useCallback } from 'react';
 import { create } from 'zustand';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { useAppStore } from '../stores/appStore';
+import { defaultLanguage } from '../i18n';
+import { quickActionRunnerCopy } from '../i18n/timeCapabilityCopy';
 import { useComposerStore } from '../stores/composerStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { useSkillStore } from '../stores/skillStore';
@@ -163,6 +165,7 @@ export function useWorkbenchCapabilityQuickActionRunner(): WorkbenchCapabilityQu
   const setSelectedConnectorIds = useComposerStore((state) => state.setSelectedConnectorIds);
   const mountSkill = useSkillStore((state) => state.mountSkill);
   const openSettingsTab = useAppStore((state) => state.openSettingsTab);
+  const language = useAppStore((state) => state.language) ?? defaultLanguage;
   const sessionKey = getQuickActionSessionKey(currentSessionId);
   const runningActionKey = useWorkbenchCapabilityQuickActionState((state) => state.runningActionKeys[sessionKey] ?? null);
   const actionErrors = useWorkbenchCapabilityQuickActionState((state) => state.actionErrorsBySession[sessionKey] ?? EMPTY_ACTION_ERRORS);
@@ -189,6 +192,7 @@ export function useWorkbenchCapabilityQuickActionRunner(): WorkbenchCapabilityQu
     }
 
     try {
+      const runnerCopy = quickActionRunnerCopy[language];
       const completed = await runWorkbenchCapabilityQuickAction(capability, action, {
         mountSkill,
         openSettingsTab,
@@ -199,7 +203,7 @@ export function useWorkbenchCapabilityQuickActionRunner(): WorkbenchCapabilityQu
             { serverName },
           );
           if (!result?.success) {
-            throw new Error(result?.error || `${serverName} 重连失败`);
+            throw new Error(result?.error || runnerCopy.reconnectFailed(serverName));
           }
           return true;
         },
@@ -210,7 +214,7 @@ export function useWorkbenchCapabilityQuickActionRunner(): WorkbenchCapabilityQu
             { serverName },
           );
           if (!result?.success) {
-            throw new Error(result?.error || `${serverName} 退出授权失败`);
+            throw new Error(result?.error || runnerCopy.signOutFailed(serverName));
           }
           return true;
         },
@@ -252,7 +256,7 @@ export function useWorkbenchCapabilityQuickActionRunner(): WorkbenchCapabilityQu
       if (!completed) {
         useWorkbenchCapabilityQuickActionState
           .getState()
-          .setActionError(nextSessionKey, capability.key, '这个动作没有执行成功，请检查设置后再试。');
+          .setActionError(nextSessionKey, capability.key, runnerCopy.notCompleted);
         return;
       }
 
@@ -264,7 +268,7 @@ export function useWorkbenchCapabilityQuickActionRunner(): WorkbenchCapabilityQu
         });
       scheduleCompletionClear(nextSessionKey, capability.key);
     } catch (error) {
-      const message = error instanceof Error ? error.message : '动作执行失败';
+      const message = error instanceof Error ? error.message : quickActionRunnerCopy[language].actionFailed;
       useWorkbenchCapabilityQuickActionState
         .getState()
         .setActionError(nextSessionKey, capability.key, message);
@@ -275,7 +279,7 @@ export function useWorkbenchCapabilityQuickActionRunner(): WorkbenchCapabilityQu
         .setRunningActionKey(nextSessionKey, null);
     }
     onCompleted?.();
-  }, [currentSessionId, mountSkill, openSettingsTab, selectedConnectorIds, setSelectedConnectorIds]);
+  }, [currentSessionId, language, mountSkill, openSettingsTab, selectedConnectorIds, setSelectedConnectorIds]);
 
   return {
     runningActionKey,

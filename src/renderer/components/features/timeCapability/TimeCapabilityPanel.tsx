@@ -27,6 +27,12 @@ import {
 import { useCronStore } from '../../../stores/cronStore';
 import { useAppStore } from '../../../stores/appStore';
 import { useI18n } from '../../../hooks/useI18n';
+import { defaultLanguage, type Language } from '../../../i18n';
+import { interpolatePlural } from '../../../i18n/interpolate';
+import { timeCapabilityCopy } from '../../../i18n/timeCapabilityCopy';
+import { getBuiltinMcpCatalogPayload } from '@shared/constants/mcpCatalog';
+import { localizeMcpCatalog } from '../../../utils/catalogText';
+import { getMcpServiceName } from '../../../utils/getRegisteredServiceName';
 import ipcService from '../../../services/ipcService';
 import { useWorkbenchCapabilityRegistry } from '../../../hooks/useWorkbenchCapabilityRegistry';
 import { useCurrentTurnCapabilityScope } from '../../../hooks/useCurrentTurnCapabilityScope';
@@ -64,23 +70,18 @@ interface CalendarState {
   status: ConnectorStatusSummary | null;
 }
 
-const CALENDAR_ACTION_LABELS: Record<CalendarActionKey, string> = {
-  retry: '启用/重试',
-  probe: '检查',
-  repairPermission: '修复权限',
-  openApp: '打开 Calendar',
-};
-
-function formatDateTime(value: string | number | null | undefined, language: 'zh' | 'en'): string {
-  if (value == null) return '未返回';
+function formatDateTime(value: string | number | null | undefined, language: Language): string {
+  const copy = timeCapabilityCopy[language];
+  if (value == null) return copy.notReturned;
   const date = typeof value === 'number' ? new Date(value) : new Date(value);
-  if (Number.isNaN(date.getTime())) return '无效时间';
+  if (Number.isNaN(date.getTime())) return copy.invalidTime;
   return formatFullDateTime(date, language);
 }
 
-function formatNextRun(job: CronJobDefinition, language: 'zh' | 'en'): string {
-  if (!job.enabled) return '未启用';
-  if (!job.nextRunAt) return '暂无下次运行';
+function formatNextRun(job: CronJobDefinition, language: Language): string {
+  const copy = timeCapabilityCopy[language];
+  if (!job.enabled) return copy.notEnabled;
+  if (!job.nextRunAt) return copy.noNextRun;
   return formatCronJobDateTime(
     job.nextRunAt,
     job.schedule.type === 'cron' ? job.schedule.timezone : undefined,
@@ -88,8 +89,8 @@ function formatNextRun(job: CronJobDefinition, language: 'zh' | 'en'): string {
   );
 }
 
-function formatCheckedAt(value: number | undefined, language: 'zh' | 'en'): string {
-  return value ? formatDateTime(value, language) : '未检查';
+function formatCheckedAt(value: number | undefined, language: Language): string {
+  return value ? formatDateTime(value, language) : timeCapabilityCopy[language].notChecked;
 }
 
 function getToneClasses(tone: 'ready' | 'warning' | 'error' | 'neutral'): string {
@@ -105,7 +106,11 @@ function getToneClasses(tone: 'ready' | 'warning' | 'error' | 'neutral'): string
   }
 }
 
-export function getCalendarCapabilityRows(calendar: CalendarState): CalendarCapabilityRow[] {
+export function getCalendarCapabilityRows(
+  calendar: CalendarState,
+  language: Language = defaultLanguage,
+): CalendarCapabilityRow[] {
+  const copy = timeCapabilityCopy[language];
   const enabled = Boolean(calendar.inventory?.enabled);
   const ready = Boolean(enabled && calendar.status?.connected && calendar.status.readiness === 'ready');
   const capabilities = new Set(calendar.status?.capabilities || []);
@@ -113,21 +118,21 @@ export function getCalendarCapabilityRows(calendar: CalendarState): CalendarCapa
   return [
     {
       key: 'read',
-      label: '读取事件',
+      label: copy.calendarRows.read,
       ready: ready && capabilities.has('list_events'),
-      detail: capabilities.has('list_events') ? 'list_events' : '缺少 list_events',
+      detail: capabilities.has('list_events') ? copy.calendarCellAvailable : copy.calendarCellUnavailable,
     },
     {
       key: 'create',
-      label: '创建事件',
+      label: copy.calendarRows.create,
       ready: ready && capabilities.has('create_event'),
-      detail: capabilities.has('create_event') ? 'create_event' : '缺少 create_event',
+      detail: capabilities.has('create_event') ? copy.calendarCellAvailable : copy.calendarCellUnavailable,
     },
     {
       key: 'update',
-      label: '更新事件',
+      label: copy.calendarRows.update,
       ready: ready && capabilities.has('update_event'),
-      detail: capabilities.has('update_event') ? 'update_event' : '缺少 update_event',
+      detail: capabilities.has('update_event') ? copy.calendarCellAvailable : copy.calendarCellUnavailable,
     },
   ];
 }
@@ -148,53 +153,58 @@ export function getCalendarRepairActions(calendar: CalendarState): CalendarActio
   return ['probe', 'repairPermission', 'openApp'];
 }
 
-function getCalendarStatusLabel(calendar: CalendarState): { label: string; tone: 'ready' | 'warning' | 'error' | 'neutral' } {
+function getCalendarStatusLabel(
+  calendar: CalendarState,
+  language: Language,
+): { label: string; tone: 'ready' | 'warning' | 'error' | 'neutral' } {
+  const statusCopy = timeCapabilityCopy[language].calendarStatus;
   if (!calendar.inventory) {
-    return { label: '未发现 Calendar connector', tone: 'warning' };
+    return { label: statusCopy.notFound, tone: 'warning' };
   }
   if (!calendar.inventory.enabled) {
-    return { label: '未启用', tone: 'warning' };
+    return { label: statusCopy.notEnabled, tone: 'warning' };
   }
   if (!calendar.status) {
-    return { label: '状态未返回', tone: 'warning' };
+    return { label: statusCopy.statusNotReturned, tone: 'warning' };
   }
   if (calendar.status.readiness === 'ready' && calendar.status.connected) {
-    return { label: '可用', tone: 'ready' };
+    return { label: statusCopy.ready, tone: 'ready' };
   }
   if (calendar.status.readiness === 'failed') {
-    return { label: '权限异常', tone: 'error' };
+    return { label: statusCopy.permissionError, tone: 'error' };
   }
   if (calendar.status.readiness === 'unavailable') {
-    return { label: '当前环境不可用', tone: 'warning' };
+    return { label: statusCopy.envUnavailable, tone: 'warning' };
   }
-  return { label: '待检查', tone: 'warning' };
+  return { label: statusCopy.pendingCheck, tone: 'warning' };
 }
 
-function getCapabilityIssueLabel(capability: WorkbenchCapabilityRegistryItem): string {
+function getCapabilityIssueLabel(capability: WorkbenchCapabilityRegistryItem, language: Language): string {
+  const issues = timeCapabilityCopy[language].issues;
   if (capability.kind === 'skill') {
-    if (capability.lifecycle.installState === 'missing') return 'Skill 未安装';
-    if (capability.lifecycle.mountState === 'unmounted') return 'Skill 未启用';
-    if (!capability.selected) return '不在本轮 toolScope';
-    return 'Skill 需处理';
+    if (capability.lifecycle.installState === 'missing') return issues.skillMissing;
+    if (capability.lifecycle.mountState === 'unmounted') return issues.skillUnmounted;
+    if (!capability.selected) return issues.notInCurrentTurn;
+    return issues.skillNeedsAttention;
   }
 
   if (capability.kind === 'mcp') {
-    if (capability.lifecycle.connectionState === 'error') return 'MCP server 异常';
-    if (capability.lifecycle.connectionState === 'disconnected') return 'MCP server 停止';
-    if (!capability.selected) return '不在本轮 toolScope';
-    return 'MCP 需处理';
+    if (capability.lifecycle.connectionState === 'error') return issues.mcpError;
+    if (capability.lifecycle.connectionState === 'disconnected') return issues.mcpDisconnected;
+    if (!capability.selected) return issues.notInCurrentTurn;
+    return issues.mcpNeedsAttention;
   }
 
   if (capability.lifecycle.connectionState === 'error' || capability.lifecycle.connectionState === 'lazy') {
-    return 'Native permission 缺失';
+    return issues.nativePermissionMissing;
   }
   if (capability.lifecycle.connectionState === 'disconnected') {
-    return 'Connector 未连接';
+    return issues.connectorDisconnected;
   }
   if (!capability.selected) {
-    return '不在本轮 toolScope';
+    return issues.notInCurrentTurn;
   }
-  return 'Connector 需处理';
+  return issues.connectorNeedsAttention;
 }
 
 function capabilitySeverity(capability: WorkbenchCapabilityRegistryItem): 'ready' | 'warning' | 'error' | 'neutral' {
@@ -204,11 +214,11 @@ function capabilitySeverity(capability: WorkbenchCapabilityRegistryItem): 'ready
   return 'neutral';
 }
 
-function getCapabilityDetail(capability: WorkbenchCapabilityRegistryItem): string {
+function getCapabilityDetail(capability: WorkbenchCapabilityRegistryItem, displayLabel: string): string {
   if (capability.kind !== 'skill' && capability.error) {
     return capability.error;
   }
-  return capability.label;
+  return displayLabel;
 }
 
 function dedupeCapabilities(items: WorkbenchCapabilityRegistryItem[]): WorkbenchCapabilityRegistryItem[] {
@@ -256,6 +266,11 @@ const TimeCapabilityPanel: React.FC = () => {
   } = useCronStore();
   const openSettingsTab = useAppStore((state) => state.openSettingsTab);
   const { t, language } = useI18n();
+  const copy = timeCapabilityCopy[language];
+  const mcpCatalogServers = useMemo(
+    () => localizeMcpCatalog(getBuiltinMcpCatalogPayload(), language).servers,
+    [language],
+  );
   const capabilityRegistry = useWorkbenchCapabilityRegistry();
   const currentTurnScope = useCurrentTurnCapabilityScope();
   const {
@@ -333,8 +348,8 @@ const TimeCapabilityPanel: React.FC = () => {
     : undefined;
   const calendarStatus = calendarRecovery
     ? { label: t.connectorRecovery.denied, tone: 'error' as const }
-    : getCalendarStatusLabel(calendarState);
-  const calendarCapabilityRows = getCalendarCapabilityRows(calendarState);
+    : getCalendarStatusLabel(calendarState, language);
+  const calendarCapabilityRows = getCalendarCapabilityRows(calendarState, language);
   const calendarDetailCode = calendarState.status?.detailCode;
   const calendarDetailText = calendarRecovery?.guidance ?? (calendarDetailCode
     ? t.settings.nativeConnectors.grid.detailCode[calendarDetailCode]
@@ -351,10 +366,15 @@ const TimeCapabilityPanel: React.FC = () => {
   );
   const selectedCapabilityCount = capabilityRegistry.items.filter((item) => item.selected).length;
   const scopeSummary = currentTurnScope
-    ? `已选 ${currentTurnScope.scope.selected.length} · 放行 ${currentTurnScope.scope.allowed.length} · 阻塞 ${currentTurnScope.scope.blocked.length} · 调用 ${currentTurnScope.scope.invoked.length}`
+    ? copy.scopeCounts(
+      currentTurnScope.scope.selected.length,
+      currentTurnScope.scope.allowed.length,
+      currentTurnScope.scope.blocked.length,
+      currentTurnScope.scope.invoked.length,
+    )
     : selectedCapabilityCount > 0
-      ? `待发送能力 ${selectedCapabilityCount}`
-      : '本轮 toolScope 未包含显式能力';
+      ? interpolatePlural(copy.pendingCapabilities, selectedCapabilityCount)
+      : copy.noExplicitScopeCapabilities;
 
   const handleTriggerJob = useCallback(async (jobId: string) => {
     setTriggeringJobId(jobId);
@@ -400,7 +420,7 @@ const TimeCapabilityPanel: React.FC = () => {
           })()}
         </div>
         <div className="text-xs text-zinc-400">
-          <span className="text-zinc-500">下次</span>
+          <span className="text-zinc-500">{copy.nextLabel}</span>
           <div className="mt-1 text-zinc-200">{formatNextRun(job, language)}</div>
         </div>
         <div>
@@ -415,7 +435,7 @@ const TimeCapabilityPanel: React.FC = () => {
           className="inline-flex items-center justify-center gap-1.5 rounded-md border border-badge-info/30 px-2.5 py-1.5 text-xs text-badge-info transition-colors hover:bg-blue-500/10 disabled:cursor-not-allowed disabled:opacity-60"
         >
           {isTriggering ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Play className="h-3.5 w-3.5" />}
-          手动触发
+          {copy.triggerNow}
         </button>
       </div>
     );
@@ -425,8 +445,8 @@ const TimeCapabilityPanel: React.FC = () => {
     <FullScreenPage testId="time-capability-panel" variant="inline">
       <FullScreenPageHeader
         icon={<CalendarDays className="h-4 w-4 text-badge-info" />}
-        title="Time & Capability"
-        description="任务时间、Cron 运行、Calendar 状态和现场修复"
+        title={copy.pageTitle}
+        description={copy.pageDescription}
       />
 
       <div className="min-h-0 flex-1 overflow-y-auto px-5 py-5">
@@ -435,7 +455,7 @@ const TimeCapabilityPanel: React.FC = () => {
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-zinc-800 px-4 py-3">
               <div className="flex items-center gap-2">
                 <Clock3 className="h-4 w-4 text-badge-warning" />
-                <h3 className="text-sm font-semibold text-zinc-100">Time Workbench</h3>
+                <h3 className="text-sm font-semibold text-zinc-100">{copy.timeWorkbenchHeading}</h3>
               </div>
               <div className="flex items-center gap-2">
                 <button
@@ -445,7 +465,7 @@ const TimeCapabilityPanel: React.FC = () => {
                   className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 px-2.5 py-1.5 text-xs text-zinc-300 transition-colors hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-60"
                 >
                   <RefreshCw className={`h-3.5 w-3.5 ${isLoading ? 'animate-spin' : ''}`} />
-                  刷新
+                  {t.localOps.computerUse.refresh}
                 </button>
                 <button
                   type="button"
@@ -453,16 +473,16 @@ const TimeCapabilityPanel: React.FC = () => {
                   className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 px-2.5 py-1.5 text-xs text-zinc-300 transition-colors hover:bg-zinc-800"
                 >
                   <TimerReset className="h-3.5 w-3.5" />
-                  新建
+                  {copy.newTaskButton}
                 </button>
               </div>
             </div>
 
             <div className="grid divide-y divide-zinc-800 md:grid-cols-4 md:divide-x md:divide-y-0">
-              <Metric label="活跃任务" value={String(stats?.activeJobs ?? activeJobs.length)} />
-              <Metric label="全部任务" value={String(stats?.totalJobs ?? jobs.length)} />
-              <Metric label="失败任务" value={String(failedJobs.length)} tone={failedJobs.length > 0 ? 'error' : 'neutral'} />
-              <Metric label="成功率" value={`${(stats?.outcomeSuccessRate ?? stats?.successRate ?? 0).toFixed(0)}%`} />
+              <Metric label={copy.metrics.activeJobs} value={String(stats?.activeJobs ?? activeJobs.length)} />
+              <Metric label={copy.metrics.totalJobs} value={String(stats?.totalJobs ?? jobs.length)} />
+              <Metric label={copy.metrics.failedJobs} value={String(failedJobs.length)} tone={failedJobs.length > 0 ? 'error' : 'neutral'} />
+              <Metric label={copy.metrics.successRate} value={`${(stats?.outcomeSuccessRate ?? stats?.successRate ?? 0).toFixed(0)}%`} />
             </div>
 
             {error && (
@@ -473,17 +493,17 @@ const TimeCapabilityPanel: React.FC = () => {
 
             <div className="border-t border-zinc-800">
               <div className="flex items-center justify-between px-4 py-2">
-                <div className="text-xs font-medium text-zinc-300">下一批运行</div>
-                <div className="text-[11px] text-zinc-500">{activeJobs.length} 个启用</div>
+                <div className="text-xs font-medium text-zinc-300">{copy.nextRunsHeading}</div>
+                <div className="text-[11px] text-zinc-500">{interpolatePlural(copy.enabledJobsCount, activeJobs.length)}</div>
               </div>
               {isLoading && jobs.length === 0 ? (
                 <div className="flex items-center gap-2 px-4 py-8 text-sm text-zinc-500">
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  正在加载定时任务
+                  {copy.loadingJobs}
                 </div>
               ) : upcomingJobs.length === 0 ? (
                 <div className="border-t border-zinc-800 px-4 py-8 text-sm text-zinc-500">
-                  当前没有启用的 Cron 任务。
+                  {copy.noActiveJobs}
                 </div>
               ) : (
                 <div>{upcomingJobs.map((job) => renderCronJobRow(job))}</div>
@@ -491,10 +511,10 @@ const TimeCapabilityPanel: React.FC = () => {
             </div>
 
             <div className="border-t border-zinc-800">
-              <div className="px-4 py-2 text-xs font-medium text-zinc-300">失败任务</div>
+              <div className="px-4 py-2 text-xs font-medium text-zinc-300">{copy.failedJobsHeading}</div>
               {failedJobs.length === 0 ? (
                 <div className="border-t border-zinc-800 px-4 py-4 text-sm text-zinc-500">
-                  最近执行没有失败任务。
+                  {copy.noFailedJobs}
                 </div>
               ) : (
                 <div>{failedJobs.map((job) => renderCronJobRow(job, { showError: true }))}</div>
@@ -505,7 +525,7 @@ const TimeCapabilityPanel: React.FC = () => {
               <div className="mb-3 flex items-center justify-between gap-3">
                 <div className="flex items-center gap-2">
                   <CalendarDays className="h-4 w-4 text-badge-info" />
-                  <div className="text-sm font-medium text-zinc-100">Calendar connector</div>
+                  <div className="text-sm font-medium text-zinc-100">{copy.calendarHeading}</div>
                 </div>
                 <span className={`rounded-md border px-2 py-1 text-[11px] ${getToneClasses(calendarStatus.tone)}`}>
                   {calendarStatus.label}
@@ -515,18 +535,18 @@ const TimeCapabilityPanel: React.FC = () => {
               {calendarLoading ? (
                 <div className="flex items-center gap-2 text-sm text-zinc-500">
                   <Loader2 className="h-4 w-4 animate-spin" />
-                  正在读取 Calendar 状态
+                  {copy.calendarLoading}
                 </div>
               ) : (
                 <>
                   <div className="grid gap-2 md:grid-cols-4">
                     <CapabilityStatusCell
-                      label="Connector"
+                      label={copy.calendarConnectorCell}
                       ready={Boolean(calendarState.inventory?.enabled && calendarState.status)}
-                      detail={calendarState.inventory?.enabled ? '已启用' : '未启用'}
+                      detail={calendarState.inventory?.enabled ? copy.enabled : copy.notEnabled}
                     />
                     <CapabilityStatusCell
-                      label="权限"
+                      label={copy.calendarPermissionCell}
                       ready={calendarState.status?.readiness === 'ready'}
                       detail={calendarDetailText || formatCheckedAt(calendarState.status?.checkedAt, language)}
                     />
@@ -550,7 +570,7 @@ const TimeCapabilityPanel: React.FC = () => {
                         className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 px-2.5 py-1.5 text-xs text-zinc-300 transition-colors hover:bg-zinc-800 disabled:cursor-not-allowed disabled:opacity-60"
                       >
                         {calendarBusyAction === action ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Wrench className="h-3.5 w-3.5" />}
-                        {CALENDAR_ACTION_LABELS[action]}
+                        {copy.calendarActions[action]}
                       </button>
                     ))}
                   </div>
@@ -566,15 +586,15 @@ const TimeCapabilityPanel: React.FC = () => {
             <div className="flex items-center justify-between gap-3 border-b border-zinc-800 px-4 py-3">
               <div className="flex items-center gap-2">
                 <Wrench className="h-4 w-4 text-badge-warning" />
-                <h3 className="text-sm font-semibold text-zinc-100">Capability Fix</h3>
+                <h3 className="text-sm font-semibold text-zinc-100">{copy.capabilityFixHeading}</h3>
               </div>
               <span className={`rounded-md border px-2 py-1 text-[11px] ${getToneClasses(fixItems.length > 0 ? 'warning' : 'ready')}`}>
-                {fixItems.length > 0 ? `${fixItems.length} 项需处理` : '当前可用'}
+                {fixItems.length > 0 ? interpolatePlural(copy.fixNeededCount, fixItems.length) : copy.currentlyAvailable}
               </span>
             </div>
 
             <div className="border-b border-zinc-800 px-4 py-3">
-              <div className="text-xs text-zinc-500">本轮 toolScope</div>
+              <div className="text-xs text-zinc-500">{copy.currentTurnScopeHeading}</div>
               <div className="mt-1 text-sm text-zinc-200">{scopeSummary}</div>
               {selectedCapabilityCount === 0 && (
                 <div className="mt-2 flex flex-wrap gap-2">
@@ -584,7 +604,7 @@ const TimeCapabilityPanel: React.FC = () => {
                     className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 px-2 py-1 text-[11px] text-zinc-300 transition-colors hover:bg-zinc-800"
                   >
                     <Settings className="h-3 w-3" />
-                    Skills
+                    {copy.openSkillsButton}
                   </button>
                   <button
                     type="button"
@@ -592,7 +612,7 @@ const TimeCapabilityPanel: React.FC = () => {
                     className="inline-flex items-center gap-1.5 rounded-md border border-zinc-700 px-2 py-1 text-[11px] text-zinc-300 transition-colors hover:bg-zinc-800"
                   >
                     <Settings className="h-3 w-3" />
-                    MCP / Connectors
+                    {copy.openConnectorsButton}
                   </button>
                 </div>
               )}
@@ -600,11 +620,14 @@ const TimeCapabilityPanel: React.FC = () => {
 
             {fixItems.length === 0 ? (
               <div className="px-4 py-8 text-sm text-zinc-500">
-                当前任务没有被 registry 标记为阻塞的 skill、MCP 或 connector。
+                {copy.noBlockedCapabilities}
               </div>
             ) : (
               <div>
                 {fixItems.map((capability) => {
+                  const displayLabel = capability.kind === 'mcp' && capability.label === capability.id
+                    ? getMcpServiceName(capability.id, mcpCatalogServers, t.settings.mcp.grid)
+                    : capability.label;
                   const blockedReason = getWorkbenchCapabilityBlockedState(capability);
                   const actions = getWorkbenchCapabilityQuickActions(capability, {
                     includeUnselected: !capability.selected,
@@ -618,15 +641,17 @@ const TimeCapabilityPanel: React.FC = () => {
                     <CapabilityFixRow
                       key={capability.key}
                       capability={capability}
-                      issueLabel={getCapabilityIssueLabel(capability)}
+                      displayLabel={displayLabel}
+                      issueLabel={getCapabilityIssueLabel(capability, language)}
                       tone={capabilitySeverity(capability)}
-                      detail={blockedReason?.detail || getCapabilityDetail(capability)}
+                      detail={blockedReason?.detail || getCapabilityDetail(capability, displayLabel)}
                       hint={blockedReason?.hint}
                       actions={actions}
                       runningActionKey={runningActionKey}
                       error={error}
                       feedback={feedback?.message}
                       feedbackTone={feedback?.tone}
+                      noDirectFixAction={copy.noDirectFixAction}
                       onQuickAction={runQuickAction}
                     />
                   );
@@ -665,6 +690,7 @@ const CapabilityStatusCell: React.FC<{ label: string; ready: boolean; detail: st
 
 const CapabilityFixRow: React.FC<{
   capability: WorkbenchCapabilityRegistryItem;
+  displayLabel: string;
   issueLabel: string;
   tone: 'ready' | 'warning' | 'error' | 'neutral';
   detail: string;
@@ -674,9 +700,11 @@ const CapabilityFixRow: React.FC<{
   error: string | null;
   feedback?: string;
   feedbackTone?: 'success' | 'info';
+  noDirectFixAction: string;
   onQuickAction: (capability: WorkbenchCapabilityRegistryItem, action: WorkbenchQuickAction) => Promise<void>;
 }> = ({
   capability,
+  displayLabel,
   issueLabel,
   tone,
   detail,
@@ -686,13 +714,14 @@ const CapabilityFixRow: React.FC<{
   error,
   feedback,
   feedbackTone,
+  noDirectFixAction,
   onQuickAction,
 }) => (
   <div className="border-t border-zinc-800 px-4 py-3">
     <div className="flex items-start justify-between gap-3">
       <div className="min-w-0">
         <div className="flex flex-wrap items-center gap-2">
-          <span className="truncate text-sm font-medium text-zinc-100">{capability.label}</span>
+          <span className="truncate text-sm font-medium text-zinc-100">{displayLabel}</span>
           <span className={`rounded-md border px-1.5 py-0.5 text-[10px] ${getToneClasses(tone)}`}>
             {issueLabel}
           </span>
@@ -727,7 +756,7 @@ const CapabilityFixRow: React.FC<{
         })}
       </div>
     ) : (
-      <div className="mt-2 text-[11px] text-zinc-500">没有可直接执行的修复动作。</div>
+      <div className="mt-2 text-[11px] text-zinc-500">{noDirectFixAction}</div>
     )}
 
     {error && <div className="mt-2 text-[11px] text-badge-danger">{error}</div>}

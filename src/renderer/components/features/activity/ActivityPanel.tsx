@@ -108,7 +108,7 @@ const LoadingLine: React.FC<{ text: string }> = ({ text }) => (
 );
 
 export const ActivityPanel: React.FC = () => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const ap = t.activityPanel;
   const [providers, setProviders] = useState<ActivityProviderDescriptor[]>([]);
   const [context, setContext] = useState<ActivityContext | null>(null);
@@ -138,7 +138,7 @@ export const ActivityPanel: React.FC = () => {
 
     setProviders(providerResult?.providers ?? []);
     setContext(contextResult);
-    setPreview(contextResult ? normalizeActivityContextResponse(contextResult) : buildEmptyPreview(ap));
+    setPreview(contextResult ? normalizeActivityContextResponse(contextResult, undefined, language) : buildEmptyPreview(ap));
 
     if (mode === 'tauri') {
       const now = Date.now();
