@@ -14,6 +14,8 @@ import { WAKE_NOOP_TOOL_NAME } from '../../shared/constants/agent';
 import { parseCronRunDigest } from '../../shared/cronRunDigest';
 import { createLogger } from '../services/infra/logger';
 import { getSessionManager } from '../services';
+import { getPermissionModeManager } from '../permissions/modes';
+import { getBackgroundTaskManager } from '../session/backgroundTaskManager';
 import { CUA_READONLY_TOOLS } from '../mcp/cuaSessionLock';
 import { CUA_DRIVER_SERVER_NAME } from '../mcp/types';
 import { getBrowserComputerActionCatalogEntry } from '../../shared/utils/browserComputerActionCatalog';
@@ -301,6 +303,8 @@ export function resolveRunTerminalConclusion(
     requireOutput?: boolean;
     includeOutcome?: boolean;
     ignoreDelegatedTaskTurns?: boolean;
+    /** Host fact: the user is at this session. Leave it out for scheduled, background and unattended runs. */
+    attended?: boolean;
   } = {},
 ): RunTerminalConclusion {
   const runMessages = messagesForCurrentRun(messages, options.ignoreDelegatedTaskTurns === true);
@@ -310,7 +314,7 @@ export function resolveRunTerminalConclusion(
   if (wakeFailure) return wakeFailure;
 
   const artifactCount = options.artifactCount ?? deliverableArtifactCount(runMessages);
-  const deliveryFailure = getTaskDeliveryFailure(runMessages, artifactCount);
+  const deliveryFailure = getTaskDeliveryFailure(runMessages, artifactCount, { attended: options.attended });
   if (deliveryFailure) {
     return { status: 'error', code: 'delivery_failure', detail: deliveryFailure };
   }
@@ -366,7 +370,8 @@ export async function resolveStoredRunTerminalConclusion(sessionId: string, runI
     const sessionManager = getSessionManager() as unknown as { getMessages?: (id: string) => Promise<Message[]> };
     if (typeof sessionManager.getMessages !== 'function') return { status: 'completed' };
     const messages = await sessionManager.getMessages(sessionId);
-    const conclusion = resolveRunTerminalConclusion(messages, { ignoreDelegatedTaskTurns: true });
+    const attended = !getBackgroundTaskManager().isTaskRunning(sessionId) && !getPermissionModeManager().isUnattendedSession(sessionId);
+    const conclusion = resolveRunTerminalConclusion(messages, { ignoreDelegatedTaskTurns: true, attended });
     logger.info('[RunTerminalConclusion] terminal verdict', {
       sessionId,
       ...(runId ? { runId } : {}),
