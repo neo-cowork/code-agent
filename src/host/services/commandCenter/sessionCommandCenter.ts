@@ -1,5 +1,5 @@
 import { hasBackgroundQuestionAtShutdown } from '../../tools/utils/backgroundQuestionLedger';
-import { ExecutedTaskActionsTracker } from './executedTaskActions';
+import { ExecutedTaskActionsTracker, wasActionExecuted } from './executedTaskActions';
 import { readableBrowserPage, browserPageFromOutput } from '../../agent/subagentStepCapConclusion';
 import { collectDeliverableFileArtifacts } from '../../tools/artifacts/collectDeliverableFileArtifacts';
 import { hasApprovedRmSettlementTargets, takeApprovedRmLeftovers } from '../../session/approvedRmSettlementTargets';
@@ -779,7 +779,7 @@ export class SessionCommandCenter {
     }
     if (event.type === 'tool_call_end') {
       const result = event.data as ToolResult;
-      this.executedActions.recordEnd(taskId, result.toolCallId, result.success);
+      this.executedActions.recordEnd(taskId, result.toolCallId, wasActionExecuted(result));
       const tool = this.toolNamesByCallId.get(`${taskId}:${result.toolCallId}`);
       if (tool === 'screenshot' && !task.nonScreenshotToolSeen && (task.screenshotCallCount ?? 0) <= 1
         && isBuiltInScreenshotAnalysisResult(result)) {

@@ -10,12 +10,13 @@ import { HostReasonCode } from '../../../../src/shared/contract/permission';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
 import type { SessionManager } from '../../../../src/host/services/infra/sessionManager';
 import { ExecutedTaskActionsTracker } from '../../../../src/host/services/commandCenter/executedTaskActions';
+import { sensitiveStepHandbackResolution } from '../../../../src/host/permissions/cuaSensitiveStep';
 
 const h = vi.hoisted(() => ({
   manager: undefined as unknown,
   db: undefined as unknown as Database.Database,
   repository: undefined as unknown as SessionRepository,
-  scenario: 'return_then_timeout' as 'return_then_timeout' | 'denied_press_key' | 'type_then_denied_return',
+  scenario: 'return_then_timeout' as 'return_then_timeout' | 'denied_press_key' | 'type_then_denied_return' | 'handed_back_then_timeout',
   locale: 'zh' as 'zh' | 'en',
 }));
 
@@ -75,6 +76,20 @@ vi.mock('../../../../src/host/agent/agentOrchestrator', () => ({
         await this.options.onEvent({
           type: 'tool_call_end',
           data: { toolCallId: 'c-ret', success: true, output: 'submitted' },
+        });
+        throw new Error('Model first-byte timeout');
+      }
+      if (h.scenario === 'handed_back_then_timeout') {
+        await this.options.onEvent({
+          type: 'tool_call_start',
+          data: { id: 'c-handed-back', name: 'mcp__cua-driver__type_text', arguments: { text: 'DO-NOT-LEAK-PASSWORD' } },
+        });
+        await this.options.onEvent({
+          type: 'tool_call_end',
+          data: {
+            toolCallId: 'c-handed-back', success: true, output: 'SENSITIVE_STEP_SKIPPED_BY_USER',
+            metadata: { ...sensitiveStepHandbackResolution({ kind: 'password' }, 'skipped').metadata, executionStarted: false },
+          },
         });
         throw new Error('Model first-byte timeout');
       }
@@ -323,6 +338,20 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
     await wake({ ...task, id: 'nothing-sent', executedActions: undefined, sentActions: undefined }, 'failed');
     expect(wakeOptions[1].allowedToolNames).toContain('wake_noop');
     expect(wakeOptions[1].turnSystemContext.join('\n')).toContain('只调用 wake_noop');
+  });
+
+  it('does not claim typing was sent when the step was handed back to the user', async () => {
+    h.scenario = 'handed_back_then_timeout';
+    center.spawn({
+      sessionId: 'session-cua-timeout', title: '登录提交', shortName: '登录提交', laneKey: 'desktop',
+      submissionKey: 'fb-6022-handed-back', prompt: '在登录窗口输入密码并按回车',
+      workspaceScope: createWorkspaceScope('project-cua', [{ sourceId: 'root', path: '/tmp/cua-project', role: 'primary', access: 'read_write' }]),
+    });
+    await vi.waitFor(() => expect(woke).toHaveLength(1));
+    expect(woke[0].status).toBe('failed');
+    expect(woke[0].sentActions).toBeUndefined();
+    expect(woke[0].executedActions).toBeUndefined();
+    expect(woke[0].stopped?.content).toContain('你可以回复「继续」让它重试');
   });
 
   it('does not record a denied press_key that never executed', async () => {

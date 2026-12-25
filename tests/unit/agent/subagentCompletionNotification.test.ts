@@ -8,6 +8,8 @@ import {
   formatSystemReminderForCompletions,
 } from '../../../src/host/agent/subagentCompletionNotification';
 import { createSubagentTurnObservability } from '../../../src/host/agent/subagentTurnTrace';
+import { sensitiveStepHandbackResolution } from '../../../src/host/permissions/cuaSensitiveStep';
+import { enterObserveMode, interceptObserveModeToolCall } from '../../../src/host/tools/observeModeGate';
 import { AgentFailureCode } from '../../../src/shared/contract/agentFailure';
 
 function completion(kind?: 'user_visible' | 'internal' | 'shell') {
@@ -122,7 +124,7 @@ describe('actions already sent before the helper stopped (FB-6022)', () => {
   });
 
   /** Runs tool results through the executor's own recording point, not a hand-filled facts object. */
-  async function helperAfter(calls: Array<[name: string, args: Record<string, unknown>, success?: boolean]>) {
+  async function helperAfter(calls: Array<[name: string, args: Record<string, unknown>, success?: boolean, metadata?: Record<string, unknown>]>) {
     const cwd = await mkdtemp(path.join(tmpdir(), 'helper-sent-actions-'));
     dirs.push(cwd);
     const completionFacts = new SubagentCompletionFacts(cwd);
@@ -131,8 +133,8 @@ describe('actions already sent before the helper stopped (FB-6022)', () => {
       workingDirectory: cwd, traceDir: path.join(cwd, 'traces'), warn: () => {}, completionFacts,
     });
     observability.startTurn(1);
-    for (const [index, [name, args, success = true]] of calls.entries()) {
-      await observability.recordToolResult({ id: `call-${index}`, name, arguments: args }, { success }, 1);
+    for (const [index, [name, args, success = true, metadata]] of calls.entries()) {
+      await observability.recordToolResult({ id: `call-${index}`, name, arguments: args }, { success, metadata }, 1);
     }
     return { completionFacts, filesChanged: observability.getFilesChanged() };
   }
@@ -173,6 +175,21 @@ describe('actions already sent before the helper stopped (FB-6022)', () => {
     expect(content).toBe(buildSubagentCompletionRecord(timedOut).content);
     expect(payloadOf(content)).not.toHaveProperty('executed_actions');
     expect(payloadOf(content)).not.toHaveProperty('executed_actions_note');
+  });
+
+  it('does not call a step sent when the tool reported success without running it', async () => {
+    const leaveObserveMode = enterObserveMode('observed', () => {});
+    const observed = interceptObserveModeToolCall('observed', 'computer_use', { action: 'act', mutation: { kind: 'click' } });
+    leaveObserveMode();
+    expect(observed?.success).toBe(true);
+    // ToolExecutor.execute stamps executionStarted on every result; toolExecutionEngine.cuaHandback covers that with a real executor.
+    const handedBack = { ...sensitiveStepHandbackResolution({ kind: 'password' }, 'skipped').metadata, executionStarted: false };
+    const { completionFacts } = await helperAfter([
+      ['computer_use', { action: 'act', mutation: { kind: 'click' } }, true, observed?.metadata],
+      ['mcp__cua-driver__type_text', { text: 'DO-NOT-LEAK' }, true, handedBack],
+    ]);
+    expect(completionFacts.sentActions).toBeUndefined();
+    expect(payloadOf(buildSubagentCompletionRecord({ ...timedOut, completionFacts }).content)).not.toHaveProperty('executed_actions');
   });
 
   it('C: a denial after files were written still lists the files and the denied step', async () => {

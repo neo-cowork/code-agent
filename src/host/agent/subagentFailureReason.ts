@@ -9,6 +9,9 @@ import { formatCheckBeforeContinue, type SentActions } from '../../shared/i18n/b
 
 const HAN_RE = /[㐀-䶿一-鿿]/u;
 
+/** A clause that tells the user to try again, such as 「，可以重试」. 「已重试 3 次」 states a fact and stays. */
+const RETRY_ADVICE_CLAUSE_RE = /(?:^|[，,；;。！!])\s*(?=你?可以?|请|建议|稍后|然后|再|或)[^，,；;。！!]*(?:重试|再试|重跑)[^，,；;。！!]*/gu;
+
 const REASON_BY_CODE: Partial<Record<AgentFailureCode, string>> = {
   [AgentFailureCode.Timeout]: '运行时间太长，被自动停止了',
   [AgentFailureCode.ModelError]: '模型服务暂时出错或请求太频繁',
@@ -51,7 +54,9 @@ export function describeSubagentStopReason(rawError: string, code: AgentFailureC
   }
   // 已经是中文的句子（步数用尽结论、取消说明等）本身就是给用户看的，原样放行不重复包装。
   if (HAN_RE.test(rawError) && !/\b(?:Error|Exception|provider|inference|HTTP|stack)\b/i.test(rawError)) {
-    return sentActions ? formatCheckBeforeContinue(rawError.trim(), sentActions, retryable) : rawError.trim();
+    if (!sentActions) return rawError.trim();
+    const cause = rawError.replace(RETRY_ADVICE_CLAUSE_RE, '').trim();
+    if (HAN_RE.test(cause)) return formatCheckBeforeContinue(cause, sentActions, retryable);
   }
   const reason = REASON_BY_CODE[code] ?? '运行中遇到了意外错误';
   // 只有可能自行恢复的原因才建议重试；权限/额度/功能不可用/对话已结束重试必然再失败，不给这句误导。

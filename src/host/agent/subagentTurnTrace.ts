@@ -18,6 +18,7 @@ import {
   type SubagentRunEndStatus,
 } from './subagentLifecycleEvents';
 import { SUBAGENT_FILES_CHANGED_MAX } from '../../shared/constants';
+import { wasActionExecuted } from '../services/commandCenter/executedTaskActions';
 import { noteStreamProgress } from './stallObserver';
 import type { SubagentCompletionFacts } from './subagentCompletionFacts';
 import type { SubagentEventPort } from './subagentExecutorTypes';
@@ -159,7 +160,7 @@ export function createSubagentTurnObservability(input: {
     },
     async recordToolResult(
       toolCall: { id: string; name: string; arguments: Record<string, unknown> },
-      result: { success: boolean; userMessage?: string; error?: string; output?: string; fromCache?: boolean },
+      result: { success: boolean; userMessage?: string; error?: string; output?: string; fromCache?: boolean; metadata?: Record<string, unknown> },
       durationMs: number,
       workspaceMutationSnapshot?: WorkspaceMutationSnapshot,
     ): Promise<void> {
@@ -173,7 +174,7 @@ export function createSubagentTurnObservability(input: {
         ...(result.userMessage !== undefined ? { userMessage: result.userMessage } : {}),
         fromCache: result.fromCache ?? false,
       });
-      if (result.success) input.completionFacts?.recordAction(toolCall.name, toolCall.arguments);
+      if (wasActionExecuted(result)) input.completionFacts?.recordAction(toolCall.name, toolCall.arguments);
       await recordSubagentMutationPaths({
         toolCall,
         success: result.success,

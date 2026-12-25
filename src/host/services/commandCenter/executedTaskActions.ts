@@ -164,6 +164,11 @@ function safeHotkeyLabel(rawKeys: unknown): string | undefined {
   return hasModifier ? parts.join('+') : undefined;
 }
 
+/** Observe mode and steps handed back to the user report success although the tool never ran. */
+export function wasActionExecuted(result: { success: boolean; metadata?: Record<string, unknown> }): boolean {
+  return result.success && result.metadata?.executionStarted !== false;
+}
+
 export function describeMutatingDesktopAction(
   toolName: string,
   args?: Record<string, unknown>,
@@ -330,11 +335,11 @@ export class ExecutedTaskActionsTracker {
     if (action) this.pending.set(`${taskId}:${callId}`, action);
   }
 
-  recordEnd(taskId: string, callId: string, success: boolean): void {
+  recordEnd(taskId: string, callId: string, executed: boolean): void {
     const key = `${taskId}:${callId}`;
     const action = this.pending.get(key);
     this.pending.delete(key);
-    if (!success || !action) return;
+    if (!executed || !action) return;
     const list = this.executed.get(taskId) ?? [];
     list.push(action);
     this.executed.set(taskId, list);

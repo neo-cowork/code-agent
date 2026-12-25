@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { describeSubagentStopReason } from '../../../src/host/agent/subagentFailureReason';
 import { AgentFailureCode } from '../../../src/shared/contract/agentFailure';
+import { formatSessionCommandTaskIdleFailure, formatSessionTaskApprovalWaitFailure } from '../../../src/shared/i18n/sessionTaskSlot';
 
 describe('describeSubagentStopReason', () => {
   it.each([AgentFailureCode.Timeout, AgentFailureCode.ModelError, AgentFailureCode.Unknown])(
@@ -32,6 +33,19 @@ describe('describeSubagentStopReason', () => {
     expect(order).toEqual([...order].sort((a, b) => a - b));
     expect(text).not.toContain('让它重试');
     if (locale === 'en') expect(text).not.toMatch(/\p{Script=Han}/u);
+  });
+
+  it.each([
+    [formatSessionCommandTaskIdleFailure({ idleMs: 120_000, locale: 'zh' }), '后台任务失败：命令已 2 分钟没有响应。'],
+    [formatSessionCommandTaskIdleFailure({ idleMs: 120_000, locale: 'zh', mayAwaitSystemPrompt: true }), '后台任务失败：命令已 2 分钟没有响应。系统授权框可能还在屏幕上，请手动点掉或点「不允许」。'],
+    [formatSessionTaskApprovalWaitFailure({ waitMs: 7_200_000, locale: 'zh' }), '后台任务失败：等待你的批准已超过 2 小时，已取消并释放任务位。'],
+    ['应用没有及时响应。请确认应用已打开，然后重试。', '应用没有及时响应。请确认应用已打开。'],
+    ['模型服务已重试 3 次仍然失败', '模型服务已重试 3 次仍然失败。'],
+    ['请稍后重试。', '后台任务中途停止了：运行中遇到了意外错误。'],
+  ])('drops retry advice already inside the reason, so the check still comes first (%s)', (raw, head) => {
+    const text = describeSubagentStopReason(raw, AgentFailureCode.Unknown, { labels: ['点击'], locale: 'zh' });
+    expect(text.startsWith(`${head}停下前已经执行了：点击`)).toBe(true);
+    expect(describeSubagentStopReason(raw, AgentFailureCode.Unknown)).toBe(raw);
   });
 
   it('reports a sent action without offering to continue when a retry cannot help', () => {
