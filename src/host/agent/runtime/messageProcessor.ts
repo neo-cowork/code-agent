@@ -690,10 +690,10 @@ export class MessageProcessor {
     // 下游一律以 toolCallId 为 Map 键做配对，同 id 后写覆盖前写（导出里 Bash 的
     // 结果被同 id 调用的错误顶掉）。入口统一改写成全局唯一 id，细节见
     // toolCallIdUniqueness.ts。
-    const foregroundRequest = this.ctx.foregroundToolFace && !this.ctx.delegationOrigin
-      ? this.ctx.turn.runUserPrompt : undefined;
+    // Slash and Goal turns can use a different tool face but still have an original user request.
+    const namingRequest = this.ctx.delegationOrigin ? undefined : this.ctx.turn.runUserPrompt;
     const calls = (response.toolCalls ?? []).map((call) => {
-      const args = resolveSpawnDisplayArgs(call.name, call.arguments, foregroundRequest);
+      const args = resolveSpawnDisplayArgs(call.name, call.arguments, namingRequest);
       return args === call.arguments ? call : { ...call, arguments: args };
     });
     const toolCalls = ensureUniqueToolCallIds(calls, this.ctx.messages).toolCalls;

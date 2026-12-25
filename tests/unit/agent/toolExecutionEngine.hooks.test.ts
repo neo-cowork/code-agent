@@ -364,6 +364,23 @@ function makeMessageProcessorDeps(_ctx: RuntimeContext) {
 }
 
 describe('ToolExecutionEngine hook/telemetry argument handling', () => {
+  it('carries the actual non-foreground request only to the spawn naming policy', async () => {
+    const execute = vi.fn().mockResolvedValue({ success: true, output: 'ok' });
+    const ctx = makeRuntimeContext({ foregroundToolFace: false, toolExecutor: { execute } as never });
+    const prompt = '/review 请让协作助手核对出行费用。';
+    ctx.turn.beginRun(prompt);
+    const engine = new ToolExecutionEngine(ctx);
+    engine.setModules({ injectSystemMessage: vi.fn(), pushPersistentSystemContext: vi.fn(),
+      getCurrentAttachments: () => [] } as never, { emitTaskProgress: vi.fn() } as never,
+      { isPlanMode: () => false, setPlanMode: vi.fn() } as never);
+    const args = { task: 'Review trip costs', role: 'explore', name: '费用核算' };
+    await engine.executeSingleTool({ id: 'spawn-1', name: 'spawn_agent', arguments: args }, 0, 1);
+    expect(execute).toHaveBeenCalledWith('spawn_agent', args, expect.objectContaining({
+      spawnNamingUserPrompt: prompt,
+      foregroundUserPrompt: undefined,
+    }));
+  });
+
   it('preserves a failed Edit, successful Read, and recovered Edit as separate terminal events', async () => {
     const execute = vi.fn()
       .mockResolvedValueOnce({ success: false, error: 'NOT_READ', metadata: { executionStarted: true } })

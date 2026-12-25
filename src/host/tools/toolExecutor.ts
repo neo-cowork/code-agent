@@ -522,6 +522,8 @@ export interface ExecuteOptions {
   // 本轮 allowedToolNames 只是会话指挥台前台 brain 自己的工具面（ADR-059），不是 run 级硬边界：子代理不继承它，按角色声明拿工具（N-SUBAGENT-WEBSEARCH-INHERIT）。
   foregroundToolFace?: boolean;
   foregroundUserPrompt?: string;
+  /** Original request for display-name policy, including user turns outside the foreground tool face. */
+  spawnNamingUserPrompt?: string;
   foregroundAutoMcpServerIds?: readonly string[];
   requestToolNames?: readonly string[];
   // 通道访客轮标记：ToolSearch 据此不搜出白名单外的工具。
@@ -849,7 +851,7 @@ export class ToolExecutor {
     }
 
     const executionToolName = toolDef.name;
-    params = resolveSpawnDisplayArgs(executionToolName, params, options.foregroundUserPrompt);
+    params = resolveSpawnDisplayArgs(executionToolName, params, options.spawnNamingUserPrompt ?? options.foregroundUserPrompt);
     // Bind the path the handler will actually open, including inline line ranges.
     // Keep ordinary direct calls on their existing path and permission policy.
     const guardedRead = executionToolName === 'Read' && (options.hookChangedInput || options.nestedToolCall);

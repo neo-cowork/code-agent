@@ -780,6 +780,8 @@ export class ToolExecutionEngine {
           toolScope: this.ctx.toolScope,
           executionIntent: this.ctx.executionIntent,
           foregroundAutoMcpServerIds: this.ctx.foregroundAutoMcpServerIds, foregroundUserPrompt: this.ctx.foregroundToolFace && !this.ctx.delegationOrigin ? this.ctx.turn.runUserPrompt : undefined,
+          spawnNamingUserPrompt: !this.ctx.delegationOrigin && (toolCall.name === 'spawn_agent' || toolCall.name === 'AgentSpawn')
+            ? this.ctx.turn.runUserPrompt : undefined,
           neoTag: this.ctx.neoTag,
           suppressBackgroundSubagentIdleWake: Boolean(this.ctx.goalMode?.isPending()),
           abortSignal: toolAbortController.signal,
