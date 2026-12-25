@@ -97,12 +97,13 @@ async function archive() {
   const registry = new ToolRegistry();
   const registerToolModule: PluginAPI['registerToolModule'] = (module, options) => {
     expect(options).toEqual({ prefixWithPluginId: false });
-    registry.register(module.schema, () => module);
+    registry.register(module.schema, async () => module);
   };
-  await activate({ registerToolModule, log: () => {} } as PluginAPI);
+  const registrationApi: Pick<PluginAPI, 'registerToolModule' | 'log'> = { registerToolModule, log: () => {} };
+  await activate(registrationApi as PluginAPI);
   const handler = await registry.resolve('photo_archive');
   return handler.execute({ album: 'Test album not authorized -1728', mode: 'classify', cleanupExport: false },
-    { sessionId: 'photos-failure' } as never, async () => true);
+    { sessionId: 'photos-failure' } as never, async () => ({ allow: true }));
 }
 
 function connectorRoute() {
