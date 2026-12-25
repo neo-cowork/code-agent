@@ -129,12 +129,27 @@ describe('runGoalEvidenceGate（闸0 公开证据自证）', () => {
     '在当前对话回复 ls 的输出', '告诉我 pwd 的结果', '在对话里告诉我 date 命令的输出', '告诉我 whoami 返回什么',
     'Tell me what uname -a prints', '写一份报告存起来，直接回复我路径',
     '告诉我 `ls` 的输出', 'Tell me the result of pwd', '在当前对话里写一段总结并存档', 'Write a report, store it, and reply here with the path',
+    // Something to be put outside the chat, however that is said.
+    '写一份周报放我电脑上，直接回复我', '写一份周报，写完收好，直接回复我', '直接回复我一首诗，并放到我的文件夹',
+    'Write a weekly report and put it on my computer, just reply to me',
+    // An actual file, or another request next to a question about one.
+    '在对话里告诉我 package.json 里写了什么', '在对话里解释我项目里的 package.json 是什么', '在对话里解释 package.json 是什么，写进 notes.md',
+    '在对话里解释 package.json 是什么，再帮我建一个', 'Explain in chat what package.json is and then create one',
   ])('bounces an invented result that nothing was run or saved for: %s', (request) => {
     const goalMode = softGoal(request);
     goalMode.recordVisibleReply('已完成。');
     const ctx = makeCtx({ goalMode });
     expect(runGoalEvidenceGate(ctx, makeCall()).verdict).toBe('bounce');
     expect(ctx.goalEvidenceState.bounces).toBe(1);
+  });
+
+  it.each([
+    '在对话里解释 package.json 是什么', '在对话里解释 .env 文件的作用', 'package.json 和 package-lock.json 有什么区别？',
+    'Explain in chat what package.json is', 'What does .gitignore do? Reply here.',
+  ])('lets the reply settle a question about a kind of file: %s', (request) => {
+    const ctx = makeCtx({ goalMode: softGoal(request) });
+    expect(runGoalEvidenceGate(ctx, makeCall(), '它是一种配置文件。')).toMatchObject({ verdict: 'pass', visibleReply: ['它是一种配置文件。'] });
+    expect(ctx.goalEvidenceState.bounces).toBe(0);
   });
 
   it('bounces an endless clause instead of analysing it', () => {

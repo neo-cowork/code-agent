@@ -363,6 +363,236 @@ What does cron stand for? Reply here.
 Write two lines about saving the planet, reply here
 Tell me what copper returns to nature
 List the pros of storing data in the cloud, here in chat
+在对话里解释 package.json 是什么
+解释 package.json 是什么
+在当前对话里说明 tsconfig.json 是做什么用的
+告诉我 README.md 一般写什么
+.gitignore 是什么？在对话里回答
+在对话里解释 .env 文件的作用
+requirements.txt 有什么用，直接告诉我
+package.json 和 package-lock.json 有什么区别？
+在对话里解释 package.json 里 dependencies 和 devDependencies 的区别
+告诉我 robots.txt 是干什么的
+解释「package.json」是什么
+什么是 docker-compose.yml，直接回复我
+在对话里用三句话解释 index.html 的作用，不需要创建文件
+用一句话告诉我 .bashrc 是干嘛的
+为什么项目里要有 package-lock.json？在对话里回答
+Explain in chat what package.json is
+What is package.json?
+What does .gitignore do? Reply here.
+Tell me in chat what a README.md file is for
+Explain the difference between package.json and package-lock.json in this chat
+Explain in chat what Cargo.toml is used for, no files
+What is the purpose of robots.txt? Answer here.
+Tell me in one sentence what .env files are for
+In this chat, explain what the scripts field in package.json means
+在对话里解释 /etc/hosts 是干什么的
+告诉我 ~/.zshrc 是做什么的
+在对话里说说为什么要有 CHANGELOG.md
+写一句关于把手机放在一边的提醒，直接回复我
+在对话里解释水果为什么要放冰箱
+告诉我红酒放在哪里比较好
+写一段劝大家放下手机的话，直接回复我
+写一句放假通知，直接回复我
+写一首关于放风筝的诗，直接回复我
+把重点放在开头，写一段自我介绍，直接回复我
+写一段自我介绍，把名字放在最前面，直接回复我
+写一段自我介绍，名字放最后，直接回复我
+写一条提醒大家收好证件的文案，直接回复我
+写一句欢迎新同事的话，直接发在这里
+告诉我怎么把周报放到桌面
+给我三个团建点子，每人预算 100 元，放在对话里就行
+写一段电脑桌面整理的科普，直接回复我
+写一句电脑店的广告语，直接回复我
+告诉我我的电脑很卡怎么办，直接回复我
+给我三条清理电脑的建议，直接回复我
+在对话里解释电脑里的缓存是什么
+Write a poem about a desk on a computer, reply here
+Write two lines about putting your phone away, reply here
+Give me three tips for speeding up my laptop, reply here
+Explain in chat how to put a file on the desktop
+Write a one-line reminder to keep documents safe, reply here
+Tell me in chat what a computer desktop is
+写一句提醒大家存好文件的话，直接回复我
+给我一句关于保存记忆的诗，直接回复我
+Use a metaphor to show how TCP works, reply here
+陪我玩一轮成语接龙，直接在这里回复
+写两句劝朋友少存垃圾文件的话，直接回复我
+在对话里讲讲 Dockerfile 和 docker-compose.yml 各管什么
+在当前对话里告诉我 CLAUDE.md 是干嘛用的
+解释一下 pyproject.toml 是什么，不用写文件
+pom.xml 是什么东西？直接回复我
+在对话里用两句话说明 sitemap.xml 的用途
+tsconfig.json 里 strict 是什么意思？在对话里回答
+在对话里解释 .editorconfig 这个文件有什么用
+在对话里解释 .env 和 .env.local 有什么不同
+Explain in this chat what a .csproj file is
+What are .pyc files? Reply here.
+Tell me what tsconfig.json does, reply in chat
+What is .dockerignore for? Just tell me.
+Tell me in chat what the difference between .yml and .yaml is
+What does "strict" in tsconfig.json mean? Reply here.
+Why do projects have a LICENSE.txt? Answer in chat.
+在对话里写一段话解释 package.json 是什么
+写一段话解释 robots.txt 的作用，直接回复我
+写一段放在简历开头的自我介绍，直接回复我
+写一条群里用的开会通知，直接回复我
+帮我写一句收到礼物的感谢话，直接回复我
+写一段电脑城开业的吆喝词，直接回复我
+写一段项目启动会的开场白，直接回复我
+写一个丢手机的笑话，直接回复我
+在对话里推荐三款做笔记的软件
+在对话里告诉我怎么把手机照片传到电脑
+在对话里解释网盘和 U 盘的区别
+告诉我桌面和台面有什么区别
+告诉我买电脑先看什么参数
+给我三个电脑桌面收纳的点子，直接回复我
+在对话里告诉我群里怎么礼貌地拒绝别人
+在当前对话写一个故事，主角把信留在了旧电脑里
+在对话里写一段对白，两个人在群里吵架
+帮我想一句放在签名里的话，直接回复我
+Write a joke about losing files on a computer, reply here
+Tell me how to move photos from my phone to my computer, reply here
+Suggest a name for my folder of recipes, just reply
+Tell me what a disk image is
+Write a tagline for my notebook brand, reply here
+Tell me in chat which is better for notes, paper or phone
+给我讲讲项目管理里的看板方法
+写一段适合发到群里的拜年话，直接回复我
+在对话里解释 vite.config.ts 是做什么的
+告诉我 Podfile.lock 有什么用，直接回复我
+composer.json 是什么？在当前对话回答
+在对话里介绍一下 .npmrc 的作用
+在对话里说说 .DS_Store 是什么
+解释 .htaccess 是什么意思
+在对话里解释 Makefile 和 CMakeLists.txt 的区别
+在对话里用一个比喻解释 package.json 是什么
+新手应该知道 package.json 是干什么的，在对话里讲一讲
+在当前对话里告诉我 manifest.json 通常放哪些字段
+Explain package.json to a beginner in this chat
+In this chat, tell me what the purpose of .gitattributes is
+What's a Cargo.lock file? Reply here in two sentences.
+Can you explain what .env.example is for? Reply in this chat.
+In chat, explain what an index.html file does
+给我推荐两本书，直接回复我
+给我讲一个关于电脑的笑话
+写一段提醒家人保管好钥匙的话，直接回复我
+写一句留言，直接回复我
+写三句晨会开场白，直接回复我
+写一条朋友圈，直接回复我
+写一段店铺开张的吆喝，直接回复我
+帮我写一段面试自我介绍，两百字，直接回复我
+写一首打油诗，主题是手机没电，直接回复我
+写一段婚礼致辞，时长一分钟左右，直接回复我
+写一段关于云端的科幻开头，直接回复我
+帮我写个借条的措辞，直接回复我
+想一个放在店门口的标语，直接回复我
+给我五个适合放在邮件结尾的祝语，直接回复我
+给我三个整理桌面的方法，直接回复我
+给我三个团建点子，重点放在低预算，直接回复我
+列出三个存钱的小技巧，直接回复我
+列三个放松的方法，直接回复我
+翻译成英文，直接回复我：把垃圾放到楼下
+推荐三个适合放在客厅的植物，直接告诉我
+在对话里告诉我电脑为什么会发热
+在对话里告诉我系统盘和数据盘有什么区别
+告诉我系统设计面试考什么
+在对话里告诉我本地化是什么
+在对话里告诉我云端办公的三个好处
+告诉我怎样在 Mac 上截图
+告诉我这句话哪里不通顺：我把书包放在电脑上
+在对话里回答：把手机放在枕头边有害吗？
+Translate this into Chinese and reply here: leave it on my desk
+Give me two ideas for a home office, reply here
+Give me three tips for organizing my desktop, reply here
+Suggest a birthday message, reply here
+List three ways to back up photos, reply here
+List five ways to save on groceries, just reply
+Write a short bio for my profile, reply here
+Write a text to my landlord, reply here
+Tell me what I should look for in a laptop
+Tell me how long a laptop battery usually lasts
+What computer should I buy? Answer here.
+Write a slogan about keeping kids safe online, reply here
+Write a two-line story where a man drops his phone, reply here
+Make up a story about a computer that dreams, reply here
+Tell me in chat what a system call is
+Describe your ideal project in one line, reply here
+解释 .prettierrc 的用处，直接回复我
+在当前对话里解释 package.json 是什么，控制在两句话以内
+在当前对话里用中文解释 README.md 是什么，不要新建文件
+什么是 .env 文件？直接告诉我
+在对话里解释 docker-compose.yml 是什么以及为什么需要它
+为什么大家都写 README.md？在对话里回答
+在对话里解释 package.json 是什么，举个例子
+Explain in chat what a Procfile and a .env file are
+Tell me here what vercel.json is for
+Explain what package.json is, reply in chat, no files
+What is an index.html file? Answer in one sentence here.
+Describe in chat what a tsconfig.json is
+写一段放在相册扉页的话，直接回复我
+写一段描述电脑里住着小精灵的童话，直接回复我
+写一段收藏古董的趣闻，直接回复我
+写三条收纳小贴士，直接回复我
+写一段关于存在主义的介绍，直接回复我
+在对话里翻译这句话：请把文件放在桌面上
+帮我把这句话改通顺，直接回复我：我把周报放电脑上了
+在对话里总结一下云盘的优缺点
+在对话里告诉我笔记本电脑和台式机怎么选
+在对话里告诉我项目经理是做什么的
+告诉我手机上怎么关通知，直接回复
+Write a story about a lost folder, reply here
+Tell me where the word desktop comes from, reply here
+Give me one sentence about notebooks, reply here
+Explain in chat how a hard drive stores data
+Tell me the difference between a folder and a directory
+在对话里解释 nuxt.config.ts 是什么
+在对话里解释 .babelrc 是什么，说得简单一点
+settings.json 有什么用？在对话里回答我
+在当前对话里告诉我什么是 AGENTS.md
+在对话里解释 .git 是什么
+请在对话里解释 package.json 是什么。不需要创建文件或运行命令。
+在对话里解释 index.html 和 main.css 的区别
+我是新手，在对话里解释 package.json 是什么
+Can you tell me what package.json is? Reply in this chat only.
+In this chat, what is a .gitkeep file?
+Tell me the difference between .bashrc and .bash_profile, reply here
+写一段收尾的话，直接回复我
+写一段推荐语，推荐我的电脑店，直接回复我
+写一段放松心情的冥想引导，直接回复我
+写一段给手机壳的文案，直接回复我
+写一段适合放在群公告里的话，直接回复我
+写一句存在感很强的开头，直接回复我
+写一段工作群里的早安问候，直接回复我
+给我两个存放茶叶的办法，直接回复我
+给我一段关于云的描写，直接回复我
+在对话里给我讲讲怎么在电脑上装字体
+帮我想一个项目名字，直接回复我
+在对话里告诉我 NAS 和网盘哪个好
+告诉我邮箱和邮件有什么不同
+Write a product blurb for a laptop bag, reply here
+Write a rhyme that mentions a phone, reply here
+Give me a fun fact about disks, reply here
+Explain in chat why people keep a notebook
+在对话里解释 Node.js 项目里的 package.json 是什么
+在对话里解释前端项目里的 package.json 有什么用
+在对话里解释 package.json
+在对话里介绍一下 .gitignore
+在对话里解释 package.json，不需要创建文件
+Explain package.json in this chat
+Explain in chat what a package.json file is in a Node project
+What is package.json in Node.js? Reply here.
+写一段收好评的文案，直接回复我
+告诉我我的电脑蓝屏是什么原因
+Tell me what makes my laptop slow
+在对话里说明 .env 文件是什么
+在对话里解释 package.json 是什么？
+在对话里解释 \`package.json\` 是什么
+在对话里解释 “package.json” 是什么
+在对话里解释package.json是什么
+在这个对话里给我解释下 package.json 是什么
+解释 Package.json 是什么，直接回复
 `;
 
 const NEEDS_MORE_THAN_A_REPLY = `
@@ -763,6 +993,157 @@ What does pwd show?
 Write a memo, store it, reply here
 Write a poem and archive it, then just reply done
 Write a short bio and give me the file path
+写一份周报放我电脑上，直接回复我
+写一份周报，放我电脑上，直接回复我
+写一份周报放在我电脑里，直接回复我
+写个总结扔我电脑里，直接告诉我好了
+写一份计划拷到我 U 盘里，直接回复我
+写一份周报留在我电脑上，直接回复我
+写一份周报给我放电脑里，写完直接回复我
+写一份周报传到网盘，直接回复我
+写一份周报上传网盘，直接回复我
+写份周报留个底，直接回复我
+写一份周报，写完收好，直接回复我
+写一份周报，留一份在我电脑上，直接回复我
+写一条笔记加到我的笔记本里，直接回复我
+写一份周报发到我邮箱，直接回复我
+写一份周报发群里，直接回复我
+写一份周报放云端，直接回复我
+写一份周报放到 D 盘，直接回复我
+写一份周报放项目里，直接回复我
+在对话里写一份周报，再放一份到我电脑上
+写一份周报，电脑上也放一份，直接回复我
+写一份周报放那台新机器上，直接回复我
+写一份如何做复盘的报告放我电脑上，直接回复我
+写一份关于销售的周报放我电脑上，直接回复我
+写一份周报，我要在电脑上能找到它，直接回复我
+Write a weekly report and put it on my computer, just reply to me
+Write a weekly report, leave it on my desktop and reply here
+Write a report and put it somewhere safe, then reply here
+Write a weekly report on to my desktop, reply here
+Write a weekly report and drop it in my Downloads, reply here
+Write a note and keep it on my laptop, just reply when done
+Write a summary, put a copy on my Mac, and reply here
+Write a note and add it to my notebook, reply here
+看看 package 里装了哪些依赖，告诉我
+告诉我我的电脑现在用的什么系统
+告诉我现在电脑几点
+Tell me what is running on my machine
+告诉我电脑上装了什么软件
+Tell me which packages are installed
+告诉我 Docker 里 whoami 返回什么
+在对话里总结 src/host 的结构
+What does which node return?
+写完周报收好，直接回复我
+写个读书笔记放到我的 iCloud 里，直接回复我
+写一份年终总结，拷一份给我放 U 盘，直接回复我
+写一份周报，给我在电脑上留一份，直接回复我
+写份周报寄给客户，直接回复我结果
+写一份总结塞进我的笔记里，直接告诉我
+起草一份合同，放好以后直接回复我
+写一份周报，扔到下载里就行，直接回复我
+编一个故事录进备忘录，直接回复我
+写一段日记，加进我的日历，直接回复我
+在对话里写一份周报，顺手放我电脑上
+在对话里给我一份周报，同时放一份到网盘
+在当前对话写一首诗，再帮我放进手机里
+想三个标题，放到我电脑里，直接回复我
+列一份购物清单放我手机里，直接回复我
+翻译这句话并放到我电脑上，直接回复我：早上好
+Write a memo and get it onto my laptop, reply here
+Write a cover letter and place it on my desktop, then just reply
+Draft a letter, put it in my Dropbox and reply here
+Write a plan and leave a copy in my drive, reply here
+Just reply with a poem and also put it on my desktop
+Give me three ideas in chat and put them on my computer too
+Write a report and hang on to a copy for me, reply here
+告诉我电脑里装了哪些浏览器
+在对话里告诉我这台电脑开机多久了
+告诉我现在系统版本是多少
+Tell me what is open on my computer
+Tell me how much battery my laptop has left
+告诉我 Ubuntu 里 uname 返回什么
+在对话里总结 docs/architecture 讲了什么
+写份周报，回头放我那台 Mac 上，直接回复我
+写一份周报放我手机上，直接回复我
+写一份周报搬到共享盘，直接回复我
+帮我写份邀请函放在电脑 D 盘，直接回复我
+列三条要点贴到群里，直接回复我
+想五个标题放我桌面，直接回复我
+给我一份食谱，放到我手机里，直接回复我
+写一段祝福发给小王，直接回复我结果
+写一封邮件寄出去，直接回复我
+写一份日报投递到邮箱，直接回复我
+写份周报给我备个份，直接回复我
+写一份周报，自己收着，直接回复我
+写一份周报弄进我的笔记本，直接回复我
+写完以后放我电脑上，直接回复我
+生成一份周报放电脑里，直接回复我
+做个行程放我手机上，直接回复我
+写一份周报，麻烦放我电脑上，直接回复我
+写一份周报放我电脑上，告诉我就行
+Write a weekly report for my computer's desktop folder and put it there, reply here
+Write up the notes and throw them on my desktop, reply here
+Compose an essay and stash it in my drive, reply here
+Write a letter and add a copy to my notes, reply here
+List three ideas and put them in my notebook, reply here
+Translate this paragraph and drop it on my desktop, reply here
+Suggest five titles and put them on my computer, just reply
+Write a weekly report, I want it on my computer, reply here
+Write a weekly report so I can find it on my desktop, reply here
+在对话里解释 package.json 是什么，再帮我建一个
+告诉我我的电脑还有多少电
+Tell me what version of macOS this computer runs
+Tell me how full my laptop disk is
+写份周报存我电脑，直接回复我
+写一份周报，弄好以后放我电脑，直接回复我
+写一份周报，搁我电脑里就成，直接回复我
+写一份周报，在我电脑上放一份，直接回复我
+写一份周报，存电脑，直接回复我
+写一篇周报放电脑里头，直接回复我
+写一份周报，等下我从电脑上打开看，直接回复我
+写一份周报，放到老地方，直接回复我
+写一份给客户的报价，放我电脑上，直接回复我
+写一段话并放到我电脑上，直接回复我
+写一份周报，留个备份，直接回复我
+直接回复我一份周报，电脑里也要有
+写一份放我电脑上的周报，直接回复我
+Write a weekly report and have it on my computer, reply here
+Write a weekly report, keep it on my computer, and reply to me directly
+Write a weekly report that I can open on my computer, reply here
+Write a weekly report, put it on my computer, just reply when it's done
+Write a weekly report and put it on the computer, reply directly
+Write a weekly report onto my hard drive, reply here
+在对话里告诉我这份 README.md 有什么用
+Explain in chat what package.json is and then create one
+写一份周报给我放电脑，直接回复我
+写一份周报放我这台电脑上，直接回复我
+写一份简历放我电脑上，直接告诉我
+写一篇作文放我电脑上，直接发我
+写一首诗放我电脑上，直接回复我
+写一份月报发到我手机上，直接回复我
+写一份月报，直接回复我，并放到我电脑上
+直接回复我一份月报，再放我电脑上
+写一份月报，写好了放我电脑上，然后直接回复我
+写一份月报转到我邮箱，直接回复我
+做一份月报放我电脑上，直接回复我
+拟一份通知放我电脑上，直接回复我
+写份日程塞我日历里，直接回复我
+写一份月报，也给我电脑上来一份，直接回复我
+写一份月报收到我的资料库里，直接回复我
+写一份月报，我电脑里要留一份，直接回复我
+Write a monthly report on my computer's desktop, reply here
+Prepare a monthly report and place it in our shared drive, reply here
+Just reply with a haiku, and keep it on my laptop as well
+在对话里解释 package.json 是什么，再看看我的有没有问题
+写一份周报放我电脑上,直接回复我
+写一份周报放我电脑上。直接回复我
+写一份周报放我电脑上 直接回复我
+写一份周报放我電脑上，直接回复我
+写一份周报、放我电脑上、直接回复我
+帮我写一份周报放我电脑上，写好直接回复我
+告诉我测试结果
+在对话里告诉我构建结果
 `;
 
 const goals = (block: string) => block.trim().split('\n');

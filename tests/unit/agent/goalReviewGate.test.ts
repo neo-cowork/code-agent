@@ -183,6 +183,9 @@ describe('reply evidence from gate 0 through the real reviewer prompt builder', 
     ['在当前对话里解释输入/输出是什么意思', '程序收到的和给出的数据。'],
     ['请只在当前对话回复「是/否」', '是/否'],
     ['请只在当前对话回复「U.S.A.」', 'U.S.A.'],
+    ['在对话里解释 package.json 是什么', '记录项目名称、依赖和脚本的配置文件。'],
+    ['Explain in chat what a .gitignore file is for', 'It lists files Git should skip.'],
+    ['写一句提醒大家把文件放到网盘的话，直接回复我', '记得把文件放到网盘。'],
   ])('reaches gate 2 on the first request whatever the contract language: %s', async (goal, reply) => {
     for (const language of [zh, en]) {
       const h = replyHarness(reply, goal, buildGoalContractReview({ goal }, language));
