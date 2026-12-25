@@ -28,6 +28,7 @@ vi.mock('../../../src/host/services/infra/logger', () => ({
 }));
 
 import { browserPool } from '../../../src/host/services/infra/browserPool';
+import { BROWSER_SUBMIT_NON_ACTION_LABELS } from '../../../src/shared/constants/browserSubmitClickWords';
 import { BROWSER_TIMEOUTS } from '../../../src/shared/constants/timeouts';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 import { AgentFailureCode, HostReasonCode } from '../../../src/shared/contract';
@@ -365,6 +366,12 @@ describe('managed-browser submit click classification', () => {
       { label: 'same-origin GET form: Post status', html: '<form method="get" action="/post"><button id="target" type="submit">Post status</button></form>', via: 'selector', expectedKind: 'form', expectedLabel: 'Post status' },
       { label: 'same-origin GET form: Pay rates', html: '<form method="get" action="/rates"><button id="target" type="submit">Pay rates</button></form>', via: 'selector', expectedKind: 'form', expectedLabel: 'Pay rates' },
       { label: 'same-origin GET form: Register policy', html: '<form method="get" action="/reg"><button id="target" type="submit">Register policy</button></form>', via: 'selector', expectedKind: 'form', expectedLabel: 'Register policy' },
+      // A noun phrase inside a longer label must not hide the action ("提交状态" in "提交状态报告")
+      { label: 'script button: 提交状态报告 (selector)', html: '<button id="target" type="button">提交状态报告</button>', via: 'selector', expectedKind: 'script', expectedLabel: '提交状态报告' },
+      { label: 'script button: 提交状态报告 (targetRef)', html: '<button id="target" type="button">提交状态报告</button>', via: 'targetRef', expectedKind: 'script', expectedLabel: '提交状态报告' },
+      { label: 'script button: 提交状态报告 (click_text)', html: '<button id="target" type="button">提交状态报告</button>', via: 'click_text', clickText: '提交状态报告', expectedKind: 'script', expectedLabel: '提交状态报告' },
+      { label: 'same-origin GET form: 提交状态报告 (selector)', html: '<form><input name="week"><button id="target">提交状态报告</button></form>', via: 'selector', expectedKind: 'form', expectedLabel: '提交状态报告' },
+      { label: 'same-origin GET form: 提交状态报告 (targetRef)', html: '<form><input name="week"><button id="target">提交状态报告</button></form>', via: 'targetRef', expectedKind: 'form', expectedLabel: '提交状态报告' },
     ];
 
     const approveCases: Array<{ label: string; html: string }> = [
@@ -390,6 +397,7 @@ describe('managed-browser submit click classification', () => {
       { label: 'noun/state: 支付方式', html: '<button id="target" type="button">支付方式</button>' },
       { label: 'noun/state: 提交记录', html: '<button id="target" type="button">提交记录</button>' },
       { label: 'noun/state: 提交历史', html: '<button id="target" type="button">提交历史</button>' },
+      { label: 'noun/state: 提交状态', html: '<button id="target" type="button">提交状态</button>' },
       { label: 'noun/state: 已提交', html: '<button id="target" type="button">已提交</button>' },
       { label: 'noun/state: View post', html: '<button id="target" type="button">View post</button>' },
       { label: 'noun/state: Next post', html: '<button id="target" type="button">Next post</button>' },
@@ -449,6 +457,53 @@ describe('managed-browser submit click classification', () => {
     }
 
     process.stdout.write(`\nBrowser click label -> decision table:\n| Case | Decision |\n| --- | --- |\n${tableRows.join('\n')}\n`);
+  });
+
+  it('leaves a label without a card only when the whole label is a noun or a state', async () => {
+    const wrappers = {
+      'script button': (text: string) => `<button id="target" type="button">${text}</button>`,
+      'same-origin GET form': (text: string) => `<form method="get" action="/next"><input name="q"><button id="target">${text}</button></form>`,
+    };
+    const nounLabels = [
+      ...BROWSER_SUBMIT_NON_ACTION_LABELS.cjkNounLabels,
+      ...BROWSER_SUBMIT_NON_ACTION_LABELS.cjkWholeLabels,
+      ...BROWSER_SUBMIT_NON_ACTION_LABELS.cjkProgressLabels,
+    ];
+    const latinNounLabels = BROWSER_SUBMIT_NON_ACTION_LABELS.latinNounLabels;
+    const askLabels = [
+      // No listed noun or state label may hide the action word once more words follow it.
+      ...nounLabels.map((noun) => `${noun}报告`),
+      ...latinNounLabels.map((noun) => `${noun} invoice`),
+      '立即提交状态报告', '发布人事通知', '报名表演课', '提交历史作业', '支付历史账单', '发布成功案例', '发送失败通知',
+      '提交状态 报告', '发送失败，点击重试', '支付方式 ¥30',
+      // Words in front can do the same.
+      '批量提交记录', '全部提交记录', '重新发送记录', '确认提交状态', '设为已发布', '标记已付款', '活动接待报名',
+      'Monthly pay $10', 'Review and pay slip', 'Pay slip #12', 'Job search sign up', 'Preview Publish',
+    ];
+    const approveLabels = [
+      ...nounLabels,
+      ...latinNounLabels,
+      '提交状态 (3)', '提交记录 12', '✓ 提交成功', '提交中…', '我的提交记录', '查看提交状态报告', '查看全部提交记录', '导出发布历史',
+      '选择支付方式', '支付方式管理', '付款方式：微信', '订单支付成功', '验证码已发送 (59)', '待付款订单', '未提交作业', '查看已发布',
+      'View pay history', 'View publish history', 'My pay stubs (2)', 'Download pay stubs', 'Read post by Alice', 'Next post ›',
+    ];
+    const rows: string[] = [];
+    const misjudged: string[] = [];
+    await setPageContent('');
+    for (const [expected, labels] of [['ask', askLabels], ['approve', approveLabels]] as const) {
+      for (const text of labels) {
+        for (const [kind, html] of Object.entries(wrappers)) {
+          await page.setContent(html(text));
+          const onFormSubmitAsk = vi.fn();
+          const { decision } = await classify({ action: 'click', selector: '#target', tabId }, { onFormSubmitAsk });
+          rows.push(`| ${kind}: ${text} | ${decision} |`);
+          if (decision !== expected) misjudged.push(`${kind}: ${text} -> ${decision}, expected ${expected}`);
+          if (decision === 'ask') expect(onFormSubmitAsk).toHaveBeenCalledWith(text);
+        }
+      }
+    }
+    process.stdout.write(`\nWhole-label decision table:\n| Case | Decision |\n| --- | --- |\n${rows.join('\n')}\n`);
+    expect(misjudged).toEqual([]);
   });
 
   it('probe failure fallback asks for publish and sign-up wording too', async () => {

@@ -1,7 +1,7 @@
 import {
   BROWSER_SUBMIT_CLICK_WORDS,
   BROWSER_SUBMIT_FALLBACK_EXTRA_WORDS,
-  BROWSER_SUBMIT_NON_ACTION_MODIFIERS,
+  BROWSER_SUBMIT_NON_ACTION_LABELS,
 } from '../../shared/constants/browserSubmitClickWords';
 
 const escapeRegExp = (value: string): string => value.replace(/[.*+?^${}()|[\]\\]/gu, '\\$&');
@@ -34,9 +34,28 @@ const FALLBACK_TEXT_REGEX = new RegExp(
   'iu',
 );
 
-const LATIN_PREFIX_SET = new Set<string>(BROWSER_SUBMIT_NON_ACTION_MODIFIERS.latinPrefixes);
+const anyOf = (words: readonly string[]): string => `(?:${words.map(escapeRegExp).join('|')})`;
+
+const LABELS = BROWSER_SUBMIT_NON_ACTION_LABELS;
+/** Icons and punctuation around a label. An amount or a "#12" is not decoration: it is what gets paid. */
+const DECORATION = '[^\\p{L}\\p{N}\\p{Sc}#]';
+/** Chinese labels also carry a bare count badge ("提交记录 12"); in English "Pay slip 12" names a payment. */
+const CJK_LABEL_END = '[^\\p{L}\\p{Sc}#]*$';
+const LATIN_LABEL_END = `(?:${DECORATION}|\\(\\d+\\+?\\))*$`;
+
+const LATIN_READ_VERB_REGEX = new RegExp(`^${DECORATION}*${anyOf(LABELS.latinReadVerbs)}\\s+$`, 'iu');
+const LATIN_NOUN_WORDS = new Set<string>(LABELS.latinNounWords);
+const LATIN_NOUN_LABEL_REGEX = new RegExp(
+  `^${DECORATION}*(?:${anyOf([...LABELS.latinReadVerbs, ...LABELS.latinNounLabelLeads])}\\s+)*${anyOf(LABELS.latinNounLabels)}${LATIN_LABEL_END}`,
+  'iu',
+);
 const CJK_WHOLE_LABEL_REGEX = new RegExp(
-  `^(?:${BROWSER_SUBMIT_NON_ACTION_MODIFIERS.cjkWholeLabels.map(escapeRegExp).join('|')})(?:\\.{3}|…)?$`,
+  `^${anyOf(LABELS.cjkProgressLabels)}(?:\\.{3}|…)?$|^${DECORATION}*${anyOf(LABELS.cjkWholeLabelLeads)}*${anyOf(LABELS.cjkWholeLabels)}${CJK_LABEL_END}`,
+  'u',
+);
+/** Tested from the action word on; a colon ends the noun and starts its value ("付款方式：微信"). */
+const CJK_NOUN_LABEL_REGEX = new RegExp(
+  `^${anyOf(LABELS.cjkNounLabels)}${anyOf(LABELS.cjkNounLabelTails)}?(?:[:：]|${CJK_LABEL_END})`,
   'u',
 );
 
@@ -44,71 +63,23 @@ function normalizeLabel(value: string | undefined): string {
   return (value ?? '').replace(/\s+/gu, ' ').trim();
 }
 
-function hasExcludedLatinContext(text: string, start: number, end: number, matchedLower: string): boolean {
-  const before = text.slice(0, start);
-  const prevMatch = /([A-Za-z0-9]+)\s*$/u.exec(before);
-  if (prevMatch) {
-    const prevWord = prevMatch[1].toLowerCase();
-    if (LATIN_PREFIX_SET.has(prevWord)) return true;
-    const wordSpecific = BROWSER_SUBMIT_NON_ACTION_MODIFIERS.latinWordPrefixes[matchedLower];
-    if (wordSpecific?.includes(prevWord)) return true;
-  }
-
-  const after = text.slice(end);
-  const nextMatch = /^\s*([A-Za-z0-9]+)/u.exec(after);
-  if (nextMatch) {
-    const nextWord = nextMatch[1].toLowerCase();
-    const wordSpecificSuffixes = BROWSER_SUBMIT_NON_ACTION_MODIFIERS.latinWordSuffixes[matchedLower];
-    if (wordSpecificSuffixes?.includes(nextWord)) return true;
-  }
-
-  return false;
+function isLatinObject(text: string, match: RegExpMatchArray): boolean {
+  if (!LATIN_READ_VERB_REGEX.test(text.slice(0, match.index))) return false;
+  return LATIN_NOUN_WORDS.has(match[0].toLowerCase())
+    || /^ \p{L}/u.test(text.slice((match.index ?? 0) + match[0].length));
 }
 
-function hasExcludedCjkContext(text: string, start: number, end: number): boolean {
-  const before = text.slice(0, start);
-  if (BROWSER_SUBMIT_NON_ACTION_MODIFIERS.cjkPrefixes.some((prefix) => before.endsWith(prefix))) {
-    return true;
-  }
-
-  for (const phrase of BROWSER_SUBMIT_NON_ACTION_MODIFIERS.cjkPhrases) {
-    let idx = text.indexOf(phrase);
-    while (idx !== -1) {
-      if (start >= idx && end <= idx + phrase.length) return true;
-      idx = text.indexOf(phrase, idx + 1);
-    }
-  }
-
-  return false;
+function isCjkNounOrState(text: string, match: RegExpMatchArray): boolean {
+  const before = text.slice(0, match.index);
+  return CJK_NOUN_LABEL_REGEX.test(text.slice(match.index))
+    || (LABELS.cjkPrefixes.some((prefix) => before.endsWith(prefix))
+      && !LABELS.cjkPrefixExceptions.some((ending) => before.endsWith(ending)));
 }
 
-function matchesLiveSubmitActionText(raw: string): boolean {
-  const text = normalizeLabel(raw);
-  if (!text) return false;
-  if (CJK_WHOLE_LABEL_REGEX.test(text)) return false;
-
-  LATIN_ACTION_REGEX.lastIndex = 0;
-  let latinMatch: RegExpExecArray | null;
-  while ((latinMatch = LATIN_ACTION_REGEX.exec(text)) !== null) {
-    const matched = latinMatch[0];
-    const start = latinMatch.index;
-    const end = start + matched.length;
-    if (!hasExcludedLatinContext(text, start, end, matched.toLowerCase())) {
-      return true;
-    }
-  }
-
-  CJK_ACTION_REGEX.lastIndex = 0;
-  let cjkMatch: RegExpExecArray | null;
-  while ((cjkMatch = CJK_ACTION_REGEX.exec(text)) !== null) {
-    const start = cjkMatch.index;
-    const end = start + cjkMatch[0].length;
-    if (!hasExcludedCjkContext(text, start, end)) {
-      return true;
-    }
-  }
-
-  return false;
+function matchesLiveSubmitActionText(text: string): boolean {
+  if (LATIN_NOUN_LABEL_REGEX.test(text) || CJK_WHOLE_LABEL_REGEX.test(text)) return false;
+  return Array.from(text.matchAll(LATIN_ACTION_REGEX)).some((match) => !isLatinObject(text, match))
+    || Array.from(text.matchAll(CJK_ACTION_REGEX)).some((match) => !isCjkNounOrState(text, match));
 }
 
 /**
