@@ -39,22 +39,10 @@ const defaultConfig: FinetuneConfig = {
   warmupIters: 100,
 };
 
-// 生成样本 —— 展示"从零训练"与"借用预训练权重"两种模型的产出质量对比，
-// 属于演示数据本身（莎士比亚风格生成文本），不进 i18n（翻译会改变演示要展示的文风质量对比）
-const sampleOutputs = {
-  scratch: `罗密欧：我不是我的主人，不是法国国王，
-因此我也不是我灵魂的人。
-我没有更多的话要说，但我是个傻瓜。
-（语法有点乱，意思不太通顺）`,
-  gpt2: `罗密欧：且慢！那边窗户透出什么光芒？
-那是东方，而朱丽叶就是太阳。
-升起吧，美丽的太阳，驱散那嫉妒的月亮。
-（经典名句，优美流畅！）`,
-};
-
 export const Finetuning: React.FC<FinetuningProps> = ({ onComplete, onBack }) => {
   const { t } = useI18n();
   const ft = t.labNanogpt.finetuning;
+  const sampleOutputs = t.labSamples.nanogpt.finetuning;
   const comparisonData = {
     scratch: {
       startLoss: 10.5,

@@ -1,5 +1,8 @@
 // 「调整大小」比例换算：目标宽高比 → 复用已有扩图(expand)能力的调用参数。
 // 只扩不裁：只往外加像素，从不裁剪/拉伸原图内容。
+import { languages, type Translations } from '../../i18n';
+import { interpolate } from '../../i18n/interpolate';
+import { useAppStore } from '../../stores/appStore';
 
 /** 五档预设目标宽高比（宽/高）。 */
 export const RESIZE_RATIO_PRESETS = {
@@ -53,9 +56,15 @@ export type ResizePlan = { feasible: true; scales: ResizeScales | null } | { fea
  * 2026-08-01：本函数原先返回两个 step（= 两次付费扩图），因为当时 IPC 一次只收单个 direction+ratio。
  * IPC 支持四向独立 scale 后降到一次——省一半钱，且不再「在第一步的生成结果上再生成」（避免二次劣化）。
  */
-export function computeResizeExpandPlan(width: number, height: number, targetRatio: number): ResizePlan {
+export function computeResizeExpandPlan(
+  width: number,
+  height: number,
+  targetRatio: number,
+  copy?: Translations['designCanvas'],
+): ResizePlan {
+  const messages = copy ?? languages[useAppStore.getState().language].designCanvas;
   if (!(width > 0) || !(height > 0) || !(targetRatio > 0)) {
-    return { feasible: false, reason: '原图宽高与目标比例须为正数' };
+    return { feasible: false, reason: messages.resizeInvalidDims };
   }
   const currentRatio = width / height;
 
@@ -90,10 +99,11 @@ export function computeResizeExpandPlan(width: number, height: number, targetRat
     const factor = factorRaw >= 10 ? String(Math.round(factorRaw)) : factorRaw.toFixed(1).replace(/\.0$/, '');
     return {
       feasible: false,
-      reason:
-        axis === 'width'
-          ? `这张图太窄，变成横版需要把宽度从 ${baseDim}px 补到 ${targetDim}px（约 ${factor} 倍），超出能力`
-          : `这张图太扁，变成竖版需要把高度从 ${baseDim}px 补到 ${targetDim}px（约 ${factor} 倍），超出能力`,
+      reason: interpolate(axis === 'width' ? messages.resizeTooNarrow : messages.resizeTooFlat, {
+        baseDim,
+        targetDim,
+        factor,
+      }),
     };
   }
 

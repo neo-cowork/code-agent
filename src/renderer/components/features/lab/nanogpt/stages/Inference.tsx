@@ -3,9 +3,11 @@
 // 用通俗方式展示 AI 如何「说话」
 // ============================================================================
 
-import React, { useState, useCallback } from 'react';
+import React, { useState, useCallback, useEffect } from 'react';
 import { ChevronLeft, MessageSquare, RefreshCw } from 'lucide-react';
 import { useI18n } from '../../../../../hooks/useI18n';
+import { interpolate } from '../../../../../i18n/interpolate';
+import type { LabSampleSet } from '../../../../../i18n/labSamples';
 
 interface InferenceProps {
   onBack: () => void;
@@ -18,78 +20,52 @@ interface SamplingConfig {
   maxTokens: number;
 }
 
-// 模拟的 token 概率分布 —— 候选下一词演示数据本身，不进 i18n（翻译会改变
-// 这段"AI 在想下一个字"演示要展示的候选词分布效果）
-const mockTokenDistribution = [
-  { token: '美丽', prob: 0.15 },
-  { token: '温柔', prob: 0.12 },
-  { token: '可爱', prob: 0.10 },
-  { token: '善良', prob: 0.08 },
-  { token: '聪明', prob: 0.07 },
-  { token: '勇敢', prob: 0.06 },
-  { token: '神秘', prob: 0.05 },
-  { token: '奇怪', prob: 0.04 },
-  { token: '疯狂', prob: 0.03 },
-  { token: '混乱', prob: 0.03 },
-];
-
-// 根据采样参数生成不同风格的文本 —— 生成结果本身是演示数据（含风格评语），
-// 不进 i18n（翻译会改变"创意程度不同时中文写作质量对比"这个演示要展示的内容）
-const generateText = (prompt: string, config: SamplingConfig): string => {
+const generateText = (
+  prompt: string,
+  config: SamplingConfig,
+  samples: LabSampleSet['nanogpt']['inference'],
+): string => {
   const { temperature } = config;
 
   // 高温度 = 更随机、更有创意但可能混乱
   if (temperature > 1.2) {
-    const randomOutputs = [
-      `${prompt} 在星光闪烁的梦境深处，
-月亮与蝴蝶跳着奇异的舞蹈，
-时间化作流水，流向未知的彼岸……
-（创意爆棚但有点跳跃！）`,
-      `${prompt} 当彩虹学会了唱歌，
-云朵变成了棉花糖的海洋，
-所有的故事都开始倒着讲……
-（天马行空，充满想象！）`,
-    ];
-    return randomOutputs[Math.floor(Math.random() * randomOutputs.length)];
+    const picked = samples.highTempOutputs[Math.floor(Math.random() * samples.highTempOutputs.length)];
+    return interpolate(picked, { prompt });
   }
 
   // 低温度 = 更确定、更保守
   if (temperature < 0.5) {
-    return `${prompt} 她是这个世界上最美丽的人。
-每天早上，太阳升起，她就会醒来。
-她喜欢在花园里散步，看着花儿开放。
-（稳定可靠，但比较平淡）`;
+    return interpolate(samples.lowTempOutput, { prompt });
   }
 
   // 中等温度 = 平衡
-  const balancedOutputs = [
-    `${prompt} 她站在窗边，望着远方的山峦。
-晚风轻轻吹过她的发丝，
-带来了春天的气息和未知的期待。
-（既有意境又通顺！）`,
-    `${prompt} 月光洒落在古老的石板路上，
-她轻轻哼着那首熟悉的歌谣，
-仿佛时光倒流，回到了那个夏天。
-（优美流畅，情感丰富！）`,
-  ];
-  return balancedOutputs[Math.floor(Math.random() * balancedOutputs.length)];
+  const picked = samples.balancedOutputs[Math.floor(Math.random() * samples.balancedOutputs.length)];
+  return interpolate(picked, { prompt });
 };
 
 export const Inference: React.FC<InferenceProps> = ({ onBack }) => {
   const { t } = useI18n();
   const inf = t.labNanogpt.inference;
+  const infSamples = t.labSamples.nanogpt.inference;
   const [config, setConfig] = useState<SamplingConfig>({
     temperature: 0.8,
     topK: 40,
     topP: 0.9,
     maxTokens: 100,
   });
-  const [prompt, setPrompt] = useState('她是一个');
+  const [prompt, setPrompt] = useState(infSamples.defaultPrompt);
+  const [isPromptDirty, setIsPromptDirty] = useState(false);
   const [output, setOutput] = useState('');
   const [isGenerating, setIsGenerating] = useState(false);
 
+  useEffect(() => {
+    if (!isPromptDirty) {
+      setPrompt(infSamples.defaultPrompt);
+    }
+  }, [isPromptDirty, infSamples.defaultPrompt]);
+
   // 计算温度调整后的概率分布
-  const adjustedDistribution = mockTokenDistribution.map((item) => {
+  const adjustedDistribution = infSamples.tokenDistribution.map((item) => {
     const adjustedProb = Math.pow(item.prob, 1 / config.temperature);
     return { ...item, adjustedProb };
   });
@@ -105,7 +81,7 @@ export const Inference: React.FC<InferenceProps> = ({ onBack }) => {
     setOutput('');
 
     // 模拟逐字生成
-    const fullText = generateText(prompt, config);
+    const fullText = generateText(prompt, config, infSamples);
     let currentIndex = 0;
 
     const interval = setInterval(() => {
@@ -117,7 +93,7 @@ export const Inference: React.FC<InferenceProps> = ({ onBack }) => {
         setIsGenerating(false);
       }
     }, 30);
-  }, [prompt, config]);
+  }, [prompt, config, infSamples]);
 
   return (
     <div className="p-6 max-w-5xl mx-auto space-y-6">
@@ -243,7 +219,7 @@ export const Inference: React.FC<InferenceProps> = ({ onBack }) => {
           <div className="space-y-2">
             {normalizedDistribution.slice(0, 6).map((item, idx) => (
               <div key={idx} className="flex items-center gap-3">
-                <span className="w-12 text-sm text-zinc-400">{item.token}</span>
+                <span className="w-16 text-sm text-zinc-400">{item.token}</span>
                 <div className="flex-1 h-6 bg-zinc-800 rounded overflow-hidden">
                   <div
                     className={`h-full transition-all duration-300 ${
@@ -278,7 +254,10 @@ export const Inference: React.FC<InferenceProps> = ({ onBack }) => {
               <input
                 type="text"
                 value={prompt}
-                onChange={(e) => setPrompt(e.target.value)}
+                onChange={(e) => {
+                  setIsPromptDirty(true);
+                  setPrompt(e.target.value);
+                }}
                 placeholder={inf.promptPlaceholder}
                 className="flex-1 px-4 py-3 bg-zinc-800 border border-zinc-700 rounded-lg text-zinc-200 focus:outline-hidden focus:border-badge-info/50"
               />

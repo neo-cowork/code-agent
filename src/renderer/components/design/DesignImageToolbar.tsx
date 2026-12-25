@@ -20,6 +20,7 @@ import {
   X,
 } from 'lucide-react';
 import type { Translations } from '../../i18n';
+import { interpolate } from '../../i18n/interpolate';
 import { DesignImageEditOps } from './DesignImageEditOps';
 import { type AnnotTool } from './AnnotationLayer';
 import type { ExpandDirection } from './useDesignCanvasGeneration';
@@ -237,9 +238,13 @@ export function DesignImageToolbar(props: DesignImageToolbarProps): React.ReactE
   const resizePresets = useMemo(
     () =>
       (Object.entries(RESIZE_RATIO_PRESETS) as Array<[ResizeRatioPresetId, number]>).map(
-        ([id, ratio]) => ({ id, ratio, plan: computeResizeExpandPlan(imageWidth, imageHeight, ratio) }),
+        ([id, ratio]) => ({
+          id,
+          ratio,
+          plan: computeResizeExpandPlan(imageWidth, imageHeight, ratio, t.designCanvas),
+        }),
       ),
-    [imageWidth, imageHeight],
+    [imageWidth, imageHeight, t.designCanvas],
   );
 
   // 成本预估 = 一次付费扩图（2026-08-01：四向 scale 一次调用，原两步对称扩展要付两次）。
@@ -337,7 +342,7 @@ export function DesignImageToolbar(props: DesignImageToolbarProps): React.ReactE
             className="inline-flex items-center gap-1 text-xs text-zinc-500 hover:text-zinc-300"
           >
             <X className="h-3 w-3" />
-            {t.design.clearAnnotations}（{annotationCount}）
+            {interpolate(t.designCanvas.clearAnnotationsCount, { count: annotationCount })}
           </button>
         )}
         {/* ds-allow:end */}

@@ -47,7 +47,7 @@ import { localOpsEn } from './localOps';
 import { onboardingEn } from './onboarding';
 import { folderTrustEn } from './folderTrust';
 import { workbenchTabsEn } from './workbenchTabs';
-import { activityPanelEn, canvasActorEn, livePreviewFrameEn } from './domains';
+import { activityPanelEn, canvasActorEn, livePreviewFrameEn, designCanvasCopyEn, labSamplesEn } from './domains';
 import { imageNarrationEn } from './imageNarration';
 import { mermaidEn } from './mermaid';
 import { voiceAuditEn } from './voiceAudit'; import { memorySourceEn } from './memorySource';
@@ -70,7 +70,7 @@ import { confirmPromptsEn } from './confirmPrompts';
 //（Translations = typeof zh），与叶子先例 artifactShare.ts 的 satisfies 锁同范式。
 export const en = {
   expertHome: { archived: 'Restore this archived workspace before starting a main chat.', choose: 'Choose a main chat to continue', cancel: 'Cancel', quick: 'Quick chats', open: 'Open', unfinished: 'Unfinished side chats', error: 'Could not open the main chat. Try again.' },
-  ...authModalEn, ...toolCreateConfirmEn, ...modelSetupEn, ...agentRoleLabelsEn, ...canvasActorEn, ...activityPanelEn, ...livePreviewFrameEn, ...authEn,
+  ...authModalEn, ...toolCreateConfirmEn, ...modelSetupEn, ...agentRoleLabelsEn, ...canvasActorEn, ...activityPanelEn, ...livePreviewFrameEn, ...designCanvasCopyEn, ...labSamplesEn, ...authEn,
   ...imageNarrationEn, ...mermaidEn,
   ...voiceAuditEn, ...memorySourceEn,
   ...capabilityHubEn,

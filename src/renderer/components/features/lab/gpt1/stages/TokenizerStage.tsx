@@ -7,29 +7,19 @@ import React, { useState, useEffect } from 'react';
 import { ChevronRight, ChevronLeft, Type, Zap, BookOpen } from 'lucide-react';
 import { useI18n } from '../../../../../hooks/useI18n';
 
-// 模拟分词器词汇表（简化版）
-const mockVocab: Record<string, number> = {
-  '你': 42, '好': 18, '，': 5, '今': 67, '天': 89, '天气': 123,
-  '怎么': 156, '样': 78, '我': 12, '是': 34, '一': 56, '个': 90,
-  '助': 112, '手': 145, '很': 23, '高': 45, '兴': 78, '和': 91,
-  '聊': 134, '聊天': 167, '。': 3, '！': 4, '？': 6, '的': 8,
-  '不': 15, '能': 28, '看': 39, '到': 51, '外': 63, '面': 75,
-  '那': 87, '里': 99, '如': 111, '何': 122, '用户': 200, '助手': 201,
-  ':': 2, '\n': 1, ' ': 0,
-};
-
-// 简化的分词函数
-const tokenize = (text: string): { token: string; id: number }[] => {
+// 简化的分词函数：按当前词表最长词条贪心匹配
+const tokenize = (text: string, vocab: Record<string, number>): { token: string; id: number }[] => {
   const result: { token: string; id: number }[] = [];
+  const maxTokenLen = Math.max(1, ...Object.keys(vocab).map((entry) => entry.length));
   let remaining = text;
 
   while (remaining.length > 0) {
     let matched = false;
     // 尝试匹配最长的词
-    for (let len = Math.min(4, remaining.length); len >= 1; len--) {
+    for (let len = Math.min(maxTokenLen, remaining.length); len >= 1; len--) {
       const substr = remaining.slice(0, len);
-      if (mockVocab[substr] !== undefined) {
-        result.push({ token: substr, id: mockVocab[substr] });
+      if (vocab[substr] !== undefined) {
+        result.push({ token: substr, id: vocab[substr] });
         remaining = remaining.slice(len);
         matched = true;
         break;
@@ -54,17 +44,26 @@ interface Props {
 export const TokenizerStage: React.FC<Props> = ({ onComplete, onBack }) => {
   const { t } = useI18n();
   const tk = t.labGpt1.tokenizerStage;
-  const [inputText, setInputText] = useState('你好，今天天气怎么样？');
+  const { defaultInput, vocab: mockVocab } = t.labSamples.gpt1.tokenizer;
+  const [inputText, setInputText] = useState(defaultInput);
+  const [isInputDirty, setIsInputDirty] = useState(false);
   const [tokens, setTokens] = useState<{ token: string; id: number }[]>([]);
+
+  // 未手动改过默认句子时，切换语言跟随切到当前语言的默认示例；手动改过则保留用户输入
+  useEffect(() => {
+    if (!isInputDirty) {
+      setInputText(defaultInput);
+    }
+  }, [isInputDirty, defaultInput]);
 
   // 实时分词
   useEffect(() => {
     if (inputText.trim()) {
-      setTokens(tokenize(inputText));
+      setTokens(tokenize(inputText, mockVocab));
     } else {
       setTokens([]);
     }
-  }, [inputText]);
+  }, [inputText, mockVocab]);
 
   return (
     <div className="p-6 max-w-5xl mx-auto">
@@ -159,7 +158,10 @@ export const TokenizerStage: React.FC<Props> = ({ onComplete, onBack }) => {
               <input
                 type="text"
                 value={inputText}
-                onChange={(e) => setInputText(e.target.value)}
+                onChange={(e) => {
+                  setIsInputDirty(true);
+                  setInputText(e.target.value);
+                }}
                 placeholder={tk.liveInputPlaceholder}
                 className="w-full px-3 py-2 rounded-lg bg-zinc-900 border border-zinc-700 text-sm text-zinc-200 placeholder-zinc-500 focus:outline-hidden focus:border-badge-info"
               />

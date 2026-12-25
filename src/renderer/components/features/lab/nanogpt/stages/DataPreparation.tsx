@@ -13,37 +13,10 @@ interface DataPreparationProps {
 
 type DatasetType = 'shakespeare' | 'openwebtext';
 
-// 示例数据 —— 训练语料预览，属于演示数据本身，不进 i18n（翻译会改变演示语义）
-const shakespearePreview = `第一市民：
-在我们继续之前，请听我说。
-
-众人：
-说吧，说吧。
-
-第一市民：
-你们都宁愿死也不愿挨饿吗？
-
-众人：
-是的，是的。
-
-第一市民：
-首先，你们知道凯厄斯·马修斯是人民的死敌。`;
-
-// 分词演示数据，对应上面语料前几个字符，同样不进 i18n
-const tokenizedPreview = {
-  shakespeare: [
-    { char: '第', id: 24 },
-    { char: '一', id: 47 },
-    { char: '市', id: 56 },
-    { char: '民', id: 57 },
-    { char: '：', id: 10 },
-    { char: '\n', id: 0 },
-  ],
-};
-
 export const DataPreparation: React.FC<DataPreparationProps> = ({ onComplete }) => {
   const { t } = useI18n();
   const dp = t.labNanogpt.dataPreparation;
+  const { shakespearePreview, tokenizedPreview, encodingAnalogy } = t.labSamples.nanogpt.dataPreparation;
   const datasetStats = {
     shakespeare: {
       totalChars: dp.shakespeareStatTotalChars,
@@ -199,7 +172,7 @@ export const DataPreparation: React.FC<DataPreparationProps> = ({ onComplete }) 
               {dp.tokenEncodingHint}
             </p>
             <div className="flex flex-wrap gap-2">
-              {tokenizedPreview.shakespeare.map((token, idx) => (
+              {tokenizedPreview.map((token, idx) => (
                 <div
                   key={idx}
                   className="group relative flex flex-col items-center"
@@ -214,8 +187,7 @@ export const DataPreparation: React.FC<DataPreparationProps> = ({ onComplete }) 
             </div>
             <div className="mt-4 p-3 rounded-lg bg-emerald-500/10 border border-badge-success/20">
               <div className="text-xs text-badge-success">
-                {/* ponytail: 「第」是24号「一」是47号 直接对应上面 tokenizedPreview 语料数据，随内容保留中文不迁移 */}
-                💡 就像给班级同学编学号一样！「第」是24号，「一」是47号…
+                {encodingAnalogy}
               </div>
             </div>
           </div>

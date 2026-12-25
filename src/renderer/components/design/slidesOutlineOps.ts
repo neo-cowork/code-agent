@@ -1,5 +1,7 @@
 // 演示稿大纲（SlideData[]）的纯不可变操作——大纲编辑器 / 逐页预览 / 就地改字共用同一真源。
 // 与主进程 SlideData 结构兼容（经 IPC 直传 generateSlidesDeck）；渲染端只编辑可见子集。
+import { languages } from '../../i18n';
+import { useAppStore } from '../../stores/appStore';
 
 export interface SlideOutlineItem {
   title: string;
@@ -25,7 +27,10 @@ export function updateSlide(
 
 /** 在 index 后插入一张空白内容页。 */
 export function addSlideAfter(slides: SlideOutlineItem[], index: number): SlideOutlineItem[] {
-  const blank: SlideOutlineItem = { title: '新页面', points: [''] };
+  const blank: SlideOutlineItem = {
+    title: languages[useAppStore.getState().language].designCanvas.newSlideTitle,
+    points: [''],
+  };
   const at = Math.min(Math.max(index + 1, 0), slides.length);
   return [...slides.slice(0, at), blank, ...slides.slice(at)];
 }
@@ -86,9 +91,10 @@ export function removePoint(
 
 /** 生成前清洗：去掉全空白要点，trim 标题。空标题页给占位，避免排版异常。 */
 export function sanitizeOutline(slides: SlideOutlineItem[]): SlideOutlineItem[] {
+  const untitled = languages[useAppStore.getState().language].designCanvas.untitledSlideTitle;
   return slides.map((s) => ({
     ...s,
-    title: s.title.trim() || '（未命名）',
+    title: s.title.trim() || untitled,
     points: s.points.map((p) => p.trim()).filter((p) => p.length > 0),
   }));
 }

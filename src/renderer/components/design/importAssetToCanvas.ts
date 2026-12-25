@@ -15,6 +15,8 @@ import { readWorkspaceImageAsDataUrl } from './designFiles';
 import { loadImageDims, nextVariantNodeId } from './useDesignCanvasGeneration';
 import { placeCanvasNode } from './canvasPlacement';
 import type { CanvasImageNode } from './designCanvasTypes';
+import { languages } from '../../i18n';
+import { useAppStore } from '../../stores/appStore';
 
 /** 从源文件名取扩展名；拿不到就按 png 兜底（host 侧只放行图片扩展名，这里保持一致）。 */
 function extFromPath(sourcePath: string): string {
@@ -35,10 +37,11 @@ export interface ImportAssetToCanvasResult {
  * 成功后调用方负责切到设计画布 tab（本模块不碰 appStore，保持职责单一）。
  */
 export async function importAssetToCanvas(sourcePath: string): Promise<ImportAssetToCanvasResult> {
-  if (!sourcePath?.trim()) return { ok: false, error: '这张图没有本地文件路径，无法放进画布' };
+  const copy = languages[useAppStore.getState().language].designCanvas;
+  if (!sourcePath?.trim()) return { ok: false, error: copy.importNoLocalPath };
 
   const runDir = await ensureCanvasRun();
-  if (!runDir) return { ok: false, error: '找不到设计工作目录' };
+  if (!runDir) return { ok: false, error: copy.importNoDesignDir };
 
   const assetRel = `${DESIGN_WORKSPACE.CANVAS_ASSETS_DIR}/from-chat-${Date.now()}.${extFromPath(sourcePath)}`;
   const assetAbs = `${runDir}/${assetRel}`;
@@ -51,11 +54,11 @@ export async function importAssetToCanvas(sourcePath: string): Promise<ImportAss
     'importDesignImageFromPath',
     { sourcePath, outputPath: assetAbs, sessionId },
   );
-  if (!res?.success) return { ok: false, error: res?.error?.message || '把图放进画布失败' };
+  if (!res?.success) return { ok: false, error: res?.error?.message || copy.importFailed };
 
   // 尺寸在 renderer 侧量（host 只返回 path，接口更小）——与拖入/粘贴导入同一套。
   const dataUrl = await readWorkspaceImageAsDataUrl(assetAbs);
-  if (!dataUrl) return { ok: false, error: '图已复制进画布，但读不回来量尺寸' };
+  if (!dataUrl) return { ok: false, error: copy.importReadDimsFailed };
   const { width, height } = await loadImageDims(dataUrl);
 
   const canvas = useDesignCanvasStore.getState();

@@ -41,9 +41,42 @@ import {
   type CanvasEditSnapshot,
   type EditHistoryStack,
 } from './canvasEditHistory';
+import { languages, type Translations } from '../../i18n';
+import { interpolate } from '../../i18n/interpolate';
+import { useAppStore } from '../../stores/appStore';
 
 /** 图解层选中引用（形状或连线，统一一个字段，互斥于节点选择）。 */
 export type SelectedDiagram = { type: 'shape' | 'connector'; id: string } | null;
+
+export type CanvasErrorCode =
+  | 'exportImageMissing'
+  | 'exportImageFailed'
+  | 'exportPdfMissing'
+  | 'exportPdfFailed'
+  | 'exportPdfFailedWithReason'
+  | 'exportPptxMissing'
+  | 'exportPptxFailed'
+  | 'exportPptxFailedWithReason'
+  | 'errReadFileFailed';
+
+export interface CanvasErrorDescriptor {
+  code: CanvasErrorCode;
+  reason?: string;
+}
+
+export function formatCanvasError(
+  detail: CanvasErrorDescriptor,
+  copy: Translations['designCanvas'],
+): string {
+  switch (detail.code) {
+    case 'exportPdfFailedWithReason':
+      return interpolate(copy.exportPdfFailedWithReason, { reason: detail.reason ?? '' });
+    case 'exportPptxFailedWithReason':
+      return interpolate(copy.exportPptxFailedWithReason, { reason: detail.reason ?? '' });
+    default:
+      return copy[detail.code];
+  }
+}
 
 interface DesignCanvasState {
   /** 当前画布所属 run 目录（决定存档落点）；null=尚无生成的临时画布。 */
@@ -68,6 +101,7 @@ interface DesignCanvasState {
   /** 出图进行中（驱动生成按钮 spinner）。 */
   generating: boolean;
   error: string | null;
+  errorDetail: CanvasErrorDescriptor | null;
   /**
    * 出图复述/验收句：动手前回显「我理解你要什么」，出完换成「实际做了什么」的可核对陈述。
    * 与 error 分开——它不是错误，失败时改由 error 承载失败收口。
@@ -132,6 +166,7 @@ interface DesignCanvasState {
   setSelected: (ids: string[]) => void;
   setGenerating: (generating: boolean) => void;
   setError: (error: string | null) => void;
+  setErrorDetail: (detail: CanvasErrorDescriptor | null) => void;
   /** 出图复述/验收句（动手前说要做什么、出完说实际做了什么）。null=无。 */
   setNarration: (narration: string | null) => void;
   /** 撤销上一步直接编辑（仅 Layer1，不动 variant spine）。 */
@@ -211,6 +246,7 @@ export const useDesignCanvasStore = create<DesignCanvasState>()(
   selectedDiagram: null,
   generating: false,
   error: null,
+  errorDetail: null,
   narration: null,
   editHistory: emptyEditHistory(),
 
@@ -248,6 +284,7 @@ export const useDesignCanvasStore = create<DesignCanvasState>()(
       // L2-R2：清运行态，避免新画布继承上个会话的出图遮罩/错误。
       generating: false,
       error: null,
+      errorDetail: null,
       narration: null,
       editHistory: clearHistory(),
     });
@@ -505,7 +542,14 @@ export const useDesignCanvasStore = create<DesignCanvasState>()(
     set((s) => ({ camera: clampCameraScale(typeof camera === 'function' ? camera(s.camera) : camera) })),
   setSelected: (selectedIds) => set({ selectedIds, selectedDiagram: null }),
   setGenerating: (generating) => set({ generating }),
-  setError: (error) => set({ error }),
+  setError: (error) => set({ error, errorDetail: null }),
+  setErrorDetail: (errorDetail) =>
+    set({
+      errorDetail,
+      error: errorDetail
+        ? formatCanvasError(errorDetail, languages[useAppStore.getState().language].designCanvas)
+        : null,
+    }),
   setNarration: (narration) => set({ narration }),
   undoEdit: () => {
     const s = get();

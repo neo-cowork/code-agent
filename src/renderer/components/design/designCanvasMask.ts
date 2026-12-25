@@ -1,5 +1,7 @@
 // 圈选标注 → inpaint mask 工具。
 // 纯坐标映射（worldRectToImageRegion）可单测；DOM 栅格化（buildMaskDataUrl）依赖 canvas。
+import { languages } from '../../i18n';
+import { useAppStore } from '../../stores/appStore';
 
 export interface Rect {
   x: number;
@@ -48,7 +50,7 @@ export function buildMaskDataUrl(width: number, height: number, regions: readonl
   canvas.width = Math.max(1, Math.round(width));
   canvas.height = Math.max(1, Math.round(height));
   const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('无法创建 mask canvas 上下文');
+  if (!ctx) throw new Error(languages[useAppStore.getState().language].designCanvas.errMaskCanvasUnavailable);
   ctx.fillStyle = '#000000'; // ds-allow:viz konva 画布字面色，CSS 变量够不到
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.fillStyle = '#ffffff'; // ds-allow:viz konva 画布字面色，CSS 变量够不到
@@ -129,7 +131,7 @@ export function buildAnnotMaskDataUrl(width: number, height: number, geo: AnnotM
   canvas.width = Math.max(1, Math.round(width));
   canvas.height = Math.max(1, Math.round(height));
   const ctx = canvas.getContext('2d');
-  if (!ctx) throw new Error('无法创建 mask canvas 上下文');
+  if (!ctx) throw new Error(languages[useAppStore.getState().language].designCanvas.errMaskCanvasUnavailable);
   ctx.fillStyle = '#000000'; // ds-allow:viz mask 位图字面色，CSS 变量够不到
   ctx.fillRect(0, 0, canvas.width, canvas.height);
 

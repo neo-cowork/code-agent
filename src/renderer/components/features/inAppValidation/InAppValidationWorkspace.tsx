@@ -34,73 +34,13 @@ import type {
   InAppValidationRequest,
 } from '../../../../shared/contract/browserInteraction';
 
-const DEMO_HTML = `<!doctype html>
-<html><head><meta charset="utf-8"><title>in-app demo</title>
-<style>
-  body { font-family: -apple-system, sans-serif; padding: 24px; background: #0f172a; color: #e2e8f0; }
-  button { padding: 8px 16px; font-size: 14px; cursor: pointer; border-radius: 6px; border: 1px solid #334155; background: #1e293b; color: #e2e8f0; }
-  button:hover { background: #334155; }
-  #msg { margin-top: 16px; padding: 12px; border-radius: 6px; background: #14532d; color: #bbf7d0; display: none; }
-  input { padding: 8px; border-radius: 4px; border: 1px solid #334155; background: #1e293b; color: #e2e8f0; margin-right: 8px; }
-  .row { margin-top: 16px; }
-</style>
-</head>
-<body>
-  <h2 style="margin-top:0">In-App Validation Demo</h2>
-  <div class="row">
-    <button id="toggle">Toggle</button>
-    <div id="msg">已切换为可见</div>
-  </div>
-  <div class="row">
-    <input id="name" placeholder="输入姓名" />
-    <button id="greet">问好</button>
-    <div id="greeting" style="margin-top:8px;"></div>
-  </div>
-  <script>
-    document.getElementById('toggle').addEventListener('click', () => {
-      const msg = document.getElementById('msg');
-      msg.style.display = msg.style.display === 'block' ? 'none' : 'block';
-    });
-    document.getElementById('greet').addEventListener('click', () => {
-      const name = document.getElementById('name').value;
-      document.getElementById('greeting').textContent = name ? '你好, ' + name + '!' : '请先输入姓名';
-    });
-  </script>
-</body></html>
-`;
-
-const DEMO_STEPS: BrowserInteractionStep[] = [
-  {
-    label: '点切换按钮',
-    action: { type: 'click-selector', selector: '#toggle' },
-    expect: { textVisible: '已切换为可见', timeoutMs: 1500 },
-  },
-  {
-    label: '再点切换按钮（隐藏）',
-    action: { type: 'click-selector', selector: '#toggle' },
-    expect: { textHidden: '已切换为可见', timeoutMs: 1500 },
-  },
-  {
-    label: '点输入框',
-    action: { type: 'click-selector', selector: '#name' },
-  },
-  {
-    label: '输入姓名',
-    action: { type: 'type', text: '测试用户' },
-  },
-  {
-    label: '点问好按钮',
-    action: { type: 'click-selector', selector: '#greet' },
-    expect: { textVisible: '你好, 测试用户!', timeoutMs: 1500 },
-  },
-];
-
 export function InAppValidationWorkspace(): React.ReactElement {
   const { t } = useI18n();
   const v = t.inAppValidation;
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const [htmlSource, setHtmlSource] = useState<string>(DEMO_HTML);
-  const [stepsText, setStepsText] = useState<string>(() => JSON.stringify(DEMO_STEPS, null, 2));
+  const [htmlSource, setHtmlSource] = useState<string>(() => v.demoHtml);
+  const [stepsText, setStepsText] = useState<string>(() => JSON.stringify(v.demoSteps, null, 2));
+  const [showingDemo, setShowingDemo] = useState(true);
   const [running, setRunning] = useState(false);
   const [results, setResults] = useState<BrowserInteractionStepResult[]>([]);
   // 结果卡片稳定 key：每次写入结果时生成一轮新 id，重渲染不复用 index。
@@ -121,6 +61,13 @@ export function InAppValidationWorkspace(): React.ReactElement {
   const pendingRequest = useAppStore((s) => s.pendingInAppValidationRequest);
   const setPendingRequest = useAppStore((s) => s.setPendingInAppValidationRequest);
   const setShowInAppValidation = useAppStore((s) => s.setShowInAppValidation);
+
+  // 未手动修改且当前展示默认 Demo（非 IPC 请求）时，切语言同步刷新为当前语言的 Demo
+  useEffect(() => {
+    if (!showingDemo || dirty || pendingRequest || activeIpcRequestRef.current) return;
+    setHtmlSource(v.demoHtml);
+    setStepsText(JSON.stringify(v.demoSteps, null, 2));
+  }, [showingDemo, dirty, pendingRequest, v.demoHtml, v.demoSteps]);
 
   const reloadIframe = useCallback(() => {
     setIframeReady(false);
@@ -148,20 +95,22 @@ export function InAppValidationWorkspace(): React.ReactElement {
   }, [stepsText, iframeReady, setResultsWithKeys, v.iframeNotReady]);
 
   const loadDemo = useCallback(() => {
-    setHtmlSource(DEMO_HTML);
-    setStepsText(JSON.stringify(DEMO_STEPS, null, 2));
+    setHtmlSource(v.demoHtml);
+    setStepsText(JSON.stringify(v.demoSteps, null, 2));
+    setShowingDemo(true);
     setResultsWithKeys([]);
     setError(null);
     setDirty(false);
     if (iframeRef.current) {
       setIframeReady(false);
-      iframeRef.current.srcdoc = wrapInAppValidationHtml(DEMO_HTML);
+      iframeRef.current.srcdoc = wrapInAppValidationHtml(v.demoHtml);
     }
-  }, [setResultsWithKeys]);
+  }, [setResultsWithKeys, v.demoHtml, v.demoSteps]);
 
   // 应用一条 IPC 请求：注入内容并标记 active，iframe 重 mount 后由下面的 effect 自动跑。
   const applyRequest = useCallback((request: InAppValidationRequest) => {
     activeIpcRequestRef.current = { requestId: request.requestId };
+    setShowingDemo(false);
     setHtmlSource(request.html);
     setStepsText(JSON.stringify(request.steps, null, 2));
     setResultsWithKeys([]);
@@ -376,6 +325,7 @@ export function InAppValidationWorkspace(): React.ReactElement {
               value={htmlSource}
               onChange={(e) => {
                 setHtmlSource(e.target.value);
+                setShowingDemo(false);
                 setDirty(true);
                 if (useAppStore.getState().inAppValidationAutoOpened) {
                   useAppStore.setState({ inAppValidationAutoOpened: false });
@@ -389,6 +339,7 @@ export function InAppValidationWorkspace(): React.ReactElement {
               value={stepsText}
               onChange={(next) => {
                 setStepsText(next);
+                setShowingDemo(false);
                 setDirty(true);
                 if (useAppStore.getState().inAppValidationAutoOpened) {
                   useAppStore.setState({ inAppValidationAutoOpened: false });

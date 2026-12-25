@@ -626,9 +626,9 @@ export const labLlamafactoryEn = {
       introDescEnd: '.',
       dataFormatSectionTitle: 'Data format',
       dataFormats: {
-        alpaca: { name: 'Alpaca', description: 'The simplest format, good for single-turn conversations', exampleLines: ['{', '  "instruction": "翻译成英文",', '  "input": "你好，世界",', '  "output": "Hello, World"', '}'], exampleGloss: 'Value glosses (the sample values above are in Chinese): instruction = "Translate into English"; input = "Hello, world".' },
-        sharegpt: { name: 'ShareGPT', description: 'Multi-turn conversation format', exampleLines: ['{', '  "conversations": [', '    {"from": "human", "value": "什么是 AI?"},', '    {"from": "gpt", "value": "AI 是人工智能…"},', '    {"from": "human", "value": "有什么应用?"},', '    {"from": "gpt", "value": "广泛用于…"}\n  ]', '}'], exampleGloss: 'Value glosses, in order: "What is AI?" / "AI is artificial intelligence…" / "What are its uses?" / "Widely used in…".' },
-        openai: { name: 'OpenAI Chat', description: 'OpenAI\'s standard format', exampleLines: ['{', '  "messages": [', '    {"role": "system", "content": "你是助手"},', '    {"role": "user", "content": "你好"},', '    {"role": "assistant", "content": "你好！"}\n  ]', '}'], exampleGloss: 'Value glosses: system = "You are an assistant"; user = "Hello"; assistant = "Hello!".' },
+        alpaca: { name: 'Alpaca', description: 'The simplest format, good for single-turn conversations', exampleLines: ['{', '  "instruction": "Translate into French",', '  "input": "Hello, world",', '  "output": "Bonjour le monde"', '}'], exampleGloss: '' },
+        sharegpt: { name: 'ShareGPT', description: 'Multi-turn conversation format', exampleLines: ['{', '  "conversations": [', '    {"from": "human", "value": "What is AI?"},', '    {"from": "gpt", "value": "AI stands for artificial intelligence…"},', '    {"from": "human", "value": "Where is it used?"},', '    {"from": "gpt", "value": "It is widely used in…"}\n  ]', '}'], exampleGloss: '' },
+        openai: { name: 'OpenAI Chat', description: 'OpenAI\'s standard format', exampleLines: ['{', '  "messages": [', '    {"role": "system", "content": "You are a helpful assistant"},', '    {"role": "user", "content": "Hello"},', '    {"role": "assistant", "content": "Hello!"}\n  ]', '}'], exampleGloss: '' },
       },
       qualityCheckLabel: 'Data quality checks',
       qualityChecks: [

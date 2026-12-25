@@ -8,6 +8,7 @@ import { IPC_DOMAINS } from '@shared/ipc';
 import { DESIGN_WORKSPACE, REGION_LOCK } from '@shared/constants';
 import type { RegionLockReport } from '@shared/contract/imageConsistency';
 import { useI18n } from '../../hooks/useI18n';
+import { interpolate } from '../../i18n/interpolate';
 import { useDesignStore } from './designStore';
 import { useDesignCanvasStore } from './designCanvasStore';
 import { buildImagePrompt } from './designTypes';
@@ -735,7 +736,10 @@ export function useDesignCanvasGeneration(): {
     const estCny = estimateVideoCostCny(model.id, durationSec);
     if (!await requestConfirm({
       title: t.confirmPrompts.paidGeneration,
-      message: `${t.design.videoCostConfirm}（${formatCny(estCny)} / ${durationSec}s）`,
+      message: interpolate(t.designCanvas.videoCostConfirmWithEst, {
+        est: formatCny(estCny),
+        durationSec,
+      }),
       confirmText: t.confirmPrompts.continue,
       variant: 'warning',
     })) return;
