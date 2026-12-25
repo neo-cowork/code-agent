@@ -529,7 +529,7 @@ export class MessageProcessor {
     // 且文档类正文无残留占位符（N-ARTIFACT-PLACEHOLDER-GATE）；缺漏有界补一轮，仍缺在 final 如实说明。
     // artifact 槽透传核对结果（PR#2079 Round 2 Nit）：闸在落定结论上写入，turnOutcomeStamp
     // 收尾复用同一份结论，不把 office 交付物重新解析一遍；repair/forced-final 不写。
-    let deliverableCheckedContent = gated.content;
+    let deliverableCheckedContent = gated.content; let hostReplaced: true | undefined;
     let deliverableExhaustion: ReturnType<typeof resolveDeliverableContentExhaustion>;
     let replyFileArtifacts: ToolArtifact[] | undefined;
     if (!isForcedFinalTextPass) {
@@ -558,14 +558,14 @@ export class MessageProcessor {
       deliverableExhaustion = resolveDeliverableContentExhaustion(gate.exhaustedContentFindings, {
         originalContent: gated.content, otherMissing: gate.otherMissing, replyFileArtifacts, workingDirectory: this.ctx.workingDirectory,
       });
-      deliverableCheckedContent = deliverableExhaustion?.content ?? gate.content;
+      deliverableCheckedContent = deliverableExhaustion?.content ?? gate.content; hostReplaced = gate.replaced;
     }
 
     const merged = !deliverableExhaustion && this.ctx.stoppedListPrefix && iterations === 1 && !response.contentParts?.some(part => part.type !== 'text')
       ? continueList(this.ctx.stoppedListPrefix, deliverableCheckedContent, 'final') : deliverableCheckedContent;
     const assistantMessage = this.buildAssistantMessageFromResponse(response, merged);
     if (replyFileArtifacts || deliverableExhaustion) assistantMessage.metadata = { ...assistantMessage.metadata, ...(replyFileArtifacts ? { replyFileArtifacts } : {}), ...(deliverableExhaustion ? { taskOutcome: deliverableExhaustion.taskOutcome } : {}) };
-    desktop.settle(assistantMessage, strippedContent);
+    desktop.settle(assistantMessage, strippedContent, hostReplaced ? null : gated.content);
     const finalContent = assistantMessage.content;
     const replacement = limitHandoffReplacement(this.ctx, finalContent)
       ?? (isForcedFinalTextPass && !finalContent.trim() ? buildForcedFinalAssistantContent(this.ctx.control.forceFinalResponseReason ?? '', this.ctx) : undefined);

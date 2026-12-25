@@ -8,6 +8,7 @@
 // ============================================================================
 
 import type { VoiceFocusContext } from '@shared/contract/voice';
+import { formatVoiceFocusLocation, formatVoiceFocusQuotedText } from '../i18n/voiceFocusFormat';
 import type { AppState, LivePreviewSelectedElement } from '../stores/appStore';
 
 /** 元素描述压到一行：这段会进 instructions，别把整棵 DOM 塞给模型。 */
@@ -17,8 +18,8 @@ function describeSelectedElement(element: LivePreviewSelectedElement | null | un
   if (element.componentName) parts.push(element.componentName);
   else if (element.tag) parts.push(element.tag.toLowerCase());
   const text = element.text?.trim().slice(0, 40);
-  if (text) parts.push(`「${text}」`);
-  if (element.relativeFile) parts.push(`（${element.relativeFile}:${element.line}）`);
+  if (text) parts.push(formatVoiceFocusQuotedText(text));
+  if (element.relativeFile) parts.push(formatVoiceFocusLocation(element.relativeFile, element.line));
   return parts.length ? parts.join(' ') : undefined;
 }
 
