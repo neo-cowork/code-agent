@@ -3,6 +3,7 @@
 // ============================================================================
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
+import * as fsCallbacks from 'fs';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import os from 'os';
@@ -13,6 +14,8 @@ import type {
   ProgramPort,
 } from '../../../../../src/host/protocol/tools';
 
+vi.mock('fs', { spy: true });
+vi.mock('fs/promises', { spy: true });
 vi.mock('../../../../../src/host/services/infra/logger', () => ({
   createLogger: () => ({
     debug: vi.fn(),
@@ -785,18 +788,36 @@ describe('globModule (native)', () => {
       },
     );
 
+    it('returns ENOENT for an ordinary missing search directory even with a valid absolute pattern', async () => {
+      const handler = await globModule.createHandler();
+      const missing = path.join(fakeHome, 'missing');
+      const result = await handler.execute(
+        { pattern: path.join(desktopDir, '*.png') },
+        makeCtx({ workingDir: missing }),
+        allowAll,
+      );
+      expect(result).toMatchObject({ ok: false, code: 'ENOENT', error: `Path not found: ${missing}` });
+    });
+
     it('④ canUseTool denial returns PERMISSION_DENIED without reading any directory', async () => {
       const handler = await globModule.createHandler();
       const progressEvents: string[] = [];
-      const result = await handler.execute(
+      const readdir = vi.mocked(fsCallbacks.readdir).mockClear();
+      const realpathSync = vi.mocked(fsCallbacks.realpathSync).mockClear();
+      const stat = vi.mocked(fs.stat).mockClear();
+      for (const args of [
+        { pattern: path.join(desktopDir, '*.png') },
         { pattern: path.join(dataDir, '*.json'), path: path.join(fakeHome, '__nonexistent__') },
-        makeCtx({ workingDir: plannedDir }),
-        denyAll,
-        (event) => progressEvents.push(event.stage),
-      );
-      expect(result.ok).toBe(false);
-      if (!result.ok) expect(result.code).toBe('PERMISSION_DENIED');
+      ]) {
+        const result = await handler.execute(args, makeCtx({ workingDir: plannedDir }), denyAll,
+          (event) => progressEvents.push(event.stage));
+        expect(result.ok).toBe(false);
+        if (!result.ok) expect(result.code).toBe('PERMISSION_DENIED');
+      }
       expect(progressEvents).toEqual([]);
+      expect(readdir).not.toHaveBeenCalled();
+      expect(realpathSync).not.toHaveBeenCalled();
+      expect(stat).not.toHaveBeenCalled();
       await expect(fs.stat(plannedDir)).rejects.toMatchObject({ code: 'ENOENT' });
     });
 
