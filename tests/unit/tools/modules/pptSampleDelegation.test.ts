@@ -519,8 +519,13 @@ it.each([
   ['an ordinary task was delegated instead', 'OTHER', ['q3.pptx', 'theme-samples/a.png'], 'The samples are being made.', ['q3.pptx', 'theme-samples/a.png']],
   ['the user also named a separate deck', 'PREVIEW', ['q3.pptx', 'training.pptx'], 'The samples are being made.', ['training.pptx'], '，另外现在就直接交付 training.pptx'],
   ['the user named the previewed deck', 'PREVIEW', ['slide-deck/q3-review.pptx'], 'The samples are being made.', [], '，成稿保存为 q3.pptx'],
+  ['the reply says in Chinese that the later deck is done', 'PREVIEW', ['q3.pptx'], '样张在后台制作，已生成 `q3.pptx`，请查收。', ['q3.pptx']],
+  ['the reply says in English that the later deck is done', 'PREVIEW', ['q3.pptx'], 'The samples are being made in the background. I created `q3.pptx` with 8 slides.', ['q3.pptx']],
+  ['the reply says where the later deck goes, in Chinese', 'PREVIEW', ['q3.pptx'], '样张在后台制作。等你选完风格，成稿保存到 `q3.pptx`。`q3.pptx` 的大纲已生成。', []],
+  ['the reply says where the later deck goes, in English', 'PREVIEW', ['q3.pptx'], 'The samples are being made. Once you pick a style, the deck is saved to `q3.pptx`. I created a task for `q3.pptx`.', []],
   ['the plan names one of two declared decks', 'PREVIEW', ['q3.pptx', 'training.pptx'], 'The samples are being made.', ['training.pptx'], '', '。成稿 q3.pptx 等用户选完再做'],
-] as const)('holds the foreground turn to its declared files when %s', async (_when, step, declared, finalText, missing, alsoAsked: string = '', alsoPlanned: string = '') => {
+  ['a separate deck is owed and the same preview was delegated twice', 'PREVIEW', ['q3.pptx', 'training.pptx'], 'The samples are being made.', ['training.pptx'], '，另外现在就直接交付 training.pptx', '', 'again'],
+] as const)('holds the foreground turn to its declared files when %s', async (_when, step, declared, finalText, missing, alsoAsked: string = '', alsoPlanned: string = '', again: string = '') => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'declared-deck-')));
   try {
     const scoped = createWorkspaceScope('slides', [{ sourceId: 'project', path: root, role: 'primary', access: 'read_write' }]);
@@ -533,12 +538,25 @@ it.each([
     recordDeclareDeliverables({ workingDirectory: root, sessionId: 'chat', turnTrace: { record: vi.fn() }, artifact } as unknown as RuntimeContext, [declare]);
     const receipt = await executeDelegateTask(plan, { ...ctx, workspace: root, workspaceScope: scoped, workingDir: root }, allow);
     expect(receipt.ok).toBe(true);
+    const delegated = [{ id: 'delegate', plan, receipt }];
+    if (again) {
+      // No worker runs in this test, so keep the first task open for the second call to reuse.
+      const center = getSessionCommandCenter();
+      const created = center.list.bind(center);
+      vi.spyOn(center, 'list').mockImplementation(sessionId => created(sessionId).map(task => ({ ...task, status: 'running' })));
+      const second = { ...plan, submission_key: again };
+      delegated.push({ id: again, plan: second, receipt: await executeDelegateTask(second, { ...ctx, workspace: root, workspaceScope: scoped, workingDir: root }, allow) });
+      expect(center.list('chat')).toHaveLength(1);
+    }
+    writeFileSync(path.join(root, 'slides.json'), '[]');
     const turn: Message[] = [
       asked,
-      { id: 'plan', role: 'assistant', content: '', timestamp: Date.now(), toolCalls: [declare, { id: 'delegate', name: 'delegate_task', arguments: plan }] },
+      { id: 'draft', role: 'assistant', content: '', timestamp: Date.now(), toolCalls: [{ id: 'write', name: 'Write', arguments: { file_path: path.join(root, 'slides.json'), content: '[]' } }] },
+      { id: 'drafted', role: 'tool', content: '', timestamp: Date.now(), toolResults: [{ toolCallId: 'write', success: true, output: 'ok' }] },
+      { id: 'plan', role: 'assistant', content: '', timestamp: Date.now(), toolCalls: [declare, ...delegated.map(call => ({ id: call.id, name: 'delegate_task', arguments: call.plan }))] },
       { id: 'receipt', role: 'tool', content: '', timestamp: Date.now(), toolResults: [
         { toolCallId: 'declare', success: true, output: 'ok' },
-        { toolCallId: 'delegate', success: receipt.ok, output: receipt.ok ? String(receipt.output) : '', metadata: receipt.meta },
+        ...delegated.map(({ id, receipt: result }) => ({ toolCallId: id, success: result.ok, output: result.ok ? String(result.output) : '', metadata: result.meta })),
       ] },
     ];
     const gate = (repairsUsed: number) => runDeliverableDiskCheckGate({
@@ -555,11 +573,14 @@ it.each([
   }
 });
 
-it('does not hold a turn the host handed off itself to the later deck', async () => {
+it.each([
+  ['the later deck', 'does not hold', 1, ['q3.pptx'], [], ''],
+  ['a separate deck, when the preview was delegated before and two more calls were handed off', 'holds', 2, ['q3.pptx', 'training.pptx'], ['training.pptx'], '，另外现在就直接交付 training.pptx'],
+] as const)('for %s, %s a turn the host handed off itself', async (_deck, _holds, calls, declared, missing, alsoAsked) => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'handed-off-preview-')));
   try {
     const scoped = createWorkspaceScope('slides', [{ sourceId: 'project', path: root, role: 'primary', access: 'read_write' }]);
-    const asked: Message = { id: 'first', role: 'user', content: request + delegate, timestamp: Date.now() - 1000 };
+    const asked: Message = { id: 'first', role: 'user', content: request + delegate + alsoAsked, timestamp: Date.now() - 1000 };
     messages.getMessages.mockResolvedValue([asked]);
     const turn = new TurnState();
     turn.beginRun(asked.content);
@@ -569,16 +590,24 @@ it('does not hold a turn the host handed off itself to the later deck', async ()
       control: ControlState.forTest({} as never), turnTrace: { record: vi.fn() }, onEvent: vi.fn(), toolExecutor: {}, maxToolCallRetries: 2,
       modelConfig: { provider: 'test', model: 'chat' }, stats: RunStatsState.forTest({} as never), contextHealth: ContextHealthState.forTest({} as never),
     } as unknown as RuntimeContext;
-    const declare = { id: 'declare', name: 'declare_deliverables', arguments: { final_artifacts: ['q3.pptx'] } };
+    const declare = { id: 'declare', name: 'declare_deliverables', arguments: { final_artifacts: [...declared] } };
     recordDeclareDeliverables(runtime, [declare]);
-    const bash = { id: 'bash', name: 'Bash', arguments: { command: 'node theme-samples.mjs slides' } };
+    runtime.messages.push({ id: 'declared', role: 'assistant', content: '', timestamp: Date.now(), toolCalls: [declare] });
+    const denied = Array.from({ length: calls }, (_, i) => ({ id: `bash-${i}`, name: 'Bash', arguments: { command: 'node theme-samples.mjs slides' } }));
     // No worker runs in this test, so keep the created task in its running state.
     const center = getSessionCommandCenter();
     const created = center.list.bind(center);
     vi.spyOn(center, 'list').mockImplementation(sessionId => created(sessionId).map(task => ({ ...task, status: 'running' })));
+    if (calls > 1) {
+      const receipt = await executeDelegateTask(args, { ...ctx, workspace: root, workspaceScope: scoped, workingDir: root }, allow);
+      runtime.messages.push(
+        { id: 'delegated', role: 'assistant', content: '', timestamp: Date.now(), toolCalls: [{ id: 'delegate', name: 'delegate_task', arguments: args }] },
+        { id: 'receipt', role: 'tool', content: '', timestamp: Date.now(), toolResults: [{ toolCallId: 'delegate', success: receipt.ok, output: 'ok', metadata: receipt.ok ? receipt.meta : {} }] },
+      );
+    }
     let id = 0;
     const settled = await settleForegroundToolDenial({
-      ctx: runtime, guard: { toolCallRetryCount: 0 }, response: { type: 'tool_use', toolCalls: [bash] }, toolCalls: [bash], planModeActive: () => false,
+      ctx: runtime, guard: { toolCallRetryCount: 0 }, response: { type: 'tool_use', toolCalls: denied }, toolCalls: denied, planModeActive: () => false,
       contextAssembly: {
         generateId: () => `sealed-${id += 1}`, injectSystemMessage: vi.fn(),
         addAndPersistMessage: async (message: Message) => { runtime.messages.push(message); },
@@ -590,7 +619,9 @@ it('does not hold a turn the host handed off itself to the later deck', async ()
       workingDirectory: root, messages: runtime.messages, declaredDeliverables: runtime.artifact.declaredDeliverables,
       finalText: runtime.messages.at(-1)?.content ?? '', repairsUsed: 0,
     });
-    expect(gate).toMatchObject({ action: 'pass', missing: [] });
+    expect(runtime.messages.flatMap(message => message.toolResults ?? []).filter(result => result.metadata?.pptSampleStage === 'preview')).toHaveLength(calls > 1 ? calls + 1 : 1);
+    expect(gate.missing.map(item => item.claim.claimed)).toEqual(missing);
+    expect(gate.action).toBe(missing.length ? 'repair' : 'pass');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

@@ -13,6 +13,20 @@ const DECK_PATTERN = /\.pptx$/i;
 const IMAGE_PATTERN = /\.(?:png|jpe?g|webp)$/i;
 const PACKAGED_SAMPLE_PATTERN = /(?:^|[\\/])theme-samples[\\/][^\\/]+$/;
 
+/** Wording that puts a file later, or is about the samples, the task or the outline rather than a finished file. */
+const NOT_A_FINISHED_FILE = /会|将|待|等|后|先|选|再|样|预览|任务|大纲|草稿|内容|计划|准备|未|没|不|尚|\b(?:will|would|going to|to be|once|after|when|until|before|later|not|never|yet|samples?|previews?|tasks?|background|outline|draft|content|plan|pick|choose|chosen|choice)\b|['’]ll|n['’]t|\.json\b|\bfor\s+\S*\.pptx/i;
+/** A lead-in such as "Once you pick a style," belongs to the clause after its comma. */
+const LATER_LEAD_IN = /((?:\b(?:once|after|when|if|as soon as)\b|等|待|选)[^,，.。!！?？;；\n]*)[,，]/gi;
+
+/** One sentence per line, with a lead-in kept next to what it governs, so each clause can be judged by itself. */
+export const clausesOnOwnLines = (text: string): string => text.replace(LATER_LEAD_IN, '$1 ').replace(/\.\s+/g, '.\n');
+
+/** A quoted deck name is a name, whatever words it contains. */
+const QUOTED_DECK = /[`"'「『][^`"'」』\n]*\.pptx[`"'」』]/gi;
+
+/** The clause already has a delivery verb. True when it says a file is finished, which the preview does not excuse. */
+export const saysFileIsFinished = (clause: string): boolean => !NOT_A_FINISHED_FILE.test(clause.replace(QUOTED_DECK, 'deck.pptx'));
+
 const fileKey = (file: string) => basename(file).normalize('NFC').toLowerCase();
 const deckKeys = (files: readonly unknown[]) => new Set(files
   .filter((file): file is string => typeof file === 'string' && DECK_PATTERN.test(file.trim())).map((file) => fileKey(file.trim())));
@@ -40,23 +54,29 @@ function separateDecks(active: readonly Message[], previews: number, plans: read
  */
 export function filesLeftToPptPreview(messages: readonly Message[]): ((file: string) => boolean) | undefined {
   const active = currentMessages(messages);
-  const dispatched = new Set(active.flatMap((message) => (message.toolResults ?? [])
-    .filter((result) => result.metadata?.pptSampleStage === 'preview')
-    .map((result) => result.toolCallId)));
-  if (dispatched.size === 0) return undefined;
+  const marked = active.flatMap((message) => message.toolResults ?? [])
+    .filter((result) => result.metadata?.pptSampleStage === 'preview');
+  if (marked.length === 0) return undefined;
+  const dispatched = new Set(marked.map((result) => result.toolCallId));
+  // Only delegate_task receipts name their task, and a reused preview names the same one again. A handoff marks every
+  // call of its batch and carries the whole request, so next to a delegated preview it is about the same deck.
+  const previews = new Set(marked.flatMap((result) => result.metadata?.pptSampleTaskId ?? [])).size || 1;
   const replacedPlans = active.flatMap((message) => message.toolCalls ?? [])
     .filter((call) => dispatched.has(call.id))
     .map((call) => JSON.stringify(call.arguments ?? {}).normalize('NFC'));
-  const separate = separateDecks(active, dispatched.size, replacedPlans);
+  const separate = separateDecks(active, previews, replacedPlans);
   return (file) => (DECK_PATTERN.test(file) && !separate(file)) || (IMAGE_PATTERN.test(file)
     && (PACKAGED_SAMPLE_PATTERN.test(file) || replacedPlans.some((plan) => plan.includes(basename(file).normalize('NFC')))));
 }
 
-/** Drops the missing files that are left to the preview from a disk check. A file this turn wrote itself stays checked. */
+/**
+ * Drops the missing files that are left to the preview from a disk check. The claims of the check were already held
+ * against the preview when they were collected, so what this turn wrote or called finished stays checked.
+ */
 export function withoutPptPreviewFiles(check: DeliverableDiskCheckResult, messages: readonly Message[]): DeliverableDiskCheckResult {
   const leftToPreview = filesLeftToPptPreview(messages);
   if (!leftToPreview) return check;
-  const missing = check.missing.filter((item) => item.claim.source === 'written' || !(item.kind === 'none_produced'
+  const missing = check.missing.filter((item) => check.claims.includes(item.claim) || !(item.kind === 'none_produced'
     ? item.requestedFormat === 'pptx' || item.requestedFormat === 'image'
     : leftToPreview(item.claim.resolved)));
   if (missing.length === check.missing.length) return check;

@@ -253,7 +253,7 @@ describe('systemContextStack.addAndPersistMessage', () => {
         role: 'tool',
         timestamp: 2,
         content: '',
-        toolResults: [{ toolCallId: 'style', success: true, output: 'User responses:\n[风格]: minimal(推荐)' }],
+        toolResults: [{ toolCallId: 'style', success: true, output: 'User responses:\n[风格]: minimal' }],
       },
     );
 
