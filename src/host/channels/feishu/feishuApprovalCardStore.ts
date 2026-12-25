@@ -1,4 +1,5 @@
 import type Database from 'better-sqlite3';
+import { INTERACTION_TIMEOUTS } from '../../../shared/constants';
 
 type FeishuApprovalCardRouteKind = 'unattended_dm' | 'channel';
 type FeishuApprovalCardSendState = 'pending' | 'ambiguous' | 'sent' | 'failed' | 'closed';
@@ -279,14 +280,15 @@ export function listPendingFeishuApprovalCards(
 
 export function listOpenSentFeishuApprovalCards(
   db: Database.Database,
+  now: number = Date.now(),
 ): FeishuApprovalCardRow[] {
   ensureFeishuApprovalCardTable(db);
   const rows = db
     .prepare(`
       SELECT * FROM feishu_approval_cards
-       WHERE send_state = 'sent' AND final_state IS NULL AND message_id IS NOT NULL
+       WHERE send_state = 'sent' AND final_state IS NULL AND message_id IS NOT NULL AND created_at > ?
        ORDER BY created_at ASC
     `)
-    .all() as RawCardRow[];
+    .all(now - INTERACTION_TIMEOUTS.FEISHU_CARD_PATCH_WINDOW_MS) as RawCardRow[];
   return rows.map(mapRow);
 }

@@ -28,6 +28,7 @@ import { OUTBOUND_APPROVAL_DEGRADE } from '../../../src/shared/constants/pending
 import { UNATTENDED_APPROVAL_TIMEOUT_CODE } from '../../../src/shared/cronDeniedApprovalReplay';
 import type { CronJobDefinition, CronJobExecution } from '../../../src/shared/contract/cron';
 import type { FeishuChannelConfig, TelegramChannelConfig } from '../../../src/shared/contract/channel';
+import { PARKED_APPROVAL_CLOSURE_SENTENCES } from '../../../src/shared/parkedApprovalClosure';
 import { PARKED_APPROVAL_ENTRY_PATH } from '../../../src/shared/parkedApprovalLocation';
 import { FEISHU_APPROVAL_CARD_TEXT } from '../../../src/shared/i18n/feishuApprovalCard';
 import { buildCronLoginWallStopCode } from '../../../src/shared/utils/browserLoginWall';
@@ -60,6 +61,8 @@ const harness = vi.hoisted(() => ({
   logs: [] as Array<{ context: string; level: string; message: string; payload?: unknown }>,
   audits: [] as Array<Record<string, unknown>>,
   getOrchestrator: vi.fn(),
+  listPending: vi.fn((): Array<{ id: string }> => []),
+  handleResponse: vi.fn(),
   resumeSurviving: vi.fn(),
   closeDead: vi.fn(),
   notifyTaskComplete: vi.fn(),
@@ -78,7 +81,11 @@ vi.mock('../../../src/host/services', () => ({
 }));
 
 vi.mock('../../../src/host/task', () => ({
-  getTaskManager: () => ({ getOrchestrator: harness.getOrchestrator }),
+  getTaskManager: () => ({
+    getOrchestrator: harness.getOrchestrator,
+    listPendingPermissionRequests: harness.listPending,
+    handlePermissionResponse: harness.handleResponse,
+  }),
 }));
 
 vi.mock('../../../src/host/agent/parkedApprovalResume', () => ({
@@ -422,6 +429,8 @@ describe('N-CRON-APPROVAL-PARK-RESUME-IMCARD: unattended Feishu approval cards &
     harness.patchHandler = null;
     harness.msgSeq = 0;
     harness.getOrchestrator.mockReset();
+    harness.listPending.mockReset().mockReturnValue([]);
+    harness.handleResponse.mockReset();
     harness.resumeSurviving.mockReset();
     harness.closeDead.mockReset();
     harness.notifyTaskComplete.mockReset();
@@ -881,6 +890,36 @@ describe('N-CRON-APPROVAL-PARK-RESUME-IMCARD: unattended Feishu approval cards &
       }
     });
 
+    it('decides an approval held by a background run of the session in place, never through the post-restart path', async () => {
+      const { messageId, approveAction } = await parkSingleDmApproval('apv-lane', 'sess-lane');
+      const tap = () => invokeCallback(buildCardCallbackEvent({
+        actionValue: approveAction,
+        chatId: DM_CHAT_1,
+        messageId,
+        operatorOpenId: OWNER_OPEN_ID,
+      }));
+      // The session's own orchestrator is alive but the delegated run holds the request.
+      const resolveParkedApproval = vi.fn();
+      harness.getOrchestrator.mockReturnValue({ getPendingPermissionRequests: () => [], resolveParkedApproval });
+      harness.listPending.mockReturnValue([{ id: 'apv-lane' }]);
+
+      harness.handleResponse.mockReturnValueOnce('storage_unavailable');
+      expect(await tap()).toEqual({ toast: { type: 'warning', content: FEISHU_APPROVAL_CARD_TEXT.zh.toastRetry } });
+      expect(repo.getById('apv-lane')?.status).toBe('pending');
+      expect(harness.patchedCards).toHaveLength(0);
+
+      harness.handleResponse.mockImplementationOnce((_sessionId: string, id: string) => {
+        repo.resolve({ id, status: 'approved', feedback: null, resolvedAt: Date.now() });
+        return 'delivered';
+      });
+      expect(await tap()).toEqual({ toast: { type: 'success', content: FEISHU_APPROVAL_CARD_TEXT.zh.toastApproved } });
+      expect(harness.handleResponse).toHaveBeenLastCalledWith('sess-lane', 'apv-lane', 'allow');
+      await vi.waitFor(() => expect(harness.patchedCards).toHaveLength(1));
+      expect(extractCardText(harness.patchedCards[0].card)).toContain('已批准');
+      expect(harness.resumeSurviving).not.toHaveBeenCalled();
+      expect(harness.closeDead).not.toHaveBeenCalled();
+    });
+
     it('retry outcome leaves card buttons usable and returns retry toast; unhandled falls back to closeDeadParkedApproval', async () => {
       const { messageId, approveAction } = await parkSingleDmApproval('apv-retry', 'sess-retry');
       harness.getOrchestrator.mockReturnValue(undefined);
@@ -933,8 +972,38 @@ describe('N-CRON-APPROVAL-PARK-RESUME-IMCARD: unattended Feishu approval cards &
         messageId: 'om_chan_1',
         operatorOpenId: OWNER_OPEN_ID,
       }));
-      expect(resp).toEqual({ toast: { type: 'success', content: FEISHU_APPROVAL_CARD_TEXT.zh.toastApproved } });
+      // The existing route decides after the callback returns, so the toast must not claim "approved".
+      expect(resp).toEqual({ toast: { type: 'info', content: FEISHU_APPROVAL_CARD_TEXT.zh.toastProcessing } });
       await vi.waitFor(() => expect(resolveParkedApproval).toHaveBeenCalledWith('apv-chan-1', 'allow'));
+
+      insertPendingApproval('apv-chan-1', 'sess-chan');
+      repo.resolve({ id: 'apv-chan-1', status: 'approved', feedback: null, resolvedAt: Date.now() });
+      expect(await invokeCallback(buildCardCallbackEvent({
+        actionValue: rawAction,
+        chatId: GROUP_CHAT,
+        messageId: 'om_chan_1',
+        operatorOpenId: OWNER_OPEN_ID,
+      }))).toEqual({ toast: { type: 'info', content: FEISHU_APPROVAL_CARD_TEXT.zh.toastAlreadyHandled } });
+    });
+
+    it('channel-origin cards for steps the user must do by hand carry no buttons', async () => {
+      const acc = await addFeishuAccount('Channel Bot', {
+        inboundAllowlist: [OWNER_OPEN_ID],
+        outboundAllowlist: [GROUP_CHAT],
+      });
+      insertSession('sess-chan-hb', 'Group chat', {
+        kind: 'channel',
+        metadata: { channelType: 'feishu', accountId: acc.id, chatId: GROUP_CHAT },
+      });
+      insertPendingApproval('apv-chan-hb', 'sess-chan-hb', { handback: true });
+      insertPendingApproval('apv-chan-plain', 'sess-chan-hb');
+      approvalParkEvents.emit('parked', { id: 'apv-chan-hb', sessionId: 'sess-chan-hb', tool: 'Write', riskClass: null });
+      await vi.waitFor(() => expect(harness.sentCards).toHaveLength(1));
+      expect(extractButtons(harness.sentCards[0].content)).toEqual([]);
+      expect(extractCardText(harness.sentCards[0].content)).toContain('需要在电脑上的 Neo 中完成');
+      approvalParkEvents.emit('parked', { id: 'apv-chan-plain', sessionId: 'sess-chan-hb', tool: 'Write', riskClass: null });
+      await vi.waitFor(() => expect(harness.sentCards).toHaveLength(2));
+      expect(extractButtons(harness.sentCards[1].content)).toHaveLength(2);
     });
   });
 
@@ -969,10 +1038,19 @@ describe('N-CRON-APPROVAL-PARK-RESUME-IMCARD: unattended Feishu approval cards &
         name: '30-minute timeout',
         status: 'rejected',
         feedback: `${UNATTENDED_APPROVAL_TIMEOUT_CODE}: timed out after 30 minutes`,
-        zhMustContain: ['30 分钟内无人批准', '没有执行', PARKED_APPROVAL_ENTRY_PATH],
-        enMustContain: ['30 minutes', 'not done', 'Automations → Run history'],
-        zhMustNotContain: ['拒绝'],
-        enMustNotContain: ['Rejected', 'rejected'],
+        zhMustContain: ['30 分钟内没人批，这一步没做', PARKED_APPROVAL_ENTRY_PATH],
+        enMustContain: ['Nobody approved within 30 minutes', 'not done', 'Automations → Run history'],
+        zhMustNotContain: ['拒绝', '{wait}'],
+        enMustNotContain: ['Rejected', 'rejected', '{wait}'],
+      },
+      {
+        name: '24-hour backstop',
+        status: 'rejected',
+        feedback: PARKED_APPROVAL_CLOSURE_SENTENCES.expiredAfterRestart24h,
+        zhMustContain: ['24 小时内没人批，这一步没做', PARKED_APPROVAL_ENTRY_PATH],
+        enMustContain: ['Nobody approved within 24 hours', 'not done'],
+        zhMustNotContain: ['拒绝', '30 分钟'],
+        enMustNotContain: ['Rejected', 'rejected', '30 minutes'],
       },
       {
         name: 'email draft saved',
@@ -1084,6 +1162,28 @@ describe('N-CRON-APPROVAL-PARK-RESUME-IMCARD: unattended Feishu approval cards &
       expect(harness.sentCards).toHaveLength(0);
     });
 
+    it('keeps retrying a failed card update, but not past the window in which Feishu accepts edits', async () => {
+      const acc = await addFeishuAccount();
+      confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);
+      insertCronJob('job-stale', 'Weekly report digest');
+      insertSession('sess-stale', '[定时] Weekly report digest', { kind: 'cron', id: 'job-stale' });
+      insertPendingApproval('apv-stale', 'sess-stale');
+      approvalParkEvents.emit('parked', { id: 'apv-stale', sessionId: 'sess-stale', tool: 'Write', riskClass: null });
+      await vi.waitFor(() => expect(harness.sentCards).toHaveLength(1));
+
+      let patchAttempts = 0;
+      harness.patchHandler = async () => { patchAttempts += 1; return { code: 230031, msg: 'message too old' }; };
+      repo.resolve({ id: 'apv-stale', status: 'rejected', feedback: null, resolvedAt: Date.now() });
+      await relay.reconcileOpenCards();
+      await relay.reconcileOpenCards();
+      expect(patchAttempts).toBe(2);
+
+      db.prepare('UPDATE feishu_approval_cards SET created_at = created_at - ? WHERE approval_id = ?')
+        .run(INTERACTION_TIMEOUTS.FEISHU_CARD_PATCH_WINDOW_MS, 'apv-stale');
+      await relay.reconcileOpenCards();
+      expect(patchAttempts).toBe(2);
+    });
+
     it('persists card position in SQLite across restart and updates old card to restart text', async () => {
       const acc = await addFeishuAccount();
       confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);
@@ -1172,7 +1272,7 @@ describe('N-CRON-APPROVAL-PARK-RESUME-IMCARD: unattended Feishu approval cards &
 
       expect(paused).toBe(true);
       expect(harness.notifyTaskComplete).toHaveBeenCalledTimes(1);
-      expect(harness.sentCards).toHaveLength(1);
+      await vi.waitFor(() => expect(harness.sentCards).toHaveLength(1));
       expect(harness.sentCards[0].receiveId).toBe(DM_CHAT_1);
       expect(harness.sentCards[0].msgType).toBe('text');
       const text = (harness.sentCards[0].content as { text: string }).text;
@@ -1180,6 +1280,46 @@ describe('N-CRON-APPROVAL-PARK-RESUME-IMCARD: unattended Feishu approval cards &
       expect(text).toContain('http://127.0.0.1:41234');
       expect(text).toContain('Neo');
       expect(text).toContain('恢复');
+    });
+
+    it('an offline channel is logged as offline, and a stalled send does not hold the pause', async () => {
+      const acc = await addFeishuAccount('Feishu Primary', {}, false);
+      confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);
+      const settle = (id: string) => {
+        const job = buildLoginWallJob(id);
+        const execution: CronJobExecution = {
+          id: `exec-${id}-3`,
+          jobId: id,
+          runsOn: 'local',
+          status: 'failed',
+          scheduledAt: 3000,
+          error: insertLoginWallStops(id),
+          retryAttempt: 0,
+        };
+        const active = { definition: job, cronInstance: { stop: vi.fn() } as never, nextRun: new Date() };
+        return settleCronLoginWallPause(id, execution, false, {
+          getActiveJob: () => active,
+          persistJob: vi.fn(async () => undefined),
+          registerJob: vi.fn(),
+          syncAutomation: vi.fn(),
+          notifyJobsChanged: vi.fn(),
+        }, 5500);
+      };
+
+      expect(await settle('job-lw-offline')).toBe(true);
+      const log = await vi.waitFor(() => {
+        const found = harness.logs.find((l) => l.message === 'Login-wall pause notice not sent to Feishu');
+        expect(found).toBeDefined();
+        return found!;
+      });
+      expect(log.payload).toEqual({ jobId: 'job-lw-offline', reason: 'channel_offline' });
+      expect(harness.sentCards).toHaveLength(0);
+
+      await manager.connectAccount(acc.id);
+      const send = vi.spyOn(manager.getActiveChannel(acc.id) as FeishuChannel, 'sendMessage')
+        .mockReturnValue(new Promise(() => undefined));
+      expect(await settle('job-lw-stalled')).toBe(true);
+      expect(send).toHaveBeenCalledTimes(1);
     });
 
     it('failed Feishu send does not affect login-wall pause settlement', async () => {

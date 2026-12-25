@@ -216,6 +216,7 @@ export function isChannelOperatorAllowed(accountId: string, operatorOpenId: stri
  *   1. Already handled in ledger → return alreadyHandled and run nothing.
  *   2. Live run holds it → resolve in place, re-check ledger afterwards.
  *      If still pending while live run holds it → transient storage failure → retry toast, leave buttons usable.
+ *      A background run of the same session holds it → same first-responder decision through TaskManager.
  *   3. Still pending and no live run holds it → resumeSurvivingParkedApproval, then closeDeadParkedApproval.
  *   4. Never block the Feishu callback past FEISHU_CARD_CALLBACK_ACK_MS (< 3s).
  */
@@ -249,7 +250,17 @@ export async function decideValidatedUnattendedApproval(input: {
     return { toast: { type: 'info', content: copy.toastAlreadyHandled } };
   }
 
-  const orchestrator = getTaskManager().getOrchestrator(decoded.sessionId);
+  const taskManager = getTaskManager();
+  const settledToast = (): FeishuCardCallbackResponse => {
+    void syncCardWithLedger(decoded.approvalId);
+    return {
+      toast: {
+        type: decoded.resolution === 'allow' ? 'success' : 'info',
+        content: decoded.resolution === 'allow' ? copy.toastApproved : copy.toastRejected,
+      },
+    };
+  };
+  const orchestrator = taskManager.getOrchestrator(decoded.sessionId);
   if (orchestrator) {
     const pendingReader = orchestrator as unknown as {
       getPendingPermissionRequests?: () => Array<{ id: string }>;
@@ -265,18 +276,22 @@ export async function decideValidatedUnattendedApproval(input: {
     } catch {
       return { toast: { type: 'warning', content: copy.toastRetry } };
     }
-    if (after && after.status !== 'pending') {
-      void syncCardWithLedger(decoded.approvalId);
-      return {
-        toast: {
-          type: decoded.resolution === 'allow' ? 'success' : 'info',
-          content: decoded.resolution === 'allow' ? copy.toastApproved : copy.toastRejected,
-        },
-      };
-    }
+    if (after && after.status !== 'pending') return settledToast();
     if (heldByLiveRun) {
       return { toast: { type: 'warning', content: copy.toastRetry } };
     }
+  }
+
+  // A background run of this session (delegated work) owns its approvals in its own
+  // orchestrator. Closing the row as "restarted" here would strand that live run.
+  if (taskManager.listPendingPermissionRequests().some((request) => request.id === decoded.approvalId)) {
+    const outcome = taskManager.handlePermissionResponse(decoded.sessionId, decoded.approvalId, decoded.resolution);
+    if (outcome === 'delivered') return settledToast();
+    if (outcome === 'storage_unavailable') {
+      return { toast: { type: 'warning', content: copy.toastRetry } };
+    }
+    void syncCardWithLedger(decoded.approvalId);
+    return { toast: { type: 'info', content: copy.toastAlreadyHandled } };
   }
 
   inFlightResumes.add(decoded.approvalId);

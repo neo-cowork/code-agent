@@ -20,6 +20,8 @@ interface FeishuApprovalCardCopy {
   approved: string;
   rejected: string;
   timeout: string;
+  waitUnattended: string;
+  waitDay: string;
   draftSaved: string;
   stopped: string;
   restarted: string;
@@ -45,7 +47,9 @@ export const FEISHU_APPROVAL_CARD_TEXT: Record<'zh' | 'en', FeishuApprovalCardCo
     reject: '⛔ 拒绝',
     approved: '✅ 已批准：{label}',
     rejected: '⛔ 已拒绝：{label}',
-    timeout: `⏱️ 30 分钟内无人批准，这一步没有执行：{label}\n可在 Neo 的${PARKED_APPROVAL_ENTRY_PATH}中查看。`,
+    timeout: `⏱️ {wait}内没人批，这一步没做：{label}\n可在 Neo 的${PARKED_APPROVAL_ENTRY_PATH}中查看。`,
+    waitUnattended: '30 分钟',
+    waitDay: '24 小时',
     draftSaved: `📝 邮件未发送，已保存为草稿：{label}\n可在 Neo 的${PARKED_APPROVAL_ENTRY_PATH}中查看。`,
     stopped: '⏹️ 任务已停止，这一步没有执行：{label}',
     restarted: '🔄 Neo 已重启，这次运行已结束，这一步没有执行：{label}',
@@ -69,7 +73,9 @@ export const FEISHU_APPROVAL_CARD_TEXT: Record<'zh' | 'en', FeishuApprovalCardCo
     reject: '⛔ Reject',
     approved: '✅ Approved: {label}',
     rejected: '⛔ Rejected: {label}',
-    timeout: '⏱️ Nobody approved within 30 minutes; this step was not done: {label}\nYou can check it in Agent Neo under Automations → Run history.',
+    timeout: '⏱️ Nobody approved within {wait}; this step was not done: {label}\nYou can check it in Agent Neo under Automations → Run history.',
+    waitUnattended: '30 minutes',
+    waitDay: '24 hours',
     draftSaved: '📝 Email not sent; draft saved: {label}\nYou can check it in Agent Neo under Automations → Run history.',
     stopped: '⏹️ Run stopped; this step was not done: {label}',
     restarted: '🔄 Neo restarted and the run ended; this step was not done: {label}',

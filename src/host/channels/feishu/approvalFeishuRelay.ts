@@ -7,6 +7,7 @@ import { ROLE_PROACTIVITY } from '../../../shared/constants';
 import { CLOUD_CRON_APPROVAL_COPY } from '../../../shared/i18n/cloudCronApproval';
 import { FEISHU_APPROVAL_CARD_TEXT } from '../../../shared/i18n/feishuApprovalCard';
 import type { SendMessageResult } from '../../../shared/contract/channel';
+import type { ToolApprovalPayload } from '../../../shared/contract/pendingApproval';
 import { resolveUnattendedRunIdentity } from '../../../shared/unattendedRunIdentity';
 import { toolUserLabel } from '../../../shared/utils/toolUserLabel';
 import { approvalParkEvents } from '../../agent/approvalParkEvents';
@@ -31,7 +32,6 @@ import {
   decodeApprovalValue,
   recordApprovalRejectedClick,
   registerFeishuApprovalClickHandler,
-  type DecodedApprovalValue,
   type FeishuCardCallbackResponse,
   type LongConnectionApprovalClickInput,
 } from './feishuApprovalCallback';
@@ -118,15 +118,25 @@ function encodeApprovalValue(
   return JSON.stringify({ t: APPROVAL_VALUE_TAG, r: resolution, a: approvalId, s: sessionId });
 }
 
-function buildChannelParkedCardText(tool: string, riskClass: string | null | undefined): string {
+function buildChannelParkedCardText(tool: string, riskClass: string | null | undefined, noButtons: boolean): string {
   const locale = getHostUiLocale();
   const copy = FEISHU_APPROVAL_CARD_TEXT[locale];
   const lines = [copy.heading, copy.action.replace('{label}', () => toolUserLabel(tool, locale))];
   if (riskClass === 'external') {
     lines.push(copy.external);
   }
-  lines.push(copy.entry);
+  lines.push(noButtons ? copy.entryNoButtons : copy.entry);
   return lines.join('\n');
+}
+
+function readParkedPayload(db: Database.Database | null, approvalId: string): Partial<ToolApprovalPayload> | null {
+  const row = db ? tryGetPendingApprovalRepo(db)?.getById(approvalId) : null;
+  return row ? parseParkedApprovalPayload(row.payloadJson) : null;
+}
+
+/** Steps the user must do by hand cannot be approved from a phone, so their cards carry no buttons. */
+function needsUserAtComputer(payload: Partial<ToolApprovalPayload> | null): boolean {
+  return Boolean(payload?.handback || payload?.sensitiveStep);
 }
 
 export class ApprovalFeishuRelay {
@@ -264,10 +274,8 @@ export class ApprovalFeishuRelay {
       }
 
       if (!db) return;
-      const repo = tryGetPendingApprovalRepo(db);
-      const ledgerRow = repo?.getById(event.id) ?? null;
-      const payload = ledgerRow ? parseParkedApprovalPayload(ledgerRow.payloadJson) : null;
-      const noButtons = Boolean(payload?.handback || payload?.sensitiveStep);
+      const payload = readParkedPayload(db, event.id);
+      const noButtons = needsUserAtComputer(payload);
       const displayAction = typeof payload?.displayAction === 'string' ? payload.displayAction : null;
       const argsPreview = typeof payload?.argsPreview === 'string' ? payload.argsPreview : null;
       const riskClass = event.riskClass ?? payload?.riskClass ?? null;
@@ -313,14 +321,15 @@ export class ApprovalFeishuRelay {
     if (!hasFeishuCardApi(channel)) return;
 
     const copy = FEISHU_APPROVAL_CARD_TEXT[getHostUiLocale()];
-    const buttons = [
+    const noButtons = !cloud && needsUserAtComputer(readParkedPayload(db, event.id));
+    const buttons = noButtons ? undefined : [
       { text: copy.approve, value: encodeApprovalValue('allow', event.id, event.sessionId) },
       { text: copy.reject, value: encodeApprovalValue('deny', event.id, event.sessionId) },
     ];
     const request = cloud ? listCloudCronApprovalRequests().find((item) => item.id === event.id) : undefined;
     if (cloud && !request) return;
     const tool = request?.tool ?? event.tool;
-    const actionText = buildChannelParkedCardText(tool, event.riskClass);
+    const actionText = buildChannelParkedCardText(tool, event.riskClass, noButtons);
     const taskName = request?.details.scheduledTaskName;
     const result = await channel.sendCard(
       target.chatId,
@@ -345,6 +354,7 @@ export class ApprovalFeishuRelay {
           routeKind: 'channel',
           tool,
           riskClass: event.riskClass ?? null,
+          noButtons,
           messageId: result.messageId,
           sendState: 'sent',
         });
@@ -626,11 +636,10 @@ export class ApprovalFeishuRelay {
       if (!authorized) {
         return { toast: { type: 'warning', content: copy.unauthorized } };
       }
+      // The card_action route decides after this callback returns, so do not claim an outcome here.
+      const row = db ? tryGetPendingApprovalRepo(db)?.getById(decoded.approvalId) : null;
       return {
-        toast: {
-          type: decoded.resolution === 'allow' ? 'success' : 'info',
-          content: decoded.resolution === 'allow' ? copy.toastApproved : copy.toastRejected,
-        },
+        toast: { type: 'info', content: row && row.status !== 'pending' ? copy.toastAlreadyHandled : copy.toastProcessing },
       };
     }
 

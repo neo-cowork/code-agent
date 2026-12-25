@@ -18,6 +18,7 @@ export type FeishuApprovalTerminalKind =
   | 'approved'
   | 'rejected'
   | 'timeout'
+  | 'expired_24h'
   | 'draft_saved'
   | 'stopped'
   | 'restarted';
@@ -195,7 +196,7 @@ export function classifyLedgerApprovalOutcome(
     return 'stopped';
   }
   if (feedback === PARKED_APPROVAL_CLOSURE_SENTENCES.expiredAfterRestart24h) {
-    return 'timeout';
+    return 'expired_24h';
   }
   return 'rejected';
 }
@@ -241,7 +242,7 @@ export function buildApprovalParkedCardText(input: {
   return sanitizeFeishuOutboundText(lines.join('\n'));
 }
 
-/** Build sanitized localized final card text for any of the 6 terminal ledger outcomes. */
+/** Build sanitized localized final card text for any terminal ledger outcome. */
 export function buildApprovalFinalCardText(input: {
   locale: 'zh' | 'en';
   outcome: FeishuApprovalTerminalKind;
@@ -255,7 +256,8 @@ export function buildApprovalFinalCardText(input: {
   const templateByOutcome: Record<FeishuApprovalTerminalKind, string> = {
     approved: copy.approved,
     rejected: copy.rejected,
-    timeout: copy.timeout,
+    timeout: copy.timeout.replace('{wait}', () => copy.waitUnattended),
+    expired_24h: copy.timeout.replace('{wait}', () => copy.waitDay),
     draft_saved: copy.draftSaved,
     stopped: copy.stopped,
     restarted: copy.restarted,
