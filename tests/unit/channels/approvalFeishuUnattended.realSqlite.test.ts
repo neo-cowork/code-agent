@@ -264,12 +264,28 @@ function applyExtraSchema(db: Database.Database) {
   `);
 }
 
+/** Everything the reader sees without opening anything: top-level text blocks, never the folded panel. */
 function extractCardText(card: Record<string, unknown>): string {
   const body = card.body as { elements: Array<Record<string, unknown>> };
-  const textEl = body.elements.find((e) => e.tag === 'markdown' || e.tag === 'div');
-  if (!textEl) return '';
-  if (typeof textEl.content === 'string') return textEl.content;
-  return ((textEl.text as { content?: string } | undefined)?.content) ?? '';
+  return body.elements
+    .filter((e) => e.tag === 'markdown' || e.tag === 'div')
+    .map((e) => (typeof e.content === 'string' ? e.content : (e.text as { content?: string } | undefined)?.content ?? ''))
+    .join('\n');
+}
+
+function extractFoldedCommands(card: Record<string, unknown>): Array<{ title: string; expanded: unknown; textTag: string; text: string }> {
+  const body = card.body as { elements: Array<Record<string, unknown>> };
+  return body.elements
+    .filter((e) => e.tag === 'collapsible_panel')
+    .map((panel) => {
+      const inner = (panel.elements as Array<{ text: { tag: string; content: string } }>)[0].text;
+      return {
+        title: (panel.header as { title: { content: string } }).title.content,
+        expanded: panel.expanded,
+        textTag: inner.tag,
+        text: inner.content,
+      };
+    });
 }
 
 function extractButtons(card: Record<string, unknown>): Array<{ text: string; action: string }> {
@@ -666,6 +682,109 @@ describe('N-CRON-APPROVAL-PARK-RESUME-IMCARD: unattended Feishu approval cards &
       expect(log.payload).toEqual({ approvalId: 'apv-revoked', reason: 'chat_revoked' });
       expect(JSON.stringify(log)).not.toContain(DM_CHAT_1);
       expect(JSON.stringify(log)).not.toContain(OWNER_OPEN_ID);
+    });
+
+    describe('shell steps fold the command; other steps keep their target (rework r2 G1)', () => {
+      const SHARE = `${homedir()}/share/weekly_reports`;
+
+      async function parkStep(id: string, tool: string, payload: Record<string, unknown>, locale: 'zh' | 'en' = 'zh') {
+        vi.mocked(getHostUiLocale).mockReturnValue(locale);
+        const acc = await addFeishuAccount();
+        confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);
+        insertCronJob(`job-${id}`, 'Weekly report check');
+        insertSession(`sess-${id}`, '[定时] Weekly report check', { kind: 'cron', id: `job-${id}` });
+        insertPendingApproval(id, `sess-${id}`, { tool, ...payload });
+        approvalParkEvents.emit('parked', { id, sessionId: `sess-${id}`, tool, riskClass: null });
+        await vi.waitFor(() => expect(harness.sentCards).toHaveLength(1));
+        const card = harness.sentCards[0].content;
+        return { card, visible: extractCardText(card), folded: extractFoldedCommands(card) };
+      }
+
+      it.each([
+        { locale: 'zh' as const, action: '列出共享文件夹里的周报', visibleAction: '无人值守任务想执行「列出共享文件夹里的周报」。', title: '查看命令', target: '目标' },
+        { locale: 'en' as const, action: 'List the weekly reports in the shared folder', visibleAction: 'An unattended task wants to: List the weekly reports in the shared folder.', title: 'View command', target: 'Target' },
+      ])('$locale: the visible text says what the step does and the command waits in a collapsed section', async ({ locale, action, visibleAction, title, target }) => {
+        const command = `ls -lt ${SHARE}/*_周报.md | head -5`;
+        const { card, visible, folded } = await parkStep(`apv-shell-${locale}`, 'Bash', {
+          type: 'command', displayAction: action, argsPreview: command, argsSummary: command,
+        }, locale);
+        expect(visible).toContain(visibleAction);
+        expect(visible).not.toContain('ls -lt');
+        expect(visible).not.toContain('weekly_reports');
+        expect(visible).not.toContain(target);
+        expect(folded).toEqual([
+          { title, expanded: false, textTag: 'plain_text', text: 'ls -lt ~/share/weekly_reports/*_周报.md | head -5' },
+        ]);
+        expect(extractButtons(card)).toHaveLength(2);
+      });
+
+      it('keeps every * and _ of a multi-line command and still masks secrets', async () => {
+        const command = `cd ${SHARE}\nfor f in *_draft_*.md; do echo "**$f**" __done__; done\ncurl -H "Authorization: Bearer sk-9876543210ZYXWVUTSRQPONM" x`;
+        const { visible, folded } = await parkStep('apv-shell-marks', 'Bash', {
+          type: 'command', argsPreview: command, argsSummary: command,
+        });
+        expect(visible).toContain('无人值守任务想执行「运行命令」。');
+        expect(visible).not.toContain('_draft_');
+        expect(folded[0].textTag).toBe('plain_text');
+        expect(folded[0].text).toContain('cd ~/share/weekly_reports\nfor f in *_draft_*.md; do echo "**$f**" __done__; done\n');
+        expect(folded[0].text).not.toContain('sk-9876543210ZYXWVUTSRQPONM');
+      });
+
+      it('uses the full stored command when the preview was cut, like the app does', async () => {
+        const command = `ls ${Array.from({ length: 40 }, (_, i) => `week_${i}.md`).join(' ')}`;
+        const { visible, folded } = await parkStep('apv-shell-long', 'Bash', {
+          type: 'command', displayAction: '列出周报', argsPreview: `${command.slice(0, 299)}…`, argsSummary: command,
+        });
+        expect(folded[0].text).toBe(command);
+        expect(visible).not.toContain('week_0.md');
+      });
+
+      it('leaves out a command too large for a Feishu message and points to the app', async () => {
+        const command = `cat <<'EOF' > notes.md\n${'每周例会记录\n'.repeat(2000)}EOF`;
+        const { card, visible, folded } = await parkStep('apv-shell-huge', 'Bash', {
+          type: 'command', displayAction: '保存例会记录', argsPreview: `${command.slice(0, 299)}…`, argsSummary: command,
+        });
+        expect(folded).toEqual([]);
+        expect(visible).toContain('命令太长');
+        expect(visible).toContain(PARKED_APPROVAL_ENTRY_PATH);
+        expect(visible).not.toContain('每周例会记录');
+        expect(extractButtons(card)).toHaveLength(2);
+        expect(Buffer.byteLength(JSON.stringify(card))).toBeLessThan(30_000);
+      });
+
+      it.each([
+        ['the whole command', 'ls -la reports', 'ls -la reports'],
+        ['one part of a compound command', '用 test -e a_b.md 检查文件', 'test -e a_b.md && echo EXISTS || echo MISSING'],
+        ['a fragment of the command', 'test -e a_b.md', 'test -e a_b.md && echo EXISTS'],
+      ])('falls back to the plain action name when the description repeats %s', async (_name, displayAction, command) => {
+        const { visible, folded } = await parkStep('apv-shell-echo', 'Bash', {
+          type: 'command', displayAction, argsPreview: command, argsSummary: command,
+        });
+        expect(visible).toContain('「运行命令」');
+        expect(visible).not.toContain(displayAction);
+        expect(folded[0].text).toBe(command);
+      });
+
+      it.each([
+        ['terminal_write', '向终端输入'],
+        ['acp:terminal/create', '操作'],
+      ])('folds the command of %s too', async (tool, label) => {
+        const { visible, folded } = await parkStep('apv-shell-other', tool, { type: 'command', argsPreview: 'npm run report_all' });
+        expect(visible).toContain(`「${label}」`);
+        expect(visible).not.toContain('report_all');
+        expect(folded.map((f) => f.text)).toEqual(['npm run report_all']);
+      });
+
+      it.each([
+        ['zh' as const, '目标：~/share/weekly_reports/*_final_*.md'],
+        ['en' as const, 'Target: ~/share/weekly_reports/*_final_*.md'],
+      ])('%s: a file-write step still shows its path as the target, as plain text', async (locale, target) => {
+        const { card, visible, folded } = await parkStep(`apv-write-${locale}`, 'Write', { argsPreview: `${SHARE}/*_final_*.md` }, locale);
+        expect(visible).toContain(target);
+        expect(folded).toEqual([]);
+        const elements = (card.body as { elements: Array<{ tag: string; text?: { tag: string; content: string } }> }).elements;
+        expect(elements.find((e) => e.text?.content.includes(target))?.text?.tag).toBe('plain_text');
+      });
     });
 
     it('Item 2: handback and sensitiveStep rows get NO Approve/Reject buttons, only in-app entry', async () => {

@@ -1,9 +1,10 @@
 import { homedir } from 'node:os';
 import type * as lark from '@larksuiteoapi/node-sdk';
 import { ROLE_PROACTIVITY } from '../../../shared/constants';
+import { FEISHU_CARD_REQUEST_MAX_BYTES } from '../../../shared/constants/feishu';
 import { OUTBOUND_APPROVAL_DEGRADE } from '../../../shared/constants/pendingApproval';
 import { UNATTENDED_APPROVAL_TIMEOUT_CODE } from '../../../shared/cronDeniedApprovalReplay';
-import type { PendingApprovalRecord } from '../../../shared/contract/pendingApproval';
+import type { PendingApprovalRecord, ToolApprovalPayload } from '../../../shared/contract/pendingApproval';
 import { FEISHU_APPROVAL_CARD_TEXT } from '../../../shared/i18n/feishuApprovalCard';
 import { PARKED_APPROVAL_CLOSURE_SENTENCES } from '../../../shared/parkedApprovalClosure';
 import { toolUserLabel } from '../../../shared/utils/toolUserLabel';
@@ -58,6 +59,28 @@ export function sanitizeFeishuOutboundText(text: string): string {
   return guardOutboundText(shortenHomePaths(text)).text;
 }
 
+function schema2Card(elements: Record<string, unknown>[]): Record<string, unknown> {
+  return {
+    schema: '2.0',
+    config: { width_mode: 'fill', enable_forward: false, update_multi: true },
+    body: { elements },
+  };
+}
+
+function buttonElements(buttons: FeishuCardButton[] = []): Record<string, unknown>[] {
+  return buttons.map((button, index) => ({
+    tag: 'button',
+    text: { tag: 'plain_text', content: button.text },
+    type: index === 0 ? 'primary' : 'default',
+    behaviors: [
+      {
+        type: 'callback',
+        value: { action: button.value },
+      },
+    ],
+  }));
+}
+
 /**
  * Build a Feishu Card JSON 2.0 payload with optional callback buttons.
  * Patching omits `buttons`, keeping schema 2.0 while removing interactive controls.
@@ -66,31 +89,25 @@ export function buildFeishuSchema2Card(
   text: string,
   buttons?: FeishuCardButton[],
 ): Record<string, unknown> {
-  const elements: Record<string, unknown>[] = [
-    {
-      tag: 'markdown',
-      content: text,
-    },
-  ];
-  if (buttons && buttons.length > 0) {
-    for (const [index, button] of buttons.entries()) {
-      elements.push({
-        tag: 'button',
-        text: { tag: 'plain_text', content: button.text },
-        type: index === 0 ? 'primary' : 'default',
-        behaviors: [
-          {
-            type: 'callback',
-            value: { action: button.value },
-          },
-        ],
-      });
-    }
-  }
+  return schema2Card([{ tag: 'markdown', content: text }, ...buttonElements(buttons)]);
+}
+
+/** Plain text, so `*`, `_` and the like in names, paths and commands reach the reader untouched. */
+function plainTextElement(text: string): Record<string, unknown> {
+  return { tag: 'div', text: { tag: 'plain_text', content: sanitizeFeishuOutboundText(text) } };
+}
+
+function foldedCommandElement(title: string, command: string): Record<string, unknown> {
   return {
-    schema: '2.0',
-    config: { width_mode: 'fill', enable_forward: false, update_multi: true },
-    body: { elements },
+    tag: 'collapsible_panel',
+    expanded: false,
+    header: {
+      title: { tag: 'plain_text', content: title },
+      icon: { tag: 'standard_icon', token: 'down-small-ccm_outlined', size: '16px 16px' },
+      icon_position: 'follow_text',
+      icon_expanded_angle: -180,
+    },
+    elements: [plainTextElement(command)],
   };
 }
 
@@ -105,11 +122,9 @@ function readAxiosRetryAfter(headers: unknown): number | undefined {
 export async function sendFeishuSchema2Card(
   client: lark.Client,
   chatId: string,
-  text: string,
-  buttons?: FeishuCardButton[],
+  card: Record<string, unknown>,
 ): Promise<FeishuApprovalSendResult> {
   try {
-    const card = buildFeishuSchema2Card(text, buttons);
     const receiveIdType = chatId.startsWith('ou_') ? 'open_id' : 'chat_id';
     const requestPromise = client.im.message.create({
       params: { receive_id_type: receiveIdType },
@@ -211,8 +226,51 @@ function resolveUserActionLabel(
   return toolUserLabel(tool, locale);
 }
 
-/** Build sanitized localized parked-approval card text (no internal tool names, ~ home paths, guarded). */
-export function buildApprovalParkedCardText(input: {
+/** Steps whose stored preview is a shell command rather than a file, address or recipient. */
+const SHELL_STEP_TOOLS = new Set(['bash', 'terminal_write', 'acp:terminal/create']);
+
+function isShellStep(tool: string): boolean {
+  return SHELL_STEP_TOOLS.has(tool.trim().toLowerCase());
+}
+
+/** True when a step description spells out the command, or a part of it, instead of describing it. */
+function repeatsCommand(description: string, command: string): boolean {
+  const normalize = (value: string) => value.trim().replace(/\s+/g, ' ');
+  const words = normalize(description);
+  const whole = normalize(command);
+  if (!words || !whole) return false;
+  if (whole.includes(words)) return true;
+  const parts = command.split(/[;&|\n]+/).map(normalize).filter((part) => part.includes(' '));
+  return [whole, ...parts].some((part) => {
+    const escaped = part.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    return new RegExp(`(?<!\\w)${escaped}(?!\\w)`).test(words);
+  });
+}
+
+/**
+ * Pick what the card says about a parked step from its stored payload. For shell steps `argsPreview`
+ * is the command: the full stored one when the preview was cut (same rule as ParkedApprovalCards.tsx).
+ */
+export function selectParkedStepText(
+  tool: string,
+  payload: Partial<ToolApprovalPayload> | null,
+): { displayAction: string | null; argsPreview: string | null } {
+  const displayAction = typeof payload?.displayAction === 'string' ? payload.displayAction : null;
+  const preview = typeof payload?.argsPreview === 'string' ? payload.argsPreview : null;
+  if (!isShellStep(tool)) return { displayAction, argsPreview: preview };
+  const stored = typeof payload?.argsSummary === 'string' && payload.argsSummary ? payload.argsSummary : null;
+  const command = preview?.endsWith('…') && stored ? stored : (preview ?? stored);
+  return {
+    displayAction: displayAction && command && repeatsCommand(displayAction, command) ? null : displayAction,
+    argsPreview: command,
+  };
+}
+
+/**
+ * Build the localized parked-approval card (no internal tool names, ~ home paths, guarded text).
+ * A shell command never appears in the visible text; it waits in a section that starts collapsed.
+ */
+export function buildApprovalParkedCard(input: {
   locale: 'zh' | 'en';
   tool: string;
   displayAction?: string | null;
@@ -220,26 +278,40 @@ export function buildApprovalParkedCardText(input: {
   riskClass?: string | null;
   taskName?: string | null;
   isRoleWake?: boolean;
-  noButtons?: boolean;
-}): string {
+  buttons?: FeishuCardButton[];
+}): Record<string, unknown> {
   const copy = FEISHU_APPROVAL_CARD_TEXT[input.locale];
   const label = resolveUserActionLabel(input.tool, input.displayAction, input.locale);
-  const lines: string[] = [copy.heading];
+  const preview = input.argsPreview?.trim();
+  const command = preview && isShellStep(input.tool) ? preview : null;
+
+  const summary: string[] = [];
   const trimmedName = input.taskName?.trim();
   if (trimmedName) {
     const template = input.isRoleWake ? copy.expertLine : copy.taskLine;
-    lines.push(template.replace('{name}', () => trimmedName));
+    summary.push(template.replace('{name}', () => trimmedName));
   }
-  lines.push(copy.action.replace('{label}', () => label));
-  const trimmedTarget = input.argsPreview?.trim();
-  if (trimmedTarget) {
-    lines.push(copy.target.replace('{target}', () => trimmedTarget));
+  summary.push(copy.action.replace('{label}', () => label));
+  if (preview && !command) {
+    summary.push(copy.target.replace('{target}', () => preview));
   }
-  if (input.riskClass === 'external') {
-    lines.push(copy.external);
-  }
-  lines.push(input.noButtons ? copy.entryNoButtons : copy.entry);
-  return sanitizeFeishuOutboundText(lines.join('\n'));
+  const notes = [
+    ...(input.riskClass === 'external' ? [copy.external] : []),
+    input.buttons?.length ? copy.entry : copy.entryNoButtons,
+  ];
+
+  const assemble = (commandElements: Record<string, unknown>[]) => schema2Card([
+    { tag: 'markdown', content: copy.heading },
+    plainTextElement(summary.join('\n')),
+    ...commandElements,
+    plainTextElement(notes.join('\n')),
+    ...buttonElements(input.buttons),
+  ]);
+  if (!command) return assemble([]);
+  const card = assemble([foldedCommandElement(copy.viewCommand, command)]);
+  // The request carries the card as a JSON string inside JSON, so measure it encoded twice.
+  const requestBytes = Buffer.byteLength(JSON.stringify(JSON.stringify(card)));
+  return requestBytes <= FEISHU_CARD_REQUEST_MAX_BYTES ? card : assemble([plainTextElement(copy.commandTooLong)]);
 }
 
 /** Build sanitized localized final card text for any terminal ledger outcome. */

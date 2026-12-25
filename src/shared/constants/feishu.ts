@@ -12,6 +12,9 @@ export const FEISHU_CHAT_MEMBERS_MAX_PAGES = 10;
 /** 设置页「最近收到消息」时间的推送节流：首条立即推，之后最多每隔这么久推一次。 */
 export const FEISHU_LAST_INBOUND_PUSH_INTERVAL_MS = 60_000;
 
+/** 飞书卡片消息请求体上限是 30 KB（超出报 230025）；样式标签会让实际体积再涨一点，留出余量。 */
+export const FEISHU_CARD_REQUEST_MAX_BYTES = 28_000;
+
 export const FEISHU_DEFAULT_DOMAIN = 'https://open.feishu.cn';
 
 /**

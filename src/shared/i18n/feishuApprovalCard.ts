@@ -12,6 +12,8 @@ interface FeishuApprovalCardCopy {
   expertLine: string;
   action: string;
   target: string;
+  viewCommand: string;
+  commandTooLong: string;
   external: string;
   entry: string;
   entryNoButtons: string;
@@ -40,6 +42,8 @@ export const FEISHU_APPROVAL_CARD_TEXT: Record<'zh' | 'en', FeishuApprovalCardCo
     expertLine: '专家：{name}',
     action: '无人值守任务想执行「{label}」。',
     target: '目标：{target}',
+    viewCommand: '查看命令',
+    commandTooLong: `命令太长，这里放不下。完整命令请到 Neo 的${PARKED_APPROVAL_ENTRY_PATH}查看。`,
     external: '⚠️ 离开本机：该操作会发送到外部，发出后收不回。',
     entry: `在${PARKED_APPROVAL_ENTRY_PATH}也能处理；点下方按钮可直接批准或拒绝。`,
     entryNoButtons: `这一步需要在电脑上的 Neo 中完成，请前往${PARKED_APPROVAL_ENTRY_PATH}处理。`,
@@ -66,6 +70,8 @@ export const FEISHU_APPROVAL_CARD_TEXT: Record<'zh' | 'en', FeishuApprovalCardCo
     expertLine: 'Expert: {name}',
     action: 'An unattended task wants to: {label}.',
     target: 'Target: {target}',
+    viewCommand: 'View command',
+    commandTooLong: 'The command is too long to show here. See all of it in Agent Neo under Automations → Run history.',
     external: '⚠️ Leaves this computer: the action sends data outside and cannot be taken back once sent.',
     entry: 'You can also handle it in Agent Neo under Automations → Run history, or use the buttons below to approve or reject.',
     entryNoButtons: 'This step must be completed in Agent Neo on your computer under Automations → Run history.',

@@ -37,8 +37,9 @@ import {
 } from './feishuApprovalCallback';
 import {
   buildApprovalFinalCardText,
-  buildApprovalParkedCardText,
+  buildApprovalParkedCard,
   classifyLedgerApprovalOutcome,
+  selectParkedStepText,
   type FeishuApprovalSendResult,
   type FeishuCardButton,
 } from './feishuApprovalCardBuilder';
@@ -89,8 +90,7 @@ interface FeishuCardApi {
     chat: string,
     target: string,
     sender: string,
-    text: string,
-    buttons?: FeishuCardButton[],
+    card: Record<string, unknown>,
   ): Promise<FeishuApprovalSendResult>;
   status?: string;
 }
@@ -276,8 +276,7 @@ export class ApprovalFeishuRelay {
       if (!db) return;
       const payload = readParkedPayload(db, event.id);
       const noButtons = needsUserAtComputer(payload);
-      const displayAction = typeof payload?.displayAction === 'string' ? payload.displayAction : null;
-      const argsPreview = typeof payload?.argsPreview === 'string' ? payload.argsPreview : null;
+      const { displayAction, argsPreview } = selectParkedStepText(event.tool, payload);
       const riskClass = event.riskClass ?? payload?.riskClass ?? null;
       const taskName = isRoleWake
         ? (roleId ? resolveExpertDisplayName(roleId) : stripSystemTitlePrefix(session?.title ?? '') || null)
@@ -402,7 +401,7 @@ export class ApprovalFeishuRelay {
             continue;
           }
           const active = channels.getActiveChannel(card.accountId);
-          if (!hasFeishuCardApi(active) || active.status !== 'connected') {
+          if (!hasFeishuCardApi(active) || !active.sendApprovalCard || active.status !== 'connected') {
             continue;
           }
           if (!isConfirmedFeishuDmAllowed(db, channels, {
@@ -423,7 +422,13 @@ export class ApprovalFeishuRelay {
 
           const locale = getHostUiLocale();
           const copy = FEISHU_APPROVAL_CARD_TEXT[locale];
-          const text = buildApprovalParkedCardText({
+          const buttons = card.noButtons || !card.sessionId
+            ? undefined
+            : [
+              { text: copy.approve, value: encodeApprovalValue('allow', card.approvalId, card.sessionId) },
+              { text: copy.reject, value: encodeApprovalValue('deny', card.approvalId, card.sessionId) },
+            ];
+          const content = buildApprovalParkedCard({
             locale,
             tool: card.tool,
             displayAction: card.actionLabel,
@@ -431,25 +436,12 @@ export class ApprovalFeishuRelay {
             riskClass: card.riskClass,
             taskName: card.taskName,
             isRoleWake: card.isRoleWake,
-            noButtons: card.noButtons,
+            buttons,
           });
-          const buttons = card.noButtons || !card.sessionId
-            ? undefined
-            : [
-              { text: copy.approve, value: encodeApprovalValue('allow', card.approvalId, card.sessionId) },
-              { text: copy.reject, value: encodeApprovalValue('deny', card.approvalId, card.sessionId) },
-            ];
 
           let sendResult: FeishuApprovalSendResult;
           try {
-            if (typeof active.sendApprovalCard === 'function') {
-              sendResult = await active.sendApprovalCard(card.chatId, card.targetHash, card.senderId, text, buttons);
-            } else {
-              const res = await active.sendCard(card.chatId, text, buttons);
-              sendResult = res.success && res.messageId
-                ? { state: 'sent', messageId: res.messageId }
-                : { state: 'ambiguous' };
-            }
+            sendResult = await active.sendApprovalCard(card.chatId, card.targetHash, card.senderId, content);
           } catch {
             sendResult = { state: 'ambiguous' };
           }

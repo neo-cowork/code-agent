@@ -527,9 +527,9 @@ export class FeishuChannel extends BaseChannelPlugin {
     return sendFeishuReportPart(this.client, chat, text, ref);
   }
 
-  async sendApprovalCard(chat: string, target: string, sender: string, text: string, buttons?: FeishuCardButton[]) {
+  async sendApprovalCard(chat: string, target: string, sender: string, card: Record<string, unknown>) {
     if (!this.client || !this.matchesReportTarget(chat, target, sender)) return { state: 'pending' } as const;
-    return sendFeishuSchema2Card(this.client, chat, text, buttons);
+    return sendFeishuSchema2Card(this.client, chat, card);
   }
 
   async sendCard(
