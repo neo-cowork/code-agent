@@ -227,13 +227,13 @@ describe('NativeConnectorsSection truthful authorization status via production c
 
     const card = within(await screen.findByTestId('native-connector-card-calendar'));
     const copy = zh.settings.nativeConnectors;
-    const button = card.getByRole('button', { name: copy.actions[action].label, exact: true });
+    const button = card.getByRole<HTMLButtonElement>('button', { name: copy.actions[action].label });
     seam.ipcCalls = [];
     seam.calendar = { status: 99, raw: 99, answer: null };
     fireEvent.click(button);
 
     await card.findByText(copy.grid.detailCode.calendar_desktop_only);
-    expect((button as HTMLButtonElement).disabled).toBe(false);
+    expect(button.disabled).toBe(false);
     expect(seam.ipcCalls.map(({ action: calledAction }) => calledAction)).toEqual([
       action === 'probe' ? 'probe' : 'repairPermission',
     ]);
