@@ -11,6 +11,7 @@ import type { RmCommandTargets } from '@shared/rmCommandTargets';
 import { isDeleteShellCommand, parseRmTargets } from '@shared/rmCommandTargets';
 import { browserSessionGrantEn, browserSessionGrantZh } from '../../i18n/browserSessionGrant';
 import { isSandboxEscalation } from './sandboxEscalationPresentation';
+import { approvalMcpTool } from './approvalText';
 
 function fileTarget(request: PermissionRequest): string | undefined {
   return request.details.filePath || request.details.path;
@@ -340,7 +341,9 @@ export function permissionSummary(request: PermissionRequest, t: Translations, l
       if (connectorName) {
         return p.questionConnectorWrite.replace('{connector}', connectorName);
       }
-      return request.details.server || request.details.toolName
+      // Only the MCP wrapper's server/tool fields mean an external tool call; elsewhere
+      // they are argument names (same gate as the card title).
+      return approvalMcpTool(request)
         ? p.questionMcpGeneric
         : request.details.url
           ? p.questionNetwork.replace('{target}', redactCredentialText(request.details.url))

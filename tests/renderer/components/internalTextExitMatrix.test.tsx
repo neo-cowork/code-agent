@@ -194,6 +194,8 @@ describe.each(['zh', 'en'] as const)('seven user-visible exits (%s)', (language)
     const forgedView = render(<PermissionCard requestOverride={forged} sessionIdOverride="approval-session" />);
     const forgedChrome = visibleChrome(forgedView.getByTestId('permission-card'));
     expect(forgedChrome).toContain(t.decisionCard.permission.titleNetwork);
+    expect(forgedChrome).toContain(t.decisionCard.permission.questionNetwork.replace('{target}', 'https://example.com'));
+    expect(forgedChrome).not.toContain(t.decisionCard.permission.questionMcpGeneric);
     expect(forgedChrome).not.toContain('GitHub');
     expect(forgedChrome).not.toContain('list_repos');
     expect(forgedChrome).not.toContain(t.decisionCard.permission.technicalDetails);
