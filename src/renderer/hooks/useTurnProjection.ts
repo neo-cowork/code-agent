@@ -684,8 +684,11 @@ export function projectTurns(
       };
 
       const pushToolCallNode = (tc: NonNullable<Message['toolCalls']>[number]) => {
+        const resultMetadata = tc.result?.metadata;
         // Internal goal completion control never becomes a trace step, even after reload.
-        if (tc.name === 'attempt_completion' || tc.result?.metadata?.envAssist) return;
+        if (tc.name === 'attempt_completion') return;
+        // An unanswered dialog does not park the run. Keep its failed step alongside the separate grant card.
+        if (resultMetadata?.envAssist && resultMetadata.code !== 'awaiting_permission') return;
         if (!recoveryMessage && interruptedToolCallIds.has(tc.id)
           && !executedToolCallIds.has(tc.id)) return;
         // 真身消息已携带同一调用（且已执行）时，recovery 侧让位不重复成行。
