@@ -5,8 +5,10 @@ import { MCP_SIGN_IN_REQUIRED_ERROR_PREFIX } from '@shared/ipc/schemas/mcp';
 import type { WorkbenchHistoryItem } from '../../hooks/useWorkbenchCapabilities';
 import { Modal } from '../primitives/Modal';
 import { Button } from '../primitives/Button';
+import { getBuiltinMcpCatalogPayload } from '@shared/constants/mcpCatalog';
 import { useI18n } from '../../hooks/useI18n';
-import { getRegisteredServiceName } from '../../utils/getRegisteredServiceName';
+import { localizeMcpCatalog } from '../../utils/catalogText';
+import { getMcpServiceName } from '../../utils/getRegisteredServiceName';
 import { getConnectorDeniedRecovery } from '../../utils/connectorDeniedRecovery';
 import { describeWpsSignInError } from '../../utils/describeWpsSignInError';
 import { nameConnectorActions } from '../../utils/nameConnectorActions';
@@ -17,6 +19,7 @@ import {
   getWorkbenchCapabilityStatusPresentation,
 } from '../../utils/workbenchPresentation';
 import {
+  buildWorkbenchMcpRegistryItem,
   getWorkbenchCapabilityBlockedState,
   type WorkbenchCapabilityRegistryItem,
 } from '../../utils/workbenchCapabilityRegistry';
@@ -203,20 +206,24 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
   const recovery = capability.kind === 'connector' && !capability.connected
     ? getConnectorDeniedRecovery(capability, t)
     : undefined;
+  const mcpCatalogServers = localizeMcpCatalog(getBuiltinMcpCatalogPayload(), language).servers;
   const title = capability.kind === 'mcp' && capability.label === capability.id
-    ? getRegisteredServiceName(capability.id, [], t.settings.mcp.grid.registeredServiceNames)
+    ? getMcpServiceName(capability.id, mcpCatalogServers, t.settings.mcp.grid)
     : capability.label;
+  const displayCapability = capability.kind === 'mcp' && title !== capability.label
+    ? buildWorkbenchMcpRegistryItem({ ...capability, label: title })
+    : capability;
   const copy = t.connectorRecovery;
   const status = recovery
     ? { label: copy.denied, colorClass: 'text-badge-danger' }
     : getWorkbenchCapabilityStatusPresentation(capability, { locale: language });
   const lifecycleRows = getLifecycleRows(capability, sheet);
-  const quickActions = getWorkbenchCapabilityQuickActions(capability, { includeUnselected: true });
-  const feedback = getWorkbenchCapabilityQuickActionFeedback(capability, completedAction, quickActionOrigin);
+  const quickActions = getWorkbenchCapabilityQuickActions(displayCapability, { includeUnselected: true });
+  const feedback = getWorkbenchCapabilityQuickActionFeedback(displayCapability, completedAction, quickActionOrigin);
   const actionSummary = historyItem
     ? formatWorkbenchHistoryActionSummary(nameConnectorActions(capability.id, historyItem.topActions, t), { maxActions: 3 })
     : null;
-  const effectiveBlockedReason = blockedReason || getWorkbenchCapabilityBlockedState(capability) || null;
+  const effectiveBlockedReason = blockedReason || getWorkbenchCapabilityBlockedState(displayCapability) || null;
 
   return (
     <Modal

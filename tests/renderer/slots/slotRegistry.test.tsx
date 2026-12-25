@@ -3,6 +3,11 @@ import React from 'react';
 import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import {
+  PLUGIN_UI_ERROR_CODES,
+  resolvePluginUiErrorMessage,
+} from '../../../src/renderer/i18n/pluginUiErrors';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+import {
   Slot,
   activatePluginUi,
   declareSlot,
@@ -150,31 +155,50 @@ describe('ADR-062 SlotRegistry', () => {
     expect(slots.get('single.crash')?.occupants[0]?.status).toBe('error');
   });
 
-  it('chain crash keeps its placeholder and does not remove sibling entries', async () => {
+  it('chain crash keeps its placeholder in both zh and en and does not remove sibling entries', async () => {
+    useAppStore.setState({ language: 'zh' });
     declare('chain.crash', 'chain');
     await activate('chain-good-a', () => { slots.register({ name: 'chain.crash', id: 'a' }, () => <div>GOOD A</div>); });
     await activate('chain-bad', () => {
       slots.register({ name: 'chain.crash', id: 'bad' }, () => { throw new Error('chain boom'); });
     });
     await activate('chain-good-b', () => { slots.register({ name: 'chain.crash', id: 'b' }, () => <div>GOOD B</div>); });
-    render(<Slot name="chain.crash" />);
+    const view = render(<Slot name="chain.crash" />);
 
     expect(await screen.findByText('插件内容加载失败')).toBeTruthy();
     expect(screen.getByText('GOOD A')).toBeTruthy();
     expect(screen.getByText('GOOD B')).toBeTruthy();
+
+    act(() => { useAppStore.setState({ language: 'en' }); });
+    view.rerender(<Slot name="chain.crash" />);
+    expect(screen.getByText('Plugin content failed to load')).toBeTruthy();
+    useAppStore.setState({ language: 'zh' });
   });
 
   it('runtime DOM guard blocks window, document.body, and hard-coded selectors', async () => {
     await expect(activatePluginUi('guard-window', () => window.location.href)).rejects.toThrow('window');
     await expect(activatePluginUi('guard-body', () => document.body.append('x'))).rejects.toThrow('document.body');
-    await expect(activatePluginUi('guard-selector', () => document.querySelector('#product-root')))
-      .rejects.toThrow('hard-coded DOM selector');
+    const selectorErr = await activatePluginUi('guard-selector', () => document.querySelector('#product-root'))
+      .catch((err: Error) => err);
+    expect(selectorErr).toBeInstanceOf(Error);
+    expect((selectorErr as Error).message).toContain(PLUGIN_UI_ERROR_CODES.FORBIDDEN_DOM_ACCESS);
+    expect((selectorErr as Error).message).toContain('hard-coded DOM selector');
+    expect(resolvePluginUiErrorMessage((selectorErr as Error).message, 'zh')).toBe(
+      'Plugin guard-selector activate() cannot access hard-coded DOM selector; 插件界面只能使用宿主提供的座位与 props',
+    );
+    expect(resolvePluginUiErrorMessage((selectorErr as Error).message, 'en')).toBe(
+      'Plugin guard-selector activate() cannot access hard-coded DOM selector; plugin interfaces may only use host-provided slots and props.',
+    );
   });
 
   it('rejects an activate return value that creates a second rendering channel', async () => {
     const ReturnedComponent = () => <div>FORBIDDEN RETURN</div>;
-    await expect(activatePluginUi('return-plugin', () => ReturnedComponent))
-      .rejects.toThrow('activate() 不能返回 React 元素或组件');
+    const err = await activatePluginUi('return-plugin', () => ReturnedComponent).catch((e: Error) => e);
+    expect(err).toBeInstanceOf(Error);
+    expect((err as Error).message).toBe(PLUGIN_UI_ERROR_CODES.ACTIVATE_RETURNED_ELEMENT);
+    expect(resolvePluginUiErrorMessage((err as Error).message, 'zh')).toBe(
+      '插件 activate() 不能返回 React 元素或组件；界面只能通过 slots.register 注册',
+    );
     await waitFor(() => expect(slots.get('return.slot')).toBeUndefined());
   });
 });
