@@ -22,6 +22,7 @@ import type {
 import { createFileArtifact, createVirtualArtifact } from '../../artifacts/artifactMeta';
 import { commandReportedFileArtifacts } from '../../artifacts/commandProducedFiles';
 import { processSchema as schema } from './process.schema';
+import { decodePtyInput } from './ptyInput';
 import { resolveForegroundTimeoutTier, resolveShortTierWait, grantShortTierWait, settleShortTierWait } from '../../shell/foregroundTier';
 import {
   getAllBackgroundTasks,
@@ -448,13 +449,7 @@ function handleWrite(args: Record<string, unknown>, ctx: ToolContext): ToolResul
   }
 
   // Process escape sequences
-  const processedData = data
-    .replace(/\\x([0-9a-fA-F]{2})/g, (_match: string, hex: string) => String.fromCharCode(parseInt(hex, 16)))
-    .replace(/\\n/g, '\n')
-    .replace(/\\r/g, '\r')
-    .replace(/\\t/g, '\t')
-    .replace(/\\e/g, '\x1b')
-    .replace(/\\033/g, '\x1b');
+  const processedData = decodePtyInput(data);
 
   const result = writeToPtySession(sessionId, processedData);
   if (!result.success) {
