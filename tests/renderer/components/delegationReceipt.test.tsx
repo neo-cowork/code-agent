@@ -506,6 +506,24 @@ describe('delegation receipt', () => {
     if (expected) expect(view.getByText('做了 2 步')).toBeTruthy();
   });
 
+  it.each([
+    { language: 'zh' as const, claim: '做了 1 步', two: '做了 2 步' },
+    { language: 'en' as const, claim: 'Ran 1 step', two: 'Ran 2 steps' },
+  ])('a failed receipt does not count the declined command as a step that ran ($language)', ({ language, claim, two }) => {
+    mocks.language = language;
+    const declined = (toolSteps: number) => task({
+      status: 'failed',
+      failure: { message: 'The requested command was declined, so it was not run.' },
+      progress: { toolSteps, lastToolStep: { tool: 'Bash', callId: 'bash-1', notRun: true, at: 3 } },
+    });
+    mocks.tasks = [declined(1)];
+    const single = renderCall();
+    expect(single.getByTestId('delegation-receipt').textContent).not.toContain(claim);
+    single.unmount();
+    mocks.tasks = [declined(3)];
+    expect(renderCall().getByText(two)).toBeTruthy();
+  });
+
   it('shows the cumulative tool count on a failed receipt', () => {
     mocks.tasks = [task({
       status: 'failed',
