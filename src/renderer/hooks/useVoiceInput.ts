@@ -9,6 +9,7 @@ import type {
   AppSettings,
   SpeechInputSettings,
   SpeechMissingComponent,
+  SpeechMissingCredential,
   SpeechTranscribeResult,
   VoiceInputDeviceSettings,
 } from '@shared/contract';
@@ -23,7 +24,11 @@ import {
   VoiceAudioPipeline,
 } from '../services/voiceAudioPipeline';
 import { useI18n } from './useI18n';
-import { VOICE_INPUT_NETWORK_ERROR_CODE, type VoiceInputFailureCode } from '../utils/voiceInputError';
+import {
+  resolveHostSpeechErrorMessage,
+  VOICE_INPUT_NETWORK_ERROR_CODE,
+  type VoiceInputFailureCode,
+} from '../utils/voiceInputError';
 
 const logger = createLogger('VoiceInput');
 
@@ -178,6 +183,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
   const [error, setError] = useState<VoiceFailure | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [missingComponent, setMissingComponent] = useState<SpeechMissingComponent | null>(null);
+  const [missingCredential, setMissingCredential] = useState<SpeechMissingCredential | undefined>(undefined);
   const [isSupported, setIsSupported] = useState(true);
   const [settings, setSettings] = useState<SpeechInputSettings>(DEFAULT_SPEECH_INPUT_SETTINGS);
   const [lastResult, setLastResult] = useState<SpeechTranscribeResult | null>(null);
@@ -251,6 +257,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     setError(null);
     setErrorCode(null);
     setMissingComponent(null);
+    setMissingCredential(undefined);
     setLastResult(null);
     setStatus('idle');
   }, []);
@@ -364,7 +371,11 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     }
   }, [stopStreamCapture]);
 
-  const failStream = useCallback((message: VoiceFailure, code: string) => {
+  const failStream = useCallback((
+    message: VoiceFailure,
+    code: string,
+    credential?: SpeechMissingCredential,
+  ) => {
     streamFailureRef.current = true;
     closeStream();
     setPartialText('');
@@ -372,6 +383,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     setError(message);
     setErrorCode(code);
     setMissingComponent(null);
+    setMissingCredential(credential);
     setStatus('error');
   }, [closeStream]);
 
@@ -380,6 +392,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     setError(null);
     setErrorCode(null);
     setMissingComponent(null);
+    setMissingCredential(undefined);
     setLastResult(null);
 
     try {
@@ -412,6 +425,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
       }
       setErrorCode(result.code ?? 'TRANSCRIPTION_FAILED');
       setMissingComponent(result.missingComponent ?? null);
+      setMissingCredential(result.missingCredential);
       setError(result.error || localFailure('transcriptionFailed'));
       setStatus('error');
     } catch (err) {
@@ -515,6 +529,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
         sentenceId?: number;
         code?: string;
         message?: string;
+        missingCredential?: SpeechMissingCredential;
       };
       try {
         message = JSON.parse(event.data) as typeof message;
@@ -538,7 +553,15 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
           });
         }
       } else if (message.type === 'error') {
-        failStream(message.message || localFailure('streamRecognitionFailed'), message.code || 'SPEECH_NO_CHANNEL');
+        const credential: SpeechMissingCredential | undefined =
+          message.missingCredential === 'dashscope' || message.missingCredential === 'groq'
+            ? message.missingCredential
+            : undefined;
+        // Stream upstream errors without missingCredential are network/service failures, not missing credentials.
+        const code = message.code === 'SPEECH_NO_CHANNEL' && !credential && message.message
+          ? VOICE_INPUT_NETWORK_ERROR_CODE
+          : (message.code || 'SPEECH_NO_CHANNEL');
+        failStream(message.message || localFailure('streamRecognitionFailed'), code, credential);
       }
     };
 
@@ -578,6 +601,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
       setError(localFailure('disabled'));
       setErrorCode('DISABLED');
       setMissingComponent(null);
+      setMissingCredential(undefined);
       setStatus('error');
       return;
     }
@@ -588,6 +612,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
       setError(localFailure('unsupported'));
       setErrorCode('UNSUPPORTED');
       setMissingComponent(null);
+      setMissingCredential(undefined);
       setStatus('error');
       return;
     }
@@ -598,6 +623,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
       setError(null);
       setErrorCode(null);
       setMissingComponent(null);
+      setMissingCredential(undefined);
       setLastResult(null);
       setPartialText('');
 
@@ -808,6 +834,13 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     // transcribing 状态下不允许操作
   }, [status, start, stop]);
 
+  const activeMissingCredential = errorCode === 'SPEECH_NO_CHANNEL' ? missingCredential : undefined;
+  const resolvedError = error
+    ? typeof error === 'object'
+      ? t.voiceInputFailures[error.local]
+      : (resolveHostSpeechErrorMessage(errorCode, activeMissingCredential, settings.mode, t) ?? error)
+    : null;
+
   return {
     status,
     duration,
@@ -820,11 +853,11 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     canRetry: Boolean(pendingAudioRef.current) && status === 'error',
     toggle,
     clearError,
-    error: error && typeof error === 'object' ? t.voiceInputFailures[error.local] : error,
+    error: resolvedError,
     errorCode,
     localFailureCode: error && typeof error === 'object' ? error.local : undefined,
     missingComponent,
-    missingCredential: errorCode === 'SPEECH_NO_CHANNEL' ? lastResult?.missingCredential : undefined,
+    missingCredential: activeMissingCredential,
     lastResult,
     inputLevel,
     partialText,

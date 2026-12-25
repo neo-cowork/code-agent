@@ -23,6 +23,7 @@ export const LOCAL_SPEECH_CONFIG = {
 
 export type LocalSpeechErrorCode =
   | 'ABORTED'
+  | 'AUDIO_CONVERT_FAILED'
   | 'EMPTY_RESULT'
   | 'FS_ERROR'
   | 'INVALID_ARGS'
@@ -139,7 +140,7 @@ async function convertToWav(
         missingComponent: 'ffmpeg',
       });
     }
-    throw new LocalSpeechTranscriptionError('UNKNOWN', `音频转换失败: ${message}`, { cause: error });
+    throw new LocalSpeechTranscriptionError('AUDIO_CONVERT_FAILED', `音频转换失败: ${message}`, { cause: error });
   }
 }
 

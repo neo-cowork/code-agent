@@ -217,4 +217,93 @@ describe('VoiceInputButton', () => {
     expect(html).toContain('disabled=""');
     expect(html).toContain('cursor-not-allowed');
   });
+
+  it('stream mode without DashScope key renders localized card, config button, and title in zh and en', async () => {
+    const { useAppStore } = await import('../../../src/renderer/stores/appStore');
+    const cjk = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
+    try {
+      useAppStore.getState().setLanguage('en');
+      setHookState({
+        status: 'error',
+        settings: { ...DEFAULT_SPEECH_INPUT_SETTINGS, mode: 'stream' },
+        error: 'DashScope API key is not configured',
+        errorCode: 'SPEECH_NO_CHANNEL',
+        missingCredential: 'dashscope',
+      });
+      const enView = render(<VoiceInputButton voice={voiceState} />);
+      const enHtml = enView.container.innerHTML;
+      expect(enHtml).toContain('DashScope API key is not configured');
+      expect(enHtml).toContain('title="Error: DashScope API key is not configured"');
+      expect(enHtml).toContain('Set up voice to text');
+      expect(enHtml).not.toMatch(cjk);
+      enView.unmount();
+
+      useAppStore.getState().setLanguage('zh');
+      const zhView = render(<VoiceInputButton voice={voiceState} />);
+      const zhHtml = zhView.container.innerHTML;
+      expect(zhHtml).toContain('未配置 DashScope API Key');
+      expect(zhHtml).toContain('title="错误: 未配置 DashScope API Key"');
+      expect(zhHtml).toContain('去配置语音转文字');
+      zhView.unmount();
+    } finally {
+      useAppStore.getState().setLanguage('zh');
+    }
+  });
+
+  it.each([
+    ['EMPTY_RESULT', '未识别到语音内容', 'No speech was detected'],
+    ['HALLUCINATION', '未识别到有效语音，请重新说话', 'No clear speech was recognized. Please try speaking again.'],
+    ['DISABLED', '语音输入已关闭', 'Voice input is turned off'],
+    ['AUDIO_TOO_LARGE', '音频文件过大（最大 50MB）', 'Audio file is too large (max 50 MB)'],
+    ['AUDIO_TOO_SHORT', '录音时间太短，请说话后再松手', 'The recording was too short. Speak before releasing the button.'],
+    ['INVALID_ARGS', '未提供音频数据', 'Invalid or unsupported audio data'],
+    ['SEGMENT_FAILED', '长语音分段失败: exit 1', 'Could not split the long recording'],
+    ['FS_ERROR', '文件不存在: /tmp/a.wav', 'Audio file is unavailable'],
+    ['TIMEOUT', '转写超时（超过 300 秒）。', 'Speech transcription timed out. Please try again.'],
+    ['AUDIO_CONVERT_FAILED', '音频转换失败: exit 1', 'Could not convert the audio'],
+  ] as const)('host error %s localizes button title in English with zero CJK', async (errorCode, rawZh, expectedEnTitle) => {
+    const { useAppStore } = await import('../../../src/renderer/stores/appStore');
+    const cjk = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
+    try {
+      useAppStore.getState().setLanguage('en');
+      setHookState({
+        status: 'error',
+        error: rawZh,
+        errorCode,
+        canRetry: false,
+      });
+      const enView = render(<VoiceInputButton voice={voiceState} />);
+      const enHtml = enView.container.innerHTML;
+      expect(enHtml).toContain(`title="Error: ${expectedEnTitle}"`);
+      expect(enHtml).toContain('Voice to text failed — please retry');
+      expect(enHtml).toContain('Retry');
+      expect(enHtml).not.toMatch(cjk);
+      enView.unmount();
+    } finally {
+      useAppStore.getState().setLanguage('zh');
+    }
+  });
+
+  it('unknown raw platform error containing Chinese never leaks CJK into English card or title', async () => {
+    const { useAppStore } = await import('../../../src/renderer/stores/appStore');
+    const cjk = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
+    try {
+      useAppStore.getState().setLanguage('en');
+      setHookState({
+        status: 'error',
+        error: '上游返回未知中文报错',
+        errorCode: 'TRANSCRIPTION_FAILED',
+        canRetry: false,
+      });
+      const enView = render(<VoiceInputButton voice={voiceState} />);
+      const enHtml = enView.container.innerHTML;
+      expect(enHtml).toContain('Voice to text failed — please retry');
+      expect(enHtml).toContain('title="Error: Voice to text failed — please retry"');
+      expect(enHtml).toContain('Retry');
+      expect(enHtml).not.toMatch(cjk);
+      enView.unmount();
+    } finally {
+      useAppStore.getState().setLanguage('zh');
+    }
+  });
 });

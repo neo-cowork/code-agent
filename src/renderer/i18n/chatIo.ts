@@ -63,6 +63,18 @@ export const chatIoZh = {
     delete: "删除这一段，并处理好上下文衔接",
     document: "文档",
   },
+  hostSpeechErrors: {
+    missingDashscopeKey: "未配置 DashScope API Key",
+    emptyResult: "未识别到语音内容",
+    hallucination: "未识别到有效语音，请重新说话",
+    audioTooLarge: "音频文件过大（最大 50MB）",
+    invalidArgs: "未提供有效音频或格式不受支持",
+    segmentFailed: "长语音分段失败",
+    audioFileMissing: "音频文件不可用",
+    timeout: "语音转写超时，请重试",
+    audioConvertFailed: "音频转换失败",
+    aborted: "转写已取消",
+  },
 };
 
 export const chatIoEn: typeof chatIoZh = {
@@ -127,5 +139,17 @@ export const chatIoEn: typeof chatIoZh = {
     insertAfter: "Insert new content after this paragraph (suggest the content first)",
     delete: "Delete this paragraph and smooth the transition",
     document: "Document",
+  },
+  hostSpeechErrors: {
+    missingDashscopeKey: "DashScope API key is not configured",
+    emptyResult: "No speech was detected",
+    hallucination: "No clear speech was recognized. Please try speaking again.",
+    audioTooLarge: "Audio file is too large (max 50 MB)",
+    invalidArgs: "Invalid or unsupported audio data",
+    segmentFailed: "Could not split the long recording",
+    audioFileMissing: "Audio file is unavailable",
+    timeout: "Speech transcription timed out. Please try again.",
+    audioConvertFailed: "Could not convert the audio",
+    aborted: "Transcription was cancelled",
   },
 };

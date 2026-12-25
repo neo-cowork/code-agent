@@ -5,7 +5,7 @@
 // 录音→onstop→转写成功失败 / 太短 / retry / toggle / clearError / 设置事件更新。
 import { languages } from '../../../src/renderer/i18n';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
-import { classifyVoiceInputError, type VoiceInputFailureCode } from '../../../src/renderer/utils/voiceInputError';
+import { classifyVoiceInputError, resolveHostSpeechErrorMessage, type VoiceInputFailureCode } from '../../../src/renderer/utils/voiceInputError';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
 import type { SpeechTranscribeResult } from '../../../src/shared/contract/speech';
@@ -555,5 +555,110 @@ describe('voice guidance does not depend on the UI language', () => {
     expect(error).toBe('Could not access the microphone');
     expect(localFailureCode).toBe('microphoneUnavailable');
     expect(classifyVoiceInputError(errorCode, error, missingComponent, undefined, localFailureCode)).toBe('unknown');
+  });
+
+  const hostSpeechFailures = [
+    ['dashscope missing key (stream)', 'SPEECH_NO_CHANNEL', 'SPEECH_NO_CHANNEL', '未配置 DashScope API Key', null, 'dashscope', 'stream', 'config', '未配置 DashScope API Key', 'DashScope API key is not configured'],
+    ['groq missing key (cloud-only)', 'SPEECH_NO_CHANNEL', 'SPEECH_NO_CHANNEL', '语音转文字没有可用通道：本地识别不可用，云端识别未配置 Groq API Key。', null, 'groq', 'cloud-only', 'config', '说完再转写需要 Groq 密钥，你还没有填写。', 'Transcribe after speaking needs a Groq API key, and none is saved yet.'],
+    ['groq missing key (local-first)', 'SPEECH_NO_CHANNEL', 'SPEECH_NO_CHANNEL', '语音转文字没有可用通道：本地识别不可用，云端识别未配置 Groq API Key。', null, 'groq', 'local-first', 'config', '本机识别不可用，也还没有填写 Groq 密钥。', "Local transcription isn't available and no Groq API key is saved yet."],
+    ['empty speech result', 'EMPTY_RESULT', 'EMPTY_RESULT', '未识别到语音内容', null, undefined, 'local-first', 'unknown', '未识别到语音内容', 'No speech was detected'],
+    ['hallucination filtered', 'HALLUCINATION', 'HALLUCINATION', '未识别到有效语音，请重新说话', null, undefined, 'local-first', 'unknown', '未识别到有效语音，请重新说话', 'No clear speech was recognized. Please try speaking again.'],
+    ['speech disabled on host', 'DISABLED', 'DISABLED', '语音输入已关闭', null, undefined, 'local-first', 'unknown', '语音输入已关闭', 'Voice input is turned off'],
+    ['audio file too large', 'AUDIO_TOO_LARGE', 'AUDIO_TOO_LARGE', '音频文件过大（最大 50MB）', null, undefined, 'local-first', 'unknown', '音频文件过大（最大 50MB）', 'Audio file is too large (max 50 MB)'],
+    ['audio too short on host', 'AUDIO_TOO_SHORT', 'AUDIO_TOO_SHORT', '录音时间太短，请说话后再松手', null, undefined, 'local-first', 'unknown', '录音时间太短，请说话后再松手', 'The recording was too short. Speak before releasing the button.'],
+    ['invalid audio args', 'INVALID_ARGS', 'INVALID_ARGS', '未提供音频数据', null, undefined, 'local-first', 'unknown', '未提供有效音频或格式不受支持', 'Invalid or unsupported audio data'],
+    ['long audio segmentation failed', 'SEGMENT_FAILED', 'SEGMENT_FAILED', '长语音分段失败: exit 1', null, undefined, 'local-first', 'unknown', '长语音分段失败', 'Could not split the long recording'],
+    ['audio file missing', 'FS_ERROR', 'FS_ERROR', '文件不存在: /tmp/a.wav', null, undefined, 'local-only', 'unknown', '音频文件不可用', 'Audio file is unavailable'],
+    ['local transcription timeout', 'TIMEOUT', 'TIMEOUT', '转写超时（超过 300 秒）。', null, undefined, 'local-only', 'unknown', '语音转写超时，请重试', 'Speech transcription timed out. Please try again.'],
+    ['audio conversion failed', 'UNKNOWN', 'AUDIO_CONVERT_FAILED', '音频转换失败: exit 1', null, undefined, 'local-only', 'unknown', '音频转换失败', 'Could not convert the audio'],
+  ] as const;
+
+  it.each(hostSpeechFailures)(
+    'host failure %s keeps the pre-change kind and localizes text in zh and en',
+    (_label, oldCode, newCode, originalZh, missingComponent, missingCredential, mode, expectedKind, expectedZh, expectedEn) => {
+      // Pre-change classification on the legacy Chinese message:
+      expect(classifyVoiceInputError(oldCode, originalZh, missingComponent)).toBe(expectedKind);
+      // Localized text matches expectations and never leaks CJK in en:
+      const zhText = resolveHostSpeechErrorMessage(newCode, missingCredential, mode, languages.zh);
+      const enText = resolveHostSpeechErrorMessage(newCode, missingCredential, mode, languages.en);
+      expect(zhText).toBe(expectedZh);
+      expect(enText).toBe(expectedEn);
+      expect(enText).not.toMatch(/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/);
+      // Post-change classification in zh and en without relying on Chinese text:
+      expect(classifyVoiceInputError(newCode, zhText, missingComponent, missingCredential)).toBe(expectedKind);
+      expect(classifyVoiceInputError(newCode, enText, missingComponent, missingCredential)).toBe(expectedKind);
+    },
+  );
+
+  it('propagates missingCredential=dashscope from stream WebSocket errors in English and Chinese', async () => {
+    class ErrorWebSocket {
+      static OPEN = 1;
+      static CONNECTING = 0;
+      readyState = ErrorWebSocket.CONNECTING;
+      onopen: (() => void) | null = null;
+      onmessage: ((event: { data: string }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      close() {
+        this.readyState = 3;
+        this.onclose?.();
+      }
+      emitError(payload: object) {
+        this.onmessage?.({ data: JSON.stringify(payload) });
+      }
+    }
+    const sockets: ErrorWebSocket[] = [];
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ configured: true }) })));
+    vi.stubGlobal('WebSocket', class extends ErrorWebSocket {
+      constructor() {
+        super();
+        sockets.push(this);
+      }
+    });
+    ipc.invokeDomain.mockResolvedValue({ speech: { enabled: true, mode: 'stream' } });
+
+    useAppStore.setState({ language: 'en' });
+    const view = renderHook(() => useVoiceInput());
+    await waitFor(() => expect(view.result.current.settings.mode).toBe('stream'));
+    await act(async () => { await view.result.current.start(); });
+    act(() => {
+      sockets[0].emitError({
+        type: 'error',
+        code: 'SPEECH_NO_CHANNEL',
+        missingCredential: 'dashscope',
+        message: 'DashScope API key is not configured',
+      });
+    });
+
+    expect(view.result.current.errorCode).toBe('SPEECH_NO_CHANNEL');
+    expect(view.result.current.missingCredential).toBe('dashscope');
+    expect(view.result.current.error).toBe('DashScope API key is not configured');
+    expect(classifyVoiceInputError(
+      view.result.current.errorCode,
+      view.result.current.error,
+      view.result.current.missingComponent,
+      view.result.current.missingCredential,
+    )).toBe('config');
+
+    act(() => { useAppStore.setState({ language: 'zh' }); });
+    expect(view.result.current.error).toBe('未配置 DashScope API Key');
+  });
+
+  it('localizes known speechTranscriptionService Chinese errors in English UI', async () => {
+    useAppStore.setState({ language: 'en' });
+    ipc.transcribeSpeech.mockResolvedValueOnce({
+      success: false,
+      code: 'HALLUCINATION',
+      error: '未识别到有效语音，请重新说话',
+      hallucination: true,
+      recoverable: true,
+    });
+    const view = renderHook(() => useVoiceInput());
+    await waitFor(() => expect(view.result.current.isEnabled).toBe(true));
+    await recordAndStop(view);
+    expect(view.result.current.status).toBe('error');
+    expect(view.result.current.error).toBe('No clear speech was recognized. Please try speaking again.');
+    expect(view.result.current.error).not.toMatch(/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/);
+    expect(classifyVoiceInputError(view.result.current.errorCode, view.result.current.error, null)).toBe('unknown');
   });
 });

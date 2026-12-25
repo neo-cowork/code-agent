@@ -239,7 +239,7 @@ function makeFailure(
   const message = error instanceof Error ? error.message : String(error);
   return {
     success: false,
-    error: message || '转写失败',
+    error: message || '',
     code: fallbackCode,
     recoverable: true,
     audioPath,

@@ -16,7 +16,7 @@ import type { UseVoiceInputReturn } from '../../../../hooks/useVoiceInput';
 import { getAudioCaptureStatus, isNativeDesktopAvailable, openNativeDesktopSystemSettings } from '../../../../services/nativeDesktop';
 import { useI18n } from '../../../../hooks/useI18n';
 import { useAppStore } from '../../../../stores/appStore';
-import { classifyVoiceInputError } from '../../../../utils/voiceInputError';
+import { classifyVoiceInputError, containsCjk, resolveHostSpeechErrorMessage } from '../../../../utils/voiceInputError';
 import { desktopPrepareCanFixLocalTranscription } from '../../settings/sections/audioCaptureReadiness';
 
 export interface VoiceInputButtonProps {
@@ -99,7 +99,7 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
   voice,
   disabled = false,
 }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const v = t.voiceInputButton;
   const openSettingsTab = useAppStore((s) => s.openSettingsTab);
   const setShowDesktopPanel = useAppStore((s) => s.setShowDesktopPanel);
@@ -152,9 +152,10 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
             ? preparableCopy.manual
             : preparableCopy.lead;
   // 主文案只放本地化人话；裸英文技术串只留在 tooltip（title），不占主文案。
-  const configError = missingCredential === 'groq'
-    ? effectiveSettings.mode === 'cloud-only' ? v.missingGroqKey : v.localUnavailableMissingGroqKey
-    : error;
+  // 英文界面下绝不把未知原始报错里的中文放进错误卡或按钮 title。
+  const knownHostError = resolveHostSpeechErrorMessage(errorCode, missingCredential, effectiveSettings.mode, t);
+  const safeRawError = error && (language !== 'en' || !containsCjk(error)) ? error : null;
+  const configError = knownHostError ?? safeRawError ?? v.genericError;
   const displayError =
     errorKind === 'local-setup'
       ? localSetupError
@@ -209,7 +210,12 @@ export const VoiceInputButton: React.FC<VoiceInputButtonProps> = ({
   }
 
   const getTitle = () => {
-    if (error) return `${v.errorTitlePrefix}${browserMicBlocked || errorKind === 'local-setup' || missingCredential ? displayError : error}`;
+    if (error) {
+      const detail = browserMicBlocked || errorKind === 'local-setup'
+        ? displayError
+        : knownHostError ?? safeRawError ?? displayError;
+      return `${v.errorTitlePrefix}${detail}`;
+    }
     if (isTranscribing) return v.transcribingTitle;
     if (isRecording && silenceWarning) return v.silenceWarningTitle;
     if (isRecording) return `${v.recordingTitlePrefix}${formatDuration(duration)}${v.recordingTitleSuffix}`;

@@ -57,13 +57,16 @@ export function registerSpeechHandlers(ipcMain: IpcMain): HostCapabilityCleanup 
           source: request.source || 'composer',
         });
       } catch (error) {
-        const { summary } = summarizeUserFacingError(error, { surface: 'renderer_toast' });
+        const { summary } = summarizeUserFacingError(error, {
+          surface: 'renderer_toast',
+          fallback: 'Transcription failed',
+        });
         logger.error('Speech transcription handler failed', {
           error: error instanceof Error ? error.message : String(error),
         });
         return {
           success: false,
-          error: summary || (error instanceof Error ? error.message : '转写失败'),
+          error: summary || '',
           code: 'TRANSCRIPTION_FAILED',
           recoverable: true,
         };
