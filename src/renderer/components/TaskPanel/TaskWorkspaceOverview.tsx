@@ -260,9 +260,13 @@ export function buildOverviewContextRows(args: {
     const toolName = invoked ? tool.id.slice('tool:'.length) : tool.label;
     const server = kind === 'mcp' && !MCP_META_TOOL_NAMES.has(toolName) ? parseMcpToolName(toolName)?.server : undefined;
     const labels = fallbacks.humanToolLabels;
+    // An invoked MCP call without a service name (a meta tool such as mcp_add_server,
+    // or a name that does not parse) stays on the shared vocabulary, never the tool ID.
     const rawLabel = server
       ? catalogConnectorDisplayName(server, labels.language, mcpServerDisplayName(server, labels.tools.computerUse))
-      : kind === 'connector' ? getHumanToolLabel({ toolName: tool.label, labels }) : tool.label;
+      : invoked && kind === 'mcp'
+        ? getHumanToolLabel({ toolName, labels })
+        : kind === 'connector' ? getHumanToolLabel({ toolName: tool.label, labels }) : tool.label;
     const label = humanContextLabel(rawLabel, fallbacks.unknownCapability);
     const key = `${kind}:${label}`;
     if (rows.has(key)) continue;

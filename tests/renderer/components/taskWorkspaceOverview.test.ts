@@ -1,4 +1,5 @@
 import { zh } from '../../../src/renderer/i18n/zh';
+import { en } from '../../../src/renderer/i18n/en';
 import { describe, expect, it } from 'vitest';
 import {
   buildOverviewContextRows,
@@ -110,6 +111,22 @@ describe('buildOverviewContextRows', () => {
     });
     // MCP 行走 getHumanToolLabel → server 展示名（FB-2291：不再回原文/裸 slug）
     expect(rows.find((row) => row.kind === 'mcp')).toMatchObject({ label: 'Filesystem' });
+  });
+
+  it.each([
+    ['zh', ['使用外部工具', '外部工具', '添加外部服务']],
+    ['en', ['Use an external tool', 'External tool', 'Add an external service']],
+  ] as const)('keeps an invoked MCP row without a service name on the shared vocabulary (%s)', (language, expected) => {
+    const copy = language === 'zh' ? zh : en;
+    const tool = (id: string): ToolCapabilityView => ({ id: `tool:${id}`, label: id, source: 'mcp', callable: true, activatedForTurn: true });
+    const rows = buildOverviewContextRows({
+      tools: [tool('mcp_add_server'), tool('mcp_client'), tool('MCPUnified')],
+      memoryActivities: [],
+      contextItems: [],
+      fallbacks: { denied: copy.outcomeWords['failed-approval-denied'].timeline.label, unnamedOutput: 'x', unknownCapability: 'x', humanToolLabels: copy.receiptPresentation.humanToolLabels },
+    });
+    // Rows are projected newest first: MCPUnified, mcp_client, mcp_add_server.
+    expect(rows.filter((row) => row.kind === 'mcp').map((row) => row.label)).toEqual(expected);
   });
 
   it('surfaces blocked context without turning it into an approval card', () => {
