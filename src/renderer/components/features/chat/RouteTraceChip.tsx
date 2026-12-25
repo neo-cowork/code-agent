@@ -1,22 +1,17 @@
 import React, { useState } from 'react';
 import { AlertTriangle, ChevronDown, ChevronRight, GitBranch } from 'lucide-react';
 import type {
-  BillingMode,
-  ModelCapabilityNeed,
-  ModelCostPolicy,
   ModelDecisionEventData,
   ModelDecisionReason,
   ModelExternalEngineSnapshot,
-  ModelProviderHealthStatus,
-  ModelSpeedPolicy,
-  ModelTaskClass,
-  ModelToolPolicy,
 } from '@shared/contract';
 import { resolveModelDecisionReason } from '@shared/contract/modelDecision';
 import { Button } from '../../primitives/Button';
 import { useI18n } from '../../../hooks/useI18n';
 import type { Language, Translations } from '../../../i18n';
+import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { resolveProviderIdLabel, resolveProviderLabel, type ProviderDisplayNames } from '../../../i18n/providerDisplay';
+import { routeTraceChipEn, routeTraceChipZh, type RouteTraceChipCopy } from '../../../i18n/routeTraceChip';
 import { useAppStore } from '../../../stores/appStore';
 import { mcpServerDisplayName } from '../../../utils/mcpServerLabel';
 import { routeTraceDiagnosticsEn, routeTraceDiagnosticsZh } from '../../../i18n/routeTraceDiagnostics';
@@ -39,133 +34,6 @@ export function shouldRenderModelDecisionChip(decision: ModelDecisionEventData):
   // 没有任何变化时：默认模型 / 用户直连都属于噪音，不显示。
   return decision.reason !== 'default-model' && decision.reason !== 'user-selected';
 }
-
-const TASK_LABELS: Record<ModelTaskClass, string> = {
-  simple: '简单快答',
-  coding: '代码任务',
-  vision: '视觉任务',
-  search: '检索任务',
-  artifact: '产物生成',
-  'long-context': '长上下文',
-  'multi-tool': '多工具',
-  unknown: '未识别',
-};
-
-const COST_LABELS: Record<ModelCostPolicy, string> = {
-  'save-cost': '按量省成本',
-  'plan-no-savings': '套餐内不切换',
-  'unknown-conservative': '计费未知保守',
-  'user-locked': '用户锁定',
-  neutral: '常规',
-};
-
-const BILLING_LABELS: Record<BillingMode, string> = {
-  free: '免费额度',
-  plan: '套餐/订阅',
-  payg: '按量付费',
-  unknown: '未知计费',
-};
-
-const SPEED_LABELS: Record<ModelSpeedPolicy, string> = {
-  'fast-path': '快模型优先',
-  normal: '常规',
-  'provider-degraded': '服务商状态异常',
-  'fallback-recovery': '回退后恢复',
-};
-
-const TOOL_LABELS: Record<ModelToolPolicy, string> = {
-  'runtime-checked': '执行前复核',
-  'disabled-by-model': '模型不支持',
-  unknown: '未知',
-};
-
-const CAPABILITY_LABELS: Record<ModelCapabilityNeed, string> = {
-  vision: '视觉',
-  code: '代码',
-  search: '检索',
-  artifact: '产物',
-  'long-context': '长上下文',
-  'tool-use': '工具',
-};
-
-const HEALTH_LABELS: Record<ModelProviderHealthStatus, string> = {
-  healthy: '健康',
-  degraded: '不稳定',
-  unavailable: '不可用',
-  recovering: '恢复中',
-  unknown: '暂无样本',
-};
-
-const ENGINE_KIND_LABELS: Record<ModelExternalEngineSnapshot['kind'], string> = {
-  codex_cli: 'Codex CLI',
-  claude_code: 'Claude Code',
-  mimo_code: 'MiMo Code',
-  kimi_code: 'Kimi Code',
-  codebuddy_code: 'WorkBuddy',
-  grok_cli: 'Grok Build',
-  dsh_cli: 'DeepSeek Harness',
-  kimi_code_acp: 'Kimi Code (ACP)',
-};
-
-const ENGINE_INSTALL_LABELS: Record<ModelExternalEngineSnapshot['installState'], string> = {
-  builtin: '内置',
-  installed: '已安装',
-  missing: '缺失',
-};
-
-const ENGINE_RUNTIME_LABELS: Record<ModelExternalEngineSnapshot['runtimeState'], string> = {
-  ready: '可用',
-  not_configured: '需配置',
-  blocked: '阻断',
-  error: '异常',
-  unknown: '未知',
-};
-
-const ENGINE_CLI_LABELS: Record<NonNullable<ModelExternalEngineSnapshot['reliability']>['cliStatus'], string> = {
-  available: 'CLI 可用',
-  missing: 'CLI 缺失',
-  error: 'CLI 异常',
-  not_checked: 'CLI 未检测',
-};
-
-const ENGINE_AUTH_LABELS: Record<NonNullable<ModelExternalEngineSnapshot['reliability']>['authState'], string> = {
-  authenticated: '已登录',
-  needs_login: '需登录',
-  not_checked: '登录未检测',
-  unknown: '登录未知',
-};
-
-const ENGINE_QUOTA_LABELS: Record<NonNullable<ModelExternalEngineSnapshot['reliability']>['quotaState'], string> = {
-  available: 'quota 可用',
-  limited: 'quota 受限',
-  exhausted: 'quota 耗尽',
-  not_checked: 'quota 未检测',
-  unknown: 'quota 未知',
-};
-
-const ENGINE_STREAM_LABELS: Record<NonNullable<ModelExternalEngineSnapshot['reliability']>['streamingMode'], string> = {
-  stream_json: 'stream-json',
-  json: 'json',
-  text: 'text',
-  none: '无流式',
-  unknown: '流式未知',
-};
-
-const ENGINE_TOOL_LABELS: Record<NonNullable<ModelExternalEngineSnapshot['reliability']>['toolSupport'], string> = {
-  none: '无工具',
-  read_only_cli_tools: '只读 CLI 工具',
-  workspace_tools: '工作区工具',
-  mcp_bridge: '外部工具桥接',
-  unknown: '工具未知',
-};
-
-const ENGINE_TRANSCRIPT_LABELS: Record<NonNullable<ModelExternalEngineSnapshot['reliability']>['transcriptMode'], string> = {
-  clean_stream_json: '干净 stream-json transcript',
-  raw_terminal: '原始终端 transcript',
-  final_text: '仅最终回答 transcript',
-  session_import: '历史导入 transcript',
-  unknown: 'transcript 未知',
-};
 
 function getToneClass(reason: ModelDecisionReason): string {
   // 收敛为两档：正常路由一律中性灰，仅降级/兜底用单一警示色，
@@ -278,6 +146,7 @@ function formatFallbackSummary(
 function formatNonFallbackSummary(
   decision: ModelDecisionEventData,
   copy: RouteTraceCopy,
+  chipCopy: RouteTraceChipCopy,
   requested: string,
   resolved: string,
   changed: boolean,
@@ -285,7 +154,7 @@ function formatNonFallbackSummary(
   const summaries = copy.summaries;
   if (decision.externalEngine) {
     const engine = decision.externalEngine.label
-      || ENGINE_KIND_LABELS[decision.externalEngine.kind]
+      || chipCopy.engineKindLabels[decision.externalEngine.kind]
       || decision.externalEngine.kind;
     const model = decision.externalEngine.model || decision.resolvedModel;
     if (decision.externalEngine.failure) {
@@ -335,6 +204,7 @@ function formatNonFallbackSummary(
 function resolveRouteSummary(
   decision: ModelDecisionEventData,
   copy: RouteTraceCopy,
+  chipCopy: RouteTraceChipCopy,
   language: Language,
   providerNames: ProviderDisplayNames,
   requested: string,
@@ -345,84 +215,102 @@ function resolveRouteSummary(
     return formatFallbackSummary(decision, copy, language, providerNames, changed)
       ?? (changed ? `${requested} -> ${resolved}` : resolved);
   }
-  return formatNonFallbackSummary(decision, copy, requested, resolved, changed);
+  return formatNonFallbackSummary(decision, copy, chipCopy, requested, resolved, changed);
 }
 
-function formatComplexityScore(score?: number): string | null {
+function formatComplexityScore(score: number | undefined, chipCopy: RouteTraceChipCopy): string | null {
   if (score === undefined) return null;
-  return `${score.toFixed(2)} · 规则估计，用于本轮路由解释，不代表模型质量评分`;
+  return interpolate(chipCopy.complexityScore, { score: score.toFixed(2) });
 }
 
-function formatSampleAge(sampledAt: number, now = Date.now()): string {
+function formatSampleAge(sampledAt: number, chipCopy: RouteTraceChipCopy, now = Date.now()): string {
   const ageMs = Math.max(0, now - sampledAt);
-  if (ageMs < 60_000) return '刚刚采样';
-  if (ageMs < 60 * 60_000) return `采样 ${Math.floor(ageMs / 60_000)} 分钟前`;
-  if (ageMs < 24 * 60 * 60_000) return `采样 ${Math.floor(ageMs / (60 * 60_000))} 小时前`;
-  return `采样 ${Math.floor(ageMs / (24 * 60 * 60_000))} 天前`;
+  if (ageMs < 60_000) return chipCopy.sampleAge.justNow;
+  if (ageMs < 60 * 60_000) return interpolatePlural(chipCopy.sampleAge.minutes, Math.floor(ageMs / 60_000));
+  if (ageMs < 24 * 60 * 60_000) return interpolatePlural(chipCopy.sampleAge.hours, Math.floor(ageMs / (60 * 60_000)));
+  return interpolatePlural(chipCopy.sampleAge.days, Math.floor(ageMs / (24 * 60 * 60_000)));
 }
 
-function formatFailureAge(occurredAt?: number, now = Date.now()): string | null {
+function formatFailureAge(occurredAt: number | undefined, chipCopy: RouteTraceChipCopy, now = Date.now()): string | null {
   if (typeof occurredAt !== 'number' || !Number.isFinite(occurredAt)) return null;
   const ageMs = Math.max(0, now - occurredAt);
-  if (ageMs < 60_000) return '刚刚失败';
-  if (ageMs < 60 * 60_000) return `${Math.floor(ageMs / 60_000)} 分钟前失败`;
-  if (ageMs < 24 * 60 * 60_000) return `${Math.floor(ageMs / (60 * 60_000))} 小时前失败`;
-  return `${Math.floor(ageMs / (24 * 60 * 60_000))} 天前失败`;
+  if (ageMs < 60_000) return chipCopy.failureAge.justNow;
+  if (ageMs < 60 * 60_000) return interpolatePlural(chipCopy.failureAge.minutes, Math.floor(ageMs / 60_000));
+  if (ageMs < 24 * 60 * 60_000) return interpolatePlural(chipCopy.failureAge.hours, Math.floor(ageMs / (60 * 60_000)));
+  return interpolatePlural(chipCopy.failureAge.days, Math.floor(ageMs / (24 * 60 * 60_000)));
 }
 
-function formatProviderHealth(decision: ModelDecisionEventData, language: Language, providerNames: ProviderDisplayNames): string | null {
+function formatProviderHealth(
+  decision: ModelDecisionEventData,
+  language: Language,
+  providerNames: ProviderDisplayNames,
+  chipCopy: RouteTraceChipCopy,
+): string | null {
   const snapshot = decision.providerHealthSnapshot;
   if (!snapshot) return null;
   const provider = formatRouteProvider(snapshot.provider, decision.providerIdentity, language, providerNames);
+  const windowStatus = interpolate(chipCopy.providerHealth.recentWindow, {
+    status: chipCopy.healthLabels[snapshot.status],
+  });
   if (snapshot.status === 'unknown') {
-    return `${provider} · 最近窗口 ${HEALTH_LABELS.unknown} · ${formatSampleAge(snapshot.sampledAt)} · 非实时 SLA`;
+    return `${provider} · ${windowStatus} · ${formatSampleAge(snapshot.sampledAt, chipCopy)} · ${chipCopy.providerHealth.nonRealtimeSla}`;
   }
   const parts = [
-    `${provider} · 最近窗口 ${HEALTH_LABELS[snapshot.status]}`,
-    formatSampleAge(snapshot.sampledAt),
+    `${provider} · ${windowStatus}`,
+    formatSampleAge(snapshot.sampledAt, chipCopy),
     snapshot.latencyP50 !== undefined ? `p50 ${snapshot.latencyP50}ms` : null,
     snapshot.latencyP95 !== undefined ? `p95 ${snapshot.latencyP95}ms` : null,
     snapshot.errorRate !== undefined ? `err ${(snapshot.errorRate * 100).toFixed(0)}%` : null,
-    '非实时 SLA',
+    chipCopy.providerHealth.nonRealtimeSla,
   ].filter(Boolean);
   return parts.join(' · ');
 }
 
-function formatProviderIdentity(decision: ModelDecisionEventData, language: Language): string | null {
+function formatProviderIdentity(
+  decision: ModelDecisionEventData,
+  language: Language,
+  chipCopy: RouteTraceChipCopy,
+): string | null {
   const identity = decision.providerIdentity;
   if (!identity) return null;
   const parts = [
     identity.sourceLabel
-      ? `来源 ${resolveProviderLabel(identity.provider, identity.sourceLabel, language)}`
+      ? interpolate(chipCopy.providerIdentity.source, {
+          value: resolveProviderLabel(identity.provider, identity.sourceLabel, language),
+        })
       : identity.displayName
-        ? `名称 ${identity.displayName}`
+        ? interpolate(chipCopy.providerIdentity.name, { value: identity.displayName })
         : null,
     identity.transportLabel
-      ? `协议 ${identity.transportLabel}`
+      ? interpolate(chipCopy.providerIdentity.protocol, { value: identity.transportLabel })
       : identity.protocol
-        ? `协议 ${identity.protocol}`
+        ? interpolate(chipCopy.providerIdentity.protocol, { value: identity.protocol })
         : null,
-    identity.endpoint ? `地址 ${identity.endpoint}` : null,
+    identity.endpoint ? interpolate(chipCopy.providerIdentity.endpoint, { value: identity.endpoint }) : null,
   ].filter(Boolean);
   return parts.length > 0 ? parts.join(' · ') : null;
 }
 
-function formatVisibleTools(decision: ModelDecisionEventData): string | null {
+function formatVisibleTools(decision: ModelDecisionEventData, chipCopy: RouteTraceChipCopy): string | null {
   const strategy = decision.toolStrategy;
   if (!strategy) return null;
   const preview = strategy.toolNamesPreview?.length ? ` · ${strategy.toolNamesPreview.join(', ')}` : '';
-  return `${strategy.visibleToolCount} 个可见工具${preview}`;
+  return `${interpolatePlural(chipCopy.visibleTools, strategy.visibleToolCount)}${preview}`;
 }
 
-function formatMcpTools(decision: ModelDecisionEventData, computerUseLabel: string): string | null {
+function formatMcpTools(
+  decision: ModelDecisionEventData,
+  computerUseLabel: string,
+  chipCopy: RouteTraceChipCopy,
+): string | null {
   const strategy = decision.toolStrategy;
   if (!strategy) return null;
-  if (strategy.mcpToolCount <= 0) return '未使用外部工具';
+  if (strategy.mcpToolCount <= 0) return chipCopy.mcpNone;
   // server id 不上屏：cua-driver → 「电脑操作」，其余走友好名（FB-2291）
   const servers = strategy.mcpServerIds?.length
     ? ` · ${strategy.mcpServerIds.map((id) => mcpServerDisplayName(id, computerUseLabel)).join(', ')}`
     : '';
-  return `${strategy.mcpToolCount} 个外部工具${servers}`;
+  return `${interpolatePlural(chipCopy.mcpTools, strategy.mcpToolCount)}${servers}`;
 }
 
 function ToolDiagnostics({ decision, copy }: {
@@ -472,56 +360,68 @@ function ToolDiagnostics({ decision, copy }: {
   );
 }
 
-function formatToolPolicyDetail(decision: ModelDecisionEventData): string | null {
+function formatToolPolicyDetail(decision: ModelDecisionEventData, chipCopy: RouteTraceChipCopy): string | null {
   if (decision.toolPolicy === 'disabled-by-model') {
-    return '当前执行模型不支持工具调用；本轮按纯文本执行，外部工具和程序化工具不会启用。';
+    return chipCopy.toolPolicyDisabled;
   }
   if (decision.toolPolicy === 'unknown') {
-    return '工具能力未知；以运行时实际下发工具为准。';
+    return chipCopy.toolPolicyUnknown;
   }
   return null;
 }
 
-function formatExternalEngineRuntime(engine?: ModelExternalEngineSnapshot): string | null {
+function formatExternalEngineRuntime(
+  engine: ModelExternalEngineSnapshot | undefined,
+  chipCopy: RouteTraceChipCopy,
+): string | null {
   if (!engine) return null;
   return [
-    ENGINE_KIND_LABELS[engine.kind] ?? engine.kind,
-    ENGINE_INSTALL_LABELS[engine.installState],
-    ENGINE_RUNTIME_LABELS[engine.runtimeState],
-    engine.executable ? '可执行' : '不可执行',
+    chipCopy.engineKindLabels[engine.kind] ?? engine.kind,
+    chipCopy.engineInstallLabels[engine.installState],
+    chipCopy.engineRuntimeLabels[engine.runtimeState],
+    engine.executable ? chipCopy.executable : chipCopy.notExecutable,
   ].filter(Boolean).join(' · ');
 }
 
-function formatExternalEngineReliability(engine?: ModelExternalEngineSnapshot): string | null {
+function formatExternalEngineReliability(
+  engine: ModelExternalEngineSnapshot | undefined,
+  chipCopy: RouteTraceChipCopy,
+): string | null {
   const reliability = engine?.reliability;
   if (!reliability) return null;
   return [
-    ENGINE_CLI_LABELS[reliability.cliStatus],
-    ENGINE_AUTH_LABELS[reliability.authState],
-    ENGINE_QUOTA_LABELS[reliability.quotaState],
-    ENGINE_STREAM_LABELS[reliability.streamingMode],
-    reliability.partialMessages ? '分段输出' : null,
-    ENGINE_TOOL_LABELS[reliability.toolSupport],
-    reliability.mcpBridge ? '外部工具桥接' : null,
+    chipCopy.engineCliLabels[reliability.cliStatus],
+    chipCopy.engineAuthLabels[reliability.authState],
+    chipCopy.engineQuotaLabels[reliability.quotaState],
+    chipCopy.engineStreamLabels[reliability.streamingMode],
+    reliability.partialMessages ? chipCopy.partialMessages : null,
+    chipCopy.engineToolLabels[reliability.toolSupport],
+    reliability.mcpBridge ? chipCopy.mcpBridge : null,
   ].filter(Boolean).join(' · ');
 }
 
-function formatExternalEngineTranscript(engine?: ModelExternalEngineSnapshot): string | null {
+function formatExternalEngineTranscript(
+  engine: ModelExternalEngineSnapshot | undefined,
+  chipCopy: RouteTraceChipCopy,
+): string | null {
   const reliability = engine?.reliability;
   if (!reliability) return null;
-  return ENGINE_TRANSCRIPT_LABELS[reliability.transcriptMode];
+  return chipCopy.engineTranscriptLabels[reliability.transcriptMode];
 }
 
-function formatExternalEngineFailure(engine?: ModelExternalEngineSnapshot): string | null {
+function formatExternalEngineFailure(
+  engine: ModelExternalEngineSnapshot | undefined,
+  chipCopy: RouteTraceChipCopy,
+): string | null {
   const failure = engine?.failure;
   if (!failure) return null;
   return [
     failure.category,
     failure.reason,
-    formatFailureAge(failure.occurredAt),
+    formatFailureAge(failure.occurredAt, chipCopy),
     failure.statusCode !== undefined ? `HTTP ${failure.statusCode}` : null,
     failure.exitCode !== undefined && failure.exitCode !== null ? `exit ${failure.exitCode}` : null,
-    failure.retryable ? '可重试' : '需处理',
+    failure.retryable ? chipCopy.retryable : chipCopy.needsAttention,
   ].filter(Boolean).join(' · ');
 }
 
@@ -543,6 +443,7 @@ export const RouteTraceChip: React.FC<{
   const { t, language } = useI18n();
   const providerNames = useAppStore((state) => state.providerDisplayNames);
   const routeCopy = t.rendererHumanPipe.routeTrace;
+  const chipCopy = language === 'en' ? routeTraceChipEn : routeTraceChipZh;
   const diagnosticCopy = language === 'en' ? routeTraceDiagnosticsEn : routeTraceDiagnosticsZh;
   const [expanded, setExpanded] = useState(defaultExpanded);
   const [diagnosticsExpanded, setDiagnosticsExpanded] = useState(defaultDiagnosticsExpanded);
@@ -554,18 +455,23 @@ export const RouteTraceChip: React.FC<{
     || decision.requestedModel !== decision.resolvedModel;
   const reason = resolveModelDecisionReason(decision);
   const label = routeCopy.reasons[reason];
-  const summary = resolveRouteSummary(decision, routeCopy, language, providerNames, requested, resolved, changed);
-  const capabilityLabels = decision.capabilityNeeds?.map((need) => CAPABILITY_LABELS[need]).join(' / ');
-  const complexityScore = formatComplexityScore(decision.complexityScore);
-  const providerHealth = formatProviderHealth(decision, language, providerNames);
-  const providerIdentity = formatProviderIdentity(decision, language);
-  const visibleTools = formatVisibleTools(decision);
-  const mcpTools = formatMcpTools(decision, t.receiptPresentation.humanToolLabels.tools.computerUse);
-  const toolPolicyDetail = formatToolPolicyDetail(decision);
-  const externalEngineRuntime = formatExternalEngineRuntime(decision.externalEngine);
-  const externalEngineReliability = formatExternalEngineReliability(decision.externalEngine);
-  const externalEngineTranscript = formatExternalEngineTranscript(decision.externalEngine);
-  const externalEngineFailure = formatExternalEngineFailure(decision.externalEngine);
+  const summary = resolveRouteSummary(decision, routeCopy, chipCopy, language, providerNames, requested, resolved, changed);
+  const capabilityLabels = decision.capabilityNeeds?.map((need) => chipCopy.capabilityLabels[need]).join(' / ');
+  const complexityScore = formatComplexityScore(decision.complexityScore, chipCopy);
+  const providerHealth = formatProviderHealth(decision, language, providerNames, chipCopy);
+  const providerIdentity = formatProviderIdentity(decision, language, chipCopy);
+  const visibleTools = formatVisibleTools(decision, chipCopy);
+  const mcpTools = formatMcpTools(decision, t.receiptPresentation.humanToolLabels.tools.computerUse, chipCopy);
+  const toolPolicyDetail = formatToolPolicyDetail(decision, chipCopy);
+  const externalEngineRuntime = formatExternalEngineRuntime(decision.externalEngine, chipCopy);
+  const externalEngineReliability = formatExternalEngineReliability(decision.externalEngine, chipCopy);
+  const externalEngineTranscript = formatExternalEngineTranscript(decision.externalEngine, chipCopy);
+  const externalEngineFailure = formatExternalEngineFailure(decision.externalEngine, chipCopy);
+  const failureSuggestion = decision.externalEngine?.failure?.suggestion
+    ? (language === 'en'
+      ? chipCopy.failureSuggestions[decision.externalEngine.failure.category]
+      : decision.externalEngine.failure.suggestion)
+    : null;
 
   return (
     <div className="max-w-full min-w-0">
@@ -594,8 +500,8 @@ export const RouteTraceChip: React.FC<{
           data-testid="route-trace-details"
         >
           <div className="mb-1 text-zinc-200">{summary}</div>
-          {decision.externalEngine?.failure?.suggestion && (
-            <div className="mb-1 text-zinc-300" data-testid="route-trace-suggestion">{decision.externalEngine.failure.suggestion}</div>
+          {failureSuggestion && (
+            <div className="mb-1 text-zinc-300" data-testid="route-trace-suggestion">{failureSuggestion}</div>
           )}
           <Button
             type="button"
@@ -613,26 +519,26 @@ export const RouteTraceChip: React.FC<{
           {diagnosticsExpanded && (
             <div className="mt-1" data-testid="route-trace-diagnostics">
               <div className="grid gap-1 sm:grid-cols-2">
-                <DetailRow label="请求" value={<span className="font-mono text-[10px]">{requested}</span>} />
-                <DetailRow label="实际" value={<span className="font-mono text-[10px]">{resolved}</span>} />
-                {providerIdentity && <DetailRow label="Provider" value={providerIdentity} />}
-                {decision.taskClass && <DetailRow label="任务" value={TASK_LABELS[decision.taskClass]} />}
-                {complexityScore && <DetailRow label="复杂度" value={complexityScore} />}
-                <DetailRow label="计费" value={BILLING_LABELS[decision.billingMode]} />
-                {decision.costPolicy && <DetailRow label="成本" value={COST_LABELS[decision.costPolicy]} />}
-                {decision.speedPolicy && <DetailRow label="速度" value={SPEED_LABELS[decision.speedPolicy]} />}
-                {decision.toolPolicy && <DetailRow label="工具" value={TOOL_LABELS[decision.toolPolicy]} />}
-                {toolPolicyDetail && <DetailRow label="工具策略" value={toolPolicyDetail} />}
-                {visibleTools && <DetailRow label="工具数" value={<span className="font-mono text-[10px]">{visibleTools}</span>} />}
-                {mcpTools && <DetailRow label="MCP" value={<span className="font-mono text-[10px]">{mcpTools}</span>} />}
+                <DetailRow label={chipCopy.rows.requested} value={<span className="font-mono text-[10px]">{requested}</span>} />
+                <DetailRow label={chipCopy.rows.resolved} value={<span className="font-mono text-[10px]">{resolved}</span>} />
+                {providerIdentity && <DetailRow label={chipCopy.rows.provider} value={providerIdentity} />}
+                {decision.taskClass && <DetailRow label={chipCopy.rows.task} value={chipCopy.taskLabels[decision.taskClass]} />}
+                {complexityScore && <DetailRow label={chipCopy.rows.complexity} value={complexityScore} />}
+                <DetailRow label={chipCopy.rows.billing} value={chipCopy.billingLabels[decision.billingMode]} />
+                {decision.costPolicy && <DetailRow label={chipCopy.rows.cost} value={chipCopy.costLabels[decision.costPolicy]} />}
+                {decision.speedPolicy && <DetailRow label={chipCopy.rows.speed} value={chipCopy.speedLabels[decision.speedPolicy]} />}
+                {decision.toolPolicy && <DetailRow label={chipCopy.rows.tool} value={chipCopy.toolLabels[decision.toolPolicy]} />}
+                {toolPolicyDetail && <DetailRow label={chipCopy.rows.toolPolicy} value={toolPolicyDetail} />}
+                {visibleTools && <DetailRow label={chipCopy.rows.visibleTools} value={<span className="font-mono text-[10px]">{visibleTools}</span>} />}
+                {mcpTools && <DetailRow label={chipCopy.rows.mcp} value={<span className="font-mono text-[10px]">{mcpTools}</span>} />}
                 <ToolDiagnostics decision={decision} copy={diagnosticCopy} />
-                {capabilityLabels && <DetailRow label="能力" value={capabilityLabels} />}
-                {providerHealth && <DetailRow label="状态" value={providerHealth} />}
-                {externalEngineRuntime && <DetailRow label="引擎" value={externalEngineRuntime} />}
-                {externalEngineReliability && <DetailRow label="链路" value={externalEngineReliability} />}
-                {externalEngineTranscript && <DetailRow label="转写" value={externalEngineTranscript} />}
-                {externalEngineFailure && <DetailRow label="失败" value={externalEngineFailure} />}
-                {decision.externalEngine?.version && <DetailRow label="版本" value={decision.externalEngine.version} />}
+                {capabilityLabels && <DetailRow label={chipCopy.rows.capability} value={capabilityLabels} />}
+                {providerHealth && <DetailRow label={chipCopy.rows.health} value={providerHealth} />}
+                {externalEngineRuntime && <DetailRow label={chipCopy.rows.engine} value={externalEngineRuntime} />}
+                {externalEngineReliability && <DetailRow label={chipCopy.rows.reliability} value={externalEngineReliability} />}
+                {externalEngineTranscript && <DetailRow label={chipCopy.rows.transcript} value={externalEngineTranscript} />}
+                {externalEngineFailure && <DetailRow label={chipCopy.rows.failure} value={externalEngineFailure} />}
+                {decision.externalEngine?.version && <DetailRow label={chipCopy.rows.version} value={decision.externalEngine.version} />}
               </div>
             </div>
           )}
