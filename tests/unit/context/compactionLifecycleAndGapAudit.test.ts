@@ -42,7 +42,6 @@ vi.mock('../../../src/host/services/infra/logger', () => ({
 import {
   CompactionLifecycleTracker,
   classifyCompactionOutcome,
-  isCompactionAbortError,
   shouldTripCompactionFailureBreaker,
   withPairedCompactionLifecycle,
 } from '../../../src/host/context/compactionLifecycle';
@@ -68,11 +67,11 @@ describe('compactionLifecycle (PM-469/PM-470)', () => {
     const controller = new AbortController();
     controller.abort();
 
-    expect(isCompactionAbortError(abortErr)).toBe(true);
-    expect(isCompactionAbortError(nodeAbort)).toBe(true);
-    expect(isCompactionAbortError(wrapped)).toBe(true);
-    expect(isCompactionAbortError(new Error('provider 500'), controller.signal)).toBe(true);
-    expect(isCompactionAbortError(new Error('cannot cancel payment'))).toBe(false);
+    expect(classifyCompactionOutcome({ success: false, error: abortErr })).toBe('aborted');
+    expect(classifyCompactionOutcome({ success: false, error: nodeAbort })).toBe('aborted');
+    expect(classifyCompactionOutcome({ success: false, error: wrapped })).toBe('aborted');
+    expect(classifyCompactionOutcome({ success: false, error: new Error('provider 500'), signal: controller.signal })).toBe('aborted');
+    expect(classifyCompactionOutcome({ success: false, error: new Error('cannot cancel payment') })).toBe('failed');
 
     expect(classifyCompactionOutcome({ success: false, error: abortErr })).toBe('aborted');
     expect(classifyCompactionOutcome({ success: false, reason: 'aborted' })).toBe('aborted');

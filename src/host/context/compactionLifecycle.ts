@@ -42,7 +42,7 @@ function isAbortLikeSingle(error: unknown): boolean {
  * Returns true when the error or caller signal represents a user/caller abort
  * rather than a genuine compaction failure. Checks nested `.cause` up to depth 4.
  */
-export function isCompactionAbortError(error: unknown, signal?: AbortSignal): boolean {
+function isCompactionAbortError(error: unknown, signal?: AbortSignal): boolean {
   if (signal?.aborted) return true;
   let current: unknown = error;
   for (let depth = 0; depth < 4 && current != null; depth += 1) {
