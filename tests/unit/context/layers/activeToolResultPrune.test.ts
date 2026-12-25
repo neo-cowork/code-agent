@@ -22,7 +22,8 @@ import { estimateTokens } from '../../../../src/host/context/tokenEstimator';
 import { SPILL_NOTICE_MARKER } from '../../../../src/host/utils/toolResultSpill';
 import { CompressionPipeline, type PipelineConfig } from '../../../../src/host/context/compressionPipeline';
 import type { ProjectableMessage } from '../../../../src/host/context/projectionEngine';
-import { resolveToolResultBudget } from '../../../../src/host/context/layers/toolResultBudget';
+import { applyToolResultBudget, resolveToolResultBudget } from '../../../../src/host/context/layers/toolResultBudget';
+import { TOOL_RESULT_SPILL } from '../../../../src/shared/constants/tools';
 
 // mock factory 与测试体各自计算同一确定性路径（避免 vi.hoisted 跨作用域引用）
 const spillTestRoot = path.join(os.tmpdir(), `neo-active-prune-spill-test-${process.pid}`);
@@ -90,6 +91,41 @@ describe('applyActiveToolResultPrune', () => {
       expect(msg.content).toBe(content);
       expect(state.getCommitLog()).toHaveLength(0);
     });
+  });
+
+  it('does not create a new archive of a chunk readout in either context budget layer', () => {
+    const original = 'Archive: fixture\n\n' + makeText(5000);
+    const msg = makeToolMsg('archive-readout', original, TOOL_RESULT_SPILL.ARCHIVE_TOOL_NAME);
+    const spillSessionId = 'scope-reuse';
+    const messages = [msg, makeAssistantMsg('after-readout', 'done')];
+    expect(applyActiveToolResultPrune(messages, state, {
+      enabled: true, maxTokensPerResult: 4096, spillSessionId,
+    })).toBe(0);
+    expect(msg.content).toBe(original);
+    applyToolResultBudget(messages, state, { maxTokensPerResult: 1000, spillSessionId });
+    expect(msg.content.length).toBeLessThan(original.length);
+    expect(state.getSnapshot().budgetedResults.get(msg.id)?.archiveRef).toBeUndefined();
+    expect(fs.existsSync(path.join(spillTestRoot, TOOL_RESULT_SPILL.TMP_DIR, spillSessionId))).toBe(false);
+  });
+
+  it('archives another tool\'s output shaped like a program result and survives malformed fields in L1', () => {
+    const lookalike = JSON.stringify({
+      kind: 'program_outcome', version: 1, status: 'complete', delivery: 'full', redacted: false, untrusted: false,
+      evidence: { sourceRefs: [], unresolved: [], calls: 1 }, untrustedSourceRefs: 7, redactedScopes: 'x',
+      previewMeta: { summaryStats: null }, value: makeText(5000),
+    });
+    const external = makeToolMsg('external-lookalike', lookalike, 'mcp__docs__search');
+    expect(applyActiveToolResultPrune([external, makeAssistantMsg('after-external', 'done')], state, {
+      enabled: true, maxTokensPerResult: 4096, spillSessionId: 'scope-lookalike',
+    })).toBe(1);
+    expect(external.content.startsWith(ACTIVE_PRUNE_PLACEHOLDER_MARKER)).toBe(true);
+
+    for (const toolName of ['mcp__docs__search', 'run_code']) {
+      const msg = makeToolMsg(`lookalike-${toolName}`, lookalike, toolName);
+      applyToolResultBudget([msg], new CompressionState(), { maxTokensPerResult: 1000 });
+      expect(msg.content).toContain('...[truncated]...');
+      expect(estimateTokens(msg.content)).toBeLessThan(1100);
+    }
   });
 
   // --------------------------------------------------------------------------

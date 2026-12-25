@@ -16,6 +16,7 @@ interface Options {
   deadlineAt: number;
   activeMs: number;
   output: number;
+  allowOversizeOutput?: boolean;
   charge: (bytes: number) => boolean;
   invoke: (name: string, args: unknown, signal: AbortSignal) => Promise<unknown>;
 }
@@ -136,7 +137,9 @@ export async function executeProgram(options: Options) {
       if (type === 'ack' && typeof id === 'number') return pipe.acknowledge(id);
       if (type === 'done' && Object.hasOwn(frame, 'result')) {
         if (tasks.size || pipe.outstanding) return fail('UNFINISHED');
-        if (Buffer.byteLength(JSON.stringify(frame.result)) > options.output) return fail('OUTPUT_LIMIT');
+        const resultBytes = Buffer.byteLength(JSON.stringify(frame.result));
+        if (!options.allowOversizeOutput && resultBytes > options.output) return fail('OUTPUT_LIMIT');
+        if (resultBytes > limits.frameBytes) return fail('FRAME_LIMIT');
         return void complete(frame.result);
       }
       if (type !== 'call' || typeof id !== 'number' || id !== stats.calls + 1 || typeof name !== 'string'
