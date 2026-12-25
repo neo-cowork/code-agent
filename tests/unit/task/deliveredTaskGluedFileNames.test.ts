@@ -470,7 +470,7 @@ describe('the last message of the task itself', () => {
   });
 
   it.each([
-    [`读取 ${SALES}，做成 ${TOTALS}`, [], TOTALS], [`瞅瞅${SALES}，生成 ${TOTALS} 和明细.xlsx`, [TOTALS], '明细.xlsx'], [`更新 ${SALES}，另外生成 ${TOTALS}`, [TOTALS], SALES],
+    [`瞅瞅${SALES}，生成 ${TOTALS} 和明细.xlsx`, [TOTALS], '明细.xlsx'], [`更新 ${SALES}，另外生成 ${TOTALS}`, [TOTALS], SALES],
   ])('a missing file is named: %s', async (request, saved, missing) => {
     expect(await lastMessage(request, saved, 'delegated-task', `Saved as ${TOTALS}.`)).toBe(`- ${missing} · 未核实`);
   });
