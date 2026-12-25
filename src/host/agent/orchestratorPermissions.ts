@@ -23,7 +23,8 @@ import type { InsertPendingApprovalInput, PendingApprovalRepository } from '../s
 import { terminalApprovalPreviewText } from '../tools/modules/terminal/terminalApprovalPreview';
 import { EDITABLE_PERMISSION_TIMEOUT_MS, isEditableTool } from '../../shared/contract/permissionEdit';
 import { buildApprovalLedgerRow, buildBashApprovalDescription, buildParkedArgsPreview, hasBackgroundRunIdentity } from './approvalLedgerRow';
-import { clearAttendedApprovalLive, markAttendedApprovalLive } from './attendedLiveApprovals';
+import { isBackgroundHelperApproval } from './backgroundHelperApproval';
+import { clearAttendedApprovalLive, markAttendedApprovalLive, trackAgentApprovalPending } from './attendedLiveApprovals';
 import { approvalParkEvents } from './approvalParkEvents';
 import {
   buildUnattendedDegradeFeedback,
@@ -85,7 +86,7 @@ function decisionRuleIdsFromTrace(trace: PermissionRequest['decisionTrace']): st
 
 /**
  * 审批应答 → 富结果。走到这里的 'deny' 有两种来源：真人点了拒绝，或
- * `drainPendingPermissions`（取消/新消息）统一解除。后者是机器做的判断，
+ * `drainPendingPermissions`（取消/清理过期前台请求）统一解除。后者是机器做的判断，
  * 账本必须能分出来（N-PERMTRACE）。
  */
 function toAskResult(
@@ -369,6 +370,9 @@ export class OrchestratorPermissionIsland {
    * N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO：`skipBackgroundLanes` 让 run 收线清理只解除
    * 本 run 自己的（无 runId/agentId 身份）请求；后台任务/子代理 lane 的审批带着自己的
    * run 身份，消费它的那条 run 还活着，不能因为前台 run 结束就被机器拒绝。
+   *
+   * `keepBackgroundHelpers`：用户发来新消息时用。只留宿主登记为后台的助手的卡，主对话自己的卡
+   * （含工具执行中途带 runId 的二次确认、前台子代理的卡）照旧过期。
    */
   private retractNeedsInputSafe(requestId: string): void {
     try {
@@ -380,7 +384,7 @@ export class OrchestratorPermissionIsland {
 
   drainPendingPermissions(
     response: PermissionResponse = 'deny',
-    options?: { skipBackgroundLanes?: boolean; sessionId?: string | null },
+    options?: { skipBackgroundLanes?: boolean; keepBackgroundHelpers?: boolean; sessionId?: string | null },
   ): void {
     if (this.pendingPermissions.size === 0) return;
     const skipBackgroundLanes = options?.skipBackgroundLanes === true;
@@ -388,6 +392,7 @@ export class OrchestratorPermissionIsland {
     const entries = [...this.pendingPermissions.entries()];
     const drainable = entries.filter(([, entry]) => {
       if (skipBackgroundLanes && hasBackgroundRunIdentity(entry.request)) return false;
+      if (options?.keepBackgroundHelpers && isBackgroundHelperApproval(entry.request)) return false;
       if (targetSessionId && entry.request.sessionId && entry.request.sessionId !== targetSessionId) return false;
       return true;
     });
@@ -424,7 +429,7 @@ export class OrchestratorPermissionIsland {
         this.retractNeedsInputSafe(id);
         logger.warn('Drained permission event could not be emitted; resolving cancelled anyway', err);
       }
-      // 取消/新消息统一解除 ≠ 用户拒绝（N-PERMTRACE）。
+      // 取消/清理统一解除 ≠ 用户拒绝（N-PERMTRACE）。
       entry.resolve(response, 'cancelled');
       clearAttendedApprovalLive(id);
     }
@@ -478,11 +483,14 @@ export class OrchestratorPermissionIsland {
   }
 
   /**
-   * 用户中途改向：只作废还挂着的交互审批卡。停车（无人值守）审批不动，
+   * 用户中途改向/补充：只作废还挂着的交互审批卡。停车（无人值守）审批不动，
    * 解除语义与 drain 相同——机器取消，不是用户拒绝。
+   * `keepBackgroundHelpers` 为 true（补充模式）时放过后台助手的审批卡，只作废主对话自己的卡。
    */
-  supersedeInteractivePendingApprovals(): void {
-    const interactive = [...this.pendingPermissions.entries()].filter(([, entry]) => !entry.parked);
+  supersedeInteractivePendingApprovals(options?: { keepBackgroundHelpers?: boolean }): void {
+    const interactive = [...this.pendingPermissions.entries()].filter(([, entry]) => (
+      !entry.parked && !(options?.keepBackgroundHelpers && isBackgroundHelperApproval(entry.request))
+    ));
     for (const [id, entry] of interactive) {
       noteCompanionApprovalSettlement({ requestId: id, outcome: 'cancelled' });
       this.pendingPermissions.delete(id);
@@ -837,6 +845,7 @@ export class OrchestratorPermissionIsland {
         },
         request: fullRequest,
       });
+      trackAgentApprovalPending(fullRequest.id, fullRequest.agentId);
       const { id: requestId, sessionId, parentToolUseId, tool } = fullRequest;
       // The explicit legacy unattended terminal mode still times out without a ledger row.
       if (sessionId && !approvalTerminal && (parentToolUseId || forceConfirm)) {
@@ -926,11 +935,13 @@ export class OrchestratorPermissionIsland {
         parked: true,
         resolve: (response, machineDenial, _updatedArgs, message) => {
           clearTimeout(timeoutId);
+          clearAttendedApprovalLive(fullRequest.id);
           recordHumanGrant(response, fullRequest);
           resolve(toAskResult(response, machineDenial, undefined, response === 'user_did_it' ? NL_RULE_K2_TEXT.handbackDoneModelText(fullRequest.tool) : message));
         },
         request: fullRequest,
       });
+      trackAgentApprovalPending(fullRequest.id, fullRequest.agentId);
 
       const row = buildApprovalLedgerRow(fullRequest, permissionLevel, kind, argsPreview, writeGrantFolder);
       if (this.backgroundTaskLane) row.payload.backgroundLane = true;

@@ -636,7 +636,7 @@ export class SessionManager implements Disposable {
   /**
    * 更新会话
    */
-  async updateSession(sessionId: string, updates: Partial<Session>, options?: { allowEngineUpdate?: boolean; commit?: (write: () => void) => void }): Promise<void> {
+  async updateSession(sessionId: string, updates: Partial<Session>, options?: { allowEngineUpdate?: boolean; commit?: (write: () => void) => void; preserveProject?: boolean }): Promise<void> {
     if (updates.engine !== undefined && !options?.allowEngineUpdate) {
       throw new Error('Agent Engine metadata must be changed through the Agent Engine selector.');
     }
@@ -672,8 +672,9 @@ export class SessionManager implements Disposable {
       pushSessionTitleToCloud(sessionId, updates.title);
     }
 
-    // 工作目录后补时，仅为未归桶/待整理会话重算项目归属；明确归属不覆盖。
-    if (typeof updates.workingDirectory === 'string' && updates.workingDirectory.trim()) {
+    // A managed cloud run's scratch folder is not a user-selected project.
+    // For ordinary cwd updates only recalculate the attribution of unfiled sessions.
+    if (!options?.preserveProject && typeof updates.workingDirectory === 'string' && updates.workingDirectory.trim()) {
       try {
         const current = db.getSession(sessionId);
         const currentProjectId = current?.projectId ?? null;

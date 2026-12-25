@@ -9,6 +9,7 @@ import ipcService, { DomainInvokeError } from '../../../src/renderer/services/ip
 import { notifyViewEnqueue } from '../../../src/renderer/services/queuedInputClient';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useSessionStore, type SessionWithMeta } from '../../../src/renderer/stores/sessionStore';
+import type { MessageAttachment } from '../../../src/shared/contract';
 import type { QueuedInput, QueuedInputSettledEvent } from '../../../src/shared/contract/queuedInput';
 import { IPC_CHANNELS, IPC_DOMAINS } from '../../../src/shared/ipc';
 
@@ -94,7 +95,13 @@ describe('ChatInput queued edits', () => {
       if (action === 'update') {
         const result = await update();
         const target = items.find(item => item.id === payload.id);
-        if (result.updated && target) target.envelope.content = (data as { content: string }).content;
+        const updatePayload = data as { content: string; attachments?: MessageAttachment[] };
+        if (result.updated && target) {
+          target.envelope.content = updatePayload.content;
+          if (updatePayload.attachments !== undefined) {
+            target.envelope.attachments = updatePayload.attachments;
+          }
+        }
         return result;
       }
       if (action === 'retract') {
@@ -261,7 +268,7 @@ describe('ChatInput queued edits', () => {
       expect(toasts()).toHaveLength(0);
       enter();
       await waitFor(() => expect(editor().textContent).toBe(''));
-      expect(mutations).toEqual([{ action: 'update', payload: { id: 'a', content: 'Edited once' } }]);
+      expect(mutations).toEqual([{ action: 'update', payload: { id: 'a', content: 'Edited once', attachments: [] } }]);
       expect(items).toMatchObject([{ id: 'a', status: 'queued', envelope: { content: 'Edited once' } }]);
       expect(onSend).not.toHaveBeenCalled();
     });
@@ -388,5 +395,314 @@ describe('ChatInput queued edits', () => {
     expect(editor().textContent).toBe(water);
     enter();
     await expectNewMessage();
+  });
+
+  describe('queued edit attachments', () => {
+    const weeklyReport: MessageAttachment = {
+      id: 'att-weekly',
+      type: 'file',
+      category: 'text',
+      name: '项目周报.md',
+      size: 128,
+      mimeType: 'text/markdown',
+      path: '/workspace/项目周报.md',
+      data: '# 项目周报',
+    };
+    const meetingNotes: MessageAttachment = {
+      id: 'att-meeting',
+      type: 'file',
+      category: 'text',
+      name: '会议纪要.md',
+      size: 256,
+      mimeType: 'text/markdown',
+      path: '/workspace/会议纪要.md',
+      data: '# 会议纪要',
+    };
+    const removeButton = (name: string) =>
+      screen.getByLabelText(zh.chatInput.attachRemoveAria.replace('{name}', name));
+
+    function setTwoFileItem(content = 'Compare the two attached files') {
+      items = [{
+        id: 'a',
+        sessionId: 'first',
+        envelope: { content, attachments: [weeklyReport, meetingNotes] },
+        status: 'queued',
+        retryCount: 0,
+        position: 0,
+        pausedReason: null,
+        createdAt: 1,
+        updatedAt: 1,
+      }];
+    }
+
+    async function renderAndEditA() {
+      const view = render(
+        <>
+          <ToastContainer />
+          <ChatInput isProcessing onSend={onSend} />
+        </>,
+      );
+      await screen.findByTestId('queued-input-row-a');
+      fireEvent.click(row('a').getByText(copy.edit));
+      expect(screen.getByText(copy.editing)).toBeTruthy();
+      return view;
+    }
+
+    function pickFile(container: HTMLElement, file: File) {
+      const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]');
+      if (!fileInput) throw new Error('file input not found');
+      Object.defineProperty(fileInput, 'files', { value: [file], configurable: true });
+      fireEvent.change(fileInput);
+    }
+
+    it('restores both files on edit, removes one, saves exact remaining file, and re-opens with one', async () => {
+      setTwoFileItem();
+      await renderAndEditA();
+      expect(removeButton('项目周报.md')).toBeTruthy();
+      expect(removeButton('会议纪要.md')).toBeTruthy();
+
+      fireEvent.click(removeButton('会议纪要.md'));
+      expect(screen.queryByLabelText(zh.chatInput.attachRemoveAria.replace('{name}', '会议纪要.md'))).toBeNull();
+      expect(removeButton('项目周报.md')).toBeTruthy();
+
+      enter();
+      await waitFor(() => expect(mutations).toHaveLength(1));
+      expect(mutations[0]).toEqual({
+        action: 'update',
+        payload: {
+          id: 'a',
+          content: 'Compare the two attached files',
+          attachments: [weeklyReport],
+        },
+      });
+      expect((mutations[0].payload as { attachments?: MessageAttachment[] }).attachments?.[0]).toBe(weeklyReport);
+      await waitFor(() => expect(editor().getAttribute('data-plain-text')).toBe(''));
+      expect(screen.queryByLabelText(zh.chatInput.attachRemoveAria.replace('{name}', '项目周报.md'))).toBeNull();
+
+      // Re-opening shows only the remaining file.
+      fireEvent.click(row('a').getByText(copy.edit));
+      expect(removeButton('项目周报.md')).toBeTruthy();
+      expect(screen.queryByLabelText(zh.chatInput.attachRemoveAria.replace('{name}', '会议纪要.md'))).toBeNull();
+    });
+
+    it('removes all files while keeping text and saves an empty attachment list', async () => {
+      setTwoFileItem();
+      await renderAndEditA();
+      fireEvent.click(removeButton('项目周报.md'));
+      fireEvent.click(removeButton('会议纪要.md'));
+
+      enter();
+      await waitFor(() => expect(mutations).toHaveLength(1));
+      expect(mutations[0]).toEqual({
+        action: 'update',
+        payload: {
+          id: 'a',
+          content: 'Compare the two attached files',
+          attachments: [],
+        },
+      });
+      expect(items[0].envelope.attachments).toEqual([]);
+      await waitFor(() => expect(editor().getAttribute('data-plain-text')).toBe(''));
+    });
+
+    it('keeps both files once each in original order when editing text only', async () => {
+      setTwoFileItem();
+      await renderAndEditA();
+      replaceDraft('Updated wording only');
+
+      enter();
+      await waitFor(() => expect(mutations).toHaveLength(1));
+      const sent = mutations[0].payload as { id: string; content: string; attachments: MessageAttachment[] };
+      expect(sent.id).toBe('a');
+      expect(sent.content).toBe('Updated wording only');
+      expect(sent.attachments).toEqual([weeklyReport, meetingNotes]);
+      expect(sent.attachments[0]).toBe(weeklyReport);
+      expect(sent.attachments[1]).toBe(meetingNotes);
+    });
+
+    it('shows files-only row, opens edit with file visible, adds another file and saves, and ignores empty save', async () => {
+      items = [{
+        id: 'a',
+        sessionId: 'first',
+        envelope: { content: '', attachments: [meetingNotes] },
+        status: 'queued',
+        retryCount: 0,
+        position: 0,
+        pausedReason: null,
+        createdAt: 1,
+        updatedAt: 1,
+      }];
+      vi.spyOn(ipcService, 'getPathForFile').mockResolvedValue('/workspace/项目周报.md');
+
+      const { container } = await renderAndEditA();
+      expect(row('a').getByText('会议纪要.md')).toBeTruthy();
+      expect(removeButton('会议纪要.md')).toBeTruthy();
+
+      // Removing the only file leaves neither text nor files: Enter does nothing.
+      fireEvent.click(removeButton('会议纪要.md'));
+      enter();
+      await act(async () => { await Promise.resolve(); });
+      expect(mutations).toHaveLength(0);
+      expect(row('a').getByText(copy.editing)).toBeTruthy();
+
+      // Re-open original item, add 项目周报.md, and save both with empty text.
+      fireEvent.click(row('a').getByText(copy.edit));
+      expect(removeButton('会议纪要.md')).toBeTruthy();
+      pickFile(container, new File(['# 项目周报'], '项目周报.md', { type: 'text/markdown' }));
+      await waitFor(() => expect(removeButton('项目周报.md')).toBeTruthy());
+
+      enter();
+      await waitFor(() => expect(mutations).toHaveLength(1));
+      const saved = mutations[0].payload as { id: string; content: string; attachments: MessageAttachment[] };
+      expect(saved.id).toBe('a');
+      expect(saved.content).toBe('');
+      expect(saved.attachments.map(a => a.name)).toEqual(['会议纪要.md', '项目周报.md']);
+      expect(saved.attachments[0]).toBe(meetingNotes);
+      await waitFor(() => expect(screen.queryByLabelText(zh.chatInput.attachRemoveAria.replace('{name}', '会议纪要.md'))).toBeNull());
+    });
+
+    it('clears text and files after save so neither leaks into the next message or saved draft', async () => {
+      setTwoFileItem();
+      await renderAndEditA();
+      enter();
+      await waitFor(() => expect(mutations).toHaveLength(1));
+      await waitFor(() => expect(editor().getAttribute('data-plain-text')).toBe(''));
+      expect(screen.queryByLabelText(zh.chatInput.attachRemoveAria.replace('{name}', '项目周报.md'))).toBeNull();
+      expect(screen.queryByLabelText(zh.chatInput.attachRemoveAria.replace('{name}', '会议纪要.md'))).toBeNull();
+      expect(localStorage.length).toBe(0);
+
+      replaceDraft('Brand new follow-up');
+      enter();
+      await expectNewMessage('Brand new follow-up');
+      const enqueued = mutations.at(-1)!.payload.envelope;
+      expect(enqueued?.attachments ?? []).toEqual([]);
+    });
+
+    it.each(['withdrawn', 'consumed'] as const)(
+      'keeps text and files when item is %s during edit and sends one new message carrying both',
+      async outcome => {
+        setTwoFileItem();
+        await renderAndEditA();
+        fireEvent.click(removeButton('会议纪要.md'));
+
+        if (outcome === 'withdrawn') {
+          await act(async () => { fireEvent.click(row('a').getByText(copy.retract)); });
+        } else {
+          items[0].status = 'consumed';
+          await act(async () => notifyViewEnqueue('first'));
+        }
+        await waitFor(() => expect(screen.queryByText(copy.editing)).toBeNull());
+        expect(editor().getAttribute('data-plain-text')).toBe('Compare the two attached files');
+        expect(removeButton('项目周报.md')).toBeTruthy();
+
+        enter();
+        await expectNewMessage('Compare the two attached files');
+        const enqueued = mutations.filter(call => call.action === 'enqueue');
+        expect(enqueued).toHaveLength(1);
+        expect(enqueued[0].payload.envelope?.attachments).toEqual([weeklyReport]);
+      },
+    );
+
+    it('waits for an in-flight upload on save and includes the uploaded file', async () => {
+      items = [{
+        id: 'a',
+        sessionId: 'first',
+        envelope: { content: 'Check reports', attachments: [meetingNotes] },
+        status: 'queued',
+        retryCount: 0,
+        position: 0,
+        pausedReason: null,
+        createdAt: 1,
+        updatedAt: 1,
+      }];
+      let resolvePath: ((path: string) => void) | null = null;
+      vi.spyOn(ipcService, 'getPathForFile').mockImplementation(() => new Promise<string>((resolve) => {
+        resolvePath = resolve;
+      }));
+
+      const { container } = await renderAndEditA();
+      pickFile(container, new File(['# 项目周报'], '项目周报.md', { type: 'text/markdown' }));
+      await waitFor(() => expect(screen.getByTestId('composer-upload-status')).toBeTruthy());
+
+      enter();
+      expect(mutations).toHaveLength(0);
+      expect(screen.getByTestId('composer-upload-status').getAttribute('data-pending-send')).toBe('true');
+
+      await act(async () => { resolvePath!('/workspace/项目周报.md'); });
+      await waitFor(() => expect(mutations).toHaveLength(1));
+      const saved = mutations[0].payload as { id: string; content: string; attachments: MessageAttachment[] };
+      expect(saved.id).toBe('a');
+      expect(saved.content).toBe('Check reports');
+      expect(saved.attachments.map(a => a.name)).toEqual(['会议纪要.md', '项目周报.md']);
+    });
+
+    it('keeps the edit open and shows the existing warning notice if an in-flight upload fails', async () => {
+      setTwoFileItem('Check reports');
+      let resolvePath: ((path: string) => void) | null = null;
+      vi.spyOn(ipcService, 'getPathForFile').mockImplementation(() => new Promise<string>((resolve) => {
+        resolvePath = resolve;
+      }));
+      vi.spyOn(ipcService, 'extractDocxHtml').mockResolvedValue(null);
+
+      const { container } = await renderAndEditA();
+      pickFile(container, new File(['broken'], 'broken.docx'));
+      await waitFor(() => expect(screen.getByTestId('composer-upload-status')).toBeTruthy());
+
+      enter();
+      expect(mutations).toHaveLength(0);
+
+      await act(async () => { resolvePath!('/workspace/broken.docx'); });
+      await waitFor(() => expect(toasts()).toContainEqual(expect.objectContaining({
+        type: 'warning',
+        message: zh.chatInput.pendingSendUploadFailed,
+      })));
+      expect(mutations).toHaveLength(0);
+      expect(row('a').getByText(copy.editing)).toBeTruthy();
+      expect(editor().getAttribute('data-plain-text')).toBe('Check reports');
+      expect(removeButton('项目周报.md')).toBeTruthy();
+      expect(removeButton('会议纪要.md')).toBeTruthy();
+    });
+
+    it('keeps text and files on a failed save and lets the user retry', async () => {
+      setTwoFileItem();
+      await renderAndEditA();
+      fireEvent.click(removeButton('会议纪要.md'));
+      update = async () => { throw new Error('network'); };
+
+      enter();
+      await waitFor(() => expect(toasts()).toMatchObject([{ type: 'error', message: copy.editFailed }]));
+      expect(row('a').getByText(copy.editing)).toBeTruthy();
+      expect(editor().getAttribute('data-plain-text')).toBe('Compare the two attached files');
+      expect(removeButton('项目周报.md')).toBeTruthy();
+
+      update = async () => ({ updated: true });
+      enter();
+      await waitFor(() => expect(mutations).toHaveLength(2));
+      expect(mutations[1]).toEqual({
+        action: 'update',
+        payload: { id: 'a', content: 'Compare the two attached files', attachments: [weeklyReport] },
+      });
+    });
+
+    it('abandoning the edit by switching chats leaves the queued record unchanged', async () => {
+      setTwoFileItem();
+      await renderAndEditA();
+      fireEvent.click(removeButton('会议纪要.md'));
+      replaceDraft('Temporary edit');
+
+      await act(async () => useSessionStore.setState({ currentSessionId: 'second' }));
+      expect(mutations).toHaveLength(0);
+      expect(items[0].envelope).toEqual({
+        content: 'Compare the two attached files',
+        attachments: [weeklyReport, meetingNotes],
+      });
+
+      await act(async () => useSessionStore.setState({ currentSessionId: 'first' }));
+      await screen.findByTestId('queued-input-row-a');
+      expect(screen.queryByText(copy.editing)).toBeNull();
+      fireEvent.click(row('a').getByText(copy.edit));
+      expect(removeButton('项目周报.md')).toBeTruthy();
+      expect(removeButton('会议纪要.md')).toBeTruthy();
+    });
   });
 });

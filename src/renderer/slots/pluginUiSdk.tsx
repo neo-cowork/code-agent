@@ -5,6 +5,12 @@ import type {
   UiSlotReplaceRisk,
   UiSlotScope,
 } from '@shared/contract/uiSlots';
+import {
+  getPluginUiChromeCopy,
+  PLUGIN_UI_ERROR_CODES,
+  PluginUiLoadError,
+} from '../i18n/pluginUiErrors';
+import { useI18n } from '../hooks/useI18n';
 import { assertPluginUiRuntimeAdmission } from './pluginUiRuntimeAdmission';
 
 type SlotComponent = React.ComponentType<Record<string, unknown>>;
@@ -76,7 +82,10 @@ function assertDomSafe(value: object, label: string): void {
   const source = Function.prototype.toString.call(value);
   const violation = FORBIDDEN_DOM_PATTERNS.find(({ pattern }) => pattern.test(source));
   if (violation) {
-    throw new Error(`${label} cannot access ${violation.reason}; 插件界面只能使用宿主提供的座位与 props`);
+    throw new PluginUiLoadError(PLUGIN_UI_ERROR_CODES.FORBIDDEN_DOM_ACCESS, {
+      label,
+      reason: violation.reason,
+    });
   }
 }
 
@@ -238,7 +247,7 @@ class SlotRegistry {
     try {
       result = await this.runOwned(pluginId, activate);
       if (result !== undefined) {
-        throw new Error('插件 activate() 不能返回 React 元素或组件；界面只能通过 slots.register 注册');
+        throw new PluginUiLoadError(PLUGIN_UI_ERROR_CODES.ACTIVATE_RETURNED_ELEMENT);
       }
     } catch (error) {
       await this.unload(pluginId);
@@ -371,6 +380,7 @@ class ShadowBoundary extends React.Component<{
 
 class AdditiveBoundary extends React.Component<{
   entry: SlotRegistration;
+  errorText: string;
   children: React.ReactNode;
 }, { crashed: boolean }> {
   state = { crashed: false };
@@ -385,7 +395,7 @@ class AdditiveBoundary extends React.Component<{
 
   render(): React.ReactNode {
     if (this.state.crashed) {
-      return <div role="alert" data-slot-error={this.props.entry.name}>插件内容加载失败</div>;
+      return <div role="alert" data-slot-error={this.props.entry.name}>{this.props.errorText}</div>;
     }
     return this.props.children;
   }
@@ -398,6 +408,8 @@ export interface SlotProps {
 }
 
 export const Slot: React.FC<SlotProps> = ({ name, props = {}, fallback = null }) => {
+  const { language } = useI18n();
+  const loadFailedText = getPluginUiChromeCopy(language).slotContentLoadFailed;
   useSyncExternalStore(registry.subscribe, registry.getVersion, registry.getVersion);
   const declaration = registry.query(name);
   if (!declaration) return null;
@@ -408,12 +420,12 @@ export const Slot: React.FC<SlotProps> = ({ name, props = {}, fallback = null })
     <>
       {entries.map((entry) => {
         if (additive && entry.failed) {
-          return <div key={entry.identity} role="alert" data-slot-error={name}>插件内容加载失败</div>;
+          return <div key={entry.identity} role="alert" data-slot-error={name}>{loadFailedText}</div>;
         }
         const Component = entry.component;
         const content = <Component {...props} />;
         return additive ? (
-          <AdditiveBoundary key={entry.identity} entry={entry}>{content}</AdditiveBoundary>
+          <AdditiveBoundary key={entry.identity} entry={entry} errorText={loadFailedText}>{content}</AdditiveBoundary>
         ) : (
           <ShadowBoundary key={entry.identity} entry={entry}>{content}</ShadowBoundary>
         );

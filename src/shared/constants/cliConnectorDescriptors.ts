@@ -5,10 +5,16 @@ const LARK_CLI_PROFILE = 'neo';
 const LARK_CLI_MINUTES_READ_SCOPE = 'minutes:minutes:readonly minutes:minutes.basic:read minutes:minutes.search:read minutes:minutes.artifacts:read minutes:minutes.transcript:export';
 const LARK_CLI_SCOPE = `offline_access im:message im:message.send_as_user ${LARK_CLI_MINUTES_READ_SCOPE}`;
 
+const CLI_CONNECTOR_LABELS = {
+  feishu: { zh: '飞书', en: 'Feishu' },
+  tmeet: { zh: '腾讯会议', en: 'Tencent Meeting' },
+  feishuAdminRequired: { zh: '需联系企业应用管理员安装' },
+} as const;
+
 export const feishuCliDescriptor = {
   id: 'feishu',
-  displayName: '飞书',
-  displayNameEn: 'Feishu',
+  displayName: CLI_CONNECTOR_LABELS.feishu.zh,
+  displayNameEn: CLI_CONNECTOR_LABELS.feishu.en,
   logo: 'feishu',
   toolNames: ['feishuMinutesSearch', 'feishuMinutesRead'],
   loggerName: 'FeishuLarkCli',
@@ -91,15 +97,15 @@ export const feishuCliDescriptor = {
   errorMappings: [{
     codes: '*',
     outputPattern: /scope|permission|admin|tenant|免审|权限|企业|管理员|拒绝|denied|rejected/iu,
-    message: '需联系企业应用管理员安装',
+    message: CLI_CONNECTOR_LABELS.feishuAdminRequired.zh,
     logMessage: 'Feishu lark-cli authorization rejected',
   }],
 } satisfies CliConnectorDescriptor;
 
 export const tmeetDescriptor = {
   id: 'tmeet',
-  displayName: '腾讯会议',
-  displayNameEn: 'Tencent Meeting',
+  displayName: CLI_CONNECTOR_LABELS.tmeet.zh,
+  displayNameEn: CLI_CONNECTOR_LABELS.tmeet.en,
   logo: 'tmeet',
   toolNames: ['tmeetMeetingList', 'tmeetMeetingCreate', 'tmeetMeetingSearch', 'tmeetRecordList', 'tmeetRecordRead'],
   writeActions: {
