@@ -10,7 +10,11 @@ vi.mock('../../../src/renderer/hooks/useI18n', async () => {
   const { languages } = await import('../../../src/renderer/i18n');
   return { useI18n: () => ({ t: languages[mock.language], language: mock.language }) };
 });
-vi.mock('../../../src/host/permissions/envAssist/shellBridge/client', () => ({ canRequestEnvGrant: async () => true }));
+vi.mock('../../../src/host/permissions/envAssist/shellBridge/client', () => ({
+  canRequestEnvGrant: async () => true,
+  // -1744: macOS has not been answered yet.
+  resolveShellBridgeClientFromEnv: () => ({ post: async () => ({ code: -1744 }) }),
+}));
 vi.mock('../../../src/host/permissions/envAssist/settingsPane', () => ({ canOpenEnvSettings: () => true }));
 vi.mock('../../../src/host/services/infra/sessionManager', () => ({
   getSessionManager: () => ({

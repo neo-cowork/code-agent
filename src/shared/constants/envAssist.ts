@@ -28,6 +28,7 @@ export const ENV_ASSIST_BRIDGE_PROBE_TIMEOUT_MS = 2_000;
 
 /** Calendar setting grant (ADR-090 perm_calendars): passive re-read cadence and how long one click waits for the dialog. */
 export const ENV_ASSIST_CALENDAR_POLL_MS = 1_000;
+export const ENV_ASSIST_AUTOMATION_OBSERVE_MS = 100;
 export const ENV_ASSIST_CALENDAR_CONFIRM_MS = 60_000;
 
 /** macOS bundle identifiers for native Apple Events automation targets. */

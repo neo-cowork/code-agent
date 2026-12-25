@@ -43,7 +43,9 @@ export const useTerminalRunGuardStore = create<TerminalRunGuardState>((set, get)
     const previous = get().terminalBySession.get(sessionId);
     // 同一收尾窗口 agent_complete 与终态广播都会到：戳取有值的一方（广播更知情）。
     // 注意：终态广播本身不动 unendedRuns——广播健康不代表 run 流把终局事件送到了。
-    const merged: TerminalRunRecord = { stamp: stamp ?? previous?.stamp ?? null };
+    const merged: TerminalRunRecord = {
+      stamp: stamp ?? previous?.stamp ?? null,
+    };
     set((state) => ({ terminalBySession: new Map(state.terminalBySession).set(sessionId, merged) }));
   },
   rearmForNewRun: (sessionId) => {
