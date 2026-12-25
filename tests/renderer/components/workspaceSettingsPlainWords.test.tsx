@@ -498,17 +498,28 @@ describe('Settings -> Workspace plain words (zh + en)', () => {
   );
 
   it.each([
-    ['zh', '当前桌面浏览器上下文未就绪：未能获取桌面功能状态、辅助功能未授权。'],
-    ['en', '当前桌面浏览器上下文未就绪：desktop capabilities 未返回、辅助功能未授权。'],
-  ] as const)('renders a missing desktop capabilities diagnostic in %s', async (language, expectedDetail) => {
-    browserState.blockedDetail = '当前桌面浏览器上下文未就绪：desktop capabilities 未返回、辅助功能未授权。';
+    [
+      'zh',
+      '当前桌面浏览器上下文未就绪：desktop capabilities 未返回、辅助功能未授权。',
+      '当前桌面浏览器上下文未就绪：未能获取桌面功能状态、辅助功能未授权。',
+    ],
+    [
+      'en',
+      'Desktop browser context is not ready: desktop capabilities were not returned, Accessibility is not granted.',
+      'Desktop browser context is not ready: desktop capabilities were not returned, Accessibility is not granted.',
+    ],
+  ] as const)('renders a missing desktop capabilities diagnostic in %s', async (language, rawBlockedDetail, expectedDetail) => {
+    browserState.blockedDetail = rawBlockedDetail;
     useAppStore.setState({ language });
     useComposerStore.setState({ browserSessionMode: 'desktop' });
 
     const { findByText } = render(<WorkspaceSettings />);
     await findByText(language === 'zh' ? '受阻' : 'Blocked');
-    const detail = await findByText(/^当前桌面浏览器上下文未就绪：/);
+    const detail = await findByText(expectedDetail);
     expect(detail.textContent).toBe(expectedDetail);
+    if (language === 'en') {
+      expect(detail.textContent).not.toMatch(/[\u3400-\u9fff\u3000-\u303f\uff00-\uffef]/u);
+    }
   });
 
   it('preserves file paths, URLs, and hyphenated lease owners while translating production browser enums', async () => {
