@@ -532,4 +532,41 @@ describe('槽数据目录读隔离', () => {
     expect(excludes.roots.map((root) => path.resolve(root))).toContain(path.resolve(prodSlot));
     expect(excludes.ignoreGlobs).toContain('.code-agent/**');
   });
+
+  it.each(['missing', 'present'] as const)(
+    '④ 计划工作目录（%s）下，经真实 ToolExecutor 用绝对 pattern 与花括号分支均不能列出其它槽文件',
+    async (folderState) => {
+      const plannedDir = path.join(getDefaultWorkDirectory(), 'Task_1225_slot_abs');
+      const desktopDir = path.join(fakeHome, 'Desktop');
+      const desktopPng = path.join(desktopDir, 'shot.png');
+      mkdirSync(desktopDir, { recursive: true });
+      writeFileSync(desktopPng, 'png');
+      if (folderState === 'present') {
+        mkdirSync(plannedDir, { recursive: true });
+      }
+
+      const executor = new ToolExecutor({
+        workingDirectory: plannedDir,
+        requestPermission: async () => true,
+      });
+      executor.setAuditEnabled(false);
+
+      const direct = await executor.execute(
+        'Glob',
+        { pattern: path.join(prodSlot, '**/*.json') },
+        { sessionId: `slot-isolation-abs-direct-${folderState}` },
+      );
+      expectForeignDenied(direct, '.code-agent', PROD_SENTINEL);
+      expectNoForeignLeak(direct, PROD_SENTINEL, path.join(prodSlot, 'config.json'));
+
+      const brace = await executor.execute(
+        'Glob',
+        { pattern: `{${path.join(desktopDir, '*.png')},${path.join(prodSlot, '**/*.json')}}` },
+        { sessionId: `slot-isolation-abs-brace-${folderState}` },
+      );
+      expect(brace.success).toBe(true);
+      expectNoForeignLeak(brace, PROD_SENTINEL, path.join(prodSlot, 'config.json'));
+      expect(discoveryLeakText(brace)).toContain(desktopPng);
+    },
+  );
 });
