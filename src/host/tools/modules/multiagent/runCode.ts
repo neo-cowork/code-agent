@@ -55,6 +55,8 @@ async function runCode(args: Record<string, unknown>, ctx: ToolContext): Promise
   try {
     const outcome = await plan.turn.run({
       code, parentId: ctx.currentToolCallId, depth: 0, names: plan.children, timeoutMs: activeMs,
+      remainingOutputBytes: plan.remainingOutputBytes,
+      allowOversizeOutput: true,
       signal: AbortSignal.any([ctx.abortSignal, controller.signal]),
       // Waits for a person are timed by the approval policy and never move this deadline.
       deadlineAt: started + activeMs + INTERACTION_TIMEOUTS.PARKED_APPROVAL,
@@ -83,16 +85,34 @@ async function runCode(args: Record<string, unknown>, ctx: ToolContext): Promise
       },
     });
     if (outcome.ok) {
-      return { ok: true, output: outcome.result, meta: { program: { terminal: 'completed', stats: outcome.stats } } };
+      return {
+        ok: true,
+        output: outcome.result,
+        meta: {
+          program: {
+            terminal: 'completed',
+            stats: outcome.stats,
+            ...(plan.remainingOutputBytes !== undefined ? { remainingOutputBytes: plan.remainingOutputBytes } : {}),
+          },
+        },
+      };
     }
     // The runtime commits its first terminal state and ignores the rest. `STOPPED` only
     // says that a signal fired, so when the host fired it the host names the reason.
     const terminal = outcome.error === 'STOPPED' && controller.signal.aborted
       ? String(controller.signal.reason)
       : outcome.error;
+    const cancelled = outcome.error === 'STOPPED' && !controller.signal.aborted && ctx.abortSignal.aborted;
     // A refusal from before the process existed carries no sample.
     const stats = 'stats' in outcome ? outcome.stats : undefined;
-    return stopped(terminal, { program: { terminal, ...(stats ? { stats } : {}) } });
+    return stopped(terminal, {
+      program: {
+        terminal,
+        ...(cancelled ? { cancelled: true } : {}),
+        ...(stats ? { stats } : {}),
+        ...(plan.remainingOutputBytes !== undefined ? { remainingOutputBytes: plan.remainingOutputBytes } : {}),
+      },
+    });
   } finally {
     clearInterval(watch);
   }

@@ -1,5 +1,11 @@
 import type { Message, ToolCall, ToolResult } from '../../../shared/contract';
 import { ASK_USER_QUESTION_TOOL_NAMES } from '../../../shared/constants/tools';
+import { SCRIPT_RUNTIME } from '../../../shared/constants/scriptRuntime';
+import {
+  buildSimpleCancelledProgramOutcome,
+  consumeCancelledProgramOutcome,
+} from '../scriptRuntime/programOutcomePure';
+import { serializeToolResultsForModel } from '../../tools/toolResultMessageContent';
 
 const CANCELLED_TOOL_CALL_PLACEHOLDER =
   '[no result: this tool call was cancelled before a result was recorded; do not assume it ran or succeeded]';
@@ -36,6 +42,8 @@ interface ToolCallClosureInput<TPersistResult extends void | Promise<void>> {
   assistantMessage: Message;
   toolCalls: readonly ToolCall[];
   persistMessage: (message: Message) => TPersistResult;
+  /** Session owning these tool calls, used to isolate cancelled ProgramOutcome lookups. */
+  sessionId?: string;
   /** 每个未闭合调用的结果文本；缺省为取消占位句。 */
   placeholderFor?: (toolCall: ToolCall) => string;
   messageIdSuffix?: string;
@@ -55,16 +63,36 @@ export function persistCancelledToolCallClosures<TPersistResult extends void | P
   );
   if (missingToolCalls.length === 0) return;
 
-  const closureResults: ToolResult[] = missingToolCalls.map((toolCall) => ({
-    toolCallId: toolCall.id,
-    success: false,
-    error: input.placeholderFor?.(toolCall) ?? CANCELLED_TOOL_CALL_PLACEHOLDER,
-    duration: 0,
-  }));
+  const closureResults: ToolResult[] = missingToolCalls.map((toolCall) => {
+    const isProgram = toolCall.name.trim().toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT;
+    if (isProgram) {
+      const recorded = consumeCancelledProgramOutcome(toolCall.id, input.sessionId);
+      const isInterrupted = input.messageIdSuffix === 'interrupted-tool-results';
+      const programOutcome = recorded ?? buildSimpleCancelledProgramOutcome(isInterrupted);
+      return {
+        toolCallId: toolCall.id,
+        success: false,
+        error: input.placeholderFor?.(toolCall) ?? CANCELLED_TOOL_CALL_PLACEHOLDER,
+        duration: 0,
+        metadata: {
+          programOutcome,
+          ...(programOutcome.untrusted ? { memoryTainted: true } : {}),
+        },
+      };
+    }
+    return {
+      toolCallId: toolCall.id,
+      success: false,
+      error: input.placeholderFor?.(toolCall) ?? CANCELLED_TOOL_CALL_PLACEHOLDER,
+      duration: 0,
+    };
+  });
   return input.persistMessage({
     id: `${input.assistantMessage.id}:${input.messageIdSuffix ?? 'cancelled-tool-results'}`,
     role: 'tool',
-    content: JSON.stringify(closureResults),
+    content: closureResults.some((r) => r.metadata?.programOutcome)
+      ? serializeToolResultsForModel(closureResults)
+      : JSON.stringify(closureResults),
     timestamp: Date.now(),
     toolResults: closureResults,
     ...(input.assistantMessage.isMeta ? { isMeta: true } : {}),
