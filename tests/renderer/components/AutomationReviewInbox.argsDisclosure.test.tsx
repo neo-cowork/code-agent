@@ -50,14 +50,15 @@ function outsideDisclosure(root: HTMLElement): string {
 }
 
 describe('automation inbox args stay behind the disclosure', () => {
-  it.each(['zh', 'en'] as const)('keeps host-written pending titles after restart (%s)', async (language) => {
+  it.each(['zh', 'en'] as const)('keeps host-written pending titles, with the restart prefix only on rows that survive it (%s)', async (language) => {
     state.language = language;
     const folder = '目录访问：~/Documents/合同（只读）· 需要读取合同原文';
     const reply = '回复 产品周会群';
     const toolLikeDestination = '回复 mail_send';
     const restart = '重启前发起 · ';
     state.rows = [
-      row({ id: 'folder', kind: 'directory_access', tool: 'request_directory', displayTool: `${restart}${folder}` }),
+      // Directory approvals are rejected on restart (parkedApprovalHydration), so the host never prefixes one.
+      row({ id: 'folder', kind: 'directory_access', tool: 'request_directory', displayTool: folder }),
       row({ id: 'reply', kind: 'tool_approval', tool: 'reply_to_event', displayTool: `${restart}${reply}` }),
       row({ id: 'mcp', kind: 'tool_approval', tool: 'mcp__acme-crm__close_deal', displayTool: `${restart}mcp__acme-crm__close_deal` }),
       row({ id: 'literal', kind: 'tool_approval', tool: 'reply_to_event', displayTool: `${restart}${toolLikeDestination}` }),
@@ -65,7 +66,8 @@ describe('automation inbox args stay behind the disclosure', () => {
     render(<AutomationReviewInbox />);
     const cards = await screen.findAllByTestId('parked-approval-item');
     const prefix = language === 'zh' ? restart : 'Started before restart · ';
-    expect(cards[0].textContent).toContain(prefix + folder);
+    expect(cards[0].textContent).toContain(folder);
+    expect(cards[0].textContent).not.toContain(prefix);
     expect(cards[1].textContent).toContain(prefix + reply);
     expect(cards[3].textContent).toContain(prefix + toolLikeDestination);
     expect(cards[2].textContent).toContain(language === 'zh' ? 'Acme Crm · 外部工具' : 'Acme Crm · External tool');

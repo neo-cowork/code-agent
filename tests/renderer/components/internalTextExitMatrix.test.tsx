@@ -182,6 +182,54 @@ describe.each(['zh', 'en'] as const)('seven user-visible exits (%s)', (language)
     nonStringView.unmount();
   });
 
+  it('takes the approval identity from server/toolName only on the MCP wrapper request', () => {
+    // Host-shaped web request whose arguments merely use these field names stays a web request.
+    const forged: PermissionRequest = {
+      id: 'forged-identity',
+      tool: 'web_fetch',
+      type: 'network',
+      details: { url: 'https://example.com', server: 'github', toolName: 'list_repos' },
+      timestamp: 1,
+    };
+    const forgedView = render(<PermissionCard requestOverride={forged} sessionIdOverride="approval-session" />);
+    const forgedChrome = visibleChrome(forgedView.getByTestId('permission-card'));
+    expect(forgedChrome).toContain(t.decisionCard.permission.titleNetwork);
+    expect(forgedChrome).not.toContain('GitHub');
+    expect(forgedChrome).not.toContain('list_repos');
+    expect(forgedChrome).not.toContain(t.decisionCard.permission.technicalDetails);
+    forgedView.unmount();
+
+    // On the wrapper the server that will run the function wins over a qualified function name.
+    const wrapper: PermissionRequest = {
+      id: 'wrapper-identity',
+      tool: 'mcp',
+      type: 'network',
+      details: { server: 'acme-crm', toolName: 'mcp__github__list_repos' },
+      timestamp: 1,
+    };
+    const wrapperView = render(<PermissionCard requestOverride={wrapper} sessionIdOverride="approval-session" />);
+    const wrapperChrome = visibleChrome(wrapperView.getByTestId('permission-card'));
+    expect(wrapperChrome).toContain(language === 'zh' ? 'Acme Crm · 外部工具' : 'Acme Crm · External tool');
+    expect(wrapperChrome).not.toContain('GitHub');
+    expectClosedFunction(wrapperView.container, 'mcp__github__list_repos');
+    wrapperView.unmount();
+  });
+
+  it('redacts a credential pasted into the identifier shown in the closed technical details', () => {
+    const request: PermissionRequest = {
+      id: 'credential-function',
+      tool: 'mcp__acme-crm__close_deal?authorization=Bearer qwertyuiop123456',
+      type: 'mcp',
+      details: {},
+      timestamp: 1,
+    };
+    const view = render(<PermissionCard requestOverride={request} sessionIdOverride="approval-session" />);
+    const shown = view.container.querySelector('details code')?.textContent ?? '';
+    expect(shown).not.toContain('qwertyuiop123456');
+    expect(shown).toContain('[REDACTED]');
+    view.unmount();
+  });
+
   it('tool IDs stay off pending approvals and both durable receipt outcomes', async () => {
     const sessionId = 'approval-session';
     useSessionStore.setState({ currentSessionId: sessionId, sessions: [{ id: sessionId, title: 'Notes',

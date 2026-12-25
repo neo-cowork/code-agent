@@ -4,8 +4,12 @@ import type { ResolvedParkedApprovalReceipt } from '@shared/contract/sessionAuto
 import { mcpToolPartsLabel, resolveToolUserLabel, toolUserLabel, type McpToolParts } from '@shared/utils/toolUserLabel';
 import { formatFilePath, type ApprovalPathContext } from './utils';
 
+// The host builds only these wrapper requests with the server and function that will run
+// (permissionRequestBuilder.ts). Anywhere else `server`/`toolName` are ordinary tool arguments.
+const MCP_WRAPPER_TOOLS: ReadonlySet<string> = new Set(['mcp', 'mcpunified', 'mcp_read_resource']);
+
 /** The original MCP identifier can arrive in either field of a structured request. */
-export function approvalMcpTool({ tool, details }: PermissionRequest): string | McpToolParts | undefined {
+export function approvalMcpTool({ tool, type, details }: PermissionRequest): string | McpToolParts | undefined {
   const server = typeof details.server === 'string' ? details.server.trim() : '';
   const detailTool = typeof details.toolName === 'string' ? details.toolName.trim() : '';
   let structured: McpToolParts | undefined;
@@ -27,7 +31,15 @@ export function approvalMcpTool({ tool, details }: PermissionRequest): string | 
     }
     return tool;
   }
+  // Separate fields name the action only on the MCP wrapper request, or on one the host
+  // already typed as MCP. On any other request the model wrote them as tool arguments.
+  if (type !== 'mcp' && !MCP_WRAPPER_TOOLS.has(tool.trim().toLowerCase())) return undefined;
   if (structured) return structured;
+  if (server && detailTool && !MCP_META_TOOL_NAMES.has(detailTool)) {
+    // The wrapper names the server that will run the function. A function name that
+    // merely looks qualified for another server does not override it.
+    return { server, tool: detailTool };
+  }
   if (detailTool && isMcpToolName(detailTool) && !MCP_META_TOOL_NAMES.has(detailTool)) return detailTool;
   return undefined;
 }
