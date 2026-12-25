@@ -52,8 +52,8 @@ const INTERNAL_TOOL_NAMES_SORTED = [...leakPatterns.internalToolNames].sort(
 
 const INTERNAL_TOOL_NAME = `(?:${INTERNAL_TOOL_NAMES_SORTED.join('|')})`;
 
-// The registry is keyed by normalized names; match identifier-shaped candidates,
-// then check membership. Ordinary words such as Process and Plan are not candidates.
+// Match identifier-shaped candidates, then check exact spelling in the shared
+// vocabulary. Ordinary words such as Process and Plan are not candidates.
 const IDENTIFIER = '(?:[A-Za-z0-9]*_[A-Za-z0-9_]*|[A-Za-z0-9]*[a-z0-9][A-Z][A-Za-z0-9]*)';
 // Alternatives joined by a slash (`ReadDocument/read_pdf`) are one match; a name inside a path is not.
 export const INTERNAL_TOOL_GLOBAL_RE = new RegExp(
@@ -117,7 +117,7 @@ export function detectInternalTextLeaks(input: string, language?: 'zh' | 'en'): 
   collectRegexMatches(CALL_ID_GLOBAL_RE, 'call_id');
   collectRegexMatches(OU_ID_GLOBAL_RE, 'ou_id');
   for (const [token] of input.matchAll(INTERNAL_TOOL_GLOBAL_RE)) {
-    if (token.split('/').every(name => resolveToolUserLabel(name, 'en') !== undefined)) {
+    if (token.split('/').every(name => resolveToolUserLabel(name, 'en', 'reference') !== undefined)) {
       pushUnique('internal_tool_name', token);
     }
   }

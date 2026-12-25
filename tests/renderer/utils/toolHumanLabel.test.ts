@@ -11,6 +11,7 @@ describe.each([['zh', zh, 1], ['en', en, 2]] as const)('shared tool wording (%s)
     ['mcp__kdocs__sheet.update_range_data', '写入金山文档', 'Write to Kingsoft Docs'],
     ['mcp__cua-driver__click', '电脑操作', 'Computer action'],
     ['mcp__acme-crm__close_deal', 'Acme Crm · 外部工具', 'Acme Crm · External tool'],
+    ['mcp__acme.crm__close_invoice', 'Acme.crm · 外部工具', 'Acme.crm · External tool'],
     ['mcp__broken', '外部工具', 'External tool'],
     ['mcp__', '外部工具', 'External tool'],
     ['MemoryWrite', '保存到记忆', 'Save to memory'],
@@ -28,6 +29,8 @@ describe.each([['zh', zh, 1], ['en', en, 2]] as const)('shared tool wording (%s)
 
   it.each([
     'Process the Plan and finish the Task.',
+    'Fix readFile and update `taskList`.',
+    '修复 readFile 报错，再修改 `taskList` 组件。',
     'MemoryWrite.md and http_request.json',
     'Open ~/notes/MemoryWrite or docs/http_request.',
     String.raw`Open C:\notes\MemoryWrite or Windows\http_request.`,

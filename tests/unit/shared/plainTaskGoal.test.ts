@@ -20,6 +20,7 @@ const INTERNAL = ['builtin.', 'Playwright', 'open -a', 'open <url>', 'osascript'
 describe('toPlainTaskGoal', () => {
   it.each([
     ['Compare GitHub and GitLab pricing.', 'Compare GitHub and GitLab pricing.'],
+    ['Fix readFile and update the taskList component.', 'Fix readFile and update the taskList component.'],
     ['Use read_xlsx. Compare GitHub and GitLab pricing.', 'Compare GitHub and GitLab pricing.'],
     [RUN_A, '用 Neo 应用自带的浏览器面板打开并显示这个页面：http://127.0.0.1:54542/'],
     [RUN_B, '用 Neo 自带的浏览器面板打开这个本地报名页：http://127.0.0.1:54542/'],

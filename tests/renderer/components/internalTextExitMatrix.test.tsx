@@ -46,6 +46,7 @@ const toolFixtures = [
   ['read_xlsx', '读取表格', 'Read spreadsheet'],
   ['mcp__github__search_code', 'GitHub', 'GitHub'],
   ['mcp__acme-crm__close_deal', 'Acme Crm · 外部工具', 'Acme Crm · External tool'],
+  ['mcp__acme.crm__close_invoice', 'Acme.crm · 外部工具', 'Acme.crm · External tool'],
   ['mcp__kdocs__sheet.update_range_data', '写入金山文档', 'Write to Kingsoft Docs'],
   ['mcp__cua-driver__click', '电脑操作', 'Computer action'],
 ] as const;
@@ -109,13 +110,18 @@ describe.each(['zh', 'en'] as const)('seven user-visible exits (%s)', (language)
     assertClean(exit, text, language);
   }
 
+  function expectClosedFunction(scope: ParentNode, name: string) {
+    const details = [...scope.querySelectorAll('details')].find(node => node.querySelector('code')?.textContent === name);
+    expect(details?.open).toBe(false);
+  }
+
   it('tool IDs stay off live approval cards, but the external function is inspectable', () => {
     for (const [tool] of toolFixtures) {
       const request: PermissionRequest = { id: tool, tool, type: tool.startsWith('mcp__') ? 'mcp' : 'file_write',
         details: { preview: { type: 'generic', summary: `执行工具 ${tool}` } }, timestamp: 1 };
       const view = render(<PermissionCard requestOverride={request} sessionIdOverride="approval-session" />);
       assertToolExit('live approval', visibleChrome(view.getByTestId('permission-card')));
-      if (tool.includes('acme-crm') || tool.includes('github')) {
+      if (tool.includes('acme-crm') || tool.includes('github') || tool === 'mcp__acme.crm__close_invoice') {
         const details = view.container.querySelector<HTMLDetailsElement>('details');
         expect(details?.open).toBe(false);
         expect(details?.querySelector('code')?.textContent).toBe(tool.split('__')[2]);
@@ -145,6 +151,7 @@ describe.each(['zh', 'en'] as const)('seven user-visible exits (%s)', (language)
       const cards = render(<ParkedApprovalCards />);
       expect(cards.getAllByTestId('parked-approval-card')).toHaveLength(toolFixtures.length);
       assertToolExit('parked approvals', visibleChrome(cards.container));
+      expectClosedFunction(cards.container, 'close_invoice');
       cards.unmount();
       for (const item of items) {
         parked.mockResolvedValue([item]);
@@ -152,6 +159,10 @@ describe.each(['zh', 'en'] as const)('seven user-visible exits (%s)', (language)
         await waitFor(() => expect(view.getByTestId('cron-run-status').getAttribute('data-state')).toBe('awaiting'));
         expect(view.getAllByTestId('cron-run-approval-receipt')).toHaveLength(toolFixtures.length * 2);
         assertToolExit('scheduled status and receipts', visibleChrome(view.container));
+        if (item.tool === 'mcp__acme.crm__close_invoice') {
+          expectClosedFunction(view.getByTestId('cron-run-status'), 'close_invoice');
+        }
+        expectClosedFunction(view.getByTestId('cron-run-approval-receipts'), 'close_invoice');
         view.unmount();
       }
     } finally {

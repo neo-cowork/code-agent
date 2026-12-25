@@ -141,7 +141,7 @@ function describeToolReferences(text: string, lang: InternalTextLanguage): strin
     }
     // Label the verbs first: a label such as `Read document` starts with one.
     return reference.replace(VERB_TOOL_RE, name => toolUserLabel(name, lang))
-      .replace(INTERNAL_TOOL_GLOBAL_RE, names => humanizeToolToken(names, lang))
+      .replace(INTERNAL_TOOL_GLOBAL_RE, names => humanizeToolToken(names, lang) ?? names)
       .replace(/(?<! )\/(?! )/g, ' / ');
   });
 }
@@ -226,9 +226,11 @@ export function collapseInternalDirectoryPaths(text: string): string {
   return out + text.slice(cursor);
 }
 
-function humanizeToolToken(token: string, lang: InternalTextLanguage): string {
+function humanizeToolToken(token: string, lang: InternalTextLanguage): string | undefined {
+  const labels = token.split('/').map(name => resolveToolUserLabel(name, lang, 'reference'));
+  if (labels.includes(undefined)) return undefined;
   // Joined alternatives can share one label, so name it once.
-  return [...new Set(token.split('/').map((name) => resolveToolUserLabel(name, lang) ?? name))].join(' / ');
+  return [...new Set(labels)].join(' / ');
 }
 
 // URLs are consumed whole (including query strings); shell snippets are literal.
@@ -244,18 +246,19 @@ function replaceToolNamesInProse(text: string, lang: InternalTextLanguage): stri
       // Rewrite an explicit inventory only if every entry is a tool. In an
       // invocation, anything after the first ID may be a literal argument.
       const entries = inner.split(/(\s*(?:→|->|,|\band\b|\bor\b)\s*)/);
-      if (entries.length > 1 && entries.every((entry, i) => i % 2 === 1
-        || (entry.match(INTERNAL_TOOL_GLOBAL_RE)?.[0] === entry
-          && entry.split('/').every(name => resolveToolUserLabel(name, lang))))) {
-        return `\`${entries.map((entry, i) => i % 2 === 1 ? entry : humanizeToolToken(entry, lang)).join('')}\``;
+      if (entries.length > 1) {
+        const labels = entries.map((entry, i) => i % 2 === 1 ? entry
+          : entry.match(INTERNAL_TOOL_GLOBAL_RE)?.[0] === entry ? humanizeToolToken(entry, lang) : undefined);
+        if (!labels.includes(undefined)) return `\`${labels.join('')}\``;
       }
       const first = inner.match(INTERNAL_TOOL_GLOBAL_RE)?.[0];
       // A quoted tool call starts with its identifier. Keep the arguments,
       // while a quoted shell command (command first, IDs as args) stays literal.
-      if (!first || !inner.startsWith(first) || !first.split('/').every(name => resolveToolUserLabel(name, lang))) return token;
-      return `\`${humanizeToolToken(first, lang)}${inner.slice(first.length)}\``;
+      if (!first || !inner.startsWith(first)) return token;
+      const label = humanizeToolToken(first, lang);
+      return label ? `\`${label}${inner.slice(first.length)}\`` : token;
     }
-    return humanizeToolToken(token, lang);
+    return humanizeToolToken(token, lang) ?? token;
   });
 }
 

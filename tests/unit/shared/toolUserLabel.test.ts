@@ -10,6 +10,13 @@ describe('toolUserLabel', () => {
     expect(toolUserLabel(tool, 'en')).toBe('Team Crm · External tool');
     expect(externalApprovalFunction(tool)).toBe('close_deal');
   });
+  it('keeps invalid names neutral but makes complete references inspectable on approval', () => {
+    const tool = 'mcp__acme crm__close_deal';
+    expect(toolUserLabel(tool, 'zh')).toBe('外部工具');
+    expect(toolUserLabel(tool, 'en')).toBe('External tool');
+    expect(externalApprovalFunction(tool)).toBe(tool);
+    expect(externalApprovalFunction('mcp__broken')).toBeUndefined();
+  });
   it.each(['approval', 'parked', 'first_wake', 'role_wake'] as const)(
     'omits English session names from Chinese %s notices without losing the action or instructions',
     context => {

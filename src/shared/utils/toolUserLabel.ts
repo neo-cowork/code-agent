@@ -11,17 +11,25 @@ import { APPROVAL_NOTIFICATION_TEXT, type ApprovalNotificationContext } from '..
 import { WAITING_ON_USER_LABELS } from '../i18n/waitingOnUserLabels';
 import { findConnectorToolMetadata, isMcpToolName, MCP_META_TOOL_NAMES } from '../contract/workbenchTools';
 import { RECOMMENDED_MCP_SERVERS } from '../constants/mcpCatalog';
-import { formatMcpServerName, isComputerUseMcpServer, isMcpServerSlug, knownMcpServerName, parseMcpToolName } from './mcpToolName';
+import { formatMcpServerName, isComputerUseMcpServer, knownMcpServerName, parseMcpToolName } from './mcpToolName';
 import { catalogConnectorToolPhrase } from './catalogConnectorToolLabel';
 
 const catalogServers = new Map(RECOMMENDED_MCP_SERVERS.map(server => [server.id, server]));
+const exactLabels = { zh: TOOL_USER_LABELS, en: TOOL_USER_LABELS_EN };
+const normalizeToolLabelKey = (name: string) => name.toLowerCase().replace(/[-_\s]/g, '');
+const indexLabels = (labels: Record<string, string>) => new Map(
+  Object.entries(labels).map(([name, label]) => [normalizeToolLabelKey(name), label]),
+);
+const structuredLabels = { zh: indexLabels(exactLabels.zh), en: indexLabels(exactLabels.en) };
+
+// Config-file service names can contain dots even though the add-server form
+// is stricter. This only validates display text, not the registration policy.
+const mcpDisplayId = /^[\w-]+(?:\.[\w-]+)*$/;
 
 /** Only well-formed server/function identifiers may contribute to an approval label. */
 function validMcpTool(name: string) {
   const parsed = parseMcpToolName(name);
-  if (!parsed || !isMcpServerSlug(parsed.server)
-    || !/^[\w-]+(?:\.[\w-]+)*$/.test(parsed.tool)) return undefined;
-  return parsed;
+  return parsed && mcpDisplayId.test(parsed.server) && mcpDisplayId.test(parsed.tool) ? parsed : undefined;
 }
 
 /** Closed approval detail: a service name or generic action is not the function being authorized. */
@@ -29,7 +37,8 @@ export function externalApprovalFunction(name: string): string | undefined {
   const trimmed = name.trim();
   if (MCP_META_TOOL_NAMES.has(trimmed) || findConnectorToolMetadata(trimmed)?.action) return undefined;
   const parsed = validMcpTool(trimmed);
-  if (!parsed || catalogConnectorToolPhrase(`mcp__${parsed.server}__${parsed.tool}`)) return undefined;
+  if (!parsed) return parseMcpToolName(trimmed)?.tool ? trimmed : undefined;
+  if (catalogConnectorToolPhrase(`mcp__${parsed.server}__${parsed.tool}`)) return undefined;
   return parsed.tool;
 }
 
@@ -42,13 +51,21 @@ export function toolUserLabel(toolName?: string, language: 'zh' | 'en' = 'zh'): 
 }
 
 /** A label suitable for naming an action in approval copy, if one is known. */
-export function resolveToolUserLabel(toolName: string | undefined, language: 'zh' | 'en'): string | undefined {
+export function resolveToolUserLabel(
+  toolName: string | undefined,
+  language: 'zh' | 'en',
+  mode: 'structured' | 'reference' = 'structured',
+): string | undefined {
   const en = language === 'en';
   const name = (toolName ?? '').trim();
   if (!name || name === actionLabel.zh) return undefined;
   const mcp = isMcpToolName(name) && !MCP_META_TOOL_NAMES.has(name);
   const parsed = mcp ? validMcpTool(name) : undefined;
-  if (mcp && !parsed) return externalToolLabel[language];
+  if (mcp && !parsed) {
+    // The explicit double prefix denotes an internal ID even when incomplete.
+    // In prose an ambiguous single-prefix word (e.g. mcp_client) does not.
+    return mode === 'structured' || name.startsWith('mcp__') ? externalToolLabel[language] : undefined;
+  }
   const connector = findConnectorToolMetadata(name);
   if (connector) {
     const displayName = en ? connector.connectorNameEn : connector.connectorName;
@@ -56,7 +73,7 @@ export function resolveToolUserLabel(toolName: string | undefined, language: 'zh
   }
   if (parsed) {
     if (isComputerUseMcpServer(parsed.server)) {
-      return (en ? TOOL_USER_LABELS_EN : TOOL_USER_LABELS).computeruse;
+      return exactLabels[language].computer_use;
     }
     const phrase = catalogConnectorToolPhrase(`mcp__${parsed.server}__${parsed.tool}`, language);
     if (phrase) return phrase;
@@ -67,9 +84,13 @@ export function resolveToolUserLabel(toolName: string | undefined, language: 'zh
     const service = formatMcpServerName(parsed.server);
     return service ? externalToolLabel.named[language](service) : externalToolLabel[language];
   }
-  const key = name.toLowerCase().replace(/[-_\s]/g, '');
-  const labels = en ? TOOL_USER_LABELS_EN : TOOL_USER_LABELS;
-  return Object.hasOwn(labels, key) ? labels[key] : undefined;
+  // Only exact registered spellings count in prose (read_file is a tool;
+  // readFile may be the name of a user's function).
+  if (mode === 'reference') {
+    const labels = exactLabels[language];
+    return Object.hasOwn(labels, name) ? labels[name] : undefined;
+  }
+  return structuredLabels[language].get(normalizeToolLabelKey(name));
 }
 
 /** Approval copy for host banners; only localized actions, never commands or tool ids. */
