@@ -915,6 +915,26 @@ describe('SessionCommandCenter', () => {
       center.dispose();
     }
   });
+
+  it('publishes nothing for a success that marks no step and clears no failure', async () => {
+    const manager = new FakeTaskManager();
+    const center = new SessionCommandCenter(manager as unknown as TaskManager, { projectTerminalResult: vi.fn() });
+    const spawned = await center.spawn(input(1, 'silent-success'));
+    if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+    const upsertSpy = vi.spyOn(getBackgroundTaskLedger(), 'upsertTask');
+    upsertSpy.mockClear();
+    try {
+      manager.emitAgent('session-a', {
+        type: 'tool_call_end',
+        data: { toolCallId: 'call-unknown', success: true, output: 'ok' },
+      }, spawned.task.id);
+      expect(upsertSpy).not.toHaveBeenCalled();
+      expect(getBackgroundTaskLedger().getTask(spawned.task.id)?.progress).toBeUndefined();
+    } finally {
+      upsertSpy.mockRestore();
+      center.dispose();
+    }
+  });
 });
 
 const IDLE_TIMEOUT_ENV = 'CODE_AGENT_SESSION_TASK_IDLE_TIMEOUT_MS';
@@ -1707,9 +1727,9 @@ describe('task_status same-request dedupe', () => {
 
   it('treats a changed result text as a new answer even while the status is unchanged', () => {
     const task = { id: 'task-1', shortName: '任务1', status: 'running' } as SessionCommandTask;
-    recordTaskStatusAnswer(SESSION, 'turn-1', [task], []);
+    recordTaskStatusAnswer(SESSION, 'turn-1', [task], [], new Set());
     // 签名里的 resultText 变了（生产里命令任务的结果文本只在终态出现，这里直接钉签名敏感性）
-    expect(shouldReturnTaskStatusUnchangedHint(SESSION, 'turn-1', [{ ...task, resultText: '新结论' }], [])).toBe(false);
-    expect(shouldReturnTaskStatusUnchangedHint(SESSION, 'turn-1', [task], [])).toBe(true);
+    expect(shouldReturnTaskStatusUnchangedHint(SESSION, 'turn-1', [{ ...task, resultText: '新结论' }], [], new Set())).toBe(false);
+    expect(shouldReturnTaskStatusUnchangedHint(SESSION, 'turn-1', [task], [], new Set())).toBe(true);
   });
 });

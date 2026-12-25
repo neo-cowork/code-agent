@@ -139,8 +139,11 @@ export function getNativeConnectorToolNamesForIntent(input: NativeConnectorInten
     const status = connector.getCachedStatus?.();
     const readiness = status?.readiness;
     if (
-      (connectorId === 'reminders' && readiness === 'failed' && status?.errorCode === 'not_authorized')
-      || (connectorId === 'mail' && readiness === 'failed' && (status?.errorCode === 'not_authorized' || status?.detailCode === 'timeout'))
+      readiness === 'failed' && (
+        ((connectorId === 'mail' || connectorId === 'reminders')
+          && (status?.errorCode === 'not_authorized' || status?.detailCode === 'awaiting_permission'))
+        || (connectorId === 'mail' && status?.detailCode === 'timeout')
+      )
     ) {
       exposeReadToolOnly(connectorId);
       continue;

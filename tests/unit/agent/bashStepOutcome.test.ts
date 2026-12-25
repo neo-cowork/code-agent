@@ -4,6 +4,7 @@ import {
   noteSubagentToolCall,
   toolRanFailedCallIds,
   toolStepOutcome,
+  withSuccessfulToolCall,
   withToolCallOutcome,
   type SubagentToolSteps,
 } from '../../../src/host/agent/bashStepOutcome';
@@ -162,6 +163,44 @@ describe('withToolCallOutcome bashSteps outcome', () => {
     expect(parsed.bashSteps).toEqual([
       { command: 'python3 -c "print(23+56)"', description: 'Check the quarterly ledger', callId: 'c1', succeeded: true },
     ]);
+  });
+});
+
+describe('withSuccessfulToolCall (the success branch of SessionCommandCenter.applyToolCallEnd)', () => {
+  const failure = { tool: 'Bash', code: 'MUSIC_SERVICE_UNAVAILABLE', at: 3 };
+  const ok = (toolCallId: string): ToolResult => ({ toolCallId, success: true, output: '79' });
+
+  it('marks the Bash call succeeded and clears the failure recorded for the same tool, in one object', () => {
+    const progress = {
+      ...bashProgress({ callId: 'c1', command: 'python3 -c "print(23+56)"' }),
+      lastToolFailure: failure,
+      failedToolCalls: 1,
+    };
+    const outcome = withSuccessfulToolCall(progress, ok('c1'), 'Bash');
+    expect(outcome).not.toBe(progress);
+    expect(progress.lastToolFailure).toEqual(failure);
+    expect(outcome?.lastToolFailure).toBeUndefined();
+    expect(outcome?.failedToolCalls).toBe(1);
+    const parsed = TaskProgressSchema.parse(outcome);
+    expect(parsed.lastToolStep).toMatchObject({ callId: 'c1', succeeded: true });
+    expect(parsed.bashSteps?.[0]).toMatchObject({ callId: 'c1', succeeded: true });
+  });
+
+  it('keeps the failure of another tool', () => {
+    const progress = { ...bashProgress({ callId: 'c1', command: 'ls' }), lastToolFailure: failure };
+    const outcome = withSuccessfulToolCall(progress, ok('c1'), 'Read');
+    expect(outcome?.lastToolFailure).toEqual(failure);
+    expect(outcome?.lastToolStep).toMatchObject({ callId: 'c1', succeeded: true });
+  });
+
+  it('returns the same object when there is nothing to mark or clear', () => {
+    const progress = bashProgress({ callId: 'c1', command: 'ls' });
+    expect(withSuccessfulToolCall(progress, ok('other'), 'Bash')).toBe(progress);
+    expect(withSuccessfulToolCall(progress, ok('other'), undefined)).toBe(progress);
+  });
+
+  it('writes no empty progress when the task has none and the tool name is unknown', () => {
+    expect(withSuccessfulToolCall(undefined, ok('c1'), undefined)).toBeUndefined();
   });
 });
 

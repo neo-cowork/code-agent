@@ -41,7 +41,7 @@ export function appendBashStep(steps: readonly BashStep[] | undefined, step: Bas
 /**
  * 同 callId 的 Bash 步骤按结局落标（未执行 → notRun；执行了但失败 → failed；执行成功 → succeeded）；
  * 没有该 callId → 原样返回。
- * 模块内用：出口是 withToolCallOutcome（委派任务进度）和 markSubagentToolOutcome（成员执行器的步骤账本）。
+ * 模块内用：出口是 withToolCallOutcome / withSuccessfulToolCall（委派任务进度）和 markSubagentToolOutcome（成员执行器的步骤账本）。
  */
 function markBashStepOutcome(
   steps: readonly BashStep[] | undefined,
@@ -89,6 +89,22 @@ export function withToolCallOutcome(progress: TaskProgress | undefined, result: 
   const lastToolStep = markLastToolStepOutcome(progress.lastToolStep, result.toolCallId, result);
   if (bashSteps === progress.bashSteps && lastToolStep === progress.lastToolStep) return progress;
   return { ...progress, ...(bashSteps ? { bashSteps } : {}), ...(lastToolStep ? { lastToolStep } : {}) };
+}
+
+/**
+ * tool_call_end 成功到达：同 callId 的 Bash 步骤与最近一步落「执行成功」，同一工具上一次的失败提示随之清除
+ * （用户按出路补配后重跑成功，提示要消失；别的工具成功不清）。没有变化 → 原样返回，调用方不必再发布。
+ */
+export function withSuccessfulToolCall(
+  progress: TaskProgress | undefined,
+  result: ToolResult,
+  tool: string | undefined,
+): TaskProgress | undefined {
+  const next = withToolCallOutcome(progress, result);
+  if (!next?.lastToolFailure || next.lastToolFailure.tool !== tool) return next;
+  const cleared = { ...next };
+  delete cleared.lastToolFailure;
+  return cleared;
 }
 
 /** 子代理执行器：Bash 调用 → 步骤（命令截 200 字，callId = 调用 id）。模块内用，出口是 noteSubagentToolCall。 */
