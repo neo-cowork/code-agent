@@ -8,7 +8,7 @@ import { isOfflineSendFailureCode } from '../utils/offlineSend';
 import { useMemo } from 'react';
 import { getLastConversationTurnIndex } from '../utils/conversationTurns';
 import type { Message, MessageMetadata } from '@shared/contract';
-import { parseGoalNoticeMessageId } from '@shared/contract/message';
+import { isTurnOpeningMessage, parseGoalNoticeMessageId } from '@shared/contract/message';
 import {
   findRegisteredSystemEvent,
   findUnregisteredSystemEventKeys,
@@ -257,9 +257,9 @@ export function projectTurns(
   // 不上，就看列表里紧挨着的前一行——复制保持行序，那正是它的开启话。开启话不在列表里的
   // （回撤后）原地成卡。
   const goalStartCardByOpeningId = new Map<string, Message>();
-  const isOpeningMessage = (candidate: Message | undefined): candidate is Message => candidate?.role === 'user'
-    && !candidate.isMeta
-    && candidate.metadata?.workbench?.runtimeInputMode !== 'supplement';
+  const isOpeningMessage = (candidate: Message | undefined): candidate is Message => (
+    candidate !== undefined && isTurnOpeningMessage(candidate)
+  );
   for (const [index, message] of messages.entries()) {
     if (message.role !== 'system' || message.metadata?.goalNotice?.kind !== 'start') continue;
     const openingMessageId = parseGoalNoticeMessageId(message.id)?.openingMessageId;

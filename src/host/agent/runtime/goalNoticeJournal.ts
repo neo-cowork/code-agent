@@ -16,6 +16,7 @@ import {
   type GoalGateVerificationCard,
   type Message,
 } from '../../../shared/contract';
+import { isTurnOpeningMessage } from '../../../shared/contract/message';
 import type { SystemEventMessageMetadata } from '../../../shared/contract/systemEventRegistry';
 import { isInferenceHistoryMessage } from '../../context/inferenceHistory';
 import { createLogger } from '../../services/infra/logger';
@@ -135,12 +136,12 @@ export class GoalNoticeJournal {
     return this.receiptWrite;
   }
 
-  /** 由可见用户消息开启的目标：这句开启话在历史末尾；续跑时它后面跟着中断前落下的回复。 */
+  /** 由可见用户消息开启的目标：这句开启话在历史末尾；续跑时它后面跟着中断前落下的回复和补充的话。 */
   private resolveOpening(userMessage: string, displayPrompt?: string): Message | undefined {
     if (!this.deps.visible) return undefined;
     const messages = this.deps.messages;
     if (this.deps.resumed) {
-      return messages.findLast((message) => message.role === 'user' && isInferenceHistoryMessage(message));
+      return messages.findLast((message) => isTurnOpeningMessage(message) && isInferenceHistoryMessage(message));
     }
     const last = messages[messages.length - 1];
     return last?.role === 'user' && isInferenceHistoryMessage(last)

@@ -541,6 +541,8 @@ describe('目标开始卡与回执按登记表投影', () => {
   });
 
   // 卡片内容只写在 metadata.goalNotice 里：正文里的同名 JSON 不论出现在哪种行上都只是正文。
+  // #5320 曾短暂把回执 JSON 写进正文，没有进过任何发版 tag；按 AGENTS.md §5.6 不留兼容读取
+  // （PR #5350 审查 I1），这里守的就是它不被加回来。
   const bodyJsonRows = () => {
     const content = JSON.stringify({ __goalNotice: { kind: 'met', goal: GOAL } });
     return [

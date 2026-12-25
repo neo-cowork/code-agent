@@ -102,8 +102,8 @@ export const GoalNoticeMessage: React.FC<GoalNoticeMessageProps> = ({ notice, me
     sessionId ? state.runningSessionIds.has(sessionId) : false
   ));
   // 重试的是开启这个目标的那句话，回执的 id 里带着它。不能从回执往回找最近一问：目标执行中可能
-  // 补充过别的话；开启话被手动压缩掉之后，前面剩下的是别的问题，这时重试不可用。
-  const retryTargetId = messageId ? parseGoalNoticeMessageId(messageId)?.openingMessageId ?? messageId : undefined;
+  // 补充过别的话。认不出是哪句（分支会话里复制来的回执）或它已被手动压缩掉时，重试不可用。
+  const retryTargetId = messageId ? parseGoalNoticeMessageId(messageId)?.openingMessageId : undefined;
   const canRetry = useSessionStore((state) => state.messages.some((message) => message.id === retryTargetId));
   const handleRetry = useCallback(() => {
     if (retryTargetId) useMessageActionStore.getState().regenerateMessage(retryTargetId);

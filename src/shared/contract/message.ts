@@ -378,6 +378,14 @@ export function isGoalNoticeMessage(message: Pick<Message, 'metadata'>): boolean
   return Boolean(message.metadata?.goalNotice);
 }
 
+/**
+ * 用户开启新一轮的那句话。执行中补充的话属于正在跑的那一轮，不另起一轮；
+ * 目标卡认的「开启话」就是它，投影、手动压缩、恢复续跑同一个口径。
+ */
+export function isTurnOpeningMessage(message: Pick<Message, 'role' | 'isMeta' | 'metadata'>): boolean {
+  return message.role === 'user' && !message.isMeta && message.metadata?.workbench?.runtimeInputMode !== 'supplement';
+}
+
 /** `goalNoticeMessageId` 的反解：卡片行 id → 卡种与它所属那句开启话的 id；不是卡片行返回 null。 */
 export function parseGoalNoticeMessageId(id: string): { kind: 'start' | 'end'; openingMessageId: string } | null {
   const match = /^goal-(start|end):(.+)$/.exec(id);

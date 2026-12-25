@@ -36,7 +36,7 @@ import { DEFAULT_MODEL, DEFAULT_PROVIDER } from '../../shared/constants';
 import { storedTriggerTokens } from '../context/triggerTokens';
 import type { ContextHealthState } from '../../shared/contract/contextHealth';
 import { parseGoalNoticeMessageId, type Message } from '../../shared/contract';
-import { isGoalNoticeMessage } from '../../shared/contract/message';
+import { isGoalNoticeMessage, isTurnOpeningMessage } from '../../shared/contract/message';
 import type { ModelConfig } from '../../shared/contract/model';
 import type { AppSettings } from '../../shared/contract/settings';
 
@@ -312,9 +312,6 @@ function resolveCompactAnchorMessageId(
 function restoreGoalNoticeCards(retained: Message[], stored: Message[]): Message[] {
   const restored = [...retained];
   const storedIndexById = new Map(stored.map((row, index) => [row.id, index]));
-  // What the user adds while the goal runs belongs to the same turn, as on screen.
-  const isTurnOpener = (message: Message) => message.role === 'user' && !message.isMeta
-    && message.metadata?.workbench?.runtimeInputMode !== 'supplement';
   const keptIndex = (id: string) => restored.findIndex((message) => message.id === id);
   stored.forEach((row, rowIndex) => {
     if (!isGoalNoticeMessage(row)) return;
@@ -322,7 +319,7 @@ function restoreGoalNoticeCards(retained: Message[], stored: Message[]): Message
     let openerIndex = card ? storedIndexById.get(card.openingMessageId) : undefined;
     if (!card) {
       for (let at = rowIndex - 1; at >= 0 && openerIndex === undefined; at -= 1) {
-        if (isTurnOpener(stored[at])) openerIndex = at;
+        if (isTurnOpeningMessage(stored[at])) openerIndex = at;
       }
     }
     if (openerIndex === undefined) return;
@@ -332,7 +329,7 @@ function restoreGoalNoticeCards(retained: Message[], stored: Message[]): Message
       if (openerAt >= 0) restored.splice(openerAt + 1, 0, row);
       return;
     }
-    const turnEnd = stored.findIndex((candidate, at) => at > openerIndex && isTurnOpener(candidate));
+    const turnEnd = stored.findIndex((candidate, at) => at > openerIndex && isTurnOpeningMessage(candidate));
     let after = openerAt;
     for (let at = (turnEnd < 0 ? stored.length : turnEnd) - 1; at > openerIndex; at -= 1) {
       if (isGoalNoticeMessage(stored[at])) continue;

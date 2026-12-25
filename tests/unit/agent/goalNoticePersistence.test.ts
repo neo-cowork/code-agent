@@ -688,7 +688,12 @@ describe('goal 开始卡与回执落库（真实 AgentLoop.run + 临时 SQLite�
     expect(emitted.filter((event) => event.type === 'message').map((event) => (event.data as Message).id)).toEqual(['goal-end:u-1']);
   });
 
-  it('恢复续跑：不重复写开始卡，只补回执', async () => {
+  it.each([
+    ['中断前没有别的话', []],
+    ['中断前用户补充过一句', [{
+      ...userRow('u-more', '日期也写上', T0 + 5), metadata: { workbench: { runtimeInputMode: 'supplement' as const } },
+    }]],
+  ])('恢复续跑：不重复写开始卡，只补回执，回执认的是开启目标的那句（%s）', async (_name, addedWhileRunning) => {
     // 中断前的那次 run 也真的跑：以运行失败收场，开始卡已落库、没有回执。库里没有手拼的行。
     let repo = openRepository();
     repo.addMessage(SESSION, userRow('u-1', GOAL, T0));
@@ -696,6 +701,7 @@ describe('goal 开始卡与回执落库（真实 AgentLoop.run + 临时 SQLite�
     expect(storedCards(rows(reopen())).map((card) => [card.id, card.kind])).toEqual([['goal-start:u-1', 'start']]);
 
     repo = reopen();
+    for (const message of addedWhileRunning) repo.addMessage(SESSION, message);
     const snapshot: GoalRecoverySnapshot = new GoalModeController(CONTRACT).snapshot(0, 0, 0, 4_000);
     await runGoal(projectInferenceHistory(rows(repo)), {
       script: 'complete',

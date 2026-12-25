@@ -163,12 +163,12 @@ describe('GoalNoticeMessage', () => {
     };
 
     /** The card in a session that holds these messages, wired to the real message actions. */
-    function retryButton(messages: Message[]) {
+    function retryButton(messages: Message[], card = aborted) {
       const send = vi.fn();
       useAppStore.setState({ language: 'en' });
       useSessionStore.setState({ messages });
       useMessageActionStore.getState().register(send, () => messages);
-      render(<GoalNoticeMessage notice={aborted.metadata!.goalNotice!} messageId={aborted.id} />);
+      render(<GoalNoticeMessage notice={card.metadata!.goalNotice!} messageId={card.id} />);
       return { send, button: screen.getByRole('button', { name: languages.en.agentError.actions.retry }) as HTMLButtonElement };
     }
 
@@ -182,6 +182,14 @@ describe('GoalNoticeMessage', () => {
       expect(button.disabled).toBe(false);
       fireEvent.click(button);
       expect(send.mock.calls).toEqual([[goal.content]]);
+    });
+
+    it('stays off in a forked session, where the copied card no longer names its request', () => {
+      const copied: Message = { ...aborted, id: 'msg_fork_1700000000000_4_abcdef01' };
+      const { send, button } = retryButton([unrelated, goal, supplement, reply, copied], copied);
+      fireEvent.click(button);
+      expect(send).not.toHaveBeenCalled();
+      expect(button.disabled).toBe(true);
     });
 
     it('never sends an earlier request once compaction removed the one that opened the goal', () => {
