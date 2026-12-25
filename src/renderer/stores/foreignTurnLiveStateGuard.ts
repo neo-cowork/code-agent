@@ -130,34 +130,18 @@ export function flushDeferredRunningRuntime(sessionId: string): void {
   useSessionStore.getState().updateSessionRuntime(slot.event);
 }
 
-export type TurnSignalReason = 'reset' | (string & {});
-
 export interface TurnCompletionSignal {
   type?: string;
-  reason?: TurnSignalReason;
   status?: string;
   generating?: boolean;
-  data?: unknown;
-}
-
-/**
- * Distinguishes reset/unstuck synchronization broadcasts from genuine turn
- * completion transitions (Alma PM-012).
- */
-export function isResetBroadcast(event: TurnCompletionSignal | null | undefined): boolean {
-  if (!event) return false;
-  if (event.reason === 'reset') return true;
-  return isRecord(event.data) && event.data.reason === 'reset';
 }
 
 /**
  * Consumers must gate completion-only side effects (retry cleanup, pin release,
  * placeholder teardown, terminal reconciliation) on this returning true.
- * Reset broadcasts still sync running flags so stale STOP indicators unstick.
  */
 export function isTurnCompletionTransition(event: TurnCompletionSignal | null | undefined): boolean {
   if (!event) return false;
-  if (isResetBroadcast(event)) return false;
   if (event.generating === true) return false;
   if (event.status === 'running') return false;
   if (event.type === 'turn_start' || event.type === 'task_start') return false;

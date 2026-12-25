@@ -28,7 +28,6 @@ export type MessageSendKeyMetadata = NonNullable<Message['metadata']> & {
   clientMessageId?: string;
   sendKey?: string;
   slotId?: string;
-  fromNewChatPreview?: boolean;
 };
 
 export type MessageWithSendKey = Omit<Message, 'metadata'> & {
@@ -320,11 +319,10 @@ export function isActiveNewSessionHandshake(
   cachedMessages: readonly Message[] | null | undefined,
 ): boolean {
   if (!sessionId) return false;
-  const hasPreview = Boolean(cachedMessages?.some((message) => {
-    if (!message.id.startsWith('optimistic-')) return false;
-    return readMetadataRecord(message.metadata)?.fromNewChatPreview === true;
-  }));
-  if (!hasPreview) {
+  const hasLivePendingUser = Boolean(cachedMessages?.some((message) => (
+    message.role === 'user' && getLiveWriteTime(sessionId, message.id) !== undefined
+  )));
+  if (!hasLivePendingUser) {
     newSessionHandshakeStamps.delete(sessionId);
     return false;
   }
@@ -366,10 +364,6 @@ function correlationTurnIdOf(message: Pick<Message, 'metadata'>): string | undef
   return readNonEmptyString(message.metadata?.correlation?.turnId);
 }
 
-function isOptimisticMessage(message: Pick<Message, 'id'>): boolean {
-  return message.id.startsWith('optimistic-');
-}
-
 function insertHeldMessage(
   messages: Message[],
   held: Message,
@@ -377,13 +371,13 @@ function insertHeldMessage(
   prevIndex: number,
 ): Message[] {
   const heldKey = getMessageSendKey(held);
-  if (messages.some((message) => message.id === held.id || (isOptimisticMessage(held) && getMessageSendKey(message) === heldKey))) {
+  if (messages.some((message) => message.id === held.id || getMessageSendKey(message) === heldKey)) {
     return messages;
   }
   for (const after of prevMessages.slice(prevIndex + 1)) {
     const afterKey = getMessageSendKey(after);
     const targetIndex = messages.findIndex(
-      (message) => message.id === after.id || (isOptimisticMessage(after) && getMessageSendKey(message) === afterKey),
+      (message) => message.id === after.id || getMessageSendKey(message) === afterKey,
     );
     if (targetIndex >= 0) {
       return [...messages.slice(0, targetIndex), held, ...messages.slice(targetIndex)];
@@ -462,13 +456,6 @@ export function reconcileSnapshotMessages(params: {
       // Superseded by persisted message carrying the same SendKey (optimistic -> persisted swap).
       continue;
     }
-    if (isOptimisticMessage(liveMessage)) {
-      merged = insertHeldMessage(merged, liveMessage, prev, index);
-      mergedIds.add(liveMessage.id);
-      mergedSendKeys.add(liveKey);
-      preservedLive.push(liveMessage.id);
-      continue;
-    }
 
     const liveTime = getLiveWriteTime(sessionId, liveMessage.id);
     if (liveTime !== undefined && !(fetchRequestedAt > liveTime)) {
@@ -520,7 +507,6 @@ export function findIllegitimatelyLostMessages(
 
   return prev.filter((message) => {
     if (nextIds.has(message.id)) return false;
-    if (isOptimisticMessage(message)) return false;
     if (nextSendKeys.has(getMessageSendKey(message))) return false;
     if (isTombstoned(sessionId, message.id)) return false;
     if (isPathDropped(sessionId, message.id)) return false;
@@ -617,12 +603,14 @@ export function reconcileHydrationSnapshot(params: {
     ? mergeWithLiveTail(cleanSnapshot, liveMessages, { sessionId, fetchRequestedAt })
     : null;
   const baseMessages = snapshotMerge?.messages ?? hydrateFallback(cleanSnapshot);
-  const withOutbox = mergeOutbox(sessionId, baseMessages, cleanPersisted);
+  // Run VanishGuard before outbox reconciliation so legitimate pruning of local
+  // failed-send error cards whose clientMessageId reached the DB is never reverted.
   const guarded = mergeLiveTail
-    ? applyVanishGuard(sessionId, liveMessages, withOutbox, onVanishGuardRestore)
-    : withOutbox;
+    ? applyVanishGuard(sessionId, liveMessages, baseMessages, onVanishGuardRestore)
+    : baseMessages;
+  const withOutbox = mergeOutbox(sessionId, guarded, cleanPersisted);
   return {
-    messages: guarded,
+    messages: withOutbox,
     hasLiveTail: snapshotMerge?.hasLiveTail ?? false,
   };
 }

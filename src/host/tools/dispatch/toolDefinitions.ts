@@ -177,6 +177,34 @@ export function getDeferredToolDefinitions(): ToolDefinition[] {
  * 只返回已通过 tool_search 加载的延迟工具。decide 无可用 Jev 路由时即便被
  * select/preload 标记为 loaded 也不进表（handler 兜底返回清晰错误）。
  */
+function resolveDeferredActiveToolSet(
+  requestedNames: ReadonlySet<string>,
+  protocolSchemas: ReturnType<typeof getProtocolToolSchemas>,
+  mcpAllDefinitions: ReturnType<ReturnType<typeof getMCPClient>['getToolDefinitions']>,
+  core: ReadonlySet<string>,
+  decideAvailable: boolean,
+) {
+  // Build the non-core catalog so companion closure expands deferred parent
+  // tools without duplicating CORE_TOOLS or pulling unavailable tools onto the wire.
+  const deferredCatalog = new Set<string>();
+  for (const schema of protocolSchemas) {
+    if (!core.has(schema.name)) deferredCatalog.add(schema.name);
+  }
+  for (const definition of mcpAllDefinitions) {
+    if (
+      !core.has(definition.name) &&
+      definition.name.trim().toLowerCase() !== SCRIPT_RUNTIME.PROGRAMMATIC_PARENT
+    ) {
+      deferredCatalog.add(definition.name);
+    }
+  }
+  return resolveActiveToolSet({
+    requestedTools: requestedNames,
+    catalog: deferredCatalog,
+    isAvailable: (name) => (name !== 'decide' || decideAvailable) && isToolAvailable(name),
+  });
+}
+
 export function getLoadedDeferredToolDefinitions(
   descriptionContext?: ToolDescriptionContext,
   includeForegroundPageRead = false,
@@ -193,26 +221,13 @@ export function getLoadedDeferredToolDefinitions(
   const protocolSchemas = getProtocolToolSchemas();
   const mcpAllDefinitions = getMCPClient().getToolDefinitions();
 
-  // Build the non-core catalog so companion closure expands deferred parent
-  // tools without duplicating CORE_TOOLS or pulling unavailable tools onto the wire.
-  const deferredCatalog = new Set<string>();
-  for (const schema of protocolSchemas) {
-    if (!core.has(schema.name)) deferredCatalog.add(schema.name);
-  }
-  for (const definition of mcpAllDefinitions) {
-    if (
-      !core.has(definition.name) &&
-      definition.name.trim().toLowerCase() !== SCRIPT_RUNTIME.PROGRAMMATIC_PARENT
-    ) {
-      deferredCatalog.add(definition.name);
-    }
-  }
-
-  const resolution = resolveActiveToolSet({
-    requestedTools: loadedNames,
-    catalog: deferredCatalog,
-    isAvailable: (name) => (name !== 'decide' || decideAvailable) && isToolAvailable(name),
-  });
+  const resolution = resolveDeferredActiveToolSet(
+    loadedNames,
+    protocolSchemas,
+    mcpAllDefinitions,
+    core,
+    decideAvailable,
+  );
   if (resolution.blockedCompanions.length > 0) {
     logger.debug('Blocked or missing tool companions for active deferred tool set', {
       blockedCompanions: resolution.blockedCompanions,
@@ -238,16 +253,38 @@ export function getLoadedDeferredToolDefinitions(
  * Schema getLoadedDeferredToolDefinitions would send for these names.
  * Description uses the same cloud || dynamic || static resolution as rendering.
  * sentTokens counts the provider-normalized wire, not the static description alone.
+ * When `options.expandCompanions` is true, also includes any newly exposed companion
+ * schemas brought in by loading `names` relative to currently loaded deferred tools.
  */
 export function readDeferredToolInjectionSchemas(
   names: readonly string[],
   descriptionContext?: ToolDescriptionContext,
   provider?: string,
+  options?: { expandCompanions?: boolean },
 ): InjectedToolSchema[] {
+  const protocolSchemas = getProtocolToolSchemas();
+  const mcp = getMCPClient() as { getToolDefinitions?: () => Array<{ name: string; description: string; inputSchema: unknown }> };
+  const mcpAllDefinitions = (mcp.getToolDefinitions?.() ?? []) as ReturnType<ReturnType<typeof getMCPClient>['getToolDefinitions']>;
   const wanted = new Set(names);
+  if (options?.expandCompanions && names.length > 0) {
+    const core = new Set(CORE_TOOLS);
+    const decideAvailable = isDecideToolAvailable();
+    const currentlyLoaded = new Set(
+      getToolSearchService().getLoadedDeferredTools().filter((name) => !core.has(name)),
+    );
+    const beforeLoaded = new Set([...currentlyLoaded].filter((name) => !wanted.has(name)));
+    const afterLoaded = new Set([...currentlyLoaded, ...[...wanted].filter((name) => !core.has(name))]);
+    const beforeActive = new Set(
+      resolveDeferredActiveToolSet(beforeLoaded, protocolSchemas, mcpAllDefinitions, core, decideAvailable).activeTools,
+    );
+    const afterActive = resolveDeferredActiveToolSet(afterLoaded, protocolSchemas, mcpAllDefinitions, core, decideAvailable).activeTools;
+    for (const toolName of afterActive) {
+      if (!beforeActive.has(toolName)) wanted.add(toolName);
+    }
+  }
   const cloudToolMeta = getCloudConfigService().getAllToolMeta();
   const found: InjectedToolSchema[] = [];
-  for (const schema of getProtocolToolSchemas()) {
+  for (const schema of protocolSchemas) {
     if (!wanted.has(schema.name)) continue;
     const definition = schemaToDefinition(schema, cloudToolMeta, descriptionContext);
     found.push({
@@ -257,9 +294,12 @@ export function readDeferredToolInjectionSchemas(
       sentTokens: measureSentToolTokens(definition, provider),
     });
   }
-  const mcp = getMCPClient() as { getToolDefinitions?: () => Array<{ name: string; description: string; inputSchema: unknown }> };
-  for (const definition of mcp.getToolDefinitions?.() ?? []) {
-    if (!wanted.has(definition.name) || found.some((schema) => schema.name === definition.name)) continue;
+  for (const definition of mcpAllDefinitions) {
+    if (
+      !wanted.has(definition.name) ||
+      definition.name.trim().toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT ||
+      found.some((schema) => schema.name === definition.name)
+    ) continue;
     const sent = {
       name: definition.name,
       description: definition.description,

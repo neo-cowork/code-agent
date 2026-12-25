@@ -233,4 +233,51 @@ describe('consolidateLightMemory silent-degradation guard (PM-474)', () => {
     expect(report.outcome).toBe('applied');
     expect(report.markedConsolidated).toBe(true);
   });
+
+  it('redacts raw upstream error text from persisted audit diagnosticReason', async () => {
+    mocks.memoryTask.mockResolvedValueOnce({
+      success: false,
+      failureReason: 'http_error',
+      error: 'Bearer sk-secret-should-not-persist upstream body echo',
+    });
+
+    const report = await consolidateLightMemory({ force: true, workingDirectory: root, db: new FakeMemoryDb() });
+    expect(report.outcome).toBe('failed');
+    expect(report.markedConsolidated).toBe(false);
+    expect(report.diagnosticReason).not.toContain('sk-secret-should-not-persist');
+    expect(report.diagnosticReason).toContain('http_error');
+
+    const audit = await readAuditLines();
+    expect(JSON.stringify(audit.at(-1))).not.toContain('sk-secret-should-not-persist');
+  });
+
+  it('marks failure and markedConsolidated=false when final or pending audit append fails', async () => {
+    const auditPath = path.join(memoryDir, MEMORY_CONSOLIDATION.AUDIT_FILENAME);
+    await fs.rm(auditPath, { force: true });
+    await fs.mkdir(auditPath, { recursive: true });
+    mocks.memoryTask.mockResolvedValueOnce({
+      success: true,
+      content: JSON.stringify({
+        actions: [{
+          kind: 'merge',
+          sources: ['a.md', 'b.md'],
+          result: {
+            filename: 'merged-topic-ab',
+            name: 'Merged Topic',
+            description: 'Merged facts',
+            type: 'project',
+            content: 'Fact A stays intact and Fact B stays intact with full context preserved.',
+          },
+          reason: 'Identical topic.',
+        }],
+        conflicts: [],
+      }),
+    });
+
+    const report = await consolidateLightMemory({ force: true, workingDirectory: root, db: new FakeMemoryDb() });
+    expect(report.applied).toBe(false);
+    expect(report.outcome).toBe('failed');
+    expect(report.skipReason).toBe('pending_audit_append_failed');
+    expect(report.markedConsolidated).toBe(false);
+  });
 });

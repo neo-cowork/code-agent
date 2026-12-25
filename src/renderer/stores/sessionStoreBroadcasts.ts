@@ -68,9 +68,9 @@ export async function bindInitializedSessionBroadcasts(
   });
   rememberLastViewedSession(useSessionStore.getState().currentSessionId);
 
-  ipcService.on(IPC_CHANNELS.SESSION_UPDATED, (event: SessionUpdatedEvent & { reason?: string }) => {
-    const { sessionId, updates, reason } = event;
-    const isCompletion = isTurnCompletionTransition({ status: updates?.status, reason });
+  ipcService.on(IPC_CHANNELS.SESSION_UPDATED, (event: SessionUpdatedEvent) => {
+    const { sessionId, updates } = event;
+    const isCompletion = isTurnCompletionTransition({ status: updates?.status });
     const previous = useSessionStore.getState().sessions.find((session) => session.id === sessionId);
     useSessionStore.setState((state) => ({
       sessions: state.sessions.map((session) => (
@@ -87,11 +87,9 @@ export async function bindInitializedSessionBroadcasts(
     if (isTerminalRecoverySessionStatus(updates?.status)) {
       clearDeferredRunningRuntime(sessionId);
       // 终态粘滞：记下宿主戳，拦住终局前读库的旧 load 响应与开跑时的旧 running 广播。
-      // reason: 'reset' still syncs flags (unstuck), but skips completion side effects (Alma PM-012).
       useTerminalRunGuardStore.getState().markTerminal(
         sessionId,
         typeof updates?.updatedAt === 'number' ? updates.updatedAt : null,
-        reason ? { reason } : undefined,
       );
       useAppStore.getState().setSessionProcessing(sessionId, false);
       useTaskStore.getState().updateSessionState(sessionId, { status: 'idle' });
@@ -130,7 +128,7 @@ export async function bindInitializedSessionBroadcasts(
     useAppStore.getState().setWorkingDirectory(event.dir ?? null);
   });
 
-  ipcService.on(IPC_CHANNELS.SESSION_STATUS_UPDATE, (event: SessionStatusUpdateEvent & { reason?: string }) => {
+  ipcService.on(IPC_CHANNELS.SESSION_STATUS_UPDATE, (event: SessionStatusUpdateEvent) => {
     if (event.status === 'running' && openSessionAwaitingForeignNewTurn(event.sessionId)) {
       rememberDeferredRunningRuntime(event);
       useSessionStore.getState().updateSessionRuntime({ ...event, status: 'idle' });
@@ -146,7 +144,7 @@ export async function bindInitializedSessionBroadcasts(
     // idle + 没有活跃代理：脱离回合的 task_complete 若没送到，这是宿主说会话已空闲的另一条出口。
     if (event.status === 'idle' && event.activeAgentCount === 0) {
       terminalTasksWhileHostRunning.delete(event.sessionId);
-      closeFinishedRunState(event.sessionId, { hostSettledIdle: true, reason: event.reason });
+      closeFinishedRunState(event.sessionId, { hostSettledIdle: true });
     }
   });
 

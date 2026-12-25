@@ -30,11 +30,9 @@ import {
   type VanishGuardEvent,
 } from '../../../src/renderer/stores/threadStateLedger';
 import {
-  isResetBroadcast,
   isTurnCompletionTransition,
 } from '../../../src/renderer/stores/foreignTurnLiveStateGuard';
 import {
-  isResetTerminalSignal,
   useTerminalRunGuardStore,
 } from '../../../src/renderer/stores/terminalRunGuardStore';
 import { closeFinishedRunState } from '../../../src/renderer/stores/closeFinishedRunState';
@@ -198,12 +196,13 @@ describe('snapshot fetch fence & decideSnapshotApplication', () => {
   });
 
   it('grants the new-session handshake exemption only to the navigation that claimed it', () => {
-    const prewarm = [msg('optimistic-1', 'user', { metadata: { fromNewChatPreview: true } })];
+    const prewarm = [msg('real-client-uuid-1', 'user')];
+    markLiveWrite('s1', 'real-client-uuid-1', 1000);
     expect(isActiveNewSessionHandshake('s1', 1000, prewarm)).toBe(true);
     expect(isActiveNewSessionHandshake('s1', 1000, prewarm)).toBe(true);
     expect(isActiveNewSessionHandshake('s1', 2000, prewarm)).toBe(false);
-    // Releasing on real data allows a later handshake to claim afresh.
-    expect(isActiveNewSessionHandshake('s1', 2000, [msg('u1', 'user')])).toBe(false);
+    // Releasing when no pending live user message is present allows a later handshake to claim afresh.
+    expect(isActiveNewSessionHandshake('s1', 2000, [msg('persisted-u1', 'user')])).toBe(false);
     expect(isActiveNewSessionHandshake('s1', 3000, prewarm)).toBe(true);
   });
 
@@ -269,15 +268,8 @@ describe('reconcileSnapshotMessages & VanishGuard', () => {
   });
 });
 
-describe('reset broadcast guards (foreignTurnLiveStateGuard / terminalRunGuardStore / closeFinishedRunState)', () => {
-  it('distinguishes reset broadcasts from genuine turn completion transitions', () => {
-    expect(isResetBroadcast({ reason: 'reset' })).toBe(true);
-    expect(isResetBroadcast({ type: 'agent_complete', data: { reason: 'reset' } })).toBe(true);
-    expect(isResetBroadcast({ type: 'agent_complete' })).toBe(false);
-
-    expect(isTurnCompletionTransition({ type: 'agent_complete', reason: 'reset' })).toBe(false);
-    expect(isTurnCompletionTransition({ type: 'agent_complete', data: { reason: 'reset' } })).toBe(false);
-    expect(isTurnCompletionTransition({ status: 'idle', reason: 'reset' })).toBe(false);
+describe('turn completion guards (foreignTurnLiveStateGuard / terminalRunGuardStore / closeFinishedRunState)', () => {
+  it('distinguishes running/start signals from genuine turn completion transitions', () => {
     expect(isTurnCompletionTransition({ generating: true })).toBe(false);
     expect(isTurnCompletionTransition({ status: 'running' })).toBe(false);
     expect(isTurnCompletionTransition({ type: 'turn_start' })).toBe(false);
@@ -288,24 +280,17 @@ describe('reset broadcast guards (foreignTurnLiveStateGuard / terminalRunGuardSt
     expect(isTurnCompletionTransition({ generating: false })).toBe(true);
   });
 
-  it('tracks reset vs completion in terminalRunGuardStore without breaking unstuck flag sync', () => {
-    expect(isResetTerminalSignal({ reason: 'reset' })).toBe(true);
-    expect(isResetTerminalSignal(undefined)).toBe(false);
-
+  it('tracks terminal vs rearm transitions in terminalRunGuardStore', () => {
     const guard = useTerminalRunGuardStore.getState();
-    guard.markTerminal('s1', 500, { reason: 'reset' });
+    guard.markTerminal('s1', 500);
     expect(useTerminalRunGuardStore.getState().hasTerminal('s1')).toBe(true);
-    expect(useTerminalRunGuardStore.getState().isLastTerminalReset('s1')).toBe(true);
-
-    guard.markTerminal('s1', 600);
-    expect(useTerminalRunGuardStore.getState().isLastTerminalReset('s1')).toBe(false);
 
     guard.rearmForNewRun('s1');
     expect(useTerminalRunGuardStore.getState().hasTerminal('s1')).toBe(false);
-    expect(useTerminalRunGuardStore.getState().isLastTerminalReset('s1')).toBe(false);
+    expect(useTerminalRunGuardStore.getState().hasUnendedRun('s1')).toBe(true);
   });
 
-  it('closeFinishedRunState with reason reset clears UI running flags without closing unendedRuns', () => {
+  it('closeFinishedRunState keeps unendedRun open until hostSettledIdle after terminal', () => {
     useTerminalRunGuardStore.getState().rearmForNewRun('s1');
     useAppStore.getState().setSessionProcessing('s1', true);
     useTaskStore.getState().updateSessionState('s1', { status: 'running' });
@@ -314,12 +299,15 @@ describe('reset broadcast guards (foreignTurnLiveStateGuard / terminalRunGuardSt
       sessionRuntimes: new Map([['s1', { sessionId: 's1', status: 'running', activeAgentCount: 1, contextHealth: null, lastActivityAt: 1 }]]),
     });
 
-    closeFinishedRunState('s1', { hostSettledIdle: true, reason: 'reset' });
+    closeFinishedRunState('s1', { hostSettledIdle: true });
+    expect(useTerminalRunGuardStore.getState().hasUnendedRun('s1')).toBe(true);
+    expect(useAppStore.getState().isSessionProcessing('s1')).toBe(true);
 
+    useTerminalRunGuardStore.getState().markTerminal('s1', 500);
+    closeFinishedRunState('s1', { hostSettledIdle: true });
     expect(useAppStore.getState().isSessionProcessing('s1')).toBe(false);
     expect(useTaskStore.getState().sessionStates.s1?.status).toBe('idle');
     expect(useSessionStore.getState().runningSessionIds.has('s1')).toBe(false);
-    // Unended run remains open because reset is NOT proof of completion!
-    expect(useTerminalRunGuardStore.getState().hasUnendedRun('s1')).toBe(true);
+    expect(useTerminalRunGuardStore.getState().hasUnendedRun('s1')).toBe(false);
   });
 });

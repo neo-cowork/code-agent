@@ -15,8 +15,6 @@ const LIVE_TASK_STATUSES = new Set(['running', 'paused', 'queued', 'cancelling']
 
 interface CloseFinishedRunStateOptions {
   hostSettledIdle?: boolean;
-  /** 'reset' clears stale UI running flags without marking an unended run as completed. */
-  reason?: string;
 }
 
 export function closeFinishedRunState(
@@ -24,15 +22,12 @@ export function closeFinishedRunState(
   options?: CloseFinishedRunStateOptions,
 ): void {
   if (!sessionId) return;
-  const isReset = options?.reason === 'reset';
   const guard = useTerminalRunGuardStore.getState();
   if (guard.hasUnendedRun(sessionId)) {
-    if (!isReset && !(options?.hostSettledIdle && guard.hasTerminal(sessionId))) {
+    if (!(options?.hostSettledIdle && guard.hasTerminal(sessionId))) {
       return;
     }
-    if (!isReset) {
-      guard.markRunEndObserved(sessionId);
-    }
+    guard.markRunEndObserved(sessionId);
   }
 
   if (useAppStore.getState().isSessionProcessing(sessionId)) {

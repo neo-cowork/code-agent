@@ -13,7 +13,10 @@ import { ToolRegistry } from '../../../src/host/tools/registry';
 import { registerMigratedTools } from '../../../src/host/tools/modules';
 import { resetProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
 import { getToolSearchService, resetToolSearchService } from '../../../src/host/services/toolSearch/toolSearchService';
-import { getLoadedDeferredToolDefinitions } from '../../../src/host/tools/dispatch/toolDefinitions';
+import {
+  getLoadedDeferredToolDefinitions,
+  readDeferredToolInjectionSchemas,
+} from '../../../src/host/tools/dispatch/toolDefinitions';
 
 vi.mock('../../../src/host/services/cloud', () => ({
   getCloudConfigService: () => ({
@@ -316,5 +319,27 @@ describe('getLoadedDeferredToolDefinitions companion integration', () => {
     const names = getLoadedDeferredToolDefinitions().map((definition) => definition.name);
     expect(names).toEqual(['tmeetRecordList', 'tmeetRecordRead']);
     expect(new Set(names).size).toBe(names.length);
+  });
+
+  it('includes newly exposed companion schemas when measuring injection budgets', () => {
+    const service = getToolSearchService();
+    service.selectTool('terminal_open');
+
+    const defaultSchemas = readDeferredToolInjectionSchemas(['terminal_open']).map((s) => s.name);
+    expect(defaultSchemas).toEqual(['terminal_open']);
+
+    const expandedSchemas = readDeferredToolInjectionSchemas(
+      ['terminal_open'],
+      undefined,
+      undefined,
+      { expandCompanions: true },
+    ).map((s) => s.name).sort(compareToolNames);
+    expect(expandedSchemas).toEqual([
+      'terminal_list',
+      'terminal_open',
+      'terminal_read',
+      'terminal_wait',
+      'terminal_write',
+    ]);
   });
 });

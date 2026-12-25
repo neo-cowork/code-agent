@@ -512,6 +512,19 @@ async function appendAudit(
 // Main entry
 // ----------------------------------------------------------------------------
 
+const SAFE_ERROR_CODE_RE = /^[A-Za-z][A-Za-z0-9_]{1,48}$/;
+
+/** Extract only a stable code/category for persisted audit rows; never store raw error/response bodies. */
+function safeConsolidationErrorCode(error: unknown, fallback = 'unknown_error'): string {
+  if (typeof error === 'string' && SAFE_ERROR_CODE_RE.test(error)) return error;
+  if (error && typeof error === 'object') {
+    const rec = error as { code?: unknown; name?: unknown };
+    if (typeof rec.code === 'string' && SAFE_ERROR_CODE_RE.test(rec.code)) return rec.code;
+    if (typeof rec.name === 'string' && SAFE_ERROR_CODE_RE.test(rec.name)) return rec.name;
+  }
+  return fallback;
+}
+
 /**
  * Run a Light Memory consolidation pass.
  * @param opts.dryRun when true, compute the plan + diff but never write to disk.
@@ -547,10 +560,16 @@ export async function consolidateLightMemory(
     try {
       return await appendAudit(report, { flaggedSources: [...flagged], ...extra }, { auditId });
     } catch (error) {
-      logger.error('Consolidation audit append failed', { error });
+      const code = safeConsolidationErrorCode(error, 'audit_write_error');
+      logger.error('Consolidation audit append failed', { code });
       return {
         ...report,
-        error: [report.error, `audit append failed: ${String(error)}`].filter(Boolean).join('; '),
+        applied: false,
+        outcome: 'failed',
+        skipReason: 'audit_append_failed',
+        markedConsolidated: false,
+        diagnosticReason: `Consolidation audit append failed (${code}); not marked consolidated.`,
+        error: [report.error, `audit append failed: ${code}`].filter(Boolean).join('; '),
       };
     }
   };
@@ -631,12 +650,16 @@ export async function consolidateLightMemory(
       const isEmpty = result.failureReason === 'empty_response' || (result.success && !trimmedContent);
       const skipReason = isMissingModel ? 'missing_model' : isEmpty ? 'empty_response' : 'model_failed';
       const outcome = isMissingModel ? 'skipped' : 'failed';
+      const safeReason = safeConsolidationErrorCode(
+        result.failureReason,
+        isEmpty ? 'empty_response' : isMissingModel ? 'model_unavailable' : 'model_failed',
+      );
       const errorText = result.error ?? (isEmpty ? 'empty response from quick model' : 'quick model unavailable');
       const diagnosticReason = isMissingModel
-        ? `Consolidation skipped: memory model unavailable (${errorText}); not marked consolidated.`
+        ? `Consolidation skipped: memory model unavailable (${safeReason}); not marked consolidated.`
         : isEmpty
-          ? `Consolidation failed: memory model returned empty output (${errorText}); not marked consolidated.`
-          : `Consolidation failed: memory model call failed (${errorText}); not marked consolidated.`;
+          ? `Consolidation failed: memory model returned empty output (${safeReason}); not marked consolidated.`
+          : `Consolidation failed: memory model call failed (${safeReason}); not marked consolidated.`;
       logger.warn(diagnosticReason, { skipReason, failureReason: result.failureReason });
       return finish({
         triggered: true, applied: false, dryRun, reason: trigger.reason,
@@ -658,8 +681,9 @@ export async function consolidateLightMemory(
         error: 'Consolidation aborted',
       }, { instructionPaths: instructionFiles.map((file) => file.path), instructionsBefore });
     }
-    const diagnosticReason = `Consolidation failed: LLM call threw (${String(error)}); not marked consolidated.`;
-    logger.warn(diagnosticReason, { reason: trigger.reason });
+    const code = safeConsolidationErrorCode(error, 'model_throw');
+    const diagnosticReason = `Consolidation failed: LLM call threw (${code}); not marked consolidated.`;
+    logger.warn(diagnosticReason, { reason: trigger.reason, code });
     return finish({
       triggered: true, applied: false, dryRun, reason: trigger.reason,
       outcome: 'failed', skipReason: 'model_failed', markedConsolidated: false, diagnosticReason,
@@ -831,18 +855,23 @@ export async function consolidateLightMemory(
       diff,
     }, { ...auditContext, flaggedSources: [...flagged] }, { outcome: 'pending' });
   } catch (error) {
-    logger.error('Consolidation pending audit append failed', { error });
+    const code = safeConsolidationErrorCode(error, 'pending_audit_write_error');
+    logger.error('Consolidation pending audit append failed', { code });
     return {
       triggered: true,
       applied: false,
       dryRun: false,
+      outcome: 'failed',
+      skipReason: 'pending_audit_append_failed',
+      markedConsolidated: false,
+      diagnosticReason: `Consolidation pending audit append failed (${code}); not marked consolidated.`,
       reason: trigger.reason,
       before,
       after: before,
       actions: plan.actions,
       conflicts: plan.conflicts,
       diff,
-      error: `pending audit append failed: ${String(error)}`,
+      error: `pending audit append failed: ${code}`,
     };
   }
 
@@ -941,7 +970,7 @@ export async function consolidateLightMemory(
       conflicts: plan.conflicts,
       diff,
     };
-    return finish({
+    const finalized = await finish({
       ...appliedReport,
       markedConsolidated: canMarkConsolidated(appliedReport),
     }, {
@@ -952,17 +981,22 @@ export async function consolidateLightMemory(
       indexPointers,
       mirror,
     }, pendingAudit.auditId);
+    return {
+      ...finalized,
+      markedConsolidated: canMarkConsolidated(finalized),
+    };
   } catch (error) {
-    logger.error('Consolidation apply failed', { error });
+    const code = safeConsolidationErrorCode(error, 'apply_error');
+    logger.error('Consolidation apply failed', { code });
     return finish({
       triggered: true, applied: false, dryRun: false, reason: trigger.reason,
       outcome: 'failed', skipReason: 'apply_failed', markedConsolidated: false,
-      diagnosticReason: `Consolidation apply failed (${String(error)}); not marked consolidated.`,
+      diagnosticReason: `Consolidation apply failed (${code}); not marked consolidated.`,
       before, after: { fileCount: afterCount, indexLineCount: health.indexLineCount },
       actions: plan.actions,
       conflicts: plan.conflicts,
       diff,
-      error: String(error),
+      error: code,
     }, auditContext, pendingAudit.auditId);
   }
 }

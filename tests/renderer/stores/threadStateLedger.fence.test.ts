@@ -4,7 +4,7 @@
 //   2. Tombstone proof is required to delete; tombstoned messages never resurrect.
 //   3. VanishGuard restores illegitimately lost recent live messages + emits warning.
 //   4. SendKey survives optimistic -> persisted swaps (stable row keys).
-//   5. reason: 'reset' broadcast unsticks flags without triggering completion transitions.
+//   5. VanishGuard runs before outbox pruning so DB-accepted failed-send error cards stay removed.
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message, Session } from '../../../src/shared/contract';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
@@ -18,6 +18,7 @@ import {
   getMessageSendKey,
   markLiveWrite,
   markPendingReplacement,
+  reconcileHydrationSnapshot,
   reconcileSnapshotMessages,
   type MessageWithSendKey,
 } from '../../../src/renderer/stores/threadStateLedger';
@@ -282,8 +283,37 @@ describe('Fence 4: SendKey survives optimistic -> persisted swap', () => {
   });
 });
 
-describe('Fence 5: reason: "reset" broadcast clears stale flags without firing completion transitions', () => {
-  it('SESSION_UPDATED with reason: "reset" unsticks UI state but suppresses terminal reconciliation & records reset', async () => {
+describe('Fence 5: VanishGuard respects legitimate failed-send outbox pruning', () => {
+  it('does not resurrect a live-written error card deleted by mergeFailedSendOutbox when DB accepted the user message', () => {
+    const now = Date.now();
+    const userMsg = msg('client-uuid-42', 'user', { content: 'send me', timestamp: 100 });
+    const errMsg = msg('err-card-42', 'assistant', { content: 'network error', timestamp: 101 });
+    markLiveWrite('s-fence', userMsg.id, now);
+    markLiveWrite('s-fence', errMsg.id, now);
+
+    const onRestore = vi.fn();
+    const result = reconcileHydrationSnapshot({
+      sessionId: 's-fence',
+      snapshotMessages: [userMsg],
+      liveMessages: [userMsg, errMsg],
+      mergeLiveTail: true,
+      fetchRequestedAt: now - 10,
+      mergeWithLiveTail: (_snap, live) => ({ messages: live, hasLiveTail: true }),
+      hydrateFallback: (snap) => snap,
+      mergeOutbox: (_sid, messages, persisted) => (
+        persisted.some((m) => m.id === userMsg.id)
+          ? messages.filter((m) => m.id !== errMsg.id)
+          : messages
+      ),
+      persistedMessages: [userMsg],
+      onVanishGuardRestore: onRestore,
+    });
+
+    expect(result.messages.map((m) => m.id)).toEqual(['client-uuid-42']);
+    expect(onRestore).not.toHaveBeenCalled();
+  });
+
+  it('still clears UI running flags on terminal SESSION_UPDATED broadcast', async () => {
     vi.useFakeTimers();
     mockInvoke.mockResolvedValue(undefined);
     mockDomainInvoke.mockResolvedValue({ success: true, data: makeSession('s-fence', 'idle') });
@@ -305,19 +335,11 @@ describe('Fence 5: reason: "reset" broadcast clears stale flags without firing c
 
     emitChannel(IPC_CHANNELS.SESSION_UPDATED, {
       sessionId: 's-fence',
-      reason: 'reset',
       updates: { status: 'idle', updatedAt: 500 },
     });
 
-    // Unstuck flag sync still executes unconditionally:
     expect(useAppStore.getState().isSessionProcessing('s-fence')).toBe(false);
     expect(useTaskStore.getState().sessionStates['s-fence']?.status).toBe('idle');
-    expect(useTerminalRunGuardStore.getState().isLastTerminalReset('s-fence')).toBe(true);
-    // Unended run is NOT falsely marked completed:
-    expect(useTerminalRunGuardStore.getState().hasUnendedRun('s-fence')).toBe(true);
-
-    // Advance past terminalStatusReconcile grace window — no forced reload triggered!
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(mockDomainInvoke).not.toHaveBeenCalledWith('session', 'load', expect.anything());
+    expect(useTerminalRunGuardStore.getState().hasTerminal('s-fence')).toBe(true);
   });
 });

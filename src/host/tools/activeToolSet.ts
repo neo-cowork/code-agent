@@ -20,12 +20,13 @@
  * protocol tools (`parent -> required companions`).
  *
  * Every tool name listed here must exist in `registerMigratedTools()`.
- * Enforced by `tests/host/tools/activeToolSet.test.ts`.
+ * Enforced by `tests/unit/tools/activeToolSet.test.ts`.
  */
 export const TOOL_COMPANIONS: Readonly<Record<string, readonly string[]>> = {
   // Background shell execution: Bash starts background commands (`run_in_background=true`);
   // Process is Neo's unified facade for output/poll/log/kill (supersedes task_output/kill_shell
-  // per N-L8-UNREACH19).
+  // per N-L8-UNREACH19). Note: applies when resolving full tool sets including core tools;
+  // deferred-only closure (`getLoadedDeferredToolDefinitions`) starts from non-core tools.
   Bash: ['Process'],
   // Shared interactive terminal lifecycle (terminal.schema.ts requires terminal_read or
   // terminal_wait after every terminal_write to observe actual terminal state).

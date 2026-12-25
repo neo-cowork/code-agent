@@ -363,7 +363,15 @@ function enforceSingleInjectionCeiling(
 ): { ok: true; output: string } | { ok: false; measured: number; allowed: number; name: string } {
   const insertedLoads = result.insertedLoads ?? [];
   const freshNames = insertedLoads.map((claim) => claim.name);
-  const measurable = readDeferredToolInjectionSchemas(freshNames, options.descriptionContext, options.provider);
+  // Automatic keyword injection must budget the full newly exposed companion closure
+  // against the 520-token ceiling. Explicit select:<tool> measures only the requested
+  // tool so dynamic-catalog tools like AgentSpawn retain their pinned select budget.
+  const measurable = readDeferredToolInjectionSchemas(
+    freshNames,
+    options.descriptionContext,
+    options.provider,
+    { expandCompanions: !options.explicitSelect },
+  );
   const schemaTokens = measurable.reduce((sum, schema) => sum + (schema.sentTokens ?? 0), 0);
   const ceiling = options.explicitSelect ? EXPLICIT_SELECT_TOKEN_CEILING : SINGLE_INJECTION_TOKEN_CEILING;
   const fullText = renderToolSearchLines(result, new Set()).join('\n');
