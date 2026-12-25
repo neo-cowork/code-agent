@@ -31,7 +31,7 @@ export const MORNING_TRIAGE_DRAFTING_BLOCK_ZH =
 export const MORNING_TRIAGE_URGENCY_CRITERIA_ZH =
   '今天之内必须由我本人回复、决定或到场的事（例如今天截止的事项）才算今天必须处理；只有这类事才通知我';
 
-export type CronTemplateId =
+type CronTemplateId =
   | 'daily-lookahead'
   | 'daily-review'
   | 'weekly-review'

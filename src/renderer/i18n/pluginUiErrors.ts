@@ -14,7 +14,7 @@ export const PLUGIN_UI_ERROR_CODES = {
   FORBIDDEN_DOM_ACCESS: 'plugin_ui.forbidden_dom_access',
 } as const;
 
-export type PluginUiStaticErrorCode =
+type PluginUiStaticErrorCode =
   | typeof PLUGIN_UI_ERROR_CODES.UNSUPPORTED_SLOT
   | typeof PLUGIN_UI_ERROR_CODES.MISSING_ASSETS
   | typeof PLUGIN_UI_ERROR_CODES.SDK_VERSION_MISMATCH
@@ -26,11 +26,11 @@ export type PluginUiStaticErrorCode =
   | typeof PLUGIN_UI_ERROR_CODES.ASSET_LOAD_FAILED
   | typeof PLUGIN_UI_ERROR_CODES.ACTIVATE_RETURNED_ELEMENT;
 
-export type PluginUiErrorCode =
+type PluginUiErrorCode =
   | PluginUiStaticErrorCode
   | typeof PLUGIN_UI_ERROR_CODES.FORBIDDEN_DOM_ACCESS;
 
-export interface ForbiddenDomAccessParams {
+interface ForbiddenDomAccessParams {
   label: string;
   reason: string;
 }
@@ -109,14 +109,14 @@ const ZH_SENTENCE_TO_CODE = new Map<string, PluginUiStaticErrorCode>(
 const FORBIDDEN_DOM_PREFIX = `${PLUGIN_UI_ERROR_CODES.FORBIDDEN_DOM_ACCESS}:`;
 const FORBIDDEN_DOM_ZH_RE = /^(.+) cannot access (.+); 插件界面只能使用宿主提供的座位与 props$/u;
 
-export function encodePluginUiError(
+function encodePluginUiError(
   code: PluginUiStaticErrorCode,
 ): string;
-export function encodePluginUiError(
+function encodePluginUiError(
   code: typeof PLUGIN_UI_ERROR_CODES.FORBIDDEN_DOM_ACCESS,
   params: ForbiddenDomAccessParams,
 ): string;
-export function encodePluginUiError(
+function encodePluginUiError(
   code: PluginUiErrorCode,
   params?: ForbiddenDomAccessParams,
 ): string {

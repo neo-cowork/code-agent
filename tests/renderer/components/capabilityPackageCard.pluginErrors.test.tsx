@@ -4,8 +4,8 @@ import { cleanup, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { InstalledCapabilityPackage } from '../../../src/shared/contract/capabilityPackage';
 import {
-  encodePluginUiError,
   PLUGIN_UI_ERROR_CODES,
+  PluginUiLoadError,
 } from '../../../src/renderer/i18n/pluginUiErrors';
 import { CapabilityPackageCard } from '../../../src/renderer/components/features/settings/tabs/CapabilityPackageCard';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
@@ -46,10 +46,10 @@ const CODE_TO_LEGACY_ZH: ReadonlyArray<readonly [string, string]> = [
     '插件 activate() 不能返回 React 元素或组件；界面只能通过 slots.register 注册',
   ],
   [
-    encodePluginUiError(PLUGIN_UI_ERROR_CODES.FORBIDDEN_DOM_ACCESS, {
+    new PluginUiLoadError(PLUGIN_UI_ERROR_CODES.FORBIDDEN_DOM_ACCESS, {
       label: 'Slot component settings.section',
       reason: 'window',
-    }),
+    }).message,
     'Slot component settings.section cannot access window; 插件界面只能使用宿主提供的座位与 props',
   ],
 ];
