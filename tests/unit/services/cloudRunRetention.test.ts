@@ -35,16 +35,19 @@ const schemaLogger = {
 } as unknown as Parameters<typeof applySchema>[1];
 
 interface TestLogger {
-  info: ReturnType<typeof vi.fn>;
-  warn: ReturnType<typeof vi.fn>;
-  error: ReturnType<typeof vi.fn>;
+  info: (message: string, ...args: unknown[]) => void;
+  warn: (message: string, ...args: unknown[]) => void;
+  error: (message: string, ...args: unknown[]) => void;
+  debug: (message: string, ...args: unknown[]) => void;
 }
 
 function makeLogger(): TestLogger {
+  const noop = (_message: string, ..._args: unknown[]) => {};
   return {
-    info: vi.fn(),
-    warn: vi.fn(),
-    error: vi.fn(),
+    info: vi.fn(noop),
+    warn: vi.fn(noop),
+    error: vi.fn(noop),
+    debug: vi.fn(noop),
   };
 }
 
@@ -776,14 +779,21 @@ describe('CloudRunRetentionSweep', () => {
       } as unknown as ReturnType<typeof databaseServiceModule.getDatabase>);
 
       try {
+        const baseRouterDeps = {
+          pendingLocalToolCalls: new Map(),
+          tryGetSessionManager: async () => null,
+          getSupabaseForSession: async () => null,
+          logger: logs,
+        };
+
         // Desktop mode: should NOT start
         delete process.env[WEB_SERVER_SERVICE.MODE_ENV];
         let desktopHook: (() => void) | undefined;
         createAgentRouter({
+          ...baseRouterDeps,
           runRegistry: new RunRegistry(),
           getCloudRunLedger: () => makeLedger(),
           registerQueuedInputStartupSweep: (fn) => { desktopHook = fn; },
-          logger: logs as never,
         });
         expect(desktopHook).toBeDefined();
         desktopHook!();
@@ -794,10 +804,10 @@ describe('CloudRunRetentionSweep', () => {
         process.env[WEB_SERVER_SERVICE.MODE_ENV] = '1';
         let serviceHook: (() => void) | undefined;
         createAgentRouter({
+          ...baseRouterDeps,
           runRegistry: new RunRegistry(),
           getCloudRunLedger: () => makeLedger(),
           registerQueuedInputStartupSweep: (fn) => { serviceHook = fn; },
-          logger: logs as never,
         });
         expect(serviceHook).toBeDefined();
         serviceHook!();
