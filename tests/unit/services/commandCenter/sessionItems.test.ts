@@ -1,7 +1,7 @@
 import { EventEmitter } from 'node:events';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import type { AgentEvent } from '../../../../src/shared/contract';
@@ -377,6 +377,195 @@ it('keeps waiting for the missing format when a chat turn edits the file that wa
   expect(first()).toMatchObject({ status: 'needsYou', reason: 'missing', missing: '*.pdf', versions: [] });
 });
 
+const declare = (...formats: string[]) => ({ options: { mode: 'normal' as const,
+  requestedOutputs: bindRequestedOutputs({ outputs: formats.map(format => ({ format })) }) } });
+
+/** One background run on the item's lane: what it declares, what it writes with its own tools and how it ends. */
+async function runSlots(submission: string, formats: string[], files: Record<string, string> = {}, type?: string, extra?: object) {
+  const run = await spawn(submission, 'brief', false, false, formats.length ? declare(...formats) : {});
+  for (const [name, content] of Object.entries(files)) {
+    writeFileSync(join(dir, name), content);
+    ownWrite(run, name);
+  }
+  await settle(run, type, extra);
+  return run;
+}
+
+const kept = () => first().versions.map(version => version.files.map(f => `${basename(f.path)}:${readFileSync(f.copy ?? '', 'utf8')}`));
+
+it.each([['slides', 'deck.pptx'], ['markdown', 'brief.md'], ['md', 'brief.md']])('does not count a file from an earlier version when a run declaring %s writes nothing', async (format, fileName) => {
+  await deliver('first');
+  await runSlots('text only', [format]);
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'missing', missing: '*.' + format, expected: ['brief.md'] });
+  expect(kept()).toEqual([['brief.md:first']]);
+  // A later text answer that declares nothing changes nothing either.
+  await runSlots('explain', []);
+  expect(first()).toMatchObject({ status: 'needsYou', missing: '*.' + format });
+  expect(kept()).toEqual([['brief.md:first']]);
+  await runSlots('finish', [], { [fileName]: 'second' });
+  expect(list()).toHaveLength(1);
+  expect(first()).toMatchObject({ status: 'delivered', reason: null, missing: null });
+  expect(kept()).toEqual([fileName === 'brief.md' ? ['brief.md:second'] : ['brief.md:first', fileName + ':second'], ['brief.md:first']]);
+});
+
+it('delivers a revision that rewrites one file while the other formats are complete on disk', async () => {
+  await runSlots('both', ['md', 'csv', 'note'], { 'brief.md': 'first', 'numbers.csv': '1', 'extra.docx': 'extra' });
+  expect(kept()).toEqual([['brief.md:first', 'numbers.csv:1', 'extra.docx:extra']]);
+  await runSlots('one', ['md', 'csv', 'note'], { 'numbers.csv': '2' });
+  expect(first()).toMatchObject({ status: 'delivered', missing: null });
+  expect(kept()[0]).toEqual(['brief.md:first', 'numbers.csv:2', 'extra.docx:extra']);
+  // A shell command rewrites the document and leaves no receipt.
+  const shell = await spawn('shell', 'brief', false, false, declare('md', 'csv'));
+  await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(shell.createdAt + 1));
+  writeFileSync(file(), 'third');
+  await settle(shell);
+  expect(first()).toMatchObject({ status: 'delivered', missing: null });
+  expect(kept()[0]).toEqual(['brief.md:third', 'numbers.csv:2', 'extra.docx:extra']);
+  await runSlots('text only', ['md', 'csv']);
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'missing' });
+  expect(first().versions).toHaveLength(3);
+});
+
+it.each([['pdf', ['md']], ['pdf', []], ['slides', ['md']], ['slides', []]])('keeps the outstanding %s when a later run declares only %j', async (format, later) => {
+  await runSlots('both', ['md', format], { 'brief.md': 'first' });
+  expect(first()).toMatchObject({ status: 'needsYou', missing: '*.' + format, expected: [file()], versions: [] });
+  await runSlots('shorter', later, { 'brief.md': 'shorter' });
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'missing', missing: '*.' + format, versions: [] });
+  await runSlots('stopped', later, {}, 'task_cancelled');
+  await runSlots('failed', later, {}, 'task_error', { error: 'unavailable' });
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'failed', versions: [] });
+  await runSlots('explain', later);
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'missing', versions: [] });
+  const report = format === 'pdf' ? 'report.pdf' : 'deck.pptx';
+  await runSlots('finish', [], { 'brief.md': 'final', [report]: 'report' });
+  expect(list()).toHaveLength(1);
+  expect(first()).toMatchObject({ status: 'delivered', missing: null });
+  expect(kept()).toEqual([['brief.md:final', report + ':report']]);
+});
+
+it('compares an outstanding format by its group and lets a new unrecognised name replace the old one', async () => {
+  await runSlots('page', ['html']);
+  expect(first()).toMatchObject({ status: 'needsYou', missing: '*.html' });
+  await runSlots('page again', ['htm'], { 'page.htm': 'page' });
+  expect(first()).toMatchObject({ status: 'delivered', missing: null });
+  expect(kept()).toEqual([['page.htm:page']]);
+  expect(await service.decide(decision(), 'done')).toEqual({ code: 'ok' });
+
+  const card = () => list().find(item => item.status !== 'done');
+  await runSlots('slides', ['slides']);
+  await runSlots('deck', ['deck']);
+  expect(card()).toMatchObject({ status: 'needsYou', missing: '*.deck' });
+  await runSlots('deck again', ['deck'], { 'talk.pptx': 'talk' });
+  expect(card()).toMatchObject({ status: 'delivered', missing: null });
+  expect(card()?.versions).toHaveLength(1);
+});
+
+it.each([['pptx', 'talk.pptx'], ['talk.pptx', 'talk.pptx']])('lets the name a later run gives as %s take over an unrecognised format', async (output, fileName) => {
+  await runSlots('outline', ['md', 'slides'], { 'brief.md': 'brief' });
+  const run = await spawn('named', 'brief', false, false, { options: { mode: 'normal',
+    requestedOutputs: bindRequestedOutputs({ outputs: [output === fileName ? { file: fileName, format: 'pptx' } : { format: output }] }) } });
+  await settle(run);
+  expect(first()).toMatchObject({ status: 'needsYou', missing: output === fileName ? fileName : '*.pptx', versions: [] });
+  await runSlots('finish', [], { [fileName]: 'talk' });
+  expect(first()).toMatchObject({ status: 'delivered', missing: null });
+  expect(kept()).toEqual([['brief.md:brief', 'talk.pptx:talk']]);
+});
+
+it('keeps an unrecognised format open when a later run names the document that is already there', async () => {
+  mkdirSync(join(dir, 'docs'));
+  await runSlots('outline', ['md', 'slides'], { 'docs/brief.md': 'brief' });
+  const run = await spawn('named', 'brief');
+  writeFileSync(join(dir, 'docs', 'brief.md'), 'shorter');
+  ownWrite(run, 'docs/brief.md');
+  await settle(run);
+  expect(first()).toMatchObject({ status: 'needsYou', missing: '*.slides', expected: [join(dir, 'docs', 'brief.md')], versions: [] });
+  // The same with a document that the first run already declared by name.
+  const both = { options: { mode: 'normal' as const, requestedOutputs: bindRequestedOutputs({ outputs: [{ file: 'plan.md', format: 'md' }, { format: 'slides' }] }) } };
+  for (const [submission, options] of [['plan', both], ['plan again', {}]] as const) {
+    const plan = await spawn(submission, 'plan', false, false, options);
+    writeFileSync(join(dir, 'plan.md'), submission);
+    ownWrite(plan, 'plan.md');
+    await settle(plan);
+    expect(first()).toMatchObject({ status: 'needsYou', missing: '*.slides', expected: [join(dir, 'plan.md')], versions: [] });
+  }
+});
+
+it('keeps the files of a failed revision apart from the document it was meant to change', async () => {
+  await deliver('first');
+  await runSlots('failed', ['md', 'pdf'], { 'draft.md': 'draft', 'report.pdf': 'report' }, 'task_error', { error: 'unavailable' });
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'failed', expected: ['brief.md', join(dir, 'report.pdf')] });
+  await runSlots('second', ['md'], { 'brief.md': 'second' });
+  expect(first()).toMatchObject({ status: 'delivered', missing: null });
+  expect(kept()).toEqual([['brief.md:second', 'report.pdf:report'], ['brief.md:first']]);
+});
+
+it('keeps an outstanding format through a stopped or interrupted revision', async () => {
+  await deliver('first');
+  await runSlots('stopped', ['note'], {}, 'task_cancelled');
+  expect(first()).toMatchObject({ status: 'delivered', reason: null });
+  const crash = await spawn('crash', 'brief', false, false, declare('slides'));
+  expect(await recoverInterruptedSessionCommandTasks()).toBe(1);
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'interrupted' });
+  const next: SessionCommandTask = { ...crash, id: 'next', submissionKey: 'next', createdAt: Date.now(), ...declare('md') };
+  projectSessionCommandTask(next, false);
+  writeFileSync(file(), 'shorter');
+  projectSessionCommandTask({ ...next, status: 'completed', deliverableArtifacts: [
+    { path: file(), label: 'brief.md', kind: 'document', role: 'deliverable', sourceTool: 'Write' }] }, true);
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'missing', missing: '*.slides' });
+  expect(kept()).toEqual([['brief.md:first']]);
+});
+
+it('fills the missing format from the chat turn that wrote it and records a chat version', async () => {
+  await runSlots('three', ['markdown', 'csv', 'slides'], { 'brief.md': 'brief' });
+  const original = first();
+  expect(original).toMatchObject({ status: 'needsYou', missing: '*.csv', versions: [] });
+  await chatWrite(join(dir, 'numbers.csv'), '1', 'numbers');
+  expect(first()).toMatchObject({ id: original.id, status: 'needsYou', reason: 'missing', missing: '*.slides', versions: [] });
+  // Editing what is already there, or a working script, does not stand in for the slides.
+  await chatWrite(join(dir, 'numbers.csv'), '2', 'edit');
+  await chatWrite(join(dir, 'build.py'), 'print()', 'script');
+  expect(first()).toMatchObject({ status: 'needsYou', missing: '*.slides', versions: [] });
+  await chatWrite(join(dir, 'deck.pptx'), 'deck', 'deck');
+  expect(first()).toMatchObject({ id: original.id, status: 'delivered', reason: null, missing: null, versions: [{ source: 'chat' }] });
+  expect(kept()).toEqual([['brief.md:brief', 'numbers.csv:2', 'deck.pptx:deck']]);
+});
+
+it('remembers a missing format that a chat turn wrote after a run that failed', async () => {
+  await runSlots('failed', ['markdown', 'csv'], { 'brief.md': 'half' }, 'task_error', { error: 'unavailable' });
+  await chatWrite(join(dir, 'numbers.csv'), '1', 'numbers');
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'failed', versions: [] });
+  await runSlots('finish', ['markdown'], { 'brief.md': 'whole' });
+  expect(first()).toMatchObject({ status: 'delivered', missing: null });
+  expect(kept()).toEqual([['brief.md:whole', 'numbers.csv:1']]);
+});
+
+it('lets a new job reuse a file name from a job the user already finished', async () => {
+  await deliver('first');
+  expect(await service.decide(decision(), 'done')).toEqual({ code: 'ok' });
+  await runSlots('next', ['markdown']);
+  const next = () => list().find(item => item.status !== 'done');
+  expect(next()).toMatchObject({ status: 'needsYou', missing: '*.markdown' });
+  await chatWrite(file(), 'second', 'edit');
+  expect(next()).toMatchObject({ status: 'delivered', missing: null, versions: [{ source: 'chat' }] });
+  expect(list().find(item => item.status === 'done')?.versions).toHaveLength(1);
+});
+
+it('does not fill a missing format with a file that belongs to another item', async () => {
+  const other = await spawn('budget', 'budget', false, false, declare('csv'));
+  writeFileSync(join(dir, 'budget.csv'), '1');
+  ownWrite(other, 'budget.csv');
+  await settle(other);
+  const budget = first().id;
+  await runSlots('two', ['markdown', 'csv'], { 'brief.md': 'brief' });
+  const brief = () => list().find(item => item.id !== budget);
+  await chatWrite(join(dir, 'budget.csv'), '2', 'budget-edit');
+  expect(brief()).toMatchObject({ status: 'needsYou', missing: '*.csv', versions: [] });
+  expect(list().find(item => item.id === budget)?.versions).toHaveLength(2);
+  await chatWrite(join(dir, 'numbers.csv'), '3', 'numbers');
+  expect(brief()).toMatchObject({ status: 'delivered', missing: null, versions: [{ source: 'chat' }] });
+  expect(list().find(item => item.id === budget)?.versions).toHaveLength(2);
+});
+
 it('fills a format-only slot on a failed first run and delivers on the follow-up run', async () => {
   const mdSlot = { mode: 'normal' as const, requestedOutputs: bindRequestedOutputs({ outputs: [{ format: 'markdown' }] }) };
   const failed = await spawn('fail-format', 'lane-fail-write', false, false, { options: mdSlot });
@@ -481,6 +670,56 @@ it('a revision cancelled before it starts hands the item back to the run still w
   expect(first().versions).toHaveLength(1);
   await settle(await spawn('again'), 'task_cancelled');
   expect(first().status).toBe('delivered');
+});
+
+it.each(['partial', 'missing', 'waiting'])('a revision cancelled before it starts gives back the %s state it was queued over', async state => {
+  await deliver('one');
+  const { id } = first();
+  if (state === 'partial') await settle(await spawn('partial'), 'task_error', { error: 'unavailable', outcome: { status: 'partial' } });
+  if (state === 'missing') await settle(await spawn('extra', 'brief', true, true));
+  if (state === 'waiting') service.recordWait(decision(), { reason: 'translation', wake: 'ready' });
+  const before = first();
+  expect(before.status).toBe(state === 'waiting' ? 'waiting' : 'needsYou');
+  const task = center.list(sessionId)[0];
+  const queued = (name: string): SessionCommandTask => ({ ...task, id: name, submissionKey: name, status: 'queued', createdAt: Date.now() + 10 });
+  for (const name of ['later', 'latest']) projectSessionCommandTask(queued(name), false);
+  expect(first()).toMatchObject({ id, status: 'planned', versions: before.versions });
+  expect(first().reason ?? first().missing ?? first().wait ?? null).toBeNull();
+  projectSessionCommandTask({ ...queued('latest'), status: 'cancelled' }, true);
+  expect(first().status).toBe('planned');
+  projectSessionCommandTask({ ...queued('later'), status: 'cancelled' }, true);
+  expect(first()).toEqual({ ...before, version: before.version + 4 });
+});
+
+it('shows a wait that was recorded while a revision is queued', async () => {
+  const running = await spawn('one');
+  projectSessionCommandTask({ ...running, id: 'queued', submissionKey: 'queued', status: 'queued', createdAt: running.createdAt + 1 }, false);
+  expect(first().status).toBe('planned');
+  service.recordWait(decision(), { reason: 'translation', wake: 'ready' });
+  expect(first()).toMatchObject({ status: 'waiting', wait: { reason: 'translation', wake: 'ready' } });
+});
+
+it('ends a new item once every queued run on it was cancelled', async () => {
+  const task = await spawn('one', 'other');
+  const queued = (name: string): SessionCommandTask => ({ ...task, id: name, submissionKey: name, laneKey: 'brief', status: 'queued', createdAt: Date.now() });
+  const card = () => list().find(item => item.status !== 'working');
+  for (const name of ['first', 'second']) projectSessionCommandTask(queued(name), false);
+  projectSessionCommandTask({ ...queued('second'), status: 'cancelled' }, true);
+  expect(card()?.status).toBe('planned');
+  projectSessionCommandTask({ ...queued('first'), status: 'cancelled' }, true);
+  expect(card()?.status).toBe('cancelled');
+});
+
+it('a revision cancelled before it starts keeps the failure of the run it waited behind', async () => {
+  await deliver('one');
+  const running = await spawn('two');
+  const queued: SessionCommandTask = { ...running, id: 'queued', submissionKey: 'queued', status: 'queued', createdAt: running.createdAt + 1 };
+  projectSessionCommandTask(queued, false);
+  await settle(running, 'task_error', { error: 'unavailable' });
+  expect(first().status).toBe('planned');
+  projectSessionCommandTask({ ...queued, status: 'cancelled' }, true);
+  expect(first()).toMatchObject({ status: 'needsYou', reason: 'failed' });
+  expect(first().versions).toHaveLength(1);
 });
 
 it('a run parked for a browser takeover leaves the item to the user instead of delivering it', async () => {
@@ -1042,6 +1281,16 @@ it('keeps files from an additional project source through desktop chat edits and
     harness.owner = 'owner';
     expect.soft(first()).toMatchObject({ status: 'delivered', missing: null });
     expect.soft(first().versions[0].files.map(f => readFileSync(f.copy ?? '', 'utf8'))).toEqual(['revised', 'appendix']);
+
+    // A failed first run whose settlement was missed still opens on the document it wrote in the other source.
+    const draft = join(notes, 'draft.md');
+    const failed = await spawn('failed', 'notes', false, false, { workspaceScope, ...declare('md') });
+    writeFileSync(draft, 'draft');
+    receipt(failed, 'Write', true, draft);
+    harness.owner = 'other';
+    await settle(failed, 'task_error', { error: 'unavailable' });
+    harness.owner = 'owner';
+    expect.soft(list().find(item => item.title === 'Brief' && !item.versions.length)).toMatchObject({ status: 'needsYou', reason: 'failed', expected: [draft] });
   } finally {
     rmSync(folders, { recursive: true, force: true });
   }
@@ -1093,6 +1342,21 @@ it('attributes a repeated binary write to its turn after a restart', async () =>
   recordChatRevision(sessionId, 'resumed', start, Date.now());
   expect(first().versions.map(v => v.source)).toEqual(['chat', 'run']);
   expect(readFileSync(first().versions[0].files[0].copy ?? '')).toEqual(Buffer.from([255, 1]));
+});
+
+it('keeps the chat turn on record when a background run writes the same binary file after it', async () => {
+  const task = await spawn('binary');
+  writeFileSync(file(), Buffer.from([255]));
+  await settle(task);
+  await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(first().versions[0].startedAt + 5));
+  const checkpoints = new FileCheckpointService();
+  await checkpoints.recordUncertainWriteTarget(sessionId, 'earlier', file());
+  const start = Date.now();
+  await checkpoints.recordUncertainWriteTarget(sessionId, 'chat-call', file());
+  writeFileSync(file(), Buffer.from([255, 1]));
+  await checkpoints.recordUncertainWriteTarget(sessionId, 'background-call', file());
+  recordChatRevision(sessionId, 'chat', start, Date.now(), ['chat-call']);
+  expect(first().versions.map(v => v.source)).toEqual(['chat', 'run']);
 });
 
 const pageHtml = '<html><body><p id="out"></p><script src="app.js"></script></body></html>';

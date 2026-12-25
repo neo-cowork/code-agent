@@ -302,7 +302,7 @@ function writeInterruptedLedgerRow(
   try {
     const now = Date.now();
     projectItemRun({ id: marker.taskId, sessionId: marker.sessionId, title: marker.title, status: 'failed',
-      interrupted: true, createdAt: marker.createdAt, updatedAt: now }, true);
+      interrupted: true, createdAt: marker.createdAt, updatedAt: now, options: { requestedOutputs: marker.requestedOutputs } }, true);
     ledger.upsertTask({
       id: marker.taskId,
       kind: 'session_command_task',

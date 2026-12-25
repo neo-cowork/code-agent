@@ -27,7 +27,8 @@ export function applySessionItems(db: Database.Database): void {
       PRIMARY KEY(item_id,version)
     );
     CREATE TABLE IF NOT EXISTS repeated_write_targets (
-      checkpoint_id TEXT PRIMARY KEY, message_id TEXT NOT NULL, created_at INTEGER NOT NULL
+      checkpoint_id TEXT NOT NULL, message_id TEXT NOT NULL, created_at INTEGER NOT NULL,
+      PRIMARY KEY(checkpoint_id,message_id)
     );
   `);
 }

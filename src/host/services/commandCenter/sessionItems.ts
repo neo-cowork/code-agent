@@ -9,15 +9,16 @@ import { getAuthService } from '../auth/authService';
 import { getDatabase } from '../core/databaseService';
 import { createLogger } from '../infra/logger';
 import { getEventBus } from '../eventing/bus';
-import { canonicalizeWorkspacePath } from '../../runtime/workspaceScope';
+import { canonicalizeWorkspacePath, isPathWithinRoot } from '../../runtime/workspaceScope';
 import { getProjectService } from '../project/projectService';
 import { resolveSessionWorkspaceScope } from '../sessionFork/workspace/resolveSessionWorkspaceScope';
-import { captureFiles, currentArtifact, itemRoot, noteUnavailable, pageAssetPaths } from './itemCopies';
+import { captureFiles, changedSince, currentArtifact, itemRoot, noteUnavailable, pageAssetPaths } from './itemCopies';
+import { joinExpected, openFormat, settleSlots, splitExpected } from './itemOutputSlots';
 import type { NormalizedToolArtifactMeta } from '../../../shared/contract/artifactBlob';
 import { resolveWrittenFileArtifactRole } from '../../../shared/contract/artifactRoleRegistry';
 import type { SessionCommandTask } from './sessionCommandCenter';
 import type { RequestedOutputs } from '../../task/requestedOutputSlots';
-import { formatMatchesFileExtension, isKnownContractFormat } from '../../agent/runtime/requestedOutputs';
+import { formatMatchesFileExtension } from '../../agent/runtime/requestedOutputs';
 
 const processId = randomUUID();
 const logger = createLogger('SessionItems');
@@ -66,6 +67,10 @@ function links(s: Scope, id: string) {
   return s.db.prepare('SELECT * FROM item_runs WHERE item_id=? ORDER BY started_at DESC,rowid DESC').all(id) as Link[];
 }
 
+function lastEvent(s: Scope, row: Row) {
+  return s.db.prepare('SELECT kind FROM item_events WHERE item_id=? AND version=?').pluck().get(row.id, row.version) as string | undefined;
+}
+
 function history(s: Scope, id: string): ItemVersion[] {
   const versions = s.db.prepare(`SELECT v.id,v.started_at AS startedAt,v.source,v.files,v.text FROM item_versions v
     LEFT JOIN item_runs r ON r.run_id=v.origin WHERE v.item_id=?
@@ -96,7 +101,7 @@ function recoverLinks(s: Scope, at = Date.now()) {
     } else continue;
     const apply = s.db.transaction((event: Run) => intake(s, event, true));
     try {
-      apply.immediate(receipt.status === 'failed' ? receipt : { ...receipt, workspaceScope: sessionAuthority(s) });
+      apply.immediate({ ...receipt, workspaceScope: sessionAuthority(s) });
     } catch (error) {
       logger.warn('Item recovery could not retain delivery', { taskId: run.run_id, error });
       apply.immediate({ ...base, updatedAt: at, status: 'failed' });
@@ -109,9 +114,14 @@ function listSessionItems(sessionId: string, pending: Pending): SessionItem[] {
   if (!s) return [];
   recoverLinks(s);
   return rows(s).map(row => {
-    const item: SessionItem = { ...row, expected: JSON.parse(row.expected) as string[], wait: row.wait ? JSON.parse(row.wait) as ItemWait : undefined,
+    const runs = links(s, row.id);
+    const item: SessionItem = { ...row, expected: splitExpected(row.expected).names, wait: row.wait ? JSON.parse(row.wait) as ItemWait : undefined,
       versions: history(s, row.id) };
-    if (item.status !== 'done' && links(s, row.id).some(run => pending(run.run_id))) {
+    // A queued revision only covers the state it waits behind. Cancelling it shows that state again.
+    if (item.status !== 'done' && runs[0]?.status === 'queued' && !runs[0].terminal && lastEvent(s, row) !== 'waiting') {
+      Object.assign(item, { status: 'planned', reason: undefined, missing: undefined, wait: undefined });
+    }
+    if (item.status !== 'done' && runs.some(run => pending(run.run_id))) {
       item.status = 'needsYou';
       item.reason = 'approval';
     }
@@ -165,50 +175,9 @@ function deliver(s: Scope, row: Row, origin: string, startedAt: number, files: s
   return true;
 }
 
-type OutputSlot = RequestedOutputs['outputs'][number];
-
-function resolveNamedSlot(workspace: string, file: string, candidates: readonly string[]): string | undefined {
-  if (path.basename(file) !== file) {
-    const target = path.resolve(workspace, file);
-    return candidates.find(name => path.resolve(workspace, name) === target);
-  }
-  const target = file.normalize('NFC');
-  return candidates.find(name => path.basename(name).normalize('NFC') === target);
-}
-
-function reserveNamedSlots(workspace: string, outputs: readonly OutputSlot[], candidates: readonly string[]): Set<string> {
-  const claimed = new Set<string>();
-  for (const slot of outputs) {
-    if (!slot.file) continue;
-    const matched = resolveNamedSlot(workspace, slot.file, candidates);
-    if (matched) claimed.add(path.resolve(workspace, matched));
-  }
-  return claimed;
-}
-
-function orderUnnamedSlots(outputs: readonly OutputSlot[]): OutputSlot[] {
-  const known: OutputSlot[] = [];
-  const unknown: OutputSlot[] = [];
-  for (const slot of outputs) {
-    if (slot.file) continue;
-    if (isKnownContractFormat(slot.format)) known.push(slot);
-    else unknown.push(slot);
-  }
-  return [...known, ...unknown];
-}
-
-function claimUnnamedSlot(
-  workspace: string,
-  slot: OutputSlot,
-  candidates: readonly string[],
-  claimed: Set<string>,
-  working: readonly string[] = [],
-): string | undefined {
-  const free = (name: string) => !claimed.has(path.resolve(workspace, name));
-  const hit = [...candidates, ...working].find(name => free(name) && formatMatchesFileExtension(slot.format, name))
-    ?? (isKnownContractFormat(slot.format) ? undefined : candidates.find(free));
-  if (hit) claimed.add(path.resolve(workspace, hit));
-  return hit;
+/** The role a file name alone gives, judged inside the workspace: a folder above it says nothing about the file. */
+function nameRole(workspace: string, file: string) {
+  return resolveWrittenFileArtifactRole(isPathWithinRoot(file, workspace) ? path.relative(workspace, file) : file);
 }
 
 function intake(s: Scope, task: Run, terminal: boolean) {
@@ -222,29 +191,29 @@ function intake(s: Scope, task: Run, terminal: boolean) {
   let row = link ? rows(s, 'id=?', link.item_id)[0] : rows(s, "lane=? AND status <> 'done'", task.laneKey ?? '')[0];
   if (link && (!row || row.status === 'done')) return;
   const outputs = task.options?.requestedOutputs?.outputs ?? [];
-  const onDisk = (accept: (role: DeliveredFile['role'], file: string) => boolean) => task.deliverableArtifacts?.flatMap(a =>
-    a.path && accept(a.role, a.path) ? currentArtifact(workspace, a.path, task.workspaceScope) ?? [] : []) ?? [];
-  const actual = terminal ? onDisk(role => role === 'deliverable') : [];
+  const finished = terminal && task.status === 'completed' && !task.browserTakeoverWaiting && (!task.outcome || task.outcome.status === 'done');
+  const start = link?.status === 'queued' && task.status === 'running' ? task.updatedAt : link?.started_at ?? task.createdAt;
+  const current = (name: string) => currentArtifact(workspace, name, task.workspaceScope);
+  const receipts = terminal ? task.deliverableArtifacts?.flatMap(a => {
+    const file = a.path && current(a.path);
+    return file ? [{ file, role: a.role, named: nameRole(workspace, file) }] : [];
+  }) ?? [] : [];
+  const actual = receipts.filter(a => a.role === 'deliverable').map(a => a.file);
+  // A failed run passed no final check, so its receipts arrive as plain writes. The documents among them
+  // still open a new item or answer a format, and no version is kept.
+  const produced = task.status === 'failed' ? receipts.filter(a => a.role === 'deliverable' || a.named === 'deliverable').map(a => a.file) : actual;
+  // Data and script files count as working files. A slot that declares such a format asks for one all the same.
+  const working = task.status !== 'cancelled' ? receipts.filter(a => a.named === 'material').map(a => a.file) : [];
   // A revision may mention just the file being edited. Keep the other required
   // outputs on the item even across partial results, retries and text turns.
-  const existing = row ? JSON.parse(row.expected) as string[] : [];
-  // A first run that failed after writing a document still opens the item on that document. Nothing
-  // passed the final check, so its receipts arrive as plain writes and no version is kept.
-  const opening = terminal && task.status === 'failed'
-    && (!row || (outputs.some(slot => !slot.file) && !history(s, row.id).length));
-  const produced = opening
-    ? onDisk((role, file) => role === 'deliverable' || resolveWrittenFileArtifactRole(file) === 'deliverable') : [];
-  // Data and script files count as working files. A slot that declares such a format asks for one all the same.
-  const working = opening || task.status === 'completed'
-    ? onDisk((_role, file) => resolveWrittenFileArtifactRole(file) === 'material') : [];
+  const { names: existing, owed } = row ? splitExpected(row.expected) : { names: [], owed: [] };
   const declarations = new Set(existing);
-  // With nothing declared, the documents the first run wrote are the job.
-  if (!outputs.length) for (const name of produced) declarations.add(name);
+  // With nothing declared, the documents a failed first run wrote are the job.
+  if (!row && task.status === 'failed' && !outputs.length) for (const name of produced) declarations.add(name);
   // A queued revision has not touched the item yet. Its files join when it starts, so the run before
   // it settles on what that run alone declared.
-  for (const slot of outputs) {
-    if (slot.file && !(row && (task.status === 'queued' || neverStarted))) declarations.add(slot.file);
-  }
+  const joins = !(row && (task.status === 'queued' || neverStarted));
+  if (joins) for (const slot of outputs) if (slot.file) declarations.add(slot.file);
   const expected = [...declarations].map(name => {
     if (path.basename(name) !== name) return name;
     const matches = (file: string) => path.basename(file).normalize('NFC') === name.normalize('NFC');
@@ -252,14 +221,28 @@ function intake(s: Scope, task: Run, terminal: boolean) {
     const prior = existing.filter(file => path.isAbsolute(file) && matches(file));
     return prior.length === 1 ? prior[0] : actual.find(matches) ?? name;
   });
-  // An unnamed slot is filled by the first matching document written, and keeps that file from then on.
-  if (!(row && (task.status === 'queued' || neverStarted))) {
-    const claimed = reserveNamedSlots(workspace, outputs, expected);
-    for (const slot of orderUnnamedSlots(outputs)) {
-      const matched = claimUnnamedSlot(workspace, slot, [...expected, ...produced, ...actual], claimed, working);
-      if (matched && !expected.includes(matched)) expected.push(matched);
-    }
-  }
+  const prior = row && history(s, row.id).find(version => version.files.length);
+  const wrote = new Set(receipts.map(a => a.file));
+  // The run's own receipts decide what it wrote. A shell command can rewrite a document without leaving one,
+  // so a file of the item that changed on disk while the run was open counts as well.
+  const rewritten = finished ? expected.filter(name => wrote.has(current(name) ?? '')
+    || changedSince(workspace, name, start, prior?.files.find(file => file.path === path.resolve(workspace, name))?.digest, task.workspaceScope)) : [];
+  // Rewriting only what a delivered page loads still gives a new result. Only receipts prove that,
+  // because another turn can write the same script while this run is open.
+  const pages = !finished || !wrote.size ? [] : prior?.files.map(file => file.path).filter(page =>
+    pageAssetPaths(workspace, [page], task.workspaceScope).some(name => wrote.has(current(name) ?? ''))) ?? [];
+  const asked = [...owed, ...outputs.filter(slot => !slot.file).map(slot => slot.format)];
+  const touched = rewritten.length > 0 || actual.length > 0 || pages.length > 0
+    || working.some(name => asked.some(format => formatMatchesFileExtension(format, name)));
+  const located = (names: readonly string[]) => new Set(names.map(name => path.resolve(workspace, name))).size;
+  // An unnamed slot keeps the document that answers it from then on. A run that finished without writing
+  // anything has not answered one, whatever an earlier version left on disk.
+  const slots = !joins ? { files: [], open: owed } : settleSlots({ workspace, outputs, owed,
+    item: finished ? expected.filter(name => Boolean(current(name))) : expected,
+    written: [...new Set([...rewritten, ...produced.map(file => expected.find(name => current(name) === file) ?? file)])], working,
+    added: located(expected) - located(existing),
+    phase: finished ? touched ? 'finished' : 'silent' : terminal && task.status !== 'cancelled' ? 'failed' : 'open' });
+  for (const name of slots.files) if (!expected.includes(name)) expected.push(name);
   const submission = task.submissionKey || task.id;
   if (!link) {
     const last = db.prepare(`SELECT r.* FROM item_runs r JOIN session_items i ON i.id=r.item_id
@@ -278,60 +261,48 @@ function intake(s: Scope, task: Run, terminal: boolean) {
     db.prepare(`INSERT INTO session_items(id,session_id,user_id,workspace,lane,title,source_id,source_text,expected,status,version,updated_at)
       VALUES(?,?,?,?,?,?,?,?,?,'planned',0,?)`)
       .run(id, sessionId, userId, workspace, task.laneKey, task.title, source?.id ?? task.approvalQuoteMessageId ?? '',
-        source?.content ?? '', JSON.stringify(expected), task.updatedAt);
+        source?.content ?? '', joinExpected(expected, slots.open), task.updatedAt);
     row = rows(s, 'id=?', id)[0];
   }
-  const start = link?.status === 'queued' && task.status === 'running' ? task.updatedAt : link?.started_at ?? task.createdAt;
   db.prepare(`INSERT INTO item_runs(run_id,item_id,submission,title,started_at,status,terminal,process_id) VALUES(?,?,?,?,?,?,?,?)
     ON CONFLICT(run_id) DO UPDATE SET status=excluded.status,terminal=excluded.terminal,started_at=excluded.started_at`)
     .run(task.id, row.id, submission, task.title, neverStarted ? 0 : start, task.status, Number(terminal), processId);
-  // Work that never started does not count as the newest run of the item.
-  const latest = neverStarted || (links(s, row.id)[0].run_id === task.id && (history(s, row.id)[0]?.startedAt ?? 0) <= start);
+  // Work still queued does not count as the newest run of the item, and neither does work that never started.
+  const runs = links(s, row.id);
+  const idle = task.status === 'queued' || neverStarted;
+  const latest = idle || (runs.find(run => run.run_id === task.id || run.terminal || run.status !== 'queued')?.run_id === task.id
+    && (history(s, row.id)[0]?.startedAt ?? 0) <= start);
   const next = { ...row, reason: undefined, missing: undefined, wait: null } as Row;
-  next.expected = JSON.stringify([...new Set(expected)]);
-  if (!terminal) next.status = task.status === 'queued' ? 'planned' : 'working';
+  next.expected = joinExpected(expected, slots.open);
+  if (idle) {
+    // The item keeps the state of the runs before it. Without any, it waits for the next one or ends here.
+    Object.assign(next, row);
+    if (neverStarted && row.status === 'planned' && runs.every(run => run.terminal)) next.status = 'cancelled';
+  } else if (!terminal) next.status = 'working';
   else if (task.status === 'cancelled') {
     const versions = history(s, row.id);
     const retained = versions.find(version => version.files.length);
-    // Work cancelled before it started hands the item to the runs around it.
-    const around = neverStarted ? links(s, row.id).filter(run => run.run_id !== task.id) : [];
-    next.status = around.some(run => !run.terminal && run.status !== 'queued') ? 'working'
-      : versions.length ? 'delivered' : around.some(run => !run.terminal) ? 'planned' : 'cancelled';
-    const missing = expected.find(name => !retained?.files.some(file => file.path === path.resolve(workspace, name))
-      || !currentArtifact(workspace, name, task.workspaceScope));
-    if (next.status === 'delivered' && missing) {
+    next.status = versions.length ? 'delivered' : 'cancelled';
+    const missing = expected.find(name => !retained?.files.some(file => file.path === path.resolve(workspace, name)) || !current(name));
+    if (next.status === 'delivered' && (missing || slots.open.length)) {
       next.status = 'needsYou';
       next.reason = 'missing';
-      next.missing = path.basename(missing);
+      next.missing = missing ? path.basename(missing) : openFormat(slots.open[0]);
     }
-  } else if (task.status !== 'completed' || task.browserTakeoverWaiting || (task.outcome && task.outcome.status !== 'done')) {
+  } else if (!finished) {
     // A run parked at a browser sign-in has delivered nothing new; the user finishes it in the browser.
     next.status = 'needsYou';
     next.reason = task.interrupted ? 'interrupted' : task.browserTakeoverWaiting || task.outcome?.status === 'partial' ? 'partial' : 'failed';
+  } else if (slots.open.length) {
+    next.status = 'needsYou';
+    next.reason = 'missing';
+    next.missing = openFormat(slots.open[0]);
   } else {
     const required = expected.map(name => path.resolve(workspace, name));
-    const prior = history(s, row.id).find(version => version.files.length);
-    // Rewriting only what a delivered page loads still gives a new result. The run's own receipts
-    // decide that, because another turn can write the same script while this run is open.
-    const current = (name: string) => currentArtifact(workspace, name, task.workspaceScope);
-    const available = required.filter(name => Boolean(current(name)));
-    const used = reserveNamedSlots(workspace, outputs, available);
-    // A run that answers in text alone or misses an unnamed slot has not delivered what the slot asks for.
-    const unmet = orderUnnamedSlots(outputs).find(slot => !claimUnnamedSlot(workspace, slot, available, used));
-    if (unmet) {
-      next.status = 'needsYou';
-      next.reason = 'missing';
-      next.missing = `*.${unmet.format.replace(/^\./, '')}`;
-    } else {
-      const written = new Set(task.deliverableArtifacts?.flatMap(a => a.path ? current(a.path) ?? [] : []));
-      const pages = !written.size ? [] : prior?.files.map(file => file.path).filter(page =>
-        pageAssetPaths(workspace, [page], task.workspaceScope).some(name => written.has(current(name) ?? ''))) ?? [];
-      const textOnly = !outputs.length && !actual.length && !pages.length && required.every(name =>
-        prior?.files.some(file => file.path === name) && current(name));
-      const files = textOnly ? [] : [...new Set([...required, ...pages, ...actual])];
-      deliver(s, next, task.id, start, files, 'run', task.resultDisplayText ?? task.detail ?? task.summary ?? task.resultText,
-        undefined, task.workspaceScope);
-    }
+    const textOnly = !outputs.length && !touched && required.every(name => prior?.files.some(file => file.path === name) && current(name));
+    const files = textOnly ? [] : [...new Set([...required, ...pages, ...actual])];
+    deliver(s, next, task.id, start, files, 'run', task.resultDisplayText ?? task.detail ?? task.summary ?? task.resultText,
+      undefined, task.workspaceScope);
   }
   // The newest run owns the status. Where an earlier run put the files still counts.
   save(s, latest ? next : { ...row, expected: next.expected }, task.interrupted ? 'interrupted' : task.status, 'host', task.id, task.updatedAt);
@@ -353,28 +324,44 @@ export function recordChatRevision(sessionId: string, runId: string, startedAt: 
     const s = scope(sessionId);
     if (!s) return;
     if (authority && authority.primaryRoot !== s.workspace) return;
-    const written = new Set(s.db.prepare(`SELECT file_path FROM file_checkpoints
+    const changed = new Set(s.db.prepare(`SELECT file_path FROM file_checkpoints
       WHERE session_id=? AND created_at BETWEEN ? AND ?
       AND (? IS NULL OR message_id IN (SELECT value FROM json_each(?)))`)
-      .pluck().all(sessionId, startedAt, at, callIds ? 1 : null, JSON.stringify(callIds ?? [])));
-    for (const name of repeatedTargets(s.db, sessionId, startedAt, at, callIds)) written.add(name);
-    if (!written.size) return;
+      .pluck().all(sessionId, startedAt, at, callIds ? 1 : null, JSON.stringify(callIds ?? [])) as string[]);
+    for (const name of repeatedTargets(s.db, sessionId, startedAt, at, callIds)) changed.add(name);
+    if (!changed.size) return;
     const reach = authority ?? sessionAuthority(s);
     recoverLinks(s, at);
-    for (const row of rows(s, "status NOT IN ('done','cancelled','planned','working')")) {
+    const items = rows(s, "status NOT IN ('done','cancelled')").map(row => {
+      const { names, owed } = splitExpected(row.expected);
       const versions = history(s, row.id);
+      return { row, names, owed, versions, files: new Set([...versions.find(version => version.files.length)?.files.map(f => f.path) ?? [],
+        ...names.map(name => path.resolve(s.workspace, name))]) };
+    });
+    const written = [...changed].flatMap(name => currentArtifact(s.workspace, name, reach) ?? []);
+    for (const { row, names, owed, versions, files } of items) {
+      if (row.status === 'planned' || row.status === 'working') continue;
       const previous = versions.find(version => version.files.length);
-      if (versions[0]?.startedAt >= startedAt || (!previous && row.reason !== 'missing')) continue;
-      // A slot still waiting for a document in its own format is not filled by editing another file.
-      if (row.missing?.startsWith('*.')) continue;
-      const files = new Set(previous?.files.map(f => f.path));
-      for (const required of JSON.parse(row.expected) as string[]) files.add(path.resolve(s.workspace, required));
-      if (![...files, ...pageAssetPaths(s.workspace, [...files], reach)].some(name => written.has(name))) continue;
+      if (versions[0]?.startedAt >= startedAt) continue;
+      // A file that is part of another open item stays with that one.
+      const own = !owed.length ? [] : written.filter(name => files.has(name) || !items.some(other => other.files.has(name)));
+      const slots = settleSlots({ workspace: s.workspace, outputs: [], owed, item: [...files],
+        written: own.filter(name => nameRole(s.workspace, name) === 'deliverable'),
+        working: own.filter(name => nameRole(s.workspace, name) === 'material'), added: 0, phase: 'silent' });
+      const settles = !slots.open.length && Boolean(previous || row.reason === 'missing');
+      // Editing another file does not bring the format the item still waits for.
+      if (!settles && !slots.files.length) continue;
+      const added = slots.files.filter(name => !files.has(name));
+      for (const name of added) files.add(name);
+      if (!slots.files.length && ![...files, ...pageAssetPaths(s.workspace, [...files], reach)].some(name => changed.has(name))) continue;
       if (links(s, row.id).some(run => run.started_at >= startedAt || !run.terminal)) continue;
       if (s.db.prepare('SELECT 1 FROM item_events WHERE item_id=? AND origin=?').get(row.id, runId)) continue;
-      const next: Row = { ...row, reason: undefined, missing: undefined, wait: null };
+      const expected = joinExpected([...names, ...added], slots.open);
+      const next: Row = { ...row, expected, reason: undefined, missing: undefined, wait: null };
       s.db.transaction(() => {
-        if (!deliver(s, next, runId, startedAt, [...files], 'chat', undefined, previous, reach)) {
+        if (!settles) {
+          Object.assign(next, row, { expected }, row.reason === 'missing' && { missing: openFormat(slots.open[0]) });
+        } else if (!deliver(s, next, runId, startedAt, [...files], 'chat', undefined, previous, reach)) {
           // Same content needs no new version. It only settles the item when a missing file is back.
           if (row.reason !== 'missing') return;
           next.status = 'delivered';

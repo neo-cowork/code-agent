@@ -67,6 +67,18 @@ function inspect(root: string, name: string, scope?: WorkspaceScope) {
   }
 }
 
+/** Whether a file was rewritten since a run began, and differs from the copy its last version kept. */
+export function changedSince(root: string, name: string, since: number, digest: string | undefined, scope?: WorkspaceScope): boolean {
+  try {
+    if (statSync(path.resolve(root, name)).mtimeMs <= since) return false;
+    const file = inspect(root, name, scope);
+    return Boolean(file) && file?.digest !== digest;
+  } catch (error) {
+    noteUnavailable('artifact', error);
+    return false;
+  }
+}
+
 // Keep folder relations inside a version, so a saved page still finds the styles and scripts saved with it.
 function copyTarget(folder: string, file: string, index: number, roots: string[]): string {
   const relatives = roots.map(root => path.relative(root, file));
