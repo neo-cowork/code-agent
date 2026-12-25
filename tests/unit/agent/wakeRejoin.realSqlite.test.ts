@@ -17,6 +17,7 @@ import { ProjectService } from '../../../src/host/services/project/projectServic
 import { hasPendingWake } from '../../../src/host/services/roleAssets/roleWakeStartupRecovery';
 import { DatabaseService } from '../../../src/host/services/core/databaseService';
 import { getApplicationRunRegistry, resetApplicationRunRegistryForTests } from '../../../src/host/app/applicationRunRegistry';
+import { continueParkedDurableRun } from '../../../src/host/app/durableRunContinuation';
 import { createApplicationNativeRecoveryPorts } from '../../../src/host/app/nativeRecoveryHost';
 import { createDurableRecoveryRuntime } from '../../../src/host/runtime/durableRecoveryRuntime';
 import { DurableRunKernel } from '../../../src/host/runtime/durableRunKernel';
@@ -460,13 +461,17 @@ describe('wake rejoin through SQLite startup and native recovery', () => {
     expect(job).toBeTruthy();
 
     let firstWakeRunId: string | undefined;
+    let firstWakeSessionId: string | undefined;
     vi.spyOn(AgentLoop.prototype, 'run').mockImplementation(async function (this: AgentLoop) {
       const handle = getApplicationRunRegistry().last();
       expect(handle).toBeTruthy();
       firstWakeRunId = handle!.context.runId;
+      firstWakeSessionId = handle!.context.sessionId;
+      const sourceMsg = service.getMessages(firstWakeSessionId).find(m => m.role === 'user');
+      expect(sourceMsg?.id).toBeTruthy();
       await registry.checkpointNativeModelOperation({
         runId: firstWakeRunId,
-        sourceMessageId: 'wake-msg',
+        sourceMessageId: sourceMsg!.id,
         provider: 'openai',
         model: 'gpt-5',
         logicalOperationId: 'model-1',
@@ -498,6 +503,15 @@ describe('wake rejoin through SQLite startup and native recovery', () => {
     await registry.releaseDurable(firstWakeRunId!);
     await restartApp();
     expect((await service.getDurableRunRepository().get(firstWakeRunId!))?.status).toBe('waiting');
+    const restartedRegistry = getApplicationRunRegistry();
+    getTaskManager().initialize({ configService: getConfigService(), runRegistry: restartedRegistry, onAgentEvent: () => {} });
+    vi.spyOn(AgentLoop.prototype, 'run').mockResolvedValue(undefined);
+    await expect(continueParkedDurableRun({
+      sessionId: dbExec.session_id!,
+      runRegistry: restartedRegistry,
+      taskManager: getTaskManager(),
+      getMessages: async id => service.getMessages(id),
+    })).resolves.toMatchObject({ runId: firstWakeRunId });
   });
 
   it('heals old waiting+user_stop wake rows on startup (auto-rejected card and completed record) idempotently', async () => {

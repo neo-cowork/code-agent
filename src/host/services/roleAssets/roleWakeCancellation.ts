@@ -116,8 +116,9 @@ export function createWakeRunCancellationTracker(input: {
 }
 
 /**
- * Ends an un-rejoinable wake's durable run as cancelled with an end time,
- * only when this process currently owns the run.
+ * Ends an un-rejoinable wake's parked waiting root run as cancelled with an end time,
+ * only when this process owns it, no active RunHandle exists, and the session and
+ * wake-approval identity match.
  */
 export async function closeOwnedWakeDurableRun(
   runId: string,
@@ -125,23 +126,15 @@ export async function closeOwnedWakeDurableRun(
   now = Date.now(),
 ): Promise<boolean> {
   const registry = getConfiguredApplicationRunRegistry();
-  if (!registry?.hasDurableOwner(runId)) return false;
+  if (!registry?.hasDurableOwner(runId) || registry.get(runId)) return false;
   const envelope = registry.getDurableEnvelope(runId);
-  if (!envelope || envelope.terminal) return false;
-  if (envelope.status === 'cancelled' || envelope.status === 'completed' || envelope.status === 'failed') {
+  if (envelope?.status !== 'waiting' || envelope.terminal || envelope.parentRunId || envelope.sessionId !== sessionId) {
     return false;
   }
+  const db = getDatabase().isReady ? getDatabase().getDb() : null;
+  if (db && !isWakeApprovalRun(db, sessionId, runId)) return false;
   try {
-    if (envelope.status === 'waiting' && !registry.get(runId)) {
-      return Boolean(await registry.terminalRecoveredWaitingRun({ runId }, now, { abandonParked: true }));
-    }
-    await registry.terminalDurable(runId, {
-      now,
-      status: 'cancelled',
-      reason: 'wake_run_cancelled',
-      event: { type: 'run_cancelled', payload: { sessionId, reason: 'wake_run_cancelled' }, recordedAt: now },
-    });
-    return true;
+    return Boolean(await registry.terminalRecoveredWaitingRun({ runId, sessionId }, now, { abandonParked: true }));
   } catch (error) {
     logger.warn('Failed to close wake durable run', {
       runId,
@@ -159,11 +152,16 @@ function hasPendingRejoinableWakeCard(db: Database, sessionId: string, runId: st
       AND json_extract(payload_json,'$.sessionId')=? LIMIT 1`).get(runId, sessionId));
 }
 
-function isOriginalWakeRootRun(db: Database, sessionId: string, runId: string, createdAt: number, settledAt: number): boolean {
+function isSettledBeforeLaterPark(db: Database, sessionId: string, runId: string, createdAt: number, settledAt: number): boolean {
   const earliest = db.prepare<[string], { run_id: string }>(`SELECT run_id FROM durable_runs
     WHERE session_id=? AND parent_run_id IS NULL
     ORDER BY created_at ASC, rowid ASC LIMIT 1`).get(sessionId);
-  return earliest?.run_id === runId && createdAt <= settledAt;
+  if (earliest?.run_id !== runId || createdAt > settledAt) return false;
+  // Preserve runs that were manually continued or re-parked after the wake settled.
+  const latestResumeOrPark = db.prepare<[string], { latest_at: number | null }>(`SELECT MAX(recorded_at) AS latest_at
+    FROM durable_run_events
+    WHERE run_id=? AND event_type IN ('manual_resume_requested', 'run_interrupted')`).get(runId);
+  return latestResumeOrPark?.latest_at == null || latestResumeOrPark.latest_at <= settledAt;
 }
 
 function shouldCloseWakeDurableRunOnStartup(
@@ -211,7 +209,7 @@ function shouldCloseWakeDurableRunOnStartup(
   // Limit this non-approval branch to user_stop parks so env_blocked/quota_wait parks keep recovery.
   if (automation && SETTLED_WAKE_STATUSES.has(automation.status) && getRunInterruptCause(envelope) === 'user_stop') {
     const settledAt = automation.last_run_at ?? automation.updated_at;
-    return isOriginalWakeRootRun(db, sessionId, runId, envelope.createdAt, settledAt);
+    return isSettledBeforeLaterPark(db, sessionId, runId, envelope.createdAt, settledAt);
   }
   return false;
 }

@@ -87,7 +87,7 @@ export async function decideWakeApproval(
       const reason = verdict.survive ? 'run_ended_after_restart' as const : verdict.reason;
       repo.resolve({ id: requestId, status: 'rejected', feedback: 'Auto-rejected after restart: ' + reason, resolvedAt: Date.now() });
       markInterruptedRoleWakes(db);
-      return { reason, rejectedRunId: payload?.nativeRunId };
+      return { reason, rejectedRunId: payload?.sessionId === sessionId ? payload.nativeRunId : undefined };
     }
     return { wake: verdict.wake, toolCallId: verdict.toolCallId, messages };
   }
