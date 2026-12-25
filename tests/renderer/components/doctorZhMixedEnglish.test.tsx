@@ -563,6 +563,7 @@ it('renders every Chinese doctor field without ordinary English words', async ()
   expect(networkItems.filter(item => item.probeHttpStatus).map(item => item.probeHttpStatus)).toEqual([401, 403]);
   checkRows('provider_health', quickItems);
   const rows = checkRows('mcp', items);
+  for (const row of rows) expect(row.textContent).not.toContain('懒加载');
   expect(rows[0].textContent).toContain('memory-kv已连接 · 5 工具 · 1 资源');
   expect(rows[1].querySelector('pre')?.textContent).toBe(rawError);
   expect(formatDoctorMessage(items[1])).toContain(rawError);
@@ -572,4 +573,5 @@ it('renders every Chinese doctor field without ordinary English words', async ()
   expect(failed.children[1].textContent).toBe('git连接错误');
   expect(rows[1].textContent).not.toContain(rawError);
   expect(rows[2].textContent).toContain('MCP 服务器尚未配置任何 MCP 服务器');
+  expect(rows[3].textContent).toContain('git需要时自动连接');
 }, 20000);

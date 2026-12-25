@@ -268,7 +268,7 @@ const DOCTOR_COPY: Record<'zh' | 'en', DoctorCopy> = {
       toolCount: (n) => `${n} 工具`,
       resourceCount: (n) => `${n} 资源`,
       connected: '已连接',
-      lazy: '懒加载（尚未触发首次调用）',
+      lazy: '需要时自动连接',
       connecting: '连接中',
       connectingSuggestion: '如果长时间停在此状态，检查服务器是否真的在启动',
       disconnected: '未连接',
