@@ -43,7 +43,7 @@ import { parseSwarmTraceStorageId } from '../../../../shared/contract/swarm';
 import { useI18n } from '../../../hooks/useI18n';
 import { defaultLanguage } from '../../../i18n';
 import { interpolatePlural } from '../../../i18n/interpolate';
-import { swarmTraceHistoryCopy } from '../../../i18n/swarmTraceHistory';
+import { swarmTimelineCopy } from '../../../i18n/swarmTimeline';
 
 const STATUS_STYLE: Record<
   SwarmRunStatus,
@@ -95,7 +95,7 @@ interface Props {
 
 export const SwarmTraceHistory: React.FC<Props> = ({ sessionId, limit = 20, compact = false }) => {
   const { language = defaultLanguage } = useI18n();
-  const copy = swarmTraceHistoryCopy[language] ?? swarmTraceHistoryCopy[defaultLanguage];
+  const copy = (swarmTimelineCopy[language] ?? swarmTimelineCopy[defaultLanguage]).traceHistory;
   const [runs, setRuns] = useState<SwarmRunListItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -245,7 +245,7 @@ export const SwarmTraceHistory: React.FC<Props> = ({ sessionId, limit = 20, comp
 
 const RunListRow: React.FC<{ run: SwarmRunListItem; onClick: () => void }> = ({ run, onClick }) => {
   const { language = defaultLanguage } = useI18n();
-  const copy = swarmTraceHistoryCopy[language] ?? swarmTraceHistoryCopy[defaultLanguage];
+  const copy = (swarmTimelineCopy[language] ?? swarmTimelineCopy[defaultLanguage]).traceHistory;
   const style = STATUS_STYLE[run.status];
   return (
     <button
@@ -288,7 +288,7 @@ const SwarmRunDetailView: React.FC<{
   compact: boolean;
 }> = ({ runId, detail, loading, onBack, compact }) => {
   const { t, language = defaultLanguage } = useI18n();
-  const copy = swarmTraceHistoryCopy[language] ?? swarmTraceHistoryCopy[defaultLanguage];
+  const copy = (swarmTimelineCopy[language] ?? swarmTimelineCopy[defaultLanguage]).traceHistory;
   const sectionPadding = compact ? 'px-3 py-2' : 'px-4 py-3';
   const style = detail ? STATUS_STYLE[detail.run.status] : null;
   const statusLabel = detail ? copy.statusLabels[detail.run.status] : null;

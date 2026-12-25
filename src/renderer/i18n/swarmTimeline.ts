@@ -4,8 +4,26 @@
 // ============================================================================
 
 import type { SwarmAgentState, SwarmContextUpdateKind } from '@shared/contract/swarm';
+import type { SwarmRunStatus } from '@shared/contract/swarmTrace';
 import type { Language } from './index';
 import type { PluralTemplates } from './interpolate';
+
+interface SwarmTraceHistoryCopy {
+  statusLabels: Record<SwarmRunStatus, string>;
+  title: string;
+  refresh: string;
+  loadFailed: string;
+  empty: string;
+  duration: string;
+  backToList: string;
+  loading: string;
+  notFound: string;
+  started: string;
+  running: string;
+  aggregationSummary: string;
+  changedFiles: PluralTemplates;
+  errorLabel: string;
+}
 
 interface SwarmTimelineCopy {
   defaultActor: string;
@@ -50,6 +68,7 @@ interface SwarmTimelineCopy {
     hoursAgo: PluralTemplates;
     daysAgo: PluralTemplates;
   };
+  traceHistory: SwarmTraceHistoryCopy;
 }
 
 export const swarmTimelineCopy: Record<Language, SwarmTimelineCopy> = {
@@ -111,6 +130,30 @@ export const swarmTimelineCopy: Record<Language, SwarmTimelineCopy> = {
       hoursAgo: { one: '{count} 小时前', other: '{count} 小时前' },
       daysAgo: { one: '{count} 天前', other: '{count} 天前' },
     },
+    traceHistory: {
+      statusLabels: {
+        running: '运行中',
+        completed: '已完成',
+        failed: '失败',
+        cancelled: '已取消',
+      },
+      title: '历史 Swarm 运行',
+      refresh: '刷新',
+      loadFailed: '加载失败: ',
+      empty: '暂无历史 swarm 运行',
+      duration: '耗时',
+      backToList: '返回列表',
+      loading: '加载中…',
+      notFound: '未找到该 run',
+      started: '开始',
+      running: '运行中',
+      aggregationSummary: '聚合摘要',
+      changedFiles: {
+        one: '变更文件 {count}',
+        other: '变更文件 {count}',
+      },
+      errorLabel: '错误',
+    },
   },
   en: {
     defaultActor: 'Assistant',
@@ -169,6 +212,30 @@ export const swarmTimelineCopy: Record<Language, SwarmTimelineCopy> = {
       minutesAgo: { one: '{count} minute ago', other: '{count} minutes ago' },
       hoursAgo: { one: '{count} hour ago', other: '{count} hours ago' },
       daysAgo: { one: '{count} day ago', other: '{count} days ago' },
+    },
+    traceHistory: {
+      statusLabels: {
+        running: 'Running',
+        completed: 'Completed',
+        failed: 'Failed',
+        cancelled: 'Cancelled',
+      },
+      title: 'Swarm run history',
+      refresh: 'Refresh',
+      loadFailed: 'Failed to load: ',
+      empty: 'No past swarm runs',
+      duration: 'Duration',
+      backToList: 'Back to list',
+      loading: 'Loading…',
+      notFound: 'Run not found',
+      started: 'Started',
+      running: 'Running',
+      aggregationSummary: 'Summary',
+      changedFiles: {
+        one: '{count} changed file',
+        other: '{count} changed files',
+      },
+      errorLabel: 'Error',
     },
   },
 };
