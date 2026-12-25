@@ -140,6 +140,14 @@ describe('runGoalEvidenceGate（闸0 公开证据自证）', () => {
     // An actual file, or another request next to a question about one.
     '在对话里告诉我 package.json 里写了什么', '在对话里解释我项目里的 package.json 是什么', '在对话里解释 package.json 是什么，写进 notes.md',
     '在对话里解释 package.json 是什么，再帮我建一个', 'Explain in chat what package.json is and then create one',
+    '在对话里解释 package.json 是什么，顺手初始化一个',
+    '在对话里解释 package.json 是什么，格式化一下',
+    '在对话里解释 package.json 是什么，写个同样的',
+    'Explain in chat what a .gitignore file is for, and set one up for me',
+    'What is package.json for? Reply here, and add a lint script',
+    '在对话里比较 before.json 和 after.json 的区别',
+    '写一段桌面上那份报告的简介，直接回复我',
+    '翻译成英文：「早上好」，然后把译文保存到桌面',
   ])('bounces an invented result that nothing was run or saved for: %s', (request) => {
     const goalMode = softGoal(request);
     goalMode.recordVisibleReply('已完成。');
@@ -151,6 +159,8 @@ describe('runGoalEvidenceGate（闸0 公开证据自证）', () => {
   it.each([
     '在对话里解释 package.json 是什么', '在对话里解释 .env 文件的作用', 'package.json 和 package-lock.json 有什么区别？',
     'Explain in chat what package.json is', 'What does .gitignore do? Reply here.',
+    '在对话里解释 package.json 是什么，控制在两句话以内', '在对话里解释 .babelrc 是什么，说得简单一点', 'Explain in chat what a Procfile and a .env file are',
+    'Explain in chat what a haiku is, in under 50 words',
   ])('lets the reply settle a question about a kind of file: %s', (request) => {
     const ctx = makeCtx({ goalMode: softGoal(request) });
     expect(runGoalEvidenceGate(ctx, makeCall(), '它是一种配置文件。')).toMatchObject({ verdict: 'pass', visibleReply: ['它是一种配置文件。'] });

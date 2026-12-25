@@ -620,6 +620,115 @@ What does package.json do in a Node project? Reply here.
 告诉我打印机是什么
 写一段介绍下载软件的话，直接回复我
 Write a reminder to send documents, reply here
+在对话里解释 package.json 是什么，它有什么用
+在对话里解释 package.json 是什么，和 yarn.lock 有什么区别
+在对话里解释 package.json 是什么，用大白话讲
+在对话里解释 package.json 是什么，然后告诉我什么时候会用到它
+在对话里解释 package.json 是什么，再举两个例子
+在对话里解释 package.json 是什么，顺便说说它的历史
+在对话里解释 package.json 是什么，我是新手
+我刚学前端，在对话里告诉我 package.json 是干什么的
+在对话里解释 package.json 是什么，让小学生也能听懂
+在对话里解释 package.json 是什么，不超过 100 字
+在对话里解释 package.json 是什么，三句话以内，通俗易懂
+在对话里解释 package.json 是什么，不要创建文件
+在对话里解释 package.json 是什么，谢谢
+在对话里解释 package.json 是什么，要不要提交到 git
+在对话里解释 .gitignore 是什么，为什么需要它
+在对话里解释 .gitignore 是什么，用一个生活中的比喻
+package.json 是什么？直接回复我
+.env 是什么？里面一般放什么？直接回复我
+README.md 有什么用？直接回复我，一句话就行
+在对话里比较 package.json 和 package-lock.json 的区别，分点列出
+在对话里解释 tsconfig.json 是什么，用英文回答
+在对话里说明 robots.txt 有什么作用，写一段话
+What is package.json for? Reply here
+What is package.json for? Reply here in two sentences
+What is package.json for? Reply here, and keep it short
+Explain in chat what a .gitignore file is for, and give me an example
+Explain in chat what a .gitignore file is for, in plain English
+Explain in chat what a .gitignore file is for. Keep it under 50 words.
+Explain in chat what a .gitignore file is for and why people use it
+Explain in chat what a .gitignore file is for, like I'm five
+I'm new to Node. Explain in chat what package.json is
+What is the difference between package.json and package-lock.json? Just reply here, briefly
+Explain in chat what a .env file is, then tell me when to use it
+Explain in chat what a README.md is for, for beginners
+Explain in chat what a .gitignore file is for, and how it works
+翻译成英文：「早上好」，直接回复我
+在对话里翻译成英文：「早上好」和「晚安」
+翻译成英文：「早上好」，语气自然一点，直接回复我
+在对话里翻译成法语：我明天去超市，然后回家
+Translate into French, reply here: "Good morning"
+在对话里解释 package.json 是什么，里面一般有哪些字段
+在对话里解释 package.json 是什么，说说里面常见的字段
+在对话里解释 package.json 是什么，翻译成英文
+在对话里解释 package.json 是什么，一句话总结
+Explain in chat what package.json is, and what it usually contains
+Explain in chat what a README.md is for, and what should go in it
+写一句提醒大家收好文件的话，直接回复我
+写一段介绍电脑发展史的话，直接回复我
+写一段桌面收纳技巧的介绍，直接回复我
+给我三个整理电脑文件夹的建议，直接回复我
+写一句祝我爸生日快乐的话，直接回复我
+写一段我们公司年会的开场白，直接回复我
+在对话里介绍一下电脑里的文件应该怎么分类
+在对话里告诉我怎么总结一份合同
+在对话里比较纸质合同和电子合同的区别
+Write a short poem about the report on my desk, reply here
+Explain in chat how to organize the files on my desktop
+Explain in chat what a haiku is, in under 50 words
+Describe the ocean in one word, reply here
+In chat, summarize the plot of Hamlet in 100 words
+Write 50 words about spring, reply here
+Suggest a nicer word for happy, reply here
+Explain in chat how Microsoft Word came about
+写一句提醒大家清理桌面上文件的话，直接回复我
+在对话里介绍电脑里常见文件类型
+给我几个管理手机里照片的技巧，直接回复我
+Give me three tips for the files on my desktop, reply here
+在对话里翻译成英文：先把水烧开，然后放面条
+Translate into French, reply here: take the cake and put it on the table
+在对话里润色这句话：我昨天去了公园，然后回家了
+在对话里告诉我 .editorconfig 是做什么用的，讲得生动一点
+Cargo.toml 是什么？和 package.json 像吗？直接回复我
+在对话里解释 pnpm-lock.yaml 是什么，以及为什么不要手动改它
+用一句话在对话里告诉我 .nvmrc 是什么
+我不是程序员，在对话里解释一下 .env 是什么，别用术语
+在对话里解释 docker-compose.yml 是什么，类比成做饭
+在对话里说说 pyproject.toml 有什么用，列三点
+在对话里解释 CHANGELOG.md 是什么，谁会看它
+在对话里解释 tsconfig.json 是什么，什么项目需要它
+在对话里解释 package-lock.json 是什么，它会不会影响安装速度
+解释 .prettierrc 是什么，回答要短，直接回复我
+在对话里讲讲 robots.txt 是什么，适合外行听
+在对话里解释 .dockerignore 是什么，最好带个例子
+In this chat, tell me what tsconfig.json is for. A single sentence is fine.
+What does a Dockerfile do and what does docker-compose.yml do? Answer here.
+Explain what .npmrc is in chat, for someone who has never coded
+What is the purpose of robots.txt? Just reply, no files please
+Explain in chat what Cargo.lock is for and when I should commit it
+Explain in chat what a LICENSE.txt is for, using an analogy
+Why do people write a CONTRIBUTING.md? Reply here in three bullets
+Explain in chat what .env is. I'm not technical.
+Describe .gitattributes here in plain words
+Tell me in chat how package.json differs from yarn.lock
+In chat, what is pyproject.toml, and is it required?
+在对话里把「今天很开心」翻译成日语，再给出读音
+润色这句话，直接回复我：「他昨天去了学校。」
+在对话里概括一下《红楼梦》，80 字左右
+Give me a two-word slogan for a bakery, reply here
+In chat, explain photosynthesis in 60 words or less
+在对话里解释 yarn.lock 是什么，它会不会影响部署
+.gitignore 是什么？打个比方，直接回复我
+Tell me in chat how .env is different from package.json
+Why do people keep a CHANGELOG.md? Reply here in one paragraph
+在对话里解释 tsconfig.json 是什么，列出三个好处
+在对话里解释 .env 是什么，给完全不懂电脑的人看
+Explain in chat what a Procfile is and what tsconfig.json does, briefly
+Explain what .gitignore is in chat, briefly
+解释一下 .gitignore 是什么，写在对话里，简单一点
+Please, in this chat, write a haiku about rain
 `;
 
 const NEEDS_MORE_THAN_A_REPLY = `
@@ -1220,6 +1329,130 @@ Explain what package.json does in our project
 在对话里告诉我 config.yaml 应该改什么
 Use a story to show the plan, then keep it, reply here
 Write a message to file, reply here
+在对话里解释 package.json 是什么，顺手初始化一个
+在对话里解释 package.json 是什么，格式化一下
+在对话里解释 package.json 是什么，写个同样的
+Explain in chat what a .gitignore file is for, and set one up for me
+What is package.json for? Reply here, and add a lint script
+在对话里解释 package.json 是什么，看看缺什么
+在对话里解释 package.json 是什么，告诉我缺什么
+在对话里解释 package.json 是什么，能不能初始化一个？
+在对话里解释 package.json 是什么，能不能格式化一下
+在对话里解释 package.json 是什么，给我初始化一个
+在对话里解释 package.json 是什么并初始化一个
+在对话里解释 package.json 是什么再初始化一个
+在对话里解释 package.json 是什么，现在初始化一个
+在对话里解释 package.json 是什么，用 npm 初始化一个
+在对话里解释 package.json 是什么，我想要一个
+在对话里解释 package.json 是什么，照着来一份
+在对话里解释 package.json 是什么，补上 lint 脚本
+在对话里解释 package.json 是什么，把依赖升到最新
+在对话里解释 package.json 是什么，帮我配好
+在对话里解释 package.json 是什么，顺便压缩一下
+在对话里解释 package.json 是什么，初始化一个直接回复我
+在对话里解释 .env 是什么，填好数据库密码
+在对话里解释 .gitignore 是什么，忽略 dist
+在对话里解释 .gitignore 是什么，加上 node_modules
+在对话里解释 README.md 有什么用，补一份
+在对话里解释 README.md 有什么用，润色一下
+检查一下 package.json 是做什么的，直接回复我
+在对话里解释 tsconfig.json 是什么，打开严格模式
+在对话里解释 tsconfig.json 是什么，检查有没有问题
+Explain in chat what a .gitignore file is for and initialise one
+Explain in chat what a .gitignore file is for, plus one for Node
+Explain in chat what package.json is, bump the version
+Explain in chat what package.json is, then format it
+Explain in chat what package.json is, and tell me what is missing
+Explain in chat what a README.md is for, and tidy it
+Explain in chat what a README.md is for. I want one.
+Explain in chat what a .env file is, and fill in the keys
+What is package.json for? Reply here. Sort the scripts.
+What is package.json for? Reply here and include a build script
+在对话里比较 before.json 和 after.json 的区别
+在对话里告诉我 before.json 和 after.json 有什么区别
+Tell me the difference between before.json and after.json, reply here
+在对话里解释 data.json 是什么
+在对话里解释 config.yaml 是干什么的
+写一段桌面上那份报告的简介，直接回复我
+写一段桌面上报告的简介，直接回复我
+给我电脑里那份合同的要点，直接回复我
+翻译成英文：「早上好」，然后把译文保存到桌面
+翻译成英文：「早上好」，保存到桌面
+翻译成英文：早上好，然后把译文保存到桌面
+翻译成英文：「早上好」和「晚安」，再存到电脑上
+润色：「今天天气好」，写入文件
+翻译下面这句话：「早上好」，然后把译文保存到桌面
+Translate into French: "Good morning", then save it to my desktop
+Translate into French: good morning, then save it to my desktop
+在对话里解释 package.json 是什么，告诉我里面写了什么
+在对话里解释 package.json 是什么，翻译一下它
+在对话里解释 package.json 是什么，告诉我现在的版本
+Explain in chat what package.json is, and list what it contains now
+总结桌面上的报告，直接回复我
+在对话里总结电脑里那份合同
+概括一下我下载的那篇论文，直接回复我
+翻译桌面上那封邮件，直接回复我
+给我桌面上那张表格的要点，直接回复我
+写一段我电脑里那份方案的介绍，直接回复我
+写一份下载文件夹里合同的简介，直接回复我
+在对话里比较桌面上的两份合同
+在对话里介绍一下我电脑上那份报告
+在对话里告诉我桌面上那份报告写了什么
+Summarize the report on my desktop, reply here
+Write a short intro for the report on my desktop, reply here
+Compare the two contracts on my laptop, reply here
+Give me the key points of the contract in my downloads folder, reply here
+Write a report in Word, reply here
+Give me a Word document about spring, reply here
+写一份 Word 版的周报，直接回复我
+给我一份 Word，直接回复我
+写一份周报做成 Word，直接回复我
+Write the plan as a Word file, reply here
+总结邮箱里最新的邮件，直接回复我
+翻译成英文：早上好，然后保存下来
+翻译成英文：早上好，做成海报
+Translate into French: good morning. Put it on my laptop
+Translate into French: good morning and export it
+在对话里解释 .editorconfig 是什么，按我们的风格配一个
+Cargo.toml 是什么？直接回复我，再把版本改成 2.0
+在对话里解释 pnpm-lock.yaml 是什么，然后重新生成
+在对话里告诉我 .nvmrc 是什么，把它换成 24
+在对话里解释 docker-compose.yml 是什么，起一个 redis
+在对话里说说 pyproject.toml 有什么用，迁移过去
+在对话里解释 CHANGELOG.md 是什么，把这周的改动记上
+在对话里解释 tsconfig.json 是什么，开启 strict
+在对话里解释 .prettierrc 是什么，统一全部代码风格
+在对话里讲讲 robots.txt 是什么，屏蔽爬虫
+在对话里解释 .dockerignore 是什么，套个模板
+在对话里解释 README.md 是什么，顺带更新安装步骤
+在对话里解释 .env 是什么，看下密钥过期没
+In this chat, tell me what tsconfig.json is for and turn on strict mode
+Explain what .npmrc is in chat, point it at our mirror
+What is the purpose of robots.txt? Reply here, then block all crawlers
+Explain in chat what Cargo.lock is for, regenerate it afterwards
+Explain in chat what a LICENSE.txt is for and pick MIT for this
+Why do people write a CONTRIBUTING.md? Reply here. Draft ours too.
+Explain in chat what .env is. Rotate the keys.
+Describe .gitattributes here, and normalize line endings
+Tell me in chat what package.json is, and whether mine is valid
+In chat, what is pyproject.toml, and migrate us to it
+Explain in chat what .gitignore is, ignore the dist folder too
+把「今天很开心」翻译成日语，再存成 txt，直接回复我
+润色这句话：「他昨天去了学校。」改完更新到文档里
+在对话里对比 q3.json 和 q4.json
+Tell me in chat how old.yaml differs from new.yaml
+看一下桌面那份预算表，直接回复我结论
+Read the invoice in my inbox and reply here with the total
+在对话里解释 .npmrc 是什么，能不能帮我配一个
+在对话里解释 yarn.lock 是什么，搞一份新的
+在对话里解释 .gitignore 是什么，列三条加进去
+在对话里解释 .env 是什么，取一个数据库地址填上
+Tell me in chat what .env is, then someone has to write one
+Explain in chat what a Procfile is and what tsconfig.json does, then draft both
+在对话里告诉我 package.json 和 package-lock.json 是不是同步的
+Explain what .gitignore is in chat, set one up
+解释一下 .gitignore 是什么，写在对话里，建好放进来
+Tell me what package.json is in chat, bump the version
 `;
 
 const goals = (block: string) => block.trim().split('\n');
@@ -1237,5 +1470,14 @@ describe('isReplyOnlyGoal', () => {
 
   it('wants evidence when the goal asks for a file, a command or a change', () => {
     expect(goals(NEEDS_MORE_THAN_A_REPLY).filter((goal) => verdicts(goal).includes(true))).toEqual([]);
+  });
+
+  // Whatever is asked for next, a question about a kind of file must not carry it through.
+  it('wants evidence when a question about a file name is followed by work on a file', () => {
+    const chinese = ['初始化一个', '格式化一下', '写个同样的', '补一份', '起一个', '配好', '升级依赖', '看看缺什么', '告诉我里面写了什么', '搞定它', '翻译一下它']
+      .flatMap((next) => ['，', '，顺便', '，再', '并', '。'].map((join) => `在对话里解释 package.json 是什么${join}${next}`));
+    const english = ['set one up', 'add a lint script', 'tidy it', 'bump the version', 'scaffold one', 'tell me what is missing', 'list what it contains now', 'wire it up']
+      .flatMap((next) => [', ', ' and ', '. ', ', then ', ', also '].map((join) => `Explain in chat what a .gitignore file is for${join}${next}`));
+    expect([...chinese, ...english].filter((goal) => verdicts(goal).includes(true))).toEqual([]);
   });
 });
