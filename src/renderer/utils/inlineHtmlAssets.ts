@@ -22,7 +22,12 @@ export function savedCopyFolder(file: string): string | undefined {
  * folder stays as written instead of reading a file that version never kept.
  */
 export function savedCopyReader(folder: string, readText: (absPath: string) => Promise<string>) {
-  return (absPath: string) => absPath.startsWith(`${folder}/`) ? readText(absPath) : Promise.reject(new Error('not_found'));
+  return (absPath: string) => {
+    // Windows also splits on a backslash, so a `..` behind one climbs out just the same.
+    const segments = absPath.split(/[\\/]/);
+    return segments.join('/').startsWith(`${folder}/`) && !segments.includes('..')
+      ? readText(absPath) : Promise.reject(new Error('not_found'));
+  };
 }
 
 // 把相对路径基于 HTML 文件所在目录解析成绝对路径（处理 ./ 和 ../）。

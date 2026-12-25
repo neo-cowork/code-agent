@@ -33,6 +33,17 @@ describe('inlineHtmlAssets — Bug: 多文件产物预览丢样式/脚本', () =
     expect(out).toContain('href="../../../../../work/notes/secret.css"');
   });
 
+  it('refuses a backslash reference that climbs out of a saved copy on Windows', async () => {
+    const folder = savedCopyFolder('C:\\data\\item-versions\\item-1\\version-2\\0\\docs\\page.html');
+    expect(folder).toBe('C:/data/item-versions/item-1/version-2');
+    const read = vi.fn().mockResolvedValue('.x{}');
+    const html = ['..\\..\\..\\..\\..\\work\\secret.css', 'sub/..\\..\\..\\..\\other.css', 'theme\\page.css']
+      .map(ref => `<link rel="stylesheet" href="${ref}">`).join('\n');
+    const out = await inlineHtmlAssets(html, `${folder}/0/docs`, savedCopyReader(folder!, read));
+    expect(read.mock.calls).toEqual([[`${folder}/0/docs/theme\\page.css`]]);
+    expect(out).toContain('href="..\\..\\..\\..\\..\\work\\secret.css"');
+  });
+
   it('inlines same-dir relative <link> and <script src> resolved against the file dir', async () => {
     const html = [
       '<head><link rel="stylesheet" href="style.css"></head>',
