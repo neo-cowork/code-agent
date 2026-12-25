@@ -479,6 +479,8 @@ describe('managed-browser submit click classification', () => {
       // Words in front can do the same.
       '批量提交记录', '全部提交记录', '重新发送记录', '确认提交状态', '设为已发布', '标记已付款', '活动接待报名',
       'Monthly pay $10', 'Review and pay slip', 'Pay slip #12', 'Job search sign up', 'Preview Publish',
+      // Look-alike letters must not pass for an exclusion ("ſ" folds to "s", the Kelvin sign to "k").
+      'ſhow Pay $99', 'Pay ſlip', 'Pay hiſtory', 'Chec\u212Aout hiſtory',
     ];
     const approveLabels = [
       ...nounLabels,

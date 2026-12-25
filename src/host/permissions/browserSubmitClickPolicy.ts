@@ -43,11 +43,11 @@ const DECORATION = '[^\\p{L}\\p{N}\\p{Sc}#]';
 const CJK_LABEL_END = '[^\\p{L}\\p{Sc}#]*$';
 const LATIN_LABEL_END = `(?:${DECORATION}|\\(\\d+\\+?\\))*$`;
 
-const LATIN_READ_VERB_REGEX = new RegExp(`^${DECORATION}*${anyOf(LABELS.latinReadVerbs)}\\s+$`, 'iu');
+const LATIN_READ_VERB_REGEX = new RegExp(`^${DECORATION}*${anyOf(LABELS.latinReadVerbs)}\\s+`, 'u');
 const LATIN_NOUN_WORDS = new Set<string>(LABELS.latinNounWords);
 const LATIN_NOUN_LABEL_REGEX = new RegExp(
   `^${DECORATION}*(?:${anyOf([...LABELS.latinReadVerbs, ...LABELS.latinNounLabelLeads])}\\s+)*${anyOf(LABELS.latinNounLabels)}${LATIN_LABEL_END}`,
-  'iu',
+  'u',
 );
 const CJK_WHOLE_LABEL_REGEX = new RegExp(
   `^${anyOf(LABELS.cjkProgressLabels)}(?:\\.{3}|…)?$|^${DECORATION}*${anyOf(LABELS.cjkWholeLabelLeads)}*${anyOf(LABELS.cjkWholeLabels)}${CJK_LABEL_END}`,
@@ -63,23 +63,31 @@ function normalizeLabel(value: string | undefined): string {
   return (value ?? '').replace(/\s+/gu, ' ').trim();
 }
 
-function isLatinObject(text: string, match: RegExpMatchArray): boolean {
-  if (!LATIN_READ_VERB_REGEX.test(text.slice(0, match.index))) return false;
-  return LATIN_NOUN_WORDS.has(match[0].toLowerCase())
-    || /^ \p{L}/u.test(text.slice((match.index ?? 0) + match[0].length));
+/** Whether the action word can be the object of the reading verb in front of it. */
+function readsAsLatinObject(label: string, match: RegExpExecArray): boolean {
+  return LATIN_NOUN_WORDS.has(match[0])
+    || /^ \p{L}/u.test(label.slice(match.index + match[0].length));
 }
 
-function isCjkNounOrState(text: string, match: RegExpMatchArray): boolean {
-  const before = text.slice(0, match.index);
-  return CJK_NOUN_LABEL_REGEX.test(text.slice(match.index))
+function isCjkNounOrState(label: string, match: RegExpExecArray): boolean {
+  const before = label.slice(0, match.index);
+  return CJK_NOUN_LABEL_REGEX.test(label.slice(match.index))
     || (LABELS.cjkPrefixes.some((prefix) => before.endsWith(prefix))
       && !LABELS.cjkPrefixExceptions.some((ending) => before.endsWith(ending)));
 }
 
 function matchesLiveSubmitActionText(text: string): boolean {
-  if (LATIN_NOUN_LABEL_REGEX.test(text) || CJK_WHOLE_LABEL_REGEX.test(text)) return false;
-  return Array.from(text.matchAll(LATIN_ACTION_REGEX)).some((match) => !isLatinObject(text, match))
-    || Array.from(text.matchAll(CJK_ACTION_REGEX)).some((match) => !isCjkNounOrState(text, match));
+  // Only A-Z is folded: the "iu" flags would also read "ſhow" as "show" and let page text pose as an exclusion.
+  const label = text.replace(/[A-Z]/gu, (letter) => letter.toLowerCase());
+  if (LATIN_NOUN_LABEL_REGEX.test(label) || CJK_WHOLE_LABEL_REGEX.test(label)) return false;
+  const objectStart = LATIN_READ_VERB_REGEX.exec(label)?.[0].length;
+  for (const match of label.matchAll(LATIN_ACTION_REGEX)) {
+    if (match.index !== objectStart || !readsAsLatinObject(label, match)) return true;
+  }
+  for (const match of label.matchAll(CJK_ACTION_REGEX)) {
+    if (!isCjkNounOrState(label, match)) return true;
+  }
+  return false;
 }
 
 /**
