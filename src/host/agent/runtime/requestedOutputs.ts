@@ -483,7 +483,9 @@ export function undeliveredOutputs(
   const isAmong = (files: readonly string[], file: string) => files.some(isBareName(file) ? sameFileName(file) : (other) => locate(other) === locate(file));
   const isOutput = (file: string) => isAmong([...listed, ...producedPaths, ...siblingPaths], file) || isFresh(file);
   const isKnown = (file: string) => isOutput(file) || isAmong(inputPaths, file) || Boolean(stat(file)?.isFile());
-  const { request, targets } = separateFileNames(userRequest, { isOutput, isKnown });
+  const saved = [...listed, ...producedPaths, ...siblingPaths].filter(isFresh);
+  const hasDelivered = contract?.readOnly ? listed.length === 0 : saved.length > 0 && listed.every((file) => saved.some(sameFileName(file)));
+  const { request, targets } = separateFileNames(userRequest, { isOutput, isKnown, hasDelivered });
   const analysis = analyzeRequestedOutputs(request);
   const strictlyMissing = (requestedOutputs: RequestedOutputs) => [...new Set([
     ...findMissingRequestedOutputsOnDisk(request, workingDirectory, producedPaths, {
@@ -507,8 +509,7 @@ export function undeliveredOutputs(
   const toSave = named.filter((name) => isOutput(name) || !stat(name)?.isFile());
   // The parser knows no .csv or .md. One that is there under the name the user gives is a file to save as well.
   const isNamed = (name: string) => request.includes(name) && !/[\w-]$/.test(request.slice(0, request.indexOf(name)));
-  const saved = [...listed, ...producedPaths, ...siblingPaths].filter(isFresh).map((file) => basename(file)).filter(isNamed);
-  const others = [...new Set([...toSave, ...[...analysis.allFiles].filter(isOutput), ...saved])];
+  const others = [...new Set([...toSave, ...[...analysis.allFiles].filter(isOutput), ...saved.map((file) => basename(file)).filter(isNamed)])];
   // What is left are old files of the project: owed only when the request asks to save or change them.
   const asked = named.filter((name) => toSave.includes(name)
     || !(others.length > 0 ? isMaterialFor(request, name, others, analysis) : isOnlyRead(request, name, analysis)));

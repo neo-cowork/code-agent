@@ -1,8 +1,9 @@
 // Chinese needs no space between the wording and a file name, so the parser takes 读取季度销售.xlsx for one long name.
-// The name is separated from the words in front of it where it is known otherwise (listed, saved by a task, or in the
-// project already), or where no file name starts with these words (存为, 读取). 华东季度销售.xlsx stays one name, because
-// 华东 is no wording. So does 汇总季度销售.xlsx in 另存为 汇总季度销售.xlsx.
-// The same wording tells which files of the project are only read.
+// What the task knows comes first, whatever the words are. A name that ends with an output of the task means that output:
+// 出一份区域汇总.xlsx. Once the task saved what it had to, a name that ends with a file of the project means that file:
+// 瞅瞅季度销售.xlsx. Words we do not know never make a file missing. Only words that clearly ask for another file do:
+// 生成华东季度销售.xlsx, or 华东汇总.xlsx next to 汇总.xlsx in one request.
+// Wording decides alone where the task knows nothing: which name a missing file has, and which old files are to change.
 import { analyzeRequestedOutputs } from './requestedOutputParser';
 
 type Analysis = ReturnType<typeof analyzeRequestedOutputs>;
@@ -12,6 +13,8 @@ interface KnownFiles {
   isOutput: (file: string) => boolean;
   /** Any of the above, a listed input, or a file that is older than the request. */
   isKnown: (file: string) => boolean;
+  /** The task saved what it had to: a file and everything on its list, or nothing when the list says read-only. */
+  hasDelivered: boolean;
 }
 
 const SAVE_WORD = '存|写|放[到在进入]|输出|导出|生成|制作|创建|新建|交付|产出|命名|叫|整理出|拆出|做(?=[成出一个]|\\s*$)|(?<!完)成(?!都)|(?<![因以认])为';
@@ -38,6 +41,8 @@ const JOINED_ONLY_RE = new RegExp(`^${JOINED}$`, 'u');
 /** "A.xlsx和": what stands in front of the whole list decides about its last file as well. One dot per name keeps it fast.
  *  In 生成region-summary.xlsx和 only the Latin part is the name. */
 const LIST_BEFORE_RE = new RegExp(`(?:(?:[\\w-]+|[^\\s，。；、.]*\\p{Script=Han})\\.[A-Za-z]{2,5}["”」』》]?\\s*${JOINED}\\s*["“「『《]?)+$`, 'u');
+/** 生成华东, 一份华东, "a.xlsx和华东": what stands last here is the start of a longer name. 生成的, 一份最新的 are not. */
+const NAME_START_RE = new RegExp(`(?:生成|制作|创建|新建|导出|输出|[存名]为|一[份个张]|\\.[A-Za-z]{2,5}["”」』》]?\\s*${JOINED})\\s*((?![的了完好后])[^\\s，,。；;]+)(?<!的)$`, 'u');
 /** Far more than the words of one clause. Keeps the patterns fast on a long request. */
 const NEAR = 300;
 const CLAUSE_END_RE = /[，,。；;！!？?\n]|\.\s/u;
@@ -71,7 +76,7 @@ function isEditedInPlace({ targetFiles, excludedFiles }: Analysis, file: string,
  * The request with a space around file names that stand right behind their wording, and the files it asks for.
  * The parser may read the separated text differently, so `targets` keeps every file that it took for an output before.
  */
-export function separateFileNames(request: string, { isOutput, isKnown }: KnownFiles): { request: string; targets: string[] } {
+export function separateFileNames(request: string, { isOutput, isKnown, hasDelivered }: KnownFiles): { request: string; targets: string[] } {
   const analysis = analyzeRequestedOutputs(request);
   const { targetFiles, excludedFiles } = analysis;
   if (!/\p{Script=Han}/u.test(request)) return { request, targets: [...targetFiles] };
@@ -81,37 +86,46 @@ export function separateFileNames(request: string, { isOutput, isKnown }: KnownF
     const at = text.indexOf(written);
     if (at < 0 || isKnown(written)) continue;
     const before = text.slice(0, at);
-    // 另存为 结果汇总.xlsx: with a space in front, this is the whole name. A file that is not there yet cannot be an
-    // input, although the parser takes 不要改动它，保存到 X for one.
-    if (roleAfter(before) === 'save') {
-      if (!NO_SAVE_RE.test(lastClause(before))) targets.add(written);
-      continue;
-    }
-    if (!/^\p{Script=Han}/u.test(written)) continue;
     const after = text.slice(at + written.length);
     const longest = (written.includes('/') ? written.indexOf('/') : written.lastIndexOf('.')) - 1;
     const lengths = Array.from({ length: Math.max(longest, 0) }, (_, index) => index + 1);
-    const fits = (length: number): boolean => {
+    /** The known file at the end is the one the user means. */
+    const isMeant = (length: number): boolean => {
       const [wording, file] = [written.slice(0, length), written.slice(length)];
-      if (!isKnown(file)) return false;
-      if (JOINED_ONLY_RE.test(wording)) return true;
+      const words = (before + wording).slice(-NEAR);
+      const nameStart = SAVE_END_RE.test(words) ? undefined : NAME_START_RE.exec(words)?.[1];
+      // 汇总.xlsx和华东汇总.xlsx are two files. With 华东汇总.xlsx alone, the file on the task's list is the one meant.
+      if (isOutput(file)) return nameStart === undefined || !request.replaceAll(nameStart + file, ' ').includes(file);
+      if (!/^\p{Script=Han}/u.test(written) || roleAfter(before) === 'save') return false;
       const role = roleAfter(before + wording);
-      return isOutput(file) || role === 'edit' ? role !== undefined : role === 'read' && !isEditedInPlace(analysis, file, after);
+      if (JOINED_ONLY_RE.test(wording) || role === 'edit') return true;
+      if (role === 'read') return !isEditedInPlace(analysis, file, after);
+      return hasDelivered && role === undefined && nameStart === undefined && !CHANGES_RE.test(lastClause(words));
     };
+    // a.csv is no part of data.csv.
+    const known = lengths.find((end) => !/^[\w-]{2}/.test(written.slice(end - 1)) && isKnown(written.slice(end)));
+    const meant = known !== undefined && isMeant(known) ? known : undefined;
+    // 另存为 结果汇总.xlsx: with a space in front, this is the whole name. A file that is not there yet cannot be an
+    // input, although the parser takes 不要改动它，保存到 X for one.
+    if (meant === undefined && roleAfter(before) === 'save') {
+      if (!NO_SAVE_RE.test(lastClause(before))) targets.add(written);
+      continue;
+    }
+    if (meant === undefined && !/^\p{Script=Han}/u.test(written)) continue;
     // A name that is not known yet begins behind wording that no file name starts with: 结果存为, 读取.
-    const length = lengths.find(fits)
+    const length = meant
       ?? lengths.findLast((end) => roleAfter(written.slice(0, end)) === 'save' && roleAfter(before + written.slice(0, end)) === 'save')
-      ?? lengths.find((end) => JOINED_ONLY_RE.test(written.slice(0, end)) && LIST_BEFORE_RE.test((before + written.slice(0, end)).slice(-NEAR)) && roleAfter(before + written.slice(0, end)) === 'save')
+      ?? lengths.find((end) => JOINED_ONLY_RE.test(written.slice(0, end)) && LIST_BEFORE_RE.test((before + written.slice(0, end)).slice(-NEAR)) && roleAfter(before + written.slice(0, end)) !== 'read')
       ?? lengths.findLast((end) => READ_ONLY_END_RE.test(written.slice(0, end)) && !isEditedInPlace(analysis, written.slice(end), after));
     if (length === undefined) continue;
     const [wording, file] = [written.slice(0, length), written.slice(length)];
     const role = roleAfter(before + wording);
     const wasTarget = targets.delete(written);
     // The same for 再保存到X without a space.
-    const isAskedFor = wasTarget ? role === 'save' || role === 'edit' : role === 'save' && !isKnown(file);
+    const isAskedFor = wasTarget ? isOutput(file) || role === 'save' || role === 'edit' || (role === undefined && !isKnown(file)) : role === 'save' && !isKnown(file);
     if (isAskedFor && !NO_SAVE_RE.test(lastClause(before + wording))) targets.add(file);
     // 把 X 加一行合计，另外生成 Y: the caller decides about files of the project, see isMaterialFor.
-    if (wasTarget && role === 'read' && isKnown(file) && !isOutput(file)) targets.add(file);
+    if (wasTarget && role !== 'save' && isKnown(file) && !isOutput(file)) targets.add(file);
     text = `${before}${wording} ${file} ${after}`;
   }
   return { request: text, targets: [...targets] };

@@ -349,10 +349,89 @@ describe('a file the user asked for was not saved: stays failed', () => {
   });
 });
 
+// What the task lists, saved or found in the project says which file is meant. No wording has to be known for that.
+describe('wording that is on no word list', () => {
+  const TOTALS = '区域汇总.xlsx';
+  const SAVING = [
+    '出一份', '按区域出一份', '出个', '弄一份', '弄个', '搞一份', '整一份', '拉一份', '汇总到', '统计到', '整理到', '归到', '起名', '最后得到', '结果放', '发我', '准备一份', '来一份', '交一份', '完成',
+    '折腾出', '攒一份最新的',
+  ];
+  const READING = ['瞅瞅', '照着', '围绕', '过一遍', '捋一捋', '手上这份'];
+  const requests = [
+    ...SAVING.map((wording) => `读取 ${SALES}，按区域算总额，${wording}${TOTALS}。`),
+    ...READING.map((wording) => `${wording}${SALES}，按区域算总额，另存为 ${TOTALS}。`),
+    `把${SALES}整理一下，按区域出一份${TOTALS}，在后台做，做完告诉我`,
+  ];
+  const cases = requests.flatMap((request) => [{ request, listing: 'with a list', contracts: list([TOTALS]) }, { request, listing: 'without a list', contracts: [] }])
+    .flatMap((row) => reports.map((report) => ({ ...row, report })));
+
+  it.each(cases)('delivered: $request ($listing, $report)', async ({ request, contracts, report }) => {
+    const [task] = await askInBackground(request, 1, contracts);
+    await deliver(task, join(workspace, TOTALS));
+    await finish(task, 'completed', report);
+    expectDelivered(task);
+  });
+
+  it.each(cases)('missing: $request ($listing, $report)', async ({ request, contracts, report }) => {
+    const [task] = await askInBackground(request, 1, contracts);
+    await finish(task, 'completed', report);
+    expectFailed(task);
+    expect(visibleReplies()).toHaveLength(1);
+    expect(visibleReplies()[0]).toContain(`${TOTALS} · 未核实`);
+  });
+
+  it.each([
+    [`读取 ${SALES}，汇总到${IN_FOLDER}`, IN_FOLDER, IN_FOLDER], [`读取 ${SALES}，汇总到${IN_FOLDER}`, SUMMARY_FILE, IN_FOLDER],
+    [`在reports文件夹里出一份${SUMMARY_FILE}`, IN_FOLDER, IN_FOLDER], [`读取 ${SALES}，结果放到 一份${TOTALS}`, TOTALS, TOTALS], [`读取 ${SALES}，save it as${TOTALS}`, TOTALS, TOTALS],
+    [`读取 ${SALES}，出一份${TOTALS}，生成后发我${TOTALS}`, TOTALS, TOTALS],
+    // The task finished, and the user can open its file.
+    [`读取 ${SALES}，生成华东${TOTALS}`, TOTALS, TOTALS],
+  ])('delivered: %s, the list says %s, saved as %s', async (request, listed, saved) => {
+    const [task] = await askInBackground(request, 1, list([listed]));
+    await deliver(task, join(workspace, saved));
+    await finish(task, 'completed', 'model_error');
+    expectDelivered(task);
+  });
+
+  it.each([
+    `读取 ${SALES}，生成汇总.xlsx和华东汇总.xlsx`, `读取 ${SALES}，出汇总.xlsx，再出一份华东汇总.xlsx`, `读取 ${SALES}，生成 华东汇总.xlsx 和 汇总.xlsx`, `读取 ${SALES}，生成华东汇总.xlsx，再生成华南汇总.xlsx`,
+    `读取 ${SALES}，出华东汇总.xlsx、华南汇总.xlsx`, `读取 ${SALES}，出一份汇总.xlsx，再弄一份华东${SALES}`, `读取 ${SALES}，出一份汇总.xlsx和华东${SALES}`, `瞅瞅${SALES}，出一份汇总.xlsx，生成华东${SALES}`,
+  ].flatMap((request) => reports.map((report) => ({ request, report }))))('one file does not count for two: $request ($report)', async ({ request, report }) => {
+    const [task] = await askInBackground(request, 1, list(['汇总.xlsx']));
+    await deliver(task, join(workspace, '汇总.xlsx'));
+    await finish(task, 'completed', report);
+    expectFailed(task);
+  });
+
+  it.each([
+    [`瞅瞅${SALES}加一行合计，另外生成${TOTALS}`, SALES], [`瞅瞅${SALES}，出一份${TOTALS}和明细.xlsx`, '明细.xlsx'],
+  ])('something else is missing: %s', async (request, missing) => {
+    const [task] = await askInBackground(request);
+    await deliver(task, join(workspace, TOTALS));
+    await finish(task, 'completed', 'model_error');
+    expectFailed(task);
+    expect(visibleReplies()).toEqual([`- ${missing} · 未核实`]);
+  });
+
+  describe('the list says read-only', () => {
+    const readOnly: RequestedOutputs[] = [{ outputs: [], inputs: [SALES], readOnly: true }];
+    it.each(reports)('an answer is enough (%s)', async (report) => {
+      const [task] = await askInBackground(`瞅瞅${SALES}，告诉我华东的总额`, 1, readOnly);
+      await finish(task, 'completed', report);
+      expectDelivered(task);
+    });
+    it.each([`瞅瞅${SALES}，出一份${TOTALS}`, `瞅瞅${SALES}，出一份华东${SALES}`])('the user asked for a file all the same: %s', async (request) => {
+      const [task] = await askInBackground(request, 1, readOnly);
+      await finish(task, 'completed', 'model_error');
+      expectFailed(task);
+    });
+  });
+});
+
 it('a long list of joined file names does not take exponential time', () => {
   // Twice the time for every further name would be half a minute here.
   const names = Array.from({ length: 24 }, (_, index) => `明细${index}.xlsx`).join('和');
-  const { targets } = separateFileNames(`根据${names}和${SALES}做对比，另存为汇总.xlsx`, { isOutput: () => false, isKnown: (file) => file === SALES });
+  const { targets } = separateFileNames(`根据${names}和${SALES}做对比，另存为汇总.xlsx`, { isOutput: () => false, isKnown: (file) => file === SALES, hasDelivered: false });
   expect(targets).toContain('汇总.xlsx');
   expect(targets).not.toContain(`和${SALES}`);
 }, 5_000);
