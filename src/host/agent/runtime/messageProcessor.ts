@@ -83,7 +83,7 @@ import { emitArtifactRepairStopError } from './artifactRepairStopError';
 import { networkReply } from './foregroundNetworkTurn';
 import { emitAssistantClose } from './emitAssistantClose';
 import { ensureUniqueToolCallIds } from './toolCallIdUniqueness';
-import { resolveSpawnDisplayArgs } from '../spawnDisplayNamePolicy';
+import { resolveSpawnDisplayArgs, spawnNamingRequestForTurn } from '../spawnDisplayNamePolicy';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { userFacingMessage } from './narrationSuppression';
 const logger = createLogger('MessageProcessor');
@@ -691,7 +691,7 @@ export class MessageProcessor {
     // 结果被同 id 调用的错误顶掉）。入口统一改写成全局唯一 id，细节见
     // toolCallIdUniqueness.ts。
     // Slash and Goal turns can use a different tool face but still have an original user request.
-    const namingRequest = this.ctx.delegationOrigin ? undefined : this.ctx.turn.runUserPrompt;
+    const namingRequest = spawnNamingRequestForTurn(this.ctx);
     const calls = (response.toolCalls ?? []).map((call) => {
       const args = resolveSpawnDisplayArgs(call.name, call.arguments, namingRequest);
       return args === call.arguments ? call : { ...call, arguments: args };

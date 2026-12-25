@@ -851,7 +851,8 @@ export class ToolExecutor {
     }
 
     const executionToolName = toolDef.name;
-    params = resolveSpawnDisplayArgs(executionToolName, params, options.spawnNamingUserPrompt ?? options.foregroundUserPrompt);
+    const namingRequest = options.spawnNamingUserPrompt ?? options.foregroundUserPrompt;
+    params = resolveSpawnDisplayArgs(executionToolName, params, namingRequest);
     // Bind the path the handler will actually open, including inline line ranges.
     // Keep ordinary direct calls on their existing path and permission policy.
     const guardedRead = executionToolName === 'Read' && (options.hookChangedInput || options.nestedToolCall);
@@ -1659,6 +1660,7 @@ export class ToolExecutor {
     // Create tool context
     const context: ToolContext & { sessionId?: string } = {
       ...(requestLanguage ? { requestLanguage } : {}),
+      spawnNamingUserPrompt: namingRequest,
       runId: effectiveRunId, turnId: options.turnId,
       spawnParentRunId: this.spawnParentRunId,
       sourceMessageId: options.sourceMessageId,

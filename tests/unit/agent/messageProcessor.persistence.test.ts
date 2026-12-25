@@ -658,12 +658,19 @@ describe('MessageProcessor persistence', () => {
     { foreground: true, prompt: 'Please have two assistants review the trip notes and check the cost.', keepsName: false },
     { foreground: false, prompt: '/review 请让协作助手核对费用和所有待办事项。', keepsName: true },
     { foreground: false, prompt: '/review Please have the assistant named 费用核算 check the trip costs.', keepsName: true },
-  ])('publishes and dispatches the same vetted spawn arguments ($prompt)', async ({ foreground, prompt, keepsName }) => {
+    { foreground: false, auxiliary: true, prompt: 'Review the travel budget.', original: '请让费用核算核对旅行预算。', keepsName: true },
+    { foreground: false, auxiliary: true, prompt: '审核出行费用并汇报。', original: 'Use an assistant to review the travel budget.', keepsName: false },
+    { foreground: false, auxiliary: true, prompt: 'Review the budget.', original: 'Please ask the assistant named 费用核算 to review the travel budget.', keepsName: true },
+    { foreground: false, delegated: true, prompt: 'Forwarded plan: Review the budget.', keepsName: true },
+  ])('publishes and dispatches the same vetted spawn arguments ($prompt, original: $original)', async ({ foreground, prompt, keepsName, auxiliary, original, delegated }) => {
     const turn = TurnState.forTest({ currentTurnId: 'turn-1' });
     turn.beginRun(prompt);
     const ctx = {
       turn,
       foregroundToolFace: foreground,
+      auxiliaryRun: auxiliary,
+      spawnNamingUserPrompt: original,
+      delegationOrigin: delegated ? { delegationId: 'delegation-1', actionFingerprint: 'fingerprint-1' } : undefined,
       artifact: ArtifactState.forTest(),
       sessionId: 'runtime-session-1',
       messages: [],

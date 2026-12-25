@@ -265,6 +265,7 @@ export class AgentLoop {
       publishContextHealth: config.publishContextHealth,
       unattendedTurn: config.unattendedTurn,
       auxiliaryRun: config.auxiliaryRun,
+      spawnNamingUserPrompt: config.spawnNamingUserPrompt,
       approvalQuoteMessageId: config.approvalQuoteMessageId,
       requestedOutputs: config.requestedOutputs,
       deniedToolNames: config.deniedToolNames,

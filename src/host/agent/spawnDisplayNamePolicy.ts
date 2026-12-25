@@ -1,10 +1,15 @@
 import { detectMessageLanguage } from '../../shared/sessionTitlePrompt';
 import { extractUserRequest } from '../../shared/utils/turnScaffold';
-import { getHostUiLocale } from '../config/hostUiLocale';
+import type { RuntimeContext } from './runtime/runtimeContext';
 import { createLogger } from '../services/infra/logger';
 
 const logger = createLogger('SpawnDisplayNamePolicy');
 const HAN = /\p{Script=Han}/u;
+
+export function spawnNamingRequestForTurn(ctx: RuntimeContext): string | undefined {
+  // A drafted plan or a forwarded message is not the user's original wording.
+  return ctx.spawnNamingUserPrompt ?? (ctx.auxiliaryRun || ctx.delegationOrigin ? undefined : ctx.turn.runUserPrompt);
+}
 
 /** Apply before the tool call is shown, approved, or dispatched. Role, task and execution args stay intact. */
 export function resolveSpawnDisplayArgs(
@@ -14,7 +19,9 @@ export function resolveSpawnDisplayArgs(
 ): Record<string, unknown> {
   if (!args || (toolName !== 'spawn_agent' && toolName !== 'AgentSpawn')) return args;
   const request = userPrompt ? extractUserRequest(userPrompt) : '';
-  if ((detectMessageLanguage(request) ?? getHostUiLocale()) !== 'en') return args;
+  // Without positive evidence of an English request, the UI locale cannot tell us
+  // whether these names came from the user. Preserve them rather than guessing.
+  if (detectMessageLanguage(request) !== 'en') return args;
 
   const omitModelName = (entry: Record<string, unknown>) => {
     const name = typeof entry.name === 'string' ? entry.name.trim() : '';
