@@ -5,11 +5,18 @@ import {
   describeAppleScriptFailure,
   isAppleScriptFailure,
 } from '../../../connectors/native/osascript';
-import { type AppleScriptFailureCode, isAppleEventsDenied } from '../../../connectors/native/appleScriptFailure';
+import { type AppleScriptFailureCode, AwaitingAutomationPermission, isAppleEventsDenied } from '../../../connectors/native/appleScriptFailure';
 import { getCalendarFailureCopy, isCalendarFailure } from '../../../connectors/native/calendar';
 
 const NO_BASH_GUIDANCE =
   'Do not work around this by running osascript or AppleScript through Bash or any script; tell the user what failed.';
+
+const UNSTARTED_WRITE: Readonly<Record<string, string>> = {
+  mail_draft: 'The draft was not created.',
+  mail_send: 'The email was not sent.',
+  reminders_update: 'The reminder was not changed.',
+  reminders_delete: 'The reminder was not deleted.',
+};
 
 export function describeAppleScriptWriteFailure(
   connectorLabel: string,
@@ -26,7 +33,8 @@ export function describeAppleScriptWriteFailure(
       code: described.code,
       ...(includeDetail ? { detail: appleScriptFailureLogDetail(error) } : {}),
     });
-    return `${described.message} ${NO_BASH_GUIDANCE}`;
+    const unstarted = described.code === 'awaiting_permission' ? UNSTARTED_WRITE[toolName] : undefined;
+    return [described.message, unstarted, NO_BASH_GUIDANCE].filter(Boolean).join(' ');
   }
 
   return includeDetail ? `${failurePrefix}: ${error instanceof Error ? error.message : String(error)}` : failurePrefix;
@@ -70,11 +78,12 @@ export function calendarFailureCode(error: unknown): { code?: string } {
 }
 
 /**
- * Machine code of a refused AppleScript write; only `not_authorized` is surfaced (it drives the permission card / park, and
- * the resume text then states nothing was saved). Read from the script runner's own stderr only: `error.message` embeds the script
+ * Machine code of a refused AppleScript write. `not_authorized` drives the permission card / park, and
+ * the resume text then states nothing was saved. Read denial from the script runner's stderr only: `error.message` embeds the script
  * (the draft body), and a timed-out/killed run may already have saved, so neither may be classified as a refusal.
  */
-export function appleScriptWriteFailureCode(error: unknown): { code?: 'not_authorized' } {
+export function appleScriptWriteFailureCode(error: unknown): { code?: 'not_authorized' | 'awaiting_permission' } {
+  if (error instanceof AwaitingAutomationPermission) return { code: error.code };
   if (!isAppleScriptFailure(error)) return {};
   const { stderr, killed, signal } = error as { stderr?: unknown; killed?: unknown; signal?: unknown };
   if (killed === true || (typeof signal === 'string' && signal !== '')) return {};

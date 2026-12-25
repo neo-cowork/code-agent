@@ -462,6 +462,7 @@ export const enSettingsSystem = {
           platform_unsupported: 'Only available on a Mac.',
           unchecked: '{name} is on. Neo checks access when it first needs it.',
           ready: '{name} access allowed.',
+          awaiting_permission: 'Waiting for you to allow {name}. Answer the macOS dialog, then check again.',
           automation_not_authorized: '{name} access was refused. Allow Neo in System Settings under Privacy & Security > Automation, then check again.',
           not_found: 'Neo could not find the account or list it needs in {name}. Make sure it is set up in the {name} app, then check again.',
           timeout: '{name} did not respond in time. Open {name}, dismiss any permission prompt, then check again.',

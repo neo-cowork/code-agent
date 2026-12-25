@@ -1,4 +1,7 @@
 import { IPC_DOMAINS } from '@shared/ipc/domains';
+import { defaultLanguage, type Language } from '../i18n';
+import { interpolatePlural } from '../i18n/interpolate';
+import { activityContextCopy, type ActivityContextCopy } from '../i18n/workbenchSurfaceCopy';
 import ipcService from './ipcService';
 
 export type ActivityContextSourceKind =
@@ -24,14 +27,6 @@ export interface ActivityContextPreview {
 }
 
 type RawRecord = Record<string, unknown>;
-
-const SOURCE_LABELS: Record<ActivityContextSourceKind, string> = {
-  automatic_background: '自动后台',
-  manual_capture: '手动采集',
-  meeting_audio: '会议音频',
-  screenshot_analysis: '截图分析',
-  unknown: '未知来源',
-};
 
 const LOCAL_PATH_RE = /(?:\/Users\/[^\s'"`，。；、)）\]}]+|[A-Za-z]:\\[^\s'"`，。；、)）\]}]+)/g;
 const SCREENSHOT_NAME_RE = /\b(?:collector|native_screenshot|screenshot|screen)[-_]?\d+\.(?:png|jpe?g|webp)\b/gi;
@@ -94,7 +89,11 @@ function normalizeSourceKind(value: unknown): ActivityContextSourceKind {
 
 type SourceLabels = Record<ActivityContextSourceKind, string>;
 
-function inferSources(record: RawRecord, labels: SourceLabels): ActivityContextSourcePreview[] {
+function inferSources(
+  record: RawRecord,
+  labels: SourceLabels,
+  copy: ActivityContextCopy,
+): ActivityContextSourcePreview[] {
   const explicit = Array.isArray(record.sources) ? record.sources : [];
   const fromExplicit = explicit
     .map((item) => {
@@ -116,7 +115,7 @@ function inferSources(record: RawRecord, labels: SourceLabels): ActivityContextS
           asString(source.detail) ||
           text ||
           (status === 'unavailable' ? asString(source.unavailableReason) : null) ||
-          `${items.length} 条上下文`
+          interpolatePlural(copy.contextItemsCount, items.length)
         ),
       };
     })
@@ -130,21 +129,21 @@ function inferSources(record: RawRecord, labels: SourceLabels): ActivityContextS
   };
 
   if (record.background || record.desktopActivity || record.activitySummary || record.recentContextSummary) {
-    pushIfMissing('automatic_background', '桌面活动摘要');
+    pushIfMissing('automatic_background', copy.inferredSummary.automatic_background);
   }
   if (record.manualCapture || record.captureSummary) {
-    pushIfMissing('manual_capture', '手动采集摘要');
+    pushIfMissing('manual_capture', copy.inferredSummary.manual_capture);
   }
   if (record.meetingAudio || record.audioSummary || record.transcriptSummary || record.audioSegments) {
-    pushIfMissing('meeting_audio', '会议音频摘要');
+    pushIfMissing('meeting_audio', copy.inferredSummary.meeting_audio);
   }
   if (record.screenshotAnalysis || record.visualSummary || record.analyzeText || record.visionSummary) {
-    pushIfMissing('screenshot_analysis', '截图分析摘要');
+    pushIfMissing('screenshot_analysis', copy.inferredSummary.screenshot_analysis);
   }
 
   return inferred.length > 0
     ? inferred
-    : [{ kind: 'unknown', label: labels.unknown, summary: '后端尚未声明来源' }];
+    : [{ kind: 'unknown', label: labels.unknown, summary: copy.unknownSourceSummary }];
 }
 
 function summarizeActivitySource(source: RawRecord, labels: SourceLabels): string | null {
@@ -186,24 +185,27 @@ function extractEvidence(value: unknown): string[] {
     .filter(Boolean);
 }
 
-// sourceLabels：来源名按界面语言传入（设置页传语言包里的说法）；不传时沿用这里的中文名。
+// sourceLabels：来源名按界面语言传入（设置页传语言包里的说法）；不传时使用对应语言的默认来源名。
 export function normalizeActivityContextResponse(
   input: unknown,
-  sourceLabels: SourceLabels = SOURCE_LABELS,
+  sourceLabels?: SourceLabels,
+  language: Language = defaultLanguage,
 ): ActivityContextPreview {
+  const copy = activityContextCopy[language];
+  const resolvedSourceLabels = sourceLabels ?? copy.sourceLabels;
   const root = asRecord(input);
   const data = asRecord(root?.data) || root;
   if (!data) {
     return {
       status: 'empty',
-      recentContextSummary: '暂无可用屏幕上下文。',
-      agentInjectionPreview: '暂无内容会注入 agent。',
+      recentContextSummary: copy.noScreenContext,
+      agentInjectionPreview: copy.noInjectionContent,
       sources: [],
       evidence: [],
     };
   }
 
-  const recentContextSummary = firstText(data, [
+  const rawRecentSummary = firstText(data, [
     'recentContextPreview',
     'recentContextSummary',
     'summary',
@@ -215,23 +217,27 @@ export function normalizeActivityContextResponse(
           .map(asRecord)
           .filter((item): item is RawRecord => Boolean(item))
           .filter((item) => asString(item.status) !== 'unavailable')
-          .map((item) => summarizeActivitySource(item, sourceLabels))
+          .map((item) => summarizeActivitySource(item, resolvedSourceLabels))
           .filter((item): item is string => Boolean(item))
           .slice(0, 4)
           .join('\n')
       : ''
-  ) || '暂无可用屏幕上下文。';
+  );
+  const hasRecentContext = Boolean(rawRecentSummary);
+  const recentContextSummary = hasRecentContext ? rawRecentSummary : copy.noScreenContext;
 
-  const agentInjectionPreview = firstText(data, [
+  const rawAgentInjection = firstText(data, [
     'agentInjectionPreview',
     'injectionPreview',
     'contextBlock',
     'agentContext',
     'promptPreview',
-  ]) || (
-    recentContextSummary !== '暂无可用屏幕上下文。'
+  ]);
+  const hasAgentInjection = Boolean(rawAgentInjection);
+  const agentInjectionPreview = rawAgentInjection || (
+    hasRecentContext
       ? recentContextSummary
-      : '后端尚未返回将注入 agent 的内容。'
+      : copy.noBackendInjectionContent
   );
 
   const rawEvidence = [
@@ -248,17 +254,18 @@ export function normalizeActivityContextResponse(
 
   return {
     capturedAtMs: asNumber(data.capturedAtMs) || asNumber(data.generatedAtMs) || asNumber(data.updatedAtMs),
-    status: recentContextSummary === '暂无可用屏幕上下文。' && agentInjectionPreview === '后端尚未返回将注入 agent 的内容。'
-      ? 'empty'
-      : 'ready',
+    status: !hasRecentContext && !hasAgentInjection ? 'empty' : 'ready',
     recentContextSummary,
     agentInjectionPreview,
-    sources: inferSources(data, sourceLabels),
+    sources: inferSources(data, resolvedSourceLabels, copy),
     evidence,
   };
 }
 
-export async function getCurrentActivityContext(sourceLabels?: SourceLabels): Promise<ActivityContextPreview> {
+export async function getCurrentActivityContext(
+  sourceLabels?: SourceLabels,
+  language: Language = defaultLanguage,
+): Promise<ActivityContextPreview> {
   const result = await ipcService.invokeDomain<unknown>(IPC_DOMAINS.ACTIVITY, 'getCurrentContext');
-  return normalizeActivityContextResponse(result, sourceLabels);
+  return normalizeActivityContextResponse(result, sourceLabels, language);
 }

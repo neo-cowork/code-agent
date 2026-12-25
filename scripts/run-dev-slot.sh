@@ -178,6 +178,9 @@ fi
 
 APP_PATH="/Applications/$APP_NAME.app"
 LAUNCH=(open)
+if [ -n "${NEO_DEV_FAULT:-}" ]; then
+  LAUNCH+=(--env "NEO_DEV_FAULT=$NEO_DEV_FAULT")
+fi
 if [ "$FRESH_USER" = "1" ]; then
   LAUNCH+=(--env "CODE_AGENT_DATA_DIR=$FRESH_DIR")
   LAUNCH+=(--env "CODE_AGENT_FRESH_USER=$FRESH_NAME")

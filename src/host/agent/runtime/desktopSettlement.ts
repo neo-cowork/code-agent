@@ -5,7 +5,7 @@ import { hasDesktopAppshotBlock } from '../../../shared/contract/appshot';
 import { stripDesktopDeclaration } from '../../../shared/modelMarkupStrip';
 import { desktopVerification } from '../../../shared/i18n/desktopVerification';
 import { getHostUiLocale } from '../../config/hostUiLocale';
-import { extractTaskOutcome, TASK_OUTCOME_MARKER } from '../../task/taskOutcomeMarkerStrip';
+import { extractTaskOutcome, TASK_OUTCOME_MARKER, withoutTaskOutcomeMarker } from '../../task/taskOutcomeMarkerStrip';
 import { leavesOnlyHandedBackSteps } from '../../task/backgroundRunOutcome';
 import { DESKTOP_UNCONFIRMED_RULE, desktopWrite, linesReadBefore } from '../../task/desktopVerification';
 import { cronResultBlocks } from './deliverableDiskCheck';
@@ -65,5 +65,7 @@ export function prepareDesktopClose(ctx: RuntimeContext, raw: string) {
     const reply = isScheduledRun(ctx.sessionId) ? withCronSignals(body, warning, text, ctx.workingDirectory) : body;
     message.content = marker ? `${marker}\n${reply}` : reply;
     message.contentParts = [{ type: 'text', text: message.content }];
+    // Only a helper's verdict is read from its first line. A chat shows its reply as is, so there the status moves to metadata.
+    if (!ctx.auxiliaryRun) Object.assign(message, withoutTaskOutcomeMarker(message));
   } };
 }
