@@ -79,7 +79,9 @@ def split_pdf(params):
 
     src = None
     try:
-        src = pdfium.PdfDocument(input_path)
+        with open(input_path, 'rb') as f:
+            src_bytes = f.read()
+        src = pdfium.PdfDocument(src_bytes)
         total_pages = len(src)
         outputs = []
 
