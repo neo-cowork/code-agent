@@ -471,7 +471,7 @@ export function undeliveredOutputs(
   /** Still as the task of another request left it, and no task of this request recorded it. */
   const isOfOtherRequest = (file: string) => {
     const path = locate(file);
-    return !ownFiles.has(path) && otherRequestFiles.some((other) => locate(other.path) === path && (stat(path)?.mtimeMs ?? Infinity) <= other.endedAt);
+    return !ownFiles.has(path) && otherRequestFiles.some((other) => locate(other.path) === path && Math.floor(stat(path)?.mtimeMs ?? Infinity) <= other.endedAt);
   };
   const isFresh = (file: string) => {
     const info = stat(file);

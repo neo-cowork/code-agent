@@ -600,7 +600,11 @@ describe('the failed report leaves one note and no second warning about a delive
       });
 
       it.each([
-        ['and this task saved nothing', async () => undefined, 'error'],
+        // Worst case: the file dates from the very millisecond in which the other task ended.
+        ['and this task saved nothing', (_own: string, file: string) => {
+          const endedAt = messages.findLast(({ metadata }) => metadata?.backgroundTaskResult)?.timestamp ?? 0;
+          return utimes(file, endedAt / 1_000, (endedAt + 0.7) / 1_000);
+        }, 'error'],
         ['but this task saved it too', (own: string, file: string) => deliver(own, file), 'completed'],
         ['and this task changed it since, without a record', async (_own: string, file: string) => { await nextRequest(); await writeFile(file, 'more totals'); }, 'completed'],
       ])('a later one saved to the same path, %s', async (_name, work, status) => {
