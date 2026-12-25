@@ -286,6 +286,8 @@ interface HandoffTurnResult {
   toolCallId: string;
   /** The same deliverable was already running, so this turn did not start another copy. */
   stillRunning: boolean;
+  /** Set when the host runs a packaged PPT step instead of the handed-off plan. */
+  pptSampleStage?: unknown;
 }
 
 function sessionTaskOutcome(result: { ok: boolean; meta?: Record<string, unknown> }): string | undefined {
@@ -402,7 +404,10 @@ async function handOffInThisTurn(ctx: RuntimeContext, handedOffCalls: readonly T
     ledger.begin();
     ledger.complete('success');
     logger.info('Foreground denial handed off in the same turn', { sessionId: ctx.sessionId, turnId, stillRunning });
-    return { deletionOnly: !!deletion, toolCallId: toolContext.currentToolCallId ?? `host-handoff:${turnId}`, stillRunning };
+    return {
+      deletionOnly: !!deletion, toolCallId: toolContext.currentToolCallId ?? `host-handoff:${turnId}`, stillRunning,
+      pptSampleStage: result.meta?.pptSampleStage,
+    };
   } catch (error) {
     logger.warn('Foreground denial handoff failed', {
       sessionId: ctx.sessionId,
@@ -441,7 +446,7 @@ export async function settleForegroundToolDenial(input: ForegroundDenialInput): 
       const handedOffIds = new Set(toolCalls
         .filter((call) => (!handoff.deletionOnly && !deniedIds.has(call.id)) || eligible.includes(call))
         .map((call) => call.id));
-      await sealBouncedToolCalls({ ctx, contextAssembly }, response, toolCalls, 'denied', deniedIds, handedOffIds, handoff.toolCallId);
+      await sealBouncedToolCalls({ ctx, contextAssembly }, response, toolCalls, 'denied', deniedIds, handedOffIds, handoff);
       await emitAssistantClose(
         ctx,
         contextAssembly,

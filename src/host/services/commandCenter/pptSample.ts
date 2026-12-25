@@ -282,10 +282,13 @@ export async function composedDeck(task: SessionCommandTask): Promise<{ file: st
   }
 }
 
-/** The compose button in the UI language. The wake prompt asks for it and the reply cleanup keeps it, both from here. */
+/**
+ * The compose button in the UI language. The wake prompt asks for it and the reply cleanup keeps it, both from here.
+ * The click sends this text, so each one must name a slide deck in words `detectTaskFeatures` knows.
+ */
 const composeLinks = {
   zh: (theme: string) => `[用 ${theme} 合成整套 PPT](!send)`,
-  en: (theme: string) => `[Build the full deck in the ${theme} style](!send)`,
+  en: (theme: string) => `[Build the full slide deck in the ${theme} style](!send)`,
 };
 const composeLink = (theme: string) => composeLinks[resolveSessionTaskResultLocale()](theme);
 

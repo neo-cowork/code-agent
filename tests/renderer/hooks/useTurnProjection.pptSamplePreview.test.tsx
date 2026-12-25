@@ -84,6 +84,30 @@ describe('projectTurns · packaged PPT sample preview', () => {
     useAppStore.setState({ disclosureLevel: 'standard', language: 'zh' });
   });
 
+  it('keeps the samples visible in a folded turn that the host handed to the background itself', async () => {
+    useAppStore.setState({ disclosureLevel: 'standard', language: 'en' });
+    // No delegate_task receipt: the bounced command is all the turn has.
+    const handedOff: Message[] = [
+      dispatch[0],
+      { id: 'bounced', role: 'assistant', content: '', timestamp: 2, toolCalls: [{ id: 'bash', name: 'Bash', arguments: { command: 'node theme-samples.mjs' } }] },
+      {
+        id: 'sealed', role: 'tool', content: '', timestamp: 3,
+        toolResults: [{
+          toolCallId: 'bash', success: false, error: 'HANDED_OFF_TO_BACKGROUND', duration: 0,
+          metadata: { skipped: true, bounced: true, code: 'HANDED_OFF_TO_BACKGROUND', handoffTaskToolCallId: 'host-handoff:turn', pptSampleStage: 'preview' },
+        }],
+      },
+      dispatch[3],
+    ];
+    const { turns, withSamples, questions } = project([...handedOff, taskResult(files), wakePrompt, reply, ...choice]);
+    expect(withSamples).toHaveLength(1);
+    expect(questions).toBe(1);
+    const { container } = render(<TurnCard turn={turns[0]} defaultExpanded={false} />);
+    const samples = () => [...container.querySelectorAll('img')].filter((img) => themes.includes(img.alt));
+    await waitFor(() => expect(samples().map((img) => img.alt)).toEqual(themes), { timeout: 5_000 });
+    expect(new Set(samples().map((img) => img.closest('[data-trace-node-type="assistant_text"]'))).size).toBe(1);
+  });
+
   it.each(['simple', 'standard'] as const)('keeps the samples in one message when a reopened session folds the turn (%s)', async (disclosureLevel) => {
     useAppStore.setState({ disclosureLevel, language: 'zh' });
     const { turns } = project([...dispatch, taskResult(files), wakePrompt, reply, ...choice]);

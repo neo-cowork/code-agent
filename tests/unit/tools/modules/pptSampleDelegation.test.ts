@@ -6,20 +6,28 @@ import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import type { AgentOrchestrator } from '../../../../src/host/agent/agentOrchestrator';
 import { ArtifactState } from '../../../../src/host/agent/runtime/artifactState';
 import { recordDeclareDeliverables } from '../../../../src/host/agent/runtime/declareDeliverablesGate';
+import { ContextHealthState } from '../../../../src/host/agent/runtime/contextHealthState';
+import { ControlState } from '../../../../src/host/agent/runtime/controlState';
 import { runDeliverableDiskCheckGate } from '../../../../src/host/agent/runtime/deliverableDiskCheck';
+import { settleForegroundToolDenial } from '../../../../src/host/agent/runtime/foregroundDenialHandoff';
 import { reconcileFinalOutputs } from '../../../../src/host/agent/runtime/requestedOutputs';
+import { RunStatsState } from '../../../../src/host/agent/runtime/runStatsState';
 import type { RuntimeContext } from '../../../../src/host/agent/runtime/runtimeContext';
+import { TurnState } from '../../../../src/host/agent/runtime/turnState';
 import { resolveBackgroundRunCompletion } from '../../../../src/host/task/backgroundRunFinish';
 import type { Message } from '../../../../src/shared/contract';
 import type { CanUseToolFn, ToolContext } from '../../../../src/host/protocol/tools';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
 import { executeDelegateTask } from '../../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
-import { chatInputEn } from '../../../../src/renderer/i18n/chatInput';
+import { getSessionCommandCenterTurnRulesForPrompt } from '../../../../src/host/app/sessionCommandCenterBrain';
+import { chatInputEn, chatInputZh } from '../../../../src/renderer/i18n/chatInput';
 import { getSessionCommandCenter, resetSessionCommandCenterForTest, type SessionCommandTask } from '../../../../src/host/services/commandCenter/sessionCommandCenter';
 import { createForegroundWake, type ForegroundWakeDependencies } from '../../../../src/host/services/commandCenter/foregroundWake';
 
 const messages = vi.hoisted(() => ({ getMessages: vi.fn() }));
 vi.mock('../../../../src/host/services/infra/sessionManager', () => ({ getSessionManager: () => messages }));
+const ui = vi.hoisted(() => ({ locale: 'zh' }));
+vi.mock('../../../../src/host/services/commandCenter/sessionTaskResultLocale', () => ({ resolveSessionTaskResultLocale: () => ui.locale }));
 const userWantsApproval = vi.hoisted(() => vi.fn());
 vi.mock('../../../../src/host/task/userApprovalRequest', () => ({ userWantsApproval }));
 // The model boundary: the quick model that says which PPT step a delegated task is.
@@ -70,7 +78,7 @@ const styleAnswer = (directory = ''): Message[] => [
   { id: 'answer', role: 'tool', content: '', timestamp: 3, toolResults: [{ toolCallId: 'style', success: true, output: 'User responses:\n[风格]: minimal(推荐)' }] },
 ];
 
-beforeEach(() => { judge.mockResolvedValue(answer('PREVIEW')); });
+beforeEach(() => { ui.locale = 'zh'; judge.mockResolvedValue(answer('PREVIEW')); });
 afterEach(() => {
   userWantsApproval.mockReset(); judge.mockReset(); vi.clearAllMocks(); vi.restoreAllMocks(); resetSessionCommandCenterForTest();
 });
@@ -266,7 +274,7 @@ it.each([
   '继续',
   '我选择了建议项：『用 minimal 合成整套 PPT』。请按该选项的语义继续；若该选项表示由我自行处理，则本轮到此为止，不要代替我执行。',
   '继续，用 delegate_task 合成选好的 minimal 风格 8 页 PPTX。',
-  chatInputEn.chatInput.iactChipConfirmation.replace('{label}', 'Build the full deck in the minimal style'),
+  chatInputEn.chatInput.iactChipConfirmation.replace('{label}', 'Build the full slide deck in the minimal style'),
 ])('uses the answered style in the same workspace for %s', async content => {
   const { spawn, directory } = await afterChoice(content);
   judge.mockResolvedValue(answer('COMPOSE'));
@@ -528,6 +536,60 @@ it.each([
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+it('does not hold a turn the host handed off itself to the later deck', async () => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'handed-off-preview-')));
+  try {
+    const scoped = createWorkspaceScope('slides', [{ sourceId: 'project', path: root, role: 'primary', access: 'read_write' }]);
+    const asked: Message = { id: 'first', role: 'user', content: request + delegate, timestamp: Date.now() - 1000 };
+    messages.getMessages.mockResolvedValue([asked]);
+    const turn = new TurnState();
+    turn.beginRun(asked.content);
+    const runtime = {
+      sessionId: 'chat', runId: 'run', workingDirectory: root, workspaceScope: scoped, messages: [asked], foregroundToolFace: true,
+      allowedToolNames: ['Read', 'delegate_task'], artifact: ArtifactState.forTest(), turn, turnQualityState: {},
+      control: ControlState.forTest({} as never), turnTrace: { record: vi.fn() }, onEvent: vi.fn(), toolExecutor: {}, maxToolCallRetries: 2,
+      modelConfig: { provider: 'test', model: 'chat' }, stats: RunStatsState.forTest({} as never), contextHealth: ContextHealthState.forTest({} as never),
+    } as unknown as RuntimeContext;
+    const declare = { id: 'declare', name: 'declare_deliverables', arguments: { final_artifacts: ['q3.pptx'] } };
+    recordDeclareDeliverables(runtime, [declare]);
+    const bash = { id: 'bash', name: 'Bash', arguments: { command: 'node theme-samples.mjs slides' } };
+    // No worker runs in this test, so keep the created task in its running state.
+    const center = getSessionCommandCenter();
+    const created = center.list.bind(center);
+    vi.spyOn(center, 'list').mockImplementation(sessionId => created(sessionId).map(task => ({ ...task, status: 'running' })));
+    let id = 0;
+    const settled = await settleForegroundToolDenial({
+      ctx: runtime, guard: { toolCallRetryCount: 0 }, response: { type: 'tool_use', toolCalls: [bash] }, toolCalls: [bash], planModeActive: () => false,
+      contextAssembly: {
+        generateId: () => `sealed-${id += 1}`, injectSystemMessage: vi.fn(),
+        addAndPersistMessage: async (message: Message) => { runtime.messages.push(message); },
+      },
+    } as unknown as Parameters<typeof settleForegroundToolDenial>[0]);
+    expect(settled).toBe('break');
+    expect(center.list('chat')[0].options?.pptSample?.stage).toBe('preview');
+    const gate = await runDeliverableDiskCheckGate({
+      workingDirectory: root, messages: runtime.messages, declaredDeliverables: runtime.artifact.declaredDeliverables,
+      finalText: runtime.messages.at(-1)?.content ?? '', repairsUsed: 0,
+    });
+    expect(gate).toMatchObject({ action: 'pass', missing: [] });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.each([['zh', chatInputZh], ['en', chatInputEn]] as const)('sends a compose click that reads as a deck to delegate in the %s UI', async (locale, copy) => {
+  ui.locale = locale;
+  messages.getMessages.mockResolvedValue([first]);
+  await executeDelegateTask(args, ctx, allow);
+  const preview = getSessionCommandCenter().list('chat')[0];
+  const report = preview.options?.requestedOutputs?.outputs.map(({ file }) => `![sample](<${file}>)`).join('\n');
+  const { prompts } = await wakeAfterCompose({ ...preview, status: 'completed', resultText: report }, [{ ...first, role: 'user', timestamp: 1 }]);
+  const label = /end it with \[([^\]]+)\]\(!send\)/.exec(prompts[0])?.[1].replace('<theme>', 'minimal') ?? '';
+  expect(/[\u4e00-\u9fff]/.test(label)).toBe(locale === 'zh');
+  const rules = getSessionCommandCenterTurnRulesForPrompt(copy.chatInput.iactChipConfirmation.replace('{label}', label));
+  expect(rules.join('\n')).toContain('delegate the full end-to-end production');
 });
 
 it('keeps ordinary drafted outputs but ignores the model ownership flag', async () => {

@@ -110,6 +110,12 @@ function projectBackgroundTaskArtifacts(message: Message, turns: TraceTurn[]): B
   return { nodeId, summary: result.summary, isVoice: Boolean(voiceTurn), pptSamples: result.pptSamples };
 }
 
+/** 样张预览的前台回复由宿主要求展示同样的三张图，措辞与任务报告不同也是同一次汇报。 */
+function findSampleReply(turns: TraceTurn[], files: readonly string[], since: number): TraceNode | undefined {
+  return turns.flatMap((turn) => turn.nodes).find((node) => node.type === 'assistant_text'
+    && node.timestamp >= since && files.every((file) => node.content.includes(file)));
+}
+
 /**
  * 终态产物先按 workItemId 精确回投到任务轮；若稍后落下真实语音完成播报，则把同一节点
  * 移到那条播报所在轮。节点只移动、不复制，避免任务卡和视线落点各出现一张大卡。
@@ -142,13 +148,8 @@ function anchorVoiceTaskArtifactsToCompletionBroadcast(
       && Boolean(node.content?.trim())
       && node.timestamp >= artifactNode.timestamp
     )));
-    // 样张预览的前台回复由宿主要求展示同样的三张图，措辞与任务报告不同也是同一次汇报，不再补副本。
-    const sampleReply = pptSamples?.length
-      ? turns.flatMap((turn) => turn.nodes).find((node) => node.type === 'assistant_text'
-          && node.timestamp >= artifactNode.timestamp
-          && pptSamples.every((file) => node.content.includes(file)))
-      : undefined;
-    if (sampleReply) sampleReply.visibleWhenFolded = true;
+    // 前台回复已展示全部样张时不再补副本。
+    const sampleReply = pptSamples?.length ? findSampleReply(turns, pptSamples, artifactNode.timestamp) : undefined;
     const sampleReplyTurn = sampleReply && turns.find((turn) => turn.nodes.includes(sampleReply));
     const completionTurn = sampleReplyTurn ?? matchingCompletionTurn ?? laterVoiceCompletionTurn;
 
@@ -186,6 +187,7 @@ export function projectTurns(
   let currentTurn: TraceTurn | null = null;
   let turnCounter = 0;
   const artifactAnchors = new Map<string, BackgroundArtifactAnchor>();
+  const sampleReports: Message[] = [];
   const seenSystemEventIds = new Set<string>(); // 同 id 的登记事件（直播+重载各送一次）只投一个节点
   // recovery snapshot 是「未执行」的展示权威源。同一 tool call 可能同时残留一条
   // success=false 的旧节点和一条 snapshot 在途节点；渲染只保留 snapshot 那条，
@@ -433,6 +435,7 @@ export function projectTurns(
     //   意思是「有人新写了用户可见事件却没登记」；生产档维持现状跳过。
     // 总闸不拆：未匹配的 system 消息一律 continue，绝不外泄给用户。
     if (msg.role === 'system') {
+      if (msg.metadata?.backgroundTaskResult?.pptSamples?.length) sampleReports.push(msg);
       const artifactAnchor = projectBackgroundTaskArtifacts(msg, turns);
       if (artifactAnchor) artifactAnchors.set(artifactAnchor.nodeId, artifactAnchor);
       const event = findRegisteredSystemEvent(msg.metadata);
@@ -827,6 +830,11 @@ export function projectTurns(
   // 其回复已在对话流里；work card 记录仅供账号菜单「Neo 协同」topic 目录做历史视图。
 
   anchorVoiceTaskArtifactsToCompletionBroadcast(turns, artifactAnchors);
+  // 折叠后仍要看得到样张。不依赖派活回执：宿主代为转交的任务在派活轮里没有回执可对。
+  for (const report of sampleReports) {
+    const reply = findSampleReply(turns, report.metadata?.backgroundTaskResult?.pptSamples ?? [], report.timestamp);
+    if (reply) reply.visibleWhenFolded = true;
+  }
 
   // 后台代理续跑提示整段会话只挂一处：最后一条失败消息的最后一个节点（同一消息被重复投影也只一个）。
   const lastFailureNodes = turns.flatMap((turn) => turn.nodes)

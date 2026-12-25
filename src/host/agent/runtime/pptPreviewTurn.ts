@@ -15,11 +15,12 @@ const PACKAGED_SAMPLE_PATTERN = /(?:^|[\\/])theme-samples[\\/][^\\/]+$/;
 /**
  * Tells which files a turn does not owe because it dispatched the packaged preview: the later deck, and sample
  * images the packaged step owns or the replaced plan named. Undefined when this turn dispatched no such preview.
+ * The marker is on the delegate_task receipt, or on the bounced call when the host handed the turn off itself.
  */
 export function filesLeftToPptPreview(messages: readonly Message[]): ((file: string) => boolean) | undefined {
   const active = currentMessages(messages);
   const dispatched = new Set(active.flatMap((message) => (message.toolResults ?? [])
-    .filter((result) => result.success && result.metadata?.pptSampleStage === 'preview')
+    .filter((result) => result.metadata?.pptSampleStage === 'preview')
     .map((result) => result.toolCallId)));
   if (dispatched.size === 0) return undefined;
   const replacedPlans = active.flatMap((message) => message.toolCalls ?? [])

@@ -341,13 +341,13 @@ describe('systemContextStack.addAndPersistMessage', () => {
   });
 
   it.each([
-    ['en', '[Build the full deck in the bold-editorial style](!send)', '[Build the full deck in the bold-editorial style](!send)'],
-    ['en', '[Build the full deck in the Bold-Editorial style](!send)', '[Build the full deck in the bold-editorial style](!send)'],
-    ['en', '[用 bold-editorial 合成整套 PPT](!send)', '[Build the full deck in the bold-editorial style](!send)'],
-    ['en', '[Build the full deck in the minimal style](!send)', 'Build the full deck in the minimal style'],
+    ['en', '[Build the full slide deck in the bold-editorial style](!send)', '[Build the full slide deck in the bold-editorial style](!send)'],
+    ['en', '[Build the full slide deck in the Bold-Editorial style](!send)', '[Build the full slide deck in the bold-editorial style](!send)'],
+    ['en', '[用 bold-editorial 合成整套 PPT](!send)', '[Build the full slide deck in the bold-editorial style](!send)'],
+    ['en', '[Build the full slide deck in the minimal style](!send)', 'Build the full slide deck in the minimal style'],
     ['en', '[Continue](!send)', 'Continue'],
     ['zh', '[用 bold-editorial 合成整套 PPT](!send)', '[用 bold-editorial 合成整套 PPT](!send)'],
-    ['zh', '[Build the full deck in the bold-editorial style](!send)', '[用 bold-editorial 合成整套 PPT](!send)'],
+    ['zh', '[Build the full slide deck in the bold-editorial style](!send)', '[用 bold-editorial 合成整套 PPT](!send)'],
   ])('shows the compose button in the %s UI for %s', async (language, link, expected) => {
     ui.language = language;
     const { ctx, onEvent } = makePptWake('Make a deck, show me 3 styles first');
