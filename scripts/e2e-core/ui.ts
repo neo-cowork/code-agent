@@ -71,6 +71,9 @@ let stallRecovery: (() => Promise<void>) | null = null;
 /** 页面 75 秒毫无变化时的补救（刷新页面重新载入会话），每次 driveTurn 最多一次；由 run.ts 按尝试设置。 */
 export function setStallRecovery(fn: (() => Promise<void>) | null): void { stallRecovery = fn; }
 
+/** 助手自查网页时（validate_html_in_app）整个聊天页会临时换成网页自查页，跑完自动切回。这时看不到停止键和后台任务条目，不等于收尾了。 */
+const pageCheckOpen = (page: Page) => page.getByTestId('in-app-validation-workspace').first().isVisible().catch(() => false);
+
 export async function driveTurn(page: Page, handlers: TurnHandlers, timeoutMs: number): Promise<void> {
   const stop = page.getByTestId('composer-stop-button');
   const card = page.getByTestId('permission-card');
@@ -106,7 +109,8 @@ export async function driveTurn(page: Page, handlers: TurnHandlers, timeoutMs: n
     if (handlers.until && await handlers.until().catch(() => false)) return;
     // 前台停止键或后台任务的停止键任一在，就还没收尾（后台任务里的审批卡也会在这段时间冒出来）
     const running = (await stop.count().catch(() => 0)) > 0
-      || await page.getByTestId('background-session-stop').first().isVisible().catch(() => false);
+      || await page.getByTestId('background-session-stop').first().isVisible().catch(() => false)
+      || await pageCheckOpen(page);
     if (running || memoryUp || cardUp) { sawRunning = true; idle = 0; }
     else if ((sawRunning || handlers.mayBeIdle) && ++idle >= IDLE_POLLS) return;
     else if (!sawRunning && Date.now() > startDeadline) throw new Error('发送后回合没有开始（没看到停止键）');
@@ -296,7 +300,7 @@ export async function settleBackground(page: Page, onCard: (page: Page) => Promi
   while (Date.now() < deadline) {
     if (await page.getByTestId('permission-card').first().isVisible().catch(() => false)) { await onCard(page); calm = 0; continue; }
     const row = await backgroundTaskRow(page);
-    if (row?.status === '进行中') calm = 0;
+    if (row?.status === '进行中' || await pageCheckOpen(page)) calm = 0;
     else if (++calm >= 3) return;
     await sleep(POLL_MS);
   }
