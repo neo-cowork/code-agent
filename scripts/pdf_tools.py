@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-PDF Tools - PDF 合并/拆分/表格提取/转 DOCX
+PDF Tools - PDF 合并/拆分/表格提取
 """
 
 import argparse
@@ -165,50 +165,10 @@ def extract_tables(params):
         return {'success': False, 'error': str(e)}
 
 
-def convert_to_docx(params):
-    """PDF 转 DOCX"""
-    try:
-        from pdf2docx import Converter
-    except ImportError:
-        return {
-            'success': False,
-            'code': 'PDF_TO_DOCX_UNAVAILABLE',
-            'error': (
-                'PDF to DOCX conversion is not available in the built-in Python runtime. '
-                'Extract text or tables from the PDF and generate a Word document instead.'
-            ),
-        }
-
-    input_path = params.get('input_path')
-    output_path = params.get('output_path')
-    start_page = params.get('start_page', 0)
-    end_page = params.get('end_page')
-
-    if not input_path or not os.path.exists(input_path):
-        return {'success': False, 'error': f'文件不存在: {input_path}'}
-    if not output_path:
-        # 默认输出路径
-        base = os.path.splitext(input_path)[0]
-        output_path = f'{base}.docx'
-
-    try:
-        cv = Converter(input_path)
-        cv.convert(output_path, start=start_page, end=end_page)
-        cv.close()
-
-        return {
-            'success': True,
-            'output_path': output_path,
-            'file_size': os.path.getsize(output_path),
-        }
-    except Exception as e:
-        return {'success': False, 'error': str(e)}
-
-
 def main():
     parser = argparse.ArgumentParser(description='PDF Tools')
     parser.add_argument('--operation', required=True,
-                        choices=['merge', 'split', 'extract_tables', 'convert_to_docx'],
+                        choices=['merge', 'split', 'extract_tables'],
                         help='Operation to perform')
     parser.add_argument('--params', required=True, help='JSON parameters')
     args = parser.parse_args()
@@ -223,7 +183,6 @@ def main():
         'merge': merge_pdfs,
         'split': split_pdf,
         'extract_tables': extract_tables,
-        'convert_to_docx': convert_to_docx,
     }
 
     result = operations[args.operation](params)

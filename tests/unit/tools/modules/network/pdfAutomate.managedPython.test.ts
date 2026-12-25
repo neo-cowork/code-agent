@@ -4,10 +4,11 @@
 // Runs the real scripts/pdf_tools.py through the real executePdfAutomate and
 // executePythonScript bridge against an installed managed Python interpreter
 // (synced strictly from resources/python-runtime/requirements.lock.txt).
+// Also exercises the script's CLI directly for rejected operations.
 // No executePythonScript or child_process mocks are used here.
 // ============================================================================
 
-import { execFileSync } from 'node:child_process';
+import { execFileSync, spawnSync } from 'node:child_process';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import * as path from 'node:path';
@@ -15,14 +16,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { CanUseToolFn, Logger, ToolContext } from '../../../../../src/host/protocol/tools';
 import { getManagedPythonPath } from '../../../../../src/host/runtime/pythonEnv/state';
 import { executePdfAutomate } from '../../../../../src/host/tools/modules/network/pdfAutomate';
-import { en } from '../../../../../src/renderer/i18n/en';
-import { toolErrorCodesEn, toolErrorCodesZh } from '../../../../../src/renderer/i18n/toolErrorCodes';
-import { zh } from '../../../../../src/renderer/i18n/zh';
-import {
-  humanizeToolError,
-  humanizeToolFailureReason,
-  resolveCollapsedFailureSummary,
-} from '../../../../../src/renderer/utils/toolExecutionPresentation';
+import { resolveScriptPath } from '../../../../../src/host/tools/utils/pythonBridge';
 
 // tests/globalSetup.ts isolates CODE_AGENT_DATA_DIR into a fresh empty temp dir.
 // Look up an already-installed managed runtime from NEO_MANAGED_PYTHON_DATA_DIR
@@ -158,33 +152,6 @@ with open(out_path, "wb") as f:
     [filePath, JSON.stringify(labels)],
   );
 }
-
-describe('PDF_TO_DOCX_UNAVAILABLE localized user copy', () => {
-  it('renders localized zh and en copy without pip or Python jargon', () => {
-    const rawError = 'PDF to DOCX conversion is not available in the built-in Python runtime. Extract text or tables from the PDF and generate a Word document instead.';
-    const toolCall = {
-      id: 'pdf-convert',
-      name: 'PdfAutomate',
-      arguments: { action: 'convert_to_docx', input_path: 'doc.pdf' },
-      result: {
-        toolCallId: 'pdf-convert',
-        success: false,
-        error: rawError,
-        metadata: { code: 'PDF_TO_DOCX_UNAVAILABLE' },
-      },
-    };
-    for (const [t, bundle] of [
-      [zh, toolErrorCodesZh],
-      [en, toolErrorCodesEn],
-    ] as const) {
-      const humanized = humanizeToolError(rawError, 'PdfAutomate', t, { code: 'PDF_TO_DOCX_UNAVAILABLE' });
-      expect(humanized).toEqual(bundle.PDF_TO_DOCX_UNAVAILABLE);
-      expect(resolveCollapsedFailureSummary(toolCall, t)).toBe(bundle.PDF_TO_DOCX_UNAVAILABLE.summary);
-      expect(humanizeToolFailureReason(toolCall, t)).toBe(bundle.PDF_TO_DOCX_UNAVAILABLE.detail);
-      expect(`${humanized?.summary ?? ''} ${humanized?.detail ?? ''}`).not.toMatch(/pip|python/i);
-    }
-  });
-});
 
 describe.skipIf(!managedPython)('PdfAutomate × real managed Python runtime (scripts/pdf_tools.py)', () => {
   const tmpDirs: string[] = [];
@@ -397,34 +364,16 @@ print(json.dumps({
     });
   });
 
-  it('returns PDF_TO_DOCX_UNAVAILABLE without pip advice on convert_to_docx', async () => {
-    const workDir = makeWorkDir();
-    const pdfA = path.join(workDir, 'a.pdf');
-    createSamplePdf(pdfA, [[200, 300]]);
-
-    const result = await executePdfAutomate(
-      {
-        action: 'convert_to_docx',
-        input_path: 'a.pdf',
-        output_path: 'a.docx',
-      },
-      makeCtx(workDir),
-      allowAll,
+  it('rejects the withdrawn convert_to_docx operation at the CLI', () => {
+    if (!managedPython) throw new Error('Managed Python interpreter is not installed');
+    const result = spawnSync(
+      managedPython,
+      [resolveScriptPath('pdf_tools.py'), '--operation', 'convert_to_docx', '--params', '{}'],
+      { encoding: 'utf8', cwd: makeWorkDir() },
     );
 
-    expect(result.ok).toBe(false);
-    if (result.ok) throw new Error('Expected convert_to_docx to fail in managed runtime');
-    expect(result.code).toBe('PDF_TO_DOCX_UNAVAILABLE');
-    expect(result.error).toContain('not available in the built-in Python runtime');
-    expect(result.error).not.toMatch(/pip/i);
-
-    for (const [t, bundle] of [
-      [zh, toolErrorCodesZh],
-      [en, toolErrorCodesEn],
-    ] as const) {
-      const copy = humanizeToolError(result.error, 'PdfAutomate', t, { code: result.code });
-      expect(copy).toEqual(bundle.PDF_TO_DOCX_UNAVAILABLE);
-      expect(`${copy?.summary ?? ''} ${copy?.detail ?? ''}`).not.toMatch(/pip|python/i);
-    }
+    expect(result.status).toBe(2);
+    expect(result.stderr).toContain("invalid choice: 'convert_to_docx'");
+    expect(result.stdout).toBe('');
   });
 });

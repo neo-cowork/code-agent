@@ -77,10 +77,6 @@ export const toolErrorCodesZh = {
     summary: 'Neo 正在准备组件，通常需要 1 到 3 分钟。',
     detail: '这一步还没执行，请稍后重试。',
   },
-  PDF_TO_DOCX_UNAVAILABLE: {
-    summary: '暂不支持直接把 PDF 转为 Word 文档。',
-    detail: '可以先提取 PDF 中的文字或表格，再整理生成新的 Word 文档。',
-  },
   NUMBERS_UNAVAILABLE: {
     summary: '无法使用 Numbers', detail: '请在装有 Numbers 的 Mac 上重试。',
     platform: '需要在 macOS 上才能自动操作 Numbers。', missing: '这台 Mac 尚未安装 Numbers，请先安装。',
@@ -234,10 +230,6 @@ export const toolErrorCodesEn: typeof toolErrorCodesZh = {
   PYTHON_RUNTIME_INSTALLING: {
     summary: 'Neo is preparing a component. This usually takes 1–3 minutes.',
     detail: 'This step has not run yet. Try again shortly.',
-  },
-  PDF_TO_DOCX_UNAVAILABLE: {
-    summary: 'Direct PDF-to-Word conversion is not available.',
-    detail: 'Extract the text or tables from the PDF and create a new Word document instead.',
   },
   NUMBERS_UNAVAILABLE: {
     summary: 'Numbers is unavailable', detail: 'Try again on a Mac with Numbers installed.',
