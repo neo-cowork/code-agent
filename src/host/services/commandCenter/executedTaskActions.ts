@@ -1,6 +1,7 @@
 import { CUA_READONLY_TOOLS } from '../../mcp/cuaSessionLock';
+import type { SentActions } from '../../../shared/i18n/backgroundTaskStop';
 
-interface ExecutedTaskAction {
+export interface ExecutedTaskAction {
   action: string;
   key?: string;
 }
@@ -31,6 +32,30 @@ const BROWSER_MUTATING_ACTIONS = new Set([
   'type',
   'press_key',
   'drag',
+]);
+
+/** Clicks, key presses and typing can submit something. Scrolling or opening an app cannot. */
+const SENT_ACTIONS = new Set([
+  'click',
+  'double_click',
+  'doubleClick',
+  'right_click',
+  'rightClick',
+  'triple_click',
+  'click_text',
+  'smart_click',
+  'drag',
+  'mouse_down',
+  'mouse_up',
+  'type',
+  'type_text',
+  'smart_type',
+  'set_value',
+  'press_key',
+  'key',
+  'hotkey',
+  'hold_key',
+  'computer_batch',
 ]);
 
 const SAFE_NAMED_KEYS: Record<string, string> = {
@@ -131,7 +156,7 @@ function safeHotkeyLabel(rawKeys: unknown): string | undefined {
   return hasModifier ? parts.join('+') : undefined;
 }
 
-function describeMutatingDesktopAction(
+export function describeMutatingDesktopAction(
   toolName: string,
   args?: Record<string, unknown>,
 ): ExecutedTaskAction | undefined {
@@ -187,6 +212,7 @@ function describeMutatingDesktopAction(
 function formatOne(item: ExecutedTaskAction, locale: 'zh' | 'en'): string {
   if (locale === 'zh') {
     switch (item.action) {
+      case 'smart_click':
       case 'click': return '点击';
       case 'double_click':
       case 'doubleClick': return '双击';
@@ -197,6 +223,7 @@ function formatOne(item: ExecutedTaskAction, locale: 'zh' | 'en'): string {
       case 'drag': return '拖拽';
       case 'scroll': return '滚动';
       case 'type':
+      case 'smart_type':
       case 'type_text':
       case 'set_value': return '输入文本';
       case 'press_key':
@@ -212,6 +239,7 @@ function formatOne(item: ExecutedTaskAction, locale: 'zh' | 'en'): string {
     }
   }
   switch (item.action) {
+    case 'smart_click':
     case 'click': return 'click';
     case 'double_click':
     case 'doubleClick': return 'double-click';
@@ -222,6 +250,7 @@ function formatOne(item: ExecutedTaskAction, locale: 'zh' | 'en'): string {
     case 'drag': return 'drag';
     case 'scroll': return 'scroll';
     case 'type':
+    case 'smart_type':
     case 'type_text':
     case 'set_value': return 'typed text';
     case 'press_key':
@@ -249,15 +278,34 @@ function formatExecutedTaskActions(
   return shown;
 }
 
+/** Distinct labels of the clicks, key presses and typing among these actions, or undefined when there were none. */
+export function selectSentActions(
+  actions: readonly ExecutedTaskAction[] | undefined,
+  locale: 'zh' | 'en',
+): SentActions | undefined {
+  const distinct = new Map((actions ?? [])
+    .filter((item) => SENT_ACTIONS.has(item.action))
+    .map((item) => [formatOne(item, locale), item]));
+  return distinct.size ? { labels: formatExecutedTaskActions([...distinct.values()], locale), locale } : undefined;
+}
+
+/** What the main chat has to say about sent actions: the check comes before any offer to continue. */
+export function sentActionsReportRule(locale: 'zh' | 'en'): string {
+  return locale === 'zh'
+    ? '汇报时必须先说明这些操作已经发出、结果还没有确认，并请用户先查看目标窗口或页面。提醒查看之后，才可以提出继续，不要直接建议回复「继续」或重做这些操作。'
+    : 'In the report, first say that these actions were already sent and their results are unconfirmed, and ask the user to check the target window or page first. Only after that may you offer to continue. Do not directly suggest replying "continue" or redoing these actions.';
+}
+
 function formatExecutedTaskActionsNote(
   actions: readonly ExecutedTaskAction[],
   locale: 'zh' | 'en',
 ): string {
   const labels = formatExecutedTaskActions(actions, locale);
+  const rule = selectSentActions(actions, locale) ? sentActionsReportRule(locale) : '';
   if (locale === 'zh') {
-    return `停下前已执行的操作：${labels.join('、')}。请勿将这些已执行的操作说成未执行，也不要建议用户盲目重复；但这些记录本身不证明业务提交已发送或已成功，未完成或未核实的步骤仍需如实说明。`;
+    return `停下前已执行的操作：${labels.join('、')}。请勿将这些已执行的操作说成未执行，也不要建议用户盲目重复；但这些记录本身不证明业务提交已发送或已成功，未完成或未核实的步骤仍需如实说明。${rule}`;
   }
-  return `Actions already executed before stopping: ${labels.join(', ')}. Do not describe these executed actions as not executed, and do not suggest blindly repeating them; these records do not by themselves prove a submission was sent or succeeded, so report any unfinished or unverified steps accurately.`;
+  return `Actions already executed before stopping: ${labels.join(', ')}. Do not describe these executed actions as not executed, and do not suggest blindly repeating them; these records do not by themselves prove a submission was sent or succeeded, so report any unfinished or unverified steps accurately.${rule && ` ${rule}`}`;
 }
 
 export class ExecutedTaskActionsTracker {
@@ -277,6 +325,10 @@ export class ExecutedTaskActionsTracker {
     const list = this.executed.get(taskId) ?? [];
     list.push(action);
     this.executed.set(taskId, list);
+  }
+
+  sentActions(taskId: string, locale: 'zh' | 'en'): SentActions | undefined {
+    return selectSentActions(this.executed.get(taskId), locale);
   }
 
   take(taskId: string): ExecutedTaskAction[] | undefined {

@@ -173,6 +173,22 @@ describe('ExecutedTaskActionsTracker', () => {
       expect(note).toContain(tail);
     }
   });
+
+  it('asks for a check only when a click, key press or typing went through', () => {
+    const tracker = new ExecutedTaskActionsTracker();
+    const settle = (id: string, name: string, args: Record<string, unknown>) => {
+      tracker.recordStart(id, 'c', name, args);
+      tracker.recordEnd(id, 'c', true);
+      const sent = tracker.sentActions(id, 'en');
+      return { sent, note: tracker.applyOnSettle({ id }, 'failed', 'timeout', undefined, 'en') };
+    };
+    const scrolled = settle('scroll', 'mcp__cua-driver__scroll', { direction: 'down' });
+    expect(scrolled.sent).toBeUndefined();
+    expect(scrolled.note).not.toContain('check the target window or page first');
+    const clicked = settle('click', 'computer_use', { action: 'smart_click', text: 'Pay now' });
+    expect(clicked.sent).toEqual({ labels: ['click'], locale: 'en' });
+    expect(clicked.note).toContain('check the target window or page first');
+  });
 });
 
 describe('FB-6022 executed actions survive first-byte timeout', () => {
@@ -226,6 +242,12 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
     expect(task.resultText).not.toContain('DO-NOT-LEAK-PASSWORD');
     expect(task.resultText).not.toContain('secret-token');
     expect(task.resultDisplayText).toBe('Model first-byte timeout');
+    // What the user reads: check the window first, and only then an offer to continue.
+    const note = task.stopped?.content ?? '';
+    expect(note).toContain('停下前已经执行了：点击、输入文本、按下 Return 键，结果还没有确认。');
+    expect(note.indexOf('请先看一下目标窗口或页面')).toBeGreaterThan(-1);
+    expect(note.indexOf('回复「继续」')).toBeGreaterThan(note.indexOf('请先看一下目标窗口或页面'));
+    expect(note).not.toContain('让它重试');
 
     const prompts: string[] = [];
     const wake = createForegroundWake({
@@ -262,6 +284,11 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
     expect(prompts[0]).toContain('不要将这些已执行的操作说成未执行');
     expect(prompts[0]).toContain('不证明业务提交已发送或已成功');
     expect(prompts[0]).not.toContain('未按回车或未提交');
+    // What the main chat is told to say, in the same order.
+    const ask = prompts[0].indexOf('请用户先查看目标窗口或页面');
+    expect(prompts[0]).toContain('这些操作已经发出、结果还没有确认');
+    expect(ask).toBeGreaterThan(-1);
+    expect(prompts[0].indexOf('才可以提出继续')).toBeGreaterThan(ask);
   });
 
   it('does not record a denied press_key that never executed', async () => {
@@ -280,6 +307,9 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
     });
     expect(woke[0].executedActions).toBeUndefined();
     expect(woke[0].resultText).not.toContain('停下前已执行的操作');
+    expect(woke[0].resultText).not.toContain('请用户先查看目标窗口或页面');
+    expect(woke[0].stopped?.content)
+      .toBe('后台任务中途停止了：运行时间太长，被自动停止了。你可以回复「继续」让它重试，已经看过的内容不会丢。');
   });
 
   it('allows reporting an unsent submission when click and type succeeded but Return was denied', async () => {

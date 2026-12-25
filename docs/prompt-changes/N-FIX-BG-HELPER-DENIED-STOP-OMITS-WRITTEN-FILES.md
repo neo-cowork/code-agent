@@ -7,3 +7,9 @@ Both inline and wake instructions ask the parent to name the files already writt
 For relative paths in an isolated worktree, the reminder distinguishes isolated writes from files in the parent folder. If cleanup has already removed the worktree, the parent must explain that the files were written there and subsequently removed.
 
 A preserved branch requires a merge. A denied step can be reported even when the notification carries no approval counts.
+
+## Actions already sent before an abnormal stop
+
+When background work fails or is cancelled after a click, key press or typing went through, the parent is now told to say that the action was already sent and its result is unconfirmed, to ask the user to check the target window or page first, and only then to offer to continue. This applies to delegated tasks (the executed-action note in the result text) and to background helpers (`executed_actions` and `executed_actions_note` in the notification).
+
+The stop note shown in the chat follows the same order. Runs that sent nothing, or only scrolled or opened an app, keep their previous wording, as do denied steps and written files.

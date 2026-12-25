@@ -5,6 +5,7 @@
 // ============================================================================
 
 import { AgentFailureCode } from '../../shared/contract/agentFailure';
+import { formatCheckBeforeContinue, type SentActions } from '../../shared/i18n/backgroundTaskStop';
 
 const HAN_RE = /[㐀-䶿一-鿿]/u;
 
@@ -26,13 +27,20 @@ const RETRYABLE_CODES: ReadonlySet<AgentFailureCode> = new Set([
   AgentFailureCode.Unknown,
 ]);
 
-/** 已经是中文的报错原样保留；英文/未知报错换成按失败码归类的白话原因。 */
-export function describeSubagentStopReason(rawError: string, code: AgentFailureCode): string {
+/**
+ * 已经是中文的报错原样保留；英文/未知报错换成按失败码归类的白话原因。
+ * 停下前已经点过、按过或输入过（sentActions）时不直接建议重试，先请用户核对目标窗口。
+ */
+export function describeSubagentStopReason(rawError: string, code: AgentFailureCode, sentActions?: SentActions): string {
+  const retryable = RETRYABLE_CODES.has(code);
   // 已经是中文的句子（步数用尽结论、取消说明等）本身就是给用户看的，原样放行不重复包装。
-  if (HAN_RE.test(rawError) && !/\b(?:Error|Exception|provider|inference|HTTP|stack)\b/i.test(rawError)) return rawError.trim();
+  if (HAN_RE.test(rawError) && !/\b(?:Error|Exception|provider|inference|HTTP|stack)\b/i.test(rawError)) {
+    return sentActions ? formatCheckBeforeContinue(rawError.trim(), sentActions, retryable) : rawError.trim();
+  }
   const reason = REASON_BY_CODE[code] ?? '运行中遇到了意外错误';
   // 只有可能自行恢复的原因才建议重试；权限/额度/功能不可用/对话已结束重试必然再失败，不给这句误导。
-  if (!RETRYABLE_CODES.has(code)) return `后台任务中途停止了：${reason}。`;
+  if (sentActions) return formatCheckBeforeContinue(`后台任务中途停止了：${reason}。`, sentActions, retryable);
+  if (!retryable) return `后台任务中途停止了：${reason}。`;
   return `后台任务中途停止了：${reason}。你可以回复「继续」让它重试，已经看过的内容不会丢。`;
 }
 

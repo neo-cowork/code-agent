@@ -682,7 +682,7 @@ export class SessionCommandCenter {
         requestedFileDelivered: data?.requestedWrite?.outcome === 'written_this_run'
           && collectBackgroundTaskDeliverables(artifacts, task).some((file) => data.requestedWrite?.files.some(({ path }) => path === file.path)),
         lastUrl: this.lastUrlByTask.get(task.id),
-        stepCap,
+        stepCap, sentActions: this.executedActions.sentActions(task.id, resolveSessionTaskResultLocale()),
       });
       if (stopped.notice && stopped.kind) task.stopped = { content: stopped.notice, kind: stopped.kind };
       await this.settle(task, stopped.status, stopped.detail, stopped.status === 'completed' ? artifacts : undefined,
@@ -699,10 +699,11 @@ export class SessionCommandCenter {
         return this.settle(task, 'failed', detail);
       }
       const lastUrl = this.lastUrlByTask.get(task.id);
+      const sentActions = this.executedActions.sentActions(task.id, resolveSessionTaskResultLocale());
       // The model can report unfinished work in its final turn after the host reaches the step cap.
       const stopped = stepCap && task.outcome && task.outcome.status !== 'done' && !task.verdict
-        ? resolveStoppedTaskOutcome({ status: 'completed', detail: rawError, lastUrl, stepCap })
-        : resolveStoppedTaskOutcome({ status: 'failed', detail: rawError, lastUrl, hostWritten: Boolean(task.verdict || task.outcome || task.rawDetail) });
+        ? resolveStoppedTaskOutcome({ status: 'completed', detail: rawError, lastUrl, stepCap, sentActions })
+        : resolveStoppedTaskOutcome({ status: 'failed', detail: rawError, lastUrl, sentActions, hostWritten: Boolean(task.verdict || task.outcome || task.rawDetail) });
       if (stopped.notice && stopped.kind) task.stopped = { content: stopped.notice, kind: stopped.kind };
       await this.settle(task, 'failed', rawError, undefined, true);
       return;
@@ -943,7 +944,7 @@ export class SessionCommandCenter {
       logger.warn('Background task failed', { sessionId: task.sessionId, runId: task.id, error: settlement.message });
     }
     if (status === 'failed' && !task.stopped && !task.leftoverPaths && task.verdict !== 'browser_capacity') {
-      const stopped = resolveStoppedTaskOutcome({ status: 'failed', detail, lastUrl: this.lastUrlByTask.get(task.id) });
+      const stopped = resolveStoppedTaskOutcome({ status: 'failed', detail, lastUrl: this.lastUrlByTask.get(task.id), sentActions: this.executedActions.sentActions(task.id, resolveSessionTaskResultLocale()) });
       task.stopped = { content: stopped.notice ?? stopped.detail, kind: stopped.kind ?? 'error' };
     }
     this.shellHold.drop(task.id);

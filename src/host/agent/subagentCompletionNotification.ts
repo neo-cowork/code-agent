@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
+import { sentActionsReportRule } from '../services/commandCenter/executedTaskActions';
 import type { SubagentCompletionFacts } from './subagentCompletionFacts';
 import { SUBAGENT_COMPLETION_NOTIFICATIONS } from '../../shared/constants';
 import { buildSpillNotice, spillToolResultArchive, type ToolResultArchiveRef } from '../utils/toolResultSpill';
@@ -149,6 +150,7 @@ export function buildSubagentCompletionRecord(input: BuildSubagentCompletionReco
     }
   }
   const limit = SUBAGENT_COMPLETION_NOTIFICATIONS.FILES_WRITTEN_LIMIT;
+  const sentActions = input.status === 'completed' || input.status === 'stalled' ? undefined : facts?.sentActions;
   const payload = {
     files_written: files.length ? files.slice(0, limit) : undefined,
     files_written_scope: facts?.isolated && hasRelativeFiles
@@ -158,6 +160,9 @@ export function buildSubagentCompletionRecord(input: BuildSubagentCompletionReco
       : undefined,
     files_written_total: files.length > limit ? files.length : undefined,
     denied_step: facts?.deniedStep,
+    executed_actions: sentActions?.labels,
+    // The wake turn rebuilds the instruction block, so the rule travels with the actions it applies to.
+    executed_actions_note: sentActions && sentActionsReportRule(sentActions.locale),
     agent_id: input.agentId,
     title,
     completion_kind: kind,

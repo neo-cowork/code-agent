@@ -14,4 +14,30 @@ describe('describeSubagentStopReason', () => {
       expect(text).not.toContain('继续');
       expect(text).not.toMatch(/Durable|persistence/);
     });
+
+  it('keeps the retry sentence word for word when nothing was sent', () => {
+    expect(describeSubagentStopReason('first-byte timeout', AgentFailureCode.Timeout))
+      .toBe('后台任务中途停止了：运行时间太长，被自动停止了。你可以回复「继续」让它重试，已经看过的内容不会丢。');
+    expect(describeSubagentStopReason('denied', AgentFailureCode.PermissionDenied))
+      .toBe('后台任务中途停止了：需要的操作没有获得许可。');
+  });
+
+  it.each([
+    ['zh', ['按下 Return 键'], '后台任务中途停止了：运行时间太长，被自动停止了。', '结果还没有确认', '请先看一下目标窗口或页面', '回复「继续」'],
+    ['en', ['pressed Return'], 'The background task stopped before it finished.', 'result is unconfirmed', 'check the target window or page first', 'reply "continue"'],
+  ] as const)('asks to check the window before offering to continue once an action was sent (%s)', (locale, labels, head, unconfirmed, check, next) => {
+    const text = describeSubagentStopReason('first-byte timeout', AgentFailureCode.Timeout, { labels, locale });
+    const order = [head, labels[0], unconfirmed, check, next].map((part) => text.indexOf(part));
+    expect(order).not.toContain(-1);
+    expect(order).toEqual([...order].sort((a, b) => a - b));
+    expect(text).not.toContain('让它重试');
+    if (locale === 'en') expect(text).not.toMatch(/\p{Script=Han}/u);
+  });
+
+  it('reports a sent action without offering to continue when a retry cannot help', () => {
+    const text = describeSubagentStopReason('denied', AgentFailureCode.PermissionDenied, { labels: ['点击'], locale: 'zh' });
+    expect(text.startsWith('后台任务中途停止了：需要的操作没有获得许可。')).toBe(true);
+    expect(text).toContain('请先看一下目标窗口或页面');
+    expect(text).not.toContain('继续');
+  });
 });

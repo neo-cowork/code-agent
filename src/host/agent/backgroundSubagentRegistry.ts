@@ -372,7 +372,9 @@ export class BackgroundSubagentRegistry {
         const cancelRequested = this.entries.get(agentId)?.cancelRequested === true;
         const hint: SubagentResult['stopHint'] | undefined = returned.success && !cancelRequested
           ? returned.stopHint ?? (!stripCardToolCallMarkup(returned.output).trim()
-            ? { kind: 'no_conclusion', conclusion: resolveStoppedTaskOutcome({ status: 'completed', detail: '' }).detail }
+            ? { kind: 'no_conclusion', conclusion: resolveStoppedTaskOutcome({
+              status: 'completed', detail: '', sentActions: (options.completionFacts ?? returned.completionFacts)?.sentActions,
+            }).detail }
             : undefined)
           : undefined;
         const result: SubagentResult = hint
@@ -426,6 +428,7 @@ export class BackgroundSubagentRegistry {
       persistBackgroundSubagentFailure(entry.sessionId, entry.agentId, entry.failureCode, entry.finishedAt);
     }
     if (options.completionNotificationGate?.suppress) return;
+    const completionFacts = options.completionFacts ?? entry.result?.completionFacts;
     const record = buildSubagentCompletionRecord({
       agentId: entry.agentId,
       title: entry.title,
@@ -442,7 +445,7 @@ export class BackgroundSubagentRegistry {
       iterations: entry.result?.iterations,
       cost: entry.result?.cost,
       userApprovals,
-      completionFacts: options.completionFacts ?? entry.result?.completionFacts,
+      completionFacts,
       filesChanged: entry.result?.filesChanged,
       sessionId: entry.sessionId,
       runId: entry.runId,
@@ -457,7 +460,9 @@ export class BackgroundSubagentRegistry {
         // 给用户的白话说明只在这条用户可见通道里生成；entry.error / durable terminal.reason 保留原始错误。
         const plain = entry.result?.stopHint?.kind === 'step_cap'
           ? entry.result.stopHint.conclusion
-          : describeSubagentStopReason(entry.error ?? record.summary, entry.failureCode ?? AgentFailureCode.Unknown);
+          : describeSubagentStopReason(entry.error ?? record.summary, entry.failureCode ?? AgentFailureCode.Unknown,
+            // stopKind 的结论是 attachCompletion 写好的整句，已经带上了核对提醒。
+            entry.result?.stopKind ? undefined : completionFacts?.sentActions);
         await recordBackgroundTaskStopNote(entry.sessionId, record.title, plain, {
           taskId: entry.agentId,
           kind: entry.result?.stopKind ?? (entry.result?.stopHint?.kind === 'step_cap' ? 'step_cap' : 'error'),
