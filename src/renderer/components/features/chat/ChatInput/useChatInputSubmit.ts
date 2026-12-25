@@ -115,9 +115,9 @@ export interface UseChatInputSubmitParams {
   onSend: (envelope: ConversationEnvelope) => boolean | Promise<boolean>;
   onSteer?: (envelope: ConversationEnvelope) => Promise<SteerOrQueueOutcome | undefined>;
   /** Flush the idle draft and hold it across the optimistic clear. */
-  onComposerDraftOptimisticClear?: (refillText?: string | null) => void;
+  onComposerDraftOptimisticClear?: (refillText?: string | null) => number | void;
   /** Drop the stored draft only after success (onSend true or a queued row persisted). */
-  onComposerDraftSendSettled?: (outcome: ComposerDraftSendOutcome) => void;
+  onComposerDraftSendSettled?: (outcome: ComposerDraftSendOutcome, sendToken?: number) => void;
   /** Surface A 离线发送回滚后登记挂起自动重放或附件未发送提示。 */
   onOfflineSendFailed?: (info: OfflineSendFailurePayload) => void;
   /** 草稿被提交清空的瞬间回调（FB-586：@ 面板借它随手关闭，别盖住后面的确认卡）。 */
@@ -420,7 +420,8 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
     }
     useSessionStore.getState().addMessage(buildGoalNoticeMessage({ kind: 'start', goal: parsed.goal }, clientMessageId));
     addToInputHistory(historyEntry);
-    onComposerDraftOptimisticClear?.(null); // Goal failure leaves the box empty.
+    const rawDraftSendToken = onComposerDraftOptimisticClear?.(null); // Goal failure leaves the box empty.
+    const draftSendToken = typeof rawDraftSendToken === 'number' ? rawDraftSendToken : undefined;
     clearDraft();
     discardPendingResendClientMessageId(pendingResendClientMessageIdRef);
     setAttachments([]);
@@ -431,15 +432,15 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       if (pinFlush) await pinFlush;
       const sent = await onSend(goalEnvelope);
       if (sent === false) {
-        onComposerDraftSendSettled?.('failure');
+        onComposerDraftSendSettled?.('failure', draftSendToken);
         if (currentSessionId) useAppStore.getState().clearGoalRun(currentSessionId);
         return false;
       }
-      onComposerDraftSendSettled?.('success');
+      onComposerDraftSendSettled?.('success', draftSendToken);
       resetSentSelection();
       return true;
     } catch {
-      onComposerDraftSendSettled?.('failure');
+      onComposerDraftSendSettled?.('failure', draftSendToken);
       if (currentSessionId) useAppStore.getState().clearGoalRun(currentSessionId);
       return false;
     }
@@ -554,14 +555,15 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       addToInputHistory(commandValue);
       // 与普通发送同一套草稿保管：解析期间存稿不被当成「上次输入框里还有一段内容」亮出来，
       // 出了确认卡才删稿，失败保留（还回输入框的原命令重发时也不会闪那条提示）。
-      onComposerDraftOptimisticClear?.(commandValue);
+      const rawDraftSendToken = onComposerDraftOptimisticClear?.(commandValue);
+      const draftSendToken = typeof rawDraftSendToken === 'number' ? rawDraftSendToken : undefined;
       clearDraft();
       discardPendingResend();
       clearPendingCommand();
       setVoiceInputContext(null);
       const sessionAtSubmit = useSessionStore.getState().currentSessionId;
       const created = await runScheduleCreation(parsed.description);
-      onComposerDraftSendSettled?.(created ? 'success' : 'failure');
+      onComposerDraftSendSettled?.(created ? 'success' : 'failure', draftSendToken);
       if (!created && useSessionStore.getState().currentSessionId === sessionAtSubmit) {
         // 没出确认卡：原命令还回输入框，用户改短后可直接重发。等待期间已经打了新字不覆盖；
         // 已切到别的会话不还（输入框按会话清空，见 useChatInputSessionScope）。
@@ -765,7 +767,8 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
         addToInputHistory(contentToSend);
       }
       // Hold the stored draft across this clear. Only a success outcome deletes it.
-      onComposerDraftOptimisticClear?.();
+      const rawDraftSendToken = onComposerDraftOptimisticClear?.();
+      const draftSendToken = typeof rawDraftSendToken === 'number' ? rawDraftSendToken : undefined;
       clearDraft();
       setVoiceInputContext(null);
       setAttachments([]);
@@ -941,20 +944,20 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
         try {
           const sent = await submitEnvelope(stampedEnvelope);
           if (sent === SEND_TIMED_OUT) {
-            onComposerDraftSendSettled?.('timeout');
+            onComposerDraftSendSettled?.('timeout', draftSendToken);
             rollback(true);
             return false;
           }
           if (!shouldClearComposerAfterSend(sent)) {
-            onComposerDraftSendSettled?.('failure');
+            onComposerDraftSendSettled?.('failure', draftSendToken);
             rollback(false);
             notifyIfOffline();
             return false;
           }
-          onComposerDraftSendSettled?.('success');
+          onComposerDraftSendSettled?.('success', draftSendToken);
           return true;
         } catch (err) {
-          onComposerDraftSendSettled?.('failure');
+          onComposerDraftSendSettled?.('failure', draftSendToken);
           rollback(false);
           notifyIfOffline(err);
           return false;
@@ -973,7 +976,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
           });
         } else {
           // Box already cleared and nothing is in flight to roll back. Drop the hold.
-          onComposerDraftSendSettled?.('success');
+          onComposerDraftSendSettled?.('success', draftSendToken);
         }
       } else {
         sentOk = await settleComposerSend(nextEnvelope);
