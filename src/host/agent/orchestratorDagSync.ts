@@ -11,6 +11,9 @@ import { createLogger } from '../services/infra/logger';
 import { TaskDAG } from '../scheduler/TaskDAG';
 import { sendDAGInitEvent, sendDAGToRenderer } from '../scheduler/dagEventBridge';
 import { stripLoopTurnDirectives } from '../loop/loopPrompt';
+import { extractUserRequest, stripSystemReminderBlocks } from '../../shared/utils/turnScaffold';
+import { getHostUiLocale } from '../config/hostUiLocale';
+import { runDagWakeCopy, type RunDagWakeKind } from '../../shared/i18n/runDagDisplay';
 import {
   mapAgentEventToDAGStatus,
   mapAutoAgentStatusToDAGStatus,
@@ -61,6 +64,40 @@ export function syncDAGStatus(
   }
 }
 
+function classifyReminderWake(content: string): { kind: RunDagWakeKind; count: number } {
+  const stalledMatch = content.match(/\b(\d+)\s+background tasks?\s+stalled\b/i);
+  if (stalledMatch) {
+    return { kind: 'stalled', count: Number(stalledMatch[1]) || 1 };
+  }
+  const completedMatch = content.match(/\b(\d+)\s+background tasks?\s+completed\b/i);
+  if (completedMatch) {
+    return { kind: 'completed', count: Number(completedMatch[1]) || 1 };
+  }
+  const updatedMatch = content.match(/\b(\d+)\s+background task updates?\b/i);
+  if (updatedMatch) {
+    return { kind: 'updated', count: Number(updatedMatch[1]) || 1 };
+  }
+  return { kind: 'updated', count: 1 };
+}
+
+function formatRunDagDisplayContent(content: string): string {
+  const extracted = extractUserRequest(content);
+  const withoutLoop = stripLoopTurnDirectives(extracted);
+  if (
+    !withoutLoop.includes('<system-reminder')
+    && !(withoutLoop.trim().length === 0 && content.includes('<system-reminder'))
+  ) {
+    return withoutLoop;
+  }
+  const visible = stripSystemReminderBlocks(withoutLoop);
+  if (visible.length > 0) {
+    return visible;
+  }
+  const { kind, count } = classifyReminderWake(content);
+  const locale = getHostUiLocale();
+  return runDagWakeCopy[locale][kind][count === 1 ? 'one' : 'other'];
+}
+
 /**
  * 建一轮 run 的可视化 DAG（单 main 节点）并发初始化事件，返回 dagId + dagAwareOnEvent——
  * 后者在原样透传 onEvent 之外，把每个事件映射进 DAG 状态广播。从 run 主线抽出（F-4c）。
@@ -74,7 +111,7 @@ export function initRunDag(input: {
   broadcastDAGEvent?: BroadcastDAGEvent;
 }): { dagId: string; dagAwareOnEvent: (event: AgentEvent) => void } {
   const { content, onEvent, broadcastDAGEvent } = input;
-  const displayContent = stripLoopTurnDirectives(content);
+  const displayContent = formatRunDagDisplayContent(content);
   const dagId = `conv-${input.sessionId ?? ''}:${input.runId ?? randomUUID()}`;
   const dag = new TaskDAG(dagId, displayContent.substring(0, 50) + (displayContent.length > 50 ? '...' : ''));
   dag.addAgentTask('main', {

@@ -13,6 +13,11 @@ const TaskDAGCtor = vi.fn();
 const sendDAGInitEvent = vi.fn();
 const mapAgentEventToDAGStatus = vi.fn();
 const buildDAGStatusEvent = vi.fn();
+const localeState = vi.hoisted(() => ({ locale: 'en' as 'zh' | 'en' }));
+
+vi.mock('../../../src/host/config/hostUiLocale', () => ({
+  getHostUiLocale: () => localeState.locale,
+}));
 
 vi.mock('../../../src/host/scheduler/TaskDAG', () => ({
   TaskDAG: class {
@@ -35,6 +40,27 @@ vi.mock('../../../src/host/agent/orchestrator/dagManager', () => ({
 
 import { initRunDag } from '../../../src/host/agent/orchestratorDagSync';
 import { buildTurnPrompt } from '../../../src/host/loop/loopPrompt';
+import {
+  buildSubagentCompletionRecord,
+  formatSystemReminderForCompletions,
+} from '../../../src/host/agent/subagentCompletionNotification';
+
+const CJK_RE = /[\u4e00-\u9fff\u3000-\u303f\uff00-\uffef]/;
+
+function makeCompletionRecord(
+  overrides: Partial<Parameters<typeof buildSubagentCompletionRecord>[0]> = {},
+) {
+  return buildSubagentCompletionRecord({
+    agentId: 'wf-9f2a',
+    title: 'workflow Review weekly-report.md',
+    kind: 'user_visible',
+    status: 'completed',
+    output: 'Finished parallel review',
+    startedAt: 1_000,
+    finishedAt: 13_345,
+    ...overrides,
+  });
+}
 
 const evt: AgentEvent = { type: 'error', data: { message: 'boom' } };
 
@@ -109,5 +135,96 @@ describe('initRunDag', () => {
     expect(TaskDAGCtor).toHaveBeenCalledWith('conv-sess-loop:r-long', `${'A'.repeat(50)}...`);
     const meta = addAgentTask.mock.calls[0][2] as { description: string };
     expect(meta.description).toBe('A'.repeat(100));
+  });
+
+  it.each([
+    {
+      name: 'completed single task (en)',
+      locale: 'en' as const,
+      records: [makeCompletionRecord({ status: 'completed' })],
+      expected: 'Background task completed',
+    },
+    {
+      name: 'completed single task (zh)',
+      locale: 'zh' as const,
+      records: [makeCompletionRecord({ status: 'completed' })],
+      expected: '后台任务已完成',
+    },
+    {
+      name: 'stalled single task (en)',
+      locale: 'en' as const,
+      records: [makeCompletionRecord({ status: 'stalled' })],
+      expected: 'Background task stalled',
+    },
+    {
+      name: 'stalled single task (zh)',
+      locale: 'zh' as const,
+      records: [makeCompletionRecord({ status: 'stalled' })],
+      expected: '后台任务暂无进展',
+    },
+    {
+      name: 'mixed updates (en)',
+      locale: 'en' as const,
+      records: [
+        makeCompletionRecord({ agentId: 'wf-1', status: 'completed' }),
+        makeCompletionRecord({ agentId: 'wf-2', status: 'stalled' }),
+      ],
+      expected: 'Background tasks updated',
+    },
+    {
+      name: 'mixed updates (zh)',
+      locale: 'zh' as const,
+      records: [
+        makeCompletionRecord({ agentId: 'wf-1', status: 'completed' }),
+        makeCompletionRecord({ agentId: 'wf-2', status: 'stalled' }),
+      ],
+      expected: '后台任务已更新',
+    },
+  ])('replaces pure system-reminder wake turn with localized summary for $name while preserving payload.prompt', ({ locale, records, expected }) => {
+    localeState.locale = locale;
+    const wakeContent = formatSystemReminderForCompletions(records, { delivery: 'wake' });
+    const snapshot = String(wakeContent);
+
+    initRunDag({ runId: 'r-wake', sessionId: 'sess-wake', content: wakeContent, onEvent: vi.fn() });
+
+    const graphName = String(TaskDAGCtor.mock.calls[0]?.[1] ?? '');
+    const payload = addAgentTask.mock.calls[0]?.[1] as { prompt: string };
+    const meta = addAgentTask.mock.calls[0]?.[2] as { description: string };
+
+    expect(payload.prompt).toBe(snapshot);
+    expect(graphName).toBe(expected);
+    expect(meta.description).toBe(expected);
+    for (const shown of [graphName, meta.description]) {
+      expect(shown).not.toContain('<system-reminder>');
+      expect(shown).not.toContain('subagent_notification');
+      expect(shown).not.toContain('duration_ms');
+      expect(shown).not.toContain('wf-9f2a');
+      expect(shown).not.toContain('{');
+      if (locale === 'en') {
+        expect(shown).not.toMatch(CJK_RE);
+      }
+    }
+  });
+
+  it('keeps real user words when they sit next to a system-reminder block while preserving payload.prompt', () => {
+    localeState.locale = 'en';
+    const reminder = formatSystemReminderForCompletions([makeCompletionRecord()], { delivery: 'inline' });
+    const userWords = 'Summarize the top two risks from weekly-report.md';
+    const combined = `${reminder}\n\n${userWords}`;
+    const snapshot = String(combined);
+
+    initRunDag({ runId: 'r-mixed', sessionId: 'sess-mixed', content: combined, onEvent: vi.fn() });
+
+    const graphName = String(TaskDAGCtor.mock.calls[0]?.[1] ?? '');
+    const payload = addAgentTask.mock.calls[0]?.[1] as { prompt: string };
+    const meta = addAgentTask.mock.calls[0]?.[2] as { description: string };
+
+    expect(payload.prompt).toBe(snapshot);
+    expect(graphName).toBe(userWords);
+    expect(meta.description).toBe(userWords);
+    expect(graphName).not.toContain('<system-reminder>');
+    expect(meta.description).not.toContain('<system-reminder>');
+    expect(graphName).not.toMatch(CJK_RE);
+    expect(meta.description).not.toMatch(CJK_RE);
   });
 });
