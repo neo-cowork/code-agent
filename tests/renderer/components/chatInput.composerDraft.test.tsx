@@ -25,6 +25,7 @@ import { useSessionStore, type SessionWithMeta } from '../../../src/renderer/sto
 import { UnsentDraftNotice } from '../../../src/renderer/components/features/chat/ChatInput/UnsentDraftNotice';
 import { ComposerDraftNotices } from '../../../src/renderer/components/features/chat/ChatInput/OfflinePendingSendNotice';
 import { useOfflinePendingSend } from '../../../src/renderer/components/features/chat/ChatInput/useOfflinePendingSend';
+import { clearOfflinePendingSend, writeOfflinePendingSend } from '../../../src/renderer/components/features/chat/ChatInput/offlinePendingSendStore';
 import { useServerConnectionStore } from '../../../src/renderer/stores/serverConnectionStore';
 
 let activeLocale: 'zh' | 'en' = 'zh';
@@ -1346,6 +1347,7 @@ describe('keep both unhandled older draft and newly typed draft', () => {
           setAttachments,
           replayRef,
           onDiscardDraft: draft.discard,
+          onClaimRestoredDraft: draft.claimRestoredDraft,
         });
         React.useEffect(() => {
           if (!triggerOfflineFail) return;
@@ -2169,6 +2171,48 @@ describe('ChatInput keeps unsent text across an in-app unmount/remount (FB-2582)
       vi.useRealTimers();
     }
   });
+
+  it.each([false, true])(
+    'offline reload: manual resend (attachment dropped=%s) removes the restored draft, not the unhandled draft',
+    async (dropped) => {
+      const sid = `rt-offline-claim-${dropped}`;
+      const key = composerDraftStorageKey(sid, false)!;
+      const old = 'Keep this earlier note';
+      const original = 'Send the book club announcement';
+      const retryText = dropped ? original : `${original} on Saturday`;
+      const attachment = makeImageAttachment('offline-retry', 'announcement.png');
+      showSession(sid);
+      localStorage.setItem(key, JSON.stringify({
+        v: 2,
+        text: original,
+        ...(dropped ? { dropped: [attachment.name] } : { attachments: [attachment] }),
+        older: [{ text: old }],
+      }));
+      writeOfflinePendingSend({
+        composerKey: key,
+        text: original,
+        at: Date.now(),
+        clientMessageId: 'offline-retry-message',
+        hasAttachments: true,
+      });
+      try {
+        const retry = vi.fn(onSend);
+        render(<ChatInput onSend={retry} />);
+        expect(editor().textContent).toContain(original);
+        if (!dropped) expect(editor().textContent).toContain(attachment.name);
+        expect(screen.getByTestId('offline-pending-send-notice').getAttribute('data-offline-send-state')).toBe('attachments_not_sent');
+        if (!dropped) typeText(retryText);
+        await act(async () => {
+          fireEvent.click(screen.getByRole('button', { name: zh.chatInput.sendAria }));
+        });
+        expect(retry).toHaveBeenCalledWith(expect.objectContaining({ content: retryText }));
+        expect(readComposerDraftEntries(key).map(({ text }) => text)).toEqual([old]);
+        expect(screen.getByTestId('unsent-draft-notice').textContent).toContain(old);
+      } finally {
+        clearOfflinePendingSend(key);
+      }
+    },
+  );
 
   it('I1 concurrent trackSend calls settle independently without leaking the earlier draft', async () => {
     const sid = 'rt-i1-tracksend';

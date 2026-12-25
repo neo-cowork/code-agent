@@ -13,7 +13,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type React from 'react';
 import type { MessageAttachment } from '@shared/contract';
-import { composerDraftStorageKey, readComposerDraftEntry, removeMatchingComposerDraft } from './composerDraftStore';
+import {
+  composerDraftStorageKey,
+  readComposerDraftEntries,
+  removeMatchingComposerDraft,
+  type ComposerDraftEntry,
+} from './composerDraftStore';
 import {
   clearComposerOfflineFailureRevision,
   clearOfflinePendingSend,
@@ -70,6 +75,7 @@ interface UseOfflinePendingSendParams {
     ((event?: React.FormEvent, opts?: { steer?: boolean; content?: string; clientMessageId?: string; replayAttachments?: MessageAttachment[] }) => Promise<boolean | void> | unknown) | null
   >;
   onDiscardDraft: () => void;
+  onClaimRestoredDraft: (entry: ComposerDraftEntry) => void;
 }
 
 export interface OfflinePendingSendController {
@@ -93,6 +99,7 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
     isProcessing = false,
     replayRef,
     onDiscardDraft,
+    onClaimRestoredDraft,
   } = params;
 
   const composerKey = composerDraftStorageKey(sessionId, sessionless, scopeProjectId);
@@ -117,6 +124,21 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
   const hydratedTextRef = useRef<string | null>(null);
   const prevValueRef = useRef(value);
 
+  const restoreEmptyBox = useCallback((record: OfflinePendingSendRecord, restoreAttachments = false) => {
+    if (record.composerKey !== composerKeyRef.current || valueRef.current.trim()) return;
+    // Claim the recovered row, not whichever draft happens to be first. Otherwise
+    // continuing to edit the restored text would preserve the obsolete version as an older draft.
+    const draft = readComposerDraftEntries(record.composerKey).find((entry) => entry.text === record.text);
+    if (draft) {
+      onClaimRestoredDraft(draft);
+      if (restoreAttachments && draft.attachments.length > 0) {
+        setAttachments((current) => current.length ? current : draft.attachments);
+      }
+    }
+    hydratedTextRef.current = record.text;
+    setValue(record.text);
+  }, [onClaimRestoredDraft, setAttachments, setValue]);
+
   // composerKey 切换（含首次挂载）时同步 sessionStorage 里的待发记录；输入框为空则填回原文。
   useEffect(() => {
     const existing = readOfflinePendingSend(composerKey);
@@ -124,17 +146,8 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
     const needsManualSend = existing?.hasAttachments && !existing.attachmentSnapshot;
     setStatus(needsManualSend ? 'attachments_not_sent' : existing ? 'waiting' : 'idle');
     replayingIdRef.current = null;
-    if (existing && !valueRef.current.trim()) {
-      // Restore the saved draft as a pair so the draft writer never sees a text-only recovery.
-      const draft = needsManualSend ? readComposerDraftEntry(composerKey) : null;
-      if (draft?.attachments.length) {
-        setAttachments((current) => current.length ? current : draft.attachments);
-      }
-      const restoredText = draft?.text ?? existing.text;
-      hydratedTextRef.current = restoredText;
-      setValue(restoredText);
-    }
-  }, [composerKey, setAttachments, setValue]);
+    if (existing) restoreEmptyBox(existing, needsManualSend);
+  }, [composerKey, restoreEmptyBox]);
 
   // 等待期间用户修改了输入框文本 → 视为改主意，取消自动发送；失败提示同理在编辑后收起。
   useEffect(() => {
@@ -202,13 +215,10 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
     const activeKey = pendingRecord?.composerKey ?? composerKeyRef.current;
     clearOfflinePendingSend(activeKey);
     if (activeKey) clearComposerOfflineFailureRevision(activeKey);
-    if (pendingRecord && !valueRef.current.trim()) {
-      hydratedTextRef.current = pendingRecord.text;
-      setValue(pendingRecord.text);
-    }
+    if (pendingRecord) restoreEmptyBox(pendingRecord);
     setPendingRecord(null);
     setStatus('idle');
-  }, [pendingRecord, setValue]);
+  }, [pendingRecord, restoreEmptyBox]);
 
   const discardWithDraft = useCallback(() => {
     const activeKey = pendingRecord?.composerKey ?? composerKeyRef.current;
@@ -272,8 +282,7 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
       clearOfflinePendingSend(pendingRecord.composerKey);
       clearComposerOfflineFailureRevision(pendingRecord.composerKey);
       setPendingRecord(null);
-      hydratedTextRef.current = pendingRecord.text;
-      if (!valueRef.current.trim()) setValue(pendingRecord.text);
+      restoreEmptyBox(pendingRecord);
       setStatus('replay_failed');
       return;
     }
@@ -303,16 +312,14 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
           if (result === true) {
             setStatus('idle');
           } else {
-            hydratedTextRef.current = record.text;
-            if (!valueRef.current.trim()) setValue(record.text);
+            restoreEmptyBox(record);
             setStatus('replay_failed');
           }
         } catch {
           clearOfflinePendingSend(record.composerKey);
           clearComposerOfflineFailureRevision(record.composerKey);
           setPendingRecord(null);
-          hydratedTextRef.current = record.text;
-          if (!valueRef.current.trim()) setValue(record.text);
+          restoreEmptyBox(record);
           setStatus('replay_failed');
         } finally {
           finishOfflineAutoReplayAttempt(record.clientMessageId);
@@ -374,6 +381,7 @@ export function useOfflinePendingSend(params: UseOfflinePendingSendParams): Offl
     isProcessing,
     pendingRecord,
     replayRef,
+    restoreEmptyBox,
     onlineTick,
     retryTick,
     serverStatus,

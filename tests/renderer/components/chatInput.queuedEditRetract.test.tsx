@@ -3,6 +3,12 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ToastContainer } from '../../../src/renderer/components/Toast';
 import { ChatInput } from '../../../src/renderer/components/features/chat/ChatInput';
+import {
+  COMPOSER_DRAFT_DEBOUNCE_MS,
+  COMPOSER_DRAFT_SEND_TIMEOUT_MS,
+  composerDraftStorageKey,
+  readComposerDraftEntries,
+} from '../../../src/renderer/components/features/chat/ChatInput/composerDraftStore';
 import { useToastStore } from '../../../src/renderer/hooks/useToast';
 import { zh } from '../../../src/renderer/i18n/zh';
 import ipcService, { DomainInvokeError } from '../../../src/renderer/services/ipcService';
@@ -166,6 +172,55 @@ describe('ChatInput queued edits', () => {
       await withdrawAndSubmit();
     });
   });
+
+  it.each(['success', 'failure', 'timeout'] as const)(
+    'G1: %s of an earlier send does not persist a queued edit or erase any unhandled draft',
+    async (outcome) => {
+      vi.useFakeTimers();
+      try {
+        const key = composerDraftStorageKey('first', false)!;
+        const older = 'Earlier draft';
+        const sent = 'Message being sent';
+        const followUp = 'Follow-up message';
+        localStorage.setItem(key, JSON.stringify({ v: 2, text: older }));
+        const pending = Promise.withResolvers<boolean>();
+        const deferredSend = vi.fn(() => pending.promise);
+        const first = render(<ChatInput onSend={deferredSend} />);
+        await act(async () => {});
+        replaceDraft(sent);
+        fireEvent.click(screen.getByRole('button', { name: zh.chatInput.sendAria }));
+        expect(deferredSend).toHaveBeenCalledOnce();
+        replaceDraft(followUp);
+        await act(async () => { await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_DEBOUNCE_MS); });
+        expect(readComposerDraftEntries(key).map(({ text }) => text)).toEqual([followUp, sent, older]);
+
+        fireEvent.click(row('a').getByText(copy.edit));
+        expect(editor().textContent).toBe(water);
+        expect(readComposerDraftEntries(key).map(({ text }) => text)).toEqual([followUp, sent, older]);
+        await act(async () => {
+          if (outcome === 'timeout') await vi.advanceTimersByTimeAsync(COMPOSER_DRAFT_SEND_TIMEOUT_MS);
+          else pending.resolve(outcome === 'success');
+        });
+        expect(readComposerDraftEntries(key).map(({ text }) => text)).toEqual(
+          outcome === 'success' ? [followUp, older] : [followUp, sent, older],
+        );
+
+        if (outcome === 'success') {
+          await act(async () => { enter(); });
+          expect(mutations.at(-1)).toMatchObject({ action: 'update' });
+          first.unmount();
+          render(<ChatInput onSend={onSend} />);
+          await act(async () => {});
+          const notices = screen.getAllByTestId('unsent-draft-notice');
+          expect(notices).toHaveLength(2);
+          expect(notices[0].textContent).toContain(followUp);
+          expect(notices[1].textContent).toContain(older);
+        }
+      } finally {
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('shows the gone notice if the host wins the withdrawal race', async () => {
     await editA();

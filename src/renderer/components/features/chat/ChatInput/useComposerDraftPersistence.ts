@@ -69,6 +69,8 @@ interface ComposerDraftPersistence {
   notice: ComposerDraftNotice | null;
   putBack: (index?: number) => void;
   discard: (index?: number) => void;
+  /** Claims the stored row that offline recovery is about to restore into the box. */
+  claimRestoredDraft: (entry: ComposerDraftEntry) => void;
   /**
    * Call immediately before the optimistic setValue('') / setAttachments([]).
    * Flushes the current draft and marks the send in flight so the empty box
@@ -542,11 +544,13 @@ export function useComposerDraftPersistence(args: {
     if (isCurrentKey) {
       writerRef.current?.cancel();
     }
+    // Queued edit borrows the editor; its content must never be flushed as a draft on settlement.
     const hasFollowUpBox = isCurrentKey
+      && !wasSuspendedRef.current
       && inFlight.sawFollowUpEdit
       && hasComposerDraftContent(valueRef.current, attachmentsRef.current);
     if (outcome !== 'success') {
-      if (isCurrentKey) {
+      if (isCurrentKey && !wasSuspendedRef.current) {
         const olderWithoutSent = removeOneMatchingEntry(olderDraftsRef.current, sentEntry);
         if (hasFollowUpBox) {
           const followUpEntry: ComposerDraftEntry = {
@@ -670,6 +674,13 @@ export function useComposerDraftPersistence(args: {
     }
   }, [noteOptimisticClear, noteSendSettled]);
 
+  const claimRestoredDraft = useCallback((entry: ComposerDraftEntry) => {
+    if (wasSuspendedRef.current) return;
+    const entries = readComposerDraftEntries(keyRef.current);
+    olderDraftsRef.current = removeOneMatchingEntry(entries, entry);
+    unclaimedStoredRef.current = false;
+  }, []);
+
   const selectRow = useCallback((index: number) => {
     pendingRowIndexRef.current = index;
   }, []);
@@ -761,6 +772,7 @@ export function useComposerDraftPersistence(args: {
     notice,
     putBack,
     discard,
+    claimRestoredDraft,
     noteOptimisticClear,
     noteSendSettled,
     trackSend,
