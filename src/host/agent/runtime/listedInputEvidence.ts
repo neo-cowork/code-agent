@@ -85,9 +85,9 @@ const DIGEST_RE = new RegExp(DIGEST, 'iu');
 const DIGEST_OF_PAGES_RE = new RegExp(String.raw`${PAGE_NOUN}(?:的|里|中|内容|数据)*[^，,。；;]{0,4}?${DIGEST}`, 'iu');
 const MAKE = String.raw`(?:生成|制作|创建|新建|输出|导出|交付|下载|产出|提供|写|做|建|搭|设计|开发|实现|完成|画|补|(?<![列找指看提取得导])出)`;
 /** 点明要做出一组东西：「生成以下两个页面」「做两个网页」「create two pages」。后面列的就是它们。 */
-const ANNOUNCES_SET_RE = new RegExp(String.raw`(?<!重新)${MAKE}(?:了|出|好|一下)*\s*(?:以下|下列|下面|这(?=些|[两几]|${COUNT})|(?=${MANY}))[^，,。；;]{0,12}?${PAGE_NOUN}|[成为]\s*(?=${MANY})[^，,。；;]{0,12}?${PAGE_NOUN}|${MAKE}[^，,。；;]{0,10}如下|\b(?:create|generate|produce|make|build|write|design|develop|implement|provide|export|output|deliver|download)\s+(?:(?:the|these|following|two|three|four|five|\d+)\s+)+(?:\w+\s+){0,2}(?:pages?|files)\b`, 'iu');
-/** 「参考这两个页面，生成：」：动词后面直接是冒号，列的就是要生成的。 */
-const MAKES_WHAT_FOLLOWS_RE = new RegExp(String.raw`${MAKE}(?:了|出|为|成)*\s*[：:]\s*$`, 'iu');
+const ANNOUNCES_SET_RE = new RegExp(String.raw`(?<!重新)${MAKE}(?:了|出|好|一下)*\s*(?:以下|下列|下面|这(?=些|[两几]|${COUNT})|(?=${MANY}))[^，,。；;]{0,12}?${PAGE_NOUN}|[成为]\s*(?=${MANY})[^，,。；;]{0,12}?${PAGE_NOUN}|${MAKE}[^，,。；;]{0,4}新版[^，,。；;]{0,4}?${PAGE_NOUN}|${MAKE}[^，,。；;]{0,10}如下|\b(?:create|generate|produce|make|build|write|design|develop|implement|provide|export|output|deliver|download)\s+(?:(?:the|these|following|two|three|four|five|\d+)\s+)+(?:\w+\s+){0,2}(?:pages?|files)\b`, 'iu');
+/** 「参考这两个页面，生成：」「……，然后生成。」：动词没带宾语，后面列的就是。没有冒号时只认单独的「生成」这类词，「放后台去做」「汇总后输出」不算。 */
+const MAKES_WHAT_FOLLOWS_RE = new RegExp(String.raw`${MAKE}(?:了|出|为|成)*\s*[：:]\s*$|(?:^|[，,])\s*(?:请|再|并|然后|接着|最后|直接)*(?:生成|制作|创建|新建|设计|开发|实现|搭建)[.\s]*$`, 'iu');
 /** 没报数也没说「以下」，但要的就是页面或成品：「做个小网站」「需要首页和关于页」「产物清单」。 */
 const WANTS_PAGES_RE = new RegExp(String.raw`(?:${MAKE}|要有|需要|想要)[^，,。；;]{0,8}(?:网站|站点|页|${PAGE_NOUN})|产物|成果|成品|\b(?:deliverables?|outputs?)\b|\b(?:need|want|create|make|build|implement|design)\b[^.;]{0,40}\b(?:pages?|website|site)\b`, 'iu');
 /** 「先逐个读取」没带宾语，读的是上面那份清单。 */
@@ -217,7 +217,7 @@ function opensProduceList(sentence: string, names: RegExp): boolean {
 function listedForOutput(leadIn: readonly string[], pages: RegExp): boolean | undefined {
   for (let back = leadIn.length - 1; back >= 0; back -= 1) {
     const adjacent = back === leadIn.length - 1;
-    if (opensProduceList(leadIn[back], pages) && (adjacent || ANNOUNCES_SET_RE.test(leadIn[back]))) return true;
+    if (opensProduceList(leadIn[back], pages) && (adjacent || ANNOUNCES_SET_RE.test(leadIn[back]) || MAKES_WHAT_FOLLOWS_RE.test(leadIn[back]))) return true;
     if (introducesMaterial(leadIn[back], pages)) return false;
   }
   return undefined;

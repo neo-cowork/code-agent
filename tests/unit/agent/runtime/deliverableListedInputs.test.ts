@@ -767,6 +767,12 @@ describe('a list the request asks to create is never read as source material', (
     ['the verb 开发 and a colon', `开发以下页面：\n${list}${report}`],
     ['a reference to read first', `参考现有这两个页面，生成以下文件：\n${list}${report}`],
     ['a reference to read first and a bare 生成', `参考以下两个页面的风格，生成：\n${list}${report}`],
+    ['a bare 生成 and a full stop', `参考以下两个页面的风格，生成。\n${list}${report}`],
+    ['a bare 然后生成 and no punctuation', `整理以下两个页面的需求，然后生成\n${list}${report}`],
+    ['a bare 生成 and a sentence about style', `参考以下两个页面的风格，生成。要求简洁美观。\n${list}${report}`],
+    ['a bare 生成 and an English full stop', `参考以下两个页面的风格，生成.\n${list}${report}`],
+    ['new versions of the pages', `对比这两个页面的旧版后输出新版页面。\n${list}${report}`],
+    ['new versions of the pages and a colon', `对比这两个页面的旧版后输出新版页面：\n${list}${report}`],
     ['实现', `请实现以下页面：\n${list}${report}`],
     ['page names instead of a count', `需要首页和关于页。\n${list}${report}`],
     ['a noun for the results', `产物清单：\n${list}${report}`],
@@ -786,6 +792,8 @@ describe('a list the request asks to create is never read as source material', (
     ['the pages merged into the report', `把以下两个页面合并，生成一份报告。\n${list}\n保存为 report.html。`],
     ['a request for their summary', `生成以下两个页面的汇总报告。\n${list}\n保存为 report.html。`],
     ['a request to condense them', `整理这两个页面，输出报告。\n${list}\n保存为 report.html。`],
+    ['a request to do it in the background', `把以下两个页面整理成一份报告，放后台去做。\n${list}\n保存为 report.html。`],
+    ['a closing word about writing it out', `读取以下两个页面，汇总后输出。\n${list}\n保存为 report.html。`],
     ['English and a full stop', `Read the following two pages.\n${list}\nThen summarize the content into a report and save it as report.html.`],
   ])('source pages introduced with %s: the report is the only output, nothing is missing', async (_label, instruction) => {
     const result = await gate(instruction, ['a.html', 'b.html'], ['report.html']);
