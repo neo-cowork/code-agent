@@ -1382,6 +1382,24 @@ describe('foreground task-result wake', () => {
       expect(prompt).not.toContain(ZH_RULE_CORE);
     });
 
+    it('ignores a wake-shaped Chinese message that lost its hidden flag when choosing the reply language', async () => {
+      const deps = dependencies({
+        loadSession: vi.fn(async () => ({
+          ...session,
+          messages: [
+            { id: 'user-en-real', role: 'user' as const, content: 'Delete draft-2.txt, I do not need it any more.', timestamp: 1 },
+            { id: 'wake-zh-unflagged', role: 'user' as const, content: '后台任务 报告 已完成，结果摘要：已完成整理。', timestamp: 2 },
+          ],
+        })),
+      });
+      await createForegroundWake(deps)({ ...task('task-after-unflagged-wake'), createdAt: 5 }, 'completed');
+
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      const [prompt] = sendMessage.mock.calls[0] as [string];
+      expect(prompt).toContain(EN_RULE_CORE);
+      expect(prompt).not.toContain(ZH_RULE_CORE);
+    });
+
     it('falls back to the UI locale when the user request has no detectable language', async () => {
       const configService = getConfigService();
       const baseSettings = configService.getSettings();
