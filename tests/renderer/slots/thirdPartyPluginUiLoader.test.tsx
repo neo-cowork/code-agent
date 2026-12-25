@@ -16,6 +16,10 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
 import { installInternalSdk } from '../../../src/renderer/internalFeatures/internalSdk';
 import { RENDERER_INTERNAL_SDK_VERSION } from '../../../src/renderer/internalFeatures/internalSdkVersion';
 import {
+  PLUGIN_UI_ERROR_CODES,
+  resolvePluginUiErrorMessage,
+} from '../../../src/renderer/i18n/pluginUiErrors';
+import {
   ConversationTurnTailSlot,
   ConversationTurnTailSlotHost,
   HubTabSlotHost,
@@ -26,6 +30,7 @@ import {
 } from '../../../src/renderer/slots/productSlotHosts';
 import {
   applyPluginUiActivationSettings,
+  unloadPluginUiWithPolicy,
 } from '../../../src/renderer/slots/pluginUiActivationPolicy';
 import { refreshThirdPartyPluginUi } from '../../../src/renderer/slots/thirdPartyPluginUiLoader';
 
@@ -170,7 +175,10 @@ describe('third-party renderer bundle loader', () => {
     expect(invoke).toHaveBeenCalledWith(
       expect.stringContaining('ui-load-state'),
       plugin.id,
-      expect.stringContaining('来源未经验证'),
+      PLUGIN_UI_ERROR_CODES.UNSIGNED_MAIN_SURFACE,
+    );
+    expect(resolvePluginUiErrorMessage(PLUGIN_UI_ERROR_CODES.UNSIGNED_MAIN_SURFACE, 'zh')).toBe(
+      '这个插件的来源未经验证，不能出现在产品主界面中',
     );
   });
 
@@ -227,6 +235,9 @@ describe('third-party renderer bundle loader', () => {
     expect(invoke).toHaveBeenCalledWith(
       expect.stringContaining('ui-load-state'),
       plugin.id,
+      PLUGIN_UI_ERROR_CODES.SDK_VERSION_MISMATCH,
+    );
+    expect(resolvePluginUiErrorMessage(PLUGIN_UI_ERROR_CODES.SDK_VERSION_MISMATCH, 'zh')).toBe(
       '这个插件的界面版本与当前应用不匹配，请重新安装',
     );
   });
@@ -243,7 +254,10 @@ describe('third-party renderer bundle loader', () => {
     expect(invoke).toHaveBeenCalledWith(
       expect.stringContaining('ui-load-state'),
       plugin.id,
-      expect.stringContaining('没有获准'),
+      PLUGIN_UI_ERROR_CODES.UNAUTHORIZED_SLOT,
+    );
+    expect(resolvePluginUiErrorMessage(PLUGIN_UI_ERROR_CODES.UNAUTHORIZED_SLOT, 'zh')).toBe(
+      '这个插件尝试出现在没有获准的显示位置，已停止装载',
     );
   });
 
@@ -265,9 +279,143 @@ describe('third-party renderer bundle loader', () => {
     expect(invoke).toHaveBeenCalledWith(
       expect.stringContaining('ui-load-state'),
       plugin.id,
-      expect.stringContaining('加载失败'),
+      PLUGIN_UI_ERROR_CODES.ASSET_LOAD_FAILED,
+    );
+    expect(resolvePluginUiErrorMessage(PLUGIN_UI_ERROR_CODES.ASSET_LOAD_FAILED, 'zh')).toBe(
+      '插件界面文件加载失败',
     );
     expect(document.querySelector(`[data-plugin-ui="${plugin.id}"]`)).toBeNull();
+  });
+
+  it('reports stable codes for missing assets, unsupported slot, missing entry, invalid activate return, DOM guard, and cancelled load', async () => {
+    await applyPluginUiActivationSettings({ pluginUi: { thirdPartyEnabled: true } });
+
+    // 1. Missing assets (pluginUi undefined)
+    const missingAssets: InstalledCapabilityPackage = {
+      ...installed('missing-assets', 'settings.section'),
+      pluginUi: undefined,
+    };
+    await refreshThirdPartyPluginUi([missingAssets]);
+    expect(invoke).toHaveBeenCalledWith(
+      expect.stringContaining('ui-load-state'),
+      'missing-assets',
+      PLUGIN_UI_ERROR_CODES.MISSING_ASSETS,
+    );
+    expect(resolvePluginUiErrorMessage(PLUGIN_UI_ERROR_CODES.MISSING_ASSETS, 'zh')).toBe(
+      '这个插件缺少界面文件，请重新安装',
+    );
+
+    // 2. Unsupported slot
+    const unsupportedSlot = installed('unsupported-slot', 'settings.section', {
+      requestedUiSlots: ['nonexistent.slot' as UiSlotName],
+    });
+    await refreshThirdPartyPluginUi([unsupportedSlot]);
+    expect(invoke).toHaveBeenCalledWith(
+      expect.stringContaining('ui-load-state'),
+      'unsupported-slot',
+      PLUGIN_UI_ERROR_CODES.UNSUPPORTED_SLOT,
+    );
+    expect(resolvePluginUiErrorMessage(PLUGIN_UI_ERROR_CODES.UNSUPPORTED_SLOT, 'zh')).toBe(
+      '这个插件申请了当前版本不支持的显示位置，请重新安装',
+    );
+
+    // 3. Missing entry (global defined without activate)
+    const missingEntry = installed('missing-entry', 'settings.section');
+    const missingEntryLoad = refreshThirdPartyPluginUi([missingEntry]);
+    const missingEntryScript = await waitFor(() => {
+      const current = currentScript(missingEntry.id);
+      if (!current) throw new Error('missing script');
+      return current;
+    });
+    (window as unknown as Record<string, unknown>)[globalName(missingEntry.id)] = {};
+    await act(async () => {
+      fireEvent.load(missingEntryScript);
+      await missingEntryLoad;
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      expect.stringContaining('ui-load-state'),
+      'missing-entry',
+      PLUGIN_UI_ERROR_CODES.MISSING_ENTRY,
+    );
+    expect(resolvePluginUiErrorMessage(PLUGIN_UI_ERROR_CODES.MISSING_ENTRY, 'zh')).toBe(
+      '这个插件没有提供可装载的界面入口',
+    );
+
+    // 4. Invalid activate return (returns non-undefined)
+    const badReturn = installed('bad-return', 'settings.section');
+    const badReturnLoad = refreshThirdPartyPluginUi([badReturn]);
+    const badReturnScript = await waitFor(() => {
+      const current = currentScript(badReturn.id);
+      if (!current) throw new Error('missing script');
+      return current;
+    });
+    (window as unknown as Record<string, unknown>)[globalName(badReturn.id)] = {
+      activate: () => 'unexpected-value',
+    };
+    await act(async () => {
+      fireEvent.load(badReturnScript);
+      await badReturnLoad;
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      expect.stringContaining('ui-load-state'),
+      'bad-return',
+      PLUGIN_UI_ERROR_CODES.INVALID_ACTIVATE_RETURN,
+    );
+    expect(resolvePluginUiErrorMessage(PLUGIN_UI_ERROR_CODES.INVALID_ACTIVATE_RETURN, 'zh')).toBe(
+      '这个插件没有按约定接入应用，已停止装载',
+    );
+
+    // 5. Forbidden DOM access inside registered component (with params)
+    renderLocation('settings.section');
+    const domUnsafe = installed('dom-unsafe', 'settings.section');
+    const domUnsafeLoad = refreshThirdPartyPluginUi([domUnsafe]);
+    const domUnsafeScript = await waitFor(() => {
+      const current = currentScript(domUnsafe.id);
+      if (!current) throw new Error('missing script');
+      return current;
+    });
+    (window as unknown as Record<string, unknown>)[globalName(domUnsafe.id)] = {
+      activate() {
+        const sdk = window.__NEO_INTERNAL_SDK__!;
+        const { slots } = sdk.modules['@renderer/slots/pluginUiSdk'];
+        slots.register({ name: 'settings.section', id: 'bad-dom' }, () => {
+          void window.location.href;
+          return null;
+        });
+      },
+    };
+    await act(async () => {
+      fireEvent.load(domUnsafeScript);
+      await domUnsafeLoad;
+    });
+    const domCall = invoke.mock.calls.find(
+      (call) => String(call[0]).includes('ui-load-state') && call[1] === 'dom-unsafe',
+    );
+    expect(domCall?.[2]).toContain(PLUGIN_UI_ERROR_CODES.FORBIDDEN_DOM_ACCESS);
+    expect(resolvePluginUiErrorMessage(String(domCall?.[2]), 'zh')).toBe(
+      'Slot component settings.section cannot access window; 插件界面只能使用宿主提供的座位与 props',
+    );
+
+    // 6. Load cancelled while script is pending (unloaded mid-load)
+    const cancelled = installed('cancelled-ui', 'settings.section');
+    const cancelledLoad = refreshThirdPartyPluginUi([cancelled]);
+    await waitFor(() => {
+      const current = currentScript(cancelled.id);
+      if (!current) throw new Error('missing script');
+      return current;
+    });
+    await act(async () => {
+      await unloadPluginUiWithPolicy(cancelled.id);
+      await cancelledLoad;
+    });
+    expect(invoke).toHaveBeenCalledWith(
+      expect.stringContaining('ui-load-state'),
+      'cancelled-ui',
+      PLUGIN_UI_ERROR_CODES.LOAD_CANCELLED,
+    );
+    expect(resolvePluginUiErrorMessage(PLUGIN_UI_ERROR_CODES.LOAD_CANCELLED, 'zh')).toBe(
+      '插件界面装载已取消',
+    );
   });
 
   it('V11 withdraws a crashing third-party keyed page and restores shipped UI', async () => {

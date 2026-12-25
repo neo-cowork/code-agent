@@ -8,6 +8,7 @@ import {
   trackRenderer,
 } from "./observability/posthogRenderer";
 import { POSTHOG_EVENTS } from "@shared/observability/posthog-events";
+import { STORED_NEW_SESSION_TITLE } from '@shared/i18n/titleLabels';
 import { installInternalSdk } from './internalFeatures/internalSdk';
 import { initializeInternalFeatureStore } from './internalFeatures/internalFeatureStore';
 
@@ -151,7 +152,7 @@ if (new URLSearchParams(window.location.search).get('e2e') === '1') {
     },
     async createSession(title) {
       const session = await useSessionStore.getState().createSession(
-        title?.trim() || '新对话',
+        title?.trim() || STORED_NEW_SESSION_TITLE,
         { workingDirectory: null },
       );
       return session?.id ?? useSessionStore.getState().currentSessionId;
