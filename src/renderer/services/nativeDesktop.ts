@@ -26,6 +26,9 @@ import type {
   PrepareAudioCaptureResult,
 } from '@shared/contract/audioCapture';
 import { invalidateComputerUseSnapshotForSystemSettings } from '../stores/computerUseStore';
+import { useAppStore } from '../stores/appStore';
+import { defaultLanguage } from '../i18n';
+import { nativeDesktopErrorCopy } from '../i18n/browserWorkbenchCopy';
 
 export interface NativeDesktopCapabilities {
   platform: string;
@@ -424,11 +427,16 @@ function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
+function getNativeDesktopErrorCopy() {
+  return nativeDesktopErrorCopy[useAppStore.getState().language ?? defaultLanguage];
+}
+
 function parseIPCResponse<T>(value: unknown): IPCResponse<T> {
+  const copy = getNativeDesktopErrorCopy();
   if (!isRecord(value) || typeof value.success !== 'boolean') {
     return {
       success: false,
-      error: { code: 'INVALID_RESPONSE', message: '操作失败' },
+      error: { code: 'INVALID_RESPONSE', message: copy.actionFailed },
     };
   }
   if (!value.success) {
@@ -437,7 +445,7 @@ function parseIPCResponse<T>(value: unknown): IPCResponse<T> {
       success: false,
       error: {
         code: typeof error.code === 'string' ? error.code : 'DOMAIN_ERROR',
-        message: typeof error.message === 'string' ? error.message : '操作失败',
+        message: typeof error.message === 'string' ? error.message : copy.actionFailed,
         details: error.details,
       },
     };
@@ -446,16 +454,17 @@ function parseIPCResponse<T>(value: unknown): IPCResponse<T> {
 }
 
 async function postDesktopAction<T>(action: string, payload?: Record<string, unknown>): Promise<T> {
+  const copy = getNativeDesktopErrorCopy();
   const resp = await fetch('/api/domain/desktop/' + action, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
     body: JSON.stringify({ action, payload }),
   });
-  if (!resp.ok) throw new Error(`请求失败: ${resp.status}`);
+  if (!resp.ok) throw new Error(copy.requestFailed(resp.status));
   const payloadValue: unknown = await resp.json();
   const result = parseIPCResponse<T>(payloadValue);
   if (!result.success) {
-    throw new Error(result.error?.message || '操作失败');
+    throw new Error(result.error?.message || copy.actionFailed);
   }
   return result.data as T;
 }
@@ -464,6 +473,7 @@ async function invokeDesktopDomain<T>(
   action: string,
   payload?: Record<string, unknown>,
 ): Promise<IPCResponse<T>> {
+  const copy = getNativeDesktopErrorCopy();
   const bridge = window.codeAgentDomainAPI || window.domainAPI;
   if (bridge) {
     return bridge.invoke<T>(IPC_DOMAINS.DESKTOP, action, payload);
@@ -479,7 +489,7 @@ async function invokeDesktopDomain<T>(
       success: false,
       error: {
         code: 'HTTP_ERROR',
-        message: `请求失败: ${resp.status}`,
+        message: copy.requestFailed(resp.status),
       },
     };
   }
