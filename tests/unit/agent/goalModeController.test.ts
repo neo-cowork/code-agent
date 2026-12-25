@@ -124,6 +124,21 @@ describe('anti-spin 可恢复暂停', () => {
     expect(c.evaluateFallback({ turn: 6, tokensUsed: 0 }).pause).not.toBe(true);
   });
 
+  it('被闸打回的完成申请也算工具调用：先答、申请、补答不会被当成空转', () => {
+    const c = ctrl();
+    const textTurn = () => c.recordTurnProgress({ hadToolCall: false, hadFileChange: false });
+    textTurn();
+    c.requestCompletion('done');
+    c.clearCompletionRequest();
+    textTurn(); // the bounced request never reaches the tool list
+    textTurn();
+    expect(c.evaluateFallback({ turn: 4, tokensUsed: 0 }).pause).not.toBe(true);
+    textTurn();
+    expect(c.evaluateFallback({ turn: 5, tokensUsed: 0 }).pause).not.toBe(true);
+    textTurn();
+    expect(c.evaluateFallback({ turn: 6, tokensUsed: 0 }).pause).toBe(true);
+  });
+
   it('paused goal 收到用户消息时恢复 ACTIVE 并清零计数', () => {
     const c = ctrl();
     for (let turn = 1; turn <= GOAL_MODE.ANTI_SPIN_THRESHOLD; turn++) {

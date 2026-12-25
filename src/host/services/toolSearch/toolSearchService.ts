@@ -54,6 +54,8 @@ function normalizeToolName(name: string): string {
  */
 export class ToolSearchService {
   private loadedDeferredTools: Set<string> = new Set();
+  private readonly companionExpansionSuppressed = new Set<string>();
+  private readonly pendingBudgetTokens = new Map<string, number>();
   private readonly insertOwner = new Map<string, { token: number; sessionId: string }>();
   private nextInsertToken = 1;
   private readonly roundBySession = new Map<string, number>();
@@ -415,6 +417,39 @@ export class ToolSearchService {
     return Array.from(this.loadedDeferredTools);
   }
 
+  /**
+   * Mark explicitly selected tools whose automatic companion expansion would
+   * push the single-injection token total past its ceiling, so wire assembly
+   * emits only the selected tool and stays aligned with budget measurement.
+   */
+  suppressCompanionExpansion(names: Iterable<string>): void {
+    for (const name of names) {
+      this.companionExpansionSuppressed.add(name);
+    }
+  }
+
+  getCompanionExpansionSuppressed(): ReadonlySet<string> {
+    return this.companionExpansionSuppressed;
+  }
+
+  /**
+   * Tools that have passed injection-budget checks (or pre-existed outside a
+   * pending ceiling check). Concurrent unapproved inserts are excluded so
+   * bidirectional companions can never mask each other's token cost.
+   */
+  getCommittedDeferredTools(): string[] {
+    return Array.from(this.loadedDeferredTools).filter((name) => !this.pendingBudgetTokens.has(name));
+  }
+
+  /** Mark newly inserted tool loads as approved after budget validation passes. */
+  markBudgetApproved(claims: readonly InsertedLoadClaim[]): void {
+    for (const claim of claims) {
+      if (this.pendingBudgetTokens.get(claim.name) === claim.token) {
+        this.pendingBudgetTokens.delete(claim.name);
+      }
+    }
+  }
+
   /** Advance one session's turn clock. Other sessions keep their own clocks. */
   beginRound(sessionId = DEFAULT_EVICTION_SESSION): void {
     this.roundBySession.set(sessionId, this.sessionRound(sessionId) + 1);
@@ -502,6 +537,8 @@ export class ToolSearchService {
    */
   resetLoadedTools(): void {
     this.loadedDeferredTools.clear();
+    this.companionExpansionSuppressed.clear();
+    this.pendingBudgetTokens.clear();
     this.insertOwner.clear();
     this.roundBySession.clear();
     this.lastUsedBySession.clear();
@@ -516,6 +553,12 @@ export class ToolSearchService {
     if (!sessionId || sessionId === DEFAULT_EVICTION_SESSION) return;
     this.roundBySession.delete(sessionId);
     this.lastUsedBySession.delete(sessionId);
+    for (const name of [...this.companionExpansionSuppressed]) {
+      const stillReferenced = [...this.lastUsedBySession.values()].some((used) => used.has(name));
+      if (!stillReferenced || this.insertOwner.get(name)?.sessionId === sessionId) {
+        this.companionExpansionSuppressed.delete(name);
+      }
+    }
   }
 
   /**
@@ -752,6 +795,8 @@ export class ToolSearchService {
 
   private unloadDeferredTool(name: string): void {
     this.loadedDeferredTools.delete(name);
+    this.companionExpansionSuppressed.delete(name);
+    this.pendingBudgetTokens.delete(name);
     this.insertOwner.delete(name);
     for (const used of this.lastUsedBySession.values()) used.delete(name);
   }
@@ -764,6 +809,7 @@ export class ToolSearchService {
       const token = this.nextInsertToken;
       this.nextInsertToken += 1;
       this.insertOwner.set(name, { token, sessionId });
+      this.pendingBudgetTokens.set(name, token);
       return { name, token, inserted: true };
     }
     const owner = this.insertOwner.get(name);
