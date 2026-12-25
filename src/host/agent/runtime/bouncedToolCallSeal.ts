@@ -45,7 +45,8 @@ function denialMessage(name: string, locale: 'zh' | 'en', skipped: boolean): str
 }
 
 export async function sealBouncedToolCalls(
-  deps: { ctx: RuntimeContext; contextAssembly: ContextAssembly; readOnlyCheck?: boolean },
+  /** pptStyleChosen: the PPT report ends here, so these calls were not needed and none of them is a failed delivery. */
+  deps: { ctx: RuntimeContext; contextAssembly: ContextAssembly; readOnlyCheck?: boolean; pptStyleChosen?: boolean },
   response: ModelResponse,
   toolCalls: ToolCall[],
   kind: keyof typeof BOUNCE_REASONS,
@@ -106,6 +107,7 @@ export async function sealBouncedToolCalls(
         bounced: true,
         ...(deniedCallIds ? { code: deniedCallIds.has(toolCall.id) ? 'TOOL_DISABLED_FOR_RUN' : 'TOOL_BATCH_SKIPPED' } : {}),
         ...(wakeBatch ? { backgroundWake: true } : {}),
+        ...(deps.pptStyleChosen ? { pptStyleChosen: true } : {}),
         ...(goalCompletionBounce && toolCall.name !== 'attempt_completion' ? { code: 'GOAL_COMPLETION_BATCH_SKIPPED' } : {}),
       },
     };

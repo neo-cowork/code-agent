@@ -196,6 +196,8 @@ export function getTaskDeliveryFailure(
       const permissionLevel = resolver.getDefinition(toolName)?.permissionLevel;
       const isWrite = permissionLevel === 'write';
       if (!isWrite && permissionLevel !== 'execute') continue;
+      // Never started, and the PPT report had nothing left to do: the deck is built after the user's click.
+      if (result.metadata?.pptStyleChosen === true && result.metadata.bounced === true) continue;
       if (result.success) {
         if (handbackWithoutExecution) continue;
         if (isWrite) {

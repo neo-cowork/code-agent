@@ -315,6 +315,10 @@ const composeLinks = {
   en: (theme: string) => `[Build the full slide deck in the ${theme} style](!send)`,
 };
 const composeLink = (theme: string) => composeLinks[resolveSessionTaskResultLocale()](theme);
+const styleChosen = {
+  zh: (theme: string) => `已选定 ${theme} 风格，点下面的按钮就开始合成整套 PPT。`,
+  en: (theme: string) => `The deck will use the ${theme} style. Press the button below to start building it.`,
+};
 
 /** The samples of the completed packaged preview this wake reports, and the messages written in the wake so far. */
 function previewWake(messages: readonly Message[]): { samples: string[]; replies: readonly Message[] } | undefined {
@@ -387,6 +391,15 @@ export function offerPptCompose(messages: readonly Message[], message: Message):
   if (message.contentParts) message.contentParts = [{ type: 'text', text: message.content }];
   delete message.responsesOutput;
   wakeLogger.info('Compose button added to the reply after the style choice', { messageId: message.id, theme });
+}
+
+/**
+ * How the host ends the wake when the model goes on to a step this report turn cannot run after the style is chosen:
+ * the deck starts with the user's click, so nothing is left to do here. Undefined while no style is chosen.
+ */
+export function pptStyleChosenReply(messages: readonly Message[]): string | undefined {
+  const theme = selectedTheme(previewWake(messages)?.replies ?? []);
+  return theme && `${styleChosen[resolveSessionTaskResultLocale()](theme)}\n\n${composeLink(theme)}`;
 }
 
 /** The three sample files a completed packaged preview reports; undefined for any other task or state. */

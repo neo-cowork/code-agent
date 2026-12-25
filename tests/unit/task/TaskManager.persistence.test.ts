@@ -554,6 +554,19 @@ describe('TaskManager message event persistence', () => {
     });
   });
 
+  it('leaves the sealed tool call row alone when the host closes the same turn with a reply of its own', async () => {
+    const manager = new TaskManager({ maxConcurrentTasks: 1 });
+    const saved = (message: Message): Message => Object.defineProperty(message, persistedMessageSymbol, { value: true, enumerable: false });
+    const persist = (message: Message) => (manager as any).persistEventToSession('session-1', { type: 'message', data: message });
+    await persist(saved({ id: 'sealed', role: 'assistant', content: '\n\n', timestamp: 100, toolCalls: [{ id: 'write', name: 'Write', arguments: {} }] }));
+    await persist(saved({ id: 'close', role: 'assistant', content: 'Closing reply', timestamp: 101 }));
+    expect(sessionManagerState.updateMessage).not.toHaveBeenCalled();
+    expect(sessionManagerState.addMessageToSession).not.toHaveBeenCalled();
+    // A reply nobody saved yet still completes the row of its turn.
+    await persist({ id: 'unsaved', role: 'assistant', content: 'Later text', timestamp: 102 });
+    expect(sessionManagerState.updateMessage).toHaveBeenCalledWith('sealed', expect.objectContaining({ content: 'Later text' }));
+  });
+
   it('emits a final main-accumulator snapshot before turn_end without writing every delta', async () => {
     const manager = new TaskManager({ maxConcurrentTasks: 1 });
     const onAgentEvent = vi.fn();

@@ -1,6 +1,6 @@
 // Same-turn handoff when the foreground face refuses an execution tool.
 // messageProcessor stays a caller: the denial block lives here so that file does not grow.
-import { inabilityGatePrompt } from './backgroundWakeMessage';
+import { inabilityGatePrompt, isBackgroundWakeRun } from './backgroundWakeMessage';
 import type { ToolCall } from '../../../shared/contract';
 import type { ModelResponse } from '../loopTypes';
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
@@ -429,6 +429,15 @@ export async function settleForegroundToolDenial(input: ForegroundDenialInput): 
 
   recordDenialTraces(ctx, toolCalls, deniedToolCalls);
   const deniedIds = new Set(deniedToolCalls.map((call) => call.id));
+  const pptStyleReply = isBackgroundWakeRun(ctx)
+    ? (await import('../../services/commandCenter/pptSample')).pptStyleChosenReply(ctx.messages)
+    : undefined;
+  if (pptStyleReply) {
+    logger.info('PPT report ended after the style choice', { sessionId: ctx.sessionId, skipped: toolCalls.map((call) => call.name) });
+    await sealBouncedToolCalls({ ctx, contextAssembly, pptStyleChosen: true }, response, toolCalls, 'denied', deniedIds);
+    await emitAssistantClose(ctx, contextAssembly, response, pptStyleReply);
+    return 'break';
+  }
   const eligible = deniedToolCalls.filter((call) => isHandoffEligible(ctx, call, planModeActive));
   // Preserve explicit delegation refusals, unattended runs and role/plan boundaries.
   const readOnlyCheck = eligible.length === deniedToolCalls.length && await isReadOnlyShellCheck(ctx, deniedToolCalls);

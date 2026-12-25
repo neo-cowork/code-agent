@@ -23,6 +23,8 @@ import { getSessionCommandCenterTurnRulesForPrompt } from '../../../../src/host/
 import { chatInputEn, chatInputZh } from '../../../../src/renderer/i18n/chatInput';
 import { getSessionCommandCenter, resetSessionCommandCenterForTest, type SessionCommandTask } from '../../../../src/host/services/commandCenter/sessionCommandCenter';
 import { createForegroundWake, type ForegroundWakeDependencies } from '../../../../src/host/services/commandCenter/foregroundWake';
+import { addAndPersistMessage } from '../../../../src/host/agent/runtime/contextAssembly/systemContextStack';
+import { getTaskDeliveryFailure } from '../../../../src/host/task/taskDeliveryVerdict';
 
 const messages = vi.hoisted(() => ({ getMessages: vi.fn() }));
 vi.mock('../../../../src/host/services/infra/sessionManager', () => ({ getSessionManager: () => messages }));
@@ -518,7 +520,7 @@ it.each([
   ['the user also named a separate deck', 'PREVIEW', ['q3.pptx', 'training.pptx'], 'The samples are being made.', ['training.pptx'], '，另外现在就直接交付 training.pptx'],
   ['the user named the previewed deck', 'PREVIEW', ['slide-deck/q3-review.pptx'], 'The samples are being made.', [], '，成稿保存为 q3.pptx'],
   ['the plan names one of two declared decks', 'PREVIEW', ['q3.pptx', 'training.pptx'], 'The samples are being made.', ['training.pptx'], '', '。成稿 q3.pptx 等用户选完再做'],
-] as const)('holds the foreground turn to its declared files when %s', async (_when, step, declared, finalText, missing, alsoAsked = '', alsoPlanned = '') => {
+] as const)('holds the foreground turn to its declared files when %s', async (_when, step, declared, finalText, missing, alsoAsked: string = '', alsoPlanned: string = '') => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'declared-deck-')));
   try {
     const scoped = createWorkspaceScope('slides', [{ sourceId: 'project', path: root, role: 'primary', access: 'read_write' }]);
@@ -592,6 +594,44 @@ it('does not hold a turn the host handed off itself to the later deck', async ()
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
+});
+
+it.each<[string, string, boolean, 'break' | 'continue', RegExp | undefined]>([
+  ['the style is chosen, English UI', 'en', true, 'break', /^The deck will use the minimal style\. [^\n]+\n\n\[Build the full slide deck in the minimal style\]\(!send\)$/],
+  ['the style is chosen, Chinese UI', 'zh', true, 'break', /^已选定 minimal 风格，[^\n]+\n\n\[用 minimal 合成整套 PPT\]\(!send\)$/],
+  ['no style is chosen yet', 'en', false, 'continue', undefined],
+])('ends a PPT report whose model starts building the deck itself when %s', async (_when, locale, chosen, action, reply) => {
+  ui.locale = locale;
+  const wake: Message = {
+    id: 'wake', role: 'user', isMeta: true, content: 'done', timestamp: 1,
+    metadata: { relayedInput: { source: 'background-wake', taskId: 'preview' }, pptSamples: ['/w/theme-samples/minimal.png'] },
+  };
+  const turn = new TurnState();
+  turn.beginRun(request);
+  const runtime = {
+    sessionId: 'chat', runId: 'run', workingDirectory: '/w', messages: [wake, ...(chosen ? styleAnswer() : [])], foregroundToolFace: true,
+    allowedToolNames: ['Read', 'AskUserQuestion'], artifact: ArtifactState.forTest(), turn, turnQualityState: {}, persistMessage: vi.fn(),
+    control: ControlState.forTest({} as never), turnTrace: { record: vi.fn() }, onEvent: vi.fn(), toolExecutor: {}, maxToolCallRetries: 2,
+    modelConfig: { provider: 'test', model: 'chat' }, stats: RunStatsState.forTest({} as never), contextHealth: ContextHealthState.forTest({} as never),
+  } as unknown as RuntimeContext;
+  const write = { id: 'write', name: 'Write', arguments: { file_path: '/w/build_deck.py', content: 'x' } };
+  let id = 0;
+  const guard = { toolCallRetryCount: 0 };
+  const settled = await settleForegroundToolDenial({
+    ctx: runtime, guard, response: { type: 'tool_use', content: '\n\n', toolCalls: [write] }, toolCalls: [write], planModeActive: () => false,
+    contextAssembly: {
+      generateId: () => `row-${id += 1}`, injectSystemMessage: vi.fn(),
+      addAndPersistMessage: (message: Message) => addAndPersistMessage({ runtime, recordContextEventsForMessage: vi.fn() } as never, message),
+    },
+  } as unknown as Parameters<typeof settleForegroundToolDenial>[0]);
+  expect(settled).toBe(action);
+  // The refused step stays on record either way.
+  expect(runtime.messages.flatMap(message => message.toolResults ?? []).at(-1)).toMatchObject({ toolCallId: 'write', success: false });
+  const last = runtime.messages.at(-1);
+  if (reply) expect(last?.content).toMatch(reply);
+  else expect(last?.role).toBe('tool');
+  expect(runtime.messages.filter(message => message.content.includes('](!send)'))).toHaveLength(reply ? 1 : 0);
+  expect(getTaskDeliveryFailure(runtime.messages, 0)).toBe(chosen ? undefined : 'write_failed');
 });
 
 it.each([['zh', chatInputZh], ['en', chatInputEn]] as const)('sends a compose click that reads as a deck to delegate in the %s UI', async (locale, copy) => {
