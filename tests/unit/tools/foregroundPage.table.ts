@@ -74,6 +74,9 @@ export const DESCRIBED_PAGES = [
   `总结一下 ${u} 的首页`, `${u} 的首页写了什么？`, `${u} 的主页写了什么？`, `${u} 的官网首页写了什么`,
   `${u} 的网页写了什么？`, `${u} 的整个页面讲了什么？`, `${u} 的当前页面写了什么？`, `概括 ${u} 的这个网页`,
   `${u} 首页写了什么？`, `总结 ${u} 的官方网站首页`, `读一下 ${u} 的本网页`, `概括 ${u} 的同一个页面`,
+  `${u} 这个网站的首页写了什么？`, `${u} 这个官网的首页讲了什么？`, `总结 ${u} 该网站的主页`,
+  `总结一下${u}的内容`, `读一下${u}的标题`, `翻译${u}的第一段`, `告诉我${u}的标题和作者`,
+  `${u}这个网页讲了什么？`, `${u}讲了什么？`, `${u}的作者是谁？`, `${u}有几个标题？`,
   `Read ${u} and tell me the title. Don't click anything.`,
   `Read ${u} and tell me the title. Don't use a browser.`,
   `${u} 的标题是什么？不要点击按钮。`,
@@ -106,4 +109,6 @@ export const BACKGROUND_REQUESTS: string[] = [
   `不要联网，解释 ${u}/search?q=abc 中的 q 参数是什么`, `不访问网页，解释 ${u} 是什么？`,
   `Without going online, what is ${u}?`, `Explain what the query means in ${u}/search?q=abc, but do not visit the URL.`,
   `How do I summarize the pages linked from ${u}?`, `我该怎么总结 ${u} 链接到的详情页？`,
+  `Summarize the pages ${u} links to`, `Summarize all the pages ${u} links to`, `What do the pages ${u} links to say?`,
+  `Summarize the article ${u} links to`, `${u} 这个网站的注册页写了什么？`, `${u}/article 这个官网的首页讲了什么？`,
 ];

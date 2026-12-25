@@ -2,16 +2,21 @@ import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import { isPrivateOrLocalHost } from '../../security/ssrfGuard';
 import { pageRequestKind } from './pageReadRequest';
 
-// A question can immediately follow a bare host. Split only a recognizable
-// Chinese question suffix, not arbitrary Han text which may be part of an IDN.
+// Adjacent Chinese prose can be part of the same token as a bare Latin host.
+// A path/query/fragment or a port after Han text makes the authority explicit.
+// For a bare token, only consider a split if the final label is mixed script.
 const HAN = /\p{Script=Han}/u;
-const ATTACHED_QUESTION = /^的(?:\p{Script=Han}|\d|(?<=\d)\.(?=\d)){1,40}(?:什么(?:呢)?|叫什么|啥|哪[个儿里]?|多少|吗|么)$/u;
-function withoutAttachedQuestion(link: string): string {
+function withoutAttachedQuestion(link: string, message: string): string {
   const authority = link.replace(/^https?:\/\//i, '');
   if (/[/?#]/.test(authority)) return link;
-  const at = link.search(HAN);
-  if (at < 0 || !ATTACHED_QUESTION.test(link.slice(at))) return link;
-  const host = link.slice(0, at);
+  const hostName = authority.replace(/:\d+$/, '');
+  const lastLabel = hostName.normalize('NFKC').split('.').at(-1) ?? '';
+  if (!/[a-z0-9]/i.test(lastLabel) || !HAN.test(lastLabel) || (hostName !== authority && HAN.test(hostName))) return link;
+  // In otherwise English prose the Han text is part of the address, not an
+  // attached Chinese question. There is no need to reinterpret the host.
+  const prose = message.replace(link, '');
+  if (/[a-z]{2}/i.test(prose) && !HAN.test(prose)) return link;
+  const host = link.slice(0, link.search(HAN));
   return /^https?:\/\/(?:[a-z0-9-]+\.)+[a-z]{2,}(?::\d+)?$/i.test(host) ? host : link;
 }
 
@@ -29,7 +34,7 @@ export function foregroundPageRequest(text: string): ForegroundPageRequest | und
     ? link.slice(0, -1) : link;
   // After a slash the text may be a path: split only a known question suffix,
   // never a path or query.
-  const raw = withoutAttachedQuestion(candidate)
+  const raw = withoutAttachedQuestion(candidate, text)
     .replace(/^(https?:\/\/[a-z0-9.-]+(?::\d+)?\/)的(?:网页|页面|文章)?标题(?:是什么呢?|叫什么|是啥)$/i, '$1');
   if (raw.includes('\\') || text.includes('@') || !/^https?:\/\/[^/]/i.test(raw) || !URL.canParse(raw)) return;
   const url = new URL(raw);

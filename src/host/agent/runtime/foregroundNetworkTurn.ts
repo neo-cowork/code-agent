@@ -9,7 +9,20 @@ import type { RuntimeContext } from './runtimeContext';
 import type { ToolCall, ToolResult } from '../../../shared/contract';
 
 // Approval, ordering, earlier context or a named helper: the model must read these.
-const NEEDS_MODEL = /\b(?:before|after|confirm|approv\w*|permission|ask me|unless|wait|instead|without|background|not|previous|earlier|above|same (?:format|way|style))\b|n't\b|先|确认|批准|同意|后台|别(?!的)|不[要用]|除非|等|刚才|上次|之前|以前|上面|按|根据|让|叫|交给|派|角色|专家/i;
+const NEEDS_MODEL = /\b(?:before|after|confirm|approv\w*|permission|ask|unless|wait|instead|without|background|not|previous|earlier|above|same (?:format|way|style))\b|n't\b|先|确认|批准|同意|后台|别(?!的)|不[要用]|除非|等|刚才|上次|之前|以前|上面|按|根据|让|叫|交给|派|角色|专家/i;
+
+// Knowing that the target is other pages does not tell us whom to assign.
+// Auto-start only from direct read wording, not “请<角色>总结”, “Have <name>
+// summarize”, or a URL followed by a separate request to someone else.
+const DIRECT_LINKED_READ = /^(?:(?:please |kindly )?(?:summari[sz]e|read|translate|review|explain)\b|what (?:does|do) the (?:pages?|articles?)\b|(?:请(?:你)?\s*)?(?:总结|概括|归纳|阅读|读|看看|看一下|翻译)(?:一下|一遍)?\s*https?:\/\/)/i;
+const URL_FIRST = /^https?:\/\/\S+[ \t]+([^\n]+)$/i;
+
+function asksHostToReadLinkedPages(prompt: string): boolean {
+  if (NEEDS_MODEL.test(prompt)) return false;
+  const following = URL_FIRST.exec(prompt)?.[1];
+  const urlFirstRead = following && !/[请托]/.test(following);
+  return Boolean(DIRECT_LINKED_READ.test(prompt) || urlFirstRead) && foregroundPageRequest(prompt)?.kind === 'other-pages';
+}
 
 /**
  * Work the foreground cannot do and that needs no judgement, so the host starts
@@ -22,7 +35,7 @@ export function networkHandoff(ctx: RuntimeContext): ToolCall | undefined {
   if (!ctx.foregroundToolFace || ctx.delegationOrigin || ctx.goalMode || ctx.control.forceFinalResponseReason
     || !ctx.allowedToolNames?.includes('delegate_task')) return;
   const prompt = extractUserRequest(ctx.turn.runUserPrompt).trim();
-  const linkedPages = !NEEDS_MODEL.test(prompt) && !hasAttachment(ctx) && foregroundPageRequest(prompt)?.kind === 'other-pages';
+  const linkedPages = !hasAttachment(ctx) && asksHostToReadLinkedPages(prompt);
   if (!linkedPages && (!/^(?:please )?(?:verify|check) online (?:whether|if) [\w -]{3,140}[?.]?$/i.test(prompt)
     || /\b(?:before|after|confirm|approval|permission|ask|then|and|without|instead|unless|only|wait|background|first)\b/i.test(prompt))) return;
   if (!canHandOffToBackground(ctx)) return;

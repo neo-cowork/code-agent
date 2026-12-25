@@ -456,6 +456,7 @@ describe('preannounced delegate_task foreground hand-off (single reply)', () => 
     { locale: 'zh' as const, prompt: 'https://example.com 的注册页写了什么', reply: '已在后台开始读取这些网页' },
     { locale: 'zh' as const, prompt: '看看 https://example.com 的标题和所有子页面的第一段', reply: '已在后台开始读取这些网页' },
     { locale: 'en' as const, prompt: 'Summarize the first three pages listed on https://example.com', reply: 'started reading those pages in the background' },
+    { locale: 'en' as const, prompt: 'Summarize the pages https://example.com links to', reply: 'started reading those pages in the background' },
     { locale: 'en' as const, prompt: 'Summarize the first three pages listed on https://example.com/条目列表', reply: 'started reading those pages in the background' },
   ])('hands linked pages to one background task without asking the model: $prompt', async ({ locale, prompt, reply }) => {
     const { runtime, persisted, inferenceMock } = buildRuntimeHarness({
@@ -490,6 +491,10 @@ describe('preannounced delegate_task foreground hand-off (single reply)', () => 
     '先让我确认，再总结 https://example.com 列出的前三个网页的内容',
     '按刚才的格式总结 https://example.com 列出的前三个网页',
     '让溯真总结 https://example.com 列出的前三个网页的内容',
+    '请溯真总结 https://example.com 列出的前三个网页的内容',
+    'Ask Suzhen to summarize the first three pages listed on https://example.com',
+    'Have Suzhen summarize the pages https://example.com links to',
+    'https://example.com 列出的前三个网页，请溯真总结',
     '总结 https://example.com 列出的前三个网页，做成 PPT',
     '打开 https://example.com，点按钮后告诉我出现了什么',
     'Ask me before you summarize the first three pages listed on https://example.com',
