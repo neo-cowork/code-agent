@@ -99,7 +99,7 @@ const spawnInputSchema = {
     },
     name: {
       type: 'string',
-      description: 'Optional short display name for this helper.',
+      description: 'Optional short display name for this helper. Write it in the language of the user\'s request.',
     },
     customPrompt: {
       type: 'string',
@@ -147,7 +147,7 @@ const spawnInputSchema = {
     agents: {
       type: 'array',
       description:
-        'Array of agents for parallel execution. When spawning multiple instances of the same role, give each a distinct name (e.g. 溯真-权威资料 / 溯真-行业研究) so the member bar can tell them apart.',
+        'Array of agents for parallel execution. When spawning multiple instances of the same role, give each a distinct display name written in the language of the user\'s request (e.g. Role-ScopeA / Role-ScopeB) so the member bar can tell them apart.',
       items: {
         type: 'object',
         properties: {
@@ -156,7 +156,7 @@ const spawnInputSchema = {
           name: {
             type: 'string',
             description:
-              'Optional display name for this agent instance. Prefer distinct names when the same role appears more than once (e.g. 溯真-权威资料 / 溯真-行业研究).',
+              'Optional display name for this agent instance. Write it in the language of the user\'s request, and prefer distinct names when the same role appears more than once (e.g. Role-ScopeA / Role-ScopeB).',
           },
           maxBudget: { type: 'number' },
           ownedPaths: {
