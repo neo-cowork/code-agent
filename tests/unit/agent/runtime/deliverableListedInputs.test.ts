@@ -3,7 +3,7 @@
 // ============================================================================
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, utimesSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 
@@ -833,6 +833,65 @@ describe('dense runs of file names', () => {
     ['让上面这两个页面适配手机', ['a.html', 'b.html']],
   ])('pointing at the pages through filler words keeps its meaning: %s', async (ask, missing) => {
     const result = await gate(`目录下有两个页面：\n- a.html\n- b.html\n\n${ask}，写一份说明，保存为 说明.md。`, ['a.html', 'b.html'], ['说明.md']);
+
+    expect(result.missing).toEqual(missing);
+  });
+});
+
+describe('pages still owed although a separate report was written', () => {
+  const report = '汇总内容，保存为 report.html';
+
+  it.each([
+    ['说明 after the colon', `- a.html：做成响应式布局\n- b.html：做成响应式布局\n- ${report}`],
+    ['a label first', `1. 首页 a.html —— 设计成深色风格\n2. 关于页 b.html —— 设计成深色风格\n3. ${report}`],
+    ['a later clause', `- a.html：首页，做成响应式布局\n- b.html：关于页，做成响应式布局\n\n${report}`],
+    ['an indented note', `- a.html\n  做成响应式布局\n- b.html\n  做成响应式布局\n\n${report}`],
+    ['English', '- a.html: make it responsive\n- b.html: make it responsive\n\nSummarize the two pages and save the HTML report as report.html'],
+  ])('each list item says what to make of its page (%s)', async (_label, instruction) => {
+    const result = await gate(instruction, ['a.html', 'b.html'], ['report.html']);
+
+    expect(result.missing).toEqual(['a.html', 'b.html']);
+  });
+
+  it.each([
+    ['a title', `- a.html：首页\n- b.html：关于页\n\n${report}`],
+    ['figures', `- a.html：销售周报，做成 12 单，回款 86 万\n- b.html：产品周报，做成了两个功能\n\n${report}`],
+    ['nouns made of the same words', `- a.html：设计稿说明\n- b.html：制作流程\n\n${report}`],
+  ])('a list item that only describes its page asks for nothing (%s)', async (_label, instruction) => {
+    const result = await gate(instruction, ['a.html', 'b.html'], ['report.html']);
+
+    expect(result.missing).toEqual([]);
+  });
+
+  it('a page rewritten by a script that reported no path shows the pages are being edited', async () => {
+    writeFileSync(path.join(workspace, 'a.html'), '<h1>new</h1>');
+    const result = await gate('目录下有两个页面：\n- a.html\n- b.html\n\n把两个页面的内容汇总，保存为 说明.md。', ['b.html'], ['说明.md']);
+
+    expect(result.missing).toEqual(['b.html']);
+  });
+
+  it('a page and an output that share a name in different folders are told apart', async () => {
+    mkdirSync(path.join(workspace, 'out'));
+    const request = '把 a.html、b.html 两个页面的内容汇总，保存为 out/a.html。';
+    const edited = await gate(request, ['b.html'], ['a.html', 'out/a.html']);
+
+    expect(edited.missing).toEqual(['b.html']);
+  });
+
+  it('an output in a folder still leaves its source pages alone', async () => {
+    mkdirSync(path.join(workspace, 'out'));
+    const result = await gate('把 a.html、b.html 两个页面的内容汇总，保存为 out/report.html。', ['a.html', 'b.html'], ['out/report.html']);
+
+    expect(result.missing).toEqual([]);
+  });
+
+  it.each([
+    ['is still owed when the hand-off asks for an in-place edit of an unnamed page', { format: 'html', edit: true as const }, ['a.html']],
+    ['is an input when the hand-off asks for nothing in its format', { format: 'markdown' }, []],
+  ])('the listed page %s', async (_label, slot, missing) => {
+    const result = await gate('目录下有一个页面：\n- a.html\n\n把它的内容汇总，保存为 report.pdf。', ['a.html'], ['report.pdf'], {
+      outputs: [slot, { format: 'pdf', file: 'report.pdf' }], inputs: [],
+    });
 
     expect(result.missing).toEqual(missing);
   });

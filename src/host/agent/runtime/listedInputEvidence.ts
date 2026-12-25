@@ -61,6 +61,8 @@ const REPORT_LAYOUT_RE = /(^\s*(?:[-*•]\s*)?|[，,；;：:]\s*)(?:可以?|再|
 /** 清单条目、出处行、单独一行文件名本身只是在列东西。 */
 const BULLET_RE = /^\s*(?:[-*•]|\d+[.)、）]|（\d+）|【)/u;
 const LISTING_LINE_RE = new RegExp(String.raw`${BULLET_RE.source}|^\s*\S+\.[A-Za-z]{2,4}\s*$`, 'u');
+/** 「- a.html：做成响应式布局」：条目在说要把这一页做成什么。「做成 12 单」「设计稿」只是内容。 */
+const ITEM_DEMAND_RE = /(?:^|[：:—–-])\s*(?:请|需?要|再|先)?\s*(?:(?:做|制作|生成|创建|新建|写|设计|开发|实现|搭建|建|画)(?:成|为|一[个张页份版](?!月|星期|季度))(?!的|了|过|\s*\d)|(?:please\s+)?(?:make|build|create|write|implement|design|turn|convert)\s+(?:it|this|them|the|an?)\b)/iu;
 /** 清单的引言只在交代手上有什么时不算要求；带这些词就还要看。 */
 const REQUEST_WORD_RE = /请|需|要|应|让|把|给|为|对|向|支持|\b(?:please|should|must|need)/iu;
 
@@ -154,11 +156,18 @@ const splitClauses = (sentence: string) => sentence
   .replace(new RegExp(String.raw`(${FILE_NAME_RE.source})\s*[，,]\s*(?=(?:and\s+|和)?${FILE_NAME_RE.source})`, 'giu'), '$1、')
   .split(CLAUSE_SPLIT_RE);
 
+/** 写了目录的名字要连目录一起对上：out/a.html 不是根目录的 a.html。只有文件名的一方不比目录。 */
+const sameFolder = (prefix: string, file: string) => {
+  const folder = /([^/]*)\/$/u.exec(prefix.replace(/\\/g, '/'))?.[1];
+  const parent = file.normalize('NFC').replace(/\\/g, '/').split('/').at(-2);
+  return !folder || folder === '.' || parent === undefined || folder.endsWith(parent);
+};
 /** 名字前面紧挨着这些字才算从这里开始：「保存为周报.md」点的是 周报.md，「销售周报.md」「new-a.html」点的不是。 */
 const NAME_STARTS_AFTER_RE = /(?:^|[\\/]|[成为到入进出在是叫名取读看遍下从由把将和与及对按以给开据于考照用写做份个件])$/u;
 const namesExactly = (token: string, file: string) => {
   const [whole, name] = [token.normalize('NFC'), basename(file).normalize('NFC')];
-  return whole.endsWith(name) && NAME_STARTS_AFTER_RE.test(whole.slice(0, whole.length - name.length));
+  const prefix = whole.slice(0, whole.length - name.length);
+  return whole.endsWith(name) && NAME_STARTS_AFTER_RE.test(prefix) && sameFolder(prefix, file);
 };
 
 type ClauseUse = 'reads' | 'touches' | 'elsewhere';
@@ -194,6 +203,21 @@ function touchesListedFiles(sentence: string, line: { listing: boolean; introduc
   if (CHANGE_RE.test(withoutNames(rest.replace(REPORT_LAYOUT_RE, '$1'))) && (pointsAtThem || PAGES_RE.test(rest))) return true;
   return splitClauses(rest).some((clause) => (!line.introducesList && clauseUse(clause, names, line.listing) === 'touches')
     || (pointsAtThem && NEW_VERSION_RE.test(clause)));
+}
+
+/** 条目点了页名，冒号后面或缩进的下一行说要把它做成什么。「1. 读取 a.html，写成周报」是步骤，不算。 */
+function itemsAskForPages(lines: readonly string[], names: RegExp): boolean {
+  const head = new RegExp(String.raw`^([^：:，,。；;]{0,20}?)(?:${names.source})(?:\s*（[^）]{0,40}）)?\s*(?:[：:]|[—–-]+|$)`, 'iu');
+  let itemIndent = -1;
+  return lines.some((line) => {
+    const indent = line.length - line.trimStart().length;
+    const text = line.replace(BULLET_RE, '').trim();
+    const found = LISTING_LINE_RE.test(line) ? head.exec(text) : null;
+    if (found && !READS_RE.test(found[1])) itemIndent = indent;
+    else if (indent <= itemIndent) itemIndent = -1;
+    return itemIndent >= 0 && text.slice(found?.[0].length ?? 0).split(SENTENCE_SPLIT_RE).flatMap(splitClauses)
+      .some((clause) => ITEM_DEMAND_RE.test(clause) && !clause.match(FILE_NAME_RE));
+  });
 }
 
 /** 这句话只在交代材料：「素材如下」「目录下有两个页面」「把以下页面合并」「以下页面的对比」。 */
@@ -281,7 +305,7 @@ export function findReadOnlyListedInputs(input: {
   const existing = input.missing.filter(input.isUntouchedExistingFile);
   if (existing.length === 0 || input.produced.length === 0 || UNBROKEN_RUN_RE.test(input.request)) return none;
   const lines = unquoteNames(withoutProtections(input.request)).replace(QUOTED_RE, (quoted) => (quoted.match(FILE_NAME_RE) ? quoted : ' '))
-    .replace(/[^\S\n]{2,}/gu, ' ').split('\n');
+    .split('\n').map((line) => line.replace(/^(\s{0,8})\s*/u, '$1').replace(/(?<=\S)\s{2,}/gu, ' '));
   const filled = lines.filter((line) => line.trim());
   const endsWithName = (token: string, name: string) => token.normalize('NFC').endsWith(basename(name).normalize('NFC'));
   const isListed = (token: string) => existing.some((name) => endsWithName(token, name));
@@ -294,7 +318,7 @@ export function findReadOnlyListedInputs(input: {
   const names = new RegExp(pointers.join('|'), 'iu');
   const introducesList = (index: number) => ENDS_WITH_COLON_RE.test(filled[index])
     && LISTING_LINE_RE.test(filled[index + 1] ?? '') && !REQUEST_WORD_RE.test(filled[index]);
-  if (filled.some((line, index) => {
+  if (itemsAskForPages(filled, names) || filled.some((line, index) => {
     const kind = { listing: LISTING_LINE_RE.test(line), introducesList: introducesList(index) };
     return line.split(SENTENCE_SPLIT_RE).some((sentence) => touchesListedFiles(sentence, kind, names));
   })) return none;

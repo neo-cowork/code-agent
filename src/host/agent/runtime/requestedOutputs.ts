@@ -350,6 +350,8 @@ export function findMissingRequestedOutputsOnDisk(
     && options.turnStartedAt > 0;
   const missing: string[] = [];
   const untouched = new Set<string>();
+  /** 本轮写过、但工具没报路径的文件（脚本改的）。 */
+  const writtenUnreported: string[] = [];
   const turnStart = options?.turnStartedAt ?? 0;
   for (const name of names.slice(0, TURN_OUTCOME.MAX_DELIVERABLE_CLAIMS)) {
     const candidateFiles: Array<{ filePath: string; normalizedFile: string; realFilePath: string | undefined }> = [];
@@ -386,14 +388,16 @@ export function findMissingRequestedOutputsOnDisk(
     ) {
       continue;
     }
-    if (candidateFiles.some(({ filePath }) => {
+    for (const { filePath, normalizedFile } of candidateFiles) {
       try {
         const info = statSync(filePath);
-        return info.isFile() && info.size > 0 && info.mtimeMs < turnStart;
+        if (!info.isFile() || info.size <= 0) continue;
+        if (info.mtimeMs < turnStart) untouched.add(name);
+        else if (allowFreshProducerDisk) writtenUnreported.push(normalizedFile);
       } catch {
-        return false;
+        // 不在盘上
       }
-    })) untouched.add(name);
+    }
     if (!allowPreexisting && !allowFreshProducerDisk) {
       missing.push(name);
       continue;
@@ -415,10 +419,12 @@ export function findMissingRequestedOutputsOnDisk(
     }
   }
   // 交接时明说的产出不靠措辞豁免，哪怕同一份契约里还有没写文件名的产出。
-  const declared = options?.requestedOutputs ? resolveStructuredDeliverableContract(options.requestedOutputs).expectedOutputs : [];
+  const contract = options?.requestedOutputs;
+  const declared = contract ? resolveStructuredDeliverableContract(contract).expectedOutputs : [];
+  const editedFormats = (contract?.outputs ?? []).filter((slot) => slot.edit && !slot.file).map((slot) => slot.format.replace(/^\./, '').toLowerCase());
   const readOnly = findReadOnlyListedInputs({
-    request, requestFiles: resolved.allFiles, missing, produced: [...producedResolved],
-    isUntouchedExistingFile: (name) => untouched.has(name) && !declared.includes(name),
+    request, requestFiles: resolved.allFiles, missing, produced: [...producedResolved, ...writtenUnreported],
+    isUntouchedExistingFile: (name) => untouched.has(name) && !declared.includes(name) && !editedFormats.includes(extname(name).slice(1).toLowerCase()),
   });
   return missing.filter((name) => !readOnly.has(name));
 }
