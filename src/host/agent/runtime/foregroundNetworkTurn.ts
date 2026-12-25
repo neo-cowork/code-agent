@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { FOREGROUND_NETWORK_REPLIES as replies } from '../../../shared/i18n/foregroundNetworkReplies';
+import { detectMessageLanguage } from '../../../shared/sessionTitlePrompt';
 import { BACKGROUND_STILL_RUNNING_SENTENCE, BACKGROUND_STILL_RUNNING_SENTENCE_EN } from '../../services/commandCenter/delegationGuidance';
 import { foregroundPageRequest } from '../../tools/web/foregroundPage';
 import { extractUserRequest } from '../turnScaffold';
@@ -7,7 +8,6 @@ import { canHandOffToBackground } from './toolRunPolicy';
 import type { RuntimeContext } from './runtimeContext';
 import type { ToolCall, ToolResult } from '../../../shared/contract';
 
-const HAS_CHINESE = /\p{Script=Han}/u;
 // Approval, ordering, earlier context or a named helper: the model must read these.
 const NEEDS_MODEL = /\b(?:before|after|confirm|approv\w*|permission|ask me|unless|wait|instead|without|background|not|previous|earlier|above|same (?:format|way|style))\b|n't\b|先|确认|批准|同意|后台|别(?!的)|不[要用]|除非|等|刚才|上次|之前|以前|上面|按|根据|让|叫|交给|派|角色|专家/i;
 
@@ -30,7 +30,7 @@ export function networkHandoff(ctx: RuntimeContext): ToolCall | undefined {
     id: randomUUID(), name: 'delegate_task',
     arguments: {
       title: prompt,
-      short_name: linkedPages ? replies[HAS_CHINESE.test(prompt) ? 'zh' : 'en'].pages.name
+      short_name: linkedPages ? replies[detectMessageLanguage(prompt) ?? 'en'].pages.name
         : prompt.replace(/^please /i, '').split(' ').slice(0, 2).join(' '),
       lane_key: createHash('sha256').update(prompt).digest('hex').slice(0, 24),
       submission_key: ctx.turn.currentTurnId, prompt,
@@ -48,7 +48,7 @@ export function networkReply(ctx: RuntimeContext, calls: ToolCall[], results: To
   const [call] = calls;
   const [result] = results;
   const request = extractUserRequest(ctx.turn.runUserPrompt);
-  const language = HAS_CHINESE.test(request) ? 'zh' : 'en';
+  const language = detectMessageLanguage(request) ?? 'en';
   if (call.id === handoff?.id) {
     const words = foregroundPageRequest(request)?.kind === 'other-pages' ? replies[language].pages : replies.en;
     if (!result.success) return words.failed;

@@ -456,6 +456,7 @@ describe('preannounced delegate_task foreground hand-off (single reply)', () => 
     { locale: 'zh' as const, prompt: 'https://example.com 的注册页写了什么', reply: '已在后台开始读取这些网页' },
     { locale: 'zh' as const, prompt: '看看 https://example.com 的标题和所有子页面的第一段', reply: '已在后台开始读取这些网页' },
     { locale: 'en' as const, prompt: 'Summarize the first three pages listed on https://example.com', reply: 'started reading those pages in the background' },
+    { locale: 'en' as const, prompt: 'Summarize the first three pages listed on https://example.com/条目列表', reply: 'started reading those pages in the background' },
   ])('hands linked pages to one background task without asking the model: $prompt', async ({ locale, prompt, reply }) => {
     const { runtime, persisted, inferenceMock } = buildRuntimeHarness({
       locale, userPrompt: prompt, scriptedTurns: [{ response: { type: 'text', content: '我这一轮没法联网，读不到这个网页。' } }],
@@ -481,6 +482,10 @@ describe('preannounced delegate_task foreground hand-off (single reply)', () => 
     'https://example.com 的标题是什么？',
     'https://example.com 这个商品详情页的标题是什么？',
     'https://example.com 详情页写了什么？',
+    '总结一下 https://example.com 的首页',
+    'How do I summarize the pages linked from https://example.com?',
+    '我该怎么总结 https://example.com 链接到的详情页？',
+    '不要联网，解释 https://example.com 列出的前三个网页的内容',
     '请总结 https://example.com 列出的前三个网页的内容，别交给后台',
     '先让我确认，再总结 https://example.com 列出的前三个网页的内容',
     '按刚才的格式总结 https://example.com 列出的前三个网页',

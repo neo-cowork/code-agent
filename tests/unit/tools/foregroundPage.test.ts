@@ -70,6 +70,19 @@ describe('foreground page host dispatch', () => {
     },
   );
 
+  it.each([
+    'https://example.co中文', 'https://example.co中文.中国:8443', 'https://example.co中文.中2:8443',
+    'https://example.co中文.中国:8443/article',
+  ])('rejects a shortened host for the full IDN %s', async (target) => {
+    const question = 'What is the title of ' + target + '?';
+    outbound.mockResolvedValue(new Response('<title>Example Domain</title>', { headers: { 'content-type': 'text/html' } }));
+    expect((await dispatch('https://example.co/', question)).error).toBe('FOREGROUND_PAGE_MISMATCH');
+    expect(outbound).not.toHaveBeenCalled();
+    const canonical = new URL(target).href;
+    expect((await dispatch(canonical, question)).success).toBe(true);
+    expect(outbound).toHaveBeenCalledExactlyOnceWith(canonical, expect.objectContaining({ redirect: 'manual' }));
+  });
+
   it('keeps Chinese path and query text and question marks inside a query', async () => {
     const target = 'https://example.com/文章?text=标题是什么?';
     const question = '请问 ' + target + ' 的标题是什么？';
@@ -78,6 +91,16 @@ describe('foreground page host dispatch', () => {
     outbound.mockResolvedValue(new Response('Article'));
     expect((await dispatch(target, question)).success).toBe(true);
     expect(outbound).toHaveBeenCalledExactlyOnceWith(target, expect.objectContaining({ redirect: 'manual' }));
+  });
+
+  it.each([
+    '不要联网，解释 https://example.com/article?q=one 中的 q 参数是什么',
+    'Without going online, what does the query in https://example.com/article?q=one mean?',
+  ])('does not fetch the exact URL when the user asks to stay offline: %s', async (question) => {
+    outbound.mockResolvedValue(new Response('wrong'));
+    expect((await dispatch(url, question)).error).toBe('FOREGROUND_PAGE_MISMATCH');
+    expect(outbound).not.toHaveBeenCalled();
+    expect(scrapeWithFirecrawl).not.toHaveBeenCalled();
   });
 
   it('requires a current request even with a stale allowlist', async () => {

@@ -39,6 +39,8 @@ const HOSTS: Array<[string, string]> = [
   ['What is the title of https://example.co\uFF4D/article?', `${u}/article`],
   ['What is the title of https://example.co\u4E2D\u6587.\u4E2D\u56FD/article?', new URL('https://example.co\u4E2D\u6587.\u4E2D\u56FD/article').href],
   [`读一下${u}的第1.2节写了什么？`, u],
+  ['What is the title of https://example.co中文.中国:8443/article?', new URL('https://example.co中文.中国:8443/article').href],
+  ['读一下 https://example.co中文.中国:8443 的标题是什么', new URL('https://example.co中文.中国:8443').href],
 ];
 
 /** Written before the decision was rewritten. What they ask about appears nowhere in the source. */
@@ -69,6 +71,12 @@ export const DESCRIBED_PAGES = [
   ]),
   `看看商品详情页 ${u} 讲了什么`, `What does this related pages directory ${u} say?`,
   `${u} 上的链接指向哪些网站？`, `${u} 的首页大标题是什么？`, `Does ${u} list all its subpages?`,
+  `总结一下 ${u} 的首页`, `${u} 的首页写了什么？`, `${u} 的主页写了什么？`, `${u} 的官网首页写了什么`,
+  `${u} 的网页写了什么？`, `${u} 的整个页面讲了什么？`, `${u} 的当前页面写了什么？`, `概括 ${u} 的这个网页`,
+  `${u} 首页写了什么？`, `总结 ${u} 的官方网站首页`, `读一下 ${u} 的本网页`, `概括 ${u} 的同一个页面`,
+  `Read ${u} and tell me the title. Don't click anything.`,
+  `Read ${u} and tell me the title. Don't use a browser.`,
+  `${u} 的标题是什么？不要点击按钮。`,
 ];
 
 export const PAGE_QUESTIONS: Array<[string, string]> = [
@@ -94,4 +102,8 @@ export const BACKGROUND_REQUESTS: string[] = [
   `What does this ceramic glaze register page ${u} say? Then save it to a PDF.`,
   `看看这个产品页 ${u} 长什么样`, `Use curl to read this pricing page ${u}`,
   `总结所有子页面 ${u} 的第一段`, `Summarize the first three pages ${u}`,
+  `总结 ${u}/article 的首页写了什么`, `${u} 的整个页面的注册页写了什么`,
+  `不要联网，解释 ${u}/search?q=abc 中的 q 参数是什么`, `不访问网页，解释 ${u} 是什么？`,
+  `Without going online, what is ${u}?`, `Explain what the query means in ${u}/search?q=abc, but do not visit the URL.`,
+  `How do I summarize the pages linked from ${u}?`, `我该怎么总结 ${u} 链接到的详情页？`,
 ];

@@ -39,9 +39,13 @@ const RULED_OUT: RegExp[] = [
   new RegExp(`\\b(?:do not|don't|dont|never|without|no need to)\\b[^@${END}.]*`, 'g'),
 ];
 const PAGE_RULED_OUT = [
-  /(?:不要|不用|无需|不必|别|请勿)(?:再|去|帮我)?(?:打开|读取?|访问|抓取?|加载|进入?|看)(?=[ @它这该那网页链，。,.]|$)/,
+  /(?:不要|不用|无需|不必|别|请勿|不)(?:再|去|帮我)?(?:打开|读取?|访问|抓取?|加载|进入?|看)(?=[ @它这该那网页链，。,.]|$)/,
+  /(?:不要|不用|无需|不必|别|请勿|不)(?:再|去|帮我)?(?:联网|上网)|离线(?:回答|分析|解释|处理)/,
   /\b(?:do not|don't|dont|never|without)\s+(?:open|read|fetch|visit|load|access|brows|go(?:ing)? to)\w*\s+(?:@|it\b|(?:the|this|that) (?:page|link|url|site))/,
+  /\b(?:do not|don't|dont|never|without|no need to)\s+(?:(?:go(?:ing)?|look(?:ing)?|search(?:ing)?) online|(?:use|using|access|accessing|search|searching|browse|browsing) (?:the )?(?:internet|web))\b|\b(?:stay|keep it|answer|explain|analy[sz]e) offline\b/,
 ];
+// A question about how the user can do work is not a request to do it for them.
+const ASKS_FOR_METHOD = /\bhow (?:to|(?:do|can|should|could|would) (?:i|we))\b|(?:我|我们)(?:要|该|应该|可以|能)?(?:怎么|如何|怎样)|^(?:怎么|如何|怎样)/;
 
 // ---- 2. Clauses, second steps and requests to act --------------------------
 
@@ -116,8 +120,9 @@ function asksAboutPage(sentences: string[]): boolean {
  * does not ask for a static read, not that the page label was ambiguous.
  *
  * @param request the user's message with its only link replaced by "@"
+ * @param atSiteRoot whether that URL has no path beyond `/`
  */
-export function pageRequestKind(request: string): PageReferent | undefined {
+export function pageRequestKind(request: string, atSiteRoot: boolean): PageReferent | undefined {
   if (request.length > MAX_REQUEST_LENGTH) return;
   // A link inside pasted markup such as <attachment> is material, not a request.
   if (/<([a-z][\w-]*)\b[^>]*>[^]*@[^]*<\/\1/i.test(request)) return;
@@ -128,7 +133,8 @@ export function pageRequestKind(request: string): PageReferent | undefined {
   if (PAGE_RULED_OUT.some(form => form.test(plain))) return;
   const text = RULED_OUT.reduce((value, form) => value.replace(form, ' # '), plain)
     .replace(/ +/g, ' ').replace(COURTESY, '$1').trim();
-  const referent = resolvePageReferent(text);
+  const referent = resolvePageReferent(text, atSiteRoot);
+  if (referent.kind === 'other-pages' && ASKS_FOR_METHOD.test(text)) return;
   const zh = markChinese(text);
   const steps = parts(zh, /[，。,!?！？；;\n]/).filter(clause => /^[»›]/.test(clause));
   if (steps.some(step => !ZH_STEP_READS.test(step)) || EN_STEP.test(text)) return;
