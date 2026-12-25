@@ -179,10 +179,8 @@ function continueAfterSkip(deps: EnvAssistDependencies, notice: EnvAssistNotice)
       logger.info('Env-assist skip: the run does not wait on this step', { noticeId: current.id });
       return;
     }
-    const [{ continueParkedDurableRun }, { getTaskManager }] = await Promise.all([
-      import('../app/durableRunContinuation'), import('../task/TaskManager'),
-    ]);
-    await continueParkedDurableRun({ sessionId, expectedRunId: runId, runRegistry: registry, taskManager: getTaskManager() });
+    // The registered continue route also delivers messages the user queued while the run went on.
+    await continueParkedEnvRun({ sessionId, runId });
   });
   void resume(notice).catch((error: unknown) => {
     logger.warn('Env-assist skip continuation failed', { noticeId: notice.id, error: error instanceof Error ? error.message : String(error) });
