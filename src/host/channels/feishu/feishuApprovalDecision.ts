@@ -68,51 +68,19 @@ export function tryGetPendingApprovalRepo(db?: Database.Database | null): Pendin
   }
 }
 
-export async function loadSessionForRelay(
-  sessionId: string,
-  db: Database.Database | null,
-): Promise<RelaySessionInfo | null> {
-  try {
-    const sm = getSessionManager();
-    if (sm && typeof sm.getSession === 'function') {
-      const session = await sm.getSession(sessionId, 1);
-      if (session) {
-        return {
-          id: session.id ?? sessionId,
-          title: session.title,
-          origin: session.origin,
-          sourceRunId: session.sourceRunId,
-        };
-      }
-    }
-  } catch {
-    // Fall through to direct SQLite session lookup.
-  }
-  if (!db) return null;
-  try {
-    const hasSessions = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").get();
-    if (!hasSessions) return null;
-    const row = db
-      .prepare('SELECT id, title, origin, source_run_id FROM sessions WHERE id = ?')
-      .get(sessionId) as { id: string; title?: string | null; origin?: string | null; source_run_id?: string | null } | undefined;
-    if (!row) return null;
-    let origin: SessionOrigin | undefined;
-    if (typeof row.origin === 'string' && row.origin.trim()) {
-      try {
-        origin = JSON.parse(row.origin) as SessionOrigin;
-      } catch {
-        origin = undefined;
-      }
-    }
-    return {
-      id: row.id,
-      title: row.title ?? undefined,
-      origin,
-      sourceRunId: row.source_run_id ?? undefined,
-    };
-  } catch {
-    return null;
-  }
+/**
+ * Read a session through the session manager, which hides deleted sessions and those of another
+ * signed-in user. Returns null for those; throws when the read itself fails.
+ */
+export async function loadSessionForRelay(sessionId: string): Promise<RelaySessionInfo | null> {
+  const session = await getSessionManager().getSession(sessionId, 1);
+  if (!session) return null;
+  return {
+    id: session.id ?? sessionId,
+    title: session.title,
+    origin: session.origin,
+    sourceRunId: session.sourceRunId,
+  };
 }
 
 export function loadCronJobMeta(jobId: string, db: Database.Database | null): CronJobMeta | null {
@@ -176,10 +144,15 @@ export function resolveExpertDisplayName(roleId: string): string {
 
 export async function resolveChannelFeishuTarget(
   sessionId: string | null,
-  db: Database.Database | null,
 ): Promise<{ accountId: string; chatId: string } | null> {
   if (!sessionId) return null;
-  const session = await loadSessionForRelay(sessionId, db);
+  let session: RelaySessionInfo | null;
+  try {
+    session = await loadSessionForRelay(sessionId);
+  } catch (err) {
+    logger.warn('Failed to read the session behind a Feishu approval card', err);
+    return null;
+  }
   const origin = session?.origin;
   if (origin?.kind !== 'channel') return null;
   const md = origin.metadata ?? {};

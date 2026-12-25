@@ -8,6 +8,8 @@ export interface UnattendedFeishuDmTarget {
   chatId: string;
   senderId: string;
   targetHash: string;
+  /** Set when an expert's own chat choice picked this target; it stops being valid once that choice changes. */
+  binding?: { role: string; generation: string };
 }
 
 type UnattendedPrivateChatNoSendReason =
@@ -114,9 +116,15 @@ function toFeishuTarget(dm: ValidatedDm): UnattendedFeishuDmTarget | null {
   };
 }
 
+/** A chat ID, or for Feishu the person's open ID (`ou_…`, which scheduled results also accept), names a private chat. */
+function namesDm(row: { chat: string; sender: string | null }, recipient: string): boolean {
+  return row.chat === recipient || (recipient.startsWith('ou_') && row.sender === recipient);
+}
+
 /**
- * Re-check that a previously selected Feishu private chat is still confirmed in SQLite
- * and still allowed by the active Feishu channel (`matchesReportTarget`).
+ * Re-check that a previously selected Feishu private chat is still confirmed in SQLite, still the
+ * expert's chosen chat when a binding picked it, and still allowed by the active Feishu channel
+ * (`matchesReportTarget`).
  */
 export function isConfirmedFeishuDmAllowed(
   db: Database.Database | null,
@@ -133,6 +141,13 @@ export function isConfirmedFeishuDmAllowed(
     || row.sender !== target.senderId
   ) {
     return false;
+  }
+  if (target.binding) {
+    const binding = hasTable(db, 'role_report_binding')
+      ? db.prepare('SELECT target, generation FROM role_report_binding WHERE role = ?')
+        .get(target.binding.role) as { target: string; generation: string } | undefined
+      : undefined;
+    if (binding?.target !== target.targetHash || binding.generation !== target.binding.generation) return false;
   }
   const entry = channelManager.getAccount?.(target.accountId);
   if (entry?.type !== 'feishu' || entry.config.type !== 'feishu' || entry.config.useWebSocket !== true) {
@@ -151,9 +166,11 @@ export function isConfirmedFeishuDmAllowed(
  * Choose the confirmed private chat for an unattended task, heartbeat, or expert wake.
  * Precedence (first match wins):
  *   (a) expert (`roleId`) bound chat in `role_report_binding`
- *   (b) job `resultChannel` (`<account type or name>:<chat id>`) naming a confirmed private chat
+ *   (b) job `resultChannel` (`<account type or name>:<chat id or Feishu open ID>`) naming a confirmed private chat
  *   (c) exactly one confirmed private chat exists across Feishu and Telegram combined
  *   (d) otherwise send nothing, returning a distinct reason code without chat or sender IDs.
+ * A `resultChannel` that names no confirmed private chat (a group, say) falls through to (c) on purpose:
+ * it says where results go, while approvals only ever go to a chat the user confirmed in Neo.
  * If the matched chat is Telegram, returns `matched_telegram_chat` (never sends).
  */
 export function resolveUnattendedPrivateChatTarget(input: {
@@ -205,8 +222,8 @@ export function resolveUnattendedPrivateChatTarget(input: {
   const roleId = input.roleId?.trim();
   if (roleId && hasTable(db, 'role_report_binding')) {
     const binding = db
-      .prepare('SELECT target FROM role_report_binding WHERE role = ?')
-      .get(roleId) as { target: string } | undefined;
+      .prepare('SELECT target, generation FROM role_report_binding WHERE role = ?')
+      .get(roleId) as { target: string; generation: string } | undefined;
     if (binding) {
       const boundDm = validByTarget.get(binding.target);
       if (!boundDm) {
@@ -219,7 +236,11 @@ export function resolveUnattendedPrivateChatTarget(input: {
       if (!feishuTarget) {
         return { ok: false, reason: 'chat_revoked' };
       }
-      return { ok: true, target: feishuTarget, matchedBy: 'role_binding' };
+      return {
+        ok: true,
+        target: { ...feishuTarget, binding: { role: roleId, generation: binding.generation } },
+        matchedBy: 'role_binding',
+      };
     }
   }
 
@@ -230,7 +251,7 @@ export function resolveUnattendedPrivateChatTarget(input: {
     const parsed = parseResultChannel(rawResultChannel);
     if (parsed) {
       const matches = validChats.filter((dm) => (
-        dm.chat === parsed.chatId
+        namesDm(dm, parsed.chatId)
         && (dm.platform === parsed.accountRef || dm.accountName === parsed.accountRef)
       ));
       if (matches.length === 1) {
@@ -248,7 +269,7 @@ export function resolveUnattendedPrivateChatTarget(input: {
         return { ok: false, reason: 'multiple_confirmed_chats' };
       }
       const revokedMatch = revokedRows.some((row) => {
-        if (row.chat !== parsed.chatId) return false;
+        if (!namesDm(row, parsed.chatId)) return false;
         const entry = channelManager.getAccount?.(row.account);
         return !entry || entry.type === parsed.accountRef || entry.name === parsed.accountRef;
       });

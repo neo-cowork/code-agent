@@ -24,6 +24,7 @@ import {
   computeConfiguredReportTarget,
   isConfirmedFeishuDmAllowed,
   resolveUnattendedPrivateChatTarget,
+  type UnattendedFeishuDmTarget,
 } from '../../services/roleAssets/unattendedPrivateChatTarget';
 import { stripSystemTitlePrefix } from '../../services/sessionAutomation/parkedCardDisplay';
 import { getTaskManager } from '../../task';
@@ -139,6 +140,20 @@ function needsUserAtComputer(payload: Partial<ToolApprovalPayload> | null): bool
   return Boolean(payload?.handback || payload?.sensitiveStep);
 }
 
+/** The private chat a stored card belongs to, with the expert's chat choice that picked it, if any. */
+function cardDmTarget(card: FeishuApprovalCardRow): UnattendedFeishuDmTarget | null {
+  if (!card.senderId || !card.targetHash) return null;
+  return {
+    accountId: card.accountId,
+    chatId: card.chatId,
+    senderId: card.senderId,
+    targetHash: card.targetHash,
+    ...(card.bindingRole
+      ? { binding: { role: card.bindingRole, generation: card.bindingGeneration ?? '' } }
+      : {}),
+  };
+}
+
 export class ApprovalFeishuRelay {
   private readonly cards = new Map<string, ApprovalCardRecord>();
   private readonly patching = new Set<string>();
@@ -238,7 +253,7 @@ export class ApprovalFeishuRelay {
         return;
       }
 
-      const session = await loadSessionForRelay(event.sessionId, db);
+      const session = await loadSessionForRelay(event.sessionId);
       if (session?.origin?.kind === 'channel') {
         await this.mirrorChannelOriginParked(event, db, false);
         return;
@@ -292,6 +307,8 @@ export class ApprovalFeishuRelay {
         chatId: resolution.target.chatId,
         senderId: resolution.target.senderId,
         targetHash: resolution.target.targetHash,
+        bindingRole: resolution.target.binding?.role ?? null,
+        bindingGeneration: resolution.target.binding?.generation ?? null,
         routeKind: 'unattended_dm',
         tool: event.tool,
         taskName,
@@ -314,7 +331,7 @@ export class ApprovalFeishuRelay {
     cloud: boolean,
   ): Promise<void> {
     if (!event.sessionId) return;
-    const target = await resolveChannelFeishuTarget(event.sessionId, db);
+    const target = await resolveChannelFeishuTarget(event.sessionId);
     if (!target) return;
     const channel = getChannelManager().getActiveChannel(target.accountId);
     if (!hasFeishuCardApi(channel)) return;
@@ -380,19 +397,29 @@ export class ApprovalFeishuRelay {
         const channels = getChannelManager();
         for (const card of listPendingFeishuApprovalCards(db)) {
           if (card.routeKind !== 'unattended_dm') continue;
+          const reachable = card.sessionId !== null && await this.isSessionReachable(card.sessionId);
           const ledgerRow = repo?.getById(card.approvalId) ?? null;
           if (ledgerRow && ledgerRow.status !== 'pending') {
             markFeishuApprovalCardClosedWithoutSend(db, card.approvalId);
             continue;
           }
-          if (!card.senderId || !card.targetHash) {
+          // Keep the card queued while its session is out of reach (deleted, or another user is signed in).
+          if (!reachable || !card.sessionId) {
+            logger.info('Pending Feishu approval card held back', {
+              approvalId: card.approvalId,
+              reason: 'session_unavailable',
+            });
+            continue;
+          }
+          const target = cardDmTarget(card);
+          if (!target) {
             markFeishuApprovalCardFailed(db, card.approvalId);
             continue;
           }
           const account = channels.getAccount(card.accountId);
-          const configured = computeConfiguredReportTarget(account, card.accountId, card.chatId, card.senderId);
+          const configured = computeConfiguredReportTarget(account, target.accountId, target.chatId, target.senderId);
           const wsEnabled = account?.config.type === 'feishu' && account.config.useWebSocket === true;
-          if (configured?.platform !== 'feishu' || configured.target !== card.targetHash || !wsEnabled) {
+          if (configured?.platform !== 'feishu' || configured.target !== target.targetHash || !wsEnabled) {
             markFeishuApprovalCardFailed(db, card.approvalId);
             logger.info('Pending Feishu approval card cancelled: target revoked', {
               approvalId: card.approvalId,
@@ -404,12 +431,7 @@ export class ApprovalFeishuRelay {
           if (!hasFeishuCardApi(active) || !active.sendApprovalCard || active.status !== 'connected') {
             continue;
           }
-          if (!isConfirmedFeishuDmAllowed(db, channels, {
-            accountId: card.accountId,
-            chatId: card.chatId,
-            senderId: card.senderId,
-            targetHash: card.targetHash,
-          })) {
+          if (!isConfirmedFeishuDmAllowed(db, channels, target)) {
             markFeishuApprovalCardFailed(db, card.approvalId);
             logger.info('Pending Feishu approval card cancelled: target no longer allowed', {
               approvalId: card.approvalId,
@@ -422,7 +444,7 @@ export class ApprovalFeishuRelay {
 
           const locale = getHostUiLocale();
           const copy = FEISHU_APPROVAL_CARD_TEXT[locale];
-          const buttons = card.noButtons || !card.sessionId
+          const buttons = card.noButtons
             ? undefined
             : [
               { text: copy.approve, value: encodeApprovalValue('allow', card.approvalId, card.sessionId) },
@@ -436,13 +458,20 @@ export class ApprovalFeishuRelay {
             riskClass: card.riskClass,
             taskName: card.taskName,
             isRoleWake: card.isRoleWake,
+            sessionId: card.sessionId,
+            facts: ledgerRow ? parseParkedApprovalPayload(ledgerRow.payloadJson) : null,
             buttons,
           });
 
           let sendResult: FeishuApprovalSendResult;
           try {
-            sendResult = await active.sendApprovalCard(card.chatId, card.targetHash, card.senderId, content);
-          } catch {
+            sendResult = await active.sendApprovalCard(target.chatId, target.targetHash, target.senderId, content);
+          } catch (err) {
+            logger.warn('Feishu approval card send result uncertain', {
+              approvalId: card.approvalId,
+              reason: 'send_threw',
+              error: err instanceof Error ? err.name : 'unknown',
+            });
             sendResult = { state: 'ambiguous' };
           }
 
@@ -461,6 +490,15 @@ export class ApprovalFeishuRelay {
       logger.warn('Failed to flush pending Feishu approval cards', err);
     } finally {
       this.flushing = false;
+    }
+  }
+
+  private async isSessionReachable(sessionId: string): Promise<boolean> {
+    try {
+      return Boolean(await loadSessionForRelay(sessionId));
+    } catch (err) {
+      logger.warn('Failed to read the session of a pending Feishu approval card', err);
+      return false;
     }
   }
 
@@ -489,15 +527,10 @@ export class ApprovalFeishuRelay {
 
     const channels = getChannelManager();
     if (card.routeKind === 'unattended_dm') {
-      if (!card.senderId || !card.targetHash) return;
-      if (!isConfirmedFeishuDmAllowed(db, channels, {
-        accountId: card.accountId,
-        chatId: card.chatId,
-        senderId: card.senderId,
-        targetHash: card.targetHash,
-      })) {
-        return;
-      }
+      // Closing an old card only needs the pairing: after the expert moves to another chat,
+      // the card left behind still has to lose its buttons.
+      const target = cardDmTarget(card);
+      if (!target || !isConfirmedFeishuDmAllowed(db, channels, { ...target, binding: undefined })) return;
     }
 
     const active = channels.getActiveChannel(card.accountId);
@@ -512,6 +545,7 @@ export class ApprovalFeishuRelay {
         displayAction: card.actionLabel,
         taskName: card.routeKind === 'unattended_dm' ? card.taskName : null,
         isRoleWake: card.isRoleWake,
+        sessionId: card.sessionId,
       });
       const result = await active.updateCard(card.messageId, text);
       if (result.success) {
@@ -590,13 +624,13 @@ export class ApprovalFeishuRelay {
       if (stored.chatId !== chatId) return deny('chat_mismatch');
       if (!stored.messageId || stored.messageId !== messageId) return deny('message_mismatch');
       if (!stored.senderId || operatorOpenId !== stored.senderId) return deny('operator_mismatch');
-      if (!stored.targetHash || !isConfirmedFeishuDmAllowed(db, getChannelManager(), {
-        accountId: stored.accountId,
-        chatId: stored.chatId,
-        senderId: stored.senderId,
-        targetHash: stored.targetHash,
-      })) {
-        return deny('pairing_revoked');
+      const target = cardDmTarget(stored);
+      if (!target || !isConfirmedFeishuDmAllowed(db, getChannelManager(), target)) return deny('pairing_revoked');
+      try {
+        if (!(await loadSessionForRelay(decoded.sessionId))) return deny('session_unavailable');
+      } catch (err) {
+        logger.warn('Feishu approval click could not read its session', err);
+        return { toast: { type: 'warning', content: copy.toastRetry } };
       }
 
       logger.info('Feishu approval callback handled', {
@@ -615,7 +649,7 @@ export class ApprovalFeishuRelay {
       });
     }
 
-    const channelTarget = await resolveChannelFeishuTarget(decoded.sessionId, db);
+    const channelTarget = await resolveChannelFeishuTarget(decoded.sessionId);
     if (channelTarget) {
       channel.emit('card_action', {
         value: rawAction,
@@ -642,16 +676,10 @@ export class ApprovalFeishuRelay {
     const db = tryGetRelayDb();
     if (!db) return;
     const card = getFeishuApprovalCard(db, approvalId);
-    if (card?.routeKind !== 'unattended_dm' || !card.senderId || !card.targetHash) return;
+    if (card?.routeKind !== 'unattended_dm') return;
+    const target = cardDmTarget(card);
     const channels = getChannelManager();
-    if (!isConfirmedFeishuDmAllowed(db, channels, {
-      accountId: card.accountId,
-      chatId: card.chatId,
-      senderId: card.senderId,
-      targetHash: card.targetHash,
-    })) {
-      return;
-    }
+    if (!target || !isConfirmedFeishuDmAllowed(db, channels, target)) return;
     const channel = channels.getActiveChannel(card.accountId);
     if (!channel || typeof channel.sendMessage !== 'function') return;
     try {
@@ -674,8 +702,7 @@ export class ApprovalFeishuRelay {
       return;
     }
 
-    const db = tryGetRelayDb();
-    const target = await resolveChannelFeishuTarget(decoded.sessionId, db);
+    const target = await resolveChannelFeishuTarget(decoded.sessionId);
     if (target?.accountId !== accountId) {
       recordApprovalRejectedClick(accountId, decoded, payload.operatorOpenId, payload.chatId, 'account mismatch');
       await this.sendUnauthorizedReply(accountId, payload.chatId);

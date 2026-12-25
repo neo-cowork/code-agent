@@ -111,6 +111,11 @@ export function buildApprovalLedgerRow(
       : typeof fullRequest.details?.replyDestination === 'string' && fullRequest.details.replyDestination
         ? `回复 ${fullRequest.details.replyDestination}`
         : undefined,
+    ...(isDirectoryAccess && fullRequest.details?.requestedAccess ? {
+      requestedAccess: fullRequest.details.requestedAccess,
+      ...(fullRequest.reason ? { accessReason: redactCommandSecrets(fullRequest.reason) } : {}),
+    } : {}),
+    ...(fullRequest.details?.replyDestination ? { replyDestination: fullRequest.details.replyDestination } : {}),
     riskClass: isExternalSideEffectTool(fullRequest.tool) ? 'external' : null,
     // B4：external+可提取 target 时非空 → 收件箱审批卡出「每次都允许发 <target>」铸权入口。
     standingGrantTarget: fullRequest.details?.standingGrantTarget ?? null,

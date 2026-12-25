@@ -11,6 +11,9 @@ export interface FeishuApprovalCardRow {
   chatId: string;
   senderId: string | null;
   targetHash: string | null;
+  /** The expert whose chat choice picked this chat, and that choice's generation. */
+  bindingRole: string | null;
+  bindingGeneration: string | null;
   routeKind: FeishuApprovalCardRouteKind;
   tool: string;
   taskName: string | null;
@@ -34,6 +37,8 @@ export interface InsertFeishuApprovalCardInput {
   chatId: string;
   senderId: string | null;
   targetHash: string | null;
+  bindingRole?: string | null;
+  bindingGeneration?: string | null;
   routeKind: FeishuApprovalCardRouteKind;
   tool: string;
   taskName?: string | null;
@@ -53,6 +58,8 @@ type RawCardRow = {
   chat_id: string;
   sender_id: string | null;
   target_hash: string | null;
+  binding_role: string | null;
+  binding_generation: string | null;
   route_kind: string;
   tool: string;
   task_name: string | null;
@@ -79,6 +86,8 @@ function mapRow(row: RawCardRow): FeishuApprovalCardRow {
     chatId: row.chat_id,
     senderId: row.sender_id,
     targetHash: row.target_hash,
+    bindingRole: row.binding_role,
+    bindingGeneration: row.binding_generation,
     routeKind: row.route_kind === 'unattended_dm' ? 'unattended_dm' : 'channel',
     tool: row.tool,
     taskName: row.task_name,
@@ -106,6 +115,8 @@ function ensureFeishuApprovalCardTable(db: Database.Database): void {
       chat_id TEXT NOT NULL,
       sender_id TEXT,
       target_hash TEXT,
+      binding_role TEXT,
+      binding_generation TEXT,
       route_kind TEXT NOT NULL,
       tool TEXT NOT NULL,
       task_name TEXT,
@@ -139,10 +150,10 @@ export function insertFeishuApprovalCard(
     .prepare(`
       INSERT OR IGNORE INTO feishu_approval_cards (
         approval_id, session_id, account_id, chat_id, sender_id, target_hash,
-        route_kind, tool, task_name, action_label, args_preview, risk_class,
+        binding_role, binding_generation, route_kind, tool, task_name, action_label, args_preview, risk_class,
         no_buttons, is_role_wake, message_id, send_state, final_state, retry_at,
         created_at, updated_at
-      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)
+      ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NULL, 0, ?, ?)
     `)
     .run(
       input.approvalId,
@@ -151,6 +162,8 @@ export function insertFeishuApprovalCard(
       input.chatId,
       input.senderId,
       input.targetHash,
+      input.bindingRole ?? null,
+      input.bindingGeneration ?? null,
       input.routeKind,
       input.tool,
       input.taskName ?? null,

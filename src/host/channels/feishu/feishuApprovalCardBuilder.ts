@@ -18,6 +18,7 @@ const FEISHU_RATE_LIMIT_CODES = new Set([99991400, 99991403, 11232, 230020]);
 export type FeishuApprovalTerminalKind =
   | 'approved'
   | 'rejected'
+  | 'done_by_user'
   | 'timeout'
   | 'expired_24h'
   | 'draft_saved'
@@ -54,9 +55,12 @@ function shortenHomePaths(text: string, homeDir: string = homedir()): string {
   );
 }
 
-/** Sanitize outgoing Feishu text: shorten home paths to ~ and redact secrets/PII via guardOutboundText. */
-export function sanitizeFeishuOutboundText(text: string): string {
-  return guardOutboundText(shortenHomePaths(text)).text;
+/**
+ * Sanitize outgoing Feishu text: shorten home paths to ~ and redact secrets/PII via guardOutboundText.
+ * Pass the session so that pieces of secrets seen in that session are masked too.
+ */
+export function sanitizeFeishuOutboundText(text: string, sessionId?: string | null): string {
+  return guardOutboundText(shortenHomePaths(text), sessionId ? { sessionId } : undefined).text;
 }
 
 function schema2Card(elements: Record<string, unknown>[]): Record<string, unknown> {
@@ -93,11 +97,11 @@ export function buildFeishuSchema2Card(
 }
 
 /** Plain text, so `*`, `_` and the like in names, paths and commands reach the reader untouched. */
-function plainTextElement(text: string): Record<string, unknown> {
-  return { tag: 'div', text: { tag: 'plain_text', content: sanitizeFeishuOutboundText(text) } };
+function plainTextElement(text: string, sessionId?: string | null): Record<string, unknown> {
+  return { tag: 'div', text: { tag: 'plain_text', content: sanitizeFeishuOutboundText(text, sessionId) } };
 }
 
-function foldedCommandElement(title: string, command: string): Record<string, unknown> {
+function foldedCommandElement(title: string, command: string, sessionId?: string | null): Record<string, unknown> {
   return {
     tag: 'collapsible_panel',
     expanded: false,
@@ -107,7 +111,7 @@ function foldedCommandElement(title: string, command: string): Record<string, un
       icon_position: 'follow_text',
       icon_expanded_angle: -180,
     },
-    elements: [plainTextElement(command)],
+    elements: [plainTextElement(command, sessionId)],
   };
 }
 
@@ -157,6 +161,9 @@ export async function sendFeishuSchema2Card(
       if (typeof messageId === 'string' && messageId.length > 0 && (!responseChatId || responseChatId === chatId)) {
         return { state: 'sent', messageId };
       }
+      logger.warn('Feishu approval card send result uncertain', {
+        reason: messageId ? 'chat_mismatch' : 'message_id_missing',
+      });
       return { state: 'ambiguous' };
     }
     if (typeof response.code === 'number' && FEISHU_RATE_LIMIT_CODES.has(response.code)) {
@@ -176,9 +183,16 @@ export async function sendFeishuSchema2Card(
       logger.warn('Feishu approval card rejected', { status, code: code ?? null });
       return { state: 'failed' };
     }
+    logger.warn('Feishu approval card send result uncertain', {
+      reason: status === undefined ? 'network_error' : 'server_error',
+      status: status ?? null,
+      code: code ?? null,
+    });
     return { state: 'ambiguous' };
   }
 }
+
+const RESTART_REJECTION_PREFIX = 'Auto-rejected after restart:';
 
 /**
  * Derive the final card state from the persisted `pending_approvals` ledger row
@@ -198,8 +212,15 @@ export function classifyLedgerApprovalOutcome(
   if (feedback.startsWith(UNATTENDED_APPROVAL_TIMEOUT_CODE)) {
     return 'timeout';
   }
+  // Also written as "… after restart" when the answer came after one.
+  if (feedback.startsWith('user did it themselves')) {
+    return 'done_by_user';
+  }
+  if (feedback.startsWith(`${RESTART_REJECTION_PREFIX} expired_after_restart_24h`)) {
+    return 'expired_24h';
+  }
   if (
-    feedback.startsWith('Auto-rejected after restart:')
+    feedback.startsWith(RESTART_REJECTION_PREFIX)
     || feedback.startsWith('Auto-rejected after process restart:')
     || feedback.includes('run_ended_after_restart')
     || feedback === 'Auto-rejected: owning run is no longer alive'
@@ -279,6 +300,9 @@ export function buildApprovalParkedCard(input: {
   riskClass?: string | null;
   taskName?: string | null;
   isRoleWake?: boolean;
+  sessionId?: string | null;
+  /** Facts the approval decides on beyond its target: how much folder access and why, or where a reply goes. */
+  facts?: Pick<Partial<ToolApprovalPayload>, 'requestedAccess' | 'accessReason' | 'replyDestination'> | null;
   buttons?: FeishuCardButton[];
 }): Record<string, unknown> {
   const copy = FEISHU_APPROVAL_CARD_TEXT[input.locale];
@@ -296,6 +320,13 @@ export function buildApprovalParkedCard(input: {
   if (preview && !command) {
     summary.push(copy.target.replace('{target}', () => preview));
   }
+  const { requestedAccess, accessReason, replyDestination } = input.facts ?? {};
+  if (replyDestination) summary.push(copy.replyTo.replace('{destination}', () => replyDestination));
+  if (requestedAccess) {
+    summary.push(requestedAccess === 'read_write' ? copy.accessReadWrite : copy.accessReadOnly);
+    const reason = accessReason?.trim();
+    if (reason) summary.push(copy.accessReason.replace('{reason}', () => reason));
+  }
   const notes = [
     ...(input.riskClass === 'external' ? [copy.external] : []),
     input.buttons?.length ? copy.entry : copy.entryNoButtons,
@@ -303,13 +334,13 @@ export function buildApprovalParkedCard(input: {
 
   const assemble = (commandElements: Record<string, unknown>[]) => schema2Card([
     { tag: 'markdown', content: copy.heading },
-    plainTextElement(summary.join('\n')),
+    plainTextElement(summary.join('\n'), input.sessionId),
     ...commandElements,
-    plainTextElement(notes.join('\n')),
+    plainTextElement(notes.join('\n'), input.sessionId),
     ...buttonElements(input.buttons),
   ]);
   if (!command) return assemble([]);
-  const card = assemble([foldedCommandElement(copy.viewCommand, command)]);
+  const card = assemble([foldedCommandElement(copy.viewCommand, command, input.sessionId)]);
   // The request carries the card as a JSON string inside JSON, so measure it encoded twice.
   const requestBytes = Buffer.byteLength(JSON.stringify(JSON.stringify(card)));
   return requestBytes <= FEISHU_CARD_REQUEST_MAX_BYTES ? card : assemble([plainTextElement(copy.commandTooLong)]);
@@ -323,12 +354,14 @@ export function buildApprovalFinalCardText(input: {
   displayAction?: string | null;
   taskName?: string | null;
   isRoleWake?: boolean;
+  sessionId?: string | null;
 }): string {
   const copy = FEISHU_APPROVAL_CARD_TEXT[input.locale];
   const label = resolveUserActionLabel(input.tool, input.displayAction, input.locale);
   const templateByOutcome: Record<FeishuApprovalTerminalKind, string> = {
     approved: copy.approved,
     rejected: copy.rejected,
+    done_by_user: copy.doneByUser,
     timeout: copy.timeout.replace('{wait}', () => copy.waitUnattended),
     expired_24h: copy.timeout.replace('{wait}', () => copy.waitDay),
     draft_saved: copy.draftSaved,
@@ -338,8 +371,8 @@ export function buildApprovalFinalCardText(input: {
   const verdict = templateByOutcome[input.outcome].replace('{label}', () => label);
   const trimmedName = input.taskName?.trim();
   if (!trimmedName) {
-    return sanitizeFeishuOutboundText(verdict);
+    return sanitizeFeishuOutboundText(verdict, input.sessionId);
   }
   const nameLine = (input.isRoleWake ? copy.expertLine : copy.taskLine).replace('{name}', () => trimmedName);
-  return sanitizeFeishuOutboundText(`${nameLine}\n${verdict}`);
+  return sanitizeFeishuOutboundText(`${nameLine}\n${verdict}`, input.sessionId);
 }
