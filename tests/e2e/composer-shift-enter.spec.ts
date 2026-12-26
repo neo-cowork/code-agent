@@ -207,7 +207,7 @@ for (const { shortcut, delay } of [
   });
 }
 
-test('conversation-only rewind and undo leave the composer draft intact', async ({ page }) => {
+async function checkRewind(page: Page, reload: boolean) {
   const editor = await openComposer(page, true);
   await page.keyboard.type('Keep the unsent revision');
   await editor.locator('xpath=../..').locator('input[type=file]').setInputFiles({
@@ -231,11 +231,30 @@ test('conversation-only rewind and undo leave the composer draft intact', async 
   await expect(rewind).toBeVisible();
   await expect(editor).toHaveAttribute('data-plain-text', 'Keep the unsent revision');
   await expect(chip).toContainText('planning-notes.txt');
+  await page.waitForTimeout(5_000);
+  expect(await readStoredDraft()).toBe(original);
+  if (reload) {
+    await page.reload();
+    await expect(rewind).toBeVisible();
+    expect(await readStoredDraft()).toBe(original);
+  }
   await rewind.getByRole('button').first().click();
   await expect(page.getByText(assistantReply, { exact: true })).toBeVisible();
+  if (reload) {
+    const restore = page.getByRole('button', { name: /放回输入框|Put it back in the input/ });
+    if (await restore.isVisible()) await restore.click();
+  }
   await expect(editor).toHaveAttribute('data-plain-text', 'Keep the unsent revision');
   await expect(chip).toContainText('planning-notes.txt');
   expect(await readStoredDraft()).toBe(original);
+}
+
+test('conversation-only rewind and undo leave the composer draft intact', async ({ page }) => {
+  await checkRewind(page, false);
+});
+
+test('conversation-only rewind survives reload before undo with text and file', async ({ page }) => {
+  await checkRewind(page, true);
 });
 
 test('a delayed upload stays with its original chat after empty Enter and navigation', async ({ page }) => {
