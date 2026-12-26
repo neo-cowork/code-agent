@@ -1118,7 +1118,7 @@ export class SubagentExecutor {
           ...(answerLedger.settled() ? {} : { stopHint: { kind: 'step_cap' as const, conclusion: buildStepCapConclusion({ iterations, maxIterations, sentActions: context.completionFacts?.sentActions, messages }) } }),
         });
       }
-      return finalizeSubagentSuccess(completionDeps, { iterations, latestContextSnapshot, maxIterations, messages }, textToolCallGuard);
+      return await finalizeSubagentSuccess(completionDeps, { iterations, latestContextSnapshot, maxIterations, messages }, textToolCallGuard);
     } catch (error) {
       return handleSubagentFailure(completionDeps, { error, iterations, latestContextSnapshot });
     } finally {

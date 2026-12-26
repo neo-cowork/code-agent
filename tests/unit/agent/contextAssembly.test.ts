@@ -616,6 +616,49 @@ describe('local date changes in buildModelMessages', () => {
 });
 
 describe('ContextAssembly.buildModelMessages()', () => {
+  it.each([true, false])('projects reloaded delegated images only for a vision-capable model (%s)', async (supportsVision) => {
+    const workingDirectory = mkdtempSync(path.join(tmpdir(), 'delegated-vision-'));
+    try {
+      const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPQKT0LAAI/AW+RQuZeAAAAAElFTkSuQmCC';
+      const chartPath = path.join(workingDirectory, 'chart.png');
+      writeFileSync(chartPath, Buffer.from(png, 'base64'));
+      const calls = ['chart-call', 'other-call'].map(id => ({ id, name: 'Task', arguments: {} }));
+      const messages: Message[] = [
+        buildMessage('chart-user', 'user', 'Summarize the delegated chart'),
+        { ...buildMessage('chart-requests', 'assistant', ''), toolCalls: calls },
+        {
+          ...buildMessage('chart-results', 'tool', ''),
+          toolResults: [
+            { toolCallId: 'chart-call', success: true, output: 'Chart complete.',
+              metadata: { images: [{ path: chartPath, mimeType: 'image/png' }] } },
+            { toolCallId: 'other-call', success: true, output: 'Other task complete.' },
+          ],
+        },
+      ];
+      const context = buildRuntimeContext({
+        messages: JSON.parse(JSON.stringify(messages)),
+        workingDirectory,
+        modelRouter: { getModelInfo: () => ({ supportsVision }) },
+      });
+      const wire = await new ContextAssembly(context as never).buildModelMessages();
+      const chartResult = wire.findIndex(message => message.toolCallId === 'chart-call');
+      expect(chartResult).toBeGreaterThan(0);
+      expect(wire[chartResult + 1]?.toolCallId).toBe('other-call');
+      const vision = wire.filter(message => message.delegatedToolImages);
+      if (supportsVision) {
+        expect(vision).toHaveLength(1);
+        expect(wire[chartResult + 2]).toBe(vision[0]);
+        expect(vision[0].content).toContainEqual({
+          type: 'image', source: { type: 'base64', media_type: 'image/png', data: png },
+        });
+      } else {
+        expect(vision).toEqual([]);
+      }
+    } finally {
+      rmSync(workingDirectory, { recursive: true, force: true });
+    }
+  });
+
   it('keeps the host weekday when project SYSTEM.md replaces the default date anchor', async () => {
     const env = await vi.importActual<typeof import('../../../src/host/agent/messageHandling/contextBuilder')>(
       '../../../src/host/agent/messageHandling/contextBuilder',

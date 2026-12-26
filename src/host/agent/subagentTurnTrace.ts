@@ -1,3 +1,4 @@
+import { createSubagentResultImageCollector } from './subagentResultImages';
 import path from 'node:path';
 import type { ToolCall } from '../../shared/contract';
 import {
@@ -127,11 +128,13 @@ export function createSubagentTurnObservability(input: {
   const noteForegroundProgress = (): void => {
     if (!input.events.detached && !input.events.backgroundDurableAgentId) noteStreamProgress(input.sessionId);
   };
+  const images = createSubagentResultImageCollector(input.workingDirectory, input.sessionId);
   let mutationPaths = createSubagentMutationPathSlot();
   // 整个 run 的去重累计（跨 turn 不重置），用于完成账本 filesChanged。
   const runChangedPaths = input.completionFacts?.changed ?? new Set<string>();
   return {
     identity: eventScope.identity,
+    getImages: images.finish,
     getFilesChanged: (): string[] => [...runChangedPaths].slice(0, SUBAGENT_FILES_CHANGED_MAX),
     getToolCallCount: () => recorder.getEvents().filter((event) => event.type === 'tool_dispatch').length,
     startTurn(iteration: number): string {
@@ -160,7 +163,7 @@ export function createSubagentTurnObservability(input: {
     },
     async recordToolResult(
       toolCall: { id: string; name: string; arguments: Record<string, unknown> },
-      result: { success: boolean; userMessage?: string; error?: string; output?: string; fromCache?: boolean; metadata?: Record<string, unknown> },
+      result: { success: boolean; outputPath?: string; userMessage?: string; error?: string; output?: string; fromCache?: boolean; metadata?: Record<string, unknown> },
       durationMs: number,
       workspaceMutationSnapshot?: WorkspaceMutationSnapshot,
     ): Promise<void> {
@@ -182,6 +185,7 @@ export function createSubagentTurnObservability(input: {
         modifiedPaths: mutationPaths,
         workspaceMutationSnapshot,
       });
+      images.record(toolCall.name, result);
       mutationPaths.forEach((filePath) => runChangedPaths.add(filePath));
       noteForegroundProgress();
       eventScope.emitToolCallEnd(toolCall.id, result, durationMs);

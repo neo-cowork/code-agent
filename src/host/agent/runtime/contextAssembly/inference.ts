@@ -446,7 +446,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
   try {
     // Capability detection and model fallback
     effectiveConfig = ctx.runtime.modelConfig;
-    const lastUserIndex = modelMessages.findLastIndex((message) => message.role === 'user');
+    const lastUserIndex = modelMessages.findLastIndex((message) => message.role === 'user' && !message.delegatedToolImages);
     const lastUserMessage = modelMessages[lastUserIndex];
     const currentTurnMessages = lastUserMessage ? [lastUserMessage] : [];
     const requiredCapabilities = ctx.runtime.modelRouter.detectRequiredCapabilities(currentTurnMessages);
