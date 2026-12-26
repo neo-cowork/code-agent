@@ -2,7 +2,7 @@
 // CloudRunRetentionRepository — retention queries and workspace column updates
 // ============================================================================
 // Sync SQLite only. Every mutating method takes `now: number` as a parameter
-// (never calls Date.now()). Never updates `state`, `cloud_run_transitions`,
+// (defaults to wall time). Never updates `state`, `cloud_run_transitions`,
 // queue (`enqueued_seq`), or budget (`cloud_budget` / `cloud_usage`) data.
 // ============================================================================
 
@@ -57,14 +57,14 @@ const CANDIDATE_SELECT_SQL = `
     r.cleanup_attempt_count,
     r.next_cleanup_retry_at,
     r.cleanup_exhausted_notified_at,
-    COALESCE((
+    (
       SELECT t.at
       FROM cloud_run_transitions t
       WHERE t.run_id = r.run_id
-        AND t.to_state IN (${TERMINAL_STATES_SQL})
+        AND t.to_state = r.state
       ORDER BY t.seq DESC
       LIMIT 1
-    ), r.updated_at) AS terminal_at
+    ) AS terminal_at
   FROM cloud_runs r
 `;
 
@@ -84,7 +84,7 @@ function rowToCandidate(row: SQLiteRow): CloudRunRetentionCandidate {
     cleanupAttemptCount: row.cleanup_attempt_count == null ? 0 : Number(row.cleanup_attempt_count),
     nextCleanupRetryAt: row.next_cleanup_retry_at == null ? null : Number(row.next_cleanup_retry_at),
     cleanupExhaustedNotifiedAt: row.cleanup_exhausted_notified_at == null ? null : Number(row.cleanup_exhausted_notified_at),
-    terminalAt: Number(row.terminal_at),
+    terminalAt: row.terminal_at == null ? NaN : Number(row.terminal_at),
   };
 }
 
@@ -145,7 +145,7 @@ export class CloudRunRetentionRepository {
     };
   }
 
-  recordFirstNotice(runIds: readonly string[], now: number): void {
+  recordFirstNotice(runIds: readonly string[], now: number = Date.now()): void {
     const stmt = this.db.prepare(`
       UPDATE cloud_runs
       SET retention_notice_at = ?, retention_final_notice_at = NULL, updated_at = ?
@@ -158,7 +158,7 @@ export class CloudRunRetentionRepository {
     })();
   }
 
-  recordFinalNotice(runIds: readonly string[], now: number): void {
+  recordFinalNotice(runIds: readonly string[], now: number = Date.now()): void {
     const stmt = this.db.prepare(`
       UPDATE cloud_runs
       SET retention_final_notice_at = ?, updated_at = ?
@@ -171,7 +171,7 @@ export class CloudRunRetentionRepository {
     })();
   }
 
-  recordCleanupAttempt(runId: string, now: number): void {
+  recordCleanupAttempt(runId: string, now: number = Date.now()): void {
     this.db.prepare(`
       UPDATE cloud_runs
       SET last_cleanup_attempt_at = ?, updated_at = ?
@@ -179,7 +179,7 @@ export class CloudRunRetentionRepository {
     `).run(now, now, runId);
   }
 
-  markCleaned(runId: string, cleanedBy: CloudRunCleanedBy, now: number): void {
+  markCleaned(runId: string, cleanedBy: CloudRunCleanedBy, now: number = Date.now()): void {
     this.db.prepare(`
       UPDATE cloud_runs
       SET workspace_status = 'cleaned',
@@ -191,7 +191,7 @@ export class CloudRunRetentionRepository {
     `).run(now, cleanedBy, now, runId);
   }
 
-  markLost(runId: string, now: number): void {
+  markLost(runId: string, now: number = Date.now()): void {
     this.db.prepare(`
       UPDATE cloud_runs
       SET workspace_status = 'lost',
@@ -206,7 +206,7 @@ export class CloudRunRetentionRepository {
     errorClass: CloudRunCleanupErrorClass,
     attemptCount: number,
     nextRetryAt: number | null,
-    now: number,
+    now: number = Date.now(),
   ): void {
     this.db.prepare(`
       UPDATE cloud_runs
@@ -220,7 +220,7 @@ export class CloudRunRetentionRepository {
     `).run(now, errorClass, attemptCount, nextRetryAt, now, runId);
   }
 
-  recordCleanupExhaustedNotified(runId: string, now: number): void {
+  recordCleanupExhaustedNotified(runId: string, now: number = Date.now()): void {
     this.db.prepare(`
       UPDATE cloud_runs
       SET cleanup_exhausted_notified_at = ?, updated_at = ?

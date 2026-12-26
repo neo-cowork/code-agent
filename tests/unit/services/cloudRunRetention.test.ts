@@ -667,6 +667,69 @@ describe('CloudRunRetentionSweep', () => {
   });
 
   describe('⑤ Only registered run folders are deleted', () => {
+    it.each(['live', 'fork', 'export', 'session', 'notice', 'transition'])(
+      'rechecks %s after directory inspection on retry', async (change) => {
+        const ledger = makeLedger();
+        const dir = await createPlannedFolder('race');
+        insertSession('owner', dir);
+        const id = seedRun(ledger, {
+          sessionId: 'owner', folderPath: dir, finalState: 'succeeded',
+          exportAvailable: 1, firstNoticeAt: now, finalNoticeAt: now + 6 * DAY_MS,
+        });
+        now += 8 * DAY_MS;
+        await makeSweep({ fsOps: { rm: async () => { throw errnoError('EIO'); } } }).tick();
+        expect(ledger.getRun(id)?.cleanupAttemptCount).toBe(1);
+        now += HOUR_MS;
+        const inspect = vi.fn(async (target: string) => {
+          const stat = await fs.lstat(target);
+          if (change === 'live') activeSessions.add('owner');
+          if (change === 'fork') insertSession('fork', path.join(dir, 'sub'));
+          if (change === 'export') db.exec('UPDATE cloud_runs SET export_available = NULL');
+          if (change === 'session') db.exec('UPDATE sessions SET is_deleted = 1');
+          if (change === 'notice') db.exec('UPDATE cloud_runs SET retention_notice_at = NULL');
+          if (change === 'transition') db.exec('DELETE FROM cloud_run_transitions');
+          return stat;
+        });
+        await makeSweep({ fsOps: { lstat: inspect } }).tick();
+        expect(inspect).toHaveBeenCalledOnce();
+        expect(await pathExists(dir)).toBe(true);
+        expect(ledger.getRun(id)?.workspaceStatus).toBe('cleanup_failed');
+      },
+    );
+
+    it.each([false, true])('FB-6166 protects a local replacement with the same name (retry=%s)', async (retry) => {
+      const ledger = makeLedger();
+      const dir = await createPlannedFolder('replacement');
+      insertSession('cloud', dir);
+      now = Math.ceil((await fs.lstat(dir)).birthtimeMs);
+      const terminal = now;
+      const id = seedRun(ledger, {
+        sessionId: 'cloud', folderPath: dir, finalState: 'succeeded',
+        exportAvailable: 1, firstNoticeAt: now, finalNoticeAt: now + 6 * DAY_MS,
+      });
+      now += 8 * DAY_MS;
+      if (retry) {
+        await makeSweep({ fsOps: { rm: async () => { throw errnoError('EIO'); } } }).tick();
+        expect(ledger.getRun(id)?.workspaceStatus).toBe('cleanup_failed');
+        now += HOUR_MS;
+      }
+      await fs.rm(dir, { recursive: true });
+      insertSession('local', dir);
+      await vi.waitFor(() => expect(Date.now()).toBeGreaterThan(terminal));
+      await fs.mkdir(dir);
+      const file = path.join(dir, 'local.txt');
+      await fs.writeFile(file, 'precious');
+      expect((await fs.lstat(dir)).birthtimeMs).toBeGreaterThan(terminal);
+      await makeSweep().tick();
+      expect(await fs.readFile(file, 'utf8')).toBe('precious');
+      // Moving the local session elsewhere must not make its files disposable.
+      db.exec("UPDATE sessions SET working_directory = NULL WHERE id = 'local'");
+      await makeSweep().tick();
+      expect(await pathExists(file)).toBe(true);
+      expect(await fs.readFile(file, 'utf8')).toBe('precious');
+      expect(ledger.getRun(id)?.workspaceStatus).toBe('lost');
+    });
+
     it('preserves NULL path, work root, outside path, symlink, user-named folder, other-session folder/subfolder, throwing ownership query, and recreated folders (first delete and retry)', async () => {
       const ledger = makeLedger();
       const base = now;

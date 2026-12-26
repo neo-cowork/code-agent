@@ -231,6 +231,10 @@ export class CloudRunRetentionSweep {
     const deleteDue: CloudRunRetentionCandidate[] = [];
 
     for (const candidate of candidates) {
+      if (!Number.isFinite(candidate.terminalAt)) {
+        this.logDecision(candidate.runId, 'missing_terminal_transition');
+        continue;
+      }
       if (this.hasActiveSessionRun(candidate.sessionId)) {
         this.logDecision(candidate.runId, 'session_has_active_run', { sessionId: candidate.sessionId });
         continue;
@@ -361,7 +365,7 @@ export class CloudRunRetentionSweep {
     const validFinalNoticeAt = (
       validFirstNoticeAt !== null
       && candidate.retentionFinalNoticeAt !== null
-      && candidate.retentionFinalNoticeAt >= validFirstNoticeAt
+      && candidate.retentionFinalNoticeAt >= validFirstNoticeAt + CLOUD_RUN_RETENTION_FINAL_NOTICE_OFFSET_MS
       && candidate.retentionFinalNoticeAt >= basis
     )
       ? candidate.retentionFinalNoticeAt
@@ -442,6 +446,18 @@ export class CloudRunRetentionSweep {
     initial: CloudRunRetentionCandidate,
     now: number,
   ): Promise<'cleaned' | 'lost' | 'failed' | 'skipped'> {
+    const targetPath = initial.workspacePath;
+    if (!isPlannedSessionWorkDirectory(targetPath, this.env)) {
+      this.logDecision(initial.runId, 'not_planned_work_directory');
+      return 'skipped';
+    }
+
+    // Finish asynchronous inspection before the final synchronous eligibility checks.
+    const inspection = await this.fsOps.lstat(targetPath).then(
+      stat => ({ stat }),
+      (error: unknown) => ({ error }),
+    );
+
     if (this.hasActiveSessionRun(initial.sessionId)) {
       this.logDecision(initial.runId, 'session_has_active_run_before_delete', {
         sessionId: initial.sessionId,
@@ -450,7 +466,8 @@ export class CloudRunRetentionSweep {
     }
 
     const fresh = this.repository.getCandidate(initial.runId);
-    if (!fresh) {
+    if (fresh?.workspacePath !== targetPath || !Number.isFinite(fresh.terminalAt)
+      || !this.repository.getSessionRetentionContext(fresh.sessionId).exists) {
       this.logDecision(initial.runId, 'candidate_no_longer_eligible');
       return 'skipped';
     }
@@ -472,12 +489,6 @@ export class CloudRunRetentionSweep {
       return 'skipped';
     }
 
-    const targetPath = fresh.workspacePath;
-    if (!isPlannedSessionWorkDirectory(targetPath, this.env)) {
-      this.logDecision(fresh.runId, 'not_planned_work_directory');
-      return 'skipped';
-    }
-
     let otherSessionDirs: string[];
     try {
       otherSessionDirs = this.listOtherSessionWorkingDirectories(fresh.sessionId);
@@ -495,10 +506,8 @@ export class CloudRunRetentionSweep {
 
     const cleanedBy: CloudRunCleanedBy = fresh.workspaceStatus === 'cleanup_failed' ? 'retry' : 'retention';
 
-    let stat: Pick<Stats, 'isDirectory' | 'isSymbolicLink' | 'birthtimeMs'>;
-    try {
-      stat = await this.fsOps.lstat(targetPath);
-    } catch (error) {
+    if ('error' in inspection) {
+      const { error } = inspection;
       if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
         const hadInFlightRemoval = fresh.workspaceStatus === 'active'
           ? fresh.lastCleanupAttemptAt !== null
@@ -524,6 +533,7 @@ export class CloudRunRetentionSweep {
       return 'failed';
     }
 
+    const { stat } = inspection;
     if (stat.isSymbolicLink() || !stat.isDirectory()) {
       this.logDecision(fresh.runId, 'not_real_directory');
       return 'skipped';
@@ -535,6 +545,12 @@ export class CloudRunRetentionSweep {
     }
 
     if (stat.birthtimeMs > fresh.terminalAt) {
+      try {
+        await this.fsOps.readdir(path.dirname(targetPath));
+      } catch (error) {
+        await this.handleCleanupFailure(fresh, error, now);
+        return 'failed';
+      }
       this.repository.markLost(fresh.runId, now);
       this.logDecision(fresh.runId, 'lost_recreated_after_terminal', {
         birthtimeMs: stat.birthtimeMs,
