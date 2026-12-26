@@ -783,7 +783,7 @@ export const enSettingsWork = {
     openchronicle: enSettingsScreenMemory,
     privacy: {
       webDescription: 'The local PII guard redacts named entities such as names, addresses, and medical IDs before collaboration content goes to a cloud LLM.',
-      pageDescription: 'Overview of permissions and data boundaries. Local-first by default; cloud paths, channel credentials, and diagnostic packages are shown separately.',
+      pageDescription: 'See what Neo can access, what stays on this device by default, what goes to online services, and how it handles connection keys and troubleshooting reports.',
       permissionGrants: permissionGrantsEn,
       setupState: {
         idle: 'Not enabled',
@@ -793,7 +793,7 @@ export const enSettingsWork = {
       },
       boundary: {
         title: 'Permissions and data boundaries',
-        description: 'Explains and links out only. The actual switches stay on their original settings pages.',
+        description: 'See what each feature can access and where to change its settings.',
         noticeLink: 'View data flow and capability boundaries',
         dataLabel: 'Data: ',
         storageLabel: 'Storage: ',
@@ -802,13 +802,13 @@ export const enSettingsWork = {
       },
       voice: {
         title: 'Voice transcription boundaries',
-        description: 'Desktop voice, voice paste, desktop audio, and channel voice do not share one permission explanation.',
+        description: 'See where each type of recording is turned into text, how long files are kept and what is logged.',
         temporaryFileLabel: 'Temporary files: ',
         logLabel: 'Logs: ',
       },
       auth: {
-        title: 'Credential inventory',
-        description: 'API keys, OAuth, channel tokens, MCP env/header values, and browser relay tokens are managed and shown separately.',
+        title: 'Stored credentials',
+        description: 'See how Neo stores and shows keys and sign-in details for model services, channels, MCP services and the browser connection.',
         examplesLabel: 'Examples: ',
         displayLabel: 'Display: ',
         diagnosticsLabel: 'Diagnostics: ',

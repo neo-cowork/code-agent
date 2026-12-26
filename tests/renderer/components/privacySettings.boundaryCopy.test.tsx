@@ -41,8 +41,8 @@ describe('PrivacySettings boundary copy', () => {
       '遥测和诊断包',
       '聊天语音输入',
       'Voice Paste',
-      'MCP OAuth 授权',
-      '浏览器 Relay Token',
+      'MCP 服务的登录授权',
+      '浏览器连接密钥',
       '第三方界面插件',
       '允许第三方插件显示界面',
       '权限和 Neo 本身一样大',
@@ -70,7 +70,7 @@ describe('PrivacySettings boundary copy', () => {
         'Local whisper-cpp, Groq Whisper, Zhipu/Kimi for tidying up text',
         'Model provider API keys',
         'OpenAI, Anthropic, Groq, Moonshot, Zhipu',
-        'Browser relay token',
+        'Browser connection key',
       ]) {
         expect(html).toContain(text);
       }

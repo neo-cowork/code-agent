@@ -34,15 +34,15 @@ export const authInventoryZh: Record<AuthInventoryItemId, Omit<AuthInventoryItem
     diagnosticPolicy: '诊断和日志隐藏授权信息、登录信息（Cookie）和密钥。',
   },
   'mcp.oauth': {
-    title: 'MCP OAuth 授权',
+    title: 'MCP 服务的登录授权',
     storage: '保存在授权凭证库或其他受保护的位置。',
     display: '页面只显示已连接或已过期，以及重新授权和撤销授权的选项。凭证不会显示。',
     revoke: 'MCP 设置里 revoke/reauthorize，或服务商控制台撤回授权。',
     diagnosticPolicy: '普通设置数据、日志和诊断资料永远不会包含可直接读取的授权凭证。',
   },
   'browser.relay_token': {
-    title: '浏览器 Relay Token',
-    storage: '浏览器扩展本地存储和本机 relay 配置。',
+    title: '浏览器连接密钥',
+    storage: '保存在本机的浏览器扩展及其连接设置中。',
     display: '只显示密钥提示和连接状态。完整密钥只在受控的管理操作中显示。',
     revoke: '关闭 relay、移除扩展或重新生成 token。',
     diagnosticPolicy: '日志和诊断包会隐藏浏览器连接密钥、登录信息（Cookie）和授权信息。',
