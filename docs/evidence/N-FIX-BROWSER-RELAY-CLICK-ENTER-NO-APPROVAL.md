@@ -229,4 +229,100 @@
    - `tests/e2e/visual-shotbase.spec.ts` 在本 Ubuntu 容器存在 1% CJK 字体栅格化像素差；PR #5414 的 `Swarm full (smoke + e2e)` 在 CI 官方镜像中已通过。
    - 证据文件及 4 张截图随本次 push 一起提交到 `docs/evidence/N-FIX-BROWSER-RELAY-CLICK-ENTER-NO-APPROVAL.md`（映射原单 Mac mini 本地路径），不输出 mini-only `DONE` 行。
 
-证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime（云端实机 Chrome + 真实扩展 ①–④、反向变异 ⑦ 与渲染卡片截图 ⑧ 已验；⑨ 真实 dogfood 模型实跑与 `gates:fast` 私有输入门待本机环境补验）
+---
+
+## Siblings
+
+逐项核对 Host 审批检查与 Relay 扩展分别解释同一参数的全部路径：
+
+| 共享参数 / 解析面 | Host 审批检查侧 | Relay 扩展执行侧 | 是否覆盖与说明 |
+|---|---|---|---|
+| **按键名与修饰键**（`press_key` 的 `params.key`） | `browserActivationKey`（`src/host/services/infra/browser/browserSubmitClickProbe.ts:60-114`），由 `browserSubmitApprovalCheck.ts`、`relaySubmitClickProbe.ts` 与托管探针共用 | `keyStroke`（`resources/browser-relay-extension/background.js:2107-2149`），由 `RelayBrowserProviderAdapter.ts:834` 透传 | **已覆盖（r2 修复）**。r2 将 Host 解析统一为按 `+` 拆分、逐段 `trim`、忽略大小写并识别与扩展一致的修饰键（`alt`/`option`/`control`/`ctrl`/`command`/`cmd`/`meta`/`shift`），同时保留托管浏览器 Playwright 专用的字面空白键（`' '`/`'\r'`/`'\n'`）、`NumpadEnter` 与 `ShiftLeft`/`ShiftRight` 不放宽。已通过 62 行 Host↔Extension `keyStroke` 对照表测试（`browserSubmitInspectParity.test.ts`）与 6 组拼写 `ToolExecutor` 单测钉死防漂移。 |
+| **`selector` vs `targetRef` 优先级**（`click`） | `relaySubmitClickProbe.ts:138-144` 透传 `ownerBoundSourceTargetRef` 与 `selector`；扩展 `inspectTarget`（`background.js:1958-2005`）优先判断 `isNonEmptyString(params.targetRef?.ref) ? params.targetRef.ref : params.nodeRef`，命中 ref 但未知/过期直接返回 `unknown`（绝不回退 `selector`），仅当 ref 缺失/空白时才走 `isNonEmptyString(params.selector)` | `RelayBrowserProviderAdapter.ts:822-830` 透传 `targetRef` 与 `selector`；扩展 `resolveNodeTarget`（`background.js:1274-1299`）采用完全一致的 `requestedRef` 优先判断，过期 ref 直接抛 `TARGET_NOT_FOUND`（不回退 `selector`），仅当 ref 缺失/空白时才走 `else if (isNonEmptyString(params.selector))` | **已覆盖**。两边均由共享 `resolveLiveBrowserEngineRoute` 预先校验 `targetRef` 归属与 `documentRevision` 新鲜度（`stale`/`mismatch`/`ambiguous` 在探针侧直接 fail-closed 为 `unknown`），且 Host 两侧均不转发裸 `nodeRef`；当 `targetRef` 为空对象 `{}`（无 `ref`）同时带 `selector` 时，两边均按 `selector` 解析。 |
+| **`click_text` 文本匹配与冗余参数**（`params.text` + 冗余 `selector`/`targetRef`） | `relaySubmitClickProbe.ts:132-136` 仅转发 `text`（忽略冗余 `selector`/`targetRef`）；扩展 `inspectTarget`（`background.js:1916-1956`）用 `Accessibility.getFullAXTree` + `trim().toLocaleLowerCase()` 先精确匹配后子串匹配，再取 `DOM.getBoxModel` 中心点命中检查；另 `browserSubmitApprovalCheck.ts:209-215` 在附带冗余 `selector`/`targetRef` 时额外启用更严的回退词守卫 | `RelayBrowserProviderAdapter.ts:823` 仅转发 `text`（忽略冗余 `selector`/`targetRef`）；扩展 `clickTextTarget`（`background.js:1368-1403`）执行逐行相同的 `Accessibility.getFullAXTree` + `trim().toLocaleLowerCase()` 精确优先/子串兜底匹配与 `DOM.getBoxModel` 中心点点击 | **已覆盖（注：扩展内两处 AX 树查询尚未抽取为单一内部函数）**。当前两处逻辑逐行一致，且 Host 仅在附带冗余参数时更严而不放宽；未在 r2 中重构 `background.js` 内部 AX 查询函数以严守返修范围。托管浏览器则使用 Playwright `text=` 与其自身执行器保持一致。 |
+| **动作名 `action`、引擎路由 `engine`、`button`/`clickCount`** | `classifyBrowserSubmitAction` 精确区分大小写匹配 `click`/`click_text`/`press_key`；引擎路由共用 `resolveLiveBrowserEngineRoute` | `BROWSER_RELAY_ACTION_METHODS_V2[action]` 精确键查找；引擎路由共用同一 `resolveLiveBrowserEngineRoute`；`RelayBrowserProviderAdapter.paramsFor` 不透传 `button`/`clickCount`，扩展固定左键单击 | **已覆盖**。无独立二次解释。 |
+
+---
+
+## Rework r2 (2026-12-26)
+
+本轮返修在原分支 `mq/fix-browser-relay-click-enter-no-approval` tip (`8985fcbf6e6d693e3e8c9d9bb3a11e02df87944b`) 上继续（未重建分支、未 rebase、未 force-push、未重开 PR；`gh pr view 5414` 确认 `mergeable: MERGEABLE`、`mergeStateStatus: CLEAN`）。
+
+- **r2 代码提交 SHA**: `d76200dfad0149824a0d4ed862b692db82cf2598`
+- **G1 修复内容**:
+  1. 在 `src/host/services/infra/browser/browserSubmitClickProbe.ts` 中将 `browserActivationKey` 升级为共享按键组合归一化（按 `+` 拆分、逐段 `trim`、忽略大小写、接受与扩展 `keyStroke` 一致的修饰键集合 `alt`/`option`/`control`/`ctrl`/`command`/`cmd`/`meta`/`shift`，并保留托管浏览器 Playwright 使用的字面空白键 `' '`/`'\r'`/`'\n'`、`NumpadEnter` 与 `ShiftLeft`/`ShiftRight`），使 Host 审批检查与扩展对所有普通 / Shift Enter 和 Space 拼写完全一致，且不放宽托管浏览器任何既有询问。
+  2. 在 `tests/unit/permissions/browserRelaySubmitApproval.test.ts` 新增 6 组 `it.each` 用例（`enter`、`ENTER`、`shift+Enter`、`Shift + Enter`、`Enter `、`space`），分别通过真实 `ToolExecutor` 验证显式 relay 与省略 `engine`（`browserSessionMode: 'desktop'`）下均弹卡、Deny 执行 0 次、Allow 执行 1 次且不读托管页；并新增 1 组非激活组合键（`Control+Enter`、`ctrl + enter`、`Alt+Enter`、`option+enter`、`cmd+enter`、`Meta+Space`）免卡测试（文件合计 20/20 通过）。
+  3. 在 `tests/unit/permissions/browserSubmitInspectParity.test.ts` 新增 62 行 `browserActivationKey` vs 扩展真实 `keyStroke` 源码对照表测试（覆盖大小写/空格/冗余 `+`/所有修饰键别名/Playwright 严格键/畸形输入），确保凡扩展会转成普通或 Shift Enter（含 `\r`）或 Space 的字符串绝不会绕过 Host 审批检查（文件合计 2/2 通过）。
+  4. 在 `tests/unit/extension/browserRelayProtocolV2.worker.test.ts` 新增 `input.key` 大小写/空格/修饰键拼写单测（文件合计 29/29 通过）。
+
+### G1 反向变异（备份 → 恢复旧 `browserActivationKey` → 原始变红行 → 从备份 `cp` 恢复 → 复绿）
+
+先 `cp src/host/services/infra/browser/browserSubmitClickProbe.ts <backup>`，将 `browserActivationKey` 恢复为 r1 旧实现（区分大小写且不 `trim`），复跑 `npx vitest run tests/unit/permissions/browserRelaySubmitApproval.test.ts tests/unit/permissions/browserSubmitInspectParity.test.ts --reporter=verbose`：
+
+原始变红行（`RED_EXIT_CODE=1`）：
+```text
+   → host browserActivationKey("enter"): expected null to be 'enter' // Object.is equality
+   → explicit relay deny ("enter"): expected true to be false // Object.is equality
+   → explicit relay deny ("ENTER"): expected true to be false // Object.is equality
+   → explicit relay deny ("shift+Enter"): expected true to be false // Object.is equality
+   → explicit relay deny ("Shift + Enter"): expected true to be false // Object.is equality
+   → explicit relay deny ("Enter "): expected true to be false // Object.is equality
+   → explicit relay deny ("space"): expected true to be false // Object.is equality
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 7 ⎯⎯⎯⎯⎯⎯⎯
+ FAIL  tests/unit/permissions/browserRelaySubmitApproval.test.ts > Relay browser click and Enter/Space approval through ToolExecutor > ⑥ raises card (deny=0, allow=1) in explicit relay and omitted engine for key spelling: enter
+ FAIL  tests/unit/permissions/browserRelaySubmitApproval.test.ts > Relay browser click and Enter/Space approval through ToolExecutor > ⑥ raises card (deny=0, allow=1) in explicit relay and omitted engine for key spelling: ENTER
+ FAIL  tests/unit/permissions/browserRelaySubmitApproval.test.ts > Relay browser click and Enter/Space approval through ToolExecutor > ⑥ raises card (deny=0, allow=1) in explicit relay and omitted engine for key spelling: shift+Enter
+ FAIL  tests/unit/permissions/browserRelaySubmitApproval.test.ts > Relay browser click and Enter/Space approval through ToolExecutor > ⑥ raises card (deny=0, allow=1) in explicit relay and omitted engine for key spelling: Shift + Enter
+ FAIL  tests/unit/permissions/browserRelaySubmitApproval.test.ts > Relay browser click and Enter/Space approval through ToolExecutor > ⑥ raises card (deny=0, allow=1) in explicit relay and omitted engine for key spelling: Enter (trailing space)
+ FAIL  tests/unit/permissions/browserRelaySubmitApproval.test.ts > Relay browser click and Enter/Space approval through ToolExecutor > ⑥ raises card (deny=0, allow=1) in explicit relay and omitted engine for key spelling: space
+ FAIL  tests/unit/permissions/browserSubmitInspectParity.test.ts > Host browserActivationKey and Relay extension keyStroke parity > guarantees every key string the extension turns into plain/Shift Enter or Space is classified identically by browserActivationKey
+ Test Files  2 failed (2)
+      Tests  7 failed | 15 passed (22)
+```
+
+随后通过 `cp <backup> src/host/services/infra/browser/browserSubmitClickProbe.ts` 恢复（未使用 `git checkout --`），确认 `diff -u <backup> src/host/services/infra/browser/browserSubmitClickProbe.ts` 为空（`RESTORE_DIFF_EMPTY=YES`），复跑全绿（`GREEN_EXIT_CODE=0`）：
+```text
+ Test Files  2 passed (2)
+      Tests  22 passed (22)
+```
+
+### G2 端到端真实模型实跑核查（云端沙箱不可用，诚实保留未勾）
+
+本云端沙箱机位未配置 dogfood 模型文件、未安装 Mac mini 队列工具 `neo-realrun.mjs`，且按 `AGENTS.md §8` 不注入任何外部 LLM API key。严守要求不以脚本调用冒充真实模型对话，以下为原始探测命令与报错（家目录前缀按规范以 `~` 替代）：
+```text
+$ cat ~/.ship/grab/realrun-dev-model
+cat: ~/.ship/grab/realrun-dev-model: No such file or directory
+
+$ node ~/work/fleet-console/mini/bin/neo-realrun.mjs --help
+Error: Cannot find module '~/work/fleet-console/mini/bin/neo-realrun.mjs'
+  code: 'MODULE_NOT_FOUND'
+
+$ env | cut -d= -f1 | grep -iE 'API_KEY|OPENAI|ANTHROPIC|GEMINI|DEEPSEEK|ZHIPU|MOONSHOT|QWEN|OPENROUTER|LLM|MODEL' || echo "NO_LLM_ENV_VARS"
+NO_LLM_ENV_VARS
+```
+原验收条件 ⑨（及 `## Acceptance self-check` 中的 `- [ ] ⑨`）保持未勾选状态，需在已配置 `~/.ship/grab/realrun-dev-model` 与 `neo-realrun.mjs` 的本机 dogfood 环境补跑。
+
+### r2 本地验证与 CI 状态（本地与待跑 CI 分列）
+
+- **静态门禁与棘轮（本地已过，未抬高基线）**：
+  - `npm run -s typecheck`: **PASS** (`TYPECHECK=PASS`, 0 errors)
+  - `npx eslint src/host/services/infra/browser/browserSubmitClickProbe.ts tests/unit/permissions/browserRelaySubmitApproval.test.ts tests/unit/permissions/browserSubmitInspectParity.test.ts tests/unit/extension/browserRelayProtocolV2.worker.test.ts`: **PASS** (`ESLINT=PASS`, 0 errors, 0 warnings)
+  - `node scripts/host-chinese-error-ratchet.mjs`: **PASS** (`current=146 baseline=146`, `内联中文 current=0 baseline=0`)
+  - `node scripts/attention-budget-ratchet.mjs`: **PASS** (`本地无守卫静态注入总量 current=86 baseline=86`, `实时语音条件路径 current=103 baseline=103`)
+  - `node scripts/check-copy.mjs`: **PASS** (`pressure-word 0/0`, `ellipsis 0/0`, `jargon 0/4`)
+  - `node scripts/check-design-system.mjs`: **PASS** (`✓ 设计系统门通过`)
+  - `node scripts/tsc-tests-ratchet.mjs`: **PASS** (`current=0 baseline=0 delta=0`)
+  - `node scripts/knip-ratchet.mjs`: **PASS** (`当前 1838 个符号，基线 1956 个符号`)
+  - `bash scripts/check-prompt-version-bump.sh`: **PASS**（无模型可见 prompt 改动，无需新增 `docs/prompt-changes/`）
+  - `bash scripts/check-hardcoded-models.sh`（对 staged `.ts` 文件执行）: **PASS**（`✓ 检查通过，无违规`）
+  - 公开子门全部 **PASS**：`scripts/check-provider-symmetry.sh`（16/16/16）、`scripts/shell-fail-loud-lint.mjs`（0/0）、`scripts/ci/check-no-direct-app-exec.mjs`（白名单外 0）、`scripts/ci/shared-host-boundary.mjs`（0 违规）、`scripts/ci/user-visible-leak.mjs`（0 命中）。
+  - `npm run gates:fast`: **BLOCKED IN CLOUD SANDBOX AT `inputs`**（`✗ gates:fast FAILED: FAIL: private inputs missing. receipt=b7a0fa48-3627-4306-baf8-e62d0ed2563f` — 云端容器未挂载私有兄弟仓）。
+- **单测目录覆盖（本地独立目录逐个运行；`~/work/fleet-console/mini/bin/mq-focus.py` 为本机 Mac mini 专用脚本，云端无此路径）**：
+  - `npx vitest run tests/security`: **20/20 files, 636 passed, 0 failed, 0 skipped** (26.12s)
+  - `npx vitest run tests/unit/extension`: **4/4 files, 73 passed, 0 failed, 0 skipped** (10.63s，含 `browserRelayProtocolV2.worker.test.ts` 29/29)
+  - `npx vitest run tests/unit/permissions --exclude 'tests/unit/permissions/writebackEdit.test.ts' --exclude 'tests/unit/permissions/folderGrant.test.ts' --hookTimeout=30000 --maxWorkers=2`: **94/94 files, 1252 passed, 0 failed, 8 skipped** (323.40s)
+  - `env -u OS_SANDBOX_ENABLED npx vitest run tests/unit/permissions/folderGrant.test.ts`: **1/1 file, 138 passed, 0 failed** (11.80s)
+  - 核心浏览器审批 4 文件：`browserRelaySubmitApproval.test.ts`（20/20）、`browserSubmitInspectParity.test.ts`（2/2：28 DOM 夹具 + 62 按键对照行）、`browserSubmitLiveTarget.test.ts`（7/7）、`browserRelayProtocolV2.worker.test.ts`（29/29）— 合计 **4/4 files, 58 passed, 0 failed**。
+- **GitHub Actions CI**: **PENDING**（待本次 r2 push 后在 PR #5414 触发全量 CI 验收）。
+
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime（r1 实机 Chrome + 真实扩展 ①–④、反向变异 ⑦ 与渲染卡片截图 ⑧ 已验；r2 G1 按键归一化、62 行 Host↔Extension `keyStroke` 契约表、6 组拼写 `ToolExecutor` 单测与反向变异已验；⑨ 真实 dogfood 模型端到端实跑与 `gates:fast` 私有输入门待本机环境补验）
