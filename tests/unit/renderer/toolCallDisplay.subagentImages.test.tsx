@@ -35,3 +35,14 @@ it('shows a persisted automatic report image once across split text nodes', asyn
   const view = render(<BackgroundReportImages nodes={JSON.parse(JSON.stringify(nodes))} />);
   expect(view.getByAltText('Monthly sales').getAttribute('src')).toBe(resolveFileUrl(path));
 });
+
+it('keeps image references on live assistant reports before history is loaded', async () => {
+  const { normalizeAssistantMessagePayload } = await import('../../../src/renderer/hooks/agent/effects/streamEventNormalizers');
+  const image = { path: '/workspace/sales.png', mimeType: 'image/png', alt: 'Monthly sales' };
+  const report = (subagentImages: unknown) => normalizeAssistantMessagePayload({
+    role: 'assistant', content: 'Sales rose.', metadata: { subagentImages },
+  });
+  expect(report([image, image])?.metadata?.subagentImages).toEqual([image]);
+  expect(report([{ ...image, path: 'relative.png' }])?.metadata).toBeUndefined();
+  expect(report([])?.metadata).toBeUndefined();
+});
