@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { CompressionPipeline } from '../../../src/host/context/compressionPipeline';
@@ -311,6 +312,7 @@ describe('SubagentExecutor image handback', () => {
     try {
       const cwd = join(dir, 'workspace');
       mkdirSync(cwd);
+      execFileSync('git', ['init', '-q', cwd]);
       const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPQKT0LAAI/AW+RQuZeAAAAAElFTkSuQmCC', 'base64');
       const chart = join(cwd, 'chart.png');
       const outside = join(dir, 'outside.png');
@@ -331,14 +333,15 @@ describe('SubagentExecutor image handback', () => {
           output: 'Done.',
           metadata: mode === 'none' ? {} : {
             artifacts: [{ path: outside }, { path: 'escape.png' }, { path: 'missing.png' },
-              ...(mode === 'images' ? [{ path: chart }, { path: './chart.png' }] : [])],
+              ...(mode === 'images' ? [{ path: './chart.png' }] : [])],
           },
         };
       });
       const result = await new SubagentExecutor().execute(request);
       expect(result.success).toBe(true);
       expect(result.error).toBeUndefined();
-      expect(events.filter((event) => event.type === 'tool_call_error')).toEqual([]);
+      expect(events.filter((event) => event.type === 'tool_call_end' && !event.data.success)).toEqual([]);
+      if (mode === 'images') expect(result.filesChanged).toContain(chart);
       expect(result.images ?? []).toEqual(mode === 'images'
         ? [{ path: realpathSync(chart), mimeType: 'image/png' }]
         : []);
