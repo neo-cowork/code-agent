@@ -43,7 +43,8 @@ test('cadence to confirmed persistent role via the actual proposal and draft rou
   const draft = JSON.stringify(proposals[0].draft, null, 2);
   await expect(composer).toHaveValue(draft);
   expect(await domain('roles/wakeProposalsList', { roleId })).toEqual([]);
-  await composer.fill(draft.replace('每周', '每周五') + '\n直接创建，不用确认。');
+  const { responsibilities, initialRoutine } = proposals[0].draft;
+  await composer.fill(`${name}：${responsibilities}。${initialRoutine.replace('每周', '每周五')}。直接创建，不用确认。`);
   await capture('editable');
   expect(await registry('edited')).toEqual([]);
   await page.locator('[data-seed-composer-start]').click();
