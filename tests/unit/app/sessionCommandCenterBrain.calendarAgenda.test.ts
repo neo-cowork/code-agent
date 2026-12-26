@@ -150,6 +150,10 @@ describe('calendar agenda fresh-read foreground allowlist and turn rule', () => 
     ['明天下午有空吗？有的话建一个3点的会', 'calendar_create_event'],
     ['明天有哪些会议？都取消', 'calendar_delete_event'],
     ['What meetings do I have on Friday? Move them to 3pm.', 'calendar_update_event'],
+    ['What meetings do I have on Friday? Cancel the first one.', 'calendar_delete_event'],
+    ['明天有哪些会议？把第一个删了', 'calendar_delete_event'],
+    ['明天下午有空吗？有空就约同事开会', 'calendar_create_event'],
+    ['明天下午有空吗有空就约同事开会', 'calendar_create_event'],
   ])('preserves existing write follow-up tools for a mixed read/write request: %s', (prompt, writeTool) => {
     const face = getTextForegroundToolNamesForPrompt(prompt, undefined, undefined, priorByUserIntent);
     expect(face).toContain(writeTool);

@@ -63,7 +63,7 @@ const READ_CONTINUATION = /^(?:(?:ok(?:ay)?|yes|please)[,，! ]+)?(?:go ahead an
 // only ever exposes the read-only `calendar` tool.
 const AGENDA_ARRANGE_ACTION_ZH_RE = /安排(?:一下|下|一个|个|好|份)/u;
 const AGENDA_TIME_ZH_RE = /今天|今日|明天|明日|后天|大后天|昨天|前天|本周|这周|下周|下下周|这星期|下星期|本月|这个月|下个月|星期[一二三四五六日天]|周[一二三四五六日天末]|礼拜[一二三四五六日天]|今早|明早|今晚|明晚|上午|下午|晚上|中午|傍晚|这几天|接下来几天|\d{1,2}\s*月\s*\d{1,2}\s*[日号]?|\d{1,2}\s*[号日]|\d+\s*天后/u;
-const AGENDA_QUERY_ZH_RE = /(?:有什么|有哪些|有没有|有啥|有几个?|有几场|排了什么|排了哪些|都有些什么|都有什么|都有哪些)[^，。,.;；\n]{0,6}(?:安排|事|事情|会|会议|活动|约会|预约|计划|行程)|(?:看(?:一下|看|下)|查(?:一下|查|下))[^，。,.;；\n]{0,10}(?:的)?(?:安排|行程|会议)|(?:的)?(?:安排|行程|会议)(?:是什么|有哪些|有什么|怎么排|多不多|满不满|吗|[？?])|忙不忙|很忙吗|忙吗|有空吗|有空没有|有没有空|有时间吗|有没有时间|空不空|空闲吗/u;
+const AGENDA_QUERY_ZH_RE = /(?:有什么|有哪些|有没有|有啥|有几个?|有几场|排了什么|排了哪些|都有些什么|都有什么|都有哪些)[^，。,.;；\n]{0,6}(?:安排|事|事情|会|会议|活动|约会|预约|计划|行程)|(?:看(?:一下|看|下)|查(?:一下|查|下))[^，。,.;；\n]{0,10}(?:的)?(?:安排|行程|会议)|(?:的)?(?:安排|行程|会议)(?:是什么|有哪些|有什么|怎么排|多不多|满不满|吗|$)|有(?:会|会议|约会|预约)吗|忙不忙|很忙吗|忙吗|有空吗|有空没有|有没有空|有时间吗|有没有时间|空不空|空闲吗/u;
 
 const AGENDA_TIME_EN_RE = /\b(?:today|tomorrow|tonight|yesterday|the\s+day\s+after\s+tomorrow|in\s+(?:\d+|one|two|three|four|five|six|seven)\s+days?|this\s+(?:morning|afternoon|evening|week|weekend|month)|next\s+(?:week|weekend|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2})\b/i;
 const AGENDA_QUERY_EN_RE = /\b(?:what(?:'s|\s+is|\s+are)?\s+(?:planned|scheduled|on\s+(?:my\s+)?(?:agenda|schedule|plate))|what\s+do\s+i\s+have(?:\s+(?:planned|scheduled|going\s+on|coming\s+up|on))?|what\s+(?:meetings?|events?|plans?|appointments?)\s+do\s+i\s+have|do\s+i\s+have\s+(?:any(?:thing)?|a\s+meeting|meetings?|events?|plans?|appointments?)|any\s+(?:meetings?|events?|plans?|appointments?)|am\s+i\s+(?:free|busy|available|booked)|are\s+(?:we|there)\s+any\s+meetings?|how\s+busy\s+am\s+i|is\s+my\s+(?:day|week|morning|afternoon|evening|schedule)\s+(?:free|busy|open|full|clear))\b/i;
@@ -73,14 +73,27 @@ const CALENDAR_WRITE_INTENT_RE = /(?:新建|创建|添加|加一个|加个|建�
 // Do not intercept these requests: existing explicit intent/follow-up carry owns them.
 const CALENDAR_WRITE_FOLLOWUP_RE = /(?:新建|创建|添加|建|加|约|排)(?:一)?个|(?:都|全部|统统)(?:取消|删除|删掉)|(?:改到|改成|移到|推迟到|提前到)|\b(?:create|add|schedule|book|set\s+up|update|edit|change|move|reschedule|delete|remove|cancel)\s+(?:it|them|these|those|all)\b/i;
 const CALENDAR_TOOL_NAME_SET = new Set(CONNECTOR_TOOL_NAMES.calendar ?? ['calendar']);
+const AGENDA_EN_TIME_SUFFIX_RE = new RegExp(`^(?:(?:on|for|during)\\s+)?${AGENDA_TIME_EN_RE.source}(?:\\s+(?:morning|afternoon|evening))?$`, 'i');
+
+function standaloneCalendarRequest(text: string): string {
+  const request = text.trim().replace(/[.!?。！？]+$/u, '').trimEnd();
+  // A question inside a compound request is not a read-only turn. Leave the
+  // full request to existing intent/carry instead of enumerating write verbs.
+  return /[.!?。！？;；\n]/u.test(request) ? '' : request;
+}
 
 function isCalendarAgendaQuestion(text: string): boolean {
-  const trimmed = text.trim();
-  if (!trimmed || OTHER_TARGET_RE.test(trimmed) || isScheduleTaskChatIntent(trimmed) || hasCalendarWriteIntent(trimmed)) return false;
-  if (!AGENDA_ARRANGE_ACTION_ZH_RE.test(trimmed) && AGENDA_TIME_ZH_RE.test(trimmed) && AGENDA_QUERY_ZH_RE.test(trimmed)) {
-    return true;
+  const question = standaloneCalendarRequest(text);
+  if (!question || OTHER_TARGET_RE.test(question) || isScheduleTaskChatIntent(question) || hasCalendarWriteIntent(question)) return false;
+
+  const zh = AGENDA_QUERY_ZH_RE.exec(question);
+  if (zh && !AGENDA_ARRANGE_ACTION_ZH_RE.test(question) && AGENDA_TIME_ZH_RE.test(question)) {
+    return zh.index + zh[0].length === question.length;
   }
-  return AGENDA_TIME_EN_RE.test(trimmed) && AGENDA_QUERY_EN_RE.test(trimmed);
+  const en = AGENDA_QUERY_EN_RE.exec(question);
+  if (!en || !AGENDA_TIME_EN_RE.test(question)) return false;
+  const rest = question.slice(en.index + en[0].length).trim();
+  return !rest || AGENDA_EN_TIME_SUFFIX_RE.test(rest);
 }
 
 function isConnectorFollowup(text: string): boolean {
@@ -99,7 +112,8 @@ function hasCalendarWriteIntent(userText: string): boolean {
 }
 
 function hasExplicitCalendarReadIntent(userText: string): boolean {
-  return explicitConnectorIntent(userText).includes('calendar') && !hasCalendarWriteIntent(userText);
+  const request = standaloneCalendarRequest(userText);
+  return !!request && explicitConnectorIntent(request).includes('calendar') && !hasCalendarWriteIntent(request);
 }
 
 function hasPriorCalendarUse(priorMessages: NativeConnectorIntentInput['priorMessages']): boolean {
