@@ -2,7 +2,7 @@
 import React from 'react';
 import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { SurfaceConversationSnapshotV1 } from '../../../src/shared/contract/surfaceExecution';
+import { SURFACE_USER_BROWSER_AGENT_ID, type SurfaceConversationSnapshotV1 } from '../../../src/shared/contract/surfaceExecution';
 import { BrowserAgentWindow } from '../../../src/renderer/components/workbench/BrowserAgentWindow';
 import { WorkbenchTabs } from '../../../src/renderer/components/WorkbenchTabs';
 import ipcService from '../../../src/renderer/services/ipcService';
@@ -73,6 +73,7 @@ function seedSnapshot(state: 'running' | 'completed', withTarget: boolean) {
     }],
   };
   useSurfaceExecutionStore.getState().setNativeSnapshot('ended', snapshot);
+  return snapshot;
 }
 
 function expectBrowserTab(label: string, title: string, favicon?: string) {
@@ -94,6 +95,66 @@ afterEach(() => {
 });
 
 describe('workbench browser tab scene', () => {
+  it.each(['clearConversation', 'reset'] as const)('keeps restart history across view remounts until %s', async (clear) => {
+    useAppStore.setState({
+      language: 'en', workbenchTabs: ['browser'], activeWorkbenchTab: 'browser', workbenchCollapsed: false,
+    });
+    const activeTab = { id: 'blank', url: 'about:blank', title: '' };
+    vi.spyOn(ipcService, 'invokeDomain').mockImplementation(async <T,>(_domain: string, action: string) => (
+      action === 'getManagedBrowserSession' ? { running: true, sessionId: 'browser', tabCount: 1, activeTab } : undefined
+    ) as T);
+    useComposerStore.setState({ browserSessionMode: 'managed' });
+    useSessionStore.setState({ currentSessionId: 'ended' });
+    const history = seedSnapshot('running', true);
+    const [persisted] = history.sessions;
+    const blank = {
+      ...persisted, source: 'live' as const, writable: true, updatedAt: 3,
+      session: {
+        ...persisted.session, sessionId: 'blank', runId: 'user', agentId: SURFACE_USER_BROWSER_AGENT_ID,
+        activeTarget: undefined,
+      },
+    };
+    const store = useSurfaceExecutionStore.getState();
+    const showBlank = (conversationId: string) => store.setNativeSnapshot(conversationId, {
+      ...history, conversationId, updatedAt: 4, sessions: [{ ...blank, session: { ...blank.session, conversationId } }],
+    });
+    const expectHistory = () => {
+      expectBrowserTab('Vercel deployment', 'https://vercel.com');
+      expect.soft(screen.getByTestId<HTMLInputElement>('browser-agent-window-address-input').value).toBe('vercel.com');
+      expect.soft(screen.queryByTestId('browser-agent-window-terminal-summary')).not.toBeNull();
+    };
+    const { rerender } = render(<WorkbenchTabs><BrowserAgentWindow /></WorkbenchTabs>);
+    await screen.findByTestId('browser-agent-window-terminal-summary');
+    act(() => {
+      store.setNativeSnapshot('ended', { ...history, updatedAt: 3, sessions: [persisted, blank] });
+    });
+    act(() => { showBlank('ended'); });
+    expectHistory();
+    rerender(<WorkbenchTabs>{null}</WorkbenchTabs>);
+    expect(screen.queryByTestId('browser-agent-window-address-input')).toBeNull();
+    rerender(<WorkbenchTabs><BrowserAgentWindow /></WorkbenchTabs>);
+    expectHistory();
+
+    act(() => {
+      showBlank('other');
+      useSessionStore.setState({ currentSessionId: 'other' });
+    });
+    expect(screen.queryByTestId('browser-agent-window-terminal-summary')).toBeNull();
+    expect(screen.getByTestId('workbench-tab-browser').title).not.toContain('vercel.com');
+    act(() => {
+      store.clearConversation('other');
+      useSessionStore.setState({ currentSessionId: 'ended' });
+    });
+    expectHistory();
+    act(() => {
+      if (clear === 'reset') store.reset();
+      else store.clearConversation('ended');
+    });
+    act(() => { showBlank('ended'); });
+    expect(screen.queryByTestId('browser-agent-window-terminal-summary')).toBeNull();
+    expect(screen.getByTestId('workbench-tab-browser').title).not.toContain('vercel.com');
+  });
+
   it.each([
     ['en', 'Browser', 'The browser Neo drives'],
     ['zh', '浏览器', 'Neo 操作的浏览器'],

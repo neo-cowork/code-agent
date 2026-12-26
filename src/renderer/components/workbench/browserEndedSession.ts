@@ -41,7 +41,6 @@ function selectBrowserEndedSession(
 }
 
 export function useBrowserEndedSession(conversationId: string | null, browser: BrowserWorkbenchState) {
-  const previous = useRef<RendererSurfaceSessionProjectionV1 | null>(null);
   const scene = useSurfaceExecutionStore((state) => selectBrowserEndedSession(
     state.sessionsByScope,
     conversationId,
@@ -49,9 +48,13 @@ export function useBrowserEndedSession(conversationId: string | null, browser: B
     browser.ownedByCurrentSession && !browser.managedTabIsOther
       ? browser.managedSession.activeTab?.url
       : undefined,
-    previous.current,
+    conversationId ? state.endedBrowserByConversation[conversationId] ?? null : null,
   ));
-  if (scene) previous.current = scene;
+  // The tab strip stays mounted when the browser view closes. Remember the
+  // displayed scene once for both consumers, outside the render phase.
+  useEffect(() => {
+    if (scene) useSurfaceExecutionStore.getState().rememberEndedBrowser(scene);
+  }, [scene]);
   return scene;
 }
 
