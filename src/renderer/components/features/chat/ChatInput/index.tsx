@@ -1183,7 +1183,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     value,
     attachments,
     hasPendingCommand: Boolean(pendingCommand),
-    editingQueuedInputId,
+    editingQueuedInputId, sessionId: currentSessionId,
     replayRef: pendingUploadReplayRef,
   });
 
