@@ -1,8 +1,10 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LIBRARY_ITEM_KINDS, type LibraryItem } from '../../../src/shared/contract/library';
+import { IPC_DOMAINS } from '../../../src/shared/ipc';
+import { STANDING_REFRESH_FAILURE } from '../../../src/shared/artifactStandingRefresh';
 import type { BrandContract, BrandMeta } from '../../../src/shared/contract/brandContract';
 
 const listLibraryItems = vi.fn<() => Promise<LibraryItem[]>>();
@@ -178,6 +180,128 @@ describe('LibraryPanel', () => {
     expect(screen.getByText('客户版')).toBeTruthy();
     expect(screen.getAllByText('查看')).toHaveLength(3);
     expect(screen.getByText('分享发布版')).toBeTruthy();
+  });
+
+  describe.each([
+    {
+      language: 'zh' as const,
+      frequency: '自动更新 · 每天',
+      lastUpdated: /^上次更新 · /,
+      failureLabel: '更新失败 · 已保留上一版',
+      detailsLabel: '自动更新详情',
+      editLabel: '编辑更新指令',
+      instructionLabel: '更新指令',
+      saveLabel: '保存',
+      disableLabel: '关闭自动更新',
+    },
+    {
+      language: 'en' as const,
+      frequency: 'Auto-update · Daily',
+      lastUpdated: /^Last updated · /,
+      failureLabel: 'Update failed · previous version kept',
+      detailsLabel: 'Auto-update details',
+      editLabel: 'Edit update instruction',
+      instructionLabel: 'Refresh instruction',
+      saveLabel: 'Save',
+      disableLabel: 'Disable auto-update',
+    },
+  ])('standing refresh ($language)', ({
+    language, frequency, lastUpdated, failureLabel, detailsLabel, editLabel, instructionLabel, saveLabel, disableLabel,
+  }) => {
+    const active = makeItem({ id: 'active', title: 'Active.html', pathOrUri: '/data/active.html', kind: 'artifact' });
+    const failed = makeItem({ id: 'failed', title: 'Failed.html', pathOrUri: '/data/failed.html', kind: 'artifact' });
+    const ordinary = makeItem({ id: 'ordinary', title: 'Ordinary.html', pathOrUri: '/data/ordinary.html', kind: 'artifact' });
+    const timestamp = Date.UTC(2026, 1, 3, 12, 30);
+    let previousLanguage: 'zh' | 'en';
+    let enabled: boolean;
+    let instruction: string;
+
+    beforeEach(() => {
+      previousLanguage = useAppStore.getState().language;
+      useAppStore.setState({ language });
+      enabled = true;
+      instruction = 'Summarize the latest metrics';
+      listLibraryItems.mockResolvedValue([active, failed, ordinary]);
+      invokeDomain.mockImplementation((_domain, _action, payload) => Promise.resolve({
+        publishState: { kind: 'draft' },
+        publishedVersions: [],
+        ...(payload.filePath === ordinary.pathOrUri ? {} : {
+          standingRefresh: {
+            jobId: payload.filePath,
+            enabled: payload.filePath === failed.pathOrUri ? enabled : true,
+            cadence: 'daily',
+            instruction,
+            lastRunAt: timestamp,
+            ...(payload.filePath === failed.pathOrUri ? {
+              lastRefreshFailed: { at: timestamp, reason: STANDING_REFRESH_FAILURE.fileMissing },
+            } : {}),
+          },
+        }),
+      }));
+    });
+
+    afterEach(() => {
+      useAppStore.setState({ language: previousLanguage });
+      vi.unstubAllGlobals();
+      vi.restoreAllMocks();
+    });
+
+    it('shows frequency and the refresh timestamp in the list and expanded details', async () => {
+      render(<LibraryPanel />);
+      const row = (await screen.findByText(active.title)).closest('tr')!;
+      expect(within(row).getByText(frequency)).toBeTruthy();
+      expect(within(row).getByText(lastUpdated).getAttribute('datetime')).toBe(new Date(timestamp).toISOString());
+      fireEvent.click(within(row).getByRole('button', { name: detailsLabel }));
+      const detail = within(screen.getByTestId('library-versions-active'));
+      expect(detail.getByText(frequency)).toBeTruthy();
+      expect(detail.getByText(lastUpdated).getAttribute('datetime')).toBe(new Date(timestamp).toISOString());
+    });
+
+    it('surfaces rollback, opens the restored path, and edits or disables the refresh job', async () => {
+      const openPreview = vi.spyOn(useAppStore.getState(), 'openPreview').mockImplementation(() => {});
+      const cronInvoke = vi.fn((_domain, action, payload) => {
+        if (action === 'saveArtifactRefresh') instruction = payload.instruction;
+        if (action === 'updateJob') enabled = payload.updates.enabled;
+        return Promise.resolve({ success: true, data: {} });
+      });
+      vi.stubGlobal('domainAPI', { invoke: cronInvoke });
+      render(<LibraryPanel />);
+      const row = (await screen.findByText(failed.title)).closest('tr')!;
+      expect(within(row).getByText(failureLabel)).toBeTruthy();
+      fireEvent.click(within(row).getByRole('button', { name: failed.title }));
+      expect(openPreview).toHaveBeenCalledWith(failed.pathOrUri);
+      fireEvent.click(within(row).getByRole('button', { name: detailsLabel }));
+      const detail = within(screen.getByTestId('library-versions-failed'));
+      expect(detail.getByText(failureLabel)).toBeTruthy();
+      fireEvent.click(detail.getByRole('button', { name: editLabel }));
+      const input = detail.getByRole('textbox', { name: instructionLabel });
+      expect(input).toHaveProperty('value', instruction);
+      fireEvent.change(input, { target: { value: '  Include month-over-month totals  ' } });
+      fireEvent.click(detail.getByRole('button', { name: saveLabel }));
+      expect(cronInvoke).toHaveBeenCalledWith(IPC_DOMAINS.CRON, 'saveArtifactRefresh', {
+        filePath: failed.pathOrUri, jobId: failed.pathOrUri, instruction: 'Include month-over-month totals', language,
+      });
+      fireEvent.click(await screen.findByRole('button', { name: disableLabel }));
+      expect(cronInvoke).toHaveBeenCalledWith(IPC_DOMAINS.CRON, 'updateJob', {
+        jobId: failed.pathOrUri, updates: { enabled: false },
+      });
+      await screen.findByText(failed.title);
+      expect(screen.queryByText(failureLabel)).toBeNull();
+      expect(screen.queryByRole('button', { name: disableLabel })).toBeNull();
+    });
+
+    it('leaves ordinary artifacts with their existing preview, edit and delete actions', async () => {
+      const openPreview = vi.spyOn(useAppStore.getState(), 'openPreview').mockImplementation(() => {});
+      render(<LibraryPanel />);
+      const row = within((await screen.findByText(ordinary.title)).closest('tr')!);
+      expect(row.queryByText(frequency)).toBeNull();
+      expect(row.queryByText(failureLabel)).toBeNull();
+      expect(row.getAllByRole('button')).toHaveLength(4);
+      expect(row.getByTestId('library-edit-ordinary')).toBeTruthy();
+      expect(row.getByTestId('library-delete-ordinary')).toBeTruthy();
+      fireEvent.click(row.getByTestId('library-preview-ordinary'));
+      expect(openPreview).toHaveBeenCalledWith(ordinary.pathOrUri);
+    });
   });
 
   it('按会话标题分组，找不到会话标题时归入未分组而不暴露会话 id', async () => {

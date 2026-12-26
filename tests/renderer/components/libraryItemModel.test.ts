@@ -8,6 +8,7 @@ import {
   filterPinCandidates,
   groupPinCandidates,
   matchesLibraryItemSearch,
+  projectLibraryItemPublishModel,
   pruneLibrarySelection,
 } from '../../../src/renderer/components/features/knowledge/libraryItemModel';
 
@@ -23,6 +24,21 @@ function makeItem(partial: Partial<LibraryItem> & { id: string }): LibraryItem {
     ...partial,
   };
 }
+
+describe('projectLibraryItemPublishModel', () => {
+  const draft = { publishState: { kind: 'draft' as const }, publishedVersions: [] };
+  const refresh = { jobId: 'refresh-1', enabled: true, cadence: 'daily', instruction: 'Update totals', lastRunAt: 100 };
+
+  it('preserves the active standing refresh payload', () => {
+    expect(projectLibraryItemPublishModel({ ...draft, standingRefresh: refresh }))
+      .toEqual({ ...draft, standingRefresh: refresh });
+  });
+
+  it('preserves the ordinary draft model when refresh is absent or disabled', () => {
+    expect(projectLibraryItemPublishModel()).toEqual(draft);
+    expect(projectLibraryItemPublishModel({ ...draft, standingRefresh: { ...refresh, enabled: false } })).toEqual(draft);
+  });
+});
 
 describe('matchesLibraryItemSearch', () => {
   const item = makeItem({ id: 'a', title: '季度复盘', summary: 'Q2 review', tags: ['草稿'], pathOrUri: '/x/review.md' });
