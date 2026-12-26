@@ -118,7 +118,9 @@ function nativeStubs(scenario: Scenario, onGrant: () => void) {
     AXIsProcessTrusted: vi.fn(async () => shell.accessibility),
     CGPreflightScreenCaptureAccess: vi.fn(async () => shell.screenCapture),
     IOHIDCheckAccess: vi.fn(async () => 1 as const),
-    AEDeterminePermissionToAutomateTarget: vi.fn(async (_bundle: string, _ask: false) => granted.automation ? 0 as const : -1744 as const),
+    // The full contract of the passive bridge, so that a test can also answer a refusal (-1743) through this stub.
+    AEDeterminePermissionToAutomateTarget: vi.fn(async (_bundle: string, _ask: false): Promise<0 | -1743 | -1744 | -600> =>
+      granted.automation ? 0 : -1744),
     EKAuthorizationStatusForEvents: vi.fn(async () => granted.calendars ? 3 as const : 0 as const),
   } satisfies PassiveBridge;
   const grantBridge = {
