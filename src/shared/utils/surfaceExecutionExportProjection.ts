@@ -682,10 +682,10 @@ function projectSurfaceExecutionLedgerForExport(
         ...lastEvent.availableControls,
         ...projection.availableControls,
       ]));
-      lastEvent.artifactRefs = Array.from(new Set([
-        ...lastEvent.artifactRefs,
-        ...outputRefs,
-      ]));
+    }
+    const outputEvent = events[projection.events.findLastIndex((event) => !isComputerInputLockEvent(event))];
+    if (outputEvent) {
+      outputEvent.artifactRefs = Array.from(new Set([...outputEvent.artifactRefs, ...outputRefs]));
     }
     return {
       sessionId: projection.session.sessionId,

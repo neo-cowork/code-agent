@@ -436,7 +436,7 @@ function captureTarget(
   const observation = recordValue(metadata.surfaceObservationV1);
   const successor = recordValue(actionResult?.successorState);
   const events = eventsFromMetadata(metadata);
-  const candidates = [successor?.target, observation?.target, session?.activeTarget, events.at(-1)?.target];
+  const candidates = [successor?.target, observation?.target, session?.activeTarget, events.findLast((event) => !isComputerInputLockEvent(event))?.target];
   return candidates.find((candidate): candidate is SurfaceTargetRefV1 => (
     isSurfaceTargetRefV1(candidate) && candidate.kind === surface
   ));
