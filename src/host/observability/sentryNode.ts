@@ -61,7 +61,17 @@ export function initSentryNode(): void {
     },
     beforeSend(event) {
       if (!enabled) return null;
+      // The Node SDK defaults to the machine hostname, which can contain the owner’s name.
+      delete event.server_name;
       scrubEvent(event as unknown as ScrubbableEvent, { homeDir });
+      // Omission still allows server-side GeoIP enrichment from the transport.
+      event.user = { ...event.user, ip_address: '0.0.0.0' };
+      // Packaged Dev uses production Node optimizations. Tag only the explicit verification event.
+      if (event.tags?.neo_acceptance && event.tags.neo_acceptance === process.env.NEO_DEV_TELEMETRY_RUN
+          && /^com\.linchen\.code-agent\.dev[2-9]?$/.test(process.env.CODE_AGENT_BUNDLE_ID ?? '')
+          && process.env.CODE_AGENT_TAURI_BOOT_TOKEN) {
+        event.environment = 'dev';
+      }
       return event;
     },
   });
@@ -101,9 +111,9 @@ function mergeTags(tags?: Record<string, string>): Record<string, string> | unde
 }
 
 /** 上报一个异常。未初始化 / 已 opt-out 时是 no-op。 */
-export function captureException(error: unknown, context?: CaptureContext): void {
+export function captureException(error: unknown, context?: CaptureContext): string | undefined {
   if (!initialized || !enabled) return;
-  Sentry.captureException(error, { tags: mergeTags(context?.tags), extra: context?.extra });
+  return Sentry.captureException(error, { tags: mergeTags(context?.tags), extra: context?.extra });
 }
 
 /** 上报一条消息（用于"上次会话异常退出"这类无 Error 对象的事件）。未初始化 / opt-out 时 no-op。 */

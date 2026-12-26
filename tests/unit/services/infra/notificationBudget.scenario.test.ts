@@ -10,6 +10,9 @@ vi.mock('../../../../src/host/platform', () => ({
   AppWindow: { getFocusedWindow: () => null },
   broadcastToRenderer,
 }));
+vi.mock('../../../../src/host/cron/cronEventDecisionLedger', () => ({
+  hasRecordedCronAction: () => false,
+}));
 vi.mock('../../../../src/host/services/serviceRegistry', () => ({
   getServiceRegistry: () => ({ register: vi.fn() }),
 }));
@@ -54,6 +57,28 @@ describe('notification budget one-hour replay', () => {
     notificationService.clearRecentNotifications();
     delete process.env.CODE_AGENT_NOTIFICATION_DRY_RUN;
     vi.useRealTimers();
+  });
+
+  it('routes a local shell failure by job during the quiet window without echoing stderr', () => {
+    const shell: CronJobDefinition = {
+      ...definition, id: 'local-check', name: '核对库存', action: { type: 'shell', command: 'wc -l input.txt' },
+    };
+    const gate = new CronFailureNoticeGate();
+    const failed = {
+      ...execution('failed'), jobId: shell.id, sessionId: undefined,
+      error: 'Command failed: wc -l /private/fixture/inventory.txt: No such file or directory',
+    };
+    notifyCronAgentExecution(definition, execution('completed', {}), gate);
+    notifyCronAgentExecution(shell, { ...failed, status: 'completed' }, gate);
+    notifyCronAgentExecution(shell, { ...failed, status: 'cancelled' }, gate);
+    expect(notificationService.getRecentNotifications()).toHaveLength(1);
+    notifyCronAgentExecution(shell, failed, gate);
+    notifyCronAgentExecution(shell, failed, gate);
+    const entries = notificationService.getRecentNotifications();
+    expect(entries).toHaveLength(2);
+    expect(entries[1]).toMatchObject({ type: 'task_failed', jobId: shell.id });
+    expect(entries[1]?.title).toContain(shell.name);
+    expect(JSON.stringify(entries[1])).not.toContain('inventory.txt');
   });
 
   it('folds 20 ordinary completions while urgent and failed results arrive immediately', () => {
@@ -214,6 +239,62 @@ describe('notification budget one-hour replay', () => {
     const digest = notificationService.getRecentNotifications().at(-1);
     expect(digest?.body.length).toBeLessThanOrEqual(320);
     expect(digest?.body.endsWith('…')).toBe(true);
+  });
+
+  it('marks held scheduled results immediately and gives each task one native digest row', () => {
+    delete process.env.CODE_AGENT_NOTIFICATION_DRY_RUN;
+    broadcastToRenderer.mockClear();
+    const gate = new CronFailureNoticeGate();
+    const names = ['一月捐书分类草案', '下月西馆布展交接', '西馆展品档案写入后的交接', '整理开馆交接资料'];
+    for (const [index, name] of ['首条', ...names].entries()) {
+      notifyCronAgentExecution(
+        { ...definition, id: 'job-' + index, name },
+        { ...execution('completed', { text: 'done' }), id: 'run-' + index, sessionId: 'session-' + index },
+        gate,
+      );
+    }
+    expect(notificationService.getRecentNotifications()).toHaveLength(1);
+    const events = () => broadcastToRenderer.mock.calls.map(([, event]) => event);
+    const held = names.map((_, i) => 'session-' + (i + 1));
+    expect(events().slice(1)).toEqual(held.map(sessionId => expect.objectContaining({
+      sessionId, markSessionUnread: true, attentionOnly: true,
+    })));
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
+    expect(events().filter(e => e.attentionOnly)).toHaveLength(4);
+    expect(events().filter(e => !e.attentionOnly)).toHaveLength(2);
+    expect(events().at(-1)).toMatchObject({
+      title: '另有 4 条通知', body: names.join('\n'), sessionIds: held,
+    });
+  });
+
+  it('does not mark an immediate job, a sessionless result or the window-end banner unread', () => {
+    delete process.env.CODE_AGENT_NOTIFICATION_DRY_RUN;
+    broadcastToRenderer.mockClear();
+    for (const sessionId of ['first', 'held']) {
+      notificationService.notifyTaskComplete({
+        sessionId, sessionTitle: '[定时] 周报', jobId: sessionId, toolsUsed: [],
+      }, { force: true });
+    }
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
+    const events = () => broadcastToRenderer.mock.calls.map(([, event]) => event);
+    expect(events().filter(e => e.markSessionUnread).map(e => e.sessionId)).toEqual(['held']);
+    expect(events().at(-1)).toMatchObject({ sessionId: 'held', jobId: 'held', title: '任务完成 - [定时] 周报' });
+    notificationService.notifyPlugin({ title: 'Next', body: 'new window' });
+    notificationService.notifyTaskComplete({
+      sessionId: '', sessionTitle: '[定时] 云端任务', jobId: 'remote', toolsUsed: [],
+    }, { force: true });
+    expect(events().filter(e => e.markSessionUnread)).toHaveLength(1);
+  });
+
+  it('keeps the incomplete status when one scheduled job did not finish', () => {
+    for (const name of ['首条', '月报', '日报', '周报']) {
+      notificationService.notifyTaskComplete({
+        sessionId: 'session-' + name, sessionTitle: '[定时] ' + name, jobId: name,
+        incomplete: name === '日报', toolsUsed: [],
+      }, { force: true });
+    }
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
+    expect(notificationService.getRecentNotifications().at(-1)?.body).toContain('任务未完成 - [定时] 日报');
   });
 
   it('marks held resume and voice sessions unread before folding their notifications', () => {

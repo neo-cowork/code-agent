@@ -51,6 +51,8 @@ mod quit_flow_tests;
 mod quit_dialog_i18n;
 mod resident_host;
 mod resident_host_windows;
+#[cfg(target_os = "windows")]
+mod windows_checkpoint;
 mod stale_port;
 mod traffic_lights;
 mod webserver_exit;
@@ -2437,6 +2439,8 @@ fn cleanup_server<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         .state::<Arc<quit_guard::QuitCoordinator>>()
         .stop_intent_landed();
     if let Some(cleanup) = app.state::<AppState>().cleanup(stop_intent_landed) {
+        #[cfg(target_os = "windows")]
+        windows_checkpoint::after_exit(&cleanup);
         write_process_cleanup_event(app, cleanup);
     }
 }
