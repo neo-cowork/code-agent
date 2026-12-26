@@ -246,7 +246,31 @@ Test Files  1 passed (1)
      Tests  1 passed (1)
 ```
 
-The two failed long-chat cases passed when run alone on unchanged `origin/main` with the same system Chromium. Both also passed in the focused feature-branch retry. The components directory run was launched separately. A first system Chromium retry for eight browser-dependent component files recorded four hook timeouts and three test timeouts; one file passed. The timed-out files were then rerun with one worker and identical timeout limits. The security failure and missing private inputs already block a PR under the mandatory gate.
+The two failed long-chat cases passed when run alone on unchanged `origin/main` with the same system Chromium. Both also passed in the focused feature-branch retry. The components directory run finished with eight browser files blocked by the missing Playwright executable and two assertions run against earlier source while the branch was being edited. A first system Chromium retry for eight browser-dependent component files recorded four hook timeouts and three test timeouts; one file passed. The timed-out files were then rerun with one worker and identical timeout limits. The security failure and missing private inputs already block a PR under the mandatory gate.
+
+```text
+$ npx vitest run tests/renderer/components --reporter=dot
+Test Files  10 failed | 1176 passed (1186)
+     Tests  3 failed | 13878 passed | 21 skipped (13902)
+Error: browserType.launch: Executable doesn't exist at ~/.cache/ms-playwright/chromium_headless_shell-1223/chrome-headless-shell-linux64/chrome-headless-shell
+
+newSessionWelcomeExpertRole.test.tsx
+AssertionError: expected "vi.fn()" to be called with arguments: [ 'Accepted owner prompt' ]
+Number of calls: 0
+
+privacySettings.boundaryCopy.test.tsx
+AssertionError: expected '<div class="space-y-6"><header><h3 cl…' to contain 'MCP 服务的登录授权'
+```
+
+Both feature assertions passed on the final tree along with the composer chip assertions.
+
+```text
+$ npx vitest run tests/renderer/components/{newSessionWelcomeExpertRole.test.tsx,privacySettings.boundaryCopy.test.tsx,agentChip.test.tsx}
+Test Files  3 passed (3)
+     Tests  35 passed (35)
+```
+
+
 
 ```text
 $ PLAYWRIGHT_BROWSERS_PATH=<workspace Chromium launcher> npx vitest run <eight browser component files>
