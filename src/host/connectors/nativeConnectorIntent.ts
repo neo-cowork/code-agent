@@ -62,7 +62,7 @@ const READ_CONTINUATION = /^(?:(?:ok(?:ay)?|yes|please)[,，! ]+)?(?:go ahead an
 // for a day/period. Only active after this chat has already used the calendar, and
 // only ever exposes the read-only `calendar` tool.
 const AGENDA_ARRANGE_ACTION_ZH_RE = /安排(?:一下|下|一个|个|好|份)/u;
-const AGENDA_TIME_ZH_RE = /今天|今日|明天|明日|后天|大后天|昨天|前天|本周|这周|下周|下下周|这星期|下星期|本月|这个月|下个月|(?:这个?|本|上个?|下{1,2}个?)?(?:星期[一二三四五六日天]|周[一二三四五六日天末]|礼拜[一二三四五六日天])|今早|明早|今晚|明晚|上午|下午|晚上|中午|傍晚|这几天|接下来几天|\d{1,2}\s*月\s*\d{1,2}\s*[日号]?|\d{1,2}\s*[号日]|\d+\s*天后/u;
+const AGENDA_TIME_ZH_RE = /今天|今日|明天|明日|后天|大后天|昨天|前天|(?:这个?|本|上个?|下{1,2}个?)?(?:星期[一二三四五六日天]|周[一二三四五六日天末]|礼拜[一二三四五六日天])|本周|这周|下周|下下周|这星期|下星期|本月|这个月|下个月|今早|明早|今晚|明晚|上午|下午|晚上|中午|傍晚|这几天|接下来几天|\d{1,2}\s*月\s*\d{1,2}\s*[日号]?|\d{1,2}\s*[号日]|\d{1,3}\s*天后/u;
 const AGENDA_QUERY_ZH_RE = /(?:有什么|有哪些|有没有|有啥|有几个?|有几场|排了什么|排了哪些|都有些什么|都有什么|都有哪些)[^，。,.;；\n]{0,6}(?:安排|事|事情|会|会议|活动|约会|预约|计划|行程)|(?:看(?:一下|看|下)|查(?:一下|查|下))[^，。,.;；\n]{0,10}(?:的)?(?:安排|行程|会议)|(?:的)?(?:安排|行程|会议)(?:是什么|有哪些|有什么|怎么排|多不多|满不满|吗)|有(?:会|会议|约会|预约)吗|忙不忙|很忙吗|忙吗|有空吗|有空没有|有没有空|有时间吗|有没有时间|空不空|空闲吗/u;
 
 // A whole utterance that is only a dated agenda noun phrase ("那大后天的安排呢"). Both ends are
@@ -73,9 +73,20 @@ const AGENDA_NOUN_PHRASE_ZH_RE = new RegExp(
   'u',
 );
 const AGENDA_QUERY_PARTICLE_ZH_RE = /^[呢呀啊吗]?$/u;
+// Words that may precede a query without adding a second request: greetings, asking phrases,
+// pronouns, dates and clock times. Anything else ("把明天的会取消，…") makes it a compound turn.
+const AGENDA_LEAD_IN_ZH_RE = new RegExp(
+  `[\\s,，、]|${AGENDA_TIME_ZH_RE.source}|\\d{1,2}\\s*[点时:：]\\s*(?:\\d{1,2}\\s*分?|半|一刻)?|[一二三四五六七八九十两]{1,3}点半?|你好|您好|谢谢|好的|好|行|嗯|哦|那么|那|对了|另外|顺便|还有|所以|然后|请问|请|麻烦|帮我|帮忙|给我|告诉我|想知道|想问|问一下|问下|看一下|看下|看看|查一下|查下|查查|看|查|确认一下|确认|我们|我|你|的|再|重新|还|都|到底|现在|是不是|会不会|整天|全天|之间|左右|之前|之后|以后|前|后|到|至|和|呢|呀|啊`,
+  'gu',
+);
 
 const AGENDA_TIME_EN_RE = /\b(?:today|tomorrow|tonight|yesterday|the\s+day\s+after\s+tomorrow|in\s+(?:\d+|one|two|three|four|five|six|seven)\s+days?|this\s+(?:morning|afternoon|evening|week|weekend|month)|next\s+(?:week|weekend|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2})\b/i;
 const AGENDA_QUERY_EN_RE = /\b(?:what(?:'s|\s+is|\s+are)?\s+(?:planned|scheduled|on\s+(?:my\s+)?(?:agenda|schedule|plate))|what\s+do\s+i\s+have(?:\s+(?:planned|scheduled|going\s+on|coming\s+up|on))?|what\s+(?:meetings?|events?|plans?|appointments?)\s+do\s+i\s+have|do\s+i\s+have\s+(?:any(?:thing)?|a\s+meeting|meetings?|events?|plans?|appointments?)|any\s+(?:meetings?|events?|plans?|appointments?)|am\s+i\s+(?:free|busy|available|booked)|are\s+(?:we|there)\s+any\s+meetings?|how\s+busy\s+am\s+i|is\s+my\s+(?:day|week|morning|afternoon|evening|schedule)\s+(?:free|busy|open|full|clear))\b/i;
+
+const AGENDA_LEAD_IN_EN_RE = new RegExp(
+  `[\\s,]|${AGENDA_TIME_EN_RE.source}|\\b\\d{1,2}(?::\\d{2})?\\s*(?:am|pm)?\\b|\\b(?:hi|hey|hello|neo|ok|okay|yes|thanks|thank\\s+you|so|and|also|then|well|actually|again|now|please|can\\s+you|could\\s+you|tell\\s+me|let\\s+me\\s+know|check|see|if|whether|on|for|in|at|during|from|to|between)\\b`,
+  'gi',
+);
 
 const CALENDAR_WRITE_INTENT_RE = /(?:新建|创建|添加|加一个|加个|建一个|建个|约一个|约个|安排一个|排一个|删除|删掉|移除|取消|修改|更改|调整|改到|改成|推迟|提前)[^，。,.;；\n]{0,12}(?:日程|日历|会议|活动)|(?:日程|日历|会议|活动)[^，。,.;；\n]{0,8}(?:改到|改成|修改|更改|调整|删除|删掉|取消|推迟|提前)|\b(?:create|add|schedule|book|set\s+up|update|edit|change|move|reschedule|delete|remove|cancel)\s+(?:a|an|the|my|this|that)?\s*(?:calendar\s+)?(?:meeting|event|appointment|invite)\b/i;
 // An agenda clause can also be the lead-in to a write whose object is implicit.
@@ -91,19 +102,25 @@ function standaloneCalendarRequest(text: string): string {
   return /[.!?。！？;；\n]/u.test(request) ? '' : request;
 }
 
-function isCalendarAgendaQuestion(text: string): boolean {
+/**
+ * 'standalone': the whole turn is an agenda question, so a read is all it needs.
+ * 'compound': an agenda question closes a turn that says something else first.
+ */
+function calendarAgendaQuestion(text: string): 'standalone' | 'compound' | null {
   const question = standaloneCalendarRequest(text);
-  if (!question || OTHER_TARGET_RE.test(question) || isScheduleTaskChatIntent(question) || hasCalendarWriteIntent(question)) return false;
+  if (!question || OTHER_TARGET_RE.test(question) || isScheduleTaskChatIntent(question) || hasCalendarWriteIntent(question)) return null;
 
-  if (AGENDA_NOUN_PHRASE_ZH_RE.test(question)) return true;
+  if (AGENDA_NOUN_PHRASE_ZH_RE.test(question)) return 'standalone';
   const zh = AGENDA_QUERY_ZH_RE.exec(question);
   if (zh && !AGENDA_ARRANGE_ACTION_ZH_RE.test(question) && AGENDA_TIME_ZH_RE.test(question)) {
-    return AGENDA_QUERY_PARTICLE_ZH_RE.test(question.slice(zh.index + zh[0].length));
+    if (!AGENDA_QUERY_PARTICLE_ZH_RE.test(question.slice(zh.index + zh[0].length))) return null;
+    return question.slice(0, zh.index).replace(AGENDA_LEAD_IN_ZH_RE, '') ? 'compound' : 'standalone';
   }
   const en = AGENDA_QUERY_EN_RE.exec(question);
-  if (!en || !AGENDA_TIME_EN_RE.test(question)) return false;
+  if (!en || !AGENDA_TIME_EN_RE.test(question)) return null;
   const rest = question.slice(en.index + en[0].length).trim();
-  return !rest || AGENDA_EN_TIME_SUFFIX_RE.test(rest);
+  if (rest && !AGENDA_EN_TIME_SUFFIX_RE.test(rest)) return null;
+  return question.slice(0, en.index).replace(AGENDA_LEAD_IN_EN_RE, '') ? 'compound' : 'standalone';
 }
 
 function isConnectorFollowup(text: string): boolean {
@@ -155,7 +172,8 @@ export function shouldRequireFreshCalendarRead(
   priorMessages?: NativeConnectorIntentInput['priorMessages'],
 ): boolean {
   if (!hasPriorCalendarUse(priorMessages)) return false;
-  return isCalendarAgendaQuestion(userText) || hasExplicitCalendarReadIntent(userText);
+  return hasExplicitCalendarReadIntent(userText)
+    || connectorIntent({ userText, priorMessages }).readOnlyConnectorIds.has('calendar');
 }
 
 interface ConnectorIntentMatch {
@@ -165,13 +183,20 @@ interface ConnectorIntentMatch {
 
 function connectorIntent(input: NativeConnectorIntentInput): ConnectorIntentMatch {
   const current = explicitConnectorIntent(input.userText);
-  if (current.length) return { connectorIds: current, readOnlyConnectorIds: new Set() };
-  if (isCalendarAgendaQuestion(input.userText) && hasPriorCalendarUse(input.priorMessages)) {
+  if (current.includes('calendar')) return { connectorIds: current, readOnlyConnectorIds: new Set() };
+  const agenda = hasPriorCalendarUse(input.priorMessages) ? calendarAgendaQuestion(input.userText) : null;
+  if (agenda === 'standalone' && !current.length) {
     return { connectorIds: ['calendar'], readOnlyConnectorIds: new Set(['calendar']) };
   }
-  if (!isConnectorFollowup(input.userText)) {
-    return { connectorIds: [], readOnlyConnectorIds: new Set() };
-  }
+  // A compound turn may also ask for a change: explicit intent and existing carry decide
+  // first, and the agenda question can only add the read tool, never take a tool away.
+  const others = current.length ? current : carriedConnectorIntent(input);
+  if (!agenda || others.includes('calendar')) return { connectorIds: others, readOnlyConnectorIds: new Set() };
+  return { connectorIds: [...others, 'calendar'], readOnlyConnectorIds: new Set(['calendar']) };
+}
+
+function carriedConnectorIntent(input: NativeConnectorIntentInput): string[] {
+  if (!isConnectorFollowup(input.userText)) return [];
   const history = input.priorMessages ?? [];
   for (let index = history.length - 1; index >= 0; index--) {
     const message = history[index];
@@ -179,12 +204,10 @@ function connectorIntent(input: NativeConnectorIntentInput): ConnectorIntentMatc
       || (message.source && message.source !== 'user')) continue;
     const content = extractUserRequest(message.content);
     const prior = explicitConnectorIntent(content);
-    if (prior.length) {
-      return { connectorIds: prior.length === 1 ? prior : [], readOnlyConnectorIds: new Set() };
-    }
+    if (prior.length) return prior.length === 1 ? prior : [];
     if (!isConnectorFollowup(content) && !FOLLOWUP_ACK_RE.test(content.trim())) break;
   }
-  return { connectorIds: [], readOnlyConnectorIds: new Set() };
+  return [];
 }
 
 /**

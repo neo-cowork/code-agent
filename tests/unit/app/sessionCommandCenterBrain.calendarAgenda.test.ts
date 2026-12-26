@@ -180,6 +180,9 @@ describe('calendar agenda fresh-read foreground allowlist and turn rule', () => 
     ['明天有哪些会议？把第一个删了', 'calendar_delete_event'],
     ['明天下午有空吗？有空就约同事开会', 'calendar_create_event'],
     ['明天下午有空吗有空就约同事开会', 'calendar_create_event'],
+    ["Cancel tomorrow's appointment, am I free tomorrow?", 'calendar_delete_event'],
+    ['把明天下午的会取消，看看我下午有空吗', 'calendar_delete_event'],
+    ['约张三明天下午3点碰头看看我有空吗', 'calendar_create_event'],
   ])('preserves existing write follow-up tools for a mixed read/write request: %s', (prompt, writeTool) => {
     const face = getTextForegroundToolNamesForPrompt(prompt, undefined, undefined, priorByUserIntent);
     expect(face).toContain(writeTool);
@@ -195,6 +198,16 @@ describe('calendar agenda fresh-read foreground allowlist and turn rule', () => 
         .not.toContain('<calendar_fresh_read>');
     },
   );
+
+  it.each([
+    '好的，再看看明天下午有什么安排', '那下周三下午呢，我有空吗', '明天下午3点到5点我有空吗', '老板问我周五忙不忙',
+    'OK, am I free on Friday?', 'On Friday, what do I have?', 'My boss is asking: am I free on Friday?',
+  ])('keeps the read-only face and rule for a question with a lead-in: %s', (prompt) => {
+    const face = getTextForegroundToolNamesForPrompt(prompt, undefined, undefined, priorByUserIntent);
+    expect(face.filter(name => name.startsWith('calendar'))).toEqual(['calendar']);
+    expect(getSessionCommandCenterBrainContextForPrompt(prompt, priorByUserIntent).join('\n'))
+      .toContain('<calendar_fresh_read>');
+  });
 
   it('keeps a clock-time noun phrase on the existing follow-up carry', () => {
     const prompt = '明天下午3点的会议';

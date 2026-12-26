@@ -173,6 +173,14 @@ describe('calendar agenda questions after prior calendar use (N-FIX-ENV-ASSIST-S
     expect(getNativeConnectorToolNamesForIntent({ userText, priorMessages: unrelatedTurn })).toEqual([]);
   });
 
+  it('adds only the calendar read tool when another connector is named in the same turn', () => {
+    const userText = '看看邮箱有没有新邮件，另外明天忙不忙';
+    const withoutHistory = getNativeConnectorToolNamesForIntent({ userText });
+    expect(withoutHistory).not.toContain('calendar');
+    expect(getNativeConnectorToolNamesForIntent({ userText, priorMessages: priorByUserIntent }))
+      .toEqual([...withoutHistory, 'calendar']);
+  });
+
   it.each(['安排明天的会议', '准备明天的会议', '总结一下昨天的会议', '明天的会议纪要', '那明天安排吧'])(
     'does not treat %s as a dated agenda phrase', (userText) => {
       expect(getNativeConnectorToolNamesForIntent({ userText, priorMessages: priorByUserIntent })).toEqual([]);
