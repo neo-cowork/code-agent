@@ -1,3 +1,8 @@
+import { voiceInputFailuresEn } from './voiceInputFailures';
+import { bridgeAndPromptManagerEn } from './bridgeAndPromptManager';
+import { chatContentCopyEn } from './chatContentCopy';
+import { chatIoEn } from './chatIo';
+import { chatDialogsEn } from './chatDialogs';
 import { capabilitySheetEn } from './capabilitySheet';
 import { connectorRecoveryEn } from './connectorRecovery';
 import { toolCreateConfirmEn } from './toolCreateConfirm'; import { authModalEn } from './authModal'; import { modelSetupEn } from './modelSetup'; import { agentRoleLabelsEn } from '@shared/i18n/agentRoleLabels'; import { authEn } from './auth';
@@ -917,6 +922,11 @@ export const en = {
   ...chatTranscriptEn,
   ...attachmentPreviewEn, ...chatImageAnnotateEn,
   ...chatInputEn,
+  voiceInputFailures: voiceInputFailuresEn,
+  ...bridgeAndPromptManagerEn,
+  ...chatContentCopyEn,
+  ...chatIoEn,
+  ...chatDialogsEn,
   ...backgroundPanelEn,
   ...voiceEn,
   ...sidebarEn,

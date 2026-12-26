@@ -1,3 +1,4 @@
+import { FINAL_DELIVERABLE_LIBRARY_TAG } from '@shared/i18n/storedLabels';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Archive,
@@ -574,7 +575,7 @@ export const DeliverableCardList: React.FC<Props> = ({ cards, artifactSessionId,
               title: action.title,
               kind: 'artifact',
               pathOrUri: action.path,
-              tags: ['定稿'],
+              tags: [FINAL_DELIVERABLE_LIBRARY_TAG],
               sourceSessionId: currentSessionId ?? undefined,
             });
             toast.success(t.library.archivedToast.replace('{title}', item.title));
@@ -585,7 +586,7 @@ export const DeliverableCardList: React.FC<Props> = ({ cards, artifactSessionId,
                   workspacePath: currentSessionWorkingDirectory,
                   name: card.title,
                   description: card.description,
-                  content: `${card.description}\n\n定稿产物：${action.path}`,
+                  content: t.chatIo.finalDeliverable.replace('{path}', () => action.path).replace('{description}', () => card.description),
                 })
                 .catch((err) => console.warn('[DeliverableCardList] write project memory failed', err));
             }
