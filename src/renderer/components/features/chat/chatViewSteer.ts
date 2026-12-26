@@ -6,20 +6,24 @@ import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
 import { generateMessageId } from '@shared/utils/id';
 import { getAgentSendFailureMessage } from '../../../hooks/agent/agentRuntimeFollowup';
 import ipcService from '../../../services/ipcService';
+import { toast } from '../../../hooks/useToast';
+import { missedMembersNotice } from '../../../i18n/teamDirection';
+import { useAppStore } from '../../../stores/appStore';
 import { useSessionStore } from '../../../stores/sessionStore';
-import { useSwarmStore } from '../../../stores/swarmStore';
-import { useTeamReadingStore } from '../../../stores/teamReadingStore';
-import { useTurnExecutionStore } from '../../../stores/turnExecutionStore';
 import { createLogger } from '../../../utils/logger';
 import {
   markOptimisticUserSendFailed,
   replaceOptimisticUserMessage,
 } from '../../../utils/optimisticUserSend';
-import { withWaitingMembers } from '../../../utils/teamProgress';
+import { rosterNames } from '../../../utils/teamProgress';
 
 const logger = createLogger('chatViewSteer');
 
 type TeamMembers = NonNullable<TeamRecordPage['members']>;
+
+const FINISHED_STATUSES = new Set(['completed', 'failed', 'cancelled']);
+/** Long enough to read two sentences. */
+const MISSED_MEMBERS_TOAST_MS = 10_000;
 
 function removeOptimisticMessage(messageId: string): void {
   const store = useSessionStore.getState();
@@ -39,20 +43,25 @@ async function readTeamMembers(sessionId: string | undefined, picked: string[]):
 }
 
 /**
- * The host decides who takes over, and a finished member or an observer does not. Those who did show their new
- * assignment in the panel, so only the picked members the host left out are reported here.
+ * The host decides who takes over, and a finished member does not. Those who did show their new assignment in the
+ * panel, so this only speaks up for the picked members the host left out.
  */
-function reportMissedMembers(sessionId: string, messageId: string, picked: string[], before: TeamMembers, after: TeamMembers): void {
-  const assigned = (roster: TeamMembers, id: string) => roster.find((member) => member.memberId === id)?.assigned ?? 0;
-  const missed = picked.filter((id) => assigned(after, id) <= assigned(before, id));
+function reportMissedMembers(picked: string[], before: TeamMembers, after: TeamMembers): void {
+  const find = (roster: TeamMembers, id: string) => roster.find((member) => member.memberId === id);
+  const missed = picked.filter((id) => (find(after, id)?.assigned ?? 0) <= (find(before, id)?.assigned ?? 0));
   if (missed.length === 0) return;
-  const known = withWaitingMembers(useSwarmStore.getState().agents, useTeamReadingStore.getState().waitingMembers);
-  useTurnExecutionStore.getState().recordRoutingEvidence(sessionId, {
-    kind: 'direct', mode: 'direct', timestamp: Date.now(), turnMessageId: messageId,
-    targetAgentIds: [], targetAgentNames: [], deliveredTargetIds: [],
-    missingTargetIds: missed,
-    missingTargetNames: missed.map((id) => known.find((agent) => agent.id === id)?.name ?? id),
-  });
+  const { language } = useAppStore.getState();
+  const names = rosterNames(after, language);
+  const finished: string[] = [];
+  const unavailable: string[] = [];
+  for (const id of missed) {
+    const member = find(after, id);
+    const name = names.get(id) ?? member?.explicitName;
+    if (name) (member && FINISHED_STATUSES.has(member.status) ? finished : unavailable).push(name);
+  }
+  toast.warning(missedMembersNotice(language, {
+    finished, unavailable, nobody: missed.length === picked.length, waiting: after.some((member) => member.assignable),
+  }), undefined, MISSED_MEMBERS_TOAST_MS);
 }
 
 export async function submitSteerEnvelope(
@@ -79,10 +88,7 @@ export async function submitSteerEnvelope(
     attachments: steerEnvelope.attachments,
     timestamp: Date.now(),
     metadata: steerEnvelope.context?.runtimeInput
-      ? { workbench: {
-          runtimeInputMode: steerEnvelope.context.runtimeInput.mode,
-          ...(picked.length > 0 ? { routingMode: 'direct' as const, targetAgentIds: picked } : {}),
-        } }
+      ? { workbench: { runtimeInputMode: steerEnvelope.context.runtimeInput.mode } }
       : undefined,
   };
   const replacedExisting = inCurrentSession && replaceOptimisticUserMessage(optimisticUser);
@@ -102,9 +108,7 @@ export async function submitSteerEnvelope(
       removeOptimisticMessage(clientMessageId);
     }
     const after = before && outcome.outcome === 'steered' ? await readTeamMembers(steerEnvelope.sessionId, picked) : undefined;
-    if (before && after && steerEnvelope.sessionId) {
-      reportMissedMembers(steerEnvelope.sessionId, clientMessageId, picked, before, after);
-    }
+    if (before && after) reportMissedMembers(picked, before, after);
     return outcome;
   } catch (error) {
     if (addedOptimisticMessage) removeOptimisticMessage(clientMessageId);

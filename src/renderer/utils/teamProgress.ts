@@ -33,12 +33,19 @@ export interface WaitingMember {
   explicitName?: string;
 }
 
-/** Members the host still holds for the user to name, labelled as in the stall hint. */
+/** Everyone who works, labelled and numbered as in the stall hint. Observers have no number. */
+export function rosterNames(roster: TeamRecordPage['members'], language: Language): Map<string, string> {
+  return new Map((roster ?? []).filter(member => member.status !== 'observing')
+    .map((member, index) => [member.memberId, teamWakeCopy[language].member(member.role ?? '', index + 1, member.explicitName)]));
+}
+
+/** Members the host still holds for the user to name. */
 export function waitingMembers(roster: TeamRecordPage['members'], language: Language): WaitingMember[] {
-  return (roster ?? []).filter(member => member.status !== 'observing').flatMap((member, index) => member.assignable ? [{
-    id: member.memberId, explicitName: member.explicitName,
-    name: teamWakeCopy[language].member(member.role ?? '', index + 1, member.explicitName),
-  }] : []);
+  const names = rosterNames(roster, language);
+  return (roster ?? []).flatMap(({ memberId, explicitName, assignable }) => {
+    const name = names.get(memberId);
+    return assignable && name ? [{ id: memberId, explicitName, name }] : [];
+  });
 }
 
 /** Waiting members come first. The live list has lost them after a reload. */

@@ -10,8 +10,6 @@ export interface DirectRoutingEvidenceEvent {
   targetAgentNames: string[];
   deliveredTargetIds: string[];
   missingTargetIds: string[];
-  /** What to call the missing targets. Without it the ids are shown. */
-  missingTargetNames?: string[];
 }
 
 export interface AutoRoutingEvidenceEvent {

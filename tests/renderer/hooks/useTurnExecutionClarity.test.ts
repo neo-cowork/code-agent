@@ -727,32 +727,6 @@ describe('buildTurnExecutionClarityProjection', () => {
     expect(routingNode?.turnTimeline?.routingEvidence?.agentNames).toEqual(['reviewer']);
   });
 
-  it('calls a member who did not take over by name instead of by id', () => {
-    const enriched = buildTurnExecutionClarityProjection({
-      hookCopy: languages.zh.turnHooks,
-      projection: {
-        sessionId: 'session-direct-missed', activeTurnIndex: -1,
-        turns: [{
-          turnNumber: 1, turnId: 'turn-1', status: 'completed', startTime: 400, endTime: 460,
-          nodes: [
-            { id: 'user-redirect', type: 'user', content: '只交附表', timestamp: 400, metadata: { workbench: { routingMode: 'direct' } } },
-            { id: 'assistant-redirect', type: 'assistant_text', content: '好的。', timestamp: 430 },
-          ],
-        }],
-      },
-      capabilities: { skills: [], connectors: [], mcpServers: [] },
-      launchRequests: [],
-      swarmEvents: [],
-      routingEvents: [{
-        kind: 'direct', mode: 'direct', timestamp: 410, turnMessageId: 'user-redirect',
-        targetAgentIds: ['member-3'], targetAgentNames: ['附表整理'], deliveredTargetIds: ['member-3'],
-        missingTargetIds: ['member-0'], missingTargetNames: ['核对数据'],
-      }],
-    });
-    const evidence = enriched.turns[0]?.nodes.find((node) => node.turnTimeline?.kind === 'routing_evidence')?.turnTimeline?.routingEvidence;
-    expect(evidence?.steps.map((step) => step.label)).toEqual(['已发送给 附表整理', '未命中 核对数据']);
-  });
-
   it('ignores parallel routing evidence from another session and keeps the current turn scoped', () => {
     const enriched = buildTurnExecutionClarityProjection({
       hookCopy: languages.zh.turnHooks,
