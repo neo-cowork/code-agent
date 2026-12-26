@@ -69,12 +69,14 @@ const AGENDA_TIME_EN_RE = /\b(?:today|tomorrow|tonight|yesterday|the\s+day\s+aft
 const AGENDA_QUERY_EN_RE = /\b(?:what(?:'s|\s+is|\s+are)?\s+(?:planned|scheduled|on\s+(?:my\s+)?(?:agenda|schedule|plate))|what\s+do\s+i\s+have(?:\s+(?:planned|scheduled|going\s+on|coming\s+up|on))?|what\s+(?:meetings?|events?|plans?|appointments?)\s+do\s+i\s+have|do\s+i\s+have\s+(?:any(?:thing)?|a\s+meeting|meetings?|events?|plans?|appointments?)|any\s+(?:meetings?|events?|plans?|appointments?)|am\s+i\s+(?:free|busy|available|booked)|are\s+(?:we|there)\s+any\s+meetings?|how\s+busy\s+am\s+i|is\s+my\s+(?:day|week|morning|afternoon|evening|schedule)\s+(?:free|busy|open|full|clear))\b/i;
 
 const CALENDAR_WRITE_INTENT_RE = /(?:新建|创建|添加|加一个|加个|建一个|建个|约一个|约个|安排一个|排一个|删除|删掉|移除|取消|修改|更改|调整|改到|改成|推迟|提前)[^，。,.;；\n]{0,12}(?:日程|日历|会议|活动)|(?:日程|日历|会议|活动)[^，。,.;；\n]{0,8}(?:改到|改成|修改|更改|调整|删除|删掉|取消|推迟|提前)|\b(?:create|add|schedule|book|set\s+up|update|edit|change|move|reschedule|delete|remove|cancel)\s+(?:a|an|the|my|this|that)?\s*(?:calendar\s+)?(?:meeting|event|appointment|invite)\b/i;
-const CALENDAR_READ_CUE_RE = /查看|查询|查一下|查下|看看|看一下|看下|列出|列一下|显示|有什么|有哪些|有没有|有几个?|有几场|忙不忙|忙吗|有空吗|有没有空|\b(?:show|list|view|read|find|search|get|check|what(?:'s|\s+is|\s+are|\s+do\s+i\s+have)|any|am\s+i\s+(?:free|busy))\b/i;
+// An agenda clause can also be the lead-in to a write whose object is implicit.
+// Do not intercept these requests: existing explicit intent/follow-up carry owns them.
+const CALENDAR_WRITE_FOLLOWUP_RE = /(?:新建|创建|添加|建|加|约|排)(?:一)?个|(?:都|全部|统统)(?:取消|删除|删掉)|(?:改到|改成|移到|推迟到|提前到)|\b(?:create|add|schedule|book|set\s+up|update|edit|change|move|reschedule|delete|remove|cancel)\s+(?:it|them|these|those|all)\b/i;
 const CALENDAR_TOOL_NAME_SET = new Set(CONNECTOR_TOOL_NAMES.calendar ?? ['calendar']);
 
 function isCalendarAgendaQuestion(text: string): boolean {
   const trimmed = text.trim();
-  if (!trimmed || OTHER_TARGET_RE.test(trimmed) || isScheduleTaskChatIntent(trimmed)) return false;
+  if (!trimmed || OTHER_TARGET_RE.test(trimmed) || isScheduleTaskChatIntent(trimmed) || hasCalendarWriteIntent(trimmed)) return false;
   if (!AGENDA_ARRANGE_ACTION_ZH_RE.test(trimmed) && AGENDA_TIME_ZH_RE.test(trimmed) && AGENDA_QUERY_ZH_RE.test(trimmed)) {
     return true;
   }
@@ -92,9 +94,12 @@ function explicitConnectorIntent(userText: string): string[] {
   return explicitNativeConnectorIntent(userText, isScheduleTaskChatIntent(userText));
 }
 
+function hasCalendarWriteIntent(userText: string): boolean {
+  return CALENDAR_WRITE_INTENT_RE.test(userText) || CALENDAR_WRITE_FOLLOWUP_RE.test(userText);
+}
+
 function hasExplicitCalendarReadIntent(userText: string): boolean {
-  if (!explicitConnectorIntent(userText).includes('calendar')) return false;
-  return !CALENDAR_WRITE_INTENT_RE.test(userText) || CALENDAR_READ_CUE_RE.test(userText);
+  return explicitConnectorIntent(userText).includes('calendar') && !hasCalendarWriteIntent(userText);
 }
 
 function hasPriorCalendarUse(priorMessages: NativeConnectorIntentInput['priorMessages']): boolean {
