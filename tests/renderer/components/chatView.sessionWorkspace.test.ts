@@ -545,7 +545,7 @@ describe('ChatView send authentication', () => {
     },
   };
 
-  it.each(['sent', 'failed'] as const)('handles a guest selection when host delivery is %s', async (outcome) => {
+  it.each(['sent', 'steered', 'failed'] as const)('handles a guest selection when host delivery is %s', async (outcome) => {
     const { useAppStore } = await vi.importActual<typeof import('../../../src/renderer/stores/appStore')>(
       '../../../src/renderer/stores/appStore',
     );
@@ -583,7 +583,7 @@ describe('ChatView send authentication', () => {
     }
   });
 
-  it.each(['sent', 'failed'] as const)('retries a failed message with its guest when delivery is %s', async (outcome) => {
+  it.each(['sent', 'steered', 'failed'] as const)('retries a failed message with its guest when delivery is %s', async (outcome) => {
     const expertState = Object.assign(appState, {
       activeAgentId: 'guest', activeAgentOwnerId: 'owner', activeAgentSessionKey: 'session-1',
     });

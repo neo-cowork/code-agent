@@ -90,7 +90,6 @@ afterEach(() => {
 describe('the next-message expert while a turn is running', () => {
   it.each([
     ['queued', false, { id: 'q1', sessionId: SESSION, status: 'queued', envelope: { content: 'Review this clause' } }, 'enqueue'],
-    ['steered', true, { outcome: 'steered' }, 'interrupt'],
     ['steered into the queue', true, { outcome: 'queued', queuedInputId: 'q1', code: 'TURN_CHANGED', message: '' }, 'interrupt'],
   ] as const)('goes back to the owner once the message is %s', async (_name, steer, data, action) => {
     domainInvoke.mockResolvedValue({ success: true, data });
@@ -101,6 +100,21 @@ describe('the next-message expert while a turn is running', () => {
     expect((sent.envelope ?? sent).context?.preferredAgentId).toBe('guest');
     expect(shownExpert()).toBe('owner');
     useAppStore.getState().syncActiveAgentForSession(SESSION, options);
+    expect(shownExpert()).toBe('owner');
+  });
+
+  it('stays picked when the message joins the running answer, and covers the message after it', async () => {
+    domainInvoke.mockResolvedValueOnce({ success: true, data: { outcome: 'steered' } });
+    await submitWhileRunning(true);
+    expect(shownExpert()).toBe('guest');
+    useAppStore.getState().syncActiveAgentForSession(SESSION, options);
+    expect(shownExpert()).toBe('guest');
+
+    domainInvoke.mockResolvedValue({
+      success: true, data: { id: 'q2', sessionId: SESSION, status: 'queued', envelope: { content: 'Review this clause' } },
+    });
+    await submitWhileRunning(false);
+    expect(domainInvoke.mock.lastCall?.[2].envelope.context.preferredAgentId).toBe('guest');
     expect(shownExpert()).toBe('owner');
   });
 

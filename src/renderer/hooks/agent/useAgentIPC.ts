@@ -638,7 +638,7 @@ export function useAgentIPC({
             });
             if (injection.success && injection.data.outcome === 'injected') {
               logger.info('sendMessage - routed busy text into live voice call');
-              return { outcome: 'sent' as const };
+              return { outcome: 'steered' as const };
             }
             logger.info('sendMessage - voice text injection fell back to foreground input delivery', {
               reason: injection.success

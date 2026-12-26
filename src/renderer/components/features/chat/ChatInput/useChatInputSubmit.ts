@@ -836,7 +836,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
               content: next.envelope.content,
               attachments: next.envelope.attachments,
             });
-            consumeDeliveredNextExpert(currentSessionId, queuedEnvelope);
+            consumeDeliveredNextExpert(currentSessionId, queuedEnvelope, 'queued');
             onQueuedInputChanged?.();
             return true;
           };
@@ -844,7 +844,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
             try {
               const freshId = generateMessageId();
               await enqueueQueuedInput(freshId, currentSessionId, queuedEnvelope);
-              consumeDeliveredNextExpert(currentSessionId, queuedEnvelope);
+              consumeDeliveredNextExpert(currentSessionId, queuedEnvelope, 'queued');
               onQueuedInputChanged?.();
               return true;
             } catch {

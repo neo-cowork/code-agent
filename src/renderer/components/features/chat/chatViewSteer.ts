@@ -56,7 +56,7 @@ export async function submitSteerEnvelope(
     if (outcome.outcome === 'queued' && addedOptimisticMessage) {
       removeOptimisticMessage(clientMessageId);
     }
-    consumeDeliveredNextExpert(steerEnvelope.sessionId, steerEnvelope);
+    consumeDeliveredNextExpert(steerEnvelope.sessionId, steerEnvelope, outcome.outcome);
     return outcome;
   } catch (error) {
     if (addedOptimisticMessage) removeOptimisticMessage(clientMessageId);

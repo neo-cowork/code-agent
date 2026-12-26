@@ -275,7 +275,7 @@ export const ChatView: React.FC = () => {
             : envelope,
           isOfflineRetry ? { validateRetry: validateOfflineRetry } : undefined,
         )).then((delivery) => {
-          if (isChatSendAccepted(delivery)) consumeDeliveredNextExpert(retrySessionId, envelope);
+          consumeDeliveredNextExpert(retrySessionId, envelope, delivery?.outcome);
         }).finally(() => {
           if (context?.clientMessageId && getOfflineAutoReplaySurface(context.clientMessageId) === 'outbox') {
             finishOfflineAutoReplayAttempt(context.clientMessageId);
@@ -641,7 +641,7 @@ export const ChatView: React.FC = () => {
           const delivery = preflightError
             ? await sendMessage({ ...outboundEnvelope, sessionId: feedbackSessionId ?? undefined }, { preflightError })
             : await sendMessage(outboundEnvelope);
-          if (isChatSendAccepted(delivery)) consumeDeliveredNextExpert(feedbackSessionId, envelope);
+          consumeDeliveredNextExpert(feedbackSessionId, envelope, delivery?.outcome);
           if (delivery?.outcome === 'queued' && feedbackSessionId) {
             setPendingAssistantFeedback((current) => transitionAssistantFeedback(current, {
               type: 'enqueue_succeeded',
