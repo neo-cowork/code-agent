@@ -96,6 +96,7 @@ describe('initSentryNode v10 dataCollection baseline', () => {
     expect(sent).toBe(event);
     expect(sent).not.toHaveProperty('server_name');
     expect(JSON.stringify(sent)).not.toContain(home);
+    expect(sent).toMatchObject({ user: { ip_address: "0.0.0.0" } });
     expect(sent.message).toBe('failed at ~/secret-notes.txt');
     expect(sent.exception.values[0].value).toBe('boom reading ~/secret-notes.txt');
     expect(sent.exception.values[0].stacktrace.frames[0].filename).toBe('~/capture-sample.ts');
