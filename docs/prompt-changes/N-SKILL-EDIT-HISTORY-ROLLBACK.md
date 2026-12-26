@@ -8,3 +8,9 @@ file and restore the saved revision as the active file.
 Prompt text, the MemoryWrite schema, and successful tool output are
 unchanged. If the previous revision cannot be saved, MemoryWrite reports
 a filesystem failure and leaves the active skill intact.
+
+On restore, the next role context now includes the previous description
+and its Keywords suffix in the selected skill's MEMORY.md entry. The
+overwritten triggers disappear. Other entries retain their positions.
+This affects the next context built from the index, without rewriting
+an already running session. The comparison hides the recall suffix.

@@ -2,10 +2,11 @@ import React, { useEffect, useId, useState } from 'react';
 import { diffLines } from 'diff';
 import { IPC_DOMAINS } from '@shared/ipc';
 import type { RolePanelMemory } from '@shared/contract/roleAssets';
-import type { RoleSkillHistoryDiff } from '@shared/contract/roleSkillHistory';
+import { splitSkillRevision, type RoleSkillHistoryDiff } from '@shared/contract/roleSkillHistory';
 import { useI18n } from '../../../hooks/useI18n';
 import ipcService from '../../../services/ipcService';
 import { Button } from '../../primitives';
+import { stripKeywordsTail } from './memoryDescriptionDisplay';
 
 interface Props {
   roleId: string;
@@ -45,8 +46,19 @@ export function RoleSkillHistoryControls({ roleId, memory, onChanged }: Props) {
         const diff = await ipcService.invokeDomain<RoleSkillHistoryDiff | null>(
           IPC_DOMAINS.ROLES, action, { roleId, filename },
         );
-        if (diff) setChanges(diffLines(diff.previous, diff.current));
-        else setAvailableFor(null);
+        if (!diff) {
+          setAvailableFor(null);
+          return;
+        }
+        const before = splitSkillRevision(diff.previous);
+        const after = splitSkillRevision(diff.current);
+        const fieldChanges = (label: string, from: string, to: string) =>
+          from === to ? [] : diffLines(label + from + '\n', label + to + '\n');
+        setChanges([
+          ...fieldChanges(copy.skillHistoryTitle, before.name, after.name),
+          ...fieldChanges(copy.skillHistoryDescription, stripKeywordsTail(before.description), stripKeywordsTail(after.description)),
+          ...diffLines(before.body, after.body),
+        ]);
       } else {
         await ipcService.invokeDomain(IPC_DOMAINS.ROLES, action, { roleId, filename });
         setAvailableFor(null);

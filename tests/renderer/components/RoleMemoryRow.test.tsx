@@ -65,6 +65,20 @@ describe('MemoryRow skill history', () => {
     expect(screen.queryByRole('button', { name: '恢复上一版本' })).toBeNull();
   });
 
+  it('shows changed titles and descriptions without storage fields', async () => {
+    const revision = (name: string, description: string, body: string) =>
+      `---\r\nname: ${name}\r\ndescription: ${description}\r\nscope: role\r\ncreated: 2026-12-01\r\n---\r\n\r\n${body}\r\n`;
+    invokeDomain.mockResolvedValueOnce(true).mockResolvedValueOnce({
+      previous: revision('Review', 'Friday retro. Keywords: old', 'List blockers'),
+      current: revision('Plan', 'Monday forecast. Keywords: new', 'Estimate spend'),
+    });
+    const { container } = render(<MemoryRow roleId={roleId} memory={memory} onChanged={vi.fn()} />);
+    fireEvent.click(await screen.findByRole('button', { name: '查看改动' }));
+    await waitFor(() => expect(container.querySelector('pre[id]')?.textContent).toBe(
+      '− 标题：Review\n+ 标题：Plan\n− 描述：Friday retro\n+ 描述：Monday forecast\n− List blockers\n+ Estimate spend\n',
+    ));
+  });
+
   it('reports a failed restore and keeps the previous version available for retry', async () => {
     invokeDomain.mockResolvedValueOnce(true).mockRejectedValueOnce(new Error('restore failed'));
     const onChanged = vi.fn();

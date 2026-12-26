@@ -49,6 +49,7 @@ vi.mock('../../../../../src/host/services/core/databaseService', async (importOr
 });
 
 import { roleSkillHistoryHandlers } from '../../../../../src/host/ipc/roleSkillHistory.ipc';
+import { loadScopedMemoryIndex } from '../../../../../src/host/services/roleAssets/roleAssetService';
 import { getRoleMemoriesDir } from '../../../../../src/host/services/roleAssets/roleAssetPaths';
 
 import { memoryWriteModule } from '../../../../../src/host/tools/modules/lightMemory/memoryWrite';
@@ -139,6 +140,21 @@ describe('memoryWriteModule (native)', () => {
       expect(await fs.readFile(skillPath, 'utf8')).toBe(previous);
       expect(await Promise.all(otherPaths.map((file) => fs.readFile(file)))).toEqual(otherFiles);
       expect(await roleSkillHistoryHandlers.hasSkillHistory(undefined, target)).toMatchObject({ data: false });
+    });
+
+    it('restores weekly review triggers in the next role index without changing another skill', async () => {
+      const index = () => loadScopedMemoryIndex({ scope: 'role', roleId });
+      const weekly = (description: string, content: string) => runWrite({
+        action: 'write', filename, name: 'Weekly review', description, type: 'skill', content,
+      }, { subagent: { agentRole: roleId } });
+      expect((await writeSkill('Keep receipts', roleId, 'skill_budget.md')).ok).toBe(true);
+      expect((await weekly('Friday retrospective. Keywords: retro, blockers', 'List blockers')).ok).toBe(true);
+      const original = await index();
+      expect(original).toContain('Friday retrospective. Keywords: retro, blockers');
+      expect((await weekly('Monday forecast. Keywords: plan, spend', 'Estimate spend')).ok).toBe(true);
+      expect(await index()).toContain('Monday forecast. Keywords: plan, spend');
+      expect(await roleSkillHistoryHandlers.restoreSkillVersion(undefined, target)).toMatchObject({ success: true });
+      expect(await index()).toBe(original);
     });
 
     it('rejects unsafe targets and a history directory linked to another role', async () => {

@@ -591,6 +591,10 @@ async function exists(filePath: string): Promise<boolean> {
 }
 
 /** 索引格式与全局 Light Memory INDEX.md 一致：- [filename](filename) — description */
+export function scopedIndexEntry(filename: string, description: string): string {
+  return `- [${filename}](${ROLE_ASSETS.MEMORIES_SUBDIR}/${filename}) — ${description}`;
+}
+
 export async function updateScopedIndex(indexPath: string, filename: string, description: string): Promise<void> {
   let lines: string[];
   try {
@@ -600,7 +604,7 @@ export async function updateScopedIndex(indexPath: string, filename: string, des
   }
   const entryPattern = new RegExp(`^- \\[${escapeRegex(filename)}\\]`);
   lines = lines.filter((line) => !entryPattern.test(line));
-  lines.push(`- [${filename}](${ROLE_ASSETS.MEMORIES_SUBDIR}/${filename}) — ${description}`);
+  lines.push(scopedIndexEntry(filename, description));
   await fs.writeFile(indexPath, lines.join('\n'), 'utf-8');
 }
 

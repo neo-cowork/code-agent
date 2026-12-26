@@ -2,12 +2,15 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import {
   isRoleSkillMemoryFilename,
+  splitSkillRevision,
   type RoleSkillHistoryDiff,
 } from '../../../shared/contract/roleSkillHistory';
 import { ROLE_ASSETS } from '../../../shared/constants';
+import { guardText, scopedIndexEntry } from './roleAssetService';
 import { atomicWriteMemoryText } from '../../memory/atomicMemoryFile';
 import {
   getRoleDir,
+  getRoleMemoryIndexPath,
   getRoleMemoriesDir,
   getRolesRootDir,
   isSafeRoleId,
@@ -85,13 +88,31 @@ export async function restoreRoleSkill(roleId: string, filename: string): Promis
   const diff = await readRoleSkillDiff(roleId, filename);
   if (!diff) return false;
   const filePath = path.join(getRoleMemoriesDir(roleId), filename);
+  // Preserve the position of other skills within the model's index line budget.
+  const indexPath = getRoleMemoryIndexPath(roleId);
+  const index = await readRegularFile(indexPath);
+  const lines = index === null ? [] : index.split('\n');
+  const description = guardText(splitSkillRevision(diff.previous).description, 2_000);
+  const entry = scopedIndexEntry(filename, description);
+  const position = lines.findIndex(line => line.startsWith(`- [${filename}]`));
+  if (position < 0) lines.push(entry);
+  else lines[position] = entry;
+
   await atomicWriteMemoryText(filePath, diff.previous, {
     validate: (readback) => {
       if (readback !== diff.previous) throw new Error('Role skill restore readback mismatch.');
     },
   });
-  if (await readRegularFile(filePath) !== diff.previous) {
-    throw new Error('Role skill restore readback mismatch.');
+  try {
+    if (await readRegularFile(filePath) !== diff.previous) {
+      throw new Error('Role skill restore readback mismatch.');
+    }
+    const updated = lines.join('\n');
+    if (updated !== index) await atomicWriteMemoryText(indexPath, updated);
+  } catch (error) {
+    // Keep the snapshot retryable if publishing the recall entry fails.
+    await atomicWriteMemoryText(filePath, diff.current);
+    throw error;
   }
   return true;
 }
