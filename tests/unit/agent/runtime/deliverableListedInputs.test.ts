@@ -1070,7 +1070,7 @@ describe('a list whose opening does not say the pages are material stays owed', 
   });
 
   it('a report whose own name holds the word digest is still the output', async () => {
-    const result = await gate(`任务：把工作区里的三个页面整理成一份汇总周报。\n\n源文件：\n${PAGES.map((page, i) => `${i + 1}. ${page}`).join('\n')}\n\n要求：\n1. 先完整读取三个页面。\n2. 生成一份汇总周报，保存为：\n工作区下的单个文件：周报-汇总.html${closing}`, PAGES, ['周报-汇总.html']);
+    const result = await gate(`任务：把工作区里的三个页面整理成一份汇总周报。\n\n源文件：\n${PAGES.map((page, i) => `${i + 1}. ${page}`).join('\n')}\n\n要求：\n1. 先完整读取三个页面，提取关键数字。\n2. 生成一份汇总周报，保存为：\n工作区下的单个文件：周报-汇总.html（覆盖写入即可）。\n3. 输出格式：单文件离线 HTML，可直接转发。\n4. 写完后重新读取 周报-汇总.html 自查，数字与源页面一致。${closing}`, PAGES, ['周报-汇总.html']);
 
     expect(result.missing).toEqual([]);
   });
