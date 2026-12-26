@@ -67,3 +67,105 @@ Tests  1 passed | 70 skipped (71)
 - 当前通道契约无法确认无 ACK 的投递。进程可能在占位后、发出请求前崩溃，这个窗口也保留「送达未确认」，等待用户查看接收会话。
 - 回归通过关库和重新打开模拟发送端重启。服务进程被强制终止的全链路场景未运行。执行尚未结算时沿用产品现有的中断状态处理。
 - 社区对照只采用任务书给出的失败条件，夹具不依赖远端数据。
+
+## Rework r2 (2026-12-26)
+
+`git fetch origin main mq/qa26-07-cron-ack` 得到 main `c28f9579136dc4ca913b4befc68a37386861d0bf`，返修从现有 PR #5425 的 `34d859af73ce3da413a6c692b32676b8285c5843` 继续，无 rebase 或合并。下述实测替代首轮「只重开数据库」和「手填完成状态」的局限。
+
+### 验收条件对照（r2）
+
+下表 U、B、M 分别对应定向单测、浏览器、变异命令。证据档位为 static-contract、hermetic-protocol、fault-injection、real-runtime。真实运行限本地 SQLite、定时服务、WebServer 和 Chromium。外部通道和 agent 输出均用本地替身。
+
+| 条款 | 预期与实测 |
+| --- | --- |
+| AC-1 / G1 | U、B 从 CronService.createJob → runScheduledJob → executeJob 进入正常定时 agent。两张本地工单生成交接摘要。独立 SQLite 收件箱提交 INSERT，sendMessage 的 Promise 永不完成。U 在此处关闭服务、关库并新建服务，B 的 send 进程在这里退出，recover 进程复用两个数据库，执行 CronService.initialize 和真实启动扫描。没有等待 ACK 或执行原任务的 finally。帐号未配置、占位更新被拒均为 0 条，排障后各为 1 条。 |
+| AC-2 / G2 | U、B 期望同一运行 ID 收件 1 条，重启且再次调用产品投递后实测 1 条。历史 1 轮，completed，保留 sessionId、完成时间、摘要「QA-17 已验收，QA-23 待复核」和 delivery-unconfirmed。无目标与观察模式分别没有推送码、记录 observe-mode，均为 0 条、无错误。 |
+| AC-3 | M 的收件表没有唯一约束。相同键第二次 INSERT 后 SELECT count(*) 为 2，断言失败。从备份恢复后为 1。 |
+| AC-4 / G3 | U 覆盖落盘后抛错、返回超时、ACK 写库失败、ACK 挂起与并发。预期和实测均为每键 1 条，无回执的同轮重放不报成功。已知发送前失败可在恢复后首发，有回执才记 pushed。无真实发信、无付费模型。 |
+
+### 反向变异（r2）
+
+在返修起点仅加入重启测试，执行 `npx vitest run tests/unit/cron/cronService.test.ts -t 'recovers a scheduled handoff'`，收件已提交，启动后断言原始节选如下。紧接着的绿色输出来自修复后的同一命令，之后又加入 shell 对照并跑 U。
+
+```text
+[CronService] Marked 1 stale running execution(s) as interrupted
+AssertionError: expected { …(16) } to match object { …(6) }
+    "pushNote": "delivery-unconfirmed",
+-   "result": {
+-     "digest": {
+-       "summary": "QA-17 已验收，QA-23 待复核",
+-     },
+-   },
++   "result": undefined,
+    "sessionId": "cron-agent-session-1",
+-   "status": "completed",
++   "status": "interrupted",
+Tests  1 failed | 50 skipped (51)
+
+Tests  1 passed | 50 skipped (51)
+```
+
+M 使用 `cp` 备份 src/host/cron/cronResultDelivery.ts，临时让 receipt-run 绕过 previous 和 beforeSend 两道检查，运行 `npx vitest run tests/unit/cron/cronResultDelivery.test.ts -t 'throws after delivery'`。从备份复制回原路径并 `cmp` 一致，重跑同命令。过滤产生的 skipped 仅限定向红绿对照。
+
+```text
+AssertionError: expected 2 to be 1 // Object.is equality
+- 1
++ 2
+1126|       expect(receiptCount()).toBe(1);
+Tests  1 failed | 70 skipped (71)
+
+Tests  1 passed | 70 skipped (71)
+```
+
+### 入口核对与范围
+
+- src/host/cron/cronService.ts 的 agent 分支保留原投递正文与静默判定，等完整结果组装后再投递。首轮及 retryExecution 通过 settleLocalCronAction 只结算一次，复用 applyCronRunOutcome 的费用和 incomplete 判定。手动、事件、心跳的本地 agent 复用此分支。U 的 snapshot、预算、终态和服务测试覆盖相关行为。
+- cronPersistence.ts 的 reserveCronResultPush 在同一条有条件 UPDATE 中保存本地终态、完整结果、会话、时间、重试与成本及未确认标记。启动仍将真正未完成的 running 行判为中断。U 以本地 shell 的 echo ok 验证共享非 agent 入口，恢复 stdout 且同轮 1 条。webhook、维护、正常 role-wake 同一调用点，未逐个运行外部动作。取消或中断的 wake、demonstration 不走此推送，tool 和 ipc 直接拒绝。非 agent 退避重试原无单独推送，不扩展行为。
+- cronCloudRuntime.ts 先 persistExecution 再 onCompleted，云端已结算轮只需占位。U 覆盖云运行和幽灵行恢复，未连接云服务。共享 CRON_PUSH_NOTES 通过真实数据库写回读出与未知值过滤测试，CronExecutionPushNote 覆盖中文卡片。没有改飞书连接器、审批或模型契约。
+- 本轮仅保证同一运行 ID。占位后尚未真正发送即退出，仍保守显示未确认。没有回执查询契约，不能保证通道端恰好一次。外发后的自动化桥接、通知和次数上限等 finally 副作用未新增补偿。
+
+### Acceptance self-check（r2）
+
+本地命令如下。初装 `npm ci --replace-registry-host=always` 的 onnxruntime-node 访问 api.nuget.org 报 EAI_AGAIN，未装好依赖时的 Vitest 启动报 ERR_MODULE_NOT_FOUND，均不计入红例。依 .agents/environment.json 用 `npm ci --ignore-scripts --replace-registry-host=always && npm run rebuild-native:system && npm rebuild node-pty --foreground-scripts` 恢复。
+
+```bash
+# U
+npx vitest run tests/unit/cron/{cronService,cronResultDelivery,cronExecutionCostPersistence,cronPersistence,cronRunCostMeter,cronRunTerminalStatusPersistence,cronAgentSnapshot,cronAgentFlatFeeBudgetWarn,cronCloudRuntime,cronCloudGhostExecutions.realSqlite}.test.ts tests/renderer/components/CronExecutionPushNote.test.tsx --maxWorkers=2
+npm run typecheck
+npx eslint src/host/cron/{cronService,cronPersistence,cronRunCostMeter}.ts tests/unit/cron/{cronService,cronExecutionCostPersistence}.test.ts tests/renderer/components/CronExecutionPushNote.test.tsx tests/e2e/cronDetailHeaderScroll.spec.ts
+git diff --check
+PROMPT_RECEIPTS=1 npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+PROMPT_RECEIPTS=1 npm run gates:fast
+# B
+CHROME_PATH=/usr/bin/chromium npm run verify:browser-runtime -- --channel chrome --require-system-chrome
+npx playwright test --config tests/e2e/ack.temp.config.ts tests/e2e/cronDetailHeaderScroll.spec.ts -g 'completed cron run explains' --retries=0
+ss -ltnp 'sport = :21628'
+```
+
+B 使用临时配置继承 tests/e2e/playwright.e2e.config.ts，保留 Web 和 renderer 构建，覆盖 reporter 为 list，outputDir 指向临时目录，headless 为 true，launchOptions.executablePath 为 /usr/bin/chromium。隔离 HOME、TMPDIR、CODE_AGENT_E2E_HOME、CODE_AGENT_E2E_DATA_DIR、CRON_DETAIL_SCREENSHOT_DIR。设置 CI=true CODE_AGENT_KEYCHAIN_DISABLED=1 CODE_AGENT_SKIP_CLOUD_SESSION_LIST=1 OS_SANDBOX_ENABLED=false CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1 E2E_DISABLE_VIDEO=1 E2E_WEB_PORT=21628。第一次跨库导入会话失败 `SqliteError: table sessions has 30 columns but 26 values were supplied`，改为显式选取会话列。Web 库导入已停用的测试任务和原样运行行，未在浏览器夹具指定任何执行状态、结果或推送码。
+
+- 类型检查通过。提示词说明已追加，解析到 `docs/eval/prompt-receipts/b1af60352df5ed5f63be897b995755d16e6429e8a22562b3720a9bc82ec8bc0b.json`，未运行评测或编辑收据。
+- 快门原文 `✗ gates:fast FAILED: FAIL: private inputs missing. receipt=d5cd8436-bf8b-4f9e-b13c-ce7f9ef5a89a`。Cloud 无 NEO_EVAL_ANSWERS_DIR 或兄弟仓 code-agent-private-archive/eval，后续步骤未运行。按施工环境保留草稿，私有输入门交下游。未运行 mini 的 mq-focus.py、mq-gate.sh 或全仓检查。
+- CI 单列。返修前 #5425 的 [Unit + renderer vitest (shard 1/6)](https://github.com/neo-cowork/code-agent/actions/runs/51960559648/job/160653306683) 报 `Process completed with exit code 1.`。gh run view --log-failed 和 jobs API 的日志下载返回 Forbidden，无法归因。按 .github/workflows/swarm-ci.yml 展开失败步骤如下，未在本地跑全分片。新提交 CI 以 PR 为准。
+
+```bash
+node scripts/ci/vitest-with-flake-ledger.mjs --job "Unit + renderer vitest shard 1" -- npx vitest run tests/unit tests/renderer \
+  --shard=1/6 --retry=1 \
+  --exclude 'tests/unit/tools/modules/network/webSearch.test.ts' \
+  --exclude 'tests/unit/agent/goalVerifyGate.test.ts' \
+  --exclude 'tests/unit/permissions/writebackEdit.test.ts' \
+  --exclude 'tests/unit/runtime/runtimeAssetStatus.test.ts' \
+  --exclude 'tests/unit/security/commandSafety.approvalDecisionGaps.test.ts' \
+  --exclude 'tests/integration/delegate-reminders/delegateRemindersCreateFaultInjection.test.ts' \
+  --exclude 'tests/integration/sandbox/bubblewrapWrap.test.ts'
+```
+
+### 本地结果与截图
+
+- 被测提交 `1cab6a755416a0b15cfb42fc6b615ad9a2d0dd78`，树 `0861d2b78df4b46ce05bfdc6e0e90a3ba40f00be`。之后只追加证据和截图。U 实测 `Test Files  11 passed (11)`、`Tests  212 passed (212)`，0 失败、0 跳过。ESLint 0 错误，cronService.ts 现有非空断言 2 条警告。差异检查通过。
+- B 实测 `1 passed (3.0m)`，0 失败、0 跳过。Web 数据库只读核查 `SELECT id,status,push_note,json_extract(result,'$.digest.summary') FROM cron_executions` 返回唯一行 `27ff3bad-1005-4bd9-9e7c-b7e42d241286 | completed | delivery-unconfirmed | QA-17 已验收，QA-23 待复核`。截图自检确认历史一行与详情都显示「完成」，结果推送区显示「送达未确认，请先查看收件会话。」，正文完整，无失败重跑按钮。上方配置提示源自隔离 Web 未配置真实通道。WebServer 和 Chromium 已退出，端口无监听，进程表仅剩已退出待回收的 Z 状态项。
+- [恢复后的运行详情](N-QA26-07-CRON-ACK.png)，1440 × 1080，SHA-256 `a735d7145ad1432279e12753a02546d51ed4f3a1a860bc47a82ae5e40ea14b65`。
+
+### 任务书缺什么、我假设了什么（r2）
+
+没有指定交接数据和调度频率，使用两张虚构工单与每三小时的本地任务，直接调用生产 tick 入口，不等待墙钟。接收端以测试边界可见的执行 ID 关联收件行，无通道幂等假设。发送进程结束前调用服务 shutdown 并关闭数据库，原投递始终挂起，没有使用 SIGKILL。Web 只读取复制的恢复行，未连接外部帐号。
