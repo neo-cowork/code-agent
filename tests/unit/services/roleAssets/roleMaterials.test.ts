@@ -23,7 +23,8 @@ afterEach(async () => {
 });
 
 async function readAs(roleId: string | undefined, filename: string) {
-  return memoryReadModule.createHandler().execute(
+  const handler = await memoryReadModule.createHandler();
+  return handler.execute(
     { scope: 'materials', filename, roleId: 'role-a' },
     { abortSignal: signal, subagent: roleId ? { agentRole: roleId } : undefined } as ToolContext,
     async () => ({ allow: true }),
