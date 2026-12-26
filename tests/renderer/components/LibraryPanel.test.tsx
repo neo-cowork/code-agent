@@ -213,12 +213,16 @@ describe('LibraryPanel', () => {
     const ordinary = makeItem({ id: 'ordinary', title: 'Ordinary.html', pathOrUri: '/data/ordinary.html', kind: 'artifact' });
     const timestamp = Date.UTC(2026, 1, 3, 12, 30);
     let previousLanguage: 'zh' | 'en';
+    let previousOpenPreview: ReturnType<typeof useAppStore.getState>['openPreview'];
+    const openPreview = vi.fn();
     let enabled: boolean;
     let instruction: string;
 
     beforeEach(() => {
-      previousLanguage = useAppStore.getState().language;
-      useAppStore.setState({ language });
+      const previousState = useAppStore.getState();
+      previousLanguage = previousState.language;
+      previousOpenPreview = previousState.openPreview;
+      useAppStore.setState({ language, openPreview });
       enabled = true;
       instruction = 'Summarize the latest metrics';
       listLibraryItems.mockResolvedValue([active, failed, ordinary]);
@@ -241,9 +245,9 @@ describe('LibraryPanel', () => {
     });
 
     afterEach(() => {
-      useAppStore.setState({ language: previousLanguage });
+      cleanup();
+      useAppStore.setState({ language: previousLanguage, openPreview: previousOpenPreview });
       vi.unstubAllGlobals();
-      vi.restoreAllMocks();
     });
 
     it('shows frequency and the refresh timestamp in the list and expanded details', async () => {
@@ -258,7 +262,6 @@ describe('LibraryPanel', () => {
     });
 
     it('surfaces rollback, opens the restored path, and edits or disables the refresh job', async () => {
-      const openPreview = vi.spyOn(useAppStore.getState(), 'openPreview').mockImplementation(() => {});
       const cronInvoke = vi.fn((_domain, action, payload) => {
         if (action === 'saveArtifactRefresh') instruction = payload.instruction;
         if (action === 'updateJob') enabled = payload.updates.enabled;
@@ -291,7 +294,6 @@ describe('LibraryPanel', () => {
     });
 
     it('leaves ordinary artifacts with their existing preview, edit and delete actions', async () => {
-      const openPreview = vi.spyOn(useAppStore.getState(), 'openPreview').mockImplementation(() => {});
       render(<LibraryPanel />);
       const row = within((await screen.findByText(ordinary.title)).closest('tr')!);
       expect(row.queryByText(frequency)).toBeNull();
