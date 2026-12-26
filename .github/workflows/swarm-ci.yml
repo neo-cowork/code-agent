@@ -133,7 +133,7 @@ on:
       - 'packages/internal/evaluation-center/snapshots/request-replay/*.state.json'
   push:
     branches: [main]
-  # 11-07 合并队列：merge_group 不支持 paths 过滤，队列里每批一律跑全套；文末 merge-queue-gate 汇总成必需检查 ai-review
+  # 11-07 合并队列：merge_group 不支持 paths 过滤，按整批真实差异分流；文末 merge-queue-gate 汇总成必需检查 ai-review
   merge_group:
   workflow_dispatch:
 
@@ -142,6 +142,51 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
+  queue-scope:
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+    timeout-minutes: 5
+    outputs:
+      docs: ${{ steps.scope.outputs.docs }}
+    steps:
+      - uses: actions/checkout@v5
+        if: github.event_name == 'merge_group'
+      - name: Verify merge group scope
+        id: scope
+        env:
+          BASE: ${{ github.event.merge_group.base_sha }}
+          HEAD_SHA: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" != merge_group ]]; then
+            echo 'docs=false' >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          [[ "$BASE" =~ ^[0-9a-f]{40}$ && "$HEAD_SHA" == "$(git rev-parse HEAD)" ]]
+          git fetch --no-tags --depth=1 origin "$BASE"
+          git diff --raw -z --no-renames "$BASE" "$HEAD_SHA" > "$RUNNER_TEMP/group.diff"
+          if python3 - "$RUNNER_TEMP/group.diff" <<'PYTHON'
+          import pathlib, re, sys
+          parts = pathlib.Path(sys.argv[1]).read_bytes().split(b'\0')
+          if len(parts) < 3 or len(parts) % 2 != 1 or parts[-1]:
+              sys.exit(1)
+          for meta, path in zip(parts[::2], parts[1::2]):
+              if path.lower().endswith((b'/agents.md', b'/claude.md', b'/review.md', b'/skill.md')):
+                  sys.exit(1)
+              if not (meta.startswith(b':100644 100644 ') and meta.endswith(b' M')
+                      and re.fullmatch(rb'(?:README|docs/(?:ARCHITECTURE|(?:architecture|guides)/[a-z0-9_-]+))\.md', path)):
+                  sys.exit(1)
+          PYTHON
+          then
+            git diff --check "$BASE" "$HEAD_SHA"
+            node scripts/ci/check-repository-structure.mjs
+            node scripts/ci/check-notice-anchors.mjs
+            echo 'docs=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'docs=false' >> "$GITHUB_OUTPUT"
+          fi
+
   # ---------------------------------------------------------------------------
   # Smoke: 每个 PR 必跑，目标 <30s
   # ---------------------------------------------------------------------------
@@ -533,6 +578,8 @@ jobs:
 
   # Playwright 镜像没有 lsof / ps 等且容器内不许 apt：在宿主 runner（自带这些工具）上连库打包，容器 job 下载。
   container-tools:
+    needs: queue-scope
+    if: needs.queue-scope.outputs.docs == 'false'
     name: Bundle host tools for container jobs
     runs-on: ubuntu-24.04
     timeout-minutes: 5
@@ -570,6 +617,8 @@ jobs:
   # node-pty 没有 linux prebuild，需 g++/make；Playwright 镜像不带编译器且容器内不许 apt，
   # 所以在宿主 runner 上编出 pty.node（N-API，ABI 稳定），full 下载使用。
   node-pty-binding:
+    needs: queue-scope
+    if: needs.queue-scope.outputs.docs == 'false'
     name: Build node-pty binding
     runs-on: ubuntu-24.04
     timeout-minutes: 15
@@ -812,6 +861,8 @@ jobs:
         run: node scripts/perf-journey-ratchet.mjs
 
   linux-sandbox:
+    needs: queue-scope
+    if: needs.queue-scope.outputs.docs == 'false'
     name: Linux bubblewrap integration
     # Ubuntu 22.04 permits unprivileged user namespaces; the Playwright container
     # lacks bwrap and cannot exercise nested network namespaces. Keep the real jail.
@@ -860,8 +911,9 @@ jobs:
         run: node scripts/ci/vitest-with-flake-ledger.mjs --job "Linux bubblewrap integration" -- npx vitest run tests/integration/sandbox/bubblewrapWrap.test.ts --retry=1
 
   darwin:
+    needs: queue-scope
+    if: github.event_name == 'merge_group' && needs.queue-scope.outputs.docs == 'false'
     name: Darwin-gated vitest (merge group)
-    if: github.event_name == 'merge_group'
     runs-on: macos-latest
     timeout-minutes: 20
     steps:
@@ -917,17 +969,24 @@ jobs:
   # ---------------------------------------------------------------------------
   # 合并队列总闸（11-07 仓库迁到 neo-cowork 组织开 merge queue）：
   # 分支规则的必需检查只有 ai-review。PR 上它是 ship 写的人审判决状态；
-  # 合并队列的临时合并提交上没有那个状态，由这个任务产出同名检查，并要求 smoke/unit/full/darwin/linux-sandbox 全部 success。
+  # 合并队列的临时合并提交上没有那个状态，由这个任务产出同名检查，仅已核实的说明文档批使用文档检查，其他批要求五项全绿。
   # always()：上游失败时本任务照跑并失败——若被跳过，GitHub 会把跳过的必需检查当通过。
   # ---------------------------------------------------------------------------
   merge-queue-gate:
     name: ai-review
     if: ${{ always() && github.event_name == 'merge_group' }}
-    needs: [smoke, unit, full, darwin, linux-sandbox]
+    needs: [queue-scope, smoke, unit, full, darwin, linux-sandbox]
     runs-on: ubuntu-24.04
     steps:
-      - name: Swarm smoke/unit/full/darwin/linux-sandbox 全部通过
+      - name: 核对文档检查或全套 Swarm
         run: |
+          set -eu
+          test "${{ needs.queue-scope.result }}" = success
+          if [[ "${{ needs.queue-scope.outputs.docs }}" == true ]]; then
+            test "${{ needs.smoke.result }} ${{ needs.unit.result }} ${{ needs.full.result }} ${{ needs.darwin.result }} ${{ needs.linux-sandbox.result }}" = "skipped skipped skipped skipped skipped"
+            exit 0
+          fi
+          test "${{ needs.queue-scope.outputs.docs }}" = false
           echo "smoke=${{ needs.smoke.result }} unit=${{ needs.unit.result }} full=${{ needs.full.result }} darwin=${{ needs.darwin.result }} linux-sandbox=${{ needs.linux-sandbox.result }}"
           test "${{ needs.smoke.result }}" = success
           test "${{ needs.unit.result }}" = success
