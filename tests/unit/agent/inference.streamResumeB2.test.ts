@@ -12,7 +12,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContextAssemblyCtx } from '../../../src/host/agent/runtime/contextAssembly';
 import { inference } from '../../../src/host/agent/runtime/contextAssembly/inference';
-import { logger } from '../../../src/host/agent/runtime/contextAssembly/shared';
+import { logger, type ContextTranscriptEntry } from '../../../src/host/agent/runtime/contextAssembly/shared';
+import { projectContextRecovery } from '../../../src/host/agent/runtime/contextAssembly/inferenceContextRecovery';
+import { getHostUiLocale } from '../../../src/host/config/hostUiLocale';
+import { getHostTurnProgress } from '../../../src/shared/i18n/hostTurnProgress';
 import { retryEvents } from '../../../src/host/model/providers/retryStrategy';
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
 import { ControlState } from '../../../src/host/agent/runtime/controlState';
@@ -634,8 +637,12 @@ describe('inference context shrink retries', () => {
 
   function driveOverflow() {
     const state = new CompressionState();
-    const ctx = buildCtx({ contextHealth: ContextHealthState.forTest({ compressionState: state }) });
     const pipeline = new CompressionPipeline();
+    const ctx = buildCtx({
+      compressionPipeline: pipeline,
+      contextHealth: ContextHealthState.forTest({ compressionState: state }),
+      turnTrace: { record: vi.fn() } as unknown as ContextAssemblyCtx['runtime']['turnTrace'],
+    });
     const transcript: ProjectableMessage[] = [
       { id: 'system', role: 'system', content: 'system' },
       { id: 'oldest', role: 'user', content: 'oldest '.repeat(900) },
@@ -663,10 +670,13 @@ describe('inference context shrink retries', () => {
         enableMicrocompact: false,
         enableContextCollapse: false,
       });
-      return (overflow ? pipeline.handleOverflow(state, apiView, {
-        depth: overflow.depth,
-        targetTokens: 700,
-      }).apiView : apiView) as unknown as Awaited<ReturnType<typeof ctx.buildModelMessages>>;
+      const entries = apiView.map((entry, turnIndex) =>
+        ({ ...entry, originMessageId: entry.id, timestamp: 1, turnIndex })) as ContextTranscriptEntry[];
+      return projectContextRecovery(ctx, entries, { pinned: [], retained: [], excluded: [] }, {
+        contextWindowSize: 10_000,
+        autocompactTriggerTokens: 705,
+        combinedPromptTokens: 5,
+      }) as unknown as Awaited<ReturnType<typeof ctx.buildModelMessages>>;
     });
     ctx.inference = () => inference(ctx);
     const provider = vi.mocked(ctx.runtime.modelRouter.inference);
@@ -709,7 +719,7 @@ describe('inference context shrink retries', () => {
     const { ctx, provider, overflow, depths } = driveOverflow();
     provider.mockRejectedValue(overflow);
 
-    await expect(inference(ctx)).rejects.toThrow();
+    await expect(inference(ctx)).rejects.toThrow(getHostTurnProgress(getHostUiLocale()).contextRecoveryPaused);
     expect(depths).toEqual([0, 1, 2, 3]);
     expect(provider).toHaveBeenCalledTimes(4);
     expect(ctx.compressionRecovery._autoCompactPaused).toBe(true);
@@ -718,5 +728,15 @@ describe('inference context shrink retries', () => {
       data: expect.objectContaining({ kind: 'paused', code: 'auto-compaction-paused' }),
     }));
     expect(ctx.inferenceRecovery.contextOverflow).toBeUndefined();
+  });
+
+  it('pauses before dispatch when all tiers leave the projected request over the summary threshold', async () => {
+    const { ctx, provider, state } = driveOverflow();
+    ctx.compressionRecovery.contextShrinkTarget = 5;
+
+    await expect(inference(ctx)).rejects.toThrow(getHostTurnProgress(getHostUiLocale()).contextRecoveryPaused);
+    expect(provider).not.toHaveBeenCalled();
+    expect(state.getCommitsByLayer('overflow-recovery').map((commit) => commit.metadata?.tier))
+      .toEqual(['truncate', 'compact', 'drop']);
   });
 });

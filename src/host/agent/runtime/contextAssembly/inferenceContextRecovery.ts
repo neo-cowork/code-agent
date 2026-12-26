@@ -28,9 +28,9 @@ export function projectContextRecovery(
 
   const providerWindow = overflow?.windowTokens;
   const window = providerWindow !== undefined && providerWindow > 0 ? providerWindow : budgets.contextWindowSize;
-  const historyBudget = window - (ctx.runtime.modelConfig.maxTokens ?? 0) - budgets.combinedPromptTokens;
+  const inputBudget = window - (ctx.runtime.modelConfig.maxTokens ?? 0);
   const targetTokens = overflow
-    ? Math.min(budgets.autocompactTriggerTokens, historyBudget)
+    ? Math.min(budgets.autocompactTriggerTokens, inputBudget) - budgets.combinedPromptTokens
     : proactiveTarget ?? budgets.autocompactTriggerTokens;
   const state = ctx.runtime.contextHealth.compressionState;
   const result = ctx.runtime.compressionPipeline.handleOverflow(state, apiView, {
