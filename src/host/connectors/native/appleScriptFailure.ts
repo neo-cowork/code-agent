@@ -133,8 +133,11 @@ export function describeAppleScriptFailure(
   if (error instanceof AwaitingAutomationPermission) code = error.code;
   else if (fields.killed === true || fields.signal === 'SIGTERM' || fields.code === 'ETIMEDOUT') code = 'timeout';
   // The failed command line can echo model-supplied text, unlike the native diagnostic in stderr.
-  else if (isAppleEventsDenied(fields.stderr ?? text) || /not authorized/i.test(typeof fields.stderr === 'string' ? fields.stderr : text)) code = 'not_authorized';
-  else if (APPLE_SCRIPT_NOT_FOUND_PATTERN.test(text)) code = 'not_found';
+  // Photos keeps the narrower text above, so an album name quoted in its diagnostic never decides the class.
+  else if (isAppleEventsDenied(app === NATIVE_APP_NAMES.photos.en ? text : (fields.stderr ?? text))
+    || /not authorized/i.test(app === NATIVE_APP_NAMES.photos.en ? text : (typeof fields.stderr === 'string' ? fields.stderr : text))) {
+    code = 'not_authorized';
+  } else if (APPLE_SCRIPT_NOT_FOUND_PATTERN.test(text)) code = 'not_found';
   let english: boolean;
   try {
     english = getConfigService().getSettings().ui?.language === 'en';
