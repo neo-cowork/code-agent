@@ -17,6 +17,8 @@ import { acceptWakeProposal, listRoles, listWakeProposals } from '../../../servi
 import { PlanetSphere } from '../../brand/PlanetSphere';
 import { resolveRoleIcon } from '../shared/RoleIcon';
 import { usePinnedLibraryItems } from './ChatInput/PinnedLibraryChips';
+import { useAppStore } from '../../../stores/appStore';
+import { NextExpertNote } from './NextExpertNote';
 import { resolveBannerRoleId } from './RoleFirstWakeCard';
 
 type ResumableSession = Pick<
@@ -156,30 +158,36 @@ export const NewSessionWelcome: React.FC<{
   // 分支接住，显示「继续上次的会话：{角色名}」+「这条会话还没有内容」，对刚建好的
   // 专家 thread 自相矛盾（2026-11-05 owner 返修）。专家分支优先于 resumed 分支。
   const expertRoleId = resolveBannerRoleId(session ?? undefined);
-  const [expert, setExpert] = useState<ExpertRoleInfo | null>(null);
+  const nextExpert = useAppStore((state) => state.activeAgentSessionKey === session?.id ? state.activeAgentId : null);
+  const answeringRoleId = expertRoleId ? nextExpert ?? expertRoleId : null;
+  const [loadedExpert, setExpert] = useState<(ExpertRoleInfo & { roleId: string; ownerId: string }) | null>(null);
+  const expert = loadedExpert?.roleId === answeringRoleId ? loadedExpert : null;
 
   useEffect(() => {
-    if (!expertRoleId) {
+    if (!expertRoleId || !answeringRoleId) {
       setExpert(null);
       return undefined;
     }
     let cancelled = false;
     // 卡片数据只取角色既有数据（醒来提议 + 快捷开场 prompt），不加模型调用、不编造。
-    void Promise.all([listRoles(), listWakeProposals(expertRoleId)])
+    void Promise.all([listRoles(), listWakeProposals(answeringRoleId)])
       .then(([entries, proposals]) => {
         if (cancelled) return;
-        const entry = entries.find((candidate) => candidate.roleId === expertRoleId);
+        const entry = entries.find((candidate) => candidate.roleId === answeringRoleId);
+        const owner = entries.find((candidate) => candidate.roleId === expertRoleId);
         setExpert({
-          name: (entry?.displayName?.trim() ? localizeBuiltinRole(expertRoleId, { name: entry.displayName.trim() }, language).name : '') || expertRoleId,
-          cards: buildExpertRoleCards(entry?.icon, localizeBuiltinRoleCopy(expertRoleId, { quickPrompts: entry?.quickPrompts ?? [] }, language).quickPrompts, proposals),
+          roleId: answeringRoleId,
+          ownerId: expertRoleId,
+          name: (owner?.displayName?.trim() ? localizeBuiltinRole(expertRoleId, { name: owner.displayName.trim() }, language).name : '') || expertRoleId,
+          cards: buildExpertRoleCards(entry?.icon, localizeBuiltinRoleCopy(answeringRoleId, { quickPrompts: entry?.quickPrompts ?? [] }, language).quickPrompts, proposals),
         });
       })
       .catch(() => {
         // roles IPC 不可用：保底用 roleId 命名、不摆卡（展示名兜底与 RoleFirstWakeCard 一致）
-        if (!cancelled) setExpert({ name: expertRoleId, cards: [] });
+        if (!cancelled) setExpert({ roleId: answeringRoleId, ownerId: expertRoleId, name: expertRoleId, cards: [] });
       });
     return () => { cancelled = true; };
-  }, [expertRoleId, language]);
+  }, [expertRoleId, answeringRoleId, language]);
   // 纯对话（无工作区）是默认形态，不必再标「空白会话」——用户反馈看不懂、是噪音。
   // 只有继承了项目/工作区上下文时才显示上下文标签（"项目会话 · name"），告诉用户这条会话带了上下文。
   const hasWorkspaceContext = Boolean(workingDirectory?.trim());
@@ -212,7 +220,7 @@ export const NewSessionWelcome: React.FC<{
     } : current);
   };
   const handleSuggestionActivate = (prompt: string, wakeProposalTitle?: string) => {
-    if (!expertRoleId) {
+    if (!answeringRoleId) {
       // 通用示例卡：永远只填 composer，不发送（FB-1091）。
       onFillDraft(prompt);
       return;
@@ -223,7 +231,11 @@ export const NewSessionWelcome: React.FC<{
     }
     // 与 RoleWakeProposalsCard 同一 accept 路径：先让 host 原子消费 pending 提议，
     // 再使用 host 返回的 prompt 走原有一键直发 / FB-580 填草稿行为。
-    void acceptWakeProposal(expertRoleId, wakeProposalTitle)
+    if (answeringRoleId !== expertRoleId) {
+      onFillDraft(prompt);
+      return;
+    }
+    void acceptWakeProposal(answeringRoleId, wakeProposalTitle)
       .then((accepted) => {
         removeWakeProposalCard(wakeProposalTitle);
         if (!accepted) return;
@@ -254,7 +266,7 @@ export const NewSessionWelcome: React.FC<{
           <div className="min-w-0">
             <h1 className="text-xl font-semibold text-zinc-100" data-testid="chat-welcome-title">
               {expertRoleId
-                ? (expert?.name ?? expertRoleId)
+                ? (loadedExpert?.ownerId === expertRoleId ? loadedExpert.name : expertRoleId)
                 : resumedSession
                   ? t.chat.resumedEmptyTitle.replace('{title}', getDisplaySessionTitle(resumedSession.title, language))
                   : t.chat.welcomeTitle}
@@ -266,6 +278,9 @@ export const NewSessionWelcome: React.FC<{
                   ? t.chat.resumedEmptySubtitle.replace('{time}', formatRelativeTime(t, resumedSession.updatedAt))
                   : ordinarySubtitle}
             </p>
+            {expertRoleId && answeringRoleId && answeringRoleId !== expertRoleId && (
+              <NextExpertNote owner={expertRoleId} guest={answeringRoleId} />
+            )}
           </div>
           {/* 上下文标签只读展示（2026-07-29：目录 chip 入口已删——
               目录选择收进侧栏「项目」区的新建项目流程与项目行 ⋯ 菜单）。 */}

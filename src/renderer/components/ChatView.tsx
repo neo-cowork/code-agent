@@ -636,6 +636,9 @@ export const ChatView: React.FC = () => {
           const delivery = preflightError
             ? await sendMessage({ ...outboundEnvelope, sessionId: feedbackSessionId ?? undefined }, { preflightError })
             : await sendMessage(outboundEnvelope);
+          if (feedbackSessionId && isChatSendAccepted(delivery)) {
+            useAppStore.getState().consumeNextExpert(feedbackSessionId, envelope.context?.preferredAgentId);
+          }
           if (delivery?.outcome === 'queued' && feedbackSessionId) {
             setPendingAssistantFeedback((current) => transitionAssistantFeedback(current, {
               type: 'enqueue_succeeded',
@@ -726,8 +729,13 @@ export const ChatView: React.FC = () => {
   }, [currentSessionId, streamSnapshot?.turnId]);
 
   const handleSendMessage = useCallback(async (content: string, attachments?: MessageAttachment[]) => {
-    return handleSendEnvelopeWithCronFollowUp(buildEnvelope(content, attachments));
-  }, [buildEnvelope, handleSendEnvelopeWithCronFollowUp]);
+    const envelope = buildEnvelope(content, attachments);
+    const { activeAgentId, activeAgentOwnerId, activeAgentSessionKey } = useAppStore.getState();
+    if (activeAgentOwnerId && activeAgentSessionKey === currentSessionId) {
+      envelope.context = { ...envelope.context, preferredAgentId: activeAgentId };
+    }
+    return handleSendEnvelopeWithCronFollowUp(envelope);
+  }, [buildEnvelope, currentSessionId, handleSendEnvelopeWithCronFollowUp]);
 
   const durableContinue = useGuardedDurableContinue(durableResume?.interruptCause, useDurableResumeContinuation(currentSessionId, durableResume?.runId));
   const showDurableContinue = useDurableContinueVisible(durableResume, effectiveIsProcessing);

@@ -660,7 +660,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       inputAreaRef.current?.focus();
       return;
     }
-    const { activeAgentId: previousActiveAgentId, activeAgentSessionKey: previousActiveAgentSessionKey } = useAppStore.getState();
+    const { activeAgentId: previousActiveAgentId, activeAgentSessionKey: previousActiveAgentSessionKey, activeAgentOwnerId } = useAppStore.getState();
     let mutatedActiveAgent = false;
     if (agentCommand.kind === 'clear') {
       setActiveAgentId(null);
@@ -746,7 +746,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
           setAttachments(draftSnapshot.attachments);
           setPendingPromptCommand(draftSnapshot.pendingPromptCommand);
           setPendingAgentSelection(draftSnapshot.pendingAgentSelection);
-          if (mutatedActiveAgent) {
+          if (mutatedActiveAgent && !activeAgentOwnerId) {
             useAppStore.getState().setActiveAgentForSession(previousActiveAgentSessionKey, previousActiveAgentId);
           }
           if (typeof setSessionReferences === 'function') setSessionReferences(draftSnapshot.sessionReferences);
