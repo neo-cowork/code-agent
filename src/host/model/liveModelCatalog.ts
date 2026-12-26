@@ -17,7 +17,7 @@ import {
   type ModelPricingEntry,
 } from '../../shared/constants';
 import type { ModelCapability, ModelInfo, ModelProviderProtocol } from '../../shared/contract';
-import { inferModelCapabilities, isPureGenerationModel } from '../../shared/modelRuntime';
+import { inferModelCapabilities, isPureGenerationModel, normalizeModelIdForClassification } from '../../shared/modelRuntime';
 import { getUserConfigDir } from '../config/configPaths';
 import type {
   DiscoverModelsPayload,
@@ -36,6 +36,9 @@ const MAX_BACKOFF_EXPONENT = 10;
 
 const NON_CHAT_MODEL_ID_PATTERN =
   /embed|embedding|rerank|tts|audio|whisper|speech|cogvideo|cogview|dall-?e|stable-diffusion|midjourney|ideogram|recraft|seedream|kolors|(?:^|[/\s_-])(bge|asr|realtime|transcribe|transcription|flux|imagen|wanx|sdxl)(?:[/\s_.-]|$)/i;
+
+const NON_CHAT_RELAY_MODEL_ID_PATTERN =
+  /^(?:google\/)?(?:lyria-|gemini-nano-banana-|gemini-omni-1\.[12]-flash$)/;
 
 const KNOWN_NON_CHAT_MODEL_IDS = new Set<string>([
   QWEN_OMNI_REALTIME_TRANSCRIPTION_MODEL.toLowerCase(),
@@ -216,16 +219,16 @@ function clonePricing(entry: ModelPricingEntry | undefined): ModelPricingEntry |
 }
 
 function normalizeBareModelId(modelId: string): string {
-  const lowered = modelId.trim().toLowerCase();
-  const slashIdx = lowered.lastIndexOf('/');
-  return slashIdx >= 0 ? lowered.slice(slashIdx + 1) : lowered;
+  return modelId.slice(modelId.lastIndexOf('/') + 1);
 }
 
 function isNonChatModel(modelId: string, capabilities?: ModelCapability[]): boolean {
-  if (KNOWN_NON_CHAT_MODEL_IDS.has(normalizeBareModelId(modelId))) {
+  const id = normalizeModelIdForClassification(modelId);
+  const bareId = normalizeBareModelId(id);
+  if (KNOWN_NON_CHAT_MODEL_IDS.has(bareId) || /-image(?:-|$)/.test(bareId)) {
     return true;
   }
-  if (NON_CHAT_MODEL_ID_PATTERN.test(modelId)) {
+  if (NON_CHAT_MODEL_ID_PATTERN.test(id) || NON_CHAT_RELAY_MODEL_ID_PATTERN.test(id)) {
     return true;
   }
   if (capabilities && isPureGenerationModel(capabilities)) {

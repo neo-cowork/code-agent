@@ -130,6 +130,34 @@ describe('provider model discovery parsing', () => {
     expect(idsFor('custom-commonstack-longcat')).toEqual(['LongCat-2.0-Preview', 'LongCat-2.0']);
   });
 
+  const relayAliases = [
+    ['glm', ['z-ai/glm-5.1', '~z-ai/glm-latest']],
+    ['zhipu', ['z-ai/glm-5.1', '~z-ai/glm-latest']],
+    ['openai', ['~openai/gpt-latest']],
+    ['gemini', ['~google/gemini-flash-latest']],
+    ['deepseek', ['~deepseek/deepseek-latest']],
+    ['moonshot', ['~moonshotai/kimi-latest', '~moonshot/kimi-latest']],
+    ['grok', ['~x-ai/grok-latest', '~xai/grok-latest']],
+    ['claude', ['~anthropic/claude-latest']],
+  ] as const;
+
+  it.each(relayAliases)('isolates %s relay aliases in a mixed listing', (family, expected) => {
+    const ids = [...new Set(relayAliases.flatMap(([, aliases]) => [...aliases])), 'other/claude-latest'];
+    const models = parseDiscoveredModelsResponse({ data: ids.map(id => ({ id })) });
+    expect(filterDiscoveredModelsForProvider(`custom-relay-${family}`, models).map(model => model.id))
+      .toEqual(expected);
+  });
+
+  it('classifies model capabilities independently of the relay suffix', () => {
+    const ids = ['vendor/veo', 'vendor/music', 'vendor/model-image', 'qwen/qwen3.8-omni-flash'];
+    for (const id of ids) {
+      const models = parseDiscoveredModelsResponse({
+        data: ['', ':batch', ':free', ':tee'].map(suffix => ({ id: id + suffix })),
+      });
+      expect(models.map(model => model.capabilities)).toEqual(Array(4).fill(models[0].capabilities));
+    }
+  });
+
   it('returns the endpoint model list when requested and keeps normal family filtering by default', async () => {
     const fetch = vi.spyOn(globalThis, 'fetch').mockImplementation(async () => Response.json({
       data: [{ id: 'gateway-chat' }, { id: 'mimo-v2.5-pro' }],

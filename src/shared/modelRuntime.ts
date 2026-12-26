@@ -478,8 +478,12 @@ export function mediaTypeForGenCapability(cap: ModelCapability): 'image' | 'vide
   return null;
 }
 
+export function normalizeModelIdForClassification(modelId: string): string {
+  return modelId.split(':', 1)[0].trim().toLowerCase();
+}
+
 export function inferModelCapabilities(modelId: string): ModelCapability[] {
-  const id = modelId.toLowerCase();
+  const id = normalizeModelIdForClassification(modelId);
 
   // 生成能力（输出）——先判，且与 vision（输入）互斥消歧。视频/音乐与图像同样边界锚定（对称）。
   const isImageGen = /(^|[/\s-])(image|t2i|text2image|draw|paint|imagen|wanx|gpt-image|cogview|flux)([\w.]*)?([\s./-]|$)/.test(id) && !/\b(4o|vl|omni|vision)\b/.test(id);
