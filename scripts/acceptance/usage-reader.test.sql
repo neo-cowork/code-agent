@@ -2,6 +2,13 @@
 \set ON_ERROR_STOP on
 begin;
 set local lock_timeout = '2s';
+-- This fixture is private to the transaction, including in an empty migrated DB.
+delete from public.jev_judge_global_usage
+where day between (now() at time zone 'UTC')::date - 14 and (now() at time zone 'UTC')::date + 1;
+insert into public.jev_judge_global_usage (day, calls, est_cost_usd)
+select (now() at time zone 'UTC')::date + offset_days, calls, cost
+from (values (0, 7, 0.037), (-13, 20, 0.12), (-14, 90, 0.5), (1, 88, 0.4))
+     as fixture(offset_days, calls, cost);
 -- Simulate a reporting instance without PUBLIC access. Do not change the source DB.
 revoke usage on schema public from public;
 \ir usage-reader.sql
