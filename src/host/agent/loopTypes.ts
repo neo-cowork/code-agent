@@ -104,6 +104,8 @@ export interface AgentLoopConfig {
   unattendedTurn?: boolean;
   /** runRegistration === auxiliary. */
   auxiliaryRun?: boolean;
+  /** Original request for helper display names in an auxiliary run; never a permission input. */
+  spawnNamingUserPrompt?: string;
   /**
    * 审批卡「用户原话」锚点覆盖：发起这个 run 的那一轮的用户消息 id（后台 lane 自己的
    * 用户行是任务书 meta，不能当引用）。随 AgentRunOptions 透传，工具执行挂到审批请求上。

@@ -20,7 +20,9 @@ export function applyToolCallArgumentDelta(
       nextToolCall.name = delta.name;
     }
 
-    if (!delta.argumentsDelta) {
+    // Team names, including fallbacks, come from the host's finalized tool call.
+    // Raw streaming fragments are still available in the event trace, not as UI labels.
+    if (!delta.argumentsDelta || nextToolCall.name === 'spawn_agent' || nextToolCall.name === 'AgentSpawn') {
       return nextToolCall;
     }
 

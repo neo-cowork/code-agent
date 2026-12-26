@@ -375,7 +375,7 @@ function TopicRow({
       </div>
       {snippet && <div className="mt-1 line-clamp-1 text-[11px] leading-5 text-zinc-500">{snippet}</div>}
       <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-zinc-600">
-        <span className="truncate">{file && workCard.requesterUserId === 'local-user' ? t.neoTopics.you : formatRequesterLabel(workCard.requesterUserId, currentUser)}</span>
+        <span className="truncate">{file && workCard.requesterUserId === 'local-user' ? t.neoTopics.you : formatRequesterLabel(workCard.requesterUserId, currentUser, language)}</span>
         <span>{formatDateTime(workCard.updatedAt, language)}</span>
         {workCard.dueAt != null && (
           <span
