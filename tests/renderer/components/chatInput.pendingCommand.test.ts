@@ -27,6 +27,7 @@ vi.mock('../../../src/renderer/hooks/useI18n', async () => {
 
 import { useChatInputSubmit, type UseChatInputSubmitParams } from '../../../src/renderer/components/features/chat/ChatInput/useChatInputSubmit';
 import { applyPendingCommandPrefix } from '../../../src/renderer/components/features/chat/ChatInput/pendingCommand';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useComposerStore } from '../../../src/renderer/stores/composerStore';
 
 function makeParams(overrides: Partial<UseChatInputSubmitParams> = {}): UseChatInputSubmitParams {
@@ -76,6 +77,43 @@ describe('applyPendingCommandPrefix', () => {
     expect(applyPendingCommandPrefix('/goal 已有前缀', { id: 'goal', name: '设定目标' })).toBe('/goal 已有前缀');
     expect(applyPendingCommandPrefix('/goalkeeper 不算', { id: 'goal', name: '设定目标' })).toBe('/goal /goalkeeper 不算');
   });
+});
+
+it('keeps the explicitly typed guest after a rejected send from an expert home', async () => {
+  const store = useAppStore.getState();
+  const sessionId = 'session-1';
+  const options = { metadata: { expertThread: { roleId: 'owner', setAt: 42 } } };
+  store.syncActiveAgentForSession(sessionId, options);
+  const onSend = vi.fn().mockResolvedValue(false);
+  try {
+    await submit(makeParams({
+      value: '/agent reviewer Review this clause',
+      onSend,
+      agentEntries: [{
+        id: 'reviewer',
+        name: 'Reviewer',
+        description: 'Reviews draft wording',
+        source: 'user',
+        tools: [],
+        modelTier: 'balanced',
+        readonly: true,
+      }],
+      buildEnvelope: (content, _attachments, _runtimeInputMode, preferredAgentId) => ({
+        content,
+        context: { preferredAgentId },
+      }),
+      setActiveAgentId: store.setActiveAgentId,
+    }));
+    expect(onSend).toHaveBeenCalledWith(expect.objectContaining({
+      content: 'Review this clause',
+      context: { preferredAgentId: 'reviewer' },
+    }));
+    store.syncActiveAgentForSession(sessionId, options);
+    expect(useAppStore.getState().activeAgentId).toBe('reviewer');
+  } finally {
+    store.clearActiveAgentForSession(sessionId);
+    store.syncActiveAgentForSession(null);
+  }
 });
 
 describe('pendingCommand chip 的提交流', () => {

@@ -82,6 +82,30 @@ describe('InputAddMenu 能力入口', () => {
     expect(screen.queryByText('Alpha skill')).toBeNull();
   });
 
+  it('keeps an expert selected from the add menu across a home-chat reload', async () => {
+    const { useAppStore } = await vi.importActual<typeof import('../../../src/renderer/stores/appStore')>(
+      '../../../src/renderer/stores/appStore',
+    );
+    const store = useAppStore.getState();
+    const sessionId = 'add-menu-expert-home';
+    const options = { metadata: { expertThread: { roleId: 'owner', setAt: 42 } } };
+    store.syncActiveAgentForSession(sessionId, options);
+    agentRegistryState.entries = [{ id: 'guest', name: 'Guest', source: 'user' }];
+    appState.setActiveAgentId.mockImplementation(store.setActiveAgentId);
+    try {
+      render(<InputAddMenu onFileSelect={vi.fn()} onSelectCapability={selectCapability} />);
+      fireEvent.click(screen.getByRole('button', { name: '更多输入选项' }));
+      fireEvent.click(screen.getByRole('button', { name: /专家/ }));
+      fireEvent.click(screen.getByText('Guest', { exact: true }));
+      store.syncActiveAgentForSession(sessionId, options);
+      expect(useAppStore.getState().activeAgentId).toBe('guest');
+    } finally {
+      appState.setActiveAgentId.mockReset();
+      store.clearActiveAgentForSession(sessionId);
+      store.syncActiveAgentForSession(null);
+    }
+  });
+
   it('专家声明的可选连接器：菜单里标明是谁推荐的、默认关着', () => {
     registryState.mcpServers = [{ kind: 'mcp', id: 'lark', label: '飞书', selected: false, status: 'connected', enabled: true }];
     appState.activeAgentId = 'weekly';
