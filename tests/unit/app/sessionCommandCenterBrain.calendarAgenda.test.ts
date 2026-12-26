@@ -298,13 +298,16 @@ describe('agenda turns are recognised by their words, not by a list of sentence 
     expect(hasRule(prompt)).toBe(false);
   });
 
-  it('keeps the write tools when a time is only proposed with a question mark', () => {
-    expect(calendarTools('明天下午3点开会？')).toEqual(['calendar', ...CALENDAR_WRITE_TOOLS]);
-  });
+  it.each(['明天下午3点开会？', '周五下午开会行吗', '周五下午开会吗', '明天下午可以开会吗'])(
+    'keeps the write tools when the turn may propose a time: %s', (prompt) => {
+      expect(calendarTools(prompt)).toEqual(['calendar', ...CALENDAR_WRITE_TOOLS]);
+    },
+  );
 
   it.each([
     '明天北京天气怎么样', '今天的新闻有哪些', '昨天的会议有什么结论', '明天会议的PPT怎么写', '大后天是几号', '明天会下雨吗',
     '帮我写一份明天的演讲稿', '这个会议纪要写得怎么样', '时间管理有什么方法', '每天早上8点告诉我当天有什么安排',
+    'Is it free?', 'Is that available?', '满了吗', '还有时间吗', '最近在忙什么', '今天是周几', 'What are events?',
     "What's the weather tomorrow?", "Summarize yesterday's meeting", 'Is there a free version?', "Draft an agenda for tomorrow's kickoff",
   ])('leaves other requests alone: %s', (prompt) => {
     expect(calendarTools(prompt)).toEqual([]);

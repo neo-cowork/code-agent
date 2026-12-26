@@ -18,7 +18,7 @@ const MAX_CLAUSE_CHARS = 120;
 const TIME = [
   '大后天|大前天|今天|今日|明天|明日|后天|昨天|昨日|前天|今早|明早|今晚|明晚|昨晚',
   '(?:这个?|本|上{1,2}个?|下{1,2}个?)?(?:星期|周|礼拜)[一二三四五六日天末]',
-  '(?:这个?|本|上{1,2}个?|下{1,2}个?)(?:星期|周|礼拜|月)|(?:这|近|未来|接下来)(?:的?[一两二三四五六七几]天)|接下来|最近',
+  '(?:这个?|本|上{1,2}个?|下{1,2}个?)(?:星期|周|礼拜|月)|(?:这|近|未来|接下来)(?:的?[一两二三四五六七几]天)|接下来',
   '早上|早晨|上午|中午|下午|傍晚|晚上|夜里|全天|整天|月初|月底|年底',
   '元旦|除夕|春节|清明|五一|端午|中秋|国庆|圣诞节?',
   '\\d{1,2}\\s*月\\s*\\d{1,2}\\s*[日号]?|\\d{1,2}\\s*[号日]|\\d{1,3}\\s*天后',
@@ -29,14 +29,16 @@ const CLOCK = '\\d{1,2}\\s*[点时:：]\\s*(?:\\d{1,2}\\s*分?|半|一刻)?|[一
 
 // 安排 / 会 / 约 / schedule are also verbs ("安排明天的会议", "schedule tomorrow's call"), so only noun positions count.
 const NOUN = [
-  "(?:时间|会议)?安排(?=$|[\\s，,、？?吗呢呀啊么嘛没有了是变改更多满表])|行程(?!单)|日程|会议(?!室|纪要|记录|软件)|(?<=[有个场些么的啥几])会(?![议员计话])|开(?:什么|哪些|几个)?会(?!员)",
-  "\\b(?:meetings?|appointments?|events?|calls)\\b|(?:\\b(?:my|our|the)|'s)\\s+(?:schedule|agenda)\\b",
+  "(?:时间|会议)?安排(?=$|[\\s，,、？?吗呢呀啊么嘛没有了是变改更多满表])|行程(?!单)|日程|会议(?!室|纪要|记录|软件)|(?<=[有个场些么的啥几])会(?![议员计话])",
+  "\\b(?:meetings?|appointments?|calls)\\b|(?:\\b(?:my|our|the)|'s)\\s+(?:schedule|agenda)\\b",
 ].join('|');
+// Also how people propose a time ("周五下午开会行吗"), so on its own it never drops write tools.
+const MEET = '开(?:什么|哪些|几个)?会(?!员)';
+// These two are too general on their own ("Is it free?"); they count only in a request that names a day.
 const AVAILABILITY = '忙|空[闲档]?(?![调气间白])|时间|排得|满|\\b(?:free|busy|available|(?:double[\\s-])?booked|have\\s+(?:any\\s+)?time)\\b';
-// Too general on their own; they count only next to a date.
 const LOOSE = [
   '事[情儿]?|活动|约会|(?<=有)(?:什么|哪些)?预?约|(?<=[什个些]么?)预约|计划|约了谁|见谁|干嘛|干什么|干啥|做什么|做啥|有(?:什么|啥|哪些)(?=$|[\\s，,？?吗呢呀啊])',
-  "\\b(?:plans|planned|scheduled|anything|something|going\\s+on|happening|coming\\s+up|on\\s+for|what(?:'s|\\s+is)\\s+on|(?:i|we)\\s+have(?!\\s+to\\b)|look(?:s|ing)?(?:\\s+like)?|(?:my|our)\\s+(?:day|week)(?=\\s+(?:like|look)))\\b",
+  "\\b(?:events?|plans|planned|scheduled|anything|something|going\\s+on|happening|coming\\s+up|on\\s+for|what(?:'s|\\s+is)\\s+on|(?:i|we)\\s+have(?!\\s+to\\b)|look(?:s|ing)?(?:\\s+like)?|(?:my|our)\\s+(?:day|week)(?=\\s+(?:like|look)))\\b",
 ].join('|');
 const ASK = [
   '什么|啥|谁|哪些|哪几?[个天里儿]?|几[点个场]|有几|多少|多不多|有没有|没有(?=$|[？?])|是不是|是否|会不会|不(?=[忙空满])|怎么[样排]|干嘛|吗|么(?=$|[\\s，,？?])|嘛|呢',
@@ -44,20 +46,21 @@ const ASK = [
   `\\b(?:what(?:'s)?|which|when(?:'s)?|how(?:'s)?|any(?:thing)?|whether|show|list|check|see|view|tell\\s+me|let\\s+me\\s+know|remind\\s+me\\s+(?:what|when|if))\\b|\\b(?:am|is|are|do|does|did|will)\\s+(?:i|we|my|our|there|it|any|anything|${TIME})(?![a-z])`,
 ].join('|');
 const FILLER = [
-  '你好|您好|谢谢|好的?|行|嗯|哦|对了|另外|顺便|所以|然后|请问?|麻烦|帮我|帮忙|给我|跟我|想知道|想问|问(?:一下|下|我)?|(?:你|你能|能不能|能|可以)(?=再|帮|给|告诉|查|看|说|列|确认)',
-  '那么?|这个?|那?个|刚才|刚刚|我们的?|咱们?的?|我的?|的|了|是|在|有|没有|还有?|都|也|又|再|重新|到底|究竟|现在|目前|一[下遍共]|第[一二三四五]个?|最[早晚后]|场|要|日子|比较|更新|变[化动]?|(?:取消|改|推迟)(?=了[吗没])|别的|其他的?|所有的?|全部|具体|从|到|至|和|之间|左右|之前|之后|以后|前|后|[呀啊哈啦]',
+  '你好|您好|谢谢|(?:好的?|行|嗯|哦)(?=$|[\\s，,、呀啊])|最近|对了|另外|顺便|所以|然后|请问?|麻烦|帮我|帮忙|给我|跟我|想知道|想问|问(?:一下|下|我)?|(?:你|你能|能不能|能|可以)(?=再|帮|给|告诉|查|看|说|列|确认)',
+  '那么?|这个?|那?个|刚才|刚刚|我们的?|咱们?的?|我的?|的|了|是|在|有|没有|还有?|都|也|又|再|重新|到底|究竟|现在|目前|一[下遍共]|第[一二三四五]个?|最[早晚后]|场|要|日子|比较|更新|变[化动]?|(?:取消|改|推迟)(?=了[吗没])|别的|其他的?|所有的?|全部|具体|来着|从|到|至|和|之间|左右|之前|之后|以后|前|后|[呀啊哈啦]',
   "\\b(?:i(?:'m)?|we(?:'re)?|my|our|me|you|the|an?|is|are|am|do|does|did|be|will|have(?!\\s+to\\b)|there|it|that|this|on|in|at|for|during|of|from|to|between|and|or|if|so|then|also|actually|again|now|still|just|please|can\\s+you|could\\s+you|hi|hey|hello|neo|ok(?:ay)?|yes|thanks|thank\\s+you|well|first|next|last|left|like|day|week|all|many|much|else|full|time)\\b",
   "[\\s,，、'’]",
 ].join('|');
 
 const re = (source: string, flags = 'i'): RegExp => new RegExp(source, `${flags}u`);
+const MEET_RE = re(MEET);
 const TIME_RE = re(TIME);
 const CLOCK_RE = re(CLOCK);
 const NOUN_RE = re(NOUN);
 const AVAILABILITY_RE = re(AVAILABILITY);
 const LOOSE_RE = re(LOOSE);
 const ASK_RE = re(ASK);
-const AGENDA_WORDS_RE = re([TIME, CLOCK, NOUN, AVAILABILITY, LOOSE, ASK, FILLER].join('|'), 'gi');
+const AGENDA_WORDS_RE = re([TIME, CLOCK, NOUN, MEET, AVAILABILITY, LOOSE, ASK, FILLER].join('|'), 'gi');
 // "大后天的安排" / "my meetings on Friday": a noun phrase with no question word. Verbs, 有 and clock
 // times are left out on purpose: "明天有会" is a statement and "明天下午3点的会议" can answer "when?".
 const NOUN_PHRASE_RE = re(
@@ -71,7 +74,7 @@ export const OTHER_TARGET_RE = /\b(?:file|folder|report|spreadsheet|document|cod
 const leftover = (text: string, words: RegExp): string => text.replace(words, '');
 
 const isAgendaTopic = (text: string, dated: boolean): boolean => (
-  NOUN_RE.test(text) || AVAILABILITY_RE.test(text) || (dated && LOOSE_RE.test(text))
+  NOUN_RE.test(text) || (dated && (AVAILABILITY_RE.test(text) || LOOSE_RE.test(text)))
 );
 
 function classifyWhole(request: string): AgendaTurn | null {
@@ -80,10 +83,12 @@ function classifyWhole(request: string): AgendaTurn | null {
   const dated = TIME_RE.test(text);
   if (dated && !leftover(text, DATE_ONLY_RE)) return endsWithQuestionMark || DATE_ASK_RE.test(text) ? 'date' : null;
   if (dated && !CLOCK_RE.test(text) && !leftover(text, NOUN_PHRASE_RE)) return 'only';
-  if (leftover(text, AGENDA_WORDS_RE) || !isAgendaTopic(text, dated)) return null;
-  if (ASK_RE.test(text)) return 'only';
-  // "明天下午3点开会？" may propose a time rather than look one up.
-  return endsWithQuestionMark ? 'mixed' : null;
+  if (leftover(text, AGENDA_WORDS_RE)) return null;
+  const asks = ASK_RE.test(text);
+  const onTopic = isAgendaTopic(text, dated);
+  if (asks && onTopic) return 'only';
+  // "周五下午开会吗" / "明天下午3点的会？" may propose a time rather than look one up.
+  return (asks || endsWithQuestionMark) && (onTopic || (dated && MEET_RE.test(text))) ? 'mixed' : null;
 }
 
 /** The words after the last leftover one, e.g. "问我周五忙不忙" in "老板问我周五忙不忙". */
@@ -99,6 +104,7 @@ export function classifyAgendaTurn(request: string): AgendaTurn | null {
   return request.split(/[.!?。！？;；:：,，\n]+/u).some((clause) => {
     if (clause.length > MAX_CLAUSE_CHARS || OTHER_TARGET_RE.test(clause)) return false;
     const closing = closingWords(clause);
-    return ASK_RE.test(closing) && isAgendaTopic(closing, TIME_RE.test(closing));
+    return ASK_RE.test(closing)
+      && (isAgendaTopic(closing, TIME_RE.test(closing)) || AVAILABILITY_RE.test(closing) || MEET_RE.test(closing));
   }) ? 'mixed' : null;
 }
