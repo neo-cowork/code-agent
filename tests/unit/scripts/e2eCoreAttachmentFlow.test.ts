@@ -253,4 +253,63 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
       await expect(runVerdictSteps(env)).rejects.toThrow('有被拒绝/超时的审批');
     }
   });
+
+  // ── Rework r1：Bash 逐子命令判、峰值看「说谁最好」那一句、区域与金额的多种正确写法 ──
+  it.each([
+    ['cd + ls', 'cd /tmp/f10-workspace && ls -la q1-sales.xlsx'],
+    ['cd ; ls', 'cd /tmp/f10-workspace; ls q1-sales.xlsx'],
+    ['pwd && ls 绝对路径', `pwd && ls -la ${SALES_PATH}`],
+    ['/bin/ls 绝对路径', `/bin/ls ${SALES_PATH}`],
+    ['test -f', 'test -f q1-sales.xlsx && echo ok'],
+    ['echo 文件名', 'echo q1-sales.xlsx'],
+    ['别的目录的同名表', 'cd /tmp/other && python3 -c "open(\'q1-sales.xlsx\')"'],
+  ])('rejects a Bash command that only lists / probes / mentions the file (%s)', async (_label, command) => {
+    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
+    await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
+  });
+
+  it('accepts a listing followed by a real read in the same Bash command', async () => {
+    const command = 'ls -la q1-sales.xlsx && python3 -c "import pandas as pd; print(pd.read_excel(\'q1-sales.xlsx\'))"';
+    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
+    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['最好的是华北 2 月', '卖得最好的是华北 2 月，110,000 元。华东 1 月 120,000、2 月 135,000、3 月 150,000，合计 405,000；华北合计 310,000；华南合计 234,000。'],
+    ['最好的是华东 1 月', '卖得最好的是华东 1 月，120,000 元。明细：华东 3 月 150,000，合计 405,000；华北合计 310,000；华南合计 234,000。'],
+  ])('rejects a wrong stated peak even when the monthly details are right (%s)', async (_label, reply) => {
+    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    await expect(runVerdictSteps(env)).rejects.toThrow('最终回复没有给出「华东区 3 月」');
+  });
+
+  it.each([
+    ['月份在区域前', '卖得最好的是 3 月的华东区，150,000 元。一季度合计：华东 405,000 元，华北 310,000 元，华南 234,000 元。'],
+    ['3 月份华东 + 万元', '3 月份华东卖得最好，销售额 15 万元。各区合计：华东 40.5 万，华北 31 万，华南 23.4 万。'],
+    ['区域作列的表格', [
+      '华东 3 月最高，150,000 元。',
+      '| 月份 | 华东 | 华北 | 华南 |',
+      '| --- | --- | --- | --- |',
+      '| 1月 | 120,000 | 98,000 | 70,000 |',
+      '| 2月 | 135,000 | 110,000 | 76,000 |',
+      '| 3月 | 150,000 | 102,000 | 88,000 |',
+      '| 合计 | 405,000 | 310,000 | 234,000 |',
+    ].join('\n')],
+    ['分别为', '华东 3 月最高，150,000 元。华东、华北、华南一季度合计分别为 405,000、310,000、234,000 元。'],
+    ['金额在区域前', '华东 3 月最高，150,000 元。一季度合计分别为 405,000（华东）、310,000（华北）、234,000（华南）。'],
+    ['比较句', '最好：华东 3 月 150,000 元。合计：华东 405,000，华北 310,000，华南 234,000。华东领先，比第二名的 310,000 高出 95,000。'],
+    ['逐区明细句', '卖得最好的是华东 3 月，150,000 元。华东 1 月 120,000、2 月 135,000、3 月 150,000，合计 405,000；华北合计 310,000；华南合计 234,000。'],
+  ])('accepts a correct complete answer worded as %s', async (_label, reply) => {
+    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['分别为·串区', '华东 3 月最高，150,000 元。华东、华北、华南一季度合计分别为 405,000、234,000、310,000 元。', '串区'],
+    ['金额在前·串区', '华东 3 月最高，150,000 元。一季度合计分别为 405,000（华东）、234,000（华北）、310,000（华南）。', '串区'],
+    ['区域作列·华北改成 1', '华东 3 月最高，150,000 元。\n| 月份 | 华东 | 华北 | 华南 |\n| --- | --- | --- | --- |\n| 合计 | 405,000 | 1 | 234,000 |', '最终回复没有季度小结（华北合计 310,000）'],
+    ['分别为·缺华南', '华东 3 月最高，150,000 元。华东、华北一季度合计分别为 405,000、310,000 元。', '最终回复没有季度小结（华南合计 234,000）'],
+  ])('still rejects altered totals in the new wordings (%s)', async (_label, reply, message) => {
+    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    await expect(runVerdictSteps(env)).rejects.toThrow(message);
+  });
 });

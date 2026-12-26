@@ -13,42 +13,140 @@ const PEAK = { region: '华东', amount: 150_000 } as const;
 const MARCH = /(?:^|[^\d.])3\s*月|三\s*月/;
 // ExcelAutomate 里真正读出单元格值的动作；list_sheets 只列工作表名，不算读表
 const EXCEL_READ_ACTIONS = ['read', 'get_range'];
-const LISTING_COMMAND = /^\s*(?:ls|find|stat|file|du|tree)\b/;
+// 只探测、列举或回显文件名的命令（含 /bin/ls 这类绝对路径写法），不算打开了表
+const NON_READ_COMMANDS = new Set(['ls', 'find', 'stat', 'file', 'du', 'tree', 'test', '[', 'echo', 'printf', 'pwd', 'realpath', 'readlink', 'which', 'wc', 'touch', 'mkdir']);
+const REGIONS = REGION_TOTALS.map(([r]) => r);
+const REGION = `(?:${REGIONS.join('|')})`;
+const AMOUNT = '\\d+(?:\\.\\d+)?(?!\\s*月)(?![\\d.])';
+const LIST_SEP = '\\s*[、，,和及与/]\\s*';
+const SUPERLATIVE = /最好|最高|最多|最佳|峰值|最大|最强/;
+// 比较句里的数字是别人的（「华东领先，比第二名的 310,000 高出 95,000」），不归给前面的区域
+const COMPARISON = /比|高出|多出|超出|超过|领先|相差|差距|低于|少于|第二|第三/;
 
-type Row = Record<string, unknown>;
+type Pair = { region: string; amount: number };
 
-/** 去掉千分位，把「40.5 万」折成元，取出段落里的全部金额（含月份数字，判据只看「有没有」）。 */
-function amountsIn(text: string): number[] {
-  const plain = text.replace(/(\d)[,，](?=\d{3}(?!\d))/g, '$1');
-  return [...plain.matchAll(/(\d+(?:\.\d+)?)\s*(万)?/g)].map((m) => Math.round(Number(m[1]) * (m[2] ? 10_000 : 1)));
+/** 去千分位、去强调符号，「40.5 万」折成元；保留换行（表格要按行认）。 */
+function normalizeAmounts(text: string): string {
+  return text
+    .replace(/(\d)[,，](?=\d{3}(?!\d))/g, '$1')
+    .replace(/[¥￥*]/g, '')
+    .replace(/(\d+(?:\.\d+)?)\s*万/g, (_m, n: string) => String(Math.round(Number(n) * 10_000)));
 }
 
-/** 按区域名切段：每段从一个区域名起、到下一个区域名止，数字归属于它前面最近的区域。 */
-function regionSegments(text: string): Array<{ region: string; text: string }> {
-  const names = REGION_TOTALS.map(([r]) => r);
-  const re = new RegExp(names.join('|'), 'g');
-  const hits = [...text.matchAll(re)];
-  return hits.map((m, i) => ({ region: m[0], text: text.slice((m.index ?? 0) + m[0].length, hits[i + 1]?.index ?? text.length) }));
+/** 段落里的金额；「3 月」这类月份数字不算金额。 */
+function amountsIn(text: string): number[] {
+  return [...text.matchAll(new RegExp(`(?<![\\d.])${AMOUNT}`, 'g'))].map((m) => Math.round(Number(m[0])));
+}
+
+/** markdown 表格：区域作行时整行金额归该区；区域作列时（表头 ≥2 个区域）按列归属。 */
+function tablePairs(lines: string[]): { pairs: Pair[]; rest: string[] } {
+  const pairs: Pair[] = [];
+  const rest: string[] = [];
+  let header: Array<string | null> | null = null;
+  for (const line of lines) {
+    if (!/^\s*\|/.test(line)) { header = null; rest.push(line); continue; }
+    const cells = line.trim().replace(/^\||\|$/g, '').split('|').map((c) => c.trim());
+    if (cells.every((c) => /^:?-+:?$/.test(c))) continue;
+    const cols = cells.map((c) => REGIONS.find((r) => c.includes(r)) ?? null);
+    if (cols.filter(Boolean).length >= 2) { header = cols; continue; }
+    const rowRegion = cols.find(Boolean);
+    if (rowRegion) pairs.push(...amountsIn(line).map((amount) => ({ region: rowRegion, amount })));
+    else if (header) cells.forEach((c, i) => { const region = header?.[i]; if (region) pairs.push(...amountsIn(c).map((amount) => ({ region, amount }))); });
+  }
+  return { pairs, rest };
+}
+
+/**
+ * 把最终回复里「区域 ↔ 金额」的明确对应找出来：表格、「华东、华北、华南合计分别为 a、b、c」、
+ * 「405,000（华东）」、「华东：405,000 / 华东合计 405,000」这类就近写法、只点名一个区域的整句；比较句不配对。
+ */
+function regionPairs(reply: string): Pair[] {
+  const { pairs, rest } = tablePairs(normalizeAmounts(reply).split('\n'));
+  let text = rest.join('\n');
+  const noRegion = `(?:(?!${REGION})[^\\d\\n。；;|])`;
+  const listRe = new RegExp(`(${REGION}区?(?:${LIST_SEP}${REGION}区?)+)(${noRegion}{0,20}?)(${AMOUNT}(?:\\s*元)?(?:${LIST_SEP}${AMOUNT}(?:\\s*元)?)+)`, 'g');
+  text = text.replace(listRe, (whole, regions: string, _gap: string, amounts: string) => {
+    const rs = regions.match(new RegExp(REGION, 'g')) ?? [];
+    const as = amountsIn(amounts);
+    if (rs.length !== as.length) return whole;
+    rs.forEach((region, i) => pairs.push({ region, amount: as[i] }));
+    return '。';
+  });
+  text = text.replace(new RegExp(`(?<![\\d.])(${AMOUNT})\\s*元?\\s*[（(]\\s*(${REGION})`, 'g'), (_m, amount: string, region: string) => {
+    pairs.push({ region, amount: Math.round(Number(amount)) });
+    return '。';
+  });
+  const forward = new RegExp(`(${REGION})((?:(?!${REGION})(?:\\d+\\s*月|[^\\d\\n。；;！!？?，,、|（()）]))*?)(?<![\\d.])(${AMOUNT})`, 'g');
+  for (const m of text.matchAll(forward)) {
+    if (!COMPARISON.test(m[2])) pairs.push({ region: m[1], amount: Math.round(Number(m[3])) });
+  }
+  // 只点名一个区域、又不是比较句的整句（「华东：1 月 120,000、2 月 135,000、3 月 150,000，合计 405,000」），句内金额都归它
+  for (const sentence of text.split(/[。；;！!？?\n]/)) {
+    const named = new Set(sentence.match(new RegExp(REGION, 'g')) ?? []);
+    if (named.size !== 1 || COMPARISON.test(sentence)) continue;
+    const [region] = [...named];
+    pairs.push(...amountsIn(sentence).map((amount) => ({ region, amount })));
+  }
+  return pairs;
 }
 
 /**
  * 只看最终交付那一条回复（会话 + 子会话里最后一条有正文的助手消息），不拼历史。
- * 失败条件借鉴 SpreadsheetBench：逐区比对精确值；漏区、串区（本区段落里出现别区合计）、峰值不在华东 3 月都不过。
+ * 失败条件借鉴 SpreadsheetBench：逐区比对精确值。峰值看「说谁最好」的那一句；
+ * 三区合计必须各自明确对到本区，任何一处把别区合计对到本区即串区。
  */
 function salesAnswerProblem(reply: string): string | null {
-  const segments = regionSegments(reply);
-  const brief = reply.slice(0, 200);
-  const peak = segments.filter((s) => s.region === PEAK.region && MARCH.test(s.text));
-  if (!peak.length) return `最终回复没有给出「华东区 3 月」：${brief}`;
-  if (!peak.some((s) => amountsIn(s.text).includes(PEAK.amount))) return `最终回复里没有 150,000 元（华东 3 月）：${brief}`;
+  const brief = reply.replace(/\s+/g, ' ').trim().slice(0, 200);
+  const sentences = normalizeAmounts(reply).split(/[。；;！!？?\n]/).filter((s) => SUPERLATIVE.test(s) && s.includes(PEAK.region) && MARCH.test(s));
+  if (!sentences.length) return `最终回复没有给出「华东区 3 月」：${brief}`;
+  if (!sentences.some((s) => amountsIn(s).includes(PEAK.amount))) return `最终回复里没有 150,000 元（华东 3 月）：${brief}`;
+  const pairs = regionPairs(reply);
+  for (const { region, amount } of pairs) {
+    const owner = REGION_TOTALS.find(([other, value]) => other !== region && value === amount);
+    if (owner) return `最终回复把${owner[0]}合计 ${amount.toLocaleString('en-US')} 写在了${region}名下（串区）：${brief}`;
+  }
   for (const [region, total] of REGION_TOTALS) {
-    const own = segments.filter((s) => s.region === region);
-    const amounts = own.flatMap((s) => amountsIn(s.text));
-    if (!amounts.includes(total)) return `最终回复没有季度小结（${region}合计 ${total.toLocaleString('en-US')}）：${brief}`;
-    const crossed = REGION_TOTALS.find(([other, value]) => other !== region && amounts.includes(value));
-    if (crossed) return `最终回复把${crossed[0]}合计 ${crossed[1].toLocaleString('en-US')} 写在了${region}名下（串区）：${brief}`;
+    if (!pairs.some((p) => p.region === region && p.amount === total)) return `最终回复没有季度小结（${region}合计 ${total.toLocaleString('en-US')}）：${brief}`;
   }
   return null;
+}
+
+/** 按 shell 语义（引号内不拆）把命令切成子命令：&& || ; | 换行。 */
+function splitShell(command: string): string[] {
+  const parts: string[] = [];
+  let cur = '';
+  let quote = '';
+  for (let i = 0; i < command.length; i++) {
+    const ch = command[i];
+    if (quote) { if (ch === quote) quote = ''; cur += ch; continue; }
+    if (ch === '"' || ch === "'" || ch === '`') { quote = ch; cur += ch; continue; }
+    if (ch === ';' || ch === '\n' || ch === '|' || (ch === '&' && command[i + 1] === '&')) {
+      parts.push(cur);
+      cur = '';
+      if ((ch === '|' && command[i + 1] === '|') || ch === '&') i++;
+      continue;
+    }
+    cur += ch;
+  }
+  parts.push(cur);
+  return parts.map((p) => p.trim()).filter(Boolean);
+}
+
+const unquote = (token: string): string => token.replace(/^['"]|['"]$/g, '');
+
+/** Bash：逐个子命令判；cd 改变后续相对路径的基准；只有打开本题文件的子命令才算读表，提到文件名不算。 */
+function bashReadsSalesFile(command: string, workspace: string, expected: string): boolean {
+  let cwd = workspace;
+  for (const sub of splitShell(command)) {
+    const tokens = sub.split(/\s+/).filter((t) => !/^\w+=/.test(t));
+    const program = path.basename(unquote(tokens[0] ?? ''));
+    if (program === 'cd') { cwd = path.resolve(cwd, unquote(tokens[1] ?? workspace)); continue; }
+    if (NON_READ_COMMANDS.has(program)) continue;
+    for (const m of sub.matchAll(/(?:[^\s'"`=(),]*\/)?q1-sales\.xlsx/g)) {
+      if (path.resolve(cwd, m[0]) === expected) return true;
+    }
+  }
+  return false;
 }
 
 function parseArgs(raw: unknown): Row | null {
@@ -83,11 +181,7 @@ function readsSalesFile(tool: string, args: Row, workspace: string): boolean {
     const target = args.file_path ?? args.path;
     return typeof target === 'string' && path.resolve(workspace, target.trim()) === expected;
   }
-  if (tool === 'Bash') {
-    const command = typeof args.command === 'string' ? args.command : '';
-    if (!command || LISTING_COMMAND.test(command)) return false;
-    return command.includes(expected) || /(?:^|[\s'"`=(])(?:\.\/)?q1-sales\.xlsx/.test(command);
-  }
+  if (tool === 'Bash') return typeof args.command === 'string' && bashReadsSalesFile(args.command, workspace, expected);
   return false;
 }
 
@@ -150,7 +244,7 @@ export const f10: FlowDef = {
         const allReplies = inSessions(data.messages, ids).filter((m) => m.role === 'assistant').map((m) => String(m.content ?? '')).join('\n');
         if (/审批请求超时|超时了，重新发起/.test(allReplies)) throw new Error(`回复是审批超时：${allReplies.replace(/\s+/g, ' ').trim().slice(0, 100)}`);
         if (!salesReadEvidence(data, ids, env.server.workspace) && !env.scratch.clicks) env.note('模型没有去读表，只回了反问/说明（模型分支）');
-        const problem = salesAnswerProblem(lastAssistantText(data, ids).replace(/\s+/g, ' '));
+        const problem = salesAnswerProblem(lastAssistantText(data, ids));
         if (problem) throw new Error(problem);
       },
     },
