@@ -30,6 +30,8 @@ import {
 import { getTextForegroundToolNames } from '../../../src/host/tools/protocolRegistry';
 import { getDeferredToolsToPreloadForTurn } from '../../../src/host/agent/runtime/contextAssembly/deferredToolPreload';
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
+import { stripTelemetryRecoveryNoticeOrResidue } from '../../../src/shared/telemetryRecovery';
+import { wrapWithTurnSystemContext } from '../../../src/shared/utils/turnScaffold';
 
 const AGENDA_PROMPTS = [
   '大后天我有什么安排？',
@@ -123,6 +125,15 @@ describe('calendar agenda fresh-read foreground allowlist and turn rule', () => 
     }
     const writeContext = getSessionCommandCenterBrainContextForPrompt('帮我建一个明天下午3点的日程', priorByUserIntent).join('\n');
     expect(writeContext).not.toContain('<calendar_fresh_read>');
+  });
+
+  it('strips the calendar rule from displayed user text even with a trailing note', () => {
+    const prompt = AGENDA_PROMPTS[0];
+    const rules = getSessionCommandCenterBrainContextForPrompt(prompt, priorByUserIntent)
+      .filter((block) => block.startsWith('<calendar_fresh_read>'));
+    expect(rules).toHaveLength(1);
+    const content = `${wrapWithTurnSystemContext(rules, prompt)}\n附注`;
+    expect(stripTelemetryRecoveryNoticeOrResidue(content)).toBe(`${prompt}\n\n附注`);
   });
 
   it.each(AGENDA_PROMPTS)('adds no tool and no <calendar_fresh_read> rule for %s when chat never used calendar', (prompt) => {
