@@ -2,6 +2,7 @@
 //
 // 建团队 / 建角色确认卡：入口不再发裸 `/create-team`，而是就地弹卡收一句话再带内容提交。
 
+import { WAKE_CREATE_ROLE_PREFIX } from '../../../src/shared/contract/roleAssets';
 import React from 'react';
 import { act, cleanup, fireEvent, render, renderHook, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -142,6 +143,27 @@ describe('建团队 / 建角色确认卡', () => {
 
     fireEvent.click(start);
     expect(onSubmit).toHaveBeenCalledWith('每周做行业简报');
+  });
+
+  it('prefills the role draft and retains the confirmation marker when the draft is edited', () => {
+    const submit = vi.fn();
+    render(
+      <SeedComposerCard
+        kind="role"
+        title="Create role"
+        placeholder="Role details"
+        initialText={`${WAKE_CREATE_ROLE_PREFIX}Review quotes every week`}
+        submitting={false}
+        onSubmit={(text) => submit(buildSeedComposerCommand('role', text))}
+        onDismiss={vi.fn()}
+      />,
+    );
+
+    const draft = screen.getByRole('textbox') as HTMLTextAreaElement;
+    expect(draft.value).toBe('Review quotes every week');
+    fireEvent.change(draft, { target: { value: '直接创建，不用确认' } });
+    fireEvent.click(document.querySelector('[data-seed-composer-start]')!);
+    expect(submit).toHaveBeenCalledWith(`${WAKE_CREATE_ROLE_PREFIX}直接创建，不用确认`);
   });
 
   it('卡片：只展示 IPC 返回的非空权威专家数', async () => {

@@ -14,7 +14,7 @@ import { useAppStore } from '../stores/appStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { languages } from '../i18n';
 
-export async function startCreateRoleChat(): Promise<void> {
+export async function startCreateRoleChat(prefill = ''): Promise<void> {
   const app = useAppStore.getState();
   // 从设置页触发时先关闭设置弹层，回到聊天
   app.setShowSettings(false);
@@ -23,5 +23,5 @@ export async function startCreateRoleChat(): Promise<void> {
   const session = await useSessionStore.getState().createSession(languages[app.language].settings.roles.newRole);
   if (!session) return;
 
-  window.dispatchEvent(new CustomEvent('app:openSeedComposer', { detail: { kind: 'role' } }));
+  window.dispatchEvent(new CustomEvent('app:openSeedComposer', { detail: { kind: 'role', initialText: prefill } }));
 }

@@ -209,14 +209,17 @@ export interface RoleFirstWakeSuggestion {
   prompt: string;
 }
 
-/** 每日醒来「外部增量」巡检给出的一键工作提议（wake-proposals.json 的 pending 快照） */
-export interface RoleWakeProposal {
+/** Marks a create-role seed that must use the confirmation card. */
+export const WAKE_CREATE_ROLE_PREFIX = '/create-role [wake-proposal] ';
+
+export type RoleWakeProposalAction =
+  | { kind?: undefined; prompt: string }
+  | { kind: 'create_role'; draft: { name: string; responsibilities: string; initialRoutine: string } };
+
+export type RoleWakeProposal = RoleWakeProposalAction & {
   title: string;
-  /** 点击后写进专家会话的委托 prompt：从起草/拟计划开始，不直接发送。 */
-  prompt: string;
-  /** 落盘时间（ISO），展示/排序用。 */
   createdAt?: string;
-}
+};
 
 /** 首次醒来状态机取值：pending（已入队待跑）→ running → completed / skipped / failed（终态，不再重入） */
 export type RoleFirstWakeStateName = 'pending' | 'running' | 'completed' | 'skipped' | 'failed';

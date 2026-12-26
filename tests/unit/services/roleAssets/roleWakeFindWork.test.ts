@@ -106,6 +106,7 @@ import {
 } from '../../../../src/host/services/roleAssets/roleWakeFindWork';
 import { appendRoleHistory, ensureRoleAssetDirs, loadRoleHistory } from '../../../../src/host/services/roleAssets/roleAssetService';
 import { getRoleWakeLedgerPath, getRoleWakeProposalsPath } from '../../../../src/host/services/roleAssets/roleAssetPaths';
+import { WAKE_CREATE_ROLE_PREFIX } from '../../../../src/shared/contract/roleAssets';
 import { ROLE_PROACTIVITY } from '../../../../src/shared/constants';
 import type { CapabilityCenterItem } from '../../../../src/shared/contract/capability';
 
@@ -478,6 +479,71 @@ describe('roleWakeFindWork — ① wakeRole 行为', () => {
     expect(history.some((line) => line.includes('八卦'))).toBe(false);
     expect(history.some((line) => line.includes('[report]'))).toBe(false);
     expect(history.some((line) => line.includes('[suggest]'))).toBe(false);
+  });
+
+  const createRoleProposal = {
+    kind: 'create_role',
+    title: 'Propose a supplier role',
+    draft: {
+      name: 'Supplier Follow-up Specialist',
+      responsibilities: 'Track quotes and delivery promises',
+      initialRoutine: 'Review outstanding quotes weekly',
+    },
+  };
+
+  it('advertises and stores the typed role draft, then accepts it as a confirmation-only slash seed', async () => {
+    primeConnectedSources(['mail']);
+    primeWakeOutput(`${PROPOSALS_FENCE([createRoleProposal])}\n<decision>suggest</decision>`);
+    await wakeRole(RESEARCHER, 'cadence');
+
+    expect(JSON.stringify(harness.mockOrchestrator.sendMessage.mock.calls)).toContain('create_role');
+    expect(await listWakeProposals(RESEARCHER)).toEqual([expect.objectContaining(createRoleProposal)]);
+    const accepted = await acceptWakeProposal(RESEARCHER, createRoleProposal.title);
+    expect(accepted?.prompt.startsWith(WAKE_CREATE_ROLE_PREFIX)).toBe(true);
+    expect(JSON.parse(accepted!.prompt.slice(WAKE_CREATE_ROLE_PREFIX.length))).toEqual(createRoleProposal.draft);
+    expect(await listWakeProposals(RESEARCHER)).toEqual([]);
+  });
+
+  it('rejects an incomplete create_role payload even when it includes an ordinary prompt', async () => {
+    expect(await storeWakeProposalsFromWake({
+      roleId: RESEARCHER,
+      finalOutput: PROPOSALS_FENCE([{ ...createRoleProposal, draft: { name: 'Supplier' }, prompt: 'Draft' }]),
+    })).toBe(0);
+  });
+
+  it('suppresses equivalent create_role drafts for seven full days', async () => {
+    const now = new Date('2026-10-29T12:00:00Z');
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      vi.setSystemTime(now);
+      const store = (proposal: typeof createRoleProposal) => storeWakeProposalsFromWake({
+        roleId: RESEARCHER,
+        finalOutput: PROPOSALS_FENCE([proposal]),
+      });
+      expect(await store(createRoleProposal)).toBe(1);
+      expect(await dismissWakeProposal(RESEARCHER, createRoleProposal.title)).toEqual({ success: true });
+
+      const sevenDays = 7 * 24 * 60 * 60 * 1000;
+      vi.setSystemTime(now.getTime() + sevenDays - 1);
+      const renamed = {
+        ...createRoleProposal,
+        title: 'Follow up on suppliers every week',
+        draft: { ...createRoleProposal.draft, name: 'Ｓupplier follow up assistant', initialRoutine: 'Check open quotes on Fridays' },
+      };
+      expect(await store(renamed)).toBe(0);
+      expect(await store({ ...renamed, draft: { ...createRoleProposal.draft, name: 'Vendor Liaison' } })).toBe(0);
+      expect(await store({
+        ...renamed,
+        title: 'PROPOSE a supplier role!',
+        draft: { name: 'Vendor Liaison', responsibilities: 'Monitor delivery', initialRoutine: 'Check deliveries weekly' },
+      })).toBe(0);
+      expect(await listWakeProposals(RESEARCHER)).toEqual([]);
+
+      vi.setSystemTime(now.getTime() + sevenDays + 1);
+      expect(await store(renamed)).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 
   it('IPC 面：list / accept（返回 prompt 并移除）/ dismiss（移入 dismissed）', async () => {
