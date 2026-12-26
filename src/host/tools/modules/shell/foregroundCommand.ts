@@ -1,8 +1,18 @@
 import { spawn } from 'node:child_process';
 import type { ToolContext } from '../../../protocol/tools';
 import { BASH } from '../../../../shared/constants';
+import { WEB_SERVER_SHUTDOWN_TIMEOUTS } from '../../../../shared/constants/timeouts';
+import { getDaemonQuitIntent } from '../../../services/daemon/quitIntent';
 import { spawnWindowsShell, killProcessTree } from '../../shell/platformShell';
 import type { TimedOutCommandHandoverResult } from '../../shell/timeoutHandover';
+
+// A windowless PowerShell tree can ignore WM_CLOSE. Leave the other half
+// of the reaper's step for taskkill to finish before the server exits.
+export function foregroundKillGraceMs(platform: NodeJS.Platform, intent: ReturnType<typeof getDaemonQuitIntent>): number {
+  return platform === 'win32' && intent === 'stop'
+    ? Math.min(BASH.KILL_GRACE_MS, WEB_SERVER_SHUTDOWN_TIMEOUTS.STEP_MS / 2)
+    : BASH.KILL_GRACE_MS;
+}
 
 const MAX_LIVE_OUTPUT_DELTA_LENGTH = 2_000;
 
@@ -180,7 +190,7 @@ export function runForegroundCommand(options: {
       if (!treeExit) {
         treeExit = killProcessTree(child, {
           posixGroupKill: true,
-          graceMs: BASH.KILL_GRACE_MS,
+          graceMs: foregroundKillGraceMs(process.platform, getDaemonQuitIntent()),
         });
       }
       return treeExit;

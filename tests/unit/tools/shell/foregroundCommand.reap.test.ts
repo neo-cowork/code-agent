@@ -3,8 +3,18 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import type { ToolContext } from '../../../../src/host/protocol/tools';
-import { runForegroundCommand } from '../../../../src/host/tools/modules/shell/foregroundCommand';
+import { BASH } from '../../../../src/shared/constants';
+import { WEB_SERVER_SHUTDOWN_TIMEOUTS } from '../../../../src/shared/constants/timeouts';
+import { foregroundKillGraceMs, runForegroundCommand } from '../../../../src/host/tools/modules/shell/foregroundCommand';
 import { reapChildProcesses } from '../../../../src/host/tools/shell/shutdownReaper';
+
+it('reserves time for Windows tree exit only on explicit shutdown', () => {
+  expect(foregroundKillGraceMs('win32', 'stop')).toBeGreaterThan(0);
+  expect(foregroundKillGraceMs('win32', 'stop')).toBeLessThan(WEB_SERVER_SHUTDOWN_TIMEOUTS.STEP_MS);
+  expect(foregroundKillGraceMs('win32', 'none')).toBe(BASH.KILL_GRACE_MS);
+  expect(foregroundKillGraceMs('win32', 'background')).toBe(BASH.KILL_GRACE_MS);
+  expect(foregroundKillGraceMs('darwin', 'stop')).toBe(BASH.KILL_GRACE_MS);
+});
 
 const describePosix = process.platform === 'win32' ? describe.skip : describe;
 
