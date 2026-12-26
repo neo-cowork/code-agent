@@ -23,7 +23,7 @@ import type {
   ToolContext as LegacyToolContext,
   ToolExecutionResult,
 } from '../types';
-import { hasProtocolTool, resolveProtocolTool } from '../protocolToolRegistration';
+import { hasProtocolTool, ProtocolLoadAborted, resolveProtocolTool } from '../protocolToolRegistration';
 import { permissionDenialError } from '../toolPermissionClassification';
 import { sameToolName } from '../toolNames';
 import { getActiveRunTraceContext } from '../../telemetry/runTraceContext';
@@ -138,6 +138,7 @@ export function buildProtocolContext(input: ProtocolContextInput): ProtocolToolC
     // 常量，同目标第二个不同正文的委托被 G4 误拒。
     turnId: input.legacyCtx.turnId,
     sourceMessageId: input.legacyCtx.sourceMessageId,
+    spawnNamingUserPrompt: input.legacyCtx.spawnNamingUserPrompt,
     sessionId: input.sessionId ?? 'protocol-unknown',
     workspace: input.workspace,
     workspaceScope: input.workspaceScope ?? input.legacyCtx.workspaceScope,
@@ -153,7 +154,9 @@ export function buildProtocolContext(input: ProtocolContextInput): ProtocolToolC
     // 漏搬 = bash 扩权检查拿不到绑定实例，按未核验硬拒（不弹卡）。
     policyEnforcer: input.legacyCtx.policyEnforcer,
     workingDir: input.workingDirectory,
-    abortSignal: input.abortSignal ?? new AbortController().signal,
+    abortSignal: input.abortSignal && input.legacyCtx.abortSignal && input.abortSignal !== input.legacyCtx.abortSignal
+      ? AbortSignal.any([input.abortSignal, input.legacyCtx.abortSignal])
+      : input.abortSignal ?? input.legacyCtx.abortSignal ?? new AbortController().signal,
     deniedToolNames: legacy?.deniedToolNames as readonly string[] | undefined,
     allowedToolNames: legacy?.allowedToolNames as readonly string[] | undefined,
     foregroundToolFace: legacy?.foregroundToolFace === true ? true : undefined,
@@ -165,8 +168,11 @@ export function buildProtocolContext(input: ProtocolContextInput): ProtocolToolC
     neoTag: input.legacyCtx.neoTag,
     // PTC 再入口原样透传：由 ToolExecutor 绑定，adapter 只搬运不改写
     // （漏搬 = PTC 通道在真实调用路径上恒关闭，而单测里注入 ctx 又永远是通的）。
-    executeTool: legacy?.executeTool as ProtocolToolContext['executeTool'],
+    executeTool: input.legacyCtx.executeTool,
+    program: input.legacyCtx.program,
     agentId,
+    // The request's plan for a declared program's parent call: moved as is, like executeTool.
+    programCall: input.legacyCtx.programCall,
     logger: {
       debug: (msg, meta) => logger.debug(msg, meta),
       info: (msg, meta) => logger.info(msg, meta),
@@ -332,7 +338,7 @@ export async function executePocToolViaProtocol(
       return { success: false, error: `protocol tool not registered: ${input.toolName}` };
     }
 
-    const handler = await resolveProtocolTool(input.toolName);
+    const handler = await resolveProtocolTool(input.toolName, input.abortSignal);
 
     const legacyCtx = {
       workingDirectory: input.workingDirectory,
@@ -348,6 +354,7 @@ export async function executePocToolViaProtocol(
 
     const canUseTool = buildCanUseToolFromLegacy(legacyCtx, input.toolName);
 
+    if (ctx.abortSignal.aborted) return { success: false, error: 'ABORTED', metadata: { code: 'ABORTED' } };
     const protoResult = withConnectorReconnectGuidance(input.toolName, await handler.execute(input.params, ctx, canUseTool));
 
     if (protoResult.ok) {
@@ -369,6 +376,7 @@ export async function executePocToolViaProtocol(
       };
     }
   } catch (err) {
+    if (input.abortSignal?.aborted && err instanceof ProtocolLoadAborted) return err.result();
     return {
       success: false,
       error: err instanceof Error ? err.message : String(err),

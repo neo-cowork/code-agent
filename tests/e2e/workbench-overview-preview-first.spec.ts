@@ -1,3 +1,7 @@
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import { IPC_CHANNELS } from '../../src/shared/ipc/legacy-channels';
 import { test, expect, type APIRequestContext, type Page } from './fixtures/axeTest';
 import type { AgentEvent, Artifact } from '../../src/shared/contract';
 
@@ -221,4 +225,60 @@ test('右栏概览有产物时：四模块分区稳定，点击后一步进入�
     .toBeVisible({ timeout: 20_000 });
 
   await overview.screenshot({ path: 'tests/e2e/screenshots/workbench-overview-with-artifacts.png' });
+});
+
+test('HTML preview persists two checkboxes and a note across reopen', async ({ page, request }) => {
+  const dataDir = process.env.CODE_AGENT_E2E_DATA_DIR
+    || path.join(os.tmpdir(), `code-agent-e2e-data-${process.env.E2E_WEB_PORT}`);
+  const workspace = `${dataDir}-work`;
+  await mkdir(workspace, { recursive: true });
+  const fixtureDir = await mkdtemp(path.join(workspace, 'html-user-state-'));
+  const filePath = path.join(fixtureDir, 'checklist.html');
+  const fields = '<label><input type="checkbox" id="first"> First</label>' +
+    '<label><input type="checkbox" id="second"> Second</label>' +
+    '<label>Notes <textarea id="notes"></textarea></label>';
+  const iframe = page.getByTestId('static-html-preview').locator('iframe');
+  const preview = iframe.contentFrame();
+
+  async function openPreview() {
+    const token = await getAuthToken(page);
+    const response = await request.post('/api/dev/emit-sse', {
+      headers: { Authorization: `Bearer ${token}` },
+      data: { channel: IPC_CHANNELS.WORKSPACE_OPEN_PREVIEW, args: { filePath } },
+    });
+    expect(response.ok()).toBe(true);
+    await expect(iframe).toBeVisible();
+  }
+
+  try {
+    await writeFile(filePath, `<!doctype html><h1>Checklist</h1>${fields}`);
+    await waitForAppReady(page);
+    await openPreview();
+    await expect(preview.getByRole('heading', { name: 'Checklist' })).toBeVisible();
+    expect(await preview.locator('body').evaluate(() => typeof Reflect.get(window, '__CODE_AGENT_TOKEN__')))
+      .toBe('undefined');
+    await preview.getByRole('checkbox', { name: 'First' }).check();
+    await preview.getByRole('checkbox', { name: 'Second' }).check();
+    await preview.getByRole('textbox', { name: 'Notes' }).fill('Review on Friday');
+    await expect.poll(async () => {
+      const raw = await readFile(filePath + '.user-state.json', 'utf8').catch(() => '{}');
+      return Object.values(JSON.parse(raw));
+    }).toEqual([true, true, 'Review on Friday']);
+
+    await waitForAppReady(page);
+    await openPreview();
+    await expect(preview.getByRole('checkbox', { name: 'First' })).toBeChecked();
+    await expect(preview.getByRole('checkbox', { name: 'Second' })).toBeChecked();
+    await expect(preview.getByRole('textbox', { name: 'Notes' })).toHaveValue('Review on Friday');
+
+    await writeFile(filePath, `<!doctype html><h1>Updated checklist</h1>${fields}`);
+    await waitForAppReady(page);
+    await openPreview();
+    await expect(preview.getByRole('heading', { name: 'Updated checklist' })).toBeVisible();
+    await expect(preview.getByRole('checkbox', { name: 'First' })).toBeChecked();
+    await expect(preview.getByRole('checkbox', { name: 'Second' })).toBeChecked();
+    await expect(preview.getByRole('textbox', { name: 'Notes' })).toHaveValue('Review on Friday');
+  } finally {
+    await rm(fixtureDir, { recursive: true, force: true });
+  }
 });

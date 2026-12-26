@@ -289,7 +289,9 @@ export function finalizeSubagentSuccess(
   }
   const conclusionText = stripCardToolCallMarkup(finalOutput);
   const stepCapConclusion = !conclusionText && state.maxIterations !== undefined && iterations >= state.maxIterations
-    ? buildStepCapConclusion({ iterations, maxIterations: state.maxIterations, messages: state.messages ?? [] })
+    ? buildStepCapConclusion({
+      iterations, maxIterations: state.maxIterations, messages: state.messages ?? [], sentActions: context.completionFacts?.sentActions,
+    })
     : undefined;
 
   // Get final cost
@@ -344,7 +346,9 @@ export function finalizeSubagentSuccess(
   const stopHint: SubagentResult['stopHint'] | undefined = conclusionText ? undefined
     : stepCapConclusion
       ? { kind: 'step_cap', conclusion: stepCapConclusion, leftoverReport }
-      : { kind: 'no_conclusion', conclusion: resolveStoppedTaskOutcome({ status: 'completed', detail: '' }).detail, leftoverReport };
+      : { kind: 'no_conclusion', conclusion: resolveStoppedTaskOutcome({
+        status: 'completed', detail: '', sentActions: context.completionFacts?.sentActions,
+      }).detail, leftoverReport };
 
   terminal.status = 'completed';
   return {
@@ -421,6 +425,7 @@ export function handleSubagentFailure(
       output: leftoverReport ? appendSubagentLeftoverShellReport(error.message, leftoverReport) : '',
       error: error.message,
       failureCode: AgentFailureCode.ModelError,
+      filesChanged: turnObservability.getFilesChanged(),
       toolsUsed: [...new Set(toolsUsed)],
       toolCallCount: turnObservability.getToolCallCount(),
       iterations,
@@ -436,6 +441,7 @@ export function handleSubagentFailure(
     return {
       ...result,
       output: appendSubagentLeftoverShellReport(result.output, leftoverReport),
+      filesChanged: turnObservability.getFilesChanged(),
       toolCallCount: turnObservability.getToolCallCount(),
     };
   }

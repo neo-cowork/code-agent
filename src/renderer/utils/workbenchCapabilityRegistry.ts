@@ -1,6 +1,9 @@
+import { getBuiltinMcpCatalogPayload } from '@shared/constants/mcpCatalog';
 import { languages } from '../i18n';
 import { useAppStore } from '../stores/appStore';
+import { localizeMcpCatalog } from './catalogText';
 import { getConnectorDeniedRecovery } from './connectorDeniedRecovery';
+import { getMcpServiceName } from './getRegisteredServiceName';
 import type { ConnectorStatusSummary } from '@shared/ipc';
 import type { SessionSkillMount } from '@shared/contract/skillRepository';
 import type { ParsedSkill } from '@shared/contract/agentSkill';
@@ -209,11 +212,16 @@ function buildConnectorBlockedReason(connector: WorkbenchConnectorCapability): W
 }
 
 function buildMcpBlockedReason(server: WorkbenchMcpCapability): WorkbenchCapabilityBlockedState | undefined {
-  const copy = workbenchMcpBlockedCopy[useAppStore.getState().language];
+  const language = useAppStore.getState().language;
+  const copy = workbenchMcpBlockedCopy[language];
+  const catalogServers = localizeMcpCatalog(getBuiltinMcpCatalogPayload(), language).servers;
+  const displayName = server.label === server.id
+    ? getMcpServiceName(server.id, catalogServers, languages[language].settings.mcp.grid)
+    : server.label;
   if (server.enabled === false) {
     return {
       code: 'mcp_disconnected',
-      detail: copy.disabledDetail(server.label),
+      detail: copy.disabledDetail(displayName),
       hint: copy.disabledHint,
       severity: 'warning',
     };
@@ -226,7 +234,7 @@ function buildMcpBlockedReason(server: WorkbenchMcpCapability): WorkbenchCapabil
   if (server.status === 'error') {
     return {
       code: 'mcp_error',
-      detail: copy.errorDetail(server.label),
+      detail: copy.errorDetail(displayName),
       hint: copy.errorHint,
       severity: 'error',
     };
@@ -235,7 +243,7 @@ function buildMcpBlockedReason(server: WorkbenchMcpCapability): WorkbenchCapabil
   if (server.status === 'lazy') {
     return {
       code: 'mcp_disconnected',
-      detail: copy.lazyDetail(server.label),
+      detail: copy.lazyDetail(displayName),
       hint: copy.checkStatusHint,
       severity: 'warning',
     };
@@ -243,7 +251,7 @@ function buildMcpBlockedReason(server: WorkbenchMcpCapability): WorkbenchCapabil
 
   return {
     code: 'mcp_disconnected',
-    detail: copy.statusDetail(server.label, server.status),
+    detail: copy.statusDetail(displayName, server.status),
     hint: copy.checkStatusHint,
     severity: 'warning',
   };
@@ -436,6 +444,7 @@ function withMissingMcpServers(
       resourceCount: server.resourceCount,
       error: server.error,
       description: getMcpCatalogDescription(server.config.name),
+      configuredAuth: server.config.auth,
       authMode: server.authMode,
       hasOAuthTokens: server.hasOAuthTokens,
     });

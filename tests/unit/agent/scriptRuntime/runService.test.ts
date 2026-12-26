@@ -228,4 +228,31 @@ describe('runService · PTC 通道接线', () => {
     await expect(onRpc!({ id: 1, kind: 'tool', payload: { name: 'Read', args: {} } }))
       .resolves.toMatchObject({ ok: false, error: expect.stringContaining('UNKNOWN_TOOL') });
   });
+
+  it('preserves numeric tokenCount in state.result while keeping audit run:done strictly redacted', async () => {
+    const fakeSecret = `sk-proj-${'q'.repeat(28)}`;
+    const events: Array<{ type: string; data?: Record<string, unknown> }> = [];
+    vi.mocked(runScriptInSandbox).mockResolvedValueOnce({
+      ok: true,
+      result: { tokenCount: 1234, apiKey: fakeSecret, note: `key=${fakeSecret}` },
+    });
+
+    const state = await startRun(
+      { runId: 'wf-business-vs-audit', script: 'return 1', defaultProvider: 'xiaomi', defaultModel: 'm' },
+      makeDeps({ emit: (ev) => events.push({ type: ev.type, data: ev.data }) }),
+    );
+
+    expect(state.status).toBe('completed');
+    expect(state.result).toEqual({
+      tokenCount: 1234,
+      apiKey: '***REDACTED***',
+      note: 'key=sk-***REDACTED***',
+    });
+    const doneEvent = events.find((e) => e.type === 'run:done');
+    expect(doneEvent?.data?.result).toEqual({
+      tokenCount: '***REDACTED***',
+      apiKey: '***REDACTED***',
+      note: 'key=sk-***REDACTED***',
+    });
+  });
 });

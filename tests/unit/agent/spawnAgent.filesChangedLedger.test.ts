@@ -200,6 +200,12 @@ describe('Agent Team 完成账本 filesChanged', { concurrent: false }, () => {
     }
     await writer.drain();
 
+    const { getSpawnGuard } = await import('../../../src/host/agent/spawnGuard');
+    const notifications = getSpawnGuard().drainNotifications({ sessionId: 'files-ledger-session' });
+    const written = notifications.map(content =>
+      JSON.parse(content.split('<subagent_notification>')[1].split('<completion_ack_instruction>')[0]).files_written);
+    expect(written.sort()).toEqual([['kickoff.md'], ['risks.md']]);
+
     const eventFiles = completed.map((e) => e.data?.agentState?.filesChanged ?? []).flat().sort();
     expect(eventFiles).toEqual([path.join(cwd, 'kickoff.md'), path.join(cwd, 'risks.md')].sort());
 

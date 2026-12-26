@@ -43,6 +43,7 @@ export interface TurnOutcomeStampContext {
     readonly lastDeliverableCheck?: LastDeliverableCheck;
     readonly renderReview?: ArtifactRenderReviewStamp;
   };
+  readonly requestedOutputs?: RuntimeContext['requestedOutputs'];
 }
 
 function successfulToolResults(messages: readonly Message[]): ToolResult[] {
@@ -285,7 +286,7 @@ async function buildTurnOutcome(
     ?? (workingDirectory
       ? appendRequestedNoneProduced(
         await checkDeliverablesOnDisk(deliverableClaims, workingDirectory, { messages: ctx.messages, nudgeManager: ctx.nudgeManager }),
-        { messages: ctx.messages, workingDirectory, nudgeManager: ctx.nudgeManager },
+        { messages: ctx.messages, workingDirectory, nudgeManager: ctx.nudgeManager, requestedOutputs: ctx.requestedOutputs },
       )
       : { claims: [], evidenceRefs: [], missing: [] });
   problems.push(...formatDeliverableProblems(deliverableCheck.missing));
@@ -295,7 +296,8 @@ async function buildTurnOutcome(
   }
   const visualVerification = !renderReview || renderReview.status === 'not_applicable'
     ? undefined
-    : (renderReview.status === 'skipped_no_libreoffice'
+    : (renderReview.status === 'skipped_boundary'
+      || renderReview.status === 'skipped_no_libreoffice'
       || renderReview.status === 'skipped_no_vlm'
       || renderReview.status === 'skipped_render_failed')
       ? '未做视觉验证' as const

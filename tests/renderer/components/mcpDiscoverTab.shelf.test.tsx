@@ -71,6 +71,32 @@ describe('McpDiscoverTab unified grid cards', () => {
     if (language === 'en') expect(card.textContent).not.toMatch(/\p{Script=Han}/u);
   });
 
+  it.each([
+    ['zh', '金山文档', '用 WPS 个人账号读取和编辑金山在线文档与表格'],
+    ['en', 'Kingsoft Docs', 'Read and edit online documents and sheets in Kingsoft Docs with a personal WPS account'],
+  ] as const)('renders the Kingsoft Docs card in %s', (language, name, description) => {
+    environment.language = language;
+    renderDiscover({ catalog: localizeMcpCatalog(getBuiltinMcpCatalogPayload(), language) });
+    const card = screen.getByTestId('mcp-discover-card-kdocs');
+    expect(within(card).getByText(name)).toBeTruthy();
+    expect(within(card).getByText(description)).toBeTruthy();
+    if (language === 'en') expect(card.textContent).not.toMatch(/\p{Script=Han}/u);
+  });
+
+  it.each([['zh', zh, false], ['en', en, false], ['zh', zh, true], ['en', en, true]] as const)(
+    'explains the browser sign-in of Kingsoft Docs in %s and never asks for a key',
+    (language, copy, isWebMode) => {
+      environment.language = language;
+      environment.isWebMode = isWebMode;
+      renderDiscover({ catalog: localizeMcpCatalog(getBuiltinMcpCatalogPayload(), language) });
+      fireEvent.click(screen.getByTestId('mcp-discover-card-kdocs'));
+      const dialog = screen.getByRole('dialog');
+      expect(within(dialog).getByText(copy.settings.mcpPersonalAccount.setup)).toBeTruthy();
+      expect(dialog.textContent).not.toMatch(/OAuth/);
+      expect(within(dialog).queryByText(copy.settings.mcp.discover.grid.secretInNextStep)).toBeNull();
+    },
+  );
+
   it('has an English translation for every Chinese catalog description and badge', () => {
     const { categories, servers } = getBuiltinMcpCatalogPayload();
     for (const entry of [...categories, ...servers]) {
@@ -259,5 +285,38 @@ describe('McpDiscoverTab unified grid cards', () => {
     expect(within(dialog).getByTestId('mcp-discover-add-disabled-reason-notion').textContent)
       .toBe(en.settings.mcp.discover.grid.addDesktopOnly);
     expect(dialog.textContent).not.toMatch(/[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u);
+  });
+
+  it('renders Fetch and Firecrawl details and tool descriptions in English with no CJK', () => {
+    environment.language = 'en';
+    const rawCatalog = getBuiltinMcpCatalogPayload();
+    const enCatalog = localizeMcpCatalog(rawCatalog, 'en');
+    renderDiscover({ catalog: enCatalog });
+
+    const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+
+    fireEvent.click(screen.getByTestId('mcp-discover-card-fetch'));
+    const fetchDetail = screen.getByTestId('mcp-discover-detail-fetch');
+    expect(fetchDetail.textContent).not.toMatch(cjk);
+    const fetchTools = screen.getByTestId('mcp-discover-tools-fetch');
+    expect(fetchTools.textContent).toContain('fetch');
+    expect(fetchTools.textContent).toContain('Fetch a web page and convert it to Markdown');
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    fireEvent.click(screen.getByTestId('mcp-discover-card-firecrawl'));
+    const firecrawlDetail = screen.getByTestId('mcp-discover-detail-firecrawl');
+    expect(firecrawlDetail.textContent).not.toMatch(cjk);
+    const firecrawlTools = screen.getByTestId('mcp-discover-tools-firecrawl');
+    const firecrawlItems = within(firecrawlTools).getAllByRole('listitem');
+    expect(firecrawlItems).toHaveLength(26);
+    const rawFirecrawlNames = rawCatalog.servers.find((s) => s.id === 'firecrawl')?.tools?.map((t) => t.name) ?? [];
+    expect(rawFirecrawlNames).toHaveLength(26);
+    for (const [index, toolName] of rawFirecrawlNames.entries()) {
+      const text = firecrawlItems[index].textContent ?? '';
+      const prefix = `${toolName} · `;
+      expect(text.startsWith(prefix)).toBe(true);
+      expect(text.slice(prefix.length).trim()).not.toBe('');
+      expect(text).not.toMatch(cjk);
+    }
   });
 });

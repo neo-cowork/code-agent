@@ -9,7 +9,7 @@ import { getWorkspaceArtifactIndexService } from './workspaceArtifactIndexServic
 
 export type WorkspaceActivitySource = 'desktop' | 'mail' | 'calendar' | 'reminders';
 
-export interface WorkspaceActivitySearchItem {
+interface WorkspaceActivitySearchItem {
   id: string;
   source: WorkspaceActivitySource;
   title: string;

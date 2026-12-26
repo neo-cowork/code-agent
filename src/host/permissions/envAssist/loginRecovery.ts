@@ -224,11 +224,14 @@ export async function reauthorizeLoginTarget(
       return { success: false, error: error instanceof Error ? error.message : String(error) };
     }
   }
-  const [{ getMCPClient }, { reauthorizeMcpServer }] = await Promise.all([
+  const [{ getMCPClient }, { reauthorizeMcpServer }, { isWpsPersonalServer, reauthorizeWpsPersonalServer }] = await Promise.all([
     import('../../mcp/mcpClient'),
     import('../../mcp/mcpReauthorize'),
+    import('../../mcp/wpsPersonalSignIn'),
   ]);
-  return await reauthorizeMcpServer(deps?.mcpClient ?? getMCPClient(), target, requiredScope, { fromChatCard: true });
+  const client = deps?.mcpClient ?? getMCPClient();
+  if (isWpsPersonalServer(client.getServerState(target)?.config)) return await reauthorizeWpsPersonalServer(client, target);
+  return await reauthorizeMcpServer(client, target, requiredScope, { fromChatCard: true });
 }
 
 function skipKey(runId: string, toolCallId: string): string {

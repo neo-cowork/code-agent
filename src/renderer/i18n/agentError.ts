@@ -24,6 +24,8 @@ const hostReasonZh = {
   [HostReasonCode.PermissionPeerOriginConfirmationRequired]: { summary: '{toolName}由其他 agent 的消息触发，需要你确认' },
   [HostReasonCode.PermissionDeniedPeermsgLaunder]: { summary: '{toolName}与刚被拒绝的操作相同，由 agent {senderAgentId} 转述，已按权限洗白拦截', detail: '同一个动作你刚拒绝过一次。其他 agent 转述同一动作属于权限洗白，一律拦截；如果确实要做，请你本人直接发起并确认。' },
   [HostReasonCode.PermissionLaunderRetryConfirmationRequired]: { summary: '{toolName}此前在本会话被拒绝过，再次发起需要你确认' },
+  [HostReasonCode.PermissionBrowserSubmitClickConfirmationRequired]: { summary: '点击网页上的提交或发布按钮需要你的确认' },
+  [HostReasonCode.PermissionBrowserKeySubmitConfirmationRequired]: { summary: '按键提交网页上的表单需要你的确认' },
   [HostReasonCode.PermissionDeniedTimeout]: { summary: '等待{toolName}审批超时，已按安全规则拒绝' },
   [HostReasonCode.PermissionDeniedCancelled]: { summary: '本次运行已取消，{toolName}没有执行' },
   [HostReasonCode.PermissionDeniedFailClosed]: { summary: '审批链路暂时不可用，{toolName}已按安全规则拒绝' },
@@ -77,6 +79,8 @@ const hostReasonEn: typeof hostReasonZh = {
   [HostReasonCode.PermissionPeerOriginConfirmationRequired]: { summary: 'This step ({toolName}) was triggered by a message from another agent and needs your confirmation' },
   [HostReasonCode.PermissionDeniedPeermsgLaunder]: { summary: 'This step ({toolName}) matches an action you just denied, relayed by agent {senderAgentId}, and was blocked as permission laundering', detail: 'You already denied this exact action once. Another agent relaying it is permission laundering and is always blocked. If you really want it, start it yourself and confirm.' },
   [HostReasonCode.PermissionLaunderRetryConfirmationRequired]: { summary: 'This step ({toolName}) was denied earlier in this session and needs your confirmation to run again' },
+  [HostReasonCode.PermissionBrowserSubmitClickConfirmationRequired]: { summary: 'Clicking a submit or publish button on this page needs your confirmation' },
+  [HostReasonCode.PermissionBrowserKeySubmitConfirmationRequired]: { summary: 'Submitting a form on this page with a key press needs your confirmation' },
   [HostReasonCode.PermissionDeniedTimeout]: { summary: 'Approval for {toolName} timed out and was denied by the safety policy' },
   [HostReasonCode.PermissionDeniedCancelled]: { summary: 'This run was cancelled, so {toolName} did not run' },
   [HostReasonCode.PermissionDeniedFailClosed]: { summary: 'The approval path is unavailable, so {toolName} was denied by the safety policy' },
@@ -146,6 +150,9 @@ export const agentErrorZh = {
       image_payload: '图片太多或太大',
       request_feature_rejected: '服务商拒绝了请求里的某项功能',
       interrupted: '运行被中断',
+      team_brief_unsaved: '结论没能写进会话',
+      team_notice_archived: '团队的收尾说明没能写进会话',
+      team_notice_unsaved: '团队的收尾说明没能写进会话',
       generic: '运行失败',
     },
     repeat: {
@@ -209,6 +216,18 @@ export const agentErrorZh = {
       interrupted: {
         title: '已中断',
         suggestion: '这次运行在给出任何回复之前被停掉了。可以重试。',
+      },
+      team_brief_unsaved: {
+        title: '最终结论没能写进这个会话',
+        suggestion: '各来源都已复核通过，成稿存在资料库里，可以直接打开。如果列表里没有，在资料库右上角切换到这个会话所在的空间。团队没有重新执行，也不用再跑一遍。',
+      },
+      team_notice_archived: {
+        title: '团队的收尾说明没能写进这个会话',
+        suggestion: '团队已经停下，没有重新执行。收尾说明和已有内容存在资料库里，标题以「未交付」开头。如果列表里没有，在资料库右上角切换到这个会话所在的空间。看过之后再告诉我接下来怎么处理。',
+      },
+      team_notice_unsaved: {
+        title: '团队的收尾说明没能写进这个会话',
+        suggestion: '团队已经停下，没有重新执行，也没有交付结论。可以调整要求后再发一次，或者告诉我接下来怎么处理。',
       },
       generic: {
         title: '运行失败',
@@ -279,6 +298,9 @@ export const agentErrorEn: typeof agentErrorZh = {
       image_payload: 'too many or oversized images',
       request_feature_rejected: 'the provider rejected a request feature',
       interrupted: 'run interrupted',
+      team_brief_unsaved: 'the conclusion could not be saved here',
+      team_notice_archived: 'the team\'s closing note could not be saved here',
+      team_notice_unsaved: 'the team\'s closing note could not be saved here',
       generic: 'run failed',
     },
     repeat: {
@@ -340,6 +362,18 @@ export const agentErrorEn: typeof agentErrorZh = {
       interrupted: {
         title: 'Interrupted',
         suggestion: 'This run was stopped before any reply. You can retry.',
+      },
+      team_brief_unsaved: {
+        title: 'The final conclusion could not be saved to this conversation',
+        suggestion: 'Every source passed its check and the finished brief is in your Library, ready to open. If it is not listed, switch to this conversation’s space at the top right of the Library. The team did not run again and does not need to.',
+      },
+      team_notice_archived: {
+        title: 'The team\'s closing note could not be saved to this conversation',
+        suggestion: 'The team has stopped and did not run again. Its closing note and the work so far are in your Library, under a title starting with “Not delivered”. If it is not listed, switch to this conversation’s space at the top right of the Library. Read it, then tell me how to proceed.',
+      },
+      team_notice_unsaved: {
+        title: 'The team\'s closing note could not be saved to this conversation',
+        suggestion: 'The team has stopped, did not run again and delivered no conclusion. Adjust the request and send it again, or tell me how to proceed.',
       },
       generic: {
         title: 'Run failed',

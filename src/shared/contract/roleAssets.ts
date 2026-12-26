@@ -131,7 +131,8 @@ export interface RoleBoundCronJob {
   lastStatus?: CronJobStatus;
   /** 最近一条执行的错误：只要首行，去掉堆栈并截断；没有错误时缺省 */
   lastError?: string;
-  actionType: 'agent' | 'role_wake';
+  loginPaused?: boolean;
+  actionType: 'agent' | 'role_wake' | 'demonstration';
 }
 
 // ----------------------------------------------------------------------------
@@ -244,8 +245,8 @@ export interface RoleFirstWakeSnapshot {
 export interface RoleWakeResult {
   roleId: string;
   trigger: RoleWakeTrigger;
-  /** skipped = silent 档、日预算或免打扰时段拦截 */
-  status: 'completed' | 'skipped' | 'failed';
+  /** skipped = silent 档、日预算或免打扰时段拦截；cancelled/interrupted = 运行被用户或停机中止 */
+  status: 'completed' | 'skipped' | 'failed' | 'cancelled' | 'interrupted';
   /** status='skipped' 时的原因 */
   skipReason?: string;
   /** 四选一决策（completed 时存在） */

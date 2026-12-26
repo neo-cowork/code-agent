@@ -58,6 +58,10 @@ Agent Neo 是本地优先的人机协作（cowork）产品：用户给目标，N
 
 - **本机门**：交付前 `npm run gates:fast`（`scripts/gates-fast.mjs`，人工定义快子集；预算两层：每格硬上限 + 整跑 170 秒上限，见 `scripts/lib/gates-fast-policy.json`，常态 30–80 秒，产出绑定 HEAD/tree 的 JSON 回执落 `.reports/gates-fast/`；`ship pr` 在 push 前会自己再跑一遍并核回执，回执不绑当前 HEAD、有 gate `failed`、超 180 秒都拒）。`npm run typecheck` 交付前跑一次且必过，中途按需；改动文件的单测 `npx vitest run <文件>` 必跑。全量 43 格 `npm run gates:local`（`scripts/gates-local.mjs`）保留为显式诊断入口，**不再是交付前置**——全量权威门是 PR 上的 CI（ADR-064 过渡，2026-09-06）。汇报贴快门那行「✓ gates:fast passed required local preflight … receipt=<id>」。
 - **PR 门**：GitHub Actions，`.github/workflows/swarm-ci.yml`（smoke + full，merge gate），另有 provider-symmetry、repository-structure 等专项工作流（`.github/workflows/`）。改了代码的 PR 由另一家模型按 `REVIEW.md` 审（ai-review 提交状态，一条 Important 就拒合；分歧走 `--dispute` / `--arbitrate`，不许打地鼠）。纯文档改动 ship 自动标 docs-only 不进审查（`REVIEW.md:42`）。PR 描述必填测试证据与档位勾选（`.github/PULL_REQUEST_TEMPLATE.md`）。
+- **迭代审计与防循环熔断**：
+  - **终审基线冻结（Frozen Golden Suite）**：进入终审收口时冻结已通过的回归基线集。终审仅对「冻结基线失败」与「相对父提交/`origin/main` 的新增回归（`new_regressions > 0`）」一票否决；审计新造、改动前后两版均原本未覆盖的长尾边角统一降级为 `Known Limitation / Follow-up`（与 `REVIEW.md`「新保护不完备但不比基线差 → Nit」同口径），不阻塞放行。
+  - **收敛 vs 振荡双指标熔断**（不按纯轮次一刀切）：正常收敛（缺陷数严格下降且 `new_regressions == 0`）不拦截；仅命中任一振荡/低效信号时熔断：① 同模块连续 2 轮出现 `new_regressions > 0`（修 A 破 B）；② 连续 2 轮冻结基线全绿但仍因审计新造长尾被拒（移动球门）；③ 同模块连续 3 轮脱离实机验证只做纯词法/正则补丁。
+  - **分级处置**：熔断后默认先「止损封板 + 记录 `Known Limitation` + 切回实机验证」；仅当主路径高频缺陷仍压不住时，才升级架构改造或人工拍板。
 - **ship 硬规**：推分支、开 PR、合并 main 一律走机器级命令 `ship`（`ship --help` 看全量）。串行合并队列 = 无冲突 + CI 全绿 + 不落后 main（落后自动 update-branch 重验，最多 3 轮）。门失败时禁止放行，先诊断并按项目上限修复复验，禁止手工 `git push origin main`、`gh pr merge`、`--force` 类绕过；同因连挂 2 次转人工。
 - **汇报格式**：测试证词后加一行 `证据档位：<档位组合>`，四档定义在 `docs/testing-evidence-classes.md`；只有 static-contract + hermetic-protocol 时不许说「已验证」。汇报写清实际跑了哪些测试和计数（通过 / 失败 / 跳过）；本机没跑全量就直说，全量以 PR 上的 CI 为准。
 - **多 agent 并行**：认领前 `git fetch origin`，工作分支基于 `origin/main` 新建；更新本地 main 只允许 `git merge --ff-only origin/main`，拒绝 ff 说明本地 main 已脏，另起分支不要 forward-fix。push 后在交接里写明 `git rev-parse HEAD` 的 sha，接力以 sha 对齐。PR 验收绑定被测 HEAD，合并后验收绑定目标主线基线及包含它的构建，发版核对发布版本与制品，逐层核对产物指纹；禁止拿本地残留构建、renderer 热更新缓存、旧安装包下验证结论。
@@ -71,15 +75,37 @@ Agent Neo 是本地优先的人机协作（cowork）产品：用户给目标，N
 
 碰到对应的改动再读，不用每单通读：
 
+- 产品定位与产品取舍原则：`docs/PRODUCT.md`
+- 威胁模型与安全红线：`docs/SECURITY.md`（编码级凭据与代理细则见 `.claude/rules/security.md`）
 - 写或改 TypeScript：`.claude/rules/typescript.md`（末尾有硬编码 grep 自检）
 - 写或改测试：`.claude/rules/testing.md`
-- 凭据、权限、沙箱：`.claude/rules/security.md`
 - 性能相关：`.claude/rules/performance.md`
 - 发版、本地打包、Dev 槽：`docs/dev/local-dev-reference.md`
+
+模块级验收清单（改动对应子目录非纯文档/纯单测代码时按对应清单实测，非 Claude 工人按路径显式查阅）：
+
+| 改动路径 | 模块验收清单 |
+|---|---|
+| `src-tauri/` | `src-tauri/.claude/skills/verify/SKILL.md` |
+| `packages/mobile/` | `packages/mobile/.claude/skills/verify/SKILL.md` |
+| `packages/bridge/` | `packages/bridge/.claude/skills/verify/SKILL.md` |
+| `packages/relay/` | `packages/relay/.claude/skills/verify/SKILL.md` |
+| `extension/` | `extension/.claude/skills/verify/SKILL.md` |
+| `src/cli/` | `src/cli/.claude/skills/verify/SKILL.md` |
 
 提交前：
 
 - 动了用户可见文案跑 `node scripts/check-copy.mjs`。
 - `git diff --check`，再用 `git diff --stat` 核对改动范围，行数异常的逐行看。
 - 每完成一个功能点就提交，不积攒。
-- 同一问题 2 次修复失败就停下，从头重新分析根因。
+- 不按纯轮次一刀切：正常收敛（缺陷数严格下降且 `new_regressions == 0`）继续收口；同因连续 2 轮修复失败或命中 §6 振荡熔断信号时，先止损封板、记录 `Known Limitation` 并切回实机验证，主路径仍压不住再升级架构改造或人工拍板。
+
+## 8. 云端沙箱（Antigravity Remote Agents / Codex Cloud / Grok Build）施工补充
+
+本节仅适用于在 Linux 云端容器中执行的异步任务；与本机 macOS / mini 无人值守队列差异如下：
+
+- **环境初始化**：Node >= 24（云端容器若默认 Node 22 且预装 `/opt/nvm`，先 `nvm install 24.15.0` 并更新 `/opt/nvm/current` 软链）+ `npm`（禁止 `pnpm`）。冷启动依赖与 Playwright 浏览器安装命令见 `.agents/environment.json`：含 `--replace-registry-host=always`（避免 npm 12 对 lockfile 中 `npmmirror` URL 触发 `EALLOWREMOTE`）及 `npm run rebuild-native:system`。
+- **环境变量与密钥**：常规开发、单测、静态门、快照回放与无头 Playwright E2E 均**无需外部 LLM API Key**；Linux 无头容器设置 `CI=true`、`CODE_AGENT_KEYCHAIN_DISABLED=1`、`CODE_AGENT_SKIP_CLOUD_SESSION_LIST=1`、`OS_SANDBOX_ENABLED=false`。禁止向云端沙箱注入 Apple/Tauri 签名、OSS、Supabase/Vercel 生产发版密钥。
+- **云端负责范围**：Web / Host / Renderer / CLI / `vercel-api` 的编译、类型检查、单测、门禁与 **Playwright E2E**（`npm run verify:browser-runtime`、`npm run test:swarm:e2e` 及对应 `test:e2e:*`）。**不处理** `src-tauri/` 打包签名与 macOS 原生能力（Computer Use、Dev 槽、Mail/Calendar/Reminders），涉及此类条款在 PR 说明中标明待本机验收。
+- **强制验证闭环**：提 PR 前必须在云端跑通 `npm run typecheck`、改动涉及的 `npx vitest run <目标>`、受影响的 Playwright E2E（若改动涉及 UI/交互）以及 `npm run gates:fast`（云端不受 mini 16G 限制，不再跳过快门）。失败允许自动修复最多 2 轮；超限则停止提 PR 并汇总原始报错。
+- **分支与合并红线**：从 `origin/main` 拉取新分支作业，只允许推送功能分支并创建 PR，**严禁直接推送或合并 `main`**；禁止把任何密钥、Token 或个人绝对路径写入仓库或提交记录。

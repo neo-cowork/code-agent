@@ -1,3 +1,4 @@
+import { languages } from '../../../../i18n';
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BoxSelect,
@@ -63,9 +64,10 @@ function getMediaAssetParentLabels(asset: SessionMediaAsset): string[] {
 
 function getMediaAssetSourceLabels(
   asset: SessionMediaAsset,
-  copy: ToolScreenshotCopy,
+  copy: ToolScreenshotCopy & MediaSourceCopy,
   language: Language,
 ): string[] {
+  const t = languages[language];
   return Array.from(new Set(asset.sources.map((source) => {
     const label = toolScreenshotDisplayName(source.label, copy, language)
       || source.label
@@ -76,20 +78,24 @@ function getMediaAssetSourceLabels(
       || source.turnId;
     switch (source.source) {
       case 'attachment':
-        return label ? `附件 ${label}` : '附件';
+        return label ? `${copy.mediaSource.attachment} ${label}` : copy.mediaSource.attachment;
       case 'markdown':
-        return label ? `正文 ${label}` : '正文图片';
+        return label ? t.mediaActions.markdownLabel.replace('{label}', () => label) : t.mediaActions.markdown;
       case 'tool_result':
-        return label ? `工具 ${label}` : '工具结果';
+        return label ? t.mediaActions.toolLabel.replace('{label}', () => label) : t.mediaActions.tool;
       case 'artifact':
-        return label ? `输出 ${label}` : '输出文件';
+        return label ? t.mediaActions.artifactLabel.replace('{label}', () => label) : t.mediaActions.artifact;
       default:
         return label || source.source;
     }
   })));
 }
 
-export function getRenderableMediaSrc(asset: SessionMediaAsset): string {
+// Display-only source. Keep the original path and bytes for file actions.
+export type RenderableMediaAsset = SessionMediaAsset & { previewSrc?: string };
+
+export function getRenderableMediaSrc(asset: RenderableMediaAsset): string {
+  if (asset.previewSrc) return asset.previewSrc;
   // Clipboard paste / user-bubble screenshots persist a path the renderer cannot
   // load, while messages.attachments.data already holds a complete data: URL.
   // A small inline payload must win over path; oversized inline still skips
@@ -194,7 +200,7 @@ async function editMediaAssetInCanvas(asset: SessionMediaAsset): Promise<void> {
   const r = await importAssetToCanvas(asset.path);
   if (!r.ok) {
     // 失败要说人话且看得见——不能静默什么都不发生（用户会以为按钮坏了）。
-    toast.error(r.error ?? '把图放进画布失败');
+    toast.error(r.error ?? languages[useAppStore.getState().language].mediaActions.canvasFailed);
     return;
   }
   useAppStore.getState().openWorkbenchTab('design-canvas');
@@ -229,9 +235,9 @@ async function revealMediaAsset(asset: SessionMediaAsset): Promise<void> {
   });
 }
 
-async function saveMediaAsset(asset: SessionMediaAsset): Promise<void> {
+async function saveMediaAsset(asset: RenderableMediaAsset): Promise<void> {
   const fileName = getMediaAssetFileName(asset);
-  const src = getRenderableMediaSrc(asset);
+  const src = asset.previewSrc && asset.path ? resolveFileUrl(asset.path) : getRenderableMediaSrc(asset);
   if (!src) return;
 
   if (asset.path && isWebMode()) {
@@ -330,29 +336,29 @@ export function MediaAssetActionBar({
     lightbox: {
       icon: <Maximize2 className="h-3.5 w-3.5" />,
       menuIcon: <Maximize2 className="h-3.5 w-3.5 text-zinc-500" />,
-      label: '查看',
-      title: '放大查看',
+      label: t.attachmentPreview.view,
+      title: t.attachmentPreview.enlarge,
       run: () => onOpenLightbox?.(),
     },
     open: {
       icon: <ExternalLink className="h-3.5 w-3.5" />,
       menuIcon: <ExternalLink className="h-3.5 w-3.5 text-zinc-500" />,
-      label: '打开',
-      title: '打开',
+      label: t.attachmentPreview.openOriginal,
+      title: t.attachmentPreview.openOriginal,
       run: () => void openMediaAsset(asset),
     },
     save: {
       icon: <Download className="h-3.5 w-3.5" />,
       menuIcon: <Download className="h-3.5 w-3.5 text-zinc-500" />,
-      label: '保存',
-      title: '保存',
+      label: t.common.save,
+      title: t.common.save,
       run: () => void saveMediaAsset(asset),
     },
     reveal: {
       icon: <Folder className="h-3.5 w-3.5" />,
       menuIcon: <Folder className="h-3.5 w-3.5 text-zinc-500" />,
       label: 'Finder',
-      title: '在访达中显示',
+      title: t.mediaActions.reveal,
       run: () => void revealMediaAsset(asset),
     },
   };
@@ -380,11 +386,11 @@ export function MediaAssetActionBar({
               event.stopPropagation();
               void editMediaAssetInCanvas(asset);
             }}
-            title="在设计画布里修改"
+            title={t.mediaActions.editInCanvas}
             data-testid="media-asset-edit-in-canvas"
           >
             <Pencil className="h-3.5 w-3.5" />
-            {!compact && <span>修改</span>}
+            {!compact && <span>{t.mediaActions.edit}</span>}
           </button>
           // ds-allow:end
         )}
@@ -413,16 +419,16 @@ export function MediaAssetActionBar({
             void (async () => {
               // 图片复制位图本体；失败（协议不支持/转码失败）回退复制引用，并说清复制了什么。
               if (await copyImageToClipboard(asset)) {
-                toast.success('图片已复制');
+                toast.success(t.mediaActions.copiedImage);
                 return;
               }
               await copyPathToClipboard(getCopyReference(asset));
             })();
           }}
-          title={asset.kind === 'image' ? '复制图片' : '复制引用'}
+          title={asset.kind === 'image' ? t.mediaActions.copyImage : t.mediaActions.copyReference}
         >
           <Copy className="h-3.5 w-3.5" />
-          {!compact && <span>复制</span>}
+          {!compact && <span>{t.toolDisplay.copy}</span>}
         </button>
       </span>
       {itemIds.map(
@@ -454,7 +460,7 @@ export function MediaAssetActionBar({
               event.stopPropagation();
               setMoreOpen((v) => !v);
             }}
-            title="更多"
+            title={t.mediaActions.more}
             aria-expanded={moreOpen}
             data-testid="media-asset-overflow-more"
           >
@@ -543,7 +549,7 @@ export function MediaAssetLightbox({
             <div className="truncate text-xs text-zinc-500">{sourceSummary}</div>
             {sourceLabels.length > 0 && (
               <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-zinc-500">
-                <span className="shrink-0">来源</span>
+                <span className="shrink-0">{t.attachmentPreview.source}</span>
                 {sourceLabels.map((label) => (
                   <span
                     key={label}
@@ -557,7 +563,7 @@ export function MediaAssetLightbox({
             )}
             {parentLabels.length > 0 && (
               <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-zinc-500">
-                <span className="shrink-0">输入素材</span>
+                <span className="shrink-0">{t.mediaActions.inputAsset}</span>
                 {parentLabels.map((label) => (
                   <span
                     key={label}
@@ -575,7 +581,7 @@ export function MediaAssetLightbox({
             type="button"
             className="inline-flex h-8 w-8 items-center justify-center rounded-md text-zinc-400 transition-colors hover:bg-zinc-800 hover:text-zinc-100"
             onClick={onClose}
-            title="关闭"
+            title={t.common.close}
           >
             <X className="h-4 w-4" />
           </button>
@@ -583,7 +589,7 @@ export function MediaAssetLightbox({
         <div className="flex min-h-0 flex-1 items-center justify-center">
           {!src ? (
             <div className="rounded-lg border border-border-muted bg-zinc-950/90 px-4 py-3 text-sm text-zinc-400 shadow-md dark:shadow-2xl">
-              内联媒体过大，已跳过预览
+              {t.mediaActions.inlineTooLarge}
             </div>
           ) : asset.kind === 'video' ? (
             <video

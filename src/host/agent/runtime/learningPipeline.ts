@@ -212,6 +212,7 @@ export class LearningPipeline {
    * Failure Journal（全自动）：重复失败模式 → Light Memory。
    */
   async runErrorPatternLearning(toolCalls?: TelemetryToolCall[]): Promise<void> {
+    if (this.ctx.projectMemoryPolicy === 'space_only') return;
     if (skipRunAutomaticMemory(this.ctx, 'failure_journal')) return;
     const calls = toolCalls ?? this.getSessionToolCalls();
     const patterns = extractFailurePatterns(calls, this.ctx.sessionId);

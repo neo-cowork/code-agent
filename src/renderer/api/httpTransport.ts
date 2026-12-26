@@ -30,6 +30,7 @@ import { getLocalBridgeClient } from '../services/localBridge';
 import { useLocalBridgeStore } from '../stores/localBridgeStore';
 import { localToolAbortRegistry } from './localToolAbortRegistry';
 import { recordTransportFailure } from './transportFailures';
+import { getTransportErrorCopy } from '../i18n/transportErrors';
 import {
   getServerReconnectingMessage,
   reportServerUnreachable,
@@ -85,10 +86,8 @@ type AuthTokenRecovery = {
 function normalizeIpcTransportFailure(channel: string, status: number | null, message: string): unknown {
   if (!expectsIpcResultEnvelope(channel)) return undefined;
   const statusLabel = status === null ? '' : ` (${status})`;
-  return {
-    success: false,
-    error: message || `插件通道请求失败${statusLabel}`,
-  };
+  const copy = getTransportErrorCopy(useAppStore.getState().language);
+  return { success: false, error: message || copy.pluginChannelFailed(statusLabel) };
 }
 
 function getInjectedAuthToken(): string | undefined {
@@ -182,14 +181,9 @@ function getRecoverableAuthTokenError(status: number, errorMessage: string): Aut
   }
 
   const willReload = scheduleAuthTokenReloadOnce();
-  const nextStep = willReload
-    ? '页面会自动刷新一次，重新注入本地 token。'
-    : '请手动刷新页面，重新注入本地 token。';
-  return {
-    status,
-    willReload,
-    message: `本地 Web 会话 token 已失效 (${status}: ${errorMessage || 'Invalid auth token'})。${nextStep}问题在本地页面和后端 token 不一致，与模型服务无关。`,
-  };
+  const copy = getTransportErrorCopy(useAppStore.getState().language);
+  const nextStep = willReload ? copy.authTokenAutoReload : copy.authTokenManualReload;
+  return { status, willReload, message: copy.authTokenExpired(status, errorMessage || 'Invalid auth token', nextStep) };
 }
 
 /**
@@ -402,6 +396,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
       'agent:send-message': { method: 'POST', path: '/api/run' },
       'agent:cancel': { method: 'POST', path: '/api/cancel' },
       [IPC_CHANNELS.AGENT_LIST_PENDING_PERMISSIONS]: { method: 'GET', path: '/api/agent/list-pending-permissions' },
+      [IPC_CHANNELS.AGENT_LIST_CUA_TAKEOVERS]: { method: 'GET', path: '/api/agent/list-cua-takeovers' },
       'settings:get': { method: 'GET', path: '/api/settings' },
       'settings:set': { method: 'PUT', path: '/api/settings' },
       'session:list': { method: 'GET', path: '/api/sessions' },
@@ -710,8 +705,10 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
           // skill 信任门标记（'该目录未被信任'）在登记簿侧已由 raw 副本保住，见下方 record。
           recordTransportFailure(channel, response.status, errorMessage || errorBody);
           if (preservesUndeliveredPermissionEnvelope(channel)) {
-            logPermissionClickExit({ requestId: args[0] as string, stage: 'transport-send-failure', sessionId: args[2] as string, error: `审批应答发送失败 (${response.status}): ${errorMessage || errorBody}` });
-            throw new PermissionSendFailure(`审批应答发送失败：${httpFailureMessage({ status: response.status, code: parseHttpErrorCode(errorBody), language: useAppStore.getState().language })}`);
+            const language = useAppStore.getState().language;
+            const copy = getTransportErrorCopy(language);
+            logPermissionClickExit({ requestId: args[0] as string, stage: 'transport-send-failure', sessionId: args[2] as string, error: copy.permissionSendFailedStatus(response.status, errorMessage || errorBody) });
+            throw new PermissionSendFailure(copy.permissionSendFailed(httpFailureMessage({ status: response.status, code: parseHttpErrorCode(errorBody), language })));
           }
           if (channel === IPC_CHANNELS.USER_QUESTION_RESPONSE) throw new Error('USER_QUESTION_RESPONSE_FAILED');
           // Keep this action’s error code on its own request, even across concurrent sessions.
@@ -769,9 +766,10 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
 
         if (channel === IPC_CHANNELS.USER_QUESTION_RESPONSE) throw new Error('USER_QUESTION_RESPONSE_FAILED');
         if (preservesUndeliveredPermissionEnvelope(channel)) {
-          recordTransportFailure(channel, response.status, '审批应答收到非 JSON 响应');
-          logPermissionClickExit({ requestId: args[0] as string, stage: 'transport-send-failure', sessionId: args[2] as string, error: `审批应答发送失败 (${response.status}): 非 JSON 响应` });
-          throw new PermissionSendFailure(`审批应答发送失败 (${response.status}): 非 JSON 响应`);
+          const copy = getTransportErrorCopy(useAppStore.getState().language);
+          recordTransportFailure(channel, response.status, copy.permissionNonJsonRecord);
+          logPermissionClickExit({ requestId: args[0] as string, stage: 'transport-send-failure', sessionId: args[2] as string, error: copy.permissionSendNonJson(response.status) });
+          throw new PermissionSendFailure(copy.permissionSendNonJson(response.status));
         }
         if (trustConfirmation) throw Object.assign(new Error('Project trust confirmation non-JSON response'), { status: response.status, code: 'INVALID_RESPONSE' });
         return undefined as ReturnType<IpcInvokeHandlers[K]>;

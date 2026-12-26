@@ -1,11 +1,14 @@
 import { cloudBudgetReason } from '../../../../shared/i18n/cloudBudget';
 import { CloudBudgetError } from '../../../services/cloudRun/cloudBudget';
 import { createInferenceStream } from './inferenceStream';
+import { beginToolPlanning } from './programmaticToolPlan';
 import { assertInputTokenBudget } from './inferenceInputBudget';
 import { cloudSingleRequestOptions, observeCloudRequest, trackCloudRequest } from '../../../services/cloudRun/cloudObservation';
 import { noteFirstModelRequestPhase } from '../firstModelRequestWatch';
 // ContextAssembly - Inference orchestration and model fallback.
 import { hostRecoveryNotice } from '../../../../shared/i18n/hostRecoveryNotice';
+import { computerUseFirstOutputOptions } from './computerUseFirstOutput';
+import { RepeatedFirstOutputTimeout } from '../../../../shared/modelErrorDiagnostics';
 import { getHostTurnProgress } from '../../../../shared/i18n/hostTurnProgress';
 import { getHostUiLocale } from '../../../config/hostUiLocale';
 import type { AgentEvent, ToolCall, ToolDefinition } from '../../../../shared/contract';
@@ -23,6 +26,7 @@ import {
   withoutGenericMediaToolsInDesign,
 } from '../../../tools/dispatch/toolDefinitions';
 import { filterToolDefinitionsByWorkbenchScope } from '../../../tools/workbenchToolScope';
+import { sortToolDefinitionsDeterministically } from '../../../tools/activeToolSet';
 import { filterToolDefinitionsByStrictSkillBoundary } from '../../../tools/skillBoundaryScope';
 import { trackNode } from '../../../observability/posthogNode';
 import { POSTHOG_EVENTS } from '../../../../shared/observability/posthog-events';
@@ -136,6 +140,7 @@ async function runEngineInference(
   if (process.env.CODE_AGENT_E2E === '1') {
     const e2e = await import('../../../testing/e2e/e2eLocalAgentModel');
     if (e2e.shouldUseE2ELocalAgentModelForMessages(messages)) {
+      await e2e.waitForE2EEmptyFinalCancellation(messages, signal);
       return e2e.buildE2ELocalAgentModelResponse(messages, tools, effectiveConfig, onStream);
     }
   }
@@ -162,7 +167,7 @@ async function runEngineInference(
           adaptedConfig,
         )
           .catch((err: unknown) => {
-            if (isQuotaWaitSuspendError(err)) throw err;
+            if (err instanceof RepeatedFirstOutputTimeout || isQuotaWaitSuspendError(err)) throw err;
             if (adaptedConfig.provider !== config.provider) assertCrossProviderFallbackAllowed(err, adaptedConfig);
             const errMsg = getErrorMessage(err);
           // 401/403 是持久性错误（key 过期/无效），禁用 free model 避免重复失败
@@ -326,6 +331,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
   // 事件回复工具（N-TRIGGER-OBSERVE-ACTION-CONTRACT-DESIGN）：只有绑定了本批入站事件
   // 目的地的事件 run 会话注入 reply_to_event；其余会话剥掉（'all' 模式兜底），零污染。
   tools = withEventReplyTools(tools, ctx.runtime.sessionId);
+  const planning = beginToolPlanning(ctx, tools);
   tools = filterToolDefinitionsByWorkbenchScope(tools, ctx.runtime.toolScope);
   // opt-in 严格工具集：strict-toolset skill（edit-role/create-role）激活时，把可见工具集
   // 硬收缩到其 allowedTools，防止模型抓 core 的 Edit/Write 绕过 skill 流程。非 strict 不受影响。
@@ -369,7 +375,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
   // 前缀稳定（P1 request shape）：工具表按 name 字节序稳定排序，消除 registry 插入
   // 顺序 / MCP 连接时序带来的排序漂移——工具 schema 在 provider 侧位于可缓存前缀，
   // 顺序抖动等于打掉整个 prompt cache。排序对两条推理路径（aiSdk / modelRouter）生效。
-  tools = [...tools].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  tools = sortToolDefinitionsDeterministically(tools);
   let effectiveTools = tools;
   let effectiveConfig = ctx.runtime.modelConfig;
   // 有效行已经顶到 max-lines=1000，两个旗标挤在一行，给发送前的工具表指纹留出调用。
@@ -399,6 +405,17 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
 
   const langfuse = getLangfuseService();
   const llmCallId = `llm-${ctx.runtime.stats.traceId}-${Date.now()}`;
+  const inferWithPlan: typeof runEngineInference = !planning.observed ? runEngineInference
+    : async (context, messages, definitions, config, stream, signal, options) => {
+      const { provider, model } = config;
+      const attempt = planning.observe({
+        requestId: llmCallId, provider, model, messages, tools: definitions,
+        supportsTool: context.runtime.modelRouter.getModelInfo(provider, model)?.supportsTool !== false,
+      }, options);
+      const result = await runEngineInference(context, messages, definitions, config, stream, signal, attempt.options);
+      attempt.bind(result.toolCalls ?? []);
+      return result;
+    };
   const startTime = new Date();
 
   const inputSummary = modelMessages.map(m => ({
@@ -477,7 +494,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
           if (capability === 'vision' && !needsToolForImage) {
             const visionCandidates = ctx.runtime.modelRouter.getVisionPreflightCandidates(ctx.runtime.modelConfig);
             const preflightResult = await runVisionPreflightCandidates(
-              ctx, modelMessages, visionCandidates, userRequestText, runEngineInference,
+              ctx, modelMessages, visionCandidates, userRequestText, inferWithPlan,
               builtModelMessages.modelMessageSourceIds?.[lastUserIndex],
             );
             modelMessages = preflightResult.modelMessages;
@@ -672,6 +689,12 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
       capArtifactRepairMaxTokens(ctx, effectiveConfig),
       ctx.runtime.inferenceOptions,
     );
+    const toolPlan = planning.plan({
+      requestId: llmCallId, provider: requestConfig.provider, model: requestConfig.model,
+      messages: modelMessages, tools: effectiveTools,
+      supportsTool: ctx.runtime.modelRouter.getModelInfo(requestConfig.provider, requestConfig.model)?.supportsTool !== false,
+    });
+    effectiveTools = toolPlan.tools;
     assertInputTokenBudget(modelMessages, effectiveTools, ctx.runtime.inferenceOptions);
     requestConfigForRetry = requestConfig;
     const stopArtifactProgress = startArtifactModelWaitProgress(ctx, {
@@ -683,11 +706,13 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
     try {
       const engineOptions: InferenceOptions = {
         ...ctx.runtime.inferenceOptions,
+        ...computerUseFirstOutputOptions(ctx.runtime, stream.unattendedRun),
         searchEnabled: ctx.runtime.turn.searchEnabled,
         retryFingerprint: ctx.inferenceRecovery.retryFingerprint,
         onSnapshot: stream.onSnapshot,
         // issue #1989：超时/瞬态重试与断流续接进会话 trace——provider 挂起时
         // trace 不再止于 request_manifest，能看到第几次超时、退避多久、是否续接。
+        onStreamFirstOutput: info => ctx.runtime.turnTrace?.record('stream_first_output', { requestId: llmCallId, ...info }),
         onInferenceRetry: recordInferenceRetryTrace(ctx, llmCallId),
         artifactRepairActive: Boolean(ctx.runtime.artifact.repairGuard),
         artifactRepairWritePriority,
@@ -695,17 +720,20 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
         ...(streamReconnectMax !== undefined ? { streamReconnectMax } : {}),
       };
       if (ctx.runtime.cachePromptSample) ctx.runtime.cachePromptSample.toolsFingerprint = fingerprintToolTable(effectiveTools);
-      requestManifestData = recordRequestManifest(ctx, { requestId: llmCallId, messages: modelMessages, assembledMessages: builtModelMessages, tools: effectiveTools, requestConfig });
+      requestManifestData = recordRequestManifest(ctx, { requestId: llmCallId, messages: modelMessages, assembledMessages: builtModelMessages, tools: effectiveTools, requestConfig, programmatic: toolPlan.diagnostics });
       // 这次模型调用的整个生命周期（prepared → dispatched → succeeded/abandoned）
       // 收在一处：没跑完也必须给终态，否则轮次收尾时 Durable Run 会因为「留着未了结
       // 的操作」把一次成功的轮次报成运行失败。
-      response = await withNativeModelOperation(ctx, requestConfig, inferenceAbortController.signal, () => (
+      response = await withNativeModelOperation(ctx, requestConfig, inferenceAbortController.signal, async () => {
         // 收尾轮（步数/预算/墙钟耗尽后的 forceFinalResponse）只许一次推理：
         // Max Mode 的 N 候选 + judge 会把已经超支的资源再放大 N+1 倍。
-        ctx.runtime.maxMode && !ctx.runtime.control.forceFinalResponseReason && maxModeBudgetHeadroomOk(ctx)
-          ? runMaxModeInference(ctx, modelMessages, effectiveTools, requestConfig, streamCallback, engineOptions, runEngineInference)
-          : runEngineInference(ctx, modelMessages, effectiveTools, requestConfig, streamCallback, inferenceAbortController.signal, engineOptions)
-      ));
+        const result = await (ctx.runtime.maxMode && !ctx.runtime.control.forceFinalResponseReason && maxModeBudgetHeadroomOk(ctx)
+          ? runMaxModeInference(ctx, modelMessages, effectiveTools, requestConfig, streamCallback, engineOptions, inferWithPlan)
+          : inferWithPlan(ctx, modelMessages, effectiveTools, requestConfig, streamCallback, inferenceAbortController.signal, engineOptions));
+        // Record attempts before the model checkpoint and before admission/steering can discard them.
+        if (result.toolCalls?.length) ctx.runtime.goalMode?.recordToolAttempts(result.toolCalls);
+        return result;
+      });
       roundSucceeded = true;
     } finally {
       stopArtifactProgress();
@@ -899,7 +927,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
       await writeAgentRecoveryNotice(ctx, 'artifact_stream_retry', hostRecoveryNotice[locale].artifactStreamRetry);
       ctx.taskProgress.emitTaskProgress('generating', getHostTurnProgress(locale).modelConnectionDropped);
       try {
-        const retryResult = await runEngineInference(
+        const retryResult = await inferWithPlan(
           ctx,
           modelMessages,
           effectiveTools,
@@ -942,7 +970,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
         };
         const compactAbortController = new AbortController();
         ctx.runtime.control.setInferenceAbortController(compactAbortController);
-        const retryResult = await runEngineInference(
+        const retryResult = await inferWithPlan(
           ctx,
           compactMessages,
           effectiveTools,

@@ -1,5 +1,8 @@
+import { internalText } from './i18n/internalText';
+import { currentTaskFolderLabel, readLimitInstruction } from './i18n/toolParamLabels';
 import { resolveSkillName } from './resolveSkillName';
 import { toolUserLabel } from './utils/toolUserLabel';
+import leakPatterns from './internalTextLeakPatterns.json';
 import {
   detectInternalTextLeaks, CATALOG_SLUG_GLOBAL_RE,
   ENGLISH_STATE_REGEXES,
@@ -24,6 +27,9 @@ export interface HumanizedInternalTextResult {
 }
 
 const INTERNAL_TOOL_LABELS: Record<string, { zh: string; en: string }> = {
+  ReadDocument: { zh: '读取文档', en: 'Read document' },
+  read_pdf: { zh: '读取文档', en: 'Read document' },
+  ListDirectory: { zh: toolUserLabel('listdirectory', 'zh'), en: toolUserLabel('listdirectory', 'en') },
   read_file: { zh: toolUserLabel('read', 'zh'), en: toolUserLabel('read', 'en') },
   write_file: { zh: toolUserLabel('write', 'zh'), en: toolUserLabel('write', 'en') },
   edit_file: { zh: toolUserLabel('edit', 'zh'), en: toolUserLabel('edit', 'en') },
@@ -33,6 +39,15 @@ const INTERNAL_TOOL_LABELS: Record<string, { zh: string; en: string }> = {
   spawn_agent: { zh: '启动协作助手', en: 'Start helper' },
   agent_message: { zh: '发送协作消息', en: 'Send helper message' },
   delegate_task: { zh: '委派子任务', en: 'Delegate subtask' },
+  declare_deliverables: { zh: '列出交付文件', en: 'List deliverables' },
+  library_add: { zh: toolUserLabel('library_add', 'zh'), en: toolUserLabel('library_add', 'en') },
+  meeting_records: { zh: '查看会议记录', en: 'View meeting records' },
+  schedule_task: { zh: '安排定时任务', en: 'Schedule a task' },
+  sleep_until: { zh: toolUserLabel('sleep_until', 'zh'), en: toolUserLabel('sleep_until', 'en') },
+  task_create: { zh: toolUserLabel('task_create', 'zh'), en: toolUserLabel('task_create', 'en') },
+  task_update: { zh: toolUserLabel('task_update', 'zh'), en: toolUserLabel('task_update', 'en') },
+  wake_on: { zh: toolUserLabel('wake_on', 'zh'), en: toolUserLabel('wake_on', 'en') },
+  wake_on_event: { zh: toolUserLabel('wake_on_event', 'zh'), en: toolUserLabel('wake_on_event', 'en') },
   task_status: { zh: '查看任务进度', en: 'Check task status' },
   steer_task: { zh: '调整任务方向', en: 'Steer task' },
   cancel_task: { zh: '停止任务', en: 'Stop task' },
@@ -67,72 +82,62 @@ interface EnglishStatePattern {
 const ENGLISH_STATE_PATTERNS: EnglishStatePattern[] = [
   {
     regex: ENGLISH_STATE_REGEXES[0],
-    replace: (_match, lang) => (lang === 'en' ? 'Received: ' : '已接收：'),
+    replace: (_match, lang) => internalText[lang].received,
   },
   {
     regex: ENGLISH_STATE_REGEXES[1],
     replace: (_match, lang, state) => {
       const normalized = (state || '').toLowerCase();
-      if (lang === 'en') {
-        if (normalized === 'running') return 'Task running';
-        if (normalized === 'completed') return 'Task completed';
-        if (normalized === 'failed') return 'Task failed';
-        if (normalized === 'cancelled' || normalized === 'canceled') return 'Task cancelled';
-        return 'Task queued';
-      }
-      if (normalized === 'running') return '后台任务执行中';
-      if (normalized === 'completed') return '后台任务已完成';
-      if (normalized === 'failed') return '后台任务失败';
-      if (normalized === 'cancelled' || normalized === 'canceled') return '后台任务已取消';
-      return '后台任务等待中';
+      const copy = internalText[lang];
+      if (normalized === 'running') return copy.running;
+      if (normalized === 'completed') return copy.completed;
+      if (normalized === 'failed') return copy.failed;
+      if (normalized === 'cancelled' || normalized === 'canceled') return copy.cancelled;
+      return copy.queued;
     },
   },
   {
     regex: ENGLISH_STATE_REGEXES[2],
     replace: (_match, lang) =>
-      lang === 'en'
-        ? 'Execution interrupted because the background process exited unexpectedly'
-        : '执行中断：后台进程异常退出',
+      internalText[lang].interrupted,
   },
   {
     regex: ENGLISH_STATE_REGEXES[3],
     replace: (_match, lang) =>
-      lang === 'en' ? 'Operation was cancelled' : '已取消本次操作',
+      internalText[lang].cancelledOperation,
   },
   {
     regex: ENGLISH_STATE_REGEXES[4],
     replace: (_match, lang) =>
-      lang === 'en' ? 'Result saved' : '已记录执行结果',
+      internalText[lang].saved,
   },
   {
     regex: ENGLISH_STATE_REGEXES[5],
     replace: (_match, lang, account, mailbox) =>
-      lang === 'en'
-        ? `Mail message (${account} / ${mailbox})`
-        : `邮件消息（账号 ${account} · 邮箱 ${mailbox}）`,
+      internalText[lang].mail(account, mailbox),
   },
   {
     regex: ENGLISH_STATE_REGEXES[6],
     replace: (_match, lang) =>
-      lang === 'en' ? 'No external message sent' : '未发送外部通知',
+      internalText[lang].noMessage,
   },
   {
     regex: ENGLISH_STATE_REGEXES[7],
     replace: (_match, lang) =>
-      lang === 'en' ? 'No event handling records for this run' : '本次运行未产生事件处理记录',
+      internalText[lang].noEvents,
   },
   {
     regex: ENGLISH_STATE_REGEXES[8],
-    replace: (_match, lang) => (lang === 'en' ? 'Status: in progress' : '状态：进行中'),
+    replace: (_match, lang) => internalText[lang].status,
   },
   {
     regex: ENGLISH_STATE_REGEXES[9],
-    replace: (_match, lang) => (lang === 'en' ? 'in progress' : '进行中'),
+    replace: (_match, lang) => internalText[lang].inProgress,
   },
   {
     regex: ENGLISH_STATE_REGEXES[10],
     replace: (_match, lang, count) =>
-      lang === 'en' ? `Active chats: ${count}` : `活跃会话 ${count} 个`,
+      internalText[lang].chats(count),
   },
 ];
 
@@ -142,16 +147,63 @@ const INTERNAL_DIRECTORY_IN_TEXT_RE = new RegExp(
   `${UUID_SEGMENT_RE.source.slice(1, -1)}|${PROJECT_ID_DIRECTORY_RE.source}`,
   'gi',
 );
+// Keep the task title and any relative file path. Match the generated folder
+// shape from sessionWorkDirectory, not arbitrary home paths or URL components.
+const TASK_WORKSPACE_PREFIX = /(?<![\w./~:-])\/(?:Users|home)\/(?:[^/\s"'`<>]+\/)+Neo(?:-[\w-]+)?\/(?=(?:任务|Task)_\d{4}_)/g;
+// Isolated data directories have a sibling workspace. Stop at sentence
+// punctuation for bare folders, or consume the slash before a relative file.
+const ISOLATED_TASK_FOLDER =
+  /(?<![\w./~:-])\/(?:[^/\s"'`<>:]+(?: [^/\s"'`<>:]+)*\/)*neo-data-work\/(?:任务|Task)_\d{4}_[^/\r\n"'`<>.,;:!?，。；：！？、()[\]{}—–]+(?<!\s)(\/(?=\S))?/g;
+// A model may shorten a local path to `/Users/.../folder/file`. The `...` marks it as an abbreviation, never a
+// path a user typed, so only the file (or last folder) name is shown. Full paths and URLs are left alone.
+const ABBREVIATED_HOME_PATH_RE =
+  /(?<![\w./~:-])\/(?:Users|home)\/(?:\.\.\.|…)\/(?:[^\s"'`<>|,;:=，。；：、（）()[\]{}!?！？/]+\/)*([^\s"'`<>|,;:=，。；：、（）()[\]{}!?！？/]+?)(?=\/?\.?(?:[\s"'`<>|,;:=，。；：、（）()[\]{}!?！？]|$))/g;
+// Match a complete reference before rendering any labels. Read/Edit/Write
+// need context even when the model capitalizes them in ordinary prose.
+const VERB_TOOL_RE = /\b(?:Read|Edit|Write)\b/g;
+const VERB_TOOL_NOUN_RE = /\b(Read|Edit|Write)(?=[ \t]+(?:tools?|calls?)\b)/g;
+// English labels (`Read file`) start with the same word, so a name already followed by `file` is not a token.
+const TOOL_TOKEN = `(?:(?:Read|Edit|Write)(?![ \\t]+file\\b)|Grep|Bash|${[...leakPatterns.internalToolNames].sort((a, b) => b.length - a.length).join('|')})\\b`;
+const TOOL_JOIN = '(?:,[ \\t]*|[ \\t]+(?:and|or)[ \\t]+)';
+const TOOL_JOIN_RE = new RegExp(TOOL_JOIN);
+const TOOL_REFERENCE_RE = new RegExp(
+  `(?<![\\w./-])${TOOL_TOKEN}(?:(?:${TOOL_JOIN}|/)${TOOL_TOKEN})*(?![-/]|\\.\\w|[ \\t]+[A-Z])`,
+  'g',
+);
+const CALL_CONTEXT = /\b(?:use|using|call|calling|via|with)[ \t]+$/i;
+const CHECK_CONTEXT = /\b(?:verified|checked|confirmed|validated)[ \t]+(?:by|via|with)[ \t]+$/i;
+
+function describeToolReferences(text: string, lang: InternalTextLanguage): string {
+  return text.replace(TOOL_REFERENCE_RE, (reference, offset: number) => {
+    const before = text.slice(Math.max(0, offset - 48), offset);
+    const after = text.slice(offset + reference.length);
+    // A completed check names the method, so describe the action in context.
+    // Require a boundary to exclude titles, filenames and phrases like "Read status".
+    const check = CHECK_CONTEXT.test(before) && /^[ \t]*(?:[.,;:!?。；，)\n]|$)/.test(after);
+    if (check && reference === 'Read') {
+      return lang === 'en' ? 'reading the file' : toolUserLabel(reference, lang);
+    }
+    if (!check && !CALL_CONTEXT.test(before)) {
+      const names = reference.split(TOOL_JOIN_RE);
+      if (names.length < 2 || names.every(name => /^(?:Read|Edit|Write)$/.test(name))) return reference;
+    }
+    // Label the verbs first: a label such as `Read document` starts with one.
+    return reference.replace(VERB_TOOL_RE, name => toolUserLabel(name, lang))
+      .replace(INTERNAL_TOOL_GLOBAL_RE, names => humanizeToolToken(names, lang))
+      .replace(/(?<! )\/(?! )/g, ' / ');
+  });
+}
+
 const PATH_SPAN_DELIMITERS = new Set([
   '"', "'", '`', '<', '>', '|',
   ',', ':', ';', '=',
-  '，', '。', '；', '：', '、', '（', '）', '(', ')', '[', ']', '{', '}',
-  '!', '?', '！', '？',
+  '(', ')', '[', ']', '{', '}',
+  '!', '?',
 ]);
 const CJK_PROSE_RE = /[\u3400-\u9fff\uf900-\ufaff]/;
 
 function isPathSpanDelimiter(ch: string): boolean {
-  return /\s/.test(ch) || PATH_SPAN_DELIMITERS.has(ch);
+  return /[\s，。；：、（）！？]/.test(ch) || PATH_SPAN_DELIMITERS.has(ch);
 }
 
 /** Prose glued to a path (`保存到/Users/...`) is not part of the path token. */
@@ -189,7 +241,7 @@ function collapseInternalDirectoryPathSpan(span: string): string {
   return fileName;
 }
 
-function collapseInternalDirectoryPaths(text: string): string {
+export function collapseInternalDirectoryPaths(text: string): string {
   const spans: Array<{ start: number; end: number }> = [];
   INTERNAL_DIRECTORY_IN_TEXT_RE.lastIndex = 0;
   for (const match of text.matchAll(INTERNAL_DIRECTORY_IN_TEXT_RE)) {
@@ -226,13 +278,14 @@ function humanizeMcpToolName(rawName: string, lang: InternalTextLanguage): strin
   const parts = rawName.replace(/^mcp__/, '').split('__').filter(Boolean);
   const tail = parts[parts.length - 1] || rawName;
   const readableTail = tail.replace(/[_-]+/g, ' ').trim();
-  if (lang === 'en') {
-    return readableTail ? `Plugin tool (${readableTail})` : 'Plugin tool';
-  }
-  return readableTail ? `插件工具（${readableTail}）` : '插件工具';
+  return internalText[lang].plugin(readableTail);
 }
 
 function humanizeToolToken(token: string, lang: InternalTextLanguage): string {
+  // Joined alternatives can share one label, so name it once.
+  if (token.includes('/')) {
+    return [...new Set(token.split('/').map((name) => humanizeToolToken(name, lang)))].join(' / ');
+  }
   const known = INTERNAL_TOOL_LABELS[token];
   if (known) {
     return known[lang];
@@ -260,9 +313,7 @@ function summarizeParsedJson(
   if (messageCandidate?.trim()) {
     return messageCandidate.trim();
   }
-  return lang === 'en'
-    ? 'Structured details collapsed (expand Details to inspect)'
-    : '结构化技术详情已折叠（展开「详情」可查看）';
+  return internalText[lang].collapsed;
 }
 
 /**
@@ -283,7 +334,7 @@ export function humanizeInternalText(
   }
 
   if (input.trim() === 'Done' && lang === 'zh') {
-    return { text: '已完成', detectedFormats: ['english_state_word'] };
+    return { text: internalText.zh.done, detectedFormats: ['english_state_word'] };
   }
 
   if (options.omitIds) {
@@ -295,19 +346,32 @@ export function humanizeInternalText(
     return humanizeInternalText(cleanName, lang);
   }
 
+  // Keep ordinary verbs intact outside explicit calls and tool inventories.
+  input = input.replace(/\b(?:[Uu]se[ \t]+)?Read[ \t]+(?:with[ \t]+)?limit[ \t]*=[ \t]*([1-9]\d*)\b(?!\.\d)/g,
+    (_, lines: string) => readLimitInstruction(lines, lang));
+  input = input.replace(/\b(?:tools available|available tools|tool list):[ \t]*\w+(?:,[ \t]*\w+)+(?=[.\n]|$)/gi,
+    (list) => list.replace(/\b(?:Edit|Read)\b/g, (name) => toolUserLabel(name, lang)));
+
+  input = input.replace(VERB_TOOL_NOUN_RE, (name) => toolUserLabel(name, lang));
+  input = describeToolReferences(input, lang);
+
+  input = input.replace(ISOLATED_TASK_FOLDER, (_, slash: string | undefined) =>
+    slash ? '' : currentTaskFolderLabel[lang]);
+  input = input.replace(TASK_WORKSPACE_PREFIX, '');
+  input = input.replace(ABBREVIATED_HOME_PATH_RE, (_, name: string) => name);
   const leaks = detectInternalTextLeaks(input);
   if (leaks.length === 0) {
     return { text: input, detectedFormats: [] };
   }
 
   const detectedFormats = [...new Set(leaks.map((l) => l.format))];
-  const detailsLabel = lang === 'en' ? 'Technical details' : '技术详情';
+  const detailsLabel = internalText[lang].details;
   const trimmed = input.trim();
 
   // Standalone exact IDs
   if (UUID_EXACT_RE.test(trimmed)) {
     return {
-      text: lang === 'en' ? 'Internal record' : '内部记录',
+      text: internalText[lang].record,
       detectedFormats,
       collapseIntoDetails: {
         action: 'collapse_into_details',
@@ -319,7 +383,7 @@ export function humanizeInternalText(
 
   if (SESSION_ID_EXACT_RE.test(trimmed)) {
     return {
-      text: lang === 'en' ? 'Current session' : '当前会话',
+      text: internalText[lang].session,
       detectedFormats,
       collapseIntoDetails: {
         action: 'collapse_into_details',
@@ -331,7 +395,7 @@ export function humanizeInternalText(
 
   if (CALL_ID_EXACT_RE.test(trimmed)) {
     return {
-      text: lang === 'en' ? 'Tool operation' : '工具操作',
+      text: internalText[lang].operation,
       detectedFormats,
       collapseIntoDetails: {
         action: 'collapse_into_details',
@@ -343,7 +407,7 @@ export function humanizeInternalText(
 
   if (OU_ID_EXACT_RE.test(trimmed)) {
     return {
-      text: lang === 'en' ? 'External contact' : '外部联系人',
+      text: internalText[lang].contact,
       detectedFormats,
       collapseIntoDetails: {
         action: 'collapse_into_details',
@@ -361,11 +425,7 @@ export function humanizeInternalText(
         const summary = summarizeParsedJson(parsed as Record<string, unknown>, lang);
         const recursive = summary ? humanizeInternalText(summary, lang).text : '';
         return {
-          text:
-            recursive ||
-            (lang === 'en'
-              ? 'Structured details collapsed (expand Details to inspect)'
-              : '结构化技术详情已折叠（展开「详情」可查看）'),
+          text: recursive || internalText[lang].collapsed,
           detectedFormats,
           collapseIntoDetails: {
             action: 'collapse_into_details',
@@ -376,10 +436,7 @@ export function humanizeInternalText(
       }
     } catch {
       return {
-        text:
-          lang === 'en'
-            ? 'Structured details collapsed (expand Details to inspect)'
-            : '结构化技术详情已折叠（展开「详情」可查看）',
+        text: internalText[lang].collapsed,
         detectedFormats,
         collapseIntoDetails: {
           action: 'collapse_into_details',
@@ -390,7 +447,7 @@ export function humanizeInternalText(
     }
   }
 
-  let next = input.replace(CATALOG_SLUG_GLOBAL_RE, (name) => resolveSkillName(name, lang, lang === 'en' ? 'skill' : '技能'));
+  let next = input.replace(CATALOG_SLUG_GLOBAL_RE, (name) => resolveSkillName(name, lang, internalText[lang].skill));
   let shouldCollapseDetails = false;
 
   // 1. Replace English state phrases first (some include `id=...` or colons)
@@ -407,10 +464,10 @@ export function humanizeInternalText(
   if (SANDBOX_EXEC_COMMAND_RE.test(next) || SANDBOX_EXEC_TOKEN_RE.test(next)) {
     shouldCollapseDetails = true;
     next = next.replace(SANDBOX_EXEC_COMMAND_RE, () =>
-      lang === 'en' ? 'macOS system sandbox' : '系统安全沙箱',
+      internalText[lang].sandbox,
     );
     next = next.replace(SANDBOX_EXEC_TOKEN_RE, () =>
-      lang === 'en' ? 'macOS system sandbox' : '系统安全沙箱',
+      internalText[lang].sandbox,
     );
   }
 
@@ -425,11 +482,9 @@ export function humanizeInternalText(
         /^(?:tmp|var|folders|private)$/i.test(basename) ||
         /^[A-Za-z0-9_-]{12,}$/.test(basename);
       if (looksLikeRandomTemp || !basename.includes('.')) {
-        return lang === 'en' ? 'temporary workspace file' : '临时工作文件';
+        return internalText[lang].workspaceFile;
       }
-      return lang === 'en'
-        ? `temporary file (${basename})`
-        : `临时文件（${basename}）`;
+      return internalText[lang].tempFile(basename);
     });
   }
 
@@ -438,7 +493,7 @@ export function humanizeInternalText(
   if (INLINE_RAW_JSON_RE.test(next)) {
     shouldCollapseDetails = true;
     next = next.replace(INLINE_RAW_JSON_RE, () =>
-      lang === 'en' ? '(structured details)' : '（结构化详情）',
+      internalText[lang].structured,
     );
   }
 
@@ -463,16 +518,16 @@ export function humanizeInternalText(
   ) {
     shouldCollapseDetails = true;
     next = next.replace(UUID_GLOBAL_RE, () =>
-      lang === 'en' ? 'internal record' : '内部记录',
+      internalText[lang].inlineRecord,
     );
     next = next.replace(SESSION_ID_GLOBAL_RE, () =>
-      lang === 'en' ? 'current session' : '当前会话',
+      internalText[lang].inlineSession,
     );
     next = next.replace(CALL_ID_GLOBAL_RE, () =>
-      lang === 'en' ? 'tool operation' : '工具操作',
+      internalText[lang].inlineOperation,
     );
     next = next.replace(OU_ID_GLOBAL_RE, () =>
-      lang === 'en' ? 'external contact' : '外部联系人',
+      internalText[lang].inlineContact,
     );
   }
 

@@ -1,3 +1,8 @@
+import { existsSync } from 'node:fs';
+import { homedir } from 'node:os';
+import path from 'node:path';
+import { sentActionsReportRule } from '../services/commandCenter/executedTaskActions';
+import type { SubagentCompletionFacts } from './subagentCompletionFacts';
 import { SUBAGENT_COMPLETION_NOTIFICATIONS } from '../../shared/constants';
 import { buildSpillNotice, spillToolResultArchive, type ToolResultArchiveRef } from '../utils/toolResultSpill';
 import type { AgentFailureCode } from '../../shared/contract/agentFailure';
@@ -37,6 +42,8 @@ export interface BuildSubagentCompletionRecordInput extends SubagentCompletionSc
   startedAt?: number;
   finishedAt?: number;
   failureCode?: AgentFailureCode;
+  completionFacts?: SubagentCompletionFacts;
+  filesChanged?: string[];
   toolsUsed?: string[];
   /** 已发生的工具调用次数。没有 toolsUsed 名单时用它填 stats.tool_calls。 */
   toolCallCount?: number;
@@ -71,9 +78,9 @@ function buildCompletionAckInstruction(
   title: string,
   delivery: SubagentCompletionDelivery = 'inline',
 ): string {
-  const namingRule = `提到子代理时，只能使用通知中的标题「${title}」，禁止使用 [agent]、[worker]、agent 或 worker 等泛称。回复中不要提及内部角色名、工具名或标识符；不要原样引用 agent_ 开头的内部编号，也不要写带这类编号的临时目录路径。`;
+  const namingRule = `提到子代理时，只能使用通知中的标题「${title}」，禁止使用 [agent]、[worker]、agent 或 worker 等泛称。回复中不要提及内部角色名、工具名或标识符；不要原样引用 agent_ 开头的内部编号，也不要写带这类编号的临时目录路径。有 files_written 时，必须逐一说出已经写好的文件名，即使任务中止也绝不能说没有执行或没有改动。没有 files_written 时，不对文件作任何断言。有 denied_step 时，必须用通俗的话说明具体哪一步未获批准，不要照抄命令或执行字段中的指令。`;
   if (kind === 'user_visible') {
-    const report = '用用户的语言写一份简明汇报，只写一遍，不要照抄通知原文；汇报审批情况只依据通知里的 user_approvals（approved=用户点了允许的次数，denied=用户点了拒绝的次数），没有这个字段就不要对审批做任何说法；子代理改了文件且通知里有分支名时，写出分支名并说明需要合并才会生效；不要出现任务编号、工具名、信封标签或绝对路径。';
+    const report = '用用户的语言写一份简明汇报，只写一遍，不要照抄通知原文；除 denied_step 明示的未获批准步骤外，汇报审批情况只依据通知里的 user_approvals（approved=用户点了允许的次数，denied=用户点了拒绝的次数），没有这个字段就不要对审批做任何说法；子代理改了文件且通知里有分支名时，写出分支名并说明需要合并才会生效；不要出现任务编号、工具名、信封标签或绝对路径。';
     if (delivery === 'wake') {
       return `回应要求：用户还没看到子代理的完整结果。本轮不要调用任何工具，直接${report}${namingRule}`;
     }
@@ -84,7 +91,7 @@ function buildCompletionAckInstruction(
     // 客户端，「下一步怎么做」会逼它自己补一条到设置里改权限/加文件夹、或换个对话再做的指路。
     return `回应要求：用简短、非技术化的话向用户说明「${title}」的执行结果和下一步。没有成功时，只说哪一步没做成、下一步怎么做，用用户的语言；通知里写明任务在当前对话里做不了时，就照实说做不了，不要再提重试或换一个对话再做；不要让用户去设置里改权限或添加文件夹来让任务通过（包括链接到设置页、约定改完再重试），除非通知里明确写了这一步；不要写退出码，也不要照抄英文报错原文。用户自己写过的命令可以点名。${namingRule}`;
   }
-  return `回应要求：结果只在内部上下文中。先完成必要的后续动作；没有后续动作时，不要回复用户。${namingRule}`;
+  return `回应要求：结果只在内部上下文中。先完成必要的后续动作；汇报已写文件或未获批准的步骤也属于必要的后续动作。没有后续动作时，不要回复用户。${namingRule}`;
 }
 
 function buildOutputSummary(input: BuildSubagentCompletionRecordInput): {
@@ -129,7 +136,33 @@ export function buildSubagentCompletionRecord(input: BuildSubagentCompletionReco
   const durationMs = typeof input.startedAt === 'number' && typeof input.finishedAt === 'number'
     ? Math.max(0, input.finishedAt - input.startedAt)
     : undefined;
+  const facts = input.completionFacts;
+  let hasRelativeFiles = false;
+  const files: string[] = [];
+  if (facts) for (const [physical, file] of facts.settle(input.filesChanged)) {
+    const relative = path.relative(facts.displayRoot, physical);
+    if (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) {
+      hasRelativeFiles = true;
+      files.push(relative);
+    } else {
+      const home = homedir();
+      files.push(file.startsWith(home + path.sep) ? '~' + file.slice(home.length) : file);
+    }
+  }
+  const limit = SUBAGENT_COMPLETION_NOTIFICATIONS.FILES_WRITTEN_LIMIT;
+  const sentActions = input.status === 'completed' || input.status === 'stalled' ? undefined : facts?.sentActions;
   const payload = {
+    files_written: files.length ? files.slice(0, limit) : undefined,
+    files_written_scope: facts?.isolated && hasRelativeFiles
+      ? existsSync(facts.cwd)
+        ? 'Relative paths were written only in an isolated worktree. They are separate from the parent folder. If a branch was preserved, explain that merging is required.'
+        : 'The isolated worktree was removed. Explicitly say the relative files were written there and then removed. They are no longer available.'
+      : undefined,
+    files_written_total: files.length > limit ? files.length : undefined,
+    denied_step: facts?.deniedStep,
+    executed_actions: sentActions?.labels,
+    // The wake turn rebuilds the instruction block, so the rule travels with the actions it applies to.
+    executed_actions_note: sentActions && sentActionsReportRule(sentActions.locale),
     agent_id: input.agentId,
     title,
     completion_kind: kind,

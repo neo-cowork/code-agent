@@ -199,6 +199,54 @@ describe('ModelRouter', () => {
     }
   });
 
+  it('keeps user-configured custom relay model for vision without spamming built-in OpenAI catalog models (NEO-032)', () => {
+    const settings = {
+      models: {
+        providers: {
+          openai: {
+            enabled: true,
+            model: 'step-canvas-internal',
+            baseUrl: 'https://co.air-outer.com/v1',
+          },
+          deepseek: { enabled: false },
+          claude: { enabled: false },
+          gemini: { enabled: false },
+          zhipu: { enabled: false },
+          moonshot: { enabled: false },
+          xiaomi: { enabled: false },
+          openrouter: { enabled: false },
+          qwen: { enabled: false },
+          volcengine: { enabled: false },
+          minimax: { enabled: false },
+          longcat: { enabled: false },
+        },
+        routing: {
+          vision: { provider: 'openai', model: 'step-canvas-internal' },
+        },
+        taskStrategy: {
+          profiles: {
+            vision: { provider: 'openai', model: 'step-canvas-internal' },
+          },
+        },
+      },
+    };
+    mockGetSettings.mockReturnValue(settings);
+    try {
+      const info = router.getModelInfo('openai', 'step-canvas-internal');
+      expect(info?.supportsVision).toBe(true);
+
+      const list = router.getVisionPreflightCandidates({
+        provider: 'openai',
+        model: 'step-canvas-internal',
+        baseUrl: 'https://co.air-outer.com/v1',
+      } as ModelConfig);
+      expect(list[0]).toMatchObject({ provider: 'openai', model: 'step-canvas-internal' });
+      expect(list.filter((c) => c.provider === 'openai').map((c) => c.model)).toEqual(['step-canvas-internal']);
+    } finally {
+      mockGetSettings.mockReturnValue({});
+    }
+  });
+
   it('routes the Responses matrix default to the Responses provider while an explicit override remains supported', async () => {
     const dynamicProvider = (router as any).getDynamicCustomProvider({
       provider: 'deepseek', model: 'deepseek-v4-flash', protocol: 'responses',

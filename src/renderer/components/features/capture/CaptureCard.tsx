@@ -5,24 +5,29 @@
 import React from 'react';
 import { Globe, FileText, MessageCircle, FolderOpen, Trash2, ExternalLink } from 'lucide-react';
 import type { CaptureItem, CaptureSource } from '@shared/contract/capture';
+import { useI18n } from '../../../hooks/useI18n';
+import type { Language } from '../../../i18n';
+import { captureCopy } from '../../../i18n/captureCopy';
+import { interpolatePlural } from '../../../i18n/interpolate';
 
-const SOURCE_CONFIG: Record<CaptureSource, { icon: React.ReactNode; label: string; color: string }> = {
-  browser_extension: { icon: <Globe className="w-3 h-3" />, label: '网页', color: 'text-badge-info bg-blue-500/20' },
-  manual: { icon: <FileText className="w-3 h-3" />, label: '手动', color: 'text-zinc-400 bg-zinc-600/20' },
-  wechat: { icon: <MessageCircle className="w-3 h-3" />, label: '微信', color: 'text-badge-success bg-green-500/20' },
-  local_file: { icon: <FolderOpen className="w-3 h-3" />, label: '本地文件', color: 'text-badge-warning bg-amber-500/20' },
+const SOURCE_STYLE: Record<CaptureSource, { icon: React.ReactNode; color: string }> = {
+  browser_extension: { icon: <Globe className="w-3 h-3" />, color: 'text-badge-info bg-blue-500/20' },
+  manual: { icon: <FileText className="w-3 h-3" />, color: 'text-zinc-400 bg-zinc-600/20' },
+  wechat: { icon: <MessageCircle className="w-3 h-3" />, color: 'text-badge-success bg-green-500/20' },
+  local_file: { icon: <FolderOpen className="w-3 h-3" />, color: 'text-badge-warning bg-amber-500/20' },
 };
 
-function getRelativeTime(timestamp: number): string {
+function getRelativeTime(timestamp: number, language: Language): string {
+  const rel = captureCopy[language].card.relativeTime;
   const diff = Date.now() - timestamp;
   const minutes = Math.floor(diff / 60000);
   const hours = Math.floor(diff / 3600000);
   const days = Math.floor(diff / 86400000);
-  if (minutes < 1) return '刚刚';
-  if (minutes < 60) return `${minutes}分钟前`;
-  if (hours < 24) return `${hours}小时前`;
-  if (days < 30) return `${days}天前`;
-  return `${Math.floor(days / 30)}月前`;
+  if (minutes < 1) return rel.justNow;
+  if (minutes < 60) return interpolatePlural(rel.minutesAgo, minutes);
+  if (hours < 24) return interpolatePlural(rel.hoursAgo, hours);
+  if (days < 30) return interpolatePlural(rel.daysAgo, days);
+  return interpolatePlural(rel.monthsAgo, Math.floor(days / 30));
 }
 
 interface CaptureCardProps {
@@ -33,7 +38,9 @@ interface CaptureCardProps {
 }
 
 export const CaptureCard: React.FC<CaptureCardProps> = ({ item, isSelected, onSelect, onDelete }) => {
-  const sourceConfig = SOURCE_CONFIG[item.source];
+  const { t, language } = useI18n();
+  const copy = captureCopy[language].card;
+  const sourceStyle = SOURCE_STYLE[item.source];
 
   return (
     <div
@@ -52,7 +59,7 @@ export const CaptureCard: React.FC<CaptureCardProps> = ({ item, isSelected, onSe
           {item.title}
         </span>
         <span className="text-xs text-zinc-500 shrink-0">
-          {getRelativeTime(item.createdAt)}
+          {getRelativeTime(item.createdAt, language)}
         </span>
       </div>
 
@@ -64,9 +71,9 @@ export const CaptureCard: React.FC<CaptureCardProps> = ({ item, isSelected, onSe
       {/* 底部：来源标签 + 操作 */}
       <div className="flex items-center justify-between">
         <div className="flex items-center gap-2">
-          <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs ${sourceConfig.color}`}>
-            {sourceConfig.icon}
-            {sourceConfig.label}
+          <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-xs ${sourceStyle.color}`}>
+            {sourceStyle.icon}
+            {copy.sourceLabels[item.source]}
           </span>
           {item.tags.slice(0, 2).map(tag => (
             <span key={tag} className="px-1.5 py-0.5 rounded text-xs bg-zinc-700 text-zinc-400">
@@ -79,7 +86,7 @@ export const CaptureCard: React.FC<CaptureCardProps> = ({ item, isSelected, onSe
             <button
               onClick={(e) => { e.stopPropagation(); window.open(item.url, '_blank'); }}
               className="p-1 text-zinc-500 hover:text-zinc-400 transition-colors"
-              title="打开原始链接"
+              title={copy.openOriginalLink}
             >
               <ExternalLink className="w-3.5 h-3.5" />
             </button>
@@ -87,7 +94,7 @@ export const CaptureCard: React.FC<CaptureCardProps> = ({ item, isSelected, onSe
           <button
             onClick={(e) => { e.stopPropagation(); onDelete(item.id); }}
             className="p-1 text-zinc-500 hover:text-badge-danger transition-colors"
-            title="删除"
+            title={t.common.delete}
           >
             <Trash2 className="w-3.5 h-3.5" />
           </button>

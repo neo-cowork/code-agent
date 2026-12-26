@@ -23,6 +23,7 @@ import { GraphEventCompatibilityAdapter } from '../../orchestration/graphEventCo
 import { createHash } from 'node:crypto';
 import path from 'node:path';
 import { getAutoAgentDurableRuntime } from '../autoAgentDurableRuntime';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import { IPC_CHANNELS } from '../../../shared/ipc';
 import type { AgentNoticeEvent } from '../../../shared/ipc/handlers';
 
@@ -103,18 +104,23 @@ export async function runAutoAgentMode(
   }
 
   // Create DAG for multi-agent visualization
+  const locale = getHostUiLocale();
   const dagId = `auto-${sessionId || Date.now()}`;
-  const dag = new TaskDAG(dagId, `自动 Agent: ${requirements.taskType}`);
+  const dag = new TaskDAG(
+    dagId,
+    locale === 'en' ? `Auto Agent: ${requirements.taskType}` : `自动 Agent: ${requirements.taskType}`,
+  );
 
   // Add task for each agent
   const agentDependencies: string[] = [];
+  const toolsPrefix = locale === 'en' ? 'Tools' : '工具';
   for (const agent of agents) {
     dag.addAgentTask(agent.id, {
       role: agent.name,
       prompt: agent.systemPrompt.substring(0, 200),
     }, {
       name: agent.name,
-      description: `工具: ${agent.tools.slice(0, 3).join(', ')}${agent.tools.length > 3 ? '...' : ''}`,
+      description: `${toolsPrefix}: ${agent.tools.slice(0, 3).join(', ')}${agent.tools.length > 3 ? '...' : ''}`,
       dependencies: requirements.executionStrategy === 'sequential' ? agentDependencies.slice(-1) : [],
     });
     agentDependencies.push(agent.id);

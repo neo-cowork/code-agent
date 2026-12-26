@@ -26,9 +26,13 @@ import { canonicalizeWorkspacePath } from '../../runtime/workspaceScope';
 import { isUnlistedInSnapshot, type RunStartFileEvidence, type RunStartPathProbeState, type WorkspaceSnapshot } from '../workspaceSnapshot';
 import { isBackgroundWakeMessage } from './backgroundWakeMessage';
 import { currentMessages } from './documentEvidenceBoundary';
+import { isSubstituteOrProcessFileForRequest } from './requestedOutputs';
+import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import { createLogger } from '../../services/infra/logger';
 
 const logger = createLogger('DeliverableDiskCheck');
+/** Linux ext4/overlayfs coarse timer tick tolerance (< 190ms pre-request guard, >= 4-20ms kernel jiffy). */
+const FS_MTIME_COARSE_TOLERANCE_MS = 50;
 
 interface ProducedFileInput {
   messages: readonly Message[];
@@ -85,6 +89,8 @@ function collectCommandProducedPaths(input: ProducedFileInput): string[] {
         cwd: commandWorkingDirectory(result, input.workingDirectory),
         sinceMs,
       })) {
+        // 严格要求命令输出中命中的盘上文件 mtime 落在请求之后（仅容忍 Linux 粗粒度 FS tick），禁止 ls 把请求前旧文件带过
+        if (sinceMs > 0 && file.mtimeMs < sinceMs - FS_MTIME_COARSE_TOLERANCE_MS) continue;
         if (!paths.includes(file.path)) paths.push(file.path);
       }
     }
@@ -113,9 +119,9 @@ function collectReplyProducedPaths(input: ProducedFileInput & { finalText: strin
     sinceMs,
     forReplyArtifacts,
   })
-    // A reply can mention input files. The command collector's clock tolerance
-    // is too broad to decide which of those paths should get an artifact card.
-    .filter((file) => !forReplyArtifacts || file.mtimeMs >= sinceMs)
+    // A reply can mention input or pre-existing files. Never apply command-level
+    // clock tolerance to verbal mentions in the reply — allow only coarse FS tick jitter.
+    .filter((file) => file.mtimeMs >= sinceMs - FS_MTIME_COARSE_TOLERANCE_MS)
     .map((file) => file.path);
 }
 
@@ -151,17 +157,33 @@ function toolCarriedFilePaths(messages: readonly Message[]): Set<string> {
  * 典型来源：派出去的后台任务在别的记录里跑，文件路径只随结果摘要回到这条回复里。
  * 没有这样的文件时返回 undefined。
  */
+function latestRealUserRequestText(messages: readonly Message[]): string | undefined {
+  for (let index = messages.length - 1; index >= 0; index -= 1) {
+    const message = messages[index];
+    if (message.role === 'user' && !message.isMeta && message.visibility !== 'rewound' && typeof message.content === 'string' && !isBackgroundWakeMessage(message)) {
+      return extractUserRequest(message.content);
+    }
+  }
+  return undefined;
+}
+
 export async function collectReplyFileArtifacts(input: ProducedFileInput & {
   finalText: string;
   excludedPaths?: readonly string[];
+  requestedOutputs?: import('../../task/requestedOutputSlots').RequestedOutputs;
 }): Promise<ToolArtifact[] | undefined> {
   const carried = toolCarriedFilePaths(input.messages);
   for (const excluded of input.excludedPaths ?? []) carried.add(resolve(excluded).normalize('NFC'));
   const paths = collectReplyProducedPaths(input, true).filter((filePath) => !carried.has(filePath.normalize('NFC')));
   if (paths.length === 0) return undefined;
-  const artifacts = await Promise.all(paths.map((filePath) => createFileArtifact(
-    filePath, 'assistant', undefined, { role: resolveWrittenFileArtifactRole(filePath) },
-  ).catch(() => undefined)));
+  const userRequest = latestRealUserRequestText(input.messages);
+  const artifacts = await Promise.all(paths.map(async (filePath) => {
+    const artifact = await createFileArtifact(filePath, 'assistant', undefined, { role: resolveWrittenFileArtifactRole(filePath) }).catch(() => undefined);
+    if (!artifact) return undefined;
+    return isSubstituteOrProcessFileForRequest(filePath, userRequest, input.requestedOutputs, input.workingDirectory)
+      ? { ...artifact, role: 'material' as const }
+      : artifact;
+  }));
   return artifacts.filter((artifact): artifact is ToolArtifact => artifact !== undefined);
 }
 
@@ -170,22 +192,20 @@ export async function collectReplyFileArtifacts(input: ProducedFileInput & {
  * 只看存在不够：上一轮留下的同名旧文件会盖掉「这轮没交付」，用户以为文件已更新。
  */
 export function namedRequestedFileWrittenThisTurn(text: string, workingDirectory: string, format: string, turnStartedAt: number): boolean {
-  const extension = format === 'image' ? 'png|jpe?g' : format === 'pptx' ? 'pptx|ppt' : format;
+  const extension = format === 'image' ? 'png|jpe?g' : format === 'video' ? 'mp4|mov|webm' : format === 'pptx' ? 'pptx|ppt' : format;
   const re = new RegExp(String.raw`([^\s"'「」]+\.(?:${extension}))`, 'gi');
   const root = resolve(workingDirectory);
   for (const match of text.matchAll(re)) {
     const raw = match[1];
-    const base = raw.split(/[/\\:：]/).pop();
-    if (!base) continue;
-    const candidates = isAbsolute(raw) ? [resolve(raw), resolve(root, base)] : [resolve(root, base)];
-    for (const candidate of candidates) {
-      if (candidate !== root && !candidate.startsWith(`${root}${sep}`)) continue;
-      try {
-        const info = statSync(candidate);
-        if (info.isFile() && info.size > 0 && info.mtimeMs >= turnStartedAt) return true;
-      } catch {
-        // 点名的文件还不在盘上。
-      }
+    const trimmed = /^[A-Za-z]:[\\/]/.test(raw) ? raw : raw.replace(/^.*[:：]/, '');
+    if (!trimmed) continue;
+    const candidate = isAbsolute(trimmed) ? resolve(trimmed) : resolve(root, trimmed);
+    if (candidate !== root && !candidate.startsWith(`${root}${sep}`)) continue;
+    try {
+      const info = statSync(candidate);
+      if (info.isFile() && info.size > 0 && info.mtimeMs >= turnStartedAt - FS_MTIME_COARSE_TOLERANCE_MS) return true;
+    } catch {
+      // 点名的文件还不在盘上。
     }
   }
   return false;
@@ -204,7 +224,7 @@ function coversName(prefix: string, name: string, plan = ''): boolean {
   return index >= 0 && !/\p{Script=Han}$/u.test(plan.slice(0, index));
 }
 
-const FORMAT_EXTENSIONS: Record<string, string> = { image: 'png|jpe?g', audio: 'wav|mp3', pptx: 'pptx|ppt', html: 'html?' };
+const FORMAT_EXTENSIONS: Record<string, string> = { image: 'png|jpe?g', video: 'mp4|mov|webm', audio: 'wav|mp3', pptx: 'pptx|ppt', html: 'html?' };
 
 /** A path as the run's starting listing keys it: workspace-relative, `/`-separated, NFC. */
 function baselineKey(root: string, workspace: string, path: string): string {
@@ -326,7 +346,7 @@ export function verifyRequestedWrites(
       // Unknown run-start evidence cannot distinguish a new output from an old file.
       if (start.state === 'unknown') continue;
       const info = statSync(path, { throwIfNoEntry: false });
-      if (!info?.isFile() || !info.size || info.mtimeMs < since || !realpathSync(path).startsWith(workspace)) continue;
+      if (!info?.isFile() || !info.size || info.mtimeMs < since - FS_MTIME_COARSE_TOLERANCE_MS || !realpathSync(path).startsWith(workspace)) continue;
       startStates.set(path, start.state);
       startSources.set(path, start.source);
       candidates.set(path, { path, sizeBytes: info.size });

@@ -7,14 +7,16 @@ import { getHostConnectorCopy } from '../../../shared/i18n/hostConnectorCopy';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import fs from 'fs';
 import type { Connector, ConnectorExecutionResult, ConnectorStatus } from '../base';
-import { appleScriptFailureLogDetail, probeFailureDetailCode } from './appleScriptFailure';
+import { appleScriptFailureLogDetail, AwaitingAutomationPermission, probeFailureDetailCode } from './appleScriptFailure';
 import { createLogger } from '../../services/infra/logger';
-import { readPassiveAutomationStatus, resetPassiveAutomationBridge } from './passiveAutomation';
+import { readAutomationAnswer, readPassiveAutomationStatus, resetPassiveAutomationBridge } from './passiveAutomation';
+import { MailQueueTimeout, mailWriteBudget } from './mailWriteBudget';
 import { syncMailAccountsBeforeRead } from './mailSync';
 import {
   describeAppleScriptFailure,
   escapeAppleScriptString,
   isAppleScriptFailure,
+  isAutomationPromptBlockingQueue,
   parseAppleScriptDate,
   runAppleScript,
   sharedAppleScriptHandlers,
@@ -26,11 +28,34 @@ let mailScriptChain: Promise<unknown> = Promise.resolve();
 
 function runMailScript(
   lines: string[],
-  options?: { permissionTarget?: string; timeoutMs?: number },
+  options?: { write?: boolean; timeoutMs?: number },
 ): Promise<string> {
-  const next = mailScriptChain.then(() => (options ? runAppleScript(lines, options) : runAppleScript(lines)));
+  const budget = options?.write ? mailWriteBudget() : undefined;
+  const next = mailScriptChain.then(() => {
+    budget?.remaining();
+    return runAppleScript(lines, {
+      permissionTarget: AUTOMATION_BUNDLE_IDS.mail,
+      timeoutMs: options?.timeoutMs,
+      beforeLaunch: budget?.beforeLaunch,
+    });
+  });
   mailScriptChain = next.then(() => undefined, () => undefined);
-  return next;
+  const result = budget ? budget.wait(next) : next;
+  return result.catch(async (error: unknown) => {
+    if (error instanceof MailQueueTimeout && await isAutomationPromptBlockingQueue(AUTOMATION_BUNDLE_IDS.mail)) {
+      error = new AwaitingAutomationPermission();
+    }
+    if (error instanceof AwaitingAutomationPermission) {
+      mailReadiness = 'failed';
+      mailProbeCheckedAt = Date.now();
+      mailProbeDetailCode = error.code;
+      mailProbeErrorCode = undefined;
+      mailGrantUnconfirmed = false;
+      mailProbeListEmpty = false;
+      mailTimeoutWhileGranted = false;
+    }
+    throw error;
+  });
 }
 
 interface MailAccountItem {
@@ -156,7 +181,8 @@ async function syncMailPassiveAuthorization(): Promise<void> {
       mailReadiness === 'unchecked'
       || (
         mailReadiness === 'failed'
-        && (mailProbeDetailCode === 'automation_not_authorized' || (mailProbeDetailCode === 'timeout' && !mailTimeoutWhileGranted))
+        && (mailProbeDetailCode === 'automation_not_authorized' || mailProbeDetailCode === 'awaiting_permission'
+          || (mailProbeDetailCode === 'timeout' && !mailTimeoutWhileGranted))
       )
     ) {
       mailReadiness = 'ready';
@@ -254,7 +280,6 @@ function parseAttachmentNames(value: string): string[] {
 
 const MAIL_BODY_PLACEHOLDER_PATTERN = /(?:\uFFFC|\u200B|\u200C|\u200D|\u2060|\uFEFF)/g;
 const MAX_EXTRACTED_MAIL_BODY_LENGTH = 50_000;
-const EMPTY_MAIL_BODY_NOTICE = '邮件正文是图片/附件，未能提取出文本。';
 
 function stripMailBodyPlaceholders(value: string): string {
   return value.replace(MAIL_BODY_PLACEHOLDER_PATTERN, '');
@@ -411,10 +436,11 @@ function extractMailSourceText(source: string): string {
 }
 
 function emptyMailBodyNotice(attachmentCount: number, attachments: string[]): string {
-  if (attachmentCount <= 0 && attachments.length === 0) return EMPTY_MAIL_BODY_NOTICE;
+  const copy = getHostConnectorCopy(getHostUiLocale()).mail.read;
+  if (attachmentCount <= 0 && attachments.length === 0) return copy.emptyBody;
   const count = attachmentCount > 0 ? attachmentCount : attachments.length;
   const names = attachments.length > 0 ? ` (${attachments.join(', ')})` : '';
-  return `${EMPTY_MAIL_BODY_NOTICE} 附件：${count} 个${names}`;
+  return `${copy.emptyBody} ${copy.attachments(count)}${names}`;
 }
 
 async function readMessageSource(
@@ -439,6 +465,7 @@ async function readMessageSource(
   try {
     return await runMailScript(lines);
   } catch (error) {
+    if (error instanceof AwaitingAutomationPermission) throw error;
     logger.warn('Mail source fallback failed', {
       mailbox: mailboxName,
       account: accountName,
@@ -462,7 +489,7 @@ async function listAccounts(): Promise<MailAccountItem[]> {
     'end repeat',
     'return my joinLines(outputLines)',
     'end tell',
-  ], { permissionTarget: AUTOMATION_BUNDLE_IDS.mail });
+  ]);
 
   return output
     .split('\n')
@@ -479,7 +506,7 @@ async function probeMailAccess(): Promise<MailAccountItem[]> {
     throw new Error('Mail connector is only available on macOS.');
   }
 
-  const passiveBeforeProbe = await readPassiveAutomationStatus(AUTOMATION_BUNDLE_IDS.mail);
+  const passiveBeforeProbe = await readAutomationAnswer(AUTOMATION_BUNDLE_IDS.mail);
   try {
     const accounts = await listAccounts();
     markMailReadReady(accounts.length === 0);
@@ -701,7 +728,7 @@ async function draftMessage(payload: Record<string, unknown>): Promise<MailDraft
   ];
 
   const output = await runMailScript(lines, {
-    permissionTarget: AUTOMATION_BUNDLE_IDS.mail,
+    write: true,
     timeoutMs: MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS,
   });
   return {
@@ -755,7 +782,7 @@ async function sendMessage(payload: Record<string, unknown>): Promise<MailSentIt
     'end tell',
     'end tell',
   ], {
-    permissionTarget: AUTOMATION_BUNDLE_IDS.mail,
+    write: true,
     timeoutMs: MAIL_WRITE_APPLESCRIPT_TIMEOUT_MS,
   });
 
@@ -795,6 +822,7 @@ export const mailConnector: Connector = {
     return buildMailStatus(this.capabilities);
   },
   async execute(action: string, payload: Record<string, unknown>): Promise<ConnectorExecutionResult> {
+    const summary = getHostConnectorCopy(getHostUiLocale()).mail.summary;
     switch (action) {
       case 'get_status':
         return { data: await this.getStatus() };
@@ -802,9 +830,7 @@ export const mailConnector: Connector = {
         const accounts = await probeMailAccess();
         return {
           data: await this.getStatus(),
-          summary: accounts.length > 0
-            ? `Mail 授权/可用性检查通过，可访问 ${accounts.length} 个账户`
-            : 'Mail 授权/可用性检查通过，但没有找到可访问的邮件账户',
+          summary: summary.access(accounts.length, false),
         };
       }
       case 'repair_permissions': {
@@ -812,9 +838,7 @@ export const mailConnector: Connector = {
         const accounts = await probeMailAccess();
         return {
           data: await this.getStatus(),
-          summary: accounts.length > 0
-            ? `Mail 权限修复检查通过，可访问 ${accounts.length} 个账户`
-            : 'Mail 权限修复检查通过，但没有找到可访问的邮件账户',
+          summary: summary.access(accounts.length, true),
         };
       }
       case 'disconnect':
@@ -822,14 +846,14 @@ export const mailConnector: Connector = {
         resetMailConnectorReadiness();
         return {
           data: await this.getStatus(),
-          summary: action === 'disconnect' ? 'Mail connector 已断开。' : 'Mail connector 已移除。',
+          summary: summary[action],
         };
       case 'list_accounts': {
         const accounts = await listAccounts();
         markMailReadReady(accounts.length === 0);
         return {
           data: accounts,
-          summary: accounts.length > 0 ? `找到 ${accounts.length} 个邮件账户` : '没有找到可访问的邮件账户',
+          summary: summary.accounts(accounts.length),
         };
       }
       case 'list_mailboxes': {
@@ -837,20 +861,28 @@ export const mailConnector: Connector = {
         markMailReadReady();
         return {
           data: mailboxes,
-          summary: mailboxes.length > 0 ? `找到 ${mailboxes.length} 个邮箱` : '没有找到可访问的邮箱',
+          summary: summary.collections(mailboxes.length),
         };
       }
       // Host-only refresh used by the mail tool before list_messages (not a capability the model sees).
       case 'sync_before_read': {
         const account = typeof payload.account === 'string' ? payload.account : undefined;
-        return { data: await syncMailAccountsBeforeRead(account, runMailScript) };
+        // Refresh normally degrades to a stale read. An unanswered dialog must stop this action.
+        let awaiting: AwaitingAutomationPermission | undefined;
+        const data = await syncMailAccountsBeforeRead(account, (lines, options) =>
+          runMailScript(lines, options).catch((error: unknown) => {
+            if (error instanceof AwaitingAutomationPermission) awaiting = error;
+            throw error;
+          }));
+        if (awaiting) throw awaiting;
+        return { data };
       }
       case 'list_messages': {
         const messages = await listMessages(payload);
         markMailReadReady();
         return {
           data: messages,
-          summary: messages.length > 0 ? `找到 ${messages.length} 封邮件` : '没有找到匹配的邮件',
+          summary: summary.items(messages.length),
         };
       }
       case 'read_message': {
@@ -858,7 +890,7 @@ export const mailConnector: Connector = {
         markMailReadReady();
         return {
           data: message,
-          summary: `读取邮件：${message.subject}`,
+          summary: summary.detail(message.subject),
         };
       }
       case 'draft_message': {

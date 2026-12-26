@@ -35,12 +35,13 @@ export function isLiveRunStatus(status: RunUiStatus): boolean {
  * 概览细进度线的三态（+等待确认子态）——状态点颜色与文案的唯一判据。
  * waiting_approval 不单列第四态（2026-08-04 D3 拍板）：并入进行中，仅黄点 + 「等你确认」。
  */
-export type RunOverviewTone = 'live' | 'waiting' | 'done' | 'error';
+export type RunOverviewTone = 'live' | 'waiting' | 'done' | 'cancelled' | 'error';
 
 export function deriveRunOverviewTone(status: RunUiStatus): RunOverviewTone {
   if (status === 'waiting_approval') return 'waiting';
   if (isLiveRunStatus(status)) return 'live';
   if (status === 'completed') return 'done';
+  if (status === 'cancelled') return 'cancelled';
   return 'error';
 }
 
@@ -88,10 +89,14 @@ export function buildOverviewRunHeaderModel(args: {
   // 拿状态判存在会给从没跑过的会话摆一条「已完成」表头。
   if (!args.run.identity.turnId) return null;
 
-  const settledIdle = args.runtimeSettledIdle === true && args.run.endedAt !== undefined;
-  // 后台账本只接续已收线的父回合，不能盖掉当前审批或工具进度。
+  const settledIdle = args.runtimeSettledIdle === true && (args.run.endedAt !== undefined || args.primaryFailed === true);
+  // 后台账本只接续已收线的父回合，不能盖掉当前审批或工具进度；主请求已失败且无活跃后台子任务时不再维持运行态（NEO-028 / NEO-052）。
   const idleProgress = settledIdle && isLiveRunStatus(args.run.status) && args.run.status !== 'waiting_approval';
-  const pendingAfterSettlement = args.run.delegatedPending && (args.run.status === 'completed' || idleProgress);
+  const pendingAfterSettlement = Boolean(
+    args.run.delegatedPending
+    && !args.primaryFailed
+    && (args.run.status === 'completed' || idleProgress),
+  );
   const liveChildren = (args.backgroundChildren ?? 0) > 0 || pendingAfterSettlement;
   // 父 run「已完成」只是派出去了：本轮交给后台的活全部结束且失败/取消时，表头报它的结局。
   const delegated = !liveChildren && !args.primaryFailed && args.run.status === 'completed'
@@ -112,7 +117,9 @@ export function buildOverviewRunHeaderModel(args: {
   const parentEndedWithLiveChild = liveChildren && (args.run.status === 'completed' || idleProgress);
   const terminal = takeover ? 'waiting-user-action' : delegated ?? resolveRunTerminalKey({ ...args.run, status });
   const tone: RunOverviewTone = takeover ? 'waiting'
-    : terminal === 'failed-tool' ? 'error' : deriveRunOverviewTone(status);
+    : terminal === 'failed-tool' || terminal === 'failed-idle-reaped' || terminal === 'failed-approval-denied'
+      ? 'error'
+      : deriveRunOverviewTone(status);
   const language = args.language ?? 'zh';
   const sessionTitle = args.sessionTitle?.trim();
   const automaticTitle = sessionTitle && splitCronSessionTitleParts(sessionTitle)
@@ -136,7 +143,7 @@ export function buildOverviewRunHeaderModel(args: {
     status,
     tone,
     steps: total > 0
-      ? { current: tone === 'done' ? total : Math.min(completed + 1, total), total }
+      ? { current: tone === 'done' ? completed : Math.min(completed + 1, total), total }
       : null,
     terminal,
     elapsedMs: elapsedMs(args.run, live, args.now),

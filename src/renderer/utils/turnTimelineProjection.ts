@@ -18,6 +18,7 @@ import type { SwarmTimelineEvent } from '../stores/swarmStore';
 import { defaultLanguage, type Language } from '../i18n';
 import type { Translations } from '../i18n/zh';
 import { getHookEventLabel } from '../i18n/hookEventLabels';
+import { formatTimelineEntry } from './swarmTimeline';
 import { interpolate, interpolatePlural } from '../i18n/interpolate';
 import { TURN_TIMELINE_COPY } from '../i18n/runWorkbenchCopy';
 import { buildArtifactOwnershipItems } from './artifactOwnership';
@@ -42,7 +43,7 @@ interface ProjectionArgs {
 
 type HookSummaryCopy = Pick<
   Translations['turnHooks'],
-  'blockedCount' | 'errored' | 'momentCount' | 'hookCount' | 'eventLabels' | 'otherEvent'
+  'blockedCount' | 'errored' | 'timedOut' | 'momentCount' | 'hookCount' | 'eventLabels' | 'otherEvent'
 >;
 
 interface TurnWindow {
@@ -66,6 +67,9 @@ function isWithinWindow(timestamp: number | undefined, window: TurnWindow): bool
 }
 
 function hasRuntimeTurnId(turn: TraceTurn, runtimeTurnId: string): boolean {
+  if (turn.turnId === runtimeTurnId) {
+    return true;
+  }
   return turn.nodes.some((node) => (
     node.metadata?.correlation?.turnId === runtimeTurnId
     || node.id === runtimeTurnId
@@ -75,10 +79,23 @@ function hasRuntimeTurnId(turn: TraceTurn, runtimeTurnId: string): boolean {
 
 function getTurnEventWindow(turn: TraceTurn, window: TurnWindow): TurnWindow {
   const userTimestamp = turn.nodes.find((node) => node.type === 'user')?.timestamp;
+  const boundedEnd = turn.status !== 'streaming' && typeof turn.endTime === 'number'
+    ? Math.min(window.end, turn.endTime + 1)
+    : window.end;
   return {
     start: Math.min(window.start, userTimestamp ?? window.start),
-    end: window.end,
+    end: boundedEnd,
   };
+}
+
+const TERMINAL_HOOK_EVENTS = new Set(['Stop', 'SessionEnd']);
+const STARTUP_HOOK_EVENTS = new Set(['UserPromptSubmit', 'SessionStart']);
+
+function isNonBlockingTimeoutOnlyEvent(event: HookActivityEvent): boolean {
+  const errorCount = event.errorCount ?? 0;
+  if (event.action === 'block' || errorCount <= 0) return false;
+  const failures = event.failures ?? [];
+  return failures.length >= errorCount && failures.every((failure) => failure.kind === 'timeout');
 }
 
 function buildHookActivity(
@@ -89,7 +106,7 @@ function buildHookActivity(
   copy: HookSummaryCopy,
 ): TurnHookActivity | undefined {
   const eventWindow = getTurnEventWindow(turn, window);
-  const relevantEvents = hookEvents
+  const candidateEvents = hookEvents
     .filter((event) => {
       if (event.hookCount <= 0) return false;
       if (event.turnId) return hasRuntimeTurnId(turn, event.turnId);
@@ -97,11 +114,27 @@ function buildHookActivity(
     })
     .sort((left, right) => left.timestamp - right.timestamp);
 
+  // Prevent untagged startup hooks from a subsequent or delegated background run
+  // from leaking into a turn that has already reached a terminal Stop/SessionEnd hook.
+  const firstTerminalTimestamp = candidateEvents.find((event) => TERMINAL_HOOK_EVENTS.has(event.event))?.timestamp;
+  const relevantEvents = firstTerminalTimestamp === undefined
+    ? candidateEvents
+    : candidateEvents.filter((event) => (
+      Boolean(event.turnId)
+      || !STARTUP_HOOK_EVENTS.has(event.event)
+      || event.timestamp <= firstTerminalTimestamp
+    ));
+
   // 在跑的批次归属判断与落账事件同一套口径：优先 turnId，退回时间窗。
   const running = hookRunning && (
     hookRunning.turnId
       ? hasRuntimeTurnId(turn, hookRunning.turnId)
       : isWithinWindow(hookRunning.timestamp, eventWindow)
+        && (
+          firstTerminalTimestamp === undefined
+          || !STARTUP_HOOK_EVENTS.has(hookRunning.event)
+          || hookRunning.timestamp <= firstTerminalTimestamp
+        )
   )
     ? { event: hookRunning.event, ...(hookRunning.names?.length ? { names: hookRunning.names } : {}) }
     : undefined;
@@ -112,7 +145,9 @@ function buildHookActivity(
 
   const totalHooks = relevantEvents.reduce((sum, event) => sum + event.hookCount, 0);
   const blockedCount = relevantEvents.filter((event) => event.action === 'block').length;
-  const errorCount = relevantEvents.reduce((sum, event) => sum + (event.errorCount || 0), 0);
+  const erroredEvents = relevantEvents.filter((event) => (event.errorCount || 0) > 0);
+  const errorCount = erroredEvents.reduce((sum, event) => sum + (event.errorCount || 0), 0);
+  const timeoutOnlyErrors = errorCount > 0 && erroredEvents.every(isNonBlockingTimeoutOnlyEvent);
   const events = Array.from(new Set(relevantEvents.map((event) => event.event)));
   const head = events.length === 1
     ? getHookEventLabel(copy, events[0])
@@ -121,7 +156,7 @@ function buildHookActivity(
   const alert = blockedCount > 0
     ? `${interpolate(copy.blockedCount, { count: blockedCount })} · `
     : errorCount > 0
-      ? `${interpolate(copy.errored, { count: errorCount })} · `
+      ? `${interpolate(timeoutOnlyErrors ? copy.timedOut : copy.errored, { count: errorCount })} · `
       : '';
 
   return {
@@ -524,7 +559,7 @@ function buildParallelRoutingEvidence(
   if (startedEvent) {
     steps.push({
       status: 'started',
-      label: startedEvent.summary || copy.parallelStarted,
+      label: formatTimelineEntry(startedEvent, language).summary || copy.parallelStarted,
       tone: 'success',
       timestamp: startedEvent.timestamp,
     });

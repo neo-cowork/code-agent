@@ -9,6 +9,7 @@
 import type { AgentEvent } from '../../shared/contract';
 import type { GoalContract } from './goalModeController';
 import { buildGoalSeedTodos } from '../../shared/utils/goalTodos';
+import { getHostUiLocale } from '../config/hostUiLocale';
 import { setSessionTodos, syncTodosToSessionTasks } from './todoParser';
 
 export function seedGoalContractForRun(input: {
@@ -16,7 +17,7 @@ export function seedGoalContractForRun(input: {
   sessionId: string;
   emitEvent: (event: AgentEvent) => void;
 }): void {
-  const goalSeedTodos = buildGoalSeedTodos(input.goalContract.goal);
+  const goalSeedTodos = buildGoalSeedTodos(input.goalContract.goal, getHostUiLocale());
   setSessionTodos(input.sessionId, goalSeedTodos);
   const taskSync = syncTodosToSessionTasks(input.sessionId, goalSeedTodos);
   input.emitEvent({ type: 'todo_update', data: goalSeedTodos });

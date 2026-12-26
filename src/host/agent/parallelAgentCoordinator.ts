@@ -15,6 +15,7 @@
 //   核心能力互不覆盖（Auto 无 DAG，Parallel 无 Auto 的动态生成），强合需引 adapter
 // - Agent Team 状态只经 Durable Run 提交
 // ============================================================================
+import { SubagentCompletionFacts } from './subagentCompletionFacts';
 import { EventEmitter } from 'events';
 import type { SwarmRunScope } from '../../shared/contract/swarm';
 import type { SubagentExecutorPort } from './subagentExecutorPort';
@@ -26,17 +27,28 @@ import { forkSubagentEventPort } from './backgroundSubagentLiveProgress';
 import { rememberMemberEngine, resolveMemberEngine } from './memberRuntimeEngine';
 import { getSubagentEngine } from './agentDefinition';
 import { displayFromForOrigin, type AgentMessageOrigin } from './messageOrigin';
+import {
+  evaluateMemberResumeEligibility,
+  executeResumedParallelMember,
+  finalizeParallelTaskWorktree,
+  prepareParallelTaskWorktree,
+  rewritePromptForWorktree,
+  type MemberFollowUpTurn,
+  type MemberResumeEligibility,
+  type MemberWorktreeCreatedEvent,
+  type MemberWorktreeRecord,
+} from './parallelAgentWorktree';
 import { createLogger } from '../services/infra/logger';
 import { withTimeout } from '../services/infra/timeoutController';
 import { DEFAULT_COORDINATOR_CONFIG, isLegacyCoordinatorScope, isSameRunScope, type AgentTask, type AgentTaskResult, type CoordinatorConfig, type ParallelAgentTaskSnapshotStatus, type ParallelAgentTaskSnapshot, type ParallelExecutionResult, type SharedContext, type TaskProgressEvent } from './parallelAgentCoordinatorTypes';
 import { aggregateAgentTaskResults, createEmptySharedContext, formatSharedContextForPrompt } from './parallelAgentCoordinatorResults';
-import { appendDependencyResultsToPrompt } from './parallelAgentDependencyPrompt';
+import { checkResult, correctOnce } from './teamCheck';
 import type { AgentTeamDurableController, AgentTeamCheckpointState } from './agentTeamDurableTypes';
 import type { AgentTeamRecoveryDecision } from './agentTeamRecovery';
 import { restoreParallelAgentDurableState } from './parallelAgentDurableRecovery';
 import { createEmptyParallelAgentRecoveryRefs, resolveRecoveredTaskExecution } from './parallelAgentRecoveryRefs';
 import { DAGGraphSchedulerAdapter, GraphEventCompatibilityAdapter, GraphExecutorRegistry, GraphRunner, type GraphCheckpoint, type GraphExecutorPort, type GraphJsonValue, type GraphNodeResult, type GraphRunSpec } from '../orchestration';
-import { buildParallelGraphSpec, compatibleParallelGraphCheckpoint, createSkippedParallelResult } from './parallelAgentGraphSpec';
+import { resolveTaskPrompt, buildParallelGraphSpec, compatibleParallelGraphCheckpoint, createSkippedParallelResult } from './parallelAgentGraphSpec';
 
 
 export type {
@@ -75,7 +87,7 @@ function isLogicalRunConflict(message: string): boolean {
 
 export class ParallelAgentCoordinator extends EventEmitter {
   private config: CoordinatorConfig;
-  private runningTasks: Map<string, Promise<AgentTaskResult>> = new Map();
+  private runningTasks = new Set<string>();
   private completedTasks: Map<string, AgentTaskResult> = new Map();
   private abortControllers: Map<string, AbortController> = new Map();
   private taskDefinitions: Map<string, AgentTask> = new Map();
@@ -100,6 +112,9 @@ export class ParallelAgentCoordinator extends EventEmitter {
   private skipNextGraphCheckpoint = false;
   private recoveryRefs = createEmptyParallelAgentRecoveryRefs();
   private recoveryRetryTaskIds = new Set<string>();
+  private taskWorktrees = new Map<string, MemberWorktreeRecord>();
+  private memberFollowUpHistory = new Map<string, MemberFollowUpTurn[]>();
+  private onMemberWorktreeCreated?: (event: MemberWorktreeCreatedEvent) => void | Promise<void>;
 
   constructor(config: Partial<CoordinatorConfig> = {}, scope?: SwarmRunScope) {
     super();
@@ -117,6 +132,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
     subagentExecutor?: SubagentExecutorPort;
     scope?: SwarmRunScope;
     durableController?: AgentTeamDurableController;
+    onMemberWorktreeCreated?: (event: MemberWorktreeCreatedEvent) => void | Promise<void>;
   }): void {
     if (this.initialized) {
       throw new Error('Coordinator is already initialized; create a new run-scoped instance instead of replacing dependencies.');
@@ -144,6 +160,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
     this.subagentExecutor = context.subagentExecutor;
     this.durableController = context.durableController;
     this.durableOwnerEpoch = context.durableController?.ownerEpoch;
+    this.onMemberWorktreeCreated = context.onMemberWorktreeCreated;
     this.initialized = true;
   }
 
@@ -271,7 +288,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
         maxConcurrent = Math.max(maxConcurrent, currentConcurrent);
         try {
           let progressQueue = Promise.resolve();
-          const taskResult = await this.executeTask(
+          let taskResult = await this.executeTask(
             task,
             (snapshot) => {
               if (this.durableController) {
@@ -287,6 +304,19 @@ export class ParallelAgentCoordinator extends EventEmitter {
             () => thrownFailures.add(task.id),
             () => graphContext.progress({ legacyEvent: 'task:start' }),
           );
+          if (task.check?.kind === 'review' && taskResult.receipt?.passed === false && !task.previous
+            && !this.cancelled && this.durableController) {
+            const returned = (taskResult.reviews ?? [taskResult.receipt]).filter(r => !r.passed);
+            taskResult = await correctOnce(taskResult, this.durableController, this.completedTasks, async next => {
+              if (next.id === task.id) return this.executeTask(next);
+              // The author's own graph node has already ended, so report its second round here.
+              const result = await this.executeTask(next, undefined, undefined,
+                () => { this.emit('task:start', { taskId: next.id, role: next.role }); });
+              this.emit('task:complete', { taskId: next.id, result });
+              return result;
+            });
+            for (const r of returned) executionResults.delete(r.authorId);
+          }
           executionResults.set(task.id, taskResult);
           await progressQueue;
           return {
@@ -413,8 +443,9 @@ export class ParallelAgentCoordinator extends EventEmitter {
       throw new Error(`Task cancelled before executor start (${String(reason)})`);
     };
 
+    let activeWorktree: MemberWorktreeRecord | undefined;
     try {
-      const resolvedPrompt = this.resolveTaskPrompt(task);
+      const basePrompt = resolveTaskPrompt(task, this.completedTasks);
       slotLease = await guard.acquireSlot({
         treeId,
         scope: this.scope,
@@ -423,6 +454,49 @@ export class ParallelAgentCoordinator extends EventEmitter {
       });
 
       throwIfCancelledBeforeExecutor();
+      const worktreePrep = await prepareParallelTaskWorktree({
+        task,
+        cwd: executionContext.cwd,
+        recoveredWorktreePath: recovered.worktreePath,
+        existing: this.taskWorktrees.get(task.id),
+      });
+      if (!worktreePrep.ok) {
+        const endTime = Date.now();
+        const failedWorktreeResult: AgentTaskResult = {
+          success: false,
+          output: '',
+          error: worktreePrep.error,
+          toolsUsed: [],
+          iterations: 0,
+          taskId: task.id,
+          role: task.role,
+          startTime,
+          endTime,
+          duration: endTime - startTime,
+          failureCode: worktreePrep.failureCode,
+        };
+        await this.durableController?.markNodeTerminal(task, failedWorktreeResult);
+        return this.latchCompletedTask(task.id, failedWorktreeResult);
+      }
+      activeWorktree = worktreePrep.worktree;
+      if (activeWorktree) {
+        this.taskWorktrees.set(task.id, activeWorktree);
+        if (worktreePrep.created && activeWorktree.worktreeBranch) {
+          await this.recordTaskWorktree(task.id, activeWorktree.worktreePath, {
+            worktreeBranch: activeWorktree.worktreeBranch,
+            parentWorktreePath: activeWorktree.parentWorktreePath,
+            baseCommit: activeWorktree.baseCommit,
+          });
+          const worktreeEvent: MemberWorktreeCreatedEvent = {
+            taskId: task.id, role: task.role, worktreePath: activeWorktree.worktreePath,
+            worktreeBranch: activeWorktree.worktreeBranch, parentWorktreePath: activeWorktree.parentWorktreePath,
+          };
+          this.emit('task:worktree', worktreeEvent);
+          await this.onMemberWorktreeCreated?.(worktreeEvent);
+        }
+      }
+      const resolvedPrompt = rewritePromptForWorktree(basePrompt, activeWorktree?.worktreePath);
+
       // Execute task
       const executor = await this.getSubagentExecutor();
       throwIfCancelledBeforeExecutor();
@@ -433,10 +507,15 @@ export class ParallelAgentCoordinator extends EventEmitter {
 
       // Inject shared context into system prompt if available
       let enhancedPrompt = task.systemPrompt || '';
-      if (this.config.enableSharedContext && this.sharedContext.findings.size > 0) {
+      if (!task.check && this.config.enableSharedContext && this.sharedContext.findings.size > 0) {
         enhancedPrompt += formatSharedContextForPrompt(this.sharedContext);
       }
 
+      const effectiveWorktreePath = activeWorktree?.worktreePath ?? executionContext.worktreePath;
+      const completionFacts = new SubagentCompletionFacts(
+        effectiveWorktreePath ?? executionContext.cwd,
+        Boolean(effectiveWorktreePath),
+      );
       const executionPromise = executor.execute({
         prompt: resolvedPrompt,
         config: {
@@ -445,14 +524,20 @@ export class ParallelAgentCoordinator extends EventEmitter {
           // 持久化角色资产绑定 key（并行路径下 role 即 agent 注册 id）
           roleId: task.role,
           systemPrompt: enhancedPrompt,
+          ...(task.check ? { engine: 'native' as const } : {}),
           availableTools: task.tools,
           maxIterations: task.maxIterations || 20,
           maxBudget: task.maxBudget,
         },
         context: {
           ...executionContext,
+          completionFacts,
+          ...(task.check && task.check.kind !== 'author' ? {
+            allowedToolNames: [], resolver: { getDefinition: () => undefined },
+            forcePermissionHandler: true, permission: { request: async () => false },
+          } : {}),
           ...(this.background ? { events: forkSubagentEventPort(executionContext.events, true) } : {}),
-          ...(recovered.worktreePath ? { cwd: recovered.worktreePath, worktreePath: recovered.worktreePath } : {}),
+          ...(activeWorktree ? { cwd: activeWorktree.worktreePath, worktreePath: activeWorktree.worktreePath } : {}),
           agentId: task.id,
           ownedPaths: task.ownedPaths,
           parentToolUseId: executionContext.currentToolCallId,
@@ -468,6 +553,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
         treeId,
         parentRunId: executionContext.runId,
         background: this.background,
+        completion: { getFacts: () => completionFacts },
         waiterAgentId: this.waiterAgentId,
         parentId: executionContext.spawnParentAgentId,
         slotAcquired: true,
@@ -476,14 +562,9 @@ export class ParallelAgentCoordinator extends EventEmitter {
       slotLease = undefined;
 
       // Execute with timeout (auto-cleanup of timer)
-      this.runningTasks.set(task.id, executionPromise.then((result) => ({
-        ...result,
-        taskId: task.id,
-        role: task.role,
-        startTime,
-        endTime: Date.now(),
-        duration: Date.now() - startTime,
-      })));
+      // Only membership is observed. A second, unawaited promise would reject
+      // independently when the executor throws during a correction.
+      this.runningTasks.add(task.id);
 
       const result = await withTimeout(
         executionPromise,
@@ -495,6 +576,9 @@ export class ParallelAgentCoordinator extends EventEmitter {
       const success = result.success && !aborted;
       const error = result.error ?? (aborted ? 'Task cancelled during execution' : undefined);
       const endTime = Date.now();
+      const cancelled = aborted || this.isCancellationError(error);
+      const settledWorktree = await finalizeParallelTaskWorktree({ taskId: task.id, worktree: activeWorktree, cancelled });
+      const worktreeFields = this.syncWorktreeResult(task.id, settledWorktree, Boolean(activeWorktree));
 
       const taskResult: AgentTaskResult = {
         ...result,
@@ -504,7 +588,8 @@ export class ParallelAgentCoordinator extends EventEmitter {
         endTime,
         duration: endTime - startTime,
         success, error,
-        cancelled: aborted || this.isCancellationError(error),
+        cancelled,
+        ...worktreeFields,
         failureCode: success
           ? undefined
           : inferAgentFailureCode({
@@ -514,6 +599,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
             }),
       };
 
+      checkResult(task, taskResult, this.completedTasks);
       await this.durableController?.markNodeTerminal(task, taskResult);
 
       const durableResult = this.latchCompletedTask(task.id, taskResult);
@@ -530,6 +616,16 @@ export class ParallelAgentCoordinator extends EventEmitter {
       guard.cancelDescendants(task.id, 'parent-cancel');
 
       this.abortControllers.delete(task.id); this.runningTasks.delete(task.id);
+      const cancelled = this.isCancellationError(errorMessage);
+      const settledWorktree = await finalizeParallelTaskWorktree({ taskId: task.id, worktree: activeWorktree, cancelled }).catch((cleanupErr) => {
+        logger.warn('Failed to finalize parallel member worktree after task error', {
+          taskId: task.id,
+          worktreePath: activeWorktree?.worktreePath,
+          error: cleanupErr instanceof Error ? cleanupErr.message : String(cleanupErr),
+        });
+        return undefined;
+      });
+      const worktreeFields = this.syncWorktreeResult(task.id, settledWorktree, Boolean(activeWorktree));
 
       const failedResult: AgentTaskResult = {
         success: false,
@@ -542,7 +638,8 @@ export class ParallelAgentCoordinator extends EventEmitter {
         startTime,
         endTime,
         duration: endTime - startTime,
-        cancelled: this.isCancellationError(errorMessage),
+        cancelled,
+        ...worktreeFields,
         failureCode: inferAgentFailureCode({
           cancellationReason: taskAbortController.signal.reason,
           error: errorMessage,
@@ -550,6 +647,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
         }),
       };
       if (!isLogicalRunConflict(errorMessage)) {
+        checkResult(task, failedResult, this.completedTasks);
         await this.durableController?.markNodeTerminal(task, failedResult);
         this.latchCompletedTask(task.id, failedResult);
       }
@@ -591,25 +689,6 @@ export class ParallelAgentCoordinator extends EventEmitter {
     if (!result.success && result.error) {
       this.sharedContext.errors.push(`[${result.role}] ${result.error}`);
     }
-  }
-
-  private resolveTaskPrompt(task: AgentTask): string {
-    const dependencyIds = [...new Set(task.dependsOn ?? [])];
-    const results = dependencyIds.map((dependencyId) => {
-      const result = this.completedTasks.get(dependencyId);
-      if (!result) {
-        throw new Error(`Missing dependency result: ${dependencyId}`);
-      }
-      if (!result.success) {
-        throw new Error(`Dependency failed: ${dependencyId}`);
-      }
-      return {
-        taskId: dependencyId,
-        role: result.role,
-        output: result.output,
-      };
-    });
-    return appendDependencyResultsToPrompt(task.task, results);
   }
 
   /**
@@ -745,6 +824,10 @@ export class ParallelAgentCoordinator extends EventEmitter {
                 : 'failed'
           : 'pending';
 
+      const worktree = this.taskWorktrees.get(taskId);
+      const worktreePath = worktree?.worktreePath ?? result?.worktreePath;
+      const worktreeBranch = worktree?.worktreeBranch ?? result?.worktreeBranch;
+      const parentWorktreePath = worktree?.parentWorktreePath ?? result?.parentWorktreePath;
       return {
         taskId,
         role: definition?.role ?? result?.role ?? 'agent',
@@ -759,6 +842,9 @@ export class ParallelAgentCoordinator extends EventEmitter {
         ...(result?.startTime ? { startedAt: result.startTime } : {}),
         ...(result?.endTime ? { completedAt: result.endTime } : {}),
         ...(typeof result?.duration === 'number' ? { duration: result.duration } : {}),
+        ...(worktreePath ? { worktreePath } : {}),
+        ...(worktreeBranch ? { worktreeBranch } : {}),
+        ...(parentWorktreePath ? { parentWorktreePath } : {}),
       };
     });
   }
@@ -787,24 +873,93 @@ export class ParallelAgentCoordinator extends EventEmitter {
     if (ownerEpoch !== undefined) this.durableOwnerEpoch = ownerEpoch;
   }
 
-  recordTaskWorktree(taskId: string, worktreePath: string): Promise<void> { return this.durableController?.markNodeWorktree(taskId, worktreePath) ?? Promise.resolve(); }
+  private syncWorktreeResult(taskId: string, settled: MemberWorktreeRecord | undefined, hadActive: boolean) {
+    if (settled) this.taskWorktrees.set(taskId, settled);
+    else if (hadActive) this.taskWorktrees.delete(taskId);
+    return settled ? {
+      worktreePath: settled.worktreePath, worktreeBranch: settled.worktreeBranch, parentWorktreePath: settled.parentWorktreePath,
+    } : {};
+  }
+
+  recordTaskWorktree(
+    taskId: string,
+    worktreePath: string,
+    meta?: { worktreeBranch?: string; parentWorktreePath?: string; baseCommit?: string },
+  ): Promise<void> {
+    if (this.executionContext) {
+      const existing = this.taskWorktrees.get(taskId);
+      this.taskWorktrees.set(taskId, {
+        worktreePath, worktreeBranch: meta?.worktreeBranch ?? existing?.worktreeBranch,
+        parentWorktreePath: meta?.parentWorktreePath ?? existing?.parentWorktreePath ?? this.executionContext.cwd,
+        baseCommit: meta?.baseCommit ?? existing?.baseCommit, reused: existing?.reused,
+      });
+    }
+    if (!meta) return this.durableController?.markNodeWorktree(taskId, worktreePath) ?? Promise.resolve();
+    return this.durableController?.markNodeWorktree(taskId, worktreePath, Date.now(), meta) ?? Promise.resolve();
+  }
+
+  canResumeMember(taskId: string): MemberResumeEligibility {
+    return evaluateMemberResumeEligibility({
+      taskId, task: this.taskDefinitions.get(taskId), coordinatorCancelled: this.cancelled,
+      isRunning: this.runningTasks.has(taskId), previousResult: this.completedTasks.get(taskId),
+    });
+  }
+
+  /** In-place wake/resume of a finished (`done`) member, preserving context and worktree. */
+  async resumeCompletedTask(
+    taskId: string,
+    followUpMessage: string,
+    options: { timestamp?: number; onProgress?: (snapshot: TaskProgressEvent['snapshot']) => void } = {},
+  ): Promise<AgentTaskResult> {
+    const executionContext = this.executionContext;
+    if (!executionContext) throw new Error('Coordinator not initialized. Call initialize() first.');
+    const check = this.canResumeMember(taskId);
+    if (!check.resumable) throw new Error(`MEMBER_RESUME_REJECTED:${check.reason}`);
+    this.completedTasks.delete(taskId);
+    this.runningTasks.add(taskId);
+    try {
+      const outcome = await executeResumedParallelMember({
+        taskId, task: check.task, previousResult: check.previousResult, followUpMessage,
+        history: this.memberFollowUpHistory.get(taskId) ?? [], executionContext, scope: this.scope,
+        background: this.background, waiterAgentId: this.waiterAgentId, taskTimeout: this.config.taskTimeout,
+        isCancelled: () => this.cancelled, isCancellationError: (msg) => this.isCancellationError(msg),
+        getExecutor: () => this.getSubagentExecutor(), durableController: this.durableController,
+        existingWorktree: this.taskWorktrees.get(taskId),
+        drainMessages: () => this.drainMessages(taskId), ackMessages: () => this.ackDrainedMessages(taskId),
+        onWorktreeCreated: async (event) => { this.emit('task:worktree', event); await this.onMemberWorktreeCreated?.(event); },
+        onWorktreeSettled: (wt) => { if (wt) this.taskWorktrees.set(taskId, wt); else this.taskWorktrees.delete(taskId); },
+        onAbortController: (c) => { if (c) this.abortControllers.set(taskId, c); else this.abortControllers.delete(taskId); },
+        onProgress: options.onProgress, timestamp: options.timestamp,
+      });
+      if (outcome.nextHistory) this.memberFollowUpHistory.set(taskId, outcome.nextHistory);
+      this.completedTasks.set(taskId, outcome.result);
+      return outcome.result;
+    } finally {
+      this.abortControllers.delete(taskId);
+      this.runningTasks.delete(taskId);
+    }
+  }
 
   acceptsDurableOwnerEpoch(epoch: number): boolean {
     return this.durableOwnerEpoch === undefined || this.durableOwnerEpoch === epoch;
   }
 
   canReceiveMessage(taskId: string): boolean {
-    return !this.cancelled && this.taskDefinitions.has(taskId) && this.taskDefinitions.get(taskId)?.waitFor !== 'observe'
+    const task = this.taskDefinitions.get(taskId);
+    return !this.cancelled && !!task && (!task.check || (!!task.division && task.check.kind === 'author')) && task.waitFor !== 'observe'
       && !this.completedTasks.has(taskId);
   }
 
-  async reviseScope(id: string, body: string): Promise<void> {
+  async reviseScope(id: string, body: string, divisionOnly = false) {
+    if (divisionOnly && ![...this.taskDefinitions.values()].some(task => task.division)) return false;
     if (!this.executionActive || this.cancelled || !this.durableController?.revise) return;
-    for (const mail of await this.durableController.revise(id, body)) {
+    const delivered = await this.durableController.revise(id, body);
+    for (const mail of delivered) {
       const message = teamMessage(mail);
       this.messageQueues.get(mail.agentId)?.push(message);
       this.wake?.delivered(mail.agentId, message);
     }
+    return delivered.length > 0;
   }
 
   /** ADR-067 D1: only the host mints origin. Treat absent origin as peer input and from as display only. */
@@ -815,6 +970,7 @@ export class ParallelAgentCoordinator extends EventEmitter {
     const runId = scope?.runId ?? this.executionContext?.runId;
     if ((sessionId && origin?.sessionId && origin.sessionId !== sessionId)
       || (runId && origin?.senderKind === 'user' && origin.runId && origin.runId !== runId)) return false;
+    if (this.taskDefinitions.get(taskId)?.division && origin?.senderKind !== 'user') return false;
     if (!this.canReceiveMessage(taskId)) {
       return false;
     }
@@ -978,6 +1134,8 @@ export class ParallelAgentCoordinator extends EventEmitter {
     this.taskDefinitions.clear();
     this.messageQueues.clear();
     this.drained.clear();
+    this.taskWorktrees.clear();
+    this.memberFollowUpHistory.clear();
     this.cancelled = false;
     this.cancelReason = 'cancelled';
     this.clearSharedContext();

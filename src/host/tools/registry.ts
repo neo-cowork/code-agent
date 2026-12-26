@@ -13,6 +13,7 @@
 
 import type {
   ToolRegistry as IToolRegistry,
+  ProgrammaticDeclaration,
   ToolSchema,
   ToolHandler,
   ToolLoader,
@@ -27,7 +28,33 @@ export class ToolRegistry implements IToolRegistry {
   /** 正在进行的加载（并发调用合并成同一个 Promise）*/
   private readonly inflight = new Map<string, Promise<ToolHandler>>();
 
+  private readonly declarations = new Map<string, ProgrammaticDeclaration>();
+
+  registerDeclaration(schema: ProgrammaticDeclaration): void {
+    assertSupportedJsonSchema(schema.outputSchema, schema.name);
+    this.declarations.set(schema.name, schema);
+  }
+
+  getDeclaration(name: string): ProgrammaticDeclaration | undefined {
+    return this.declarations.get(name);
+  }
+
   register(schema: ToolSchema, loader: ToolLoader): void {
+    if ([schema.name, ...(schema.aliases ?? [])].some(name => this.declarations.has(name.trim().toLowerCase()))) {
+      throw new Error('RESERVED_TOOL_DECLARATION');
+    }
+    this.install(schema, loader);
+  }
+
+  /** Executable side of a reserved declaration. Only the host's own declaration object binds. */
+  registerDeclared(declaration: ProgrammaticDeclaration, loader: ToolLoader): void {
+    if (this.declarations.get(declaration.name) !== declaration) {
+      throw new Error('RESERVED_TOOL_DECLARATION');
+    }
+    this.install(declaration, loader);
+  }
+
+  private install(schema: ToolSchema, loader: ToolLoader): void {
     if (!schema.outputSchema) {
       throw new Error(`${schema.name}.outputSchema is required`);
     }
@@ -106,6 +133,7 @@ export class ToolRegistry implements IToolRegistry {
   }
 
   reset(): void {
+    this.declarations.clear();
     this.schemas.clear();
     this.loaders.clear();
     this.handlers.clear();

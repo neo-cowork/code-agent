@@ -6,14 +6,14 @@ import { AUTOMATION_BUNDLE_IDS } from '../../../shared/constants/envAssist';
 import { getHostConnectorCopy } from '../../../shared/i18n/hostConnectorCopy';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import type { Connector, ConnectorExecutionResult, ConnectorStatus } from '../base';
-import { appleScriptFailureLogDetail, isAppleScriptFailure, probeFailureDetailCode } from './appleScriptFailure';
+import { appleScriptFailureLogDetail, AwaitingAutomationPermission, isAppleScriptFailure, probeFailureDetailCode } from './appleScriptFailure';
 import { createLogger } from '../../services/infra/logger';
-import { readPassiveAutomationStatus, resetPassiveAutomationBridge } from './passiveAutomation';
+import { isDataAccessRefused, readPassiveAutomationStatus, resetPassiveAutomationBridge } from './passiveAutomation';
 import {
   buildAppleScriptDateVar,
   escapeAppleScriptString,
   parseAppleScriptDate,
-  runAppleScript,
+  runAppleScript as runAppleScriptForTarget,
   sharedAppleScriptHandlers,
 } from './osascript';
 
@@ -86,7 +86,11 @@ async function syncRemindersPassiveAuthorization(): Promise<void> {
   }
   if (status === 'granted') {
     remindersGrantUnconfirmed = false;
-    if (remindersProbeDetailCode === 'automation_not_authorized') {
+    if (remindersProbeDetailCode === 'awaiting_permission') {
+      // Automation was allowed but the data refused: neither waiting nor ready. The next use or Check finds out.
+      if (isDataAccessRefused(AUTOMATION_BUNDLE_IDS.reminders)) clearRemindersReadinessState();
+      else markRemindersReadReady();
+    } else if (remindersProbeDetailCode === 'automation_not_authorized') {
       clearRemindersReadinessState();
     }
   }
@@ -107,6 +111,15 @@ function markRemindersReadFailed(error: unknown): void {
   remindersProbeDetailCode = probeFailureDetailCode(error, 'Reminders');
   remindersProbeErrorCode = remindersProbeDetailCode === 'automation_not_authorized' ? 'not_authorized' : undefined;
   logger.warn('Reminders access failed', { detail: appleScriptFailureLogDetail(error) });
+}
+
+async function runAppleScript(lines: string[]): Promise<string> {
+  try {
+    return await runAppleScriptForTarget(lines, { permissionTarget: AUTOMATION_BUNDLE_IDS.reminders });
+  } catch (error) {
+    if (error instanceof AwaitingAutomationPermission) markRemindersReadFailed(error);
+    throw error;
+  }
 }
 
 async function readWithPermissionStatus<T>(read: () => Promise<T>): Promise<T> {
@@ -178,7 +191,7 @@ async function listReminderLists(): Promise<string[]> {
     'end repeat',
     'return my joinLines(outputLines)',
     'end tell',
-  ], { permissionTarget: AUTOMATION_BUNDLE_IDS.reminders });
+  ]);
 
   return output
     .split('\n')
@@ -517,6 +530,7 @@ export const remindersConnector: Connector = {
     return buildRemindersStatus(this.capabilities);
   },
   async execute(action: string, payload: Record<string, unknown>): Promise<ConnectorExecutionResult> {
+    const summary = getHostConnectorCopy(getHostUiLocale()).reminders.summary;
     switch (action) {
       case 'get_status':
         return { data: await this.getStatus() };
@@ -524,9 +538,7 @@ export const remindersConnector: Connector = {
         const lists = await probeRemindersAccess();
         return {
           data: await this.getStatus(),
-          summary: lists.length > 0
-            ? `Reminders 授权/可用性检查通过，可访问 ${lists.length} 个列表`
-            : 'Reminders 授权/可用性检查通过，但没有找到可访问的提醒列表',
+          summary: summary.access(lists.length, false),
         };
       }
       case 'repair_permissions': {
@@ -534,9 +546,7 @@ export const remindersConnector: Connector = {
         const lists = await probeRemindersAccess();
         return {
           data: await this.getStatus(),
-          summary: lists.length > 0
-            ? `Reminders 权限修复检查通过，可访问 ${lists.length} 个列表`
-            : 'Reminders 权限修复检查通过，但没有找到可访问的提醒列表',
+          summary: summary.access(lists.length, true),
         };
       }
       case 'disconnect':
@@ -544,14 +554,14 @@ export const remindersConnector: Connector = {
         resetRemindersConnectorReadiness();
         return {
           data: await this.getStatus(),
-          summary: action === 'disconnect' ? 'Reminders connector 已断开。' : 'Reminders connector 已移除。',
+          summary: summary[action],
         };
       case 'list_lists': {
         const lists = await readWithPermissionStatus(listReminderLists);
         markRemindersReadReady(lists.length === 0);
         return {
           data: lists,
-          summary: lists.length > 0 ? `找到 ${lists.length} 个提醒列表` : '没有找到可访问的提醒列表',
+          summary: summary.collections(lists.length),
         };
       }
       case 'list_reminders': {
@@ -559,7 +569,7 @@ export const remindersConnector: Connector = {
         markRemindersReadReady();
         return {
           data: reminders,
-          summary: reminders.length > 0 ? `找到 ${reminders.length} 条提醒` : '没有找到匹配的提醒',
+          summary: summary.items(reminders.length),
         };
       }
       case 'get_reminder': {
@@ -567,7 +577,7 @@ export const remindersConnector: Connector = {
         markRemindersReadReady();
         return {
           data: reminder,
-          summary: `找到提醒：${reminder.title}`,
+          summary: summary.detail(reminder.title),
         };
       }
       case 'create_reminder': {

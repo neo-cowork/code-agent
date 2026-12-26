@@ -18,6 +18,8 @@ import type { TurnDiffEventData } from './turnDiff';
 import type { EvidenceRef } from './evidence';
 import type { ProjectSourceTrustFailureKind } from './project';
 import type { TaskOutcome } from './backgroundTask';
+import type { HostReasonCode } from './permission';
+import type { GoalGateVerificationCard } from './agent';
 
 export type MessageRole = 'user' | 'assistant' | 'system' | 'tool';
 export type MessageVisibility = 'active' | 'rewound';
@@ -288,6 +290,12 @@ export type AgentErrorCategory =
   | 'request_feature_rejected'
   /** headless run 在任何 assistant 回复前被 SIGTERM/SIGINT 打断。 */
   | 'interrupted'
+  /** 组队总稿已复核并存进资料库，但结论没能写进会话。 */
+  | 'team_brief_unsaved'
+  /** 组队的其他收尾说明没能写进会话，但连同已有内容存进了资料库，标为未交付。 */
+  | 'team_notice_archived'
+  /** 组队的其他收尾说明（缺口、失败、汇总）没能写进会话，也没有可看的留存。 */
+  | 'team_notice_unsaved'
   | 'generic';
 
 /**
@@ -332,7 +340,62 @@ export interface InputRedirectReceiptMetadata {
   interruptedTools: string[];
 }
 
+/**
+ * /goal 生命周期卡片（`role:'system'`，正文恒空）：开启目标 / 目标完成 / 目标中止。
+ * 只供界面展示：正文为空，搜索与文本导出带不出内部结构；模型历史按本键整行排除。
+ * 中止只存稳定原因码，文案在渲染时按当前界面语言取——存译文会把语言钉死。
+ * 回执只存状态和显示字段：校验摘要、命令、进程输出和 evidence id 都不落库。
+ */
+export interface GoalNoticeMetadata {
+  kind: 'start' | 'met' | 'aborted';
+  /** 目标原文（start / met）；中止卡不重复显示目标。 */
+  goal: string;
+  /** 中止原因的稳定码（aborted）；不存模型原话。 */
+  reasonCode?: HostReasonCode;
+  /** 总轮次、已用 token、总耗时 ms。 */
+  turns?: number;
+  tokensUsed?: number;
+  durationMs?: number;
+  /** 到限放行：完成但验证未全过，显示安静降级标识。 */
+  degraded?: boolean;
+  degradedReason?: string;
+  /** 最近一次闸判定的校验结果，只存 `status`。 */
+  verificationCard?: Pick<GoalGateVerificationCard, 'status'>;
+}
+
+/**
+ * 目标卡片行的固定 id：同一句开启话只有一张开始卡和一张回执。
+ * 渲染端乐观插入的开始卡与宿主落库的行共用同一个 id，重载时按 id 合并成一张。
+ */
+export function goalNoticeMessageId(kind: 'start' | 'end', openingMessageId: string): string {
+  return `goal-${kind}:${openingMessageId}`;
+}
+
+/**
+ * 这一行是不是 /goal 卡片：只供界面展示——留在库里给界面读，不进模型历史、文本导出和会话读取。
+ */
+export function isGoalNoticeMessage(message: Pick<Message, 'metadata'>): boolean {
+  return Boolean(message.metadata?.goalNotice);
+}
+
+/**
+ * 用户开启新一轮的那句话。执行中补充的话属于正在跑的那一轮，不另起一轮；
+ * 目标卡认的「开启话」就是它，投影、手动压缩、恢复续跑同一个口径。
+ */
+export function isTurnOpeningMessage(message: Pick<Message, 'role' | 'isMeta' | 'metadata'>): boolean {
+  return message.role === 'user' && !message.isMeta && message.metadata?.workbench?.runtimeInputMode !== 'supplement';
+}
+
+/** `goalNoticeMessageId` 的反解：卡片行 id → 卡种与它所属那句开启话的 id；不是卡片行返回 null。 */
+export function parseGoalNoticeMessageId(id: string): { kind: 'start' | 'end'; openingMessageId: string } | null {
+  const match = /^goal-(start|end):(.+)$/.exec(id);
+  return match ? { kind: match[1] as 'start' | 'end', openingMessageId: match[2] } : null;
+}
+
 export interface MessageMetadata {
+  desktopVerification?: 'unverified';
+  desktopEvidence?: { writeId: string; readId: string; status: 'confirmed' };
+  mailboxWait?: { kind: 'waiting' | 'stopped' | 'expired'; id: string } | { kind: 'reply'; id: string; sender: string; text: string };
   /** Structured helper outcome preserved when the marker itself is stripped before persistence. */
   taskOutcome?: TaskOutcome & { remainingWork?: true; otherWork?: string };
   /** Host-verified provenance of a delivered cross-session delegation. */
@@ -343,7 +406,7 @@ export interface MessageMetadata {
    * background-wake = 后台任务结束后唤醒前台汇报的回写通知。
    * 凡按 role==='user' 取「用户原话」的地方都用 isRelayedInputMessage 跳过它。
    */
-  relayedInput?: { source: 'delegated-task' | 'background-wake'; taskId: string; title?: string };
+  relayedInput?: { source: 'delegated-task' | 'background-wake' | 'mailbox-reply'; taskId: string; title?: string };
   /** Host-generated preamble only; never infer this marker from assistant prose. */
   backgroundTaskPreannounce?: { text: string; title?: string; toolCallId?: string };
   /** Derived by the renderer for the handoff reply; never persisted. */
@@ -413,7 +476,7 @@ export interface MessageMetadata {
    * 仅宿主收尾闸落定失败时写入（用户亲手批准写入的豁免残留不写），供终态判决消费。
    */
   deliverableCheckFailure?: {
-    kinds: Array<'not_on_disk' | 'empty' | 'placeholder' | 'markdown_residue' | 'none_produced'>;
+    kinds: Array<'not_on_disk' | 'empty' | 'placeholder' | 'markdown_residue' | 'slide_background' | 'none_produced'>;
   };
   /** Stable join keys for reconstructing a persisted message's runtime turn. */
   correlation?: {
@@ -452,6 +515,8 @@ export interface MessageMetadata {
   agentError?: AgentErrorMetadata;
   envAssist?: EnvAssistNotice;
   automation?: SessionAutomationMessageMetadata;
+  /** UTF-16 length of the original /loop body before buildTurnPrompt appends directives. */
+  loopUserPromptLength?: number;
   mailboxFollowUp?: MailboxFollowUpReceipt;
   /**
    * 角色醒来主动消息的打扰理由。解析自 <rationale>/<evidence>；
@@ -530,6 +595,8 @@ export interface MessageMetadata {
   /** A forwarded mail's result stays in this conversation because the expert cannot send mail. */
   mailForwardReplyWithheld?: true;
   mailForwardReference?: MailboxForwardReference;
+  /** Hidden note: the user took the computer back while Neo was operating it. */
+  computerUseStopped?: true;
   /** Deterministic run-session notice when a chat-created cron job's source chat was archived or deleted. */
   cronSourceChatUnavailable?: true;
   /** Persisted receipt after the user confirms an existing expert edit. */
@@ -554,10 +621,13 @@ export interface MessageMetadata {
   };
   /** 显式改道成功后的动作回执；原话不投成用户气泡。 */
   inputRedirectReceipt?: InputRedirectReceiptMetadata;
+  /** 目标开始卡 / 回执（`role:'system'`，正文恒空），只展示、不进模型历史。 */
+  goalNotice?: GoalNoticeMetadata;
   /** 重启中断的后台任务需要在原会话展示一条提示。 */
   backgroundTaskInterrupted?: { taskId: string };
   /** 后台任务统一终态投影，供后续 turn 做短名指代与状态追问。 */
   backgroundTaskResult?: {
+    desktopVerification?: 'unverified';
     source: 'agent-result';
     taskId: string;
     shortName: string;
@@ -567,6 +637,8 @@ export interface MessageMetadata {
     outcome?: { status: 'done' | 'partial' | 'failed'; reason?: string };
     /** 该后台 run 的工具结果账本中已确认产生的文件产物。 */
     artifacts?: NormalizedToolArtifactMeta[];
+    /** 任务派出的时间，用来认它属于用户的哪一条要求；旧记录缺失。 */
+    taskCreatedAt?: number;
   };
   voiceDispatch?: {
     title: string;

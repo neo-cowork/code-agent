@@ -17,9 +17,13 @@ import {
   SKILL_ROLE_BUNDLES,
 } from '../../../src/shared/constants/skillCatalog';
 import { TEAM_RECIPES } from '../../../src/shared/constants/teamRecipeCatalog';
+import { MCP_CATALOG_EN_ENTRIES } from '../../../src/shared/i18n/mcpCatalogCopy';
+import { SKILL_CATALOG_EN_ENTRIES } from '../../../src/shared/i18n/skillCatalogCopy';
+import { TEAM_RECIPE_CATALOG_EN_ENTRIES } from '../../../src/shared/i18n/teamRecipeCatalogCopy';
 import modelCatalog from '../../../src/shared/model-catalog.json';
 
 const HAN = /[㐀-䶿一-鿿豈-﫿]/u;
+const CJK = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
 
 /** 各份内置目录里会显示到能力中心卡片上的字段（名称、说明、角标、标签、开场白、风险提示）。 */
 function displayedCatalogStrings(): string[] {
@@ -35,7 +39,14 @@ function displayedCatalogStrings(): string[] {
   }
   for (const skill of RECOMMENDED_SKILLS) add(skill.displayName, skill.description, skill.badge);
   for (const server of RECOMMENDED_MCP_SERVERS) {
-    add(server.name, server.description, server.badge, server.riskNote, ...(server.requiredCredentials ?? []));
+    add(
+      server.name,
+      server.description,
+      server.badge,
+      server.riskNote,
+      ...(server.requiredCredentials ?? []),
+      ...(server.tools ?? []).map((tool) => tool.description),
+    );
   }
   for (const role of BUILTIN_ROLES) {
     add(role.visual.displayName, role.visual.profession, ...role.visual.tags, ...role.visual.quickPrompts);
@@ -60,9 +71,21 @@ describe('能力中心目录数据跟随界面语言（FB-1301）', () => {
     expect(missing).toEqual([]);
   });
 
-  it('英文表里的每一条译文本身都不含中文', () => {
+  it('英文表里的每一条译文本身都不含中文，且同一中文句不会映射到两条不同英文', () => {
     expect([...CATALOG_TEXT_EN].filter(([, en]) => HAN.test(en) || !en.trim())).toEqual([]);
-    expect(CATALOG_TEXT_EN.size).toBeGreaterThan(300);
+    expect(CATALOG_TEXT_EN.size).toBeGreaterThan(450);
+
+    const seen = new Map<string, string>();
+    const conflicts: string[] = [];
+    for (const [zh, en] of [...MCP_CATALOG_EN_ENTRIES, ...SKILL_CATALOG_EN_ENTRIES, ...TEAM_RECIPE_CATALOG_EN_ENTRIES]) {
+      const prev = seen.get(zh);
+      if (prev !== undefined && prev !== en) {
+        conflicts.push(`${zh}: "${prev}" vs "${en}"`);
+      }
+      seen.set(zh, en);
+      expect(CATALOG_TEXT_EN.get(zh), zh).toBe(en);
+    }
+    expect(conflicts).toEqual([]);
   });
 
   it('中文界面原样返回；表里没有的（用户自己的内容）两种语言都原样返回', () => {
@@ -91,10 +114,40 @@ describe('能力中心目录数据跟随界面语言（FB-1301）', () => {
     const enMcp = localizeMcpCatalog(mcp, 'en');
     const mcpText = [
       ...enMcp.categories.flatMap((c) => [c.label, c.description]),
-      ...enMcp.servers.flatMap((s) => [s.name ?? '', s.description, s.badge ?? '', s.riskNote ?? '', ...(s.requiredCredentials ?? [])]),
+      ...enMcp.servers.flatMap((s) => [
+        s.name ?? '',
+        s.description,
+        s.badge ?? '',
+        s.riskNote ?? '',
+        ...(s.requiredCredentials ?? []),
+        ...(s.tools ?? []).map((t) => t.description ?? ''),
+      ]),
     ];
     expect(mcpText.filter((text) => HAN.test(text))).toEqual([]);
     expect(enMcp.servers.map((s) => s.id)).toEqual(mcp.servers.map((s) => s.id));
+    expect(enMcp.servers.map((s) => (s.tools ?? []).map((t) => t.name)))
+      .toEqual(mcp.servers.map((s) => (s.tools ?? []).map((t) => t.name)));
+    const totalTools = enMcp.servers.reduce((sum, s) => sum + (s.tools?.length ?? 0), 0);
+    expect(totalTools).toBe(160);
+    expect(
+      enMcp.servers.flatMap((s) => s.tools ?? []).filter((t) => !t.description?.trim() || CJK.test(t.description)),
+    ).toEqual([]);
+  });
+
+  it('still localizes valid connectors when a cloud entry has an invalid tool list', () => {
+    const catalog = getBuiltinMcpCatalogPayload();
+    const fetch = catalog.servers.find((server) => server.id === 'fetch')!;
+    const invalidTools = {} as NonNullable<typeof fetch.tools>;
+    const cloud = {
+      ...catalog,
+      servers: [{ ...fetch, id: 'cloud-entry', tools: invalidTools }, fetch],
+    };
+
+    const localized = localizeMcpCatalog(cloud, 'en');
+    expect(localized.servers[0].tools).toBe(invalidTools);
+    expect(localized.servers[1].tools).toEqual([
+      { name: 'fetch', description: 'Fetch a web page and convert it to Markdown' },
+    ]);
   });
 
   it('专家与专家团队：上屏文字换成英文，roleId 这类身份字段和给模型的模板一个字不动', () => {

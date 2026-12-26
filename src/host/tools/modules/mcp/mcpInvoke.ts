@@ -27,7 +27,9 @@ import type {
   ToolProgressFn,
   ToolResult,
 } from '../../../protocol/tools';
+import type { AgentEvent } from '../../../../shared/contract';
 import { getMCPClient } from '../../../mcp/mcpClient';
+import { CUA_DRIVER_SERVER_NAME } from '../../../mcp/types';
 import { MCP_AUTHORIZATION_REQUIRED_METADATA_KEY, MCP_INSUFFICIENT_SCOPE_METADATA_KEY } from '../../../mcp/mcpErrors';
 import { isMcpToolVisibleToModel } from '../../../mcp/mcpAppTools';
 import { createVirtualArtifact } from '../../artifacts/artifactMeta';
@@ -208,6 +210,9 @@ export async function executeMcpInvoke(
       mcpClient.callTool(toolCallId, server, tool, toolArgs, {
         abortSignal: ctx.abortSignal,
         sessionId: ctx.sessionId,
+        ...(server === CUA_DRIVER_SERVER_NAME ? {
+          cuaTakeover: { sessionId: ctx.sessionId, runId: ctx.runId, agentId: ctx.agentId, emit: (type, data) => ctx.emit({ type, data } as AgentEvent) },
+        } : {}),
       }),
       ctx.abortSignal,
     );

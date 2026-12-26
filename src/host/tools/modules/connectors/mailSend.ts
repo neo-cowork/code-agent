@@ -5,7 +5,10 @@
 // ============================================================================
 
 import path from 'node:path';
+import { isMailDraftDispatch } from '../../outboundGuard';
 import { getHostUiLocale } from '../../../config/hostUiLocale';
+import { MailQueueTimeout } from '../../../connectors/native/mailWriteBudget';
+import { stoppableWhileWaiting } from '../../../connectors/native/waitStop';
 import { getHostConnectorCopy } from '../../../../shared/i18n/hostConnectorCopy';
 import type {
   ToolHandler,
@@ -27,6 +30,7 @@ import {
   describeAppleScriptWriteFailure,
 } from './appleScriptWriteFailure';
 import { shouldLogMailFailureDetail } from '../../outboundGuard';
+import { mailboxWaitReplyCopy } from '../../../../shared/i18n/mailboxWaitReply';
 import { mailSendSchema as schema } from './mailSend.schema';
 
 function sentOutput(
@@ -77,6 +81,8 @@ async function executeDirectMailboxSend(
       attachments: string[];
       sent: boolean;
       messageId?: string;
+      sendingAccount?: string;
+      acceptedPrimaryRecipients?: string[];
     };
     const attached = new Set(sent.attachments);
     const missingAttachments = requested.filter((item) => !attached.has(item.file)).map((item) => item.asked);
@@ -94,6 +100,11 @@ async function executeDirectMailboxSend(
         cc: sent.cc,
         bcc: sent.bcc,
         attachments: sent.attachments,
+        ...(args.waitForReply === true ? {
+          mailboxWaitRequested: true,
+          sendingAccount: sent.sendingAccount,
+          acceptedPrimaryRecipients: sent.acceptedPrimaryRecipients,
+        } : {}),
         ...(typeof sent.messageId === 'string' && sent.messageId ? { messageId: sent.messageId } : {}),
         ...(missingAttachments.length > 0 ? { missingAttachments } : {}),
         toCount: sent.to.length,
@@ -119,6 +130,10 @@ async function executeDirectMailboxSend(
     };
   } catch (error) {
     const failure = mailboxFailure(error, 'send');
+    const uncertain = args.waitForReply === true && (failure.code === 'network' || failure.code === 'server_error');
+    if (uncertain) {
+      failure.text = mailboxWaitReplyCopy[locale].unknownSend;
+    }
     ctx.logger.warn('mailbox send failed', { connector: MAILBOX_CONNECTOR_ID, code: failure.code });
     const to = (args.to as unknown[]).filter((item): item is string => typeof item === 'string');
     const title = String(args.subject);
@@ -135,6 +150,7 @@ async function executeDirectMailboxSend(
         to,
         toCount: to.length,
         failureReason: failure.text,
+        ...(uncertain ? { mailboxWaitOutcomeUncertain: true } : {}),
         artifact: createFailedReceiptArtifact({
           sourceTool: schema.name,
           sessionId: ctx.sessionId,
@@ -162,6 +178,11 @@ async function executeMailSend(
     return { ok: false, error: 'to must be a non-empty array of strings', code: 'INVALID_ARGS' };
   }
 
+  // A detached draft has no original turn to persist the wait or handle uncertain delivery.
+  if (args.waitForReply === true && isMailDraftDispatch()) {
+    return { ok: false, code: 'ORIGINAL_TASK_REQUIRED', error: mailboxWaitReplyCopy[getHostUiLocale()].originalTaskRequired };
+  }
+
   const permit = await canUseTool(schema.name, args);
   if (!permit.allow) {
     return { ok: false, error: `permission denied: ${permit.reason}`, code: 'PERMISSION_DENIED' };
@@ -176,6 +197,12 @@ async function executeMailSend(
   // A forwarded mail's result goes back out from the mailbox it came in on, never the Mail app's account.
   const forwardSession = isMailForwardSession(ctx.sessionId);
   const route = chooseMailRoute(direct, args.from, forwardSession);
+  if (args.waitForReply === true) {
+    if (!direct?.connected || (args.from && route.kind !== 'direct')) {
+      return { ok: false, code: 'ACCOUNT_NOT_CONNECTED', error: mailboxWaitReplyCopy[getHostUiLocale()].unavailable };
+    }
+    return executeDirectMailboxSend({ ...args, from: direct.address }, ctx);
+  }
   if (route.kind === 'direct') return executeDirectMailboxSend(args, ctx);
   if (route.kind === 'not_connected') return accountNotConnected(route, 'from');
   if (forwardSession) {
@@ -214,7 +241,7 @@ async function executeMailSend(
   const locale = getHostUiLocale();
   const { separator, mail: copy, appleScriptFailure } = getHostConnectorCopy(locale);
   try {
-    const result = await connector.execute('send_message', args);
+    const result = await stoppableWhileWaiting(ctx.abortSignal, () => connector.execute('send_message', args));
     const sent = result.data as {
       subject: string;
       to: string[];
@@ -271,13 +298,14 @@ async function executeMailSend(
     const to = (args.to as unknown[]).filter((item): item is string => typeof item === 'string');
     const title = String(args.subject);
     const failureName = title ? `${copy.sendFailed}${separator}${title}` : copy.sendFailed;
-    const userMessage = locale === 'en' ? appleScriptFailureForDisplay(error, 'Mail', appleScriptFailure) : undefined;
+    const userMessage = error instanceof MailQueueTimeout ? copy.sendBusy
+      : locale === 'en' ? appleScriptFailureForDisplay(error, 'Mail', appleScriptFailure) : undefined;
     const recipientLine = `To: ${to.join(', ')}`;
     return {
       ok: false,
-      error: failure,
+      error: error instanceof MailQueueTimeout ? copy.sendBusy : failure,
       ...(userMessage ? { userMessage } : {}),
-      ...appleScriptWriteFailureCode(error),
+      ...(error instanceof MailQueueTimeout ? { code: error.code } : appleScriptWriteFailureCode(error)),
       meta: {
         action: 'send_message',
         connector: 'mail',
@@ -291,7 +319,7 @@ async function executeMailSend(
           action: 'send_message',
           name: failureName,
           ...(userMessage ? { preview: [`${failureName}${separator}${userMessage}`, recipientLine].join('\n') } : {}),
-          error: failure,
+          error: error instanceof MailQueueTimeout ? copy.sendBusy : failure,
           metadata: { connector: 'mail', subject: args.subject, toCount: to.length },
           detailLines: [recipientLine],
         }),

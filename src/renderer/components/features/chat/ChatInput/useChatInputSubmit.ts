@@ -34,9 +34,7 @@ import { flushPendingSessionPins } from '../../../../services/sessionPinQueue';
 import ipcService, { invoke, DomainInvokeError } from '../../../../services/ipcService';
 import { enqueueQueuedInput } from '../../../../services/queuedInputClient';
 import { useComposerStore } from '../../../../stores/composerStore';
-import { useTeamRecipeStore } from '../../../../stores/teamRecipeStore';
-import { launchTeamRecipe } from '../../../../utils/launchTeamRecipe';
-import { launchRecipe } from '../../../../services/teamClient';
+import { shouldPreviewDivision, submitComposerTeam } from './submitComposerTeam';
 import { buildGoalNoticeMessage } from '../goalNotice';
 import { useDoomLoopHandbackStore } from '../DoomLoopHandbackBar';
 import type { InputAreaRef } from './InputArea';
@@ -117,9 +115,9 @@ export interface UseChatInputSubmitParams {
   onSend: (envelope: ConversationEnvelope) => boolean | Promise<boolean>;
   onSteer?: (envelope: ConversationEnvelope) => Promise<SteerOrQueueOutcome | undefined>;
   /** Flush the idle draft and hold it across the optimistic clear. */
-  onComposerDraftOptimisticClear?: (refillText?: string | null) => void;
+  onComposerDraftOptimisticClear?: (refillText?: string | null) => number | void;
   /** Drop the stored draft only after success (onSend true or a queued row persisted). */
-  onComposerDraftSendSettled?: (outcome: ComposerDraftSendOutcome) => void;
+  onComposerDraftSendSettled?: (outcome: ComposerDraftSendOutcome, sendToken?: number) => void;
   /** Surface A 离线发送回滚后登记挂起自动重放或附件未发送提示。 */
   onOfflineSendFailed?: (info: OfflineSendFailurePayload) => void;
   /** 草稿被提交清空的瞬间回调（FB-586：@ 面板借它随手关闭，别盖住后面的确认卡）。 */
@@ -394,8 +392,11 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
     historyEntry: string,
   ): Promise<boolean> => {
     const base = buildEnvelope(parsed.goal, attachments);
+    // 开始卡与宿主落库的开始行同 id，都由开启话的消息 id（clientMessageId）派生。
+    const clientMessageId = base.clientMessageId ?? generateMessageId();
     const goalEnvelope: ConversationEnvelope = {
       ...base,
+      clientMessageId,
       options: {
         ...(base.options ?? {}),
         goal: {
@@ -415,11 +416,12 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
         tokenBudget: parsed.budget,
         wallClockBudgetMs: parsed.wallClockBudgetMs,
       });
-      useSessionStore.getState().setTodos(buildGoalSeedTodos(parsed.goal));
+      useSessionStore.getState().setTodos(buildGoalSeedTodos(parsed.goal, language));
     }
-    useSessionStore.getState().addMessage(buildGoalNoticeMessage({ kind: 'start', goal: parsed.goal }));
+    useSessionStore.getState().addMessage(buildGoalNoticeMessage({ kind: 'start', goal: parsed.goal }, clientMessageId));
     addToInputHistory(historyEntry);
-    onComposerDraftOptimisticClear?.(null); // Goal failure leaves the box empty.
+    const rawDraftSendToken = onComposerDraftOptimisticClear?.(null); // Goal failure leaves the box empty.
+    const draftSendToken = typeof rawDraftSendToken === 'number' ? rawDraftSendToken : undefined;
     clearDraft();
     discardPendingResendClientMessageId(pendingResendClientMessageIdRef);
     setAttachments([]);
@@ -430,19 +432,19 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       if (pinFlush) await pinFlush;
       const sent = await onSend(goalEnvelope);
       if (sent === false) {
-        onComposerDraftSendSettled?.('failure');
+        onComposerDraftSendSettled?.('failure', draftSendToken);
         if (currentSessionId) useAppStore.getState().clearGoalRun(currentSessionId);
         return false;
       }
-      onComposerDraftSendSettled?.('success');
+      onComposerDraftSendSettled?.('success', draftSendToken);
       resetSentSelection();
       return true;
     } catch {
-      onComposerDraftSendSettled?.('failure');
+      onComposerDraftSendSettled?.('failure', draftSendToken);
       if (currentSessionId) useAppStore.getState().clearGoalRun(currentSessionId);
       return false;
     }
-  }, [addToInputHistory, attachments, buildEnvelope, captureSuccessfulSendReset, clearDraft, closeGoalConfirm, currentSessionId, onComposerDraftOptimisticClear, onComposerDraftSendSettled, onSend, pendingResendClientMessageIdRef, setAttachments]);
+  }, [addToInputHistory, attachments, buildEnvelope, captureSuccessfulSendReset, clearDraft, closeGoalConfirm, currentSessionId, language, onComposerDraftOptimisticClear, onComposerDraftSendSettled, onSend, pendingResendClientMessageIdRef, setAttachments]);
 
   // 处理提交
   // 运行中允许提交，把新输入排到当前回复结束后发送。
@@ -474,29 +476,19 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       discardPendingResendClientMessageId(pendingResendClientMessageIdRef);
     };
 
-    // 预选了团队配方：这句话就是主题，发送即启动整个团队（不走普通对话链路）
-    const pendingRecipeId = useComposerStore.getState().selectedTeamRecipeId;
-    if (pendingRecipeId && trimmedValue) {
-      const recipe = useTeamRecipeStore.getState().recipes.find((item) => item.id === pendingRecipeId);
-      if (recipe) {
-        // 成员条上 × 掉的待命成员随启动传给 host，显示口径 = 实际起团口径
-        const excludeMemberKeys = useComposerStore.getState().standbyExcludedMemberKeys;
+    const composer = useComposerStore.getState();
+    if (composer.divisionGoal != null) return;
+    if (composer.selectedTeamRecipeId && trimmedValue) {
+      if (await submitComposerTeam(composer.selectedTeamRecipeId, trimmedValue, currentSessionId, t, () => {
         addToInputHistory(trimmedValue);
         clearDraft();
         discardPendingResend();
-        useComposerStore.getState().setSelectedTeamRecipeId(null);
-        const result = currentSessionId
-          ? await launchRecipe(currentSessionId, recipe.id, trimmedValue, excludeMemberKeys)
-          : await launchTeamRecipe(recipe.id, recipe.name, trimmedValue, excludeMemberKeys);
-        if (!result.ok) {
-          // 启动失败要把话还给用户，别让他重打一遍
-          setValue(trimmedValue);
-          toast.error(result.error || t.chatInputSubmit.teamRecipeLaunchFailed);
-        }
-        return;
-      }
-      // 配方已被删掉：清掉预选，这句话按普通消息发出去
-      useComposerStore.getState().setSelectedTeamRecipeId(null);
+      }, () => setValue(trimmedValue))) return;
+    } else if (!pendingCommand && !pendingAgentSelection && !useAppStore.getState().activeAgentId
+      && !isProcessing && !disabled && !isUploading && !attachments.length && !pendingAppshot && !pendingPromptCommand
+      && !sessionReferences.length && !artifactReferences.length && !opts?.toBackground && shouldPreviewDivision(trimmedValue)) {
+      composer.previewDivision(trimmedValue);
+      return;
     }
 
     // 命令 chip 在这里拼回前缀（配方分支只吃用户原话当主题，不看 chip）
@@ -563,14 +555,15 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
       addToInputHistory(commandValue);
       // 与普通发送同一套草稿保管：解析期间存稿不被当成「上次输入框里还有一段内容」亮出来，
       // 出了确认卡才删稿，失败保留（还回输入框的原命令重发时也不会闪那条提示）。
-      onComposerDraftOptimisticClear?.(commandValue);
+      const rawDraftSendToken = onComposerDraftOptimisticClear?.(commandValue);
+      const draftSendToken = typeof rawDraftSendToken === 'number' ? rawDraftSendToken : undefined;
       clearDraft();
       discardPendingResend();
       clearPendingCommand();
       setVoiceInputContext(null);
       const sessionAtSubmit = useSessionStore.getState().currentSessionId;
       const created = await runScheduleCreation(parsed.description);
-      onComposerDraftSendSettled?.(created ? 'success' : 'failure');
+      onComposerDraftSendSettled?.(created ? 'success' : 'failure', draftSendToken);
       if (!created && useSessionStore.getState().currentSessionId === sessionAtSubmit) {
         // 没出确认卡：原命令还回输入框，用户改短后可直接重发。等待期间已经打了新字不覆盖；
         // 已切到别的会话不还（输入框按会话清空，见 useChatInputSessionScope）。
@@ -774,7 +767,8 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
         addToInputHistory(contentToSend);
       }
       // Hold the stored draft across this clear. Only a success outcome deletes it.
-      onComposerDraftOptimisticClear?.();
+      const rawDraftSendToken = onComposerDraftOptimisticClear?.();
+      const draftSendToken = typeof rawDraftSendToken === 'number' ? rawDraftSendToken : undefined;
       clearDraft();
       setVoiceInputContext(null);
       setAttachments([]);
@@ -950,20 +944,20 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
         try {
           const sent = await submitEnvelope(stampedEnvelope);
           if (sent === SEND_TIMED_OUT) {
-            onComposerDraftSendSettled?.('timeout');
+            onComposerDraftSendSettled?.('timeout', draftSendToken);
             rollback(true);
             return false;
           }
           if (!shouldClearComposerAfterSend(sent)) {
-            onComposerDraftSendSettled?.('failure');
+            onComposerDraftSendSettled?.('failure', draftSendToken);
             rollback(false);
             notifyIfOffline();
             return false;
           }
-          onComposerDraftSendSettled?.('success');
+          onComposerDraftSendSettled?.('success', draftSendToken);
           return true;
         } catch (err) {
-          onComposerDraftSendSettled?.('failure');
+          onComposerDraftSendSettled?.('failure', draftSendToken);
           rollback(false);
           notifyIfOffline(err);
           return false;
@@ -982,7 +976,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
           });
         } else {
           // Box already cleared and nothing is in flight to roll back. Drop the hold.
-          onComposerDraftSendSettled?.('success');
+          onComposerDraftSendSettled?.('success', draftSendToken);
         }
       } else {
         sentOk = await settleComposerSend(nextEnvelope);

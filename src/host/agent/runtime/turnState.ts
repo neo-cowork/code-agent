@@ -40,6 +40,14 @@ const ADVISORY_TAIL_ORDER: readonly AdvisoryTailKey[] = [
  */
 export class TurnState {
   // --- turn/iteration 生命周期 ---
+  private desktopLookRequested = false;
+
+  claimDesktopLook(): boolean {
+    if (this.desktopLookRequested) return false;
+    this.desktopLookRequested = true;
+    return true;
+  }
+
   private _browserBusyResults = 0;
   private _currentTurnId = '';
   private _messageDeltaSeq = 0;
@@ -55,6 +63,12 @@ export class TurnState {
    * toolRunPolicy 的委派面收口）读这里，不扫 messages。
    */
   private _runUserPrompt = '';
+  /**
+   * Identity of the current run, replaced by beginRun. Host-owned state that must reset
+   * with every run keys a WeakMap on it. Opaque on purpose: this state class carries no
+   * budget or tool imports of its own.
+   */
+  private _runScope: object = {};
 
   // --- 推理流转 ---
   private _lastStreamedContent = '';
@@ -102,6 +116,8 @@ export class TurnState {
 
   get currentTurnId(): string { return this._currentTurnId; }
   get runUserPrompt(): string { return this._runUserPrompt; }
+  /** Identity of the current run; a new object after every beginRun. */
+  get runScope(): object { return this._runScope; }
   get messageDeltaSeq(): number { return this._messageDeltaSeq; }
   get currentIterationSpanId(): string { return this._currentIterationSpanId; }
   get turnStartTime(): number { return this._turnStartTime; }
@@ -133,8 +149,10 @@ export class TurnState {
 
   /** run 开始：清 turn 标识与上一轮 run 残留的 advisory 注记，并记下本轮开跑 prompt */
   beginRun(runUserPrompt?: string): void {
+    this.desktopLookRequested = false;
     this._browserBusyResults = 0;
     this._currentTurnId = '';
+    this._runScope = {};
     this._emittedDeltaContent = '';
     this._emittedDeltaReasoning = '';
     this._streamSegment = 0;

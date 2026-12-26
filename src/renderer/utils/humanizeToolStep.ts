@@ -249,7 +249,7 @@ export function classifyToolName(name: string): ToolCategory {
  * 口径对齐「Bash/Read 执行流水不进上下文」——对用户零意义的运行时动作。
  */
 export function isInternalStreamTool(name: string): boolean {
-  return classifyToolName(name) === 'toolSearch';
+  return name === 'attempt_completion' || classifyToolName(name) === 'toolSearch';
 }
 
 /**
@@ -641,7 +641,8 @@ function buildToolStep(
     const fallback = status === 'completed' ? t.toolStepHumanize.bashFallback : t.toolStepHumanize.statusForms[status].bashFallback;
     const description = usableBashDescription(name, args, t);
     if (!description) return fallback;
-    return status === 'completed' || status === 'running' ? description : `${fallback} · ${description}`;
+    // 描述本身不带时态：只有完成态单独显示；结果没到时必须由状态词说明命令还在跑，否则看不出跑没跑完。
+    return status === 'completed' ? description : `${fallback} · ${description}`;
   }
 
   const schemaDescription = '';

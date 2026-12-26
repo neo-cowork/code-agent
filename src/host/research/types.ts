@@ -181,6 +181,8 @@ export interface AgentRunOptions {
   historyVisibility?: 'visible' | 'meta';
   /** 只隐藏触发本轮的输入消息；本轮 assistant/tool 输出仍按正常可见语义落库。 */
   inputHistoryVisibility?: 'visible' | 'meta';
+  /** 遥测轮来源标记（显式区分真实用户与后台任务/委派/唤醒/元轮）。 */
+  telemetryTurnSource?: import('../../shared/contract/telemetry').TelemetryTurnSource;
   /** 当前 run 禁用的工具名。用于后台/无人值守场景屏蔽交互工具。 */
   deniedToolNames?: string[];
   /** 当前 run 唯一可见且可调用的工具名。用于前台 brain 等严格窄工具面。 */
@@ -220,6 +222,8 @@ export interface AgentRunOptions {
   displayContent?: string;
   /** Host-resolved user request for a delegated browser shell detour check. An empty string means no user request was available. */
   browserShellDetourUserPrompt?: string;
+  /** Original, host-captured request for helper naming in a delegated task. Display only. */
+  spawnNamingUserPrompt?: string;
   /** 同一会话内的后台执行槽使用 auxiliary RunHandle，不替换会话主 run。 */
   runRegistration?: 'primary' | 'auxiliary';
   /** 后台槽预分配的稳定 run id；与任务台账 id 共用。 */
@@ -235,6 +239,8 @@ export interface AgentRunOptions {
    * 用户行是任务书 meta，不能当引用）。由 spawn 方在派活时捕获并随 run 透传。
    */
   approvalQuoteMessageId?: string;
+  /** 结构化交付契约（可选）：由委派方显式绑定预期产物、保留输入与只读标记；下游优先消费，缺失时回落文本解析。 */
+  requestedOutputs?: import('../task/requestedOutputSlots').RequestedOutputs;
   /** 已由上层分配独立执行槽时，禁止分析器再次进入 AutoAgent 扇出。 */
   disableAutoAgent?: boolean;
   /**

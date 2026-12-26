@@ -10,6 +10,8 @@
 // - 行为保真：action 分发、输出格式化、中文文案完全保留
 // ============================================================================
 
+import { getHostConnectorCopy } from '../../../../shared/i18n/hostConnectorCopy';
+import { getHostUiLocale } from '../../../config/hostUiLocale';
 import type {
   ToolHandler,
   ToolModule,
@@ -27,6 +29,7 @@ import {
   describeAppleScriptFailure,
   isAppleScriptFailure,
 } from '../../../connectors/native/osascript';
+import { AwaitingAutomationPermission } from '../../../connectors/native/appleScriptFailure';
 import { createVirtualArtifact } from '../../artifacts/artifactMeta';
 import { mailSchema as schema } from './mail.schema';
 import { formatConnectorStatus, formatConnectorUnavailableMessage } from './connectorStatusText';
@@ -50,7 +53,30 @@ import {
 type MailAction = 'get_status' | 'list_accounts' | 'list_mailboxes' | 'list_messages' | 'read_message';
 const pendingAccessProbes = new WeakMap<Connector, Promise<unknown>>();
 
-function formatMessage(item: {
+function mailCopy() {
+  const { mail, separator } = getHostConnectorCopy(getHostUiLocale());
+  return { ...mail.read, separator };
+}
+
+type MailCopy = ReturnType<typeof mailCopy>;
+
+function formatDetail(copy: MailCopy, id: number, subject: string, sender: string, received: string,
+  seen: boolean, count: number, names: string[], body: string, notices = ''): string {
+  const sep = copy.separator;
+  const attachments = count ? `\n${copy.attachments(count)}${names.length ? ` (${names.join(', ')})` : ''}` : '';
+  return [
+    `${copy.message} #${id}`,
+    `${copy.subject}${sep}${subject}`,
+    `${copy.sender}${sep}${sender}`,
+    `${copy.time}${sep}${received}`,
+    `${copy.state}${sep}${seen ? copy.seen : copy.unseen}${attachments}${notices}`,
+    '',
+    `${copy.body}${sep.trimEnd()}`,
+    body,
+  ].join('\n');
+}
+
+function formatMessage(copy: MailCopy, item: {
   id: number;
   account?: string;
   mailbox?: string;
@@ -59,9 +85,9 @@ function formatMessage(item: {
   receivedAtMs: number | null;
   read: boolean;
 }): string {
-  const received = item.receivedAtMs ? formatConnectorTime(item.receivedAtMs) : '收信时间无法解析';
+  const received = item.receivedAtMs ? formatConnectorTime(item.receivedAtMs) : copy.unknownTime;
   const scope = [item.account, item.mailbox].filter(Boolean).join(' / ');
-  return `- #${item.id} ${item.subject}\n  ${scope || 'Mail'} | ${item.sender} | ${received}${item.read ? ' | 已读' : ' | 未读'}`;
+  return `- #${item.id} ${item.subject}\n  ${scope || 'Mail'} | ${item.sender} | ${received} | ${item.read ? copy.seen : copy.unseen}`;
 }
 
 function buildMailMeta(
@@ -71,6 +97,14 @@ function buildMailMeta(
   metadata: Record<string, unknown>,
   modelGuidance?: string,
 ): Record<string, unknown> {
+  const copy = mailCopy();
+  const names: Record<MailAction, string> = {
+    get_status: copy.status,
+    list_accounts: copy.accounts,
+    list_mailboxes: copy.collections,
+    list_messages: copy.items,
+    read_message: `${copy.message} #${metadata.id}`,
+  };
   return {
     action,
     connector: 'mail',
@@ -80,7 +114,7 @@ function buildMailMeta(
       sourceTool: schema.name,
       kind: 'text',
       sessionId: ctx.sessionId,
-      name: `mail-${action}`,
+      name: names[action as MailAction],
       mimeType: 'text/markdown',
       contentLength: output.length,
       preview: output.slice(0, 500),
@@ -98,9 +132,10 @@ function listAccountResult(
   action: string,
   accounts: Array<{ name: string }>,
 ): ToolResult<string> {
+  const copy = mailCopy();
   const output = accounts.length > 0
-    ? `邮件账户 (${accounts.length})：\n- ${accounts.map((account) => account.name).join('\n- ')}`
-    : '没有找到可访问的邮件账户。';
+    ? `${copy.accounts} (${accounts.length})${copy.separator.trimEnd()}\n- ${accounts.map((account) => account.name).join('\n- ')}`
+    : copy.emptyAccounts;
   return {
     ok: true,
     output,
@@ -113,9 +148,10 @@ function mailboxListResult(
   action: string,
   mailboxes: Array<{ account: string; name: string }>,
 ): ToolResult<string> {
+  const copy = mailCopy();
   const output = mailboxes.length > 0
-    ? `邮箱列表 (${mailboxes.length})：\n${mailboxes.map((box) => `- [${box.account}] ${box.name}`).join('\n')}`
-    : '没有找到可访问的邮箱。';
+    ? `${copy.collections} (${mailboxes.length})${copy.separator.trimEnd()}\n${mailboxes.map((box) => `- [${box.account}] ${box.name}`).join('\n')}`
+    : copy.emptyCollections;
   return {
     ok: true,
     output,
@@ -177,6 +213,7 @@ async function syncBeforeList(connector: Connector, args: Record<string, unknown
     if (isMailSyncResult(result.data)) return result.data;
     ctx.logger.warn('mail sync before read returned no result', { connector: 'mail' });
   } catch (error) {
+    if (error instanceof AwaitingAutomationPermission) throw error;
     ctx.logger.warn('mail sync before read failed', { connector: 'mail', detail: appleScriptFailureLogDetail(error) });
   }
   return { ok: false, accounts: [], failures: [{ account, reason: 'script_error' }], reused: false };
@@ -210,6 +247,7 @@ async function executeDirectMailbox(
   address: string,
   canUseTool: CanUseToolFn,
 ): Promise<ToolResult<string>> {
+  const copy = mailCopy();
   const connector = getConnectorRegistry().get('mailbox');
   if (connector?.id !== 'mailbox') {
     return { ok: false, error: formatConnectorUnavailableMessage('mail', 'read'), code: 'NOT_INITIALIZED' };
@@ -260,15 +298,15 @@ async function executeDirectMailbox(
         ? `UIDVALIDITY ${validity}. To list only newer mail next time, pass uid_validity ${validity} and since_uid ${highest}.\n`
         : `UIDVALIDITY ${validity}.\n`;
       const notice = data.uidValidityChanged
-        ? `邮箱序号已更新（UIDVALIDITY ${data.uidValidity}），下面是重新读取的邮件。\n`
+        ? `${copy.refreshed(validity)}\n`
         : '';
       const scanned = data.scanned;
       const total = data.total;
       const sinceUid = typeof args.since_uid === 'number' && !data.uidValidityChanged ? args.since_uid : undefined;
       const scope = query ? queryScanText(query, scanned, total, sinceUid, messages.length) : '';
       const output = messages.length > 0
-        ? `${notice}${guide}${scope ? `${scope}\n` : ''}邮件列表 (${messages.length})：\n${messages.map(formatMessage).join('\n')}`
-        : `${notice}${guide}${scope || '没有找到匹配的邮件。'}`;
+        ? `${notice}${guide}${scope ? `${scope}\n` : ''}${copy.items} (${messages.length})${copy.separator.trimEnd()}\n${messages.map(item => formatMessage(copy, item)).join('\n')}`
+        : `${notice}${guide}${scope || copy.emptyItems}`;
       return {
         ok: true,
         output,
@@ -331,7 +369,7 @@ async function executeDirectMailbox(
         }
       }
     }
-    const received = message.dateMs ? formatConnectorTime(message.dateMs) : '收信时间无法解析';
+    const received = message.dateMs ? formatConnectorTime(message.dateMs) : copy.unknownTime;
     const names = message.attachments.map((item) => item.name);
     const skipped = message.skipped;
     const notSaved = names.length > 0 && !saved
@@ -343,7 +381,8 @@ async function executeDirectMailbox(
     const cut = message.textTruncated
       ? `\n[Only the first ${megabyteText(megabytesAtLeast(MAILBOX_TEXT_MAX_BYTES))} MB of the message text was read.]`
       : '';
-    const output = `邮件 #${message.uid}\n主题：${message.subject}\n发件人：${message.from}\n时间：${received}\n状态：${message.seen ? '已读' : '未读'}${names.length > 0 ? `\n附件：${names.length} 个 (${names.join(', ')})` : ''}${skippedText}${notSaved}\n\n内容：\n${message.text}${cut}`;
+    const output = formatDetail(copy, message.uid, message.subject, message.from, received,
+      message.seen, names.length, names, message.text + cut, skippedText + notSaved);
     return {
       ok: true,
       output,
@@ -398,6 +437,7 @@ async function executeMail(
 
   onProgress?.({ stage: 'starting', detail: schema.name });
 
+  const copy = mailCopy();
   const direct = await readDirectMailbox();
   if (action === 'list_messages' || action === 'read_message' || action === 'list_mailboxes') {
     const route = chooseMailRoute(direct, args.account);
@@ -509,8 +549,8 @@ async function executeMail(
         read: boolean;
       }>;
       const listed = messages.length > 0
-        ? `邮件列表 (${messages.length})：\n${messages.map(formatMessage).join('\n')}`
-        : '没有找到匹配的邮件。';
+        ? `${copy.items} (${messages.length})${copy.separator.trimEnd()}\n${messages.map(item => formatMessage(copy, item)).join('\n')}`
+        : copy.emptyItems;
       const output = mailSync && !mailSync.ok ? `${staleListNotice(args.account, mailSync)}\n${listed}` : listed;
       return {
         ok: true,
@@ -537,11 +577,12 @@ async function executeMail(
       attachments?: string[];
       attachmentCount?: number;
     };
-    const received = message.receivedAtMs ? formatConnectorTime(message.receivedAtMs) : '收信时间无法解析';
+    const received = message.receivedAtMs ? formatConnectorTime(message.receivedAtMs) : copy.unknownTime;
     const attachmentCount = typeof message.attachmentCount === 'number'
       ? message.attachmentCount
       : (message.attachments?.length || 0);
-    const output = `邮件 #${message.id}\n主题：${message.subject}\n发件人：${message.sender}\n时间：${received}\n状态：${message.read ? '已读' : '未读'}${attachmentCount > 0 ? `\n附件：${attachmentCount} 个${message.attachments && message.attachments.length > 0 ? ` (${message.attachments.join(', ')})` : ''}` : ''}\n\n内容：\n${message.content}`;
+    const output = formatDetail(copy, message.id, message.subject, message.sender, received,
+      message.read, attachmentCount, message.attachments ?? [], message.content);
     return {
       ok: true,
       output,

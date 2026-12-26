@@ -19,7 +19,8 @@ import { MAX_STEPS_REASON } from '../maxStepsFallback';
 import { getHarnessKnob } from '../harnessKnobs';
 import { createLogger } from '../../../services/infra/logger';
 import { detectReplyEgressLeaks } from '../../../../shared/replyEgressLeakDetect';
-import { userFacingMessage } from '../narrationSuppression';
+import { prepareDesktopClose } from '../desktopSettlement';
+import { userFacingMessage, visibleAssistantText } from '../narrationSuppression';
 import {
   logger,
   MAX_PERSISTENT_SYSTEM_CONTEXT_ITEMS,
@@ -259,6 +260,11 @@ class MessagePersistenceError extends Error {
 }
 
 export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Message): Promise<void> {
+  if (ctx.runtime.control?.forceFinalResponseReason && message.role === 'assistant' && !message.toolCalls?.length
+    && !message.metadata?.desktopEvidence && !message.metadata?.desktopVerification && !ctx.runtime.control.isCancelled) {
+    // Model text settles in messageProcessor. What reaches here is the host's own close, so all of it stays.
+    prepareDesktopClose(ctx.runtime, message.content).settle(message, '');
+  }
   if (ctx.runtime.foregroundToolFace && ctx.runtime.maxIterations > 1
     && ctx.runtime.control.forceFinalResponseReason === MAX_STEPS_REASON
     && message.role === 'assistant' && !message.toolCalls?.length) {
@@ -286,9 +292,12 @@ export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Mes
   if (message.role === 'assistant' && !message.isMeta && typeof message.content === 'string') {
     // The foreground model can regenerate paths and choices even after a clean handback.
     if (isBackgroundWakeRun(ctx.runtime)) {
-      const { normalizeBackgroundTaskReportText } = await import('../../../services/commandCenter/backgroundTaskReportCleanup');
+      const { normalizeBackgroundTaskReportText, relabelChineseFileLinksInNonChineseReply } = await import('../../../services/commandCenter/backgroundTaskReportCleanup');
       if (message.thinking) message.thinking = normalizeBackgroundTaskReportText(message.thinking, ctx.runtime.workingDirectory);
-      const clean = normalizeBackgroundTaskReportText(message.content, ctx.runtime.workingDirectory);
+      const normalized = normalizeBackgroundTaskReportText(message.content, ctx.runtime.workingDirectory);
+      // One report, one language: a Chinese file-link label under an otherwise non-Chinese report becomes the file name.
+      // Narration next to tool calls keeps the per-part cleanup below; only the final report is relabelled.
+      const clean = message.toolCalls?.length ? normalized : relabelChineseFileLinksInNonChineseReply(normalized);
       if (clean !== undefined && clean !== message.content) {
         message.content = clean;
         message.contentParts = message.toolCalls?.length
@@ -445,6 +454,7 @@ export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Mes
     });
     if (attempted) throw new MessagePersistenceError();
   }
+  ctx.runtime.goalMode?.recordVisibleReply(visibleAssistantText(stored));
 }
 
 /**

@@ -16,6 +16,7 @@ import { formatDateTime } from '../../../utils/formatDateTime';
 import { EnvAssistCard } from './EnvAssistCard';
 import React, { useCallback } from 'react';
 import { AlertTriangle, Copy, KeyRound, MessageSquarePlus, RotateCcw, SwitchCamera } from 'lucide-react';
+import { classifyModelErrorMessage } from '@shared/modelErrorDiagnostics';
 import type { AgentErrorCategory, AgentErrorMetadata } from '@shared/contract';
 import type { AgentErrorRunInfo } from '@shared/contract/trace';
 import { useI18n } from '../../../hooks/useI18n';
@@ -56,6 +57,10 @@ const NO_RETRY_CATEGORIES: ReadonlySet<AgentErrorCategory> = new Set([
   'insufficient_balance',
   'usage_limit',
   'image_payload',
+  // 活已经干完或停下，丢的只是写进会话的那段话。重试会把原话当新任务再发一遍。
+  'team_brief_unsaved',
+  'team_notice_archived',
+  'team_notice_unsaved',
 ]);
 
 /**
@@ -111,10 +116,16 @@ function formatResetTime(resetAt: string, locale: string): string | null {
 
 /** 按 category 查 i18n 文案；context_length 的建议带 token 数模板，usage_limit 带窗口词与恢复时间。 */
 export function resolveAgentErrorCopy(
-  error: Pick<AgentErrorMetadata, 'category' | 'httpStatus' | 'requestedTokens' | 'maxTokens' | 'usageWindowText' | 'resetAt'>,
+  error: Pick<AgentErrorMetadata, 'category' | 'httpStatus' | 'requestedTokens' | 'maxTokens' | 'usageWindowText' | 'resetAt'> & { rawMessage?: string },
   t: Translations,
   locale = 'zh-CN',
 ): { title: string; suggestion: string } {
+  if (error.category === 'generic' && error.rawMessage) {
+    const diagnostic = classifyModelErrorMessage(error.rawMessage, error.httpStatus, locale.startsWith('en') ? 'en' : 'zh');
+    if (diagnostic?.code === 'first_output_timeout') {
+      return { title: diagnostic.message, suggestion: diagnostic.suggestion };
+    }
+  }
   const copy = t.agentError.categories[error.category] ?? t.agentError.categories.generic;
   if (error.category === 'generic' && error.httpStatus && error.httpStatus >= 500) {
     const generic = t.agentError.categories.generic;
@@ -304,7 +315,7 @@ const AgentErrorCard: React.FC<{
         </details>
       )}
 
-      <div className="mt-2.5 flex flex-wrap items-center gap-2 pl-[22px]">
+      <div className="mt-2.5 flex flex-wrap items-center gap-2 pl-[22px] empty:hidden">
         {shouldShowRetry(error.category) && (
           <button /* ds-allow:button: 报错卡操作行是紧凑小按钮组，Button primitive 无此紧凑变体 */
             type="button"

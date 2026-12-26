@@ -1,4 +1,4 @@
-import { irreversibleButtonWordsZh } from '../i18n/cuaButtonWords';
+import { irreversibleButtonWordsZh, loginIdentifierWordsZh } from '../i18n/cuaButtonWords';
 
 // ============================================================================
 // cua-driver 敏感按钮词表（ADR-088 二期 · FU3）
@@ -10,6 +10,15 @@ import { irreversibleButtonWordsZh } from '../i18n/cuaButtonWords';
 /** 词表命中后交回卡的 kind；表序即多词同时命中时的优先序。 */
 export type CuaSensitiveButtonKind = 'payment' | 'verification_code' | 'password';
 
+// Button classification consumes these word lists verbatim.
+const sensitiveButtonCopy = {
+  zh: {
+    payment: ['支付', '付款', '结算', '提交订单'],
+    verification_code: ['验证码'],
+    password: ['密码'],
+  },
+} as const;
+
 /**
  * 词 → kind 的唯一映射表。cjk 词按子串匹配；latin 词按单词边界匹配（大小写不敏感），
  * 所以 repay / payload 不命中。接受的误拦：PayPal 式的 "Pay with …" 等含独立 pay 词的按钮。
@@ -19,13 +28,28 @@ export const CUA_SENSITIVE_BUTTON_WORDS: ReadonlyArray<{
   cjk: readonly string[];
   latin: readonly string[];
 }> = [
-  { kind: 'payment', cjk: ['支付', '付款', '结算', '提交订单'], latin: ['pay', 'checkout'] },
-  { kind: 'verification_code', cjk: ['验证码'], latin: ['verification', '2FA', 'OTP'] },
-  { kind: 'password', cjk: ['密码'], latin: ['password'] },
+  { kind: 'payment', cjk: sensitiveButtonCopy.zh.payment, latin: ['pay', 'checkout'] },
+  { kind: 'verification_code', cjk: sensitiveButtonCopy.zh.verification_code, latin: ['verification', '2FA', 'OTP'] },
+  { kind: 'password', cjk: sensitiveButtonCopy.zh.password, latin: ['password'] },
   { kind: 'irreversible', cjk: irreversibleButtonWordsZh, latin: ['send', 'delete', 'submit'] },
 ];
 
+// type_text_chars is the driver's invoke-time alias, absent from tools/list.
+export const CUA_TEXT_INPUT_TOOLS: ReadonlySet<string> = new Set(['type_text', 'set_value', 'type_text_chars']);
+
+export const CUA_LOGIN_IDENTIFIER_WORDS = {
+  latin: ['email', 'e-mail', 'username', 'user name', 'account', 'login', 'phone'],
+  cjk: loginIdentifierWordsZh,
+} as const;
+
 export const CUA_IRREVERSIBLE_GRACE_MS = 3000;
+
+/** How long a teaching mark stays up before it clears itself. */
+export const SCREEN_ANNOTATION_DURATION_MS = 5000;
+/** How long the host waits for the desktop shell to confirm the mark was drawn. */
+export const SCREEN_ANNOTATION_ACK_MS = 3000;
+/** One short instruction, counted in Unicode scalars. */
+export const SCREEN_ANNOTATION_CAPTION_MAX_CHARS = 80;
 
 const SENSITIVE_STEP_REPORTS = {
   en: {
@@ -57,4 +81,12 @@ export const CUA_HAND_BACK_REPLY_ID_PREFIX = 'session-task-sensitive-step-';
 export const CUA_HAND_BACK_REMAINING_WORK = {
   en: 'The full request is still unfinished.',
   zh: '这项请求尚未全部完成。',
+} as const;
+
+/** Emergency stop while Neo operates the computer. The native listener uses the same double-press window. */
+export const CUA_TAKEOVER_STOP = {
+  DOUBLE_ESCAPE_MS: 500,
+  /** Lets the "pointer released" signal catch up with a mouse move that came right after it. */
+  POINTER_CONFIRM_MS: 120,
+  NOTICE_MS: 8000,
 } as const;

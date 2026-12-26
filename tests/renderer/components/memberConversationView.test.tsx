@@ -178,6 +178,39 @@ describe('成员对话页', () => {
   });
 
   it.each([
+    ['zh', zh, ['调研员 1', '调研员 2', '审阅员 3', '主理人']],
+    ['en', en, ['Researcher 1', 'Researcher 2', 'Reviewer 3', 'Lead']],
+  ] as const)('titles a one-off member with the name clicked on the team panel (%s)', async (_locale, t, names) => {
+    translations = t;
+    const runId = createSwarmTraceStorageId({ sessionId: 'session-1', runId: 'team_' + 'a'.repeat(32), treeId: 'tree' });
+    const roles = ['explore', 'explore', 'reviewer', 'plan'], duties = ['author', 'author', 'review', 'lead'];
+    const agents = roles.map((role, i) => ({ ...record, runId, agentId: `m${i}`, name: role, role, status: 'running' as SwarmRunAgentRecord['status'] }));
+    invokeMock.mockImplementation((channel: unknown) => Promise.resolve(
+      channel === IPC_CHANNELS.SWARM_LIST_TRACE_RUNS ? [{ ...ledgerRun, id: runId, status: 'running' }]
+        : channel === IPC_CHANNELS.SWARM_GET_TRACE_RUN_DETAIL ? { run: { ...ledgerDetail.run, id: runId, status: 'running' }, agents, events: [] }
+          : channel === IPC_CHANNELS.SWARM_GET_TEAM_RECORD ? { posts: [], models: [], through: 0, nextAfter: 0, hasMore: false, incomplete: false,
+            members: roles.map((role, i) => ({ memberId: `m${i}`, role, divisionDuty: duties[i], status: 'running', received: 0, applied: 0, revision: 0 })) }
+            : null,
+    ));
+
+    for (const [i, name] of names.entries()) {
+      useMemberViewStore.setState({ viewingMemberId: `m${i}` });
+      await act(async () => { render(<MemberConversationView sessionId="session-1" />); });
+      expect(screen.getByRole('heading', { level: 2 }).closest('header')?.querySelector('div.min-w-0')?.textContent).toBe(name);
+      expect(screen.getByTestId('member-conversation-view').textContent).toContain(`${t.expert.teamRecord.duty} · ${name}`);
+      expect(screen.getByTestId('member-input').getAttribute('aria-label')).toContain(name);
+      cleanup();
+    }
+
+    // The host never resumes a reviewed member, so a finished one is not offered a box that always fails.
+    for (const agent of agents) agent.status = 'completed';
+    useMemberViewStore.setState({ viewingMemberId: 'm3' });
+    await act(async () => { render(<MemberConversationView sessionId="session-1" />); });
+    expect(screen.queryByTestId('member-input')).toBeNull();
+    expect(screen.getByTestId('member-conversation-view').textContent).toContain(t.expert.memberBar.finishedHint.replace('{name}', names[3]));
+  });
+
+  it.each([
     ['zh', '市场组调研员', zh, '市场组调研员', '调研员'],
     ['en', 'Market Research Lead', en, 'Market Research Lead', 'Researcher'],
     ['zh', 'explore', zh, '调研员', undefined],
@@ -846,7 +879,32 @@ describe('成员对话页', () => {
     await waitFor(() => expect(screen.getByTestId('member-input-receipt').getAttribute('data-state')).toBe('delivered'));
   });
 
-  it('已收工的成员：没有输入框，只留「回主会话再派」，也没有停止按钮', async () => {
+  it('已完成（done）的可续跑团队成员：展示原地唤醒输入条、不显示停止按钮，可继续发补充要求', async () => {
+    invokeDomainMock.mockResolvedValue({ outcome: 'delivered', effect: 'resumed', persisted: true });
+    useSessionStore.setState({ currentSessionId: 'session-1', messages: [] });
+    useMemberViewStore.setState({ viewingMemberId: 'researcher' });
+
+    await act(async () => {
+      render(<MemberConversationView sessionId="session-1" />);
+    });
+    const input = await screen.findByTestId('member-input') as HTMLTextAreaElement;
+    expect(input.placeholder).toBe(zh.expert.memberBar.resumePlaceholder.replace('{name}', '行业研究员'));
+    expect(screen.queryByTestId('member-input-finished')).toBeNull();
+    expect(screen.queryByTestId('member-view-stop')).toBeNull();
+
+    fireEvent.change(input, { target: { value: '顺便补一份趋势对比' } });
+    fireEvent.keyDown(input, { key: 'Enter' });
+
+    await waitFor(() => expect(screen.getByTestId('member-input-receipt').getAttribute('data-state')).toBe('resumed'));
+    expect(screen.getByTestId('member-input-receipt').textContent).toContain(zh.expert.memberBar.receiptResumed);
+    expect(invokeDomainMock).toHaveBeenCalledWith(IPC_DOMAINS.AGENT, 'sendMemberInput', expect.objectContaining({
+      sessionId: 'session-1', runId: 'run-1', memberId: 'researcher', kind: 'expert', message: '顺便补一份趋势对比', mode: 'supplement',
+    }));
+  });
+
+  it('已取消/不可续跑的成员：没有输入框，只留「回主会话再派」，也没有停止按钮', async () => {
+    mockResearcherRecord({ status: 'cancelled' });
+    swarmState.agents = [agentOf({ status: 'cancelled' })];
     useMemberViewStore.setState({ viewingMemberId: 'researcher' });
 
     render(<MemberConversationView sessionId="session-1" />);

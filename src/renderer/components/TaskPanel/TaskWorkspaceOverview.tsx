@@ -16,6 +16,7 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { useBackgroundTaskStore } from '../../stores/backgroundTaskStore';
 import { useTaskStore } from '../../stores/taskStore';
 import { useRunWorkbenchModel } from '../../hooks/useRunWorkbenchModel';
+import { useTeamRecord } from '../../hooks/useTeamRecord';
 import {
   useStatusRailModel,
   type StatusRailContextModel,
@@ -466,11 +467,16 @@ export const TaskWorkspaceOverview: React.FC = () => {
   // 又会让「账本里躺着一名成员」的普通会话凭空长出 Todo 模块（2026-08-06 拍板 C；
   // e2e workbench-overview-preview-first 两次抓到这个形态）。
   const memberPills = useSessionMembers(currentSessionId);
+  // Only the public record knows that a one-off member leads. Everyone else keeps the name on the row.
+  const trace = memberPills[0]?.record;
+  const roster = useTeamRecord(currentSessionId, trace?.runId, trace)?.progress.members;
   const memberRows = useMemo(() => {
     if (memberPills.length < 2) return [];
     const keys = new Set(memberPills.map((pill) => pill.key));
-    return runWorkbench.subagents.filter((agent) => keys.has(agent.id));
-  }, [memberPills, runWorkbench.subagents]);
+    const leads = new Set(roster?.filter((member) => member.divisionDuty === 'lead').map((member) => member.memberId));
+    return runWorkbench.subagents.filter((agent) => keys.has(agent.id))
+      .map((agent) => leads.has(agent.id) ? { ...agent, role: t.expert.teamRecord.lead } : agent);
+  }, [memberPills, runWorkbench.subagents, roster, t]);
   const showTodoModule = showReadFailure || runWorkbench.tasks.length > 0 || memberRows.length > 0;
 
   // Session 口径：产物跨全部 run 聚合；workspacePreviewItems 与当前会话 messages 同源，
@@ -491,7 +497,7 @@ export const TaskWorkspaceOverview: React.FC = () => {
 
   const openPreview = (item: (typeof workspacePreviewItems)[number]) => {
     if (item.file?.path) {
-      openFilePreview(item.file.path);
+      openFilePreview(item.file.path, { artifactSessionId: currentSessionId ?? undefined });
       return;
     }
     const content = item.content?.html

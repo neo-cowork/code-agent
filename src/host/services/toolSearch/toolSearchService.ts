@@ -13,6 +13,7 @@ import type { SkillSource } from '../../../shared/contract/agentSkill';
 import type { JevChoiceAnswer, JevNoulAnswer } from '../../../shared/constants/jevQuestions';
 import { JEV_SKILL_RERANK_THRESHOLDS, JEV_TIMEOUT_MS } from '../../../shared/constants/jevQuestions';
 import { withTimeout } from '../infra/timeoutController';
+import { SCRIPT_RUNTIME } from '../../../shared/constants/scriptRuntime';
 import { DEFERRED_TOOL_LOADING } from '../../../shared/constants/tools';
 import { DEFERRED_TOOLS_META, buildDeferredToolIndex, isCoreToolName, resolveToolAlias } from './deferredTools';
 import { isDecideToolAvailable } from '../../tools/modules/network/decideAvailability';
@@ -49,6 +50,8 @@ function normalizeToolName(name: string): string {
  */
 export class ToolSearchService {
   private loadedDeferredTools: Set<string> = new Set();
+  private readonly companionExpansionSuppressed = new Set<string>();
+  private readonly pendingBudgetTokens = new Map<string, number>();
   private readonly insertOwner = new Map<string, { token: number; sessionId: string }>();
   private nextInsertToken = 1;
   private readonly roundBySession = new Map<string, number>();
@@ -105,7 +108,6 @@ export class ToolSearchService {
       Math.max(1, requestedMaxResults),
       DEFERRED_TOOL_LOADING.SEARCH_MAX_RESULTS_HARD_CAP,
     );
-    const { includeMCP = true } = options;
     const deniedToolNames = new Set(
       (options.deniedToolNames ?? []).map((name) => normalizeToolName(name).toLowerCase()),
     );
@@ -124,16 +126,7 @@ export class ToolSearchService {
     }
 
     // 获取所有可搜索的工具元数据
-    const allTools = this.getAllSearchableTools(includeMCP)
-      .filter((meta) => !deniedToolNames.has(normalizeToolName(meta.name).toLowerCase()))
-      .filter((meta) => !(
-        meta.source === 'dynamic'
-        && meta.name.startsWith('skill:')
-        && isSkillHiddenForRun(
-          { name: meta.name.slice('skill:'.length), source: meta.skillSource ?? 'builtin' },
-          { sessionId: options.sessionId, toolScope: options.toolScope },
-        )
-      ));
+    const allTools = this.getSearchIndex(options);
 
     // 计算匹配分数
     const scored: Array<{ meta: DeferredToolMeta; score: number }> = [];
@@ -300,6 +293,7 @@ export class ToolSearchService {
    * 注册 MCP 工具元数据
    */
   registerMCPTool(meta: DeferredToolMeta): void {
+    if (normalizeToolName(meta.name).toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT) return;
     this.mcpToolsMeta.set(meta.name, meta);
     logger.debug(`Registered MCP tool: ${meta.name} from ${meta.mcpServer}`);
   }
@@ -341,6 +335,7 @@ export class ToolSearchService {
    * prefixWithPluginId=false 保留原工具名，静态索引就是它们的真源）。
    */
   registerPluginTool(meta: DeferredToolMeta): void {
+    if (normalizeToolName(meta.name).toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT) return;
     if (isCoreToolName(meta.name) || this.deferredToolIndex.has(meta.name)) {
       logger.debug(`Plugin tool ${meta.name} already has a static entry; skipping dynamic registration`);
       return;
@@ -416,6 +411,39 @@ export class ToolSearchService {
    */
   getLoadedDeferredTools(): string[] {
     return Array.from(this.loadedDeferredTools);
+  }
+
+  /**
+   * Mark explicitly selected tools whose automatic companion expansion would
+   * push the single-injection token total past its ceiling, so wire assembly
+   * emits only the selected tool and stays aligned with budget measurement.
+   */
+  suppressCompanionExpansion(names: Iterable<string>): void {
+    for (const name of names) {
+      this.companionExpansionSuppressed.add(name);
+    }
+  }
+
+  getCompanionExpansionSuppressed(): ReadonlySet<string> {
+    return this.companionExpansionSuppressed;
+  }
+
+  /**
+   * Tools that have passed injection-budget checks (or pre-existed outside a
+   * pending ceiling check). Concurrent unapproved inserts are excluded so
+   * bidirectional companions can never mask each other's token cost.
+   */
+  getCommittedDeferredTools(): string[] {
+    return Array.from(this.loadedDeferredTools).filter((name) => !this.pendingBudgetTokens.has(name));
+  }
+
+  /** Mark newly inserted tool loads as approved after budget validation passes. */
+  markBudgetApproved(claims: readonly InsertedLoadClaim[]): void {
+    for (const claim of claims) {
+      if (this.pendingBudgetTokens.get(claim.name) === claim.token) {
+        this.pendingBudgetTokens.delete(claim.name);
+      }
+    }
   }
 
   /** Advance one session's turn clock. Other sessions keep their own clocks. */
@@ -505,6 +533,8 @@ export class ToolSearchService {
    */
   resetLoadedTools(): void {
     this.loadedDeferredTools.clear();
+    this.companionExpansionSuppressed.clear();
+    this.pendingBudgetTokens.clear();
     this.insertOwner.clear();
     this.roundBySession.clear();
     this.lastUsedBySession.clear();
@@ -519,6 +549,12 @@ export class ToolSearchService {
     if (!sessionId || sessionId === DEFAULT_EVICTION_SESSION) return;
     this.roundBySession.delete(sessionId);
     this.lastUsedBySession.delete(sessionId);
+    for (const name of [...this.companionExpansionSuppressed]) {
+      const stillReferenced = [...this.lastUsedBySession.values()].some((used) => used.has(name));
+      if (!stillReferenced || this.insertOwner.get(name)?.sessionId === sessionId) {
+        this.companionExpansionSuppressed.delete(name);
+      }
+    }
   }
 
   /**
@@ -549,6 +585,17 @@ export class ToolSearchService {
   /**
    * 获取所有可搜索的工具元数据
    */
+  getSearchIndex(options: ToolSearchOptions): DeferredToolMeta[] {
+    const denied = new Set((options.deniedToolNames ?? []).map(name => normalizeToolName(name).toLowerCase()));
+    return this.getAllSearchableTools(options.includeMCP)
+      .filter(meta => !denied.has(normalizeToolName(meta.name).toLowerCase()))
+      .filter(meta => !(meta.source === 'dynamic' && meta.name.startsWith('skill:')
+        && isSkillHiddenForRun(
+          { name: meta.name.slice('skill:'.length), source: meta.skillSource ?? 'builtin' },
+          { sessionId: options.sessionId, toolScope: options.toolScope },
+        )));
+  }
+
   private getAllSearchableTools(
     includeMCP = true
   ): DeferredToolMeta[] {
@@ -744,6 +791,8 @@ export class ToolSearchService {
 
   private unloadDeferredTool(name: string): void {
     this.loadedDeferredTools.delete(name);
+    this.companionExpansionSuppressed.delete(name);
+    this.pendingBudgetTokens.delete(name);
     this.insertOwner.delete(name);
     for (const used of this.lastUsedBySession.values()) used.delete(name);
   }
@@ -756,6 +805,7 @@ export class ToolSearchService {
       const token = this.nextInsertToken;
       this.nextInsertToken += 1;
       this.insertOwner.set(name, { token, sessionId });
+      this.pendingBudgetTokens.set(name, token);
       return { name, token, inserted: true };
     }
     const owner = this.insertOwner.get(name);

@@ -4,11 +4,25 @@ import {
   sanitizeBrowserComputerToolResult,
   sanitizeLargeTextToolArguments,
 } from '../../../shared/utils/browserComputerRedaction';
-import { redactToolResultSecrets } from '../../security/secretRedaction';
+import { SCRIPT_RUNTIME } from '../../../shared/constants/scriptRuntime';
+import { redactSecrets, redactToolResultSecrets } from '../../security/secretRedaction';
+import { recordSecretTaintsFromText } from '../../security/secretTaintExtractor';
 import { ensureFailedToolResultError } from '../../tools/toolResultError';
 import { getPluginOriginForTool } from '../../plugins/pluginToolOrigin';
 
 export function sanitizeToolArgumentsForObservation(toolCall: Pick<ToolCall, 'name' | 'arguments'>): Record<string, unknown> {
+  if (toolCall.name.trim().toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT) {
+    const args = toolCall.arguments ?? {};
+    const code = typeof args.code === 'string' ? args.code : '';
+    const purpose = typeof args.purpose === 'string' ? redactSecrets(args.purpose) : undefined;
+    const timeoutMs = typeof args.timeoutMs === 'number' ? args.timeoutMs : undefined;
+    // Never copy raw script source into telemetry or observation logs.
+    return {
+      ...(purpose !== undefined ? { purpose } : {}),
+      codeBytes: Buffer.byteLength(code, 'utf8'),
+      ...(timeoutMs !== undefined ? { timeoutMs } : {}),
+    };
+  }
   const browserSafeArgs = sanitizeBrowserComputerToolArguments(toolCall.name, toolCall.arguments) || toolCall.arguments;
   return sanitizeLargeTextToolArguments(toolCall.name, browserSafeArgs) || browserSafeArgs || {};
 }
@@ -16,7 +30,12 @@ export function sanitizeToolArgumentsForObservation(toolCall: Pick<ToolCall, 'na
 export function sanitizeToolResultForObservation(
   toolCall: Pick<ToolCall, 'name' | 'arguments'>,
   result: ToolResult,
+  sessionId?: string,
 ): ToolResult {
+  if (sessionId) {
+    if (typeof result.output === 'string') recordSecretTaintsFromText(result.output, sessionId);
+    if (typeof result.error === 'string') recordSecretTaintsFromText(result.error, sessionId);
+  }
   // 事件流（tool_call_end → SSE / session_events / CLI 展示）与会话落库同级：
   // 密钥形态子串必须在这里就脱敏，不能指望下游各自处理。
   const sanitized = sanitizeBrowserComputerToolResult(
@@ -25,7 +44,12 @@ export function sanitizeToolResultForObservation(
     redactToolResultSecrets(ensureFailedToolResultError(toolCall.name, result)),
   );
   const pluginOrigin = getPluginOriginForTool(toolCall.name);
-  const metadata = sanitized.metadata;
+  let metadata = sanitized.metadata;
+  const archiveRef = metadata?.archiveRef as { strict?: boolean; filePath?: string } | undefined;
+  if (archiveRef && archiveRef.strict && Object.prototype.hasOwnProperty.call(archiveRef, 'filePath')) {
+    const { filePath: _omitted, ...safeArchiveRef } = archiveRef;
+    metadata = { ...metadata, archiveRef: safeArchiveRef };
+  }
   if (pluginOrigin) {
     return {
       ...sanitized,
@@ -39,7 +63,7 @@ export function sanitizeToolResultForObservation(
       metadata: Object.keys(rest).length > 0 ? rest : undefined,
     };
   }
-  return sanitized;
+  return metadata !== sanitized.metadata ? { ...sanitized, metadata } : sanitized;
 }
 
 export function summarizeArtifactRepairFileEvidenceForObservation(

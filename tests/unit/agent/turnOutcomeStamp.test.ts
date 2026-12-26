@@ -349,7 +349,7 @@ describe('turn outcome stamp', () => {
     expect(latestOutcome(recorder).evidenceProblems).toEqual(problem ? [problem] : []);
     expect(latestOutcome(recorder).verdict).toBe(problem ? 'self_claimed' : 'verified');
     const goal = runGoalEvidenceGate({ ...ctx, artifact: ArtifactState.forTest(), goalEvidenceState: { bounces: 0 },
-      goalMode: { getVerifyCommand: () => undefined },
+      goalMode: { getVerifyCommand: () => undefined, getReviewCondition: () => undefined, getReplyEvidence: () => undefined },
     } as unknown as RuntimeContext, { id: 'completion', name: 'attempt_completion', arguments: { evidence: { deliverables: [artifact] } } });
     // 2026-09-11 爸拍板改记录式：goal 门不再因为文档断言问题打回（原本会把模型反复打回
     // 到预算耗尽），产物的存在性证据照常收下。留痕仍在——上面 evidenceProblems 与
@@ -664,6 +664,37 @@ describe('turn outcome stamp', () => {
       workingDirectory: traceRoot,
       artifact: {
         renderReview: { status: 'skipped_no_libreoffice', issues: [], filesReviewed: [] },
+      },
+    }, 'completed', summary());
+    const outcome = latestOutcome(recorder);
+    expect(outcome.visualVerification).toBe('未做视觉验证');
+    expect(outcome.verdict).toBe('self_claimed');
+    expect(outcome.evidenceProblems).toEqual(['VISUAL_REVIEW_SKIPPED: 未做视觉验证']);
+  });
+
+  it('越界跳过的渲染审查（skipped_boundary）盖「未做视觉验证」且不给 verified', async () => {
+    mkdirSync(traceRoot, { recursive: true });
+    const artifact = path.join(traceRoot, 'poster.png');
+    writeFileSync(artifact, 'png');
+    const recorder = new TurnTraceRecorder('visual-skip-boundary', traceRoot);
+    const messages = [
+      message(),
+      message({ id: 'wrote', role: 'assistant', content: '',
+        toolCalls: [{ id: 'write-report', name: 'Write', arguments: { file_path: artifact } }],
+        toolResults: [{ toolCallId: 'write-report', success: true, metadata: { outputPath: artifact } }] }),
+      message({ id: 'final', role: 'assistant', content: '已生成 `poster.png`，请查收。', timestamp: 1_700_000_000_100 }),
+    ];
+    await recordTurnOutcomeStamp({
+      ...context(recorder, messages),
+      workingDirectory: traceRoot,
+      artifact: {
+        renderReview: {
+          status: 'skipped_boundary',
+          issues: [],
+          filesReviewed: [],
+          skippedFiles: ['/other/secret.png'],
+          fileResults: [{ file: '/other/secret.png', status: 'skipped', reason: 'skipped_boundary' }],
+        },
       },
     }, 'completed', summary());
     const outcome = latestOutcome(recorder);

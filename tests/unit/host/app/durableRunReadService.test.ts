@@ -44,6 +44,18 @@ describe('DurableRunReadService migrated consumers', () => {
     expect(projectDurableRunToSessionPayload(await replay()).status).toBe('completed');
   });
 
+  it('lets a failed parent end a paused team, and leaves a live or unowned wait alone', async () => {
+    const parent = { ...envelope, runId: 'parent', status: 'failed' as 'failed' | 'waiting' };
+    const child = { ...envelope, parentRunId: 'parent', status: 'waiting' as const, terminal: undefined,
+      engine: { kind: 'agent_team' as const, treeId: 'tree' } };
+    const reader = { getLatestBySession: vi.fn(async (): Promise<typeof child | typeof envelope> => child), get: vi.fn(async () => parent) };
+    const service = new DurableRunReadService(resolveDurableRunRollout({ CODE_AGENT_DURABLE_RUN_MODE: 'durable_preferred' }), reader);
+    const payload = async () => projectDurableRunToSessionPayload(await service.readSessionReplay('session', () => ({})));
+    expect(await payload()).toEqual({ status: 'error' });
+    parent.status = 'waiting';
+    expect(await payload()).toEqual({ status: 'running', durableWaitingInput: true });
+  });
+
   it('falls back only for a missing row and propagates repository errors', async () => {
     const policy = resolveDurableRunRollout({ CODE_AGENT_DURABLE_RUN_MODE: 'durable_preferred' });
     const missing = new DurableRunReadService(policy, { getLatestBySession: vi.fn(async () => null) });
@@ -147,7 +159,7 @@ describe('DurableRunReadService migrated consumers', () => {
     expect(projectDurableRunToSessionPayload({ ...view, interruptCause: 'user_stop' }).durableResume?.envBlocked).toBeUndefined();
   });
 
-  it('hides Continue for a parked run this process cannot take over (e.g. user_stop left unclaimed after restart)', async () => {
+  it('keeps user_stop interrupted during cold boot, then exposes Continue only after ownership', async () => {
     const parked = { ...envelope, runId: 'parked', status: 'waiting' as const, terminal: undefined, interruptCause: 'user_stop' as const };
     const reader = { getLatestBySession: vi.fn(async () => parked) };
     const policy = resolveDurableRunRollout({ CODE_AGENT_DURABLE_RUN_MODE: 'durable_preferred' });
@@ -162,7 +174,13 @@ describe('DurableRunReadService migrated consumers', () => {
       durableResume: { mode: 'continue', canContinue: true },
     });
     expect(projectDurableRunToSessionPayload(orphanedView).durableResume).toBeUndefined();
-    expect(projectDurableRunToSessionPayload(orphanedView).status).toBe('running');
+    expect(projectDurableRunToSessionPayload(orphanedView).status).toBe('interrupted');
+    expect(projectDurableRunToSessionPayload({ ...orphanedView, interruptCause: 'crash_or_quit' })).toMatchObject({
+      status: 'running', durableWaitingInput: true,
+    });
+    expect(projectDurableRunToSessionPayload({ ...orphanedView, hasActionablePendingInput: true })).toMatchObject({
+      status: 'running', durableWaitingInput: true,
+    });
   });
 
   it('projects an unclaimed env_blocked calendar park as interrupted without Continue', async () => {

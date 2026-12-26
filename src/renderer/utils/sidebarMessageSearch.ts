@@ -1,9 +1,30 @@
 import { parseCronSessionTitle } from '@shared/cronSessionTitle';
 import { ASK_USER_QUESTION_UNANSWERED_PREFIX } from '@shared/contract/askUserQuestion';
 import { hideReceiptUrgency } from '@shared/cronReceiptPresentation';
+import { extractUserRequest, stripSystemReminderBlocks } from '@shared/utils/turnScaffold';
 import type { CrossSessionSearchResultItem } from '@shared/ipc/types';
 import { languages, defaultLanguage, type Language } from '../i18n';
 import { SIDEBAR_MESSAGE_SEARCH_COPY } from '../i18n/sidebarUtilsCopy';
+import { isInternalBackgroundDispatchPrompt } from './userBubbleSanitizer';
+
+const INTERNAL_TOOL_PROMPT_PATTERNS = [
+  /<system-reminder>/i,
+  /<\/system-reminder>/i,
+  /<user_request>/i,
+  /<tool_result>/i,
+  /\[system\s+reminder\]/i,
+  /\b(?:You are an? (?:AI|helpful|autonomous)|CRITICAL:|IMPORTANT:\s*You MUST|DO NOT reveal|protocol tool|tool_call_id|__INTERACTIVE_TEST__)\b/i,
+  /\b(?:Use the [`'"]?(?:Read|Write|Edit|Bash|Glob|Grep|delegate_task|spawn_agent|task_create|task_update)[`'"]? tool|Call [`'"]?(?:Read|Write|Edit|Bash|delegate_task)[`'"]?)\b/i,
+];
+
+/** 判断跨会话搜索命中的片段是否为内部工具指令/系统脚手架，避免露出给用户（NEO-042）。 */
+export function isInternalSearchResultItem(item: CrossSessionSearchResultItem): boolean {
+  const raw = item.snippet.replace(/\*\*/g, '').trim();
+  if (!raw) return true;
+  if (item.role === 'user' && isInternalBackgroundDispatchPrompt(raw)) return true;
+  if (INTERNAL_TOOL_PROMPT_PATTERNS.some((pattern) => pattern.test(raw))) return true;
+  return false;
+}
 
 export type SidebarSearchScope = 'current-project' | 'all';
 
@@ -36,7 +57,10 @@ export interface SidebarMessageSearchHitGroup {
 
 /** Keep match offsets and navigation bound to the original message. */
 export function displaySearchSnippet(item: CrossSessionSearchResultItem, language: Language): string {
-  const text = item.snippet.replace(/\*\*/g, '');
+  const rawText = item.snippet.replace(/\*\*/g, '');
+  const text = item.role === 'user'
+    ? extractUserRequest(stripSystemReminderBlocks(rawText))
+    : stripSystemReminderBlocks(rawText);
   const copy = languages[language];
   if (item.role === 'tool' && text.trimStart().startsWith(ASK_USER_QUESTION_UNANSWERED_PREFIX)) {
     return copy.deliveryExperience.questionUnavailable;
@@ -193,6 +217,9 @@ export function buildSidebarMessageSearchHitGroups(
 
   for (const result of results) {
     if (allowedSessionIds && !allowedSessionIds.has(result.sessionId)) {
+      continue;
+    }
+    if (isInternalSearchResultItem(result)) {
       continue;
     }
 

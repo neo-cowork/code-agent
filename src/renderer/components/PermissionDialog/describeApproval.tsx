@@ -1,3 +1,4 @@
+import { runCopy } from '../../i18n/demoRun';
 // ============================================================================
 // describeApproval - 审批卡标题 / 图标 / 问句 / 后果行的唯一解析点
 //
@@ -8,8 +9,9 @@
 // ============================================================================
 
 import React from 'react';
+import { HostReasonCode } from '@shared/contract';
 import { commandEffects } from '@shared/security/commandEffects';
-import { AlarmClock, Bot, CalendarDays, FilePenLine, FileSpreadsheet, Globe, HardDrive, Image, Settings2, Shield, Terminal } from 'lucide-react';
+import { AlarmClock, Bot, CalendarDays, ClipboardList, FilePenLine, FileSpreadsheet, Globe, HardDrive, Image, Settings2, Shield, Terminal } from 'lucide-react';
 import { getProposeProjectMemoryPreviewMessages } from '@shared/i18n/proposeProjectMemoryPreview';
 import { redactCredentialText } from '@shared/security/secretPatterns';
 import type { Translations } from '../../hooks/useI18n';
@@ -22,10 +24,13 @@ import { formatDateTime } from '../../utils/formatDateTime';
 import { resolveReadObjectLabel } from '../../utils/toolHumanLabel';
 import { browserSessionGrantEn, browserSessionGrantZh } from '../../i18n/browserSessionGrant';
 import { describeExcelWorkbookApproval, isExcelWorkbookApproval } from './excelApprovalPresentation';
+import { describeSessionTaskApproval } from './sessionTaskApprovalPresentation';
 import { describeSelfWakeApproval } from './selfWakeApprovalPresentation';
 import { describeImageReadApproval, hasImageReadSubject, imageReadBatchEntries } from './imageReadApprovalPresentation';
 import { describeLocalConnectorApproval } from './localConnectorApprovalPresentation';
+import { describeSessionTaskApproval as describeFallbackSessionTaskApproval, isSessionTaskApproval } from './taskApprovalPresentation';
 import { SELF_WAKE_TOOL_NAMES } from '../../utils/selfWakeCopy';
+import { useSessionStore } from '../../stores/sessionStore';
 
 type ApprovalKind =
   | 'shell'
@@ -37,6 +42,7 @@ type ApprovalKind =
   | 'folder_access'
   | 'web_open'
   | 'web_action'
+  | 'demo_send'
   | 'web_upload'
   | 'web_clipboard'
   | 'memory_draft'
@@ -47,13 +53,18 @@ type ApprovalKind =
   | 'self_wake'
   | 'image_read'
   | 'local_connector'
+  | 'session_task'
   | 'read_generic'
   | 'generic';
 
-type BrowserFormSubmit = { site: string; method: string; crossOrigin: boolean } | { site: null };
+type BrowserFormSubmit =
+  | { kind: 'form'; site: string; method: string; crossOrigin: boolean; byKey?: boolean }
+  | { kind: 'form'; site: null; byKey?: boolean }
+  | { kind: 'button'; site: string | null };
 
 interface ApprovalDescription {
   kind: ApprovalKind;
+  taskRows?: Array<{ label: string; value: string }>;
   title: string;
   question: string;
   consequence: string | undefined;
@@ -83,6 +94,9 @@ const WEB_OPEN_ACTIONS = new Set(['open', 'navigate', 'new_tab', 'newTab']);
 // 不是「在网页上点击或输入」，继续留在专属卡，避免把关窗/切标签误导成点击/输入。
 const PAGE_INTERACTION_ACTIONS = new Set([
   'click', 'click_text', 'type', 'press_key', 'scroll', 'hover', 'drag', 'fill_form', 'execute_goal',
+]);
+const WINDOW_TAB_CONTROL_ACTIONS = new Set([
+  'close_window', 'nav_back', 'nav_forward', 'refresh', 'switchTab', 'switch_tab', 'newTab', 'new_tab', 'close_tab', 'closeTab',
 ]);
 
 function shellWarning(request: PermissionRequest, t: Translations, consequence?: string) {
@@ -149,7 +163,7 @@ function readObjectLabel(request: PermissionRequest, t: Translations): string | 
   return resolveReadObjectLabel({ toolName: request.tool, labels: t.receiptPresentation.humanToolLabels });
 }
 
-function classify(request: PermissionRequest, t: Translations): ApprovalKind {
+function classify(request: PermissionRequest, t: Translations): Exclude<ApprovalKind, 'session_task'> {
   const tool = request.tool.trim();
   if (tool === 'ProposeProjectMemory') return 'memory_draft';
   const lower = tool.toLowerCase();
@@ -163,6 +177,7 @@ function classify(request: PermissionRequest, t: Translations): ApprovalKind {
   if (/^browser(?:$|[_.])/u.test(lower)) {
     const action = String(request.details.action ?? '');
     if (action === 'write_clipboard') return 'web_clipboard';
+    if (request.details.demoSend) return 'demo_send';
     if (lower === 'browser_action.upload_file' && uploadFileName(request)) return 'web_upload';
     return request.details.url && (!action || WEB_OPEN_ACTIONS.has(action)) ? 'web_open' : 'web_action';
   }
@@ -269,6 +284,7 @@ function iconFor(kind: ApprovalKind, request: PermissionRequest): React.ReactEle
       return getPermissionConfig('directory_access').icon as React.ReactElement;
     case 'web_open':
     case 'web_action':
+    case 'demo_send':
     case 'web_upload':
     case 'web_clipboard':
       return React.createElement(Globe, { size: 20 });
@@ -288,6 +304,8 @@ function iconFor(kind: ApprovalKind, request: PermissionRequest): React.ReactEle
       return React.createElement(Image, { size: 20 });
     case 'local_connector':
       return React.createElement(HardDrive, { size: 20 });
+    case 'session_task':
+      return React.createElement(ClipboardList, { size: 20 });
     case 'read_generic':
     case 'generic':
       return React.createElement(Shield, { size: 20 });
@@ -304,37 +322,62 @@ export function describeApproval(
 ): ApprovalDescription {
   const described = describeKind(request, t, language, pathContext);
   const grant = request.details.browserSessionGrant;
+  const grantCopy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
+  const actionKey = String(request.details.action ?? '');
+  const knownGrantAction = Boolean(grantCopy.actions[actionKey]);
   // 站点已解析的授权卡（按站点问句）保持专属文案；站点未解析的网页导航只说「访问这个网址」，
   // 不再借专属卡的「无法确认当前网站」。
-  // 站点永远解析不出的页面动作（点击/输入等）同理：专属卡只会说「无法确认当前网站」，要改走通用网页操作卡，
-  // 把要输入的文字和目标元素摆给用户。
+  // 站点永远解析不出的页面动作（点击/输入等）或不在 browserSessionGrant 动作表里的动作
+  // （如 navigate/screenshot/set_viewport/get_content/launch，NEO-084）同样离开专属卡，
+  // 改走通用网页操作卡展示具体动作、URL 与预览，不出空白的「允许进行以下操作？/ 无法确认当前网站」。
   const unresolvablePageAction = described.kind === 'web_action' && !grant?.target
-    && PAGE_INTERACTION_ACTIONS.has(String(request.details.action ?? ''));
+    && (PAGE_INTERACTION_ACTIONS.has(actionKey)
+      || (!knownGrantAction && !WINDOW_TAB_CONTROL_ACTIONS.has(actionKey)));
   const dedicatedBrowserCard = Boolean(grant) && !(described.kind === 'web_open' && !grant?.target) && !unresolvablePageAction;
   return dedicatedBrowserCard
     ? { ...described, question: permissionSummary(request, t, language), dedicatedBrowserCard }
     : { ...described, dedicatedBrowserCard };
 }
 
+function validBrowserSiteHost(site: unknown): string | null {
+  if (typeof site !== 'string' || !site || site === 'unknown') return null;
+  if (!/^(?:[a-z0-9._-]+|\[[a-f0-9:.]+\])(?::[0-9]+)?$/iu.test(site) || !URL.canParse(`https://${site}`)) {
+    return null;
+  }
+  return site;
+}
+
 // Consequence traces record the effective submitter action, which can differ from the tab origin.
 function describeBrowserFormSubmit(request: PermissionRequest): BrowserFormSubmit | undefined {
   const { action, browserSessionGrant } = request.details;
-  if ((action !== 'click' && action !== 'click_text') || browserSessionGrant?.target) return undefined;
-  const reasons = (request.decisionTrace?.steps ?? [])
-    .filter((step) => step.rule === 'browser_computer_consequence' && step.result === 'ask')
+  if ((action !== 'click' && action !== 'click_text' && action !== 'press_key') || browserSessionGrant?.target) return undefined;
+  const consequenceSteps = (request.decisionTrace?.steps ?? [])
+    .filter((step) => step.rule === 'browser_computer_consequence' && step.result === 'ask');
+  for (const { reason } of consequenceSteps) {
+    if (typeof reason !== 'object' || reason === null) continue;
+    const site = validBrowserSiteHost(reason.metadata?.site);
+    if (reason.code === HostReasonCode.PermissionBrowserSubmitClickConfirmationRequired) {
+      return { kind: 'button', site };
+    }
+    if (reason.code === HostReasonCode.PermissionBrowserKeySubmitConfirmationRequired) {
+      return site
+        ? { kind: 'form', site, method: String(reason.metadata?.method ?? 'GET'), crossOrigin: reason.metadata?.crossOrigin === true, byKey: true }
+        : { kind: 'form', site: null, byKey: true };
+    }
+  }
+  const reasons = consequenceSteps
     .map(({ reason }) => typeof reason === 'string' ? reason : reason?.modelText);
   for (const reason of [...reasons, request.reason]) {
     if (typeof reason !== 'string') continue;
     const known = /^Browser click submits a form \(([A-Z]+) to ([^,)]+?)(, cross-origin)?\) and requires confirmation/u.exec(reason);
     if (known) {
-      const [, method, site, crossOrigin] = known;
-      // Accept a bare hostname or bracketed IPv6 address, with an optional port.
-      if (site === 'unknown' || !/^(?:[a-z0-9._-]+|\[[a-f0-9:.]+\])(?::[0-9]+)?$/iu.test(site)
-        || !URL.canParse(`https://${site}`)) return { site: null };
-      return { site, method, crossOrigin: Boolean(crossOrigin) };
+      const [, method, rawSite, crossOrigin] = known;
+      const site = validBrowserSiteHost(rawSite);
+      if (!site) return { kind: 'form', site: null };
+      return { kind: 'form', site, method, crossOrigin: Boolean(crossOrigin) };
     }
     if (reason.startsWith('Browser click may submit a form (target host unknown; live-target probe unavailable) and requires confirmation')) {
-      return { site: null };
+      return { kind: 'form', site: null };
     }
   }
   return undefined;
@@ -346,6 +389,19 @@ function describeKind(
   language: Language,
   pathContext?: ApprovalPathContext,
 ): Omit<ApprovalDescription, 'dedicatedBrowserCard'> {
+  const task = describeSessionTaskApproval(request, language);
+  if (task) return { kind: 'session_task', ...task, consequence: undefined, icon: iconFor('session_task', request) };
+  if (isSessionTaskApproval(request)) {
+    const sessionState = useSessionStore.getState?.();
+    return {
+      kind: 'session_task',
+      ...describeFallbackSessionTaskApproval(request, t, {
+        todos: sessionState?.todos,
+        sessionTasks: sessionState?.sessionTasks,
+      }),
+      icon: iconFor('session_task', request),
+    };
+  }
   const kind = classify(request, t);
   const p = t.decisionCard.permission;
   const icon = iconFor(kind, request);
@@ -397,9 +453,15 @@ function describeKind(
     case 'web_action': {
       const formSubmit = describeBrowserFormSubmit(request);
       const copy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
-      const question = formSubmit?.site ? copy.formSubmitQuestion.replace('{site}', formSubmit.site)
-        : formSubmit ? copy.formSubmitUnknownQuestion : p.questionWebAction;
+      const question = formSubmit?.kind === 'button'
+        ? (formSubmit.site ? copy.buttonClickQuestion.replace('{site}', formSubmit.site) : copy.buttonClickUnknownQuestion)
+        : formSubmit?.site ? copy.formSubmitQuestion.replace('{site}', formSubmit.site)
+          : formSubmit ? copy.formSubmitUnknownQuestion : p.questionWebAction;
       return { kind, title: p.titleWebAction, question, consequence: p.consequenceWebAction, icon, formSubmit };
+    }
+    case 'demo_send': {
+      const copy = runCopy(language);
+      return { kind, title: copy.title, question: copy.destination + ' ' + request.details.demoSend?.host, consequence: '', icon };
     }
     case 'web_upload': {
       const file = uploadFileName(request) ?? '';

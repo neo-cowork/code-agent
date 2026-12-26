@@ -515,3 +515,139 @@ it('names the stale file by its own format, not by another format the request as
   expect(result.content).toContain('文件没有生成');
   expect(result.content).not.toContain('csv 文件没有生成');
 });
+
+it.each([
+  '已生成 `摘要.md`（输入：`数据.csv`）。',
+  '已生成 `摘要.md`（输入文件：`数据.csv`）。',
+  '已生成 `摘要.md` (input: `数据.csv`).',
+  '已生成 `摘要.md`（输入：`数据.csv`、上周的 `周报.md`）。',
+  '已生成 摘要.md（输入：数据.csv）。',
+])('distinguishes fresh output from cited older input in the same clause: %s', async (finalText) => {
+  const source = join(workingDirectory, '数据.csv');
+  const summary = join(workingDirectory, '摘要.md');
+  writeFileSync(source, '日期,金额\n周一,18\n');
+  const lastWeek = new Date(start - 7 * 86_400_000);
+  utimesSync(source, lastWeek, lastWeek);
+  writeFileSync(summary, '# 销售摘要\n本周销售额为 18 万元。\n');
+
+  const messages: Message[] = [
+    { id: 'request', role: 'user', content: '根据 `数据.csv` 生成摘要', timestamp: start },
+    {
+      id: 'write', role: 'assistant', content: '', timestamp: start + 1,
+      toolCalls: [{ id: 'w1', name: 'Write', arguments: { file_path: '摘要.md' } }],
+      toolResults: [{ toolCallId: 'w1', success: true, output: 'ok', metadata: { outputPath: summary } }],
+    },
+  ];
+  for (const repairsUsed of [0, 1]) {
+    const result = await runDeliverableDiskCheckGate({
+      workingDirectory,
+      messages,
+      finalText,
+      repairsUsed,
+      nudgeManager: { getModifiedFilesSince: () => [summary] },
+    });
+    expect(result.action).toBe('pass');
+    expect(result.missing).toEqual([]);
+    if (result.action === 'pass') {
+      expect(result.replaced).toBeUndefined();
+      expect(result.content).toBe(finalText);
+    }
+  }
+});
+
+it('keeps coordinated outputs after a parenthetical input note and still flags a stale sibling output', async () => {
+  const source = join(workingDirectory, '数据.csv');
+  const summary = join(workingDirectory, '摘要.md');
+  const chart = join(workingDirectory, '附图.png');
+  const lastWeek = new Date(start - 7 * 86_400_000);
+  writeFileSync(source, 'a,b\n1,2\n');
+  utimesSync(source, lastWeek, lastWeek);
+  writeFileSync(summary, '# 摘要\n营收 18 万\n');
+  writeFileSync(chart, 'stale-png');
+  utimesSync(chart, lastWeek, lastWeek);
+
+  const staleSibling = await gate({
+    prompt: '根据 `数据.csv` 生成摘要和附图',
+    finalText: '已生成 `摘要.md`（输入：`数据.csv`）和 `附图.png`。',
+    output: '数据.csv\n摘要.md\n附图.png',
+  });
+  expect(staleSibling.action).toBe('repair');
+  expect(staleSibling.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '附图.png' } }]);
+
+  writeFileSync(chart, 'fresh-png');
+  const bothFresh = await gate({
+    prompt: '根据 `数据.csv` 生成摘要和附图',
+    finalText: '已生成 `摘要.md`（输入：`数据.csv`）和 `附图.png`。',
+    output: '数据.csv\n摘要.md\n附图.png',
+  });
+  expect(bothFresh.action).toBe('pass');
+  expect(bothFresh.missing).toEqual([]);
+});
+
+it('flags missing or stale output without falsely flagging the cited input file', async () => {
+  const source = join(workingDirectory, '数据.csv');
+  const summary = join(workingDirectory, '摘要.md');
+  const lastWeek = new Date(start - 7 * 86_400_000);
+  writeFileSync(source, '日期,金额\n周一,18\n');
+  utimesSync(source, lastWeek, lastWeek);
+
+  const missingOutput = await gate({
+    prompt: '根据 `数据.csv` 生成摘要',
+    finalText: '已生成 `摘要.md`（输入：`数据.csv`）。',
+    output: '',
+  });
+  expect(missingOutput.action).toBe('repair');
+  expect(missingOutput.missing).toMatchObject([{ kind: 'not_on_disk', claim: { claimed: '摘要.md' } }]);
+
+  writeFileSync(summary, '# 上周摘要\n12 万\n');
+  utimesSync(summary, lastWeek, lastWeek);
+  for (const finalText of ['已生成 `摘要.md`（输入：`数据.csv`）。', '已生成 摘要.md（输入：数据.csv）。']) {
+    const staleOutput = await gate({
+      prompt: '根据 `数据.csv` 生成一份新报告',
+      finalText,
+      output: '数据.csv\n摘要.md',
+    });
+    expect(staleOutput.action).toBe('repair');
+    expect(staleOutput.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '摘要.md' } }]);
+  }
+});
+
+it('still flags an older input file when the reply explicitly claims to have updated it as an output', async () => {
+  const source = join(workingDirectory, '数据.csv');
+  const summary = join(workingDirectory, '摘要.md');
+  const lastWeek = new Date(start - 7 * 86_400_000);
+  writeFileSync(source, '日期,金额\n周一,12\n');
+  utimesSync(source, lastWeek, lastWeek);
+  writeFileSync(summary, '# 摘要\n营收 18 万\n');
+
+  const result = await gate({
+    prompt: '请更新 `数据.csv` 并生成 `摘要.md`',
+    finalText: '已更新 `数据.csv` 并生成 `摘要.md`。',
+    output: '数据.csv\n摘要.md',
+  });
+  expect(result.action).toBe('repair');
+  expect(result.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '数据.csv' } }]);
+});
+
+it.each([
+  '取回已有的 更新说明.md',
+  '请把已有的 更新说明.md 发给我',
+  '取回已有的更新说明.md',
+  '请把 `更新说明.md` 发给我',
+])('does not treat a production verb inside a filename as a write request: %s', async (prompt) => {
+  const notes = join(workingDirectory, '更新说明.md');
+  writeFileSync(notes, '# 更新说明\n修复了若干稳定性问题。\n');
+  const lastWeek = new Date(start - 7 * 86_400_000);
+  utimesSync(notes, lastWeek, lastWeek);
+
+  for (const listing of listings) {
+    const result = await listed(prompt, '请查收 `更新说明.md`。', listing);
+    expect(result.action).toBe('pass');
+    expect(result.missing).toEqual([]);
+    if (result.action === 'pass') expect(result.content).toBe('请查收 `更新说明.md`。');
+  }
+
+  const updateRequested = await listed('请更新 `更新说明.md`', '已更新 `更新说明.md`。', listings[0]);
+  expect(updateRequested.action).toBe('repair');
+  expect(updateRequested.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '更新说明.md' } }]);
+});

@@ -1,0 +1,83 @@
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { f15 } from '../../../scripts/e2e-core/cronFlow';
+import type { AttemptEnv } from '../../../scripts/e2e-core/types';
+import { sleep } from '../../../scripts/e2e-core/ui';
+
+vi.mock('../../../scripts/e2e-core/ui', () => ({ sleep: vi.fn() }));
+
+const goal = '每周一早上 9 点帮我整理周报';
+const reason = '本次没有整理周报：这个定时任务还没有选择工作文件夹，无法读取数据或保存周报文件。请编辑任务，先选择一个工作文件夹再运行。';
+
+// 2026-12-22 db-330.json, with synthetic identifiers.
+const execution = {
+  id: 'run-1', job_id: 'job-1', session_id: 'session-1', status: 'incomplete',
+  scheduled_at: 1797949876332, started_at: 1797949876332, completed_at: 1797949910808, duration: 34476,
+  result: JSON.stringify({
+    agentType: 'default', prompt: goal, sessionId: 'session-1',
+    digest: { summary: `urgency: can_wait\n${reason}`, notDone: true, artifacts: [] },
+    urgency: 'can_wait', flatFee: true,
+  }),
+  error: 'cron_not_done', retry_attempt: 0, exit_code: null, trigger_json: null,
+  cost_usd: null, flat_fee: 1, push_note: null,
+};
+
+function attempt(overrides: Record<string, unknown> = {}, enabled = 1) {
+  const note = vi.fn();
+  const env = {
+    startedAtMs: execution.started_at, note, scratch: { createdJobId: execution.job_id },
+    readDb: vi.fn(async () => ({
+      file: 'db-330.json',
+      data: {
+        sessions: [], messages: [], toolEvents: [], pendingApprovals: [], permissionDecisions: [],
+        cronJobs: [{ id: execution.job_id, name: goal, enabled }],
+        cronExecutions: [{ ...execution, ...overrides }],
+      },
+    })),
+  };
+  return { note, run: () => f15.steps[3].run(env as unknown as AttemptEnv) };
+}
+
+describe('F15 manual run settlement', () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    vi.mocked(sleep).mockReset().mockImplementation(async (ms) => { vi.advanceTimersByTime(ms); });
+  });
+  afterEach(() => { vi.useRealTimers(); });
+
+  it.each(['completed', 'failed', 'interrupted'])('accepts %s without a digest', async (status) => {
+    const { run, note } = attempt({ status, result: null, error: null });
+    await run();
+    expect(note).toHaveBeenCalledWith(expect.stringContaining(`status=${status}`));
+    expect(sleep).not.toHaveBeenCalled();
+  });
+
+  it('stops polling immediately and records the incomplete reason', async () => {
+    const { run, note } = attempt();
+    await run();
+    expect(sleep).not.toHaveBeenCalled();
+    expect(note).toHaveBeenCalledWith(expect.stringContaining(`status=incomplete（未完成：${reason}）`));
+  });
+
+  it.each([
+    { result: JSON.stringify({ digest: { notDone: true, summary: '  ' } }) },
+    { result: JSON.stringify({ digest: { notDone: true, summary: 'urgency: can_wait' } }) },
+    { result: JSON.stringify({ digest: { notDone: false, summary: reason } }) },
+    { error: 'other_error' },
+    { result: '{broken' },
+    { result: null },
+  ])('rejects inconsistent incomplete rows %#', async (overrides) => {
+    await expect(attempt(overrides).run()).rejects.toThrow(JSON.stringify({ ...execution, ...overrides }));
+  });
+
+  it.each(['running', 'pending', 'paused', 'cancelled'])('rejects %s', async (status) => {
+    await expect(attempt({ status }).run()).rejects.toThrow(`run-1|${status}|session=session-1`);
+  });
+
+  it('requires a session', async () => {
+    await expect(attempt({ session_id: '' }).run()).rejects.toThrow('session_id 是空的');
+  });
+
+  it('requires an enabled job', async () => {
+    await expect(attempt({}, 0).run()).rejects.toThrow('enabled=0');
+  });
+});

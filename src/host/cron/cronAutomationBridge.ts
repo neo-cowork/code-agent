@@ -328,21 +328,22 @@ export async function recordCronAutomationExecution(
     const hasResult = hasCronRunResult(execution.status);
     const skipped = hasResult && isSkippedResult(execution.result);
     const cancelled = execution.status === 'cancelled';
+    const failed = execution.status === 'failed' || execution.status === 'interrupted';
     const operatorCancelled = execution.error === CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR;
     const loginWall = parseCronLoginWallStop(execution.error);
-    const event = skipped ? 'skipped' : cancelled ? 'cancelled' : execution.status === 'failed' ? 'failed' : 'completed';
+    const event = skipped ? 'skipped' : cancelled ? 'cancelled' : failed ? 'failed' : 'completed';
     const eventStatus: SessionAutomationStatus = skipped
       ? 'skipped'
       : cancelled
         ? 'cancelled'
-        : execution.status === 'failed'
+        : failed
           ? 'failed'
           : 'completed';
     const keepActive = isCronJobRunnable(withRuntimeState) && (withRuntimeState.scheduleType !== 'at' || manualCloudRun);
     // 成功且有结果会话的 agent 运行进入「待过目」：一次性任务状态落 pending_review；
     // recurring 记录保持 active，用 config.pendingReview 标记最近一次待审运行。
     const reviewable = !skipped && hasResult
-      && definition.action.type === 'agent' && Boolean(execution.sessionId);
+      && (definition.action.type === 'agent' || definition.action.type === 'demonstration') && Boolean(execution.sessionId);
     // 紧急档位透传（N-CRON-INBOX-URGENCY-TIER）：agent 结果由 cronService 带上 urgency/
     // urgencyRaw；非 agent 结果与老记录没有这两个字段，收件箱按 fyi 呈现。
     const resultRecord = isRecord(execution.result) ? execution.result : undefined;
@@ -406,7 +407,7 @@ export async function recordCronAutomationExecution(
         ? noticeCopy.cronSkipped
         : operatorCancelled
           ? CRON_CLOUD_RUN_CANCELLED_SUMMARY[getHostUiLocale()]
-          : cancelled || execution.status === 'failed'
+          : cancelled || failed
             ? undefined
             : incompleteSummary ?? noticeCopy.cronCompleted,
       // 回流到源会话的消息会写「错误：<这段>」：项目文件夹信任失败写人话，不写内部标记；

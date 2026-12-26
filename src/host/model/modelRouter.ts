@@ -17,7 +17,7 @@ import { PROVIDER_REGISTRY } from './providerRegistry';
 import { AGENT_DEFAULT_MODEL, DEFAULT_PROVIDER, DEFAULT_MODELS, modelHasCapability, VISION_DEFAULT_MODELS, VISION_RELEASE_DATES } from '../../shared/constants';
 import { isFallbackEligible, abortableSleep, isCancellationError, describeFallbackError, isQuotaWaitSuspendError } from './providers/retryStrategy';
 import { getSettingsProviderBaseUrl } from './providers/providerResolution';
-import { builtinVendorByHost, resolveModelInfo, visionDefaultModel } from './modelInfo';
+import { builtinVendorByHost, isCustomRelayBaseUrl, resolveModelInfo, visionDefaultModel } from './modelInfo';
 import { resolveModelMaxOutputTokens } from './modelLimits';
 import { createLogger } from '../services/infra/logger';
 import { getInferenceCache } from './inferenceCache';
@@ -270,16 +270,25 @@ export class ModelRouter {
 
     const connections: Record<string, ModelProviderSettings> = configService.getSettings().models?.providers ?? {};
 
-    const pushCandidate = (provider: string, modelId: string): void => {
+    const pushCandidate = (
+      provider: string,
+      modelId: string,
+      opts?: { allowUnregisteredVision?: boolean },
+    ): void => {
       const key = `${provider}/${modelId}`;
       if (seen.has(key)) return;
 
       const settings = connections[provider];
-      if (settings?.enabled === false || settings?.models?.[modelId]?.enabled === false) return;
+      const configuredModelEntry = settings?.models?.[modelId];
+      if (settings?.enabled === false || configuredModelEntry?.enabled === false) return;
       const info = this.getModelInfo(provider, modelId);
-      if (!info?.supportsVision) return;
-      // 预处理发的是 base64 截图，排除明确不支持 base64 的视觉模型
-      if (info.visionCapabilities?.supportsBase64 === false) return;
+      if (info) {
+        if (!info.supportsVision) return;
+        // 预处理发的是 base64 截图，排除明确不支持 base64 的视觉模型
+        if (info.visionCapabilities?.supportsBase64 === false) return;
+      } else {
+        if (!opts?.allowUnregisteredVision || configuredModelEntry?.supportsVision === false) return;
+      }
 
       const isSameProvider = provider === originalConfig.provider;
       const apiKey = configService.getApiKey(provider as ModelProvider)
@@ -301,15 +310,17 @@ export class ModelRouter {
           ? originalConfig.protocol
           : settings?.protocol,
         adaptive: false,
-        maxTokens: info.maxTokens || 1024,
+        maxTokens: info?.maxTokens || resolveModelMaxOutputTokens(modelId, provider),
       });
     };
 
-    // 用户自己选的视觉任务模型
-    for (const picked of this.getUserPickedVisionModels()) pushCandidate(picked.provider, picked.model);
+    // 用户自己选的视觉任务模型（含指向自定义中转的未注册型号，如 step-canvas-internal）
+    for (const picked of this.getUserPickedVisionModels()) {
+      pushCandidate(picked.provider, picked.model, { allowUnregisteredVision: true });
+    }
     const pickedCount = candidates.length;
 
-    // 保留原有候选范围。官方直连的自定义连接可推断默认型号，中转站只用已登记型号。
+    // 保留原有候选范围。官方直连的自定义连接可推断默认型号，中转站只用已登记/已配置型号。
     const releases = new Map<string, Record<string, string>>();
     for (const provider of new Set([...Object.keys(PROVIDER_REGISTRY), ...Object.keys(connections)])) {
       const connection = connections[provider];
@@ -317,13 +328,33 @@ export class ModelRouter {
       const baseUrl = (provider === originalConfig.provider && originalConfig.baseUrl) || connection?.baseUrl;
       const vendor = PROVIDER_REGISTRY[provider] ? provider : builtinVendorByHost(baseUrl);
       const dates = { ...VISION_RELEASE_DATES[vendor ?? ''] };
+      const builtin = PROVIDER_REGISTRY[provider];
+      const configuredModel = (provider === originalConfig.provider && originalConfig.model) || connection?.model;
+      const isCustomRelayWithCustomModel = Boolean(
+        builtin
+        && isCustomRelayBaseUrl(provider, baseUrl)
+        && configuredModel
+        && !builtin.models.some((m) => m.id === configuredModel),
+      );
+      if (isCustomRelayWithCustomModel && configuredModel) {
+        const hasExplicitRelayVision = candidates.some((c) => c.provider === provider)
+          || Object.values(connection?.models ?? {}).some((m) => m.enabled !== false && m.supportsVision === true);
+        if (hasExplicitRelayVision) {
+          // 内置 provider 指向自定义中转站且已显式配置视觉模型（视觉槽位或 connection.models.supportsVision）：
+          // 不再把 13 个内置官方模型全量盲打到中转站，也绝不把未登记的纯文本主模型当视觉候选。
+          releases.set(provider, {});
+          for (const [id, model] of Object.entries(connection?.models ?? {})) {
+            if (model.supportsVision) pushCandidate(provider, id);
+          }
+          continue;
+        }
+      }
       const preferred = visionDefaultModel(provider, baseUrl);
       // 智谱中转拒绝官方默认款，不能让官方发布日期盖过端点限制。
       const official = VISION_DEFAULT_MODELS[provider];
       if (official && preferred !== official) delete dates[official];
       releases.set(provider, dates);
       if (preferred) pushCandidate(provider, preferred);
-      const builtin = PROVIDER_REGISTRY[provider];
       if (builtin) {
         for (const model of builtin.models) {
           if (provider === originalConfig.provider || modelHasCapability(model.id, 'vision')) {
@@ -937,6 +968,8 @@ export class ModelRouter {
       if (effectiveSignal?.aborted) {
         throw new Error('Request was cancelled before starting');
       }
+      options?.onToolDispatch?.(config.provider, config.model,
+        this.getModelInfo(config.provider, config.model)?.supportsTool !== false, replayMessages);
       const response = await provider.inference(
         outboundMask?.messages ?? replayMessages,
         tools,

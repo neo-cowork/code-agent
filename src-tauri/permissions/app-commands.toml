@@ -68,6 +68,11 @@ commands.allow = [
   "agent_halo_hide",
   "start_halo_countdown",
   "end_halo_countdown",
+  "arm_takeover_stop",
+  "set_takeover_pointer",
+  "disarm_takeover_stop",
+  "start_screen_annotation",
+  "end_screen_annotation",
   "keybindings_set_global_hotkeys",
   "renderer_ready",
 ]

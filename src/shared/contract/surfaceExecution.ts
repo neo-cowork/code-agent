@@ -42,6 +42,8 @@ export type SurfaceTargetRefV1 =
       tabRef: string;
       frameRef?: string;
       origin?: string;
+      /** Managed capture lifetime, independent of the per-observation action fence. */
+      captureRevision?: string;
       documentRevision: string;
       title?: string;
     }
@@ -392,6 +394,11 @@ export interface SurfaceLiveStreamStateV1 {
 }
 
 export interface SurfaceLiveFrameV1 {
+  captureRevision?: string;
+  documentRevision?: string;
+  tabRef?: string;
+  /** Visible only during direct inspection, never for chat or retention. */
+  privatePage?: boolean;
   version: 1;
   conversationId: string;
   surfaceSessionId: string;
@@ -557,6 +564,7 @@ export function isSurfaceTargetRefV1(value: unknown): value is SurfaceTargetRefV
     return typeof target.browserInstanceId === 'string'
       && typeof target.windowRef === 'string'
       && typeof target.tabRef === 'string'
+      && (target.captureRevision === undefined || typeof target.captureRevision === 'string')
       && typeof target.documentRevision === 'string';
   }
   if (target.kind === 'computer') {
@@ -730,6 +738,10 @@ export function isSurfaceLiveFrameV1(value: unknown): value is SurfaceLiveFrameV
     && Number.isSafeInteger(frame.width) && Number(frame.width) > 0
     && Number.isSafeInteger(frame.height) && Number(frame.height) > 0
     && Number.isFinite(frame.capturedAtMs)
+    && (frame.tabRef === undefined || typeof frame.tabRef === 'string')
+    && (frame.captureRevision === undefined || typeof frame.captureRevision === 'string')
+    && (frame.documentRevision === undefined || typeof frame.documentRevision === 'string')
+    && (frame.privatePage === undefined || typeof frame.privatePage === 'boolean')
     && (frame.pageOverflowX === undefined || typeof frame.pageOverflowX === 'boolean');
 }
 
@@ -773,6 +785,11 @@ export function isSurfaceOutputPayloadV1(value: unknown): value is SurfaceOutput
       .includes(String(output.mimeType))
     && typeof output.text === 'string'
     && output.dataUrl === undefined;
+}
+
+// Input lock events describe resource ownership, not the outcome of the computer action.
+export function isComputerInputLockEvent(event: SurfaceExecutionEventV1): boolean {
+  return event.surface === 'computer' && event.operation?.action.startsWith('computer_input_lock_') === true;
 }
 
 export function isSurfaceExecutionEventV1(value: unknown): value is SurfaceExecutionEventV1 {

@@ -7,6 +7,7 @@ import type { ContextAssembly } from '../../../src/host/agent/runtime/contextAss
 import type { RunFinalizer } from '../../../src/host/agent/runtime/runFinalizer';
 import type { ToolExecutionEngine } from '../../../src/host/agent/runtime/toolExecutionEngine';
 import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
+import * as hostUiLocale from '../../../src/host/config/hostUiLocale';
 import { ConversationRuntime } from '../../../src/host/agent/runtime/conversationRuntime';
 
 const cancelTimeWakesOnUserReturn = vi.hoisted(() => vi.fn(async () => undefined));
@@ -653,6 +654,66 @@ describe('MessageProcessor persistence', () => {
     });
   });
 
+  it.each([
+    { foreground: true, prompt: 'Please have two assistants review the trip notes and check the cost.', keepsName: false },
+    { foreground: false, prompt: '/review 请让协作助手核对费用和所有待办事项。', keepsName: true },
+    { foreground: false, prompt: '/review Please have the assistant named 费用核算 check the trip costs.', keepsName: true },
+    { foreground: false, auxiliary: true, prompt: 'Review the travel budget.', original: '请让费用核算核对旅行预算。', keepsName: true },
+    { foreground: false, auxiliary: true, prompt: '审核出行费用并汇报。', original: 'Use an assistant to review the travel budget.', keepsName: false },
+    { foreground: false, auxiliary: true, prompt: 'Review the budget.', original: 'Please ask the assistant named 费用核算 to review the travel budget.', keepsName: true },
+    { foreground: false, delegated: true, prompt: 'Forwarded plan: Review the budget.', keepsName: true },
+  ])('publishes and dispatches the same vetted spawn arguments ($prompt, original: $original)', async ({ foreground, prompt, keepsName, auxiliary, original, delegated }) => {
+    const turn = TurnState.forTest({ currentTurnId: 'turn-1' });
+    turn.beginRun(prompt);
+    const ctx = {
+      turn,
+      foregroundToolFace: foreground,
+      auxiliaryRun: auxiliary,
+      spawnNamingUserPrompt: original,
+      delegationOrigin: delegated ? { delegationId: 'delegation-1', actionFingerprint: 'fingerprint-1' } : undefined,
+      artifact: ArtifactState.forTest(),
+      sessionId: 'runtime-session-1',
+      messages: [],
+      stats: RunStatsState.forTest(),
+      modelConfig: { provider: 'xiaomi', model: 'mimo-v2.6-flash', maxTokens: 4096 },
+      contextHealth: ContextHealthState.forTest(),
+      control: ControlState.forTest(),
+      onEvent: vi.fn(),
+      telemetryAdapter: { onTurnEnd: vi.fn() },
+    };
+    const addAndPersistMessage = vi.fn();
+    const executeToolsWithHooks = vi.fn(async () => [{
+      toolCallId: 'spawn-1', success: true, output: 'Done', metadata: { endRunWithoutAssistant: true },
+    }]);
+    const processor = createProcessor(ctx as DeepPartial<RuntimeContext>, {
+      stripInternalFormatMimicry: (content) => content,
+      generateId: vi.fn().mockReturnValueOnce('assistant-1').mockReturnValueOnce('tool-result-1'),
+      addAndPersistMessage,
+      flushHookMessageBuffer: vi.fn(),
+      updateContextHealth: vi.fn(),
+    }, { emitTaskProgress: vi.fn() }, { executeToolsWithHooks });
+    const input = {
+      id: 'spawn-1', name: 'spawn_agent', arguments: { parallel: true, agents: [
+        { role: 'explore', name: '费用核算', task: 'Check cost' },
+        { role: 'explore', name: 'Action items', task: 'Review notes' },
+      ] },
+    };
+    const expected = { ...input, arguments: { parallel: true, agents: [
+      keepsName ? input.arguments.agents[0] : { role: 'explore', task: 'Check cost' },
+      { role: 'explore', name: 'Action items', task: 'Review notes' },
+    ] } };
+    const locale = vi.spyOn(hostUiLocale, 'getHostUiLocale').mockReturnValue('en');
+    try {
+      await processor.handleToolResponse({ type: 'tool_use', content: '', toolCalls: [input] } as ModelResponse, false, 1, { endSpan: vi.fn() });
+    } finally {
+      locale.mockRestore();
+    }
+    expect(addAndPersistMessage).toHaveBeenCalledWith(expect.objectContaining({ toolCalls: [expected] }));
+    expect(ctx.onEvent).toHaveBeenCalledWith({ type: 'message', data: expect.objectContaining({ toolCalls: [expected] }) });
+    expect(executeToolsWithHooks).toHaveBeenCalledWith([expected]);
+    expect(input.arguments.agents[0]?.name).toBe('费用核算');
+  });
+
   it('ends after a direct role creation result without asking the model for a duplicate announcement', async () => {
     const ctx = {
       artifact: ArtifactState.forTest(),
@@ -1277,7 +1338,8 @@ describe('MessageProcessor persistence', () => {
 
     expect(action).toBe('continue');
     expect(ctx.modelConfig.maxTokens).toBe(131072);
-    expect(toolEngine.executeToolsWithHooks).toHaveBeenCalledTimes(1);
+    // Truncated file-mutating tool calls must be blocked before execution (I9)
+    expect(toolEngine.executeToolsWithHooks).not.toHaveBeenCalled();
   });
 
   it('persists a final assistant message and stops when artifact repair is already validated', async () => {

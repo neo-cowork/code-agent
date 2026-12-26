@@ -3,6 +3,7 @@
 // ============================================================================
 
 import type { Message } from '../../shared/contract';
+import type { WorkspaceScope } from '../../shared/contract/project';
 import type {
   HookEvent,
   HookExecutionResult,
@@ -22,6 +23,7 @@ import {
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import { createLogger } from '../services/infra/logger';
+import { getCurrentHookIsolation, isHookAllowedInCurrentContext } from './hookIsolation';
 
 const execFileAsync = promisify(execFile);
 
@@ -51,6 +53,8 @@ export interface BuiltinHookContext {
   sessionId: string;
   /** 工作目录 */
   workingDirectory: string;
+  /** 多源项目空间作用域 */
+  workspaceScope?: WorkspaceScope;
   /** 消息历史 */
   messages?: Message[];
   /** 工具执行记录 */
@@ -145,6 +149,17 @@ export class BuiltinHookExecutor {
     event: HookEvent,
     context: BuiltinHookContext
   ): Promise<BuiltinHookResult[]> {
+    if (!isHookAllowedInCurrentContext(event)) {
+      const isolation = getCurrentHookIsolation();
+      logger.debug('Builtin hooks suppressed by isolation context', {
+        event,
+        mode: isolation.mode,
+        reason: isolation.reason,
+        sessionId: isolation.sessionId ?? context.sessionId,
+      });
+      return [];
+    }
+
     const results: BuiltinHookResult[] = [];
 
     // 获取该事件类型的所有启用钩子
@@ -253,6 +268,7 @@ export class BuiltinHookExecutor {
       event: 'SessionStart',
       sessionId: context.sessionId,
       workingDirectory: context.workingDirectory,
+      workspaceScope: context.workspaceScope,
       timestamp: Date.now(),
     };
 

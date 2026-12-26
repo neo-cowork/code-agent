@@ -1,3 +1,5 @@
+import { runCopy } from '../../i18n/demoRun';
+import { Button as SendButton } from '../primitives';
 // ============================================================================
 // PermissionCard - DecisionSlot 当前待决权限的卡片
 // 固定在 ChatInput 上方；裁决后由对应工具步骤展示一行结果，不生成时间线历史卡
@@ -9,6 +11,7 @@
 // ============================================================================
 
 import { formatApprovalCommand, formatApprovalText } from './approvalText';
+import { mailboxWaitReplyCopy } from '@shared/i18n/mailboxWaitReply';
 import { redactCredentialText } from '@shared/security/secretPatterns';
 import { catalogConnectorDisplayName } from '@shared/utils/catalogConnectorToolLabel';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -19,6 +22,7 @@ import { usePermissionStore, type PermissionRequestForMemory } from '../../store
 import { DecisionCard, isEditableTarget, type DecisionOption } from '../DecisionCard';
 import { Button } from '../primitives/Button';
 import { MediaPriceNotice, RequestDetails } from './RequestDetails';
+import { ConnectorWriteTargetFace, ConnectorWriteTargetMore } from './ConnectorWriteTargetView';
 import { OutboundMaskNotice } from './OutboundMaskNotice';
 import { UserRequestQuote, scheduledTaskOriginName } from './UserRequestQuote';
 import type { PermissionRequest, ApprovalLevel } from './types';
@@ -26,6 +30,7 @@ import type { PermissionRequest as ContractPermissionRequest, PermissionResponse
 import { isEditableTool, PermissionRequestReason } from '@shared/contract';
 import { IPC_CHANNELS } from '@shared/ipc';
 import { describeApproval } from './describeApproval';
+import { connectorWriteTargetCopy } from '../../i18n/connectorWriteTarget';
 import { fullAccessReasonText } from '../../i18n/decisionCard';
 import { useI18n } from '../../hooks/useI18n';
 import { useActivationClickGuard } from '../../hooks/useActivationClickGuard';
@@ -83,6 +88,8 @@ function toMemoryRequest(request: PermissionRequest): PermissionRequestForMemory
 }
 
 interface PermissionCardProps {
+  memberNames?: ReadonlyMap<string, string>;
+  taskTitles?: ReadonlyMap<string, string>;
   requestOverride?: ContractPermissionRequest;
   sessionIdOverride?: string | null;
   remainingCount?: number;
@@ -103,6 +110,7 @@ const FACE_CONSEQUENCE_KINDS: ReadonlySet<string> = new Set([
 ]);
 
 export function PermissionCard({
+  memberNames, taskTitles,
   requestOverride,
   sessionIdOverride,
   remainingCount = 0,
@@ -138,7 +146,7 @@ export function PermissionCard({
     currentSessionId &&
     sourceSessionId !== currentSessionId
   )
-    ? normalizePermissionRequest(sourceRequest)
+    ? normalizePermissionRequest(sourceRequest, taskTitles, memberNames)
     : null;
   const agentId = request?.agentId;
   const requestingSessionId = request?.sessionId ?? sourceSessionId ?? currentSessionId;
@@ -296,7 +304,7 @@ export function PermissionCard({
         if (!requestOverride) {
           setPendingPermissionRequest(requestSnapshot, requestSessionId);
         }
-        toast.error('审批响应发送失败，请重试');
+        toast.error(t.chatIo.approvalResponseFailed);
       }
     },
     [
@@ -335,7 +343,7 @@ export function PermissionCard({
   // 数字键 1-N / Enter / Esc 由 DecisionCard 统一处理。交回卡不参与字母直发：它的
   // 「完成后继续」要求用户真的做完这一步，一次误触 y 不该等价于已完成。
   useEffect(() => {
-    if (!request || settled || sensitiveHandback) return;
+    if (!request || request.details.demoSend || settled || sensitiveHandback) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       // 含 contentEditable（neo composer）：输入时不吃字母快捷键
@@ -402,9 +410,11 @@ export function PermissionCard({
   const p = t.decisionCard.permission;
   // Generated shell task titles can contain the command and its arguments.
   const backgroundTitle = request.backgroundTask?.title;
-  const requesterLine = role && role !== 'background'
+  const memberLabel = agentId && memberNames?.get(agentId);
+  const requesterLine = memberLabel ? p.requestedBy.replace('{name}', () => memberLabel)
+    : role && role !== 'background'
     ? p.requestedBy.replace('{name}', agentNodeLabel({ role }, t.agentRoleLabels))
-    : backgroundTitle && described.kind !== 'shell'
+    : backgroundTitle && described.kind !== 'shell' && request.tool !== 'screenshot.analyze'
       ? p.requestedByBackgroundTask.replace('{title}', () => backgroundTitle)
       : backgroundTitle || request.backgroundLane
         ? p.requestedByBackgroundTaskGeneric
@@ -537,6 +547,11 @@ export function PermissionCard({
     // 长期记住的是这个连接器的所有只读工具，范围要写在卡面上。
     : allowLevel === 'always' && connector?.access === 'read' ? p.connectorReadScope.replace('{connector}', connectorName)
     : quietFace && FACE_CONSEQUENCE_KINDS.has(described.kind) ? described.consequence : undefined;
+  const writeTarget = request.details.connectorWriteTarget;
+  // 写入的「始终允许」按工具记、不按文件记：卡上刚写了 A1，不说清范围就会被当成只管 A1。
+  const writeScope = allowLevel === 'always' && connector?.access === 'write' && !request.details.standingGrantTarget
+    ? connectorWriteTargetCopy[language].alwaysScope.replace('{connector}', connectorName)
+    : undefined;
   const purpose = described.kind === 'shell' && !sandboxEscalation ? commandPurpose(request) : undefined;
   const showDangerBadge = safeDefaultDeny && (!quietFace || (request !== null && isHighRiskCommandRequest(request)));
   const headerEnd = showDangerBadge || pendingHeaderEnd ? (
@@ -568,6 +583,29 @@ export function PermissionCard({
 
   // 已决请求不再由 PermissionCard 渲染；结果归属到对应工具步骤旁的一行存证。
   if (settled) return null;
+
+  const send = request.details.demoSend;
+  if (described.kind === 'demo_send' && send) {
+    const c = runCopy(language);
+    return <section key={request.id} data-testid="demo-send" aria-label={c.title}
+      className="space-y-2 rounded-xl border border-amber-500/40 p-3 text-sm">
+      <strong className="block break-all">{described.question}</strong>
+      <div className="max-h-48 space-y-1 overflow-auto break-words">
+        <p>{send.step}</p>
+        {send.attachments.map(({ name, size, rows }, i) => <p key={i}>
+          <bdi>{name}</bdi> · {size} B {rows !== undefined && ' · ' + c.rows.replace('{n}', String(rows))}
+        </p>)}
+        {send.preview && <p><bdi>{send.preview}</bdi></p>}
+      </div>
+      {send.prior && <strong className="block">{send.prior === 'unknown' ? c.unknown : c.prior}</strong>}
+      <div className="flex justify-end gap-2">
+        <SendButton size="sm" variant="secondary" onClick={e => {
+          if (!isActivationClick(e.nativeEvent)) void handleApproval('once');
+        }}>{c.allow}</SendButton>
+        <SendButton size="sm" onClick={() => void handleApproval('deny')}>{c.deny}</SendButton>
+      </div>
+    </section>;
+  }
 
   // ADR-088 敏感步骤交回卡：整卡换成交回状态机（三个按钮、无任何「记住」选项），
   // 应答仍走下方 handleApproval 既有投递链（once=一次性 allow / deny），无新应答值。
@@ -642,9 +680,15 @@ export function PermissionCard({
       faceContent={<>
         {/* 只说明自动任务 / 专家首见这类来源；用户自己发起的步骤不引用原话，也不标成自动任务。 */}
         {(editable || !request.details.userRequest) && <UserRequestQuote pathContext={pathContext} details={{ ...request.details, userRequest: undefined }} labels={p} />}
+        {writeTarget && <ConnectorWriteTargetFace target={writeTarget} />}
         {/* 价格紧跟问句，先看到张数和总价再决定批不批 */}
         <MediaPriceNotice request={displayRequest} />
         {fullAccessReason && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="permission-reason">{formatApprovalText(fullAccessReason, pathContext)}</p>}
+        {request.tool === 'mail_send' && request.rawArgs?.waitForReply === true && (
+          <p className="text-xs leading-5 text-muted-foreground" data-testid="mailbox-wait-approval">
+            {mailboxWaitReplyCopy[language === 'en' ? 'en' : 'zh'].approval}
+          </p>
+        )}
         {canCheckName && (
           <Button
             type="button"
@@ -662,10 +706,12 @@ export function PermissionCard({
         )}
         {purpose && !faceConsequence && <p className="text-xs text-badge-warning">{p.checkCommand}</p>}
         {faceConsequence && <p className="whitespace-pre-line break-words text-xs leading-5 text-zinc-400" data-testid="permission-consequence">{formatApprovalText(faceConsequence, pathContext)}</p>}
+        {writeScope && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="connector-write-scope">{writeScope}</p>}
         {request.details.approvedBeforeRestart === true && <OutboundMaskNotice message={w.approvedBeforeRestartNote} testId="approved-before-restart-notice" />}
       </>}
       details={read ? undefined :
         <>
+          {writeTarget && <ConnectorWriteTargetMore target={writeTarget} />}
           {request.details.outboundMasked === true && <OutboundMaskNotice message={w.outboundMaskedNote} />}
           {sandboxPath ? (
             <p
@@ -682,7 +728,7 @@ export function PermissionCard({
             </p>
           )}
           {/* 停车审批参数预览（host 已脱敏 + 截断）：一眼看清这步要干什么，缺省或 RequestDetails 已展示同源字段时不重复渲染 */}
-          {request.argsPreview && !hasDetailFields && !question.includes(request.argsPreview) && (
+          {described.kind !== 'session_task' && !writeTarget && request.argsPreview && !hasDetailFields && !question.includes(request.argsPreview) && (
             <div className="rounded-lg bg-zinc-900/60 px-2.5 py-1.5" data-testid="permission-args-preview">
               <p className="break-all text-xs leading-5 text-zinc-300">{request.type === 'command' || request.type === 'dangerous_command'
                 ? formatApprovalCommand(request.argsPreview, pathContext)

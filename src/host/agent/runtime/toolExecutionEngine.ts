@@ -1,10 +1,13 @@
+import { fileReadTracker } from '../../tools/fileReadTracker';
+import { canonicalToolName } from '../../tools/toolNames';
 import { toolModelCallback } from './toolModelCallback';
 import { settleEnvBlockedTool, peekEnvBlockedNote, executeEnvBlockedToolBatch, wasEnvBlockedSiblingWithdrawn } from './envBlockedTurn';
 import { getToolAttemptTrace, shouldFreezeNonReadWhileAwaitingUser, buildAwaitingUserBlockedResult, AWAITING_USER_FREEZE_NOTICE } from './toolAttemptTrace';
-import { publishParkedEnvAssistNotice, publishToolEnvAssistNoticeOrPark } from './helperEnvBlock';
+import { isAttendedRun, publishParkedEnvAssistNotice, publishToolEnvAssistNoticeOrPark } from './helperEnvBlock';
 import { buildConnectorToolFailureEvent } from './connectorScopeCard';
 import { emitBatchTerminatedToolResult, emitForceFinalSkippedToolResult } from './forceFinalSeal';
 import { mintDelegatedTurnOrigin, mintUserTurnOrigin } from '../messageOrigin';
+import { spawnNamingRequestForTurn } from '../spawnDisplayNamePolicy';
 import { attachDocumentOrigin, describeDocumentEvidenceProblems, documentClaimPreflight } from './documentEvidenceBoundary';
 // ============================================================================
 // ToolExecutionEngine — Tool execution with hooks, circuit breaker, content verification
@@ -28,7 +31,7 @@ import { logCollector } from '../../mcp/logCollector.js';
 import { EXIT_ROLE_FLOW_TOOL_NAME } from '../../tools/modules/roleAuthoring/exitRoleFlow.schema';
 import { canonicalStrictBoundaryToolNames } from '../../tools/skillBoundaryScope';
 import { createLogger } from '../../services/infra/logger';
-import { DESIGN_QUALITY } from '../../../shared/constants';
+import { DESIGN_QUALITY, SCRIPT_RUNTIME } from '../../../shared/constants';
 import { runDesignQualityReview } from '../../quality/designQualityHook';
 import { isFrontendPath } from '../../quality/detect';
 import { readFileSync } from 'node:fs';
@@ -45,6 +48,7 @@ import { minimalCallExample } from './toolArgsMinimalCall';
 import { ToolArgsRepairGate, buildRepairExhaustedMessage } from './toolArgsRepairGate';
 import { TOOL_ARGS_REPAIR_MAX_ATTEMPTS } from '../../../shared/constants/repair';
 import { getToolDefinitionWithCloudMeta } from '../../tools/dispatch/toolDefinitions';
+import { programCallFor } from './contextAssembly/programmaticToolPlan';
 import { getToolSearchService } from '../../services/toolSearch';
 import { MAX_PARALLEL_TOOLS } from '../../agent/loopTypes';
 import type { RuntimeContext } from './runtimeContext';
@@ -72,7 +76,13 @@ import {
 import { registerArtifactRepairBlockedToolTurn } from './artifactRepairAdmission';
 import { maybeRepairArtifactContractEditAnchors } from './toolArtifactContractAnchors';
 import { handleModifiedArtifactValidation } from './toolArtifactValidationLifecycle';
-import { handleToolResultBookkeeping, projectBrowserCapacityFailure } from './toolResultLifecycle';
+import {
+  attachCancelledProgramOutcome,
+  handleToolResultBookkeeping,
+  projectBrowserCapacityFailure,
+  reconcileProgramOutcomeAfterLifecycle,
+  SessionToolLifecycle,
+} from './toolResultLifecycle';
 import {
   isWorkspaceDiscoveryMutationTool,
   trackFileMutationSideEffects,
@@ -405,80 +415,10 @@ export class ToolExecutionEngine {
       );
     }
 
-    if (this.ctx.hookManager) {
-      try {
-        const toolInput = JSON.stringify(toolCall.arguments);
-        const userHookResult = await this.ctx.hookManager.triggerPreToolUse(
-          toolCall.name,
-          toolInput,
-          this.ctx.sessionId
-        );
-
-        if (!userHookResult.shouldProceed) {
-          logger.info('[AgentLoop] Tool blocked by user hook', {
-            tool: toolCall.name,
-            message: userHookResult.message,
-          });
-
-          const blockedResult: ToolResult = {
-            toolCallId: toolCall.id,
-            success: false,
-            error: `Tool blocked by hook: ${userHookResult.message || 'User-defined hook rejected this tool call'}`,
-            duration: userHookResult.totalDuration,
-          };
-
-          this.contextAssembly.injectSystemMessage(
-            `<tool-blocked-by-hook>\n` +
-            `⚠️ The tool "${toolCall.name}" was blocked by a user-defined hook.\n` +
-            `Reason: ${userHookResult.message || 'No reason provided'}\n` +
-            `You may need to adjust your approach or ask the user for guidance.\n` +
-            `</tool-blocked-by-hook>`,
-            'tool-blocked-by-hook',
-          );
-
-          emitToolCallStart();
-          this.ctx.telemetryAdapter?.onToolCallEnd(this.ctx.turn.currentTurnId, toolCall.id, false, blockedResult.error, blockedResult.duration || 0, undefined);
-          this.ctx.onEvent({ type: 'tool_call_end', data: sanitizeToolResultForObservation(toolCall, blockedResult) });
-          return blockedResult;
-        }
-
-        // Hook can modify tool input (updatedInput)
-        if (userHookResult.modifiedInput) {
-          try {
-            const updatedArgs = JSON.parse(userHookResult.modifiedInput) as Record<string, unknown>;
-            toolCall = { ...toolCall, arguments: updatedArgs };
-            logger.info(`[AgentLoop] Tool input modified by hook for ${toolCall.name}`);
-          } catch {
-            logger.warn('[AgentLoop] Hook returned invalid modifiedInput JSON, ignoring');
-          }
-        }
-
-        if (userHookResult.message) {
-          this.contextAssembly.injectSystemMessage(
-            `<pre-tool-hook>\n${userHookResult.message}\n</pre-tool-hook>`,
-            'pre-tool-hook',
-          );
-        }
-      } catch (error) {
-        logger.error('[AgentLoop] User pre-tool hook error:', error);
-      }
-    }
-
-    // Planning Pre-Tool Hook
-    if (this.ctx.enableHooks && this.ctx.planningService) {
-      try {
-        const preResult = await this.ctx.planningService.hooks.preToolUse({
-          toolName: toolCall.name,
-          toolParams: toolCall.arguments,
-        });
-
-        if (preResult.injectContext) {
-          this.contextAssembly.injectSystemMessage(preResult.injectContext, 'planning-hook');
-        }
-      } catch (error) {
-        logger.error('Pre-tool hook error:', error);
-      }
-    }
+    const lifecycle = new SessionToolLifecycle(this.ctx.sessionId, this.ctx.hookManager, this.ctx, this.contextAssembly);
+    const pre = await lifecycle.before(toolCall);
+    if (pre.error) return emitBlockedToolResult({ toolCallId: toolCall.id, success: false, error: pre.error });
+    if (pre.changed) toolCall = { ...toolCall, arguments: pre.args };
 
     const startTime = Date.now();
 
@@ -793,10 +733,16 @@ export class ToolExecutionEngine {
 
       watchdog.markActivity();
       this.dispatchedCalls.add(toolCall.id);
-      const execution = this.ctx.toolExecutor.execute(
+      // A declared program's plan travels with the live response object only. Hooks may
+      // have replaced the arguments above; they can never mint or carry a plan.
+      const program = incomingToolCall.name.trim().toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT
+        ? programCallFor(incomingToolCall)
+        : undefined;
+      const dispatch = () => this.ctx.toolExecutor.execute(
         toolCall.name,
         toolCall.arguments,
         {
+          ...(program ? { programCall: program } : {}),
           runId: this.ctx.runId,
           turnId: this.ctx.turn.currentTurnId,
           sourceMessageId: this.ctx.messages.findLast((message) => message.role === 'user')?.id,
@@ -825,7 +771,9 @@ export class ToolExecutionEngine {
             ? mintDelegatedTurnOrigin
             : mintUserTurnOrigin)({ sessionId: this.ctx.sessionId, runId: this.ctx.runId, turnId: this.ctx.turn.currentTurnId }),
           // 仅轮级确认的持久化角色可写入角色记忆，避免普通预定义 agent 误建角色目录。
-          preApprovedTools: this.ctx.control.preApprovedTools,
+          preApprovedTools: pre.changed ? undefined : this.ctx.control.preApprovedTools,
+          sessionLifecycle: lifecycle,
+          hookChangedInput: pre.changed,
           skillDiscoveryService: this.ctx.skillDiscoveryService,
           // GAP-001: skill allowed-tools 限权边界透传
           skillToolBoundary: this.ctx.turn.skillToolBoundary,
@@ -839,6 +787,7 @@ export class ToolExecutionEngine {
           toolScope: this.ctx.toolScope,
           executionIntent: this.ctx.executionIntent,
           foregroundAutoMcpServerIds: this.ctx.foregroundAutoMcpServerIds, foregroundUserPrompt: this.ctx.foregroundToolFace && !this.ctx.delegationOrigin ? this.ctx.turn.runUserPrompt : undefined,
+          spawnNamingUserPrompt: spawnNamingRequestForTurn(this.ctx),
           neoTag: this.ctx.neoTag,
           suppressBackgroundSubagentIdleWake: Boolean(this.ctx.goalMode?.isPending()),
           abortSignal: toolAbortController.signal,
@@ -850,8 +799,9 @@ export class ToolExecutionEngine {
           skillBoundaryAllowedTools: canonicalStrictBoundaryToolNames(this.ctx.turn.skillToolBoundary),
         }
       );
+      const staged = canonicalToolName(toolCall.name) === 'read_file' ? fileReadTracker.stageReads(dispatch) : undefined;
       const result = await watchdog.awaitExecution(
-        execution,
+        staged?.execution ?? dispatch(),
         () => toolAbortController.abort(new Error('tool execution inactivity timeout')),
       );
       watchdog.stop();
@@ -866,8 +816,10 @@ export class ToolExecutionEngine {
         logger.info('[AgentLoop] exit_role_flow succeeded: strict skill tool boundary cleared for this turn');
       }
 
+      const isDeclaredProgramCall = toolCall.name.trim().toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT;
       if (wasEnvBlockedSiblingWithdrawn(this.ctx.runId, toolCall.id) || (this.isRunCancelled() && !peekEnvBlockedNote(this.ctx.runId))) {
         const suppressedResult = this.buildSuppressedCancelledResult(toolCall, startTime);
+        if (isDeclaredProgramCall) attachCancelledProgramOutcome(suppressedResult, result, this.ctx.sessionId);
         langfuse.endSpan(toolSpanId, {
           success: false,
           error: suppressedResult.error,
@@ -876,7 +828,7 @@ export class ToolExecutionEngine {
         return suppressedResult;
       }
 
-      const structuredFailure = result.success
+      const structuredFailure = result.success && !isDeclaredProgramCall
         ? detectStructuredToolFailure(result.output)
         : null;
 
@@ -910,7 +862,7 @@ export class ToolExecutionEngine {
 
       // Awaited: the Jev advisory scan inside must settle before the result is
       // emitted (tool_call_end) or persisted, so its metadata is deterministic.
-      await publishToolEnvAssistNoticeOrPark({ toolName: toolCall.name, toolCallId: toolCall.id, result: toolResult, modelResult: normalizedResult, sessionId: this.ctx.sessionId, runId: this.ctx.runId, onEvent: this.ctx.onEvent, signal: toolAbortController.signal });
+      await publishToolEnvAssistNoticeOrPark({ toolName: toolCall.name, toolCallId: toolCall.id, result: toolResult, modelResult: normalizedResult, sessionId: this.ctx.sessionId, runId: this.ctx.runId, onEvent: this.ctx.onEvent, attended: () => isAttendedRun(this.ctx), signal: toolAbortController.signal });
       await handleToolResultBookkeeping({
         ctx: this.ctx,
         contextAssembly: this.contextAssembly,
@@ -1013,30 +965,14 @@ export class ToolExecutionEngine {
 
       let preservedToolResult = markFileEvidenceResult(toolCall, toolResult);
       preservedToolResult = await attachDocumentOrigin(toolCall, preservedToolResult, this.ctx.messages, this.ctx.workingDirectory);
-      preservedToolResult = this.appendBackgroundCompletionReminder(preservedToolResult);
 
-      // User-configurable Post-Tool Hook
-      if (this.ctx.hookManager) {
-        try {
-          const toolInput = JSON.stringify(toolCall.arguments);
-          const toolOutput = preservedToolResult.output || '';
-          const userPostResult = await this.ctx.hookManager.triggerPostToolUse(
-            toolCall.name,
-            toolInput,
-            toolOutput,
-            this.ctx.sessionId
-          );
-
-          if (userPostResult.message) {
-            this.contextAssembly.injectSystemMessage(
-              `<post-tool-hook>\n${userPostResult.message}\n</post-tool-hook>`,
-              'post-tool-hook',
-            );
-          }
-        } catch (error) {
-          logger.error('[AgentLoop] User post-tool hook error:', error);
-        }
+      const delivered = await lifecycle.after(toolCall, preservedToolResult, result.result);
+      if (delivered !== preservedToolResult) {
+        preservedToolResult = { toolCallId: toolCall.id, duration: toolResult.duration, ...delivered };
+      } else if (delivered.success) {
+        staged?.publish();
       }
+      preservedToolResult = reconcileProgramOutcomeAfterLifecycle(toolCall, preservedToolResult, this.ctx);
 
       // Builtin 设计质量自检（Kun 借鉴）：写/改前端文件后扫 AI 痕迹，advisory 回注让模型下一轮自我修正。
       // 纯 advisory：不把工具标记为失败、不拦截本轮。详见 src/host/quality 与借鉴清单。
@@ -1125,22 +1061,10 @@ export class ToolExecutionEngine {
         });
       }
 
-      // Planning Post-Tool Hook
-      if (this.ctx.enableHooks && this.ctx.planningService) {
-        try {
-          const postResult = await this.ctx.planningService.hooks.postToolUse({
-            toolName: toolCall.name,
-            toolParams: toolCall.arguments,
-            toolResult: normalizedResult,
-          });
-
-          if (postResult.injectContext) {
-            this.contextAssembly.injectSystemMessage(postResult.injectContext, 'planning-hook');
-          }
-        } catch (error) {
-          logger.error('Post-tool hook error:', error);
-        }
-      }
+      await lifecycle.planAfter(toolCall, preservedToolResult);
+      // Drain only after the filter has settled. Failed deliveries leave the
+      // notification in the registry for the next successful result.
+      if (preservedToolResult.success) preservedToolResult = this.appendBackgroundCompletionReminder(preservedToolResult);
 
       langfuse.endSpan(toolSpanId, {
         success: preservedToolResult.success,
@@ -1149,7 +1073,7 @@ export class ToolExecutionEngine {
       });
 
       const observedToolResult = summarizeArtifactRepairFileEvidenceForObservation(
-        sanitizeToolResultForObservation(toolCall, preservedToolResult),
+        sanitizeToolResultForObservation(toolCall, preservedToolResult, this.ctx.sessionId),
         toolCall,
       );
       logger.debug(` Emitting tool_call_end for ${toolCall.name} (success)`);
@@ -1177,7 +1101,7 @@ export class ToolExecutionEngine {
       return preservedToolResult;
     } catch (error) {
       watchdog.stop();
-      if (settleEnvBlockedTool(error, { runId: this.ctx.runId, toolCallId: toolCall.id, markCancelled: () => this.ctx.control.markCancelled(), toolName: toolCall.name, args: toolCall.arguments, sessionId: this.ctx.sessionId })) {
+      if (settleEnvBlockedTool(error, { runId: this.ctx.runId, toolCallId: toolCall.id, markCancelled: () => this.ctx.control.markCancelled(), toolName: toolCall.name, args: toolCall.arguments, sessionId: this.ctx.sessionId, attended: () => isAttendedRun(this.ctx) })) {
         // The run parks with no tool result, so the card is the only thing the user sees: publish it from the blocker.
         // ponytail: synthetic not_authorized result — calendar and mail_draft park today (envBlockForToolFailure); the card target comes from the blocker.
         await publishParkedEnvAssistNotice({ error, toolName: toolCall.name, sessionId: this.ctx.sessionId, runId: this.ctx.runId, onEvent: this.ctx.onEvent })
@@ -1213,7 +1137,9 @@ export class ToolExecutionEngine {
   createModelCallback(): (prompt: string) => Promise<string> { return toolModelCallback(this.ctx); }
 
   private appendBackgroundCompletionReminder(result: ToolResult): ToolResult {
-    if (!this.ctx.sessionId) return result;
+    // A ProgramOutcome projects as a bounded JSON envelope, not the output text.
+    // Leave pending reminders for a regular tool result or the idle wake consumer.
+    if (!this.ctx.sessionId || result.metadata?.programOutcome) return result;
     // 按 session 级 drain：记录钉着派生时的 runId，按当前 runId 过滤会让跨 run 的完成通知永远匹配不上而静默丢失。
     const records = getBackgroundSubagentRegistry().drainCompletionNotifications({
       sessionId: this.ctx.sessionId,

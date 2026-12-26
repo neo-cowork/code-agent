@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { readFileSync, readdirSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { load as loadYaml } from 'js-yaml';
@@ -7,7 +8,7 @@ const repoRoot = resolve(import.meta.dirname, '../..');
 const testsRoot = resolve(repoRoot, 'tests');
 const workflowsRoot = resolve(repoRoot, '.github/workflows');
 
-type WorkflowStep = { run?: string };
+type WorkflowStep = { name?: string; run?: string; if?: string };
 type WorkflowJob = {
   'timeout-minutes'?: number;
   strategy?: { 'fail-fast'?: boolean; matrix?: { shard?: number[] } };
@@ -60,9 +61,9 @@ const preMergeRunCommands = readdirSync(workflowsRoot, { withFileTypes: true })
   .filter((run) => run.includes('vitest'));
 
 describe('pre-merge Vitest selection', () => {
-  it('keeps all four shards independent with room for slow merge groups', () => {
+  it('keeps all six shards independent with room for slow merge groups', () => {
     const unit = readWorkflow('swarm-ci.yml').jobs?.unit;
-    expect(unit?.strategy?.matrix?.shard).toEqual([1, 2, 3, 4]);
+    expect(unit?.strategy?.matrix?.shard).toEqual([1, 2, 3, 4, 5, 6]);
     expect(unit?.strategy?.['fail-fast']).toBe(false);
     expect(unit?.['timeout-minutes']).toBe(35);
   });
@@ -83,10 +84,11 @@ describe('pre-merge Vitest selection', () => {
     }
     const linux = swarm.jobs?.['linux-sandbox'];
     expect(linux?.['runs-on']).toBe('ubuntu-22.04');
-    expect(linux?.if).toBeUndefined();
+    expect(linux?.if).toBe("needs.queue-scope.outputs.docs == 'false'");
     expect(linux?.steps?.some((step) => step.run?.includes('apt-get install -y bubblewrap'))).toBe(true);
     const steps = linux?.steps ?? [];
-    const dependencyIndex = steps.findIndex((step) => step.run === 'npm ci --ignore-scripts');
+    const dependencyIndex = steps.findIndex((step) => step.name === 'Install dependencies');
+    expect(steps[dependencyIndex]?.run).toContain('npm ci --ignore-scripts');
     const nodeIndex = steps.findIndex((step) => step.run?.includes('/usr/local/bin/node'));
     expect(dependencyIndex).toBeGreaterThan(-1);
     expect(nodeIndex).toBeGreaterThan(dependencyIndex);
@@ -114,7 +116,7 @@ describe('pre-merge Vitest selection', () => {
   it('runs every Darwin-gated Vitest file on macOS and gates the merge queue on it', () => {
     const swarm = readWorkflow('swarm-ci.yml');
     const darwin = swarm.jobs?.darwin;
-    expect(darwin?.if).toBe("github.event_name == 'merge_group'");
+    expect(darwin?.if).toBe("github.event_name == 'merge_group' && needs.queue-scope.outputs.docs == 'false'");
     expect(darwin?.['runs-on']).toBe('macos-latest');
     const run = darwin?.steps?.find((step) => step.run?.includes('npx vitest run'))?.run ?? '';
     const darwinGatedFiles = readdirSync(testsRoot, { recursive: true, withFileTypes: true })
@@ -129,5 +131,60 @@ describe('pre-merge Vitest selection', () => {
     expect(swarm.jobs?.['merge-queue-gate']?.needs).toContain('darwin');
     const gateRun = swarm.jobs?.['merge-queue-gate']?.steps?.[0]?.run ?? '';
     expect(gateRun).toContain('test "${{ needs.darwin.result }}" = success');
+  });
+});
+
+describe('merge queue documentation lane', () => {
+  const jobs = readWorkflow('swarm-ci.yml').jobs!;
+  const scope = jobs['queue-scope'].steps!.find(step => step.run?.includes('group.diff'))!.run!;
+  const python = scope.split("<<'PYTHON'\n")[1].split('\nPYTHON')[0];
+  const gate = jobs['merge-queue-gate'].steps![0].run!;
+
+  it('retains document-specific checks before the scope job can succeed', () => {
+    const checks = jobs['queue-scope'].steps!.find(step => step.run?.includes('npx vitest run'));
+    expect(checks?.if).toBe("steps.scope.outputs.docs == 'true'");
+    for (const file of ['scripts/attention-budget-ratchet.mjs', 'tests/scripts/docVersionConsistency.test.ts',
+      'tests/scripts/modelFacingDocs.test.ts', 'tests/unit/docs/intelX64Support.contract.test.ts']) {
+      expect(checks?.run).toContain(file);
+    }
+  });
+
+  it('classifies the complete NUL-delimited diff including type and old paths', () => {
+    const modified = ':100644 100644 abc def M\0';
+    const docs = modified + 'docs/architecture/overview.md\0';
+    const classify = (input: string) =>
+      spawnSync('python3', ['-c', python.replace('pathlib.Path(sys.argv[1]).read_bytes()', 'sys.stdin.buffer.read()')], { input }).status;
+    expect(classify(docs + modified + 'README.md\0')).toBe(0);
+    const added = ':000000 100644 000 def A\0';
+    expect(classify(docs + added + 'docs/architecture/task-continuity.md\0')).toBe(0);
+    expect(classify(added + 'docs/guides/calendar.md\0')).toBe(0);
+    for (const entry of ['docs/guides/skill.md', 'docs/architecture/review.md', 'src/index.md',
+      'docs/guides/tool.sh', 'docs/guides/agents.md', 'docs/guides/claude.md']) {
+      expect(classify(docs + added + entry + '\0')).not.toBe(0);
+    }
+    for (const header of [added.replace('100644', '120000'), added.replace('100644', '100755'), added.replace(' A', ' M')]) {
+      expect(classify(header + 'docs/guides/calendar.md\0')).not.toBe(0);
+    }
+    for (const extra of ['src/a.ts', 'REVIEW.md', 'docs/architecture/AGENTS.md', 'docs/guides/../x.md', 'docs/architecture/x.md\ny']) {
+      expect(classify(docs + modified + extra + '\0')).not.toBe(0);
+    }
+    for (const input of ['', docs.replace('100644', '120000'), docs.replace(' M', ' D'), docs.slice(0,-1)]) {
+      expect(classify(input)).not.toBe(0);
+    }
+  });
+
+  it('rejects failed scope checks, missing outputs, and any skipped job on ordinary batches', () => {
+    const run = (result: string, docs: string, rest: string) => {
+      const script = gate.replaceAll('${{ needs.queue-scope.result }}', result)
+        .replaceAll('${{ needs.queue-scope.outputs.docs }}', docs)
+        .replace(/\$\{\{ needs\.[\w-]+\.result \}\}/g, rest);
+      return spawnSync('bash', ['-c', script]).status;
+    };
+    expect(run('success','true','skipped')).toBe(0);
+    expect(run('success','false','success')).toBe(0);
+    expect(run('failure','true','skipped')).not.toBe(0);
+    expect(run('success','','success')).not.toBe(0);
+    expect(run('success','false','skipped')).not.toBe(0);
+    expect(run('success','true','failure')).not.toBe(0);
   });
 });

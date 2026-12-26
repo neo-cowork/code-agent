@@ -14,7 +14,7 @@
 // DOCX 另扫 Markdown 行内/段落标记，避免 Bash/python-docx 把字面星号交付给用户。
 // ============================================================================
 
-import { existsSync, statSync } from 'node:fs';
+import { statSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
@@ -32,9 +32,18 @@ import type { DeclaredDeliverables } from './artifactState';
 import type { RunStartFileEvidence, WorkspaceSnapshot } from '../workspaceSnapshot';
 import { findMarkdownResidue } from '../../tools/modules/network/docxMarkdownResidue';
 import { currentMessages } from './documentEvidenceBoundary';
-import { namesInputFile, namesOutputFile, readClaimClause, readPresentedClause, requestTurn } from './deliverableFreshness';
+import { collectExistingProductionClaims, createOlderClaimEvaluator, extractClaimedDeliverablePaths, requestTurn } from './deliverableFreshness';
 import { collectProducedPathsThisRun, namedCreatedFormat, namedRequestedFileWrittenThisTurn, verifyRequestedWrites } from './deliverableProducedFiles';
-import { readbackFileEvidence } from './fileEvidenceReadback';
+import { extractUserRequest } from '../../../shared/utils/turnScaffold';
+import { isBackgroundWakeMessage } from './backgroundWakeMessage';
+import { claimsUnexecutedBackgroundDelegation } from './unexecutedDelegationCheck';
+import { missingNamedOutputs } from './missingNamedOutputs';
+import { analyzeRequestedOutputs, isCompletedBackgroundWake, isReadOnlyVerificationRequest, isSubstituteOrProcessFileForRequest, resolveRequestedOutputs } from './requestedOutputs';
+import type { RequestedOutputs } from '../../task/requestedOutputSlots';
+import {
+  inspectFileEvidenceBoundary,
+  readbackFileEvidence,
+} from './fileEvidenceReadback';
 import {
   generateBoundaryNonce,
   stripBoundaryNonce,
@@ -51,39 +60,6 @@ import {
 
 const logger = createLogger('DeliverableDiskCheck');
 
-/** 声称产物的动词；词表与 postLaunchSignals.CLAIM_VERB_PATTERN 同源，另补「已交付/交付了」和「已经 / 已为你 / 已成功」这类写法。 */
-const CLAIM_VERB_PATTERN = /已(?:经)?(?:为[你您]|帮[你您]|成功|重新)?(?:写入|创建|生成|保存|落盘|交付)|写到|保存到|生成了|交付了|created|wrote|written to|saved to|generated/i;
-
-/**
- * 引号/反引号包住的路径（容忍空格与中文——「已保存为 `周报 最终版.md`」这种形状只有
- * 引号形态抓得到，裸 token 正则被空格截断）。
- */
-const QUOTED_PATH_PATTERN = /[`"'「『]([^`"'」』\n]{1,200}\.[A-Za-z0-9]{1,8})[`"'」』]/g;
-const OPEN_LINK_PATH_PATTERN = /\[([^\]\n]{1,200}\.[A-Za-z0-9]{1,8})\]\(!open\)/g;
-
-/** 裸路径 token：字符集带 CJK（\w 不含汉字），仍要求有分隔符或 ~/./.. 开头才算路径。 */
-const BARE_PATH_TOKEN_PATTERN = /(?:~|\.{1,2})?(?:[\w.\\/-]|[\u4e00-\u9fff])*[\w\u4e00-\u9fff-]\.[A-Za-z0-9]{1,8}/g;
-
-/**
- * 引号候选无路径形状时的兜底：扩展名须是真交付物类型（网页/文档/表格/演示/媒体/压缩包）。
- * 没有这条，`console.log`/`v2.1`/`Node.js`/`Vue.js` 这类引号标识符都会被抽成交付物声称
- * （ai-review #2007 Important）：误判缺失 → 白跑补轮、修复提示诱导模型在工作区造出
- * console.log 垃圾文件、预算用尽后 final 被追加错误的「未交付」说明。
- */
-const DELIVERABLE_BARE_EXTENSIONS = new Set([
-  'html', 'htm', 'md', 'txt', 'csv', 'pdf', 'json', 'zip', 'ts',
-  'png', 'jpg', 'jpeg', 'gif', 'svg', 'webp',
-  'mp4', 'mov', 'webm', 'mp3', 'wav', 'pptx', 'docx', 'xlsx',
-]);
-
-/** 删除/改写语境的子句不抽交付物——「已删除旧的 `x.ts`」里的路径不该被勒令复活。 */
-const DELETION_CLAUSE_PATTERN = /删除|移除|删掉|重命名|deleted?|removed?|renamed?/i;
-
-/** 子句边界：声称动词的管辖范围到句/逗号为止，不能按全文闸（一句「已创建」不该给整段贴标签）。 */
-const CLAUSE_BOUNDARY = /[。！？；!?\n，,、；;]/;
-/** 判断是不是本轮产出时，英文句号也是句界（缩写和反引号里的不算）：前一句的动词管不到后一句的文件。 */
-const FRESHNESS_CLAUSE_BOUNDARY = /[。！？；!?\n，,、；;]|(?<!\b(?:e\.g|i\.e|etc|vs))\.\s+(?=(?:[^`]*`[^`]*`)*[^`]*$)/i;
-
 export interface DeliverableClaim {
   /** 模型写的原始路径 */
   claimed: string;
@@ -93,7 +69,7 @@ export interface DeliverableClaim {
   source: 'declared' | 'inferred' | 'written';
 }
 
-type DeliverableMissingKind = 'not_on_disk' | 'empty' | 'placeholder' | 'markdown_residue' | 'none_produced';
+type DeliverableMissingKind = 'not_on_disk' | 'empty' | 'placeholder' | 'markdown_residue' | 'slide_background' | 'none_produced' | 'unexecuted_delegation';
 
 export interface DeliverableMissing {
   claim: DeliverableClaim;
@@ -127,78 +103,40 @@ function referencesInputMaterials(value: string): boolean {
   return TURN_OUTCOME.INPUT_MATERIALS_DIR_NAMES.some((name) => segments.includes(normalizeNfc(name)));
 }
 
-function looksLikeBarePath(token: string): boolean {
-  return token.includes('/') || token.includes('\\') || token.startsWith('.') || token.startsWith('~');
-}
-
-/** Windows 盘符绝对路径前缀——裸 token 正则不含 ':'，先整段摘出来保住盘符（第六轮 Nit）。 */
-const WINDOWS_DRIVE_PATH_PATTERN = /[A-Za-z]:[\\/][\w.\\/\u4e00-\u9fff -]*[\w\u4e00-\u9fff-]\.[A-Za-z0-9]{1,8}/g;
-
-/**
- * 从最终回复正文抽取「声称交付」的文件路径。
- * 先剥 URL 与 host:port 链接（以扩展名结尾的链接不是本地交付物，抽出来只会误判
- * not_on_disk）和闭合代码围栏（构建日志/命令回显里的 written to 不是交付声称；
- * 未闭合围栏不剥，免得一路吞到正文结尾把后面的真声称漏掉），再按**子句**闸：
- * 只有含声称动词、且非删除/改写语境的子句才抽——全文闸会让一句「已创建」把
- * 整段里的 `console.log`/`v2.1` 都贴成交付物（ai-review #2007 Important）。
- * view 缺省是落盘核对用的全部声称。'stated' 只留说本轮产出的（去掉来源文件，以及说以前、举例、转述
- * 输出的句子，这些记进 exempted：路径 → 原因）；'completed' 在此之上只留完成口吻、且用了声称动词的；
- * 'unlisted' 是完成口吻、但没用声称动词表里的动词的（已导出为 x、x 写好了）。
- * 'mentioned' 是回复里提到的全部文件，不要求有动词，只去掉来源文件和上面那几种句子。
- * 'presented' 是整轮没有新产出时用的读法（见 presentedStaleFiles）：回复摆出来的每个交付物类型的文件，不带引号的文件名也收，
- * 只去掉紧贴文件名说是以前的 / 是材料的，以及打算、问话、说没做成的句子；'result' 是其中被说成成品的（nouns：请求要的文档名）。
- */
-function extractClaimedDeliverablePaths(
-  text: string, view?: 'stated' | 'completed' | 'unlisted' | 'mentioned' | 'presented' | 'result', exempted?: Map<string, string>, nouns: readonly string[] = [],
-): string[] {
-  const prose = text
-    .replace(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\/\S+/g, ' ')
-    // host:port 链接（localhost:5173/index.html）；要字母打头，10:30 这种时间形状不吃。
-    .replace(/[a-zA-Z][\w.-]*:\d+\S*/g, ' ')
-    .replace(/```[\s\S]*?```/g, '\n')
-    .replace(OPEN_LINK_PATH_PATTERN, '`$1`')
-    // 交付动词与紧随其后的文件位置常被逗号隔开，其他子句仍保持独立。
-    .replace(/[，,]\s*(?=(?:(?:文件|文档|产物)名?(?:位置|路径|在|为|是|：|:)|(?:路径|位置)(?:在|为|是|：|:)|保存在|存放在|放在|位于|详见|请见|见\s*[`"'「『]))/g, ' ');
-  const found: string[] = [];
-  const shown = view === 'presented' || view === 'result';
-  // 问号是句界，切分时会丢：先在它前面留个记号，才知道这一句是不是问话。
-  for (const piece of (shown ? prose.replace(/[?？]/g, '\uE001$&') : prose).split(view ? FRESHNESS_CLAUSE_BOUNDARY : CLAUSE_BOUNDARY)) {
-    const clause = piece.replace(/\uE001/g, '');
-    if (DELETION_CLAUSE_PATTERN.test(clause)) continue;
-    const pointed = shown ? readPresentedClause(clause, CLAIM_VERB_PATTERN, piece.endsWith('\uE001'), nouns) : undefined;
-    const reading = view && !shown ? readClaimClause(clause, CLAIM_VERB_PATTERN) : undefined;
-    if (!pointed && !(reading ? reading.claim || view === 'mentioned' : CLAIM_VERB_PATTERN.test(clause))) continue;
-    if ((view === 'completed' || view === 'unlisted') && !(reading?.completed && reading.listed === (view === 'completed'))) continue;
-    if (view === 'result' && !pointed?.result) continue;
-    const paths: string[] = [];
-    const clauseWithoutDrivePaths = (pointed?.output ?? reading?.output ?? clause).replace(WINDOWS_DRIVE_PATH_PATTERN, (match) => {
-      paths.push(match);
-      return ' ';
-    });
-    for (const match of clauseWithoutDrivePaths.matchAll(QUOTED_PATH_PATTERN)) {
-      const candidate = match[1].trim();
-      if (!candidate || candidate.includes('\n')) continue;
-      const extension = candidate.slice(candidate.lastIndexOf('.') + 1).toLowerCase();
-      if (looksLikeBarePath(candidate) || DELIVERABLE_BARE_EXTENSIONS.has(extension)) paths.push(candidate);
-    }
-    const quoted = [...paths];
-    for (const match of clauseWithoutDrivePaths.matchAll(BARE_PATH_TOKEN_PATTERN)) {
-      // `//host/path` 是 URL 剥剩的协议相对形态，不是本地路径。
-      if (match[0].startsWith('//')) continue;
-      if (looksLikeBarePath(match[0])) paths.push(match[0]);
-      // 「新周报在 周报.md」：不带引号也没有路径形状的文件名，只在 presented 读法里收，扩展名须是交付物类型。
-      else if (pointed && DELIVERABLE_BARE_EXTENSIONS.has(match[0].slice(match[0].lastIndexOf('.') + 1).toLowerCase())
-        && !quoted.some((candidate) => candidate.includes(match[0]))) paths.push(match[0]);
-    }
-    const exempt = pointed ? pointed.exempt : reading?.exempt;
-    if (exempt) for (const path of paths) exempted?.set(normalizeNfc(path), exempt);
-    else found.push(...paths);
-  }
-  return [...new Set(found.map(normalizeNfc))].filter((candidate) => !referencesInputMaterials(candidate));
-}
-
 function lastUserTimestamp(messages: readonly Message[]): number {
   return [...messages].reverse().find((message) => message.role === 'user')?.timestamp ?? 0;
+}
+
+function isInternalWakeUserMessage(message: Message): boolean {
+  return message.role === 'user'
+    && (isBackgroundWakeMessage(message) || message.metadata?.relayedInput?.source === 'background-wake');
+}
+
+function latestRealUserMessage(messages: readonly Message[]): Message | undefined {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (
+      message.role === 'user'
+      && !message.isMeta
+      && message.visibility !== 'rewound'
+      && typeof message.content === 'string'
+      && !isInternalWakeUserMessage(message)
+    ) {
+      return message;
+    }
+  }
+  return undefined;
+}
+
+function activeRequestAnchorTimestamp(messages: readonly Message[]): number {
+  const latestUser = currentMessages(messages).find((message) => message.role === 'user');
+  if (latestUser && isInternalWakeUserMessage(latestUser)) {
+    const realUser = latestRealUserMessage(messages);
+    if (realUser && typeof realUser.timestamp === 'number' && realUser.timestamp > 0) {
+      return realUser.timestamp;
+    }
+  }
+  return lastUserTimestamp(messages);
 }
 
 /** 与 postLaunchSignals.expandUserPath 同口径展开 ~——模型写 ~/Desktop/x.md 并声称时，不展开会误判 not_on_disk。 */
@@ -335,32 +273,51 @@ const REQUESTED_FILE_FORMATS: readonly { format: string; pattern: RegExp }[] = [
   { format: 'pdf', pattern: /\bpdf\b/i },
   { format: 'csv', pattern: /\bcsv\b/i },
   { format: 'image', pattern: /\b(?:png|jpe?g|image)\b|图片文件|图像文件/i },
+  { format: 'video', pattern: /\b(?:mp4|mov|webm)\b|视频文件|短片|动画视频/i },
   { format: 'audio', pattern: /\b(?:wav|mp3|audio)\b|音频/i },
   { format: 'html', pattern: /\bhtml\b|网页文件/i },
   { format: 'zip', pattern: /\bzip\b|压缩包/i },
 ];
-const REQUESTED_DELIVERABLE_VERB_PATTERN = /\b(?:create|make|produce|generate|fill|export|save)\b|创建|制作|生成|做|填充|导出|保存|存为|输出/i;
-const NEGATED_REQUESTED_DELIVERABLE_PATTERN = /(?:不要|无需|不用|不需要|don't|do not|never)\s*(?:帮我)?\s*(?:创建|制作|生成|做|填充|导出|保存|存为|输出|create|make|produce|generate|fill|export|save)/i;
+const REQUESTED_DELIVERABLE_VERB_PATTERN = /\b(?:create|make|produce|generate|fill|export|save|deliver)\b|创建|制作|生成|做(?!验证|校验|核验|核对|检查|测试|审查|排查)|填充|导出|保存|另存|存为|输出|交付(?!物|标准|清单|状态|情况|方式)|另附|附上|附带/i;
 const HOW_TO_QUESTION_PATTERN = /^\s*(?:(?:how|what|why|when|where)\b|请问|如何|怎么|怎样|什么是|能否解释|可以解释)[\s\S]*[?？]?\s*$/i;
 const FILE_FORMAT_SOURCE = REQUESTED_FILE_FORMATS.map(({ pattern }) => `(?:${pattern.source})`).join('|');
 const PRODUCE_VERB_SOURCE = '创建|制作|生成|做|填充|导出|保存|输出';
 /** 量化交付（生成一个/一份）才算要文件；「生成 pdf 的流程」这种紧挨着的提及不算。 */
-const QUANTIFIED_FILE_REQUEST = new RegExp(`(?:${PRODUCE_VERB_SOURCE})\\s*(?:出|成|为)?\\s*一[个份张]`, 'i');
+const QUANTIFIED_FILE_REQUEST = new RegExp(`(?:${PRODUCE_VERB_SOURCE})\\s*(?:出|成|为)?\\s*一[个份张段支条]`, 'i');
 /** 动词和格式连写（生成xlsx、输出图片文件）。中间隔了空格或「关于」不算。 */
 const GLUED_FILE_REQUEST = new RegExp(`(?:${PRODUCE_VERB_SOURCE})(?:出|成|为)?(?:${FILE_FORMAT_SOURCE}|文件(?!夹))`, 'i');
-const ENGLISH_FILE_REQUEST = /\b(?:create|make|produce|generate|fill|export|save)\s+(?:an?\s+)?(?:[\w.-]+\s+){0,3}?(?:xlsx|excel|spreadsheet|docx|pptx|powerpoint|ppt|pdf|csv|png|jpe?g|html|wav|mp3|zip|file)\b/i;
+const ENGLISH_FILE_REQUEST = /\b(?:create|make|produce|generate|fill|export|save)\s+(?:an?\s+)?(?:[\w.-]+\s+){0,3}?(?:xlsx|excel|spreadsheet|docx|pptx|powerpoint|ppt|pdf|csv|png|jpe?g|mp4|mov|webm|video|html|wav|mp3|zip|file)\b/i;
 const EXPLICIT_SAVE_REQUEST = /导出|保存为|存为|\bexport\b|\bsave\s+as\b/i;
 const EXPLICIT_FILE_PHRASE = /文件(?!夹)|保存为|存为|\bsave\s+as\b|\bexport\b|导出/i;
 const FILE_NOUN = /文件(?!夹)|\bfile\b/i;
 const CONVERSATIONAL_READ_REQUEST = /(?:读|阅读|看看|查看)|summarize|summarise|生成摘要|总结一下|帮我总结/i;
 const QUESTION_CUE = /[?？]|什么|为何|为什么|怎么|如何/;
-const TOPICAL_FORMAT_MENTION = /(?:关于|对于|有关|about|regarding)\s*(?:[\w\u4e00-\u9fff]{0,8}\s*)?(?:pdf|xlsx|excel|docx|word|pptx|powerpoint|html|csv|png|jpe?g|image)\b/i;
+const TOPICAL_FORMAT_MENTION = /(?:关于|对于|有关|about|regarding)\s*(?:[\w\u4e00-\u9fff]{0,8}\s*)?(?:pdf|xlsx|excel|docx|word|pptx|powerpoint|html|csv|png|jpe?g|image|mp4|mov|webm|video)\b/i;
 /** 点名产物工具。needsArtifactTaskBrief 把裸「生成」也算产物任务，「生成摘要」会误伤，不用它。 */
 const NAMED_PRODUCING_TOOL = /\b(?:write_file|excel_generate|ExcelAutomate|ppt_generate|docx_generate|pdf_generate|PdfAutomate|DocEdit|image_generate|chart_generate|ProposeCanvasOps|ProposeSlidesOps|ProposeVideoOps)\b|(?:用|使用|调用)\s*(?:Write|Excel|PPT|PowerPoint|Design)\b/i;
 
+const INTERNAL_META_FEEDBACK_PREFIX_PATTERN = /^\s*<(?:deliverable-disk-check|artifact-render-review|system-reminder|background_task_hidden_wake)\b/i;
+
+function isInternalMetaFallbackUserMessage(message: Message): boolean {
+  if (isInternalWakeUserMessage(message)) return true;
+  if (!message.isMeta) return false;
+  if (typeof message.content !== 'string' || !message.content.trim()) return true;
+  return INTERNAL_META_FEEDBACK_PREFIX_PATTERN.test(message.content);
+}
+
 function latestCurrentUserText(messages: readonly Message[]): string {
   const latestUser = currentMessages(messages).find((message) => message.role === 'user');
-  return typeof latestUser?.content === 'string' ? latestUser.content.trim() : '';
+  if (!latestUser) return '';
+  if (isInternalMetaFallbackUserMessage(latestUser)) {
+    const realUser = latestRealUserMessage(messages);
+    if (realUser && typeof realUser.content === 'string' && realUser.content.trim()) {
+      return extractUserRequest(realUser.content).trim();
+    }
+    if (isInternalWakeUserMessage(latestUser)) {
+      return '';
+    }
+  }
+  return typeof latestUser.content === 'string' ? extractUserRequest(latestUser.content).trim() : '';
 }
 
 function hasConcreteFileFormat(text: string): boolean {
@@ -469,15 +426,25 @@ function closestRequestedFileFormat(text: string, verbIndexes: readonly number[]
   return distanceToVerb(phraseAt) <= 120 ? 'file' : undefined;
 }
 
-function requestedDeliverableFormat(messages: readonly Message[], delegatedRequest?: string): string | undefined {
+function requestedDeliverableFormat(messages: readonly Message[], delegatedRequest?: string, contract?: RequestedOutputs): string | undefined {
+  if (contract) {
+    const resolved = resolveRequestedOutputs(delegatedRequest ?? '', contract);
+    if (resolved.isReadOnlyVerification) return undefined;
+    if (resolved.primaryExpectedFormat) return resolved.primaryExpectedFormat;
+  }
   if (!delegatedRequest && userRequestExemptsPlaceholderScan(messages)) return undefined;
   const text = delegatedRequest ?? latestCurrentUserText(messages);
-  if (!text || HOW_TO_QUESTION_PATTERN.test(text) || NEGATED_REQUESTED_DELIVERABLE_PATTERN.test(text)) return undefined;
-  if (isConversationalReadRequest(text)) return undefined;
-  const verbIndexes = [...text.matchAll(new RegExp(REQUESTED_DELIVERABLE_VERB_PATTERN.source, 'gi'))]
+  if (!text || HOW_TO_QUESTION_PATTERN.test(text) || isConversationalReadRequest(text)) return undefined;
+  const analysis = analyzeRequestedOutputs(text);
+  if (analysis.isReadOnlyVerification || analysis.allDeliverablesNegated || !analysis.affirmativeFormatText.trim()) return undefined;
+  const verbIndexes = [...analysis.affirmativeFormatText.matchAll(new RegExp(REQUESTED_DELIVERABLE_VERB_PATTERN.source, 'gi'))]
     .map((match) => match.index ?? -1).filter((index) => index >= 0);
-  if (verbIndexes.length === 0) return undefined;
-  return closestRequestedFileFormat(text, verbIndexes);
+  const closest = verbIndexes.length > 0 ? closestRequestedFileFormat(analysis.affirmativeFormatText, verbIndexes) : undefined;
+  if (closest) return closest;
+  if (analysis.hasNewOutputObligation && analysis.targetFiles.length > 0) {
+    return requestedFormatMentions(analysis.targetFiles[0])[0]?.format ?? 'file';
+  }
+  return undefined;
 }
 
 function taskClearlyAskedForProducingTool(text: string): boolean {
@@ -503,6 +470,8 @@ function runWroteNonScriptFile(
   workingDirectory: string,
   nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] },
   reported: readonly string[] = [],
+  requestText?: string,
+  requestedOutputs?: RequestedOutputs,
 ): boolean {
   const tempRoot = normalizeNfc(resolve(os.tmpdir())).replace(/[\\/]$/, '');
   const root = normalizeNfc(resolve(workingDirectory));
@@ -517,7 +486,10 @@ function runWroteNonScriptFile(
     const underTmp = (normalizedRaw === '/tmp' || normalizedRaw.startsWith('/tmp/')
       || (rawIsAbsolute && (resolved === tempRoot || resolved.startsWith(`${tempRoot}/`)))) && !insideRoot;
     if (underTmp) return false;
-    return !SCRIPT_EXTENSIONS.has(extname(normalizedRaw).toLowerCase());
+    if (SCRIPT_EXTENSIONS.has(extname(normalizedRaw).toLowerCase())) return false;
+    // 同名异格式替代稿（如要求 moon.png 却只写了 moon.svg）或过程目录/脚本文件不算已交付目标文件（NEO-090）
+    if ((requestText || requestedOutputs) && isSubstituteOrProcessFileForRequest(resolved, requestText, requestedOutputs, workingDirectory)) return false;
+    return true;
   });
 }
 
@@ -644,88 +616,6 @@ function hasNoneProducedProducingPremise(messages: readonly Message[], nudgeMana
   return true;
 }
 
-const CONTENT_READ_TOOLS = new Set(['read', 'read_file', 'file_read', 'readdocument', 'read_docx', 'read_pdf', 'read_xlsx']);
-const CONTENT_READ_COMMAND = /\b(?:cat|head|tail|less|more|bat|sed|awk|grep|rg|jq|wc|nl|strings|pandoc|textutil)\b/;
-
-/** 命令行照 shell 的规矩切成词：引号里的空格、反斜杠转义的空格都留在词里（cat "sales data.csv"、head sales\\ data.csv）。 */
-function shellWords(command: string): string[] {
-  return [...command.matchAll(/(?:[^\s"'`\\=<>|;&]|\\.|"(?:[^"\\]|\\.)*"|'[^']*')+/g)].map((word) => word[0].replace(/\\(.)|["']/g, '$1'));
-}
-
-/** 本轮成功读过这个文件的内容：Read 类工具的路径参数就是它，或 cat / head 这类读内容的命令里有一个词是它。列目录、ls、find 不算读过。 */
-function runReadFileContent(messages: readonly Message[], claimed: string): boolean {
-  const name = normalizeNfc(claimed).split(/[\\/]/).pop() ?? '';
-  const active = currentMessages(messages);
-  const succeeded = new Set(active.flatMap((message) => (message.toolResults ?? []).filter((result) => result.success).map((result) => result.toolCallId)));
-  return name.length > 0 && active.some((message) => (message.toolCalls ?? []).some((call) => {
-    const tool = call.name.toLowerCase();
-    if (!succeeded.has(call.id) || !(tool === 'bash' || CONTENT_READ_TOOLS.has(tool))) return false;
-    // 整个路径参数（文件名可以带空格）或命令里的一个词，文件名正好相等（「本周周报.md」不算读过「周报.md」）。
-    return Object.values(call.arguments ?? {}).some((value) => typeof value === 'string'
-      && (tool !== 'bash' ? [normalizeNfc(value).trim()] : CONTENT_READ_COMMAND.test(value) ? shellWords(normalizeNfc(value)) : [])
-        .some((part) => part.split(/[\\/]/).pop() === name));
-  }));
-}
-
-const NO_FILES: ReadonlySet<string> = new Set();
-/** 引号里的一段（原样留下），或不带引号、以扩展名结尾的一段。 */
-const GLUED_FILE_NAME = /([`"'「『][^`"'」』\n]*[`"'」』])|[^\s，。；,;`"'「『」』（）()[\]]+\.[A-Za-z0-9]{1,8}(?![A-Za-z0-9])/g;
-
-/**
- * 整轮没有新产出时的交付候选（FB-3640）。看的是本轮的账，不看回复用了哪个动词：
- *   1. 请求要的是一份文件或文档（requestTurn 的 document：产出动词带着周报 / 报告 / 纪要 / 方案这类文档名、「一份」或文件格式，没给文件名也算）；
- *   2. 本轮没有任何新产出的非脚本文件——修改账里的、产出类工具记了写入的，或命令输出 / 回复 / 声明里出现且 mtime 不早于本轮起点的。
- *      列目录（列目录工具、ls、find）既不算产出，也不算新旧证据。
- * 两条都成立时，回复摆给用户的每个交付物类型的文件都是候选，盘上是非空的旧文件就按未产出进同一条补轮。
- * 不算候选的只有三种：回复紧贴文件名说它是以前的 / 是材料，或那一句是打算、问话、说没做成（extract 的 presented 读法）；
- * 请求把它点成输入或要沿用；本轮读过它的内容。后两种压不过「回复把它说成新的或做好的」。
- * 有任何新产出、或请求要的不是文件或文档时返回空集，照此前的规则走。spared 记下被放过的文件和原因。
- */
-function presentedStaleFiles(
-  input: { messages: readonly Message[]; workingDirectory: string; finalText: string; nudgeManager?: NudgeModifiedFiles },
-  claimedPaths: readonly string[],
-  spared?: Map<string, string>,
-): ReadonlySet<string> {
-  const turn = requestTurn(input.messages);
-  if (!turn?.document) return NO_FILES;
-  /** 盘上非空的非脚本文件，并且过了 passes 这一条（缺省：只要在）。 */
-  const onDiskFile = (raw: string, passes: (mtimeMs: number) => boolean = () => true): boolean => {
-    if (SCRIPT_EXTENSIONS.has(extname(raw).toLowerCase()) || referencesInputMaterials(raw)) return false;
-    try {
-      const stat = statSync(normalizeDeliverablePath(raw, input.workingDirectory));
-      return stat.isFile() && stat.size > 0 && passes(stat.mtimeMs);
-    } catch {
-      return false;
-    }
-  };
-  const fresh = (raw: string, recorded: boolean): boolean => onDiskFile(raw, (mtimeMs) => recorded || mtimeMs >= turn.since);
-  // 「新周报在周报.md」：没有引号也没有空格时，文件名连着前文。盘上没有这一整段、却有它的某个后缀时，那个后缀才是文件：
-  // 在它前面补一个空格再读，前文（新周报在）才留得下来，供判断回复是不是把它叫成了新的。带引号的、带路径的不动。
-  const reply = input.finalText.replace(GLUED_FILE_NAME, (raw: string, quoted?: string) => {
-    if (quoted || /[\\/]/.test(raw) || existsSync(normalizeDeliverablePath(raw, input.workingDirectory))) return raw;
-    for (let from = 1; from < raw.length - 2; from += 1) {
-      if (existsSync(normalizeDeliverablePath(raw.slice(from), input.workingDirectory))) return `${raw.slice(0, from)} ${raw.slice(from)}`;
-    }
-    return raw;
-  });
-  const presented = extractClaimedDeliverablePaths(reply, 'presented', spared, turn.nouns);
-  const ledger = typeof input.nudgeManager?.getModifiedFilesSince === 'function' ? input.nudgeManager.getModifiedFilesSince(turn.since) : [];
-  if ([...ledger, ...runTouchedPathValues(input.messages, undefined, [], true)].some((raw) => fresh(raw, true))
-    || [...presented, ...claimedPaths, ...collectProducedPathsThisRun(input)].some((raw) => fresh(raw, false))) {
-    spared?.clear();
-    return NO_FILES;
-  }
-  const results = new Set(extractClaimedDeliverablePaths(reply, 'result', undefined, turn.nouns));
-  // 只收盘上非空的旧文件；不存在或 0 字节的仍归「要的文件没产出」那一支核对。
-  return new Set(presented.filter((path) => onDiskFile(path)).filter((path) => {
-    const reason = results.has(path) ? undefined
-      : namesInputFile(turn.text, path) ? 'input_file' : runReadFileContent(input.messages, path) ? 'read_this_turn' : undefined;
-    if (reason) spared?.set(path, reason);
-    else spared?.delete(path);
-    return !reason;
-  }));
-}
-
 /**
  * 收集本 run 的交付物声称。declared 只认本 run 内声明的（declaredAtMs 不早于最后一条
  * user 消息）：declareDeliverables 是会话级槽位，旧 run 的声明记到本轮头上，等于
@@ -765,7 +655,7 @@ export function collectDeliverableClaims(input: {
 
   // 没有产出动作的轮次：只在产出请求里核对回复，且只认完成口吻（「保存到 x」也用来讲解代码做了什么）。
   const active = runHasProducingActivity(input.messages);
-  const turn = requestTurn(input.messages);
+  const turn = requestTurn(input.messages, input.workingDirectory);
   if (active || turn?.production) {
     for (const candidate of extractClaimedDeliverablePaths(finalText, active ? undefined : 'completed')) push(candidate, 'inferred');
   }
@@ -780,16 +670,16 @@ export function collectDeliverableClaims(input: {
   // 请求点名要存成它、回复提到了它的（保存为 x →「新周报在 x」）。排在本轮写入之后，同一文件以写入来源为准。
   // 不存在的不进：那一支仍归「要的文件没产出」的核对管。
   if (turn?.production) {
-    const pointed = extractClaimedDeliverablePaths(finalText, 'mentioned').filter((candidate) => namesOutputFile(turn.text, candidate));
-    // 整轮没有新产出时，回复摆出来的旧文件也进账（presentedStaleFiles）；被放过的留一条带原因的日志。
-    const spared = new Map<string, string>();
-    const presented = presentedStaleFiles({ ...input, finalText }, claims.map((claim) => claim.resolved), spared);
+    const { candidates, spared } = collectExistingProductionClaims({
+      ...input, finalText, turnText: turn.text,
+      normalizePath: (raw) => normalizeDeliverablePath(raw, input.workingDirectory),
+      touchedPaths: runTouchedPathValues(input.messages, undefined, [], true),
+      claimedPaths: claims.map((claim) => claim.resolved),
+    });
     if (spared.size > 0) {
       logger.info('file in the reply of a run without fresh output was not taken as a delivery', { event: 'deliverable_presented_file_spared', files: Object.fromEntries(spared) });
     }
-    for (const candidate of [...extractClaimedDeliverablePaths(finalText, 'unlisted'), ...pointed, ...presented]) {
-      if (existsSync(normalizeDeliverablePath(candidate, input.workingDirectory))) push(candidate, 'inferred');
-    }
+    for (const candidate of candidates) push(candidate, 'inferred');
   }
   return claims;
 }
@@ -809,6 +699,8 @@ async function docxHasMarkdownResidue(filePath: string): Promise<boolean> {
  * IO 有界（ai-review #2007 Important）：最多处理 TURN_OUTCOME.MAX_DELIVERABLE_CLAIMS
  * 条声称；回读总字节超过 TURN_OUTCOME.MAX_DELIVERABLE_READBACK_BYTES 后降级为 stat
  * 存在性检查（candidate 证据，无 digest）——幻觉拦截不降级，回读哈希降级。
+ * 工作区外路径（绝对越界、`..` 穿越、符号链接逃逸）在第一次文件内容读取之前拦截：
+ * 0 字节回读、不计算外部文件 SHA-256、证据状态记 `not_run`。
  * 存在且非空的文档/表格/演示/网页/数据类交付物再抽正文扫占位符（词表与扫描
  * 细节见 deliverablePlaceholderScan / placeholderMarkers），命中与缺漏同路进
  * missing——同一条补轮，不另起闸。
@@ -823,14 +715,12 @@ export async function checkDeliverablesOnDisk(
   const seenRefs = new Set<string>();
   const scanned: PlaceholderScanInput[] = [];
   const messages = options?.messages ?? [];
-  const turn = requestTurn(messages);
-  const notStated = new Map<string, string>();
-  let stated: Set<string> | undefined;
-  let completed: Set<string> | undefined;
-  let mentioned: Set<string> | undefined;
-  let presented: ReadonlySet<string> | undefined;
-  const spared = new Map<string, string>();
-  let writes: Set<string> | undefined;
+  const olderCheck = createOlderClaimEvaluator({
+    messages, workingDirectory, reply: options?.finalText ?? finalReplyText(messages),
+    claimedPaths: claims.map((item) => item.resolved), nudgeManager: options?.nudgeManager,
+    normalizePath: (raw) => normalizeDeliverablePath(raw, workingDirectory),
+    getTouchedPaths: (includeNudge) => runTouchedPathValues(messages, includeNudge ? options?.nudgeManager : undefined, [], true),
+  });
   let readbackBytes = 0;
   // written 来源的文件可能已被后续脚本删掉/为空：静默跳过，也不进返回的 claims 账。
   const skippedWritten = new Set<DeliverableClaim>();
@@ -854,36 +744,33 @@ export async function checkDeliverablesOnDisk(
       else missing.push({ claim, kind: 'empty' });
       continue;
     }
-    // 新旧核对（FB-3640）：产出请求里，本轮声明的、或回复说本轮产出了的文件，三条过一条才认——本轮起点
-    // 之后改过（mtime）、在本轮修改账里（nudge）、或本轮工具结果记了同一路径的写入（脚本可保留原 mtime）。
-    // 回复或 ls 提到路径不算写入；都不过的现存旧文件按未产出进同一条补轮。放过的旧文件留一条带原因的日志。
-    // 回复说本轮产出：完成口吻的声称；不带完成口吻的「保存到 x」要请求里提到过这个文件（文件名去掉扩展名），
-    // 不然讲解代码的「它把配置保存到 config.json」会被当成交付。整轮没有新产出时不看措辞，见 presentedStaleFiles。
-    if (turn && stat.stat.mtimeMs < turn.since && claim.source !== 'written') {
-      const reply = options?.finalText ?? finalReplyText(messages);
-      stated ??= new Set(extractClaimedDeliverablePaths(reply, 'stated', notStated));
-      completed ??= new Set([...extractClaimedDeliverablePaths(reply, 'completed'), ...extractClaimedDeliverablePaths(reply, 'unlisted')]);
-      // 只认产出类工具记的写入：只读的 git diff 结果也带 changedFiles，不是本轮写的。
-      writes ??= new Set(runTouchedPathValues(messages, options?.nudgeManager, [], true)
-        .map((path) => normalizeDeliverablePath(path, workingDirectory)));
-      const stem = (claim.claimed.split(/[\\/]/).pop() ?? '').replace(/\.[A-Za-z0-9]{1,8}$/, '');
-      mentioned ??= new Set(extractClaimedDeliverablePaths(reply, 'mentioned', notStated));
-      presented ??= presentedStaleFiles({ messages, workingDirectory, finalText: reply, nudgeManager: options?.nudgeManager }, claims.map((item) => item.resolved), spared);
-      // 整轮没有新产出时，只在问话或打算里出现的文件（要保存到 x 吗？、我会把周报写到 x）不算回复说本轮产出了它。
-      const tentative = ['question', 'proposal'].includes(spared.get(claim.claimed) ?? '') ? spared.get(claim.claimed) : undefined;
-      const statedAsNew = claim.source === 'declared' || completed.has(claim.claimed) || presented.has(claim.claimed)
-        || (!tentative && ((stated.has(claim.claimed) && stem.length > 1 && turn.text.includes(stem))
-          || (mentioned.has(claim.claimed) && namesOutputFile(turn.text, claim.claimed))));
-      const accepted = !turn.production ? 'request_not_production'
-        : writes.has(claim.resolved) ? 'written_this_turn'
-          : statedAsNew ? undefined : tentative ?? notStated.get(claim.claimed) ?? (stated.has(claim.claimed) ? 'file_not_requested' : 'input_file');
+    if (olderCheck && stat.stat.mtimeMs < olderCheck.since && claim.source !== 'written') {
+      const accepted = olderCheck.acceptReason(claim);
       if (!accepted) {
-        // 格式名只在请求认出的格式就是这个文件的扩展名时才写；别的文件写「文件」，免得把补轮指到另一个格式上。
         const format = requestedDeliverableFormat(messages);
         missing.push({ claim, kind: 'none_produced', requestedFormat: format && claim.claimed.toLowerCase().endsWith(`.${format}`) ? format : 'file' });
         continue;
       }
       logger.info('claimed file predates this turn and was accepted', { event: 'deliverable_older_file_accepted', path: claim.resolved, reason: accepted });
+    }
+    let boundary: ReturnType<typeof inspectFileEvidenceBoundary>;
+    try {
+      boundary = inspectFileEvidenceBoundary(stat.hit, workingDirectory);
+    } catch {
+      if (claim.source === 'written') skippedWritten.add(claim);
+      else missing.push({ claim, kind: 'not_on_disk' });
+      continue;
+    }
+    if (boundary.status === 'outside_workspace') {
+      logger.warn('Deliverable disk check blocked content readback outside workspace boundary', {
+        path: claim.resolved, canonicalPath: boundary.canonicalPath, isSymlink: boundary.isSymlink,
+      });
+      if (!seenRefs.has(boundary.canonicalPath)) {
+        seenRefs.add(boundary.canonicalPath);
+        evidenceRefs.push(makeEvidenceRef({ kind: 'file', ref: boundary.canonicalPath, source: 'deliverable_disk_check', state: 'not_run' }));
+      }
+      // 严禁把工作区外文件送入正文占位符扫描或补轮回传（即使本轮曾有直接写入记录，也不得越界读取正文回传模型）。
+      continue;
     }
     scanned.push({ claimed: claim.claimed, resolved: claim.resolved, path: stat.hit, size: stat.stat.size });
     if (readbackBytes >= TURN_OUTCOME.MAX_DELIVERABLE_READBACK_BYTES) {
@@ -912,6 +799,10 @@ export async function checkDeliverablesOnDisk(
     for (const finding of await scanDeliverablesForPlaceholders(scanned)) {
       const claim = claimByResolved.get(finding.resolved);
       if (!claim) continue;
+      if (finding.invalidBackground) {
+        missing.push({ claim, kind: 'slide_background' });
+        continue;
+      }
       missing.push({ claim, kind: 'placeholder', placeholderHits: finding.hits });
     }
   }
@@ -942,10 +833,14 @@ export function formatDeliverableProblems(missing: readonly DeliverableMissing[]
     if (item.kind === 'none_produced') {
       return `DELIVERABLE_NONE_PRODUCED: ${item.requestedFormat ?? item.claim.claimed}`;
     }
+    if (item.kind === 'unexecuted_delegation') {
+      return `DELIVERABLE_UNEXECUTED_DELEGATION: ${item.requestedFormat ?? item.claim.claimed}`;
+    }
     if (item.kind === 'placeholder') {
       const first = item.placeholderHits?.[0];
       return `DELIVERABLE_PLACEHOLDER_CONTENT: ${item.claim.resolved}${first ? `（${first.location}：${first.fragment}）` : ''}`;
     }
+    if (item.kind === 'slide_background') return `DELIVERABLE_SLIDE_BACKGROUND: ${item.claim.resolved}`;
     if (item.kind === 'markdown_residue') {
       return `DELIVERABLE_MARKDOWN_RESIDUE: ${item.claim.resolved}`;
     }
@@ -980,6 +875,9 @@ function buildDeliverableRepairPrompt(missing: readonly DeliverableMissing[]): s
       const gap = noun === '文件' ? '' : ' ';
       return `${index + 1}. 用户请求的${gap}${noun}本轮没有生成。`;
     }
+    if (item.kind === 'unexecuted_delegation') {
+      return `${index + 1}. 你在回复中声称已将制作任务交给后台，但本轮从未成功调用 delegate_task，且请求的文件在磁盘上未生成。请立刻调用 delegate_task 一次派发完整制作与验证（不要只输出文字），或如实说明尚未启动后台任务。`;
+    }
     if (item.kind === 'placeholder') {
       const hitLines = (item.placeholderHits ?? []).map((hit) => `   - ${hit.location}：${wrapPlaceholderFragment(hit.fragment, nonce)}`);
       return [
@@ -989,6 +887,9 @@ function buildDeliverableRepairPrompt(missing: readonly DeliverableMissing[]): s
     }
     if (item.kind === 'markdown_residue') {
       return `${index + 1}. \`${item.claim.claimed}\`（核验路径 ${item.claim.resolved}）：DOCX 正文残留 Markdown 标记。`;
+    }
+    if (item.kind === 'slide_background') {
+      return `${index + 1}. ${item.claim.claimed}: Move p:bg out of p:spTree into p:cSld before p:spTree on each affected slide. Render again to verify text contrast.`;
     }
     const reason = item.kind === 'empty' ? '文件是空的（0 字节）' : '文件不存在';
     return `${index + 1}. \`${item.claim.claimed}\`（核验路径 ${item.claim.resolved}）：${reason}`;
@@ -1045,8 +946,11 @@ function englishDeliveryIssue(item: DeliverableMissing, workingDirectory: string
         ? 'The requested file was not created.'
         : `The requested ${format} file was not created.`;
     }
+    case 'unexecuted_delegation':
+      return 'No background task was actually started in this turn, and the requested files were not created.';
     case 'not_on_disk': return `${name} could not be found.`;
     case 'empty': return `${name} is empty.`;
+    case 'slide_background': return `${name} has a misplaced slide background that may hide the text.`;
     case 'markdown_residue': return `${name} still contains unformatted Markdown.`;
     case 'placeholder': {
       const hits = (item.placeholderHits ?? []).map((hit) => {
@@ -1068,6 +972,9 @@ function appendUndeliveredNote(content: string, missing: readonly DeliverableMis
   const noneProducedLines = missing
     .filter((item) => item.kind === 'none_produced')
     .map((item) => `- ${noneProducedNoun(item.requestedFormat, item.claim.claimed)}没有生成`);
+  const unexecutedDelegationLines = missing
+    .filter((item) => item.kind === 'unexecuted_delegation')
+    .map((item) => `- 本轮未实际调用后台派发，请求的${noneProducedNoun(item.requestedFormat, item.claim.claimed)}尚未生成`);
   const absentLines = missing
     .filter((item) => item.kind === 'not_on_disk' || item.kind === 'empty')
     .map((item) => {
@@ -1089,8 +996,14 @@ function appendUndeliveredNote(content: string, missing: readonly DeliverableMis
     .filter((item) => item.kind === 'markdown_residue')
     .map((item) => `- ${noteDisplayName(item.claim, workingDirectory)}（正文仍有字面 Markdown 标记）`);
   const sections: string[] = [];
+  for (const item of missing) {
+    if (item.kind === 'slide_background') sections.push(`${noteDisplayName(item.claim, workingDirectory)} 的背景位置有误，文字可能看不清。`);
+  }
   if (noneProducedLines.length > 0) {
     sections.push('用户请求的文件本轮没有生成，本轮实际未交付：', ...noneProducedLines);
+  }
+  if (unexecutedDelegationLines.length > 0) {
+    sections.push('未检测到有效的后台任务派发，本轮实际未交付：', ...unexecutedDelegationLines);
   }
   if (absentLines.length > 0) {
     sections.push('以下提到的交付物在磁盘上核对不到，本轮实际未交付：', ...absentLines);
@@ -1110,6 +1023,52 @@ function appendUndeliveredNote(content: string, missing: readonly DeliverableMis
   ].join('\n');
 }
 
+function appendMissingNamedRequestedOutputs(
+  check: DeliverableDiskCheckResult,
+  input: {
+    messages: readonly Message[];
+    workingDirectory: string;
+    nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] };
+    reported: readonly string[];
+    activeRequestText: string;
+    requestedOutputs?: RequestedOutputs;
+  },
+): DeliverableDiskCheckResult {
+  if (!input.activeRequestText && !input.requestedOutputs) return check;
+  const touchedPaths = runTouchedPathValues(input.messages, input.nudgeManager, input.reported)
+    .map((raw) => normalizeDeliverablePath(raw, input.workingDirectory));
+  const turnStartedAt = activeRequestAnchorTimestamp(input.messages);
+  const latestUser = currentMessages(input.messages).find((message) => message.role === 'user');
+  const hasProducingAction = runHasProducingActivity(input.messages)
+    || nudgeTouchedPaths(input.messages, input.nudgeManager)
+    || Boolean(latestUser && isCompletedBackgroundWake(latestUser));
+  const missingNamed = missingNamedOutputs(latestUser, input.activeRequestText, input.workingDirectory, touchedPaths, {
+    turnStartedAt: turnStartedAt > 0 ? turnStartedAt : undefined, hasProducingAction, requestedOutputs: input.requestedOutputs,
+  });
+  if (missingNamed.length === 0) return check;
+  const upgradeToNotOnDisk = check.evidenceRefs.length > 0 && succeededNonBashWrite(input.messages);
+  const missing = [...check.missing];
+  const byResolved = new Map(missing.map((item, i) => [item.claim.resolved, i]));
+  const staleNames = new Set(missing.filter((item) => item.kind === 'none_produced').map((item) => normalizeNfc(item.claim.resolved.split(/[\\/]/).pop() ?? '')));
+  let changed = false;
+  for (const name of missingNamed) {
+    const resolved = normalizeDeliverablePath(name, input.workingDirectory);
+    const existing = byResolved.get(resolved);
+    if (existing !== undefined) {
+      if (upgradeToNotOnDisk && missing[existing].kind === 'none_produced') {
+        missing[existing] = { claim: missing[existing].claim, kind: 'not_on_disk' };
+        changed = true;
+      }
+      continue;
+    }
+    if (!/[\\/]/.test(name) && staleNames.has(normalizeNfc(name))) continue;
+    byResolved.set(resolved, missing.length);
+    missing.push({ claim: { claimed: name, resolved, source: 'inferred' }, kind: 'not_on_disk' });
+    changed = true;
+  }
+  return changed ? { ...check, missing } : check;
+}
+
 /**
  * 声明/声称都为空、本 run 没写出非脚本文件、也没有成功的非 Write/Edit/Bash 产物工具时，
  * 把“请求了但没产出”并入同一 missing 账。
@@ -1125,20 +1084,38 @@ export function appendRequestedNoneProduced(
     finalText?: string;
     delegatedRequest?: string;
     delegatedPlan?: string;
+    requestedOutputs?: RequestedOutputs;
     runBaseline?: WorkspaceSnapshot; runStartEvidence?: RunStartFileEvidence; taskId?: string;
   },
 ): DeliverableDiskCheckResult {
-  if (check.claims.some((claim) => claim.source !== 'written') || check.missing.some((item) => item.kind === 'none_produced')) return check;
+  if (input.requestedOutputs && resolveRequestedOutputs(input.delegatedRequest ?? '', input.requestedOutputs).isReadOnlyVerification) return check;
   const producerPaths = input.delegatedRequest ? runTouchedPathValues(input.messages, undefined, [], true) : [];
-  const requestedFormat = requestedDeliverableFormat(input.messages, input.delegatedRequest)
-    ?? (input.delegatedPlan ? requestedDeliverableFormat(input.messages, input.delegatedPlan) : undefined)
-    ?? (input.delegatedRequest ? namedCreatedFormat(`${input.delegatedRequest}\n${input.delegatedPlan ?? ''}`, input.workingDirectory, producerPaths, input.runBaseline, input.runStartEvidence) : undefined);
+  const delegatedIsReadOnly = Boolean(input.delegatedRequest && !input.requestedOutputs && isReadOnlyVerificationRequest(input.delegatedRequest));
+  const rawRequestedFormat = requestedDeliverableFormat(input.messages, input.delegatedRequest, input.requestedOutputs)
+    ?? (!delegatedIsReadOnly && input.delegatedPlan ? requestedDeliverableFormat(input.messages, input.delegatedPlan) : undefined);
+  const concreteNamedFormat = input.delegatedRequest && !delegatedIsReadOnly && (!rawRequestedFormat || rawRequestedFormat === 'file')
+    ? namedCreatedFormat(`${input.delegatedRequest}\n${input.delegatedPlan ?? ''}`, input.workingDirectory, producerPaths, input.runBaseline, input.runStartEvidence)
+    : undefined;
+  const requestedFormat = concreteNamedFormat ?? rawRequestedFormat;
   const finalText = input.finalText ?? finalReplyText(input.messages);
   const reported = collectProducedPathsThisRun({ messages: input.messages, workingDirectory: input.workingDirectory, finalText });
-  // 词汇命中单独不够。要有文件变更、成功的产物工具，或已经进了 claims 账（函数开头已返回）。
+  const activeRequestText = input.delegatedRequest ?? latestCurrentUserText(input.messages);
+  const hasExplicitClaim = check.claims.some((claim) => claim.source !== 'written');
+  const hasNoneProduced = check.missing.some((item) => item.kind === 'none_produced');
+
+  if (hasExplicitClaim || hasNoneProduced) {
+    // 组合交付清点不得因模型已声称/声明了部分文件（declared/inferred）而提前返回绕开：
+    // 只要用户原始请求明确要求交付文件且点名了目标集合，必须核出其余未产出的目标文件。
+    if (requestedFormat && (activeRequestText || input.requestedOutputs)) {
+      return appendMissingNamedRequestedOutputs(check, { ...input, reported, activeRequestText });
+    }
+    return check;
+  }
+
+  // 词汇命中单独不够。要有文件变更、成功的产物工具，或已经进了 claims 账（上方已按完整目标集合核对）。
   const outcome = !requestedFormat
     ? 'no_requested_format'
-    : runWroteNonScriptFile(input.messages, input.workingDirectory, input.nudgeManager, reported)
+    : runWroteNonScriptFile(input.messages, input.workingDirectory, input.nudgeManager, reported, activeRequestText, input.requestedOutputs)
       ? 'written_this_run'
       : runSucceededWithDeliveredArtifactTool(input.messages)
         ? 'artifact_tool'
@@ -1146,7 +1123,7 @@ export function appendRequestedNoneProduced(
           latestCurrentUserText(input.messages),
           input.workingDirectory,
           requestedFormat,
-          lastUserTimestamp(input.messages),
+          activeRequestAnchorTimestamp(input.messages),
         )
           ? 'named_file_written'
           : hasNoneProducedProducingPremise(input.messages, input.nudgeManager) ? 'missing' : 'no_producing_premise';
@@ -1162,9 +1139,38 @@ export function appendRequestedNoneProduced(
   if (outcome === 'written_this_run' && requestedFormat && input.delegatedRequest) {
     const files = verifyRequestedWrites(input.delegatedRequest, input.delegatedPlan, requestedFormat, input.workingDirectory,
       lastUserTimestamp(input.messages), producerPaths, input.runBaseline, input.runStartEvidence, input.taskId);
-    if (files.length) return { ...check, requestedWrite: { outcome, files } };
+    if (files.length) {
+      return appendMissingNamedRequestedOutputs({ ...check, requestedWrite: { outcome, files } }, { ...input, reported, activeRequestText });
+    }
   }
-  if (!requestedFormat || outcome !== 'missing') return check;
+  if (!requestedFormat || outcome !== 'missing') {
+    if (
+      requestedFormat
+      && outcome === 'no_producing_premise'
+      && claimsUnexecutedBackgroundDelegation(finalText, input.messages)
+    ) {
+      logger.warn('close-out: assistant claimed background delegation without calling delegate_task', {
+        event: 'deliverable_unexecuted_delegation',
+        requestedFormat,
+      });
+      const claim: DeliverableClaim = { claimed: requestedFormat, resolved: '', source: 'inferred' };
+      return appendMissingNamedRequestedOutputs(
+        { ...check, missing: [...check.missing, { claim, kind: 'unexecuted_delegation', requestedFormat }] },
+        { ...input, reported, activeRequestText },
+      );
+    }
+    // 组合/显式命名目标兜底（NEO-090 / NEO-050）：用户明确点名多个目标文件（如 moon.png、moon.mp4、game.html），
+    // 本轮已有产出动作（例如只交了其中 1 件或只交了替代 SVG/过程脚本），仍须核出盘上尚未生成的其余目标文件。
+    // 仅在已命中真实产出动作的 outcome 上检查，避免重复调用 hasNoneProducedProducingPremise 打双倍日志。
+    if (
+      requestedFormat
+      && (outcome === 'written_this_run' || outcome === 'artifact_tool' || outcome === 'named_file_written')
+      && (activeRequestText || input.requestedOutputs)
+    ) {
+      return appendMissingNamedRequestedOutputs(check, { ...input, reported, activeRequestText });
+    }
+    return check;
+  }
   const claim: DeliverableClaim = { claimed: requestedFormat, resolved: '', source: 'inferred' };
   return {
     ...check,
@@ -1174,7 +1180,7 @@ export function appendRequestedNoneProduced(
 
 // Cron reads these blocks from the final message. Preserve each complete block
 // once, in source order, without carrying over the model's delivery claim.
-const cronResultBlocks = new RegExp([
+export const cronResultBlocks = new RegExp([
   CRON_SUMMARY_TAG_PATTERN, EXTERNAL_WATCH.ALERT_TAG_PATTERN,
   CRON_AGENT_SNAPSHOT.TAG_PATTERN, CRON_EVENT_DECISION_BLOCK_PATTERN,
 ].map(pattern => pattern.source).join('|'), 'gi');
@@ -1184,7 +1190,7 @@ export function withCronResultBlocks(note: string, original: string): string {
 }
 
 export type DeliverableDiskCheckGateResult =
-  | { action: 'pass'; content: string; missing: DeliverableMissing[]; check: DeliverableDiskCheckResult; exhaustedContentFindings?: DeliverableMissing[] }
+  | { action: 'pass'; content: string; replaced?: true; missing: DeliverableMissing[]; check: DeliverableDiskCheckResult; exhaustedContentFindings?: DeliverableMissing[] }
   | { action: 'repair'; prompt: string; missing: DeliverableMissing[]; check: DeliverableDiskCheckResult };
 
 /**
@@ -1203,6 +1209,7 @@ export async function runDeliverableDiskCheckGate(input: {
   workingDirectory: string;
   messages: readonly Message[];
   declaredDeliverables?: DeclaredDeliverables;
+  requestedOutputs?: RequestedOutputs;
   finalText: string;
   repairsUsed: number;
   nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] };
@@ -1229,6 +1236,7 @@ export async function runDeliverableDiskCheckGate(input: {
       workingDirectory: input.workingDirectory,
       nudgeManager: input.nudgeManager,
       finalText: input.finalText,
+      requestedOutputs: input.requestedOutputs,
     },
   );
   // Owner decision B（realrun105）：用户本轮亲手批准写入的文件，正文残留（placeholder /
@@ -1270,5 +1278,5 @@ export async function runDeliverableDiskCheckGate(input: {
     ? [heading, '', ...check.missing.map((item) => `- ${englishDeliveryIssue(item, input.workingDirectory)}`)].join('\n')
     : appendUndeliveredNote(heading, check.missing, input.workingDirectory);
   const exhaustedContentFindings = remaining.filter((item) => item.kind === 'placeholder' || item.kind === 'markdown_residue');
-  return { action: 'pass', content: withCronResultBlocks(note, input.finalText), missing: check.missing, check, ...(exhaustedContentFindings.length ? { exhaustedContentFindings } : {}) };
+  return { action: 'pass', content: withCronResultBlocks(note, input.finalText), replaced: true, missing: check.missing, check, ...(exhaustedContentFindings.length ? { exhaustedContentFindings } : {}) };
 }

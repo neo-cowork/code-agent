@@ -237,7 +237,7 @@ function formatScheduleWhenLabel(
         : Date.parse(String(schedule.datetime));
       return Number.isFinite(ts)
         ? formatDateTime(ts, lang)
-        : (lang === 'zh' ? '一次性' : 'Once');
+        : languages[lang].chatIo.once;
     }
     case 'cron':
       return formatCronScheduleLabelWithZone(schedule.expression, schedule.timezone, lang);

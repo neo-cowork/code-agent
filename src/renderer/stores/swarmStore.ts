@@ -10,7 +10,6 @@ import type {
   SwarmVerificationResult,
   SwarmAggregation,
   SwarmLaunchRequest,
-  SwarmContextUpdateKind,
 } from '@shared/contract/swarm';
 import { createScopedSwarmMessageId } from '@shared/contract/swarm';
 import type { CompletedAgentRun } from '@shared/contract/agentHistory';
@@ -43,21 +42,11 @@ export interface SwarmConversationMessage {
   messageType: string;
 }
 
-export interface SwarmTimelineEvent {
-  id: string;
-  sessionId?: string;
-  runId?: string;
-  type: SwarmEvent['type'];
-  timestamp: number;
-  title: string;
-  summary: string;
-  tone: 'neutral' | 'success' | 'warning' | 'error';
-  agentId?: string;
-  /** SharedContext 变更类型（讨论流分类用，P1-3） */
-  contextKind?: SwarmContextUpdateKind;
-  /** 决策点高亮（P1-3）：agent 关键方案选择 / 分歧，渲染时突出显示 */
-  highlight?: boolean;
-}
+import {
+  buildTimelineEntry,
+  type SwarmTimelineEvent,
+} from '../utils/swarmTimeline';
+export type { SwarmTimelineEvent };
 
 export interface SwarmRunSnapshot {
   key: string;
@@ -192,6 +181,9 @@ function mergeAgentState(
     cost: incoming.cost ?? existing?.cost,
     resultPreview: incoming.resultPreview ?? existing?.resultPreview,
     filesChanged: incoming.filesChanged ?? existing?.filesChanged,
+    worktreePath: incoming.worktreePath ?? existing?.worktreePath,
+    worktreeBranch: incoming.worktreeBranch ?? existing?.worktreeBranch,
+    parentWorktreePath: incoming.parentWorktreePath ?? existing?.parentWorktreePath,
     contextSnapshot: incoming.contextSnapshot ?? existing?.contextSnapshot,
   };
 }
@@ -572,236 +564,6 @@ function reduceRunSnapshot(
   };
 
   return { snapshot, completedRun };
-}
-
-function buildTimelineEntry(
-  event: SwarmEvent,
-  agents: SwarmAgentState[],
-  previousAgents: SwarmAgentState[] = agents,
-): SwarmTimelineEvent | null {
-  // agent 相关事件大部分通过 agentState 携带 id，而不是 event.data.agentId；
-  // fallback 到 agentState.id 保证 timeline entry id 带上 agent 后缀，避免
-  // appendEventLog 按 id 去重时把 swarm:agent:added-undefined 和
-  // swarm:agent:updated-undefined 当成同一条记录。见 ADR-010 #6。
-  const agentId = event.data.agentId ?? event.data.agentState?.id;
-  const agentName = agentId
-    ? agents.find((agent) => agent.id === agentId)?.name ?? agentId
-    : undefined;
-  const sessionId = event.sessionId;
-  const runId = event.runId;
-
-  switch (event.type) {
-    case 'swarm:launch:requested':
-      return {
-        id: `evt-${event.timestamp}-${event.type}`,
-        sessionId,
-        runId,
-        type: event.type,
-        timestamp: event.timestamp,
-        title: '等待启动确认',
-        summary: event.data.launchRequest?.summary || '待确认并行编排',
-        tone: 'warning',
-      };
-    case 'swarm:launch:approved':
-      return {
-        id: `evt-${event.timestamp}-${event.type}`,
-        sessionId,
-        runId,
-        type: event.type,
-        timestamp: event.timestamp,
-        title: '启动已确认',
-        summary: event.data.launchRequest?.feedback || '准备开始执行',
-        tone: 'success',
-      };
-    case 'swarm:launch:rejected':
-      return {
-        id: `evt-${event.timestamp}-${event.type}`,
-        sessionId,
-        runId,
-        type: event.type,
-        timestamp: event.timestamp,
-        title: '启动已取消',
-        summary: event.data.launchRequest?.feedback || '并行编排被取消',
-        tone: 'error',
-      };
-    case 'swarm:started':
-      return {
-        id: `evt-${event.timestamp}-${event.type}`,
-        sessionId,
-        runId,
-        type: event.type,
-        timestamp: event.timestamp,
-        title: '编排开始',
-        summary: `启动 ${event.data.statistics?.total ?? 0} 个并行 agent`,
-        tone: 'neutral',
-      };
-    case 'swarm:agent:added':
-      return {
-        id: `evt-${event.timestamp}-${event.type}-${agentId}`,
-        sessionId,
-        runId,
-        type: event.type,
-        timestamp: event.timestamp,
-        title: `${agentName ?? 'Agent'} 已加入`,
-        summary: event.data.agentState?.role || '等待分配任务',
-        tone: 'neutral',
-        agentId,
-      };
-    case 'swarm:agent:updated': {
-      // 过滤无信息量心跳：host 进度快照会高频 emit agentUpdated，
-      // lastReport 为空且 status 与更新前快照相同 → 不进讨论流（施工单二 A2）。
-      // 成员视图轨迹仍走 agents 快照更新，不依赖 timeline。
-      const nextStatus = event.data.agentState?.status;
-      const nextReport = event.data.agentState?.lastReport;
-      if (!nextReport) {
-        const previous = agentId
-          ? previousAgents.find((agent) => agent.id === agentId)
-          : undefined;
-        if (previous && nextStatus && previous.status === nextStatus) {
-          return null;
-        }
-      }
-      return {
-        id: `evt-${event.timestamp}-${event.type}-${agentId}`,
-        sessionId,
-        runId,
-        type: event.type,
-        timestamp: event.timestamp,
-        title: `${agentName ?? 'Agent'} ${nextStatus ?? 'updated'}`,
-        summary: nextReport || '状态已刷新',
-        tone: nextStatus === 'running' ? 'warning' : 'neutral',
-        agentId,
-      };
-    }
-    case 'swarm:agent:completed':
-      return {
-        id: `evt-${event.timestamp}-${event.type}-${agentId}`,
-        sessionId,
-        runId,
-        type: event.type,
-        timestamp: event.timestamp,
-        title: `${agentName ?? 'Agent'} 已完成`,
-        summary: event.data.agentState?.lastReport || '任务交付完成',
-        tone: 'success',
-        agentId,
-      };
-    case 'swarm:agent:failed':
-      return {
-        id: `evt-${event.timestamp}-${event.type}-${agentId}`,
-        sessionId,
-        runId,
-        type: event.type,
-        timestamp: event.timestamp,
-        title: `${agentName ?? 'Agent'} 失败`,
-        summary: event.data.agentState?.error || '执行异常',
-        tone: 'error',
-        agentId,
-      };
-    case 'swarm:agent:plan_review':
-      return {
-        id: `evt-${event.timestamp}-${event.type}-${agentId}`,
-        sessionId,
-        runId,
-        type: event.type,
-        timestamp: event.timestamp,
-        title: `${agentName ?? 'Agent'} 请求审批`,
-        summary: event.data.plan?.content || '等待用户确认计划',
-        tone: 'warning',
-        agentId,
-      };
-    case 'swarm:agent:plan_approved':
-      return {
-        id: `evt-${event.timestamp}-${event.type}-${agentId}`,
-        sessionId,
-        runId,
-        type: event.type,
-        timestamp: event.timestamp,
-        title: `${agentName ?? 'Agent'} 审批通过`,
-        summary: event.data.plan?.feedback || '继续执行',
-        tone: 'success',
-        agentId,
-      };
-    case 'swarm:agent:plan_rejected':
-      return {
-        id: `evt-${event.timestamp}-${event.type}-${agentId}`,
-        sessionId,
-        runId,
-        type: event.type,
-        timestamp: event.timestamp,
-        title: `${agentName ?? 'Agent'} 审批驳回`,
-        summary: event.data.plan?.feedback || '等待调整方案',
-        tone: 'error',
-        agentId,
-      };
-    case 'swarm:agent:message':
-    case 'swarm:user:message':
-      return {
-        id: `evt-${event.timestamp}-${event.type}-${event.data.message?.id ?? agentId ?? 'msg'}`,
-        sessionId,
-        runId,
-        type: event.type,
-        timestamp: event.timestamp,
-        title: event.type === 'swarm:user:message' ? '用户介入' : 'Agent 协作消息',
-        summary: event.data.message?.content || '',
-        tone: 'neutral',
-        agentId,
-      };
-    case 'swarm:completed':
-      return {
-        id: `evt-${event.timestamp}-${event.type}`,
-        sessionId,
-        runId,
-        type: event.type,
-        timestamp: event.timestamp,
-        title: '编排完成',
-        summary: event.data.result?.aggregation?.summary || '并行任务已汇总',
-        tone: 'success',
-      };
-    case 'swarm:cancelled':
-      return {
-        id: `evt-${event.timestamp}-${event.type}`,
-        sessionId,
-        runId,
-        type: event.type,
-        timestamp: event.timestamp,
-        title: '编排已取消',
-        summary: '任务被中止',
-        tone: 'warning',
-      };
-    case 'swarm:context:update': {
-      // SharedContext 协作过程 → 讨论流（P1-3）
-      const update = event.data.contextUpdate;
-      const who = update?.role || agentName || 'Agent';
-      const kind: SwarmContextUpdateKind = update?.kind ?? 'status';
-      const titleByKind: Record<SwarmContextUpdateKind, string> = {
-        finding: `${who} 发现`,
-        decision: `${who} 决策`,
-        status: `${who} 进展`,
-        result: `${who} 交付`,
-      };
-      const toneByKind: Record<SwarmContextUpdateKind, SwarmTimelineEvent['tone']> = {
-        finding: 'neutral',
-        decision: 'warning',
-        status: 'neutral',
-        result: 'success',
-      };
-      return {
-        id: `evt-${event.timestamp}-${event.type}-${kind}-${update?.key ?? agentId ?? 'ctx'}`,
-        sessionId,
-        runId,
-        type: event.type,
-        timestamp: event.timestamp,
-        title: titleByKind[kind],
-        summary: update?.content || '',
-        tone: toneByKind[kind],
-        agentId: update?.agentId ?? agentId,
-        contextKind: kind,
-        highlight: kind === 'decision',
-      };
-    }
-    default:
-      return null;
-  }
 }
 
 function upsertLaunchRequest(
