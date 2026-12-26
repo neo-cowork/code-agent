@@ -81,6 +81,21 @@ vi.mock('../../../src/host/services/core/configService', async (importOriginal) 
 const pptThemes = ['corporate', 'minimal', 'bold-editorial'];
 const pptSamples = pptThemes.map((theme) => `/work/Q3 report/slides-1/theme-samples/${theme}.png`);
 const pptImages = pptThemes.map((theme, i) => `![${theme}](<${pptSamples[i]}>)`);
+/** What the host writes over the style card, and after the choice: the look of each packaged theme as it is rendered. */
+const pptLooks = {
+  zh: ['浅色底配蓝色强调', '白底配深色强调', '深色底配琥珀色强调'],
+  en: ['pale background with a blue accent', 'white background with a dark accent', 'dark background with an amber accent'],
+};
+const samplesText = (language: 'zh' | 'en') => [
+  language === 'en' ? 'The three style samples are ready. They all show the same slide.' : '三种风格的样张做好了，画的是同一页内容。',
+  ...pptThemes.flatMap((theme, i) => [pptImages[i], `**${theme}**${language === 'en' ? ': ' : '：'}${pptLooks[language][i]}`]),
+].join('\n\n');
+const chosenText = (language: 'zh' | 'en', theme: string) => {
+  const look = pptLooks[language][pptThemes.indexOf(theme)];
+  return language === 'en'
+    ? `The deck will use the ${theme} style (${look}). Press the button below to start building it.\n\n[Build the full slide deck in the ${theme} style](!send)`
+    : `已选定 ${theme} 风格（${look}），点下面的按钮就开始合成整套 PPT。\n\n[用 ${theme} 合成整套 PPT](!send)`;
+};
 
 /** A packaged preview wake as foregroundWake starts it: the user's request, then the hidden Chinese prompt. */
 function makePptWake(request: string) {
@@ -275,8 +290,8 @@ describe('systemContextStack.addAndPersistMessage', () => {
       contentParts: [{ type: 'text', text: content }],
     };
     await addAndPersistMessage(ctx, reply);
-    expect(reply.content).toBe(expected);
-    expect(reply.contentParts).toEqual([{ type: 'text', text: expected }]);
+    expect(reply.content).toBe(chosenText('zh', 'minimal'));
+    expect(reply.contentParts).toEqual([{ type: 'text', text: chosenText('zh', 'minimal') }]);
     expect(reply.thinking).toBe('已选定 minimal 风格，out.md 用 minimal 合成整套 PPT 用 corporate 合成整套 PPT Next');
 
     // Without pptSamples, even the identical compose link text stays unwrapped.
@@ -302,14 +317,24 @@ describe('systemContextStack.addAndPersistMessage', () => {
   });
 
   const words = 'The three style samples are ready, the same slide drawn in each style, so pick the one you like best.';
+  // The captions of a real English run: none of these colours is in the pictures.
+  const wrong = ['- **corporate** — deep blue with gold accents, formal and boardroom-ready', '- **minimal** — clean white with light gray and a teal accent, understated',
+    '- **bold-editorial** — black background with hot pink and lime, high-contrast magazine look'].join('\n');
+  const right = '- **corporate** — blue accent on a pale background\n- **minimal** — white with a dark accent\n- **bold-editorial** — dark with an amber accent';
+  const bare = pptImages.map((image) => image.replace('(<', '(').replace('>)', ')'));
   it.each([
-    ['no text at all', 'Make a deck, show me 3 styles first', '', ''],
-    ['text without images', 'Make a deck, show me 3 styles first', words, words],
-    ['one image of three', 'Make a deck, show me 3 styles first', `${words}\n\n${pptImages[1]}`, words],
-    ['images under relative paths', 'Make a deck, show me 3 styles first', `${words}\n\n![a](slides-1/theme-samples/minimal.png)`, words],
-    ['English text hidden from a Chinese user', '先给我看 3 种风格的样张', words, ''],
-  ])('puts all three samples into the style question message when the reply has %s', async (_what, request, content, kept) => {
-    const { ctx } = makePptWake(request);
+    ['no text at all', 'en', ''],
+    ['text without images', 'en', words],
+    ['one image of three', 'en', `${words}\n\n${pptImages[1]}`],
+    ['images under relative paths', 'en', `${words}\n\n![a](slides-1/theme-samples/minimal.png)`],
+    ['bare paths that contain spaces', 'en', `${words}\n\n${bare.join('\n\n')}`],
+    ['all images and wrong colours', 'en', `${pptImages.join('\n\n')}\n\n${wrong}`],
+    ['no images and wrong colours', 'en', wrong],
+    ['all images and right colours', 'en', `${pptImages.join('\n\n')}\n\n${right}`],
+    ['English text hidden from a Chinese user', 'zh', words],
+  ] as const)('puts the three samples and what each looks like into the style question message when the reply has %s', async (_what, language, content) => {
+    ui.language = language;
+    const { ctx } = makePptWake(language === 'en' ? 'Make a deck, show me 3 styles first' : '先给我看 3 种风格的样张');
     const call = styleQuestion(pptThemes);
     const ask: Message = {
       id: 'ask', role: 'assistant', timestamp: 2, content, toolCalls: [call],
@@ -317,7 +342,7 @@ describe('systemContextStack.addAndPersistMessage', () => {
     };
     await addAndPersistMessage(ctx, ask);
 
-    const expected = [kept, ...pptImages].filter(Boolean).join('\n\n');
+    const expected = samplesText(language);
     expect(ask.content).toBe(expected);
     expect(ask.contentParts).toEqual([{ type: 'text', text: expected }, { type: 'tool_call', toolCallId: 'style' }]);
     expect(ask.metadata?.narrationSuppressed).toBeUndefined();
@@ -325,37 +350,26 @@ describe('systemContextStack.addAndPersistMessage', () => {
     expect(sessionManagerState.addMessageToSession).toHaveBeenCalledWith('ppt-wake', expect.objectContaining({ id: 'ask', content: expected }));
   });
 
-  it('adds nothing when the samples are shown with bare paths that contain spaces, and never leaves a broken copy', async () => {
-    const bare = pptImages.map((image) => image.replace('(<', '(').replace('>)', ')'));
-    expect(bare[0]).toContain('/Q3 report/');
-    const shown = makePptWake('Make a deck, show me 3 styles first').ctx;
-    const complete: Message = { id: 'ask', role: 'assistant', timestamp: 2, content: `${words}\n\n${bare.join('\n\n')}`, toolCalls: [styleQuestion(pptThemes)] };
-    await addAndPersistMessage(shown, complete);
-    expect(complete.content).toBe(`${words}\n\n${bare.join('\n\n')}`);
-
-    const partly = makePptWake('Make a deck, show me 3 styles first').ctx;
-    const two: Message = { id: 'ask', role: 'assistant', timestamp: 2, content: `${words}\n\n${bare.slice(0, 2).join('\n\n')}`, toolCalls: [styleQuestion(pptThemes)] };
-    await addAndPersistMessage(partly, two);
-    expect(two.content).toBe([words, ...pptImages].join('\n\n'));
-  });
-
-  it('leaves the style question alone when the samples are already shown, and any other question', async () => {
-    const full = `${words}\n\n${pptImages.join('\n\n')}`;
-    const shown = makePptWake('Make a deck, show me 3 styles first').ctx;
-    const complete: Message = { id: 'ask', role: 'assistant', timestamp: 2, content: full, toolCalls: [styleQuestion(pptThemes)] };
-    await addAndPersistMessage(shown, complete);
-    expect(complete.content).toBe(full);
-    // Asked again in the same wake: the samples stay where they were first shown.
-    const again: Message = { id: 'again', role: 'assistant', timestamp: 3, content: '', toolCalls: [{ ...styleQuestion(pptThemes), id: 'again' }] };
-    await addAndPersistMessage(shown, again);
-    expect(again.content).toBe('');
+  it('shows the samples and their looks once per preview wake, and leaves any other wake alone', async () => {
+    ui.language = 'en';
+    const { ctx } = makePptWake('Make a deck, show me 3 styles first');
+    const chat = async (id: string, content: string, toolCalls: Message['toolCalls']) => {
+      const message: Message = { id, role: 'assistant', timestamp: 2, content, toolCalls };
+      await addAndPersistMessage(ctx, message);
+      return userFacingMessage(message).content;
+    };
+    // Images and invented colours beside a look into the folder stay out of the chat: the question brings the samples.
+    expect(await chat('look', `${pptImages.join('\n\n')}\n\n${wrong}`, [{ id: 'ls', name: 'ListDirectory', arguments: { path: '.' } }])).toBe('');
+    expect(await chat('ask', wrong, [styleQuestion(pptThemes)])).toBe(samplesText('en'));
+    expect(await chat('again', wrong, [{ ...styleQuestion(pptThemes), id: 'again' }])).toBe('');
+    expect(sessionManagerState.addMessageToSession).toHaveBeenLastCalledWith('ppt-wake', expect.objectContaining({ id: 'again', content: '' }));
 
     const other = makeCtx('other-wake');
     Object.assign(other.runtime, { workingDirectory: '/trip', turn: new TurnState() });
     other.runtime.messages.push({ id: 'wake', role: 'user', isMeta: true, content: 'done', timestamp: 1, metadata: { relayedInput: { source: 'background-wake', taskId: 'other' } } });
-    const question: Message = { id: 'q', role: 'assistant', timestamp: 2, content: '', toolCalls: [styleQuestion(['A4', 'Letter'])] };
+    const question: Message = { id: 'q', role: 'assistant', timestamp: 2, content: 'Pick a paper size.', toolCalls: [styleQuestion(['A4', 'Letter'])] };
     await addAndPersistMessage(other, question);
-    expect(question.content).toBe('');
+    expect(userFacingMessage(question).content).toBe('Pick a paper size.');
   });
 
   it.each([
@@ -367,7 +381,7 @@ describe('systemContextStack.addAndPersistMessage', () => {
     ['en', 'Press the button below.', 'Press the button below.'],
     ['zh', '[用 bold-editorial 合成整套 PPT](!send)', '[用 bold-editorial 合成整套 PPT](!send)'],
     ['zh', '[Build the full slide deck in the bold-editorial style](!send)', '[用 bold-editorial 合成整套 PPT](!send)'],
-  ])('shows the compose button in the %s UI for %s', async (language, link, expected) => {
+  ] as const)('shows the compose button in the %s UI for %s', async (language, link, expected) => {
     ui.language = language;
     const { ctx, onEvent } = makePptWake('Make a deck, show me 3 styles first');
     ctx.runtime.messages.push(
@@ -381,10 +395,11 @@ describe('systemContextStack.addAndPersistMessage', () => {
     expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({
       type: 'message_delta', data: expect.objectContaining({ path: 'content', text: `Chosen. ${expected}` }),
     }));
-    const reply: Message = { id: 'reply', role: 'assistant', timestamp: 4, content: `Chosen. ${link}`, contentParts: [{ type: 'text', text: `Chosen. ${link}` }] };
+    const said = `Bold it is, black with hot pink and lime. ${link}`;
+    const reply: Message = { id: 'reply', role: 'assistant', timestamp: 4, content: said, contentParts: [{ type: 'text', text: said }] };
     await addAndPersistMessage(ctx, reply);
-    // A reply that did not end with the button for the chosen style gets it from the host.
-    const saved = expected.includes('](!send)') ? `Chosen. ${expected}` : `Chosen. ${expected}\n\n[Build the full slide deck in the bold-editorial style](!send)`;
+    // Whatever the model wrote after the choice, the host confirms the style as it is rendered and offers its button.
+    const saved = chosenText(language, 'bold-editorial');
     expect(reply.content).toBe(saved);
     expect(reply.contentParts).toEqual([{ type: 'text', text: saved }]);
   });
@@ -405,7 +420,7 @@ describe('systemContextStack.addAndPersistMessage', () => {
     );
     const reply: Message = { id: 'reply', role: 'assistant', timestamp: 4, content: 'Got it.' };
     await addAndPersistMessage(ctx, reply);
-    expect(reply.content).toBe(theme ? `Got it.\n\n[Build the full slide deck in the ${theme} style](!send)` : 'Got it.');
+    expect(reply.content).toBe(theme ? chosenText('en', theme) : 'Got it.');
   });
 
   describe('one language per wake report: file-link labels', () => {

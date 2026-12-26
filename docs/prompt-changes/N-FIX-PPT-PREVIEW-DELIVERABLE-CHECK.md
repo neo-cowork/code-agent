@@ -7,3 +7,11 @@ The compose link the assistant is told to end with now follows the UI language: 
 When a wake turn calls a tool it cannot use, the refusal now asks for the user's own language. It used to read the language from the Chinese wake prompt, so English users could get a Chinese reply.
 
 When the reply of the turn that dispatched the preview names the later deck or a sample file that is not there yet, the host adds one sentence to that reply: only the samples were started, and the deck is built after a style is picked. The assistant sees the sentence as part of its earlier reply. No instruction changed. Earlier versions of this branch judged the wording of the reply instead ("done" or "later"); that rule is gone.
+
+The host now writes everything the user reads about how the three styles look. In a real run the assistant described the samples in colours none of them has, although the wake prompt names the right ones, because the summary of the background task named the wrong ones and the assistant repeated that. What the assistant sees differently in a packaged preview wake:
+
+- The summary of the finished preview is the host's text: one line, the three images, and one caption per style.
+- Its style question is kept as a question, but the header, wording, option order and descriptions are the host's. The host takes two things from the assistant: which style it recommends, and whether it offers to go ahead with that one.
+- In its earlier messages it sees the host's text in place of its own beside the question, and the host's confirmation with the compose link after the choice.
+
+No instruction changed. The words are in `src/shared/i18n/pptPreviewTurn.ts`, and a test compares them with the colours in the packaged merge script. Other questions, wakes and tasks are untouched.

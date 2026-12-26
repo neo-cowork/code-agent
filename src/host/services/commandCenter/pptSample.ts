@@ -1,11 +1,12 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import type { Message } from '../../../shared/contract';
+import type { Message, ToolCall } from '../../../shared/contract';
 import { normalizeUserQuestionOption, type UserQuestionOption } from '../../../shared/contract/askUserQuestion';
 import type { WorkspaceScope } from '../../../shared/contract/project';
 import { PPT_STEP_JUDGE } from '../../../shared/constants';
 import { callOpensUserQuestionCard } from '../../../shared/constants/tools';
+import { PPT_STYLE_COPY } from '../../../shared/i18n/pptPreviewTurn';
 import { extractPresentationSlideText } from '../../../shared/ooxml/presentationPackageIndex';
 import { quickTask } from '../../model/quickModel';
 import type { RequestedOutputs } from '../../task/requestedOutputSlots';
@@ -49,14 +50,17 @@ const onlyTheme = (text: string): Theme | undefined => {
   return named.length === 1 ? named[0] : undefined;
 };
 
+const questionOptions = (args: Record<string, unknown>): UserQuestionOption[] => (Array.isArray(args.questions)
+  ? args.questions as Array<{ options?: UserQuestionOption[] } | null> : [])
+  .flatMap(q => Array.isArray(q?.options) ? q.options : [])
+  .filter(o => typeof o?.label === 'string').map(normalizeUserQuestionOption);
+
 /**
  * The style question also offers "just build it in the recommended style" beside the three themes. That choice means
  * the option marked as recommended, or the one theme its own description names. Any other option names no theme.
  */
 function recommendedTheme(args: Record<string, unknown>, answer: string): Theme | undefined {
-  const questions = Array.isArray(args.questions) ? args.questions as Array<{ options?: UserQuestionOption[] } | null> : [];
-  const options = questions.flatMap(q => Array.isArray(q?.options) ? q.options : [])
-    .filter(o => typeof o?.label === 'string').map(normalizeUserQuestionOption);
+  const options = questionOptions(args);
   const chosen = options.find(o => themeText(o.label).trim() === answer);
   if (!chosen || !(chosen.recommended || /推荐|recommended/i.test(chosen.label))) return undefined;
   return options.filter(o => o.recommended).map(o => onlyTheme(o.label)).find(Boolean) ?? onlyTheme(chosen.description ?? '');
@@ -315,10 +319,6 @@ const composeLinks = {
   en: (theme: string) => `[Build the full slide deck in the ${theme} style](!send)`,
 };
 const composeLink = (theme: string) => composeLinks[resolveSessionTaskResultLocale()](theme);
-const styleChosen = {
-  zh: (theme: string) => `已选定 ${theme} 风格，点下面的按钮就开始合成整套 PPT。`,
-  en: (theme: string) => `The deck will use the ${theme} style. Press the button below to start building it.`,
-};
 
 /** The samples of the completed packaged preview this wake reports, and the messages written in the wake so far. */
 function previewWake(messages: readonly Message[]): { samples: string[]; replies: readonly Message[] } | undefined {
@@ -339,67 +339,88 @@ export function pptSampleComposeAction(messages: readonly Message[]): ((link: st
   return link => accepted.includes(link.toLowerCase()) ? composeLink(theme) : undefined;
 }
 
-// The chat also renders a bare absolute PNG path with spaces (normalizeLocalPngImages in the renderer).
-const MARKDOWN_IMAGE = /!\[[^\]\n]*\]\((?:<([^>\n]+)>|([^)\s]+|(?:\/|[a-z]:[/\\])[^()<>\r\n\t"?#]*?\.png))\)/gi;
-/** Any image link that ends at one of the samples, however its path is written. */
-const SAMPLE_IMAGE = new RegExp(`!\\[[^\\]\\n]*\\]\\((?:(?!!\\[)[^\\n])*?theme-samples[/\\\\](?:${themes.join('|')})\\.png>?\\)`, 'g');
+/**
+ * The style card of a preview wake as the host asks it: one question, the packaged styles and what each looks like.
+ * From the model it takes only which style it recommends and whether it offers to go ahead with that one.
+ */
+export function bindPptStyleQuestion(messages: readonly Message[], toolCalls: readonly ToolCall[]): void {
+  if (!previewWake(messages)) return;
+  const copy = PPT_STYLE_COPY[resolveSessionTaskResultLocale()];
+  for (const call of toolCalls.filter(isStyleQuestion)) {
+    const asked = questionOptions(call.arguments);
+    const offered = asked.filter(o => !onlyTheme(o.label)).map(o => recommendedTheme(call.arguments, themeText(o.label).trim())).find(Boolean);
+    const recommended = asked.filter(o => o.recommended || /推荐|recommended/i.test(o.label)).map(o => onlyTheme(o.label)).find(Boolean) ?? offered;
+    const options: UserQuestionOption[] = themes.map(theme => ({
+      label: theme, description: copy.looks[theme], ...(theme === recommended ? { recommended: true } : {}),
+    }));
+    if (offered && recommended) options.push({ label: copy.pickForMe, description: copy.pickForMeMeans(recommended, copy.looks[recommended]) });
+    call.arguments = { questions: [{ header: copy.header, question: copy.question, options, multiSelect: false }] };
+    wakeLogger.info('PPT style question asked in the words of the host', { toolCallId: call.id, recommended, pickForMe: Boolean(offered) });
+  }
+}
 
-/** What the chat shows as one text of this message: its ordered text parts, or the content when there are none. */
-function shownTexts(message: Message): string[] {
-  const parts = message.contentParts?.some(part => part.type === 'tool_call') ? message.contentParts : [];
-  const texts = parts.flatMap(part => part.type === 'text' && part.text.trim() ? [part.text] : []);
-  return texts.length ? texts : [message.content];
+function setText(message: Message, text: string): void {
+  message.content = text;
+  if (message.contentParts) {
+    message.contentParts = [{ type: 'text', text }, ...message.contentParts.filter(part => part.type !== 'text')];
+  }
+  // The provider's raw copy of this reply no longer matches what is shown.
+  delete message.responsesOutput;
+}
+
+/** The samples as the user reads them: each picture with the style it shows and what that style looks like. */
+function samplesText(samples: readonly string[]): string {
+  const copy = PPT_STYLE_COPY[resolveSessionTaskResultLocale()];
+  return [copy.ready, ...themes.flatMap(theme => {
+    const file = samples.find(sample => path.basename(sample, '.png') === theme);
+    return file ? [imageBlock([file]), copy.caption(theme, copy.looks[theme])] : [];
+  })].join('\n\n');
 }
 
 /**
- * The style question must not open without the samples it asks about. When the model leaves any of the three out of
- * a preview wake's question message, or its text is about to be hidden as stray narration, the host puts all three
- * into that same message, so the chat needs no second copy of the task report.
+ * What a completed packaged preview reports. The worker describes pictures it cannot see, and its summary is both what
+ * the chat shows until the style question arrives and what the foreground model retells, so the host words it instead.
+ * Undefined for any other task, and for a report that does not name all three samples.
+ */
+export function pptSampleResult(task: SessionCommandTask, detail: string | undefined): string | undefined {
+  const job = task.options?.pptSample;
+  if (job?.stage !== 'preview') return undefined;
+  const files = themes.map(theme => samplePath(job.directory, theme));
+  return files.every(file => detail?.includes(file)) ? samplesText(files) : undefined;
+}
+
+/**
+ * The first question card of a preview wake opens under the three samples, each with what it looks like, all written
+ * by the host. The model does not see the pictures, so its own words beside a tool call are kept out of the chat.
  */
 export function showPptSamples(messages: readonly Message[], message: Message): void {
   const wake = previewWake(messages);
-  if (!wake || !message.toolCalls?.some(callOpensUserQuestionCard)) return;
-  const showsAll = (text: string) => {
-    const shown = new Set([...text.matchAll(MARKDOWN_IMAGE)].map(([, angled, bare]) => angled ?? bare));
-    return wake.samples.every(file => shown.has(file));
-  };
-  const hidden = message.metadata?.narrationSuppressed === true;
-  if (!hidden && shownTexts(message).some(showsAll)) return;
-  const earlier = wake.replies.filter(reply => reply.role === 'assistant' && !reply.isMeta && !reply.metadata?.narrationSuppressed);
-  if (earlier.some(reply => shownTexts(reply).some(showsAll))) return;
-  // A sample the model did include may have a relative or encoded path; drop it so each one appears exactly once.
-  const words = hidden ? '' : shownTexts(message).join('\n\n')
-    .replace(SAMPLE_IMAGE, '').replace(/\n{3,}/g, '\n\n').trim();
-  message.content = [words, imageBlock(wake.samples)].filter(Boolean).join('\n\n');
-  if (message.contentParts) {
-    message.contentParts = [{ type: 'text', text: message.content }, ...message.contentParts.filter(part => part.type !== 'text')];
+  if (!wake) return;
+  const opensCard = (item: Message) => item.role === 'assistant' && item.toolCalls?.some(callOpensUserQuestionCard) === true;
+  if (!opensCard(message) || wake.replies.some(opensCard)) {
+    if (message.content.trim()) message.metadata = { ...message.metadata, narrationSuppressed: true };
+    return;
   }
-  // The provider's raw copy of this reply no longer matches what was shown.
-  delete message.responsesOutput;
-  if (hidden) delete message.metadata?.narrationSuppressed;
-  wakeLogger.info('PPT samples added to the style question', { messageId: message.id, hidden, hadText: words !== '' });
+  setText(message, samplesText(wake.samples));
+  delete message.metadata?.narrationSuppressed;
+  wakeLogger.info('PPT samples shown with the style question', { messageId: message.id });
 }
 
 /**
- * The wake ends with this reply, and the chosen deck is only built after the user's click. When the model wrote
- * something else than the button it was told to end with, the host adds it.
- */
-export function offerPptCompose(messages: readonly Message[], message: Message): void {
-  const theme = selectedTheme(previewWake(messages)?.replies ?? []);
-  if (!theme || !message.content.trim() || message.content.includes(composeLink(theme))) return;
-  message.content = `${message.content.trimEnd()}\n\n${composeLink(theme)}`;
-  if (message.contentParts) message.contentParts = [{ type: 'text', text: message.content }];
-  delete message.responsesOutput;
-  wakeLogger.info('Compose button added to the reply after the style choice', { messageId: message.id, theme });
-}
-
-/**
- * How the host ends the wake when the model goes on to a step this report turn cannot run after the style is chosen:
- * the deck starts with the user's click, so nothing is left to do here. Undefined while no style is chosen.
+ * How a preview wake ends once a style is chosen: the host confirms it and offers the button, because the deck is
+ * only built after the user's click. Undefined while no style is chosen.
  */
 export function pptStyleChosenReply(messages: readonly Message[]): string | undefined {
   const theme = selectedTheme(previewWake(messages)?.replies ?? []);
-  return theme && `${styleChosen[resolveSessionTaskResultLocale()](theme)}\n\n${composeLink(theme)}`;
+  const copy = PPT_STYLE_COPY[resolveSessionTaskResultLocale()];
+  return theme && `${copy.chosen(theme, copy.looks[theme])}\n\n${composeLink(theme)}`;
+}
+
+export function offerPptCompose(messages: readonly Message[], message: Message): void {
+  const reply = pptStyleChosenReply(messages);
+  if (!reply || !message.content.trim() || message.content === reply) return;
+  setText(message, reply);
+  wakeLogger.info('Style choice confirmed by the host', { messageId: message.id });
 }
 
 /** The three sample files a completed packaged preview reports; undefined for any other task or state. */

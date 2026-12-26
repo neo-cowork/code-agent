@@ -58,6 +58,7 @@ import { getHandoffProposalService } from '../../handoff/handoffProposalService'
 import { extractHandoffProposalTail } from '../../handoff/handoffTail';
 import { collectProposedRoleIds, stripRoleOpenLinkTail } from './roleOpenLinkStrip';
 import { attachGuiTakeoverDisclosures } from './guiTakeoverDisclosure';
+import { bindPptStyleQuestion } from '../../services/commandCenter/pptSample';
 import { limitHandoffReplacement } from './maxStepsFallback';
 import {
   buildSteerModelContent, buildForcedFinalAssistantContent,
@@ -791,6 +792,8 @@ export class MessageProcessor {
     // 本 run 首次直接驱动某 app 界面的调用：host 派发前先挂结构化披露（先于下方
     // assistant 消息落库与 tool_call_start，审批卡在 executor 里照旧随后弹）。
     await attachGuiTakeoverDisclosures(this.ctx, toolCalls);
+    // PPT 样张的风格题由宿主写：卡片、落库和工具执行读的是同一份参数，所以在这里、三者之前改。
+    bindPptStyleQuestion(this.ctx.messages, toolCalls);
 
     const isTerminalWakeNoop = isTerminalWakeNoopCall(toolCalls, this.ctx.allowedToolNames);
     const assistantMessage: Message = {

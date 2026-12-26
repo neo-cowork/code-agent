@@ -51,6 +51,7 @@ import { composeModelResultText, readOutcomeFields } from './sessionTaskOutcomeF
 import { clearAllBackgroundRunScreenshotDemotions, collectBackgroundTaskDeliverables, prepareSettledBackgroundTaskReport, projectSettledBackgroundOutputRefs, syncBackgroundTaskScreenshotPolicy } from './backgroundTaskReportCleanup';
 import { isBuiltInScreenshotAnalysisResult, screenshotTaskReport, trackScreenshotCall, type ScreenshotTaskState } from '../desktop/screenshotReport';
 import { appendBashStep, bashStepFromProgress, withSuccessfulToolCall, withToolCallOutcome } from '../../agent/bashStepOutcome';
+import { pptSampleResult } from './pptSample';
 import { closePlanningTasksForHandoff, findRunningSameDeliverable, pendingDraftLeftovers, linkPlanningTasksToHandoff } from './sessionWorkHandoff';
 
 import { resolveRunUserRuleContext, type RunUserRuleContext } from '../../permissions/runPolicySnapshot';
@@ -964,6 +965,7 @@ export class SessionCommandCenter {
       )));
     this.userRuleContexts.set(task, { roleId: this.userRuleContexts.get(task)?.roleId });
     releaseRunGrantScope(task.sessionId, task.id);
+    if (status === 'completed') detail = pptSampleResult(task, detail) ?? detail;
     const cleaned = prepareSettledBackgroundTaskReport(task, detail, modelNote, artifacts);
     ({ detail, modelNote } = cleaned);
     modelNote = this.executedActions.applyOnSettle(task, status, detail, modelNote, resolveSessionTaskResultLocale());

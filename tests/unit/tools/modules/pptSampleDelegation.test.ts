@@ -702,8 +702,8 @@ it.each([
 });
 
 it.each<[string, string, boolean, 'break' | 'continue', RegExp | undefined]>([
-  ['the style is chosen, English UI', 'en', true, 'break', /^The deck will use the minimal style\. [^\n]+\n\n\[Build the full slide deck in the minimal style\]\(!send\)$/],
-  ['the style is chosen, Chinese UI', 'zh', true, 'break', /^已选定 minimal 风格，[^\n]+\n\n\[用 minimal 合成整套 PPT\]\(!send\)$/],
+  ['the style is chosen, English UI', 'en', true, 'break', /^The deck will use the minimal style \(white background with a dark accent\)\. [^\n]+\n\n\[Build the full slide deck in the minimal style\]\(!send\)$/],
+  ['the style is chosen, Chinese UI', 'zh', true, 'break', /^已选定 minimal 风格（白底配深色强调），[^\n]+\n\n\[用 minimal 合成整套 PPT\]\(!send\)$/],
   ['no style is chosen yet', 'en', false, 'continue', undefined],
 ])('ends a PPT report whose model starts building the deck itself when %s', async (_when, locale, chosen, action, reply) => {
   ui.locale = locale;
