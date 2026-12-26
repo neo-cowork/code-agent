@@ -8,7 +8,15 @@ import { createLogger } from '../services/infra/logger';
 const logger = createLogger('TurnSignals');
 
 export function turnJudgeReady(): boolean {
-  return isJevFeatureOn('router') && resolveJevRoute() !== null;
+  if (!isJevFeatureOn('router')) return false;
+  try {
+    return resolveJevRoute() !== null;
+  } catch {
+    // Terminal results may arrive during startup or restore, before settings
+    // are available. Keep settlement synchronous and use the event evidence.
+    logger.warn('Turn classification route unavailable');
+    return false;
+  }
 }
 
 // Request-local result only. Never cache by text or session: two identical messages
