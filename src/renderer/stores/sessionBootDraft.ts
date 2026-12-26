@@ -1,3 +1,4 @@
+import { tryClaimBlankSession } from './blankSessionClaim';
 // Cold-boot helpers for unsent composer drafts. A draft is keyed by the session it was typed in,
 // so boot must land on that session (or carry the home draft over) or the card never shows.
 import {
@@ -22,6 +23,7 @@ export function rememberLastViewedSession(sessionId: string | null): void {
   if (!sessionId) return;
   try {
     window.localStorage.setItem(LAST_VIEWED_SESSION_KEY, sessionId);
+    window.sessionStorage.setItem(LAST_VIEWED_SESSION_KEY, sessionId);
   } catch {
     // Storage unavailable: boot opens the new-task start page.
   }
@@ -29,7 +31,7 @@ export function rememberLastViewedSession(sessionId: string | null): void {
 
 function readLastViewedId(): string | null {
   try {
-    return window.localStorage.getItem(LAST_VIEWED_SESSION_KEY);
+    return window.sessionStorage.getItem(LAST_VIEWED_SESSION_KEY) ?? window.localStorage.getItem(LAST_VIEWED_SESSION_KEY);
   } catch {
     return null;
   }
@@ -113,13 +115,19 @@ export async function openInitialSession<T extends { id: string }>(deps: {
 }): Promise<void> {
   const { sessions, isBlank, switchSession, createSession } = deps;
   const id = readLastViewedId();
-  const restore = findBlankSessionWithDraft(sessions, isBlank) ?? sessions.find(session => session.id === id);
+  const restore = sessions.find(session => session.id === id && isBlank(session))
+    ?? findBlankSessionWithDraft(sessions, isBlank) ?? sessions.find(session => session.id === id);
   if (restore) {
+    if (isBlank(restore) && !await tryClaimBlankSession(restore.id)) {
+      const created = await createSession();
+      if (created) adoptHomeDraft(created.id);
+      return;
+    }
     await switchSession(restore.id);
     return;
   }
   const reusable = findUntouchedBlankSession(sessions, isBlank);
-  if (reusable) {
+  if (reusable && await tryClaimBlankSession(reusable.id)) {
     // 冷启动默认就在草稿槽。只有用户已经在草稿上钉了资料时才移交，
     // 避免每次复用空白会话都用空草稿覆盖该会话槽。
     const bootComposer = useComposerStore.getState();

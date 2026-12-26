@@ -1,3 +1,4 @@
+import { renewOpenBlankSession } from './blankSessionClaim';
 // initializeSessionStore 的 IPC 订阅。从 sessionStore 拆出，只留接线（max-lines）。
 
 import type { Session, SessionStatus } from '@shared/contract';
@@ -64,9 +65,11 @@ export async function bindInitializedSessionBroadcasts(
     if (state.currentSessionId !== previous.currentSessionId) {
       clearDeferredRunningRuntime();
       rememberLastViewedSession(state.currentSessionId);
+      renewOpenBlankSession(state.currentSessionId);
     }
   });
   rememberLastViewedSession(useSessionStore.getState().currentSessionId);
+  renewOpenBlankSession(useSessionStore.getState().currentSessionId);
 
   ipcService.on(IPC_CHANNELS.SESSION_UPDATED, (event: SessionUpdatedEvent) => {
     const { sessionId, updates } = event;

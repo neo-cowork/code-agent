@@ -1149,7 +1149,7 @@ async function openBootSession(allowOfflineRestore = true, restoredId?: string |
     sessions,
     isBlank: isBlankNewSession,
     switchSession: (id) => switchBootSession(id, restoredId),
-    createSession: () => store.createSession(NEW_CONVERSATION_PLACEHOLDER, { workingDirectory: null, preserveSecondaryPages: true }),
+    createSession: () => store.createSession(NEW_CONVERSATION_PLACEHOLDER, { workingDirectory: null, preserveSecondaryPages: true, skipBlankReuse: true }),
   });
 }
 

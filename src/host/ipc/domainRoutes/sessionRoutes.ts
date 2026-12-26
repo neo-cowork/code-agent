@@ -19,7 +19,8 @@
 //   list / load / update → 基座归属 web（sm 直调；list/load 由 web context 复用
 //                 REST 同款 durable replay projection，update 无 engine 门）
 //   写后失效    → 归属 web（invalidateAfterWrite hook：invalidateSessionCache + messages projection）
-//   import / search / exportMarkdown / exportDiagnostics / getMemoryContext →
+//   import { claimBlankSession } from '../../session/blankSessionClaims';
+import / search / exportMarkdown / exportDiagnostics / getMemoryContext →
 //                 刀 2 曾以 INVALID_ACTION 桩占位（原 web handler 就没有这 5 个 case），
 //                 刀 3 起两侧同走本表真实现（ctx.sessions() → appService），棘轮清零。
 //
@@ -191,6 +192,16 @@ const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommand
       requireTrimmed((payload as { sessionId?: string } | undefined)?.sessionId, 'sessionId is required'),
     ),
 
+  claimBlankSession: async (ctx, payload) => {
+    const p = payload as { sessionId?: unknown; windowId?: unknown } | undefined;
+    const sessionId = requireTrimmed(p?.sessionId, 'sessionId is required');
+    const windowId = requireTrimmed(p?.windowId, 'windowId is required');
+    const sessions = await ctx.sessions();
+    if (!await sessions.sessionExists(sessionId)) return false;
+    const messages = await sessions.getMessages(sessionId);
+    return Array.isArray(messages) && messages.length === 0 && claimBlankSession(sessionId, windowId);
+  },
+
   clearModelOverride: async (ctx, payload) => {
     const sessionId = (payload as { sessionId?: string } | undefined)?.sessionId;
     if (!sessionId) invalidPayload('sessionId is required');
@@ -213,12 +224,13 @@ const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommand
       memoryMode?: unknown;
       executionMode?: unknown;
       projectId?: unknown;
+      windowId?: unknown;
     } | undefined;
     // memoryMode 是不可信边界上的枚举：只认 'off'|'auto'，其余静默忽略（落回 'auto'）
     const memoryMode = p?.memoryMode === 'off' || p?.memoryMode === 'auto' ? p.memoryMode : undefined;
     const executionMode = p?.executionMode === 'worktree' || p?.executionMode === 'local' ? p.executionMode : undefined;
     const projectId = typeof p?.projectId === 'string' ? p.projectId.trim() : '';
-    return (await ctx.sessions()).createSession({
+    const session = await (await ctx.sessions()).createSession({
       title: p?.title || 'New Session',
       workingDirectory: typeof p?.workingDirectory === 'string' ? p.workingDirectory : undefined,
       ...(projectId ? { projectId } : {}),
@@ -226,6 +238,10 @@ const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommand
       memoryMode,
       ...(executionMode ? { executionMode } : {}),
     });
+    if (session && typeof p?.windowId === 'string' && p.windowId) {
+      claimBlankSession(session.id, p.windowId);
+    }
+    return session;
   },
 
   delete: async (ctx, payload) => {
