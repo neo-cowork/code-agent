@@ -95,8 +95,25 @@ describe('context shrink ladder after normal compression', () => {
 
     expect(result.tiers).toEqual(['truncate', 'compact', 'drop']);
     expect(result.shouldPause).toBe(true);
-    expect(result.apiView).toEqual(transcript);
+    const required = new Set(['system', 'cross-call', 'middle', 'cross-result', 'call', 'result',
+      'recent', 'active', 'active-call', 'fresh']);
+    expect(result.apiView.filter((item) => required.has(item.id)))
+      .toEqual(transcript.filter((item) => required.has(item.id)));
     expect(state.getCommitsByLayer('overflow-recovery').map((commit) => commit.metadata?.tier))
       .toEqual(result.tiers);
+  });
+
+  it('removes completed exchanges in a long active user turn while preserving pending calls', async () => {
+    const pipeline = new CompressionPipeline();
+    const state = new CompressionState();
+    const transcript = history().filter((item) => !['oldest', 'middle', 'recent'].includes(item.id));
+    const active = transcript.splice(transcript.findIndex((item) => item.id === 'active'), 1)[0];
+    transcript.splice(1, 0, active);
+    const { apiView } = await pipeline.evaluate(transcript.map((item) => ({ ...item })), state, config);
+    const result = pipeline.handleOverflow(state, apiView, { targetTokens: 450 });
+
+    expect(result.tiers).toEqual(['truncate', 'compact', 'drop']);
+    expect(result.shouldPause).toBe(false);
+    expect(result.apiView.map((item) => item.id)).toEqual(['system', 'active', 'reply', 'active-call', 'fresh']);
   });
 });

@@ -52,6 +52,7 @@ interface Turn<T> {
 function groupTurns<T extends ProjectableMessage>(
   messages: T[],
   protectedIds: ReadonlySet<string>,
+  splitAssistantSteps = false,
 ): Turn<T>[] {
   const turns: Turn<T>[] = [];
   const calls = new Map<string, Set<Turn<T>>>();
@@ -64,7 +65,7 @@ function groupTurns<T extends ProjectableMessage>(
   };
 
   for (const message of messages) {
-    if (!turn || message.role === 'user') {
+    if (!turn || message.role === 'user' || (splitAssistantSteps && message.role === 'assistant')) {
       turn = { messages: [], protected: false, protocolProtected: false };
       turns.push(turn);
     }
@@ -106,6 +107,8 @@ function compactTurn<T extends ProjectableMessage>(messages: T[], options: Conte
 export function shrinkContext<T extends ProjectableMessage>(messages: T[], options: ContextShrinkOptions) {
   const isProactive = options.depth === undefined;
   const protectedIds = getFreshToolResultMessageIds(messages);
+  const activeUser = messages.findLast((message) => message.role === 'user');
+  if (activeUser) protectedIds.add(activeUser.id);
   for (const message of messages) {
     if (
       options.protectedMessageIds?.has(message.id)
@@ -140,7 +143,9 @@ export function shrinkContext<T extends ProjectableMessage>(messages: T[], optio
           : message;
       }));
     } else {
-      const turns = groupTurns(apiView, protectedIds);
+      // Tier 3 can shed older completed tool exchanges inside a long active
+      // user turn. The active request and latest assistant step stay intact.
+      const turns = groupTurns(apiView, protectedIds, tier === 'drop');
       if (tier === 'compact') {
         const firstUserTurn = turns.findIndex((turn) => turn.messages[0].role === 'user');
         apiView = turns.flatMap((turn, index) =>
