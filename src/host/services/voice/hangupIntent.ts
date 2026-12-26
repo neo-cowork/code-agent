@@ -27,13 +27,27 @@ function closingClause(clause: string): boolean {
   return calls.has(clause) || calls.has(body);
 }
 
-function command(text: string): boolean {
+// Parse a subject, modal and time modifier in order. No free span may
+// intervene between them and the action. Backtrack when the modifier
+// belongs to the action itself (先这样).
+const slots = [
+  ['请', '那', '今天'],
+  ['我', '你', '帮我'],
+  ['可以', '要'],
+  ['先', '就'],
+];
+
+function command(text: string, slot = 0): boolean {
   if (closingClause(text)) return true;
-  // An introductory courtesy can qualify a command, never arbitrary free text.
-  for (const intro of ['请', '帮我', '可以', '那就', '今天', '我要']) {
-    if (text.startsWith(intro) && closingClause(text.slice(intro.length))) return true;
-  }
-  return false;
+  if (slot === slots.length) return false;
+  return command(text, slot + 1) || slots[slot].some((prefix) =>
+    text.startsWith(prefix) && command(text.slice(prefix.length), slot + 1));
+}
+
+function courtesy(text: string): boolean {
+  if (['好', '好了', '好的', '行', '没事了'].includes(text)) return true;
+  const thanks = text.startsWith('谢谢') ? text.slice(2) : undefined;
+  return thanks !== undefined && ['', '你', '您'].includes(thanks.replace(TRAILING_PARTICLES, ''));
 }
 
 function editDistanceAtMostOne(left: string, right: string): boolean {
@@ -74,7 +88,7 @@ function hasNearMissSuffix(tail: string, phrase: string): boolean {
 /** 这句话是不是在说「挂了吧」。只喂用户说的话，绝不喂 assistant 字幕。 */
 export function detectHangupIntent(text: string): boolean {
   const clauses = text.trim().normalize('NFKC').split(/[，,。.!、\s]+/u).filter(Boolean);
-  while (['好', '好了', '好的', '行', '谢谢', '没事了'].includes(clauses[0])) clauses.shift();
+  while (clauses.length && courtesy(clauses[0])) clauses.shift();
   if (!clauses.length) return false;
   return clauses.every((clause) => command(clause) ||
     (clause.endsWith('拜拜') && command(clause.slice(0, -2))));

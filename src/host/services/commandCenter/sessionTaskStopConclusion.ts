@@ -71,15 +71,24 @@ function conclusionHead(conclusion: string): string {
     .replace(/^[*_`\s]+/, '');
 }
 
+const resultWords = new Intl.Segmenter('zh', { granularity: 'word' });
+
 function opensWithUnfinished(conclusion: string): boolean {
   const head = conclusionHead(conclusion);
   const sentence = head.split(/[。！？!?]/)[0] ?? '';
   const clauses = sentence.split(/[，,；;]/).map((part) => part.trim());
-  // A failure label must be the complete predicate, not a noun modifier.
-  // Historical scope ends at the clause boundary, including across contrasts.
-  const label = clauses[0].split(/[:：—（(\s]/, 1)[0].replaceAll('*', '');
-  const declared = UNFINISHED_OPENERS.some((opener) =>
-    opener.endsWith('失败') ? label === opener : head.startsWith(opener));
+  // Parse a subject + result followed by an optional explanation.
+  // A relative clause or a metric describes something else. Keep those
+  // separate from a failure report, even when they share the same prefix.
+  const opening = clauses[0].replaceAll('*', '');
+  const declared = !HISTORICAL_QUALIFIER.test(opening) && UNFINISHED_OPENERS.some((opener) => {
+    if (!opening.startsWith(opener)) return false;
+    if (!opener.endsWith('失败')) return true;
+    const suffix = opening.slice(opener.length);
+    if (!suffix || ':：—（( '.includes(suffix[0])) return true;
+    const complement = resultWords.segment(suffix).containing(0)?.segment;
+    return complement === '原因' || complement === '因为' || complement === '由于';
+  });
   return declared || UNFINISHED_OPENERS_EN.test(head)
     || clauses.reduce((failed, part) => {
       if (HISTORICAL_QUALIFIER.test(part)) return false;

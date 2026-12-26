@@ -70,3 +70,12 @@ describe('detectHangupIntent', () => {
     expect(detectHangupIntentNearMiss(text)).toBe(false);
   });
 });
+
+it('composes subjects and modifiers only inside a complete closing turn', () => {
+  for (const text of ['我先挂了', '谢谢你，再见', '谢谢您了，我先挂了', '那我就挂了']) {
+    expect(detectHangupIntent(text), text).toBe(true);
+    expect(detectHangupIntent(text + '？'), text).toBe(false);
+    expect(detectHangupIntent('他刚刚说' + text), text).toBe(false);
+  }
+  expect(detectHangupIntent('我先不挂了')).toBe(false);
+});

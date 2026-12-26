@@ -481,9 +481,11 @@ const OFFICE_FILE_OPERATION_RE = new RegExp([
  * 分词识别祈使和复合词，名词单独出现不能证明用户在要求派发。
  */
 const BACKGROUND_NOUN_EXCLUSION = '(?!管理|系统|页面|界面|登录|账号|入口|数据)';
+const backgroundActions = ['运行', '执行', '跑', '做', '处理', '生成'];
+const taskActions = new Set([...backgroundActions, '开', '创建', '启动', '作为', '设为', '转为', '交给', '派', '用', '安排']);
 const EXPLICIT_BACKGROUND_PATTERNS = [
   String.raw`(?:在|放到?|转到?|丢到?|扔到?)\s*后台${BACKGROUND_NOUN_EXCLUSION}`,
-  String.raw`后台\s*(?:任务|运行|执行|跑|做|处理|生成)`,
+  String.raw`后台\s*(?:任务|${backgroundActions.join('|')})`,
   String.raw`\bbackground\s+(?:task|job|agent)s?\b`,
   String.raw`\b(?:in|to|as)\s+(?:the\s+|a\s+)?background\b`,
 ];
@@ -531,10 +533,18 @@ function hasExplicitBackgroundRequest(message: string): boolean {
     // An isolated noun phrase is a topic. Require an action governing it.
     if (m[0].replaceAll(' ', '') === '后台任务') {
       const before = message.slice(0, m.index).split(/[，,。.;；!！?？\n]/).pop()?.trim() ?? '';
-      const frame = wordsOf(before.startsWith('请') ? before.slice(1) : before);
-      if (['一个', '个'].includes(frame.at(-1) ?? '')) frame.pop();
-      const verb = frame.at(-1);
-      if (!verb || !['开', '创建', '启动', '作为', '设为', '转为', '交给', '派', '用', '安排'].includes(verb)) continue;
+      // Resolve the verb against the same actions on either side of 后台.
+      // Segmenters can join a numeral to its classifier (一个), so consume
+      // the measure phrase before word segmentation.
+      let stem = before;
+      if (stem.endsWith('个')) {
+        stem = stem.slice(0, -1).trimEnd();
+        while (stem && '0123456789零一二两三四五六七八九十百千万几多'.includes(stem.at(-1)!)) {
+          stem = stem.slice(0, -1);
+        }
+      }
+      const frame = wordsOf(stem.startsWith('请') ? stem.slice(1) : stem);
+      if (!taskActions.has(frame.at(-1) ?? '')) continue;
     }
     if (!isBackgroundClauseNegated(message, m.index ?? 0)) return true;
   }

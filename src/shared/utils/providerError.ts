@@ -13,12 +13,39 @@ export function getProviderErrorStatus(error: unknown): number | undefined {
   return typeof status === 'number' ? status : undefined;
 }
 
-/** Decode the same wire formats emitted by the SDK, base provider and SSE stream. */
+/** Read the two envelope layouts emitted by baseOpenAIProvider and
+ * sseStream. The provider identifier is opaque, including localized names.
+ * A diagnostic URL is attached outside the response body on 404.
+ */
+function apiEnvelope(source: string): { status: number; message: string } | undefined {
+  const [provider, tag, ...fields] = source.split('\n', 1)[0].split(' ');
+  if (!provider || tag?.toUpperCase() !== 'API') return;
+  const payload = source.slice(provider.length + tag.length + 2);
+  let rawStatus: string;
+  let body: string;
+  if (fields[0]?.toLowerCase() === 'error:' && fields[2] === '-') {
+    rawStatus = fields[1];
+    body = payload.slice(fields.slice(0, 3).join(' ').length);
+  } else {
+    const field = fields[0] === '错误' ? fields[1] : fields[0];
+    if (!field?.startsWith('(') || !(field.endsWith('):') || field.endsWith(')'))) return;
+    rawStatus = field.slice(1, field.indexOf(')'));
+    body = payload.slice(payload.indexOf(field) + field.length);
+  }
+  const status = Number(rawStatus);
+  if (!Number.isInteger(status) || status < 400 || status > 599 || String(status) !== rawStatus) return;
+  return { status, message: (status === 404 ? body.split('\n请求 URL:', 1)[0] : body).trim() };
+}
+
+function responseFields(source: string) {
+  const api = apiEnvelope(source);
+  if (api) return api;
+  const header = /^(?:AI_APICallError:\s*)?(?:HTTP(?:\/[\d.]+)?\s+|status(?: code)?[:= ]+)?([45]\d\d)(?=\s|:|$)[:\s]*/i.exec(source);
+  return { status: header ? Number(header[1]) : undefined, message: source.slice(header?.[0].length ?? 0) };
+}
+
 export function providerResponse(text: string): { status?: number; message: string; code?: unknown } {
-  const source = text.trim();
-  const header = /^(?:[\w.-]+ API error:\s*(\d{3})\s*-\s*|[\w.-]+ API \((\d{3})\):\s*|(?:AI_APICallError:\s*)?(?:HTTP(?:\/[\d.]+)?\s+|status(?: code)?[:= ]+)?([45]\d\d)(?=\s|:|$)[:\s]*)/i.exec(source);
-  const status = header ? Number(header[1] ?? header[2] ?? header[3]) : undefined;
-  const message = source.slice(header?.[0].length ?? 0);
+  const { status, message } = responseFields(text.trim());
   if (message.startsWith('{')) {
     try {
       const json = JSON.parse(message);
