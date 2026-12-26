@@ -131,3 +131,163 @@ Ordinary gateway paths follow main. Tilde-prefixed aliases require their own ven
 The initial npm install hit `getaddrinfo EAI_AGAIN api.nuget.org` in the ONNX install script. Used the Cloud bootstrap with `npm ci --ignore-scripts --replace-registry-host=always --prefer-offline` and `npm run rebuild-native:system`. The better-sqlite3 Node-API smoke passed.
 
 证据档位：static-contract + hermetic-protocol + fault-injection
+
+## Rework r2 (2026-12-26)
+
+PR #5395 started at `9d7544ef8adfe94c8c1b9d090b7a8483320dcca9`. Fetched `origin/main` baseline `22d23ad8b856a0e53682ebb0aeef059a94531059`. No merge or rebase. The original verbatim criteria and r1 results above remain in place.
+
+**Original replay pending.** The queue directory `N-MODELCAT-LIVE-REFRESH-orch-1202991` was unavailable. A filesystem search found neither `logs/openrouter-models.raw.json` nor `scripts/verify-scale.mjs` nor `mq-focus.py`. The mounted shared and library directories, fetched Git history, PR comments and artifact names for the branch's Actions runs yielded no copy or download link. No fleet-console connector was available. `gh repo view neo-cowork/fleet-console --json name` returned `GraphQL: Could not resolve to a Repository with the name 'neo-cowork/fleet-console'. (repository)`. The public models endpoint returned HTTP 403 and would not authenticate the historical snapshot. No private input was published.
+
+The following counts are for a **synthetic** regression fixture. They do not establish membership of the collector's 490 IDs. With the original input mounted, run `OPENROUTER_RAW_CATALOG="$EVIDENCE/logs/openrouter-models.raw.json" npx vitest run tests/main/ipc/relayScale.test.ts`. The test reads a raw array or data envelope and reports missing and unexpected IDs. The original browser driver remains a separate queue check.
+
+### 验收条件对照 · r2
+
+| Item | Local result and remaining gap |
+| --- | --- |
+| ① G1 | Production `handleDiscoverModels` processed the full synthetic response. A pre-filter disk entry seeded with all 490 rows, expired at timestamp 1, returned a stale snapshot without a second fetch. Both paths matched the independent expectation in the Settings merge and picker option builders. Existing suffix and ~Google regressions passed. The exact raw replay remains open. |
+| ② G2 | The test derives text-only IDs from `architecture.output_modalities`, then unions the three routers and Qwen Omni. All 468 synthetic text IDs including Qwen and all three routers survived on both surfaces. Zero missing or unexpected. Original IDs unverified. |
+| ③ G3 | Compared the full synthetic GLM set (26) and each expected alias set (one each for z-ai, openai, google, deepseek, moonshotai, x-ai and anthropic). Missing 0 and unexpected 0 per vendor. No foreign namespace returned. R1 Claude gateway tests pass. Seed stays outside Volcengine/Doubao and selectable on neutral relays per the existing three-ID regression. Original vendor sets unverified. |
+| ④ G4 | Mutation, restoration, unit tests and supplemental browser runs below. The specified verify-scale.mjs was unavailable. |
+| ⑤ G5 | The built UI displayed 471 neutral options and 26 GLM options live and offline. Clicking the filtered result changed the trigger to the displayed labels recorded below. This proves the synthetic path only. |
+
+The first browser run exposed a picker-specific omission after host discovery had returned all 26. The shared runtime checked the model name again. Added the three missing namespace cases with anchored prefixes, preserving existing Claude gateway behavior. Raw pre-fix observations included
+
+```text
+custom-glm picker 25 missing [ '~z-ai/latest' ] unexpected []
++     "~z-ai/latest",
++     "~x-ai/latest",
++     "~anthropic/latest",
+      Tests  3 failed | 5 passed (8)
+```
+
+### 反向变异 · r2
+
+Backed up `src/host/ipc/provider.ipc.ts`, removed only `z-ai|` from the namespace matcher and ran `npx vitest run --maxWorkers=2 tests/main/ipc/liveModelCatalog.test.ts tests/main/ipc/providerDiscoverModels.test.ts tests/main/ipc/relayScale.test.ts`. Restored from the backup and verified byte equality with `cmp`. The first restored run included the two renderer suites. The final three-file run also includes the subsequently added picker assertions.
+
+```text
+ FAIL  tests/main/ipc/providerDiscoverModels.test.ts > provider model discovery parsing > isolates glm relay aliases in a mixed listing
+ FAIL  tests/main/ipc/providerDiscoverModels.test.ts > provider model discovery parsing > isolates zhipu relay aliases in a mixed listing
+AssertionError: expected [] to deeply equal [ 'z-ai/glm-5.1', '~z-ai/glm-latest' ]
+ FAIL  tests/main/ipc/relayScale.test.ts > relay scale / synthetic > scopes glm to its own namespace and latest aliases
+AssertionError: expected { label: 'glm aliases', …(3) } to deeply equal { label: 'glm aliases', …(3) }
++     "~z-ai/latest",
+ Test Files  2 failed | 1 passed (3)
+      Tests  3 failed | 52 passed (55)
+
+ Test Files  5 passed (5)
+      Tests  66 passed (66)
+
+ Test Files  3 passed (3)
+      Tests  55 passed (55)
+```
+
+### Chromium · synthetic relay
+
+`npm run build:web` → `✓ Web Server → dist/web/webServer.bundle.cjs (3459ms)`. `npm run build:renderer` → `✓ built in 5.56s`. Ran `node tests/e2e/relayScale.mjs` and `node tests/e2e/relayScale.mjs glm` with system `/usr/bin/chromium`. Each uses its own data directory, web port, relay port and screenshots. The expired pass reloads after aging the disk entry, reinserting excluded models on neutral, and returning 503 from the relay. Both no-match checks wait for the visible empty message. Each positive search requires a single matching ID.
+
+| Relay | Picker | Selection | Settings |
+| --- | --- | --- | --- |
+| Neutral | [Search](modelcat-relay-r2/neutral-picker.png) | [Selected](modelcat-relay-r2/neutral-selected.png) | [Search](modelcat-relay-r2/neutral-settings.png) |
+| GLM | [Search](modelcat-relay-r2/glm-picker.png) | [Selected](modelcat-relay-r2/glm-selected.png) | [Search](modelcat-relay-r2/glm-settings.png) |
+
+Raw output from the supplemental commands, excluding temporary directory lines
+
+```text
+synthetic
+live
+/v1/models live
+custom-neutral picker 471 missing [] unexpected []
+search lyria
+custom-neutral picker 0 missing [] unexpected []
+search openrouter/auto-code
+custom-neutral picker 1 missing [] unexpected []
+selected Openrouter/auto Code
+/v1/models live
+custom-neutral settings 471 missing [] unexpected []
+search lyria
+custom-neutral settings 0 missing [] unexpected []
+search openrouter/auto-code
+custom-neutral settings 1 missing [] unexpected []
+expired
+/v1/models offline
+custom-neutral picker 471 missing [] unexpected []
+search lyria
+custom-neutral picker 0 missing [] unexpected []
+search openrouter/auto-code
+custom-neutral picker 1 missing [] unexpected []
+selected Openrouter/auto Code
+custom-neutral settings 471 missing [] unexpected []
+search lyria
+custom-neutral settings 0 missing [] unexpected []
+search openrouter/auto-code
+custom-neutral settings 1 missing [] unexpected []
+synthetic
+live
+/v1/models live
+custom-glm picker 26 missing [] unexpected []
+search lyria
+custom-glm picker 0 missing [] unexpected []
+search ~z-ai/latest
+custom-glm picker 1 missing [] unexpected []
+selected ~z Ai/latest
+/v1/models live
+custom-glm settings 26 missing [] unexpected []
+search lyria
+custom-glm settings 0 missing [] unexpected []
+search ~z-ai/latest
+custom-glm settings 1 missing [] unexpected []
+expired
+/v1/models offline
+custom-glm picker 26 missing [] unexpected []
+search lyria
+custom-glm picker 0 missing [] unexpected []
+search ~z-ai/latest
+custom-glm picker 1 missing [] unexpected []
+selected ~z Ai/latest
+custom-glm settings 26 missing [] unexpected []
+search lyria
+custom-glm settings 0 missing [] unexpected []
+search ~z-ai/latest
+custom-glm settings 1 missing [] unexpected []
+```
+
+### Local checks · r2
+
+- `npm run typecheck` passed, `> node node_modules/typescript7/bin/tsc --noEmit`, exit 0.
+- The exact host command above passed 55/55. `npx vitest run --maxWorkers=2 tests/main/ipc tests/shared/modelRuntime.test.ts tests/renderer/components/modelSwitcher.{emptyRetirement,liveCatalogRefresh}.test.tsx` covered the entire IPC directory, shared runtime, picker and Settings. `Test Files  6 passed (6)`, `Tests  100 passed (100)`, 0 failed or skipped. Counts overlap. No mq-focus.py was installed.
+- `npx eslint` on the seven changed TypeScript files and `tests/e2e/relayScale.mjs` passed with no diagnostics. `git diff --check` passed. Longest edited source is 999 lines.
+- `node scripts/host-chinese-error-ratchet.mjs && node scripts/attention-budget-ratchet.mjs` passed.
+
+```text
+[host-chinese-error-ratchet] 中文 error 字面量 current=146 baseline=146
+[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+[host-chinese-error-ratchet] ✓ 等于基线，通过（未新增）
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+```
+
+- `PROMPT_RECEIPTS=1 npm run gates:fast` on 7955881ef stopped at the first input check. No private casebank answer root was available for `scripts/ci/check-casebank-answers.mjs --require-private`. Remaining gate steps and GitHub CI are pending. `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` resolved `docs/eval/prompt-receipts/b1af60352df5ed5f63be897b995755d16e6429e8a22562b3720a9bc82ec8bc0b.json`. Generation stays with the queue.
+
+```text
+▶ gates:fast inputs
+✗ gates:fast FAILED: FAIL: private inputs missing. receipt=bda75fc1-d95e-4282-89e5-3b53f7db9236
+```
+
+- Additional `npm run test:e2e:model-strategy` stopped at Playwright collection with `First argument must use the object destructuring pattern: _fixtures` in the unchanged recommendation spec at lines 590 and 618. No recommendation assertions ran. Used the required swarm command for browser coverage alongside the two direct catalog runs. The preinstalled Chromium executable was linked into a temporary Playwright browser path with `E2E_BROWSER_CHANNEL=chromium E2E_DISABLE_VIDEO=1`.
+- `npm run verify:browser-runtime && npm run test:e2e:relay-scale` passed both affected browser cases (2 passed, 0 failed, 0 skipped). The command also accepts `OPENROUTER_RAW_CATALOG`. Each case reopens the picker and checks the selected option by ID after clicking. The trigger displays a humanized name.
+- Additional `npm run test:swarm:e2e` reported `2 failed`, `12 passed (6.9m)`. Both failures came from `tests/e2e/visual-shotbase.spec.ts:165:3` on the approval card. Ran `npx playwright test --config tests/e2e/playwright.e2e.config.ts tests/e2e/visual-shotbase.spec.ts --retries=0` in an isolated archive of the untouched 9d7544ef8 PR tip. The two failures reproduced with the same counts. For both themes `cmp` found that the current retry screenshot and pre-r2 output were byte-identical. Left baselines unchanged.
+
+```text
+Error: expect(locator).toHaveScreenshot(expected) failed
+  5578 pixels (ratio 0.01 of all image pixels) are different.
+  5096 pixels (ratio 0.01 of all image pixels) are different.
+```
+
+### Acceptance self-check · r2
+
+The new test failed on all three omitted aliases before the shared picker fix. The restored suite and both affected browser cases pass. The exact historical IDs and original browser replay remain unverified. The draft needs the queue inputs and CI before acceptance.
+
+### 任务书缺什么、我假设了什么 · r2
+
+Used a separate generated fixture to exercise scale and uncover regressions while the original artifacts were inaccessible. Synthetic router modalities and vendor counts exercise the requested boundaries and make no claim about historical data. Treated the two reproduced visual mismatches and the unchanged recommendation spec collection error as separate from the affected relay tests. No catalog tables, pricing, visual baselines, prompt versions or receipts were edited.
