@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TraceTurn } from '../../../src/shared/contract/trace';
 import { en } from '../../../src/renderer/i18n/en';
 import { zh } from '../../../src/renderer/i18n/zh';
@@ -32,10 +32,16 @@ vi.mock('../../../src/renderer/components/features/chat/ToolStepGroup', () => ({
   ToolStepGroup: () => React.createElement('div', null, 'tool group'),
 }));
 
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { TurnCard } from '../../../src/renderer/components/features/chat/TurnCard';
+
+beforeEach(() => {
+  useAppStore.setState({ disclosureLevel: 'advanced' });
+});
 
 afterEach(() => {
   cleanup();
+  useAppStore.setState({ disclosureLevel: 'standard' });
   i18nState.language = 'zh';
 });
 

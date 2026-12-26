@@ -1,6 +1,6 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { Brain, ChevronDown, ChevronRight } from 'lucide-react';
-import type { TraceTurn } from '@shared/contract/trace';
+import type { TraceNode, TraceTurn } from '@shared/contract/trace';
 import { humanizeInternalText } from '@shared/humanizeInternalText';
 import { useI18n } from '../../../hooks/useI18n';
 import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
@@ -10,6 +10,9 @@ import { type DeniedRequests, localizeQuestionReasoning } from '../../../utils/q
 import { getToolPreflightKind } from '../../../utils/toolPreflightPresentation';
 import { traceTerminalToolCall } from '../../../utils/toolCallTerminalState';
 import { sanitizeThinkingForDisplay } from '../../../utils/toolGrouping';
+import { useTurnThinkingSteps } from '../../../utils/thinkingStepsPresentation';
+
+const EMPTY_TRACE_NODES: readonly TraceNode[] = [];
 
 export interface TurnThinkingSegment {
   id: string;
@@ -119,6 +122,11 @@ interface ThinkingDigestBannerProps {
   pendingSinceMs?: number;
   /** 本轮环境停车区间（仅扣除与思考区间重叠的等待时长）。 */
   parkedSpans?: readonly ParkedSpan[];
+  /** 来自 WORK_DETAIL_POLICY：simple/standard 显示真实步骤列表，advanced/expert 显示原始思考文本。 */
+  contentMode?: 'steps' | 'raw';
+  turnNodes?: readonly TraceNode[];
+  sessionId?: string;
+  isStreamingTurn?: boolean;
 }
 
 export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
@@ -128,8 +136,13 @@ export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
   turnEndTime,
   pendingSinceMs,
   parkedSpans,
+  contentMode = 'raw',
+  turnNodes = EMPTY_TRACE_NODES,
+  sessionId,
+  isStreamingTurn = false,
 }) => {
   const { t, language } = useI18n();
+  const uiLanguage: 'zh' | 'en' = language === 'en' ? 'en' : 'zh';
   const [expanded, setExpanded] = useState(false);
   const [userInteracted, setUserInteracted] = useState(false);
   const [now, setNow] = useState(Date.now);
@@ -137,6 +150,15 @@ export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
   const previousActiveSegmentIdRef = useRef(activeSegmentId);
   const scrollerRef = useRef<HTMLDivElement>(null);
   const shouldFollowBottomRef = useRef(true);
+
+  const steps = useTurnThinkingSteps({
+    enabled: contentMode === 'steps',
+    turnNodes,
+    sessionId,
+    isStreamingTurn,
+    t,
+    language: uiLanguage,
+  });
 
   useEffect(() => {
     const previousActiveSegmentId = previousActiveSegmentIdRef.current;
@@ -163,10 +185,11 @@ export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
 
   const reasoningTextRevision = segments.map((segment) => segment.text).join('\u0000');
   useLayoutEffect(() => {
+    if (contentMode !== 'raw') return;
     const scroller = scrollerRef.current;
     if (!expanded || !scroller || !shouldFollowBottomRef.current) return;
     scroller.scrollTop = scroller.scrollHeight;
-  }, [expanded, reasoningTextRevision]);
+  }, [contentMode, expanded, reasoningTextRevision]);
 
   if (segments.length === 0) {
     return pendingSinceMs === undefined
@@ -182,10 +205,88 @@ export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
       ? subtractParkedSpans(segment.startedAt, endedAt, parkedSpans)
       : Math.max(0, endedAt - segment.startedAt));
   }, 0);
-  const duration = t.chat.thinkingDurationSeconds.replace(
-    '{seconds}',
-    String(Math.max(1, Math.ceil(durationMs / 1000))),
-  );
+  const seconds = Math.max(1, Math.ceil(durationMs / 1000));
+  const duration = t.chat.thinkingDurationSeconds.replace('{seconds}', String(seconds));
+
+  if (contentMode === 'steps') {
+    if (steps.length === 0) {
+      const staticLabel = activeSegmentId
+        ? t.chat.thinkingActiveWithDuration.replace('{duration}', duration)
+        : t.thinkingSteps.thoughtWithoutSteps.replace('{seconds}', String(seconds));
+      return (
+        <div
+          className="py-0.5 text-xs leading-5 text-zinc-500"
+          data-testid="thinking-digest"
+          data-thinking-mode="steps"
+        >
+          <div className="flex min-w-0 items-center gap-2 py-0.5 text-zinc-500">
+            <Brain className="h-3.5 w-3.5 shrink-0" />
+            <span className={`min-w-0 truncate font-medium ${activeSegmentId ? 'streaming-thinking-shimmer' : ''}`}>
+              {staticLabel}
+            </span>
+          </div>
+        </div>
+      );
+    }
+
+    const activeStep = [...steps].reverse().find(
+      (step) => step.state === 'running' || step.state === 'waiting-approval',
+    );
+    const stepLineLabel = activeStep
+      ? activeStep.label
+      : activeSegmentId
+        ? t.chat.thinkingActiveWithDuration.replace('{duration}', duration)
+        : t.thinkingSteps.stepsSummary.replace('{count}', String(steps.length));
+    const shimmerLine = Boolean(activeStep?.state === 'running' || (!activeStep && activeSegmentId));
+
+    return (
+      <div
+        className="py-0.5 text-xs leading-5 text-zinc-500"
+        data-testid="thinking-digest"
+        data-thinking-mode="steps"
+        data-user-interacted={userInteracted ? 'true' : 'false'}
+      >
+        <button
+          type="button"
+          className="flex min-w-0 items-center gap-2 rounded-md py-0.5 text-left text-zinc-500 transition-colors hover:text-zinc-300"
+          onClick={() => {
+            setUserInteracted(true);
+            setExpanded((value) => !value);
+          }}
+          aria-expanded={expanded}
+          title={expanded ? t.thinkingSteps.collapseSteps : t.thinkingSteps.expandSteps}
+        >
+          <Brain className="h-3.5 w-3.5 shrink-0" />
+          <span className={`min-w-0 truncate font-medium ${shimmerLine ? 'streaming-thinking-shimmer' : ''}`}>
+            {stepLineLabel}
+          </span>
+          {expanded ? (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0 text-zinc-600" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 shrink-0 text-zinc-600" />
+          )}
+        </button>
+        {expanded && (
+          <ol
+            className="ml-6 mt-1 space-y-1 text-xs leading-5 text-zinc-500"
+            data-testid="thinking-steps-list"
+          >
+            {steps.map((step) => (
+              <li
+                key={step.id}
+                className="min-w-0 break-words"
+                data-testid="thinking-step-row"
+                data-step-state={step.state}
+              >
+                {step.label}
+              </li>
+            ))}
+          </ol>
+        )}
+      </div>
+    );
+  }
+
   const showEnglishNote = !activeSegmentId && language === 'zh' && isMostlyEnglish(
     segments.map((segment) => humanizeInternalText(segment.text, 'zh').text).join('\n'),
   );
@@ -239,7 +340,7 @@ export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
             <p key={segment.id} className="whitespace-pre-line font-mono">
               {segments.length > 1 ? `${index + 1}. ` : ''}
               {/* 思考是高速流式日志：连续空行压成单换行，否则 pre-line 保留的段落断让阅读割裂（爸 08-17 点名） */}
-              {humanizeInternalText(segment.text, language === 'en' ? 'en' : 'zh').text.replace(/\n{2,}/g, '\n')}
+              {humanizeInternalText(segment.text, uiLanguage).text.replace(/\n{2,}/g, '\n')}
             </p>
           ))}
         </div>

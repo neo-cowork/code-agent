@@ -21,7 +21,7 @@ import { TurnCard } from '../../../src/renderer/components/features/chat/TurnCar
 
 afterEach(() => {
   cleanup();
-  useAppStore.setState({ language: 'zh', pendingPermissionRequest: null, pendingPermissionSessionId: null, queuedPermissionRequests: {} });
+  useAppStore.setState({ disclosureLevel: 'standard', language: 'zh', pendingPermissionRequest: null, pendingPermissionSessionId: null, queuedPermissionRequests: {} });
   vi.useRealTimers();
 });
 
@@ -61,6 +61,7 @@ describe('TurnCard 重开运行中会话的合成「正在思考」行', () => {
   });
 
   it('有思考文本时保持原行为：可展开，后续更新仍保持展开', () => {
+    useAppStore.setState({ disclosureLevel: 'advanced' });
     const reasoning = { id: 'r1', type: 'assistant_text', content: '', timestamp: baseTime, reasoning: '核对文件。' } as TraceTurn['nodes'][number];
     const { rerender } = render(<TurnCard turn={makeTurn([reasoning])} />);
     const toggle = () => screen.getByTestId('thinking-digest').querySelector('button') as HTMLButtonElement;

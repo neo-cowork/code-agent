@@ -44,13 +44,20 @@ const TODAY = {
   toolGroupDefaultExpanded: false,
   showThinkingDigest: true,
   keepLastTurnOpen: true,
+  thinkingDigestContent: 'steps' as const,
 };
 
-const EXPECTED: Record<DisclosureLevel, typeof TODAY> = {
-  simple: { foldThreshold: 2, toolGroupDefaultExpanded: false, showThinkingDigest: false, keepLastTurnOpen: false },
+const EXPECTED: Record<DisclosureLevel, {
+  foldThreshold: number;
+  toolGroupDefaultExpanded: boolean;
+  showThinkingDigest: boolean;
+  keepLastTurnOpen: boolean;
+  thinkingDigestContent: 'steps' | 'raw';
+}> = {
+  simple: { foldThreshold: 2, toolGroupDefaultExpanded: false, showThinkingDigest: false, keepLastTurnOpen: false, thinkingDigestContent: 'steps' },
   standard: TODAY,
-  advanced: { foldThreshold: Infinity, toolGroupDefaultExpanded: false, showThinkingDigest: true, keepLastTurnOpen: true },
-  expert: { foldThreshold: Infinity, toolGroupDefaultExpanded: true, showThinkingDigest: true, keepLastTurnOpen: true },
+  advanced: { foldThreshold: Infinity, toolGroupDefaultExpanded: false, showThinkingDigest: true, keepLastTurnOpen: true, thinkingDigestContent: 'raw' },
+  expert: { foldThreshold: Infinity, toolGroupDefaultExpanded: true, showThinkingDigest: true, keepLastTurnOpen: true, thinkingDigestContent: 'raw' },
 };
 
 describe('workDetailPolicy', () => {
@@ -66,8 +73,8 @@ describe('workDetailPolicy', () => {
     expect(result.current).toEqual(TODAY);
   });
 
-  it.each(Object.entries(EXPECTED) as Array<[DisclosureLevel, typeof TODAY]>)(
-    '%s exposes foldThreshold, toolGroupDefaultExpanded, showThinkingDigest, and keepLastTurnOpen',
+  it.each(Object.entries(EXPECTED) as Array<[DisclosureLevel, (typeof EXPECTED)[DisclosureLevel]]>)(
+    '%s exposes foldThreshold, toolGroupDefaultExpanded, showThinkingDigest, keepLastTurnOpen, and thinkingDigestContent',
     (level, expected) => {
       useAppStore.setState({ disclosureLevel: level });
       const { result } = renderHook(() => useWorkDetailPolicy());
@@ -75,6 +82,7 @@ describe('workDetailPolicy', () => {
       expect(result.current.toolGroupDefaultExpanded).toBe(expected.toolGroupDefaultExpanded);
       expect(result.current.showThinkingDigest).toBe(expected.showThinkingDigest);
       expect(result.current.keepLastTurnOpen).toBe(expected.keepLastTurnOpen);
+      expect(result.current.thinkingDigestContent).toBe(expected.thinkingDigestContent);
     },
   );
 });

@@ -31,6 +31,19 @@ vi.mock('../../../src/renderer/components/features/chat/ToolStepGroup', () => ({
   ToolStepGroup: () => React.createElement('div', null, 'tool group'),
 }));
 
+vi.mock('../../../src/renderer/stores/appStore', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../src/renderer/stores/appStore')>();
+  return {
+    ...actual,
+    useAppStore: Object.assign(
+      (selector: (state: ReturnType<typeof actual.useAppStore.getState>) => unknown) => (
+        selector({ ...actual.useAppStore.getState(), disclosureLevel: 'advanced' })
+      ),
+      actual.useAppStore,
+    ),
+  };
+});
+
 import { TurnCard } from '../../../src/renderer/components/features/chat/TurnCard';
 
 const PROSE = 'The user wants to move this plan to a new chat, so I should check the existing sessions first.';
