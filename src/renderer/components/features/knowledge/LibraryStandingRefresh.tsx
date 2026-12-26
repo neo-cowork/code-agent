@@ -57,7 +57,7 @@ async function saveInstruction(filePath: string, jobId: string, instruction: str
     return;
   }
   const current = findStandingRefreshJob(await cronClient.listJobs(), filePath);
-  if (!current || current.job.id !== jobId || current.job.action.type !== 'agent') {
+  if (current?.job.id !== jobId || current.job.action.type !== 'agent') {
     throw new Error('ARTIFACT_REFRESH_CHANGED');
   }
   const input = buildStandingRefreshJobInput(
