@@ -146,15 +146,22 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
   const browserCopy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
   const browserSite = browser?.target ? browser.target.slice(browser.target.indexOf('@') + 1) : undefined;
   const submitCopy = formSubmit?.kind === 'form' && formSubmit.byKey ? browserCopy.keySubmit : browserCopy;
-  const formSubmitReason = formSubmit?.kind === 'button'
-    ? (formSubmit.site ? browserCopy.buttonClick : browserCopy.buttonClickUnknownSite)
-    : formSubmit?.site
-      ? (formSubmit.crossOrigin ? submitCopy.formSubmitCrossOrigin : submitCopy.formSubmit)
-        .replace('{method}', formSubmit.method).replace('{site}', formSubmit.site)
-      : formSubmit ? submitCopy.formSubmitUnknownSite : null;
+  const formSubmitReason = formSubmit?.kind === 'relay_unknown'
+    ? (formSubmit.oldExtension
+      ? (formSubmit.byKey ? browserCopy.relayTargetUnknownOldExtensionKey : browserCopy.relayTargetUnknownOldExtension)
+      : (formSubmit.byKey ? browserCopy.relayTargetUnknownKey : browserCopy.relayTargetUnknown))
+    : formSubmit?.kind === 'button'
+      ? (formSubmit.site ? browserCopy.buttonClick : browserCopy.buttonClickUnknownSite)
+      : formSubmit?.site
+        ? (formSubmit.crossOrigin ? submitCopy.formSubmitCrossOrigin : submitCopy.formSubmit)
+          .replace('{method}', formSubmit.method).replace('{site}', formSubmit.site)
+        : formSubmit ? submitCopy.formSubmitUnknownSite : null;
   const submitTarget = formSubmit
     ? /^formSubmitTarget: ([^\r\n]+)/mu.exec(details.preview?.diff ?? '')?.[1]
     : undefined;
+  const submitTargetFallback = formSubmit?.kind === 'relay_unknown'
+    ? browserCopy.relayTargetUnknownFallback
+    : browserCopy.formSubmitTargetFallback;
   if (browser && dedicatedBrowserCard) {
     return <p className="break-all text-xs leading-5 text-zinc-300" data-testid="browser-session-reason">
       {!browserSite ? browserCopy.unresolved : browser.previousOrigins.length > 0
@@ -242,7 +249,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
       {formSubmit && (
         <DetailItem
           label={labels.detailWebTarget}
-          value={submitTarget && !/\btref_[\w-]+/iu.test(submitTarget) ? submitTarget : browserCopy.formSubmitTargetFallback}
+          value={submitTarget && !/\btref_[\w-]+/iu.test(submitTarget) ? submitTarget : submitTargetFallback}
         />
       )}
       {!hideConsequence && consequence && (

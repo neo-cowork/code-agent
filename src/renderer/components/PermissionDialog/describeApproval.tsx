@@ -60,7 +60,8 @@ type ApprovalKind =
 type BrowserFormSubmit =
   | { kind: 'form'; site: string; method: string; crossOrigin: boolean; byKey?: boolean }
   | { kind: 'form'; site: null; byKey?: boolean }
-  | { kind: 'button'; site: string | null };
+  | { kind: 'button'; site: string | null }
+  | { kind: 'relay_unknown'; site: null; byKey?: boolean; oldExtension?: boolean };
 
 interface ApprovalDescription {
   kind: ApprovalKind;
@@ -364,6 +365,14 @@ function describeBrowserFormSubmit(request: PermissionRequest): BrowserFormSubmi
         ? { kind: 'form', site, method: String(reason.metadata?.method ?? 'GET'), crossOrigin: reason.metadata?.crossOrigin === true, byKey: true }
         : { kind: 'form', site: null, byKey: true };
     }
+    if (reason.code === HostReasonCode.PermissionBrowserRelayTargetUnknownConfirmationRequired) {
+      return {
+        kind: 'relay_unknown',
+        site: null,
+        byKey: action === 'press_key',
+        oldExtension: reason.metadata?.cause === 'old_extension',
+      };
+    }
   }
   const reasons = consequenceSteps
     .map(({ reason }) => typeof reason === 'string' ? reason : reason?.modelText);
@@ -453,10 +462,12 @@ function describeKind(
     case 'web_action': {
       const formSubmit = describeBrowserFormSubmit(request);
       const copy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
-      const question = formSubmit?.kind === 'button'
-        ? (formSubmit.site ? copy.buttonClickQuestion.replace('{site}', formSubmit.site) : copy.buttonClickUnknownQuestion)
-        : formSubmit?.site ? copy.formSubmitQuestion.replace('{site}', formSubmit.site)
-          : formSubmit ? copy.formSubmitUnknownQuestion : p.questionWebAction;
+      const question = formSubmit?.kind === 'relay_unknown'
+        ? (formSubmit.byKey ? copy.relayTargetUnknownKeyQuestion : copy.relayTargetUnknownQuestion)
+        : formSubmit?.kind === 'button'
+          ? (formSubmit.site ? copy.buttonClickQuestion.replace('{site}', formSubmit.site) : copy.buttonClickUnknownQuestion)
+          : formSubmit?.site ? copy.formSubmitQuestion.replace('{site}', formSubmit.site)
+            : formSubmit ? copy.formSubmitUnknownQuestion : p.questionWebAction;
       return { kind, title: p.titleWebAction, question, consequence: p.consequenceWebAction, icon, formSubmit };
     }
     case 'demo_send': {

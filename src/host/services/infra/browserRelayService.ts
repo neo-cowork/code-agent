@@ -104,6 +104,7 @@ export class BrowserRelayService implements Disposable {
   private connectionGeneration: string | null = null;
   private handshakeComplete = false;
   private supportsTabFocus = false;
+  private supportsTargetInspectFlag = false;
   private readonly leaseCommands = new Map<string, Promise<void>>();
   private extensionCapabilities = new Set<BrowserRelayCapabilityV2>();
   private activeLeases = new Map<string, ActiveRelayLeaseV2>();
@@ -175,7 +176,7 @@ export class BrowserRelayService implements Disposable {
         'RELAY_EXTENSION_DISCONNECTED',
         'Browser relay stopped before the command completed.',
         true,
-        this.deliveryFor(pending.command.actionScope),
+        this.deliveryFor(pending.command.actionScope, pending.command.method),
       ));
     }
     this.pending.clear();
@@ -198,6 +199,7 @@ export class BrowserRelayService implements Disposable {
     this.socket = null;
     socket?.close();
     this.handshakeComplete = false;
+    this.supportsTargetInspectFlag = false;
     this.extensionCapabilities.clear();
     this.connectionGeneration = null;
     this.activeLeases.clear();
@@ -245,6 +247,10 @@ export class BrowserRelayService implements Disposable {
   hasActiveLease(leaseId: string): boolean {
     const lease = this.activeLeases.get(leaseId);
     return this.handshakeComplete && Boolean(lease && !lease.orphaned && lease.expiresAt > Date.now());
+  }
+
+  supportsTargetInspect(): boolean {
+    return this.handshakeComplete && this.supportsTargetInspectFlag;
   }
 
   onDisconnect(listener: (leaseIds: string[]) => void): () => void {
@@ -392,7 +398,7 @@ export class BrowserRelayService implements Disposable {
           'RELAY_OPERATION_TIMEOUT',
           `Browser relay command timed out: ${method}`,
           true,
-          this.deliveryFor(scope.actionScope),
+          this.deliveryFor(scope.actionScope, method),
         ));
       }, deadlineMs);
       const onAbort = () => {
@@ -405,7 +411,7 @@ export class BrowserRelayService implements Disposable {
           'RELAY_OPERATION_CANCELLED',
           'Browser relay command was cancelled.',
           true,
-          this.deliveryFor(scope.actionScope),
+          this.deliveryFor(scope.actionScope, method),
         ));
       };
       const detachAbort = scope.abortSignal
@@ -581,7 +587,8 @@ export class BrowserRelayService implements Disposable {
       .filter((lease) => !lease.orphaned && lease.expiresAt > now).length;
   }
 
-  private deliveryFor(actionScope: string): BrowserRelayErrorV2['delivery'] {
+  private deliveryFor(actionScope: string, method?: string): BrowserRelayErrorV2['delivery'] {
+    if (method === 'input.inspect_target') return 'not_attempted';
     return RELAY_MUTATION_ACTION_SCOPES.has(actionScope)
       ? 'unknown'
       : 'not_attempted';
@@ -655,6 +662,7 @@ export class BrowserRelayService implements Disposable {
     this.rotateToken();
     this.status = 'listening';
     this.handshakeComplete = false;
+    this.supportsTargetInspectFlag = false;
     this.extensionCapabilities.clear();
     this.connectionGeneration = `relay-connection-${crypto.randomUUID()}`;
     this.lastError = null;
@@ -717,6 +725,7 @@ export class BrowserRelayService implements Disposable {
       return;
     }
     this.supportsTabFocus = message.supportsTabFocus === true;
+    this.supportsTargetInspectFlag = message.supportsTargetInspect === true;
     this.extensionCapabilities = new Set(capabilities);
     this.handshakeComplete = true;
     this.status = 'connected';
@@ -916,6 +925,7 @@ export class BrowserRelayService implements Disposable {
       this.socket = null;
     }
     this.handshakeComplete = false;
+    this.supportsTargetInspectFlag = false;
     this.extensionCapabilities.clear();
     for (const lease of this.activeLeases.values()) lease.orphaned = true;
     this.notifyDisconnected();
@@ -929,7 +939,7 @@ export class BrowserRelayService implements Disposable {
         'RELAY_EXTENSION_DISCONNECTED',
         'Browser relay extension disconnected.',
         true,
-        this.deliveryFor(pending.command.actionScope),
+        this.deliveryFor(pending.command.actionScope, pending.command.method),
       ));
     }
     this.pending.clear();

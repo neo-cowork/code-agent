@@ -88,13 +88,26 @@ function routeTargetWithDestinationFence(
   return source;
 }
 
-export async function maybeDispatchRelayBrowserAction(args: {
+export interface LiveBrowserEngineRouteContext {
+  requestedEngine: BrowserActionEngine;
+  route: ReturnType<typeof resolveBrowserActionEngine>;
+  relayIdentity: {
+    conversationId: string;
+    runId: string;
+    agentId: string;
+  } | null;
+  sourceRouteTarget: BrowserEngineRouteTarget | null;
+  destinationRouteTarget: BrowserEngineRouteTarget | null;
+  ownerBoundSourceTargetRef: unknown;
+}
+
+export function resolveLiveBrowserEngineRoute(args: {
   action: string;
   params: Record<string, unknown>;
   url?: string;
   executionIntent?: ConversationExecutionIntent | null;
-  context?: ToolContext;
-}): Promise<ToolExecutionResult | null> {
+  context?: Pick<ToolContext, 'sessionId' | 'runId' | 'agentId'>;
+}): LiveBrowserEngineRouteContext {
   const requestedEngine = (
     typeof args.params.engine === 'string' ? args.params.engine : 'auto'
   ) as BrowserActionEngine;
@@ -167,6 +180,30 @@ export async function maybeDispatchRelayBrowserAction(args: {
         }
       : null,
   });
+
+  return {
+    requestedEngine,
+    route,
+    relayIdentity,
+    sourceRouteTarget,
+    destinationRouteTarget,
+    ownerBoundSourceTargetRef: ownerBoundTargetRef(args.params.targetRef, sourceRouteTarget),
+  };
+}
+
+export async function maybeDispatchRelayBrowserAction(args: {
+  action: string;
+  params: Record<string, unknown>;
+  url?: string;
+  executionIntent?: ConversationExecutionIntent | null;
+  context?: ToolContext;
+}): Promise<ToolExecutionResult | null> {
+  const {
+    requestedEngine,
+    route,
+    destinationRouteTarget,
+    ownerBoundSourceTargetRef,
+  } = resolveLiveBrowserEngineRoute(args);
 
   if (
     route.recovery
@@ -344,7 +381,6 @@ export async function maybeDispatchRelayBrowserAction(args: {
     relayUploadApprovalToken = approval.relayToken;
   }
 
-  const ownerBoundSourceTargetRef = ownerBoundTargetRef(args.params.targetRef, sourceRouteTarget);
   const ownerBoundDestinationTargetRef = ownerBoundTargetRef(
     args.params.destinationTargetRef,
     destinationRouteTarget,
