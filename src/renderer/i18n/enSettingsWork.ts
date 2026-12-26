@@ -838,7 +838,7 @@ export const enSettingsWork = {
         envOptOut: 'The {name} environment variable has turned these reports off. The switches stay locked until you remove it and reopen the app.',
         crashReports: {
           label: 'Send crash reports',
-          body: 'Crash and error reports (scrubbed before upload — never contain source code, prompts or secrets). Helps us fix crashes you hit.',
+          body: 'Crash and error reports help us fix problems you encounter. Sensitive details are removed before upload. Reports never contain source code, prompts or secrets.',
         },
         postLaunchScoring: {
           label: 'Post-launch quality scoring',
