@@ -1,6 +1,6 @@
 # N-FIX-PPT-PREVIEW-DELIVERABLE-CHECK
 
-Pull request 5337, branch `mq/fix-ppt-preview-deliverable-check`. Product code and tests under check: `573609e318dc958b20b8af4b3093d33e027efab4`, on top of `origin/main` at `c28f957913`. Later commits on the branch only update this file. All counts, log lines and real runs below come from that commit unless a line says otherwise.
+Pull request 5337, branch `mq/fix-ppt-preview-deliverable-check`. Product code and tests under check: `b22f64573812f92555db34b6cc141308961a0d73`. That is `573609e318`, the last code change of this ticket, with `origin/main` at `f2cbdf1afc` merged in. Later commits on the branch only update this file. All counts, log lines and real runs below come from that commit unless a line says otherwise.
 
 ## What changed
 
@@ -54,7 +54,7 @@ Fourteen rows that this branch had added in the last round now expect the host s
 | ③ Drafted files are ignored in both steps. Ordinary tasks are unchanged | Pass | Drafts with `png`, `image/png`, no outputs, `read_only`, and a false `hostOwned` all give the host list. `keeps ordinary drafted outputs but ignores the model ownership flag`. New: `holds the packaged … step to the host files` for a deck the model declares under the user's own name |
 | ④ Bullets count 1, 2, 3 | Pass | `numbers three bullets in order and restarts numbering on the next slide`. Slides 2 to 8 of every real deck have `numbers=[1, 2, 3]` |
 | ⑤ Reverse mutation | Pass | See 反向变异. Twenty-two changes, each red, then green after restoring |
-| ⑥ Real run in a new isolated web session | Pass | `zh7` with the exact sentence of the ticket, and `en9-named` in English. See 真实运行 |
+| ⑥ Real run in a new isolated web session | Pass | `zh8` with the exact sentence of the ticket. `en9-named` in English, run just before the merge. See 真实运行 |
 | ⑦ Expected gain | Pass | In one session the user sees three styles of the same slide, picks `minimal`, and gets an 8-slide PPTX in that style. The captions, the card and the confirmation name the colours found in the deck XML |
 
 ## 反向变异
@@ -65,7 +65,7 @@ The three changes the ticket names:
 
 ```text
 === RED T1 draft contract back for packaged steps
-@@ -349 +349 @@
+@@ -354 +354 @@
 -      requestedOutputs: pptSample ? pptSampleRequestedOutputs(pptSample) : bindRequestedOutputs(args),
 +      requestedOutputs: bindRequestedOutputs(args),
  FAIL  tests/unit/tools/modules/pptSampleDelegation.test.ts > keeps the user approval decision when replacing a delegated PPT preview plan
@@ -294,9 +294,9 @@ AssertionError: expected 'Here are the three style options.\n\n…' to be '三�
       Tests  4 failed | 5 passed (9)
 exit=1
 === RED G3 style card keeps the words of the model
-@@ -694 +694 @@
--    const toolCalls = bindPptStyleQuestion(this.ctx.messages, ensureUniqueToolCallIds(response.toolCalls ?? [], this.ctx.messages).toolCalls);
-+    const toolCalls = ensureUniqueToolCallIds(response.toolCalls ?? [], this.ctx.messages).toolCalls;
+@@ -701 +701 @@
+-    const toolCalls = bindPptStyleQuestion(this.ctx.messages, ensureUniqueToolCallIds(calls, this.ctx.messages).toolCalls);
++    const toolCalls = ensureUniqueToolCallIds(calls, this.ctx.messages).toolCalls;
  FAIL  tests/unit/agent/messageProcessor.pptStyleQuestion.test.ts > the three packaged styles are described as they are rendered from the task report to the confirmation: recorded wrong colours beside all images
 AssertionError: expected { questions: [ { …(3) } ] } to deeply equal { questions: [ { …(4) } ] }
  FAIL  tests/unit/agent/messageProcessor.pptStyleQuestion.test.ts > the three packaged styles are described as they are rendered from the task report to the confirmation: recorded wrong colours and no image
@@ -411,24 +411,25 @@ exit=0
 
 New isolated web sessions, model `xiaomi/neohorse-1.5-flash-preview`, automatic approval off. The style was picked on the card and the deck was started with the button in the reply. Nothing was typed after the first sentence.
 
-| Run | Session | Request | Result |
-|---|---|---|---|
-| `zh7` | `session_1798312920025_2c825d57` | Exact sentence of the ticket | Three images once, one card, button, 8-slide deck |
-| `en9-named` | `session_1798312933122_bd086f04` | English, names `q3-review.pptx` | Three images once, one card, button, 8-slide deck. The first reply names the file, and the host sentence after it says it is not there yet |
-| `en10-separate` | `session_1798313157252_621dbe3f` | English, also asks for `training.pptx` right away. Read up to the open question | Three images once, one card. The first reply says both tasks run, and the host adds nothing to it. I refused a command of the `training.pptx` task that is outside the approvals of this ticket, so that task ended as cancelled |
+| Run | Commit | Session | Request | Result |
+|---|---|---|---|---|
+| `zh8` | `b22f645738` | `session_1798318890533_04b036f3` | Exact sentence of the ticket | Three images once, one card, button, 8-slide deck. The same after a reload |
+| `zh7` | `573609e318` | `session_1798312920025_2c825d57` | Exact sentence of the ticket | Three images once, one card, button, 8-slide deck |
+| `en9-named` | `573609e318` | `session_1798312933122_bd086f04` | English, names `q3-review.pptx` | Three images once, one card, button, 8-slide deck. The first reply names the file, and the host sentence after it says it is not there yet |
+| `en10-separate` | `573609e318` | `session_1798313157252_621dbe3f` | English, also asks for `training.pptx` right away. Read up to the open question | Three images once, one card. The first reply says both tasks run, and the host adds nothing to it. I refused a command of the `training.pptx` task that is outside the approvals of this ticket, so that task ended as cancelled |
 
 What the chat showed, read from the page:
 
 ```text
-zh7 captions:     corporate：浅色底配蓝色强调 / minimal：白底配深色强调 / bold-editorial：深色底配琥珀色强调
-zh7 card:         提问 | 风格 | 整套 PPT 用哪种风格？ | corporate | 推荐 | 浅色底配蓝色强调 | minimal | 白底配深色强调 | bold-editorial | 深色底配琥珀色强调 | 其他 | 跳过 | 提交回答
-zh7 confirmation: 已选定 minimal 风格（白底配深色强调），点下面的按钮就开始合成整套 PPT。 | 用 minimal 合成整套 PPT
+zh8 captions:     corporate：浅色底配蓝色强调 / minimal：白底配深色强调 / bold-editorial：深色底配琥珀色强调
+zh8 card:         提问 | 风格 | 整套 PPT 用哪种风格？ | corporate | 推荐 | 浅色底配蓝色强调 | minimal | 白底配深色强调 | bold-editorial | 深色底配琥珀色强调 | 其他 | 跳过 | 提交回答
+zh8 confirmation: 已选定 minimal 风格（白底配深色强调），点下面的按钮就开始合成整套 PPT。 | 用 minimal 合成整套 PPT
 en9-named captions:     corporate: pale background with a blue accent / minimal: white background with a dark accent / bold-editorial: dark background with an amber accent
 en9-named card:         Question | Style | Which style should the full deck use? | corporate | Recommended | pale background with a blue accent | minimal | white background with a dark accent | bold-editorial | dark background with an amber accent | Just build it (recommended style) | Uses corporate: pale background with a blue accent | Other | Skip | Submit answer
 en9-named confirmation: The deck will use the minimal style (white background with a dark accent). Press the button below to start building it. | Build the full slide deck in the minimal style
 ```
 
-Every text the chat showed during both runs was saved and searched for colours that the samples do not have (`gold`, `teal`, `pink`, `lime`, `grey`, `金`, `青`, `粉`, `navy`, `橙`, `紫`). `en3-named`, from before the fix, is the control. The two hits in folded reasoning of `zh7` are the model's own plan from before any sample existed; the chat keeps that text closed:
+Every text the chat showed during both runs was saved and searched for colours that the samples do not have (`gold`, `teal`, `pink`, `lime`, `grey`, `金`, `青`, `粉`, `navy`, `橙`, `紫`). `en3-named`, from before the fix, is the control. The hit in folded reasoning of `zh8` is the model's own plan from before any sample existed; the chat keeps that text closed:
 
 ```text
 en3-named: 4 texts. Wrong colours in the chat: 6. In folded reasoning: 11.
@@ -440,36 +441,35 @@ en3-named: 4 texts. Wrong colours in the chat: 6. In folded reasoning: 11.
    chat: p blue with gold accents, fo
    folded:  white with teal, bold-edito
    folded:  with light gray and teal ac
-zh7: 80 texts. Wrong colours in the chat: 0. In folded reasoning: 2.
-   folded: round, dark gray text, singl
-   folded: white/light gray background,
+zh8: 40 texts. Wrong colours in the chat: 0. In folded reasoning: 1.
+   folded: , dark blue/gray, large numb
 en9-named: 58 texts. Wrong colours in the chat: 0. In folded reasoning: 0.
 ```
 
 Image and deck checks. The checks must fail on the changed copies and pass on the originals:
 
 ```text
-===== zh7
+===== zh8
 AskUserQuestion messages in the db: 1
-$ check.py images ~/work/out/N-FIX-PPT-PREVIEW-DELIVERABLE-CHECK/r7/zh7/ask-message-mutated.md
+$ check.py images ~/work/out/N-FIX-PPT-PREVIEW-DELIVERABLE-CHECK/r7/zh8/ask-message-mutated.md
 AssertionError: expected exactly three preview images in one message, got ['minimal', 'bold-editorial']
 exit=1
-$ check.py images ~/work/out/N-FIX-PPT-PREVIEW-DELIVERABLE-CHECK/r7/zh7/ask-message.md
+$ check.py images ~/work/out/N-FIX-PPT-PREVIEW-DELIVERABLE-CHECK/r7/zh8/ask-message.md
 PASS one assistant message: ['corporate', 'minimal', 'bold-editorial']
 exit=0
-$ check.py deck ~/work/out/N-FIX-PPT-PREVIEW-DELIVERABLE-CHECK/r7/zh7/fill-mutated.pptx ~/work/out/N-FIX-PPT-PREVIEW-DELIVERABLE-CHECK/r7/zh7/realrun/neo/workspace/slides-51102c5dd09f/slides.json
-PASS slide 1 background=FFFFFF bar=111827 (0.12 inches, full height) title=Q3 业务回顾与 Q4 规划 numbers=[]
+$ check.py deck ~/work/out/N-FIX-PPT-PREVIEW-DELIVERABLE-CHECK/r7/zh8/fill-mutated.pptx ~/work/out/N-FIX-PPT-PREVIEW-DELIVERABLE-CHECK/r7/zh8/realrun/neo/workspace/slides-72498cc4fd2e/slides.json
+PASS slide 1 background=FFFFFF bar=111827 (0.12 inches, full height) title=Q3 业务回顾与 Q4 计划 numbers=[1, 2, 3, 4, 5]
 AssertionError: slide 2: background expected FFFFFF, got ['FF0000']
 exit=1
-$ check.py deck ~/work/out/N-FIX-PPT-PREVIEW-DELIVERABLE-CHECK/r7/zh7/realrun/neo/workspace/slides-51102c5dd09f/slides-51102c5dd09f.pptx ~/work/out/N-FIX-PPT-PREVIEW-DELIVERABLE-CHECK/r7/zh7/realrun/neo/workspace/slides-51102c5dd09f/slides.json
-PASS slide 1 background=FFFFFF bar=111827 (0.12 inches, full height) title=Q3 业务回顾与 Q4 规划 numbers=[]
-PASS slide 2 background=FFFFFF bar=111827 (0.12 inches, full height) title=营收复盘标准与行动 numbers=[1, 2, 3]
-PASS slide 3 background=FFFFFF bar=111827 (0.12 inches, full height) title=用户增长复盘标准与行动 numbers=[1, 2, 3]
-PASS slide 4 background=FFFFFF bar=111827 (0.12 inches, full height) title=产品进展复盘标准与行动 numbers=[1, 2, 3]
-PASS slide 5 background=FFFFFF bar=111827 (0.12 inches, full height) title=风险识别与应对 numbers=[1, 2, 3]
-PASS slide 6 background=FFFFFF bar=111827 (0.12 inches, full height) title=Q4 目标与重点举措 numbers=[1, 2, 3]
-PASS slide 7 background=FFFFFF bar=111827 (0.12 inches, full height) title=Q4 执行节奏与里程碑 numbers=[1, 2, 3]
-PASS slide 8 background=FFFFFF bar=111827 (0.12 inches, full height) title=复盘机制与资源保障 numbers=[1, 2, 3]
+$ check.py deck ~/work/out/N-FIX-PPT-PREVIEW-DELIVERABLE-CHECK/r7/zh8/realrun/neo/workspace/slides-72498cc4fd2e/slides-72498cc4fd2e.pptx ~/work/out/N-FIX-PPT-PREVIEW-DELIVERABLE-CHECK/r7/zh8/realrun/neo/workspace/slides-72498cc4fd2e/slides.json
+PASS slide 1 background=FFFFFF bar=111827 (0.12 inches, full height) title=Q3 业务回顾与 Q4 计划 numbers=[1, 2, 3, 4, 5]
+PASS slide 2 background=FFFFFF bar=111827 (0.12 inches, full height) title=营收表现 numbers=[1, 2, 3]
+PASS slide 3 background=FFFFFF bar=111827 (0.12 inches, full height) title=用户增长 numbers=[1, 2, 3]
+PASS slide 4 background=FFFFFF bar=111827 (0.12 inches, full height) title=产品进展 numbers=[1, 2, 3]
+PASS slide 5 background=FFFFFF bar=111827 (0.12 inches, full height) title=风险与应对 numbers=[1, 2, 3]
+PASS slide 6 background=FFFFFF bar=111827 (0.12 inches, full height) title=Q4 目标与优先级 numbers=[1, 2, 3]
+PASS slide 7 background=FFFFFF bar=111827 (0.12 inches, full height) title=Q4 里程碑与节奏 numbers=[1, 2, 3]
+PASS slide 8 background=FFFFFF bar=111827 (0.12 inches, full height) title=需要的决策与支持 numbers=[1, 2, 3]
 exit=0
 UNEXPECTED RESULTS: 0
 ===== en9-named
@@ -497,66 +497,66 @@ exit=0
 UNEXPECTED RESULTS: 0
 ```
 
-Runs on earlier commits of this branch. On `6db7a9648c`, one commit before: `zh6` with the exact sentence was complete. `en7-named` showed the three images but no card, which is the finding above. In `en8-separate` the model service answered "too many requests" and neither task finished; its first reply is the finding about `training.pptx`. Complete, with the same image and deck checks passed: `zh5` and `en6-named` on `ef5e16b4a0`; `zh4` and `en5-named` on `56d198d326`, where each caption stood below its picture; `zh3`, `en3-named` and `en4-named` on `c0859d2f14`; `zh1`, `en1` and `zh2-named` on `7ca65bf562`.
+Runs on earlier commits of this branch. On `6db7a9648c`, one commit before `573609e318`: `zh6` with the exact sentence was complete. `en7-named` showed the three images but no card, which is the finding above. In `en8-separate` the model service answered "too many requests" and neither task finished; its first reply is the finding about `training.pptx`. Complete, with the same image and deck checks passed: `zh5` and `en6-named` on `ef5e16b4a0`; `zh4` and `en5-named` on `56d198d326`, where each caption stood below its picture; `zh3`, `en3-named` and `en4-named` on `c0859d2f14`; `zh1`, `en1` and `zh2-named` on `7ca65bf562`.
 
 ### 宿主日志原文
 
-Host log of `zh7`:
+Host log of `zh8`:
 
 ```text
-2026-12-26T19:23:18.154Z INFO [ToolProtocol] PPT step judged {
+2026-12-26T21:01:50.997Z INFO [ToolProtocol] PPT step judged {
   step: 'PREVIEW',
   provider: 'xiaomi',
   model: 'neohorse-1.5-flash-preview',
   composeChoice: undefined
 }
-2026-12-26T19:23:21.640Z INFO [DeliverableDiskCheck] close-out: requested file this run → no_producing_premise {
+2026-12-26T21:01:51.500Z INFO [DeliverableDiskCheck] close-out: requested file this run → no_producing_premise {
   event: 'deliverable_none_produced_check',
   requestedFormat: 'pptx',
   reportedFiles: [],
   outcome: 'no_producing_premise'
 }
-2026-12-26T19:24:09.080Z INFO [DeliverableDiskCheck] close-out: requested file this run → written_this_run {
+2026-12-26T21:02:18.863Z INFO [DeliverableDiskCheck] close-out: requested file this run → written_this_run {
   event: 'deliverable_none_produced_check',
   requestedFormat: 'image',
   reportedFiles: [
-    '~/work/out/N-FIX-PPT-PREVIEW-DELIVERABLE-CHECK/r7/zh7/realrun/neo/workspace/slides-51102c5dd09f/theme-samples/corporate.png',
-    '~/work/out/N-FIX-PPT-PREVIEW-DELIVERABLE-CHECK/r7/zh7/realrun/neo/workspace/slides-51102c5dd09f/theme-samples/minimal.png',
-    '~/work/out/N-FIX-PPT-PREVIEW-DELIVERABLE-CHECK/r7/zh7/realrun/neo/workspace/slides-51102c5dd09f/theme-samples/bold-editorial.png'
+    '~/work/out/N-FIX-PPT-PREVIEW-DELIVERABLE-CHECK/r7/zh8/realrun/neo/workspace/slides-72498cc4fd2e/theme-samples/corporate.png',
+    '~/work/out/N-FIX-PPT-PREVIEW-DELIVERABLE-CHECK/r7/zh8/realrun/neo/workspace/slides-72498cc4fd2e/theme-samples/minimal.png',
+    '~/work/out/N-FIX-PPT-PREVIEW-DELIVERABLE-CHECK/r7/zh8/realrun/neo/workspace/slides-72498cc4fd2e/theme-samples/bold-editorial.png'
   ],
   outcome: 'written_this_run'
 }
-2026-12-26T19:24:09.433Z INFO [ForegroundWake] Foreground wake starting {
-  sessionId: 'session_1798312920025_2c825d57',
-  taskId: 'session-work-1798312998652-65iyrj',
+2026-12-26T21:02:19.294Z INFO [ForegroundWake] Foreground wake starting {
+  sessionId: 'session_1798318890533_04b036f3',
+  taskId: 'session-work-1798318911001-bncusz',
   status: 'completed',
   consecutive: 1
 }
-2026-12-26T19:24:13.430Z INFO [PptSampleWake] PPT style question asked in the words of the host {
-  toolCallId: 'call_fe30972f6e1645c8b1fc10a7',
+2026-12-26T21:02:22.631Z INFO [PptSampleWake] PPT style question asked in the words of the host {
+  toolCallId: 'call_c8bbbd49a52c4154a5b38dee',
   recommended: 'corporate',
   pickForMe: false,
   leftOut: []
 }
-2026-12-26T19:24:13.432Z INFO [PptSampleWake] PPT samples shown with the style question { messageId: '6eb45a4e-aec1-4fdc-aade-4bffebd20a1b' }
-2026-12-26T19:24:25.954Z INFO [PptSampleWake] Style choice confirmed by the host { messageId: '213c04d6-f184-434c-b844-fd49c1750f17' }
-2026-12-26T19:25:03.794Z INFO [ToolProtocol] PPT step judged {
+2026-12-26T21:02:22.639Z INFO [PptSampleWake] PPT samples shown with the style question { messageId: '573c3393-5de6-4e5c-86ae-01973d2cad71' }
+2026-12-26T21:02:37.526Z INFO [PptSampleWake] Style choice confirmed by the host { messageId: 'fa0d5773-bdd9-43b5-bb6e-938711dc7947' }
+2026-12-26T21:02:56.426Z INFO [ToolProtocol] PPT step judged {
   step: 'COMPOSE',
   provider: 'xiaomi',
   model: 'neohorse-1.5-flash-preview',
   composeChoice: 'minimal'
 }
-2026-12-26T19:25:15.623Z INFO [DeliverableDiskCheck] close-out: requested file this run → written_this_run {
+2026-12-26T21:03:04.490Z INFO [DeliverableDiskCheck] close-out: requested file this run → written_this_run {
   event: 'deliverable_none_produced_check',
   requestedFormat: 'pptx',
   reportedFiles: [
-    '~/work/out/N-FIX-PPT-PREVIEW-DELIVERABLE-CHECK/r7/zh7/realrun/neo/workspace/slides-51102c5dd09f/slides-51102c5dd09f.pptx'
+    '~/work/out/N-FIX-PPT-PREVIEW-DELIVERABLE-CHECK/r7/zh8/realrun/neo/workspace/slides-72498cc4fd2e/slides-72498cc4fd2e.pptx'
   ],
   outcome: 'written_this_run'
 }
-2026-12-26T19:25:18.056Z INFO [ForegroundWake] Foreground wake delivered the composed PPT {
-  sessionId: 'session_1798312920025_2c825d57',
-  taskId: 'session-work-1798313103797-3b284a',
+2026-12-26T21:03:05.411Z INFO [ForegroundWake] Foreground wake delivered the composed PPT {
+  sessionId: 'session_1798318890533_04b036f3',
+  taskId: 'session-work-1798318976432-lghoul',
   slides: 8
 }
 ```
@@ -629,11 +629,12 @@ Host log of `en9-named`:
 | `pptSampleDelegation.test.ts` | 151 passed |
 | `frontendSlidesMerge.test.ts` | 8 passed |
 | 302 related test files, on `56d198d326` | 2427 passed in 151 files and 3779 passed in 151 files, none failed |
-| 57 test files that use the changed functions, on this commit | 2173 passed, none failed |
+| 162 test files around the changed functions and the files `main` changed next to them | 4108 passed, 2 timed out while the machine was overloaded. Both files alone, right after: 812 passed, none failed |
+| 57 test files that use the changed functions, on `573609e318` | 2173 passed, none failed |
 | `eslint` on the changed files | 0 errors |
 | `check-copy`, `host-chinese-error-ratchet`, `attention-budget-ratchet`, snapshot replay sync | Passed |
 | `npm run build:renderer` | Exit 0 |
-| Full test suite and type checks on GitHub (Swarm CI run 51983263523, precheck of `5e4409abe2`, before the three later findings) | All jobs passed. The run before it failed on one type error in the new test file, fixed in `d6faf71e0b` |
+| Full test suite and type checks on GitHub (Swarm CI run 51983263523, precheck of `5e4409abe2`, before the three later findings and the merge) | All jobs passed. The run before it failed on one type error in the new test file, fixed in `d6faf71e0b` |
 | Type check, full test suite for the last commit | Left to CI |
 
 On an earlier commit of this round (`7ca65bf562`), `tests/integration/session/assistantCorrelationCoverage.test.ts` hit its 30-second limit on this busy machine. With a longer limit in a temporary copy it passed 2 of 2, so CI has to confirm it.
@@ -643,7 +644,7 @@ On an earlier commit of this round (`7ca65bf562`), `tests/integration/session/as
 - No real run hit the new rule inside the compose step again. It is proven by the tests and by the replay above.
 - When the user names one deck and the plan of the preview does not, the host cannot tell which deck it is. It tells the user that the file is not there. It does not start a repair round for it.
 - When another file is missing after the repair round, the reply is replaced by the list of missing files, and the sentence about the named deck is not added to that list.
-- The deck is delivered under the host's own name, such as `slides-51102c5dd09f.pptx`. A file name the user asks for is not used, and the reply does not say so.
+- The deck is delivered under the host's own name, such as `slides-72498cc4fd2e.pptx`. A file name the user asks for is not used, and the reply does not say so.
 - A first reply that calls the deck finished without naming any file gets no host sentence.
 - A preview report that ends without any question card keeps the model's own text. Among the saved reports only `en7-named` did that, because its card was refused; that cause is removed.
 - Other remarks the model writes beside the samples, such as "no real figures were given", are no longer shown there. The deck states that limit on its cover.
