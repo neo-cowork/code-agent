@@ -13,8 +13,6 @@ const DECK_PATTERN = /\.pptx$/i;
 const IMAGE_PATTERN = /\.(?:png|jpe?g|webp)$/i;
 const PACKAGED_SAMPLE_PATTERN = /(?:^|[\\/])theme-samples[\\/][^\\/]+$/;
 
-/** Wording that puts a file later, or is about the samples, the task or the outline rather than a finished file. */
-const NOT_A_FINISHED_FILE = /会|将|待|等|后|先|选|再|样|预览|任务|大纲|草稿|内容|计划|准备|未|没|不|尚|\b(?:will|would|going to|to be|once|after|when|until|before|later|not|never|yet|samples?|previews?|tasks?|background|outline|draft|content|plan|pick|choose|chosen|choice)\b|['’]ll|n['’]t|\.json\b|\bfor\s+\S*\.pptx/i;
 /** A lead-in such as "Once you pick a style," belongs to the clause after its comma. */
 const LATER_LEAD_IN = /((?:\b(?:once|after|when|if|as soon as)\b|等|待|选)[^,，.。!！?？;；\n]*)[,，]/gi;
 
@@ -24,8 +22,24 @@ export const clausesOnOwnLines = (text: string): string => text.replace(LATER_LE
 /** A quoted deck name is a name, whatever words it contains. */
 const QUOTED_DECK = /[`"'「『][^`"'」』\n]*\.pptx[`"'」』]/gi;
 
-/** The clause already has a delivery verb. True when it says a file is finished, which the preview does not excuse. */
-export const saysFileIsFinished = (clause: string): boolean => !NOT_A_FINISHED_FILE.test(clause.replace(QUOTED_DECK, 'deck.pptx'));
+/** The clause puts the file later or says it is not there. Only forms that cannot sit inside a report that a file is done. */
+const LATER_OR_ABSENT = /将|会|\b(?:will|would|going to|to be|once|after|when|until|before|later|soon|not|never|yet|no|without)\b|n['’]t|['’]ll/i;
+/** "保存到 / saved to" only says where a file goes. These say it was put there. */
+const NEUTRAL_VERB = /保存到|写到|saved to|written to/i;
+const NEUTRAL_DONE = /(?:已|经|了|过)[^，。；\n]{0,10}(?:保存到|写到)|(?:保存到|写到)了|\b(?:was|were|has|have|had)\b[^.;\n]{0,20}\b(?:saved|written)\b/i;
+/** The clause is about the samples, a task, an outline or a draft of the deck, not about the deck itself. */
+const ANOTHER_THING = /样张|样图|样例|\.json|已(?:创建|新建)[^，。；\n]{0,6}任务[^，。；\n]{0,20}\.pptx|\.pptx[`'」』\s]{0,3}(?:的|之)[^，。；\n]{0,4}(?:大纲|草稿|规划|方案|计划|结构|目录|任务|预览)|\b(?:samples?|previews?|tasks?|outline|draft|plans?)\b[^.;\n]{0,30}\.pptx|\.pptx['`”]?(?:['’]s)?\s*(?:draft|outline|preview)\b/i;
+
+/**
+ * The clause already has a delivery verb. True when it says the file is finished, which the preview does not excuse.
+ * A word that can sit inside such a report ("包含完整内容", "在后台", "你选的风格", "Q4 计划") must not count against it.
+ */
+export const saysFileIsFinished = (clause: string): boolean => {
+  // 「已将成稿保存到 q3.pptx」: 将 after 已 marks the object; it is not the future.
+  const text = clause.replace(QUOTED_DECK, 'deck.pptx').replace(/(?:已经|已)将/g, '已');
+  if (LATER_OR_ABSENT.test(text) || ANOTHER_THING.test(text)) return false;
+  return !NEUTRAL_VERB.test(text) || NEUTRAL_DONE.test(text);
+};
 
 const fileKey = (file: string) => basename(file).normalize('NFC').toLowerCase();
 const deckKeys = (files: readonly unknown[]) => new Set(files
