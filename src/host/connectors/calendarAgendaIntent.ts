@@ -66,6 +66,8 @@ const AGENDA_WORDS_RE = re([TIME, CLOCK, NOUN, MEET, AVAILABILITY, LOOSE, ASK, F
 const NOUN_PHRASE_RE = re(
   `(?:${TIME}|(?:时间|会议)?安排(?=$|[\\s呢呀啊])|行程(?!单)|会议|(?<=的)会|\\b(?:meetings|appointments|events)\\b|\\b(?:(?:my|our|the)\\s+)?(?:schedule|agenda)(?=$|\\s+(?:on|for)\\b)|我们?|那|的|和|到|至|所有|全部|[呢呀啊\\s,，、]|\\b(?:my|our|on|for|and|to|in)\\b)`, 'gi',
 );
+// "明天的安排" can only mean the whole day; "明天下午的会议" may answer "which one should I cancel?".
+const WHOLE_DAY_RE = re('安排|行程|\\b(?:schedule|agenda)\\b');
 const DATE_ONLY_RE = re(`(?:${TIME}|${CLOCK}|那么?|的|和|到|至|[呢呀啊\\s,，、]|\\b(?:what|how)\\s+about\\b|\\b(?:and|then|on|for|in)\\b)`, 'gi');
 const DATE_ASK_RE = re('呢[呀啊]?$|\\b(?:what|how)\\s+about\\b');
 /** Named targets that are never the agenda; shared with the connector follow-up carry. */
@@ -82,7 +84,9 @@ function classifyWhole(request: string): AgendaTurn | null {
   const endsWithQuestionMark = /[?？]\s*$/u.test(request);
   const dated = TIME_RE.test(text);
   if (dated && !leftover(text, DATE_ONLY_RE)) return endsWithQuestionMark || DATE_ASK_RE.test(text) ? 'date' : null;
-  if (dated && !CLOCK_RE.test(text) && !leftover(text, NOUN_PHRASE_RE)) return 'only';
+  if (dated && !CLOCK_RE.test(text) && !leftover(text, NOUN_PHRASE_RE)) {
+    return endsWithQuestionMark || DATE_ASK_RE.test(text) || WHOLE_DAY_RE.test(text) ? 'only' : 'mixed';
+  }
   if (leftover(text, AGENDA_WORDS_RE)) return null;
   const asks = ASK_RE.test(text);
   const onTopic = isAgendaTopic(text, dated);

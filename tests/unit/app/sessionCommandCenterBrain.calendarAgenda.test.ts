@@ -304,6 +304,13 @@ describe('agenda turns are recognised by their words, not by a list of sentence 
     },
   );
 
+  it.each(['明天下午的会议', '今晚的会', '12月29日的会议'])(
+    'keeps the write tools when the turn may answer "which one should I cancel?": %s', (prompt) => {
+      expect(calendarTools(prompt)).toEqual(['calendar', ...CALENDAR_WRITE_TOOLS]);
+      expect(calendarTools(`${prompt}？`)).toEqual(['calendar']);
+    },
+  );
+
   it.each([
     '明天北京天气怎么样', '今天的新闻有哪些', '昨天的会议有什么结论', '明天会议的PPT怎么写', '大后天是几号', '明天会下雨吗',
     '帮我写一份明天的演讲稿', '这个会议纪要写得怎么样', '时间管理有什么方法', '每天早上8点告诉我当天有什么安排',
