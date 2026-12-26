@@ -140,6 +140,7 @@ async function runEngineInference(
   if (process.env.CODE_AGENT_E2E === '1') {
     const e2e = await import('../../../testing/e2e/e2eLocalAgentModel');
     if (e2e.shouldUseE2ELocalAgentModelForMessages(messages)) {
+      await e2e.waitForE2EEmptyFinalCancellation(messages, signal);
       return e2e.buildE2ELocalAgentModelResponse(messages, tools, effectiveConfig, onStream);
     }
   }
