@@ -43,6 +43,8 @@ import {
   type ScopedMemoryTarget,
 } from '../../../services/roleAssets/roleAssetService';
 
+import { isRoleSkillMemoryFilename } from '../../../../shared/contract/roleSkillHistory';
+import { writeRoleSkillWithHistory } from '../../../services/roleAssets/roleSkillHistory';
 import { resolveJournalContext } from '../../../memory/memoryJournalActor';
 import { writeScopedMemoryWithGuard } from '../../../memory/scopedManualGuard';
 
@@ -224,8 +226,12 @@ async function executeScopedWrite(
     };
   }
 
+  const roleId = target.scope === 'role' ? target.roleId : undefined;
   const result = await writeScopedMemoryWithGuard({
     target,
+    writeFile: roleId && isRoleSkillMemoryFilename(filename)
+      ? (_filePath, text) => writeRoleSkillWithHistory(roleId, filename, text)
+      : undefined,
     entry: { filename, name, description, content },
     journal: resolveJournalContext(ctx.sessionId, 'unknown'),
     onJournalError: (entryId, error) => {
