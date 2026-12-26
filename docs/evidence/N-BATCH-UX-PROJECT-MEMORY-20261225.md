@@ -4,6 +4,8 @@ Cloud branch based on `origin/main` at `0730d1f82`. Renderer changes cover faile
 
 The isolated dogfood launcher, recipes, attachment fixture, and current model marker are absent in this Linux Cloud checkout. The requested dogfood sessions could not be started. There were no approval cards in a dogfood run because no such run started.
 
+## 验收条件对照
+
 > ① A, web build: create a project on a test folder in the isolated workspace, delete the folder and create a new one with the same name, then send "把这周的进展整理成三条" and click "确认并重发". Reload and reopen the chat: the sentence 项目文件夹“<name>”已被替换，请重新选择并确认。 and "重新选择文件夹" are there without another click. The red dot and the count beside the project match those before the reload. Path proof: the confirm response with `identity_changed` and the outbox value before and after.
 
 Dogfood run blocked.
@@ -76,6 +78,15 @@ The populated panels used one controlled audit response in each isolated browser
 
 > ⑫ Reverse mutation, one for each of A to D, from a backup copy: skip the write-back; append again; use the window lookup again; return true for an empty path. Each turns a named test red. Paste the raw red lines, restore, show green.
 
+See the five failures and restored run under [反向变异](#反向变异).
+
+> ⑬ Expected gain: after a reload the user still sees why a message was not sent and how to fix it, choosing a folder again never blocks saving, importing a backup adds no duplicates, and a project memory stays in its project; all six feedback items close in one delivery — proven by ①, ③, ⑤ and ⑩ on the web build with the current dogfood model (`~/.ship/grab/realrun-dev-model`), raw rows and screenshots pasted.
+
+Dogfood proof pending.
+
+
+## 反向变异
+
 Each named test failed with the corresponding mutation in a temporary worktree. Restoring the backup copies made all five pass.
 
 ```text
@@ -93,10 +104,16 @@ AssertionError: expected [ 'new-entry', 'new-entry', …(1) ] to deeply equal [ 
       Tests  5 passed | 72 skipped (77)
 ```
 
-> ⑬ Expected gain: after a reload the user still sees why a message was not sent and how to fix it, choosing a folder again never blocks saving, importing a backup adds no duplicates, and a project memory stays in its project; all six feedback items close in one delivery — proven by ①, ③, ⑤ and ⑩ on the web build with the current dogfood model (`~/.ship/grab/realrun-dev-model`), raw rows and screenshots pasted.
+### Rework negative control
 
-Dogfood proof pending.
+A local Python check read this UTF-8 document, required each requested heading once, compared the numbered quotes with ①–⑬ in order, checked eight PNG signatures and matched `^- \[x\] fault-injection$` in multiline mode. Clearing that checkbox in an in-memory copy and rereading the unchanged file produced the following output.
 
+```text
+AssertionError: missing checked fault-injection tier
+PASS: 4 headings, 13 criteria, 8 PNGs, checked fault-injection tier
+```
+
+This checks the document structure locally. It does not exercise the external collector.
 
 ## Local checks
 
@@ -123,3 +140,36 @@ Dogfood proof pending.
 - The ordered-list browser test also failed on untouched `origin/main` (`1 failed | 4 passed`) with `Error: browserType.launch: Executable doesn't exist` for the bundled Chromium headless shell.
 
 证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime (Cloud diagnostics and import preview only)
+
+## Acceptance self-check
+
+PR #5394 rework from `6c495164d3994d1a9cb70900690289e517418616`. The original Markdown and eight screenshots were tracked at that tip. The results above describe the earlier implementation run.
+
+- `npm ci` initially failed with `getaddrinfo EAI_AGAIN api.nuget.org`. The Cloud bootstrap `npm ci --ignore-scripts --replace-registry-host=always --prefer-offline` installed 1,346 packages. `npm run rebuild-native:system` printed `[rebuild-native-system] better-sqlite3 Node-API smoke passed on v24.22.3`.
+- `npm run typecheck` exited 0 without diagnostics.
+- `npx vitest run --maxWorkers=2 $(git diff --name-only 0730d1f82 HEAD -- tests) tests/renderer/components/memoryImportCopy.test.ts` covered the ten changed test files and the bilingual copy guard for ③–④, ⑥–⑨ and ⑪. The restored tests from ⑫ ran in full.
+
+```text
+ Test Files  11 passed (11)
+      Tests  136 passed (136)
+```
+
+- `npm run gates:fast` stopped at input discovery. The private evaluation archive (`code-agent-private-archive/eval` or `NEO_EVAL_ANSWERS_DIR`) was unavailable. The existing PR remains a draft under the Cloud exception.
+
+```text
+✗ gates:fast FAILED: FAIL: private inputs missing. receipt=0d1dd523-9bbd-4730-889d-c4f6896ac7d7
+```
+
+## 证据档位
+
+- [x] static-contract
+- [x] hermetic-protocol
+- [x] fault-injection
+
+The five restored mutations above cover A–E. The prior Cloud screenshots document only the diagnostics and import surfaces in ⑪. The populated diagnostics used controlled data.
+
+## 任务书缺什么、我假设了什么
+
+The collector reported missing or unreadable evidence without a parser trace. The tracked file lacked the four required headings and checkbox syntax. I used the tier names from `.github/PULL_REQUEST_TEMPLATE.md` and kept the prior evidence. The external collector must confirm ingestion after the push.
+
+This revision changes only the evidence file. No UI, interaction, model inputs or test files changed, so the earlier browser and snapshot results stand with their recorded limits. The missing mini launcher, fixture and dogfood model still leave ①–③, ⑤, ⑩ and ⑬ without live proof. No new session or approval card was created.
