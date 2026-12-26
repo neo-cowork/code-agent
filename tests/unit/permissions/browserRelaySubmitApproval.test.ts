@@ -697,7 +697,7 @@ describe('Relay browser click and Enter/Space approval through ToolExecutor', ()
       managedPage.off('request', onManagedRequest);
       managedPage.on('request', onManagedRequest);
       const managedAdapter = getManagedBrowserProviderAdapter();
-      vi.spyOn(managedAdapter, 'getBrowserService').mockReturnValue(browserService as never);
+      vi.spyOn(managedAdapter, 'getBrowserService').mockReturnValue(browserService);
       vi.spyOn(managedAdapter, 'execute').mockImplementation(async (input) => (
         await input.executeProvider(new AbortController().signal, browserService)
       ));
@@ -714,7 +714,8 @@ describe('Relay browser click and Enter/Space approval through ToolExecutor', ()
           workingDirectory: ctx.workingDirectory,
           legacyCtx: ctx,
         });
-        const result = await module.createHandler().execute(args, protocolContext, buildCanUseToolFromLegacy(ctx, name));
+        const handler = await module.createHandler();
+        const result = await handler.execute(args, protocolContext, buildCanUseToolFromLegacy(ctx, name));
         return result.ok
           ? { success: true, output: String(result.output), metadata: result.meta }
           : { success: false, error: result.error, metadata: result.meta };

@@ -388,7 +388,7 @@ NO_LLM_ENV_VARS
 ## Rework r4 (2026-12-26)
 
 - **机位**：mini 本机（`neo-worker`），不是云端沙箱。
-- **被测提交**：`e46a617a21293ce89cd41fce147fb368a075ec72`。最终两轮实跑（deny-6、allow-2）所用源码与该提交一致（`browserEngineDispatch.ts` sha256 `6ddaecbb…`，`toolExecutor.ts` `391b10cb…`，扩展 `background.js` `84f7491f…`）。它之后的提交只加证据文档。更早的 deny-5、allow-1 跑在 `d123ccb42b` 上，记录保留在下文。
+- **被测提交**：`e46a617a21293ce89cd41fce147fb368a075ec72`。最终两轮实跑（deny-6、allow-2）所用源码与该提交一致（`browserEngineDispatch.ts` sha256 `6ddaecbb…`，`toolExecutor.ts` `391b10cb…`，扩展 `background.js` `84f7491f…`）。它之后的提交只加证据文档，并修了新测试里的一处类型写法，产品代码没有再改。更早的 deny-5、allow-1 跑在 `d123ccb42b` 上，记录保留在下文。
 - **本轮改动**：修了两处产品缺陷：实跑暴露的「模型不知道怎样向用户借标签页」，预审指出的「审批后换了浏览器仍会执行」。附回归测试与 `docs/prompt-changes/N-FIX-BROWSER-RELAY-CLICK-ENTER-NO-APPROVAL.md`。错误码、引擎路由、界面文案、审批规则都没有改。
 
 ### 前三轮反复没过的共同原因
@@ -597,6 +597,7 @@ AssertionError: expected [ 'click' ] to deeply equal []         （另一个标�
 - 提交钩子的 eslint 与模型名检查：通过。
 - `npm run acceptance:surface-execution-relay`：**失败**，`Relay mutation before approval returned SURFACE_POLICY_BLOCKED: Local or preview pages must be verified in the isolated managed browser`。与 r1 在 `origin/main` 上记录的是同一条：该脚本用 `127.0.0.1` 页面，被既有路由规则挡住。本单不许放宽这条规则，所以没有改。
 - `npm run typecheck`：通过，无输出错误（`r4/typecheck.txt`）。
+- 测试代码的类型检查：`c2dc03ecc8` 的 CI 预检在 `Typecheck ratchet (tests/ + scripts/)` 一步失败（`current=1 baseline=0`），原因是新测试的辅助函数漏了一个 `await`。修正后本机 `current=0 baseline=0`，该测试文件 26 通过。那次 CI 的六个单测分片和 `Swarm full` 都是绿的。
 - 全量 vitest：本机没有跑，由自查触发的 GitHub CI 覆盖。
 
 CI：以交付自查时该提交的 Swarm CI 结果为准。
