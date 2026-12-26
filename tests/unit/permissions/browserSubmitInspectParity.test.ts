@@ -3,17 +3,18 @@ import path from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import type { Page } from 'playwright';
 import { browserService } from '../../../src/host/services/infra/browserService';
+import { browserActivationKey } from '../../../src/host/services/infra/browser/browserSubmitClickProbe';
 
 const SITE = 'parity.example.test';
 const OTHER_SITE = 'checkout.example.test';
 
-function extractExtensionInspectSubmitControlSource(): string {
+function extractExtensionFunctionSource(signature: string): string {
   const source = fs.readFileSync(
     path.join(process.cwd(), 'resources', 'browser-relay-extension', 'background.js'),
     'utf8',
   );
-  const start = source.indexOf('function inspectSubmitControl(element, input) {');
-  if (start < 0) throw new Error('inspectSubmitControl not found in extension background.js');
+  const start = source.indexOf(signature);
+  if (start < 0) throw new Error(`${signature} not found in extension background.js`);
   let depth = 0;
   let started = false;
   for (let index = start; index < source.length; index += 1) {
@@ -28,7 +29,33 @@ function extractExtensionInspectSubmitControlSource(): string {
       }
     }
   }
-  throw new Error('Could not find closing brace of inspectSubmitControl in background.js');
+  throw new Error(`Could not find closing brace of ${signature} in background.js`);
+}
+
+interface ExtensionKeyStrokeResult {
+  key: string;
+  code: string;
+  virtualKeyCode: number;
+  modifiers: number;
+  text: string;
+}
+
+function buildExtensionKeyStroke(): (value: unknown) => ExtensionKeyStrokeResult {
+  const isNonEmptyStringSource = extractExtensionFunctionSource('function isNonEmptyString(value) {');
+  const keyStrokeSource = extractExtensionFunctionSource('function keyStroke(value) {');
+  const factory = new Function(`
+    const ERROR_CODES = { INVALID_COMMAND: 'RELAY_INVALID_COMMAND' };
+    class RelayError extends Error {
+      constructor(code, message) {
+        super(message);
+        this.code = code;
+      }
+    }
+    ${isNonEmptyStringSource}
+    ${keyStrokeSource}
+    return keyStroke;
+  `) as () => (value: unknown) => ExtensionKeyStrokeResult;
+  return factory();
 }
 
 const shadow = (inner: string, options: { mode?: 'open' | 'closed'; light?: string; tag?: string } = {}): string => {
@@ -83,7 +110,7 @@ const SHARED_FIXTURES: ParityFixture[] = [
 ];
 
 describe('Host and Relay extension inspectSubmitControl fixture parity', () => {
-  const extensionInspectSource = extractExtensionInspectSubmitControlSource();
+  const extensionInspectSource = extractExtensionFunctionSource('function inspectSubmitControl(element, input) {');
   let page: Page;
   let tabId: string;
 
@@ -170,6 +197,117 @@ describe('Host and Relay extension inspectSubmitControl fixture parity', () => {
         expect(extensionOutcome, fixture.name).toEqual(hostOutcome);
       } finally {
         await cdp.detach();
+      }
+    }
+  });
+});
+
+describe('Host browserActivationKey and Relay extension keyStroke parity', () => {
+  const extensionKeyStroke = buildExtensionKeyStroke();
+
+  function classifyExtensionKeyStroke(rawKey: unknown): 'enter' | 'space' | null {
+    try {
+      const stroke = extensionKeyStroke(rawKey);
+      const plainOrShift = stroke.modifiers === 0 || stroke.modifiers === 8;
+      if (!plainOrShift) {
+        expect(stroke.text, `non-Shift modifier must not emit CR text (${JSON.stringify(rawKey)})`).not.toBe('\r');
+        return null;
+      }
+      if (stroke.key === 'Enter' || stroke.code === 'Enter' || stroke.text === '\r') {
+        expect(stroke.text, `plain/Shift Enter must emit CR text (${JSON.stringify(rawKey)})`).toBe('\r');
+        return 'enter';
+      }
+      if (stroke.key === ' ' || stroke.code === 'Space') {
+        return 'space';
+      }
+      return null;
+    } catch {
+      return null;
+    }
+  }
+
+  const KEY_PARITY_TABLE: Array<{
+    key: unknown;
+    expectedHost: 'enter' | 'space' | null;
+    expectedExtension: 'enter' | 'space' | null;
+  }> = [
+    // Plain & Shift Enter spellings accepted by extension keyStroke
+    { key: 'Enter', expectedHost: 'enter', expectedExtension: 'enter' },
+    { key: 'enter', expectedHost: 'enter', expectedExtension: 'enter' },
+    { key: 'ENTER', expectedHost: 'enter', expectedExtension: 'enter' },
+    { key: 'Enter ', expectedHost: 'enter', expectedExtension: 'enter' },
+    { key: '  enter  ', expectedHost: 'enter', expectedExtension: 'enter' },
+    { key: 'Shift+Enter', expectedHost: 'enter', expectedExtension: 'enter' },
+    { key: 'shift+Enter', expectedHost: 'enter', expectedExtension: 'enter' },
+    { key: 'Shift + Enter', expectedHost: 'enter', expectedExtension: 'enter' },
+    { key: 'SHIFT + ENTER ', expectedHost: 'enter', expectedExtension: 'enter' },
+    { key: 'Shift+Shift+Enter', expectedHost: 'enter', expectedExtension: 'enter' },
+    { key: 'Shift++Enter', expectedHost: 'enter', expectedExtension: 'enter' },
+    { key: '+Enter', expectedHost: 'enter', expectedExtension: 'enter' },
+    { key: 'Enter+', expectedHost: 'enter', expectedExtension: 'enter' },
+    { key: 'Enter+ ', expectedHost: 'enter', expectedExtension: 'enter' },
+    { key: 'Shift+Enter+', expectedHost: 'enter', expectedExtension: 'enter' },
+    // Plain & Shift Space spellings accepted by extension keyStroke
+    { key: 'Space', expectedHost: 'space', expectedExtension: 'space' },
+    { key: 'space', expectedHost: 'space', expectedExtension: 'space' },
+    { key: 'SPACE', expectedHost: 'space', expectedExtension: 'space' },
+    { key: 'Space ', expectedHost: 'space', expectedExtension: 'space' },
+    { key: 'shift+space', expectedHost: 'space', expectedExtension: 'space' },
+    { key: 'Shift + Space', expectedHost: 'space', expectedExtension: 'space' },
+    { key: 'Shift + Space ', expectedHost: 'space', expectedExtension: 'space' },
+    { key: 'Space+', expectedHost: 'space', expectedExtension: 'space' },
+    { key: '+space', expectedHost: 'space', expectedExtension: 'space' },
+    // Managed-browser-only strict keys (extension rejects, host keeps asking for Playwright)
+    { key: ' ', expectedHost: 'space', expectedExtension: null },
+    { key: '\r', expectedHost: 'enter', expectedExtension: null },
+    { key: '\n', expectedHost: 'enter', expectedExtension: null },
+    { key: 'Shift+ ', expectedHost: 'space', expectedExtension: null },
+    { key: 'Shift+\r', expectedHost: 'enter', expectedExtension: null },
+    { key: 'Shift+\n', expectedHost: 'enter', expectedExtension: null },
+    { key: 'NumpadEnter', expectedHost: 'enter', expectedExtension: null },
+    { key: 'Shift+NumpadEnter', expectedHost: 'enter', expectedExtension: null },
+    { key: 'ShiftLeft+Enter', expectedHost: 'enter', expectedExtension: null },
+    { key: 'ShiftRight+Space', expectedHost: 'space', expectedExtension: null },
+    // Non-Shift modifiers do NOT activate controls on either side
+    { key: 'Control+Enter', expectedHost: null, expectedExtension: null },
+    { key: 'ctrl+enter', expectedHost: null, expectedExtension: null },
+    { key: 'Ctrl + Enter', expectedHost: null, expectedExtension: null },
+    { key: 'Alt+Enter', expectedHost: null, expectedExtension: null },
+    { key: 'option+enter', expectedHost: null, expectedExtension: null },
+    { key: 'Meta+Enter', expectedHost: null, expectedExtension: null },
+    { key: 'cmd+enter', expectedHost: null, expectedExtension: null },
+    { key: 'command+enter', expectedHost: null, expectedExtension: null },
+    { key: 'Shift+Control+Enter', expectedHost: null, expectedExtension: null },
+    { key: 'Control+Shift+Enter', expectedHost: null, expectedExtension: null },
+    { key: 'Control+Space', expectedHost: null, expectedExtension: null },
+    { key: 'Alt+Space', expectedHost: null, expectedExtension: null },
+    { key: 'Meta+Space', expectedHost: null, expectedExtension: null },
+    { key: 'Control+ ', expectedHost: null, expectedExtension: null },
+    // Other keys / malformed strings
+    { key: 'Tab', expectedHost: null, expectedExtension: null },
+    { key: 'Escape', expectedHost: null, expectedExtension: null },
+    { key: 'esc', expectedHost: null, expectedExtension: null },
+    { key: 'ArrowDown', expectedHost: null, expectedExtension: null },
+    { key: 'a', expectedHost: null, expectedExtension: null },
+    { key: 'Shift+a', expectedHost: null, expectedExtension: null },
+    { key: 'Bogus+Enter', expectedHost: null, expectedExtension: null },
+    { key: 'Return', expectedHost: null, expectedExtension: null },
+    { key: 'Spacebar', expectedHost: null, expectedExtension: null },
+    { key: '', expectedHost: null, expectedExtension: null },
+    { key: '   ', expectedHost: null, expectedExtension: null },
+    { key: '+', expectedHost: null, expectedExtension: null },
+    { key: null, expectedHost: null, expectedExtension: null },
+  ];
+
+  it('guarantees every key string the extension turns into plain/Shift Enter or Space is classified identically by browserActivationKey', () => {
+    for (const row of KEY_PARITY_TABLE) {
+      const extActivation = classifyExtensionKeyStroke(row.key);
+      const hostActivation = browserActivationKey(row.key);
+      expect(extActivation, `extension keyStroke(${JSON.stringify(row.key)})`).toBe(row.expectedExtension);
+      expect(hostActivation, `host browserActivationKey(${JSON.stringify(row.key)})`).toBe(row.expectedHost);
+      // Core safety invariant: nothing the extension turns into plain/Shift Enter or Space can ever bypass the host check.
+      if (extActivation !== null) {
+        expect(hostActivation, `bypass guard for ${JSON.stringify(row.key)}`).toBe(extActivation);
       }
     }
   });

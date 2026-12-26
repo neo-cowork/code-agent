@@ -2281,4 +2281,45 @@ describe('Browser Relay extension protocol v2 worker', () => {
     ]);
     expect(keyEvents[2]).not.toHaveProperty('text');
   });
+
+  it('normalizes case/whitespace/modifier spellings of Enter and Space consistently in input.key', async () => {
+    const harness = createHarness();
+    const socket = await connectHarness(harness);
+    const leaseId = await approveLease(harness, socket);
+
+    const cases = [
+      ['k-lower', 'enter', { type: 'keyDown', key: 'Enter', code: 'Enter', modifiers: 0, text: '\r' }],
+      ['k-upper', 'ENTER', { type: 'keyDown', key: 'Enter', code: 'Enter', modifiers: 0, text: '\r' }],
+      ['k-shift-lower', 'shift+Enter', { type: 'keyDown', key: 'Enter', code: 'Enter', modifiers: 8, text: '\r' }],
+      ['k-shift-spaced', 'Shift + Enter', { type: 'keyDown', key: 'Enter', code: 'Enter', modifiers: 8, text: '\r' }],
+      ['k-trailing-space', 'Enter ', { type: 'keyDown', key: 'Enter', code: 'Enter', modifiers: 0, text: '\r' }],
+      ['k-space-lower', 'space', { type: 'rawKeyDown', key: ' ', code: 'Space', modifiers: 0 }],
+    ] as const;
+
+    for (const [id, key] of cases) {
+      socket.receive({
+        type: 'command',
+        protocolVersion: BROWSER_RELAY_PROTOCOL_VERSION_V2,
+        id,
+        operationId: `op-${id}`,
+        leaseId,
+        ...owner,
+        method: BROWSER_RELAY_ACTION_METHODS_V2.press_key,
+        actionScope: 'press_key',
+        deadlineAt: Date.now() + 2_000,
+        params: { key },
+      });
+      const resp = await waitFor(() => harness.sent.find((message) => message.id === id));
+      expect(resp.error, `input.key(${JSON.stringify(key)})`).toBeUndefined();
+    }
+
+    const keyDownEvents = harness.debuggerCommands
+      .filter((cmd): cmd is { target: unknown; method: string; params: Record<string, unknown> } =>
+        cmd.method === 'Input.dispatchKeyEvent'
+        && typeof cmd.params === 'object'
+        && cmd.params !== null
+        && (cmd.params as Record<string, unknown>).type !== 'keyUp')
+      .map((cmd) => cmd.params);
+    expect(keyDownEvents).toEqual(cases.map(([, , expected]) => expect.objectContaining(expected)));
+  });
 });

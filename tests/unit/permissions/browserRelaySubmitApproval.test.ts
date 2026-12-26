@@ -564,4 +564,104 @@ describe('Relay browser click and Enter/Space approval through ToolExecutor', ()
     expect(requests).toHaveLength(0);
     expect(managedProbeSpy).not.toHaveBeenCalled();
   });
+
+  it.each([
+    { label: 'enter', key: 'enter', expectedInput: 'enter' as const, expectedLabel: '提交报名' },
+    { label: 'ENTER', key: 'ENTER', expectedInput: 'enter' as const, expectedLabel: '提交报名' },
+    { label: 'shift+Enter', key: 'shift+Enter', expectedInput: 'enter' as const, expectedLabel: '提交报名' },
+    { label: 'Shift + Enter', key: 'Shift + Enter', expectedInput: 'enter' as const, expectedLabel: '提交报名' },
+    { label: 'Enter (trailing space)', key: 'Enter ', expectedInput: 'enter' as const, expectedLabel: '提交报名' },
+    { label: 'space', key: 'space', expectedInput: 'space' as const, expectedLabel: '确认发布' },
+  ])('⑥ raises card (deny=0, allow=1) in explicit relay and omitted engine for key spelling: $label', async (tc) => {
+    const managedProbeSpy = vi.spyOn(browserService, 'probeSubmitClick');
+    const { inspectSpy } = stubRelayState({
+      inspectImpl: async ({ params }) => (
+        params.input === 'space'
+          ? {
+              status: 'known',
+              isSubmit: false,
+              method: null,
+              actionCrossOrigin: false,
+              targetHost: null,
+              pageHost: RELAY_SITE,
+              controlLabel: '确认发布',
+              visibleText: '确认发布',
+              controlKind: 'script_button',
+              isNonSubmittingControl: false,
+            }
+          : {
+              status: 'known',
+              isSubmit: true,
+              method: 'POST',
+              actionCrossOrigin: false,
+              targetHost: RELAY_SITE,
+              pageHost: RELAY_SITE,
+              controlLabel: '提交报名',
+              visibleText: '提交报名',
+              controlKind: 'native_submit',
+              isNonSubmittingControl: false,
+            }
+      ),
+    });
+
+    const modes = [
+      { name: 'explicit relay', engine: 'relay' as const, desktop: false },
+      { name: 'omitted engine', engine: undefined, desktop: true },
+    ] as const;
+
+    for (const mode of modes) {
+      resolverState.execute.mockClear();
+      inspectSpy.mockClear();
+      requests.length = 0;
+
+      const actionParams: Record<string, unknown> = {
+        action: 'press_key',
+        key: tc.key,
+        ...(mode.engine ? { engine: mode.engine } : {}),
+      };
+      const execContext = {
+        ...OWNER,
+        sourceMessageId: `msg-key-${mode.name}-${tc.label}`,
+        ...(mode.desktop ? { executionIntent: { browserSessionMode: 'desktop' as const } } : {}),
+      };
+
+      nextAllow = false;
+      const denied = await executor.execute('browser_action', actionParams, execContext);
+      expect(denied.success, `${mode.name} deny (${JSON.stringify(tc.key)})`).toBe(false);
+      expect(resolverState.execute, `${mode.name} deny exec count (${JSON.stringify(tc.key)})`).toHaveBeenCalledTimes(0);
+      expect(requests, `${mode.name} deny card shown (${JSON.stringify(tc.key)})`).toHaveLength(1);
+      expect(previewDiff(requests[0]), `${mode.name} card label (${JSON.stringify(tc.key)})`).toContain(tc.expectedLabel);
+      expect(inspectSpy).toHaveBeenLastCalledWith(expect.objectContaining({
+        action: 'press_key',
+        params: { input: tc.expectedInput },
+      }));
+      assertNoManagedLeak(requests[0]);
+
+      nextAllow = true;
+      const allowed = await executor.execute('browser_action', actionParams, {
+        ...execContext,
+        sourceMessageId: `msg-key-allow-${mode.name}-${tc.label}`,
+      });
+      expect(allowed.success, `${mode.name} allow (${JSON.stringify(tc.key)})`).toBe(true);
+      expect(resolverState.execute, `${mode.name} allow exec count (${JSON.stringify(tc.key)})`).toHaveBeenCalledTimes(1);
+      expect(requests, `${mode.name} allow card shown (${JSON.stringify(tc.key)})`).toHaveLength(2);
+    }
+
+    expect(managedProbeSpy).not.toHaveBeenCalled();
+  });
+
+  it('⑥ keeps non-activating Ctrl/Alt/Meta + Enter/Space chords card-free in relay', async () => {
+    const managedProbeSpy = vi.spyOn(browserService, 'probeSubmitClick');
+    stubRelayState({});
+    for (const nonActivatingKey of ['Control+Enter', 'ctrl + enter', 'Alt+Enter', 'option+enter', 'cmd+enter', 'Meta+Space']) {
+      const res = await executor.execute('browser_action', {
+        action: 'press_key',
+        engine: 'relay',
+        key: nonActivatingKey,
+      }, { ...OWNER, sourceMessageId: `msg-non-activating-${nonActivatingKey}` });
+      expect(res.success, `non-activating ${nonActivatingKey}`).toBe(true);
+    }
+    expect(requests).toHaveLength(0);
+    expect(managedProbeSpy).not.toHaveBeenCalled();
+  });
 });
