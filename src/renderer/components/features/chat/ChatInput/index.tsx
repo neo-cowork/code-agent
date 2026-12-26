@@ -403,7 +403,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   // 本轮上传是否有文件没读出来：processFile / processFolderEntry 返回 null 记一次，
   // 上传回合结束时汇成 uploadFailed，交给挂起发送分流（见 usePendingUploadSend）。
   const [uploadFailed, setUploadFailed] = useState(false);
-  const uploadFailureCountRef = useRef(0);
+  const uploadFailureCountRef = useRef(0), runningUploads = useRef(0);
   const [suggestions, setSuggestions] = useState<Array<{ id: string; text: string; source: string }>>([]);
   const [showCommandPalette, setShowCommandPalette] = useState(false);
   const [slashFilter, setSlashFilter] = useState('');
@@ -523,23 +523,33 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   const { processFile: processFileRaw, processFolderEntry: processFolderEntryRaw } = useFileUpload();
   // 包一层记失败：附件没读出来（返回 null）计一次，FB-579 的挂起发送据此「不发并告知」。
   const processFile = useCallback(async (file: File) => {
-    const attachment = await processFileRaw(file);
+    const attachment = await processFileRaw(file).catch((error: unknown) => {
+      uploadFailureCountRef.current += 1;
+      throw error;
+    });
     if (!attachment) uploadFailureCountRef.current += 1;
     return attachment;
   }, [processFileRaw]);
   const processFolderEntry = useCallback(async (dirEntry: FileSystemDirectoryEntry, folderName: string) => {
-    const attachment = await processFolderEntryRaw(dirEntry, folderName);
+    const attachment = await processFolderEntryRaw(dirEntry, folderName).catch((error: unknown) => {
+      uploadFailureCountRef.current += 1;
+      throw error;
+    });
     if (!attachment) uploadFailureCountRef.current += 1;
     return attachment;
   }, [processFolderEntryRaw]);
-  // 上传回合起止：起点清失败计数，终点汇出 uploadFailed（与 setIsUploading 同批提交）。
   const handleUploadStateChange = useCallback((uploading: boolean) => {
-    setIsUploading(uploading);
     if (uploading) {
+      runningUploads.current += 1;
+      if (runningUploads.current !== 1) return;
       uploadFailureCountRef.current = 0;
       setUploadFailed(false);
+      setIsUploading(true);
     } else {
+      runningUploads.current -= 1;
+      if (runningUploads.current !== 0) return;
       setUploadFailed(uploadFailureCountRef.current > 0);
+      setIsUploading(false);
     }
   }, []);
   const handleDroppedSkillZips = useCallback(async (files: File[]) => {
