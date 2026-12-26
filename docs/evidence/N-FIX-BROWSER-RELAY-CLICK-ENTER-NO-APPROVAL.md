@@ -326,3 +326,59 @@ NO_LLM_ENV_VARS
 - **GitHub Actions CI**: **PENDING**（待本次 r2 push 后在 PR #5414 触发全量 CI 验收）。
 
 证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime（r1 实机 Chrome + 真实扩展 ①–④、反向变异 ⑦ 与渲染卡片截图 ⑧ 已验；r2 G1 按键归一化、62 行 Host↔Extension `keyStroke` 契约表、6 组拼写 `ToolExecutor` 单测与反向变异已验；⑨ 真实 dogfood 模型端到端实跑与 `gates:fast` 私有输入门待本机环境补验）
+
+---
+
+## Rework r3 (2026-12-26)
+
+- **Branch / PR**: `mq/fix-browser-relay-click-enter-no-approval` / https://github.com/neo-cowork/code-agent/pull/5414（基于 r2 tip `9f9262d8bdb14a8ae7dbfff10db0cb62ad7cefae` 继续，无代码改动、无 rebase、无 force-push）
+- **Tested HEAD SHA**: `9f9262d8bdb14a8ae7dbfff10db0cb62ad7cefae`（产品代码 tip 仍为 `d76200dfad0149824a0d4ed862b692db82cf2598`）
+- **Change scope**: 本轮仅追加 r3 Step 0 机位核查证据；未修改任何产品代码或测试，也未用脚本化工具调用替代真实模型端到端实跑。
+
+### Step 0 — 机位检查（阻断：当前机位不在 Mac mini，按规停止）
+
+按 r3 Step 0 要求先检查当前机位，执行原命令（家目录路径已按规范以 `~` 脱敏，未打印任何凭据或环境变量值）：
+
+```text
+$ hostname; ls -l ~/.ship/grab/realrun-dev-model ~/work/fleet-console/mini/bin/neo-realrun.mjs
+devbox
+ls: cannot access '~/.ship/grab/realrun-dev-model': No such file or directory
+ls: cannot access '~/work/fleet-console/mini/bin/neo-realrun.mjs': No such file or directory
+```
+
+补充确认环境无任何 LLM API key 变量与 Mac mini 队列目录（仅输出变量名过滤结果与目录存在性）：
+
+```text
+$ ls -la ~/.ship ~/work 2>&1
+ls: cannot access '~/.ship': No such file or directory
+ls: cannot access '~/work': No such file or directory
+
+$ env | cut -d= -f1 | grep -iE 'API_KEY|OPENAI|ANTHROPIC|GEMINI|DEEPSEEK|ZHIPU|MOONSHOT|QWEN|OPENROUTER|LLM|MODEL' || echo "NO_LLM_ENV_VARS"
+NO_LLM_ENV_VARS
+```
+
+**结论（按 Step 0 停止）**：
+- **当前机位不在 Mac mini（This seat is not on the mini）**——当前运行环境为 Linux 云端沙箱容器（`devbox`），缺失 `~/.ship/grab/realrun-dev-model` 与 `~/work/fleet-console/mini/bin/neo-realrun.mjs`，且按 `AGENTS.md §8` 不具备外部 LLM API 凭据。
+- 严格遵守 Step 0：检测到上述两个文件均缺失后**立即停止**，未执行 Steps 1–5，未用脚本化工具调用冒充真实模型端到端运行。
+- **验收项 ⑨（及 `## Acceptance self-check` 中的 `- [ ] ⑨`）保持未勾选**。
+
+### r3 本地复核与 CI 状态（本地与待跑 CI 分列）
+
+- **本地静态与核心单测复核（基于 `9f9262d8bdb14a8ae7dbfff10db0cb62ad7cefae`，无产品代码改动）**：
+  - `npm run -s typecheck`: **PASS** (`TYPECHECK=PASS`, 0 errors)
+  - `node scripts/check-copy.mjs`: **PASS** (`pressure-word 0/0`, `ellipsis 0/0`, `jargon 0/4`)
+  - `node scripts/host-chinese-error-ratchet.mjs`: **PASS** (`current=146 baseline=146`, `内联中文 current=0 baseline=0`)
+  - `node scripts/attention-budget-ratchet.mjs`: **PASS** (`本地无守卫静态注入总量 current=86 baseline=86`, `实时语音条件路径 current=103 baseline=103`)
+  - `node scripts/check-design-system.mjs`: **PASS** (`✓ 设计系统门通过`)
+  - `npx vitest run tests/unit/permissions/browserRelaySubmitApproval.test.ts tests/unit/permissions/browserSubmitInspectParity.test.ts tests/unit/permissions/browserSubmitLiveTarget.test.ts tests/unit/extension/browserRelayProtocolV2.worker.test.ts`: **4/4 files, 58 passed, 0 failed, 0 skipped** (37.37s)
+  - `npm run gates:fast`: **UNAVAILABLE IN CLOUD SANDBOX AT `inputs`**（`ls: cannot access '../code-agent-private-archive': No such file or directory`，云端沙箱未挂载私有兄弟仓，同 r1/r2）
+  - `mq-gate.sh --check N-FIX-BROWSER-RELAY-CLICK-ENTER-NO-APPROVAL`: **UNAVAILABLE IN CLOUD SANDBOX**（Mac mini 本机队列脚本，云端容器无 `~/work`）
+- **GitHub Actions CI**：
+  - 前置提交 `9f9262d8bdb14a8ae7dbfff10db0cb62ad7cefae` 在 PR #5414 上 **23/23 active checks PASS**（4 skipped: `Darwin-gated vitest (merge group)`、`Perf journey ratchet (post-merge)`、`publish-renderer-bundle`、`ai-review`），`mergeable: MERGEABLE`、`mergeStateStatus: CLEAN`。
+  - 本次 r3 证据提交后的 PR #5414 CI：**PENDING**（待 push 后触发校验）。
+
+### 已知缺口（Known Gaps）
+
+- **Acceptance ⑥ / 原单 Acceptance ⑨（未勾选）**：缺少由真实 dogfood 模型（`~/.ship/grab/realrun-dev-model`）驱动 `POST /api/run`（`context.executionIntent.browserSessionMode = 'desktop'`）+ 真实 unpacked 扩展 + 临时 Chrome profile 执行 Deny（`POST=0`）与 Allow（`POST=1`）两轮端到端实跑及终态回复核验。该缺口须在具备 `~/.ship/grab/realrun-dev-model` 与 `~/work/fleet-console/mini/bin/neo-realrun.mjs` 的本机 Mac mini 机位派单完成。
+
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime（承袭 r1/r2 已验收的实机 Chrome 扩展 ①–④、反向变异 ⑦、渲染截图 ⑧ 及 r2 G1 62 行契约表与反向变异；r3 因机位为云端沙箱 `devbox` 非 Mac mini，按 Step 0 停止并保留 ⑨ 未勾，待本机 Mac mini 补跑真实模型端到端验收）
