@@ -23,6 +23,7 @@ const SUPERLATIVE = /最好|最高|最多|最佳|峰值|最大|最强/;
 // 比较句里的数字是别人的（「华东领先，比第二名的 310,000 高出 95,000」），不归给前面的区域
 const COMPARISON = /比|高出|多出|超出|超过|领先|相差|差距|低于|少于|第二|第三/;
 
+type Row = Record<string, unknown>;
 type Pair = { region: string; amount: number };
 
 /** 去千分位、去强调符号，「40.5 万」折成元；保留换行（表格要按行认）。 */
