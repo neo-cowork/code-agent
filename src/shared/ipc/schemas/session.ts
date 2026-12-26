@@ -28,6 +28,7 @@ const SessionDomainRequestSchema = z.object({
     'getForkLineage',
     'resolveExpertHome',
     'expertHomeLinks',
+    'expertRosterActivity',
     'findExpertThread',
     'getMemoryContext',
     'getEffectiveModel',

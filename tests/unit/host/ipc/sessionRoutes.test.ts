@@ -63,9 +63,9 @@ function createDummyContext(): SessionCommandContext {
 }
 
 describe('defineSessionRoutes 表面差异', () => {
-  it('全量表 53 个 action，与 web 形态同集合（桩替换的是 handler 不是键）', () => {
-    expect(Object.keys(sessionRoutes.actions)).toHaveLength(53);
-    expect(Object.keys(sessionRoutes.actions)).toEqual(expect.arrayContaining(['resolveExpertHome', 'expertHomeLinks']));
+  it('全量表 54 个 action，与 web 形态同集合（桩替换的是 handler 不是键）', () => {
+    expect(Object.keys(sessionRoutes.actions)).toHaveLength(54);
+    expect(Object.keys(sessionRoutes.actions)).toEqual(expect.arrayContaining(['resolveExpertHome', 'expertHomeLinks', 'expertRosterActivity']));
     expect(Object.keys(defineSessionRoutes('web').actions).sort())
       .toEqual(Object.keys(sessionRoutes.actions).sort());
   });

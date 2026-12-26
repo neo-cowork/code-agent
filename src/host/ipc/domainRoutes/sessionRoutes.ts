@@ -76,7 +76,7 @@ export type SessionCommandService = Pick<
   | 'createSession'
   | 'loadSession'
   | 'closeSession'
-  | 'resolveExpertHome' | 'expertHomeLinks'
+  | 'resolveExpertHome' | 'expertHomeLinks' | 'expertRosterActivity'
   | 'findExpertThreadSession'
   | 'getMessages'
   | 'sessionExists'
@@ -302,6 +302,7 @@ const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommand
   expertHomeLinks: async (ctx, payload) => (await ctx.sessions()).expertHomeLinks(
     requireTrimmed((payload as { sessionId?: string })?.sessionId, 'sessionId is required'),
   ),
+  expertRosterActivity: async (ctx) => (await ctx.sessions()).expertRosterActivity(),
 
   findExpertThread: async (ctx, payload) =>
     (await ctx.sessions()).findExpertThreadSession(

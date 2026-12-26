@@ -86,3 +86,53 @@ export function hasSessionActionablePendingInput(sessionId: string): boolean {
 
   return false;
 }
+
+/**
+ * Batch version of hasSessionActionablePendingInput: collects all session IDs
+ * with actionable pending input in a single pass (no per-session query loop).
+ */
+export function listActionablePendingInputSessionIds(): Set<string> {
+  const ids = new Set<string>();
+
+  try {
+    for (const request of listPendingUserQuestions()) {
+      if (request.sessionId) ids.add(request.sessionId);
+    }
+  } catch {
+    // Ignore when question prompt store is unavailable.
+  }
+
+  try {
+    const gate = getSwarmLaunchApprovalGate();
+    for (const request of gate.getPendingRequests()) {
+      if (request.sessionId && gate.hasLiveWaiter(request.id)) ids.add(request.sessionId);
+    }
+  } catch {
+    // Ignore when swarm launch gate is unavailable.
+  }
+
+  try {
+    for (const request of getTaskManager().listPendingPermissionRequests()) {
+      if (request.sessionId) ids.add(request.sessionId);
+    }
+  } catch {
+    // Ignore when TaskManager is not initialized in stripped unit harnesses.
+  }
+
+  try {
+    const db = getDatabase();
+    if (db.isReady) {
+      const repo = db.getPendingApprovalRepo();
+      for (const kind of SESSION_PENDING_APPROVAL_KINDS) {
+        for (const row of repo.listByKindAndStatus(kind, 'pending')) {
+          const sid = pendingApprovalRowSessionId(row);
+          if (sid) ids.add(sid);
+        }
+      }
+    }
+  } catch {
+    // Ignore when database is unavailable.
+  }
+
+  return ids;
+}

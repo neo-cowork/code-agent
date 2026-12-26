@@ -142,3 +142,136 @@ export function expertHomeLinks(db: Database.Database, owner: string | null, id:
     sides: sides.map(row => ({ ...link(db, row), busy: busy(row.id) })),
   };
 }
+
+interface RosterCandidateRow extends Row {
+  status: string;
+  origin: string | null;
+  side_home_id: string | null;
+  side_role: string | null;
+  wake_role: string | null;
+}
+
+export interface ExpertRosterCandidate {
+  sessionId: string;
+  roleId: string;
+  kind: import('../../../../shared/contract/expertThread').ExpertRosterChatKind;
+  title: string;
+  workspace: string | null;
+  workspaceKey?: string;
+  bound?: boolean;
+  updatedAt: number;
+  status: string;
+  origin?: import('../../../../shared/contract/session').SessionOrigin;
+}
+
+function parseOrigin(raw: string | null): import('../../../../shared/contract/session').SessionOrigin | undefined {
+  if (!raw) return undefined;
+  try {
+    const parsed: unknown = JSON.parse(raw);
+    return parsed && typeof parsed === 'object'
+      ? parsed as import('../../../../shared/contract/session').SessionOrigin
+      : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+export function listExpertRosterCandidates(
+  db: Database.Database,
+  owner: string | null,
+): ExpertRosterCandidate[] {
+  const rows = db.prepare(`SELECT s.id,s.title,s.updated_at,s.working_directory,s.project_id,
+    s.status,s.origin,
+    p.name,p.space_promoted_at,p.status='archived' archived,
+    json_type(s.metadata,'$.${SESSION_PROJECT_PINNED_METADATA_KEY}')='true' pinned,
+    CASE WHEN s.metadata IS NOT NULL AND json_valid(s.metadata) THEN json_extract(s.metadata,'$.expertThread.roleId') END role,
+    CASE WHEN s.metadata IS NOT NULL AND json_valid(s.metadata) THEN json_extract(s.metadata,'$.expertSide.homeId') END side_home_id,
+    CASE WHEN s.metadata IS NOT NULL AND json_valid(s.metadata) THEN json_extract(s.metadata,'$.expertSide.roleId') END side_role,
+    CASE WHEN s.origin IS NOT NULL AND json_valid(s.origin) THEN json_extract(s.origin,'$.metadata.roleId') END wake_role
+    FROM sessions s LEFT JOIN projects p ON p.id=s.project_id
+    WHERE s.user_id IS ? AND s.is_deleted=0 AND s.status!='archived'
+      AND (
+        (s.metadata IS NOT NULL AND json_valid(s.metadata)
+          AND json_type(s.metadata,'$.expertThread.roleId')='text'
+          AND length(json_extract(s.metadata,'$.expertThread.roleId'))>0)
+        OR (s.metadata IS NOT NULL AND json_valid(s.metadata)
+          AND json_type(s.metadata,'$.expertSide.homeId')='text'
+          AND length(json_extract(s.metadata,'$.expertSide.homeId'))>0
+          AND json_type(s.metadata,'$.expertSide.roleId')='text'
+          AND length(json_extract(s.metadata,'$.expertSide.roleId'))>0)
+        OR (s.origin IS NOT NULL AND json_valid(s.origin)
+          AND json_type(s.origin,'$.metadata.roleId')='text'
+          AND length(json_extract(s.origin,'$.metadata.roleId'))>0)
+      )
+    ORDER BY s.updated_at DESC,s.id`).all(owner) as RosterCandidateRow[];
+
+  const workspaces = rows.map((row) => workspace(db, row));
+  const liveThreadById = new Map<string, { roleId: string; workspaceKey: string }>();
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (typeof row.role === 'string' && row.role.length > 0) {
+      liveThreadById.set(row.id, { roleId: row.role, workspaceKey: workspaces[i].key });
+    }
+  }
+
+  // Consult live bindings in expert_homes in one read-only query (never mutating expert_homes).
+  const bindingRows = db.prepare(`SELECT workspace_key, role_id, session_id FROM expert_homes
+    WHERE owner_key = ? AND session_id IS NOT NULL`).all(JSON.stringify(owner)) as Array<{
+    workspace_key: string;
+    role_id: string;
+    session_id: string;
+  }>;
+  const liveBindings = new Map<string, string>();
+  for (const binding of bindingRows) {
+    const liveRow = liveThreadById.get(binding.session_id);
+    if (liveRow?.roleId === binding.role_id && liveRow.workspaceKey === binding.workspace_key) {
+      liveBindings.set(`${binding.role_id}\0${binding.workspace_key}`, binding.session_id);
+    }
+  }
+
+  const result: ExpertRosterCandidate[] = [];
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    const ws = workspaces[i];
+    let kind: ExpertRosterCandidate['kind'];
+    let roleId: string;
+    let bound: boolean | undefined;
+    let workspaceKey: string | undefined;
+    if (typeof row.role === 'string' && row.role.length > 0) {
+      roleId = row.role;
+      workspaceKey = ws.key;
+      const boundSessionId = liveBindings.get(`${row.role}\0${ws.key}`);
+      if (boundSessionId === row.id) {
+        kind = 'home';
+        bound = true;
+      } else if (boundSessionId === undefined) {
+        kind = 'home';
+      } else {
+        // Workspace already has a live binding to another main chat; keep only while active.
+        kind = 'other';
+      }
+    } else if (typeof row.side_home_id === 'string' && row.side_home_id.length > 0
+      && typeof row.side_role === 'string' && row.side_role.length > 0) {
+      kind = 'side';
+      roleId = row.side_role;
+    } else if (typeof row.wake_role === 'string' && row.wake_role.length > 0) {
+      kind = 'wake';
+      roleId = row.wake_role;
+    } else {
+      continue;
+    }
+    result.push({
+      sessionId: row.id,
+      title: row.title,
+      updatedAt: row.updated_at,
+      workspace: ws.name,
+      ...(workspaceKey !== undefined ? { workspaceKey } : {}),
+      ...(bound ? { bound: true } : {}),
+      roleId,
+      kind,
+      status: row.status,
+      origin: parseOrigin(row.origin),
+    });
+  }
+  return result;
+}

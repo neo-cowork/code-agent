@@ -280,6 +280,7 @@ export interface AgentApplicationService {
   listSessions(options?: SessionListQueryOptions): Promise<Session[]>;
   resolveExpertHome(request: import('./expertThread').ExpertHomeRequest): Promise<import('./expertThread').ExpertHomeResult>;
   expertHomeLinks(id: string): Promise<import('./expertThread').ExpertHomeLinks>;
+  expertRosterActivity(): Promise<import('./expertThread').ExpertRosterActivity>;
   /** 「去 TA 的会话」续聊判定：该专家最近活跃的专家主 thread（无则 null） */
   findExpertThreadSession(roleId: string): Promise<{ sessionId: string | null }>;
   updateSession(sessionId: string, updates: Partial<Session>): Promise<void>;
