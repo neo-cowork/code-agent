@@ -5,11 +5,10 @@
 // 四次真机复现，三轮 prompt 强化全败。所以这条闸是机制的：host 自己看用户的 final
 // 字幕，命中就走既有的 end_call 收线链，不再等模型自觉。
 //
-// 取向是**高精度低召回**：误判把还在说话的人挂掉，漏判只是用户去点那个「挂断」按钮
-// （= 现状）。所以词条必须落在**句尾**——「这个先这样处理然后继续」里的「先这样」
-// 不是挂断意图。
+// 整轮必须能解析成独立收线指令。提问、引述和未消费的上下文都保留通话。
 // ============================================================================
 
+import { isAcknowledgement } from './voiceTurnTaking';
 import { VOICE_HANGUP_INTENT_PHRASES } from '../../../shared/constants/voice';
 
 /** 句尾标点先剥掉：ASR 会给「挂断。」，也会给「挂断」。 */
@@ -21,10 +20,39 @@ const TRAILING_PARTICLES = /[吧啦呀哦喔嗯呢咯喽了]+$/;
 /** 词条前紧邻这些字就不是挂断：「别挂断」「先不要结束通话」「不能挂断」。 */
 const NEGATIONS = ['不', '不要', '不用', '不想', '不能', '别', '没', '甭'];
 
-function endsWithIntent(tail: string, phrase: string): boolean {
-  if (!tail.endsWith(phrase)) return false;
-  const before = tail.slice(0, tail.length - phrase.length);
-  return !NEGATIONS.some((word) => before.endsWith(word));
+// A closed command grammar. Punctuation carrying question/quotation semantics
+// is never discarded. The suffix fuzzy matcher below is telemetry only.
+const calls = new Set<string>(VOICE_HANGUP_INTENT_PHRASES);
+function closingClause(clause: string): boolean {
+  // Consume the action before its particles. The last character of a
+  // complete verb may itself be an aspect particle, as in 挂了 + 吧.
+  for (const action of calls) {
+    if (clause.startsWith(action) && !clause.slice(action.length).replace(TRAILING_PARTICLES, '')) return true;
+  }
+  return false;
+}
+
+// Parse a subject, modal and time modifier in order. No free span may
+// intervene between them and the action. Backtrack when the modifier
+// belongs to the action itself (先这样).
+const slots = [
+  ['请', '那', '今天'],
+  ['我', '你', '帮我'],
+  ['可以', '要'],
+  ['先', '就'],
+];
+
+function command(text: string, slot = 0): boolean {
+  if (closingClause(text)) return true;
+  if (slot === slots.length) return false;
+  return command(text, slot + 1) || slots[slot].some((prefix) =>
+    text.startsWith(prefix) && command(text.slice(prefix.length), slot + 1));
+}
+
+function courtesy(text: string): boolean {
+  if (isAcknowledgement(text) || text === '好了' || text === '没事了') return true;
+  const thanks = text.startsWith('谢谢') ? text.slice(2) : undefined;
+  return thanks !== undefined && ['', '你', '您'].includes(thanks.replace(TRAILING_PARTICLES, ''));
 }
 
 function editDistanceAtMostOne(left: string, right: string): boolean {
@@ -62,15 +90,25 @@ function hasNearMissSuffix(tail: string, phrase: string): boolean {
     && editDistanceAtMostOne(candidate, phrase);
 }
 
+function closingParts(text: string): string[] {
+  return text.trim().normalize('NFKC').split(/[，,。.!、\s]+/u).filter(Boolean);
+}
+
+// An independent farewell following unresolved context is only enough to
+// offer a voice confirmation when the model also proposes ending the call.
+// A suffix in a sentence is not a standalone act.
+export function needsHangupConfirmation(text: string): boolean {
+  const parts = closingParts(text);
+  return parts.length > 1 && detectHangupIntent(parts[parts.length - 1]);
+}
+
 /** 这句话是不是在说「挂了吧」。只喂用户说的话，绝不喂 assistant 字幕。 */
 export function detectHangupIntent(text: string): boolean {
-  const tail = text.trim().replace(TRAILING_PUNCTUATION, '');
-  if (!tail) return false;
-  // 「挂了」「不聊了」本身就以「了」收尾，所以剥语气词前后各比一次。
-  const bare = tail.replace(TRAILING_PARTICLES, '');
-  return VOICE_HANGUP_INTENT_PHRASES.some(
-    (phrase) => endsWithIntent(tail, phrase) || endsWithIntent(bare, phrase),
-  );
+  const clauses = closingParts(text);
+  while (clauses.length && courtesy(clauses[0])) clauses.shift();
+  if (!clauses.length) return false;
+  return clauses.every((clause) => command(clause) ||
+    (clause.endsWith('拜拜') && command(clause.slice(0, -2))));
 }
 
 /**

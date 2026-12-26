@@ -266,10 +266,20 @@ describe('cua_stateful_computer_use Surface integration', () => {
     });
     const actedEvents = (acted.meta as Record<string, unknown>)
       .surfaceExecutionEventsV1 as Array<Record<string, unknown>>;
-    expect(actedEvents.at(-1)).toMatchObject({
+    // The awaited input release follows verification and must never own its evidence.
+    expect(actedEvents.at(-2)).toMatchObject({
+      phase: 'verify',
+      operation: { action: 'act' },
       observation: { verdict: 'pass' },
       evidence: [expect.objectContaining({ source: 'computer' })],
     });
+    expect(actedEvents.at(-1)).toMatchObject({
+      phase: 'cleanup',
+      operation: { action: 'computer_input_lock_release' },
+      status: 'succeeded',
+      evidenceRefs: [],
+    });
+    expect(actedEvents.at(-1)?.evidence).toBeUndefined();
     expect(permissions).toHaveLength(1);
     expect(permissions[0]?.surfaceTarget).toMatchObject({
       kind: 'computer',

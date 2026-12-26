@@ -115,6 +115,7 @@ export function beginVoiceDispatch(binding: VoiceDispatchBinding): void {
     emit: binding.onWorkItem,
     onFailed: binding.onWorkFailed,
     narrate: binding.onWorkNarration,
+    endCallDecision: binding.endCallDecision,
     endCall: binding.onEndCall,
     items: new Map(),
     slots,
@@ -1113,6 +1114,13 @@ async function steerTask(state: LedgerState, instruction: string, target?: strin
  */
 function endCall(state: LedgerState): string {
   logger.info('end call requested by model');
+  const decision = state.endCallDecision?.();
+  if (decision === 'confirm') {
+    return '通话仍在继续。请简短确认一次，告诉用户可以直接说「挂断」结束通话。等用户回答，不要自行重试。';
+  }
+  if (decision !== 'ready') {
+    return '用户尚未明确要求结束通话，请继续通话，不要告别。';
+  }
   state.endCall();
   return '挂断动作已经执行，通话马上结束。跟用户说一句简短的告别，不要再问别的。';
 }
