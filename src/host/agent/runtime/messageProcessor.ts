@@ -1,3 +1,4 @@
+import { backgroundWakeForSession } from '../../task/backgroundCompletionWakeScope';
 import { reconcileFinalOutputs } from './requestedOutputs';
 import { continueList } from '../../../shared/utils/continuedList';
 import { getHostTurnProgress } from '../../../shared/i18n/hostTurnProgress';
@@ -165,6 +166,7 @@ export class MessageProcessor {
   private buildAssistantMessageFromResponse(response: ModelResponse, content: string, surface: TraceEventDataMap['evidence_boundary']['surface'] = 'final_response'): Message {
     // 记录式：只统计问题、不改写正文（2026-09-11 爸拍板）。误伤的代价从「毁掉整段回答」
     // 降到「trace 里多一行」；无证据的断言照原样发出去，但在 evidence_boundary 里留痕。
+    const images = backgroundWakeForSession(this.ctx.sessionId)?.images;
     const claimProblems = checkDocumentEvidenceClaims(content, this.ctx.messages);
     if (claimProblems.length) this.ctx.turnTrace?.record('evidence_boundary', { problems: claimProblems, surface });
     return {
@@ -178,8 +180,10 @@ export class MessageProcessor {
       inputTokens: response.usage?.inputTokens,
       outputTokens: response.usage?.outputTokens,
       modelDecision: response.runtimeDiagnostics?.modelDecision,
-      metadata: attachTurnQualityMetadata(this.ctx, response.backgroundTaskPreannounce
-        ? { backgroundTaskPreannounce: response.backgroundTaskPreannounce } : undefined, response),
+      metadata: attachTurnQualityMetadata(this.ctx, {
+        ...(response.backgroundTaskPreannounce ? { backgroundTaskPreannounce: response.backgroundTaskPreannounce } : {}),
+        ...(images?.length ? { subagentImages: images } : {}),
+      }, response),
       // 逐段就地映射，保住 provider 记录的 text/tool 交错顺序——渲染层拿它当权威顺序。
       // 拍平成「一段合并 text + 其余非 text」会把「先读 config」→Read→「再看 package.json」→Read
       // 渲染成两段旁白粘连并全部前置、两张卡在后，叙事顺序对不上实际发生顺序。

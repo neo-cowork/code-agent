@@ -1,3 +1,4 @@
+import type { SubagentResultImage } from '../../shared/contract/subagentResultImage';
 import { existsSync } from 'node:fs';
 import { homedir } from 'node:os';
 import path from 'node:path';
@@ -28,6 +29,7 @@ export interface SubagentCompletionRecord extends SubagentCompletionScope {
   archiveRef?: ToolResultArchiveRef;
   content: string;
   createdAt: number;
+  images?: SubagentResultImage[];
   dedupeKey: string;
 }
 
@@ -43,6 +45,7 @@ export interface BuildSubagentCompletionRecordInput extends SubagentCompletionSc
   finishedAt?: number;
   failureCode?: AgentFailureCode;
   completionFacts?: SubagentCompletionFacts;
+  images?: SubagentResultImage[];
   filesChanged?: string[];
   toolsUsed?: string[];
   /** 已发生的工具调用次数。没有 toolsUsed 名单时用它填 stats.tool_calls。 */
@@ -208,6 +211,7 @@ export function buildSubagentCompletionRecord(input: BuildSubagentCompletionReco
     treeId: input.treeId,
     content,
     createdAt: Date.now(),
+    ...(input.status === 'completed' && input.images?.length ? { images: input.images } : {}),
     dedupeKey: `${scopeDedupePrefix(input)}:${input.agentId}:${input.status}:${input.finishedAt ?? 'unknown'}`,
   };
 }

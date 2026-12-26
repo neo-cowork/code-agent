@@ -393,6 +393,7 @@ export function parseGoalNoticeMessageId(id: string): { kind: 'start' | 'end'; o
 }
 
 export interface MessageMetadata {
+  subagentImages?: import('./subagentResultImage').SubagentResultImage[];
   desktopVerification?: 'unverified';
   desktopEvidence?: { writeId: string; readId: string; status: 'confirmed' };
   mailboxWait?: { kind: 'waiting' | 'stopped' | 'expired'; id: string } | { kind: 'reply'; id: string; sender: string; text: string };

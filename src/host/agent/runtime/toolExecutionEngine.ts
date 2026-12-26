@@ -1,3 +1,4 @@
+import { readSubagentResultImages } from '../../../shared/contract/subagentResultImage';
 import { fileReadTracker } from '../../tools/fileReadTracker';
 import { canonicalToolName } from '../../tools/toolNames';
 import { toolModelCallback } from './toolModelCallback';
@@ -1144,11 +1145,16 @@ export class ToolExecutionEngine {
     });
     const reminder = formatSystemReminderForCompletions(records);
     if (!reminder) return result;
+    const images = readSubagentResultImages([
+      ...readSubagentResultImages(result.metadata?.images),
+      ...records.flatMap(record => record.images ?? []),
+    ]);
     return {
       ...result,
       output: result.output ? `${result.output}\n\n${reminder}` : reminder,
       metadata: {
         ...result.metadata,
+        ...(images.length ? { images } : {}),
         backgroundCompletionReminderCount: records.length,
       },
     };

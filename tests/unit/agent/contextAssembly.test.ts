@@ -617,6 +617,40 @@ describe('local date changes in buildModelMessages', () => {
 });
 
 describe('ContextAssembly.buildModelMessages()', () => {
+  it('skips capability lookup on a turn without images', async () => {
+    const getModelInfo = vi.fn();
+    const context = buildRuntimeContext({ modelRouter: { getModelInfo } });
+    await new ContextAssembly(context as never).buildModelMessages();
+    expect(getModelInfo).not.toHaveBeenCalled();
+  });
+
+  it('projects automatic completion images only during the owning session report', async () => {
+    const { withBackgroundCompletionWake } = await import('../../../src/host/task/backgroundCompletionWakeScope');
+    const workingDirectory = mkdtempSync(path.join(tmpdir(), 'wake-vision-'));
+    try {
+      const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPQKT0LAAI/AW+RQuZeAAAAAElFTkSuQmCC';
+      const chart = path.join(workingDirectory, 'sales.png');
+      writeFileSync(chart, Buffer.from(png, 'base64'));
+      const build = async (sessionId: string) => {
+        const context = buildRuntimeContext({
+          sessionId, workingDirectory, modelRouter: { getModelInfo: () => ({ supportsVision: true }) },
+        });
+        const wire = await new ContextAssembly(context as never).buildModelMessages();
+        return wire.filter(message => message.delegatedToolImages);
+      };
+      await withBackgroundCompletionWake('parent', async () => {
+        expect(await build('other')).toEqual([]);
+        const report = await build('parent');
+        expect(report[0]?.content).toContainEqual({
+          type: 'image', source: { type: 'base64', media_type: 'image/png', data: png },
+        });
+      }, false, undefined, undefined, [{ path: chart, mimeType: 'image/png' }]);
+      expect(await build('parent')).toEqual([]);
+    } finally {
+      rmSync(workingDirectory, { recursive: true, force: true });
+    }
+  });
+
   it.each([true, false])('projects reloaded delegated images only for a vision-capable model (%s)', async (supportsVision) => {
     const workingDirectory = mkdtempSync(path.join(tmpdir(), 'delegated-vision-'));
     try {

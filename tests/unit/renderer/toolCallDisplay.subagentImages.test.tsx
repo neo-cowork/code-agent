@@ -24,3 +24,14 @@ it('shows collapsed delegated previews again after reloading persisted tool meta
   const second = render(<ToolCallDisplay toolCall={restored} index={0} total={1} />);
   expect(second.getByAltText('Sales chart').getAttribute('src')).toBe(resolveFileUrl(path));
 });
+
+it('shows a persisted automatic report image once across split text nodes', async () => {
+  const { BackgroundReportImages } = await import('../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/SubagentImagePreviews');
+  const path = '/workspace/sales.png';
+  const nodes = ['first', 'second'].map(id => ({
+    id, type: 'assistant_text', content: 'Sales rose.', timestamp: 1,
+    metadata: { subagentImages: [{ path, mimeType: 'image/png', alt: 'Monthly sales' }] },
+  }));
+  const view = render(<BackgroundReportImages nodes={JSON.parse(JSON.stringify(nodes))} />);
+  expect(view.getByAltText('Monthly sales').getAttribute('src')).toBe(resolveFileUrl(path));
+});
