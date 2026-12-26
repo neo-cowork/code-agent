@@ -345,9 +345,10 @@ test('five refreshes and five New task clicks keep one blank chat', async ({ pag
     && response.request().postDataJSON()?.payload?.sessionId === id
     && (await response.json() as { data?: boolean }).data === true);
   for (let i = 0; i < 5; i += 1) {
-    const claim = waitForClaim();
-    await page.reload();
-    await claim;
+    // Listen in the new document. A pending renewal from the old one loses
+    // its response body when Chromium commits the navigation.
+    await page.reload({ waitUntil: 'commit' });
+    await waitForClaim();
     await expect(page.getByTestId('chat-welcome-title')).toBeVisible();
   }
   for (let i = 0; i < 5; i += 1) {
