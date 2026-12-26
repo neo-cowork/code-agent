@@ -1,3 +1,6 @@
+import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ToolContext } from '../../../../src/host/protocol/tools';
 import { scheduleTaskModule } from '../../../../src/host/tools/modules/cron/scheduleTask';
@@ -5,14 +8,14 @@ import { acknowledgeScheduleDraft, clearScheduleDraftRequest, getScheduleDraftRe
 import { SCHEDULE_DRAFT_ACK_TIMEOUT_MS } from '../../../../src/shared/constants/timeouts';
 import type { ScheduleDraftRef } from '../../../../src/shared/ipc/schemas/cron';
 
-const state = vi.hoisted(() => ({ unattended: false, origin: undefined as undefined | { kind: string }, missing: false, fails: false }));
+const state = vi.hoisted(() => ({ unattended: false, origin: undefined as undefined | { kind: string }, missing: false, fails: false, workingDirectory: undefined as string | undefined }));
 vi.mock('../../../../src/host/permissions/modes', () => ({ getPermissionModeManager: () => ({ isUnattendedSession: () => state.unattended }) }));
 vi.mock('../../../../src/host/services/infra/sessionManager', () => ({ getSessionManager: () => ({ getSession: async () => {
   if (state.fails) throw new Error('session read failed');
-  return state.missing ? null : { origin: state.origin };
+  return state.missing ? null : { origin: state.origin, workingDirectory: state.workingDirectory };
 } }) }));
 
-beforeEach(() => Object.assign(state, { unattended: false, origin: undefined, missing: false, fails: false }));
+beforeEach(() => Object.assign(state, { unattended: false, origin: undefined, missing: false, fails: false, workingDirectory: undefined }));
 
 const sessionId = 'attended-session';
 afterEach(() => {
@@ -20,13 +23,13 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-function start(description: unknown, overrides: Partial<ToolContext> = {}) {
+function start(description: unknown, overrides: Partial<ToolContext> = {}, targetArtifactPath?: string) {
   let resolve!: (ref: ScheduleDraftRef) => void;
   const emitted = new Promise<ScheduleDraftRef>((finish) => { resolve = finish; });
   const emit = vi.fn<ToolContext['emit']>((event) => {
     if (event.type === 'schedule_draft_requested') resolve(event.data);
   });
-  const result = Promise.resolve(scheduleTaskModule.createHandler()).then((handler) => handler.execute({ description }, {
+  const result = Promise.resolve(scheduleTaskModule.createHandler()).then((handler) => handler.execute({ description, targetArtifactPath }, {
     sessionId, abortSignal: new AbortController().signal, emit, ...overrides,
   } as ToolContext, vi.fn()));
   return { result, emit, emitted };
@@ -60,6 +63,45 @@ describe('registered schedule_task module', () => {
     expect(acknowledgeScheduleDraft({ ...ref, status: 'shown' })).toBe(true);
     expect(await run.result).toMatchObject({ ok: true, output: expect.stringContaining('was displayed above the conversation input') });
     expect(getScheduleDraftRequest(sessionId)).toMatchObject({ ...ref, state: 'shown', draft: { name: 'Sales summary' } });
+  });
+
+  describe('existing workspace artifact', () => {
+    let fixture: string;
+    let workspace: string;
+    beforeEach(async () => {
+      fixture = await realpath(await mkdtemp(path.join(os.tmpdir(), 'schedule-artifact-')));
+      workspace = path.join(fixture, 'workspace');
+      await mkdir(path.join(workspace, 'reports'), { recursive: true });
+      await writeFile(path.join(workspace, 'reports', 'tracker.md'), '# Tracker');
+      await writeFile(path.join(fixture, 'outside.md'), '# Outside');
+      await symlink(path.join(fixture, 'outside.md'), path.join(workspace, 'escape.md'));
+      state.workingDirectory = workspace;
+    });
+    afterEach(async () => { await rm(fixture, { recursive: true, force: true }); });
+
+    it.each([false, true])('stores the absolute file target (absolute input: %s)', async (absolute) => {
+      const relative = 'reports/tracker.md';
+      const target = path.join(workspace, relative);
+      const run = start('Update reports/tracker.md every morning at 08:00', {}, absolute ? target : relative);
+      const ref = await run.emitted;
+      show(ref);
+      expect(await run.result).toMatchObject({ ok: true });
+      expect(getScheduleDraftRequest(sessionId)).toMatchObject({ ...ref, targetArtifactPath: target });
+    });
+
+    it.each(['../outside.md', 'escape.md', 'reports', 'missing.md', ' '])('rejects an invalid target %s', async (target) => {
+      const run = start('Update the tracker every morning at 08:00', {}, target);
+      expect(await run.result).toMatchObject({ ok: false, code: 'INVALID_ARGS' });
+      expect(run.emit).not.toHaveBeenCalled();
+      expect(getScheduleDraftRequest(sessionId)).toBeNull();
+    });
+  });
+
+  it('leaves a plain reminder unbound', async () => {
+    const run = start('Remind me to drink water every day');
+    show(await run.emitted);
+    expect(await run.result).toMatchObject({ ok: true });
+    expect(getScheduleDraftRequest(sessionId)).not.toHaveProperty('targetArtifactPath');
   });
 
   it('returns a stable generation error and removes the failed request', async () => {

@@ -13,10 +13,14 @@ type Entry = {
 const requests = new Map<string, Entry>();
 const logger = createLogger('ScheduleDraftRequests');
 
-export function registerScheduleDraftRequest(sessionId: string, description: string, signal: AbortSignal, trackChanges?: boolean) {
+export function registerScheduleDraftRequest(sessionId: string, description: string, signal: AbortSignal, trackChanges?: boolean, targetArtifactPath?: string) {
   const replacedShownCard = requests.get(sessionId)?.request.state === 'shown';
   clearScheduleDraftRequest(sessionId);
-  const request: ScheduleDraftRequest = { sessionId, requestId: randomUUID(), description, ...(trackChanges !== undefined && { trackChanges }), state: 'requested' };
+  const request: ScheduleDraftRequest = {
+    sessionId, requestId: randomUUID(), description, state: 'requested',
+    ...(trackChanges !== undefined && { trackChanges }),
+    ...(targetArtifactPath !== undefined && { targetArtifactPath }),
+  };
   let resolve!: (result: Result) => void;
   const result = new Promise<Result>((finish) => { resolve = finish; });
   const entry: Entry = {

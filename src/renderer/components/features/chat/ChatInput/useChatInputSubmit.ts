@@ -1,3 +1,4 @@
+import { getArtifactRefreshMetadata, GROUPING_SOURCE_SESSION_ID } from '@shared/artifactStandingRefresh';
 import { scheduleActionPlan } from './scheduleActionPlan';
 import { CRON_PREAPPROVAL_CHANGED } from '@shared/cronPreapproval';
 import { useCallback } from 'react';
@@ -346,10 +347,12 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
           }
         : actionBase;
       const plannedActionIds = scheduleActionPlan(action);
+      const artifactRefresh = request && getArtifactRefreshMetadata(input.metadata);
       const inputForCreate = {
         ...input,
         action,
         metadata: {
+          ...(artifactRefresh && request && { artifactRefresh, [GROUPING_SOURCE_SESSION_ID]: request.sessionId }),
           ...(currentSessionId ? { sourceSessionId: currentSessionId } : {}),
           createdVia: 'slash_schedule',
           originalDescription: pending.description,
