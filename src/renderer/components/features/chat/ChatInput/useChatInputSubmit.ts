@@ -33,6 +33,7 @@ import { loopClient } from '../../../../services/loopClient';
 import { flushPendingSessionPins } from '../../../../services/sessionPinQueue';
 import ipcService, { invoke, DomainInvokeError } from '../../../../services/ipcService';
 import { enqueueQueuedInput } from '../../../../services/queuedInputClient';
+import { consumeDeliveredNextExpert } from '../nextExpertDelivery';
 import { useComposerStore } from '../../../../stores/composerStore';
 import { shouldPreviewDivision, submitComposerTeam } from './submitComposerTeam';
 import { buildGoalNoticeMessage } from '../goalNotice';
@@ -835,6 +836,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
               content: next.envelope.content,
               attachments: next.envelope.attachments,
             });
+            consumeDeliveredNextExpert(currentSessionId, queuedEnvelope);
             onQueuedInputChanged?.();
             return true;
           };
@@ -842,6 +844,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
             try {
               const freshId = generateMessageId();
               await enqueueQueuedInput(freshId, currentSessionId, queuedEnvelope);
+              consumeDeliveredNextExpert(currentSessionId, queuedEnvelope);
               onQueuedInputChanged?.();
               return true;
             } catch {

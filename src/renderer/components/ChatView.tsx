@@ -125,6 +125,7 @@ import {
   type AssistantFeedbackState,
 } from '../utils/sendWithImmediateAssistantFeedback';
 import { isChatSendAccepted } from '../utils/chatSendState';
+import { addressToNextExpert, consumeDeliveredNextExpert } from './features/chat/nextExpertDelivery';
 import { useImportedSessionResumeSend } from '../hooks/useImportedSessionResume';
 import { useCronRunFollowUpSend } from '../hooks/useCronRunFollowUpSend';
 import { useNeoWorkCardContinuationSend } from './features/chat/useNeoWorkCardContinuationSend';
@@ -262,7 +263,9 @@ export const ChatView: React.FC = () => {
             && isOfflineSendFailureCode(message.metadata?.sendFailureCode ?? ''),
           )
         );
-        const envelope = buildEnvelope(content, context?.attachments, retryId);
+        const retrySessionId = useSessionStore.getState().currentSessionId;
+        const builtEnvelope = buildEnvelope(content, context?.attachments, retryId);
+        const envelope = retryId ? addressToNextExpert(builtEnvelope, retrySessionId) : builtEnvelope;
         if (isOfflineRetry) envelope.sessionId = useSessionStore.getState().currentSessionId ?? undefined;
         // ADR-040：定点反馈的结构化锚点并进 composer context，host 侧补 revision 后
         // 落 user message metadata，供写前 guard 对账。不带锚点时 envelope 一字不变。
@@ -271,7 +274,9 @@ export const ChatView: React.FC = () => {
             ? { ...envelope, context: { ...envelope.context, localityAnchor: context.localityAnchor } }
             : envelope,
           isOfflineRetry ? { validateRetry: validateOfflineRetry } : undefined,
-        )).finally(() => {
+        )).then((delivery) => {
+          if (isChatSendAccepted(delivery)) consumeDeliveredNextExpert(retrySessionId, envelope);
+        }).finally(() => {
           if (context?.clientMessageId && getOfflineAutoReplaySurface(context.clientMessageId) === 'outbox') {
             finishOfflineAutoReplayAttempt(context.clientMessageId);
           }
@@ -636,9 +641,7 @@ export const ChatView: React.FC = () => {
           const delivery = preflightError
             ? await sendMessage({ ...outboundEnvelope, sessionId: feedbackSessionId ?? undefined }, { preflightError })
             : await sendMessage(outboundEnvelope);
-          if (feedbackSessionId && isChatSendAccepted(delivery)) {
-            useAppStore.getState().consumeNextExpert(feedbackSessionId, envelope.context?.preferredAgentId);
-          }
+          if (isChatSendAccepted(delivery)) consumeDeliveredNextExpert(feedbackSessionId, envelope);
           if (delivery?.outcome === 'queued' && feedbackSessionId) {
             setPendingAssistantFeedback((current) => transitionAssistantFeedback(current, {
               type: 'enqueue_succeeded',
@@ -729,12 +732,7 @@ export const ChatView: React.FC = () => {
   }, [currentSessionId, streamSnapshot?.turnId]);
 
   const handleSendMessage = useCallback(async (content: string, attachments?: MessageAttachment[]) => {
-    const envelope = buildEnvelope(content, attachments);
-    const { activeAgentId, activeAgentOwnerId, activeAgentSessionKey } = useAppStore.getState();
-    if (activeAgentOwnerId && activeAgentSessionKey === currentSessionId) {
-      envelope.context = { ...envelope.context, preferredAgentId: activeAgentId };
-    }
-    return handleSendEnvelopeWithCronFollowUp(envelope);
+    return handleSendEnvelopeWithCronFollowUp(addressToNextExpert(buildEnvelope(content, attachments), currentSessionId));
   }, [buildEnvelope, currentSessionId, handleSendEnvelopeWithCronFollowUp]);
 
   const durableContinue = useGuardedDurableContinue(durableResume?.interruptCause, useDurableResumeContinuation(currentSessionId, durableResume?.runId));

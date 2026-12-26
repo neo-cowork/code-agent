@@ -5,6 +5,7 @@ import { generateMessageId } from '@shared/utils/id';
 import { getAgentSendFailureMessage } from '../../../hooks/agent/agentRuntimeFollowup';
 import ipcService from '../../../services/ipcService';
 import { useSessionStore } from '../../../stores/sessionStore';
+import { consumeDeliveredNextExpert } from './nextExpertDelivery';
 import {
   markOptimisticUserSendFailed,
   replaceOptimisticUserMessage,
@@ -55,6 +56,7 @@ export async function submitSteerEnvelope(
     if (outcome.outcome === 'queued' && addedOptimisticMessage) {
       removeOptimisticMessage(clientMessageId);
     }
+    consumeDeliveredNextExpert(steerEnvelope.sessionId, steerEnvelope);
     return outcome;
   } catch (error) {
     if (addedOptimisticMessage) removeOptimisticMessage(clientMessageId);

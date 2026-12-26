@@ -3,7 +3,7 @@
 import React from 'react';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
 import type { ChatSendDelivery } from '../../../src/renderer/utils/chatSendState';
 
@@ -53,6 +53,8 @@ const appState = {
   openSettingsTab: vi.fn(),
   openModelSettings: vi.fn(),
 };
+
+const registerMessageActions = vi.hoisted(() => vi.fn());
 
 vi.mock('../../../src/renderer/stores/appStore', () => ({
   useAppStore: Object.assign(
@@ -173,8 +175,8 @@ vi.mock('../../../src/renderer/stores/localBridgeStore', () => ({
 
 vi.mock('../../../src/renderer/stores/messageActionStore', () => ({
   useMessageActionStore: (selector?: (state: { register: (...args: unknown[]) => void; unregister: () => void }) => unknown) => selector
-    ? selector({ register: vi.fn(), unregister: vi.fn() })
-    : { register: vi.fn(), unregister: vi.fn() },
+    ? selector({ register: registerMessageActions, unregister: vi.fn() })
+    : { register: registerMessageActions, unregister: vi.fn() },
 }));
 
 vi.mock('../../../src/renderer/hooks/useAgent', () => ({
@@ -578,6 +580,27 @@ describe('ChatView send authentication', () => {
       appState.consumeNextExpert.mockReset();
       store.clearActiveAgentForSession(sessionId);
       store.syncActiveAgentForSession(null);
+    }
+  });
+
+  it.each(['sent', 'failed'] as const)('retries a failed message with its guest when delivery is %s', async (outcome) => {
+    const expertState = Object.assign(appState, {
+      activeAgentId: 'guest', activeAgentOwnerId: 'owner', activeAgentSessionKey: 'session-1',
+    });
+    sendMessageMock.mockResolvedValueOnce({ outcome });
+    try {
+      render(React.createElement(ChatView));
+      const retry = registerMessageActions.mock.lastCall?.[0] as (content: string, context?: { clientMessageId?: string }) => void;
+      await act(async () => { retry(prompt, { clientMessageId: 'failed-message' }); });
+
+      expect(sendMessageMock.mock.lastCall?.[0]).toMatchObject({
+        content: prompt, clientMessageId: 'failed-message', context: { preferredAgentId: 'guest' },
+      });
+      if (outcome === 'sent') expect(appState.consumeNextExpert).toHaveBeenCalledWith('session-1', 'guest');
+      else expect(appState.consumeNextExpert).not.toHaveBeenCalled();
+    } finally {
+      Object.assign(expertState, { activeAgentId: null, activeAgentOwnerId: undefined, activeAgentSessionKey: undefined });
+      appState.consumeNextExpert.mockReset();
     }
   });
 

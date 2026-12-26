@@ -71,16 +71,44 @@ describe('凭证清单文案', () => {
       });
     }
   });
-  it('describes channel credentials in both languages without showing field names', () => {
-    const channel = listAuthInventoryItems().find((item) => item.id === 'channel.token');
-    expect(channel).toBeDefined();
-    if (!channel) throw new Error('Missing channel credential entry');
-    expect(getAuthInventoryItemCopy(channel, 'zh').examples).toEqual([
-      'HTTP 接口密钥', '飞书应用密码', 'Telegram 机器人连接密钥',
-    ]);
-    expect(getAuthInventoryItemCopy(channel, 'en').examples).toEqual([
-      'HTTP API key', 'Feishu app password', 'Telegram bot connection key',
-    ]);
+  it('每一条的凭证示例在两种语言里逐项对应契约类别', () => {
+    const examples = {
+      'provider.api_key': [
+        ['OpenAI', 'Anthropic', 'Groq', 'Moonshot', 'Zhipu'],
+        ['OpenAI', 'Anthropic', 'Groq', 'Moonshot', 'Zhipu'],
+        ['OpenAI', 'Anthropic', 'Groq', 'Moonshot', 'Zhipu'],
+      ],
+      'channel.token': [
+        ['HTTP API key', 'Feishu appSecret', 'Telegram botToken'],
+        ['HTTP 接口密钥', '飞书应用密码', 'Telegram 机器人连接密钥'],
+        ['HTTP API key', 'Feishu app password', 'Telegram bot connection key'],
+      ],
+      'mcp.env': [
+        ['TOKEN', 'API_KEY', 'PRIVATE_KEY'],
+        ['连接密钥', '服务密钥', '私钥'],
+        ['Connection keys', 'Service keys', 'Private keys'],
+      ],
+      'mcp.header': [
+        ['Authorization', 'X-API-Key', 'Cookie'],
+        ['授权信息', '服务密钥', '登录信息（Cookie）'],
+        ['Authorization details', 'Service keys', 'Sign-in cookies'],
+      ],
+      'mcp.oauth': [
+        ['access token', 'refresh token', 'client secret'],
+        ['访问凭证', '续期凭证', '应用密码'],
+        ['Access credentials', 'Renewal credentials', 'App passwords'],
+      ],
+      'browser.relay_token': [
+        ['Chrome extension token', 'local relay token'],
+        ['Chrome 扩展连接密钥', '本机浏览器连接密钥'],
+        ['Chrome extension connection key', 'Local browser connection key'],
+      ],
+    };
+    const rendered = Object.fromEntries(listAuthInventoryItems().map((item) => [item.id, [
+      item.examples,
+      getAuthInventoryItemCopy(item, 'zh').examples,
+      getAuthInventoryItemCopy(item, 'en').examples,
+    ]]));
+    expect(rendered).toEqual(examples);
   });
-
 });
