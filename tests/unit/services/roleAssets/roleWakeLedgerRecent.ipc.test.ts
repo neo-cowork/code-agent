@@ -1,4 +1,4 @@
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
@@ -62,18 +62,21 @@ describe('roles IPC wakeLedgerRecent', () => {
     expect(response.data).toEqual([
       {
         at: t0,
+        wakeSource: 'schedule',
         decision: 'report',
         reason: '今早有一封旧邮件。',
         newBasis: { mail: 0, calendar: 0 },
       },
       {
         at: t1,
+        wakeSource: 'schedule',
         decision: 'report',
         reason: '今早有两封新邮件。',
         newBasis: { mail: 2, calendar: 1 },
       },
       {
         at: t2,
+        wakeSource: 'schedule',
         decision: 'suppressed_duplicate',
         reason: 'previously_reported',
         newBasis: { mail: 0, calendar: 0 },
@@ -81,11 +84,52 @@ describe('roles IPC wakeLedgerRecent', () => {
       },
       {
         at: t3,
+        wakeSource: 'schedule',
         decision: 'silent',
         reason: 'no_products',
         newBasis: { mail: 0, calendar: 0 },
       },
     ]);
+  });
+
+  it('summarizes only weekly idle decisions and preserves all source types alongside legacy rows', async () => {
+    const roleId = 'weekly';
+    const file = getRoleWakeLedgerPath(roleId);
+    await mkdir(path.dirname(file), { recursive: true });
+    const now = Date.now();
+    const cutoff = now - 7 * 24 * 60 * 60 * 1000;
+    await writeFile(file, JSON.stringify({
+      id: 'legacy', at: now - 60, trigger: 'cadence', workspaceKey: null,
+      decision: 'silent', reason: 'no_action_needed', basisIds: [],
+    }) + '\n');
+    const delegated = { kind: 'role', roleId: 'researcher' } as const;
+    await recordWakeDecision(roleId, 'cadence', undefined, cutoff - 1000, { decision: 'silence' });
+    await recordWakeDecision(roleId, 'cadence', undefined, now - 50, { decision: 'silence' });
+    await recordWakeDecision(roleId, 'event', undefined, now - 40, { decision: 'silence' });
+    await recordWakeDecision(roleId, 'event', undefined, now - 30, { decision: 'silence' }, { wakeSource: delegated });
+    await recordWakeDecision(roleId, 'event', undefined, now - 20, { decision: 'silence' }, { wakeSource: delegated });
+    await recordWakeDecision(roleId, 'cadence', undefined, now - 10, { decision: 'silence', silenceReason: 'no_delta' });
+    await recordWakeDecision(roleId, 'cadence', undefined, now, { decision: 'report' });
+
+    const request = (action: string) => handler!(null, { action, payload: { roleId } } as IPCRequest);
+    const raw = (await readFile(file, 'utf8')).trim().split('\n').map((row) => JSON.parse(row));
+    expect(raw.map((row) => row.wakeSource)).toEqual([
+      undefined, 'schedule', 'schedule', 'event', delegated, delegated, 'schedule', 'schedule',
+    ]);
+    const recent = await request('wakeLedgerRecent');
+    expect(recent.data).toEqual(expect.arrayContaining([
+      { at: now - 60, decision: 'silent', reason: 'no_action_needed', newBasis: { mail: 0, calendar: 0 } },
+      expect.objectContaining({ at: now - 20, wakeSource: delegated }),
+    ]));
+    expect((await request('wakeLedgerGet')).data).toMatchObject({
+      idleWakes: { count: 5, topSource: delegated },
+    });
+  });
+
+  it('returns no idle summary for a role with no decisions', async () => {
+    const response = await handler!(null, { action: 'wakeLedgerGet', payload: { roleId: 'empty' } } as IPCRequest);
+    expect(response.success).toBe(true);
+    expect(response.data).not.toHaveProperty('idleWakes');
   });
 
   it('rejects an unsafe role id', async () => {
