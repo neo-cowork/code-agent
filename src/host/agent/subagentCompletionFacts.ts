@@ -13,6 +13,8 @@ export interface SubagentWrittenFiles {
   files: string[];
   /** Set when the relative paths belong to an isolated worktree instead of the parent folder. */
   scope?: string;
+  /** Set together with scope: whether that worktree is gone, and the files with relative paths with it. */
+  scopeRemoved?: boolean;
 }
 
 // Shared only within one spawn. Cancellation can notify the guard before execute()
@@ -82,11 +84,13 @@ export class SubagentCompletionFacts {
     }
     if (!files.length) return undefined;
     if (!this.isolated || !hasRelativeFiles) return { files };
+    const scopeRemoved = !existsSync(this.cwd);
     return {
       files,
-      scope: existsSync(this.cwd)
-        ? 'Relative paths were written only in an isolated worktree. They are separate from the parent folder. If a branch was preserved, explain that merging is required.'
-        : 'The isolated worktree was removed. Explicitly say the relative files were written there and then removed. They are no longer available.',
+      scopeRemoved,
+      scope: scopeRemoved
+        ? 'The isolated worktree was removed. Explicitly say the relative files were written there and then removed. They are no longer available.'
+        : 'Relative paths were written only in an isolated worktree. They are separate from the parent folder. If a branch was preserved, explain that merging is required.',
     };
   }
 }

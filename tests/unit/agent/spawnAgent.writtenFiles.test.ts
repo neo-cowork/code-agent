@@ -125,7 +125,7 @@ it.each([
         await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
         const { taskStatusModule } = await import('../../../src/host/tools/modules/commandCenter/sessionCommandCenter');
         const listed = await (await taskStatusModule.createHandler()).execute({}, context, async () => ({ allow: true }));
-        expect(listed.ok && listed.output).toContain('已写好 1 个文件（写在单独的副本里，不在当前文件夹）：helper-note.md');
+        expect(listed.ok && listed.output).toContain('写过 1 个文件（没带完整路径的写在单独的副本里，副本已删除，这些文件已经没有了）：helper-note.md');
       } else {
         expect(await readFile(file, 'utf8')).toBe('written');
       }
@@ -207,6 +207,15 @@ it('filters deleted paths, deduplicates aliases and counts surviving files befor
   expect(archived && JSON.parse(readToolResultArchive(archived)!.content)).toEqual(files);
   expect(payload.files_written_scope).toContain('isolated worktree');
   expect(payload.files_written_scope).toContain('If a branch was preserved');
+  // task_status tells a kept copy from a removed one; a file outside the copy carries its full path.
+  const { formatBackgroundSubagentRows } = await import('../../../src/host/tools/modules/commandCenter/backgroundSubagentTaskRows');
+  const outside = path.join(root, 'outside.md');
+  await writeFile(outside, 'data');
+  const mixed = new SubagentCompletionFacts(cwd, true);
+  const row = () => formatBackgroundSubagentRows([{ id: 'managed', role: 'coder', status: 'completed' }] as never, 0, false, new Set(), () => mixed.writtenFiles(['0', outside]))[0];
+  expect(row()).toContain(`已写好 2 个文件（没带完整路径的写在单独的副本里，不在当前文件夹）：0、${outside}`);
+  await rm(cwd, { recursive: true });
+  expect(row()).toContain(`写过 2 个文件（没带完整路径的写在单独的副本里，副本已删除，这些文件已经没有了）：0、${outside}`);
   expect(filesChanged[0]).toBe('deleted');
 });
 

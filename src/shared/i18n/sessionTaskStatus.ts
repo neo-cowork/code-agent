@@ -18,11 +18,12 @@ export function sessionTaskStatusLabel(status: string, locale: Locale = 'zh'): s
   return STATUS_LABELS[locale][status] ?? STATUS_LABELS[locale].unknown;
 }
 
-/** task_status 行尾：助手写好的全部文件。整行只有中文，跟所在行一致。 */
-export function formatWrittenFiles(files: readonly string[], isolated: boolean): string {
+/** task_status 行尾：助手写好的全部文件。整行只有中文，跟所在行一致。copyRemoved 只在写进单独副本时有值。 */
+export function formatWrittenFiles(files: readonly string[], copyRemoved?: boolean): string {
   // 每个助手占一行，文件名里的换行不能另起一行。
   const names = files.map((file) => file.replace(/[\r\n]+/g, ' ')).join('、');
-  return `已写好 ${files.length} 个文件${isolated ? '（写在单独的副本里，不在当前文件夹）' : ''}：${names}`;
+  if (copyRemoved) return `写过 ${files.length} 个文件（没带完整路径的写在单独的副本里，副本已删除，这些文件已经没有了）：${names}`;
+  return `已写好 ${files.length} 个文件${copyRemoved === false ? '（没带完整路径的写在单独的副本里，不在当前文件夹）' : ''}：${names}`;
 }
 
 /** delegate_task 受理 / 排队 / 续跟的回执句（父模型会照抄给用户，所以跟界面语言走）。 */

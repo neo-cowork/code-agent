@@ -31,7 +31,7 @@ export function formatBackgroundSubagentRows(
     const written = writtenFilesOf(node);
     return `- ${name} ：${sessionTaskStatusLabel(awaitingApproval.has(node.id) ? 'awaiting_approval' : node.status)}，已用时${duration}`
       + (detail ? `：${detail}` : '')
-      + (written ? `；${formatWrittenFiles(written.files, written.scope !== undefined)}` : '') + `（Agent ID: ${node.id}）`;
+      + (written ? `；${formatWrittenFiles(written.files, written.scopeRemoved)}` : '') + `（Agent ID: ${node.id}）`;
   });
   if (hasRunningCommandTasks || nodes.some((node) => node.status === 'running' || node.status === 'running-recovered' || node.status === 'unknown')) {
     rows.push('没有剩余时间数据，请勿估算完成时间。请以本次查询为准，已结束的任务不能说成仍在进行。');
