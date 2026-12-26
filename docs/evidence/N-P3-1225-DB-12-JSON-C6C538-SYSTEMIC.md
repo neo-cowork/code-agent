@@ -199,3 +199,90 @@ npm run gates:fast
 ```
 
 The private answer archive (`code-agent-private-archive/eval`) remains unavailable. The private casebank and subsequent fast-gate checks await downstream CI. PR #5433 remains a draft. The queue owns prompt receipts.
+
+## Rework r2 (2026-12-26)
+
+PR #5433 started at the fetched feature tip `6f1b26891346be20cc42d925a67421de8f12fdaf`. Fetched `origin/main` was `22d23ad8b856a0e53682ebb0aeef059a94531059`. No merge. This round adds evidence only. The four acceptance statements and independent backup/restore controls above still apply to these exact production and test bytes.
+
+### ① and ④ · Scheduled execution and Screenshot self-check
+
+Built with Node v24.22.3 on Linux. Ran the built server on loopback with isolated data, renderer hot updates disabled and the local E2E account. Used the real cron domain and system Chromium 156.0.8078.79 via Playwright. No intercepted responses or database writes by the harness.
+
+```text
+npm run build:web && npm run build:renderer
+  ✓ Web Server → dist/web/webServer.bundle.cjs (10752ms)
+✓ built in 28.31s
+sha256sum dist/web/webServer.bundle.cjs dist/renderer/index.html
+57b30cd872e8fc6335a6474c13b57c8e90d11306778c283951179eeff16b1cb2  dist/web/webServer.bundle.cjs
+959f9256a9350aa9771711c0b7640084f5b127542a3714166c2275b41b2614bd  dist/renderer/index.html
+```
+
+`POST /api/domain/cron/createJob` scheduled one enabled local shell report for `2026-12-26T23:50:48.828Z` with no target and no retries. The scheduler fired automatically. The shell printed a synthetic weekly report. Raw first row from `POST /api/domain/cron/getExecutions` with `{"payload":{"jobId":"5ef6b8ee-3cba-4bd6-8804-c4e8394696c2","limit":1}}` was identical on both reads.
+
+```json
+{"id":"353bc80f-2f46-4497-a4a6-fe627d9c8e75","jobId":"5ef6b8ee-3cba-4bd6-8804-c4e8394696c2","runsOn":"local","status":"completed","scheduledAt":1798329048831,"startedAt":1798329048831,"retryAttempt":0,"result":{"stdout":"测试项目本周共完成 12 项回归测试，剩余 2 项待复核。周五前更新测试记录。","stderr":""},"pushNote":"no_delivery_channel","completedAt":1798329049016,"duration":185}
+```
+
+![Only run selected in 自动化 → 运行记录, with the report expanded in 执行详情](N-P3-1225-DB-12-JSON-C6C538-SYSTEMIC/r2-execution.png)
+
+- The single row and detail both show 测试项目周报 · 0628, 12/26 23:50, 完成, 本地 and <1s. The UI omits the UUID. The sole execution, time and exact output tie the capture to the API row.
+- The first browser assertion looking for the report in the collapsed result failed. The existing shell fallback says “本次运行未产生文字结果。” because the shell returns stdout without a summary. Opening 结果 → 查看技术详情 on that same run exposed the full report above. This limitation remains. Changing shell summary rendering falls outside this request.
+- Playwright checked the visible report, zero `cron-push-note-detail` elements and no visible `no_delivery_channel`. Visual review confirmed no added push card, internal label or debug prompt. Only the expanded technical section shows stdout/stderr keys. Capturing just `cron-runs-workbench` excluded the account, sidebar and browser chrome. No private paths or credentials are visible.
+
+### ② and ④ · First wake remains unverified on the dogfood model
+
+On the same build the authorized launcher stopped before provider authentication. The Cloud environment has no dogfood credential binding or model selector file. Home path redacted.
+
+```text
+node scripts/verify-slotless.mjs N-P3-1225-DB-12-JSON-C6C538-SYSTEMIC --reuse-dist --clean-account
+verify-slotless: dogfood credential file is required: ~/.ship/secrets/neo-dogfood.env
+slotless=1
+resolveSlotlessSelection()
+{ providerId: 'custom-tokenrhythm', modelOverride: undefined }
+```
+
+That provider is the default in `scripts/lib/slotlessProvider.mjs`. No model ID, live run ID or first reply was returned. No alternate account or model was used. Naturalness, English bleed and use of the internal label in a live reply remain open.
+
+For a separate local input check, a temporary copy of the first-wake case called `createForegroundWake` for `r2-wake-0628` with and without display text. Request “请在后台整理这周测试项目的待办，按截止日期列出负责人。” English result “Alex will retest checkout by Thursday. Sam will update the test log by Friday.” The internal label was `WeeklyDigest`. Both calls sent exactly one prompt. Excerpt of the captured model **input** follows.
+
+```text
+R2 INPUT 后台任务 WeeklyDigest 已完成，结果摘要：Alex will retest checkout by Thursday. Sam will update the test log by Friday. 需要提到任务名称时，沿用用户自己的说法，或用回复所用语言里的常用词组说明做了什么。不要照搬内部短名，也不要生造简称。只用中文回复一次，不要附带其他语言翻译。
+ Test Files  1 passed (1)
+      Tests  2 passed | 57 skipped (59)
+```
+
+A live check must compare the reply against “这周测试项目的待办”, preserve the owners and deadlines and check for English prose, WeeklyDigest or a coined abbreviation. The input check cannot establish those outcomes. Removed the temporary probe. No new model-visible defect established, so the shared rule and prompt-change note remain unchanged.
+
+### ③ · Sibling paths and local checks
+
+- Main includes `1b2f3fdd7f`. Both returns in `foregroundWake.ts:319–323` use the explicit language rule. Main's newer outcome parser in `backgroundWakeMessage.ts` still leaves naming unspecified. This PR's shared rule covers both forms. `cronAgentPrompt.ts:175–181,212,238` includes the localized digest with and without snapshot tracking.
+- Main's `cronResultDelivery.ts:488` returns only `{ delivered: false }`. The branch adds the note at that decision. The seven suites cover the SQLite settlement, configured sends, duplicate suppression, failures, quiet watch and notify gates, including no-target suppression, and unchanged card visibility. Both independent red/green controls above are retained. No new fix or mutation this round.
+- Default install hit `npm error Error: getaddrinfo EAI_AGAIN api.nuget.org`. Recovered with `npm ci --ignore-scripts --replace-registry-host=always --offline`, `npm run rebuild-native:system` and `npm rebuild node-pty` for the server.
+
+```text
+[rebuild-native-system] better-sqlite3 Node-API smoke passed on v24.22.3
+npm run typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+typecheck=0
+npx vitest run --maxWorkers=2 tests/unit/services/foregroundWake.test.ts tests/unit/agent/runtime/backgroundWakeMessage.test.ts tests/unit/cron/cronResultDelivery.test.ts tests/unit/cron/cronRoleNotifyWhenCompletion.integration.test.ts tests/unit/cron/cronAgentPromptReplyLanguage.test.ts tests/unit/cron/cronService.test.ts tests/renderer/components/CronExecutionPushNote.test.tsx
+ Test Files  7 passed (7)
+      Tests  195 passed (195)
+npx eslint $(git diff --name-only origin/main...HEAD | grep -E 'tsx?$')
+lint=0
+node scripts/host-chinese-error-ratchet.mjs && node scripts/attention-budget-ratchet.mjs
+[host-chinese-error-ratchet] 中文 error 字面量 current=146 baseline=146
+[host-chinese-error-ratchet] ✓ 等于基线，通过（未新增）
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+PROMPT_RECEIPTS=1 npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/b1af60352df5ed5f63be897b995755d16e6429e8a22562b3720a9bc82ec8bc0b.json
+npm run -s check:snapshot-replay-sync
+[snapshot-replay-sync-gate] ✓ 快照基线与模型可见行为面同步（base=c28f957913，敏感变更 0 个，快照变更 0 个（渲染 0，持久 0），用例 8 条，三层旁路 write-file 齐全）
+npm run verify:browser-runtime
+browser=0
+npm run gates:fast
+▶ gates:fast inputs
+✗ gates:fast FAILED: FAIL: private inputs missing. receipt=ed46eeb6-f3db-4aec-8034-2d2a6967262b
+```
+
+The sync command reports its own comparison base. No new prompt recording or receipt edits. No renderer or test changes in r2. The targeted Chromium check ran locally. Full Swarm CI and the fast stages blocked by the absent `code-agent-private-archive/eval` remain pending downstream.
