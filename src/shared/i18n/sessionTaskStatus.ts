@@ -18,6 +18,13 @@ export function sessionTaskStatusLabel(status: string, locale: Locale = 'zh'): s
   return STATUS_LABELS[locale][status] ?? STATUS_LABELS[locale].unknown;
 }
 
+/** task_status 行尾：助手写好的全部文件。整行只有中文，跟所在行一致。 */
+export function formatWrittenFiles(files: readonly string[], isolated: boolean): string {
+  // 每个助手占一行，文件名里的换行不能另起一行。
+  const names = files.map((file) => file.replace(/[\r\n]+/g, ' ')).join('、');
+  return `已写好 ${files.length} 个文件${isolated ? '（写在单独的副本里，不在当前文件夹）' : ''}：${names}`;
+}
+
 /** delegate_task 受理 / 排队 / 续跟的回执句（父模型会照抄给用户，所以跟界面语言走）。 */
 export function formatDelegateTaskReceipt(locale: Locale, input: {
   outcome: 'started' | 'queued' | 'reused' | 'already_running';

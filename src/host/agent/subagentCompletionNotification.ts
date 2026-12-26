@@ -147,7 +147,8 @@ function describeOmittedFiles(input: BuildSubagentCompletionRecordInput, files: 
     files_written_total: files.length,
     files_written_archive: archiveId,
     files_written_note: `files_written lists only the first ${limit} of ${files.length} files. Say the total and that the full list is available on request.`
-      + (archiveId ? ' When tools are available, read_tool_result_archive returns the full list for the artifact_id in files_written_archive.' : ''),
+      + ' In a later turn, task_status or collect_agent lists every file of a background helper.'
+      + (archiveId ? ' read_tool_result_archive returns the same list for the artifact_id in files_written_archive.' : ''),
   };
 }
 

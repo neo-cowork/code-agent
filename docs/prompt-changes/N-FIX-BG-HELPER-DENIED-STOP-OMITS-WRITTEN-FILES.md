@@ -17,9 +17,3 @@ A step counts only when the tool really ran. One that observe mode only logged, 
 The stop note shown in the chat follows the same order. Runs that sent nothing, or only scrolled or opened an app, keep their previous wording, as do denied steps and written files.
 
 The wake turn for such a failure no longer offers `wake_noop`, because that call hides the whole turn and with it the warning. Other wake turns are unchanged.
-
-## More than 20 written files
-
-Past the limit of 20 paths the reminder still shows the first 20 and the total. It now also carries `files_written_archive`, the archive id of the complete list, and `files_written_note`, which asks the parent to say the total and that the full list is available on request. Reminders with 20 files or fewer are unchanged.
-
-The turn that reports the result cannot call tools, and its reminder is not part of later turns. `collect_agent` therefore returns the complete list for a finished helper, including one that was denied, timed out or was cancelled.

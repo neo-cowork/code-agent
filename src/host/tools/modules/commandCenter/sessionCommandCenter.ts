@@ -35,6 +35,7 @@ import {
   takeOverflowReceiptForQueueReply,
 } from './overflowQueueChoice';
 import { getAgentTreeSnapshot } from '../../../agent/agentTreeService';
+import { getBackgroundSubagentRegistry } from '../../../agent/backgroundSubagentRegistry';
 import { isAgentAwaitingApproval } from '../../../agent/attendedLiveApprovals';
 import { formatBackgroundSubagentRows } from './backgroundSubagentTaskRows';
 import {
@@ -585,7 +586,8 @@ export async function executeTaskStatus(
   });
   const result: ToolResult<string> = {
     ok: true,
-    output: [...taskRows, ...formatBackgroundSubagentRows(backgroundSubagents, snapshot.generatedAt, tasks.some((task) => task.status === 'running'), awaitingApproval)].join('\n'),
+    output: [...taskRows, ...formatBackgroundSubagentRows(backgroundSubagents, snapshot.generatedAt, tasks.some((task) => task.status === 'running'), awaitingApproval,
+      (node) => getBackgroundSubagentRegistry().getStatus(node.backgroundAgentId ?? node.id)?.writtenFiles)].join('\n'),
     meta: {
       ...sessionTaskMeta('status', tasks),
       ...(tasks.length ? { sessionTaskWorkspaceRoots: [...new Set(tasks.map((task) => task.workspaceScope.primaryRoot))] } : {}),

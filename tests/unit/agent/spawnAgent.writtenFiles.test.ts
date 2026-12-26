@@ -123,6 +123,9 @@ it.each([
         expect(payload.summary).toContain('Worktree: discarded after cancellation');
         expect(payload.files_written_scope).toContain('no longer available');
         await expect(readFile(file)).rejects.toMatchObject({ code: 'ENOENT' });
+        const { taskStatusModule } = await import('../../../src/host/tools/modules/commandCenter/sessionCommandCenter');
+        const listed = await (await taskStatusModule.createHandler()).execute({}, context, async () => ({ allow: true }));
+        expect(listed.ok && listed.output).toContain('已写好 1 个文件（写在单独的副本里，不在当前文件夹）：helper-note.md');
       } else {
         expect(await readFile(file, 'utf8')).toBe('written');
       }
@@ -210,6 +213,8 @@ it('filters deleted paths, deduplicates aliases and counts surviving files befor
 it.each([20, 21])('wrote %i files and clicked, then denied: the main chat can reach every file', async count => {
   const { spawnAgentModule } = await import('../../../src/host/tools/modules/multiagent/spawnAgent');
   const { collectAgentModule } = await import('../../../src/host/tools/modules/multiagent/collectAgent');
+  const { taskStatusModule } = await import('../../../src/host/tools/modules/commandCenter/sessionCommandCenter');
+  const { getTextForegroundToolNames } = await import('../../../src/host/tools/protocolRegistry');
   const { toolResultArchiveModule } = await import('../../../src/host/tools/modules/file/toolResultArchive');
   const { getBackgroundSubagentRegistry } = await import('../../../src/host/agent/backgroundSubagentRegistry');
   const { formatSystemReminderForCompletions } = await import('../../../src/host/agent/subagentCompletionNotification');
@@ -256,11 +261,14 @@ it.each([20, 21])('wrote %i files and clicked, then denied: the main chat can re
     expect(payload.executed_actions).toEqual(['点击']);
     expect(payload.files_written).toHaveLength(limits.FILES_WRITTEN_LIMIT);
 
-    // The report turn cannot call tools and its notice leaves the history, so a later turn has only the helper id.
-    const collected = await (await collectAgentModule.createHandler())
-      .execute({ agentId: handle.agentId }, context, async () => ({ allow: true }));
-    if (!collected.ok) throw new Error(collected.error);
-    for (const file of files) expect(collected.output).toContain(file);
+    // The report turn cannot call tools, and later turns no longer see its notice. The chat
+    // foreground offers task_status but not collect_agent, which serves the other surfaces.
+    expect(getTextForegroundToolNames()).toContain('task_status');
+    for (const [module, args] of [[taskStatusModule, {}], [collectAgentModule, { agentId: handle.agentId }]] as const) {
+      const listed = await (await module.createHandler()).execute(args, context, async () => ({ allow: true }));
+      if (!listed.ok) throw new Error(listed.error);
+      for (const file of files) expect(listed.output).toContain(file);
+    }
 
     if (count === limits.FILES_WRITTEN_LIMIT) {
       for (const field of ['files_written_total', 'files_written_archive', 'files_written_note']) expect(payload).not.toHaveProperty(field);
