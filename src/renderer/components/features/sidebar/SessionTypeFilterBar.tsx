@@ -11,7 +11,7 @@ function buildSessionTypeFilters(
 ): Array<{ value: SidebarSessionTypeFilter; label: string }> {
   return [
     { value: 'all', label: t.sidebarFilters.all },
-    { value: 'chat', label: 'Chat' },
+    { value: 'chat', label: t.sidebarFilters.chat },
     { value: 'schedule', label: getSessionTypeLabel('schedule', t) ?? '' },
     { value: 'heartbeat', label: getSessionTypeLabel('heartbeat', t) ?? '' },
   ];

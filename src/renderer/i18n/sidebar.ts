@@ -208,6 +208,7 @@ export const sidebarZh = {
   },
   sidebarFilters: {
     all: '全部',
+    chat: '对话',
     unfinished: '未完成',
     approval: '待确认',
     running: '执行中',
@@ -643,6 +644,7 @@ export const sidebarEn: typeof sidebarZh = {
   },
   sidebarFilters: {
     all: 'All',
+    chat: 'Chat',
     unfinished: 'Unfinished',
     approval: 'Awaiting confirmation',
     running: 'Running',

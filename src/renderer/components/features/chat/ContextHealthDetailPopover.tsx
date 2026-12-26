@@ -16,7 +16,6 @@
 import React, { useEffect } from 'react';
 import { Loader2, Shrink, X as XIcon } from 'lucide-react';
 import { useI18n } from '../../../hooks/useI18n';
-import type { Translations } from '../../../i18n';
 import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { useAppStore } from '../../../stores/appStore';
 import { useStatusStore } from '../../../stores/statusStore';
@@ -34,51 +33,13 @@ import {
   isContextWindowKnown,
   shouldShowEstimateDeviation,
 } from '../../../utils/contextUsageFormat';
-import type { ContextHealthState } from '@shared/contract/contextHealth';
 import { resolveContextHealthDetailMode } from './contextHealthDetailMode';
+import { buildContextBuckets, type ContextBucketSpec } from './contextBuckets';
 
 function formatUsd(n: number): string {
   if (n === 0) return '$0.0000';
   if (n < 0.0001) return '<$0.0001';
   return `$${n.toFixed(4)}`;
-}
-
-interface BucketSpec {
-  key: string;
-  name: string;
-  tokens: number;
-  color: string;
-}
-
-/**
- * 九桶清单（组装序）。桶色是定稿的分类调色板（2026-08-21 爸拍板，设计稿见私档
- * docs/competitive/2026-08-21-cursor-vs-neo-context-panel.html）：弹层是固定深色面
- * （bg-zinc-900/95）不随主题翻转，surface token 会翻所以不能走 token——分类色板属
- * viz 语义，按 design-system §5 行内登记豁免。
- */
-function buildBuckets(health: ContextHealthState, ch: Translations['taskStatusPanels']['contextHealth']): BucketSpec[] {
-  const bs = health.breakdown.bySource;
-  const sumRecord = (rec?: Record<string, number>) =>
-    Object.values(rec ?? {}).reduce((a, b) => a + b, 0);
-  const compressionCount = health.compression?.compressionCount ?? 0;
-  // ds-allow:start — viz：分类调色板（固定深色面上的桶色，见函数头注释）
-  return [
-    { key: 'systemPrompt', name: ch.bkSystemPrompt, tokens: health.breakdown.systemPrompt, color: '#a8a8b0' },
-    { key: 'toolDefs', name: ch.bkToolDefs, tokens: health.breakdown.toolDefinitions ?? 0, color: '#60a5fa' },
-    { key: 'rules', name: ch.bkRules, tokens: bs?.rules ?? 0, color: '#2dd4bf' },
-    { key: 'skills', name: ch.bkSkills, tokens: sumRecord(bs?.skills), color: '#818cf8' },
-    { key: 'mcp', name: ch.bkMcp, tokens: sumRecord(bs?.mcp), color: '#f59e0b' },
-    { key: 'subagents', name: ch.bkSubagents, tokens: sumRecord(bs?.subagents), color: '#22d3ee' },
-    { key: 'fileReads', name: ch.bkFileReads, tokens: bs?.fileReads ?? 0, color: '#10b981' },
-    {
-      key: 'summary',
-      name: interpolatePlural(ch.bkSummary, compressionCount),
-      tokens: bs?.summary ?? 0,
-      color: '#fb7185',
-    },
-    { key: 'conversation', name: ch.bkConversation, tokens: bs?.conversation ?? 0, color: '#52525b' },
-  ].filter((bucket) => bucket.tokens > 0);
-  // ds-allow:end
 }
 
 export function sessionHasSentMessage(messages = useSessionStore.getState?.().messages): boolean {
@@ -123,9 +84,9 @@ export const ContextHealthDetailPopover: React.FC<ContextHealthDetailPopoverProp
   const hasCost = sessionCost > 0 || unknownCostTurns > 0;
   const showActionRow = hasCost || canCompact || !!compactResult || !!compactError;
 
-  const buckets = contextHealth ? buildBuckets(contextHealth, ch) : [];
+  const buckets = contextHealth ? buildContextBuckets(contextHealth, ch) : [];
   const bucketTotal = buckets.reduce((sum, bucket) => sum + bucket.tokens, 0);
-  const tokenLargestBucket = buckets.reduce<BucketSpec | undefined>(
+  const tokenLargestBucket = buckets.reduce<ContextBucketSpec | undefined>(
     (largest, bucket) => (!largest || bucket.tokens > largest.tokens ? bucket : largest),
     undefined,
   );

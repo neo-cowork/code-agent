@@ -184,7 +184,7 @@ describe('foreground wake failure note (default dependencies)', () => {
 
     const retried = h.added.at(-1)!;
     expect(retried.message.content).toBe(
-      '后台任务「Compare three note-taking apps」已结束；自动汇报没能完成。任务结果在后台任务面板里可以查看，也可以直接问我。',
+      '后台任务「Compare three note-taking apps」已结束；自动汇报没能完成。任务结果在右侧边栏的「后台任务」里可以查看，也可以直接问我。',
     );
     expect(retried.message.metadata?.backgroundWakeFailed).toEqual({
       taskId: 'session-work-retry',
@@ -212,8 +212,8 @@ describe('foreground wake failure note (default dependencies)', () => {
     } else {
       expect(note.content).not.toMatch(/登录|sign back in|sign in/i);
       expect(english).not.toMatch(/登录|sign back in|sign in/i);
-      expect(note.content).toContain('任务结果在后台任务面板里可以查看');
-      expect(english).toContain('view the result in the background task panel');
+      expect(note.content).toContain('任务结果在右侧边栏的「后台任务」里可以查看');
+      expect(english).toContain('view the result under Background tasks in the side panel');
     }
     if (reason === 'rate_limited') {
       expect(note.content).toContain('模型服务暂时限流');
@@ -238,7 +238,7 @@ describe('foreground wake failure note (default dependencies)', () => {
     await createForegroundWake()(task, 'completed');
     expect(h.added).toHaveLength(1);
     expect(h.added[0].message.metadata?.backgroundWakeFailed?.reason).toBe('rate_limited');
-    expect(h.added[0].message.content).toBe('后台任务「报告」已结束；模型服务暂时限流，自动汇报没能完成。任务结果在后台任务面板里可以查看，稍后也可以直接问我。');
+    expect(h.added[0].message.content).toBe('后台任务「报告」已结束；模型服务暂时限流，自动汇报没能完成。任务结果在右侧边栏的「后台任务」里可以查看，稍后也可以直接问我。');
     expect(h.added[0].message.content).not.toMatch(/登录|sign back in|sign in/i);
   });
 

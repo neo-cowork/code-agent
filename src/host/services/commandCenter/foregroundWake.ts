@@ -215,12 +215,12 @@ export function formatBackgroundWakeFailureNote(
     return `后台任务「${shortName}」已结束；自动汇报这一步没能完成，恢复原账号登录后可查看任务结果，也可以直接问我。`;
   }
   if (reason === 'rate_limited') {
-    return `后台任务「${shortName}」已结束；模型服务暂时限流，自动汇报没能完成。任务结果在后台任务面板里可以查看，稍后也可以直接问我。`;
+    return `后台任务「${shortName}」已结束；模型服务暂时限流，自动汇报没能完成。任务结果在右侧边栏的「后台任务」里可以查看，稍后也可以直接问我。`;
   }
   if (reason === 'max_iterations') {
-    return `后台任务「${shortName}」已结束；自动汇报用完了可用步骤，没能完成。任务结果在后台任务面板里可以查看，也可以直接问我。`;
+    return `后台任务「${shortName}」已结束；自动汇报用完了可用步骤，没能完成。任务结果在右侧边栏的「后台任务」里可以查看，也可以直接问我。`;
   }
-  return `后台任务「${shortName}」已结束；自动汇报没能完成。任务结果在后台任务面板里可以查看，也可以直接问我。`;
+  return `后台任务「${shortName}」已结束；自动汇报没能完成。任务结果在右侧边栏的「后台任务」里可以查看，也可以直接问我。`;
 }
 
 export async function recordBackgroundWakeFailureNote(

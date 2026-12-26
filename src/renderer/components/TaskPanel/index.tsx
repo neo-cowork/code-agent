@@ -6,12 +6,14 @@
 // ============================================================================
 
 import React from 'react';
+import { SidePanelFourQuestions } from './SidePanelFourQuestions';
 import { TaskWorkspaceOverview } from './TaskWorkspaceOverview';
 
 export const TaskPanel: React.FC<{ overviewContent?: React.ReactNode }> = ({ overviewContent }) => {
   return (
     <div className="w-full h-full bg-zinc-900 flex flex-col overflow-hidden">
-      <div className="flex-1 overflow-y-auto p-4">
+      <div className="flex-1 overflow-y-auto overflow-x-hidden p-4 space-y-5">
+        <SidePanelFourQuestions />
         {overviewContent ?? <TaskWorkspaceOverview />}
       </div>
     </div>

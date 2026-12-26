@@ -418,7 +418,7 @@ async function assertRestartDisplay(snapshot: AgentTreeSnapshot) {
     }} />);
     if (locale === 'en') {
       expect(notice.container.textContent).toContain(realShortName);
-      expect(notice.container.textContent).toContain('view the result in the background task panel');
+      expect(notice.container.textContent).toContain('view the result under Background tasks in the side panel');
       expect(notice.container.textContent).not.toMatch(/sign back in|sign in/i);
       expect(notice.container.textContent).not.toMatch(cjk);
     } else {

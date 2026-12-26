@@ -50,7 +50,7 @@ export const WorkbenchOverview: React.FC = () => {
               <section
                 data-testid="workbench-overview-empty"
                 aria-label={t.workbenchTabs.overviewTitle}
-                className="flex h-full flex-col items-center justify-center px-6 text-center"
+                className="flex flex-col items-center justify-center border-t border-zinc-800/80 px-6 py-6 text-center"
               >
                 {/* 空态样式重做（2026-08-04 四模块）：去卡片边框与底面色块，图标 + 一行
                     叙事 + 留白隔开的「最近产物」小节，不用 border-t 分隔线（条款 B2/B4）。 */}
