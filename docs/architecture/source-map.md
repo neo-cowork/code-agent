@@ -2,7 +2,7 @@
 
 `src/host` 是后端/主进程，子域较多。本文按**逻辑分组**给每个目录一句话职责，作为「在哪改」的导航。深入设计见 [ARCHITECTURE.md](../ARCHITECTURE.md) 各分册。
 
-> 一级分层（`src/host` / `renderer` / `shared` / `web` / `cli` / `design` / `artifacts`）见仓库根 [README](../../README.md)。
+> 一级分层（`src/host` / `renderer` / `shared` / `web` / `cli` / `design`）见仓库根 [README](../../README.md)。
 > 新增目录和容易混淆的职责边界见 [`src/host/README.md`](../../src/host/README.md)。
 
 ## 常见修改入口
@@ -18,7 +18,7 @@
 | 调模型、provider、执行引擎 | `model/`、`services/agentEngine/` |
 | 改后台任务、长任务恢复、多 Agent 编排 | `task/`、`orchestration/`、`scheduler/`、`handoff/` |
 | 改定时任务、循环任务、心跳 | `cron/`、`loop/` |
-| 改回放、轨迹、遥测查询、实验适配 | `evaluation/`、`telemetry/` |
+| 改评测回放和轨迹归因，或查核心应用的遥测 | 评测看 `packages/internal/evaluation-center/`，核心遥测看 `src/host/telemetry/` |
 | 改桌面能力、Computer Use、音频采集 | `src/host/desktop/`，Rust 侧再看 `src-tauri/src/` |
 | 改 renderer 和 host 的通信 | `src/host/ipc/`，共享类型通常在 `src/shared/contract/` |
 
@@ -41,7 +41,7 @@
 | `cron/` | 定时 / 心跳自动化（`cronService`、`heartbeatService`）—— 时间触发，区别于 `scheduler` 的 DAG |
 | `handoff/` | 任务交接与长任务恢复提议（`handoffProposalService`、`longTaskRecoveryProposal`） |
 | `session/` | 会话生命周期、导出、证据控制摘要 |
-| `cowork/` | 人机协作契约（`coworkContract`） |
+| `externalImport/` | 外部会话、技能、指令及 MCP 配置的导入、同步与撤销 |
 
 ## 工具 / 能力 / 外部集成
 | 目录 | 职责 |
@@ -68,7 +68,7 @@
 ## 质量 / 评测 / 观测
 | 目录 | 职责 |
 |------|------|
-| `evaluation/` | 产品内回放、轨迹、遥测查询、实验适配。外部 benchmark 见 `benchmarks/` 和 `packages/eval-harness/` |
+| `internalFeatures/` | 装载内部能力包，向其提供宿主接口。评测中心的实现见 [内部包说明](../../packages/internal/evaluation-center/README.md) |
 | `quality/` | 产物质量检测（`designQualityHook`、`detect`、`rules`） |
 | `observability/` | 可观测性 |
 | `telemetry/` | 遥测与诊断存储 |
@@ -90,6 +90,6 @@
 | `errors/` | 错误处理 |
 | `extension/` | 浏览器扩展 host 侧支持 |
 | `utils/` | 通用工具函数 |
-| `index.ts` · `shellCapabilities.ts` | host 顶层入口 / shell 能力探测 |
+| `shellCapabilities.ts` | shell 能力探测 |
 
 环境权限提示：`src/host/permissions/envAssist/`（分类、持久化去重与设置页动作），由 Agent 工具执行器及 IPC 适配层复用。

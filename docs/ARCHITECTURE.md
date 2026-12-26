@@ -187,7 +187,7 @@ Component 层的调用边界依次落在 `src/host/app/agentAppService.ts`、`sr
 | `src/web/` | 本地 HTTP/SSE 与 host 适配 |
 | `src/cli/` | CLI 模式、输入输出和运行时适配 |
 | `src/design/` | 设计媒介共享逻辑 |
-| `src/artifacts/` | 产物类型与处理 |
+| `src/shared/contract/artifactLocator.ts`、`src/shared/contract/artifactBlob.ts` | 产物定位与内容契约 |
 
 ## 7. 子系统职责
 
@@ -229,6 +229,8 @@ Core 工具常驻请求，Deferred 工具经 ToolSearch 按需发现/装载；�
 | 关闭与取消 | 子代理 Signal/Grace/Flush/Force 分阶段收尾，父级取消与子级超时分开；时限来自共享常量。（`src/host/agent/shutdownProtocol.ts`、`src/shared/constants/timeouts.ts`） |
 | 配置与缓存 | config 文件可热重载，推理缓存是可淘汰的优化；它们不能成为模型运行或会话身份的第二真源。（`src/host/services/core/configService.ts`、`src/host/model/inferenceCache.ts`） |
 | 品牌与设计语言 | 星球资产、品牌标和设计 token 由品牌组件及设计系统文档承载，不再在 HLD 记每日视觉流水。（`src/renderer/components/brand/PlanetSphere.tsx`、`src/renderer/components/features/sidebar/NeoBrandMark.tsx`、`docs/designs/design-system.md`） |
+
+任务运行异常时，先看[定时推送、后台中断与浏览器接管](./architecture/task-continuity.md)，其中列出了界面提示、恢复步骤和对应的源码入口。
 
 ## 8. 运行时时序五张
 
@@ -367,7 +369,7 @@ sequenceDiagram
     E-->>H: progress / finding / result
     H-->>I: swarm 事件
     I-->>S: swarmStore 投影
-    S-->>P: SwarmMonitor 展示各子任务
+    S-->>P: SwarmInlineMonitor 展示各子任务
   end
   alt 子代理成功
     E-->>H: completed result
@@ -389,7 +391,7 @@ sequenceDiagram
   P-->>U: 可查看结果并继续派活
 ```
 
-事实链：`src/host/agent/multiagentTools/spawnAgent.ts`、`src/host/agent/spawnGuard.ts`、`src/host/agent/subagentExecutor.ts`、`src/host/agent/resultAggregator.ts`、`src/host/ipc/swarm.ipc.ts`、`src/renderer/stores/swarmStore.ts`、`src/renderer/components/features/swarm/SwarmMonitor.tsx`。主动重派沿图①发起新任务；不画不存在的自动无限重试。（`src/host/agent/shutdownProtocol.ts`）
+事实链：`src/host/agent/multiagentTools/spawnAgent.ts`、`src/host/agent/spawnGuard.ts`、`src/host/agent/subagentExecutor.ts`、`src/host/agent/resultAggregator.ts`、`src/host/ipc/swarm.ipc.ts`、`src/renderer/stores/swarmStore.ts`、`src/renderer/components/features/swarm/SwarmInlineMonitor.tsx`。主动重派沿图①发起新任务；不画不存在的自动无限重试。（`src/host/agent/shutdownProtocol.ts`）
 
 ### ④ durable run 崩溃后恢复
 
@@ -493,7 +495,7 @@ sequenceDiagram
   end
 ```
 
-事实链：`src/renderer/components/ContextHealthPanel.tsx`、`src/renderer/hooks/useContextHealthActions.ts`、`src/renderer/stores/contextCompactionStore.ts`、`src/host/ipc/contextHealth.ipc.ts`、`src/host/context/compactionService.ts`、`src/host/context/compressionState.ts`。**手动请求的独立取消链未闭合**：当前 hook 未传 AbortSignal，也没有取消按钮；因此不虚构超时后自动取消。运行中取消仍沿图①的 run 取消链。（`src/renderer/hooks/useContextHealthActions.ts`）
+事实链：`src/renderer/components/features/chat/ContextHealthDetailPopover.tsx`、`src/renderer/hooks/useContextHealthActions.ts`、`src/renderer/stores/contextCompactionStore.ts`、`src/host/ipc/contextHealth.ipc.ts`、`src/host/context/compactionService.ts`、`src/host/context/compressionState.ts`。**手动请求的独立取消链未闭合**：当前 hook 未传 AbortSignal，也没有取消按钮；因此不虚构超时后自动取消。运行中取消仍沿图①的 run 取消链。（`src/renderer/hooks/useContextHealthActions.ts`）
 
 ## 9. 数据架构
 
