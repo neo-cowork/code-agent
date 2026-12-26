@@ -15,35 +15,29 @@ import { watch } from 'node:fs';
 import { lstat, readFile, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { test as base, expect, type APIRequestContext, type Page } from './fixtures/axeTest';
+import { test, expect, type APIRequestContext, type Page } from './fixtures/axeTest';
 
 // The host reads this variable at startup. Use a fresh directory outside HOME
 // under the system temp root so saveFolder cannot offer a permanent grant.
-const test = base.extend<{ note: { target: string; events: string[] } }>({
-  note: async ({}, use) => {
-    const target = process.env.CODE_AGENT_E2E_AGENT_MODEL_WRITE_FILE?.trim();
-    if (!target || !path.isAbsolute(target)) {
-      throw new Error('Set CODE_AGENT_E2E_AGENT_MODEL_WRITE_FILE to an absolute path in a fresh system temp directory');
-    }
-    const dir = await realpath(path.dirname(target));
-    const root = await realpath(tmpdir());
-    const tempRoots = [root, '/tmp', '/private/tmp', '/var/tmp', '/private/var/tmp'];
-    expect(tempRoots.some((prefix) => dir.startsWith(prefix + path.sep)), 'isolated system temp directory').toBe(true);
-    await expect(lstat(target)).rejects.toMatchObject({ code: 'ENOENT' });
+async function watchNote() {
+  const target = process.env.CODE_AGENT_E2E_AGENT_MODEL_WRITE_FILE?.trim();
+  if (!target || !path.isAbsolute(target)) {
+    throw new Error('Set CODE_AGENT_E2E_AGENT_MODEL_WRITE_FILE to an absolute path in a fresh system temp directory');
+  }
+  const dir = await realpath(path.dirname(target));
+  const root = await realpath(tmpdir());
+  const tempRoots = [root, '/tmp', '/private/tmp', '/var/tmp', '/private/var/tmp'];
+  expect(tempRoots.some((prefix) => dir.startsWith(prefix + path.sep)), 'isolated system temp directory').toBe(true);
+  await expect(lstat(target)).rejects.toMatchObject({ code: 'ENOENT' });
 
-    // Write commits a regular file by rename. Watch the parent across inode
-    // replacements, ignoring staging files and rejecting in-place rewrites too.
-    const events: string[] = [];
-    const watcher = watch(dir, (event, name) => {
-      if (name === path.basename(target)) events.push(event);
-    });
-    try {
-      await use({ target, events });
-    } finally {
-      watcher.close();
-    }
-  },
-});
+  // Write commits a regular file by rename. Watch the parent across inode
+  // replacements, ignoring staging files and rejecting in-place rewrites too.
+  const events: string[] = [];
+  const watcher = watch(dir, (event, name) => {
+    if (name === path.basename(target)) events.push(event);
+  });
+  return { target, events, watcher };
+}
 
 test.setTimeout(120_000);
 test.skip(
@@ -143,11 +137,19 @@ async function openSession(page: Page, sessionId: string): Promise<void> {
 }
 
 test('second tab on the same session shows the new user bubble and reply live without marking the finished old reply as generating', async ({
-  context,
   page: pageA,
-  note,
   request,
 }) => {
+  const note = await watchNote();
+  try {
+    await verifyLiveTurn(pageA, request, note);
+  } finally {
+    note.watcher.close();
+  }
+});
+
+async function verifyLiveTurn(pageA: Page, request: APIRequestContext, note: Awaited<ReturnType<typeof watchNote>>) {
+  const context = pageA.context();
   const token = await acquireToken(request);
   await configureE2eModelSettings(request, token);
 
@@ -305,4 +307,4 @@ test('second tab on the same session shows the new user bubble and reply live wi
   expect(violations, 'tab B old turn stayed settled throughout').toEqual([]);
 
   await pageB.close();
-});
+}
