@@ -583,7 +583,7 @@ export function getBrowserWaitForUserLimitMs(): number {
 // 再决定是否重试），否则模型把超时当失败直接重试会重复发送/重复创建（mail_send、
 // github_pr、calendar_create_event 等）。只读工具重试安全，不在此列。
 const TOOL_EXECUTION_OUTCOME_UNKNOWN_NAMES = [
-  'mail_send', 'github_pr', 'jira',
+  'mail_send', 'github_pr', 'jira', 'reply_to_event',
   'calendar_create_event', 'calendar_update_event', 'calendar_delete_event',
   'reminders_create', 'reminders_update', 'reminders_delete', 'tmeetmeetingcreate',
   'write_file', 'append_file', 'edit_file',

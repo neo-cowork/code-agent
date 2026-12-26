@@ -16,6 +16,7 @@ import type {
   ToolProgressFn,
   ToolResult,
 } from '../../../protocol/tools';
+import { isChannelSendTimeout } from '../../../channels/channelSendTimeout';
 import { CRON_EVENT_TRIGGER } from '../../../../shared/constants';
 import { resolveEventReplyDestination } from '../../eventReplySession';
 import { replyToEventSchema as schema } from './replyToEvent.schema';
@@ -41,6 +42,16 @@ async function executeReplyToEvent(
 
   const { getChannelManager } = await import('../../../channels/channelManager');
   const label = destination.chatName ?? destination.chatId;
+  const uncertain = (): ToolResult<string> => {
+    const message = `Delivery outcome uncertain for ${label}. The reply may already have been sent. Check the conversation before retrying. Do not blindly resend.`;
+    return {
+      ok: false,
+      error: message,
+      userMessage: message,
+      code: 'CHANNEL_SEND_OUTCOME_UNKNOWN',
+      meta: { outcomeUnknown: true },
+    };
+  };
   try {
     const sent = await getChannelManager().sendMessage(
       destination.accountId,
@@ -49,12 +60,14 @@ async function executeReplyToEvent(
       destination.replyToMessageId === undefined ? undefined : { replyToMessageId: destination.replyToMessageId },
     );
     if (!sent.success) {
+      if (sent.outcomeUnknown || isChannelSendTimeout(sent.error)) return uncertain();
       // 🔴 返回值必须看：平台拒绝（无效 receive_id / 不在出站白名单）不能静默吞成「成功」。
       return { ok: false, error: `channel rejected the reply to ${label}: ${sent.error ?? 'unknown error'}`, code: 'CHANNEL_SEND_FAILED' };
     }
     ctx.logger.info('reply_to_event sent', { chat: label, replyTo: destination.replyToMessageId ?? null });
     return { ok: true, output: `Replied to ${label}.`, meta: { chatId: destination.chatId, ...(destination.chatName ? { chatName: destination.chatName } : {}) } };
   } catch (error) {
+    if (isChannelSendTimeout(error)) return uncertain();
     const failure = error instanceof Error ? error.message : String(error);
     return { ok: false, error: `reply_to_event failed for ${label}: ${failure}`, code: 'CHANNEL_SEND_FAILED' };
   }
