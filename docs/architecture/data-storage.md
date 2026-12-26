@@ -195,8 +195,7 @@ Web standalone 模式会在启动时初始化同一套 SQLite database service�
 |------|------|----------|
 | ~~`preview_feedback_items`~~ | 旧 Preview Feedback 表，5/19 下线并由 cleanup migration drop | 已删除 |
 | ~~`review_queue_items.delivery_review`~~ | 旧 Delivery Review metadata，5/19 下线并由 cleanup migration drop | 已删除 |
-| Canonical eval run | SWE-bench 等外部评测结果转换成 `CanonicalEvalRun` 后进入产品 Experiment DB | `benchmarks/swe-bench/persistence.ts`、`src/host/evaluation/experimentAdapter.ts` |
-| Evidence graph DB | Evidence → Proposal → Rule 的实验关系图，当前独立 SQLite，默认路径仍是 `~/.claude/evidence-graph.db` | `src/host/evaluation/evidence/evidenceDb.ts`、`schema.ts` |
+| Canonical eval run | SWE-bench 等外部评测结果转换成 `CanonicalEvalRun` 后进入产品 Experiment DB | `benchmarks/swe-bench/persistence.ts`、`packages/internal/evaluation-center/src/host/evaluation/experimentAdapter.ts` |
 
 后续 artifact verifier 的持久化走 `artifact_issues` / `artifact_issue_evidence`，不复用旧 evaluation review queue 表。audit 计划和 handoff 文档只作为过程材料，不进入普通会话 transcript。
 
@@ -348,7 +347,7 @@ DB init 曾在 1.28GB 生产库上每次启动静默吃 ~6s，三处根因全部
 ## 缓存策略
 
 **L0 内存缓存 (ToolCache)**:
-- 实现: `src/host/services/ToolCache.ts`
+- 实现: `src/host/services/infra/toolCache.ts`
 - 策略: LRU 缓存，最多 100 条
 - TTL: read_file 5分钟, glob/grep 2分钟, web_fetch 15分钟
 - 不可缓存: bash, write_file, edit_file (有副作用)
@@ -385,7 +384,7 @@ DB init 曾在 1.28GB 生产库上每次启动静默吃 ~6s，三处根因全部
 
 ## SecureStorage 安全存储（v0.6.4）
 
-**位置**: `src/host/services/SecureStorage.ts`
+**位置**: `src/host/services/core/secureStorage.ts`
 
 ### 设计原则
 

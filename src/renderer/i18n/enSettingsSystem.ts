@@ -293,7 +293,11 @@ export const enSettingsSystem = {
           repairActions: 'Repair actions',
         },
         repairActionLabels: {
-          clearWebserverPort: 'Quit the program using the port',
+          'clear-webserver-port': 'Quit the program using the port',
+          'inspect-boot-diagnostics': 'Review the startup report',
+          'disable-hot-renderer': 'Use the interface included with the app',
+          'rebuild-renderer-cache': 'Download the interface update again',
+          'rebuild-desktop-bundle': 'Reinstall Agent Neo',
         },
       },
     },
