@@ -242,7 +242,7 @@ export const StreamingIndicator: React.FC<StreamingIndicatorProps> = ({
   }
 
   return (
-    <div className="py-1" aria-label="生成中">
+    <div className="py-1" aria-label={t.chatTrace.streamingAria}>
       <span className="streaming-caret text-sm leading-none">▎</span>
     </div>
   );

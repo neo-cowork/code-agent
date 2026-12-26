@@ -12,6 +12,7 @@ import * as os from 'os';
 import * as path from 'path';
 import type { CanUseToolFn, Logger, ToolContext } from '../../../../../src/host/protocol/tools';
 import { globModule } from '../../../../../src/host/tools/modules/file/glob';
+import { listDirectoryModule } from '../../../../../src/host/tools/modules/file/listDirectory';
 import { grepModule, __setRgBinaryPathForTest } from '../../../../../src/host/tools/modules/shell/grep';
 
 const ROOT_SECRET = 'ROOTSECRET_Q7Z9';
@@ -92,6 +93,22 @@ describe('app-data root files hidden during parent-folder traversal', () => {
     __setRgBinaryPathForTest(undefined);
     fs.rmSync(home, { recursive: true, force: true });
     fs.rmSync(elsewhere, { recursive: true, force: true });
+  });
+
+  it('refuses explicit app-data path input with alternate casing for Glob, Grep and ListDirectory', async ({ skip }) => {
+    const alias = path.join(home, '.CODE-AGENT');
+    const actual = fs.statSync(dataDir);
+    const alternate = fs.statSync(alias, { throwIfNoEntry: false });
+    if (!alternate || actual.dev !== alternate.dev || actual.ino !== alternate.ino) return skip();
+    for (const [mod, args] of [
+      [globModule, { path: alias, pattern: '*' }],
+      [grepModule, { path: alias, pattern: ROOT_SECRET }],
+      [listDirectoryModule, { path: alias }],
+    ] as const) {
+      const handler = await mod.createHandler();
+      const result = await handler.execute(args, makeCtx(home), allowAll);
+      expect(result).toMatchObject({ ok: false, code: 'APP_DATA_DISCOVERY_REFUSED' });
+    }
   });
 
   describe('Glob from the parent folder', () => {
