@@ -6,11 +6,12 @@
 // already has a finished reply:
 // - Page A sends a new turn from the composer (`[data-testid="chat-composer-textarea"]`).
 // - Without reload (and without any fallback `/api/sessions/:id` snapshot reload),
-//   Page B receives the mirrored user `message` event and `turn_start` on `/api/events`,
-//   renders the new user bubble and the new reply live, and NEVER puts the
-//   previous finished reply into the streaming state or shows Stop while only
+//   Page B sees the same pending Write as A and settles after A approves.
+//   Page B never puts the previous finished reply into the streaming state
+//   or shows Stop while only
 //   the old finished reply is on screen.
 // ============================================================================
+import { readFile } from 'node:fs/promises';
 import { test, expect, type APIRequestContext, type Page } from './fixtures/axeTest';
 
 test.setTimeout(120_000);
@@ -83,7 +84,8 @@ async function configureE2eModelSettings(request: APIRequestContext, token: stri
         default: 'openai',
         providers: {
           ...(settings.models?.providers ?? {}),
-          openai: { enabled: true, apiKey: 'e2e-placeholder', model: 'gpt-4o' },
+          // Keep ancillary quick-model requests on loopback as well.
+          openai: { enabled: true, apiKey: 'e2e-placeholder', model: 'gpt-4o', baseUrl: 'http://127.0.0.1:1/v1' },
         },
       },
     },
@@ -145,11 +147,22 @@ test('second tab on the same session shows the new user bubble and reply live wi
   await expect(pageB.locator('[data-testid="turn-reply-actions"]').first()).toBeVisible({ timeout: 15_000 });
   await expect(pageB.locator('[data-testid="composer-stop-button"]')).toBeHidden();
 
+  const bNavigations: string[] = [];
+  const bSnapshotReads: string[] = [];
+  pageB.on('framenavigated', (frame) => {
+    if (frame === pageB.mainFrame()) bNavigations.push(frame.url());
+  });
+  pageB.on('request', (request) => {
+    if (request.method() === 'GET' && new URL(request.url()).pathname === `/api/sessions/${sessionId}`) {
+      bSnapshotReads.push('session_snapshot_read');
+    }
+  });
+
   // Watch Page B's DOM continuously during Turn 2:
   // 1) Turn Card #0 (the finished old reply) must NEVER enter streaming state
   //    (must never lose turn-reply-actions or gain .streaming-text / generating indicator).
   // 2) Composer Stop button must NEVER appear while only Turn Card #0 is on screen.
-  await pageB.evaluate(() => {
+  await pageB.evaluate((oldPrompt) => {
     const win = window as unknown as Record<string, unknown>;
     const violations: string[] = [];
     win.__crossTabViolations = violations;
@@ -157,6 +170,9 @@ test('second tab on the same session shows the new user bubble and reply live wi
     const check = () => {
       const cards = Array.from(document.querySelectorAll('[class*="group/turncard"]'));
       const firstCard = cards[0];
+      if (!firstCard?.textContent?.includes(oldPrompt)) {
+        violations.push('old_turn_missing_or_replaced');
+      }
       if (firstCard) {
         if (!firstCard.querySelector('[data-testid="turn-reply-actions"]')) {
           violations.push('old_turn_lost_reply_actions');
@@ -178,7 +194,7 @@ test('second tab on the same session shows the new user bubble and reply live wi
     const observer = new MutationObserver(check);
     observer.observe(document.body, { childList: true, subtree: true, attributes: true });
     win.__crossTabObserver = observer;
-  });
+  }, firstPrompt);
 
   // Turn 2: Page A sends from the composer (pauses mid-turn on outside-workspace Write approval
   // so Page B can be verified both mid-turn and after completion, without any page reload).
@@ -186,22 +202,62 @@ test('second tab on the same session shows the new user bubble and reply live wi
   await composerA.fill(secondPrompt);
   await composerA.press('Enter');
 
-  // Without reload, Page B shows the new user bubble AND the in-progress Turn 2 text + approval card
-  await expect(pageB.getByText(secondPrompt).first()).toBeVisible({ timeout: 15_000 });
-  await expect(
-    pageB.getByText('Writing the snapshot note through the real Write tool.').first(),
-  ).toBeVisible({ timeout: 30_000 });
-  await expect(pageB.locator('[class*="group/turncard"]')).toHaveCount(2);
-
-  // Approve from Page A so Turn 2 completes cleanly
-  const allowBtnA = pageA.getByRole('button', { name: /允许|Allow/ }).first();
-  await expect(allowBtnA).toBeVisible({ timeout: 15_000 });
-  await allowBtnA.click();
-
+  const pages = [pageA, pageB];
+  const turnCards = pages.map((page) => page.locator('[class*="group/turncard"]'));
+  const slots = pages.map((page) => page.getByTestId('decision-slot'));
+  const approvals = slots.map((slot) => slot.getByTestId('permission-card'));
+  const allowButtons = approvals.map((card) => card.getByRole('button', { name: /^(允许|Allow)$/ }));
+  const fileName = 'e2e-snapshot-replay-note.txt';
+  const preamble = 'Writing the snapshot note through the real Write tool.';
   const secondReplyDone = 'E2E snapshot replay write completed.';
-  await expect(pageA.getByText(secondReplyDone).first()).toBeVisible({ timeout: 15_000 });
-  await expect(pageB.getByText(secondReplyDone).first()).toBeVisible({ timeout: 15_000 });
-  await expect(pageB.locator('[data-testid="composer-stop-button"]')).toBeHidden({ timeout: 15_000 });
+
+  for (const [index, page] of pages.entries()) {
+    const cards = turnCards[index];
+    await expect(cards).toHaveCount(2, { timeout: 15_000 });
+    const liveTurn = cards.filter({ hasText: secondPrompt });
+    await expect(liveTurn.getByText(secondPrompt, { exact: true })).toBeVisible();
+    const progress = liveTurn.getByTestId('tool-call-row-Write');
+    await expect(progress).toBeVisible({ timeout: 15_000 });
+    await expect(progress.getByText(/^(待确认|Approval needed)$/)).toBeVisible();
+    await expect(progress.getByTestId('tool-header-open-preview'), `tab ${index + 1} pending Write target`)
+      .toHaveAccessibleName(/(?:^|[/\s])e2e-snapshot-replay-note[.]txt$/);
+    await expect(liveTurn.getByLabel(/请处理审批卡|please review the approval card/i)).toBeVisible();
+    await expect(page.getByText(secondReplyDone)).toHaveCount(0);
+
+    await expect(approvals[index]).toBeVisible();
+    await expect(approvals[index].getByTestId('permission-card-face')
+      .getByText(/^(允许写入|Allow writing) e2e-snapshot-replay-note[.]txt(?:[（(?？ ]|$)/i)).toBeVisible();
+    await expect(allowButtons[index]).toBeVisible();
+    await expect(allowButtons[index]).toBeEnabled();
+  }
+
+  // The mirrored tool-only message omits the preamble. The model and projection
+  // unit checks pin its source content and authoritative ordered parts separately.
+  await expect(pageB.getByText(preamble, { exact: true })).toHaveCount(0);
+
+  await expect(slots[0]).toHaveAttribute('data-permission-request-id', /\S+/);
+  const requestId = await slots[0].getAttribute('data-permission-request-id');
+  await expect(slots[1]).toHaveAttribute('data-permission-request-id', requestId!);
+  await allowButtons[0].click();
+
+  for (const [index, page] of pages.entries()) {
+    const cards = turnCards[index];
+    const oldTurn = cards.filter({ hasText: firstPrompt });
+    const newTurn = cards.filter({ hasText: secondPrompt });
+    await expect(newTurn.getByText(secondReplyDone)).toBeVisible({ timeout: 15_000 });
+    await expect(oldTurn.getByText(firstReplyText)).toBeVisible();
+    await expect(newTurn.getByTestId('turn-reply-actions')).toBeVisible();
+    await expect(oldTurn.getByTestId('turn-reply-actions')).toBeVisible();
+    await expect(page.getByTestId('composer-stop-button')).toBeHidden({ timeout: 15_000 });
+    await expect(approvals[index]).toHaveCount(0);
+    await expect(cards).toHaveCount(2);
+    await expect(page.getByText(firstReplyText)).toHaveCount(1);
+    await expect(page.getByText(secondReplyDone)).toHaveCount(1);
+  }
+  const target = process.env.CODE_AGENT_E2E_AGENT_MODEL_WRITE_FILE ?? fileName;
+  expect(await readFile(target, 'utf8')).toBe('E2E_SNAPSHOT_REPLAY_WRITE_PAYLOAD\n');
+  expect(bNavigations, 'tab B main-frame navigations').toEqual([]);
+  expect(bSnapshotReads, 'tab B session snapshot reads').toEqual([]);
 
   const violations = await pageB.evaluate(() => {
     const win = window as unknown as {
@@ -209,9 +265,9 @@ test('second tab on the same session shows the new user bubble and reply live wi
       __crossTabViolations?: string[];
     };
     win.__crossTabObserver?.disconnect();
-    return Array.from(new Set(win.__crossTabViolations ?? []));
+    return win.__crossTabViolations && Array.from(new Set(win.__crossTabViolations));
   });
-  expect(violations).toEqual([]);
+  expect(violations, 'tab B old turn stayed settled throughout').toEqual([]);
 
   await pageB.close();
 });

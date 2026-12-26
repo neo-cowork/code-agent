@@ -484,6 +484,8 @@ describe('e2eLocalAgentModel', () => {
     );
     // Read 工具在场但 WRITE marker 优先：不许被默认 Read 路由截胡
     expect(first.type).toBe('tool_use');
+    expect(first.content).toBe('Writing the snapshot note through the real Write tool.');
+    expect(first.contentParts).toEqual([{ type: 'tool_call', toolCallId: 'e2e-snapshot-replay-write' }]);
     expect(first.toolCalls?.[0]).toMatchObject({
       id: 'e2e-snapshot-replay-write',
       name: 'Write',

@@ -127,7 +127,7 @@ describe('projectTurns', () => {
   });
 
   it('drops stale preamble content when contentParts are authoritative tool-only (no trailing text below tool)', () => {
-    // 实时态：模型先吐 preamble 文本"使用Write工具来创建文件"，随后该消息被精简成
+    // 实时态：模型返回 preamble 文本，随后该消息被精简成
     // 纯工具调用（content_parts 只剩 tool_call，无 text part），但内存里旧 content 仍残留。
     // 不应把残留 content 作为尾随 assistant_text 节点追加到工具行之后。
     const messages: Message[] = [
@@ -135,7 +135,7 @@ describe('projectTurns', () => {
       {
         id: 'assistant-1',
         role: 'assistant',
-        content: '使用Write工具来创建文件', // 残留 preamble（服务端已丢弃，落库 content 为空）
+        content: 'Writing the snapshot note through the real Write tool.', // 残留 preamble
         timestamp: 150,
         toolCalls: [{ id: 'call_1', name: 'Write', arguments: { path: 'a.txt' } }],
         contentParts: [{ type: 'tool_call', toolCallId: 'call_1' }],
