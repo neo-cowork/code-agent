@@ -191,12 +191,19 @@ for (const { shortcut, delay } of [
       await page.clock.install();
       await page.clock.pauseAt(new Date(Date.now() + 5_000));
     }
-    await page.keyboard.press(shortcut);
-    if (delay) await page.waitForTimeout(delay);
-    await page.keyboard.type('abc');
-    const find = page.getByPlaceholder(/搜索当前|Search this/i);
-    await expect(find).toHaveValue('abc');
-    await expect(editor).toHaveAttribute('data-plain-text', 'Keep this draft');
+    let typed;
+    try {
+      await page.keyboard.press(shortcut);
+      if (delay) await page.waitForTimeout(delay);
+      await page.keyboard.type('abc');
+      typed = await page.evaluate(() => ({
+        find: [...document.querySelectorAll('input')].find((input) => /搜索当前|Search this/i.test(input.placeholder))?.value,
+        draft: document.querySelector('[data-testid="chat-composer-textarea"]')?.getAttribute('data-plain-text'),
+      }));
+    } finally {
+      if (!delay) await page.clock.resume();
+    }
+    expect(typed).toEqual({ find: 'abc', draft: 'Keep this draft' });
   });
 }
 
