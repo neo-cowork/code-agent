@@ -61,7 +61,8 @@ function toPlainText(text: string): string {
  * 这类历史或修复限定词时，说的是过去的失败，不是这次的结果，放行。
  */
 const NEGATIVE_RESULT_CLAUSE = /失败了|没有成功|没成功|没能成功|未成功|未能成功|没有拿到任何|没拿到任何/;
-const HISTORICAL_QUALIFIER = /之前|上次|此前|已修复|已解决|已恢复/;
+const HISTORICAL_QUALIFIER = /之前|上次|此前/;
+const RECOVERY = /已修复|已解决|已恢复/;
 
 function conclusionHead(conclusion: string): string {
   const first = conclusion.split('\n').map((line) => line.trim()).find(Boolean) ?? '';
@@ -71,14 +72,35 @@ function conclusionHead(conclusion: string): string {
     .replace(/^[*_`\s]+/, '');
 }
 
-function admitsNegativeResultInFirstSentence(head: string): boolean {
-  const sentence = head.split(/[。！？!?]/)[0] ?? '';
-  return NEGATIVE_RESULT_CLAUSE.test(sentence) && !HISTORICAL_QUALIFIER.test(sentence);
-}
+const resultWords = new Intl.Segmenter('zh', { granularity: 'word' });
 
 function opensWithUnfinished(conclusion: string): boolean {
   const head = conclusionHead(conclusion);
-  return UNFINISHED_OPENERS.some((opener) => head.startsWith(opener)) || UNFINISHED_OPENERS_EN.test(head) || admitsNegativeResultInFirstSentence(head);
+  const sentence = head.split(/[。！？!?]/)[0] ?? '';
+  const clauses = sentence.split(/[，,；;]/).map((part) => part.trim());
+  // Parse a subject + result followed by an optional explanation.
+  // A relative clause or a metric describes something else. Keep those
+  // separate from a failure report, even when they share the same prefix.
+  const opening = clauses[0].replaceAll('*', '');
+  // Qualifiers in the target or explanation cannot modify the result.
+  // Task-level outcomes take precedence over subordinate progress.
+  const declared = UNFINISHED_OPENERS.some((opener) => {
+    if (!opening.startsWith(opener)) return false;
+    if (!opener.endsWith('失败')) return true;
+    const suffix = opening.slice(opener.length);
+    if (!suffix || ':：—（( '.includes(suffix[0])) return true;
+    const words = Array.from(resultWords.segment(suffix), (p) => p.segment);
+    if (words[0] === '是' || words[0] === '的') words.shift();
+    return ['原因', '因为', '由于'].includes(words[0])
+      && !RECOVERY.test(suffix.split(/[:：]/, 1)[0]);
+  });
+  // When the task explicitly declares failure, fixing a subproblem does
+  // not supply a new task outcome. Recovery only scopes narrative attempts.
+  if (declared || UNFINISHED_OPENERS_EN.test(head)) return true;
+  return clauses.reduce((failed, part) => {
+    if (RECOVERY.test(part)) return false;
+    return failed || (!HISTORICAL_QUALIFIER.test(part) && NEGATIVE_RESULT_CLAUSE.test(part));
+  }, false);
 }
 
 /** 无需改写（已完成且有正常结论 / 已是白话失败说明）时原样返回。 */
@@ -127,7 +149,7 @@ export function resolveStoppedTaskOutcome(input: {
         kind: 'error',
       };
     }
-    if (opensWithUnfinished(detail)) {
+    if (!input.requestedFileDelivered && opensWithUnfinished(detail)) {
       // notice → task.stopped.content → 对话里的红色失败块（只放首行）；detail → [任务结果] 行 / 查看详情（全文）。
       const plain = toPlainText(detail);
       const firstLine = plain.split('\n').map((line) => line.trim()).find(Boolean) ?? '';

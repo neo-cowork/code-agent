@@ -47,3 +47,12 @@ PR 时 `gates:fast` 按路径各占 1 个文件槽（共享产品路径只挂最
 - `release-*` / `publish-*`：正式发布链路，必须可诊断并保持 fail-closed。
 
 仓库结构本身由 `scripts/ci/check-repository-structure.mjs` 校验。
+
+## 文档漂移检查
+
+运行 `npm run check:repository-structure`。同一个入口由 [仓库结构工作流](../.github/workflows/repository-structure.yml) 在每个指向 main 的 PR 和每次 main 推送时调用，无人值守分支也会执行。检查只读工作树，无需网络或模型。遇到错误会列出文件、行号或缺失的模块名，修正后重跑同一命令。
+
+- 新增、删除或改名 `src/host` 一级目录时，在[源码地图](../docs/architecture/source-map.md)里同步维护对应表格行。
+- [检查脚本](ci/documentation-drift.mjs) 扫描根 README、架构总览、架构目录直属 Markdown、手机端和内部评测包 README。它检查行内相对链接的目标和带反引号的仓库源码路径。引用源码请用仓库相对路径，引用包内文件可用相对链接。
+- 对容易过期的数值，直接用声明片段作为链接文字，如 [`DEFAULT_SPAWN_DEPTH: 3`](../src/shared/constants/agent.ts)。在受检页面中，这种链接会核对目标 TypeScript 文件里的单行数值属性或导出常量。改值时一起核对上下文、单位与测试。
+- 代码围栏、历史决策子目录、外部网址、页内锚点和自然语言结论不做自动比对。涉及权限、恢复、交付状态变化时，仍需对照执行分支与界面更新说明。诊断先看[任务指南](../docs/architecture/using-neo.md)。

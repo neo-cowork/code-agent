@@ -43,8 +43,6 @@ Code Agent 提供插件系统，允许扩展 Agent 的能力。插件可以：
 **仍未迁移**：
 - ExtensionRegistry **不**拥有 lifecycle，副作用仍归 `PluginRegistry` / `SkillDiscoveryService`
 - `messageBuild` / `extensionOpsService` 等仍直读 `PluginRegistry`（"未全迁"而非"漏洞"）
-- 关账依据：[docs/audits/2026-05-28-d2-phase3b-skip-decision.md](../audits/2026-05-28-d2-phase3b-skip-decision.md)
-- 实施进度详见 [docs/designs/extension-union-blueprint.md § F](../designs/extension-union-blueprint.md#f-实施进度2026-05-28-收口)
 
 ### registerTool 冲突语义对齐（2026-05-28，E4 行为变更）
 
@@ -131,7 +129,7 @@ export async function activate(api: PluginAPI): Promise<void> {
 
 ---
 
-## Plugin 化边界 — 三层 RED 分类（[ADR-017](../decisions/017-plugin-boundary-three-layers.md)）
+## Plugin 化边界 — 三层 RED 分类（历史决策 ADR-017）
 
 Step 1-6 剥完 7 个 builtin plugin 后，Step 8 计划剥 `src/host/desktop/` 时发现这些 service 深度耦合 conversationRuntime 内部状态（`messages` / `systemPrompt` / `modelConfig`），**不适合**当前 PluginAPI v2 剥成 plugin。为避免"按不能 plugin 化命名的层"沦为垃圾桶（任何难剥 service 都能进 core），ADR-017 把 11 个难剥 service 按性质拆三层，各有明确判断标准：
 
@@ -164,7 +162,7 @@ my-plugin/
   "description": "A sample plugin",
   "author": "Author Name",
   "main": "index.js",
-  "permissions": ["tools", "storage", "events"]
+  "permissions": ["storage"]
 }
 ```
 
@@ -335,14 +333,13 @@ unsubscribe();
 
 ## 权限系统
 
-插件需要在 manifest 中声明权限：
+外部插件在 manifest 的 `permissions` 中声明所需权限。以 [PluginPermission](../../src/host/plugins/types.ts) 和 [注册时检查](../../src/host/plugins/pluginRegistry.ts) 为准。
 
-| 权限 | 说明 |
-|------|------|
-| `tools` | 注册/注销工具 |
-| `storage` | 访问本地存储 |
-| `events` | 订阅事件 |
-| `network` | 网络请求 |
+| 权限 | 对应能力 |
+|------|----------|
+| `filesystem`、`shell`、`network` | 文件、命令、网络类工具 |
+| `storage`、`notification` | 插件存储、系统通知 |
+| `clipboard`、`accessibility`、`microphone`、`screen-recording` | 剪贴板、辅助功能、麦克风与录屏。声明本身不能代替系统授权。 |
 
 ---
 
@@ -417,6 +414,6 @@ CREATE TABLE plugin_storage (
 
 ## 注意事项
 
-1. **安全性**: 插件在隔离环境中运行，但仍需谨慎安装未知来源的插件
+1. **安装前核实来源**。外部插件的入口代码在宿主进程中加载。工具前缀避免命名冲突，权限声明约束注册表接口，两者都不能隔离任意插件代码。见 [加载器](../../src/host/plugins/pluginLoader.ts) 和 [注册表](../../src/host/plugins/pluginRegistry.ts)。
 2. **版本兼容**: 插件需要声明兼容的 Code Agent 版本
 3. **热加载**: 支持运行时加载/卸载插件，无需重启应用

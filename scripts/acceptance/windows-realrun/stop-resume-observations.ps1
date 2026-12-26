@@ -113,7 +113,12 @@ function Measure-StopExit {
     ForEach-Object { $_.FullName.Substring($DataDir.Length + 1) })
   Save-StopJson 'before-reopen.json' @{ dataDir = $DataDir; files = $files; at = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds() }
   Set-StopVerdict 'directory'
-  if (!$verdict.noSidecars) { throw 'Stale SQLite sidecars before reopen' }
+  if (!$verdict.noSidecars) {
+    Get-ChildItem -LiteralPath $DataDir -Filter 'code-agent.db*' -File | ForEach-Object {
+      Write-ScenarioLog "before-reopen name=$($_.Name) bytes=$($_.Length) modified=$($_.LastWriteTimeUtc.ToString('o'))"
+    }
+    throw 'Stale SQLite sidecars before reopen'
+  }
   if (!$verdict.growthStopped) { throw 'Checklist still growing' }
   Copy-Item -LiteralPath $progress -Destination (Join-Path $diagnosticsDir 'progress-checklist.md')
 }

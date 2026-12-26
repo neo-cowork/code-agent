@@ -24,7 +24,7 @@ const execution = {
 function attempt(overrides: Record<string, unknown> = {}, enabled = 1) {
   const note = vi.fn();
   const env = {
-    startedAtMs: execution.started_at, note, scratch: {},
+    startedAtMs: execution.started_at, note, scratch: { createdJobId: execution.job_id },
     readDb: vi.fn(async () => ({
       file: 'db-330.json',
       data: {
