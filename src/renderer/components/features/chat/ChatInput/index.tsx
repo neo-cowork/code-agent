@@ -387,6 +387,8 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     setValue,
     attachments,
     setAttachments,
+    references: useMemo(() => ({ sessions: sessionReferences, artifacts: artifactReferences }), [sessionReferences, artifactReferences]),
+    restoreReferences: (refs) => { setSessionReferences(refs.sessions ?? []); setArtifactReferences(refs.artifacts ?? []); },
     suspend: editingQueuedInputId !== null,
   });
 

@@ -123,6 +123,7 @@ export const chatInputZh = {
     importedSendBlocked: '暂时无法继续：这段导入的对话还没有可以续接的助手回复。',
     importedForkFailed: '没能开启续接会话：{reason}',
     ...unsentDraftCopyZh,
+    unsentDraftReferences: '草稿包含引用。',
   },
   scheduleComposer: {
     title: '创建定时任务',
@@ -615,6 +616,7 @@ export const chatInputEn: typeof chatInputZh = {
     importedSendBlocked: 'Cannot continue yet: this imported chat has no assistant reply to continue from.',
     importedForkFailed: 'Could not open a continuation session: {reason}',
     ...unsentDraftCopyEn,
+    unsentDraftReferences: 'Draft includes references.',
   },
   scheduleComposer: {
     title: 'Create scheduled task',

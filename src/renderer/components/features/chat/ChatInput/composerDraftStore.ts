@@ -1,8 +1,9 @@
 // Per-session idle composer draft (text + inline attachments within budget).
-// Voice and @refs are not stored. localStorage only — queued_inputs is for messages handed to host.
+// Voice is not stored. localStorage only — queued_inputs is for messages handed to host.
 
 import { COMPOSER_DRAFT_ATTACHMENT_BUDGET_BYTES, COMPOSER_DRAFT_TOTAL_BUDGET_BYTES, UI } from '@shared/constants';
 import type { MessageAttachment } from '@shared/contract';
+import { hasDraftReferences, readDraftReferences, sameDraftReferences, type ComposerDraftReferences } from './composerDraftReferences';
 
 export const COMPOSER_DRAFT_DEBOUNCE_MS = 400;
 const COMPOSER_DRAFT_PREVIEW_LIMIT = 40;
@@ -69,7 +70,7 @@ export function clearComposerDraftRoundtrip(key: string | null): void {
 export function peekComposerDraftRoundtripText(key: string | null): string {
   if (!key || !composerDraftRoundtripKeys.has(key)) return '';
   const entry = readComposerDraftEntry(key);
-  if (!entry || entry.attachments.length > 0 || entry.dropped.length > 0) return '';
+  if (!entry || entry.attachments.length > 0 || entry.dropped.length > 0 || hasDraftReferences(entry.references)) return '';
   return entry.text.trim() ? entry.text : '';
 }
 
@@ -87,6 +88,7 @@ interface StoredComposerDraftV1 {
 }
 
 interface StoredComposerDraftItem {
+  references?: ComposerDraftReferences;
   text: string;
   attachments?: MessageAttachment[];
   dropped?: string[];
@@ -99,6 +101,7 @@ interface StoredComposerDraftV2 extends StoredComposerDraftItem {
 }
 
 export interface ComposerDraftEntry {
+  references?: ComposerDraftReferences;
   text: string;
   attachments: MessageAttachment[];
   dropped: string[];
@@ -120,6 +123,7 @@ interface ComposerDraftVisibilityTarget extends ComposerDraftFlushTarget {
 }
 
 interface PendingDraftWrite {
+  references?: ComposerDraftReferences;
   key: string | null;
   text: string;
   attachments: readonly MessageAttachment[];
@@ -136,6 +140,7 @@ export interface ComposerDraftWriter {
     attachments?: readonly MessageAttachment[],
     preserveStoredOnEmpty?: () => boolean,
     older?: readonly ComposerDraftEntry[],
+    references?: ComposerDraftReferences,
   ): void;
   /** Drop the timer and write this draft now. Empty draft does not delete while a send is in flight or stored draft is unclaimed. */
   flushNow(
@@ -145,6 +150,7 @@ export interface ComposerDraftWriter {
     attachments?: readonly MessageAttachment[],
     preserveStoredOnEmpty?: () => boolean,
     older?: readonly ComposerDraftEntry[],
+    references?: ComposerDraftReferences,
   ): ComposerDraftEntry[] | null;
   /** Update a pending write's older rows without changing its text, attachments, or timing. */
   replacePendingOlder(key: string, older: readonly ComposerDraftEntry[]): void;
@@ -212,8 +218,9 @@ function hasDraftText(text: string): boolean {
 export function hasComposerDraftContent(
   text: string,
   attachments: readonly MessageAttachment[] = [],
+  references?: ComposerDraftReferences,
 ): boolean {
-  return hasDraftText(text) || attachments.length > 0;
+  return hasDraftText(text) || attachments.length > 0 || hasDraftReferences(references);
 }
 
 function isSameAttachment(a: MessageAttachment, b: MessageAttachment): boolean {
@@ -229,7 +236,7 @@ function isSameAttachment(a: MessageAttachment, b: MessageAttachment): boolean {
 }
 
 export function isSameComposerDraftEntry(a: ComposerDraftEntry, b: ComposerDraftEntry): boolean {
-  if (a.text !== b.text) return false;
+  if (a.text !== b.text || !sameDraftReferences(a.references, b.references)) return false;
   if (a.attachments.length !== b.attachments.length) return false;
   if (a.dropped.length !== b.dropped.length) return false;
   for (let i = 0; i < a.attachments.length; i += 1) {
@@ -244,7 +251,7 @@ export function isSameComposerDraftEntry(a: ComposerDraftEntry, b: ComposerDraft
 function dedupeDraftEntries(entries: readonly ComposerDraftEntry[]): ComposerDraftEntry[] {
   const unique: ComposerDraftEntry[] = [];
   for (const entry of entries) {
-    if (!hasDraftText(entry.text) && entry.attachments.length === 0 && entry.dropped.length === 0) {
+    if (!hasComposerDraftContent(entry.text, entry.attachments, entry.references) && entry.dropped.length === 0) {
       continue;
     }
     if (!unique.some((existing) => isSameComposerDraftEntry(existing, entry))) {
@@ -274,10 +281,11 @@ function normalizeStoredItem(item: unknown): ComposerDraftEntry | null {
       .map(sanitizeAttachmentDisplayName)
     : [];
   const dropped = [...parsedDropped, ...unreadableNames, ...overflowNames];
-  if (!hasDraftText(candidate.text) && attachments.length === 0 && dropped.length === 0) {
+  const references = readDraftReferences(candidate.references);
+  if (!hasComposerDraftContent(candidate.text, attachments, references) && dropped.length === 0) {
     return null;
   }
-  return { text: candidate.text, attachments, dropped };
+  return { text: candidate.text, attachments, dropped, ...(references && { references }) };
 }
 
 /** Read all unsent drafts stored for a key, newest first (index 0 = current). */
@@ -328,6 +336,7 @@ export function readComposerDraft(
 
 function buildStoredItem(entry: ComposerDraftEntry): StoredComposerDraftItem {
   const item: StoredComposerDraftItem = { text: entry.text };
+  if (hasDraftReferences(entry.references)) item.references = entry.references;
   if (entry.attachments.length > 0) item.attachments = entry.attachments;
   if (entry.dropped.length > 0) item.dropped = entry.dropped;
   return item;
@@ -368,10 +377,10 @@ function writeComposerDraftEntriesInternal(
     const cleanedDropped = entry.dropped
       .filter((name) => name.trim().length > 0)
       .map(sanitizeAttachmentDisplayName);
-    if (!hasDraftText(entry.text) && entry.attachments.length === 0 && cleanedDropped.length === 0) {
+    if (!hasComposerDraftContent(entry.text, entry.attachments, entry.references) && cleanedDropped.length === 0) {
       continue;
     }
-    cleaned.push({ text: entry.text, attachments: [...entry.attachments], dropped: cleanedDropped });
+    cleaned.push({ ...entry, attachments: [...entry.attachments], dropped: cleanedDropped });
   }
   const deduped = dedupeDraftEntries(cleaned);
   if (deduped.length === 0) return null;
@@ -381,7 +390,7 @@ function writeComposerDraftEntriesInternal(
     Math.max(0, COMPOSER_DRAFT_TOTAL_BUDGET_BYTES - otherDraftsBytes(storage, key, excludeKey)),
   );
   const textOnlyEntries: ComposerDraftEntry[] = deduped.map((entry) => ({
-    text: entry.text,
+    ...entry,
     attachments: [],
     dropped: [...entry.dropped],
   }));
@@ -407,7 +416,7 @@ function writeComposerDraftEntriesInternal(
         dropped.push(sanitizeAttachmentDisplayName(att.name));
       }
     }
-    fitted.push({ text: entry.text, attachments: kept, dropped });
+    fitted.push({ ...entry, attachments: kept, dropped });
   }
 
   const finalEntries = dedupeDraftEntries(fitted);
@@ -419,7 +428,7 @@ function writeComposerDraftEntriesInternal(
   } catch {
     if (totalKeptAttachments === 0) return null;
     const allDroppedEntries = dedupeDraftEntries(deduped.map((entry) => ({
-      text: entry.text,
+      ...entry,
       attachments: [],
       dropped: [
         ...entry.dropped,
@@ -444,10 +453,11 @@ export function writeComposerDraft(
   storage: ComposerDraftStorage = localStorage,
   extraDropped: readonly string[] = [],
   older: readonly ComposerDraftEntry[] = [],
+  references?: ComposerDraftReferences,
 ): ComposerDraftEntry | null {
   const written = writeComposerDraftEntriesInternal(
     key,
-    [{ text, attachments: [...attachments], dropped: [...extraDropped] }, ...older],
+    [{ text, attachments: [...attachments], dropped: [...extraDropped], references }, ...older],
     storage,
   );
   return written?.[0] ?? null;
@@ -461,11 +471,12 @@ export function writeComposerDraftIfAbsent(
   dropped: readonly string[] = [],
   older: readonly ComposerDraftEntry[] = [],
   excludeKey: string | null = null,
+  references?: ComposerDraftReferences,
 ): boolean {
   if (readComposerDraftEntry(key) !== null) return false;
   return writeComposerDraftEntriesInternal(
     key,
-    [{ text, attachments: [...attachments], dropped: [...dropped] }, ...older],
+    [{ text, attachments: [...attachments], dropped: [...dropped], references }, ...older],
     localStorage,
     excludeKey,
   ) !== null;
@@ -505,12 +516,13 @@ export function removeComposerDraftEntry(
   if (matchIndex === -1) {
     matchIndex = entries.findIndex((entry) => (
       entry.text === targetEntry.text
+      && sameDraftReferences(entry.references, targetEntry.references)
       && entry.attachments.length === targetEntry.attachments.length
       && entry.attachments.every((att, idx) => att.id === targetEntry.attachments[idx]?.id)
     ));
   }
   if (matchIndex === -1 && hasDraftText(targetEntry.text)) {
-    matchIndex = entries.findIndex((entry) => entry.text === targetEntry.text);
+    matchIndex = entries.findIndex((entry) => entry.text === targetEntry.text && sameDraftReferences(entry.references, targetEntry.references));
   }
   if (matchIndex === -1) return entries;
   return removeComposerDraftAt(key, matchIndex, target);
@@ -576,7 +588,7 @@ export function createComposerDraftWriter(options: {
 
   const commit = (entry: PendingDraftWrite): ComposerDraftEntry[] | null => {
     if (!entry.key) return null;
-    if (!hasComposerDraftContent(entry.text, entry.attachments)) {
+    if (!hasComposerDraftContent(entry.text, entry.attachments, entry.references)) {
       // Optimistic clear empties the box before anyone knows whether the send landed,
       // and an unclaimed stored draft has not been put back into the box yet.
       // Deleting here would drop the only copy.
@@ -594,7 +606,7 @@ export function createComposerDraftWriter(options: {
     }
     const committed = writeComposerDraftEntriesInternal(
       entry.key,
-      [{ text: entry.text, attachments: [...entry.attachments], dropped: [] }, ...entry.older],
+      [{ text: entry.text, attachments: [...entry.attachments], dropped: [], references: entry.references }, ...entry.older],
       storage,
     );
     if (committed) {
@@ -627,8 +639,8 @@ export function createComposerDraftWriter(options: {
   visibilityTarget?.addEventListener('visibilitychange', onVisibility);
 
   return {
-    schedule(key, text, isSendInFlight, attachments = [], preserveStoredOnEmpty, older = []) {
-      pending = { key, text, attachments, isSendInFlight, preserveStoredOnEmpty, older };
+    schedule(key, text, isSendInFlight, attachments = [], preserveStoredOnEmpty, older = [], references) {
+      pending = { key, text, attachments, isSendInFlight, preserveStoredOnEmpty, older, references };
       cancelTimer();
       timer = setTimeout(() => {
         timer = null;
@@ -637,10 +649,10 @@ export function createComposerDraftWriter(options: {
         if (entry) commit(entry);
       }, delayMs);
     },
-    flushNow(key, text, isSendInFlight, attachments = [], preserveStoredOnEmpty, older = []) {
+    flushNow(key, text, isSendInFlight, attachments = [], preserveStoredOnEmpty, older = [], references) {
       pending = null;
       cancelTimer();
-      return commit({ key, text, attachments, isSendInFlight, preserveStoredOnEmpty, older });
+      return commit({ key, text, attachments, isSendInFlight, preserveStoredOnEmpty, older, references });
     },
     replacePendingOlder(key, older) {
       if (pending?.key === key) pending.older = older;

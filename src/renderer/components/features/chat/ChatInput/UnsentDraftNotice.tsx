@@ -14,12 +14,14 @@ export function UnsentDraftNotice({
   preview,
   attachmentNames = EMPTY_NAMES,
   droppedNames = EMPTY_NAMES,
+  referenceCount = 0,
   onPutBack,
   onDiscard,
 }: {
   preview: string;
   attachmentNames?: string[];
   droppedNames?: string[];
+  referenceCount?: number;
   onPutBack: () => void;
   onDiscard: () => void;
 }): React.ReactElement {
@@ -29,7 +31,7 @@ export function UnsentDraftNotice({
   const hasText = preview.trim().length > 0;
   const hasAttachments = safeAttachments.length > 0;
   const hasDropped = safeDropped.length > 0;
-  const canPutBack = hasText || hasAttachments;
+  const canPutBack = hasText || hasAttachments || referenceCount > 0;
 
   const sep = t.chatInput.unsentDraftNameSeparator;
   const joinedAttachments = safeAttachments.join(sep);
@@ -53,6 +55,10 @@ export function UnsentDraftNotice({
     base = tpl
       .replace('{count}', () => String(safeAttachments.length))
       .replace('{names}', () => joinedAttachments);
+  }
+
+  if (referenceCount > 0) {
+    base = [base, t.chatInput.unsentDraftReferences].filter(Boolean).join(' ');
   }
 
   let message = base;

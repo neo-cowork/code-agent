@@ -1,3 +1,4 @@
+import { hasDraftReferences, sameDraftReferences, type ComposerDraftReferences } from './composerDraftReferences';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { UI } from '@shared/constants';
 import type { MessageAttachment } from '@shared/contract';
@@ -59,6 +60,7 @@ interface ComposerDraftNoticeItem {
   preview: string;
   attachmentNames: string[];
   droppedNames: string[];
+  referenceCount: number;
 }
 
 interface ComposerDraftNotice extends ComposerDraftNoticeItem {
@@ -93,8 +95,10 @@ function matchesEntryBox(
   entry: ComposerDraftEntry,
   text: string,
   attachments: readonly MessageAttachment[],
+  references?: ComposerDraftReferences,
 ): boolean {
   return entry.text === text
+    && sameDraftReferences(entry.references, references)
     && entry.attachments.length === attachments.length
     && entry.attachments.every((att, index) => att.id === attachments[index]?.id);
 }
@@ -107,12 +111,13 @@ function findMatchingDraftEntryIndex(
   if (matchIndex === -1) {
     matchIndex = entries.findIndex((entry) => (
       entry.text === target.text
+      && sameDraftReferences(entry.references, target.references)
       && entry.attachments.length === target.attachments.length
       && entry.attachments.every((att, idx) => att.id === target.attachments[idx]?.id)
     ));
   }
   if (matchIndex === -1 && target.text.trim().length > 0) {
-    matchIndex = entries.findIndex((entry) => entry.text === target.text);
+    matchIndex = entries.findIndex((entry) => entry.text === target.text && sameDraftReferences(entry.references, target.references));
   }
   return matchIndex;
 }
@@ -156,6 +161,7 @@ function toNoticeItem(entry: ComposerDraftEntry): ComposerDraftNoticeItem {
     preview: entry.text.trim() ? composerDraftPreview(entry.text) : '',
     attachmentNames: entry.attachments.map((att) => att.name.split(/[\\/]/).pop() || att.name),
     droppedNames: entry.dropped,
+    referenceCount: (entry.references?.sessions?.length ?? 0) + (entry.references?.artifacts?.length ?? 0),
   };
 }
 
@@ -177,6 +183,8 @@ export function useComposerDraftPersistence(args: {
   setValue: (value: string) => void;
   attachments?: MessageAttachment[];
   setAttachments?: (attachments: MessageAttachment[]) => void;
+  references?: ComposerDraftReferences;
+  restoreReferences?: (references: ComposerDraftReferences) => void;
   /** Queued-edit mode borrows the box. Don't persist that text or clear the idle draft when it leaves. */
   suspend?: boolean;
 }): ComposerDraftPersistence {
@@ -187,7 +195,7 @@ export function useComposerDraftPersistence(args: {
     value,
     setValue,
     attachments = EMPTY_ATTACHMENTS,
-    setAttachments,
+    setAttachments, references, restoreReferences,
     suspend = false,
   } = args;
   const key = composerDraftStorageKey(sessionId, sessionless, scopeProjectId);
@@ -197,6 +205,8 @@ export function useComposerDraftPersistence(args: {
   valueRef.current = value;
   const attachmentsRef = useRef(attachments);
   attachmentsRef.current = attachments;
+  const referencesRef = useRef(references);
+  referencesRef.current = references;
   const nextSendTokenRef = useRef(1);
   // Track every in-flight send by token so overlapping sends in the same chat settle independently.
   const inFlightSendsRef = useRef<Map<number, InFlightSendSnapshot>>(new Map());
@@ -231,13 +241,13 @@ export function useComposerDraftPersistence(args: {
 
   // Older unhandled drafts kept behind the user's active typing buffer (newest first).
   const olderDraftsRef = useRef<ComposerDraftEntry[]>(
-    hasComposerDraftContent(value, attachments) && storedEntries.length > 0
-      ? (matchesEntryBox(storedEntries[0], value, attachments) ? storedEntries.slice(1) : storedEntries)
+    hasComposerDraftContent(value, attachments, references) && storedEntries.length > 0
+      ? (matchesEntryBox(storedEntries[0], value, attachments, references) ? storedEntries.slice(1) : storedEntries)
       : [],
   );
   // A failed send also protects an empty box, but rollback refills an already claimed draft.
   const unclaimedStoredRef = useRef<boolean | DraftRefill>(
-    storedEntries.length > 0 && !hasComposerDraftContent(value, attachments),
+    storedEntries.length > 0 && !hasComposerDraftContent(value, attachments, references),
   );
 
   useEffect(() => {
@@ -262,7 +272,7 @@ export function useComposerDraftPersistence(args: {
       // Unmount (e.g. the Settings page replaces the chat): write the draft now so
       // the pending debounce is not lost, and remember the key for the return trip.
       const unmountKey = keyRef.current;
-      if (wasSuspendedRef.current || !hasComposerDraftContent(valueRef.current, attachmentsRef.current)) {
+      if (wasSuspendedRef.current || !hasComposerDraftContent(valueRef.current, attachmentsRef.current, referencesRef.current)) {
         // Empty box: an untouched stored draft must stay for the bar, so only run what was already scheduled.
         writer.flushPending();
         clearComposerDraftRoundtrip(unmountKey);
@@ -276,7 +286,7 @@ export function useComposerDraftPersistence(args: {
           () => hasInFlightSendForKey(inFlightSendsRef.current, unmountKey),
           attachmentsRef.current,
           () => Boolean(unclaimedStoredRef.current),
-          unmountOlder,
+          unmountOlder, referencesRef.current,
         );
         markComposerDraftRoundtrip(unmountKey);
       }
@@ -290,9 +300,9 @@ export function useComposerDraftPersistence(args: {
       const next = readComposerDraftEntries(keyRef.current);
       writerRef.current?.cancel();
       pendingFollowUpRollbackRef.current = null;
-      const hasBoxContent = hasComposerDraftContent(valueRef.current, attachmentsRef.current);
+      const hasBoxContent = hasComposerDraftContent(valueRef.current, attachmentsRef.current, referencesRef.current);
       if (hasBoxContent && next.length > 0) {
-        olderDraftsRef.current = matchesEntryBox(next[0], valueRef.current, attachmentsRef.current)
+        olderDraftsRef.current = matchesEntryBox(next[0], valueRef.current, attachmentsRef.current, referencesRef.current)
           ? next.slice(1)
           : next;
       } else {
@@ -351,7 +361,7 @@ export function useComposerDraftPersistence(args: {
       wasSuspendedRef.current = false;
       ignoreNextEmptyRef.current = true;
       const currentStored = readComposerDraftEntries(key);
-      if (!hasComposerDraftContent(value, attachments) && currentStored.length > 0) {
+      if (!hasComposerDraftContent(value, attachments, references) && currentStored.length > 0) {
         unclaimedStoredRef.current = true;
         updateStoredEntries(currentStored);
       }
@@ -368,14 +378,14 @@ export function useComposerDraftPersistence(args: {
       pendingRowIndexRef.current = null;
       // Session switch clears the box in a later effect. This render still has
       // the previous session's text and attachments, so flush them onto the previous key first.
-      if (hasComposerDraftContent(valueRef.current, attachmentsRef.current)) {
+      if (hasComposerDraftContent(valueRef.current, attachmentsRef.current, referencesRef.current)) {
         writer.flushNow(
           previousKey,
           valueRef.current,
           () => false,
           attachmentsRef.current,
           () => Boolean(unclaimedStoredRef.current),
-          previousOlder,
+          previousOlder, referencesRef.current,
         );
       } else {
         writer.flushPending();
@@ -387,7 +397,7 @@ export function useComposerDraftPersistence(args: {
       return;
     }
     keyRef.current = key;
-    const isEmpty = !hasComposerDraftContent(value, attachments);
+    const isEmpty = !hasComposerDraftContent(value, attachments, references);
     const latestSend = getLatestInFlightSendForKey(inFlightSendsRef.current, key);
     if (latestSend) {
       if (isEmpty) {
@@ -397,7 +407,7 @@ export function useComposerDraftPersistence(args: {
       } else if (
         latestSend.sawEmptyAfterClear
         || !latestSend.sentEntry
-        || !matchesEntryBox(latestSend.sentEntry, value, attachments)
+        || !matchesEntryBox(latestSend.sentEntry, value, attachments, references)
       ) {
         for (const activeSend of inFlightSendsRef.current.values()) {
           if (activeSend.key === key) activeSend.sawFollowUpEdit = true;
@@ -414,7 +424,7 @@ export function useComposerDraftPersistence(args: {
         pendingFollowUpRollbackRef.current = null;
         olderDraftsRef.current = [followUpEntry, ...olderBehindSend];
         unclaimedStoredRef.current = false;
-      } else if (!matchesEntryBox(followUpEntry, value, attachments)) {
+      } else if (!matchesEntryBox(followUpEntry, value, attachments, references)) {
         // Caller kept follow-up content (e.g. /schedule) and user continued editing it.
         pendingFollowUpRollbackRef.current = null;
       }
@@ -440,7 +450,7 @@ export function useComposerDraftPersistence(args: {
         head.attachments,
         localStorage,
         head.dropped,
-        rest,
+        rest, head.references,
       );
       // Settlement still needs the parked list to distinguish overlapping sends.
       if (!latestSend) olderDraftsRef.current = [];
@@ -478,9 +488,9 @@ export function useComposerDraftPersistence(args: {
       () => hasInFlightSendForKey(inFlightSendsRef.current, key),
       attachments,
       () => Boolean(unclaimedStoredRef.current),
-      olderDraftsRef.current,
+      olderDraftsRef.current, references,
     );
-  }, [attachments, key, suspend, updateStoredEntries, value]);
+  }, [attachments, key, references, suspend, updateStoredEntries, value]);
 
   const noteOptimisticClear = useCallback((refillText: string | null = valueRef.current): number => {
     pendingFollowUpRollbackRef.current = null;
@@ -490,7 +500,7 @@ export function useComposerDraftPersistence(args: {
       : (unclaimedStoredRef.current ? storedEntriesRef.current : []);
     const token = nextSendTokenRef.current;
     nextSendTokenRef.current += 1;
-    const hasCurrent = hasComposerDraftContent(valueRef.current, attachmentsRef.current);
+    const hasCurrent = hasComposerDraftContent(valueRef.current, attachmentsRef.current, referencesRef.current);
     // Hold, do not remove. Success is the only outcome that deletes the sent draft.
     const committed = writerRef.current?.flushNow(
       sendKey,
@@ -498,12 +508,12 @@ export function useComposerDraftPersistence(args: {
       () => true,
       attachmentsRef.current,
       () => Boolean(unclaimedStoredRef.current),
-      sendOlder,
+      sendOlder, referencesRef.current,
     );
     const writeFailed = hasCurrent && sendOlder.length > 0 && !committed;
     let sentEntry: ComposerDraftEntry | null = null;
     if (hasCurrent) {
-      sentEntry = committed?.[0] ?? { text: valueRef.current, attachments: [...attachmentsRef.current], dropped: [] };
+      sentEntry = committed?.[0] ?? { text: valueRef.current, attachments: [...attachmentsRef.current], dropped: [], references: referencesRef.current };
     } else if (!unclaimedStoredRef.current && !hasInFlightSendForKey(inFlightSendsRef.current, sendKey)) {
       // Allow a claimed draft whose refill has not rendered yet. A chip or screenshot
       // sent from an empty box does not own the notice rows or another pending send.
@@ -575,7 +585,7 @@ export function useComposerDraftPersistence(args: {
     const hasFollowUpBox = isCurrentKey
       && !wasSuspendedRef.current
       && inFlight.sawFollowUpEdit
-      && hasComposerDraftContent(valueRef.current, attachmentsRef.current);
+      && hasComposerDraftContent(valueRef.current, attachmentsRef.current, referencesRef.current);
     if (outcome !== 'success') {
       if (isCurrentKey && !wasSuspendedRef.current) {
         const olderWithoutSent = removeOneMatchingEntry(olderDraftsRef.current, sentEntry);
@@ -583,7 +593,7 @@ export function useComposerDraftPersistence(args: {
           const followUpEntry: ComposerDraftEntry = {
             text: valueRef.current,
             attachments: [...attachmentsRef.current],
-            dropped: [],
+            dropped: [], references: referencesRef.current,
           };
           const fallbackOlder = sentEntry ? [sentEntry, ...olderWithoutSent] : olderWithoutSent;
           olderDraftsRef.current = fallbackOlder;
@@ -605,7 +615,7 @@ export function useComposerDraftPersistence(args: {
             () => hasInFlightSendForKey(inFlightSendsRef.current, sendKey),
             attachmentsRef.current,
             () => false,
-            fallbackOlder,
+            fallbackOlder, referencesRef.current,
           );
         } else {
           // Keep sentEntry in olderDraftsRef until a matching refill claims it into the box,
@@ -613,7 +623,7 @@ export function useComposerDraftPersistence(args: {
           const currentEntries = readComposerDraftEntries(keyRef.current);
           if (currentEntries.length > 0) {
             updateStoredEntries(currentEntries);
-            if (!hasComposerDraftContent(valueRef.current, attachmentsRef.current)) {
+            if (!hasComposerDraftContent(valueRef.current, attachmentsRef.current, referencesRef.current)) {
               unclaimedStoredRef.current = refill ?? true;
             }
           }
@@ -662,11 +672,11 @@ export function useComposerDraftPersistence(args: {
           () => hasInFlightSendForKey(inFlightSendsRef.current, sendKey),
           attachmentsRef.current,
           () => false,
-          nextOlder,
+          nextOlder, referencesRef.current,
         );
         if (!committed) {
           updateStoredEntries([
-            { text: valueRef.current, attachments: [...attachmentsRef.current], dropped: [] },
+            { text: valueRef.current, attachments: [...attachmentsRef.current], dropped: [], references: referencesRef.current },
             ...nextOlder,
           ]);
         }
@@ -730,7 +740,7 @@ export function useComposerDraftPersistence(args: {
     if (!entry) return;
     const hasText = Boolean(entry.text.trim());
     const hasAttachments = entry.attachments.length > 0;
-    if (!hasText && (!hasAttachments || !setAttachments)) return;
+    if (!hasText && (!hasAttachments || !setAttachments) && !hasDraftReferences(entry.references)) return;
     const remainingOlder = list.filter((_, i) => i !== targetIndex);
     pendingFollowUpRollbackRef.current = null;
     olderDraftsRef.current = remainingOlder;
@@ -742,10 +752,11 @@ export function useComposerDraftPersistence(args: {
         entry.attachments,
         localStorage,
         entry.dropped,
-        remainingOlder,
+        remainingOlder, entry.references,
       );
       updateStoredEntries(reordered ? readComposerDraftEntries(keyRef.current) : [entry, ...remainingOlder]);
     }
+    if (entry.references) restoreReferences?.(entry.references);
     if (hasText) {
       setValue(entry.text);
     }
@@ -758,7 +769,7 @@ export function useComposerDraftPersistence(args: {
       setAttachments(result.attachments);
       discardRejectedAttachments(result);
     }
-  }, [setAttachments, setValue, updateStoredEntries]);
+  }, [restoreReferences, setAttachments, setValue, updateStoredEntries]);
 
   const discard = useCallback((index?: number) => {
     const targetIndex = typeof index === 'number' ? index : (pendingRowIndexRef.current ?? 0);
@@ -783,15 +794,15 @@ export function useComposerDraftPersistence(args: {
       head.attachments,
       localStorage,
       head.dropped,
-      rest,
+      rest, head.references,
     );
     const nextEntries = written ? readComposerDraftEntries(keyRef.current) : remaining;
-    unclaimedStoredRef.current = nextEntries.length > 0 && !hasComposerDraftContent(valueRef.current, attachmentsRef.current);
+    unclaimedStoredRef.current = nextEntries.length > 0 && !hasComposerDraftContent(valueRef.current, attachmentsRef.current, referencesRef.current);
     updateStoredEntries(nextEntries);
   }, [updateStoredEntries]);
 
   const isKeySendInFlight = key !== null && inFlightKeys.includes(key);
-  const visibleItems = isKeySendInFlight || hasComposerDraftContent(value, attachments) || storedEntries.length === 0
+  const visibleItems = isKeySendInFlight || hasComposerDraftContent(value, attachments, references) || storedEntries.length === 0
     ? []
     : storedEntries.slice(0, MAX_VISIBLE_DRAFT_NOTICES).map(toNoticeItem);
 

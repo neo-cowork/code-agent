@@ -33,7 +33,7 @@ export function useUploadDestination(
     if (!key) return true;
     const [head, ...older] = readComposerDraftEntries(key);
     writeComposerDraft(key, head?.text ?? '', [...(head?.attachments ?? []), ...attachments],
-      localStorage, head?.dropped, older);
+      localStorage, head?.dropped, older, head?.references);
     if (active.current?.key === key) window.dispatchEvent(new Event(COMPOSER_DRAFT_ADOPTED_EVENT));
     return true;
   };

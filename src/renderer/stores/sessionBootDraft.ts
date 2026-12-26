@@ -86,7 +86,7 @@ function adoptHomeDraft(sessionId: string): void {
     head.attachments,
     head.dropped,
     older,
-    homeKey,
+    homeKey, head.references,
   )) {
     removeComposerDraft(homeKey);
     // The composer may already be mounted on this session and has read its (then empty) draft.
