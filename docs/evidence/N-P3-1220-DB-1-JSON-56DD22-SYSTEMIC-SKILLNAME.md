@@ -215,3 +215,132 @@ All commands executed against commit `ab872506d5725294b7c165e97e015658b99bfa59`:
    - Kept `Make changes to the deck` returning `title: "Make changes to the deck"` and `shortName: "deck"` to preserve the frozen baseline test (`foregroundDenialHandoff.naming.test.ts:315`), while `Make a deck out of the quarterly report` and `Make a deck and change all headings to blue` resolve to `title: "Make a deck"` and `shortName: "Make deck"`.
    - Guarded chained `\band <conversion>` so it only runs when the leading clause is not a creation verb (preventing a trailing `and change the headings to blue` from hijacking a leading `Create a briefing pack ...` request), and disallowed `make ... to ...` in chained clauses so `Read notes-a.md and make it easy to read` stays `Read notes-a.md`.
    - `docs/prompt-changes/N-P3-1220-DB-1-JSON-56DD22-SYSTEMIC-SKILLNAME.md` was already present and passing `scripts/check-prompt-gate-evidence.ts`; `PROMPT_VERSION` and prompt receipts were not manually edited.
+
+## Rework r5 (2026-12-26)
+
+### Scope & Gap Addressed
+- **Starting tip verified**: `origin/mq/p3-1220-db-1-json-56dd22-systemic-skillname` at `543f14fca94ffd300a21c7d28cbc3e6719f726d1` (PR #5228; no concurrent writer).
+- **Code + test commit**: `4a4788ed7cc856fcde5dd4853852b7de5e7cb2f2` (`Use typed invocation-based naming for Chinese slash skill handoffs`).
+- **Gap verbatim (G1)**:
+  > G1 — Acceptance ① (single unnumbered ledger entry): "/ppt 委托出来的任务标题是完整的人话，不是半截英文；中文界面的 distill 技能芯片和回复显示「整理常用流程」，不出现 /distill。真跑截图，夹具用真实事件形状。收益：中文用户看到的任务名和技能名都看得懂" — 【条款①】落在条款①的路径上（中文 /ppt 请求交接后台后的任务名）：分支头 543f14fca9 经 settleForegroundToolDenial 实测，/ppt 把会议纪要.md做成5页PPT，商务风格 的面板短名为「页做成」，/ppt 根据会议纪要.md生成5页幻灯片 的短名为「根据片」，/ppt 帮我根据这份季度销售数据做一个面向管理层的汇报演示文稿 的标题截成「…汇报演示文」、短名为「根据文」。中文用户看不懂任务名，不满足「完整的人话」和收益句。main 上同样如此，但条款要求修好这条路径（前轮漏判）
+
+### Structural Change (`src/host/agent/runtime/foregroundDenialHandoff.ts`)
+- Replaced surface-word recombination (`compactHandoffShortName`) and raw 24-code-point character slicing for Chinese slash/inline-slash skill handoffs with a typed invocation-based naming path:
+  1. Constructed `SlashSkillInvocation` (`{ readonly skillName, readonly matchedText }`) at the invocation boundary in `handOffInThisTurn` from `ctx.turn.activeSkillInvocation`.
+  2. Added `isChineseSkillRequest(body)` (ignoring CJK that appears solely inside a standalone referenced filename in an English request such as `read 会议纪要.md`), `fitsSkillTitleBudget(text)` (`<= 24` code points and `<= 48` display width, `>= 2` code points), and `resolveChineseSkillName(body, invocation)`.
+  3. `resolveChineseSkillName` returns a single frozen localized `{ title, shortName }` pair anchored to the resolved `invocation.skillName` via `neutralSkillName(invocation.skillName)`: preserves the complete user phrase as `title` when safe and within budget, or falls back to the localized `neutralSkillName` pair (`{ title: '演示文稿任务', shortName: '演示文稿' }` in `zh`) without cutting mid-word or synthesizing short names from first/last tokens.
+  4. Left all English slash-skill behavior (`ab872506d5`), non-slash Chinese/mixed-language handoffs, draft-deletion handoffs, distill chip labels, and distill reply copy completely unchanged.
+
+### Base (`543f14fca9`) vs Candidate (`4a4788ed7`) Reproduction
+Executed through the real `settleForegroundToolDenial` -> `handOffInThisTurn` -> `executeDelegateTask` -> `SessionCommandCenter` -> `ToolExecutionLedger` (`delegate_task`) -> `BackgroundTaskLedger` -> `backgroundTaskLabels` path in `tests/unit/agent/runtime/foregroundDenialHandoff.naming.test.ts` (`zh` locale):
+
+| Input | Base (`543f14fca9`) | Candidate (`4a4788ed7`) | Stored `delegate_task` (`fg-handoff:`) & Background Panel |
+| --- | --- | --- | --- |
+| `/ppt 把会议纪要.md做成5页PPT，商务风格` | **FAIL**: `title: "把会议纪要.md做成5页PPT，商务风格"`, `shortName: "页做成"` | `title: "把会议纪要.md做成5页PPT，商务风格"`, `shortName: "演示文稿"` | `short_name: "演示文稿"`, panel: `"把会议纪要.md做成5页PPT，商务风格"` |
+| `/ppt 把会议纪要做成5页PPT` | **FAIL**: `title: "把会议纪要做成5页PPT"`, `shortName: "页做成"` | `title: "把会议纪要做成5页PPT"`, `shortName: "演示文稿"` | `short_name: "演示文稿"`, panel: `"把会议纪要做成5页PPT"` |
+| `/ppt 根据会议纪要.md生成5页幻灯片` | **FAIL**: `title: "根据会议纪要.md生成5页幻灯片"`, `shortName: "根据片"` | `title: "根据会议纪要.md生成5页幻灯片"`, `shortName: "演示文稿"` | `short_name: "演示文稿"`, panel: `"根据会议纪要.md生成5页幻灯片"` |
+| `/ppt 帮我根据这份季度销售数据做一个面向管理层的汇报演示文稿` | **FAIL**: `title: "根据这份季度销售数据做一个面向管理层的汇报演示文"`, `shortName: "根据文"` | `title: "演示文稿任务"`, `shortName: "演示文稿"` | `short_name: "演示文稿"`, panel: `"演示文稿任务"` |
+| `/ppt 将产品方案转成6页演示文稿` | **FAIL**: `shortName: "文稿演示"` | `title: "将产品方案转成6页演示文稿"`, `shortName: "演示文稿"` | verified |
+| `/ppt 把季度复盘整理成一份汇报PPT` | **FAIL**: `shortName: "汇报一份"` | `title: "把季度复盘整理成一份汇报PPT"`, `shortName: "演示文稿"` | verified |
+| `/ppt 基于客户访谈记录做一份PPT` | **FAIL**: `shortName: "基于一份"` | `title: "基于客户访谈记录做一份PPT"`, `shortName: "演示文稿"` | verified |
+| `/ppt 用销售汇总表制作8页幻灯片` | **FAIL**: `shortName: "用片"` | `title: "用销售汇总表制作8页幻灯片"`, `shortName: "演示文稿"` | verified |
+| `/ppt 做一份季度销售汇报PPT` | **FAIL**: `shortName: "做汇报"` | `title: "做一份季度销售汇报PPT"`, `shortName: "演示文稿"` | verified |
+| `/ppt 写一份产品发布演示文稿` | **FAIL**: `shortName: "写文稿"` | `title: "写一份产品发布演示文稿"`, `shortName: "演示文稿"` | verified |
+| `请使用 /ppt 技能（商务风格）：将这份季度经营分析整理成汇报演示文稿` | **FAIL**: `shortName: "文稿演示"` | `title: "将这份季度经营分析整理成汇报演示文稿"`, `shortName: "演示文稿"` | verified |
+| `请用 /ppt 技能（商务风格）：根据这份覆盖全年的季度经营分析与竞品调研材料做一份演示文稿` | **FAIL**: `title: "根据这份覆盖全年的季度经营分析与竞品调研材料做一"`, `shortName: "根据一"` | `title: "演示文稿任务"`, `shortName: "演示文稿"` | verified |
+| `/ppt Q3销售数据整理成5页PPT` | **FAIL**: `shortName: "Q3 PPT"` | `title: "Q3销售数据整理成5页PPT"`, `shortName: "演示文稿"` | verified |
+| Alias `/slides` (`skillName: 'ppt'`) vs `/ppt` sibling turn vs `/docx` | **FAIL**: `shortName: "页做成"` | `演示文稿` (distinct `id`/`laneKey` across turns) vs `文档` | verified |
+
+### Raw RED Lines Before Fix (on `543f14fca9`)
+Command:
+```sh
+npx vitest run tests/unit/agent/runtime/foregroundDenialHandoff.naming.test.ts -t "uses invocation-based Chinese naming|uses the resolved skill identity" --reporter=verbose
+```
+```text
+⎯⎯⎯⎯⎯⎯ Failed Tests 14 ⎯⎯⎯⎯⎯⎯⎯
+ FAIL  tests/unit/agent/runtime/foregroundDenialHandoff.naming.test.ts > slash skill handoff titles > uses invocation-based Chinese naming for /ppt 把会议纪要.md做成5页PPT，商务风格
+AssertionError: expected { title: '把会议纪要.md做成5页PPT，商务风格', …(1) } to deeply equal { title: '把会议纪要.md做成5页PPT，商务风格', …(1) }
+-   "shortName": "演示文稿",
++   "shortName": "页做成",
+    "title": "把会议纪要.md做成5页PPT，商务风格",
+ FAIL  tests/unit/agent/runtime/foregroundDenialHandoff.naming.test.ts > slash skill handoff titles > uses invocation-based Chinese naming for /ppt 把会议纪要做成5页PPT
+AssertionError: expected { title: '把会议纪要做成5页PPT', …(1) } to deeply equal { title: '把会议纪要做成5页PPT', …(1) }
+-   "shortName": "演示文稿",
++   "shortName": "页做成",
+    "title": "把会议纪要做成5页PPT",
+ FAIL  tests/unit/agent/runtime/foregroundDenialHandoff.naming.test.ts > slash skill handoff titles > uses invocation-based Chinese naming for /ppt 根据会议纪要.md生成5页幻灯片
+AssertionError: expected { title: '根据会议纪要.md生成5页幻灯片', …(1) } to deeply equal { title: '根据会议纪要.md生成5页幻灯片', …(1) }
+-   "shortName": "演示文稿",
++   "shortName": "根据片",
+    "title": "根据会议纪要.md生成5页幻灯片",
+ FAIL  tests/unit/agent/runtime/foregroundDenialHandoff.naming.test.ts > slash skill handoff titles > uses invocation-based Chinese naming for /ppt 帮我根据这份季度销售数据做一个面向管理层的汇报演示文稿
+AssertionError: expected { …(2) } to deeply equal { title: '演示文稿任务', shortName: '演示文稿' }
+-   "shortName": "演示文稿",
+-   "title": "演示文稿任务",
++   "shortName": "根据文",
++   "title": "根据这份季度销售数据做一个面向管理层的汇报演示文",
+ Test Files  1 failed (1)
+      Tests  14 failed | 119 skipped (133)
+```
+
+### Raw GREEN Lines After Fix (on `4a4788ed7`)
+Command:
+```sh
+npx vitest run tests/unit/agent/runtime/foregroundDenialHandoff.naming.test.ts
+```
+```text
+  ✓ tests/unit/agent/runtime/foregroundDenialHandoff.naming.test.ts (133 tests) 966ms
+
+ Test Files  1 passed (1)
+      Tests  133 passed (133)
+```
+
+### Reverse Mutation C (Chinese Invocation-Based Naming)
+Backed up via `cp src/host/agent/runtime/foregroundDenialHandoff.ts /tmp/fg-handoff-r5.bak.ts`, disabled the `isChineseSkillRequest(body)` invocation-naming branch, ran vitest on both the short-name and long-title G1 regression cases, then restored via `cp /tmp/fg-handoff-r5.bak.ts src/host/agent/runtime/foregroundDenialHandoff.ts` (not `git checkout`).
+
+```text
+=== MUTATION C (RED) ===
+⎯⎯⎯⎯⎯⎯⎯ Failed Tests 2 ⎯⎯⎯⎯⎯⎯⎯
+ FAIL  tests/unit/agent/runtime/foregroundDenialHandoff.naming.test.ts > slash skill handoff titles > uses invocation-based Chinese naming for /ppt 把会议纪要.md做成5页PPT，商务风格
+AssertionError: expected { title: '把会议纪要.md做成5页PPT，商务风格', …(1) } to deeply equal { title: '把会议纪要.md做成5页PPT，商务风格', …(1) }
+-   "shortName": "演示文稿",
++   "shortName": "页做成",
+    "title": "把会议纪要.md做成5页PPT，商务风格",
+ FAIL  tests/unit/agent/runtime/foregroundDenialHandoff.naming.test.ts > slash skill handoff titles > uses invocation-based Chinese naming for /ppt 帮我根据这份季度销售数据做一个面向管理层的汇报演示文稿
+AssertionError: expected { …(2) } to deeply equal { title: '演示文稿任务', shortName: '演示文稿' }
+-   "shortName": "演示文稿",
+-   "title": "演示文稿任务",
++   "shortName": "根据文",
++   "title": "根据这份季度销售数据做一个面向管理层的汇报演示文",
+ Test Files  1 failed (1)
+      Tests  2 failed | 131 skipped (133)
+=== MUTATION C RESTORED (GREEN) ===
+ Test Files  1 passed (1)
+      Tests  2 passed | 131 skipped (133)
+```
+
+### Council Suggested Checks Result
+1. **Two targets with the same display name; verify only the intended stable identity changes**: Verified in `uses the resolved skill identity across aliases, skills, and same-shortName turns` — two distinct turns (`/slides` alias resolving to `ppt`, and `/ppt` on a second turn) share the localized `shortName: "演示文稿"` while maintaining distinct `id` and `laneKey`, whereas invoking `/docx` changes the resolved output identity to `shortName: "文档"`.
+2. **Compare the same failing input on base and candidate under identical conditions and isolate the smallest differing step**: Isolated in `handoffTitle` / `handOffInThisTurn` — the smallest differing step is routing `isChineseSkillRequest(body)` for slash/inline-slash invocations to `resolveChineseSkillName(body, slashInvocation)` instead of falling through to 24-code-point character slicing + `compactHandoffShortName` token recombination (confirmed by Mutation C above).
+
+### Verification & Gate Summary (on `4a4788ed7`)
+- `npx vitest run tests/unit/agent/runtime/foregroundDenialHandoff.naming.test.ts`: **PASS** (`1 passed (1)`, `133 passed (133)` — all 119 frozen tests at `543f14fca9` unchanged + 14 new tests).
+- `npx vitest run tests/unit/agent/runtime tests/unit/services/skills tests/renderer/components/chatInput.selectAllDeleteClearsChips.test.tsx tests/renderer/components/inputAddSubmenu.presentation.test.tsx tests/renderer/components/skillChip.locale.test.tsx tests/renderer/utils/backgroundTaskLabel.test.ts`: **PASS** (`149 passed (149)`, `2318 passed | 6 skipped (2324)`).
+- `npx eslint src/host/agent/runtime/foregroundDenialHandoff.ts tests/unit/agent/runtime/foregroundDenialHandoff.naming.test.ts`: **PASS** (0 errors, 0 warnings).
+- `npm run -s typecheck`: **PASS** (exit 0).
+- `node scripts/tsc-tests-ratchet.mjs`: **PASS** (`current=0 baseline=0 delta=0`).
+- `node scripts/host-chinese-error-ratchet.mjs`: **PASS** (`current=146 baseline=146`, sync bridge `0/0`).
+- `node scripts/attention-budget-ratchet.mjs`: **PASS** (`current=86 baseline=86`, voice `103/103`).
+- `node scripts/check-copy.mjs`: **PASS** (`pressure-word=0`, `ellipsis=0`, `jargon=0/4`).
+- `node scripts/check-design-system.mjs`: **PASS** (`bare-button=642 < baseline 695`).
+- `npm run -s check:snapshot-replay-sync`: **PASS** (`base=f2cbdf1afc，敏感变更 0 个，快照变更 0 个`).
+- `npx tsx scripts/check-prompt-gate-evidence.ts`: **PASS** (`Prompt gate evidence gate passed.`, receipt `docs/eval/prompt-receipts/20117261dc7a6745a47de814571349338034eaf0cb2e0512f1e4bd4f3a330891.json`).
+- `bash scripts/check-hardcoded-models.sh` (on staged `.ts` files): **PASS** (`✓ 检查通过，无违规`).
+- Public `gates:fast` subchecks (`check-provider-symmetry.sh --quiet`, `shell-fail-loud-lint.mjs`, `scripts/ci/check-no-direct-app-exec.mjs`, `scripts/ci/shared-host-boundary.mjs`, `scripts/ci/user-visible-leak.mjs`, `check-prompt-version-bump.sh`): **PASS** (all exited 0).
+- `npm run gates:fast`:
+  ```text
+  ✗ gates:fast FAILED: FAIL: private inputs missing. receipt=bb35f2b3-f331-4baf-88f9-f72fc8a73d5b
+  ```
+  Cloud Sandbox does not mount `code-agent-private-archive/eval` (`NEO_EVAL_ANSWERS_DIR`); private inputs were not fabricated, and every public check inside `gates:fast` passed.
+- File size check: `src/host/agent/runtime/foregroundDenialHandoff.ts` = 803 lines (< 1000); `src/renderer/components/features/chat/ChatInput/index.tsx` untouched.
+- **Live Xiaomi web build check (Verification item 3)**: Unavailable in this Cloud Sandbox (no Mac mini `neo-realrun.mjs`, no Xiaomi dogfood web build / `XIAOMI_API_KEY`). Per Verification item 3, the production-entry `settleForegroundToolDenial` + `delegate_task` ledger + `BackgroundTaskLedger` + `backgroundTaskLabels` tests stand for this fix, and the earlier real runs remain valid for the distill chip and reply.
