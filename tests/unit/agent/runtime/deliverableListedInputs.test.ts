@@ -13,6 +13,7 @@ vi.mock('../../../../src/host/services/infra/logger', () => {
 });
 
 import { runDeliverableDiskCheckGate } from '../../../../src/host/agent/runtime/deliverableDiskCheck';
+import { findReadOnlyListedInputs } from '../../../../src/host/agent/runtime/listedInputEvidence';
 import type { RequestedOutputs } from '../../../../src/host/task/requestedOutputSlots';
 import type { Message } from '../../../../src/shared/contract';
 
@@ -1055,20 +1056,54 @@ describe('a list whose opening does not say the pages are material stays owed', 
     expect(result.reply).toBe(result.finalText);
   });
 
+  // 助手真写过的交办说明（只去掉了会让核对整个跳过的「无占位符」）。
+  const facts = ['本周新签 12 单，回款 86 万。', '本周上线 2 个功能，修复 9 个问题。', '本周受理 340 个咨询，满意度 96%。'];
+  it.each([
+    ['the list says what the three pages contain', '在工作区下有三个 HTML 页面，内容分别是销售、产品、客服三个方向的本周工作。请读取这三个文件，把内容整理合并成一份结构清晰的中文周报，保存为工作区下的 本周周报.html。\n\n三个页面的已知内容（仍以文件实际内容为准，读取后核对）：'],
+    ['the sources are said to exist', '请把三个页面的内容整理成一份周报，保存为 本周周报.html。\n\n三个源文件已确认存在，内容如下（可直接使用，也可自行 Read 复核）：'],
+    ['the file names follow', '目标：把三个部门的周报页面合并整理成一份统一的中文周报文档，交付到工作区根目录的「本周周报.html」。\n\n三个源文件就在工作目录里，文件名分别是：'],
+  ])('a real instruction leaves nothing missing: %s', async (_what, opening) => {
+    const result = await gate(`${opening}\n${PAGES.map((page, i) => `- ${page}：${facts[i]}`).join('\n')}\n\n每个文件只有一行正文。${closing}`, PAGES, ['本周周报.html']);
+
+    expect(result.missing).toEqual([]);
+    expect(result.reply).toBe(result.finalText);
+  });
+
+  it('a report whose own name holds the word digest is still the output', async () => {
+    const result = await gate(`任务：把工作区里的三个页面整理成一份汇总周报。\n\n源文件：\n${PAGES.map((page, i) => `${i + 1}. ${page}`).join('\n')}\n\n要求：\n1. 先完整读取三个页面。\n2. 生成一份汇总周报，保存为：\n工作区下的单个文件：周报-汇总.html${closing}`, PAGES, ['周报-汇总.html']);
+
+    expect(result.missing).toEqual([]);
+  });
+
+  it.each([
+    '两个页面的已知内容：',
+    '做个活动官网。两个页面的内容：',
+    '参考这两个竞品页面，落地活动站。两个页面的内容：',
+    '请读取这两个需求文件，合并成一份方案，然后落地活动站。两个页面的内容：',
+    '目录下有两个需求文件。两个页面的内容：',
+    '目录下有三个页面。两个页面的内容：',
+    '完成后目录下有两个页面。两个页面的内容：',
+    '目录下有两个页面。落地两个页面的内容：',
+  ])('a label about the content of the pages is not enough by itself: %s', async (opening) => {
+    const result = await gate(`${opening}\n${list}\n${endings[1]}${closing}`, ['a.html', 'b.html'], ['说明.md']);
+
+    expect(result.missing).toEqual(['a.html', 'b.html']);
+  });
+
   it('a label that repeats pages already read keeps them inputs', async () => {
     const result = await gate(`请读取以下三个页面文件，把它们的内容合并成一份周报，保存为 本周周报.md。\n\n文件路径：\n${PAGES.map((page, i) => `${i + 1}. ${workspace}/${page}`).join('\n')}${closing}`, PAGES, ['本周周报.md']);
 
     expect(result.missing).toEqual([]);
   });
 
-  // 改写途中自己量出来的写法：同一段文字能拆成好几种读法时，耗时会随长度翻倍。
-  it.each(['需要', '源文件原文', '目录下有', '准备两份', '\n', '说明。a.html '])('a long run of %j is judged quickly', async (unit) => {
+  // 改写途中自己量出来的写法：同一段文字能拆成好几种读法时，耗时会随长度翻倍。直接量判定函数，不把解析器自己的耗时算进来。
+  it.each(['需要', '源文件原文', '目录下有', '准备两份', '\n', '说明。a.html '])('a long run of %j is judged quickly', (unit) => {
     for (const size of [60, 280, 1_000]) {
-      const run = unit.repeat(Math.ceil(size / unit.length));
+      const request = `${unit.repeat(Math.ceil(size / unit.length))}\n${list}\n${endings[1]}${closing}`;
       const startedAt = performance.now();
-      await gate(`${run}\n${list}\n${endings[1]}${closing}`, ['a.html', 'b.html'], ['说明.md']);
+      findReadOnlyListedInputs({ request, requestFiles: ['a.html', 'b.html'], missing: ['a.html', 'b.html'], produced: ['说明.md'], isUntouchedExistingFile: () => true });
 
-      expect(performance.now() - startedAt).toBeLessThan(5_000);
+      expect(performance.now() - startedAt).toBeLessThan(2_000);
     }
   }, 60_000);
 });

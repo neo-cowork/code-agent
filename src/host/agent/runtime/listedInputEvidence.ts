@@ -77,8 +77,8 @@ const REPORT_SECTION_RE = /(?:每个|每一个|各个)[^，,。；;]{0,6}(?:页�
 /** 「把那几页……」后面接这些才是取材：归纳、对比，或装进另一份新东西。 */
 const READ_PREDICATE_RE = new RegExp(String.raw`读|提取|分析|对比|比较|(?:整理|梳理)(?!一遍|好|整齐|干净)|汇总|合并|总结|归纳|整合|提炼|概括|(?:进|入|到|成|为)\s*(?:一\s*[份篇张]|同一|这份)(?![^，,。；;]{0,10}(?:风格|样式|主题|版式|布局|色|(?<!汇总|合并|综合|整合|精简)版\s*$))|原样|不动|不变|\b(?:read|summar\w*|merg\w*|combin\w*|compil\w*)\b|\bin(?:to)?\s+(?:(?:an?|one|the)\s+(?:\w+\s+){0,3}(?:report|summary|document|file|page|deck|table|overview|list)\b|\S+\.\w+)`, 'iu');
 
-/** 「三个文件都很小」「每个页面结构很简单」只是介绍手上的材料。 */
-const PLAIN_DESCRIPTION_RE = /(?:页面|网页|文件)(?:的?(?:结构|内容|正文|篇幅))?\s*都?(?:很|比较|非常)(?:小|短|简单|简短)(?:（[^（）]*）?)?\s*$/u;
+/** 「三个文件都很小」「每个页面结构很简单」「每个文件只有一行正文」只是介绍手上的材料。 */
+const PLAIN_DESCRIPTION_RE = /(?:页面|网页|文件)(?:的?(?:结构|内容|正文|篇幅))?\s*都?(?:(?:很|比较|非常)(?:小|短|简单|简短)|只有一[行句段](?:正文|文字|内容|话))(?:（[^（）]*）?)?\s*$/u;
 /** 「基于这两个页面做英文版」要的是页面的另一版。 */
 const NEW_VERSION_RE = /(?:做|出|弄|生成|制作)(?![^，,。；;]{0,8}一份)[^，,。；;]{0,8}?(?<!汇总|合并|综合|整合|精简)版本?\s*$/u;
 
@@ -110,13 +110,20 @@ const EXISTING_RE = new RegExp(String.raw`(?:${PLACE}[下里中内]?|[下里中�
 /** 「有两个页面待开发」「完成后目录下有……」：东西还没有。 */
 const NOT_YET_RE = /待|需|要(?!点)|缺|没|未|应|完成|做完|交付时|最终|最后|届时|到时|\b(?:to|needs?|should|must|will|after|once|missing)\b/iu;
 /** 引言里不改变意思的词；材料的名目后面、「目录下」前面只能是它们。 */
-const PLAIN_WORD = String.raw`${COUNT}|以下|下列|下面|上面|上述|如下|分别|需要?|所需|页面|网页|文件|单页|单行|单文件|本地|绝对|工作区|工作目录|工作空间|根目录|目录|文件夹|内容|正文|原文|数据|补充|路径|清单|列表|要点|完整|核心|实际|已确认|已读取|任务|[要待可供仅用这那该此些的了里中内下在是为有都均各及其和与到就]|\b(?:html|workspace|the|these|this|an?|following|below|two|three|four|five|\d+|pages?|files?|folder|directory|working|current|has|have|contains?|contents?|are|is|as|follows?|of|in|to|and|weekly|here)\b`;
+const PLAIN_WORD = String.raw`${COUNT}|以下|下列|下面|上面|上述|如下|分别|需要?|所需|页面|网页|文件|单页|单行|单文件|本地|绝对|工作区|工作目录|工作空间|根目录|目录|文件夹|内容|正文|原文|数据|补充|路径|清单|列表|要点|完整|核心|实际|已确认|已读取|已知|存在|任务|[要待可供仅用这那该此些的了里中内下在是为有都均各及其和与到就]|\b(?:html|workspace|the|these|this|an?|following|below|two|three|four|five|\d+|pages?|files?|folder|directory|working|current|has|have|contains?|contents?|are|is|as|follows?|of|in|to|and|weekly|here)\b`;
 const PLAIN_WORDS_RE = new RegExp(PLAIN_WORD, 'giu');
 const isPlain = (text: string) => !/\p{L}/u.test(text.replace(PLAIN_WORDS_RE, ' '));
 /** 数量前面是认不得的词，多半是动词：「准备两份素材」「落地两屏」是要求，不是名目。 */
 const ORDERS_COUNT_RE = /([\u4e00-\u9fff]{2})(?=[一二两三四五六七八九十几\d]{1,4}\s*[个份张页屏套版篇])/u;
 /** 接在材料后面介绍清单的半句：「内容分别是销售、产品、客服三个板块」。 */
-const DESCRIBES_LIST_RE = /^\s*(?:其?(?:内容|正文|原文|路径|要点)|分别|如下|具体|都|均|各)/u;
+const DESCRIBES_LIST_RE = /^\s*(?:其?(?:内容|正文|原文|路径|要点|文件名|名称)|分别|如下|具体|都|均|各)/u;
+const PAGE_COUNT_RE = new RegExp(String.raw`([两二三四五六七八九十]|\d{1,3})\s*个([^，,。；;：:]{0,8}?)${PAGE_NOUN}`, 'iu');
+/** 「三个页面」「这三个 HTML 文件」里的数；「两个需求文件」「两个竞品页面」说的是别的东西，不算。 */
+const countedPages = (text: string) => {
+  const found = PAGE_COUNT_RE.exec(text);
+  return found && isPlain(found[2]) ? found[1] : undefined;
+};
+const MERGES_INTO_ONE_RE = new RegExp(String.raw`(?:${DIGEST_VERB})[成为]一\s*[份篇]`, 'u');
 /** 指着后面的话才管得到隔了一句的清单。 */
 const POINTS_FORWARD_RE = /以下|下列|下面|如下|\b(?:following|below)\b/iu;
 /** 「补充：」「文件路径：」是小节名，自己没说底下是什么。 */
@@ -302,7 +309,13 @@ function onlyNamesMaterial(clause: string): 'source' | 'existing' | undefined {
 
 /** 这半句指着那几页取材：「读取以下两个页面」「把它们合并」「以下页面的对比」。 */
 const readsPages = (clause: string, names: RegExp) => clauseUse(clause, names) === 'reads'
-  || findPointing(clause, `${TAKES_FROM}|${DIGEST}`, `${names.source}|${DEFINITE_PAGES}`) !== undefined || DIGEST_OF_PAGES_RE.test(clause);
+  || findPointing(clause, `${TAKES_FROM}|${DIGEST}`, `${names.source}|${DEFINITE_PAGES}`) !== undefined || DIGEST_OF_PAGES_RE.test(clause.replace(FILE_NAME_RE, '文件'));
+
+/** 「三个页面的已知内容」：数了页数，此外没说别的，返回页数。 */
+const countsPagesOnly = (sentence: string) => (isPlain(sentence) ? countedPages(sentence) : undefined);
+/** 「目录下有三个页面」「请读取这三个文件，把内容合并成一份周报」说的那几页，和后面「三个页面的内容」是同一批。 */
+const speaksOfSamePages = (sentence: string, count: string) => splitClauses(sentence)
+  .some((clause) => countedPages(clause) === count && (labelsMaterial(clause) === 'existing' || MERGES_INTO_ONE_RE.test(sentence)));
 
 /** 这句话点明要做出一组东西，后面列的就是它们。 */
 const announcesSet = (sentence: string) => MAKES_WHAT_FOLLOWS_RE.test(sentence)
@@ -317,6 +330,7 @@ type ListRole = 'asked' | 'material' | 'label' | 'unclear';
 /** 引言怎么说后面那份清单，离得最近的话优先。一句引言都没有返回 undefined。 */
 function listRole(leadIn: readonly string[], names: RegExp): ListRole | undefined {
   let role: ListRole | undefined;
+  const count = countsPagesOnly(leadIn[leadIn.length - 1] ?? '');
   for (const [back, sentence] of [...leadIn].reverse().entries()) {
     if (announcesSet(sentence.replace(ALREADY_DONE_RE, ' '))) return 'asked';
     const clauses = splitClauses(sentence).filter((clause) => /\p{L}/u.test(clause)).reverse();
@@ -324,7 +338,7 @@ function listRole(leadIn: readonly string[], names: RegExp): ListRole | undefine
     const nearest = clauses.findIndex((clause) => !DESCRIBES_LIST_RE.test(clause) || labelsMaterial(clause));
     const material = clauses.some((clause, index) => (index === nearest && labelsMaterial(clause)) || (readsPages(clause, names) && (index === nearest || DEFINITE_PAGES_RE.test(clause))));
     // 「完成后目录下有两个页面」说的是以后。
-    if (material && (back === 0 || POINTS_FORWARD_RE.test(sentence)) && !(labelsMaterial(clauses[nearest] ?? '') === 'existing' && NOT_YET_RE.test(sentence))) return 'material';
+    if (material && (back === 0 || POINTS_FORWARD_RE.test(sentence) || (back === 1 && count !== undefined && speaksOfSamePages(sentence, count))) && !(labelsMaterial(clauses[nearest] ?? '') === 'existing' && NOT_YET_RE.test(sentence))) return 'material';
     role = SECTION_LABEL_RE.test(sentence) && role !== 'unclear' ? 'label' : 'unclear';
   }
   return role;
