@@ -1,12 +1,15 @@
+import { defaultLaunchSummary } from '../../shared/constants/pendingApproval';
 import type { SwarmRunScope } from '../../shared/contract/swarm';
 import { normalizeCancellationReason } from '../../shared/contract/cancellation';
 import { stableAgentTeamApprovalId } from './agentTeamDurableAdapter';
+import { getHostUiLocale } from '../config/hostUiLocale';
+import { divisionCopy } from '../../shared/i18n/taskDivision';
 import { stripWorkdirPrefix } from './workdirPrefix';
 import {
   agentTeamTaskPermissionProfile,
   getAgentTeamDurableRuntime,
 } from './agentTeamDurableAdapter';
-import type { AgentTeamDurableController } from './agentTeamDurableTypes';
+import type { AgentTeamDurableController, AgentTeamDurableStartInput } from './agentTeamDurableTypes';
 import type { AgentTask } from './parallelAgentCoordinatorTypes';
 import type { ModelConfig } from '../../shared/contract';
 import { AgentFailureCode } from '../../shared/contract/agentFailure';
@@ -35,11 +38,15 @@ export async function requestDurableAgentTeamLaunchApproval(input: {
     const approval = await launchGate.requestApproval({
       scope: input.scope,
       requestId: approvalId,
-      summary: `准备并行启动 ${input.tasks.length} 个 agent`,
+      summary: input.tasks.some(t => t.division === 'library')
+        ? divisionCopy[getHostUiLocale()].save
+        : defaultLaunchSummary(input.tasks.length),
       tasks: input.tasks.map((task) => ({
         id: task.id,
         role: task.role,
-        task: stripWorkdirPrefix(task.task),
+        ...(task.explicitName ? { explicitName: task.explicitName } : {}),
+        task: task.division ? stripWorkdirPrefix(task.task).split('\n')[0] : stripWorkdirPrefix(task.task),
+        ...(task.division ? { divisionDuty: task.check?.kind } : {}),
         dependsOn: task.dependsOn,
         tools: [...task.tools],
         writeAccess: !input.readonlyRoles.includes(task.role.toLowerCase()),
@@ -61,6 +68,7 @@ export function startAgentTeamDurableController(input: {
   logicalOperationId: string;
   tasks: AgentTask[];
   modelConfig: ModelConfig;
+  resume?: AgentTeamDurableStartInput['resume'];
 }): Promise<AgentTeamDurableController> {
   return getAgentTeamDurableRuntime().start({
     scope: input.scope,
@@ -68,6 +76,7 @@ export function startAgentTeamDurableController(input: {
     logicalOperationId: input.logicalOperationId,
     sideEffect: input.tasks.some((task) => agentTeamTaskPermissionProfile(task) !== 'readonly'),
     tasks: input.tasks,
+    resume: input.resume,
     model: {
       provider: String(input.modelConfig.provider),
       model: String(input.modelConfig.model),
@@ -81,6 +90,7 @@ export async function prepareAgentTeamDurableController(input: {
   logicalOperationId: string;
   tasks: AgentTask[];
   modelConfig: ModelConfig;
+  resume?: AgentTeamDurableStartInput['resume'];
 }): Promise<
   | { controller: AgentTeamDurableController }
   | { result: MultiagentExecutionResult }

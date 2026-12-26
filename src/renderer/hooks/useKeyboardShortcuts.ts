@@ -1,3 +1,4 @@
+import { NEW_CONVERSATION_PLACEHOLDER } from '@shared/i18n/storedLabels';
 // ============================================================================
 // Keyboard Shortcuts Hook - 全局快捷键
 // 支持 10+ 常用操作
@@ -319,14 +320,14 @@ export function useKeyboardShortcuts(config: KeyboardShortcutsConfig = {}): void
         case 'session.new':
           if (!enableNewSession) return false;
           logger.info('Shortcut: New session');
-          await createSession('新对话');
+          await createSession(NEW_CONVERSATION_PLACEHOLDER);
           return true;
 
         case 'session.moveToBackground':
           if (!enableBackground || !currentSessionId || !isSessionRunning(currentSessionId)) return false;
           logger.info('Shortcut: Move to background', { sessionId: currentSessionId });
           if (await moveToBackground(currentSessionId)) {
-            await createSession('新对话');
+            await createSession(NEW_CONVERSATION_PLACEHOLDER);
           }
           return true;
 

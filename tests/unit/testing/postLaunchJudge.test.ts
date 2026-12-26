@@ -428,7 +428,7 @@ describe('postLaunchJudge · Jev 初筛', () => {
     expect(estimatePostLaunchPrescreenUsd(TURN, [])).toBeGreaterThan(0);
   });
 
-  it('任一维落 0.35~0.65 ⇒ llmCall 被调一次、judgeModel=生成式', async () => {
+  it('任一维落 0.15~0.85 ⇒ llmCall 被调一次、judgeModel=生成式', async () => {
     // 反向变异：若弃权带被改成「中间也决断」，本例会零调用生成式。
     const prescreen = stubPrescreen(decidingAnswers({ orchestration_pass: { noul: 0.5 } }));
     const llmCall = vi.fn(async () => GENERATIVE);
@@ -449,7 +449,7 @@ describe('postLaunchJudge · Jev 初筛', () => {
   });
 
   it("goal_met choice='garbage' ⇒ 升级", async () => {
-    // 反向变异：若 choice 不校验 criteria 键，garbage + goal_pass.noul≥0.65 会被当成完整决断。
+    // 反向变异：若 choice 不校验 criteria 键，garbage + goal_pass.noul≥0.85 会被当成完整决断。
     const prescreen = stubPrescreen(decidingAnswers({ goal_met: { choice: 'garbage', confidence: 0.9 } }));
     const llmCall = vi.fn(async () => GENERATIVE);
     const verdict = await judgePostLaunchTurn({ turn: TURN, signals: [], prescreen }, llmCall);

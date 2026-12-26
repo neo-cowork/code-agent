@@ -42,6 +42,9 @@ vi.mock('../../../../src/host/services/surfaceExecution/SurfaceExecutionRuntime'
 }));
 
 import { buildCompletionSummaryRecord } from '../../../../src/host/session/completionSummaryService';
+import { createTask } from '../../../../src/host/services/planning/taskStore';
+import { executeTaskCreate } from '../../../../src/host/tools/modules/planning/taskCreate';
+import { executeTaskUpdate } from '../../../../src/host/tools/modules/planning/taskUpdate';
 import { RunFinalizer } from '../../../../src/host/agent/runtime/runFinalizer';
 import { buildGoalContract, GoalModeController } from '../../../../src/host/agent/goalModeController';
 import { appendConversationSummary } from '../../../../src/host/lightMemory/recentConversations';
@@ -72,6 +75,34 @@ describe('RunFinalizer 失败事件', () => {
     finalizer.setModules({ generateId: () => 'a1', addAndPersistMessage: vi.fn() } as never,
       { runPostRun: vi.fn(), runSessionEndLearning: vi.fn() } as never);
     await finalizer.finalizeRun(1, 'hello', { endTrace: vi.fn(), flush: vi.fn(async () => undefined) } as never, 1, { status: 'completed' });
+    expect(events).toContainEqual(expect.objectContaining({
+      type: 'error', data: expect.objectContaining({ code: 'RUN_FAILED' }),
+    }));
+    expect(buildCompletionSummaryRecord).toHaveBeenCalledWith(expect.objectContaining({ status: 'failed' }));
+  });
+
+  it('多文件空响应逐项回报，仍保留失败事件', async () => {
+    const events: AgentEvent[] = [];
+    const finalizer = new RunFinalizer({
+      workingDirectory: '.', sessionId: 'empty-multiple', persistLongTermMemory: false,
+      nudgeManager: { getModifiedFiles: () => new Set() },
+      onEvent: (event: AgentEvent) => events.push(event),
+      modelConfig: { provider: 'claude', model: 'test' },
+      messages: [{ id: 'u1', role: 'user', content: '逐件交付 a.png、b.mp4、c.html，附上原网页和原 PPTX 供对照', timestamp: 1 }],
+      maxIterations: 10,
+      stats: { traceId: 'empty', totalInputTokens: 0, totalOutputTokens: 0, queueDiagnostic: vi.fn() },
+      control: { isCancelled: false, isInterrupted: false },
+      circuitBreaker: { isTripped: () => false, reset: vi.fn() },
+      turn: { currentTurnId: null },
+    } as never);
+    finalizer.setModules({ generateId: () => 'a1', addAndPersistMessage: vi.fn() } as never,
+      { runPostRun: vi.fn(), runSessionEndLearning: vi.fn() } as never);
+    await finalizer.finalizeRun(1, 'hello', { endTrace: vi.fn(), flush: vi.fn(async () => undefined) } as never, 1, { status: 'completed' });
+    const summaries = events.filter(event => event.type === 'message');
+    expect(summaries).toHaveLength(1);
+    for (const file of ['a.png', 'b.mp4', 'c.html', '原网页', '原PPTX']) {
+      expect(summaries[0].data).toMatchObject({ content: expect.stringContaining(file + ' · 未核实') });
+    }
     expect(events).toContainEqual(expect.objectContaining({
       type: 'error', data: expect.objectContaining({ code: 'RUN_FAILED' }),
     }));
@@ -558,5 +589,268 @@ describe('RunFinalizer 失败事件', () => {
       data: expect.objectContaining({ code: 'RUN_FAILED' }),
     }));
     expect(buildCompletionSummaryRecord).toHaveBeenCalledWith(expect.objectContaining({ status: 'completed' }));
+  });
+
+  it('NEO-004: failed multi-file creative task lists every unverified deliverable even without the magic word 逐件', async () => {
+    const events: AgentEvent[] = [];
+    const persisted: Array<{ role: string; content: string }> = [];
+    const finalizer = new RunFinalizer({
+      sessionId: 'sess-mix-06-failed',
+      workingDirectory: '/tmp/nonexistent-mix-06-dir',
+      onEvent: (event: AgentEvent) => events.push(event),
+      modelConfig: { provider: 'openai', model: 'step-canvas-internal' },
+      messages: [
+        {
+          id: 'u1',
+          role: 'user',
+          content: '给海洋科普日做试玩包：离线 reef.html、8 秒无声视频 demo.mp4、两页中文 rules.pptx。',
+          timestamp: 1,
+        },
+      ],
+      maxIterations: 10,
+      stats: { traceId: 't-mix-06', totalInputTokens: 0, totalOutputTokens: 0, queueDiagnostic: vi.fn() },
+      control: { isCancelled: false, isInterrupted: false },
+      circuitBreaker: { isTripped: () => false, reset: vi.fn() },
+      turn: { currentTurnId: null },
+      nudgeManager: { getModifiedFiles: () => new Set(), getModifiedFilesSince: () => [] },
+    } as never);
+    finalizer.setModules(
+      {
+        generateId: () => 'msg-mix-06-summary',
+        addAndPersistMessage: vi.fn(async (msg: { role: string; content: string }) => { persisted.push(msg); }),
+      } as never,
+      { runPostRun: vi.fn(), runSessionEndLearning: vi.fn(async () => undefined) } as never,
+    );
+
+    await finalizer.finalizeRun(
+      1,
+      '给海洋科普日做试玩包：离线 reef.html、8 秒无声视频 demo.mp4、两页中文 rules.pptx。',
+      { endTrace: vi.fn(), flush: vi.fn(async () => undefined) } as never,
+      1,
+      { status: 'failed', error: new Error('stream inactivity timeout') },
+    ).catch(() => undefined);
+
+    const summaryMsg = persisted.find((msg) => msg.role === 'assistant');
+    expect(summaryMsg?.content).toContain('- reef.html · 未核实');
+    expect(summaryMsg?.content).toContain('- demo.mp4 · 未核实');
+    expect(summaryMsg?.content).toContain('- rules.pptx · 未核实');
+  });
+
+  it('reconcileFinalOutputs verifies current-turn Bash/background outputs and 附件 inputs while rejecting pre-existing stale files', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const {
+      findMissingRequestedOutputsOnDisk,
+      reconcileFinalOutputs,
+    } = await import('../../../../src/host/agent/runtime/requestedOutputs');
+
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-reconcile-disk-'));
+    try {
+      const staleTime = new Date(Date.now() - 120_000);
+      const staleFiles = [
+        { name: 'moon.png', body: '<!doctype html><svg xmlns="http://www.w3.org/2000/svg"></svg>' },
+        { name: 'moon.mp4', body: 'stale-previous-session-video-stream' },
+        { name: 'game.html', body: '<!doctype html><html><body>old game</body></html>' },
+      ];
+      for (const file of staleFiles) {
+        const fullPath = path.join(tmpDir, file.name);
+        fs.writeFileSync(fullPath, file.body, 'utf8');
+        fs.utimesSync(fullPath, staleTime, staleTime);
+      }
+
+      // 1) Negative regression (I1): pre-existing files on disk + brand-new request with empty writes
+      //    and no producing tool MUST NOT be treated as delivered outputs or appended as !open: links.
+      const newTurnStartedAt = Date.now();
+      const request = '制作 moon.png、moon.mp4 和 game.html。';
+      expect(findMissingRequestedOutputsOnDisk(request, tmpDir)).toEqual(['moon.png', 'moon.mp4', 'game.html']);
+      expect(findMissingRequestedOutputsOnDisk(request, tmpDir, [], {
+        turnStartedAt: newTurnStartedAt,
+        hasProducingAction: true,
+      })).toEqual(['moon.png', 'moon.mp4', 'game.html']);
+
+      const staleReply = {
+        id: 'a-stale',
+        role: 'assistant' as const,
+        content: '已完成',
+        timestamp: newTurnStartedAt + 100,
+      };
+      await reconcileFinalOutputs(
+        {
+          workingDirectory: tmpDir,
+          messages: [{ id: 'u-stale', role: 'user', content: request, timestamp: newTurnStartedAt }],
+          nudgeManager: { getModifiedFiles: () => new Set(), getModifiedFilesSince: () => [] },
+        } as never,
+        staleReply,
+      );
+      expect(staleReply.content).not.toContain('!open:');
+      expect(staleReply.content).toContain('- moon.png · 未核实');
+      expect(staleReply.content).toContain('- moon.mp4 · 未核实');
+      expect(staleReply.content).toContain('- game.html · 未核实');
+
+      // 2) Partial fresh production: Bash ran and rewrote only game.html (>= turnStartedAt),
+      //    while stale moon.png and moon.mp4 remain unverified.
+      const partialTurnStart = Date.now() - 500;
+      const freshGamePath = path.join(tmpDir, 'game.html');
+      fs.writeFileSync(freshGamePath, '<!doctype html><html><body>new game</body></html>', 'utf8');
+      const partialReply = {
+        id: 'a-partial',
+        role: 'assistant' as const,
+        content: '已完成 game.html。',
+        timestamp: Date.now(),
+      };
+      await reconcileFinalOutputs(
+        {
+          workingDirectory: tmpDir,
+          messages: [
+            { id: 'u-partial', role: 'user', content: request, timestamp: partialTurnStart },
+            {
+              id: 'a-bash-call',
+              role: 'assistant',
+              content: '',
+              timestamp: partialTurnStart + 10,
+              toolCalls: [{ id: 'tc-bash-1', name: 'Bash', arguments: { command: 'python3 render.py' } }],
+            },
+            {
+              id: 't-bash-res',
+              role: 'tool',
+              content: '',
+              timestamp: partialTurnStart + 20,
+              toolResults: [{ toolCallId: 'tc-bash-1', success: true, output: 'wrote game.html' }],
+            },
+          ],
+          nudgeManager: { getModifiedFiles: () => new Set(), getModifiedFilesSince: () => [] },
+        } as never,
+        partialReply,
+      );
+      expect(partialReply.content).not.toContain('- game.html · 未核实');
+      expect(partialReply.content).toContain('- moon.png · 未核实');
+      expect(partialReply.content).toContain('- moon.mp4 · 未核实');
+
+      // 3) Real current-turn outputs from Bash / completed background wake with fresh mtime (>= turnStartedAt)
+      //    ARE verified and NOT marked 未核实.
+      const freshTurnStart = Date.now() - 500;
+      const nowTime = new Date(freshTurnStart + 1000);
+      for (const file of staleFiles) {
+        const fullPath = path.join(tmpDir, file.name);
+        fs.writeFileSync(fullPath, `${file.body}-fresh`, 'utf8');
+        fs.utimesSync(fullPath, nowTime, nowTime);
+      }
+      const freshReply = {
+        id: 'a-fresh',
+        role: 'assistant' as const,
+        content: '已完成 moon.png、moon.mp4 和 game.html 三件作品。',
+        timestamp: freshTurnStart + 1500,
+      };
+      await reconcileFinalOutputs(
+        {
+          workingDirectory: tmpDir,
+          messages: [
+            { id: 'u-fresh', role: 'user', content: request, timestamp: freshTurnStart },
+            {
+              id: 'u-wake',
+              role: 'user',
+              isMeta: true,
+              content: '后台任务 作品制作 已完成，结果摘要：已生成三件作品。',
+              timestamp: freshTurnStart + 1200,
+              metadata: { relayedInput: { source: 'background-wake', taskId: 'session-work-1' } },
+            },
+          ],
+          nudgeManager: { getModifiedFiles: () => new Set(), getModifiedFilesSince: () => [] },
+        } as never,
+        freshReply,
+      );
+      expect(freshReply.content).not.toContain('未核实');
+
+      // 4) 附件 deck.pptx is recognized as an input file, not an unverified deliverable,
+      //    even when the request asks for multiple outputs.
+      const deckPath = path.join(tmpDir, 'deck.pptx');
+      const repairedPath = path.join(tmpDir, 'repaired.pptx');
+      const reportPath = path.join(tmpDir, 'summary.pdf');
+      fs.writeFileSync(deckPath, 'source-deck', 'utf8');
+      fs.utimesSync(deckPath, staleTime, staleTime);
+      fs.writeFileSync(repairedPath, 'repaired-deck', 'utf8');
+      fs.utimesSync(repairedPath, nowTime, nowTime);
+      fs.writeFileSync(reportPath, 'summary-pdf', 'utf8');
+      fs.utimesSync(reportPath, nowTime, nowTime);
+      const pptReply = {
+        id: 'a-ppt',
+        role: 'assistant' as const,
+        content: '已修复并另存为 repaired.pptx，同时输出 summary.pdf，源文件 deck.pptx 未修改。',
+        timestamp: freshTurnStart + 1500,
+      };
+      await reconcileFinalOutputs(
+        {
+          workingDirectory: tmpDir,
+          messages: [
+            { id: 'u-ppt', role: 'user', content: '附件 deck.pptx 背景发白，请修成深蓝底并另存 repaired.pptx 和 summary.pdf。', timestamp: freshTurnStart },
+            {
+              id: 'a-ppt-bash',
+              role: 'assistant',
+              content: '',
+              timestamp: freshTurnStart + 100,
+              toolCalls: [{ id: 'tc-ppt', name: 'Bash', arguments: { command: 'python3 fix_deck.py' } }],
+            },
+            {
+              id: 't-ppt-bash',
+              role: 'tool',
+              content: '',
+              timestamp: freshTurnStart + 200,
+              toolResults: [{ toolCallId: 'tc-ppt', success: true, output: 'done' }],
+            },
+          ],
+          nudgeManager: { getModifiedFiles: () => new Set(), getModifiedFilesSince: () => [] },
+        } as never,
+        pptReply,
+      );
+      expect(pptReply.content).not.toContain('未核实');
+      expect(pptReply.content).not.toContain('- deck.pptx');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('explicit task warnings', () => {
+  it.each(['unclaimed', 'accepted', 'owned', 'explicit'])('finalizes a pending %s task', async (kind) => {
+    const sessionId = crypto.randomUUID();
+    const input = { subject: 'Review quarterly figures', description: 'Check totals' };
+    const tool = { sessionId, abortSignal: new AbortController().signal, logger: { debug: vi.fn() } } as never;
+    const permit = async () => ({ allow: true as const });
+    if (kind === 'explicit') {
+      expect(await executeTaskCreate(input, tool, permit)).toMatchObject({ ok: true });
+    } else {
+      const task = createTask(sessionId, {
+        ...input, owner: kind === 'owned' ? 'analyst' : undefined,
+        metadata: { source: 'desktop_activity', sourceKind: 'activity_todo_candidate', desktopTodoKey: 'key' },
+      });
+      if (kind === 'accepted') {
+        expect(await executeTaskUpdate({ taskId: task.id, desktopAction: 'accept' }, tool, permit))
+          .toMatchObject({ ok: true });
+      }
+    }
+    const addAndPersistMessage = vi.fn();
+    const finalizer = new RunFinalizer({
+      sessionId, persistLongTermMemory: false,
+      nudgeManager: { getModifiedFiles: () => new Set() },
+      onEvent: vi.fn(), modelConfig: { provider: 'claude', model: 'test' },
+      messages: [
+        { id: 'u', role: 'user', content: 'Status', timestamp: 1 },
+        { id: 'a', role: 'assistant', content: 'Ready', timestamp: 2 },
+      ],
+      maxIterations: 10,
+      stats: { traceId: sessionId, totalInputTokens: 0, totalOutputTokens: 0, queueDiagnostic: vi.fn() },
+      control: { isCancelled: false, isInterrupted: false },
+      circuitBreaker: { isTripped: () => false, reset: vi.fn() },
+      turn: { currentTurnId: null },
+    } as never);
+    finalizer.setModules({ generateId: () => 'notice', addAndPersistMessage } as never,
+      { runPostRun: vi.fn(), runSessionEndLearning: vi.fn() } as never);
+    await finalizer.finalizeRun(1, 'Status', { endTrace: vi.fn(), flush: vi.fn(async () => undefined) } as never,
+      1, { status: 'completed' });
+    const warnings = addAndPersistMessage.mock.calls.filter(([msg]) =>
+      msg.metadata?.agentRecoveryNotice?.kind === 'unresolved_tasks');
+    expect(warnings).toHaveLength(kind === 'unclaimed' ? 0 : 1);
+    if (kind !== 'unclaimed') expect(warnings[0][0].content).toContain(input.subject);
   });
 });

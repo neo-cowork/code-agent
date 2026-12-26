@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import type { CronJobExecution } from '@shared/contract';
 import type { RoleWakeFunnel, RoleWakeLedgerBasisCounts, RoleWakeLedgerRecentRow } from '@shared/contract/roleAssets';
+import { readWakeSkipFromResult } from '@shared/cronRunLedger';
 import { ROLE_PROACTIVITY } from '@shared/constants';
 import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { getRoleWakeFunnel, getRoleWakeLedgerRecent } from '../../../services/rolesClient';
@@ -58,10 +59,14 @@ function mergeWakeRows(executions: CronJobExecution[], ledger: RoleWakeLedgerRec
     (a, b) => (a.startedAt ?? a.scheduledAt) - (b.startedAt ?? b.scheduledAt),
   );
   for (const execution of executionsByStart) {
+    const skip = readWakeSkipFromResult(execution.result);
+    if (skip && skip.info?.kind !== 'no_delta') continue;
     const start = execution.startedAt ?? execution.scheduledAt;
     let best: { index: number; distance: number } | null = null;
     for (const item of orderedLedger) {
       if (used.has(item.index)) continue;
+      if ((item.row.decision === 'skipped_no_delta') !== Boolean(skip)) continue;
+      if (execution.completedAt != null && item.row.at > execution.completedAt) continue;
       const distance = item.row.at - start;
       if (distance < 0 || distance > ROLE_PROACTIVITY.WAKE_LEDGER_EXECUTION_MATCH_MS) continue;
       if (!best || distance < best.distance) best = { index: item.index, distance };
@@ -134,9 +139,10 @@ export const RoleWakeLedger: React.FC<{ roleId: string; refreshToken?: number }>
     if (items.length === 0) return '';
     return interpolate(roleCopy.roleWakeNewBasis, { items: items.join(roleCopy.roleWakeNewBasisSeparator) });
   };
-  const decisionSentence = (row: RoleWakeLedgerRecentRow): string => [
+  const decisionSentence = (row: RoleWakeLedgerRecentRow): string => row.decision === 'skipped_no_delta'
+    ? roleCopy.roleWakeDecision.skipped_no_delta : [
     roleCopy.roleWakeDecision[row.decision],
-    reasonSentence(row),
+    row.preflightUnreadable ? roleCopy.roleWakeUnreadable : reasonSentence(row),
     newBasisSentence(row.newBasis),
   ].filter(Boolean).join(' · ');
   return (
@@ -146,7 +152,7 @@ export const RoleWakeLedger: React.FC<{ roleId: string; refreshToken?: number }>
         <div className="mb-3 space-y-1 text-xs text-zinc-400">
           <p data-testid="role-wake-weekly-funnel">{roleCopy.roleWakeWeeklyTitle} · {interpolate(roleCopy.roleWakeWeeklyCounts, {
             wakes: funnel.wakes, reports: funnel.reports, suppressed: funnel.suppressed,
-          })}</p>
+          })}{funnel.skipped != null && <> · {interpolate(roleCopy.roleWakeSkipped, { skipped: funnel.skipped })}</>}</p>
           {funnel.duplicates.length > 0 && (
             <ul className="space-y-1">
               {funnel.duplicates.map(({ at, firstReportedAt }, index) => (
@@ -179,6 +185,7 @@ export const RoleWakeLedger: React.FC<{ roleId: string; refreshToken?: number }>
               quietHours: cc.wakeSkipQuietHours,
               connectorLost: t.cronWakeCadence.connectorLost,
               nameLanguage: language,
+              noDelta: t.cronWakeCadence.noDelta,
               generic: t.cronWakeCadence.skipGeneric,
             }) : null;
             const costText = !row.execution || skipText
@@ -188,7 +195,7 @@ export const RoleWakeLedger: React.FC<{ roleId: string; refreshToken?: number }>
                 : row.execution.flatFee
                   ? cc.costFlatFee
                   : cc.roleWakeNoModel;
-            const value = [row.ledger ? decisionSentence(row.ledger) : '', skipText, costText].filter(Boolean).join(' · ');
+            const value = [row.ledger ? decisionSentence(row.ledger) : '', row.ledger?.decision === 'skipped_no_delta' ? null : skipText, costText].filter(Boolean).join(' · ');
             return (
               <li
                 key={row.key}

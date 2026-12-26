@@ -1,5 +1,5 @@
 import { formatSessionTaskUserDenied } from '../../../src/shared/constants/sessionCommandCenter';
-import { BACKGROUND_TASK_BROWSER_TAKEOVER } from '../../../src/shared/constants';
+import { BACKGROUND_TASK_BROWSER_TAKEOVER, BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../src/shared/constants';
 // @vitest-environment jsdom
 import { renderHook } from '@testing-library/react';
 import { describe, expect, it } from 'vitest';
@@ -12,6 +12,8 @@ import {
   useRunWorkbenchModel,
 } from '../../../src/renderer/hooks/useRunWorkbenchModel';
 import type { ScriptRunSnapshot } from '../../../src/shared/contract/scriptRun';
+import { createScopedSwarmAgentId } from '../../../src/shared/contract/swarm';
+import type { SwarmRunAgentRecord } from '../../../src/shared/contract/swarmTrace';
 import type { SessionState } from '../../../src/renderer/stores/taskStore';
 import type { Task } from '../../../src/shared/contract/backgroundTask';
 import { formatBlockDetail, formatTaskStatus } from '../../../src/renderer/components/features/sidebar/sessionReplayFormatters';
@@ -132,9 +134,46 @@ describe('buildDurableSubagentViews', () => {
       lastOutput: 'verified',
     })]);
   });
+
+  it.each([
+    ['zh', ['调研员 1', '调研员 2', '青禾']],
+    ['en', ['Researcher 1', 'Researcher 2', '青禾']],
+  ] as const)('names members without their role ids (%s)', (language, names) => {
+    const agent = (name: string, position: number, dispatchedTask?: string) => ({
+      agentId: createScopedSwarmAgentId({ sessionId: 's', runId: 'r', treeId: 'r' }, `agent_explore_${position}`),
+      name, role: 'explore', status: 'cancelled', error: null, dispatchedTask,
+    }) as SwarmRunAgentRecord;
+    const views = buildDurableSubagentViews({
+      language, runId: 'r', selectedAgentId: null, agents: [agent('explore', 0), agent('explore-2', 1), agent('青禾', 2, '写摘要')],
+    });
+
+    expect(views.map(view => view.role)).toEqual(names);
+    expect(views.map(view => view.inputSummary)).toEqual(['', '', '写摘要']);
+  });
 });
 
 describe('buildLedgerTaskRecords', () => {
+  it('only projects retry context for incomplete deletes', () => {
+    const task = makeLedgerTask({
+      status: 'failed', completedAt: 200, updatedAt: 250, leftoverPaths: ['/tmp/report.csv'],
+      failure: { reason: BACKGROUND_TASK_DELETE_INCOMPLETE, message: 'Files remain' },
+    });
+    const [row, failed, completed] = buildLedgerTaskRecords([
+      task,
+      { ...task, id: 'other', failure: { message: 'Connection refused' } },
+      { ...task, id: 'done', status: 'completed', failure: undefined },
+    ], 'session-1', 'en');
+    expect(row).toMatchObject({
+      outcomeKey: 'delete-incomplete', ledgerTaskId: task.id, sourceThreadId: task.sessionId,
+      completedAt: 200, leftoverPaths: task.leftoverPaths,
+    });
+    for (const other of [failed, completed]) {
+      expect(other).not.toHaveProperty('ledgerTaskId');
+      expect(other).not.toHaveProperty('completedAt');
+      expect(other).not.toHaveProperty('leftoverPaths');
+    }
+  });
+
   it.each(['zh', 'en'] as const)('localizes a declined task in the current UI language (%s)', (language) => {
     const task = makeLedgerTask({
       status: 'cancelled', source: 'session_command_center',
@@ -521,7 +560,7 @@ describe('buildWorkflowTaskRecord', () => {
       startedAt: 100,
     };
 
-    expect(buildWorkflowTaskRecord(snapshot)).toMatchObject({
+    expect(buildWorkflowTaskRecord(snapshot, 'zh')).toMatchObject({
       id: 'workflow:wf-1',
       scope: 'session',
       title: 'Workflow: 整理产品闭环',
@@ -536,6 +575,35 @@ describe('buildWorkflowTaskRecord', () => {
         { type: 'replay', label: 'Workflow replay' },
       ],
     });
+
+    const withFailedMember: ScriptRunSnapshot = {
+      ...snapshot,
+      agents: [...snapshot.agents, { id: 'wf-1-a3', label: 'Review', status: 'error' }],
+      errorCount: 1,
+    };
+    expect(buildWorkflowTaskRecord(withFailedMember, 'en')?.steps.map(({ title }) => title)).toEqual([
+      'Running: audit', '1 running · 1 done · 1 failed',
+    ]);
+    expect(buildWorkflowTaskRecord(withFailedMember, 'zh')?.steps.map(({ title }) => title)).toEqual([
+      '执行中：audit', '1 执行中 · 1 已完成 · 1 执行失败',
+    ]);
+    const largeMixed: ScriptRunSnapshot = {
+      ...snapshot,
+      agents: [
+        ...Array.from({ length: 12 }, (_, i) => ({ id: `wf-r-${i}`, label: `R${i}`, status: 'running' as const })),
+        ...Array.from({ length: 9 }, (_, i) => ({ id: `wf-d-${i}`, label: `D${i}`, status: 'done' as const })),
+        ...Array.from({ length: 3 }, (_, i) => ({ id: `wf-e-${i}`, label: `E${i}`, status: 'error' as const })),
+      ],
+      runningCount: 12,
+      doneCount: 9,
+      errorCount: 3,
+    };
+    expect(buildWorkflowTaskRecord(largeMixed, 'en')?.steps[1]?.title).toBe('12 running · 9 done · 3 failed');
+    expect(buildWorkflowTaskRecord(largeMixed, 'zh')?.steps[1]?.title).toBe('12 执行中 · 9 已完成 · 3 执行失败');
+    expect(buildWorkflowTaskRecord({ ...withFailedMember, currentPhase: undefined }, 'en')?.steps[0].title).toBe('Running');
+    expect(buildWorkflowTaskRecord({ ...withFailedMember, currentPhase: undefined }, 'zh')?.steps[0].title).toBe('执行中');
+    expect(buildWorkflowTaskRecord({ ...withFailedMember, status: 'completed' }, 'en')?.steps[0].title).toBe('Completed');
+    expect(buildWorkflowTaskRecord({ ...withFailedMember, status: 'completed' }, 'zh')?.steps[0].title).toBe('已完成');
 
     expect(buildWorkflowSubagentViews(snapshot)).toMatchObject([
       {
@@ -656,8 +724,8 @@ describe('buildLedgerTaskRecords — 失败原因语义化清洗（FB-746）', (
 
 describe('useRunWorkbenchModel project-folder failure', () => {
   it.each([
-    ['zh', '记账', '项目文件夹“记账”已被替换，请重新选择并确认。', '请打开项目设置，重新确认这个文件夹，然后再运行一次。'],
-    ['en', 'Expenses', 'Project folder “Expenses” has been replaced. Re-select and confirm it.', "Open the project's settings, re-confirm the folder, then run again."],
+    ['zh', '记账', '项目文件夹“记账”已被替换，请重新选择并确认。', '请打开「编辑空间」，重新确认这个文件夹，然后再运行一次。'],
+    ['en', 'Expenses', 'Project folder “Expenses” has been replaced. Re-select and confirm it.', "Open “Edit space”, re-confirm the folder, then run again."],
   ] as const)('gives the folder and recovery instruction in %s', (language, folder, reason, nextStep) => {
     const { language: previousLanguage } = useAppStore.getState();
     const { tasks: previousTasks } = useBackgroundTaskStore.getState();

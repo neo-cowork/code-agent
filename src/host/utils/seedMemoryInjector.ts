@@ -19,7 +19,7 @@ import {
 import { packMemoryEntries, storedMemoryToEntry } from '../memory/memoryEntryRuntime';
 import { tokenizeQuery } from '../memory/memoryEntryScoring';
 import { MANUAL_STANDING_PREFERENCE_KINDS, memoryInjectionPauses } from '../memory/memoryUsageEviction';
-import type { MemoryPackResult } from '../../shared/contract/memory';
+import type { MemoryEntryScope, MemoryPackResult } from '../../shared/contract/memory';
 import { estimateTokens } from '../context/tokenEstimator';
 import { withMemoryBackgroundGuidance } from '../memory/memoryContextGuidance';
 
@@ -84,10 +84,17 @@ const CATEGORY_LABELS: Record<string, string> = {
  * Returns null if no memories exist or on any error.
  * Designed to be lightweight and non-blocking for the agent loop.
  */
-export function buildSeedMemoryBlock(projectPath?: string, excludeEntryIds: readonly string[] = []): string | null {
+export function buildSeedMemoryBlock(
+  projectPath?: string,
+  excludeEntryIds: readonly string[] = [],
+  options?: { allowedScopes?: MemoryEntryScope[] },
+): string | null {
   try {
     const db = getDatabase();
     if (!db?.isReady) return null;
+    const allowedScopes = options?.allowedScopes;
+    const blockGlobal = Boolean(allowedScopes && !allowedScopes.includes('global'));
+    if (blockGlobal && !projectPath) return null;
 
     // Query recent memories, preferring high-confidence ones
     const decisions = (db.listMemories({
@@ -122,8 +129,10 @@ export function buildSeedMemoryBlock(projectPath?: string, excludeEntryIds: read
     const pausedEntryIds = memoryInjectionPauses(db);
     const excluded = new Set(excludeEntryIds);
     const memories = candidates.filter((memory) => {
-      const entryId = storedMemoryToEntry(memory).id;
-      return !pausedEntryIds.has(entryId) && !excluded.has(entryId);
+      const entry = storedMemoryToEntry(memory);
+      if (allowedScopes && !allowedScopes.includes(entry.scope)) return false;
+      if (blockGlobal && !memory.projectPath) return false;
+      return !pausedEntryIds.has(entry.id) && !excluded.has(entry.id);
     });
 
     if (!memories || memories.length === 0) {
@@ -176,6 +185,7 @@ export async function buildPackedSeedMemoryBlock(options: {
   sessionId?: string;
   query?: string;
   excludeEntryIds?: string[];
+  allowedScopes?: MemoryEntryScope[];
 }): Promise<string | null> {
   const packed = await buildPackedSeedMemory(options);
   return packed?.block ?? null;
@@ -186,6 +196,7 @@ export async function buildPackedSeedMemory(options: {
   sessionId?: string;
   query?: string;
   excludeEntryIds?: string[];
+  allowedScopes?: MemoryEntryScope[];
 }): Promise<{ block: string; packed: MemoryPackResult } | null> {
   try {
     const db = getDatabase();
@@ -201,6 +212,7 @@ export async function buildPackedSeedMemory(options: {
       projectPath: options.projectPath,
       sessionId: options.sessionId,
       excludeEntryIds: [...new Set([...(options.excludeEntryIds || []), ...pausedEntryIds])],
+      allowedScopes: options.allowedScopes,
       statuses: ['active'],
       kinds: [...USER_MEMORY_KINDS],
       maxItems: MAX_SEED_MEMORIES,
@@ -243,6 +255,9 @@ export async function buildPackedManualPreferences(options: {
   projectPath?: string;
   sessionId?: string;
   excludeEntryIds?: string[];
+  allowedScopes?: MemoryEntryScope[];
+  /** 读取失败时抛错，而不是当成没有。 */
+  throwOnError?: boolean;
 }): Promise<{ block: string; packed: MemoryPackResult } | null> {
   try {
     const db = getDatabase();
@@ -252,6 +267,7 @@ export async function buildPackedManualPreferences(options: {
       projectPath: options.projectPath,
       sessionId: options.sessionId,
       excludeEntryIds: [...new Set([...(options.excludeEntryIds || []), ...pausedEntryIds])],
+      allowedScopes: options.allowedScopes,
       kinds: [...MANUAL_STANDING_PREFERENCE_KINDS],
       sourceKinds: ['manual'],
       statuses: ['active'],
@@ -265,6 +281,7 @@ export async function buildPackedManualPreferences(options: {
     logger.info(`[SeedMemory] Injecting ${packed.items.length} user-stated preferences (~${estimateTokens(block)} tokens)`);
     return { block, packed };
   } catch (error) {
+    if (options.throwOnError) throw error;
     logger.warn('[SeedMemory] Failed to build manual preference block, skipping', { error: String(error) });
     return null;
   }
@@ -274,6 +291,9 @@ export async function buildPackedUserDirectives(options: {
   projectPath?: string;
   sessionId?: string;
   excludeEntryIds?: string[];
+  allowedScopes?: MemoryEntryScope[];
+  /** 读取失败时抛错，而不是当成没有。 */
+  throwOnError?: boolean;
 }): Promise<{ block: string; packed: MemoryPackResult } | null> {
   try {
     const db = getDatabase();
@@ -282,6 +302,7 @@ export async function buildPackedUserDirectives(options: {
       projectPath: options.projectPath,
       sessionId: options.sessionId,
       excludeEntryIds: options.excludeEntryIds,
+      allowedScopes: options.allowedScopes,
       kinds: ['directive'],
       statuses: ['active'],
       maxItems: MAX_SEED_MEMORIES,
@@ -293,6 +314,7 @@ export async function buildPackedUserDirectives(options: {
     logger.info(`[SeedMemory] Injecting ${packed.items.length} user directives (~${estimateTokens(block)} tokens)`);
     return { block, packed };
   } catch (error) {
+    if (options.throwOnError) throw error;
     logger.warn('[SeedMemory] Failed to build user directives block, skipping', { error: String(error) });
     return null;
   }

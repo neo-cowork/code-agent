@@ -9,6 +9,8 @@ import { AgentFailureCode } from '../../shared/contract';
 import {
   createHostReason,
   HostReasonCode,
+  hostReasonModelText,
+  type HostReasonValue,
   type PermissionAskResult,
   type PermissionDenialSource,
 } from '../../shared/contract/permission';
@@ -39,11 +41,13 @@ const logger = createLogger('ToolExecutor');
 /** Record a permission decision to the history buffer (+ append-only ledger, ADR-022 第一期) */
 export function recordDecision(
   toolName: string, params: Record<string, unknown>,
-  outcome: HistoryDecisionOutcome, reason: string, startTime: number, trace?: DecisionTrace,
+  outcome: HistoryDecisionOutcome, source: HostReasonValue, startTime: number, trace?: DecisionTrace,
   sessionId?: string, origin: ToolLedgerOrigin = 'desktop', waitMs?: number,
 ): void {
+  const reason = hostReasonModelText(source);
   if (outcome === 'auto-approve') {
-    const rule = trace?.steps.at(-1)?.rule ?? reason;
+    // Shortcuts pass fixed IDs. Classifier text stays in history, never in the rule field.
+    const rule = trace?.steps.at(-1)?.rule ?? (typeof source === 'string' ? source : source.code);
     logger.info('Permission auto-approved', { tool: toolName, rule, sessionId });
   }
   const now = Date.now();

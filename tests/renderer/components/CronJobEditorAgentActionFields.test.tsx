@@ -160,6 +160,20 @@ describe('manual cron agent action fields', () => {
     expect((screen.getByTestId('cron-agent-context-input') as HTMLTextAreaElement).value).toContain('"channel": "ops"');
   });
 
+  it('round trips tracking through extra parameters without losing the snapshot', () => {
+    const context = { channel: 'ops', lastRunSnapshot: 'Kickoff' };
+    openActionTab(agentJob('default', { ...context, trackChanges: true }));
+    const toggle = screen.getByRole('switch', { name: '记住上次看到哪' });
+    const input = screen.getByTestId('cron-agent-context-input') as HTMLTextAreaElement;
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+    fireEvent.click(toggle);
+    expect(JSON.parse(input.value)).toEqual(context);
+    fireEvent.change(input, { target: { value: '{' } });
+    expect(toggle.hasAttribute('disabled')).toBe(true);
+    fireEvent.change(input, { target: { value: JSON.stringify({ ...context, trackChanges: true }) } });
+    expect(toggle.getAttribute('aria-checked')).toBe('true');
+  });
+
   it.each(['', '{}'])('saves %j extra parameters as an empty object without error', async (contextText) => {
     const updateJob = vi.fn(async (_id: string, input: UpdateCronJobInput) => ({ ...agentJob(), ...input }));
     useCronStore.setState({ updateJob });

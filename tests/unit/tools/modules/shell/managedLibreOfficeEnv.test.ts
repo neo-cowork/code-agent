@@ -228,14 +228,15 @@ describe('installed: the managed directory goes to the end of PATH, nothing else
     expect(result.ok && result.env).toMatchObject({ PATH: `${managedDir}${path.delimiter}/usr/bin`, UserInstallation: 'file:///Users/example/my-profile', OSL_SOCKET_PATH: '/Users/example/sockets' });
   });
 
-  it('does not prepare the env when a soffice somewhere else on PATH answers (that copy is not this hook\'s)', () => {
+  it('also prepares the env when the user\'s own soffice answers (it starts in the same sandbox); PATH stays as it was', () => {
     installManaged();
     const otherBin = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-lo-other-'));
     fs.writeFileSync(path.join(otherBin, 'soffice'), '#!/bin/sh\n', { mode: 0o755 });
     delete process.env.CODE_AGENT_LIBREOFFICE_MANAGED_ONLY;
     try {
       const result = run('soffice --version', `/usr/bin${path.delimiter}${otherBin}${path.delimiter}/bin`);
-      expect(result.ok && result.env.UserInstallation).toBeUndefined();
+      expect(result.ok && result.env.UserInstallation).toMatch(/^file:/);
+      expect(result.ok && result.env.PATH).not.toContain(managedDir);
     } finally {
       fs.rmSync(otherBin, { recursive: true, force: true });
     }
@@ -288,5 +289,30 @@ describe('parkMissingRuntime: the Bash module asks whether this run can wait', (
   it('never parks for a refusal that is not worth waiting for', () => {
     expect(() => parkMissingRuntime({ ...refusal, waitable: false }, { runId: 'no-such-run', currentToolCallId: 'c1' })).not.toThrow();
     expect(() => parkMissingRuntime({ ok: false, code: 'ENV_SECRET_UNRESOLVED' }, { runId: 'no-such-run', currentToolCallId: 'c1' })).not.toThrow();
+  });
+});
+
+describe('headless Office typography', () => {
+  it('uses the available macOS font config only for Office and respects caller overrides', async () => {
+    vi.stubEnv('CODE_AGENT_LIBREOFFICE_MANAGED_ONLY', undefined);
+    fs.writeFileSync(path.join(dataDir, 'soffice'), '#!/bin/sh\n', { mode: 0o755 });
+    const { MAC_FONT_CONFIGS } = await import('../../../../../src/shared/constants/presentationPreview');
+    const exists = fs.existsSync;
+    const spy = vi.spyOn(fs, 'existsSync').mockImplementation(file =>
+      MAC_FONT_CONFIGS.some(item => item === file) ? file === MAC_FONT_CONFIGS[1] : exists(file));
+    try {
+      vi.stubEnv('FONTCONFIG_FILE', undefined);
+      expect(run('soffice --headless --convert-to pdf deck.pptx', dataDir)).toMatchObject({
+        ok: true, env: { FONTCONFIG_FILE: MAC_FONT_CONFIGS[1] },
+      });
+      const other = run('echo hello');
+      expect(other.ok).toBe(true);
+      if (other.ok) expect(other.env.FONTCONFIG_FILE).toBeUndefined();
+      const custom = path.join(dataDir, 'fonts.conf');
+      vi.stubEnv('FONTCONFIG_FILE', custom);
+      expect(run('soffice --headless deck.pptx', dataDir)).toMatchObject({ ok: true, env: { FONTCONFIG_FILE: custom } });
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

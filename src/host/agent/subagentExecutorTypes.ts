@@ -18,6 +18,7 @@ import type { TelemetryCollector } from '../telemetry/telemetryCollector';
 
 export interface SubagentConfig {
   name: string;
+  explicitName?: string | null;
   /** 声明式角色的执行引擎；缺省由角色装备解析，再缺省走 native。 */
   engine?: AgentEngineKind;
   /**
@@ -51,6 +52,7 @@ export interface SubagentConfig {
 }
 
 export interface SubagentResult {
+  completionFacts?: import('./subagentCompletionFacts').SubagentCompletionFacts;
   success: boolean;
   output: string;
   error?: string;
@@ -160,6 +162,7 @@ export interface SubagentAttachment {
 }
 
 export interface SubagentExecutionContext {
+  completionFacts?: import('./subagentCompletionFacts').SubagentCompletionFacts;
   /** Identity assigned by a detached wrapper for this spawn invocation only; never inherited by its children. */
   managedAgentId?: string;
   /** Native run identity; never inferred from a process singleton. */

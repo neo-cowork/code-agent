@@ -14,6 +14,7 @@ import { DOCTOR_PROBE_REAL_SUCCESS_MAX_AGE_MS } from '../../../shared/constants/
 import { getConfigService } from '../../services/core/configService';
 import type { DoctorItem } from '../types';
 import { doctorCopy } from '../i18n/doctorCopy';
+import { splitDiagnosticCause } from './diagnosticCause';
 
 function getConnectivityFixCode(errorCode: string | undefined): DoctorFixCode {
   switch (errorCode) {
@@ -38,6 +39,7 @@ function getConnectivityFixCode(errorCode: string | undefined): DoctorFixCode {
  *   - 其他 → warn
  */
 export async function checkProviderConnectivity(): Promise<DoctorItem[]> {
+  const copy = doctorCopy().network;
   const config = getConfigService();
   const settings = config.getSettings();
   const providerEntries = Object.entries(PROVIDER_REGISTRY) as Array<
@@ -59,7 +61,7 @@ export async function checkProviderConnectivity(): Promise<DoctorItem[]> {
           category: 'network',
           name: info.displayName,
           status: 'skip',
-          message: doctorCopy().network.noApiKey,
+          message: copy.noApiKey,
         };
       }
 
@@ -84,7 +86,8 @@ export async function checkProviderConnectivity(): Promise<DoctorItem[]> {
           };
         }
 
-        const code = result.error?.code;
+        const { error } = result;
+        const code = error?.code;
         const isFail = code === 'AUTH_FAILED' || code === 'FORBIDDEN';
         const health = getProviderHealthMonitor().getHealth(providerId);
         if (isFail && health && health.lastSuccessAt > 0
@@ -98,25 +101,38 @@ export async function checkProviderConnectivity(): Promise<DoctorItem[]> {
             message,
             probeHttpStatus,
             details: message,
+            rawDetails: code,
             durationMs,
           };
         }
+        const source = splitDiagnosticCause(error?.message ?? '', code);
+        const suggestion = splitDiagnosticCause(error?.suggestion ?? '', code);
+        const message = error ? copy.summary(error.code, source.readable ?? copy.connectFailed) : copy.connectFailed;
+        const cause = message !== source.readable ? source.readable : undefined;
+        const rawDetails = [code, source.raw ?? cause, suggestion.raw].filter(Boolean).join('\n') || undefined;
         return {
           category: 'network',
           name: info.displayName,
           status: isFail ? 'fail' : 'warn',
-          message: result.error?.message ?? doctorCopy().network.connectFailed,
-          suggestion: result.error?.suggestion,
-          details: code,
+          message,
+          suggestion: error && (copy.suggestion(error.code, suggestion.readable ?? '') || undefined),
+          details: cause,
+          rawDetails,
+          includeDetailsInText: cause ? true : undefined,
           durationMs,
           fix: { code: getConnectivityFixCode(code) },
         };
       } catch (err) {
+        const cause = splitDiagnosticCause(err instanceof Error ? err.message : String(err));
+        const separateCause = settings.ui?.language !== 'en';
         return {
           category: 'network',
           name: info.displayName,
           status: 'warn',
-          message: doctorCopy().network.internalError(err instanceof Error ? err.message : String(err)),
+          message: cause.readable ? copy.internalError(cause.readable) : copy.checkException,
+          details: separateCause ? cause.readable : undefined,
+          rawDetails: cause.raw,
+          includeDetailsInText: separateCause && cause.readable ? true : undefined,
           durationMs: Date.now() - started,
           fix: { code: DOCTOR_FIX_CODES.OPEN_PROXY_HELP },
         };
@@ -124,16 +140,17 @@ export async function checkProviderConnectivity(): Promise<DoctorItem[]> {
     }),
   );
 
-  return results.map((r, i) =>
-    r.status === 'fulfilled'
-      ? r.value
-      : {
-          category: 'network' as const,
-          name: providerEntries[i][1].displayName,
-          status: 'warn' as const,
-          message: doctorCopy().network.checkException,
-          details: r.reason instanceof Error ? r.reason.message : String(r.reason),
-          fix: { code: DOCTOR_FIX_CODES.OPEN_PROXY_HELP },
-        },
-  );
+  return results.map((result, i): DoctorItem => {
+    if (result.status === 'fulfilled') return result.value;
+    const cause = splitDiagnosticCause(result.reason instanceof Error ? result.reason.message : String(result.reason));
+    return {
+      category: 'network',
+      name: providerEntries[i][1].displayName,
+      status: 'warn',
+      message: copy.checkException,
+      details: cause.readable,
+      rawDetails: cause.raw,
+      fix: { code: DOCTOR_FIX_CODES.OPEN_PROXY_HELP },
+    };
+  });
 }

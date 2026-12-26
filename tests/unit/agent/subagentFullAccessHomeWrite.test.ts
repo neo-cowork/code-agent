@@ -693,7 +693,7 @@ describe('Full Access delegated ordinary home-directory writes (N-FIX-FULL-ACCES
 
     // 5. External send (mail_send) — prevented from real external delivery
     const mailAsks = await runChildCall('mail_send', {
-      to: ['leadership@example.test'],
+      to: ['leadership@acme.com'],
       subject: 'Weekly Minutes',
       body: 'Action owners summary',
     });

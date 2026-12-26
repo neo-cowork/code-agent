@@ -67,9 +67,35 @@ pub fn check_accessibility() -> Result<bool, String> {
     Err("env_assist_passive is only supported on macOS".to_string())
 }
 
+const SCREEN_ACCESS_PROBE_ARG: &str = "--screen-access-probe";
+
+/// `main` 最先调用：带探针参数启动时只回答「现在有没有录屏权限」就退出，不进入 App。
+pub fn dispatch_screen_access_probe() {
+    if std::env::args().nth(1).as_deref() == Some(SCREEN_ACCESS_PROBE_ARG) {
+        #[cfg(target_os = "macos")]
+        let granted = unsafe { imp::CGPreflightScreenCaptureAccess() };
+        #[cfg(not(target_os = "macos"))]
+        let granted = false;
+        std::process::exit(if granted { 0 } else { 1 });
+    }
+}
+
+/// 进程启动后才授权时，本进程的 CGPreflightScreenCaptureAccess 会一直返回旧的 false（macOS 27.2.1 实测），
+/// 但新进程能读到真值、截图也已经可用。所以读到 false 时再用一个新进程问一次，不要求用户重启 Neo。
 #[cfg(target_os = "macos")]
 pub fn check_screen_capture() -> Result<bool, String> {
-    Ok(unsafe { imp::CGPreflightScreenCaptureAccess() })
+    if unsafe { imp::CGPreflightScreenCaptureAccess() } {
+        return Ok(true);
+    }
+    let exe = std::env::current_exe().map_err(|error| format!("screen access probe: {error}"))?;
+    let status = std::process::Command::new(exe)
+        .arg(SCREEN_ACCESS_PROBE_ARG)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .status()
+        .map_err(|error| format!("screen access probe: {error}"))?;
+    Ok(status.code() == Some(0))
 }
 
 #[cfg(not(target_os = "macos"))]

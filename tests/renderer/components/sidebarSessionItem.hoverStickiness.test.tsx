@@ -65,10 +65,13 @@ describe('SidebarSessionItem hover 动作簇显隐（D3）', () => {
     expect(html).not.toContain('group-focus-within');
   });
 
-  it('键盘可及性保留：显隐改挂 group-focus-visible，且默认 opacity-0', () => {
+  it('键盘可及性保留：显隐改挂 group-focus-visible，且默认不占位', () => {
     const html = renderRow();
-    expect(html).toContain('group-focus-visible:opacity-100');
-    expect(html).toContain('opacity-0');
-    expect(html).toContain('group-hover:opacity-100');
+    const archive = html.match(/<button[^>]*data-archive[^>]*>/)?.[0];
+    expect(archive).toContain('group-focus-visible:inline-flex!');
+    expect(archive).toMatch(/\sfocus-visible:inline-flex!/);
+    expect(archive).toMatch(/\shidden!/);
+    expect(archive).toContain('group-hover:inline-flex!');
+    expect(html).toContain('group-hover:hidden');
   });
 });

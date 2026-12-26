@@ -319,6 +319,7 @@ export const ChannelModal: React.FC<ChannelModalProps> = ({
       webhookPort,
       useWebSocket,
       outboundTargets,
+      hadTelegramTargets: account?.config.type === 'telegram' && account.config.outboundAllowlist != null,
       larkLikeConfig,
       botToken,
       tgProxyUrl,
@@ -596,6 +597,12 @@ export const ChannelModal: React.FC<ChannelModalProps> = ({
                   aria-describedby="telegram-allowed-users-hint" placeholder={channelText.modal.allowedUserIdsPlaceholder}
                 /><p id="telegram-allowed-users-hint" className="mt-1 text-xs text-zinc-500 break-words">{channelText.modal.allowedUserIdsHint}</p>
               </div>
+              <label className="block text-sm text-zinc-400">
+                {channelText.modal.telegramTargets}
+                <input value={outboundTargets} onChange={event => setOutboundTargets(event.target.value)}
+                  className="mt-1 w-full rounded-lg border border-zinc-700 bg-zinc-700 px-3 py-2 text-zinc-200" />
+                <span className="text-xs">{channelText.modal.telegramTargetsHint}</span>
+              </label>
               <div>
                 <label className="block text-sm text-zinc-400 mb-1">
                   {channelText.modal.groupAccessModeLabel}

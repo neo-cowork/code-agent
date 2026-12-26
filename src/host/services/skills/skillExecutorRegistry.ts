@@ -28,6 +28,8 @@ export interface SkillExecutionRequest {
   args?: string;
   workingDirectory: string;
   matchKind: SkillInvocationMatchKind;
+  /** Published only if this execution wins the timeout race and completes. */
+  setHostReply?: (text: string) => void;
 }
 
 /** 返回值是注入上下文块的运行报告文本 */
@@ -42,6 +44,7 @@ export type SkillExecutionStatus = 'completed' | 'failed' | 'timeout' | 'busy' |
 export interface SkillExecutionOutcome {
   status: SkillExecutionStatus;
   report: string;
+  hostReply?: string;
 }
 
 interface RegisteredExecutor {
@@ -95,8 +98,9 @@ export async function runRegisteredSkillExecutor(request: SkillExecutionRequest)
   }
 
   inFlight.add(request.skillName);
+  let hostReply: string | undefined;
   const run = Promise.resolve()
-    .then(() => registered.executor(request))
+    .then(() => registered.executor({ ...request, setHostReply: (text) => { hostReply = text; } }))
     .finally(() => {
       // 槽位在底层 Promise 真正 settle 时释放：超时后挂死的 run 不会被并发双跑
       inFlight.delete(request.skillName);
@@ -120,7 +124,7 @@ export async function runRegisteredSkillExecutor(request: SkillExecutionRequest)
         report: `执行超时（>${registered.timeoutMs}ms），已降级。底层任务可能仍在运行，完成前再次触发会得到 busy。`,
       };
     }
-    return { status: 'completed', report: outcome };
+    return { status: 'completed', report: outcome, ...(hostReply ? { hostReply } : {}) };
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error);
     logger.warn('Skill executor failed', { skill: request.skillName, error: message });

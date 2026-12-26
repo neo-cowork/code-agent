@@ -2,11 +2,14 @@
 // AppleScript helpers for native macOS office connectors
 // ============================================================================
 
-import { execFile } from 'child_process';
+import { execFile, type ChildProcess } from 'child_process';
 import { promisify } from 'util';
 import { createLogger } from '../../services/infra/logger';
-import { APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS } from '../../../shared/constants/envAssist';
-import { readPassiveAutomationStatus } from './passiveAutomation';
+import { APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS, APPLE_EVENTS_PERMISSION_RETRY_WINDOW_MS, AUTOMATION_BUNDLE_IDS } from '../../../shared/constants/envAssist';
+import { devAutomationWaitCommand } from '../../services/infra/devFaultLoader';
+import { AwaitingAutomationPermission, isAppleEventsDenied } from './appleScriptFailure';
+import { didNotStartJustNow, isAnswerPending, noteDidNotStart, noteScriptReturned, readAutomationAnswer } from './passiveAutomation';
+import { currentWaitStop } from './waitStop';
 
 const logger = createLogger('AppleScriptDate', { lane: 'mcp' });
 
@@ -23,14 +26,35 @@ export {
   isAppleScriptFailure,
 } from './appleScriptFailure';
 
+/** Written to stderr once the app has answered the first event, so a stopped script shows whether it got past the dialogs. */
+const APP_ANSWERED_MARK = 'neo:app-answered';
+
 /**
- * Whether macOS may still ask the user before a script can control this app. Passive (never prompts):
- * -1744 undecided, or -600 (app not running yet, so the answer is unknown until the script launches it).
- * Without the desktop shell the answer is unknown and the ordinary budget applies.
+ * Goes in front of a script while macOS may be asking. The event that waits behind a dialog can still reach the app when
+ * the user allows it after the script was stopped, so it must be a harmless read. Reminders also asks about its data,
+ * which only reading data brings up. Without the mark, nothing after these lines has run.
  */
-async function automationAnswerPending(targetBundleId: string): Promise<boolean> {
-  const status = await readPassiveAutomationStatus(targetBundleId);
-  return status === 'undecided' || status === 'not_running';
+function waitForAnswerLines(target: string): string[] {
+  const read = target === AUTOMATION_BUNDLE_IDS.reminders ? 'get name of every list' : 'count windows';
+  return ['try', `tell application id "${target}" to ${read}`, 'end try', `log "${APP_ANSWERED_MARK}"`];
+}
+
+/** Stop ends the wait for a dialog. Once the app has answered, the script may be writing and is left to finish. */
+function endWaitOnStop(child: ChildProcess | undefined, stop: AbortSignal): () => void {
+  let stderr = '';
+  child?.stderr?.on('data', (chunk) => { stderr += String(chunk); });
+  const end = () => { if (!stderr.includes(APP_ANSWERED_MARK)) child?.kill(); };
+  stop.addEventListener('abort', end, { once: true });
+  return () => { stop.removeEventListener('abort', end); };
+}
+
+const unansweredUntil = new Map<string, number>();
+const pendingScripts = new Map<string, Set<object>>();
+
+/** A queued write never launched; report what is blocking the queue only if the dialog is still unanswered. */
+export async function isAutomationPromptBlockingQueue(target: string): Promise<boolean> {
+  return Boolean(pendingScripts.get(target)?.size || (unansweredUntil.get(target) ?? 0) > Date.now())
+    && isAnswerPending(await readAutomationAnswer(target));
 }
 
 /**
@@ -39,32 +63,88 @@ async function automationAnswerPending(targetBundleId: string): Promise<boolean>
  */
 export async function runAppleScript(
   lines: string[],
-  options?: { permissionTarget?: string; timeoutMs?: number },
+  options?: {
+    permissionTarget?: string;
+    timeoutMs?: number;
+    language?: 'JavaScript';
+    argv?: string[];
+    signal?: AbortSignal;
+    beforeLaunch?: (timeoutMs: number) => number;
+  },
 ): Promise<string> {
-  const args = lines.flatMap((line) => ['-e', line]);
-  const timeoutMs = options?.permissionTarget && await automationAnswerPending(options.permissionTarget)
-    ? APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS
-    : (options?.timeoutMs ?? DEFAULT_TIMEOUT);
+  const target = options?.permissionTarget;
+  const waitStop = currentWaitStop();
+  const justUnanswered = target !== undefined && (unansweredUntil.get(target) ?? 0) > Date.now();
+  const status = target ? await readAutomationAnswer(target) : undefined;
+  // The stop may arrive during the preflight above. Do not start a script for it.
+  options?.signal?.throwIfAborted();
+  waitStop?.throwIfAborted();
+  if (justUnanswered && isAnswerPending(status)) {
+    throw new AwaitingAutomationPermission();
+  }
+  if (target && (status === 'granted' || status === 'denied')) unansweredUntil.delete(target);
+  // -600 means the target is not running, so the answer is unknown until the script launches it.
+  const pendingTarget = isAnswerPending(status) || status === 'not_running' ? target : undefined;
+  const guarded = pendingTarget !== undefined && !options?.language;
+  const args = [...(guarded ? waitForAnswerLines(pendingTarget) : []), ...lines].flatMap((line) => ['-e', line]);
+  if (options?.language) args.unshift('-l', options.language);
+  if (options?.argv) args.push(...options.argv);
+  const alreadyWaited = status === 'not_running' && target !== undefined && didNotStartJustNow(target);
+  const requested = pendingTarget && !alreadyWaited ? APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS : (options?.timeoutMs ?? DEFAULT_TIMEOUT);
+  const timeoutMs = options?.beforeLaunch?.(requested) ?? requested;
+  const [command, commandArgs] = (target && devAutomationWaitCommand(target, timeoutMs)) || ['osascript', args];
   const startedAt = Date.now();
+  const pending = pendingTarget ? (pendingScripts.get(pendingTarget) ?? new Set<object>()) : undefined;
+  const call = {};
+  if (pendingTarget && pending) {
+    pending.add(call);
+    pendingScripts.set(pendingTarget, pending);
+  }
+  let unwatchStop: (() => void) | undefined;
   try {
-    const { stdout } = await execFileAsync('osascript', args, {
+    const running = execFileAsync(command, commandArgs, {
       timeout: timeoutMs,
       maxBuffer: MAX_BUFFER,
+      ...(options?.signal && { signal: options.signal }),
     });
+    if (guarded && waitStop) unwatchStop = endWaitOnStop(running.child, waitStop);
+    const { stdout } = await running;
+    if (target) noteScriptReturned(target);
     return stdout.trim();
   } catch (error) {
     const fields = (typeof error === 'object' && error !== null ? error : {}) as {
       killed?: unknown;
       signal?: unknown;
+      code?: unknown;
+      stderr?: unknown;
     };
+    const stderr = typeof fields.stderr === 'string' ? fields.stderr : '';
+    const elapsedMs = Date.now() - startedAt;
+    const timedOut = fields.code === 'ETIMEDOUT' || (fields.killed === true && elapsedMs >= timeoutMs);
+    // Only stderr counts: the error message repeats the whole script, including the user's own text.
+    const appAnswered = stderr.includes(APP_ANSWERED_MARK);
+    if (guarded && !appAnswered) waitStop?.throwIfAborted();
+    // A follow-up lookup must not wait for a dialog again.
+    if (target && timedOut && appAnswered) noteScriptReturned(target);
+    const awaiting = guarded && timedOut && !appAnswered && !isAppleEventsDenied(stderr)
+      && isAnswerPending(await readAutomationAnswer(pendingTarget));
+    if (awaiting && pendingTarget) unansweredUntil.set(pendingTarget, Date.now() + APPLE_EVENTS_PERMISSION_RETRY_WINDOW_MS);
+    else if (guarded && timedOut && !appAnswered) noteDidNotStart(pendingTarget);
     logger.warn('AppleScript execution failed', {
-      permissionTarget: options?.permissionTarget,
+      permissionTarget: target,
       timeoutMs,
-      elapsedMs: Date.now() - startedAt,
+      elapsedMs,
+      reason: awaiting ? 'awaiting_permission' : undefined,
       killed: typeof fields.killed === 'boolean' ? fields.killed : undefined,
       signal: typeof fields.signal === 'string' || fields.signal === null ? fields.signal : undefined,
     });
-    throw error;
+    throw awaiting ? new AwaitingAutomationPermission() : error;
+  } finally {
+    unwatchStop?.();
+    if (pendingTarget && pending) {
+      pending.delete(call);
+      if (!pending.size) pendingScripts.delete(pendingTarget);
+    }
   }
 }
 

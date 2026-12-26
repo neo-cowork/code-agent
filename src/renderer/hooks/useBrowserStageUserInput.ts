@@ -42,6 +42,7 @@ export interface BrowserStageUserInputOptions {
 }
 
 export interface BrowserStageUserInputApi {
+  afterInputs: (action: () => Promise<void>) => void;
   stageFocused: boolean;
   setStageFocused: (value: boolean) => void;
   interactive: boolean;
@@ -476,7 +477,15 @@ export function useBrowserStageUserInput(
     setPendingPreemptInput(null);
   }, []);
 
+  // Place consent boundaries in the same queue as the physical inputs.
+  const afterInputs = useCallback((action: () => Promise<void>) => {
+    inputQueue.tail = inputQueue.tail.then(async () => {
+      if (inputQueue.active) await action();
+    });
+  }, [inputQueue]);
+
   return {
+    afterInputs,
     stageFocused,
     setStageFocused,
     interactive: interactive && !annotateMode,

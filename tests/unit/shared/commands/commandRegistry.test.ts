@@ -1,3 +1,4 @@
+import { doctorCommand } from '../../../../src/shared/commands/definitions/doctorCommands';
 import { describe, expect, it, vi } from 'vitest';
 import { CommandRegistry } from '../../../../src/shared/commands/commandRegistry';
 import type { CommandContext, CommandDefinition } from '../../../../src/shared/commands/types';
@@ -131,4 +132,21 @@ describe('initializeCommands', () => {
     expect(registry.get('clear')).toBeDefined();
     expect(registry.get('help')).toBeDefined();
   });
+});
+
+it.each([
+  ['en', 'Running diagnostics. This may take a few seconds.', 'All checks passed'],
+  [undefined, '/doctor running... 这可能需要几秒钟', '所有检查通过'],
+] as const)('doctor output uses %s and defaults to Chinese', async (language, running, passed) => {
+  const output = { info: vi.fn(), success: vi.fn(), error: vi.fn(), warn: vi.fn() };
+  await doctorCommand.handler({
+    surface: 'cli', output,
+    ...(language ? { getLocale: () => language } : {}),
+    loadDoctorRunner: async () => ({
+      runDoctor: async () => ({ items: [], durationMs: 50, summary: { pass: 0, warn: 0, fail: 0, skip: 0 } }),
+    }),
+  }, []);
+  expect(output.info).toHaveBeenNthCalledWith(1, running);
+  expect(output.info).toHaveBeenNthCalledWith(2, '\nSummary: 0 pass / 0 warn / 0 fail / 0 skip   ⏱ 0.1s');
+  expect(output.success).toHaveBeenCalledWith(passed);
 });

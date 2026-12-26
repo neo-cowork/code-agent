@@ -7,6 +7,7 @@ import type { ModelMessage } from '../types';
 import { BaseOpenAIProvider } from './baseOpenAIProvider';
 import { convertToolsToOpenAI, convertToOpenAIMessages, convertToTextOnlyMessages } from './shared';
 import { resolveProviderBaseUrl } from './providerResolution';
+import { resolveModelRequestTemperature } from '../../../shared/modelSampling';
 
 export class LocalProvider extends BaseOpenAIProvider {
   readonly name = 'Local';
@@ -32,12 +33,14 @@ export class LocalProvider extends BaseOpenAIProvider {
     const useToolCalling = modelInfo?.supportsTool === true;
     const openaiTools = convertToolsToOpenAI(tools);
 
+    const model = config.model || 'qwen2.5-coder:7b';
+    const temperature = resolveModelRequestTemperature(model, config.temperature ?? 0.7);
     const body: Record<string, unknown> = {
-      model: config.model || 'qwen2.5-coder:7b',
+      model,
       messages: useToolCalling
         ? convertToOpenAIMessages(messages)
         : convertToTextOnlyMessages(messages),
-      temperature: config.temperature ?? 0.7,
+      ...(temperature !== undefined ? { temperature } : {}),
       stream: true,
     };
 

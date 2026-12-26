@@ -57,7 +57,7 @@ import {
   searchSessionTitles as searchSessionTitleRows,
   type SessionSearchMetaRow,
 } from './repositories/sessionSearchMeta';
-import { SessionRepository, SessionForkRepository, SessionForkWorkspaceRepository, ConversationBranchRepository, SessionForkPortabilityRepository, digestSessionForkAnchorMessage, isCompletedSessionForkAnchor, MemoryRepository, ConfigRepository, CaptureRepository, ExperimentRepository, AnnotationRepository, ProjectRepository, PendingApprovalRepository, GenerativeUIRepository, PermissionDecisionRepository, type PermissionDecisionInput, type PermissionDecisionRecord, VoiceCallAuditRepository, type VoiceAuditMessage, ToolExecutionEventRepository, type ToolExecutionBeginInput, type ToolExecutionCompleteInput, type OpenToolExecution, SwarmLedgerRepository, UsageLedgerRepository, BudgetStateUnavailableError, type UsageLedgerEntryInput, type UsageLedgerEntry, type AnnotationRow, AgentWakeRepository, TurnCostRepository, findLatestExpertThreadSession } from './repositories';
+import { SessionRepository, SessionForkRepository, SessionForkWorkspaceRepository, ConversationBranchRepository, SessionForkPortabilityRepository, digestSessionForkAnchorMessage, isCompletedSessionForkAnchor, MemoryRepository, ConfigRepository, CaptureRepository, ExperimentRepository, AnnotationRepository, ProjectRepository, WorktreeRepository, PendingApprovalRepository, GenerativeUIRepository, PermissionDecisionRepository, type PermissionDecisionInput, type PermissionDecisionRecord, VoiceCallAuditRepository, type VoiceAuditMessage, ToolExecutionEventRepository, type ToolExecutionBeginInput, type ToolExecutionCompleteInput, type OpenToolExecution, SwarmLedgerRepository, UsageLedgerRepository, BudgetStateUnavailableError, type UsageLedgerEntryInput, type UsageLedgerEntry, type AnnotationRow, AgentWakeRepository, TurnCostRepository, findLatestExpertThreadSession } from './repositories';
 import type {
   CreateForkRepositoryInput,
   CreateForkRepositoryResult,
@@ -278,6 +278,7 @@ export class DatabaseService extends DurableRunDatabaseSupport {
   private experimentRepo!: ExperimentRepository;
   private annotationRepo!: AnnotationRepository;
   private projectRepo!: ProjectRepository;
+  private worktreeRepo!: WorktreeRepository;
   private swarmTraceRepo!: SwarmTraceRepo;
   private pendingApprovalRepo!: PendingApprovalRepository;
   private agentWakeRepo!: AgentWakeRepository;
@@ -572,6 +573,7 @@ export class DatabaseService extends DurableRunDatabaseSupport {
       this.experimentRepo = new ExperimentRepository(this.db);
       this.annotationRepo = new AnnotationRepository(this.db);
       this.projectRepo = new ProjectRepository(this.db);
+      this.worktreeRepo = new WorktreeRepository(this.db);
       const projectSourcesMigrated = this.projectRepo.backfillProjectSources(Date.now());
       if (projectSourcesMigrated > 0) {
         logger.info(`[DatabaseService] backfilled ${projectSourcesMigrated} Project Primary sources`);
@@ -684,6 +686,7 @@ export class DatabaseService extends DurableRunDatabaseSupport {
     this.experimentRepo = new ExperimentRepository(this.db);
     this.annotationRepo = new AnnotationRepository(this.db);
     this.projectRepo = new ProjectRepository(this.db);
+    this.worktreeRepo = new WorktreeRepository(this.db);
     this.swarmTraceRepo = createSwarmTraceRepo(this.db);
     this.pendingApprovalRepo = new PendingApprovalRepository(this.db);
     this.agentWakeRepo = new AgentWakeRepository(this.db);
@@ -1438,6 +1441,10 @@ export class DatabaseService extends DurableRunDatabaseSupport {
     const db = this.getDb();
     if (!db) throw new Error('DatabaseService: db is null after ensureDb');
     return findLatestExpertThreadSession(db, roleId, userId);
+  }
+  backfillChannelChatName(sessionId: string, accountId: string, chatId: string, name: string, updatedAt?: number): boolean {
+    this.ensureWritable();
+    return this.sessionRepo.backfillChannelChatName(sessionId, accountId, chatId, name, updatedAt);
   }
   updateSession(sessionId: string, updates: Partial<Session>, options?: { syncOrigin?: 'local' | 'remote'; isDeleted?: boolean }): void {
     this.ensureWritable();
@@ -3693,6 +3700,11 @@ export class DatabaseService extends DurableRunDatabaseSupport {
   getProjectRepo(): ProjectRepository {
     this.ensureDb();
     return this.projectRepo;
+  }
+
+  getWorktreeRepo(): WorktreeRepository {
+    this.ensureDb();
+    return this.worktreeRepo;
   }
 }
 

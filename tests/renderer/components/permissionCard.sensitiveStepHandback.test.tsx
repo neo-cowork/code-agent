@@ -5,9 +5,12 @@
 // 判据：asking/waiting/终态各状态的按钮组与文案；全卡不出现「本会话允许 / 始终允许」；
 // 应答只发 allow/deny（无新应答值）；被键入文本不进卡片；停车单状态卡（收件箱行）。
 import React from 'react';
-import { cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { passwordCases, runPasswordCase } from '../../unit/permissions/passwordHandbackMatrix';
+import { cleanup, fireEvent, isInaccessible, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { PermissionRequest as ContractPermissionRequest } from '../../../src/shared/contract/permission';
+vi.unmock('better-sqlite3');
+
 
 const storeState = vi.hoisted(() => ({
   request: null as ContractPermissionRequest | null,
@@ -178,4 +181,16 @@ describe('sensitive step parked row (inbox / session parked card)', () => {
     fireEvent.click(screen.getByText('这步不做了'));
     expect(respond).toHaveBeenCalledWith('deny');
   });
+});
+
+it.each(passwordCases)('renders the emitted password request $state $name', async testCase => {
+  const request = await runPasswordCase(testCase);
+  storeState.request = request;
+  render(React.createElement(PermissionCard));
+  const title = screen.getByText('这一步请你亲手完成');
+  expect(isInaccessible(title)).toBe(false);
+  expect(screen.getByText(/Neo 不代填密码。请在 Password Handback Test/)).toBeTruthy();
+  if (process.env.CUA_HANDBACK_EVIDENCE) {
+    process.stdout.write(`${request.sessionId} ${request.id} ${title.textContent}\n`);
+  }
 });

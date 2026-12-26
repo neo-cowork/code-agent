@@ -3,6 +3,7 @@
 // Session 5: React Flow 可视化
 // ============================================================================
 
+import { workflowGraph } from '../../../i18n/workflowGraph';
 import React, { memo, useMemo } from 'react';
 import { humanizeInternalText, type InternalTextLanguage } from '@shared/humanizeInternalText';
 import type { TaskNodeData } from '../../../../shared/contract/dagVisualization';
@@ -17,7 +18,7 @@ import { formatDateTime } from '../../../utils/formatDateTime';
 import { formatPathForDisplay } from '../../../utils/formatPathForDisplay';
 
 interface TaskDetailPanelProps {
-  task: TaskNodeData | null;
+  task: TaskNodeData;
   onClose: () => void;
 }
 
@@ -25,9 +26,8 @@ interface TaskDetailPanelProps {
  * 任务详情面板
  */
 export const TaskDetailPanel = memo(({ task, onClose }: TaskDetailPanelProps) => {
-  // hooks 必须在早退 return 之前调用；语言来自全局 store（本面板无 i18n 文案树）。
   const language = useAppStore((state) => state.language);
-  if (!task) return null;
+  const copy = workflowGraph[language];
 
   const colors = TASK_STATUS_COLORS[task.status];
   const typeIcon = TASK_TYPE_ICONS[task.type];
@@ -58,6 +58,7 @@ export const TaskDetailPanel = memo(({ task, onClose }: TaskDetailPanelProps) =>
           </span>
         </div>
         <button
+          aria-label={copy.close}
           onClick={onClose}
           className="p-1 rounded hover:bg-gray-700/50 transition-colors"
         >
@@ -69,6 +70,16 @@ export const TaskDetailPanel = memo(({ task, onClose }: TaskDetailPanelProps) =>
 
       {/* 内容 */}
       <div className="flex-1 overflow-y-auto p-4 space-y-4">
+        {typeof task.chatStatus === 'string' ? (
+          <>
+            <InfoRow label={copy.status} value={task.chatStatus} />
+            <Section title={copy.request}>
+              <p className="text-sm text-gray-300 whitespace-pre-wrap break-words" /* ds-allow:color: Chat request is inside the fixed bg-gray-800 Section */>
+                {task.description}
+              </p>
+            </Section>
+          </>
+        ) : <>
         {/* 基本信息 */}
         <Section title="Basic Info">
           <InfoRow label="Task ID" value={<InternalValue input={task.taskId} language={language} />} mono />
@@ -192,6 +203,7 @@ export const TaskDetailPanel = memo(({ task, onClose }: TaskDetailPanelProps) =>
             </div>
           </Section>
         )}
+        </>}
       </div>
     </div>
   );

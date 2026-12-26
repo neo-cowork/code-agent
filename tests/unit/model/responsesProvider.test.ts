@@ -48,6 +48,37 @@ describe('responses endpoint per provider', () => {
   });
 });
 
+describe('Responses image input', () => {
+  const image = { type: 'image', source: { type: 'base64', media_type: 'image/png', data: 'aGVsbG8=' } };
+  async function sentInput(messages: unknown[], model: string, provider: string): Promise<string> {
+    electronFetch.mockResolvedValue({ ok: true, status: 200, json: vi.fn().mockResolvedValue({ output: [] }) });
+    await new ResponsesProvider().inference(messages as any, [], { provider, model, apiKey: 'test-key' } as any);
+    return JSON.stringify(JSON.parse(electronFetch.mock.calls.at(-1)![1].body).input);
+  }
+
+  it.each([['openai', 'gpt-6.2-sol'], ['deepseek', 'deepseek-flash']])('%s %s sends user and tool images as input_image', async (provider, model) => {
+    expect(await sentInput([
+      { role: 'user', content: [{ type: 'text', text: '合计多少' }, image] },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'c1', name: 'shot', arguments: '{}' }] },
+      { role: 'tool', toolCallId: 'c1', content: [image] },
+    ], model, provider)).toBe(JSON.stringify([
+      { role: 'user', content: [
+        { type: 'input_text', text: '合计多少' },
+        { type: 'input_image', image_url: 'data:image/png;base64,aGVsbG8=' },
+      ] },
+      { type: 'function_call', call_id: 'c1', name: 'shot', arguments: '{}' },
+      { type: 'function_call_output', call_id: 'c1', output: [{ type: 'input_image', image_url: 'data:image/png;base64,aGVsbG8=' }] },
+    ]));
+  });
+
+  it('keeps text-only content as the same plain string and never puts images on assistant turns', async () => {
+    expect(await sentInput([
+      { role: 'user', content: [{ type: 'text', text: 'a' }, { type: 'text', text: 'b' }] },
+      { role: 'assistant', content: [{ type: 'text', text: 'c' }, image] },
+    ], 'deepseek-flash', 'deepseek')).toBe('[{"role":"user","content":"ab"},{"role":"assistant","content":"c"}]');
+  });
+});
+
 describe('ResponsesProvider', () => {
   let warnSpy: ReturnType<typeof vi.spyOn>;
 
@@ -290,6 +321,18 @@ describe('ResponsesProvider', () => {
     expect(onStream).toHaveBeenCalledWith({ type: 'tool_call_delta', toolCall: { index: 1, argumentsDelta: '{"path":"a' } });
     expect(onStream).toHaveBeenCalledWith({ type: 'usage', inputTokens: 12, outputTokens: 5, cacheReadTokens: 8 });
     expect(result).toMatchObject({ type: 'tool_use', content: '最终答案', toolCalls: [{ id: 'call_1', name: 'read_file', arguments: { path: 'a.txt' } }] });
+  });
+
+  it.each([
+    { type: 'error', code: 'insufficient_quota', message: 'You exceeded your current quota' },
+    { type: 'response.failed', response: { error: { code: 'insufficient_quota', message: 'You exceeded your current quota' } } },
+  ])('流开始后才失败时报出服务方给的原因（$type）', async (event) => {
+    electronFetch.mockResolvedValue(sseResponse([{ type: 'response.created', response: {} }, event]));
+    await expect(new ResponsesProvider().inference([{ role: 'user', content: '你好' }], [], {
+      provider: 'openai', model: 'gpt-6.2-sol', apiKey: 'test-key', protocol: 'responses',
+    } as any, vi.fn())).rejects.toMatchObject({
+      code: 'insufficient_quota', message: expect.stringContaining('You exceeded your current quota'),
+    });
   });
 
   it('在 function_call 参数流开始前下发同轮 preamble 正文', async () => {

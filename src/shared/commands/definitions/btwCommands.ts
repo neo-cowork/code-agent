@@ -8,6 +8,7 @@
 // host 侧依赖只在 CLI 路径注入：loadReadOnlySideChat / loadToolResolver / loadSubagentExecutor。
 // ============================================================================
 
+import { commandCopy } from '../../i18n/registryCommands';
 import type { CommandContext, CommandDefinition, CommandResult } from '../types';
 import { loadCommandPort } from '../loadCommandPort';
 
@@ -19,12 +20,13 @@ interface SideChatAgentLike {
 
 export const btwCommand: CommandDefinition = {
   id: 'btw',
-  name: '只读侧聊',
-  description: '顺便问一句，不影响当前任务',
+  name: commandCopy.btw.zh.name,
+  description: commandCopy.btw.zh.description,
   category: 'session',
   surfaces: ['cli', 'gui'],
-  args: [{ name: 'question', description: '要岔开问的问题', required: true }],
+  args: [{ name: 'question', description: commandCopy.btw.zh.arg, required: true }],
   handler: async (ctx: CommandContext, args: string[]): Promise<CommandResult> => {
+    const text = commandCopy.btw[ctx.getLocale?.() ?? 'zh'];
     const question = args.join(' ').trim();
     if (ctx.surface === 'gui') {
       if (!question) return { success: false, message: 'missing question' };
@@ -36,13 +38,13 @@ export const btwCommand: CommandDefinition = {
       return { success: true };
     }
     if (!question) {
-      ctx.output.warn('用法：/btw <你的问题>');
+      ctx.output.warn(text.usage);
       return { success: false, message: 'missing question' };
     }
 
     const agent = ctx.agent as SideChatAgentLike | undefined;
     if (typeof agent?.getHistory !== 'function' || typeof agent?.getConfig !== 'function') {
-      ctx.output.error('/btw 当前仅在 CLI 聊天会话中可用');
+      ctx.output.error(text.unavailable);
       return { success: false, message: 'no agent context' };
     }
 
@@ -55,7 +57,7 @@ export const btwCommand: CommandDefinition = {
 
       const cfg = agent.getConfig();
       // read-only：禁用所有工具，故 requestPermission 永不被触发；emit 无副作用
-      ctx.output.info('（侧聊·只读）思考中…');
+      ctx.output.info(text.thinking);
       const answer = await runReadOnlySideChat(
         {
           executor: getSubagentExecutor(),
@@ -73,11 +75,11 @@ export const btwCommand: CommandDefinition = {
         question,
       );
 
-      ctx.output.info(answer || '（侧聊没有返回内容）');
+      ctx.output.info(answer || text.empty);
       return { success: true };
     } catch (err) {
       const msg = err instanceof Error ? err.message : String(err);
-      ctx.output.error(`侧聊失败：${msg}`);
+      ctx.output.error(`${text.failed}${msg}`);
       return { success: false, message: msg };
     }
   },

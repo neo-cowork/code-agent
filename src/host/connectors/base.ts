@@ -35,5 +35,7 @@ export interface Connector {
   capabilities: string[];
   getCachedStatus?: () => ConnectorStatus;
   getStatus(): Promise<ConnectorStatus>;
+  // Host-only, after the normal connector read policy. Never a model capability.
+  readWakeSnapshot?(account?: string): Promise<{ ids: number[]; total: number } | { stamp: string }>;
   execute(action: string, payload: Record<string, unknown>): Promise<ConnectorExecutionResult>;
 }

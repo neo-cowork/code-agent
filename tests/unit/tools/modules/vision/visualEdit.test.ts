@@ -117,6 +117,15 @@ describe('visualEditModule concurrency', () => {
     }
   });
 
+  it('带截图时用看图型号和放宽的输出上限，不带时保持原样', async () => {
+    const handler = await visualEditModule.createHandler();
+    const sent = (): unknown => JSON.parse(String(vi.mocked(fetch).mock.lastCall?.[1]?.body));
+    await handler.execute({ file, line: 1, userIntent: 'alpha intent', screenshotBase64: 'aGk=' }, makeCtx(tmpDir), allowAll);
+    expect(sent()).toMatchObject({ model: 'glm-5.3-flash', max_tokens: 8192 });
+    await run('beta intent', 'agent-a');
+    expect(sent()).toMatchObject({ model: 'GLM-4.7', max_tokens: 2048 });
+  });
+
   it('fails loudly when agent identity is unavailable', async () => {
     const handler = await visualEditModule.createHandler();
     const result = await handler.execute(

@@ -1,4 +1,4 @@
-import { describeRows, expectDb, family, inSessions, lastAssistantText } from './db';
+import { describeRows, expectDb, family, inSessions, lastAssistantText, recordedTerminalRunError } from './db';
 import { writeHtmlPages } from './fixtures';
 import type { FlowDef } from './types';
 import { approveCard, backgroundTaskRow, driveTurn, openFolderSession, sendMessage, settleBackground } from './ui';
@@ -49,7 +49,13 @@ export const f08: FlowDef = {
         const elapsedSeconds = elapsed();
         const task = handoff.row ?? await backgroundTaskRow(env.page);
         if (!task) {
-          env.note('模型没有走 delegate_task，面板里没有后台任务（模型分支）');
+          const { data } = await env.readDb();
+          // 终错（例如 RUN_FAILED / first-byte timeout）先于「没走 delegate_task」。
+          // 没有终错记录时仍是缺行：模型收尾了但没交出后台任务。
+          const terminal = recordedTerminalRunError(data, env.sessionIds);
+          env.note(terminal
+            ? `交接前回合已以终态错误结束：${terminal}（面板里没有后台任务）`
+            : '模型没有走 delegate_task，面板里没有后台任务（模型分支）');
           throw new Error('回合结束了，「后台任务」面板里没有任务');
         }
         const { data } = await env.readDb();

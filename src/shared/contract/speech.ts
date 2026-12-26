@@ -148,6 +148,36 @@ export interface SpeechRetainedAudioClearResult {
   deletedFiles: number;
 }
 
+export type SpeechMissingCredential = 'groq' | 'dashscope';
+
+/**
+ * 已知转写失败的稳定原因码：renderer 按它取 i18n 文案并分类，不读 error 文本。
+ * error 仍是给日志和工具调用方看的原文；裸平台错误不带这个字段。
+ */
+export const SPEECH_FAILURE_REASONS = [
+  'noSpeech',
+  'hallucination',
+  'disabled',
+  'audioTooLarge',
+  'audioTooShort',
+  'audioDataMissing',
+  'audioFormatUnsupported',
+  'audioFileMissing',
+  'audioConvertFailed',
+  'segmentFailed',
+  'segmentsEmpty',
+  'transcriptEmpty',
+  'timeout',
+] as const;
+
+export type SpeechFailureReason = typeof SPEECH_FAILURE_REASONS[number];
+
+export interface SpeechFailureDetail {
+  reason: SpeechFailureReason;
+  /** 文案占位符（扩展名、秒数、底层原因等），键按原因码约定。 */
+  params?: Record<string, string | number>;
+}
+
 export interface SpeechTranscribeResult {
   success: boolean;
   text?: string;
@@ -156,6 +186,9 @@ export interface SpeechTranscribeResult {
   code?: string;
   /** 本机识别缺件时带上（code 仍是 NOT_INITIALIZED / SPEECH_NO_CHANNEL）。 */
   missingComponent?: SpeechMissingComponent;
+  missingCredential?: SpeechMissingCredential;
+  /** 已知失败的结构化原因；有它时 UI 文案与分类都不看 error 文本。 */
+  failure?: SpeechFailureDetail;
   recoverable?: boolean;
   hallucination?: boolean;
   engine?: SpeechTranscriptionEngine;

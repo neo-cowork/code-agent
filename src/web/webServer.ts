@@ -20,7 +20,8 @@ import { hydrateUserQuestionsAtBoot } from '../host/tools/utils/userQuestionProm
 // Platform 模块替代 electron mock
 import { handlers, ipcHost as mockIpcMain, AppWindow, onRendererPush, setBrowserWindowInteractionProbe } from '../host/platform';
 
-import http from 'http'; import { devFaultAfterListen, devFaultAtBoot } from '../host/services/infra/devFaultLoader';
+import http from 'http';
+import { devFaultAfterListen, devFaultAtBoot } from '../host/services/infra/devFaultLoader';
 import os from 'os';
 import path from 'path';
 import fs from 'fs';
@@ -36,6 +37,7 @@ import { IPC_CHANNELS } from '../shared/ipc';
 import type { SwarmTraceRepo } from '../shared/contract/swarmTrace';
 import type { PendingApprovalRepository } from '../host/services/core/repositories/PendingApprovalRepository';
 import { reconcileRecentPlanApprovalStarts } from '../host/services/planning/planApprovalService';
+import { getSessionCommandCenter } from '../host/services/commandCenter/sessionCommandCenter';
 import { getTaskManager } from '../host/task/TaskManager';
 import { getSessionManager } from '../host/services/infra/sessionManager';
 import { notificationService } from '../host/services/infra/notificationService';
@@ -52,35 +54,14 @@ import { kickoffCloudPrompts } from './webStartupCloudPrompts';
 import { registerMemoryConsolidationJob } from './webStartupMemoryJobs';
 import { startEventLoopWatchdog } from './eventLoopWatchdog';
 import { setupWebLogBridge } from './webLogBridgeSetup';
+import { bootMark, dumpBootTiming } from './webBootTiming';
 import { kickoffWebStartupServices } from './webStartupServices';
-import { killPortHolder } from './portCleanup';
+import { cleanupPortBeforeStandaloneStart } from './standalonePortCleanup';
+import { writeWebServerOwnerRecord } from './webServerOwner';
 import { setDelegationEnqueueSignal } from '../host/services/delegation/delegationEnqueueSignal';
 
 const logger = createLogger('WebServer');
 let configService: import('../host/services/core/configService').ConfigService;
-
-// ── Boot timing instrumentation ─────────────────────────────────────
-// 结构化启动分段耗时。每段边界打点，listen 时输出一张 delta 表，用于对账
-// 「体感慢的大头在页外」这一诊断（对应 renderer 的 boot:* mark）。
-// 关：CODE_AGENT_BOOT_TIMING=0。
-const bootMarks: Array<{ label: string; t: number }> = [];
-function bootMark(label: string): void {
-  if (process.env.CODE_AGENT_BOOT_TIMING === '0') return;
-  bootMarks.push({ label, t: performance.now() });
-}
-function dumpBootTiming(): void {
-  if (bootMarks.length < 2) return;
-  const t0 = bootMarks[0].t;
-  const segments = bootMarks.map((m, i) => ({
-    seg: m.label,
-    at_ms: +(m.t - t0).toFixed(1),
-    delta_ms: i === 0 ? 0 : +(m.t - bootMarks[i - 1].t).toFixed(1),
-  }));
-  logger.info('[boot-timing] webServer startup segments', {
-    total_ms: +(bootMarks[bootMarks.length - 1].t - t0).toFixed(1),
-    segments,
-  });
-}
 
 startEventLoopWatchdog();
 
@@ -156,6 +137,7 @@ function getWebBootstrapWorkingDirectory(configService?: ConfigServiceForBootstr
 
 async function initializeWebSkillServices(configService: ConfigServiceForBootstrap): Promise<void> {
   try {
+    logger.info('Neo cloud channel', { production: isNeoProduction() });
     const { initCloudConfigService, getCloudConfigService } = await import('../host/services/cloud');
     const { getAuthService } = await import('../host/services/auth/authService');
     const { getConfigService } = await import('../host/services/core/configService');
@@ -328,6 +310,7 @@ import {
 import { attachHostWebSocketUpgradeDispatcher } from '../host/services/capabilities/hostCapabilityContributions';
 import { installPermissionResponseHandler } from './webPermissionResponseHandler';
 
+import { isNeoProduction } from '../shared/constants/network';
 import { applyRendererBundleUpdate } from '../host/services/renderer/rendererBundleFetcher';
 import { activateStagedRendererBundle } from '../host/services/renderer/rendererBundleCache';
 import { getAppVersion, getBuildInfo } from '../host/platform';
@@ -445,7 +428,10 @@ async function initializeServices(): Promise<void> {
     ]);
     for (const envPath of candidates) {
       if (fs.existsSync(envPath)) {
-        dotenv.config({ path: envPath });
+        const parsed = dotenv.config({ path: envPath }).parsed;
+        const { registerEnvSecretTaints } = await import('../host/security/secretTaintRegistry');
+        if (parsed) registerEnvSecretTaints(parsed, `dotenv:${envPath}`);
+        registerEnvSecretTaints(process.env, 'process.env');
         logger.info(`.env loaded from ${envPath}`);
         break;
       }
@@ -487,9 +473,19 @@ async function initializeServices(): Promise<void> {
   const { initConfigService } = await import('../host/services/core/configService');
   configService = initConfigService();
   await configService.initialize().then(() => logger.info('ConfigService initialized'));
+  (await import('../host/services/settings/applySettingsUpdate')).installSettingsSync(configService);
   configService.startWatchingConfigFile();
   process.once('exit', () => configService.stopWatchingConfigFile());
   (await import('../host/observability/privacyGate')).installPrivacyGate(configService);
+  if (process.env.NEO_DEV_TELEMETRY_RUN) {
+    try {
+      const { runDevTelemetry } = await import('../host/observability/devTelemetry');
+      const receipt = runDevTelemetry(configService.getSettings());
+      if (receipt) logger.info('Dev telemetry submitted', receipt);
+    } catch {
+      logger.warn('Dev telemetry verification unavailable');
+    }
+  }
   bootMark('configService');
 
   // Initialize before exposing runtime preparation; SSE does not require mainWindow.
@@ -592,7 +588,7 @@ async function initializeServices(): Promise<void> {
   await runStartupSweeps(logger);
   bootMark('loop-recovery');
   // 4.5b Swarm trace 启动收口（N-STALE-AGENT-CHIP-AFTER-QUIT A）：上一进程遗留的 running run 收 cancelled，细节见 swarmTraceStartupRecovery。
-  await import('../host/agent/swarmTraceStartupRecovery').then(({ runSwarmTraceStartupRecovery }) => runSwarmTraceStartupRecovery());
+  await import('../host/agent/swarmTraceStartupRecovery').then(({ runSwarmTraceStartupRecovery }) => runSwarmTraceStartupRecovery(durableRunRolloutPolicy.durableActivation));
 
   // Capability migration needs initialized settings and message history. Activation still
   // finishes before IPC registration and before the agent runtime can settle a turn.
@@ -650,7 +646,8 @@ async function initializeServices(): Promise<void> {
   // Skills and MCP are useful immediately after launch, but remote connections
   // must not sit in front of /api/health or Tauri's first window navigation.
   const capabilityBootstrap = startWebCapabilityBootstrap(configService);
-  bootMark('capability-bootstrap-kickoff'); void rendererWindowReady.then(() => notificationService.replayPersistedHeld()); // 非阻塞；首个 renderer 就绪后补发上次遗留的暂存通知
+  bootMark('capability-bootstrap-kickoff');
+  void rendererWindowReady.then(() => notificationService.replayPersistedHeld()); // 非阻塞；首个 renderer 就绪后补发上次遗留的暂存通知
   if (databaseForDurableRun) {
     startDurableRunStartup({
       capabilityBootstrap,
@@ -1088,16 +1085,18 @@ async function main(): Promise<void> {
   if (process.env.CODE_AGENT_COMPILE_WARMUP === '1') {
     return runCompileWarmup();
   }
-  bootMark('main:start'); devFaultAtBoot();
+  bootMark('main:start');
+  devFaultAtBoot();
   const port = parseInt(process.env.WEB_PORT || String(WEB_SERVER_DEFAULTS.PORT), 10);
   const host = process.env.WEB_HOST || WEB_SERVER_DEFAULTS.HOST;
   const serviceMode = isWebServiceMode();
 
   // ADR-083 常驻宿主单实例锁：同数据目录只允许一个执行体。必须先于 killPortHolder
   // ——已有活实例占着端口时，先探锁直接让位退出，而不是把还活着的 daemon 杀掉。
-  const daemonLock = acquireDaemonLock(resolveCodeAgentDataDir());
+  const dataDir = resolveCodeAgentDataDir();
+  const daemonLock = acquireDaemonLock(dataDir);
   if (!daemonLock.acquired) {
-    console.error(`Another instance holds the daemon lock (pid ${daemonLock.existingPid ?? 'unknown, starting'}) in ${resolveCodeAgentDataDir()} — exiting.`);
+    console.error(`Another instance holds the daemon lock (pid ${daemonLock.existingPid ?? 'unknown, starting'}) in ${dataDir} — exiting.`);
     process.exit(1);
   }
 
@@ -1110,9 +1109,7 @@ async function main(): Promise<void> {
   // 这一步必须早于服务初始化，否则新壳进程 healthcheck 会先撞到旧 boot token。
   // 被 Tauri spawn 时（有 boot token）壳已在 spawn 前 clear_stale_web_server_port
   // 清过端口（release 路径；debug 仅在无 server 运行时才 spawn），此处 lsof 纯冗余，跳过省 ~35ms。
-  if (!process.env.CODE_AGENT_TAURI_BOOT_TOKEN) {
-    await killPortHolder(port);
-  }
+  await cleanupPortBeforeStandaloneStart(port, process.argv[1], process.env, { dataDir });
   bootMark('killPortHolder');
 
   // 1. 初始化后端服务
@@ -1169,15 +1166,17 @@ async function main(): Promise<void> {
 
   server.on('error', (err: NodeJS.ErrnoException) => {
     if (err.code === 'EADDRINUSE') {
-      console.error(`\n  ❌ Port ${port} is still in use after cleanup attempt.`);
-      console.error(`     Run: lsof -ti:${port} | xargs kill -9`);
+      console.error(`\n  ❌ Port ${port} is already in use by another program.`);
+      console.error('     Agent Neo left that program running. Quit that program, then start Agent Neo again.');
       process.exit(1);
     }
     throw err;
   });
 
   server.listen(port, host, () => {
-    bootMark('listen'); devFaultAfterListen();
+    bootMark('listen');
+    devFaultAfterListen();
+    writeWebServerOwnerRecord(dataDir, port, process.argv[1], (message, error) => logger.warn(message, error));
     dumpBootTiming();
     // Service secrets remain memory-only. Desktop/dev retains the existing mirror
     // file because Tauri and Vite use it to survive backend restarts.
@@ -1225,7 +1224,7 @@ async function main(): Promise<void> {
     // 强停后的真取消由下面的 reap 步骤执行。
     // stop 意图（「停止并退出」）：不再 60s 排空，改为先 cancel 所有 run（停止按钮同款路径）、等短宽限、
     // 再补一次空闲浏览器清理（stopIntentShutdownCancel）；其余意图走原排空。
-    if (getDaemonQuitIntent() === 'stop') await (await import('../host/runtime/stopIntentShutdownCancel')).cancelRunsOnStopIntentShutdown(runRegistry, { watchdogActive: isDrainWatchdogActive(shellPipeAttached), withCap });
+    if (getDaemonQuitIntent() === 'stop') await (await import('../host/runtime/stopIntentShutdownCancel')).cancelRunsOnStopIntentShutdown(runRegistry, { manager: getTaskManager(), center: getSessionCommandCenter(), watchdogActive: isDrainWatchdogActive(shellPipeAttached), withCap });
     else await drainPendingOpsForShutdown({
       getPendingOps: () => runRegistry.size + (getBackgroundTaskLedger().hasActiveTasks() ? 1 : 0),
       watchdogActive: isDrainWatchdogActive(shellPipeAttached),
@@ -1355,7 +1354,7 @@ async function main(): Promise<void> {
   // ── 前端热更：启动后异步拉取（不阻塞 health，失败不影响启动）─────────
   // 后台拉取+验签后只写 staged/；下一次启动在 HTTP serve 前切换 active/。
   // 兜底铁律全在 applyRendererBundleUpdate 内，任何失败都保持当前前端。
-  if (process.env.CODE_AGENT_RENDERER_HOT_UPDATE !== 'false') {
+  if (isNeoProduction() && process.env.CODE_AGENT_RENDERER_HOT_UPDATE !== 'false') {
     void applyRendererBundleUpdate({
       dataDir: resolveCodeAgentDataDir(),
       currentShellVersion: getAppVersion(),

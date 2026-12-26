@@ -47,6 +47,7 @@ import { OpenchronicleSchemas } from '../shared/ipc/schemas/openchronicle';
 import { SoulSchemas } from '../shared/ipc/schemas/soul';
 import { PlanningSchemas } from '../shared/ipc/schemas/planning';
 import { TerminalSchemas } from '../shared/ipc/schemas/terminal';
+import { WorktreeSchemas } from '../shared/ipc/schemas/worktree';
 import { SessionAutomationSchemas } from '../shared/ipc/schemas/sessionAutomation';
 import { TeamSchemas } from '../shared/ipc/schemas/team';
 import { CaptureSchemas } from '../shared/ipc/schemas/capture';
@@ -93,6 +94,13 @@ const NATIVE_TAURI_COMMANDS = [
   'pip_hide',
   'pip_show',
   'renderer_ready',
+  'start_halo_countdown',
+  'end_halo_countdown',
+  'arm_takeover_stop',
+  'set_takeover_pointer',
+  'disarm_takeover_stop',
+  'start_screen_annotation',
+  'end_screen_annotation',
   'set_shell_language',
   'shutdown_web_server_for_update',
   'warm_compile_cache_after_install',
@@ -240,6 +248,8 @@ const CAPABILITY_DOMAIN_ACTIONS = {
   // status 域：派生自 schema action 集合（== status 表 keys，parity 门三面对账），手工清单已删
   [IPC_DOMAINS.STATUS]: StatusSchemas.ACTIONS,
   [IPC_DOMAINS.SURFACE_EXECUTION]: [
+    'cancelCuaGrace',
+    'settleScreenAnnotation',
     'control',
     'deletePersistedTerminalFrames',
     'getFrame',
@@ -247,6 +257,8 @@ const CAPABILITY_DOMAIN_ACTIONS = {
     'getPersistedTerminalFrame',
     'getSnapshot',
     'persistTerminalFrame',
+    'focusRelayTab',
+    'previewRelayTab',
     'startLiveStream',
     'stopLiveStream',
   ],
@@ -262,6 +274,8 @@ const CAPABILITY_DOMAIN_ACTIONS = {
   [IPC_DOMAINS.TASK]: TaskSchemas.ACTIONS,
   // terminal 域：派生自 schema action 集合（== terminal 表 keys，parity 门三面对账），手工清单已删
   [IPC_DOMAINS.TERMINAL]: TerminalSchemas.ACTIONS,
+  // worktree 域：派生自 schema action 集合（== worktree 表 keys，parity 门三面对账）
+  [IPC_DOMAINS.WORKTREE]: WorktreeSchemas.ACTIONS,
   // team 域：派生自 schema action 集合（== team 表 keys，parity 门三面对账），手工清单已删
   [IPC_DOMAINS.TEAM]: TeamSchemas.ACTIONS,
   // update 域：派生自 schema action 集合（== update 表 keys，parity 门三面对账），手工清单已删
@@ -274,6 +288,7 @@ const CAPABILITY_DOMAIN_ACTIONS = {
 
 const HIGH_RISK_CAPABILITIES = new Set([
   makeShellCapabilityId(IPC_DOMAINS.AGENT, 'send'),
+  makeShellCapabilityId(IPC_DOMAINS.AGENT, 'answerOverflow'),
   makeShellCapabilityId(IPC_DOMAINS.ADMIN, 'updateAdminSettings'),
   // oauthSetSecret 落用户机密、oauthSaveDescriptor 改授权与注入边界、oauthConnect 发起
   // 对外授权。判据自身够不着 high：set / save 在词中只到 medium，而 oauthConnect 切词是
@@ -290,11 +305,14 @@ const HIGH_RISK_CAPABILITIES = new Set([
   // receipt table; neither segment of "recoverHistory" is a mutation verb, so
   // inferRisk would silently fall through to low without this entry.
   makeShellCapabilityId(IPC_DOMAINS.SESSION, 'recoverHistory'),
+  makeShellCapabilityId(IPC_DOMAINS.SESSION, 'restoreLostFiles'),
   makeShellCapabilityId(IPC_DOMAINS.SESSION, 'restoreWorkspaceFilesAtCheckpoint'),
   makeShellCapabilityId(IPC_DOMAINS.SESSION, 'turnCheckout'),
   makeShellCapabilityId(IPC_DOMAINS.SESSION, 'turnRedo'),
   makeShellCapabilityId(IPC_DOMAINS.SURFACE_EXECUTION, 'control'),
   makeShellCapabilityId(IPC_DOMAINS.TERMINAL, 'write'),
+  makeShellCapabilityId(IPC_DOMAINS.WORKTREE, 'discard'),
+  makeShellCapabilityId(IPC_DOMAINS.WORKTREE, 'merge'),
   makeShellCapabilityId(IPC_DOMAINS.WORKSPACE, 'writeFile'),
   makeTauriCommandCapabilityId('install_update'),
 ]);

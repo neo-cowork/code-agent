@@ -26,6 +26,7 @@ import {
   resolveBrowserProvider,
   type BrowserProviderResolution,
 } from './browserProvider';
+import { runSessionCommand, type BrowserSessionCommand, type ResourceResolver, type SessionResult } from './browser/browserSessionCommands';
 import { BrowserLogger } from './browser/logger';
 import { PostResultReloadGuard } from './browser/postResultReloadGuard';
 import { refreshBrowserTabLiveTitle, refreshBrowserTabMetadata as refreshBrowserTabMetadataFields } from './browser/tabHistoryMetadata';
@@ -75,7 +76,7 @@ import {
 } from './browser/pageInspectionHelpers';
 import { BrowserTargetRefRegistry } from './browser/targetRefRegistry';
 import {
-  probeBrowserSubmitClick,
+  probeBrowserSubmitAction,
   type BrowserSubmitClickProbeOutcome,
 } from './browser/browserSubmitClickProbe';
 import {
@@ -312,7 +313,7 @@ export class BrowserService implements Disposable {
     this.logger.log('INFO', `Launching managed browser via ${resolution.provider} (${this.mode}, profile=${this.profileMode})...`);
     if (resolution.provider === 'system-chrome-cdp') {
       try {
-        await this.launchSystemChromeCdp(resolution);
+        await this.launchSystemChromeWithRetry(resolution);
       } catch (error) {
         if (resolution.requestedProvider !== 'auto') {
           await this.cleanupFailedSystemChromeLaunch({ cleanupProfile: true });
@@ -322,10 +323,10 @@ export class BrowserService implements Disposable {
         const fallbackReason = error instanceof Error ? error.message : String(error);
         this.logger.log('WARN', `System Chrome CDP launch failed; falling back to Playwright bundled Chromium: ${fallbackReason}`);
         try {
-          await this.launchPlaywrightBundled(resolution, `System Chrome CDP launch failed: ${fallbackReason}`);
+          await this.launchPlaywrightBundled(resolution, fallbackReason);
         } catch (fallbackError) {
           await this.cleanupFailedSystemChromeLaunch({ cleanupProfile: true });
-          throw fallbackError;
+          throw new Error(`${fallbackReason}; Playwright bundled Chromium failed: ${fallbackError}`, { cause: fallbackError });
         }
       }
     } else {
@@ -465,6 +466,7 @@ export class BrowserService implements Disposable {
     }
     const tab: BrowserTab = {
       id: tabId,
+      captureRevision: randomUUID(),
       page,
       url: page.url(),
       title: await page.title(),
@@ -492,6 +494,8 @@ export class BrowserService implements Disposable {
     // 主 frame 导航更早于 load：用户透传引发的跳转先回写 URL/历史，load 再补 title/favicon
     page.on('framenavigated', async (frame) => {
       if (frame !== page.mainFrame()) return;
+      // Rotate synchronously even on a reload at the exact same URL.
+      tab.captureRevision = randomUUID();
       try {
         await this.refreshTabMetadata(tab);
         this.emitSessionChanged('page_load');
@@ -566,6 +570,20 @@ export class BrowserService implements Disposable {
     } else {
       this.logger.log('WARN', `Cannot switch - tab not found: ${tabId}`);
     }
+  }
+
+  dispatchSessionCommand<C extends BrowserSessionCommand>(
+    command: C, resolveResource?: ResourceResolver,
+  ): Promise<SessionResult<C>> {
+    return runSessionCommand({
+      browser: this,
+      jevClick: (ref, deadline) => this.targetRefs.click(this.targetRefs.jevRef(ref), id => this.getTab(id), undefined, deadline),
+      jevType: (ref, text, deadline) => this.targetRefs.fill(this.targetRefs.jevRef(ref), text, id => this.getTab(id), undefined, deadline),
+      tabs: this.tabs,
+      context: () => this.context,
+      ensureBrowser: (options) => this.ensureBrowser(options),
+      emitSessionChanged: (reason) => this.emitSessionChanged(reason),
+    }, command, resolveResource);
   }
 
   /** Live page URL of the target tab (tab.url is only refreshed on load events). */
@@ -736,31 +754,7 @@ export class BrowserService implements Disposable {
   async click(selector: string, tabId?: string, timeout?: number): Promise<void> { await this.getTab(tabId).page.click(selector, { timeout }); }
 
   async probeSubmitClick(args: Record<string, unknown>): Promise<BrowserSubmitClickProbeOutcome> {
-    try {
-      const tabId = typeof args.tabId === 'string' ? args.tabId : undefined;
-      if (args.targetRef) {
-        const resolved = await this.targetRefs.resolveBounds(
-          args.targetRef,
-          (id) => this.getTab(id),
-          tabId,
-        );
-        const point = {
-          x: resolved.bounds.x + (resolved.bounds.width / 2),
-          y: resolved.bounds.y + (resolved.bounds.height / 2),
-        };
-        return await probeBrowserSubmitClick(this.getTab(resolved.targetRef.tabId).page, { point });
-      }
-      const page = this.getTab(tabId).page;
-      if (typeof args.selector === 'string' && args.selector) {
-        return await probeBrowserSubmitClick(page, { selector: args.selector });
-      }
-      if (typeof args.text === 'string' && args.text) {
-        return await probeBrowserSubmitClick(page, { text: args.text });
-      }
-      return { status: 'unknown', cause: 'click args have no selector, targetRef, or text' };
-    } catch (error) {
-      return { status: 'unknown', cause: error instanceof Error ? error.message : String(error) };
-    }
+    return await probeBrowserSubmitAction(args, { getTab: (id) => this.getTab(id), targetRefs: this.targetRefs });
   }
 
   async getElementBoundingBox(selector: string, tabId?: string): Promise<ElementInfo['rect'] | null> {
@@ -876,7 +870,10 @@ export class BrowserService implements Disposable {
   }
 
   async getDomSnapshot(tabId?: string): Promise<BrowserDomSnapshot> {
-    return captureBrowserDomSnapshot(this.getTab(tabId), this.targetRefs);
+    const tab = this.getTab(tabId);
+    const captureRevision = tab.captureRevision;
+    const snapshot = await captureBrowserDomSnapshot(tab, this.targetRefs);
+    return { ...snapshot, captureRevision };
   }
 
   async captureJevPage(tabId?: string): Promise<JevCapturedSnapshot> {
@@ -1134,6 +1131,21 @@ export class BrowserService implements Disposable {
   // --------------------------------------------------------------------------
   // Private Helpers
   // --------------------------------------------------------------------------
+
+  private async launchSystemChromeWithRetry(resolution: BrowserProviderResolution): Promise<void> {
+    try {
+      await this.launchSystemChromeCdp(resolution);
+    } catch (firstError) {
+      // A cold start can miss the CDP deadline. Keep the session profile for one fresh process.
+      await this.cleanupFailedSystemChromeLaunch({ cleanupProfile: false });
+      this.logger.log('WARN', `System Chrome CDP launch failed; retrying once: ${firstError}`);
+      try {
+        await this.launchSystemChromeCdp(resolution);
+      } catch (retryError) {
+        throw new Error(`System Chrome CDP first attempt failed: ${firstError}; retry failed: ${retryError}`, { cause: retryError });
+      }
+    }
+  }
 
   private async launchSystemChromeCdp(resolution: BrowserProviderResolution): Promise<void> {
     this.updateProviderDiagnostics(resolution, {

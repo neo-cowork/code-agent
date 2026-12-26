@@ -300,3 +300,47 @@ describe('VoiceInputButton — 桌面采集页不给「一键准备」时不往�
     }
   });
 });
+
+describe('VoiceInputButton — Groq credential', () => {
+  it.each([
+    ['zh', 'cloud-only', '说完再转写需要 Groq 密钥，你还没有填写。'],
+    ['zh', 'local-first', '本机识别不可用，也还没有填写 Groq 密钥。'],
+    ['en', 'cloud-only', 'Transcribe after speaking needs a Groq API key, and none is saved yet.'],
+    ['en', 'local-first', "Local transcription isn't available and no Groq API key is saved yet."],
+  ] as const)('%s %s renders missing key copy and opens voice settings', (language, mode, copy) => {
+    useAppStore.getState().setLanguage(language);
+    const openSettingsTab = vi.spyOn(useAppStore.getState(), 'openSettingsTab');
+    const error = mode === 'cloud-only' ? 'Groq credential missing' : '云端识别未配置 Groq API Key。';
+    render(<VoiceInputButton voice={voiceState({
+      settings: { ...DEFAULT_SPEECH_INPUT_SETTINGS, mode },
+      error, errorCode: 'SPEECH_NO_CHANNEL', missingCredential: 'groq', missingComponent: null, canRetry: false,
+    })} />);
+    expect(cardText()).toContain(copy);
+    expect(document.body.innerHTML).not.toContain(error);
+    if (language === 'zh') expect(document.body.innerHTML).not.toMatch(/API key/i);
+    const name = language === 'zh' ? '去配置语音转文字' : 'Set up voice to text';
+    fireEvent.click(screen.getByRole('button', { name }));
+    expect(openSettingsTab).toHaveBeenCalledWith('voiceInput');
+    openSettingsTab.mockRestore();
+  });
+
+  it('ffmpeg takes priority when Groq is also missing', () => {
+    render(<VoiceInputButton voice={voiceState({
+      error: 'No transcription channel', errorCode: 'SPEECH_NO_CHANNEL', missingCredential: 'groq',
+      missingComponent: 'ffmpeg', canRetry: false,
+    })} />);
+    expect(cardText()).toContain('缺少音频转换组件');
+    expect(screen.getByRole('button', { name: '去配置语音转文字' })).toBeTruthy();
+  });
+
+  it.each(['SPEECH_NETWORK', 'SPEECH_NO_CHANNEL'])('%s socket failure offers retry', (errorCode) => {
+    const start = vi.fn();
+    render(<VoiceInputButton voice={voiceState({
+      error: 'Client network socket disconnected', errorCode, missingComponent: null, canRetry: false, start,
+    })} />);
+    expect(cardText()).toContain('网络连接失败，请检查网络后重试');
+    expect(cardText()).not.toContain('去配置语音转文字');
+    fireEvent.click(screen.getByRole('button', { name: '重试' }));
+    expect(start).toHaveBeenCalledOnce();
+  });
+});

@@ -123,3 +123,29 @@ describe('speakerIdentity', () => {
     expect(samples[0][0]).toBe(1);
   });
 });
+
+describe('overlapping speaker inference', () => {
+  it.each(['partial', 'full'])('keeps the full verdict when %s resolves first', async (first) => {
+    const { tracker, embed } = makeHarness({ owner: [fp(0)] });
+    const partial = Promise.withResolvers<Float32Array>();
+    const full = Promise.withResolvers<Float32Array>();
+    embed.mockReturnValueOnce(partial.promise).mockReturnValueOnce(full.promise);
+    tracker.feed(loudFrame(2), 2000);
+    const provisional = tracker.evaluatePartial!('turn', 0, 2000);
+    const final = tracker.onSpeechStopped('turn', 2000, 2000);
+    expect(embed).toHaveBeenCalledTimes(2);
+    if (first === 'partial') {
+      partial.resolve(fp(0));
+      await provisional;
+      expect(tracker.verdictFor('turn')).toBe('unknown');
+      full.resolve(fp(1));
+    } else {
+      full.resolve(fp(1));
+      await final;
+      partial.resolve(fp(0));
+    }
+    await Promise.all([provisional, final]);
+    expect(tracker.verdictFor('turn')).toBe('mismatch');
+    expect(tracker.isOwnerRecognized()).toBe(false);
+  });
+});

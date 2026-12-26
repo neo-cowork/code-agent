@@ -219,6 +219,83 @@ describe('ToolExecutor directive memory path authority', () => {
     expect(mocks.execute).not.toHaveBeenCalled();
   });
 
+  it.each([
+    { scenario: 'explicit skip', timedOut: false, headlessNoUi: false, denied: true },
+    { scenario: 'timeout', timedOut: true, headlessNoUi: false, denied: false },
+    { scenario: 'lost UI', timedOut: false, headlessNoUi: true, denied: false },
+  ])('records a user denial only for a real MemoryWrite refusal ($scenario)', async ({ timedOut, headlessNoUi, denied }) => {
+    const { getToolLedgerSink } = await import('../../../src/host/tools/toolLedgerSink');
+    const append = vi.spyOn(getToolLedgerSink(), 'appendPermissionDecision').mockImplementation(() => {});
+    try {
+      mocks.confirmation.mockResolvedValueOnce({
+        requestId: 'directive-review', confirmed: false, respondedAt: Date.now(), timedOut, headlessNoUi,
+      });
+      const executor = new ToolExecutor({ workingDirectory: '/tmp', requestPermission: vi.fn(async () => true) });
+      executor.setAuditEnabled(false);
+      const result = await executor.execute('MemoryWrite', cases[0][2], { sessionId: 'scheduled-review' });
+      expect(result).toMatchObject({ success: false, metadata: { code: 'DIRECTIVE_MEMORY_CONFIRMATION_REQUIRED' } });
+      expect(mocks.execute).not.toHaveBeenCalled();
+      const { readCronMemoryOutcome } = await import('../../../src/host/cron/cronMemoryOutcome');
+      const outcome = readCronMemoryOutcome({
+        summary: 'bill.csv 共 5 行（含表头，实际 4 条记录）。\n单笔超过 1000 元的只有 1 项：印刷服务，1280 元。',
+        artifacts: [],
+      }, [
+        { role: 'assistant', toolCalls: [
+          { id: 'read', name: 'Read', arguments: { file_path: 'bill.csv' } },
+          { id: 'save', name: 'MemoryWrite', arguments: cases[0][2] },
+        ] },
+        { role: 'tool', toolResults: [
+          { toolCallId: 'read', success: true, output: '印刷服务,1280' },
+          { toolCallId: 'save', success: result.success, metadata: result.metadata },
+        ] },
+      ], undefined);
+      if (denied) {
+        expect(outcome).toMatchObject({
+          declinedMemorySave: { count: 1, steps: [{ tool: 'MemoryWrite', reason: 'user' }] },
+          readFinding: '单笔超过 1000 元的只有 1 项：印刷服务，1280 元。',
+        });
+        expect(append).toHaveBeenCalledTimes(1);
+        expect(append).toHaveBeenCalledWith(expect.objectContaining({
+          sessionId: 'scheduled-review', toolName: 'MemoryWrite', origin: 'desktop',
+          finalOutcome: 'deny', historyOutcome: 'ask-denied', reason: 'user',
+        }));
+        const { humanizeToolError } = await import('../../../src/renderer/utils/toolExecutionPresentation');
+        const { zh } = await import('../../../src/renderer/i18n/zh');
+        const { en } = await import('../../../src/renderer/i18n/en');
+        for (const locale of [zh, en]) {
+          expect.soft(humanizeToolError(result.error, 'MemoryWrite', locale, result.metadata))
+            .toEqual(locale.toolErrors.codes.DIRECTIVE_MEMORY_CONFIRMATION_REQUIRED);
+        }
+        const { resolveBackgroundRunTerminal } = await import('../../../src/host/task/backgroundRunOutcome');
+        const messages: import('../../../src/shared/contract').Message[] = [
+          { id: 'a', timestamp: 1, role: 'assistant', content: '', toolCalls: [
+            { id: 'save', name: 'MemoryWrite', arguments: cases[0][2] },
+          ] },
+          { id: 'b', timestamp: 2, role: 'tool', content: '', toolResults: [
+            { toolCallId: 'save', success: result.success, metadata: result.metadata },
+          ] },
+        ];
+        const { deriveCronPermissionDenied } = await import('../../../src/host/cron/cronPermissionDenied');
+        expect(deriveCronPermissionDenied(messages, false)).toEqual(outcome.declinedMemorySave);
+        const terminal = resolveBackgroundRunTerminal({
+          messages, artifactCount: 0, locale: 'zh', workingDirectory: '/tmp',
+          finalText: '__NEO_TASK_OUTCOME__{"status":"done"}\n印刷服务，1280 元。',
+        });
+        expect.soft(terminal).toMatchObject({ type: 'task_error', data: { error: '印刷服务，1280 元。' } });
+        expect(result.metadata).toMatchObject({ directiveMemorySaveDeclined: true });
+        expect(result.metadata).not.toHaveProperty('hostReason');
+        expect(result.metadata).not.toHaveProperty('failureCode');
+      } else {
+        expect(outcome).toEqual({});
+        expect(result.metadata).not.toHaveProperty('directiveMemorySaveDeclined');
+        expect(append).not.toHaveBeenCalled();
+        expect(result.metadata).not.toHaveProperty('denialSource');
+      }
+    } finally {
+      append.mockRestore();
+    }
+  });
+
   it.each(cases)('allows %s after explicit confirmation', async (_label, tool, params) => {
     mocks.confirmation.mockResolvedValueOnce({
       requestId: 'directive-approved',

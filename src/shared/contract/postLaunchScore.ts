@@ -1,3 +1,4 @@
+import { postLaunchDisabledCopy } from '../i18n/postLaunchDisabled';
 // ============================================================================
 // 上线后评分契约（ADR-063 刀 1 · N-EVAL-POSTLAUNCH-K1）
 // ----------------------------------------------------------------------------
@@ -164,7 +165,7 @@ export function resolvePostLaunchReflowEnabled(
 }
 
 export const POST_LAUNCH_REFLOW_DISABLED_MESSAGE
-  = '上线后坏案例回流没开。去「设置 → 隐私防线」页的「数据共享」里把「坏案例回流」选成「开」再来。';
+  = postLaunchDisabledCopy.zh.reflow;
 
 /**
  * 低分自动入候选扫描开关（N-EVAL-FAILURE-AUTOHARVEST）。三态形状与评分/回流一致，
@@ -195,7 +196,7 @@ export function resolvePostLaunchScoringEnabled(
 
 /** 关着的时候 IPC 与 CLI 都拒评，给的是人话与开法，不是错误码。 */
 export const POST_LAUNCH_DISABLED_MESSAGE
-  = '上线后评分没开。它会把会话正文发给你自己配置的评分模型、花你自己的额度，所以默认不开；去「设置 → 隐私防线」页的「数据共享」里把「上线后质量评分」选成「开」再来。';
+  = postLaunchDisabledCopy.zh.scoring;
 
 export const POST_LAUNCH_DEFAULTS = {
   /** 默认回看天数。 */

@@ -3,9 +3,19 @@
 // stub navigator.mediaDevices.getUserMedia / window.MediaRecorder / AudioContext，
 // mock ipcService（settings 加载 + transcribeSpeech）。覆盖支持检测 / 权限错误 /
 // 录音→onstop→转写成功失败 / 太短 / retry / toggle / clearError / 设置事件更新。
+import { languages } from '../../../src/renderer/i18n';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { classifyVoiceInputError, resolveHostSpeechErrorMessage, type VoiceInputFailureCode } from '../../../src/renderer/utils/voiceInputError';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { renderHook, act, waitFor } from '@testing-library/react';
-import type { SpeechTranscribeResult } from '../../../src/shared/contract/speech';
+import {
+  SPEECH_FAILURE_REASONS,
+  type SpeechFailureDetail,
+  type SpeechMissingCredential,
+  type SpeechTranscribeResult,
+} from '../../../src/shared/contract/speech';
+
+const CJK = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/;
 
 const ipc = vi.hoisted(() => ({
   isAvailable: vi.fn(() => true),
@@ -111,6 +121,7 @@ function installMedia() {
 let nowVal = 1_000_000;
 
 beforeEach(() => {
+  useAppStore.setState({ language: 'zh' });
   vi.clearAllMocks();
   nowVal = 1_000_000;
   vi.spyOn(Date, 'now').mockImplementation(() => nowVal);
@@ -188,6 +199,63 @@ describe('麦克风权限错误', () => {
       await result.current.start();
     });
     expect(result.current.errorCode).toBe('MICROPHONE_PERMISSION_DENIED');
+  });
+
+  it.each([
+    ['denied', 'MICROPHONE_PERMISSION_DENIED'],
+    ['prompt', 'MICROPHONE_UNAVAILABLE'],
+    ['granted', 'MICROPHONE_UNAVAILABLE'],
+    ['throws', 'MICROPHONE_UNAVAILABLE'],
+  ])('NotFoundError + %s → %s, then records after recovery', async (state, expected) => {
+    const query = vi.fn(async () => {
+      if (state === 'throws') throw new TypeError('unsupported');
+      return { state };
+    });
+    vi.stubGlobal('navigator', { mediaDevices: navigator.mediaDevices, permissions: { query } });
+    getUserMediaImpl = async () => { throw new DOMException('missing', 'NotFoundError'); };
+    const { result } = renderHook(() => useVoiceInput());
+    await act(async () => { await result.current.start(); });
+    expect(result.current.errorCode).toBe(expected);
+    expect(query).toHaveBeenCalledWith({ name: 'microphone' });
+
+    query.mockResolvedValue({ state: 'granted' });
+    getUserMediaImpl = async () => fakeStream();
+    await act(async () => {
+      result.current.clearError();
+      await result.current.start();
+    });
+    expect(result.current.status).toBe('recording');
+    expect(result.current.errorCode).toBeNull();
+  });
+
+  it.each([
+    ['permission-code', 'prompt', 'MICROPHONE_PERMISSION_DENIED'],
+    ['NotAllowedError', 'prompt', 'MICROPHONE_PERMISSION_DENIED'],
+    ['callback', 'denied', 'MICROPHONE_PERMISSION_DENIED'],
+    ['reject', 'denied', 'MICROPHONE_PERMISSION_DENIED'],
+    ['callback', 'prompt', 'MICROPHONE_UNAVAILABLE'],
+    ['reject', 'granted', 'MICROPHONE_UNAVAILABLE'],
+  ])('stream %s + %s → %s', async (route, state, expected) => {
+    vi.stubGlobal('navigator', {
+      mediaDevices: navigator.mediaDevices, permissions: { query: async () => ({ state }) },
+    });
+    vi.stubGlobal('fetch', async () => ({ ok: true, json: async () => ({ configured: true }) }));
+    vi.stubGlobal('WebSocket', class {
+      static OPEN = 1;
+      readyState = 1;
+      onopen?: () => void;
+      constructor() { queueMicrotask(() => this.onopen?.()); }
+      close() { this.readyState = 3; }
+    });
+    pipeline.start.mockImplementationOnce(async () => {
+      if (route === 'reject') throw new DOMException('missing', 'NotFoundError');
+      if (route === 'NotAllowedError') throw new DOMException('blocked', 'NotAllowedError');
+      pipeline.callbacks?.onError?.(route === 'permission-code' ? 'MICROPHONE_PERMISSION_DENIED' : 'AUDIO_CAPTURE_FAILED');
+    });
+    const { result } = renderHook(() => useVoiceInput());
+    await act(async () => { await result.current.start(); });
+    expect(result.current.errorCode).toBe(expected);
+    expect(result.current.status).toBe('error');
   });
 
   it('其他错误 → MICROPHONE_UNAVAILABLE', async () => {
@@ -456,5 +524,231 @@ describe('设置加载与事件更新', () => {
       },
       {},
     );
+  });
+});
+
+const hookFailures = {
+  disabled: ['DISABLED', '语音输入已关闭', 'unknown'],
+  unsupported: ['UNSUPPORTED', '您的浏览器不支持语音输入', 'unknown'],
+  microphoneDenied: ['MICROPHONE_PERMISSION_DENIED', '请允许麦克风权限', 'mic-permission'],
+  microphoneUnavailable: ['MICROPHONE_UNAVAILABLE', '无法访问麦克风', 'unknown'],
+  recordingFailed: ['RECORDING_ERROR', '录音出错', 'unknown'],
+  recordingTooShort: ['AUDIO_TOO_SHORT', '录音时间太短，请说话后再松手', 'unknown'],
+  transcriptionFailed: ['TRANSCRIPTION_FAILED', '转写失败', 'unknown'],
+  transcriptionUnavailable: ['TRANSCRIPTION_FAILED', '转写服务不可用', 'unknown'],
+  streamRecognitionFailed: ['SPEECH_NO_CHANNEL', '实时语音识别失败', 'config'],
+  streamConnectionFailed: ['SPEECH_NETWORK', '实时语音连接失败', 'network'],
+  streamDisconnected: ['SPEECH_NETWORK', '实时语音连接意外断开', 'network'],
+  streamConnectFailed: ['SPEECH_NETWORK', '无法建立实时语音连接', 'network'],
+  streamNotReady: ['SPEECH_NETWORK', '实时语音连接尚未就绪', 'network'],
+} satisfies Record<VoiceInputFailureCode, [string, string, ReturnType<typeof classifyVoiceInputError>]>;
+
+describe('voice guidance does not depend on the UI language', () => {
+  it.each(Object.entries(hookFailures))('%s retains the pre-change kind in zh and en', (localCode, [code, original, kind]) => {
+    const failureCode = localCode as VoiceInputFailureCode;
+    expect(classifyVoiceInputError(code, original, null)).toBe(kind);
+    expect(languages.zh.voiceInputFailures[failureCode]).toBe(original);
+    for (const language of ['zh', 'en'] as const) {
+      expect(classifyVoiceInputError(code, languages[language].voiceInputFailures[failureCode], null, undefined, failureCode)).toBe(kind);
+    }
+  });
+
+  it('publishes a stable local failure code when the English UI cannot open a microphone', async () => {
+    useAppStore.setState({ language: 'en' });
+    getUserMediaImpl = async () => { throw new DOMException('missing', 'NotFoundError'); };
+    const { result } = renderHook(() => useVoiceInput());
+    await act(async () => { await result.current.start(); });
+    const { error, errorCode, localFailureCode, missingComponent } = result.current;
+    expect(error).toBe('Could not access the microphone');
+    expect(localFailureCode).toBe('microphoneUnavailable');
+    expect(classifyVoiceInputError(errorCode, error, missingComponent, undefined, localFailureCode)).toBe('unknown');
+  });
+
+  // 服务端语音失败对照表：改动前的中文原文（服务端逐字节）→ 改动前的分类；
+  // 改动后只凭 code / missingCredential / failure.reason 分类和取文案，中英文同一分类，中文文案逐字不变。
+  // 改动前的分类用「只给 code + 中文原文、不给任何结构化字段」求得，那正是当时界面拿到的全部信息。
+  const timeoutZh = '转写超时（超过 300 秒）。可尝试：\n- 使用更小的模型（如 base 或 small）\n- 增加线程数\n- 分割长音频';
+  const groqNoChannelZh = '语音转文字没有可用通道：本地识别不可用，云端识别未配置 Groq API Key。';
+  const hostSpeechFailures: Array<{
+    label: string;
+    code: string;
+    hostZh: string;
+    mode: 'stream' | 'local-first' | 'local-only' | 'cloud-only';
+    kind: ReturnType<typeof classifyVoiceInputError>;
+    credential?: SpeechMissingCredential;
+    failure?: SpeechFailureDetail;
+    /** 缺凭证的两条在改动前就由错误卡换成设置引导文案，中文界面显示的不是服务端原文。 */
+    zh?: string;
+    en: string;
+  }> = [
+    { label: 'stream: no DashScope key (dictationStreamService)', code: 'SPEECH_NO_CHANNEL', hostZh: '未配置 DashScope API Key', mode: 'stream', kind: 'config', credential: 'dashscope', en: 'DashScope API key is not configured' },
+    { label: 'cloud-only: no Groq key', code: 'SPEECH_NO_CHANNEL', hostZh: groqNoChannelZh, mode: 'cloud-only', kind: 'config', credential: 'groq', zh: '说完再转写需要 Groq 密钥，你还没有填写。', en: 'Transcribe after speaking needs a Groq API key, and none is saved yet.' },
+    { label: 'local-first: local unavailable and no Groq key', code: 'SPEECH_NO_CHANNEL', hostZh: groqNoChannelZh, mode: 'local-first', kind: 'config', credential: 'groq', zh: '本机识别不可用，也还没有填写 Groq 密钥。', en: "Local transcription isn't available and no Groq API key is saved yet." },
+    { label: 'no speech in the result', code: 'EMPTY_RESULT', hostZh: '未识别到语音内容', mode: 'local-first', kind: 'unknown', failure: { reason: 'noSpeech' }, en: 'No speech was detected' },
+    { label: 'hallucination filtered', code: 'HALLUCINATION', hostZh: '未识别到有效语音，请重新说话', mode: 'local-first', kind: 'unknown', failure: { reason: 'hallucination' }, en: 'No clear speech was recognized. Please try speaking again.' },
+    { label: 'voice input disabled on the host', code: 'DISABLED', hostZh: '语音输入已关闭', mode: 'local-first', kind: 'unknown', failure: { reason: 'disabled' }, en: 'Voice input is turned off' },
+    { label: 'audio too large', code: 'AUDIO_TOO_LARGE', hostZh: '音频文件过大（最大 50MB）', mode: 'local-first', kind: 'unknown', failure: { reason: 'audioTooLarge' }, en: 'Audio file is too large (max 50 MB)' },
+    { label: 'audio too short on the host', code: 'AUDIO_TOO_SHORT', hostZh: '录音时间太短，请说话后再松手', mode: 'local-first', kind: 'unknown', failure: { reason: 'audioTooShort' }, en: 'The recording was too short. Speak before releasing the button.' },
+    { label: 'no audio data', code: 'INVALID_ARGS', hostZh: '未提供音频数据', mode: 'local-first', kind: 'unknown', failure: { reason: 'audioDataMissing' }, en: 'No audio data was provided' },
+    { label: 'unsupported audio format', code: 'INVALID_ARGS', hostZh: '不支持的音频格式: .xyz。支持: .wav, .mp3', mode: 'local-only', kind: 'unknown', failure: { reason: 'audioFormatUnsupported', params: { ext: '.xyz', supported: '.wav, .mp3' } }, en: 'Unsupported audio format: .xyz. Supported: .wav, .mp3' },
+    { label: 'audio file missing', code: 'FS_ERROR', hostZh: '文件不存在: /tmp/录音/a.wav', mode: 'local-only', kind: 'unknown', failure: { reason: 'audioFileMissing', params: { path: '/tmp/录音/a.wav' } }, en: 'The audio file could not be found' },
+    { label: 'audio conversion failed', code: 'UNKNOWN', hostZh: '音频转换失败: Command failed: ffmpeg $& 出错', mode: 'local-only', kind: 'unknown', failure: { reason: 'audioConvertFailed', params: { detail: 'Command failed: ffmpeg $& 出错' } }, en: 'Could not convert the audio' },
+    { label: 'long recording split failed', code: 'SEGMENT_FAILED', hostZh: '长语音分段失败: Command failed: ffmpeg', mode: 'cloud-only', kind: 'unknown', failure: { reason: 'segmentFailed', params: { detail: 'Command failed: ffmpeg' } }, en: 'Could not split the long recording' },
+    { label: 'long recording split produced nothing', code: 'EMPTY_RESULT', hostZh: '长语音分段结果为空。', mode: 'local-first', kind: 'unknown', failure: { reason: 'segmentsEmpty' }, en: 'Splitting the long recording produced no audio' },
+    { label: 'local transcript empty', code: 'EMPTY_RESULT', hostZh: '转写结果为空，可能音频中没有可识别的语音内容。', mode: 'local-only', kind: 'unknown', failure: { reason: 'transcriptEmpty' }, en: 'The transcript is empty. The audio may not contain recognizable speech.' },
+    { label: 'local transcription timeout', code: 'TIMEOUT', hostZh: timeoutZh, mode: 'local-only', kind: 'unknown', failure: { reason: 'timeout', params: { seconds: 300 } }, en: 'Transcription timed out (over 300 seconds). Try a smaller model, more threads, or a shorter recording.' },
+  ];
+
+  it('covers every failure reason in the speech contract', () => {
+    const covered = new Set(hostSpeechFailures.flatMap((row) => (row.failure ? [row.failure.reason] : [])));
+    expect([...covered].sort()).toEqual([...SPEECH_FAILURE_REASONS].sort());
+  });
+
+  it.each(hostSpeechFailures)(
+    'host failure "$label" keeps the pre-change kind and shows UI-language text',
+    ({ code, hostZh, mode, kind, credential, failure, zh, en }) => {
+      // Before: the UI only had the code and the Chinese host text.
+      expect(classifyVoiceInputError(code, hostZh, null)).toBe(kind);
+
+      const zhText = resolveHostSpeechErrorMessage(code, credential, mode, languages.zh, failure);
+      const enText = resolveHostSpeechErrorMessage(code, credential, mode, languages.en, failure);
+      // Chinese stays byte-identical to what the Chinese UI showed before.
+      expect(zhText).toBe(zh ?? hostZh);
+      expect(enText).toBe(en);
+      expect(enText).not.toMatch(CJK);
+
+      // After: same kind in both languages, decided by structured fields. The message passed
+      // here is deliberately the other language's text to prove it is not consulted.
+      expect(classifyVoiceInputError(code, enText, null, credential, undefined, failure?.reason)).toBe(kind);
+      expect(classifyVoiceInputError(code, zhText, null, credential, undefined, failure?.reason)).toBe(kind);
+    },
+  );
+
+  it.each([
+    ['Chinese raw text', 'SPEECH_NO_CHANNEL', '上游返回未知中文报错', 'config'],
+    ['English raw text', 'SPEECH_NO_CHANNEL', 'Client network socket disconnected before secure TLS connection was established', 'network'],
+    ['Chinese raw text', 'TRANSCRIPTION_FAILED', '上游返回未知中文报错', 'unknown'],
+    ['English raw text', 'TRANSCRIPTION_FAILED', 'Request failed with status code 400', 'network'],
+    ['English raw text', 'UNKNOWN', 'whisper-cli exited with code 1', 'network'],
+  ] as const)('unknown raw platform error (%s, %s) keeps the current fallback and has no translation', (_label, code, raw, kind) => {
+    expect(classifyVoiceInputError(code, raw, null)).toBe(kind);
+    expect(resolveHostSpeechErrorMessage(code, undefined, 'local-first', languages.en)).toBeNull();
+    expect(resolveHostSpeechErrorMessage(code, undefined, 'local-first', languages.zh)).toBeNull();
+  });
+
+  it('propagates missingCredential=dashscope from stream WebSocket errors in English and Chinese', async () => {
+    class ErrorWebSocket {
+      static OPEN = 1;
+      static CONNECTING = 0;
+      readyState = ErrorWebSocket.CONNECTING;
+      onopen: (() => void) | null = null;
+      onmessage: ((event: { data: string }) => void) | null = null;
+      onerror: (() => void) | null = null;
+      onclose: (() => void) | null = null;
+      close() {
+        this.readyState = 3;
+        this.onclose?.();
+      }
+      emitError(payload: object) {
+        this.onmessage?.({ data: JSON.stringify(payload) });
+      }
+    }
+    const sockets: ErrorWebSocket[] = [];
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ configured: true }) })));
+    vi.stubGlobal('WebSocket', class extends ErrorWebSocket {
+      constructor() {
+        super();
+        sockets.push(this);
+      }
+    });
+    ipc.invokeDomain.mockResolvedValue({ speech: { enabled: true, mode: 'stream' } });
+
+    useAppStore.setState({ language: 'en' });
+    const view = renderHook(() => useVoiceInput());
+    await waitFor(() => expect(view.result.current.settings.mode).toBe('stream'));
+    await act(async () => { await view.result.current.start(); });
+    act(() => {
+      sockets[0].emitError({
+        type: 'error',
+        code: 'SPEECH_NO_CHANNEL',
+        missingCredential: 'dashscope',
+        message: 'DashScope API key is not configured',
+      });
+    });
+
+    expect(view.result.current.errorCode).toBe('SPEECH_NO_CHANNEL');
+    expect(view.result.current.missingCredential).toBe('dashscope');
+    expect(view.result.current.error).toBe('DashScope API key is not configured');
+    expect(classifyVoiceInputError(
+      view.result.current.errorCode,
+      view.result.current.error,
+      view.result.current.missingComponent,
+      view.result.current.missingCredential,
+    )).toBe('config');
+
+    act(() => { useAppStore.setState({ language: 'zh' }); });
+    expect(view.result.current.error).toBe('未配置 DashScope API Key');
+  });
+
+  it('shows a known host failure in the UI language and drops its reason once the error is cleared', async () => {
+    useAppStore.setState({ language: 'en' });
+    ipc.transcribeSpeech.mockResolvedValueOnce({
+      success: false,
+      code: 'TIMEOUT',
+      error: timeoutZh,
+      failure: { reason: 'timeout', params: { seconds: 300 } },
+      recoverable: true,
+    });
+    const view = renderHook(() => useVoiceInput());
+    await waitFor(() => expect(view.result.current.isEnabled).toBe(true));
+    await recordAndStop(view);
+
+    expect(view.result.current.status).toBe('error');
+    expect(view.result.current.hostFailure).toEqual({ reason: 'timeout', params: { seconds: 300 } });
+    expect(view.result.current.error).toBe(
+      'Transcription timed out (over 300 seconds). Try a smaller model, more threads, or a shorter recording.',
+    );
+    expect(view.result.current.error).not.toMatch(CJK);
+    const current = view.result.current;
+    expect(classifyVoiceInputError(
+      current.errorCode, current.error, current.missingComponent, current.missingCredential,
+      current.localFailureCode, current.hostFailure?.reason,
+    )).toBe('unknown');
+
+    act(() => { useAppStore.setState({ language: 'zh' }); });
+    expect(view.result.current.error).toBe(timeoutZh);
+
+    act(() => { view.result.current.clearError(); });
+    expect(view.result.current.hostFailure).toBeUndefined();
+  });
+
+  it('keeps an unknown raw stream error as SPEECH_NO_CHANNEL without inventing a reason', async () => {
+    class RawErrorSocket {
+      static OPEN = 1;
+      static CONNECTING = 0;
+      readyState = RawErrorSocket.CONNECTING;
+      onmessage: ((event: { data: string }) => void) | null = null;
+      onclose: (() => void) | null = null;
+      close() { this.readyState = 3; this.onclose?.(); }
+    }
+    const sockets: RawErrorSocket[] = [];
+    vi.stubGlobal('fetch', vi.fn(async () => ({ ok: true, json: async () => ({ configured: true }) })));
+    vi.stubGlobal('WebSocket', class extends RawErrorSocket {
+      constructor() { super(); sockets.push(this); }
+    });
+    ipc.invokeDomain.mockResolvedValue({ speech: { enabled: true, mode: 'stream' } });
+    useAppStore.setState({ language: 'en' });
+    const view = renderHook(() => useVoiceInput());
+    await waitFor(() => expect(view.result.current.settings.mode).toBe('stream'));
+    await act(async () => { await view.result.current.start(); });
+    act(() => {
+      sockets[0].onmessage?.({ data: JSON.stringify({ type: 'error', code: 'SPEECH_NO_CHANNEL', message: 'read ECONNRESET' }) });
+    });
+
+    expect(view.result.current.errorCode).toBe('SPEECH_NO_CHANNEL');
+    expect(view.result.current.missingCredential).toBeUndefined();
+    expect(view.result.current.hostFailure).toBeUndefined();
+    expect(view.result.current.error).toBe('read ECONNRESET');
+    expect(classifyVoiceInputError(view.result.current.errorCode, view.result.current.error, null)).toBe('network');
   });
 });

@@ -33,6 +33,7 @@ const executeExcelEditMock = vi.fn();
 
 vi.mock('../../../../../src/host/lsp', () => ({
   getLSPManager: () => getLSPManagerMock(),
+  getLSPManagerForFile: () => null,
 }));
 
 vi.mock('../../../../../src/host/tools/utils/pythonBridge', async (importOriginal) => ({
@@ -190,11 +191,13 @@ describe('registered read-file tools share home path resolution', () => {
       workspace,
     );
 
-    // 展开后 glob 命中 fake HOME 里的 a.png → 统计是 1 张；视觉模型失败也只算「处理失败」。
-    expect(result.ok).toBe(true);
-    if (result.ok) {
-      expect(result.output).toContain('处理统计：1 张');
-      expectNoFakeTildePath(result.output);
+    // 展开后 glob 命中 fake HOME 里的 a.png → total=1；批量识图全部失败时按失败返回而非误报零匹配。
+    expect(result.ok).toBe(false);
+    if (!result.ok) {
+      expect(result.error).toBe('IMAGE_ANALYSIS_BATCH_FAILED');
+      expect(result.meta?.total).toBe(1);
+      expect(result.meta?.failed).toBe(1);
+      if (typeof result.meta?.sampleError === 'string') expectNoFakeTildePath(result.meta.sampleError);
     }
   });
 

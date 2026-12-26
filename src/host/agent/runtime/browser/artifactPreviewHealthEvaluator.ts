@@ -119,14 +119,13 @@ export function evaluateArtifactPreviewHealthDiagnostics(
     findings.push(createArtifactPreviewHealthFinding('page_error', `Preview runtime page error: ${error}`, undefined, { text: error }));
   }
 
-  // button_no_response：探针只在第一个 viewport 点击了一次第一个可见可用按钮；
-  // responded=false（settle 窗口内无 meaningful mutation、innerText 无变化、且滚动
-  // 位移低于门槛）才算缺陷。
-  const buttonClick = diagnostics.buttonClick;
-  if (buttonClick?.checked === true && buttonClick.responded === false) {
+  const probe = diagnostics.buttonClick;
+  for (const buttonClick of probe?.results ?? (probe ? [probe] : [])) {
+    if (!buttonClick.checked || buttonClick.responded !== false) continue;
+    const label = 'label' in buttonClick ? String(buttonClick.label) : '';
     findings.push(createArtifactPreviewHealthFinding(
       'button_no_response',
-      'First visible enabled button does not respond to a click (no meaningful DOM change).',
+      `Button ${JSON.stringify(label)} does not respond to a click (no meaningful DOM change).`,
       diagnostics.viewports[0]?.name,
       {
         mutations: buttonClick.mutations ?? 0,

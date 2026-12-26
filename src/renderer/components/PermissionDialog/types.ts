@@ -39,13 +39,21 @@ export type DangerLevel = 'normal' | 'warning' | 'danger';
 
 // 权限请求详情
 export interface PermissionRequestDetails {
+  demoSend?: ContractPermissionRequest['details']['demoSend'];
+  screenshotSend?: ContractPermissionRequest['details']['screenshotSend'];
   pluginId?: string;
   pluginName?: string;
   /** Host-resolved outbound masking result. */
   outboundMasked?: boolean;
   approvedBeforeRestart?: boolean;
   filePath?: string;
+  imagePrompt?: string;
+  /** Batch image_analyze paths or patterns. String entries only. */
+  imagePaths?: string[];
+  /** Host classification per imagePaths entry (same index); set only for a well-formed match of that entry. */
+  imagePathDisplays?: Array<{ path: string; kind: 'upload' | 'temp'; rest: string } | undefined>;
   command?: string;
+  description?: string;
   url?: string;
   oldContent?: string;
   newContent?: string;
@@ -53,6 +61,8 @@ export interface PermissionRequestDetails {
   server?: string;
   toolName?: string;
   connectorAccess?: { connectorId: string; connectorName: string; access: 'read' | 'write' };
+  connectorWriteTarget?: import('@shared/contract/connectorWriteTarget').ConnectorWriteTarget;
+  localConnector?: { serverId: string; action?: 'read' | 'write' | 'delete' };
   purpose?: string;
   userRequest?: { text: string; truncated: boolean };
   startedByAutomation?: boolean;
@@ -70,6 +80,9 @@ export interface PermissionRequestDetails {
   standingGrantTarget?: string;
     /** Host-only action + exact origin; null means one-time permission only. */
     browserSessionGrant?: { target: string | null; previousOrigins: string[] };
+    /** 主进程判定：点允许后同类操作会被长期记住。 */
+    alwaysAllow?: boolean;
+    folderGrant?: string;
   /** computer_use 目标应用。有值且非 forceConfirm 时，审批卡按应用给三个选项。 */
   targetApp?: { bundleId?: string; name: string };
   /** ADR-067 D3：host 透传的 peer 消息触发标注；渲染层只消费，缺省不显示。 */
@@ -81,6 +94,8 @@ export interface PermissionRequestDetails {
   path?: string; // 兼容旧版 API
   /** Browser 上传审批：host 只给「.../<文件名>」的展示串，卡面只取文件名。 */
   file?: string;
+  /** Host-owned exact calendar read scopes presented together on one batch confirmation card. */
+  calendarBatchReadScopes?: ContractPermissionRequest['details']['calendarBatchReadScopes'];
   /** calendar 读取卡的时间窗与日历名（host 原参数透传，缺省走默认窗口）。 */
   from_ms?: unknown;
   to_ms?: unknown;
@@ -123,17 +138,36 @@ export interface PermissionRequestDetails {
   /** 审批卡一句话摘要所需的对象字段（非可编辑工具不背整份 rawArgs，只透传安全对象名） */
   title?: string;
   subject?: string;
+  status?: string;
+  tasks?: unknown;
+  taskId?: string;
+  completionEvidence?: string;
+  blockedReason?: string;
+  cancelReason?: string;
+  owner?: string;
+  addBlockedBy?: unknown;
+  addBlocks?: unknown;
+  parentTaskId?: string;
+  taskTitles?: ReadonlyMap<string, string>;
+  memberNames?: ReadonlyMap<string, string>;
   to?: unknown;
   name?: string;
   /** ExcelAutomate 卡：automate 的具体操作、宏名与工作簿路径（问句按它们说人话，原名不上卡）。 */
   operation?: string;
+  app?: string;
+  document?: string;
+  sheet?: string;
+  table?: string;
+  range?: string;
+  index?: unknown;
+  count?: unknown;
   macro_name?: string;
   file_path?: string;
   output_path?: string;
 }
 
 // 权限请求
-export interface PermissionRequest extends Pick<ContractPermissionRequest, 'backgroundTask' | 'backgroundLane'> {
+export interface PermissionRequest extends Pick<ContractPermissionRequest, 'backgroundTask' | 'backgroundLane' | 'privateRead'> {
   id: string;
   sessionId?: string;
   agentId?: string;

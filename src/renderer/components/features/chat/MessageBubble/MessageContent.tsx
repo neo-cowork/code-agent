@@ -2,10 +2,11 @@
 // MessageContent - Markdown rendering using react-markdown
 // ============================================================================
 
+import { toast } from '../../../../hooks/useToast';
 import { useI18n } from '../../../../hooks/useI18n';
 import React, { useMemo, useCallback, memo, useEffect, useRef } from 'react';
 import { Send, PenLine, Eye, ExternalLink, Play } from 'lucide-react';
-import remend from 'remend';
+import remend from './repairMarkdown';
 import type { Components } from 'react-markdown';
 import type { MessageContentProps } from './types';
 import { useAppStore } from '../../../../stores/appStore';
@@ -19,6 +20,7 @@ import { dedupeCodeCopyLinks } from './dedupeCodeCopyLinks';
 import { parseLeadingTriggerToken } from './triggerTokenHighlight';
 import { isWebMode, copyPathToClipboard, openExternalLink } from '../../../../utils/platform';
 import { isPreviewable } from '../../../../utils/previewable';
+import { isAbsoluteLocalPath } from '../../../../utils/localFilePath';
 import { LinkPreviewCard, isRawUrlLink } from './LinkPreviewCard';
 import { openHttpLinkInRail } from '../../../../services/userBrowserLink';
 import { ChartBlock, isChartSpecSource } from './ChartBlock';
@@ -44,11 +46,13 @@ import {
   MarkdownMediaImage,
   MarkdownRenderer,
   filterSystemTags,
+  normalizeLocalPngImages,
   sanitizePlainTextFallback,
   stripRawHtmlOutsideCode,
 } from './messageContentParts';
 import { CronRunMessageFrame, useIsCronRunSession } from './CronRunMessageFrame';
 import { stripCronPromptDecoration } from '@shared/cronRunMessage';
+import { readableHtmlLocalityFeedback } from '@shared/livePreview/localityFeedback';
 
 /**
  * 把"本地 HTML 文件"的 href 解析成可预览的路径；非本地 HTML 返回 null。
@@ -60,6 +64,38 @@ export function localHtmlHrefToPath(href: string | undefined): string | null {
   if (/^https?:\/\//i.test(href)) return null;
   const path = href.replace(/^file:\/\//, '');
   return /\.html?(?:[?#].*)?$/i.test(path) ? path : null;
+}
+
+const URL_SCHEME_OR_HOST_RE = /^(?:[A-Za-z][A-Za-z0-9+.-]*:|\/\/)/;
+
+function hasControlCharacter(value: string): boolean {
+  for (const char of value) {
+    const code = char.codePointAt(0) ?? 0;
+    if (code < 32 || code === 127) return true;
+  }
+  return false;
+}
+
+function resolveSessionRelativeFileHref(href: string | undefined, workingDirectory: string | null | undefined): string | null {
+  if (!href || !workingDirectory || !isAbsoluteLocalPath(workingDirectory)) return null;
+  if (href !== href.trim() || URL_SCHEME_OR_HOST_RE.test(href)) return null;
+  if (/^[\\/~#?]/.test(href) || /[?#\0]/.test(href)) return null;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(href);
+  } catch {
+    return null;
+  }
+  const trimmedDecoded = decoded.trim();
+  if (!trimmedDecoded || trimmedDecoded !== decoded || /[\\?#\0]/.test(decoded)) return null;
+  const relative = decoded.replace(/^(?:\.\/)+/, '');
+  const segments = relative.split('/');
+  if (segments.some((segment) => !segment || segment === '.' || segment === '..' || hasControlCharacter(segment))) {
+    return null;
+  }
+  const relativePath = segments.join('/');
+  if (!isPreviewable(relativePath)) return null;
+  return relativePath;
 }
 
 // ============================================================================
@@ -100,12 +136,41 @@ function plainText(value: React.ReactNode): string {
   ).join('');
 }
 
+async function workspaceEntryExists(filePath: string) {
+  try {
+    const metadata = await window.domainAPI?.invoke('workspace', 'getFileMetadata', { filePath });
+    return Boolean(metadata?.success);
+  } catch {
+    return false;
+  }
+}
+
+async function findWorkspaceFiles(dirPath: string, name: string) {
+  try {
+    const result = await window.domainAPI?.invoke<Array<{ path: string }>>('workspace', 'findFile', { dirPath, name });
+    return result?.success && result.data ? result.data : [];
+  } catch {
+    return [];
+  }
+}
+
 // Main message content component
 export const MessageContent: React.FC<MessageContentProps> = memo(function MessageContent({ content, isUser, isStreaming = false, messageId, mediaContext, streamingTailStart, codeCollapseLines }) {
   const { t } = useI18n();
   const openPreview = useAppStore((state) => state.openPreview);
+  const artifactSessionId = mediaContext?.sessionId;
+  const openMessagePreview = useCallback((path: string) => {
+    if (artifactSessionId) openPreview(path, { artifactSessionId });
+    else openPreview(path);
+  }, [openPreview, artifactSessionId]);
   const workingDirectory = useAppStore((state) => state.workingDirectory);
   const currentSessionId = useSessionStore((state) => state.currentSessionId);
+  const owningSessionWorkingDirectory = useSessionStore((state) => {
+    const sessionId = mediaContext?.sessionId;
+    return sessionId
+      ? (state.sessions ?? []).find((session) => session.id === sessionId)?.workingDirectory ?? null
+      : null;
+  });
   const isCronRunSession = useIsCronRunSession(mediaContext?.sessionId);
   const streamingNeedsMarkdown = !isUser && isStreaming && shouldRenderStreamingContentAsMarkdown(content);
   const markdownSource = useThrottledStreamingContent(content, streamingNeedsMarkdown);
@@ -129,25 +194,31 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
   // 点击文件链接进 app 内预览（PreviewPanel），不再直接打开本地文件；
   // 裸文件名（模型很少写全路径）先按名字在工作目录里找回真实路径；
   // 类型不支持预览时才回退系统打开（桌面）/ 复制路径（web）。
-  const handleOpenFile = useCallback(async (filePath: string, lineNumber?: number) => {
+  const handleOpenFile = useCallback(async (
+    filePath: string,
+    lineNumber?: number,
+    baseWorkingDirectory: string | null = workingDirectory,
+    preferExactRelativeTarget = false,
+  ) => {
     try {
       // Resolve relative paths
       let fullPath = filePath;
-      if (!filePath.startsWith('/') && !filePath.startsWith('~')) {
-        fullPath = workingDirectory ? `${workingDirectory}/${filePath}` : filePath;
+      // preferExactRelativeTarget 的输入来自 resolveSessionRelativeFileHref 校验过的
+      // 会话相对链接——一定是相对路径；`~` 开头（如 ./~notes.txt）是字面文件名，
+      // 不是 home 简写，仍按所属目录直拼。显式动作（非 prefer）保留原有 ~ 语义。
+      const isSessionRelative = Boolean(preferExactRelativeTarget && baseWorkingDirectory);
+      if (isSessionRelative || (!isAbsoluteLocalPath(filePath) && !filePath.startsWith('~'))) {
+        fullPath = baseWorkingDirectory ? `${baseWorkingDirectory}/${filePath}` : filePath;
         // 裸文件名（无目录段）：workingDirectory 直拼基本必错，按名字找回真实路径
-        if (workingDirectory && !filePath.includes('/')) {
-          try {
-            const response = await window.domainAPI?.invoke<Array<{ path: string }>>(
-              'workspace', 'findFile', { dirPath: workingDirectory, name: filePath },
-            );
-            const found = response?.success && response.data?.length ? response.data[0] : null;
+        if (baseWorkingDirectory && !filePath.includes('/')) {
+          if (!preferExactRelativeTarget || !await workspaceEntryExists(fullPath)) {
+            const [found] = await findWorkspaceFiles(baseWorkingDirectory, filePath);
             if (found) fullPath = found.path;
-          } catch { /* 找回失败就用直拼路径，交给预览层报错 */ }
+          }
         }
       }
       if (isPreviewable(fullPath)) {
-        openPreview(fullPath);
+        openMessagePreview(fullPath);
         return;
       }
       if (isWebMode()) {
@@ -158,7 +229,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
     } catch (error) {
       console.error('Failed to open file:', error);
     }
-  }, [workingDirectory, openPreview]);
+  }, [workingDirectory, openMessagePreview]);
 
   // Handle previewing HTML in-app
   const handlePreviewHtml = useCallback((filePath: string) => {
@@ -167,8 +238,8 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
     if (!filePath.startsWith('/') && !filePath.startsWith('~')) {
       fullPath = workingDirectory ? `${workingDirectory}/${filePath}` : filePath;
     }
-    openPreview(fullPath);
-  }, [openPreview, workingDirectory]);
+    openMessagePreview(fullPath);
+  }, [openMessagePreview, workingDirectory]);
 
   const handleOpenHttpLink = useCallback((href: string) => openHttpLinkInRail({
     href,
@@ -181,13 +252,13 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
   const prepareSlice = useCallback((raw: string) => {
     const cleaned = filterSystemTags(raw);
     const noRawHtml = stripRawHtmlOutsideCode(cleaned);
-    const withFileActions = normalizeFileActionLinks(noRawHtml);
+    const withFileActions = normalizeFileActionLinks(normalizeLocalPngImages(noRawHtml), isUser ? null : owningSessionWorkingDirectory);
     const withAutoLinks = autoLinkAroundFileActions(
       withFileActions,
       (text) => wrapFilePathsInBackticks(wrapTicketsAsLinks(text)),
     );
     return dedupeCodeCopyLinks(withAutoLinks);
-  }, []);
+  }, [isUser, owningSessionWorkingDirectory]);
   const preparedContent = useMemo(() => prepareSlice(markdownSource), [markdownSource, prepareSlice]);
   const filteredContent = useMemo(
     () => isStreaming ? preparedContent : remend(preparedContent),
@@ -420,7 +491,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
               data-iact-send={text}
               onClick={() => dispatchIactSend(text)}
               className="group inline-flex items-center gap-0.5 px-0.5 rounded text-accent-accessible font-medium underline decoration-dotted decoration-[rgba(45,212,191,0.45)] underline-offset-4 hover:bg-primary-500/10 hover:decoration-solid transition-colors cursor-pointer"
-              title="点击发送"
+              title={t.messageActions.send}
             >
               {children}
               <Send className="w-[11px] h-[11px] opacity-0 group-hover:opacity-[0.55] transition-opacity" />
@@ -438,7 +509,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
                 window.dispatchEvent(new CustomEvent('iact:add', { detail: text }));
               }}
               className="inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded-md bg-amber-500/10 text-badge-warning hover:bg-amber-500/20 hover:text-badge-warning border border-badge-warning/20 hover:border-badge-warning/40 transition-all cursor-pointer text-sm font-medium"
-              title="点击填入输入框"
+              title={t.messageActions.fill}
             >
               {children}
               <PenLine className="w-3 h-3 opacity-60" />
@@ -454,12 +525,38 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
 
         // IACT: [filepath](!open) — click to open file in editor/Finder
         const fileAction = parseFileActionHref(href);
+        const followFileAction = async () => {
+          if (!fileAction) return;
+          const label = plainText(children).trim();
+          let target = fileAction.target?.trim() ? fileAction.target : null;
+          if (!target && /[^/\\.\s]\.[^/\\.\s]+$/.test(label)) target = label;
+          if (!target && fileAction.action === 'open' && label) {
+            // Distinguish a caption from a relative file or folder without an extension.
+            const directory = owningSessionWorkingDirectory ?? workingDirectory;
+            if (isAbsoluteLocalPath(label) || label.startsWith('~/')) {
+              target = label;
+            } else if (directory) {
+              const filePath = directory + '/' + label;
+              if (await workspaceEntryExists(filePath)) {
+                target = filePath;
+              } else if (!/[/\\]/.test(label)) {
+                const matches = await findWorkspaceFiles(directory, label);
+                if (matches.length === 1) target = matches[0].path;
+              }
+            }
+          }
+          if (!target) {
+            toast.warning(t.chat.previewTargetUnknown);
+            return;
+          }
+          if (fileAction.action === 'open') void handleOpenFile(target);
+          else openMessagePreview(target);
+        };
         if (fileAction?.action === 'open') {
-          const target = fileAction.target || plainText(children);
           return (
             <button
               type="button"
-              onClick={() => void handleOpenFile(target)}
+              onClick={followFileAction}
               className="inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded-md bg-blue-500/10 text-badge-info hover:bg-blue-500/20 hover:text-badge-info border border-badge-info/20 hover:border-badge-info/40 transition-all cursor-pointer text-sm font-medium"
               title={t.deliverable.openFile}
             >
@@ -471,13 +568,10 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
 
         // IACT: [filepath](!preview) — click to preview in PreviewPanel
         if (fileAction?.action === 'preview') {
-          const target = fileAction.target || plainText(children);
           return (
             <button
               type="button"
-              onClick={() => {
-                useAppStore.getState().openPreview(target);
-              }}
+              onClick={followFileAction}
               className="inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded-md bg-violet-500/10 text-badge-accent hover:bg-violet-500/20 hover:text-badge-accent border border-badge-accent/20 hover:border-badge-accent/40 transition-all cursor-pointer text-sm font-medium"
               title={t.chat.previewFile}
             >
@@ -502,7 +596,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
               type="button"
               onClick={() => { navigator.clipboard.writeText(text); }}
               className="text-badge-info hover:text-badge-info underline underline-offset-2 cursor-pointer font-mono text-[0.95em]"
-              title={`点击复制 ${text}`}
+              title={t.messageActions.copy.replace('{text}', () => text)}
             >
               {children}
             </button>
@@ -524,10 +618,26 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
               href={href}
               onClick={(e) => { e.preventDefault(); handlePreviewHtml(htmlPreviewPath); }}
               className="inline-flex items-center gap-1 text-accent-accessible hover:text-accent-accessible underline underline-offset-2 cursor-pointer"
-              title="点击预览"
+              title={t.messageActions.preview}
             >
               {children}
               <Play className="w-3 h-3 opacity-60 text-badge-info" />
+            </a>
+          );
+        }
+
+        const sessionFilePath = resolveSessionRelativeFileHref(href, owningSessionWorkingDirectory);
+        if (sessionFilePath) {
+          return (
+            <a
+              href={href}
+              onClick={(e) => {
+                e.preventDefault();
+                void handleOpenFile(sessionFilePath, undefined, owningSessionWorkingDirectory, true);
+              }}
+              className="text-accent-accessible hover:text-accent-accessible underline underline-offset-2 cursor-pointer"
+            >
+              {children}
             </a>
           );
         }
@@ -580,7 +690,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
         );
       },
     }),
-    [t, handleOpenFile, handleOpenHttpLink, handlePreviewHtml, isStreaming, mediaContext?.sessionId, mediaContext?.turnId, mediaContext?.messageId, messageId, codeCollapseLines]
+    [t, openMessagePreview, workingDirectory, handleOpenFile, handleOpenHttpLink, handlePreviewHtml, isStreaming, mediaContext?.sessionId, mediaContext?.turnId, mediaContext?.messageId, messageId, codeCollapseLines, owningSessionWorkingDirectory]
   );
 
   // For user messages, render as plain text (no markdown processing)
@@ -590,7 +700,9 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
     // （模型必须收到完整 prompt，存储不动）；气泡只显示任务本身。老记录同样带尾段，
     // 在渲染层切割即可新旧同治，fork 出的续聊子会话复制的前缀也一并干净。
     // /create-role、/create-team 的确定性种子前缀只给 host 触发 skill，气泡只显示用户自己的那句话（存储不动）。
-    const displayContent = stripCronPromptDecoration(content).replace(/^\/create-(?:role|team)\s+(?=\S)/, '');
+    const displayContent = readableHtmlLocalityFeedback(
+      stripCronPromptDecoration(content).replace(/^\/create-(?:role|team)\s+(?=\S)/, ''),
+    );
     // 核心功能触发词（@neo / /goal / /workflow）上色，正文逐字符不变
     const trigger = parseLeadingTriggerToken(displayContent);
     return (

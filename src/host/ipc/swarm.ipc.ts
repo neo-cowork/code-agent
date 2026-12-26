@@ -14,6 +14,7 @@ import {
   type SwarmRunRef,
   type SwarmRunScope,
 } from '../../shared/contract/swarm';
+import type { TeamRecordQuery, TeamRecordPage } from '../../shared/contract/teamRecord';
 import type { CompletedAgentRun } from '../../shared/contract/agentHistory';
 import type { AgentApplicationService } from '../../shared/contract/appService';
 import type { Message } from '../../shared/contract';
@@ -38,6 +39,7 @@ import { createLogger } from '../services/infra/logger';
 import { getSessionManager } from '../services';
 import { getEventBus } from '../services/eventing/bus';
 import { SWARM_TRACE } from '../../shared/constants/storage';
+import { IPC_CHANNELS } from '../../shared/ipc';
 import { isLiveRunningStatus } from '../agent/spawnGuard';
 
 const logger = createLogger('SwarmIPC');
@@ -151,10 +153,15 @@ export function addSwarmEventListener(listener: SwarmEventListener): () => void 
  * 业务模块通过 getEventBus().publish('swarm', ...) 发布，不直接调本函数。
  */
 function deliverSwarmEvent(event: SwarmEvent): void {
+  // 团队启动与成员计划的批准、拒绝、取消、到期都经这里：会话行上的「等你确认」由宿主重算，
+  // 让每个窗口重读会话列表。
+  const approvalSettled = event.type === 'swarm:launch:approved' || event.type === 'swarm:launch:rejected'
+    || event.type === 'swarm:agent:plan_approved' || event.type === 'swarm:agent:plan_rejected';
   const windows = AppWindow.getAllWindows();
   for (const win of windows) {
     if (!win.isDestroyed()) {
       win.webContents.send('swarm:event', event);
+      if (approvalSettled) win.webContents.send(IPC_CHANNELS.SESSION_LIST_UPDATED, undefined);
     }
   }
   for (const listener of swarmEventListeners) {
@@ -218,29 +225,175 @@ function countLiveFollowUps(agentId: string, coordinator: object, spawnGuard: ob
  */
 export async function sendSwarmUserMessage(
   payload: SwarmSendUserMessagePayload,
-): Promise<{ delivered: boolean; persisted: boolean; failure?: MemberFollowUpFailure }> {
+): Promise<{ delivered: boolean; persisted: boolean; resumed?: boolean; failure?: MemberFollowUpFailure }> {
   try {
     const services = getSwarmServices();
-    const ref: SwarmAgentRef = payload;
-    const scope = resolveAgentScope(ref);
-    if (!scope) return { delivered: false, persisted: false };
-    const coordinator = services.parallelCoordinators.get(scope);
-    if (!coordinator) return { delivered: false, persisted: false };
+    const traceScope = parseSwarmTraceStorageId(payload.runId);
+    if (traceScope && traceScope.sessionId !== payload.sessionId) {
+      return { delivered: false, persisted: false };
+    }
+    const normalizedPayload: SwarmSendUserMessagePayload = traceScope
+      ? { ...payload, runId: traceScope.runId }
+      : payload;
+    const ref: SwarmAgentRef = normalizedPayload;
+    const liveScope = resolveAgentScope(ref);
+    const liveCoordinator = liveScope ? services.parallelCoordinators.get(liveScope) : undefined;
+    if (traceScope && liveScope && traceScope.treeId !== liveScope.treeId) {
+      return { delivered: false, persisted: false };
+    }
 
-    const canDeliverToParallel = coordinator.canReceiveMessage(payload.agentId);
-    const spawnGuardAgent = services.spawnGuard.get?.(payload.agentId, ref);
-    const canDeliverToSpawnGuard = isLiveRunningStatus(spawnGuardAgent?.status);
+    const canDeliverToParallel = liveCoordinator?.canReceiveMessage(normalizedPayload.agentId) ?? false;
+    const spawnGuardAgent = services.spawnGuard.get?.(normalizedPayload.agentId, ref);
+    const canDeliverToSpawnGuard = Boolean(liveCoordinator) && isLiveRunningStatus(spawnGuardAgent?.status);
 
     if (!canDeliverToParallel && !canDeliverToSpawnGuard) {
-      const failure = undeliveredFollowUpFailure(countLiveFollowUps(payload.agentId, coordinator, services.spawnGuard));
+      // In-place wake/resume for finished (`done`) durable team members
+      const resumableCoordinator = liveCoordinator ?? services.parallelCoordinators.getResumable?.(ref);
+      const resumableScope = liveScope ?? resumableCoordinator?.getScope();
+      const parsedAgent = parseScopedSwarmAgentId(normalizedPayload.agentId);
+      const scopeMatches = Boolean(
+        resumableCoordinator
+        && resumableScope
+        && isSameSwarmRun(resumableScope, ref)
+        && (!traceScope || traceScope.treeId === resumableScope.treeId)
+        && (
+          (parsedAgent?.scope.sessionId === resumableScope.sessionId
+            && parsedAgent.scope.runId === resumableScope.runId
+            && parsedAgent.scope.treeId === resumableScope.treeId)
+          || hasSingleSpawnVisibilityAgent(ref, normalizedPayload.agentId)
+        ),
+      );
+      const resumeCheck = scopeMatches
+        ? resumableCoordinator?.canResumeMember?.(normalizedPayload.agentId)
+        : undefined;
+
+      if (resumeCheck && resumableCoordinator && resumableScope) {
+        if (!resumeCheck.resumable) {
+          if (resumeCheck.reason === 'external_engine') {
+            return {
+              delivered: false,
+              persisted: false,
+              failure: externalEngineFollowUpFailure(resolveMemberEngine({
+                agentId: normalizedPayload.agentId,
+                engine: resumableCoordinator.getTaskDefinition(normalizedPayload.agentId)?.engine,
+              })) ?? {
+                code: 'external_engine',
+                engineLabel: resumeCheck.engineLabel,
+                message: 'External engine member cannot be resumed in place',
+              },
+            };
+          }
+          if (resumeCheck.reason === 'cancelled') {
+            return {
+              delivered: false,
+              persisted: false,
+              failure: { code: 'cancelled', message: 'Cancelled member cannot be resumed' },
+            };
+          }
+          if (resumeCheck.reason === 'not_resumable') {
+            return {
+              delivered: false,
+              persisted: false,
+              failure: { code: 'not_resumable', message: 'Member is not resumable' },
+            };
+          }
+        } else {
+          const sessionMessage = buildPersistedUserMessage(normalizedPayload, resumableScope, [normalizedPayload.agentId]);
+          try {
+            services.teammateService.onUserMessage(
+              resumableScope,
+              normalizedPayload.agentId,
+              normalizedPayload.displayMessage ?? normalizedPayload.message,
+              {
+                id: createScopedSwarmMessageId(resumableScope, `delivery:${sessionMessage.id}:${normalizedPayload.agentId}`),
+                timestamp: sessionMessage.timestamp,
+              },
+            );
+          } catch (error) {
+            logger.warn('swarm:send-user-message resume delivery ledger failed', { error: String(error) });
+          }
+
+          let persisted = false;
+          try {
+            await getSessionManager().addMessageToSession(normalizedPayload.sessionId, sessionMessage);
+            persisted = true;
+          } catch (error) {
+            if (isDuplicateMessageInsert(error)) {
+              persisted = true;
+            } else {
+              logger.error('swarm:send-user-message resume persistence failed', { error: String(error) });
+            }
+          }
+
+          getSwarmEventEmitter().agentUpdated(resumableScope, normalizedPayload.agentId, {
+            status: 'running',
+            startTime: Date.now(),
+            endTime: undefined,
+            error: '',
+            lastReport: (normalizedPayload.displayMessage ?? normalizedPayload.message).slice(0, 100),
+          });
+
+          void resumableCoordinator.resumeCompletedTask(
+            normalizedPayload.agentId,
+            normalizedPayload.message,
+            {
+              timestamp: sessionMessage.timestamp,
+              onProgress: (snapshot) => {
+                getSwarmEventEmitter().agentUpdated(resumableScope, normalizedPayload.agentId, {
+                  status: 'running',
+                  contextSnapshot: snapshot,
+                  toolCalls: snapshot.tools.length,
+                });
+              },
+            },
+          ).then((result) => {
+            if (result.success) {
+              getSwarmEventEmitter().agentCompleted(
+                resumableScope,
+                normalizedPayload.agentId,
+                result.output,
+                result.filesChanged,
+                {
+                  worktreePath: result.worktreePath,
+                  worktreeBranch: result.worktreeBranch,
+                  parentWorktreePath: result.parentWorktreePath,
+                },
+              );
+              return;
+            }
+            if (result.cancelled) {
+              getSwarmEventEmitter().agentCancelled(resumableScope, normalizedPayload.agentId, result.error || 'Cancelled');
+              return;
+            }
+            getSwarmEventEmitter().agentFailed(resumableScope, normalizedPayload.agentId, result.error || 'Unknown error');
+          }).catch((error: unknown) => {
+            const errorMessage = error instanceof Error ? error.message : 'Unknown error';
+            getSwarmEventEmitter().agentFailed(resumableScope, normalizedPayload.agentId, errorMessage);
+          });
+
+          return { delivered: true, persisted, resumed: true };
+        }
+      }
+
+      if (!liveCoordinator) return { delivered: false, persisted: false };
+      const failure = undeliveredFollowUpFailure(countLiveFollowUps(normalizedPayload.agentId, liveCoordinator, services.spawnGuard));
       return failure
         ? { delivered: false, persisted: false, failure }
         : { delivered: false, persisted: false };
     }
 
-    const task = coordinator.getTaskDefinition(payload.agentId);
+    if (!liveScope || !liveCoordinator) {
+      return { delivered: false, persisted: false };
+    }
+    const scope = liveScope;
+    const coordinator = liveCoordinator;
+    const task = coordinator.getTaskDefinition(normalizedPayload.agentId);
+    // Reviewers and the lead may only receive version-bound handoffs.
+    if (task?.division && (!canDeliverToParallel || task.check?.kind !== 'author')) {
+      return { delivered: false, persisted: false };
+    }
     const externalFailure = externalEngineFollowUpFailure(resolveMemberEngine({
-      agentId: payload.agentId,
+      agentId: normalizedPayload.agentId,
       engine: task?.engine,
     }));
     if (externalFailure) {
@@ -248,8 +401,8 @@ export async function sendSwarmUserMessage(
     }
 
     const requestedTargetIds = Array.from(new Set([
-      payload.agentId,
-      ...(payload.metadata?.workbench?.targetAgentIds ?? []),
+      normalizedPayload.agentId,
+      ...(normalizedPayload.metadata?.workbench?.targetAgentIds ?? []),
     ]));
     const validatedTargetIds = requestedTargetIds.filter((agentId) => {
       const parsed = parseScopedSwarmAgentId(agentId);
@@ -263,18 +416,18 @@ export async function sendSwarmUserMessage(
       if (coordinator.canReceiveMessage(agentId)) return true;
       return isLiveRunningStatus(services.spawnGuard.get?.(agentId, ref)?.status);
     });
-    const sessionMessage = buildPersistedUserMessage(payload, scope, validatedTargetIds);
+    const sessionMessage = buildPersistedUserMessage(normalizedPayload, scope, validatedTargetIds);
     // ADR-067 D1：用户直达消息的来源由宿主在此 IPC 入队点铸造（senderKind='user'）。
     const messageOrigin: AgentMessageOrigin = {
       senderKind: 'user',
       sessionId: scope.sessionId,
       runId: scope.runId,
     };
-    let delivered = await coordinator.sendMessage(payload.agentId, payload.message, messageOrigin);
-    if (!delivered) {
+    let delivered = await coordinator.sendMessage(normalizedPayload.agentId, normalizedPayload.message, messageOrigin);
+    if (!delivered && !task?.division) {
       // SpawnGuard 回退按结构化消息投：origin 铸 user，执行器抽干时按来源打前缀（不再冒充父 agent）
-      delivered = Boolean(services.spawnGuard.sendMessage?.(payload.agentId, {
-        type: 'text', from: 'user', payload: payload.message, timestamp: sessionMessage.timestamp,
+      delivered = Boolean(services.spawnGuard.sendMessage?.(normalizedPayload.agentId, {
+        type: 'text', from: 'user', payload: normalizedPayload.message, timestamp: sessionMessage.timestamp,
       }, ref, messageOrigin));
     }
 
@@ -286,10 +439,10 @@ export async function sendSwarmUserMessage(
     }
 
     try {
-      services.teammateService.onUserMessage(scope, payload.agentId, payload.displayMessage ?? payload.message, {
+      services.teammateService.onUserMessage(scope, normalizedPayload.agentId, normalizedPayload.displayMessage ?? normalizedPayload.message, {
         id: createScopedSwarmMessageId(
           scope,
-          `delivery:${sessionMessage.id}:${payload.agentId}`,
+          `delivery:${sessionMessage.id}:${normalizedPayload.agentId}`,
         ),
         timestamp: sessionMessage.timestamp,
       });
@@ -299,7 +452,7 @@ export async function sendSwarmUserMessage(
 
     let persisted = false;
     try {
-      await getSessionManager().addMessageToSession(payload.sessionId, sessionMessage);
+      await getSessionManager().addMessageToSession(normalizedPayload.sessionId, sessionMessage);
       persisted = true;
     } catch (error) {
       if (isDuplicateMessageInsert(error)) {
@@ -331,6 +484,11 @@ export function registerSwarmHandlers(
 
   // 用户发送消息给 Agent
   ipcHost.handle('swarm:send-user-message', (_, payload: SwarmSendUserMessagePayload) => sendSwarmUserMessage(payload));
+
+  ipcHost.handle(IPC_CHANNELS.SWARM_GET_TEAM_RECORD, async (_, query: TeamRecordQuery): Promise<TeamRecordPage> => {
+    const { getDatabase } = await import('../services/core/databaseService');
+    return getDatabase().getDurableRunRepository().teamRecord.read(query);
+  });
 
   // 获取 Agent 消息历史
   ipcHost.handle('swarm:get-agent-messages', async (_, payload: SwarmAgentRef) => {
@@ -438,7 +596,7 @@ export function registerSwarmHandlers(
       const ref = traceScope ? { ...payload, runId: traceScope.runId } : payload;
       const scope = resolveAgentScope(ref);
       if (!scope || (traceScope && traceScope.treeId !== scope.treeId)) return false;
-      const coordinator = services.parallelCoordinators.get(scope);
+      const coordinator = services.parallelCoordinators.get(scope) ?? services.parallelCoordinators.getResumable?.(ref);
       const cancelledPlanCount = services.planApproval.cancelAgent(ref, 'user-cancel');
       // Do not short-circuit these calls. One logical agent may be represented
       // in both SpawnGuard and the parallel coordinator while an approval is

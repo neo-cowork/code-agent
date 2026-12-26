@@ -35,7 +35,7 @@ import {
 import type { SubagentResult } from './subagentExecutorTypes';
 import { listAgentWorktreeArtifacts } from './agentWorktree';
 import { bashStepDescription, extractToolStepAction, extractToolStepTarget } from './toolStepTarget';
-import { toolNotRunCallIds, toolRanFailedCallIds } from './bashStepOutcome';
+import { toolNotRunCallIds, toolRanFailedCallIds, toolSucceededCallIds } from './bashStepOutcome';
 import { getFileOwnershipRegistry } from '../services/infra/fileOwnershipRegistry';
 import { stripWorkdirPrefix } from './workdirPrefix';
 import { cleanDisplayText, resolveSessionWorkspaceRoot, shortenDisplayPaths } from './workspacePathDisplay';
@@ -279,6 +279,7 @@ function lastToolStepFromContext(record: SubagentContextRecord) {
 
   const notRun = toolNotRunCallIds(record.messages, record.snapshot?.bashSteps);
   const failedCallIds = toolFailedCallIds(record.messages);
+  const succeededCallIds = toolSucceededCallIds(record.messages, record.snapshot?.bashSteps, record.snapshot?.toolSteps);
   // 置顶句和下面的步骤行同口径：执行器快照里落了 failed 的调用也算失败（执行器落盘的消息里只有文本结果，快照是唯一的来源）
   for (const step of record.snapshot?.bashSteps ?? []) {
     if (step.failed && step.callId) failedCallIds.add(step.callId);
@@ -299,8 +300,13 @@ function lastToolStepFromContext(record: SubagentContextRecord) {
         ...(action ? { action } : {}),
         ...(description ? { description } : {}),
         ...(isBash ? { callId: call.id } : {}),
-        ...(isBash && notRun.has(call.id) ? { notRun: true } : {}),
-        ...(failedCallIds.has(call.id) ? { failed: true } : {}),
+        ...(isBash && notRun.has(call.id)
+          ? { notRun: true }
+          : failedCallIds.has(call.id)
+            ? { failed: true }
+            : isBash && succeededCallIds.has(call.id)
+              ? { succeeded: true }
+              : {}),
         at: message.timestamp || record.snapshot?.lastUpdated || record.updatedAt,
       };
     }
@@ -316,6 +322,7 @@ function bashStepsFromContext(record: SubagentContextRecord): BashStep[] | undef
   const steps: BashStep[] = [];
   const notRun = toolNotRunCallIds(record.messages, record.snapshot?.bashSteps);
   const failed = toolRanFailedCallIds(record.messages, record.snapshot?.bashSteps);
+  const succeeded = toolSucceededCallIds(record.messages, record.snapshot?.bashSteps, record.snapshot?.toolSteps);
   for (const message of record.messages) {
     for (const call of message.toolCalls ?? []) {
       if (call.name !== 'Bash' && call.name !== 'bash') continue;
@@ -324,8 +331,14 @@ function bashStepsFromContext(record: SubagentContextRecord): BashStep[] | undef
         ...(description ? { description } : {}),
         command: extractToolStepTarget(call.arguments) ?? '',
         callId: call.id,
-        // 未执行优先于失败：被拒的那次调用不算「执行了但失败」
-        ...(notRun.has(call.id) ? { notRun: true } : failed.has(call.id) ? { failed: true } : {}),
+        // 未执行优先于失败，失败优先于成功：按 callId 精确落标
+        ...(notRun.has(call.id)
+          ? { notRun: true }
+          : failed.has(call.id)
+            ? { failed: true }
+            : succeeded.has(call.id)
+              ? { succeeded: true }
+              : {}),
       });
     }
   }
@@ -400,7 +413,6 @@ function mergeSpawnAgent(
   addSource(node, 'spawnGuard');
   node.background = agent.background ?? false;
   node.role = agent.role;
-  node.displayName = agent.completion?.title ?? node.displayName;
   node.task = shortenDisplayPaths(stripWorkdirPrefix(agent.task), workspaceRoot);
   if (agent.parentId) node.parentId = agent.parentId;
   if (agent.createdAt) node.createdAt = agent.createdAt;
@@ -447,6 +459,7 @@ function mergeParallelTask(
 ): void {
   const node = ensureNode(nodes, task.taskId, task.role);
   addSource(node, 'parallelCoordinator');
+  node.explicitName = task.explicitName;
   if (!node.task && task.task) node.task = shortenDisplayPaths(stripWorkdirPrefix(task.task), workspaceRoot);
   if (task.startedAt && !node.createdAt) node.createdAt = task.startedAt;
   if (task.completedAt) node.completedAt = task.completedAt;
@@ -493,6 +506,7 @@ function mergeContextRecord(
       : record.lifecycleStatus ?? (record.updatedAt < HOST_PROCESS_BOOT_MS ? 'cancelled' : 'unknown'));
   if (lifecycle) {
     node.displayName = lifecycle.displayName;
+    if (lifecycle.explicitName !== undefined) node.explicitName = lifecycle.explicitName;
     node.role = lifecycle.role ?? node.role;
     node.background = lifecycle.background || node.background;
     node.backgroundAgentId ??= lifecycle.backgroundAgentId;
@@ -537,6 +551,8 @@ function mergeBackgroundAgent(
   node.background = true;
   node.backgroundAgentId = backgroundAgentId;
   node.displayName ||= handle.displayName;
+  // Recovered handles can lack name provenance. Keep the context or ledger authoritative.
+  if (handle.displayName) node.explicitName = handle.displayName;
   node.task ??= handle.title ? shortenDisplayPaths(stripWorkdirPrefix(handle.title), workspaceRoot) : handle.title;
   if (node.role === 'background' && handle.role) node.role = handle.role;
   if (handle.startedAt && !node.createdAt) node.createdAt = handle.startedAt;

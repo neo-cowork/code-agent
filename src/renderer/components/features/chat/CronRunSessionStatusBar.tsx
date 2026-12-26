@@ -9,10 +9,15 @@
 // 数据真源：cronClient.getExecutions（执行记录）+ listParkedApprovals（等批准）。
 // ============================================================================
 
+import { useApprovalPathContext } from '../../PermissionDialog/useApprovalPathContext';
+import { approvalMcpLabel, formatApprovalCommand, formatApprovalText } from '../../PermissionDialog/approvalText';
+import { ROLE_PROACTIVITY } from '@shared/constants';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CronJobExecution } from '@shared/contract/cron';
 import type { ParkedApprovalInboxItem } from '@shared/contract/pendingApproval';
 import type { ResolvedParkedApprovalReceipt, RoleWakeRunStatus } from '@shared/contract/sessionAutomation';
+import { isIncompleteCronExecution } from '@shared/cronRunDigest';
+import { getLatestExecutionStatus } from '../cron/types';
 import { resolveUnattendedRunIdentity } from '@shared/unattendedRunIdentity';
 import { toolUserLabel } from '@shared/utils/toolUserLabel';
 import type { PermissionResponse } from '@shared/contract/permission';
@@ -23,6 +28,7 @@ import { cronClient } from '../../../services/cronClient';
 import { sessionAutomationClient } from '../../../services/sessionAutomationClient';
 import ipcService from '../../../services/ipcService';
 import { refreshParkedApprovals } from '../../../stores/parkedApprovalStore';
+import { useAppStore } from '../../../stores/appStore';
 import { useCronStore } from '../../../stores/cronStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useI18n } from '../../../hooks/useI18n';
@@ -63,22 +69,106 @@ function findParkedApprovalForSession(
   const bashDescription = category === 'bash'
     ? usableBashDescription('Bash', { description: pending.displayAction, command: pending.commandPreview ?? pending.argsPreview }, t)
     : undefined;
+  const mcpLabel = approvalMcpLabel(pending.tool, t.receiptPresentation.humanToolLabels, language);
   const label = pending.kind === 'launch'
     ? t.decisionCard.swarm.title
-    : args ? humanizeToolStep(pending.tool, args, t, undefined, 'pending-approval') : toolUserLabel(pending.tool, language);
+    : mcpLabel ?? (args ? humanizeToolStep(pending.tool, args, t, undefined, 'pending-approval') : toolUserLabel(pending.tool, language));
   return {
     id: pending.id,
     requestedAt: pending.requestedAt,
     label: category === 'bash' ? (bashDescription ?? t.automationPresentation.runCommand) : label,
     command: category === 'bash' ? pending.commandPreview ?? pending.argsPreview : undefined,
+    detail: mcpLabel ? pending.argsPreview : undefined,
     origin: pending,
   };
+}
+
+function WakeRetry({ roleId, sessionId }: { roleId: string; sessionId: string }) {
+  const { t: { cronRunRecord: copy } } = useI18n();
+  const [jobId, setJobId] = useState<string>();
+  const [phase, setPhase] = useState<'idle' | 'pending' | 'found' | 'skipped'>('idle');
+  const active = useRef(false);
+  const stopWatching = useRef<() => void>(() => {});
+  const findJob = useCallback(async () => (await cronClient.listJobs()).find((item) =>
+    item.enabled && item.action.type === 'role-wake' && item.action.roleId === roleId), [roleId]);
+
+  useEffect(() => {
+    active.current = true;
+    void findJob().then((job) => {
+      if (active.current) setJobId(job?.id);
+    }).catch(() => { /* No confirmed schedule to offer. */ });
+    return () => { active.current = false; stopWatching.current(); };
+  }, [findJob]);
+
+  const retry = async () => {
+    if (!jobId || phase === 'pending' || phase === 'found') return;
+    setPhase('pending');
+    const clickedAt = Date.now();
+    let found = false;
+    const follow = () => {
+      const state = useSessionStore.getState();
+      if (!active.current || found || state.currentSessionId !== sessionId) return;
+      const next = state.sessions.find((item) => item.id !== sessionId && item.createdAt >= clickedAt
+        && item.origin?.name === ROLE_PROACTIVITY.CADENCE_JOB_TAG && item.origin.metadata?.roleId === roleId);
+      if (!next) return;
+      found = true;
+      stopWatching.current();
+      setPhase('found');
+      void state.switchSession(next.id).catch(() => toast.error(copy.wakeRetryFailed));
+    };
+
+    // A parked approval can keep triggerJob pending until the user opens the new session.
+    try {
+      const job = await findJob();
+      if (!active.current) return;
+      if (job?.id !== jobId) {
+        setJobId(job?.id);
+        setPhase('idle');
+        toast.error(copy.wakeRetryFailed);
+        return;
+      }
+      const unsubscribe = useSessionStore.subscribe(follow);
+      const timer = window.setInterval(() => {
+        void useSessionStore.getState().loadSessions({ silent: true });
+      }, POLL_INTERVAL_MS);
+      stopWatching.current = () => {
+        unsubscribe();
+        window.clearInterval(timer);
+      };
+      await useCronStore.getState().triggerJob(jobId);
+      if (!active.current || found) return;
+      await useSessionStore.getState().loadSessions({ silent: true });
+      follow();
+      if (!found) setPhase('skipped');
+    } catch {
+      if (active.current && !found) {
+        setPhase('idle');
+        toast.error(copy.wakeRetryFailed);
+      }
+    } finally {
+      stopWatching.current();
+    }
+  };
+
+  if (!jobId) return null;
+  return <>
+    <Button variant="secondary" size="sm" loading={phase === 'pending'} disabled={phase === 'found'} onClick={() => void retry()}>
+      {copy.wakeRetry}
+    </Button>
+    {phase === 'skipped' && <>
+      <span>{copy.wakeNotRestarted}</span>
+      <Button variant="ghost" size="sm" onClick={() => useAppStore.getState().openCronCenterJobDetail(jobId)}>
+        {copy.history}
+      </Button>
+    </>}
+  </>;
 }
 
 export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessionId }) => {
   const { t, language } = useI18n();
   const copy = t.cronRunRecord;
   const session = useSessionStore((state) => state.sessions.find((item) => item.id === sessionId) ?? null);
+  const pathContext = useApprovalPathContext(sessionId);
   const identity = resolveUnattendedRunIdentity(session);
   const jobId = identity?.kind === 'cron' ? identity.jobId : undefined;
   const isWake = identity?.kind === 'role_wake';
@@ -240,6 +330,17 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
   ) : null;
 
   if (!identity) return null;
+  const history = jobId && session?.origin?.kind === 'cron' && (
+    <Button variant="ghost" size="sm" onClick={() => useAppStore.getState().openCronCenterJobDetail(jobId, sessionId)}>
+      {copy.history}
+    </Button>
+  );
+  const rerun = jobId && (
+    <Button variant="secondary" size="sm" disabled={isRerunning} onClick={() => void handleRerun()} data-testid="cron-run-status-rerun">
+      {copy.rerun}
+    </Button>
+  );
+
 
   if (status?.kind === 'awaiting') {
     // 冒号进模板（zh 全角 / en 半角），不在组件里拼硬编码标点（N-FIX-EN-UI-HARDCODED-ZH-SYSTEMIC-FU3）。
@@ -254,7 +355,7 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
         <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-mark-warning" aria-hidden="true" />
         <span data-testid="cron-run-status-text">
           {approvalLabel
-            ? copy.awaitingWithLabel.replace('{label}', () => approvalLabel)
+            ? copy.awaitingWithLabel.replace('{label}', () => formatApprovalText(approvalLabel, pathContext))
             : copy.awaiting}
         </span>
         {status.approval.command !== undefined && (
@@ -291,16 +392,22 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
             {copy.reject}
           </button>
         </span>
+        {status.approval.detail && (
+          <p className="basis-full min-w-0 whitespace-pre-wrap break-words text-xs text-zinc-300" data-testid="cron-run-approval-detail">
+            {formatApprovalText(status.approval.detail, pathContext)}
+          </p>
+        )}
         {status.approval.origin && (
-          <div className="basis-full empty:hidden"><UserRequestQuote details={status.approval.origin} labels={t.decisionCard.permission} /></div>
+          <div className="basis-full empty:hidden"><UserRequestQuote pathContext={pathContext} details={status.approval.origin} labels={t.decisionCard.permission} /></div>
         )}
         {status.approval.command !== undefined && expandedApprovalId === status.approval.id && (
           <pre
             id={`cron-command-${status.approval.id}`}
-            className="basis-full min-w-0 whitespace-pre-wrap break-all rounded-md bg-surface-secondary p-2 text-xs text-zinc-300"
+            className="basis-full min-w-0 whitespace-pre-wrap break-all rounded-md bg-surface-subtle p-2 text-xs text-zinc-300"
             data-testid="cron-run-command"
-          >{status.approval.command}</pre>
+          >{formatApprovalCommand(status.approval.command, pathContext)}</pre>
         )}
+        {history}
       </div>
       {receiptLines}
     </>);
@@ -309,7 +416,7 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
   if (status?.kind === 'running') {
     return (<>
       <div
-        className="flex items-center gap-2 py-1 text-[13px] text-badge-warning"
+        className="flex flex-wrap items-center gap-2 py-1 text-[13px] text-badge-warning"
         role="status"
         data-testid="cron-run-status"
         data-state="running"
@@ -322,6 +429,7 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
             s: copy.elapsedS,
           }))}
         </span>
+        {history}
       </div>
       {receiptLines}
     </>);
@@ -331,16 +439,19 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
     status?.kind === 'approval-expired'
     || status?.kind === 'interrupted'
     || status?.kind === 'failed-denied'
+    || status?.kind === 'failed-timeout'
     || status?.kind === 'failed-generic'
     || status?.kind === 'cancelled'
   ) {
-    const label = status.kind === 'approval-expired' ? copy.approvalExpired : status.kind === 'failed-denied'
+    const label = status.kind === 'failed-timeout'
+      ? (status.seconds ? t.cronCenter.runTimeExceeded.replace('{seconds}', status.seconds) : t.cronCenter.failureTimeout)
+      : status.kind === 'approval-expired' ? copy.approvalExpired : status.kind === 'failed-denied'
       ? copy.failedDenied
       : status.kind === 'failed-generic'
         ? copy.failedGeneric
         : status.kind === 'cancelled'
           ? copy.cancelled
-          : copy.interrupted;
+          : status.wakeRestart ? copy.wakeRestart : copy.interrupted;
     return (<>
       <div
         className="flex flex-wrap items-center gap-2 py-1 text-[13px] text-zinc-400"
@@ -350,36 +461,40 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
       >
         <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-mark-neutral" aria-hidden="true" />
         <span data-testid="cron-run-status-text">{label}</span>
-        {jobId && <button /* ds-allow:button: 状态行内超小次级按钮（h-6 px-2 text-xs） */
-          type="button"
-          onClick={() => { void handleRerun(); }}
-          disabled={isRerunning}
-          className="shrink-0 whitespace-nowrap inline-flex h-6 items-center rounded-md border border-border-muted px-2 text-xs text-zinc-300 transition-colors hover:bg-zinc-800 disabled:opacity-50"
-          data-testid="cron-run-status-rerun"
-        >
-          {copy.rerun}
-        </button>}
+        {rerun}
+        {isWake && status.kind === 'interrupted' && status.wakeRestart
+          && (!wakeRun?.run.resultSessionId || wakeRun.run.resultSessionId === sessionId)
+          && wakeRun?.run.config?.trigger === 'cadence' && typeof wakeRun.run.config.roleId === 'string' && (
+            <WakeRetry key={sessionId} sessionId={sessionId} roleId={wakeRun.run.config.roleId} />
+          )}
+        {history}
       </div>
       {receiptLines}
     </>);
   }
 
   if (status?.kind === 'finished') {
+    // Execution has stopped polling, but the task may still be incomplete.
+    const verdict = !isWake && execution && isIncompleteCronExecution(execution)
+      ? getLatestExecutionStatus(execution, t.cronCenter)
+      : null;
     return (<>
       <div
-        className="flex items-center gap-2 py-1 text-[13px] text-zinc-400"
+        className="flex flex-wrap items-center gap-2 py-1 text-[13px] text-zinc-400"
         role="status"
         data-testid="cron-run-status"
-        data-state="finished"
+        data-state={verdict ? 'incomplete' : 'finished'}
       >
-        <span className="inline-block h-2 w-2 shrink-0 rounded-full bg-mark-success" aria-hidden="true" />
+        <span className={`inline-block h-2 w-2 shrink-0 rounded-full ${verdict ? 'bg-mark-warning' : 'bg-mark-success'}`} aria-hidden="true" />
         <span data-testid="cron-run-status-text">
-          {copy.finished.replace('{duration}', composeElapsed(splitElapsedParts(status.durationMs), {
+          {verdict?.label ?? copy.finished.replace('{duration}', composeElapsed(splitElapsedParts(status.durationMs), {
             hm: copy.elapsedHm,
             ms: copy.elapsedMs,
             s: copy.elapsedS,
           }))}
         </span>
+        {history && rerun}
+        {history}
       </div>
       {receiptLines}
     </>);

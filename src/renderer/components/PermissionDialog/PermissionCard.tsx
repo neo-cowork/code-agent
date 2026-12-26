@@ -1,22 +1,28 @@
+import { runCopy } from '../../i18n/demoRun';
+import { Button as SendButton } from '../primitives';
 // ============================================================================
 // PermissionCard - DecisionSlot 当前待决权限的卡片
 // 固定在 ChatInput 上方；裁决后由对应工具步骤展示一行结果，不生成时间线历史卡
 //
 // 2026-07-29 拍板：视觉骨架统一迁移到 DecisionCard（与 AskUserQuestion 提问卡
-// 同形）——审批级别变成选项行，底部 ghost 取消 + primary 确认（选中后才可点）。
-// 数据流/store/IPC 不变；y/n/s/a 字母快捷键保留直发（点了就执行，不经确认键），
+// 同形）。2026-12-15 拍板：卡上只有问句、具体内容和「允许 / 不允许」，没有折叠区和授权档位；
+// 「允许」管多久由 allowLevel 决定。y/n 字母快捷键直发（点了就执行，不经确认键），
 // Shift+N=永不允许 作为隐藏直发保留；授权记忆命中仍 100ms 自动执行、不弹卡。
 // ============================================================================
 
+import { formatApprovalCommand, formatApprovalText } from './approvalText';
+import { mailboxWaitReplyCopy } from '@shared/i18n/mailboxWaitReply';
+import { redactCredentialText } from '@shared/security/secretPatterns';
 import { catalogConnectorDisplayName } from '@shared/utils/catalogConnectorToolLabel';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
 import { CalendarPlus, ListTodo, Mail } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { usePermissionStore, type PermissionRequestForMemory } from '../../stores/permissionStore';
-import { DecisionCard, isEditableTarget, type DecisionCardViewMode, type DecisionOption } from '../DecisionCard';
+import { DecisionCard, isEditableTarget, type DecisionOption } from '../DecisionCard';
 import { Button } from '../primitives/Button';
-import { RequestDetails } from './RequestDetails';
+import { MediaPriceNotice, RequestDetails } from './RequestDetails';
+import { ConnectorWriteTargetFace, ConnectorWriteTargetMore } from './ConnectorWriteTargetView';
 import { OutboundMaskNotice } from './OutboundMaskNotice';
 import { UserRequestQuote, scheduledTaskOriginName } from './UserRequestQuote';
 import type { PermissionRequest, ApprovalLevel } from './types';
@@ -24,6 +30,7 @@ import type { PermissionRequest as ContractPermissionRequest, PermissionResponse
 import { isEditableTool, PermissionRequestReason } from '@shared/contract';
 import { IPC_CHANNELS } from '@shared/ipc';
 import { describeApproval } from './describeApproval';
+import { connectorWriteTargetCopy } from '../../i18n/connectorWriteTarget';
 import { fullAccessReasonText } from '../../i18n/decisionCard';
 import { useI18n } from '../../hooks/useI18n';
 import { useActivationClickGuard } from '../../hooks/useActivationClickGuard';
@@ -37,7 +44,7 @@ import {
   validateWritebackDraft,
   type WritebackDraft,
 } from './WritebackFields';
-import { defaultPermissionViewMode, isDangerousRequestShape, isHighRiskCommandRequest, isSafeDefaultDeny, permissionSummary, singleFileDeleteName } from './permissionPresentation';
+import { commandPurpose, isDangerousRequestShape, isHighRiskCommandRequest, isSafeDefaultDeny, permissionSummary, singleFileDeleteName } from './permissionPresentation';
 import { isSandboxEscalation, sandboxEscalationDeniedPath, sandboxEscalationQuestion } from './sandboxEscalationPresentation';
 import { resolveApprovalWorkspaceRoot, type ApprovalPathContext } from './utils';
 import { browserSessionGrantEn, browserSessionGrantZh } from '../../i18n/browserSessionGrant';
@@ -47,6 +54,22 @@ import { useAgentTreeSnapshot } from '../../hooks/useAgentTreeSnapshot';
 import { agentNodeLabel } from '../../utils/agentRoleLabel';
 import { logPermissionClickExit } from '../../services/permissionClickLog';
 import { normalizePermissionRequest } from './normalizePermissionRequest';
+
+// Display only the scoped account, never the mail query or other arguments.
+function mailboxLabel(account: string, showName: boolean): string {
+  const name = account.replace(/[\p{Cc}\p{Bidi_Control}\p{Zl}\p{Zp}]/gu, ' ').trim();
+  return redactCredentialText(name, { redacted: '•••' })
+    .replace(/(?<!\S)(?:~?\/|[A-Za-z]:\\)\S+/gu, '•••')
+    .replace(/(?<![^\s<>@])([^\s<>@]+)@([^\s<>@]+)/gu, (_, local: string, domain: string) => {
+      // A second view distinguishes names differing only in the masked characters.
+      if (showName) return local + '@•••';
+      const chars = Array.from(local);
+      // Keep recognizable prefixes and suffixes even when addresses share initials.
+      const prefix = Math.max(1, Math.floor(chars.length / 2));
+      const hidden = Math.max(1, Math.min(3, chars.length - prefix - 1));
+      return chars.slice(0, prefix).join('') + '•••' + chars.slice(prefix + hidden).join('') + '@' + domain;
+    }) || '•••';
+}
 
 // 转换为权限记忆 store 使用的格式
 function toMemoryRequest(request: PermissionRequest): PermissionRequestForMemory {
@@ -65,6 +88,8 @@ function toMemoryRequest(request: PermissionRequest): PermissionRequestForMemory
 }
 
 interface PermissionCardProps {
+  memberNames?: ReadonlyMap<string, string>;
+  taskTitles?: ReadonlyMap<string, string>;
   requestOverride?: ContractPermissionRequest;
   sessionIdOverride?: string | null;
   remainingCount?: number;
@@ -78,10 +103,14 @@ const FACE_CONSEQUENCE_KINDS: ReadonlySet<string> = new Set([
   'excel_workbook',
   // Self-wake cancellation and memory draft confirmation consequences.
   'self_wake',
+  'local_connector',
+  'calendar_read',
+  'image_read',
   'memory_draft',
 ]);
 
 export function PermissionCard({
+  memberNames, taskTitles,
   requestOverride,
   sessionIdOverride,
   remainingCount = 0,
@@ -106,7 +135,7 @@ export function PermissionCard({
   const [selectedLevel, setSelectedLevel] = useState<ApprovalLevel | 'user_did_it' | null>('once');
   // N-WRITEBACK-EDIT 编辑态：draft 非 null = 正在改；只有点「按修改后发送」才会送出，Esc/放弃 = 什么都不发
   const [draft, setDraft] = useState<WritebackDraft | null>(null);
-  const [viewState, setViewState] = useState<{ requestId: string; mode: DecisionCardViewMode } | null>(null);
+  const [mailboxNameRequest, setMailboxNameRequest] = useState<string | null>(null);
   const [activationHintRequestId, setActivationHintRequestId] = useState<string | null>(null);
   const isActivationClick = useActivationClickGuard();
 
@@ -117,7 +146,7 @@ export function PermissionCard({
     currentSessionId &&
     sourceSessionId !== currentSessionId
   )
-    ? normalizePermissionRequest(sourceRequest)
+    ? normalizePermissionRequest(sourceRequest, taskTitles, memberNames)
     : null;
   const agentId = request?.agentId;
   const requestingSessionId = request?.sessionId ?? sourceSessionId ?? currentSessionId;
@@ -133,11 +162,12 @@ export function PermissionCard({
   const settled = request?.resolved === true && request.decision !== undefined;
   // 删一条日程或提醒走中性写回卡：主按钮「删除」，不默认突出「取消」、不给红框。
   // 红色只留给删整个系列 / 一次删多条这类收不回的操作。
+  const folderGrant = request?.details.alwaysAllow === true ? request.details.folderGrant : undefined;
   const safeDefaultDeny = request !== null
+    && !folderGrant
     && request.tool !== 'calendar_delete_event'
     && request.tool !== 'reminders_delete'
     && isSafeDefaultDeny(request);
-  const dangerActionId = safeDefaultDeny ? 'once' : undefined;
   // N-PERM-NL-RULES-K2：handback（交回我亲手做）卡——两键（我做完了 / 让 Neo 做这一次），
   // 不出会话/始终常驻授权，不走记忆直发（host 侧已 forceConfirm）。
   const handback = request !== null && request.handback === true && !settled;
@@ -146,9 +176,9 @@ export function PermissionCard({
   // 新请求进来时清空选中态（ processedRequestRef 之外的生命周期，独立于记忆直发 ）
   const requestId = request?.id ?? null;
   useEffect(() => {
-    setSelectedLevel(appGrantCard ? 'session' : 'once');
+    setSelectedLevel('once');
     setDraft(null);
-  }, [requestId, appGrantCard]);
+  }, [requestId]);
 
   // 可编辑写回工具：三选一（原样写回 / 修改后写回 / 取消），永远一次性放行
   const editable = request?.rawArgs !== undefined && isEditableTool(request.tool);
@@ -176,10 +206,12 @@ export function PermissionCard({
     !editable &&
     isDangerousRequestShape(request);
 
-  // forceConfirm 该有的职责一点没松：不许走「会话/始终」这类常驻授权，必须逐次点。
-  const browserOnceOnly = Boolean(request?.details.browserSessionGrant
-    && (!request.details.browserSessionGrant.target || !['open', 'wait_for_download'].includes(String(request.details.action))));
-  const hideStandingGrants = isDangerous || editable || request?.forceConfirm === true || sandboxEscalation || browserOnceOnly;
+  // 卡上只有一个「允许」：主进程说这类操作记得住，就写「始终允许」并长期记住；否则只管这一次。
+  const allowLevel: ApprovalLevel = request?.details.alwaysAllow === true && !safeDefaultDeny && !isDangerous
+    && !editable && !handback && !sandboxEscalation
+    ? 'always'
+    : 'once';
+  const dangerActionId = safeDefaultDeny ? allowLevel : undefined;
 
   const memoryRequest = request ? toMemoryRequest(request) : null;
   const isNewRequest = request !== null && !settled && processedRequestRef.current !== request.id;
@@ -188,26 +220,9 @@ export function PermissionCard({
     : null;
 
   const toPermissionResponse = (level: ApprovalLevel): PermissionResponse => {
-    if (appGrantCard && !isDangerous) {
-      if (level === 'always') return 'allow_standing';
-      if (level === 'session') return 'allow_session';
-      return 'deny';
-    }
-    switch (level) {
-      case 'run':
-        return 'allow_run';
-      case '24h':
-        return 'allow_24h';
-      case 'once':
-      case 'always':
-        return 'allow';
-      case 'session':
-        return 'allow_session';
-      case 'deny':
-      case 'never':
-      default:
-        return 'deny';
-    }
+    if (level === 'session') return 'allow_session';
+    if (level === 'always') return 'allow_standing';
+    return level === 'once' ? 'allow' : 'deny';
   };
 
   const handleApproval = useCallback(
@@ -230,7 +245,7 @@ export function PermissionCard({
       processedRequestRef.current = request.id;
 
       try {
-        if (!appGrantCard && !request.details.connectorAccess && !request.details.browserSessionGrant && (level === 'session' || level === 'always' || level === 'never') && request.forceConfirm !== true) {
+        if (!appGrantCard && !request.details.connectorAccess && !request.details.browserSessionGrant && level === 'never' && request.forceConfirm !== true) {
           const memoryReq: PermissionRequestForMemory = {
             id: request.id,
             tool: request.tool,
@@ -250,7 +265,8 @@ export function PermissionCard({
           }
         }
 
-        const response: PermissionResponse = level === 'user_did_it' ? 'user_did_it' : toPermissionResponse(level);
+        const response: PermissionResponse = level === 'user_did_it' ? 'user_did_it'
+          : toPermissionResponse(request.privateRead && level === 'once' ? 'session' : level);
         if (!ipcService.isAvailable()) throw new Error('IPC unavailable');
         // 改过的参数只随 'allow' 一次性放行送出（host 侧同样只认这个组合）
         const outcome = await ipcService.invoke(
@@ -288,7 +304,7 @@ export function PermissionCard({
         if (!requestOverride) {
           setPendingPermissionRequest(requestSnapshot, requestSessionId);
         }
-        toast.error('审批响应发送失败，请重试');
+        toast.error(t.chatIo.approvalResponseFailed);
       }
     },
     [
@@ -317,7 +333,8 @@ export function PermissionCard({
     if (!request || !memoryResult || !isNewRequest) return;
 
     const timer = setTimeout(() => {
-      handleApproval(memoryResult);
+      // 旧版存在本机的「允许」只放行这一次，不借它铸长期授权。
+      handleApproval(memoryResult === 'never' ? 'never' : 'once');
     }, 100);
     return () => clearTimeout(timer);
   }, [request, memoryResult, handleApproval, isNewRequest]);
@@ -326,7 +343,7 @@ export function PermissionCard({
   // 数字键 1-N / Enter / Esc 由 DecisionCard 统一处理。交回卡不参与字母直发：它的
   // 「完成后继续」要求用户真的做完这一步，一次误触 y 不该等价于已完成。
   useEffect(() => {
-    if (!request || settled || sensitiveHandback) return;
+    if (!request || request.details.demoSend || settled || sensitiveHandback) return;
 
     const handleKeyDown = (e: KeyboardEvent) => {
       // 含 contentEditable（neo composer）：输入时不吃字母快捷键
@@ -349,7 +366,7 @@ export function PermissionCard({
         case 'y':
           e.preventDefault();
           e.stopPropagation();
-          handleApproval(handback ? 'user_did_it' : appGrantCard && !isDangerous ? 'session' : 'once');
+          handleApproval(handback ? 'user_did_it' : allowLevel);
           break;
         case 'n':
           e.preventDefault();
@@ -360,26 +377,12 @@ export function PermissionCard({
             handleApproval('deny');
           }
           break;
-        case 's':
-          if (!hideStandingGrants) {
-            e.preventDefault();
-            e.stopPropagation();
-            handleApproval(appGrantCard ? 'session' : 'run');
-          }
-          break;
-        case 'a':
-          if (!hideStandingGrants) {
-            e.preventDefault();
-            e.stopPropagation();
-            handleApproval(appGrantCard ? 'always' : '24h');
-          }
-          break;
       }
     };
 
     window.addEventListener('keydown', handleKeyDown, true);
     return () => window.removeEventListener('keydown', handleKeyDown, true);
-  }, [request, settled, handleApproval, hideStandingGrants, draft, editable, appGrantCard, isDangerous, handback, sensitiveHandback]);
+  }, [request, settled, handleApproval, allowLevel, draft, editable, handback, sensitiveHandback]);
 
   // 如果没有当前会话可见的待处理权限请求，不渲染
   if (!request) return null;
@@ -395,14 +398,23 @@ export function PermissionCard({
     homeDir: hostHomeDir ?? null,
   };
   const sandboxPath = sandboxEscalation ? sandboxEscalationDeniedPath(request, pathContext) : undefined;
-  const described = describeApproval(request, t, language, pathContext);
+  // Only the directory module supplies requestedAccess. The executor pre-gate
+  // forwards raw access and cannot grant the folder. Keep decisions on the original request.
+  const { requestedAccess, path } = request.details;
+  const displayRequest = request.tool === 'request_directory' && path
+    && (requestedAccess === 'read_only' || requestedAccess === 'read_write')
+    ? { ...request, type: 'directory_access' as const }
+    : request;
+  const described = describeApproval(displayRequest, t, language, pathContext);
 
   const p = t.decisionCard.permission;
   // Generated shell task titles can contain the command and its arguments.
   const backgroundTitle = request.backgroundTask?.title;
-  const requesterLine = role && role !== 'background'
+  const memberLabel = agentId && memberNames?.get(agentId);
+  const requesterLine = memberLabel ? p.requestedBy.replace('{name}', () => memberLabel)
+    : role && role !== 'background'
     ? p.requestedBy.replace('{name}', agentNodeLabel({ role }, t.agentRoleLabels))
-    : backgroundTitle && described.kind !== 'shell'
+    : backgroundTitle && described.kind !== 'shell' && request.tool !== 'screenshot.analyze'
       ? p.requestedByBackgroundTask.replace('{title}', () => backgroundTitle)
       : backgroundTitle || request.backgroundLane
         ? p.requestedByBackgroundTaskGeneric
@@ -413,17 +425,14 @@ export function PermissionCard({
   const connectorQuestion = connector
     ? (connector.access === 'read' ? p.connectorRead : p.connectorWrite).replace('{connector}', connectorName)
     : undefined;
-  const connectorScope = connector
-    ? (connector.access === 'read' ? p.connectorReadScope : p.connectorWriteScope).replace('{connector}', connectorName)
-    : undefined;
   const pendingHeaderEnd = remainingCount > 0
     ? <span className="text-xs text-zinc-500">{p.remainingCount.replace('{count}', String(remainingCount))}</span>
     : undefined;
   const browserCopy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
-  const options: DecisionOption[] = editable && isNativeDelete ? [
+  const writebackOptions: DecisionOption[] = isNativeDelete ? [
     { id: 'once', label: w.optionDelete, description: w.optionDeleteDesc, shortcut: 'y' },
     { id: 'deny', label: w.optionDenyDelete, description: w.optionDenyDeleteDesc, shortcut: 'n' },
-  ] : editable ? [
+  ] : [
     {
       id: 'once',
       label: isMeetingCreate ? w.optionCreate : isNativeCreate ? w.optionCreateItem : isNativeUpdate ? w.optionUpdate : w.optionSend,
@@ -442,21 +451,19 @@ export function PermissionCard({
       description: isMeetingCreate ? w.optionDenyMeetingDesc : isNativeCreate ? w.optionDenyCreateDesc : isNativeUpdate ? w.optionDenyUpdateDesc : w.optionDenyDesc,
       shortcut: 'n',
     },
-  ] : [
-    { id: 'once', label: p.optionOnce, description: p.optionOnceDesc, shortcut: 'y' },
-    ...(!hideStandingGrants
-      ? [
-          { id: 'run', label: request.details.browserSessionGrant ? browserCopy.session : p.optionRun, description: request.details.browserSessionGrant ? browserCopy.sessionDesc : [connectorScope, p.optionRunDesc].filter(Boolean).join(' · '), shortcut: 's' },
-          ...(!request.details.browserSessionGrant ? [{ id: '24h', label: p.option24h, description: [connectorScope, sourceRequest?.details.commandGrantTarget === null ? p.option24hUnavailableDesc : sourceRequest?.details.commandGrantTarget ? p.option24hExactCommandDesc : p.option24hDesc].filter(Boolean).join(' · '), shortcut: 'a' }] : []),
-        ]
-      : []),
-    { id: 'deny', label: p.optionDeny, description: p.optionDenyDesc, shortcut: 'n' },
   ];
-  const appOptions: DecisionOption[] = [
-    { id: 'always', label: p.computerApp.always, description: p.computerApp.alwaysDesc, shortcut: 'a' },
-    { id: 'session', label: p.computerApp.session, description: p.computerApp.sessionDesc, shortcut: 's' },
-    { id: 'deny', label: p.computerApp.deny, description: p.computerApp.denyDesc, shortcut: 'n' },
-  ];
+  const scope = request.privateRead;
+  const read = scope && p.privateRead[scope.category];
+  const account = scope?.account;
+  const canCheckName = scope?.category === 'mail' && account && /^[^\s<>@]+@[^\s<>@]+$/u.test(account);
+  const showingName = Boolean(canCheckName && mailboxNameRequest === request.id);
+  const readQuestion = scope?.category === 'mail'
+    ? account
+      ? p.privateRead.mail.question.replace('{account}', () => mailboxLabel(account, showingName))
+      : p.privateRead.allMail
+    : read?.question;
+  const allowOption: DecisionOption = { id: allowLevel, label: read ? p.privateRead.allow : allowLevel === 'always' ? p.alwaysAllow : p.allow };
+  const denyOption: DecisionOption = { id: 'deny', label: read ? p.privateRead.deny : p.notNow, hint: read ? undefined : p.denyHint };
 
 
   // 可编辑写回工具的专属呈现：标题 / 图标 / 问句点题（不再是「创建文件」+「允许这次操作？」）
@@ -529,16 +536,23 @@ export function PermissionCard({
     : editable
     ? (firstRecipient ? w.mailSendQuestion.replace('{target}', firstRecipient) : w.mailSendQuestionFallback)
     : described.question);
-  const viewMode = viewState?.requestId === request.id
-    ? viewState.mode
-    : defaultPermissionViewMode(request);
-  // handback 卡保持原来的两键卡面：不进精简卡面，详情里也就不会出现「本次任务 / 24 小时」这类常驻授权。
+  // handback 卡保持原来的两键卡面，不进精简卡面。
   const quietFace = !handback && !editable && !appGrantCard && !sandboxEscalation && !request.details.browserSessionGrant;
   // 卡面只留一行真有后果的话，而且只用这类卡自己的那句（describeApproval 给的），不跨类套用：
   // 命令 / 文件 / 网络卡已收窄到删除、覆盖、工作区外写入、外发、高危或判不出风险的命令；
   // 网页上点击输入、交文件、读剪贴板和授权其他文件夹本身就是外发或越界。读取范围、通用提示留在详情里。
   const fullAccessReason = fullAccessReasonText(request.reasonCode, t.decisionCard.permission.fullAccessReasons);
-  const faceConsequence = quietFace && FACE_CONSEQUENCE_KINDS.has(described.kind) ? described.consequence : undefined;
+  const faceConsequence = read ? p.privateRead.scope : folderGrant
+    ? (request.type === 'command' ? p.folderGrantCommand : p.folderGrantSave).replace('{folder}', folderGrant.split(/[\\/]/).pop() ?? folderGrant)
+    // 长期记住的是这个连接器的所有只读工具，范围要写在卡面上。
+    : allowLevel === 'always' && connector?.access === 'read' ? p.connectorReadScope.replace('{connector}', connectorName)
+    : quietFace && FACE_CONSEQUENCE_KINDS.has(described.kind) ? described.consequence : undefined;
+  const writeTarget = request.details.connectorWriteTarget;
+  // 写入的「始终允许」按工具记、不按文件记：卡上刚写了 A1，不说清范围就会被当成只管 A1。
+  const writeScope = allowLevel === 'always' && connector?.access === 'write' && !request.details.standingGrantTarget
+    ? connectorWriteTargetCopy[language].alwaysScope.replace('{connector}', connectorName)
+    : undefined;
+  const purpose = described.kind === 'shell' && !sandboxEscalation ? commandPurpose(request) : undefined;
   const showDangerBadge = safeDefaultDeny && (!quietFace || (request !== null && isHighRiskCommandRequest(request)));
   const headerEnd = showDangerBadge || pendingHeaderEnd ? (
     <span className="flex items-center gap-2">
@@ -560,17 +574,38 @@ export function PermissionCard({
         { id: 'once', label: p.sandboxEscalationAllowOnce, shortcut: 'y' },
         { id: 'deny', label: p.optionDeny, shortcut: 'n' },
       ]
-    : quietFace
-    ? [{ id: 'once', label: p.allow }, { id: 'deny', label: p.notNow, hint: p.denyHint }]
-    : isDangerous
-    ? [{ id: 'once', label: p.allow, shortcut: 'y' }, { id: 'deny', label: p.notNow, hint: p.denyHint, shortcut: 'n' }]
-    : appGrantCard
-      ? appOptions
-      : options;
-  const secondaryOptions = quietFace ? options.filter((option) => option.id === 'run' || option.id === '24h') : [];
+    : editable
+    ? writebackOptions
+    // 主按钮靠右：常规卡是「允许」，危险卡是「不允许」。
+    : safeDefaultDeny
+    ? [allowOption, denyOption]
+    : [denyOption, allowOption];
 
   // 已决请求不再由 PermissionCard 渲染；结果归属到对应工具步骤旁的一行存证。
   if (settled) return null;
+
+  const send = request.details.demoSend;
+  if (described.kind === 'demo_send' && send) {
+    const c = runCopy(language);
+    return <section key={request.id} data-testid="demo-send" aria-label={c.title}
+      className="space-y-2 rounded-xl border border-amber-500/40 p-3 text-sm">
+      <strong className="block break-all">{described.question}</strong>
+      <div className="max-h-48 space-y-1 overflow-auto break-words">
+        <p>{send.step}</p>
+        {send.attachments.map(({ name, size, rows }, i) => <p key={i}>
+          <bdi>{name}</bdi> · {size} B {rows !== undefined && ' · ' + c.rows.replace('{n}', String(rows))}
+        </p>)}
+        {send.preview && <p><bdi>{send.preview}</bdi></p>}
+      </div>
+      {send.prior && <strong className="block">{send.prior === 'unknown' ? c.unknown : c.prior}</strong>}
+      <div className="flex justify-end gap-2">
+        <SendButton size="sm" variant="secondary" onClick={e => {
+          if (!isActivationClick(e.nativeEvent)) void handleApproval('once');
+        }}>{c.allow}</SendButton>
+        <SendButton size="sm" onClick={() => void handleApproval('deny')}>{c.deny}</SendButton>
+      </div>
+    </section>;
+  }
 
   // ADR-088 敏感步骤交回卡：整卡换成交回状态机（三个按钮、无任何「记住」选项），
   // 应答仍走下方 handleApproval 既有投递链（once=一次性 allow / deny），无新应答值。
@@ -593,12 +628,11 @@ export function PermissionCard({
         testId="permission-card"
         className="w-full animate-slideUp"
         pinActions
-        viewMode="expanded"
         tone="amber"
         icon={icon}
         title={title}
         headerMeta={w.editingBadge}
-        headerLine={requesterLine}
+        headerLine={requesterLine && formatApprovalText(requesterLine, pathContext)}
         headerEnd={pendingHeaderEnd}
         question={isMeetingCreate
           ? w.tmeetWriteWarning
@@ -634,23 +668,50 @@ export function PermissionCard({
   return (
     <DecisionCard
       testId="permission-card"
-      className="w-full animate-slideUp"
+      className={scope?.category === 'mail' ? 'w-full animate-slideUp [overflow-wrap:anywhere]' : 'w-full animate-slideUp'}
       pinActions
-      tone={safeDefaultDeny && !editable ? 'danger' : 'amber'}
+      tone={safeDefaultDeny && !editable && (described.kind !== 'shell' || showDangerBadge || faceConsequence) ? 'danger' : 'amber'}
       icon={icon}
-      title={title}
+      title={formatApprovalText(read?.title ?? title, pathContext)}
       headerEnd={headerEnd}
-      headerLine={requesterLine}
-      question={question}
-      quietFace={quietFace}
+      headerLine={requesterLine && formatApprovalText(requesterLine, pathContext)}
+      question={formatApprovalText(readQuestion ?? question, pathContext)}
+      quietFace={!read && quietFace && described.kind !== 'image_read'}
       faceContent={<>
-        <UserRequestQuote details={editable ? { ...request.details, userRequest: undefined } : request.details} labels={p} />
-        {fullAccessReason && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="permission-reason">{fullAccessReason}</p>}
-        {faceConsequence && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="permission-consequence">{faceConsequence}</p>}
+        {/* 只说明自动任务 / 专家首见这类来源；用户自己发起的步骤不引用原话，也不标成自动任务。 */}
+        {(editable || !request.details.userRequest) && <UserRequestQuote pathContext={pathContext} details={{ ...request.details, userRequest: undefined }} labels={p} />}
+        {writeTarget && <ConnectorWriteTargetFace target={writeTarget} />}
+        {/* 价格紧跟问句，先看到张数和总价再决定批不批 */}
+        <MediaPriceNotice request={displayRequest} />
+        {fullAccessReason && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="permission-reason">{formatApprovalText(fullAccessReason, pathContext)}</p>}
+        {request.tool === 'mail_send' && request.rawArgs?.waitForReply === true && (
+          <p className="text-xs leading-5 text-muted-foreground" data-testid="mailbox-wait-approval">
+            {mailboxWaitReplyCopy[language === 'en' ? 'en' : 'zh'].approval}
+          </p>
+        )}
+        {canCheckName && (
+          <Button
+            type="button"
+            variant="ghost"
+            size="sm"
+            onClick={() => setMailboxNameRequest(showingName ? null : request.id)}
+          >
+            {showingName ? p.privateRead.showDomain : p.privateRead.checkName}
+          </Button>
+        )}
+        {purpose && (
+          <p className="break-words text-xs leading-5 text-zinc-400">
+            {p.commandPurpose.replace('{purpose}', () => formatApprovalText(purpose, pathContext))}
+          </p>
+        )}
+        {purpose && !faceConsequence && <p className="text-xs text-badge-warning">{p.checkCommand}</p>}
+        {faceConsequence && <p className="whitespace-pre-line break-words text-xs leading-5 text-zinc-400" data-testid="permission-consequence">{formatApprovalText(faceConsequence, pathContext)}</p>}
+        {writeScope && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="connector-write-scope">{writeScope}</p>}
         {request.details.approvedBeforeRestart === true && <OutboundMaskNotice message={w.approvedBeforeRestartNote} testId="approved-before-restart-notice" />}
       </>}
-      details={
+      details={read ? undefined :
         <>
+          {writeTarget && <ConnectorWriteTargetMore target={writeTarget} />}
           {request.details.outboundMasked === true && <OutboundMaskNotice message={w.outboundMaskedNote} />}
           {sandboxPath ? (
             <p
@@ -667,10 +728,11 @@ export function PermissionCard({
             </p>
           )}
           {/* 停车审批参数预览（host 已脱敏 + 截断）：一眼看清这步要干什么，缺省或 RequestDetails 已展示同源字段时不重复渲染 */}
-          {request.argsPreview && !hasDetailFields && (
+          {described.kind !== 'session_task' && !writeTarget && request.argsPreview && !hasDetailFields && !question.includes(request.argsPreview) && (
             <div className="rounded-lg bg-zinc-900/60 px-2.5 py-1.5" data-testid="permission-args-preview">
-              <span className="text-[11px] text-zinc-500">{p.argsPreviewLabel}</span>
-              <p className="mt-0.5 break-all text-xs leading-5 text-zinc-300">{request.argsPreview}</p>
+              <p className="break-all text-xs leading-5 text-zinc-300">{request.type === 'command' || request.type === 'dangerous_command'
+                ? formatApprovalCommand(request.argsPreview, pathContext)
+                : formatApprovalText(request.argsPreview, pathContext)}</p>
             </div>
           )}
           {connector
@@ -681,19 +743,7 @@ export function PermissionCard({
             </p>
           ) : null}
           {(request.boundary?.id === 'file.external_read' || request.boundary?.id === 'file.external_write') && <p className="text-xs text-zinc-400">{p.workspaceOutside}</p>}
-          <RequestDetails request={request} hideConsequence={Boolean(faceConsequence)} pathContext={pathContext} />
-          {secondaryOptions.length > 0 && <div className="space-y-2" data-testid="permission-secondary-choices">
-            {secondaryOptions.map((option) => (
-              <Button key={option.id} size="sm" variant="ghost"
-                className="h-auto w-full items-start justify-start gap-3 whitespace-normal rounded-lg border border-zinc-700 p-2.5 text-left hover:border-zinc-600"
-                onClick={() => { void handleApproval(option.id as ApprovalLevel); }}>
-                <span className="min-w-0 flex-1 whitespace-normal break-words text-left">
-                  <span className="block text-sm font-medium text-zinc-200">{option.label}</span>
-                  <span className="mt-0.5 block text-xs font-normal text-zinc-400">{option.description}</span>
-                </span>
-              </Button>
-            ))}
-          </div>}
+          <RequestDetails request={displayRequest} hideConsequence={Boolean(faceConsequence)} pathContext={pathContext} />
         </>
       }
       options={visibleOptions}
@@ -710,13 +760,8 @@ export function PermissionCard({
       }}
       onCollapse={onCollapse}
       enterDisabled={isDangerous || editable}
-      viewMode={viewMode}
-      onViewModeChange={(mode) => setViewState({ requestId: request.id, mode })}
-      expandLabel={p.moreOptionsDetails}
-      collapseLabel={t.decisionCard.collapse}
       directActions
-      showActionDescriptions={!quietFace && Boolean(connector || (!handback && sourceRequest?.details.commandGrantTarget !== undefined))}
-      primaryActionId={handback ? 'user_did_it' : appGrantCard && !isDangerous ? 'session' : (safeDefaultDeny ? 'deny' : 'once')}
+      primaryActionId={handback ? 'user_did_it' : safeDefaultDeny ? 'deny' : allowLevel}
       dangerActionId={dangerActionId}
       onDirectAction={(id, event) => {
         if (id === 'edit') {

@@ -1,10 +1,8 @@
 {
   "interpolations": {
-    "src/host/cron/cronEventTrigger.ts": 1,
     "src/host/lightMemory/consolidation.ts": 1,
-    "src/host/lightMemory/manualMemoryClassifier.ts": 1,
     "src/host/model/quickModel.ts": 3,
-    "src/host/planning/taskOrchestrator.ts": 2,
+    "src/host/planning/taskOrchestrator.ts": 1,
     "src/host/research/progressiveLoop.ts": 2,
     "src/host/research/researchExecutor.ts": 3,
     "src/host/services/core/promptSuggestions.ts": 1,

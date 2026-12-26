@@ -1,3 +1,5 @@
+import { BACKGROUND_TASK_BROWSER_TAKEOVER } from '@shared/constants';
+import type { Task } from '@shared/contract/backgroundTask';
 import type {
   SurfaceEvidenceCardV1,
   SurfaceExecutionEventV1,
@@ -10,6 +12,10 @@ import { surfaceEventUserSummary, type RendererSurfaceSessionProjectionV1 } from
 import { browserComputerActionLabel } from '../../../utils/browserComputerActionPreview';
 import { formatSurfaceExecutionCopy, type SurfaceExecutionTranslationsV1 } from '../../../i18n/surfaceExecution';
 import { interpolatePlural } from '../../../i18n/interpolate';
+import {
+  LEGACY_SURFACE_ACTION_SUCCEEDED_TOKEN,
+  surfaceDurationCopy,
+} from '../../../i18n/workbenchSurfaceCopy';
 
 const INTERNAL_ASSIGNMENT = /\b(?:selector|grantId|traceId|toolName|backendNodeId|tabRef|windowRef)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi;
 const CONTROL_ACTIONS: readonly SurfaceSessionControlActionV1[] = [
@@ -20,6 +26,15 @@ const CONTROL_ACTIONS: readonly SurfaceSessionControlActionV1[] = [
   'stop',
   'end_session',
 ];
+
+/** A browser that closed cleanly says nothing about its task. Only the task's own record may claim an outcome. */
+export function endedBrowserLabel(task: Pick<Task, 'status' | 'failure'> | undefined, copy: SurfaceExecutionTranslationsV1): string {
+  if (task?.status === 'completed') return copy.state.completed;
+  if (task?.status === 'cancelled') return copy.timeline.status.cancelled;
+  // A task waiting for the user to take over is stored as failed, but is still open.
+  if (task?.status === 'failed' && task.failure?.reason !== BACKGROUND_TASK_BROWSER_TAKEOVER) return copy.terminal.unfinished;
+  return copy.terminal.badge;
+}
 
 export function safeSurfaceText(value: unknown, fallback: string, maxLength = 180): string {
   if (typeof value !== 'string') return fallback;
@@ -70,17 +85,23 @@ export function surfaceSourceLabel(
   return surfaceTargetLabel(target, copy);
 }
 
+export function surfaceProviderKind(
+  session: RendererSurfaceSessionProjectionV1,
+): keyof SurfaceExecutionTranslationsV1['provider'] {
+  const provider = session.session.provider.toLowerCase();
+  if (provider.includes('relay')) return 'relay';
+  if (session.session.surface === 'computer') return 'computer';
+  if (provider.includes('managed') || provider.includes('playwright') || provider.includes('cdp')) {
+    return 'managed';
+  }
+  return 'other';
+}
+
 export function surfaceProviderLabel(
   session: RendererSurfaceSessionProjectionV1,
   copy: SurfaceExecutionTranslationsV1,
 ): string {
-  const provider = session.session.provider.toLowerCase();
-  if (provider.includes('relay')) return copy.provider.relay;
-  if (session.session.surface === 'computer') return copy.provider.computer;
-  if (provider.includes('managed') || provider.includes('playwright') || provider.includes('cdp')) {
-    return copy.provider.managed;
-  }
-  return copy.provider.other;
+  return copy.provider[surfaceProviderKind(session)];
 }
 
 export function surfaceIsolationLabel(
@@ -110,6 +131,8 @@ type SurfaceLanguage = 'zh' | 'en';
 // 只在这里按原句识别、换成本地化文案，所以已落库的旧事件同样生效。
 // Map 而不是对象字面量：模型写的 userSummary 可能恰好是 constructor / toString 这类原型键。
 const STOCK_EVENT_SUMMARIES = new Map<string, (stock: SurfaceStock) => string>([
+  ['Prepared an isolated managed Browser Surface session', (stock) => stock.isolatedBrowserReady],
+  ['Prepared a personal managed Browser Surface session', (stock) => stock.personalBrowserReady],
   ['Surface session ended and control was released', (stock) => stock.sessionEnded],
   ['Ending Surface session and releasing control', (stock) => stock.sessionEnding],
   ['Surface cleanup failed', (stock) => stock.cleanupFailed],
@@ -184,7 +207,9 @@ function stockSurfaceEventSummary(
   const targetApp = computerAppName(event.target);
   const legacy = LEGACY_ACTION_SUMMARY.exec(summary);
   if (legacy && (!action || action === legacy[1])) {
-    const template = legacy[2] === '已执行' ? copy.stock.action.succeeded : copy.stock.action.failed;
+    const template = legacy[2] === LEGACY_SURFACE_ACTION_SUCCEEDED_TOKEN
+      ? copy.stock.action.succeeded
+      : copy.stock.action.failed;
     return surfaceActionCopy(template, event.surface, legacy[1], language, targetApp);
   }
   const unsupported = LEGACY_UNSUPPORTED_SUMMARY.exec(summary);
@@ -367,12 +392,13 @@ export function hasVerifiedInspection(evidence: SurfaceEvidenceCardV1): boolean 
 }
 
 export function formatSurfaceDuration(durationMs: number, language: 'zh' | 'en'): string {
+  const copy = surfaceDurationCopy[language];
   const seconds = Math.max(0, Math.floor(durationMs / 1_000));
-  if (seconds < 60) return language === 'en' ? `${seconds}s` : `${seconds} 秒`;
+  if (seconds < 60) return interpolatePlural(copy.seconds, seconds);
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return language === 'en' ? `${minutes}m` : `${minutes} 分钟`;
+  if (minutes < 60) return interpolatePlural(copy.minutes, minutes);
   const hours = Math.floor(minutes / 60);
-  return language === 'en' ? `${hours}h ${minutes % 60}m` : `${hours} 小时 ${minutes % 60} 分钟`;
+  return `${interpolatePlural(copy.hours, hours)} ${interpolatePlural(copy.minutes, minutes % 60)}`;
 }
 
 export function formatSurfaceRelativeTime(

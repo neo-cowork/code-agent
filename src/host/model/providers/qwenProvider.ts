@@ -8,6 +8,7 @@ import { BaseOpenAIProvider } from './baseOpenAIProvider';
 import { convertToolsToOpenAI, convertToOpenAIMessages, convertToTextOnlyMessages } from './shared';
 import { getModelMaxOutputTokens } from '../../../shared/constants';
 import { resolveModelCapabilities } from '../modelCapabilityMatrix';
+import { resolveModelRequestTemperature } from '../../../shared/modelSampling';
 import { resolveProviderBaseUrl, resolveProviderApiKey } from './providerResolution';
 
 export class QwenProvider extends BaseOpenAIProvider {
@@ -31,13 +32,15 @@ export class QwenProvider extends BaseOpenAIProvider {
     const useToolCalling = modelInfo?.supportsTool !== false;
     const qwenTools = convertToolsToOpenAI(tools);
 
+    const model = config.model || 'qwen-max';
+    const temperature = resolveModelRequestTemperature(model, config.temperature ?? 0.7);
     const body: Record<string, unknown> = {
-      model: config.model || 'qwen-max',
+      model,
       messages: useToolCalling
         ? convertToOpenAIMessages(messages)
         : convertToTextOnlyMessages(messages),
-      temperature: config.temperature ?? 0.7,
-      max_tokens: config.maxTokens ?? getModelMaxOutputTokens(config.model || 'qwen-max'),
+      ...(temperature !== undefined ? { temperature } : {}),
+      max_tokens: config.maxTokens ?? getModelMaxOutputTokens(model),
       stream: true,
       stream_options: { include_usage: true },
     };

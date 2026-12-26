@@ -1,3 +1,6 @@
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '../../../src/shared/contract';
 import {
@@ -51,7 +54,9 @@ vi.mock('../../../src/host/agent/runtime/contextAssembly', () => ({
   normalizePersistentSystemContextKey: (content: string) => content.trim().replace(/\s+/g, ' '),
 }));
 
-import { addAndPersistMessage } from '../../../src/host/agent/runtime/contextAssembly/systemContextStack';
+import { TurnState } from '../../../src/host/agent/runtime/turnState';
+import { createInferenceStream } from '../../../src/host/agent/runtime/contextAssembly/inferenceStream';
+import { addAndPersistMessage, STREAM_BREAK_SEGMENT_MARKER } from '../../../src/host/agent/runtime/contextAssembly/systemContextStack';
 
 function makeCtx(sessionId: string): any {
   return {
@@ -70,6 +75,176 @@ describe('systemContextStack.addAndPersistMessage', () => {
     sessionManagerState.addMessage.mockReset();
     sessionManagerState.addMessageToSession.mockReset();
     ledgerState.upsertEvents.mockReset();
+  });
+
+  it('holds split wake drafts out of deltas, cancellation partials and reconnect snapshots until clean publication', async () => {
+    const ctx = makeCtx('wake-stream');
+    const onEvent = vi.fn();
+    const turn = new TurnState();
+    Object.assign(ctx.runtime, { workingDirectory: '/trip', runId: 'wake', control: {}, turn, onEvent });
+    ctx.runtime.messages.push({
+      role: 'user', content: 'Report',
+      metadata: { relayedInput: { source: 'background-wake', taskId: 'trip' } },
+    });
+    const stream = createInferenceStream(ctx, [], new AbortController());
+    const content = '/trip/out.md [Next](!send) [Save](!add) [Task](!ticket)\n\n';
+    await stream.streamCallback('/tri');
+    await stream.streamCallback({ type: 'text', content: 'p/out.md [Next](!se' });
+    await stream.streamCallback({ type: 'text', content: content.slice(content.indexOf('nd)')) });
+    await stream.streamCallback({ type: 'reasoning', content });
+    const response = await stream.finish({ type: 'text', content });
+    stream.settle(true);
+    expect(onEvent).not.toHaveBeenCalledWith(expect.objectContaining({ type: 'message_delta' }));
+    expect(turn.lastStreamedContent).toBe('');
+    expect(stream.onSnapshot).toBeUndefined();
+    const reply: Message = { id: 'result', role: 'assistant', timestamp: 1, thinking: content, content: response.content ?? '' };
+    await addAndPersistMessage(ctx, reply);
+    expect(reply.thinking?.trim()).toBe('out.md Next Save Task');
+    expect(reply.content.trim()).toBe('out.md Next Save Task');
+
+    ctx.runtime.messages.push({ role: 'user', content: 'Report' });
+    const foreground = createInferenceStream(ctx, [], new AbortController());
+    await foreground.streamCallback(content);
+    await foreground.finish({ type: 'text', content });
+    foreground.settle(true);
+    expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'message_delta', data: expect.objectContaining({ path: 'content', text: expect.stringContaining('[Next](!send)') }),
+    }));
+  });
+
+  it('publishes and saves only the clean wake segment before B2 resumes, retaining a clean partial on error', async () => {
+    const ctx = makeCtx('wake-break');
+    const onEvent = vi.fn();
+    const turn = new TurnState();
+    ctx.generateId = () => 'partial';
+    Object.assign(ctx.runtime, { workingDirectory: '/trip', control: {}, turn, onEvent });
+    ctx.runtime.messages.push({
+      role: 'user', content: 'Report',
+      metadata: { relayedInput: { source: 'background-wake', taskId: 'trip' } },
+    });
+    const stream = createInferenceStream(ctx, [], new AbortController());
+    await stream.streamCallback('/trip/out.md [Next](!se');
+    await stream.streamCallback({ type: 'reconnecting', segment: 'b1', attempt: 1 });
+    await stream.streamCallback('nd)');
+    await stream.streamCallback({ type: 'reconnecting', segment: 'b2', attempt: 2 });
+    await stream.streamCallback({ type: 'stream_break' });
+    expect(onEvent.mock.calls.map(([event]) => event.type)).toEqual([
+      'stream_reconnecting', 'message_delta', 'stream_reconnecting',
+    ]);
+    expect(onEvent.mock.calls[1][0].data.text).toBe('out.md Next');
+    expect(sessionManagerState.addMessageToSession).toHaveBeenCalledWith('wake-break', expect.objectContaining({
+      content: 'out.md Next' + STREAM_BREAK_SEGMENT_MARKER,
+    }));
+    expect(turn.lastStreamedContent).toBe('');
+    await stream.streamCallback('/trip/more.md [Save](!add)');
+    stream.settle(false);
+    expect(turn.lastStreamedContent).toBe('more.md Save');
+    expect(onEvent).toHaveBeenCalledTimes(3);
+  });
+
+  it('cleans wake narration around tool calls without rewriting tool arguments or order', async () => {
+    const ctx = makeCtx('wake-tools');
+    ctx.runtime.workingDirectory = '/trip';
+    ctx.runtime.messages.push({
+      role: 'user', content: 'Report',
+      metadata: { relayedInput: { source: 'background-wake', taskId: 'trip' } },
+    });
+    const reply: Message = {
+      id: 'intermediate', role: 'assistant', timestamp: 1, content: '/trip/out.md [Next](!send)',
+      toolCalls: [{ id: 'read', name: 'read_file', arguments: { path: '/trip/out.md' } }],
+      contentParts: [
+        { type: 'text', text: '/trip/out.md ' },
+        { type: 'tool_call', toolCallId: 'read' },
+        { type: 'text', text: '[Next](!send)' },
+      ],
+    };
+    await addAndPersistMessage(ctx, reply);
+    expect(reply.content).toBe('out.md Next');
+    expect(reply.contentParts).toEqual([
+      { type: 'text', text: 'out.md ' },
+      { type: 'tool_call', toolCallId: 'read' },
+      { type: 'text', text: 'Next' },
+    ]);
+    expect(reply.toolCalls?.[0].arguments.path).toBe('/trip/out.md');
+  });
+
+  it('cleans regenerated background wake replies before persistence and leaves later foreground replies alone', async () => {
+    const ctx = makeCtx('wake-session');
+    ctx.runtime.workingDirectory = '/trip';
+    ctx.runtime.messages.push({
+      role: 'user', content: '后台任务 行程 已完成，结果摘要：trip-summary.md',
+      metadata: { relayedInput: { source: 'background-wake' } },
+    });
+    const content = `/trip/trip-summary.md ${homedir()}/Documents/x.md [Next](!send)`;
+    const reply: Message = {
+      id: 'reply', role: 'assistant', timestamp: 123, content, contentParts: [{ type: 'text', text: content }],
+    };
+    await addAndPersistMessage(ctx, reply);
+    const clean = 'trip-summary.md ~/Documents/x.md Next';
+    expect(reply.content).toBe(clean);
+    expect(sessionManagerState.addMessageToSession).toHaveBeenCalledWith('wake-session', expect.objectContaining({
+      content: clean, contentParts: [{ type: 'text', text: clean }],
+    }));
+
+    ctx.runtime.messages.push({ role: 'user', content: 'What next?' });
+    const ordinary: Message = { id: 'ordinary', role: 'assistant', timestamp: 125, content };
+    await addAndPersistMessage(ctx, ordinary);
+    expect(ordinary.content).toBe(content);
+  });
+
+  describe('one language per wake report: file-link labels', () => {
+    // 真跑里出过：用户存了中文回复偏好、这次写明 Reply in English，汇报正文是英文，末尾却是「[打开 trip-summary.md](!open:…)」。
+    // 通知里点名链接文字的语言只能降低比例（50 次真跑仍有 1 次），所以落库前再兜一次：正文没有中文时，中文链接文字换成文件名。
+    const wakeReply = async (content: string, wake = true) => {
+      const dir = mkdtempSync(join(tmpdir(), 'wake-link-label-'));
+      try {
+        writeFileSync(join(dir, 'trip-summary.md'), '# Trip Summary\n');
+        writeFileSync(join(dir, '季度报告.md'), '# 季度报告\n');
+        const ctx = makeCtx('wake-link-label');
+        ctx.runtime.workingDirectory = dir;
+        ctx.runtime.messages.push(wake
+          ? { role: 'user', content: '后台任务 Trip Summary 已完成，结果摘要：done', metadata: { relayedInput: { source: 'background-wake' } } }
+          : { role: 'user', content: 'Reply in English. Where is the summary?' });
+        const reply: Message = { id: 'reply', role: 'assistant', timestamp: 1, content, contentParts: [{ type: 'text', text: content }] };
+        await addAndPersistMessage(ctx, reply);
+        expect(reply.contentParts).toEqual([{ type: 'text', text: reply.content }]);
+        expect(sessionManagerState.addMessageToSession).toHaveBeenLastCalledWith('wake-link-label', expect.objectContaining({ content: reply.content }));
+        return reply.content;
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    const englishReport = 'Done — `trip-summary.md` is written in the workspace with three bullets.\n\nI read the file back to confirm the content matches.\n\n';
+
+    it('relabels a Chinese file-link label under an English report with the file name', async () => {
+      const clean = await wakeReply(`${englishReport}[打开 trip-summary.md](!open:trip-summary.md)`);
+      expect(clean).toBe(`${englishReport}[trip-summary.md](!open:trip-summary.md)`);
+      expect(clean).not.toMatch(/\p{Script=Han}/u);
+    });
+
+    it('relabels a Chinese preview label and a label that carries no file name', async () => {
+      expect(await wakeReply(`${englishReport}[打开预览](!preview:trip-summary.md) or [查看文件](!open:trip-summary.md)`))
+        .toBe(`${englishReport}[trip-summary.md](!preview:trip-summary.md) or [trip-summary.md](!open:trip-summary.md)`);
+    });
+
+    it('keeps a Chinese file name, and only drops the Chinese words around it', async () => {
+      expect(await wakeReply(`${englishReport}[季度报告.md](!open:季度报告.md)`)).toBe(`${englishReport}[季度报告.md](!open:季度报告.md)`);
+      expect(await wakeReply(`${englishReport}[打开 季度报告.md](!open:季度报告.md)`)).toBe(`${englishReport}[季度报告.md](!open:季度报告.md)`);
+    });
+
+    it('leaves Chinese reports, English labels and code untouched', async () => {
+      const chinese = '摘要已写好，三条要点确认无误。\n\n[打开 trip-summary.md](!open:trip-summary.md)';
+      expect(await wakeReply(chinese)).toBe(chinese);
+      const english = `${englishReport}[Open trip-summary.md](!open:trip-summary.md)`;
+      expect(await wakeReply(english)).toBe(english);
+      const code = `${englishReport}Use \`[打开 trip-summary.md](!open:trip-summary.md)\` as the link form.\n\n\`\`\`md\n[打开 trip-summary.md](!open:trip-summary.md)\n\`\`\``;
+      expect(await wakeReply(code)).toBe(code);
+    });
+
+    it('does not touch ordinary foreground replies', async () => {
+      const content = `${englishReport}[打开 trip-summary.md](!open:trip-summary.md)`;
+      expect(await wakeReply(content, false)).toBe(content);
+    });
   });
 
   it('persists to ctx.runtime.sessionId instead of the global current session', async () => {

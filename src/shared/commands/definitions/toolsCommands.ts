@@ -2,6 +2,7 @@
 // Tools Commands - /tools, /skills
 // ============================================================================
 
+import { commandCopy } from '../../i18n/registryCommands';
 import type { CommandDefinition } from '../types';
 import type { ParsedSkill } from '../../contract/agentSkill';
 import type { SessionSkillMount } from '../../contract/skillRepository';
@@ -83,8 +84,8 @@ function resolveConnectorOps(ctx: Record<string, unknown>): ConnectorOpsCommandS
 
 export const toolsCommand: CommandDefinition = {
   id: 'tools',
-  name: '工具列表',
-  description: '列出已加载工具',
+  name: commandCopy.tools.zh.name,
+  description: commandCopy.tools.zh.description,
   category: 'tools',
   surfaces: ['cli'],
   handler: async (ctx) => {
@@ -143,8 +144,8 @@ export const toolsCommand: CommandDefinition = {
 
 export const skillsCommand: CommandDefinition = {
   id: 'skills',
-  name: '技能列表',
-  description: '列出可用和已挂载 Skills',
+  name: commandCopy.skills.zh.name,
+  description: commandCopy.skills.zh.description,
   category: 'tools',
   surfaces: ['cli', 'gui'],
   aliases: ['skill'],
@@ -193,8 +194,8 @@ export const skillsCommand: CommandDefinition = {
 
 export const mcpCommand: CommandDefinition = {
   id: 'mcp',
-  name: 'MCP',
-  description: '列出 MCP server 和工具状态',
+  name: commandCopy.mcp.zh.name,
+  description: commandCopy.mcp.zh.description,
   category: 'tools',
   surfaces: ['cli', 'gui'],
   handler: async (ctx) => {
@@ -234,8 +235,8 @@ export const mcpCommand: CommandDefinition = {
 
 export const connectorsCommand: CommandDefinition = {
   id: 'connectors',
-  name: '连接器',
-  description: '列出本地 connectors 状态',
+  name: commandCopy.connectors.zh.name,
+  description: commandCopy.connectors.zh.description,
   category: 'tools',
   surfaces: ['cli', 'gui'],
   aliases: ['connector'],

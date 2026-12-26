@@ -1,12 +1,16 @@
 import { useEffect, useRef } from 'react';
-import { IPC_CHANNELS, type NotificationShowEvent } from '@shared/ipc';
+import { IPC_CHANNELS, IPC_DOMAINS, type NotificationShowEvent } from '@shared/ipc';
 import { CRON_CONNECTOR_LOST } from '@shared/constants/cronErrors';
 import type { ParkedApprovalInboxItem } from '@shared/contract/pendingApproval';
+import { resolveUnattendedRunIdentity } from '@shared/unattendedRunIdentity';
 import { useAppStore } from '../stores/appStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { isSecondaryPageActive } from '../utils/secondaryPageActive';
 import { useWorkbenchFocusStore } from '../stores/workbenchFocusStore';
 import { useCronStore } from '../stores/cronStore';
+import { useTaskNoticeStore } from '../stores/taskNoticeStore';
+import { useBackgroundTaskStore } from '../stores/backgroundTaskStore';
+import { isTaskTerminalStatus } from '../utils/agentActivity';
 import { toast } from './useToast';
 import { createMissedAlertQueue } from './missedAlertsOnReturn';
 import ipcService from '../services/ipcService';
@@ -22,6 +26,7 @@ import {
   postOsNotification,
   registerNotificationClick,
   reportNotificationHandled,
+  retractNeedsInputFallbackToastsForSession,
   retractOsNotification,
 } from '../utils/osNotification';
 import { notificationToastText } from '../utils/notificationToastText';
@@ -36,6 +41,31 @@ import { createNeedsInputBannerFold } from './needsInputBannerFold';
 
 const MISSED_ALERT_TOAST_MS = 10_000;
 const RECENT_EVENT_LIMIT = 50;
+
+type ColdClickRoute = { sessionId?: string; jobId?: string; failure?: boolean };
+
+function presentId(value: string | undefined): string | undefined {
+  return value ? value : undefined;
+}
+
+// 重启后内存里没有这条通知。壳只能带回写进系统通知的会话、任务和失败标记。
+// 失败不能标成 urgent：那条路是待审批，会把失败会话送去「运行记录」。
+function coldClickEvent(id: string, route: ColdClickRoute | undefined): NotificationShowEvent | undefined {
+  const sessionId = presentId(route?.sessionId);
+  const jobId = presentId(route?.jobId);
+  if (route?.failure === true) {
+    return {
+      id,
+      title: '',
+      body: '',
+      sessionId: sessionId ?? '',
+      ...(jobId ? { jobId } : {}),
+      failure: true,
+    };
+  }
+  if (!sessionId) return undefined;
+  return { id, title: '', body: '', sessionId, urgent: true };
+}
 
 function windowAttended(): boolean {
   return document.hasFocus() && !document.hidden;
@@ -116,10 +146,14 @@ export function useCronOsNotification(
     const routeClick = async (event: NotificationShowEvent) => {
       const needsInput = event.urgent === true && event.failure !== true;
       if (needsInput && event.sessionId) {
-        // 用户发起的会话和专家首次见面的审批都可在原对话处理，点击直接回该对话。
+        // 用户发起的会话、专家首次见面、以及专家主动巡检唤醒的审批都可在原对话处理，点击直接回该对话。
         const session = useSessionStore.getState().sessions?.find((s) => s.id === event.sessionId);
         const kind = session?.origin?.kind;
-        if (session && (session.origin?.metadata?.trigger === 'first_wake' || (kind !== 'cron' && kind !== 'heartbeat'))) {
+        if (session && (
+          session.origin?.metadata?.trigger === 'first_wake'
+          || resolveUnattendedRunIdentity(session)?.kind === 'role_wake'
+          || (kind !== 'cron' && kind !== 'heartbeat')
+        )) {
           onOpenSessionRef.current(event.sessionId);
           return;
         }
@@ -132,7 +166,7 @@ export function useCronOsNotification(
           console.warn('[useCronOsNotification] listParkedApprovals failed, falling back to session', err);
         }
         // A cold notification click can arrive before the session list has loaded.
-        if (parked && !parked.startedByFirstWake) useAppStore.getState().openCronCenterRuns();
+        if (parked && !parked.startedByFirstWake && !parked.startedByRoleWake) useAppStore.getState().openCronCenterRuns();
         else onOpenSessionRef.current(event.sessionId);
         return;
       }
@@ -159,12 +193,35 @@ export function useCronOsNotification(
       // 时渲染聊天列，且右栏不可见时 store 会被复位）——不能算「正看着该会话」。
       && !useWorkbenchFocusStore.getState().workbenchFocused
       && useSessionStore.getState().currentSessionId === event.sessionId;
+    const hasLiveBackgroundTasks = (sessionId: string | undefined): boolean => Boolean(
+      sessionId
+      && useBackgroundTaskStore.getState().tasks.some(
+        (task) => task.sessionId === sessionId && !isTaskTerminalStatus(task.status),
+      ),
+    );
     const postBanner = (event: NotificationShowEvent, notice: { title: string; body: string }) => {
       void postOsNotification(notice, {
         id: event.id,
+        ...(event.sessionId ? { sessionId: event.sessionId } : {}),
+        ...(event.jobId ? { jobId: event.jobId } : {}),
         urgent: event.urgent === true,
         failure: event.failure === true,
         viewingSession: isViewingSession(event),
+        ...(event.chatNotice ? {
+          chatNotice: true,
+          onForeground: () => {
+            const task = event.chatNotice;
+            if (task?.kind !== 'completed' || !event.sessionId
+              || isSecondaryPageActive(useAppStore.getState())
+              || useWorkbenchFocusStore.getState().workbenchFocused
+              || useSessionStore.getState().currentSessionId === event.sessionId
+              || hasLiveBackgroundTasks(event.sessionId)) return;
+            useTaskNoticeStore.getState().complete({
+              id: event.id, sessionId: event.sessionId, title: task.title, duration: task.duration,
+              open: () => onOpenSessionRef.current(event.sessionId),
+            });
+          },
+        } : {}),
         onOpen: () => { void routeClick(event); },
         openLabel: copyRef.current.failureToastView,
       });
@@ -174,7 +231,7 @@ export function useCronOsNotification(
       copyRef.current,
       useAppStore.getState().language,
     );
-    // 同会话一阵审批折成一条：标题取第一条，正文「等你确认：A、B、C，还有 N 项」；
+    // 同会话一阵审批折成一条：标题显示总数，正文「等你确认：A、B、C，还有 N 项」；
     // id 与点击落点沿用第一条，撤回等所有折进来的键都撤完才撤这条横幅。
     const needsInputFold = createNeedsInputBannerFold((events) => {
       const [first] = events;
@@ -189,22 +246,67 @@ export function useCronOsNotification(
         if (label) actions.add(label);
         if (actions.size === 3) break;
       }
+      const text = getNeedsInputNativeFallbackText(language);
       postBanner(first, {
-        title: translate(first).title,
-        body: getNeedsInputNativeFallbackText(language).multiple(events.length, [...actions]),
+        title: text.groupedTitle(events.length),
+        body: text.multiple(events.length, [...actions]),
       });
     });
-    const clickById = (id: string, sessionId?: string) => {
-      const event = needsInputFold.eventForClick(id)
-        ?? recentEventsRef.current.get(id)
-        ?? (sessionId ? { id, sessionId, title: '', body: '', urgent: true } : undefined);
+    const clickById = async (id: string, route?: ColdClickRoute) => {
+      const remembered = needsInputFold.eventForClick(id) ?? recentEventsRef.current.get(id);
+      const event = remembered ?? coldClickEvent(id, route);
       if (!event) {
         console.warn('[useCronOsNotification] notification-clicked: unknown notification id', id);
         return;
       }
       if (!claimClick(id)) return;
-      void routeClick(event);
+      if (!remembered && event.failure) {
+        // A deleted session would otherwise open an empty chat.
+        if (event.sessionId) {
+          try {
+            const session = await ipcService.invokeDomain(IPC_DOMAINS.SESSION, 'load', { sessionId: event.sessionId });
+            if (session === null) event.sessionId = '';
+          } catch (err) {
+            // Desktop loadSession throws for a missing session where web returns null.
+            if (err instanceof Error && err.message === `Session ${event.sessionId} not found`) {
+              event.sessionId = '';
+            } else {
+              console.warn('[useCronOsNotification] failure click: session load failed', err);
+            }
+          }
+          if (disposed) return;
+        }
+        if (!event.sessionId && !event.jobId) {
+          console.warn('[useCronOsNotification] failure click: no session or job', id);
+          return;
+        }
+      }
+      await routeClick(event);
     };
+    // NEO-033：任务结束/取消/失败或审批已裁决时，撤下该会话残留的待审批兜底通知与离线提醒队列，
+    // 防止切到其他会话后仍显示已结束任务的「需要授权」浮层。
+    const unsubscribeAgentTerminal = ipcService.on('agent:event', (event: { type?: string; sessionId?: string; data?: unknown }) => {
+      const eventSessionId = event?.sessionId;
+      if (!eventSessionId) return;
+      if (event.type === 'agent_complete' || event.type === 'agent_cancelled' || event.type === 'error') {
+        missedRef.current.removeNeedsInputForSession(eventSessionId);
+        retractNeedsInputFallbackToastsForSession?.(eventSessionId);
+        return;
+      }
+      if (event.type === 'permission_request' && event.data && typeof event.data === 'object' && (event.data as { resolved?: boolean }).resolved === true) {
+        missedRef.current.removeNeedsInputForSession(eventSessionId);
+        retractNeedsInputFallbackToastsForSession?.(eventSessionId);
+      }
+    });
+    const unsubscribePermissionSync = ipcService.on(
+      IPC_CHANNELS.PERMISSION_SYNC,
+      (payload: { sessionId?: string; request?: { resolved?: boolean } }) => {
+        if (payload?.sessionId && payload.request?.resolved === true) {
+          missedRef.current.removeNeedsInputForSession(payload.sessionId);
+          retractNeedsInputFallbackToastsForSession?.(payload.sessionId);
+        }
+      },
+    );
     const unsubscribe = ipcService.on(
       IPC_CHANNELS.NOTIFICATION_SHOW,
       (event: NotificationShowEvent) => {
@@ -238,12 +340,18 @@ export function useCronOsNotification(
           reportNotificationHandled({ mode: 'renderer-early-return', reason: 'attention-only', dispatched: false });
           return;
         }
+        if (event.chatNotice?.kind === 'completed' && hasLiveBackgroundTasks(event.sessionId)) {
+          reportNotificationHandled({ mode: 'renderer-early-return', reason: 'background-tasks-active', dispatched: false });
+          return;
+        }
         lastEventRef.current = event;
         const recent = recentEventsRef.current;
         recent.delete(event.id);
         recent.set(event.id, event);
         if (recent.size > RECENT_EVENT_LIMIT) recent.delete(recent.keys().next().value as string);
-        missedRef.current.record(event, windowAttended());
+        // A pending decision in a different session still needs attention on return.
+        // The queue removes retracted requests and filters the visible session on flush.
+        if (event.chatNotice?.kind !== 'failed') missedRef.current.record(event, windowAttended());
         // 带 dedupeKey 的审批且此刻横幅不会被「正看着该会话」压掉：按会话攒一个折叠窗再发。
         // 无键的 urgent（设计/画布确认、提问等）不是审批、也撤不回，照旧立刻单发。
         const needsInput = event.urgent === true && event.failure !== true && !!event.dedupeKey;
@@ -281,9 +389,15 @@ export function useCronOsNotification(
     });
     let unlistenClick: (() => void) | undefined;
     if (isTauriMode()) {
-      const listenerReady = listenTauriEvent<{ id: string; sessionId?: string }>('notification-clicked', (e) => {
+      const listenerReady = listenTauriEvent<{ id: string; sessionId?: string; jobId?: string; failure?: boolean }>('notification-clicked', (e) => {
         const id = e?.payload?.id;
-        if (typeof id === 'string') clickById(id, typeof e.payload.sessionId === 'string' ? e.payload.sessionId : undefined);
+        if (typeof id !== 'string') return;
+        const payload = e.payload;
+        void clickById(id, {
+          sessionId: typeof payload.sessionId === 'string' ? payload.sessionId : undefined,
+          jobId: typeof payload.jobId === 'string' ? payload.jobId : undefined,
+          failure: payload.failure === true,
+        });
       }).then((fn) => {
         if (disposed) fn();
         else unlistenClick = fn;
@@ -298,6 +412,8 @@ export function useCronOsNotification(
       window.removeEventListener('focus', flushMissed);
       document.removeEventListener('visibilitychange', flushMissed);
       unsubscribe?.();
+      unsubscribeAgentTerminal?.();
+      unsubscribePermissionSync?.();
       needsInputFold.dispose();
       void unregister?.();
     };

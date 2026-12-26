@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { getHostUiLocale } from '../../../src/host/config/hostUiLocale';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import type { MCPOAuthConsentResponse } from '../../../src/shared/contract';
 import {
@@ -12,6 +13,7 @@ const platformMocks = vi.hoisted(() => ({
   getAllWindows: vi.fn(),
   hasInteractiveUi: vi.fn(),
 }));
+vi.mock('../../../src/host/config/hostUiLocale', () => ({ getHostUiLocale: vi.fn() }));
 const notifyNeedsInputMock = vi.hoisted(() => vi.fn());
 
 vi.mock('../../../src/host/platform', () => ({
@@ -47,6 +49,7 @@ function consentPayload() {
 }
 
 beforeEach(() => {
+  vi.mocked(getHostUiLocale).mockReturnValue('zh');
   vi.useRealTimers();
   vi.clearAllMocks();
   platformMocks.getAllWindows.mockReturnValue([{ webContents: { send: platformMocks.send } }]);
@@ -59,6 +62,31 @@ afterEach(() => {
 });
 
 describe('MCP OAuth consent bridge', () => {
+  it.each([
+    ['en', 'connector', 'Connector needs authorization'],
+    ['en', 'mcp', 'External tool needs authorization'],
+    ['zh', 'connector', '连接器需要授权'],
+    ['zh', 'mcp', '外部工具需要授权'],
+  ] as const)('localizes OAuth notification (%s, %s)', async (locale, kind, expectedTitle) => {
+    vi.mocked(getHostUiLocale).mockReturnValue(locale);
+    platformMocks.hasInteractiveUi.mockReturnValue(true);
+    const { requestMcpOAuthConsent, getResponseHandler } = await loadSubject();
+    const pending = requestMcpOAuthConsent({ ...consentPayload(), kind });
+    await getResponseHandler()!({}, { requestId: platformMocks.send.mock.calls[0][1].requestId, action: 'decline' });
+    await pending;
+    await vi.dynamicImportSettled();
+    const expectedBody = locale === 'en'
+      ? 'Notion MCP wants to open an authorization page'
+      : 'Notion MCP 请求打开授权页面';
+    expect(notifyNeedsInputMock).toHaveBeenCalledTimes(1);
+    const [{ title, body }] = notifyNeedsInputMock.mock.calls[0];
+    if (locale === 'en') {
+      expect(title).not.toMatch(/\p{Script=Han}/u);
+      expect(body).not.toMatch(/\p{Script=Han}/u);
+    }
+    expect({ title, body }).toEqual({ title: expectedTitle, body: expectedBody });
+  });
+
   it('sends the six-field payload and resolves an authorize response', async () => {
     const { requestMcpOAuthConsent, getResponseHandler } = await loadSubject();
 

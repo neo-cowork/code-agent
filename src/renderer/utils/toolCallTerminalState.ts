@@ -1,10 +1,10 @@
+import { AgentFailureCode } from '@shared/contract/agentFailure';
 import type { StreamInterruptionReason, ToolCall, ToolStepStatus } from '@shared/contract';
 import type { Task } from '@shared/contract/backgroundTask';
 import type { TraceNode } from '@shared/contract/trace';
 import type { AgentRow } from './agentRows';
 import { isToolInterruptionPlaceholder } from './toolExecutionPresentation';
 import { isParkedApprovalClosureSentence } from '@shared/parkedApprovalClosure';
-import { classifyToolName } from './humanizeToolStep';
 import { isDelegationTool, isTaskTerminalStatus } from './agentActivity';
 
 type TerminalState = 'running' | 'completed' | 'failed' | 'interrupted' | 'hidden';
@@ -89,7 +89,17 @@ export function resolveToolCallTerminalState(input: {
   if (!result && state === 'completed' && toolCall && !isDelegationTool(toolCall.name)
     && task && (task.kind === 'shell' || task.source === 'shell')
     && toolCall.arguments?.run_in_background === true) state = 'hidden';
-  const displayStatus = state === 'running' ? 'pending' as const
+  // 审批拒绝、关卡拦截和批次跳过都可能被投影层标 recovered。
+  // state 保持原样，组头才不会顶红、自动展开。但这一行自己不能算成功：绿点会让人以为文件已经改过。
+  const meta = result?.metadata;
+  const deniedBeforeStart = meta?.executionStarted === false && meta.failureCode === AgentFailureCode.PermissionDenied;
+  const neverRun = result?.success === false
+    && (meta?.bounced === true || meta?.skipped === true || deniedBeforeStart)
+    && meta?.executed !== true && meta?.executionStarted !== true
+    && !handedOff
+    && !(toolCall && isDelegationTool(toolCall.name));
+  const displayStatus = neverRun ? 'error' as const
+    : state === 'running' ? 'pending' as const
     : state === 'failed' ? 'error' as const : state === 'interrupted' ? 'interrupted' as const : 'success' as const;
   const stepStatus: ToolStepStatus = awaitingApproval && !result ? 'pending-approval'
     : state === 'running' ? 'running' : state === 'failed' ? 'failed' : 'completed';
@@ -99,11 +109,8 @@ export function resolveToolCallTerminalState(input: {
     && !handedOff
     && Boolean(toolCall && isDelegationTool(toolCall.name));
   const notRun = result?.success === false && result.metadata?.recovered !== true
-    && (isParkedApprovalClosureSentence(result.error) || bouncedDelegationNotRun);
-  // 主机封存、从未执行的 Bash（metadata.skipped）：即使被降级为 recovered（state 仍是 completed、
-  // 不变色），标题也不能说「运行了」。executed===true 是命令跑完后才被读循环封口替换的结果，不算没执行。只改措辞，不改 state。
-  const skipped = result?.metadata?.skipped === true && result.metadata.executed !== true && !handedOff && !!toolCall && classifyToolName(toolCall.name) === 'bash';
-  return { state, displayStatus, stepStatus, notRun, skipped, handedOff, handedOffOutcome, handoffTask: handedOff ? task : undefined };
+    && (isParkedApprovalClosureSentence(result.error) || bouncedDelegationNotRun || meta?.code === 'GOAL_COMPLETION_BATCH_SKIPPED');
+  return { state, displayStatus, stepStatus, notRun, skipped: neverRun, neverRun, handedOff, handedOffOutcome, handoffTask: handedOff ? task : undefined };
 }
 
 /** Preserve even empty tool results when adapting the trace's flattened representation. */

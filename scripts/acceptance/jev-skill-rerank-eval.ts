@@ -406,7 +406,7 @@ async function main(): Promise<void> {
   console.log(`TYPESAFE_API_KEY: ${keyState('TYPESAFE_API_KEY')}`);
   if (keyState('TYPESAFE_API_KEY') === 'unset') fail('refusing to run: TYPESAFE_API_KEY is unset');
   const { JEV_MODEL, JEV_SKILL_RERANK_THRESHOLDS } = await import('../../src/shared/constants/jevQuestions.ts');
-  if (JEV_MODEL !== 'jev-1.13.0') fail(`JEV_MODEL is ${JEV_MODEL}, expected jev-1.13.0`);
+  if (JEV_MODEL !== 'jev-1.16.0') fail(`JEV_MODEL is ${JEV_MODEL}, expected jev-1.16.0`);
   console.log(`JEV_MODEL=${JEV_MODEL}`);
 
   const secrets = collectSecrets();

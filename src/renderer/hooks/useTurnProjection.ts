@@ -1,13 +1,14 @@
+import { isInternalMemoryPath } from '../utils/internalMemoryPath';
 import { projectAgentErrorRuns } from '../utils/agentErrorRuns';
 import { isOfflineSendFailureCode } from '../utils/offlineSend';
 // ============================================================================
 // useTurnProjection - Project messages[] into TraceTurns
-// Pure derivation via useMemo, no new state or store
 // ============================================================================
 
 import { useMemo } from 'react';
 import { getLastConversationTurnIndex } from '../utils/conversationTurns';
 import type { Message, MessageMetadata } from '@shared/contract';
+import { isTurnOpeningMessage, parseGoalNoticeMessageId } from '@shared/contract/message';
 import {
   findRegisteredSystemEvent,
   findUnregisteredSystemEventKeys,
@@ -17,11 +18,13 @@ import type { TraceProjection, TraceTurn, TraceNode } from '@shared/contract/tra
 import type { SwarmLaunchRequest } from '@shared/contract/swarm';
 import type { TurnArtifactOwnershipItem } from '@shared/contract/turnTimeline';
 import { isSkillStatusMessage } from '../components/features/chat/MessageBubble/SkillStatusMessage';
-import { isGoalNoticeContent } from '../components/features/chat/goalNotice';
 import { isModelFallbackNoticeContent } from '../components/features/chat/fallbackNotice';
 import { isContextCompressionSignalContent } from '../components/features/chat/contextCompressionSignal';
 import { measureStreamingPerformanceTiming } from '../utils/streamingPerformanceMetrics';
-import { isToolResultEcho } from '../utils/toolResultEcho';
+import { isToolResultEcho } from '@shared/toolResultEcho';
+import { isDelegationTool } from '../utils/agentActivity';
+import { projectStoppedDispatches } from '../utils/stoppedDispatches';
+import { settleStoppedPartialNotes } from '../utils/stoppedPartialNote';
 import { bareInterruptionNode, stoppedPartialText } from '../utils/bareInterruptionNode';
 import { isStreamRecoveryMessage, stripStreamRecoveryMarker } from '../utils/streamRecoveryMessage';
 import {
@@ -32,7 +35,12 @@ import {
 import { normalizeEditArgs } from '@shared/utils/editToolArgs';
 import { dropSelfCorrectedWakeBounces, isRecoverableAfterLaterSuccess } from './failureRecovery';
 import { isToolInterruptionPlaceholder } from '../utils/toolExecutionPresentation';
+import {
+  collectSessionInternalDispatchIndex,
+  isInternalBackgroundDispatchPrompt,
+} from '../utils/userBubbleSanitizer';
 import { buildModelDecisionProjectionKey } from './modelDecisionProjectionKey';
+import { getTurnFinalTextNode } from '../utils/turnRailItems';
 
 /**
  * 一条持久化工具结果是否代表「真的执行过并给出了结局」（护栏判据）。
@@ -49,19 +57,21 @@ function isPersistedExecutionResult(
   return !/\b(?:cancel(?:led|ing)?|interrupt(?:ed|ing)?|crash(?:ed)?)\b/i.test(result.error ?? '');
 }
 
-interface VoiceArtifactAnchor {
+interface BackgroundArtifactAnchor {
+  isVoice: boolean;
   nodeId: string;
   summary: string;
 }
 
-function projectBackgroundTaskArtifacts(message: Message, turns: TraceTurn[]): VoiceArtifactAnchor | null {
+function projectBackgroundTaskArtifacts(message: Message, turns: TraceTurn[]): BackgroundArtifactAnchor | null {
   const result = message.metadata?.backgroundTaskResult;
   if (!result?.artifacts?.length) return null;
-  const matchedTurn = findVoiceWorkTurn(turns, result.taskId) ?? findDelegatedTaskTurn(turns, result.taskId);
+  const voiceTurn = findVoiceWorkTurn(turns, result.taskId);
+  const matchedTurn = voiceTurn ?? findDelegatedTaskTurn(turns, result.taskId);
   if (!matchedTurn) return null;
 
   const artifactOwnership: TurnArtifactOwnershipItem[] = result.artifacts.flatMap((artifact) => (
-    artifact.path
+    artifact.path && !isInternalMemoryPath(artifact.path)
       ? [{
           kind: 'file' as const,
           label: artifact.label,
@@ -97,7 +107,7 @@ function projectBackgroundTaskArtifacts(message: Message, turns: TraceTurn[]): V
     },
   });
   matchedTurn.endTime = message.timestamp;
-  return { nodeId, summary: result.summary };
+  return { nodeId, summary: result.summary, isVoice: Boolean(voiceTurn) };
 }
 
 /**
@@ -106,13 +116,13 @@ function projectBackgroundTaskArtifacts(message: Message, turns: TraceTurn[]): V
  */
 function anchorVoiceTaskArtifactsToCompletionBroadcast(
   turns: TraceTurn[],
-  artifactAnchors: ReadonlyMap<string, string>,
+  artifactAnchors: ReadonlyMap<string, BackgroundArtifactAnchor>,
 ): void {
   const normalize = (value: string) => value
     .toLocaleLowerCase()
     .replace(/[`*_「」『』“”‘’\s，。！？、：；,.!?:;()（）[\]【】]/g, '');
 
-  for (const [artifactNodeId, summary] of artifactAnchors) {
+  for (const { nodeId: artifactNodeId, summary, isVoice } of artifactAnchors.values()) {
     const sourceTurn = turns.find((turn) => turn.nodes.some((node) => node.id === artifactNodeId));
     const artifactNode = sourceTurn?.nodes.find((node) => node.id === artifactNodeId);
     if (!sourceTurn || !artifactNode) continue;
@@ -141,7 +151,7 @@ function anchorVoiceTaskArtifactsToCompletionBroadcast(
         type: 'assistant_text',
         content: summary,
         timestamp: Math.max(sourceTurn.startTime, artifactNode.timestamp - 1),
-        metadata: { source: 'voice' },
+        metadata: isVoice ? { source: 'voice' } : undefined,
       });
       continue;
     }
@@ -151,6 +161,21 @@ function anchorVoiceTaskArtifactsToCompletionBroadcast(
     completionTurn.nodes.push(artifactNode);
     completionTurn.endTime = Math.max(completionTurn.endTime ?? 0, artifactNode.timestamp);
   }
+}
+
+/**
+ * 目标回执落在它那一轮结论的正上方。直播时回执晚于结论到达，重载后行的先后还随读取路径变
+ * （会话缓存按写入先后、冷库按时间戳）；而可折叠的轮把结论锚在卡外固定槽，排在结论之后的
+ * 节点反而画在结论上方。投影时统一钉到结论前一位，直播、重载、折叠、展开都是同一个位置。
+ * 调用方要等整轮投完再钉（见 projectTurns 里的 goalReceipts）：降级放行时宿主在闸内先发
+ * 回执、再让模型写收尾，回执行排在结论前面；单遍扫描走到回执时结论还没进轮。
+ */
+function placeGoalReceipt(turn: TraceTurn, node: TraceNode): void {
+  const voice = turn.nodes.some((candidate) => Boolean(candidate.metadata?.voiceDispatch));
+  const finalText = getTurnFinalTextNode(turn, voice);
+  const index = finalText ? turn.nodes.indexOf(finalText) : -1;
+  if (index < 0) turn.nodes.push(node);
+  else turn.nodes.splice(index, 0, node);
 }
 
 export function projectTurns(
@@ -164,11 +189,10 @@ export function projectTurns(
   if (!sessionId) {
     return { sessionId: '', turns: [], activeTurnIndex: -1 };
   }
-
   const turns: TraceTurn[] = [];
   let currentTurn: TraceTurn | null = null;
   let turnCounter = 0;
-  const voiceArtifactAnchors = new Map<string, string>();
+  const artifactAnchors = new Map<string, BackgroundArtifactAnchor>();
   const seenSystemEventIds = new Set<string>(); // 同 id 的登记事件（直播+重载各送一次）只投一个节点
   // recovery snapshot 是「未执行」的展示权威源。同一 tool call 可能同时残留一条
   // success=false 的旧节点和一条 snapshot 在途节点；渲染只保留 snapshot 那条，
@@ -225,6 +249,97 @@ export function projectTurns(
   // 供应商报错各落一条），只算一次、只渲染最后一条。带 toolCalls 的轮中消息不打断
   // 连续段——那一轮可能还会失败。
   const lastFailureId = messages.findLast(msg => msg.role === 'assistant' && msg.metadata?.agentError)?.id ?? null;
+  const sessionInternalIndex = collectSessionInternalDispatchIndex(messages);
+
+  // /goal 开始卡永远是独立的一张卡，画在它那句开启话的上方。落库的行里卡片紧跟着开启话（同一
+  // 时间戳、后写入），乐观插入的卡片排在开启话前面；而用户消息置顶在轮内，「上方」只能在这里
+  // 配对。落库行按 id 配对；分支会话里的行是复制出来的、id 重新铸过（`msg_fork_…`），按 id 对
+  // 不上，就看列表里紧挨着的前一行——复制保持行序，那正是它的开启话。开启话不在列表里的
+  // （回撤后）原地成卡。
+  const goalStartCardByOpeningId = new Map<string, Message>();
+  const isOpeningMessage = (candidate: Message | undefined): candidate is Message => (
+    candidate !== undefined && isTurnOpeningMessage(candidate)
+  );
+  for (const [index, message] of messages.entries()) {
+    if (message.role !== 'system' || message.metadata?.goalNotice?.kind !== 'start') continue;
+    const openingMessageId = parseGoalNoticeMessageId(message.id)?.openingMessageId;
+    const opening = openingMessageId
+      ? messages.find((candidate) => candidate.id === openingMessageId && isOpeningMessage(candidate))
+      : messages[index - 1];
+    if (isOpeningMessage(opening)) goalStartCardByOpeningId.set(opening.id, message);
+  }
+  const pairedGoalStartCardIds = new Set([...goalStartCardByOpeningId.values()].map((card) => card.id));
+
+  // 用户可见 system 事件按登记表投影；内部指令默认不显示。
+  // - 未登记但带「事件性」metadata 键：开发档 console.error（契约测试同步报红），
+  //   意思是「有人新写了用户可见事件却没登记」；生产档维持现状跳过。
+  // 总闸不拆：未匹配的 system 消息一律不投，绝不外泄给用户。
+  // ownTurn：不挂当前轮，独立成卡（开始卡专用）。
+  // goalReceipts：回执节点先记下、整轮投完后再钉到结论上方（placeGoalReceipt）。
+  const goalReceipts: Array<{ turn: TraceTurn; node: TraceNode }> = [];
+  const projectRegisteredSystemEvent = (msg: Message, ownTurn = false): void => {
+    const artifactAnchor = projectBackgroundTaskArtifacts(msg, turns);
+    if (artifactAnchor) artifactAnchors.set(artifactAnchor.nodeId, artifactAnchor);
+    const event = findRegisteredSystemEvent(msg.metadata);
+    if (!event) {
+      reportUnregisteredSystemEventMetadata(msg);
+      return;
+    }
+    const { spec, payload } = event;
+    if (seenSystemEventIds.has(msg.id)) return;
+    seenSystemEventIds.add(msg.id);
+    if (msg.metadata?.turnCheckoutNote && msg.id !== latestTurnCheckoutNoteId) {
+      return;
+    }
+    // settle 类（派活结局印章 X5.5-A2-a）：不是对话内容，不成节点——只把结局盖到
+    // 按 workItemId 对回的派活轮上，任务卡据此报结局。对不上任何一轮就丢弃：
+    // 宁可卡上不显示结局，也不能把印章盖到别人的活头上。
+    if (spec.presentation === 'settle') {
+      const settled = payload as NonNullable<MessageMetadata['voiceWorkSettled']>;
+      const matchedTurn = findVoiceWorkTurn(turns, settled.workItemId);
+      if (matchedTurn) matchedTurn.voiceWorkOutcome = settled.outcome;
+      return;
+    }
+    const node: TraceNode = {
+      id: msg.id,
+      messageId: msg.id,
+      type: 'system',
+      subtype: spec.subtype,
+      content: spec.displayContent ? spec.displayContent(msg.metadata ?? {}) : msg.content,
+      timestamp: msg.timestamp,
+      metadata: msg.metadata,
+    };
+    // matched-turn（派活失败 W6-5）：按 workItemId 对回 voiceDispatch 派活轮，
+    // 对不上退当前轮，一个轮都没有就独立成轮——失败记录绝不丢，也不留在半空。
+    // current-turn（通话摘要 §7.5 / 通话失败 T3-#908）：通话级事件，挂当前轮。
+    const hostTurn = ownTurn || spec.attach === 'standalone'
+      ? undefined
+      : spec.attach === 'matched-turn'
+        ? findVoiceWorkTurn(turns, (payload as { workItemId?: string }).workItemId) ?? currentTurn
+        : currentTurn;
+    if (hostTurn) {
+      if (event.key === 'goalNotice' && msg.metadata?.goalNotice?.kind !== 'start') goalReceipts.push({ turn: hostTurn, node });
+      hostTurn.nodes.push(node);
+      hostTurn.endTime = msg.timestamp;
+      return;
+    }
+    turnCounter++;
+    turns.push({
+      turnNumber: turnCounter,
+      turnId: `turn-${turnCounter}`,
+      nodes: [node],
+      standalone: ownTurn || spec.attach === 'standalone' || undefined,
+      status: 'completed',
+      startTime: msg.timestamp,
+      endTime: msg.timestamp,
+    });
+  };
+
+  const closedMailWaits = new Set(messages.flatMap((message) => {
+    const receipt = message.metadata?.mailboxWait;
+    return receipt && receipt.kind !== 'waiting' ? [receipt.id] : [];
+  }));
+  const shownMailReplies = new Set<string>();
 
   for (const msg of messages) {
     if (isSkillStatusMessage(msg)) {
@@ -235,34 +350,6 @@ export function projectTurns(
         content: msg.content,
         timestamp: msg.timestamp,
         subtype: 'skill_status',
-        metadata: msg.metadata,
-      };
-
-      if (!currentTurn) {
-        turnCounter++;
-        currentTurn = {
-          turnNumber: turnCounter,
-          turnId: `turn-${turnCounter}`,
-          nodes: [],
-          status: 'completed',
-          startTime: msg.timestamp,
-        };
-        turns.push(currentTurn);
-      }
-
-      currentTurn.nodes.push(node);
-      currentTurn.endTime = msg.timestamp;
-      continue;
-    }
-
-    if (msg.source === 'goal' && isGoalNoticeContent(msg.content)) {
-      const node: TraceNode = {
-        id: msg.id,
-        messageId: msg.id,
-        type: 'system',
-        content: msg.content,
-        timestamp: msg.timestamp,
-        subtype: 'goal_notice',
         metadata: msg.metadata,
       };
 
@@ -339,7 +426,10 @@ export function projectTurns(
       continue;
     }
 
-    const mailboxReceipt = msg.role === 'assistant' && !msg.isMeta && msg.metadata?.mailboxFollowUp;
+    const mailboxWait = msg.metadata?.mailboxWait;
+    if (mailboxWait?.kind === 'waiting' && closedMailWaits.has(mailboxWait.id)) continue;
+    const mailboxReceipt = msg.role === 'assistant' && (Boolean(mailboxWait)
+      || (!msg.isMeta && Boolean(msg.metadata?.mailboxFollowUp)));
     if (mailboxReceipt || msg.metadata?.memberInput || (msg.isMeta && msg.metadata?.automation)) {
       let noticeTurn: TraceTurn | null = mailboxReceipt ? null : currentTurn;
       if (!noticeTurn) {
@@ -399,62 +489,12 @@ export function projectTurns(
       continue;
     }
 
-    // 用户可见 system 事件按登记表投影；内部指令默认不显示。
-    // - 未登记但带「事件性」metadata 键：开发档 console.error（契约测试同步报红），
-    //   意思是「有人新写了用户可见事件却没登记」；生产档维持现状跳过。
-    // 总闸不拆：未匹配的 system 消息一律 continue，绝不外泄给用户。
+    // 用户可见 system 事件按登记表投影，总闸不拆：未匹配的 system 消息一律 continue，
+    // 绝不外泄给用户（规则见上方 projectRegisteredSystemEvent）。
+    // 与开启话配对的开始卡由下面用户消息分支放到开启话上方，这里不抢先落位。
     if (msg.role === 'system') {
-      const artifactAnchor = projectBackgroundTaskArtifacts(msg, turns);
-      if (artifactAnchor) voiceArtifactAnchors.set(artifactAnchor.nodeId, artifactAnchor.summary);
-      const event = findRegisteredSystemEvent(msg.metadata);
-      if (!event) {
-        reportUnregisteredSystemEventMetadata(msg);
-        continue;
-      }
-      const { spec, payload } = event;
-      if (seenSystemEventIds.has(msg.id)) continue;
-      seenSystemEventIds.add(msg.id);
-      if (msg.metadata?.turnCheckoutNote && msg.id !== latestTurnCheckoutNoteId) {
-        continue;
-      }
-      // settle 类（派活结局印章 X5.5-A2-a）：不是对话内容，不成节点——只把结局盖到
-      // 按 workItemId 对回的派活轮上，任务卡据此报结局。对不上任何一轮就丢弃：
-      // 宁可卡上不显示结局，也不能把印章盖到别人的活头上。
-      if (spec.presentation === 'settle') {
-        const settled = payload as NonNullable<MessageMetadata['voiceWorkSettled']>;
-        const matchedTurn = findVoiceWorkTurn(turns, settled.workItemId);
-        if (matchedTurn) matchedTurn.voiceWorkOutcome = settled.outcome;
-        continue;
-      }
-      const node: TraceNode = {
-        id: msg.id,
-        messageId: msg.id,
-        type: 'system',
-        subtype: spec.subtype,
-        content: spec.displayContent ? spec.displayContent(msg.metadata ?? {}) : msg.content,
-        timestamp: msg.timestamp,
-        metadata: msg.metadata,
-      };
-      // matched-turn（派活失败 W6-5）：按 workItemId 对回 voiceDispatch 派活轮，
-      // 对不上退当前轮，一个轮都没有就独立成轮——失败记录绝不丢，也不留在半空。
-      // current-turn（通话摘要 §7.5 / 通话失败 T3-#908）：通话级事件，挂当前轮。
-      const hostTurn = spec.attach === 'standalone' ? undefined : spec.attach === 'matched-turn'
-        ? findVoiceWorkTurn(turns, (payload as { workItemId?: string }).workItemId) ?? currentTurn
-        : currentTurn;
-      if (hostTurn) {
-        hostTurn.nodes.push(node);
-        hostTurn.endTime = msg.timestamp;
-      } else {
-        turnCounter++;
-        turns.push({
-          turnNumber: turnCounter,
-          turnId: `turn-${turnCounter}`,
-          nodes: [node],
-          standalone: spec.attach === 'standalone' || undefined,
-          status: 'completed',
-          startTime: msg.timestamp,
-          endTime: msg.timestamp,
-        });
+      if (!pairedGoalStartCardIds.has(msg.id)) {
+        projectRegisteredSystemEvent(msg, msg.metadata?.goalNotice?.kind === 'start');
       }
       continue;
     }
@@ -480,6 +520,22 @@ export function projectTurns(
 
     // User message → start a new turn
     if (msg.role === 'user') {
+      // NEO-087 防御：基于可信来源元数据、消息开头协议信封与历史 telemetryRecovered 委派关联识别内部调度消息，不误伤真实用户消息。
+      const msgTurnSource = (msg as Message & { turnSource?: string }).turnSource;
+      // 宿主认领的回信也以 user 行 + relayedInput 落库（它驱动续做），但它是给用户看的回执，先于内部派单过滤投影。
+      const mailReplyId = mailboxWait?.kind === 'reply' && msg.metadata?.relayedInput?.source === 'mailbox-reply' ? mailboxWait.id : null;
+      if (mailReplyId) {
+        // 一次等待只认领一封回信；直播与重载各送一次时只留一张卡。
+        if (shownMailReplies.has(mailReplyId)) continue;
+        shownMailReplies.add(mailReplyId);
+      } else if (isInternalBackgroundDispatchPrompt(msg.content, msg.metadata, {
+        messageId: msg.id,
+        isMeta: msg.isMeta,
+        turnSource: msgTurnSource,
+        sessionInternalIndex,
+      })) {
+        continue;
+      }
       // 语音字幕（X5.5-D2）：字幕是会话流，不是 turn 边界——通话中用户再开口落的
       // 一条 user 字幕，不许把装着在跑 run 的派活轮当场切成 completed（任务卡还在转，
       // 轮已判完结，尾部动作条挂出）。字幕本身照常开轮、照常渲染进消息流；
@@ -491,6 +547,12 @@ export function projectTurns(
         if (currentTurn.nodes.length > 0) {
           currentTurn.endTime = currentTurn.nodes[currentTurn.nodes.length - 1].timestamp;
         }
+      }
+
+      // 这句开启话的目标开始卡先成一张独立卡，用户消息那一轮紧随其后——卡在提问上方。
+      const goalStartCard = goalStartCardByOpeningId.get(msg.id);
+      if (goalStartCard && !seenSystemEventIds.has(goalStartCard.id)) {
+        projectRegisteredSystemEvent(goalStartCard, true);
       }
 
       turnCounter++;
@@ -553,7 +615,6 @@ export function projectTurns(
 
       // Skip empty assistant messages
       if (!hasContent && !hasReasoning && !hasToolCalls && !hasAgentError) continue;
-
       const turn = currentTurn;
       const recoveryMessage = isStreamRecoveryMessage(msg);
       const streamInterruptionReason = msg.metadata?.streamInterruptionReason
@@ -566,7 +627,6 @@ export function projectTurns(
         ? { ...projectedMetadata, agentError: undefined }
         : projectedMetadata;
       let recoveryToolProjected = false;
-
       // 一条 assistant 消息若因 content_parts 交错（text 穿插 tool_call）拆成多个
       // assistant_text 节点，思考只在这次模型回复里发生一次，只挂在第一个节点上，
       // 避免同一段 thinking 在多个折叠行里重复出现（P0 去噪：思考块过多问题的根因之一）。
@@ -577,6 +637,7 @@ export function projectTurns(
         const streamBreakKeptSegment = streamInterruptionReason === 'stream-break' && !recoveryMessage;
         let projectedContent = streamBreakKeptSegment ? stripStreamBreakMarker(content) : content;
         let textMetadata = includeAgentError ? projectedMetadata : contentMetadata;
+        let stoppedByUser = false;
         if (streamInterruptionReason && !streamBreakKeptSegment && (recoveryMessage || isPersistedStreamInterruptionMessage(msg))) {
           const partial = streamInterruptionReason === 'user' || streamInterruptionReason === 'approval-withdrawn' ? stoppedPartialText(msg, messages, content) : null;
           if (partial === null) {
@@ -585,8 +646,9 @@ export function projectTurns(
             return;
           }
           projectedContent = partial;
-          // 停止原因由输入框上方通知呈现，正文节点不参与中断信号判断。
+          // 正文节点不参与中断信号判断；用户停止的原因另记，放弃后由正文下方那行说明。
           textMetadata = { ...textMetadata, streamInterruptionReason: undefined };
+          stoppedByUser = streamInterruptionReason === 'user';
         }
         if (streamBreakKeptSegment && !projectedContent.trim()) {
           const bare = bareInterruptionNode(msg, messages, streamInterruptionReason);
@@ -631,17 +693,23 @@ export function projectTurns(
           metadata: index && index > 1 && textMetadata?.backgroundTaskPreannounce
             ? { ...textMetadata, backgroundTaskPreannounce: undefined }
             : textMetadata,
+          ...(stoppedByUser ? { stoppedPartialReason: 'user' as const } : {}),
         });
       };
 
       const pushToolCallNode = (tc: NonNullable<Message['toolCalls']>[number]) => {
-        if (tc.result?.metadata?.envAssist) return;
+        const resultMetadata = tc.result?.metadata;
+        // Internal goal completion control never becomes a trace step, even after reload.
+        if (tc.name === 'attempt_completion') return;
+        // An unanswered dialog does not park the run. Keep its failed step alongside the separate grant card.
+        if (resultMetadata?.envAssist && resultMetadata.code !== 'awaiting_permission') return;
         if (!recoveryMessage && interruptedToolCallIds.has(tc.id)
           && !executedToolCallIds.has(tc.id)) return;
         // 真身消息已携带同一调用（且已执行）时，recovery 侧让位不重复成行。
         if (recoveryMessage && executedToolCallIds.has(tc.id)
           && realCarrierToolCallIds.has(tc.id)) return;
-        if (recoveryMessage && recoveryToolProjected) return;
+        const stoppedDispatch = streamInterruptionReason === 'user' && isDelegationTool(tc.name);
+        if (recoveryMessage && recoveryToolProjected && !stoppedDispatch) return;
         if (recoveryMessage) recoveryToolProjected = true;
         // recovery 侧的调用若已有持久化执行结局（如重灌后由 tool 消息水合进来的
         // result），按真实结局渲染，剥掉中断标记；否则维持中断单信号。
@@ -743,6 +811,12 @@ export function projectTurns(
     }
   }
 
+  // 回执钉到结论上方：整轮投完后结论才齐，这时再钉（原因见 placeGoalReceipt）。
+  for (const { turn, node } of goalReceipts) {
+    turn.nodes = turn.nodes.filter((candidate) => candidate !== node);
+    placeGoalReceipt(turn, node);
+  }
+
   // C4 / 施工单二 B：pending 投影轻量问答卡；resolved 后保留紧凑历史（不卸载节点）
   const sessionLaunchRequests = launchRequests
     .filter((request) => request.sessionId === sessionId)
@@ -778,7 +852,12 @@ export function projectTurns(
   // 会话里不再投影独立的 neo_work_card 卡片。@neo 的运行本就是同会话的正常 agent turn，
   // 其回复已在对话流里；work card 记录仅供账号菜单「Neo 协同」topic 目录做历史视图。
 
-  anchorVoiceTaskArtifactsToCompletionBroadcast(turns, voiceArtifactAnchors);
+  // 配对的开始卡没等到它的开启话走完用户消息分支（被更早的分支跳过）时仍按原位置成卡，不丢。
+  for (const goalStartCard of goalStartCardByOpeningId.values()) {
+    if (!seenSystemEventIds.has(goalStartCard.id)) projectRegisteredSystemEvent(goalStartCard, true);
+  }
+
+  anchorVoiceTaskArtifactsToCompletionBroadcast(turns, artifactAnchors);
 
   // 后台代理续跑提示整段会话只挂一处：最后一条失败消息的最后一个节点（同一消息被重复投影也只一个）。
   const lastFailureNodes = turns.flatMap((turn) => turn.nodes)
@@ -837,10 +916,12 @@ export function projectTurns(
     }
   }
 
+  projectStoppedDispatches(messages, turns);
   projectAgentErrorRuns(messages, turns);
   markFeedbackEligibleNodes(turns);
   markRecoveredFailures(turns);
   dropSelfCorrectedWakeBounces(turns, messages);
+  settleStoppedPartialNotes(turns);
 
   for (const turn of turns) {
     if (turn.endTime !== undefined) turn.endTime = Math.max(turn.endTime, turn.startTime);
@@ -932,7 +1013,7 @@ function markFeedbackEligibleNodes(turns: TraceTurn[]): void {
         continue;
       }
 
-      if (node.type === 'assistant_text' && !node.metadata?.mailboxFollowUp && node.content.trim().length > 0) {
+      if (node.type === 'assistant_text' && !node.metadata?.mailboxFollowUp && !node.metadata?.mailboxWait && node.content.trim().length > 0) {
         eligibleNode = node;
       }
     }
@@ -977,7 +1058,8 @@ function markRecoveredFailures(turns: TraceTurn[]): void {
     for (let i = turn.nodes.length - 1; i >= 0; i -= 1) {
       const node = turn.nodes[i];
       const key = node.toolCall ? editKey(node.toolCall) : null;
-      if (key && node.toolCall?.success === false && successfulEdits.has(key)) node.toolCall.recovered = true;
+      if (key && node.toolCall?.success === false && successfulEdits.has(key)
+        && node.toolCall.metadata?.code !== 'GOAL_COMPLETION_BATCH_SKIPPED') node.toolCall.recovered = true;
       if (key && node.toolCall?.success === true) successfulEdits.add(key);
       const isSuccessMarker =
         (node.type === 'assistant_text' && Boolean(node.content?.trim())) ||

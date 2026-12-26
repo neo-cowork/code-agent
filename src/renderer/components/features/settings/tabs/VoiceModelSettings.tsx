@@ -24,7 +24,7 @@ import type { VoiceLiveSettings } from '@shared/contract/settings';
 import ipcService from '../../../../services/ipcService';
 import { createLogger } from '../../../../utils/logger';
 import { useI18n } from '../../../../hooks/useI18n';
-import { deriveInterruptMode, deriveTurnDetection, deriveVadSensitivity } from '../../voice/voiceSettingsDerivation';
+import { deriveInterruptMode, deriveTurnDetection, deriveVadSensitivity } from '@shared/voiceSettingsDerivation';
 import { VoiceApiKeyConfig, fillVoiceProviderName, type VoiceApiKeyCopyProfile } from './VoiceApiKeyConfig';
 import { Button } from '../../../primitives';
 import { toast } from '../../../../hooks/useToast';
@@ -510,9 +510,13 @@ const AddCustomProviderPanel: React.FC<AddCustomProviderPanelProps> = ({ provide
     return null;
   };
 
-
-
   const handleTest = async () => {
+    const validation = validate();
+    if (validation) {
+      setTestStatus('failed');
+      setTestError(validation);
+      return;
+    }
     const candidate = buildCandidate();
     if (candidate.authStyle !== 'bearer' || candidate.sessionShape !== 'openai-realtime') {
       setTestStatus('failed');
@@ -532,11 +536,11 @@ const AddCustomProviderPanel: React.FC<AddCustomProviderPanelProps> = ({ provide
         setTestStatus('success');
       } else {
         setTestStatus('failed');
-        setTestError(result?.error ?? text.customProviderTestFailed);
+        setTestError(result?.needsCodeAdaptation ? text.customProviderNeedsCodeTitle : text.customProviderTestHintFailed);
       }
-    } catch (error) {
+    } catch {
       setTestStatus('failed');
-      setTestError(error instanceof Error ? error.message : text.customProviderTestFailed);
+      setTestError(text.customProviderTestHintFailed);
     } finally {
       setTesting(false);
     }
@@ -561,9 +565,9 @@ const AddCustomProviderPanel: React.FC<AddCustomProviderPanelProps> = ({ provide
       toast.success(text.customProviderSaved.replace('{name}', saved.displayName));
       closePanel();
       await onSaved(saved);
-    } catch (error) {
+    } catch {
       setTestStatus('failed');
-      setTestError(error instanceof Error ? error.message : text.customProviderTestFailed);
+      setTestError(text.customProviderSaveFailed);
     }
   };
 

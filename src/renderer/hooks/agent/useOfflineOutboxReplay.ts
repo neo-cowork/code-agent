@@ -39,6 +39,7 @@ export function useOfflineOutboxReplay(params: {
 }): void {
   const { currentSessionId, effectiveIsProcessing } = params;
   const messages = useSessionStore((state) => state.messages);
+  const offlineRestored = useSessionStore(state => state.offlineRestoredSessionId === currentSessionId);
   const isHydratingSession = useSessionStore((state) => state.isHydratingSession);
   const isLoading = useSessionStore((state) => state.isLoading);
   const eventStreamRevision = useServerConnectionStore((state) => state.eventStreamRevision);
@@ -50,7 +51,7 @@ export function useOfflineOutboxReplay(params: {
   const [retryTick, setRetryTick] = useState(0);
 
   useEffect(() => {
-    if (!currentSessionId || effectiveIsProcessing || isHydratingSession || isLoading) return;
+    if (!currentSessionId || offlineRestored || effectiveIsProcessing || isHydratingSession || isLoading) return;
     if (!hasRegisteredSender || !Array.isArray(messages) || messages.length === 0) return;
 
     // 1. 先按 clientMessageId 对账恢复后或已投递成功的消息：已存在且非失败态 → 清出 outbox 与任何遗留失败提示卡。
@@ -92,7 +93,9 @@ export function useOfflineOutboxReplay(params: {
     if (typeof navigator !== 'undefined' && navigator.onLine === false) return;
 
     const failure = getOfflineOutboxFailureRevision(currentSessionId, clientMessageId);
-    const cameBackOnline = failure !== undefined && onlineTick > failure.onlineTick && serverStatus === 'ok';
+    // After a page reload the in-memory failure revision is gone. A browser
+    // online event in this document postdates the restored pending message.
+    const cameBackOnline = onlineTick > (failure?.onlineTick ?? 0) && serverStatus === 'ok';
     const streamReady = eventStreamRevision >= 1 && (
       failure ? eventStreamRevision > failure.eventStreamRevision : serverStatus === 'ok'
     );
@@ -212,6 +215,7 @@ export function useOfflineOutboxReplay(params: {
     isHydratingSession,
     isLoading,
     messages,
+    offlineRestored,
     onlineTick,
     retryTick,
     serverStatus,

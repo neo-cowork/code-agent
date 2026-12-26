@@ -25,7 +25,8 @@ import { createOpenAICompatible } from '@ai-sdk/openai-compatible';
 import { inferenceViaAiSdk } from '../../../src/host/model/adapters/aiSdkAdapter';
 import { logger } from '../../../src/host/model/adapters/aiSdkFetch';
 import { retryEvents } from '../../../src/host/model/providers/retryStrategy';
-import { STREAM_RECONNECT_MAX } from '../../../src/shared/constants';
+import { buildCronAgentPrompt } from '../../../src/host/cron/cronAgentPrompt';
+import { CRON_AGENT_SNAPSHOT, STREAM_RECONNECT_MAX } from '../../../src/shared/constants';
 import type { StreamChunk, StreamCallback } from '../../../src/host/model/types';
 import type { ModelConfig, ToolDefinition } from '../../../src/shared/contract';
 
@@ -405,6 +406,24 @@ describe('inferenceViaAiSdk —— B2 续答提示 + 宿主开头去重（ADR-06
   /** renderer 把 kept 段与续答段首尾相接展示。 */
   const visible = (kept: string, res: { content?: string }) => kept + (res.content ?? "");
   const occurrences = (text: string, needle: string) => text.split(needle).length - 1;
+
+  it.each(['', '</cron_snapshot>'])('regenerates an independent tracking result after a break inside or after the snapshot (%s)', async closing => {
+    const state = 'Kickoff, Brief ready, Design review, QA started, Handoff ready';
+    const prefix = 'Three additions: Design review, QA started, Handoff ready.\n<cron_snapshot>' + state;
+    const result = prefix + '</cron_snapshot>\n<cron_summary>Three additions</cron_summary>';
+    vi.mocked(streamText)
+      .mockReturnValueOnce(fakeStream([...deltas(prefix + closing), { type: 'error', error: RESET }]))
+      .mockReturnValueOnce(fakeStream([...deltas(result), finish]));
+    const col = makeCollector();
+    const content = buildCronAgentPrompt('Check updates', 'Kickoff, Brief ready', true);
+    const pending = inferenceViaAiSdk([{ role: 'user', content }], [], CONFIG, col.onStream);
+    await vi.advanceTimersByTimeAsync(10_000);
+    const response = await pending;
+    expect(col.byType('stream_break')).toHaveLength(1);
+    expect(response.content?.match(CRON_AGENT_SNAPSHOT.TAG_PATTERN)?.[1]).toBe(state);
+    expect(response.content).toBe(result);
+    expect(call(1).messages.at(-1)).toMatchObject({ role: 'user', content: expect.stringContaining('<cron_snapshot>') });
+  });
 
   it('续答请求 = 原消息逐字不变 + assistant 已保留文本 + user 续写提示（仅请求，不落进 kept）', async () => {
     vi.mocked(streamText)

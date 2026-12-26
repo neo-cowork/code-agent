@@ -6,6 +6,7 @@
 //         控制/事件面走同一条 WS 的文本帧（JSON）。音频帧不落盘、不进日志。
 // ============================================================================
 
+import { scheduleVoiceDriverPreparation } from './voiceDriverPreparation';
 import type { WebSocket as WsSocket } from 'ws';
 import { isRetiredQwenCallSelection, VOICE_DOWNSTREAM_SAMPLE_RATE, VOICE_END_CALL_GOODBYE_TIMEOUT_MS, VOICE_HANGUP_REACTION_WINDOW_MS, VOICE_INBOUND_AUDIO_STARTUP_TIMEOUT_MS, VOICE_RECONNECT_GRACE_MS, VOICE_SESSION_MAX_DURATION_MS, VOICE_TEARDOWN_DRAIN_MS, VOICE_WS_CLOSE_TERMINAL } from '../../../shared/constants/voice';
 import {
@@ -13,7 +14,7 @@ import {
   resolveRealtimeVoiceSelection,
   type RealtimeVoiceProviderProfile,
 } from '../../../shared/constants/realtimeVoiceProviders';
-import type { VoiceClientCommand, VoiceFocusContext, VoiceTokenUsage, VoiceTransport, VoiceTransportHandle, VoiceUserTextInjectionResult } from '../../../shared/contract/voice';
+import type { VoiceFocusContext, VoiceTokenUsage, VoiceTransport, VoiceTransportHandle, VoiceUserTextInjectionResult } from '../../../shared/contract/voice';
 import { getDashscopeApiKey } from '../media/imageGenerationService';
 import { createLogger } from '../infra/logger';
 import { emitVoiceCallHook, markSessionHadLiveVoice } from './voiceCallHooks';
@@ -25,14 +26,8 @@ import { createVoiceCallRecorder, isVoiceCallRecordingEnabled } from './voiceCal
 import { runVoiceRecordingRetention } from './voiceRecordingRetention';
 import { getRealtimeVoiceProviderApiKey, resolveConfiguredRealtimeVoiceProfile } from './customRealtimeVoiceProviders';
 import { detectVoiceReceptionAmbiguity, resolveVoiceRouting } from './voiceRouting';
-import { beginVoiceDispatch, endVoiceDispatch, pushVoiceTranscript, setVoiceDispatchFocus } from './voiceAgentCoordinator';
-import {
-  composeVoiceInstructions,
-  focusChanged,
-  loadVoiceContinuity,
-  readVoiceLiveSettings,
-  withLanguageDirective,
-} from './voiceContextAssembler';
+import { beginVoiceDispatch, endVoiceDispatch, noteVoiceSpeechStopped, noteVoiceUtteranceStarted, pushVoiceTranscript, setVoiceDispatchFocus } from './voiceAgentCoordinator';
+import { composeVoiceInstructions, focusChanged, loadVoiceContinuity, readVoiceLiveSettings, withLanguageDirective } from './voiceContextAssembler';
 import { isVoiceScreenContextSupported } from './voiceScreenContext';
 import { addTokenUsage, recordVoiceCall } from './voiceUsageLedger';
 import { startVoiceBudgetWatch, stopVoiceBudgetWatch, tickVoiceBudget } from './voiceBudget';
@@ -54,7 +49,6 @@ import {
   enqueueOrInjectNarration,
   flushNarrationQueue,
   handleNarrationInjectionRejected,
-  handleNarrationPlaybackStarted,
   markNarrationUserTurn,
   settleNarrationsForTeardown,
 } from './voiceNarrationQueue';
@@ -65,9 +59,11 @@ import {
 } from './voiceQuestionBridge';
 import { isPureToolTagText, persistTranscript, type TranscriptMergeState } from './voiceTranscriptPersistence';
 import { prepareVoiceprintForCall, releaseVoiceprintForCall } from './voiceprintService';
+import { bindVoiceClientHandlers } from './voiceClientHandlers';
 import { createVoiceSayDoGuard } from './voiceSayDoGuard';
+import { VoiceResponseOrigins } from './voiceResponseOrigins';
 import type { ActiveSession } from './voiceSessionTypes';
-import { evaluateInterrupt, rememberCancelledResponse, send } from './voiceInterruptEvaluation';
+import { evaluateInterrupt, send } from './voiceInterruptEvaluation';
 import { recordNarrationResponse, shouldPersistNarrationTranscript,
   type NarrationResponseLedger } from './voiceNarrationTranscript';
 
@@ -190,6 +186,7 @@ async function teardown(reason: string): Promise<void> {
   const session = active;
   if (!session) return;
   session.ending = true;
+  session.releaseDriverPreparation?.();
   endVoiceQuestionSession(session.neoSessionId);
   settleNarrationsForTeardown(session);
   active = null;
@@ -430,7 +427,7 @@ async function connectAndBind(
   const clientRef = { current: client };
   let voiceToolsAvailable = VOICE_TOOL_DEFINITIONS.length > 0;
   // 最近一轮 final 是接待确定性保险的唯一输入。它随下一轮覆盖，不拼接、不计时：补齐后自然放行。
-  let latestUserFinal = '';
+  const responseOrigins = new VoiceResponseOrigins();
   /**
    * 收线的**唯一**入口——模型调 end_call 与 host 从用户字幕判出的挂断意图共用。
    *
@@ -471,7 +468,12 @@ async function connectAndBind(
     neoSessionId,
     voiceSessionId: id,
     activeAgentId: routing.activeAgentId,
-    onWorkItem: (item) => {
+    onWorkItem: (item, open) => {
+      if (active?.id === id && open) {
+        active.sayDoGuard.rememberOpen(open);
+        // Bounded navigation starts directly in running, without a queued event.
+        if (item.status === 'running') active.workItemCount += 1;
+      }
       if (active?.id === id && item.status === 'queued') {
         active.workItemCount += 1;
         // 首条进度的延迟基准（§2）：从这件活派出去那一刻起算。
@@ -526,6 +528,7 @@ async function connectAndBind(
           }
           const candidateId = event.candidateId ?? `candidate-${Date.now()}`;
           active.interruption.currentCandidateId = candidateId;
+          noteVoiceUtteranceStarted(candidateId);
           active.interruption.candidates.set(candidateId, {
             startedAt: Date.now(),
             decided: false,
@@ -542,12 +545,14 @@ async function connectAndBind(
           markNarrationUserTurn(active);
         } else if (active?.id === id && event.type === 'speech.stopped') {
           const candidateId = event.candidateId ?? active.interruption.currentCandidateId;
+          noteVoiceSpeechStopped(Date.now(), candidateId ?? undefined);
           const candidate = candidateId ? active.interruption.candidates.get(candidateId) : undefined;
           // 声纹：按 speech_stopped 时刻从环形缓冲切这一段去算 embedding（异步，判定不等它）。
           if (candidateId) void active.speaker.tracker?.onSpeechStopped(candidateId, event.durationMs);
           if (candidate) {
             candidate.durationMs = event.durationMs;
             if (candidateId) startFalseInterruptionWindowOnSpeechStopped(active, candidateId, candidate, () => active?.id === id);
+            candidate.speechStopped = true;
             if (candidate.finalGraceTimer) clearTimeout(candidate.finalGraceTimer);
             candidate.finalGraceTimer = setTimeout(() => {
               candidate.finalGraceTimer = undefined;
@@ -570,9 +575,9 @@ async function connectAndBind(
         const assistantBuffer = event.type === 'assistant.transcript'
           ? transcriptBuf.assistantByResponse.get(event.responseId ?? 'legacy') ?? ''
           : '';
-        if (active?.id === id && event.type === 'response.created' && event.narrationId) {
-          recordNarrationResponse(narrationResponses, event.responseId, event.narrationId,
-            active.narration.inFlight?.narration);
+        if (active?.id === id && event.type === 'response.created') {
+          if (event.narrationId) recordNarrationResponse(narrationResponses, event.responseId, event.narrationId, active.narration.inFlight?.narration);
+          else responseOrigins.created(event.responseId);
         }
         // R6：整条只有工具标签的助手字幕不上屏。流式期间按「累计到此刻」判，
         // 半截标签（`<end_c`）也压住；后面真接上正文就恢复下发，正文一个字不动。
@@ -595,7 +600,7 @@ async function connectAndBind(
                 candidateId: event.candidateId,
                 itemId: event.itemId,
                 // 判官放行的那句在同步路径上被压住了，派活歧义闸要的「用户最新一句」在这里补上。
-                onUserFinalReleased: (text) => { latestUserFinal = text.trim(); },
+                onUserFinalReleased: (text) => { responseOrigins.latest = { text: text.trim(), utteranceId: transcriptCandidate?.candidateId ?? event.candidateId }; },
               });
             }
             if (event.done && event.itemId) {
@@ -608,7 +613,7 @@ async function connectAndBind(
                   || classification === 'short_fragment'
                   || classification === 'unverified');
             }
-            if (event.done && !voiceQuestionConsumed && !suppressUserFragment) latestUserFinal = event.text.trim();
+            if (event.done && !voiceQuestionConsumed && !suppressUserFragment) { responseOrigins.latest = { text: event.text.trim(), utteranceId: transcriptCandidate?.candidateId ?? event.candidateId }; }
           }
         }
         if (
@@ -634,7 +639,7 @@ async function connectAndBind(
         }
         if (event.type === 'user.transcript' && event.done) {
           if (!suppressUserFragment) {
-            if (active?.id === id && !voiceQuestionConsumed) active.sayDoGuard.rememberUserTurn(event.text);
+            if (active?.id === id && !voiceQuestionConsumed) active.sayDoGuard.rememberUserTurn(event.text, responseOrigins.latest.utteranceId);
             void persistTranscript(
               neoSessionId,
               id,
@@ -712,7 +717,9 @@ async function connectAndBind(
                     ...(pending?.itemId ? { itemId: pending.itemId } : {}),
                   },
                 );
-                if (active?.id === id && active.voiceToolsAvailable) void active.sayDoGuard.audit(text, event.responseId, pending?.itemId);
+                if (active?.id === id && active.voiceToolsAvailable) void active.sayDoGuard.audit(
+                  text, event.responseId, pending?.itemId, responseOrigins.forResponse(event.responseId)?.utteranceId,
+                );
               }
             }
           }
@@ -763,9 +770,11 @@ async function connectAndBind(
         if (socket.readyState === socket.OPEN) socket.send(frame, { binary: true });
         recorder?.feedDownstream(frame);
       },
+      onToolCallMeta: ({ callId, responseId }) => responseOrigins.toolMeta(callId, responseId),
       onToolCall: (call) => {
         if (active?.id === id) active.sayDoGuard.rememberToolCall();
-        const ambiguity = detectVoiceReceptionAmbiguity(latestUserFinal);
+        const origin = responseOrigins.forCall(call.callId, call.responseId);
+        const ambiguity = detectVoiceReceptionAmbiguity(origin.text);
         if (ambiguity && (call.name === 'delegate_task' || call.name === 'steer_task')) {
           logger.info('voice reception held ambiguous task tool call', {
             voiceSessionId: id,
@@ -774,7 +783,7 @@ async function connectAndBind(
           });
           return Promise.resolve('这句可能还没说完，尚未派发。请只向用户确认完整任务；确认后再调用派活工具。');
         }
-        return executeVoiceTool(call.name, call.arguments, call.origin);
+        return executeVoiceTool(call.name, call.arguments, call.origin, origin.utteranceId);
       },
     });
   } catch (err) {
@@ -815,11 +824,11 @@ async function connectAndBind(
     neoSessionId,
     startedAt: Date.now(),
     clientRef,
-    upstream,
+    upstream, responseOrigins,
     voiceToolsAvailable,
     sayDoGuard: createVoiceSayDoGuard(
       id,
-      () => active?.id === id && !active.ending,
+      (responseId) => active?.id === id && !active.ending && !(responseId && active.cancelledResponseIds.has(responseId)),
       (itemId, onDeleted) => {
         if (active?.id !== id || active.upstream.kind !== 'relay' || !active.upstream.queueAssistantItemDeletion) return false;
         return active.upstream.queueAssistantItemDeletion(itemId, onDeleted);
@@ -896,6 +905,7 @@ async function connectAndBind(
   markSessionHadLiveVoice(neoSessionId);
 
   bindClientHandlers(session, client);
+  session.releaseDriverPreparation = scheduleVoiceDriverPreparation(id);
 }
 
 /**
@@ -938,89 +948,12 @@ export function refreshVoiceInstructions(): void {
   updateSessionInstructions(active);
 }
 
-/** 一条 Renderer WS 的事件绑定。重连换 socket 时原样再绑一次。 */
 function bindClientHandlers(session: ActiveSession, client: WsSocket): void {
-  const { id, upstream } = session;
-  client.on('message', (data: Buffer, isBinary: boolean) => {
-    if (active?.id !== id) return;
-    if (isBinary) {
-      // direct 形态的媒体面不经 Host（Renderer 直连上游），这里收到二进制帧只能是
-      // 客户端接错了传输形态——丢弃比静默 no-op 转发更接近真相。
-      if (upstream.kind === 'relay') upstream.sendAudio(data);
-      // 声纹环形缓冲（仅内存，≈30s，通话结束即丢）。tracker 为 null 时零开销。
-      session.speaker.tracker?.feed(data);
-      // 通话录音上行路（N-L7-REC）。开关关时 recorder 为 null，同样零开销。
-      session.recorder?.feedUpstream(data);
-      // 采集链探针：首帧 + 每 200 帧记一次，带幅值峰值——没有这行，原生采集
-      // 静音/断流与「模型不响应」在日志里不可区分（AEC 判因第三例的教训）。
-      session.inboundAudioFrames += 1;
-      if (session.inboundAudioFrames === 1 && session.inboundAudioWatchdogTimer) {
-        clearTimeout(session.inboundAudioWatchdogTimer);
-        session.inboundAudioWatchdogTimer = null;
-      }
-      if (session.inboundAudioFrames === 1 || session.inboundAudioFrames % 200 === 0) {
-        let peak = 0;
-        for (let i = 0; i + 1 < data.length; i += 2) {
-          const v = Math.abs(data.readInt16LE(i));
-          if (v > peak) peak = v;
-        }
-        logger.info('client audio inbound', {
-          voiceSessionId: id, frames: session.inboundAudioFrames, bytes: data.length, peak, relay: upstream.kind === 'relay',
-        });
-      }
-      return;
-    }
-    let command: VoiceClientCommand;
-    try {
-      command = JSON.parse(data.toString()) as VoiceClientCommand;
-    } catch {
-      return;
-    }
-    // 用户显式挂断走真 teardown，不进宽限窗——他不是断线，是不想打了。
-    if (command.type === 'end') void teardown('client-end');
-    else if (command.type === 'interrupt') {
-      const responseId = upstream.interrupt();
-      if (responseId) {
-        rememberCancelledResponse(session, responseId);
-        send(session.clientRef.current, { type: 'response.cancelled', responseId, reason: 'interrupt' });
-      }
-    }
-    else if (command.type === 'interrupt.playback') {
-      const candidate = session.interruption.candidates.get(command.candidateId);
-      if (candidate) {
-        candidate.assistantPlaying = command.playing;
-        candidate.playedMs = command.playedMs;
-      }
-      logger.info('voice interrupt playback observed', {
-        voiceSessionId: id,
-        candidateId: command.candidateId,
-        playing: command.playing,
-        playedMs: command.playedMs,
-        queuedMs: command.queuedMs,
-      });
-    }
-    else if (command.type === 'narration.playback_started') {
-      handleNarrationPlaybackStarted(session, command.narrationId);
-    }
-    else if (command.type === 'focus') applyFocus(session, command.context);
-    // PTT/点按手动模式：Renderer 松开（或再点按）后提交这一轮。
-    // direct 形态的 commit 走它自己的 data channel，不经过 Host——这里没有它的分支是刻意的。
-    else if (command.type === 'commit' && upstream.kind === 'relay') upstream.commit();
-    // 音频管线诊断（批 X §5）：AEC 走没走原生、为什么降级，落进 host 日志才能事后判因。
-    else if (command.type === 'audio_mode') {
-      logger.info('client audio mode', { voiceSessionId: id, mode: command.mode, reason: command.reason });
-    }
-    else if (command.type === 'audio_diagnostic') {
-      logger.info('client audio diagnostic', { voiceSessionId: id, code: command.code });
-    }
-  });
-
-  // 断了先等重连，别急着落摘要卡：网络抖一下不该变成「一通电话结束 + 另一通开始」。
-  client.on('close', () => {
-    if (active?.id === id && session.clientRef.current === client) beginReconnectGrace(id);
-  });
-  client.on('error', () => {
-    if (active?.id === id && session.clientRef.current === client) beginReconnectGrace(id);
+  bindVoiceClientHandlers(session, client, {
+    isCurrent: () => active?.id === session.id,
+    onEnd: () => void teardown('client-end'),
+    onDisconnect: () => beginReconnectGrace(session.id),
+    applyFocus,
   });
 }
 

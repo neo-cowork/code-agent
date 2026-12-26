@@ -4,6 +4,7 @@
 // ============================================================================
 
 import { useRoleLabels } from '../../../stores/roleLabelsStore';
+import { TurnBrowserActivity } from '../surfaceExecution/TurnBrowserActivity';
 import React, { useRef, useEffect, useLayoutEffect, useCallback, useMemo, useState } from 'react';
 import type { Dispatch, SetStateAction } from 'react';
 import { ArrowDown } from 'lucide-react';
@@ -11,9 +12,10 @@ import { Virtuoso, type ListRange, type VirtuosoHandle } from 'react-virtuoso';
 import type { TraceProjection, TraceTurn } from '@shared/contract/trace';
 import type { SearchMatch } from './ChatSearchBar';
 import { TurnCard } from './TurnCard';
-import { getActiveConversationTurnIndex, getLastConversationTurnIndex } from '../../../utils/conversationTurns';
+import { getActiveConversationTurnIndex, getLastConversationTurnIndex, getPreviousConversationTurn } from '../../../utils/conversationTurns';
 import { TurnRail } from './TurnRail';
 import { useTurnRailJump } from './useTurnRailJump';
+import { useLaunchCardReveal } from './useLaunchCardReveal';
 import { startSearchMatchSettlement } from './searchMatchSettlement';
 import { findSearchToolRevealElement, SearchToolRevealProvider } from './searchToolReveal';
 import { searchMatchKey, turnSearchMatchFlags } from './searchMatchIdentity';
@@ -23,7 +25,7 @@ import { useAppStore } from '../../../stores/appStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { useTaskStore } from '../../../stores/taskStore';
 import { recordStreamingPerformanceCounter } from '../../../utils/streamingPerformanceMetrics';
-import { I18nKeyCacheProvider, useI18n } from '../../../hooks/useI18n';
+import { useI18n } from '../../../hooks/useI18n';
 import { useScrollEdgeFade } from '../../../hooks/useScrollEdgeFade';
 import { SessionModelsContext } from './sessionModelsContext';
 import { hasIncompleteStreamSnapshot } from '../../../utils/streamingStatePresentation';
@@ -378,6 +380,8 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
     isAtBottomRef.current = typeof value === 'function' ? value(isAtBottomRef.current) : value;
     syncJumpToBottom();
   }, [syncJumpToBottom]);
+  const { revealing: revealingLaunch, expandRequest: launchExpansion } = useLaunchCardReveal({ sessionId: projection.sessionId, turns: projection.turns, turnsRef: projectionTurnsRef, virtuosoRef,
+    scrollerRef: scrollerElementRef, followRef: keepActiveOutputVisibleRef, cancelRef: activeDisplayScrollCancelRef });
   const { noteRange: noteSessionEntryRange, entryHidden } = useSessionEntryScroll({
     sessionId: projection.sessionId,
     turns: projection.turns,
@@ -390,7 +394,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
     sessionEntrySettlingRef,
     userScrollLastInteractionAtRef,
     setIsAtBottom,
-    searchLandingActive: searchMatches.length > 0,
+    searchLandingActive: searchMatches.length > 0 || revealingLaunch,
   });
   entryHiddenRef.current = entryHidden;
   useScrollGeometryChange(scrollerElement, syncJumpToBottom);
@@ -1082,7 +1086,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
       const shouldFollowOutput = index === outputFollowTurnIndex;
       const { hasSearchMatch, isActiveMatchTurn } = turnSearchMatchFlags(turn, searchMatches, activeMatchIndex);
       const exposesSessionRuntime = isLast || isStreaming;
-      const previousTurn = index > 0 ? projection.turns[index - 1] : null;
+      const previousTurn = getPreviousConversationTurn(projection.turns, index);
 
       return (
         <div className="w-full chat-col-pad" data-trace-turn-id={turn.turnId}>
@@ -1093,10 +1097,11 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
               sessionId={projection.sessionId}
               defaultExpanded={isStreaming || (isLast && workDetailPolicy.keepLastTurnOpen)}
               forceExpanded={hasSearchMatch}
-              expandRequest={expansionRequest?.turnId === turn.turnId ? expansionRequest : undefined}
+              expandRequest={[launchExpansion, expansionRequest].find((request) => request?.turnId === turn.turnId)}
               highlightActive={isActiveMatchTurn}
               isActiveTurn={isStreaming}
               isLastTurn={isLast}
+              nextTurnStartTime={isLast ? undefined : projection.turns.slice(index + 1).find((next) => !next.standalone)?.startTime}
               sessionStatus={exposesSessionRuntime ? sessionStatus : null}
               isSessionProcessing={exposesSessionRuntime ? isProjectionSessionProcessing : false}
               streamSnapshot={projectionStreamSnapshot}
@@ -1109,6 +1114,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
               afterUserMessage={index === firstConversationTurnIndex ? afterFirstUserMessage : undefined}
               suppressBusySignal={isStreaming && suppressActiveBusySignal}
             />
+            {!turn.standalone && <TurnBrowserActivity conversationId={projection.sessionId} turn={turn} turns={projection.turns} />}
             {!turn.standalone && <ConversationTurnTailSlot
               sessionId={projection.sessionId}
               turnId={turn.turnId}
@@ -1117,7 +1123,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
         </div>
       );
     },
-    [activeMatchIndex, afterFirstUserMessage, beforeFirstUserMessage, expansionRequest, firstConversationTurnIndex, firstItemIndex, isProjectionSessionProcessing, onRewindUserPrompt, outputFollowTurnIndex, projection.activeTurnIndex, projection.sessionId, projection.turns, projectionStreamSnapshot, scheduleActiveDisplayScroll, searchMatches, sessionStatus, suppressActiveBusySignal, workDetailPolicy],
+    [activeMatchIndex, afterFirstUserMessage, beforeFirstUserMessage, expansionRequest, firstConversationTurnIndex, firstItemIndex, isProjectionSessionProcessing, launchExpansion, onRewindUserPrompt, outputFollowTurnIndex, projection.activeTurnIndex, projection.sessionId, projection.turns, projectionStreamSnapshot, scheduleActiveDisplayScroll, searchMatches, sessionStatus, suppressActiveBusySignal, workDetailPolicy],
   );
 
   // Header: load-older indicator
@@ -1138,7 +1144,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
   ), []);
 
   return (
-    <I18nKeyCacheProvider enabled={projection.turns.length >= 40}><SessionModelsContext.Provider value={sessionModels}>
+    <SessionModelsContext.Provider value={sessionModels}>
     <SearchToolRevealProvider turns={projection.turns} activeMatch={searchMatches[activeMatchIndex]}>
     <ConversationTurnTailSlotHost />
     <div className="relative h-full min-h-0 @container" data-virtuoso-first-item-index={firstItemIndex}>
@@ -1158,7 +1164,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
         itemContent={itemContent}
         // 有激活的搜索命中时不跟随：followOutput 只要不是 false，Virtuoso 就会在列表变高时自行
         // 落底（不经我们的回调，真跑：命中居中后 100ms 被它拉到底），停在命中上直到搜索清空。
-        followOutput={searchMatches.length > 0 ? false : followOutput}
+        followOutput={searchMatches.length > 0 || revealingLaunch ? false : followOutput}
         atBottomStateChange={(atBottom) => {
           const scroller = scrollerElementRef.current;
           const atBottomOrFits = atBottom || Boolean(
@@ -1184,7 +1190,7 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
         // 长会话再由 useSessionEntryScroll 结算后续测量漂移；短内容保持顶对齐。
         startReached={handleStartReached}
         overscan={300}
-        increaseViewportBy={{ top: 200, bottom: 200 }}
+        increaseViewportBy={{ top: 600, bottom: 200 }}
         defaultItemHeight={80}
         components={{
           Header,
@@ -1204,6 +1210,6 @@ export const TurnBasedTraceView: React.FC<TurnBasedTraceViewProps> = ({
       <TurnRail items={railItems} activeTurnId={railActiveTurnId} onJump={handleRailJump} onJumpToNode={handleRailNodeJump} />
     </div>
     </SearchToolRevealProvider>
-    </SessionModelsContext.Provider></I18nKeyCacheProvider>
+    </SessionModelsContext.Provider>
   );
 };

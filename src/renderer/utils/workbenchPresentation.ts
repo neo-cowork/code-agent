@@ -20,7 +20,8 @@ import type {
 } from './workbenchCapabilityRegistry';
 import { isMcpAuthenticationFailure } from './mcpRecovery';
 import { isConnectorCardConnected } from './connectorCardPresentation';
-import { languages, zh } from '../i18n';
+import { defaultLanguage, languages, zh, type Language } from '../i18n';
+import { WORKBENCH_PRESENTATION_COPY } from '../i18n/runWorkbenchCopy';
 
 type WorkbenchRuntimeStatus = 'connected' | 'disconnected' | 'connecting' | 'error' | 'lazy';
 type Locale = 'en' | 'zh';
@@ -252,11 +253,12 @@ export function getWorkbenchReferenceBadge(
   options?: { locale?: Locale },
 ): string | null {
   const locale = options?.locale || 'zh';
+  const copy = WORKBENCH_PRESENTATION_COPY[locale];
   if (reference.kind === 'skill' && !reference.mounted) {
     if (reference.installState === 'available') {
-      return locale === 'zh' ? '可挂载' : 'mountable';
+      return copy.skillMountable;
     }
-    return locale === 'zh' ? '调用' : 'invoked';
+    return copy.skillInvoked;
   }
   if (reference.kind === 'connector') {
     return 'Connector';
@@ -337,15 +339,21 @@ function summarizeWorkspaceScope(value: unknown): string | null {
   return summarizePathTail(firstStringField(record, ['path', 'root', 'cwd', 'workingDirectory']));
 }
 
+function isGeneratedBrowserSessionId(value: string | null): boolean {
+  return Boolean(value && /browser_session_/i.test(value));
+}
+
 function buildManagedBrowserProfileValue(preview: unknown, session: unknown): string | null {
   const profileDir = firstStringField(session, ['profileDir']);
   const profileMode = getProfileMode(firstStringField(preview, ['profileMode']) || firstStringField(session, ['profileMode']))
     || (profileDir ? 'persistent' : null);
-  const profileId = firstStringField(preview, ['profileId'])
+  const rawProfileId = firstStringField(preview, ['profileId'])
     || firstStringField(session, ['profileId'])
     || getPathBasename(profileDir);
-  const profileSummary = firstStringField(preview, ['profileDirSummary'])
+  const rawProfileSummary = firstStringField(preview, ['profileDirSummary'])
     || summarizePathTail(profileDir);
+  const profileId = isGeneratedBrowserSessionId(rawProfileId) ? null : rawProfileId;
+  const profileSummary = isGeneratedBrowserSessionId(rawProfileSummary) ? null : rawProfileSummary;
 
   if (profileMode && profileId) {
     return `${profileMode} / ${profileId}`;
@@ -532,11 +540,8 @@ export function buildBrowserWorkbenchStatusRows(args: {
 
   if (mode === 'managed') {
     const preview = browserSession.preview?.mode === 'managed' ? browserSession.preview : null;
-    const traceId = preview?.traceId || browserSession.managedSession.lastTrace?.id || null;
     const tabTitle = preview?.title || browserSession.managedSession.activeTab?.title || null;
     const tabUrl = preview?.url || browserSession.managedSession.activeTab?.url || null;
-    const sessionId = firstStringField(preview, ['sessionId'])
-      || firstStringField(browserSession.managedSession, ['sessionId', 'id']);
     const profileValue = buildManagedBrowserProfileValue(preview, browserSession.managedSession);
     const providerValue = buildManagedBrowserProviderValue(preview, browserSession.managedSession);
     const scopeValue = buildManagedBrowserScopeValue(preview, browserSession.managedSession);
@@ -554,13 +559,6 @@ export function buildBrowserWorkbenchStatusRows(args: {
         value: browserSession.managedSession.running ? 'Running' : 'Stopped',
         tone: browserSession.managedSession.running ? 'ready' : 'blocked',
       },
-      ...(sessionId
-        ? [{
-            label: 'Session',
-            value: sessionId,
-            title: sessionId,
-          }]
-        : []),
       {
         label: 'Mode',
         value: preview?.surfaceMode || browserSession.managedSession.mode || 'headless',
@@ -629,13 +627,6 @@ export function buildBrowserWorkbenchStatusRows(args: {
             title: tabUrl || tabTitle || undefined,
           }]
         : []),
-      ...(traceId
-        ? [{
-            label: 'Trace',
-            value: traceId,
-            title: traceId,
-          }]
-        : []),
       ...(recoveryValue
         ? [{
             label: 'Recovery',
@@ -647,7 +638,6 @@ export function buildBrowserWorkbenchStatusRows(args: {
   }
 
   const preview = browserSession.preview?.mode === 'desktop' ? browserSession.preview : null;
-  const traceId = preview?.traceId || browserSession.computerSurface?.lastAction?.id || null;
   const surfaceMode = browserSession.computerSurface?.mode;
   const surfaceValue = surfaceMode === 'background_ax'
     ? 'Background AX surface'
@@ -689,21 +679,16 @@ export function buildBrowserWorkbenchStatusRows(args: {
           title: preview.url,
         }]
       : []),
-    ...(traceId
-      ? [{
-          label: 'Trace',
-          value: traceId,
-          title: traceId,
-        }]
-      : []),
   ];
 }
 
 export function getBrowserWorkbenchOperationalHint(args: {
   mode: BrowserSessionMode;
   browserSession: BrowserWorkbenchStateForPresentation | null | undefined;
+  language?: Language;
 }): string | null {
   const { browserSession, mode } = args;
+  const copy = WORKBENCH_PRESENTATION_COPY[args.language ?? defaultLanguage];
   if (!browserSession || mode === 'none') {
     return null;
   }
@@ -714,19 +699,19 @@ export function getBrowserWorkbenchOperationalHint(args: {
 
   if (mode === 'managed') {
     return browserSession.managedSession.running
-      ? 'browser_action 会使用托管浏览器。'
-      : '托管浏览器未启动。';
+      ? copy.browserManagedRunning
+      : copy.browserManagedStopped;
   }
 
   if (browserSession.computerSurface?.background) {
-    return browserSession.computerSurface.safetyNote || 'computer_use 会通过 macOS Accessibility 操作指定 app/window。';
+    return browserSession.computerSurface.safetyNote || copy.computerBackground;
   }
 
   if (browserSession.computerSurface?.mode === 'foreground_fallback') {
-    return browserSession.computerSurface.safetyNote || 'computer_use 会作用于当前前台 app/window；没有后台隔离，高风险动作仍走确认。';
+    return browserSession.computerSurface.safetyNote || copy.computerForeground;
   }
 
-  return 'Computer Surface 当前不可用。';
+  return copy.computerUnavailable;
 }
 
 export function getBrowserWorkbenchReadinessTone(

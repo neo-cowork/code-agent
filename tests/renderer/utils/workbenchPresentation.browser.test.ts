@@ -110,7 +110,6 @@ describe('browser workbench presentation', () => {
 
     expect(rows).toEqual(expect.arrayContaining([
       expect.objectContaining({ label: 'Status', value: 'Running', tone: 'ready' }),
-      expect.objectContaining({ label: 'Session', value: 'session-preview' }),
       expect.objectContaining({ label: 'Mode', value: 'headless' }),
       expect.objectContaining({ label: 'Provider', value: 'System Chrome via CDP' }),
       expect.objectContaining({ label: 'Profile', value: 'isolated / profile-preview' }),
@@ -119,12 +118,15 @@ describe('browser workbench presentation', () => {
       expect.objectContaining({ label: 'Proxy', value: 'http / us-west / bypass 2' }),
       expect.objectContaining({ label: 'Bridge', value: 'connected / :23001 / 1 tab bridge', tone: 'ready' }),
       expect.objectContaining({ label: 'Tab', value: 'Docs' }),
-      expect.objectContaining({ label: 'Trace', value: 'trace-preview' }),
       expect.objectContaining({
         label: 'Recovery',
         value: 'DOM snapshot: 1 headings · 3 interactive · Accessibility snapshot: available',
       }),
     ]));
+    expect(rows.map((r) => r.label)).not.toContain('Session');
+    expect(rows.map((r) => r.label)).not.toContain('Trace');
+    expect(JSON.stringify(rows)).not.toContain('session-preview');
+    expect(JSON.stringify(rows)).not.toContain('trace-preview');
     expect(JSON.stringify(rows)).not.toContain('/Users/linchen/Library');
     expect(JSON.stringify(rows)).not.toContain('/Users/linchen/Downloads/ai/code-agent/.workbench');
     expect(JSON.stringify(rows)).not.toContain('127.0.0.1:7890');
@@ -132,7 +134,12 @@ describe('browser workbench presentation', () => {
     expect(getBrowserWorkbenchOperationalHint({
       mode: 'managed',
       browserSession,
-    })).toBe('browser_action 会使用托管浏览器。');
+    })).toBe('浏览器操作将使用应用内托管浏览器。');
+    expect(getBrowserWorkbenchOperationalHint({
+      mode: 'managed',
+      browserSession,
+      language: 'en',
+    })).toBe('Browser actions run in the managed browser.');
   });
 
   it('falls back to a workspace scope summary for managed browser rows', () => {
@@ -204,19 +211,31 @@ describe('browser workbench presentation', () => {
       blocked: false,
     };
 
-    expect(buildBrowserWorkbenchStatusRows({
+    const desktopRows = buildBrowserWorkbenchStatusRows({
       mode: 'desktop',
       browserSession,
-    })).toEqual(expect.arrayContaining([
+    });
+    expect(desktopRows).toEqual(expect.arrayContaining([
       expect.objectContaining({ label: 'Surface', value: 'Manual foreground fallback', tone: 'neutral' }),
       expect.objectContaining({ label: 'App', value: 'Google Chrome' }),
       expect.objectContaining({ label: 'Window', value: 'Example Docs' }),
-      expect.objectContaining({ label: 'Trace', value: 'trace-computer' }),
     ]));
+    expect(desktopRows.map((r) => r.label)).not.toContain('Trace');
+    expect(JSON.stringify(desktopRows)).not.toContain('trace-computer');
     expect(getBrowserWorkbenchOperationalHint({
       mode: 'desktop',
       browserSession,
     })).toBe('Computer Surface 会作用于当前前台 app/window；没有后台隔离。');
+    const withoutNote = {
+      ...browserSession,
+      computerSurface: { ...browserSession.computerSurface, safetyNote: '' },
+    };
+    expect(getBrowserWorkbenchOperationalHint({
+      mode: 'desktop', browserSession: withoutNote, language: 'zh',
+    })).toBe('电脑操作会直接控制当前前台窗口，没有后台隔离。高风险操作仍需你确认。');
+    expect(getBrowserWorkbenchOperationalHint({
+      mode: 'desktop', browserSession: withoutNote, language: 'en',
+    })).toBe('Computer use controls the active window without background isolation. High-risk actions still require your confirmation.');
   });
 
   it('describes background Accessibility surface without implying foreground focus', () => {
@@ -261,6 +280,16 @@ describe('browser workbench presentation', () => {
       mode: 'desktop',
       browserSession,
     })).toBe('Computer Surface 会通过 macOS Accessibility 操作指定 app/window；坐标类动作仍需前台窗口兜底。');
+    const withoutNote = {
+      ...browserSession,
+      computerSurface: { ...browserSession.computerSurface, safetyNote: '' },
+    };
+    expect(getBrowserWorkbenchOperationalHint({
+      mode: 'desktop', browserSession: withoutNote, language: 'zh',
+    })).toBe('电脑操作会通过 macOS 辅助功能控制指定的应用或窗口。');
+    expect(getBrowserWorkbenchOperationalHint({
+      mode: 'desktop', browserSession: withoutNote, language: 'en',
+    })).toBe('Computer use controls the selected app or window through macOS Accessibility.');
   });
 
   it('describes background CGEvent surface separately from background AX', () => {
@@ -301,6 +330,21 @@ describe('browser workbench presentation', () => {
       expect.objectContaining({ label: 'Surface', value: 'Background CGEvent surface', tone: 'ready' }),
       expect.objectContaining({ label: 'App', value: 'Preview' }),
     ]));
+  });
+
+  it('names computer use in the UI language when unavailable', () => {
+    const browserSession = {
+      managedSession: { running: false, tabCount: 0, activeTab: null },
+      computerSurface: null,
+      preview: null,
+      blocked: false,
+    };
+    expect(getBrowserWorkbenchOperationalHint({
+      mode: 'desktop', browserSession, language: 'zh',
+    })).toBe('电脑操作当前不可用。');
+    expect(getBrowserWorkbenchOperationalHint({
+      mode: 'desktop', browserSession, language: 'en',
+    })).toBe('Computer use is currently unavailable.');
   });
 
   it('uses blocked detail as the operational hint', () => {

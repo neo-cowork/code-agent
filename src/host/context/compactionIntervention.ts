@@ -88,6 +88,12 @@ export function commitCompactedMessagesKeepingPinned(
   const restored = newMessages.map((message) => byId.get(message.id) ?? message);
   const survivors = compactionSurvivors(originalMessages, compactedMessageCount, interventions)
     .filter((message) => !restored.some((kept) => kept.id === message.id));
+  // A rewrite stores survivors with their old timestamps, so they load ahead of the marker:
+  // the marker has to name them, the way an append-only commit does.
+  const marker = restored.find((message) => message.compaction);
+  if (marker?.compaction) {
+    marker.compaction = { ...marker.compaction, survivorMessageIds: survivors.map((message) => message.id) };
+  }
   if (survivors.length === 0) return restored;
   if (restored.length === 0) return survivors.slice();
   return [restored[0], ...survivors, ...restored.slice(1)];

@@ -1,3 +1,4 @@
+import type { SessionMemoryMode } from '../../shared/contract/session';
 // ============================================================================
 // Soul Loader - 文件化人格加载
 // ============================================================================
@@ -31,7 +32,8 @@ const logger = createLogger('SoulLoader');
 // State
 // ----------------------------------------------------------------------------
 
-let cachedSoul: string | null = null;
+// Cache only file contents. The session policy and registry overrides are per assembly.
+let cachedSoul: { core: string | null; profile: string | null } | null = null;
 let currentWorkingDirectory: string | undefined;
 const watchers: fs.FSWatcher[] = [];
 let debounceTimer: ReturnType<typeof setTimeout> | null = null;
@@ -44,7 +46,7 @@ let hasLoggedFirstTimeHint = false;
 /**
  * 加载人格定义 — 组合 SOUL.md / PROFILE.md / 内置工程层
  */
-export function loadSoul(workingDirectory?: string): string {
+function readSoul(workingDirectory?: string) {
   currentWorkingDirectory = workingDirectory;
 
   // 用户级 SOUL.md — 替换 IDENTITY 核心自我块
@@ -68,26 +70,6 @@ export function loadSoul(workingDirectory?: string): string {
       );
       hasLoggedFirstTimeHint = true;
     }
-    cachedSoul = IDENTITY_PROMPT;
-    return cachedSoul;
-  }
-
-  // 组合：核心身份（SOUL 或 IDENTITY）+ 安全红线（始终保留）+ 工程层 + 可选 PROFILE 扩展
-  // SAFETY_RULES 紧跟核心身份且不受 SOUL.md 影响 —— 终端用户自定义人格无法绕过安全底线。
-  const coreIdentity = soulContent ?? IDENTITY;
-  // 顺序与 IDENTITY_PROMPT 保持一致 —— 少一段就等于「用户写了 SOUL.md 之后某条工程层
-  // 规则悄悄消失」（OBJECTIVITY_RULES 曾漏在这里，实测本机有 SOUL.md 时它整段不下发）。
-  const parts = [
-    coreIdentity,
-    SAFETY_RULES,
-    CONCISENESS_RULES,
-    OBJECTIVITY_RULES,
-    TASK_GUIDELINES,
-    TOOL_DISCIPLINE,
-    MEMORY_SYSTEM,
-  ];
-  if (profileContent) {
-    parts.push(`<project_profile>\n${profileContent}\n</project_profile>`);
   }
 
   if (soulContent) {
@@ -97,16 +79,28 @@ export function loadSoul(workingDirectory?: string): string {
     logger.info('Loaded project PROFILE.md', { path: profilePath });
   }
 
-  cachedSoul = parts.join('\n\n').trim();
-  return neutralizeLegacyLanguageLine(cachedSoul);
+  return { core: soulContent, profile: profileContent };
 }
 
-/**
- * 获取当前人格（带缓存）
- */
-export function getSoul(): string {
-  if (cachedSoul !== null) return neutralizeLegacyLanguageLine(cachedSoul);
-  return loadSoul(currentWorkingDirectory);
+export function loadSoul(workingDirectory?: string): string {
+  cachedSoul = readSoul(workingDirectory);
+  return getSoul();
+}
+
+export function getSoul(memoryMode: SessionMemoryMode = 'auto'): string {
+  const { core, profile } = cachedSoul ??= readSoul(currentWorkingDirectory);
+  if (!core && !profile && memoryMode === 'auto') return neutralizeLegacyLanguageLine(IDENTITY_PROMPT);
+  const parts = [
+    core ?? IDENTITY,
+    SAFETY_RULES,
+    CONCISENESS_RULES,
+    OBJECTIVITY_RULES,
+    TASK_GUIDELINES,
+    TOOL_DISCIPLINE,
+  ];
+  if (memoryMode !== 'off') parts.push(MEMORY_SYSTEM);
+  if (profile) parts.push(`<project_profile>\n${profile}\n</project_profile>`);
+  return neutralizeLegacyLanguageLine(parts.join('\n\n').trim());
 }
 
 /**

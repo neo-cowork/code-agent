@@ -1,3 +1,5 @@
+import { checkPrompt, validateCheckedGraph } from './teamCheck';
+import { appendDependencyResultsToPrompt } from './parallelAgentDependencyPrompt';
 import type { SwarmRunScope } from '../../shared/contract/swarm';
 import type { SubagentExecutionContext } from './subagentExecutorTypes';
 import { AgentFailureCode } from '../../shared/contract/agentFailure';
@@ -31,6 +33,7 @@ export function createSkippedParallelResult(
 
 
 export function buildParallelGraphSpec(tasks: AgentTask[], executionContext: SubagentExecutionContext, config: CoordinatorConfig, scope?: SwarmRunScope, durableController?: AgentTeamDurableController): GraphRunSpec {
+    validateCheckedGraph(tasks);
     const runId = scope?.runId ?? executionContext.runId ?? `parallel:${executionContext.sessionId}`;
     const sessionId = scope?.sessionId ?? executionContext.sessionId;
     const treeId = scope?.treeId ?? executionContext.spawnTreeId ?? sessionId;
@@ -45,9 +48,9 @@ export function buildParallelGraphSpec(tasks: AgentTask[], executionContext: Sub
         executorRef: 'parallel-subagent',
         input: {
           role: task.role,
-          task: task.task,
+          ...(!durableController ? { task: task.task } : {}),
           tools: [...task.tools],
-          ...(task.systemPrompt ? { systemPrompt: task.systemPrompt } : {}),
+          ...(!durableController && task.systemPrompt ? { systemPrompt: task.systemPrompt } : {}),
         },
         dependencies: [...(task.dependsOn ?? [])],
         permissionProfile: durable?.permissionProfile ?? 'readonly',
@@ -94,3 +97,23 @@ if (!checkpoint) return undefined;
     return checkpoint;
   }
 
+
+export function resolveTaskPrompt(task: AgentTask, completed: Map<string, AgentTaskResult>): string {
+    if (task.check) return checkPrompt(task, completed);
+    const dependencyIds = [...new Set(task.dependsOn ?? [])];
+    const results = dependencyIds.map((dependencyId) => {
+      const result = completed.get(dependencyId);
+      if (!result) {
+        throw new Error(`Missing dependency result: ${dependencyId}`);
+      }
+      if (!result.success) {
+        throw new Error(`Dependency failed: ${dependencyId}`);
+      }
+      return {
+        taskId: dependencyId,
+        role: result.role,
+        output: result.output,
+      };
+    });
+    return appendDependencyResultsToPrompt(task.task, results);
+  }

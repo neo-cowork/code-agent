@@ -1,5 +1,5 @@
 import type { CalendarSettingResult, EnvAssistNotice, EnvAssistActResult } from '../../shared/contract/envAssist';
-import { AUTOMATION_BUNDLE_IDS } from '../../shared/constants/envAssist';
+import { AUTOMATION_BUNDLE_IDS, ENV_ASSIST_BRIDGE_PROBE_TIMEOUT_MS } from '../../shared/constants/envAssist';
 import { getRunInterruptCause } from '../../shared/contract/durableRun';
 import type { ModelProvider } from '../../shared/contract/model';
 import { getProviderDisplayName } from '../../shared/constants';
@@ -13,6 +13,7 @@ import { persistModelOverride } from '../session/modelOverridePersistence';
 import { canOpenEnvSettings, openEnvSettings } from '../permissions/envAssist/settingsPane';
 
 import { createCuaHelperGrantBridge, type CuaHelperGrantBridge } from '../permissions/envAssist/grants/cuaHelperGrantBridge';
+import { createShellPermissionGuide, type PermissionGuide } from '../permissions/envAssist/grants/permissionGuide';
 import { createDefaultGrantBridge, mintClickToken, requestGrant, requestHelperGrant } from '../permissions/envAssist/grants/requestGrant';
 import { accessibilityProbe, automationProbe, calendarAccess, inputMonitoringProbe, screenRecordingProbe } from '../permissions/envAssist/probes/passiveProbes';
 import { askCalendarOnce, enableCalendarReminder, recheckCalendarReminder, type CalendarSettingDeps, type PendingEnable } from '../permissions/envAssist/calendarSetting';
@@ -29,6 +30,7 @@ import {
   markLoginNoticeUnconfirmed,
   resolveEnvAssistNotice,
   resolveOpenLoginNoticesForTarget,
+  updateNativePermissionNotice,
 } from '../permissions/envAssist/toolNotice';
 import {
   markSkippedLoginToolCall,
@@ -37,8 +39,8 @@ import {
 } from '../permissions/envAssist/loginRecovery';
 import { isRuntimeNotice, libreOfficeResumeProbe, recheckRuntimeNotice, retryRuntimeInstall } from '../permissions/envAssist/runtimeNotice';
 import { createLogger } from '../services/infra/logger';
-import { isAutomationDenialOverridden } from '../services/infra/devFaultLoader';
-import { armEnvResumeOnSessionReturn, clearEnvResumeWaiter, continueParkedEnvRun, recheckOfflineRun, type EnvResumeProbeFactory } from '../runtime/envResumeWaiter';
+import { hasFreshNativeRefusal, nativePermissionPane, readNativeAutomation, recordFreshNativeRefusal } from '../permissions/envAssist/nativeToolPermission';
+import { armEnvResumeOnSessionReturn, clearEnvResumeWaiter, continueParkedEnvRun, isRunParkedOnCall, recheckOfflineRun, type EnvResumeProbeFactory } from '../runtime/envResumeWaiter';
 import { probeOfflineNetwork } from '../permissions/envAssist/probes/offlineProbe';
 import { getApplicationRunRegistry } from '../app/applicationRunRegistry';
 
@@ -58,6 +60,8 @@ interface EnvAssistDependencies {
   /** cua helper identity (separate from the shell bridges above). */
   cuaHelperState?: () => Promise<CuaHelperPermissionState>;
   cuaHelperGrantBridge?: CuaHelperGrantBridge | null;
+  /** Desktop shell drag panel; absent without a shell, where the plain Settings page opens instead. */
+  guide?: PermissionGuide;
   now?: () => number;
   available: () => boolean;
   open: (pane: string) => Promise<boolean>;
@@ -123,12 +127,10 @@ function calendarOutcome(access: CalendarAccess): ProbeResult {
   return access === 'unavailable' ? { status: 'unavailable', reason: 'calendar_probe_unavailable' } : { status: 'denied' };
 }
 
-// Notice targets are Neo's own ids (i18n keys); TCC needs the target app's bundle id.
-// Calendar is not an Apple-events target any more: it is EventKit's perm_calendars (one permission, see calendarGrant.ts).
+// Automation cards and parked runs support only Mail and Reminders. The shared bundle IDs also
+// include Photos for the connector's script wait, not for granting or resuming from a card.
 const automationBundleId = (targetId: string | undefined): string | undefined =>
-  targetId && Object.hasOwn(AUTOMATION_BUNDLE_IDS, targetId)
-    ? AUTOMATION_BUNDLE_IDS[targetId as keyof typeof AUTOMATION_BUNDLE_IDS]
-    : undefined;
+  targetId === 'mail' || targetId === 'reminders' ? AUTOMATION_BUNDLE_IDS[targetId] : undefined;
 
 function resolveGrantProbe(
   pane: string,
@@ -147,21 +149,64 @@ function resolveGrantProbe(
 
 /** Passive (never-prompting) probe for the permission a notice is waiting on. */
 function noticeProbe(deps: EnvAssistDependencies, notice: EnvAssistNotice, pane: string): ReadOnlyProbe | null {
-  // New calendar cards (pane calendars) and cards parked before the switch (pane automation) read the same EventKit truth.
-  if (isCalendarNotice(notice)) return async () => calendarOutcome(await calendarAccess(deps.passiveBridge ?? null));
-  if (notice.target?.id.startsWith('helper')) {
+  if (isHelperNotice(notice)) {
     return pane === 'accessibility' || pane === 'screenCapture' ? cuaHelperProbe(deps.cuaHelperState ?? readCuaHelperPermissionState, pane) : null;
   }
   const targetId = notice.target?.id;
-  if (pane === 'automation' && targetId && isAutomationDenialOverridden(targetId)) {
-    return async () => ({ status: 'denied' });
+  if (pane === 'automation' && (targetId === 'mail' || targetId === 'reminders')) {
+    return () => readNativeAutomation(deps.passiveBridge ?? null, targetId);
   }
   return resolveGrantProbe(pane, deps.passiveBridge, automationBundleId(targetId));
 }
 
-/** Every probe that reads granted closes the card, whether the grant came from the button or from System Settings. */
-async function settle<T extends EnvAssistActResult>(deps: EnvAssistDependencies, notice: EnvAssistNotice, result: T): Promise<T> {
+/** Each helper permission has its own Settings pane. */
+const helperPane = (target?: string) => target === 'helperScreen' ? 'screenCapture' as const : 'accessibility' as const;
+const isHelperNotice = (notice: EnvAssistNotice): boolean => notice.target?.id.startsWith('helper') === true;
+
+/** Settings with the drag panel when the shell offers it, plain Settings otherwise. */
+async function openPane(deps: EnvAssistDependencies, notice: EnvAssistNotice, pane: string): Promise<boolean> {
+  if (await deps.guide?.show(pane, isHelperNotice(notice) ? 'helper' : 'neo')) return true;
+  return deps.open(pane);
+}
+
+function continueAfterSkip(deps: EnvAssistDependencies, notice: EnvAssistNotice): void {
+  const resume = deps.continueAfterSkip ?? (async (current: EnvAssistNotice) => {
+    const registry = getApplicationRunRegistry();
+    const { sessionId, runId, parkedToolCallId: toolCallId } = current;
+    if (!toolCallId || !await isRunParkedOnCall(registry, { sessionId, runId, toolCallId })) {
+      logger.info('Env-assist skip: the run does not wait on this step', { noticeId: current.id });
+      return;
+    }
+    // The registered continue route also delivers messages the user queued while the run went on.
+    await continueParkedEnvRun({ sessionId, runId });
+  });
+  void resume(notice).catch((error: unknown) => {
+    logger.warn('Env-assist skip continuation failed', { noticeId: notice.id, error: error instanceof Error ? error.message : String(error) });
+  });
+}
+
+async function settle<T extends EnvAssistActResult>(
+  deps: EnvAssistDependencies, notice: EnvAssistNotice, result: T,
+  options?: { fresh?: boolean; calendarAccess?: CalendarAccess },
+): Promise<T> {
+  if (result.outcome?.status === 'denied' && nativePermissionPane(notice) && notice.target) {
+    const access = options?.calendarAccess;
+    if (access === 'restricted') return result;
+    const skip = options?.fresh === true && Boolean(notice.parkedToolCallId)
+      && !hasFreshNativeRefusal(notice.runId, notice.target.id);
+    if (skip) recordFreshNativeRefusal(notice.runId, notice.target.id);
+    try {
+      const updated = await updateNativePermissionNotice(notice, { denied: access !== 'write_only', skipped: skip }, deps.now?.());
+      return updated ? { ...result, notice: updated } : result;
+    } catch (error) {
+      logger.warn('Env-assist permission notice update failed', { noticeId: notice.id, error: error instanceof Error ? error.message : String(error) });
+      return result;
+    } finally {
+      if (skip) continueAfterSkip(deps, notice);
+    }
+  }
   if (result.outcome?.status !== 'granted') return result;
+  if (isHelperNotice(notice)) void deps.guide?.hide(helperPane(notice.target?.id));
   // The grant itself already happened; a failed write-back must not turn the click into an error.
   try { await (deps.resolve ?? resolveEnvAssistNotice)(notice); } catch (error) {
     logger.warn('Env-assist notice resolve failed', { noticeId: notice.id, error: error instanceof Error ? error.message : String(error) });
@@ -221,6 +266,10 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
     }
     const actionPayload = notice?.action?.payload;
     if (notice?.phase !== 'needs_user' || !actionPayload || !('pane' in actionPayload)) return { status: 'rejected' };
+    if (isCalendarNotice(notice)) {
+      const access = await calendarAccess(deps.passiveBridge ?? null);
+      return settle(deps, notice, { status: 'checked', outcome: calendarOutcome(access) }, { calendarAccess: access });
+    }
     const probe = noticeProbe(deps, notice, actionPayload.pane);
     if (!probe) return { status: 'rejected' };
     return settle(deps, notice, { status: 'checked', outcome: await probe() });
@@ -280,26 +329,7 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
         const declined = await (deps.markDeclined ?? markLoginNoticeDeclined)(notice);
         if (notice.parkedToolCallId) {
           markSkippedLoginToolCall(notice.runId, notice.parkedToolCallId);
-          const resumeAfterSkip = deps.continueAfterSkip ?? (async (currentNotice: EnvAssistNotice) => {
-            const registry = getApplicationRunRegistry();
-            if (!registry.findRecoveredWaitingRun({ sessionId: currentNotice.sessionId })) return;
-            const [{ continueParkedDurableRun }, { getTaskManager }] = await Promise.all([
-              import('../app/durableRunContinuation'),
-              import('../task/TaskManager'),
-            ]);
-            await continueParkedDurableRun({
-              sessionId: currentNotice.sessionId,
-              expectedRunId: currentNotice.runId,
-              runRegistry: registry,
-              taskManager: getTaskManager(),
-            });
-          });
-          void resumeAfterSkip(notice).catch((error: unknown) => {
-            logger.warn('Env-assist skip continuation failed', {
-              noticeId: notice.id,
-              error: error instanceof Error ? error.message : String(error),
-            });
-          });
+          continueAfterSkip(deps, notice);
         }
         return answer({ status: 'checked', outcome: { status: 'denied' }, ...(declined ? { notice: declined } : {}) }, 'reauthorize');
       }
@@ -367,7 +397,7 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
       if (!('pane' in action.payload) || action.payload.pane !== request.payload.pane) {
         return rejectedInput();
       }
-      if (request.actionKind === 'request_grant' && notice.target?.id.startsWith('helper')) {
+      if (request.actionKind === 'request_grant' && isHelperNotice(notice)) {
         const pane = request.payload.pane;
         if (pane !== 'accessibility' && pane !== 'screenCapture') return answer({ status: 'rejected' }, 'helper');
         const attempt = JSON.stringify([notice.id, notice.runId]);
@@ -378,9 +408,13 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
         if (grant === 'not_available') consumedHelperAttempts.delete(attempt);
         // Still denied after the one helper action: fall back to the settings pane.
         if (outcome.status !== 'granted' && deps.available()) {
-          return answer({ status: await deps.open(pane) ? 'opened' : 'not_available', outcome }, 'helper');
+          return answer({ status: await openPane(deps, notice, pane) ? 'opened' : 'not_available', outcome }, 'helper');
         }
-        return answer(await settle(deps, notice, { status: grant === 'requested' ? 'checked' : grant, outcome }), 'helper');
+        if (grant === 'already_running' && outcome.status !== 'granted') {
+          return answer({ status: 'not_available', outcome }, 'helper');
+        }
+        const status = grant === 'requested' || grant === 'already_running' ? 'checked' : grant;
+        return answer(await settle(deps, notice, { status, outcome }), 'helper');
       }
       if (request.actionKind === 'request_grant' && isCalendarNotice(notice)) {
         // Same exit as the reminder switch and the connector page: one click token, one dialog, then poll for the answer.
@@ -390,8 +424,8 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
             .catch(() => 'not_available' as const),
           open: deps.open, available: deps.available, sleep: deps.sleep, now: deps.now,
         });
-        if (asked.opened) return answer({ status: 'opened', outcome: calendarOutcome(asked.access) }, 'calendar');
-        return answer(await settle(deps, notice, { status: 'checked', outcome: calendarOutcome(asked.access) }), 'calendar');
+        return answer(await settle(deps, notice, { status: asked.opened ? 'opened' : 'checked', outcome: calendarOutcome(asked.access) },
+          { calendarAccess: asked.access, fresh: asked.prompted && asked.access === 'denied' }), 'calendar');
       }
       if (request.actionKind === 'request_grant') {
         // No grant API exists for files: Settings is the only route.
@@ -402,18 +436,19 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
         // Only "undecided" can show the system dialog. Refused (-1743) never prompts again and a target that isn't running (-600)
         // can't be asked, so both go straight to Settings instead of a click that does nothing (ADR-090 §3 row 1).
         // ponytail: not_running opens Settings rather than launching the target first; launch-then-ask when S4 owns Apple events.
-        if (request.payload.pane === 'automation') {
-          const before = await probe();
-          if ((before.status === 'denied' || before.status === 'not_running') && deps.available()) {
-            return answer({ status: await deps.open('automation') ? 'opened' : 'not_available', outcome: before }, 'grant');
-          }
+        const before = request.payload.pane === 'automation' ? await probe() : undefined;
+        if (before?.status === 'denied' || before?.status === 'not_running') {
+          const opened = deps.available() && await deps.open('automation');
+          return answer(await settle(deps, notice, { status: opened ? 'opened' : 'not_available', outcome: before }), 'grant');
         }
         const token = mintClickToken(notice.id, deps.now);
         const grant = await requestGrant(token, { pane: request.payload.pane, targetBundleId }, deps.grantBridge ?? null, deps.now);
-        return answer(await settle(deps, notice, { status: grant === 'requested' ? 'checked' : grant, outcome: await probe() }), 'grant');
+        return answer(await settle(deps, notice, { status: grant === 'requested' ? 'checked' : grant, outcome: await probe() },
+          { fresh: before?.status === 'undecided' && grant === 'requested' }), 'grant');
       }
       if (!deps.available()) return answer({ status: 'not_available' }, 'open_settings');
-      return answer({ status: await deps.open(request.payload.pane) ? 'opened' : 'not_available' }, 'open_settings');
+      const pane = nativePermissionPane(notice);
+      return answer({ status: await (pane ? deps.open(pane) : openPane(deps, notice, request.payload.pane)) ? 'opened' : 'not_available' }, 'open_settings');
     };
     const settled = await run();
     logger.info('Env-assist act settled', {
@@ -429,7 +464,7 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
   },
 });
 
-function buildDefaultDependencies(): EnvAssistDependencies {
+function buildDefaultDependencies(calendarTimeoutMs?: number): EnvAssistDependencies {
   const client = resolveShellBridgeClientFromEnv();
   if (!client) {
     return { ...defaults, passiveBridge: null, grantBridge: null, cuaHelperGrantBridge: createCuaHelperGrantBridge() };
@@ -437,8 +472,9 @@ function buildDefaultDependencies(): EnvAssistDependencies {
   return {
     ...defaults,
     cuaHelperGrantBridge: createCuaHelperGrantBridge(),
-    passiveBridge: createShellPassiveBridge(client),
+    passiveBridge: createShellPassiveBridge(client, calendarTimeoutMs),
     grantBridge: createDefaultGrantBridge(client),
+    guide: createShellPermissionGuide(client),
   };
 }
 
@@ -446,15 +482,23 @@ function buildDefaultDependencies(): EnvAssistDependencies {
  * Connector page「修复权限」on the calendar (the user's click, via connector IPC): the same calendar exit as the card
  * and the reminder switch — one click token, one dialog, poll; refused opens Privacy → Calendars; granted settles every card.
  */
-export async function grantCalendarFromConnectorClick(): Promise<void> {
-  const deps = buildDefaultDependencies();
+export async function grantCalendarFromConnectorClick(): Promise<CalendarAccess> {
+  const deps = buildDefaultDependencies(ENV_ASSIST_BRIDGE_PROBE_TIMEOUT_MS);
+  const access = () => calendarAccess(deps.passiveBridge ?? null);
+  let promptFailed = false;
   const asked = await askCalendarFromClick({
-    access: () => calendarAccess(deps.passiveBridge ?? null),
-    prompt: () => requestGrant(mintClickToken('connector:calendar'), { pane: 'calendars' }, deps.grantBridge ?? null)
-      .catch(() => 'not_available' as const),
+    access,
+    prompt: async () => {
+      const result = await requestGrant(mintClickToken('connector:calendar'), { pane: 'calendars' }, deps.grantBridge ?? null)
+        .catch(() => 'not_available' as const);
+      promptFailed = result !== 'requested';
+      return result;
+    },
     open: deps.open, available: deps.available,
   });
   if (asked.access === 'granted') await settleCalendarGranted('connector_repair');
+  // A responsive shell may fail to raise the dialog. Confirm access rather than reporting desktop-only.
+  return promptFailed ? access() : asked.access;
 }
 
 /**
@@ -462,7 +506,7 @@ export async function grantCalendarFromConnectorClick(): Promise<void> {
  * 用户就在跟前、请求是他自己的，直接弹一次系统框并等答复，不先出卡。凭证仍只在本文件签发；
  * 只有「未决定」才弹（已拒绝/只写/受限不弹，调用方照旧出卡）。调用方负责只在前台、非无人值守、非子代理时调用。
  */
-export async function grantCalendarForForegroundRequest(toolCallId: string, signal?: AbortSignal): Promise<CalendarAccess | 'aborted'> {
+export async function grantCalendarForForegroundRequest(toolCallId: string, signal?: AbortSignal): Promise<{ access: CalendarAccess | 'aborted'; prompted: boolean }> {
   const deps = buildDefaultDependencies();
   const asked = await askCalendarOnce({
     access: () => calendarAccess(deps.passiveBridge ?? null),
@@ -476,12 +520,12 @@ export async function grantCalendarForForegroundRequest(toolCallId: string, sign
     }).catch((error: unknown) => {
       logger.warn('Calendar foreground request: completion failed', { error: error instanceof Error ? error.message : String(error) });
     });
-    return 'aborted';
+    return { access: 'aborted', prompted: asked.prompted };
   }
   const access = asked?.access ?? 'unavailable';
   logger.info('Calendar foreground request: direct dialog', { prompted: asked?.prompted === true, access });
   if (access === 'granted') await settleCalendarGranted('foreground_request');
-  return access;
+  return { access, prompted: asked?.prompted === true };
 }
 
 /** Opener injection is also used by hosts without a desktop; it never grants permission. */
@@ -515,10 +559,13 @@ export const envResumeProbeFactory: EnvResumeProbeFactory = (block, scope) => {
   if (block.class === 'runtime_missing' && block.target === 'libreoffice') return libreOfficeResumeProbe(scope);
   // Computer-control helper permissions resume on the helper's own passive state (never prompts, never connects).
   if (isHelperEnvBlocker(block)) {
-    const pane = block.target === 'helperScreen' ? 'screenCapture' : 'accessibility';
+    const pane = helperPane(block.target);
     const probe = cuaHelperProbe(readCuaHelperPermissionState, pane);
+    const client = resolveShellBridgeClientFromEnv();
     return async () => {
       const { status } = await probe();
+      // The run continues without the card being touched again, so the drag panel is closed here too.
+      if (status === 'granted' && client) void createShellPermissionGuide(client).hide(pane);
       return status === 'granted' ? 'green' : status === 'unavailable' ? 'unavailable' : 'red';
     };
   }

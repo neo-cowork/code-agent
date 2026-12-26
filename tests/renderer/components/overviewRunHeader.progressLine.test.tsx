@@ -2,7 +2,7 @@
 //
 // 概览四模块 · 模块一「任务」：细进度线三态 + 步骤计数（spec §1 模块一）。
 // 状态点替代色块 badge：进行中蓝点呼吸 / 等你确认黄点 / 已完成绿点 / 异常红点；
-// 步骤计数只在有 TODO 时出现，完成态定格「已完成 · 共 N 步」，异常态出人话结局。
+// 步骤计数只在有 TODO 时出现，完成态显示实际完成数，异常态出人话结局。
 
 import React from 'react';
 import { act, cleanup, render, screen } from '@testing-library/react';
@@ -16,11 +16,12 @@ import { buildRunUiState } from '../../../src/renderer/utils/runWorkbenchProject
 import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../src/shared/constants';
 import type { Task } from '../../../src/shared/contract/backgroundTask';
 
-const runModel = vi.hoisted(() => ({ current: null as unknown }));
+const runModel = vi.hoisted(() => ({ current: null as unknown, language: 'zh' }));
 
 vi.mock('../../../src/renderer/hooks/useI18n', async () => {
   const { zh } = await import('../../../src/renderer/i18n/zh');
-  return { useI18n: () => ({ language: 'zh', t: zh }) };
+  const { en } = await import('../../../src/renderer/i18n/en');
+  return { useI18n: () => ({ language: runModel.language, t: runModel.language === 'zh' ? zh : en }) };
 });
 vi.mock('../../../src/renderer/hooks/useRunWorkbenchModel', () => ({
   useRunWorkbenchModel: () => runModel.current,
@@ -72,7 +73,26 @@ function sessionTask(steps: Array<{ title: string; status: string }>) {
   }];
 }
 
-afterEach(() => cleanup());
+afterEach(() => {
+  cleanup();
+  runModel.language = 'zh';
+});
+
+it.each([
+  ['zh', 0, '已完成 0/3 步'],
+  ['zh', 1, '已完成 1/3 步'],
+  ['zh', 3, '已完成 · 共 3 步'],
+  ['en', 0, '0/3 steps done'],
+  ['en', 1, '1/3 steps done'],
+  ['en', 3, 'Done · 3 steps'],
+] as const)('shows actual completed steps in %s at %i/3', (language, done, label) => {
+  runModel.language = language;
+  setRun(run({ status: 'completed' }), sessionTask(['A', 'B', 'C'].map((title, i) => ({
+    title, status: i < done ? 'completed' : 'pending',
+  }))));
+  render(<OverviewRunHeader />);
+  expect(screen.getByTestId('overview-run-header-steps').textContent).toBe(label);
+});
 
 it('shows browser takeover copy, switches to running on Continue and still reports a failure', () => {
   setRun(run({ status: 'completed', delegatedTerminal: 'waiting-user-action' }));
@@ -89,7 +109,7 @@ it('shows browser takeover copy, switches to running on Continue and still repor
 });
 
 describe('deriveRunOverviewTone', () => {
-  it('进行中系 → live；waiting_approval 单列 waiting；completed → done；blocked/cancelled → error', () => {
+  it('进行中系 → live；waiting_approval 单列 waiting；completed → done；cancelled → cancelled；blocked → error', () => {
     expect(deriveRunOverviewTone('planning')).toBe('live');
     expect(deriveRunOverviewTone('running')).toBe('live');
     expect(deriveRunOverviewTone('using_tools')).toBe('live');
@@ -97,7 +117,7 @@ describe('deriveRunOverviewTone', () => {
     expect(deriveRunOverviewTone('waiting_approval')).toBe('waiting');
     expect(deriveRunOverviewTone('completed')).toBe('done');
     expect(deriveRunOverviewTone('blocked')).toBe('error');
-    expect(deriveRunOverviewTone('cancelled')).toBe('error');
+    expect(deriveRunOverviewTone('cancelled')).toBe('cancelled');
   });
 });
 
@@ -190,7 +210,7 @@ describe('buildOverviewRunHeaderModel 步骤计数与结局', () => {
       now: START + 3_000,
     });
 
-    expect(cancelled).toMatchObject({ tone: 'error', terminal: 'cancelled-by-user', phase: null });
+    expect(cancelled).toMatchObject({ tone: 'cancelled', terminal: 'cancelled-by-user', phase: null });
     expect(blocked).toMatchObject({ tone: 'error', terminal: 'failed-unknown', phase: null });
   });
 
@@ -286,6 +306,28 @@ describe('OverviewRunHeader 细进度线', () => {
     expect(screen.queryByTestId('overview-run-header-phase')).toBeNull();
   });
 
+  it('shows the linked incomplete cron verdict even for an error session', () => {
+    const { sessions } = useSessionStore.getState();
+    const { executionsByJobId } = useCronStore.getState();
+    try {
+      useSessionStore.setState({
+        sessions: [{ id: 'session-a', status: 'error', sourceRunId: 'execution-a', origin: { kind: 'cron', id: 'job-a' } }] as never,
+      });
+      useCronStore.setState({ executionsByJobId: { 'job-a': [{
+        id: 'execution-a', jobId: 'job-a', sessionId: 'session-a', status: 'incomplete',
+        error: 'cron_not_done', scheduledAt: START, retryAttempt: 0,
+      }] } });
+      setRun(run({ status: 'completed' }), sessionTask([{ title: '整理成文', status: 'completed' }]));
+      render(<OverviewRunHeader />);
+      expect(screen.getByTestId('overview-run-header-steps').textContent).toBe('未完成');
+      expect(screen.getByTestId('overview-run-header-dot').getAttribute('aria-label')).toContain('未完成');
+    } finally {
+      cleanup();
+      useCronStore.setState({ executionsByJobId });
+      useSessionStore.setState({ sessions });
+    }
+  });
+
   it('updates the completed-looking steps when the current cron execution reports failure', () => {
     const { sessions } = useSessionStore.getState();
     const { executionsByJobId } = useCronStore.getState();
@@ -331,14 +373,20 @@ describe('OverviewRunHeader 细进度线', () => {
     expect(header.textContent).not.toMatch(/calendar|tool_running/);
   });
 
-  it('异常态显示人话结局，不出现 error/blocked 字样', () => {
+  it('取消态使用中性灰点与中性文案，不再标红，也不出现 error/blocked 字样', () => {
     setRun(run({ status: 'cancelled', startedAt: START, endedAt: START + 2_000 }));
     render(<OverviewRunHeader />);
+    const dot = screen.getByTestId('overview-run-header-dot');
     const phase = screen.getByTestId('overview-run-header-phase');
-    expect(phase.textContent).toBe('已取消 · 你停止了这次执行');
-    expect(screen.getByTestId('overview-run-header').textContent).not.toMatch(/cancelled|blocked|error/i);
+    expect(dot.getAttribute('data-tone')).toBe('cancelled');
+    expect(dot.className).toContain('bg-mark-neutral');
+    expect(dot.className).not.toContain('bg-mark-danger');
+    expect(phase.className).toContain('text-zinc-400');
+    expect(phase.className).not.toContain('text-badge-danger');
+    expect(phase.textContent).toBe('已取消 · 任务已停止');
+    expect(screen.getByTestId('overview-run-header').textContent).not.toMatch(/cancelled|blocked|error|你停止了/i);
   });
-  it('停止后：徽章步骤后缀、第二行红字同属「已取消」，不再并出「已完成」', () => {
+  it('停止后：徽章步骤后缀、第二行中性灰字同属「已取消」，不再并出「已完成」', () => {
     setRun(
       run({ status: 'cancelled', startedAt: START, endedAt: START + 2_000 }),
       sessionTask([
@@ -348,8 +396,9 @@ describe('OverviewRunHeader 细进度线', () => {
     );
     render(<OverviewRunHeader />);
     expect(screen.getByTestId('overview-run-header').getAttribute('data-run-status')).toBe('cancelled');
+    expect(screen.getByTestId('overview-run-header').getAttribute('data-tone')).toBe('cancelled');
     expect(screen.getByTestId('overview-run-header-steps').textContent).toBe('已取消');
-    expect(screen.getByTestId('overview-run-header-phase').textContent).toBe('已取消 · 你停止了这次执行');
+    expect(screen.getByTestId('overview-run-header-phase').textContent).toBe('已取消 · 任务已停止');
     expect(screen.getByTestId('overview-run-header').textContent).not.toContain('已完成');
   });
 

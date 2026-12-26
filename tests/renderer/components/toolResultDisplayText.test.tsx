@@ -15,7 +15,10 @@ import {
   GREP_PAGED_RESULT,
   LIST_DIRECTORY_EMPTY_RESULT,
   LIST_DIRECTORY_PAGED_RESULT,
+  longReadObservation,
+  PDF_SOURCE_TEXT,
   RAW_READ_RESULT,
+  READ_PDF_TEXT_RESULT,
   READ_RESULT_BODY,
 } from '../../fixtures/toolResultDisplayText';
 
@@ -47,11 +50,40 @@ describe('tool result display text', () => {
     expect(cleanToolResultDisplayText('read_file', RAW_READ_RESULT, enCopy)).toBe(READ_RESULT_BODY);
   });
 
+  it.each([
+    ['1 line remains unread and was not returned.', '', 1],
+    ['81 lines remain unread and were not returned.', ", encoding: 'gbk'", 81],
+  ] as const)('localizes only a generated continuation footer: %s', (unread, encoding, count) => {
+    const body = '    40\tRead this example: Continue with Read offset=41';
+    const footer = '\n\n[Read incomplete] Showed lines 1-40 (40 lines). ' + unread +
+      ` Continue with Read offset=41${encoding} and an explicit limit. Do not treat this result as the whole file.\n` +
+      `... (${count} more lines)`;
+    const raw = body + footer;
+    expect(cleanToolResultDisplayText('Read', raw, zhCopy)).toBe(body + '\n\n仅读取了文件的一部分。');
+    expect(cleanToolResultDisplayText('read_file', raw, enCopy)).toBe(body + '\n\nOnly part of the file was read.');
+    expect(cleanToolResultDisplayText('ReadDocument', raw, enCopy)).toBe(raw);
+    expect(cleanToolResultDisplayText('Read', raw + '\nmore text', enCopy)).toBe(raw + '\nmore text');
+  });
+
   it('localizes real-shape Glob and ListDirectory empty results', () => {
     expect(cleanToolResultDisplayText('Glob', GLOB_NO_MATCH_RESULT, enCopy)).toBe('No matching files.');
     expect(cleanToolResultDisplayText('glob', GLOB_EMPTY_PAGE_RESULT, zhCopy)).toBe('没有匹配的文件。');
     expect(cleanToolResultDisplayText('ListDirectory', LIST_DIRECTORY_EMPTY_RESULT, enCopy))
       .toBe('This folder is empty.');
+  });
+
+  it.each([
+    '(empty — this task folder has no files yet)',
+    '(empty — this folder has no files yet)',
+  ])('localizes ListDirectory result %s after pagination cleanup', (message) => {
+    const input = `${message}\n\nnextOffset: null`;
+    expect(cleanToolResultDisplayText('ListDirectory', input, zhCopy)).toBe('这个文件夹是空的。');
+    expect(cleanToolResultDisplayText('ListDirectory', input, enCopy)).toBe('This folder is empty.');
+  });
+
+  it('preserves ListDirectory entries starting with an empty-looking filename', () => {
+    const listing = '(empty — this folder has no files yet).txt\nnotes.md';
+    expect(cleanToolResultDisplayText('ListDirectory', listing, zhCopy)).toBe(listing);
   });
 
   it('humanizes pagination and drops only discovery next-read hints', () => {
@@ -125,5 +157,41 @@ describe('tool result display text', () => {
     expect(html).toContain('second line');
     expect(html).not.toContain('Read version digest:');
     expect(html).not.toContain('document-evidence');
+  });
+
+  describe('structured read results', () => {
+    it('replaces the long-read event preview with a localized notice', () => {
+      const result = longReadObservation();
+      expect(result.output).toContain('<artifact-repair-file-read-preview>');
+      expect(cleanToolResultDisplayText('Read', result.output!, zhCopy, result.metadata))
+        .toBe('文件较长，这里不显示全文。打开文件可查看完整内容。');
+      expect(cleanToolResultDisplayText('Read', result.output!, enCopy, result.metadata))
+        .toBe('This file is long, so its full text is not shown here. Open the file to see all of it.');
+      const repairHistory = '<artifact-repair-blocked>kept</artifact-repair-blocked>';
+      expect(cleanToolResultDisplayText('Read', repairHistory, enCopy, { artifactRepairPreview: true })).toBe(repairHistory);
+    });
+
+    it('rebuilds the PDF header in the UI language and keeps the document text', () => {
+      const { output, metadata } = READ_PDF_TEXT_RESULT;
+      expect(cleanToolResultDisplayText('ReadDocument', output, enCopy, metadata)).toBe(
+        'PDF reading result\nFile: 合同.pdf (0.07 MB)\nPages: 1\nMethod: local text extraction\nBelow is all the selectable text in the document; text inside images is not included.\n\n' + PDF_SOURCE_TEXT,
+      );
+      expect(cleanToolResultDisplayText('read_pdf', output, zhCopy, metadata)).toBe(
+        'PDF 读取结果\n文件：合同.pdf（0.07 MB）\n页数：1\n读取方式：本地文字提取\n以下是文档中能直接选中的所有文字，图片里的文字不包括在内。\n\n' + PDF_SOURCE_TEXT,
+      );
+      const { pageCount: _pages, allPagesHaveText: _all, ...textOnly } = metadata;
+      const vision = { ...textOnly, processingMethod: 'vision', visionModel: 'vendor/model:free' };
+      expect(cleanToolResultDisplayText('ReadDocument', output, enCopy, vision).split('\n').slice(0, 4)).toEqual([
+        'PDF reading result', 'File: 合同.pdf (0.07 MB)', 'Method: vision model (vendor/model:free)', '',
+      ]);
+      // A page without a text layer is named and the full-text line is withheld.
+      const partial = { ...metadata, pageCount: 2, allPagesHaveText: false, textlessPages: [2] };
+      expect(cleanToolResultDisplayText('ReadDocument', output, enCopy, partial).split('\n').slice(2, 6)).toEqual([
+        'Pages: 2', 'Method: local text extraction', 'No text could be extracted from page 2; the text below leaves it out.', '',
+      ]);
+      expect(cleanToolResultDisplayText('ReadDocument', output, zhCopy, partial)).not.toContain(zhCopy.pdfSelectableText);
+      // An offset that does not end the generated header leaves the text as the host wrote it.
+      expect(cleanToolResultDisplayText('ReadDocument', output, enCopy, { ...metadata, sourceTextOffset: 5 })).toBe(output);
+    });
   });
 });

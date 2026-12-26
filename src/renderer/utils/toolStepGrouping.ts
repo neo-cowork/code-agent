@@ -6,6 +6,7 @@
 import type { TraceNode } from '@shared/contract/trace';
 import type { Language } from '../i18n';
 import { turnDurationCopy } from '../i18n/turnDuration';
+import { isDelegationTool } from './agentActivity';
 import { foldTurnSessionTaskStatus } from './foldSessionTaskStatus';
 
 // Edit/Write 由 TurnDiffSummary 独立渲染，不进 step label
@@ -35,12 +36,8 @@ const MIN_GROUP_SIZE = 1;
 /**
  * 判断 tool_call 节点是否归 TurnDiffSummary 管
  */
-function isDiffOwnedToolNode(node: TraceNode): boolean {
-  return (
-    node.type === 'tool_call' &&
-    !!node.toolCall &&
-    DIFF_OWNED_TOOLS.has(node.toolCall.name)
-  );
+export function isDiffOwnedTool(name: string): boolean {
+  return DIFF_OWNED_TOOLS.has(name);
 }
 
 /**
@@ -82,8 +79,13 @@ export function groupAdjacentToolCalls(nodes: TraceNode[]): DisplayNode[] {
     if (absorbedNodeIds.has(node.id)) {
       continue;
     }
-    if (node.type === 'tool_call' && node.toolCall && !isDiffOwnedToolNode(node)) {
+    if (node.type === 'tool_call' && node.toolCall && !isDiffOwnedTool(node.toolCall.name)) {
+      // Stop 后保留派发行，不能把它收进前后步骤的折叠组。
+      const standalone = isDelegationTool(node.toolCall.name)
+        && (node.metadata?.streamInterruptionReason === 'user' || node.toolCall._streaming);
+      if (standalone) flush();
       buffer.push(node);
+      if (standalone) flush();
     } else if (isHoistedTimelineNode(node)) {
       // 横幅保留在原 turn 的固定槽，不打断相邻工具聚合。
       result.push({ kind: 'node', node });

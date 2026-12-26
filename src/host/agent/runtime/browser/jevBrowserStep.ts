@@ -2,6 +2,7 @@
 // Jev browser step loop — execute_goal inner ring, fail-closed to main model
 // ============================================================================
 
+import { extractTaskUrls } from './taskUrlText';
 import {
   BROWSER_STEP_OPERATIONS,
   BROWSER_STEP_THRESHOLDS,
@@ -28,6 +29,7 @@ import {
   type JevCapturedSnapshot,
   type PreparedJevSnapshot,
 } from '../../../services/infra/browser/jevBrowserSnapshotPrep';
+import { MissingBrowserTargetRefError } from '../../../services/infra/browser/targetRefRegistry';
 import type { ToolContext, ToolExecutionResult } from '../../../tools/types';
 import type { Logger } from '../../../protocol/tools';
 import { createLogger } from '../../../services/infra/logger';
@@ -38,8 +40,12 @@ import {
   extractJevAssertions,
   pageFingerprint,
   quotedFillNeedles,
+  sanitizeJevOverrides,
+  visibleHeadings,
   type JevPageAssertion,
 } from './jevBrowserAssertions';
+import { formResultOutput, JevFormLedger, liveFormFields } from './jevBrowserFormLedger';
+import type { JevCommitEvidence } from '../../../services/infra/browser/jevSessionCommands';
 import {
   createManagedJevBrowserHost,
   isBlockedSystemUrl,
@@ -53,7 +59,6 @@ const BROWSER_JEV_TIME_LIMIT_MS = 100_000;
 const BROWSER_JEV_DEFAULT_BUDGET_USD = 0.03;
 const NO_PROGRESS_LIMIT = 3;
 const UPLOAD_TASK = /upload|上传|file|文件|传上/i;
-const TASK_URL_RE = /https?:\/\/[^\s<>"'`)]+/i;
 const MANUAL_TAKEOVER_COPY = /manual takeover|user takeover|take over manually|requires manual|人工接管|用户接管/i;
 const COMPLETION_TRIGGER_RE = /(?:(?:^|[.。!！?？;；,，]\s*)(?:(?:keep\s+going|continue|proceed|repeat|loop|go\s+on|stay|wait)\s+|(?:继续|保持|重复)\s*)?(?:until\b|直到)|\s+(?:until\b|直到)|直到(?=页面|显示|出现|看到|进入|跳转|变成|变为|完成))/gi;
 
@@ -247,8 +252,7 @@ function resolveSoftStepLimit(): number {
 }
 
 function extractTaskUrl(task: string): string | null {
-  const match = task.match(TASK_URL_RE);
-  return match ? match[0] : null;
+  return extractTaskUrls(task)[0] ?? null;
 }
 
 function capturedHasPasswordOrForm(captured: JevCapturedSnapshot): boolean {
@@ -295,7 +299,7 @@ function sameUrl(current: string, target: string): boolean {
   }
 }
 
-async function evidenceFrom(host: JevBrowserHost, captured: JevCapturedSnapshot) {
+async function evidenceFrom(host: JevBrowserHost, captured: JevCapturedSnapshot, visibleText?: string) {
   let formValues: Record<string, string> = {};
   let formValuesError: string | undefined;
   try {
@@ -304,10 +308,13 @@ async function evidenceFrom(host: JevBrowserHost, captured: JevCapturedSnapshot)
     formValuesError = error instanceof Error ? error.message : String(error);
   }
   const downloads = await host.listDownloads();
+  const pageText = visibleText ?? await host.getVisibleText();
   return {
     url: captured.snapshot.url,
     title: captured.snapshot.title,
-    headings: captured.snapshot.headings,
+    // Page copy is what the user sees: hidden headings are not evidence.
+    pageText,
+    headings: visibleHeadings(captured.snapshot.headings, pageText),
     elements: captured.snapshot.interactiveElements.map((element) => ({
       text: element.text,
       ariaLabel: element.ariaLabel,
@@ -365,14 +372,19 @@ async function runJevBrowserStepLoop(
   const recentSteps: Array<{ op: string; target_name: string; result: string }> = [];
   let truncatedWithoutScroll = 0;
   let incompatibleRetryUsed = false;
+  let navigatedTab: string | undefined;
+  let refreshedFill = false;
   let carriedSnapshot: JevCapturedSnapshot | undefined;
   let carriedPrepared: PreparedJevSnapshot | undefined;
+  let retriedFirstCapture = false;
+  const ledger = new JevFormLedger(typeof input.task === 'string' ? input.task : '');
 
   const finish = (
     status: JevBrowserStepStatus,
     reason: string | undefined,
     extra: Record<string, unknown> = {},
   ): JevBrowserStepResult => {
+    const plain = reason ? `Jev browser step ${status}: ${reason}` : `Jev browser step ${status}`;
     const result: JevBrowserStepResult = {
       status,
       fallback: status === 'fallback',
@@ -383,8 +395,8 @@ async function runJevBrowserStepLoop(
       jevUsd: spentUsd,
       jevChars,
       steps,
-      output: reason ? `Jev browser step ${status}: ${reason}` : `Jev browser step ${status}`,
-      metadata: extra,
+      output: formResultOutput(status, reason, ledger, extra.unconfirmed, plain) ?? plain,
+      metadata: ledger.sentFormData ? { ...extra, sentFormData: true } : extra,
     };
     // Keep fallback entries so sticky_visual / consecutiveJevFailures survive a later execute_goal in this turn.
     if (status !== 'fallback') turnStates.delete(key);
@@ -393,8 +405,23 @@ async function runJevBrowserStepLoop(
 
   if (typeof input.task !== 'string' || !input.task.trim()) return finish('fallback', 'empty_task');
   const task = input.task;
-  const hasExplicitAssertions = Boolean(input.assertions && input.assertions.length > 0);
-  const assertions = extractJevAssertions(task, input.assertions);
+  // Every override dropped (e.g. {type, text} items) falls back to task extraction.
+  const explicit = sanitizeJevOverrides(input.assertions);
+  const hasExplicitAssertions = Boolean(explicit);
+  const assertions = explicit ?? extractJevAssertions(task);
+  // Page checks alone cannot certify form data: each value this run typed must be settled too.
+  const verdict = (
+    evaluated: ReturnType<typeof evaluateJevAssertions>,
+    { formValues, pageText }: { formValues: Record<string, string>; pageText: string },
+  ): JevBrowserStepResult | undefined => {
+    ledger.observe(evaluated.results);
+    if (!evaluated.allMet || steps === 0) return undefined;
+    const form = ledger.check(formValues, assertions, pageText);
+    if (form.settled) return finish('done_verified', undefined, { assertions: evaluated.results });
+    // Values still waiting in the form: keep going so the form gets sent.
+    if (form.waiting) return undefined;
+    return finish('fallback', 'form_unconfirmed', { assertions: evaluated.results, unconfirmed: form.unconfirmed });
+  };
 
   if (turn.mode === 'sticky_visual') {
     return finish('fallback', 'sticky_visual');
@@ -477,7 +504,7 @@ async function runJevBrowserStepLoop(
       );
     }
 
-    const { formValuesError, ...evidence } = await evidenceFrom(deps.host, captured);
+    const { formValuesError, ...evidence } = await evidenceFrom(deps.host, captured, visibleText);
     if (formValuesError) {
       return finish('fallback', `form_values_unavailable: ${formValuesError}`);
     }
@@ -489,15 +516,29 @@ async function runJevBrowserStepLoop(
       });
     carriedPrepared = undefined;
 
-    const evaluated = evaluateJevAssertions(assertions, evidence);
+    const evaluated = evaluateJevAssertions(assertions, {
+      ...evidence,
+      fields: liveFormFields(prepared.collected, evidence.formValues),
+      submittedFields: ledger.submitted,
+    });
     // Override and self-extracted share this gate: steps=0 (navigate-before-loop
     // does not count) cannot done_verified. Models must not pass a trivial
     // assertion like url_includes:'/' and skip the action.
-    if (evaluated.allMet && steps > 0) {
-      return finish('done_verified', undefined, { assertions: evaluated.results });
-    }
+    const settled = verdict(evaluated, evidence);
+    if (settled) return settled;
 
     if (prepared.selected.length === 0) {
+      if (steps === 0 && !retriedFirstCapture) {
+        // The first screen can be captured before the form renders: wait for load and look once more.
+        retriedFirstCapture = true;
+        const readyState = await deps.host.waitForLoad();
+        (context.logger ?? logger).warn('browser jev empty first capture', {
+          url: captured.snapshot.url.split(/[?#]/)[0],
+          readyState,
+          interactiveCount: captured.snapshot.interactiveElements.length,
+        });
+        continue;
+      }
       turn.emptyWindowRounds += 1;
       if (turn.emptyWindowRounds === 1) {
         await deps.host.scroll('down');
@@ -630,10 +671,19 @@ async function runJevBrowserStepLoop(
       }
     }
 
+    const previousNavigation = navigatedTab;
+    navigatedTab = undefined;
+    let typedValue: string | undefined;
+    let commit = undefined as JevCommitEvidence | undefined;
+    const onCommit = (evidence: JevCommitEvidence) => {
+      commit = evidence;
+    };
     let opResult = 'ok';
     try {
       if (applied.operation === 'click' && target) {
-        await deps.host.clickTargetRef(target.targetRef);
+        const navigated = await deps.host.clickTargetRef(target.targetRef, onCommit) === 'navigated';
+        if (navigated) navigatedTab = target.targetRef.tabId;
+        commit ??= { leftDocument: navigated, sent: [] };
       } else if (applied.operation === 'type' && target) {
         const value = await generateTypeValue(
           task,
@@ -645,12 +695,14 @@ async function runJevBrowserStepLoop(
         );
         if (typeof value !== 'string') return finish('fallback', value.miss);
         await deps.host.typeTargetRef(target.targetRef, value);
+        typedValue = value;
       } else if (applied.operation === 'scroll_down') {
         await deps.host.scroll('down');
       } else if (applied.operation === 'scroll_up') {
         await deps.host.scroll('up');
       } else if (applied.operation === 'press_enter') {
-        await deps.host.pressEnter();
+        await deps.host.pressEnter(onCommit);
+        commit ??= { leftDocument: false, sent: [] };
       } else if (applied.operation === 'wait') {
         await deps.host.wait(1000);
       } else if (applied.operation === 'stop') {
@@ -658,7 +710,15 @@ async function runJevBrowserStepLoop(
       }
     } catch (error) {
       if (isStaleTargetRefError(error)) {
-        // 与基线对齐：不按 name 重绑（重名控件会误点别的元素），stale 直接交回主模型重选。
+        // A surface observation can replace the registry after navigation.
+        // Re-enter every guard with fresh candidates, never replay by name.
+        if (!refreshedFill && applied.operation === 'type' && target && previousNavigation
+          && previousNavigation === target.targetRef.tabId && error instanceof MissingBrowserTargetRefError
+          && error.refId === target.targetRef.refId && error.snapshotId === captured.snapshot.snapshotId) {
+          refreshedFill = true;
+          logDecision('browser jev refresh before fill', { refId: error.refId });
+          continue;
+        }
         return finish('fallback', 'stale_target: 目标已失效，请重新观察页面');
       } else if (MUTATING_OPERATIONS.has(applied.operation)) {
         // 超时/异常不代表动作未送达（如点击已提交支付但 Promise 超时）。
@@ -684,16 +744,24 @@ async function runJevBrowserStepLoop(
     if (afterFormValuesError) {
       return finish('fallback', `form_values_unavailable: ${afterFormValuesError}`);
     }
+    if (typedValue !== undefined && target) {
+      // Read back from the after-type evidence of the same tab; the typed string is not proof.
+      ledger.typed(target, typedValue, after.snapshot.tabId === target.targetRef.tabId ? afterEvidence.formValues : undefined);
+    }
+    if (commit) ledger.committed(commit);
     // 完成优先于撞限：步后就地判一次断言。圈头的时限/软步顶检查先于断言评估，
     // 恰在上限那一步完成的任务要等下一圈才被评估，而下一圈第一件事就是撞限返回。
     // steps>0 与圈头门同形（此处 steps 必 ≥1，防止将来有人把这段挪回步前）。
-    const afterEvaluated = evaluateJevAssertions(assertions, afterEvidence);
-    if (afterEvaluated.allMet && steps > 0) {
-      return finish('done_verified', undefined, { assertions: afterEvaluated.results });
-    }
     const afterPrepared = prepareJevBrowserSnapshot(after, task, {
       formValues: afterEvidence.formValues,
     });
+    const afterEvaluated = evaluateJevAssertions(assertions, {
+      ...afterEvidence,
+      fields: liveFormFields(afterPrepared.collected, afterEvidence.formValues),
+      submittedFields: ledger.submitted,
+    });
+    const afterSettled = verdict(afterEvaluated, afterEvidence);
+    if (afterSettled) return afterSettled;
     carriedPrepared = mutate === 'empty-window' ? undefined : afterPrepared;
     const inView = afterPrepared.collected
       .filter((candidate) => candidate.inView)

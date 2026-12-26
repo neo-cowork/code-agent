@@ -2,6 +2,7 @@ import type { ToolDefinition } from '../../../../shared/contract';
 import type { ModelConfig } from '../../../../shared/contract/model';
 import type { ModelMessage } from '../../loopTypes';
 import { getConfiguredApplicationRunRegistry } from '../../../app/applicationRunRegistry';
+import { getRefusedProvider } from '../../../model/providerFallbackConsent';
 import { QuotaWaitSuspendError } from '../../../model/providers/quotaWaitSuspend';
 import {
   classifyModelEnvBlocker,
@@ -48,10 +49,11 @@ export async function settleModelEnvBlockedInference(input: {
     return false;
   }
 
-  markProviderExhaustedForRun(runId, failedConfig.provider);
+  const failedProvider = getRefusedProvider(error) ?? failedConfig.provider;
+  markProviderExhaustedForRun(runId, failedProvider);
   const configService = getConfigService();
   const candidate = pickAvailableModel({
-    currentProvider: failedConfig.provider,
+    currentProvider: failedProvider,
     messages,
     configService,
     runId,
@@ -63,13 +65,13 @@ export async function settleModelEnvBlockedInference(input: {
   });
   let providerDisplayName: string | undefined;
   try {
-    providerDisplayName = configService.getSettings().models?.providers?.[failedConfig.provider]?.displayName;
+    providerDisplayName = configService.getSettings().models?.providers?.[failedProvider]?.displayName;
   } catch {
     providerDisplayName = undefined;
   }
   const notice = classifyModelEnvBlocker({
     error,
-    provider: failedConfig.provider,
+    provider: failedProvider,
     providerDisplayName,
     sessionId: ctx.runtime.sessionId,
     runId,
@@ -80,7 +82,7 @@ export async function settleModelEnvBlockedInference(input: {
   await publishEnvAssistNotice(notice, ctx.runtime.onEvent);
   return settleEnvBlockedModel({
     runId,
-    block: { class: blockerClass, target: failedConfig.provider },
+    block: { class: blockerClass, target: failedProvider },
     markCancelled: () => ctx.runtime.control.markCancelled(),
   });
 }

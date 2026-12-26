@@ -1,6 +1,12 @@
 import type { ServiceApiKey } from '../../../shared/contract/configService';
 import type { AppSettings } from '../../../shared/contract';
-import { DEFAULT_MODELS } from '../../../shared/constants';
+import {
+  DEFAULT_MODELS,
+  getProviderEndpoint,
+  normalizeProviderId,
+  resolveRetiredModelMigration,
+} from '../../../shared/constants';
+import modelCatalog from '../../../shared/model-catalog.json';
 
 const CLOUD_MANAGED_SERVICE_KEY_PREFIX = 'cloud-service-key:';
 const CLOUD_MANAGED_SERVICE_BASE_URL_PREFIX = 'serviceBaseUrl.cloud.';
@@ -88,5 +94,92 @@ export function migrateQuickFreeTierToOkiFlash(models: AppSettings['models']): n
     models.routing.fast.model = DEFAULT_MODELS.quick;
     migrated += 1;
   }
+  return migrated;
+}
+
+function resolveManagedBuiltinProvider(providerId: string | undefined): string | undefined {
+  const canonical = normalizeProviderId(providerId);
+  return canonical !== undefined && canonical !== 'local' && canonical !== 'custom'
+    ? canonical
+    : undefined;
+}
+
+const CATALOG_API_URL_BY_PROVIDER = new Map<string, string | undefined>(
+  modelCatalog.providers.map((provider) => [provider.id, normalizeBaseUrl(provider.apiUrl)]),
+);
+
+function hasCustomRelayBaseUrl(canonicalProvider: string, baseUrl: string | undefined): boolean {
+  const configured = normalizeBaseUrl(baseUrl);
+  if (!configured) return false;
+  const registryEndpoint = normalizeBaseUrl(getProviderEndpoint(canonicalProvider));
+  const catalogEndpoint = CATALOG_API_URL_BY_PROVIDER.get(canonicalProvider);
+  return configured !== registryEndpoint && configured !== catalogEndpoint;
+}
+
+/**
+ * Rewrite stored picks in `settings.models` ONLY when `(provider, model)` matches
+ * a confirmed retired entry in `MODEL_MIGRATIONS` for that owning built-in provider
+ * using its official endpoint (not a custom relay `baseUrl`).
+ * Still-on-sale models, uncertain legacy models, same-name models on a different
+ * built-in provider, relay/third-party providers, and `settings.contextCompression`
+ * (owned separately) are never touched.
+ * Idempotent: running a second time returns 0 and mutates nothing.
+ */
+export function migrateRetiredCatalogModels(models: AppSettings['models']): number {
+  let migrated = 0;
+  const customBaseUrlProviders = new Set<string>();
+
+  for (const [providerId, providerConfig] of Object.entries(models.providers ?? {})) {
+    const canonicalProvider = resolveManagedBuiltinProvider(providerId);
+    if (!providerConfig || !canonicalProvider) continue;
+    if (hasCustomRelayBaseUrl(canonicalProvider, providerConfig.baseUrl)) {
+      customBaseUrlProviders.add(canonicalProvider);
+      continue;
+    }
+
+    const targetModel = resolveRetiredModelMigration(canonicalProvider, providerConfig.model);
+    if (targetModel && targetModel !== providerConfig.model) {
+      providerConfig.model = targetModel;
+      migrated += 1;
+    }
+
+    if (providerConfig.models) {
+      for (const [modelId, entry] of Object.entries(providerConfig.models)) {
+        const entryTarget = resolveRetiredModelMigration(canonicalProvider, modelId);
+        if (!entryTarget || entryTarget === modelId) continue;
+        const { label: _retiredLabel, ...preservedSettings } = entry;
+        providerConfig.models[entryTarget] = {
+          ...preservedSettings,
+          ...providerConfig.models[entryTarget],
+        };
+        delete providerConfig.models[modelId];
+        migrated += 1;
+      }
+    }
+  }
+
+  for (const route of Object.values(models.routing ?? {})) {
+    const canonicalProvider = resolveManagedBuiltinProvider(route?.provider);
+    if (!route || !canonicalProvider || customBaseUrlProviders.has(canonicalProvider)) continue;
+    const target = resolveRetiredModelMigration(canonicalProvider, route.model);
+    if (target && target !== route.model) {
+      route.model = target;
+      migrated += 1;
+    }
+  }
+
+  const profiles = models.taskStrategy?.profiles;
+  if (profiles) {
+    for (const slot of Object.values(profiles)) {
+      const canonicalProvider = resolveManagedBuiltinProvider(slot?.provider);
+      if (!slot || !canonicalProvider || customBaseUrlProviders.has(canonicalProvider)) continue;
+      const target = resolveRetiredModelMigration(canonicalProvider, slot.model);
+      if (target && target !== slot.model) {
+        slot.model = target;
+        migrated += 1;
+      }
+    }
+  }
+
   return migrated;
 }

@@ -70,6 +70,10 @@ import {
 import { registerUserQuestionRoute } from '../../../../../src/host/services/capabilities/hostCapabilityPorts';
 import { IPC_CHANNELS } from '../../../../../src/shared/ipc';
 
+const sendsOn = (channel: string) => sendMock.mock.calls.filter((call) => call[0] === channel);
+const askSends = () => sendsOn(IPC_CHANNELS.USER_QUESTION_ASK);
+const closedSends = () => sendsOn(IPC_CHANNELS.USER_QUESTION_CLOSED);
+
 let cleanupVoiceQuestionRoute: (() => void | Promise<void>) | undefined;
 
 function makeLogger(): Logger {
@@ -180,8 +184,11 @@ describe('AskUserQuestion IPC protocol invariants', () => {
     promise.catch(() => void 0);
 
     // ── send shape (LLM/renderer 协议) ──
-    expect(sendMock).toHaveBeenCalledTimes(1);
-    const [channel, payload] = sendMock.mock.calls[0];
+    // abort 收口会再发一条 user-question:closed。提问本身仍只发一次。
+    expect(askSends()).toHaveLength(1);
+    expect(closedSends()).toHaveLength(1);
+    const [channel, payload] = askSends()[0];
+    expect(closedSends()[0][1]).toMatchObject({ id: payload.id, sessionId: payload.sessionId });
     expect(channel).toBe('user-question:ask');
     expect(channel).toBe(IPC_CHANNELS.USER_QUESTION_ASK);
     expect(payload).toMatchObject({
@@ -620,8 +627,8 @@ describe('AskUserQuestion 同轮重复问句回放', () => {
   ) {
     const handler = await askUserQuestionModule.createHandler();
     const promise = handler.execute({ questions }, ctx, canUseTool);
-    await vi.waitFor(() => expect(sendMock.mock.calls.length).toBeGreaterThan(callIndex));
-    const request = sendMock.mock.calls[callIndex][1];
+    await vi.waitFor(() => expect(askSends().length).toBeGreaterThan(callIndex));
+    const request = askSends()[callIndex][1];
     await responseHandlerRef.fn?.({}, { requestId: request.id, answers: { 确认: '继续' } });
     return promise;
   }
@@ -632,7 +639,8 @@ describe('AskUserQuestion 同轮重复问句回放', () => {
 
     const first = await executeAndAnswer(ctx, replayQuestions, 0, canUseTool);
     expect(first).toMatchObject({ ok: true, output: 'User responses:\n[确认]: 继续' });
-    expect(sendMock).toHaveBeenCalledTimes(1);
+    expect(askSends()).toHaveLength(1);
+    expect(closedSends()).toHaveLength(1);
     expect(canUseTool).toHaveBeenCalledTimes(1);
 
     const handler = await askUserQuestionModule.createHandler();
@@ -642,7 +650,8 @@ describe('AskUserQuestion 同轮重复问句回放', () => {
       expect(second.output).toContain('User responses:\n[确认]: 继续');
       expect(second.output).toContain('你这轮已答过');
     }
-    expect(sendMock).toHaveBeenCalledTimes(1);
+    expect(askSends()).toHaveLength(1);
+    expect(closedSends()).toHaveLength(1);
     expect(canUseTool).toHaveBeenCalledTimes(1);
   });
 
@@ -664,7 +673,8 @@ describe('AskUserQuestion 同轮重复问句回放', () => {
     const second = await handler.execute({ questions: reordered }, ctx, allowAll);
     expect(second.ok).toBe(true);
     if (second.ok) expect(second.output).toContain('你这轮已答过');
-    expect(sendMock).toHaveBeenCalledTimes(1);
+    expect(askSends()).toHaveLength(1);
+    expect(closedSends()).toHaveLength(1);
   });
 
   it('选项集合不同（新增选项）视为语义不同，照弹', async () => {
@@ -682,7 +692,8 @@ describe('AskUserQuestion 同轮重复问句回放', () => {
     ];
     const second = await executeAndAnswer(ctx, withNewOption, 1);
     expect(second).toMatchObject({ ok: true, output: 'User responses:\n[确认]: 继续' });
-    expect(sendMock).toHaveBeenCalledTimes(2);
+    expect(askSends()).toHaveLength(2);
+    expect(closedSends()).toHaveLength(2);
   });
 
   it('跨轮不回放', async () => {
@@ -691,7 +702,8 @@ describe('AskUserQuestion 同轮重复问句回放', () => {
     const nextTurnCtx = makeCtx({ turnId: 'turn-replay-4b' });
     const second = await executeAndAnswer(nextTurnCtx, replayQuestions, 1);
     expect(second).toMatchObject({ ok: true, output: 'User responses:\n[确认]: 继续' });
-    expect(sendMock).toHaveBeenCalledTimes(2);
+    expect(askSends()).toHaveLength(2);
+    expect(closedSends()).toHaveLength(2);
   });
 
   it('跨会话不回放', async () => {
@@ -700,7 +712,8 @@ describe('AskUserQuestion 同轮重复问句回放', () => {
     const otherSessionCtx = makeCtx({ sessionId: 'sess-2', turnId: 'turn-replay-5' });
     const second = await executeAndAnswer(otherSessionCtx, replayQuestions, 1);
     expect(second).toMatchObject({ ok: true, output: 'User responses:\n[确认]: 继续' });
-    expect(sendMock).toHaveBeenCalledTimes(2);
+    expect(askSends()).toHaveLength(2);
+    expect(closedSends()).toHaveLength(2);
   });
 
   it('生产形状：两次调用 turnId 不同、runId 相同（跨模型迭代）仍命中回放', async () => {
@@ -724,7 +737,8 @@ describe('AskUserQuestion 同轮重复问句回放', () => {
       expect(second.output).toContain('User responses:\n[确认]: 继续');
       expect(second.output).toContain('你这轮已答过');
     }
-    expect(sendMock).toHaveBeenCalledTimes(1);
+    expect(askSends()).toHaveLength(1);
+    expect(closedSends()).toHaveLength(1);
   });
 
   it('跨 run 不回放（turnId 相同、runId 不同照弹）', async () => {
@@ -732,7 +746,8 @@ describe('AskUserQuestion 同轮重复问句回放', () => {
 
     const second = await executeAndAnswer(makeCtx({ runId: 'run-b', turnId: 'iter-1' }), replayQuestions, 1);
     expect(second).toMatchObject({ ok: true, output: 'User responses:\n[确认]: 继续' });
-    expect(sendMock).toHaveBeenCalledTimes(2);
+    expect(askSends()).toHaveLength(2);
+    expect(closedSends()).toHaveLength(2);
   });
 
   it('选项只有 label 没有 description：正常弹卡不抛错，且可回放', async () => {
@@ -752,7 +767,8 @@ describe('AskUserQuestion 同轮重复问句回放', () => {
     const second = await handler.execute({ questions: noDescQuestions }, ctx, allowAll);
     expect(second.ok).toBe(true);
     if (second.ok) expect(second.output).toContain('你这轮已答过');
-    expect(sendMock).toHaveBeenCalledTimes(1);
+    expect(askSends()).toHaveLength(1);
+    expect(closedSends()).toHaveLength(1);
   });
 
   it('run 结束清空缓存后同问照弹', async () => {
@@ -763,7 +779,8 @@ describe('AskUserQuestion 同轮重复问句回放', () => {
 
     const second = await executeAndAnswer(ctx, replayQuestions, 1);
     expect(second).toMatchObject({ ok: true, output: 'User responses:\n[确认]: 继续' });
-    expect(sendMock).toHaveBeenCalledTimes(2);
+    expect(askSends()).toHaveLength(2);
+    expect(closedSends()).toHaveLength(2);
   });
 
   it('无 turnId/runId 的 ctx 不缓存也不回放（保守照弹）', async () => {
@@ -772,8 +789,8 @@ describe('AskUserQuestion 同轮重复问句回放', () => {
 
     const handler = await askUserQuestionModule.createHandler();
     const promise = handler.execute({ questions: replayQuestions }, ctx, allowAll);
-    await vi.waitFor(() => expect(sendMock).toHaveBeenCalledTimes(2));
-    const request = sendMock.mock.calls[1][1];
+    await vi.waitFor(() => expect(askSends()).toHaveLength(2));
+    const request = askSends()[1][1];
     await responseHandlerRef.fn?.({}, { requestId: request.id, answers: { 确认: '继续' } });
     const second = await promise;
     expect(second.ok).toBe(true);
@@ -783,7 +800,8 @@ describe('AskUserQuestion 同轮重复问句回放', () => {
   it('abortSignal 已取消且有缓存：返回 ABORTED 而非回放旧答案', async () => {
     const ctx = makeCtx({ runId: 'run-abort-1', turnId: 'iter-1' });
     await executeAndAnswer(ctx, replayQuestions, 0);
-    expect(sendMock).toHaveBeenCalledTimes(1);
+    expect(askSends()).toHaveLength(1);
+    expect(closedSends()).toHaveLength(1);
 
     const ctrl = new AbortController();
     ctrl.abort();
@@ -795,7 +813,8 @@ describe('AskUserQuestion 同轮重复问句回放', () => {
     );
     expect(second.ok).toBe(false);
     if (!second.ok) expect(second.code).toBe('ABORTED');
-    expect(sendMock).toHaveBeenCalledTimes(1);
+    expect(askSends()).toHaveLength(1);
+    expect(closedSends()).toHaveLength(1);
   });
 
   it('多问题卡只答部分 header：正常返回但不缓存，二次同问照弹', async () => {
@@ -831,7 +850,8 @@ describe('AskUserQuestion 同轮重复问句回放', () => {
     // 残缺答案未缓存：同 run 同问第二次必须照弹，不回放不完整结果。
     const second = await executeAndAnswer(ctx, multiQuestions, 1);
     expect(second.ok).toBe(true);
-    expect(sendMock).toHaveBeenCalledTimes(2);
+    expect(askSends()).toHaveLength(2);
+    expect(closedSends()).toHaveLength(2);
   });
 });
 

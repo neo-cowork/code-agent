@@ -7,12 +7,31 @@ export const INFERENCE_TIMEOUTS = {
    * 挂死会话即此形态。普通瞬态错误（502/ECONNRESET，秒级失败）的重试预算不变。
    */
   TIMEOUT_RETRY_MAX: 2,
+  /** Attended computer tasks, measured from serialized request dispatch. */
+  COMPUTER_USE_FIRST_OUTPUT_MS: 15_000,
+  // Hidden reasoning does not extend this final wait for visible output.
+  COMPUTER_USE_RETRY_MS: 60_000,
+  COMPUTER_USE_SIZE_ALLOWANCE: { bytes: 32 * 1024, ms: 1_000, maxMs: 15_000 },
   /** artifact 修复 compact 重发（更小上下文单发）的整请求超时 */
   ARTIFACT_COMPACT_RETRY_REQUEST_MS: 90_000,
   /** 同上：首字节超时 */
   ARTIFACT_COMPACT_RETRY_FIRST_BYTE_MS: 20_000,
   /** 同上：无数据间隔超时 */
   ARTIFACT_COMPACT_RETRY_INACTIVITY_MS: 45_000,
+  /** 前台指挥面（仅轻读与 delegate_task 派发）流式首字节超时 */
+  FOREGROUND_COMMAND_CENTER_FIRST_BYTE_MS: 30_000,
+  /** 前台指挥面流式 chunk 间无数据超时（防半截 delegate_task 卡满 120s 预算） */
+  FOREGROUND_COMMAND_CENTER_INACTIVITY_MS: 30_000,
+  /** 长内容/产物文件生成（AI SDK 流式路径）首字节超时 */
+  ARTIFACT_STREAM_FIRST_BYTE_MS: 60_000,
+  /** 长内容/产物文件生成（AI SDK 流式路径）chunk 间无数据超时（覆盖上游拼装长 Write 参数静默窗口） */
+  ARTIFACT_STREAM_INACTIVITY_MS: 180_000,
+  /** 长内容/产物文件生成流式断流耗尽后的单次非流式兜底请求超时 */
+  ARTIFACT_NON_STREAMING_FALLBACK_MS: 300_000,
+  /** 快模型旁路未显式传 signal 时的单次请求兜底超时（对齐最长调用方预算 SKILL_REVIEW.TIMEOUT_MS=90s，防无界挂满 undici 300s） */
+  QUICK_MODEL_REQUEST_MS: 90_000,
+  /** 记忆模型旁路未显式传 signal 时的单次请求兜底超时（对齐复盘 SKILL_REVIEW.TIMEOUT_MS=90s；整理 60s 等更短预算调用方显式传 signal） */
+  MEMORY_MODEL_REQUEST_MS: 90_000,
 } as const;
 
 /** MCP 连接超时配置 */
@@ -61,8 +80,43 @@ export const MCP_TIMEOUTS = {
   APP_HANDSHAKE: 15_000,
 } as const;
 
+export const LSP_PROCESS = {
+  /** graceful shutdown/exit 请求等待上限；超过后直接按进程树终止，避免吞掉宿主 1s 停机步预算 */
+  SHUTDOWN_REQUEST_MS: 500,
+  /** 进程树 SIGTERM 后升级 SIGKILL 的宽限 */
+  TERMINATE_GRACE_MS: 250,
+  /** 进程树存活探测间隔 */
+  TERMINATE_POLL_MS: 50,
+  /** 确认进程树退出的总上限 */
+  TERMINATE_CONFIRM_MS: 1_000,
+  /** 宿主崩溃看门狗探活间隔 */
+  WATCHDOG_POLL_MS: 500,
+  /** 会话 LSP 引用无活动后的默认回收等待 */
+  IDLE_REAP_TTL_MS: 15 * 60_000,
+  /** 空闲回收扫描间隔 */
+  IDLE_REAP_SCAN_MS: 30_000,
+  /** 失败语言服务器的重试最小间隔（防止安装失败循环打满 CPU） */
+  FAILED_SERVER_RETRY_MIN_INTERVAL_MS: 60_000,
+} as const;
+
 export const CUA_APP_NAME_TIMEOUTS = {
   PLIST_READ_MS: 1_000,
+} as const;
+
+/**
+ * 桌面滚动送达后，画面没变时再观察的间隔（滚动可能在驱动返回后才结束）。
+ * WINDOW_MS 内才会开始新的一次观察。真机一次观察要 0.3～0.8 秒，所以单次另给上限，超时就当没法核对。
+ */
+export const CUA_SCROLL_CHECK = {
+  RECHECK_DELAYS_MS: [200, 300, 400],
+  WINDOW_MS: 1_000,
+  LOOK_TIMEOUT_MS: 3_000,
+} as const;
+
+/** Short, independent deadlines for the read-only coordinate-click checks. */
+export const CUA_POINT_CLICK_CHECK = {
+  LIST_TIMEOUT_MS: 750,
+  ZOOM_TIMEOUT_MS: 1_500,
 } as const;
 
 /** DAG 调度器配置 */
@@ -143,6 +197,9 @@ export const INTERACTION_TIMEOUTS = {
    * 等待用户，等待期间由 beginHumanWait/endHumanWait 暂停该会话的工具计时。
    */
   PARKED_APPROVAL: 86_400_000,
+  WAKE_OWNER_WAIT: 35_000,
+  WAKE_OWNER_POLL: 250,
+  WAKE_APPROVAL_RECHECK: 30_000,
   /** cron/heartbeat 及断线续跑的停车审批无人应答降级期限（30 分钟）；channel/voice 仍走 24h 兜底。 */
   UNATTENDED_PARKED_APPROVAL_DEGRADE: 1_800_000,
   /** Pending mail drafts remain available for seven days from creation. */
@@ -270,6 +327,8 @@ export const LIBRARY_TIMEOUTS = {
 /** 浏览器操作超时 */
 export const BROWSER_TIMEOUTS = {
   APPROVAL_TARGET_LOOKUP: 1_500,
+  /** Allow two preview lookup intervals for service resolution and DOM inspection together. */
+  APPROVAL_SUBMIT_PROBE: 3_000,
   /** Minimum age before crash-leftover isolated profiles may be reclaimed. */
   ISOLATED_PROFILE_SWEEP_GRACE: 10 * 60_000,
   /** Longer grace for pre-marker (no owner file) profiles, whose liveness can only be inferred. */
@@ -314,6 +373,7 @@ export const BROWSER_TIMEOUTS = {
    * 回收路径在放回池子之前要等这次读取；页面主线程卡住时不能把清理挂死。
    */
   KEPT_RESULT_SNAPSHOT_CAPTURE: 5_000,
+  KEPT_RESULT_SNAPSHOT_RESOURCES: 2_000,
 } as const;
 
 /** artifact_runnable 断言家族超时（浏览器类走 GAME_VALIDATION_TIMEOUTS / ARTIFACT_PREVIEW_HEALTH） */
@@ -351,7 +411,7 @@ export const TEST_TIMEOUTS = {
 /** Startup gates must not remain blocked forever when the renderer signal is lost. */
 export const STARTUP_TIMEOUTS = {
   /** Bound the advisory judgment before the first main-model request. */
-  PARALLEL_JUDGMENT_MS: 10_000,
+  PARALLEL_JUDGMENT_MS: 5_000,
   /** Replace unchanged send/startup feedback with an honest, static slow-start notice. */
   SLOW_START_NOTICE_MS: 10_000,
   /** Warn once when an accepted send has not dispatched its first main-model request. */
@@ -596,6 +656,8 @@ export const SUBAGENT_EXECUTION_TIMEOUTS = {
 export const SUBAGENT_COMPLETION_NOTIFICATIONS = {
   /** 完成提醒内联输出最大字符数；超限落盘并只给指针。 */
   INLINE_OUTPUT_LIMIT: 4_096,
+  FILES_WRITTEN_LIMIT: 20,
+  DENIED_STEP_LIMIT: 240,
   /** 批量 idle 唤醒合并窗口，防同一 session 同时完成时多次启动父会话。 */
   IDLE_WAKE_DEBOUNCE: 50,
 } as const;
@@ -683,6 +745,8 @@ export const CRON_GUARDRAILS = {
   FIRE_JITTER_CRON_MAX_MS: 30_000,
   /** 循环任务连续失败达到此次数后自动停用（防静默烧钱死循环）——退避 exhausted 后的最终停用档 */
   MAX_CONSECUTIVE_FAILURES: 5,
+  /** 循环任务连续撞到网站登录墙达到此次数后自动暂停（保留排程，用户登录后手动恢复） */
+  MAX_CONSECUTIVE_LOGIN_WALL_STOPS: 3,
   /** 失败退避基数：第 n 次重试前等待 min(BASE × FACTOR^(n-1), MAX_INTERVAL) */
   RETRY_BACKOFF_BASE_MS: 30_000,
   /** 失败退避倍率：每多重试一次，下一次间隔 × 此值 */
@@ -802,6 +866,12 @@ export const JEV_HOSTED_TIMEOUTS = {
   SERVICE_FAILURE_BACKOFF: 5 * 60_000,
 } as const;
 
+/** Visible Automation history, independent of inbox discovery. */
+export const CRON_HISTORY_TIMEOUTS = {
+  IDLE: 4_000,
+  ACTIVE: 2_000,
+} as const;
+
 /** 自动化页「待过目」收件箱的后台刷新（N-CRON-REVIEW-COUNT-LIVE） */
 export const CRON_REVIEW_INBOX_TIMEOUTS = {
   /** 页面可见时的轮询间隔：定时任务在页面停着时跑完，数字无需切页就更新 */
@@ -821,6 +891,8 @@ export const CRON_RUN_OUTCOME_TIMEOUTS = {
 
 /** 渲染端系统通知投递超时 */
 export const OS_NOTIFICATION_TIMEOUTS = {
+  COMPLETION_NOTICE_MS: 4_000,
+  FOCUS_READ_MS: 500,
   /** 读取系统通知权限（聚合 native 探测）的上限，超时按 unknown 继续发送 */
   PERMISSION_READ_MS: 3_000,
 } as const;
@@ -851,4 +923,38 @@ export const BACKGROUND_NOTIFICATION_TIMEOUTS = {
 
 export const DELEGATION_TIMEOUTS = {
   CLOUD_ADMISSION_WAIT_MS: 3_000,
+} as const;
+
+/** Host-side persisted live model catalog cache (N-MODELCAT-LIVE-REFRESH-HOST). */
+export const LIVE_MODEL_CATALOG_TIMEOUTS = {
+  /** On-disk cache TTL before refetching `/models`. */
+  PERSISTENCE_TTL_MS: 6 * 60 * 60_000,
+  /** Initial failure backoff hold duration (`BASE * 2^(n-1)`). */
+  FAILURE_BACKOFF_BASE_MS: 30_000,
+  /** Upper cap for exponential failure backoff hold. */
+  FAILURE_BACKOFF_MAX_MS: 15 * 60_000,
+  /** Wait before rechecking after a shorter or empty provider listing. */
+  SHORT_LISTING_RECHECK_MS: 5 * 60_000,
+} as const;
+
+export const DEMO_TRIAL = { responseMs: 3000, pollMs: 80 } as const;
+export const DEMO_OBSERVATION = { limitMs: 10 * 60_000, refreshMs: 400 } as const;
+
+export const BROWSER_HOST_TIMEOUTS = {
+  job: 120_000,
+  interactionExpect: 5000,
+  interactionSettle: 200,
+  canvasPaint: 1_500,
+  cancelGrace: 2_000,
+  terminateGrace: 1_000,
+} as const;
+
+/** HTML 响应式与运行态质量检查超时预算 */
+export const HTML_QUALITY_CHECK_TIMEOUTS = {
+  /** 单次 HTML 质量检查默认总预算 (ms) */
+  TOTAL_MS: 12_000,
+  /** 单次 page.goto 导航超时上限 (ms) */
+  NAVIGATION_MAX_MS: 6_000,
+  /** 单次 page.evaluate 探针执行的宿主截止上限 (ms) */
+  EVALUATE_MAX_MS: 5_000,
 } as const;

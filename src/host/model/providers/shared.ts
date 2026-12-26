@@ -328,13 +328,31 @@ export function wrapTransientSystemReminder(content: string): string {
   return `<system-reminder>\n${neutralized}\n</system-reminder>`;
 }
 
+function collapseOpenAISystemMessages(messages: OpenAIMessage[]): OpenAIMessage[] {
+  const systemMessages = messages.filter((m) => m.role === 'system');
+  if (systemMessages.length <= 1) return messages;
+  const mergedContent = systemMessages
+    .map((m) => {
+      if (typeof m.content === 'string') return m.content;
+      if (!Array.isArray(m.content)) return '';
+      return m.content
+        .map((part) => (part.type === 'text' && typeof part.text === 'string' ? part.text : ''))
+        .filter((text) => text.length > 0)
+        .join('\n\n');
+    })
+    .filter((text) => text.length > 0)
+    .join('\n\n');
+  const headSystem: OpenAIMessage = { ...systemMessages[0], role: 'system', content: mergedContent };
+  return [headSystem, ...messages.filter((m) => m.role !== 'system')];
+}
+
 /**
  * Convert messages to OpenAI format (supports structured tool_calls)
  * 包含 sanitizeToolCallOrder 后处理，确保 assistant+tool_calls 后紧跟 tool 响应
  */
 export function convertToOpenAIMessages(
   messages: ModelMessage[],
-  options?: { thinkingMode?: boolean }
+  options?: { thinkingMode?: boolean; singleSystemMessage?: boolean }
 ): OpenAIMessage[] {
   const normalizeToolCallId = createToolCallIdNormalizer(messages);
   const raw = messages.flatMap((m): OpenAIMessage[] => {
@@ -430,7 +448,8 @@ export function convertToOpenAIMessages(
     }];
   });
 
-  return sanitizeToolCallOrder(raw);
+  const ordered = sanitizeToolCallOrder(raw);
+  return options?.singleSystemMessage ? collapseOpenAISystemMessages(ordered) : ordered;
 }
 
 /**
@@ -722,8 +741,11 @@ function sanitizeClaudeToolPairing(messages: ClaudeMessage[]): ClaudeMessage[] {
  * Convert messages to text-only format (for models that don't support tool calling)
  * 回退到纯文本：toolCalls → toolCallText, tool → user
  */
-export function convertToTextOnlyMessages(messages: ModelMessage[]): OpenAIMessage[] {
-  return messages.map((m): OpenAIMessage => {
+export function convertToTextOnlyMessages(
+  messages: ModelMessage[],
+  options?: { singleSystemMessage?: boolean },
+): OpenAIMessage[] {
+  const converted = messages.map((m): OpenAIMessage => {
     // 动态尾巴（transient system）→ 末尾 user + <system-reminder>，与其余路径对齐（审计 A5）
     if (m.role === 'system' && m.transient && typeof m.content === 'string') {
       return { role: 'user', content: wrapTransientSystemReminder(m.content) };
@@ -755,6 +777,7 @@ export function convertToTextOnlyMessages(messages: ModelMessage[]): OpenAIMessa
       }),
     };
   });
+  return options?.singleSystemMessage ? collapseOpenAISystemMessages(converted) : converted;
 }
 
 /**

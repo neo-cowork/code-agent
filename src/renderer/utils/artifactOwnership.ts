@@ -1,9 +1,11 @@
+import { isInternalMemoryPath } from './internalMemoryPath';
 import type { TraceTurn } from '@shared/contract/trace';
 import {
   collectToolArtifactsFromMetadata,
   type NormalizedToolArtifactMeta,
 } from '@shared/contract/artifactBlob';
-import { resolveArtifactRole } from '@shared/contract/artifactRoleRegistry';
+import { isReadOnlyArtifactTool, resolveArtifactRole } from '@shared/contract/artifactRoleRegistry';
+export { isReadOnlyArtifactTool };
 import type {
   TurnArtifactKind,
   TurnArtifactOwnershipItem,
@@ -30,29 +32,6 @@ function collectMetadataPaths(metadata?: Record<string, unknown>): string[] {
     }
   }
   return paths;
-}
-
-const READ_ONLY_ARTIFACT_TOOL_NAMES = new Set([
-  'read',
-  'read_file',
-  'file_read',
-  'glob',
-  'grep',
-  'listdirectory',
-  'directory_list',
-  'ls',
-  'readclipboard',
-  'clipboard_read',
-  'memoryread',
-  'memory_read',
-  'episodicrecall',
-  'episodic_recall',
-]);
-
-export function isReadOnlyArtifactTool(toolName: string | undefined): boolean {
-  if (!toolName) return false;
-  const normalized = toolName.trim().toLowerCase().replace(/[\s-]+/g, '_');
-  return READ_ONLY_ARTIFACT_TOOL_NAMES.has(normalized);
 }
 
 export function isReadOnlyArtifactOwnershipItem(item: TurnArtifactOwnershipItem): boolean {
@@ -122,7 +101,7 @@ export function buildArtifactOwnershipItems(
   };
 
   const addItem = (item: TurnArtifactOwnershipItem, dedupeKey: string) => {
-    if (isAbsentFileItem(item)) return;
+    if (isInternalMemoryPath(item.path) || isAbsentFileItem(item)) return;
     const existingIndex = itemIndexByKey.get(dedupeKey);
     if (existingIndex !== undefined) {
       const existing = items[existingIndex];

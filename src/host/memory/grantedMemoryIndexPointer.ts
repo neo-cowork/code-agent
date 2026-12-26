@@ -2,6 +2,7 @@ import * as fs from 'node:fs/promises';
 import * as path from 'node:path';
 import { getMemoryDir } from '../lightMemory/indexLoader';
 import { updateLightMemoryIndexPointers } from '../lightMemory/lightMemoryIpc';
+import { isAutomaticWriterSource } from '../lightMemory/manualMemoryGuard';
 import { createLogger } from '../services/infra/logger';
 import { resolveCanonicalRunPath } from '../runtime/runContext';
 import { resolveToolPath } from '../tools/writeTargets';
@@ -38,10 +39,55 @@ function descriptionForIndex(content: string, filename: string): { description: 
   return { description };
 }
 
+/** The frontmatter without an automatic writer's `source` line, or null when it has none. */
+function withoutAutomaticWriterSource(content: string): string | null {
+  const match = content.match(/^---\n([\s\S]*?)\n---/);
+  if (!match) return null;
+  const lines = match[1].split('\n');
+  const kept = lines.filter((line) => {
+    const colon = line.indexOf(':');
+    return !(colon > 0 && line.slice(0, colon).trim() === 'source' && isAutomaticWriterSource(line.slice(colon + 1).trim()));
+  });
+  return kept.length === lines.length ? null : `---\n${kept.join('\n')}\n---${content.slice(match[0].length)}`;
+}
+
 /**
- * After a granted Write of a memory markdown file (not INDEX.md) succeeds,
- * add its INDEX pointer. Invalid frontmatter and update failures are warned
- * and do not fail the write. Model-written INDEX.md is left untouched.
+ * A granted write is the user's confirmed memory. If it left an automatic writer's `source` line in a
+ * memory file (an Edit of that writer's file, or a Write copying its frontmatter), drop that line, so the
+ * writer's next same-name write diverts to a candidate instead of replacing the confirmed text.
+ */
+async function releaseGrantedFilesFromAutomaticWriters(
+  authorization: DirectiveMemoryClassifierAuthorization,
+  workingDirectory: string,
+): Promise<void> {
+  let memoryDir: string;
+  try {
+    memoryDir = resolveCanonicalRunPath(getMemoryDir());
+  } catch (error) {
+    logger.warn(`memory provenance release skipped: path resolution failed: ${errorMessage(error)}`);
+    return;
+  }
+  for (const target of authorization.assessment.targets) {
+    const filename = path.basename(target);
+    if (!isDirectChild(target, memoryDir) || !filename.endsWith('.md') || NON_INDEXABLE.has(filename)) continue;
+    if (!directiveMemoryGrantSkipsOutsideProjectAsk(authorization, target, workingDirectory)) continue;
+    try {
+      const released = withoutAutomaticWriterSource(await fs.readFile(target, 'utf8'));
+      if (released === null) continue;
+      await fs.writeFile(target, released, 'utf8');
+      logger.info(`memory provenance released from automatic writer: ${filename}`);
+    } catch (error) {
+      // A file the granted call deleted or moved has nothing left to release.
+      logger.warn(`memory provenance release skipped: ${filename}: ${errorMessage(error)}`);
+    }
+  }
+}
+
+/**
+ * After a granted write succeeds, release the written memory files from automatic writers. For a
+ * granted Write of a memory markdown file (not INDEX.md), also add its INDEX pointer. Invalid
+ * frontmatter and update failures are warned and do not fail the write. Model-written INDEX.md is
+ * left untouched.
  */
 export async function recordGrantedMemoryWritePointer(input: {
   toolName: string;
@@ -49,9 +95,11 @@ export async function recordGrantedMemoryWritePointer(input: {
   workingDirectory: string;
   authorization: DirectiveMemoryClassifierAuthorization | undefined;
 }): Promise<void> {
+  if (!input.authorization) return;
+  await releaseGrantedFilesFromAutomaticWriters(input.authorization, input.workingDirectory);
   if (input.toolName !== 'Write') return;
   const rawPath = input.params.file_path;
-  if (typeof rawPath !== 'string' || !rawPath || !input.authorization) return;
+  if (typeof rawPath !== 'string' || !rawPath) return;
 
   let canonical: string;
   let memoryDir: string;

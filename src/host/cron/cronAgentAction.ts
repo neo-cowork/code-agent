@@ -1,3 +1,5 @@
+import { FINAL_DELIVERABLE_LIBRARY_TAG } from '@shared/i18n/storedLabels';
+import { CRON_NOT_DONE, trackCronTerminalVerdict } from '../task/cronTerminalVerdict';
 import { withTrackedAutomationRun } from '../task/automationRunTracker';
 import { cronRunPreapproval } from './cronPreapproval';
 import { normalizePersonalSkillIds } from '../../shared/cronPersonalSkills';
@@ -35,6 +37,7 @@ import {
   truncateUtf8Snapshot,
 } from './cronAgentPrompt';
 import { beginArtifactRefresh, finishArtifactRefresh } from './artifactStandingRefresh';
+import { withScheduledPromptClock } from '../prompts/promptClock';
 import { runWithCronJobBudget } from './cronExecutionPolicy';
 import { attachCronRunCost, createCronRunCostMeterForExecution, cronFlatFeeForModel } from './cronRunCostMeter';
 import { cronNotifyQuietRound } from './cronFailurePolicy';
@@ -43,7 +46,7 @@ import { getCronAutomationType } from './cronAutomationBridge';
 import { takeUnattendedApprovalDenials } from '../agent/unattendedApprovalTerminal';
 import { parseStatedEventDecisions } from './cronEventDecisions';
 import { enterObserveModeForCronRun } from './cronObserveMode';
-import { deriveCronPermissionDenied } from './cronPermissionDenied';
+import { deriveCronPermissionDenied, isReadOnlyCronSuccess } from './cronPermissionDenied';
 import { applyCronMailSyncGate, cronMailSyncHoldsAlert, cronRunReadStaleMail, withCronMailSyncPushNotice } from './cronMailSyncGate';
 import {
   applyCronSourceChatUnavailableGate,
@@ -54,7 +57,8 @@ import {
 } from './cronSourceChatContext';
 import { cronSourceSessionIdFromDefinition } from '../../shared/cronWriteScope';
 import { recordCronConnectorLost, refreshLostCoreCliConnectors, scanLostMcpConnectors } from './cronConnectorLost';
-import { parseCronRunDigest } from '../../shared/cronRunDigest';
+import { alignTriageSummary } from './cronTriageSummary';
+import { isIncompleteCronResult, parseCronRunDigest } from '../../shared/cronRunDigest';
 import { readableCronRunText } from '../../shared/cronRunMessage';
 import type { CronPermissionDeniedMarker } from '../../shared/contract/sessionAutomation';
 import type { Message } from '../../shared/contract/message';
@@ -62,6 +66,8 @@ import type { SystemEventMessageMetadata } from '../../shared/contract/systemEve
 import { mailboxForwardCopy } from '../../shared/i18n/mailboxForward';
 import { getHostUiLocale } from '../config/hostUiLocale';
 import { finalizeMailboxDigestRun, prepareMailboxDigestRun } from './cronMailboxDigestRun';
+import { mirrorUnreadSourceLines } from './cronUnreadSourceLines';
+import { hasVisibleAssistantTextAfterLastUser } from '../agent/runtime/emptyFinalError';
 
 const logger = createLogger('CronAgentAction');
 
@@ -94,6 +100,21 @@ export interface CronAgentActionHost {
   deliverCronResult: (definition: CronJobDefinition, result: unknown, executionId?: string, gate?: CronResultDeliverySkip) => Promise<void>;
   /** 会话一建好就把 id 记进执行记录并落库：进程在模型跑到一半被杀，运行详情仍能顺着它找到会话与作废审批。 */
   recordSessionId: (executionId: string, sessionId: string) => Promise<void>;
+}
+
+/**
+ * 模型报错被引擎内部吞掉、或停在授权卡上时，sendMessage 照样正常返回：没有一句回复、也没做成任何改动，
+ * 不能算完成（FB-5396）。写入/命令失败但有回复的不在这里翻：真实记录里约四分之一是文件早已就绪、
+ * 或只差一步可选检查，翻了就是误报；被拒且无产出的由 deriveCronPermissionDenied 管。
+ */
+async function cronRunLeftNoResult(messages: Message[]): Promise<boolean> {
+  if (hasVisibleAssistantTextAfterLastUser(messages)) return false;
+  const names = new Map(messages.flatMap((message) => message.toolCalls ?? []).map((call) => [call.id, call.name]));
+  if (messages.some((message) => message.toolResults?.some((step) => (
+    step.success && !isReadOnlyCronSuccess(names.get(step.toolCallId), step.metadata)
+  )))) return false;
+  const { resolveRunTerminalConclusion } = await import('../task/runTerminalConclusion');
+  return resolveRunTerminalConclusion(messages, { finalText: '' }).status === 'error';
 }
 
 /** 有效时限：有限、>0 且不是旧默认 60000 才生效；其余视为不限时（与改动前一致）。 */
@@ -129,6 +150,7 @@ export async function executeCronAgentAction(
   timeout?: number,
   eventTrigger?: CronExecutionTrigger,
 ): Promise<unknown> {
+  let runMessages: Message[] = [];
   const runStartedAt = Date.now();
   // 邮件转交专家：这一封邮件路由到的专家（没有 = 普通 Neo）替代任务自身的角色。
   const mailForward = eventTrigger?.mailForward;
@@ -253,6 +275,12 @@ export async function executeCronAgentAction(
   ].join('\n\n');
   const hasUntrustedData = eventPayloadBlock !== undefined || Boolean(mailboxDigestRun?.promptSuffix);
   let lastAssistantMessage: Message | undefined;
+  let result: unknown; let finalAssistantText = '';
+  let runError: unknown; let runFailed = false;
+  let permissionDenied: CronPermissionDeniedMarker | undefined;
+  let mailSyncFailed: ReturnType<typeof cronRunReadStaleMail>;
+  let artifactContext: CronRunArtifactContext | undefined;
+
   orchestrator.setExecutionTopology('async_agent');
   if (cronSession.workingDirectory) {
     tm.setWorkingDirectory(cronSession.id, cronSession.workingDirectory);
@@ -270,11 +298,6 @@ export async function executeCronAgentAction(
     ...(cronSession.workingDirectory ? [] : [noWorkingFolderNotice]),
   ];
 
-  let result: unknown; let finalAssistantText = '';
-  let runError: unknown; let runFailed = false;
-  let permissionDenied: CronPermissionDeniedMarker | undefined;
-  let mailSyncFailed = false;
-  let artifactContext: CronRunArtifactContext | undefined;
   // 常设刷新（metadata.artifactRefresh）：跑前建快照记基线；非刷新任务返回 undefined 零扰动
   // N-CRON-RUN-LEDGER-VISIBLE：单次运行成本计量（maxRunBudget 有值时计量器兼任预算闸，见 cronRunCostMeter 头注）。
   const costMeter = createCronRunCostMeterForExecution(definition.maxRunBudget, executionId);
@@ -286,13 +309,14 @@ export async function executeCronAgentAction(
     chatName: eventReplyTargets?.find((target) => target.chatName?.trim())?.chatName,
     accountName: eventReplyAccountName,
   });
+  const terminal = trackCronTerminalVerdict(cronSession.id);
   try {
     try {
       // 事件触发时通道载荷只以 untrusted 定界块追加在 prompt 尾部，并给该条
       // 用户消息标 memoryTainted（跳过自动记忆写）。调度触发的 run 字节不变。
-      const sendMessage = () => orchestrator.sendMessage(
-        buildCronAgentPrompt(action.prompt, previousSnapshot, snapshotTrackingEnabled, undefined, action.urgencyCriteria, action.notifyWhen,
-          timeZone, action.allowedPersonalSkillIds, sourceChatContext)
+      const sendMessage = () => withScheduledPromptClock(timeZone, (clock) => orchestrator.sendMessage(
+        buildCronAgentPrompt(action.prompt, previousSnapshot, snapshotTrackingEnabled, clock.now, action.urgencyCriteria, action.notifyWhen,
+          clock.timeZone, action.allowedPersonalSkillIds, sourceChatContext)
           + (untrustedSuffix ? `\n\n${untrustedSuffix}` : ''),
         undefined,
         {
@@ -306,9 +330,9 @@ export async function executeCronAgentAction(
           ...(sourceChatContextReadOnly && { includeSessionRecovery: false }),
         },
         hasUntrustedData ? { memoryTainted: true } : undefined,
-      );
+      ));
       const run = () => runWithCronJobBudget(definition.maxRunBudget, () => runWithAgentTimeout(
-        effectiveAgentTimeoutMs(timeout), () => orchestrator.cancel(), () => costMeter.run(sendMessage),
+        effectiveAgentTimeoutMs(timeout), () => orchestrator.cancel('time-limit'), () => costMeter.run(sendMessage),
       ));
       result = await (definition.schedule.type !== 'event' && getCronAutomationType(definition, action) === 'cron'
         ? withTrackedAutomationRun(tm, cronSession.id, definition.id, run)
@@ -318,6 +342,14 @@ export async function executeCronAgentAction(
 
       lastAssistantMessage = [...orchestrator.getMessages()].reverse().find((message) => message.role === 'assistant');
       finalAssistantText = lastAssistantMessage?.content.trim() ?? '';
+      if (lastAssistantMessage && !action.roleId && action.prompt.startsWith('请汇总我从昨晚到现在的未读邮件、即时消息和日历变动，给我一份晨间分诊。')) {
+        const aligned = alignTriageSummary(finalAssistantText);
+        if (aligned !== finalAssistantText) {
+          const { getSessionManager } = await import('../services/infra/sessionManager');
+          await getSessionManager().addMessageToSession(cronSession.id, { ...lastAssistantMessage, content: aligned });
+          finalAssistantText = aligned;
+        }
+      }
       if (sourceChatUnavailable && !hasSourceChatUnavailableNotice(finalAssistantText, action.prompt)) {
         try {
           const { getSessionManager } = await import('../services/infra/sessionManager');
@@ -372,7 +404,7 @@ export async function executeCronAgentAction(
               projectId: action.libraryProjectId,
               title: definition.name,
               text: readableText,
-              tags: ['定稿'],
+              tags: [FINAL_DELIVERABLE_LIBRARY_TAG],
               sourceSessionId: cronSession.id,
               sourceRoleId: action.roleId,
             });
@@ -398,8 +430,9 @@ export async function executeCronAgentAction(
     // 必须在放运行时资源前扫——getMessages() 随会话清理一起没；失败路径也照扫
     // （下面 runFailed 会 throw，标记随之丢弃，扫描零副作用）。
     try {
+      runMessages = orchestrator.getMessages();
       artifactContext = {
-        messages: orchestrator.getMessages(),
+        messages: runMessages,
         workingDirectory: cronSession.workingDirectory,
         ...(mailForward?.inputFiles ? { inputFiles: mailForward.inputFiles } : {}),
       };
@@ -417,16 +450,22 @@ export async function executeCronAgentAction(
       console.warn('[CronService] Failed to scan connector-lost tool results after cron run', lostScanError);
     }
   } finally {
-    leaveEventReply?.();
-    leaveObserveMode();
-    // 终态事件的落库是异步的。先等它写完，再放运行时资源，避免清理把还没落定的终态盖掉。
-    await tm.whenAgentEventsSettled(cronSession.id);
-    tm.releaseSettledSession(cronSession.id);
+    try {
+      leaveEventReply?.();
+      leaveObserveMode();
+      // 终态事件的落库是异步的。先等它写完，再放运行时资源，避免清理把还没落定的终态盖掉。
+      await tm.whenAgentEventsSettled(cronSession.id);
+      tm.releaseSettledSession(cronSession.id);
+    } finally {
+      terminal.release();
+    }
   }
+
+  let leftNoResult = !runFailed && !finalAssistantText.trim() && await cronRunLeftNoResult(runMessages);
 
   // runFailed 已知即结算常设刷新：成功走校验+留版（有标注则清），失败回滚快照并标注。
   // loadJob 重读当前定义：标注底稿用最新 metadata，不回退跑中保存的指令/节奏修改。
-  if (artifactRefresh) await finishArtifactRefresh(artifactRefresh, { runFailed, error: runError, updateJob: (u) => host.updateJob(definition.id, u), loadJob: () => host.loadJob(definition.id) });
+  if (artifactRefresh) await finishArtifactRefresh(artifactRefresh, { runFailed, leftNoResult, error: runError, updateJob: (u) => host.updateJob(definition.id, u), loadJob: () => host.loadJob(definition.id) });
 
   let mailboxDigestResult: Awaited<ReturnType<typeof finalizeMailboxDigestRun>>['runResult'] | undefined;
   if (!runFailed && mailboxDigestRun) {
@@ -439,7 +478,39 @@ export async function executeCronAgentAction(
     mailboxDigestResult = finalizedDigest.runResult;
   }
 
-  if (action.roleId) {
+  // Saved jobs never pick up a newer template, so a missing line-start unread
+  // notice is copied here. The model text itself is left in place.
+  if (!runFailed) {
+    const mirrored = mirrorUnreadSourceLines(finalAssistantText);
+    if (mirrored.text !== finalAssistantText) {
+      finalAssistantText = mirrored.text;
+      const persistedMessage: Message = lastAssistantMessage
+        ? { ...lastAssistantMessage, content: finalAssistantText }
+        : {
+            id: `mailbox-digest-${executionId ?? cronSession.id}`,
+            role: 'assistant',
+            content: finalAssistantText,
+            timestamp: Date.now(),
+          };
+      const bodySources = mirrored.added.body.join(',') || '-';
+      const summarySources = mirrored.added.summary.join(',') || '-';
+      const mirroredLine = `unread-source-lines mirrored job=${definition.id} body=${bodySources} summary=${summarySources}`;
+      try {
+        const { getSessionManager } = await import('../services/infra/sessionManager');
+        await getSessionManager().addMessageToSession(cronSession.id, persistedMessage);
+        logger.info(mirroredLine);
+      } catch (error) {
+        const cause = error instanceof Error ? error.name : typeof error;
+        logger.warn(`${mirroredLine} persist=failed cause=${cause}`);
+      }
+    }
+  }
+
+  leftNoResult &&= !finalAssistantText.trim(); // 邮箱汇总由宿主补写正文的，算有结果
+  if (leftNoResult) logger.warn('Cron run ended without any reply or change', { jobId: definition.id, executionId, sessionId: cronSession.id });
+
+  const appendRoleReceipt = async (notDone: boolean) => {
+    if (!action.roleId) return;
     try {
       const { expertThreadSessionId } = await appendCronAgentExpertThreadReceipt({
         definition,
@@ -447,11 +518,13 @@ export async function executeCronAgentAction(
         cronSessionId: cronSession.id,
         executionId,
         startedAt: runStartedAt,
-        succeeded: !runFailed,
+        succeeded: !runFailed && !leftNoResult,
+        notDone,
         finalAssistantText,
         error: runError,
         automationType: getCronAutomationType(definition),
         // 一封转交邮件的文件夹只属于那次任务：专家的常驻线程不在那里安家。
+        useQuickChats: Boolean(mailForward),
         workingDirectory: mailForward ? undefined : cronSession.workingDirectory,
       });
       logger.info('Named-agent cron receipt saved', { executionId, cronSessionId: cronSession.id, expertThreadSessionId });
@@ -462,8 +535,9 @@ export async function executeCronAgentAction(
         receiptError,
       );
     }
-  }
+  };
   if (runFailed) {
+    await appendRoleReceipt(false);
     // 失败也把 cron 会话带出去（挂在 error 上）：失败告警（去重+冷却后）要能
     // 点击跳到这个半成品会话，执行台账也能关联到它。成功路径走 result.sessionId。
     if (runError instanceof Error && !('cronSessionId' in runError)) {
@@ -484,15 +558,6 @@ export async function executeCronAgentAction(
   // 在 cronFailurePolicy.cronNotifyQuietRound）：执行仍 completed、仍进历史与收件箱。
   const quietWatchRound = isExternalWatch && !hasAlert;
   const notifyQuietRound = cronNotifyQuietRound(action, hasAlert, definition.id);
-  if (!quietWatchRound && !notifyQuietRound) {
-    const mailPushText = mailSyncFailed ? withCronMailSyncPushNotice(finalAssistantText, action.prompt) : finalAssistantText;
-    const pushText = sourceChatUnavailable ? withCronSourceChatUnavailablePushNotice(mailPushText, action.prompt) : mailPushText;
-    await host.deliverCronResult(definition, pushText || result, executionId);
-  } else {
-    // 不投递，但配了推送目标时在运行记录里留一条「为什么没推」（N-FIX-CRON-RESULT-PUSH-SILENT-SKIP）。
-    await host.deliverCronResult(definition, undefined, executionId, { skip: quietWatchRound ? 'quiet-watch-round' : 'notify-quiet-round' });
-  }
-
   // 无新料的监听运行整成 skipped 形状：复用 isSkippedResult 门，
   // 让它不进待过目收件箱、不写会话回流（快照已在上面照常写回）。
   // 结果组装（digest + 紧急档位 N-CRON-INBOX-URGENCY-TIER）在 cronNormalizers：
@@ -504,6 +569,20 @@ export async function executeCronAgentAction(
     action.prompt,
     definition.id,
   );
+  // 运行完成不代表请求已完成。回执与历史共用归一化后的摘要，保留原有运行状态。
+  // 回执与运行记录、推送同用 isIncompleteCronResult：被拒且无产出（permissionDenied）也写未完成。
+  await appendRoleReceipt(isIncompleteCronResult(actionResult));
+
+  if (!quietWatchRound && !notifyQuietRound) {
+    const mailPushText = mailSyncFailed ? withCronMailSyncPushNotice(finalAssistantText, action, mailSyncFailed) : finalAssistantText;
+    const pushText = sourceChatUnavailable ? withCronSourceChatUnavailablePushNotice(mailPushText, action) : mailPushText;
+    const incomplete = leftNoResult || isIncompleteCronResult(actionResult);
+    await host.deliverCronResult(definition, pushText || result, executionId, incomplete ? { incomplete } : undefined);
+  } else {
+    // 不投递，但配了推送目标时在运行记录里留一条「为什么没推」（N-FIX-CRON-RESULT-PUSH-SILENT-SKIP）。
+    await host.deliverCronResult(definition, undefined, executionId, { skip: quietWatchRound ? 'quiet-watch-round' : 'notify-quiet-round' });
+  }
+
   // 在 buildCronAgentActionResult 成功后再取走拒绝记录，避免组装抛错时丢失内存台账。
   const unattendedApprovalDenials = takeUnattendedApprovalDenials(cronSession.id);
   const hasSuccessfulToolStep = (artifactContext?.messages ?? []).some(
@@ -518,6 +597,8 @@ export async function executeCronAgentAction(
   const costUsd = costMeter.getCostUsd();
   return {
     ...actionResult,
+    ...(terminal.verdict.notDone && actionResult.digest?.notDone ? { [CRON_NOT_DONE]: true } : {}),
+    ...(leftNoResult ? { digest: { artifacts: [], ...actionResult.digest, notDone: true as const } } : {}),
     ...(sourceChatContextReadOnly ? { sourceChatContextReadOnly: true } : {}),
     ...(mailboxDigestResult ? { mailboxDigest: mailboxDigestResult } : {}),
     ...(resolvedPermissionDenied ? { permissionDenied: resolvedPermissionDenied } : {}),

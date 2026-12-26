@@ -15,6 +15,7 @@
 // ============================================================================
 
 import type { CronJobDefinition } from '../../shared/contract/cron';
+import { isCronJobRunnable } from '../../shared/utils/cronLoginWallPause';
 import {
   buildCronAutomationConfig,
   formatCronScheduleLabel,
@@ -55,7 +56,7 @@ function persistWebhookExpiredNote(definition: CronJobDefinition, count: number,
       id: `${automationType}:${definition.id}`,
       sourceSessionId,
       type: automationType,
-      status: definition.enabled ? 'active' : 'paused',
+      status: isCronJobRunnable(definition) ? 'active' : 'paused',
       title: definition.name,
       cadenceLabel: formatCronScheduleLabel(definition.schedule),
       sourceRefId: definition.id,

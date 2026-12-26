@@ -15,6 +15,9 @@ import { browserNavigateSchema } from '../../../src/host/plugins/builtin/browser
 import { browserSchema } from '../../../src/host/plugins/builtin/browserControl/browser.schema';
 import { getProtocolRegistry, resetProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
 import { calendarSchema } from '../../../src/host/tools/modules/connectors/calendar.schema';
+import { calendarCreateEventSchema } from '../../../src/host/tools/modules/connectors/calendarCreateEvent.schema';
+import { calendarUpdateEventSchema } from '../../../src/host/tools/modules/connectors/calendarUpdateEvent.schema';
+import { calendarDeleteEventSchema } from '../../../src/host/tools/modules/connectors/calendarDeleteEvent.schema';
 import { mailSchema } from '../../../src/host/tools/modules/connectors/mail.schema';
 import { mailDraftSchema } from '../../../src/host/tools/modules/connectors/mailDraft.schema';
 import { mailSendSchema } from '../../../src/host/tools/modules/connectors/mailSend.schema';
@@ -225,7 +228,7 @@ vi.mock('../../../src/host/agent/agentRegistry', () => ({
   resolveAgent: (id: string) => roles.values.get(id),
 }));
 
-function turn(prompt: string, policy: { allowedToolNames?: string[]; deniedToolNames?: string[] }, agentId = 'default') {
+function turn(prompt: string, policy: { allowedToolNames?: string[]; deniedToolNames?: string[]; unattendedTurn?: boolean }, agentId = 'default') {
   const ctx = buildCtx({});
   Object.assign(ctx.runtime, policy, {
     agentId,
@@ -254,6 +257,9 @@ describe('ordered tool faces through production inference', () => {
     // missing so these gates assert the same tool tables on the Linux CI runner.
     const registry = getProtocolRegistry();
     if (!registry.has(calendarSchema.name)) registry.register(calendarSchema, async () => (await import('../../../src/host/tools/modules/connectors/calendar')).calendarModule);
+    if (!registry.has(calendarCreateEventSchema.name)) registry.register(calendarCreateEventSchema, async () => (await import('../../../src/host/tools/modules/connectors/calendarCreateEvent')).calendarCreateEventModule);
+    if (!registry.has(calendarUpdateEventSchema.name)) registry.register(calendarUpdateEventSchema, async () => (await import('../../../src/host/tools/modules/connectors/calendarUpdateEvent')).calendarUpdateEventModule);
+    if (!registry.has(calendarDeleteEventSchema.name)) registry.register(calendarDeleteEventSchema, async () => (await import('../../../src/host/tools/modules/connectors/calendarDeleteEvent')).calendarDeleteEventModule);
     if (!registry.has(mailSchema.name)) registry.register(mailSchema, async () => (await import('../../../src/host/tools/modules/connectors/mail')).mailModule);
     if (!registry.has(mailDraftSchema.name)) registry.register(mailDraftSchema, async () => (await import('../../../src/host/tools/modules/connectors/mailDraft')).mailDraftModule);
     if (!registry.has(mailSendSchema.name)) registry.register(mailSendSchema, async () => (await import('../../../src/host/tools/modules/connectors/mailSend')).mailSendModule);
@@ -264,6 +270,25 @@ describe('ordered tool faces through production inference', () => {
     if (previousEngine === undefined) delete process.env.CODE_AGENT_MODEL_ENGINE;
     else process.env.CODE_AGENT_MODEL_ENGINE = previousEngine;
     await fs.rm(roles.dir, { recursive: true, force: true });
+  });
+
+  it('exposes only current-session recall to the compacted foreground and respects hard restrictions', async () => {
+    const prompt = 'What was my earlier error?';
+    const allowedToolNames = [...getTextForegroundToolNamesForPrompt(prompt), 'EpisodicRecall'];
+    const ctx = turn(prompt, { allowedToolNames });
+    Object.assign(ctx.runtime, { foregroundToolFace: true, memoryMode: 'auto' });
+    expect(await finalNames(ctx)).not.toContain('ToolSearch');
+    expect(sentTools(ctx).find(tool => tool.name === 'EpisodicRecall')?.inputSchema).toMatchObject({
+      properties: { session_scope: { enum: ['current'] } },
+      required: expect.arrayContaining(['query', 'session_scope']),
+    });
+
+    for (const restriction of [{ memoryMode: 'off' }, { deniedToolNames: ['EpisodicRecall'] }, { unattendedTurn: true }]) {
+      const restricted = turn(prompt, { allowedToolNames });
+      Object.assign(restricted.runtime, { foregroundToolFace: true, memoryMode: 'auto', ...restriction });
+      expect(await finalNames(restricted)).not.toContain('EpisodicRecall');
+    }
+    expect(resolveRoleChatToolFace(prompt, allowedToolNames, ['Read'], 'reader', true)).not.toContain('EpisodicRecall');
   });
 
   it('role chat keeps every declared schema, rather than intersecting the foreground face', async () => {
@@ -287,6 +312,27 @@ describe('ordered tool faces through production inference', () => {
     }, 'browser-expert');
     Object.assign(ctx.runtime, { foregroundToolFace: true });
     expect((await finalNames(ctx)).sort()).toEqual([...declared].sort());
+  });
+
+  it.each([
+    ['Add a dentist appointment tomorrow at 10am', calendarCreateEventSchema.name],
+    ['Move tomorrow’s 10am meeting to 11am', calendarUpdateEventSchema.name],
+    ['Delete tomorrow’s 10am meeting', calendarDeleteEventSchema.name],
+  ])('keeps scheduled calendar writes outside a read-only role: %s', async (request, writeTool) => {
+    const writes = [calendarCreateEventSchema.name, calendarUpdateEventSchema.name, calendarDeleteEventSchema.name];
+    const prompt = `${request} using ${writeTool}.`;
+    roles.values.set('calendar-reader', { id: 'calendar-reader', tools: ['calendar'] });
+    roles.values.set('calendar-writer', { id: 'calendar-writer', tools: ['calendar', ...writes] });
+    const reader = turn(prompt, { unattendedTurn: true }, 'calendar-reader');
+    const writer = turn(prompt, { unattendedTurn: true }, 'calendar-writer');
+
+    expect(await finalNames(writer)).toEqual(expect.arrayContaining(['calendar', ...writes]));
+    const names = await finalNames(reader);
+    expect(names).toContain('calendar');
+    for (const name of writes) {
+      expect(names).not.toContain(name);
+      expect(isToolDeniedForRun(reader.runtime, name)).toBe(true);
+    }
   });
 
   it('role wake retains declared read and memory tools through deferred loading', async () => {

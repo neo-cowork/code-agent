@@ -1,0 +1,65 @@
+{
+  "server": {
+    "name": "cua-driver",
+    "version": "0.14.2"
+  },
+  "fixture": {
+    "fieldClass": "NSSecureTextField",
+    "subrole": "AXSecureTextField",
+    "pid": 69884,
+    "window_id": 8153
+  },
+  "args": {
+    "pid": 69884,
+    "window_id": 8153,
+    "include_screenshot": false
+  },
+  "result": {
+    "content": [
+      {
+        "text": "window_id=8153 pid=69884 elements=2\n\n- [0] AXWindow \"Password Handback Test\" [actions=[raise]]\n  - [1] AXTextField = \"\" (密码) [actions=[showmenu,confirm]]\n  - AXStaticText = \"Password Handback Test\"\n",
+        "type": "text"
+      }
+    ],
+    "structuredContent": {
+      "_note": "Prefer `elements` — `tree_markdown` will continue to work but new fields will only be added to the structured side. Issue #22865: use `max_elements` / `max_depth` to bound the AX walk on apps with very large trees.",
+      "element_count": 2,
+      "elements": [
+        {
+          "depth": 0,
+          "element_index": 0,
+          "element_token": "s00000006:0",
+          "frame": {
+            "h": 120.0,
+            "w": 320.0,
+            "x": 80.0,
+            "y": 790.0
+          },
+          "label": "Password Handback Test",
+          "role": "AXWindow"
+        },
+        {
+          "depth": 1,
+          "element_index": 1,
+          "element_token": "s00000006:1",
+          "enabled": true,
+          "frame": {
+            "h": 26.0,
+            "w": 282.0,
+            "x": 99.0,
+            "y": 853.0
+          },
+          "label": "密码",
+          "parent_index": 0,
+          "role": "AXTextField",
+          "value": "",
+          "value_description": "contains secure text"
+        }
+      ],
+      "pid": 69884,
+      "snapshot_id": "s00000006",
+      "tree_markdown": "- [0] AXWindow \"Password Handback Test\" [actions=[raise]]\n  - [1] AXTextField = \"\" (密码) [actions=[showmenu,confirm]]\n  - AXStaticText = \"Password Handback Test\"\n",
+      "window_id": 8153
+    }
+  }
+}

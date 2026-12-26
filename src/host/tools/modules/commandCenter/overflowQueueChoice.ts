@@ -3,7 +3,7 @@
 //
 // delegate_task 的 queue_when_full: true 只是模型的说法，本身不是授权。宿主只在两处
 // 真的「满了也排队」：
-//   · 用户在选择卡上点了「排队」：resolveOverflowChoiceInHost 直接排队，不经这里；
+//   · 用户点击或在会话中回答满槽卡/回执：answerOverflow 与卡片共用原任务的处理逻辑。
 //   · 用户照未答回执回了一句「排队」：这里核对过了，才把 flag 交给 SessionCommandCenter.spawn。
 // 核对只认宿主自己的两样记录：
 //   1. 本 run 的发起话（permissions/runPolicySnapshot 的 K2 盖章）。只有用户在聊天里打的那句
@@ -18,6 +18,8 @@
 // 回执只存内存：宿主重启后用户再回「排队」，会重新看到选择卡，点一下即可。
 // ============================================================================
 
+import type { ConversationEnvelope } from '../../../../shared/contract/conversationEnvelope';
+import { backgroundTaskReply } from '../../../../shared/backgroundTaskReply';
 import {
   OVERFLOW_QUEUE_REPLY_MAX_CHARS,
   OVERFLOW_RECEIPT_MAX_SESSIONS,
@@ -42,7 +44,9 @@ type QueueReplyDecision =
   | { authorized: true; receiptId: string }
   | { authorized: false; reason: QueueWhenFullIgnoredReason };
 
+type Choice = 'queue' | 'decline';
 interface OverflowReceipt {
+  reply?: (choice: Choice) => Promise<void>;
   /** 落进会话记录的那条回执消息的 id，只进日志。 */
   id: string;
   channelAuthor?: string;
@@ -56,6 +60,35 @@ interface OverflowReceipt {
 }
 
 type TaskIdentity = Pick<OverflowReceipt, 'laneKey' | 'submissionKey'>;
+
+const cards = new Map<string, { sessionId: string; turnId?: string; answer: (choice: Choice) => void }>();
+
+export function bindOverflowCard(sessionId: string, id: string, turnId: string | undefined, answer: (choice: Choice) => void) {
+  cards.set(id, { sessionId, turnId, answer });
+  return () => { cards.delete(id); };
+}
+
+/** Claim synchronously before any asynchronous work. A stale card must never answer its successor. */
+export async function answerOverflow(envelope: ConversationEnvelope, requestId?: string): Promise<boolean> {
+  const { sessionId } = envelope;
+  const choice = backgroundTaskReply(envelope);
+  if (!sessionId || !choice) return false;
+  const pending = [...cards.entries()].filter(([, card]) => card.sessionId === sessionId);
+  if (pending.length || requestId) {
+    if (pending.length !== 1 || (requestId && pending[0][0] !== requestId)) return false;
+    const [, card] = pending[0];
+    if (envelope.expectedTurnId && card.turnId !== envelope.expectedTurnId) return false;
+    card.answer(choice);
+    return true;
+  }
+  if (envelope.expectedTurnId) return false;
+  const unanswered = receiptsBySession.get(sessionId)?.filter((receipt) => !receipt.consumedBy);
+  const receipt = unanswered?.length === 1 ? unanswered[0] : undefined;
+  if (!receipt?.reply) return false;
+  closeOverflowReceipts(sessionId, receipt);
+  await receipt.reply(choice);
+  return true;
+}
 
 const receiptsBySession = new Map<string, OverflowReceipt[]>();
 

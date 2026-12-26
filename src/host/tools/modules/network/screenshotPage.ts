@@ -13,6 +13,8 @@
 // 形状（id 前缀 screenshot-、category=image）1:1 复刻。
 // ============================================================================
 
+import { flattenImageAlphaForVision } from '../../../services/media/visionImageAlpha';
+import { getMimeTypeFromPath } from '../../../utils/imageUtils';
 import * as fs from 'fs';
 import * as path from 'path';
 import { resolveInputPath } from '../../utils/resolveInputPath';
@@ -25,8 +27,8 @@ import type {
   ToolResult,
 } from '../../../protocol/tools';
 import { z } from 'zod';
-import { getConfigService } from '../../../services';
-import { ZHIPU_VISION_MODEL, MODEL_API_ENDPOINTS } from '../../../../shared/constants';
+import { createZhipuVisionPost } from '../../../model/zhipuVisionPost';
+import { ZHIPU_VISION_MAX_TOKENS, ZHIPU_VISION_MODEL } from '../../../../shared/constants';
 import { formatFileSize } from '../../utils/fileSize';
 import { getToolScreenshotDir } from '../../utils/toolScreenshotDir';
 import { createFileArtifact } from '../../artifacts/artifactMeta';
@@ -35,7 +37,6 @@ import { screenshotPageSchema as schema } from './screenshotPage.schema';
 
 const VISION_CONFIG = {
   ZHIPU_MODEL: ZHIPU_VISION_MODEL,
-  ZHIPU_API_URL: `${MODEL_API_ENDPOINTS.zhipu}/chat/completions`,
   TIMEOUT_MS: 30000,
 };
 
@@ -145,19 +146,17 @@ async function screenshotViaMicrolink(
 async function analyzeWithVision(
   imagePath: string,
   prompt: string,
-  outerSignal: AbortSignal,
-  logger: ToolContext['logger'],
+  ctx: ToolContext,
 ): Promise<string | null> {
-  const configService = getConfigService();
-  const zhipuApiKey = configService.getApiKey('zhipu');
-  if (!zhipuApiKey) {
-    logger.debug('screenshot_page vision skipped: no zhipu api key');
-    return null;
-  }
-
+  const { logger } = ctx;
   try {
+    const postVision = createZhipuVisionPost('screenshot_page', ctx, VISION_CONFIG.TIMEOUT_MS);
+    if (!postVision) {
+      logger.debug('screenshot_page vision skipped: no zhipu api key');
+      return null;
+    }
     const imageData = fs.readFileSync(imagePath);
-    const base64Image = imageData.toString('base64');
+    const { bytes, mimeType } = await flattenImageAlphaForVision(imageData, getMimeTypeFromPath(imagePath));
     const requestBody = {
       model: VISION_CONFIG.ZHIPU_MODEL,
       messages: [
@@ -165,33 +164,16 @@ async function analyzeWithVision(
           role: 'user',
           content: [
             { type: 'text', text: prompt },
-            { type: 'image_url', image_url: { url: `data:image/png;base64,${base64Image}` } },
+            { type: 'image_url', image_url: { url: `data:${mimeType};base64,${bytes.toString('base64')}` } },
           ],
         },
       ],
-      max_tokens: 2048,
+      max_tokens: ZHIPU_VISION_MAX_TOKENS,
     };
 
-    const response = await fetchWithAbort(
-      VISION_CONFIG.ZHIPU_API_URL,
-      {
-        method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${zhipuApiKey}`,
-        },
-        body: JSON.stringify(requestBody),
-      },
-      VISION_CONFIG.TIMEOUT_MS,
-      outerSignal,
-    );
-
+    const response = await postVision(requestBody);
     if (!response.ok) {
-      const errorText = await response.text();
-      logger.warn('screenshot_page vision API failed', {
-        status: response.status,
-        error: errorText,
-      });
+      logger.warn('screenshot_page vision API failed', { status: response.status });
       return null;
     }
 
@@ -336,8 +318,7 @@ export async function executeScreenshotPage(
       analysis = await analyzeWithVision(
         finalPath,
         analysisPrompt || defaultAnalysisPrompt,
-        ctx.abortSignal,
-        ctx.logger,
+        ctx,
       );
       if (analysis) {
         output += `\n\n📝 AI 分析结果:\n${analysis}`;

@@ -36,7 +36,7 @@ import type { SkillDiscoveryService } from '../host/services/skills/skillDiscove
 import type { ModelConfig, Message, AgentEvent } from '../shared/contract';
 import type { TelemetryAdapter } from '../shared/contract/telemetry';
 import type { PlanningService } from '../host/planning';
-import { SYSTEM_PROMPT } from '../host/prompts/builder';
+import { getPromptForTask } from '../host/prompts/builder';
 import { MEMORY_OFF_DENYLIST } from '../host/agent/routingToolPolicy';
 import { applyProviderVariant } from '../host/prompts/providerVariants';
 import { DEFAULT_PROVIDER, getModelMaxOutputTokens } from '../shared/constants';
@@ -389,6 +389,13 @@ export async function initializeCLIServices(options: InitializeCLIServicesOption
       const msg = error instanceof Error ? error.message.split('\n')[0] : String(error);
       console.warn('Loop startup recovery failed (CLI mode):', msg);
     }
+    try {
+      const { markInterruptedRoleWakes } = await import('../host/services/roleAssets/roleWakeStartupRecovery');
+      const lost = markInterruptedRoleWakes(databaseService.getDb());
+      if (lost > 0) console.warn(`Marked ${lost} interrupted role wake(s) at startup`);
+    } catch (error) {
+      console.warn('Role wake startup recovery failed:', (error as Error).message);
+    }
   }
 
   // 初始化会话管理器
@@ -683,7 +690,7 @@ export function createAgentLoop(
   // provider 变体（roadmap 2.4）：按 provider 家族追加纪律段落，与桌面侧
   // agentOrchestrator 行为对齐
   const variantBase = applyProviderVariant(
-    SYSTEM_PROMPT,
+    getPromptForTask(config.memoryMode),
     config.modelConfig.provider,
     config.modelConfig.model,
   );
@@ -833,14 +840,16 @@ export function createAgentLoop(
     agentId: config.agentOverride?.id ?? 'default',
     agentName: config.agentOverride?.name ?? 'default',
     requestedAgentId: config.requestedAgentId,
-    // 会话记忆档透传：AgentLoop ctx 据此关读（注入跳过 + 上面并入的记忆工具 denylist）
+    // 会话记忆档与空间策略透传：AgentLoop ctx 据此关读（注入跳过 + 上面并入的记忆工具 denylist）
     // 也关写（persistLongTermMemory 强制 false）
-    memoryMode: config.memoryMode,
+    memoryMode: config.projectMemoryPolicy === 'isolated' ? 'off' : config.memoryMode,
+    projectMemoryPolicy: config.projectMemoryPolicy,
+    suppressedMemoryEntryIds: config.suppressedMemoryEntryIds,
     deniedToolNames: Array.from(new Set([
       ...(config.taskManagerToolsEnabled ? [] : CLI_TASK_MANAGER_TOOL_DENYLIST),
-      // memoryMode='off' 时记忆/历史类工具同样收出工具面（与桌面 orchestrator 的
+      // memoryMode='off' 或空间策略 isolated 时记忆/历史类工具同样收出工具面（与桌面 orchestrator 的
       // assembleTurnDenylist 同源；这条公共路径不经 orchestrator）
-      ...(config.memoryMode === 'off' ? MEMORY_OFF_DENYLIST : []),
+      ...((config.memoryMode === 'off' || config.projectMemoryPolicy === 'isolated') ? MEMORY_OFF_DENYLIST : []),
       ...(config.deniedToolNames ?? []),
       ...(config.agentOverride?.deniedToolNames ?? []),
     ])),

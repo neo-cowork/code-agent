@@ -52,7 +52,7 @@ function grantNotice(id: string, klass: EnvAssistNotice['class'], target: string
 
 let handler: HandlerFn | undefined;
 let notices: Map<string, EnvAssistNotice>;
-let helperGrant: ReturnType<typeof vi.fn<() => Promise<void>>>;
+let helperGrant: ReturnType<typeof vi.fn<() => Promise<'requested'>>>;
 
 function actLogCalls(): unknown[][] {
   return logs.info.mock.calls.filter(([message]) => message === 'Env-assist act settled');
@@ -79,7 +79,7 @@ beforeEach(() => {
     ['automation-click', grantNotice('automation-click', 'perm_automation', 'mail', 'automation')],
     ['calendar-click', grantNotice('calendar-click', 'perm_calendars', 'calendar', 'calendars')],
   ]);
-  helperGrant = vi.fn(async () => undefined);
+  helperGrant = vi.fn(async () => 'requested' as const);
   vi.spyOn(ipcHost, 'handle').mockImplementation((_channel, fn) => { handler = fn; });
   registerEnvAssistHandlers({
     available: () => true,

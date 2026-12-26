@@ -12,6 +12,7 @@ const env = vi.hoisted(() => ({
   isAdmin: true,
   adminAccessError: null as IPCResponse | null,
   config: {
+    isConfigFileUnreadable: vi.fn(() => false),
     getSettings: vi.fn(() => ({}) as Record<string, unknown>),
     updateSettings: vi.fn(async () => {}),
     setServiceApiKey: vi.fn(async () => {}),
@@ -397,6 +398,11 @@ describe('devMode', () => {
   });
 });
 
+it('isConfigFileUnreadable 原样转给界面', async () => {
+  env.config.isConfigFileUnreadable.mockReturnValueOnce(true);
+  expect((await callSettings('isConfigFileUnreadable')).data).toBe(true);
+});
+
 describe('checkApiKeyConfigured', () => {
   it('can force the real onboarding component only inside an explicit E2E process', async () => {
     const savedE2E = process.env.CODE_AGENT_E2E;
@@ -455,11 +461,16 @@ describe('provider 图标', () => {
 });
 
 describe('service api keys', () => {
-  it('setServiceApiKey / getServiceApiKey 委派 configService', async () => {
+  it('setServiceApiKey 委派 configService，getServiceApiKey 是未知操作', async () => {
     env.config.getServiceApiKey.mockReturnValue('secret');
     await callSettings('setServiceApiKey', { service: 'brave', apiKey: 'k' });
     expect(env.config.setServiceApiKey).toHaveBeenCalledWith('brave', 'k');
-    expect((await callSettings('getServiceApiKey', { service: 'brave' })).data).toBe('secret');
+    const response = await callSettings('getServiceApiKey', { service: 'brave' });
+    expect(response).toEqual({
+      success: false, error: { code: 'INVALID_ACTION', message: 'Unknown action: getServiceApiKey' },
+    });
+    expect(JSON.stringify(response)).not.toContain('secret');
+    expect(env.config.getServiceApiKey).not.toHaveBeenCalled();
   });
 
   it('getAllServiceKeys 对长 key 做掩码（前 8 位 + ...）', async () => {

@@ -137,6 +137,35 @@ export interface NativeCommandActionMap {
     payload: undefined;
     result: unknown;
   };
+  startHaloCountdown: {
+    payload: { graceId: string; durationMs: number; title: string; hint: string };
+    result: void;
+  };
+  endHaloCountdown: {
+    payload: { graceId: string };
+    result: void;
+  };
+  /** Resolves to true only when the listener is really installed. */
+  armTakeoverStop: {
+    payload: { hint: string };
+    result: boolean;
+  };
+  setTakeoverPointer: {
+    payload: { held: boolean };
+    result: void;
+  };
+  disarmTakeoverStop: {
+    payload: { notice?: string };
+    result: void;
+  };
+  startScreenAnnotation: {
+    payload: { x: number; y: number; width: number; height: number; caption: string; durationMs: number };
+    result: void;
+  };
+  endScreenAnnotation: {
+    payload: undefined;
+    result: void;
+  };
   showAgentHalo: {
     payload: undefined;
     result: unknown;
@@ -158,7 +187,7 @@ export interface NativeCommandActionMap {
     result: void;
   };
   postSystemNotification: {
-    payload: { title: string; body: string; id?: string };
+    payload: { title: string; body: string; id?: string; sessionId?: string; jobId?: string; failure?: boolean };
     result: NativeSystemNotificationResult;
   };
   retractSystemNotification: {
@@ -190,6 +219,13 @@ const NATIVE_COMMANDS: {
   framePip: 'pip_frame',
   setPipControls: 'pip_controls',
   hidePip: 'pip_hide',
+  startHaloCountdown: 'start_halo_countdown',
+  endHaloCountdown: 'end_halo_countdown',
+  armTakeoverStop: 'arm_takeover_stop',
+  setTakeoverPointer: 'set_takeover_pointer',
+  disarmTakeoverStop: 'disarm_takeover_stop',
+  startScreenAnnotation: 'start_screen_annotation',
+  endScreenAnnotation: 'end_screen_annotation',
   showAgentHalo: 'agent_halo_show',
   setAgentHaloMode: 'agent_halo_mode',
   hideAgentHalo: 'agent_halo_hide',

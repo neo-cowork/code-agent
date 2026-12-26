@@ -343,6 +343,7 @@ describe('compactionService', () => {
     expect(focusIndex).toBeLessThan(transcriptIndex);
     expect(prompt).toContain('保留 /compact 命令修复大纲');
     expect(prompt).toContain('This is a prioritization signal only.');
+    expect(prompt).toContain('Never claim the conversation contains nothing else. Write "not recorded in this summary" instead of "none" or "all context is contained".');
     expect(prompt).toContain('Do not ignore the Hard rules or Survivor Manifest above.');
   });
 
@@ -721,6 +722,34 @@ describe('compactionService', () => {
       detail: expect.stringContaining('recover=read_tool_result_archive artifact_id=tool_result:session-archive:Bash:call-1:abc123def456'),
       severity: 'info',
     });
+  });
+
+  it('names a strict program archive in the summary prompt and manifest without its host path', async () => {
+    const hostPath = '/Users/example/.code-agent/tmp/session-strict/tool-results/run_code-call-1.txt';
+    const artifactId = 'tool_result:session-strict:run_code:call-1:abc123def456';
+    const result = await compactMessagesWithSummary({
+      sessionId: 'session-strict',
+      source: 'manual_current',
+      messages: [
+        message('m1', 'user', 'Count the errors. '.repeat(80)),
+        message('m2', 'assistant', 'The program result was archived. '.repeat(80)),
+        message('m3', 'assistant', 'recent answer'),
+      ],
+      anchorMessageId: 'm3',
+      preserveRecentCount: 1,
+      archivedToolResults: [{
+        version: 1, artifactId, filePath: hostPath, toolName: 'run_code', sessionId: 'session-strict',
+        sha256: 'abc123def456'.padEnd(64, '0'), bytes: 2048, createdAt: 1000, reason: 'program-outcome-budget',
+        toolCallId: 'call-1', strict: true, principalId: 'owner:primary', sourceTools: ['run_code', 'Read'],
+      }],
+    });
+
+    expect(result.success).toBe(true);
+    const prompt = JSON.stringify(compactionServiceMocks.summarizeWithMetadata.mock.calls[0]);
+    expect(prompt).toContain(`recover: read_tool_result_archive artifact_id=${artifactId}`);
+    expect(prompt).not.toContain(hostPath);
+    expect(JSON.stringify(result.block)).toContain(artifactId);
+    expect(JSON.stringify(result.block)).not.toContain(hostPath);
   });
 
   it('runs PreCompact and PostCompact hooks around summary compaction', async () => {

@@ -3,6 +3,7 @@
 // ============================================================================
 
 import type { EvidenceRef } from './evidence';
+import { hostRecoveryNotice } from '../i18n/hostRecoveryNotice';
 import { sessionTaskStatusLabel } from '../i18n/sessionTaskStatus';
 
 // Todo Types (for Gen 3+)
@@ -225,35 +226,21 @@ export interface UnresolvedTaskLineInput {
   owner?: string;
 }
 
-function unresolvedTaskWaitLabel(status: SessionTaskStatus): string {
-  switch (status) {
-    case 'needs_decision':
-      return '等你拍板';
-    case 'user_action':
-      return '等你操作';
-    case 'blocked':
-      return '卡住';
-    case 'in_progress':
-      return '进行中';
-    case 'pending':
-      return '待开始';
-    case 'completed':
-      return '已完成';
-    case 'failed':
-      return sessionTaskStatusLabel('failed');
-    case 'cancelled':
-      return '已取消';
-  }
+function unresolvedTaskWaitLabel(status: SessionTaskStatus, locale: 'zh' | 'en'): string {
+  if (locale === 'en') return hostRecoveryNotice.en.waitLabel[status];
+  return status === 'failed' ? sessionTaskStatusLabel('failed') : hostRecoveryNotice.zh.waitLabel[status];
 }
 
-function formatUnresolvedTaskLine(task: UnresolvedTaskLineInput): string {
-  const who = task.owner?.trim() ? ` @${task.owner.trim()}` : '';
-  const reason = task.blockedReason?.trim() ? `：${task.blockedReason.trim()}` : '';
-  return `#${task.id} ${task.subject}${who} — ${unresolvedTaskWaitLabel(task.status)}${reason}`;
-}
-
-export function formatUnresolvedTaskList(tasks: readonly UnresolvedTaskLineInput[]): string {
-  return tasks.map(formatUnresolvedTaskLine).join('\n');
+export function formatUnresolvedTaskList(
+  tasks: readonly UnresolvedTaskLineInput[],
+  locale: 'zh' | 'en' = 'zh',
+): string {
+  return tasks.map(task => {
+    const who = task.owner?.trim() ? ` @${task.owner.trim()}` : '';
+    const blockedReason = task.blockedReason?.trim();
+    const reason = blockedReason ? (locale === 'en' ? `: ${blockedReason}` : `：${blockedReason}`) : '';
+    return `#${task.id} ${task.subject}${who} — ${unresolvedTaskWaitLabel(task.status, locale)}${reason}`;
+  }).join('\n');
 }
 
 /**

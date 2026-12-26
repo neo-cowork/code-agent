@@ -118,6 +118,7 @@ export class LocalBridgeClient {
         body: JSON.stringify({
           tool,
           params,
+          locale: typeof document !== 'undefined' && document.documentElement.lang.startsWith('en') ? 'en' : 'zh',
           requestId: context?.requestId ?? crypto.randomUUID(),
           ...(context ?? {}),
         }),
@@ -164,12 +165,13 @@ export class LocalBridgeClient {
   /**
    * 确认/拒绝需要权限的操作
    */
-  async confirmAction(requestId: string, approved: boolean): Promise<void> {
-    await fetch(`${this.baseUrl}/tools/confirm`, {
+  async confirmAction(requestId: string, approved: boolean): Promise<BridgeToolResponse> {
+    const response = await fetch(`${this.baseUrl}/tools/confirm`, {
       method: 'POST',
       headers: this.getHeaders(),
       body: JSON.stringify({ requestId, approved }),
     });
+    return await response.json() as BridgeToolResponse;
   }
 
   // --------------------------------------------------------------------------

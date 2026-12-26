@@ -4,8 +4,9 @@
 // 环境授权停车说在等什么、不出「继续」；输入框上方已有录制条时让位不叠行。
 // 装配镜像 ChatView 的接线（同 durableResume.abandonState.test.tsx 的 ParkedRow 先例）。
 import React from 'react';
-import { render, renderHook, screen, within } from '@testing-library/react';
+import { fireEvent, render, renderHook, screen, waitFor, within } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { IPC_DOMAINS } from '../../../src/shared/ipc';
 
 vi.mock('../../../src/renderer/services/ipcService', () => ({
   default: { invoke: vi.fn(async () => undefined), invokeDomain: vi.fn(async () => undefined) },
@@ -15,6 +16,7 @@ vi.mock('../../../src/renderer/hooks/useToast', () => ({
   toast: { info: vi.fn(), success: vi.fn(), warning: vi.fn(), error: vi.fn() },
 }));
 
+import ipcService from '../../../src/renderer/services/ipcService';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import {
@@ -25,24 +27,45 @@ import {
   useParkedNoticeYields,
   useAbandonParkedRun,
   useDurableContinueVisible,
+  useDurableResumeContinuation,
+  useGuardedDurableContinue,
 } from '../../../src/renderer/components/features/chat/durableResume';
 import { SendButton } from '../../../src/renderer/components/features/chat/ChatInput/SendButton';
+import { useEnvParkedStep } from '../../../src/renderer/hooks/useEnvParkedTarget';
 import { useI18n } from '../../../src/renderer/hooks/useI18n';
 
-type Resume = { mode: string; canContinue: boolean; runId?: string; interruptCause?: string; quotaWait?: unknown; envBlocked?: { class: 'perm_automation'; target: string; toolCallId: string } };
+type Resume = {
+  mode: string;
+  canContinue: boolean;
+  runId?: string;
+  interruptCause?: string;
+  quotaWait?: unknown;
+  envBlocked?: {
+    class: 'perm_automation' | 'perm_calendars';
+    target: string;
+    toolCallId: string;
+    autoRecoveryFallback?: { reason: 'failed' | 'timeout'; at: number };
+  };
+};
 
 function ParkedRow({ resume, turnActive, statusBar = false }: { resume: Resume | undefined; turnActive: boolean; statusBar?: boolean }) {
   const { t } = useI18n();
   const show = useDurableContinueVisible(resume, turnActive);
+  const durableContinue = useGuardedDurableContinue(resume?.interruptCause, useDurableResumeContinuation('s1', resume?.runId));
   const abandon = useAbandonParkedRun('s1', resume?.runId);
   return (
     <>
       {resume?.mode === 'auto-resuming' && <DurableResumeNotice text={t.chat.durableResumeNotice} />}
       {resume?.mode === 'queued' && <DurableResumeNotice text={t.chat.durableResumeQueuedNotice} />}
       {shouldShowParkedNotice(resume, turnActive, statusBar) && (
-        <DurableParkedNotice interruptCause={resume?.interruptCause} envBlocked={resume?.envBlocked} />
+        <DurableParkedNotice
+          interruptCause={resume?.interruptCause}
+          envBlocked={resume?.envBlocked}
+          canContinue={resume?.canContinue}
+          onRetry={durableContinue.onContinue}
+        />
       )}
-      <SendButton hasContinuation={show} canAbandon={isParkedForUser(resume, turnActive)} isProcessing={turnActive} onContinue={() => undefined} onAbandon={abandon.onAbandon} onStop={() => undefined} />
+      <SendButton hasContinuation={show} canAbandon={isParkedForUser(resume, turnActive)} isProcessing={turnActive} onContinue={durableContinue.onContinue} onAbandon={abandon.onAbandon} onStop={() => undefined} />
     </>
   );
 }
@@ -177,6 +200,123 @@ describe('durable stopped notice (user_stop)', () => {
     useSessionStore.setState({ messages: [] } as never);
     rerender(<WiredRow />);
     expect(screen.getByTestId(NOTICE).textContent).toBe('等你允许日历 · 允许后自动继续');
+  });
+
+  it('⑧ calendar restart fallback shows zh/en copy with one Retry button, dispatches continue once with expectedRunId, and surfaces over an obsolete grant card', async () => {
+    const invokeDomain = vi.mocked(ipcService.invokeDomain);
+    invokeDomain.mockReset();
+    let resolveContinue: (() => void) | undefined;
+    invokeDomain.mockImplementation(() => new Promise<undefined>((resolve) => { resolveContinue = () => resolve(undefined); }));
+
+    const fallback: Resume = {
+      ...STOP,
+      runId: 'cal-run-1',
+      interruptCause: 'env_blocked',
+      envBlocked: {
+        class: 'perm_calendars',
+        target: 'calendar',
+        toolCallId: 'cal-call-1',
+        autoRecoveryFallback: { reason: 'failed', at: 100 },
+      },
+    };
+    const obsoleteCard = {
+      id: 'env-assist:cal-run-1|perm_calendars|calendar',
+      role: 'assistant',
+      content: '',
+      timestamp: 1,
+      metadata: {
+        envAssist: {
+          id: 'cal-run-1|perm_calendars|calendar',
+          sessionId: 's1',
+          runId: 'cal-run-1',
+          class: 'perm_calendars',
+          target: { id: 'calendar', labelKey: 'env.target.calendar' },
+          phase: 'needs_user',
+          sentenceKey: 'env.sentence.calendar',
+          resume: { mode: 'auto' },
+          updatedAt: 1,
+        },
+      },
+    };
+    useSessionStore.setState({
+      sessions: [{ id: 's1', durableResume: fallback }],
+      messages: [obsoleteCard],
+      loadSessions: vi.fn(async () => undefined),
+    } as never);
+    // Once Calendar access is confirmed and fallback is active, the step header must not still claim "waiting for you to allow Calendar".
+    expect(renderHook(() => useEnvParkedStep('s1')).result.current).toBeUndefined();
+
+    function WiredFallback({ resume, turnActive }: { resume: Resume; turnActive: boolean }) {
+      const yields = useParkedNoticeYields(resume as never);
+      return <ParkedRow resume={resume} turnActive={turnActive} statusBar={yields} />;
+    }
+
+    const { rerender, unmount } = render(<WiredFallback resume={fallback} turnActive={false} />);
+    const notice = screen.getByTestId(NOTICE);
+    expect(notice.textContent).toContain('日历已允许，上次查询被重启打断，点这里重新查');
+    const retryBtn = within(notice).getByRole('button', { name: '重试' });
+    expect(within(notice).getAllByRole('button')).toHaveLength(1);
+    expect(screen.queryByTestId('continue-run-button')).toBeNull();
+    expect(screen.getByRole('button', { name: '放弃' })).toBeTruthy();
+
+    // Clicking Retry twice while in flight dispatches production continue exactly once with expectedRunId.
+    fireEvent.click(retryBtn);
+    fireEvent.click(retryBtn);
+    expect(invokeDomain).toHaveBeenCalledTimes(1);
+    expect(invokeDomain).toHaveBeenCalledWith(IPC_DOMAINS.AGENT, 'continue', { sessionId: 's1', expectedRunId: 'cal-run-1' });
+    expect((retryBtn as HTMLButtonElement).disabled).toBe(true);
+    resolveContinue?.();
+    await waitFor(() => expect((retryBtn as HTMLButtonElement).disabled).toBe(false));
+
+    // Active turn hides the fallback notice; unreclaimed lease (canContinue: false) hides Retry.
+    rerender(<WiredFallback resume={fallback} turnActive />);
+    expect(screen.queryByTestId(NOTICE)).toBeNull();
+    rerender(<WiredFallback resume={{ ...fallback, canContinue: false }} turnActive={false} />);
+    expect(screen.queryByTestId(NOTICE)).toBeNull();
+    unmount();
+
+    // English UI renders English fallback copy and Retry button (also for timeout reason).
+    useAppStore.setState({ language: 'en' } as never);
+    render(<WiredFallback resume={{
+      ...fallback,
+      envBlocked: { ...fallback.envBlocked!, autoRecoveryFallback: { reason: 'timeout', at: 200 } },
+    }} turnActive={false} />);
+    const enNotice = screen.getByTestId(NOTICE);
+    expect(enNotice.textContent).toContain('Calendar access is allowed. The last query was interrupted by a restart. Retry to check again.');
+    expect(enNotice.textContent).not.toMatch(/[\u4e00-\u9fff]/);
+    expect(within(enNotice).getByRole('button', { name: 'Retry' })).toBeTruthy();
+  });
+
+  it('⑨ in-flight continue lock is scoped per session so switching sessions does not block Retry on another session', async () => {
+    const invokeDomain = vi.mocked(ipcService.invokeDomain);
+    invokeDomain.mockReset();
+    const resolvers = new Map<string, () => void>();
+    invokeDomain.mockImplementation((_domain: unknown, _action: unknown, payload: unknown) => new Promise<undefined>((resolve) => {
+      const { sessionId } = payload as { sessionId: string };
+      resolvers.set(sessionId, () => resolve(undefined));
+    }));
+    useSessionStore.setState({ loadSessions: vi.fn(async () => undefined) } as never);
+
+    const { result, rerender } = renderHook(
+      ({ sessionId, expectedRunId }: { sessionId: string; expectedRunId: string }) => useDurableResumeContinuation(sessionId, expectedRunId),
+      { initialProps: { sessionId: 'sA', expectedRunId: 'run-A' } },
+    );
+
+    // Start session A continuation (stays pending) and confirm duplicate on session A is blocked.
+    const firstA = result.current();
+    const dupA = result.current();
+    expect(invokeDomain).toHaveBeenCalledTimes(1);
+    expect(invokeDomain).toHaveBeenLastCalledWith(IPC_DOMAINS.AGENT, 'continue', { sessionId: 'sA', expectedRunId: 'run-A' });
+
+    // Switch to session B while session A is still in flight: session B dispatches immediately.
+    rerender({ sessionId: 'sB', expectedRunId: 'run-B' });
+    const firstB = result.current();
+    expect(invokeDomain).toHaveBeenCalledTimes(2);
+    expect(invokeDomain).toHaveBeenLastCalledWith(IPC_DOMAINS.AGENT, 'continue', { sessionId: 'sB', expectedRunId: 'run-B' });
+
+    resolvers.get('sA')?.();
+    resolvers.get('sB')?.();
+    await Promise.all([firstA, dupA, firstB]);
   });
 });
 

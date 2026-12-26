@@ -5,7 +5,7 @@ import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
 // ============================================================================
 // 2026-10-11 rework：原 fixed bottom-4 right-4 浮层在常见窗宽下盖住发送键/模型切换/
 // 上下文表（无槽验收实测 elementFromPoint(发送键中心)=面板本体）。改为 ChatView 列内、
-// composer 正上方的文档流块（对齐 max-w-3xl 列右缘）——参与布局，几何上不可能再压
+// composer 正上方的文档流块（铺满 max-w-3xl 列）——参与布局，几何上不可能再压
 // composer 控件；模态遮罩仍在其上（floatingPanel 档）。
 // 2026-11-03（N-BGPANEL-STOP-TERMINAL）：终态行常驻面板直到用户清除（host 不再 3 秒
 // 自动删），running 行给 Stop（走 AGENT_CANCEL）、终态行给 Clear（走 host dismiss）。
@@ -13,26 +13,29 @@ import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
 
 import React from 'react';
 import { useSessionStore } from '../../../stores/sessionStore';
-import { Play, CheckCircle, CircleStop, Hand, XCircle, Loader2, X, Square, Trash2 } from 'lucide-react';
+import { Play, CheckCircle, CircleStop, Hand, XCircle, Loader2, ChevronDown, ChevronUp, Square, Trash2 } from 'lucide-react';
 import { getDeleteIncompleteText } from '@shared/i18n/deleteIncomplete';
 import type { BackgroundSessionInfo } from '@shared/contract/sessionState';
 import { Z_LAYERS } from '../../../styles/zLayers';
 import { useI18n } from '../../../hooks/useI18n';
 import { BACKGROUND_TASK_DELETE_INCOMPLETE, RUN_ERROR_CODE_MAX_ITERATIONS } from '@shared/constants';
 import { useTaskStore } from '../../../stores/taskStore';
+import { useBackgroundFailureMessage } from '../../../hooks/useBackgroundFailureMessage';
 import { useBackgroundStepOutcomes } from '../../../hooks/useBackgroundStepOutcomes';
 import { deleteIncompleteFileNames } from '../../../utils/agentFailureCopy';
 import { resolveBackgroundTerminalKey } from '../../../utils/terminalWord';
 import { IconButton } from '../../primitives';
 import { Button } from '../../primitives/Button';
-import { describeBackgroundFailure } from '@shared/taskReasonLanguage';
+import { backgroundFailureReason } from '../../../utils/backgroundFailureReason';
+import type { Translations } from '../../../i18n';
 import type { TaskBlockedCategory } from '@shared/contract/planning';
 import { interpolatePlural } from '../../../i18n/interpolate';
+import { BackgroundFailureActions } from './BackgroundFailureActions';
 import { DeleteIncompleteActions } from './DeleteIncompleteActions';
 
 interface BackgroundTaskLineLabels {
   /** 终态词：统一取 outcomeWords（与任务面板同一词表） */
-  words: { completed: string; failed: string; stopped: string; failedTool: string; warnings: string; waitingForUser: string };
+  words: { completed: string; failed: string; stopped: string; failedTool: string; denied: string; warnings: string; waitingForUser: string };
   maxIterations: string;
   deleteIncomplete: (folder: BackgroundSessionInfo['deletePrivacyFolder']) => string;
   /** 失败原因被清洗掉时按类别兜底的一句话（与任务面板同一组文案） */
@@ -43,6 +46,7 @@ interface BackgroundTaskLineLabels {
 interface BackgroundFailureDetails {
   category: TaskBlockedCategory;
   detail?: string;
+  modelRateLimit?: true;
 }
 
 /**
@@ -56,6 +60,8 @@ function resolveBackgroundTaskStatusLine(
   labels: BackgroundTaskLineLabels,
   terminal: ReturnType<typeof resolveBackgroundTerminalKey>,
   language: 'zh' | 'en',
+  t: Translations,
+  toolName?: string,
 ): { isRunning: boolean; line: string; failure?: BackgroundFailureDetails } {
   if (!terminal) return { isRunning: true, line: '' };
   const isRunning = session.status === 'running' && terminal !== 'cancelled-by-user';
@@ -63,15 +69,21 @@ function resolveBackgroundTaskStatusLine(
   if (terminal === 'cancelled-by-user') return { isRunning, line: labels.words.stopped };
   const message = session.completionMessage;
   if (message === BACKGROUND_TASK_DELETE_INCOMPLETE) return { isRunning: false, line: labels.deleteIncomplete(session.deletePrivacyFolder) };
-  if (message === RUN_ERROR_CODE_MAX_ITERATIONS) return { isRunning: false, line: labels.maxIterations };
-  if (message && session.status === 'failed') {
-    const { reason, category, detail } = describeBackgroundFailure(message, language);
-    return { isRunning: false, line: reason || labels.blockedReason[category], failure: { category, detail } };
+  if (message === RUN_ERROR_CODE_MAX_ITERATIONS) {
+    return { isRunning: false, line: labels.maxIterations, failure: session.status === 'failed' ? { category: 'logic' } : undefined };
+  }
+  if (session.status === 'failed') {
+    if (!message?.trim()) return { isRunning: false, line: labels.words.failed, failure: { category: 'unknown' } };
+    const { reason, category, detail, modelRateLimit } = backgroundFailureReason(message, language, t, toolName);
+    let line = reason || labels.blockedReason[category];
+    if (!reason && category === 'unknown' && detail) line += t.backgroundPanel.sentenceSeparator + t.backgroundPanel.unknownDetail;
+    return { isRunning: false, line, failure: { category, detail, modelRateLimit } };
   }
   if (message) return { isRunning: false, line: message };
   const words: Partial<Record<typeof terminal, string>> = {
     'failed-unknown': labels.words.failed,
     'failed-tool': labels.words.failedTool,
+    'failed-approval-denied': labels.words.denied,
     'completed-with-warnings': labels.words.warnings,
   };
   return { isRunning: false, line: words[terminal] ?? labels.words.completed };
@@ -98,11 +110,9 @@ interface BackgroundSessionItemProps {
   onForeground: () => void;
   onStop: () => void;
   onClear: () => void;
-  line: string;
-  cancelled: boolean;
-  waitingForUser: boolean;
-  failedTool: boolean;
-  failure?: BackgroundFailureDetails;
+  duration: string;
+  labels: BackgroundTaskLineLabels;
+  terminal: ReturnType<typeof resolveBackgroundTerminalKey>;
   foregroundAria: string;
   stopAria: string;
   clearAria: string;
@@ -114,16 +124,21 @@ const BackgroundSessionItem: React.FC<BackgroundSessionItemProps> = ({
   onForeground,
   onStop,
   onClear,
-  line,
-  cancelled,
-  waitingForUser,
-  failedTool,
-  failure,
+  duration,
+  labels,
+  terminal,
   foregroundAria,
   stopAria,
   clearAria,
 }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const { message: completionMessage, toolName } = useBackgroundFailureMessage(session);
+  const status = resolveBackgroundTaskStatusLine({ ...session, completionMessage }, labels, terminal, language, t, toolName);
+  const { failure } = status;
+  const line = status.isRunning ? duration : status.line;
+  const waitingForUser = terminal === 'waiting-user-action';
+  const cancelled = terminal === 'cancelled-by-user';
+  const failedTool = terminal === 'failed-tool' || terminal === 'failed-approval-denied';
   const [rawErrorOpen, setRawErrorOpen] = React.useState(false);
   const statusIcon = waitingForUser ? <Hand className="w-4 h-4 text-badge-warning" />
     : cancelled ? <CircleStop className="w-4 h-4 text-zinc-400" />
@@ -149,10 +164,10 @@ const BackgroundSessionItem: React.FC<BackgroundSessionItemProps> = ({
       >
         {statusIcon}
         <div className="flex-1 min-w-0">
-          <div className="text-sm font-medium text-zinc-200 truncate">
+          <div className="text-sm leading-5 font-medium text-zinc-200 truncate">
             {title}
           </div>
-          <div className="text-xs text-zinc-400" data-testid="background-session-item-line">
+          <div className="text-sm leading-5 break-words text-zinc-400" data-testid="background-session-item-line">
             <HumanizedText text={line} />
           </div>
           {session.progress !== undefined && isRunning && (
@@ -198,17 +213,21 @@ const BackgroundSessionItem: React.FC<BackgroundSessionItemProps> = ({
       )}
       {/* 下一步与原始报错放在切前台按钮之外：点「查看原始报错」不能把会话切走 */}
       {failure && (
-        <div className="basis-full px-3 pb-2">
-          <div className="text-xs text-zinc-300" data-testid="background-session-next-step">
-            {t.backgroundPanel.failureNextStepLine.replace('{step}', t.backgroundPanel.failureNextStep[failure.category])}
-          </div>
+        <div className="basis-full min-w-0 px-3 pb-2">
+          <BackgroundFailureActions
+            session={session}
+            category={failure.category}
+            modelRateLimit={failure.modelRateLimit}
+            task={title}
+            reason={line}
+          />
           {failure.detail && (
             <>
               <Button
                 type="button"
                 variant="ghost"
-                size="sm"
-                className="-ml-1 mt-0.5 !rounded !px-1 !py-0.5 text-[11px]"
+                size="md"
+                className="-ml-1 mt-0.5 !rounded !px-1 !py-0.5 leading-5"
                 aria-expanded={rawErrorOpen}
                 data-testid="background-session-raw-error-toggle"
                 onClick={() => setRawErrorOpen((open) => !open)}
@@ -217,7 +236,7 @@ const BackgroundSessionItem: React.FC<BackgroundSessionItemProps> = ({
               </Button>
               {rawErrorOpen && (
                 <pre
-                  className="mt-1 max-h-40 select-text overflow-auto whitespace-pre-wrap break-words rounded-md border border-zinc-600 bg-zinc-800 p-2 text-[11px] text-zinc-200"
+                  className="mt-1 max-h-40 select-text overflow-auto whitespace-pre-wrap break-words rounded-md border border-zinc-600 bg-zinc-800 p-2 text-xs text-zinc-200"
                   data-testid="background-session-raw-error"
                 >
                   {failure.detail}
@@ -243,21 +262,44 @@ export const BackgroundSessionPanel: React.FC = () => {
   // 前台已判定停止时，行里的词和图标先跟终态走，Stop/Clear 按钮仍跟随 host。
   const sessionStates = useTaskStore((state) => state.sessionStates);
   const stepOutcomes = useBackgroundStepOutcomes(backgroundSessions);
-  const [isMinimized, setIsMinimized] = React.useState(false);
+  const [isMinimized, setIsMinimized] = React.useState(true);
   const [now, setNow] = React.useState(() => Date.now());
+
+  const rows = backgroundSessions.map(session => ({
+    session,
+    terminal: resolveBackgroundTerminalKey(session, {
+      taskCancelled: sessionStates[session.sessionId]?.status === 'cancelled',
+      toolStepOutcome: stepOutcomes[session.sessionId],
+    }),
+  }));
+  const counts = new Map<typeof rows[number]['terminal'], number>();
+  for (const { terminal } of rows) counts.set(terminal, (counts.get(terminal) ?? 0) + 1);
+  const running = counts.has(null);
 
   // running 条目的计时行每秒走一格；全部终态后停表（面板常驻不该空转定时器）。
   React.useEffect(() => {
-    if (isMinimized || !backgroundSessions.some((s) => s.status === 'running')) return;
+    if (isMinimized || !running) return;
     const timer = window.setInterval(() => setNow(Date.now()), 1000);
     return () => window.clearInterval(timer);
-  }, [isMinimized, backgroundSessions]);
+  }, [isMinimized, running]);
 
   if (backgroundSessions.length === 0) {
     return null;
   }
 
-  const runningCount = backgroundSessions.filter((s) => s.status === 'running').length;
+  // 等待接管既不计为结束，也不启动计时。步骤结果单列，避免混入 host 失败数。
+  const finished = !running && !counts.has('waiting-user-action');
+  const failed = counts.get('failed-unknown') ?? 0;
+  const copy = t.backgroundPanel;
+  const total = failed
+    ? interpolatePlural(finished ? copy.finishedWithFailures : copy.summaryWithFailures, rows.length, { failed })
+    : interpolatePlural(finished ? copy.minimizedFinishedLabel : copy.minimizedLabel, rows.length);
+  const summaryParts = [total];
+  for (const key of ['waiting-user-action', 'failed-tool', 'failed-approval-denied', 'completed-with-warnings'] as const) {
+    const count = counts.get(key);
+    if (count) summaryParts.push(`${t.outcomeWords[key].timeline.label} × ${count}`);
+  }
+  const summary = summaryParts.join(' · ');
   const durationLabels = {
     seconds: t.backgroundPanel.durationSeconds,
     minutes: t.backgroundPanel.durationMinutes,
@@ -272,6 +314,7 @@ export const BackgroundSessionPanel: React.FC = () => {
       failed: t.outcomeWords['failed-unknown'].timeline.label,
       stopped: t.backgroundPanel.stoppedLine,
       failedTool: t.outcomeWords['failed-tool'].timeline.label,
+      denied: t.outcomeWords['failed-approval-denied'].timeline.label,
       warnings: t.outcomeWords['completed-with-warnings'].timeline.label,
       waitingForUser: t.outcomeWords['waiting-user-action'].timeline.label,
     },
@@ -279,82 +322,60 @@ export const BackgroundSessionPanel: React.FC = () => {
     blockedReason: t.taskPanel.taskBlockedReason,
   };
 
-  if (isMinimized) {
-    // 收起胶囊只报 running 数（终态行不算「在跑」，也不转 spinner）；全终态时改报
-    // 已结束条数，用户知道还有结果没清。
-    const pillLabel = runningCount > 0
-      ? interpolatePlural(t.backgroundPanel.minimizedLabel, runningCount)
-      : interpolatePlural(t.backgroundPanel.minimizedFinishedLabel, backgroundSessions.length);
-    return (
-      <div className="w-full shrink-0 chat-col-pad pb-1">
-        <div className="mx-auto flex w-full max-w-3xl justify-end">
-          <button
-            onClick={() => setIsMinimized(false)}
-            aria-label={t.backgroundPanel.minimizedAria}
+  return (
+    <div className="w-full shrink-0 chat-col-pad pb-1" data-testid="background-session-panel">
+      <div className="mx-auto flex w-full max-w-3xl">
+        {isMinimized ? (
+          <Button
+            type="button"
+            variant="ghost"
+            size="md"
+            onClick={() => {
+              setNow(Date.now());
+              setIsMinimized(false);
+            }}
+            aria-expanded={false}
+            title={copy.minimizedAria}
             data-testid="background-session-panel-collapsed"
-            className="flex items-center gap-2 px-3 py-2 bg-zinc-700 hover:bg-zinc-600/90 backdrop-blur-sm border border-zinc-700 rounded-full shadow-lg transition-colors"
+            className="w-full !justify-start leading-5"
             style={{ zIndex: Z_LAYERS.floatingPanel }}
           >
-            <Loader2 className={`w-4 h-4 text-badge-info ${runningCount > 0 ? 'animate-spin' : ''}`} />
-            <span className="text-sm text-zinc-200">
-              {pillLabel}
-            </span>
-          </button>
-        </div>
-      </div>
-    );
-  }
-
-  return (
-    <div className="w-full shrink-0 chat-col-pad pb-2" data-testid="background-session-panel">
-      <div className="mx-auto flex w-full max-w-3xl justify-end">
-        <div
-          className="w-80 bg-zinc-900 backdrop-blur-sm border border-zinc-700 rounded-xl shadow-md dark:shadow-2xl"
-          style={{ zIndex: Z_LAYERS.floatingPanel }}
-        >
-          <div className="flex items-center justify-between px-4 py-3 border-b border-zinc-700">
-            <h3 className="text-sm font-medium text-zinc-200">{t.backgroundPanel.title}</h3>
-            <button
-              onClick={() => setIsMinimized(true)}
-              aria-label={t.backgroundPanel.collapseAria}
-              className="p-1 text-zinc-400 hover:text-zinc-200 hover:bg-zinc-600 rounded transition-colors"
-            >
-              <X className="w-4 h-4" />
-            </button>
-          </div>
-
-          <div className="p-2 space-y-2 max-h-80 overflow-y-auto">
-            {backgroundSessions.map((session) => {
-              const terminal = resolveBackgroundTerminalKey(session, {
-                taskCancelled: sessionStates[session.sessionId]?.status === 'cancelled',
-                toolStepOutcome: stepOutcomes[session.sessionId],
-              });
-              const { isRunning, line, failure } = resolveBackgroundTaskStatusLine(session, lineLabels, terminal, language);
-              return (
+            {running && <Loader2 className="w-4 h-4 animate-spin text-badge-info" />}
+            <span className="truncate" title={summary}>{summary}</span>
+            <ChevronDown className="w-4 h-4" />
+          </Button>
+        ) : (
+          <div className="w-full min-w-0" style={{ zIndex: Z_LAYERS.floatingPanel }}>
+            <div className="flex items-center justify-between px-4 py-1">
+              <h3 className="text-sm leading-5 font-medium text-zinc-200">{copy.title}</h3>
+              <IconButton
+                icon={<ChevronUp />}
+                aria-label={copy.collapseAria}
+                aria-expanded
+                variant="ghost"
+                onClick={() => setIsMinimized(true)}
+              />
+            </div>
+            <div className="space-y-2 max-h-80 overflow-y-auto">
+              {rows.map(({ session, terminal }) => (
                 <BackgroundSessionItem
-                  key={session.sessionId}
+                  key={`${session.sessionId}-${session.startedAt}`}
                   session={session}
                   title={titleOf(session)}
                   onForeground={() => moveToForeground(session.sessionId)}
                   onStop={() => void stopBackgroundSession(session.sessionId, session.backgroundedAt)}
                   onClear={() => void dismissBackgroundSession(session.sessionId)}
-                  line={isRunning ? formatBackgroundDuration(session.startedAt, now, durationLabels) : line}
-                  waitingForUser={terminal === 'waiting-user-action'}
-                  cancelled={terminal === 'cancelled-by-user'}
-                  failedTool={terminal === 'failed-tool'}
-                  failure={isRunning ? undefined : failure}
+                  duration={terminal ? '' : formatBackgroundDuration(session.startedAt, now, durationLabels)}
+                  labels={lineLabels}
+                  terminal={terminal}
                   foregroundAria={t.backgroundPanel.foregroundAria.replace('{title}', titleOf(session))}
                   stopAria={t.backgroundPanel.stopAria.replace('{title}', titleOf(session))}
                   clearAria={t.backgroundPanel.clearAria.replace('{title}', titleOf(session))}
                 />
-              );
-            })}
+              ))}
+            </div>
           </div>
-
-          <div className="px-4 py-2 border-t border-zinc-700">
-            <p className="text-xs text-zinc-500">{t.backgroundPanel.foregroundHint}</p>
-          </div>
-        </div>
+        )}
       </div>
     </div>
   );

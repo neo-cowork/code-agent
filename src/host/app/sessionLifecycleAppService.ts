@@ -1,3 +1,7 @@
+import { isTerminalTaskStatus } from '../../shared/contract/backgroundTask';
+import { getBackgroundTaskLedger } from '../task/backgroundTaskLedger';
+import { releaseLspOwnerBestEffort } from '../services/infra/lspSessionOwnerRelease';
+import type { DurableRunReadService } from './durableRunReadService';
 import type { Session } from '../../shared/contract';
 import type { CreateSessionConfig } from '../../shared/contract/appService';
 import {
@@ -7,8 +11,8 @@ import {
 import { normalizeAgentEngineSession } from '../../shared/contract/agentEngine';
 import type { TaskManager } from '../task';
 import type { ConfigService } from '../services';
-import { getSessionManager } from '../services';
-import { loadStreamSnapshot } from '../session/streamSnapshot';
+import { getSessionManager, type SessionWithMessages } from '../services';
+import { loadStreamSnapshotForSession } from './streamSnapshotLoader';
 import { rehydrateModelOverrideFromSession } from '../session/modelOverridePersistence';
 import { resolveSessionDefaultModelConfig } from '../services/core/sessionDefaults';
 import { isExternalAgentEngine } from '../services/agentEngine';
@@ -17,11 +21,14 @@ import { getManagedBrowserProviderAdapter } from '../services/surfaceExecution/M
 import { createLogger } from '../services/infra/logger';
 import { withSettingsPermissionDefault } from '../permissions/modes';
 import type { SessionCreateOptions } from '../services/infra/sessionManager';
+import { getWorkspaceWorktreeService, WorktreeServiceError } from '../services/worktree/workspaceWorktreeService';
 
 const logger = createLogger('SessionLifecycleAppService');
 
 type SessionLifecycleDependencies = {
   getTaskManager: () => TaskManager;
+  hasActiveRun?: (sessionId: string) => boolean;
+  durableRunReadService?: Pick<DurableRunReadService, 'hasActiveSessionRoot'>;
   getConfigService: () => ConfigService | null;
   getCurrentSessionId: () => string | null;
   setCurrentSessionId: (id: string) => void;
@@ -48,6 +55,20 @@ export class SessionLifecycleAppService {
     getManagedBrowserProviderAdapter().activateConversationResumeState(nextSessionId);
   }
 
+  async expertHomeLinks(id: string) {
+    const tasks = this.deps.getTaskManager();
+    const links = getSessionManager().expertHomeLinks(id, sessionId => {
+      const { status } = tasks.getSessionState(sessionId);
+      return (status !== 'idle' && status !== 'error') || tasks.hasActivePrimaryRun(sessionId)
+        || !!this.deps.hasActiveRun?.(sessionId)
+        || getBackgroundTaskLedger().listTasks({ sessionId }).some(task => !isTerminalTaskStatus(task.status));
+    });
+    for (const side of links.sides) {
+      side.busy ||= !!await this.deps.durableRunReadService?.hasActiveSessionRoot(side.sessionId);
+    }
+    return links;
+  }
+
   async createSession(config?: CreateSessionConfig, permissionModeSource?: 'settings-default'): Promise<Session> {
     if (!this.deps.getConfigService()) throw new Error('Services not initialized');
 
@@ -65,18 +86,69 @@ export class SessionLifecycleAppService {
       throw new Error('External Agent Engine selection must be done after creating a manual chat session.');
     }
 
+    const projectId = config?.projectId?.trim() || undefined;
+    let effectiveWorkingDirectory = workingDirectory;
+    const effectiveExecutionMode = config?.executionMode === 'worktree' ? 'worktree' as const : 'local' as const;
+    let createdWorktreeId: string | null = null;
+
+    if (effectiveExecutionMode === 'worktree') {
+      const worktreeService = getWorkspaceWorktreeService();
+      const repos = await worktreeService.detectProjectGitRepos(projectId, workingDirectory);
+      const primaryGitRepo = repos.find((repo) => repo.isGitRepo && repo.hasCommits && repo.repoRoot);
+      if (!primaryGitRepo?.repoRoot) {
+        throw new WorktreeServiceError(
+          'WORKTREE_NOT_GIT_REPO',
+          'Cannot start an isolated copy session without an initialized git repository.',
+        );
+      }
+      const wt = await worktreeService.createWorktree({
+        projectId,
+        repoRoot: primaryGitRepo.repoRoot,
+        kind: 'session',
+        name: config?.title,
+      });
+      createdWorktreeId = wt.id;
+      effectiveWorkingDirectory = wt.worktreePath;
+    }
+
     const createOptions: SessionCreateOptions = {
       title: config?.title || 'New Session',
       modelConfig: resolveSessionDefaultModelConfig(),
-      workingDirectory,
-      projectId: config?.projectId?.trim() || undefined,
+      workingDirectory: effectiveWorkingDirectory,
+      projectId,
       engine: config?.engine ? requestedEngine : undefined,
       metadata: config?.metadata,
       memoryMode: config?.memoryMode,
+      executionMode: effectiveExecutionMode,
     };
-    const session = await sessionManager.createSession(
-      permissionModeSource === 'settings-default' ? withSettingsPermissionDefault(createOptions) : createOptions,
-    );
+    let session: Session;
+    try {
+      session = await sessionManager.createSession(
+        permissionModeSource === 'settings-default' ? withSettingsPermissionDefault(createOptions) : createOptions,
+      );
+    } catch (error) {
+      if (createdWorktreeId) {
+        await getWorkspaceWorktreeService().discardWorktree(createdWorktreeId).catch((rollbackErr) => {
+          logger.warn('Failed to rollback session worktree after session creation error', {
+            worktreeId: createdWorktreeId,
+            error: rollbackErr instanceof Error ? rollbackErr.message : String(rollbackErr),
+          });
+        });
+      }
+      throw error;
+    }
+
+    if (createdWorktreeId) {
+      try {
+        getWorkspaceWorktreeService().bindWorktreeSession(createdWorktreeId, session.id);
+      } catch (error) {
+        logger.warn('Failed to bind session id to worktree record', {
+          worktreeId: createdWorktreeId,
+          sessionId: session.id,
+          error: error instanceof Error ? error.message : String(error),
+        });
+      }
+    }
 
     const expertRoleId = config?.expertRoleId?.trim();
     if (expertRoleId) {
@@ -117,14 +189,14 @@ export class SessionLifecycleAppService {
     taskManager.cleanup(session.id);
     taskManager.setCurrentSessionId(session.id);
     const orchestrator = taskManager.getOrCreateCurrentOrchestrator(session.id);
-    if (orchestrator && workingDirectory?.trim()) {
-      orchestrator.setWorkingDirectory(workingDirectory);
+    if (orchestrator && effectiveWorkingDirectory?.trim()) {
+      orchestrator.setWorkingDirectory(effectiveWorkingDirectory);
     }
 
     return session;
   }
 
-  async loadSession(sessionId: string): Promise<Session> {
+  async loadSession(sessionId: string): Promise<SessionWithMessages> {
     const session = await getSessionManager().restoreSession(sessionId);
     if (!session) throw new Error(`Session ${sessionId} not found`);
 
@@ -147,13 +219,27 @@ export class SessionLifecycleAppService {
     }
 
     rehydrateModelOverrideFromSession(session);
-    const streamSnapshot = loadStreamSnapshot({
-      workingDir: session.workingDirectory,
-      sessionId: session.id,
-    });
+    const streamSnapshot = loadStreamSnapshotForSession(session);
     return streamSnapshot?.sessionId === session.id
       ? { ...session, streamSnapshot }
       : session;
+  }
+
+  async closeSession(sessionId: string): Promise<void> {
+    // Owner-scoped lookup without restoring the chat or changing the active session.
+    if (!getSessionManager().sessionExists(sessionId)) {
+      throw Object.assign(new Error('SESSION_NOT_FOUND'), { code: 'SESSION_NOT_FOUND' });
+    }
+    // Waiting roots survive restarts. Check live state last, immediately before invalidation.
+    const activeRoot = await this.deps.durableRunReadService?.hasActiveSessionRoot(sessionId);
+    const tasks = this.deps.getTaskManager();
+    const { status } = tasks.getSessionState(sessionId);
+    if (activeRoot || this.deps.hasActiveRun?.(sessionId) || tasks.hasActivePrimaryRun(sessionId)
+      || (status !== 'idle' && status !== 'error')
+      || getBackgroundTaskLedger().listTasks({ sessionId }).some(task => !isTerminalTaskStatus(task.status))) {
+      throw Object.assign(new Error('SESSION_BUSY'), { code: 'SESSION_BUSY' });
+    }
+    await releaseLspOwnerBestEffort(sessionId, 'session-close');
   }
 
   async deleteSession(sessionId: string): Promise<void> {

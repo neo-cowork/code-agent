@@ -1,4 +1,6 @@
 import type { CronJobDefinition, CronJobExecution } from '../../shared/contract/cron';
+import { IPC_CHANNELS } from '../../shared/ipc';
+import { broadcastToRenderer } from '../platform/windowBridge';
 import { getDatabase } from '../services/core/databaseService';
 import { resolveCronEventActionMode } from '../../shared/cronEventActionMode';
 import { minimumIntervalSecondsForLocation } from './cronExecutionPolicy';
@@ -41,10 +43,23 @@ export function patchCachedCronExecutionResult(
   if (cached) cached.result = result;
 }
 
+/** 库外收口（如重启后恢复的醒来）改了执行行：把同一条缓存对齐，别让列表继续显示 running。 */
+export function patchCachedCronExecutionSettlement(
+  executions: Map<string, CronJobExecution[]>,
+  execution: Pick<CronJobExecution, 'id' | 'jobId'>,
+  patch: Pick<CronJobExecution, 'status' | 'completedAt' | 'duration' | 'sessionId' | 'result' | 'error'>,
+): void {
+  const cached = executions.get(execution.jobId)?.find((item) => item.id === execution.id);
+  if (!cached) return;
+  for (const [key, value] of Object.entries(patch)) {
+    if (value !== undefined) Object.assign(cached, { [key]: value });
+  }
+}
+
 /**
  * 短缓存（任务列表 limit=1）盖不住请求的窗口时，与库里的页合并。
  * 同 id 保留内存对象：刚跑完、尚未落库，或 executeJob 还在原地改的那一条不能被库里的旧行换掉。
- * 不把合并结果写回内存历史——连败计数只看本进程推进过的尾部，一次历史读取不能把旧失败灌进去。
+ * 不把合并结果写回内存历史——内存只做展示缓存，停用判定的连败计数直接查库。
  */
 export function mergeCronExecutionWindow(
   cached: readonly CronJobExecution[],
@@ -178,7 +193,7 @@ export async function deleteCronJob(jobId: string): Promise<void> {
   }
 }
 
-export async function saveCronExecution(execution: CronJobExecution, cloudManualRunId?: string): Promise<void> {
+export async function saveCronExecution(execution: CronJobExecution, cloudManualRunId?: string, scheduledStart = false): Promise<void> {
   try {
     const db = getDatabase().getDb();
     if (!db) return;
@@ -209,6 +224,22 @@ export async function saveCronExecution(execution: CronJobExecution, cloudManual
     }
   } catch (error) {
     console.error('[CronService] Failed to save execution to database:', error);
+    return;
+  }
+
+  const { sessionId, id: executionId, status } = execution;
+  if (scheduledStart && status === 'running') {
+    try {
+      broadcastToRenderer(IPC_CHANNELS.CRON_EXECUTION_STARTED, { executionId, jobId: execution.jobId });
+    } catch (error) {
+      console.warn('[CronService] Failed to notify renderer of scheduled start:', error);
+    }
+  }
+  if (!sessionId || status === 'running' || status === 'pending') return;
+  try {
+    broadcastToRenderer(IPC_CHANNELS.CRON_EXECUTION_SETTLED, { sessionId, executionId, status });
+  } catch (error) {
+    console.warn('[CronService] Failed to notify renderer of settled execution:', error);
   }
 }
 
@@ -280,18 +311,21 @@ export function createCronExecutionCostWriter(
 export function loadCronExecutionsByJob(jobId: string, limit: number): CronJobExecution[] {
   try {
     const db = getDatabase().getDb();
-    if (!db) return [];
+    if (!db) {
+      console.warn('[CronService] Failed to load executions from database: database unavailable');
+      return [];
+    }
     const rows = db.prepare(`
       SELECT cron_executions.*, cron_jobs.runs_on AS runs_on
       FROM cron_executions
       JOIN cron_jobs ON cron_jobs.id = cron_executions.job_id
       WHERE cron_executions.job_id = ?
-      ORDER BY cron_executions.scheduled_at DESC
+      ORDER BY cron_executions.scheduled_at DESC, cron_executions.rowid DESC
       LIMIT ?
     `).all(jobId, limit) as unknown[];
     return mapCronExecutionRows(rows.reverse());
   } catch (error) {
-    console.error('[CronService] Failed to load executions from database:', error);
+    console.warn('[CronService] Failed to load executions from database:', error);
     return [];
   }
 }
@@ -474,10 +508,15 @@ export function markInterruptedCronExecutions(): Promise<void> {
   try {
     const db = getDatabase().getDb();
     if (!db) return Promise.resolve();
+    const hasAutomations = db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='session_automations'").get();
+    const liveWakes = hasAutomations ? `AND id NOT IN (
+      SELECT json_extract(config_json,'$.wakeRecovery.executionId') FROM session_automations
+      WHERE type='role_wake' AND status='running' AND json_valid(config_json)
+      AND json_extract(config_json,'$.wakeRecovery.executionId') IS NOT NULL)` : '';
     const result = db.prepare(`
         UPDATE cron_executions
         SET status = 'interrupted', completed_at = COALESCE(completed_at, ?)
-        WHERE status = 'running'
+        WHERE status = 'running' ${liveWakes}
       `).run(Date.now());
     if (result.changes > 0) {
       console.error(`[CronService] Marked ${result.changes} stale running execution(s) as interrupted`);

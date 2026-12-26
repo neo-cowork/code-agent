@@ -305,6 +305,19 @@ describe('fast gate runner deferral', () => {
     expect(receipt.srcTypecheckDeferred).toBeUndefined();
   }, 30000);
 
+  it.each([
+    ['stderr', "console.error('Found 3 errors');", 'Found 3 errors'],
+    ['stdout', "process.stdout.write('Found 1 '); setTimeout(() => process.stdout.write('error.'), 50);", 'Found 1 error.'],
+    ['stdout', "console.log('src/a.ts(1,1): error TS2322: incompatible');", 'error TS2322'],
+  ])('⑥ src timeout after diagnostic on %s fails locally (%s)', (stream, script, diagnostic) => {
+    const { result, receipt, srcGate } = runFixture(1, false, undefined, { src: script + hang, srcBudgetMs: 1500 });
+    expect(stream === 'stdout' ? result.stdout : result.stderr).toContain(diagnostic);
+    expect(srcGate.status).toBe('failed');
+    expect(result.status).toBe(1);
+    expect(receipt.error).toContain('gate budget 1500ms exceeded');
+    expect(receipt.srcTypecheckDeferred).toBeUndefined();
+  }, 30000);
+
   it('⑥ src CI timeout fails', () => {
     const { result, receipt } = runFixture(1, false, undefined, { src: hang, srcBudgetMs: 1500, env: { CI: 'true' } });
     expect(result.status).toBe(1);

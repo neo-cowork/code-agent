@@ -1,175 +1,2643 @@
 {
-  "schemaVersion": 1,
-  "scopeVersion": 3,
-  "files": {
-    "src/host/diagnostics/appDiagnosticsBundleBuilder.ts": 11,
-    "src/host/diagnostics/desktopShellDiagnostics.ts": 11,
-    "src/renderer/api/httpTransport.ts": 4,
-    "src/renderer/components/design/annotComposite.ts": 1,
-    "src/renderer/components/design/CanvasProposalGhostLayer.tsx": 1,
-    "src/renderer/components/design/DesignCanvas.tsx": 1,
-    "src/renderer/components/design/designCanvasMask.ts": 2,
-    "src/renderer/components/design/DesignImageToolbar.tsx": 2,
-    "src/renderer/components/design/designTypes.ts": 15,
-    "src/renderer/components/design/useDesignCanvasExports.ts": 6,
-    "src/renderer/components/design/useDesignCanvasImport.ts": 1,
-    "src/renderer/components/features/agentTeam/AgentTeamPanel.tsx": 9,
-    "src/renderer/components/features/browser/BrowserSurfaceContent.tsx": 36,
-    "src/renderer/components/features/capture/CaptureAddDialog.tsx": 10,
-    "src/renderer/components/features/capture/CaptureCard.tsx": 2,
-    "src/renderer/components/features/capture/CapturePanel.tsx": 11,
-    "src/renderer/components/features/chat/BridgeUpdatePrompt.tsx": 6,
-    "src/renderer/components/features/chat/ChatInput/ComposerSlot.tsx": 2,
-    "src/renderer/components/features/chat/ChatInput/useBackgroundHandoffSubmit.ts": 1,
-    "src/renderer/components/features/chat/DirectoryPickerModal.tsx": 13,
-    "src/renderer/components/features/chat/DoomLoopHandbackBar.tsx": 3,
-    "src/renderer/components/features/chat/ExpandableContent.tsx": 3,
-    "src/renderer/components/features/chat/GenerativeUI/componentRegistry.tsx": 13,
-    "src/renderer/components/features/chat/GenerativeUI/GenerativeUIHost.tsx": 10,
-    "src/renderer/components/features/chat/LocalBridgePrompt.tsx": 5,
-    "src/renderer/components/features/chat/MessageBubble/MediaAssetControls.tsx": 11,
-    "src/renderer/components/features/chat/MessageBubble/MermaidDiagram.tsx": 2,
-    "src/renderer/components/features/chat/MessageBubble/MessageContent.tsx": 4,
-    "src/renderer/components/features/chat/MessageBubble/messageContentParts.tsx": 4,
-    "src/renderer/components/features/chat/MessageBubble/SpreadsheetBlock.tsx": 2,
-    "src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/LiveToolOutput.tsx": 1,
-    "src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/ToolResultMediaDisplays.tsx": 3,
-    "src/renderer/components/features/chat/neoTagSubmit.ts": 2,
-    "src/renderer/components/features/chat/PinnedTodoBar.tsx": 5,
-    "src/renderer/components/features/chat/ResearchProgress.tsx": 7,
-    "src/renderer/components/features/chat/RouteTraceChip.tsx": 24,
-    "src/renderer/components/features/chat/SemanticResearchIndicator.tsx": 3,
-    "src/renderer/components/features/chat/SessionDiffSummary.tsx": 2,
-    "src/renderer/components/features/chat/StreamingIndicator.tsx": 1,
-    "src/renderer/components/features/chat/TraceNodeRenderer.tsx": 4,
-    "src/renderer/components/features/chat/TraceTimelineNodes.tsx": 1,
-    "src/renderer/components/features/chat/TurnQualityStrip.tsx": 15,
-    "src/renderer/components/features/cron/cronTemplates.ts": 1,
-    "src/renderer/components/features/cron/schedulePeriodWords.ts": 1,
-    "src/renderer/components/features/export/ExportModal.tsx": 9,
-    "src/renderer/components/features/lab/alignment/stages/PPOStage.tsx": 1,
-    "src/renderer/components/features/lab/alignment/stages/RewardModelStage.tsx": 1,
-    "src/renderer/components/features/lab/alignment/stages/SFTStage.tsx": 1,
-    "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx": 1,
-    "src/renderer/components/features/lab/llamafactory/stages/IntroStage.tsx": 1,
-    "src/renderer/components/features/lab/llamafactory/stages/MethodStage.tsx": 1,
-    "src/renderer/components/features/lab/llamafactory/stages/PracticeStage.tsx": 1,
-    "src/renderer/components/features/lab/llamafactory/stages/PreferenceStage.tsx": 1,
-    "src/renderer/components/features/lab/llamafactory/stages/RLHFStage.tsx": 1,
-    "src/renderer/components/features/lab/llamafactory/stages/SFTStage.tsx": 1,
-    "src/renderer/components/features/lab/nanogpt/stages/DataPreparation.tsx": 1,
-    "src/renderer/components/features/lab/nanogpt/stages/Inference.tsx": 1,
-    "src/renderer/components/features/meetings/MeetingPage.tsx": 2,
-    "src/renderer/components/features/memo/MemoFloater.tsx": 6,
-    "src/renderer/components/features/projectCollaboration/ProjectCollaborationDetailPane.tsx": 3,
-    "src/renderer/components/features/prompts/PromptManagerModal.tsx": 19,
-    "src/renderer/components/features/swarm/DiscussionStream.tsx": 4,
-    "src/renderer/components/features/swarm/LaunchRequestCard.tsx": 2,
-    "src/renderer/components/features/swarm/SwarmTraceHistory.tsx": 16,
-    "src/renderer/components/features/timeCapability/TimeCapabilityPanel.tsx": 24,
-    "src/renderer/components/features/voice/VoicePasteIndicator.tsx": 3,
-    "src/renderer/components/features/workflow/WorkflowInlineMonitor.tsx": 5,
-    "src/renderer/components/features/workflow/WorkflowPanel.tsx": 2,
-    "src/renderer/components/LivePreview/DevServerLauncher.tsx": 13,
-    "src/renderer/components/LivePreview/LivePreviewFrame.tsx": 13,
-    "src/renderer/components/LivePreview/LocalityFeedbackBar.tsx": 5,
-    "src/renderer/components/LivePreview/TweakPanel.tsx": 4,
-    "src/renderer/components/MCPElicitationModal.tsx": 4,
-    "src/renderer/components/PermissionDialog/PermissionCard.tsx": 1,
-    "src/renderer/components/PermissionDialog/RequestDetails.tsx": 2,
-    "src/renderer/components/PresentationPagePicker.tsx": 8,
-    "src/renderer/components/StatusBar/modelOverrideErrorCopy.ts": 1,
-    "src/renderer/components/TaskPanel/SessionInspector/turnDevtools.tsx": 2,
-    "src/renderer/components/WorkbenchTabs.tsx": 3,
-    "src/renderer/hooks/agent/agentDesignContext.ts": 1,
-    "src/renderer/hooks/agent/useAgentIPC.ts": 5,
-    "src/renderer/hooks/useAppshots.ts": 1,
-    "src/renderer/hooks/useConnectorInChat.ts": 1,
-    "src/renderer/hooks/useI18n.ts": 1,
-    "src/renderer/hooks/useKeyboardShortcuts.ts": 2,
-    "src/renderer/hooks/useMemoryLearning.ts": 4,
-    "src/renderer/hooks/useVoiceInput.ts": 12,
-    "src/renderer/hooks/useWorkbenchBrowserSession.ts": 10,
-    "src/renderer/hooks/useWorkbenchCapabilityQuickActionRunner.ts": 1,
-    "src/renderer/index.tsx": 1,
-    "src/renderer/internalFeatures/remoteRendererBundle.ts": 2,
-    "src/renderer/services/activityContext.ts": 4,
-    "src/renderer/services/nativeDesktop.ts": 1,
-    "src/renderer/services/tagClient.ts": 1,
-    "src/renderer/services/voiceFocusContext.ts": 2,
-    "src/renderer/slots/pluginUiRuntimeAdmission.ts": 1,
-    "src/renderer/slots/pluginUiSdk.tsx": 4,
-    "src/renderer/slots/thirdPartyPluginUiLoader.ts": 7,
-    "src/renderer/stores/messageActionStore.ts": 3,
-    "src/renderer/stores/sessionStore.ts": 1,
-    "src/renderer/utils/accessControl.ts": 5,
-    "src/renderer/utils/browserAnnotation.ts": 2,
-    "src/renderer/utils/dateGrouping.ts": 5,
-    "src/renderer/utils/htmlLocality.ts": 1,
-    "src/renderer/utils/localBridgeToolResponse.ts": 1,
-    "src/renderer/utils/mcpRecovery.ts": 2,
-    "src/renderer/utils/openSessionReplayEvidence.ts": 9,
-    "src/renderer/utils/osNotification.ts": 6,
-    "src/renderer/utils/rendererBundleActivation.ts": 8,
-    "src/renderer/utils/runWorkbenchProjection.ts": 27,
-    "src/renderer/utils/sessionPresentation.ts": 8,
-    "src/renderer/utils/sessionReplayEvidence.ts": 5,
-    "src/renderer/utils/sidebarMessageSearch.ts": 9,
-    "src/renderer/utils/sidebarProjectSummary.ts": 12,
-    "src/renderer/utils/startMeetingActionTask.ts": 7,
-    "src/renderer/utils/taskRailPresentation.ts": 12,
-    "src/renderer/utils/todoEvidence.ts": 3,
-    "src/renderer/utils/toolDiscoveryPresentation.ts": 7,
-    "src/renderer/utils/toolGrouping.ts": 20,
-    "src/renderer/utils/toolOutputCompletenessWarning.ts": 1,
-    "src/renderer/utils/turnTimelineProjection.ts": 37,
-    "src/renderer/utils/workbenchPresentation.ts": 7,
-    "src/shared/constants/agent.ts": 1,
-    "src/shared/constants/almaMcpRegistry.ts": 6,
-    "src/shared/constants/almaPluginRegistry.ts": 19,
-    "src/shared/constants/almaRecommendationPolicy.ts": 7,
-    "src/shared/constants/backgroundTaskPreannounce.ts": 2,
-    "src/shared/constants/circuitBreaker.ts": 1,
-    "src/shared/constants/cliConnectorDescriptors.ts": 4,
-    "src/shared/constants/cuaSensitiveStep.ts": 15,
-    "src/shared/constants/harnessKnobs.ts": 4,
-    "src/shared/constants/jevQuestions.ts": 1,
-    "src/shared/constants/mcpCatalog.ts": 237,
-    "src/shared/constants/memory.ts": 6,
-    "src/shared/constants/models.ts": 3,
-    "src/shared/constants/pendingApproval.ts": 2,
-    "src/shared/constants/providers.ts": 8,
-    "src/shared/constants/repair.ts": 1,
-    "src/shared/constants/runtimeInput.ts": 2,
-    "src/shared/constants/sessionCommandCenter.ts": 9,
-    "src/shared/constants/skillCatalog.ts": 333,
-    "src/shared/constants/teamRecipeCatalog.ts": 32,
-    "src/shared/constants/visualModels.ts": 9,
-    "src/shared/constants/voice.ts": 16,
-    "src/shared/contract/agentFailure.ts": 1,
-    "src/shared/contract/agentWake.ts": 4,
-    "src/shared/contract/appshot.ts": 5,
-    "src/shared/contract/artifactLocator.ts": 26,
-    "src/shared/contract/askUserQuestion.ts": 2,
-    "src/shared/contract/authInventory.ts": 29,
-    "src/shared/contract/canvasProposal.ts": 10,
-    "src/shared/contract/handoff.ts": 3,
-    "src/shared/contract/memory.ts": 8,
-    "src/shared/contract/openchronicle.ts": 1,
-    "src/shared/contract/permission.ts": 7,
-    "src/shared/contract/permissionBoundary.ts": 165,
-    "src/shared/contract/planning.ts": 8,
-    "src/shared/contract/postLaunchScore.ts": 2,
-    "src/shared/contract/privacyBoundaryIndex.ts": 83,
-    "src/shared/contract/productClosure.ts": 8,
-    "src/shared/contract/project.ts": 1,
-    "src/shared/contract/roleToolAbility.ts": 17,
-    "src/shared/contract/sessionFork.ts": 2,
-    "src/shared/contract/sessionForkPortability.ts": 2,
-    "src/shared/contract/teamRecipe.ts": 11,
-    "src/shared/contract/voiceTranscription.ts": 34,
-    "src/shared/contract/workbenchTools.ts": 12,
-    "src/shared/contract/workflowTemplates.ts": 14,
-    "src/shared/externalEngineManifest.ts": 18
-  }
+  "schemaVersion": 2,
+  "scopeVersion": 4,
+  "entries": [
+    {
+      "file": "src/renderer/components/LivePreview/LivePreviewFrame.tsx",
+      "symbol": "LivePreviewFrame",
+      "literal": "'frame-src 未在 meta CSP 中'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/LivePreview/LivePreviewFrame.tsx",
+      "symbol": "LivePreviewFrame",
+      "literal": "'iframe onError 触发（可能 CSP 拒绝、URL 错误、或跨域阻塞）'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/LivePreview/LivePreviewFrame.tsx",
+      "symbol": "LivePreviewFrame",
+      "literal": "'meta CSP 未注入（可能通过 HTTP header）'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/LivePreview/LivePreviewFrame.tsx",
+      "symbol": "LivePreviewFrame",
+      "literal": "'发送'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/LivePreview/LivePreviewFrame.tsx",
+      "symbol": "LivePreviewFrame",
+      "literal": "'发送中'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/LivePreview/LivePreviewFrame.tsx",
+      "symbol": "LivePreviewFrame",
+      "literal": "\"在编辑器打开并跳转到该行（需 workingDirectory 设为项目根）\"",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/LivePreview/LivePreviewFrame.tsx",
+      "symbol": "LivePreviewFrame",
+      "literal": "\"把反馈发给 agent，针对选中元素定向修改\"",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/LivePreview/LivePreviewFrame.tsx",
+      "symbol": "LivePreviewFrame",
+      "literal": "\"这里改成…（针对选中元素的反馈，回车发送）\"",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/LivePreview/LivePreviewFrame.tsx",
+      "symbol": "LivePreviewFrame",
+      "literal": "清除\n            ",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/LivePreview/LivePreviewFrame.tsx",
+      "symbol": "LivePreviewFrame",
+      "literal": "跳转源码\n            ",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/LivePreview/LivePreviewFrame.tsx",
+      "symbol": "handlePing",
+      "literal": "'dev server URL 无效，无法发送 bridge ping'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/LivePreview/LivePreviewFrame.tsx",
+      "symbol": "resolveAndSetSelectedElement",
+      "literal": "`bridge 源码定位失败：${resolved.relative} 不存在`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/LivePreview/LivePreviewFrame.tsx",
+      "symbol": "resolveAndSetSelectedElement",
+      "literal": "`bridge 源码定位被拒绝：${err instanceof Error ? err.message : String(err)}`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/LivePreview/LivePreviewFrame.tsx",
+      "symbol": "timer",
+      "literal": "'iframe 加载完成但 bridge 未报 ready —— 可能 spike-app 未装 vite-plugin-code-agent-bridge，或 bridge runtime 未注入'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/LivePreview/LivePreviewFrame.tsx",
+      "symbol": "timer",
+      "literal": "'iframe 未能加载 —— 检查：1) spike-app dev server 在否 2) Tauri CSP frame-src 是否允许 localhost 3) 端口是否正确'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/LivePreview/TweakPanel.tsx",
+      "symbol": "TweakPanel",
+      "literal": "\"展开 Tweak 面板\"",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/LivePreview/TweakPanel.tsx",
+      "symbol": "TweakPanel",
+      "literal": "元素无 className 属性。Tweak 面板只能在已有 className 字面量的元素上工作。\n          先给元素加 ",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/LivePreview/TweakPanel.tsx",
+      "symbol": "TweakPanel",
+      "literal": "后再选中。\n        ",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/LivePreview/TweakPanel.tsx",
+      "symbol": "TweakPanel",
+      "literal": "收起\n        ",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/LivePreview/TweakPanel.tsx",
+      "symbol": "dispatch",
+      "literal": "'className 是表达式（cn/三元等），需走 visual_edit'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/CanvasProposalGhostLayer.tsx",
+      "symbol": "CanvasProposalGhostLayer",
+      "literal": "'文字'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/DesignCanvas.tsx",
+      "symbol": "DesignCanvas",
+      "literal": "\"关闭错误提示\"",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/DesignCanvas.tsx",
+      "symbol": "message",
+      "literal": "`${t.design.annotCostConfirm}（${est}）`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/DesignImageToolbar.tsx",
+      "symbol": "repaintPopover",
+      "literal": "（",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/DesignImageToolbar.tsx",
+      "symbol": "repaintPopover",
+      "literal": "）\n          ",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/annotComposite.ts",
+      "symbol": "exportAnnotatedPng",
+      "literal": "'exportAnnotatedPng: canvas 2d context 不可用'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/canvasProposalController.ts",
+      "symbol": "feedback",
+      "literal": "'画布应用内部错误'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designCanvasMask.ts",
+      "symbol": "buildAnnotMaskDataUrl",
+      "literal": "'无法创建 mask canvas 上下文'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designCanvasMask.ts",
+      "symbol": "buildMaskDataUrl",
+      "literal": "'无法创建 mask canvas 上下文'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designCanvasResizeRatio.ts",
+      "symbol": "reason",
+      "literal": "'原图宽高与目标比例须为正数'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designCanvasResizeRatio.ts",
+      "symbol": "reason",
+      "literal": "`这张图太扁，变成竖版需要把高度从 ${baseDim}px 补到 ${targetDim}px（约 ${factor} 倍），超出能力`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designCanvasResizeRatio.ts",
+      "symbol": "reason",
+      "literal": "`这张图太窄，变成横版需要把宽度从 ${baseDim}px 补到 ${targetDim}px（约 ${factor} 倍），超出能力`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designProposedVideoGen.ts",
+      "symbol": "error",
+      "literal": "'出视频失败'",
+      "status": "todo",
+      "count": 3
+    },
+    {
+      "file": "src/renderer/components/design/designProposedVideoGen.ts",
+      "symbol": "error",
+      "literal": "'无法解析设计目录'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designProposedVideoGen.ts",
+      "symbol": "error",
+      "literal": "'画布已切换，已放弃落地'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designSelectionContext.ts",
+      "symbol": "lines",
+      "literal": "'这次生成/修改应优先围绕上述选中对象，不要让模型只靠用户口头描述猜目标。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designSelectionContext.ts",
+      "symbol": "lines",
+      "literal": "`当前画布选中 ${context.nodes.length} 个对象：`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "DESIGN_TONE_OPTIONS",
+      "literal": "'专业'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "DESIGN_TONE_OPTIONS",
+      "literal": "'严肃'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "DESIGN_TONE_OPTIONS",
+      "literal": "'大胆'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "DESIGN_TONE_OPTIONS",
+      "literal": "'极简'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "DESIGN_TONE_OPTIONS",
+      "literal": "'活泼'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "DESIGN_TONE_OPTIONS",
+      "literal": "'温暖'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "DESIGN_TONE_OPTIONS",
+      "literal": "'科技感'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "DESIGN_TONE_OPTIONS",
+      "literal": "'编辑风'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "brand",
+      "literal": "'Brand-led（营销 / 落地页 / 作品集——设计本身就是产品）'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "buildContinueEditPrompt",
+      "literal": "'修改要求：'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "buildContinueEditPrompt",
+      "literal": "'目标元素（用户在预览里圈选的，优先改它）：'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "buildContinueEditPrompt",
+      "literal": "`- CSS 选择器：${sel.selector}`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "buildContinueEditPrompt",
+      "literal": "`- 文案：「${sel.text}」`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "buildContinueEditPrompt",
+      "literal": "`- 标签：<${sel.tag}>`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "buildImagePrompt",
+      "literal": "'UI 设计稿'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "buildImagePrompt",
+      "literal": "'、'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "buildImagePrompt",
+      "literal": "'信息图排版，层次清晰'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "buildImagePrompt",
+      "literal": "'品牌主导视觉'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "buildImagePrompt",
+      "literal": "'，'",
+      "status": "todo",
+      "count": 2
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "buildImagePrompt",
+      "literal": "`主色调 ${ctx.brandColor}`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "buildImagePrompt",
+      "literal": "`风格：${ctx.tone.join('、')}`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "buildPrototypePrompt",
+      "literal": "'需求：'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "formatDesignContextLines",
+      "literal": "'- 规避通用 AI 痕迹：米/沙色默认底、紫→蓝渐变、弹跳/橡皮筋缓动、嵌套卡片、彩底灰字。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "formatDesignContextLines",
+      "literal": "'、'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "formatDesignContextLines",
+      "literal": "'校验文字对比度，并提供 prefers-reduced-motion 兜底。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "formatDesignContextLines",
+      "literal": "'设计上下文（每个视觉决策都要遵守）：'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "formatDesignContextLines",
+      "literal": "`- 品牌色锚点: ${ctx.brandColor} —— 围绕它组织配色；不要回退到紫→蓝的 AI 默认渐变。`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "formatDesignContextLines",
+      "literal": "`- 语气: ${ctx.tone.join('、')}`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "infographic",
+      "literal": "'信息图'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "lines",
+      "literal": "'- 以文档的 `</html>` 收尾，然后用一段话总结你实现了哪些交互。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "lines",
+      "literal": "'- 任何 HTML 标签都写成真实标签，禁止用转义实体（如 &lt;nav&gt;）或把标签当可见文本，'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "lines",
+      "literal": "'- 分步增量构建：先用 Write 写一个最小可用骨架（doctype、head、空 body），'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "lines",
+      "literal": "'- 文件内容保持 raw HTML，仍以 `</html>` 收尾。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "lines",
+      "literal": "'- 文件内容必须是 raw HTML——不要 markdown 围栏、不要在文件内写说明。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "lines",
+      "literal": "'- 本回合只操作这一个文件，不要创建或修改其他文件。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "lines",
+      "literal": "'- 本回合只操作这一个文件，不要新建或修改其他文件。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "lines",
+      "literal": "'- 需要配图 / 头像 / 封面 / 缩略图时，用真实占位图，不要灰色空框：'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "lines",
+      "literal": "'`<img src=\"https://picsum.photos/seed/{desc}/{w}/{h}\">`——{desc} 换成描述内容的英文 slug（如 '",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "lines",
+      "literal": "'`background:#ccc` / `bg-gray-200` 这类纯色块或 via.placeholder.com / dummyimage.com 等灰图床充当图片。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "lines",
+      "literal": "'`office-team`）、{w}/{h} 换成像素宽高（如 `800/600`），并写贴切的 alt。禁止用灰色空 div、'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "lines",
+      "literal": "'不要跨多次 Edit 把一个元素切成半截，避免预览在中途渲染出未闭合的原始标记残影。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "lines",
+      "literal": "'以内的小块——不要试图在一次 Write 里塞进整页 HTML，过大的工具入参会在流式中途中断。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "lines",
+      "literal": "'再用若干次 Edit 逐段把 hero、内容、样式、脚本补全。每次写入控制在约 1500 字符'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "lines",
+      "literal": "'否则会在页面上显示成原始代码。导航 / 页头这类结构要在同一次 Edit 内把开闭标签成对写完，'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "lines",
+      "literal": "'在现有 HTML 原型上做局部修改，不要重写整页。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "lines",
+      "literal": "'硬性规则：'",
+      "status": "todo",
+      "count": 2
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "lines",
+      "literal": "'请构建一个可交互的 HTML 原型。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "lines",
+      "literal": "`- 在 \\`${input.reservedPath}\\` 产出一个完整、独立的单文件 HTML 文档；按需创建父目录。`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "lines",
+      "literal": "`- 用 Edit 工具对 \\`${input.reservedPath}\\` 做最小必要的局部修改，保持页面其余部分不变。`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "lines",
+      "literal": "`原型文件：${input.reservedPath}`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "lines",
+      "literal": "`预留原型文件路径：${input.reservedPath}`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "mockup",
+      "literal": "'UI 设计稿'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/designTypes.ts",
+      "symbol": "product",
+      "literal": "'Product-led（应用 UI / 仪表盘 / 工具——设计服务于产品）'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/importAssetToCanvas.ts",
+      "symbol": "error",
+      "literal": "'图已复制进画布，但读不回来量尺寸'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/importAssetToCanvas.ts",
+      "symbol": "error",
+      "literal": "'找不到设计工作目录'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/importAssetToCanvas.ts",
+      "symbol": "error",
+      "literal": "'把图放进画布失败'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/importAssetToCanvas.ts",
+      "symbol": "error",
+      "literal": "'这张图没有本地文件路径，无法放进画布'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/slidesOutlineOps.ts",
+      "symbol": "title",
+      "literal": "'新页面'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/slidesOutlineOps.ts",
+      "symbol": "title",
+      "literal": "'（未命名）'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/useAutonomyEnvelopeReview.ts",
+      "symbol": "feedback",
+      "literal": "'画布当前不属于该会话，自主信封请求被隔离拒绝'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/useCanvasProposalReview.ts",
+      "symbol": "feedback",
+      "literal": "'画布免批落地失败'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/useCanvasProposalReview.ts",
+      "symbol": "feedback",
+      "literal": "'画布当前不属于该会话，提议被隔离拒绝'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/useCanvasVideoRequest.ts",
+      "symbol": "error",
+      "literal": "'当前不在设计画布会话，已隔离拒绝'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/useCanvasVideoRequest.ts",
+      "symbol": "error",
+      "literal": "'找不到底图节点（baseNodeId）'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/useDesignCanvasExports.ts",
+      "symbol": "exportCanvasPptxFn",
+      "literal": "'PPTX 导出失败，请确认画布中的原图仍在工作区后重试。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/useDesignCanvasExports.ts",
+      "symbol": "exportCanvasPptxFn",
+      "literal": "'PPTX 导出失败，请稍后重试。'",
+      "status": "todo",
+      "count": 2
+    },
+    {
+      "file": "src/renderer/components/design/useDesignCanvasExports.ts",
+      "symbol": "exportCanvasPptxFn",
+      "literal": "`PPTX 导出失败：${result.error}`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/useDesignCanvasExports.ts",
+      "symbol": "exportImage",
+      "literal": "'图片导出失败，请确认原图仍在工作区后重试。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/useDesignCanvasExports.ts",
+      "symbol": "exportImage",
+      "literal": "'图片导出失败，请稍后重试。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/useDesignCanvasExports.ts",
+      "symbol": "exportImagePdfFn",
+      "literal": "'PDF 导出失败，请确认原图仍在工作区后重试。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/useDesignCanvasExports.ts",
+      "symbol": "exportImagePdfFn",
+      "literal": "'PDF 导出失败，请稍后重试。'",
+      "status": "todo",
+      "count": 2
+    },
+    {
+      "file": "src/renderer/components/design/useDesignCanvasExports.ts",
+      "symbol": "exportImagePdfFn",
+      "literal": "`PDF 导出失败：${result.error}`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/useDesignCanvasGeneration.ts",
+      "symbol": "message",
+      "literal": "`${t.design.videoCostConfirm}（${formatCny(estCny)} / ${durationSec}s）`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/design/useDesignCanvasImport.ts",
+      "symbol": "readFileAsDataUrl",
+      "literal": "'读取文件失败'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/agentTeam/AgentTeamPanel.tsx",
+      "symbol": "AgentTeamPanel",
+      "literal": "'选择一个 Agent 查看消息'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/agentTeam/AgentTeamPanel.tsx",
+      "symbol": "AgentTeamPanel",
+      "literal": "Agent 间通信",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/agentTeam/AgentTeamPanel.tsx",
+      "symbol": "AgentTeamPanel",
+      "literal": "`暂无与 ${selectedAgent.name} 的消息`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/agentTeam/AgentTeamPanel.tsx",
+      "symbol": "AgentTeamPanel",
+      "literal": "个 Agent · ",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/agentTeam/AgentTeamPanel.tsx",
+      "symbol": "AgentTeamPanel",
+      "literal": "当多 Agent 协作任务启动时显示",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/agentTeam/AgentTeamPanel.tsx",
+      "symbol": "AgentTeamPanel",
+      "literal": "暂无活跃的 Agent 团队",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/agentTeam/AgentTeamPanel.tsx",
+      "symbol": "AgentTeamPanel",
+      "literal": "条消息\n          ",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/agentTeam/AgentTeamPanel.tsx",
+      "symbol": "AgentTeamPanel",
+      "literal": "运行中\n              ",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/agentTeam/AgentTeamPanel.tsx",
+      "symbol": "TaskAssignments",
+      "literal": "任务分配",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/expert/ExpertPanel.tsx",
+      "symbol": "describeConnector",
+      "literal": "`${name}（${connector.reason}）`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/expert/RoleRoutinesSection.tsx",
+      "symbol": "formatAutomationSchedule",
+      "literal": "`事件触发 · ${binding}`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/expert/roleHistoryPresentation.ts",
+      "symbol": "stored",
+      "literal": "`${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}（${trigger} 触发）`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/inAppValidation/InAppValidationWorkspace.tsx",
+      "symbol": "DEMO_HTML",
+      "literal": "`<!doctype html>\n<html><head><meta charset=\"utf-8\"><title>in-app demo</title>\n<style>\n  body { font-family: -apple-system, sans-serif; padding: 24px; background: #0f172a; color: #e2e8f0; }\n  button { padding: 8px 16px; font-size: 14px; cursor: pointer; border-radius: 6px; border: 1px solid #334155; background: #1e293b; color: #e2e8f0; }\n  button:hover { background: #334155; }\n  #msg { margin-top: 16px; padding: 12px; border-radius: 6px; background: #14532d; color: #bbf7d0; display: none; }\n  input { padding: 8px; border-radius: 4px; border: 1px solid #334155; background: #1e293b; color: #e2e8f0; margin-right: 8px; }\n  .row { margin-top: 16px; }\n</style>\n</head>\n<body>\n  <h2 style=\"margin-top:0\">In-App Validation Demo</h2>\n  <div class=\"row\">\n    <button id=\"toggle\">Toggle</button>\n    <div id=\"msg\">已切换为可见</div>\n  </div>\n  <div class=\"row\">\n    <input id=\"name\" placeholder=\"输入姓名\" />\n    <button id=\"greet\">问好</button>\n    <div id=\"greeting\" style=\"margin-top:8px;\"></div>\n  </div>\n  <script>\n    document.getElementById('toggle').addEventListener('click', () => {\n      const msg = document.getElementById('msg');\n      msg.style.display = msg.style.display === 'block' ? 'none' : 'block';\n    });\n    document.getElementById('greet').addEventListener('click', () => {\n      const name = document.getElementById('name').value;\n      document.getElementById('greeting').textContent = name ? '你好, ' + name + '!' : '请先输入姓名';\n    });\n  </script>\n</body></html>\n`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/inAppValidation/InAppValidationWorkspace.tsx",
+      "symbol": "label",
+      "literal": "'再点切换按钮（隐藏）'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/inAppValidation/InAppValidationWorkspace.tsx",
+      "symbol": "label",
+      "literal": "'点切换按钮'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/inAppValidation/InAppValidationWorkspace.tsx",
+      "symbol": "label",
+      "literal": "'点输入框'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/inAppValidation/InAppValidationWorkspace.tsx",
+      "symbol": "label",
+      "literal": "'点问好按钮'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/inAppValidation/InAppValidationWorkspace.tsx",
+      "symbol": "label",
+      "literal": "'输入姓名'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/inAppValidation/InAppValidationWorkspace.tsx",
+      "symbol": "text",
+      "literal": "'测试用户'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/inAppValidation/InAppValidationWorkspace.tsx",
+      "symbol": "textHidden",
+      "literal": "'已切换为可见'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/inAppValidation/InAppValidationWorkspace.tsx",
+      "symbol": "textVisible",
+      "literal": "'你好, 测试用户!'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/inAppValidation/InAppValidationWorkspace.tsx",
+      "symbol": "textVisible",
+      "literal": "'已切换为可见'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/alignment/stages/PPOStage.tsx",
+      "symbol": "PPOStage",
+      "literal": "：",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/alignment/stages/RewardModelStage.tsx",
+      "symbol": "RewardModelStage",
+      "literal": "：",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/alignment/stages/SFTStage.tsx",
+      "symbol": "SFTStage",
+      "literal": "：",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/DataPreparation.tsx",
+      "symbol": "assistant",
+      "literal": "'作为AI，我没有真正的偏好，但我觉得蓝色很平静。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/DataPreparation.tsx",
+      "symbol": "assistant",
+      "literal": "'你好！很高兴和你聊天。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/DataPreparation.tsx",
+      "symbol": "assistant",
+      "literal": "'好的！为什么程序员不喜欢户外？因为有太多的bugs！'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/DataPreparation.tsx",
+      "symbol": "assistant",
+      "literal": "'我可以回答问题、聊天、讲笑话，还能帮你思考问题。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/DataPreparation.tsx",
+      "symbol": "assistant",
+      "literal": "'我无法看到外面的天气，你那里天气如何？'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/DataPreparation.tsx",
+      "symbol": "assistant",
+      "literal": "'我是一个AI助手，你可以叫我小助手。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/DataPreparation.tsx",
+      "symbol": "assistant",
+      "literal": "'我理解你的感受。要不要聊聊发生了什么？我在这里陪你。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/DataPreparation.tsx",
+      "symbol": "assistant",
+      "literal": "'春风拂面暖，花开满园香。愿你心情好，快乐每一天。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/DataPreparation.tsx",
+      "symbol": "user",
+      "literal": "'今天天气怎么样'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/DataPreparation.tsx",
+      "symbol": "user",
+      "literal": "'今天心情不好'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/DataPreparation.tsx",
+      "symbol": "user",
+      "literal": "'你会做什么'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/DataPreparation.tsx",
+      "symbol": "user",
+      "literal": "'你叫什么名字'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/DataPreparation.tsx",
+      "symbol": "user",
+      "literal": "'你喜欢什么颜色'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/DataPreparation.tsx",
+      "symbol": "user",
+      "literal": "'你好'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/DataPreparation.tsx",
+      "symbol": "user",
+      "literal": "'帮我写一首诗'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/DataPreparation.tsx",
+      "symbol": "user",
+      "literal": "'给我讲个笑话'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "'今天天气怎么样'",
+      "literal": "'今天天气怎么样'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "'今天天气怎么样'",
+      "literal": "'作为AI，我没办法观察天气，不过希望你那边阳光明媚！'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "'今天天气怎么样'",
+      "literal": "'我无法看到外面的天气，你那里天气如何？'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "'你会做什么'",
+      "literal": "'你会做什么'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "'你会做什么'",
+      "literal": "'我可以回答问题、聊天、讲笑话，还能帮你思考问题。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "'你会做什么'",
+      "literal": "'我能和你聊天，回答问题，给你一些建议。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "'你叫什么名字'",
+      "literal": "'你叫什么名字'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "'你叫什么名字'",
+      "literal": "'我是一个AI助手，你可以叫我小助手。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "'你叫什么名字'",
+      "literal": "'我是你的AI对话伙伴，很高兴认识你！'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "'你好'",
+      "literal": "'你好'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "'你好'",
+      "literal": "'你好啊！今天过得怎么样？'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "'你好'",
+      "literal": "'你好！很高兴和你聊天。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "'你好'",
+      "literal": "'你好！有什么我可以帮你的吗？'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "'再见'",
+      "literal": "'再见'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "'再见'",
+      "literal": "'再见！希望我们的对话让你开心。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "'再见'",
+      "literal": "'拜拜！期待下次聊天！'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "'给我讲个笑话'",
+      "literal": "'好的！为什么程序员不喜欢户外？因为有太多的bugs！'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "'给我讲个笑话'",
+      "literal": "'程序员最喜欢的饮料是什么？Java咖啡！'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "'给我讲个笑话'",
+      "literal": "'给我讲个笑话'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "InferenceTest",
+      "literal": "'你会做什么'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "InferenceTest",
+      "literal": "'你好'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "InferenceTest",
+      "literal": "'给我讲个笑话'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "defaults",
+      "literal": "'嗯，这个话题很有意思！你能告诉我更多吗？'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "defaults",
+      "literal": "'我理解你的意思，不过作为一个小模型，我的知识有限。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "defaults",
+      "literal": "'这是个有趣的问题，让我想想…'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "tokens",
+      "literal": "'。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "tokens",
+      "literal": "'你'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "tokens",
+      "literal": "'兴'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "tokens",
+      "literal": "'和'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "tokens",
+      "literal": "'天'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "tokens",
+      "literal": "'好'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "tokens",
+      "literal": "'很'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "tokens",
+      "literal": "'我'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "tokens",
+      "literal": "'是'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "tokens",
+      "literal": "'的'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "tokens",
+      "literal": "'聊'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "tokens",
+      "literal": "'高'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "tokens",
+      "literal": "'！'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/InferenceTest.tsx",
+      "symbol": "tokens",
+      "literal": "'？'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'。'",
+      "literal": "'。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'一'",
+      "literal": "'一'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'不'",
+      "literal": "'不'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'个'",
+      "literal": "'个'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'今'",
+      "literal": "'今'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'何'",
+      "literal": "'何'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'你'",
+      "literal": "'你'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'兴'",
+      "literal": "'兴'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'到'",
+      "literal": "'到'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'助'",
+      "literal": "'助'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'助手'",
+      "literal": "'助手'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'和'",
+      "literal": "'和'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'外'",
+      "literal": "'外'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'天'",
+      "literal": "'天'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'天气'",
+      "literal": "'天气'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'好'",
+      "literal": "'好'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'如'",
+      "literal": "'如'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'很'",
+      "literal": "'很'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'怎么'",
+      "literal": "'怎么'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'我'",
+      "literal": "'我'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'手'",
+      "literal": "'手'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'是'",
+      "literal": "'是'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'样'",
+      "literal": "'样'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'用户'",
+      "literal": "'用户'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'的'",
+      "literal": "'的'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'看'",
+      "literal": "'看'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'聊'",
+      "literal": "'聊'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'聊天'",
+      "literal": "'聊天'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'能'",
+      "literal": "'能'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'那'",
+      "literal": "'那'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'里'",
+      "literal": "'里'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'面'",
+      "literal": "'面'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'高'",
+      "literal": "'高'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'！'",
+      "literal": "'！'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'，'",
+      "literal": "'，'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "'？'",
+      "literal": "'？'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx",
+      "symbol": "[inputText, setInputText]",
+      "literal": "'你好，今天天气怎么样？'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/llamafactory/stages/IntroStage.tsx",
+      "symbol": "IntroStage",
+      "literal": "：",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/llamafactory/stages/MethodStage.tsx",
+      "symbol": "MethodStage",
+      "literal": "：",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/llamafactory/stages/PracticeStage.tsx",
+      "symbol": "PracticeStage",
+      "literal": "：",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/llamafactory/stages/PreferenceStage.tsx",
+      "symbol": "PreferenceStage",
+      "literal": "：",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/llamafactory/stages/RLHFStage.tsx",
+      "symbol": "RLHFStage",
+      "literal": "：",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/llamafactory/stages/SFTStage.tsx",
+      "symbol": "SFTStage",
+      "literal": "：",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/DataPreparation.tsx",
+      "symbol": "DataPreparation",
+      "literal": "💡 就像给班级同学编学号一样！「第」是24号，「一」是47号…\n              ",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/DataPreparation.tsx",
+      "symbol": "char",
+      "literal": "'一'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/DataPreparation.tsx",
+      "symbol": "char",
+      "literal": "'市'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/DataPreparation.tsx",
+      "symbol": "char",
+      "literal": "'民'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/DataPreparation.tsx",
+      "symbol": "char",
+      "literal": "'第'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/DataPreparation.tsx",
+      "symbol": "char",
+      "literal": "'：'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/DataPreparation.tsx",
+      "symbol": "shakespearePreview",
+      "literal": "`第一市民：\n在我们继续之前，请听我说。\n\n众人：\n说吧，说吧。\n\n第一市民：\n你们都宁愿死也不愿挨饿吗？\n\n众人：\n是的，是的。\n\n第一市民：\n首先，你们知道凯厄斯·马修斯是人民的死敌。`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Finetuning.tsx",
+      "symbol": "gpt2",
+      "literal": "`罗密欧：且慢！那边窗户透出什么光芒？\n那是东方，而朱丽叶就是太阳。\n升起吧，美丽的太阳，驱散那嫉妒的月亮。\n（经典名句，优美流畅！）`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Finetuning.tsx",
+      "symbol": "scratch",
+      "literal": "`罗密欧：我不是我的主人，不是法国国王，\n因此我也不是我灵魂的人。\n我没有更多的话要说，但我是个傻瓜。\n（语法有点乱，意思不太通顺）`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Inference.tsx",
+      "symbol": "[prompt, setPrompt]",
+      "literal": "'她是一个'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Inference.tsx",
+      "symbol": "balancedOutputs",
+      "literal": "`${prompt} 她站在窗边，望着远方的山峦。\n晚风轻轻吹过她的发丝，\n带来了春天的气息和未知的期待。\n（既有意境又通顺！）`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Inference.tsx",
+      "symbol": "balancedOutputs",
+      "literal": "`${prompt} 月光洒落在古老的石板路上，\n她轻轻哼着那首熟悉的歌谣，\n仿佛时光倒流，回到了那个夏天。\n（优美流畅，情感丰富！）`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Inference.tsx",
+      "symbol": "generateText",
+      "literal": "`${prompt} 她是这个世界上最美丽的人。\n每天早上，太阳升起，她就会醒来。\n她喜欢在花园里散步，看着花儿开放。\n（稳定可靠，但比较平淡）`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Inference.tsx",
+      "symbol": "randomOutputs",
+      "literal": "`${prompt} 在星光闪烁的梦境深处，\n月亮与蝴蝶跳着奇异的舞蹈，\n时间化作流水，流向未知的彼岸……\n（创意爆棚但有点跳跃！）`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Inference.tsx",
+      "symbol": "randomOutputs",
+      "literal": "`${prompt} 当彩虹学会了唱歌，\n云朵变成了棉花糖的海洋，\n所有的故事都开始倒着讲……\n（天马行空，充满想象！）`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Inference.tsx",
+      "symbol": "token",
+      "literal": "'勇敢'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Inference.tsx",
+      "symbol": "token",
+      "literal": "'可爱'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Inference.tsx",
+      "symbol": "token",
+      "literal": "'善良'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Inference.tsx",
+      "symbol": "token",
+      "literal": "'奇怪'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Inference.tsx",
+      "symbol": "token",
+      "literal": "'混乱'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Inference.tsx",
+      "symbol": "token",
+      "literal": "'温柔'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Inference.tsx",
+      "symbol": "token",
+      "literal": "'疯狂'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Inference.tsx",
+      "symbol": "token",
+      "literal": "'神秘'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Inference.tsx",
+      "symbol": "token",
+      "literal": "'美丽'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Inference.tsx",
+      "symbol": "token",
+      "literal": "'聪明'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Tokenizer.tsx",
+      "symbol": "sampleText",
+      "literal": "'今天天气真好！'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Tokenizer.tsx",
+      "symbol": "text",
+      "literal": "'今'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Tokenizer.tsx",
+      "symbol": "text",
+      "literal": "'今天'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Tokenizer.tsx",
+      "symbol": "text",
+      "literal": "'天'",
+      "status": "todo",
+      "count": 2
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Tokenizer.tsx",
+      "symbol": "text",
+      "literal": "'天气'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Tokenizer.tsx",
+      "symbol": "text",
+      "literal": "'好'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Tokenizer.tsx",
+      "symbol": "text",
+      "literal": "'气'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Tokenizer.tsx",
+      "symbol": "text",
+      "literal": "'真'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Tokenizer.tsx",
+      "symbol": "text",
+      "literal": "'真好'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/lab/nanogpt/stages/Tokenizer.tsx",
+      "symbol": "text",
+      "literal": "'！'",
+      "status": "todo",
+      "count": 2
+    },
+    {
+      "file": "src/renderer/components/features/meetings/MeetingPage.tsx",
+      "symbol": "Quote",
+      "literal": "「",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/meetings/MeetingPage.tsx",
+      "symbol": "Quote",
+      "literal": "」",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/ProjectCollaborationDetailPane.tsx",
+      "symbol": "ProjectCollaborationDetailPane",
+      "literal": "产物",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/ProjectCollaborationDetailPane.tsx",
+      "symbol": "ProjectCollaborationDetailPane",
+      "literal": "写入记忆\n                ",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/ProjectCollaborationDetailPane.tsx",
+      "symbol": "ProjectCollaborationDetailPane",
+      "literal": "可记住\n          ",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "assumptions",
+      "literal": "'tag.ipc.ts 会暴露 project scoped list/detail'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "blockedReason",
+      "literal": "'provider 凭证失效，运行在第 3 步中断'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "decisions",
+      "literal": "'Neo badge 放在项目组 header，保持项目级入口可见'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "decisions",
+      "literal": "'Tag 管理入口独立于 TaskPanel'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "formatRequesterLabel",
+      "literal": "'我'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "formatRequesterLabel",
+      "literal": "`我 · ${name}`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "id",
+      "literal": "'未知'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "memoryCandidates",
+      "literal": "'P0 只做项目合作面板 skeleton 和入口，runtime/context/memory 延后'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "memoryCandidates",
+      "literal": "'项目合作面板使用 work card 作为共享合约主对象'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "notes",
+      "literal": "'P0 只写当前项目内文件'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "notes",
+      "literal": "'只有用户确认的项目决策进入长期记忆'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "reason",
+      "literal": "'P0 不碰 settings'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "reason",
+      "literal": "'P0 产品边界'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "reason",
+      "literal": "'右侧 workbench tab 入口'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "reason",
+      "literal": "'按需展开项目历史'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "risks",
+      "literal": "'后端 IPC 尚未 ready，面板先使用 fixture'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "risks",
+      "literal": "'旧 fixture 字段与新契约不一致'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "taskSummary",
+      "literal": "'在 Workbench 中展示项目级 work card 分组、决策、记忆候选和上下文审计。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "taskSummary",
+      "literal": "'定位并修复登录页白屏回归，当天必须上线。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "taskSummary",
+      "literal": "'把 P0 边界留在项目面板可见状态里，避免 skeleton 被误解成完整 tag runtime。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "taskSummary",
+      "literal": "'把设置页从 fixture 数据源迁到真实 IPC。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "taskSummary",
+      "literal": "'确认 P0 面板只做 skeleton、入口和测试，不接 runtime/context/memory。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "taskSummary",
+      "literal": "'确认 sidebar 中项目组能看到 Neo badge，并能打开项目合作面板。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "taskSummary",
+      "literal": "'等 tag IPC ready 后，用 list/detail 替换 renderer fixture 数据源。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "text",
+      "literal": "'P0 只做项目合作面板 skeleton 和入口，runtime/context/memory 延后'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "text",
+      "literal": "'项目合作面板使用 work card 作为共享合约主对象'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "title",
+      "literal": "'@neo 复核 Sidebar Neo badge 入口'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "title",
+      "literal": "'@neo 审 Project Collaboration skeleton 范围'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "title",
+      "literal": "'@neo 接真实 work card list/detail IPC'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "title",
+      "literal": "'@neo 生成项目合作面板 UI skeleton'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "title",
+      "literal": "'@neo 紧急修登录页白屏'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "title",
+      "literal": "'@neo 记录 P0 不实现 runtime/context/memory'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "title",
+      "literal": "'@neo 迁移设置页数据源'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "title",
+      "literal": "'P0 范围确认'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "title",
+      "literal": "'P0 边界候选'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "title",
+      "literal": "'登录页白屏修复'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectCollaboration/projectCollaborationData.ts",
+      "symbol": "title",
+      "literal": "'设置页数据源迁移'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectSpace/projectSpaceData.ts",
+      "symbol": "title",
+      "literal": "'未命名产物'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/projectSpace/projectSpaceData.ts",
+      "symbol": "title",
+      "literal": "'未命名会话'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/DiscussionStream.tsx",
+      "symbol": "DiscussionStream",
+      "literal": "'展开完整讨论流'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/DiscussionStream.tsx",
+      "symbol": "DiscussionStream",
+      "literal": "'折叠讨论流'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/DiscussionStream.tsx",
+      "symbol": "DiscussionStream",
+      "literal": "讨论流",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/DiscussionStream.tsx",
+      "symbol": "formatRelativeTime",
+      "literal": "'刚刚'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/DiscussionStream.tsx",
+      "symbol": "formatRelativeTime",
+      "literal": "`${Math.floor(hr / 24)} 天前`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/DiscussionStream.tsx",
+      "symbol": "formatRelativeTime",
+      "literal": "`${hr} 小时前`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/DiscussionStream.tsx",
+      "symbol": "formatRelativeTime",
+      "literal": "`${min} 分钟前`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/DiscussionStream.tsx",
+      "symbol": "formatRelativeTime",
+      "literal": "`${sec} 秒前`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/SwarmTraceHistory.tsx",
+      "symbol": "RunListRow",
+      "literal": "\"耗时\"",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/SwarmTraceHistory.tsx",
+      "symbol": "SwarmRunDetailView",
+      "literal": "'、'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/SwarmTraceHistory.tsx",
+      "symbol": "SwarmRunDetailView",
+      "literal": "'运行中'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/SwarmTraceHistory.tsx",
+      "symbol": "SwarmRunDetailView",
+      "literal": "\"开始\"",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/SwarmTraceHistory.tsx",
+      "symbol": "SwarmRunDetailView",
+      "literal": "\"耗时\"",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/SwarmTraceHistory.tsx",
+      "symbol": "SwarmRunDetailView",
+      "literal": "加载中…\n        ",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/SwarmTraceHistory.tsx",
+      "symbol": "SwarmRunDetailView",
+      "literal": "变更文件 ",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/SwarmTraceHistory.tsx",
+      "symbol": "SwarmRunDetailView",
+      "literal": "未找到该 run",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/SwarmTraceHistory.tsx",
+      "symbol": "SwarmRunDetailView",
+      "literal": "聚合摘要",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/SwarmTraceHistory.tsx",
+      "symbol": "SwarmRunDetailView",
+      "literal": "返回列表\n        ",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/SwarmTraceHistory.tsx",
+      "symbol": "SwarmRunDetailView",
+      "literal": "错误：",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/SwarmTraceHistory.tsx",
+      "symbol": "SwarmRunDetailView",
+      "literal": "：\n                  ",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/SwarmTraceHistory.tsx",
+      "symbol": "SwarmTraceHistory",
+      "literal": "\"刷新\"",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/SwarmTraceHistory.tsx",
+      "symbol": "SwarmTraceHistory",
+      "literal": "加载失败: ",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/SwarmTraceHistory.tsx",
+      "symbol": "SwarmTraceHistory",
+      "literal": "历史 Swarm 运行",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/SwarmTraceHistory.tsx",
+      "symbol": "SwarmTraceHistory",
+      "literal": "暂无历史 swarm 运行\n        ",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/SwarmTraceHistory.tsx",
+      "symbol": "label",
+      "literal": "'失败'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/SwarmTraceHistory.tsx",
+      "symbol": "label",
+      "literal": "'已取消'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/SwarmTraceHistory.tsx",
+      "symbol": "label",
+      "literal": "'已完成'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/swarm/SwarmTraceHistory.tsx",
+      "symbol": "label",
+      "literal": "'运行中'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/workflow/WorkflowInlineMonitor.tsx",
+      "symbol": "WorkflowAgentRow",
+      "literal": "\"resumable 重放命中缓存：结果来自上一次运行，未重新调用模型（0 token）\"",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/workflow/WorkflowInlineMonitor.tsx",
+      "symbol": "WorkflowInlineMonitor",
+      "literal": "'展开'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/workflow/WorkflowInlineMonitor.tsx",
+      "symbol": "WorkflowInlineMonitor",
+      "literal": "'折叠'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/workflow/WorkflowInlineMonitor.tsx",
+      "symbol": "WorkflowInlineMonitor",
+      "literal": "'正在启动…'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/components/features/workflow/WorkflowInlineMonitor.tsx",
+      "symbol": "WorkflowInlineMonitor",
+      "literal": "\"取消 workflow\"",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/hooks/agent/agentDesignContext.ts",
+      "symbol": "formatDesignAcceptanceContractReminder",
+      "literal": "'当前 turn 携带验收/约束契约：这是给 agent 收敛产物的隐藏意图，用于自检、QA 修复和 handoff，不要把它当成给用户看的开发规格。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/hooks/agent/agentDesignContext.ts",
+      "symbol": "formatDesignBriefReminder",
+      "literal": "'用户选择「匹配参考截图」模式：请查看用户在本轮附带的参考截图，从图中提取配色/字体/版式/间距并尽力复刻，而不是套用预设方向。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/hooks/agent/agentDesignContext.ts",
+      "symbol": "lines",
+      "literal": "'当前会话已锁定 design brief，按此结构化 JSON 直接出 artifact。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/hooks/agent/useAgentIPC.ts",
+      "symbol": "content",
+      "literal": "'Direct 路由发送失败，消息未送达，也没有写入当前 Team 记录。请重试，或切回 Auto / Parallel。'",
+      "status": "todo",
+      "count": 2
+    },
+    {
+      "file": "src/renderer/hooks/agent/useAgentIPC.ts",
+      "symbol": "content",
+      "literal": "'、'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/hooks/agent/useAgentIPC.ts",
+      "symbol": "content",
+      "literal": "`已发送给 ${deliveredTargets.map((target) => target.name).join('、')}。${details}。`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/hooks/agent/useAgentIPC.ts",
+      "symbol": "created",
+      "literal": "'新对话'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/hooks/agent/useAgentIPC.ts",
+      "symbol": "details",
+      "literal": "'、'",
+      "status": "todo",
+      "count": 2
+    },
+    {
+      "file": "src/renderer/hooks/agent/useAgentIPC.ts",
+      "symbol": "details",
+      "literal": "'；'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/hooks/agent/useAgentIPC.ts",
+      "symbol": "details",
+      "literal": "`已送达但未写入 Team 记录 ${unpersistedTargetIds.join('、')}`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/hooks/agent/useAgentIPC.ts",
+      "symbol": "details",
+      "literal": "`未送达 ${undeliveredTargetIds.join('、')}`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/hooks/agent/useAgentIPC.ts",
+      "symbol": "errorContent",
+      "literal": "'Direct 模式还没选中 agent，先在输入框上方选一个目标 agent。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/hooks/agent/useAgentIPC.ts",
+      "symbol": "errorContent",
+      "literal": "'Direct 模式选中的 agent 当前不可用，先检查 swarm 是否仍在运行。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/hooks/agent/useAgentIPC.ts",
+      "symbol": "errorContent",
+      "literal": "'Direct 路由暂不支持附件，先去掉附件，或切回 Auto / Parallel。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/hooks/agent/useAgentIPC.ts",
+      "symbol": "getRuntimeFollowupFailureMessage",
+      "literal": "'上一轮还在暂停或收尾，等它回到运行中再发。草稿还在输入框里。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/hooks/agent/useAgentIPC.ts",
+      "symbol": "getRuntimeFollowupFailureMessage",
+      "literal": "'当前任务还没准备好接收引导消息，稍后再发一次。'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/hooks/agent/useAgentIPC.ts",
+      "symbol": "getRuntimeFollowupFailureMessage",
+      "literal": "`引导消息没发出去：${raw}`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/hooks/agent/useAgentIPC.ts",
+      "symbol": "getRuntimeInputSuccessMessage",
+      "literal": "'已加入当前任务'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/hooks/agent/useAgentIPC.ts",
+      "symbol": "getRuntimeInputSuccessMessage",
+      "literal": "'已改道处理'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "decision",
+      "literal": "`${who} 决策`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "finding",
+      "literal": "`${who} 发现`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "result",
+      "literal": "`${who} 交付`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "status",
+      "literal": "`${who} 进展`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "summary",
+      "literal": "'任务交付完成'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "summary",
+      "literal": "'任务被中止'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "summary",
+      "literal": "'准备开始执行'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "summary",
+      "literal": "'并行任务已汇总'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "summary",
+      "literal": "'并行编排被取消'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "summary",
+      "literal": "'待确认并行编排'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "summary",
+      "literal": "'执行异常'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "summary",
+      "literal": "'状态已刷新'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "summary",
+      "literal": "'等待分配任务'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "summary",
+      "literal": "'等待用户确认计划'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "summary",
+      "literal": "'等待调整方案'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "summary",
+      "literal": "'继续执行'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "summary",
+      "literal": "`启动 ${event.data.statistics?.total ?? 0} 个并行 agent`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "title",
+      "literal": "'Agent 协作消息'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "title",
+      "literal": "'启动已取消'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "title",
+      "literal": "'启动已确认'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "title",
+      "literal": "'用户介入'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "title",
+      "literal": "'等待启动确认'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "title",
+      "literal": "'编排完成'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "title",
+      "literal": "'编排已取消'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "title",
+      "literal": "'编排开始'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "title",
+      "literal": "`${agentName ?? 'Agent'} 失败`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "title",
+      "literal": "`${agentName ?? 'Agent'} 审批通过`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "title",
+      "literal": "`${agentName ?? 'Agent'} 审批驳回`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "title",
+      "literal": "`${agentName ?? 'Agent'} 已加入`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "title",
+      "literal": "`${agentName ?? 'Agent'} 已完成`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/swarmStore.ts",
+      "symbol": "title",
+      "literal": "`${agentName ?? 'Agent'} 请求审批`",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/taskStore.ts",
+      "symbol": "getStatusLabel",
+      "literal": "'取消中'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/taskStore.ts",
+      "symbol": "getStatusLabel",
+      "literal": "'已取消'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/taskStore.ts",
+      "symbol": "getStatusLabel",
+      "literal": "'已暂停'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/taskStore.ts",
+      "symbol": "getStatusLabel",
+      "literal": "'排队中'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/taskStore.ts",
+      "symbol": "getStatusLabel",
+      "literal": "'空闲'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/taskStore.ts",
+      "symbol": "getStatusLabel",
+      "literal": "'运行中'",
+      "status": "todo"
+    },
+    {
+      "file": "src/renderer/stores/taskStore.ts",
+      "symbol": "getStatusLabel",
+      "literal": "'错误'",
+      "status": "todo"
+    },
+    {
+      "file": "src/shared/contract/planning.ts",
+      "symbol": "reason",
+      "literal": "`：${blockedReason}`",
+      "status": "exempt",
+      "reason": "只有全角冒号，同一行按界面语言另有英文分支"
+    },
+    {
+      "file": "src/shared/sessionTitlePrompt.ts",
+      "symbol": "buildSessionTitlePrompt",
+      "literal": "'Examples: \"请帮我分析这个 sales.csv，按地区汇总金额\" -> 销售数据按地区汇总; \"Can you help me draft a weekly report about the release\" -> Weekly release report draft'",
+      "status": "exempt",
+      "reason": "Language examples in model instructions for generating titles."
+    },
+    {
+      "file": "src/shared/sessionTitlePrompt.ts",
+      "symbol": "buildSessionTitlePrompt",
+      "literal": "'Summarize the topic as a short noun phrase. Never copy or truncate the user\\'s wording, and do not start with 请 / 帮我 / please.'",
+      "status": "exempt",
+      "reason": "Language examples in model instructions for generating titles."
+    },
+    {
+      "file": "src/shared/utils/agentErrorClassification.ts",
+      "symbol": "isChineseRateLimitMessage",
+      "literal": "'请求过于频繁'",
+      "status": "exempt",
+      "reason": "Matches provider rate limit errors for classification."
+    },
+    {
+      "file": "src/shared/utils/agentErrorClassification.ts",
+      "symbol": "isChineseRateLimitMessage",
+      "literal": "'请求频率'",
+      "status": "exempt",
+      "reason": "Matches provider rate limit errors for classification."
+    },
+    {
+      "file": "src/shared/utils/agentErrorClassification.ts",
+      "symbol": "isChineseRateLimitMessage",
+      "literal": "'速率限制'",
+      "status": "exempt",
+      "reason": "Matches provider rate limit errors for classification."
+    },
+    {
+      "file": "src/shared/utils/agentErrorClassification.ts",
+      "symbol": "isChineseRateLimitMessage",
+      "literal": "'限制请求频率'",
+      "status": "exempt",
+      "reason": "Matches provider rate limit errors for classification."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'〇'",
+      "literal": "'〇'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'一'",
+      "literal": "'一'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'七'",
+      "literal": "'七'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'三'",
+      "literal": "'三'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'九'",
+      "literal": "'九'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'二'",
+      "literal": "'二'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'五'",
+      "literal": "'五'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'伍'",
+      "literal": "'伍'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'八'",
+      "literal": "'八'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'六'",
+      "literal": "'六'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'叁'",
+      "literal": "'叁'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'四'",
+      "literal": "'四'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'壹'",
+      "literal": "'壹'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'捌'",
+      "literal": "'捌'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'柒'",
+      "literal": "'柒'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'玖'",
+      "literal": "'玖'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'肆'",
+      "literal": "'肆'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'贰'",
+      "literal": "'贰'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'陆'",
+      "literal": "'陆'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/normalizeSpokenFileName.ts",
+      "symbol": "'零'",
+      "literal": "'零'",
+      "status": "exempt",
+      "reason": "Spoken digit input key for filename normalization."
+    },
+    {
+      "file": "src/shared/utils/truncateAtWordBoundary.ts",
+      "symbol": "CLAUSE_PUNCTUATION",
+      "literal": "'。'",
+      "status": "exempt",
+      "reason": "Clause boundary delimiter for segmenting incoming text."
+    },
+    {
+      "file": "src/shared/utils/truncateAtWordBoundary.ts",
+      "symbol": "CLAUSE_PUNCTUATION",
+      "literal": "'，'",
+      "status": "exempt",
+      "reason": "Clause boundary delimiter for segmenting incoming text."
+    },
+    {
+      "file": "src/shared/utils/truncateAtWordBoundary.ts",
+      "symbol": "CLAUSE_PUNCTUATION",
+      "literal": "'；'",
+      "status": "exempt",
+      "reason": "Clause boundary delimiter for segmenting incoming text."
+    }
+  ]
 }

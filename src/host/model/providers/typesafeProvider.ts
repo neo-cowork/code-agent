@@ -13,8 +13,8 @@
 // - 借用 OpenRouter key 受知情同意闸门（N-JEV-DEFAULT-ON-CONSENT）：用户总开关关、或
 //   只有 OpenRouter key 且未同意 → 视同无 key（null），与「无 key」行为完全一致。
 // - 两把 key 都没有且已登录 → Neo 托管判官（N-JEV-NEO-KEY）：打云端计量代理
-//   CLOUD_ENDPOINTS.jevJudge，TypeSafe key 只在服务端；模型由服务端 pin（请求体不带
-//   model）。限流（429/503）进入 per-process blocked-until 退避（jevHostedQuota.ts），
+//   CLOUD_ENDPOINTS.jevJudge，TypeSafe key 只在服务端；请求体带本客户端的 JEV_MODEL，
+//   服务端只认白名单。限流（429/503）进入 per-process blocked-until 退避（jevHostedQuota.ts），
 //   到点前视同无路由。有 OpenRouter key（即使未同意）不走托管——不让「Neo 出钱」
 //   变成绕过同意闸门的旁路。
 // - 400/404/422 → TYPESAFE_ROUTE_REJECTED；其余非 2xx → TYPESAFE_HTTP_ERROR。

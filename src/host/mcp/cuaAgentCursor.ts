@@ -1,3 +1,4 @@
+import type { ToolResult } from '../../shared/contract';
 import type { AgentPointerNativeCursorCapability } from '../../shared/contract/desktop';
 import { CUA_DRIVER_SERVER_NAME } from './types';
 import { isComputerUseCapabilityInstalledSync } from '../plugins/builtin/computerUse/installState';
@@ -80,5 +81,24 @@ export function buildCuaAgentCursorCapabilityForToolCall(args: {
     reason: `${args.toolName}_available`,
     fallbackSurface: null,
     checkedAtMs,
+  };
+}
+
+/** Result of a driver call that the lock gate or the budget gate refused to send. */
+export function refusedCuaCall(call: {
+  toolCallId: string;
+  serverName: string;
+  toolName: string;
+  error: string;
+  code: string;
+}): ToolResult {
+  const { toolCallId, serverName, toolName, error, code } = call;
+  return {
+    toolCallId,
+    success: false,
+    error,
+    metadata: {
+      agentPointerNativeCursor: buildCuaAgentCursorCapabilityForToolCall({ serverName, toolName, success: false, error: code }),
+    },
   };
 }

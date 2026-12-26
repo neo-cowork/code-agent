@@ -8,29 +8,18 @@
 //      （ADR-059 修订：连接器工具按轮进面，不做 schema 常驻声明，防前缀缓存打掉）。
 // ============================================================================
 
+import { MAILBOX_CONNECTOR_ID } from '../../shared/constants';
 import type { Message } from '../../shared/contract/message';
 import { isScheduleTaskChatIntent } from '../app/scheduleTaskChatIntent';
 import { CONNECTOR_TOOL_NAMES } from '../../shared/contract/workbenchTools';
+import { explicitNativeConnectorIntent } from '../../shared/nativeConnectorIntent';
 import { isCoreToolName } from '../services/toolSearch/deferredTools';
 import { createLogger } from '../services/infra/logger';
+import { getMailboxStore } from './mailbox/store';
 import { getConnectorRegistry } from './registry';
 import { getConfigService } from '../services/core/configService';
 
 const logger = createLogger('ContextAssembly');
-
-// 意图正则守则（issue #322）：\b 对 . / - 等非单词字符也成立，"notes.md" 能穿过
-// \bnotes\b；裸词缺 \b 会被子串误命中（"express" 含 "press"）。误触的代价不止暴露
-// 无关工具——工具表突变会整体打掉 provider 前缀缓存（PR#321 审计附录实测归因）。
-// 所以：英文单词一律带 \b，高频语境词要求明确 app/动作搭配。
-const NATIVE_CONNECTOR_INTENT_RES: ReadonlyArray<readonly [string, RegExp]> = [
-  ['reminders', /提醒(?:事项|我)?|待办|\breminders?\b|\bto-?do\b|\bremind\s+me\b/i],
-  ['mail', /邮件|邮箱|草稿|收件箱|发件箱|信箱|\be-?mails?\b|\bmail\b|\bdraft\b|\binbox(?:es)?\b|\bmailbox(?:es)?\b/i],
-  ['calendar', /日程|日历|\bcalendar\b|\bschedule\s+(?:a|an|the)\s+(?:meeting|event)\b/i],
-];
-
-// Recurrence is only a loose scheduling exposure signal. Existing reminder reads
-// and edits must keep their connector tools; foreground cannot discover them later.
-const REMINDER_MANAGEMENT_INTENT_RE = /查看|查询|查找|列出|显示|修改|更改|调整|改到|改成|删除|取消|完成|推迟|提前|\b(?:show|list|view|read|find|search|get|update|edit|change|move|reschedule|delete|remove|cancel|complete|check)\b/i;
 
 export interface NativeConnectorIntentInput {
   /** 本轮用户输入（最新一条 user 消息或前台 prompt 原文）。 */
@@ -60,19 +49,19 @@ const OTHER_TARGET_RE = /\b(?:file|folder|report|spreadsheet|document|code|funct
 // ponytail: 收尾标点只收 , ， . ! ！ 。 ~ ～ ? ？ …；顿号、括号、emoji 不再往里加，是这条白名单的天花板。
 const FOLLOWUP_ACK_RE = /^(?:ok|okay|sure|fine|please|yes|yeah|got it|好|好的|好嘞|行|可以|嗯|嗯嗯|哦|噢|明白|收到|了解|对|是的)(?:吧|呀|啦|哦|噢|诶)?[\s,，.!！。~～?？…]*$/iu;
 
+// Resuming a read exposes only the previous connector's read tool. The executor
+// still needs consent. A bare acknowledgement never supplies a read intent.
+const READ_CONTINUATION = /^(?:(?:ok(?:ay)?|yes|please)[,，! ]+)?(?:go ahead and )?(?:read|view|show) (?:it|them|those)[.!?]*$|^(?:好(?:的)?[，, ]*)?(?:继续|可以)(?:查看|读取|看)(?:吧|一下)?[。！]*$/iu;
+
 function isConnectorFollowup(text: string): boolean {
   const trimmed = text.trim();
   return trimmed.length > 0 && trimmed.length <= FOLLOWUP_MAX_CHARS
     && !OTHER_TARGET_RE.test(trimmed) && !isScheduleTaskChatIntent(trimmed)
-    && (FOLLOWUP_CUE_RE.test(trimmed) || FOLLOWUP_TIME_RE.test(trimmed));
+    && (READ_CONTINUATION.test(trimmed) || FOLLOWUP_CUE_RE.test(trimmed) || FOLLOWUP_TIME_RE.test(trimmed));
 }
 
 function explicitConnectorIntent(userText: string): string[] {
-  return NATIVE_CONNECTOR_INTENT_RES
-    .filter(([id, re]) => re.test(userText)
-      && !(id === 'reminders' && isScheduleTaskChatIntent(userText)
-        && !REMINDER_MANAGEMENT_INTENT_RE.test(userText)))
-    .map(([id]) => id);
+  return explicitNativeConnectorIntent(userText, isScheduleTaskChatIntent(userText));
 }
 
 function connectorIntent(input: NativeConnectorIntentInput): string[] {
@@ -118,13 +107,29 @@ export function getNativeConnectorToolNamesForIntent(input: NativeConnectorInten
     if (readTool && !isCoreToolName(readTool)) tools.push(readTool);
   };
   for (const connectorId of matched) {
+    if (scoped.length > 0 && !scoped.includes(connectorId)) continue;
+    if (connectorId === 'mail' && registry.get(MAILBOX_CONNECTOR_ID)?.id === MAILBOX_CONNECTOR_ID) {
+      try {
+        const store = getMailboxStore();
+        const account = store.loadAccount();
+        if (account && !account.needsReconnect && store.loadAuthCode()) {
+          const native = enabledNative.includes(connectorId) ? registry.get(connectorId)?.getCachedStatus?.() : undefined;
+          if (!enabledNative.includes(connectorId) || !registry.get(connectorId) || native?.readiness === 'failed'
+            || native?.readiness === 'unavailable') {
+            exposeReadToolOnly(connectorId);
+            tools.push('mail_send');
+            continue;
+          }
+        }
+      } catch {
+        logger.warn('[ContextAssembly] Direct mailbox status unavailable');
+      }
+    }
     if (!enabledNative.includes(connectorId)) {
       logger.warn(`[ContextAssembly] Native connector not enabled, exposing read tool only (reason: not-enabled): ${connectorId}`);
-      if (scoped.length === 0 || scoped.includes(connectorId)) exposeReadToolOnly(connectorId);
+      exposeReadToolOnly(connectorId);
       continue;
     }
-    // 用户本轮手选了别的连接器 = 显式收窄，不替他加。
-    if (scoped.length > 0 && !scoped.includes(connectorId)) continue;
     const connector = registry.get(connectorId);
     if (!connector) {
       logger.warn(`[ContextAssembly] Enabled native connector missing from registry, exposing read tool only (reason: not-registered): ${connectorId}`);
@@ -134,14 +139,21 @@ export function getNativeConnectorToolNamesForIntent(input: NativeConnectorInten
     const status = connector.getCachedStatus?.();
     const readiness = status?.readiness;
     if (
-      (connectorId === 'reminders' && readiness === 'failed' && status?.errorCode === 'not_authorized')
-      || (connectorId === 'mail' && readiness === 'failed' && (status?.errorCode === 'not_authorized' || status?.detailCode === 'timeout'))
+      readiness === 'failed' && (
+        ((connectorId === 'mail' || connectorId === 'reminders')
+          && (status?.errorCode === 'not_authorized' || status?.detailCode === 'awaiting_permission'))
+        || (connectorId === 'mail' && status?.detailCode === 'timeout')
+      )
     ) {
       exposeReadToolOnly(connectorId);
       continue;
     }
     if (readiness === 'failed' || readiness === 'unavailable') {
       logger.warn(`[ContextAssembly] Enabled native connector not preloaded (reason: readiness-${readiness}): ${connectorId}`);
+      continue;
+    }
+    if (READ_CONTINUATION.test(input.userText.trim())) {
+      exposeReadToolOnly(connectorId);
       continue;
     }
     for (const toolName of CONNECTOR_TOOL_NAMES[connectorId] ?? []) {

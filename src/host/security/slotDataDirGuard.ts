@@ -14,7 +14,7 @@
 // 软链会让字面路径和真实路径分离：放行要求字面与真实路径都属于当前槽，
 // 任一命中别人的槽就拒；realpath 仍要做（防 ~/x/../.code-agent）。
 //
-// Bash 不进这道守卫（ai-review 第 8 轮砍线）：从 shell 命令推断会读哪些路径，
+// Bash 只检查可确定的记忆写入，不推断读取（ai-review 第 8 轮砍线）：从 shell 命令推断会读哪些路径，
 // 枚举漏一个就等于放行，而 shell 语义的形状枚举不完（ADR-065：AST/推断可用于
 // 「判定这条命令是什么」，不可用于「枚举需要检查什么」）。Bash 的跨槽读拦截
 // 需要换机制（下沉 seatbelt 沙箱），不在本模块。
@@ -24,6 +24,7 @@ import { FOREIGN_SLOT_DENIAL_ZH } from '../../shared/i18n/foreignSlotDenial';
 import { readdirSync, realpathSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { resolveBashWorkingDirectory, resolveToolWriteTargets, type ResolveToolWriteTargetsInput } from '../tools/writeTargets';
 import { getHomeDir, getUserConfigDir } from '../config/configPaths';
 import { resolveCanonicalRunPath } from '../runtime/runContext';
 import { CONFIG_DIR_NEW } from '../../shared/constants/configDir';
@@ -297,10 +298,18 @@ function inferredFamilySlot(candidateLexical: string, homeDirs: string[]): Famil
 function buildGuardContext(options: SlotDataDirGuardOptions = {}): SlotGuardContext {
   const env = options.env ?? process.env;
   const currentRaw = options.currentDataDir ?? getUserConfigDir();
+  // HOME and CODE_AGENT_HOME may both point into an isolated run.
+  let passwdHome = '';
+  try {
+    passwdHome = os.userInfo().homedir;
+  } catch {
+    // Some containers have no passwd entry for the running uid.
+  }
   const homeDirs = uniqueLexical([
     ...(options.homeDirs ?? []),
     getHomeDir(),
     os.homedir(),
+    passwdHome,
   ]);
   return {
     env,
@@ -362,24 +371,44 @@ function isMemoryPath(candidatePaths: string[], slot: FamilySlot): boolean {
   return candidatePaths.some((candidate) => memoryRoots.some((memoryRoot) => isSameOrChild(candidate, memoryRoot)));
 }
 
-function denyReason(slotName: string, candidatePaths: string[], slot: FamilySlot): { reason: string; userMessage: string } {
-  const base = `${FOREIGN_SLOT_DENIAL_ZH}（${slotName}）`;
-  return {
-    userMessage: FOREIGN_SLOT_DENIAL_ZH,
-    reason: isMemoryPath(candidatePaths, slot)
-      ? `${base}。 Use MemoryRead or memory_search instead of reading the memory directory directly; load the tool with ToolSearch if it is not visible.`
-      : base,
-  };
-}
-
-function denyAccess(slot: FamilySlot, candidatePath: string, candidateCanonical: string): SlotDataDirAccess {
+function denyAccess(slot: FamilySlot, candidatePath: string, candidateCanonical: string, writing = false): SlotDataDirAccess {
+  const base = `${FOREIGN_SLOT_DENIAL_ZH}（${slot.name}）`;
+  const hint = writing
+    ? "Use MemoryWrite to save to this session's own memory."
+    : 'Use MemoryRead or memory_search instead of reading the memory directory directly; load the tool with ToolSearch if it is not visible.';
   return {
     allowed: false,
-    ...denyReason(slot.name, [candidatePath, candidateCanonical], slot),
+    userMessage: FOREIGN_SLOT_DENIAL_ZH,
+    reason: isMemoryPath([candidatePath, candidateCanonical], slot) ? `${base}。 ${hint}` : base,
     slotName: slot.name,
     slotRoot: slot.lexicalRoot,
     candidatePath,
   };
+}
+
+// Read diagnostics never grant permission to modify another slot's memory.
+function foreignMemoryWrite(candidate: string, ctx: SlotGuardContext): SlotDataDirAccess {
+  const canonical = canonicalize(candidate);
+  const strict = { ...ctx, env: {} };
+  const slot = matchingForeignFamilySlot(candidate, canonical, strict)
+    ?? foreignInferredFamilySlot(candidate, strict)
+    ?? foreignInferredFamilySlot(canonical, strict);
+  return slot && isMemoryPath([candidate, canonical], slot)
+    ? denyAccess(slot, candidate, canonical, true)
+    : { allowed: true };
+}
+
+export function evaluateBashMemoryWrites(input: ResolveToolWriteTargetsInput): SlotDataDirAccess {
+  const workingDirectory = resolveBashWorkingDirectory(input.workingDirectory, input.params.working_directory);
+  // Only known destinations. Dynamic shell targets still require sandbox enforcement.
+  const { targets } = resolveToolWriteTargets({ ...input, workingDirectory, declaredOnly: true });
+  if (!targets.length) return { allowed: true };
+  const ctx = buildGuardContext();
+  for (const target of targets) {
+    const verdict = foreignMemoryWrite(target, ctx);
+    if (!verdict.allowed) return verdict;
+  }
+  return { allowed: true };
 }
 
 /**
@@ -430,17 +459,21 @@ function foreignSlotsUnderSearchRoot(
     if (crossSlotReadAllowed(slot.lexicalRoot, ctx.env) || crossSlotReadAllowed(slot.canonicalRoot, ctx.env)) {
       continue;
     }
-    const underSearch = isSameOrChild(slot.lexicalRoot, searchLexical)
+    const overlapsSearch = isSameOrChild(slot.lexicalRoot, searchLexical)
       || isSameOrChild(slot.canonicalRoot, searchCanonical)
       || isSameOrChild(slot.canonicalRoot, searchLexical)
-      || isSameOrChild(slot.lexicalRoot, searchCanonical);
-    if (underSearch) result.push(slot);
+      || isSameOrChild(slot.lexicalRoot, searchCanonical)
+      || isSameOrChild(searchLexical, slot.lexicalRoot)
+      || isSameOrChild(searchCanonical, slot.canonicalRoot)
+      || isSameOrChild(searchCanonical, slot.lexicalRoot)
+      || isSameOrChild(searchLexical, slot.canonicalRoot);
+    if (overlapsSearch) result.push(slot);
   }
   return result;
 }
 
 /**
- * 递归搜索在遍历前要用的别人槽根。只返回落在 searchPath 下面的槽，
+ * 递归搜索在遍历前要用的别人槽根。返回与 searchPath 重叠（在其下方或将其包住）的槽，
  * 当前槽和白名单槽不在内。ignore 是相对搜索根的字面路径，不逐文件 realpath。
  */
 export function collectForeignSlotTraversalExcludes(
@@ -455,6 +488,9 @@ export function collectForeignSlotTraversalExcludes(
 
   for (const slot of foreignSlotsUnderSearchRoot(searchLexical, searchCanonical, ctx)) {
     roots.push(slot.lexicalRoot, slot.canonicalRoot);
+    if (isSameOrChild(searchCanonical, slot.canonicalRoot) && !isSameOrChild(searchLexical, slot.lexicalRoot)) {
+      roots.push(searchLexical);
+    }
     const relative = toPosixRelative(searchLexical, slot.lexicalRoot)
       ?? toPosixRelative(searchCanonical, slot.canonicalRoot)
       ?? toPosixRelative(searchLexical, slot.canonicalRoot);
@@ -480,12 +516,18 @@ export function evaluateToolSlotDataDirAccess(
   toolName: string,
   params: Record<string, unknown>,
   workingDirectory: string,
-  options: SlotDataDirGuardOptions = {},
+  options: SlotDataDirGuardOptions & { writing?: boolean } = {},
 ): SlotDataDirAccess {
   try {
     const ctx = buildGuardContext(options);
     const homeDir = options.homeDirs?.[0] ?? getHomeDir();
     const candidates = collectToolPathCandidates(toolName, params, workingDirectory, homeDir);
+    if (options.writing) {
+      for (const candidate of candidates) {
+        const verdict = foreignMemoryWrite(candidate, ctx);
+        if (!verdict.allowed) return verdict;
+      }
+    }
     for (const candidate of candidates) {
       const verdict = evaluateCandidate(candidate, ctx);
       if (!verdict.allowed) return verdict;

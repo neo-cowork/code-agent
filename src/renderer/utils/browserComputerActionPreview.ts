@@ -112,18 +112,15 @@ function formatSelectorWithoutInputText(args: Record<string, unknown>): string |
 
 function formatTargetRefTarget(value: unknown): string | null {
   if (typeof value === 'string' && value.trim()) {
-    return `targetRef ${truncate(value.trim(), 36)}`;
+    return /^tref_/iu.test(value.trim()) ? null : truncate(value.trim(), 36);
   }
   if (!value || typeof value !== 'object' || Array.isArray(value)) {
     return null;
   }
   const record = value as Record<string, unknown>;
-  const label = asString(record.name)
-    || asString(record.textHint)
-    || asString(record.selector)
-    || asString(record.refId)
-    || 'target';
-  const source = asString(record.source) || 'ref';
+  const label = asString(record.name) || asString(record.textHint);
+  if (!label || /^tref_/iu.test(label)) return null;
+  const source = asString(record.source);
   const age = formatTargetRefAge(record.capturedAtMs);
   const snapshot = asString(record.snapshotId);
   return [

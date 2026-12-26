@@ -85,7 +85,7 @@ describe('运行记录状态自动刷新', () => {
     console.log(`[PANEL after] ${screen.getByTestId('cron-execution-table-scroll').textContent}`);
   });
 
-  it('没有 running 执行时不发起任何执行记录轮询（无额外请求）', async () => {
+  it('没有 running 时仅每四秒检查运行记录，不轮询等批准', async () => {
     hostStatus = 'completed';
     vi.useFakeTimers({ shouldAdvanceTime: true });
     try {
@@ -94,8 +94,12 @@ describe('运行记录状态自动刷新', () => {
         expect(screen.getByTestId('cron-execution-table-scroll').textContent).toContain('完成');
       });
       const baseline = recentFetches();
-      await vi.advanceTimersByTimeAsync(7000);
+      await vi.advanceTimersByTimeAsync(3000);
       expect(recentFetches()).toBe(baseline);
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(recentFetches()).toBe(baseline + 1);
+      await vi.advanceTimersByTimeAsync(4000);
+      expect(recentFetches()).toBe(baseline + 2);
       expect(
         invokeDomain.mock.calls.filter(([, action]) => action === 'listAwaitingApprovalRuns'),
       ).toHaveLength(0);

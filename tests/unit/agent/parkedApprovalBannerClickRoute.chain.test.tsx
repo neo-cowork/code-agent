@@ -19,8 +19,11 @@ import type BetterSqlite3 from 'better-sqlite3';
 
 const h = vi.hoisted(() => ({
   broadcast: vi.fn(),
+  show: null as null | ((event: unknown) => void),
   click: null as null | ((e: { payload: { id: string; sessionId?: string } }) => void),
   repo: null as PendingApprovalRepository | null,
+  sessions: new Map<string, { id: string; title?: string; origin?: Record<string, unknown> }>(),
+  language: 'zh' as 'zh' | 'en',
 }));
 
 vi.mock('../../../src/host/platform', async () => ({
@@ -32,16 +35,26 @@ vi.mock('../../../src/host/services/infra/logger', () => ({
   createLogger: () => ({ info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() }),
 }));
 vi.mock('../../../src/host/services/core/configService', () => ({
-  getConfigService: () => ({ getSettings: () => ({ ui: { language: 'zh' } }) }),
+  getConfigService: () => ({ getSettings: () => ({ ui: { language: h.language } }) }),
 }));
 vi.mock('../../../src/host/services/infra/notificationHeldStore', () => ({ readHeldFile: () => [], writeHeldFile: vi.fn() }));
 vi.mock('../../../src/host/services/core/databaseService', () => ({
-  getDatabase: () => ({ getPendingApprovalRepo: () => h.repo, getSession: () => undefined, getRecentMessages: () => [] }),
+  getDatabase: () => ({
+    getPendingApprovalRepo: () => h.repo,
+    getSession: (id: string) => h.sessions.get(id),
+    getRecentMessages: () => [],
+  }),
 }));
 
 // 渲染端：只替换壳/IPC 边界；listParkedApprovals 委托给真实 SessionAutomationService。
 vi.mock('../../../src/renderer/services/ipcService', () => ({
-  default: { on: vi.fn(() => () => {}), invokeDomain: vi.fn().mockResolvedValue(undefined) },
+  default: {
+    on: vi.fn((channel: string, cb: (event: unknown) => void) => {
+      if (channel === 'notification:show') h.show = cb;
+      return () => {};
+    }),
+    invokeDomain: vi.fn().mockResolvedValue(undefined),
+  },
 }));
 vi.mock('../../../src/renderer/services/tauriPluginFacade', () => ({
   listenTauriEvent: vi.fn(async (_n: string, cb: (e: { payload: { id: string; sessionId?: string } }) => void) => {
@@ -72,6 +85,7 @@ import { notificationService } from '../../../src/host/services/infra/notificati
 import { NEEDS_INPUT_NATIVE_FALLBACK } from '../../../src/shared/constants/timeouts';
 import { useCronOsNotification } from '../../../src/renderer/hooks/useCronOsNotification';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 
 function argvValue(argv: string[], flag: string): string {
   expect(argv).toContain(flag);
@@ -81,6 +95,8 @@ function argvValue(argv: string[], flag: string): string {
 }
 
 const initialAppState = useAppStore.getState();
+const initialSessionState = useSessionStore.getState();
+const ROLE_WAKE_ORIGIN = { kind: 'cron', name: 'role-cadence', metadata: { trigger: 'cadence' } } as const;
 
 describe('parked approval banner click → route (chain)', () => {
   let dir: string;
@@ -125,7 +141,11 @@ describe('parked approval banner click → route (chain)', () => {
     });
     (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__ = {};
     h.click = null;
+    h.show = null;
+    h.sessions.clear();
+    h.language = 'zh';
     useAppStore.setState(initialAppState, true);
+    useSessionStore.setState(initialSessionState, true);
     useAppStore.getState().setShowActivityPanel(true);
     useAppStore.getState().clearCronCenterRunsRequest();
   });
@@ -143,6 +163,7 @@ describe('parked approval banner click → route (chain)', () => {
     resetPermissionModeManager();
     setDaemonQuitIntent('stop');
     useAppStore.setState(initialAppState, true);
+    useSessionStore.setState(initialSessionState, true);
     delete (window as unknown as Record<string, unknown>).__TAURI_INTERNALS__;
     db.close();
     rmSync(dir, { recursive: true, force: true });
@@ -180,9 +201,9 @@ describe('parked approval banner click → route (chain)', () => {
   }
 
   /** 冷启动：从未见过 NOTIFICATION_SHOW，id 未知；点击只靠壳载荷里的 sessionId。 */
-  async function coldClick(argv: string[]) {
-    expect(argvValue(argv, '--session')).toBe(fixture.payload.sessionId);
-    const payload = { ...fixture.payload, id: argvValue(argv, '--id') };
+  async function coldClick(argv: string[], expectedSessionId = fixture.payload.sessionId) {
+    expect(argvValue(argv, '--session')).toBe(expectedSessionId);
+    const payload = { ...fixture.payload, id: argvValue(argv, '--id'), sessionId: expectedSessionId };
     vi.useRealTimers();
     const open = vi.fn();
     const runs = vi.spyOn(useAppStore.getState(), 'openCronCenterRuns');
@@ -208,6 +229,32 @@ describe('parked approval banner click → route (chain)', () => {
     };
     console.info('ROUTE record:', JSON.stringify({ ...record, openCronCenterRunsCalls: runs.mock.calls, restoredActivityPage: useAppStore.getState().showActivityPanel }));
     return { record, items };
+  }
+
+  /** 热启动：渲染端已加载会话列表并收过 NOTIFICATION_SHOW，点通知直接按会话身份路由。 */
+  async function warmClick(argv: string[], session: { id: string; title: string; origin: typeof ROLE_WAKE_ORIGIN }) {
+    const broadcastEvent = h.broadcast.mock.calls.find(
+      ([channel, data]) => channel === IPC_CHANNELS.NOTIFICATION_SHOW && data.sessionId === session.id,
+    )?.[1];
+    expect(broadcastEvent).toBeDefined();
+    useSessionStore.setState({ sessions: [session as never] });
+    vi.useRealTimers();
+    const open = vi.fn();
+    const runs = vi.spyOn(useAppStore.getState(), 'openCronCenterRuns');
+    renderHook(() => useCronOsNotification({} as never, open));
+    await waitFor(() => expect(h.click).not.toBeNull());
+    await waitFor(() => expect(h.show).not.toBeNull());
+    act(() => { h.show!(broadcastEvent); });
+    const payload = { id: argvValue(argv, '--id'), sessionId: session.id };
+    await act(async () => { h.click!({ payload }); });
+    await waitFor(() => expect(runs.mock.calls.length + open.mock.calls.length).toBe(1));
+    const record = {
+      openCronCenterRuns: useAppStore.getState().cronCenterRunsRequested,
+      showCronCenter: useAppStore.getState().showCronCenter,
+      onOpenSession: open.mock.calls.map((c) => c[0]),
+    };
+    console.info('WARM ROUTE record:', JSON.stringify({ ...record, openCronCenterRunsCalls: runs.mock.calls }));
+    return { record, broadcastEvent };
   }
 
   it('banner argv 带该审批的 sessionId，且行是真实 pending', async () => {
@@ -246,5 +293,46 @@ describe('parked approval banner click → route (chain)', () => {
     const { record, items } = await coldClick(a);
     expect(items).toEqual([expect.objectContaining({ sessionId: 'sess-B', status: 'pending' })]);
     expect(record).toEqual({ openCronCenterRuns: false, showCronCenter: false, onOpenSession: ['sess-A'] });
+  });
+
+  it('专家主动巡检唤醒 pending 行 → 冷启动点击开该唤醒会话，不进运行记录', async () => {
+    const wakeId = 'sess-role-wake-cold';
+    h.sessions.set(wakeId, { id: wakeId, title: '读书会专家 · 主动巡检', origin: { ...ROLE_WAKE_ORIGIN } });
+    const argv = await raise(wakeId);
+    const body = argvValue(argv, '--body');
+    expect(body).toContain('点这条通知去处理');
+    expect(body).not.toContain('运行记录');
+    expect(body).not.toContain('Run history');
+    const { record, items } = await coldClick(argv, wakeId);
+    expect(items).toEqual([expect.objectContaining({ sessionId: wakeId, status: 'pending', startedByRoleWake: true })]);
+    expect(record).toEqual({ openCronCenterRuns: false, showCronCenter: false, onOpenSession: [wakeId] });
+  });
+
+  it('专家主动巡检唤醒 pending 行 → 热启动点击开该唤醒会话，不进运行记录', async () => {
+    const wakeId = 'sess-role-wake-warm';
+    const wakeSession = { id: wakeId, title: '读书会专家 · 主动巡检', origin: { ...ROLE_WAKE_ORIGIN } };
+    h.sessions.set(wakeId, wakeSession);
+    const argv = await raise(wakeId);
+    const { record, broadcastEvent } = await warmClick(argv, wakeSession);
+    expect(broadcastEvent.body).toContain('点这条通知去处理');
+    expect(broadcastEvent.body).not.toContain('运行记录');
+    expect(broadcastEvent.body).not.toContain('Run history');
+    expect(record).toEqual({ openCronCenterRuns: false, showCronCenter: false, onOpenSession: [wakeId] });
+    expect(sessionAutomationClient.listParkedApprovals).not.toHaveBeenCalled();
+  });
+
+  it('专家主动巡检唤醒横幅正文（en）包含点击通知提示且不含 Run history', async () => {
+    h.language = 'en';
+    const wakeId = 'sess-role-wake-en';
+    h.sessions.set(wakeId, { id: wakeId, title: 'Reading Club Expert · Proactive Check', origin: { ...ROLE_WAKE_ORIGIN } });
+    const argv = await raise(wakeId);
+    const body = argvValue(argv, '--body');
+    expect(body).toContain('Click this notification to review it');
+    expect(body).not.toContain('运行记录');
+    expect(body).not.toContain('Run history');
+    const event = h.broadcast.mock.calls.find(([channel, data]) => channel === IPC_CHANNELS.NOTIFICATION_SHOW && data.sessionId === wakeId)?.[1];
+    expect(event.body).toContain('Click this notification to review it');
+    expect(event.body).not.toContain('运行记录');
+    expect(event.body).not.toContain('Run history');
   });
 });

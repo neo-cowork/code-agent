@@ -13,10 +13,11 @@
 
 import { formatSessionTaskUserDenied, isSessionTaskUserDeniedDetail } from '@shared/constants/sessionCommandCenter';
 import { useMemo } from 'react';
+import { runningWorkflowPhase, workflowMemberCountLabels } from '@shared/i18n/longTaskStatus';
 import { languages, type Language, type Translations } from '../i18n';
 import { duplicateManagedProcessRows, hasPendingActivityApproval, taskActivityIds } from '../utils/agentActivity';
 import type { SessionPermissionNeedsInputState } from '../utils/sessionNeedsInput';
-import { backgroundTaskLabels } from '../utils/agentRoleLabel';
+import { backgroundTaskLabels, unnamedMemberLabel } from '../utils/agentRoleLabel';
 import { withAutomationPromptTimeoutHint } from '@shared/i18n/sessionTaskSlot';
 import { useAppStore } from '../stores/appStore';
 import { useSessionStore, type SessionWithMeta } from '../stores/sessionStore';
@@ -34,7 +35,7 @@ import type {
 import type { ScriptRunAgentSnapshot, ScriptRunSnapshot } from '@shared/contract/scriptRun';
 import type { SwarmRunAgentRecord } from '@shared/contract/swarmTrace';
 import type { Task } from '@shared/contract/backgroundTask';
-import { describeBackgroundFailure } from '@shared/taskReasonLanguage';
+import { backgroundFailureReason } from '../utils/backgroundFailureReason';
 import { matchProjectTrustFailure } from '@shared/utils/cronFailureClassification';
 import { cronTrustFailureGuidance } from '../i18n/cronTrustFailure';
 import type { TaskBlockedCategory } from '@shared/contract/planning';
@@ -105,6 +106,7 @@ export function buildGlobalTaskRecords(args: {
       const presentation = getSessionStatusPresentation({
         taskState: state,
         sessionStatus: session?.status,
+        language: args.language,
       });
       const status = sessionStatusKindToTaskStatus(presentation.kind);
       return {
@@ -180,24 +182,25 @@ function longTaskUiStatusToTaskStatus(status: LongTaskUiStatus): TaskRecord['sta
   return 'blocked';
 }
 
-function workflowStatusLabel(snapshot: ScriptRunSnapshot): string {
+function workflowStatusLabel(snapshot: ScriptRunSnapshot, language: Language): string {
   const status = normalizeLongTaskStatus(snapshot.status);
-  switch (status) {
-    case 'running':
-      return snapshot.currentPhase ? `执行中：${snapshot.currentPhase}` : '执行中';
-    default:
-      return getLongTaskStatusLabel(status);
-  }
+  const label = getLongTaskStatusLabel(status, language);
+  return status === 'running' && snapshot.currentPhase
+    ? runningWorkflowPhase[language](label, snapshot.currentPhase)
+    : label;
 }
 
-export function buildWorkflowTaskRecord(snapshot: ScriptRunSnapshot | undefined): TaskRecord | null {
+export function buildWorkflowTaskRecord(snapshot: ScriptRunSnapshot | undefined, language: Language): TaskRecord | null {
   if (!snapshot) return null;
   const status = workflowStatusToTaskStatus(snapshot.status);
   const totals = buildWorkflowTimeline(snapshot).totals;
+  const countLabels = workflowMemberCountLabels[language];
+  const countLabel = (count: number, key: keyof typeof countLabels) =>
+    count > 0 ? `${count} ${countLabels[key]}` : null;
   const agentSummary = [
-    totals.running > 0 ? `${totals.running} ${getLongTaskStatusLabel('running')}` : null,
-    totals.done > 0 ? `${totals.done} ${getLongTaskStatusLabel('completed')}` : null,
-    totals.error > 0 ? `${totals.error} ${getLongTaskStatusLabel('failed')}` : null,
+    countLabel(totals.running, 'running'),
+    countLabel(totals.done, 'done'),
+    countLabel(totals.error, 'error'),
   ].filter(Boolean).join(' · ');
 
   return {
@@ -207,7 +210,7 @@ export function buildWorkflowTaskRecord(snapshot: ScriptRunSnapshot | undefined)
     status,
     steps: [
       {
-        title: workflowStatusLabel(snapshot),
+        title: workflowStatusLabel(snapshot, language),
         status,
       },
       ...(agentSummary ? [{
@@ -380,7 +383,8 @@ function backgroundTaskResumeHint(
     // 失败原因先过语义化清洗（ADR-050 / FB-746）：「Cannot read properties of …」这类
     // raw JS 异常清洗为空时不进行，改走 blockedCategory 的 i18n 类别文案；
     // 原始 message 仍留在 task.failure 里供排错，不在这一行露出。
-    const { reason, category } = describeBackgroundFailure(task.failure.message, language);
+    const { reason, category, nextStep } = backgroundFailureReason(task.failure.message, language, t);
+    if (nextStep) return { hint: reason, failureNextStep: nextStep };
     if (reason) return { hint: reason, failureCategory: category };
     return { blockedCategory: category, failureCategory: category };
   }
@@ -426,6 +430,7 @@ export function buildLedgerTaskRecords(
     .filter((task) => !duplicateTasks.has(task))
     .slice(0, 8)
     .map((task) => {
+      const cronIncomplete = task.kind === 'cron' && task.metadata?.cronStatus === 'incomplete';
       const takeover = task.failure?.reason === BACKGROUND_TASK_BROWSER_TAKEOVER;
       const takeoverWord = t.outcomeWords['waiting-user-action'].detail;
       const status = takeover ? 'user_action' : backgroundTaskStatusToTaskStatus(task.status);
@@ -441,13 +446,19 @@ export function buildLedgerTaskRecords(
         title: task.title,
         source: task.source,
         displayTitle: labels.get(task.id),
+        ...(cronIncomplete ? { cronIncomplete } : {}),
         status,
         ...(waitingApproval ? { waitingApproval } : {}),
         ...(status === 'blocked' ? { failed: true } : {}),
-        ...(task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE ? { outcomeKey: 'delete-incomplete' as const } : {}),
+        ...(task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE ? {
+          outcomeKey: 'delete-incomplete' as const,
+          ledgerTaskId: task.id,
+          leftoverPaths: task.leftoverPaths,
+          completedAt: task.completedAt ?? task.updatedAt,
+        } : {}),
         steps: [
           {
-            title: takeover ? takeoverWord.label : backgroundTaskStatusLabel(task, t),
+            title: cronIncomplete ? t.cronCenter.incompleteBadge : takeover ? takeoverWord.label : backgroundTaskStatusLabel(task, t),
             status,
           },
           ...(duration ? [{
@@ -483,9 +494,9 @@ export function buildDurableSubagentViews(args: {
     return {
       id: agent.agentId,
       parentRunId: args.runId,
-      role: agent.name || agent.role || 'Agent',
+      role: unnamedMemberLabel(agent.agentId, agent.name || agent.role, t.agentRoleLabels) ?? (agent.name || agent.role || 'Agent'),
       status,
-      inputSummary: agent.dispatchedTask || agent.role || t.sessionReplay.dialog.subagentWaitingTask,
+      inputSummary: agent.dispatchedTask || (status === 'queued' ? t.sessionReplay.dialog.subagentWaitingTask : ''),
       lastOutput: agent.finalOutput || (agent.agentId === args.selectedAgentId ? t.sessionReplay.dialog.subagentCurrentSelected : ''),
       resultSummary: agent.finalOutput,
       handoff: agent.error ?? undefined,
@@ -516,6 +527,7 @@ export function useRunWorkbenchModel(): RunWorkbenchModel {
     : null;
 
   return useMemo(() => {
+    const uiLang = language === 'en' ? 'en' : 'zh';
     const run = buildRunUiState({
       projection,
       sessionId: currentSessionId,
@@ -523,7 +535,7 @@ export function useRunWorkbenchModel(): RunWorkbenchModel {
       taskProgress,
       todos: statusRail.todos.items,
       pendingApprovalId,
-      language: language === 'en' ? 'en' : 'zh',
+      language: uiLang,
       backgroundTasks,
     });
     const sessionTask = buildSessionTaskRecord({
@@ -533,19 +545,19 @@ export function useRunWorkbenchModel(): RunWorkbenchModel {
       sessionTasks,
       todos: statusRail.todos.items,
       taskProgress,
-      language: language === 'en' ? 'en' : 'zh',
+      language: uiLang,
     });
     const ledgerTasks = buildLedgerTaskRecords(backgroundTasks, currentSessionId, language, {
       pendingPermissionRequest,
       pendingPermissionSessionId,
       queuedPermissionRequests,
     });
-    const workflowTask = buildWorkflowTaskRecord(workflowSnapshot);
+    const workflowTask = buildWorkflowTaskRecord(workflowSnapshot, uiLang);
     const workflowSubagents = buildWorkflowSubagentViews(workflowSnapshot);
 
     return {
       run,
-      loopDecisions: buildLoopDecisionViews(projection),
+      loopDecisions: buildLoopDecisionViews(projection, uiLang),
       tools: buildSessionToolCapabilityViews(projection),
       tasks: [
         ...(sessionTask ? [sessionTask] : []),
@@ -558,7 +570,7 @@ export function useRunWorkbenchModel(): RunWorkbenchModel {
         selectedAgentId: selectedSwarmAgentId,
         language,
       }).concat(workflowSubagents),
-      memoryActivities: buildSessionMemoryActivityEvents(projection),
+      memoryActivities: buildSessionMemoryActivityEvents(projection, uiLang),
       outputs: buildOutputArtifactViews(projection),
     };
   }, [

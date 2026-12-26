@@ -7,10 +7,16 @@
 // 先落 assistant 消息，再落合成的失败 tool 消息。
 // ============================================================================
 
-import { inabilityGatePrompt } from './backgroundWakeMessage';
+import { inabilityGatePrompt, isBackgroundWakeRun } from './backgroundWakeMessage';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { getInabilityReplyGuidance } from '../../../shared/inabilityReplyContract';
-import { foregroundDelegationDenialFinalMessage, formatForegroundShellDenialFinalMessage } from '../../../shared/i18n/foregroundShellDenial';
+import { isBashToolName } from '../../tools/toolNames';
+import {
+  foregroundActionDenialFinalMessage,
+  foregroundDelegationDenialFinalMessage,
+  foregroundDeletionDenialFinalMessage,
+  formatForegroundShellDenialFinalMessage,
+} from '../../../shared/i18n/foregroundShellDenial';
 import { serializeToolResultsForModel } from '../../tools/toolResultMessageContent';
 import type { Message, ToolCall, ToolResult } from '../../../shared/contract';
 import type { ModelResponse } from '../loopTypes';
@@ -29,16 +35,17 @@ const BOUNCE_REASONS = {
 // Match the delegation steps shown by the renderer's isDelegationTool.
 const DELEGATION_TOOLS = new Set(['delegate_task', 'spawn_agent', 'delegate_session']);
 
-/**
- * 这一轮是后台任务结束后的隐藏汇报轮：本轮输入是 foregroundWake 落库的 relayedInput 'background-wake'。
- * 开跑 prompt 已被 turnSystemContext 包装，不能按正文判；同 interruptedAssistantMessage 取本轮最后一条 user。
- */
-function isBackgroundWakeRun(ctx: RuntimeContext): boolean {
-  return (ctx.messages ?? []).findLast((message) => message.role === 'user')?.metadata?.relayedInput?.source === 'background-wake';
+const CONNECTOR_DELETIONS = new Set(['calendar_delete_event', 'reminders_delete']);
+
+function denialMessage(name: string, locale: 'zh' | 'en', skipped: boolean): string {
+  if (DELEGATION_TOOLS.has(name)) return foregroundDelegationDenialFinalMessage[locale];
+  if (isBashToolName(name)) return formatForegroundShellDenialFinalMessage(locale);
+  if (!skipped && CONNECTOR_DELETIONS.has(name)) return foregroundDeletionDenialFinalMessage[locale];
+  return foregroundActionDenialFinalMessage[locale];
 }
 
 export async function sealBouncedToolCalls(
-  deps: { ctx: RuntimeContext; contextAssembly: ContextAssembly },
+  deps: { ctx: RuntimeContext; contextAssembly: ContextAssembly; readOnlyCheck?: boolean },
   response: ModelResponse,
   toolCalls: ToolCall[],
   kind: keyof typeof BOUNCE_REASONS,
@@ -51,9 +58,9 @@ export async function sealBouncedToolCalls(
 ): Promise<'continue'> {
   const { ctx, contextAssembly } = deps;
   const userPrompt = inabilityGatePrompt(ctx);
-  const reason = kind === 'denied'
-    ? BOUNCE_REASONS.denied(userPrompt, 'zh')
-    : BOUNCE_REASONS[kind];
+  // The model also reads the sealed result. Keep the inability contract out of both channels.
+  const denial = () => deps.readOnlyCheck ? 'TOOL_DISABLED_FOR_RUN' : BOUNCE_REASONS.denied(userPrompt, 'zh');
+  const reason = kind === 'denied' ? denial() : BOUNCE_REASONS[kind];
   if (toolCalls.length === 0) return 'continue';
   const assistantMessage: Message = {
     id: contextAssembly.generateId(),
@@ -73,6 +80,7 @@ export async function sealBouncedToolCalls(
   // 汇报轮里被拦下的整批（越出本轮工具面的调用 + 同批跳过）标 backgroundWake：模型随即改用只读查看
   // 并给出答案时，renderer 不再显示这条「没有执行」（failureRecovery.dropSelfCorrectedWakeBounces）。
   const wakeBatch = deniedCallIds !== undefined && isBackgroundWakeRun(ctx);
+  const goalCompletionBounce = kind === 'goal' && toolCalls.some(({ name }) => name === 'attempt_completion');
   const results: ToolResult[] = toolCalls.map((toolCall) => {
     if (handedOffCallIds?.has(toolCall.id)) {
       return {
@@ -85,13 +93,11 @@ export async function sealBouncedToolCalls(
     }
     const skipped = deniedCallIds !== undefined && !deniedCallIds.has(toolCall.id);
     const locale = kind === 'denied' || skipped ? getHostUiLocale() : undefined;
-    const userMessage = locale && (DELEGATION_TOOLS.has(toolCall.name)
-      ? foregroundDelegationDenialFinalMessage[locale]
-      : formatForegroundShellDenialFinalMessage(locale));
+    const userMessage = locale && denialMessage(toolCall.name, locale, skipped);
     return {
       toolCallId: toolCall.id,
       success: false,
-      error: skipped ? getInabilityReplyGuidance(userPrompt, 'zh') : reason,
+      error: skipped && deps.readOnlyCheck ? 'TOOL_BATCH_SKIPPED' : reason,
       ...(userMessage ? { userMessage } : {}),
       duration: 0,
       metadata: {
@@ -99,6 +105,7 @@ export async function sealBouncedToolCalls(
         bounced: true,
         ...(deniedCallIds ? { code: deniedCallIds.has(toolCall.id) ? 'TOOL_DISABLED_FOR_RUN' : 'TOOL_BATCH_SKIPPED' } : {}),
         ...(wakeBatch ? { backgroundWake: true } : {}),
+        ...(goalCompletionBounce && toolCall.name !== 'attempt_completion' ? { code: 'GOAL_COMPLETION_BATCH_SKIPPED' } : {}),
       },
     };
   });

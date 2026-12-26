@@ -109,7 +109,8 @@ export const VoiceApiKeyConfig: React.FC<VoiceApiKeyConfigProps> = ({ provider, 
     setKeySaving(true);
     try {
       await ipcService.invokeDomain(IPC_DOMAINS.SETTINGS, 'setServiceApiKey', { service, apiKey: draft });
-      setMaskedKey(maskApiKey(draft));
+      // 自定义服务只显示配置状态，短密钥也不能原样显示。
+      setMaskedKey(copyProfile === 'custom' ? null : maskApiKey(draft));
       setKeyDraft('');
       setKeyEditorOpen(false);
       // 广播后 useVoiceLiveAvailability 立刻重查 /api/voice/status，

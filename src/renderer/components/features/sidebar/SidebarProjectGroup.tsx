@@ -1,5 +1,6 @@
 import React, { useEffect, useRef, useState, type Dispatch, type SetStateAction } from 'react';
 import {
+  Archive,
   ChevronRight,
   Folder,
   FolderOpen,
@@ -12,6 +13,7 @@ import {
   Settings2,
   SquarePen,
 } from 'lucide-react';
+import { toast } from '../../../hooks/useToast';
 import { isWebMode } from '../../../utils/platform';
 import { pickWorkingDirectory, showWebDirectoryPickerHint } from '../../../services/workingDirectoryPicker';
 import { useCronStore } from '../../../stores/cronStore';
@@ -22,12 +24,14 @@ import {
 } from '../../../utils/sidebarProjectSummary';
 import { isWorkspaceExpanded } from '../../../utils/workspaceGrouping';
 import { resolveSidebarGroupExpansionView } from '../../../utils/sidebarGroupExpansion';
+import { SidebarMissingFolder } from './SidebarMissingFolder';
 import { SidebarProjectDetail } from './SidebarProjectDetail';
 import { SidebarProjectDrawer, type SidebarProjectDrawerSession } from './SidebarProjectDrawer';
 import { SidebarSessionItem, type SidebarSessionItemSharedProps } from './SidebarSessionItem';
 import {
   assembleSidebarCronRows,
   getSidebarCronTaskId,
+  usesCronCenterHistory,
 } from './sidebarCronRunFolding';
 import type { SidebarDerivedSessions } from './useSidebarDerivedSessions';
 import type { SidebarSessionActions } from './useSidebarSessionActions';
@@ -84,7 +88,6 @@ export interface SidebarProjectGroupProps {
   handleSetSidebarProjectStatus: SidebarSessionActions['handleSetSidebarProjectStatus'];
   handleSetSidebarProjectDescription: SidebarSessionActions['handleSetSidebarProjectDescription'];
   createWorkspaceChat: SidebarSessionActions['createWorkspaceChat'];
-  openWorkspacePreview: () => void;
   buildProjectDrawerSessions: (groupSessions: SessionWithMeta[]) => SidebarProjectDrawerSession[];
   sessionItemProps: SidebarSessionItemSharedProps;
 }
@@ -117,11 +120,10 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
   handleSetSidebarProjectStatus,
   handleSetSidebarProjectDescription,
   createWorkspaceChat,
-  openWorkspacePreview,
   buildProjectDrawerSessions,
   sessionItemProps,
 }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const p = t.sidebarProject;
   const {
     backgroundSessionMap,
@@ -161,7 +163,8 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
   const recentCronExecutions = useCronStore((state) => state.recentExecutions);
   const cronExecutionsByJobId = useCronStore((state) => state.executionsByJobId);
   const IconComponent = group.isUncategorized ? MessageSquareText : Folder;
-  const projectMeta = group.projectId ? projectMetaById[group.projectId] : undefined;
+  const groupProjectId = group.projectId;
+  const projectMeta = groupProjectId ? projectMetaById[groupProjectId] : undefined;
   const newSessionDirectory = group.projectId ? projectMeta?.primaryPath : group.path;
   const summary = buildSidebarProjectSummary({
     group,
@@ -211,7 +214,9 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
     isUncategorized: group.isUncategorized,
     isFiltered: hasSearchFilters,
     workspacePaths: group.paths,
+    language,
   });
+  const missingProjectId = summary.folderMissing ? groupProjectId : undefined;
   const title = group.isUncategorized
     ? p.plainChatTitle
     : formatGroupHoverTitle(summary.displayName, group.paths);
@@ -243,7 +248,7 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
     >
       {!hideHeader && (
       <div
-        className={`group sticky top-0 ${menuOpen ? 'z-30' : 'z-20'} flex items-center gap-1.5 w-full px-1.5 py-1.5 bg-[var(--sidebar-bg)] text-left hover:bg-zinc-800/40 transition-colors`}
+        className={`group sticky top-0 ${menuOpen ? 'z-30' : 'z-20'} flex items-center gap-2.5 w-full px-1.5 py-1.5 bg-[var(--sidebar-bg)] text-left hover:bg-zinc-800/40 transition-colors`}
         title={title}
       >
         {/* 组头底色制度（批P 第五波③）：非选中组头不给常驻底色——--sidebar-bg 是栏面本色
@@ -263,6 +268,17 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
             四边 padding 全等 16 —— 改任一处要把**所有区块**一起对：工作目录行 / 新任务行 /
             能力区 / 会话列表 / 更新横幅 / 会话类型筛选条 / doctor 提示 / 账号区，一个都不能漏
             （2026-07-28 就漏了工作目录行与新任务行，产品负责人一眼看出「新任务样式不对」）。 */}
+        {missingProjectId && (
+          <SidebarMissingFolder
+            projectId={missingProjectId}
+            onRestore={(primaryPath) => {
+              const id = missingProjectId;
+              setProjectMetaById(current => ({
+                ...current, [id]: { ...current[id], primaryPath, folderMissing: false },
+              }));
+            }}
+          />
+        )}
         <button
           type="button"
           title={expansionView.toggleTitle}
@@ -271,16 +287,10 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
           onClick={() => handleToggleWorkspaceGroup(group.key, expansionView)}
           className="flex min-w-0 flex-1 items-center gap-2.5 text-left"
         >
-          <IconComponent className="w-4 h-4 shrink-0 text-zinc-400" />
-          <span className="truncate text-[13px] font-medium leading-5 text-zinc-200">{summary.displayName}</span>
-          {summary.folderMissing && (
-            <span
-              data-testid="sidebar-folder-missing"
-              className="shrink-0 text-[11px] font-medium leading-5 text-mark-warning"
-            >
-              {p.folderMissing}
-            </span>
-          )}
+          {!missingProjectId && <IconComponent className="w-4 h-4 shrink-0 text-zinc-400" />}
+          <span className="min-w-0 truncate text-[13px] font-medium leading-5 text-zinc-200">
+            {summary.displayName}
+          </span>
           <ChevronRight
             className={`w-3 h-3 shrink-0 text-zinc-500 transition-all opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 ${
               expanded ? 'rotate-90' : ''
@@ -369,8 +379,10 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
                   type="button"
                   role="menuitem"
                   onClick={(e) => {
+                    e.preventDefault();
+                    e.stopPropagation();
                     setMenuOpen(false);
-                    handleOpenWorkspaceAssets(e);
+                    handleOpenWorkspaceAssets(groupProjectId);
                   }}
                   className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-zinc-400 transition-colors hover:bg-zinc-700 hover:text-zinc-200"
                 >
@@ -387,6 +399,21 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
                   <FolderOpen className="h-3.5 w-3.5 shrink-0" />
                   <span>{t.sidebar.selectDirectoryTitle}</span>
                 </button>
+                {missingProjectId && (
+                  <button /* ds-allow:button: 下拉菜单行 */
+                    type="button"
+                    role="menuitem"
+                    onClick={() => {
+                      setMenuOpen(false);
+                      void handleSetSidebarProjectStatus(missingProjectId, 'archived')
+                        .catch(() => toast.error(p.folderActionFailed));
+                    }}
+                    className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-xs text-zinc-400 transition-colors hover:bg-zinc-700 hover:text-zinc-200"
+                  >
+                    <Archive className="h-3.5 w-3.5 shrink-0" />
+                    <span>{p.removeFromSidebar}</span>
+                  </button>
+                )}
               </div>
             )}
           </div>
@@ -464,21 +491,21 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
             setProjectDrawerKey(null);
           }}
           onOpenWorkspaceAssets={() => {
-            openWorkspacePreview();
+            handleOpenWorkspaceAssets(groupProjectId);
             setProjectDrawerKey(null);
           }}
           onNewSession={async () => {
             await createWorkspaceChat(group.key, newSessionDirectory, group.projectId);
             setProjectDrawerKey(null);
           }}
-          onRenameProject={group.projectId
-            ? async (name) => { await handleRenameSidebarProject(group.projectId!, name); }
+          onRenameProject={groupProjectId
+            ? async (name) => { await handleRenameSidebarProject(groupProjectId, name); }
             : undefined}
-          onSetProjectDescription={group.projectId
-            ? async (description) => { await handleSetSidebarProjectDescription(group.projectId!, description); }
+          onSetProjectDescription={groupProjectId
+            ? async (description) => { await handleSetSidebarProjectDescription(groupProjectId, description); }
             : undefined}
-          onSetProjectStatus={group.projectId
-            ? async (status) => { await handleSetSidebarProjectStatus(group.projectId!, status); }
+          onSetProjectStatus={groupProjectId
+            ? async (status) => { await handleSetSidebarProjectStatus(groupProjectId, status); }
             : undefined}
         />
       )}
@@ -499,6 +526,7 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
             || sessionStates[session.id]?.status === 'queued'
             || session.status === 'running'
             || session.status === 'queued'
+            || (usesCronCenterHistory(session) && hasNeedsInputForSession(session.id))
           )).map((session) => session.id)),
           aggregatesByTaskId: cronRunAggregatesByTaskId,
           expandedTaskIds: expandedCronTaskIds,
@@ -507,7 +535,22 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
           rowCap: SESSION_ROW_CAP,
         };
         const visibleRows = assembleSidebarCronRows({ ...rowPlan, showAllRows });
-        // 「展开全部」只对 cap 截掉的行计数。按任务折起来的旧运行不算，它们走各自最新行上的 xN。
+        // 先让活动会话撑开 cap，再合并同组内仍在运行的旧定时运行（含已打开态），确保侧栏每个定时任务始终只占一行；搜索命中保留独立行。
+        const visibleById = new Map(visibleRows.map(row => [row.session.id, row]));
+        const visualRows = new Map<string, { row: typeof visibleRows[number]; activity: SessionWithMeta[] }>();
+        for (const row of visibleRows) {
+          const { session } = row;
+          const taskId = getSidebarCronTaskId(session);
+          const latestId = taskId && cronRunAggregatesByTaskId?.[taskId]?.latestSessionId;
+          const combine = !hasSearchFilters && usesCronCenterHistory(session)
+            && rowPlan.runningSessionIds.has(session.id) && latestId && latestId !== session.id;
+          // Keep the first visible position even when recovery sorting puts the active run first.
+          const main = (combine && visibleById.get(latestId)) || row;
+          const entry = visualRows.get(main.session.id) ?? { row: main, activity: [] };
+          if (main !== row) entry.activity.push(session as SessionWithMeta);
+          visualRows.set(main.session.id, entry);
+        }
+        // 「展开全部」只对 cap 截掉的行计数。
         const uncappedFlat = assembleSidebarCronRows({ ...rowPlan, showAllRows: true })
           .filter((row) => !row.indented).length;
         const hiddenCount = uncappedFlat - visibleRows.filter((row) => !row.indented).length;
@@ -521,18 +564,22 @@ export const SidebarProjectGroup: React.FC<SidebarProjectGroupProps> = ({
               <div className="px-3 py-1 text-xs text-zinc-600">{p.noSessions}</div>
             ) : (
               <>
-                {visibleRows.map((row, index) => {
+                {Array.from(visualRows.values(), ({ row, activity }, index) => {
                   const taskId = getSidebarCronTaskId(row.session);
                   return (
                   <div
                     key={row.session.id}
-                    className={`sidebar-project-row ${row.indented ? 'pl-4' : ''}`}
+                    className={`sidebar-project-row ${activity.length ? 'flex items-center gap-0.5' : ''} ${row.indented ? 'pl-4' : ''}`}
                     data-testid={row.indented ? 'sidebar-cron-older-run' : undefined}
                     style={{
                       '--sidebar-row-delay': `${Math.min(index * 24, 160)}ms`,
                     } as React.CSSProperties}
                   >
+                    {activity.map((run) => (
+                      <SidebarSessionItem key={run.id} session={run} {...sessionItemProps} overlapTarget="activity" />
+                    ))}
                     <SidebarSessionItem
+                      overlapTarget={activity.length ? 'latest' : undefined}
                       session={row.session as SessionWithMeta}
                       {...sessionItemProps}
                       cronRunsExpanded={Boolean(taskId && expandedCronTaskIds.has(taskId))}

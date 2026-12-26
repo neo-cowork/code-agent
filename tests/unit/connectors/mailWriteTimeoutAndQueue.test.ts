@@ -94,10 +94,32 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  vi.useRealTimers();
   for (const pending of mocks.pendingCalls.splice(0)) {
     pending.resolve('');
   }
   Object.defineProperty(process, 'platform', platform);
+});
+
+it('reads one complete ID snapshot without a sync, body or subject query', async () => {
+  mocks.manualQueue = true;
+  const snapshot = mailConnector.readWakeSnapshot!('Fixture Mail');
+  await vi.waitFor(() => expect(mocks.pendingCalls).toHaveLength(1));
+  const call = mocks.pendingCalls.shift()!;
+  const script = call.args.join(' ');
+  expect(script).toContain('count of messages of targetMailbox');
+  expect(script).toContain('id of every message of targetMailbox');
+  expect(script).not.toMatch(/synchronize|subject of|content of/);
+  const ids = Array.from({ length: 1601 }, (_, i) => 301 + i);
+  call.resolve([ids.length, ...ids].join('\n'));
+  await expect(snapshot).resolves.toEqual({ total: ids.length, ids });
+});
+
+it('distinguishes an empty inbox from missing count output', async () => {
+  mocks.immediateOutcome.stdout = '0\n';
+  await expect(mailConnector.readWakeSnapshot!('Fixture Mail')).resolves.toEqual({ total: 0, ids: [] });
+  mocks.immediateOutcome.stdout = '';
+  await expect(mailConnector.readWakeSnapshot!('Fixture Mail')).rejects.toThrow('mail_count_missing');
 });
 
 describe('mailConnector write timeout budgets and AppleScript serialization', () => {
@@ -105,6 +127,44 @@ describe('mailConnector write timeout budgets and AppleScript serialization', ()
     ['draft_message', { to: ['recipient@example.test'], subject: 'Weekly report', content: 'Draft body' }],
     ['send_message', { to: ['recipient@example.test'], subject: 'Weekly report', content: 'Send body' }],
   ] as const)('%s timeout selection', (action, payload) => {
+    it('expires behind a stuck head and never launches after release', async () => {
+      vi.useFakeTimers();
+      mocks.manualQueue = true;
+      const head = mailConnector.execute('list_messages', { mailbox: 'INBOX' });
+      const rejected = vi.fn();
+      const write = mailConnector.execute(action, payload).catch(rejected);
+      const tail = mailConnector.execute('list_messages', { mailbox: 'Archive' });
+      await vi.advanceTimersByTimeAsync(65_000);
+      expect(rejected).not.toHaveBeenCalled();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ code: 'MAIL_WRITE_QUEUE_TIMEOUT' }));
+      expect(mocks.warnLogs[0].meta).toEqual({ code: 'MAIL_WRITE_QUEUE_TIMEOUT', waitMs: 65_001 });
+      expect(mocks.pendingCalls).toHaveLength(1);
+      mocks.pendingCalls[0].resolve('');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mocks.pendingCalls).toHaveLength(2);
+      expect(mocks.pendingCalls[1].args.join(' ')).not.toContain('make new outgoing message');
+      expect(mocks.pendingCalls[1].args.join(' ')).toContain('Archive');
+      mocks.pendingCalls[1].resolve('');
+      await Promise.all([head, write, tail]);
+      expect(mocks.timeouts).toHaveLength(2);
+      expect(mocks.probedTargets).toEqual(['com.apple.mail', 'com.apple.mail']);
+    });
+
+    it.each([[0, 45_000], [-1744, 80_000]])('caps the launch after 30 seconds for probe %i', async (probe, timeout) => {
+      vi.useFakeTimers();
+      mocks.manualQueue = true;
+      mocks.probeCode = probe;
+      const head = mailConnector.execute('list_messages', { mailbox: 'INBOX' });
+      const write = mailConnector.execute(action, payload);
+      await vi.advanceTimersByTimeAsync(30_000);
+      mocks.pendingCalls[0].resolve('');
+      await vi.advanceTimersByTimeAsync(0);
+      expect(mocks.pendingCalls[1].timeout).toBe(timeout);
+      mocks.pendingCalls[1].resolve('Weekly report');
+      await Promise.all([head, write]);
+    });
+
     it.each([
       [-1744, 'undecided'],
       [-600, 'not_running'],
@@ -137,7 +197,7 @@ describe('mailConnector write timeout budgets and AppleScript serialization', ()
 
     await new Promise((resolve) => setImmediate(resolve));
     expect(mocks.pendingCalls).toHaveLength(1);
-    expect(mocks.probedTargets).toEqual([]);
+    expect(mocks.probedTargets).toEqual(['com.apple.mail']);
 
     mocks.pendingCalls[0].resolve('101|Hello|sender@example.test|2026-12-05T10:00:00|true\n');
     const listResult = await listPromise;
@@ -188,7 +248,7 @@ describe('mailConnector write timeout budgets and AppleScript serialization', ()
     expect(mocks.warnLogs[0]).toMatchObject({
       context: 'AppleScriptDate',
       meta: {
-        permissionTarget: undefined,
+        permissionTarget: 'com.apple.mail',
         timeoutMs: 15_000,
         elapsedMs: expect.any(Number),
         killed: true,

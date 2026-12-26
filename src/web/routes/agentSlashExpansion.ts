@@ -1,8 +1,8 @@
 import * as fs from 'fs/promises';
 import * as path from 'path';
-import { getDefaultWorkDirectory, isLegacyDefaultWorkDirectory } from '../../host/config/configPaths';
+import { isLegacyDefaultWorkDirectory } from '../../host/config/configPaths';
 import { getHostUiLocale } from '../../host/config/hostUiLocale';
-import { isPlannedSessionWorkDirectory } from '../../host/config/sessionWorkDirectory';
+import { isDefaultWorkDirectory, isPlannedSessionWorkDirectory } from '../../host/config/sessionWorkDirectory';
 import { getPromptCommandService } from '../../host/services/commands/promptCommandService';
 import { createLogger } from '../../host/services/infra/logger';
 import { getInitMemoryNoFolderHint } from '../../shared/i18n/chooseFolderEntry';
@@ -23,7 +23,7 @@ async function plannedDirectoryHasFiles(dir: string): Promise<boolean> {
 async function isSystemAssignedWorkingDirectory(workingDirectory?: string): Promise<boolean> {
   if (!workingDirectory?.trim()) return false;
   const resolved = path.resolve(workingDirectory.trim());
-  if (resolved === path.resolve(getDefaultWorkDirectory()) || isLegacyDefaultWorkDirectory(resolved)) {
+  if (isDefaultWorkDirectory(resolved) || isLegacyDefaultWorkDirectory(resolved)) {
     return true;
   }
   if (isPlannedSessionWorkDirectory(resolved)) {

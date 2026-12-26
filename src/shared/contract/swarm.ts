@@ -226,7 +226,7 @@ export interface SwarmAgentContextSnapshot {
   /** 逐次调用的工具名与结局（最近若干条，按调用序）；tools 是同一串调用去重后的工具名，两边各记各的。 */
   toolSteps?: SwarmAgentToolStep[];
   /** 成员每次 Bash 调用的 arguments.description 与命令（最近 20 条，按调用序）；渲染端过滤后才可上屏。 */
-  bashSteps?: Array<{ description?: string; command: string; callId?: string; notRun?: boolean; failed?: boolean }>;
+  bashSteps?: Array<{ description?: string; command: string; callId?: string; notRun?: boolean; failed?: boolean; succeeded?: boolean }>;
   attachments: string[];
   guiDisclosures?: Array<{ app: string; callId: string }>;
   previews: SwarmAgentContextPreview[];
@@ -261,6 +261,12 @@ export interface SwarmAgentState {
   finalOutput?: string;
   /** Files this agent changed */
   filesChanged?: string[];
+  /** Preserved isolated git worktree path when running in worktree isolation */
+  worktreePath?: string;
+  /** Isolated git worktree branch name */
+  worktreeBranch?: string;
+  /** Parent repository path from which the worktree was branched */
+  parentWorktreePath?: string;
   /** Lightweight per-agent context snapshot */
   contextSnapshot?: SwarmAgentContextSnapshot;
 }
@@ -300,12 +306,15 @@ export interface SwarmAggregation {
 }
 
 export interface SwarmLaunchTaskPreview {
+  divisionDuty?: 'author' | 'review' | 'lead';
   id: string;
   role: string;
+  explicitName?: string | null;
   task: string;
   dependsOn?: string[];
   tools: string[];
   writeAccess: boolean;
+  worktreeBranch?: string;
 }
 
 export interface SwarmLaunchRequest {
@@ -359,6 +368,9 @@ export type SwarmEventType =
  */
 export type SwarmContextUpdateKind = 'finding' | 'decision' | 'status' | 'result';
 
+/** Structured inter-agent message kinds surfaced in the discussion stream. */
+export type SwarmStructuredMessageType = 'question' | 'merge_ready' | 'handoff';
+
 export interface SwarmContextUpdate {
   kind: SwarmContextUpdateKind;
   /** 产出该条目的子代理 id（对应 SwarmAgentState.id），可空（系统级条目） */
@@ -402,6 +414,8 @@ export interface SwarmVerificationResult {
  * 因此两个 Team 的重叠事件不会互相改写身份。
  */
 export interface SwarmEvent {
+  /** Host-selected persistence policy on swarm:started. Live delivery is unchanged. */
+  traceDetail?: 'metadata';
   /** Diagnostic publisher identity; never used for lifecycle decisions. */
   publisher?: string;
   type: SwarmEventType;
@@ -428,7 +442,7 @@ export interface SwarmEvent {
       from: string;
       to: string;
       content: string;
-      messageType?: string;
+      messageType?: SwarmStructuredMessageType | string;
     };
     launchRequest?: SwarmLaunchRequest;
     plan?: {

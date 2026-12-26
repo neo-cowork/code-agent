@@ -465,7 +465,8 @@ export function createDevRouter(deps: DevRouterDeps): Router {
   }));
 
   // ── GET /api/workspace/file ─────────────────────────────────────────
-  router.get('/workspace/file', async (req: Request, res: Response) => {
+  // 末尾文件名段只给浏览器看（Chrome 的 PDF 查看器标题栏显示地址最后一段），读哪个文件只认 ?path=。
+  const serveWorkspaceFile = async (req: Request, res: Response) => {
     const requestedPath = Array.isArray(req.query.path) ? req.query.path[0] : req.query.path;
 
     if (typeof requestedPath !== 'string' || requestedPath.trim().length === 0) {
@@ -512,6 +513,10 @@ export function createDevRouter(deps: DevRouterDeps): Router {
 
     res.setHeader('Content-Type', getContentType(resolvedPath));
     res.setHeader('Content-Length', String(stats.size));
+    if (req.method === 'HEAD') {
+      res.end();
+      return;
+    }
 
     const stream = fs.createReadStream(resolvedPath);
     stream.on('error', (error) => {
@@ -523,7 +528,9 @@ export function createDevRouter(deps: DevRouterDeps): Router {
       res.destroy(error);
     });
     stream.pipe(res);
-  });
+  };
+  router.get('/workspace/file', serveWorkspaceFile);
+  router.get('/workspace/file/:displayName', serveWorkspaceFile);
 
   // ── POST /api/dev/exec-tool ─────────────────────────────────────────
   router.post('/dev/exec-tool', async (req: Request, res: Response) => {

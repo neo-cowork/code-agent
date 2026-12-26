@@ -14,6 +14,7 @@
 // - atomicWriteFile 原子落盘（temp + rename），进程崩溃不会损坏原文件
 // ============================================================================
 
+import { flattenImageAlphaForVision } from '../../../services/media/visionImageAlpha';
 import { promises as fs } from 'fs';
 import path from 'path';
 import type {
@@ -27,6 +28,7 @@ import type {
 import {
   VISUAL_EDIT_MODEL_TEXT,
   VISUAL_EDIT_MODEL_VISION,
+  ZHIPU_VISION_MAX_TOKENS,
   MODEL_MAX_TOKENS,
 } from '../../../../shared/constants';
 import { resolveZhipuVisionFallbackBaseUrl } from '../../../model/providers/providerResolution';
@@ -211,10 +213,12 @@ async function callZhipuVision(args: {
   const model = pickVisualEditModel(hasScreenshot);
   const contentParts: unknown[] = [{ type: 'text', text: userContent }];
   if (hasScreenshot) {
-    const mime = screenshotMimeType || 'image/png';
+    const { bytes, mimeType } = await flattenImageAlphaForVision(
+      Buffer.from(screenshotBase64, 'base64'), screenshotMimeType || 'image/png',
+    );
     contentParts.push({
       type: 'image_url',
-      image_url: { url: `data:${mime};base64,${screenshotBase64}` },
+      image_url: { url: `data:${mimeType};base64,${bytes.toString('base64')}` },
     });
   }
 
@@ -224,7 +228,7 @@ async function callZhipuVision(args: {
       { role: 'system', content: SYSTEM_PROMPT },
       { role: 'user', content: contentParts },
     ],
-    max_tokens: MODEL_MAX_TOKENS.VISION,
+    max_tokens: hasScreenshot ? ZHIPU_VISION_MAX_TOKENS : MODEL_MAX_TOKENS.VISION,
     temperature: 0.2,
   };
 

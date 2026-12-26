@@ -104,6 +104,8 @@ const EXTRACTION_TIMEOUT_MS = 15_000;
 export interface DeliverablePlaceholderHit {
   /** 行号 / 工作表行 / 页码 / JSON 路径等定位描述 */
   location: string;
+  /** English display label when the location is not a literal JSON path. */
+  locationEn?: string;
   /** 命中片段（≤60 字） */
   fragment: string;
 }
@@ -113,6 +115,7 @@ export interface DeliverablePlaceholderFinding {
   claimed: string;
   /** 对 workingDirectory resolve 后的规范路径（进 missing/提示的口径） */
   resolved: string;
+  invalidBackground?: boolean;
   hits: DeliverablePlaceholderHit[];
 }
 
@@ -126,8 +129,8 @@ export interface PlaceholderScanInput {
 }
 
 /** 单段可扫文本：一段 = 一个可定位单元（行 / 工作表行 / 页）。 */
-interface TextSegment {
-  location: string;
+interface TextSegment extends Pick<DeliverablePlaceholderHit, 'location' | 'locationEn'> {
+  invalidBackground?: boolean;
   text: string;
 }
 
@@ -191,7 +194,7 @@ function lineSegments(text: string): TextSegment[] {
     }
     blanked.push(inFence ? '' : line);
   }
-  return blanked.map((line, index) => ({ location: `第 ${index + 1} 行`, text: line }));
+  return blanked.map((line, index) => ({ location: `第 ${index + 1} 行`, locationEn: `line ${index + 1}`, text: line }));
 }
 
 /** HTML 取「可见文本」：先按原行数等量挖掉注释/script/style 块（里面的 TODO 是代码），再剥标签。 */
@@ -202,7 +205,7 @@ function htmlVisibleLineSegments(html: string): TextSegment[] {
     .replace(/<script\b[\s\S]*?<\/script\s*>/gi, blankAsLines)
     .replace(/<style\b[\s\S]*?<\/style\s*>/gi, blankAsLines)
     .replace(/<[^>]+>/g, ' ');
-  return visible.split(/\r?\n/).map((line, index) => ({ location: `第 ${index + 1} 行`, text: line }));
+  return visible.split(/\r?\n/).map((line, index) => ({ location: `第 ${index + 1} 行`, locationEn: `line ${index + 1}`, text: line }));
 }
 
 /** 命中片段：以首个命中位置为锚，向前带一点上下文，压掉空白后截到上限（省略号计入）。 */
@@ -217,7 +220,7 @@ function collectHits(segments: readonly TextSegment[]): DeliverablePlaceholderHi
   for (const segment of segments) {
     const index = segment.text.search(PLACEHOLDER_SEARCH_PATTERN);
     if (index < 0) continue;
-    hits.push({ location: segment.location, fragment: fragmentAround(segment.text, index) });
+    hits.push({ location: segment.location, locationEn: segment.locationEn, fragment: fragmentAround(segment.text, index) });
     if (hits.length >= MAX_HITS_PER_FILE) break;
   }
   return hits;
@@ -237,7 +240,7 @@ function collectMdtxtHits(segments: readonly TextSegment[]): DeliverablePlacehol
   for (const segment of segments) {
     const index = mdTxtLineHitIndex(segment.text);
     if (index < 0) continue;
-    hits.push({ location: segment.location, fragment: fragmentAround(segment.text, index) });
+    hits.push({ location: segment.location, locationEn: segment.locationEn, fragment: fragmentAround(segment.text, index) });
     if (hits.length >= MAX_HITS_PER_FILE) break;
   }
   return hits;
@@ -294,7 +297,11 @@ function collectCsvHits(rows: readonly string[][]): DeliverablePlaceholderHit[] 
       const columnValues = rows.map((entry) => (entry[columnIndex] ?? '').trim()).filter(Boolean);
       const sameValueCount = columnValues.filter((value) => value === cell).length;
       if (sameValueCount >= 2 && sameValueCount * 2 >= columnValues.length) continue;
-      hits.push({ location: `第 ${rowIndex + 1} 行第 ${columnIndex + 1} 列`, fragment: fragmentAround(cell, 0) });
+      hits.push({
+        location: `第 ${rowIndex + 1} 行第 ${columnIndex + 1} 列`,
+        locationEn: `row ${rowIndex + 1}, column ${columnIndex + 1}`,
+        fragment: fragmentAround(cell, 0),
+      });
       if (hits.length >= MAX_HITS_PER_FILE) return hits;
     }
   }
@@ -344,7 +351,7 @@ async function extractXlsxSegments(path: string): Promise<TextSegment[]> {
         const text = typeof cell.text === 'string' ? cell.text.trim() : '';
         if (text) cells.push(text);
       });
-      if (cells.length > 0) segments.push({ location: `${sheet.name} 第 ${rowNumber} 行`, text: cells.join(' | ') });
+      if (cells.length > 0) segments.push({ location: `${sheet.name} 第 ${rowNumber} 行`, locationEn: `${sheet.name} row ${rowNumber}`, text: cells.join(' | ') });
     });
   }
   return segments;
@@ -359,20 +366,26 @@ function decodeXmlEntities(value: string): string {
     .replace(/&amp;/g, '&');
 }
 
+const PENDING_SECTION_HEADING_RE = /^(?:(?:待办|待补齐|待补充|待确认|待定|后续待办|未决事项|开放事项|TODO|TBD|Open\s+Items|Next\s+Steps)(?:\s*[/／·|、&与和]\s*(?:待办|待补齐|待补充|待确认|待定|后续待办|未决事项|开放事项|事项|清单|TODO|TBD|Open\s+Items))?)$/i;
+
 /** pptx 抽正文：ppt/slides/slideN.xml 的 <a:t> 文本游程（pptEdit 替换标题/内容同款口径）。 */
 async function extractPptxSegments(buffer: Buffer): Promise<TextSegment[]> {
   const { default: JSZip } = await import('jszip');
   const zip = await JSZip.loadAsync(buffer);
-  const slides: Array<{ page: number; text: string }> = [];
+  const slides: Array<{ page: number; text: string; invalidBackground: boolean }> = [];
   for (const name of Object.keys(zip.files)) {
     const match = /^ppt\/slides\/slide(\d+)\.xml$/.exec(name);
     if (!match) continue;
     const xml = await zip.files[name].async('string');
     const runs = [...xml.matchAll(/<a:t>([\s\S]*?)<\/a:t>/g)].map((run) => decodeXmlEntities(run[1]));
-    if (runs.length > 0) slides.push({ page: Number(match[1]), text: runs.join(' ') });
+    const invalidBackground = /<p:spTree\b[^>]*>(?:(?!<\/p:spTree>)[\s\S])*?<p:bg\b/.test(xml);
+    if (invalidBackground || runs.length) slides.push({ page: Number(match[1]), text: runs.map((run, i) =>
+      PENDING_SECTION_HEADING_RE.test(run.trim())
+      && runs.slice(i + 1).some((item) => /[\u4e00-\u9fff]{3}|[A-Za-z]{4,}\s+[A-Za-z]{3,}/.test(item))
+        ? '待办' : run).join(' '), invalidBackground });
   }
   slides.sort((left, right) => left.page - right.page);
-  return slides.map((slide) => ({ location: `第 ${slide.page} 页`, text: slide.text }));
+  return slides.map((slide) => ({ location: `第 ${slide.page} 页`, locationEn: `slide ${slide.page}`, text: slide.text, invalidBackground: slide.invalidBackground }));
 }
 
 /**
@@ -474,6 +487,9 @@ export async function scanDeliverablesForPlaceholders(
       const content = await withExtractionTimeout(extractContent(input.path, extension));
       if (!content) continue;
       const hits = collectContentHits(content);
+      if (content.kind === 'substring' && content.segments.some((segment) => segment.invalidBackground)) {
+        findings.push({ claimed: input.claimed, resolved: input.resolved, hits: [], invalidBackground: true });
+      }
       if (hits.length > 0) findings.push({ claimed: input.claimed, resolved: input.resolved, hits });
     } catch (error) {
       // fail-open 但留痕（fail-open 说的是行为不变，不是失败无声）：读不出/解不开的

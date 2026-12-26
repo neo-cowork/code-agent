@@ -14,6 +14,7 @@ import type { VoiceSayDoGuard } from './voiceSayDoGuard';
 
 /** 读设置页「实时通话」组；读不到一律 undefined（= 全部走默认），绝不让设置读写炸掉通话。 */
 export interface ActiveSession {
+  releaseDriverPreparation?: () => void;
   id: string;
   neoSessionId: string;
   startedAt: number;
@@ -23,6 +24,7 @@ export interface ActiveSession {
    */
   clientRef: { current: WsSocket };
   upstream: VoiceTransportHandle;
+  responseOrigins?: import('./voiceResponseOrigins').VoiceResponseOrigins;
   /** 上游是否真实收下了通话工具；VOICE_TOOLS_DROPPED 后 fail-closed。 */
   voiceToolsAvailable: boolean;
   /** 用户轮、工具账本与语义审计状态；只活在本通电话内。 */

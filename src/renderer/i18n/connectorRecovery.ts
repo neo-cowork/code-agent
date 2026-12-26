@@ -5,6 +5,9 @@ export const connectorRecoveryZh = {
       automation: '无法打开系统设置。请手动前往“系统设置 > 隐私与安全性 > 自动化”。',
       calendars: '无法打开系统设置。请手动前往“系统设置 > 隐私与安全性 > 日历”。',
     },
+    // 新邮件触发的「没授权」专用（CronMailEventFields）：这里紧挨着「重试」按钮，
+    // 所以直接点名下一步；设置页/工作台的同款提示走 automation_not_authorized（那边是「再检查一次」）。
+    mailTriggerDenied: 'Agent Neo 还没有被允许读取“邮件”。请在“系统设置 > 隐私与安全性 > 自动化”里打开 Agent Neo 下面的“邮件”开关，然后点击“重试”。',
     unchecked: { detail: '{name}已启用，等待检查授权。', hint: '请先检查访问权限。检查时可能会打开本地应用或显示系统授权提示。' },
     failed: { detail: '{name}的访问检查失败。', hint: '请打开本地应用，确认已登录并允许访问，再检查一次。' },
     disconnected: { detail: '{name}当前未连接。', hint: '请先启用连接器，再检查访问权限。' },
@@ -37,6 +40,7 @@ export const connectorRecoveryEn: typeof connectorRecoveryZh = {
       automation: 'Could not open System Settings. Go to System Settings > Privacy & Security > Automation.',
       calendars: 'Could not open System Settings. Go to System Settings > Privacy & Security > Calendars.',
     },
+    mailTriggerDenied: 'Agent Neo has not been allowed to read Mail yet. Turn on Mail for Agent Neo in System Settings under Privacy & Security > Automation, then click Retry.',
     unchecked: { detail: '{name} is enabled and waiting for a permission check.', hint: 'Check access first. The check may open the local app or display a system permission prompt.' },
     failed: { detail: 'The access check for {name} failed.', hint: 'Open the local app, confirm you are signed in and access is allowed, then check again.' },
     disconnected: { detail: '{name} is disconnected.', hint: 'Enable the connector, then check access.' },

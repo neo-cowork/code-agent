@@ -137,6 +137,10 @@ export interface CanvasProposalDecision {
   skippedCount?: number;
   /** 二刀：本批付费生成的实际合计花费（¥）。仅含真出图的成本，让 agent 知道真烧了多少。 */
   costCny?: number;
+  /** 本批成功落地的生成图片本地绝对路径与单张成本，供 agent 回复前看图核验（绝不暴露给用户）。 */
+  generatedImages?: { path: string; costCny?: number }[];
+  /** 出图失败（非用户取消）：失败张数（已含在 skippedCount 内）+ 首个原因，让 agent 能如实告诉用户。 */
+  generateFailure?: { count: number; reason: string };
   /**
    * ADR-027 自主：本次在自主信封内自动应用后的剩余预算 + 是否耗尽。
    * 仅自动路径（auto）回填——让 agent 知道还能发散几张、还是该停下让用户挑选。
@@ -178,31 +182,44 @@ export interface CanvasSnapshot {
   truncated?: boolean;
 }
 
+// Canvas context sent to the model by the turn assembler.
+const canvasPromptCopy = {
+  zh: {
+    intro: '设计画布当前内容（你可以用 ProposeCanvasOps 提议排布/连线/标注，仅能引用下列节点 id）：',
+    nodes: (count: number, capped: boolean) => `节点（${count} 个${capped ? '，仅列前 ' + CANVAS_SNAPSHOT_MAX_NODES + ' 个' : ''}）：`,
+    chosen: ' ★用户选定为主版',
+    connectors: (count: number, capped: boolean) => `已有连线（${count}${capped ? '，仅列前 ' + CANVAS_SNAPSHOT_MAX_NODES + ' 条' : ''}）：`,
+    connectorsCapped: '（连线已截断，提议前可先确认目标连线是否已存在，避免重复。）',
+    shapes: (count: number) => `已有 freeform 形状/标注：${count} 个。`,
+  },
+};
+
 /**
  * 把画布快照格式化为注入 system context 的文本块。空画布返回 null（无可注入）。
  * 节点超上限则截断并提示——agent 只能对快照里列出的节点提议 op（stale-target 由应用引擎兜底）。
  */
 export function formatCanvasSnapshotForPrompt(snap: CanvasSnapshot | undefined | null): string | null {
   if (!snap || !Array.isArray(snap.nodes) || snap.nodes.length === 0) return null;
+  const copy = canvasPromptCopy.zh;
   const capped = snap.nodes.slice(0, CANVAS_SNAPSHOT_MAX_NODES);
   const lines: string[] = [];
-  lines.push('设计画布当前内容（你可以用 ProposeCanvasOps 提议排布/连线/标注，仅能引用下列节点 id）：');
-  lines.push(`节点（${snap.nodes.length} 个${snap.truncated || snap.nodes.length > CANVAS_SNAPSHOT_MAX_NODES ? '，仅列前 ' + CANVAS_SNAPSHOT_MAX_NODES + ' 个' : ''}）：`);
+  lines.push(copy.intro);
+  lines.push(copy.nodes(snap.nodes.length, snap.truncated || snap.nodes.length > CANVAS_SNAPSHOT_MAX_NODES));
   for (const n of capped) {
     const label = n.label ? ` "${n.label.slice(0, 60)}"` : '';
     const k = n.kind === 'video' ? 'video' : 'image';
-    const chosen = n.chosen ? ' ★用户选定为主版' : '';
+    const chosen = n.chosen ? copy.chosen : '';
     lines.push(`- ${n.id}${label} [${k}] @(${Math.round(n.x)},${Math.round(n.y)}) ${Math.round(n.width)}×${Math.round(n.height)}${chosen}`);
   }
   if (snap.connectors.length > 0) {
     const connCapped = snap.connectors.length > CANVAS_SNAPSHOT_MAX_NODES;
-    lines.push(`已有连线（${snap.connectors.length}${connCapped ? '，仅列前 ' + CANVAS_SNAPSHOT_MAX_NODES + ' 条' : ''}）：`);
+    lines.push(copy.connectors(snap.connectors.length, connCapped));
     for (const c of snap.connectors.slice(0, CANVAS_SNAPSHOT_MAX_NODES)) {
       lines.push(`- ${c.fromNodeId} → ${c.toNodeId}${c.label ? ` "${c.label.slice(0, 40)}"` : ''}`);
     }
-    if (connCapped) lines.push('（连线已截断，提议前可先确认目标连线是否已存在，避免重复。）');
+    if (connCapped) lines.push(copy.connectorsCapped);
   }
-  if (snap.shapeCount > 0) lines.push(`已有 freeform 形状/标注：${snap.shapeCount} 个。`);
+  if (snap.shapeCount > 0) lines.push(copy.shapes(snap.shapeCount));
   return lines.join('\n');
 }
 

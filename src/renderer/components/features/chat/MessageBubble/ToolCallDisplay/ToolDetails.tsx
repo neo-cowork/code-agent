@@ -12,6 +12,7 @@ import {
 } from '@shared/utils/sessionMediaAssets';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { Button } from '../../../../primitives';
+import { memoryActionForTool } from '../../../../../utils/humanizeToolStep';
 import { DiffView } from '../../../../DiffView';
 import { useAppStore } from '../../../../../stores/appStore';
 import { useSessionStore } from '../../../../../stores/sessionStore';
@@ -53,6 +54,7 @@ import {
   VideoResultDisplay,
 } from './ToolResultMediaDisplays';
 import { CappedResultBody } from './CappedResultBody';
+import { summarizeComputerSurfaceState } from './computerSurfaceStateCopy';
 // Shiki 高亮内核按需动态加载,只在真的渲染 JSON 高亮时才下载。
 const LazyShikiCodeBlock = lazy(() => import('../ShikiCodeBlock'));
 
@@ -143,7 +145,12 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
   const { t, language } = useI18n();
   const copy = t.rendererHumanPipe.toolDetails;
 
-  const userMessage = result?.userMessage === undefined ? resolveModelFacingErrorCopy(result, t) : localizeToolUserMessage(result.userMessage, t);
+  const memory = memoryActionForTool(name, args);
+  if (memory && !result) return null;
+  if (memory && result?.success) return <div className="mt-1 text-xs text-zinc-400">{t.memorySource.hint}</div>;
+
+  const userMessage = result?.metadata?.code === 'awaiting_permission' ? undefined
+    : result?.userMessage === undefined ? resolveModelFacingErrorCopy(result, t) : localizeToolUserMessage(result.userMessage, t);
   const displayError = userMessage ?? result?.error;
   const structuredHostReason = isHostReasonPayload(readHostReasonFromMetadata(result?.metadata));
   const humanError = userMessage === undefined
@@ -155,7 +162,7 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
   const errorSummary = helperStepCap?.reason ?? humanError?.summary ?? copy.genericErrorSummary;
   const errorDetail = helperStepCap?.nextStep ?? humanError?.detail ?? (userMessage !== undefined || remindersReadDenied ? undefined : copy.genericErrorDetail);
 
-  const isEditFile = name === 'Edit';
+  const isEditFile = !memory && name === 'Edit';
   // 注册的 Edit 形状是 edits[]（multiEdit.schema.ts），归一聚合 old/new；legacy 平铺不变
   const editText = isEditFile ? aggregateEditArgsText(args) : null;
   const editFileArgs = editText && {
@@ -220,7 +227,7 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
       )}
 
       {/* Arguments section - hidden in compact mode */}
-      {!compact && args && (
+      {!memory && !compact && args && (
         <div>
           {isEmptyEdit ? (
             <div className="text-xs text-zinc-500 italic py-1">
@@ -273,7 +280,7 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
           这里不再摆「未完成 / 不需要处理」之类的占位结果和重试。 */}
       {result && result.metadata?.code !== 'HANDED_OFF_TO_BACKGROUND' && (
         <div className="animate-fadeIn">
-          {!imageResult && !videoResult && !genericMediaAsset && !generatedFileResult && !createdFilePath && (
+          {!imageResult && !videoResult && !genericMediaAsset && !generatedFileResult && !createdFilePath && result.success && (
             <div className="flex items-center gap-2 text-xs font-medium text-gray-500 mb-2">
               <span>{result.success ? copy.result : copy.error}</span>
               <div className="flex-1 h-px bg-gray-700/50" />
@@ -343,7 +350,7 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
               {/* The reason and its next step use the full-strength warning ink: the 90% / 60% tints measured
                   3.97:1 and about 2.4:1 on the light amber panel, below the 4.5:1 readable-text minimum. */}
               {!result.success && !safeBrowserComputerResult ? (
-                <div className="rounded-lg border border-badge-warning/20 bg-amber-500/[0.04] p-3 text-xs">
+                <div className="break-words py-1 text-xs leading-5">
                   <div className="font-medium text-badge-warning">
                     {errorSummary}
                   </div>
@@ -401,7 +408,7 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
                         : typeof result.output === 'string'
                           ? replaceCompletenessWarningInOutput(
                             name,
-                            cleanToolResultDisplayText(name, stripAnsiCodes(formatSessionTaskOutput(result.metadata, result.output, t)), copy),
+                            cleanToolResultDisplayText(name, stripAnsiCodes(formatSessionTaskOutput(result.metadata, result.output, t)), copy, result.metadata),
                             result.metadata,
                             t.rendererHumanPipe.toolDetails.completenessWarningNote,
                             !createdFilePath,
@@ -857,19 +864,6 @@ function windowReadSkippedOutcome(
     status: 'failed',
     text: [copy.windowReadNotGranted, appLine].filter(Boolean).join('\n'),
   };
-}
-
-function summarizeComputerSurfaceState(data: unknown, copy: RecoveryCopy): string[] {
-  const state = isRecord(data) && isRecord(data.state) ? data.state : isRecord(data) ? data : null;
-  if (!state) return [copy.stateUnavailable];
-  return [
-    typeof state.mode === 'string' ? `${copy.mode}: ${state.mode}` : null,
-    typeof state.targetApp === 'string' && state.targetApp ? `${copy.targetApp}: ${state.targetApp}` : null,
-    typeof state.requiresForeground === 'boolean'
-      ? `${copy.needsForeground}: ${state.requiresForeground ? copy.yes : copy.no}`
-      : null,
-    typeof state.approvalScope === 'string' ? `${copy.approvalScope}: ${state.approvalScope}` : null,
-  ].filter((line): line is string => Boolean(line));
 }
 
 function summarizeComputerSurfaceObservation(data: unknown, copy: RecoveryCopy): string[] {

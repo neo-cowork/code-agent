@@ -11,7 +11,7 @@ import { resolveUserRuleOutcomeForTool } from './userRuleOutcome';
 import { connectorToolGrantIdentity, isConnectorPresetEligible } from './connectorToolAccess';
 import { isCuaBundleTarget, requiresCuaBundleBoundGrant } from './cuaAppTarget';
 import { resolveRunGrantScopeForLookup } from './runGrantScope';
-import { matchToolGrant } from './toolGrantStore';
+import { matchFolderGrant, matchToolGrant } from './toolGrantStore';
 
 export function resolvePreAskGrant(input: {
   toolName: string;
@@ -22,13 +22,17 @@ export function resolvePreAskGrant(input: {
   turnOrigin?: ReadonlyArray<{ runId?: string }>;
   standingGrantTarget: string | null;
   commandGrantTarget?: string | null;
+  /** host 算出的文件夹；只有除文件夹边界外没有别的强制确认时才有值，所以不看 blocked。 */
+  folderGrant?: string;
+  /** 不联网、只能关在严沙盒里跑的普通命令：不用授权，直接跑。 */
+  sandboxOnlyCommand?: boolean;
   computerApp: ComputerTargetApp | null;
   browserSessionTarget?: string | null;
   blocked: boolean;
   connectorPresetParams?: Record<string, unknown>;
   connectorPresetOnly?: boolean;
 }): { ledgerReason: string; traceRule: string; traceDetail: string } | null {
-  if (input.blocked) return null;
+  if (input.blocked && !input.folderGrant) return null;
   if (
     getDenialRegistry().refuseIfGoalDenied(
       {
@@ -44,6 +48,13 @@ export function resolvePreAskGrant(input: {
   ) {
     return null;
   }
+  if (input.folderGrant && input.sandboxOnlyCommand) {
+    return { ledgerReason: 'sandboxed_command', traceRule: 'sandboxed_command', traceDetail: `Runs only inside the OS sandbox: ${input.folderGrant}` };
+  }
+  if (input.folderGrant && matchFolderGrant(input.toolName, input.folderGrant)) {
+    return { ledgerReason: 'folder_grant', traceRule: 'folder_grant', traceDetail: `始终允许命中：${input.folderGrant}` };
+  }
+  if (input.blocked) return null;
   if (input.connectorPresetParams && isConnectorPresetEligible(input.toolName)) {
     const rule = resolveUserRuleOutcomeForTool(input.sessionId, input.toolName, input.connectorPresetParams, input.runId, true);
     if (rule.kind === 'denied' || rule.kind === 'ask' || rule.kind === 'handback') return null;
@@ -85,6 +96,8 @@ export function resolvePreAskGrant(input: {
       traceRule: `tool_grant:${toolGrantTier}`,
       traceDetail: toolGrantTier === 'session' ? 'Session approval matched this action and site' : toolGrantTier === 'run'
         ? `任务内授权命中：${input.toolName}`
+        : toolGrantTier === 'always'
+        ? `始终允许命中：${input.toolName}`
         : `24 小时授权命中：${input.toolName}`,
     };
   }

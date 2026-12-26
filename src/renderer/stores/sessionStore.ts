@@ -1,3 +1,6 @@
+import { languages } from '../i18n';
+import { NEW_CONVERSATION_PLACEHOLDER } from '@shared/i18n/storedLabels';
+import { invokeAgentEngine, invokeSession } from './sessionCommands';
 import { create } from 'zustand';
 import { useSessionLoadRecoveryStore, sessionLoadErrorCode } from './sessionLoadRecovery';
 import type { Session, Message, SessionTask, TodoItem, StreamRecoverySnapshot, UserQuestionRequest } from '@shared/contract';
@@ -11,30 +14,26 @@ import { IPC_CHANNELS, IPC_DOMAINS, type SessionStatusUpdateEvent, type SessionR
 import type { BackgroundSessionInfo, BackgroundTaskUpdateEvent } from '@shared/contract/sessionState';
 import { createLogger } from '../utils/logger';
 import { hydrateToolCallResults } from '../utils/messageHydration';
-import {
-  isSessionActiveForStreamRecovery,
-  isTerminalRecoverySessionStatus,
-  mergeStreamSnapshotIntoMessages,
-} from '../utils/streamRecoveryMessage';
+import { isSessionActiveForStreamRecovery, isTerminalRecoverySessionStatus, mergeStreamSnapshotIntoMessages } from '../utils/streamRecoveryMessage';
 import ipcService from '../services/ipcService';
 import { useSessionUIStore } from './sessionUIStore';
 import { preserveLatestCompressionSignal, useAppStore } from './appStore';
 import { useTaskStore } from './taskStore';
 import { useAppshotsStore } from './appshotsStore';
 import { useDesignCanvasStore } from '../components/design/designCanvasStore';
-import {
-  clearConversationTerminalFrames,
-  forgetConversationFramesInMemory,
-} from './sessionTerminalFrames';
+import { clearConversationTerminalFrames, forgetConversationFramesInMemory } from './sessionTerminalFrames';
 import { executeCreateSession, observeSessionDraftUsage } from './sessionCreate';
 import { bumpSessionsLocalVersion, executeLoadOlderSessions, executeLoadSessions, resetSessionListLoadState, useSessionListLoadStore, withOpenedSessionOutsideWindow } from './sessionListPagination';
-import { mergeSnapshotWithLiveTail } from './sessionSnapshotMerge';
-import { clearFailedSend, mergeFailedSendOutbox } from './failedSendOutbox';
+import { hydrateSessionSnapshotMessages, mergeSnapshotWithLiveTail } from './sessionSnapshotMerge';
+import { clearSessionLedger, noteLiveMessageWritten } from './threadStateLedger';
+import { clearAllTurnSequencedDeltaBuffers } from './streamTurnWatermark';
+import { clearFailedSend } from './failedSendOutbox';
 import { groupRunsByTask, type CronRunGroups } from '@shared/cronRunDigest';
 import { recoveryLoadLightsTurn, runtimeStatusCountsAsRunning } from './parkedContinueTurn';
-import { hostStampPredatesTerminal } from './terminalRunGuardStore';
+import { hostStampPredatesTerminal, useTerminalRunGuardStore } from './terminalRunGuardStore';
 import { bindInitializedSessionBroadcasts } from './sessionStoreBroadcasts';
-import { openInitialSession } from './sessionBootDraft';
+import { bindSessionListReconnect, switchBootSession } from './sessionListReconnect';
+import { offlineBootRestore, openInitialSession } from './sessionBootDraft';
 import { useSessionArchiveUndoStore } from './sessionArchiveUndoStore';
 import { composerDraftStorageKey, removeComposerDraft } from '../components/features/chat/ChatInput/composerDraftStore';
 import { getSessionTitlePlaceholder } from '../utils/sessionTitlePlaceholder';
@@ -49,22 +48,6 @@ function clearOpenSession(set: (partial: Partial<SessionState>) => void, session
   useAppStore.getState().syncActiveAgentForSession(null);
   useAppStore.getState().syncWorkbenchForSession(null);
   set({ ...(sessions ? { sessions } : {}), currentSessionId: null, messages: [], todos: [], sessionTasks: [], streamSnapshot: null, isLoading: false, isHydratingSession: false });
-}
-
-async function invokeSession<T>(action: string, payload?: unknown): Promise<T> {
-  const response = await window.domainAPI?.invoke<T>(IPC_DOMAINS.SESSION, action, payload);
-  if (!response?.success) {
-    throw Object.assign(new Error(response?.error?.message || `Session action failed: ${action}`), { code: response?.error?.code });
-  }
-  return response.data as T;
-}
-
-async function invokeAgentEngine<T>(action: string, payload?: unknown): Promise<T> {
-  const response = await window.domainAPI?.invoke<T>(IPC_DOMAINS.AGENT_ENGINE, action, payload);
-  if (!response?.success) {
-    throw new Error(response?.error?.message || `Agent Engine action failed: ${action}`);
-  }
-  return response.data as T;
 }
 
 // switchSession 竞态保护计数器
@@ -84,7 +67,7 @@ function isVisibleHistoryMessage(message: Message): boolean {
 }
 
 function isRenderableMetaMessage(message: Message): boolean {
-  return Boolean(message.isMeta && (message.metadata?.automation || message.metadata?.memberInput));
+  return Boolean(message.isMeta && (message.metadata?.automation || message.metadata?.memberInput || message.metadata?.mailboxWait));
 }
 
 async function refreshContextHealthForSession(sessionId: string, switchVersion: number): Promise<void> {
@@ -107,13 +90,10 @@ export interface SessionWithMeta extends Session {
   turnCount: number;
 }
 
-function normalizeSession(session: Session & {
-  messageCount?: number;
-  turnCount?: number;
-}): SessionWithMeta {
+function normalizeSession(session: Session & { messageCount?: number; turnCount?: number }): SessionWithMeta {
   return {
     ...session,
-    title: session.title || '未命名会话',
+    title: session.title || languages[useAppStore.getState().language].sidebar.unnamedSessionTitle,
     type: session.type || 'chat',
     engine: normalizeAgentEngineSession(session.engine),
     memoryMode: session.memoryMode || 'auto',
@@ -151,6 +131,8 @@ export interface CreateSessionOptions {
   projectId?: string;
   engine?: Partial<AgentEngineSessionMetadata> | null;
   expertRoleId?: string;
+  /** Session execution isolation mode ('local' | 'worktree'). */
+  executionMode?: Session['executionMode'];
   /** Keep secondary pages mounted while a workflow creates a target session. */
   preserveSecondaryPages?: boolean;
 }
@@ -234,6 +216,7 @@ export function findReusableNewSessionDraft(params: {
 }
 
 interface SessionState {
+  offlineRestoredSessionId?: string | null;
   sessions: SessionWithMeta[];
   currentSessionId: string | null;
   messages: Message[];
@@ -275,6 +258,7 @@ interface SessionActions {
   createSession: (title?: string, options?: CreateSessionOptions) => Promise<Session | null>;
   /** In-flight createSession promise, if any — send path awaits this to rebind to the new session. */
   getPendingSessionCreate: () => Promise<Session | null> | null;
+  closeSession: (sessionId: string) => Promise<void>;
   switchSession: (sessionId: string, options?: { force?: boolean; preserveSecondaryPages?: boolean }) => Promise<void>;
   refreshContextHealth: (sessionId?: string) => Promise<ContextHealthState | null>;
   deleteSession: (sessionId: string) => Promise<void>;
@@ -378,6 +362,15 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
       }
     },
 
+    closeSession: async (sessionId) => {
+      const version = _switchCounter;
+      const stillOpen = () => version === _switchCounter && get().currentSessionId === sessionId
+        && !get().isCreatingSession && !get().isHydratingSession;
+      if (!stillOpen()) return;
+      await invokeSession('close', { sessionId });
+      if (stillOpen()) clearOpenSession(set);
+    },
+
     switchSession: async (sessionId: string, options) => {
       const { currentSessionId, unreadSessionIds } = get();
       // 落到某个会话 = 回到会话区：二级页（能力中心/资料库/自动化…）让位。
@@ -389,6 +382,7 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
       const switchVersion = ++_switchCounter;
       const previewSession = get().sessions.find((session) => session.id === sessionId) ?? null;
       const isReload = !!options?.force && currentSessionId === sessionId; // 强刷当前会话不是「打开」，不清未读
+      if (currentSessionId !== sessionId) clearAllTurnSequencedDeltaBuffers();
       const nextUnreadIds = new Set(unreadSessionIds);
       if (!isReload) nextUnreadIds.delete(sessionId);
 
@@ -414,6 +408,8 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
       });
       // 从 set 后的引用观察 hydration 在途事件；切换前引用可能属于上一会话。
       const messagesAtHydrationStart = get().messages;
+      // Capture fetchRequestedAt BEFORE the IPC snapshot load starts (Alma PM-011 fence).
+      const fetchRequestedAt = Date.now();
       try {
         const [session, sessionTasks] = await Promise.all([
           invokeSession<Session & { messages?: Message[]; todos?: TodoItem[]; activeRun?: boolean } | null>('load', { sessionId }),
@@ -433,28 +429,17 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
             turnCount: session.turnCount || session.messages?.filter((message) => isVisibleHistoryMessage(message) && message.role === 'user').length || 0,
           });
           const streamSnapshot = session.streamSnapshot || null;
-          const activeForRecovery = isSessionActiveForStreamRecovery(session);
           // F4：非 final 的 streamSnapshot 回填成一条 id=snapshot.turnId 的 streaming
           // assistant 消息——切走期间的 partial 立即上屏，本轮剩余流式事件按 turnId
           // 寻址也能命中同一条消息无缝续接。不走 addMessage（它会无条件清掉 snapshot）。
-          const snapshotMessages = mergeStreamSnapshotIntoMessages(
-            hydrateToolCallResults(session.messages || []),
-            streamSnapshot,
-            activeForRecovery,
-          );
           const liveMessages = get().messages;
-          const hasLiveMessagesDuringHydration = liveMessages !== messagesAtHydrationStart;
-          // force 也要比较请求前已上屏但尚未落库的 live 消息。
-          const snapshotMerge = options?.force || hasLiveMessagesDuringHydration
-            ? mergeSnapshotWithLiveTail(snapshotMessages, liveMessages)
-            : null;
-          const loadedMessages = mergeFailedSendOutbox(sessionId, snapshotMerge?.messages ?? snapshotMessages, session.messages || []);
+          const { messages: loadedMessages, hasLiveTail } = hydrateSessionSnapshotMessages({ sessionId, snapshotMessages: mergeStreamSnapshotIntoMessages(hydrateToolCallResults(session.messages || []), streamSnapshot, isSessionActiveForStreamRecovery(session)), liveMessages, mergeLiveTail: Boolean(options?.force || liveMessages !== messagesAtHydrationStart), fetchRequestedAt, persistedMessages: session.messages || [], mergeWithLiveTail: mergeSnapshotWithLiveTail, onVanishGuardRestore: (event) => logger.warn('VanishGuard restored dropped live messages', { ...event }) });
           // agent live 事件会先点亮 app/task 的纯内存运行态。dev 注入事件不落库，
           // 因而慢快照可能仍返回 idle + 空消息；只要 live 消息在请求期间出现、且
           // renderer 此刻仍明确在跑，就不能让这个旧快照撤掉运行态。若 live 终态
           // 已先到，两个 store 会先回 idle，这里仍允许 snapshot 正常收口。
           const taskStatus = useTaskStore.getState().sessionStates[sessionId]?.status;
-          const preserveLiveRunState = snapshotMerge?.hasLiveTail === true
+          const preserveLiveRunState = hasLiveTail && !useTerminalRunGuardStore.getState().hasTerminal(sessionId)
             && (useAppStore.getState().isSessionProcessing(sessionId) || get().runningSessionIds.has(sessionId)
               || taskStatus === 'running' || taskStatus === 'queued' || taskStatus === 'cancelling');
           useAppStore.getState().syncActiveAgentForSession(sessionId, {
@@ -464,6 +449,7 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
           useAppStore.getState().setWorkingDirectory(session.workingDirectory ?? null);
           set({
             currentSessionId: sessionId,
+            offlineRestoredSessionId: null,
             messages: loadedMessages,
             todos: session.todos || [],
             sessionTasks: sessionTasks || [],
@@ -487,10 +473,16 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
             // 清掉旧页面或早到事件留下的运行态，时间线与侧栏共用这一处裁决。
             useAppStore.getState().setSessionProcessing(sessionId, false);
             useTaskStore.getState().updateSessionState(sessionId, { status: 'idle' });
+            const runtime = get().sessionRuntimes.get(sessionId);
+            if (session.activeRun === false && !(runtime && (runtime.status === 'running' || (runtime.activeAgentCount ?? 0) > 0)) && get().runningSessionIds.has(sessionId)) {
+              useTerminalRunGuardStore.getState().markRunEndObserved(sessionId);
+              set({ runningSessionIds: new Set([...get().runningSessionIds].filter((id) => id !== sessionId)) });
+            }
           }
           await refreshContextHealthForSession(sessionId, switchVersion);
         } else {
           // 后端返回 null/undefined — 仍然切换到该会话（显示空状态）
+          if (get().offlineRestoredSessionId === sessionId) throw new Error('Session unavailable during offline recovery');
           logger.warn('switchSession: backend returned null session', { sessionId });
           useAppStore.getState().setWorkingDirectory(null);
           set({
@@ -549,6 +541,7 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
         // 乐观更新早于落库：落库后再通知，侧栏空空间目录才能读到最新可见会话数。
         notifyProjectSpaceList('sessions');
         clearFailedSend(sessionId);
+        clearSessionLedger(sessionId);
         removeComposerDraft(composerDraftStorageKey(sessionId, false));
 
         // 清理该会话的设计态：design-active 标记 + 画布属主，避免悬空。
@@ -655,15 +648,15 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
         set({ streamSnapshot: null });
         return;
       }
+      noteLiveMessageWritten(get().currentSessionId, message);
 
       set((state) => ({
         messages: hydrateToolCallResults([...state.messages, message]),
         streamSnapshot: null,
       }));
 
-      const { currentSessionId, sessions } = get();
+      const { currentSessionId, sessions, messages } = get();
       if (currentSessionId) {
-        const nextMessages = [...get().messages];
         set({
           sessions: sessions.map((s) =>
             s.id === currentSessionId
@@ -672,7 +665,7 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
                   messageCount: isVisibleHistoryMessage(message) ? s.messageCount + 1 : s.messageCount,
                   turnCount: isVisibleHistoryMessage(message) && message.role === 'user' ? s.turnCount + 1 : s.turnCount,
                   updatedAt: isVisibleHistoryMessage(message) ? Date.now() : s.updatedAt,
-                }, nextMessages)
+                }, messages)
               : s
           ),
         });
@@ -680,6 +673,7 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
     },
 
     updateMessage: (id: string, updates: Partial<Message>) => {
+      noteLiveMessageWritten(get().currentSessionId, { id, metadata: updates.metadata });
       set((state) => ({
         messages: state.messages.map((msg) =>
           msg.id === id ? { ...msg, ...updates } : msg
@@ -753,6 +747,7 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
       const frameError = await clearConversationTerminalFrames(get().currentSessionId);
       if (frameError) { set({ error: frameError }); return; }
       useAppshotsStore.getState().clear();
+      clearSessionLedger(get().currentSessionId ?? '');
       set({
         messages: [],
         todos: [],
@@ -930,6 +925,8 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
         );
         if (result) {
           logger.info('Session moved to background', { sessionId });
+          void import('./taskNoticeStore').then(({ offerDesktopNotifications }) => offerDesktopNotifications())
+            .catch((error) => logger.warn('Notification preference unavailable', { error }));
         }
         return result ?? false;
       } catch (error) {
@@ -1010,7 +1007,8 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
       get().updateSessionTitle(id, trimmed);
 
       try {
-        await window.domainAPI!.invoke(IPC_DOMAINS.SESSION, 'update', { sessionId: id, updates: { title: trimmed } });
+        if (!window.domainAPI) throw new Error('Session domain API unavailable');
+        await window.domainAPI.invoke(IPC_DOMAINS.SESSION, 'update', { sessionId: id, updates: { title: trimmed } });
         logger.info('Session renamed', { sessionId: id, newTitle: trimmed });
       } catch (error) {
         logger.error('Failed to rename session', error);
@@ -1024,7 +1022,8 @@ export const useSessionStore = observeSessionDraftUsage(create<SessionStore>()((
         const next = new Map(state.pendingUserQuestionsBySessionId);
         const existing = next.get(sessionId) ?? [];
         const deduped = existing.filter((item) => item.id !== request.id);
-        next.set(sessionId, [...deduped, request]);
+        // The foreground overflow decision must stay reachable while background helpers wait.
+        next.set(sessionId, request.backgroundTaskOverflow ? [request, ...deduped] : [...deduped, request]);
         return { pendingUserQuestionsBySessionId: next };
       });
     },
@@ -1102,6 +1101,7 @@ function clearSessionStateForAuthChange(): void {
   useSessionStore.setState({
     sessions: [],
     currentSessionId: null,
+    offlineRestoredSessionId: null,
     messages: [],
     todos: [],
     streamSnapshot: null,
@@ -1126,6 +1126,7 @@ export async function reloadSessionsForAuthChange(options?: { principalChanged?:
   if (options?.principalChanged === false) {
     return useSessionStore.getState().loadSessions({ silent: true });
   }
+  const { offlineRestoredSessionId } = useSessionStore.getState();
   resetSessionListLoadState();
   useSessionLoadRecoveryStore.setState({ sessionId: null, errorCode: null });
   clearSessionStateForAuthChange();
@@ -1133,19 +1134,22 @@ export async function reloadSessionsForAuthChange(options?: { principalChanged?:
     return;
   }
 
-  const store = useSessionStore.getState();
-  await store.loadSessions();
-  const { sessions, currentSessionId } = useSessionStore.getState();
-  if (currentSessionId || !useSessionListLoadStore.getState().settled || useSessionListLoadStore.getState().loading || useSessionListLoadStore.getState().error) return;
-  await openBootSession(store, sessions);
+  await useSessionStore.getState().loadSessions();
+  await openBootSession(options?.principalChanged !== true, offlineRestoredSessionId);
 }
 
-function openBootSession(store: SessionStore, sessions: SessionWithMeta[]): Promise<void> {
+async function openBootSession(allowOfflineRestore = true, restoredId?: string | null): Promise<void> {
+  const store = useSessionStore.getState();
+  const { sessions, currentSessionId, isCreatingSession } = store;
+  const { settled, loading, error } = useSessionListLoadStore.getState();
+  if (currentSessionId !== null || isCreatingSession || !settled || loading) return;
+  // A known identity change cannot rely on the previous user's remembered id.
+  if (error) return allowOfflineRestore ? offlineBootRestore(useSessionStore.setState) : undefined;
   return openInitialSession({
     sessions,
     isBlank: isBlankNewSession,
-    switchSession: (id) => store.switchSession(id, { preserveSecondaryPages: true }),
-    createSession: () => store.createSession('新对话', { workingDirectory: null, preserveSecondaryPages: true }),
+    switchSession: (id) => switchBootSession(id, restoredId),
+    createSession: () => store.createSession(NEW_CONVERSATION_PLACEHOLDER, { workingDirectory: null, preserveSecondaryPages: true }),
   });
 }
 
@@ -1154,14 +1158,10 @@ export async function initializeSessionStore(): Promise<void> {
   _initialized = true;
   performance.mark('boot:session-init-start');
 
-  const store = useSessionStore.getState();
-
   try {
-    await store.loadSessions();
-
-    const { sessions, currentSessionId } = useSessionStore.getState();
-
-    if (!currentSessionId && useSessionListLoadStore.getState().settled && !useSessionListLoadStore.getState().loading && !useSessionListLoadStore.getState().error) await openBootSession(store, sessions);
+    await useSessionStore.getState().loadSessions();
+    bindSessionListReconnect(openBootSession);
+    await openBootSession();
   } finally {
     performance.mark('boot:session-settled');
     // 失败也要 settle：renderer-ready 就绪门不许挂死窗口显示

@@ -742,25 +742,30 @@ export class ChannelManager extends EventEmitter {
     accountId: string,
     chatId: string,
     content: string,
-    options?: { replyToMessageId?: string; threadId?: string }
+    options?: { replyToMessageId?: string; threadId?: string; sessionId?: string }
   ): Promise<SendMessageResult> {
     const channel = this.activeChannels.get(accountId);
     if (!channel) {
       return { success: false, error: 'Account not connected' };
     }
+    const { sessionId, ...channelOptions } = options ?? {};
 
     return channel.sendMessage({
       chatId,
       // 出站掩码（N-OUTBOUND-SENSITIVE-GUARD）：离开本机的正文过 shape-only 掩码。
-      content: maskOutboundChannelText(content),
-      ...options,
+      content: maskOutboundChannelText(content, sessionId ? { sessionId } : undefined),
+      ...channelOptions,
     });
   }
 
   /**
    * 获取响应回调
    */
-  getResponseCallback(accountId: string, message: ChannelMessage): ChannelResponseCallback | null {
+  getResponseCallback(
+    accountId: string,
+    message: ChannelMessage,
+    options?: { sessionId?: string },
+  ): ChannelResponseCallback | null {
     const channel = this.activeChannels.get(accountId);
     if (!channel) {
       return null;
@@ -771,9 +776,11 @@ export class ChannelManager extends EventEmitter {
     if (channel instanceof ApiChannel) {
       callback = (channel as ApiChannel).getResponseCallback(message.id);
     } else if (channel instanceof FeishuChannel) {
+      const outboundThreadId = message.context.chatType === 'p2p' ? undefined : message.context.threadId;
       callback = (channel as FeishuChannel).getResponseCallback(
         message.context.chatId,
-        message.id
+        message.id,
+        outboundThreadId
       );
     } else if (channel instanceof TelegramChannel) {
       callback = (channel as TelegramChannel).getResponseCallback(
@@ -782,18 +789,20 @@ export class ChannelManager extends EventEmitter {
       );
     } else {
       // 通用回调
+      const outboundThreadId = message.context.chatType === 'p2p' ? undefined : message.context.threadId;
       callback = {
         sendText: async (content: string) => {
           return channel.sendMessage({
             chatId: message.context.chatId,
             content,
             replyToMessageId: message.id,
+            threadId: outboundThreadId,
           });
         },
       };
     }
     // 出站掩码（N-OUTBOUND-SENSITIVE-GUARD）：sendText/editMessage 出站前统一掩码。
-    return maskChannelResponseCallback(callback);
+    return maskChannelResponseCallback(callback, options?.sessionId ? { sessionId: options.sessionId } : undefined);
   }
 
   /**
@@ -816,10 +825,12 @@ export class ChannelManager extends EventEmitter {
       return;
     }
 
+    const outboundThreadId = message.context.chatType === 'p2p' ? undefined : message.context.threadId;
     await channel.sendMessage({
       chatId: message.context.chatId,
       content: `错误: ${summary || channelSummary}${retryHint ? `\n${retryHint}` : ''}`,
       replyToMessageId: message.id,
+      threadId: outboundThreadId,
     });
   }
 

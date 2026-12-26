@@ -274,8 +274,7 @@ async function checkPreflightPortInUse(options) {
     const isDevApp = /Agent Neo Dev|code-agent-tauri|\.code-agent-dev/i.test(`${command} ${fullArgs} ${dataLine ?? ''}`);
     const processLabel = isDevApp ? 'Agent Neo Dev' : 'another process';
     const processLabelZh = isDevApp ? 'Agent Neo Dev' : '其他进程';
-    const killHint = pid !== 'unknown' ? `kill ${pid}` : `lsof -ti tcp:${port} | xargs kill`;
-    const message = `Port ${port} is already in use by ${processLabel} (pid=${pid}, command=${command}); quit it first (menu Agent Neo Dev > Quit, or \`${killHint}\`), then re-run. / 端口 ${port} 已被 ${processLabelZh}（pid=${pid}，command=${command}）占用；请先退出该进程（菜单 Agent Neo Dev > Quit 或 \`${killHint}\`）后再重新运行。`;
+    const message = `Port ${port} is already in use by ${processLabel} (pid=${pid}, command=${command}); quit it first, then re-run. / 端口 ${port} 已被 ${processLabelZh}（pid=${pid}，command=${command}）占用；请先退出该进程后再重新运行。`;
     return {
       ok: false,
       summary: {

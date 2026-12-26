@@ -10,7 +10,7 @@
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
-  MoreHorizontal, RotateCcw, TimerReset, Eye, Download, FolderOpen, Play, ClipboardList, ScrollText, Mic2,
+  X, MoreHorizontal, RotateCcw, TimerReset, Eye, Download, FolderOpen, Play, ClipboardList, ScrollText, Mic2,
 } from 'lucide-react';
 import type { StructuredReplay } from '@shared/contract/evaluation';
 import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
@@ -45,7 +45,7 @@ const VoiceAuditDialog = React.lazy(() => import('./features/voice/VoiceAuditDia
 })));
 
 export const SessionActionsMenu: React.FC = () => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const sam = t.sessionReplay.sessionActionsMenu;
   const [open, setOpen] = useState(false);
   const [voiceAuditOpen, setVoiceAuditOpen] = useState(false);
@@ -72,6 +72,8 @@ export const SessionActionsMenu: React.FC = () => {
   const sessionRuntimes = useSessionStore((s) => s.sessionRuntimes);
   const backgroundSessions = useSessionStore((s) => s.backgroundSessions);
   const pendingUserQuestionsBySessionId = useSessionStore((s) => s.pendingUserQuestionsBySessionId);
+  const closeSession = useSessionStore((s) => s.closeSession);
+  const navigating = useSessionStore((s) => s.isCreatingSession || s.isHydratingSession);
   const moveToBackground = useSessionStore((s) => s.moveToBackground);
 
   const sessionStates = useTaskStore((s) => s.sessionStates);
@@ -139,6 +141,24 @@ export const SessionActionsMenu: React.FC = () => {
     () => buildSessionReplayContext(replayDialog?.sessionId, workflowRuns, durableBackgroundTasks, t),
     [durableBackgroundTasks, replayDialog?.sessionId, workflowRuns, t],
   );
+
+  const handleCloseSession = async () => {
+    if (!currentSessionId) return;
+    closeAndReturnFocus();
+    if (currentSessionNeedsInput || ['live', 'background', 'paused', 'approval'].includes(currentSessionStatus.kind)) {
+      showToast('warning', sam.closeBusy);
+      return;
+    }
+    try {
+      await closeSession(currentSessionId);
+    } catch (error) {
+      if (error instanceof Error && 'code' in error && error.code === 'SESSION_BUSY') {
+        showToast('warning', sam.closeBusy);
+      } else {
+        showToast('error', sam.closeFailed);
+      }
+    }
+  };
 
   const handleResume = useCallback(async () => {
     if (!currentSessionId) return;
@@ -294,8 +314,9 @@ export const SessionActionsMenu: React.FC = () => {
       openExternal: openExternalLink,
       copyText: copyPathToClipboard,
       notify: showToast,
+      language,
     });
-  }, [handleOpenReplay, showToast]);
+  }, [handleOpenReplay, language, showToast]);
 
   // 无会话或无可用动作时不渲染
   if (!currentSession) return null;
@@ -338,12 +359,14 @@ export const SessionActionsMenu: React.FC = () => {
     disabled: !canOpenReplay,
     onClick: () => { void handleOpenReplay(); },
   });
-  items.push({
-    key: 'audit',
-    label: sam.replayAuditLabel,
-    icon: <ClipboardList className="h-3.5 w-3.5" />,
-    onClick: () => { close(); openWorkbenchTab('audit'); },
-  });
+  if (canOpenReplay) {
+    items.push({
+      key: 'audit',
+      label: sam.replayAuditLabel,
+      icon: <ClipboardList className="h-3.5 w-3.5" />,
+      onClick: () => { close(); openWorkbenchTab('audit'); },
+    });
+  }
   if (voiceLiveInstalled) {
     items.push({
       key: 'voice-audit',
@@ -364,6 +387,13 @@ export const SessionActionsMenu: React.FC = () => {
     icon: <ScrollText className="h-3.5 w-3.5" />,
     onClick: () => { void handleExportDiagnostics(); },
   });
+  items.push({
+    key: 'close',
+    label: sam.closeLabel,
+    icon: <X className="h-3.5 w-3.5" />,
+    disabled: navigating,
+    onClick: handleCloseSession,
+  });
   if (showReopenWorkspace) {
     items.push({
       key: 'reopen',
@@ -372,8 +402,6 @@ export const SessionActionsMenu: React.FC = () => {
       onClick: handleReopenWorkspace,
     });
   }
-
-  if (items.length === 0) return null;
 
   return (
     <div ref={wrapperRef} className="relative">

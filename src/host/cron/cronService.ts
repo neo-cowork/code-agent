@@ -3,25 +3,21 @@
 // ============================================================================
 
 import { Cron } from 'croner';
+import { demoWriter, sameRoutine } from './demoBinding';
+import { cancelRoutine, checkDemoUpdate, lostAccess } from './demoAuthority';
 import { v4 as uuidv4 } from 'uuid';
 import { exec } from 'child_process';
 import { promisify } from 'util';
 import { CRON_GUARDRAILS } from '../../shared/constants';
 import { CRON_CLOUD_UNAVAILABLE_MESSAGE_EN, CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH } from '../../shared/utils/cronCloudUnavailable';
 import type {
-  CronJobDefinition,
-  CronJobExecution,
-  CronJobAction,
-  CronExecutionTrigger,
-  CronServiceStats,
-  CronMissedEvent,
-  CronMissedReason,
-  CreateCronJobDefinition,
-  CronEventActionMode,
-  CronEventDecision,
+  CronJobDefinition, CronJobExecution, CronJobAction, CronExecutionTrigger, CronServiceStats,
+  CronMissedEvent, CronMissedReason, CreateCronJobDefinition, CronEventActionMode, CronEventDecision,
 } from '../../shared/contract/cron';
 import { getDatabase } from '../services/core/databaseService';
+import { readWakeSkipFromResult } from '../../shared/cronRunLedger';
 import { getConfigService } from '../services/core/configService';
+import { hasCronRunResult } from '../../shared/cronRunDigest';
 import type { Disposable } from '../services/serviceRegistry';
 import { getServiceRegistry } from '../services/serviceRegistry';
 import {
@@ -44,6 +40,7 @@ import { cronPreapprovalMetadata } from './cronPreapproval';
 import { executeCronAgentAction } from './cronAgentAction';
 import { deleteMailboxDigestJobState, normalizeAndAssertMailboxDigestOnSave, prepareMailboxDigestOnSave } from './cronMailboxDigestSource';
 import { applyCronRunOutcome, attachCronRunCost, createCronRunCostMeterForExecution, markWakeFlatFee } from './cronRunCostMeter';
+import { wakeStoppedExecutionStatus } from '../services/roleAssets/roleWakeCancellation';
 import { getEventBus } from '../services/eventing/bus';
 import { persistCronMissedTrace } from './cronMissedTrace';
 import {
@@ -72,7 +69,7 @@ import {
   loadCronLastRunAt,
   loadRecentCronExecutions,
   markInterruptedCronExecutions,
-  mergeCronExecutionWindow, patchCachedCronExecutionResult,
+  mergeCronExecutionWindow, patchCachedCronExecutionResult, patchCachedCronExecutionSettlement,
   saveCronExecution,
   saveCronJob,
   upsertCronExecutionInMemory,
@@ -84,14 +81,16 @@ import { rearmCronRunLimit, settleCronRunLimit } from './cronRunLimit';
 import {
   adoptFailedAgentSession,
   classifyCronFailure,
-  countTrailingCronFailures,
+  countPersistedTrailingCronFailures,
   cronRetryBackoffMs,
   CronFailureNoticeGate, cronDisableReasonForFailure,
   notifyCronAgentExecution,
   notifyCronJobDisabled,
 } from './cronFailurePolicy';
 import { cronLoginWallMetadata } from './cronLoginWall';
-import { rememberCronLoginPassThroughOrigin } from './cronLoginWallPersistence';
+import { rememberCronLoginPassThroughOrigin, sanitizeCronManagedMetadata } from './cronLoginWallPersistence';
+import { resumeJobFromLoginWallPause, settleCronLoginWallPause, syncLoginWallPauseOnEnabledChange } from './cronLoginWallPause';
+import { isCronJobLoginWallPaused, isCronJobRunnable, stripLoginWallPauseMetadata } from '../../shared/utils/cronLoginWallPause';
 import {
   backfillCronWriteScopes,
   grantCronWriteScope,
@@ -125,6 +124,13 @@ export class CronService implements Disposable {
   private jobs: Map<string, ActiveJob> = new Map();
   private executions: Map<string, CronJobExecution[]> = new Map();
   private isInitialized = false;
+  private jobsLoaded = false;
+
+  // The scheduler can start without a database. Only a complete read establishes inventory.
+  get isInventoryAvailable(): boolean {
+    return this.isInitialized && this.jobsLoaded;
+  }
+
   private disposed = false;
   private jobsReconcileTimer?: ReturnType<typeof setInterval>;
   private jobsReconcileInFlight = false;
@@ -250,6 +256,7 @@ export class CronService implements Disposable {
       }
     }
 
+    this.jobsLoaded = false;
     this.jobs.clear();
     this.unsubscribeCronMissed?.();
     this.unsubscribeCronMissed = undefined;
@@ -277,8 +284,9 @@ export class CronService implements Disposable {
    */
   async createJob(
     definition: CreateCronJobDefinition,
-    preapprovalConfirmation?: string | null,
+    preapprovalConfirmation?: string | null, writer?: symbol,
   ): Promise<CronJobDefinition> {
+    if (definition.action?.type === 'demonstration' && writer !== demoWriter) throw new Error('DEMO_REQUIRED');
     const now = Date.now();
 
     // 一次性（at）任务护栏：datetime 必须是将来时间。
@@ -318,7 +326,7 @@ export class CronService implements Disposable {
       runsOn,
       // 写授权字段只能由专用授权 IPC 写入；创建载荷夹带的一律剥掉（no-self-grant）。
       metadata: cronPreapprovalMetadata(
-        normalizedAction, stripWriteGrantRoot(cronLoginWallMetadata({ action: normalizedAction }, definition.metadata)),
+        normalizedAction, stripLoginWallPauseMetadata(stripWriteGrantRoot(cronLoginWallMetadata({ action: normalizedAction }, definition.metadata))),
         undefined, preapprovalConfirmation,
       ),
       // 新建 event 自动化一律仅观察（入参 actionMode 忽略）；切到自动执行只走 setEventActionMode。
@@ -355,18 +363,22 @@ export class CronService implements Disposable {
   async updateJob(
     jobId: string,
     updates: Partial<Omit<CronJobDefinition, 'id' | 'createdAt'>>,
-    preapprovalConfirmation?: string | null,
+    preapprovalConfirmation?: string | null, writer?: symbol,
   ): Promise<CronJobDefinition | null> {
     const existingJob = this.jobs.get(jobId);
     if (!existingJob) return null;
 
+    if (existingJob.definition.action.type === 'demonstration' || updates.action?.type === 'demonstration') {
+      updates = { ...updates };
+      await checkDemoUpdate(existingJob.definition, updates, writer);
+    }
     if (updates.runsOn !== undefined && updates.runsOn !== existingJob.definition.runsOn) {
       throw new Error('runsOn is immutable after creation; create a new job to change execution location.');
     }
 
     const action = normalizeAndAssertMailboxDigestOnSave(existingJob.definition.runsOn, updates.action ?? existingJob.definition.action);
     const metadata = cronPreapprovalMetadata(
-      action, this.sanitizeConsentMetadata(existingJob.definition.metadata, updates.metadata),
+      action, sanitizeCronManagedMetadata(existingJob.definition.metadata, updates.metadata),
       existingJob.definition, preapprovalConfirmation,
     );
     const updatedJob: CronJobDefinition = {
@@ -377,14 +389,15 @@ export class CronService implements Disposable {
       // 执行档不随普通更新改写（只收窄：改绑/改成 event 回落 observe），见 cronEventActionModeChange。
       actionMode: carryEventActionMode(existingJob.definition, { schedule: updates.schedule ?? existingJob.definition.schedule }),
     };
-    // 重新启用已停用任务：运行计数清零、摘掉停用原因（N-CRON-BUDGET-EXPOSE）；只改 maxRuns 不动计数。
     if (updates.enabled === true && !existingJob.definition.enabled) rearmCronRunLimit(updatedJob);
+    syncLoginWallPauseOnEnabledChange(updatedJob, existingJob.definition.enabled, updates.enabled);
     assertSupportedEveryScheduleUnit(updatedJob.schedule); assertAgentTypeOnSave(updates.action, existingJob.definition.action);
     assertExecutionLocationConstraints(updatedJob); if (updates.enabled === true || updates.action !== undefined) assertCloudRunnableAction(updatedJob);
     assertEventScheduleConstraints(updatedJob);
 
     const digestEffect = await prepareMailboxDigestOnSave(existingJob.definition, updatedJob);
 
+    if (action.type === 'demonstration' && !sameRoutine(this.jobs.get(jobId)?.definition, existingJob.definition)) throw new Error('DEMO_CHANGED');
     // Stop existing cron instance
     if (existingJob.cronInstance) {
       existingJob.cronInstance.stop();
@@ -394,8 +407,8 @@ export class CronService implements Disposable {
     await this.persistJob(updatedJob);
     digestEffect.commit(jobId);
 
-    // Re-register if enabled
-    if (updatedJob.enabled) {
+    // Re-register if enabled and not paused for login wall
+    if (isCronJobRunnable(updatedJob)) {
       this.registerJob(updatedJob);
     } else {
       this.jobs.set(jobId, { definition: updatedJob, cloudJobId: existingJob.cloudJobId });
@@ -464,37 +477,19 @@ export class CronService implements Disposable {
     }).then((updated) => updated && this.getJob(jobId));
   }
 
-  /** 只能由专用授权 IPC 写入的同意类 metadata 字段；updateJob 对它们只保留存量、绝不新建/改值。 */
-  private static readonly CONSENT_METADATA_FIELDS = ['loginPassThroughOrigin', 'writeGrantRoot'] as const;
-
-  private sanitizeConsentMetadata(
-    existingMetadata: Record<string, unknown> | undefined,
-    incomingMetadata: Record<string, unknown> | undefined,
-  ): Record<string, unknown> | undefined {
-    // JSON callers can still send null despite the TypeScript input type;
-    // retain the historical nullish-merge behavior instead of crashing while
-    // inspecting the consent marker.
-    if (!incomingMetadata || typeof incomingMetadata !== 'object' || Array.isArray(incomingMetadata)) {
-      return existingMetadata;
-    }
-
-    const nextMetadata = { ...incomingMetadata };
-    let droppedAny = false;
-    for (const field of CronService.CONSENT_METADATA_FIELDS) {
-      if (!Object.prototype.hasOwnProperty.call(nextMetadata, field)) continue;
-      const existingValue = existingMetadata?.[field];
-      if (typeof existingValue === 'string') {
-        // Consent can be kept by an editor round-trip, but never changed through
-        // updateJob. A different value is ignored while all other fields apply.
-        nextMetadata[field] = existingValue;
-      } else {
-        // No stored consent means this update cannot create one.
-        delete nextMetadata[field];
-        droppedAny = true;
-      }
-    }
-    if (!droppedAny) return nextMetadata;
-    return Object.keys(nextMetadata).length > 0 ? nextMetadata : undefined;
+  async resumeJob(jobId: string): Promise<CronJobDefinition | null> {
+    const action = this.jobs.get(jobId)?.definition.action;
+    if (action?.type === 'demonstration' && await lostAccess(action)) throw new Error('DEMO_UNAVAILABLE');
+    const resumed = await resumeJobFromLoginWallPause(jobId, this.loginWallPauseHooks());
+    return resumed ? this.withRuntimeScheduleState(this.jobs.get(jobId) ?? { definition: resumed }) : null;
+  }
+  private loginWallPauseHooks() {
+    return {
+      getActiveJob: (id: string) => this.jobs.get(id), persistJob: (job: CronJobDefinition) => this.persistJob(job),
+      registerJob: (job: CronJobDefinition) => this.registerJob(job),
+      syncAutomation: (job: CronJobDefinition) => syncCronAutomationFromJob(job, this.resolveAutomationRuntime),
+      notifyJobsChanged: () => this.notifyJobsChanged(),
+    };
   }
 
   /**
@@ -511,6 +506,7 @@ export class CronService implements Disposable {
       return false;
     }
 
+    cancelRoutine(jobId);
     // Stop cron instance
     if (job.cronInstance) {
       job.cronInstance.stop();
@@ -599,6 +595,7 @@ export class CronService implements Disposable {
     const job = this.jobs.get(jobId);
     if (!job) return null;
 
+    if (job.definition.action.type === 'demonstration' && !isCronJobRunnable(job.definition)) throw new Error('DEMO_STOPPED');
     return this.executeJob(job.definition, { manual: true });
   }
 
@@ -614,20 +611,13 @@ export class CronService implements Disposable {
     action: CronJobAction,
     options?: { name?: string; description?: string }
   ): Promise<CronJobDefinition> {
-    const timestamp =
-      typeof datetime === 'number'
-        ? datetime
-        : datetime instanceof Date
-          ? datetime.getTime()
-          : new Date(datetime).getTime();
-
+    const timestamp = typeof datetime === 'number' ? datetime : new Date(datetime).getTime();
     return this.createJob({
       name: options?.name || `One-time job at ${new Date(timestamp).toISOString()}`,
       description: options?.description,
       scheduleType: 'at',
       schedule: { type: 'at', datetime: timestamp },
-      action,
-      enabled: true,
+      action, enabled: true,
     });
   }
 
@@ -644,14 +634,10 @@ export class CronService implements Disposable {
       name: options?.name || `Every ${interval} ${unit}`,
       description: options?.description,
       scheduleType: 'every',
-      schedule: {
-        type: 'every',
-        interval,
-        unit,
+      schedule: { type: 'every', interval, unit,
         startAt: options?.startAt instanceof Date ? options.startAt.getTime() : options?.startAt,
       },
-      action,
-      enabled: true,
+      action, enabled: true,
     });
   }
 
@@ -667,13 +653,8 @@ export class CronService implements Disposable {
       name: options?.name || `Cron: ${expression}`,
       description: options?.description,
       scheduleType: 'cron',
-      schedule: {
-        type: 'cron',
-        expression,
-        timezone: options?.timezone,
-      },
-      action,
-      enabled: true,
+      schedule: { type: 'cron', expression, timezone: options?.timezone },
+      action, enabled: true,
     });
   }
 
@@ -721,6 +702,7 @@ export class CronService implements Disposable {
   }
 
   syncCachedExecutionResult(execution: CronJobExecution, result: unknown): void { patchCachedCronExecutionResult(this.executions, execution, result); }
+  syncCachedExecutionSettlement(execution: Pick<CronJobExecution, 'id' | 'jobId'>, patch: Parameters<typeof patchCachedCronExecutionSettlement>[2]): void { patchCachedCronExecutionSettlement(this.executions, execution, patch); }
 
   /**
    * Get the last execution for a job
@@ -738,7 +720,7 @@ export class CronService implements Disposable {
    * Get service statistics
    */
   getStats(): CronServiceStats {
-    // 执行统计读 DB 权威窗（getRecentExecutions 同源同默认 50 条，与「运行记录」tab 一致）：重启后 this.executions 为空曾显示 0%。只读不写回：连败停机仍只看本进程尾部。
+    // 执行统计读 DB 权威窗（getRecentExecutions 同源同默认 50 条，与「运行记录」tab 一致）：重启后 this.executions 为空曾显示 0%。只读不写回；连败停机另按 DB 执行历史计数。
     return buildCronServiceStats(Array.from(this.jobs.values(), (job) => job.definition), this.getRecentExecutions());
   }
 
@@ -748,9 +730,9 @@ export class CronService implements Disposable {
 
   private registerJob(definition: CronJobDefinition): void {
     const cloudJobId = this.jobs.get(definition.id)?.cloudJobId;
-    if (definition.runsOn === 'cloud') {
+    if (definition.runsOn === 'cloud' || isCronJobLoginWallPaused(definition)) {
       this.jobs.set(definition.id, { definition, cloudJobId });
-      console.error(`[CronService] Registered cloud job without a local timer: ${definition.name} (${definition.id})`);
+      console.error(`[CronService] Registered ${definition.runsOn === 'cloud' ? 'cloud' : 'paused'} job without a local timer: ${definition.name} (${definition.id})`);
       return;
     }
     const cronInstance = this.createCronInstance(definition);
@@ -781,6 +763,7 @@ export class CronService implements Disposable {
       // every 任务窗口最长 15min，cron 表达式窗口最长 30s。
       // 不能拿这个闭包里注册时的旧 definition——等待期间被停用/删除/编辑过的任务
       // 照跑旧定义会产生模型费用、改过的 prompt 不生效（R2 审查 Important-3）。
+      if (definition.action.type === 'demonstration' && !sameRoutine(this.jobs.get(id)?.definition, definition)) return;
       await this.runScheduledJob(id);
     };
 
@@ -853,45 +836,43 @@ export class CronService implements Disposable {
       console.warn(`[CronService] Job ${jobId} skipped: disabled while waiting to fire`);
       return;
     }
+    if (isCronJobLoginWallPaused(current)) {
+      console.warn(`[CronService] Job ${jobId} skipped: paused after login wall`);
+      return;
+    }
     // 上一趟（含宽限窗补跑、上一 tick）还没结束就跳过本趟：croner 原生 protect 只看它
     // 自己的回调，直接 executeJob 的补跑会绕过它，与紧接的正常 tick 并发堆会话（R2 审查 Nit-3）。
-    if (this.inFlightJobIds.has(jobId)) {
+    const wakeRunning = current.action.type === 'role-wake'
+      && (await import('../services/roleAssets/roleWakeStartupRecovery')).hasPendingWake(current.action.roleId);
+    if (this.inFlightJobIds.has(jobId) || wakeRunning) {
       console.error(`[CronService] Job ${jobId} run skipped: previous run still in progress`);
       return;
     }
-    await this.executeJob(current);
+    const tick = current.action.type === 'demonstration' ? this.jobs.get(jobId)?.cronInstance?.previousRuns(1, new Date(Date.now() + 1))[0]?.getTime() : undefined;
+    await this.executeJob(current, { tick });
   }
 
   private async executeJob(
     definition: CronJobDefinition,
-    { trigger, eventPayloadBlock, manual }: { trigger?: CronExecutionTrigger; eventPayloadBlock?: string; manual?: boolean } = {},
+    { trigger, eventPayloadBlock, manual, tick }: { tick?: number; trigger?: CronExecutionTrigger; eventPayloadBlock?: string; manual?: boolean } = {},
   ): Promise<CronJobExecution> {
     const execution: CronJobExecution = {
       id: uuidv4(),
       jobId: definition.id,
       runsOn: definition.runsOn,
       status: 'running',
-      scheduledAt: Date.now(),
+      scheduledAt: tick ?? Date.now(),
       startedAt: Date.now(),
       retryAttempt: 0,
       trigger,
     };
 
     // Store execution
-    if (!this.executions.has(definition.id)) {
-      this.executions.set(definition.id, []);
-    }
-    this.executions.get(definition.id)!.push(execution);
-
-    // Limit execution history to 100 entries per job
-    const history = this.executions.get(definition.id)!;
-    if (history.length > 100) {
-      this.executions.set(definition.id, history.slice(-100));
-    }
+    upsertCronExecutionInMemory(this.executions, execution);
 
     // 先落一条 running 记录（maka 护栏自查 A5-④）：不这样做的话，进程在此次
     // 执行期间被杀掉时数据库里不会留下任何痕迹，启动扫描也就无从标记 interrupted。
-    await saveCronExecution(execution);
+    await saveCronExecution(execution, undefined, !manual && !trigger && definition.runsOn !== 'cloud');
 
     // in-flight 标记从执行开始持有到 finally 收尾（含 catch 里的整条退避重试链），
     // 供 runScheduledJob 做系统侧互斥；放在首条 save 之后，异常时不留悬挂标记。
@@ -904,16 +885,14 @@ export class CronService implements Disposable {
           execution.result = receipt; execution.status = 'completed';
         }
       } else {
-        const result = await this.executeAction(definition, definition.action, definition.timeout ?? undefined, execution.id, eventPayloadBlock, trigger);
-        if (isCronAgentActionResult(result)) {
-          execution.sessionId = result.sessionId;
-        }
-        execution.status = 'completed';
-        execution.result = result;
+        const result = await this.executeAction(definition, definition.action, definition.timeout ?? undefined, execution.id, eventPayloadBlock, trigger,
+          ...(definition.action.type === 'demonstration' && !manual ? [execution.scheduledAt] as const : []));
+        if (isCronAgentActionResult(result)) execution.sessionId = result.sessionId;
+        const wakeStop = wakeStoppedExecutionStatus(definition.action.type, result);
+        execution.status = wakeStop ?? 'completed';
+        execution.result = wakeStop ? undefined : result;
         applyCronRunOutcome(execution, result);
-        if (definition.action.type !== 'agent') {
-          await this.deliverCronResult(definition, result, execution.id);
-        }
+        if (!wakeStop && definition.action.type !== 'agent' && definition.action.type !== 'demonstration') await this.deliverCronResult(definition, result, execution.id);
       }
     } catch (error) {
       execution.error = cronFailureSourceText(error);
@@ -954,8 +933,7 @@ export class CronService implements Disposable {
         await recordCronAutomationExecution(definition, execution, this.resolveAutomationRuntime, definition.runsOn === 'cloud');
 
         // 失败停用分档（N-CRON-RESILIENCE）：permanent 首次即停用（重试无用）；
-        // transient 连败达到阈值（退避重试已烧尽）后最终停用。两条路都发带出处的通知。
-        // ponytail: 用内存内 trailing 历史计数，重启后归零；要跨重启严格计数再改查 DB。
+        // transient 连败按 DB 执行历史计数（重启不丢），达到阈值后最终停用。
         let disableNotified = false;
         if (execution.status === 'failed' && definition.scheduleType !== 'at') {
           const finalKind = classifyCronFailure(execution.error);
@@ -964,7 +942,7 @@ export class CronService implements Disposable {
             await this.updateJob(definition.id, { enabled: false });
             notifyCronJobDisabled(definition, execution, cronDisableReasonForFailure(execution.error));
             disableNotified = true;
-          } else if (finalKind !== 'login-wall' && countTrailingCronFailures(this.executions.get(definition.id) ?? []) >= CRON_GUARDRAILS.MAX_CONSECUTIVE_FAILURES) {
+          } else if (finalKind !== 'login-wall' && countPersistedTrailingCronFailures(definition.id, 100) >= CRON_GUARDRAILS.MAX_CONSECUTIVE_FAILURES) {
             console.error(`[CronService] Job ${definition.id} auto-disabled after ${CRON_GUARDRAILS.MAX_CONSECUTIVE_FAILURES} consecutive failures`);
             await this.updateJob(definition.id, { enabled: false });
             notifyCronJobDisabled(definition, execution, 'consecutive');
@@ -977,6 +955,7 @@ export class CronService implements Disposable {
         // （hooks 压行：本文件贴 max-lines 红线，格式还原 #2208 R4 Nit-3 需要这两行额度。）
         disableNotified = await settleCronRunLimit(definition.id, execution, disableNotified, {
           getDefinition: (jobId) => this.jobs.get(jobId)?.definition, updateJob: (jobId, updates) => this.updateJob(jobId, updates) });
+        disableNotified = await settleCronLoginWallPause(definition.id, execution, disableNotified, this.loginWallPauseHooks());
 
         // 定时 agent 任务执行完成后发系统通知，点通知跳到生成的 session。
         // 停用的那一趟只发停用通知（已含最后错误与出路）——同一笔失败再叠一条
@@ -1003,7 +982,7 @@ export class CronService implements Disposable {
    */
   private async notifyWakeOnJobCompleted(definition: CronJobDefinition, execution: CronJobExecution): Promise<void> {
     const isExternalWatch = getCronAutomationType(definition) === 'external_event';
-    if (isExternalWatch && (execution.status !== 'completed' || isSkippedResult(execution.result))) return;
+    if (isExternalWatch && (!hasCronRunResult(execution.status) || isSkippedResult(execution.result))) return;
     try {
       const { getWakeService } = await import('../services/wake/wakeService');
       const service = getWakeService();
@@ -1022,9 +1001,13 @@ export class CronService implements Disposable {
     eventPayloadBlock?: string,
     // 事件 run 的 trigger（N-TRIGGER-OBSERVE-ACTION-CONTRACT-DESIGN）：agent 分支据此把
     // host 绑定的回复目的地登记进会话；其余分支不消费。
-    eventTrigger?: CronExecutionTrigger
+    eventTrigger?: CronExecutionTrigger, tick?: number,
   ): Promise<unknown> {
     switch (action.type) {
+      case 'demonstration':
+        if (!executionId) throw new Error('DEMO_REQUIRED');
+        return (await import('./cronDemoAction')).executeDemo(this, definition, action, executionId,
+          id => this.recordExecutionSessionId(definition.id, executionId, id), tick);
       case 'shell': {
         const { stdout, stderr } = await execAsync(action.command, {
           cwd: action.cwd,
@@ -1082,10 +1065,12 @@ export class CronService implements Disposable {
         const wakeStartedAt = new Date().toISOString();
         // 只计量不设闸：role-wake 历史上不吃 maxRunBudget（本单不扩权），外层闸仍是全局预算池。
         const costMeter = createCronRunCostMeterForExecution(undefined, executionId);
-        const wakeResult = await costMeter.run(() => wakeRole(action.roleId, 'cadence')).then(requireUnpausedWakeResult).catch((error: unknown) => {
+        const wakeResult = await costMeter.run(() => wakeRole(action.roleId, 'cadence', { executionId })).then(requireUnpausedWakeResult).catch((error: unknown) => {
           attachCronRunCost(error, costMeter);
           throw error;
         });
+        const lost = readWakeSkipFromResult(wakeResult)?.info?.connectorIds;
+        if (lost?.length) await (await import('./cronConnectorLost')).recordCronConnectorLost(definition, lost, Date.now, { notify: true });
         const wakeCostUsd = costMeter.getCostUsd();
         console.error(
           `[CronService] Role wake ${wakeResult.status}`
@@ -1145,11 +1130,10 @@ export class CronService implements Disposable {
 
     try {
       const result = await this.executeAction(current, current.action, current.timeout ?? undefined, execution.id, eventPayloadBlock, execution.trigger);
-      if (isCronAgentActionResult(result)) {
-        execution.sessionId = result.sessionId;
-      }
-      execution.status = 'completed';
-      execution.result = result;
+      if (isCronAgentActionResult(result)) execution.sessionId = result.sessionId;
+      const wakeStop = wakeStoppedExecutionStatus(current.action.type, result);
+      execution.status = wakeStop ?? 'completed';
+      execution.result = wakeStop ? undefined : result;
       applyCronRunOutcome(execution, result);
     } catch (error) {
       execution.status = 'failed';
@@ -1179,6 +1163,7 @@ export class CronService implements Disposable {
   }
 
   private async loadJobsFromDatabase(): Promise<void> {
+    this.jobsLoaded = false;
     try {
       const db = getDatabase().getDb();
       if (!db) {
@@ -1227,7 +1212,7 @@ export class CronService implements Disposable {
           }
         }
 
-        if (job.enabled) {
+        if (isCronJobRunnable(job)) {
           this.jobs.set(job.id, { definition: job, cloudJobId: rowCloudJobId(row) });
           this.registerJob(job);
           const activeJob = this.jobs.get(job.id);
@@ -1257,6 +1242,7 @@ export class CronService implements Disposable {
         }
         loadedCount += 1;
       }
+      this.jobsLoaded = true;
       console.error(`[CronService] Loaded ${loadedCount} jobs from database`);
     } catch (error) {
       console.error('[CronService] Failed to load jobs from database:', error);
@@ -1267,6 +1253,7 @@ export class CronService implements Disposable {
   private async reconcileJobsFromDatabase(): Promise<void> {
     if (!this.isInitialized || this.jobsReconcileInFlight) return;
     this.jobsReconcileInFlight = true;
+    this.jobsLoaded = false;
     let changed = false;
     try {
       const db = getDatabase().getDb();
@@ -1282,7 +1269,7 @@ export class CronService implements Disposable {
         if (current && cronDefinitionFingerprint(current.definition) === cronDefinitionFingerprint(definition)) continue;
         current?.cronInstance?.stop();
         this.jobs.set(definition.id, { definition, cloudJobId: current?.cloudJobId ?? rowCloudJobId(row) });
-        if (definition.enabled) this.registerJob(definition);
+        if (isCronJobRunnable(definition)) this.registerJob(definition);
         this.cronEventTrigger?.groupListenChecks.forget(definition.id);
         changed = true;
         console.error(`[CronService] Reconciled job from database: ${definition.name} (${definition.id})`);
@@ -1296,6 +1283,7 @@ export class CronService implements Disposable {
         changed = true;
         console.error(`[CronService] Removed job deleted from database: ${jobId}`);
       }
+      this.jobsLoaded = true;
     } catch (error) {
       console.error('[CronService] Failed to reconcile jobs from database:', error);
     } finally {

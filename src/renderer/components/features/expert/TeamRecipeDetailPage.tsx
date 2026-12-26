@@ -1,26 +1,43 @@
 import React, { useEffect, useState } from 'react';
 import { ArrowLeft, Plus, Trash2 } from 'lucide-react';
-import type { TeamRecipe, TeamRecipeMember } from '@shared/contract/teamRecipe';
+import { teamRecipeMemberKey, type TeamRecipe, type TeamRecipeMember } from '@shared/contract/teamRecipe';
 import type { RolePanelEntry } from '@shared/contract/roleAssets';
 import type { SkillCategory } from '@shared/contract/skillRepository';
 import { Button } from '../../primitives/Button';
 import { SettingsSection } from '../settings/SettingsLayout';
 import { useI18n } from '../../../hooks/useI18n';
-import { useLocalizeRole } from '../../../hooks/useLocalizeRole';
+import { useRoleName } from '../../../stores/roleLabelsStore';
 import { updateTeamRecipe, type TeamRecipeWrite } from '../../../services/teamRecipeClient';
 import { translateCatalogText } from '../../../utils/catalogText';
 import { interpolatePlural } from '../../../i18n/interpolate';
+import { teamRecipeErrorText } from '../../../utils/teamRecipeError';
 
 const CATEGORIES: SkillCategory[] = ['docs-office', 'data-analysis', 'design-creative', 'content-marketing', 'product', 'research', 'automation', 'development'];
 
-function writeFrom(recipe: TeamRecipe): TeamRecipeWrite {
+/** While editing, dependsOn keeps naming members by the key they had when the recipe was opened. */
+type DraftMember = TeamRecipeMember & { openedKey?: string };
+type RecipeDraft = Omit<TeamRecipeWrite, 'members'> & { members: DraftMember[] };
+
+function draftFrom(recipe: TeamRecipe): RecipeDraft {
   return {
     name: recipe.name,
     description: recipe.description,
     category: recipe.category,
-    members: recipe.members.map((member) => ({ ...member, dependsOn: undefined })),
+    members: recipe.members.map((member) => ({ ...member, openedKey: teamRecipeMemberKey(member) })),
     lead: recipe.lead ? { ...recipe.lead } : undefined,
     tags: recipe.tags,
+  };
+}
+
+/** Dependencies are not editable here: follow members whose id or role changed, drop the removed ones. */
+function writeFrom(draft: RecipeDraft): TeamRecipeWrite {
+  const currentKeys = new Map(draft.members.map((member) => [member.openedKey, teamRecipeMemberKey(member)]));
+  return {
+    ...draft,
+    members: draft.members.map(({ openedKey: _openedKey, ...member }) => ({
+      ...member,
+      dependsOn: member.dependsOn?.flatMap((key) => currentKeys.get(key) ?? []),
+    })),
   };
 }
 
@@ -36,22 +53,18 @@ interface Props {
 export const TeamRecipeDetailPage: React.FC<Props> = ({ recipe, entries, editable, onBack, onCopied, onSaved }) => {
   const { t, language } = useI18n();
   const text = t.team;
-  const [draft, setDraft] = useState<TeamRecipeWrite>(() => writeFrom(recipe));
+  const [draft, setDraft] = useState<RecipeDraft>(() => draftFrom(recipe));
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // 提出来给 JSX 用：闭包里 TS 收窄不到 draft.lead，直接引用会逼出非空断言（棘轮 +1）
   const lead = draft.lead;
 
   useEffect(() => {
-    setDraft(writeFrom(recipe));
+    setDraft(draftFrom(recipe));
     setError(null);
   }, [recipe]);
 
-  const localizeRole = useLocalizeRole();
-  const roleName = (roleId: string) => {
-    const name = entries.find((entry) => entry.roleId === roleId)?.displayName;
-    return (name ? localizeRole(roleId, { name }).name : '') || roleId;
-  };
+  const roleName = useRoleName(language);
   const updateMember = (index: number, patch: Partial<TeamRecipeMember>) => {
     setDraft((current) => ({ ...current, members: current.members.map((member, memberIndex) => memberIndex === index ? { ...member, ...patch } : member) }));
   };
@@ -70,10 +83,10 @@ export const TeamRecipeDetailPage: React.FC<Props> = ({ recipe, entries, editabl
     setSaving(true);
     setError(null);
     try {
-      const saved = await updateTeamRecipe(recipe.id, draft);
+      const saved = await updateTeamRecipe(recipe.id, writeFrom(draft));
       onSaved(saved);
     } catch (reason) {
-      setError(reason instanceof Error ? reason.message : String(reason));
+      setError(teamRecipeErrorText(reason instanceof Error ? reason.message : String(reason), text.checkGraphInvalid));
     } finally {
       setSaving(false);
     }
@@ -98,12 +111,12 @@ export const TeamRecipeDetailPage: React.FC<Props> = ({ recipe, entries, editabl
             <label className="block text-xs text-zinc-400"><span>{text.description}</span><textarea aria-label={text.description} value={draft.description} onChange={(event) => setDraft({ ...draft, description: event.target.value })} rows={3} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950/70 px-2 py-1.5 text-sm text-zinc-200" /></label>
           </SettingsSection>
           <SettingsSection title={text.leadTitle} description={text.leadDescription}>
-            <label className="block text-xs text-zinc-400"><span>{text.leadRole}</span><select aria-label={text.leadRole} value={draft.lead?.roleId ?? ''} onChange={(event) => setDraft({ ...draft, lead: event.target.value ? { roleId: event.target.value, briefTemplate: draft.lead?.briefTemplate ?? '' } : undefined })} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950/70 px-2 py-1.5 text-sm text-zinc-200"><option value="">{text.noLead}</option>{entries.map((entry) => <option key={entry.roleId} value={entry.roleId}>{entry.displayName || entry.roleId}</option>)}</select></label>
+            <label className="block text-xs text-zinc-400"><span>{text.leadRole}</span><select aria-label={text.leadRole} value={draft.lead?.roleId ?? ''} onChange={(event) => setDraft({ ...draft, lead: event.target.value ? { roleId: event.target.value, briefTemplate: draft.lead?.briefTemplate ?? '' } : undefined })} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950/70 px-2 py-1.5 text-sm text-zinc-200"><option value="">{text.noLead}</option>{entries.map((entry) => <option key={entry.roleId} value={entry.roleId}>{roleName(entry.roleId)}</option>)}</select></label>
             {lead ? <label className="mt-3 block text-xs text-zinc-400"><span>{text.briefTemplate}</span><textarea aria-label={text.briefTemplate} value={lead.briefTemplate} onChange={(event) => setDraft({ ...draft, lead: { ...lead, briefTemplate: event.target.value } })} rows={4} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950/70 px-2 py-1.5 text-sm text-zinc-200" /></label> : null}
           </SettingsSection>
           <SettingsSection title={text.membersTitle.replace('{count}', String(draft.members.length))} description={text.membersDescription} actions={<Button size="sm" variant="secondary" onClick={addMember} disabled={draft.members.length >= 5} leftIcon={<Plus className="h-3.5 w-3.5" />}>{text.addMember}</Button>}>
             <p className="text-xs text-zinc-500">{text.topicHint}</p>
-            <div className="space-y-3">{draft.members.map((member, index) => <div key={`${member.roleId}-${index}`} className="rounded-lg border border-zinc-700/60 bg-zinc-900/40 p-3"><div className="flex gap-2"><label className="min-w-0 flex-1 text-xs text-zinc-400"><span>{text.memberRole}</span><select aria-label={`${text.memberRole} ${index + 1}`} value={member.roleId} onChange={(event) => updateMember(index, { roleId: event.target.value })} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950/70 px-2 py-1.5 text-sm text-zinc-200">{entries.map((entry) => <option key={entry.roleId} value={entry.roleId}>{entry.displayName || entry.roleId}</option>)}</select></label><button /* ds-allow:button: 成员删除为紧凑的图标操作，primitive 会额外包裹文字按钮样式 */ type="button" aria-label={`${text.removeMember} ${index + 1}`} onClick={() => setDraft((current) => ({ ...current, members: current.members.filter((_, memberIndex) => memberIndex !== index) }))} className="mt-5 rounded p-1.5 text-zinc-400 hover:bg-red-900/40 hover:text-badge-danger"><Trash2 className="h-4 w-4" /></button></div><label className="mt-2 block text-xs text-zinc-400"><span>{text.memberId}</span><input aria-label={`${text.memberId} ${index + 1}`} value={member.id ?? ''} onChange={(event) => updateMember(index, { id: event.target.value || undefined })} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950/70 px-2 py-1.5 text-sm text-zinc-200" /></label><label className="mt-2 block text-xs text-zinc-400"><span>{text.taskTemplate}</span><textarea aria-label={`${text.taskTemplate} ${index + 1}`} value={member.taskTemplate} onChange={(event) => updateMember(index, { taskTemplate: event.target.value })} rows={3} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950/70 px-2 py-1.5 text-sm text-zinc-200" /></label></div>)}</div>
+            <div className="space-y-3">{draft.members.map((member, index) => <div key={`${member.roleId}-${index}`} className="rounded-lg border border-zinc-700/60 bg-zinc-900/40 p-3"><div className="flex gap-2"><label className="min-w-0 flex-1 text-xs text-zinc-400"><span>{text.memberRole}</span><select aria-label={`${text.memberRole} ${index + 1}`} value={member.roleId} onChange={(event) => updateMember(index, { roleId: event.target.value })} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950/70 px-2 py-1.5 text-sm text-zinc-200">{entries.map((entry) => <option key={entry.roleId} value={entry.roleId}>{roleName(entry.roleId)}</option>)}</select></label><button /* ds-allow:button: 成员删除为紧凑的图标操作，primitive 会额外包裹文字按钮样式 */ type="button" aria-label={`${text.removeMember} ${index + 1}`} onClick={() => setDraft((current) => ({ ...current, members: current.members.filter((_, memberIndex) => memberIndex !== index) }))} className="mt-5 rounded p-1.5 text-zinc-400 hover:bg-red-900/40 hover:text-badge-danger"><Trash2 className="h-4 w-4" /></button></div><label className="mt-2 block text-xs text-zinc-400"><span>{text.memberId}</span><input aria-label={`${text.memberId} ${index + 1}`} value={member.id ?? ''} onChange={(event) => updateMember(index, { id: event.target.value || undefined })} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950/70 px-2 py-1.5 text-sm text-zinc-200" /></label><label className="mt-2 block text-xs text-zinc-400"><span>{text.taskTemplate}</span><textarea aria-label={`${text.taskTemplate} ${index + 1}`} value={member.taskTemplate} onChange={(event) => updateMember(index, { taskTemplate: event.target.value })} rows={3} className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950/70 px-2 py-1.5 text-sm text-zinc-200" /></label></div>)}</div>
           </SettingsSection>
           {error ? <div role="alert" className="rounded border border-red-800/70 bg-red-950/30 px-3 py-2 text-xs text-badge-danger">{text.saveFailed}: {error}</div> : null}
           <Button variant="primary" onClick={() => void save()} disabled={saving} data-testid="team-recipe-save">{saving ? text.saving : text.save}</Button>

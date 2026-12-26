@@ -7,6 +7,7 @@
 // 返回 adaptive 简单任务路由后的执行配置。
 // ============================================================================
 
+import { RepeatedFirstOutputTimeout } from '../../../src/shared/modelErrorDiagnostics';
 import { describe, expect, it, vi, beforeEach } from 'vitest';
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
@@ -426,6 +427,15 @@ describe('runAiSdkInferenceWithProviderFallback — AI SDK 普通 provider fallb
     });
   });
 
+  it.each([true, false])('ends repeated computer silence without provider fallback (adaptive=%s)', async adaptive => {
+    const error = new RepeatedFirstOutputTimeout(new Error('aborted'));
+    mockInferenceViaAiSdk.mockRejectedValueOnce(error);
+    await expect(runAiSdkInferenceWithProviderFallback(
+      SIMPLE_MESSAGES, [], makeConfig({ adaptive }),
+    )).rejects.toBe(error);
+    expect(mockInferenceViaAiSdk).toHaveBeenCalledTimes(1);
+  });
+
   it('显式模型选择失败时不跨 provider fallback', async () => {
     const primaryError = new Error('Moonshot API error: 503 service unavailable');
     mockInferenceViaAiSdk.mockRejectedValueOnce(primaryError);
@@ -440,7 +450,7 @@ describe('runAiSdkInferenceWithProviderFallback — AI SDK 普通 provider fallb
   });
 
   it('fallback 候选缺 key 时把 skipped/exhausted trace 挂到原始错误上', async () => {
-    const primaryError = new Error('Moonshot API error: 429 rate limit exceeded');
+    const primaryError = new Error('Moonshot API error: 503 Service Unavailable');
     mockInferenceViaAiSdk.mockRejectedValueOnce(primaryError);
     mockGetApiKey.mockImplementation((provider: string) => (provider === 'deepseek' ? null : 'main-key'));
 
@@ -459,7 +469,7 @@ describe('runAiSdkInferenceWithProviderFallback — AI SDK 普通 provider fallb
     expect((caught as { modelFallback?: unknown }).modelFallback).toMatchObject({
       from: { provider: 'moonshot', model: 'kimi-k2.5' },
       to: { provider: 'moonshot', model: 'kimi-k2.5' },
-      category: 'rate_limit',
+      category: 'provider_unavailable',
       strategy: 'adaptive-provider-fallback',
       skipped: [
         {
@@ -488,7 +498,7 @@ describe('runAiSdkInferenceWithProviderFallback — AI SDK 普通 provider fallb
   it.each([
     { status: 502 as const, message: '502 Bad Gateway', category: 'provider_unavailable' },
     { status: 429 as const, message: '429 Too Many Requests', category: 'rate_limit' },
-  ])('repeated $status trips the fingerprint breaker and still succeeds on the fallback provider', async ({ status, message, category }) => {
+  ])('repeated $status trips the fingerprint breaker and respects cross-provider consent', async ({ status, message, category }) => {
     const attempts = vi.fn(async () => {
       throw Object.assign(new Error(message), { status });
     });
@@ -518,6 +528,15 @@ describe('runAiSdkInferenceWithProviderFallback — AI SDK 普通 provider fallb
         usage: { inputTokens: 1, outputTokens: 2 },
       };
     });
+
+    if (status === 429) {
+      await expect(runAiSdkInferenceWithProviderFallback(
+        SIMPLE_MESSAGES, [], makeConfig({ adaptive: true }),
+      )).rejects.toMatchObject({ status, cause: { message } });
+      expect(attempts).toHaveBeenCalledTimes(3);
+      expect(mockInferenceViaAiSdk).toHaveBeenCalledTimes(1);
+      return;
+    }
 
     const response = await runAiSdkInferenceWithProviderFallback(
       SIMPLE_MESSAGES,

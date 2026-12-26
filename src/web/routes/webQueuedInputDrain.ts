@@ -1,3 +1,4 @@
+import { CloudBudgetError } from '../../host/services/cloudRun/cloudBudget';
 import type { Response } from 'express';
 import type { AgentEvent } from '../../shared/contract';
 import type { DelegationOriginMarker, QueuedInputActivatedEvent } from '../../shared/contract/queuedInput';
@@ -224,6 +225,15 @@ export function createWebQueuedInputDrain({
           delegationOrigin ? { delegationOrigin } : undefined,
         );
       } catch (error) {
+        if (delegationOrigin && error instanceof CloudBudgetError) {
+          // Refused before cloud admission. Close the delivery so a user retry
+          // can create a fresh request without a second automatic send.
+          if (repository.markFailed(record.id, undefined, error.block.code)) {
+            delegation?.onRetryExhausted(record);
+            notifyQueuedInputSettled({ sessionId, id: record.id, status: 'failed' });
+          }
+          return;
+        }
         if (delegationOrigin && error instanceof RunSessionConflictError) {
           // 抢占后才发现目标已有活跃 run：暂停不进自动重试（INV-3）。
           delegation?.onClaimConflict(record);

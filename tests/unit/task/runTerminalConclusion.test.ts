@@ -5,7 +5,8 @@
 // sessions.status、后台账本行、系统通知类型。
 
 import { randomUUID } from 'node:crypto';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi, type MockInstance } from 'vitest';
@@ -13,13 +14,20 @@ import type { AgentEvent, Message, ToolCall, ToolResult } from '../../../src/sha
 import { HostReasonCode } from '../../../src/shared/contract';
 import { WAKE_NOOP_TOOL_NAME } from '../../../src/shared/constants/agent';
 import { PLAN_APPROVAL_CONFIRMATION_TYPE } from '../../../src/shared/contract/planApproval';
+import { applyDeliverableCloseGates } from '../../../src/host/agent/runtime/artifactRenderReview';
+import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
+import { ContextAssembly } from '../../../src/host/agent/runtime/contextAssembly';
+import { ControlState } from '../../../src/host/agent/runtime/controlState';
+import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeContext';
+import { TurnState } from '../../../src/host/agent/runtime/turnState';
+import type { AgentOrchestrator } from '../../../src/host/agent/agentOrchestrator';
 import { getSessionManager } from '../../../src/host/services/infra/sessionManager';
 import { notificationService } from '../../../src/host/services/infra/notificationService';
 import { getBackgroundTaskManager } from '../../../src/host/session/backgroundTaskManager';
 import { persistTaskManagerEvent } from '../../../src/host/task/taskManagerEventPersistence';
 import { MessageDeltaAccumulator } from '../../../src/host/protocol/messageDeltaAccumulator';
 import { resolveBackgroundRunCompletion } from '../../../src/host/task/backgroundRunFinish';
-import { resolveRunTerminalConclusion } from '../../../src/host/task/runTerminalConclusion';
+import { isStoredRunDelegateHandoff, resolveRunTerminalConclusion } from '../../../src/host/task/runTerminalConclusion';
 
 vi.unmock('better-sqlite3');
 
@@ -697,6 +705,231 @@ describe('run terminal conclusion through the production event entry', () => {
     expect(terminalUpdateStatus()).toBe('completed');
     expect(notificationService.getRecentNotifications().filter((entry) => entry.sessionId === sessionId).map((entry) => entry.type)).not.toContain('task_failed');
   });
+
+  describe('deliverable disk-check repair exhaustion through production close gate', () => {
+    const cjsRequire = createRequire(import.meta.url);
+    type PptxConstructor = new () => {
+      addSlide(): { addText(text: string, opts: Record<string, unknown>): void };
+      write(opts: { outputType: 'nodebuffer' }): Promise<Buffer>;
+    };
+    const PptxGenJS = cjsRequire('pptxgenjs') as PptxConstructor;
+
+    async function writeDeck(deckPath: string, slideText: string): Promise<Buffer> {
+      const pptx = new PptxGenJS();
+      pptx.addSlide().addText(slideText, { x: 1, y: 1, w: 8, h: 1 });
+      const bytes = await pptx.write({ outputType: 'nodebuffer' });
+      await writeFile(deckPath, bytes);
+      return bytes;
+    }
+
+    function createAssembly(seedMessages: Message[], options: { historyVisibility?: 'meta' } = {}) {
+      const stored: Message[] = [];
+      const artifact = ArtifactState.forTest();
+      const runtime = {
+        sessionId,
+        runId: randomUUID(),
+        workingDirectory: workspace,
+        foregroundToolFace: true,
+        maxIterations: 30,
+        historyVisibility: options.historyVisibility,
+        control: ControlState.forTest(),
+        turn: TurnState.forTest({ currentTurnId: 'turn-2', currentIterationSpanId: 'span-2', effortLevel: 'medium' }),
+        artifact,
+        messages: [...seedMessages],
+        persistMessage: async (msg: Message) => {
+          stored.push(structuredClone(msg));
+        },
+      } as unknown as RuntimeContext;
+      const ca = new ContextAssembly(runtime);
+      return { artifact, runtime, ca, stored };
+    }
+
+    it('unfixed PPTX placeholder after bounded repair settles foreground as error without task_complete notice', async () => {
+      const deckPath = join(workspace, 'office-sales.pptx');
+      await writeDeck(deckPath, '[TODO]');
+      const promptMsg: Message = {
+        id: randomUUID(),
+        role: 'user',
+        content: 'Turn office-sales.xlsx into a finished PowerPoint sales summary and save it as office-sales.pptx',
+        timestamp: Date.now() - 50,
+      };
+      const bashCall: ToolCall = { id: 'bash-pptx-1', name: 'Bash', arguments: { command: 'node gen-sales-pptx.cjs' } };
+      const callMsg = assistantMessage('', [bashCall]);
+      const resultMsg = toolMessage([{
+        toolCallId: bashCall.id,
+        success: true,
+        output: deckPath,
+        metadata: {
+          outputPath: deckPath,
+          artifacts: [{
+            artifactId: 'art-pptx-1',
+            kind: 'document',
+            role: 'deliverable',
+            sourceTool: 'Bash',
+            createdAt: new Date().toISOString(),
+            name: 'office-sales.pptx',
+            path: deckPath,
+          }],
+        },
+      }]);
+      const { artifact, runtime, ca, stored } = createAssembly([promptMsg, callMsg, resultMsg]);
+      const claim = 'I saved the finished PowerPoint sales summary as [office-sales.pptx](office-sales.pptx).';
+
+      const firstGate = await applyDeliverableCloseGates({
+        workingDirectory: workspace,
+        messages: runtime.messages,
+        finalText: claim,
+        diskRepairsUsed: 0,
+        visualRepairsUsed: 0,
+        artifact,
+        deps: { libreOfficeAvailable: () => false },
+      });
+      expect(firstGate.action).toBe('repair');
+
+      const exhaustedGate = await applyDeliverableCloseGates({
+        workingDirectory: workspace,
+        messages: runtime.messages,
+        finalText: claim,
+        diskRepairsUsed: 1,
+        visualRepairsUsed: 0,
+        artifact,
+        deps: { libreOfficeAvailable: () => false },
+      });
+      expect(exhaustedGate.action).toBe('pass');
+      if (exhaustedGate.action !== 'pass') return;
+      expect(exhaustedGate.content).toContain('⚠️ 交付物核对说明');
+
+      await ca.addAndPersistMessage(assistantMessage(exhaustedGate.content));
+      messages = [promptMsg, callMsg, resultMsg, ...stored];
+      const reply = stored.at(-1)?.content;
+      expect(reply).toContain('office-sales.pptx（正文仍有未替换的占位符：第 1 页：「[TODO]」）');
+      expect(reply).not.toContain('I saved the finished PowerPoint sales summary');
+      expect(reply).toMatch(/^交付尚未完成/);
+
+      expect(resolveRunTerminalConclusion(messages)).toEqual({
+        status: 'error',
+        code: 'delivery_failure',
+        detail: 'deliverable_incomplete',
+      });
+
+      await persistTerminal();
+      expect(terminalUpdateStatus()).toBe('error');
+      expect(notificationService.getRecentNotifications().filter((entry) => entry.sessionId === sessionId)).toEqual([]);
+    });
+
+    it('unfixed PPTX placeholder in moved-to-background and delegated meta helper runs settles as failed/task_error', async () => {
+      const deckPath = join(workspace, 'office-sales.pptx');
+      await writeDeck(deckPath, '[TODO]');
+      const delegatedPrompt: Message = {
+        id: randomUUID(),
+        role: 'user',
+        isMeta: true,
+        content: 'Generate office-sales.pptx',
+        timestamp: Date.now() - 50,
+        metadata: { relayedInput: { source: 'delegated-task', taskId: 'task-pptx-1', title: 'Sales deck' } },
+      };
+      const writeCall: ToolCall = { id: 'write-pptx-1', name: 'Write', arguments: { file_path: deckPath } };
+      const callMsg: Message = { ...assistantMessage('', [writeCall]), isMeta: true };
+      const resultMsg: Message = {
+        ...toolMessage([{ toolCallId: writeCall.id, success: true, output: 'ok', metadata: { outputPath: deckPath } }]),
+        isMeta: true,
+      };
+      const { artifact, runtime, ca } = createAssembly([delegatedPrompt, callMsg, resultMsg], { historyVisibility: 'meta' });
+      const claim = 'Saved [office-sales.pptx](office-sales.pptx).';
+
+      const exhaustedGate = await applyDeliverableCloseGates({
+        workingDirectory: workspace,
+        messages: runtime.messages,
+        finalText: claim,
+        diskRepairsUsed: 1,
+        visualRepairsUsed: 0,
+        artifact,
+        deps: { libreOfficeAvailable: () => false },
+      });
+      expect(exhaustedGate.action).toBe('pass');
+      if (exhaustedGate.action !== 'pass') return;
+      await ca.addAndPersistMessage(assistantMessage(exhaustedGate.content));
+
+      const helperOrchestrator = { getMessages: () => runtime.messages } as unknown as AgentOrchestrator;
+      const completion = resolveBackgroundRunCompletion(helperOrchestrator, new Set(), workspace, sessionId);
+      expect(completion.type).toBe('task_error');
+      expect(completion.data).toMatchObject({
+        verdict: 'deliverable_incomplete',
+        rawDetail: expect.stringContaining('⚠️ 交付物核对说明'),
+      });
+
+      const fgUser = userMessage('Generate office-sales.pptx');
+      const fgFinal = { ...runtime.messages[runtime.messages.length - 1], isMeta: undefined };
+      messages = [fgUser, fgFinal];
+      await settleMovedToBackground();
+      expect(terminalUpdateStatus()).toBe('error');
+      expect(background.getAllTasks().find((item) => item.sessionId === sessionId)?.status).toBe('failed');
+      expect(await terminalNotificationType()).toBe('task_failed');
+    });
+
+    it('fixed PPTX after repair and user-approved placeholder write exemption both settle as completed', async () => {
+      const deckPath = join(workspace, 'office-sales.pptx');
+      await writeDeck(deckPath, 'East 1250, West 750, total 2000');
+      const promptMsg = userMessage('Turn office-sales.xlsx into office-sales.pptx');
+      const bashCall: ToolCall = { id: 'bash-pptx-ok', name: 'Bash', arguments: { command: 'node gen.cjs' } };
+      const { artifact, runtime, ca, stored } = createAssembly([
+        promptMsg,
+        assistantMessage('', [bashCall]),
+        toolMessage([{ toolCallId: bashCall.id, success: true, output: deckPath, metadata: { outputPath: deckPath } }]),
+      ]);
+      const fixedGate = await applyDeliverableCloseGates({
+        workingDirectory: workspace,
+        messages: runtime.messages,
+        finalText: 'Saved [office-sales.pptx](office-sales.pptx).',
+        diskRepairsUsed: 1,
+        visualRepairsUsed: 0,
+        artifact,
+        deps: { libreOfficeAvailable: () => false },
+      });
+      expect(fixedGate.action).toBe('pass');
+      if (fixedGate.action !== 'pass') return;
+      await ca.addAndPersistMessage(assistantMessage(fixedGate.content));
+      expect(stored.at(-1)?.content).toBe('Saved [office-sales.pptx](office-sales.pptx).');
+      messages = [...runtime.messages.slice(0, 3), ...stored];
+      await persistTerminal();
+      expect(terminalUpdateStatus()).toBe('completed');
+      expect(await terminalNotificationType()).toBe('task_complete');
+
+      updateSession.mockClear();
+      notificationService.clearRecentNotifications();
+      const weeklyPath = join(workspace, '本周周报.md');
+      await writeFile(weeklyPath, '# 本周周报\n\n## 下周计划\n\n待补充\n');
+      const weeklyUser = userMessage('整理为 本周周报.md，下周计划标上 待补充');
+      const approvedWrite: ToolCall = { id: 'write-weekly', name: 'Write', arguments: { file_path: weeklyPath } };
+      const exemptEnv = createAssembly([
+        weeklyUser,
+        assistantMessage('', [approvedWrite]),
+        toolMessage([{
+          toolCallId: approvedWrite.id,
+          success: true,
+          output: 'ok',
+          metadata: { outputPath: weeklyPath, userApproved: true },
+        }]),
+      ]);
+      const exemptGate = await applyDeliverableCloseGates({
+        workingDirectory: workspace,
+        messages: exemptEnv.runtime.messages,
+        finalText: '已生成 `本周周报.md`，请查收。',
+        diskRepairsUsed: 0,
+        visualRepairsUsed: 0,
+        artifact: exemptEnv.artifact,
+        deps: { libreOfficeAvailable: () => false },
+      });
+      expect(exemptGate.action).toBe('pass');
+      if (exemptGate.action !== 'pass') return;
+      expect(exemptGate.content).toContain('⚠️ 交付物核对说明');
+      await exemptEnv.ca.addAndPersistMessage(assistantMessage(exemptGate.content));
+      expect(exemptEnv.stored.at(-1)?.content).toContain('已生成 `本周周报.md`，请查收。');
+      messages = [...exemptEnv.runtime.messages.slice(0, 3), ...exemptEnv.stored];
+      await persistTerminal();
+      expect(terminalUpdateStatus()).toBe('completed');
+    });
+  });
 });
 
 describe('foreground Bash checks after removal', () => {
@@ -749,5 +982,100 @@ describe('foreground Bash checks after removal', () => {
 
   it('keeps command_failed without earlier progress', () => {
     expect(resolveRunTerminalConclusion(failedShellMessages())).toMatchObject({ status: 'error', detail: 'command_failed' });
+  });
+});
+
+describe('a desktop scroll that moved nothing', () => {
+  function runEndingIn(kind: 'scroll' | 'click', errorKind: string, earlierClickFailed = false) {
+    const act = (id: string, mutationKind: string): ToolCall => ({
+      id, name: 'computer_use', arguments: { operation: 'act', stateId: 'cua_1', mutation: { kind: mutationKind } },
+    });
+    const failed = (toolCallId: string, failedKind: string): ToolResult => ({
+      toolCallId, success: false, error: 'not done',
+      metadata: {
+        code: 'CUA_ACTION_FAILED',
+        computerUseActionResultV1: {
+          version: 1,
+          delivery: failedKind === 'provider_error' ? 'rejected' : 'confirmed',
+          overall: 'failed',
+          error: { kind: failedKind, message: 'not done' },
+        },
+      },
+    });
+    return resolveRunTerminalConclusion([
+      userMessage('Who owns the Friday delivery?'),
+      ...(earlierClickFailed ? [assistantMessage('', [act('first', 'click')]), toolMessage([failed('first', 'verification_failed')])] : []),
+      assistantMessage('', [act('last', kind)]),
+      toolMessage([failed('last', errorKind)]),
+      assistantMessage('The whole list fits on screen and has no Friday delivery.'),
+    ]);
+  }
+
+  it('does not void the answer', () => {
+    expect(runEndingIn('scroll', 'scroll_unchanged')).toEqual({ status: 'completed' });
+  });
+
+  it.each([
+    ['a scroll that moved without bringing in the expected text', 'scroll', 'verification_failed', false],
+    ['a refused scroll', 'scroll', 'provider_error', false],
+    ['a failed click', 'click', 'verification_failed', false],
+    ['an earlier failed click', 'scroll', 'scroll_unchanged', true],
+  ] as const)('still fails the run after %s', (_name, kind, errorKind, earlierClickFailed) => {
+    expect(runEndingIn(kind, errorKind, earlierClickFailed)).toMatchObject({ status: 'error', code: 'computer_use_failed' });
+  });
+});
+
+describe('isStoredRunDelegateHandoff', () => {
+  it('returns true when the current run accepted or queued a delegate_task handoff', async () => {
+    const delegateCall: ToolCall = { id: 'd1', name: 'delegate_task', arguments: { short_name: '园艺录入' } };
+    const spy = vi.spyOn(getSessionManager(), 'getMessages').mockResolvedValueOnce([
+      userMessage('完善文稿'),
+      assistantMessage('我先把这项任务交给后台执行。', [delegateCall]),
+      toolMessage([{
+        toolCallId: 'd1',
+        success: true,
+        output: '已交给后台任务处理。',
+        metadata: { sessionTask: { outcome: 'accepted', tasks: [{ taskId: 'bg-1' }] } },
+      }]),
+    ]);
+    try {
+      await expect(isStoredRunDelegateHandoff('session-handoff-1')).resolves.toBe(true);
+    } finally {
+      spy.mockRestore();
+    }
+  });
+
+  it('returns false on normal completed replies or a subsequent background-wake reporting turn', async () => {
+    const delegateCall: ToolCall = { id: 'd1', name: 'delegate_task', arguments: { short_name: '园艺录入' } };
+    const spy = vi.spyOn(getSessionManager(), 'getMessages')
+      .mockResolvedValueOnce([
+        userMessage('你好'),
+        assistantMessage('你好，有什么可以帮你？'),
+      ])
+      .mockResolvedValueOnce([
+        userMessage('完善文稿'),
+        assistantMessage('我先把这项任务交给后台执行。', [delegateCall]),
+        toolMessage([{
+          toolCallId: 'd1',
+          success: true,
+          output: '已交给后台任务处理。',
+          metadata: { sessionTask: { outcome: 'accepted', tasks: [{ taskId: 'bg-1' }] } },
+        }]),
+        {
+          id: 'wake-1',
+          role: 'user',
+          content: '后台任务已完成',
+          isMeta: true,
+          timestamp: Date.now(),
+          metadata: { relayedInput: { source: 'background-wake', taskId: 'bg-1' } },
+        },
+        assistantMessage('已经在 TextEdit 中录入完成。'),
+      ]);
+    try {
+      await expect(isStoredRunDelegateHandoff('session-normal-1')).resolves.toBe(false);
+      await expect(isStoredRunDelegateHandoff('session-wake-1')).resolves.toBe(false);
+    } finally {
+      spy.mockRestore();
+    }
   });
 });

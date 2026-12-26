@@ -269,7 +269,7 @@ describe('AgentErrorCard', () => {
 
     expect(screen.queryByRole('alert')).toBeNull();
     expect(screen.getByTestId('rate-limited-error-line').className).toContain('text-xs');
-    expect(screen.getByText('模型服务商限流，稍后重试')).toBeTruthy();
+    expect(screen.getByText('模型服务暂时限流，稍后重试')).toBeTruthy();
     expect(screen.queryByText(/实际使用/)).toBeNull();
     expect(screen.queryByText(/查看技术详情/)).toBeNull();
     expect(screen.queryByText(/换个模型/)).toBeNull();
@@ -432,6 +432,30 @@ describe('AgentErrorPresentation 失败卡建议不含工程黑话', () => {
   });
 });
 
+describe('unsaved team message card', () => {
+  beforeEach(() => useAppStore.setState({ developerMode: false }));
+  afterEach(() => { cleanup(); i18nState.language = 'zh'; });
+
+  it.each([
+    ['TEAM_BRIEF_UNSAVED', 'zh', '最终结论没能写进这个会话', /资料库里.*切换到这个会话所在的空间/],
+    ['TEAM_BRIEF_UNSAVED', 'en', 'The final conclusion could not be saved to this conversation', /in your Library.*switch to this conversation’s space/],
+    ['TEAM_NOTICE_ARCHIVED', 'zh', '团队的收尾说明没能写进这个会话', /资料库里，标题以「未交付」开头.*切换到这个会话所在的空间/],
+    ['TEAM_NOTICE_ARCHIVED', 'en', "The team's closing note could not be saved to this conversation", /in your Library, under a title starting with “Not delivered”.*switch to this conversation’s space/],
+    // Nothing was kept, so the card must not send anyone looking for it.
+    ['TEAM_NOTICE_UNSAVED', 'zh', '团队的收尾说明没能写进这个会话', /^(?!.*(资料库|面板)).*没有交付结论/s],
+    ['TEAM_NOTICE_UNSAVED', 'en', "The team's closing note could not be saved to this conversation", /^(?!.*(Library|panel)).*delivered no conclusion/s],
+  ] as const)('explains %s in %s and never offers to run the request again', (code, language, title, where) => {
+    i18nState.language = language;
+    const error = classifyAgentError({ code, message: code });
+    if (!error) throw new Error('expected a failure card');
+    renderCard(error);
+    expect(screen.getByRole('alert').textContent).toContain(title);
+    expect(screen.getByRole('alert').textContent).toMatch(where);
+    expect(screen.getByRole('alert').textContent).not.toContain(code);
+    expect(screen.queryAllByRole('button')).toEqual([]);
+  });
+});
+
 describe('usage_limit card', () => {
   const originalTz = process.env.TZ;
   afterEach(() => {
@@ -469,6 +493,14 @@ describe('resolveAgentErrorCopy / buildAgentErrorReport', () => {
   it('resolves copy per category with zh i18n', () => {
     expect(resolveAgentErrorCopy({ category: 'concurrency' }, zh).title).toBe('模型账号并发已满');
     expect(resolveAgentErrorCopy({ category: 'generic' }, zh).title).toBe('运行失败');
+  });
+
+  it('renders persisted double silence in the active language instead of the generic failure', () => {
+    const error = { category: 'generic' as const, rawMessage: '模型连续两次没有响应。已完成的步骤都保留了。' };
+    expect(resolveAgentErrorCopy(error, zh).suggestion).toContain('发送“/ 继续”接着做');
+    const translated = resolveAgentErrorCopy(error, en, 'en-US');
+    expect(translated.title).toContain('The model did not respond twice');
+    expect(translated.suggestion).toContain('bottom right');
   });
 
   it('resolves image-limit copy in both languages', () => {
@@ -624,7 +656,7 @@ describe('AgentErrorPresentation 连续同因失败折叠', () => {
     expect(screen.queryByRole('alert')).toBeNull();
   });
 
-  it('rate_limited 参与折叠：非段内最新压成灰字行「没有回复 · 模型服务限流」，最新保留重试灰字行并附带连续次数句', () => {
+  it('rate_limited 参与折叠：非段内最新压成灰字行「没有回复 · 模型服务暂时限流」，最新保留重试灰字行并附带连续次数句', () => {
     const { unmount } = render(
       <AgentErrorPresentation
         error={makeError({ category: 'rate_limited', httpStatus: 429 })}
@@ -635,7 +667,6 @@ describe('AgentErrorPresentation 连续同因失败折叠', () => {
     );
 
     const mutedLine = screen.getByTestId('agent-error-muted-line');
-    expect(mutedLine.textContent).toBe('没有回复 · 模型服务限流');
     expect(screen.queryByTestId('rate-limited-error-line')).toBeNull();
     expect(screen.queryByRole('button', { name: '重试' })).toBeNull();
     expect(screen.queryByRole('alert')).toBeNull();
@@ -651,7 +682,9 @@ describe('AgentErrorPresentation 连续同因失败折叠', () => {
     );
 
     const latestLine = screen.getByTestId('rate-limited-error-line');
-    expect(latestLine.textContent).toContain('模型服务商限流，稍后重试');
+    expect(latestLine.textContent).toContain(mutedLine.textContent?.replace('没有回复 · ', ''));
+    expect(mutedLine.textContent).toBe('没有回复 · 模型服务暂时限流');
+    expect(latestLine.textContent).toContain('模型服务暂时限流，稍后重试');
     expect(latestLine.textContent).toContain('同样的问题已连续出现 2 次。');
     expect(screen.getByRole('button', { name: '重试' })).toBeTruthy();
     expect(screen.queryByRole('alert')).toBeNull();
@@ -723,12 +756,12 @@ describe('AgentErrorPresentation 连续同因失败折叠', () => {
     const mutedLines = screen.getAllByTestId('agent-error-muted-line');
     expect(mutedLines).toHaveLength(4);
     for (const line of mutedLines) {
-      expect(line.textContent).toBe('没有回复 · 模型服务限流');
+      expect(line.textContent).toBe('没有回复 · 模型服务暂时限流');
     }
 
     const retryLines = screen.getAllByTestId('rate-limited-error-line');
     expect(retryLines).toHaveLength(1);
-    expect(retryLines[0].textContent).toContain('模型服务商限流，稍后重试');
+    expect(retryLines[0].textContent).toContain('模型服务暂时限流，稍后重试');
     expect(retryLines[0].textContent).toContain('重试');
     expect(retryLines[0].textContent).toContain('同样的问题已连续出现 5 次。');
     expect(screen.queryByRole('alert')).toBeNull();
@@ -771,10 +804,18 @@ describe('AgentErrorPresentation 连续同因失败折叠', () => {
     expect(screen.getAllByTestId('agent-error-muted-line')).toHaveLength(2);
     expect(screen.getAllByTestId('rate-limited-error-line')).toHaveLength(1);
     expect(screen.getByTestId('rate-limited-error-line').textContent).toContain('同样的问题已连续出现 3 次。');
-    expect(screen.getByTestId('rate-limited-error-line').textContent).toContain('模型服务商限流，稍后重试');
+    expect(screen.getByTestId('rate-limited-error-line').textContent).toContain('模型服务暂时限流，稍后重试');
     expect(screen.queryByRole('alert')).toBeNull();
     fireEvent.click(screen.getByRole('button', { name: '重试' }));
     expect(send).toHaveBeenCalledWith('第 3 次尝试：请重试后台浏览器任务并告诉我页面标题');
+  });
+
+  it('generic HTTP 503 names the temporary model service error', () => {
+    renderCard(makeError({ category: 'generic', httpStatus: 503, rawMessage: 'Service Unavailable' }));
+    const card = screen.getByRole('alert');
+    expect(card.textContent).toContain('模型服务暂时出错（503）');
+    expect(card.textContent).toContain('这不是你的操作造成的');
+    expect(card.textContent).not.toContain('请重试一次');
   });
 
   it('generic 卡仅当 rawMessage 为脱敏后可读同语种短句时显示「服务商返回：「…」」，堆栈/JSON/URL/token/超长/异语种均不显示', () => {
@@ -782,6 +823,7 @@ describe('AgentErrorPresentation 连续同因失败折叠', () => {
       category: 'generic',
       rawMessage: '当前区域算力维护中，请稍后再试',
     }));
+    expect(screen.getByRole('alert').textContent).not.toContain(zh.agentError.categories.generic.suggestion);
     const reasonEl = screen.getByTestId('agent-error-provider-reason');
     expect(reasonEl.textContent).toBe('服务商返回：「当前区域算力维护中，请稍后再试」');
     cleanup();

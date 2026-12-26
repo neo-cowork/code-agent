@@ -232,7 +232,7 @@ describe('typesafeProvider jev route', () => {
 
     expect(officialBody).toEqual({ state: STATE, model: JEV_MODEL, questions: QUESTIONS });
     expect(openrouterBody).toEqual({ ...officialBody, model: JEV_OPENROUTER_MODEL });
-    expect(openrouterBody.model).toBe('typesafe/jev-1.13');
+    expect(openrouterBody.model).toBe('typesafe/jev-1.16');
   });
 
   it('the same answers payload is returned for noul, choice, and score on both routes', async () => {

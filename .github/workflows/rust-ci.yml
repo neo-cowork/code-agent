@@ -48,6 +48,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v5
 
+      - uses: ./.github/actions/isolate-neo-cloud
+
       - name: Cache Rust build
         uses: Swatinem/rust-cache@v2
         with:

@@ -1,4 +1,5 @@
 import { clearEnvResumeWaiter } from './envResumeWaiter';
+import { carriedEnvResumePending } from './envResumeCheckpoint';
 import { parkEnvBlockedRun, readEnvContinuationPlan, type DurableParkInput } from './envRunParking';
 import {
   createRunContext,
@@ -17,21 +18,14 @@ import {
   type RunOwnerLease,
 } from '../../shared/contract/durableRun';
 import type { ExternalAgentEngineKind } from '../../shared/contract/agentEngine';
-import type {
-  DurableCheckpointInput,
-  DurableTerminalInput,
-  RunKernelAdapter,
-} from './durableRunKernel';
+import type { DurableCheckpointInput, DurableTerminalInput, RunKernelAdapter } from './durableRunKernel';
 import type { RunRehydrationPlan } from './durableRunStores';
 import {
   createRunTraceContext,
   type RunTraceContext,
 } from '../telemetry/runTraceContext';
 import { getTelemetryService } from '../telemetry/telemetryService';
-import {
-  AgentTeamDurableRuntime,
-  configureAgentTeamDurableRuntime,
-} from '../agent/agentTeamDurableAdapter';
+import { AgentTeamDurableRuntime, configureAgentTeamDurableRuntime } from '../agent/agentTeamDurableAdapter';
 import {
   BackgroundSubagentDurableLedger,
   configureBackgroundSubagentDurableLedger,
@@ -62,6 +56,7 @@ import { armQuotaWaitOnPark, clearQuotaWaitTimer } from './quotaWaitTimer';
 import { resolveAdoptedRecoveryWorkspace } from './adoptedRecoveryWorkspace';
 import { createLogger } from '../services/infra/logger';
 
+import type { BackgroundRunOwner } from './cancelOwnedRun';
 import { settleParentRunTerminal } from './parentRunTerminalSettlement';
 import { settleDetachedToolOperations } from './detachedToolOperations';
 import { backgroundPrimaryRunEnded, backgroundPrimaryRunRegistered } from '../session/backgroundSettlementHold';
@@ -107,6 +102,8 @@ export class RunRegistry implements AgentTeamDurableParentHost {
   private readonly idleTransitionListeners = new Set<() => void>();
   private readonly serializeDurableMutation = createKeyedSerializer();
   private kernel: RunKernelAdapter | null = null;
+  /** Bound by the manager using this registry. Standalone registries have only raw handles. */
+  backgroundRunOwner?: BackgroundRunOwner;
 
   configureDurableKernel(kernel: RunKernelAdapter): void {
     this.kernel = kernel;
@@ -154,45 +151,31 @@ export class RunRegistry implements AgentTeamDurableParentHost {
     input: CreateRunContextInput,
     parentRunId: string,
     now = Date.now(),
+    options?: { linkParentProjection?: boolean },
   ): Promise<RunHandle> {
     const context = createRunContext(input);
-    await this.prepareAgentTeamChild({
-      parentRunId,
-      teamRunId: context.runId,
-      treeId: context.runId,
-      logicalOperationId: context.runId,
-      sideEffect: true,
-      now,
-      initialStatus: 'running',
-    });
+    const linkParent = options?.linkParentProjection !== false;
     let created;
-    try {
-      created = await this.requireKernel().createNativeRun({
-        runId: context.runId,
-        sessionId: context.sessionId,
-        parentRunId,
-        now,
+    if (linkParent) {
+      await this.prepareAgentTeamChild({
+        parentRunId, teamRunId: context.runId, treeId: context.runId, logicalOperationId: context.runId,
+        sideEffect: true, now, initialStatus: 'running',
       });
-      await this.projectAuxiliaryChildAccepted(parentRunId, context.runId, now);
-    } catch (error) {
-      await this.projectAgentTeamChildTerminal({
-        parentRunId,
-        teamRunId: context.runId,
-        status: 'failed',
-        resultRef: `auxiliary-child:${context.runId}:start-failed`,
-        now,
-      }).catch(() => undefined);
-      throw error;
+      try {
+        created = await this.requireKernel().createNativeRun({ runId: context.runId, sessionId: context.sessionId, parentRunId, now });
+        await this.projectAuxiliaryChildAccepted(parentRunId, context.runId, now);
+      } catch (error) {
+        await this.projectAgentTeamChildTerminal({
+          parentRunId, teamRunId: context.runId, status: 'failed', resultRef: `auxiliary-child:${context.runId}:start-failed`, now,
+        }).catch((projErr) => logger.warn('Failed to project failed auxiliary child start', { runId: context.runId, parentRunId, error: String(projErr) }));
+        throw error;
+      }
+    } else {
+      created = await this.requireKernel().createNativeRun({ runId: context.runId, sessionId: context.sessionId, parentRunId, now });
     }
     const traceContext = createRunTraceContext({
-      runId: context.runId,
-      sessionId: context.sessionId,
-      attempt: created.attempt.attempt,
-      ownerEpoch: created.owner.epoch,
-      engine: created.envelope.engine.kind,
-      workspace: context.workspace,
-      parentRunId,
-      processInstanceId: created.owner.processInstanceId,
+      runId: context.runId, sessionId: context.sessionId, attempt: created.attempt.attempt, ownerEpoch: created.owner.epoch,
+      engine: created.envelope.engine.kind, workspace: context.workspace, parentRunId, processInstanceId: created.owner.processInstanceId,
     });
     const handle = createRunHandle(context, traceContext);
     this.registerHandle(handle, false);
@@ -447,8 +430,7 @@ export class RunRegistry implements AgentTeamDurableParentHost {
     const workspace = path.resolve(handle.context.workspace);
     const cwd = path.resolve(handle.context.cwd);
     const descriptor: NativeRecoveryDescriptor = {
-      schemaVersion: 1,
-      kind: 'native',
+      schemaVersion: 1, kind: 'native',
       sourceMessageId: input.sourceMessageId,
       provider: input.provider,
       model: input.model,
@@ -458,11 +440,11 @@ export class RunRegistry implements AgentTeamDurableParentHost {
         fingerprint: createHash('sha256').update(workspace).digest('hex'),
         scope: handle.context.workspaceScope,
       },
-      logicalOperationId: input.logicalOperationId,
-      operationId,
+      logicalOperationId: input.logicalOperationId, operationId,
       phase: input.phase,
       checkpointSequence: envelope.cursor.checkpointSeq + 1,
       ...(input.isGoalRun ? { isGoalRun: true } : {}), ...(input.goalState ? { goalState: input.goalState } : {}),
+      ...carriedEnvResumePending(this.durableCheckpointStates.get(input.runId)),
     };
     await this.checkpointDurable(input.runId, {
       now,
@@ -519,6 +501,7 @@ export class RunRegistry implements AgentTeamDurableParentHost {
       operation,
     ];
     const workspace = path.resolve(handle.context.workspace);
+    // First tool dispatch ends the env-resume window (do not carry envResumePending).
     const descriptor: NativeRecoveryDescriptor = {
       schemaVersion: 1,
       kind: 'native',
@@ -644,12 +627,18 @@ export class RunRegistry implements AgentTeamDurableParentHost {
     });
   }
 
+  resumeAgentTeam(plan: RunRehydrationPlan, state: import('../agent/agentTeamDurableTypes').AgentTeamCheckpointState) {
+    return new AgentTeamDurableRuntime(this.requireKernel(), this).resume(plan, state, this);
+  }
+
   async terminalDurable(
     runId: string,
     input: Omit<DurableTerminalInput, 'runId' | 'attempt' | 'owner'>,
     expected?: RunHandle,
+    expectedEpoch?: number,
   ) {
     return this.serializeDurableMutation(runId, async () => {
+      if (expectedEpoch !== undefined && this.requireDurableOwner(runId).owner.epoch !== expectedEpoch) throw new Error('STALE_TEAM_OWNER');
       assertCurrentDurableHandle('terminal', runId, expected, this.handlesByRunId.get(runId), this.durableOwners.get(runId));
       const live = this.requireDurableOwner(runId);
       if (input.status === 'completed') await settleDetachedToolOperations(this.durableEnvelopes.get(runId), (cp) => this.checkpointDurable(runId, { ...cp, state: this.durableCheckpointStates.get(runId) }));
@@ -666,7 +655,7 @@ export class RunRegistry implements AgentTeamDurableParentHost {
       this.endAttemptSpan(runId, input.status === 'completed' ? 'ok' : input.status === 'cancelled' ? 'cancelled' : 'error', {
         'terminal.status': input.status,
       });
-      await settleParentRunTerminal(envelope, childRunId => this.get(childRunId));
+      await settleParentRunTerminal(envelope, this);
       this.unregister(runId, expected);
       return envelope;
     });
@@ -942,6 +931,8 @@ export class RunRegistry implements AgentTeamDurableParentHost {
   }
 
   hasSession(sessionId: string): boolean { return this.runIdBySessionId.has(sessionId); }
+
+  ownedDurableRunIds(): string[] { return [...this.durableOwners.keys()]; }
 
   hasDurableOwner(runId: string): boolean { return this.durableOwners.has(runId); }
 

@@ -1,3 +1,5 @@
+import os from 'node:os';
+import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   sandboxDeniedWritePath,
@@ -408,6 +410,69 @@ describe('sandboxDeniedWritePath', () => {
     expect(sandboxDeniedWritePath("chmod: changing permissions of '/x': Read-only file system")).toBeUndefined();
     expect(sandboxDeniedWritePath('chmod: Unable to change file mode on foo: Operation not permitted')).toBeUndefined();
   });
+
+  it('matches shell redirection targets by full normalized path rather than basename alone', () => {
+    // Same basename in a different directory must not misclassify /bin/ps exec denial as a redirect write
+    expect(
+      sandboxDeniedWritePath('bash: /bin/ps: Operation not permitted', 'ps -axo pid,command > /tmp/output/ps', '/work'),
+    ).toBeUndefined();
+    expect(
+      sandboxDeniedWritePath('bash: /bin/ps: Operation not permitted', 'echo ok > ./ps && /bin/ps', '/work'),
+    ).toBeUndefined();
+    expect(
+      sandboxDeniedWritePath('bash: /tmp/b/out.txt: Operation not permitted', 'echo hi > /tmp/a/out.txt', '/work'),
+    ).toBeUndefined();
+    // Exact full path or canonical /tmp -> /private/tmp match still recognizes real redirects
+    expect(
+      sandboxDeniedWritePath('bash: /work/out.txt: Operation not permitted', 'echo hi > ./out.txt', '/work'),
+    ).toBe('/work/out.txt');
+    expect(
+      sandboxDeniedWritePath('bash: /private/tmp/real-out.txt: Operation not permitted', 'echo hi > /tmp/real-out.txt', '/work'),
+    ).toBe('/private/tmp/real-out.txt');
+    // Shell variable redirect ($HOME / ${HOME}, bare $OUT, or filename with $VAR) matches expanded path
+    // while still rejecting denied command executions (e.g. /bin/ps or custom binary).
+    const homeDesktopOut = path.join(os.homedir(), 'Desktop', 'var-out.txt');
+    expect(
+      sandboxDeniedWritePath(`bash: ${homeDesktopOut}: Operation not permitted`, 'echo x > "$HOME/Desktop/var-out.txt"', '/work'),
+    ).toBe(homeDesktopOut);
+    expect(
+      sandboxDeniedWritePath(`bash: ${homeDesktopOut}: Operation not permitted`, 'echo x > "${HOME}/Desktop/var-out.txt"', '/work'),
+    ).toBe(homeDesktopOut);
+    expect(
+      sandboxDeniedWritePath(`bash: ${homeDesktopOut}: Operation not permitted`, 'OUT=~/Desktop/var-out.txt; echo x > "$OUT"', '/work'),
+    ).toBe(homeDesktopOut);
+    expect(
+      sandboxDeniedWritePath(`bash: ${homeDesktopOut}: Operation not permitted`, `echo x > "${path.join(os.homedir(), 'Desktop')}/$NAME.txt"`, '/work'),
+    ).toBe(homeDesktopOut);
+    expect(
+      sandboxDeniedWritePath('bash: /Users/tester/Other/var-out.pdf: Operation not permitted', `echo x > "${path.join(os.homedir(), 'Desktop')}/$NAME.txt"`, '/work'),
+    ).toBeUndefined();
+    expect(
+      sandboxDeniedWritePath('bash: /bin/ps: Operation not permitted', 'echo x > "$OUT" && /bin/ps', '/work'),
+    ).toBeUndefined();
+    expect(
+      sandboxDeniedWritePath('bash: /Users/tester/bin/mytool: Operation not permitted', 'echo x > "$OUT" && /Users/tester/bin/mytool', '/work'),
+    ).toBeUndefined();
+    // Parent traversal (..) after a variable matches both uncollapsed bash stderr and resolved paths
+    const parentTraversalRaw = path.join(os.homedir(), 'Desktop', 'sub') + '/../var-out.txt';
+    expect(
+      sandboxDeniedWritePath(`bash: ${parentTraversalRaw}: Operation not permitted`, 'D=~/Desktop/sub; echo x > "$D/../var-out.txt"', '/work'),
+    ).toBe(parentTraversalRaw);
+    expect(
+      sandboxDeniedWritePath(`bash: ${homeDesktopOut}: Operation not permitted`, 'D=~/Desktop/sub; echo x > "$D/../var-out.txt"', '/work'),
+    ).toBe(homeDesktopOut);
+    // Unset shell variable expands to empty string (e.g. "$SSHDIR/authorized_keys" -> "/authorized_keys")
+    expect(
+      sandboxDeniedWritePath('/bin/sh: /authorized_keys: Operation not permitted', 'echo x > "$SSHDIR/authorized_keys"', '/work'),
+    ).toBe('/authorized_keys');
+    // Parameter expansions (${OUT:-fallback}, ${f%.md}, $1, $(date)) also match safely
+    expect(
+      sandboxDeniedWritePath(`bash: ${homeDesktopOut}: Operation not permitted`, 'echo x > "${OUT:-/tmp/fallback.txt}"', '/work'),
+    ).toBe(homeDesktopOut);
+    expect(
+      sandboxDeniedWritePath(`bash: ${homeDesktopOut}: Operation not permitted`, 'echo x > "$1"', '/work'),
+    ).toBe(homeDesktopOut);
+  });
 });
 
 // Raw stderr from the in-repo real fixtures (screenshotFailureCause / appleScriptFailure tests)
@@ -427,7 +492,8 @@ describe('diagnoseBashFailure TCC privacy hint', () => {
     const lines = run('screencapture -x /tmp/a.png', SCREENCAPTURE_DENIED);
     expect(lines).toHaveLength(1);
     expect(lines[0]).toContain('「系统设置 > 隐私与安全性 > 屏幕录制」打开 Neo');
-    expect(lines[0]).toContain('重启 Neo');
+    // 授权后新起的 screencapture 进程立即可用（macOS 27 实测），不再让用户重启。
+    expect(lines[0]).not.toContain('重启');
   });
 
   it('-1743 names Automation and is not classed as Screen Recording', () => {
@@ -489,4 +555,30 @@ describe('diagnoseBashFailure TCC privacy hint', () => {
   it('unrelated numbers do not trip the accessibility pattern', () => {
     expect(run('node x.js', 'error code -10020 at line 1002')).toEqual([]);
   });
+});
+
+describe('diagnoseBashFailure network denial hint', () => {
+  // Captured from a sandboxed `python3 -c 'urllib.request.urlopen("https://example.com")'` and node fetch.
+  it.each([
+    'urllib.error.URLError: <urlopen error [Errno 1] Operation not permitted>',
+    'Error: getaddrinfo ENOTFOUND example.com',
+  ])('a script that cannot reach the network is told how to download first: %s', (stderr) => {
+    const run = (command: string, sandboxed: boolean) => diagnoseBashFailure({ command, stderr, code: 1, sandboxed, platform: 'darwin', env: {} }).join('\n');
+    expect(run('python3 fetch.py', true)).toContain('curl -o');
+    expect(run('python3 fetch.py', true)).not.toContain('工作目录外的写入');
+    expect(run('python3 fetch.py', false)).toBe('');
+    expect(run('curl https://example.com', true)).not.toContain('curl -o');
+  });
+});
+
+it('读 .env 被沙盒拦下时，告诉模型怎么请用户确认', () => {
+  for (const stderr of ['cat: .env: Operation not permitted', "PermissionError: [Errno 1] Operation not permitted: '.env'", "Error: EPERM: operation not permitted, open '/w/.env.local'"]) {
+    expect(diagnoseBashFailure({ command: 'python3 a.py', stderr, code: 1, sandboxed: true, workingDirectory: '/w', platform: 'darwin', env: {} }).join(), stderr).toContain('.env 的路径直接写进命令');
+  }
+  expect(diagnoseBashFailure({ command: 'cp a /other/.env', stderr: 'cp: /other/.env: Operation not permitted', code: 1, sandboxed: true, workingDirectory: '/w', platform: 'darwin', env: {} }).join()).toContain('沙盒只允许写');
+});
+
+it('依赖安装脚本改不了 .husky 时，提示 --ignore-scripts', () => {
+  const stderr = "Error: EPERM: operation not permitted, mkdir '/w/.husky/_'";
+  expect(diagnoseBashFailure({ command: 'npm install', stderr, code: 1, sandboxed: true, workingDirectory: '/w', platform: 'darwin', env: {} }).join()).toContain('--ignore-scripts');
 });

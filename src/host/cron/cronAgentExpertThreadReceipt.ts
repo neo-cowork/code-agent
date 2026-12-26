@@ -24,10 +24,12 @@ type CronExpertThreadReceiptInput = {
   executionId?: string;
   startedAt: number;
   succeeded: boolean;
+  notDone?: boolean;
   finalAssistantText: string;
   error?: unknown;
   automationType: SessionAutomationType;
   workingDirectory?: string;
+  useQuickChats?: boolean;
 };
 
 function truncateText(value: string, maxChars: number): string {
@@ -50,7 +52,7 @@ function formatReceiptContent(input: CronExpertThreadReceiptInput): string {
   const ranAt = new Date(input.startedAt).toLocaleString(locale === 'en' ? 'en-US' : 'zh-CN');
   const summary = truncateText(readableCronRunText(input.finalAssistantText), RECEIPT_SUMMARY_MAX_CHARS);
   const resultLine = input.succeeded
-    ? copy.succeeded
+    ? (input.notDone ? copy.notDone : copy.succeeded)
     : copy.failed(truncateText(errorText(input.error, locale), RECEIPT_ERROR_MAX_CHARS));
   const conclusion = summary || (input.succeeded
     ? copy.noConclusion
@@ -74,6 +76,7 @@ export async function appendCronAgentExpertThreadReceipt(
   const sessionManager = getSessionManager();
   const expertThreadSessionId = await ensureCronReceiptThread({
     roleId: input.roleId, title: input.roleId, workingDirectory: input.workingDirectory,
+    workspaceSessionId: input.useQuickChats ? undefined : input.cronSessionId,
   });
   const message: Message = {
     id: `cron-expert-receipt:${input.executionId ?? input.cronSessionId}`,

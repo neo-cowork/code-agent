@@ -12,6 +12,8 @@ export interface DurableParkInput {
   envBlocked?: RunEnvelope['envBlocked'];
   /** A failed continue stays manually continuable, without restarting its polling budget. */
   armEnvWaiter?: boolean;
+  /** Optional pending-operation override when rolling back a failed read-only replay attempt. */
+  pendingOperations?: RunEnvelope['pendingOperations'];
 }
 
 export async function parkEnvBlockedRun(registry: RunRegistry, runId: string, input: DurableParkInput): Promise<void> {
@@ -21,7 +23,7 @@ export async function parkEnvBlockedRun(registry: RunRegistry, runId: string, in
   const now = input.now ?? Date.now();
   await registry.checkpointDurable(runId, {
     now, status: 'waiting', state: registry.getDurableCheckpointState(runId),
-    engineCursor: envelope.cursor.engineCursor, pendingOperations: envelope.pendingOperations ?? [],
+    engineCursor: envelope.cursor.engineCursor, pendingOperations: input.pendingOperations ?? envelope.pendingOperations ?? [],
     childRuns: envelope.childRuns, interruptCause: 'env_blocked', envBlocked: input.envBlocked,
     events: [{ type: 'run_interrupted', payload: { cause: 'env_blocked', envBlocked: input.envBlocked }, recordedAt: now }],
   });

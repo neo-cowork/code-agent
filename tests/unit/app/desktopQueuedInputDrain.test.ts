@@ -289,6 +289,40 @@ describe('desktop queued input drain', () => {
     }));
   });
 
+  it('broadcasts queued after send failure and delivers only the edited retry once', async () => {
+    const repository = createRepository();
+    const sessionId = 'retry-session';
+    const id = 'original';
+    repository.enqueue({ id, sessionId, envelope: { content: 'first' } });
+    const settled: QueuedInputSettledEvent[] = [];
+    const delivered: string[] = [];
+    const failure = Promise.withResolvers<void>();
+    const send = vi.fn(async (envelope: ConversationEnvelope) => {
+      delivered.push(envelope.content);
+    }).mockImplementationOnce(() => failure.promise);
+    const manager = new TestTaskManager();
+    register(manager, { sendMessage: send }, repository, settled);
+    const trigger = () => {
+      manager.transition(sessionId, 'running');
+      manager.transition(sessionId, 'idle');
+    };
+
+    trigger();
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(settled).toEqual([{ sessionId, id, status: 'sending' }]);
+    failure.reject(new Error('offline'));
+    await vi.waitFor(() => expect(settled.at(-1)).toEqual({ sessionId, id, status: 'queued' }));
+    expect(delivered).toEqual([]);
+    expect(repository.listBySession(sessionId)).toMatchObject([{ id, status: 'queued', retryCount: 1 }]);
+    expect(repository.updateEnvelope(id, JSON.stringify({ content: 'edited' }))).toBe(true);
+    trigger();
+    await vi.waitFor(() => expect(settled.at(-1)?.status).toBe('consumed'));
+    expect(settled.map(event => event.status)).toEqual(['sending', 'queued', 'sending', 'consumed']);
+    expect(repository.listBySession(sessionId)).toMatchObject([{ id, status: 'consumed' }]);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(delivered).toEqual(['edited']);
+  });
+
   it('requeues through the shared retry ceiling, then marks failed and emits a user-visible error', async () => {
     const repository = createRepository();
     repository.enqueue({

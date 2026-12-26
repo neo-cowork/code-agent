@@ -15,6 +15,7 @@ import {
   transitionAssistantFeedback,
   type AssistantFeedbackState,
 } from '../../../src/renderer/utils/sendWithImmediateAssistantFeedback';
+import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { en } from '../../../src/renderer/i18n/en';
 import { zh } from '../../../src/renderer/i18n/zh';
@@ -76,11 +77,42 @@ describe('TurnCard running-tool status after the send placeholder is released', 
   });
   afterEach(() => {
     cleanup();
+    useSessionStore.setState({ pendingUserQuestionsBySessionId: new Map() });
     useAppStore.setState({ language: 'zh', processingSessionIds: new Set<string>(), pendingPermissionRequest: null, pendingPermissionSessionId: null, queuedPermissionRequests: {} });
     vi.useRealTimers();
   });
 
   for (const language of ['zh', 'en'] as const) {
+    it('prioritizes a still-open question beyond 45 seconds only on the active turn (' + language + ')', () => {
+      useAppStore.setState({ language });
+      const label = language === 'zh' ? '在等你回答' : 'Waiting for your answer';
+      const store = useSessionStore.getState();
+      const request = { id: 'format', sessionId, questions: [{ header: 'Format', question: 'PPT or Word?', options: [{ label: 'PPT', description: 'Slides' }, { label: 'Word', description: 'Document' }] }], timestamp: baseTime };
+      const turn = runningWriteTurn();
+      turn.nodes[1].toolCall = { id: 'call-1', name: 'AskUserQuestion', args: { questions: request.questions } };
+      const card = (active: boolean) => <TurnCard turn={turn} sessionId={sessionId} isActiveTurn={active} isSessionProcessing />;
+      store.addPendingUserQuestion({ ...request, sessionId: 'another' });
+      const { rerender } = render(card(true));
+      expect(screen.queryByText(label, { selector: '[role=status]' })).toBeNull();
+      act(() => store.addPendingUserQuestion(request));
+      const immediate = screen.queryByText(label, { selector: '[role=status]' });
+      act(() => vi.advanceTimersByTime(50_000));
+      expect(screen.getByText(label, { selector: '[role=status]' })).toBeTruthy();
+      expect(immediate).toBeTruthy();
+      expect(document.body.textContent).not.toMatch(/深空巡航中|Deep-space cruise/);
+      expect(screen.queryByRole('button', { name: /^(停止|Stop)$/ })).toBeNull();
+      rerender(card(false));
+      expect(screen.queryByText(label, { selector: '[role=status]' })).toBeNull();
+      rerender(card(true));
+      expect(screen.getByText(label, { selector: '[role=status]' })).toBeTruthy();
+      act(() => store.clearPendingUserQuestion(request));
+      expect(screen.queryByText(label, { selector: '[role=status]' })).toBeNull();
+      act(() => store.addPendingUserQuestion(request));
+      expect(screen.getByText(label, { selector: '[role=status]' })).toBeTruthy();
+      act(() => store.clearPendingUserQuestionsForSession(sessionId));
+      expect(screen.queryByText(label, { selector: '[role=status]' })).toBeNull();
+    });
+
     it('shows the running tool and no sending/preparation label once tool_call_start proves the run is live (' + language + ')', () => {
       useAppStore.setState({ language });
       const labels = (language === 'zh' ? zh : en).chat;

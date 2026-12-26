@@ -261,7 +261,15 @@ export class AdaptiveRouter {
     const level = complexity.choice as keyof typeof JEV_ROUTER_LEVEL_SCORES;
     if (!Object.keys(JEV_ROUTER_QUESTIONS.complexity.criteria ?? {}).includes(complexity.choice)
       || complexity.confidence < JEV_ROUTER_THRESHOLDS.minComplexityConfidence) {
-      return fallback('low_confidence_or_invalid_complexity');
+      // 难度没把握只作废难度：同一次回答里的 high_stakes 仍是有效安全信号，照样禁止 simple 档。
+      const estimate = fallback('low_confidence_or_invalid_complexity');
+      if (highStakes < JEV_ROUTER_THRESHOLDS.highStakes || estimate.level !== 'simple') return estimate;
+      return {
+        ...estimate,
+        level: 'moderate',
+        score: JEV_ROUTER_LEVEL_SCORES.moderate,
+        signals: [...estimate.signals, `high_stakes:${highStakes.toFixed(2)}`],
+      };
     }
     const signals = [
       `jev_intent:${intent.choice}`,

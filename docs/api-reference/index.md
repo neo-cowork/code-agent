@@ -32,6 +32,10 @@ Improvements to file operations and search capabilities.
 
 ---
 
+### Settings
+
+- [设置文件 config.json](./config-json.md) - 可改的设置、直接编辑时的检查
+
 ### Hooks System
 
 User-configurable event hooks for custom automation.

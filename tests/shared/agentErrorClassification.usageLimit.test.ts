@@ -85,6 +85,9 @@ describe('detectUsageLimit · 错误码只认结构化形态', () => {
     expect(detectUsageLimit('{"error":{"code":"1308","message":"..."}}')).toEqual({});
     expect(detectUsageLimit('AI_APICallError: code: 1310, retry after window reset')).toEqual({});
     expect(detectUsageLimit('请求失败，错误码 1310，请稍后重试')).toEqual({});
+    // 1316–1321：5 小时/7 天上限且不能超额付费；1302/1305 是临时太忙，1309/1311 是套餐资格问题。
+    for (const code of [1316, 1318, 1321]) expect(detectUsageLimit(`{"error":{"code":"${code}","message":"..."}}`)).toEqual({});
+    for (const code of [1302, 1305, 1309, 1311, 1322]) expect(detectUsageLimit(`{"error":{"code":"${code}","message":"..."}}`)).toBeUndefined();
     expect(detectUsageLimit({ statusCode: 429, message: REAL_BODY })).toEqual({
       windowText: '5 小时',
       resetAt: '2026-11-03T09:34:10.000Z',

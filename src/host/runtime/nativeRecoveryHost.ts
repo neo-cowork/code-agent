@@ -48,6 +48,7 @@ interface NativeRecoveryApprovalResolution {
 }
 
 export interface NativeRecoveryHostPorts {
+  ownsWakeApproval?(sessionId: string, runId: string): boolean;
   /** Missing means the caller supplied a real recovery executor; production fallbacks must opt out explicitly. */
   continuationExecutor?: 'available' | 'unavailable';
   resolveWorkspace(descriptor: NativeRecoveryDescriptor): Promise<
@@ -102,6 +103,11 @@ export interface NativeRecoveryOperationInput {
   descriptor: NativeRecoveryDescriptor;
   operation: PendingOperation;
   onAutoResumeStart?: () => void;
+  /** Optional attempt fence for bounded automatic recovery: aborts/throws when superseded or timed out. */
+  attemptSignal?: AbortSignal;
+  assertAttemptActive?: () => void;
+  /** True only for post-restart Calendar automatic recovery or Retry of a fallback-parked run. */
+  calendarRecoveryFallback?: boolean;
 }
 
 export function isNativeRecoveryDescriptor(value: unknown): value is NativeRecoveryDescriptor {
@@ -137,6 +143,9 @@ export class NativeRecoveryHost {
   }
 
   private async recover(plan: RunRehydrationPlan, now: number, onAutoResumeStart?: () => void) {
+    if (this.ports.ownsWakeApproval?.(plan.envelope.sessionId, plan.envelope.runId)) {
+      return this.failUnrecoverable(plan, now, 'wake_approval_required');
+    }
     const descriptor = plan.checkpoint?.state;
     if (!isNativeRecoveryDescriptor(descriptor)) {
       return this.review(plan, now, 'native_recovery_descriptor_missing');

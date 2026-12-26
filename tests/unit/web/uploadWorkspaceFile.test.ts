@@ -4,7 +4,7 @@
 import fs from 'fs';
 import os from 'os';
 import path from 'path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { UPLOAD_ROOT_DIR, getContentType, isWorkspaceFileAllowed } from '../../../src/web/helpers/upload';
 
 describe('isWorkspaceFileAllowed', () => {
@@ -55,6 +55,29 @@ describe('isWorkspaceFileAllowed', () => {
       fs.rmSync(root, { recursive: true, force: true });
     }
   }
+
+  it('previews a physical task file under a symlinked home without allowing escapes', () => {
+    withSessionRoot((base) => {
+      const home = path.join(base, 'alias');
+      const target = path.join(base, 'real');
+      const task = path.join(target, 'Neo', 'Task_1011_fetch');
+      fs.mkdirSync(task, { recursive: true });
+      fs.symlinkSync(target, home, 'junction');
+      vi.stubEnv('CODE_AGENT_HOME', home);
+      vi.stubEnv('CODE_AGENT_DATA_DIR', path.join(target, '.code-agent'));
+      try {
+        const file = path.join(task, 'page.png');
+        fs.writeFileSync(file, 'png');
+        expect(isWorkspaceFileAllowed(fs.realpathSync(file))).toBe(true);
+        expect(isWorkspaceFileAllowed(path.join(task, '.env'))).toBe(false);
+        fs.symlinkSync(base, path.join(task, 'escape'), 'junction');
+        fs.writeFileSync(path.join(base, 'outside.png'), 'png');
+        expect(isWorkspaceFileAllowed(path.join(task, 'escape', 'outside.png'))).toBe(false);
+      } finally {
+        vi.unstubAllEnvs();
+      }
+    });
+  });
 
   it('allows media files (incl. CJK path) under a bound session working directory', () => {
     withSessionRoot((root) => {

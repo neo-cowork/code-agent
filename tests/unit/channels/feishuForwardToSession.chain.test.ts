@@ -13,6 +13,7 @@ vi.unmock('better-sqlite3');
 const services = vi.hoisted(() => ({
   createSession: vi.fn(),
   getSession: vi.fn(),
+  getMessages: vi.fn(async () => []),
   updateSession: vi.fn(),
   getOrchestrator: vi.fn(),
   getResponseCallback: vi.fn(),
@@ -22,12 +23,13 @@ vi.mock('../../../src/host/services', () => ({
   getSessionManager: () => ({
     createSession: services.createSession,
     getSession: services.getSession,
+    getMessages: services.getMessages,
     updateSession: services.updateSession,
   }),
 }));
 
 vi.mock('../../../src/host/task', () => ({
-  getTaskManager: () => ({ getOrchestrator: services.getOrchestrator }),
+  getTaskManager: () => ({ getOrchestrator: services.getOrchestrator, reconcileSessionContextIfIdle: vi.fn(() => true) }),
 }));
 
 vi.mock('../../../src/host/channels/channelManager', () => ({
@@ -299,11 +301,12 @@ describe('Feishu forwarded discussion through the channel session bridge', () =>
         .filter(({ content }) => !content.includes('收到，开始处理'));
       expect(api.create.mock.calls.map(([request]) => request.data.content).join('\n')).not.toContain(recapCue);
       expect(sentReplies).toHaveLength(2);
+      const senderPrefix = namesAllowed ? `[${speakers[0]}] ` : '';
       for (const [index, sentReply] of sentReplies.entries()) {
         expect.soft(sentReply).toMatchObject({
           receive_id: chatId,
           msg_type: 'text',
-          content: JSON.stringify({ text: `[fixture-forwarder] ${index === 0
+          content: JSON.stringify({ text: `${senderPrefix}${index === 0
             ? `${recap}\n\n（完整内容见 Neo 会话）`
             : expectedFollowUps[style]}` }),
         });

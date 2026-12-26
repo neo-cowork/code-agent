@@ -138,10 +138,11 @@ describe('SessionManager 自动标题', () => {
   });
 
   describe('标题语言跟随用户消息', () => {
-    async function titlePromptFor(message: string, ui: 'zh' | 'en' = 'zh', reply = 'x title'): Promise<{ prompt: string; title: string | undefined }> {
+    async function titlePromptFor(message: string, ui: 'zh' | 'en' = 'zh', reply = 'x title', retry?: string): Promise<{ prompt: string; title: string | undefined }> {
       uiLanguage = ui;
       quickTask.mockClear();
       quickTask.mockImplementationOnce(() => Promise.resolve({ success: true, content: reply }) as never);
+      if (retry) quickTask.mockResolvedValueOnce({ success: true, content: retry });
       const manager = await makeManager();
       const session = await manager.createSession({
         title: '新对话',
@@ -151,6 +152,20 @@ describe('SessionManager 自动标题', () => {
       await settle();
       return { prompt: String((quickTask.mock.calls[0] as unknown[])[0]), title: dbMock.getSession(session.id)?.title as string | undefined };
     }
+
+    it('never stores a reasoning sentence or its 50-character cut', async () => {
+      const sentence = "Today's date is 2026-05-21 and the local timezone is America/Los_Angeles, so tomorrow at 10:00 is 2026-05-22 10:00.";
+      const { title } = await titlePromptFor(
+        "Use the `reminders_create` tool to add a reminder titled 'Send weekly report' due tomorrow at 10:00 in the list 'Neo E2E 专属提醒列表'. Do not use any other list.",
+        'en',
+        sentence,
+        sentence,
+      );
+      expect(title).not.toBe(sentence);
+      expect(title).not.toBe(sentence.slice(0, 50) + '...');
+      expect(title).toBe('add a reminder');
+      expect(quickTask).toHaveBeenCalledTimes(2);
+    });
 
     it('英文消息：提示词要求英文标题，且不再写死中文优先', async () => {
       const { prompt, title } = await titlePromptFor('Summarize the three attached meeting notes into a weekly report', 'zh', 'Weekly report from meeting notes');

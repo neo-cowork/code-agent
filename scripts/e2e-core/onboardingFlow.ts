@@ -4,7 +4,8 @@ import os from 'node:os';
 import path from 'node:path';
 import { readModelCredentialsFromDataDir } from '../../src/host/services/core/secureStorage';
 import { getSettings, putSettings } from './api';
-import { lastAssistantText } from './db';
+import { inSessions, lastAssistantText } from './db';
+import { serverRuntimeDir } from './server';
 import type { FlowDef, ServerInfo } from './types';
 import { driveTurn, openNewSession, sendMessage, sleep } from './ui';
 
@@ -23,7 +24,7 @@ function realrunBin(): string {
 // 把这次调用放进独立进程组，和 server.ts 的 runRealrunDetached 同一办法。
 function realrun(server: ServerInfo, cmd: 'kill9' | 'restart', env?: NodeJS.ProcessEnv): Promise<void> {
   return new Promise((resolve, reject) => {
-    const child = spawn(process.execPath, [realrunBin(), cmd, '--out', server.dir], {
+    const child = spawn(process.execPath, [realrunBin(), cmd, '--out', serverRuntimeDir(server)], {
       env: env ? { ...process.env, ...env } : process.env,
       detached: true,
       stdio: ['ignore', 'pipe', 'pipe'],
@@ -59,29 +60,89 @@ function relayConfig(server: ServerInfo): { baseUrl: string; apiKey: string; mod
 
 let forcedAfter: number;
 
+interface FirstTurnAgentError {
+  code?: unknown;
+  category?: unknown;
+  provider?: unknown;
+  modelId?: unknown;
+  httpStatus?: unknown;
+  rawMessage?: unknown;
+}
+
+function redactErrorText(value: string): string {
+  return value
+    .replace(/Bearer\s+\S+/gi, 'Bearer [REDACTED]')
+    .replace(/\bsk-[A-Za-z0-9_-]+/g, 'sk-[REDACTED]')
+    .replace(/((?:api[_-]?key|token|secret|password|authorization)\s*[:=]\s*)\S+/gi, '$1[REDACTED]')
+    .replace(/(https?:\/\/)([^/\s:@]+):([^/\s@]+)@/gi, '$1[REDACTED]@')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 160);
+}
+
+function findFirstTurnAgentError(rows: Array<Record<string, unknown>>): string | null {
+  for (let i = rows.length - 1; i >= 0; i--) {
+    const row = rows[i];
+    if (row.role !== 'assistant' || typeof row.metadata !== 'string' || !row.metadata) continue;
+    let parsed: { agentError?: FirstTurnAgentError } | null;
+    try {
+      parsed = JSON.parse(row.metadata) as { agentError?: FirstTurnAgentError } | null;
+    } catch {
+      continue;
+    }
+    const err = parsed?.agentError;
+    if (!err || typeof err !== 'object' || Array.isArray(err)) continue;
+    const code = typeof err.code === 'string' && err.code.trim() ? redactErrorText(err.code) : 'unknown';
+    const tags: string[] = [];
+    if (typeof err.provider === 'string' && err.provider.trim()) tags.push(`provider=${redactErrorText(err.provider)}`);
+    if (typeof err.modelId === 'string' && err.modelId.trim()) tags.push(`model=${redactErrorText(err.modelId)}`);
+    if (typeof err.category === 'string' && err.category.trim()) tags.push(`category=${redactErrorText(err.category)}`);
+    if (typeof err.httpStatus === 'number' && Number.isFinite(err.httpStatus)) tags.push(`httpStatus=${err.httpStatus}`);
+    if (typeof err.rawMessage === 'string' && err.rawMessage.trim()) {
+      tags.push(`reason=${redactErrorText(err.rawMessage)}`);
+    }
+    const detail = tags.length > 0 ? ` (${tags.join(', ')})` : '';
+    return `首条消息终态报错（引导已完成且重开未弹向导，非丢事件）：${code}${detail}`;
+  }
+  return null;
+}
+
+function assertValidAssistantMetadata(rows: Array<Record<string, unknown>>): void {
+  for (const row of rows) {
+    if (row.role !== 'assistant' || typeof row.metadata !== 'string' || !row.metadata) continue;
+    let parsed: { agentError?: unknown } | null;
+    try {
+      parsed = JSON.parse(row.metadata) as { agentError?: unknown } | null;
+    } catch {
+      throw new Error('首条消息助手元数据损坏（JSON 解析失败）');
+    }
+    if (parsed?.agentError) {
+      throw new Error('首条消息终态报错（引导已完成且重开未弹向导，非丢事件）：unknown');
+    }
+  }
+}
+
 async function prepare(server: ServerInfo): Promise<void> {
   // kill9 而不是 stop：stop 等 SIGTERM 收尾，超时后进程可能还活着，restart 会拒绝启动
   await realrun(server, 'kill9');
   forcedAfter = Date.now();
-  await realrun(server, 'restart', { [FORCE_ENV]: String(forcedAfter) });
+  await realrun(server, 'restart', {
+    [FORCE_ENV]: String(forcedAfter),
+    ...(server.evalRealRoot ? { CODE_AGENT_EVAL_REAL_ROOT: server.evalRealRoot } : {}),
+  });
   await putSettings(server, { onboarding: { completedAt: 0 } });
   const completedAt = (await getSettings(server)).onboarding?.completedAt;
   if (completedAt) throw new Error(`F18 prepare 首启状态重置失败：onboarding.completedAt=${completedAt}`);
-}
-
-async function cleanup(server: ServerInfo): Promise<void> {
-  // 摘掉钩子再重启一次：后面的流程/下一轮跑批不能看到首启引导
-  delete process.env[FORCE_ENV];
-  await realrun(server, 'kill9');
-  await realrun(server, 'restart');
 }
 
 export const f18: FlowDef = {
   id: 'F18',
   title: '第一次打开，配好模型开始聊',
   requiresFirstRun: true,
+  // 引导会把默认路由从 dogfood 改为 custom。复用或重启这份配置会触发夜跑核价保护。
+  // 由 runner 在 finally 停掉独立服务，强制首启标记只传给 prepare 的子进程。
+  freshServerPerAttempt: true,
   prepare,
-  cleanup,
   steps: [
     {
       text: '首次打开，出现「初始化 Neo」引导。',
@@ -126,6 +187,11 @@ export const f18: FlowDef = {
         env.sessionIds.push(await openNewSession(page));
         await sendMessage(page, FIRST_MESSAGE);
         await driveTurn(page, {}, 240_000);
+        // 保留 reload 前的首回合现场，包括终态错误。重开后的截图由 runner 保存。
+        if (await page.getByText(FIRST_MESSAGE, { exact: true }).first().isVisible()) {
+          await page.screenshot({ path: path.join(path.dirname(env.sseFile), 'shots', path.basename(env.sseFile, '.sse') + '-first.png') });
+          env.note('重开前首条用户消息可见');
+        }
       },
     },
     {
@@ -146,10 +212,17 @@ export const f18: FlowDef = {
         await page.getByTestId('sidebar-new-task').waitFor({ timeout: 30_000 });
         await sleep(6_000);
         if (await page.getByTestId('onboarding-welcome').isVisible().catch(() => false)) throw new Error('完成引导并重开后，首启引导又弹出来了');
+        env.note('重开后引导未再出现');
         const { data } = await env.readDb();
+        const sessionMessages = inSessions(data.messages, env.sessionIds);
+        // 先判结构化终态 agentError 再判空正文：首字节超时等零输出终错 content 为空，先判 !reply 会误报成引导未生效或页面丢事件。
+        const terminalError = findFirstTurnAgentError(sessionMessages);
+        if (terminalError) throw new Error(terminalError);
         const reply = lastAssistantText(data, env.sessionIds);
         if (!reply) throw new Error('完成引导后第一条消息没有收到回复');
-        env.note('重开后引导未再出现，数据库中有首条消息的回复');
+        // 放行保留正文前拒绝损坏的助手 metadata 或非对象真值 agentError，且不外泄原始 metadata。
+        assertValidAssistantMetadata(sessionMessages);
+        env.note('数据库中有首条消息的回复');
       },
     },
   ],

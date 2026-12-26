@@ -548,6 +548,7 @@ export class CloudConfigService {
       }
 
       const response = await fetch(CLOUD_ENDPOINTS.config, {
+        redirect: 'error',
         method: 'GET',
         headers,
         signal: controller.signal,

@@ -164,6 +164,16 @@ describe('normalizeAssistantMessagePayload', () => {
     expect(normalizeAssistantMessagePayload({})).toEqual({});
   });
 
+  it('drops a malformed live responder without losing turn correlation', () => {
+    const correlation = { turnId: 'live' };
+    const turnQuality = {
+      memory: { blocks: [] }, strategy: { provider: 'test', model: 'test' },
+      score: { breakdown: [] }, capabilities: { agentName: { invalid: true } },
+    };
+    expect(normalizeAssistantMessagePayload({ metadata: { correlation, turnQuality } })?.metadata)
+      .toEqual({ correlation });
+  });
+
   it('过滤非法 toolCall / artifact / contentPart', () => {
     const result = normalizeAssistantMessagePayload({
       id: 'a1',
@@ -348,6 +358,10 @@ describe('normalizeModelDecisionPayload', () => {
       ...base,
       role: 'main',
       fallbackFrom: 'kimi',
+      fallbackRoute: {
+        from: { provider: 'custom-provider', model: 'relay-text' },
+        to: { provider: 'deepseek', model: 'ds' },
+      },
       fallbackKind: 'capability',
       fallbackCapability: 'vision',
       turnId: 't',
@@ -450,6 +464,10 @@ describe('normalizeModelDecisionPayload', () => {
     expect(result).toMatchObject({
       role: 'main',
       fallbackFrom: 'kimi',
+      fallbackRoute: {
+        from: { provider: 'custom-provider', model: 'relay-text' },
+        to: { provider: 'deepseek', model: 'ds' },
+      },
       fallbackKind: 'capability',
       fallbackCapability: 'vision',
       turnId: 't',
@@ -482,12 +500,14 @@ describe('normalizeModelDecisionPayload', () => {
     const result = normalizeModelDecisionPayload({
       ...base,
       providerHealthSnapshot: { provider: 'p' }, // 缺 status/sampledAt
+      fallbackRoute: { from: { provider: 'custom-provider' }, to: { model: 'ds' } },
       externalEngine: { kind: 'codex_cli' }, // 缺必填
       toolStrategy: { visibleToolCount: 1 }, // 缺必填
       capabilityNeeds: 'not-array',
     });
     expect(result).toMatchObject({ requestedProvider: 'kimi' });
     expect(result?.providerHealthSnapshot).toBeUndefined();
+    expect(result?.fallbackRoute).toBeUndefined();
     expect(result?.externalEngine).toBeUndefined();
     expect(result?.toolStrategy).toBeUndefined();
     expect(result?.capabilityNeeds).toBeUndefined();

@@ -19,19 +19,25 @@
 // 本模块不注册任何 agent 可调用工具（no-self-revoke），消费方见
 // preAskGrant.ts / grantLedger.ts / orchestratorPermissions.ts。
 
+import path from 'node:path';
 import type BetterSqlite3 from 'better-sqlite3';
 import { TOOL_GRANT_TIERS } from '../../shared/constants/timeouts';
 import { usesCommand24hGrant } from './commandGrantTarget';
 import { getDatabase } from '../services/core/databaseService';
+import { isBashToolName } from '../tools/toolNames';
 import { createLogger } from '../services/infra/logger';
 
 const logger = createLogger('ToolGrantStore');
 
-export type ToolGrantTier = 'session' | 'run' | '24h';
+export type ToolGrantTier = 'session' | 'run' | '24h' | 'always';
+
+/** 「始终允许」与 24h 档同表同键，只是到期时刻取不到；撤销走同一条。 */
+const NEVER_EXPIRES = Number.MAX_SAFE_INTEGER;
 
 export type ToolGrantListItem =
   | { tier: 'run' | 'session'; tool: string; target: string | null; sessionId: string; grantedAt: number; expiresAt: null }
-  | { tier: '24h'; tool: string; target: string | null; sessionId: null; grantedAt: number; expiresAt: number };
+  | { tier: '24h'; tool: string; target: string | null; sessionId: null; grantedAt: number; expiresAt: number }
+  | { tier: 'always'; tool: string; target: string | null; sessionId: null; grantedAt: number; expiresAt: null };
 
 interface GrantRow {
   tool_key: string;
@@ -167,10 +173,11 @@ function match(
   const timedTarget = usesCommand24hGrant(tool) ? commandTarget || undefined : target;
   if (timedTarget === undefined) return null;
   const timedKey = toolKey(tool, timedTarget);
-  const hit = repo?.list().some(
+  const hit = repo?.list().find(
     (row) => row.tool_key === timedKey && !isExpired(row.expires_at, now),
   );
-  return hit ? '24h' : null;
+  if (!hit) return null;
+  return hit.expires_at === NEVER_EXPIRES ? 'always' : '24h';
 }
 
 /** 台账消费：run 档全列（按 (sessionId, tool, target) 合并为一行）；24h 档未过期的才列。 */
@@ -196,14 +203,10 @@ function listGrants(now: number): ToolGrantListItem[] {
   }
   for (const row of repo?.list() ?? []) {
     if (isExpired(row.expires_at, now)) continue;
-    items.push({
-      tier: '24h',
-      tool: row.tool_name,
-      target: row.target,
-      sessionId: null,
-      grantedAt: row.granted_at,
-      expiresAt: row.expires_at,
-    });
+    const base = { tool: row.tool_name, target: row.target, sessionId: null, grantedAt: row.granted_at };
+    items.push(row.expires_at === NEVER_EXPIRES
+      ? { ...base, tier: 'always', expiresAt: null }
+      : { ...base, tier: '24h', expiresAt: row.expires_at });
   }
   return items;
 }
@@ -242,6 +245,28 @@ export function mintToolRunGrant(
 export function mintTool24hGrant(tool: string, target: string | null = null, grantedAt: number = Date.now()): void {
   ensureRepoBound();
   repo?.upsert(tool, target, grantedAt, grantedAt + TOOL_GRANT_TIERS.TIER_24H_MS);
+}
+
+/** 改文件的几个工具共用一条「存到这个文件夹」授权；命令单独一条。 */
+function folderGrantTool(tool: string): string {
+  return isBashToolName(tool) ? 'Bash' : 'Write';
+}
+
+export function mintFolderGrant(tool: string, folder: string, now?: number): void {
+  mintToolAlwaysGrant(folderGrantTool(tool), folder, now);
+}
+
+/** 授权文件夹本身和它里面的子文件夹都算。 */
+export function matchFolderGrant(tool: string, folder: string): boolean {
+  for (let current = folder; ; current = path.dirname(current)) {
+    if (matchToolGrant(undefined, folderGrantTool(tool), current) === 'always') return true;
+    if (path.dirname(current) === current) return false;
+  }
+}
+
+export function mintToolAlwaysGrant(tool: string, target: string | null = null, grantedAt: number = Date.now()): void {
+  ensureRepoBound();
+  repo?.upsert(tool, target, grantedAt, NEVER_EXPIRES);
 }
 
 /** 命中返回档位（ledgerReason 用 tool_grant:<tier>）；不命中 null。 */

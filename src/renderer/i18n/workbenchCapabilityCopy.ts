@@ -34,10 +34,10 @@ export const workbenchMcpBlockedCopy: Record<Language, WorkbenchMcpBlockedCopy> 
     disabledDetail: (label) => `${label} 已停用，本轮不会调用。`,
     disabledHint: '在连接器页重新启用后再试。',
     lazyDetail: (label) => `${label} 需要时自动连接，目前还没连上。`,
-    checkStatusHint: '去 MCP Settings 检查服务状态后再试。',
-    errorDetail: (label) => `MCP ${label} 当前状态为 error，本轮不会调用。`,
-    errorHint: '去 MCP Settings 查看报错并修复后重试。',
-    statusDetail: (label, status) => `MCP ${label} 当前状态为 ${STATUS_LABELS_ZH[status]}，本轮不会调用。`,
+    checkStatusHint: '去连接器页检查服务状态后再试。',
+    errorDetail: (label) => `${label} 当前出错，本轮不会调用。`,
+    errorHint: '去连接器页查看报错，修复后再试。',
+    statusDetail: (label, status) => `${label} 当前状态为 ${STATUS_LABELS_ZH[status]}，本轮不会调用。`,
   },
   en: {
     disabledDetail: (label) => `${label} is turned off, so this message will not use it.`,
@@ -48,4 +48,14 @@ export const workbenchMcpBlockedCopy: Record<Language, WorkbenchMcpBlockedCopy> 
     errorHint: 'Open Connectors to see the error, fix it, then try again.',
     statusDetail: (label, status) => `${label} is ${STATUS_PHRASES_EN[status]}, so this message will not use it.`,
   },
+};
+
+// catalog 之外的补充描述：英文翻译通过 translateCatalogText 精确匹配这里的中文字节，保持原样。
+export const EXTRA_MCP_DESCRIPTIONS: Record<string, string> = {
+  filesystem: '本地文件与目录的读写、搜索和管理',
+  git: '本地 Git 仓库的提交、分支、历史与差异操作',
+  sqlite: '本地 SQLite 数据库的查询与分析',
+  docker: 'Docker 容器、镜像与编排管理',
+  argus: '桌面自动化：截图、点击、输入等本机操作',
+  'cua-driver': '桌面操作（Computer Use）驱动，执行点击、输入、滚动',
 };

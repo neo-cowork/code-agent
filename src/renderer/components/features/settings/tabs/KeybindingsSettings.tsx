@@ -57,11 +57,10 @@ function replaceBinding(
 function getSystemReservedReason(
   text: KeybindingsSettingsText,
   platform: KeybindingPlatform,
-  shortcut: string,
-  fallback: string
+  shortcut: string
 ): string {
   const reasons = text.systemReservedReasons[platform] as Record<string, string>;
-  return reasons[shortcut] ?? fallback;
+  return reasons[shortcut] ?? shortcut;
 }
 
 function indexRegistrationResults(
@@ -300,7 +299,7 @@ export const KeybindingsSettings: React.FC = () => {
           </div>
           {conflicts.map((conflict) => {
             const conflictLabels = conflict.actionIds
-              .map((actionId, index) => keybindingsText.actions[actionId]?.label ?? conflict.labels[index] ?? actionId)
+              .map((actionId) => keybindingsText.actions[actionId].label)
               .join(' / ');
             return (
               <div key={`${conflict.scope}:${conflict.normalizedShortcut}`} className="text-xs text-badge-warning/80">
@@ -320,7 +319,7 @@ export const KeybindingsSettings: React.FC = () => {
           {systemWarnings.map((warning) => (
             <div key={`${warning.actionId}:${warning.normalizedShortcut}`} className="text-xs text-badge-info/80">
               {keybindingsText.actions[warning.actionId].label} · {shortcutLabelOf(warning.shortcut)}{t.punctuation.colon}
-              {getSystemReservedReason(keybindingsText, platform, warning.normalizedShortcut, warning.reason)}
+              {getSystemReservedReason(keybindingsText, platform, warning.normalizedShortcut)}
             </div>
           ))}
         </div>

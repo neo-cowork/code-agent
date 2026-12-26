@@ -1,3 +1,4 @@
+import { createLogger } from '../logger';
 import type { Page } from 'playwright';
 import { BROWSER_STAGE_VIEWPORT } from '../../../../shared/constants';
 
@@ -32,6 +33,8 @@ interface PageScreencastFrame {
 export interface PageScreencastHandle {
   /** The startup capture is also usable when Chrome emits no screencast event. */
   initialFrame?: PageScreencastFrame;
+  /** One new picture of a page that has nothing to repaint; a frame Chrome paints meanwhile wins. */
+  refresh(): Promise<void>;
   stop(): Promise<void>;
 }
 
@@ -73,10 +76,21 @@ export async function startPageScreencast(
   page: Page,
   options: PageScreencastOptions,
   onFrame: (frame: PageScreencastFrame) => void,
+  signal?: AbortSignal,
 ): Promise<PageScreencastHandle> {
   const cdp = await page.context().newCDPSession(page);
   let lastEmittedAtMs = 0;
   let stopped = false;
+  const cancel = () => {
+    if (stopped) return;
+    stopped = true;
+    void cdp.detach().catch(() => undefined);
+  };
+  if (signal?.aborted) {
+    cancel();
+    signal.throwIfAborted();
+  }
+  signal?.addEventListener('abort', cancel, { once: true });
 
   cdp.on('Page.screencastFrame', (payload: {
     data: string;
@@ -97,17 +111,53 @@ export async function startPageScreencast(
     });
   });
 
-  await cdp.send('Page.startScreencast', {
-    format: 'jpeg',
-    quality: options.quality,
-    maxWidth: options.maxWidth,
-    maxHeight: options.maxHeight,
-    everyNthFrame: Math.max(1, options.everyNthFrame),
-  });
-  // 首帧踢一下——静态页不重绘就永远不发帧，用户会看到空白面板。
-  const initialCapture = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: options.quality })
-    .catch(() => undefined);
+  let initialCapture: { data: string } | undefined;
+  try {
+    await cdp.send('Page.startScreencast', {
+      format: 'jpeg',
+      quality: options.quality,
+      maxWidth: options.maxWidth,
+      maxHeight: options.maxHeight,
+      everyNthFrame: Math.max(1, options.everyNthFrame),
+    });
+    signal?.throwIfAborted();
+    // 首帧踢一下——静态页不重绘就永远不发帧，用户会看到空白面板。
+    initialCapture = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: options.quality })
+      .catch(() => undefined);
+    signal?.throwIfAborted();
+  } catch (error) {
+    cancel();
+    throw error;
+  } finally {
+    signal?.removeEventListener('abort', cancel);
+  }
   const viewport = page.viewportSize();
+
+  // The last paint of a static redirect can be sampled out by Chrome or
+  // throttled above. Refresh once if the stream stays quiet after load.
+  let refreshTimer: ReturnType<typeof setTimeout> | undefined;
+  let loadGeneration = 0;
+  const captureIfQuiet = async (previousFrame: number) => {
+    if (stopped || previousFrame !== lastEmittedAtMs) return;
+    const generation = loadGeneration;
+    const capture = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: options.quality })
+      .catch(() => {
+        if (!stopped) createLogger('PageScreencast').warn('Quiet page frame capture failed');
+        return undefined;
+      });
+    // Without a fixed viewport the size is unknown; the frame Chrome paints for the capture carries it.
+    const size = page.viewportSize();
+    if (!capture || !size || stopped || generation !== loadGeneration || previousFrame !== lastEmittedAtMs) return;
+    lastEmittedAtMs = Date.now();
+    onFrame({ base64: capture.data, ...size, capturedAtMs: lastEmittedAtMs });
+  };
+  const onLoad = () => {
+    loadGeneration++;
+    const previousFrame = lastEmittedAtMs;
+    clearTimeout(refreshTimer);
+    refreshTimer = setTimeout(() => void captureIfQuiet(previousFrame), options.minIntervalMs);
+  };
+  page.on('load', onLoad);
 
   return {
     ...(initialCapture && viewport ? { initialFrame: {
@@ -116,9 +166,12 @@ export async function startPageScreencast(
       height: viewport.height,
       capturedAtMs: Date.now(),
     } } : {}),
+    refresh: () => captureIfQuiet(lastEmittedAtMs),
     async stop() {
       stopped = true;
-      await cdp.send('Page.stopScreencast').catch(() => undefined);
+      page.off('load', onLoad);
+      clearTimeout(refreshTimer);
+      void cdp.send('Page.stopScreencast').catch(() => undefined);
       await cdp.detach().catch(() => undefined);
     },
   };

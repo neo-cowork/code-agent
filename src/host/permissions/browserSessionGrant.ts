@@ -1,6 +1,6 @@
 import type { PermissionRequest, PermissionResponse } from '../../shared/contract/permission';
 import type { ToolContext } from '../tools/types';
-import { listToolGrants, mintToolSessionGrant } from './toolGrantStore';
+import { listToolGrants, mintToolAlwaysGrant, mintToolSessionGrant } from './toolGrantStore';
 
 const ACTIONS = new Set(['open', 'handle_dialog', 'read_clipboard', 'write_clipboard', 'wait_for_download']);
 
@@ -64,7 +64,9 @@ export function recordBrowserSessionGrant(response: PermissionResponse, request:
   if (request.forceConfirm === true
     || !['open', 'wait_for_download'].includes(String(request.details.action))) return true;
   const target = request.details.browserSessionGrant?.target;
-  if ((response === 'allow_run' || response === 'allow_session') && request.sessionId && target && /^(open|wait_for_download)@https?:\/\//.test(target)) {
+  if (!target || !/^(open|wait_for_download)@https?:\/\//.test(target)) return true;
+  if (response === 'allow_standing') mintToolAlwaysGrant(request.tool, target);
+  else if ((response === 'allow_run' || response === 'allow_session') && request.sessionId) {
     mintToolSessionGrant(request.sessionId, request.tool, target);
   }
   return true;

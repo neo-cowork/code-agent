@@ -7,12 +7,15 @@ import { useState, useRef, useCallback, useEffect } from 'react';
 import { IPC_DOMAINS } from '@shared/ipc';
 import type {
   AppSettings,
+  SpeechFailureDetail,
   SpeechInputSettings,
   SpeechMissingComponent,
+  SpeechMissingCredential,
   SpeechTranscribeResult,
   VoiceInputDeviceSettings,
 } from '@shared/contract';
 import { DEFAULT_SPEECH_INPUT_SETTINGS, VOICE_INPUT_SETTINGS_UPDATED_EVENT } from '@shared/contract';
+import type { VoiceMessageCode } from '@shared/contract/voice';
 import { DICTATION_STREAM_WS_PATH } from '@shared/constants/voice';
 import { normalizeVoiceInputDevice } from '@shared/voiceInputDevice';
 import { createLogger } from '../utils/logger';
@@ -21,7 +24,12 @@ import {
   resolveVoiceAudioCaptureConstraints,
   VoiceAudioPipeline,
 } from '../services/voiceAudioPipeline';
-import { VOICE_INPUT_NETWORK_ERROR_CODE } from '../utils/voiceInputError';
+import { useI18n } from './useI18n';
+import {
+  resolveHostSpeechErrorMessage,
+  VOICE_INPUT_NETWORK_ERROR_CODE,
+  type VoiceInputFailureCode,
+} from '../utils/voiceInputError';
 
 const logger = createLogger('VoiceInput');
 
@@ -74,8 +82,12 @@ export interface UseVoiceInputReturn {
   error: string | null;
   /** 结构化错误码 */
   errorCode: string | null;
+  localFailureCode?: VoiceInputFailureCode;
   /** 本机识别缺的那一件（host 结构化字段，和 errorCode 一起设置、一起清空） */
   missingComponent: SpeechMissingComponent | null;
+  missingCredential?: SpeechMissingCredential;
+  /** 服务端已知失败的结构化原因（文案和分类都按它，不看原文） */
+  hostFailure?: SpeechFailureDetail;
   /** 最近一次转写结果 */
   lastResult: SpeechTranscribeResult | null;
   /** 当前输入音量，0-1 */
@@ -86,9 +98,33 @@ export interface UseVoiceInputReturn {
   silenceWarning: boolean;
 }
 
+// An error from this module carries copy by code. External messages remain opaque.
+type VoiceFailure = string | { local: VoiceInputFailureCode };
+
+function localFailure(local: VoiceInputFailureCode): VoiceFailure {
+  return { local };
+}
+
 type WindowWithWebkitAudio = Window & typeof globalThis & {
   webkitAudioContext?: typeof AudioContext;
 };
+
+function captureErrorName(error: unknown): string | undefined {
+  return error && typeof error === 'object' && 'name' in error && typeof error.name === 'string'
+    ? error.name : undefined;
+}
+
+async function isMicrophoneDenied(name?: string): Promise<boolean> {
+  if (name === 'NotAllowedError') return true;
+  // Chromium can report NotFoundError before checking a blocked site's permission.
+  try {
+    const permission = await navigator.permissions?.query({ name: 'microphone' as PermissionName });
+    return permission?.state === 'denied';
+  } catch (error) {
+    logger.debug('Microphone permission query unavailable', { error });
+    return false;
+  }
+}
 
 function mergeSpeechSettings(value?: Partial<SpeechInputSettings>): SpeechInputSettings {
   return {
@@ -142,13 +178,15 @@ function buildDictationStreamUrl(): string {
  * ```
  */
 export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInputReturn {
+  const { t } = useI18n();
   const { onTranscript, onPartialTranscript, onStreamStart, maxDuration } = options;
 
   const [status, setStatus] = useState<VoiceInputStatus>('idle');
   const [duration, setDuration] = useState(0);
-  const [error, setError] = useState<string | null>(null);
+  const [error, setError] = useState<VoiceFailure | null>(null);
   const [errorCode, setErrorCode] = useState<string | null>(null);
   const [missingComponent, setMissingComponent] = useState<SpeechMissingComponent | null>(null);
+  const [missingCredential, setMissingCredential] = useState<SpeechMissingCredential | undefined>(undefined);
   const [isSupported, setIsSupported] = useState(true);
   const [settings, setSettings] = useState<SpeechInputSettings>(DEFAULT_SPEECH_INPUT_SETTINGS);
   const [lastResult, setLastResult] = useState<SpeechTranscribeResult | null>(null);
@@ -222,6 +260,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     setError(null);
     setErrorCode(null);
     setMissingComponent(null);
+    setMissingCredential(undefined);
     setLastResult(null);
     setStatus('idle');
   }, []);
@@ -335,7 +374,11 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     }
   }, [stopStreamCapture]);
 
-  const failStream = useCallback((message: string, code = 'SPEECH_NO_CHANNEL') => {
+  const failStream = useCallback((
+    message: VoiceFailure,
+    code: string,
+    credential?: SpeechMissingCredential,
+  ) => {
     streamFailureRef.current = true;
     closeStream();
     setPartialText('');
@@ -343,6 +386,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     setError(message);
     setErrorCode(code);
     setMissingComponent(null);
+    setMissingCredential(credential);
     setStatus('error');
   }, [closeStream]);
 
@@ -351,6 +395,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     setError(null);
     setErrorCode(null);
     setMissingComponent(null);
+    setMissingCredential(undefined);
     setLastResult(null);
 
     try {
@@ -363,7 +408,12 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
         keepAudioOnFailure: settings.preserveAudioOnFailure,
         durationSeconds: pendingAudio.durationSeconds,
       });
-      if (!result) throw new Error('转写服务不可用');
+      if (!result) {
+        setError(localFailure('transcriptionUnavailable'));
+        setErrorCode('TRANSCRIPTION_FAILED');
+        setStatus('error');
+        return;
+      }
 
       setLastResult(result);
       if (result.success && result.text) {
@@ -376,12 +426,14 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
       if (result.recoverable === false) {
         pendingAudioRef.current = null;
       }
-      setErrorCode(result.code ?? null);
+      setErrorCode(result.code ?? 'TRANSCRIPTION_FAILED');
       setMissingComponent(result.missingComponent ?? null);
-      throw new Error(result.error || '转写失败');
+      setMissingCredential(result.missingCredential);
+      setError(result.error || localFailure('transcriptionFailed'));
+      setStatus('error');
     } catch (err) {
       console.error('[VoiceInput] Transcription error:', err);
-      setError(err instanceof Error ? err.message : '转写失败');
+      setError(err instanceof Error ? err.message : localFailure('transcriptionFailed'));
       setErrorCode((current) => current ?? 'TRANSCRIPTION_FAILED');
       setStatus('error');
     } finally {
@@ -400,7 +452,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     if (ws.readyState === WebSocket.OPEN) {
       ws.send(JSON.stringify({ type: 'stop' }));
     } else {
-      failStream('实时语音连接尚未就绪', VOICE_INPUT_NETWORK_ERROR_CODE);
+      failStream(localFailure('streamNotReady'), VOICE_INPUT_NETWORK_ERROR_CODE);
     }
   }, [failStream, stopStreamCapture]);
 
@@ -413,7 +465,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     try {
       ws = new WebSocket(buildDictationStreamUrl());
     } catch (err) {
-      failStream(err instanceof Error ? err.message : '无法建立实时语音连接', VOICE_INPUT_NETWORK_ERROR_CODE);
+      failStream(err instanceof Error ? err.message : localFailure('streamConnectFailed'), VOICE_INPUT_NETWORK_ERROR_CODE);
       return;
     }
     streamWsRef.current = ws;
@@ -428,6 +480,12 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
       setSilenceWarning(false);
       setStatus('recording');
 
+      const onError = async (code: VoiceMessageCode, detail?: string, message?: string) => {
+        const denied = code === 'MICROPHONE_PERMISSION_DENIED' || await isMicrophoneDenied(detail);
+        if (streamWsRef.current !== ws || streamStoppingRef.current) return;
+        if (denied) failStream(localFailure('microphoneDenied'), 'MICROPHONE_PERMISSION_DENIED');
+        else failStream(message ?? localFailure('microphoneUnavailable'), 'MICROPHONE_UNAVAILABLE');
+      };
       const pipeline = new VoiceAudioPipeline(
         {
           onFrame: (pcm16k) => {
@@ -449,19 +507,13 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
               && now - lastVoiceAtRef.current > 2000,
             );
           },
-          onError: (code) => {
-            if (code === 'MICROPHONE_PERMISSION_DENIED') {
-              failStream('请允许麦克风权限', code);
-            } else {
-              failStream('无法访问麦克风', 'MICROPHONE_UNAVAILABLE');
-            }
-          },
+          onError,
         },
         inputDeviceRef.current,
       );
       streamPipelineRef.current = pipeline;
       void pipeline.start().catch((err: unknown) => {
-        failStream(err instanceof Error ? err.message : '无法访问麦克风', 'MICROPHONE_UNAVAILABLE');
+        return onError('AUDIO_CAPTURE_FAILED', captureErrorName(err), err instanceof Error ? err.message : undefined);
       });
 
       stopDurationTimer();
@@ -480,6 +532,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
         sentenceId?: number;
         code?: string;
         message?: string;
+        missingCredential?: SpeechMissingCredential;
       };
       try {
         message = JSON.parse(event.data) as typeof message;
@@ -503,12 +556,16 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
           });
         }
       } else if (message.type === 'error') {
-        failStream(message.message || '实时语音识别失败', message.code || 'SPEECH_NO_CHANNEL');
+        const credential: SpeechMissingCredential | undefined =
+          message.missingCredential === 'dashscope' || message.missingCredential === 'groq'
+            ? message.missingCredential
+            : undefined;
+        failStream(message.message || localFailure('streamRecognitionFailed'), message.code || 'SPEECH_NO_CHANNEL', credential);
       }
     };
 
     ws.onerror = () => {
-      if (!streamStoppingRef.current) failStream('实时语音连接失败', VOICE_INPUT_NETWORK_ERROR_CODE);
+      if (!streamStoppingRef.current) failStream(localFailure('streamConnectionFailed'), VOICE_INPUT_NETWORK_ERROR_CODE);
     };
     ws.onclose = () => {
       if (streamWsRef.current === ws) streamWsRef.current = null;
@@ -517,7 +574,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
       if (streamStoppingRef.current && !streamFailureRef.current) {
         setStatus('idle');
       } else if (!streamFailureRef.current) {
-        failStream('实时语音连接意外断开', VOICE_INPUT_NETWORK_ERROR_CODE);
+        failStream(localFailure('streamDisconnected'), VOICE_INPUT_NETWORK_ERROR_CODE);
       }
     };
   }, [
@@ -540,9 +597,10 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     if (!settings.enabled) {
       // 前置门错误清掉残留 pendingAudio，否则上一次可重试失败会让 canRetry 误亮
       pendingAudioRef.current = null;
-      setError('语音输入已关闭');
+      setError(localFailure('disabled'));
       setErrorCode('DISABLED');
       setMissingComponent(null);
+      setMissingCredential(undefined);
       setStatus('error');
       return;
     }
@@ -550,9 +608,10 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     if (!checkSupport()) {
       pendingAudioRef.current = null;
       setIsSupported(false);
-      setError('您的浏览器不支持语音输入');
+      setError(localFailure('unsupported'));
       setErrorCode('UNSUPPORTED');
       setMissingComponent(null);
+      setMissingCredential(undefined);
       setStatus('error');
       return;
     }
@@ -563,6 +622,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
       setError(null);
       setErrorCode(null);
       setMissingComponent(null);
+      setMissingCredential(undefined);
       setLastResult(null);
       setPartialText('');
 
@@ -640,7 +700,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
         // 录音太短则跳过
         if (finalDuration < 1 || chunksRef.current.length === 0) {
           console.warn('[VoiceInput] Audio too short, skipping');
-          setError('录音时间太短，请说话后再松手');
+          setError(localFailure('recordingTooShort'));
           setErrorCode('AUDIO_TOO_SHORT');
           setStatus('error');
           setDuration(0);
@@ -662,7 +722,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
             await transcribePendingAudio(pendingAudio);
           } catch (err) {
             console.error('[VoiceInput] Transcription error:', err);
-            setError(err instanceof Error ? err.message : '转写失败');
+            setError(err instanceof Error ? err.message : localFailure('transcriptionFailed'));
             setErrorCode((current) => current ?? 'TRANSCRIPTION_FAILED');
             setStatus('error');
           }
@@ -678,7 +738,7 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
         console.error('[VoiceInput] MediaRecorder error:', event);
         stopLevelMeter();
         releaseDictationStream('recorder-error');
-        setError('录音出错');
+        setError(localFailure('recordingFailed'));
         setErrorCode('RECORDING_ERROR');
         setStatus('error');
       };
@@ -702,11 +762,11 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     } catch (err) {
       console.error('[VoiceInput] Start error:', err);
       stopLevelMeter();
-      if (err instanceof Error && err.name === 'NotAllowedError') {
-        setError('请允许麦克风权限');
+      if (await isMicrophoneDenied(captureErrorName(err))) {
+        setError(localFailure('microphoneDenied'));
         setErrorCode('MICROPHONE_PERMISSION_DENIED');
       } else {
-        setError('无法访问麦克风');
+        setError(localFailure('microphoneUnavailable'));
         setErrorCode('MICROPHONE_UNAVAILABLE');
       }
       setStatus('error');
@@ -773,6 +833,15 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     // transcribing 状态下不允许操作
   }, [status, start, stop]);
 
+  const activeMissingCredential = errorCode === 'SPEECH_NO_CHANNEL' ? missingCredential : undefined;
+  // lastResult 在每次新录音、重试和 clearError 时清空，所以它带的原因码只属于当前这条服务端报错。
+  const hostFailure = typeof error === 'string' && lastResult?.success === false ? lastResult.failure : undefined;
+  const resolvedError = error
+    ? typeof error === 'object'
+      ? t.voiceInputFailures[error.local]
+      : (resolveHostSpeechErrorMessage(errorCode, activeMissingCredential, settings.mode, t, hostFailure) ?? error)
+    : null;
+
   return {
     status,
     duration,
@@ -785,9 +854,12 @@ export function useVoiceInput(options: UseVoiceInputOptions = {}): UseVoiceInput
     canRetry: Boolean(pendingAudioRef.current) && status === 'error',
     toggle,
     clearError,
-    error,
+    error: resolvedError,
     errorCode,
+    localFailureCode: error && typeof error === 'object' ? error.local : undefined,
     missingComponent,
+    missingCredential: activeMissingCredential,
+    hostFailure,
     lastResult,
     inputLevel,
     partialText,

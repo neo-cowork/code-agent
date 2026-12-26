@@ -1,6 +1,7 @@
 import type { ModelConfig, ModelReasoningEffort } from '../../../../shared/contract/model';
 import type { EffortLevel } from '../../../../shared/contract/agent';
 import { normalizeAgentEffortLevel } from '../../../../shared/effortLevels';
+import { resolveModelCapabilities } from '../../../model/modelCapabilityMatrix';
 import { explicitlyDeclaredEffortLevels } from '../../../model/providerRegistry';
 
 const EFFORT_TO_BUDGET: Record<EffortLevel, number> = {
@@ -39,6 +40,9 @@ export function applyEffortControls(
   options: { thinkingEnabled?: boolean } = {},
 ): ModelConfig {
   const normalizedEffort = normalizeAgentEffortLevel(effortLevel);
+  if (resolveModelCapabilities(config.provider, config.model).requestCompat?.thinkingOffViaReasoningEffort) {
+    config = { ...config, thinkingEnabled: options.thinkingEnabled };
+  }
   if (options.thinkingEnabled === false) {
     return {
       ...config,

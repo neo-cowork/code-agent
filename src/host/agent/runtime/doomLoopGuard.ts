@@ -56,7 +56,7 @@ const POLLING_REPEAT_THRESHOLD = 3;
  * 多调用步里别的结果会清零或切换轮询键、不回灌结果的调用方（子代理守卫）
  * 根本没有轮询状态——这些形状卡死窗口永远起不来，一律按原 L1/L2 判。
  */
-const POLL_STALL_WINDOW_MS = 5 * 60 * 1000;
+export const POLL_STALL_WINDOW_MS = 5 * 60 * 1000;
 /** 与 L1/L2 对齐：同一规范化错误族连续 3 次才 nudge。 */
 const SAME_ERROR_FAMILY_THRESHOLD = 3;
 /** A,B,A,B 需要四步才成立；这是环的长度，不是另一套 ×3 计数。 */
@@ -206,7 +206,7 @@ export class DoomLoopGuard {
    */
   private obsChains = new Map<string, ObsChain>();
 
-  constructor(private readonly now: () => number = Date.now) {}
+  constructor(readonly now: () => number = Date.now) {}
 
   /** 记录一个 step 的全部工具调用，返回防护判定 */
   recordStep(toolCalls: GuardToolCall[]): DoomLoopCheck {
@@ -505,7 +505,7 @@ export class DoomLoopGuard {
 const POLL_ACTIONS = new Set(['poll', 'output', 'log']);
 
 /** cua-driver 原生 MCP 工具名前缀（裸名 click/double_click/right_click/get_window_state 等）。 */
-const CUA_TOOL_PREFIX = 'mcp__cua-driver__';
+export const CUA_TOOL_PREFIX = 'mcp__cua-driver__';
 /** 视为"点击类"的 cua 裸工具名（拖拽/输入不在其列）。 */
 const CUA_CLICK_ACTIONS = new Set(['click', 'double_click', 'right_click']);
 
@@ -527,7 +527,7 @@ const BROWSER_OBSERVATION_ACTIONS = new Set([
 ]);
 
 /** 判一个调用是否"观察类 Browser 调用"（读当前页面状态，结果会随页面演进变化）。 */
-function isBrowserObservationCall(toolCall: { name: string; arguments?: Record<string, unknown> }): boolean {
+export function isBrowserObservationCall(toolCall: { name: string; arguments?: Record<string, unknown> }): boolean {
   if (!BROWSER_OBSERVATION_TOOL_NAMES.has(toolCall.name.toLowerCase())) return false;
   const action = toolCall.arguments?.action;
   return typeof action === 'string' && BROWSER_OBSERVATION_ACTIONS.has(action);
@@ -546,7 +546,7 @@ function isBrowserObservationCall(toolCall: { name: string; arguments?: Record<s
  * 交换。screenshot analyze=true 时附带的视觉分析文本天然抖动，仍按"在变"
  * 折扣（天花板，见证据档 r2）。
  */
-function browserObservationDigestInput(summary: string): string {
+export function browserObservationDigestInput(summary: string): string {
   return summary
     .replace(/[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}/gi, 'ID')
     .replace(/\b\d{13}\b/g, 'EPOCH')

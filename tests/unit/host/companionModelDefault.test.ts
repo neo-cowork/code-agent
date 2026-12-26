@@ -18,7 +18,7 @@ const settings: { models: { default: string; providers: Record<string, ModelProv
     default: 'deepseek',
     providers: {
       moonshot: { enabled: true, apiKeyConfigured: true },
-      deepseek: { enabled: true, apiKeyConfigured: true, model: 'deepseek-chat' },
+      deepseek: { enabled: true, apiKeyConfigured: true, model: 'deepseek-flash' },
       longcat: { enabled: true },
     },
   },
@@ -74,7 +74,7 @@ describe('companion model list marks the computer default', () => {
     expect(models[0]).toMatchObject({ provider: 'moonshot' });
     const marked = models.filter(model => model.isDefault);
     expect(marked).toHaveLength(1);
-    expect(marked[0]).toMatchObject({ provider: 'deepseek', model: 'deepseek-chat' });
+    expect(marked[0]).toMatchObject({ provider: 'deepseek', model: 'deepseek-flash' });
     // 电脑默认可用：isDefault 就是真的默认，不带 defaultFallback（手机才标「电脑默认」）
     expect(marked[0].defaultFallback).toBeUndefined();
   });

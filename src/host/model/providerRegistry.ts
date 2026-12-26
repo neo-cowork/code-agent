@@ -3,6 +3,7 @@
 // ============================================================================
 
 import type { ModelReasoningEffort, ProviderConfig } from '../../shared/contract';
+import { normalizeProviderId, resolveRetiredModelMigration } from '../../shared/constants';
 import { ADDITIONAL_PROVIDER_REGISTRY } from './providerRegistryAdditional';
 import { BASE_PROVIDER_REGISTRY } from './providerRegistryBase';
 import { applyProviderRegistryPatches } from './providerRegistryPatches';
@@ -40,7 +41,11 @@ for (const provider of Object.values(PROVIDER_REGISTRY)) {
 export function getAvailableModels(): Array<{ provider: string; providerName: string; model: string; modelName: string }> {
   const result: Array<{ provider: string; providerName: string; model: string; modelName: string }> = [];
   for (const [, config] of Object.entries(PROVIDER_REGISTRY)) {
+    const canonicalProvider = normalizeProviderId(config.id) ?? config.id;
     for (const model of config.models) {
+      if (resolveRetiredModelMigration(canonicalProvider, model.id) !== undefined) {
+        continue;
+      }
       result.push({
         provider: config.id,
         providerName: config.name,

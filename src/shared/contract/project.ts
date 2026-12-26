@@ -1,3 +1,4 @@
+import { unsortedProjectName } from '../i18n/unsortedProjectName';
 // ============================================================================
 // Project Space Types (P0-2 项目空间容器)
 // ============================================================================
@@ -13,6 +14,9 @@
 /** 项目状态：派生自 goal/session 活跃度，或用户显式归档 */
 export type ProjectStatus = 'active' | 'idle' | 'archived';
 
+/** 空间级记忆策略：default = 全局+本空间，space_only = 仅本空间，isolated = 完全隔离（不用记忆） */
+export type ProjectMemoryPolicy = 'default' | 'space_only' | 'isolated';
+
 /** 项目目标状态 */
 export type ProjectGoalStatus = 'active' | 'met' | 'aborted' | 'archived';
 
@@ -23,6 +27,7 @@ export interface Project {
   workspaceKey?: string | null; // getProjectKey(workspacePath)，接管项目记忆目录
   status: ProjectStatus;
   description?: string;
+  memoryPolicy?: ProjectMemoryPolicy;
   createdAt: number;
   updatedAt: number;
   archivedAt?: number | null;
@@ -240,12 +245,15 @@ export interface ProjectArtifact {
 
 /** 保留项目 ID：无 workspace 的存量会话归入此项目 */
 export const UNSORTED_PROJECT_ID = 'proj_unsorted';
-export const UNSORTED_PROJECT_NAME = '未分类';
+export const UNSORTED_PROJECT_NAME = unsortedProjectName.zh;
 /**
  * 会话 metadata 键：项目归属是用户明确选的（手机端在「未分类」里建会话），运行时兜底补工作目录时不重算归桶。
  * 不钉的话会话会被挪进 `<数据目录>-work` 的自动项目，跑出手机的项目授权（N-MOBILE-DEFAULT-PROJECT，09-17 模拟器实测）。
  */
 export const SESSION_PROJECT_PINNED_METADATA_KEY = 'projectPinned';
+
+/** Run origin metadata: a sidebar project, not the runtime's project authority. */
+export const CRON_SIDEBAR_PROJECT_METADATA_KEY = 'sidebarProjectId';
 
 /**
  * 创建会话时显式指定的项目不存在、已删除或已归档。
@@ -295,6 +303,7 @@ export interface UpdateProjectInput {
   revision: number;
   name: string;
   description?: string | null;
+  memoryPolicy?: ProjectMemoryPolicy;
   sources: ProjectSourceInput[];
   /** User-confirmed removals whose current Git working tree is dirty. */
   confirmedDirtySourceIds?: string[];

@@ -9,6 +9,8 @@
 // skillDraftQueue），不自激活。
 // ============================================================================
 
+import { distillResult } from '../../../shared/i18n/distillResult';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import { CORE_AGENT_IDS } from '../../agent/hybrid/coreAgents';
 import { getDatabase } from '../core/databaseService';
 import { getPromptCommandService } from '../commands/promptCommandService';
@@ -106,6 +108,12 @@ export async function executeDistillRun(
     verified: report.verified.length,
     emitted: report.emitted.length,
   });
+  if (mode === 'manual' && report.verified.length === 0 && report.emitted.length === 0) {
+    const copy = distillResult[getHostUiLocale()];
+    // Coverage is checked before frequency, so the shortlist alone is ambiguous.
+    const match = report.skippedSignals.find(skip => skip.reason === 'covered-by-existing')?.detail;
+    request.setHostReply?.(match ? copy.covered(match.replace(/^(command|skill):/, '')) : copy.empty);
+  }
   return formatDistillRunReport(report);
 }
 

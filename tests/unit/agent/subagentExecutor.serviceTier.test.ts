@@ -243,6 +243,14 @@ describe('SubagentExecutor token usage keeps the response-reported service tier 
     });
   });
 
+  it('response usage 的缓存读写随记账透传', async () => {
+    mocks.responses.push(textResponse('写缓存的回答', { inputTokens: 50, outputTokens: 6, cacheReadTokens: 7, cacheCreationTokens: 20_000 }));
+    await new SubagentExecutor().execute(createRequest());
+    expect(mocks.pipeline.recordTokenUsage.mock.calls[0][1]).toMatchObject({
+      inputTokens: 50, cacheReadTokens: 7, cacheCreationTokens: 20_000,
+    });
+  });
+
   it('response usage 无档（standard）→ TokenUsage 不带 serviceTier 字段（缺席 = 标准价，字节不变）', async () => {
     mocks.responses.push(textResponse('标准价子代理的回答'));
 

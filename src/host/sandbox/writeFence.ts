@@ -154,6 +154,13 @@ function isInProjectStartupExecutableWrite(targetPath: string, cwd: string): boo
   return writeTargetAliases(targetPath, cwd).some(isStartupExecutablePath);
 }
 
+/** 命令里看得见的写目标是凭据、Neo 自身约束或以后会被自动执行的文件。 */
+export function isGuardedProjectWrite(targetPath: string, cwd: string, workspaceRoot: string): boolean {
+  return isInProjectStartupExecutableWrite(targetPath, cwd)
+    || isInProjectProtectedWrite(targetPath, cwd, workspaceRoot)
+    || isInProjectCredentialWrite(targetPath, cwd, workspaceRoot);
+}
+
 /**
  * Canonical workspaceRoot the classifier may treat as an in-zone fence root.
  * Home / data-dir / ancestor roots fail closed: the OS jail cannot contain them.

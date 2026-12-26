@@ -5,8 +5,10 @@
 //   会话先落定、执行行稍后才收尾：查到 running/pending 就隔 SETTLE_RECHECK_INTERVAL 补查，次数有上限。
 // - useSidebarCronRunOutcomes 只为结束了的定时运行会话发请求，同一会话状态和更新时间不变不重复查。
 // ============================================================================
-import { renderHook } from '@testing-library/react';
+import { cleanup, renderHook } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { IPC_CHANNELS } from '../../../src/shared/ipc';
+import ipcService from '../../../src/renderer/services/ipcService';
 import { CRON_RUN_OUTCOME_TIMEOUTS } from '../../../src/shared/constants';
 import type { CronJobExecution } from '../../../src/shared/contract';
 
@@ -49,6 +51,8 @@ beforeEach(() => {
 });
 
 afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
   vi.useRealTimers();
 });
 
@@ -141,4 +145,26 @@ describe('useSidebarCronRunOutcomes', () => {
     expect(lookup).toHaveBeenCalledTimes(3);
     expect(lookup).toHaveBeenLastCalledWith(['run-done']);
   });
+});
+
+it('refreshes a matching remote run once and ignores unrelated or removed sessions', async () => {
+  const unsubscribe = vi.fn();
+  const on = vi.spyOn(ipcService, 'on').mockReturnValue(unsubscribe);
+  const remote = runSession('remote', 'completed');
+  const local = [runSession('live', 'running'), { ...remote, id: 'manual', type: 'chat' as const, origin: undefined }];
+  lookup.mockResolvedValue({});
+  const { unmount } = renderHook(() => useSidebarCronRunOutcomes(local, [remote]));
+  const [channel, notify] = on.mock.calls[0];
+  expect(channel).toBe(IPC_CHANNELS.CRON_EXECUTION_SETTLED);
+  const emit = notify as (event: { sessionId: string; executionId: string; status: 'failed' }) => void;
+  lookup.mockResolvedValue({ remote: execution('exec', 'remote', 'failed') });
+  for (const sessionId of ['manual', 'live', 'removed', 'remote']) {
+    emit({ sessionId, executionId: 'exec', status: 'failed' });
+  }
+  await vi.advanceTimersByTimeAsync(0);
+  expect(lookup).toHaveBeenCalledTimes(2);
+  expect(lookup).toHaveBeenLastCalledWith(['remote']);
+  expect(useCronStore.getState().executionsBySessionId.remote?.status).toBe('failed');
+  unmount();
+  expect(unsubscribe).toHaveBeenCalledOnce();
 });

@@ -1,4 +1,7 @@
- 
+import { SESSION_PROJECT_PINNED_METADATA_KEY, UNSORTED_PROJECT_ID } from '../../../../shared/contract/project';
+
+import { isNeoTaskFolderPath } from '../../../../shared/utils/neoTaskFolderPath';
+
 // ============================================================================
 // SessionRepository - 会话 CRUD（sessions 表 + messages 表 + todos 表）
 // ============================================================================
@@ -86,9 +89,11 @@ interface SessionWriteOptions {
 
 /**
  * 一行 `sessions` 元数据（owner 限定；已删除/已归档行也返回，由调用方判可用性）。
- * 只查 sessions 单表、不 JOIN/子查询 messages——与 getSession 不同，不对整段历史做 COUNT/SUM/LIKE。
+ * 只查会话及其项目元数据、不 JOIN/子查询 messages——与 getSession 不同，不对整段历史做 COUNT/SUM/LIKE。
  */
 export interface OwnedSessionRow {
+  pinnedProjectId?: string;
+  sidebarProjectId?: string;
   id: string;
   userId: string | null;
   title: string;
@@ -160,11 +165,11 @@ export class SessionRepository {
         INSERT INTO sessions (
           id, user_id, title, model_provider, model_name, working_directory,
           session_type, origin, metadata, parent_session_id, source_run_id, agent_engine, memory_mode,
-          suppressed_memory_entry_ids, read_only, retry_of_session_id,
+          execution_mode, suppressed_memory_entry_ids, read_only, retry_of_session_id,
           created_at, updated_at, workspace, workbench_provenance, status, last_token_usage,
           is_deleted, synced_at, git_branch, project_id
         )
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, NULL, ?, ?)
     `);
 
     this.db.transaction(() => {
@@ -182,6 +187,7 @@ export class SessionRepository {
         session.sourceRunId || null,
         session.engine ? JSON.stringify(normalizeAgentEngineSession(session.engine)) : null,
         session.memoryMode || 'auto',
+        session.executionMode === 'worktree' ? 'worktree' : 'local',
         JSON.stringify(session.suppressedMemoryEntryIds || []),
         session.readOnly ? 1 : 0,
         session.retryOfSessionId || null,
@@ -308,20 +314,33 @@ export class SessionRepository {
     this.applyOwnerFilter(filters, params, userId);
     const row = this.db.prepare(`
       SELECT s.id, s.user_id, s.title, s.status, s.is_deleted, s.model_provider, s.model_name,
-             s.working_directory, s.memory_mode
+             s.working_directory, s.memory_mode,
+             p.id AS active_project_id, p.space_promoted_at,
+             CASE WHEN json_valid(s.metadata) THEN
+               CASE WHEN json_type(s.metadata, '$.${SESSION_PROJECT_PINNED_METADATA_KEY}')='true' THEN p.id END
+             END AS pinned_project_id
       FROM sessions s
+      LEFT JOIN projects p ON p.id=s.project_id AND p.is_deleted=0 AND p.status!='archived'
       WHERE ${filters.join(' AND ')}
       LIMIT 1
     `).get(...params) as SQLiteRow | undefined;
     if (!row) return null;
+    const workingDirectory = typeof row.working_directory === 'string' ? row.working_directory : undefined;
+    const activeProjectId = typeof row.active_project_id === 'string' && row.active_project_id !== UNSORTED_PROJECT_ID
+      ? row.active_project_id : undefined;
+    const sidebarProjectId = activeProjectId && (
+      row.pinned_project_id || row.space_promoted_at != null || !isNeoTaskFolderPath(workingDirectory?.trim() ?? '')
+    ) ? activeProjectId : undefined;
     return {
       id: row.id as string,
       userId: row.user_id == null ? null : String(row.user_id),
       title: row.title as string,
+      ...(typeof row.pinned_project_id === 'string' ? { pinnedProjectId: row.pinned_project_id } : {}),
+      ...(sidebarProjectId ? { sidebarProjectId } : {}),
       isArchived: row.status === 'archived',
       isDeleted: Boolean(row.is_deleted),
       modelConfig: { provider: row.model_provider as ModelProvider, model: row.model_name as string },
-      workingDirectory: typeof row.working_directory === 'string' ? row.working_directory : undefined,
+      workingDirectory,
       memoryMode: row.memory_mode === 'off' ? 'off' : 'auto',
     };
   }
@@ -355,6 +374,18 @@ export class SessionRepository {
     return rows.map((row) => rowToSession(row));
   }
 
+  backfillChannelChatName(sessionId: string, accountId: string, chatId: string, name: string, updatedAt?: number): boolean {
+    const result = this.db.prepare(`
+      UPDATE sessions
+      SET origin = json_set(origin, '$.metadata.chatName', ?), updated_at = ?
+      WHERE id = ? AND json_extract(origin, '$.kind') = 'channel'
+        AND json_extract(origin, '$.id') = ?
+        AND json_extract(origin, '$.metadata.chatId') = ?
+        AND trim(coalesce(json_extract(origin, '$.metadata.chatName'), '')) = ''
+    `).run(name, updatedAt ?? Date.now(), sessionId, accountId, chatId);
+    return result.changes > 0;
+  }
+
   updateSession(
     sessionId: string,
     updates: Partial<Session>,
@@ -378,7 +409,8 @@ export class SessionRepository {
           status = COALESCE(?, status),
           last_token_usage = COALESCE(?, last_token_usage),
           is_deleted = COALESCE(?, is_deleted),
-          synced_at = COALESCE(?, synced_at)
+          synced_at = COALESCE(?, synced_at),
+          execution_mode = COALESCE(?, execution_mode)
       WHERE id = ?
     `);
 
@@ -408,6 +440,7 @@ export class SessionRepository {
       lastTokenUsage,
       options?.isDeleted !== undefined ? (options.isDeleted ? 1 : 0) : null,
       this.resolveSyncedAt(options) ?? null,
+      updates.executionMode ?? null,
       sessionId,
     );
 
@@ -944,6 +977,7 @@ export class SessionRepository {
     this.db.prepare(`UPDATE sessions SET synced_at = ? WHERE id IN (${placeholders})`).run(now, ...sessionIds);
   }
 
+  /** 目标卡片行不上传：云端消息没有 metadata，传上去只剩一条认不出来的空 system 行。 */
   getUnsyncedMessages(limit: number = 1000): Array<Message & { sessionId: string }> {
     const stmt = this.db.prepare(`
       SELECT m.*
@@ -952,6 +986,7 @@ export class SessionRepository {
       WHERE m.synced_at IS NULL
         AND s.is_deleted = 0
         AND COALESCE(m.is_meta, 0) = 0
+        AND json_extract(CASE WHEN json_valid(m.metadata) THEN m.metadata END, '$.goalNotice') IS NULL
         AND ${loopInternalMessageWhere('m')}
       ORDER BY m.timestamp ASC
       LIMIT ?

@@ -34,6 +34,7 @@ vi.mock('../../../src/renderer/components/features/chat/ToolStepGroup', () => ({
 }));
 
 import { TurnCard } from '../../../src/renderer/components/features/chat/TurnCard';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 
 function turnWithHookActivity(hookActivity: TurnHookActivity): TraceTurn {
   return {
@@ -139,6 +140,27 @@ describe('TurnCard Hooks banner — 决策原因与颜色语义', () => {
     expect(document.body.innerHTML).not.toContain('bg-red-500/10');
   });
 
+  it('按来源提示检查访问权限，只有临时请求失败提示稍后重试', () => {
+    render(<TurnCard turn={turnWithHookActivity({
+      summary: '3 个出错',
+      items: [{
+        timestamp: 110, event: 'SessionEnd', action: 'allow', hookCount: 3, durationMs: 4,
+        sources: ['global', 'project'], hookType: 'observer', errorCount: 3,
+        failures: [
+          { kind: 'access_denied', source: 'project', name: '报告发送检查' },
+          { kind: 'access_denied', source: 'global' },
+          { kind: 'request_failed', source: 'project' },
+        ],
+      }],
+    })} />);
+    fireEvent.click(screen.getByRole('button', { name: /自动规则/ }));
+    const lines = screen.getAllByTestId('hook-failure-detail').map(node => node.textContent);
+    expect(lines[0]).toMatch(/报告发送检查.*拒绝.*项目维护者.*访问权限/);
+    expect(lines[1]).toMatch(/拒绝.*设置 → 高级 → 自动规则.*访问权限/);
+    expect(lines.slice(0, 2).join('')).not.toMatch(/重试|access_denied/);
+    expect(lines[2]).toContain('稍后重试');
+  });
+
   it('hook 自身执行出错才用红徽章', () => {
     render(React.createElement(TurnCard, {
       turn: turnWithHookActivity({
@@ -182,7 +204,7 @@ describe('TurnCard Hooks banner — 决策原因与颜色语义', () => {
     expect(screen.queryByRole('button', { name: /自动规则/ })).toBeNull();
   });
 
-  it('running 批次落账后（running 消失、items 到位）回到常驻 banner', () => {
+  it('running 批次正常放行落账后（running 消失、无异常/干预）保持安静不渲染 banner', () => {
     render(React.createElement(TurnCard, {
       turn: turnWithHookActivity({
         summary: '开始操作前 · 1 次检查',
@@ -191,6 +213,83 @@ describe('TurnCard Hooks banner — 决策原因与颜色语义', () => {
     }));
 
     expect(screen.queryByTestId('hook-running-indicator')).toBeNull();
+    expect(screen.queryByRole('button', { name: /自动规则/ })).toBeNull();
+  });
+
+  it('running 批次落账有拦截/改写时（running 消失、items 到位）保留常驻 banner', () => {
+    render(React.createElement(TurnCard, {
+      turn: turnWithHookActivity({
+        summary: '拦下 1 次 · 开始操作前 · 1 次检查',
+        items: [blockedItem],
+      }),
+    }));
+
+    expect(screen.queryByTestId('hook-running-indicator')).toBeNull();
     expect(screen.getByRole('button', { name: /自动规则/, expanded: false })).toBeTruthy();
+  });
+
+  it('非阻塞超时（global）显示 amber 警告、说明未影响本次操作，并提供直达自动规则设置的入口', () => {
+    const openSettingsSpy = vi.spyOn(useAppStore.getState(), 'openSettingsTab').mockImplementation(() => {});
+    try {
+      render(React.createElement(TurnCard, {
+        turn: turnWithHookActivity({
+          summary: '1 个超时 · 收到请求时 · 1 次检查',
+          items: [{
+            timestamp: 110,
+            event: 'UserPromptSubmit',
+            action: 'allow',
+            hookCount: 1,
+            durationMs: 5000,
+            sources: ['global'],
+            hookType: 'observer',
+            errorCount: 1,
+            failures: [{ kind: 'timeout', source: 'global' }],
+          }],
+        }),
+      }));
+
+      const collapsed = screen.getByRole('button', { name: /自动规则/, expanded: false });
+      expect(collapsed.textContent).toContain('1 个超时');
+      expect(collapsed.textContent).not.toContain('1 个出错');
+      expect(collapsed.innerHTML).toContain('bg-amber-500/10');
+      expect(collapsed.innerHTML).not.toContain('bg-red-500/10');
+      expect(collapsed.parentElement?.className).toContain('text-xs');
+
+      fireEvent.click(collapsed);
+
+      const detail = screen.getByTestId('hook-failure-detail').textContent ?? '';
+      expect(detail).toContain('未影响本次操作');
+      expect(detail).toContain('设置 → 高级 → 自动规则');
+
+      const openSettingsButton = screen.getByTestId('hook-failure-open-settings');
+      expect(openSettingsButton.textContent).toBe('前往自动规则设置');
+      fireEvent.click(openSettingsButton);
+      expect(openSettingsSpy).toHaveBeenCalledWith('hooks');
+    } finally {
+      openSettingsSpy.mockRestore();
+    }
+  });
+
+  it('仅项目规则超时时不显示全局设置跳转按钮', () => {
+    render(React.createElement(TurnCard, {
+      turn: turnWithHookActivity({
+        summary: '1 个超时 · 收到请求时 · 1 次检查',
+        items: [{
+          timestamp: 110,
+          event: 'UserPromptSubmit',
+          action: 'allow',
+          hookCount: 1,
+          durationMs: 5000,
+          sources: ['project'],
+          hookType: 'observer',
+          errorCount: 1,
+          failures: [{ kind: 'timeout', source: 'project' }],
+        }],
+      }),
+    }));
+
+    fireEvent.click(screen.getByRole('button', { name: /自动规则/, expanded: false }));
+    expect(screen.getByTestId('hook-failure-detail').textContent).toContain('项目维护者');
+    expect(screen.queryByTestId('hook-failure-open-settings')).toBeNull();
   });
 });

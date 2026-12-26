@@ -1,5 +1,5 @@
 // ============================================================================
-// MemoryDiagnosticsSections - 设置 → 记忆 诊断区内容（记忆文件健康 + Injection Trace）
+// MemoryDiagnosticsSections - 设置 → 记忆 诊断区内容（记忆文件健康 + 对话中用到的记忆）
 // ============================================================================
 //
 // 2026-08-02 从 features/knowledge/KnowledgeMemoryPanel.tsx 搬入（整窗页壳子退役，
@@ -112,12 +112,14 @@ function HealthMetric({ label, value }: { label: string; value: string | number 
 export function MemoryInjectionTraceList({ traces }: { traces: MemoryInjectionTrace[] }) {
   const { t } = useI18n();
   const recentTraces = traces.slice(0, 5);
+  const blockLabels = t.knowledgeMemory.injectionTraceBlocks;
+  const triggerLabels = t.knowledgeMemory.injectionTraceTriggers;
   return (
     <div data-testid="memory-injection-traces">
       <div className="mb-2 flex items-center justify-between">
         <div className="flex items-center gap-1.5">
           <Zap className="h-3.5 w-3.5 text-zinc-400" />
-          <span className="text-xs text-zinc-400">Injection Trace</span>
+          <span className="text-xs text-zinc-400">{t.knowledgeMemory.injectionTraceTitle}</span>
         </div>
         <span className="text-[11px] text-zinc-600">{interpolatePlural(t.knowledgeMemory.countSuffix, traces.length)}</span>
       </div>
@@ -126,16 +128,24 @@ export function MemoryInjectionTraceList({ traces }: { traces: MemoryInjectionTr
           <div className="text-[11px] text-zinc-500">{t.knowledgeMemory.injectionTraceEmpty}</div>
         ) : (
           <div className="grid gap-1.5">
-            {recentTraces.map((trace) => (
-              <div key={trace.id} className="flex min-w-0 items-center gap-2 text-[11px] leading-4">
-                <span className={`shrink-0 rounded border px-1.5 py-0.5 ${trace.injected ? 'border-badge-success/30 bg-emerald-500/10 text-badge-success' : 'border-zinc-700 bg-zinc-900 text-zinc-500'}`}>
-                  {trace.injected ? t.knowledgeMemory.injectionTraceInjected : t.knowledgeMemory.injectionTraceNotInjected}
-                </span>
-                <span className="shrink-0 font-medium text-zinc-300">{trace.blockType}</span>
-                <span className="min-w-0 truncate text-zinc-500">{trace.trigger} · {interpolatePlural(t.knowledgeMemory.injectionTraceUnitCount, trace.count)} · {trace.chars} chars</span>
-                <span className="ml-auto shrink-0 text-zinc-600">{formatTraceTime(trace.timestamp, t)}</span>
-              </div>
-            ))}
+            {recentTraces.map((trace) => {
+              const blockLabel = Object.hasOwn(blockLabels, trace.blockType)
+                ? blockLabels[trace.blockType as keyof typeof blockLabels]
+                : blockLabels.unknown;
+              const triggerLabel = Object.hasOwn(triggerLabels, trace.trigger)
+                ? triggerLabels[trace.trigger as keyof typeof triggerLabels]
+                : triggerLabels.unknown;
+              return (
+                <div key={trace.id} className="flex min-w-0 items-center gap-2 text-[11px] leading-4">
+                  <span className={`shrink-0 rounded border px-1.5 py-0.5 ${trace.injected ? 'border-badge-success/30 bg-emerald-500/10 text-badge-success' : 'border-zinc-700 bg-zinc-900 text-zinc-500'}`}>
+                    {trace.injected ? t.knowledgeMemory.injectionTraceInjected : t.knowledgeMemory.injectionTraceNotInjected}
+                  </span>
+                  <span className="shrink-0 font-medium text-zinc-300">{blockLabel}</span>
+                  <span className="min-w-0 truncate text-zinc-500">{triggerLabel} · {interpolatePlural(t.knowledgeMemory.injectionTraceUnitCount, trace.count)} · {interpolatePlural(t.knowledgeMemory.injectionTraceCharCount, trace.chars)}</span>
+                  <span className="ml-auto shrink-0 text-zinc-600">{formatTraceTime(trace.timestamp, t)}</span>
+                </div>
+              );
+            })}
           </div>
         )}
       </div>

@@ -80,11 +80,10 @@ export async function writeDurableFacts(
         throw new Error('脱敏后的长期事实缺少必要内容');
       }
 
-      const input = { filename: fact.filename, name, description, type: fact.type, content };
+      const input = { filename: fact.filename, name, description, type: fact.type, content, source: 'session-judge' as const };
       const outcome = await reconcileManualMemoryWrite({
         ...input,
         filename: sanitizeLightMemoryFilename(input.filename),
-        source: 'session-judge',
       });
       if (outcome !== 'proceed') {
         skipped += 1;

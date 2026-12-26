@@ -7,6 +7,8 @@
 //   - Web 模式：回落浏览器 Notification API（best-effort，无权限/headless 时静默）。
 // ============================================================================
 
+import { getCurrentKeybindingPlatform } from '@shared/keybindings/defaults';
+import { isNativeWindowFocused } from '../services/tauriPluginFacade';
 import { isTauriMode } from './platform';
 import { IPC_DOMAINS } from '@shared/ipc';
 import ipcService from '../services/ipcService';
@@ -19,7 +21,13 @@ import { languages } from '../i18n';
 import { useAppStore } from '../stores/appStore';
 
 const FOREGROUND_FAILURE_TOAST_MS = 10_000;
-let lastFallbackToastId: string | undefined;
+let lastFallbackToastMeta: {
+  toastId: string;
+  notificationId?: string;
+  sessionId?: string;
+  urgent?: boolean;
+  failure?: boolean;
+} | null = null;
 /** 「系统通知已关闭」提示的 toast id。非 undefined = 自上次 UNC 成功发送或确认授权恢复起已提示过
  *  （含用户手动关掉后），再被拒不重复唠叨；UNC 成功发送或系统权限读回 granted 时复位。 */
 let deniedNoticeToastId: string | undefined;
@@ -198,12 +206,35 @@ export async function postOsNotification(
   }
 }
 
+/** 撤下归属指定通知 id 的应用内兜底 toast（NEO-033：审批已裁决/任务已结束时不能留残影）。 */
+function dismissFallbackToastByNotificationId(id: string): void {
+  if (!id || lastFallbackToastMeta?.notificationId !== id) return;
+  useToastStore.getState().removeToast(lastFallbackToastMeta.toastId);
+  lastFallbackToastMeta = null;
+}
+
+/** 会话结束或待审批已裁决时，撤下该会话残留的待审批/待输入应用内兜底 toast（NEO-033）。 */
+export function retractNeedsInputFallbackToastsForSession(sessionId: string): void {
+  if (!sessionId || !lastFallbackToastMeta) return;
+  if (
+    lastFallbackToastMeta.sessionId === sessionId
+    && lastFallbackToastMeta.urgent === true
+    && lastFallbackToastMeta.failure !== true
+  ) {
+    useToastStore.getState().removeToast(lastFallbackToastMeta.toastId);
+    lastFallbackToastMeta = null;
+  }
+}
+
 /** Retract a delivered native OS notification by its notification id (no-op in web mode). */
 export async function retractOsNotification(id: string): Promise<void> {
-  if (!id || !isTauriMode()) return;
+  if (!id) return;
+  dismissFallbackToastByNotificationId(id);
+  if (!isTauriMode()) return;
   const inflight = inflightPostsById.get(id);
   if (inflight) {
     await inflight;
+    dismissFallbackToastByNotificationId(id);
   }
   let result: NativeSystemNotificationResult;
   try {
@@ -228,7 +259,39 @@ export async function retractOsNotification(id: string): Promise<void> {
   }
 }
 
-type PostFlags = { id?: string; urgent?: boolean; failure?: boolean; viewingSession?: boolean; onOpen?: () => void; openLabel?: string };
+type PostFlags = {
+  /** Chat owns its in-app surface, including when native delivery fails. */
+  chatNotice?: boolean;
+  onForeground?: () => void;
+  id?: string;
+  sessionId?: string;
+  jobId?: string;
+  urgent?: boolean;
+  failure?: boolean;
+  viewingSession?: boolean;
+  onOpen?: () => void;
+  openLabel?: string;
+};
+
+// WKWebView can retain DOM focus after another app becomes active.
+async function readWindowFocus(): Promise<boolean | undefined> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    const focused = await Promise.race([
+      isNativeWindowFocused(),
+      new Promise<undefined>((resolve) => {
+        timer = setTimeout(() => resolve(undefined), OS_NOTIFICATION_TIMEOUTS.FOCUS_READ_MS);
+      }),
+    ]);
+    if (typeof focused === 'boolean') return focused;
+    console.warn('[osNotification] Window focus unavailable or timed out, using DOM focus');
+  } catch (error) {
+    console.warn('[osNotification] Window focus read failed, using DOM focus', error);
+  } finally {
+    clearTimeout(timer);
+  }
+  return undefined;
+}
 
 async function postOsNotificationInner(
   opts: { title: string; body: string },
@@ -236,8 +299,16 @@ async function postOsNotificationInner(
   reportDelivery: (r: Record<string, unknown>) => void,
 ): Promise<void> {
   const urgent = flags.urgent === true;
-  const hasFocus = typeof document !== 'undefined' && document.hasFocus();
+  const nativeFocus = (!urgent || (flags.chatNotice && flags.failure)) && isTauriMode() && getCurrentKeybindingPlatform() === 'darwin'
+    ? await readWindowFocus()
+    : undefined;
+  const hasFocus = nativeFocus ?? (typeof document !== 'undefined' && document.hasFocus());
   const visible = typeof document !== 'undefined' && !document.hidden;
+  if (flags.chatNotice && (!urgent || flags.failure) && shouldSuppressOsNotification(hasFocus, visible)) {
+    flags.onForeground?.();
+    reportDelivery({ mode: 'suppressed-focused', dispatched: false });
+    return;
+  }
   // urgent 跳过普通焦点门：失败、等输入都不能因为 app 聚焦而错过。
   if (!urgent && shouldSuppressOsNotification(hasFocus, visible)) {
     reportDelivery({ mode: 'suppressed-focused', dispatched: false });
@@ -268,6 +339,10 @@ async function postOsNotificationInner(
         title: opts.title,
         body: opts.body,
         ...(flags.id !== undefined ? { id: flags.id } : {}),
+        // 重启后内存里没有这条通知，点击只能靠系统通知里带上的会话、任务和失败标记。
+        ...(flags.sessionId ? { sessionId: flags.sessionId } : {}),
+        ...(flags.jobId ? { jobId: flags.jobId } : {}),
+        ...(flags.failure === true ? { failure: true } : {}),
       });
     } catch (err) {
       // Older shells do not know the command (or the ACL rejects it). The command
@@ -328,18 +403,25 @@ async function postOsNotificationInner(
       console.warn('[osNotification] UNUserNotificationCenter 发送失败', reason);
       // 系统通知发不出（如 Dev 包非 Apple 签名被拒授权）时不静默：补一条应用内 toast，用户回到窗口能看到。
       // 离开窗口时的 urgent 提醒由 useCronOsNotification 回到前台合成一条（flushMissed），这里不再补，免得一件事两条
-      const fallbackToast = !toastShown && (!urgent || (hasFocus && visible));
+      const fallbackToast = !flags.chatNotice && !toastShown && (!urgent || (hasFocus && visible));
       if (fallbackToast) {
         const { onOpen, openLabel } = flags;
         const action = onOpen && openLabel ? { label: openLabel, onClick: onOpen } : undefined;
         // 常驻到用户关掉（多半是离开窗口时触发，定时消失就白发了）；只留最新一条，循环任务不会堆满屏
         const store = useToastStore.getState();
-        if (lastFallbackToastId) store.removeToast(lastFallbackToastId);
-        lastFallbackToastId = store.addToast(flags.failure === true ? 'error' : 'info', notificationToastText(opts.title, opts.body), 0, action);
+        if (lastFallbackToastMeta) store.removeToast(lastFallbackToastMeta.toastId);
+        const toastId = store.addToast(flags.failure === true ? 'error' : 'info', notificationToastText(opts.title, opts.body), 0, action);
+        lastFallbackToastMeta = {
+          toastId,
+          notificationId: flags.id,
+          sessionId: flags.sessionId,
+          urgent: flags.urgent === true,
+          failure: flags.failure === true,
+        };
       }
       // 授权被拒 = 系统通知整体哑掉：每件事自己的 toast 还在，但没人告诉用户根因。
       // 补一条常驻红提示 + 「去开启」直达系统设置；自上次成功发送起至多一条，不随焦点/前台变化。
-      if (isUncAuthorizationDenied(reason) && deniedNoticeToastId === undefined) {
+      if (!flags.chatNotice && isUncAuthorizationDenied(reason) && deniedNoticeToastId === undefined) {
         const notice = languages[useAppStore.getState().language].settings.general.notifications;
         const noticeId = useToastStore.getState().addToast('error', notice.deniedNotice, 0, {
           label: notice.deniedNoticeAction,

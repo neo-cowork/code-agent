@@ -64,6 +64,19 @@ async function run(args: Record<string, unknown>, ctx = makeCtx(), perm = allow)
   return handler.execute(args, ctx, perm);
 }
 
+describe('ProposeVideoOps 默认模型', () => {
+  it.each([
+    ['没点名模型时用设置页的默认', { mode: 't2v' }, 'MiniMax-Hailuo-02', 'MiniMax-Hailuo-02'],
+    ['点名了合法模型就用点名的', { mode: 't2v', model: 'wan2.7-t2v' }, 'MiniMax-Hailuo-02', 'wan2.7-t2v'],
+    ['设置页的默认不支持这种方式时用内置的', { mode: 't2v' }, 'wanx2.1-i2v-turbo', 'wan2.7-t2v'],
+  ])('%s，费用确认也按同一个模型算', async (_name, args, defaultVideoModelId, expected) => {
+    settingsMock.mockReturnValue({ ui: { language: 'en' }, design: { defaultVideoModelId } });
+    confirmMock.mockResolvedValue(false);
+    await run({ prompt: 'a cat', ...args });
+    expect(confirmMock.mock.calls[0][0].detail).toContain(expected);
+  });
+});
+
 describe('ProposeVideoOps validation', () => {
   it('非法 mode → INVALID_ARGS', async () => {
     const r = await run({ mode: 'xxx' });
@@ -80,10 +93,12 @@ describe('ProposeVideoOps validation', () => {
     expect(r.ok).toBe(false);
     if (!r.ok) expect(r.code).toBe('INVALID_ARGS');
   });
-  it('权限拒绝 → PERMISSION_DENIED', async () => {
-    const r = await run({ mode: 't2v', prompt: 'a cat' }, makeCtx(), deny);
-    expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.code).toBe('PERMISSION_DENIED');
+  it('报价确认就是授权：不再经 canUseTool 问第二遍', async () => {
+    confirmMock.mockResolvedValue(false);
+    const perm = vi.fn(deny);
+    await run({ mode: 't2v', prompt: 'a cat' }, makeCtx(), perm);
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+    expect(perm).not.toHaveBeenCalled();
   });
   it('已 abort → ABORTED', async () => {
     const ctrl = new AbortController();

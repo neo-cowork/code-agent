@@ -10,7 +10,7 @@ import {
 export type VoiceCallToggleHotkeyEvaluation =
   | { ok: true; next: KeybindingsSettings }
   | { ok: false; kind: 'conflict'; actionIds: KeybindingActionId[] }
-  | { ok: false; kind: 'system'; reason: string; normalizedShortcut: string };
+  | { ok: false; kind: 'system'; normalizedShortcut: string };
 
 export function evaluateVoiceCallToggleHotkey(
   settings: KeybindingsSettings | undefined,
@@ -40,7 +40,6 @@ export function evaluateVoiceCallToggleHotkey(
     return {
       ok: false,
       kind: 'system',
-      reason: systemWarning.reason,
       normalizedShortcut: systemWarning.normalizedShortcut,
     };
   }

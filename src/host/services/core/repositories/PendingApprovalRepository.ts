@@ -54,6 +54,11 @@ export interface ResolvePendingApprovalInput {
 export class PendingApprovalRepository {
   constructor(private db: BetterSqlite3.Database) {}
 
+  /** Read and fence the owning run in the same SQLite transaction as the card. */
+  get ledger(): BetterSqlite3.Database {
+    return this.db;
+  }
+
   /**
    * 插入一条新的 pending 记录。
    * 同 id 已存在时（极少数 race / 同 process 内重启）覆盖旧行——上层不应
@@ -134,6 +139,17 @@ export class PendingApprovalRepository {
       if (changes > 0) this.insert(draft);
       return changes;
     })();
+  }
+
+  /**
+   * Remove a still-pending attended tool-approval mirror when its waiter is
+   * withdrawn before execution. Unlike resolve(), this records neither an
+   * approval nor a denial; parked approval rows must use resolve() instead.
+   */
+  deleteLiveToolApprovalMirror(id: string): number {
+    return this.db
+      .prepare(`DELETE FROM pending_approvals WHERE id = ? AND kind = 'tool_approval' AND status = 'pending'`)
+      .run(id).changes;
   }
 
   /** Compare the payload too, so a send can only claim the exact version it read. */

@@ -14,7 +14,7 @@ import type {
   MemoryAuditPayload,
 } from '../../../src/renderer/components/features/settings/tabs/memoryAuditClient';
 
-const emptyAuditPayload: MemoryAuditPayload = {
+let currentAuditPayload: MemoryAuditPayload = {
   projectPath: '/repo/demo',
   sessionId: 'session-plain-words',
   lightFiles: [],
@@ -28,16 +28,18 @@ const emptyAuditPayload: MemoryAuditPayload = {
   seedCandidates: [],
 };
 
+const emptyAuditPayload: MemoryAuditPayload = currentAuditPayload;
+
 vi.mock('../../../src/renderer/services/ipcService', () => {
   const invoke = vi.fn(async (_channel: string, request?: { action?: string }) => {
     if (request?.action === 'memoryAudit') {
-      return { success: true, data: emptyAuditPayload };
+      return { success: true, data: currentAuditPayload };
     }
     return null;
   });
   const invokeDomain = vi.fn(async (_domain: string, action: string) => {
     if (action === 'memoryAudit') {
-      return emptyAuditPayload;
+      return currentAuditPayload;
     }
     return null;
   });
@@ -96,7 +98,7 @@ function buildSettings(): AppSettings {
         code: { provider: 'xiaomi', model: DEFAULT_MODELS.code },
         vision: { provider: 'xiaomi', model: DEFAULT_MODELS.vision },
         fast: { provider: 'zhipu', model: DEFAULT_MODELS.quick },
-        gui: { provider: 'zhipu', model: DEFAULT_MODELS.visionFast },
+        gui: { provider: 'xiaomi', model: DEFAULT_MODELS.vision },
       },
       taskStrategy: strategy,
     },
@@ -130,6 +132,7 @@ const consistentReport: LightMemoryHealthReport = {
 };
 
 beforeEach(() => {
+  currentAuditPayload = emptyAuditPayload;
   useAppStore.setState({ language: 'zh', workingDirectory: '/repo/demo' });
   useSessionStore.setState({ currentSessionId: 'session-plain-words' });
 });
@@ -200,6 +203,79 @@ describe('Settings -> Memory & Models plain words (zh + en)', () => {
         expect(text).toContain('Knowledge to review');
         expect(text).toContain('Nothing to review yet; refreshing re-reads your memory files and recent conversations.');
         expect(text).toContain('Used for conversation capture, review, and memory consolidation.');
+      }
+    },
+  );
+
+  it.each(['zh', 'en'] as const)(
+    'renders KnowledgeInboxSection cards in %s without internal paths, project tags, session IDs, or markdown syntax',
+    async (language) => {
+      currentAuditPayload = {
+        projectPath: '/Users/demo/private-repo',
+        sessionId: 'sess_hidden_99',
+        lightFiles: [],
+        lightStats: {
+          totalFiles: 0,
+          byType: {},
+          sessionStats: null,
+          recentConversations: [
+            '- **2026-12-15** [project:proj_3cc92377d064]: "Bill review" — flag items over 1000, user declined saving',
+          ],
+        },
+        databaseMemories: [
+          {
+            id: 'mem-session-extracted',
+            type: 'project_knowledge',
+            category: 'flush_decision',
+            content: 'Summarize weekly metrics before listing open risks',
+            summary: 'Weekly metrics order',
+            source: 'session_extracted',
+            projectPath: '/Users/demo/private-repo',
+            sessionId: 'sess_hidden_99',
+            confidence: 0.9,
+            accessCount: 0,
+            createdAt: 1778664100000,
+            updatedAt: 1778664100000,
+            lastAccessedAt: null,
+            metadata: {},
+          },
+        ],
+        seedCandidates: [],
+      };
+      useAppStore.setState({ language });
+
+      const { container } = render(<KnowledgeInboxSection />);
+
+      await waitFor(() => {
+        expect(container.querySelector('.animate-pulse')).toBeNull();
+        expect(container.querySelectorAll('article')).toHaveLength(2);
+      });
+
+      const text = container.textContent ?? '';
+      for (const forbidden of [
+        'recent-conversations',
+        '.code-agent',
+        '[project:',
+        'proj_',
+        '**',
+        '/Users/demo/private-repo',
+        'sess_hidden_99',
+      ]) {
+        expect(text).not.toContain(forbidden);
+      }
+
+      expect(text).toContain('Bill review');
+      expect(text).toContain(language === 'zh' ? '12月15日' : 'Dec 15');
+      expect(text).toContain('flag items over 1000, user declined saving');
+      if (language === 'zh') {
+        expect(text).toContain('最近的对话');
+        expect(text).toContain('帮 Neo 记住最近一次对话里的结论。');
+        expect(text).not.toContain('未知时间');
+      } else {
+        expect(text).toContain('Recent conversation');
+        expect(text).toContain('Helps Neo remember a takeaway from a recent conversation.');
+        expect(text).not.toContain('Unknown time');
+        expect(text).not.toMatch(/[\u4e00-\u9fff]/);
       }
     },
   );

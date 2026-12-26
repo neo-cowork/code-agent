@@ -16,12 +16,14 @@ export type CronRunsOn = 'local' | 'cloud';
 /**
  * Cron job status.
  *
+ * `incomplete` records a local agent verdict of `cron_not_done`. The run produced
+ * a digest and does not count as a scheduler failure or trigger retries.
  * `interrupted` marks an execution record whose process died mid-run (app crash/quit
  * before its terminal status could be persisted) — detected and applied at startup.
  * Distinct from `cancelled` (deliberate user action) and `failed` (the action itself
  * errored while the app was alive to observe it).
  */
-export type CronJobStatus = 'pending' | 'running' | 'completed' | 'failed' | 'cancelled' | 'paused' | 'interrupted';
+export type CronJobStatus = 'pending' | 'running' | 'completed' | 'incomplete' | 'failed' | 'cancelled' | 'paused' | 'interrupted';
 
 /**
  * Why a scheduled occurrence was recorded missed.
@@ -78,7 +80,7 @@ export interface CronJobDefinition {
    */
   maxRuns?: number | null;
   /**
-   * Counted runs so far (one per settled run with terminal status completed/failed,
+   * Counted runs so far (one per settled run with terminal status completed/incomplete/failed,
    * including runs that went through the retry chain; cancelled runs, capacity-wait
    * runs, and connector sign-out skips before the first attempt do not count).
    * Read-only for callers; reset to 0 on re-enable.
@@ -108,7 +110,7 @@ export interface CronJobDefinition {
   /** Computed next run timestamp. Returned by the runtime service; not persisted. */
   nextRunAt?: number;
   /** Mail source access issue. Returned by the runtime service; not persisted. */
-  mailSourceIssue?: 'not-authorized';
+  mailSourceIssue?: 'not-authorized' | 'authorization-pending';
   /** Created timestamp */
   createdAt: number;
   /** Last updated timestamp */
@@ -346,12 +348,24 @@ export type CronMailSourcesResult =
 /**
  * Action types for cron jobs
  */
-export type CronJobActionType = 'shell' | 'tool' | 'agent' | 'webhook' | 'ipc' | 'memory-consolidation' | 'role-wake';
+export interface DemonstrationAction {
+  type: 'demonstration';
+  skillId: string;
+  hash: string;
+  roleId: string;
+  startUrl: string;
+  folder: string;
+  answers: ('lastWeek' | { text: string })[];
+  stop?: 'revoked' | 'expert' | 'folder' | 'changed' | 'disabled';
+}
+
+export type CronJobActionType = 'demonstration' | 'shell' | 'tool' | 'agent' | 'webhook' | 'ipc' | 'memory-consolidation' | 'role-wake';
 
 /**
  * Cron job action definition
  */
 export type CronJobAction =
+  | DemonstrationAction
   | ShellAction
   | ToolAction
   | AgentAction
@@ -594,7 +608,7 @@ export interface CronJobExecution {
   duration?: number;
   /** Execution result */
   result?: unknown;
-  /** Error message if failed */
+  /** Failure message, or cron_not_done for an incomplete run */
   error?: string;
   /** Retry attempt number (0 = first attempt) */
   retryAttempt: number;
@@ -611,7 +625,7 @@ export interface CronJobExecution {
 }
 
 export const CRON_PUSH_NOTES = [
-  'pushed', 'duplicate', 'empty-body', 'empty-result', 'observe-mode', 'quiet-watch-round', 'notify-quiet-round',
+  'pushed', 'duplicate', 'unchanged', 'empty-body', 'empty-result', 'observe-mode', 'quiet-watch-round', 'notify-quiet-round',
 ] as const;
 export type CronPushNote = (typeof CRON_PUSH_NOTES)[number];
 
@@ -778,7 +792,7 @@ export interface CronServiceStats {
   /** Active (enabled) jobs */
   activeJobs: number;
   /** Jobs by status */
-  jobsByStatus: Record<CronJobStatus, number>;
+  jobsByStatus: Record<Exclude<CronJobStatus, 'incomplete'>, number> & { incomplete?: number };
   /** Total executions */
   totalExecutions: number;
   /** Successful executions */

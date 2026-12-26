@@ -1,3 +1,4 @@
+import { isInternalMemoryPath } from './internalMemoryPath';
 import type { ToolCall, ToolResult } from '@shared/contract';
 
 const ARTIFACT_FOLLOW_REFRESH_MS = 1_000;
@@ -28,6 +29,7 @@ export function resolveFollowableArtifactPath(
   workingDirectory: string | null | undefined,
 ): string | null {
   const withoutQuery = filePath.split(/[?#]/, 1)[0] || filePath;
+  if (isInternalMemoryPath(withoutQuery)) return null;
   const dot = withoutQuery.lastIndexOf('.');
   const extension = dot >= 0 ? withoutQuery.slice(dot + 1).toLowerCase() : '';
   if (!FOLLOWABLE_EXTENSIONS.has(extension)) return null;
@@ -71,10 +73,14 @@ export function decideArtifactFollowOpen(input: {
   focusInOtherWorkbenchView: boolean;
   lastWorkbenchInteractionAt: number;
   now: number;
+  mediaPlayingInOtherTab?: boolean;
 }): { activate: boolean; attention: boolean } {
   const recentlyInteracted = input.lastWorkbenchInteractionAt > 0
     && input.now - input.lastWorkbenchInteractionAt < ARTIFACT_FOLLOW_INTERACTION_GRACE_MS;
-  const activate = !input.paused && !input.focusInOtherWorkbenchView && !recentlyInteracted;
+  const activate = !input.paused
+    && !input.focusInOtherWorkbenchView
+    && !recentlyInteracted
+    && !input.mediaPlayingInOtherTab;
   return { activate, attention: !activate };
 }
 

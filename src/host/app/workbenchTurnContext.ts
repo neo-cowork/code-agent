@@ -28,7 +28,7 @@ import { getConnectorRegistry, type ConnectorStatus } from '../connectors';
 import { buildSelfCritiquePromptSection } from '../prompts/selfCritique';
 import { formatCanvasSnapshotForPrompt } from '../../shared/contract/canvasProposal';
 import { formatDesignCanvasSessionReminder } from '../../shared/design/canvasSessionReminder';
-import { readPersistedExpertThread } from '../../shared/contract/expertThread';
+import { readPersistedExpertIdentity } from '../../shared/contract/expertThread';
 import {
   awaitCliConnectorStatusProbe,
   getCachedCliConnectorConnectionStatus,
@@ -107,7 +107,7 @@ export function buildWorkbenchCapabilityContextLines(
     .map((connectorId) => connectorId.trim())
     .filter((connectorId) => connectorId && isConnectorSideId(connectorId) && !isConnectorReadyForTurnScope(connectorId));
   if (notReadySelected.length) {
-    lines.push(buildConnectorNotConnectedLine(notReadySelected));
+    lines.push(...buildConnectorRequiredLines(notReadySelected.map(id => connectorRequiredItem(id, 'selected'))));
   }
 
   if (context.selectedMcpServerIds?.length) {
@@ -507,8 +507,24 @@ function getReadySelectedConnectorIds(selectedConnectorIds?: string[], source: '
     });
 }
 
-function buildConnectorNotConnectedLine(connectorIds: string[]): string {
-  return `这些 connectors 尚未连接：${connectorIds.join('、')}。用户已在聊天里看到连接卡片；请简短告知用户需先连接，不要改用其他手段替代，连接完成后应用会自动继续。`;
+function connectorRequiredItem(id: string, source: ConnectorRequiredItem['source']): ConnectorRequiredItem {
+  const lostCode = isCliConnectorId(id) ? getCachedCliConnectorConnectionStatus(id)?.lostReason : undefined;
+  return lostCode
+    ? { id, source, reason: 'lost_login', lostCode }
+    : { id, source, reason: CONNECTOR_REQUIRED_DEFAULT_REASON };
+}
+
+function buildConnectorRequiredLines(items: ConnectorRequiredItem[]): string[] {
+  const lines: string[] = [];
+  const disconnected = items.filter(item => item.reason === CONNECTOR_REQUIRED_DEFAULT_REASON).map(item => item.id);
+  const lostLogin = items.filter(item => item.reason === 'lost_login').map(item => item.id);
+  if (disconnected.length) {
+    lines.push(`这些 connectors 尚未连接：${disconnected.join('、')}。用户已在聊天里看到连接卡片；请简短告知用户需先连接，不要改用其他手段替代，连接完成后应用会自动继续。`);
+  }
+  if (lostLogin.length) {
+    lines.push(`这些 connectors 当前未登录：${lostLogin.join('、')}。请用用户的语言简短提醒：请在聊天卡片上重新连接，然后重新发送刚才的请求。不要提工具名。连接后不会自动继续，不要承诺自动执行，也不要改用其他手段替代。`);
+  }
+  return lines;
 }
 
 /**
@@ -554,13 +570,7 @@ function listNotReadyDeclaredConnectors(
 ): ConnectorRequiredItem[] {
   return collectDeclaredConnectorIds(options, context, sessionMetadata)
     .filter((entry) => !isConnectorReadyForTurnScope(entry.id))
-    .map(({ id, source }) => {
-      // 只有探测确认的 CLI 失联（CONFIRMED code）才升级成 lost_login；其余保持通用未连接
-      const lostCode = isCliConnectorId(id) ? getCachedCliConnectorConnectionStatus(id)?.lostReason : undefined;
-      return lostCode
-        ? { id, source, reason: 'lost_login', lostCode }
-        : { id, source, reason: CONNECTOR_REQUIRED_DEFAULT_REASON };
-    });
+    .map(({ id, source }) => connectorRequiredItem(id, source));
 }
 
 /**
@@ -632,7 +642,7 @@ function resolveTurnRoleId(
 ): { roleId: string | undefined; source: 'context' | 'options' | 'session' | null } {
   if (context?.preferredAgentId) return { roleId: context.preferredAgentId, source: 'context' };
   if (options?.agentOverrideId) return { roleId: options.agentOverrideId, source: 'options' };
-  const persistedExpert = readPersistedExpertThread(sessionMetadata);
+  const persistedExpert = readPersistedExpertIdentity(sessionMetadata);
   if (persistedExpert) return { roleId: persistedExpert.roleId, source: 'session' };
   return { roleId: undefined, source: null };
 }
@@ -718,12 +728,9 @@ export function withWorkbenchTurnSystemContext(
   // 还没注册、list_tools 也是空的），不点名的话这一轮模型既丢了其他 MCP 工具，
   // 也不知道目标 server 存在，比不收窄更糟。名字的权威来源是最终 toolScope，
   // 不问它来自用户手选还是专家声明。
-  const notReadyExpertIds = listNotReadyDeclaredConnectors(options, context, sessionMetadata)
-    .filter((item) => item.source === 'expert')
-    .map((item) => item.id);
-  if (notReadyExpertIds.length) {
-    turnSystemContext.push(buildConnectorNotConnectedLine(notReadyExpertIds));
-  }
+  const notReadyExpert = listNotReadyDeclaredConnectors(options, context, sessionMetadata)
+    .filter((item) => item.source === 'expert');
+  turnSystemContext.push(...buildConnectorRequiredLines(notReadyExpert));
   if (toolScope?.allowedMcpServerIds?.length) {
     turnSystemContext.push(
       `本轮 MCP 工具面收窄到这些 server（仅在相关时使用；未连接的首次调用其工具时会自动连接）：${toolScope.allowedMcpServerIds.join('、')}`,

@@ -5,7 +5,7 @@
 // 断言咬在「拿不到另一个槽的文件内容」上，不咬内部函数返回值。
 // ============================================================================
 
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -14,7 +14,7 @@ vi.mock('../../src/host/tools/shell/dynamicDescription', () => ({
   generateBashDescription: async () => null,
 }));
 
-import { getUserConfigDir } from '../../src/host/config/configPaths';
+import { getDefaultWorkDirectory, getUserConfigDir } from '../../src/host/config/configPaths';
 import { HostReasonCode } from '../../src/shared/contract/permission';
 import { FOREIGN_SLOT_DENIAL_ZH } from '../../src/shared/i18n/foreignSlotDenial';
 import {
@@ -91,6 +91,22 @@ describe('槽数据目录读隔离', () => {
     vi.unstubAllEnvs();
     rmSync(fakeHome, { recursive: true, force: true });
     rmSync(projectDir, { recursive: true, force: true });
+  });
+
+  it('allows the task file under a symlinked home but denies foreign slots', () => {
+    const home = path.join(projectDir, 'alias');
+    symlinkSync(fakeHome, home, 'junction');
+    const data = realpathSync(prodSlot);
+    vi.stubEnv('CODE_AGENT_HOME', home);
+    vi.stubEnv('CODE_AGENT_DATA_DIR', data);
+    const task = path.join(getDefaultWorkDirectory(), 'Task_1011_fetch');
+    mkdirSync(task, { recursive: true });
+    const read = (dir: string) => evaluateToolSlotDataDirAccess(
+      'Read', { file_path: path.join(dir, 'example-org.html') }, task, { homeDirs: [home, projectDir] },
+    );
+    expect(read(realpathSync(task)).allowed).toBe(true);
+    expect(read(path.join(home, '.code-agent-dev'))).toMatchObject({ allowed: false, slotName: '.code-agent-dev' });
+    expect(read(path.join(projectDir, '.code-agent'))).toMatchObject({ allowed: false, slotName: '.code-agent' });
   });
 
   function buildExecutor(): ToolExecutor {
@@ -516,4 +532,53 @@ describe('槽数据目录读隔离', () => {
     expect(excludes.roots.map((root) => path.resolve(root))).toContain(path.resolve(prodSlot));
     expect(excludes.ignoreGlobs).toContain('.code-agent/**');
   });
+
+  it.each(['missing', 'present'] as const)(
+    '④ 计划工作目录（%s）下，经真实 ToolExecutor 用绝对 pattern 与花括号分支均不能列出其它槽文件',
+    async (folderState) => {
+      const plannedDir = path.join(getDefaultWorkDirectory(), 'Task_1225_slot_abs');
+      const desktopDir = path.join(fakeHome, 'Desktop');
+      const desktopPng = path.join(desktopDir, 'shot.png');
+      mkdirSync(desktopDir, { recursive: true });
+      writeFileSync(desktopPng, 'png');
+      if (folderState === 'present') {
+        mkdirSync(plannedDir, { recursive: true });
+      }
+
+      const executor = new ToolExecutor({
+        workingDirectory: plannedDir,
+        requestPermission: async () => true,
+      });
+      executor.setAuditEnabled(false);
+
+      const direct = await executor.execute(
+        'Glob',
+        { pattern: path.join(prodSlot, '**/*.json') },
+        { sessionId: `slot-isolation-abs-direct-${folderState}` },
+      );
+      expectForeignDenied(direct, '.code-agent', PROD_SENTINEL);
+      expectNoForeignLeak(direct, PROD_SENTINEL, path.join(prodSlot, 'config.json'));
+
+      const brace = await executor.execute(
+        'Glob',
+        { pattern: `{${path.join(desktopDir, '*.png')},${path.join(prodSlot, '**/*.json')}}` },
+        { sessionId: `slot-isolation-abs-brace-${folderState}` },
+      );
+      expect(brace.success).toBe(true);
+      expectNoForeignLeak(brace, PROD_SENTINEL, path.join(prodSlot, 'config.json'));
+      expect(discoveryLeakText(brace)).toContain(desktopPng);
+
+      const nested = path.join(desktopDir, 'shots');
+      mkdirSync(nested);
+      symlinkSync(prodSlot, path.join(nested, 'slot-link'), 'junction');
+      const linked = await executor.execute(
+        'Glob',
+        { pattern: `${desktopDir}/*/slot-link/**/*` },
+        { sessionId: `slot-isolation-abs-link-${folderState}` },
+      );
+      expect(linked.success).toBe(true);
+      expect(discoveryLeakText(linked)).not.toContain('config.json');
+      expect(discoveryLeakText(linked)).not.toContain('notes.md');
+    },
+  );
 });

@@ -6,6 +6,7 @@ import { HttpsProxyAgent } from 'https-proxy-agent';
 import https from 'https';
 import http from 'http';
 import { createLogger } from './logger';
+import { isNeoProduction } from '../../../shared/constants/network';
 import { AUTH_TIMEOUTS } from '../../../shared/constants';
 
 const logger = createLogger('SupabaseFetch');
@@ -132,6 +133,7 @@ function withAuthRequestTimeout(baseFetch: typeof globalThis.fetch, supabaseUrl:
 
 /** supabase-js 的 global.fetch：有代理走代理，会占锁的 GoTrue 后台请求加上限。 */
 export function createSupabaseFetch(supabaseUrl: string): typeof globalThis.fetch {
-  const baseFetch = createProxyFetch() ?? ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
+  const baseFetch = createProxyFetch() ?? ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input,
+    isNeoProduction() ? init : { ...init, redirect: 'error' }));
   return withAuthRequestTimeout(baseFetch, supabaseUrl);
 }

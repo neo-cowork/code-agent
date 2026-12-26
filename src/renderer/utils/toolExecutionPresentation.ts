@@ -1,3 +1,5 @@
+import { NUMBERS_UNAVAILABLE_REASON } from '@shared/constants/numbersErrors';
+import { numbersDocumentCopy } from './numbersDocumentCopy';
 import { toolPreflightCopy } from './toolPreflightPresentation';
 import { describeHelperFailureReasons, readHelperOutcomes } from './helperOutcomeCopy';
 import { SCHEDULE_DRAFT_FAILURE } from '@shared/constants/cronErrors';
@@ -259,6 +261,7 @@ const REGISTERED_TOOL_ERROR_CODES: ReadonlySet<RegisteredToolErrorCode> = new Se
   'HANDED_OFF_TO_BACKGROUND',
   'HELPER_CANNOT_ASK_USER',
   'TOOL_BATCH_SKIPPED',
+  'GOAL_COMPLETION_BATCH_SKIPPED',
   'WORKBENCH_SCOPE_DENIED',
   'PROJECT_SOURCE_READ_ONLY',
   'RUN_CONTEXT_MISMATCH',
@@ -268,6 +271,9 @@ const REGISTERED_TOOL_ERROR_CODES: ReadonlySet<RegisteredToolErrorCode> = new Se
   'UPDATE_FAILED',
   'PR_ON_DEFAULT_BRANCH',
   'PR_UNCOMMITTED_CHANGES',
+  'NUMBERS_UNAVAILABLE',
+  'NUMBERS_NO_OPEN_DOCUMENT',
+  'NUMBERS_AUTOMATION_DENIED',
   'ENV_DEPENDENCY_MISSING',
   'BROWSER_RESUME_STATE_EXPORT_FAILED',
   'BROWSER_RESUME_STATE_IMPORT_FAILED',
@@ -355,7 +361,14 @@ export function isRemindersReadAuthorizationFailure(
   return toolName === 'reminders' && metadata?.code === 'not_authorized' && metadata.accessProbeDenied === true;
 }
 
-type ConnectorFailureCodeKey = 'not_authorized' | 'not_found';
+function resolvePhotoArchiveFailureCopy(toolName: string | undefined, code: unknown, t: Translations): string | undefined {
+  const copy = t.toolStepHumanize.photoArchiveFailure;
+  return toolName === 'photo_archive' && typeof code === 'string' && Object.hasOwn(copy, code)
+    ? copy[code as keyof typeof copy]
+    : undefined;
+}
+
+type ConnectorFailureCodeKey = 'not_authorized' | 'not_found' | 'awaiting_permission';
 type ConnectorFailureDomain = 'mail' | 'calendar' | 'reminders' | 'default';
 
 function resolveConnectorFailureDomain(
@@ -379,7 +392,7 @@ function resolveConnectorFailureCodeCopy(
   const domain = resolveConnectorFailureDomain(toolName, metadata);
   const rawCode = sanitizeCodeParamValue(metadata?.code);
   let codeKey: ConnectorFailureCodeKey | null = null;
-  if (rawCode === 'not_authorized' || rawCode === 'not_found') {
+  if (rawCode === 'not_authorized' || rawCode === 'not_found' || rawCode === 'awaiting_permission') {
     codeKey = rawCode;
   } else if (
     domain === 'reminders'
@@ -447,6 +460,8 @@ export function humanizeToolError(
   /** 直播结果按调用 id 对上已决存证。刷新后只剩落库的结果。 */
   toolCallId?: string,
 ): HumanizedToolError | null {
+  const photoArchiveCopy = resolvePhotoArchiveFailureCopy(toolName, metadata?.code, t);
+  if (photoArchiveCopy) return { summary: photoArchiveCopy };
   if (isRemindersReadAuthorizationFailure(toolName, metadata)) {
     return { summary: t.toolErrors.remindersReadDenied };
   }
@@ -530,8 +545,19 @@ export function humanizeToolError(
     };
   }
   // 1. code 优先：host 已登记的错误码直接用 code 文案，不经正则（正则降为兜底）
-  const code = resolveRegisteredCode(metadata);
+  // Restart closes the run. The live STALE_FILE copy promises an automatic retry.
+  const code = metadata?.restartReadCheck === true ? null : resolveRegisteredCode(metadata);
   if (code) {
+    if (code === 'NUMBERS_UNAVAILABLE') {
+      const copy = t.toolErrors.codes[code];
+      const reason = metadata?.reason;
+      const detail = reason === NUMBERS_UNAVAILABLE_REASON.platform ? copy.platform
+        : reason === NUMBERS_UNAVAILABLE_REASON.missing ? copy.missing : copy.detail;
+      return { summary: copy.summary, detail };
+    }
+    if (code === 'NUMBERS_NO_OPEN_DOCUMENT') {
+      return numbersDocumentCopy(t.toolErrors.codes[code], metadata?.documents, sanitizeCodeParamValue);
+    }
     const copy = t.toolErrors.codes[code];
     return {
       summary: interpolateCodeCopy(copy.summary, metadata),
@@ -643,10 +669,14 @@ function isDeclinedSandboxEscalation(metadata: Record<string, unknown> | null | 
  * 停车审批收口句的展示侧翻译：台账/收件箱持久化的是中文原句（老行也不会重写），
  * 拿原句做精确匹配换出当前语言的同义句。差一个字的文本返回 null，调用方回退原文。
  */
-export function localizeParkedApprovalClosureText(text: unknown, t: Translations): string | null {
+export function localizeParkedApprovalClosureText(
+  text: unknown,
+  t: Translations,
+  reasons = t.toolStepHumanize.parkedClosure,
+): string | null {
   if (!isParkedApprovalClosureSentence(text)) return null;
   const key = lookupParkedApprovalClosureKey(text);
-  return key === null ? null : t.toolStepHumanize.parkedClosure[key];
+  return key === null ? null : reasons[key];
 }
 
 /** 停车审批被自动收口（没有执行）的 denied 结果：「未执行 · <原因句>」，不读作执行失败。 */
@@ -676,6 +706,12 @@ export function localizeToolUserMessage(message: string, t: Translations): strin
 }
 
 export function humanizeToolFailureReason(toolCall: Pick<ToolCall, 'name' | 'result'>, t: Translations): string {
+  const photoArchiveCopy = resolvePhotoArchiveFailureCopy(toolCall.name, toolCall.result?.metadata?.code, t);
+  if (photoArchiveCopy) return photoArchiveCopy;
+  if (toolCall.result?.metadata?.code === 'awaiting_permission') {
+    const pending = resolveConnectorFailureCodeCopy(toolCall.name, toolCall.result.metadata, undefined, t);
+    if (pending) return pending.folded;
+  }
   if (toolCall.result?.userMessage === FOREIGN_SLOT_DENIAL_ZH) {
     const { summary, detail } = t.agentError.hostReasons[HostReasonCode.ForeignDataDir];
     return `${summary} · ${detail}`;
@@ -724,6 +760,10 @@ export function humanizeToolFailureReason(toolCall: Pick<ToolCall, 'name' | 'res
   const preflight = toolPreflightCopy(toolCall, t);
   if (preflight) return preflight.reason;
 
+  if (metadata?.code === 'NUMBERS_UNAVAILABLE') {
+    const localized = humanizeToolError(undefined, toolCall.name, t, metadata);
+    if (localized) return localized.detail ?? localized.summary;
+  }
   const reason = sanitizeCodeParamValue(metadata?.reason);
   if (reason) return redactCredentialText(reason);
 
@@ -834,7 +874,8 @@ export function buildToolErrorActions(
   if (!failed) {
     return { show: false, errorText: '', canRetry: false };
   }
-  const errorText = result.userMessage ?? resolveModelFacingErrorCopy(result, t) ?? (result.error
+  const errorText = resolvePhotoArchiveFailureCopy(toolCall.name, result.metadata?.code, t)
+    ?? result.userMessage ?? resolveModelFacingErrorCopy(result, t) ?? (result.error
     || (typeof result.output === 'string' ? result.output : ''));
   const supersededBeforeExecution = result.metadata?.executionStarted === false
     && isSupersededToolCall(result.metadata, result.toolCallId || toolCall.id);

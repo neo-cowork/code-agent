@@ -1,31 +1,41 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, render, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, waitFor } from '@testing-library/react';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { enSettingsCore } from '../../../src/renderer/i18n/enSettingsCore';
 import { zhSettingsCore } from '../../../src/renderer/i18n/zhSettingsCore';
+import { en } from '../../../src/renderer/i18n/en';
+import { zh } from '../../../src/renderer/i18n/zh';
 
 const state = vi.hoisted(() => ({
   runtime: { compressionCount: 0, totalSavedTokens: 0 as number | undefined },
-  model: 'kimi-k2.5',
+  model: 'relay-main',
+  failLoad: false,
 }));
 
 vi.mock('../../../src/renderer/services/ipcService', () => ({
   default: {
-    invoke: vi.fn(async () => ({
-      config: {
-        enabled: true,
-        warningThreshold: 0.75,
-        preserveRecentCount: 10,
-        compactProvider: 'moonshot',
-        compactModel: state.model,
-        auditEnabled: true,
-      },
-      runtime: { ...state.runtime, recentStrategies: [] },
-      compactModel: { provider: 'moonshot', model: state.model, configured: !!state.model },
-      features: { audit: 'enabled', manifest: 'enabled', hooks: 'available' },
-    })),
+    invoke: vi.fn(async () => {
+      if (state.failLoad) {
+        throw new Error('ipc down');
+      }
+      return {
+        config: {
+          enabled: true,
+          warningThreshold: 0.75,
+          preserveRecentCount: 10,
+          compactProvider: 'moonshot',
+          compactModel: 'kimi-k2.5',
+          auditEnabled: true,
+        },
+        runtime: { ...state.runtime, recentStrategies: [] },
+        compactModel: state.model
+          ? { provider: 'xiaomi', model: state.model, configured: true }
+          : { configured: false },
+        features: { audit: 'enabled', manifest: 'enabled', hooks: 'available' },
+      };
+    }),
   },
 }));
 
@@ -40,9 +50,20 @@ const copies = {
   en: enSettingsCore.conversation,
 } as const;
 
+const loadingLabels = {
+  zh: zh.common.loading,
+  en: en.common.loading,
+} as const;
+
+const expectedXiaomiRelay = {
+  zh: '小米 MiMo / Relay Main',
+  en: 'Xiaomi MiMo / Relay Main',
+} as const;
+
 describe('ConversationSettings compression stats line', () => {
   beforeEach(() => {
-    state.model = 'kimi-k2.5';
+    state.model = 'relay-main';
+    state.failLoad = false;
   });
   afterEach(() => {
     cleanup();
@@ -78,6 +99,18 @@ describe('ConversationSettings compression stats line', () => {
       });
     }
 
+    it(`${lang}: shows loading state before IPC then human-readable provider and model`, async () => {
+      const openSettingsTab = vi.fn();
+      useAppStore.setState({ language: lang, openSettingsTab });
+      const view = render(React.createElement(ConversationSettings));
+      expect(view.getByText(loadingLabels[lang])).toBeTruthy();
+      expect(document.body.textContent).not.toMatch(/moonshot|kimi/i);
+      expect(await view.findByText(expectedXiaomiRelay[lang])).toBeTruthy();
+      expect(document.body.textContent).not.toMatch(/moonshot|kimi/i);
+      fireEvent.click(view.getByRole('button', { name: c.model.manageButton }));
+      expect(openSettingsTab).toHaveBeenCalledWith('model');
+    });
+
     it(`${lang}: summary model row still shows notSet when no model configured`, async () => {
       useAppStore.setState({ language: lang });
       state.runtime = { compressionCount: 0, totalSavedTokens: 0 };
@@ -87,6 +120,18 @@ describe('ConversationSettings compression stats line', () => {
         expect(document.body.textContent).toContain(marker);
       });
       expect(document.body.textContent).toContain(c.notSet);
+      expect(document.body.textContent).not.toMatch(/moonshot|kimi/i);
+    });
+
+    it(`${lang}: stays neutral with notSet when IPC fails to load`, async () => {
+      useAppStore.setState({ language: lang });
+      state.failLoad = true;
+      render(React.createElement(ConversationSettings));
+      await waitFor(() => {
+        expect(document.body.textContent).toContain(marker);
+      });
+      expect(document.body.textContent).toContain(c.notSet);
+      expect(document.body.textContent).not.toMatch(/moonshot|kimi/i);
     });
   }
 });

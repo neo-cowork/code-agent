@@ -130,6 +130,7 @@ export async function executeAskUserQuestion(
     sessionId: ctx.sessionId,
     agentId: ctx.questionAgentId,
     requesterTask: ctx.questionTask,
+    waitForBackgroundAnswer: ctx.waitForBackgroundAnswer,
     abortSignal: ctx.abortSignal,
     notify: {
       title: copy.notificationTitle,

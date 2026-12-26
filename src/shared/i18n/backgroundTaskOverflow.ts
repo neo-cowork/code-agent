@@ -48,6 +48,18 @@ const COPY: Record<Locale, OverflowCopy> = {
   },
 };
 
+const choices = new Map<string, 'queue' | 'decline'>([
+  ['排着吧', 'queue'], ['queue it', 'queue'], ['不用了', 'decline'], ['先不做', 'decline'],
+]);
+for (const copy of Object.values(COPY)) {
+  choices.set(copy.queueLabel.toLowerCase(), 'queue');
+  choices.set(copy.declineLabel.toLowerCase(), 'decline');
+}
+
+export function matchOverflowReply(text: string) {
+  return choices.get(text.trim().replace(/[。.!！~～]+$/u, '').trim().toLowerCase());
+}
+
 export function buildBackgroundTaskOverflowQuestion(input: {
   locale: Locale;
   shortName: string;

@@ -1,3 +1,4 @@
+import { displaySearchSnippet, isInternalSearchResultItem } from '../../../utils/sidebarMessageSearch';
 import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
 // ============================================================================
 // ChatSearchBar - In-session + Cross-session message search (Cmd/Ctrl+F)
@@ -174,11 +175,22 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
     clearTimeout(crossDebounceRef.current);
     crossDebounceRef.current = setTimeout(async () => {
       try {
-        const results = await ipcService.invoke(
+        const rawResults: CrossSessionSearchResults | null = await ipcService.invoke(
           IPC_CHANNELS.SESSION_SEARCH,
           { query, options: { limit: 30 } }
         );
-        setCrossResults(results);
+        if (rawResults && Array.isArray(rawResults.results)) {
+          const filtered = rawResults.results.filter((item) => !isInternalSearchResultItem(item));
+          const uniqueSessions = new Set(filtered.map((item) => item.sessionId)).size;
+          setCrossResults({
+            ...rawResults,
+            results: filtered,
+            totalMatches: filtered.length,
+            sessionsWithMatches: uniqueSessions,
+          });
+        } else {
+          setCrossResults(rawResults);
+        }
       } catch {
         setCrossResults(null);
       } finally {
@@ -357,8 +369,7 @@ const CrossSessionResultRow: React.FC<{
     ? t.chatSearch.turnNumber.replace('{n}', String(item.turnNumber))
     : null;
 
-  // Strip markdown bold markers from snippet for display
-  const strippedSnippet = item.snippet.replace(/\*\*/g, '');
+  const strippedSnippet = displaySearchSnippet(item, language);
   const cleanSnippet = item.role === 'user'
     ? (isSkillStatusMessage({ role: 'user', content: strippedSnippet })
       ? (formatSkillStatusText(strippedSnippet, t, language) ?? filterSystemTags(strippedSnippet))

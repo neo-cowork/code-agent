@@ -59,6 +59,12 @@ vi.mock('../../../src/cli/bootstrap', async (original) => ({
   createAgentLoop: vi.fn(),
   createRunToolExecutor: vi.fn(() => undefined),
 }));
+// LSP 是独立子系统：真 workspace lifecycle 会往每个测试的工作区（这里也是 stub 的数据目录）
+// npm install pyright，装到一半的进程活过测试本身，和 afterEach 删工作区、globalSetup 删 run 根抢目录。
+vi.mock('../../../src/host/lsp', async (original) => ({
+  ...(await original<typeof import('../../../src/host/lsp')>()),
+  initializeLSPManager: async () => undefined,
+}));
 vi.mock('../../../src/host/agent/orchestratorPermissions', async (original) => {
   const actual = await original<typeof import('../../../src/host/agent/orchestratorPermissions')>();
   return {

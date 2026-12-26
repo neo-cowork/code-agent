@@ -44,7 +44,7 @@ export function useScheduleDraftRequest(
       let pending: PendingScheduleDraft | null;
       try {
         raw = request.state === 'requested' ? await cronClient.generateFromPrompt(description, latest.current.language) : request.draft;
-        pending = buildPendingScheduleDraft(raw, description, sessionId);
+        pending = buildPendingScheduleDraft(raw, description, sessionId, undefined, request.trackChanges);
       } catch {
         pending = null;
       }

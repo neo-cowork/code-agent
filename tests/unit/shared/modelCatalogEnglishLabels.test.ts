@@ -4,17 +4,13 @@ import { localizeModelLabel } from '../../../src/renderer/i18n/modelLabelDisplay
 
 const CJK_OR_FULLWIDTH_PAREN = /[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\uff08\uff09]/u;
 
-/** 公开行为应覆盖的 11 个目录条目：英文是目录默认值，中文只在 zh 且 label 仍是默认值时出现。 */
+/** 公开行为应覆盖的 7 个在售目录条目：英文是目录默认值，中文只在 zh 且 label 仍是默认值时出现。 */
 const ZH_OVERRIDE_LABELS: Record<string, { en: string; zh: string }> = {
   'deepseek-v4-pro': { en: 'DeepSeek V4 Pro (Reasoning)', zh: 'DeepSeek V4 Pro (推理)' },
-  'deepseek-v4-flash': { en: 'DeepSeek V4 Flash (Alias)', zh: 'DeepSeek V4 Flash（兼容名）' },
-  'deepseek-chat': { en: 'DeepSeek Chat (Legacy)', zh: 'DeepSeek Chat（旧版）' },
-  'deepseek-reasoner': { en: 'DeepSeek Reasoner (Legacy)', zh: 'DeepSeek Reasoner（旧版）' },
   'glm-4.7-flash': { en: 'GLM-4.7 Flash (Free)', zh: 'GLM-4.7 Flash (免费)' },
   'glm-4-flash': { en: 'GLM-4 Flash (Free)', zh: 'GLM-4 Flash (免费)' },
   'glm-4.6v': { en: 'GLM-4.6V (Vision)', zh: 'GLM-4.6V (视觉)' },
   'qwen-vl-max': { en: 'Qwen VL Max (Vision)', zh: 'Qwen VL Max (视觉)' },
-  'deepseek/deepseek-v4-flash': { en: 'DeepSeek V4 Flash (Alias)', zh: 'DeepSeek V4 Flash（兼容名）' },
   'qwen3.5:9b': { en: 'Qwen3.5 9B (Original)', zh: 'Qwen3.5 9B 原版' },
   'huihui_ai/qwen3.5-abliterated:9b-Qwopus-q4_K': {
     en: 'Qwen3.5 9B Qwopus (Agent-tuned)',
@@ -32,7 +28,7 @@ describe('catalog model labels stay English', () => {
     expect(offenders).toEqual([]);
   });
 
-  it('localizes exactly the 11 catalog defaults in zh and leaves every other label unchanged', () => {
+  it('localizes exactly the active catalog defaults with Chinese qualifiers in zh and leaves every other label unchanged', () => {
     const catalogIds = new Set(catalogLabels().map((model) => model.id));
     for (const modelId of Object.keys(ZH_OVERRIDE_LABELS)) {
       expect(catalogIds.has(modelId), modelId).toBe(true);
@@ -54,6 +50,6 @@ describe('catalog model labels stay English', () => {
     }
 
     expect([...overridden].sort()).toEqual(Object.keys(ZH_OVERRIDE_LABELS).sort());
-    expect(overridden.size).toBe(11);
+    expect(overridden.size).toBe(Object.keys(ZH_OVERRIDE_LABELS).length);
   });
 });

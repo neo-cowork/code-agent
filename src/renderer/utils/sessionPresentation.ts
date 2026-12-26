@@ -1,6 +1,8 @@
+import { isNeoTaskFolderPath } from '@shared/utils/neoTaskFolderPath';
 import { localizeBuiltinRole } from '@shared/localizeBuiltinRole';
 import { mailboxFollowUpReceiptCopy } from '@shared/i18n/mailboxFollowUp';
 import { humanizeInternalText } from '@shared/humanizeInternalText';
+import { displayChannelSessionTitle } from '@shared/channelSessionTitle';
 import { localizeCronSessionTitle, parseCronSessionTitle } from '@shared/cronSessionTitle';
 import type { CronJobExecution } from '@shared/contract';
 import type { SessionOriginKind, SessionStatus, SessionType } from '@shared/contract/session';
@@ -9,7 +11,7 @@ import type { SessionRuntimeSummary } from '@shared/ipc';
 import { BACKGROUND_TASK_BROWSER_TAKEOVER } from '@shared/constants';
 import type { BackgroundSessionInfo } from '@shared/contract/sessionState';
 import { stripAppshotBlocks } from '@shared/contract/appshot';
-import { isIncompleteCronResult } from '@shared/cronRunDigest';
+import { isIncompleteCronExecution } from '@shared/cronRunDigest';
 import { readWakeSkipFromResult } from '@shared/cronRunLedger';
 import { stripPastedContentTitle } from '@shared/pastedContentTitle';
 import { localizeAppshotSessionTitle, rewriteSessionTitlePaths } from '@shared/sessionTitlePlaceholder';
@@ -18,6 +20,7 @@ import type { SessionWithMeta } from '../stores/sessionStore';
 import type { SessionStatusFilter } from '../stores/sessionUIStore';
 import type { SessionState as TaskSessionState } from '../stores/taskStore';
 import { languages, type Language } from '../i18n';
+import { SESSION_STATUS_LABELS } from '../i18n/sidebarUtilsCopy';
 import { getSessionTitlePlaceholder } from './sessionTitlePlaceholder';
 import { formatEditRoleUserPrompt } from './formatEditRoleUserPrompt';
 import { useRoleLabelsStore } from '../stores/roleLabelsStore';
@@ -34,14 +37,14 @@ export interface SessionStatusPresentation {
 
 const PRESENTATION: Record<SessionStatusKind, SessionStatusPresentation> = {
   // 每种状态用各自精确的词，不再把 error/paused/incomplete 全叫"待处理"（同词三义、且红色误导）。
-  error:      { kind: 'error',      label: '出错',   toneClassName: 'text-badge-danger bg-red-500/10 border-red-500/20', showBadge: true },
-  background: { kind: 'background', label: '执行中', toneClassName: 'text-badge-info bg-sky-500/10 border-badge-info/20', showBadge: true },
-  paused:     { kind: 'paused',     label: '已暂停', toneClassName: 'text-badge-warning bg-amber-500/10 border-badge-warning/20', showBadge: true },
-  live:       { kind: 'live',       label: '执行中', toneClassName: 'text-badge-success bg-emerald-500/10 border-badge-success/20', showBadge: true },
-  approval:   { kind: 'approval',   label: '待确认', toneClassName: 'text-badge-accent bg-violet-500/10 border-badge-accent/20', showBadge: true },
-  done:       { kind: 'done',       label: '已完成', toneClassName: 'text-zinc-300 bg-zinc-700/40 border-zinc-600/50', showBadge: false },
-  incomplete: { kind: 'incomplete', label: '未完成', toneClassName: 'text-badge-warning bg-amber-500/10 border-badge-warning/20', showBadge: true },
-  idle:       { kind: 'idle',       label: '就绪',   toneClassName: 'text-zinc-400 bg-zinc-700/30 border-zinc-600/40', showBadge: false },
+  error:      { kind: 'error',      label: SESSION_STATUS_LABELS.zh.error,      toneClassName: 'text-badge-danger bg-red-500/10 border-red-500/20', showBadge: true },
+  background: { kind: 'background', label: SESSION_STATUS_LABELS.zh.background, toneClassName: 'text-badge-info bg-sky-500/10 border-badge-info/20', showBadge: true },
+  paused:     { kind: 'paused',     label: SESSION_STATUS_LABELS.zh.paused,     toneClassName: 'text-badge-warning bg-amber-500/10 border-badge-warning/20', showBadge: true },
+  live:       { kind: 'live',       label: SESSION_STATUS_LABELS.zh.live,       toneClassName: 'text-badge-success bg-emerald-500/10 border-badge-success/20', showBadge: true },
+  approval:   { kind: 'approval',   label: SESSION_STATUS_LABELS.zh.approval,   toneClassName: 'text-badge-accent bg-violet-500/10 border-badge-accent/20', showBadge: true },
+  done:       { kind: 'done',       label: SESSION_STATUS_LABELS.zh.done,       toneClassName: 'text-zinc-300 bg-zinc-700/40 border-zinc-600/50', showBadge: false },
+  incomplete: { kind: 'incomplete', label: SESSION_STATUS_LABELS.zh.incomplete, toneClassName: 'text-badge-warning bg-amber-500/10 border-badge-warning/20', showBadge: true },
+  idle:       { kind: 'idle',       label: SESSION_STATUS_LABELS.zh.idle,       toneClassName: 'text-zinc-400 bg-zinc-700/30 border-zinc-600/40', showBadge: false },
 };
 
 const SCHEDULED_DONE_PRESENTATION: SessionStatusPresentation = {
@@ -85,14 +88,6 @@ function resolveAutomatedExecutionPresentation(
       showBadge: sessionStatus === 'completed',
     };
   }
-  if (execution.status === 'completed' && execution.runsOn !== 'cloud' && isIncompleteCronResult(execution.result)) {
-    return {
-      kind: 'incomplete',
-      label: verdict.label,
-      toneClassName: 'text-badge-warning bg-amber-500/10 border-badge-warning/20',
-      showBadge: true,
-    };
-  }
   switch (execution.status) {
     case 'failed':
       return localizeStatusPresentation(PRESENTATION.error, language);
@@ -111,7 +106,14 @@ function resolveAutomatedExecutionPresentation(
     case 'pending':
       return localizeStatusPresentation(PRESENTATION.live, language);
     case 'completed':
-      return null;
+    case 'incomplete':
+      if (!isIncompleteCronExecution(execution)) return null;
+      return {
+        kind: 'incomplete',
+        label: verdict.label,
+        toneClassName: 'text-badge-warning bg-amber-500/10 border-badge-warning/20',
+        showBadge: true,
+      };
   }
 }
 
@@ -224,8 +226,6 @@ export function getDisplaySessionTitle(title: string | null | undefined, languag
 const channelTitleLabels = Object.fromEntries(
   Object.entries(languages).map(([language, t]) => [language, `[${t.automationPresentation.channel}]`]),
 );
-const opaqueChannelId = /^(?:[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}|(?:oc|ou|chat|ch)_[\w-]+|(?=[a-z\d_-]*\d)[a-z\d_-]{24,}|\d{8,})$/i;
-
 function localizeDisplaySessionTitle(title: string, language: Language): string {
   const rawTitle = title?.trim() ?? '';
   if (rawTitle === mailboxFollowUpReceiptCopy.zh.thread || rawTitle === mailboxFollowUpReceiptCopy.en.thread) {
@@ -235,19 +235,8 @@ function localizeDisplaySessionTitle(title: string, language: Language): string 
   if (placeholder !== null) return placeholder;
   const stripped = stripAppshotBlocks(rawTitle);
   if (stripped && !stripped.trim().startsWith('<appshot')) {
-    const channelMatch = /^\[Channel\]\s*(.*)$/i.exec(stripped);
-    if (channelMatch) {
-      const tail = channelMatch[1].trim();
-      // The producer puts the account first. Keep all subsequent separators in the group name.
-      const separator = tail.indexOf(' · ');
-      const group = separator === -1 ? '' : tail.slice(separator + 3).trim();
-      const legacySeparator = tail.lastIndexOf('·');
-      const fallback = legacySeparator !== -1 && opaqueChannelId.test(tail.slice(legacySeparator + 1).trim())
-        ? tail.slice(0, legacySeparator).trim() : tail;
-      const name = group && !opaqueChannelId.test(group) ? group : fallback;
-      const prefix = channelTitleLabels[language];
-      return name && !opaqueChannelId.test(name) ? `${prefix} ${name}` : prefix;
-    }
+    const channelTitle = displayChannelSessionTitle(stripped, channelTitleLabels[language]);
+    if (channelTitle) return channelTitle;
     return localizeCronSessionTitle(
       localizeRoleChatSessionTitle(localizeAppshotSessionTitle(stripped, language), language),
       language,
@@ -411,7 +400,7 @@ export function buildSessionSearchText(args: {
     getDisplaySessionTitle(session.title, args.language),
     session.type,
     session.origin?.name,
-    session.workingDirectory,
+    session.workingDirectory && !isNeoTaskFolderPath(session.workingDirectory) ? session.workingDirectory : undefined,
     session.gitBranch,
     status.showBadge ? status.label : undefined,
     snapshot?.summary,

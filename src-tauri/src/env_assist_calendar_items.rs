@@ -169,7 +169,9 @@ mod imp {
             msg_send![store, predicateForEventsWithStartDate: &*start, endDate: &*end, calendars: cals]
         };
         let predicate = predicate.ok_or_else(|| "EventKit predicate is nil".to_string())?;
-        Ok(array_items(unsafe { msg_send![store, eventsMatchingPredicate: &*predicate] }))
+        let events: Option<Retained<AnyObject>> = unsafe { msg_send![store, eventsMatchingPredicate: &*predicate] };
+        let events = events.ok_or_else(|| "EventKit event read failed".to_string())?;
+        Ok(array_items(Some(events)))
     }
 
     pub(super) fn list_calendars() -> Result<Vec<CalendarInfo>, String> {
@@ -325,8 +327,8 @@ pub fn list_calendars() -> Result<Vec<CalendarInfo>, String> {
 }
 
 #[cfg(target_os = "macos")]
-pub fn list_items(from_ms: i64, to_ms: i64, calendar_id: Option<&str>, limit: usize) -> Result<Vec<CalendarItem>, String> {
-    Ok(sort_and_cap(imp::list_items(from_ms, to_ms, calendar_id)?, limit))
+pub fn list_items(from_ms: i64, to_ms: i64, calendar_id: Option<&str>) -> Result<Vec<CalendarItem>, String> {
+    imp::list_items(from_ms, to_ms, calendar_id)
 }
 
 #[cfg(target_os = "macos")]
@@ -350,7 +352,7 @@ pub fn list_calendars() -> Result<Vec<CalendarInfo>, String> {
 }
 
 #[cfg(not(target_os = "macos"))]
-pub fn list_items(_from_ms: i64, _to_ms: i64, _calendar_id: Option<&str>, _limit: usize) -> Result<Vec<CalendarItem>, String> {
+pub fn list_items(_from_ms: i64, _to_ms: i64, _calendar_id: Option<&str>) -> Result<Vec<CalendarItem>, String> {
     Err("env_assist_calendar_items is only supported on macOS".to_string())
 }
 
@@ -443,6 +445,6 @@ mod tests {
     fn read_selectors_resolve_without_prompting() {
         let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as i64;
         assert!(list_calendars().is_ok());
-        assert!(list_items(now, now + 86_400_000, None, 5).expect("EventKit read should succeed").len() <= 5);
+        assert!(sort_and_cap(list_items(now, now + 86_400_000, None).expect("EventKit read should succeed"), 5).len() <= 5);
     }
 }

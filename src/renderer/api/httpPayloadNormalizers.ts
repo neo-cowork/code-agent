@@ -1,7 +1,8 @@
 // HTTP 响应 JSON 的字段读取，以及抽取/转写端点结果的归一化（从 httpTransport 原样拆出，行为不变）：
 // 服务端返回体不可信，逐字段读、缺省补齐，渲染层拿到的始终是 CommandBridgeAPI 声明的结果形状。
 import type { ElectronAPI as CommandBridgeAPI } from '../../shared/ipc';
-import type { SpeechMissingComponent } from '../../shared/contract/speech';
+import { SPEECH_FAILURE_REASONS } from '../../shared/contract/speech';
+import type { SpeechFailureDetail, SpeechMissingComponent } from '../../shared/contract/speech';
 
 type ExtractPdfResult = Awaited<ReturnType<CommandBridgeAPI['extractPdfText']>>;
 type ExtractExcelTextResult = Awaited<ReturnType<CommandBridgeAPI['extractExcelText']>>;
@@ -130,6 +131,21 @@ function getSpeechMissingComponent(value: unknown): SpeechMissingComponent | und
   return SPEECH_MISSING_COMPONENTS.find((component) => component === field);
 }
 
+/** 只放行约定内的原因码与标量占位符，别把任意对象带进界面文案。 */
+function getSpeechFailureDetail(value: Record<string, unknown>): SpeechFailureDetail | undefined {
+  const failure = value.failure;
+  if (!isRecord(failure)) return undefined;
+  const reason = SPEECH_FAILURE_REASONS.find((candidate) => candidate === failure.reason);
+  if (!reason) return undefined;
+  const params: Record<string, string | number> = {};
+  if (isRecord(failure.params)) {
+    for (const [key, param] of Object.entries(failure.params)) {
+      if (typeof param === 'string' || typeof param === 'number') params[key] = param;
+    }
+  }
+  return { reason, params };
+}
+
 export function normalizeTranscribeResult(value: unknown): TranscribeSpeechResult {
   if (!isRecord(value)) {
     return { success: false, error: 'HTTP transport: transcribe not available' };
@@ -141,6 +157,8 @@ export function normalizeTranscribeResult(value: unknown): TranscribeSpeechResul
     error: getStringField(value, 'error'),
     code: getStringField(value, 'code'),
     missingComponent: getSpeechMissingComponent(value),
+    missingCredential: value.missingCredential === 'groq' ? 'groq' : undefined,
+    failure: getSpeechFailureDetail(value),
     recoverable: typeof value.recoverable === 'boolean' ? value.recoverable : undefined,
     hallucination: typeof value.hallucination === 'boolean' ? value.hallucination : undefined,
     engine: getStringField(value, 'engine') as TranscribeSpeechResult['engine'],

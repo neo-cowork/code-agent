@@ -3,6 +3,7 @@
 // ============================================================================
 
 import type { ToolDefinition, ToolResult } from '../../shared/contract';
+import type { McpAuthMode } from '../../shared/contract/mcpCatalog';
 
 /** cua-driver (trycua) computer-use server 标识。配置与权限映射共用，避免魔法字符串。 */
 export const CUA_DRIVER_SERVER_NAME = 'cua-driver';
@@ -81,8 +82,8 @@ export interface MCPHttpStreamableServerConfig {
   type: 'http-streamable';
   serverUrl: string;
   enabled: boolean;
-  /** Optional OAuth flow for HTTP Streamable transport */
-  auth?: 'oauth';
+  /** Optional browser sign-in for HTTP Streamable transport */
+  auth?: McpAuthMode;
   /** Optional headers for authentication */
   headers?: Record<string, string>;
   /** Required environment variables (server disabled if missing) */

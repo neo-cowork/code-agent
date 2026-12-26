@@ -2,6 +2,7 @@
 // New Commands - /agents, /status, /plugins, /hooks, /cost, /context
 // ============================================================================
 
+import { commandCopy } from '../../i18n/registryCommands';
 import type { CommandDefinition } from '../types';
 import { MODEL_PRICING_PER_1M } from '../../constants';
 import type { ExtensionInfo, ExtensionValidationResult } from '../../contract/extension';
@@ -152,11 +153,12 @@ function fmtNum(n: number): string {
 
 export const agentsCommand: CommandDefinition = {
   id: 'agents',
-  name: 'Agent 列表',
-  description: '查看运行中和历史 Agent 记录',
+  name: commandCopy.agents.zh.name,
+  description: commandCopy.agents.zh.description,
   category: 'status',
   surfaces: ['cli', 'gui'],
   handler: async (ctx) => {
+    const text = commandCopy.agents[ctx.getLocale?.() ?? 'zh'];
     const lines: string[] = [];
 
     // --- 运行中 ---
@@ -165,9 +167,9 @@ export const agentsCommand: CommandDefinition = {
       const manager = getSessionStateManager();
       const running = manager.getRunning();
 
-      lines.push('运行中');
+      lines.push(text.running);
       if (running.length === 0) {
-        lines.push('  (无)');
+        lines.push(text.none);
       } else {
         for (const session of running) {
           const agentCount = manager.getActiveAgentCount(session.sessionId);
@@ -175,8 +177,8 @@ export const agentsCommand: CommandDefinition = {
         }
       }
     } catch {
-      lines.push('运行中');
-      lines.push('  (无法获取)');
+      lines.push(text.running);
+      lines.push(text.unavailable);
     }
 
     lines.push('');
@@ -186,9 +188,9 @@ export const agentsCommand: CommandDefinition = {
       const { getRecentAgentHistory } = await loadCommandPort<AgentHistoryModule>(ctx, 'loadAgentHistory');
       const history = await getRecentAgentHistory(10);
 
-      lines.push('最近完成');
+      lines.push(text.recent);
       if (history.length === 0) {
-        lines.push('  (无历史记录)');
+        lines.push(text.noHistory);
       } else {
         for (const run of history) {
           const icon = run.status === 'completed' ? '✓' : run.status === 'failed' ? '✗' : '○';
@@ -206,8 +208,8 @@ export const agentsCommand: CommandDefinition = {
         }
       }
     } catch {
-      lines.push('最近完成');
-      lines.push('  (无法获取)');
+      lines.push(text.recent);
+      lines.push(text.unavailable);
     }
 
     ctx.output.info(lines.join('\n'));
@@ -217,8 +219,8 @@ export const agentsCommand: CommandDefinition = {
 
 export const statusCommand: CommandDefinition = {
   id: 'status',
-  name: '状态',
-  description: '查看当前会话状态',
+  name: commandCopy.status.zh.name,
+  description: commandCopy.status.zh.description,
   category: 'status',
   surfaces: ['cli', 'gui'],
   handler: async (ctx) => {
@@ -284,8 +286,8 @@ export const statusCommand: CommandDefinition = {
 
 export const pluginsCommand: CommandDefinition = {
   id: 'plugins',
-  name: '插件',
-  description: '列出并管理已安装扩展（插件 + 技能）',
+  name: commandCopy.plugins.zh.name,
+  description: commandCopy.plugins.zh.description,
   category: 'tools',
   surfaces: ['cli', 'gui'],
   args: [
@@ -430,8 +432,8 @@ export const pluginsCommand: CommandDefinition = {
 
 export const hooksCommand: CommandDefinition = {
   id: 'hooks',
-  name: 'Hooks',
-  description: '查看 Hook 配置和最近触发历史',
+  name: commandCopy.hooks.zh.name,
+  description: commandCopy.hooks.zh.description,
   category: 'status',
   surfaces: ['cli', 'gui'],
   handler: async (ctx) => {
@@ -490,8 +492,8 @@ export const hooksCommand: CommandDefinition = {
 
 export const costCommand: CommandDefinition = {
   id: 'cost',
-  name: 'Cost',
-  description: '查看当前会话的 token 用量和成本',
+  name: commandCopy.cost.zh.name,
+  description: commandCopy.cost.zh.description,
   category: 'status',
   surfaces: ['cli', 'gui'],
   handler: async (ctx) => {
@@ -535,8 +537,8 @@ export const costCommand: CommandDefinition = {
 
 export const contextCommand: CommandDefinition = {
   id: 'context',
-  name: 'Context',
-  description: '查看上下文窗口使用情况',
+  name: commandCopy.context.zh.name,
+  description: commandCopy.context.zh.description,
   category: 'context',
   surfaces: ['cli', 'gui'],
   handler: async (ctx) => {
@@ -584,8 +586,8 @@ export const contextCommand: CommandDefinition = {
 
 export const permissionsCommand: CommandDefinition = {
   id: 'permissions',
-  name: 'Permissions',
-  description: '查看安全决策链状态',
+  name: commandCopy.permissions.zh.name,
+  description: commandCopy.permissions.zh.description,
   category: 'status',
   surfaces: ['cli', 'gui'],
   handler: async (ctx) => {
@@ -643,11 +645,12 @@ function truncateCommand(command: string, max = 50): string {
 
 const psCommand: CommandDefinition = {
   id: 'ps',
-  name: '后台任务列表',
-  description: '列出后台任务（bash run_in_background / Process 工具启动）',
+  name: commandCopy.ps.zh.name,
+  description: commandCopy.ps.zh.description,
   category: 'status',
   surfaces: ['cli'],
   handler: async (ctx) => {
+    const text = commandCopy.ps[ctx.getLocale?.() ?? 'zh'];
     let getAllBackgroundTasks: BackgroundTasksModule['getAllBackgroundTasks'];
     try {
       ({ getAllBackgroundTasks } = await loadCommandPort<BackgroundTasksModule>(ctx, 'loadBackgroundTasks'));
@@ -656,10 +659,10 @@ const psCommand: CommandDefinition = {
     }
     const tasks = getAllBackgroundTasks().sort((a, b) => b.startTime - a.startTime);
     if (tasks.length === 0) {
-      ctx.output.info('没有后台任务');
+      ctx.output.info(text.empty);
       return { success: true };
     }
-    const lines = ['后台任务:'];
+    const lines = [text.title];
     for (const task of tasks) {
       const icon = task.status === 'running' ? '▶' : task.status === 'completed' ? '✓' : '✗';
       const exit = task.exitCode !== undefined ? ` exit=${task.exitCode}` : '';
@@ -667,7 +670,7 @@ const psCommand: CommandDefinition = {
         `  ${icon} ${task.taskId.slice(0, 8)}  ${task.status.padEnd(9)} ${fmtTaskDuration(task.duration).padStart(6)}${exit}  ${truncateCommand(task.command)}`,
       );
     }
-    lines.push('（/stop <id 或前缀> 终止运行中的任务）');
+    lines.push(text.hint);
     ctx.output.info(lines.join('\n'));
     return { success: true };
   },
@@ -675,15 +678,16 @@ const psCommand: CommandDefinition = {
 
 const stopCommand: CommandDefinition = {
   id: 'stop',
-  name: '终止后台任务',
-  description: '终止指定后台任务（/stop <id 或前缀>）',
+  name: commandCopy.stop.zh.name,
+  description: commandCopy.stop.zh.description,
   category: 'tools',
   surfaces: ['cli'],
-  args: [{ name: 'taskId', description: '任务 id 或唯一前缀', required: true }],
+  args: [{ name: 'taskId', description: commandCopy.stop.zh.arg, required: true }],
   handler: async (ctx, args) => {
+    const text = commandCopy.stop[ctx.getLocale?.() ?? 'zh'];
     const query = (args[0] ?? '').trim();
     if (!query) {
-      return { success: false, message: '用法: /stop <taskId 或前缀>' };
+      return { success: false, message: text.usage };
     }
     let getAllBackgroundTasks: BackgroundTasksModule['getAllBackgroundTasks'];
     let killBackgroundTask: BackgroundTasksModule['killBackgroundTask'];
@@ -694,22 +698,22 @@ const stopCommand: CommandDefinition = {
     }
     const matches = getAllBackgroundTasks().filter((t) => t.taskId.startsWith(query));
     if (matches.length === 0) {
-      return { success: false, message: `没有匹配的后台任务: ${query}` };
+      return { success: false, message: `${text.missing}${query}` };
     }
     if (matches.length > 1) {
-      return { success: false, message: `前缀匹配到 ${matches.length} 个任务，请输更长前缀` };
+      return { success: false, message: text.ambiguous(matches.length) };
     }
     const task = matches[0];
     const short = task.taskId.slice(0, 8);
     if (task.status !== 'running') {
-      ctx.output.info(`任务 ${short} 已结束（${task.status}），无需终止`);
+      ctx.output.info(text.ended(short, task.status));
       return { success: true };
     }
     const result = await killBackgroundTask(task.taskId);
     if (!result.success) {
-      return { success: false, message: result.error ?? `终止任务 ${short} 失败` };
+      return { success: false, message: result.error ?? text.failed(short) };
     }
-    ctx.output.success(`已终止后台任务 ${short}（${truncateCommand(task.command)}）`);
+    ctx.output.success(text.stopped(short, truncateCommand(task.command)));
     return { success: true };
   },
 };

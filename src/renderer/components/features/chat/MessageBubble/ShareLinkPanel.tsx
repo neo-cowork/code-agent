@@ -248,7 +248,7 @@ export const ShareLinkPanel: React.FC<ShareLinkPanelProps> = ({
                   <input
                     readOnly
                     value={share.url}
-                    className="h-8 min-w-0 flex-1 rounded border border-border-muted bg-surface-canvas px-2.5 font-mono text-xs text-zinc-300 outline-none"
+                    className="h-8 min-w-0 flex-1 rounded border border-border-muted bg-deep px-2.5 font-mono text-xs text-zinc-300 outline-none"
                     aria-label={labels.linkLabel}
                   />
                   <Button variant="secondary" size="sm" onClick={() => void copyLink()} leftIcon={<Copy className="h-3.5 w-3.5" />}>
@@ -348,7 +348,7 @@ interface TtlSelectorProps {
 const TtlSelector: React.FC<TtlSelectorProps> = ({ value, disabled, onChange, labels }) => (
   <div className="space-y-1.5">
     <span className="text-xs text-zinc-500">{labels.ttlLabel}</span>
-    <div className="grid grid-cols-3 gap-1 rounded-lg border border-border-muted bg-surface-canvas p-1">
+    <div className="grid grid-cols-3 gap-1 rounded-lg border border-border-muted bg-deep p-1">
       {SHARE_SERVICE.TTL_PRESETS_SECONDS.map((ttl, index) => (
         <button
           key={ttl}

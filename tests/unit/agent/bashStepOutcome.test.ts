@@ -4,6 +4,7 @@ import {
   noteSubagentToolCall,
   toolRanFailedCallIds,
   toolStepOutcome,
+  withSuccessfulToolCall,
   withToolCallOutcome,
   type SubagentToolSteps,
 } from '../../../src/host/agent/bashStepOutcome';
@@ -135,17 +136,71 @@ describe('withToolCallOutcome bashSteps outcome', () => {
       .toEqual([['c1', false, false], ['c2', true, false]]);
   });
 
-  it('returns the same progress object when no Bash step matches or the call succeeded', () => {
-    const progress = bashProgress({ callId: 'c1', command: 'ls' });
+  it('marks succeeded only for a successful Bash call with the same callId, never matching by command text', () => {
+    const progress = bashProgress({ callId: 'c1', command: 'ls' }, { callId: 'c2', command: 'ls' });
     expect(withToolCallOutcome(progress, ranAndFailedResult({ toolCallId: 'other' }))).toBe(progress);
-    expect(withToolCallOutcome(progress, { toolCallId: 'c1', success: true, output: 'ok' })).toBe(progress);
+    const outcome = withToolCallOutcome(progress, { toolCallId: 'c2', success: true, output: 'ok' });
+    expect(outcome?.bashSteps).toEqual([
+      { command: 'ls', description: 'Check the quarterly ledger', callId: 'c1' },
+      { command: 'ls', description: 'Check the quarterly ledger', callId: 'c2', succeeded: true },
+    ]);
+    expect(outcome?.lastToolStep).toMatchObject({ callId: 'c2', succeeded: true });
+    expect(outcome?.lastToolStep?.notRun).toBeUndefined();
+    expect(outcome?.lastToolStep?.failed).toBeUndefined();
   });
 
-  it('failed survives the IPC schema the renderer reads tasks through', () => {
-    const outcome = withToolCallOutcome(bashProgress({ callId: 'c1', command: 'wc -l ledger.csv' }), failedC1());
-    expect(TaskProgressSchema.parse(outcome).bashSteps).toEqual([
+  it('failed and succeeded survive the IPC schema the renderer reads tasks through', () => {
+    const failedOutcome = withToolCallOutcome(bashProgress({ callId: 'c1', command: 'wc -l ledger.csv' }), failedC1());
+    expect(TaskProgressSchema.parse(failedOutcome).bashSteps).toEqual([
       { command: 'wc -l ledger.csv', description: 'Check the quarterly ledger', callId: 'c1', failed: true },
     ]);
+    const okOutcome = withToolCallOutcome(
+      bashProgress({ callId: 'c1', command: 'python3 -c "print(23+56)"' }),
+      { toolCallId: 'c1', success: true, output: '79' },
+    );
+    const parsed = TaskProgressSchema.parse(okOutcome);
+    expect(parsed.lastToolStep).toMatchObject({ callId: 'c1', succeeded: true });
+    expect(parsed.bashSteps).toEqual([
+      { command: 'python3 -c "print(23+56)"', description: 'Check the quarterly ledger', callId: 'c1', succeeded: true },
+    ]);
+  });
+});
+
+describe('withSuccessfulToolCall (the success branch of SessionCommandCenter.applyToolCallEnd)', () => {
+  const failure = { tool: 'Bash', code: 'MUSIC_SERVICE_UNAVAILABLE', at: 3 };
+  const ok = (toolCallId: string): ToolResult => ({ toolCallId, success: true, output: '79' });
+
+  it('marks the Bash call succeeded and clears the failure recorded for the same tool, in one object', () => {
+    const progress = {
+      ...bashProgress({ callId: 'c1', command: 'python3 -c "print(23+56)"' }),
+      lastToolFailure: failure,
+      failedToolCalls: 1,
+    };
+    const outcome = withSuccessfulToolCall(progress, ok('c1'), 'Bash');
+    expect(outcome).not.toBe(progress);
+    expect(progress.lastToolFailure).toEqual(failure);
+    expect(outcome?.lastToolFailure).toBeUndefined();
+    expect(outcome?.failedToolCalls).toBe(1);
+    const parsed = TaskProgressSchema.parse(outcome);
+    expect(parsed.lastToolStep).toMatchObject({ callId: 'c1', succeeded: true });
+    expect(parsed.bashSteps?.[0]).toMatchObject({ callId: 'c1', succeeded: true });
+  });
+
+  it('keeps the failure of another tool', () => {
+    const progress = { ...bashProgress({ callId: 'c1', command: 'ls' }), lastToolFailure: failure };
+    const outcome = withSuccessfulToolCall(progress, ok('c1'), 'Read');
+    expect(outcome?.lastToolFailure).toEqual(failure);
+    expect(outcome?.lastToolStep).toMatchObject({ callId: 'c1', succeeded: true });
+  });
+
+  it('returns the same object when there is nothing to mark or clear', () => {
+    const progress = bashProgress({ callId: 'c1', command: 'ls' });
+    expect(withSuccessfulToolCall(progress, ok('other'), 'Bash')).toBe(progress);
+    expect(withSuccessfulToolCall(progress, ok('other'), undefined)).toBe(progress);
+  });
+
+  it('writes no empty progress when the task has none and the tool name is unknown', () => {
+    expect(withSuccessfulToolCall(undefined, ok('c1'), undefined)).toBeUndefined();
   });
 });
 

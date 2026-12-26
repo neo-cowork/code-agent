@@ -1,3 +1,5 @@
+import { visualModelLabelsZh } from '../i18n/visualModelLabels';
+
 // 视觉生成模型注册表（D1 单一真源）。只含「出图/出视频」模型，绝不含聊天模型（D7）。
 // P1 仅 image 部分；video 部分在 P2 追加。
 
@@ -21,7 +23,7 @@ export interface VisualImageModel {
 }
 
 export const IMAGE_MODELS: readonly VisualImageModel[] = [
-  { id: 'wanx-t2i', label: '通义万相', provider: 'dashscope', engine: 'wanx', caps: ['t2i', 'maskEdit', 'expand'] },
+  { id: 'wanx-t2i', label: visualModelLabelsZh.visualModelLabels['wanx-t2i'], provider: 'dashscope', engine: 'wanx', caps: ['t2i', 'maskEdit', 'expand'] },
   { id: 'gpt-image-2', label: 'GPT-image-2', provider: 'gptimage', engine: 'gptimage', caps: ['t2i', 'annotEdit'] },
   { id: 'cogview-4', label: 'CogView-4', provider: 'zhipu', engine: 'cogview', caps: ['t2i'] },
   { id: 'flux-2', label: 'FLUX.2', provider: 'openrouter', engine: 'flux', caps: ['t2i'] },
@@ -34,11 +36,19 @@ export function imageModelById(id: string): VisualImageModel | undefined {
 // 硬边界（艾克斯审计修订 3）：只认内置静态表，返回静态 engine。custom（openai-compat）
 // 永不进这里——未登记 id 抛"未知模型"，万一登记了 openai-compat 也显式拒绝，逼出图路由对
 // custom 走独立分支，杜绝误用静态 helper 把自定义模型塞进内置 generateImage。
+// Diagnostic messages from the built-in image engine resolver.
+const imageEngineErrors = {
+  zh: {
+    unknown: (id: string) => `未知生图模型 id: ${id}`,
+    custom: (id: string) => `模型 ${id} 是自定义端点（openai-compat），不能走内置 engine 路由`,
+  },
+};
+
 export function imageEngineForModel(id: string): StaticImageEngineId {
   const m = imageModelById(id);
-  if (!m) throw new Error(`未知生图模型 id: ${id}`);
+  if (!m) throw new Error(imageEngineErrors.zh.unknown(id));
   if (m.engine === 'openai-compat') {
-    throw new Error(`模型 ${id} 是自定义端点（openai-compat），不能走内置 engine 路由`);
+    throw new Error(imageEngineErrors.zh.custom(id));
   }
   return m.engine;
 }
@@ -90,7 +100,7 @@ export interface VisualVideoModel {
 export const VIDEO_MODELS: readonly VisualVideoModel[] = [
   {
     id: 'wan2.7-t2v',
-    label: '通义万相 文生视频',
+    label: visualModelLabelsZh.visualModelLabels['wan2.7-t2v'],
     provider: 'dashscope',
     caps: ['t2v'],
     minDurationSec: 2,
@@ -99,7 +109,7 @@ export const VIDEO_MODELS: readonly VisualVideoModel[] = [
   },
   {
     id: 'wanx2.1-i2v-turbo',
-    label: '通义万相 图生视频',
+    label: visualModelLabelsZh.visualModelLabels['wanx2.1-i2v-turbo'],
     provider: 'dashscope',
     caps: ['i2v'],
     minDurationSec: 5,
@@ -110,7 +120,7 @@ export const VIDEO_MODELS: readonly VisualVideoModel[] = [
   // 时长固定 6s（MVP 不暴露 duration 参数，用模型默认）。
   {
     id: 'MiniMax-Hailuo-02',
-    label: '海螺 文生视频',
+    label: visualModelLabelsZh.visualModelLabels['MiniMax-Hailuo-02'],
     provider: 'minimax',
     caps: ['t2v'],
     minDurationSec: 6,
@@ -119,7 +129,7 @@ export const VIDEO_MODELS: readonly VisualVideoModel[] = [
   },
   {
     id: 'I2V-01',
-    label: '海螺 图生视频',
+    label: visualModelLabelsZh.visualModelLabels['I2V-01'],
     provider: 'minimax',
     caps: ['i2v'],
     minDurationSec: 6,
@@ -129,7 +139,7 @@ export const VIDEO_MODELS: readonly VisualVideoModel[] = [
   // Veo 3.1 原生（Spec 3，Google Gemini API 轻路径）。固定 8s。Veo 3/2 于 2026-06-30 停用，只列 3.1。
   {
     id: 'veo-3.1-fast-generate-preview',
-    label: 'Veo 3.1 视频（快速）',
+    label: visualModelLabelsZh.visualModelLabels['veo-3.1-fast-generate-preview'],
     provider: 'google',
     caps: ['t2v', 'i2v'],
     minDurationSec: 8,
@@ -138,7 +148,7 @@ export const VIDEO_MODELS: readonly VisualVideoModel[] = [
   },
   {
     id: 'veo-3.1-generate-preview',
-    label: 'Veo 3.1 视频',
+    label: visualModelLabelsZh.visualModelLabels['veo-3.1-generate-preview'],
     provider: 'google',
     caps: ['t2v', 'i2v'],
     minDurationSec: 8,
@@ -176,8 +186,10 @@ export function defaultVideoModelId(): string {
   return 'wan2.7-t2v';
 }
 
-export function videoModelsWithCap(cap: VideoCap): VisualVideoModel[] {
-  return VIDEO_MODELS.filter((m) => m.caps.includes(cap));
+/** 按优先顺序取第一个支持该模式的模型；都不支持（或 id 不在表里）就用该模式的首个内置模型。 */
+export function pickVideoModel(cap: VideoCap, ...preferredIds: Array<string | undefined>): VisualVideoModel | undefined {
+  return preferredIds.map((id) => (id ? videoModelById(id) : undefined)).find((m) => m?.caps.includes(cap))
+    ?? VIDEO_MODELS.find((m) => m.caps.includes(cap));
 }
 
 /** 把请求时长按模型区间 clamp（非有限/越界 → 回退默认/边界），杜绝付费空/越界调用。 */

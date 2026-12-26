@@ -19,14 +19,30 @@ import { readFile } from 'node:fs/promises';
 import os from 'node:os';
 import { extname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { TURN_OUTCOME } from '../../../shared/constants/agent';
+import { EXTERNAL_WATCH } from '../../../shared/constants/feishu';
+import { CRON_AGENT_SNAPSHOT } from '../../../shared/constants/memory';
+import { CRON_SUMMARY_TAG_PATTERN } from '../../../shared/cronRunDigest';
+import { CRON_EVENT_DECISION_BLOCK_PATTERN } from '../../cron/cronEventDecisions';
+import { getHostUiLocale } from '../../config/hostUiLocale';
+import { INCOMPLETE_DELIVERY_HEADING } from '../../../shared/i18n/sessionTaskDeliveryFailure';
 import { makeEvidenceRef, type EvidenceRef } from '../../../shared/contract/evidence';
 import { SCRIPT_EXTENSIONS } from '../../../shared/contract/artifactRoleRegistry';
 import type { Message } from '../../../shared/contract';
 import type { DeclaredDeliverables } from './artifactState';
+import type { RunStartFileEvidence, WorkspaceSnapshot } from '../workspaceSnapshot';
 import { findMarkdownResidue } from '../../tools/modules/network/docxMarkdownResidue';
 import { currentMessages } from './documentEvidenceBoundary';
-import { collectProducedPathsThisRun } from './deliverableProducedFiles';
-import { readbackFileEvidence } from './fileEvidenceReadback';
+import { collectProducedPathsThisRun, namedCreatedFormat, namedRequestedFileWrittenThisTurn, verifyRequestedWrites } from './deliverableProducedFiles';
+import { extractUserRequest } from '../../../shared/utils/turnScaffold';
+import { isBackgroundWakeMessage } from './backgroundWakeMessage';
+import { claimsUnexecutedBackgroundDelegation } from './unexecutedDelegationCheck';
+import { missingNamedOutputs } from './missingNamedOutputs';
+import { analyzeRequestedOutputs, isCompletedBackgroundWake, isReadOnlyVerificationRequest, isSubstituteOrProcessFileForRequest, resolveRequestedOutputs } from './requestedOutputs';
+import type { RequestedOutputs } from '../../task/requestedOutputSlots';
+import {
+  inspectFileEvidenceBoundary,
+  readbackFileEvidence,
+} from './fileEvidenceReadback';
 import {
   generateBoundaryNonce,
   stripBoundaryNonce,
@@ -83,7 +99,7 @@ export interface DeliverableClaim {
   source: 'declared' | 'inferred' | 'written';
 }
 
-type DeliverableMissingKind = 'not_on_disk' | 'empty' | 'placeholder' | 'markdown_residue' | 'none_produced';
+type DeliverableMissingKind = 'not_on_disk' | 'empty' | 'placeholder' | 'markdown_residue' | 'slide_background' | 'none_produced' | 'unexecuted_delegation';
 
 export interface DeliverableMissing {
   claim: DeliverableClaim;
@@ -99,6 +115,7 @@ export interface DeliverableDiskCheckResult {
   /** 落盘核对通过的存在性证据（kind:'file'，小文件带 digest 记 read，超大文件记 candidate） */
   evidenceRefs: EvidenceRef[];
   missing: DeliverableMissing[];
+  requestedWrite?: { outcome: 'written_this_run'; files: { path: string; sizeBytes: number }[] };
 }
 
 /** NFC 归一化后的路径分段比对：macOS 盘上可能是 NFD，声称串一般是 NFC。 */
@@ -168,6 +185,38 @@ function lastUserTimestamp(messages: readonly Message[]): number {
   return [...messages].reverse().find((message) => message.role === 'user')?.timestamp ?? 0;
 }
 
+function isInternalWakeUserMessage(message: Message): boolean {
+  return message.role === 'user'
+    && (isBackgroundWakeMessage(message) || message.metadata?.relayedInput?.source === 'background-wake');
+}
+
+function latestRealUserMessage(messages: readonly Message[]): Message | undefined {
+  for (let i = messages.length - 1; i >= 0; i -= 1) {
+    const message = messages[i];
+    if (
+      message.role === 'user'
+      && !message.isMeta
+      && message.visibility !== 'rewound'
+      && typeof message.content === 'string'
+      && !isInternalWakeUserMessage(message)
+    ) {
+      return message;
+    }
+  }
+  return undefined;
+}
+
+function activeRequestAnchorTimestamp(messages: readonly Message[]): number {
+  const latestUser = currentMessages(messages).find((message) => message.role === 'user');
+  if (latestUser && isInternalWakeUserMessage(latestUser)) {
+    const realUser = latestRealUserMessage(messages);
+    if (realUser && typeof realUser.timestamp === 'number' && realUser.timestamp > 0) {
+      return realUser.timestamp;
+    }
+  }
+  return lastUserTimestamp(messages);
+}
+
 /** 与 postLaunchSignals.expandUserPath 同口径展开 ~——模型写 ~/Desktop/x.md 并声称时，不展开会误判 not_on_disk。 */
 function expandUserPath(raw: string): string {
   if (raw === '~') return os.homedir();
@@ -201,10 +250,11 @@ function finalReplyText(messages: readonly Message[]): string {
  * bash/脚本产出没有 outputPath 可报，只进 nudgeManager 修改账（turnOutcomeStamp 同口径）。
  * reported 是第四处来源：命令输出/最终回复里报告、盘上核对过的本轮新文件（deliverableProducedFiles）。
  */
-function runTouchedPathValues(
+export function runTouchedPathValues(
   messages: readonly Message[],
   nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] },
   reported: readonly string[] = [],
+  producersOnly = false,
 ): string[] {
   const values: string[] = [];
   const artifactCallIds = new Set(currentMessages(messages).flatMap((message) =>
@@ -214,7 +264,7 @@ function runTouchedPathValues(
   };
   for (const message of currentMessages(messages)) {
     for (const result of message.toolResults ?? []) {
-      if (!result.success) continue;
+      if (!result.success || (producersOnly && !artifactCallIds.has(result.toolCallId))) continue;
       if (Array.isArray(result.metadata?.changedFiles)) result.metadata.changedFiles.forEach(add);
       add(result.outputPath);
       add(result.metadata?.outputPath);
@@ -301,32 +351,51 @@ const REQUESTED_FILE_FORMATS: readonly { format: string; pattern: RegExp }[] = [
   { format: 'pdf', pattern: /\bpdf\b/i },
   { format: 'csv', pattern: /\bcsv\b/i },
   { format: 'image', pattern: /\b(?:png|jpe?g|image)\b|图片文件|图像文件/i },
+  { format: 'video', pattern: /\b(?:mp4|mov|webm)\b|视频文件|短片|动画视频/i },
   { format: 'audio', pattern: /\b(?:wav|mp3|audio)\b|音频/i },
   { format: 'html', pattern: /\bhtml\b|网页文件/i },
   { format: 'zip', pattern: /\bzip\b|压缩包/i },
 ];
-const REQUESTED_DELIVERABLE_VERB_PATTERN = /\b(?:create|make|produce|generate|fill|export|save)\b|创建|制作|生成|做|填充|导出|保存|存为|输出/i;
-const NEGATED_REQUESTED_DELIVERABLE_PATTERN = /(?:不要|无需|不用|不需要|don't|do not|never)\s*(?:帮我)?\s*(?:创建|制作|生成|做|填充|导出|保存|存为|输出|create|make|produce|generate|fill|export|save)/i;
+const REQUESTED_DELIVERABLE_VERB_PATTERN = /\b(?:create|make|produce|generate|fill|export|save|deliver)\b|创建|制作|生成|做(?!验证|校验|核验|核对|检查|测试|审查|排查)|填充|导出|保存|另存|存为|输出|交付(?!物|标准|清单|状态|情况|方式)|另附|附上|附带/i;
 const HOW_TO_QUESTION_PATTERN = /^\s*(?:(?:how|what|why|when|where)\b|请问|如何|怎么|怎样|什么是|能否解释|可以解释)[\s\S]*[?？]?\s*$/i;
 const FILE_FORMAT_SOURCE = REQUESTED_FILE_FORMATS.map(({ pattern }) => `(?:${pattern.source})`).join('|');
 const PRODUCE_VERB_SOURCE = '创建|制作|生成|做|填充|导出|保存|输出';
 /** 量化交付（生成一个/一份）才算要文件；「生成 pdf 的流程」这种紧挨着的提及不算。 */
-const QUANTIFIED_FILE_REQUEST = new RegExp(`(?:${PRODUCE_VERB_SOURCE})\\s*(?:出|成|为)?\\s*一[个份张]`, 'i');
+const QUANTIFIED_FILE_REQUEST = new RegExp(`(?:${PRODUCE_VERB_SOURCE})\\s*(?:出|成|为)?\\s*一[个份张段支条]`, 'i');
 /** 动词和格式连写（生成xlsx、输出图片文件）。中间隔了空格或「关于」不算。 */
 const GLUED_FILE_REQUEST = new RegExp(`(?:${PRODUCE_VERB_SOURCE})(?:出|成|为)?(?:${FILE_FORMAT_SOURCE}|文件(?!夹))`, 'i');
-const ENGLISH_FILE_REQUEST = /\b(?:create|make|produce|generate|fill|export|save)\s+(?:an?\s+)?(?:[\w.-]+\s+){0,3}?(?:xlsx|excel|spreadsheet|docx|pptx|powerpoint|ppt|pdf|csv|png|jpe?g|html|wav|mp3|zip|file)\b/i;
+const ENGLISH_FILE_REQUEST = /\b(?:create|make|produce|generate|fill|export|save)\s+(?:an?\s+)?(?:[\w.-]+\s+){0,3}?(?:xlsx|excel|spreadsheet|docx|pptx|powerpoint|ppt|pdf|csv|png|jpe?g|mp4|mov|webm|video|html|wav|mp3|zip|file)\b/i;
 const EXPLICIT_SAVE_REQUEST = /导出|保存为|存为|\bexport\b|\bsave\s+as\b/i;
 const EXPLICIT_FILE_PHRASE = /文件(?!夹)|保存为|存为|\bsave\s+as\b|\bexport\b|导出/i;
 const FILE_NOUN = /文件(?!夹)|\bfile\b/i;
 const CONVERSATIONAL_READ_REQUEST = /(?:读|阅读|看看|查看)|summarize|summarise|生成摘要|总结一下|帮我总结/i;
 const QUESTION_CUE = /[?？]|什么|为何|为什么|怎么|如何/;
-const TOPICAL_FORMAT_MENTION = /(?:关于|对于|有关|about|regarding)\s*(?:[\w\u4e00-\u9fff]{0,8}\s*)?(?:pdf|xlsx|excel|docx|word|pptx|powerpoint|html|csv|png|jpe?g|image)\b/i;
+const TOPICAL_FORMAT_MENTION = /(?:关于|对于|有关|about|regarding)\s*(?:[\w\u4e00-\u9fff]{0,8}\s*)?(?:pdf|xlsx|excel|docx|word|pptx|powerpoint|html|csv|png|jpe?g|image|mp4|mov|webm|video)\b/i;
 /** 点名产物工具。needsArtifactTaskBrief 把裸「生成」也算产物任务，「生成摘要」会误伤，不用它。 */
 const NAMED_PRODUCING_TOOL = /\b(?:write_file|excel_generate|ExcelAutomate|ppt_generate|docx_generate|pdf_generate|PdfAutomate|DocEdit|image_generate|chart_generate|ProposeCanvasOps|ProposeSlidesOps|ProposeVideoOps)\b|(?:用|使用|调用)\s*(?:Write|Excel|PPT|PowerPoint|Design)\b/i;
 
+const INTERNAL_META_FEEDBACK_PREFIX_PATTERN = /^\s*<(?:deliverable-disk-check|artifact-render-review|system-reminder|background_task_hidden_wake)\b/i;
+
+function isInternalMetaFallbackUserMessage(message: Message): boolean {
+  if (isInternalWakeUserMessage(message)) return true;
+  if (!message.isMeta) return false;
+  if (typeof message.content !== 'string' || !message.content.trim()) return true;
+  return INTERNAL_META_FEEDBACK_PREFIX_PATTERN.test(message.content);
+}
+
 function latestCurrentUserText(messages: readonly Message[]): string {
   const latestUser = currentMessages(messages).find((message) => message.role === 'user');
-  return typeof latestUser?.content === 'string' ? latestUser.content.trim() : '';
+  if (!latestUser) return '';
+  if (isInternalMetaFallbackUserMessage(latestUser)) {
+    const realUser = latestRealUserMessage(messages);
+    if (realUser && typeof realUser.content === 'string' && realUser.content.trim()) {
+      return extractUserRequest(realUser.content).trim();
+    }
+    if (isInternalWakeUserMessage(latestUser)) {
+      return '';
+    }
+  }
+  return typeof latestUser.content === 'string' ? extractUserRequest(latestUser.content).trim() : '';
 }
 
 function hasConcreteFileFormat(text: string): boolean {
@@ -435,15 +504,25 @@ function closestRequestedFileFormat(text: string, verbIndexes: readonly number[]
   return distanceToVerb(phraseAt) <= 120 ? 'file' : undefined;
 }
 
-function requestedDeliverableFormat(messages: readonly Message[]): string | undefined {
-  if (userRequestExemptsPlaceholderScan(messages)) return undefined;
-  const text = latestCurrentUserText(messages);
-  if (!text || HOW_TO_QUESTION_PATTERN.test(text) || NEGATED_REQUESTED_DELIVERABLE_PATTERN.test(text)) return undefined;
-  if (isConversationalReadRequest(text)) return undefined;
-  const verbIndexes = [...text.matchAll(new RegExp(REQUESTED_DELIVERABLE_VERB_PATTERN.source, 'gi'))]
+function requestedDeliverableFormat(messages: readonly Message[], delegatedRequest?: string, contract?: RequestedOutputs): string | undefined {
+  if (contract) {
+    const resolved = resolveRequestedOutputs(delegatedRequest ?? '', contract);
+    if (resolved.isReadOnlyVerification) return undefined;
+    if (resolved.primaryExpectedFormat) return resolved.primaryExpectedFormat;
+  }
+  if (!delegatedRequest && userRequestExemptsPlaceholderScan(messages)) return undefined;
+  const text = delegatedRequest ?? latestCurrentUserText(messages);
+  if (!text || HOW_TO_QUESTION_PATTERN.test(text) || isConversationalReadRequest(text)) return undefined;
+  const analysis = analyzeRequestedOutputs(text);
+  if (analysis.isReadOnlyVerification || analysis.allDeliverablesNegated || !analysis.affirmativeFormatText.trim()) return undefined;
+  const verbIndexes = [...analysis.affirmativeFormatText.matchAll(new RegExp(REQUESTED_DELIVERABLE_VERB_PATTERN.source, 'gi'))]
     .map((match) => match.index ?? -1).filter((index) => index >= 0);
-  if (verbIndexes.length === 0) return undefined;
-  return closestRequestedFileFormat(text, verbIndexes);
+  const closest = verbIndexes.length > 0 ? closestRequestedFileFormat(analysis.affirmativeFormatText, verbIndexes) : undefined;
+  if (closest) return closest;
+  if (analysis.hasNewOutputObligation && analysis.targetFiles.length > 0) {
+    return requestedFormatMentions(analysis.targetFiles[0])[0]?.format ?? 'file';
+  }
+  return undefined;
 }
 
 function taskClearlyAskedForProducingTool(text: string): boolean {
@@ -469,6 +548,8 @@ function runWroteNonScriptFile(
   workingDirectory: string,
   nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] },
   reported: readonly string[] = [],
+  requestText?: string,
+  requestedOutputs?: RequestedOutputs,
 ): boolean {
   const tempRoot = normalizeNfc(resolve(os.tmpdir())).replace(/[\\/]$/, '');
   const root = normalizeNfc(resolve(workingDirectory));
@@ -483,7 +564,10 @@ function runWroteNonScriptFile(
     const underTmp = (normalizedRaw === '/tmp' || normalizedRaw.startsWith('/tmp/')
       || (rawIsAbsolute && (resolved === tempRoot || resolved.startsWith(`${tempRoot}/`)))) && !insideRoot;
     if (underTmp) return false;
-    return !SCRIPT_EXTENSIONS.has(extname(normalizedRaw).toLowerCase());
+    if (SCRIPT_EXTENSIONS.has(extname(normalizedRaw).toLowerCase())) return false;
+    // 同名异格式替代稿（如要求 moon.png 却只写了 moon.svg）或过程目录/脚本文件不算已交付目标文件（NEO-090）
+    if ((requestText || requestedOutputs) && isSubstituteOrProcessFileForRequest(resolved, requestText, requestedOutputs, workingDirectory)) return false;
+    return true;
   });
 }
 
@@ -675,6 +759,8 @@ async function docxHasMarkdownResidue(filePath: string): Promise<boolean> {
  * IO 有界（ai-review #2007 Important）：最多处理 TURN_OUTCOME.MAX_DELIVERABLE_CLAIMS
  * 条声称；回读总字节超过 TURN_OUTCOME.MAX_DELIVERABLE_READBACK_BYTES 后降级为 stat
  * 存在性检查（candidate 证据，无 digest）——幻觉拦截不降级，回读哈希降级。
+ * 工作区外路径（绝对越界、`..` 穿越、符号链接逃逸）在第一次文件内容读取之前拦截：
+ * 0 字节回读、不计算外部文件 SHA-256、证据状态记 `not_run`。
  * 存在且非空的文档/表格/演示/网页/数据类交付物再抽正文扫占位符（词表与扫描
  * 细节见 deliverablePlaceholderScan / placeholderMarkers），命中与缺漏同路进
  * missing——同一条补轮，不另起闸。
@@ -711,6 +797,25 @@ export async function checkDeliverablesOnDisk(
       else missing.push({ claim, kind: 'empty' });
       continue;
     }
+    let boundary: ReturnType<typeof inspectFileEvidenceBoundary>;
+    try {
+      boundary = inspectFileEvidenceBoundary(stat.hit, workingDirectory);
+    } catch {
+      if (claim.source === 'written') skippedWritten.add(claim);
+      else missing.push({ claim, kind: 'not_on_disk' });
+      continue;
+    }
+    if (boundary.status === 'outside_workspace') {
+      logger.warn('Deliverable disk check blocked content readback outside workspace boundary', {
+        path: claim.resolved, canonicalPath: boundary.canonicalPath, isSymlink: boundary.isSymlink,
+      });
+      if (!seenRefs.has(boundary.canonicalPath)) {
+        seenRefs.add(boundary.canonicalPath);
+        evidenceRefs.push(makeEvidenceRef({ kind: 'file', ref: boundary.canonicalPath, source: 'deliverable_disk_check', state: 'not_run' }));
+      }
+      // 严禁把工作区外文件送入正文占位符扫描或补轮回传（即使本轮曾有直接写入记录，也不得越界读取正文回传模型）。
+      continue;
+    }
     scanned.push({ claimed: claim.claimed, resolved: claim.resolved, path: stat.hit, size: stat.stat.size });
     if (readbackBytes >= TURN_OUTCOME.MAX_DELIVERABLE_READBACK_BYTES) {
       // 回读哈希降级为存在性证据，但占位符扫描不降级（扫描有自己的字节预算）：
@@ -738,6 +843,10 @@ export async function checkDeliverablesOnDisk(
     for (const finding of await scanDeliverablesForPlaceholders(scanned)) {
       const claim = claimByResolved.get(finding.resolved);
       if (!claim) continue;
+      if (finding.invalidBackground) {
+        missing.push({ claim, kind: 'slide_background' });
+        continue;
+      }
       missing.push({ claim, kind: 'placeholder', placeholderHits: finding.hits });
     }
   }
@@ -768,10 +877,14 @@ export function formatDeliverableProblems(missing: readonly DeliverableMissing[]
     if (item.kind === 'none_produced') {
       return `DELIVERABLE_NONE_PRODUCED: ${item.requestedFormat ?? item.claim.claimed}`;
     }
+    if (item.kind === 'unexecuted_delegation') {
+      return `DELIVERABLE_UNEXECUTED_DELEGATION: ${item.requestedFormat ?? item.claim.claimed}`;
+    }
     if (item.kind === 'placeholder') {
       const first = item.placeholderHits?.[0];
       return `DELIVERABLE_PLACEHOLDER_CONTENT: ${item.claim.resolved}${first ? `（${first.location}：${first.fragment}）` : ''}`;
     }
+    if (item.kind === 'slide_background') return `DELIVERABLE_SLIDE_BACKGROUND: ${item.claim.resolved}`;
     if (item.kind === 'markdown_residue') {
       return `DELIVERABLE_MARKDOWN_RESIDUE: ${item.claim.resolved}`;
     }
@@ -806,6 +919,9 @@ function buildDeliverableRepairPrompt(missing: readonly DeliverableMissing[]): s
       const gap = noun === '文件' ? '' : ' ';
       return `${index + 1}. 用户请求的${gap}${noun}本轮没有生成。`;
     }
+    if (item.kind === 'unexecuted_delegation') {
+      return `${index + 1}. 你在回复中声称已将制作任务交给后台，但本轮从未成功调用 delegate_task，且请求的文件在磁盘上未生成。请立刻调用 delegate_task 一次派发完整制作与验证（不要只输出文字），或如实说明尚未启动后台任务。`;
+    }
     if (item.kind === 'placeholder') {
       const hitLines = (item.placeholderHits ?? []).map((hit) => `   - ${hit.location}：${wrapPlaceholderFragment(hit.fragment, nonce)}`);
       return [
@@ -815,6 +931,9 @@ function buildDeliverableRepairPrompt(missing: readonly DeliverableMissing[]): s
     }
     if (item.kind === 'markdown_residue') {
       return `${index + 1}. \`${item.claim.claimed}\`（核验路径 ${item.claim.resolved}）：DOCX 正文残留 Markdown 标记。`;
+    }
+    if (item.kind === 'slide_background') {
+      return `${index + 1}. ${item.claim.claimed}: Move p:bg out of p:spTree into p:cSld before p:spTree on each affected slide. Render again to verify text contrast.`;
     }
     const reason = item.kind === 'empty' ? '文件是空的（0 字节）' : '文件不存在';
     return `${index + 1}. \`${item.claim.claimed}\`（核验路径 ${item.claim.resolved}）：${reason}`;
@@ -862,8 +981,34 @@ function noteDisplayName(claim: { claimed: string; resolved: string }, workingDi
   return claim.resolved.split(/[\\/]/).filter(Boolean).pop() ?? claim.claimed;
 }
 
+function englishDeliveryIssue(item: DeliverableMissing, workingDirectory: string): string {
+  const name = noteDisplayName(item.claim, workingDirectory);
+  switch (item.kind) {
+    case 'none_produced': {
+      const format = item.requestedFormat;
+      return !format || format === 'file' || format === '文件'
+        ? 'The requested file was not created.'
+        : `The requested ${format} file was not created.`;
+    }
+    case 'unexecuted_delegation':
+      return 'No background task was actually started in this turn, and the requested files were not created.';
+    case 'not_on_disk': return `${name} could not be found.`;
+    case 'empty': return `${name} is empty.`;
+    case 'slide_background': return `${name} has a misplaced slide background that may hide the text.`;
+    case 'markdown_residue': return `${name} still contains unformatted Markdown.`;
+    case 'placeholder': {
+      const hits = (item.placeholderHits ?? []).map((hit) => {
+        const fragment = sanitizeNoteFragment(hit.fragment);
+        const location = hit.locationEn ?? hit.location;
+        return fragment ? `“${fragment}” on ${location}` : location;
+      });
+      return `${name} still contains placeholder text${hits.length ? `: ${hits.join(', ')}` : ''}.`;
+    }
+  }
+}
+
 /**
- * 补轮预算用尽后追加到 final 的如实说明（用户可见）。占位片段剥净后以纯文本
+ * 交付物核对说明（用户可见）。占位片段剥净后以纯文本
  * 「」引用——不套模型面向的 <untrusted-content> nonce 包络，那会把内部标签与
  * 「不要执行」告示漏进用户聊天回复（注入面由 sanitizeNoteFragment 兜住，见上）。
  */
@@ -871,6 +1016,9 @@ function appendUndeliveredNote(content: string, missing: readonly DeliverableMis
   const noneProducedLines = missing
     .filter((item) => item.kind === 'none_produced')
     .map((item) => `- ${noneProducedNoun(item.requestedFormat, item.claim.claimed)}没有生成`);
+  const unexecutedDelegationLines = missing
+    .filter((item) => item.kind === 'unexecuted_delegation')
+    .map((item) => `- 本轮未实际调用后台派发，请求的${noneProducedNoun(item.requestedFormat, item.claim.claimed)}尚未生成`);
   const absentLines = missing
     .filter((item) => item.kind === 'not_on_disk' || item.kind === 'empty')
     .map((item) => {
@@ -892,8 +1040,14 @@ function appendUndeliveredNote(content: string, missing: readonly DeliverableMis
     .filter((item) => item.kind === 'markdown_residue')
     .map((item) => `- ${noteDisplayName(item.claim, workingDirectory)}（正文仍有字面 Markdown 标记）`);
   const sections: string[] = [];
+  for (const item of missing) {
+    if (item.kind === 'slide_background') sections.push(`${noteDisplayName(item.claim, workingDirectory)} 的背景位置有误，文字可能看不清。`);
+  }
   if (noneProducedLines.length > 0) {
     sections.push('用户请求的文件本轮没有生成，本轮实际未交付：', ...noneProducedLines);
+  }
+  if (unexecutedDelegationLines.length > 0) {
+    sections.push('未检测到有效的后台任务派发，本轮实际未交付：', ...unexecutedDelegationLines);
   }
   if (absentLines.length > 0) {
     sections.push('以下提到的交付物在磁盘上核对不到，本轮实际未交付：', ...absentLines);
@@ -913,30 +1067,40 @@ function appendUndeliveredNote(content: string, missing: readonly DeliverableMis
   ].join('\n');
 }
 
-/**
- * 用户点名的产物本轮写过（mtime 不早于本轮用户消息）且非空时，不再追加「本轮没有生成」。
- * 只看存在不够：上一轮留下的同名旧文件会盖掉「这轮没交付」，用户以为文件已更新。
- */
-function namedRequestedFileWrittenThisTurn(text: string, workingDirectory: string, format: string, turnStartedAt: number): boolean {
-  const extension = format === 'image' ? 'png|jpe?g' : format === 'pptx' ? 'pptx|ppt' : format;
-  const re = new RegExp(String.raw`([^\s"'「」]+\.(?:${extension}))`, 'gi');
-  const root = resolve(workingDirectory);
-  for (const match of text.matchAll(re)) {
-    const raw = match[1];
-    const base = raw.split(/[/\\:：]/).pop();
-    if (!base) continue;
-    const candidates = isAbsolute(raw) ? [resolve(raw), resolve(root, base)] : [resolve(root, base)];
-    for (const candidate of candidates) {
-      if (candidate !== root && !candidate.startsWith(`${root}${sep}`)) continue;
-      try {
-        const info = statSync(candidate);
-        if (info.isFile() && info.size > 0 && info.mtimeMs >= turnStartedAt) return true;
-      } catch {
-        // 点名的文件还不在盘上。
-      }
-    }
+function appendMissingNamedRequestedOutputs(
+  check: DeliverableDiskCheckResult,
+  input: {
+    messages: readonly Message[];
+    workingDirectory: string;
+    nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] };
+    reported: readonly string[];
+    activeRequestText: string;
+    requestedOutputs?: RequestedOutputs;
+  },
+): DeliverableDiskCheckResult {
+  if (!input.activeRequestText && !input.requestedOutputs) return check;
+  const touchedPaths = runTouchedPathValues(input.messages, input.nudgeManager, input.reported)
+    .map((raw) => normalizeDeliverablePath(raw, input.workingDirectory));
+  const turnStartedAt = activeRequestAnchorTimestamp(input.messages);
+  const latestUser = currentMessages(input.messages).find((message) => message.role === 'user');
+  const hasProducingAction = runHasProducingActivity(input.messages)
+    || nudgeTouchedPaths(input.messages, input.nudgeManager)
+    || Boolean(latestUser && isCompletedBackgroundWake(latestUser));
+  const missingNamed = missingNamedOutputs(latestUser, input.activeRequestText, input.workingDirectory, touchedPaths, {
+    turnStartedAt: turnStartedAt > 0 ? turnStartedAt : undefined, hasProducingAction, requestedOutputs: input.requestedOutputs,
+  });
+  if (missingNamed.length === 0) return check;
+  const alreadyMissing = new Set(check.missing.map((item) => item.claim.resolved));
+  const extraMissing: DeliverableMissing[] = [];
+  for (const name of missingNamed) {
+    const resolved = normalizeDeliverablePath(name, input.workingDirectory);
+    if (alreadyMissing.has(resolved)) continue;
+    alreadyMissing.add(resolved);
+    extraMissing.push({ claim: { claimed: name, resolved, source: 'inferred' }, kind: 'not_on_disk' });
   }
-  return false;
+  return extraMissing.length > 0
+    ? { ...check, missing: [...check.missing, ...extraMissing] }
+    : check;
 }
 
 /**
@@ -952,16 +1116,40 @@ export function appendRequestedNoneProduced(
     workingDirectory: string;
     nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] };
     finalText?: string;
+    delegatedRequest?: string;
+    delegatedPlan?: string;
+    requestedOutputs?: RequestedOutputs;
+    runBaseline?: WorkspaceSnapshot; runStartEvidence?: RunStartFileEvidence; taskId?: string;
   },
 ): DeliverableDiskCheckResult {
-  if (check.claims.some((claim) => claim.source !== 'written') || check.missing.some((item) => item.kind === 'none_produced')) return check;
-  const requestedFormat = requestedDeliverableFormat(input.messages);
+  if (input.requestedOutputs && resolveRequestedOutputs(input.delegatedRequest ?? '', input.requestedOutputs).isReadOnlyVerification) return check;
+  const producerPaths = input.delegatedRequest ? runTouchedPathValues(input.messages, undefined, [], true) : [];
+  const delegatedIsReadOnly = Boolean(input.delegatedRequest && !input.requestedOutputs && isReadOnlyVerificationRequest(input.delegatedRequest));
+  const rawRequestedFormat = requestedDeliverableFormat(input.messages, input.delegatedRequest, input.requestedOutputs)
+    ?? (!delegatedIsReadOnly && input.delegatedPlan ? requestedDeliverableFormat(input.messages, input.delegatedPlan) : undefined);
+  const concreteNamedFormat = input.delegatedRequest && !delegatedIsReadOnly && (!rawRequestedFormat || rawRequestedFormat === 'file')
+    ? namedCreatedFormat(`${input.delegatedRequest}\n${input.delegatedPlan ?? ''}`, input.workingDirectory, producerPaths, input.runBaseline, input.runStartEvidence)
+    : undefined;
+  const requestedFormat = concreteNamedFormat ?? rawRequestedFormat;
   const finalText = input.finalText ?? finalReplyText(input.messages);
   const reported = collectProducedPathsThisRun({ messages: input.messages, workingDirectory: input.workingDirectory, finalText });
-  // 词汇命中单独不够。要有文件变更、成功的产物工具，或已经进了 claims 账（函数开头已返回）。
+  const activeRequestText = input.delegatedRequest ?? latestCurrentUserText(input.messages);
+  const hasExplicitClaim = check.claims.some((claim) => claim.source !== 'written');
+  const hasNoneProduced = check.missing.some((item) => item.kind === 'none_produced');
+
+  if (hasExplicitClaim || hasNoneProduced) {
+    // 组合交付清点不得因模型已声称/声明了部分文件（declared/inferred）而提前返回绕开：
+    // 只要用户原始请求明确要求交付文件且点名了目标集合，必须核出其余未产出的目标文件。
+    if (requestedFormat && (activeRequestText || input.requestedOutputs)) {
+      return appendMissingNamedRequestedOutputs(check, { ...input, reported, activeRequestText });
+    }
+    return check;
+  }
+
+  // 词汇命中单独不够。要有文件变更、成功的产物工具，或已经进了 claims 账（上方已按完整目标集合核对）。
   const outcome = !requestedFormat
     ? 'no_requested_format'
-    : runWroteNonScriptFile(input.messages, input.workingDirectory, input.nudgeManager, reported)
+    : runWroteNonScriptFile(input.messages, input.workingDirectory, input.nudgeManager, reported, activeRequestText, input.requestedOutputs)
       ? 'written_this_run'
       : runSucceededWithDeliveredArtifactTool(input.messages)
         ? 'artifact_tool'
@@ -969,7 +1157,7 @@ export function appendRequestedNoneProduced(
           latestCurrentUserText(input.messages),
           input.workingDirectory,
           requestedFormat,
-          lastUserTimestamp(input.messages),
+          activeRequestAnchorTimestamp(input.messages),
         )
           ? 'named_file_written'
           : hasNoneProducedProducingPremise(input.messages, input.nudgeManager) ? 'missing' : 'no_producing_premise';
@@ -982,7 +1170,41 @@ export function appendRequestedNoneProduced(
       outcome,
     });
   }
-  if (!requestedFormat || outcome !== 'missing') return check;
+  if (outcome === 'written_this_run' && requestedFormat && input.delegatedRequest) {
+    const files = verifyRequestedWrites(input.delegatedRequest, input.delegatedPlan, requestedFormat, input.workingDirectory,
+      lastUserTimestamp(input.messages), producerPaths, input.runBaseline, input.runStartEvidence, input.taskId);
+    if (files.length) {
+      return appendMissingNamedRequestedOutputs({ ...check, requestedWrite: { outcome, files } }, { ...input, reported, activeRequestText });
+    }
+  }
+  if (!requestedFormat || outcome !== 'missing') {
+    if (
+      requestedFormat
+      && outcome === 'no_producing_premise'
+      && claimsUnexecutedBackgroundDelegation(finalText, input.messages)
+    ) {
+      logger.warn('close-out: assistant claimed background delegation without calling delegate_task', {
+        event: 'deliverable_unexecuted_delegation',
+        requestedFormat,
+      });
+      const claim: DeliverableClaim = { claimed: requestedFormat, resolved: '', source: 'inferred' };
+      return appendMissingNamedRequestedOutputs(
+        { ...check, missing: [...check.missing, { claim, kind: 'unexecuted_delegation', requestedFormat }] },
+        { ...input, reported, activeRequestText },
+      );
+    }
+    // 组合/显式命名目标兜底（NEO-090 / NEO-050）：用户明确点名多个目标文件（如 moon.png、moon.mp4、game.html），
+    // 本轮已有产出动作（例如只交了其中 1 件或只交了替代 SVG/过程脚本），仍须核出盘上尚未生成的其余目标文件。
+    // 仅在已命中真实产出动作的 outcome 上检查，避免重复调用 hasNoneProducedProducingPremise 打双倍日志。
+    if (
+      requestedFormat
+      && (outcome === 'written_this_run' || outcome === 'artifact_tool' || outcome === 'named_file_written')
+      && (activeRequestText || input.requestedOutputs)
+    ) {
+      return appendMissingNamedRequestedOutputs(check, { ...input, reported, activeRequestText });
+    }
+    return check;
+  }
   const claim: DeliverableClaim = { claimed: requestedFormat, resolved: '', source: 'inferred' };
   return {
     ...check,
@@ -990,14 +1212,25 @@ export function appendRequestedNoneProduced(
   };
 }
 
+// Cron reads these blocks from the final message. Preserve each complete block
+// once, in source order, without carrying over the model's delivery claim.
+export const cronResultBlocks = new RegExp([
+  CRON_SUMMARY_TAG_PATTERN, EXTERNAL_WATCH.ALERT_TAG_PATTERN,
+  CRON_AGENT_SNAPSHOT.TAG_PATTERN, CRON_EVENT_DECISION_BLOCK_PATTERN,
+].map(pattern => pattern.source).join('|'), 'gi');
+
+export function withCronResultBlocks(note: string, original: string): string {
+  return [note, ...(original.match(cronResultBlocks) ?? [])].join('\n');
+}
+
 export type DeliverableDiskCheckGateResult =
-  | { action: 'pass'; content: string; missing: DeliverableMissing[]; check: DeliverableDiskCheckResult }
+  | { action: 'pass'; content: string; replaced?: true; missing: DeliverableMissing[]; check: DeliverableDiskCheckResult; exhaustedContentFindings?: DeliverableMissing[] }
   | { action: 'repair'; prompt: string; missing: DeliverableMissing[]; check: DeliverableDiskCheckResult };
 
 /**
  * 收尾闸（messageProcessor 落库前调用）：核对本 run 声称/声明的交付物。
  * 全过 → pass 原样放行；缺漏/正文占位符命中且补轮预算未尽 → action:'repair' 带修复
- * 提示（调用方注入并回喂模型补一轮）；预算用尽 → pass，但 content 已追加如实说明。
+ * 提示（调用方注入并回喂模型补一轮）；预算用尽 → pass，用未完成说明替换未经核实的交付声明。
  * 例外（Owner decision B，realrun105）：正文残留（placeholder/markdown_residue）落在
  * 用户本轮亲手批准写入的文件上时不补轮，pass 并追加如实说明（见 exempt 分支）。
  * 完整核对结果随 check 透传（PR#2079 Round 2 Nit）：turnOutcomeStamp 在 run 收尾
@@ -1010,11 +1243,18 @@ export async function runDeliverableDiskCheckGate(input: {
   workingDirectory: string;
   messages: readonly Message[];
   declaredDeliverables?: DeclaredDeliverables;
+  requestedOutputs?: RequestedOutputs;
   finalText: string;
   repairsUsed: number;
   nudgeManager?: { getModifiedFilesSince(timestamp: number): string[] };
   /** 透传槽（RuntimeContext.artifact 的结构子集，测试可省略） */
-  artifact?: { setLastDeliverableCheck?(result: DeliverableDiskCheckResult, checkedAtMs: number): void };
+  artifact?: {
+    setLastDeliverableCheck?(
+      result: DeliverableDiskCheckResult,
+      checkedAtMs: number,
+      unrecoveredMissing?: readonly DeliverableMissing[],
+    ): void;
+  };
 }): Promise<DeliverableDiskCheckGateResult> {
   const claims = collectDeliverableClaims({
     messages: input.messages,
@@ -1030,6 +1270,7 @@ export async function runDeliverableDiskCheckGate(input: {
       workingDirectory: input.workingDirectory,
       nudgeManager: input.nudgeManager,
       finalText: input.finalText,
+      requestedOutputs: input.requestedOutputs,
     },
   );
   // Owner decision B（realrun105）：用户本轮亲手批准写入的文件，正文残留（placeholder /
@@ -1057,7 +1298,7 @@ export async function runDeliverableDiskCheckGate(input: {
   const exemptSet = new Set(exempt);
   const remaining = exemptSet.size === 0 ? check.missing : check.missing.filter((item) => !exemptSet.has(item));
   const settled = remaining.length === 0 || input.repairsUsed >= TURN_OUTCOME.MAX_DELIVERABLE_REPAIR_ROUNDS;
-  if (settled) input.artifact?.setLastDeliverableCheck?.(check, Date.now());
+  if (settled) input.artifact?.setLastDeliverableCheck?.(check, Date.now(), remaining);
   if (remaining.length === 0) {
     if (check.missing.length === 0) return { action: 'pass', content: input.finalText, missing: [], check };
     return { action: 'pass', content: appendUndeliveredNote(input.finalText, exempt, input.workingDirectory), missing: check.missing, check };
@@ -1065,5 +1306,11 @@ export async function runDeliverableDiskCheckGate(input: {
   if (input.repairsUsed < TURN_OUTCOME.MAX_DELIVERABLE_REPAIR_ROUNDS) {
     return { action: 'repair', prompt: buildDeliverableRepairPrompt(remaining), missing: remaining, check };
   }
-  return { action: 'pass', content: appendUndeliveredNote(input.finalText, check.missing, input.workingDirectory), missing: check.missing, check };
+  const locale = getHostUiLocale();
+  const heading = INCOMPLETE_DELIVERY_HEADING[locale];
+  const note = locale === 'en'
+    ? [heading, '', ...check.missing.map((item) => `- ${englishDeliveryIssue(item, input.workingDirectory)}`)].join('\n')
+    : appendUndeliveredNote(heading, check.missing, input.workingDirectory);
+  const exhaustedContentFindings = remaining.filter((item) => item.kind === 'placeholder' || item.kind === 'markdown_residue');
+  return { action: 'pass', content: withCronResultBlocks(note, input.finalText), replaced: true, missing: check.missing, check, ...(exhaustedContentFindings.length ? { exhaustedContentFindings } : {}) };
 }

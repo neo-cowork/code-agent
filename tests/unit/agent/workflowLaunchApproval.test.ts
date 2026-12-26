@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, it, expect, vi } from 'vitest';
+import { getHostUiLocale } from '../../../src/host/config/hostUiLocale';
 import {
   WorkflowLaunchApprovalGate,
   buildWorkflowLaunchRequest,
@@ -10,12 +11,16 @@ import {
   setBrowserWindowInteractionProbe,
 } from '../../../src/host/platform/windowBridge';
 
+vi.mock('../../../src/host/config/hostUiLocale', () => ({ getHostUiLocale: vi.fn() }));
 const notifyNeedsInputMock = vi.hoisted(() => vi.fn());
 vi.mock('../../../src/host/services/infra/notificationService', () => ({
   notificationService: { notifyNeedsInput: notifyNeedsInputMock },
 }));
 
-beforeEach(() => notifyNeedsInputMock.mockClear());
+beforeEach(() => {
+  vi.mocked(getHostUiLocale).mockReturnValue('zh');
+  notifyNeedsInputMock.mockClear();
+});
 afterEach(() => {
   vi.useRealTimers();
   setBrowserWindowInteractionProbe(null);
@@ -83,6 +88,29 @@ function makeGate(over: Partial<ConstructorParameters<typeof WorkflowLaunchAppro
 const REQ = () => buildWorkflowLaunchRequest({ id: 'wf-1', preview: PREVIEW, now: 1 });
 
 describe('WorkflowLaunchApprovalGate', () => {
+  it.each([
+    ['en', 1, undefined, 'Will start 1 subtask'],
+    ['en', 5, undefined, 'Will start 5 subtasks'],
+    ['en', 5, 'Review the plan', 'Review the plan'],
+    ['zh', 5, undefined, '预计启动 5 个子任务'],
+    ['zh', 5, 'Review the plan', 'Review the plan'],
+  ] as const)('localizes workflow notification (%s, %i calls, goal %s)', async (locale, count, goal, expectedBody) => {
+    vi.mocked(getHostUiLocale).mockReturnValue(locale);
+    const { gate } = makeGate();
+    const pending = gate.requestApproval({ request: { ...REQ(), goal, estimatedAgentCalls: count } });
+    await vi.dynamicImportSettled();
+    gate.approve('wf-1');
+    await pending;
+    const expectedTitle = locale === 'en' ? 'Workflow needs your approval to start' : '工作流等待启动确认';
+    expect(notifyNeedsInputMock).toHaveBeenCalledTimes(1);
+    const [{ title, body }] = notifyNeedsInputMock.mock.calls[0];
+    if (locale === 'en') {
+      expect(title).not.toMatch(/\p{Script=Han}/u);
+      expect(body).not.toMatch(/\p{Script=Han}/u);
+    }
+    expect({ title, body }).toEqual({ title: expectedTitle, body: expectedBody });
+  });
+
   it('无 renderer 时直接 auto-approve（headless）', async () => {
     const { gate, deliver } = makeGate({ hasInteractiveUi: () => false });
     const result = await gate.requestApproval({ request: REQ() });

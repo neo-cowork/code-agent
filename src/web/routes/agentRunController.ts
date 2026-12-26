@@ -7,9 +7,10 @@ import { IPC_CHANNELS } from '../../shared/ipc';
 import { notificationService } from '../../host/services/infra/notificationService';
 import { buildApprovalNotification } from '../../host/services/infra/approvalNotification';
 import { MessageDeltaAccumulator } from '../../host/protocol/messageDeltaAccumulator';
-import { createAgentRunSSEBatcher } from '../helpers/agentRunSSEBatcher';
+import { attachSessionIdToAgentEventData, createAgentRunSSEBatcher } from '../helpers/agentRunSSEBatcher';
+import { shouldMirrorPermissionRequest } from '../crossWindowAnswerSync';
 import { broadcastSSE, sendSSE } from '../helpers/sse';
-import { envelopeWebAgentEvent } from '../helpers/agentStreamCursor';
+import { envelopeWebAgentEvent, nextWebAgentEventSeq } from '../helpers/agentStreamCursor';
 import type { AgentSessionManagerLike } from './agentRouteTypes';
 import type { WebRouteLogger } from './routeTypes';
 import type { RunHandle } from '../../host/runtime/runContext';
@@ -17,6 +18,8 @@ import {
   shouldDeliverAgentEvent,
   type AgentEventFilter,
 } from '../../host/protocol/events/eventFilter';
+
+import { initRunDag, syncDAGStatus } from '../../host/agent/orchestratorDagSync';
 
 interface AgentRunControllerDeps {
   res: Response;
@@ -51,6 +54,8 @@ function isTerminalErrorEvent(event: AgentEvent): boolean {
 }
 
 export class AgentRunController {
+  private chatDagId?: string;
+
   private runSettled = false;
   /** SSE 断开后 run 继续，事件改走全局广播，供重连客户端接收。 */
   private detachedForBackground = false;
@@ -133,8 +138,9 @@ export class AgentRunController {
     // 不补广播的话打开着的页面永远等不到回复后的建议芯片。
     // subagent_run_end（N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO-FU1）：后台 lane 在前台收线后才结束，
     // renderer 靠它收线该 lane 的成员行与残卡；不补播就只能等刷新。
+    // cua_takeover：后台子代理操作电脑时，用户仍要能连按两次 Esc 停下它。
     return event === 'surface_execution' || event === 'permission_request' || event === 'suggestions_update'
-      || event === 'subagent_run_end';
+      || event === 'subagent_run_end' || event === 'cua_takeover';
   }
 
   private broadcastAgentEventEnvelope(
@@ -153,7 +159,7 @@ export class AgentRunController {
     const envelope = envelopeWebAgentEvent(sessionId, {
       type: event as AgentEvent['type'],
       data: data as AgentEvent['data'],
-      // 这几个调用方（task_start / tool_warning / tool_call_local / 直连轮镜像 user message）
+      // 这几个调用方（task_start / tool_call_local / 直连轮镜像 user message）
       // 不过 batcher，data 里没有预分配 seq；缺 sessionId 时 renderer 会误算到当前会话头上。
     } as AgentEvent, typeof payload?.seq === 'number' ? payload.seq : undefined);
     if (!broadcastsEverything && this.deps.originClientInstanceId) {
@@ -166,6 +172,12 @@ export class AgentRunController {
   }
 
   emitSSE(event: string, data: unknown): void {
+    // Direct run frames and their broadcast mirrors must share one cursor.
+    // Otherwise ipcService drops the initiating window's unsequenced warning.
+    if (event === 'tool_warning') {
+      const { sessionId } = this.deps;
+      data = attachSessionIdToAgentEventData(data, sessionId, nextWebAgentEventSeq(sessionId));
+    }
     const broadcastsEverything = this.deps.mirrorToBroadcast || this.detachedForBackground
       || this.shouldBroadcastAfterStreamClosed(event);
     // 审批请求是唯一要让「同会话的其他窗口」也看到的直连轮事件：直连轮的事件只写发起窗口的
@@ -174,11 +186,15 @@ export class AgentRunController {
     // 走独立通道 PERMISSION_SYNC、不带 seq：agent:event 共用一本会话序号账，发起窗口的派发器见到
     // 更大的 seq 就会把还没读到的更小 seq 流事件当重复丢掉，并触发整会话重灌。发起窗口会收到两份
     // （流上一份、同步通道一份），renderer 按请求 id 去重，decision 等内容两份一致。
-    if (!broadcastsEverything && event === 'permission_request' && isRecord(data) && typeof data.id === 'string') {
+    if (!broadcastsEverything && shouldMirrorPermissionRequest(event) && isRecord(data) && typeof data.id === 'string') {
       broadcastSSE(IPC_CHANNELS.PERMISSION_SYNC, {
         sessionId: typeof data.sessionId === 'string' ? data.sessionId : this.deps.sessionId,
         request: data,
       });
+    }
+    // 审批收口（含超时、改向撤销）后，行上的「等你确认」由宿主重算，让每个窗口重读会话列表。
+    if (event === 'permission_request' && isRecord(data) && data.resolved === true) {
+      broadcastSSE(IPC_CHANNELS.SESSION_LIST_UPDATED, undefined);
     }
     this.broadcastAgentEventEnvelope(event, data, broadcastsEverything);
     if (!this.canWriteSSE()) return;
@@ -197,6 +213,14 @@ export class AgentRunController {
    *   不出现在发起页的 `/api/run` 流上，仅服务于其他 `/api/events` 连接的连续序号流。
    */
   emitUserMessage(data: Record<string, unknown>): void {
+    if (!this.chatDagId && !data.isMeta && typeof data.id === 'string' && typeof data.content === 'string') {
+      this.chatDagId = initRunDag({
+        sessionId: this.deps.sessionId,
+        runId: this.deps.runId,
+        messageId: data.id,
+        content: data.content,
+      }).dagId;
+    }
     const broadcastsEverything = this.deps.mirrorToBroadcast || this.detachedForBackground;
     if (broadcastsEverything) {
       this.emitSSE('message', data);
@@ -239,6 +263,7 @@ export class AgentRunController {
   }
 
   emitAgentEvent(event: AgentEvent): boolean {
+    if (this.chatDagId && event.type === 'turn_start') syncDAGStatus(this.chatDagId, event);
     this.maybeNotifyNeedsInput(event);
     if (event.type === 'goal_complete' && event.data.status === 'aborted') {
       this.goalAbortCode = typeof event.data.reason === 'object' ? event.data.reason.code : undefined;
@@ -282,8 +307,15 @@ export class AgentRunController {
       // 而后台 lane 的审批（含沙箱升级确认）可以在那之后才抛——批处理器 destroy 后
       // emit 是静默丢弃。收线后的 permission_request 绕过批处理器直发：流已关时走
       // shouldBroadcastAfterStreamClosed 的补播通道进全局广播，卡必须到得了 renderer。
-      if ((event.type === 'permission_request' || event.type === 'suggestions_update' || event.type === 'subagent_run_end') && this.runSettled) {
+      // cua_takeover 同理：后台任务可以在收线之后才开始操作电脑。
+      if ((event.type === 'permission_request' || event.type === 'suggestions_update' || event.type === 'subagent_run_end'
+        || event.type === 'cua_takeover') && this.runSettled) {
         this.emitSSE(event.type, event.data);
+      } else if (event.type === 'surface_execution' && this.runSettled) {
+        // 后台操作收尾也在收线之后：丢了它，侧栏就一直停在「运行中」。
+        // 它自带的 sessionId 是 surface 会话号，要像批处理器那样换成对话的。
+        const { sessionId } = this.deps;
+        this.emitSSE(event.type, attachSessionIdToAgentEventData(event.data, sessionId, nextWebAgentEventSeq(sessionId)));
       } else {
         this.agentSSEBatcher.emit(event);
       }
@@ -299,6 +331,17 @@ export class AgentRunController {
   }
 
   async updateSessionStatus(status: SessionStatus): Promise<void> {
+    // A recoverable loop error can precede success, and agent_complete also
+    // closes failed streams. Project only the route's terminal verdict.
+    if (this.chatDagId) {
+      const type = status === 'completed' ? 'agent_complete'
+        : status === 'error' ? 'error'
+        : status === 'interrupted' || status === 'cancelled' ? 'agent_cancelled' : undefined;
+      if (type) {
+        syncDAGStatus(this.chatDagId, { type });
+        this.chatDagId = undefined;
+      }
+    }
     const updates = { status, updatedAt: Date.now() };
     try {
       const sm = await this.deps.tryGetSessionManager();

@@ -10,25 +10,7 @@ vi.mock('../../../src/renderer/stores/messageActionStore', () => ({
     selector({ sendPrompt }),
 }));
 
-vi.mock('../../../src/renderer/hooks/useI18n', () => ({
-  useI18n: () => ({
-    t: {
-      common: { delete: '删除' },
-      generativeUI: {
-        rewrite: '重写',
-        simplify: '精简',
-        insertAfter: '在后面插入',
-        listItem: '列表项',
-        paragraph: '段落',
-        document: '文档',
-        paragraphUnit: '段',
-        wordUnit: '字',
-        copied: '已复制',
-        copy: '复制',
-      },
-    },
-  }),
-}));
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 
 import { DocumentBlock } from '../../../src/renderer/components/features/chat/MessageBubble/DocumentBlock';
 
@@ -43,7 +25,10 @@ const spec = JSON.stringify({
   ],
 });
 
-beforeEach(() => sendPrompt.mockClear());
+beforeEach(() => {
+  useAppStore.setState({ language: 'zh' });
+  sendPrompt.mockClear();
+});
 afterEach(() => cleanup());
 
 describe('DocumentBlock XML paragraph locator', () => {
@@ -62,5 +47,14 @@ describe('DocumentBlock XML paragraph locator', () => {
       paragraphIndex: 3,
       text: '空段之后目标',
     });
+  });
+
+  it('sends the selected rewrite intent in English', () => {
+    useAppStore.setState({ language: 'en' });
+    render(<DocumentBlock spec={spec} filePath="/workspace/report.docx" />);
+    fireEvent.click(screen.getByText('空段之后目标'));
+    fireEvent.click(screen.getByText('Rewrite'));
+    expect(sendPrompt).toHaveBeenCalledTimes(1);
+    expect(sendPrompt.mock.calls[0][0]).toContain('Rewrite this paragraph to improve the wording while preserving its meaning');
   });
 });

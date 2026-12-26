@@ -15,6 +15,8 @@ export interface DurableRunRolloutPolicy {
 
 export interface DurableRunFactReader {
   getLatestBySession(sessionId: string): Promise<RunEnvelope | null>;
+  get?(runId: string): Promise<RunEnvelope | null>;
+  hasSessionErrorAfter?(sessionId: string, updatedAt: number): boolean;
   getLatestActiveRootBySession?(sessionId: string): Promise<RunEnvelope | null>;
 }
 

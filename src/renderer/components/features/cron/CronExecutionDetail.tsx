@@ -9,13 +9,14 @@ import {
   cronPermissionDeniedRunSentence,
   isCronPermissionDeniedMarker,
 } from '@shared/cronPermissionDenied';
-import { readableCronRunText } from '@shared/cronRunMessage';
+import { displayCronResultText } from './displayCronResultText';
 import {
   isReplayableUnattendedDenial,
   readDeniedApprovalReplays,
   readUnattendedApprovalDenials,
 } from '@shared/cronDeniedApprovalReplay';
-import { classifyCronFailure, type CronFailurePresentationKind } from '@shared/utils/cronFailureClassification';
+import { CRON_CLOUD_UNAVAILABLE_MESSAGE_EN, CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH } from '@shared/utils/cronCloudUnavailable';
+import { classifyCronFailure, cronTimeLimitSeconds, type CronFailurePresentationKind } from '@shared/utils/cronFailureClassification';
 import { ExternalLink, MessageSquareText } from 'lucide-react';
 import { useI18n } from '../../../hooks/useI18n';
 import { interpolatePlural } from '../../../i18n/interpolate';
@@ -38,6 +39,7 @@ import { formatDateTime } from '../../../utils/formatDateTime';
 import { FlatFeeBudgetNote } from './FlatFeeBudgetNote';
 import { CronRunsOnPill } from './CronRunsOnSelector';
 import { cronLoginWallCopy, openCronLoginWallSite } from './cronLoginWallNotice';
+import { openCloudCronSettings } from '../../../utils/cronCloudSettingsNavigation';
 import { cronFailureSentence } from './cronFailureNotice';
 import { wakeSkipSentence } from './wakeSkipSentence';
 import { wakeDecisionOf } from './wakeDecision';
@@ -50,7 +52,6 @@ import { localizeParkedApprovalClosureText } from '../../../utils/toolExecutionP
 import { getHumanToolLabel } from '../../../utils/toolHumanLabel';
 
 const CLOUD_NOT_WIRED = 'Cloud execution is not wired yet (N-L3-MINLOOP-SRV).';
-const TIME_LIMIT = /Cron job run exceeded its (\d+(?:\.\d+)?)s time limit\./;
 const BUDGET_LIMIT = /Cron job run exceeded its \$(\d+(?:\.\d+)?) budget limit(?: \(spent \$(\d+(?:\.\d+)?)\))?\./;
 
 /** 需处理原因一句话（N-CRON-RUN-COMPLETED-BUT-DENIED）：给非程序员看的「为什么没批准」。 */
@@ -156,7 +157,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
   const cloudSummaryText = !resultView.summaryText
     && typeof execution.result === 'object' && execution.result !== null
     && typeof (execution.result as { summary?: unknown }).summary === 'string'
-    ? readableCronRunText((execution.result as { summary: string }).summary) || undefined
+    ? displayCronResultText((execution.result as { summary: string }).summary) || undefined
     : undefined;
   const fallbackResultText = resultView.isAgentResult
     ? execution.sessionId ? cc.resultNoSummary : cc.resultNoSummaryNoSession
@@ -175,7 +176,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
   const unattendedDenials = readUnattendedApprovalDenials(execution.result);
   const showPermissionDeniedSection = permissionDenied != null
     && !(permissionDenied.partialReport && unattendedDenials.some(isReplayableUnattendedDenial));
-  const memoryOutcome = execution.status === 'completed' && runsOn !== 'cloud'
+  const memoryOutcome = (execution.status === 'completed' || execution.status === 'incomplete') && runsOn !== 'cloud'
     ? resultView.memoryOutcome : undefined;
   const wakeSkip = wakeSkipSentence(execution, {
     silentLevel: cc.wakeSkipSilentLevel,
@@ -183,12 +184,14 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
     quietHours: cc.wakeSkipQuietHours,
     connectorLost: t.cronWakeCadence.connectorLost,
     nameLanguage: language,
+    noDelta: t.cronWakeCadence.noDelta,
     generic: t.cronWakeCadence.skipGeneric,
   });
   const wakeDecision = wakeDecisionOf(execution);
   const pushNoteText = execution.pushNote && {
     pushed: cc.pushNotePushed,
     duplicate: cc.pushNoteDuplicate,
+    unchanged: cc.pushNoteUnchanged,
     'empty-body': cc.pushNoteEmptyBody,
     'empty-result': cc.pushNoteEmptyResult,
     'observe-mode': disposition,
@@ -196,7 +199,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
     'notify-quiet-round': cc.pushNoteNotifyQuietRound,
   }[execution.pushNote];
   const loginWall = cronLoginWallCopy(execution.error, { error: cc.loginWallError });
-  const timeLimitSeconds = execution.error?.match(TIME_LIMIT)?.[1];
+  const timeLimitSeconds = cronTimeLimitSeconds(execution.error);
   const budgetMatch = execution.error?.match(BUDGET_LIMIT);
   const isOperatorCancelled = execution.status === 'cancelled'
     && execution.error === CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR;
@@ -208,7 +211,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
             ? cc.runBudgetStopped.replace('{spent}', budgetMatch[2]).replace('{cap}', budgetMatch[1])
             : budgetMatch?.[1] ? cc.runBudgetExceeded.replace('{amount}', budgetMatch[1])
               : timeLimitSeconds ? cc.runTimeExceeded.replace('{seconds}', timeLimitSeconds) : undefined);
-  const classified = preservedError || !execution.error ? undefined : classifyCronFailure(execution.error);
+  const classified = execution.status === 'incomplete' || preservedError || !execution.error ? undefined : classifyCronFailure(execution.error);
   const failureSentence = classified
     ? cronFailureSentence(classified.kind, classified, cc, language)
     : undefined;
@@ -307,10 +310,10 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
           </div>
         </div>
         {execution.trigger?.kind === 'event' && (
-          // 事件 run 的触发源标签（N-TRIGGER-CONNECTOR-MAIL）：channel = 通道消息，connector:mail = 邮件。
+          // 事件 run 的触发源标签（N-TRIGGER-CONNECTOR-MAIL）：channel = 通道消息，connector:mail = 邮件，webhook = Webhook。
           <Info
             label={cc.execTriggerSource}
-            value={execution.trigger.source === 'connector' ? cc.triggerSourceMail : cc.triggerSourceChannel}
+            value={execution.trigger.source === 'connector' ? cc.triggerSourceMail : execution.trigger.source === 'webhook' ? t.triggerSourceWebhook : cc.triggerSourceChannel}
             testId="cron-exec-trigger-source"
           />
         )}
@@ -452,6 +455,18 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
         >
           <h5 className="mb-2 text-xs font-medium uppercase tracking-wide text-badge-danger">{cc.execError}</h5>
           <p className="text-sm text-zinc-100" data-testid="cron-failure-sentence">{failureSentence}</p>
+          {classified?.kind === 'cloud_not_configured' && (
+            <Button
+              type="button"
+              size="sm"
+              variant="secondary"
+              className="mt-3"
+              data-testid="cron-failure-action"
+              onClick={() => openCloudCronSettings()}
+            >
+              {cc.cloudCreate.settings}
+            </Button>
+          )}
           {action === 'model' && (
             <Button
               type="button"
@@ -492,7 +507,11 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
           <details className="mt-3" data-testid="cron-failure-technical">
             <summary className="cursor-pointer text-xs text-zinc-400">{cc.failureTechnical}</summary>
             <pre className="mt-2 max-h-40 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs text-zinc-400 whitespace-pre-wrap">
-              {classified?.kind === 'project_trust' ? failureSentence : execution.error}
+              {classified?.kind === 'project_trust' || classified?.kind === 'cloud_not_configured'
+                ? failureSentence
+                : classified?.kind === 'cloud_unavailable'
+                  ? language === 'en' ? CRON_CLOUD_UNAVAILABLE_MESSAGE_EN : CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH
+                  : execution.error}
             </pre>
           </details>
         </section>
@@ -536,16 +555,26 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
             onDeniedReplayed?.();
           }}
         />
-        {!disposition && !recorded.loading && <details className="mt-3" data-testid="cron-result-technical">
-          <summary className="cursor-pointer text-xs text-zinc-400">{cc.failureTechnical}</summary>
-          <pre className="mt-2 max-h-56 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs text-zinc-300 whitespace-pre-wrap">
-            {prettyJson(execution.result)}
-          </pre>
-        </details>}
+        {!disposition && !recorded.loading && (
+          <ResultDetails label={cc.failureTechnical} result={execution.result} />
+        )}
       </section>
     </div>
   );
 };
+
+function ResultDetails({ label, result }: { label: string; result: unknown }) {
+  const [expanded, setExpanded] = useState(false);
+  // Native toggle fires after opening. Keep the folded record hidden until the display copy is ready.
+  return (
+    <details className="mt-3" data-testid="cron-result-technical" onToggle={event => setExpanded(event.currentTarget.open)}>
+      <summary className="cursor-pointer text-xs text-zinc-400">{label}</summary>
+      <pre hidden={!expanded} className="mt-2 max-h-56 overflow-auto rounded-lg border border-zinc-800 bg-zinc-950 p-3 text-xs text-zinc-300 whitespace-pre-wrap">
+        {prettyJson(result, expanded ? 'display' : 'folded')}
+      </pre>
+    </details>
+  );
+}
 
 const Info: React.FC<{ label: string; value: string; testId?: string }> = ({ label, value, testId }) => (
   <div className="rounded-lg border border-zinc-800 bg-zinc-900/70 p-3" data-testid={testId}>

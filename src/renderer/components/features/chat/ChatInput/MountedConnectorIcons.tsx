@@ -186,6 +186,7 @@ export const MountedConnectorIcons: React.FC = () => {
               ? 'lazy'
               : 'disconnected';
         const needsHub = manualStatus === 'disconnected' || manualStatus === 'hub_off';
+        const openManualTarget = () => goToHub(capability.kind === 'mcp' ? 'mcp' : 'connector', capability.id);
         return (
           <CapabilitySourceHover
             key={capability.key}
@@ -208,7 +209,7 @@ export const MountedConnectorIcons: React.FC = () => {
                 {needsHub && (
                   <button /* ds-allow:button: 悬停卡里的紧凑出口，Button primitive 会把卡撑高 */
                     type="button"
-                    onClick={() => goToHub(capability.kind === 'mcp' ? 'mcp' : 'connector', capability.id)}
+                    onClick={openManualTarget}
                     className="mt-1.5 text-[11px] text-badge-accent hover:underline"
                   >
                     {manualStatus === 'hub_off' ? text.goHub : hubText.connectorGoConnect} →
@@ -227,7 +228,24 @@ export const MountedConnectorIcons: React.FC = () => {
                 fallback={<TypeIcon className="h-3 w-3 shrink-0 text-badge-info" aria-hidden />}
                 className="h-3 w-3"
               />
-              <span className="truncate">{label}</span>
+              <span className={needsHub ? 'truncate text-zinc-400' : 'truncate'}>{label}</span>
+              {needsHub && (
+                <button /* ds-allow:button: chip 内紧凑状态入口，Button primitive 无此尺寸 */
+                  type="button"
+                  className="shrink-0 text-[10px] text-badge-warning hover:underline"
+                  data-testid={`mounted-capability-status-${capability.id}`}
+                  aria-label={text.statusAria
+                    .replace('{status}', manualStatus === 'hub_off' ? text.hubOff : hubText.connectorMissing)
+                    .replace('{action}', text.goHub)
+                    .replace('{name}', label)}
+                  onClick={(event) => {
+                    event.stopPropagation();
+                    openManualTarget();
+                  }}
+                >
+                  {manualStatus === 'hub_off' ? text.offLabel : hubText.connectorMissing}
+                </button>
+              )}
               {capability.kind === 'connector' && oauthRepairById.get(capability.id) && (
                 <button /* ds-allow:button: chip 内紧凑「没装好·重装」入口，Button primitive 无此尺寸 */
                   type="button"

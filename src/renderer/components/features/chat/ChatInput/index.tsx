@@ -22,7 +22,9 @@ import { UI } from '@shared/constants';
 import { IPC_DOMAINS } from '@shared/ipc';
 
 import { InputArea, InputAreaRef } from './InputArea';
+import { TaskNotice } from './TaskNotice';
 import { ComposerSlot, SlotEntry } from './ComposerSlot';
+import { DivisionPreview } from './DivisionPreview';
 import { InputAddMenu } from './InputAddMenu';
 import { SuggestionBar, keepRenderableSuggestions } from './SuggestionBar';
 import { ComposerCoreActions, type ComposerCoreAction } from './ComposerCoreActions';
@@ -62,6 +64,7 @@ import { useWorkbenchBrowserSession } from '../../../../hooks/useWorkbenchBrowse
 import { useSessionUIStore } from '../../../../stores/sessionUIStore';
 import { useSessionStore } from '../../../../stores/sessionStore';
 import { isAgentEventForCurrentSession } from '../../../../hooks/agent/agentEventSession';
+import { usePublishComposerContent } from '../../../../stores/composerContentStore';
 import { useComposerStore } from '../../../../stores/composerStore';
 import { useSwarmStore } from '../../../../stores/swarmStore';
 import { useAgentRegistryStore } from '../../../../stores/agentRegistryStore';
@@ -81,7 +84,8 @@ import { useAppshotsStore } from '../../../../stores/appshotsStore';
 import { ComposerChipsRow } from './ComposerChipsRow';
 import { useWorkbenchCapabilityRegistry } from '../../../../hooks/useWorkbenchCapabilityRegistry';
 import { ModelSlot } from '../../../StatusBar/ModelSlot';
-import ipcService from '../../../../services/ipcService';
+import { toast, useToastStore } from '../../../../hooks/useToast';
+import ipcService, { DomainInvokeError } from '../../../../services/ipcService';
 import { invokeNativeCommandAction, isNativeCommandRuntimeAvailable } from '../../../../services/nativeCommandFacade';
 import { goalComposerDraftToParsed } from './parseGoalCommand';
 import { LoopStatusBar } from './LoopStatusBar';
@@ -116,7 +120,7 @@ import { notifyAttachmentMerge } from './attachmentDiscard';
 import { getTrailingSlashToken } from './slashPickerModel';
 import type { InlineChipRef } from './composerRichTextModel';
 import type { InlineChipView } from './InlineComposerChip';
-import { pdfPageSentence } from './pdfPageSentence';
+import { compactPdfPageSentence, pdfPageSentence } from './pdfPageSentence';
 import { usePinnedLibraryItems } from './PinnedLibraryChips';
 import { useSelectionChipDelete } from './useSelectionChipDelete';
 import { buildMentionAttachment } from './mentionAttachment';
@@ -127,12 +131,14 @@ import { MountedConnectorIcons } from './MountedConnectorIcons';
 import { ComposerUploadStatus } from './ComposerUploadStatus';
 import { ComposerRejectedUploadsNotice } from './ComposerRejectedUploadsNotice';
 import { ComposerAttachmentLimitNotice } from './ComposerAttachmentLimitNotice';
+import { useQueuedEditStatus } from './useQueuedEditStatus';
 import { QueuedInputTray } from './QueuedInputTray';
 import { composerEditModeState } from './composerEditMode';
 import { useBundledCapabilityStore } from '../../../../stores/bundledCapabilityStore';
 import { ReadOnlySessionNotice } from './ReadOnlySessionNotice';
 import { ImportedSessionNotice } from './ImportedSessionNotice';
 import { useImportedSessionNotice } from '../../../../hooks/useImportedSessionResume';
+import { useSendDoubleClickGuard } from './useSendDoubleClickGuard';
 import { useComposerAppEvents } from './useComposerAppEvents';
 import {
   deriveCronRunStatusLine,
@@ -331,6 +337,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   sessionless = false,
   scopeProjectId = null,
 }, ref) => {
+  const { guardActions, guardSamePosition } = useSendDoubleClickGuard();
   const { t, language } = useI18n();
   const [value, setValue] = useState(() => readComposerRoundtripText(
     sessionless ? null : useSessionStore.getState().currentSessionId,
@@ -350,6 +357,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   const voiceLiveInstalled = useBundledCapabilityStore((state) => state.installed['builtin.voice-live']);
   const [voice, setVoice] = useState<UseVoiceInputReturn>(UNAVAILABLE_VOICE_INPUT);
   const [isFocused, setIsFocused] = useState(false);
+  const editNotice = useRef<string | null>(null);
   const [queuedInputRevision, setQueuedInputRevision] = useState(0);
   const [editingQueuedInputId, setEditingQueuedInputId] = useState<string | null>(null);
 
@@ -381,6 +389,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   });
 
   useEffect(() => {
+    editNotice.current = null;
     setEditingQueuedInputId(null);
     setSessionReferences([]);
     setArtifactReferences([]);
@@ -621,6 +630,9 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
         thumbnail: attachment.category === 'image' ? attachment.thumbnail : undefined,
         description: attachment.category === 'pdf'
           ? pdfPageSentence(t.chatInput, attachment.pageCount)
+          : undefined,
+        compactDescription: attachment.category === 'pdf'
+          ? compactPdfPageSentence(t.chatInput, attachment.pageCount)
           : undefined,
       });
     }
@@ -1171,26 +1183,50 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     value,
     attachments,
     hasPendingCommand: Boolean(pendingCommand),
+    editingQueuedInputId,
     replayRef: pendingUploadReplayRef,
   });
+
+  const finishQueuedEdit = useCallback((reason: 'withdrawn' | 'gone') => {
+    setEditingQueuedInputId(null);
+    clearPendingResendClientMessageId();
+    inputAreaRef.current?.focus();
+    if (reason !== 'withdrawn') editNotice.current = toast.info(t.waitingInputTray.editGone);
+  }, [clearPendingResendClientMessageId, t.waitingInputTray.editGone]);
+
+  const { activeEdit, sending: editSending, recheckEdit, leaveEdit, onEditingStatus } =
+    useQueuedEditStatus(editingQueuedInputId, finishQueuedEdit, setQueuedInputRevision);
 
   const submitWithRuntimeChoice = useCallback(async (event?: React.FormEvent, opts?: { steer?: boolean; content?: string; clientMessageId?: string; replayAttachments?: MessageAttachment[] }) => {
     event?.preventDefault();
     if (editingQueuedInputId) {
+      if (editSending) return;
+      if (isUploading) {
+        parkUploadSend(opts);
+        return;
+      }
       const content = (opts?.content ?? value).trim();
-      if (!content) return;
-      const result = await ipcService.invokeDomain<{ updated: boolean }>(
-        IPC_DOMAINS.QUEUED_INPUT,
-        'update',
-        { id: editingQueuedInputId, content },
-      );
-      if (result.updated) {
+      const nextAttachments = opts?.replayAttachments ?? attachments;
+      if (!content && nextAttachments.length === 0) return;
+      try {
+        const result = await ipcService.invokeDomain<{ updated: boolean }>(
+          IPC_DOMAINS.QUEUED_INPUT, 'update', { id: editingQueuedInputId, content, attachments: nextAttachments },
+        );
+        if (activeEdit.current !== editingQueuedInputId) return;
+        if (!result.updated) return recheckEdit();
+        activeEdit.current = null;
         markUserDraftEdit();
         setEditingQueuedInputId(null);
         setValue('');
+        setAttachments([]);
         setQueuedInputRevision((current) => current + 1);
+        inputAreaRef.current?.focus();
+      } catch (error) {
+        if (activeEdit.current !== editingQueuedInputId) return;
+        if (error instanceof DomainInvokeError && error.code === 'INVALID_STATE') return recheckEdit();
+        toast.error(t.waitingInputTray.editFailed);
+        inputAreaRef.current?.focus();
       }
-      inputAreaRef.current?.focus();
       return;
     }
     // 上传还没结束：提交先挂起，草稿原地不动；上传结束由 usePendingUploadSend 重放本函数。
@@ -1198,8 +1234,12 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
       parkUploadSend(opts);
       return;
     }
-    return handleSubmit(undefined, opts);
-  }, [editingQueuedInputId, handleSubmit, isUploading, markUserDraftEdit, parkUploadSend, value]);
+    const notice = editNotice.current;
+    const sent = await handleSubmit(undefined, opts);
+    if (sent && notice) useToastStore.getState().removeToast(notice);
+    if (sent && editNotice.current === notice) editNotice.current = null;
+    return sent;
+  }, [activeEdit, attachments, editingQueuedInputId, editSending, handleSubmit, isUploading, recheckEdit, markUserDraftEdit, parkUploadSend, t.waitingInputTray.editFailed, value]);
   // 重放入口给 effect 用 ref 拿最新闭包：重放当刻的 value / attachments / isUploading 都是最新的。
   pendingUploadReplayRef.current = (replayOpts) => {
     void submitWithRuntimeChoice(undefined, replayOpts);
@@ -1228,7 +1268,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   handleVoiceTranscriptRef.current = handleVoiceTranscript;
   const handleSubmitRef = useRef(submitWithRuntimeChoice);
   handleSubmitRef.current = submitWithRuntimeChoice;
-  const offlineSend = useOfflinePendingSend({ sessionId: currentSessionId, sessionless, scopeProjectId, value, attachments, setValue, setAttachments, disabled: disabled || isUploading, isProcessing: Boolean(isProcessing), replayRef: handleSubmitRef, onDiscardDraft: composerDraft.discard });
+  const offlineSend = useOfflinePendingSend({ sessionId: currentSessionId, sessionless, scopeProjectId, value, attachments, setValue, setAttachments, disabled: disabled || isUploading, isProcessing: Boolean(isProcessing), replayRef: handleSubmitRef, onDiscardDraft: composerDraft.discard, onClaimRestoredDraft: composerDraft.claimRestoredDraft });
   offlineSendRef.current = offlineSend;
   // 浏览器批注（N3）：appshotsStore 已写 pending 后，把 pin 文案塞进输入框并走主提交链路
   // （appshot 附件/XML 与用户手动发送同路径）；必须挂在 handleSubmitRef 之后。
@@ -1334,6 +1374,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   // useBudgetStatus 不是定时轮询：仅在成本前进 / 流式结束时各拉一次，挂在 pill 侧。
 
   const hasContent = value.trim().length > 0 || attachments.length > 0 || Boolean(pendingCommand);
+  usePublishComposerContent(currentSessionId, hasContent);
   // 右侧主按钮的归属：空会话和已有实时通话身份的会话，在输入框为空、未运行时
   // 可以显示通话；纯文字会话一旦有消息，入口整个隐藏。其余状态由发送/停止兜底。
   // 不看 `configured`（2026-07-30 缺 key 降级）：没配 key 时主位照让，LiveVoiceButton
@@ -1369,6 +1410,13 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
       onDragLeave={handleDragLeave}
       onDrop={(event) => { markUserDraftEdit(); handleDrop(event); }}
     >
+      <DivisionPreview sessionId={currentSessionId} scopeProjectId={scopeProjectId} disabled={!!(isProcessing || disabled || isUploading)}
+        onStarted={(goal) => {
+          addToInputHistory(goal);
+          setValue('');
+          handleDraftCleared();
+          setPendingAgentSelection(null);
+        }} />
       {deniedConnector && (
         <WorkbenchConnectorRecoverySheet capability={deniedConnector} onClose={() => setDeniedConnectorId(null)} />
       )}
@@ -1544,6 +1592,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
               </React.Suspense>
             )}
           </SlotEntry>
+          <SlotEntry id="task-notice"><TaskNotice currentSessionId={currentSessionId} /></SlotEntry>
         </ComposerSlot>
 
         {/* 拖放提示：盖在输入区上的绝对定位遮罩，不是堆叠占用者，不进 ComposerSlot。
@@ -1558,10 +1607,15 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
           </div>
         )}
 
+        {editSending && (
+          <div role="status" className="px-3 py-2 text-xs text-text-secondary">{t.waitingInputTray.editSending}</div>
+        )}
         <QueuedInputTray
           sessionId={currentSessionId}
           revision={queuedInputRevision}
           editingId={editingQueuedInputId}
+          onEditingStatus={onEditingStatus}
+          onEditingGone={leaveEdit}
           onEdit={(input) => {
             markUserDraftEdit();
             const mode = composerEditModeState({ kind: 'queued-edit', queuedInputId: input.id });
@@ -1571,7 +1625,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
               || Boolean(input.envelope.context?.voiceInput)
               || Boolean(input.envelope.attachments?.length);
             setValue(input.envelope.content);
-            setAttachments([]);
+            setAttachments(input.envelope.attachments ? [...input.envelope.attachments] : []);
             setVoiceInputContext(null);
             inputAreaRef.current?.focus();
           }}
@@ -1717,7 +1771,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
             {/* pb-2(8) 不是 16 的笔误：16px 字形居中在 32px 可见盒里，44px 伪元素命中区不改布局，
                 盒底自带 8px 隐形 chrome，8+8=16 才是「图标到下边框」距离，与左轨的 16 一致。 */}
             {/* "+" 二级菜单（Codex 风格 B+）— 收纳上传附件 + 能力入口 + 交互模式 */}
-            <InputAddMenu
+            <InputAddMenu draft={value}
               onFileSelect={(files) => { markUserDraftEdit(); handleFileSelect(files); }}
               onSelectCapability={(capability) => { markUserDraftEdit(); selectWorkbenchCapabilityForCurrentTurn(capability); }}
             />
@@ -1743,7 +1797,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
             {/* 运行权限模式 chip（高频，保留独立位置） */}
             <PermissionToggle disabled={disabled && !isProcessing} />
 
-            {/* 当前会话挂载的连接器 / MCP chip 放在「每次先问我」右侧；无挂载不占位 */}
+            {/* 当前会话挂载的连接器 / MCP chip 放在权限档右侧；无挂载不占位 */}
             <MountedConnectorIcons />
 
             {/* B+ 移除: AbilityMenu (Routing/Browser/Live Preview) — 挪到 Settings；
@@ -1754,16 +1808,18 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
 
             {/* 累计费用：底栏不常驻，收进 ContextUsagePill hover 面板（2026-07-26 底栏收敛） */}
 
-            {/* 上下文使用 pill — 模型选择器左边，Codex 风格 */}
-            <ContextUsagePill />
+            <div className="contents" onClickCapture={guardSamePosition}>
+              {/* 上下文使用 pill — 模型选择器左边，Codex 风格 */}
+              <ContextUsagePill />
 
-            {/* 模型选择器（已合并 Agent Engine 选择到下拉框顶部 chip 行） */}
-            {/* min-w-0：窄屏（390）时模型名先截断，让给右端「放弃 / 继续」，不把主操作挤出输入框 */}
-            <div className="flex min-w-0 text-xs">
-              <ModelSlot currentModel={modelConfig.model} />
+              {/* 模型选择器（已合并 Agent Engine 选择到下拉框顶部 chip 行） */}
+              {/* min-w-0：窄屏（390）时模型名先截断，让给右端「放弃 / 继续」，不把主操作挤出输入框 */}
+              <div className="flex min-w-0 text-xs">
+                <ModelSlot currentModel={modelConfig.model} />
+              </div>
             </div>
 
-            <div className="ml-auto flex shrink-0 items-center gap-1">
+            <div className="ml-auto flex shrink-0 items-center gap-1" onClickCapture={guardActions}>
               <DraftingStopButton
                 isProcessing={isProcessing}
                 hasStoppableBackgroundWork={hasStoppableBackgroundWork}

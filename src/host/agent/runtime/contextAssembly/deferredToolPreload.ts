@@ -1,3 +1,4 @@
+import { hasFolderPdf } from '../../messageHandling/folderPdf';
 import { resolveAgent } from '../../agentRegistry';
 import { resolveTurnToolFace } from '../turnToolFace';
 import type { RuntimeContext } from '../runtimeContext';
@@ -9,7 +10,10 @@ import { needsArtifactTaskBrief } from '../../../prompts/builder';
 import { getNativeConnectorToolNamesForIntent } from '../../../connectors/nativeConnectorIntent';
 import { isSkillDraftChatIntent } from '../../../app/skillDraftChatIntent';
 import { isScheduleTaskChatIntent } from '../../../app/scheduleTaskChatIntent';
+import { isScheduledTaskInventoryTurn } from '../../../app/scheduledTaskInventoryIntent';
 import { isRoleProactivityChatIntent } from '../../../app/roleProactivityChatIntent';
+import { isSettingsChatIntent } from '../../../app/settingsChatIntent';
+import { sessionAsksToWorkAlone } from '../../../app/sessionCommandCenterBrain';
 import { hasProtocolTool } from '../../../tools/protocolToolRegistration';
 
 const logger = createLogger('ContextAssembly');
@@ -22,7 +26,7 @@ function desktopIntentToolName(): string {
 
 type RuntimeForDeferredToolPreload = Pick<
   RuntimeContext,
-  'enableToolDeferredLoading' | 'executionIntent' | 'messages' | 'goalMode' | 'turn'
+  'enableToolDeferredLoading' | 'memoryMode' | 'executionIntent' | 'messages' | 'goalMode' | 'turn'
   | 'deniedToolNames' | 'allowedToolNames' | 'toolScope' | 'foregroundToolFace' | 'agentId' | 'unattendedTurn'
 > & { sessionId?: string };
 
@@ -63,14 +67,14 @@ const MEETING_RECORDS_INTENT_RE = /\bmeeting_records\b|meeting-(?:tmeet|feishu|\
 // 才拿得到，模型常直接绕 Bash osascript（FB-498）。命中意图才预载，避免每轮多挂
 // 3 个连接器的 schema 打掉前缀缓存。
 
-function getLatestUserText(runtime: RuntimeForDeferredToolPreload): string {
+function getLatestUserMessage(runtime: RuntimeForDeferredToolPreload) {
   for (let index = runtime.messages.length - 1; index >= 0; index -= 1) {
     const message = runtime.messages[index];
     if (message?.role === 'user' && message.visibility !== 'rewound') {
-      return message.content || '';
+      return message;
     }
   }
-  return '';
+  return undefined;
 }
 
 export function getDeferredToolsToPreloadForTurn(
@@ -82,11 +86,25 @@ export function getDeferredToolsToPreloadForTurn(
 
   const tools = new Set<string>();
   const intent = runtime.executionIntent;
-  const userText = getLatestUserText(runtime);
+  const userMessage = getLatestUserMessage(runtime);
+  const userText = userMessage?.content || '';
+
+  // delegate_task may relay just the file path in its instruction. Foreground
+  // already preloads its per-turn allowlist below.
+  if (!runtime.foregroundToolFace && (hasFolderPdf(userMessage?.attachments) || /\.pdf\b/i.test(userText))) {
+    tools.add('ReadDocument');
+  }
 
   // Goal 模式：预加载 attempt_completion，让模型每轮都能调它申请退出（触发闸1 验证）
   if (runtime.goalMode) {
     tools.add('attempt_completion');
+    // A restored handoff can require original-message lookup on the very first request.
+    // Preload its schema through the normal scope and policy filters, without invoking it.
+    if (runtime.memoryMode === 'auto' && runtime.messages.some(message =>
+      message.role === 'system' && !message.isMeta && message.visibility !== 'rewound'
+      && message.compaction?.source === 'auto_threshold')) {
+      tools.add('EpisodicRecall');
+    }
     // Swarm goal（P4）：allowSwarm 时同时预加载 workflow，让模型能扇出并行子 agent。
     // advance 发起的无人值守 goal run（allowSwarm=false）不预加载——无人监督不扇出。
     if (runtime.goalMode.allowsSwarm()) {
@@ -129,11 +147,21 @@ export function getDeferredToolsToPreloadForTurn(
 
   // 用户通常只会说“每天一次”或“少烦我”，不会点名 deferred 工具。执行层仍负责
   // attended-only 与 force-confirm；这里与前台 allowlist 共用同一判据，只送 schema。
-  if (isRoleProactivityChatIntent(userText)) {
+  const priorMessages = runtime.foregroundToolFace && !runtime.unattendedTurn
+    ? runtime.messages.slice(0, runtime.messages.findLastIndex((message) => message.role === 'user' && message.visibility !== 'rewound'))
+    : undefined;
+  if (isRoleProactivityChatIntent(userText, priorMessages)) {
     tools.add('set_role_proactivity');
   }
 
+  if (isSettingsChatIntent(userText)) {
+    tools.add('view_settings');
+    tools.add('change_setting');
+  }
+
   if (isScheduleTaskChatIntent(userText)) tools.add('schedule_task');
+  const latestUserIndex = runtime.messages.findLastIndex((message) => message.role === 'user' && message.visibility !== 'rewound');
+  if (isScheduledTaskInventoryTurn(userText, runtime.messages.slice(0, Math.max(latestUserIndex, 0)))) tools.add('list_scheduled_tasks');
   if (isSkillDraftChatIntent(userText)) tools.add('propose_skill');
 
   for (const connectorId of runtime.toolScope?.allowedConnectorIds ?? []) {
@@ -145,9 +173,7 @@ export function getDeferredToolsToPreloadForTurn(
   for (const toolName of getNativeConnectorToolNamesForIntent({
     userText,
     allowedConnectorIds: runtime.toolScope?.allowedConnectorIds,
-    priorMessages: runtime.foregroundToolFace && !runtime.unattendedTurn
-      ? runtime.messages.slice(0, runtime.messages.findLastIndex((message) => message.role === 'user' && message.visibility !== 'rewound'))
-      : undefined,
+    priorMessages,
   })) {
     tools.add(toolName);
   }
@@ -171,6 +197,7 @@ export function getDeferredToolsToPreloadForTurn(
   // "spawn_agent"，正好把这道门盖住了，排查时只看得见 allowlist 那一层。
   // 按名字枚举触发词是漏洞制造机；allowlist 是现成的、且永远同步的真源。
   for (const allowed of runtime.allowedToolNames ?? []) {
+    if (runtime.foregroundToolFace && allowed === 'web_fetch') continue; // injected by exact name before policy filtering
     const canonical = resolveToolAlias(allowed);
     if (!isCoreToolName(canonical)) tools.add(canonical);
   }
@@ -199,9 +226,10 @@ export function getDeferredToolsToPreloadForTurn(
     tools.add('Append');
   }
 
+  const effectiveForeground = runtime.foregroundToolFace && !sessionAsksToWorkAlone(userText, priorMessages);
   const denied = new Set((runtime.deniedToolNames ?? []).map((name) => resolveToolAlias(name).toLowerCase()));
   return (resolveTurnToolFace({
-    baseToolNames: [...tools], prompt: runtime.turn.runUserPrompt || userText, foreground: runtime.foregroundToolFace,
+    baseToolNames: [...tools], prompt: runtime.turn.runUserPrompt || userText, foreground: effectiveForeground,
     declaredToolNames: runtime.agentId ? resolveAgent(runtime.agentId)?.tools : undefined,
     turnExtraToolNames: runtime.agentId ? runtime.allowedToolNames : undefined,
     hardBoundary: (name) => !denied.has(resolveToolAlias(name).toLowerCase()),

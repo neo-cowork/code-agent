@@ -112,28 +112,28 @@ describe('MCPSettings diagnostics table: blocked reason follows the UI language'
     expect(disabled.cell.getAttribute('title')).toBe('release-notes 已停用，本轮不会调用。');
     expect(disabled.row.getAttribute('title')).toContain('release-notes 已停用，本轮不会调用。\n在连接器页重新启用后再试。');
     expect(onDemand.cell.textContent).toBe('design-files 需要时自动连接，目前还没连上。');
-    expect(onDemand.row.getAttribute('title')).toContain('design-files 需要时自动连接，目前还没连上。\n去 MCP Settings 检查服务状态后再试。');
+    expect(onDemand.row.getAttribute('title')).toContain('design-files 需要时自动连接，目前还没连上。\n去连接器页检查服务状态后再试。');
   });
 });
 
-describe('MCPSettings registered connector card names', () => {
-  const names = [
-    ['deepwiki', 'DeepWiki', 'DeepWiki'],
-    ['filesystem', '本机文件', 'Local files'],
-    ['git', 'Git', 'Git'],
-    ['github', 'GitHub', 'GitHub'],
-    ['sqlite', 'SQLite', 'SQLite'],
-    ['brave-search', 'Brave 搜索', 'Brave Search'],
-    ['memory', '知识图谱记忆', 'Knowledge graph memory'],
-    ['sequential-thinking', '分步推理', 'Sequential thinking'],
-    ['puppeteer', 'Puppeteer', 'Puppeteer'],
-    ['docker', 'Docker', 'Docker'],
-    ['argus', '桌面操作', 'Desktop control'],
-    ['memory-kv', '记忆存储', 'Memory store'],
-    ['code-index', '代码索引', 'Code index'],
-    ['My weekly reports', 'My weekly reports', 'My weekly reports'],
-  ];
+const names = [
+  ['deepwiki', 'DeepWiki', 'DeepWiki'],
+  ['filesystem', '本机文件', 'Local files'],
+  ['git', 'Git', 'Git'],
+  ['github', 'GitHub', 'GitHub'],
+  ['sqlite', 'SQLite', 'SQLite'],
+  ['brave-search', 'Brave 搜索', 'Brave Search'],
+  ['memory', '知识图谱记忆', 'Knowledge graph memory'],
+  ['sequential-thinking', '分步推理', 'Sequential thinking'],
+  ['puppeteer', 'Puppeteer', 'Puppeteer'],
+  ['docker', 'Docker', 'Docker'],
+  ['argus', '桌面操作', 'Desktop control'],
+  ['memory-kv', '记忆存储', 'Memory store'],
+  ['code-index', '代码索引', 'Code index'],
+  ['My weekly reports', 'My weekly reports', 'My weekly reports'],
+];
 
+describe('MCPSettings registered connector card names', () => {
   it.each(['zh', 'en'] as const)('renders registered service names and section headings in %s', (language) => {
     registryState.servers = names.map(([name]) => ({
       config: { name, type: 'stdio', enabled: true },
@@ -158,6 +158,32 @@ describe('MCPSettings registered connector card names', () => {
   });
 });
 
+
+describe('MCPSettings card detail sheet', () => {
+  it.each(['zh', 'en'] as const)('%s: opens under the card name, never the raw id or MCP', (language) => {
+    registryState.servers = names.map(([name], index) => ({
+      config: { name, type: 'stdio', enabled: index % 2 === 0 },
+      status: index % 2 === 0 ? 'connected' : 'disconnected',
+      toolCount: 5,
+      resourceCount: 2,
+    }));
+    useAuthStore.setState({ user: null });
+    useAppStore.setState({ language });
+    render(<MCPSettings />);
+
+    for (const [id, zhName, enName] of names) {
+      const expected = language === 'zh' ? zhName : enName;
+      fireEvent.click(screen.getByTestId(`mcp-connector-card-${id}`));
+      const dialog = screen.getByRole('dialog', { name: expected });
+      const text = dialog.textContent ?? '';
+      if (expected !== id) expect(text.replaceAll(expected, ''), id).not.toContain(id);
+      expect(text, id).not.toMatch(/\bMCP\b/);
+      if (language === 'en') expect(text, id).not.toMatch(CJK);
+      fireEvent.keyDown(document, { key: 'Escape' });
+      expect(screen.queryByRole('dialog'), id).toBeNull();
+    }
+  });
+});
 
 describe('MCPSettings opening page copy', () => {
   it.each([
@@ -279,13 +305,20 @@ describe('MCPSettings runtime status rows', () => {
   it.each([
     ['zh', '运行状态与本地桥接', '代码索引'],
     ['en', 'Runtime status and local bridge', 'Code index'],
-  ] as const)('%s: lead with the service name and keep the configured id underneath', (language, title, name) => {
+  ] as const)('%s: show the service name only, never the configured id', (language, title, name) => {
     renderGroupedPage(language);
     const summary = screen.getByText(title).closest('summary')!;
     fireEvent.click(summary);
     summary.closest('details')!.open = true;
 
-    const firstCell = screen.getByTestId('mcp-diagnostic-row-code-index').querySelector('td')!;
-    expect(Array.from(firstCell.querySelectorAll('div.truncate'), (line) => line.textContent)).toEqual([name, 'code-index']);
+    const row = screen.getByTestId('mcp-diagnostic-row-code-index');
+    const firstCell = row.querySelector('td')!;
+    expect(Array.from(firstCell.querySelectorAll('div.truncate'), (line) => line.textContent)).toEqual([name]);
+    expect(row.textContent).not.toContain('code-index');
+    expect(row.getAttribute('title')?.split('\n')[0]).toBe(name);
+    const labels = Array.from(row.querySelectorAll('[aria-label]'), (node) => node.getAttribute('aria-label') ?? '');
+    expect(labels.length).toBeGreaterThan(0);
+    for (const label of labels) expect(label).not.toContain('code-index');
+    expect(labels.some((label) => label.includes(name))).toBe(true);
   });
 });

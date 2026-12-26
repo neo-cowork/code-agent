@@ -318,20 +318,43 @@ describe('Task five-link gates', () => {
 
 it.each([
   '先向我提问确认语气，再写通知。',
+  '请向用户提一个问题：「通知要正式还是随意？」等用户回答后再写。',
+  '请向用户问一下通知要正式还是随意？等用户回答后再写。',
+  '请给用户发：通知要正式还是随意？等用户回答后再写。',
+  '给用户发一条消息：「明天团队聚餐。你能参加吗？」',
+  '跟用户确认一下聚餐安排：「明天团队聚餐。你能参加吗？」',
+  '请给用户发：「明天团队聚餐。你能参加吗？」等用户回答后再统计人数。',
+  '请跟用户确认：「明天团队聚餐。你能参加吗？」等用户回答后再统计人数。',
+  '请向用户提一个简短的问题：「通知要正式还是随意？」等用户回答后再写。',
+  '请向用户提出以下问题：「通知要正式还是随意？」等用户回答后再写。',
   '问我为什么登录 401。',
   'Use the AskUserQuestion tool to confirm the tone, then draft.',
   'Call the ask_user_question tool with two options, then draft.',
 ])('refuses a Task that asks to question the user before launch: %s', async (prompt) => {
+  executorExecuteMock.mockResolvedValue({ success: true, output: 'Unexpected launch.', iterations: 1, toolsUsed: [] });
+  const guard = getSpawnGuard();
+  const acquireSlot = vi.spyOn(guard, 'acquireSlot');
+  const register = vi.spyOn(guard, 'register');
+  const canUseTool = vi.fn(allowAll);
   const handler = await taskModule.createHandler();
   const onProgress = vi.fn();
   const result = await handler.execute(
     { prompt, subagent_type: 'coder', description: 'Draft the notice' },
     makeCtx(),
-    allowAll,
+    canUseTool,
     onProgress,
   );
 
   expect(result).toMatchObject({ ok: false, code: 'HELPER_CANNOT_ASK_USER' });
+  if (!result.ok) {
+    expect(result.error).toContain('cannot ask them directly');
+    expect(result.error).toContain('main chat now');
+    expect(result.error).toContain('background helper whose question appears in "Waiting for you"');
+    expect(result.error).toContain('ask after the helper reports');
+  }
+  expect(canUseTool).not.toHaveBeenCalled();
+  expect(acquireSlot).not.toHaveBeenCalled();
+  expect(register).not.toHaveBeenCalled();
   expect(onProgress).not.toHaveBeenCalled();
   expect(taskDedupMock.registerTask).not.toHaveBeenCalled();
   expect(executorExecuteMock).not.toHaveBeenCalled();
@@ -339,6 +362,13 @@ it.each([
 
 it.each([
   'Do not use the AskUserQuestion tool. Pick the tone yourself and draft.',
+  '不要向用户提问，直接写通知。',
+  '别问用户，直接写。',
+  '给用户发一条通知：部署完成。',
+  '给用户发：「部署完成。」需要归档吗？',
+  '不要向用户问一下通知要正式还是随意？',
+  '别给用户发：通知要正式还是随意？',
+  '向用户提出一个建议。',
   '请问我为什么登录 401',
   '请问用户为什么登录返回 401。',
 ])('starts a Task whose prompt does not ask the user a question: %s', async (prompt) => {

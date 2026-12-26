@@ -102,14 +102,12 @@ async function prepareSession(page: Page, request: APIRequestContext): Promise<{
   return { token, sessionId };
 }
 
-async function expandPermissionDetails(page: Page): Promise<void> {
-  const face = page.getByTestId('permission-card-face');
-  await expect(face).toBeVisible();
-  await expect(face.getByRole('button')).toHaveText(['允许', '不允许']);
-  const toggle = page.getByRole('button', { name: '更多选项与详情', exact: true });
-  await expect(toggle).toHaveAttribute('aria-expanded', 'false');
-  await toggle.click();
-  await expect(page.getByTestId('permission-card-details-scroll')).toBeVisible();
+/** 卡上只有问句、内容和两个按钮，没有折叠区。 */
+async function expectTwoButtonCard(page: Page): Promise<void> {
+  const card = page.getByTestId('permission-card');
+  await expect(card.getByRole('button', { name: '允许', exact: true })).toHaveCount(1);
+  await expect(card.getByRole('button', { name: '不允许', exact: true })).toHaveCount(1);
+  await expect(card.getByRole('button', { name: /更多选项|本次任务|24 小时/ })).toHaveCount(0);
 }
 
 test('bash 命令审批卡：命令文本只渲染一次', async ({ page, request }, testInfo) => {
@@ -144,8 +142,7 @@ test('bash 命令审批卡：命令文本只渲染一次', async ({ page, reques
 
   const permissionCard = page.getByTestId('permission-card');
   await expect(permissionCard).toBeVisible({ timeout: 15_000 });
-  await expect(permissionCard).not.toContainText(BASH_COMMAND);
-  await expandPermissionDetails(page);
+  await expectTwoButtonCard(page);
   await expect(permissionCard).toContainText(BASH_COMMAND, { timeout: 15_000 });
   await emitAgentEvents(request, token, [
     { type: 'stream_chunk', sessionId, data: { turnId, content: '等待确认。' } },
@@ -199,8 +196,7 @@ test('spawn_agent 审批卡：显示子任务问句与子代理角色+任务摘�
   await expect(permissionCard).toBeVisible({ timeout: 15_000 });
   await expect(permissionCard).toContainText('启动子任务', { timeout: 15_000 });
   await expect(permissionCard).toContainText('允许启动这个子任务？');
-  await expect(permissionCard).not.toContainText(summaryText);
-  await expandPermissionDetails(page);
+  await expectTwoButtonCard(page);
   await expect(permissionCard).toContainText(summaryText, { timeout: 15_000 });
   await emitAgentEvents(request, token, [
     { type: 'stream_chunk', sessionId, data: { turnId, content: '等待确认。' } },
@@ -250,8 +246,7 @@ test('42 行长脚本审批卡：默认折叠前 8 行并提供展开全部按�
 
   const permissionCard = page.getByTestId('permission-card');
   await expect(permissionCard).toBeVisible({ timeout: 15_000 });
-  await expect(permissionCard).not.toContainText('step-1-output');
-  await expandPermissionDetails(page);
+  await expectTwoButtonCard(page);
   await expect(permissionCard).toContainText('共 42 行，仅展示前 8 行', { timeout: 15_000 });
   await expect(permissionCard).toContainText('step-8-output', { timeout: 15_000 });
   await expect(permissionCard).not.toContainText('step-9-output');

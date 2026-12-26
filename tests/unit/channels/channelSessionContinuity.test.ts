@@ -5,6 +5,7 @@ import { ChannelAgentBridge } from '../../../src/host/channels/channelAgentBridg
 const sessionManager = vi.hoisted(() => ({
   createSession: vi.fn(),
   getSession: vi.fn(),
+  getMessages: vi.fn(),
   updateSession: vi.fn(),
 }));
 
@@ -15,6 +16,7 @@ vi.mock('../../../src/host/services', () => ({
 const taskManager = vi.hoisted(() => ({
   getOrchestrator: vi.fn(),
   setSessionContext: vi.fn(),
+  reconcileSessionContextIfIdle: vi.fn(),
   getOrCreateCurrentOrchestrator: vi.fn(),
 }));
 
@@ -155,6 +157,7 @@ describe('ChannelAgentBridge records the channel session working directory', () 
   beforeEach(() => {
     vi.clearAllMocks();
     sessionManager.createSession.mockImplementation(async () => ({ id: 'session-channel' }));
+    sessionManager.getMessages.mockResolvedValue([]);
     sessionManager.updateSession.mockResolvedValue(undefined);
     taskManager.getOrchestrator.mockReturnValue(undefined);
   });
@@ -195,10 +198,13 @@ describe('ChannelAgentBridge records the channel session working directory', () 
 
   it('records the directory of an orchestrator another entry already created', async () => {
     sessionManager.getSession.mockResolvedValue({ id: 'session-channel', messages: [] });
+    const persisted = [{ id: 'web-user', role: 'user', content: 'from web', timestamp: 2 }];
+    sessionManager.getMessages.mockResolvedValue(persisted);
     const orchestrator = fakeOrchestrator('/home/someone');
     taskManager.getOrchestrator.mockReturnValue(orchestrator);
 
     expect(await run(harness())).toBe(orchestrator);
+    expect(taskManager.reconcileSessionContextIfIdle).toHaveBeenCalledWith('session-channel', persisted);
     expect(sessionManager.updateSession).toHaveBeenCalledWith('session-channel', {
       workingDirectory: '/home/someone',
       updatedAt: expect.any(Number),

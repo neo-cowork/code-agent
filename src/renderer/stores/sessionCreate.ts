@@ -1,3 +1,4 @@
+import { NEW_CONVERSATION_PLACEHOLDER } from '@shared/i18n/storedLabels';
 import type { AppSettings, Session, Message, TodoItem } from '@shared/contract';
 import type { AgentEngineSessionMetadata } from '@shared/contract/agentEngine';
 import { normalizeAgentEngineSession } from '@shared/contract/agentEngine';
@@ -77,6 +78,8 @@ export interface CreateSessionOptionsInput {
   projectId?: string;
   engine?: Partial<AgentEngineSessionMetadata> | null;
   expertRoleId?: string;
+  /** Session execution isolation mode ('local' | 'worktree'). */
+  executionMode?: Session['executionMode'];
   /** Keep secondary pages mounted while a workflow creates a target session. */
   preserveSecondaryPages?: boolean;
 }
@@ -87,7 +90,7 @@ function normalizeSession(session: Session & {
 }): SessionCreateMeta {
   return {
     ...session,
-    title: session.title || '未命名会话',
+    title: session.title || languages[useAppStore.getState().language].sidebar.unnamedSessionTitle,
     type: session.type || 'chat',
     engine: normalizeAgentEngineSession(session.engine),
     memoryMode: session.memoryMode || 'auto',
@@ -197,7 +200,10 @@ export async function executeCreateSession(
   // 普通新建会话回到会话区；工作流创建目标会话时保留宿主页面，
   // 这样后续失败仍能在提交入口显示错误。
   if (!options?.preserveSecondaryPages) {
-    useAppStore.getState().closeSecondaryPages();
+    const app = useAppStore.getState();
+    // Settings is an overlay. Exit directly to chat even when it has a return target.
+    if (app.showSettings) app.setShowSettings(false);
+    else app.closeSecondaryPages();
   }
   try {
     // appStore.workingDirectory mirrors the active session. Reusing it implicitly would bind a
@@ -208,8 +214,11 @@ export async function executeCreateSession(
     const onboardingDefaultEnginePromise = !options?.engine
       ? readOnboardingDefaultEngine(newSessionWorkingDirectory).catch(() => null)
       : Promise.resolve(null);
-    const nextTitle = title?.trim() || '新对话';
-    if (getSessionTitlePlaceholder(nextTitle, useAppStore.getState().language) !== null) {
+    const requestedTitle = title?.trim();
+    const nextTitle = !requestedTitle || requestedTitle === languages.en.sidebar.newSessionTitle
+      ? NEW_CONVERSATION_PLACEHOLDER : requestedTitle;
+    const wantsIsolatedWorktree = options?.executionMode === 'worktree';
+    if (!wantsIsolatedWorktree && getSessionTitlePlaceholder(nextTitle, useAppStore.getState().language) !== null) {
       useAppshotsStore.getState().clear();
       const onboardingDefaultEngine = await onboardingDefaultEnginePromise;
       let verifiedDraft = await findVerifiedDraft(deps, newSessionWorkingDirectory, newSessionProjectId);
@@ -297,6 +306,7 @@ export async function executeCreateSession(
       engine: options?.engine ?? null,
       ...(newSessionProjectId ? { projectId: newSessionProjectId } : {}),
       ...(options?.expertRoleId ? { expertRoleId: options.expertRoleId } : {}),
+      ...(options?.executionMode === 'worktree' ? { executionMode: 'worktree' as const } : {}),
       // 首句话建会话即带 'off'（无竞态）：host 侧 create 白名单校验后落库
       ...(memoryOffIntent ? { memoryMode: 'off' as const } : {}),
     });

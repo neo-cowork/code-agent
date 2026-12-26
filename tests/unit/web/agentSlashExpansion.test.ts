@@ -8,6 +8,7 @@ import { containsCjk } from '../../../src/shared/containsCjk';
 import { CHOOSE_FOLDER_ENTRY_LABEL } from '../../../src/shared/i18n/chooseFolderEntry';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
+import { initMemorySessionTitle } from '../../../src/host/services/infra/sessionFolderName';
 import { expandSlashPromptForModel } from '../../../src/web/routes/agentSlashExpansion';
 
 const hostUi = vi.hoisted(() => ({ locale: 'zh' as 'zh' | 'en' }));
@@ -52,6 +53,15 @@ describe('expandSlashPromptForModel /init-memory working directory guard', () =>
     if (originalDataDir === undefined) delete process.env.CODE_AGENT_DATA_DIR;
     else process.env.CODE_AGENT_DATA_DIR = originalDataDir;
     await fs.rm(tempRoot, { recursive: true, force: true });
+  });
+
+  it('treats the physical Neo root under a symlinked home as system assigned', async () => {
+    const alias = path.join(tempRoot, 'alias');
+    await fs.symlink(path.dirname(dataDir), alias, 'junction');
+    process.env.CODE_AGENT_HOME = alias;
+    const root = path.join(await fs.realpath(alias), 'Neo');
+    expect.soft(await expandSlashPromptForModel('/init-memory', root)).toBe(noFolderInstruction(hostUi.locale));
+    expect(await initMemorySessionTitle('/init-memory', root)).toBe(await initMemorySessionTitle('/init-memory'));
   });
 
   it.each([

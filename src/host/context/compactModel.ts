@@ -8,6 +8,10 @@
 // ============================================================================
 
 import { ContextLengthExceededError, ModelRouter } from '../model/modelRouter';
+import { resolveContextWindow, resolveModelMaxOutputTokens } from '../model/modelLimits';
+import { ARTIFACT_UNUSABLE_RESPONSE_PATTERN } from '../model/modelRouterPolicy';
+import { EmptySummaryError } from './emptySummaryError';
+import { estimateTokens } from './tokenEstimator';
 import { PROVIDER_REGISTRY } from '../model/providerRegistry';
 import { getConfigService } from '../services';
 import type { ModelConfig, ModelProvider } from '../../shared/contract';
@@ -60,7 +64,10 @@ interface ResolvedSummaryModel {
 // ----------------------------------------------------------------------------
 
 let modelRouter: ModelRouter | null = null;
-let compactModelResolution: ResolvedSummaryModel | null = null;
+let configuredResolution: ResolvedSummaryModel | null = null;
+
+const LEGACY_DEFAULT_COMPACT_PROVIDER: ModelProvider = 'moonshot';
+const LEGACY_DEFAULT_COMPACT_MODEL = 'kimi-k2.5';
 
 function getProviderBaseUrl(settings: AppSettings, provider: ModelProvider): string | undefined {
   return settings.models?.providers?.[provider]?.baseUrl;
@@ -77,9 +84,11 @@ function canProviderRunWithoutKey(provider: ModelProvider): boolean {
 }
 
 function getConfiguredCompactModel(settings: AppSettings): Pick<ModelConfig, 'provider' | 'model'> | null {
-  const provider = settings.contextCompression?.compactProvider as ModelProvider | undefined;
-  const model = settings.contextCompression?.compactModel;
+  const provider = settings.contextCompression?.compactProvider?.trim() as ModelProvider | undefined;
+  const model = settings.contextCompression?.compactModel?.trim();
   if (!provider || !model) return null;
+  // This exact pair was persisted even when the user never chose a model.
+  if (provider === LEGACY_DEFAULT_COMPACT_PROVIDER && model === LEGACY_DEFAULT_COMPACT_MODEL) return null;
   return { provider, model };
 }
 
@@ -137,12 +146,25 @@ async function requestSummary(
   useMainModel: boolean,
   cacheScopeId: string,
   searchEnabled?: boolean,
+  signal?: AbortSignal,
 ): Promise<{ content: string; truncated?: boolean; usage?: SummaryCallUsage }> {
+  if (signal?.aborted) {
+    const abortError = new Error('Compaction aborted');
+    abortError.name = 'AbortError';
+    throw abortError;
+  }
+
+  const modelLimit = resolveModelMaxOutputTokens(config.model, config.provider);
+  const limit = maxTokens > COMPACTION_SUMMARY.MAX_TOKENS
+    ? Math.min(maxTokens, COMPACTION_SUMMARY.RETRY_MAX_TOKENS, Math.max(COMPACTION_SUMMARY.MAX_TOKENS,
+      resolveContextWindow(config.model, config.provider) - estimateTokens(finalPrompt)))
+    : Math.min(maxTokens, config.maxTokens || COMPACTION_SUMMARY.MAX_TOKENS);
+  const outputLimit = Math.min(limit, modelLimit);
   logger.debug('Generating summary', {
     provider: config.provider,
     model: config.model,
     promptLength: finalPrompt.length,
-    maxTokens,
+    outputLimit,
     useMainModel,
   });
 
@@ -151,17 +173,24 @@ async function requestSummary(
     [],
     {
       ...config,
-      maxTokens: Math.min(maxTokens, config.maxTokens || COMPACTION_SUMMARY.MAX_TOKENS),
+      maxTokens: outputLimit,
     },
     undefined,
-    undefined,
+    signal,
     {
       // 摘要是旁路：不给主会话前缀打 cache_control。cacheScopeId 只记录。
       cacheRetention: 'none',
       cacheScopeId,
+      ...(config.provider === 'xiaomi' && maxTokens >= COMPACTION_SUMMARY.MAX_TOKENS
+        ? { disableSummaryReasoning: true } : {}),
       ...(searchEnabled !== undefined ? { searchEnabled } : {}),
     },
-  );
+  ).catch((error: unknown) => {
+    if (error instanceof Error && ARTIFACT_UNUSABLE_RESPONSE_PATTERN.test(error.message)) {
+      throw new EmptySummaryError('empty', error);
+    }
+    throw error;
+  });
 
   const usage = reportedSummaryUsage(response.usage);
   logger.info('Summary usage', {
@@ -174,23 +203,25 @@ async function requestSummary(
     cacheCreationTokens: usage?.cacheCreationTokens,
   });
 
-  if (response.content) {
+  const truncated = response.finishReason === 'length' || response.truncated;
+  if (response.content?.trim()) {
     logger.debug('Summary generated', {
       responseLength: response.content.length,
     });
     return {
       content: response.content,
-      ...(response.truncated !== undefined ? { truncated: response.truncated } : {}),
+      ...(truncated !== undefined ? { truncated } : {}),
       ...(usage !== undefined ? { usage } : {}),
     };
   }
 
-  throw new Error('Empty response from compact model');
+  throw new EmptySummaryError(
+    response.thinking && truncated ? 'reasoning-exhausted' : 'empty',
+  );
 }
 
 /**
  * Initialize the compact model configuration
- * Uses the 'compact' capability fallback model
  */
 function initializeCompactModel(): ModelConfig | null {
   const resolution = initializeCompactSummaryModel();
@@ -198,8 +229,6 @@ function initializeCompactModel(): ModelConfig | null {
 }
 
 function initializeCompactSummaryModel(): ResolvedSummaryModel | null {
-  if (compactModelResolution) return compactModelResolution;
-
   try {
     const configService = getConfigService();
     const settings = configService.getSettings();
@@ -215,48 +244,55 @@ function initializeCompactSummaryModel(): ResolvedSummaryModel | null {
       maxTokens: COMPACTION_SUMMARY.MAX_TOKENS,
     };
 
-    // Initialize router if needed
-    if (!modelRouter) {
-      modelRouter = new ModelRouter();
-    }
-
-    const configuredCompact = getConfiguredCompactModel(settings);
-    if (configuredCompact) {
-      const apiKey = getModelApiKey(configService, configuredCompact.provider, configuredCompact.model);
-      if (apiKey) {
-        compactModelResolution = {
-          config: {
-            provider: configuredCompact.provider,
-            model: configuredCompact.model,
-            apiKey,
-            baseUrl: getProviderBaseUrl(settings, configuredCompact.provider),
-            temperature: 0.3,
-            maxTokens: COMPACTION_SUMMARY.MAX_TOKENS,
-          },
-          useMainModel: false,
-        };
-        logger.info('Configured compact model initialized', {
-          provider: compactModelResolution.config.provider,
-          model: compactModelResolution.config.model,
-        });
-        return compactModelResolution;
+    const configured = getConfiguredCompactModel(settings);
+    if (!configured) {
+      const fast = settings.models?.routing?.fast;
+      const fastModel = fast?.model?.trim();
+      if (fast?.provider === provider && fastModel && fastModel !== model) {
+        const apiKey = getModelApiKey(configService, provider, fastModel);
+        if (apiKey || canProviderRunWithoutKey(provider)) {
+          logger.info('Compact model initialized', { provider, model: fastModel, source: 'same-provider fast' });
+          return { config: { ...baseConfig, model: fastModel, apiKey: apiKey ?? '' }, useMainModel: false };
+        }
       }
-      logger.warn('Configured compact model has no API key, using fallback model', {
-        provider: configuredCompact.provider,
-        model: configuredCompact.model,
-      });
+      const apiKey = getModelApiKey(configService, provider, model);
+      if (!apiKey && !canProviderRunWithoutKey(provider)) return null;
+      logger.info('Compact model initialized', { provider, model, source: 'main' });
+      return { config: { ...baseConfig, apiKey: apiKey ?? '' }, useMainModel: true };
     }
 
-    // Get the compact fallback model
-    const fallbackConfig = modelRouter.getFallbackConfig('compact', baseConfig);
+    const key = getModelApiKey(configService, configured.provider, configured.model);
+    const baseUrl = getProviderBaseUrl(settings, configured.provider);
+    if (key || canProviderRunWithoutKey(configured.provider)) {
+      const resolvedApiKey = key ?? '';
+      if (
+        configuredResolution?.config.provider === configured.provider
+        && configuredResolution.config.model === configured.model
+        && configuredResolution.config.apiKey === resolvedApiKey
+        && configuredResolution.config.baseUrl === baseUrl
+      ) {
+        return configuredResolution;
+      }
+      configuredResolution = {
+        config: { ...baseConfig, ...configured, apiKey: resolvedApiKey, baseUrl },
+        useMainModel: false,
+      };
+      logger.info('Configured compact model initialized', { ...configured, source: 'configured' });
+      return configuredResolution;
+    }
 
-    if (fallbackConfig) {
-      const fallbackProvider = fallbackConfig.provider as ModelProvider;
-      const apiKey = fallbackConfig.apiKey || getModelApiKey(configService, fallbackProvider, fallbackConfig.model);
+    // Preserve the existing fallback chain only for an explicit choice with no key.
+    logger.warn('Configured compact model has no API key, using fallback model', configured);
+    modelRouter ??= new ModelRouter();
+    const fallback = modelRouter.getFallbackConfig('compact', baseConfig);
+    if (fallback) {
+      const fallbackProvider = fallback.provider as ModelProvider;
+      const apiKey = fallback.apiKey || getModelApiKey(configService, fallbackProvider, fallback.model);
       if (apiKey) {
-        compactModelResolution = {
+        logger.info('Compact model initialized', { provider: fallbackProvider, model: fallback.model, source: 'fallback' });
+        return {
           config: {
-            ...fallbackConfig,
+            ...fallback,
             apiKey,
             baseUrl: getProviderBaseUrl(settings, fallbackProvider),
             temperature: 0.3,
@@ -264,42 +300,16 @@ function initializeCompactSummaryModel(): ResolvedSummaryModel | null {
           },
           useMainModel: false,
         };
-        logger.info('Compact model initialized', {
-          provider: compactModelResolution.config.provider,
-          model: compactModelResolution.config.model,
-        });
-        return compactModelResolution;
       }
-      logger.warn('Compact fallback model has no API key, using main model for summarization', {
-        provider: fallbackProvider,
-        model: fallbackConfig.model,
-      });
-      const mainApiKey = getModelApiKey(configService, baseConfig.provider, baseConfig.model);
-      if (mainApiKey || canProviderRunWithoutKey(baseConfig.provider)) {
-        compactModelResolution = {
-          config: {
-            ...baseConfig,
-            apiKey: mainApiKey ?? '',
-          },
-          useMainModel: true,
-          fallbackReason: 'compact_model_missing_api_key',
-        };
-        return compactModelResolution;
-      }
-    } else {
-      logger.warn('Compact model not available, using main model for summarization');
-      const mainApiKey = getModelApiKey(configService, baseConfig.provider, baseConfig.model);
-      if (mainApiKey || canProviderRunWithoutKey(baseConfig.provider)) {
-        compactModelResolution = {
-          config: {
-            ...baseConfig,
-            apiKey: mainApiKey ?? '',
-          },
-          useMainModel: true,
-          fallbackReason: 'compact_model_unavailable',
-        };
-        return compactModelResolution;
-      }
+    }
+    const mainKey = getModelApiKey(configService, provider, model);
+    if (mainKey || canProviderRunWithoutKey(provider)) {
+      logger.info('Compact model initialized', { provider, model, source: 'main' });
+      return {
+        config: { ...baseConfig, apiKey: mainKey ?? '' },
+        useMainModel: true,
+        fallbackReason: fallback ? 'compact_model_missing_api_key' : 'compact_model_unavailable',
+      };
     }
 
     logger.error('No API key available for summarization');
@@ -336,6 +346,12 @@ function toSummaryResult(
   };
 }
 
+function applySummaryInstructions(prompt: string, instructions?: string): string {
+  return instructions
+    ? prompt.replace(/^.*?(?=\n\n对话历史：)/s, instructions)
+    : prompt;
+}
+
 /**
  * Generate AI summary and return the actual model used.
  */
@@ -348,6 +364,10 @@ interface CompactSummaryCallOptions {
   cacheScopeId?: string;
   /** 传给推理层。缺省保持 provider 的搜索默认。 */
   searchEnabled?: boolean;
+  /** 上下文超长切换到主模型时，按主模型实际窗口重建摘要 prompt */
+  buildFallbackPrompt?: (fallbackModel: Pick<ModelConfig, 'provider' | 'model'>) => string;
+  /** Caller cancellation signal; aborts never trigger main-model fallback. */
+  signal?: AbortSignal;
 }
 
 export async function compactModelSummarizeWithMetadata(
@@ -356,9 +376,7 @@ export async function compactModelSummarizeWithMetadata(
   options?: CompactSummaryCallOptions,
 ): Promise<CompactModelSummaryResult> {
   // 如果提供了自定义指令，替换 prompt 中的默认指令部分
-  const finalPrompt = options?.instructions
-    ? prompt.replace(/^.*?(?=\n\n对话历史：)/s, options.instructions)
-    : prompt;
+  const finalPrompt = applySummaryInstructions(prompt, options?.instructions);
 
   if (process.env.CODE_AGENT_E2E === '1' && process.env.CODE_AGENT_E2E_LOCAL_COMPACT_MODEL === '1') {
     const e2e = await import('../testing/e2e/e2eLocalCompactModel');
@@ -396,31 +414,43 @@ export async function compactModelSummarizeWithMetadata(
       resolution.useMainModel,
       cacheScopeId,
       options?.searchEnabled,
+      options?.signal,
     );
     return toSummaryResult(summary, resolution);
   } catch (error) {
+    if (options?.signal?.aborted) {
+      throw error;
+    }
     if (!options?.useMainModel && !resolution.useMainModel && isContextLengthError(error)) {
       const mainResolution = resolveMainSummaryModel();
       if (
         mainResolution
         && (mainResolution.config.provider !== resolution.config.provider || mainResolution.config.model !== resolution.config.model)
       ) {
+        const rawFallbackPrompt = options?.buildFallbackPrompt
+          ? options.buildFallbackPrompt({
+            provider: mainResolution.config.provider,
+            model: mainResolution.config.model,
+          })
+          : prompt;
+        const fallbackPrompt = applySummaryInstructions(rawFallbackPrompt, options?.instructions);
         logger.warn('Compact model context window exceeded, retrying with main model', {
           compactProvider: resolution.config.provider,
           compactModel: resolution.config.model,
           mainProvider: mainResolution.config.provider,
           mainModel: mainResolution.config.model,
-          promptLength: finalPrompt.length,
+          promptLength: fallbackPrompt.length,
         });
         try {
           const summary = await requestSummary(
             modelRouter,
             mainResolution.config,
-            finalPrompt,
+            fallbackPrompt,
             maxTokens,
             true,
             options?.cacheScopeId ?? 'compact-summary',
             options?.searchEnabled,
+            options?.signal,
           );
           return toSummaryResult(summary, {
             ...mainResolution,
@@ -491,7 +521,7 @@ function initializeMainModel(): ModelConfig | null {
  * Call this when user settings change
  */
 export function resetCompactModel(): void {
-  compactModelResolution = null;
+  configuredResolution = null;
   logger.debug('Compact model configuration reset');
 }
 

@@ -1,3 +1,4 @@
+import type { McpAuthMode } from '@shared/contract/mcpCatalog';
 import { useCallback, useEffect, useState } from 'react';
 import { IPC_CHANNELS, IPC_DOMAINS, type MCPEvent } from '@shared/ipc';
 import ipcService from '../services/ipcService';
@@ -7,6 +8,7 @@ export interface MCPServerStateSummary {
     name: string;
     type: 'stdio' | 'sse' | 'http-streamable' | 'in-process';
     enabled: boolean;
+    auth?: McpAuthMode;
   };
   status: 'lazy' | 'disconnected' | 'connecting' | 'connected' | 'error';
   error?: string;

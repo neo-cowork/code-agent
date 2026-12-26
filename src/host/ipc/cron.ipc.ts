@@ -1,3 +1,5 @@
+import { recordArtifactConfirmation, saveArtifactRefresh, triggerArtifactAction } from '../cron/artifactActions';
+import { validateCronGroupingSource } from '../cron/cronGroupingSource';
 import { normalizePersonalSkillIds } from '../../shared/cronPersonalSkills';
 // ============================================================================
 // Cron IPC Handlers
@@ -115,7 +117,8 @@ function getUpdateCronJobRequest(source: unknown): { jobId: string; updates: Upd
  * 已 ready（早前探测通过、授权后被撤销且不失效）或其它路径先到 list_accounts 时，
  * -1743 只会在这里出现，按错误内容分类才能覆盖（FB-541）。
  * readiness 非 ready 时先补一次 probe_access（重启后 readiness 回 unchecked，已授权
- * 用户不该被逼去设置再点一次）。每个非 ok 分支都带 reason 记日志（降级留痕）。
+ * 用户不该被逼去设置再点一次）。每个非 ok 分支都带 reason 记日志（降级留痕）；ok
+ * 分支记一条带 accountCount 的 info（零账号、单账户邮箱降级照样算成功）。
  */
 async function listMailSources(): Promise<CronMailSourcesResult> {
   const mailConnector = getConnectorRegistry().get('mail');
@@ -165,6 +168,10 @@ async function listMailSources(): Promise<CronMailSourcesResult> {
         mailboxesByAccount[account.name] = [];
       }
     }
+    // 成功分支也留痕（N-FIX-LISTMAILSOURCES-SUCCESS-LOG-AND-COPY）：包着它的 IPC 响应
+    // 对 ok:false 一样报 success:true，原生复验要靠紧随「重试」出现的这一条确认真的
+    // 读到了账号。只记过滤后的账号数，不带账号名/地址/邮箱名。
+    logger.info('listMailSources succeeded', { accountCount: accounts.length });
     return { ok: true, accounts, mailboxesByAccount };
   } catch (error) {
     const detail = error instanceof Error ? error.message : String(error);
@@ -233,6 +240,7 @@ const CRON_GENERATION_SYSTEM_PROMPT = `你是一个定时任务配置助手。�
 }
 
 注意：
+- Only for recurring agent tasks explicitly asking to compare against the previous check and report changes or new items, add "context": {"trackChanges": true} inside action. Omit for reminders, one-time tasks, routine summaries, opt-outs and ambiguous requests. Never invent a previous snapshot.
 - 动作类型判断：用户描述「让 AI 做某事」（调研/分析/写作/总结/巡检/汇报/监控并通知等需智能体执行的任务）→ 用 agent，把要执行的任务原样填进 prompt，agentType 填 "default"；只有明确是 shell 命令或脚本（如「运行 backup.sh」「执行 git pull」）才用 shell。多数自然语言任务应该用 agent。
 - cron 的 timezone 默认使用当前时间锚点中的 IANA 时区；只有用户明确指定其他时区（如北京时间、纽约时间）时，才使用该时区对应的 IANA 名称。
 - 尽量从描述中推断合理的调度方式和参数
@@ -338,8 +346,11 @@ const cronHandlers: RawDomainRouteHandlers<CronDomainRequest, void> = {
     const { preview, alreadyReviewed } = getCronPreapprovalReview(prompt, previous);
     return { success: true, data: alreadyReviewed ? null : preview } satisfies IPCResponse;
   },
+  saveArtifactRefresh: async (_ctx, payload) => ({
+    success: true, data: await saveArtifactRefresh(getCronService(), payload),
+  }),
   createJob: async (_ctx, payload) => {
-    const input = getCreateCronJobPayload(payload);
+    const input = validateCronGroupingSource(getCreateCronJobPayload(payload));
     const confirmation = getPreapprovalConfirmation(payload);
     const hasDraftRequest = isRecord(payload) && 'scheduleDraftRequest' in payload;
     // Tool drafts have no user-editable handoff. Keep composer handoffs intact.
@@ -358,6 +369,7 @@ const cronHandlers: RawDomainRouteHandlers<CronDomainRequest, void> = {
         const session = await getSessionManager().getSession(sessionId, 1);
         job = session ? await confirmScheduleDraftRequest(sessionId, requestId, createJob) : null;
         if (!job) return { success: false, error: { code: 'SCHEDULE_DRAFT_UNAVAILABLE', message: 'This draft is no longer available.' } };
+        recordArtifactConfirmation(job, 'task');
       } else {
         job = await createJob();
       }
@@ -382,6 +394,13 @@ const cronHandlers: RawDomainRouteHandlers<CronDomainRequest, void> = {
     const siteOrigin = getStringField(payload, 'siteOrigin');
     if (!siteOrigin) throw new Error('Invalid cron login pass-through origin');
     const job = await cronService.grantLoginPassThrough(jobId, siteOrigin);
+    return { success: true, data: job } satisfies IPCResponse;
+  },
+  resumeJob: async (_ctx, payload) => {
+    const cronService = getCronService();
+    const jobId = getStringField(payload, 'jobId');
+    if (!jobId) throw new Error('Invalid cron job id');
+    const job = await cronService.resumeJob(jobId);
     return { success: true, data: job } satisfies IPCResponse;
   },
   // N-RESIDENT-SCHEDULE-KEEPALIVE-DAEMON-FU1：写授权是用户在任务详情面板的显式同意
@@ -448,7 +467,9 @@ const cronHandlers: RawDomainRouteHandlers<CronDomainRequest, void> = {
     const cronService = getCronService();
     const jobId = getStringField(payload, 'jobId');
     if (!jobId) throw new Error('Invalid cron job id');
-    const execution = await cronService.triggerJob(jobId);
+    const execution = isRecord(payload) && 'artifactConfirmation' in payload
+      ? await triggerArtifactAction(cronService, jobId, payload.artifactConfirmation)
+      : await cronService.triggerJob(jobId);
     return { success: true, data: execution } satisfies IPCResponse;
   },
   getExecutions: async (_ctx, payload) => {

@@ -6,7 +6,7 @@ export const readDocumentSchema: UntrustedContentToolSchema = {
   description: `Read document files (PDF, Word, Excel) with automatic format detection from file extension.
 
 Supported formats:
-- .pdf: Uses vision model (Gemini 2.0) for AI-powered PDF analysis
+- .pdf: Read directly with this tool, including local text extraction when vision is disabled. Do not use text Read or shell commands for PDF extraction.
 - .docx / .doc: Reads Word documents with text/markdown/html output
 - .xlsx / .xls: Reads Excel spreadsheets with table/json/csv output and data quality analysis
 

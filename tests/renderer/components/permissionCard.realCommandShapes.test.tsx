@@ -112,7 +112,6 @@ describe.each(['zh', 'en'] as const)('PermissionCard real delete commands (%s)',
     }
     if (highRisk) {
       const details = within(card).getByTestId('permission-card-details-scroll');
-      expect(details.closest('[data-view-mode]')?.getAttribute('data-view-mode')).toBe('expanded');
       expect(within(details).getByText(fixture.command, { exact: true })).toBeTruthy();
       expect(face.textContent).not.toContain(fixture.command);
     }
@@ -215,7 +214,6 @@ describe('PermissionCard delete command disclosure', () => {
     }} sessionIdOverride="session-current" />);
 
     const card = screen.getByTestId('permission-card');
-    expect(card.querySelector('[data-view-mode]')?.getAttribute('data-view-mode')).toBe('expanded');
     const details = within(card).getByTestId('permission-card-details-scroll');
     expect(within(details).getByText(command, { exact: true }).closest('[hidden], [aria-hidden="true"]')).toBeNull();
   });

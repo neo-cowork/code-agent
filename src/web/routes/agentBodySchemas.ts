@@ -85,10 +85,13 @@ export const AgentCancelBodySchema = z.object({
    *  不带此标记，对 waiting/user_stop 停靠是 no-op，不覆写成 cancelled。 */
   abandonParked: z.boolean().optional(),
   backgroundStopAt: z.number().int().nonnegative().optional(),
+  /** Set only by the emergency stop. An ordinary Stop leaves it out. */
+  origin: z.enum(['computer_takeover']).optional(),
 }).passthrough();
 
 export const AgentContinueBodySchema = z.object({
   sessionId: z.string().min(1),
+  expectedRunId: z.string().min(1).optional(),
 }).passthrough();
 
 export const AgentToolResultBodySchema = z.object({

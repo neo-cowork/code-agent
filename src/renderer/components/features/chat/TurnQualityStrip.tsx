@@ -1,5 +1,6 @@
+import { isJournalItem } from '../../../utils/memoryJournal';
 import React, { useMemo, useState, useCallback } from 'react';
-import type { TurnQualitySummary, TurnQualityMemoryItem } from '@shared/contract/turnQuality';
+import type { TurnQualityScoreBreakdown, TurnQualitySummary, TurnQualityMemoryItem } from '@shared/contract/turnQuality';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { Archive, Bot, Brain, ChevronDown, ChevronRight, Cpu, EyeOff, Gauge, Wrench } from 'lucide-react';
 import ipcService from '../../../services/ipcService';
@@ -8,8 +9,10 @@ import { useAgentRegistryStore } from '../../../stores/agentRegistryStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { toast } from '../../../hooks/useToast';
 import { useI18n } from '../../../hooks/useI18n';
-import type { Language } from '../../../i18n';
+import type { Language, Translations } from '../../../i18n';
+import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { resolveProviderIdLabel, type ProviderDisplayNames } from '../../../i18n/providerDisplay';
+import { turnQualityStripEn, turnQualityStripZh, type TurnQualityStripCopy } from '../../../i18n/turnQualityStrip';
 import { useLocalizeRole } from '../../../hooks/useLocalizeRole';
 import { unescapeHtmlEntities } from '../../../utils/htmlEntities';
 import { useSessionModels } from './sessionModelsContext';
@@ -42,22 +45,22 @@ function memoryItems(summary: TurnQualitySummary): TurnQualityMemoryItem[] {
     .flatMap((block) => block.items || []);
   const seen = new Set<string>();
   return items.filter((item) => {
-    if (seen.has(item.entryId)) return false;
+    if (isJournalItem(item) || seen.has(item.entryId)) return false;
     seen.add(item.entryId);
     return true;
   });
 }
 
-function memoryLabel(summary: TurnQualitySummary): string {
-  if (summary.memory.mode === 'off') return '记忆关闭';
+function memoryLabel(summary: TurnQualitySummary, copy: TurnQualityStripCopy): string {
+  if (summary.memory.mode === 'off') return copy.memoryOff;
   const items = memoryItems(summary);
-  if (items.length > 0) return `记忆 ${items.length}`;
+  if (items.length > 0) return interpolate(copy.memoryCount, { count: items.length });
   const injectedBlocks = summary.memory.blocks.filter(
-    (block) => block.injected && block.blockType !== 'user-directives',
+    (block) => block.injected && block.blockType !== 'user-directives' && block.blockType !== 'failure_journal'
+      && (!block.items?.length || block.items.some((item) => !isJournalItem(item))),
   );
-  if (injectedBlocks.some((block) => block.blockType === 'memory_hint')) return '记忆提示';
-  if (injectedBlocks.length > 0) return `记忆 ${injectedBlocks.length}`;
-  return '记忆 0';
+  if (injectedBlocks.some((block) => block.blockType === 'memory_hint')) return copy.memoryHint;
+  return interpolate(copy.memoryCount, { count: injectedBlocks.length });
 }
 
 function memoryTone(summary: TurnQualitySummary): string {
@@ -81,14 +84,124 @@ function scoreTone(summary: TurnQualitySummary): string {
   }
 }
 
-function strategyLabel(summary: TurnQualitySummary): string {
+function strategyLabel(summary: TurnQualitySummary, copy: TurnQualityStripCopy): string {
   const profile = summary.strategy.profile;
-  if (profile === 'fast') return '快速策略';
-  if (profile === 'deep') return '深度策略';
-  if (profile === 'vision') return '视觉策略';
-  if (profile === 'main') return '主任务策略';
-  if (summary.strategy.adaptive) return '自动策略';
-  return '模型策略';
+  if (profile === 'fast') return copy.strategy.fast;
+  if (profile === 'deep') return copy.strategy.deep;
+  if (profile === 'vision') return copy.strategy.vision;
+  if (profile === 'main') return copy.strategy.main;
+  if (summary.strategy.adaptive) return copy.strategy.adaptive;
+  return copy.strategy.default;
+}
+
+function resolveMemoryOffReason(
+  summary: TurnQualitySummary,
+  language: Language,
+  copy: TurnQualityStripCopy,
+): string | undefined {
+  if (language !== 'en') return summary.memory.offReason;
+  if (!summary.memory.offReason && summary.memory.mode !== 'off') return undefined;
+  return summary.memory.policy === 'isolated' || summary.memory.offReason === 'project_memory_isolated'
+    ? copy.memoryOffReasons.isolated
+    : copy.memoryOffReasons.sessionOff;
+}
+
+function resolveScoreReasons(
+  summary: TurnQualitySummary,
+  item: TurnQualityScoreBreakdown,
+  language: Language,
+  copy: TurnQualityStripCopy,
+  routeReasons: Record<string, string>,
+): string[] {
+  if (language !== 'en') return item.reasons;
+  // Mirrors host buildScoreBreakdown counting rules so English reasons match structured summary.
+  const injectedMemoryBlocks = summary.memory.blocks.filter(
+    (block) => block.injected && block.blockType !== 'user-directives',
+  );
+  const visibleMemoryItems = injectedMemoryBlocks.reduce(
+    (sum, block) => sum + (block.items?.length || block.count || 0),
+    0,
+  );
+  const warnings = summary.warnings || [];
+  const toolsUsed = summary.capabilities?.toolsUsed || [];
+
+  switch (item.dimension) {
+    case 'strategy': {
+      const reasons: string[] = [];
+      if (summary.strategy.profile) {
+        reasons.push(interpolate(copy.scoreReasons.strategyProfile, { profile: summary.strategy.profile }));
+      }
+      if (summary.strategy.decisionReason === 'fallback-availability') {
+        reasons.push(copy.scoreReasons.strategyFallback);
+      } else if (summary.strategy.decisionReason) {
+        reasons.push(interpolate(copy.scoreReasons.strategyRouteReason, {
+          reason: routeReasons[summary.strategy.decisionReason] ?? summary.strategy.decisionReason,
+        }));
+      }
+      return reasons.length ? reasons : [copy.scoreReasons.strategyDefault];
+    }
+    case 'memory': {
+      const reasons: string[] = [];
+      if (summary.memory.mode === 'off') {
+        reasons.push(resolveMemoryOffReason(summary, 'en', copy) ?? copy.scoreReasons.memoryOff);
+      } else if (visibleMemoryItems > 0) {
+        reasons.push(interpolatePlural(copy.scoreReasons.memoryItems, visibleMemoryItems));
+      } else if (injectedMemoryBlocks.length > 0) {
+        reasons.push(interpolatePlural(copy.scoreReasons.memoryBlocks, injectedMemoryBlocks.length));
+      } else {
+        reasons.push(copy.scoreReasons.memoryNone);
+      }
+      if (summary.memory.suppressedEntryIds?.length) {
+        reasons.push(interpolatePlural(copy.scoreReasons.memorySuppressed, summary.memory.suppressedEntryIds.length));
+      }
+      return reasons;
+    }
+    case 'tooling':
+      return toolsUsed.length > 0
+        ? [interpolatePlural(copy.scoreReasons.toolingUsed, toolsUsed.length)]
+        : [copy.scoreReasons.toolingNone];
+    case 'capability':
+      return summary.strategy.fallback
+        ? [interpolate(copy.scoreReasons.capabilityFallback, { category: summary.strategy.fallback.category })]
+        : [copy.scoreReasons.capabilityNone];
+    case 'delivery':
+      return warnings.length > 0
+        ? [interpolatePlural(copy.scoreReasons.deliveryWarnings, warnings.length)]
+        : [copy.scoreReasons.deliveryNone];
+    default:
+      return item.reasons;
+  }
+}
+
+function resolveStrategyBannerText(
+  summary: TurnQualitySummary,
+  language: Language,
+  copy: TurnQualityStripCopy,
+  routeCopy: Translations['rendererHumanPipe']['routeTrace'],
+  providerNames: ProviderDisplayNames,
+): string {
+  if (language !== 'en') return summary.strategy.reason || strategyLabel(summary, copy);
+  const { fallback, decisionReason } = summary.strategy;
+  if (fallback) {
+    const targetLabel = ({ provider, model }: typeof fallback.from) => {
+      const label = resolveProviderIdLabel(provider, providerNames, language);
+      return model ? `${label}/${model}` : label;
+    };
+    const targets = { from: targetLabel(fallback.from), to: targetLabel(fallback.to) };
+    if (fallback.category === 'capability') {
+      return interpolate(routeCopy.fallbackCapability, { ...targets, capability: routeCopy.fallbackCapabilities.other });
+    }
+    return interpolate(decisionReason === 'fallback-availability' ? routeCopy.fallbackUnavailable : routeCopy.fallbackSwitch, targets);
+  }
+  if (decisionReason === 'fallback-availability') return copy.strategyFallbackReason;
+  if (summary.strategy.profile === 'fast') return routeCopy.summaries.strategyFast;
+  if (summary.strategy.profile === 'main') return routeCopy.summaries.strategyMain;
+  if (summary.strategy.profile === 'deep') return routeCopy.summaries.strategyDeep;
+  if (summary.strategy.profile === 'vision') return routeCopy.summaries.strategyVision;
+  if (summary.strategy.decisionReason && summary.strategy.decisionReason in routeCopy.reasons) {
+    return routeCopy.reasons[summary.strategy.decisionReason as keyof typeof routeCopy.reasons];
+  }
+  return strategyLabel(summary, copy);
 }
 
 function blockLabel(blockType: string): string {
@@ -122,6 +235,8 @@ export const TurnQualityStrip: React.FC<TurnQualityStripProps> = ({ summary, sho
   const agentName = labelFor(summary.capabilities?.agentId, summary.capabilities?.agentName);
   const sessionModels = useSessionModels();
   const { t, language } = useI18n();
+  const copy = language === 'en' ? turnQualityStripEn : turnQualityStripZh;
+  const routeCopy = t.rendererHumanPipe.routeTrace;
   const [expanded, setExpanded] = useState(false);
   const [busyEntryId, setBusyEntryId] = useState<string | null>(null);
   const [archivedEntryIds, setArchivedEntryIds] = useState<Set<string>>(() => new Set());
@@ -139,19 +254,24 @@ export const TurnQualityStrip: React.FC<TurnQualityStripProps> = ({ summary, sho
     || items.length > 0
     || Boolean(summary.warnings?.length)
     || Boolean(score.breakdown.length);
+  const memoryOffReasonText = summary.memory.offReason
+    ? resolveMemoryOffReason(summary, language, copy)
+    : undefined;
 
   const handleSuppress = useCallback(async (entryId: string) => {
     if (!currentSessionId) return;
     setBusyEntryId(entryId);
     try {
       await suppressMemoryEntryForSession(currentSessionId, entryId);
-      toast.success('这条记忆已在本会话忽略');
+      toast.success(copy.suppressSuccess);
     } catch (error) {
-      toast.error(`忽略记忆失败：${error instanceof Error ? error.message : '未知错误'}`);
+      toast.error(interpolate(copy.suppressError, {
+        error: error instanceof Error ? error.message : copy.unknownError,
+      }));
     } finally {
       setBusyEntryId(null);
     }
-  }, [currentSessionId, suppressMemoryEntryForSession]);
+  }, [copy, currentSessionId, suppressMemoryEntryForSession]);
 
   const handleArchive = useCallback(async (entryId: string) => {
     setBusyEntryId(entryId);
@@ -164,13 +284,15 @@ export const TurnQualityStrip: React.FC<TurnQualityStripProps> = ({ summary, sho
         await suppressMemoryEntryForSession(currentSessionId, entryId);
       }
       setArchivedEntryIds((prev) => new Set(prev).add(entryId));
-      toast.success('记忆已归档');
+      toast.success(copy.archiveSuccess);
     } catch (error) {
-      toast.error(`归档记忆失败：${error instanceof Error ? error.message : '未知错误'}`);
+      toast.error(interpolate(copy.archiveError, {
+        error: error instanceof Error ? error.message : copy.unknownError,
+      }));
     } finally {
       setBusyEntryId(null);
     }
-  }, [currentSessionId, suppressMemoryEntryForSession]);
+  }, [copy, currentSessionId, suppressMemoryEntryForSession]);
 
   // 默认（非开发者模式）：评分/记忆/failure-journal 是引擎自检信息，普通协作者
   // 不需要也看不懂，只留一颗安静的模型名徽标标注"这轮是谁在干活"。
@@ -234,7 +356,7 @@ export const TurnQualityStrip: React.FC<TurnQualityStripProps> = ({ summary, sho
         disabled={!hasDetails}
         className="flex max-w-full items-center gap-1.5 rounded-md border border-border-muted bg-surface-subtle px-2 py-1 text-left text-[11px] text-zinc-400 transition-colors hover:border-border-hover hover:text-zinc-200 disabled:cursor-default disabled:hover:border-border-muted disabled:hover:text-zinc-400"
         aria-expanded={expanded}
-        title={expanded ? '收起本轮质量信息' : '展开本轮质量信息'}
+        title={expanded ? copy.collapseTitle : copy.expandTitle}
       >
         {expanded ? <ChevronDown className="h-3.5 w-3.5 shrink-0" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0" />}
         <span className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 ${scoreTone(summary)}`}>
@@ -247,11 +369,11 @@ export const TurnQualityStrip: React.FC<TurnQualityStripProps> = ({ summary, sho
           <>
             <span className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 ${memoryTone(summary)}`}>
               <Brain className="h-3 w-3" />
-              {memoryLabel(summary)}
+              {memoryLabel(summary, copy)}
             </span>
             <span className="inline-flex min-w-0 items-center gap-1 rounded border border-badge-info/15 bg-sky-400/10 px-1.5 py-0.5 text-badge-info">
               <Cpu className="h-3 w-3 shrink-0" />
-              <span className="truncate">{strategyLabel(summary)} · {formatModel(summary, language, providerNames)}</span>
+              <span className="truncate">{strategyLabel(summary, copy)} · {formatModel(summary, language, providerNames)}</span>
             </span>
             {agentName && (
               <span className="inline-flex items-center gap-1 rounded border border-badge-accent/15 bg-fuchsia-400/10 px-1.5 py-0.5 text-badge-accent">
@@ -272,21 +394,24 @@ export const TurnQualityStrip: React.FC<TurnQualityStripProps> = ({ summary, sho
       {expanded && (
         <div className="mt-1.5 rounded-md border border-border-muted bg-black/15 px-2.5 py-2 text-[11px] text-zinc-400">
           <div className="mb-2 grid gap-1.5 md:grid-cols-2">
-            {score.breakdown.map((item) => (
-              <div key={item.dimension} className="rounded-md border border-border-muted bg-surface-subtle px-2 py-1.5">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="text-zinc-300">{item.dimension}</span>
-                  <span className="font-mono text-zinc-500">{item.score}/{item.max}</span>
+            {score.breakdown.map((item) => {
+              const reasons = resolveScoreReasons(summary, item, language, copy, routeCopy.reasons);
+              return (
+                <div key={item.dimension} className="rounded-md border border-border-muted bg-surface-subtle px-2 py-1.5">
+                  <div className="flex items-center justify-between gap-2">
+                    <span className="text-zinc-300">{item.dimension}</span>
+                    <span className="font-mono text-zinc-500">{item.score}/{item.max}</span>
+                  </div>
+                  {reasons.length ? (
+                    <div className="mt-1 line-clamp-2 text-[10px] text-zinc-600">{reasons.join(' / ')}</div>
+                  ) : null}
                 </div>
-                {item.reasons.length ? (
-                  <div className="mt-1 line-clamp-2 text-[10px] text-zinc-600">{item.reasons.join(' / ')}</div>
-                ) : null}
-              </div>
-            ))}
+              );
+            })}
           </div>
-          {(summary.strategy.reason || summary.strategy.complexity) && (
+          {(summary.strategy.reason || summary.strategy.complexity || (language === 'en' && summary.strategy.fallback)) && (
             <div className="mb-2 rounded-md border border-badge-info/10 bg-sky-400/[0.04] px-2 py-1.5 text-badge-info/80">
-              {summary.strategy.reason || strategyLabel(summary)}
+              {resolveStrategyBannerText(summary, language, copy, routeCopy, providerNames)}
               {summary.strategy.complexity ? (
                 <span className="ml-2 text-badge-info/50">
                   {summary.strategy.complexity.level} · {summary.strategy.complexity.score}
@@ -310,8 +435,8 @@ export const TurnQualityStrip: React.FC<TurnQualityStripProps> = ({ summary, sho
               </div>
             </div>
           )}
-          {summary.memory.offReason && (
-            <div className="mb-2 text-zinc-500">本轮没有注入记忆：{summary.memory.offReason}</div>
+          {memoryOffReasonText && (
+            <div className="mb-2 text-zinc-500">{copy.noMemoryInjectedPrefix}{memoryOffReasonText}</div>
           )}
           {summary.memory.blocks.length > 0 && (
             <div className="mb-2 flex flex-wrap gap-1.5">
@@ -325,7 +450,7 @@ export const TurnQualityStrip: React.FC<TurnQualityStripProps> = ({ summary, sho
                   }`}
                   title={`${block.source} / ${block.trigger}`}
                 >
-                  {blockLabel(block.blockType)} {block.injected ? block.count : 0}
+                  {blockLabel(block.blockType)} {block.injected ? block.count - (block.items?.filter(isJournalItem).length ?? 0) : 0}
                 </span>
               ))}
             </div>
@@ -353,8 +478,8 @@ export const TurnQualityStrip: React.FC<TurnQualityStripProps> = ({ summary, sho
                         onClick={() => handleSuppress(item.entryId)}
                         disabled={busy || isSuppressed || isArchived || !currentSessionId}
                         className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200 disabled:cursor-default disabled:opacity-40"
-                        title={isSuppressed ? '本会话已忽略' : '本会话忽略这条记忆'}
-                        aria-label={isSuppressed ? '本会话已忽略' : '本会话忽略这条记忆'}
+                        title={isSuppressed ? copy.suppressed : copy.suppressAction}
+                        aria-label={isSuppressed ? copy.suppressed : copy.suppressAction}
                       >
                         <EyeOff className="h-3.5 w-3.5" />
                       </button>
@@ -363,8 +488,8 @@ export const TurnQualityStrip: React.FC<TurnQualityStripProps> = ({ summary, sho
                         onClick={() => handleArchive(item.entryId)}
                         disabled={busy || isArchived}
                         className="inline-flex h-6 w-6 shrink-0 items-center justify-center rounded text-zinc-500 transition-colors hover:bg-zinc-800 hover:text-zinc-200 disabled:cursor-default disabled:opacity-40"
-                        title={isArchived ? '已归档' : '归档这条记忆'}
-                        aria-label={isArchived ? '已归档' : '归档这条记忆'}
+                        title={isArchived ? copy.archived : copy.archiveAction}
+                        aria-label={isArchived ? copy.archived : copy.archiveAction}
                       >
                         <Archive className="h-3.5 w-3.5" />
                       </button>

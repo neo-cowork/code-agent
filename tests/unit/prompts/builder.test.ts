@@ -290,6 +290,8 @@ describe('Prompt Builder', () => {
       expect(result.userMessage).toContain('后台只渲染，三张 PNG 以 markdown 图片回报，不提问');
       // Sample links have to stay absolute: the chat cannot load a workspace-relative image path.
       expect(result.userMessage).toContain('用 markdown 图片（绝对路径原样）展示');
+      expect(result.userMessage).toContain('后台回报和前台展示都要用尖括号包住每个 PNG 的绝对路径');
+      expect(result.userMessage).toContain('![corporate](<png绝对路径>)');
       // The turn a finished background task wakes cannot run commands or dispatch work: after the choice it waits for the user.
       expect(result.userMessage).toContain('后台任务触发的汇报轮，选完只确认、等用户说「继续」');
       expect(result.userMessage).toContain('选过后不再问，直接合成');

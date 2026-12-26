@@ -5,6 +5,10 @@ import { humanizeInternalText } from '@shared/humanizeInternalText';
 import { useI18n } from '../../../hooks/useI18n';
 import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { isMostlyEnglish } from '../../../utils/isMostlyEnglish';
+import { subtractParkedSpans, type ParkedSpan } from '../../../utils/envParkedTurn';
+import { type DeniedRequests, localizeQuestionReasoning } from '../../../utils/questionReasoning';
+import { getToolPreflightKind } from '../../../utils/toolPreflightPresentation';
+import { traceTerminalToolCall } from '../../../utils/toolCallTerminalState';
 import { sanitizeThinkingForDisplay } from '../../../utils/toolGrouping';
 
 export interface TurnThinkingSegment {
@@ -15,12 +19,20 @@ export interface TurnThinkingSegment {
 }
 
 /** 收集一轮内全部有效 reasoning 段，继续维持单个合并横幅。 */
-export function getTurnThinkingSegments(turn: TraceTurn): TurnThinkingSegment[] {
+export function getTurnThinkingSegments(
+  turn: TraceTurn, questionUnavailable?: string, decisionTimeout?: string, denied?: DeniedRequests,
+  language?: 'zh' | 'en',
+): TurnThinkingSegment[] {
+  const displayLine = language ? (line: string) => humanizeInternalText(line, language).text : undefined;
   const segments: TurnThinkingSegment[] = [];
+  let missedQuestion = false;
   for (let index = 0; index < turn.nodes.length; index += 1) {
     const node = turn.nodes[index];
+    if (node.toolCall && getToolPreflightKind(traceTerminalToolCall(node.toolCall)) === 'question') {
+      missedQuestion = true;
+    }
     if (node.type !== 'assistant_text') continue;
-    const text = sanitizeThinkingForDisplay(node.thinking || node.reasoning)?.trim();
+    const text = sanitizeThinkingForDisplay(node.thinking || node.reasoning, displayLine)?.trim();
     if (!text) continue;
 
     const followingNode = turn.nodes.slice(index + 1).find((candidate) => (
@@ -29,7 +41,9 @@ export function getTurnThinkingSegments(turn: TraceTurn): TurnThinkingSegment[] 
     ));
     segments.push({
       id: node.id,
-      text,
+      text: missedQuestion && questionUnavailable
+        ? localizeQuestionReasoning(text, questionUnavailable, decisionTimeout, denied)
+        : text,
       startedAt: node.timestamp,
       estimatedEndedAt: followingNode?.timestamp
         ?? (turn.status === 'completed' ? turn.endTime : undefined),
@@ -68,7 +82,10 @@ function prefersReducedMotion(): boolean {
 }
 
 /** 无思考文本时的合成收起行：不可展开、无 chevron，永不含思考正文；计时从 sinceMs 起。 */
-export const PendingThinkingLine: React.FC<{ sinceMs: number }> = ({ sinceMs }) => {
+export const PendingThinkingLine: React.FC<{
+  sinceMs: number;
+  parkedSpans?: readonly ParkedSpan[];
+}> = ({ sinceMs, parkedSpans }) => {
   const { t } = useI18n();
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
@@ -76,12 +93,15 @@ export const PendingThinkingLine: React.FC<{ sinceMs: number }> = ({ sinceMs }) 
     const interval = window.setInterval(() => setNow(Date.now()), 250);
     return () => window.clearInterval(interval);
   }, []);
-  const seconds = Math.max(1, Math.ceil(Math.max(0, now - sinceMs) / 1000));
+  const elapsedMs = parkedSpans?.length
+    ? subtractParkedSpans(sinceMs, now, parkedSpans)
+    : Math.max(0, now - sinceMs);
+  const seconds = Math.max(1, Math.ceil(elapsedMs / 1000));
   const duration = t.chat.thinkingDurationSeconds.replace('{seconds}', String(seconds));
   return (
-    <div className="py-0.5 text-sm text-zinc-500" data-testid="thinking-digest" data-synthetic="true">
+    <div className="py-0.5 text-xs leading-5 text-zinc-500" data-testid="thinking-digest" data-synthetic="true">
       <div className="flex min-w-0 items-center gap-2 py-0.5 text-zinc-500">
-        <Brain className="h-4 w-4 shrink-0" />
+        <Brain className="h-3.5 w-3.5 shrink-0" />
         <span className="min-w-0 truncate font-medium streaming-thinking-shimmer">
           {t.chat.thinkingActiveWithDuration.replace('{duration}', duration)}
         </span>
@@ -97,6 +117,8 @@ interface ThinkingDigestBannerProps {
   turnEndTime?: number;
   /** 回合在等模型但没有任何思考文本（重开运行中会话、后台会话无 reasoning 帧）：渲染不可展开的合成收起行，计时从该时刻起。 */
   pendingSinceMs?: number;
+  /** 本轮环境停车区间（仅扣除与思考区间重叠的等待时长）。 */
+  parkedSpans?: readonly ParkedSpan[];
 }
 
 export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
@@ -105,6 +127,7 @@ export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
   hasNonThinkingContentAfterThinking,
   turnEndTime,
   pendingSinceMs,
+  parkedSpans,
 }) => {
   const { t, language } = useI18n();
   const [expanded, setExpanded] = useState(false);
@@ -146,14 +169,18 @@ export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
   }, [expanded, reasoningTextRevision]);
 
   if (segments.length === 0) {
-    return pendingSinceMs === undefined ? null : <PendingThinkingLine sinceMs={pendingSinceMs} />;
+    return pendingSinceMs === undefined
+      ? null
+      : <PendingThinkingLine sinceMs={pendingSinceMs} parkedSpans={parkedSpans} />;
   }
 
   const durationMs = segments.reduce((total, segment) => {
     const endedAt = segment.id === activeSegmentId
       ? now
       : observedEndedAt[segment.id] ?? segment.estimatedEndedAt ?? turnEndTime ?? segment.startedAt;
-    return total + Math.max(0, endedAt - segment.startedAt);
+    return total + (parkedSpans?.length
+      ? subtractParkedSpans(segment.startedAt, endedAt, parkedSpans)
+      : Math.max(0, endedAt - segment.startedAt));
   }, 0);
   const duration = t.chat.thinkingDurationSeconds.replace(
     '{seconds}',
@@ -170,7 +197,7 @@ export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
 
   return (
     <div
-      className="py-0.5 text-sm text-zinc-500"
+      className="py-0.5 text-xs leading-5 text-zinc-500"
       data-testid="thinking-digest"
       data-user-interacted={userInteracted ? 'true' : 'false'}
     >
@@ -184,7 +211,7 @@ export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
         aria-expanded={expanded}
         title={expanded ? t.chat.collapseThinking : t.chat.expandThinking}
       >
-        <Brain className="h-4 w-4 shrink-0" />
+        <Brain className="h-3.5 w-3.5 shrink-0" />
         <span
           className={`min-w-0 truncate font-medium ${activeSegmentId ? 'streaming-thinking-shimmer' : ''}`}
         >
@@ -202,7 +229,7 @@ export const ThinkingDigestBanner: React.FC<ThinkingDigestBannerProps> = ({
       >
         <div
           ref={scrollerRef}
-          className="thinking-digest-scroller ml-7 mt-1 space-y-1 overflow-y-auto text-[13px] leading-[1.4] text-zinc-500"
+          className="thinking-digest-scroller ml-6 mt-1 space-y-1 overflow-y-auto text-xs leading-5 text-zinc-500"
           onScroll={(event) => {
             shouldFollowBottomRef.current = isThinkingScrollerPinnedToBottom(event.currentTarget);
           }}

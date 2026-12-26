@@ -331,7 +331,7 @@ describe('ToolExecutor 权限洗白闸（ADR-067 D4）', () => {
       const session = sessionId('mail-sticky');
       const first = await buildExecutor().execute(
         'mail_send',
-        { subject: 'Report A', to: ['alice@example.com'], content: 'first draft' },
+        { subject: 'Report A', to: ['alice@acme.com'], content: 'first draft' },
         { sessionId: session, sourceMessageId: 'msg-1' },
       );
       expect(first.success).toBe(false);
@@ -342,7 +342,7 @@ describe('ToolExecutor 权限洗白闸（ADR-067 D4）', () => {
       // 换 subject/content（不在指纹里），to/cc 不变 → 同指纹：不再出卡
       const replay = await buildExecutor().execute(
         'mail_send',
-        { subject: 'Report B', to: ['alice@example.com'], content: 'rephrased body' },
+        { subject: 'Report B', to: ['alice@acme.com'], content: 'rephrased body' },
         { sessionId: session, sourceMessageId: 'msg-1' },
       );
       expect(replay.success).toBe(false);
@@ -361,14 +361,14 @@ describe('ToolExecutor 权限洗白闸（ADR-067 D4）', () => {
       const session = sessionId('mail-new-msg');
       await buildExecutor().execute(
         'mail_send',
-        { subject: 'Report A', to: ['alice@example.com'] },
+        { subject: 'Report A', to: ['alice@acme.com'] },
         { sessionId: session, sourceMessageId: 'msg-1' },
       );
       permissionRequests = [];
 
       const retry = await buildExecutor().execute(
         'mail_send',
-        { subject: 'Report A', to: ['alice@example.com'] },
+        { subject: 'Report A', to: ['alice@acme.com'] },
         { sessionId: session, sourceMessageId: 'msg-2' },
       );
       expect(retry.success).toBe(false);

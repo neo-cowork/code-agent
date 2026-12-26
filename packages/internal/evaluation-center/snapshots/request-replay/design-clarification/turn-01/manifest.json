@@ -3,7 +3,7 @@
   "messageRefs": [
     {
       "kind": "content",
-      "contentHash": "67c3db6f90970c63fb274fe33dc01001966d97fb3beca6f5cbcd0d8a23964010",
+      "contentHash": "52e61d2cdc5f3756411b74a39c307d0e9cccf4fdd3713cc8e6f0c6de7efd370b",
       "reason": "system_prompt_fallback"
     },
     {
@@ -12,7 +12,7 @@
     },
     {
       "kind": "content",
-      "contentHash": "a9659df8c2a0221b7fa9d3653e6ae766191e29998ae34c77c2361d8005d0f7eb",
+      "contentHash": "f33960420e5b4507c9ca014cb0cd88d24da9f0847a82d9999c625f2a6e01e72b",
       "reason": "dynamic_tail",
       "blocks": [
         {
@@ -28,8 +28,8 @@
           "bytes": 4
         },
         {
-          "contentHash": "04aaf20957e7e7a8b77757aaf7aa464731dc9b82fa0fc7fe70a6d00a60602842",
-          "bytes": 281
+          "contentHash": "ec7f17e90360a2647ac2a450310a898d1f8ff3f0a2fce005e653261d4d8f7c63",
+          "bytes": 867
         },
         {
           "contentHash": "4321bbd880e301948c0b880c24a5ffdfe73f103e23585e37904da5434cfdd520",
@@ -38,7 +38,7 @@
       ]
     }
   ],
-  "toolSchemaHash": "a1ca3d56b4a2b3ae6c2ba3f4798c77ff3600caab411a2b5fed6bc211f2a83abb",
+  "toolSchemaHash": "957419284edaa27335735af759df2f5b0e6e4c42d0cb890ef4480115be240ddc",
   "toolNames": [
     "Append",
     "AskUserQuestion",
@@ -65,12 +65,26 @@
   },
   "actualProvider": "acceptance",
   "actualModel": "e2e-local-agent-model",
-  "appVersion": "0.34.2",
+  "appVersion": "0.35.0",
   "adapterDefaults": {
     "engine": "legacy",
     "temperature": null,
     "maxTokens": null
   },
   "compactionReplacements": [],
-  "degraded": false
+  "degraded": false,
+  "programmatic": {
+    "mode": "off",
+    "version": 1,
+    "offReason": "configuration",
+    "parentAllowed": false,
+    "candidateCount": 0,
+    "adaptedCount": 0,
+    "candidateHash": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945",
+    "projectedCount": 0,
+    "sent": false,
+    "executableCount": 0,
+    "toolHash": "c7a9c2dbfaf3afe778f3d3fb91fb888ca11863bbeb02dd9d36d223ccc5e408d2",
+    "searchHash": "4f53cda18c2baa0c0354bb5f9a3ecbe5ed12ab4d8e11ba873c2f11161202b945"
+  }
 }

@@ -1,4 +1,5 @@
 import { runInitiatingTextProvenanceCases } from './runInitiatingTextProvenance.cases';
+import { foregroundPageCases } from './foregroundPage.cases';
 import { foregroundBrainCapCases } from './foregroundBrainCap.cases';
 import { existsSync, mkdirSync, readFileSync, readdirSync, writeFileSync } from 'node:fs';
 import express from 'express';
@@ -36,6 +37,7 @@ import { computeLedgerArgsSurvival } from '../../../src/host/agent/parkedApprova
 import { clearSteerSupersede, rememberSteerWorkingDirectory } from '../../../src/host/agent/steerSupersedeRegistry';
 import { overrideBrowserWindowInteractionProbe } from '../../../src/host/platform/windowBridge';
 import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
+import { createPendingPlanApproval, PLAN_APPROVAL_CONFIRMATION_TYPE } from '../../../src/shared/contract/planApproval';
 import { HostReasonCode, type Message } from '../../../src/shared/contract';
 import { getModelAuthFailureMarker } from '../../../src/host/model/errorClassifier';
 import type { PendingOperation, RunCheckpoint, RunEngineRef, RunOwnerLease } from '../../../src/shared/contract/durableRun';
@@ -114,7 +116,7 @@ const mockDb = vi.hoisted(() => ({
   addMessage: vi.fn(),
   updateMessage: vi.fn(),
   getMessages: vi.fn(() => []),
-  getRecentMessages: vi.fn(() => []),
+  getRecentMessages: vi.fn((): Message[] => []),
   getTodos: vi.fn(() => []),
   listRecordedWorkingDirectories: vi.fn(() => []),
   getSessionForkLineage: vi.fn<() => unknown>(() => null),
@@ -133,6 +135,8 @@ const cloudRunLedgerStub = {
   bindExecutionRunId: vi.fn(),
   getRun: vi.fn(() => null),
   onTransition: vi.fn(),
+  setPromotionEligibility: vi.fn(),
+  refreshQueueProjection: vi.fn(),
 };
 const mockQueuedInputEnqueue = vi.spyOn(QueuedInputRepository.prototype, 'enqueue')
   .mockImplementation(() => undefined);
@@ -249,8 +253,9 @@ vi.mock('@internal-evaluation/host/evaluation/reviewQueueService', () => ({
   },
 }));
 
+const mockGetDatabase = vi.hoisted(() => vi.fn(() => mockDb));
 vi.mock('../../../src/host/services/core/databaseService', () => ({
-  getDatabase: () => mockDb,
+  getDatabase: mockGetDatabase,
 }));
 
 vi.mock('../../../src/host/services/project/projectService', () => ({
@@ -564,7 +569,7 @@ describe('createAgentRouter', () => {
     if (!seen) throw new Error('AgentLoop did not observe the run context');
     return seen;
   });
-
+  foregroundPageCases(() => baseUrl, mockRun, () => mockCreateAgentLoop.mock.calls.at(-1)![0]);
   foregroundBrainCapCases(async ({ prompt, history = [], requestedCap, goal }) => {
     await closeServer();
     sessionMessages.delete('cap-session');
@@ -593,7 +598,7 @@ describe('createAgentRouter', () => {
     };
   });
 
-  it('a new /api/run cancels a previous background task awaiting approval without cancelling unrelated work', async () => {
+  it('a plain new /api/run leaves a previous background task awaiting approval running and clickable', async () => {
     const sessionId = 'background-approval-new-message';
     const post = () => fetch(`${baseUrl}/api/run`, {
       method: 'POST', headers: { 'content-type': 'application/json' },
@@ -629,8 +634,16 @@ describe('createAgentRouter', () => {
     const unrelatedCancel = vi.fn();
     const manager = getTaskManager();
     const runs = (manager as unknown as { backgroundRuns: Map<string, unknown> }).backgroundRuns;
+    const owners = (manager as unknown as { backgroundPermissionOwners: Map<string, string> }).backgroundPermissionOwners;
+    owners.set(request.id, 'waiting-task');
     runs.set('waiting-task', { taskId: 'waiting-task', sessionId, status: 'running', orchestrator: {
-      getPendingPermissionRequests: () => island.listPendingRequests(), cancel,
+      getPendingPermissionRequests: () => island.listPendingRequests(),
+      handlePermissionResponse: (
+        id: string,
+        resp: Parameters<typeof island.handlePermissionResponse>[1],
+        updatedArgs?: Record<string, unknown>,
+      ) => island.handlePermissionResponse(id, resp, updatedArgs),
+      cancel,
     } });
     runs.set('unrelated-task', { taskId: 'unrelated-task', sessionId, status: 'running', orchestrator: {
       getPendingPermissionRequests: () => [], cancel: unrelatedCancel,
@@ -639,14 +652,19 @@ describe('createAgentRouter', () => {
       const second = await post();
       expect(second.status).toBe(200);
       await second.text();
-      expect(cancelled).toBe(true);
+      expect(cancelled).toBe(false);
       expect(unrelatedCancel).not.toHaveBeenCalled();
-      await expect(approval).resolves.toMatchObject({ approved: false, denialSource: 'cancelled' });
       expect(db.prepare('SELECT status, feedback FROM pending_approvals WHERE id = ?').get(request.id))
-        .toEqual({ status: 'rejected', feedback: 'run cancelled' });
-      expect(events).toContainEqual({ type: 'permission_request', data: { ...request, resolved: true } });
+        .toEqual({ status: 'pending', feedback: null });
+      expect(events).not.toContainEqual({ type: 'permission_request', data: expect.objectContaining({ id: request.id, resolved: true }) });
+      expect(manager.listPendingPermissionRequests().map((item) => item.id)).toContain(request.id);
+      expect(manager.handlePermissionResponse(sessionId, request.id, 'allow')).toBe('delivered');
+      await expect(approval).resolves.toMatchObject({ approved: true, approvalSource: 'user' });
+      expect(db.prepare('SELECT status, feedback FROM pending_approvals WHERE id = ?').get(request.id))
+        .toEqual({ status: 'approved', feedback: null });
     } finally {
       island.drainPendingPermissions();
+      owners.delete(request.id);
       runs.delete('waiting-task'); runs.delete('unrelated-task'); db.close();
     }
   });
@@ -828,6 +846,103 @@ describe('createAgentRouter', () => {
       return await response.text();
     }
 
+    async function runStoredTurn(variant: 'failed' | 'completed' | 'cancelled' | 'runtime', contextLimit = false, transcript?: Message[]) {
+      await closeServer();
+      const { getSessionManager } = await import('../../../src/host/services');
+      const { resolveRunTerminalConclusion } = await import('../../../src/host/task/runTerminalConclusion');
+      const success = variant === 'completed';
+      const messages: Message[] = transcript ?? [
+        { id: 'u', timestamp: 1, role: 'user', content: '保存摘要' },
+        { id: 'a', timestamp: 2, role: 'assistant', content: '', toolCalls: [
+          { id: 'w', name: 'Write', arguments: { file_path: 'summary.md', content: '摘要' } },
+        ] },
+        { id: 't', timestamp: 3, role: 'tool', content: '', toolResults: [
+          success ? { toolCallId: 'w', success, output: 'saved' } : { toolCallId: 'w', success, error: 'EACCES' },
+        ] },
+        { id: 'end', timestamp: 4, role: 'assistant', content: success ? '已保存' : '未保存' },
+      ];
+      if (!transcript) expect(resolveRunTerminalConclusion(messages)).toMatchObject(success
+        ? { status: 'completed' }
+        : { status: 'error', code: 'delivery_failure', detail: 'write_failed' });
+      const stored = vi.spyOn(getSessionManager(), 'getMessages').mockResolvedValue(messages);
+      try {
+        return await runFailingTurn('stored-' + variant, async (emit) => {
+          emit({ type: 'task_progress', data: { turnId: 'first', phase: 'thinking' } });
+          if (contextLimit) {
+            emit({ type: 'task_progress', data: { turnId: 'last', phase: 'generating' } });
+            emit({ type: 'error', data: { code: 'CONTEXT_LENGTH_EXCEEDED', terminal: false, message: '上下文超限' } });
+            emit({ type: 'task_progress', data: { turnId: 'last', phase: 'failed', step: '上下文超限' } });
+          } else {
+            emit({ type: 'task_progress', data: { turnId: 'last', phase: 'completed', step: '回复完成' } });
+            emit({ type: 'task_complete', data: { turnId: 'last', duration: 1, toolsUsed: ['Write'] } });
+          }
+          if (variant === 'runtime') emit({ type: 'error', data: { code: 'RUN_FAILED', message: 'runtime failure' } });
+          emit({ type: variant === 'cancelled' ? 'agent_cancelled' : 'agent_complete', data: null });
+        }, vi.fn());
+      } finally {
+        stored.mockRestore();
+      }
+    }
+
+    const failedProgress = (raw: string) => collectSSEEvents(raw, 'task_progress').filter(frame => frame.phase === 'failed');
+
+    it('delivery_failure replaces completed progress before the single agent_complete', async () => {
+      const raw = await runStoredTurn('failed');
+      expect(failedProgress(raw)).toMatchObject([{ turnId: 'last', phase: 'failed', step: expect.stringMatching(/\S/) }]);
+      expect(failedProgress(raw)[0].step).not.toMatch(/Write|EACCES|summary\.md|write_failed/);
+      expect(raw.match(/^event: agent_complete$/gm)).toHaveLength(1);
+      expect(raw.indexOf('event: task_complete')).toBeGreaterThan(-1);
+      expect(raw.lastIndexOf('event: task_progress')).toBeGreaterThan(raw.indexOf('event: task_complete'));
+      expect(raw.lastIndexOf('event: task_progress')).toBeLessThan(raw.indexOf('event: agent_complete'));
+    });
+
+    it('tells the page when a turn that reports not done also left its last desktop change unconfirmed', async () => {
+      const turn = (output: string): Message[] => [
+        { id: 'u', timestamp: 1, role: 'user', content: 'Center the title' },
+        { id: 'a', timestamp: 2, role: 'assistant', content: '', toolCalls: [
+          { id: 'w', name: `mcp__cua-driver__${output === 'Clicked' ? 'click' : 'get_window_state'}`, arguments: { pid: 101, window_id: 47 } },
+        ] },
+        { id: 't', timestamp: 3, role: 'tool', content: '', toolResults: [{ toolCallId: 'w', success: true, output }] },
+        { id: 'end', timestamp: 4, role: 'assistant', content: 'I stopped here.', metadata: { taskOutcome: { status: 'failed' } } },
+      ];
+      const [unconfirmed] = failedProgress(await runStoredTurn('failed', false, turn('Clicked')));
+      expect(unconfirmed).toMatchObject({ turnId: 'last', phase: 'failed', step: expect.stringMatching(/\S/), desktopVerification: 'unverified' });
+      const [onlyRead] = failedProgress(await runStoredTurn('failed', false, turn('AXTextArea Title')));
+      expect(onlyRead).toMatchObject({ phase: 'failed', step: unconfirmed.step });
+      expect(onlyRead).not.toHaveProperty('desktopVerification');
+    });
+
+    it('completed verdict keeps successful progress', async () => {
+      const raw = await runStoredTurn('completed');
+      expect(raw).toContain('event: agent_complete');
+      expect(failedProgress(raw)).toHaveLength(0);
+    });
+
+    it('recoverable context limit does not mark a delivered turn as failed', async () => {
+      const raw = await runStoredTurn('completed', true);
+      expect(collectSSEEvents(raw, 'error')).toMatchObject([{ code: 'CONTEXT_LENGTH_EXCEEDED', terminal: false }]);
+      expect(raw).toContain('event: agent_complete');
+      expect(failedProgress(raw)).toHaveLength(0);
+    });
+
+    it('recoverable context limit leaves only the stored delivery failure on a failed turn', async () => {
+      const raw = await runStoredTurn('failed', true);
+      expect(failedProgress(raw)).toMatchObject([{ turnId: 'last', step: expect.stringMatching(/\S/) }]);
+      expect(failedProgress(raw)[0].step).not.toBe('上下文超限');
+    });
+
+    it('cancelled turn skips verdict failure', async () => {
+      const raw = await runStoredTurn('cancelled');
+      expect(raw).toContain('event: agent_cancelled');
+      expect(failedProgress(raw)).toHaveLength(0);
+    });
+
+    it('runtime terminal error remains the only failure', async () => {
+      const raw = await runStoredTurn('runtime');
+      expect(collectSSEEvents(raw, 'error')).toHaveLength(1);
+      expect(failedProgress(raw)).toHaveLength(0);
+    });
+
     const failedAssistantMessage = (sessionId: string) =>
       (sessionMessages.get(sessionId) ?? []).find((message) => message.role === 'assistant'
         && (message.metadata as { agentError?: { category?: string } } | undefined)?.agentError);
@@ -912,6 +1027,64 @@ describe('createAgentRouter', () => {
       expect(lastUserContent()).toContain('<user_request>\n桌面上的问题');
       expect(lastUserContent()).not.toContain(SOURCE_LINE);
     } finally { await disconnectAndStop(controller); }
+  });
+
+  it.each([
+    ['after an emergency stop the next model request says the user stopped it', { origin: 'computer_takeover' }, true],
+    ['after an ordinary Stop the next model request carries no such note', {}, false],
+  ])('%s', async (_label, extra, noted) => {
+    const sessionId = 'session-existing';
+    const stored: Message[] = [];
+    mockDb.addMessage.mockImplementation((_sessionId: string, message: Message) => { stored.push(message); });
+    mockDb.getRecentMessages.mockImplementation(() => [...stored]);
+    const persistUser = vi.fn(async (_sessionId: string, message: Message) => { stored.push(message); });
+    await closeServer();
+    await startAgentApi({ tryGetSessionManager: async () => ({ addMessageToSession: persistUser }) });
+    const controllers: AbortController[] = [];
+    const send = async (prompt: string) => {
+      mockCreateAgentLoop.mockClear();
+      const controller = new AbortController();
+      controllers.push(controller);
+      const response = await fetch(`${baseUrl}/api/run`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ prompt, sessionId }), signal: controller.signal,
+      });
+      expect(response.ok).toBe(true);
+      await vi.waitFor(() => expect(mockCreateAgentLoop).toHaveBeenCalled());
+      const messages = mockCreateAgentLoop.mock.calls.at(-1)![2] as Message[];
+      return String(messages.at(-1)!.content);
+    };
+    try {
+      expect(await send('Click through my report')).not.toContain('<computer_use_stopped>');
+      const stopped = await fetch(`${baseUrl}/api/cancel`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId, ...extra }),
+      });
+      expect(await stopped.json()).toMatchObject({ message: 'Cancelled', sessionId });
+      // A stop that waited for the connection can arrive again after the run is gone.
+      await fetch(`${baseUrl}/api/cancel`, {
+        method: 'POST', headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ sessionId, ...extra }),
+      });
+      expect(stored.filter((message) => message.metadata?.computerUseStopped)).toHaveLength(noted ? 1 : 0);
+
+      const next = await send('What happened just now?');
+      expect(next).toContain('What happened just now?');
+      if (noted) {
+        expect(next.split('<computer_use_stopped>')).toHaveLength(2);
+        expect(next).toContain('The user stopped you while you were operating their computer');
+        expect(next).toContain('Do not retry it and do not continue operating the computer on your own.');
+        expect(next).toContain('ask what they want to do next');
+      } else {
+        expect(next).not.toContain('<computer_use_stopped>');
+      }
+    } finally {
+      await fetch(`${baseUrl}/api/cancel`, {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ sessionId }),
+      });
+      controllers.forEach((controller) => controller.abort());
+      mockDb.addMessage.mockReset();
+    }
   });
 
   // 爸 2026-09-16 真机：回复早已显示，手机执行条还挂 3 秒——agent_complete 排在执行后的云端同步之后，
@@ -2335,8 +2508,32 @@ describe('createAgentRouter', () => {
 
       afterEach(async () => {
         const { setCustomAgentMapForTest } = await import('../../../src/host/agent/agentRegistry');
+        const { getConnectorRegistry } = await import('../../../src/host/connectors/registry');
         setCustomAgentMapForTest(new Map());
+        getConnectorRegistry().unregister('mail');
+        configServiceMocks.getSettings.mockReturnValue(baseSettings);
       });
+
+      async function runPromptAndCaptureLastUser(prompt: string, preferredAgentId?: string): Promise<string> {
+        mockCreateAgentLoop.mockClear();
+        const controller = new AbortController();
+        const response = await fetch(`${baseUrl}/api/run`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            prompt,
+            sessionId: 'session-save-draft-role-mail-perm',
+            ...(preferredAgentId ? { context: { preferredAgentId } } : {}),
+          }),
+          signal: controller.signal,
+        });
+        expect(response.ok).toBe(true);
+        await waitForAssertion(() => expect(mockCreateAgentLoop).toHaveBeenCalled());
+        const messages = mockCreateAgentLoop.mock.calls.at(-1)![2] as Message[];
+        const lastUser = String(messages.filter((m) => m.role === 'user').at(-1)!.content);
+        await disconnectAndStop(controller);
+        await waitForAssertion(() => expect(mockCancel).toHaveBeenCalled());
+        return lastUser;
+      }
 
       it('removes mail_draft for a role whose equipment has no mail', async () => {
         await registerRole(['Read']);
@@ -2352,6 +2549,82 @@ describe('createAgentRouter', () => {
 
       it('keeps exactly one mail_draft when no role is selected', async () => {
         expect((await runSaveDraft())?.filter((tool) => tool === 'mail_draft')).toHaveLength(1);
+      });
+
+      it('connected + no role permission injects <role_mail_permission> on save-draft turn and forbids not-connected wording', async () => {
+        const { getConnectorRegistry } = await import('../../../src/host/connectors/registry');
+        getConnectorRegistry().register({
+          id: 'mail',
+          label: 'Mail',
+          capabilities: ['list_messages'],
+          getCachedStatus: () => ({ connected: true, readiness: 'ready', capabilities: ['list_messages'] }),
+          getStatus: async () => ({ connected: true, readiness: 'ready', capabilities: ['list_messages'] }),
+          execute: async () => ({ data: null }),
+        });
+        await registerRole(['calendar']);
+        configServiceMocks.getSettings.mockReturnValue({
+          ...baseSettings,
+          connectors: { enabledNative: ['mail', 'calendar'] },
+        } as never);
+
+        const lastUser = await runPromptAndCaptureLastUser('存草稿 1', ROLE);
+        expect(lastUser).toContain('<morning_brief_save_draft>');
+        expect(lastUser).toContain('<role_mail_permission>');
+        expect(lastUser).toContain('这位角色没有开邮件权限，草稿没有存进邮箱');
+        // Zero drafts must not trigger the generic draft-count reply before the permission denial.
+        expect(lastUser).not.toContain('直接说明一共有几封草稿');
+        expect(lastUser).toContain('even when the brief has zero drafts');
+        expect(lastUser).toContain('Reply verbatim with only this sentence:\n这位角色没有开邮件权限，草稿没有存进邮箱。');
+        expect(lastUser).toContain('未读取：邮件 — 这位角色没开邮件权限（邮箱本身已连接）');
+        expect(lastUser).toContain('Never say the mailbox is not connected');
+      });
+
+      it('connector off + role with mail does not inject <role_mail_permission>', async () => {
+        await registerRole(['calendar', 'mail']);
+        configServiceMocks.getSettings.mockReturnValue({
+          ...baseSettings,
+          connectors: { enabledNative: ['calendar'] },
+        } as never);
+
+        const lastUser = await runPromptAndCaptureLastUser('存草稿 1', ROLE);
+        expect(lastUser).toContain('<morning_brief_save_draft>');
+        expect(lastUser).not.toContain('<role_mail_permission>');
+      });
+
+      it('connector off + role without mail (both missing) does not inject <role_mail_permission>', async () => {
+        await registerRole(['calendar']);
+        configServiceMocks.getSettings.mockReturnValue({
+          ...baseSettings,
+          connectors: { enabledNative: ['calendar'] },
+        } as never);
+
+        const lastUser = await runPromptAndCaptureLastUser('存草稿 1', ROLE);
+        expect(lastUser).toContain('<morning_brief_save_draft>');
+        expect(lastUser).toContain('直接说明一共有几封草稿');
+        expect(lastUser).not.toContain('<role_mail_permission>');
+      });
+
+      it.each([['mail'], ['mail_draft']])('connector on + role declaring %s (both present) does not inject <role_mail_permission>', async (mailTool) => {
+        await registerRole(['calendar', mailTool]);
+        configServiceMocks.getSettings.mockReturnValue({
+          ...baseSettings,
+          connectors: { enabledNative: ['mail', 'calendar'] },
+        } as never);
+
+        const lastUser = await runPromptAndCaptureLastUser('save draft 1', ROLE);
+        expect(lastUser).toContain('<morning_brief_save_draft>');
+        expect(lastUser).not.toContain('<role_mail_permission>');
+      });
+
+      it('non-save-draft turn does not inject <role_mail_permission> even when connector on + role without mail', async () => {
+        await registerRole(['calendar']);
+        configServiceMocks.getSettings.mockReturnValue({
+          ...baseSettings,
+          connectors: { enabledNative: ['mail'] },
+        } as never);
+
+        const lastUser = await runPromptAndCaptureLastUser('今天有什么安排', ROLE);
+        expect(lastUser).not.toContain('<role_mail_permission>');
       });
     });
 
@@ -2541,6 +2814,54 @@ describe('createAgentRouter', () => {
         expect(runRegistry.getBySessionId(sessionId)?.isAttached).toBe(true);
       }, 3000);
     }
+
+    it.each([
+      ['failed', 'previous', undefined, 'run_unfinished'],
+      ['pending', 'previous', undefined, 'run_unfinished'],
+      ['failed', 'current', 'current', 'run_unfinished'],
+      ['pending', 'previous', 'current', 'run_unfinished'],
+      ['pending', null, 'current', 'run_unfinished'],
+      ['approved', 'current', 'current', 'run_unfinished'],
+      ['pending', 'current', 'current', 'awaiting_confirmation'],
+    ] as const)('plan %s owned by %s with conflicting run %s returns %s', async (status, owner, runId, reason) => {
+      const sessionId = 'session-plan-conflict';
+      const plan = 'Write weekly.md';
+      const timestamp = 1234;
+      const getLatestRootRunAsOf = vi.fn(async () => owner ? { sessionId, runId: owner } : null);
+      const readyDb = { ...mockDb, isReady: true, getDurableRunRepository: vi.fn(() => ({ getLatestRootRunAsOf })) };
+      mockGetDatabase.mockReturnValue(readyDb);
+      mockDb.getRecentMessages.mockReturnValue([{
+        id: 'plan-card', role: 'assistant', content: '', timestamp,
+        toolCalls: [{
+          id: 'exit', name: 'ExitPlanMode', arguments: {},
+          result: { toolCallId: 'exit', success: true, output: plan, metadata: {
+            confirmationType: PLAN_APPROVAL_CONFIRMATION_TYPE, plan,
+            planApproval: { ...createPendingPlanApproval(plan), status },
+          } },
+        }],
+      }]);
+      const conflict = () => { throw new RunSessionConflictError(sessionId, runId); };
+      const start = vi.spyOn(runRegistry, 'start').mockImplementationOnce(conflict);
+      const durable = vi.spyOn(runRegistry, 'startDurable').mockImplementationOnce(async () => conflict());
+      try {
+        const response = await fetch(`${baseUrl}/api/run`, {
+          method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ prompt: 'List files first', sessionId }),
+        });
+        expect(response.status).toBe(409);
+        await expect(response.json()).resolves.toMatchObject({
+          code: 'RUN_SESSION_CONFLICT', sessionId, conflictReason: reason,
+        });
+        if (status === 'pending' && runId) {
+          expect(getLatestRootRunAsOf).toHaveBeenCalledWith(sessionId, timestamp);
+        }
+      } finally {
+        start.mockRestore();
+        durable.mockRestore();
+        mockGetDatabase.mockReturnValue(mockDb);
+        mockDb.getRecentMessages.mockReturnValue([]);
+      }
+    });
 
     it('reports awaiting_confirmation for a pending permission in the conflicting session', async () => {
       const sessionId = 'session-pending-write';

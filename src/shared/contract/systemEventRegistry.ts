@@ -67,6 +67,9 @@ export const USER_VISIBLE_SYSTEM_EVENT_REGISTRY = {
     attach: 'standalone',
     displayContent: (metadata: MessageMetadata) => metadata.backgroundTaskResult?.summary ?? '',
   },
+  // /goal 开始卡与回执：结构在 metadata.goalNotice，正文恒空。回执挂当前轮（钉在结论上方）；
+  // 开始卡按 id 跟着开启话走，独立成一条画在开启话上方。恢复续跑、重载各写一次时按行 id 去重。
+  goalNotice: { presentation: 'info', subtype: 'goal_notice', attach: 'current-turn' },
 } as const satisfies Record<string, UserVisibleSystemEventSpec>;
 
 export type UserVisibleSystemEventKey = keyof typeof USER_VISIBLE_SYSTEM_EVENT_REGISTRY;
@@ -81,7 +84,7 @@ void _registryKeysExist;
  * 允许出现在 role:'system' 消息上、但不构成用户可见事件的 metadata 键（内部投影用，
  * 投影层静默跳过）。写 system 消息时用到本档以外的未登记键，开发档会报错。
  */
-const INTERNAL_SYSTEM_METADATA_KEYS = ['backgroundTaskResult', 'inputRedirectReceipt', 'mailForwardReference'] as const;
+const INTERNAL_SYSTEM_METADATA_KEYS = ['backgroundTaskResult', 'inputRedirectReceipt', 'mailForwardReference', 'computerUseStopped'] as const;
 type InternalSystemMetadataKey = (typeof INTERNAL_SYSTEM_METADATA_KEYS)[number];
 
 /** 通用标注轴（任何 role 的消息都可能带），不参与 system 事件的登记判定。 */

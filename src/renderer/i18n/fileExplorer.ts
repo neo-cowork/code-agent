@@ -13,6 +13,7 @@ export const fileExplorerZh = {
   refresh: '刷新',
   noOpenDirectory: '暂无打开的目录',
   openProjectDirectory: '打开项目目录',
+  webCannotPickFolder: '网页版没法打开这台电脑上的文件夹，请在桌面版里打开。',
   loading: '加载中…',
   emptyDirectory: '空目录',
 };
@@ -32,6 +33,7 @@ export const fileExplorerEn: typeof fileExplorerZh = {
   refresh: 'Refresh',
   noOpenDirectory: 'No folder open',
   openProjectDirectory: 'Open project folder',
+  webCannotPickFolder: "A browser tab can't open a folder on this computer. Open it in the desktop app.",
   loading: 'Loading…',
   emptyDirectory: 'Empty folder',
 };

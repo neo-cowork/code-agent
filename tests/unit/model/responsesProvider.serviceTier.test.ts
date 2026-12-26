@@ -10,7 +10,6 @@ vi.mock('../../../src/host/model/providers/providerHttp', () => ({ electronFetch
 import { ResponsesProvider } from '../../../src/host/model/providers/responsesProvider';
 import { logger } from '../../../src/host/model/providers/providerRuntime';
 import {
-  SERVICE_TIER_COST_MULTIPLIER,
   SERVICE_TIER_REJECTION,
   UNATTENDED_SERVICE_TIER,
   computeUsageCostUsd,
@@ -167,13 +166,65 @@ describe('ResponsesProvider service_tier (N-MODELCAT-SERVICE-TIER-WIRE)', () => 
     expect(warnSpy).not.toHaveBeenCalled();
   });
 
+  // Events captured from a real unattended run on 2026-12-17 (gpt-6.1-sol, HTTP 200); the echoed request is trimmed.
+  const FLEX_ERROR = { type: 'resource_unavailable', param: null, code: 'flex_unavailable', message: 'Flex processing is temporarily unavailable. Please try again later or use standard processing.', headers: { 'retry-after': '300', 'retry-after-ms': '300000' } };
+  const sse = (...events: unknown[]) => new Response(events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join(''), { status: 200 });
+  const flexUnavailable = (...before: unknown[]) => sse(
+    { type: 'response.created', response: { status: 'in_progress', service_tier: 'flex', error: null, usage: null } },
+    ...before,
+    { type: 'error', error: FLEX_ERROR },
+    { type: 'response.failed', response: { status: 'failed', service_tier: 'flex', error: FLEX_ERROR, usage: null } },
+  );
+  const streamed = async (serviceTier?: string) => {
+    const chunks: unknown[] = [];
+    const result = new ResponsesProvider().inference([{ role: 'user', content: 'hi' }], [],
+      { provider: 'openai', model: 'gpt-6.1-sol', apiKey: 'k', protocol: 'responses', serviceTier } as any, (chunk) => { chunks.push(chunk); });
+    return { result, chunks };
+  };
+
+  it('retries once at the standard tier when flex has no capacity and only the stream says so', async () => {
+    electronFetch
+      .mockResolvedValueOnce(flexUnavailable())
+      .mockResolvedValueOnce(sse({ type: 'response.completed', response: {
+        output: [{ type: 'message', content: [{ type: 'output_text', text: '要点' }] }],
+        usage: { input_tokens: 9, output_tokens: 6 }, service_tier: 'default',
+      } }));
+
+    const { result, chunks } = await streamed(UNATTENDED_SERVICE_TIER);
+    await expect(result).resolves.toMatchObject({ content: '要点', usage: { serviceTier: 'default' } });
+    expect(chunks.filter((chunk) => (chunk as { type: string }).type === 'text')).toEqual([{ type: 'text', content: '要点' }]);
+    const bodies = electronFetch.mock.calls.map((call) => JSON.parse(call[1].body));
+    expect(bodies).toHaveLength(2);
+    expect(bodies[0]).toEqual({ ...bodies[1], service_tier: 'flex' });
+    expect(bodies[1]).not.toHaveProperty('service_tier');
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('service_tier rejected'), expect.objectContaining({ code: 'flex_unavailable' }));
+  });
+
+  it.each([
+    ['output already reached the user', UNATTENDED_SERVICE_TIER, () => flexUnavailable({ type: 'response.reasoning_summary_text.delta', delta: '先看' }), 'flex_unavailable'],
+    ['no tier was requested', undefined, () => flexUnavailable(), 'flex_unavailable'],
+    ['the failure is something else', UNATTENDED_SERVICE_TIER, () => sse({ type: 'response.failed', response: { error: { code: 'server_error', message: 'boom' } } }), 'server_error'],
+  ])('does not resend the streamed request when %s', async (_label, tier, response, code) => {
+    electronFetch.mockImplementation(async () => response());
+    await expect((await streamed(tier)).result).rejects.toThrow(`Responses API (${code})`);
+    expect(electronFetch).toHaveBeenCalledTimes(1);
+  });
+
+  it('reports the standard-tier failure after one streamed retry', async () => {
+    electronFetch
+      .mockResolvedValueOnce(flexUnavailable())
+      .mockResolvedValueOnce({ ok: false, status: 500, text: vi.fn().mockResolvedValue('upstream exploded') });
+    await expect((await streamed(UNATTENDED_SERVICE_TIER)).result).rejects.toThrow('Responses API (500): upstream exploded');
+    expect(electronFetch).toHaveBeenCalledTimes(2);
+  });
+
   it('拒绝信号集常量保持声明的形状（防漂移）', () => {
     expect(SERVICE_TIER_REJECTION).toEqual({
       paramStatuses: [400, 422],
       param: 'service_tier',
       codes: ['unsupported_value', 'invalid_value'],
       codeStatuses: [400, 422],
-      unavailable: { status: 429, code: 'resource_unavailable' },
+      unavailable: { status: 429, codes: ['resource_unavailable', 'flex_unavailable'] },
     });
   });
 });
@@ -230,12 +281,13 @@ describe('ResponsesProvider 响应档位流向 usage（N-MODELCAT-SERVICE-TIER-C
     expect(usageChunks).toEqual([{ type: 'usage', inputTokens: 9, outputTokens: 6, serviceTier: 'flex' }]);
   });
 
-  it('flex 响应带缓存命中：usage 拆出 cacheReadTokens，计价只对 in/out 折 0.5x，cache 按刊例', async () => {
+  // 2026-12-17 真调用 resp_0d1546f7811b6dc1016b236e2dabcc87d282cb3c1c9c9bf6b5 的 usage 原样。
+  it('写缓存的 flex 响应：拆出 cacheCreationTokens，全部按半价，与 OpenAI 账单一致', async () => {
     electronFetch.mockResolvedValue({
       ok: true, status: 200,
       json: vi.fn().mockResolvedValue({
         output: [],
-        usage: { input_tokens: 9, output_tokens: 6, input_tokens_details: { cached_tokens: 3 } },
+        usage: { input_tokens: 20729, output_tokens: 212, input_tokens_details: { cached_tokens: 0, cache_write_tokens: 20679 } },
         service_tier: 'flex',
       }),
     });
@@ -245,18 +297,9 @@ describe('ResponsesProvider 响应档位流向 usage（N-MODELCAT-SERVICE-TIER-C
       { provider: 'openai', model: 'gpt-6.1-sol', apiKey: 'k', protocol: 'responses', serviceTier: UNATTENDED_SERVICE_TIER } as any,
     );
 
-    expect(result.usage).toEqual({ inputTokens: 6, outputTokens: 6, cacheReadTokens: 3, serviceTier: 'flex' });
-    const p = GPT_6_1_SOL_PRICING;
-    const cost = computeUsageCostUsd(p, result.usage!);
-    // prompt 9 ≤ 272K → 基础价：input 6×$2 + output 6×$10 吃 flex 0.5x；cacheRead 3×$0.1 按刊例
-    expect(cost).toBe(
-      ((6 / 1_000_000) * p.input + (6 / 1_000_000) * p.output) * SERVICE_TIER_COST_MULTIPLIER.flex
-      + (3 / 1_000_000) * p.cacheRead!,
-    );
-    // 不是全项合计 ×0.5（缓存项不折价，rework r1）
-    expect(cost).not.toBe(
-      computeUsageCostUsd(p, { inputTokens: 6, outputTokens: 6, cacheReadTokens: 3 }) * SERVICE_TIER_COST_MULTIPLIER.flex,
-    );
+    expect(result.usage).toEqual({ inputTokens: 50, outputTokens: 212, cacheCreationTokens: 20679, serviceTier: 'flex' });
+    // 账单明细：写缓存 $0.03、输出 $0.0011、输入 $0.00005
+    expect(computeUsageCostUsd(GPT_6_1_SOL_PRICING, result.usage!)).toBeCloseTo(0.02695875, 8);
   });
 
   it('被拒摘档重试后：重试响应（无 service_tier）记 standard 价（②验收）', async () => {

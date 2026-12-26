@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 vi.unmock('better-sqlite3');
+import { onRendererPush } from '../../../src/host/platform/windowBridge';
+import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import Database from 'better-sqlite3';
 import type BetterSqlite3 from 'better-sqlite3';
 const databaseState = vi.hoisted(() => ({
@@ -104,6 +106,30 @@ describe('cron execution cost persistence (N-CRON-RUN-LEDGER-VISIBLE)', () => {
   afterEach(() => {
     databaseState.db?.close();
     databaseState.db = null;
+  });
+
+  it('broadcasts only a successfully persisted terminal row with a session', async () => {
+    await saveCronJob(localJob());
+    const push = vi.fn();
+    const unsubscribe = onRendererPush(push);
+    const sessionId = 'late-session';
+    try {
+      for (const status of ['pending', 'running'] as const) {
+        await saveCronExecution(baseExecution({ sessionId, status }));
+      }
+      await saveCronExecution(baseExecution());
+      expect(push).not.toHaveBeenCalled();
+
+      const row = baseExecution({ sessionId });
+      await saveCronExecution(row);
+      expect(push).toHaveBeenCalledTimes(1);
+      expect(push).toHaveBeenCalledWith(IPC_CHANNELS.CRON_EXECUTION_SETTLED, {
+        executionId: row.id, sessionId, status: 'completed',
+      });
+      expect(loadCronExecutionsByJob(row.jobId, 1)[0]).toMatchObject({ sessionId, status: 'completed' });
+    } finally {
+      unsubscribe();
+    }
   });
 
   it('saveCronExecution 落 cost，loadCronExecutionsByJob 原样读回', async () => {

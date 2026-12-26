@@ -19,6 +19,9 @@ import {
   getDashscopeApiKey,
   getZhipuOfficialApiKey,
   getGptImageConfig,
+  getMinimaxApiKey,
+  getGeminiApiKey,
+  getArkApiKey,
 } from './imageGenerationService';
 import { imageModelById, defaultImageModelId } from '../../../shared/constants/visualModels';
 
@@ -100,4 +103,16 @@ export function resolveHealthyImageModelId(requested?: string | null): string {
 /** 单步兜底（读真实配置）：返回 ≠ failedId 的下一个已配模型，无则 null。 */
 export function nextHealthyImageModelId(failedId: string): string | null {
   return pickNextHealthyImageModelId(failedId, configuredImageModelIds());
+}
+
+// 视觉模型可用性：key 逻辑只在主进程；按 provider 复用现有 getter，绝不向 renderer 暴露 key 值。
+export function visualProviderConfigured(provider: string): boolean {
+  if (provider === 'dashscope') return !!getDashscopeApiKey();
+  if (provider === 'zhipu') return !!getZhipuOfficialApiKey();
+  if (provider === 'openrouter') return !!getConfigService().getApiKey('openrouter');
+  if (provider === 'gptimage') return !!getGptImageConfig();
+  if (provider === 'minimax') return !!getMinimaxApiKey();
+  if (provider === 'google') return !!getGeminiApiKey();
+  if (provider === 'ark') return !!getArkApiKey();
+  return false;
 }

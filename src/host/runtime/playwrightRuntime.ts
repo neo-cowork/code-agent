@@ -6,7 +6,7 @@ type PlaywrightModule = typeof import('playwright');
 
 export interface PlaywrightLoadOptions extends RuntimeAssetResolverOptions {
   allowBareModule?: boolean;
-  prepareRuntimeAsset?: (assetId: 'playwright-browser-runtime') => Promise<void>;
+  prepareRuntimeAsset?: (assetId: 'playwright-browser-runtime') => Promise<void | boolean>;
 }
 
 export interface PlaywrightLoadResult {
@@ -34,8 +34,8 @@ export async function loadPlaywright(options: PlaywrightLoadOptions = {}): Promi
   if (!loaded.ok && loaded.missingPackage) {
     try {
       if (options.prepareRuntimeAsset) {
-        await options.prepareRuntimeAsset('playwright-browser-runtime');
-        loaded = requirePlaywright();
+        const prepared = await options.prepareRuntimeAsset('playwright-browser-runtime');
+        if (prepared !== false) loaded = requirePlaywright();
       } else {
         const { isUpdateServiceInitialized, prepareRuntimeAssetOnDemand } = await import('../services/cloud/updateService');
         if (isUpdateServiceInitialized()) {

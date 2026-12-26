@@ -19,10 +19,12 @@ const CONTRACT_FILE = path.resolve('src/shared/contract/permission.ts');
  * Every entry must have a non-empty reason and is checked for staleness.
  */
 const EXEMPT_CONTRACT_DETAIL_KEYS: Record<string, string> = {
+  demoSend: 'Only delivered for forced, outside-turn browser_action.demo_send approvals. The command probe must drop it.',
   calendarApprovalSnapshotFields: 'reaches WritebackFields.tsx via rawArgs for editable calendar tools',
   commandGrantTarget: 'read directly from sourceRequest.details.commandGrantTarget in PermissionCard.tsx',
   grantEligible: 'host-only auto-approval eligibility flag; not rendered on the approval card',
   filePath: 'local details.filePath is populated from request.details.path; contract filePath is not copied',
+  pathDisplays: 'delivered as imagePathDisplays after each entry is checked against its details.paths entry; a bare value is rejected',
   oldContent: 'ACP file-write duplicate of preview.before, which RequestDetails renders as the diff; no direct consumer',
   newContent: 'ACP file-write duplicate of preview.after, which RequestDetails renders as the diff; no direct consumer',
   // ponytail: the rows below park known card gaps: the host sends these keys and no renderer code reads them.
@@ -30,7 +32,6 @@ const EXEMPT_CONTRACT_DETAIL_KEYS: Record<string, string> = {
   // stale-exemption assertion fails until the row is gone.
   replyDestination: 'suspected silent drop (reply_to_event card): no renderer consumer; the card never names the target chat',
   replyText: 'suspected silent drop (reply_to_event card): no renderer consumer; the card never shows the reply body',
-  description: 'suspected silent drop (live card): Bash step summary; only the host parked-approval displayAction uses it',
 };
 
 function readContractDetailKeys(): string[] {
@@ -61,6 +62,22 @@ function readContractDetailKeys(): string[] {
 }
 
 describe('PermissionCard details whitelist drift gate', () => {
+  it('preserves the complete demo preview only on a forced outside-turn send', () => {
+    const demoSend = {
+      host: 'finance.example', step: 'Send report', preview: 'to=finance',
+      attachments: [{ name: 'report.csv', size: 300, rows: 12 }],
+      prior: 'unknown' as const,
+    };
+    const request: ContractPermissionRequest = {
+      id: 'demo-send', tool: 'browser_action.demo_send', type: 'network', timestamp: 1,
+      outsideAgentTurn: true, forceConfirm: true, details: { demoSend },
+    };
+    expect(normalizePermissionRequest(request).details.demoSend).toEqual(demoSend);
+    expect(normalizePermissionRequest({ ...request, tool: 'browser_action.upload_file' }).details.demoSend).toBeUndefined();
+    expect(normalizePermissionRequest({ ...request, outsideAgentTurn: undefined }).details.demoSend).toBeUndefined();
+    expect(normalizePermissionRequest({ ...request, forceConfirm: false }).details.demoSend).toBeUndefined();
+  });
+
   it('delivers every contract PermissionRequest.details key or lists an explicit exemption', () => {
     const contractKeys = readContractDetailKeys();
     const nonEditableTool = 'bash';

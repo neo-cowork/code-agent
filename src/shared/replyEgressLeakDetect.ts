@@ -26,7 +26,12 @@ const MIN_ENGLISH_NARRATION_WORDS = 4;
 const MAX_TOKEN_SAMPLE_CHARS = 60;
 const ENGLISH_SAMPLE_WORD_LIMIT = 5;
 
+const TASK_CONTEXT_RE = /\b(?:queue[ds]?|queue?ing|tasks?|jobs?|chained|step\s+\d+\b.{0,50}\brunning)\b/i;
+const REFERENCED_LANE_RE = /\b(?:this|that|the|a)\s+lane\b/i;
+const QUEUE_LANE_RE = /\b(?:one|same|single|its own|separate|shared|dedicated|task|job|background|queue|project|work|processing|execution)\s+lane\b/i;
+
 const MECHANISM_TALK_REGEXES: readonly RegExp[] = [
+  /\blane_key\b/gi,
   /(?:本轮|这一轮|本回合|这一回合|当前回合|当前轮次?).{0,12}(?:不可用|没有可用|被禁用|未开放|没有.{0,6}工具)/gi,
   /(?:工具|能力).{0,6}(?:本轮|这一轮|本回合|这一回合|当前回合|当前轮次?).{0,6}(?:不可用|没有)/gi,
   /(?:shell|终端|命令|Bash)[^，。！？\n]{0,8}(?:被禁用|不可用|跑不了|不能运行|无法运行)/gi,
@@ -50,6 +55,26 @@ const CJK_BOUND_MECHANISM_TALK_REGEXES: readonly RegExp[] = [
   /(?<![A-Za-z0-9_./-])Explorer(?![A-Za-z0-9_/-])/g,
 ];
 
+// Quoted status labels still count as candidates, but titles and code don't vote on language.
+const QUOTED_OR_INLINE_RE = /`[^`]*`|「[^」]*」|《[^》]*》|“[^”]*”|‘[^’]*’|"[^"]*"|(?<!\w)'[^']*'(?!\w)/g;
+
+function cjkMechanismTokens(sentence: string): string[] {
+  if (!CJK_CHAR_RE.test(sentence)) return [];
+  const tokens: string[] = [];
+  let context = sentence;
+  for (const regex of CJK_BOUND_MECHANISM_TALK_REGEXES) {
+    context = context.replace(regex, (token) => {
+      tokens.push(token);
+      return ' ';
+    });
+  }
+  if (!tokens.length) return [];
+  context = context.replace(QUOTED_OR_INLINE_RE, ' ');
+  const cjkCount = context.split(CJK_CHAR_RE).length - 1;
+  const latinCount = context.match(LATIN_WORD_RE)?.length ?? 0;
+  return cjkCount > 0 && cjkCount >= latinCount ? tokens : [];
+}
+
 // Match a causal explanation about the assistant's attempted action, not permission documentation.
 const OWN_ACTION_RE = /我|这边|刚才|尝试|操作|动作|命令|执行|删除|清理|打包|查询|检查|读取|备份|运行|压缩|\b(?:I|we|my|our|action|command|attempt|deletion|execution)\b/i;
 const INVENTED_CAUSE_REGEXES: readonly RegExp[] = [
@@ -71,9 +96,10 @@ const PERMISSION_SETTINGS_QUESTION_RE = /(?:权限|授权)[^。！？\n]{0,12}(?
 
 const RAW_EXECUTION_DETAIL_REGEXES: readonly RegExp[] = [
   // Log only the directory prefix: a full match could include a local account or filename.
-  /(?<![\w/.-])\/(?:Users\/|private\/|var\/folders\/|tmp(?:\/|(?=[\s`"'，。]|$)))/g,
+  /(?<![\w/.-])\/(?:Users\/|private\/|opt\/|var\/folders\/|(?:var\/)?tmp(?:\/|(?=[\s`"'，。]|$)))/g,
+  /\bcurl(?=[ \t]+(?:--?[a-z0-9#]|https?:\/\/)|:[ \t]*\(\d+\))/gi,
   /(?:退出码|\bexit code)\s*[:：]?\s*\d+\b/gi,
-  /\b(?:No such file or directory|fetch failed|ENOENT|ECONNREFUSED|SSL_ERROR_SYSCALL|command not found)\b/gi,
+  /\b(?:No such file or directory|fetch failed|ENOENT|ECONNREFUSED|ENOTFOUND|ECONNRESET|ETIMEDOUT|EHOSTUNREACH|SSL_ERROR_SYSCALL|command not found)\b/gi,
 ];
 
 export function matchRawExecutionDetails(text: string): string[] {
@@ -170,21 +196,21 @@ export function detectReplyEgressLeaks(
     regex.lastIndex = 0;
   }
 
-  if (CJK_CHAR_RE.test(outsideFences)) {
-    for (const regex of CJK_BOUND_MECHANISM_TALK_REGEXES) {
-      regex.lastIndex = 0;
-      for (const match of outsideFences.matchAll(regex)) {
-        if (match[0]) {
-          addCategory('mechanism_talk');
-          addToken(match[0]);
-        }
-      }
-      regex.lastIndex = 0;
-    }
-  }
-
   // Keep causal shapes tied to an attempted action. Code examples have already been removed.
   for (const sentence of outsideFences.split(/[。！？\n]|(?<=[.!?])\s+/)) {
+    for (const token of cjkMechanismTokens(sentence)) {
+      addCategory('mechanism_talk');
+      addToken(token);
+    }
+
+    // A generic reference can also describe a road in the background of a picture.
+    const queueLane = QUEUE_LANE_RE.test(sentence);
+    if ((queueLane && /\bbackground\b/i.test(sentence))
+      || ((queueLane || REFERENCED_LANE_RE.test(sentence)) && TASK_CONTEXT_RE.test(sentence))) {
+      addCategory('mechanism_talk');
+      addToken('lane');
+    }
+
     if (PERMISSION_SETTINGS_QUESTION_RE.test(userText) && !/我|这边|刚才|\b(?:I|we|my|our)\b/i.test(sentence)) continue;
     if (!OWN_ACTION_RE.test(sentence) && !/^\s*(?:被.{0,16}(?:拦下|拦住)|permission denied|not allowed|blocked by)/i.test(sentence)) continue;
     for (const regex of INVENTED_CAUSE_REGEXES) {

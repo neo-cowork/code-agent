@@ -138,28 +138,12 @@ describe('computeUsageCostUsd service tier multiplier', () => {
     expect(flex).toBe(0.000039);
   });
 
-  it('倍率只折 input/output（含 longContext 档计价）：cacheRead/cacheWrite 无实测折价证据，按刊例计', () => {
+  it('flex 倍率作用于输入、输出、缓存读、缓存写全部四项（含 longContext 档）', () => {
     const usage = { inputTokens: 500, outputTokens: 100, cacheReadTokens: 300, cacheCreationTokens: 50 };
-    const flex = computeUsageCostUsd(TEST_FIXTURE_TIERED_MODEL, { ...usage, serviceTier: 'flex' });
-    expect(flex).toBe(
-      ((500 / 1_000_000) * TEST_FIXTURE_TIERED_MODEL.input + (100 / 1_000_000) * TEST_FIXTURE_TIERED_MODEL.output)
-        * SERVICE_TIER_COST_MULTIPLIER.flex
-      + (300 / 1_000_000) * TEST_FIXTURE_TIERED_MODEL.cacheRead!
-      + (50 / 1_000_000) * TEST_FIXTURE_TIERED_MODEL.cacheWrite!,
-    );
-    // 不是全项合计 ×0.5（rework r1）：缓存项折价会把预算压低到真实花费之下，budget 线晚触发
-    expect(flex).not.toBe(computeUsageCostUsd(TEST_FIXTURE_TIERED_MODEL, usage) * SERVICE_TIER_COST_MULTIPLIER.flex);
-
-    // longContext 档（prompt 5350 > 1000 → in ×2 / out ×1.5 / cache ×3）：倍率仍只作用于 in+out 合计
-    const longContextUsage = { ...usage, inputTokens: 5_000 };
-    const lc = TEST_FIXTURE_TIERED_MODEL.longContext!;
-    expect(computeUsageCostUsd(TEST_FIXTURE_TIERED_MODEL, { ...longContextUsage, serviceTier: 'flex' })).toBe(
-      ((5_000 / 1_000_000) * (TEST_FIXTURE_TIERED_MODEL.input * lc.inputMultiplier)
-        + (100 / 1_000_000) * (TEST_FIXTURE_TIERED_MODEL.output * lc.outputMultiplier))
-        * SERVICE_TIER_COST_MULTIPLIER.flex
-      + (300 / 1_000_000) * (TEST_FIXTURE_TIERED_MODEL.cacheRead! * (lc.cacheMultiplier ?? lc.inputMultiplier))
-      + (50 / 1_000_000) * (TEST_FIXTURE_TIERED_MODEL.cacheWrite! * (lc.cacheMultiplier ?? lc.inputMultiplier)),
-    );
+    for (const u of [usage, { ...usage, inputTokens: 5_000 }]) {
+      expect(computeUsageCostUsd(TEST_FIXTURE_TIERED_MODEL, { ...u, serviceTier: 'flex' }))
+        .toBe(computeUsageCostUsd(TEST_FIXTURE_TIERED_MODEL, u) * SERVICE_TIER_COST_MULTIPLIER.flex);
+    }
   });
 
   it.each([

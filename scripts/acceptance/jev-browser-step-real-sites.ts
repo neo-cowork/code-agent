@@ -814,7 +814,7 @@ async function main(): Promise<void> {
     selfCheck();
     return;
   }
-  if (JEV_MODEL !== 'jev-1.13.0') failLoud(`JEV_MODEL=${JEV_MODEL} expected jev-1.13.0`);
+  if (JEV_MODEL !== 'jev-1.16.0') failLoud(`JEV_MODEL=${JEV_MODEL} expected jev-1.16.0`);
   clearInheritedProxy();
   console.log('inherited-proxy=cleared');
   const noKeyFile = hasFlag(args, 'no-key-file') || process.env[NO_KEY_FILE_SWITCH] === '1';

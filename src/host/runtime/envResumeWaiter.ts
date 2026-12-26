@@ -1,7 +1,7 @@
 import type { Message } from '../../shared/contract';
 import type { RunEnvelope } from '../../shared/contract/durableRun';
-import { getRunInterruptCause } from '../../shared/contract/durableRun';
-import { ENV_RESUME_POLL_INTERVAL_MS, ENV_RESUME_RUNTIME_STALL_MS, ENV_RESUME_TIMEOUT_MS, OFFLINE_RESUME_POLL_INTERVAL_MS } from '../../shared/constants/envResume';
+import { getRunInterruptCause, hasCalendarAutoRecoveryFallback, isCalendarEnvBlock } from '../../shared/contract/durableRun';
+import { ENV_RESUME_POLL_INTERVAL_MS, ENV_RESUME_RECLAIM_WAIT_MS, ENV_RESUME_RUNTIME_STALL_MS, ENV_RESUME_TIMEOUT_MS, OFFLINE_RESUME_POLL_INTERVAL_MS } from '../../shared/constants/envResume';
 import { OAUTH_FLOW_TIMEOUT_MS } from '../connectors/oauth/oauthCoordinator';
 import { probeOfflineNetwork } from '../permissions/envAssist/probes/offlineProbe';
 import { createLogger } from '../services/infra/logger';
@@ -11,15 +11,28 @@ type EnvResumeProbeStatus = 'green' | 'red' | 'unavailable' | 'failed';
 /** `progress` (runtime installs): each new value restarts the stall window; `failed` ends the wait without resuming. */
 export type EnvResumeProbe = () => Promise<EnvResumeProbeStatus | { status: EnvResumeProbeStatus; progress?: number }>;
 type Block = NonNullable<RunEnvelope['envBlocked']>;
-type Continuer = (input: { sessionId: string; runId: string; onResumeStarted?: () => void }) => Promise<unknown>;
+type Continuer = (input: {
+  sessionId: string;
+  runId: string;
+  onResumeStarted?: () => void;
+  autoRecovery?: { calendarFallback?: boolean };
+}) => Promise<unknown>;
 /** `scope` (when the run is known): lets a runtime probe find the card it keeps current. */
 export type EnvResumeProbeFactory = (block: Block, scope?: { runId: string; sessionId: string }) => EnvResumeProbe;
 /** A runtime install is bounded by lack of progress, not by the fixed window a permission grant gets. */
 const progressBounded = (block: Block): boolean => block.class === 'runtime_missing';
+const isSessionReturnEntry = (entry: string): boolean => entry === 'GET /sessions/:id' || entry === 'domain:session:load';
+const isReadOnlyCalendarRestartEnvelope = (envelope: RunEnvelope, entry: string): boolean =>
+  isSessionReturnEntry(entry)
+  && envelope.attempt > 1
+  && isCalendarEnvBlock(envelope.envBlocked)
+  && !(envelope.pendingOperations ?? []).some((operation) => operation.kind === 'tool_call' && operation.sideEffect);
 const logger = createLogger('EnvResumeWaiter');
 let continuer: Continuer | null = null;
 let probeFactory: EnvResumeProbeFactory | undefined;
 const pendingReclaims = new Map<string, ReturnType<typeof setTimeout>>();
+/** When the session return that is still waiting for lease reclaim first asked. */
+const reclaimStartedAt = new Map<string, number>();
 const loops = new Map<string, { poll?: ReturnType<typeof setTimeout>; deadline?: ReturnType<typeof setTimeout> }>();
 
 /** Model switch asks the user once and waits for their click — never auto-polls or auto-switches. */
@@ -45,6 +58,7 @@ export function clearEnvResumeWaiter(runId: string): void {
   const reclaim = pendingReclaims.get(runId);
   if (reclaim) clearTimeout(reclaim);
   pendingReclaims.delete(runId);
+  reclaimStartedAt.delete(runId);
   const loop = loops.get(runId);
   if (loop?.poll) clearTimeout(loop.poll);
   if (loop?.deadline) clearTimeout(loop.deadline);
@@ -52,7 +66,12 @@ export function clearEnvResumeWaiter(runId: string): void {
 }
 
 /** One sequential probe at a time; an independent deadline also bounds a hung probe. */
-export function armEnvResumeOnPark(input: { runId: string; sessionId: string; envBlocked: Block }): void {
+export function armEnvResumeOnPark(input: {
+  runId: string;
+  sessionId: string;
+  envBlocked: Block;
+  calendarRestartFallback?: boolean;
+}): void {
   clearEnvResumeWaiter(input.runId);
   const loop: { poll?: ReturnType<typeof setTimeout>; deadline?: ReturnType<typeof setTimeout> } = {};
   loops.set(input.runId, loop);
@@ -105,10 +124,18 @@ export function armEnvResumeOnPark(input: { runId: string; sessionId: string; en
         logger.info('Environment auto-continue continuing', {
           runId: input.runId, sessionId: input.sessionId, class: input.envBlocked.class, target: input.envBlocked.target,
         });
-        try { await fn({ sessionId: input.sessionId, runId: input.runId }); }
-        catch (error) {
+        try {
+          await fn({
+            sessionId: input.sessionId,
+            runId: input.runId,
+            ...(input.calendarRestartFallback ? { autoRecovery: { calendarFallback: true } } : {}),
+          });
+        } catch (error) {
+          const fallbackReason = (error as { fallbackReason?: unknown } | null)?.fallbackReason;
+          const reason = fallbackReason === 'timeout' ? 'continuer_timeout' : 'continuer_failed';
           logger.warn('Environment auto-continue stopped', {
-            runId: input.runId, sessionId: input.sessionId, reason: 'continuer_failed',
+            runId: input.runId, sessionId: input.sessionId, reason,
+            ...(input.calendarRestartFallback ? { calendarFallback: true } : {}),
             error: error instanceof Error ? error.message : String(error),
           });
         }
@@ -142,6 +169,22 @@ export async function recheckOfflineRun(sessionId: string, runId: string, regist
 export type SessionReturnRunRegistry = Pick<RunRegistry, 'findRecoveredWaitingRun' | 'getDurableEnvelope'>;
 
 /**
+ * Whether the run still waits on the call a card belongs to. A run is not claimable while it is still parking or, after
+ * a restart, until its lease is reclaimed, so an answer given then waits. A run that moved on to another step is left alone.
+ */
+export async function isRunParkedOnCall(
+  registry: SessionReturnRunRegistry, call: { sessionId: string; runId: string; toolCallId: string },
+): Promise<boolean> {
+  const giveUpAt = Date.now() + ENV_RESUME_RECLAIM_WAIT_MS;
+  let waiting = registry.findRecoveredWaitingRun({ sessionId: call.sessionId });
+  while (!waiting && Date.now() < giveUpAt) {
+    await new Promise<void>((resolve) => { setTimeout(resolve, ENV_RESUME_POLL_INTERVAL_MS).unref?.(); });
+    waiting = registry.findRecoveredWaitingRun({ sessionId: call.sessionId });
+  }
+  return waiting?.runId === call.runId && registry.getDurableEnvelope(call.runId)?.envBlocked?.toolCallId === call.toolCallId;
+}
+
+/**
  * ADR-090 §7 owner decision B: startup never arms or auto-continues (nobody may be
  * present); arming happens when the user comes back to the session. Session load
  * entries (REST GET /sessions/:id, domain session load) call this fire-and-forget:
@@ -153,18 +196,32 @@ export function armEnvResumeOnSessionReturn(
   sessionId: string, registry: SessionReturnRunRegistry, entry: string, messages?: readonly Message[],
 ): void {
   try {
-    const latestCard = messages?.findLast(({ metadata }) => metadata?.envAssist?.class === 'offline');
+    const latestCard = messages?.findLast((message) => message.metadata?.envAssist !== undefined);
     const notice = latestCard?.metadata?.envAssist;
     const recovered = registry.findRecoveredWaitingRun({ sessionId });
     if (!recovered) {
-      // An immediate visit after a crash can precede fenced lease reclaim.
-      if (notice?.phase === 'fixing' && (notice.resume.deadlineAt ?? 0) > Date.now() && !pendingReclaims.has(notice.runId)) {
-        const timer = setTimeout(() => {
-          pendingReclaims.delete(notice.runId);
-          armEnvResumeOnSessionReturn(sessionId, registry, entry, latestCard ? [latestCard] : []);
-        }, OFFLINE_RESUME_POLL_INTERVAL_MS);
-        timer.unref?.();
-        pendingReclaims.set(notice.runId, timer);
+      // Session load can precede lease reclaim (capability bootstrap, then the sweeper's
+      // first interval tick). Every class retries through ENV_RESUME_RECLAIM_WAIT_MS.
+      // An offline card still in phase "fixing" keeps polling until deadlineAt, the
+      // same as before this window. A card past deadlineAt is not armed.
+      const runId = notice?.runId;
+      const deadlineAt = notice?.resume.deadlineAt ?? 0;
+      const offlineExpired = notice?.class === 'offline' && deadlineAt <= Date.now();
+      const offlineFixing = notice?.class === 'offline' && notice.phase === 'fixing' && deadlineAt > Date.now();
+      if (offlineExpired && runId) reclaimStartedAt.delete(runId);
+      if (runId && !pendingReclaims.has(runId) && !offlineExpired) {
+        const startedAt = reclaimStartedAt.get(runId) ?? Date.now();
+        reclaimStartedAt.set(runId, startedAt);
+        if (Date.now() - startedAt < ENV_RESUME_RECLAIM_WAIT_MS || offlineFixing) {
+          const timer = setTimeout(() => {
+            pendingReclaims.delete(runId);
+            armEnvResumeOnSessionReturn(sessionId, registry, entry, latestCard ? [latestCard] : []);
+          }, OFFLINE_RESUME_POLL_INTERVAL_MS);
+          timer.unref?.();
+          pendingReclaims.set(runId, timer);
+        } else {
+          reclaimStartedAt.delete(runId);
+        }
       }
       return;
     }
@@ -172,8 +229,15 @@ export function armEnvResumeOnSessionReturn(
     const envelope = registry.getDurableEnvelope(recovered.runId);
     if (!envelope || getRunInterruptCause(envelope) !== 'env_blocked' || !envelope.envBlocked) return;
     if (envelope.envBlocked.class === 'offline' && envelope.envBlocked.deadlineAt <= Date.now()) return;
+    if (hasCalendarAutoRecoveryFallback(envelope.envBlocked)) return;
     if (!requiresEnvResumePolling(envelope.envBlocked)) return;
-    armEnvResumeOnPark({ runId: recovered.runId, sessionId: recovered.sessionId, envBlocked: envelope.envBlocked });
+    const calendarRestartFallback = isReadOnlyCalendarRestartEnvelope(envelope, entry);
+    armEnvResumeOnPark({
+      runId: recovered.runId,
+      sessionId: recovered.sessionId,
+      envBlocked: envelope.envBlocked,
+      ...(calendarRestartFallback ? { calendarRestartFallback: true } : {}),
+    });
     logger.info('Environment auto-continue armed on session return', { runId: recovered.runId, sessionId: recovered.sessionId, entry });
   } catch (error) {
     logger.warn('Environment auto-continue arming on session return failed', {

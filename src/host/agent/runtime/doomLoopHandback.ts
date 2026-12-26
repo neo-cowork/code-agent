@@ -1,3 +1,4 @@
+import { lastUserText, stoppedFileSummary } from './requestedOutputs';
 import { INTERACTION_TIMEOUTS } from '../../../shared/constants/timeouts';
 import { HostReasonCode } from '../../../shared/contract';
 import { hasInteractiveUi } from '../../platform/windowBridge';
@@ -5,6 +6,7 @@ import { noteUnattendedRunTerminal } from '../unattendedApprovalTerminal';
 import type { Message } from '../../../shared/contract';
 import type { ContextAssembly } from './contextAssembly';
 import type { DoomLoopGuard } from './doomLoopGuard';
+import { activateForceFinalResponse } from './toolPreflightGuards';
 import { emitGoalAbort } from './goalAbort';
 import { goalTokensUsedWithSwarm } from './swarmGoalIntegration';
 import type { RuntimeContext } from './runtimeContext';
@@ -88,35 +90,35 @@ function abortGoalIfPending(ctx: RuntimeContext, iterations: number): void {
   });
 }
 
-/** retry = 注入 nudge 续跑；stop = 调用方把 run 标 aborted。goal 模式的中止卡只在 stop 时发。 */
+/** keep-watching 仅表示用户主动继续观察；retry = 普通续跑；stop = 调用方把 run 标 aborted。goal 模式的中止卡只在 stop 时发。 */
 export async function settleDoomLoopHandback(
   ctx: RuntimeContext,
   guard: DoomLoopGuard,
   iterations: number,
   injectNudge: (text: string) => void,
   timeoutMs: number = INTERACTION_TIMEOUTS.USER_QUESTION,
-): Promise<'retry' | 'stop'> {
-  if (ctx.unattendedTurn === true) {
-    stopUnattendedDoomLoop(ctx.sessionId);
-    abortGoalIfPending(ctx, iterations);
-    return 'stop';
+  reason?: 'observation_stall',
+): Promise<'retry' | 'keep-watching' | 'stop'> {
+  const interactive = !ctx.unattendedTurn && hasInteractiveUi();
+  if (interactive) {
+    ctx.onEvent({ type: 'doom_loop_handback', data: { sessionId: ctx.sessionId, ...(reason && { reason }) } });
+    const choice = await waitForDoomLoopHandback(
+      ctx.sessionId, timeoutMs, ctx.control.runAbortController?.signal,
+    );
+    if (choice === 'retry' || choice === 'steered') {
+      guard.resetAfterHandback();
+      if (reason === 'observation_stall') ctx.control.recentToolFingerprints.length = 0;
+      if (choice === 'retry') injectNudge(reason
+        ? 'The user wants you to keep watching. Wait first using an explicit wait. Do not repeat the same look immediately.'
+        : DOOM_LOOP_HANDBACK_RETRY_NUDGE);
+      return reason && choice === 'retry' ? 'keep-watching' : 'retry';
+    }
   }
-  // 评测和交互式 CLI 没有能点这张卡的界面。直接停，避免白等 5 分钟。
-  if (!hasInteractiveUi()) {
-    abortGoalIfPending(ctx, iterations);
-    return 'stop';
-  }
-  ctx.onEvent({ type: 'doom_loop_handback', data: { sessionId: ctx.sessionId } });
-  const choice = await waitForDoomLoopHandback(
-    ctx.sessionId,
-    timeoutMs,
-    ctx.control.runAbortController?.signal,
-  );
-  if (choice === 'retry' || choice === 'steered') {
-    guard.resetAfterHandback();
-    if (choice === 'retry') injectNudge(DOOM_LOOP_HANDBACK_RETRY_NUDGE);
+  if (reason === 'observation_stall') {
+    activateForceFinalResponse(ctx, reason);
     return 'retry';
   }
+  if (ctx.unattendedTurn) stopUnattendedDoomLoop(ctx.sessionId);
   abortGoalIfPending(ctx, iterations);
   return 'stop';
 }
@@ -125,21 +127,13 @@ export async function settleDoomLoopHandback(
 const NOTICE_ZH = '我在重复同一个步骤，没有进展，所以先停下来了。你可以直接回复告诉我换个思路，或说明想要的结果，我再重新试一次。';
 const NOTICE_EN = 'I got stuck repeating the same step without making progress, so I stopped. Reply and tell me to try another way, or describe the result you want, and I will try again.';
 
-function lastUserText(ctx: RuntimeContext): string {
-  for (let i = ctx.messages.length - 1; i >= 0; i--) {
-    const message = ctx.messages[i];
-    if (message.role === 'user' && typeof message.content === 'string') return message.content;
-  }
-  return '';
-}
-
 export async function emitDoomLoopStopNotice(ctx: RuntimeContext, contextAssembly: ContextAssembly): Promise<void> {
   const text = lastUserText(ctx);
   const english = /[A-Za-z]{3}/.test(text) && !/[一-鿿]/.test(text);
   const message: Message = {
     id: contextAssembly.generateId(),
     role: 'assistant',
-    content: english ? NOTICE_EN : NOTICE_ZH,
+    content: (english ? NOTICE_EN : NOTICE_ZH) + await stoppedFileSummary(ctx, text, english),
     timestamp: Date.now(),
     effortLevel: ctx.turn.effortLevel,
     ...(ctx.historyVisibility === 'meta' ? { isMeta: true } : {}),

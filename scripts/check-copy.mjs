@@ -17,7 +17,7 @@
 //
 // 棘轮（与 console-scan / knip-ratchet 同构）：命中数 <= 基线通过；清理后手动调小（只降不升）。
 //
-// 用法：node scripts/check-copy.mjs [扫描根，默认 src/renderer]
+// 用法：node scripts/check-copy.mjs [renderer root] [host root] — no arguments checks both, renderer alone scopes to renderer.
 
 import fs from 'node:fs';
 import path from 'node:path';
@@ -279,6 +279,37 @@ export function scanCopy(rootDir) {
 // ---------------------------------------------------------------------------
 // CLI（被 import 时不执行）
 // ---------------------------------------------------------------------------
+// Count each literal once, including an interpolated template with multiple CJK
+// segments. Visit its expressions separately for nested literals. Ignore comments.
+async function checkToolSchemas(hostRoot) {
+  const { default: ts } = await import('typescript');
+  const baseline = JSON.parse(fs.readFileSync(path.join(scriptDir, 'ci/tool-schema-cjk-baseline.json'), 'utf8'));
+  const files = fs.globSync('**/*.schema.ts', { cwd: hostRoot }).sort();
+  if (!files.length) throw new Error('[check-copy] No host tool schemas found');
+  const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\p{Script=Hangul}]/u;
+  let failed = false;
+  for (const file of files) {
+    const source = fs.readFileSync(path.join(hostRoot, file), 'utf8');
+    const tree = ts.createSourceFile(file, source, ts.ScriptTarget.Latest);
+    let count = 0;
+    function visit(node) {
+      if (ts.isStringLiteralLike(node) && cjk.test(node.text)) count++;
+      if (ts.isTemplateExpression(node)
+        && (cjk.test(node.head.text) || node.templateSpans.some(span => cjk.test(span.literal.text)))) count++;
+      ts.forEachChild(node, visit);
+    }
+    visit(tree);
+    const key = toPosix(file);
+    const limit = baseline[key] ?? 0;
+    if (count > limit) {
+      console.error(`[check-copy] ✗ [tool-schema-cjk] src/host/${key}: ${count} > ${limit}`);
+      failed = true;
+    }
+  }
+  console.log(`[check-copy] [tool-schema-cjk] scanned ${files.length} schemas`);
+  return failed;
+}
+
 if (process.argv[1] && process.argv[1].endsWith('check-copy.mjs')) {
   const { violations, jargonCounts, fileCount } = scanCopy(process.argv[2]);
   const gates = [
@@ -286,7 +317,8 @@ if (process.argv[1] && process.argv[1].endsWith('check-copy.mjs')) {
     { rule: 'ellipsis', hits: violations.ellipsis, max: ELLIPSIS_BASELINE_MAX, hint: '中文串用省略号 …（U+2026），不用三个点' },
   ];
 
-  let failed = false;
+  const hostRoot = process.argv[3] ?? (process.argv[2] ? undefined : path.join(repoRoot, 'src/host'));
+  let failed = hostRoot ? await checkToolSchemas(hostRoot) : false;
   console.log(`[check-copy] 扫描 ${fileCount} 个文件`);
   for (const g of gates) {
     const count = g.hits.length;

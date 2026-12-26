@@ -1,0 +1,123 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>今日待办</title>
+<style>
+*{box-sizing:border-box}
+body{margin:auto;max-width:1320px;padding:3vw;background:#f5f5ef;color:#23342f;font:16px/1.65 system-ui;--ink:#165a49;--light:#dcebe2}
+header,.row,form{display:flex;gap:12px;align-items:center;flex-wrap:wrap}
+header{border-bottom:1px solid #ccd3cb;padding-bottom:18px;margin-bottom:28px}
+header strong{font-size:22px;margin-right:auto}
+button,input,select{font:inherit;border:1px solid #d9ded8;border-radius:12px;padding:9px 15px;background:white;color:inherit;max-width:100%}
+button{cursor:pointer}
+button:hover,button.on{background:var(--light);border-color:var(--ink)}
+button.primary{background:var(--ink);color:white}
+input{flex:1;min-width:130px}
+main{display:grid;grid-template-columns:270px minmax(0,1fr) 254px;gap:24px}
+article,aside,dialog,.card{background:white;padding:24px;border-radius:20px;border:1px solid #e0e2dc;overflow-wrap:anywhere}
+aside{align-self:start}
+h1,h2,h3,p{margin:0 0 14px}
+h1{font:600 32px/1.4 serif}
+small,summary{font-size:14px;color:#596b65}
+summary{cursor:pointer}
+.person{display:flex;align-items:center;text-align:left;gap:12px;width:100%;margin:10px 0;padding:15px}
+.person small{display:block}
+i{display:inline-grid;place-items:center;border-radius:45% 55% 54% 46%;width:46px;height:46px;flex:none;font:26px serif;background:var(--tone);position:relative}
+i:after{content:"";background:var(--dot);border:2px solid white;width:10px;height:10px;border-radius:100%;position:absolute;right:0;bottom:0}
+.note{padding:20px;background:var(--light);border-radius:14px;margin:18px 0}
+.card{margin:14px 0}
+.cover{background:repeating-linear-gradient(145deg,#e1e9f1 0 14px,#edf2f6 14px 26px);padding:25px 16px;margin:14px 0;border-radius:10px;font:bold 20px/1.5 serif}
+dialog{width:min(480px,94vw);color:inherit}
+dialog::backdrop{background:#17242665}
+.b{--ink:#963f25;--light:#fbe8da;background:#fff9f2}
+.b main{display:block;max-width:880px;margin:auto}
+.b .person{width:auto;flex:1;min-width:175px}
+.b .card{border-left:5px solid var(--ink)}
+.c{--ink:#404488;--light:#e7e9ff;background:#eff0f8}
+.c main{display:block}
+.grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(260px,100%),1fr));gap:16px}
+.c .cover{min-height:144px;display:grid;align-content:end}
+@media(max-width:950px){main{display:block}article,aside{margin:12px 0;padding:16px}nav{display:flex;overflow:auto;gap:8px}nav .person{min-width:200px}}
+</style>
+<body class="b">
+<div id="app"></div><dialog></dialog>
+<script>
+const mode=document.body.className, modal=document.querySelector('dialog')
+const people=[
+ ['主理人','☀','周会提纲','周五上午九点','合并本周三项进展','周五先讲春季上新，再谈门店排期。'],
+ ['调研员','◒','门店简报','每天上午八点','核对到店人数','三家店共接待八十人，城南店占了一半。'],
+ ['设计师','✿','春季海报','周三下午两点','绘制封面','以春芽绿为主色，标题用深墨色。'],
+ ['编辑','✎','新品文案','周一上午十点','整理采访','春天的第一束花，从街角带回家。']
+]
+let selected=0, pending=[1,3], feedback={}, follow={}, hiddenRoles=[], messages={}, view=mode==='b'?'wait':mode==='c'?'board':'chat'
+const nameOf=j=>people[j][0]
+const visible=()=>people.map((_,j)=>j).filter(j=>!hiddenRoles.includes(j))
+function go(v,j=selected){modal.close();view=v;selected=j;render()}
+function avatar(j){
+ const color=pending.includes(j)?'#c86728':busy(j)?'#198360':'#a0a7ab'
+ return `<i aria-hidden="true" style="--tone:${['#ffe7aa','#bde5ec','#fbc9be','#dbd6fa'][j%4]};--dot:${color}">${people[j][1]}</i>`
+}
+function busy(j){return follow[j]||messages[j]||j===2}
+function person(j){
+ const status=pending.includes(j)?'等你看 · '+people[j][2]:busy(j)?'在忙 · '+(follow[j]?'补充上次结果':messages[j]?'处理留言':people[j][4]):'现在有空'
+ return `<button class="person ${selected===j&&view==='chat'?'on':''}" onclick="go('chat',${j})">${avatar(j)}<span><b>${nameOf(j)}</b><small>${status}</small></span></button>`
+}
+function shelf(j){
+ const [, ,work,time,,result]=people[j]
+ return `<h3>定期安排</h3><p>${time||'还没有安排'}</p><h3>交付物</h3>${work?`<div class="cover">${work}</div><details><summary>查看内容</summary>${result}</details>`:'还没有交付物'}`
+}
+function review(j){
+ return `<section class="card"><div class="row">${avatar(j)}<b>${nameOf(j)} · ${people[j][2]}</b></div>
+ <p>${people[j][5]}</p><p>${j===1?'明天也按门店分开写吗？':'这句可以定稿了吗？'}</p>
+ <form onsubmit="reply(event,${j})"><input required pattern=".*\\S.*" aria-label="回复" placeholder="说说下次怎么改"><button class="primary">回复</button>
+ <button type="button" onclick="pending=pending.filter(x=>x!==${j});render()">标为完成</button></form>
+ ${feedback[j]?'<div class="note">下次会参考你的回复：'+feedback[j]+'</div>':''}</section>`
+}
+function reply(e,j){e.preventDefault();feedback[j]=safe(e.target.elements[0].value);render()}
+function safe(s){const el=document.createElement('span');el.textContent=s.trim();return el.innerHTML}
+function overview(){
+ return visible().filter(j=>j).map(person).join('')||'还没有其他同事'
+}
+function chat(j){
+ return `<div class="row">${avatar(j)}<h2>${nameOf(j)}</h2>${j?'<button onclick="hideRole()">隐藏角色</button>':'<button onclick="showTeam()">大家进展</button>'}</div>
+ ${j===0?`<div class="note"><b>今天的进展</b><p>${pending.length?'还有 '+pending.length+' 件事等你看。':'等你看的事都处理好了。'}设计师正在画封面。</p>
+ <details><summary>春季上新 · 查看交接</summary>调研员 请设计师把门店人数画成图。<br>已送达 · 设计师已接手</details></div>`:''}
+ ${pending.includes(j)?review(j):''}
+ ${people[j][2]?`<div class="card"><small>上次已完成</small><h3>${people[j][2]} · 上一期</h3><p>${people[j][5]}</p>
+ ${follow[j]?'已接着上次的结果继续做。':'<button onclick="ask()">接着问</button>'}</div>`:'告诉我第一件要做的事吧。'}
+ ${messages[j]?'<p class="note">你说：'+messages[j]+'</p>':''}
+ <form onsubmit="send(event)"><input required pattern=".*\\S.*" aria-label="留言" placeholder="给${nameOf(j).replaceAll('"','&quot;')}留言"><button class="primary">发送</button></form>`
+}
+function ask(){modal.innerHTML='<h2>接着上次问</h2><p>'+people[selected][5]+'</p><form onsubmit="follow[selected]=true;send(event)"><input required pattern=".*\\S.*" aria-label="追问" placeholder="还想知道什么？"><button class="primary">继续</button></form>';modal.showModal()}
+function send(e){e.preventDefault();messages[selected]=safe(e.target.elements[0].value);go('chat')}
+function popup(title,body){modal.innerHTML='<h2>'+title+'</h2>'+body+'<p></p><button onclick="modal.close()">关闭</button>';modal.showModal()}
+function showTeam(){popup('大家进展',overview())}
+function hideRole(){hiddenRoles.push(selected);go('chat',0)}
+function manage(){popup('同事名册',visible().map(person).join('')+'<button onclick="createRole()">新建角色</button>'+hiddenRoles.map(j=>`<button onclick="hiddenRoles=hiddenRoles.filter(x=>x!==${j});go('chat',${j})">恢复${nameOf(j)}</button>`).join(''))}
+function createRole(){
+ modal.close()
+ popup('新建角色','<form onsubmit="add(event)"><input required maxlength="12" pattern=".*\\S.*" aria-label="名字" placeholder="角色名字"><select aria-label="头像"><option>☀</option><option>✿</option><option>◒</option><option>✎</option></select><button class="primary">创建</button></form>')
+}
+function add(e){
+ e.preventDefault()
+ const [field,icon]=e.target.elements
+ if(people.some(p=>p[0]===safe(field.value))){field.setCustomValidity('换个名字吧');field.oninput=()=>field.setCustomValidity('');field.reportValidity();return}
+ people.push([safe(field.value),icon.value]);go('chat',people.length-1)
+}
+function render(){
+ const roster=visible().map(person).join('')
+ const wait='<h1>等我处理</h1>'+ (pending.map(review).join('')||'<p>都处理好了。</p>')
+ const board='<h1>本周交付</h1><div class="grid">'+visible().map(j=>'<aside>'+person(j)+shelf(j)+'</aside>').join('')+'</div>'
+ const thread='<article>'+chat(selected)+(mode==='a'?'':'<hr>'+shelf(selected))+'</article>'
+ document.querySelector('#app').innerHTML=`<header><strong>今日待办</strong>
+ ${mode==='c'?'<button onclick="go(\'board\')">本周交付</button>':''}
+ <button onclick="go('wait')" class="${view==='wait'?'primary':''}">等我处理 · ${pending.length}</button>
+ <button onclick="manage()">同事名册</button>
+ ${mode==='b'?'':'<button class="primary" onclick="createRole()">新建角色</button>'}</header>
+ <main>${mode==='a'?'<nav>'+roster+'</nav>':mode==='b'?'<div class="row">'+roster+'</div>':''}
+ ${view==='board'?board:view==='wait'?'<article>'+wait+'</article>':thread}
+ ${mode==='a'?'<aside>'+ (view==='wait'?'点同事的名字，回到你们的对话。':shelf(selected))+'</aside>':''}</main>`
+}
+render()
+</script></body></html>

@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { ChevronDown, ChevronRight, Sparkles } from 'lucide-react';
 import type { TurnSkillActivity } from '@shared/contract/turnTimeline';
-import { resolveSkillName } from '@shared/resolveSkillName';
+import { skillDisplayName } from '../../../utils/skillDisplayName';
 import { useI18n } from '../../../hooks/useI18n';
 import { Button } from '../../primitives/Button';
 
@@ -9,10 +9,12 @@ import { Button } from '../../primitives/Button';
 export const SkillActivityBanner: React.FC<{ activity: TurnSkillActivity }> = ({ activity }) => {
   const { t, language } = useI18n();
   const [expanded, setExpanded] = useState(false);
-  const labels = activity.items.map((item) => {
-    const name = resolveSkillName(item.skillId, language, '');
-    return name ? `${name} · ${t.skillTimeline[item.action]}` : t.toolStepHumanize.skillFallback;
-  });
+  const rows = activity.items.map((item, index) => ({
+    key: `${item.skillId}-${item.action}-${index}`,
+    name: skillDisplayName(item.skillId, language, t, ''),
+    action: t.skillTimeline[item.action],
+  }));
+  const labels = rows.map(({ name, action }) => name ? `${name} · ${action}` : t.toolStepHumanize.skillFallback);
   const summary = [...new Set(labels)].join(t.toolStepHumanize.listSeparator);
   return (
     <div className="py-0.5 text-sm text-zinc-500" data-testid="skill-activity-banner">
@@ -27,10 +29,10 @@ export const SkillActivityBanner: React.FC<{ activity: TurnSkillActivity }> = ({
       </Button>
       {expanded && (
         <div className="ml-7 mt-1 space-y-1 text-[13px] leading-5 text-zinc-500">
-          {activity.items.map((item, index) => (
-            <div key={`${item.skillId}-${item.action}-${index}`} className="flex min-w-0 items-center gap-1.5">
-              <span className="min-w-0 truncate text-zinc-400">{resolveSkillName(item.skillId, language, t.turnSections.skills)}</span>
-              <span className="shrink-0">{t.skillTimeline[item.action]}</span>
+          {rows.map(({ key, name, action }) => (
+            <div key={key} className="flex min-w-0 items-center gap-1.5">
+              <span className="min-w-0 truncate text-zinc-400">{name || t.turnSections.skills}</span>
+              <span className="shrink-0">{action}</span>
             </div>
           ))}
         </div>

@@ -4,6 +4,7 @@ import { DOCTOR_FIX_CODES } from '../../../shared/constants/doctor';
 import type { ManagedBrowserExternalBridgeState } from '../../../shared/contract/desktop';
 import { BROWSER_RELAY_PROTOCOL_VERSION_V2 } from '../../../shared/contract/browserRelay';
 import type { DoctorItem } from '../types';
+import { doctorCopy } from '../i18n/doctorCopy';
 
 type PathExists = (path: string) => boolean;
 
@@ -27,34 +28,43 @@ export function checkBrowserRelay(
   state: ManagedBrowserExternalBridgeState,
   pathExists: PathExists = existsSync,
 ): DoctorItem[] {
+  const { names, browserRelay: copy } = doctorCopy();
   const installed = extensionAvailable(state, pathExists);
   const protocol = `protocol ${BROWSER_RELAY_PROTOCOL_VERSION_V2}`;
-  const tabSummary = `${state.connectedTabCount || 0} connection(s), ${state.attachedTabCount || 0} active lease(s)`;
+  const connected = state.connectedTabCount ?? 0;
+  const attached = state.attachedTabCount ?? 0;
+  const tabSummary = `${connected} connection(s), ${attached} active lease(s)`;
+  const manifest = installed ? 'Packaged extension manifest found.' : 'Packaged extension manifest not found.';
   const base = {
     category: 'provider_health' as const,
-    name: 'Browser Relay V2',
+    name: names.browserRelay,
+    rawDetails: protocol,
+    includeDetailsInText: true,
   };
 
   if (state.status === 'connected') {
     return [{
       ...base,
       status: installed ? 'pass' : 'warn',
-      message: `connected · ${protocol} · ${tabSummary}`,
-      details: 'Pairing is local-only; every tab requires an explicit owner/domain/action/time-scoped lease.',
+      message: copy.connected,
+      details: copy.connectionCounts(connected, attached),
+      rawDetails: `${protocol} · ${tabSummary}\nPairing is local-only; every tab requires an explicit owner/domain/action/time-scoped lease.`,
       ...(!installed ? {
-        suggestion: 'The connected extension path is unavailable to this build. Reinstall or reload the packaged extension before the next run.',
+        suggestion: copy.reinstall,
         fix: { code: DOCTOR_FIX_CODES.OPEN_BROWSER_RELAY_SETTINGS },
       } : {}),
     }];
   }
 
   if (state.status === 'error') {
+    const cause = safeRelayError(state.lastError) || safeRelayError(state.reason);
     return [{
       ...base,
       status: 'fail',
-      message: `error · ${protocol}`,
-      details: safeRelayError(state.lastError) || safeRelayError(state.reason),
-      suggestion: 'Reload the extension shipped with this Agent Neo build, then rerun doctor. Protocol or capability mismatch must not be bypassed.',
+      message: copy.error,
+      details: cause,
+      rawDetails: [protocol, cause].filter(Boolean).join('\n'),
+      suggestion: copy.reload,
       fix: { code: DOCTOR_FIX_CODES.OPEN_BROWSER_RELAY_SETTINGS },
     }];
   }
@@ -63,11 +73,12 @@ export function checkBrowserRelay(
     return [{
       ...base,
       status: 'warn',
-      message: `listening · ${protocol} · waiting for extension handshake`,
-      details: installed ? 'Packaged extension manifest found.' : 'Packaged extension manifest not found.',
+      message: copy.listening,
+      details: installed ? copy.extensionFound : copy.extensionMissing,
+      rawDetails: `${protocol}\n${manifest}`,
       suggestion: installed
-        ? 'Open Chrome, reload the packaged extension, and wait for the automatic local pairing handshake.'
-        : 'Restore the packaged Browser Relay extension before enabling Relay tasks.',
+        ? copy.pair
+        : copy.restore,
       fix: { code: DOCTOR_FIX_CODES.OPEN_BROWSER_RELAY_SETTINGS },
     }];
   }
@@ -76,9 +87,10 @@ export function checkBrowserRelay(
     return [{
       ...base,
       status: 'warn',
-      message: `stopped · ${protocol}`,
-      details: installed ? 'Packaged extension manifest found.' : 'Packaged extension manifest not found.',
-      suggestion: 'Start Browser Relay from the Browser Surface panel, then rerun doctor after the extension connects.',
+      message: copy.stopped,
+      details: installed ? copy.extensionFound : copy.extensionMissing,
+      rawDetails: `${protocol}\n${manifest}`,
+      suggestion: copy.start,
       fix: { code: DOCTOR_FIX_CODES.OPEN_BROWSER_RELAY_SETTINGS },
     }];
   }
@@ -86,8 +98,8 @@ export function checkBrowserRelay(
   return [{
     ...base,
     status: 'fail',
-    message: `unsupported · ${protocol}`,
-    suggestion: 'Use a build that includes Browser Relay V2 or choose the isolated Managed Browser provider.',
+    message: copy.unsupported,
+    suggestion: copy.switchBrowser,
     fix: { code: DOCTOR_FIX_CODES.OPEN_BROWSER_RELAY_SETTINGS },
   }];
 }

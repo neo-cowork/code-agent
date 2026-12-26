@@ -14,6 +14,7 @@ import type {
   ToolResult,
 } from '../../../protocol/tools';
 import { getConnectorRegistry } from '../../../connectors';
+import { stoppableWhileWaiting } from '../../../connectors/native/waitStop';
 import { formatConnectorUnavailableMessage } from './connectorStatusText';
 import { createFailedReceiptArtifact, createVirtualArtifact } from '../../artifacts/artifactMeta';
 import {
@@ -57,7 +58,7 @@ async function executeRemindersDelete(
   const { separator, reminders: copy, appleScriptFailure } = getHostConnectorCopy(locale);
   try {
     const undoMetadata = await captureReminderBefore(connector, args);
-    const result = await connector.execute('delete_reminder', args);
+    const result = await stoppableWhileWaiting(ctx.abortSignal, () => connector.execute('delete_reminder', args));
     const reminder = result.data as {
       id: string;
       list: string;

@@ -3,6 +3,7 @@
 //! Three plain `pub fn`s consumed only by the token-protected loopback bridge, never
 //! exposed as Tauri webview commands:
 //! - `authorization_status` — passive, `+[EKEventStore authorizationStatusForEntityType:]`, never prompts;
+//! - `reminders_authorization_status` — the same passive read for reminders (macOS asks about them separately);
 //! - `request_full_access` — the only prompting call, fired after a click token; returns
 //!   immediately (the host confirms the answer by polling the passive status);
 //! - `list_events` — read-only, events starting in `[from_ms, to_ms)`; the bridge re-checks
@@ -26,11 +27,10 @@ pub fn last_request_answer() -> Option<bool> {
     }
 }
 
-/// The status every route trusts. 11-15 real run: after "Allow Full Access" in our own dialog the class method
-/// kept answering notDetermined (0) in this process. The completion is EventKit's own answer to this process,
-/// so a notDetermined class read after a granted completion counts as full access; nothing else is upgraded.
-pub fn effective_status(raw: i64, answer: Option<bool>) -> i64 {
-    if raw == 0 && answer == Some(true) { FULL_ACCESS } else { raw }
+/// After Allow, EventKit can still report notDetermined (0) in this process.
+/// Trust the grant in that case only if a fresh store can see calendars; the grant may have been reset.
+pub fn effective_status(raw: i64, answer: Option<bool>, calendars_visible: bool) -> i64 {
+    if raw == 0 && answer == Some(true) && calendars_visible { FULL_ACCESS } else { raw }
 }
 
 /// Window and count caps for one read; the reminder asks for 2 minutes.
@@ -68,15 +68,25 @@ mod imp {
 
     /// EKEntityTypeEvent
     const ENTITY_EVENT: isize = 0;
+    /// EKEntityTypeReminder
+    const ENTITY_REMINDER: isize = 1;
 
     fn store_class() -> Result<&'static AnyClass, String> {
         AnyClass::get(c"EKEventStore").ok_or_else(|| "EKEventStore class not found".to_string())
     }
 
-    pub(super) fn authorization_status() -> Result<i64, String> {
+    fn status_for(entity: isize) -> Result<i64, String> {
         let cls = store_class()?;
-        let status: isize = unsafe { msg_send![cls, authorizationStatusForEntityType: ENTITY_EVENT] };
+        let status: isize = unsafe { msg_send![cls, authorizationStatusForEntityType: entity] };
         Ok(status as i64)
+    }
+
+    pub(super) fn authorization_status() -> Result<i64, String> {
+        status_for(ENTITY_EVENT)
+    }
+
+    pub(super) fn reminders_authorization_status() -> Result<i64, String> {
+        status_for(ENTITY_REMINDER)
     }
 
     pub(super) fn request_full_access() -> Result<(), String> {
@@ -156,6 +166,11 @@ pub fn authorization_status() -> Result<i64, String> {
 }
 
 #[cfg(target_os = "macos")]
+pub fn reminders_authorization_status() -> Result<i64, String> {
+    imp::reminders_authorization_status()
+}
+
+#[cfg(target_os = "macos")]
 pub fn request_full_access() -> Result<(), String> {
     imp::request_full_access()
 }
@@ -167,6 +182,11 @@ pub fn list_events(from_ms: i64, to_ms: i64) -> Result<Vec<CalendarEvent>, Strin
 
 #[cfg(not(target_os = "macos"))]
 pub fn authorization_status() -> Result<i64, String> {
+    Err("env_assist_calendar is only supported on macOS".to_string())
+}
+
+#[cfg(not(target_os = "macos"))]
+pub fn reminders_authorization_status() -> Result<i64, String> {
     Err("env_assist_calendar is only supported on macOS".to_string())
 }
 
@@ -205,13 +225,15 @@ mod tests {
     }
 
     #[test]
-    fn effective_status_trusts_a_granted_completion_only_over_not_determined() {
-        assert_eq!(effective_status(0, Some(true)), FULL_ACCESS);
-        assert_eq!(effective_status(0, None), 0);
-        assert_eq!(effective_status(0, Some(false)), 0);
+    fn effective_status_requires_visible_calendars_to_trust_a_granted_completion() {
+        assert_eq!(effective_status(0, Some(true), true), FULL_ACCESS);
+        assert_eq!(effective_status(0, Some(true), false), 0);
+        assert_eq!(effective_status(0, None, true), 0);
+        assert_eq!(effective_status(0, Some(false), true), 0);
+        assert_eq!(effective_status(FULL_ACCESS, Some(true), false), FULL_ACCESS);
         // A real refusal / write-only / restriction is never upgraded by an old completion.
         for raw in [1, 2, 4] {
-            assert_eq!(effective_status(raw, Some(true)), raw);
+            assert_eq!(effective_status(raw, Some(true), true), raw);
         }
     }
 
@@ -224,8 +246,10 @@ mod tests {
     #[cfg(target_os = "macos")]
     #[test]
     fn passive_status_reads_without_prompting() {
-        let status = authorization_status().expect("authorizationStatusForEntityType should succeed");
-        assert!((0..=4).contains(&status), "unexpected EKAuthorizationStatus {status}");
+        for read in [authorization_status, reminders_authorization_status] {
+            let status = read().expect("authorizationStatusForEntityType should succeed");
+            assert!((0..=4).contains(&status), "unexpected EKAuthorizationStatus {status}");
+        }
     }
 
     /// Exercises every EventKit selector the read path sends (objc2 checks encodings in debug builds).

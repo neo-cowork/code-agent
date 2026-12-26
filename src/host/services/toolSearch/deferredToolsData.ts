@@ -375,6 +375,13 @@ export const DEFERRED_TOOLS_META: DeferredToolMeta[] = [
     source: 'builtin',
   },
   {
+    name: 'point_on_screen',
+    shortDescription: 'Mark one on-screen control for the user; does not click',
+    tags: ['vision'],
+    aliases: ['point', 'mark control', 'show where to click'],
+    source: 'builtin',
+  },
+  {
     name: 'desktop_context_now',
     shortDescription: '读取最新的本机桌面上下文',
     tags: ['memory', 'vision'],
@@ -889,6 +896,14 @@ export const DEFERRED_TOOLS_META: DeferredToolMeta[] = [
     source: 'builtin',
   },
   {
+    name: 'list_scheduled_tasks',
+    omitFromPromptSummary: true,
+    shortDescription: 'Read scheduled tasks across roles, including paused tasks and next runs',
+    tags: ['planning'],
+    aliases: ['list scheduled tasks', 'scheduled task inventory', '定时任务列表', '名下在跑什么'],
+    source: 'builtin',
+  },
+  {
     name: 'schedule_task',
     shortDescription: 'Open a scheduled-task draft card; creates nothing until the user confirms',
     tags: ['planning'],
@@ -901,6 +916,22 @@ export const DEFERRED_TOOLS_META: DeferredToolMeta[] = [
     tags: ['planning'],
     aliases: ['set proactivity', 'role proactivity', '每天只说一次', '一天一次', '别报天气', '少烦我', '太吵了', '别打扰我', '免打扰', '改主动性'],
     source: 'builtin',
+  },
+  {
+    name: 'view_settings',
+    shortDescription: 'Show Agent Neo app settings that can be changed from chat',
+    tags: ['planning'],
+    aliases: ['settings', 'preferences', '查看设置', '偏好设置', '快捷键'],
+    source: 'builtin',
+    omitFromPromptSummary: true,
+  },
+  {
+    name: 'change_setting',
+    shortDescription: 'Change an Agent Neo app setting (theme, language, shortcuts, default model, voice) or undo it',
+    tags: ['planning'],
+    aliases: ['change settings', 'dark mode', '改设置', '深色模式', '字太小', '改快捷键', '换默认模型', '撤销设置'],
+    source: 'builtin',
+    omitFromPromptSummary: true,
   },
   {
     name: 'propose_team_recipe',

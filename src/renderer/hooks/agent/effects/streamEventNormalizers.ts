@@ -1,18 +1,18 @@
 // Validation constant sets + pure normalize/parse helpers extracted from useConversationStreamEffects.
+import type { TurnQualitySummary } from '@shared/contract/turnQuality';
 import type {
   BillingMode,
   AgentEngineCapability,
   AgentEngineFailureCategory,
   AgentEngineFailureDiagnostics,
   AgentEngineReliability,
-  HookTriggerEventData,
-  HookStartedEventData,
   Message,
   ModelCapabilityNeed,
   ModelCostPolicy,
   ModelDecisionEventData,
   ModelDecisionReason,
   ModelExternalEngineSnapshot,
+  ModelFallbackRoute,
   ModelFallbackStrategy,
   ModelFallbackToolPolicy,
   ModelFallbackTraceStep,
@@ -56,6 +56,7 @@ const MODEL_DECISION_REASONS = new Set(Object.keys({
   'strategy-deep': true,
   'strategy-vision': true,
   'capability-vision': true,
+  'capability-fallback': true,
   'fallback-availability': true,
 } satisfies Record<ModelDecisionReason, true>));
 
@@ -337,6 +338,21 @@ function normalizeModelProviderIdentity(value: unknown): ModelProviderIdentity |
   };
 }
 
+function normalizeFallbackEndpoint(value: unknown): ModelFallbackRoute['from'] | undefined {
+  if (!isRecord(value)) return undefined;
+  const provider = getStringField(value, 'provider');
+  if (!provider) return undefined;
+  const model = getStringField(value, 'model');
+  return { provider, ...(model ? { model } : {}) };
+}
+
+function normalizeModelFallbackRoute(value: unknown): ModelFallbackRoute | undefined {
+  if (!isRecord(value)) return undefined;
+  const from = normalizeFallbackEndpoint(value.from);
+  const to = normalizeFallbackEndpoint(value.to);
+  return from && to ? { from, to } : undefined;
+}
+
 function normalizeExternalEngineReliability(value: unknown): AgentEngineReliability | undefined {
   if (!isRecord(value)) return undefined;
   const cliStatus = getEnumField(value, 'cliStatus', AGENT_ENGINE_CLI_STATUSES);
@@ -512,6 +528,10 @@ function normalizeToolStrategyDiagnostics(value: unknown): ModelToolStrategyDiag
   const mcpServerIds = Array.isArray(value.mcpServerIds)
     ? value.mcpServerIds.filter((item): item is string => typeof item === 'string' && item.length > 0)
     : undefined;
+  const evidence = isRecord(value.programmaticEvidence) ? value.programmaticEvidence : {};
+  const workflowExperiment = getBooleanField(evidence, 'workflowExperiment');
+  const selected = getBooleanField(evidence, 'selected');
+  const succeeded = getBooleanField(evidence, 'succeeded');
   const tokenSavings = isRecord(value.tokenSavings)
     ? (() => {
       const status = getEnumField(value.tokenSavings, 'status', TOOL_TOKEN_SAVINGS_STATUSES);
@@ -608,6 +628,13 @@ function normalizeToolStrategyDiagnostics(value: unknown): ModelToolStrategyDiag
     ...(mcpServerIds && mcpServerIds.length > 0 ? { mcpServerIds } : {}),
     programmaticToolCalling,
     programmaticToolCount,
+    ...(workflowExperiment !== undefined ? {
+      programmaticEvidence: {
+        workflowExperiment,
+        ...(selected !== undefined ? { selected } : {}),
+        ...(selected && succeeded !== undefined ? { succeeded } : {}),
+      },
+    } : {}),
     ...(tokenSavings ? { tokenSavings } : {}),
   };
 }
@@ -690,8 +717,9 @@ export function normalizeStandaloneMessagePayload(data: unknown): Message | null
   }
   if (data.role !== 'assistant' || !id.startsWith('env-assist:') || !isRecord(data.metadata)) return null;
 
+  // Every env-assist card is a stored row that a reload draws, whether or not its run waits for the user.
   const notice = EnvAssistNoticeSchema.safeParse(data.metadata.envAssist);
-  if (timestamp === undefined || !notice.success || (!notice.data.parkedToolCallId && notice.data.sentenceKey !== 'env.reused.mail') || id !== `env-assist:${notice.data.id}`) return null;
+  if (timestamp === undefined || !notice.success || id !== `env-assist:${notice.data.id}`) return null;
   return { id, role: 'assistant', content, timestamp, metadata: { ...data.metadata, envAssist: notice.data } };
 }
 
@@ -784,7 +812,26 @@ function normalizeContentParts(value: unknown): Message['contentParts'] | undefi
   return parts.length > 0 ? parts : undefined;
 }
 
-function normalizeAssistantHandoffMetadata(value: unknown): AssistantMessagePayload['metadata'] {
+// Live commits carry the same summary as hydrated messages. The reply header
+// uses its actual agent, which can differ from the one requested by the user.
+function isTurnQualitySummary(value: unknown): value is TurnQualitySummary {
+  if (!isRecord(value)) return false;
+  const { strategy, memory, score, capabilities, warnings, agentScorecard } = value;
+  if (!isRecord(strategy) || typeof strategy.model !== 'string' || typeof strategy.provider !== 'string'
+    || !isRecord(memory) || !Array.isArray(memory.blocks)
+    || !memory.blocks.every(block => isRecord(block) && (block.items === undefined
+      || (Array.isArray(block.items) && block.items.every(isRecord))))
+    || !isRecord(score) || !Array.isArray(score.breakdown)
+    || !score.breakdown.every(item => isRecord(item) && Array.isArray(item.reasons))) return false;
+  if (warnings !== undefined && (!Array.isArray(warnings) || !warnings.every(w => typeof w === 'string'))) return false;
+  if (agentScorecard !== undefined && (!isRecord(agentScorecard)
+    || !isRecord(agentScorecard.score) || typeof agentScorecard.model !== 'string')) return false;
+  return capabilities === undefined || (isRecord(capabilities)
+    && ['agentId', 'agentName', 'requestedAgentId'].every(key =>
+      capabilities[key] === undefined || typeof capabilities[key] === 'string'));
+}
+
+function normalizeAssistantMetadata(value: unknown): AssistantMessagePayload['metadata'] {
   if (!isRecord(value)) return undefined;
   const correlation = isRecord(value.correlation) ? value.correlation : {};
   const turnId = getStringField(correlation, 'turnId');
@@ -792,8 +839,10 @@ function normalizeAssistantHandoffMetadata(value: unknown): AssistantMessagePayl
   const preview = isRecord(value.backgroundTaskPreannounce) ? value.backgroundTaskPreannounce : {};
   const text = getStringField(preview, 'text');
   const run = turnId ? { turnId, ...(traceId ? { traceId } : {}) } : undefined;
-  if (!run && !text) return undefined;
+  const turnQuality = isTurnQualitySummary(value.turnQuality) ? value.turnQuality : undefined;
+  if (!run && !text && !turnQuality) return undefined;
   return {
+    ...(turnQuality ? { turnQuality } : {}),
     ...(run ? { correlation: run } : {}),
     ...(text ? { backgroundTaskPreannounce: {
       text, title: getStringField(preview, 'title'), toolCallId: getStringField(preview, 'toolCallId'),
@@ -807,7 +856,7 @@ export function normalizeAssistantMessagePayload(data: unknown): AssistantMessag
   const artifacts = normalizeArtifacts(data.artifacts);
   const contentParts = normalizeContentParts(data.contentParts);
   const modelDecision = normalizeModelDecisionPayload(data.modelDecision);
-  const metadata = normalizeAssistantHandoffMetadata(data.metadata);
+  const metadata = normalizeAssistantMetadata(data.metadata);
   return {
     ...(getStringField(data, 'id') ? { id: getStringField(data, 'id') } : {}),
     ...(getStringField(data, 'turnId') ? { turnId: getStringField(data, 'turnId') } : {}),
@@ -870,6 +919,7 @@ export function normalizeModelDecisionPayload(data: unknown): ModelDecisionEvent
   }
 
   const fallbackKind = getEnumField(data, 'fallbackKind', MODEL_FALLBACK_KINDS);
+  const fallbackRoute = normalizeModelFallbackRoute(data.fallbackRoute);
   const fallbackCapability = getStringField(data, 'fallbackCapability');
   const strategySummary = getStringField(data, 'strategySummary');
   const complexityScore = getNumberField(data, 'complexityScore');
@@ -895,6 +945,7 @@ export function normalizeModelDecisionPayload(data: unknown): ModelDecisionEvent
     ...(getStringField(data, 'turnId') ? { turnId: getStringField(data, 'turnId') } : {}),
     ...(getNumberField(data, 'timestamp') !== undefined ? { timestamp: getNumberField(data, 'timestamp') } : {}),
     ...(fallbackKind ? { fallbackKind } : {}),
+    ...(fallbackRoute ? { fallbackRoute } : {}),
     ...(fallbackCapability ? { fallbackCapability } : {}),
     ...(strategySummary ? { strategySummary } : {}),
     ...(complexityScore !== undefined ? { complexityScore } : {}),
@@ -941,71 +992,4 @@ export function normalizeModelFallbackPayload(data: unknown): ModelFallbackPaylo
   };
 }
 
-export function normalizeHookTriggerData(data: unknown): HookTriggerEventData | null {
-  if (!data || typeof data !== 'object') {
-    return null;
-  }
-
-  const raw = data as Partial<HookTriggerEventData>;
-  const sources = Array.isArray(raw.sources)
-    ? raw.sources.filter((source): source is 'global' | 'project' => source === 'global' || source === 'project')
-    : [];
-  const hookType = raw.hookType === 'decision' || raw.hookType === 'observer'
-    ? raw.hookType
-    : 'observer';
-  if (
-    typeof raw.timestamp !== 'number'
-    || typeof raw.event !== 'string'
-    || (raw.action !== 'allow' && raw.action !== 'block')
-    || typeof raw.durationMs !== 'number'
-    || typeof raw.hookCount !== 'number'
-  ) {
-    return null;
-  }
-
-  return {
-    timestamp: raw.timestamp,
-    event: raw.event,
-    action: raw.action,
-    durationMs: raw.durationMs,
-    hookCount: raw.hookCount,
-    modified: Boolean(raw.modified),
-    sources,
-    hookType,
-    ...(Array.isArray(raw.names)
-      ? { names: raw.names.filter((name): name is string => typeof name === 'string') }
-      : {}),
-    ...(typeof raw.errorCount === 'number' ? { errorCount: raw.errorCount } : {}),
-    // message 刻意不透传：hook 的完整输出是任意文本（实测漏过整份记忆索引），
-    // 只留 host 观测日志；渲染层唯一允许看到的 hook 文本是单行决策摘要 reason。
-    // 纵深防御——即使投影/组件失守，store 里也根本没有 message 可拿。
-    ...(typeof raw.reason === 'string' ? { reason: raw.reason } : {}),
-    ...(typeof raw.sessionId === 'string' ? { sessionId: raw.sessionId } : {}),
-    ...(typeof raw.turnId === 'string' ? { turnId: raw.turnId } : {}),
-    ...(typeof raw.toolName === 'string' ? { toolName: raw.toolName } : {}),
-    ...(typeof raw.matcher === 'string' ? { matcher: raw.matcher } : {}),
-  };
-}
-
-export function normalizeHookStartedData(data: unknown): HookStartedEventData | null {
-  if (!data || typeof data !== 'object') {
-    return null;
-  }
-
-  const raw = data as Partial<HookStartedEventData>;
-  if (typeof raw.timestamp !== 'number' || typeof raw.event !== 'string') {
-    return null;
-  }
-
-  return {
-    timestamp: raw.timestamp,
-    event: raw.event,
-    ...(Array.isArray(raw.names)
-      ? { names: raw.names.filter((name): name is string => typeof name === 'string') }
-      : {}),
-    ...(typeof raw.sessionId === 'string' ? { sessionId: raw.sessionId } : {}),
-    ...(typeof raw.turnId === 'string' ? { turnId: raw.turnId } : {}),
-    ...(typeof raw.toolName === 'string' ? { toolName: raw.toolName } : {}),
-    ...(typeof raw.matcher === 'string' ? { matcher: raw.matcher } : {}),
-  };
-}
+export { normalizeHookTriggerData, normalizeHookStartedData } from './hookEventNormalizers';

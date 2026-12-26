@@ -128,3 +128,45 @@ describe('正文中文名图片的实际 src', () => {
     expect(pathParam).toBe(ascii);
   });
 });
+
+describe('MessageContent sample previews', () => {
+  it('renders three bare absolute sample PNG paths with spaces', async () => {
+    const content = [
+      '![corporate](/tmp/Q3 Review/theme-samples/corporate.png)',
+      '![minimal](/tmp/Q3 Review/theme-samples/minimal.png)',
+      '![bold-editorial](/tmp/Q3 Review/theme-samples/bold-editorial.png)',
+    ].join('\n\n');
+    const { container } = render(<MessageContent content={content} />);
+    const images = await within(container).findAllByRole('img');
+    expect(images).toHaveLength(3);
+    for (const [index, theme] of ['corporate', 'minimal', 'bold-editorial'].entries()) {
+      const request = new URL(images[index].getAttribute('src') || '/', location.href);
+      expect(request.origin).toBe(location.origin);
+      expect(request.pathname).toBe('/api/workspace/file');
+      expect(request.searchParams.getAll('path')).toEqual([`/tmp/Q3 Review/theme-samples/${theme}.png`]);
+    }
+    expect(container.textContent).not.toContain('![');
+    expect(container.textContent).not.toContain('/tmp/');
+  });
+
+  it('preserves wrapped and encoded images, code examples and unrelated destinations', async () => {
+    const example = '![sample](/tmp/Q3 Review/a.png)';
+    const content = [
+      '![wrapped](</tmp/Q3 Review/a.png>)',
+      '![encoded](/tmp/Q3%20Review/b.png)',
+      '`' + example + '`',
+      '~~~md\n' + example + '\n~~~',
+      '[notes](/tmp/Q3 Review/c.png)',
+      '![remote](https://example.test/Q3 Review/d.png)',
+      '![network](//example.test/Q3 Review/e.png)',
+    ].join('\n\n');
+    const { container } = render(<MessageContent content={content} />);
+    const images = await within(container).findAllByRole('img');
+    expect(images.map(image => new URL(image.getAttribute('src') || '/', location.href).searchParams.get('path')))
+      .toEqual(['/tmp/Q3 Review/a.png', '/tmp/Q3 Review/b.png']);
+    expect(container.textContent?.split(example)).toHaveLength(3);
+    expect(container.textContent).toContain('[notes](/tmp/Q3 Review/c.png)');
+    expect(container.textContent).toContain('![remote](https://example.test/Q3 Review/d.png)');
+    expect(container.textContent).toContain('![network](//example.test/Q3 Review/e.png)');
+  });
+});

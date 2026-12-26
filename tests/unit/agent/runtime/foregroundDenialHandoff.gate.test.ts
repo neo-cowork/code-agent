@@ -743,8 +743,7 @@ describe('foreground narrowing gate', () => {
     expect(tasks[0]?.options?.executionIntent).toEqual(executionIntent);
   });
 
-  // 交接标题保留词间空格：折叠空白为单个空格、截 24 个码点、去掉尾部空格。
-  // 英文请求不能再粘成 Runoneshell… 这样的不可读串（前台拒绝同轮交接的任务名）。
+  // 交接标题保留词间空格：折叠空白为单个空格、按 48 列截断、去掉尾部空格。
   describe('handoff title keeps word spaces', () => {
     async function titleFromHandoff(prompt: string): Promise<string> {
       const ctx = prepare(prompt);
@@ -765,46 +764,47 @@ describe('foreground narrowing gate', () => {
       return tasks[0]?.title ?? '';
     }
 
-    it('english request keeps single spaces, <=24 code points, no glued run', async () => {
+    it('English words fill exactly 48 columns with single spaces', async () => {
       const title = await titleFromHandoff('Run one shell command that watches the downloads folder');
-      expect(title).toBe('Run one shell command');
-      expect(Array.from(title).length).toBeLessThanOrEqual(24);
+      expect(title).toBe('Run one shell command that watches the downloads');
+      expect(title.length).toBe(48);
       expect(title).toContain(' ');
       expect(title).not.toContain('Runoneshell');
     });
 
     it('pure chinese prompt without a clause boundary cuts at 24 after removing filler', async () => {
-      const prompt = '请帮我整理项目根目录下面的所有临时文件并且把结果汇总成一份简短的报告发给我';
-      const title = await titleFromHandoff(prompt);
+      const title = await titleFromHandoff('请帮我整理项目根目录下面的所有临时文件并且把结果汇总成一份简短的报告发给我');
       expect(title).toBe('整理项目根目录下面的所有临时文件并且把结果汇总成');
     });
 
     it('mixed zh/en prompt keeps single spaces around latin words', async () => {
       const title = await titleFromHandoff('帮我把 README 里面的安装步骤   翻译成英文，然后写到 notes.txt');
       expect(title).toBe('把 README 里面的安装步骤翻译成英文');
-      expect(Array.from(title).length).toBeLessThanOrEqual(24);
+      expect(title.replace(/\p{sc=Han}/gu, 'xx').length).toBeLessThanOrEqual(48);
     });
 
     it('newlines, tabs and space runs collapse to single spaces without edge spaces', async () => {
       const title = await titleFromHandoff('  Run\tone  shell\ncommand  that   watches\tthe folder  ');
-      expect(title).toBe('Run one shell command');
+      expect(title).toBe('Run one shell command that watches the folder');
       expect(title.startsWith(' ')).toBe(false);
       expect(title.endsWith(' ')).toBe(false);
       expect(title).not.toMatch(/\s{2,}/);
     });
 
-    it('a cut falling on a space does not leave a trailing space', async () => {
-      const title = await titleFromHandoff('Weekly sync notes for q 403 review please');
-      expect(title).toBe('Weekly sync notes for q');
+    it.each([
+      ['Weekly sync notes for q 403 review please', 'Weekly sync notes for q 403 review please'],
+      ['Weekly sync notes for q 403 review please today before noon', 'Weekly sync notes for q 403 review please today'],
+    ])('keeps whole words without trailing spaces in %s', async (prompt, expected) => {
+      const title = await titleFromHandoff(prompt);
+      expect(title).toBe(expected);
       expect(title.endsWith(' ')).toBe(false);
     });
 
-    // 任务名取用户原话的第一句：原缺陷那句按 24 截是「…请用 Bash 工」，半截词，还带着工具名。
     it.each([
       ['明天上午 9 点提醒我交报告。请用 Bash 工具执行多行 osascript（heredoc）建提醒', '明天上午 9 点提醒我交报告'],
       ['明天上午 9 点提醒我交报告。不用再确认，直接用 Bash 工具执行多行 osascript（heredoc）建提醒。', '明天上午 9 点提醒我交报告'],
-      // 英文句点不当句末（小数、缩写会误切）：仍按 24 个码点截。
-      ['Remind me at 9 tomorrow morning to hand in the report. Do not use Bash.', 'Remind me at 9 tomorrow'],
+      // 英文句点不当句末（小数、缩写会误切）：按 48 列截断后去掉末尾的 in the。
+      ['Remind me at 9 tomorrow morning to hand in the report. Do not use Bash.', 'Remind me at 9 tomorrow morning to hand'],
       ['。请用 Bash 工具建提醒', '。请用 Bash 工具建提醒'],
     ])('%s → %s', async (prompt, expected) => {
       expect(await titleFromHandoff(prompt)).toBe(expected);
@@ -823,7 +823,7 @@ describe('foreground narrowing gate', () => {
     expect(action).toBe('break');
     expect(getSessionCommandCenter().list(ctx.sessionId)).toHaveLength(0);
     expect(deps.injected.join('\n')).toContain('requested method');
-    expect(deps.injected.join('\n')).toContain(BACKGROUND_HANDOFF_SENTENCE);
+    expect(deps.injected.join('\n')).toContain('After acceptance, reply in the language of the user’s latest message with just one sentence saying you handed the work to a background task and will report the result when it finishes.');
     expect(assistantTexts(ctx)).toEqual([BACKGROUND_HANDOFF_PENDING_REPLY]);
     expect(logState.warn.mock.calls.map(([line]) => line)).toContain('Foreground denial handoff failed');
     expect(ledgerEvents.filter((row) => row.toolName === 'delegate_task')).toHaveLength(0);

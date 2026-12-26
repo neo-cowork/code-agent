@@ -20,7 +20,7 @@ vi.mock('../../../src/renderer/stores/appStore', () => ({
 }));
 vi.mock('../../../src/renderer/hooks/useI18n', async () => {
   const { zh } = await import('../../../src/renderer/i18n/zh');
-  return { useI18n: () => ({ t: zh }) };
+  return { useI18n: () => ({ t: zh, language: 'zh' as const }) };
 });
 import { InputAddMenu } from '../../../src/renderer/components/features/chat/ChatInput/InputAddMenu';
 
@@ -59,6 +59,7 @@ describe('InputAddMenu narrow dock', () => {
     fireEvent.mouseMove(menu, { clientX: 81, clientY: 351 });
     advance(100);
     expect(expanded('teams')).toBe('true');
+    expect(screen.getByRole('button', { name: '按任务分工' })).toBeTruthy();
   });
 
   it('cancels a pending switch on panel entry and switches immediately on click', () => {
@@ -73,6 +74,16 @@ describe('InputAddMenu narrow dock', () => {
     expect(expanded('experts')).toBe('true');
     advance(200);
     expect(expanded('experts')).toBe('true');
+  });
+
+  it('keeps the dock open while crossing Upload after leaving the category rows', () => {
+    fireEvent.click(button('skills'));
+    const upload = screen.getByRole('button', { name: '上传图片或文件' });
+    fireEvent.mouseLeave(row('skills'), { relatedTarget: upload });
+    fireEvent.mouseEnter(upload);
+    advance(250);
+    expect(expanded('skills')).toBe('true');
+    expect(screen.getByRole('textbox')).toBeTruthy();
   });
 
   it('cancels on leaving a band or closing the menu', () => {

@@ -1,8 +1,46 @@
 import { describe, expect, it, vi, afterEach } from 'vitest';
+import { CRON_TEMPLATES } from '../../../src/renderer/components/features/cron/cronTemplates';
 import { buildCronAgentPrompt } from '../../../src/host/cron/cronAgentPrompt';
 import { countPendingReviewByTask, extractCronAlertText, groupRunsByTask, parseCronRunDigest, readCronDigestReason } from '../../../src/shared/cronRunDigest';
 import { chineseIncompleteCronReply } from '../../fixtures/cronIncompleteReply';
 import { readableCronRunText, splitCronRunMessage } from '../../../src/shared/cronRunMessage';
+import { malformedCronReply } from './malformedCronReply';
+
+describe('cron reply boundaries', () => {
+  it('keeps the question, paired alert and delivery notice after a mismatched summary', () => {
+    expect(splitCronRunMessage(malformedCronReply)).toEqual([
+      { kind: 'text', text: expect.stringContaining('所以没有生成文件'), artifacts: [] },
+      { kind: 'summary', text: expect.stringContaining('需要你拍板的一件事'), artifacts: [] },
+      { kind: 'alert', text: '两个选题都查到了可用于通讯写作的新做法和明确启示。', artifacts: [] },
+      { kind: 'text', text: expect.stringContaining('交付物核对说明'), artifacts: [] },
+    ]);
+    const visible = readableCronRunText(malformedCronReply);
+    expect(visible).toContain('需要你拍板的一件事');
+    expect(visible).toContain('明确启示');
+    expect(visible).toContain('选题进展_2026-12-13.md（文件不存在）');
+    expect(visible).not.toMatch(/cron_|urgency|can_wait/);
+    expect(parseCronRunDigest(malformedCronReply)).toStrictEqual({ artifacts: [] });
+  });
+
+  it('uses the first closer even when a matching closer follows, and removes orphans', () => {
+    expect(splitCronRunMessage(
+      '<cron_snapshot>private</cron_summary><cron_alert>news</cron_snapshot>'
+      + '<cron_summary>urgency: can_wait\nresult\nartifact: report.md</cron_alert>after</cron_summary>ward',
+    )).toEqual([
+      { kind: 'alert', text: 'news', artifacts: [] },
+      { kind: 'summary', text: 'result', artifacts: ['report.md'] },
+      { kind: 'text', text: 'afterward', artifacts: [] },
+    ]);
+  });
+
+  it('renders paired blocks and only streams an unfinished alert body', () => {
+    const paired = '<cron_snapshot>private</cron_snapshot><cron_summary>result</cron_summary><cron_alert>news</cron_alert>';
+    expect(readableCronRunText(paired)).toBe('result\n\nnews');
+    expect(readableCronRunText(paired + '<cron_summary>draft')).toBe('result\n\nnews');
+    expect(readableCronRunText(paired + '<cron_snapshot>draft')).toBe('result\n\nnews');
+    expect(readableCronRunText(paired + '<cron_alert>draft')).toBe('result\n\nnews\n\ndraft');
+  });
+});
 
 describe('parseCronRunDigest', () => {
   it('parses the square-bracket reply from the Chinese no-folder run', () => {
@@ -212,10 +250,35 @@ describe('readCronDigestReason with a digest persisted by an earlier build', () 
 
 const plainLanguageSummaryInstruction = '结果摘要正文请用非技术读者也能看懂的日常用语，不要提及工具名、函数名、参数名、字段名、内部标识符或文件系统内部细节，只说明实际发生了什么，例如「你拒绝了创建提醒的请求，因此没有创建提醒」。';
 const incompleteOutcomeInstruction = '如果本次没有完成任务（例如缺少必要条件、必要步骤未获同意，或没有做出任务要求的结果），请在摘要中用日常用语说明原因，并在块内另起一行写 outcome: not_done。按要求检查后确认没有新情况属于完成任务，不要写这一行。';
+const availableSourcesInstruction = '凡是从两个或更多来源（日历、邮件、待办、消息、文件、网页等）收集信息并汇总的任务，无论名称、语言、来自模板还是用户自写，默认「有什么用什么」，应继续读取可用来源并交付汇总；提到某个来源不代表必读，只有用户明确说缺少它就不能继续或不算完成时才是必读，未读到必读来源须写 outcome: not_done。对允许「有什么用什么」的任务，若没有成功读取任何来源，或任一已连接来源读取失败（包括邮箱同步失败），仍须写 outcome: not_done。若已成功读取至少一个来源并按要求汇总，其他来源只是未连接或默认不读取（如个人聊天），则任务已完成，摘要中只需逐一点名并说明去哪里连接或开启，不写任何 outcome 行，也不要解释完成状态的判定。例如日历已读、提醒事项未连接的每日前瞻，以及邮箱已读、日历和提醒事项未连接的晨间分诊，都算完成。';
 /** The fixed templates below use a Chinese task, so the summary language rule is the Chinese one. */
 const summaryLanguageInstruction = '摘要和没有完成的原因都用中文写。';
 
 describe('buildCronAgentPrompt delivery digest instruction', () => {
+  it.each([
+    '晨间分诊，有什么用什么',
+    'Morning triage, use whatever is available',
+    '每天下班前，把这个文件夹里的 会议纪要.md 和我的提醒事项合成一份明天的待办清单，按截止时间排好。',
+    'Every evening, combine 会议纪要.md in this folder with my Reminders into a to-do list for tomorrow, ordered by due date. Write your reply in English.',
+  ])(
+    'distinguishes optional sources from failed reads immediately after the incomplete rule for %s',
+    (task) => {
+      const prompt = buildCronAgentPrompt(task, null, false);
+      expect(prompt).toContain(incompleteOutcomeInstruction + availableSourcesInstruction);
+      expect(prompt).not.toContain('每日前瞻、每日回顾、每周回顾等多来源');
+    },
+  );
+
+  describe.each(['zh', 'en'] as const)('multi-source templates (%s)', (locale) => {
+    it.each(['daily-lookahead', 'daily-review', 'weekly-review'])('applies the available-source rule to %s', (id) => {
+      const template = CRON_TEMPLATES.find((entry) => entry.id === id)!;
+      const { agentPrompt } = template.generate({}, locale);
+      const prompt = buildCronAgentPrompt(agentPrompt, null, false);
+      expect(prompt).toContain(agentPrompt);
+      expect(prompt).toContain(incompleteOutcomeInstruction + availableSourcesInstruction);
+    });
+  });
+
   it('includes the digest instruction in both modes and keeps snapshot guidance enabled', () => {
     const enabled = buildCronAgentPrompt('检查', null, true, new Date('2026-09-30T00:00:00.000Z'));
     const disabled = buildCronAgentPrompt('检查', null, false, new Date('2026-09-30T00:00:00.000Z'));
@@ -263,6 +326,7 @@ describe('buildCronAgentPrompt urgencyCriteria（N-CRON-MORNING-TRIAGE-URGENCY-R
   const ANCHOR = {
     prompt: "Today's date: 2099-12-31 (Thursday).",
     isoDate: '2099-12-31',
+    weekday: '星期四',
     year: 2099,
     month: 12,
     day: 31,
@@ -278,7 +342,7 @@ describe('buildCronAgentPrompt urgencyCriteria（N-CRON-MORNING-TRIAGE-URGENCY-R
   const hp = (t: string) => hostParts.find((x) => x.type === t)?.value;
   const hostLocal = `${hp('year')}-${hp('month')}-${hp('day')} ${hp('hour')}:${hp('minute')}`;
   const timeAnchor =
-    `【当前时间】2026-09-30T00:00:00.000Z（UTC）。时区 ${hostZone}，当地时间 ${hostLocal}，今天本地日期是 2099-12-31。`
+    `【当前时间】2026-09-30T00:00:00.000Z（UTC）。时区 ${hostZone}，当地时间 ${hostLocal}，今天本地日期是 2099-12-31（星期四）。`
     + `若要按「今天/本地当天」查询时间戳，直接用这两个算好的值，不要自己换算年份：`
     + `今天本地 00:00 = ${todayEpoch}（Unix 秒），次日本地 00:00 = ${tomorrowEpoch}（Unix 秒）。`
     + '其他相对时间以【当前时间】为基准，不要用你训练时的日期。';
@@ -289,6 +353,7 @@ describe('buildCronAgentPrompt urgencyCriteria（N-CRON-MORNING-TRIAGE-URGENCY-R
     '最后请在回复末尾追加简短的 <cron_summary>...</cron_summary> 块：先写结果摘要；只列出本次运行创建或修改的文件或产物，绝不列出仅读取的文件；每个产物另起一行，格式为 artifact: <path>。'
     + '摘要的第一行可以标注紧急程度，格式为 urgency: must_today|can_wait|fyi（must_today = 今天需要用户处理，can_wait = 可以稍后处理，fyi = 仅供参考）。'
     + incompleteOutcomeInstruction
+    + availableSourcesInstruction
     + plainLanguageSummaryInstruction
     + summaryLanguageInstruction;
   const denialInstruction = 'If a tool reports a user denial, the user clicked Deny on the approval card; a timeout is an automatic denial, not a user click; never say nobody can confirm, and in your summary name the declined step (explicitly say "you declined <step>" for a user denial) and state that nothing was done if no productive action succeeded.';
@@ -347,6 +412,7 @@ describe('buildCronAgentPrompt notifyWhen（N-CRON-RESTATE-HUMAN-WHEN）', () =>
   // 与 urgencyCriteria 使用同一套冻结锚点的方式，固定 notifyWhen 缺席时的完整模板。
   const ANCHOR = {
     isoDate: '2099-12-31',
+    weekday: '星期四',
     year: 2099,
     month: 12,
     day: 31,
@@ -362,7 +428,7 @@ describe('buildCronAgentPrompt notifyWhen（N-CRON-RESTATE-HUMAN-WHEN）', () =>
   const hp = (t: string) => hostParts.find((x) => x.type === t)?.value;
   const hostLocal = `${hp('year')}-${hp('month')}-${hp('day')} ${hp('hour')}:${hp('minute')}`;
   const timeAnchor =
-    `【当前时间】2026-09-30T00:00:00.000Z（UTC）。时区 ${hostZone}，当地时间 ${hostLocal}，今天本地日期是 2099-12-31。`
+    `【当前时间】2026-09-30T00:00:00.000Z（UTC）。时区 ${hostZone}，当地时间 ${hostLocal}，今天本地日期是 2099-12-31（星期四）。`
     + `若要按「今天/本地当天」查询时间戳，直接用这两个算好的值，不要自己换算年份：`
     + `今天本地 00:00 = ${todayEpoch}（Unix 秒），次日本地 00:00 = ${tomorrowEpoch}（Unix 秒）。`
     + '其他相对时间以【当前时间】为基准，不要用你训练时的日期。';
@@ -372,6 +438,7 @@ describe('buildCronAgentPrompt notifyWhen（N-CRON-RESTATE-HUMAN-WHEN）', () =>
     '最后请在回复末尾追加简短的 <cron_summary>...</cron_summary> 块：先写结果摘要；只列出本次运行创建或修改的文件或产物，绝不列出仅读取的文件；每个产物另起一行，格式为 artifact: <path>。'
     + '摘要的第一行可以标注紧急程度，格式为 urgency: must_today|can_wait|fyi（must_today = 今天需要用户处理，can_wait = 可以稍后处理，fyi = 仅供参考）。'
     + incompleteOutcomeInstruction
+    + availableSourcesInstruction
     + plainLanguageSummaryInstruction
     + summaryLanguageInstruction;
   const denialInstruction = 'If a tool reports a user denial, the user clicked Deny on the approval card; a timeout is an automatic denial, not a user click; never say nobody can confirm, and in your summary name the declined step (explicitly say "you declined <step>" for a user denial) and state that nothing was done if no productive action succeeded.';

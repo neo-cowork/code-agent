@@ -53,12 +53,15 @@ import { checkInboundAccess, type InboundAccessDecision } from '../inboundAccess
 import { hasChannelListenBinding } from '../channelListenRegistry';
 import { OVERFLOW_QUEUE_REPLY_MAX_CHARS } from '../../../shared/constants/sessionCommandCenter';
 import { buildFeishuListenChannelMessage } from './feishuListenMessage';
+import { resolveFeishuSenderName } from './feishuSenderName';
 import { inboundAccessText } from '../inboundAccessI18n';
 import type { InboundPairingRequest } from '../inboundPairingService';
 import { CHANNEL_INGRESS } from '../../../shared/constants';
 import { getAuditLogger } from '../../security/auditLogger';
 import { buildFeishuCardActionPayload } from './feishuCardAction';
 import { openFeishuWebSocket, type FeishuWsSession } from './feishuWsSession';
+import { feishuReportTarget } from './reportTarget';
+import { handleFeishuReportCallback, sendFeishuReportPart } from './feishuReportCallback';
 
 const logger = createLogger('FeishuChannel');
 
@@ -76,6 +79,7 @@ export class FeishuChannel extends BaseChannelPlugin {
   private wsClient: lark.WSClient | null = null;
   private wsSession: FeishuWsSession | null = null;
   get feishuSharedAppDetected(): boolean | undefined { return this.wsSession?.sharedAppDetected; }
+  get feishuAppId(): string | undefined { return this.feishuConfig?.appId; }
   private _lastInboundAt: number | undefined;
   get lastInboundAt(): number | undefined { return this._lastInboundAt; }
   private botOpenId: string | null = null;
@@ -193,7 +197,7 @@ export class FeishuChannel extends BaseChannelPlugin {
     this.messageIdMap.clear();
   }
 
-  async sendMessage(options: SendMessageOptions): Promise<SendMessageResult> {
+  async sendMessage(options: SendMessageOptions & { threadOnly?: boolean }): Promise<SendMessageResult> {
     logger.info(`${this.meta.name}Channel.sendMessage called`, {
       chatId: options.chatId,
       contentLength: options.content?.length || 0,
@@ -212,12 +216,76 @@ export class FeishuChannel extends BaseChannelPlugin {
     }
 
     try {
+      // 构建消息内容
+      const serializedContent = JSON.stringify(this.buildMessageContent(options.content));
+      const replyToMessageId = options.replyToMessageId?.trim();
+      const threadId = options.threadId?.trim();
+
+      if (options.threadOnly && (!replyToMessageId || !threadId)) {
+        logger.warn(`${this.meta.name} missing thread reply target`, { chatId: options.chatId, threadId });
+        return { success: false, error: 'Missing thread reply target' };
+      }
+
+      if (replyToMessageId && threadId) {
+        logger.info(`Sending to ${this.meta.name} API`, {
+          route: 'thread-reply',
+          chatId: options.chatId,
+          replyToMessageId,
+          threadId,
+        });
+        let code: unknown;
+        let msg: unknown;
+        try {
+          const replyResponse = await this.client.im.message.reply({
+            path: {
+              message_id: replyToMessageId,
+            },
+            data: {
+              msg_type: 'text',
+              content: serializedContent,
+            },
+          });
+
+          logger.info(`${this.meta.name} API response`, {
+            route: 'thread-reply',
+            code: replyResponse.code,
+            msg: replyResponse.msg,
+            messageId: replyResponse.data?.message_id,
+          });
+
+          if (replyResponse.code === 0 && replyResponse.data?.message_id) {
+            const messageId = replyResponse.data.message_id;
+            this.messageIdMap.set(options.chatId + '_last', messageId);
+            return { success: true, messageId };
+          }
+
+          code = replyResponse.code;
+          msg = replyResponse.msg;
+        } catch (replyError) {
+          const errObj = replyError as {
+            code?: unknown;
+            msg?: unknown;
+            response?: { data?: { code?: unknown; msg?: unknown } };
+          } | null;
+          code = errObj?.response?.data?.code ?? errObj?.code;
+          msg = errObj?.response?.data?.msg ?? errObj?.msg
+            ?? (replyError instanceof Error ? replyError.message : String(replyError));
+        }
+        const details = { chatId: options.chatId, replyToMessageId, threadId, code, msg };
+        if (options.threadOnly) {
+          logger.warn(`${this.meta.name} thread reply failed, skipping create`, details);
+          return { success: false, error: 'Thread reply failed' };
+        }
+        logger.warn(`${this.meta.name} thread reply failed, falling back to create`, details);
+      }
+
       // 确定接收方类型
       const receiveIdType = this.getReceiveIdType(options.chatId);
-      logger.info(`Sending to ${this.meta.name} API`, { receiveIdType, chatId: options.chatId });
-
-      // 构建消息内容
-      const content = this.buildMessageContent(options.content);
+      logger.info(`Sending to ${this.meta.name} API`, {
+        route: 'create',
+        receiveIdType,
+        chatId: options.chatId,
+      });
 
       // 发送消息
       const response = await this.client.im.message.create({
@@ -227,11 +295,16 @@ export class FeishuChannel extends BaseChannelPlugin {
         data: {
           receive_id: options.chatId,
           msg_type: 'text',
-          content: JSON.stringify(content),
+          content: serializedContent,
         },
       });
 
-      logger.info(`${this.meta.name} API response`, { code: response.code, msg: response.msg, messageId: response.data?.message_id });
+      logger.info(`${this.meta.name} API response`, {
+        route: 'create',
+        code: response.code,
+        msg: response.msg,
+        messageId: response.data?.message_id,
+      });
 
       if (response.code === 0 && response.data?.message_id) {
         const messageId = response.data.message_id;
@@ -414,7 +487,7 @@ export class FeishuChannel extends BaseChannelPlugin {
   /**
    * 获取响应回调对象
    */
-  getResponseCallback(chatId: string, replyToMessageId?: string): ChannelResponseCallback {
+  getResponseCallback(chatId: string, replyToMessageId?: string, threadId?: string): ChannelResponseCallback {
     return {
       startTyping: async () => {
         if (!replyToMessageId) return;
@@ -426,6 +499,7 @@ export class FeishuChannel extends BaseChannelPlugin {
           chatId,
           content,
           replyToMessageId,
+          threadId,
         });
       },
       editMessage: async (messageId: string, content: string) => {
@@ -435,6 +509,22 @@ export class FeishuChannel extends BaseChannelPlugin {
         return this.sendCard(chatId, text, buttons);
       },
     };
+  }
+
+  isReportCallbackActive(): boolean {
+    return this.platform === 'feishu' && this.status === 'connected'
+      && this.feishuConfig?.type === 'feishu' && this.feishuConfig.useWebSocket === true
+      && this.client !== null && this.wsClient !== null;
+  }
+
+  matchesReportTarget(chat: string, target: string, sender: string): boolean {
+    return this.isReportCallbackActive() && this.feishuConfig?.type === 'feishu'
+      && feishuReportTarget(this.accountId, this.feishuConfig, chat, sender) === target;
+  }
+
+  async sendReportPart(chat: string, target: string, sender: string, text: string, ref?: string) {
+    if (!this.client || !this.matchesReportTarget(chat, target, sender)) return { state: 'pending' } as const;
+    return sendFeishuReportPart(this.client, chat, text, ref);
   }
 
   async sendCard(
@@ -750,6 +840,7 @@ export class FeishuChannel extends BaseChannelPlugin {
         this.setStatus(status, message);
       },
       onEvent: (data) => this.handleMessageEvent(data as unknown as FeishuMessageEvent),
+      onCardAction: (data) => handleFeishuReportCallback(this, data),
       attach: (client) => { this.wsClient = client; },
       detach: () => { this.wsClient = null; },
       isCurrent: (client) => this.wsClient === client,
@@ -856,12 +947,16 @@ export class FeishuChannel extends BaseChannelPlugin {
         } satisfies InboundPairingRequest);
         return;
       }
+      const inboundThreadId = msg.root_id?.trim() || msg.thread_id?.trim() || undefined;
       if (ingress.action === 'deny') {
         this.auditIngress(ingress, msg.chat_id, senderId, mentionReason);
         if (ingress.replyUnauthorized) {
           await this.sendMessage({
             chatId: msg.chat_id,
             replyToMessageId: msg.message_id,
+            threadId: msg.chat_type === 'p2p' ? undefined : inboundThreadId,
+            // 拒绝提示不能因话题回复失败而发到主群。
+            threadOnly: msg.chat_type !== 'p2p' && !!inboundThreadId,
             content: inboundAccessText(this.feishuConfig?.inboundLocale, 'unauthorized'),
           });
         }
@@ -904,19 +999,27 @@ export class FeishuChannel extends BaseChannelPlugin {
         botOpenId,
       });
 
+      const senderName = await resolveFeishuSenderName({
+        client: this.client,
+        openId: sender.sender_id.open_id,
+        userId: sender.sender_id.user_id,
+        chatId: msg.chat_id,
+        chatType: msg.chat_type,
+      });
+
       // 构建统一消息格式
       const channelMessage: ChannelMessage = sanitizeFeishuInboundMessage({
         id: msg.message_id,
         channelId: this._accountId,
         sender: {
           id: sender.sender_id.open_id,
-          name: sender.sender_id.user_id || sender.sender_id.open_id,
+          name: senderName,
           isBot: sender.sender_type === 'bot',
         },
         context: {
           chatId: msg.chat_id,
           chatType: msg.chat_type,
-          threadId: msg.root_id ?? msg.thread_id,
+          threadId: inboundThreadId,
           replyToMessageId: msg.parent_id,
         },
         content,

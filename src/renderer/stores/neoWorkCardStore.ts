@@ -2,6 +2,7 @@ import { create } from 'zustand';
 import type {
   ContinueNeoWorkCardRequest,
   ContinueNeoWorkCardResult,
+  GrantNeoWorkCardFileRequest,
   CreateNeoWorkCardDraftRequest,
   CreateNeoWorkCardDraftResult,
   NeoMemoryCandidate,
@@ -20,6 +21,8 @@ import {
   getProjectCollaborationBadge,
   type ProjectCollaborationWorkCardRecord,
 } from '../components/features/projectCollaboration/projectCollaborationData';
+import { useAppStore } from './appStore';
+import { languages } from '../i18n';
 
 interface NeoWorkCardState {
   detailsById: Record<string, NeoWorkCardDetail>;
@@ -34,6 +37,7 @@ interface NeoWorkCardState {
   createDraft: (input: CreateNeoWorkCardDraftRequest) => Promise<CreateNeoWorkCardDraftResult>;
   createAndRun: (input: CreateNeoWorkCardDraftRequest) => Promise<CreateNeoWorkCardDraftResult>;
   /** @neo 跨会话续接：既有 topic 追加一轮（ADR-035）。 */
+  grantFile: (input: GrantNeoWorkCardFileRequest) => Promise<NeoWorkCardDetail>;
   continueAndRun: (input: ContinueNeoWorkCardRequest) => Promise<ContinueNeoWorkCardResult>;
   /** 「接着做」挂在 composer 上的续接目标。conversationId 是这条续接生效的会话。 */
   continuationTarget: NeoWorkCardContinuationTarget | null;
@@ -198,7 +202,9 @@ export const useNeoWorkCardStore = create<NeoWorkCardState>()((set) => {
           },
         }));
       } catch (error) {
-        const message = error instanceof Error ? error.message : '加载 Neo work cards 失败';
+        const message = error instanceof Error
+          ? error.message
+          : languages[useAppStore.getState().language].chatTrace.workCardLoadFailed;
         set((state) => ({
           loadingProjectIds: {
             ...state.loadingProjectIds,
@@ -229,7 +235,9 @@ export const useNeoWorkCardStore = create<NeoWorkCardState>()((set) => {
           lastErrorByProjectId: { ...state.lastErrorByProjectId, [scope]: null },
         }));
       } catch (error) {
-        const message = error instanceof Error ? error.message : '加载 Neo work cards 失败';
+        const message = error instanceof Error
+          ? error.message
+          : languages[useAppStore.getState().language].chatTrace.workCardLoadFailed;
         set((state) => ({
           loadingProjectIds: { ...state.loadingProjectIds, [scope]: false },
           lastErrorByProjectId: { ...state.lastErrorByProjectId, [scope]: message },
@@ -255,6 +263,8 @@ export const useNeoWorkCardStore = create<NeoWorkCardState>()((set) => {
       }));
       return result;
     },
+
+    grantFile: (input) => withPending(input.workCardId, () => tagClient.grantFile(input)),
 
     continueAndRun: async (input) => {
       const result = await tagClient.continueAndRun(input);

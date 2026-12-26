@@ -28,9 +28,11 @@ import { ProjectConfigRail } from './ProjectConfigRail';
 import { ProjectMembersCard } from './ProjectMembersCard';
 import { ProjectInviteModal } from './ProjectInviteModal';
 import { useProjectSpaceInvite } from './useProjectSpaceInvite';
+import { ProjectWorktreesSection } from '../worktree/ProjectWorktreesSection';
 
 export interface ProjectSpaceViewProps {
   projectId: string;
+  initialTab?: SpaceTab;
   onBackToList: () => void;
 }
 
@@ -42,11 +44,11 @@ const STATUS_CHIP_CLASS: Record<ProjectActivityStatus, string> = {
   archived: 'border-badge-warning/30 bg-amber-500/10 text-badge-warning',
 };
 
-export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ projectId, onBackToList }) => {
+export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ projectId, initialTab = 'activity', onBackToList }) => {
   const { t } = useI18n();
   const ps = t.projectSpace;
   const [detail, setDetail] = useState<ProjectDetail | null>(null);
-  const [tab, setTab] = useState<SpaceTab>('activity');
+  const [tab, setTab] = useState<SpaceTab>(initialTab);
   const [highlightArtifactId, setHighlightArtifactId] = useState<string | null>(null);
   // 页头 chip 与列表页同一套活跃度派生（listWithActivity 单 SQL 聚合，取本项目那行）
   const [activityRow, setActivityRow] = useState<{ activeTopicCount: number; lastActivityAt: number | null } | null>(null);
@@ -244,6 +246,7 @@ export const ProjectSpaceView: React.FC<ProjectSpaceViewProps> = ({ projectId, o
           membersContent={project?.cloudProjectId ? (
             <ProjectMembersCard projectId={projectId} onInvite={() => inviteModal.open(projectId)} />
           ) : undefined}
+          worktreesContent={<ProjectWorktreesSection projectId={projectId} />}
         />
       </div>
       <ProjectInviteModal state={inviteModal.state} isOpen={inviteModal.isOpen} onClose={inviteModal.close} />

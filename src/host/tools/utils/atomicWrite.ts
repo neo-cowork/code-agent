@@ -99,11 +99,13 @@ export async function atomicWriteBuffer(
  * @param filePath - 目标文件路径
  * @param content - 要写入的内容
  * @param encoding - 文件编码，默认 utf-8
+ * @param mode - 新文件的权限位，默认按 umask
  */
 export async function atomicWriteFileSync(
   filePath: string,
   content: string,
-  encoding: BufferEncoding = 'utf-8'
+  encoding: BufferEncoding = 'utf-8',
+  mode?: number,
 ): Promise<void> {
   const dir = path.dirname(filePath);
   await fs.mkdir(dir, { recursive: true });
@@ -115,7 +117,7 @@ export async function atomicWriteFileSync(
 
   try {
     // 使用 FileHandle 以便调用 sync()
-    fd = await fs.open(tempPath, 'w');
+    fd = await fs.open(tempPath, 'w', mode);
     await fd.writeFile(content, { encoding });
     await fd.sync(); // 强制刷盘
     await fd.close();

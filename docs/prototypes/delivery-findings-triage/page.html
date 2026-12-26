@@ -1,0 +1,92 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>对照原页 · 春季上新简报</title>
+<style>
+*{box-sizing:border-box}
+body{margin:0;background:#f4f5ef;color:#203d37;font:16px/1.65 system-ui,sans-serif}
+main{width:min(730px,94%);margin:4vh auto}
+nav,header,footer,.row{display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap}
+header{margin:28px 0 20px}
+h1,h2,h3,p{margin:0 0 8px}
+h1{font:700 32px/1.45 serif}
+h2{font-size:20px}h3{font-size:18px}
+small,p,footer{color:#526861;font-size:15px}
+button,a,summary{cursor:pointer;color:#116453;font:600 15px/1.5 system-ui}
+button{border:1px solid #bad0c8;background:white;border-radius:10px;padding:9px 15px}
+button:hover,a:hover{background:#e2f3eb}
+button[aria-pressed=true],.primary{background:#176854;color:white}
+article,aside{background:white;border:1px solid #dfe6de;border-radius:20px;padding:clamp(16px,3vw,28px);box-shadow:0 8px 26px #123a2810}
+section,details{border-top:1px solid #e2e8e2;padding:16px 0 0;margin-top:16px}
+section small{color:#905320;font-weight:bold}
+summary{padding:4px}
+details p{margin:10px 4px}
+footer{margin:20px 0}
+.controls{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px}
+body{background:#efede9;color:#28384c}
+main{width:min(1000px,94%)}
+.spread{display:grid;grid-template-columns:1.2fr 1fr;gap:20px}
+aside{border-radius:4px;background:#fffcf4;padding:8%;border-top:8px solid #b85031}
+aside h2{font:700 30px serif;margin:30px 0}
+strong{font:600 50px serif;color:#a44223}
+.bar{height:18px;background:#b85031;margin:8px 0 16px;border-radius:2px}
+@media(max-width:720px){.spread{display:block}aside{margin-bottom:14px;padding:16px}aside h2{margin:4px 0}.bar{height:6px;margin:4px 0}strong{font-size:32px}}
+</style>
+<main>
+<nav><a href="list.html">看甲 · 收尾清单</a><button id="toggle" onclick="waiting=!waiting;draw()"></button></nav>
+<header><div><small>调研员　／　交付简报</small><h1>春季上新简报</h1><p id="state" aria-live="polite"></p></div></header>
+<div id="view"></div>
+<footer>演示中的选择只在本页保留<button onclick="location.reload()">重新体验</button></footer>
+</main>
+<script>
+const questions=[
+ ['客流人数用哪个数？','门店报了 320 人，签到表有 308 人。',['用签到人数','用门店人数']],
+ ['要写门店名称吗？','写店名方便比较，隐去店名适合公开分享。',['写出店名','隐去店名']]
+]
+let waiting=false, current=0, check=false
+const answers=[], done=[]
+function card(i){
+ const [title,why,options]=questions[i]
+ return `<section id="q${i}"><small>${waiting?'春季上新简报 · ':''}第 ${i+2} 页　${answers[i]?'已答复 · '+answers[i]:'等你看'}</small>
+ <h3>${title}</h3><p>${why}</p>
+ <div class="controls">${options.map((s,j)=>`<button aria-pressed="${answers[i]===s}" onclick="choose(${i},${j})">${s}</button>`).join('')}
+ ${waiting?`<button onclick="jump(${i})">回到原题</button>${answers[i]?`<button class="primary" onclick="done[${i}]=true;draw()">标为完成</button>`:''}`:''}</div></section>`
+}
+function choose(i,j){
+ answers[i]=questions[i][2][j]
+ done[i]=false
+ draw()
+}
+function jump(i){waiting=false;current=i;draw();const item=document.getElementById('q'+i)
+ if(item?.closest('details'))item.closest('details').open=true
+ item?.scrollIntoView({block:'center'})}
+function draw(){
+ const ids=[0,1].filter(i=>!done[i]), count=2-answers.filter(Boolean).length
+ document.querySelector('#toggle').textContent=waiting?'返回简报':'调研员 · 等你看（'+ids.length+'）'
+ document.querySelector('#state').textContent=waiting?'答复后，点「标为完成」才会从清单移除。':
+ count?'可以内部讨论。对外用之前，还有'+(count===2?'两':'一')+'件事要定。':'已记下你的选择，改好后还要再核对。'
+ const history=`<details><summary>我修了什么（1）</summary><p>第 1 页的标题原来挡住了日期。我把标题分成两行，重新打开看过，日期完整可见。</p></details>
+ <details ${check?'open':''}><summary>为什么没改（1）</summary><p>第 4 页看起来少了一家店。对过活动名单，只有三家参加，表里三家都在。</p>
+ ${check?'已请调研员再核对第 4 页，结果出来前请先别外发。':'<button onclick="check=true;draw()">请再核对</button>'}</details>`
+ const view=document.querySelector('#view')
+ if(waiting){
+  view.innerHTML=`<article><h2>调研员 · 等你看</h2>${ids.map(card).join('')||'等你看的事都处理好了。'}</article>`
+  return
+ }
+ const names=answers[1]==='隐去店名'?['甲店','乙店','丙店']:['湖滨店','东街店','南山店']
+ const total=answers[0]==='用门店人数'?320:308
+ view.innerHTML=`<div class="spread"><aside>
+ <small>春季上新　／　第 ${current+2} 页　·　预览</small>
+ ${current===0?`<h2>活动当天的客流</h2><strong>${total} 人</strong>
+ <p>${total===308?'按签到表统计':'按门店上报统计'}</p>
+ <div class="bar" style="width:${total/3.5}%"></div>
+ <p>上次活动　280 人</p><div class="bar" style="width:80%;background:#d9b59d"></div>`:
+ `<h2>各店售出件数</h2>${names.map((n,i)=>n+'　'+[96,80,54][i]+' 件<div class="bar" style="width:'+ [96,80,54][i]+'%"></div>').join('')}`}
+ </aside><article><h2>${count?'哪几条要你定（'+count+'）':'你的选择'}</h2>
+ <div class="controls">${[0,1].map(i=>`<button aria-pressed="${i===current}" onclick="current=${i};draw()">第 ${i+2} 页 · ${answers[i]?'已答复':'等你看'}</button>`).join('')}</div>
+ ${card(current)}${history}</article></div>`
+}
+draw()
+</script>
+</html>

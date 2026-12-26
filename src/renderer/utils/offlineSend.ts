@@ -6,14 +6,16 @@
 // ============================================================================
 
 import type { Message, MessageAttachment } from '@shared/contract';
+import type { ConversationEnvelope } from '@shared/contract/conversationEnvelope';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { isImageAttachmentMissingData } from '@shared/utils/messageAttachments';
 import { MAX_FILE_SIZE } from '../components/features/chat/ChatInput/utils';
 import ipcService from '../services/ipcService';
 import { clearFailedSend } from '../stores/failedSendOutbox';
-import { getServerConnectionStatus, useServerConnectionStore } from '../stores/serverConnectionStore';
+import { useServerConnectionStore } from '../stores/serverConnectionStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { captureOfflineSendRecovery } from './offlineSendOnline';
+import { isWebMode } from './platform';
 import { getServerReconnectingMessage } from './serverConnectionMonitor';
 
 export const OFFLINE_SEND_PENDING_CODE = 'SEND_OFFLINE_PENDING';
@@ -25,6 +27,20 @@ export const OFFLINE_AUTO_REPLAY_MAX_AGE_MS = 10 * 60 * 1000;
 export type OfflineAutoReplaySurface = 'composer' | 'outbox';
 
 const NETWORK_TYPE_ERROR_RE = /failed to fetch|load failed|networkerror|fetch failed/i;
+
+// 回环服务即使断网也能返回模型配置。只暂存普通附件，避免重放仅重建正文和附件时丢失目标、引用或指定角色。
+export function shouldHoldOfflineWebAttachment(envelope: ConversationEnvelope): boolean {
+  if (!envelope.attachments?.length || !isWebMode() || navigator.onLine !== false) return false;
+  if (envelope.options || envelope.expectedTurnId) return false;
+  if (envelope.searchEnabled === false || envelope.thinkingEnabled === false || envelope.effortLevel) return false;
+  const context = envelope.context ?? {};
+  return Object.entries(context).every(([key, value]) => {
+    if (value == null || key === 'workingDirectory') return true;
+    if (key === 'routing') return context.routing?.mode === 'auto' && !context.routing.targetAgentIds?.length;
+    if (key === 'turnCapabilityScopeMode') return value === 'auto';
+    return false;
+  });
+}
 
 export function offlinePreflightError(): Error {
   return Object.assign(new Error('Network unavailable at send preflight'), { code: 'NETWORK_ERROR' });
@@ -51,12 +67,6 @@ export function isOfflineTransportError(error: unknown): boolean {
     if (error instanceof TypeError && NETWORK_TYPE_ERROR_RE.test(msg)) return true;
   }
   return false;
-}
-
-/** 当前是否已知后台不可达（连接监视器非 ok 或浏览器明确 offline）。 */
-export function isBackendCurrentlyOffline(): boolean {
-  if (getServerConnectionStatus() !== 'ok') return true;
-  return typeof navigator !== 'undefined' && navigator.onLine === false;
 }
 
 // Surface A 预检返回 false 时记下「这一次是离线导致的」，供 useChatInputSubmit 区分离线与普通拦截。

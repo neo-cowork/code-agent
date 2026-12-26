@@ -6,6 +6,11 @@
 
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 
+const mockSettings = vi.hoisted(() => vi.fn());
+vi.mock('../../../src/host/services/core/configService', () => ({
+  getConfigService: () => ({ getSettings: mockSettings }),
+}));
+
 const loggerFns = vi.hoisted(() => ({
   info: vi.fn(),
   warn: vi.fn(),
@@ -778,6 +783,7 @@ describe('NudgeManager', () => {
 
 describe('RunFinalizer unresolved task list', () => {
   beforeEach(() => {
+    mockSettings.mockReturnValue({ ui: { language: 'zh' } });
     vi.clearAllMocks();
     mockGetIncompleteTasks.mockReturnValue([]);
   });
@@ -826,6 +832,49 @@ describe('RunFinalizer unresolved task list', () => {
     );
     return persisted;
   }
+
+  it.each([
+    ['zh', '⚠️ 1 个显式任务未完成\n#1 Choose a hotel — 等你拍板：Pick one'],
+    ['en', "⚠️ 1 task isn't finished\n#1 Choose a hotel — waiting for your decision: Pick one"],
+  ])('persists unresolved_tasks for UI language %s', async (language, content) => {
+    mockSettings.mockReturnValue({ ui: { language } });
+    const persisted = await finalizeWithIncompleteTasks([
+      { id: '1', subject: 'Choose a hotel', status: 'needs_decision', blockedReason: 'Pick one' },
+    ]);
+    expect(persisted).toContainEqual(expect.objectContaining({
+      role: 'system',
+      content,
+      metadata: { agentRecoveryNotice: { kind: 'unresolved_tasks' } },
+    }));
+  });
+
+  it.each([
+    ['zh', '⚠️ 2 个显式任务未完成\n#1 Upload — 等你操作：Choose a file\n#2 Draft — 进行中'],
+    ['en', "⚠️ 2 tasks aren't finished\n#1 Upload — waiting for you to take action: Choose a file\n#2 Draft — in progress"],
+  ])('persists user_action and in_progress wait labels for UI language %s', async (language, content) => {
+    mockSettings.mockReturnValue({ ui: { language } });
+    const persisted = await finalizeWithIncompleteTasks([
+      { id: '1', subject: 'Upload', status: 'user_action', blockedReason: 'Choose a file' },
+      { id: '2', subject: 'Draft', status: 'in_progress' },
+    ]);
+    expect(persisted).toContainEqual(expect.objectContaining({
+      role: 'system',
+      content,
+      metadata: { agentRecoveryNotice: { kind: 'unresolved_tasks' } },
+    }));
+  });
+
+  it('uses the English plural header and wait labels for multiple tasks', async () => {
+    mockSettings.mockReturnValue({ ui: { language: 'en' } });
+    const persisted = await finalizeWithIncompleteTasks([
+      { id: '1', subject: 'Book', status: 'blocked', blockedReason: 'Sold out' },
+      { id: '2', subject: 'Draft', status: 'pending' },
+    ]);
+    expect(persisted).toContainEqual(expect.objectContaining({
+      role: 'system',
+      content: "⚠️ 2 tasks aren't finished\n#1 Book — blocked: Sold out\n#2 Draft — waiting to start",
+    }));
+  });
 
   it('writes the wait list into the terminal system message', async () => {
     const persisted = await finalizeWithIncompleteTasks([{

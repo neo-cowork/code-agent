@@ -68,7 +68,7 @@ const ItemList: React.FC<{ title: string; items: MeetingMinutesItem[]; copy: Cop
 );
 
 const ActionItems: React.FC<{ meeting: MeetingSummaryRecord; items: MeetingActionItem[]; copy: Copy }> = ({ meeting, items, copy }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   return (
   <section data-testid="meeting-action-items">
     <h3 className="mb-1.5 text-xs font-medium text-zinc-400">{copy.actionItems}</h3>
@@ -91,7 +91,7 @@ const ActionItems: React.FC<{ meeting: MeetingSummaryRecord; items: MeetingActio
               variant="secondary"
               className="shrink-0"
               data-testid="meeting-hand-to-neo"
-              onClick={() => { void startMeetingActionTask(meeting, item); }}
+              onClick={() => { void startMeetingActionTask(meeting, item, language); }}
             >
               <Send className="h-3.5 w-3.5" />
               {copy.handToNeo}

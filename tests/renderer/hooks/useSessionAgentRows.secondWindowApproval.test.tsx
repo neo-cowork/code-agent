@@ -230,8 +230,10 @@ describe('第二个窗口的子代理行：等审批不被报「暂无进展」'
         .resolves.toMatchObject({ success: true });
       await expect(approval).resolves.toMatchObject({ approved: true });
       const resolved = secondWindowFrames(secondWindow.frames.slice(before));
-      expect(resolved).toHaveLength(1);
+      expect(resolved).toHaveLength(2);
       expect(resolved[0].channel).toBe('agent:permission-sync');
+      // 紧跟一帧会话列表刷新：行上的「等你确认」由宿主重算。
+      expect(resolved[1].channel).toBe('session:list-updated');
       const request = (resolved[0].args as { request: Record<string, unknown> }).request;
       expect(request).toMatchObject({ id: requestId, agentId: AGENT_ID, resolved: true });
       expect(request.decision).toBeUndefined();

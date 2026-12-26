@@ -1,12 +1,17 @@
 import React from 'react';
 import { AlertTriangle, CheckCircle2, Plug, Sparkles, Wrench } from 'lucide-react';
 import type { BlockedCapabilityReason } from '@shared/contract/turnTimeline';
+import { MCP_SIGN_IN_REQUIRED_ERROR_PREFIX } from '@shared/ipc/schemas/mcp';
 import type { WorkbenchHistoryItem } from '../../hooks/useWorkbenchCapabilities';
 import { Modal } from '../primitives/Modal';
 import { Button } from '../primitives/Button';
+import { getBuiltinMcpCatalogPayload } from '@shared/constants/mcpCatalog';
 import { useI18n } from '../../hooks/useI18n';
-import { getRegisteredServiceName } from '../../utils/getRegisteredServiceName';
+import { localizeMcpCatalog } from '../../utils/catalogText';
+import { getMcpServiceName } from '../../utils/getRegisteredServiceName';
 import { getConnectorDeniedRecovery } from '../../utils/connectorDeniedRecovery';
+import { describeWpsSignInError } from '../../utils/describeWpsSignInError';
+import { nameConnectorActions } from '../../utils/nameConnectorActions';
 import { WorkbenchPill, type WorkbenchPillTone } from './WorkbenchPrimitives';
 import {
   formatWorkbenchHistoryActionSummary,
@@ -14,6 +19,7 @@ import {
   getWorkbenchCapabilityStatusPresentation,
 } from '../../utils/workbenchPresentation';
 import {
+  buildWorkbenchMcpRegistryItem,
   getWorkbenchCapabilityBlockedState,
   type WorkbenchCapabilityRegistryItem,
 } from '../../utils/workbenchCapabilityRegistry';
@@ -69,6 +75,10 @@ function getCapabilityIcon(capability: WorkbenchCapabilityRegistryItem): React.R
   }
 }
 
+function showAssessmentBadges(capability: WorkbenchCapabilityRegistryItem): boolean {
+  return capability.kind !== 'mcp' || (capability.id !== 'brave-search' && capability.id !== 'filesystem');
+}
+
 function renderCapabilityAssessment(capability: WorkbenchCapabilityRegistryItem, sheet: SheetCopy): React.ReactNode {
   const assessment = capability.assessment;
   if (!assessment) {
@@ -77,10 +87,12 @@ function renderCapabilityAssessment(capability: WorkbenchCapabilityRegistryItem,
 
   return (
     <div className="mt-2 space-y-1 border-t border-white/[0.06] pt-2 text-[11px] text-zinc-400">
-      <div className="flex flex-wrap gap-1.5">
-        <WorkbenchPill tone="mcp">{assessment.priority}</WorkbenchPill>
-        <WorkbenchPill tone="info">{sheet.portability[assessment.portability]}</WorkbenchPill>
-      </div>
+      {showAssessmentBadges(capability) && (
+        <div className="flex flex-wrap gap-1.5">
+          <WorkbenchPill tone="mcp">{assessment.priority}</WorkbenchPill>
+          <WorkbenchPill tone="info">{sheet.portability[assessment.portability]}</WorkbenchPill>
+        </div>
+      )}
       <div className="leading-relaxed text-zinc-300">{assessment.recommendedUse}</div>
     </div>
   );
@@ -150,7 +162,7 @@ function renderCapabilityMeta(capability: WorkbenchCapabilityRegistryItem, t: Tr
     <div className="space-y-1 text-[11px] text-zinc-400">
       <div>{capability.enabled ? sheet.enabled : sheet.disabled}</div>
       <div className="leading-relaxed">{getMcpTrustSummary(capability, t.settings.mcp.trustSummary)}</div>
-      {capability.error && (
+      {capability.error && !capability.error.startsWith(MCP_SIGN_IN_REQUIRED_ERROR_PREFIX) && (
         <div className="leading-relaxed text-zinc-300">{capability.error}</div>
       )}
       {renderCapabilityAssessment(capability, sheet)}
@@ -194,18 +206,24 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
   const recovery = capability.kind === 'connector' && !capability.connected
     ? getConnectorDeniedRecovery(capability, t)
     : undefined;
+  const mcpCatalogServers = localizeMcpCatalog(getBuiltinMcpCatalogPayload(), language).servers;
   const title = capability.kind === 'mcp' && capability.label === capability.id
-    ? getRegisteredServiceName(capability.id, [], t.settings.mcp.grid.registeredServiceNames)
+    ? getMcpServiceName(capability.id, mcpCatalogServers, t.settings.mcp.grid)
     : capability.label;
+  const displayCapability = capability.kind === 'mcp' && title !== capability.label
+    ? buildWorkbenchMcpRegistryItem({ ...capability, label: title })
+    : capability;
   const copy = t.connectorRecovery;
   const status = recovery
     ? { label: copy.denied, colorClass: 'text-badge-danger' }
     : getWorkbenchCapabilityStatusPresentation(capability, { locale: language });
   const lifecycleRows = getLifecycleRows(capability, sheet);
-  const quickActions = getWorkbenchCapabilityQuickActions(capability, { includeUnselected: true });
-  const feedback = getWorkbenchCapabilityQuickActionFeedback(capability, completedAction, quickActionOrigin);
-  const actionSummary = historyItem ? formatWorkbenchHistoryActionSummary(historyItem.topActions, { maxActions: 3 }) : null;
-  const effectiveBlockedReason = blockedReason || getWorkbenchCapabilityBlockedState(capability) || null;
+  const quickActions = getWorkbenchCapabilityQuickActions(displayCapability, { includeUnselected: true });
+  const feedback = getWorkbenchCapabilityQuickActionFeedback(displayCapability, completedAction, quickActionOrigin);
+  const actionSummary = historyItem
+    ? formatWorkbenchHistoryActionSummary(nameConnectorActions(capability.id, historyItem.topActions, t), { maxActions: 3 })
+    : null;
+  const effectiveBlockedReason = blockedReason || getWorkbenchCapabilityBlockedState(displayCapability) || null;
 
   return (
     <Modal
@@ -225,7 +243,7 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
           {capability.selected && (
             <WorkbenchPill tone="info">{recovery ? copy.sheet.selected : sheet.selected}</WorkbenchPill>
           )}
-          {!recovery && capability.assessment ? (
+          {!recovery && capability.assessment && showAssessmentBadges(capability) ? (
             <WorkbenchPill tone={capability.assessment.priority === 'P0' ? 'mcp' : 'info'}>
               {capability.assessment.priority}
             </WorkbenchPill>
@@ -301,7 +319,7 @@ export const WorkbenchCapabilitySheetLite: React.FC<WorkbenchCapabilitySheetLite
                 </div>
               )}
               {actionError && (
-                <div role="alert" className="text-[11px] text-badge-danger">{actionError}</div>
+                <div role="alert" className="text-[11px] text-badge-danger">{describeWpsSignInError(actionError, t)}</div>
               )}
               {feedback && !actionError && (
                 <div className={`text-[11px] ${feedback.tone === 'success' ? 'text-badge-success' : 'text-badge-info'}`}>

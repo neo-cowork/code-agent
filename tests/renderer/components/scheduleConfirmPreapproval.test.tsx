@@ -2,26 +2,30 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { CronService } from '../../../src/host/cron/cronService';
+import { useChatInputSubmit } from '../../../src/renderer/components/features/chat/ChatInput/useChatInputSubmit';
+import type { cronClient } from '../../../src/renderer/services/cronClient';
 import type { AgentAction } from '@shared/contract/cron';
 import type { CronPreapprovalPreview } from '@shared/cronPreapproval';
 import {
-  cronPreapprovalMetadata,
   cronRunPreapproval,
   getCronPreapprovalReview,
 } from '../../../src/host/cron/cronPreapproval';
 import { getPolicyEngine, resetPolicyEngine } from '../../../src/host/permissions/policyEngine';
 import { ScheduleConfirmCard } from '../../../src/renderer/components/features/chat/ChatInput/ScheduleConfirmCard';
-import type { PendingScheduleDraft } from '../../../src/renderer/components/features/chat/ChatInput/useScheduleDraft';
+import { useScheduleDraft, type PendingScheduleDraft } from '../../../src/renderer/components/features/chat/ChatInput/useScheduleDraft';
 import { PendingRoutineRestate } from '../../../src/renderer/components/features/cron/PendingRoutineRestate';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 
 const mocks = vi.hoisted(() => ({
+  createJob: vi.fn<typeof cronClient.createJob>(),
   getSchedulePreapproval: vi.fn(),
   getRecentExecutions: vi.fn().mockResolvedValue([]),
 }));
 
 vi.mock('../../../src/renderer/services/cronClient', () => ({
   cronClient: {
+    createJob: mocks.createJob,
     getSchedulePreapproval: mocks.getSchedulePreapproval,
     getRecentExecutions: mocks.getRecentExecutions,
   },
@@ -33,6 +37,18 @@ vi.mock('../../../src/renderer/hooks/useChannelCatalog', () => ({
 
 vi.mock('../../../src/renderer/components/features/cron/useArchiveProjectName', () => ({
   useArchiveProjectName: () => null,
+}));
+
+vi.mock('../../../src/host/services/core/databaseService', () => ({
+  getDatabase: () => ({ getDb: () => ({ prepare: () => ({ run: vi.fn() }) }) }),
+}));
+
+vi.mock('../../../src/host/services/sessionAutomation', () => ({
+  getSessionAutomationService: () => ({ recordCreated: vi.fn() }),
+}));
+
+vi.mock('../../../src/renderer/hooks/useToast', () => ({
+  toast: { success: vi.fn(), error: vi.fn() },
 }));
 
 const PHRASE = '整理周报';
@@ -84,6 +100,63 @@ afterEach(() => {
 });
 
 describe('ScheduleConfirmCard preapproval partial / zero-grant flow', () => {
+  let service: CronService;
+
+  beforeEach(() => {
+    service = new CronService();
+    mocks.createJob.mockReset().mockImplementation((input, _request, confirmation) =>
+      service.createJob(input, confirmation));
+  });
+
+  afterEach(async () => {
+    await service.shutdown();
+  });
+
+  function ScheduleCreation() {
+    const scheduleDraft = useScheduleDraft(null);
+    const { pendingScheduleDraft: draft, storePendingScheduleDraft } = scheduleDraft;
+    React.useEffect(() => {
+      storePendingScheduleDraft(makeDraft());
+    }, [storePendingScheduleDraft]);
+    const { confirmScheduleCreation } = useChatInputSubmit({
+      value: '', attachments: [], voiceInputContext: null, pendingAppshot: null,
+      pendingPromptCommand: null, pendingAgentSelection: null, currentSessionId: null,
+      isUploading: false, onSend: vi.fn(), agentEntries: [], buildEnvelope: vi.fn(),
+      openAgentCommand: vi.fn(), addToInputHistory: vi.fn(), clearAppshot: vi.fn(),
+      inputAreaRef: { current: null }, setValue: vi.fn(), setAttachments: vi.fn(),
+      setVoiceInputContext: vi.fn(), setPendingPromptCommand: vi.fn(), setPendingAgentSelection: vi.fn(),
+      setScheduleComposerOpen: scheduleDraft.setScheduleComposerOpen, openGoalConfirm: vi.fn(), closeGoalConfirm: vi.fn(),
+      openSeedComposer: vi.fn(), setActiveAgentId: vi.fn(),
+      scheduleDraft,
+    });
+    return draft && (
+      <ScheduleConfirmCard
+        draft={draft}
+        confirming={scheduleDraft.creatingSchedule}
+        onConfirm={confirmScheduleCreation}
+        onDismiss={scheduleDraft.discardPendingScheduleDraft}
+        onDraftChange={storePendingScheduleDraft}
+      />
+    );
+  }
+
+  async function confirmAndReadJob(button: HTMLButtonElement, confirmation: string) {
+    expect(mocks.getSchedulePreapproval).toHaveBeenCalledWith(ACTION.prompt, undefined, undefined);
+    expect(mocks.createJob).not.toHaveBeenCalled();
+    fireEvent.click(button);
+    await waitFor(() => expect(mocks.createJob).toHaveBeenCalledTimes(1));
+    expect(mocks.createJob).toHaveBeenCalledWith(
+      expect.objectContaining({ action: expect.objectContaining(ACTION) }), undefined, confirmation,
+    );
+    await waitFor(() => expect(button.isConnected).toBe(false));
+    const jobs = service.listJobs();
+    expect(jobs).toHaveLength(1);
+    const [job] = jobs;
+    expect(job.action).toMatchObject(ACTION);
+    if (job.action.type !== 'agent') throw new Error('Expected a scheduled agent action');
+    return { metadata: job.metadata, run: cronRunPreapproval(job.action, job.metadata) };
+  }
+
   it.each(['zh', 'en'] as const)('allows confirming with zero checked rules in %s UI and records no consent', async (language) => {
     useAppStore.setState({ language });
     getPolicyEngine().loadUserRules({ nlRules: [READ_RULE, WRITE_RULE] });
@@ -91,15 +164,7 @@ describe('ScheduleConfirmCard preapproval partial / zero-grant flow', () => {
     expect(preview.rules).toHaveLength(2);
     mocks.getSchedulePreapproval.mockResolvedValue(preview);
 
-    const onConfirm = vi.fn();
-    render(
-      <ScheduleConfirmCard
-        draft={makeDraft()}
-        confirming={false}
-        onConfirm={onConfirm}
-        onDismiss={vi.fn()}
-      />,
-    );
+    render(<ScheduleCreation />);
 
     const group = await screen.findByRole('group');
     const checkboxes = within(group).getAllByRole('checkbox') as HTMLInputElement[];
@@ -110,25 +175,18 @@ describe('ScheduleConfirmCard preapproval partial / zero-grant flow', () => {
     expect(confirmButton).not.toBeNull();
     expect(confirmButton.disabled).toBe(false);
 
-    fireEvent.click(confirmButton);
-    await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
-
-    const confirmation = onConfirm.mock.calls[0]?.[0] as string | undefined;
-    expect(confirmation).toBe(`${preview.confirmation}:`);
+    const { metadata, run } = await confirmAndReadJob(confirmButton, `${preview.confirmation}:`);
 
     const reviewedRuleIds = getPolicyEngine().getRules()
       .filter((item) => item.userNlRule?.behavior === 'preapprove')
       .map((item) => item.id)
       .sort();
-    const savedMetadata = cronPreapprovalMetadata(ACTION, undefined, undefined, confirmation);
-    expect(savedMetadata).toEqual({
-      preapprovedPrompt: {
-        fingerprint: expect.any(String),
-        rules: [],
-        reviewedRuleIds,
-      },
+    expect(metadata?.preapprovedPrompt).toEqual({
+      fingerprint: expect.any(String),
+      rules: [],
+      reviewedRuleIds,
     });
-    expect(cronRunPreapproval(ACTION, savedMetadata)).toEqual({
+    expect(run).toEqual({
       cronPreapprovedRuleIds: [],
       cronReviewedRuleIds: reviewedRuleIds,
       initiatingUserText: null,
@@ -143,15 +201,7 @@ describe('ScheduleConfirmCard preapproval partial / zero-grant flow', () => {
     expect(readIndex).toBeGreaterThanOrEqual(0);
     mocks.getSchedulePreapproval.mockResolvedValue(preview);
 
-    const onConfirm = vi.fn();
-    render(
-      <ScheduleConfirmCard
-        draft={makeDraft()}
-        confirming={false}
-        onConfirm={onConfirm}
-        onDismiss={vi.fn()}
-      />,
-    );
+    render(<ScheduleCreation />);
 
     const group = await screen.findByRole('group');
     const checkboxes = within(group).getAllByRole('checkbox') as HTMLInputElement[];
@@ -161,19 +211,15 @@ describe('ScheduleConfirmCard preapproval partial / zero-grant flow', () => {
 
     const confirmButton = document.querySelector('[data-schedule-confirm-submit]') as HTMLButtonElement;
     expect(confirmButton.disabled).toBe(false);
-    fireEvent.click(confirmButton);
-    await waitFor(() => expect(onConfirm).toHaveBeenCalledTimes(1));
-
-    const confirmation = onConfirm.mock.calls[0]?.[0] as string;
-    expect(confirmation).toBe(`${preview.confirmation}:${readIndex}`);
-
-    const savedMetadata = cronPreapprovalMetadata(ACTION, undefined, undefined, confirmation);
+    const { metadata, run: runPreapproval } = await confirmAndReadJob(confirmButton, `${preview.confirmation}:${readIndex}`);
     const readRuleId = getPolicyEngine().getRules().find((item) => item.userNlRule?.rule === READ_RULE.rule)?.id;
     const writeRuleId = getPolicyEngine().getRules().find((item) => item.userNlRule?.rule === WRITE_RULE.rule)?.id;
     expect(readRuleId).toBeDefined();
     expect(writeRuleId).toBeDefined();
 
-    const runPreapproval = cronRunPreapproval(ACTION, savedMetadata);
+    expect(metadata?.preapprovedPrompt).toMatchObject({
+      rules: [{ id: readRuleId, phrases: [PHRASE] }],
+    });
     expect(runPreapproval.initiatingUserText).toBe(ACTION.prompt);
     expect(runPreapproval.cronPreapprovedRuleIds).toEqual([readRuleId]);
     expect(runPreapproval.cronPreapprovedRuleIds).not.toContain(writeRuleId);

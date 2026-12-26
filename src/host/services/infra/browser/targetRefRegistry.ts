@@ -8,6 +8,12 @@ import {
   type BrowserTargetRefRecord,
 } from './types';
 
+class InputTimeout extends Error {}
+
+function checkDeadline(deadline?: number): void {
+  if (deadline !== undefined && performance.now() >= deadline) throw new InputTimeout('timeout');
+}
+
 interface ResolvedNodeIdentity {
   connected: boolean;
   documentUrl: string | null;
@@ -18,10 +24,17 @@ export interface ResolvedBrowserTargetBounds {
   bounds: { x: number; y: number; width: number; height: number };
 }
 
+// Only requireRecord can signal eviction. CDP errors inside an action can
+// also look stale, but the mutation might already have reached the page.
+export class MissingBrowserTargetRefError extends BrowserTargetRefError {}
+
 export class BrowserTargetRefRegistry {
   private records: Map<string, BrowserTargetRefRecord> = new Map();
 
+  private jevRecords = new Map<string, BrowserTargetRefRecord>();
+
   clear(): void {
+    this.jevRecords.clear();
     this.records.clear();
   }
 
@@ -32,25 +45,38 @@ export class BrowserTargetRefRegistry {
   addRecords(
     records: BrowserTargetRefRecord[],
     now = Date.now(),
-    options?: { clear?: boolean },
+    options?: { clear?: boolean; jevCapture?: boolean },
   ): void {
     this.prune(now);
-    // Main-model snapshots replace the table. Inner-loop Jev captures pass clear:false
-    // so pre-step trefs survive fallback onto click/type.
-    // Ceiling of clear:false: a new document does not replace old identities —
-    // previous-page nodes stay until TTL. Each capture adds ≤1024 records; a
-    // 60-step loop can hold on the order of 60×1024 entries, reclaimed by the
-    // 60s TTL in prune(). Resolve still fail-closes on isConnected + documentUrl.
+    // A live Surface observation replaces public refs while Jev may still
+    // be deciding. Only the exact object from the latest inner capture can
+    // survive that replacement, never a serialized ref or a bare ID.
     if (options?.clear !== false) this.records.clear();
+    if (options?.jevCapture) {
+      this.jevRecords = new Map(records.map(record => [record.targetRef.refId, record]));
+    }
     for (const record of records) this.records.set(record.targetRef.refId, record);
   }
 
   prune(now = Date.now()): void {
-    for (const [refId, record] of this.records.entries()) {
-      if (now - record.targetRef.capturedAtMs > record.targetRef.ttlMs) {
-        this.records.delete(refId);
+    for (const table of [this.records, this.jevRecords]) {
+      for (const [refId, record] of table) {
+        if (now - record.targetRef.capturedAtMs > record.targetRef.ttlMs) table.delete(refId);
       }
     }
+  }
+
+  // Session commands alone can recover the canonical object after a Surface snapshot.
+  jevRef(input: BrowserTargetRef): BrowserTargetRef {
+    this.prune();
+    const { refId, snapshotId } = input;
+    const ref = this.jevRecords.get(refId)?.targetRef;
+    if (!ref) throw new MissingBrowserTargetRefError(`TargetRef ${refId} is stale or unknown. Refresh the DOM snapshot and retry.`, refId, snapshotId);
+    if (ref.snapshotId !== snapshotId || ref.tabId !== input.tabId || ref.backendNodeId !== input.backendNodeId
+      || ref.frameId !== input.frameId || ref.documentRevision !== input.documentRevision) {
+      throw new BrowserTargetRefError(`TargetRef ${refId} does not match its captured identity.`, refId, snapshotId);
+    }
+    return ref;
   }
 
   async resolve(
@@ -67,8 +93,10 @@ export class BrowserTargetRefRegistry {
     targetRefInput: unknown,
     getTab: (tabId: string) => BrowserTab,
     overrideTabId?: string,
+    deadline?: number,
   ): Promise<BrowserTargetRef> {
     const resolved = await this.resolveBounds(targetRefInput, getTab, overrideTabId);
+    checkDeadline(deadline);
     await getTab(resolved.targetRef.tabId).page.mouse.click(
       resolved.bounds.x + (resolved.bounds.width / 2),
       resolved.bounds.y + (resolved.bounds.height / 2),
@@ -81,8 +109,10 @@ export class BrowserTargetRefRegistry {
     text: string,
     getTab: (tabId: string) => BrowserTab,
     overrideTabId?: string,
+    deadline?: number,
   ): Promise<BrowserTargetRef> {
     return await this.withResolvedNode(targetRefInput, getTab, overrideTabId, async (session, objectId, targetRef) => {
+      checkDeadline(deadline);
       const filled = await session.send('Runtime.callFunctionOn', {
         objectId,
         functionDeclaration: `function(value) {
@@ -202,7 +232,7 @@ export class BrowserTargetRefRegistry {
       }
       return await action(session, objectId, targetRef);
     } catch (error) {
-      if (error instanceof BrowserTargetRefError) throw error;
+      if (error instanceof InputTimeout || error instanceof BrowserTargetRefError) throw error;
       throw this.stale(targetRef, 'cannot be safely resolved from its Host-captured backend identity');
     } finally {
       if (session && objectId) {
@@ -225,8 +255,9 @@ export class BrowserTargetRefRegistry {
         snapshotId,
       );
     }
-    const record = this.records.get(refId);
-    if (!record) throw new BrowserTargetRefError(`TargetRef ${refId} is stale or unknown. Refresh the DOM snapshot and retry.`, refId, snapshotId);
+    const inner = this.jevRecords.get(refId);
+    const record = this.records.get(refId) ?? (inner?.targetRef === targetRefInput ? inner : undefined);
+    if (!record) throw new MissingBrowserTargetRefError(`TargetRef ${refId} is stale or unknown. Refresh the DOM snapshot and retry.`, refId, snapshotId);
     if (snapshotId && record.targetRef.snapshotId !== snapshotId) {
       throw new BrowserTargetRefError(`TargetRef ${refId} does not belong to snapshot ${snapshotId}. Refresh the DOM snapshot and retry.`, refId, snapshotId);
     }

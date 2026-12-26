@@ -218,6 +218,9 @@ async function commitCompactionBlock(
     ctx.runtime.messages.push(compactionMessage);
   }
   ctx.recordContextEventsForMessage(compactionMessage);
+  // The durable transcript stays append-only, so the marker itself must name the survivors:
+  // a reload drops covered rows by ID and would otherwise lose what this commit kept.
+  block.survivorMessageIds = [...survivorIds];
   try {
     await persistCompactionTranscriptMarker(ctx, compactionMessage);
   } catch (error) {

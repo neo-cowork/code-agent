@@ -62,7 +62,7 @@ describe('resolveSessionDefaultModelConfig', () => {
     const config = resolveSessionDefaultModelConfig();
 
     expect(config.provider).toBe('claude');
-    expect(config.model).toBe('claude-opus-4-7');
+    expect(config.model).toBe(getDefaultModelForProvider('claude'));
   });
 
   it('P1a: 无参数解析取 settings.models（复数，运行真源），忽略 settings.model（单数旧字段）', () => {

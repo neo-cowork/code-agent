@@ -105,6 +105,14 @@ describe('normalizeOpenAIUsage', () => {
     });
   });
 
+  it('GPT-5.6+ shape: cache_write_tokens split out of prompt_tokens', () => {
+    expect(normalizeOpenAIUsage({
+      prompt_tokens: 15_000,
+      completion_tokens: 100,
+      prompt_tokens_details: { cached_tokens: 12_000, cache_write_tokens: 2_900 },
+    })).toEqual({ inputTokens: 100, outputTokens: 100, cacheReadTokens: 12_000, cacheCreationTokens: 2_900 });
+  });
+
   it('Moonshot shape: top-level cached_tokens split out of prompt_tokens', () => {
     const usage = normalizeOpenAIUsage({
       prompt_tokens: 3_000,

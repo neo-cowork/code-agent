@@ -15,6 +15,7 @@ import {
   X,
 } from 'lucide-react';
 import { useLocalBridgeStore } from '../../../stores/localBridgeStore';
+import { useI18n } from '../../../hooks/useI18n';
 import { Button, IconButton, Modal } from '../../primitives';
 import {
   invokeLocalBridgeTool,
@@ -49,6 +50,7 @@ export const DirectoryPickerModal: React.FC<DirectoryPickerModalProps> = ({
   onSelect,
   onClose,
 }) => {
+  const { t, language } = useI18n();
   const { token, setWorkingDirectory } = useLocalBridgeStore();
   const [homeDir, setHomeDir] = useState<string | null>(null);
   const [tree, setTree] = useState<DirNode[]>([]);
@@ -56,8 +58,8 @@ export const DirectoryPickerModal: React.FC<DirectoryPickerModalProps> = ({
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
 
   const invokeToolOnBridge = useCallback(
-    async (tool: string, params: Record<string, unknown>) => invokeLocalBridgeTool(token, tool, params),
-    [token]
+    async (tool: string, params: Record<string, unknown>) => invokeLocalBridgeTool(token, tool, params, language),
+    [language, token]
   );
 
   const fetchHomeDir = useCallback(async () => {
@@ -180,7 +182,7 @@ export const DirectoryPickerModal: React.FC<DirectoryPickerModalProps> = ({
               className="text-xs text-zinc-500 py-1"
               style={{ paddingLeft: `${(depth + 1) * 16 + 12}px` }}
             >
-              (空目录)
+              {t.directoryPicker.empty}
             </div>
           ) : (
             node.children.map((child) => renderNode(child, depth + 1))
@@ -194,27 +196,27 @@ export const DirectoryPickerModal: React.FC<DirectoryPickerModalProps> = ({
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title="选择工作目录"
+      title={t.directoryPicker.title}
       size="md"
       header={
         <>
           <FolderTree className="w-5 h-5 text-badge-accent shrink-0" />
           <h2 className="flex-1 text-base font-medium text-zinc-200">
-            选择工作目录
+            {t.directoryPicker.title}
           </h2>
           <IconButton
             variant="default"
             size="md"
             icon={<RefreshCw className="w-4 h-4" />}
-            aria-label="刷新目录"
-            title="刷新"
+            aria-label={t.directoryPicker.refreshFolders}
+            title={t.livePreview.refresh}
             onClick={handleRefresh}
           />
           <IconButton
             variant="default"
             size="md"
             icon={<X className="w-4 h-4" />}
-            aria-label="关闭"
+            aria-label={t.common.close}
             onClick={onClose}
           />
         </>
@@ -222,7 +224,7 @@ export const DirectoryPickerModal: React.FC<DirectoryPickerModalProps> = ({
       footer={
         <>
           <Button size="sm" variant="ghost" onClick={onClose}>
-            取消
+            {t.common.cancel}
           </Button>
           <Button
             size="sm"
@@ -230,14 +232,14 @@ export const DirectoryPickerModal: React.FC<DirectoryPickerModalProps> = ({
             onClick={handleConfirm}
             disabled={!selectedPath}
           >
-            确认
+            {t.common.confirm}
           </Button>
         </>
       }
     >
       {/* Description */}
       <p className="text-xs text-zinc-400 leading-relaxed mb-3">
-        首次使用本地工具，请选择一个工作目录。AI 助手将在此目录下读写文件。
+        {t.directoryPicker.intro}
       </p>
 
       {/* Directory Tree */}
@@ -246,14 +248,14 @@ export const DirectoryPickerModal: React.FC<DirectoryPickerModalProps> = ({
           <div className="flex items-center justify-center py-8">
             <Loader2 className="w-5 h-5 animate-spin text-zinc-400" />
             <span className="ml-2 text-sm text-zinc-400">
-              正在连接桥接服务…
+              {t.directoryPicker.connecting}
             </span>
           </div>
         ) : tree.length === 0 ? (
           <div className="flex flex-col items-center justify-center py-8 text-zinc-500">
             <Folder className="w-8 h-8 mb-2 opacity-50" />
-            <span className="text-sm">无法加载目录</span>
-            <span className="text-xs mt-1">请确认桥接服务已启动</span>
+            <span className="text-sm">{t.directoryPicker.unavailable}</span>
+            <span className="text-xs mt-1">{t.directoryPicker.checkBridge}</span>
           </div>
         ) : (
           tree.map((node) => renderNode(node))
@@ -263,7 +265,7 @@ export const DirectoryPickerModal: React.FC<DirectoryPickerModalProps> = ({
       {/* Selected path display */}
       {selectedPath && (
         <div className="mt-3 px-3 py-2 rounded-lg bg-zinc-800 border border-zinc-700">
-          <span className="text-xs text-zinc-500">选中路径</span>
+          <span className="text-xs text-zinc-500">{t.directoryPicker.selected}</span>
           <div className="text-sm text-badge-accent font-mono truncate mt-0.5">
             {selectedPath}
           </div>

@@ -26,7 +26,7 @@ function runGuard(extraEnv: Record<string, string> = {}) {
     'bash',
     [
       '-c',
-      `source "${guardLibrary}"; export TEST_GUARD_PID=$$; refuse_if_tauri_slot_in_use "${appName}" "$1" "$2"`,
+      `source "${guardLibrary}"; export TEST_GUARD_PID=$$; refuse_if_tauri_slot_in_use "${appName}" "$1" "$2"; status=$?; if [ -n "$NEO_INSTALL_FORCE" ]; then printf 'CONFIRMED=%s\n' "$TAURI_SLOT_CONFIRMED_PIDS"; fi; exit "$status"`,
       'guard-probe',
       appPath,
       '8183',
@@ -137,5 +137,25 @@ describe('tauri slot process guard', () => {
     expect(result.stderr).toContain('pid=5252');
     expect(result.stderr).toContain('real_executable=/usr/local/bin/node');
     expect(result.stderr).toContain('criterion=tcp-listen:8183');
+  });
+
+  it('NEO_INSTALL_FORCE 下端口监听只作占用证据，不进入终止名单', () => {
+    const result = runGuard({ FAKE_LISTENER_MODE: 'port', NEO_INSTALL_FORCE: '1' });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe('CONFIRMED=\n');
+    expect(result.stderr).toContain('端口监听只作为占用证据，不作为终止依据');
+    expect(result.stderr).toContain('pid=5252');
+  });
+
+  it('NEO_INSTALL_FORCE 下混合证据只终止真实 app 路径命中的实例', () => {
+    const result = runGuard({
+      FAKE_PGREP_MODE: 'app',
+      FAKE_LISTENER_MODE: 'port',
+      NEO_INSTALL_FORCE: '1',
+    });
+    expect(result.status).toBe(0);
+    expect(result.stdout).toBe('CONFIRMED=4242\n');
+    expect(result.stdout).not.toContain('5252');
+    expect(result.stderr).toContain('pid=5252');
   });
 });

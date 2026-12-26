@@ -1,3 +1,5 @@
+import type { FrameworkDetectionResult } from '@shared/livePreview/devServer';
+import { isTauriMode, isWebMode } from './utils/platform';
 import { initTransport } from "./api";
 import { initSentryRenderer } from "./observability/sentryRenderer";
 import {
@@ -6,6 +8,7 @@ import {
   trackRenderer,
 } from "./observability/posthogRenderer";
 import { POSTHOG_EVENTS } from "@shared/observability/posthog-events";
+import { STORED_NEW_SESSION_TITLE } from '@shared/i18n/titleLabels';
 import { installInternalSdk } from './internalFeatures/internalSdk';
 import { initializeInternalFeatureStore } from './internalFeatures/internalFeatureStore';
 
@@ -18,6 +21,11 @@ performance.mark('boot:module-eval-done');
 
 // Must run before React renders — injects HTTP polyfill in browser mode
 initTransport();
+if (import.meta.env.PROD && !isTauriMode() && isWebMode() && 'serviceWorker' in navigator) {
+  navigator.serviceWorker.register('/offline-reload.js').catch((error) => {
+    console.warn('[Transport] Offline reload protection unavailable', error);
+  });
+}
 // 崩溃上报尽早初始化（无 VITE_SENTRY_DSN 时为 no-op）
 initSentryRenderer();
 // PostHog 产品行为埋点尽早初始化（无 VITE_POSTHOG_KEY 时 no-op）
@@ -78,15 +86,10 @@ window.__openLivePreview = async (url: string) => {
 
 window.__startDevServer = async (projectPath: string) => {
   try {
-    const detection = await invokeDomain<{
-      framework: string;
-      packageManager: string;
-      supported: boolean;
-      reason?: string;
-    }>(IPC_DOMAINS.LIVE_PREVIEW, 'detectFramework', { path: projectPath });
+    const detection = await invokeDomain<FrameworkDetectionResult>(IPC_DOMAINS.LIVE_PREVIEW, 'detectFramework', { path: projectPath });
     console.log('[LivePreview] detect:', detection);
     if (!detection.supported) {
-      console.error('[LivePreview] 不支持:', detection.reason);
+      console.error('[LivePreview] 不支持:', detection.reasonCode);
       return;
     }
     const session = await invokeDomain<{ sessionId: string; status: string }>(
@@ -149,7 +152,7 @@ if (new URLSearchParams(window.location.search).get('e2e') === '1') {
     },
     async createSession(title) {
       const session = await useSessionStore.getState().createSession(
-        title?.trim() || '新对话',
+        title?.trim() || STORED_NEW_SESSION_TITLE,
         { workingDirectory: null },
       );
       return session?.id ?? useSessionStore.getState().currentSessionId;

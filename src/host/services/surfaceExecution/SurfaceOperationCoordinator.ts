@@ -5,6 +5,7 @@ import type {
   SurfaceObservationV1,
   SurfaceTargetRefV1,
 } from '../../../shared/contract/surfaceExecution';
+import { sameSurfaceTargetV1 } from '../../../shared/contract/surfaceExecution';
 import type { BrowserComputerCatalogTool } from '../../../shared/utils/browserComputerActionCatalog';
 import type { SurfaceGrantSubjectV1 } from './SurfaceAccessGrantService';
 import { SurfaceAccessGrantService } from './SurfaceAccessGrantService';
@@ -39,6 +40,19 @@ interface QueueEntry<T> {
 interface SessionQueue {
   running: boolean;
   entries: QueueEntry<unknown>[];
+}
+
+/**
+ * Reject from a timer or abort listener. Building the error looks up the session owner,
+ * which throws once the run has already ended; thrown from a listener it would be an
+ * uncaught exception and take the whole host process down.
+ */
+function rejectWith(reject: (error: unknown) => void, buildError: () => unknown): void {
+  try {
+    reject(buildError());
+  } catch (error) {
+    reject(error);
+  }
 }
 
 export class SurfaceOperationCoordinator {
@@ -131,7 +145,22 @@ export class SurfaceOperationCoordinator {
     });
 
     if (signal.aborted) throw this.abortError(input, signal.reason);
-    const outcome = await this.dispatchWithControls(input, signal);
+    const outcome = await this.dispatchWithControls(input, signal).catch((error: unknown) => {
+      // Navigation can throw after an organic page-load has replaced the target.
+      // Record the failed step without attaching stale target data or provider errors.
+      if (!signal.aborted && session.surface === 'browser'
+        && this.sessions.get(input.subject.sessionId)?.state === 'running') {
+        this.events.publish(input.subject, {
+          phase: descriptor.mutation ? 'act' : 'observe',
+          status: 'failed',
+          userSummary: `${input.action} failed`,
+          operation: { action: input.action, risk: descriptor.catalog.risk },
+          evidenceRefs: [], artifactRefs: [], availableControls: [],
+          completedAt: Date.now(),
+        });
+      }
+      throw error;
+    });
     if (outcome.successorObservation) {
       this.observations.requireFresh({
         stateId: outcome.successorObservation.stateId,
@@ -154,11 +183,14 @@ export class SurfaceOperationCoordinator {
         artifactRefs: outcome.artifactRefs || [],
         ...(outcome.error ? { error: outcome.error } : {}),
       };
+      const activeTarget = this.sessions.get(input.subject.sessionId)?.activeTarget;
+      const staleFailure = overall === 'failed' && session.surface === 'browser' && !outcome.successorObservation
+        && activeTarget && !sameSurfaceTargetV1(input.target, activeTarget);
       this.events.publish(input.subject, {
         phase: input.expectation ? 'verify' : descriptor.mutation ? 'act' : 'observe',
         status: overall === 'ambiguous' ? 'ambiguous' : overall === 'failed' ? 'failed' : 'succeeded',
         userSummary: `${input.action} ${overall}`,
-        target: outcome.successorObservation?.target || input.target,
+        ...(staleFailure ? {} : { target: outcome.successorObservation?.target || input.target }),
         operation: {
           action: input.action,
           risk: descriptor.catalog.risk,
@@ -191,7 +223,7 @@ export class SurfaceOperationCoordinator {
           const index = queue.entries.indexOf(entry as QueueEntry<unknown>);
           if (index >= 0) {
             queue.entries.splice(index, 1);
-            reject(this.abortError({
+            rejectWith(reject, () => this.abortError({
               subject: input.subject,
               operationId: input.operationId,
               target: this.sessions.requireOwned(input.subject.sessionId, input.subject).activeTarget,
@@ -259,11 +291,11 @@ export class SurfaceOperationCoordinator {
       const timer = setTimeout(() => {
         timedOut = true;
         providerController.abort('surface-deadline');
-        reject(this.runtimeError(input, 'SURFACE_REQUEST_TIMEOUT', 'Surface operation timed out.', 'Inspect successor state before retrying.'));
+        rejectWith(reject, () => this.runtimeError(input, 'SURFACE_REQUEST_TIMEOUT', 'Surface operation timed out.', 'Inspect successor state before retrying.'));
       }, input.deadlineMs);
       const onAbort = () => {
         providerController.abort(signal.reason || 'surface-cancelled');
-        reject(this.abortError(input, signal.reason));
+        rejectWith(reject, () => this.abortError(input, signal.reason));
       };
       signal.addEventListener('abort', onAbort, { once: true });
       input.dispatch(providerController.signal).then(resolve, (error) => {

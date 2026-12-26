@@ -1,8 +1,18 @@
 // N-FIX-UI-RAW-TOOL-NAMES-EXPOSED：host 通知/收件箱不得把内部工具名、原始命令露给用户
 import { describe, expect, it } from 'vitest';
+import { runCodeDeclaration } from '../../../src/host/tools/programmaticDeclaration';
 import { permissionNotice, toolUserLabel } from '../../../src/shared/utils/toolUserLabel';
 
 describe('toolUserLabel', () => {
+  it.each(['approval', 'parked', 'first_wake', 'role_wake'] as const)(
+    'omits English session names from Chinese %s notices without losing the action or instructions',
+    context => {
+      const name = 'Review Q4 budget';
+      expect(permissionNotice('Bash', 'zh', context, name)).toEqual(permissionNotice('Bash', 'zh', context));
+      expect(permissionNotice('Bash', 'en', context, name).title).toBe('Approval needed: Review Q4 budget');
+    },
+  );
+
   it.each([
     ['DocEdit', '编辑文档', 'Edit document'],
     ['excel_generate', '导出表格', 'Export spreadsheet'],
@@ -16,6 +26,21 @@ describe('toolUserLabel', () => {
       expect(toolUserLabel(tool, locale)).not.toContain(tool);
     }
     expect(toolUserLabel(tool, 'en')).not.toMatch(/[\u3400-\u9fff]/);
+  });
+  // The parent's own approval names the script run: read-only children never make the parent a read.
+  it('names the run_code parent as a script run in labels and approval notices', () => {
+    expect(toolUserLabel(runCodeDeclaration.name, 'zh')).toBe('运行脚本');
+    expect(toolUserLabel(runCodeDeclaration.name, 'en')).toBe('Run a script');
+    expect(permissionNotice(runCodeDeclaration.name, 'zh').body).toBe('等你确认：运行脚本');
+    expect(permissionNotice(runCodeDeclaration.name, 'en').body).toBe('Needs your approval: Run a script');
+  });
+  // 浏览器插件注册的工具名（Browser / browser_navigate）；回窗提醒和作废卡都经 toolUserLabel
+  it('names the browser plugin tools in approval notifications instead of a generic action', () => {
+    expect(toolUserLabel('Browser', 'zh')).toBe('浏览器操作');
+    expect(toolUserLabel('browser_navigate', 'zh')).toBe('打开网页');
+    expect(toolUserLabel('browser_navigate', 'en')).toBe('Open a web page');
+    expect(permissionNotice('Browser', 'zh').body).toBe('等你确认：浏览器操作');
+    expect(permissionNotice('Browser', 'en').body).toBe('Needs your approval: Browser action');
   });
   it('names the draft in both labels and approval notifications', () => {
     const tool = 'ProposeProjectMemory';

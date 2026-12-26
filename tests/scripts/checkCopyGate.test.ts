@@ -1,5 +1,5 @@
 import { describe, it, expect, beforeAll, afterAll } from 'vitest';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { spawnSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -155,6 +155,31 @@ describe('copy gate（check-copy.mjs）', () => {
 
   it('扫描面为空时 fail loud（门空转自检）', () => {
     expect(() => scanCopy(join(dir, 'no-such-dir'))).toThrow(/自检失败/);
+  });
+
+  it('checks CJK literals per host schema, ignoring comments and unrelated files', () => {
+    const host = mkdtempSync(join(dir, 'host-'));
+    const renderer = join(dir, 'clean.ts');
+    writeFileSync(renderer, 'export const label = "OK";');
+    const run = () => spawnSync(process.execPath, ['scripts/check-copy.mjs', renderer, host], { encoding: 'utf8' });
+    const folder = join(host, 'tools/modules/commandCenter');
+    mkdirSync(folder, { recursive: true });
+    const schema = join(folder, 'sessionCommandCenter.schema.ts');
+    const clean = `// ${JARGON}\nexport const tool = { description: "English" };`;
+    writeFileSync(schema, clean);
+    writeFileSync(join(host, 'other.ts'), `const ignored = "${JARGON}";`);
+    expect(run().status).toBe(0);
+
+    writeFileSync(schema, clean.replace('English', JARGON));
+    const red = run();
+    expect(red.status).toBe(1);
+    expect(red.stderr).toContain('sessionCommandCenter.schema.ts: 1 > 0');
+
+    writeFileSync(schema, clean);
+    writeFileSync(join(host, 'new.schema.ts'), `const description = ${BT}${JARGON}\${name}${JARGON}${BT};`);
+    const added = run();
+    expect(added.status).toBe(1);
+    expect(added.stderr).toContain('new.schema.ts: 1 > 0');
   });
 
   function runCli(words: string[]) {

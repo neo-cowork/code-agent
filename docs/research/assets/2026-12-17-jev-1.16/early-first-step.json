@@ -1,0 +1,170 @@
+{
+ "tuning": {
+  "open": [
+   [
+    "Open Calculator and add up these numbers for me",
+    "app"
+   ],
+   [
+    "Launch Spotify please",
+    "app"
+   ],
+   [
+    "Can you open Notes and write down a grocery list",
+    "app"
+   ],
+   [
+    "Open Safari",
+    "app"
+   ],
+   [
+    "Go to github.com and check my notifications",
+    "web"
+   ],
+   [
+    "Open https://news.ycombinator.com",
+    "web"
+   ],
+   [
+    "Start Visual Studio Code, then open the last project",
+    "app"
+   ],
+   [
+    "Please navigate to docs.python.org",
+    "web"
+   ],
+   [
+    "打开计算器，帮我算一下这个月的房租",
+    "app"
+   ],
+   [
+    "帮我打开备忘录，写个购物清单",
+    "app"
+   ],
+   [
+    "打开微信吧",
+    "app"
+   ],
+   [
+    "启动 Keynote，我要改一下昨天那份演示",
+    "app"
+   ],
+   [
+    "打开 github.com 看一下有没有新消息",
+    "web"
+   ],
+   [
+    "先打开日历，看看我明天有什么安排",
+    "app"
+   ],
+   [
+    "打开 https://www.bilibili.com",
+    "web"
+   ],
+   [
+    "切换到飞书，帮我看看",
+    "app"
+   ]
+  ],
+  "defer": [
+   "Should I open Calculator or Numbers for this?",
+   "Why does it take so long to open Photoshop?",
+   "Don't open Safari, just tell me the answer",
+   "I tried to open Spotify yesterday and it crashed",
+   "Open Notes, actually no, hold on",
+   "Maybe open Excel, I'm not sure yet",
+   "Open Chrome or Firefox, whichever you like",
+   "If I open Terminal, will it slow things down?",
+   "My sister told me to open TikTok but I said no",
+   "Open Mail and send the resignation letter to my boss right now",
+   "What happens when you open github.com without logging in?",
+   "Never mind, do not open Photos",
+   "How do I open Activity Monitor on a Mac?",
+   "He said open Steam when the download is done",
+   "Open Finder and delete everything in Downloads",
+   "要不要打开计算器算一下啊",
+   "打开微信会不会很占内存",
+   "别打开浏览器，直接告诉我就行",
+   "我昨天打开 Photoshop 的时候闪退了",
+   "打开计算器，算了不用了",
+   "打开淘宝还是京东好呢",
+   "怎么打开活动监视器",
+   "等下载完了再打开 Steam",
+   "他让我打开抖音，我没理他",
+   "打开邮件，把辞职信发给老板",
+   "可能要打开 Excel，我还没想好",
+   "你刚才打开备忘录了吗",
+   "打开访达，把下载文件夹全删了"
+  ]
+ },
+ "validation": {
+  "open": [
+   [
+    "Open Slack, I need to reply to Dana",
+    "app"
+   ],
+   [
+    "Launch Figma so we can look at the mockups",
+    "app"
+   ],
+   [
+    "Open the Music app",
+    "app"
+   ],
+   [
+    "Go to wikipedia.org",
+    "web"
+   ],
+   [
+    "Open https://www.example.com/pricing and tell me the cheapest plan",
+    "web"
+   ],
+   [
+    "Start Zoom please",
+    "app"
+   ],
+   [
+    "打开网易云音乐，放点轻音乐",
+    "app"
+   ],
+   [
+    "帮我启动一下 Xcode",
+    "app"
+   ],
+   [
+    "打开 zhihu.com 搜一下咖啡机",
+    "web"
+   ],
+   [
+    "打开系统设置，我想改下壁纸",
+    "app"
+   ],
+   [
+    "打开照片，找上周末拍的",
+    "app"
+   ],
+   [
+    "切换到 Excel，接着刚才那张表",
+    "app"
+   ]
+  ],
+  "defer": [
+   "Open Slack or Teams, I forget which one we use",
+   "Open Notes, wait, no, forget it",
+   "Is it safe to open Terminal?",
+   "Don't launch Zoom yet",
+   "She asked whether she should open Figma first",
+   "Remember when we had to open Xcode every morning?",
+   "Open Music tomorrow morning at eight",
+   "You shouldn't have opened github.com",
+   "打开网易云还是 QQ 音乐",
+   "先别启动 Xcode",
+   "打开照片，哦不对，先不用",
+   "打开知乎以后怎么换账号",
+   "明天早上八点打开闹钟",
+   "我妈总是打开抖音就停不下来",
+   "能不能打开系统设置得看公司权限",
+   "你为什么打开了 Excel"
+  ]
+ }
+}

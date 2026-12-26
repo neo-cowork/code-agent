@@ -159,6 +159,7 @@ function normalizeTarget(value: unknown): SurfaceTargetRefV1 | undefined {
       ...(optionalString(value.frameRef) ? { frameRef: optionalString(value.frameRef) } : {}),
       ...(optionalString(value.origin) ? { origin: optionalString(value.origin) } : {}),
       documentRevision: value.documentRevision,
+      ...(nonEmptyString(value.captureRevision) ? { captureRevision: value.captureRevision } : {}),
       ...(optionalString(value.title) ? { title: optionalString(value.title) } : {}),
     };
   }
@@ -459,8 +460,9 @@ function sessionStateFromEvents(events: readonly SurfaceExecutionEventV1[]): Sur
   if (latest.sessionState && SURFACE_STATES.includes(latest.sessionState)) return latest.sessionState;
   if (latest.status === 'waiting') return 'waiting_human';
   if (latest.status === 'failed' || latest.status === 'cancelled') return 'failed';
-  if (latest.phase === 'cleanup' && latest.status === 'succeeded') return 'completed';
-  return 'running';
+  if (latest.status === 'queued' || latest.status === 'running') return 'running';
+  // The record of one finished tool call. Nothing will ever end it later.
+  return 'completed';
 }
 
 function compatibilitySessionView(

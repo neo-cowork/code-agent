@@ -69,6 +69,16 @@ describe('requireQueryMatch（自动注入不带无关 user-memory）', () => {
     await fs.rm(tmpDir, { recursive: true, force: true });
   });
 
+  it('preserves the journal file identity through the production seed packer', async () => {
+    await writeMemory(memDir, 'failure-journal.md', 'failure-journal', 'History', 'overnight download');
+    const result = await buildPackedSeedMemory({ query: 'overnight download' });
+    expect(result?.packed.items).toContainEqual(expect.objectContaining({
+      entryId: 'light:failure-journal.md',
+      kind: 'reference',
+      source: expect.objectContaining({ filePath: 'failure-journal.md', sourceOfTruth: 'light_file' }),
+    }));
+  });
+
   it('(a) 无关问题 + 无关 active user-memory → 空包，不是 null（不触发 database-seed 回落）', async () => {
     const result = await buildPackedSeedMemory({ query: '帮我把这三个网页总结成周报' });
     expect(result).not.toBeNull();

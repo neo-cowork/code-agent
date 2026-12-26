@@ -1,3 +1,4 @@
+import { failedOutputSummary } from './requestedOutputs';
 import { peekEnvBlockedNote } from './envBlockedTurn';
 // ============================================================================
 // RunFinalizer — Session end processing, trace, telemetry, budget, todos
@@ -30,7 +31,7 @@ import { silence } from '../../utils/errorHandling';
 import type { BudgetEventData } from '../../../shared/contract';
 import { getContextHealthService } from '../../context/contextHealthService';
 import { resolveContextWindow } from '../../model/modelLimits';
-import { getModelErrorStatus, summarizeModelErrorForUser } from '../../../shared/modelErrorDiagnostics';
+import { getModelErrorStatus, RepeatedFirstOutputTimeout, summarizeModelErrorForUser } from '../../../shared/modelErrorDiagnostics';
 import { getHostUiLocale, getHostUiSurface } from '../../config/hostUiLocale';
 import { formatThrownError } from '../../../shared/utils/providerError';
 import { getModelAuthFailureMarker, getModelQuotaFailureMarker, getModelUnavailableMarker, getModelUsageLimitFailureMarker } from '../../model/errorClassifier';
@@ -40,6 +41,7 @@ import type {
   AgentLoopConfig,
 } from '../../agent/loopTypes';
 import { getIncompleteTasks } from '../../services/planning/taskStore';
+import { hostRecoveryNotice } from '../../../shared/i18n/hostRecoveryNotice';
 import { formatUnresolvedTaskList } from '../../../shared/contract/planning';
 import {
   parseTodos,
@@ -143,7 +145,7 @@ export type { RunTerminalInfo, RunTerminalStatus };
 function formatTerminalError(error: unknown): string {
   // 先过模型错误分类：鉴权失败/欠费等换成人话 + 建议（内部错误如 runId 原样透出）
   const raw = error === undefined ? 'Unknown runtime error' : formatThrownError(error);
-  return summarizeModelErrorForUser(raw, getModelErrorStatus(error), getHostUiLocale(), getHostUiSurface());
+  return summarizeModelErrorForUser(raw, getModelErrorStatus(error), getHostUiLocale(), getHostUiSurface(), error instanceof RepeatedFirstOutputTimeout);
 }
 
 function hasTerminalWakeNoopAfterLastUser(messages: Message[]): boolean {
@@ -228,6 +230,7 @@ export class RunFinalizer {
    */
   protected persistSessionEndMemory(): void {
     if (this.ctx.persistLongTermMemory === false) return;
+    if (this.ctx.projectMemoryPolicy === 'space_only') return;
     const stats = recordSessionEnd(
       this.ctx.messages.length,
       this.ctx.modelConfig.model,
@@ -372,6 +375,7 @@ export class RunFinalizer {
       await Promise.all([
         import('../../mcp/cuaSessionLock').then(({ releaseCuaLock }) => releaseCuaLock(this.ctx.sessionId)),
         import('../../mcp/cuaTrajectoryBudget').then(({ resetCuaBudget }) => resetCuaBudget(this.ctx.sessionId)),
+        import('../../mcp/cuaTakeoverWindow').then(({ endCuaTakeover }) => endCuaTakeover(this.ctx)),
       ]);
     } catch (error) {
       terminalStatus = 'failed';
@@ -398,7 +402,14 @@ export class RunFinalizer {
       status: terminalStatus,
     });
 
-    // Handle loop exit conditions
+    if (terminalStatus === 'failed' || terminalStatus === 'interrupted') {
+      const content = await failedOutputSummary(this.ctx);
+      if (content && this.ctx.messages.at(-1)?.content !== content) {
+        const report: Message = { id: this.messageWriter.generateId(), role: 'assistant', content, timestamp: Date.now() };
+        await this.persistTerminalMessage(report);
+        this.ctx.onEvent({ type: 'message', data: report });
+      }
+    }
     if (terminalStatus === 'failed') {
       const errorMessage = formatTerminalError(terminalError);
       const httpStatus = getModelErrorStatus(terminalError);
@@ -515,7 +526,7 @@ export class RunFinalizer {
         status: terminalStatus,
         iterations,
         userMessage,
-        error: terminalError,
+        error: terminalError instanceof RepeatedFirstOutputTimeout ? formatTerminalError(terminalError) : terminalError,
       });
       await persistCompletionSummaryRecord(completionSummary);
       logger.info('[CompletionSummary] persisted run completion contract', {
@@ -593,8 +604,8 @@ export class RunFinalizer {
     const incompleteFinalTasks = getIncompleteTasks(this.ctx.sessionId);
 
     if (incompleteFinalTasks.length > 0) {
-      const allDetails = formatUnresolvedTaskList(incompleteFinalTasks);
-
+      const locale = getHostUiLocale();
+      const allDetails = formatUnresolvedTaskList(incompleteFinalTasks, locale);
       logger.warn(`[AgentLoop] Agent completing with ${incompleteFinalTasks.length} incomplete task(s):\n${allDetails}`);
       logCollector.agent('WARN', `Agent completing with incomplete tasks`, {
         incompleteCount: incompleteFinalTasks.length,
@@ -604,11 +615,9 @@ export class RunFinalizer {
       await this.persistTerminalMessage({
         id: this.messageWriter.generateId(),
         role: 'system',
-        content: `⚠️ ${incompleteFinalTasks.length} 个显式任务未完成\n${allDetails}`,
+        content: `${hostRecoveryNotice[locale].unresolvedHeader(incompleteFinalTasks.length)}\n${allDetails}`,
         timestamp: Date.now(),
-        metadata: {
-          agentRecoveryNotice: { kind: 'unresolved_tasks' },
-        } satisfies SystemEventMessageMetadata,
+        metadata: { agentRecoveryNotice: { kind: 'unresolved_tasks' } } satisfies SystemEventMessageMetadata,
       });
     }
 
@@ -933,6 +942,7 @@ export class RunFinalizer {
    */
   private async extractAndSaveConversationSummary(): Promise<void> {
     if (this.ctx.persistLongTermMemory === false) return;
+    if (this.ctx.projectMemoryPolicy === 'space_only') return;
     // Persistent roles own their MEMORY.md lifecycle. Do not mirror role traffic into
     // the ordinary global/project recent-conversations ledger.
     if (this.ctx.persistentRoleId) return;

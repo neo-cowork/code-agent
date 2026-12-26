@@ -6,6 +6,8 @@ import { RunSessionConflictError } from '../../runtime/runRegistry';
 import { isAttendedApprovalLive } from '../../agent/attendedLiveApprovals';
 import { UNATTENDED_APPROVAL_TIMEOUT } from '../../agent/unattendedApprovalTerminal';
 import { randomUUID } from 'node:crypto';
+import { hasRecordedCronAction } from '../../cron/cronEventDecisionLedger';
+import { cronRecordedAction } from '../../../shared/i18n/cronRecordedAction';
 import { listCloudCronApprovalInbox } from '../../cron/cronApprovalBridge';
 import { approvalTaskTitle } from './parkedApprovalTaskTitle';
 import { listPendingLaunchInboxItems } from './parkedLaunchInboxItems';
@@ -37,13 +39,13 @@ import type { AwaitingApprovalRun } from '../../../shared/contract/sessionAutoma
 import { PARKED_APPROVAL_VOIDED_RETENTION_MS } from '../../../shared/constants/pendingApproval';
 import { describeParkedApprovalClosure } from '../../agent/parkedApprovalSurvival';
 import { getDatabase } from '../core/databaseService';
-import { stripSystemTitlePrefix, toUserFacingArgsPreview } from './parkedCardDisplay';
+import { stripSystemTitlePrefix, voidedArgs } from './parkedCardDisplay';
 import { getSessionManager } from '../infra/sessionManager';
 import { createLogger } from '../infra/logger';
 import { pickApprovalOrigin } from '../../permissions/approvalOriginFields';
 import { broadcastToRenderer } from '../../platform';
 import { IPC_CHANNELS } from '../../../shared/ipc';
-import { roleWakeAutomationId } from '../../../shared/unattendedRunIdentity';
+import { resolveUnattendedRunIdentity, roleWakeAutomationId } from '../../../shared/unattendedRunIdentity';
 import { sessionAutomationNoticeCopy } from '../../../shared/i18n/sessionAutomationNotice';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { projectResolvedParkedApprovals } from './resolvedParkedApprovalReceipts';
@@ -227,7 +229,11 @@ function buildEventMessage(record: SessionAutomationRecord, input: RecordAutomat
     ? copy.stageReady(input.title || record.title)
     : copy.eventHeading(statusLabel(copy, input.status ?? record.status), input.title || record.title));
   const lines = [heading];
-  if (input.summary?.trim()) lines.push(input.summary.trim());
+  const recorded = input.event === 'completed' && input.eventId?.startsWith('execution:')
+    && input.sourceRefId && input.resultSessionId
+    && hasRecordedCronAction(input.sourceRefId, input.eventId.slice('execution:'.length), input.resultSessionId);
+  const summary = recorded ? cronRecordedAction[getHostUiLocale()].disposition : input.summary?.trim();
+  if (summary) lines.push(summary);
   if (input.error?.trim()) lines.push(copy.error(input.error.trim()));
   if (input.resultSessionId) lines.push(copy.separateConversation);
   if (handoffPrompt) lines.push(copy.handoffSent(nextStage?.title));
@@ -839,6 +845,10 @@ export class SessionAutomationService {
     if (!prompt || !record.sourceSessionId) return;
     const nextStage = getNextStage(record);
     const clientMessageId = `automation:handoff:${input.eventId ?? input.event}:${record.id}:${Date.now()}`;
+    // Only the explicit /loop flag and schedule composer carry user words.
+    // Tool drafts drop handoffs in cron.ipc. A nextStage fallback has no such provenance.
+    const userAuthoredHandoff = stringValue(record.config?.handoffPrompt) === prompt
+      && (record.type === 'loop' || (record.type === 'cron' && record.config?.createdVia === 'slash_schedule'));
     const messageMetadata: MessageMetadata = {
       automation: {
         automationId: record.id,
@@ -853,6 +863,7 @@ export class SessionAutomationService {
         nextRunAt: record.nextRunAt,
         lastRunAt: input.lastRunAt ?? record.lastRunAt,
         handoffPrompt: prompt,
+        ...(userAuthoredHandoff ? { userAuthoredHandoff } : {}),
         nextStage,
       },
     };
@@ -929,17 +940,19 @@ const describeVoided = (voided: VoidedFeedback): string =>
 function resolveApprovalSessionPresentation(sessionId: string | null, requestId: string, payload: Partial<ToolApprovalPayload>) {
   let sessionTitle: string | undefined;
   let isFirstWake = false;
+  let isRoleWake = false;
   try {
     const session = sessionId ? getDatabase().getSession(sessionId) : undefined;
     // Older first-meeting approvals were stored with the generic automation flag.
     isFirstWake = session?.origin?.metadata?.trigger === 'first_wake';
+    isRoleWake = !isFirstWake && resolveUnattendedRunIdentity(session)?.kind === 'role_wake';
     // N-FIX-PARKED-APPROVAL-VOIDED-CARD-INDISTINGUISHABLE-FU1：用超集前缀剥离，[Schedule]/[Cron]/[Heartbeat] 一并去掉。
     const title = stripSystemTitlePrefix(session?.title ?? '');
     if (title && !/^(?:session_|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$)/i.test(title)) sessionTitle = title;
   } catch {
     logger.warn('Approval session title unavailable', { requestId });
   }
-  return { sessionTitle, ...pickApprovalOrigin(isFirstWake ? { startedByFirstWake: true } : payload) };
+  return { sessionTitle, ...pickApprovalOrigin(isFirstWake ? { startedByFirstWake: true } : isRoleWake ? { ...payload, startedByRoleWake: true } : payload) };
 }
 
 /** 重启后被自动作废的 tool_approval 行 → 收件箱只读留痕；超出保留期或原因码认不出的行返回 null。 */
@@ -965,7 +978,7 @@ function toVoidedInboxItem(
     sessionId,
     ...resolveApprovalSessionPresentation(sessionId, row.id, payload),
     taskTitle: approvalTaskTitle(sessionId, payload),
-    argsPreview: toUserFacingArgsPreview(payload.argsPreview),
+    ...voidedArgs(payload, sessionId),
     tool: payload.tool ?? '',
     displayTool: payload.displayTool,
     ...(payload.displayAction ? { displayAction: payload.displayAction } : {}),

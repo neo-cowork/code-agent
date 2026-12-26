@@ -179,7 +179,7 @@ describe('ADR-093 allow_run 不得学出持久化 exec-policy 前缀规则', () 
     const { executor, getCardCount } = makeHarness(() => 'allow');
     const res = await executor.execute(
       'Bash',
-      { command: 'curl -o a.html https://example.com' },
+      { command: 'docker build .' },
       {
         sessionId: 'sess-plain',
         runId: 'run-plain-1',
@@ -190,6 +190,6 @@ describe('ADR-093 allow_run 不得学出持久化 exec-policy 前缀规则', () 
     );
     expect(res.success).toBe(true);
     expect(getCardCount()).toBe(1);
-    expect(getExecPolicyStore().getRules().some((r) => r.pattern.join(' ') === 'curl -o')).toBe(true);
+    expect(getExecPolicyStore().getRules().some((r) => r.pattern.join(' ') === 'docker build')).toBe(true);
   });
 });

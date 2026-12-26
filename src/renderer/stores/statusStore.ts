@@ -65,7 +65,7 @@ interface StatusState {
   addCost: (cost: number) => void;
   setCurrentTurnModel: (model: { provider: string; model: string } | null) => void;
   setLastModelDecision: (decision: SessionModelDecision | null) => void;
-  recordTurnUsage: (usage: { inputTokens: number; outputTokens: number }) => void;
+  recordTurnUsage: (usage: { inputTokens: number; outputTokens: number; cacheReadTokens?: number; cacheCreationTokens?: number }) => void;
   resetSession: () => void;
   setContextUsage: (percent: number) => void;
   setNetworkStatus: (status: NetworkStatus) => void;

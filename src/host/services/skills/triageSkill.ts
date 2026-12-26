@@ -37,7 +37,7 @@ export const TRIAGE_SKILL: ParsedSkill = {
 ## 第三步：全量分批执行
 
 - 每批最多 32 条（decide 上限），批内条目共用第一步的判准作为 \`state\`
-- \`sure_min\` 用 0.7
+- \`sure_min\` 用 0.85
 - 跑完产出**两份文件**：
   1. **可直接处理清单**：\`sure\` 达标条目，按判定结果分组，标好每条的 answer 和 sure
   2. **需人工复核清单**：\`sure\` 低于门槛、或判定被拒收（answer 为 null）的条目，附上原因

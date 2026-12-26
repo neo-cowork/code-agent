@@ -60,7 +60,7 @@ describe('/permissions 诊断块跟随界面语言', () => {
     expect(text).not.toMatch(/[一-鿿]/);
     for (const id of OUTCOMES) expect(text).not.toContain(id);
     expect(text).toContain('Auto-approved');
-    expect(text).toContain('Ask every time');
+    expect(text).toContain('Ask outside folder');
     expect(text).toContain('3 ms');
   });
 
@@ -104,11 +104,20 @@ describe('/permissions 诊断块跟随界面语言', () => {
 
   it('档位词与底栏 permissionVocabulary 同步', () => {
     const modes: Array<[string, keyof typeof permissionVocabularyZh]> = [
-      ['default', 'ask'], ['readOnly', 'readOnly'], ['acceptEdits', 'autoApprove'], ['bypassPermissions', 'fullAccess'],
+      ['default', 'askOutsideFolder'], ['readOnly', 'readOnly'], ['acceptEdits', 'autoApprove'], ['bypassPermissions', 'fullAccess'],
     ];
     for (const [mode, key] of modes) {
       expect(formatPermissionsBlock('zh', { mode, rules: null, decisions: null })[1]).toContain(permissionVocabularyZh[key]);
       expect(formatPermissionsBlock('en', { mode, rules: null, decisions: null })[1]).toContain(permissionVocabularyEn[key]);
     }
   });
+});
+
+it.each(['zh', 'en'] as const)('renders classifier and executor reasons identically in /permissions (%s)', (language) => {
+  const lines = ['安全命令', 'safe-command'].map((reason) => formatPermissionDecision({
+    toolName: 'Bash', summary: 'wc -l 会议纪要.md', outcome: 'auto-approve', reason, durationMs: 18,
+  }, language));
+  const block = formatPermissionsBlock(language, { mode: 'default', rules: [], decisions: { total: 2, lines } }).join('\n');
+  expect(block.split(language === 'zh' ? '安全命令' : 'safe command')).toHaveLength(3);
+  expect(block).not.toMatch(/safe-command|system rule|按系统规则/);
 });

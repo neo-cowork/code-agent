@@ -55,7 +55,7 @@ function scopeLabel(source: string, copy: PermissionGrantsText['scope']): string
 }
 
 function kindLabel(grant: PermissionGrantEntry, copy: PermissionGrantsText['kind']): string {
-  if (grant.source === 'run') return '';
+  if (grant.source === 'run' || grant.kind === 'tool-always') return '';
   const { kind } = grant;
   if (kind === 'app') return copy.app;
   if (kind === 'tool-target') return copy.toolTarget;
@@ -144,7 +144,7 @@ const PermissionGrantList: React.FC = () => {
                       : copy.expiresOn.replace('{date}', formatDateTime(grant.expiresAt, language))}` : ''}
                   </div>
                 )}
-                {(grant.kind === 'tool-target' || grant.kind === 'tool-timed') && grant.detail ? (
+                {(grant.kind === 'tool-target' || grant.kind === 'tool-timed' || grant.kind === 'tool-always') && grant.detail ? (
                   <div className="mt-0.5 truncate text-xs text-zinc-400" title={grant.detail}>{copy.targetLabel.replace('{target}', () => grant.detail ?? '')}</div>
                 ) : null}
               </div>

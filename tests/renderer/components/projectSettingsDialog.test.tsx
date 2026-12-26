@@ -102,15 +102,131 @@ describe('ProjectSettingsDialog', () => {
         ...source,
       })),
     }));
-    mocks.invokeDomain.mockImplementation(async (_domain, action) => (
-      action === 'setCurrent' ? '/repo/docs' : { state: 'trusted' }
-    ));
+    mocks.invokeDomain.mockResolvedValue({ state: 'trusted' });
+  });
+
+  async function blockedRow(web = false) {
+    const base = detail();
+    mocks.getProjectDetail.mockResolvedValue({ ...base, sources: [{ ...base.sources[0], trustState: 'blocked' }] });
+    mocks.isWebMode.mockReturnValue(web);
+    mocks.isTauriMode.mockReturnValue(!web);
+    render(<ProjectSettingsDialog projectId="project-1" open onClose={() => undefined} />);
+    return within(await screen.findByTestId('project-source-row'));
+  }
+
+  async function saveReplacement(path: string) {
+    await screen.findByText('Trusted');
+    expect(screen.queryByRole('button', { name: 'Remove' })).toBeNull();
+    expect(mocks.invokeDomain).toHaveBeenCalledWith('domain:folderTrust', 'set', {
+      workingDirectory: path, state: 'trusted', decidedBy: 'project-settings',
+    });
+    const save = screen.getByRole('button', { name: 'Save' });
+    expect(save.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(save);
+    expect(mocks.updateProject.mock.calls[0][0].sources).toStrictEqual([
+      { path, role: 'primary', access: 'read_write', trustState: 'trusted' },
+    ]);
+  }
+
+  it.each(['en', 'zh'] as const)('matches trust error actions on the blocked main row (%s)', async (lang) => {
+    mocks.language.value = lang;
+    const copy = (lang === 'en' ? en : zh).sidebarProject.settings;
+    const row = await blockedRow();
+    mocks.updateProject.mockRejectedValueOnce({ code: 'PROJECT_UPDATE_FOLDER_TRUST' });
+    fireEvent.click(screen.getByRole('button', { name: copy.save }));
+    const alert = await screen.findByRole('alert');
+    expect(alert.textContent).toBe(copy.saveErrors.PROJECT_UPDATE_FOLDER_TRUST);
+    for (const name of [copy.reselect, copy.remove]) {
+      expect(alert.textContent).toContain(name);
+      expect(row.getByRole('button', { name }).hasAttribute('disabled')).toBe(false);
+    }
+  });
+
+  it.each(['Add folder', 'Re-select folder'])('keeps the session workspace unchanged through %s and Cancel', async (action) => {
+    await blockedRow();
+    fireEvent.click(screen.getByRole('button', { name: action }));
+    await screen.findByText('Trusted');
+    fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+    expect(mocks.updateProject).not.toHaveBeenCalled();
+    expect(mocks.invokeDomain.mock.calls).toStrictEqual([
+      ['domain:folderTrust', 'set', { workingDirectory: '/repo/docs', state: 'trusted', decidedBy: 'project-settings' }],
+    ]);
+  });
+
+  it('uses the native picker even with the desktop HTTP bridge and drops the stale id', async () => {
+    const previous = window.__CODE_AGENT_HTTP_BRIDGE__;
+    window.__CODE_AGENT_HTTP_BRIDGE__ = true;
+    try {
+      const row = await blockedRow();
+      fireEvent.click(row.getByRole('button', { name: 'Re-select folder' }));
+      await saveReplacement('/repo/docs');
+      expect(mocks.dialogOpen).toHaveBeenCalledWith({
+        directory: true, multiple: false, title: 'Re-select folder',
+      });
+      expect(mocks.dialogOpen.mock.invocationCallOrder[0]).toBeLessThan(mocks.invokeDomain.mock.invocationCallOrder[0]);
+    } finally {
+      window.__CODE_AGENT_HTTP_BRIDGE__ = previous;
+    }
+  });
+
+  it('focuses empty Add folder on web and replaces a removed main with a writable main', async () => {
+    const row = await blockedRow(true);
+    const add = screen.getByRole('button', { name: 'Add folder' });
+    const path = screen.getByLabelText('Folder path');
+    expect(add.hasAttribute('disabled')).toBe(false);
+    fireEvent.click(add);
+    expect(document.activeElement).toBe(path);
+    expect(screen.getAllByTestId('project-source-row')).toHaveLength(1);
+    expect(mocks.invokeDomain).not.toHaveBeenCalled();
+    expect(mocks.dialogOpen).not.toHaveBeenCalled();
+    mocks.updateProject.mockRejectedValueOnce({ code: 'PROJECT_UPDATE_FOLDER_TRUST' });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+    await screen.findByRole('alert');
+    fireEvent.click(row.getByRole('button', { name: 'Remove' }));
+    await screen.findByText(en.sidebarProject.settings.primaryRequired);
+    expect(screen.queryByRole('alert')).toBeNull();
+    mocks.updateProject.mockClear();
+    expect(screen.getByRole('button', { name: 'Save' }).hasAttribute('disabled')).toBe(true);
+    fireEvent.change(path, { target: { value: '/repo/new' } });
+    fireEvent.click(add);
+    await saveReplacement('/repo/new');
+  });
+
+  it.each(['/repo/main', '/repo/new'])('reselects inline on web at %s after cancelling an empty edit', async (path) => {
+    const row = await blockedRow(true);
+    const reselect = row.getByRole('button', { name: 'Re-select folder' });
+    fireEvent.click(reselect);
+    const input = row.getByRole('textbox') as HTMLInputElement;
+    expect(input.value).toBe('/repo/main');
+    fireEvent.change(input, { target: { value: ' ' } });
+    fireEvent.click(row.getByRole('button', { name: 'Use this folder' }));
+    fireEvent.click(row.getByRole('button', { name: 'Cancel' }));
+    expect(mocks.invokeDomain).not.toHaveBeenCalled();
+    fireEvent.click(reselect);
+    fireEvent.change(row.getByRole('textbox'), { target: { value: path } });
+    fireEvent.click(row.getByRole('button', { name: 'Use this folder' }));
+    await saveReplacement(path);
+    expect(mocks.dialogOpen).not.toHaveBeenCalled();
+  });
+
+  it('keeps the original home prefix when editing a folded path on web', async () => {
+    const base = detail();
+    mocks.getProjectDetail.mockResolvedValueOnce({
+      ...base, sources: [{ ...base.sources[0], path: '/home/example/main', trustState: 'blocked' }],
+    });
+    const row = await blockedRow(true);
+    fireEvent.click(row.getByRole('button', { name: 'Re-select folder' }));
+    const input = row.getByRole('textbox') as HTMLInputElement;
+    expect(input.value).toBe('~/main');
+    fireEvent.change(input, { target: { value: '~/new' } });
+    fireEvent.click(row.getByRole('button', { name: 'Use this folder' }));
+    await saveReplacement('/home/example/new');
   });
 
   it('renders English copy and adds an Additional Source as read-only by default', async () => {
     render(<><ProjectSettingsDialog projectId="project-1" open onClose={() => undefined} /><ConfirmPromptHost /></>);
 
-    const dialog = await screen.findByRole('dialog', { name: 'Edit project' });
+    const dialog = await screen.findByRole('dialog', { name: 'Edit space' });
     expect(dialog.parentElement).toBe(document.body);
     fireEvent.click(screen.getByRole('button', { name: /Add folder/i }));
 
@@ -120,7 +236,9 @@ describe('ProjectSettingsDialog', () => {
       multiple: false,
       title: 'Add folder',
     });
-    expect(mocks.invokeDomain).toHaveBeenCalledWith(expect.anything(), 'setCurrent', { dir: '/repo/docs' });
+    expect(mocks.invokeDomain).toHaveBeenCalledWith('domain:folderTrust', 'set', {
+      workingDirectory: '/repo/docs', state: 'trusted', decidedBy: 'project-settings',
+    });
     const access = screen.getByLabelText('Folder access /repo/docs') as HTMLSelectElement;
     expect(access.value).toBe('read_only');
 
@@ -139,7 +257,7 @@ describe('ProjectSettingsDialog', () => {
     await screen.findByRole('dialog', { name: en.sidebarProject.settings.title }).catch(
       () => screen.findByRole('dialog', { name: zh.sidebarProject.settings.title }),
     );
-    const name = screen.getByLabelText(mocks.language.value === 'zh' ? zh.sidebarProject.settings.name : 'Project name') as HTMLInputElement;
+    const name = screen.getByLabelText(mocks.language.value === 'zh' ? zh.sidebarProject.settings.name : 'Space name') as HTMLInputElement;
     fireEvent.change(name, { target: { value: 'Neo changed' } });
     fireEvent.click(screen.getByRole('button', { name: mocks.language.value === 'zh' ? zh.sidebarProject.settings.save : 'Save' }));
     const alert = await screen.findByRole('alert');
@@ -217,16 +335,38 @@ describe('ProjectSettingsDialog', () => {
   it('saves with exactly one updateProject call (no separate Source writes before Save)', async () => {
     mocks.updateProject.mockResolvedValueOnce(detail());
     render(<ProjectSettingsDialog projectId="project-1" open onClose={() => undefined} />);
-    await screen.findByRole('dialog', { name: 'Edit project' });
+    await screen.findByRole('dialog', { name: 'Edit space' });
     fireEvent.click(screen.getByRole('button', { name: 'Save' }));
     await waitFor(() => expect(mocks.updateProject).toHaveBeenCalledTimes(1));
     expect(mocks.invokeDomain).not.toHaveBeenCalled();
   });
 
+  it('loads and saves space memoryPolicy via updateProject', async () => {
+    const base = detail();
+    mocks.getProjectDetail.mockResolvedValue({
+      ...base,
+      project: { ...base.project, memoryPolicy: 'space_only' },
+    });
+    mocks.updateProject.mockResolvedValueOnce({
+      ...base,
+      project: { ...base.project, memoryPolicy: 'isolated', sourceRevision: 4 },
+    });
+
+    render(<ProjectSettingsDialog projectId="project-1" open onClose={() => undefined} />);
+    const select = await screen.findByLabelText(en.sidebarProject.settings.memoryPolicyLabel) as HTMLSelectElement;
+    expect(select.value).toBe('space_only');
+
+    fireEvent.change(select, { target: { value: 'isolated' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(mocks.updateProject).toHaveBeenCalledTimes(1));
+    expect(mocks.updateProject.mock.calls[0][0].memoryPolicy).toBe('isolated');
+  });
+
   it('accepts an explicit Source path in web mode', async () => {
     mocks.isWebMode.mockReturnValue(true);
     render(<ProjectSettingsDialog projectId="project-1" open onClose={() => undefined} />);
-    await screen.findByRole('dialog', { name: 'Edit project' });
+    await screen.findByRole('dialog', { name: 'Edit space' });
 
     fireEvent.change(screen.getByLabelText('Folder path'), {
       target: { value: '/repo/web-docs' },

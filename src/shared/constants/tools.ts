@@ -60,6 +60,14 @@ export const BASH = {
   RTK_REWRITE_TIMEOUT: 500,
 } as const;
 
+/**
+ * UTF-8 编码注入（windows-support.md 决策：PowerShell 5.1 为兼容地板）。
+ * 中文 Windows 上 PS 5.1 默认用 OEM 代码页（GBK）写 stdout/管道，中文输出乱码；
+ * pwsh 7 默认 UTF-8，注入幂等无副作用。
+ */
+export const WINDOWS_SHELL_ENCODING_PRELUDE =
+  '[Console]::OutputEncoding=[System.Text.Encoding]::UTF8; $OutputEncoding=[System.Text.Encoding]::UTF8';
+
 /** 进程树终止：信号升级与整树退出确认（killProcessTree） */
 export const SHELL_KILL = {
   /** SIGTERM 后宽限此时长，整树仍未退出则升级 SIGKILL */
@@ -126,6 +134,7 @@ export const MULTIAGENT_TOOL_NAMES = [
  * 落盘 = 上下文留摘要+路径，agent 可用 Read/Grep 回查。
  */
 export const TOOL_RESULT_SPILL = {
+  ARCHIVE_TOOL_NAME: 'read_tool_result_archive',
   /** ~/.code-agent/ 下的临时目录名 */
   TMP_DIR: 'tmp',
   /** session 临时目录下的工具结果子目录名 */
@@ -142,6 +151,16 @@ export const TOOL_RESULT_SPILL = {
    * 否则 compressToolResult 的尾部预算 ~30 token 会把带长路径的提示行整体吞掉）。
    */
   NOTICE_MARKER: '[Full output saved to:',
+  /** 严格作用域归档（如 PTC ProgramOutcome）默认保留期：24 小时 */
+  STRICT_ARCHIVE_TTL_MS: 24 * 60 * 60 * 1000,
+  /** 常规工具结果落盘默认最大保留期：7 天 */
+  RETENTION_MAX_AGE_MS: 7 * 24 * 60 * 60 * 1000,
+  /** 落盘目录总量上限：512 MiB，超额按最旧优先回收 */
+  RETENTION_MAX_TOTAL_BYTES: 512 * 1024 * 1024,
+  /** read_tool_result_archive 分块读取默认字符数 */
+  ARCHIVE_CHUNK_DEFAULT_CHARS: 8_192,
+  /** read_tool_result_archive 分块读取单次上限字符数 */
+  ARCHIVE_CHUNK_MAX_CHARS: 16_384,
 } as const;
 
 /** Hook stdout token budgets by event. */
@@ -172,14 +191,16 @@ export const CODEX_SESSION = {
  * - 新增 CLI 在这里加一行，不改代码
  */
 export const PROBED_CLI_CANDIDATES: readonly string[] = [
+  // 运行时 / 脚本
+  'python3', 'node',
   // 数据处理 / 文本
   'jq', 'yq', 'rg', 'fd', 'sqlite3',
   // 网页抓取 / 反爬
   'opencli', 'jina',
   // 文档 / OCR
-  'mineru', 'pdftotext', 'pandoc',
+  'mineru', 'pdftotext', 'pandoc', 'soffice', 'tesseract',
   // 媒体
-  'ffmpeg', 'imagemagick',
+  'ffmpeg', 'ffprobe', 'imagemagick',
   // 网络
   'curl', 'wget', 'http',
   // VCS / 包管理（部分系统不带）

@@ -6,6 +6,7 @@
 // 原生层每次读写前自己重查「完全访问」，这里不传、也不信任何授权状态。
 // ============================================================================
 
+import { ENV_ASSIST_BRIDGE_PROBE_TIMEOUT_MS } from '../../../shared/constants/envAssist';
 import type { CalendarFailureCopyKey } from '../../../shared/i18n/hostConnectorCopy';
 import type { NativeConnectorDetailCode } from '../../../shared/ipc';
 import type { Connector, ConnectorExecutionResult, ConnectorStatus } from '../base';
@@ -129,12 +130,15 @@ export function resetCalendarConnectorReadiness(): void {
 }
 
 /** The single calendar authorization truth (same probe as the card and the meeting reminder switch). */
-async function readCalendarAccess(): Promise<CalendarAccess> {
+async function readCalendarAccess(timeoutMs?: number): Promise<CalendarAccess> {
   const client = bridge();
-  lastAccess = client ? await calendarAccess(createShellPassiveBridge(client)) : 'unavailable';
-  if (lastAccess !== 'granted') lastListEmpty = false;
+  return client ? calendarAccess(createShellPassiveBridge(client, timeoutMs)) : 'unavailable';
+}
+
+function recordCalendarAccess(access: CalendarAccess): void {
+  lastAccess = access;
+  if (access !== 'granted') lastListEmpty = false;
   lastCheckedAt = Date.now();
-  return lastAccess;
 }
 
 const ACCESS_DETAIL_CODE: Record<Exclude<CalendarAccess, 'granted'>, NativeConnectorDetailCode> = {
@@ -221,12 +225,17 @@ const str = (value: unknown) => (typeof value === 'string' ? value.trim() : '');
 const finite = (value: unknown): number | undefined =>
   typeof value === 'number' && Number.isFinite(value) ? value : undefined;
 
-async function listEvents(payload: Record<string, unknown>): Promise<CalendarEventItem[]> {
-  const calendarName = str(payload.calendar);
+function eventWindow(payload: Record<string, unknown>) {
   const fromMs = finite(payload.from_ms) ?? new Date().setHours(0, 0, 0, 0);
   const requestedTo = finite(payload.to_ms) ?? Date.now() + 14 * 24 * 60 * 60 * 1000;
   // ponytail: an over-long range is clamped to the native cap instead of failing; split the range if that ever matters.
   const toMs = Math.min(Math.max(requestedTo, fromMs + 1), fromMs + MAX_WINDOW_MS);
+  return { fromMs, toMs };
+}
+
+async function listEvents(payload: Record<string, unknown>): Promise<CalendarEventItem[]> {
+  const calendarName = str(payload.calendar);
+  const { fromMs, toMs } = eventWindow(payload);
   const limit = Math.max(1, Math.min(Math.floor(finite(payload.limit) ?? 20), MAX_LIMIT));
   const calendarId = calendarName ? resolveCalendar(calendarName, await listCalendarInfos()).id : undefined;
   const res = await call<{ events?: NativeItem[] }>('/v1/read/calendar-items', {
@@ -308,8 +317,9 @@ async function deleteEvent(payload: Record<string, unknown>): Promise<{ uid: str
 }
 
 /** probe_access: passive only (startup / background callers must never prompt). Lists calendars when granted. */
-async function probe(): Promise<number | null> {
-  if ((await readCalendarAccess()) !== 'granted') return null;
+async function probe(access: CalendarAccess): Promise<number | null> {
+  recordCalendarAccess(access);
+  if (access !== 'granted') return null;
   const calendars = await listCalendarInfos();
   lastListEmpty = calendars.length === 0;
   return calendars.length;
@@ -324,11 +334,18 @@ export const calendarConnector: Connector = {
   id: 'calendar',
   label: 'Calendar',
   capabilities: ['get_status', 'list_calendars', 'list_events', 'create_event', 'update_event', 'delete_event'],
+  async readWakeSnapshot() {
+    const result = await call<{ stamp?: string }>('/v1/read/calendar-items', {
+      ...eventWindow({}), fingerprint: true,
+    });
+    if (!result?.stamp) throw new CalendarFailure('read_failed');
+    return { stamp: result.stamp };
+  },
   getCachedStatus(): ConnectorStatus {
     return buildCalendarStatus(this.capabilities);
   },
   async getStatus(): Promise<ConnectorStatus> {
-    if (process.platform === 'darwin') await readCalendarAccess();
+    if (process.platform === 'darwin') recordCalendarAccess(await readCalendarAccess());
     return buildCalendarStatus(this.capabilities);
   },
   async execute(action: string, payload: Record<string, unknown>): Promise<ConnectorExecutionResult> {
@@ -336,14 +353,13 @@ export const calendarConnector: Connector = {
       case 'get_status':
         return { data: await this.getStatus() };
       case 'probe_access': {
-        const count = await probe();
+        const count = await probe(await readCalendarAccess(ENV_ASSIST_BRIDGE_PROBE_TIMEOUT_MS));
         return { data: buildCalendarStatus(this.capabilities), summary: probeSummary(count) };
       }
       case 'repair_permissions': {
         // 用户在连接器页点「修复权限」：与授权卡、会前提醒开关同一个授权出口（点击凭证弹一次 / 已拒绝开系统设置）
         const { grantCalendarFromConnectorClick } = await import('../../ipc/envAssist.ipc');
-        await grantCalendarFromConnectorClick();
-        const count = await probe();
+        const count = await probe(await grantCalendarFromConnectorClick());
         return { data: buildCalendarStatus(this.capabilities), summary: probeSummary(count) };
       }
       case 'disconnect':

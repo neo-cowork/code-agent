@@ -1,8 +1,10 @@
 // 并发弹出的同类卡：在一张上点「本次任务内允许」，其余被授权覆盖的卡自动放行（11-17 真机：连弹三张查看日程）。
+import Database from 'better-sqlite3';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AppSettings } from '../../../src/shared/contract';
 import { PermissionRequestReason } from '../../../src/shared/contract/permission';
 
+vi.unmock('better-sqlite3');
 vi.mock('../../../src/host/services/infra/logger', () => {
   const fake = { info: vi.fn(), debug: vi.fn(), warn: vi.fn(), error: vi.fn() };
   return { createLogger: vi.fn(() => fake), logger: fake, default: fake };
@@ -15,6 +17,7 @@ import { EventEmitter } from 'node:events';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
 import { registerRunGrantScopeForTurn } from '../../../src/host/permissions/runGrantScope';
 import { bindToolGrantDatabase } from '../../../src/host/permissions/toolGrantStore';
+import { applyToolGrantsSchema } from '../../../src/host/services/core/database/schemaToolGrants';
 import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
 import { SessionCommandCenter } from '../../../src/host/services/commandCenter/sessionCommandCenter';
 import { resetSessionTaskConcurrencyPoolForTest } from '../../../src/host/services/commandCenter/sessionTaskSlotLedger';
@@ -55,6 +58,27 @@ describe('授权覆盖同时弹出的兄弟卡', () => {
     expect(i.listPendingRequests().map((r) => r.id)).toEqual([r3.id, r4.id, r5.id]);
     i.drainPendingPermissions();
     await Promise.all([forced, otherTool, otherSession]);
+  });
+
+  it('始终允许某个文件夹里的下载：同文件夹的卡一起放行，别的文件夹照旧等人', async () => {
+    const db = new Database(':memory:');
+    applyToolGrantsSchema(db, { info() {}, warn() {}, debug() {}, error() {} } as never);
+    bindToolGrantDatabase(db, true);
+    const i = island();
+    const card = (folderGrant: string) => i.requestPermission({ type: 'command', tool: 'Bash', forceConfirm: true, details: { folderGrant }, sessionId: 's1', runId: 'test-run' } as never);
+    const first = card('/w/a');
+    const same = card('/w/a');
+    const other = card('/w/b');
+    await tick();
+    const [r1, , r3] = i.listPendingRequests();
+    i.handlePermissionResponse(r1.id, 'allow_standing');
+    await expect(first).resolves.toMatchObject({ approved: true });
+    await expect(same).resolves.toMatchObject({ approved: true });
+    expect(i.listPendingRequests().map((r) => r.id)).toEqual([r3.id]);
+    i.drainPendingPermissions();
+    await other;
+    bindToolGrantDatabase(null, true);
+    db.close();
   });
 
   it('允许一次不铸权，兄弟卡照旧等人', async () => {

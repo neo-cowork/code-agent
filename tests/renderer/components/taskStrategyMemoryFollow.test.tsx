@@ -44,7 +44,7 @@ function buildSettings(memoryRoute: { provider: 'deepseek' | 'zhipu'; model: str
         code: { provider: 'xiaomi', model: DEFAULT_MODELS.code },
         vision: { provider: 'xiaomi', model: DEFAULT_MODELS.vision },
         fast: { provider: 'zhipu', model: DEFAULT_MODELS.quick },
-        gui: { provider: 'zhipu', model: DEFAULT_MODELS.visionFast },
+        gui: { provider: 'xiaomi', model: DEFAULT_MODELS.vision },
         ...(memoryRoute ? { memory: memoryRoute } : {}),
       },
       taskStrategy: strategy,
@@ -297,4 +297,62 @@ describe('TaskStrategySettingsPanel display exemptions do not authorize self-hea
       ...selectedStrategy.profiles, fast: { ...selectedStrategy.profiles.fast, ...savedDefault },
     } });
   });
+});
+
+it('marks switching back to the factory vision model as an explicit selection', () => {
+  const settings = buildSettings(null);
+  settings.models.providers.gemini = { enabled: true, apiKeyConfigured: true };
+  const current = { provider: 'xiaomi' as const, model: DEFAULT_MODELS.vision };
+  const onChange = vi.fn<(next: TaskModelStrategySettings) => void>();
+  const props = { settings, providerConfigs: settings.models.providers, defaultModel: current,
+    config: current, onChange, onMemoryRouteChange: vi.fn() };
+  const { rerender } = render(<TaskStrategySettingsPanel {...props} strategy={strategy} />);
+  const select = screen.getAllByRole('combobox')[3];
+  fireEvent.change(select, { target: { value: 'gemini:::gemini-helium' } });
+  const changed = onChange.mock.calls.at(-1)![0];
+  expect(changed.profiles.vision).toMatchObject({ provider: 'gemini', model: 'gemini-helium', selectionSource: 'user' });
+  rerender(<TaskStrategySettingsPanel {...props} strategy={changed} />);
+  fireEvent.change(select, { target: { value: `xiaomi:::${DEFAULT_MODELS.vision}` } });
+  const saved = onChange.mock.calls.at(-1)![0];
+  expect(saved.profiles.vision).toEqual({ ...strategy.profiles.vision, selectionSource: 'user' });
+  onChange.mockClear();
+  const gemini = { provider: 'gemini' as const, model: 'gemini-helium' };
+  const unavailable = {
+    ...props, config: gemini, defaultModel: gemini,
+    providerConfigs: { ...settings.models.providers, xiaomi: {
+      enabled: true, apiKeyConfigured: true, models: { [DEFAULT_MODELS.vision]: { enabled: false } },
+    } },
+  };
+  rerender(<TaskStrategySettingsPanel {...unavailable} strategy={saved} />);
+  expect(onChange).not.toHaveBeenCalled();
+  rerender(<TaskStrategySettingsPanel {...unavailable} strategy={strategy} />);
+  expect(onChange.mock.calls.at(-1)?.[0].profiles.vision).toMatchObject({ selectionSource: 'automatic' });
+});
+
+it('preserves a disabled legacy vision choice on mount and restores it when re-enabled', () => {
+  const settings = buildSettings(null);
+  const current = { provider: 'gemini' as const, model: 'gemini-helium' };
+  const vision = { provider: 'xiaomi' as const, model: 'mimo-v2.6-pro' };
+  const legacy = { ...strategy, profiles: { ...strategy.profiles, vision } };
+  const onChange = vi.fn();
+  const props = { settings, config: current, defaultModel: current, strategy: legacy, onChange, onMemoryRouteChange: vi.fn() };
+  const providers = {
+    ...settings.models.providers,
+    xiaomi: { enabled: true, apiKeyConfigured: true },
+    gemini: { enabled: true, apiKeyConfigured: true },
+  };
+  const { rerender } = render(<TaskStrategySettingsPanel {...props} providerConfigs={{
+    ...providers, xiaomi: { ...providers.xiaomi, models: { [vision.model]: { enabled: false } } },
+  }} />);
+  const select = screen.getAllByRole('combobox')[3] as HTMLSelectElement;
+  expect(select.selectedOptions[0].textContent).toContain('不可用');
+  expect(onChange).not.toHaveBeenCalled();
+  rerender(<TaskStrategySettingsPanel {...props} providerConfigs={{
+    ...providers, xiaomi: { enabled: true, apiKeyConfigured: false },
+  }} />);
+  expect(screen.getByText('视觉任务模型').parentElement?.textContent).toContain('不可用');
+  rerender(<TaskStrategySettingsPanel {...props} providerConfigs={providers} />);
+  expect(select.value).toBe('xiaomi:::mimo-v2.6-pro');
+  expect(select.selectedOptions[0].textContent).not.toContain('不可用');
+  expect(onChange).not.toHaveBeenCalled();
 });

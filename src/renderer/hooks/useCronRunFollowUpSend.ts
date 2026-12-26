@@ -141,6 +141,7 @@ export function useCronRunFollowUpSend(
       // 失败或取消的运行不说「中断了，没有留下结果」。
       const isFailedOrCancelled =
         statusKind === 'failed-denied'
+        || statusKind === 'failed-timeout'
         || statusKind === 'failed-generic'
         || statusKind === 'cancelled'
         || session?.status === 'error';

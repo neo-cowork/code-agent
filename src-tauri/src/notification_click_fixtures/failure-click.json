@@ -1,0 +1,4 @@
+{
+  "event": "notification-clicked",
+  "payload": { "id": "failure-banner", "sessionId": "failed-run", "failure": true, "jobId": "daily-job" }
+}

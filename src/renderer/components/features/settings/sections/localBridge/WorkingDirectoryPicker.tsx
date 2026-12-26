@@ -31,7 +31,7 @@ interface DirNode {
 // ============================================================================
 
 export const WorkingDirectoryPicker: React.FC = () => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const pickerText = t.settings.localBridge.workingDirectory;
   const { workingDirectory, setWorkingDirectory, token } = useLocalBridgeStore();
   const [showPicker, setShowPicker] = useState(false);
@@ -41,8 +41,8 @@ export const WorkingDirectoryPicker: React.FC = () => {
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
 
   const invokeToolOnBridge = useCallback(
-    async (tool: string, params: Record<string, unknown>) => invokeLocalBridgeTool(token, tool, params),
-    [token],
+    async (tool: string, params: Record<string, unknown>) => invokeLocalBridgeTool(token, tool, params, language),
+    [language, token],
   );
 
   const fetchHomeDir = useCallback(async () => {

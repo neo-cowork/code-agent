@@ -1,6 +1,7 @@
 import type { Message } from '../../../src/shared/contract';
 // @vitest-environment jsdom
 import { emitCommandCenterToolStart, finishCommandCenterPreannounce } from '../../../src/host/agent/runtime/contextAssembly/sessionCommandCenterPreannounce';
+import { BACKGROUND_TASK_PREANNOUNCE } from '../../../src/shared/constants/backgroundTaskPreannounce';
 // Real host producers -> registry completion -> agent tree -> both display surfaces.
 import React from 'react';
 import { cleanup, render, screen, waitFor } from '@testing-library/react';
@@ -252,7 +253,7 @@ const cjk = /[\p{Script=Han}\p{Script=Hiragana}\p{Script=Katakana}\u3000-\u303f\
 // Literal byte baselines; do not derive the expectation from the active dictionary.
 const chineseHeadline = '助手 · 没有完成';
 const chineseReason = '上级任务已经结束';
-const chineseCard = '助手 · 没有完成上级任务已经结束查看详情重试';
+const chineseCard = '助手 · 没有完成上级任务已经结束重试查看详情';
 const chinesePanelRow = '助手失败：上级任务已经结束';
 
 async function assertSurfaces(snapshot: AgentTreeSnapshot, producer: string) {
@@ -651,7 +652,9 @@ it.each(['en', 'zh'] as const)('keeps generated preannounce metadata and localiz
     submissionCommandCenterPreannouncePublished: false,
     markSubmissionCommandCenterPreannouncePublished() {},
   }, []);
-  expect(response.backgroundTaskPreannounce).toEqual({ text: preview, title: userMessage });
+  expect(preview).toBe(BACKGROUND_TASK_PREANNOUNCE[locale].generic);
+  expect(response.backgroundTaskPreannounce).toEqual({ text: preview });
+  expect(response.backgroundTaskPreannounce?.title).toBeUndefined();
   if (locale === 'en') expect(preview).not.toMatch(cjk);
   const view = render(<TraceNodeRenderer node={{ id: 'preannounce', type: 'assistant_text', timestamp: 1,
     content: preview, metadata: { backgroundTaskPreannounce: response.backgroundTaskPreannounce },

@@ -1,3 +1,4 @@
+import { SubagentCompletionFacts } from '../../../agent/subagentCompletionFacts';
 import { truncateAtWordBoundary } from '../../../utils/truncate';
 import { createBackgroundSnapshotRelay, publishBackgroundSubagentVisibility, resolveSingleSpawnRunScope } from '../../../agent/multiagentTools/spawnAgentForegroundBackground';
 import { randomUUID } from 'crypto';
@@ -32,6 +33,7 @@ import type { ToolResolver } from '../../dispatch/toolResolver';
 import { spawnAgentSchema, agentSpawnSchema } from './spawnAgent.schema';
 import { withMultiagentMeta } from './resultMeta';
 import { getBackgroundSubagentRegistry } from '../../../agent/backgroundSubagentRegistry';
+import { hostDelegatedSessionTitleCopy } from '../../../../shared/i18n/hostDelegatedSessionTitleCopy';
 import { resolveSubagentUserLabel } from '../../../agent/resolveSubagentUserLabel';
 import { withBackgroundDurableAgentId } from '../../../agent/backgroundSubagentLiveProgress';
 import { scheduleBackgroundSubagentIdleWake } from '../../../agent/backgroundSubagentIdleWake';
@@ -140,6 +142,8 @@ async function runBackgroundSubagent(
     : undefined;
   return {
     success: bgResult.success,
+    completionFacts: bgResult.metadata?.completionFacts instanceof SubagentCompletionFacts
+      ? bgResult.metadata.completionFacts : undefined,
     output: bgResult.success && typeof bgResult.output === 'string' ? bgResult.output : '',
     error: bgResult.success ? undefined : bgResult.error,
     toolsUsed: Array.isArray(bgResult.metadata?.toolsUsed)
@@ -266,7 +270,12 @@ async function runSpawnAgent(
   if (args.run_in_background === true && !isParallelTeamLaunch) {
     const bgController = new AbortController();
     const backgroundRole = typeof normalizedArgs.role === 'string' ? normalizedArgs.role : undefined;
-    const backgroundTitle = resolveSubagentUserLabel(normalizedArgs);
+    const explicitName = typeof normalizedArgs.name === 'string' ? normalizedArgs.name.trim() : '';
+    // Keep generated routing identifiers out of the receipt and wake title.
+    // The raw task can contain paths or instructions, so use the existing generic label.
+    const backgroundTitle = /^helper(?:[-_][a-z0-9]+)*$/i.test(explicitName)
+      ? hostDelegatedSessionTitleCopy.zh.fallback
+      : resolveSubagentUserLabel(normalizedArgs);
     const declaredOutputs = getDeclaredOutputsForRole(backgroundRole);
     // N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO：后台 lane 不走 AgentLoop.run，工作目录的
     // 占用计数（workDirectoryMaterializer）此前只由前台 run 持有——前台一收线，懒开的
@@ -288,7 +297,7 @@ async function runSpawnAgent(
         );
         const scope = resolveSingleSpawnRunScope(executionContext, ctx.spawnTreeId ?? ctx.sessionId ?? agentId, agentId);
         publishBackgroundSubagentVisibility({
-          promise, scope, agentId, agentName: backgroundRole ?? 'agent', role: backgroundRole ?? 'dynamic',
+          promise, scope, agentId, agentName: explicitName || backgroundRole || 'agent', role: backgroundRole ?? 'dynamic',
           task: backgroundTitle, startedAt: Date.now(), ownsRunLifecycle: !ctx.swarmRunScope,
           publisher: 'spawnAgent.run_in_background',
           snapshotRelay,
@@ -303,8 +312,7 @@ async function runSpawnAgent(
     }, {
       agentId: backgroundAgentId,
       title: backgroundTitle,
-      ...(typeof normalizedArgs.name === 'string' && normalizedArgs.name.trim()
-        ? { displayName: normalizedArgs.name.trim() } : {}),
+      ...(explicitName ? { displayName: explicitName } : {}),
       completionKind: backgroundRole === 'awaiter' ? 'shell' : 'internal',
       sessionId: ctx.sessionId,
       ...(ctx.runId ? { runId: ctx.runId } : {}),

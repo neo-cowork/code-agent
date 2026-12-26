@@ -10,6 +10,8 @@ type SurfacePhaseV1 = 'prepare' | 'observe' | 'act' | 'verify' | 'human' | 'reco
 type SurfaceEventStatusV1 = 'queued' | 'running' | 'waiting' | 'succeeded' | 'failed' | 'ambiguous' | 'cancelled';
 
 export interface SurfaceExecutionTranslationsV1 {
+  countdown: { click: string; step: string; hint: string };
+  emergencyStop: { hint: string; stopped: string };
   panel: {
     /** 面板标题按会话所在的面命名：只有电脑 / 只有浏览器 / 两者都有。 */
     label: Record<'computer' | 'browser' | 'mixed', string>;
@@ -40,6 +42,7 @@ export interface SurfaceExecutionTranslationsV1 {
   };
   timing: {
     elapsed: string;
+    ended: string;
     heartbeat: string;
     justNow: string;
     minutes: PluralTemplates;
@@ -113,6 +116,8 @@ export interface SurfaceExecutionTranslationsV1 {
     stoppedTitle: string;
     done: string;
   };
+  activity: Record<'expand' | 'collapse' | 'review' | 'challenge' | 'private' | 'empty' | 'expired' | 'chrome' | 'managed'
+    | 'focus' | 'focusFailed' | 'navigationFailed' | 'goal' | 'history' | 'approval' | 'other' | 'preview', string>;
   compact: {
     active: string;
     completed: string;
@@ -123,6 +128,8 @@ export interface SurfaceExecutionTranslationsV1 {
   terminal: {
     /** 终态留影 / 摘要卡上的「已结束」角标 */
     badge: string;
+    /** 浏览器正常结束，但它所属的任务没有做完 */
+    unfinished: string;
     /** 置灰留影帧的 alt 文本 */
     frameAlt: string;
     /** 摘要卡：会话没报标题时的兜底 */
@@ -161,6 +168,8 @@ export interface SurfaceExecutionTranslationsV1 {
    * 事件本身原样保留。{action} 是步骤行同一套动作名，{app} 是事件里记录的应用名。
    */
   stock: {
+    isolatedBrowserReady: string;
+    personalBrowserReady: string;
     sessionEnded: string;
     sessionEnding: string;
     cleanupFailed: string;
@@ -181,6 +190,12 @@ export interface SurfaceExecutionTranslationsV1 {
 }
 
 export const surfaceExecutionZh: SurfaceExecutionTranslationsV1 = {
+  countdown: {
+    click: '{n} 秒后点「{label}」',
+    step: '{n} 秒后继续这一步',
+    hint: '按 Esc 或移动鼠标取消',
+  },
+  emergencyStop: { hint: '连按两次 Esc 停止', stopped: '已停下，电脑交还给你' },
   panel: {
     label: { computer: '电脑操作', browser: '浏览器操作', mixed: '电脑与浏览器操作' },
     sessionCount: { one: '{count} 个执行会话', other: '{count} 个执行会话' },
@@ -210,6 +225,7 @@ export const surfaceExecutionZh: SurfaceExecutionTranslationsV1 = {
   },
   timing: {
     elapsed: '已运行 {time}',
+    ended: '用时 {time}',
     heartbeat: '最近更新 {time}',
     justNow: '刚刚',
     minutes: { one: '{count} 分钟前', other: '{count} 分钟前' },
@@ -330,9 +346,19 @@ export const surfaceExecutionZh: SurfaceExecutionTranslationsV1 = {
     outputKind: { artifact: '产物', file: '文件', download: '下载', trace: '执行记录' },
   },
   takeover: { title: '需要你接管', description: 'Neo 已释放输入控制。完成操作后可继续执行。', waitingTitle: 'Neo 在等你', stoppedTitle: 'Neo 已停下，在等你', done: '好了' },
+  activity: {
+    navigationFailed: '页面未能加载，请检查网址或网络连接。',
+    challenge: '页面需要登录或验证身份，请接管后在原页完成。',
+    expand: '展开', collapse: '收起现场', review: '核对页面', private: '已隐藏预览。请在原页面完成操作，再交还给 Neo。',
+    empty: '暂时没有当前页面的画面', expired: '画面已过期，等待更新', chrome: '你的 Chrome', managed: 'Neo 托管浏览器',
+    focus: '定位原标签页', focusFailed: '无法定位，请在 Chrome 中切换到已授权的原标签页。',
+    goal: '查看网页内容', history: '操作记录', approval: '请核对页面，在确认请求中单独决定是否允许。',
+    other: '当前正在显示另一项任务的画面', preview: '当前网页预览',
+  },
   compact: { active: '正在操作 {target}', completed: '已结束', failed: '已失败', paused: '已暂停', open: '在右栏查看浏览器现场' },
   terminal: {
     badge: '已结束',
+    unfinished: '没有完成',
     frameAlt: 'Neo 结束操作前的最后一帧画面',
     untitled: '未命名页面',
     duration: '用时 {time}',
@@ -370,6 +396,8 @@ export const surfaceExecutionZh: SurfaceExecutionTranslationsV1 = {
   },
   fallback: { stage: '执行状态已更新', evidence: '执行证据', output: '未命名产物', source: '执行来源' },
   stock: {
+    isolatedBrowserReady: '已打开独立的浏览器窗口（可能需要重新登录）',
+    personalBrowserReady: '已打开浏览器（沿用之前保存的登录）',
     sessionEnded: '本次操作已结束，控制权已交还给你',
     sessionEnding: '正在结束本次操作并交还控制权',
     cleanupFailed: '结束操作时没有清理完成',
@@ -411,6 +439,12 @@ export const surfaceExecutionZh: SurfaceExecutionTranslationsV1 = {
 };
 
 const surfaceExecutionEn: SurfaceExecutionTranslationsV1 = {
+  countdown: {
+    click: 'Clicking “{label}” in {n}s',
+    step: 'Continuing in {n}s',
+    hint: 'Press Esc or move the mouse to cancel',
+  },
+  emergencyStop: { hint: 'Press Esc twice to stop', stopped: 'Stopped. The computer is yours again.' },
   panel: {
     label: { computer: 'Computer use', browser: 'Browser use', mixed: 'Computer and browser use' },
     sessionCount: { one: '{count} execution session', other: '{count} execution sessions' },
@@ -440,6 +474,7 @@ const surfaceExecutionEn: SurfaceExecutionTranslationsV1 = {
   },
   timing: {
     elapsed: 'Running for {time}',
+    ended: 'Ran for {time}',
     heartbeat: 'Updated {time}',
     justNow: 'just now',
     minutes: { one: '{count} minute ago', other: '{count} minutes ago' },
@@ -560,9 +595,19 @@ const surfaceExecutionEn: SurfaceExecutionTranslationsV1 = {
     outputKind: { artifact: 'Artifact', file: 'File', download: 'Download', trace: 'Execution record' },
   },
   takeover: { title: 'Your action is needed', description: 'Neo released input control. Resume when you are done.', waitingTitle: 'Neo is waiting for you', stoppedTitle: 'Neo stopped and is waiting for you', done: 'Done' },
+  activity: {
+    navigationFailed: 'The page did not load. Check the address or connection.',
+    challenge: 'Sign-in or verification needed. Take over to complete it on the original page.',
+    expand: 'Expand', collapse: 'Collapse view', review: 'Check page', private: 'Preview hidden. Finish on the original page, then hand control back to Neo.',
+    empty: 'No preview of this page yet', expired: 'Preview expired. Waiting for an update.', chrome: 'Your Chrome', managed: 'Neo managed browser',
+    focus: 'Show original tab', focusFailed: 'Switch to the original approved tab in Chrome to continue.',
+    goal: 'Review the page', history: 'Activity history', approval: 'Check the page and decide separately in the approval request.',
+    other: 'Showing another task’s preview', preview: 'Current page preview',
+  },
   compact: { active: 'Working on {target}', completed: 'Ended', failed: "Didn't finish", paused: 'Paused', open: 'View the live browser scene in the sidebar' },
   terminal: {
     badge: 'Ended',
+    unfinished: "Didn't finish",
     frameAlt: 'The last frame before Neo finished',
     untitled: 'Untitled page',
     duration: 'Duration {time}',
@@ -600,6 +645,8 @@ const surfaceExecutionEn: SurfaceExecutionTranslationsV1 = {
   },
   fallback: { stage: 'Execution state updated', evidence: 'Execution evidence', output: 'Untitled output', source: 'Execution source' },
   stock: {
+    isolatedBrowserReady: 'Opened a separate browser window (you may need to sign in again)',
+    personalBrowserReady: 'Opened the browser (keeps your saved sign-ins)',
     sessionEnded: 'Session ended and control was handed back to you',
     sessionEnding: 'Ending the session and handing control back',
     cleanupFailed: "Cleanup didn't finish when the session ended",

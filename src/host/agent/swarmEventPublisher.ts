@@ -16,6 +16,7 @@ import type {
   SwarmEvent,
   SwarmAgentContextSnapshot,
   SwarmAggregation,
+  SwarmVerificationResult,
   SwarmLaunchRequest,
   SwarmContextUpdate,
   SwarmRunScope,
@@ -89,10 +90,11 @@ export class SwarmEventEmitter {
     });
   }
 
-  started(scope: SwarmRunScope, agentCount: number, publisher = 'SwarmEventEmitter'): void {
+  started(scope: SwarmRunScope, agentCount: number, publisher = 'SwarmEventEmitter', traceDetail?: SwarmEvent['traceDetail']): void {
     this.publish(scope, {
       type: 'swarm:started',
       publisher,
+      ...(traceDetail ? { traceDetail } : {}),
       timestamp: Date.now(),
       data: {
         statistics: {
@@ -136,6 +138,9 @@ export class SwarmEventEmitter {
     toolCalls?: number;
     lastReport?: string;
     error?: string;
+    worktreePath?: string;
+    worktreeBranch?: string;
+    parentWorktreePath?: string;
     contextSnapshot?: SwarmAgentContextSnapshot;
   }): void {
     this.publish(scope, {
@@ -155,13 +160,22 @@ export class SwarmEventEmitter {
           toolCalls: update.toolCalls,
           lastReport: update.lastReport,
           error: update.error,
+          ...(update.worktreePath ? { worktreePath: update.worktreePath } : {}),
+          ...(update.worktreeBranch ? { worktreeBranch: update.worktreeBranch } : {}),
+          ...(update.parentWorktreePath ? { parentWorktreePath: update.parentWorktreePath } : {}),
           contextSnapshot: update.contextSnapshot,
         },
       },
     });
   }
 
-  agentCompleted(scope: SwarmRunScope, agentId: string, output?: string, filesChanged?: string[]): void {
+  agentCompleted(
+    scope: SwarmRunScope,
+    agentId: string,
+    output?: string,
+    filesChanged?: string[],
+    worktree?: { worktreePath?: string; worktreeBranch?: string; parentWorktreePath?: string },
+  ): void {
     this.publish(scope, {
       type: 'swarm:agent:completed',
       timestamp: Date.now(),
@@ -177,6 +191,9 @@ export class SwarmEventEmitter {
           lastReport: output?.slice(0, 100),
           finalOutput: output,
           ...(filesChanged && filesChanged.length > 0 ? { filesChanged } : {}),
+          ...(worktree?.worktreePath ? { worktreePath: worktree.worktreePath } : {}),
+          ...(worktree?.worktreeBranch ? { worktreeBranch: worktree.worktreeBranch } : {}),
+          ...(worktree?.parentWorktreePath ? { parentWorktreePath: worktree.parentWorktreePath } : {}),
         },
       },
     });
@@ -252,7 +269,7 @@ export class SwarmEventEmitter {
     failed: number;
     parallelPeak: number;
     totalTime: number;
-  }, aggregation: SwarmAggregation): void {
+  }, aggregation: SwarmAggregation, checked?: { verification: SwarmVerificationResult; success: boolean }): void {
     this.publish(scope, {
       type: 'swarm:completed',
       timestamp: Date.now(),
@@ -268,6 +285,7 @@ export class SwarmEventEmitter {
           success: statistics.failed === 0,
           totalTime: statistics.totalTime,
           aggregation,
+          ...checked,
         },
       },
     });

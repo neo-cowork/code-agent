@@ -142,6 +142,13 @@ refuse_if_tauri_slot_in_use() {
     printf '%s\n' "$running" >&2
     confirmed=""
     while IFS= read -r record; do
+      case "$record" in
+        *" criterion=app-path") ;;
+        *)
+          echo "[install-dev] 端口监听只作为占用证据，不作为终止依据：$record" >&2
+          continue
+          ;;
+      esac
       pid="${record%% *}"
       case "$pid" in
         pid=*) pid="${pid#pid=}" ;;

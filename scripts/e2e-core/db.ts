@@ -65,6 +65,59 @@ export function providerRefusal(
   return null;
 }
 
+const FAILED_RUN_ERROR_LINE = /失败错误：\s*([^\n<]+)/;
+
+function clipDiagnostic(text: string): string {
+  const oneLine = text.replace(/\s+/g, ' ').trim();
+  return oneLine.length > 180 ? `${oneLine.slice(0, 180)}…` : oneLine;
+}
+
+function agentErrorLabel(raw: unknown): string | null {
+  if (typeof raw !== 'string' || !raw) return null;
+  let parsed: { agentError?: { code?: unknown; rawMessage?: unknown; category?: unknown } } | null;
+  try {
+    parsed = JSON.parse(raw) as { agentError?: { code?: unknown; rawMessage?: unknown; category?: unknown } } | null;
+  } catch {
+    return null;
+  }
+  const agentError = parsed?.agentError;
+  if (!agentError || typeof agentError !== 'object') return null;
+  const code = typeof agentError.code === 'string' ? agentError.code.trim() : '';
+  const message = typeof agentError.rawMessage === 'string' ? agentError.rawMessage.trim() : '';
+  const category = typeof agentError.category === 'string' ? agentError.category.trim() : '';
+  const label = [code, message].filter(Boolean).join(' ') || category;
+  return label ? clipDiagnostic(label) : null;
+}
+
+function failedRunErrorText(content: string): string | null {
+  if (!content.includes('<failed-run-continuation-context>')) return null;
+  const message = FAILED_RUN_ERROR_LINE.exec(content)?.[1]?.trim();
+  return message ? clipDiagnostic(message) : null;
+}
+
+/**
+ * 本轮用户消息之后记下的运行终错（助手 metadata.agentError，或失败轮续跑上下文里的「失败错误」）。
+ * 没有终错记录时返回 null：连接中断标记本身不算，成功续上的回合也会留下那段 partial。
+ */
+export function recordedTerminalRunError(data: DbSnapshot, sessionIds: string[]): string | null {
+  const rows = inSessions(data.messages, sessionIds);
+  let start = 0;
+  for (let i = rows.length - 1; i >= 0; i--) {
+    if (rows[i].role === 'user') { start = i + 1; break; }
+  }
+  let fromAgentError: string | null = null;
+  let fromContinuation: string | null = null;
+  for (const row of rows.slice(start)) {
+    const label = agentErrorLabel(row.metadata);
+    if (label) fromAgentError = label;
+    if (row.role === 'system') {
+      const text = failedRunErrorText(String(row.content ?? ''));
+      if (text) fromContinuation = text;
+    }
+  }
+  return fromAgentError ?? fromContinuation;
+}
+
 /** 本次尝试的会话 + 它派出的后台/子会话（后台任务里的工具事件落在子会话上）。 */
 export function family(data: DbSnapshot, ids: string[]): string[] {
   const all = new Set(ids);

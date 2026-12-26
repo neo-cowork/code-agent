@@ -8,13 +8,17 @@
 // ============================================================================
 
 import type {
-  ElectronAPI as CommandBridgeAPI,
-  DomainAPI,
-  IPCResponse,
+  ElectronAPI as CommandBridgeAPI, DomainAPI, IPCResponse,
   IpcInvokeHandlers,
   IpcEventHandlers,
 } from '../../shared/ipc';
-import { IPC_CHANNELS } from '../../shared/ipc';
+import {
+  parseJsonValue, syncRuntimeDataDir, syncRuntimeDataDirFromResponse, readJsonResponse,
+  parseSSEPayload, isWrappedHttpResponse, expectsIpcResultEnvelope, preservesUndeliveredPermissionEnvelope,
+  PermissionSendFailure, isSkillCautionConfirmationEnvelope, normalizeIpcResultEnvelope, extractUploadedPath,
+  parseHttpErrorMessage, parseHttpErrorCode,
+} from './httpResponse';
+import { IPC_CHANNELS, SKILL_CHANNELS } from '../../shared/ipc';
 import { CLIENT_INSTANCE_ID_HEADER, CLIENT_INSTANCE_ID_QUERY } from '../../shared/ipc/clientInstance';
 import { getRendererInstanceId } from './rendererInstanceId';
 import { createBackgroundRunAdmissions } from './backgroundRunAdmissions';
@@ -26,6 +30,7 @@ import { getLocalBridgeClient } from '../services/localBridge';
 import { useLocalBridgeStore } from '../stores/localBridgeStore';
 import { localToolAbortRegistry } from './localToolAbortRegistry';
 import { recordTransportFailure } from './transportFailures';
+import { getTransportErrorCopy } from '../i18n/transportErrors';
 import {
   getServerReconnectingMessage,
   reportServerUnreachable,
@@ -78,98 +83,11 @@ type AuthTokenRecovery = {
   willReload: boolean;
 };
 
-type ServerSentEventPayload = {
-  channel: string;
-  args: unknown;
-};
-
-type WrappedHttpResponse = {
-  success: boolean;
-  data?: unknown;
-  error?: unknown;
-};
-
-function parseJsonValue(raw: string): unknown | undefined {
-  try {
-    return JSON.parse(raw) as unknown;
-  } catch {
-    return undefined;
-  }
-}
-
-function readJsonResponse(response: Response): Promise<unknown> {
-  return response.json() as Promise<unknown>;
-}
-
-function parseSSEPayload(raw: string): ServerSentEventPayload | null {
-  const parsed = parseJsonValue(raw);
-  if (!isRecord(parsed) || typeof parsed.channel !== 'string') {
-    return null;
-  }
-  return {
-    channel: parsed.channel,
-    args: parsed.args,
-  };
-}
-
-function isWrappedHttpResponse(value: unknown): value is WrappedHttpResponse {
-  return isRecord(value) && typeof value.success === 'boolean';
-}
-
-function expectsIpcResultEnvelope(channel: string): boolean {
-  return channel.startsWith('marketplace:') || channel.startsWith('capability-package:');
-}
-
-/**
- * 审批应答通道的「未送达」是业务信号，不是传输故障：宿主把迟到点击（最常见是
- * 手机已先答、island 里这条已不在）回报为 `{success:false, error:{code}}`，renderer
- * 靠它识别「别处已裁决」并拒绝记成本机决定。这里若像其他通道一样坍缩成 undefined，
- * 迟到点击就会被当成正常送达。送达路径不受影响（success:true 照常解包 data）。
- */
-function preservesUndeliveredPermissionEnvelope(channel: string): boolean {
-  return channel === IPC_CHANNELS.AGENT_PERMISSION_RESPONSE;
-}
-
-/** 审批应答的传输故障必须上抛而非坍缩成 undefined（FB-419：卡消失、宿主等到超时否认）。 */
-class PermissionSendFailure extends Error {}
-
-/**
- * skill 装载 caution 门把「待确认」当业务信封原样回给调用方：HTTP 200 +
- * {success:false, code:'SKILL_CAUTION_CONFIRMATION_REQUIRED', cautionHits,
- * confirmationToken}（domain 兜底路由原样 sendJson，见 skill.ipc.ts 的 catch）。
- * renderer 靠这个信封弹确认页并携 token 重发——这里若像普通失败一样坍缩成
- * undefined 并记 transport failure，确认流在真机上永远打不开（PR #2361 UI
- * 验收实机撞到）。与审批未送达信封同类：业务信号，不是传输故障。
- */
-function isSkillCautionConfirmationEnvelope(value: WrappedHttpResponse): boolean {
-  return (value as { code?: unknown }).code === 'SKILL_CAUTION_CONFIRMATION_REQUIRED';
-}
-
-function normalizeIpcResultEnvelope(channel: string, value: unknown): unknown {
-  if (!expectsIpcResultEnvelope(channel) || isWrappedHttpResponse(value)) {
-    return value;
-  }
-  return { success: true, data: value };
-}
-
 function normalizeIpcTransportFailure(channel: string, status: number | null, message: string): unknown {
   if (!expectsIpcResultEnvelope(channel)) return undefined;
   const statusLabel = status === null ? '' : ` (${status})`;
-  return {
-    success: false,
-    error: message || `插件通道请求失败${statusLabel}`,
-  };
-}
-
-function extractUploadedPath(value: unknown): string | undefined {
-  if (!isRecord(value)) {
-    return undefined;
-  }
-  const directPath = getStringField(value, 'path');
-  if (directPath) {
-    return directPath;
-  }
-  return isRecord(value.data) ? getStringField(value.data, 'path') : undefined;
+  const copy = getTransportErrorCopy(useAppStore.getState().language);
+  return { success: false, error: message || copy.pluginChannelFailed(statusLabel) };
 }
 
 function getInjectedAuthToken(): string | undefined {
@@ -203,29 +121,6 @@ function scheduleAuthTokenReloadOnce(): boolean {
     window.location.reload();
   }, 250);
   return true;
-}
-
-function parseHttpErrorMessage(errorBody: string): string {
-  if (!errorBody) return '';
-  const parsed = parseJsonValue(errorBody);
-  if (isRecord(parsed)) {
-    if (typeof parsed.error === 'string') return parsed.error;
-    if (isRecord(parsed.error)) {
-      if (typeof parsed.error.message === 'string') return parsed.error.message;
-      if (typeof parsed.error.code === 'string') return parsed.error.code;
-    }
-    if (typeof parsed.message === 'string') return parsed.message;
-  }
-  return errorBody;
-}
-
-function parseHttpErrorCode(errorBody: string): string | undefined {
-  const parsed = parseJsonValue(errorBody);
-  if (!isRecord(parsed)) return undefined;
-  if (typeof parsed.code === 'string') return parsed.code;
-  return isRecord(parsed.error) && typeof parsed.error.code === 'string'
-    ? parsed.error.code
-    : undefined;
 }
 
 /**
@@ -286,14 +181,9 @@ function getRecoverableAuthTokenError(status: number, errorMessage: string): Aut
   }
 
   const willReload = scheduleAuthTokenReloadOnce();
-  const nextStep = willReload
-    ? '页面会自动刷新一次，重新注入本地 token。'
-    : '请手动刷新页面，重新注入本地 token。';
-  return {
-    status,
-    willReload,
-    message: `本地 Web 会话 token 已失效 (${status}: ${errorMessage || 'Invalid auth token'})。${nextStep}问题在本地页面和后端 token 不一致，与模型服务无关。`,
-  };
+  const copy = getTransportErrorCopy(useAppStore.getState().language);
+  const nextStep = willReload ? copy.authTokenAutoReload : copy.authTokenManualReload;
+  return { status, willReload, message: copy.authTokenExpired(status, errorMessage || 'Invalid auth token', nextStep) };
 }
 
 /**
@@ -450,6 +340,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
       const payload = parseSSEPayload(eventData);
       if (payload) {
         if (payload.channel === 'connected' && isRecord(payload.args)) {
+          syncRuntimeDataDir(getStringField(payload.args, 'dataDir'));
           const streamEpoch = getStringField(payload.args, 'streamEpoch');
           const sessionId = getStringField(payload.args, 'sessionId');
           const watermark = getNumberField(payload.args, 'seq');
@@ -505,6 +396,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
       'agent:send-message': { method: 'POST', path: '/api/run' },
       'agent:cancel': { method: 'POST', path: '/api/cancel' },
       [IPC_CHANNELS.AGENT_LIST_PENDING_PERMISSIONS]: { method: 'GET', path: '/api/agent/list-pending-permissions' },
+      [IPC_CHANNELS.AGENT_LIST_CUA_TAKEOVERS]: { method: 'GET', path: '/api/agent/list-cua-takeovers' },
       'settings:get': { method: 'GET', path: '/api/settings' },
       'settings:set': { method: 'PUT', path: '/api/settings' },
       'session:list': { method: 'GET', path: '/api/sessions' },
@@ -534,6 +426,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
       ...args: Parameters<IpcInvokeHandlers[K]>
     ): Promise<ReturnType<IpcInvokeHandlers[K]>> => {
       const { method, path } = channelToEndpoint(channel);
+      const trustConfirmation = (channel as string) === 'project:confirm-source-trust';
       if (preservesUndeliveredPermissionEnvelope(channel)) permissionSnapshots.forget(args[0]);
 
       // 替换路径参数（如 :id）
@@ -789,6 +682,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
           // 外层 catch 坍缩；HTTP 4xx/5xx 是服务活着时的业务错误，走 !response.ok
           // 分支，不触发监视器。
           reportServerUnreachable();
+          if (trustConfirmation) throw Object.assign(new Error('Project trust confirmation unreachable'), { code: 'NETWORK_ERROR', cause: err });
           throw err;
         }
         if (!response.ok) {
@@ -797,6 +691,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
           const authError = getRecoverableAuthTokenError(response.status, errorMessage);
           if (authError) {
             console.warn(`[HttpTransport] ${channel} local auth token expired:`, authError.message);
+            if (trustConfirmation) throw Object.assign(new Error(authError.message), { status: response.status, code: parseHttpErrorCode(errorBody) });
             throw new Error(authError.message);
           }
           logTransportErrorThrottled(
@@ -810,10 +705,20 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
           // skill 信任门标记（'该目录未被信任'）在登记簿侧已由 raw 副本保住，见下方 record。
           recordTransportFailure(channel, response.status, errorMessage || errorBody);
           if (preservesUndeliveredPermissionEnvelope(channel)) {
-            logPermissionClickExit({ requestId: args[0] as string, stage: 'transport-send-failure', sessionId: args[2] as string, error: `审批应答发送失败 (${response.status}): ${errorMessage || errorBody}` });
-            throw new PermissionSendFailure(`审批应答发送失败：${httpFailureMessage({ status: response.status, code: parseHttpErrorCode(errorBody), language: useAppStore.getState().language })}`);
+            const language = useAppStore.getState().language;
+            const copy = getTransportErrorCopy(language);
+            logPermissionClickExit({ requestId: args[0] as string, stage: 'transport-send-failure', sessionId: args[2] as string, error: copy.permissionSendFailedStatus(response.status, errorMessage || errorBody) });
+            throw new PermissionSendFailure(copy.permissionSendFailed(httpFailureMessage({ status: response.status, code: parseHttpErrorCode(errorBody), language })));
           }
           if (channel === IPC_CHANNELS.USER_QUESTION_RESPONSE) throw new Error('USER_QUESTION_RESPONSE_FAILED');
+          // Keep this action’s error code on its own request, even across concurrent sessions.
+          if (trustConfirmation) {
+            const body = parseJsonValue(errorBody);
+            throw Object.assign(new Error('Project trust confirmation failed'), {
+              status: response.status, code: parseHttpErrorCode(errorBody),
+              reason: getStringField(body, 'reason'), folderName: getStringField(body, 'folderName'),
+            });
+          }
           return normalizeIpcTransportFailure(
             channel,
             response.status,
@@ -821,6 +726,7 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
           ) as ReturnType<IpcInvokeHandlers[K]>;
         }
 
+        syncRuntimeDataDirFromResponse(response);
         const contentType = response.headers.get('content-type');
         if (contentType?.includes('application/json')) {
           const json = await readJsonResponse(response);
@@ -840,10 +746,12 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
                 return json as ReturnType<IpcInvokeHandlers[K]>;
               }
               // skill caution「待确认」信封同理原样透传（不是传输故障），见 helper 注释。
-              if (isSkillCautionConfirmationEnvelope(json)) {
+              if ((channel === SKILL_CHANNELS.DRAFT_CONFIRM && json.error === 'DEMO_TRIAL_REQUIRED') ||
+                  isSkillCautionConfirmationEnvelope(json)) {
                 return json as ReturnType<IpcInvokeHandlers[K]>;
               }
               if (channel === IPC_CHANNELS.USER_QUESTION_RESPONSE) throw new Error('USER_QUESTION_RESPONSE_FAILED');
+              if (trustConfirmation) throw Object.assign(new Error('Project trust confirmation failed'), { status: response.status, code: parseHttpErrorCode(JSON.stringify(json.error ?? '')) });
               // 错误响应（如 NOT_FOUND）不应作为有效数据透传到前端
               console.warn(`[HttpTransport] ${channel} returned error:`, json.error);
               recordTransportFailure(channel, response.status, parseHttpErrorMessage(JSON.stringify(json.error ?? '')));
@@ -858,14 +766,20 @@ export function createHttpCodeAgentAPI(baseUrl: string): CommandBridgeAPI {
 
         if (channel === IPC_CHANNELS.USER_QUESTION_RESPONSE) throw new Error('USER_QUESTION_RESPONSE_FAILED');
         if (preservesUndeliveredPermissionEnvelope(channel)) {
-          recordTransportFailure(channel, response.status, '审批应答收到非 JSON 响应');
-          logPermissionClickExit({ requestId: args[0] as string, stage: 'transport-send-failure', sessionId: args[2] as string, error: `审批应答发送失败 (${response.status}): 非 JSON 响应` });
-          throw new PermissionSendFailure(`审批应答发送失败 (${response.status}): 非 JSON 响应`);
+          const copy = getTransportErrorCopy(useAppStore.getState().language);
+          recordTransportFailure(channel, response.status, copy.permissionNonJsonRecord);
+          logPermissionClickExit({ requestId: args[0] as string, stage: 'transport-send-failure', sessionId: args[2] as string, error: copy.permissionSendNonJson(response.status) });
+          throw new PermissionSendFailure(copy.permissionSendNonJson(response.status));
         }
+        if (trustConfirmation) throw Object.assign(new Error('Project trust confirmation non-JSON response'), { status: response.status, code: 'INVALID_RESPONSE' });
         return undefined as ReturnType<IpcInvokeHandlers[K]>;
       } catch (err) {
         const message = err instanceof Error ? err.message : String(err);
-        if (err instanceof PermissionSendFailure || channel === IPC_CHANNELS.USER_QUESTION_RESPONSE) throw err;
+        // 确认通道上没带 code/status 的只剩读回包失败（如 JSON 截断）：标成回包无效，别让卡片当成本页出错。
+        if (trustConfirmation && !(isRecord(err) && ('code' in err || 'status' in err))) {
+          throw Object.assign(new Error('Project trust confirmation unreadable response'), { code: 'INVALID_RESPONSE', cause: err });
+        }
+        if (trustConfirmation || err instanceof PermissionSendFailure || channel === IPC_CHANNELS.USER_QUESTION_RESPONSE) throw err;
         logTransportErrorThrottled(`${channel}:exception`, `[HttpTransport] ${channel} error:`, err);
         recordTransportFailure(channel, null, message);
         // 审批应答的其余传输异常（fetch 拒绝 / token 失效）同样上抛；其余通道照旧坍缩。

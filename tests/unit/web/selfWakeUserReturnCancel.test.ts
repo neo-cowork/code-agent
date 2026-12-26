@@ -86,6 +86,7 @@ ledger.exec(`
     job_id TEXT,
     event_name TEXT,
     reason TEXT NOT NULL DEFAULT '',
+    tool_scope_json TEXT,
     status TEXT NOT NULL DEFAULT 'pending',
     created_at INTEGER NOT NULL,
     fired_at INTEGER
@@ -239,5 +240,37 @@ describe('POST /api/run：用户回到对话再发消息，撤掉定时唤醒（
     expect(mocks.runs).toBe(1);
     expect(statusOf(timeWake)).toBe(expectedStatus);
     expect(persistedSystemRows()).toHaveLength(notes);
+  });
+});
+
+describe('foreground HTTP intake while a background task choice is pending', () => {
+  it('answers before dispatch or interrupt, but a new request and an ordinary 排队 still start runs', async () => {
+    const { bindOverflowCard } = await import('../../../src/host/tools/modules/commandCenter/overflowQueueChoice');
+    const choose = vi.fn();
+    const close = bindOverflowCard(SID, 'waiting', 'turn', choose);
+    try {
+      await postRun({ prompt: '排队，并给我一份新日报' });
+      expect(mocks.runs).toBe(1);
+      expect(choose).not.toHaveBeenCalled();
+      await postRun({ prompt: '排着吧！' });
+      expect(choose).toHaveBeenCalledWith('queue');
+      expect(mocks.runs).toBe(1);
+    } finally {
+      close();
+    }
+    const finish = bindOverflowCard(SID, 'second', 'turn2', choose);
+    try {
+      const response = await fetch(`${baseUrl}/api/interrupt`, {
+        method: 'POST', headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ sessionId: SID, content: '先不做。', expectedTurnId: 'turn2' }),
+      });
+      expect(await response.json()).toEqual({ success: true, data: { outcome: 'steered' } });
+      expect(choose).toHaveBeenLastCalledWith('decline');
+      expect(mocks.runs).toBe(1);
+    } finally {
+      finish();
+    }
+    await postRun({ prompt: '排队' });
+    expect(mocks.runs).toBe(2);
   });
 });

@@ -444,6 +444,32 @@ describe('recordCronAutomationExecution', () => {
     ...over,
   });
 
+  it.each(['failed', 'completed'] as const)('keeps a login-paused routine in the session summary after a %s manual run', async (status) => {
+    const automation = new SessionAutomationService();
+    service.upsert.mockImplementation(automation.upsert.bind(automation));
+    service.getBySourceRef.mockImplementation(automation.getBySourceRef.bind(automation));
+    service.recordEvent.mockImplementation(automation.recordEvent.bind(automation));
+    dbState.db?.exec(`
+      INSERT INTO sessions (id, title, model_provider, model_name, created_at, updated_at)
+      VALUES ('sess', 'Source', 'test', 'test', 1, 1), ('result-sess', 'Result', 'test', 'test', 1, 1)
+    `);
+    const job = def({
+      action: { type: 'agent', agentType: 'default', prompt: 'Check status' },
+      metadata: {
+        sourceSessionId: 'sess',
+        loginWallPause: { reason: 'login_wall', siteOrigin: 'https://example.test', pausedAt: 1 },
+      },
+    });
+    syncCronAutomationFromJob(job, identityRuntime);
+    await recordCronAutomationExecution(job, exec({ status, sessionId: 'result-sess' }), identityRuntime);
+
+    expect(service.recordEvent.mock.calls[0][0]).toMatchObject({ event: status, status });
+    const record = automation.getBySourceRef('cron', job.id);
+    expect(record?.status).toBe('paused');
+    expect(automation.summarizeSessions(['sess']).sess.activeCount).toBe(1);
+    if (status === 'completed') expect(record?.config?.pendingReview?.resultSessionId).toBe('result-sess');
+  });
+
   it('maps a completed execution to a completed event, kept active for recurring jobs', async () => {
     await recordCronAutomationExecution(
       def({ metadata: { sourceSessionId: 'sess' }, scheduleType: 'every' }),
@@ -552,6 +578,28 @@ describe('recordCronAutomationExecution', () => {
     const arg = service.recordEvent.mock.calls[0][0];
     expect(arg.recordStatus).toBe('active');
     expect(arg.configPatch).toEqual({ pendingReview: { resultSessionId: 'result-sess', at: 1234 } });
+  });
+
+  it.each([
+    ['今日必办：签合同', '可以稍后：午餐', '仅供参考：周报'],
+    ['Must do today: 签合同', 'Can wait: 午餐', 'FYI: 周报'],
+  ])('preserves separate items and source notes for %s', async (today, later, info) => {
+    const summary = ['urgency: must_today', later, today, info, '未读取：日历'].join('\n');
+    await recordCronAutomationExecution(
+      def({ action: { type: 'agent', agentType: 'default', prompt: 'triage' } }),
+      exec({ status: 'completed', sessionId: 'result-sess', result: {
+        urgency: 'must_today', digest: { summary, artifacts: [] },
+      } }),
+      identityRuntime,
+    );
+    expect(service.recordEvent.mock.calls[0][0].configPatch.pendingReview.digest.triage).toEqual({
+      items: [
+        { urgency: 'can_wait', text: '午餐' },
+        { urgency: 'must_today', text: '签合同' },
+        { urgency: 'fyi', text: '周报' },
+      ],
+      notes: '未读取：日历',
+    });
   });
 
   it('retains a review body when the display preview ends at the urgency header', async () => {

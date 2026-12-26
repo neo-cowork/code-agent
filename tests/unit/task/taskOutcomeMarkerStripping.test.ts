@@ -232,12 +232,15 @@ describe('stripTaskOutcomeMarkerFromError (text of a thrown error)', () => {
   });
 });
 
+/** A run that did real work: these cases cover marker parsing, not the no-action check. */
+const didWork: Message[] = [{ id: 'w', role: 'tool', content: '', timestamp: 1, toolResults: [{ toolCallId: 'w', success: true, output: 'ok' }] }];
+
 describe('outcome reason that repeats the marker (read where the outcome is parsed)', () => {
   const GENERIC_FAILED = '这个后台任务没有做完：中间有一步没做成。补上缺少的内容后，可以让我再试一次。';
 
   function terminal(status: string, reason: string, note: string) {
     return resolveBackgroundRunTerminal({
-      messages: [],
+      messages: didWork,
       finalText: `${MARKER}${JSON.stringify({ status, reason })}\n${note}`,
       artifactCount: 0,
       workingDirectory: undefined,
@@ -527,7 +530,7 @@ describe('task outcome marker across SessionManager, TaskManager, stream snapsho
           orchestratorPersisting = false;
           markPersistedByContextAssembly(input.finalMessage);
         }
-        messages.push(input.finalMessage);
+        messages.push(...didWork, input.finalMessage);
         await onEvent({ type: 'message', data: input.finalMessage });
         if (input.laterMessageInTurn) {
           messages.push(input.laterMessageInTurn);

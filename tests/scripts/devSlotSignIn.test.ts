@@ -6,7 +6,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 
-const SCRIPT = path.resolve(__dirname, '../../scripts/dev-slot-sign-in.mjs');
+const SCRIPT = path.resolve(__dirname, '../../scripts/lib/dev-slot-sign-in.mjs');
 
 interface Fake { server: Server; port: number; calls: Array<{ action: string; payload: unknown }>; }
 

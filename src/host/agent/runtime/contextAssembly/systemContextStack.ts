@@ -1,3 +1,4 @@
+import { isBackgroundWakeRun } from '../backgroundWakeMessage';
 // ContextAssembly - Persistent system context stack and context event ledger.
 import type { Message } from '../../../../shared/contract';
 import { callOpensUserQuestionCard } from '../../../../shared/constants/tools';
@@ -18,7 +19,8 @@ import { MAX_STEPS_REASON } from '../maxStepsFallback';
 import { getHarnessKnob } from '../harnessKnobs';
 import { createLogger } from '../../../services/infra/logger';
 import { detectReplyEgressLeaks } from '../../../../shared/replyEgressLeakDetect';
-import { userFacingMessage } from '../narrationSuppression';
+import { prepareDesktopClose } from '../desktopSettlement';
+import { userFacingMessage, visibleAssistantText } from '../narrationSuppression';
 import {
   logger,
   MAX_PERSISTENT_SYSTEM_CONTEXT_ITEMS,
@@ -258,6 +260,11 @@ class MessagePersistenceError extends Error {
 }
 
 export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Message): Promise<void> {
+  if (ctx.runtime.control?.forceFinalResponseReason && message.role === 'assistant' && !message.toolCalls?.length
+    && !message.metadata?.desktopEvidence && !message.metadata?.desktopVerification && !ctx.runtime.control.isCancelled) {
+    // Model text settles in messageProcessor. What reaches here is the host's own close, so all of it stays.
+    prepareDesktopClose(ctx.runtime, message.content).settle(message, '');
+  }
   if (ctx.runtime.foregroundToolFace && ctx.runtime.maxIterations > 1
     && ctx.runtime.control.forceFinalResponseReason === MAX_STEPS_REASON
     && message.role === 'assistant' && !message.toolCalls?.length) {
@@ -283,6 +290,24 @@ export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Mes
   }
 
   if (message.role === 'assistant' && !message.isMeta && typeof message.content === 'string') {
+    // The foreground model can regenerate paths and choices even after a clean handback.
+    if (isBackgroundWakeRun(ctx.runtime)) {
+      const { normalizeBackgroundTaskReportText, relabelChineseFileLinksInNonChineseReply } = await import('../../../services/commandCenter/backgroundTaskReportCleanup');
+      if (message.thinking) message.thinking = normalizeBackgroundTaskReportText(message.thinking, ctx.runtime.workingDirectory);
+      const normalized = normalizeBackgroundTaskReportText(message.content, ctx.runtime.workingDirectory);
+      // One report, one language: a Chinese file-link label under an otherwise non-Chinese report becomes the file name.
+      // Narration next to tool calls keeps the per-part cleanup below; only the final report is relabelled.
+      const clean = message.toolCalls?.length ? normalized : relabelChineseFileLinksInNonChineseReply(normalized);
+      if (clean !== undefined && clean !== message.content) {
+        message.content = clean;
+        message.contentParts = message.toolCalls?.length
+          ? message.contentParts?.map(part => part.type === 'text'
+            ? { ...part, text: normalizeBackgroundTaskReportText(part.text, ctx.runtime.workingDirectory) ?? '' }
+            : part)
+          : [{ type: 'text', text: clean }];
+        delete message.responsesOutput;
+      }
+    }
     try {
       const leak = detectReplyEgressLeaks(message.content, ctx.runtime.turn?.runUserPrompt ?? '', {
         hasToolCalls: (message.toolCalls?.length ?? 0) > 0,
@@ -429,6 +454,7 @@ export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Mes
     });
     if (attempted) throw new MessagePersistenceError();
   }
+  ctx.runtime.goalMode?.recordVisibleReply(visibleAssistantText(stored));
 }
 
 /**
@@ -457,7 +483,7 @@ async function revealCommandCallMessages(ctx: ContextAssemblyCtx, toolCallIds: s
 /**
  * 乙类落点（2026-08-08 notification 事件零消费者工单）：模型这次做了什么补救动作的过程
  * 说明，写成落库的 `role:'system'` 消息，登记进 USER_VISIBLE_SYSTEM_EVENT_REGISTRY 的
- * agentRecoveryNotice 项，回看对话时可见、不弹窗打断。
+ * agentRecoveryNotice 项，当场和回看对话时都可见、不弹窗打断。
  *
  * 落库失败会向上抛（addAndPersistMessage 已改为 fail-closed）：补救说明写不进记录时，
  * 这一轮继续往下跑只会攒出一份查不到的历史，让它中断是对的。
@@ -467,13 +493,16 @@ export async function writeAgentRecoveryNotice(
   kind: NonNullable<SystemEventMessageMetadata['agentRecoveryNotice']>['kind'],
   content: string,
 ): Promise<void> {
-  await addAndPersistMessage(ctx, {
+  const message: Message = {
     id: ctx.generateId(),
     role: 'system',
     content,
     timestamp: Date.now(),
     metadata: { agentRecoveryNotice: { kind } } satisfies SystemEventMessageMetadata,
-  });
+  };
+  await addAndPersistMessage(ctx, message);
+  // 只落库的话要重开会话才看得到；推给界面按 id 去重，当场就显示。隐藏的后台轮不推。
+  if (!message.isMeta) ctx.runtime.onEvent({ type: 'message', data: message });
 }
 
 // ── ADR-068 刀 3：B2 断点 partial 落库标记与 helper ──
@@ -489,19 +518,23 @@ export const INFERENCE_ERROR_PARTIAL_MARKER = '\n\n[生成中断 — 部分回�
  * 1. 只落库、不 push 进 runtime.messages——重发请求必须与原请求逐字一致（D4 prompt
  *    cache 前提；末条 assistant 部分模型直接 400，见 ADR D1 表），断点片段不进重发上下文；
  * 2. persistMessage 失败只 warn 不抛——「保片段」落库失败不应反过来打断重发本身。
- * 落库后 resetStreamedContent：续答（重发输出）另起一段累积，不 append 进 partial
+ * 取出片段后 resetStreamedContent：续答（重发输出）另起一段累积，不 append 进 partial
  * 冒充单次生成（D2 边界）。空片段 no-op（首字节前失败没有可保的内容）。
  */
 export async function persistStreamedPartialBeforeResend(ctx: ContextAssemblyCtx, marker: string, reason: string): Promise<void> {
   const streamed = ctx.runtime.turn.lastStreamedContent;
   if (!streamed) return;
+  // 纯空白也要结束本段，否则续答会继承缩进，Stop 也会误判已有正文。
+  ctx.runtime.turn.resetStreamedContent();
+  if (!streamed.trim()) return;
   const partialMessage: Message = {
     id: ctx.generateId(),
     role: 'assistant',
-    content: streamed + marker,
+    content: streamed.replace(/^(?:[ \t]*\r?\n)+/, '') + marker,
     timestamp: Date.now(),
+    // 这段已发给界面的增量到哪个序号为止；半句还压在叙述缓冲里时 host 段号不变，只能靠它对齐。
+    metadata: { streamBreakDeltaSeq: ctx.runtime.turn.messageDeltaSeq },
   };
-  ctx.runtime.turn.resetStreamedContent();
   logger.info('[AgentLoop] 断点 partial 已分段落库（ADR-068 刀 3）', { reason, charCount: streamed.length });
   // 持久化链路对齐 addAndPersistMessage：persistMessage callback 缺失或失败时降级
   // sessionManager.addMessageToSession（idempotent），全失败只 warn 不抛——「保片段」

@@ -63,10 +63,10 @@ function ModelRow({
     supportsVision: model.supportsVision,
   });
   const isDefault = defaultSelection.provider === provider && defaultSelection.model === model.id;
-  // 优先用发现/配置捕获的真值，回退到内置模型表（按规范化 id 查）。
+  // 优先用发现/配置捕获的真值，再查完整目录 ID，最后才尝试去掉服务商前缀。
   const normId = normalizeModelId(model.id);
-  const contextWindow = model.contextWindow ?? CONTEXT_WINDOWS[normId];
-  const maxOutput = model.maxTokens ?? MODEL_MAX_OUTPUT_TOKENS[normId];
+  const contextWindow = model.contextWindow ?? CONTEXT_WINDOWS[model.id] ?? CONTEXT_WINDOWS[normId];
+  const maxOutput = model.maxTokens ?? MODEL_MAX_OUTPUT_TOKENS[model.id] ?? MODEL_MAX_OUTPUT_TOKENS[normId];
   // 在 JSX 外算好本地化标签：渲染表达式里出现 model.id 会撞 internal-text-leak 门。
   const displayLabel = localizeModelLabel(model.id, model.label, language);
   // 能力徽章文字只从 i18n 表取：表里没登记的 feature id 一个 chip 都不渲染，绝不把原始 id 怼给用户。
@@ -178,13 +178,10 @@ export interface ProviderModelsSectionProps {
   effectiveBaseUrl: string;
   isDiscovering: boolean;
   onDiscoverModels: () => void;
+  isLiveRefreshMode?: boolean;
+  liveRefreshStatus?: string | null;
   modelSearch: string;
   onModelSearchChange: (value: string) => void;
-  manualModelId: string;
-  onManualModelIdChange: (value: string) => void;
-  manualModelLabel: string;
-  onManualModelLabelChange: (value: string) => void;
-  onAddManualModel: () => void;
   defaultSelection: DefaultModelSelection;
   settingDefaultModelId: string | null;
   onSetDefaultModel: (modelId: string) => void;
@@ -203,6 +200,8 @@ export function ProviderModelsSection({
   effectiveBaseUrl,
   isDiscovering,
   onDiscoverModels,
+  isLiveRefreshMode = false,
+  liveRefreshStatus,
   modelSearch,
   onModelSearchChange,
   defaultSelection,
@@ -248,13 +247,14 @@ export function ProviderModelsSection({
         <Button
           size="sm"
           variant="secondary"
+          data-testid={isLiveRefreshMode ? 'provider-models-refresh' : undefined}
           onClick={() => onDiscoverModels()}
-          disabled={isWebMode() || !effectiveBaseUrl}
-          title={webNote}
+          disabled={isLiveRefreshMode ? (isDiscovering || !effectiveBaseUrl) : (isWebMode() || !effectiveBaseUrl)}
+          title={isLiveRefreshMode ? undefined : webNote}
           loading={isDiscovering}
           leftIcon={<RefreshCw className="h-3 w-3" />}
         >
-          {modelText.discover}
+          {isLiveRefreshMode ? modelText.refreshModels : modelText.discover}
         </Button>
       )}
     >
@@ -271,6 +271,15 @@ export function ProviderModelsSection({
       <p className="mb-3 text-xs leading-relaxed text-zinc-500">
         {modelText.selectionHint}
       </p>
+      {liveRefreshStatus && (
+        <p
+          role="status"
+          data-testid="provider-models-refresh-status"
+          className="mb-3 text-xs text-zinc-400"
+        >
+          {liveRefreshStatus}
+        </p>
+      )}
 
       {/* 模型列表：已验证的直接列出，未验证的折进「高级」 */}
       <div className="max-h-[420px] overflow-y-auto rounded-lg border border-zinc-800">

@@ -24,13 +24,24 @@ const automationState = vi.hoisted(() => ({
 const CRON_EXECUTION_COLUMNS = [
   'id', 'job_id', 'session_id', 'status', 'scheduled_at', 'started_at',
   'completed_at', 'duration', 'result', 'error', 'retry_attempt', 'exit_code',
+  'trigger_json', 'cost_usd', 'flat_fee', 'push_note',
 ] as const;
 
 vi.mock('../../../src/host/services/core/databaseService', () => ({
   getDatabase: () => ({
     getDb: () => ({
       prepare: (sql: string) => ({
-        all: () => (sql.includes('FROM cron_jobs') ? dbState.cronRows : []),
+        all: (...args: unknown[]) => {
+          if (sql.includes('FROM cron_executions')) {
+            const rows = sql.includes('WHERE cron_executions.job_id = ?')
+              ? dbState.executionRows.filter((row) => row.job_id === args[0])
+              : [...dbState.executionRows];
+            rows.sort((a, b) => Number(b.scheduled_at ?? 0) - Number(a.scheduled_at ?? 0));
+            const limit = typeof args[args.length - 1] === 'number' ? args[args.length - 1] as number : rows.length;
+            return rows.slice(0, limit);
+          }
+          return sql.includes('FROM cron_jobs') ? dbState.cronRows : [];
+        },
         get: () => undefined,
         run: (...args: unknown[]) => {
           // Startup migration statements are separate from job/execution writes.

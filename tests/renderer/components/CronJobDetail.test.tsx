@@ -10,6 +10,7 @@ vi.mock('../../../src/renderer/services/cronClient', () => ({
     startGroupListenCheck: vi.fn(),
     listJobs: vi.fn().mockResolvedValue([]),
     getStats: vi.fn().mockResolvedValue(null),
+    triggerJob: vi.fn(),
     getExecutions: vi.fn().mockResolvedValue([]),
     grantWriteScope: vi.fn(),
     revokeWriteScope: vi.fn(),
@@ -20,6 +21,7 @@ import { CronJobDetail } from '../../../src/renderer/components/features/cron/Cr
 import { getBuiltinJobDisplay } from '../../../src/renderer/components/features/cron/builtinJobDisplay';
 import { formatActionSummary } from '../../../src/renderer/components/features/cron/types';
 import { CRON_EVENT_TRIGGER } from '../../../src/shared/constants/cronEventTrigger';
+import { CRON_CLOUD_UNAVAILABLE_MESSAGE_EN } from '../../../src/shared/utils/cronCloudUnavailable';
 import { MEMORY_CONSOLIDATION } from '../../../src/shared/constants/memory';
 import { CronGroupListenChecks } from '../../../src/host/cron/cronGroupListenCheck';
 import { CronGroupListenCheck } from '../../../src/renderer/components/features/cron/CronGroupListenCheck';
@@ -52,6 +54,24 @@ afterEach(() => {
 });
 
 describe('CronJobDetail', () => {
+  it('selects the new failed cloud run after saving settings and triggering again', async () => {
+    const job = makeJob({ runsOn: 'cloud' });
+    const previous = {
+      id: 'before', jobId: job.id, status: 'failed' as const, scheduledAt: 1,
+      startedAt: 1, retryAttempt: 0, error: 'CRON_CLOUD_NOT_CONFIGURED',
+    };
+    const latest = { ...previous, id: 'after', startedAt: 2, error: CRON_CLOUD_UNAVAILABLE_MESSAGE_EN };
+    vi.mocked(cronClient.getExecutions).mockResolvedValueOnce([previous]);
+    render(<CronJobDetail job={job} />);
+    expect((await screen.findByTestId('cron-failure-sentence')).textContent).toContain('服务地址');
+    vi.mocked(cronClient.getExecutions).mockResolvedValueOnce([previous]).mockResolvedValueOnce([latest, previous]);
+    vi.mocked(cronClient.triggerJob).mockResolvedValueOnce(latest);
+    fireEvent.click(screen.getByRole('button', { name: '手动触发' }));
+    await waitFor(() => expect(screen.getByTestId('cron-failure-sentence').textContent)
+      .toBe('云端定时服务暂时连不上，这次任务没有执行。'));
+    expect(screen.getAllByTestId('cron-execution-failure-reason')).toHaveLength(2);
+  });
+
   it('shows the lost Mail state and opens Automation settings with visible errors', async () => {
     const openSettings = vi.spyOn(ipcService, 'invokeDomain')
       .mockRejectedValueOnce(new Error('System Settings did not respond'))
@@ -65,7 +85,7 @@ describe('CronJobDetail', () => {
     try {
       const { rerender } = render(<CronJobDetail job={job} />);
       expect(screen.getByText('邮件授权已失效')).toBeTruthy();
-      expect(screen.getByText(/新邮件不会触发这个任务/)).toBeTruthy();
+      expect(screen.getByText(/新邮件不会触发这个任务.*请保持「邮件」打开/)).toBeTruthy();
       const button = screen.getByRole('button', { name: '打开系统设置' });
       fireEvent.click(button);
       expect(openSettings).toHaveBeenCalledWith(IPC_DOMAINS.CONNECTOR, 'openAutomationSettings');
@@ -79,6 +99,57 @@ describe('CronJobDetail', () => {
       expect(screen.queryByRole('button', { name: '打开系统设置' })).toBeNull();
     } finally {
       openSettings.mockRestore();
+    }
+  });
+
+  it.each([
+    ['zh', '等你允许读取邮件', '允许读取邮件', '你还没有允许 Agent Neo 读取「邮件」，新邮件暂时不会触发这个任务。允许后会自动恢复，等待期间的未读邮件也会处理。'],
+    ['en', 'Waiting for Mail access', 'Allow reading Mail', "You haven't allowed Agent Neo to read Mail, so new mail won't trigger this task yet. Once you allow access, the task will resume automatically and process unread mail that arrived while it was waiting."],
+  ] as const)('shows the %s waiting state and probes only on user click', async (language, label, allow, hint) => {
+    const initialLanguage = useAppStore.getState().language;
+    let finish!: (value: unknown) => void;
+    const invoke = vi.spyOn(ipcService, 'invokeDomain').mockImplementationOnce(() => new Promise((resolve) => { finish = resolve; }));
+    const listJobs = vi.mocked(cronClient.listJobs);
+    listJobs.mockClear();
+    useAppStore.setState({ language });
+    try {
+      render(<CronJobDetail job={makeJob({
+        scheduleType: 'event',
+        schedule: { type: 'event', source: 'connector', connector: 'mail', accountId: 'iCloud', eventName: 'message' },
+        mailSourceIssue: 'authorization-pending',
+      })} />);
+      expect(screen.getByText(label).className).toContain('text-badge-warning');
+      expect(screen.getByText(hint)).toBeTruthy();
+      expect(screen.queryByRole('button', { name: /Open System Settings|打开系统设置/ })).toBeNull();
+      const button = screen.getByRole<HTMLButtonElement>('button', { name: allow });
+      const probeCalls = () => invoke.mock.calls.filter(([domain, action]) => domain === IPC_DOMAINS.CONNECTOR && action === 'probe');
+      expect(invoke).not.toHaveBeenCalledWith(IPC_DOMAINS.CONNECTOR, 'probe', expect.anything());
+      expect(probeCalls()).toHaveLength(0);
+      fireEvent.click(button);
+      expect(invoke).toHaveBeenCalledWith(IPC_DOMAINS.CONNECTOR, 'probe', { connectorId: 'mail' });
+      expect(probeCalls()).toHaveLength(1);
+      expect(button.disabled).toBe(true);
+      await act(async () => { finish([]); });
+      expect(listJobs).toHaveBeenCalledWith({ enabled: true });
+      expect(button.disabled).toBe(false);
+      expect(probeCalls()).toHaveLength(1);
+    } finally {
+      invoke.mockRestore();
+      act(() => useAppStore.setState({ language: initialLanguage }));
+    }
+  });
+
+  it('shows the English lost state and asks the user to keep Mail open', () => {
+    const initialLanguage = useAppStore.getState().language;
+    useAppStore.setState({ language: 'en' });
+    try {
+      render(<CronJobDetail job={makeJob({ mailSourceIssue: 'not-authorized' })} />);
+      expect(screen.getByText('Mail access lost').className).toContain('text-badge-warning');
+      expect(screen.getByText(/keep Mail open so the task can resume on its next check/)).toBeTruthy();
+      expect(screen.getByRole('button', { name: 'Open System Settings' })).toBeTruthy();
+      expect(screen.queryByRole('button', { name: 'Allow reading Mail' })).toBeNull();
+    } finally {
+      act(() => useAppStore.setState({ language: initialLanguage }));
     }
   });
 
@@ -135,6 +206,19 @@ describe('CronJobDetail', () => {
     const action = screen.getByTestId('cron-detail-action');
     expect(action.textContent).toContain('--password=***REDACTED***');
     expect(action.textContent).not.toContain('hunter2xyz');
+  });
+
+  it('makes the Morning triage limits expandable instead of truncating them', () => {
+    const sentence = '这次运行只读不写：不要替我发信，不要把草稿存进邮箱，也不要新建、改动或删除任何日程；草稿只写在这份晨报里。';
+    const { rerender } = render(<CronJobDetail job={makeJob({
+      action: { type: 'agent', agentType: 'default', roleId: 'secretary', prompt: `请汇总今天的安排。${sentence}` },
+    })} />);
+    const action = screen.getByTestId('cron-detail-action');
+    expect(action.tagName).toBe('DETAILS');
+    expect(action.querySelector('summary')?.textContent).toBeTruthy();
+    expect(action.querySelector('p')?.textContent).toContain(sentence);
+    rerender(<CronJobDetail job={makeJob({})} />);
+    expect(screen.getByTestId('cron-detail-action').tagName).not.toBe('DETAILS');
   });
 
   it('业务网格显示下次运行时间', () => {

@@ -6,7 +6,8 @@
 
 import { CRON_EVENT_DECISIONS } from './constants/cronEventTrigger';
 import { MAILBOX_DIGEST } from './constants/mailbox';
-import { stripCronOutcomeLine } from './cronRunDigest';
+import { hideReceiptUrgency } from './cronReceiptPresentation';
+import { cleanCronSummary, stripCronOutcomeLine } from './cronRunDigest';
 
 interface CronRunMessageSegment {
   kind: 'text' | 'alert' | 'summary';
@@ -14,8 +15,11 @@ interface CronRunMessageSegment {
   artifacts: string[];
 }
 
-const CRON_MACHINE_BLOCK_SOURCE =
-  '<cron_(snapshot|alert|summary)\\s*>([\\s\\S]*?)<\\/cron_\\1\\s*>|<cron_(snapshot|alert|summary)\\b[^>]*>[\\s\\S]*$|\\[cron_summary\\s*\\]([\\s\\S]*?)\\[\\/cron_summary\\s*\\]';
+// The opener determines the kind. Even a mismatched closer ends the block
+// so a malformed summary cannot swallow later alerts or delivery notices.
+const CRON_MACHINE_BLOCK =
+  /<cron_(snapshot|alert|summary)\b[^>]*>([\s\S]*?)(<\/cron_(?:snapshot|alert|summary)\s*>|$)|\[cron_summary\s*\]([\s\S]*?)\[\/cron_summary\s*\]/gi;
+const ORPHAN_CRON_CLOSE = /<\/cron_(?:snapshot|alert|summary)\s*>/gi;
 
 const ARTIFACT_LINE = /^\s*artifact:\s*(\S.*)?\s*$/i;
 /** Per-event decision lines an event run ends with: ledger data (automation detail), never prose. */
@@ -31,7 +35,7 @@ const ARTIFACT_HEADER = /^\s*artifact:\s*/i;
 const URGENCY_LINE = /^\s*urgency\s*:/i;
 
 function pushText(segments: CronRunMessageSegment[], raw: string): void {
-  const text = raw.replace(/\n{3,}/g, '\n\n').trim();
+  const text = raw.replace(ORPHAN_CRON_CLOSE, '').replace(/\n{3,}/g, '\n\n').trim();
   if (!text) return;
   segments.push({ kind: 'text', text, artifacts: [] });
 }
@@ -49,11 +53,7 @@ function summarySegment(body: string): CronRunMessageSegment {
     }
     lines.push(line);
   }
-  return { kind: 'summary', text: lines.join('\n').trim(), artifacts };
-}
-
-function unclosedBody(match: string): string {
-  return match.replace(/^<cron_[^>]*>/i, '').trim();
+  return { kind: 'summary', text: cleanCronSummary(lines.join('\n')), artifacts };
 }
 
 /**
@@ -62,18 +62,25 @@ function unclosedBody(match: string): string {
  * the body typed so far). Text with no machine tags comes back as one segment.
  */
 export function splitCronRunMessage(source: string): CronRunMessageSegment[] {
+  // The host also flattens these segments for archival. Keep display cleanup out of stored text.
+  return parseCronRunMessage(source)
+    .map(segment => ({ ...segment, text: hideReceiptUrgency(segment.text) }))
+    .filter(segment => segment.text || segment.artifacts.length);
+}
+
+function parseCronRunMessage(source: string): CronRunMessageSegment[] {
   source = stripCronOutcomeLine(
     source.replace(EVENT_DECISION_BLOCK, '').replace(MAILBOX_DIGEST_SUMMARY_BLOCK, ''),
   );
   if (!source) return [];
   const segments: CronRunMessageSegment[] = [];
-  const pattern = new RegExp(CRON_MACHINE_BLOCK_SOURCE, 'gi');
   let cursor = 0;
-  for (const match of source.matchAll(pattern)) {
+  for (const match of source.matchAll(CRON_MACHINE_BLOCK)) {
     const index = match.index ?? 0;
-    const closedKind = match[1]?.toLowerCase() ?? (match[4] === undefined ? undefined : 'summary');
-    const kind = closedKind || match[3]?.toLowerCase() || '';
-    const summary = kind === 'summary' && closedKind ? summarySegment(match[2] ?? match[4]) : null;
+    const [, opener, body, closer, bracketSummary] = match;
+    const kind = opener?.toLowerCase() ?? 'summary';
+    const closed = Boolean(closer) || bracketSummary !== undefined;
+    const summary = kind === 'summary' && closed ? summarySegment(body ?? bracketSummary) : null;
     const hasSummary = summary && (summary.text || summary.artifacts.length > 0);
     if (index > cursor) {
       const prose = source.slice(cursor, index);
@@ -82,7 +89,7 @@ export function splitCronRunMessage(source: string): CronRunMessageSegment[] {
         : prose);
     }
     if (kind === 'alert') {
-      const text = stripCronOutcomeLine(closedKind ? match[2] : unclosedBody(match[0])).trim();
+      const text = stripCronOutcomeLine(body).trim();
       if (text) segments.push({ kind: 'alert', text, artifacts: [] });
     } else if (summary && hasSummary) {
       segments.push(summary);
@@ -95,8 +102,8 @@ export function splitCronRunMessage(source: string): CronRunMessageSegment[] {
 
 /** Flatten a cron reply into user-facing prose without machine metadata. */
 export function readableCronRunText(source: string): string {
-  return splitCronRunMessage(source).map((segment) => (
-    segment.text
+  return parseCronRunMessage(source).map((segment) => (
+    cleanCronSummary(segment.text)
       .split(/\r?\n/)
       .filter((line) => !URGENCY_LINE.test(line) && !ARTIFACT_HEADER.test(line))
       .join('\n')

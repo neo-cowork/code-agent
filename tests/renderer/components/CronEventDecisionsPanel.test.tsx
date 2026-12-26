@@ -104,7 +104,7 @@ describe('CronEventDecisionsPanel (via CronJobDetail)', () => {
       const label = language === 'zh' ? zhTool : enTool;
       const expectedReason = language === 'zh'
         ? `仅观察模式：已拦下「${label}」，没有真的发出去`
-        : `Observe mode stopped “${label}”; nothing was sent`;
+        : `Observe mode stopped "${label}"; nothing was sent`;
       expect(defaultLine.textContent).toContain(label);
       expect(within(defaultLine).getByText(expectedReason)).toBeTruthy();
       expect(within(details).getByText(expectedReason)).toBeTruthy();
@@ -257,16 +257,16 @@ describe('CronEventDecisionsPanel (via CronJobDetail)', () => {
 
     const sentences = {
       identity_changed: {
-        zh: '项目文件夹“{name}”已被替换，请重新选择并确认。请打开项目设置，重新确认这个文件夹，然后再运行一次。',
-        en: "Project folder “{name}” has been replaced. Re-select and confirm it. Open the project's settings, re-confirm the folder, then run again.",
+        zh: '项目文件夹“{name}”已被替换，请重新选择并确认。请打开「编辑空间」，重新确认这个文件夹，然后再运行一次。',
+        en: "Project folder “{name}” has been replaced. Re-select and confirm it. Open “Edit space”, re-confirm the folder, then run again.",
       },
       source_missing: {
-        zh: '找不到项目文件夹“{name}”。它可能已被移动或删除。请打开项目设置，重新确认这个文件夹，然后再运行一次。',
-        en: "Cannot find project folder “{name}”. It may have been moved or deleted. Open the project's settings, re-confirm the folder, then run again.",
+        zh: '找不到项目文件夹“{name}”。它可能已被移动或删除。请打开「编辑空间」，重新确认这个文件夹，然后再运行一次。',
+        en: "Cannot find project folder “{name}”. It may have been moved or deleted. Open “Edit space”, re-confirm the folder, then run again.",
       },
       not_trusted: {
-        zh: '项目文件夹“{name}”尚未获得信任，请在项目设置中确认。请打开项目设置，重新确认这个文件夹，然后再运行一次。',
-        en: "Project folder “{name}” is not trusted. Confirm it in project settings. Open the project's settings, re-confirm the folder, then run again.",
+        zh: '项目文件夹“{name}”尚未获得信任，请在「编辑空间」中确认。请打开「编辑空间」，重新确认这个文件夹，然后再运行一次。',
+        en: "Project folder “{name}” is not trusted. Confirm it in “Edit space”. Open “Edit space”, re-confirm the folder, then run again.",
       },
     } satisfies Record<ProjectSourceTrustFailureKind, Record<'zh' | 'en', string>>;
 

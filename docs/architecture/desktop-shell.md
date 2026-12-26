@@ -24,7 +24,7 @@ Tauri Rust shell
 
 `dist/web/webServer.cjs` is a ~1.2KB launcher, not the application bundle: it enables the Node V8 compile cache (`<data dir>/cache/v8-compile-cache`) and then requires `dist/web/webServer.bundle.cjs` (the real ~20MB payload). Both files ship as Tauri resources; the shell's spawn path and boot stages are unchanged. Compile-cache failures degrade silently — the payload still loads without cache.
 
-For an in-app update, the new bundle is already on disk before `app.restart()`. The shell uses that window to best-effort warm the new bundle's compile cache:
+When [in-app installation](../../src/renderer/utils/tauriUpdater.ts) returns to the renderer, the new bundle is already on disk before relaunch. Windows hands control to the installer and exits before that warmup step. The shell uses that window to best-effort warm the new bundle's compile cache:
 
 1. create an isolated temporary data directory so migration/config side effects never touch the live database;
 2. seed the temporary database through SQLite online backup from the real database when available, so lazy code paths see representative data;

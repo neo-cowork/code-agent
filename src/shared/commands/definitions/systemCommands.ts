@@ -2,13 +2,14 @@
 // System Commands - /help, /config
 // ============================================================================
 
+import { commandCopy, getCommandCopy } from '../../i18n/registryCommands';
 import type { CommandDefinition } from '../types';
 import { getCommandRegistry } from '../commandRegistry';
 
 export const helpCommand: CommandDefinition = {
   id: 'help',
-  name: '帮助',
-  description: '显示可用命令列表',
+  name: commandCopy.help.zh.name,
+  description: commandCopy.help.zh.description,
   category: 'system',
   surfaces: ['cli', 'gui'],
   aliases: ['h'],
@@ -16,10 +17,11 @@ export const helpCommand: CommandDefinition = {
     const registry = getCommandRegistry();
     const commands = registry.list(ctx.surface);
 
+    const language = ctx.getLocale?.() ?? 'zh';
     const lines: string[] = ['Commands'];
     for (const cmd of commands) {
       const aliases = cmd.aliases?.length ? `, /${cmd.aliases.join(', /')}` : '';
-      lines.push(`  /${cmd.id}${aliases}  ${cmd.description}`);
+      lines.push(`  /${cmd.id}${aliases}  ${getCommandCopy(cmd, language).description}`);
     }
 
     ctx.output.info(lines.join('\n'));
@@ -29,11 +31,12 @@ export const helpCommand: CommandDefinition = {
 
 export const configCommand: CommandDefinition = {
   id: 'config',
-  name: '配置',
-  description: '查看当前配置',
+  name: commandCopy.config.zh.name,
+  description: commandCopy.config.zh.description,
   category: 'system',
   surfaces: ['cli', 'gui'],
   handler: async (ctx) => {
+    const text = commandCopy.config[ctx.getLocale?.() ?? 'zh'];
     const agent = ctx.agent as {
       getConfig?: () => {
         workingDirectory: string;
@@ -49,15 +52,15 @@ export const configCommand: CommandDefinition = {
     }
 
     const config = agent.getConfig();
-    const sessionId = agent.getSessionId?.() || '未创建';
+    const sessionId = agent.getSessionId?.();
 
     ctx.output.info(
-      `当前配置:\n` +
-      `  工作目录: ${config.workingDirectory}\n` +
-      `  模型: ${config.modelConfig.model}\n` +
-      `  提供商: ${config.modelConfig.provider}\n` +
-      `  调试模式: ${config.debug}\n` +
-      `  会话 ID: ${sessionId}`
+      `${text.title}\n` +
+      `  ${text.directory} ${config.workingDirectory}\n` +
+      `  ${text.model} ${config.modelConfig.model}\n` +
+      `  ${text.provider} ${config.modelConfig.provider}\n` +
+      `  ${text.debug} ${config.debug}\n` +
+      `  ${text.session} ${sessionId || text.missing}`
     );
 
     return {
@@ -66,7 +69,7 @@ export const configCommand: CommandDefinition = {
         workingDirectory: config.workingDirectory,
         model: config.modelConfig.model,
         provider: config.modelConfig.provider,
-        sessionId,
+        sessionId: sessionId || commandCopy.config.zh.missing,
       },
     };
   },

@@ -1,3 +1,4 @@
+import { loadPromptChangePaths, resolvePromptVersion } from './scripts/lib/promptGateScope.ts';
 /**
  * Unified esbuild configuration for all Node.js bundles.
  *
@@ -14,6 +15,7 @@
  */
 
 import * as esbuild from 'esbuild';
+import { BROWSER_HOST_BUNDLE } from './src/host/runtime/browserHost/protocol';
 import { execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, readFileSync, unlinkSync, writeFileSync } from 'fs';
 import { chmod } from 'node:fs/promises';
@@ -184,9 +186,24 @@ function buildDevFaultModule(isDev: boolean): void {
   });
 }
 
+function buildBrowserHost(directory: string, isDev: boolean): void {
+  esbuild.buildSync({
+    entryPoints: ['src/host/runtime/browserHost/child.ts'],
+    outfile: path.join(directory, BROWSER_HOST_BUNDLE),
+    bundle: true,
+    platform: 'node',
+    format: 'cjs',
+    // The child always supplies prepareRuntimeAsset. Keep the server out of its dependency graph.
+    external: ['playwright', 'playwright-core', '../services/cloud/updateService'],
+    minify: !isDev,
+    logLevel: 'error',
+  });
+}
+
 function writeWebServerArtifacts(isDev: boolean): void {
   copyFileSync('src/web/webServerBootstrap.cjs', 'dist/web/webServer.cjs');
   buildDevFaultModule(isDev);
+  buildBrowserHost('dist/web', isDev);
   writeControlPlanePublicKeysFile();
   // 生产产物里出现 Dev 故障注入入口 → 构建失败（脚本非 0 退出会抛）
   execFileSync(process.execPath, ['scripts/ci/check-no-dev-fault-in-release.mjs'], { stdio: 'inherit' });
@@ -285,6 +302,7 @@ function defineTargets(isDev: boolean): Record<string, BuildTarget> {
       // 所以必须走 esbuild banner 注入。
       banner: 'process.env.CODE_AGENT_CLI_MODE="true";process.env.DOTENV_CONFIG_QUIET="true";',
       postBuild() {
+        buildBrowserHost('dist/cli', isDev);
         // Inject shebang for npm bin
         const content = readFileSync('dist/cli/index.cjs', 'utf-8');
         if (!content.startsWith('#!')) {
@@ -331,6 +349,7 @@ function defineTargets(isDev: boolean): Record<string, BuildTarget> {
       name: 'Test Runner',
       entry: 'scripts/real-test-entry.ts',
       outfile: 'dist/test-runner.cjs',
+      postBuild: () => buildBrowserHost('dist', isDev),
       format: 'cjs',
       external: NATIVE_EXTERNALS,
       alias: BUILD_ALIAS,
@@ -358,6 +377,12 @@ async function build(target: BuildTarget): Promise<void> {
 
   await esbuild.build({
     entryPoints: [target.entry],
+    define: {
+      __NEO_PROMPT_VERSION__: JSON.stringify(resolvePromptVersion(process.cwd(), loadPromptChangePaths(process.cwd()).versionFile)),
+      NEO_WINDOWS_REALRUN_ATTACH_BUILD: JSON.stringify(
+        target.entry === 'src/web/webServer.ts' && process.env.NEO_WINDOWS_TEST_FEATURE === 'windows-realrun-attach',
+      ),
+    },
     outfile: target.outfile,
     bundle: true,
     platform: 'node',

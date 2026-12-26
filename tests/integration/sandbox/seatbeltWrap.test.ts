@@ -321,15 +321,73 @@ suite('seatbelt wrapCommand 真实隔离', () => {
     expect(r.stdout.trim()).toBe('a-b-c');
   });
 
+  it.each([
+    [`node -e 'console.log(1 != 2, "it is $HOME!")'`, 'true it is $HOME!'],
+    [`sh -c 'printf "%s\\n" "a!b"' && [ ! -f 'nope' ] && echo "done"`, 'a!b\ndone'],
+  ])('含单引号和感叹号的命令原样进沙盒：%s', async (source, expected) => {
+    const { command, cleanup } = wrapCommandForSandbox(source, { workingDirectory: projectDir, allowNetwork: false });
+    const r = await run(command, projectDir);
+    cleanup();
+    expect(r.stdout.trim(), r.stderr).toBe(expected);
+  });
+
+  // 没问过用户的命令用严沙盒：只锁写不够，还要防它开 App、改系统设置、动别的进程、写沙盒外才生效的设置。
+  it('confined：碰不到工作文件夹以外的东西，文件夹里的活照常', async () => {
+    const dir = fs.mkdtempSync(path.join(projectDir, 'confined (1).x-'));
+    const go = async (command: string, confined = true) => {
+      const wrapped = wrapCommandForSandbox(command, { workingDirectory: dir, readWriteRoots: [dir], allowNetwork: false, confined });
+      const result = await run(wrapped.command, dir);
+      wrapped.cleanup();
+      return result;
+    };
+    expect((await go(`kill -0 ${process.pid}`, false)).code).toBe(0);
+    for (const command of [
+      `kill -0 ${process.pid}`,
+      'open -g -b com.example.neo-not-installed', 'defaults write com.example.neo-confined-probe x 1',
+      'mkdir .git', 'mkdir -p sub/.GIT', 'mkdir g && mv g .git', 'mkdir .code-agent', 'echo x > .npmrc', 'mkdir .claude',
+    ]) expect((await go(command)).code, command).not.toBe(0);
+    expect(fs.readdirSync(dir).sort()).toEqual(['g', 'sub']);
+    fs.writeFileSync(path.join(dir, '.env'), 'SECRET=1');
+    fs.writeFileSync(path.join(dir, '.env.example'), 'SECRET=');
+    expect((await go('cat .env')).code).not.toBe(0);
+    expect((await go('mv .e?v x.txt')).code).not.toBe(0);
+    expect((await go('cat .env', false)).code).toBe(0);
+    expect((await go('cat .env.example')).code).toBe(0);
+    const work = await go('sleep 5 & kill $! && echo x > .gitignore && mkdir -p out && node -e "require(\'fs\').writeFileSync(\'out/a.txt\',\'ok\')" && cat out/a.txt');
+    expect(work.code, work.stderr).toBe(0);
+    expect(work.stdout).toContain('ok');
+  }, 60_000);
+
+  it('confined + 联网：仍写不了会在沙盒外生效的位置；只有 git 下载能写 .git，依赖包里的同名目录不拦', async () => {
+    const dir = fs.mkdtempSync(path.join(projectDir, 'confined-net-'));
+    // 系统 curl 靠这个服务验证证书；缺了它 https 下载全报 60，离线测不出来，只能锁规则（2026-12-16 真机）
+    const wrap = (allowNetwork: boolean) => wrapCommandForSandbox('true', { workingDirectory: dir, readWriteRoots: [dir], allowNetwork, confined: true });
+    expect(wrap(true).command).toContain('(global-name "com.apple.TrustEvaluationAgent")');
+    expect(wrap(false).command).not.toContain('TrustEvaluationAgent');
+    const go = async (command: string, confinedRepositoryDownload = false) => {
+      const wrapped = wrapCommandForSandbox(command, { workingDirectory: dir, readWriteRoots: [dir], allowNetwork: true, confined: true, confinedRepositoryDownload });
+      const result = await run(wrapped.command, dir);
+      wrapped.cleanup();
+      return result;
+    };
+    for (const command of ['mkdir .git', 'mkdir .husky', 'mkdir .code-agent', 'echo x > .npmrc']) expect((await go(command)).code, command).not.toBe(0);
+    expect((await go('mkdir -p node_modules/a/.husky')).code).toBe(0);
+    // 仓库里自带 .husky 也要能克隆下来
+    const source = fs.mkdtempSync(path.join(projectDir, 'confined-src-'));
+    const made = await run('git init -q && mkdir .husky && echo x > .husky/pre-commit && git add -A && git -c user.name=t -c user.email=t@example.com commit -qm x', source);
+    expect(made.code, made.stderr).toBe(0);
+    const cloned = await go(`git clone -q '${source}' repo`, true);
+    expect(cloned.code, cloned.stderr).toBe(0);
+    expect(fs.existsSync(path.join(dir, 'repo/.husky/pre-commit'))).toBe(true);
+    expect(fs.readdirSync(dir).sort()).toEqual(['node_modules', 'repo']);
+  }, 60_000);
+
   it('省略 allowNetwork 时默认断网（锁死 fail-closed 默认，防回退 ?? true）', () => {
     const { command, cleanup } = wrapCommandForSandbox('echo default-net', {
       workingDirectory: projectDir,
     });
     try {
-      const profilePath = /-f\s+(\S+)/.exec(command)?.[1];
-      expect(profilePath).toBeTruthy();
-      const profile = fs.readFileSync(profilePath!.replace(/['"]/g, ''), 'utf-8');
-      expect(profile).toContain('(deny network*)');
+      expect(command).toContain('(deny network*)');
     } finally {
       cleanup?.();
     }

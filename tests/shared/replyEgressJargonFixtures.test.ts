@@ -98,3 +98,63 @@ describe('detectReplyEgressLeaks: engineering jargon fixtures (FB-740)', () => {
     ).toEqual([]);
   });
 });
+
+describe('English lane terminology', () => {
+  it.each([
+    "Both jobs are chained — the poster needs the Chinese text — so I'll queue them in one lane so the poster starts right after the translation lands.",
+    'Both tasks share one lane in the background queue.',
+    'Queued in the same lane.',
+    'A single lane will handle both jobs.',
+    'Each task has its own lane.',
+    'The background work uses a separate lane.',
+    "That lane isn't accepting the job right now.",
+    'One project lane — both jobs grouped under the same goal.',
+    'Step 2 is still running in the same project lane.',
+    'I reused the lane_key.',
+  ])('flags %s', (reply) => {
+    const result = detectReplyEgressLeaks(reply);
+    expect(result.categories).toContain('mechanism_talk');
+    expect(result.matchedTokens).toContain(reply.includes('lane_key') ? 'lane_key' : 'lane');
+  });
+
+  it.each([
+    'Stay in the left lane after the bridge.',
+    'Draw it as a swim lane diagram.',
+    'A trip down memory lane.',
+    'Step 2: Stay in the same lane after the bridge.',
+    'Paint the lane in the background of the picture.',
+    'The bike lane on Main Street is closed.',
+    'The task is to draw a swim lane diagram.',
+    'The job is queued. Only one lane is open after the bridge.',
+  ])('allows %s', (reply) => {
+    expect(detectReplyEgressLeaks(reply).categories).not.toContain('mechanism_talk');
+  });
+});
+
+describe('FB-4264 sentence language', () => {
+  it.each([
+    'The task for 王女士 is still running, so nothing is stuck.',
+    'It shows as 进行中, which means it is still running.',
+    'I translated 《小王子》 and the export is running now.',
+    '王女士 accepted the invitation, so I moved the meeting to Friday.',
+    'Open File Explorer to see 海报.pdf.',
+    'The export of 「本季度全公司各部门重点项目执行进展与下季度行动计划」 is running.',
+    'The export of `本季度全公司各部门重点项目执行进展` is running.',
+    '王女士 is in the fast lane.',
+    '翻译已经开始。The export is running.',
+  ])('keeps English prose: %s', (reply) => {
+    expect(detectReplyEgressLeaks(reply).categories).not.toContain('mechanism_talk');
+  });
+
+  it.each([
+    ['任务已经 accepted，稍后返回结果', 'accepted'],
+    ['Weekly Report 还在 running', 'running'],
+    ['lane 已满', 'lane'],
+    ['状态是「running」', 'running'],
+    ['I have already finished the first part of the report. 任务还在 running。', 'running'],
+  ])('flags jargon within its own sentence: %s', (reply, token) => {
+    const result = detectReplyEgressLeaks(reply);
+    expect(result.categories).toContain('mechanism_talk');
+    expect(result.matchedTokens).toContain(token);
+  });
+});

@@ -16,7 +16,7 @@ import { getMaxIterations } from '../services/cloud/featureFlagService';
 import { createLogger } from '../services/infra/logger';
 import { AGENT_RUNTIME_DEFAULTS } from './agentRuntimeDefaults';
 import { HookManager } from '../hooks';
-import { FOREGROUND_STALL_MODEL_DETAIL, MAX_MODE } from '../../shared/constants';
+import { FOREGROUND_STALL_MODEL_DETAIL, INFERENCE_TIMEOUTS, MAX_MODE } from '../../shared/constants';
 
 // Import refactored modules
 import type {
@@ -82,11 +82,13 @@ import { composeTelemetryAdapters } from './metricsCollector';
 import { withRunTraceContext } from '../telemetry/runTraceContext';
 import { resolvePersistentRoleId } from './persistentRoleResolution';
 import { createTurnCostEventHandler } from './runtime/turnCostPersistence';
+import { GoalNoticeJournal } from './runtime/goalNoticeJournal';
 import { getComboRecorder } from '../services/skills/comboRecorder';
 import { recordCapabilityGapTurn } from './capabilityGapTurnRecorder';
 import { mergeTurnSystemContext } from './turnScaffold';
 import { beginWorkDirectoryRun, endWorkDirectoryRun } from './runtime/workDirectoryMaterializer';
 import { registerRunGrantScopeForTurn, releaseRunGrantScope } from '../permissions/runGrantScope';
+import { getFileOwnershipRegistry } from '../services/infra/fileOwnershipRegistry';
 import { withTaskOutputDirectory } from '../permissions/taskOutputDirectory';
 import { resetGuiTakeoverDisclosureState } from './runtime/guiTakeoverDisclosure';
 
@@ -98,6 +100,7 @@ export class AgentLoop {
   private runFinalizer: RunFinalizer;
   private learningPipeline: LearningPipeline;
   private promptProfile: PromptProfile = 'interactive';
+  private goalNotices: GoalNoticeJournal;
   /** 卡住快照：上次回答进展时的思考计数，之后再涨才算「在想、还没开始回答」。 */
   private stallThinkingMark = { progressKey: '', thinking: 0 };
 
@@ -118,10 +121,31 @@ export class AgentLoop {
       logger.info(`[AgentLoop] scaffold-profile-active tier=${scaffoldProfile.tier} model=${config.modelConfig.model}`);
     }
     const resolvedSessionId = config.sessionId || `session-${Date.now()}`;
+    // Stable identity for legacy entries that have not adopted RunRegistry.
+    const runId = config.runId || `run-${generateMessageId()}`;
     const cachePromptSample: CachePromptSampleHolder = {};
+    // /goal 开始卡与回执在这里落库：所有入口（桌面 / CLI / 通道）共用这一处事件出口。
+    // 隐藏轮、无人值守轮、委派轮没有用户看得见的开启话，不落卡。
+    const goalNotices = new GoalNoticeJournal({
+      goal: config.goalContract?.goal ?? config.goalRecoverySnapshot?.contract.goal ?? '',
+      visible: config.historyVisibility !== 'meta' && config.unattendedTurn !== true
+        && config.publishContextHealth !== false && !config.delegationOrigin,
+      resumed: Boolean(config.goalRecoverySnapshot),
+      resumedElapsedMs: config.goalRecoverySnapshot?.wallClockElapsedMs,
+      messages: config.messages,
+      persist: config.persistMessage,
+      emit: (event) => this.ctx.onEvent(event),
+    });
+    this.goalNotices = goalNotices;
     const onEvent = createTurnCostEventHandler({
       sessionId: resolvedSessionId,
-      onEvent: config.onEvent,
+      // 只有目标 run 需要在事件出口多看一眼（闸判定与终态）；普通 run 的事件出口原样透传。
+      onEvent: config.goalContract || config.goalRecoverySnapshot
+        ? (event) => {
+            goalNotices.observe(event);
+            config.onEvent(event);
+          }
+        : config.onEvent,
       readCachePrompt: () => cachePromptSample.current,
     });
     const persistMessage = config.persistMessage;
@@ -139,6 +163,11 @@ export class AgentLoop {
     // 才有资格吃半价档；goal run 用户在前台等结果，不进慢档。
     const budgetScope = resolveBudgetScope(config.toolExecutor.getExecutionTopology?.());
     const unattendedRun = config.unattendedTurn === true || budgetScope === 'unattended';
+
+    const projectMemoryPolicy = config.projectMemoryPolicy ?? 'default';
+    const effectiveMemoryMode = config.memoryMode === 'off' || projectMemoryPolicy === 'isolated'
+      ? 'off'
+      : 'auto';
 
     this.ctx = {
       systemPrompt: config.systemPrompt || '',
@@ -161,9 +190,7 @@ export class AgentLoop {
       projectConfigDirectory: config.projectConfigDirectory ?? config.workingDirectory,
       workspaceScope: config.workspaceScope,
       isDefaultWorkingDirectory: config.isDefaultWorkingDirectory ?? true,
-      // Every loop needs a stable execution identity even on legacy desktop
-      // entry points that have not adopted RunRegistry yet.
-      runId: config.runId || `run-${generateMessageId()}`,
+      runId,
       runTraceContext: config.runTraceContext,
       sessionId: resolvedSessionId,
       projectId: config.projectId,
@@ -171,16 +198,19 @@ export class AgentLoop {
       agentName: config.agentName,
       requestedAgentId: config.requestedAgentId,
       userId: config.userId,
-      memoryMode: config.memoryMode ?? 'auto',
+      memoryMode: effectiveMemoryMode,
+      projectMemoryPolicy,
       suppressedMemoryEntryIds: config.suppressedMemoryEntryIds,
-      // memoryMode='off' 是「本任务不留痕」的用户承诺：读写一起关。写侧收口在这里
+      // memoryMode='off' 或空间策略 isolated 是「本任务不留痕」的用户承诺：读写一起关。写侧收口在这里
       // （chat / cron / CLI / web 所有入口的唯一汇聚点），显式 persistLongTermMemory
       // 也不得越过它——runFinalizer 的 recordSessionEnd / writeDurableFacts /
       // runSessionEndLearning 全部只看这一个闸。
-      persistLongTermMemory: config.memoryMode === 'off'
+      persistLongTermMemory: effectiveMemoryMode === 'off'
         ? false
         : config.persistLongTermMemory ?? AGENT_RUNTIME_DEFAULTS.persistLongTermMemory,
-      includeRecentConversations: config.includeRecentConversations ?? AGENT_RUNTIME_DEFAULTS.includeRecentConversations,
+      includeRecentConversations: effectiveMemoryMode === 'off'
+        ? false
+        : config.includeRecentConversations ?? AGENT_RUNTIME_DEFAULTS.includeRecentConversations,
       includeSessionRecovery: config.includeSessionRecovery,
       maxSystemPromptTokens: config.maxSystemPromptTokens,
       skillDiscoveryService: config.skillDiscoveryService,
@@ -210,6 +240,8 @@ export class AgentLoop {
       executionIntent: config.executionIntent,
       neoTag: config.neoTag,
       delegationOrigin: config.delegationOrigin,
+      telemetryTurnSource: config.telemetryTurnSource,
+      stoppedListPrefix: config.stoppedListPrefix,
       goalRecoverySnapshot: config.goalRecoverySnapshot,
 
       // Services
@@ -229,12 +261,26 @@ export class AgentLoop {
       nudgeManager: new NudgeManager(),
       hookManager: config.hookManager,
       planningService: config.planningService,
-      inferenceOptions: config.inferenceOptions,
+      inferenceOptions: config.foregroundToolFace === true
+        && config.allowedToolNames?.includes('delegate_task') === true
+        && !config.allowedToolNames.some((name) =>
+          name === 'Write' || name === 'write_file'
+          || name === 'Edit' || name === 'edit_file'
+          || name === 'Append' || name === 'append_file'
+        )
+        ? {
+            firstByteTimeoutMs: INFERENCE_TIMEOUTS.FOREGROUND_COMMAND_CENTER_FIRST_BYTE_MS,
+            inactivityTimeoutMs: INFERENCE_TIMEOUTS.FOREGROUND_COMMAND_CENTER_INACTIVITY_MS,
+            requireStreamOutputActivity: true,
+            ...config.inferenceOptions,
+          }
+        : config.inferenceOptions,
       historyVisibility: config.historyVisibility,
       publishContextHealth: config.publishContextHealth,
       unattendedTurn: config.unattendedTurn,
       auxiliaryRun: config.auxiliaryRun,
       approvalQuoteMessageId: config.approvalQuoteMessageId,
+      requestedOutputs: config.requestedOutputs,
       deniedToolNames: config.deniedToolNames,
       allowedToolNames: config.allowedToolNames,
       foregroundToolFace: config.foregroundToolFace,
@@ -366,7 +412,7 @@ export class AgentLoop {
       });
     }
     await withTaskOutputDirectory({
-      sessionId: this.ctx.sessionId, userText, metadata: source?.metadata,
+      sessionId: this.ctx.sessionId, runId: this.ctx.runId, userText, metadata: source?.metadata,
       inherit: this.ctx.publishContextHealth === false && !this.ctx.delegationOrigin,
       unattended: this.ctx.unattendedTurn === true,
       // A new visible user message is the authority. Recovery, hidden and relayed
@@ -377,7 +423,12 @@ export class AgentLoop {
         || Boolean(this.ctx.delegationOrigin || this.ctx.goalRecoverySnapshot)
         || (this.ctx.runTraceContext?.attempt ?? 1) > 1,
     }, () => this.runInTaskScope(userMessage, displayPrompt))
-      .finally(() => releaseRunGrantScope(sessionId, runId));
+      .finally(() => {
+        releaseRunGrantScope(sessionId, runId);
+        // Success, failure and cancel all end here: free this run's file claims so a
+        // later writer in the session is not refused by a finished run.
+        if (sessionId && runId) getFileOwnershipRegistry().releaseRun(sessionId, runId);
+      });
   }
 
   private async runInTaskScope(userMessage: string, displayPrompt?: string): Promise<void> {
@@ -430,6 +481,7 @@ export class AgentLoop {
       // 一轮的边界在这里，所以录制器的开轮也在这里（displayPrompt 才是用户原话，
       // userMessage 可能已被拼上 turnSystemContext 脚手架）。
       this.beginComboTurn(displayPrompt ?? userMessage);
+      if (this.ctx.goalMode) await this.goalNotices.open(userMessage, displayPrompt);
       if (this.ctx.runTraceContext) {
         await withRunTraceContext(
           this.ctx.runTraceContext,
@@ -443,6 +495,8 @@ export class AgentLoop {
         assistantMessageIdsBeforeRun,
       );
     } finally {
+      // 目标回执的落库要先于 run 结算：run 返回时那一行一定已经在库里。
+      await this.goalNotices.settle();
       endWorkDirectoryRun(trackedWorkDir);
       stopStallWatch();
       clearStreamProgress(sessionId);
@@ -477,6 +531,7 @@ export class AgentLoop {
   }
 
   private async injectPersistentRoleContext(userMessage: string): Promise<string> {
+    if (this.ctx.memoryMode === 'off') return userMessage;
     const roleId = this.ctx.persistentRoleId;
     if (!roleId || userMessage.includes(`<role_assets role="${roleId}">`)) return userMessage;
     try {
@@ -498,6 +553,7 @@ export class AgentLoop {
     taskPrompt: string,
     assistantMessageIdsBeforeRun: Set<string>,
   ): void {
+    if (this.ctx.memoryMode === 'off' || this.ctx.persistLongTermMemory === false) return;
     const roleId = this.ctx.persistentRoleId;
     if (!roleId || this.ctx.control.isCancelled || this.conversationRuntime.wasInterrupted()) return;
     const finalMessage = [...this.ctx.messages].reverse().find((message) => (
@@ -520,6 +576,7 @@ export class AgentLoop {
           taskPrompt,
           finalOutput: finalMessage.content,
           artifacts,
+          sessionId: this.ctx.sessionId,
         }))
         .catch((error) => logger.warn('[AgentLoop] foreground role write-back failed (non-blocking)', {
           roleId,
@@ -577,6 +634,10 @@ export class AgentLoop {
   canStop(): boolean {
     // A stop can join an existing cancellation while the loop unwinds.
     return this.ctx.control.isCancelled || !this.ctx.control.isSettled;
+  }
+
+  get acceptedCancelReason(): RunCancelReason | undefined {
+    return this.ctx.control.cancelReason;
   }
 
   async cancel(reason?: RunCancelReason): Promise<void> {

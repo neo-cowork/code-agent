@@ -5,7 +5,7 @@
 // 请求形状照 web 构建真跑里的 permission_request（N-FIX-EXCEL-READ-APPROVAL-PER-CALL-REDESIGN-FU1 att6）。
 // ============================================================================
 import React from 'react';
-import { cleanup, fireEvent, render as mount, screen } from '@testing-library/react';
+import { cleanup, render as mount } from '@testing-library/react';
 import { describe, expect, it, vi } from 'vitest';
 import type { PermissionRequest as ContractPermissionRequest } from '../../../src/shared/contract/permission';
 
@@ -115,7 +115,6 @@ function renderExpanded(language: 'zh' | 'en', request: ContractPermissionReques
   storeState.language = language;
   storeState.request = request;
   const { container } = mount(React.createElement(PermissionCard));
-  fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
   return container.textContent ?? '';
 }
 
@@ -256,5 +255,41 @@ describe('ExcelAutomate 审批卡', () => {
     const enOut = renderExpanded('en', req);
     expect(enOut).toContain('Read a workbook');
     expect(enOut).toContain('Let Neo read the open workbook?');
+  });
+});
+
+describe('Numbers approvals', () => {
+  it.each([
+    ['list_documents', '列出', 'List open'],
+    ['read', '读取 B2', 'Read B2'],
+    ['write', '写入 B2', 'Write to B2'],
+    ['set_formula', '在 B2 设置公式', 'Set a formula in B2'],
+    ['insert_rows', '第 12 行下方插入 3 行', 'Insert rows below row 12 (count: 3)'],
+    ['insert_columns', '第 12 列右侧插入 3 列', 'Insert columns after column 12 (count: 3)'],
+    ['delete_rows', '第 12 行开始删除 3 行', 'Delete rows starting at row 12 (count: 3)'],
+    ['delete_columns', '第 12 列开始删除 3 列', 'Delete columns starting at column 12 (count: 3)'],
+  ])('names the app, operation and target for %s', (operation, zh, en) => {
+    const request = excelRequest({
+      action: 'automate', app: 'numbers', operation, document: 'Family', sheet: 'December',
+      table: 'Expenses', index: 12, count: 3, range: 'B2',
+    });
+    for (const language of ['zh', 'en'] as const) {
+      const out = renderExpanded(language, request);
+      expect(out).toContain('Numbers');
+      expect(out).toContain(language === 'zh' ? zh : en);
+      expect(out).not.toMatch(/Excel|automate|delete_|insert_/);
+      if (operation !== 'list_documents') {
+        expect(out).toContain(language === 'zh' ? 'Numbers 文稿「Family」' : 'Numbers document “Family”');
+        for (const target of ['Family', 'December', 'Expenses']) expect(out).toContain(target);
+      }
+    }
+  });
+
+  it('shows the default count and indicates omitted names must be unique', () => {
+    const out = renderExpanded('en', excelRequest({
+      action: 'automate', app: 'numbers', operation: 'delete_rows', index: 2,
+    }));
+    expect(out).toContain('row 2 (count: 1)');
+    expect(out.match(/only if unique/g)).toHaveLength(3);
   });
 });

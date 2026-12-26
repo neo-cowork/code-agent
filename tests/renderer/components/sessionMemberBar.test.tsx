@@ -1,10 +1,12 @@
 // @vitest-environment jsdom
+import type { Task } from '@shared/contract/backgroundTask';
+import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '@shared/constants';
 import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { en } from '../../../src/renderer/i18n/en';
 import { zh } from '../../../src/renderer/i18n/zh';
-import { createSwarmTraceStorageId, type SwarmAgentState } from '../../../src/shared/contract/swarm';
+import { createScopedSwarmAgentId, createSingleSpawnRunId, createSwarmTraceStorageId, type SwarmAgentState } from '../../../src/shared/contract/swarm';
 import type { SwarmRunAgentRecord, SwarmRunDetail, SwarmRunListItem } from '../../../src/shared/contract/swarmTrace';
 import type { AgentTreeNode, AgentTreeSnapshot } from '../../../src/shared/contract/agentTree';
 import { AgentFailureCode } from '../../../src/shared/contract/agentFailure';
@@ -95,6 +97,62 @@ describe('SessionMemberBar（折叠 chip）', () => {
     useSessionStore.setState({ sessions: [], currentSessionId: null });
   });
   afterEach(() => cleanup());
+
+  it.each([
+    ['文档主题整理', '文档主题整理'],
+    ['Document topics', '调研员'],
+    ['explore-1', '调研员'],
+  ])('persisted parallel chip for %s shows %s', async (name, expected) => {
+    const scope = { sessionId: 'session-1', runId: 'team_notes', treeId: 'notes' };
+    const id = createSwarmTraceStorageId(scope);
+    const item = { ...run, id };
+    mockLedger({
+      ...completedDetail, run: { ...completedDetail.run, ...item },
+      agents: agents.map((agent, index) => ({
+        ...agent, runId: id, role: 'explore', name: index ? '周报汇总' : name,
+        agentId: createScopedSwarmAgentId(scope, `agent_explore_${index}`),
+      })),
+    }, item);
+    render(<SessionMemberBar sessionId="session-1" />);
+    const chip = await screen.findByRole('button', { name: new RegExp(expected) });
+    expect(chip.getAttribute('title')).toContain(expected);
+    expect(chip.textContent).toContain(expected);
+  });
+
+  it.each([
+    ['zh', '文档主题整理', '文档主题整理'],
+    ['zh', 'Document topics', '调研员'],
+    ['zh', 'explore', '调研员'],
+    ['en', '文档主题整理', 'Researcher'],
+    ['en', 'Document topics', 'Document topics'],
+  ] as const)('persisted standalone chip in %s for %s shows %s without a live tree', async (language, name, expected) => {
+    appState.language = language;
+    const agentId = 'subagent-bg-notes';
+    const id = createSwarmTraceStorageId({ sessionId: 'session-1', runId: createSingleSpawnRunId(agentId), treeId: 'notes' });
+    const task = '请逐份核对会议记录并按主题归类。'.repeat(10);
+    const item = { ...run, id, totalAgents: 1, completedCount: 1 };
+    mockLedger({
+      ...completedDetail, run: { ...completedDetail.run, ...item },
+      agents: [{ ...agents[0], agentId, runId: id, role: 'explore', name, dispatchedTask: task }],
+    }, item);
+    render(<SessionMemberBar sessionId="session-1" />);
+    const chip = await screen.findByRole('button', { name: new RegExp(expected) });
+    expect(chip.getAttribute('title')).toContain(expected);
+    expect(chip.textContent).toContain(expected);
+    expect(chip.textContent).not.toContain(task);
+  });
+
+  it('counts the two running helpers and excludes their queued sibling', async () => {
+    appState.language = 'en';
+    useBackgroundTaskStore.setState({ tasks: ['brief', 'owners', 'review'].map((id) => ({
+      id, sessionId: 'session-1', source: 'session_command_center', title: id,
+      status: id === 'brief' ? 'queued' : 'running', createdAt: 1, updatedAt: 2, events: [], outputRefs: [],
+    })) });
+    render(<SessionMemberBar sessionId="session-1" />);
+    const chip = await screen.findByTestId('session-member-bar-collapsed');
+    expect(chip.textContent).toContain('2 agents working');
+    expect(chip.textContent).not.toContain('brief');
+  });
 
   it.each(['zh', 'en'] as const)('failed chip names each failed agent and human reason, and opens experts (%s)', async (language) => {
     appState.language = language;
@@ -547,5 +605,74 @@ describe('SessionMemberBar（折叠 chip）', () => {
     render(<SessionMemberBar sessionId="session-1" />);
     const chip = await screen.findByTestId('session-member-bar-collapsed');
     await waitFor(() => expect(chip.textContent).toContain('1 个代理工作中'));
+  });
+
+  function background(id: string, status: Task['status'], laneKey = id, start = 1): Task {
+    return {
+      id, sessionId: 'session-1', source: 'session_command_center', title: id, status,
+      createdAt: start, updatedAt: start + 1, completedAt: start + 1, events: [], outputRefs: [],
+      metadata: { laneKey, submissionKey: id },
+    };
+  }
+
+  async function renderTasks(...tasks: Task[]) {
+    useBackgroundTaskStore.getState().setTasks(tasks);
+    render(<SessionMemberBar sessionId="session-1" />);
+    return screen.findByTestId('session-member-bar-collapsed');
+  }
+
+  it.each(['zh', 'en'] as const)('shows only success after a cancelled retry in %s', async (language) => {
+    appState.language = language;
+    const chip = await renderTasks(background('first', 'cancelled', 'notes'), background('retry', 'completed', 'notes', 3));
+    const expected = language === 'zh' ? '1 个代理 · 完成' : '1 agent · Done';
+    expect(chip.textContent).toContain(expected);
+    expect(chip.title).toContain(expected);
+    expect(chip.textContent + chip.title).not.toMatch(/取消|cancel/i);
+  });
+
+  it('retains cancellation without a retry and lets the user dismiss an all-cancelled bar', async () => {
+    const chip = await renderTasks(background('notes', 'cancelled'));
+    expect(chip.textContent).toContain('1 个代理 · 已取消');
+    expect(chip.className).toContain('opacity-75');
+    const dismiss = screen.getByTestId('session-member-bar-dismiss');
+    fireEvent.click(dismiss);
+    expect(screen.queryByTestId('session-member-bar-collapsed')).toBeNull();
+  });
+
+  it.each(['zh', 'en'] as const)('counts unrelated outcomes in %s', async (language) => {
+    appState.language = language;
+    const chip = await renderTasks(background('report', 'completed', 'report', 3), background('notes', 'cancelled'));
+    const expected = language === 'zh' ? '2 个代理 · 1 个已取消 · 1 个完成' : '2 agents · 1 Cancelled · 1 Done';
+    expect(chip.textContent).toBe(expected + '›');
+  });
+
+  it.each(['zh', 'en'] as const)('counts multiple agents under one status label in %s', async (language) => {
+    appState.language = language;
+    const chip = await renderTasks(background('notes', 'cancelled'), background('report', 'completed'), background('archive', 'completed'));
+    expect(chip.textContent).toBe(language === 'zh'
+      ? '3 个代理 · 1 个已取消 · 2 个完成›'
+      : '3 agents · 1 Cancelled · 2 Done›');
+  });
+
+  it('orders failure before cancellation and success', async () => {
+    const chip = await renderTasks(background('report', 'completed'), background('notes', 'cancelled'), background('archive', 'failed'));
+    expect(chip.textContent).toBe('3 个代理 · 1 个失败 · 1 个已取消 · 1 个完成›');
+  });
+
+  it('uses the panel label in mixed counts and keeps the failed name and step limit in the tooltip', async () => {
+    const chip = await renderTasks(background('report', 'completed'), {
+      ...background('整理科技新闻周报', 'failed'), kind: 'session_command_task',
+      failure: { reason: 'step-cap-reached', message: 'Reached the step limit.', outcome: { status: 'partial' } },
+    });
+    expect(chip.textContent).toBe('2 个代理 · 1 个失败 · 1 个完成›');
+    expect(chip.title).toContain('整理科技新闻周报');
+    expect(chip.title).toContain('这次任务做到步数上限，已停下');
+  });
+
+  it('keeps the incomplete deletion reason after mixed counts', async () => {
+    const chip = await renderTasks(background('report', 'completed'), {
+      ...background('archive', 'failed'), failure: { reason: BACKGROUND_TASK_DELETE_INCOMPLETE, message: 'incomplete' },
+    });
+    expect(chip.textContent).toMatch(/2 个代理 · 1 个未完成 · 1 个完成.*删除没有成功，文件还在/);
   });
 });

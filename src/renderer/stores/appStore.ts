@@ -42,6 +42,7 @@ import {
   writeActiveAgentSessionMap,
 } from './activeAgentSessionMap';
 import { noteSurfaceIntentNavigation } from '../services/surfaceIntentRuntime';
+import { isAbsoluteLocalPath } from '../utils/localFilePath';
 import {
   isPreviewWorkbenchView,
   type PreviewWorkbenchViewId,
@@ -142,13 +143,16 @@ export const useAppStore = create<AppState>()((set, get) => ({
   showDesktopPanel: false,
   showLocalOpsPanel: false,
   showInAppValidation: false,
+  inAppValidationAutoOpened: false,
   activeInternalFeatureId: null,
   localOpsTab: 'browser',
   pendingInAppValidationRequest: null,
   showProjectCollaborationPage: false,
   projectCollaborationPageProjectId: null,
+  showRosterPage: false,
   showProjectSpacePage: false,
   projectSpaceCreateRequested: false,
+  projectSpaceTarget: null,
   showActivityPanel: false,
   showCapabilityHub: false,
   capabilityHubTab: 'experts',
@@ -304,7 +308,13 @@ export const useAppStore = create<AppState>()((set, get) => ({
     settingsCapabilityFocus: null,
   }),
   openCapabilitySettingsTarget: (focus) => {
+    const preservedScheduleDraft = focus.source === 'schedule-confirm'
+      ? useScheduleSettingsDraftStore.getState().draft
+      : null;
     get().openCapabilityHub(focus.kind === 'skill' ? 'skills' : 'connectors');
+    if (preservedScheduleDraft) {
+      useScheduleSettingsDraftStore.getState().stashDraft(preservedScheduleDraft);
+    }
     set({
       settingsModelFocus: null,
       settingsMemoryFocus: null,
@@ -375,7 +385,11 @@ export const useAppStore = create<AppState>()((set, get) => ({
   setShowCapturePanel: (show) => set({ showCapturePanel: show }),
   setShowDesktopPanel: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showDesktopPanel: show }),
   setShowLocalOpsPanel: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showLocalOpsPanel: show }),
-  setShowInAppValidation: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showInAppValidation: show }),
+  setShowInAppValidation: (show, options) => set({
+    ...(show ? SECONDARY_PAGES_CLOSED : {}),
+    showInAppValidation: show,
+    inAppValidationAutoOpened: show ? Boolean(options?.autoOpened) : false,
+  }),
   setActiveInternalFeature: (id) => set({ ...(id ? SECONDARY_PAGES_CLOSED : {}), activeInternalFeatureId: id }),
   openLocalOpsPanel: (tab) => set({
     ...SECONDARY_PAGES_CLOSED,
@@ -394,14 +408,21 @@ export const useAppStore = create<AppState>()((set, get) => ({
     showProjectCollaborationPage: false,
     projectCollaborationPageProjectId: null,
   }),
-  openProjectSpacePage: () => set({ ...SECONDARY_PAGES_CLOSED, showProjectSpacePage: true }),
+  openRosterPage: () => set({ ...SECONDARY_PAGES_CLOSED, showRosterPage: true }),
+  openProjectSpacePage: (projectId) => set({
+    ...SECONDARY_PAGES_CLOSED, showProjectSpacePage: true, projectSpaceTarget: projectId ? { projectId } : null,
+  }),
+  openProjectSpaceAssets: (projectId) => set({
+    ...SECONDARY_PAGES_CLOSED, showProjectSpacePage: true, projectSpaceTarget: { projectId, tab: 'assets' },
+  }),
+  clearProjectSpaceTarget: () => set({ projectSpaceTarget: null }),
   openProjectSpaceCreate: () => set({
     ...SECONDARY_PAGES_CLOSED,
     showProjectSpacePage: true,
     projectSpaceCreateRequested: true,
   }),
   consumeProjectSpaceCreate: () => set({ projectSpaceCreateRequested: false }),
-  closeProjectSpacePage: () => set({ showProjectSpacePage: false, projectSpaceCreateRequested: false }),
+  closeProjectSpacePage: () => set({ showProjectSpacePage: false, projectSpaceCreateRequested: false, projectSpaceTarget: null }),
   setPendingInAppValidationRequest: (request) => set({ pendingInAppValidationRequest: request }),
   setShowActivityPanel: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showActivityPanel: show }),
   setShowCapabilityHub: (show) => set({ ...(show ? SECONDARY_PAGES_CLOSED : {}), showCapabilityHub: show }),
@@ -506,7 +527,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
     if (activate && options?.source !== 'auto') useWorkbenchFocusStore.getState().setWorkbenchFocused(true);
     // Resolve relative paths against workingDirectory
     let resolved = filePath;
-    if (filePath && !filePath.startsWith('/')) {
+    if (filePath && !isAbsoluteLocalPath(filePath)) {
       const wd = get().workingDirectory;
       if (wd) resolved = `${wd}/${filePath}`;
     }
@@ -522,10 +543,13 @@ export const useAppStore = create<AppState>()((set, get) => ({
               ? {
                   ...t,
                   ...(options?.deliverableStatus ? { deliverableStatus: options.deliverableStatus } : {}),
+                  // A background disk refresh must not change where the tab was opened from.
+                  artifactSessionId: activate ? options?.artifactSessionId : t.artifactSessionId,
                   lastActivatedAt: activate ? nextPreviewTabTick() : t.lastActivatedAt,
                   // 产物可能在上次打开后被修复/重写过；重新打开时若没有未保存的
                   // 编辑（content===savedContent），重置 isLoaded 让加载 effect
                   // 重读磁盘，避免 iframe 一直渲染修复前的旧版本。
+                  selectedPublishedVersion: t.content !== t.savedContent ? t.selectedPublishedVersion : null,
                   isLoaded: t.content !== t.savedContent ? t.isLoaded : false,
                   reloadNonce: t.content !== t.savedContent ? t.reloadNonce : (t.reloadNonce ?? 0) + 1,
                 }
@@ -548,6 +572,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
         lastActivatedAt: nextPreviewTabTick(),
         isLoaded: false,
         reloadNonce: 0,
+        artifactSessionId: options?.artifactSessionId,
         ...(options?.deliverableStatus ? { deliverableStatus: options.deliverableStatus } : {}),
       };
       // LRU eviction when at capacity — liveDev and file tabs now share the
@@ -586,6 +611,7 @@ export const useAppStore = create<AppState>()((set, get) => ({
         ? state.workbenchTabs
         : [...state.workbenchTabs, 'overview'],
       activeWorkbenchTab: 'overview',
+      ...(options?.source === 'auto' ? {} : { workbenchCollapsed: false, workbenchCollapsedByUser: false }),
       // An artifact now owns the shared overview, so task activity ending must
       // not auto-close the artifact section with it.
       taskWorkbenchOpenSource: null,
@@ -753,6 +779,13 @@ export const useAppStore = create<AppState>()((set, get) => ({
     set((state) => ({
       ...state,
       previewTabs: state.previewTabs.map((t) => (t.id === id ? { ...t, mode } : t)),
+    }));
+  },
+  requestPreviewReload: (id, version) => {
+    set((state) => ({
+      previewTabs: state.previewTabs.map((tab) => tab.id === id
+        ? { ...tab, selectedPublishedVersion: version, isLoaded: false, reloadNonce: (tab.reloadNonce ?? 0) + 1 }
+        : tab),
     }));
   },
   markPreviewTabLoaded: (id, savedContent) => {

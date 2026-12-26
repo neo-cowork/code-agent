@@ -42,6 +42,7 @@ vi.mock('../../../../../src/host/services', () => ({
   getConfigService: () => getConfigServiceMock(),
 }));
 
+import { ModelRouter } from '../../../../../src/host/model/modelRouter';
 import { imageAnalyzeModule, executeImageAnalyze } from '../../../../../src/host/tools/modules/network/imageAnalyze';
 
 function makeLogger(): Logger {
@@ -84,6 +85,20 @@ describe('image_analyze — execute', () => {
     getConfigServiceMock.mockReturnValue({ onSettingsUpdated: vi.fn(),
       getApiKey: vi.fn().mockReturnValue('test-zhipu-key'),
     });
+  });
+
+  it.each([[16384, 8192], [4096, 4096]])('image_analyze caps vision output for maxTokens=%i', async (maxTokens, expected) => {
+    vi.spyOn(ModelRouter.prototype, 'getVisionPreflightCandidates').mockReturnValue([
+      { provider: 'openai', model: 'vision-model', maxTokens },
+    ]);
+    const inference = vi.spyOn(ModelRouter.prototype, 'inference')
+      .mockResolvedValue({ type: 'text', content: 'rows', finishReason: 'stop' });
+    try {
+      await executeImageAnalyze({ path: '/abs/a.png' }, makeCtx(), allowAll);
+      expect(inference.mock.calls[0][2]?.maxTokens).toBe(expected);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 
   it('happy path single mode via zhipu', async () => {
@@ -154,6 +169,21 @@ describe('image_analyze — execute', () => {
     }
   });
 
+  it('distinguishes failed batch analysis from a successful filter with zero matches', async () => {
+    const request = { paths: ['/abs/one.jpg', '/abs/two.jpg'], filter: 'cat' };
+    readFileMock.mockRejectedValueOnce(new Error('unreadable')).mockRejectedValueOnce(new Error('unreadable'));
+    expect(await executeImageAnalyze(request, makeCtx(), allowAll)).toMatchObject({
+      ok: false, error: 'IMAGE_ANALYSIS_BATCH_FAILED', meta: { total: 2, failed: 2 },
+    });
+    global.fetch = vi.fn().mockResolvedValue({
+      ok: true,
+      json: async () => ({ choices: [{ message: { content: 'NO' } }] }),
+    });
+    expect(await executeImageAnalyze(request, makeCtx(), allowAll)).toMatchObject({
+      ok: true, meta: { total: 2, failed: 0, matched: 0 },
+    });
+  });
+
   it('batch mode returns FS_ERROR when no matches', async () => {
     globMock.mockResolvedValue([]);
     const result = await executeImageAnalyze(
@@ -192,6 +222,54 @@ describe('image_analyze — execute', () => {
     expect(result.ok).toBe(true);
     if (result.ok) {
       expect(result.output).toContain('gemini result');
+    }
+  });
+
+  it('额度用完换下一个型号时告诉用户换了谁；全不行时说清原因，而不是「没有可用的视觉模型」', async () => {
+    const quota = new Error('{"error":{"code":"1308","message":"已达到 5 小时的使用上限。您的限额将在 2026-12-17 23:10:00 重置。"}}');
+    getConfigServiceMock.mockReturnValue({ onSettingsUpdated: vi.fn(), getApiKey: () => undefined });
+    vi.spyOn(ModelRouter.prototype, 'getVisionPreflightCandidates').mockReturnValue([
+      { provider: 'zhipu', model: 'glm-5.4' }, { provider: 'zhipu', model: 'glm-4.6v' }, { provider: 'xiaomi', model: 'mimo-v2.6-flash' },
+    ] as never);
+    const inference = vi.spyOn(ModelRouter.prototype, 'inference')
+      .mockRejectedValueOnce(quota).mockResolvedValueOnce({ type: 'text', content: '合计 73.73' } as never);
+    try {
+      const emit = vi.fn();
+      const result = await executeImageAnalyze({ path: '/abs/a.png' }, makeCtx({ emit } as never), allowAll);
+      expect(result.ok && result.output).toContain('73.73');
+      expect(emit.mock.calls.map(([event]) => (event as { message: string }).message).join()).toMatch(/GLM-5\.4 .*MiMo/);
+
+      expect(inference).toHaveBeenCalledTimes(2); // 同一家的套餐额度用完，glm-4.6v 不再白试
+
+      inference.mockRejectedValue(quota);
+      const failed = await executeImageAnalyze({ path: '/abs/a.png' }, makeCtx(), allowAll);
+      expect(failed.ok).toBe(false);
+      expect(JSON.stringify(failed)).toContain('GLM-5.4');
+      expect(JSON.stringify(failed)).not.toContain('没有可用的视觉模型');
+    } finally { vi.restoreAllMocks(); }
+  });
+
+  it('disables per-candidate transient retries and short-circuits a provider after repeated 403 auth denials (NEO-032)', async () => {
+    getConfigServiceMock.mockReturnValue({ onSettingsUpdated: vi.fn(), getApiKey: () => undefined });
+    vi.spyOn(ModelRouter.prototype, 'getVisionPreflightCandidates').mockReturnValue([
+      { provider: 'openai', model: 'gpt-6.3-astra' },
+      { provider: 'openai', model: 'gpt-6.2-sol' },
+      { provider: 'openai', model: 'gpt-4o' },
+      { provider: 'openai', model: 'gpt-4o-mini' },
+    ] as never);
+    const inference = vi.spyOn(ModelRouter.prototype, 'inference')
+      .mockRejectedValue(new Error('OpenAI API 错误 (403)'));
+    try {
+      const result = await executeImageAnalyze({ path: '/abs/a.png' }, makeCtx(), allowAll);
+      expect(result.ok).toBe(false);
+      // 连续 2 次 403 即熔断同 provider 其余候选，不再白试剩余 2 个模型
+      expect(inference).toHaveBeenCalledTimes(2);
+      expect(inference.mock.calls[0]?.[5]).toMatchObject({
+        disableProviderTransientRetry: true,
+        requestTimeoutMs: expect.any(Number),
+      });
+    } finally {
+      vi.restoreAllMocks();
     }
   });
 
@@ -283,5 +361,29 @@ describe('image_analyze — execute', () => {
     );
     expect(onProgress).toHaveBeenCalledWith({ stage: 'starting', detail: 'image_analyze' });
     expect(onProgress).toHaveBeenCalledWith({ stage: 'completing', percent: 100 });
+  });
+
+  it('short-circuits repeat image_analyze calls in the same run without re-requesting approval when no vision model exists', async () => {
+    getConfigServiceMock.mockReturnValue({
+      onSettingsUpdated: vi.fn(),
+      getApiKey: () => undefined,
+    });
+    vi.spyOn(ModelRouter.prototype, 'getVisionPreflightCandidates').mockReturnValue([]);
+    const canUseTool = vi.fn(async () => ({ allow: true }));
+    const ctx = makeCtx({ sessionId: 'no-vision-sess', runId: 'no-vision-run-1' } as Partial<ToolContext>);
+    try {
+      const first = await executeImageAnalyze({ path: '/abs/slide1.png' }, ctx, canUseTool as never);
+      expect(first.ok).toBe(false);
+      if (!first.ok) expect(first.error).toContain('Do not retry image_analyze');
+      expect(canUseTool).toHaveBeenCalledTimes(1);
+
+      const second = await executeImageAnalyze({ path: '/abs/slide2.png' }, ctx, canUseTool as never);
+      expect(second.ok).toBe(false);
+      if (!second.ok) expect(second.code).toBe('VISION_UNAVAILABLE');
+      // Must NOT trigger another approval card on the second call in the same run.
+      expect(canUseTool).toHaveBeenCalledTimes(1);
+    } finally {
+      vi.restoreAllMocks();
+    }
   });
 });

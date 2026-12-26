@@ -24,7 +24,7 @@ describe('providerConnectionTest', () => {
   });
 
   it('uses the current Claude provider default when no model is supplied', () => {
-    expect(resolveConnectionTestModel('claude')).toBe('claude-opus-4-7');
+    expect(resolveConnectionTestModel('claude')).toBe('claude-opus-5-5');
   });
 
   it('uses the supplied Claude model for connection tests', async () => {
@@ -92,7 +92,7 @@ describe('providerConnectionTest', () => {
 
     expect(result.success).toBe(true);
     expect(JSON.parse(String(requests[0]?.init.body))).toMatchObject({
-      model: 'claude-opus-4-7',
+      model: 'claude-opus-5-5',
     });
     expect(String(requests[0]?.init.body)).not.toContain('claude-3-haiku-20240307');
   });

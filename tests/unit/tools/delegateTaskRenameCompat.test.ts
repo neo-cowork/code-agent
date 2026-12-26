@@ -48,13 +48,13 @@ describe('delegate_task 的描述承载路由契约', () => {
   const description = delegateTaskSchema.description;
 
   it('把后台槽适用的重任务写进路由契约', () => {
-    for (const intent of ['运行命令', '联网查证', '等待审批', '多步骤']) {
+    for (const intent of ['run commands', 'verify facts online', 'wait for approval', 'multi-step work']) {
       expect(description).toContain(intent);
     }
   });
 
   it('明确短小本地文件读写留在文字前台', () => {
-    expect(description).toContain('短小的本地文件读写由文字前台直接完成');
+    expect(description).toContain('Handle small local file reads and writes directly in the text foreground');
   });
 
   it('生成类任务以「长任务」限定才落后台槽——单轮文件交付不被描述引向委派', () => {
@@ -62,18 +62,18 @@ describe('delegate_task 的描述承载路由契约', () => {
     // （委派工具移出工具面）+ brain 白名单（docx_generate/excel_generate 进前台）承担。
     // 描述不点名原生生成工具——一旦点名，schema 与 system prompt 冲突时模型信 schema，
     // 收口被描述反向抵消。
-    expect(description).toContain('生成报告/网页等长任务');
+    expect(description).toContain('long tasks like generating reports or websites');
     expect(description).not.toContain('docx_generate');
     expect(description).not.toContain('excel_generate');
   });
 
   it('说明它产出什么，而不是说它管理什么', () => {
     // Zed 的 create_thread / Cline 的 switch_to_act_mode 同理：以产出命名与描述。
-    expect(description).toContain('能完整执行的后台任务');
+    expect(description).toContain('a fully executable background task');
   });
 
   it('保留派发成功 ≠ 完成的契约', () => {
-    expect(description).toContain('派发成功只代表后台已收下，不代表完成');
+    expect(description).toContain('Dispatch means acceptance, not completion');
   });
 
   // FB-740 真跑：把「并发槽已满」换成「后台任务已满」后，模型自己判断「满没满」，
@@ -81,7 +81,7 @@ describe('delegate_task 的描述承载路由契约', () => {
   // 描述只认用户的明确回复，不让模型自行判断满额。
   it('queue_when_full 只在用户明确回复要排队后传 true，其余情况不传', () => {
     const queueWhenFull = delegateTaskSchema.inputSchema.properties?.queue_when_full as { description?: string } | undefined;
-    expect(queueWhenFull?.description).toBe('只有用户明确回复要排队后才传 true，否则不传。');
-    expect(queueWhenFull?.description).not.toMatch(/并发槽|已满/);
+    expect(queueWhenFull?.description).toBe('Set true only if the user explicitly replies asking to queue. Otherwise omit.');
+    expect(queueWhenFull?.description).not.toMatch(/并发槽|已满|slots|full/i);
   });
 });

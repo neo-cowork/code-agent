@@ -1,6 +1,7 @@
 import { homedir } from 'node:os';
 import type { EnvAssistNotice, EnvBlockerClass } from '../../../shared/contract/envAssist';
 import { getProviderDisplayName } from '../../../shared/constants';
+import { AUTOMATION_BUNDLE_IDS, CONNECTOR_SCRIPT_BLOCKED_CODE } from '../../../shared/constants/envAssist';
 import { NEAR_QUOTA_RESET_MAX_MS } from '../../../shared/constants/envResume';
 import { classifyModelErrorMessage, getModelErrorStatus } from '../../../shared/modelErrorDiagnostics';
 import { hasInsufficientBalanceSignal } from '../../../shared/utils/providerError';
@@ -8,6 +9,7 @@ import { detectUsageLimit } from '../../../shared/utils/usageLimitDetection';
 import { getModelUnavailableMarker } from '../../model/errorClassifier';
 import { isQuotaSuspendWaitMs, isQuotaWaitSuspendError } from '../../model/providers/quotaWaitSuspend';
 import { classifyCuaFailure } from '../../mcp/cuaFailureStats';
+import { isDataAccessPending } from '../../connectors/native/passiveAutomation';
 // The task requires reusing the exact proof bash.ts uses for sandbox write denials; no modules/ wrapper exports it.
 // eslint-disable-next-line no-restricted-imports
 import { sandboxDeniedWritePath } from '../../tools/shell/sandboxFailureDiagnostics';
@@ -19,12 +21,7 @@ import type { CuaHelperPermissionState } from './cua/helperPermissionState';
 import { resolveLoginExpiredTarget } from './loginRecovery';
 import { detectScreenshotFailureCause } from './screenshotFailureCause';
 
-const AUTOMATION_TARGETS: Readonly<Record<string, string>> = {
-  // Reminders reads route authorization failures through the connector's Check action.
-  mail: 'mail', mail_draft: 'mail', reminders_create: 'reminders',
-};
-/** Calendar reads and writes go through EventKit: one permission (perm_calendars), not Apple events. */
-const CALENDAR_TOOLS = new Set(['calendar', 'calendar_create_event', 'calendar_update_event', 'calendar_delete_event']);
+import { nativeToolPermissionTarget } from './nativeToolPermission';
 
 const FILE_READ_TOOLS = new Set(['Read', 'Glob', 'Grep', 'ListDirectory']);
 const READ_ONLY_COMMANDS = 'ls|cat|head|tail|stat|du|wc|file|find|grep|tree|less|more|cd';
@@ -92,13 +89,19 @@ export function classifyEnvBlocker(input: {
   let blocker: EnvBlockerClass;
   let target: string;
   let pane: 'automation' | 'calendars' | 'accessibility' | 'screenCapture' | 'filesAndFolders';
-  if (CALENDAR_TOOLS.has(input.toolName) && (result.code ?? metadata.code) === 'not_authorized') {
+  const nativeTarget = nativeToolPermissionTarget(input.toolName);
+  const notAuthorized = (result.code ?? metadata.code) === 'not_authorized';
+  const awaitingPermission = (result.code ?? metadata.code) === 'awaiting_permission';
+  if (nativeTarget === 'calendar' && notAuthorized) {
     blocker = 'perm_calendars';
     target = 'calendar';
     pane = 'calendars';
-  } else if (AUTOMATION_TARGETS[input.toolName] && (result.code ?? metadata.code) === 'not_authorized') {
+  } else if (nativeTarget && nativeTarget !== 'calendar' && (notAuthorized || awaitingPermission)) {
+    // The card's button asks for Automation. When that is already allowed and macOS asks about the reminders
+    // themselves, the button cannot help, so the tool row and the reply point to the dialog without a card.
+    if (awaitingPermission && nativeTarget === 'reminders' && isDataAccessPending(AUTOMATION_BUNDLE_IDS.reminders)) return null;
     blocker = 'perm_automation';
-    target = AUTOMATION_TARGETS[input.toolName];
+    target = nativeTarget;
     pane = 'automation';
   } else if (['screenshot', 'computer_use'].includes(input.toolName)) {
     const cause = detectScreenshotFailureCause({
@@ -113,6 +116,12 @@ export function classifyEnvBlocker(input: {
     } else if (process.platform === 'darwin' && input.toolName === 'computer_use' && ['permission_denied', 'ax_unavailable'].includes(String(metadata.failureKind))) {
       blocker = 'perm_accessibility'; target = 'computer'; pane = 'accessibility';
     } else return null;
+  } else if (metadata.code === CONNECTOR_SCRIPT_BLOCKED_CODE && typeof metadata.connectorTarget === 'string') {
+    // A script stopped because its app is refused: same card as that app's connector tools.
+    const calendar = metadata.connectorTarget === 'calendar';
+    blocker = calendar ? 'perm_calendars' : 'perm_automation';
+    target = metadata.connectorTarget;
+    pane = calendar ? 'calendars' : 'automation';
   } else if (parseCuaToolName(input.toolName) !== null && classifyCuaFailure(cuaFailureText(result)) === 'permission') {
     const cuaTarget = cuaPane(cuaFailureText(result), input.cuaPermissions, input.allowGrantedCuaFallback);
     if (!cuaTarget) return null;

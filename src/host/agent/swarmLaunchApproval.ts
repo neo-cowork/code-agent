@@ -227,15 +227,17 @@ export class SwarmLaunchApprovalGate {
    */
   private async notifyParked(request: SwarmLaunchRequest, timer: ReturnType<typeof setTimeout>): Promise<void> {
     try {
-      const [{ notificationService }, { buildApprovalNotification }] = await Promise.all([
+      const [{ notificationService }, { buildApprovalNotification, resolveParkedNoticeContext }] = await Promise.all([
         import('../services/infra/notificationService'),
         import('../services/infra/approvalNotification'),
       ]);
       if (this.unattendedWaits.get(request.id) !== timer) return;
       this.notifiedWaits.add(request.id);
+      const noticeContext = resolveParkedNoticeContext(request.sessionId);
       notificationService.notifyNeedsInput({
         sessionId: request.sessionId,
-        ...buildApprovalNotification(undefined, 'parked', request.sessionId),
+        ...buildApprovalNotification(undefined, noticeContext, request.sessionId),
+        ...(noticeContext === 'role_wake' ? { context: noticeContext } : {}),
         dedupeKey: request.id,
       });
     } catch (err) {

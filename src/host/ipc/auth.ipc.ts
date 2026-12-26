@@ -128,6 +128,10 @@ async function handleResetPassword(payload: { email: string }) {
   return getAuthService().resetPassword(payload.email);
 }
 
+async function handleVerifyResetCode(payload: { email: string; code: string }) {
+  return getAuthService().verifyResetCode(payload.email, payload.code);
+}
+
 async function handleUpdatePassword(payload: { password: string }) {
   return getAuthService().updatePassword(payload.password);
 }
@@ -176,6 +180,7 @@ const authRoutes = defineDomainRoutes<AuthDomainRequest, void>(
       return null;
     },
     resetPassword: (_ctx, payload) => handleResetPassword(payload as { email: string }),
+    verifyResetCode: (_ctx, payload) => handleVerifyResetCode(payload as { email: string; code: string }),
     updatePassword: (_ctx, payload) => handleUpdatePassword(payload as { password: string }),
     passwordResetCallback: (_ctx, payload) =>
       handlePasswordResetCallback(payload as { accessToken: string; refreshToken: string }),

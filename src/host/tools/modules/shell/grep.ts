@@ -250,7 +250,7 @@ async function tryRipgrep(
   // 见 tests/unit/tools/modules/shell/grep.test.ts 的 "foreign-slot ignore globs" 一节。
   // ⇒ rg 的 --glob 表达不了「只排除搜索根下的这一个目录」，槽隔离统一由结果侧的
   //   filterForeignSlotGrepOutput() 按真实路径过滤（与 Glob 工具同一模式），那一层是准确的。
-  args.push(pattern, searchPath);
+  args.push('-e', pattern, '--', searchPath);
 
   try {
     const result = await execFileAsync(rgPath, args, {
@@ -369,7 +369,7 @@ async function runSystemGrep(
     '--exclude-dir=build',
   );
 
-  grepArgs.push(pattern, ...searchPaths);
+  grepArgs.push('-e', pattern, '--', ...searchPaths);
 
   try {
     const result = await execFileAsync('grep', grepArgs, {

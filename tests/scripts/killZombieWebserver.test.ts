@@ -1,4 +1,4 @@
-import { spawn, spawnSync, type ChildProcess } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
@@ -9,127 +9,54 @@ const repoRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../
 const installScript = path.join(repoRoot, 'scripts', 'tauri-install.sh');
 const publishScript = path.join(repoRoot, 'scripts', 'publish-release.sh');
 
-// 场景复刻 FB-553 的形状（install/release 脚本误杀别的会话的 webServer）：
-//   decoy  —— 别的会话的 webServer.cjs（Dev 槽 / verify-slotless），进程名相同、端口不同 → 必须活着
-//   zombie —— 占住 WEB_PORT 的前次残留 webServer.cjs → 必须死
-//   client —— merely 连着 WEB_PORT 的 TCP 客户端（开着 localhost 页面的浏览器 tab）→ 必须活着
-// 脚本若退回「按进程名 pkill -f webServer.cjs」→ decoy 死；若退回「无 -sTCP:LISTEN 的 lsof」→ client 死。
-// 两个被测函数体按任务书口径用 sed 从脚本原文抽出，在子 bash 里 source 后真跑。
-
-const SERVER_SCRIPT = `const net = require('node:net');
-const s = net.createServer(() => {});
-s.on('error', (err) => { console.error('server error', err.message); process.exit(1); });
-s.listen(0, '127.0.0.1', () => { console.log('LISTENING ' + s.address().port); });
-`;
-
-const CLIENT_SCRIPT = `const net = require('node:net');
-const port = Number(process.argv[2]);
-const sock = net.connect({ port, host: '127.0.0.1' }, () => { console.log('READY'); });
-sock.on('error', () => {});
-// 服务端被杀后 socket 会关，靠定时器留在进程表里（模拟浏览器 tab 不断开用户进程）
-setInterval(() => {}, 5000);
-`;
-
-// 安全闸：万一被抽出的函数体里又冒出按进程名的 pkill（回归/反向变异），
-// 真信号只会打到本测试自己 spawn 的直连子进程（KZ_ROOT_PID 的孩子），
-// 绝不带伤共享机上其他会话真在跑的 webServer.cjs。
-const PKILL_SHIM = `#!/bin/bash
-if [ -z "\${KZ_ROOT_PID:-}" ] || [ ! -x /usr/bin/pkill ]; then
-  echo "pkill shim refusing: KZ_ROOT_PID missing" >&2
-  exit 1
-fi
-exec /usr/bin/pkill -P "$KZ_ROOT_PID" "$@"
-`;
+// FB-553 的收尾不变量反过来更严：安装/发布脚本不再拥有「按端口发信号」这条路径。
+// 端口相同不能证明进程归属；打包壳启动前的 src-tauri/src/stale_port.rs 已做精确身份核验。
+// 这里用注入的 lsof/kill 证明 launch_app 连只读探测和信号命令都不调用；用静态断言钉住
+// tauri-install.sh 不再藏第二条 port-only kill 路径。
 
 const tempRoots: string[] = [];
-const spawnedChildren: ChildProcess[] = [];
 
 afterEach(() => {
-  for (const child of spawnedChildren.splice(0)) {
-    if (!hasExited(child)) child.kill('SIGKILL');
-  }
   for (const root of tempRoots.splice(0)) {
     fs.rmSync(root, { recursive: true, force: true });
   }
 });
 
-function hasExited(child: ChildProcess): boolean {
-  return child.exitCode !== null || child.signalCode !== null;
-}
-
-interface Tracked {
-  child: ChildProcess;
-  text(): string;
-}
-
-function startNode(args: string[]): Tracked {
-  const child = spawn(process.execPath, args, { stdio: ['ignore', 'pipe', 'pipe'] });
-  spawnedChildren.push(child);
-  let output = '';
-  for (const stream of [child.stdout, child.stderr]) {
-    stream?.setEncoding('utf8');
-    stream?.on('data', (chunk: string) => {
-      output += chunk;
-    });
-  }
-  return { child, text: () => output };
-}
-
-async function waitFor(what: string, predicate: () => boolean, timeoutMs = 15_000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (Date.now() < deadline) {
-    if (predicate()) return;
-    await new Promise((resolve) => setTimeout(resolve, 50));
-  }
-  throw new Error(`timeout waiting for ${what}`);
-}
-
-async function startWebServer(scriptPath: string): Promise<{ proc: Tracked; port: number }> {
-  const proc = startNode([scriptPath, '0']);
-  await waitFor(`LISTENING from ${scriptPath}`, () => /LISTENING (\d+)/.test(proc.text()));
-  const port = Number(proc.text().match(/LISTENING (\d+)/)?.[1]);
-  expect(Number.isInteger(port) && port > 0, proc.text()).toBe(true);
-  return { proc, port };
-}
-
-async function startClient(scriptPath: string, port: number): Promise<Tracked> {
-  const proc = startNode([scriptPath, String(port)]);
-  await waitFor(`client READY on ${port}`, () => proc.text().includes('READY'));
-  return proc;
-}
-
 function shellQuote(value: string): string {
   return `"${value.replaceAll('\\', '\\\\').replaceAll('"', '\\"')}"`;
 }
 
-function buildHarness(root: string, fnName: string, scriptPath: string, webPort: number): string {
+function writeExecutable(file: string, content: string): void {
+  fs.writeFileSync(file, content);
+  fs.chmodSync(file, 0o755);
+}
+
+function buildLaunchHarness(root: string): string {
   const binDir = path.join(root, 'bin');
   fs.mkdirSync(binDir, { recursive: true });
-  const shimPath = path.join(binDir, 'pkill');
-  fs.writeFileSync(shimPath, PKILL_SHIM);
-  fs.chmodSync(shimPath, 0o755);
+  writeExecutable(path.join(binDir, 'lsof'), `#!/bin/bash\necho lsof >> ${shellQuote(path.join(root, 'process-calls'))}\necho 4242\n`);
+  writeExecutable(path.join(binDir, 'kill'), `#!/bin/bash\necho "kill $*" >> ${shellQuote(path.join(root, 'process-calls'))}\n`);
 
-  const fnFile = path.join(root, `${fnName}.extracted.sh`);
-  const sed = spawnSync('sed', ['-n', `/^${fnName}() {/,/^}/p`, scriptPath], { encoding: 'utf8' });
+  const fnFile = path.join(root, 'launch_app.extracted.sh');
+  const sed = spawnSync('sed', ['-n', '/^launch_app() {/,/^}/p', publishScript], { encoding: 'utf8' });
   expect(sed.status, sed.stderr ?? '').toBe(0);
-  expect(sed.stdout, `${fnName}() 缺失于 ${scriptPath}`).toContain(`${fnName}() {`);
+  expect(sed.stdout, 'launch_app() 缺失于 publish-release.sh').toContain('launch_app() {');
   fs.writeFileSync(fnFile, sed.stdout);
 
-  const harnessPath = path.join(root, `${fnName}.harness.sh`);
+  const harnessPath = path.join(root, 'launch_app.harness.sh');
   fs.writeFileSync(
     harnessPath,
     [
       '#!/bin/bash',
       'set -u',
       `export PATH=${shellQuote(binDir)}:$PATH`,
-      `export KZ_ROOT_PID=${process.pid}`,
       'log() { echo "[stub-log] $*"; }',
       'open() { echo "[stub-open] $*"; }',
       'APP_NAME="Agent Neo"',
       'DO_INSTALL=1',
-      `WEB_PORT=${webPort}`,
+      'WEB_PORT=8180',
       `source ${shellQuote(fnFile)}`,
-      fnName,
+      'launch_app',
       '',
     ].join('\n'),
   );
@@ -137,78 +64,31 @@ function buildHarness(root: string, fnName: string, scriptPath: string, webPort:
   return harnessPath;
 }
 
-interface Scenario {
-  decoy: Tracked;
-  zombie: Tracked;
-  client: Tracked;
-  zombiePort: number;
-  run: { status: number | null; stdout: string; stderr: string };
-}
+describe('install/release 脚本没有 port-only 发信号路径（FB-553 收尾）', () => {
+  it('publish-release.sh launch_app 不调用 lsof/kill，只交给已核验身份的打包壳清理', () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-release-port-signal-'));
+    tempRoots.push(root);
+    const harness = buildLaunchHarness(root);
 
-async function runScenario(fnName: string, scriptPath: string): Promise<Scenario> {
-  const root = fs.mkdtempSync(path.join(os.tmpdir(), `neo-kill-zombie-${fnName}-`));
-  tempRoots.push(root);
-  for (const dir of ['decoy', 'zombie', 'client']) {
-    fs.mkdirSync(path.join(root, dir));
-  }
+    const result = spawnSync('bash', [harness], { encoding: 'utf8', timeout: 30_000 });
 
-  const decoyScript = path.join(root, 'decoy', 'webServer.cjs');
-  const zombieScript = path.join(root, 'zombie', 'webServer.cjs');
-  const clientScript = path.join(root, 'client', 'tcp-client.cjs');
-  fs.writeFileSync(decoyScript, SERVER_SCRIPT);
-  fs.writeFileSync(zombieScript, SERVER_SCRIPT);
-  fs.writeFileSync(clientScript, CLIENT_SCRIPT);
+    expect(result.status, `${result.stdout}\n${result.stderr}`).toBe(0);
+    expect(result.stdout).toContain('[stub-log] step 7: launch app');
+    expect(result.stdout).toContain('[stub-open] -n');
+    expect(fs.existsSync(path.join(root, 'process-calls')), 'launch_app 不得调用注入的 lsof/kill').toBe(false);
+  });
 
-  const decoy = await startWebServer(decoyScript);
-  const zombie = await startWebServer(zombieScript);
-  const client = await startClient(clientScript, zombie.port);
-
-  // 前置 sanity：修复后的 lsof 形状必须把 zombie 识别为 WEB_PORT 上唯一的 listener
-  const listener = spawnSync('lsof', ['-ti', `tcp:${zombie.port}`, '-sTCP:LISTEN'], { encoding: 'utf8' });
-  expect(
-    (listener.stdout ?? '').trim().split('\n').filter(Boolean),
-    listener.stderr ?? '',
-  ).toEqual([String(zombie.proc.child.pid)]);
-
-  const harness = buildHarness(root, fnName, scriptPath, zombie.port);
-  const result = spawnSync('bash', [harness], { encoding: 'utf8', timeout: 30_000 });
-  const run = { status: result.status, stdout: result.stdout ?? '', stderr: result.stderr ?? '' };
-  return { decoy: decoy.proc, zombie: zombie.proc, client, zombiePort: zombie.port, run };
-}
-
-async function assertOnlyListenerKilled(scenario: Scenario): Promise<void> {
-  expect(scenario.run.status, `${scenario.run.stdout}\n${scenario.run.stderr}`).toBe(0);
-  await waitFor('WEB_PORT zombie 被 kill', () => hasExited(scenario.zombie.child));
-  await new Promise((resolve) => setTimeout(resolve, 300));
-  expect(
-    hasExited(scenario.decoy.child),
-    `别会话的同名 webServer.cjs 不该被杀：${scenario.decoy.text()}`,
-  ).toBe(false);
-  expect(
-    hasExited(scenario.client.child),
-    'merely 连着 WEB_PORT 的客户端不该被杀',
-  ).toBe(false);
-}
-
-describe('install/release 脚本只杀 WEB_PORT 的 listener（FB-553）', () => {
-  it('tauri-install.sh kill_zombie_webserver：同名 decoy 存活、WEB_PORT zombie 死、已连接 client 存活', async () => {
-    const scenario = await runScenario('kill_zombie_webserver', installScript);
-    await assertOnlyListenerKilled(scenario);
-    expect(scenario.run.stdout).toContain(`killing zombie processes on port ${scenario.zombiePort}`);
-  }, 60_000);
-
-  it('publish-release.sh launch_app：同名 decoy 存活、WEB_PORT zombie 死、已连接 client 存活', async () => {
-    const scenario = await runScenario('launch_app', publishScript);
-    await assertOnlyListenerKilled(scenario);
-    expect(scenario.run.stdout).toContain(`[stub-log] step 7: kill zombie webServer + launch app`);
-    expect(scenario.run.stdout).toContain(`killing process on :${scenario.zombiePort}`);
-    expect(scenario.run.stdout).toContain('[stub-open] -n');
-  }, 60_000);
+  it('publish/install 脚本原文没有 lsof 端口清扫或 kill -9 发信号命令', () => {
+    for (const scriptPath of [publishScript, installScript]) {
+      const script = fs.readFileSync(scriptPath, 'utf8');
+      expect(script, `${scriptPath} 不得再按端口清扫`).not.toContain('lsof');
+      expect(script, `${scriptPath} 不得再 kill -9`).not.toContain('kill -9');
+      expect(script, `${scriptPath} 不得再 xargs kill`).not.toContain('xargs kill');
+    }
+  });
 
   it('tauri-install.sh 的 app 关闭 pkill 锚定安装路径，不按裸名字杀 Dev 槽', () => {
     const script = fs.readFileSync(installScript, 'utf8');
-    // 只看真正的 pkill 命令行（注释不算）："Agent Neo" 是 "Agent Neo Dev"/"Agent Neo Dev 2"
-    // 的路径前缀，裸名字 pkill 会连坐正在验证的 Dev 槽（FB-553）
     const pkillLines = script
       .split('\n')
       .map((line) => line.trim())

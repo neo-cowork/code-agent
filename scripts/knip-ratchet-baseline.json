@@ -1422,21 +1422,6 @@
       "kind": "export"
     },
     {
-      "file": "src/host/desktop/desktopActivityPlanningBridge.ts",
-      "name": "DESKTOP_RECOVERY_OBJECTIVE",
-      "kind": "export"
-    },
-    {
-      "file": "src/host/desktop/desktopActivityPlanningBridge.ts",
-      "name": "DESKTOP_RECOVERY_PHASE_NOTES",
-      "kind": "export"
-    },
-    {
-      "file": "src/host/desktop/desktopActivityPlanningBridge.ts",
-      "name": "DESKTOP_RECOVERY_PHASE_TITLE",
-      "kind": "export"
-    },
-    {
       "file": "src/host/desktop/desktopActivityUnderstandingService.ts",
       "name": "buildDesktopActivitySlices",
       "kind": "export"
@@ -1459,41 +1444,6 @@
     {
       "file": "src/host/desktop/desktopActivityUnderstandingService.ts",
       "name": "summarizeDesktopActivitySlice",
-      "kind": "export"
-    },
-    {
-      "file": "src/host/desktop/desktopActivityUnderstandingService.ts",
-      "name": "syncDesktopTodoCandidatesToTaskStore",
-      "kind": "export"
-    },
-    {
-      "file": "src/host/desktop/desktopContextBridge.ts",
-      "name": "buildDesktopWorkspaceContextBlock",
-      "kind": "export"
-    },
-    {
-      "file": "src/host/desktop/desktopContextBridge.ts",
-      "name": "DesktopAutoRecoveryOutcome",
-      "kind": "type"
-    },
-    {
-      "file": "src/host/desktop/desktopContextBridge.ts",
-      "name": "DesktopPlanningSyncResult",
-      "kind": "type"
-    },
-    {
-      "file": "src/host/desktop/desktopContextBridge.ts",
-      "name": "DesktopTaskSyncResult",
-      "kind": "type"
-    },
-    {
-      "file": "src/host/desktop/desktopContextBridge.ts",
-      "name": "syncDesktopTasksToPlanning",
-      "kind": "export"
-    },
-    {
-      "file": "src/host/desktop/desktopContextBridge.ts",
-      "name": "syncDesktopTodosToTaskStore",
       "kind": "export"
     },
     {
@@ -2598,11 +2548,6 @@
     },
     {
       "file": "src/host/planning/index.ts",
-      "name": "PLANNING_EVENT_CHANNEL",
-      "kind": "export"
-    },
-    {
-      "file": "src/host/planning/index.ts",
       "name": "PlanningServiceOptions",
       "kind": "type"
     },
@@ -2619,21 +2564,6 @@
     {
       "file": "src/host/planning/index.ts",
       "name": "TaskComplexityAnalyzer",
-      "kind": "export"
-    },
-    {
-      "file": "src/host/planning/planningStatePublisher.ts",
-      "name": "PLANNING_EVENT_CHANNEL",
-      "kind": "export"
-    },
-    {
-      "file": "src/host/planning/planningStatePublisher.ts",
-      "name": "planningStateEmitter",
-      "kind": "export"
-    },
-    {
-      "file": "src/host/planning/recoveredWorkOrchestrator.ts",
-      "name": "WORKSPACE_RECOVERY_OBJECTIVE",
       "kind": "export"
     },
     {
@@ -6292,11 +6222,6 @@
       "kind": "export"
     },
     {
-      "file": "src/renderer/components/features/chat/goalNotice.ts",
-      "name": "GoalNoticeKind",
-      "kind": "type"
-    },
-    {
       "file": "src/renderer/components/features/chat/MessageBubble/ToolCallDisplay/bashOutputPreview.ts",
       "name": "BASH_PREVIEW_LINES_PENDING",
       "kind": "export"
@@ -8212,11 +8137,6 @@
       "kind": "type"
     },
     {
-      "file": "src/shared/contract/handoff.ts",
-      "name": "getHandoffProposalStatusLabel",
-      "kind": "export"
-    },
-    {
       "file": "src/shared/contract/imageConsistency.ts",
       "name": "RegionLockStatus",
       "kind": "type"
@@ -8239,16 +8159,6 @@
     {
       "file": "src/shared/contract/mcpCatalog.ts",
       "name": "RecommendedMcpConnectionTemplate",
-      "kind": "type"
-    },
-    {
-      "file": "src/shared/contract/memory.ts",
-      "name": "MEMORY_CATEGORIES",
-      "kind": "export"
-    },
-    {
-      "file": "src/shared/contract/memory.ts",
-      "name": "MemoryCategoryInfo",
       "kind": "type"
     },
     {

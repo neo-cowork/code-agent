@@ -38,7 +38,10 @@ export function resolveTurnToolFace(input: TurnToolFaceInput): string[] | undefi
   // undefined means unrestricted, whereas [] at the run API historically means
   // unrestricted too. Preserve that distinction with the existing deny-all sentinel.
   if (!input.baseToolNames && !declared) return undefined;
-  const canonical = (name: string) => resolveToolAlias(name).toLowerCase();
+  // The deferred search alias points to WebFetch (also supports POST).
+  // Keep the separately registered read-only schema distinct on this face.
+  const resolveName = (name: string) => input.foreground && name === 'web_fetch' ? name : resolveToolAlias(name);
+  const canonical = (name: string) => resolveName(name).toLowerCase();
   const schemas = getProtocolToolSchemas();
   const executionTools = new Set(FOREGROUND_EXECUTION_TOOLS);
   for (const schema of schemas) {
@@ -48,7 +51,7 @@ export function resolveTurnToolFace(input: TurnToolFaceInput): string[] | undefi
     ? new Set([...declared, ...(input.turnExtraToolNames ?? [])].map(canonical)) : undefined;
   const foreground = input.foreground && !declared;
   const names = new Map<string, string>();
-  const add = (name: string) => names.set(canonical(name), resolveToolAlias(name));
+  const add = (name: string) => names.set(canonical(name), resolveName(name));
   for (const name of input.baseToolNames ?? []) add(name);
   for (const name of input.requiredToolNames ?? []) add(name);
   for (const name of declared ?? []) add(name);
@@ -71,6 +74,9 @@ export function resolveTurnToolFace(input: TurnToolFaceInput): string[] | undefi
   // Subtract LAST. Neither user naming, deferred preload nor a role declaration
   // can undo a role boundary, an unattended send restriction or caller admission.
   const result = [...names.values()].filter((name) => {
+    // A role boundary disables foreground URL binding in the orchestrator.
+    // Never carry an inherited page read across that transition.
+    if (boundary && foreground && name === 'web_fetch') return false;
     const key = canonical(name);
     return (!declaredSet || declaredSet.has(key))
       && (!foreground || !executionTools.has(key))

@@ -1,3 +1,5 @@
+import type { SubagentExecutionContext } from './subagentExecutorTypes';
+import type { AgentMessageOrigin } from './messageOrigin';
 import type { RunStatus } from '../../shared/contract/durableRun';
 import type { SwarmRunScope } from '../../shared/contract/swarm';
 import type { AgentTask, AgentTaskResult } from './parallelAgentCoordinatorTypes';
@@ -31,7 +33,16 @@ export interface AgentTeamCheckpointNode {
   result?: AgentTaskResult;
   error?: string;
   worktreeRef?: string;
+  worktreeBranch?: string;
+  parentWorktreePath?: string;
+  worktreeBaseCommit?: string;
   artifactRefs: string[];
+  definition?: AgentTask;
+  received?: number;
+  applied?: number;
+  revision?: number;
+  /** Set on recovery when nobody can start this member any more. It stays parked for review. */
+  unreachable?: true;
 }
 
 export interface AgentTeamMailboxMessage {
@@ -42,6 +53,8 @@ export interface AgentTeamMailboxMessage {
   from: string;
   type: string;
   body: string;
+  origin?: AgentMessageOrigin;
+  revision?: number;
   createdAt: number;
 }
 
@@ -51,7 +64,16 @@ export interface AgentTeamApprovalRef {
   status: 'waiting' | 'approved' | 'rejected' | 'cancelled';
 }
 
+/** Everything a restarted Team must inherit from its launching run, including every limit that run was given. */
+type ResumeContext = Pick<SubagentExecutionContext,
+  'cwd' | 'workspace' | 'currentToolCallId' | 'sourceMessageId' | 'spawnDepth' | 'spawnMaxDepth' | 'spawnQueueTimeoutMs' | 'spawnParentStartedAt' | 'spawnParentTimeoutMs'
+  | 'parentRemainingBudget' | 'workspaceScope' | 'toolScope' | 'capabilityManifest' | 'executionTopology'
+  | 'allowedToolNames' | 'deniedToolNames'>;
+
 export interface AgentTeamCheckpointState {
+  resume?: ResumeContext;
+  revisions?: string[];
+  brief?: { taskId: string; itemId: string };
   schemaVersion: typeof AGENT_TEAM_CHECKPOINT_SCHEMA_VERSION;
   kind: 'agent_team';
   teamId: string;
@@ -79,7 +101,23 @@ export interface AgentTeamCheckpointState {
   updatedAt: number;
 }
 
+/** Trusted controller commands only. Never decoded from mailbox or tool content. */
+export type TeamReview = {
+  kind: 'return' | 'accept';
+  submissionId: string;
+  reviewerId: string;
+};
+
+export type TeamHandoff =
+  | { kind: 'assign' | 'submit' | 'block' | 'cancel'; taskId: string; revision?: number; correction?: boolean }
+  | { kind: 'revise'; revision: number; audience: string[] }
+  | { kind: 'checked'; reviewerId: string; taskId: string; round: number }
+  | TeamReview;
+
 export interface AgentTeamDurableController {
+  recordBrief?(itemId: string): Promise<void>;
+  prepareCorrection?(reviewerId: string, now?: number): Promise<AgentTask[]>;
+  recordReview?(review: TeamReview, now?: number): Promise<void>;
   readonly scope: SwarmRunScope;
   readonly ownerEpoch: number;
   readonly traceContext?: RunTraceContext;
@@ -89,11 +127,20 @@ export interface AgentTeamDurableController {
   markApprovalWaiting(approvalId: string, now?: number): Promise<void>;
   resolveApproval(approvalId: string, status: 'approved' | 'rejected' | 'cancelled', now?: number): Promise<void>;
   markNodeDispatched(task: AgentTask, now?: number): Promise<void>;
-  markNodeWorktree(taskId: string, worktreeRef: string, now?: number): Promise<void>;
+  markNodeWorktree(
+    taskId: string,
+    worktreeRef: string,
+    now?: number,
+    meta?: { worktreeBranch?: string; parentWorktreePath?: string; baseCommit?: string },
+  ): Promise<void>;
+  prepareMemberResume?(taskId: string, followUpMessage: string, now?: number): Promise<void>;
   markNodeTerminal(task: AgentTask, result: AgentTaskResult, now?: number): Promise<void>;
-  enqueueMessage(agentId: string, body: string, from?: string, type?: string, now?: number): Promise<AgentTeamMailboxMessage>;
-  consumeMessages(agentId: string, now?: number): Promise<AgentTeamMailboxMessage[]>;
+  revise?(id: string, body: string, now?: number): Promise<AgentTeamMailboxMessage[]>;
+  enqueueMessage(agentId: string, body: string, from?: string, type?: string, now?: number, origin?: AgentTeamMailboxMessage['origin']): Promise<AgentTeamMailboxMessage>;
+  consumeMessages(agentId: string, now?: number, ids?: string[]): Promise<AgentTeamMailboxMessage[]>;
   cancel(reason: string, now?: number): Promise<void>;
+  /** Stop without a terminal status. A person decides what happens to the members left over. */
+  requireReview?(reason: string, now?: number): Promise<void>;
   terminal(status: 'completed' | 'failed' | 'cancelled', reason?: string, now?: number): Promise<void>;
 }
 
@@ -122,6 +169,7 @@ export interface AgentTeamDurableParentHost {
 }
 
 export interface AgentTeamDurableStartInput {
+  resume?: ResumeContext;
   scope: SwarmRunScope;
   parentRunId: string;
   logicalOperationId: string;

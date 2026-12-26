@@ -9,6 +9,8 @@
 // 2. LLM classifier — 规则无法判断时，调用轻量模型分类
 // 3. Result caching — 避免重复分类相同工具调用模式
 
+import { gitMutationCopy } from '../../shared/i18n/gitMutation';
+import { getHostUiLocale } from '../config/hostUiLocale';
 import { createLogger } from '../services/infra/logger';
 import * as path from 'path';
 import * as crypto from 'crypto';
@@ -155,6 +157,7 @@ const MAX_CACHE_SIZE = 100;
 const READ_ONLY_REASON = '自动放行：只读操作';
 const NETWORK_READ_REASON = '自动放行：联网查看';
 const DELEGATION_REASON = '自动放行：派后台助手';
+const SESSION_PLANNING_STATE_REASON = '自动放行：会话内部任务清单状态更新';
 const MCP_CONFIRMATION_REASON = '外部工具可能有副作用，需要确认';
 const READ_PERMISSION_REASON = '自动放行：只读权限';
 const UNKNOWN_BACKGROUND_TASK_ACTION_REASON = '无法识别后台任务操作，需要确认';
@@ -178,6 +181,15 @@ const DELEGATION_TOOLS = new Set([
   'Task',
   'spawn_agent',
   'AgentSpawn',
+]);
+
+// 会话内部任务清单状态跟踪工具（resource(session, tasks)）— 无磁盘文件写入、无命令执行、无外发副作用。
+// 放在分类器规则层而非 requiresPermission=false，使显式用户 deny/ask 规则、readOnly 探索档、
+// peer-origin 与 skill 边界仍照常生效。
+const SESSION_PLANNING_STATE_TOOLS = new Set([
+  'task_create',
+  'task_update',
+  'TaskManager',
 ]);
 
 const PROCESS_OBSERVATION_REASONS = new Map([
@@ -401,6 +413,16 @@ export class PermissionClassifier {
       return {
         decision: 'approve',
         reason: DELEGATION_REASON,
+        confidence: 1.0,
+        cached: false,
+      };
+    }
+
+    // R4b: 内部会话任务清单状态跟踪（无外部/磁盘副作用）→ approve
+    if (SESSION_PLANNING_STATE_TOOLS.has(toolName)) {
+      return {
+        decision: 'approve',
+        reason: SESSION_PLANNING_STATE_REASON,
         confidence: 1.0,
         cached: false,
       };
@@ -710,13 +732,13 @@ export class PermissionClassifier {
 
     const gitReason = gitMutationReason(command);
     if (gitReason) {
-      const reason = `${gitReason}，需要用户确认`;
+      const reason = gitMutationCopy[getHostUiLocale()][gitReason.reason];
       return {
         decision: 'ask',
         reason,
         confidence: 1,
         cached: false,
-        traceStep: createTraceStep('permission_classifier', 'B1: git_remote_or_credential_write', 'ask', reason, startTime),
+        traceStep: createTraceStep('permission_classifier', gitReason.rule, 'ask', reason, startTime),
         trustBoundary: true,
       };
     }

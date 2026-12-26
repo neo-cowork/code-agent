@@ -1,4 +1,5 @@
 import type { HtmlLocalityAnchor } from '../../shared/livePreview/localityFeedback';
+import { HTML_LOCALITY_COPY } from '../i18n/rendererUtilsCopy';
 
 export interface HtmlElementSelection {
   selector: string;
@@ -21,10 +22,12 @@ export function htmlLocalityLocationLabel(
 }
 
 // Keep this factory self-contained so the preview can run the same selector code in its iframe.
-export function createHtmlLocalitySelection() {
+export function createHtmlLocalitySelection(options?: { uniqueSelectorError?: string }) {
   const SELECTED_ATTRIBUTE = 'data-code-agent-locality-selected';
   const STYLE_ATTRIBUTE = 'data-code-agent-locality-style';
   const MAX_VISIBLE_TEXT_LENGTH = 120;
+  const uniqueSelectorError = options?.uniqueSelectorError
+    ?? 'Unable to generate a unique CSS selector for the selected HTML element';
 
   function escapeCssIdentifier(value: string): string {
     // 必须挂在 CSS 上调用：CSS.escape 是 WebIDL 静态方法，摘下来单独调会丢 this，
@@ -95,7 +98,7 @@ export function createHtmlLocalitySelection() {
 
     const selector = segments.join(' > ');
     if (doc.querySelector(selector) !== element) {
-      throw new Error('无法为选中的 HTML 元素生成唯一 CSS 选择器');
+      throw new Error(uniqueSelectorError);
     }
     return selector;
   }
@@ -191,4 +194,4 @@ export function createHtmlLocalitySelection() {
 }
 
 export const { buildUniqueCssSelector, describeHtmlElement, attachHtmlLocalitySelection } =
-  createHtmlLocalitySelection();
+  createHtmlLocalitySelection({ uniqueSelectorError: HTML_LOCALITY_COPY.zh.uniqueSelectorFailed });

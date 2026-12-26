@@ -224,6 +224,7 @@ async function executeDocEdit(
       return {
         ok: false,
         error: result.error ?? 'excel edit failed',
+        ...(result.userMessage ? { code: result.code, userMessage: result.userMessage } : {}),
         meta: result.metadata,
       };
     }

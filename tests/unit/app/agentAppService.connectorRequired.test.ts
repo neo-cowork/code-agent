@@ -75,6 +75,15 @@ describe('agentAppService.sendMessage → connector_required', () => {
     return taskManager.emitAgentEventForSession.mock.calls.filter(([, event]) => event.type === 'connector_required');
   }
 
+  it('passes the single page read through desktop sendMessage without a connector', async () => {
+    await createService().sendMessage({ sessionId: 'session-1', content: 'Read https://example.com', context: {} });
+    const options = taskManager.startTask.mock.calls[0][3];
+    expect(options.foregroundToolFace).toBe(true);
+    expect(options.allowedToolNames).toContain('web_fetch');
+    expect(options.allowedToolNames).not.toContain('WebFetch');
+    expect(options.turnSystemContext.join(' ')).toContain('never guess');
+  });
+
   it('选中的 CLI 连接器没连上 → 恰好一次 connector_required，且早于 startTask（首个模型输出前）', async () => {
     cliConnectorStatus.feishu = { connected: false };
     await createService().sendMessage({

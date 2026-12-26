@@ -2,7 +2,7 @@
 // Telegram Channel - Telegram Bot 通道实现 (Long Polling + 代理支持)
 // ============================================================================
 
-import { Bot, type BotConfig, type Context } from 'grammy';
+import { Bot, InlineKeyboard, GrammyError, type BotConfig, type Context } from 'grammy';
 import { HttpsProxyAgent } from 'https-proxy-agent';
 import type {
   RequestInfo as NodeFetchRequestInfo,
@@ -24,12 +24,17 @@ import type {
 } from '../../../shared/contract/channel';
 import { createLogger } from '../../services/infra/logger';
 import { BoundedDedupeSet } from '../inboundDedupe';
+import { ROLE_REPORT_COPY } from '../../../shared/i18n/roleWakeNotificationCopy';
+import { getHostUiLocale } from '../../config/hostUiLocale';
+import { reportDelivery } from '../../services/roleAssets/roleReportRouting';
+import { reportTarget } from './reportTarget';
 import { checkOutboundTarget } from '../outboundAllowlist';
 import { checkInboundAccess } from '../inboundAccess';
 import { isTelegramBotMentioned, type TelegramBotIdentity } from './telegramMentions';
 import { CHANNEL_INGRESS } from '../../../shared/constants';
 
 const logger = createLogger('TelegramChannel');
+const REPORT_PREFIX = 'rr:';
 
 type TelegramBotClientOptions = NonNullable<BotConfig<Context>['client']>;
 type NodeFetch = (
@@ -65,10 +70,10 @@ function toNodeFetchInit(
   };
 }
 
-function createTelegramProxyClient(agent: HttpsProxyAgent<string>): TelegramBotClientOptions {
+function createTelegramClient(agent?: HttpsProxyAgent<string>): TelegramBotClientOptions {
   const proxyFetch: NodeFetch = async (input, init) => {
     const nodeFetch = await loadNodeFetch();
-    return nodeFetch(input, toNodeFetchInit(init, agent));
+    return nodeFetch(input, agent ? toNodeFetchInit(init, agent) : init);
   };
 
   return { fetch: proxyFetch };
@@ -131,12 +136,14 @@ export class TelegramChannel extends BaseChannelPlugin {
       || process.env.HTTPS_PROXY
       || process.env.https_proxy;
 
-    let clientOptions: TelegramBotClientOptions | undefined;
+    // grammY's nested node-fetch v2 checks AbortSignal by constructor name,
+    // which esbuild can rename. Use the same tag-based fetch as proxy connections.
+    let clientOptions = createTelegramClient();
     if (proxyUrl) {
       const agent = new HttpsProxyAgent(proxyUrl);
       // 提供自定义 fetch 确保代理在 Electron 环境中也能工作
       // node-fetch 支持 agent 选项，但 Electron 内置 fetch 不支持
-      clientOptions = createTelegramProxyClient(agent);
+      clientOptions = createTelegramClient(agent);
       logger.info('Using proxy for Telegram', { proxyUrl });
     }
 
@@ -190,6 +197,35 @@ export class TelegramChannel extends BaseChannelPlugin {
       ]).catch(error => logger.warn('Telegram setMyCommands failed', { error: String(error) }));
 
       // 注册消息处理器
+      const bot = this.bot;
+      bot.on('callback_query:data', async (ctx, next) => {
+        const query = ctx.callbackQuery;
+        if (!query.data.startsWith(REPORT_PREFIX)) return next();
+        const ref = query.data.slice(REPORT_PREFIX.length);
+        const message = query.message;
+        const receipt = message?.message_id;
+        let answered = false;
+        const answer = async (allowed: boolean) => {
+          answered = true;
+          const acknowledged = await ctx.answerCallbackQuery(allowed ? {} : {
+            text: ROLE_REPORT_COPY[getHostUiLocale()].unavailable, show_alert: true,
+          });
+          logger.info('Report callback answered', { receipt, allowed, acknowledged });
+        };
+        try {
+          if (bot === this.bot && message?.date && message.chat.type === 'private'
+            && !query.from.is_bot && query.from.id === message.chat.id
+            && message.from?.is_bot && message.from.id === this.botIdentity().id
+            && !message.forward_origin && !message.via_bot && !message.sender_chat
+            && !query.inline_message_id && /^[a-f0-9-]{36}$/.test(ref)
+            && message.reply_markup?.inline_keyboard.some(row =>
+              row.some(button => 'callback_data' in button && button.callback_data === query.data))) {
+            await reportDelivery()?.reopen(this, String(message.chat.id), message.message_id,
+              ref, () => answer(true));
+          }
+        } catch { logger.warn('Report callback interrupted', { receipt, phase: answered ? 'acknowledgment or send' : 'lookup' }); }
+        if (!answered) await answer(false).catch(() => logger.warn('Report denial unavailable'));
+      });
       this.bot.on('message', (ctx) => {
         logger.info('Telegram raw message received', {
           messageId: ctx.message?.message_id,
@@ -250,7 +286,7 @@ export class TelegramChannel extends BaseChannelPlugin {
     const agent = new HttpsProxyAgent(this.telegramConfig.fallbackProxyUrl);
 
     this.bot = new Bot(this.telegramConfig.botToken, {
-      client: createTelegramProxyClient(agent),
+      client: createTelegramClient(agent),
     });
 
     await this.connect();
@@ -271,6 +307,34 @@ export class TelegramChannel extends BaseChannelPlugin {
     this.lastEditTime.clear();
     for (const timer of this.typingTimers.values()) clearInterval(timer);
     this.typingTimers.clear();
+  }
+
+  // A report part has its own durable claim. Never retry a lost HTTP response as Markdown.
+  matchesReportTarget(chat: string, target: string): boolean {
+    const config = this.telegramConfig;
+    const botId = this.botIdentity().id;
+    return !!config && !!botId && this.status === 'connected'
+      && config.botToken.startsWith(String(botId) + ':') && reportTarget(this.accountId, config, chat) === target;
+  }
+
+  async sendReportPart(chat: string, target: string, text: string, ref?: string) {
+    if (!this.bot || !this.matchesReportTarget(chat, target)) return { state: 'pending' } as const;
+    try {
+      const sent = await this.bot.api.sendMessage(chat, text, {
+        link_preview_options: { is_disabled: true },
+        reply_markup: ref ? new InlineKeyboard().text(ROLE_REPORT_COPY[getHostUiLocale()].view, REPORT_PREFIX + ref) : undefined,
+      });
+      if (sent.chat.type !== 'private' || String(sent.chat.id) !== chat || !sent.message_id) {
+        return { state: 'ambiguous' } as const;
+      }
+      return { state: 'sent', messageId: sent.message_id } as const;
+    } catch (error) {
+      if (error instanceof GrammyError) {
+        if (error.error_code === 429) return { state: 'pending', retry: error.parameters.retry_after } as const;
+        if (error.error_code < 500) return { state: 'failed' } as const;
+      }
+      return { state: 'ambiguous' } as const;
+    }
   }
 
   async sendMessage(options: SendMessageOptions): Promise<SendMessageResult> {

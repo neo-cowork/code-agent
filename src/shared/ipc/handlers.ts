@@ -2,6 +2,8 @@
 // IPC Handlers - Invoke + Event handler 接口定义
 // ============================================================================
 
+import type { TeamRecordQuery, TeamRecordPage } from '../contract/teamRecord';
+import type { SettingsEvent } from '../contract/settingsEvents';
 import type { AgentsChangedEvent } from '../contract/agentRegistry';
 import { COMPANION_MANAGE_CHANNEL } from '../constants/companion';
 import type { CompanionManagementRequest, CompanionManagementResult } from '../contract/companionManagement';
@@ -69,7 +71,7 @@ import type { NeoTagEvent } from '../contract/tag';
 
 import { IPC_CHANNELS } from './legacy-channels';
 
-import type { AgentMessageRequest, AgentCancelRequest, SessionExport, MCPStatus, MCPTool, MCPResource, ConnectorStatusSummary, CacheStats, DataStats, TaskItemIpc, TaskListStateIpc, TaskListEventIpc, CrossSessionSearchOptions, CrossSessionSearchResults, SessionReviewItemsRequest, AgentTrajectoryQualitySummariesRequest, AgentTrajectoryCollectionUpdateRequest } from './types';
+import type { AgentMessageRequest, AgentCancelRequest, CuaTakeoverSnapshot, SessionExport, MCPStatus, MCPTool, MCPResource, ConnectorStatusSummary, CacheStats, DataStats, TaskItemIpc, TaskListStateIpc, TaskListEventIpc, CrossSessionSearchOptions, CrossSessionSearchResults, SessionReviewItemsRequest, AgentTrajectoryQualitySummariesRequest, AgentTrajectoryCollectionUpdateRequest } from './types';
 import type { PostLaunchReport, PostLaunchScoringRequest, PostLaunchScoringResult } from '../contract/postLaunchScore';
 import type { AdminReviewQueueItem } from '../contract/productClosure';
 import type { AgentTrajectorySessionQualitySummary } from '../contract/agentTrajectory';
@@ -88,6 +90,7 @@ export interface IpcInvokeHandlers {
   [IPC_CHANNELS.AGENT_CANCEL]: (payload?: AgentCancelRequest) => Promise<void>;
   [IPC_CHANNELS.AGENT_PERMISSION_RESPONSE]: (requestId: string, response: PermissionResponse, sessionId?: string, updatedArgs?: Record<string, unknown>) => Promise<void>;
   [IPC_CHANNELS.AGENT_LIST_PENDING_PERMISSIONS]: () => Promise<PermissionRequest[]>;
+  [IPC_CHANNELS.AGENT_LIST_CUA_TAKEOVERS]: () => Promise<CuaTakeoverSnapshot>;
   [IPC_CHANNELS.AGENT_DOOM_LOOP_HANDBACK]: (sessionId: string, choice: 'retry' | 'stop') => Promise<boolean>;
 
   // Session
@@ -132,7 +135,6 @@ export interface IpcInvokeHandlers {
     tavily?: string;
   }>;
   [IPC_CHANNELS.SETTINGS_SET_SERVICE_KEY]: (payload: { service: ServiceApiKey; apiKey: string }) => Promise<void>;
-  [IPC_CHANNELS.SETTINGS_GET_INTEGRATION]: (integration: string) => Promise<Record<string, string> | null>;
   [IPC_CHANNELS.SETTINGS_SET_INTEGRATION]: (payload: { integration: string; config: Record<string, string> }) => Promise<void>;
 
   // App
@@ -355,6 +357,7 @@ export interface IpcInvokeHandlers {
   [SKILL_CHANNELS.DRAFT_LIST]: () => Promise<Array<{
     id: string;
     name: string;
+    displayName?: string;
     description: string;
     patternKey: string;
     toolSequence: string[];
@@ -452,6 +455,7 @@ export interface IpcInvokeHandlers {
 
   // Swarm (Agent Teams)
   [IPC_CHANNELS.SWARM_SEND_USER_MESSAGE]: (payload: { sessionId: string; runId: string; agentId: string; message: string; messageId?: string; timestamp?: number; metadata?: Message['metadata'] }) => Promise<{ delivered: boolean; persisted: boolean; failure?: MemberFollowUpFailure }>;
+  [IPC_CHANNELS.SWARM_GET_TEAM_RECORD]: (payload: TeamRecordQuery) => Promise<TeamRecordPage>;
   [IPC_CHANNELS.SWARM_GET_AGENT_MESSAGES]: (payload: { sessionId: string; runId: string; agentId: string }) => Promise<Array<{ id: string; from: string; to: string; content: string; timestamp: number; messageType?: string }>>;
   [IPC_CHANNELS.SWARM_SET_DELEGATE_MODE]: (enabled: boolean) => Promise<void>;
   [IPC_CHANNELS.SWARM_GET_DELEGATE_MODE]: () => Promise<boolean>;
@@ -620,6 +624,8 @@ export interface NotificationShowEvent {
   title: string;
   body: string;
   sessionId: string;
+  /** Ordinary chat turns already have inline results, failures and decision cards. */
+  chatNotice?: { kind: 'completed'; title: string; duration?: string } | { kind: 'failed' | 'decision' };
   /** Distinct chat targets carried by a folded notification. */
   sessionIds?: string[];
   /** Source cron job for explicit login-wall consent from the notification. */
@@ -749,6 +755,8 @@ export interface IpcEventHandlers {
   [IPC_CHANNELS.UPDATE_EVENT]: (event: UpdateEvent) => void;
   [IPC_CHANNELS.NOTIFICATION_CLICKED]: (event: NotificationClickedEvent) => void;
   [IPC_CHANNELS.NOTIFICATION_SHOW]: (event: NotificationShowEvent) => void;
+  [IPC_CHANNELS.CRON_EXECUTION_STARTED]: (event: { executionId: string; jobId: string }) => void;
+  [IPC_CHANNELS.CRON_EXECUTION_SETTLED]: (event: { sessionId: string; executionId: string; status: Exclude<import('../contract/cron').CronJobStatus, 'running' | 'pending'> }) => void;
   [IPC_CHANNELS.SESSION_AUTOMATION_MESSAGE]: (event: { sessionId: string; message: Message }) => void;
   [IPC_CHANNELS.PERMISSION_MODE_CHANGED]: (event: { scope: 'default' | 'session'; sessionId?: string; mode: string }) => void;
   [IPC_CHANNELS.MCP_EVENT]: (event: MCPEvent) => void;
@@ -778,6 +786,7 @@ export interface IpcEventHandlers {
   /** 审批请求/裁决的跨窗口同步（resolved 且无 decision = 只收卡）。 */
   [IPC_CHANNELS.PERMISSION_SYNC]: (payload: { sessionId: string; request: PermissionRequest }) => void;
   [IPC_CHANNELS.STALL_NOTICE]: (notice: { sessionId?: string; level?: 'hint' | 'escalated'; phase?: 'tool' | 'model'; detail?: string; clear?: boolean }) => void;
+  [IPC_CHANNELS.SETTINGS_EVENT]: (event: SettingsEvent) => void;
   // DAG Visualization events
   [DAG_CHANNELS.EVENT]: (event: DAGVisualizationEvent) => void;
   // Lab training progress events
@@ -851,6 +860,13 @@ export interface BudgetAlertEvent {
  * 发 reason code + 参数，不发拼好的中文原文；renderer 侧按 i18n 模板渲染，见 AgentNoticeToast.tsx。
  * 2026-08-08 从 AgentEvent 的 'notification' 分支迁出（那条通路桌面 renderer 端零消费者）。
  */
+export type ExpiredDecisionKind =
+  | 'mcp_elicitation'
+  | 'mcp_oauth_consent'
+  | 'confirm_action'
+  | 'workflow_launch_approval'
+  | 'user_question';
+
 export interface AgentNoticeEvent {
   reasonCode:
     | 'heartbeat_check_failed'
@@ -867,6 +883,6 @@ export interface AgentNoticeEvent {
     status?: string;
     agentName?: string;
     count?: number;
-    kind?: string;
+    kind?: ExpiredDecisionKind;
   };
 }

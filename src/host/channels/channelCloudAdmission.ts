@@ -8,6 +8,10 @@
 // 完全不经过这里，通道行为一行不改。
 // ============================================================================
 
+import { CloudBudgetError } from '../services/cloudRun/cloudBudget';
+import { cloudBudgetReason } from '../../shared/i18n/cloudBudget';
+import type { CloudBudgetBlock } from '../../shared/contract/cloudBudget';
+import { randomUUID } from 'node:crypto';
 import type { ChannelAttachment, ChannelMessage } from '../../shared/contract/channel';
 import { CloudRunAccountRequiredError } from '../../shared/contract/cloudRun';
 import { createLogger } from '../services/infra/logger';
@@ -28,11 +32,15 @@ import type { MessageAttachment } from '../../shared/contract';
 
 const logger = createLogger('ChannelCloudAdmission');
 
-export function getCloudChannelCallback(accountId: string, message: ChannelMessage): ChannelResponseCallback | null {
+export function getCloudChannelCallback(
+  accountId: string,
+  message: ChannelMessage,
+  sessionId?: string,
+): ChannelResponseCallback | null {
   const manager = getChannelManager();
   // The SDK can report connected before the manager has registered the instance.
   if (manager.getActiveChannel(accountId)?.status !== 'connected') return null;
-  return manager.getResponseCallback(accountId, message);
+  return manager.getResponseCallback(accountId, message, sessionId ? { sessionId } : undefined);
 }
 
 /**
@@ -49,13 +57,14 @@ export interface ChannelBridgeCloudSurface {
   ): Promise<AgentOrchestrator | null>;
   enrich(message: ChannelMessage): Promise<{ content: string; attachments?: ChannelAttachment[] }>;
   convertAttachments(attachments?: ChannelAttachment[]): MessageAttachment[] | undefined;
-  callback(accountId: string, message: ChannelMessage): ChannelResponseCallback | null;
+  callback(accountId: string, message: ChannelMessage, sessionId?: string): ChannelResponseCallback | null;
   turn(
     accountId: string,
     message: ChannelMessage,
     orchestrator: AgentOrchestrator,
     attachments: MessageAttachment[] | undefined,
     responseCallback: ChannelResponseCallback,
+    executionRunId: string,
     senderId?: string,
   ): Promise<boolean>;
   locale(): InboundAccessLocale;
@@ -190,6 +199,16 @@ async function safeReply(
   }
 }
 
+export function replyCloudBudget(
+  surface: ChannelBridgeCloudSurface,
+  accountId: string,
+  message: ChannelMessage,
+  block: CloudBudgetBlock,
+): Promise<void> {
+  const language = surface.locale() === 'en-US' ? 'en' : 'zh';
+  return safeReply(surface, accountId, message, cloudBudgetReason(block, language));
+}
+
 /**
  * processIngressMessage 的云端分支：admit → 按裁决分流。
  * 任何错误都在这里收口（错误摘要回帖 + 标记失败），绝不回落本地直跑。
@@ -260,7 +279,7 @@ export async function admitChannelIngressThroughCloud(
       // Keep the session lock while waiting for the reply from the promoted run.
       const state = await port.waitForSettled(decision.runId);
       if (!isUnexecutedTerminalState(state)) {
-        markParts(decision.kind === 'queued' || state === 'succeeded');
+        markParts(state !== 'failed' && (decision.kind === 'queued' || state === 'succeeded'));
         return;
       }
       if (retried) {
@@ -271,6 +290,11 @@ export async function admitChannelIngressThroughCloud(
       retried = true;
     }
   } catch (error) {
+    if (error instanceof CloudBudgetError) {
+      await replyCloudBudget(surface, accountId, message, error.block);
+      markParts(false);
+      return;
+    }
     if (error instanceof CloudRunAccountRequiredError) {
       // 云端账号没就绪：一条白话回复，绝不回落本地直跑（ADR-087 S4B fail-closed）。
       logger.warn('[ChannelCloud] account required; replying and refusing to run locally', {
@@ -304,6 +328,7 @@ export async function runChannelCloudTurn(
   runId: string,
 ): Promise<boolean | null> {
   const { accountId, message } = payload;
+  const port = getChannelCloudRunPort();
   let ok = false;
   let deferred = false;
   try {
@@ -320,17 +345,40 @@ export async function runChannelCloudTurn(
       content: enrichment.content,
       attachments: enrichment.attachments,
     };
-    const responseCallback = surface.callback(accountId, message);
+    const sessionId = await surface.sessionId(sessionKey, accountId, message).catch((error) => {
+      logger.warn('[ChannelCloud] Failed to resolve sessionId for outbound secret mask; continuing without session taint scope', {
+        accountId,
+        messageId: message.id,
+        reason: error instanceof Error ? error.name : 'unknown',
+      });
+      return undefined;
+    });
+    const responseCallback = surface.callback(accountId, message, sessionId);
     if (!responseCallback) {
       logger.info('[ChannelCloud] Reply callback unavailable before turn; returning claim', { runId, accountId });
-      getChannelCloudRunPort()?.deferUnstarted(runId);
+      port?.deferUnstarted(runId);
       deferred = true;
       return null;
     }
+    // Only bind once the callback is ready, so a deferred claim stays unbound.
+    const executionRunId = `run-${randomUUID()}`;
+    try {
+      if (port?.bindExecutionRunId(runId, executionRunId) !== executionRunId) {
+        throw new Error('CHANNEL_EXECUTION_NOT_BOUND');
+      }
+    } catch {
+      const block: CloudBudgetBlock = { code: 'CLOUD_USAGE_UNAVAILABLE', limit: null, resetAt: null };
+      logger.error('[ChannelCloud] Refusing unmetered turn', {
+        code: block.code,
+        runId, reason: port ? 'execution_binding_failed' : 'cloud_port_missing',
+      });
+      await replyCloudBudget(surface, accountId, message, block);
+      return false;
+    }
     logger.info('[ChannelCloud] Acquired reply callback; starting turn', { runId, accountId });
-    ok = await surface.turn(accountId, enrichedMessage, orchestrator, attachments, responseCallback, payload.overflowSenderId);
+    ok = await surface.turn(accountId, enrichedMessage, orchestrator, attachments, responseCallback, executionRunId, payload.overflowSenderId);
     return ok;
   } finally {
-    if (!deferred) getChannelCloudRunPort()?.settle(runId, ok ? 'succeeded' : 'failed');
+    if (!deferred) port?.settle(runId, ok ? 'succeeded' : 'failed');
   }
 }

@@ -18,6 +18,7 @@ export interface DesktopActivityEvent {
   batteryPercent?: number | null;
   batteryCharging?: boolean | null;
   screenshotPath?: string | null;
+  screenshotStatus?: string | null;
   analyzeText?: string | null;
   fingerprint: string;
 }
@@ -456,6 +457,8 @@ export interface ComputerUseElementViewV1 {
   label?: string | null;
   value?: string | null;
   frame?: { x: number; y: number; width: number; height: number } | null;
+  /** Driver element_index from the observation that produced this view. */
+  elementIndex?: number;
   parentRef?: string | null;
   depth?: number | null;
 }
@@ -540,6 +543,8 @@ export type ComputerUseStateErrorKindV1 =
   | 'target_missing'
   | 'delivery_unknown'
   | 'verification_failed'
+  /** The scroll was delivered and nothing in the window changed. */
+  | 'scroll_unchanged'
   | 'provider_error';
 
 export interface ComputerUseActionResultV1 {
@@ -550,6 +555,8 @@ export interface ComputerUseActionResultV1 {
   overall: ComputerUseOverallV1;
   successorState?: ComputerUseStateViewV1;
   evidenceRef: string;
+  /** What the host changed in the request or could not check, for the model to read. */
+  note?: string;
   error?: {
     kind: ComputerUseStateErrorKindV1;
     message: string;

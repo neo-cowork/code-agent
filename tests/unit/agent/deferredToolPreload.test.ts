@@ -266,6 +266,26 @@ describe('deferred tool preload', () => {
   it.each([
     '以后每天只跟我说一次，别报天气',
     '少烦我',
+    '别打扰我',
+    '晚上十点后别打扰我',
+    '不要打扰我',
+    '你别来打扰我',
+    '晚上别吵我',
+    '十点以后不要打扰我',
+    '不用再来打搅我',
+    '请勿打扰我',
+    '别打扰我休息',
+    '别打扰我！',
+    '看完“会议安排”后，晚上别打扰我。',
+    '别打扰我，我在开会。',
+    '提醒你：今晚别打扰我',
+    '请翻译成英文：你好。晚上十点后别打扰我。',
+    '请把下面两句话翻译成英文：早安。再见。晚上别打扰我。',
+    '帮我写张便签，内容是：请敲门。晚上别打扰我。',
+    '帮我写张便签：请敲门。晚上别打扰我。',
+    '请把下面三句话翻译成英文：你好。我在开会。再见。晚上别打扰我。',
+    '请把下面三句话分别翻译成英文：你好。我在开会。再见。晚上别打扰我。',
+    '晚上十点到早上八点之间别打扰我。',
     'Please change this role proactivity to daily',
     'From now on only message me once a day and never bring up weather',
     'One message a day is enough',
@@ -279,12 +299,61 @@ describe('deferred tool preload', () => {
     expect(getTextForegroundToolNamesForPrompt(content)).toContain('set_role_proactivity');
   });
 
-  it('does not preload set_role_proactivity for unrelated daily conversation', () => {
+  it.each([
+    '每天早上我都会看天气',
+    '这份报告别打扰到客户',
+    '别打扰我妈休息',
+    '请把“别打扰我！”翻译成英文',
+    '请把“别打扰我，我在开会。”翻译成英文',
+    '请翻译成英文：别打扰我！',
+    '请把下面两句话翻译成英文：我在开会。别打扰我。',
+    '帮我写张便签，内容是：别打扰我。',
+    '帮我写张便签：别打扰我。',
+    '请把下面三句话翻译成英文：你好。我在开会。别打扰我。',
+    '请把下面三句话分别翻译成英文：你好。我在开会。别打扰我。',
+    '请翻译以下4句话: 早安！你好。我在开会。别吵我。',
+    '写张纸条: 不要打搅我。',
+    '帮我翻译一下 别打扰我',
+    '帮我翻译下面这句话\n晚上十点后别打扰我。',
+    '把下面这句话翻译成英文：晚上十点后别打扰我。',
+    '请译成英语: 不要来打搅我',
+    '把「晚上别吵我，我在睡觉」写进便签',
+    '给我写张便签，提醒大家别打扰我室友休息',
+    '翻译「别打扰我休息。」',
+    '不要打搅我邻居',
+    '这份报告别打扰我们的客户',
+    '请把“别打扰我”翻译成英文',
+    '翻译一下「不要来打搅我」',
+    '「晚上十点后别打扰我」用英语怎么说？',
+    '我在开会，等会儿再说',
+    '打扰一下，帮我看个文件',
+  ])('does not preload set_role_proactivity for unrelated daily conversation: %s', (content) => {
     expect(getDeferredToolsToPreloadForTurn(runtime({
-      messages: [{ id: 'm1', role: 'user', content: '每天早上我都会看天气', timestamp: 1 }],
+      messages: [{ id: 'm1', role: 'user', content, timestamp: 1 }],
     }))).not.toContain('set_role_proactivity');
-    expect(getTextForegroundToolNamesForPrompt('每天早上我都会看天气'))
+    expect(getTextForegroundToolNamesForPrompt(content))
       .not.toContain('set_role_proactivity');
+  });
+
+  it.each([
+    ['晚上十点后别打扰我', '免打扰到几点结束？', '到早上七点。', true],
+    ['晚上十点后别打扰我', '免打扰到几点结束？', '07:30', true],
+    ['晚上十点后别打扰我', '免打扰到几点结束？', '到早上七点吧。', true],
+    ['晚上十点后别打扰我', '免打扰到几点结束？', '明早七点', true],
+    ['翻译“别打扰我，我在开会。”', '免打扰到几点结束？', '明早七点', false],
+    ['晚上十点后别打扰我', '免打扰到几点结束？', '早上七点有会', false],
+    ['晚上十点后别打扰我', '明早几点开会？', '早上七点', false],
+    ['帮我整理日程', '免打扰到几点结束？', '早上七点', false],
+  ] as const)('scopes quiet-hours follow-up to the pending question: %s / %s / %s', (request, question, content, expected) => {
+    const history = [
+      { id: 'm1', role: 'user' as const, content: request, timestamp: 1 },
+      { id: 'm2', role: 'assistant' as const, content: question, timestamp: 2 },
+    ];
+    const messages = [...history, { id: 'm3', role: 'user' as const, content, timestamp: 3 }];
+    const preload = getDeferredToolsToPreloadForTurn({ ...runtime({ messages }), foregroundToolFace: true });
+    const foreground = getTextForegroundToolNamesForPrompt(content, undefined, undefined, history);
+    expect(preload.includes('set_role_proactivity')).toBe(expected);
+    expect(foreground.includes('set_role_proactivity')).toBe(expected);
   });
 
   it('does not preload set_role_proactivity for unrelated English weather or daily talk', () => {
@@ -294,6 +363,26 @@ describe('deferred tool preload', () => {
       }))).not.toContain('set_role_proactivity');
       expect(getTextForegroundToolNamesForPrompt(content)).not.toContain('set_role_proactivity');
     }
+  });
+
+  it.each([
+    '换成深色模式', '字太小了', '把字号调大一点', '新建会话的快捷键改成 Option+J', '默认模型换成 kimi',
+    '通话的时候说话慢一点', '看看你的设置', '改回去', '撤销刚才的', 'Switch to dark mode', 'What keyboard shortcuts do you have?',
+    'The text is too small', 'undo that', '把权限模式改成完全访问', '帮我换一个 API Key',
+    '默认生图模型换成 CogView', '默认图片模型是哪个', 'Change the default video model',
+  ])('设置相关的话带上设置工具，且前台白名单同样放行：%s', (content) => {
+    const tools = ['view_settings', 'change_setting'];
+    expect(getDeferredToolsToPreloadForTurn(runtime({ messages: [{ id: 'm1', role: 'user', content, timestamp: 1 }] })))
+      .toEqual(expect.arrayContaining(tools));
+    expect(getTextForegroundToolNamesForPrompt(content)).toEqual(expect.arrayContaining(tools));
+  });
+
+  it.each([
+    '做一份深色主题的 PPT', '帮我写一封邮件', '把第三段撤销之前的修改，然后重新写一版更正式的开头', '搜一下今天的新闻', 'Build a landing page with a dark theme',
+  ])('不相关的话不带设置工具：%s', (content) => {
+    expect(getDeferredToolsToPreloadForTurn(runtime({ messages: [{ id: 'm1', role: 'user', content, timestamp: 1 }] })))
+      .not.toContain('change_setting');
+    expect(getTextForegroundToolNamesForPrompt(content)).not.toContain('change_setting');
   });
 
   it('preloads dynamic workflow for /workflow and script workflow requests', () => {
@@ -594,6 +683,28 @@ describe('deferred tool preload', () => {
       expect(getSessionCommandCenterTurnRulesForPrompt(prompt).join(' ')).not.toContain('declare_deliverables');
       expect(getTextForegroundToolNamesForPrompt(prompt)).not.toContain('declare_deliverables');
     }
+  });
+
+  it('nested PDF routing preloads the reader for foreground and delegated turns only within policy', () => {
+    const absolutePath = '/uploads/batch/合同/合同.PDF';
+    const attachments = [{
+      id: 'folder', type: 'file' as const, category: 'folder' as const, name: '合同',
+      mimeType: 'inode/directory', size: 42, data: '', files: [{ path: '合同/合同.PDF', size: 42, absolutePath }],
+    }];
+    const prompt = '这份合同讲什么';
+    const allowedToolNames = getTextForegroundToolNamesForPrompt(prompt, undefined, { attachments });
+    expect(allowedToolNames).toContain('ReadDocument');
+    expect(allowedToolNames).not.toContain('Bash');
+    expect(getDeferredToolsToPreloadForTurn({ ...runtime({ allowedToolNames }), foregroundToolFace: true }))
+      .toContain('ReadDocument');
+    for (const message of [{ content: prompt, attachments }, { content: `Read ${absolutePath}` }]) {
+      const child = runtime({ messages: [{ id: 'child', role: 'user', timestamp: 1, ...message }] });
+      expect(getDeferredToolsToPreloadForTurn(child)).toContain('ReadDocument');
+      expect(getDeferredToolsToPreloadForTurn({ ...child, deniedToolNames: ['ReadDocument'] }))
+        .not.toContain('ReadDocument');
+    }
+    attachments[0].files[0].absolutePath = '合同/合同.PDF';
+    expect(getTextForegroundToolNamesForPrompt(prompt, undefined, { attachments })).not.toContain('ReadDocument');
   });
 
   it('preloads artifact tools for structured English report requests and skips short English Q&A', () => {

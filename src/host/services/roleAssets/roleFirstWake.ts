@@ -391,6 +391,10 @@ function isUserConnectedSource(item: CapabilityCenterItem): boolean {
 
 /** 已连接源 = 能力中心里用户自连的 connector / mcp_template（判据见 isUserConnectedSource）。首次醒来与每日醒来的外部增量巡检共用。 */
 export async function listConnectedSourceNames(roleToolNames?: readonly string[]): Promise<string[]> {
+  return (await inspectWakeSources(roleToolNames))?.names ?? [];
+}
+
+export async function inspectWakeSources(roleToolNames?: readonly string[]) {
   // 角色声明了工具：native 连接器只在角色真有对应工具（calendar / calendar_* …）时才探测、才列名。
   // 连接器 id 与工具名前缀 1:1（calendar/mail/reminders/photos），非 native 的源不受影响。
   const callableNative = roleToolNames
@@ -404,15 +408,21 @@ export async function listConnectedSourceNames(roleToolNames?: readonly string[]
   try {
     const { getCapabilityCenterService } = await import('../capabilities/capabilityCenterService');
     const inventory = await getCapabilityCenterService().listCapabilities();
-    return inventory.items
-      .filter(isUserConnectedSource)
+    const relevant = inventory.items
       .filter((item) => !callableNative || item.kind !== 'connector' || !item.tags.includes('native')
-        || NATIVE_CONNECTOR_IDS.some((id) => item.tags.includes(id) && callableNative.has(id)))
-      .map((item) => item.name);
+        || NATIVE_CONNECTOR_IDS.some((id) => item.tags.includes(id) && callableNative.has(id)));
+    const connected = relevant.filter(isUserConnectedSource);
+    const native = relevant.filter(item => item.kind === 'connector' && item.tags.includes('native')
+      && (item.state.enable === 'enabled' || isUserConnectedSource(item)));
+    return {
+      names: connected.map(item => item.name),
+      nativeIds: native.map(item => NATIVE_CONNECTOR_IDS.find(id => item.tags.includes(id))),
+      unsupported: connected.some(item => !native.includes(item)),
+    };
   } catch (error) {
     // 能力中心不可用 → 按「无已连接源」处理（none 变体，绝不编造）
     logger.warn('First wake connected-source lookup failed, falling back to none', { error: String(error) });
-    return [];
+    return undefined;
   }
 }
 

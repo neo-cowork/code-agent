@@ -44,6 +44,7 @@ const mocks = vi.hoisted(() => {
   return {
     remoteByTable,
     db,
+    releaseLspOwnerBestEffort: vi.fn(),
     supabase: { from: vi.fn((table: string) => query(table)) },
   };
 });
@@ -70,6 +71,10 @@ vi.mock('../../../../src/host/services/serviceRegistry', () => ({
   getServiceRegistry: () => ({ register: vi.fn() }),
 }));
 
+vi.mock('../../../../src/host/services/infra/lspSessionOwnerRelease', () => ({
+  releaseLspOwnerBestEffort: mocks.releaseLspOwnerBestEffort,
+}));
+
 describe('SyncService terminal frame deletion', () => {
   let dataDir = '';
   let previousDataDir: string | undefined;
@@ -83,6 +88,7 @@ describe('SyncService terminal frame deletion', () => {
     mocks.remoteByTable.user_preferences = [];
     mocks.db.getSession.mockReset();
     mocks.db.deleteSession.mockReset();
+    mocks.releaseLspOwnerBestEffort.mockReset();
     mocks.supabase.from.mockClear();
   });
 
@@ -111,6 +117,7 @@ describe('SyncService terminal frame deletion', () => {
       deletedAt: 200,
       syncOrigin: 'remote',
     });
+    expect(mocks.releaseLspOwnerBestEffort).toHaveBeenCalledWith('remote-delete', 'session-deleted');
     await expect(readTerminalFrame(selector)).resolves.toBeNull();
   });
 
@@ -131,5 +138,6 @@ describe('SyncService terminal frame deletion', () => {
 
     expect(result.success).toBe(false);
     expect(mocks.db.deleteSession).not.toHaveBeenCalled();
+    expect(mocks.releaseLspOwnerBestEffort).not.toHaveBeenCalled();
   });
 });

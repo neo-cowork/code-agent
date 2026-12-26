@@ -1,3 +1,9 @@
+import { createWorkspaceScope } from '../../../../../src/host/runtime/workspaceScope';
+import { SessionCommandCenter } from '../../../../../src/host/services/commandCenter/sessionCommandCenter';
+import { getBackgroundTaskLedger, resetBackgroundTaskLedgerForTest } from '../../../../../src/host/task/backgroundTaskLedger';
+import { resolveBackgroundRunTerminal } from '../../../../../src/host/task/backgroundRunOutcome';
+import { TaskManager } from '../../../../../src/host/task/TaskManager';
+import { TASK_OUTCOME_MARKER } from '../../../../../src/host/task/taskOutcomeMarkerStrip';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type {
   CanUseToolFn,
@@ -304,5 +310,80 @@ describe('WebFetch and web_fetch HTML <title> preservation (real htmlUtils)', ()
     );
     expect(legacyToolTimeout.success).toBe(false);
     expect(legacyToolTimeout.error).toContain('timeout');
+  });
+});
+
+// Supply the assistant turn explicitly. The same successful fetch can be part of
+// an unfinished request, so the marker must be independent of the tool result.
+class FetchRun extends TaskManager {
+  override async startBackgroundTask(taskId: string, sessionId: string): Promise<void> {
+    this.emit('task_started', { type: 'task_started', sessionId, data: { taskId } });
+  }
+}
+
+describe.each([webFetchUnifiedModule, webFetchModule])('$schema.name background task', (tool) => {
+  it.each([
+    ['title', 'done', 'completed'],
+    ['title', 'partial', 'failed'],
+    ['blocked', 'failed', 'failed'],
+    ['timeout', 'failed', 'failed'],
+  ] as const)('projects %s with assistant outcome %s as %s', async (scenario, outcome, expected) => {
+    const manager = new FetchRun();
+    const center = new SessionCommandCenter(manager, {
+      projectTerminalResult: async () => {},
+      wakeForegroundBrain: async () => {},
+    });
+    const sessionId = crypto.randomUUID();
+    const url = scenario === 'blocked' ? 'http://127.0.0.1/internal' : 'https://example.com/q4';
+    const prompt = outcome === 'partial' ? 'Report the title and author' : 'Report the title';
+    try {
+      const spawned = await center.spawn({
+        sessionId, prompt, title: prompt, shortName: 'Report', laneKey: 'fetch', submissionKey: 'report',
+        workspaceScope: createWorkspaceScope('fetch', [
+          { sourceId: 'primary', role: 'primary', path: '/tmp/fetch-fixture', access: 'read_write' },
+        ]),
+      });
+      if (spawned.outcome !== 'started') throw new Error(spawned.outcome);
+      const taskId = spawned.task.id;
+      const ledger = getBackgroundTaskLedger();
+      expect(ledger.getTask(taskId)?.status).toBe('running');
+      if (scenario === 'title') {
+        fetchDocumentMock.mockResolvedValueOnce({
+          content: '<html><head><title>Quarterly Report</title></head><body>Revenue rose.</body></html>',
+          contentType: 'text/html', finalUrl: url, crossDomainRedirect: false, statusCode: 200, fromCache: false,
+        });
+      } else {
+        fetchDocumentMock.mockRejectedValueOnce(scenario === 'blocked'
+          ? new Error('web_fetch blocked: 127.0.0.1 is a private, loopback, link-local or cloud-metadata address.')
+          : new DOMException('The operation was aborted due to timeout', 'TimeoutError'));
+      }
+      const args = { url, prompt };
+      const result = await (await tool.createHandler()).execute(args, makeCtx({ sessionId, runId: taskId }), allowAll);
+      expect(result.ok).toBe(scenario === 'title');
+      if (result.ok) expect(result.output).toContain('\nTitle: Quarterly Report\n');
+      else expect(result.error).toContain(scenario === 'blocked' ? 'private' : 'timeout');
+
+      const reply = outcome === 'failed' ? 'Could not fetch the page.'
+        : outcome === 'partial' ? 'Quarterly Report. The author is missing.' : 'Quarterly Report';
+      const finalText = `${TASK_OUTCOME_MARKER}${JSON.stringify({ status: outcome })}\n${reply}`;
+      const terminal = resolveBackgroundRunTerminal({
+        messages: [
+          { id: 'call', role: 'assistant', content: '', timestamp: 1,
+            toolCalls: [{ id: 'fetch', name: tool.schema.name, arguments: args }] },
+          { id: 'result', role: 'tool', content: '', timestamp: 2, toolResults: [{
+            toolCallId: 'fetch', success: result.ok, metadata: result.meta,
+            ...(result.ok ? { output: result.output } : { error: result.error }),
+          }] },
+          { id: 'reply', role: 'assistant', content: finalText, timestamp: 3 },
+        ],
+        finalText, sessionId, artifactCount: 0, workingDirectory: process.cwd(), locale: 'en',
+      });
+      manager.emit(terminal.type, { ...terminal, sessionId, data: { ...terminal.data, taskId } });
+      await vi.waitFor(() => expect(ledger.getTask(taskId)?.status).toBe(expected));
+      expect(center.list(sessionId)[0]).toMatchObject({ id: taskId, status: expected, outcome: { status: outcome } });
+    } finally {
+      center.dispose();
+      resetBackgroundTaskLedgerForTest();
+    }
   });
 });

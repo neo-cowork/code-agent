@@ -112,10 +112,12 @@ describe('tool cards show the user message produced by tool execution', () => {
     const message = persisted.find(({ role }) => role === 'tool')!;
     const results = message.toolResults!;
     expect(results.map((result) => result.metadata?.code)).toEqual(['TOOL_DISABLED_FOR_RUN', 'TOOL_BATCH_SKIPPED']);
-    for (const [index, result] of results.entries()) {
+    for (const result of results) {
       expect(result.error).toBe(getInabilityReplyGuidance(prompt, 'zh'));
-      expectCard(calls[index], result, INABILITY_REPLY_CONTRACT.zh.finalMessage);
     }
+    expectCard(calls[0], results[0], INABILITY_REPLY_CONTRACT.zh.finalMessage);
+    // N-FIX-INABILITY-REPLY-GENERIC-SAYS-COMMAND-FOR-NON-COMMAND: skipped Read needs its own neutral reason.
+    expectCard(calls[1], results[1], '这个操作没有执行，相关内容没有改动。');
     expect(message.content).toBe(JSON.stringify(results.map(({ userMessage: _userMessage, ...rest }) => rest)));
   });
 

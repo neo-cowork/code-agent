@@ -1,21 +1,11 @@
+import { TODAY_MIDNIGHT_LABEL, TOMORROW_MIDNIGHT_LABEL } from '../../shared/i18n/cronTimeAnchorLabels';
 import { normalizePersonalSkillIds } from '../../shared/cronPersonalSkills';
 import { CRON_AGENT_SNAPSHOT } from '../../shared/constants';
 import { formatTodayAnchor } from '../../shared/todayAnchor';
 import { detectMessageLanguage, type SessionTitleLanguage } from '../../shared/sessionTitlePrompt';
 import { readUiLanguage } from '../session/sessionTitleHostPrompt';
+import { resolveTimeZone } from '../prompts/promptClock';
 import type { CronSourceChatPromptContext } from './cronSourceChatContext';
-
-function resolveTimeZone(timeZone?: string): string {
-  if (timeZone) {
-    try {
-      new Intl.DateTimeFormat(undefined, { timeZone });
-      return timeZone;
-    } catch {
-      // 非法 IANA 名：回落宿主时区（保持旧行为）
-    }
-  }
-  return Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC';
-}
 
 function zonedParts(date: Date, timeZone: string): Record<string, number> {
   const out: Record<string, number> = {};
@@ -95,11 +85,51 @@ export const CRON_MAIL_SYNC_FAILED_NOTICE = '邮箱这次没能同步，下面�
 
 export const CRON_MAIL_SYNC_FAILED_NOTICE_EN = 'Your mailbox couldn\'t sync this time, so the emails below come from an older copy on this Mac and may no longer be in your inbox.';
 
+/**
+ * 本轮未确认从服务器取回清单，且这台电脑上收件箱里最新的一封也是一天多以前的（MAIL_APP_SYNC.STALE_AFTER_MS）：
+ * 说「可能没有同步」而不是「没能同步」。运行详情里的同一句在 renderer i18n/cronMailSync 的 staleNotice。
+ */
+export const CRON_MAIL_SYNC_STALE_NOTICE = '邮箱可能没有同步：这台电脑上的收件箱已经一天多没进新邮件，下面的邮件来自本机的旧副本，可能已经不在收件箱里了。';
+
+export const CRON_MAIL_SYNC_STALE_NOTICE_EN = 'Your mailbox may not have synced: the inbox on this Mac hasn\'t received anything new in over a day, so the emails below come from an older copy and may no longer be in your inbox.';
+
+/**
+ * 同步命令「邮件」照收了，收件箱也有近期的信，但等待期间「邮件」自己的同步记录里没有这个账号收件箱向服务器
+ * 取信件清单的记录，或记着账号已离线（mailSyncLog）：没法确认这次真的同步过。运行详情里的同一句在
+ * renderer i18n/cronMailSync 的 unconfirmedNotice。
+ */
+export const CRON_MAIL_SYNC_UNCONFIRMED_NOTICE = '邮箱可能没有同步：这次没能确认这台电脑上的“邮件”连上了邮件服务器，下面的邮件来自本机的副本，可能已经不在收件箱里了。';
+
+export const CRON_MAIL_SYNC_UNCONFIRMED_NOTICE_EN = 'Your mailbox may not have synced: this run couldn\'t confirm that Mail on this Mac reached your mail server, so the emails below come from the copy on this Mac and may no longer be in your inbox.';
+
+/**
+ * 同步没确认时（cronMailSyncGate），模型标成今天必须办的事项行（「今日必办：」「今天必须处理：」“Must do today: ”等），
+ * 除非写明来自本轮读成功的日历 / 提醒事项且没提邮件，一律改标「可以稍后」：先说它可能出自已经不在收件箱里的邮件、
+ * 先核对，再把原来的说法放进引号，免得读起来像现在就要去做的事。
+ */
+export const CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX = '可以稍后：（邮箱没能确认已同步，这一条可能出自已经不在收件箱里的邮件，先到邮箱核对，再决定今天要不要处理）原来写的是：';
+
+export const CRON_MAIL_SYNC_CAPPED_ITEM_PREFIX_EN = 'Can wait: (your mailbox is not confirmed in sync, so this may come from an email that is no longer in your inbox; check your inbox before deciding whether anything is due today) Originally written as: ';
+
+/** 同上，用在只有标签的标题行（例如「## 今日必办」），下面几条事项都按这句话理解。 */
+export const CRON_MAIL_SYNC_CAPPED_HEADING = '可以稍后（邮箱没能确认已同步，下面几条可能出自已经不在收件箱里的邮件，先到邮箱核对，再决定今天要不要处理）';
+
+export const CRON_MAIL_SYNC_CAPPED_HEADING_EN = 'Can wait (your mailbox is not confirmed in sync, so the items below may come from emails that are no longer in your inbox; check your inbox before deciding whether anything is due today)';
+
 /** 摘要语言：没做成的原因会进通知、运行记录和待过目，必须和任务语言一致。 */
 const CRON_SUMMARY_LANGUAGE_RULE: Record<SessionTitleLanguage, string> = {
   zh: '摘要和没有完成的原因都用中文写。',
   en: 'Write the summary, including any reason the task was not done, in English.',
 };
+
+function buildOptedInPersonalSourceInstruction(skillIds: string[], language: SessionTitleLanguage): string {
+  if (language === 'zh') {
+    return `本任务已允许使用这些个人技能：${skillIds.join('、')}。当其描述与任务所需来源相关时，先使用对应技能读取；它要执行的命令仍须请用户批准，未获批准不得声称已读取。`
+      + '对通过个人技能读取的个人聊天或即时消息，在回复正文、<cron_summary>、<cron_snapshot> 和 <cron_alert> 中，每个事项只用一句话概述：谁或哪个群需要什么行动或在讨论什么，以及为什么归到这一档。各事项分开写，保留相关的人或群，不另行说明省去了哪些内容。严禁引用、粘贴或逐字复述聊天消息正文、验证码、电话号码、账号或私人对话原句。';
+  }
+  return `This task is allowed to use these personal skills: ${skillIds.join(', ')}. When a skill's description matches a source the task needs, use that skill first to read the source. Its commands still require user approval. Do not claim to have read the source without approval.`
+    + ' For personal chat or IM items read through personal skills, write only a one-sentence matter gist per item in the reply, <cron_summary>, <cron_snapshot>, and <cron_alert>: who or which group needs what action or is discussing what topic, and why it fits that tier. Keep the items separate and name the person or group in each gist. Omit any commentary about what you left out. Never quote, paste, or reproduce verbatim chat message text, verification codes, phone or account numbers, or private conversation lines.';
+}
 
 export function buildCronAgentPrompt(
   prompt: string,
@@ -123,9 +153,9 @@ export function buildCronAgentPrompt(
   const next = new Date(Date.UTC(todayAnchor.year, todayAnchor.month - 1, todayAnchor.day + 1));
   const tomorrowEpoch = zonedMidnightEpoch(next.getUTCFullYear(), next.getUTCMonth() + 1, next.getUTCDate(), zone);
   const timeAnchor =
-    `【当前时间】${now.toISOString()}（UTC）。时区 ${zone}，当地时间 ${formatZonedMinute(now, zone)}，今天本地日期是 ${todayAnchor.isoDate}。`
+    `【当前时间】${now.toISOString()}（UTC）。时区 ${zone}，当地时间 ${formatZonedMinute(now, zone)}，今天本地日期是 ${todayAnchor.isoDate}（${todayAnchor.weekday}）。`
     + `若要按「今天/本地当天」查询时间戳，直接用这两个算好的值，不要自己换算年份：`
-    + `今天本地 00:00 = ${todayEpoch}（Unix 秒），次日本地 00:00 = ${tomorrowEpoch}（Unix 秒）。`
+    + `${TODAY_MIDNIGHT_LABEL} = ${todayEpoch}（Unix 秒），${TOMORROW_MIDNIGHT_LABEL} = ${tomorrowEpoch}（Unix 秒）。`
     + '其他相对时间以【当前时间】为基准，不要用你训练时的日期。';
   const personalSkillIds = normalizePersonalSkillIds(allowedPersonalSkillIds);
   const replyLanguage = resolveCronReplyLanguage(prompt);
@@ -135,7 +165,7 @@ export function buildCronAgentPrompt(
   // 「执行动作」= cronEditorChrome en tabs.action —— 改词条时两处同步。
   const personalChatSourceRule = personalSkillIds?.length || !mentionsChatSource(prompt) ? '' : PERSONAL_CHAT_SOURCE_RULE[replyLanguage];
   const personalSourceInstruction = personalSkillIds?.length
-    ? `本任务已允许使用这些个人技能：${personalSkillIds.join('、')}。当其描述与任务所需来源相关时，先使用对应技能读取；它要执行的命令仍须请用户批准，未获批准不得声称已读取。`
+    ? buildOptedInPersonalSourceInstruction(personalSkillIds, replyLanguage)
     : personalChatSourceRule;
   // 用户自定义 must_today 判据（N-CRON-MORNING-TRIAGE-URGENCY-RULE）：给了就替换
   // 括号里 must_today 的内置定义，其余档位定义与 urgency 头格式不动；缺省/空白时
@@ -146,8 +176,14 @@ export function buildCronAgentPrompt(
     '最后请在回复末尾追加简短的 <cron_summary>...</cron_summary> 块：先写结果摘要；只列出本次运行创建或修改的文件或产物，绝不列出仅读取的文件；每个产物另起一行，格式为 artifact: <path>。'
     + `摘要的第一行可以标注紧急程度，格式为 urgency: must_today|can_wait|fyi（${mustTodayDefinition}，can_wait = 可以稍后处理，fyi = 仅供参考）。`
     + '如果本次没有完成任务（例如缺少必要条件、必要步骤未获同意，或没有做出任务要求的结果），请在摘要中用日常用语说明原因，并在块内另起一行写 outcome: not_done。按要求检查后确认没有新情况属于完成任务，不要写这一行。'
+    + '凡是从两个或更多来源（日历、邮件、待办、消息、文件、网页等）收集信息并汇总的任务，无论名称、语言、来自模板还是用户自写，默认「有什么用什么」，应继续读取可用来源并交付汇总；提到某个来源不代表必读，只有用户明确说缺少它就不能继续或不算完成时才是必读，未读到必读来源须写 outcome: not_done。对允许「有什么用什么」的任务，若没有成功读取任何来源，或任一已连接来源读取失败（包括邮箱同步失败），仍须写 outcome: not_done。若已成功读取至少一个来源并按要求汇总，其他来源只是未连接或默认不读取（如个人聊天），则任务已完成，摘要中只需逐一点名并说明去哪里连接或开启，不写任何 outcome 行，也不要解释完成状态的判定。例如日历已读、提醒事项未连接的每日前瞻，以及邮箱已读、日历和提醒事项未连接的晨间分诊，都算完成。'
     + '结果摘要正文请用非技术读者也能看懂的日常用语，不要提及工具名、函数名、参数名、字段名、内部标识符或文件系统内部细节，只说明实际发生了什么，例如「你拒绝了创建提醒的请求，因此没有创建提醒」。'
-    + CRON_SUMMARY_LANGUAGE_RULE[replyLanguage];
+    + CRON_SUMMARY_LANGUAGE_RULE[replyLanguage]
+    + (trimmedCriteria || notifyWhen?.trim()
+      ? '对分诊或按轻重缓急整理的任务，<cron_summary> 第一行必须写最高档的 urgency 头。随后每件事项单独一行，行首严格使用'
+        + (replyLanguage === 'en' ? '“Must do today: ”、“Can wait: ”或“FYI: ”' : '“今日必办：”、“可以稍后：”或“仅供参考：”')
+        + '再写具体事项和期限。不要重复总述、空档或加列表符号。未读取的来源另起行，不加档位。'
+      : '');
   const denialInstruction = 'If a tool reports a user denial, the user clicked Deny on the approval card; a timeout is an automatic denial, not a user click; never say nobody can confirm, and in your summary name the declined step (explicitly say "you declined <step>" for a user denial) and state that nothing was done if no productive action succeeded.';
   // notifyWhen 打扰判据（N-CRON-RESTATE-HUMAN-WHEN）：设置后让模型自判本次是否
   // 值得打扰——满足判据才输出 <cron_alert>，host 侧按该标记门通知与推送。

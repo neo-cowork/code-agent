@@ -4,6 +4,10 @@ import { sanitizeEnvValue } from '../utils/sanitizeEnv';
 
 const READ_ONLY_PROGRAMS = new Set(['test', '[', 'ls', 'stat', 'echo', 'printf', 'true', ':']);
 const PATH_PROGRAMS = new Set(['test', '[', 'ls', 'stat']);
+// GNU and macOS short flags that take no value. Exclude ls -I/-T/-w (GNU), -D (macOS),
+// and stat -c (GNU), -f/-t (macOS), even when grouped with other flags.
+const LS_NO_VALUE_FLAGS = /^-[ABCFGHLNOPQRSUWXZabcdefghiklmnopqrstuvxy]+$/;
+const STAT_NO_VALUE_FLAGS = /^-[FLlnqrsx]+$/;
 const FILE_TEST_OPERATORS = new Set(['-e', '-f', '-d', '-s', '-L', '-h', '-r']);
 const TEST_OPERATORS = new Set(['!', ']', ...FILE_TEST_OPERATORS]);
 const RM_PROGRAMS = new Set(['rm', '/bin/rm', '/usr/bin/rm']);
@@ -169,6 +173,7 @@ export function matchesApprovedPathsCommand(
     || parsed.writeTargets.length > 0 || parsed.segments.length === 0) {
     return { matched: false, pathOperands: 0, segments: 0 };
   }
+  let matched = false;
   let pathOperands = 0;
   const markerPrefix = `${homeMarker}/`;
   // Only plain paths or raw-validated leading ~/, "$HOME/", "${HOME}/" spellings are compared with the approved files;
@@ -193,6 +198,7 @@ export function matchesApprovedPathsCommand(
   const approved = (word: string) => resolveApprovedPath(word) !== undefined;
   // `for f in <approved files>; do if [ -e "$f" ]; ...; fi; done`: the list is only approved files, so "$f" is too.
   const loopVars = new Set<string>();
+  const optionLikeVars = new Set<string>();
   for (const segment of parsed.segments) {
     let words = segment.words;
     if (segment.redirects.length > 0 || segment.reads.length > 0) return { matched: false, pathOperands: 0, segments: 0 };
@@ -204,6 +210,7 @@ export function matchesApprovedPathsCommand(
         || words[2] !== 'in' || words.length < 4) return { matched: false, pathOperands: 0, segments: 0 };
       for (const word of words.slice(3)) {
         const expanded = resolveApprovedPath(word);
+        if (expanded?.startsWith('-')) optionLikeVars.add('${' + loopVar + '}');
         if (!expanded || /[\s*?[\]{}\\$`]/.test(expanded) || /[\s*?[\]{}\\$`]/.test(word)) {
           return { matched: false, pathOperands: 0, segments: 0 };
         }
@@ -232,6 +239,7 @@ export function matchesApprovedPathsCommand(
         if (!dashDash && word === '--') { dashDash = true; continue; }
         if (!dashDash && RM_ALLOWED_FLAGS.has(word)) continue;
         if (!isLoopVar(word) && !approved(word)) return { matched: false, pathOperands: 0, segments: 0 };
+        matched = true;
         pathOperands += 1;
       }
       continue;
@@ -241,13 +249,25 @@ export function matchesApprovedPathsCommand(
     if ((program === 'test' || program === '[') && !args.some((word) => FILE_TEST_OPERATORS.has(word))) {
       return { matched: false, pathOperands: 0, segments: 0 };
     }
+    let segmentOperands = 0;
     for (const word of args) {
-      if (program === 'test' || program === '[' ? TEST_OPERATORS.has(word) : /^-[A-Za-z]+$/.test(word)) continue;
+      if (program === 'test' || program === '[') {
+        if (TEST_OPERATORS.has(word)) continue;
+      } else {
+        if (optionLikeVars.has(word)) return { matched: false, pathOperands: 0, segments: 0 };
+        if (word.startsWith('-')) {
+          if (program === 'ls' ? LS_NO_VALUE_FLAGS.test(word) : STAT_NO_VALUE_FLAGS.test(word)) continue;
+          return { matched: false, pathOperands: 0, segments: 0 };
+        }
+      }
       if (!isLoopVar(word) && !approved(word)) return { matched: false, pathOperands: 0, segments: 0 };
-      pathOperands += 1;
+      segmentOperands += 1;
     }
+    if (segmentOperands === 0) return { matched: false, pathOperands: 0, segments: 0 };
+    matched = true;
+    pathOperands += segmentOperands;
   }
-  return { matched: pathOperands > 0, pathOperands, segments: parsed.segments.length };
+  return { matched, pathOperands, segments: parsed.segments.length };
 }
 
 /**

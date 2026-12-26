@@ -15,9 +15,11 @@ import {
 import type { WorkbenchCapabilities } from '../hooks/useWorkbenchCapabilities';
 import type { HookActivityEvent, HookRunningEvent, RoutingEvidenceEvent } from '../stores/turnExecutionStore';
 import type { SwarmTimelineEvent } from '../stores/swarmStore';
+import { defaultLanguage, type Language } from '../i18n';
 import type { Translations } from '../i18n/zh';
 import { getHookEventLabel } from '../i18n/hookEventLabels';
 import { interpolate, interpolatePlural } from '../i18n/interpolate';
+import { TURN_TIMELINE_COPY } from '../i18n/runWorkbenchCopy';
 import { buildArtifactOwnershipItems } from './artifactOwnership';
 import { buildWorkbenchCapabilityScope } from './workbenchScopeInspector';
 
@@ -34,11 +36,13 @@ interface ProjectionArgs {
   workingDirectory?: string | null;
   /** Hooks 折叠行摘要的文案（按界面语言传入；投影函数自己不带任何语言的字面量）。 */
   hookCopy: HookSummaryCopy;
+  /** 界面语言（缺省回退中文，保持存量调用与测试一致）。 */
+  language?: Language;
 }
 
 type HookSummaryCopy = Pick<
   Translations['turnHooks'],
-  'blockedCount' | 'errored' | 'momentCount' | 'hookCount' | 'eventLabels' | 'otherEvent'
+  'blockedCount' | 'errored' | 'timedOut' | 'momentCount' | 'hookCount' | 'eventLabels' | 'otherEvent'
 >;
 
 interface TurnWindow {
@@ -62,6 +66,9 @@ function isWithinWindow(timestamp: number | undefined, window: TurnWindow): bool
 }
 
 function hasRuntimeTurnId(turn: TraceTurn, runtimeTurnId: string): boolean {
+  if (turn.turnId === runtimeTurnId) {
+    return true;
+  }
   return turn.nodes.some((node) => (
     node.metadata?.correlation?.turnId === runtimeTurnId
     || node.id === runtimeTurnId
@@ -71,10 +78,23 @@ function hasRuntimeTurnId(turn: TraceTurn, runtimeTurnId: string): boolean {
 
 function getTurnEventWindow(turn: TraceTurn, window: TurnWindow): TurnWindow {
   const userTimestamp = turn.nodes.find((node) => node.type === 'user')?.timestamp;
+  const boundedEnd = turn.status !== 'streaming' && typeof turn.endTime === 'number'
+    ? Math.min(window.end, turn.endTime + 1)
+    : window.end;
   return {
     start: Math.min(window.start, userTimestamp ?? window.start),
-    end: window.end,
+    end: boundedEnd,
   };
+}
+
+const TERMINAL_HOOK_EVENTS = new Set(['Stop', 'SessionEnd']);
+const STARTUP_HOOK_EVENTS = new Set(['UserPromptSubmit', 'SessionStart']);
+
+function isNonBlockingTimeoutOnlyEvent(event: HookActivityEvent): boolean {
+  const errorCount = event.errorCount ?? 0;
+  if (event.action === 'block' || errorCount <= 0) return false;
+  const failures = event.failures ?? [];
+  return failures.length >= errorCount && failures.every((failure) => failure.kind === 'timeout');
 }
 
 function buildHookActivity(
@@ -85,7 +105,7 @@ function buildHookActivity(
   copy: HookSummaryCopy,
 ): TurnHookActivity | undefined {
   const eventWindow = getTurnEventWindow(turn, window);
-  const relevantEvents = hookEvents
+  const candidateEvents = hookEvents
     .filter((event) => {
       if (event.hookCount <= 0) return false;
       if (event.turnId) return hasRuntimeTurnId(turn, event.turnId);
@@ -93,11 +113,27 @@ function buildHookActivity(
     })
     .sort((left, right) => left.timestamp - right.timestamp);
 
+  // Prevent untagged startup hooks from a subsequent or delegated background run
+  // from leaking into a turn that has already reached a terminal Stop/SessionEnd hook.
+  const firstTerminalTimestamp = candidateEvents.find((event) => TERMINAL_HOOK_EVENTS.has(event.event))?.timestamp;
+  const relevantEvents = firstTerminalTimestamp === undefined
+    ? candidateEvents
+    : candidateEvents.filter((event) => (
+      Boolean(event.turnId)
+      || !STARTUP_HOOK_EVENTS.has(event.event)
+      || event.timestamp <= firstTerminalTimestamp
+    ));
+
   // 在跑的批次归属判断与落账事件同一套口径：优先 turnId，退回时间窗。
   const running = hookRunning && (
     hookRunning.turnId
       ? hasRuntimeTurnId(turn, hookRunning.turnId)
       : isWithinWindow(hookRunning.timestamp, eventWindow)
+        && (
+          firstTerminalTimestamp === undefined
+          || !STARTUP_HOOK_EVENTS.has(hookRunning.event)
+          || hookRunning.timestamp <= firstTerminalTimestamp
+        )
   )
     ? { event: hookRunning.event, ...(hookRunning.names?.length ? { names: hookRunning.names } : {}) }
     : undefined;
@@ -108,7 +144,9 @@ function buildHookActivity(
 
   const totalHooks = relevantEvents.reduce((sum, event) => sum + event.hookCount, 0);
   const blockedCount = relevantEvents.filter((event) => event.action === 'block').length;
-  const errorCount = relevantEvents.reduce((sum, event) => sum + (event.errorCount || 0), 0);
+  const erroredEvents = relevantEvents.filter((event) => (event.errorCount || 0) > 0);
+  const errorCount = erroredEvents.reduce((sum, event) => sum + (event.errorCount || 0), 0);
+  const timeoutOnlyErrors = errorCount > 0 && erroredEvents.every(isNonBlockingTimeoutOnlyEvent);
   const events = Array.from(new Set(relevantEvents.map((event) => event.event)));
   const head = events.length === 1
     ? getHookEventLabel(copy, events[0])
@@ -117,7 +155,7 @@ function buildHookActivity(
   const alert = blockedCount > 0
     ? `${interpolate(copy.blockedCount, { count: blockedCount })} · `
     : errorCount > 0
-      ? `${interpolate(copy.errored, { count: errorCount })} · `
+      ? `${interpolate(timeoutOnlyErrors ? copy.timedOut : copy.errored, { count: errorCount })} · `
       : '';
 
   return {
@@ -132,6 +170,7 @@ function buildHookActivity(
       hookType: event.hookType,
       ...(event.names?.length ? { names: event.names } : {}),
       ...(event.modified ? { modified: true } : {}),
+      ...(event.failures?.length ? { failures: event.failures } : {}),
       ...(event.errorCount ? { errorCount: event.errorCount } : {}),
       ...(event.reason ? { reason: event.reason } : {}),
       ...(event.toolName ? { toolName: event.toolName } : {}),
@@ -191,7 +230,9 @@ function addSkillActivityItem(
 function buildSkillActivity(
   turn: TraceTurn,
   capabilities: WorkbenchCapabilities,
+  language: Language,
 ): TurnSkillActivity | undefined {
+  const copy = TURN_TIMELINE_COPY[language];
   // 「挂载」项不展示（2026-07-29 产品反馈）：用户挂载的 skill 由模型在回答里自然说明，
   // 卡片只保留模型真实触发/写入 skill 的记录。
   const items: TurnSkillActivity['items'] = [];
@@ -205,7 +246,7 @@ function buildSkillActivity(
           skillId,
           label: getSkillLabel(skillId, capabilities),
           action: 'triggered',
-          detail: 'Skill 激活提示已进入会话流',
+          detail: copy.skillStatusDetail,
         });
       }
       continue;
@@ -255,7 +296,7 @@ function buildSkillActivity(
         skillId,
         label: getSkillLabel(skillId, capabilities),
         action: 'written',
-        detail: 'Skill 指令已写入模型上下文',
+        detail: copy.skillWrittenDetail,
         source,
       });
     }
@@ -275,13 +316,13 @@ function buildSkillActivity(
     orderedItems.filter((item) => item.action === action).map((item) => item.label);
   // 纯文字描述（「挂载了 xxx skill」），不堆 挂载/触发/写入 这类技术计数
   const summaryParts = [
-    triggeredCount > 0 ? `触发了 ${namesOf('triggered').join('、')} skill` : '',
-    writtenCount > 0 ? `${namesOf('written').join('、')} skill 已写入` : '',
-    selectedCount > 0 ? `挂载了 ${namesOf('selected').join('、')} skill` : '',
+    triggeredCount > 0 ? copy.skillTriggered(namesOf('triggered').join(copy.listSep)) : '',
+    writtenCount > 0 ? copy.skillWritten(namesOf('written').join(copy.listSep)) : '',
+    selectedCount > 0 ? copy.skillSelected(namesOf('selected').join(copy.listSep)) : '',
   ].filter(Boolean);
 
   return {
-    summary: `Skill ${summaryParts.join('；')}`,
+    summary: `Skill ${summaryParts.join(copy.clauseSep)}`,
     items: orderedItems,
   };
 }
@@ -314,7 +355,9 @@ function buildDirectRoutingEvidence(
   turn: TraceTurn,
   window: TurnWindow,
   routingEvents: RoutingEvidenceEvent[],
+  language: Language,
 ): TurnRoutingEvidence | undefined {
+  const copy = TURN_TIMELINE_COPY[language];
   const userNode = turn.nodes.find((node) => node.type === 'user');
   const metadata = userNode?.metadata?.workbench;
   if (metadata?.routingMode !== 'direct') {
@@ -355,8 +398,8 @@ function buildDirectRoutingEvidence(
     steps.push({
       status: 'delivered',
       label: deliveredNames.length > 0
-        ? `已发送给 ${deliveredNames.join('、')}`
-        : 'Direct 路由已发送',
+        ? copy.directDeliveredStep(deliveredNames.join(copy.listSep))
+        : copy.directDeliveredFallbackStep,
       tone: 'success',
       timestamp: evidenceTimestamp,
     });
@@ -365,7 +408,7 @@ function buildDirectRoutingEvidence(
   if (missingTargetIds.length > 0) {
     steps.push({
       status: 'missing',
-      label: `未命中 ${missingTargetIds.join('、')}`,
+      label: copy.directMissingStep(missingTargetIds.join(copy.listSep)),
       tone: 'warning',
       timestamp: evidenceTimestamp,
     });
@@ -374,10 +417,10 @@ function buildDirectRoutingEvidence(
   return {
     mode: 'direct',
     summary: missingTargetIds.length > 0
-      ? `Direct 已发送，部分目标未命中`
+      ? copy.directSummaryPartial
       : deliveredNames.length > 0
-        ? `Direct 已发送给 ${deliveredNames.join('、')}`
-        : 'Direct 已发送',
+        ? copy.directSummaryDelivered(deliveredNames.join(copy.listSep))
+        : copy.directSummaryFallback,
     agentIds: deliveredTargetIds,
     agentNames: deliveredNames,
     steps,
@@ -388,7 +431,9 @@ function buildAutoRoutingEvidence(
   turn: TraceTurn,
   window: TurnWindow,
   routingEvents: RoutingEvidenceEvent[],
+  language: Language,
 ): TurnRoutingEvidence | undefined {
+  const copy = TURN_TIMELINE_COPY[language];
   const metadata = turn.nodes.find((node) => node.type === 'user')?.metadata?.workbench;
   if (metadata?.routingMode !== 'auto') {
     return undefined;
@@ -409,13 +454,13 @@ function buildAutoRoutingEvidence(
 
   const summary = degradedFromExplicit
     ? (event.agentId === 'default'
-      ? `指定的 ${event.requestedAgentId} 不可用，已回落默认执行`
-      : `指定的 ${event.requestedAgentId} 不可用，已自动路由到 ${event.agentName}`)
+      ? copy.autoDegradedDefault(event.requestedAgentId ?? '')
+      : copy.autoDegradedRerouted(event.requestedAgentId ?? '', event.agentName))
     : explicitHit
-      ? `已指定 ${event.agentName} 执行`
+      ? copy.autoExplicitHit(event.agentName)
       : fallbackToDefault
-        ? 'Auto 未命中特定 agent，已回落默认执行'
-        : `Auto 已路由到 ${event.agentName}`;
+        ? copy.autoFallbackDefault
+        : copy.autoRouted(event.agentName);
 
   return {
     mode: 'auto',
@@ -428,12 +473,12 @@ function buildAutoRoutingEvidence(
     steps: [{
       status: degradedFromExplicit || fallbackToDefault ? 'fallback' : 'resolved',
       label: degradedFromExplicit
-        ? `指定的 ${event.requestedAgentId} 未生效`
+        ? copy.autoStepDegraded(event.requestedAgentId ?? '')
         : explicitHit
-          ? `已指定 ${event.agentName} 执行`
+          ? copy.autoStepExplicit(event.agentName)
           : fallbackToDefault
-            ? `保持 ${event.agentName} 执行`
-            : `路由到 ${event.agentName}`,
+            ? copy.autoStepKeep(event.agentName)
+            : copy.autoStepRouted(event.agentName),
       detail: event.reason,
       tone: degradedFromExplicit || fallbackToDefault ? 'warning' : 'info',
       timestamp: event.timestamp,
@@ -446,7 +491,9 @@ function buildParallelRoutingEvidence(
   window: TurnWindow,
   launchRequests: SwarmLaunchRequest[],
   swarmEvents: SwarmTimelineEvent[],
+  language: Language,
 ): TurnRoutingEvidence | undefined {
+  const copy = TURN_TIMELINE_COPY[language];
   const metadata = turn.nodes.find((node) => node.type === 'user')?.metadata?.workbench;
   if (metadata?.routingMode !== 'parallel') {
     return undefined;
@@ -483,7 +530,7 @@ function buildParallelRoutingEvidence(
   if (latestRequest || relevantEvents.some((event) => event.type === 'swarm:launch:requested')) {
     steps.push({
       status: 'requested',
-      label: latestRequest?.summary || '已生成并行编排请求',
+      label: latestRequest?.summary || copy.parallelRequested,
       tone: 'warning',
       timestamp: latestRequest?.requestedAt || relevantEvents.find((event) => event.type === 'swarm:launch:requested')?.timestamp,
     });
@@ -492,7 +539,7 @@ function buildParallelRoutingEvidence(
   if (latestRequest?.status === 'approved' || relevantEvents.some((event) => event.type === 'swarm:launch:approved')) {
     steps.push({
       status: 'approved',
-      label: latestRequest?.feedback || '并行编排已确认',
+      label: latestRequest?.feedback || copy.parallelApproved,
       tone: 'success',
       timestamp: latestRequest?.resolvedAt || relevantEvents.find((event) => event.type === 'swarm:launch:approved')?.timestamp,
     });
@@ -501,7 +548,7 @@ function buildParallelRoutingEvidence(
   if (latestRequest?.status === 'rejected' || relevantEvents.some((event) => event.type === 'swarm:launch:rejected')) {
     steps.push({
       status: 'rejected',
-      label: latestRequest?.feedback || '并行编排已取消',
+      label: latestRequest?.feedback || copy.parallelRejected,
       tone: 'error',
       timestamp: latestRequest?.resolvedAt || relevantEvents.find((event) => event.type === 'swarm:launch:rejected')?.timestamp,
     });
@@ -511,7 +558,7 @@ function buildParallelRoutingEvidence(
   if (startedEvent) {
     steps.push({
       status: 'started',
-      label: startedEvent.summary || '并行编排已启动',
+      label: startedEvent.summary || copy.parallelStarted,
       tone: 'success',
       timestamp: startedEvent.timestamp,
     });
@@ -525,22 +572,22 @@ function buildParallelRoutingEvidence(
 
     return {
       mode: 'parallel',
-      summary: 'Parallel 意图已记录，但当前轮次没有出现 launch 证据',
+      summary: copy.parallelIntentOnlySummary,
       steps: [{
         status: 'requested',
-        label: '当前只记录了并行意图，尚未进入真实编排启动',
+        label: copy.parallelIntentOnlyStep,
         tone: 'warning',
       }],
     };
   }
 
   const summary = steps.some((step) => step.status === 'started')
-    ? '并行编排已启动'
+    ? copy.parallelStarted
     : steps.some((step) => step.status === 'rejected')
-      ? '并行编排已取消'
+      ? copy.parallelRejected
       : steps.some((step) => step.status === 'approved')
-        ? '并行编排已确认'
-        : '等待并行编排确认';
+        ? copy.parallelApproved
+        : copy.parallelWaiting;
 
   return {
     mode: 'parallel',
@@ -555,10 +602,11 @@ function buildRoutingEvidence(
   launchRequests: SwarmLaunchRequest[],
   swarmEvents: SwarmTimelineEvent[],
   routingEvents: RoutingEvidenceEvent[],
+  language: Language,
 ): TurnRoutingEvidence | undefined {
-  return buildDirectRoutingEvidence(turn, window, routingEvents)
-    || buildAutoRoutingEvidence(turn, window, routingEvents)
-    || buildParallelRoutingEvidence(turn, window, launchRequests, swarmEvents);
+  return buildDirectRoutingEvidence(turn, window, routingEvents, language)
+    || buildAutoRoutingEvidence(turn, window, routingEvents, language)
+    || buildParallelRoutingEvidence(turn, window, launchRequests, swarmEvents, language);
 }
 
 // 注意：userNode 的 metadata.workbench 必须原样保留——遥测/能力审计与 skill 活动卡
@@ -584,15 +632,17 @@ function enrichTurn(
     toolCalls: extractTurnToolCalls(turn),
     timestamp: turn.endTime || turn.startTime,
   });
+  const language = args.language ?? defaultLanguage;
   const routingEvidence = buildRoutingEvidence(
     turn,
     window,
     args.launchRequests,
     args.swarmEvents,
     args.routingEvents,
+    language,
   );
   const hookActivity = buildHookActivity(turn, window, args.hookEvents, args.hookRunning, args.hookCopy);
-  const skillActivity = buildSkillActivity(turn, args.capabilities);
+  const skillActivity = buildSkillActivity(turn, args.capabilities, language);
   const artifactOwnership = buildArtifactOwnershipItems(turn, routingEvidence, args.workingDirectory);
 
   if (!snapshot && !capabilityScope && !routingEvidence && !hookActivity && !skillActivity && artifactOwnership.length === 0) {
@@ -711,6 +761,7 @@ export function buildTurnExecutionClarityProjection(args: ProjectionArgs): Trace
       hookRunning: args.hookRunning ?? null,
       hookCopy: args.hookCopy,
       workingDirectory: args.workingDirectory,
+      language: args.language,
     })),
   };
 }

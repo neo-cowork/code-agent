@@ -82,6 +82,15 @@ describe('isShellEvalTool', () => {
 });
 
 describe('T3 tool_output_contains params.tool filter', () => {
+  it('normalizes both sides of tool output matches without accepting absent or unrelated values', async () => {
+    const executions = [toolExecution('Browser', 'Pending：ＱＡ'), toolExecution('Read', 'Ready')];
+    const matches = (text: string | string[]) => outputContains({ text, tool: 'Browser' }, executions);
+    expect((await matches('Pending')).passed).toBe(true);
+    expect((await matches(['PENDING', 'other|:qa'])).passed).toBe(true);
+    expect((await matches('Ready')).passed).toBe(false);
+    expect((await matches(['Pending', 'missing'])).passed).toBe(false);
+  });
+
   it('still filters by tool and does not leak a Read hit into a bash filter', async () => {
     const executions = [
       toolExecution('Read', 'secret-from-read'),

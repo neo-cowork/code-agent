@@ -27,13 +27,24 @@ const notifyState = vi.hoisted(() => ({
 const CRON_EXECUTION_COLUMNS = [
   'id', 'job_id', 'session_id', 'status', 'scheduled_at', 'started_at',
   'completed_at', 'duration', 'result', 'error', 'retry_attempt', 'exit_code',
+  'trigger_json', 'cost_usd', 'flat_fee', 'push_note',
 ] as const;
 
 vi.mock('../../../src/host/services/core/databaseService', () => ({
   getDatabase: () => ({
     getDb: () => ({
       prepare: (sql: string) => ({
-        all: () => (sql.includes('FROM cron_jobs') ? dbState.cronRows : []),
+        all: (...args: unknown[]) => {
+          if (sql.includes('FROM cron_executions')) {
+            const rows = sql.includes('WHERE cron_executions.job_id = ?')
+              ? dbState.executionRows.filter((row) => row.job_id === args[0])
+              : [...dbState.executionRows];
+            rows.sort((a, b) => Number(b.scheduled_at ?? 0) - Number(a.scheduled_at ?? 0));
+            const limit = typeof args[args.length - 1] === 'number' ? args[args.length - 1] as number : rows.length;
+            return rows.slice(0, limit);
+          }
+          return sql.includes('FROM cron_jobs') ? dbState.cronRows : [];
+        },
         get: (...args: unknown[]) => {
           // loadCronLastRunAt 的 MAX(started_at) 查询；其余 get 维持 undefined（既有行为）
           if (sql.includes('MAX(started_at)')) {
@@ -241,7 +252,7 @@ describe('①③ 同因失败去重后告警：单次告警 + 冷却窗', () => 
     expect(failureAlerts).toHaveLength(1);
     // 最终停用通知不受冷却约束，且带出路
     expect(disableAlerts).toHaveLength(1);
-    expect(disableAlerts[0]).toContain('自动化中心');
+    expect(disableAlerts[0]).toContain('自动化 → 自动化任务');
     expect(disableAlerts[0]).toContain('最后错误：运行失败。');
     expect(disableAlerts[0]).not.toContain('provider 502: upstream broken');
     await service.shutdown();
@@ -539,7 +550,7 @@ describe('② permanent 错误：重试无用，首次即停用并告知', () =>
     } else {
       expect(disableAlerts[0]).toContain('重试无效');
     }
-    expect(disableAlerts[0]).toContain('自动化中心');
+    expect(disableAlerts[0]).toContain('自动化 → 自动化任务');
     await service.shutdown();
   });
 });

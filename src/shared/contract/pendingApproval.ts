@@ -82,11 +82,14 @@ export interface ToolApprovalPayload {
   standingGrantTarget?: string | null;
   /** 后台任务/子代理 lane 发起的审批（请求带 runId/agentId）：放弃前台停靠 run 时不得连带作废，它的内存等待者仍活着。 */
   backgroundLane?: true;
+  /** A UI action owns this approval independently of the session's root run. */
+  outsideAgentTurn?: true;
   /** Must-confirm requests offer only one-time approval. */
   forceConfirm?: boolean;
   /** Host-owned origin of the request (copied from permission details): scheduled-task flag/name or the user's own quote. */
   startedByAutomation?: boolean;
   startedByFirstWake?: boolean;
+  startedByRoleWake?: boolean;
   scheduledTaskName?: string;
   userRequest?: { text: string; truncated: boolean };
   browserSessionGrant?: import('./permission').PermissionRequest['details']['browserSessionGrant'];
@@ -158,10 +161,13 @@ export interface ParkedApprovalInboxItem {
   /** Host-owned origin: scheduled-task flag/name, or the user's own quote for manual turns. */
   startedByAutomation?: boolean;
   startedByFirstWake?: boolean;
+  startedByRoleWake?: boolean;
   scheduledTaskName?: string;
   userRequest?: { text: string; truncated: boolean };
   /** 脱敏 + 截断的参数预览；老行没有该字段，收件箱按缺省不渲染。 */
   argsPreview?: string;
+  /** Voided history only. A ./ prefix denotes the session working folder. */
+  voidedFileLocation?: string;
   /** N-PERM-NL-RULES-K2：handback 行（出「我做完了/让 Neo 做这一次」两键）。 */
   handback?: boolean;
   /** Complete redacted shell command for one-click inspection; never truncated. */

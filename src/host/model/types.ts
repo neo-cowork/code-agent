@@ -83,6 +83,8 @@ export interface ModelResponse {
   searchTrace?: Array<{ id?: string; action?: string; query?: string; url?: string }>;
   // Token usage from API response（inputTokens = 非缓存输入，见 wrappers/usageNormalization.ts）
   usage?: {
+    /** A provider count was absent. Numeric defaults remain available for display only. */
+    usageIncomplete?: boolean;
     inputTokens: number;
     outputTokens: number;
     cacheReadTokens?: number;
@@ -148,6 +150,7 @@ export interface StreamChunk {
     argumentsDelta?: string;
   };
   // Real-time token estimation (type: 'token_estimate') / real usage (type: 'usage')
+  usageIncomplete?: boolean;
   inputTokens?: number;
   outputTokens?: number;
   cacheReadTokens?: number;
@@ -184,7 +187,23 @@ export interface InferenceRetryInfo {
   error: string;
 }
 
+export interface StreamFirstOutput {
+  model: string;
+  attempt: number;
+  requestBytes: number | null;
+  hasOutput: boolean;
+  firstOutputMs: number | null;
+  elapsedMs: number;
+}
+
 export interface InferenceOptions {
+  onStreamFirstOutput?: (info: StreamFirstOutput) => void;
+  /** Host-only observation after provider routing, never serialized. */
+  onToolDispatch?: (provider: string, model: string, supportsTool: boolean, messages: ModelMessage[]) => void;
+  /** Opt out of reasoning for summaries on endpoints supporting explicit none. */
+  disableSummaryReasoning?: boolean;
+  /** A cloud reservation covers only this provider, model and output ceiling. */
+  cloudSingleRequest?: boolean;
   onSnapshot?: (snapshot: import('./providers/sseStream').StreamSnapshot) => void;
   snapshotIntervalMs?: number;
   forceNonStreaming?: boolean;
@@ -200,7 +219,11 @@ export interface InferenceOptions {
   maxOutputTokens?: number;
   requestTimeoutMs?: number;
   firstByteTimeoutMs?: number;
+  /** Attended computer tasks only. Recompute at dispatch with the serialized body size. */
+  firstOutputWaitMs?: (requestBytes: number, afterTimeout: boolean) => number;
   inactivityTimeoutMs?: number;
+  /** Only output activity resets the SDK watchdog on opted-in streams. */
+  requireStreamOutputActivity?: boolean;
   /** 每次推理重试/断流续接时回调（会话级 trace 用；不影响重试决策）。 */
   onInferenceRetry?: (info: InferenceRetryInfo) => void;
   /**

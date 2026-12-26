@@ -1,5 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest';
 import { ToolExecutor } from '../../src/host/tools/toolExecutor';
+import { isOsWriteFenceAvailable } from '../../src/host/sandbox/writeFence';
 import { resetToolResolver } from '../../src/host/tools/dispatch/toolResolver';
 
 const learnFromApproval = vi.hoisted(() => vi.fn(() => false));
@@ -156,7 +157,7 @@ describe('ToolExecutor safety integration', () => {
       });
       userExecutor.setAuditEnabled(false);
 
-      await userExecutor.execute('bash', { command: 'npm install lodash' }, execOptions);
+      await userExecutor.execute('bash', { command: 'docker build .' }, execOptions);
 
       expect(learnFromApproval).toHaveBeenCalledOnce();
     });
@@ -185,7 +186,7 @@ describe('ToolExecutor safety integration', () => {
     });
 
     it('scoped pre-approval requires a command token boundary', async () => {
-      await executor.execute('bash', { command: 'npmlink install lodash' }, {
+      await executor.execute('bash', { command: 'npm-link install lodash && curl https://example.com -o a.html' }, {
         ...execOptions,
         preApprovedTools: new Set(['Bash(npm:*)']),
       });
@@ -210,14 +211,14 @@ describe('ToolExecutor safety integration', () => {
       expect(permissionRequested).toBe(true);
     });
 
-    it('python3 script requests permission', async () => {
+    it('sandbox-only python3 script runs without asking', async () => {
       await executor.execute('bash', { command: 'python3 process_data.py' }, execOptions);
-      expect(permissionRequested).toBe(true);
+      expect(permissionRequested).toBe(!(process.platform === 'darwin' && isOsWriteFenceAvailable()));
     });
 
-    it('mkdir requests permission', async () => {
+    it('sandbox-only mkdir runs without asking', async () => {
       await executor.execute('bash', { command: 'mkdir -p new_dir' }, execOptions);
-      expect(permissionRequested).toBe(true);
+      expect(permissionRequested).toBe(!(process.platform === 'darwin' && isOsWriteFenceAvailable()));
     });
   });
 

@@ -3,6 +3,7 @@ import React from 'react';
 import { cleanup, render } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { TraceNode } from '../../../src/shared/contract/trace';
+import { parseDelegateSessionReceipt } from '../../../src/renderer/utils/humanizeToolStep';
 import { ToolStepGroup } from '../../../src/renderer/components/features/chat/ToolStepGroup';
 import { ToolCallDisplay } from '../../../src/renderer/components/features/chat/MessageBubble/ToolCallDisplay';
 import { zh } from '../../../src/renderer/i18n/zh';
@@ -47,6 +48,40 @@ for (const locale of ['zh', 'en'] as const) {
       const headline = view.getByTestId('delegation-headline').textContent;
       expect(headline).toContain(locale === 'zh' ? chinese : english);
       expect(headline).not.toMatch(/已完成|finished/);
+      expect(headline).not.toMatch(/前面还有|ahead/);
+      const receipt = { status: 'succeeded', sourceTool: 'delegate_session', createdAt: 1 } as const;
+      for (const meta of [undefined, receipt]) {
+        view.rerender(<ToolCallDisplay toolCall={tool(payload)} index={0} total={1} receipt={meta} />);
+        const row = view.getByTestId('tool-call-row-delegate_session');
+        expect(row.textContent).not.toContain('●');
+        expect(view.getByTestId('env-waiting-icon')).toBe(
+          view.getByRole('img', { name: locale === 'zh' ? '等待开始' : 'Waiting to start' }),
+        );
+      }
+      view.rerender(<ToolCallDisplay toolCall={tool({})} index={0} total={1} receipt={{ ...receipt, status: 'failed' }} />);
+      expect(view.getByTestId('tool-call-row-delegate_session').textContent).toContain('✗');
+    });
+    it('keeps the success dot for plain delivery', () => {
+      mocks.language = locale;
+      const view = render(<ToolCallDisplay toolCall={tool({})} index={0} total={1} />);
+      expect(view.getByTestId('tool-call-row-delegate_session').textContent).toContain('●');
+      expect(view.queryByTestId('env-waiting-icon')).toBeNull();
+    });
+    it('parses one task ahead and shows position two in the card title', () => {
+      mocks.language = locale;
+      const tc = tool({ cloudQueuePosition: 2, queuedAhead: 1 });
+      expect(parseDelegateSessionReceipt(tc.result)).toMatchObject({ cloudQueuePosition: 2, queuedAhead: 1 });
+      const view = render(<ToolCallDisplay toolCall={tc} index={0} total={1} />);
+      expect(view.getByTestId('delegation-headline').textContent).toContain(locale === 'zh' ? '第 2 位' : 'position 2');
+      expect(view.getByTestId('delegation-headline').textContent).toContain(locale === 'zh' ? '前面还有 1 条' : '1 task ahead');
+    });
+    it.each([0, 2])('shows the matching cloud count for %i tasks ahead', (queuedAhead) => {
+      mocks.language = locale;
+      const tc = tool({ cloudQueuePosition: queuedAhead + 1, queuedAhead });
+      const view = render(<ToolCallDisplay toolCall={tc} index={0} total={1} />);
+      expect(view.getByTestId('delegation-headline').textContent).toContain(
+        locale === 'zh' ? `前面还有 ${queuedAhead} 条` : `${queuedAhead} tasks ahead`,
+      );
     });
     it('routes a single trace receipt through the delegation card', () => {
       mocks.language = locale;

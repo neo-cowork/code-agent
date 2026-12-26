@@ -1,3 +1,4 @@
+import { OpenSpreadsheet } from './security/spreadsheetGuard';
 import express from 'express';
 import http from 'node:http';
 import path from 'node:path';
@@ -373,6 +374,10 @@ export async function createBridgeServer(options: CreateServerOptions) {
       }
     } catch (error) {
       if (!res.destroyed) {
+        if (error instanceof OpenSpreadsheet && !requestAbort.controller.signal.aborted) {
+          res.json({ requestId: body.requestId, ...error.failure(body.locale) } satisfies BridgeToolResponse);
+          return;
+        }
         res.status(requestAbort.controller.signal.aborted ? 499 : 400).json({
           requestId: body.requestId,
           success: false,
@@ -415,6 +420,10 @@ export async function createBridgeServer(options: CreateServerOptions) {
       }
     } catch (error) {
       if (!res.destroyed) {
+        if (error instanceof OpenSpreadsheet && !requestAbort.controller.signal.aborted) {
+          res.json({ requestId: pending.request.requestId, ...error.failure(pending.request.locale) } satisfies BridgeToolResponse);
+          return;
+        }
         res.status(requestAbort.controller.signal.aborted ? 499 : 400).json({
           requestId,
           success: false,

@@ -1,3 +1,15 @@
+// Wake prompts, history fallbacks and stored title prefix are read verbatim by wake and title helpers.
+const wakeText = {
+  zh: {
+    FIRST_WAKE_PROMPT_HEAD: '你刚被用户创建为一位持久化专家，此刻是创建后的第一次巡览。这不是用户发来的消息，用户现在不在场。',
+    WAKE_PROMPT_HEAD_CADENCE: '你被定时唤醒。这不是用户发来的消息，用户现在不在。',
+    WAKE_PROMPT_HEAD_EVENT: '你被任务结束事件唤醒。这不是用户发来的消息，用户现在不在。',
+    FIRST_WAKE_HISTORY_FALLBACK_SUMMARY: '刚创建，还没开始工作',
+    WAKE_HISTORY_FALLBACK_SUMMARY: '例行巡检记录',
+    WAKE_SESSION_TITLE_PREFIX: '主动巡检',
+  },
+} as const;
+
 // ============================================================================
 // Light Memory 常量 — File-as-Memory 架构（session 判断 + consolidation 闭环）
 // 禁止在 lightMemory/cron 业务代码里散布这些字面量，统一从这里引用。
@@ -195,6 +207,8 @@ export const ROLE_ASSETS = {
   PROJECTS_DIR: 'projects',
   /** 角色/项目记忆正文子目录名 */
   MEMORIES_SUBDIR: 'memories',
+  /** 角色/项目记忆冲突待确认候选子目录名（同域、不在注入索引与主动召回内） */
+  CANDIDATES_SUBDIR: 'candidates',
   /** 记忆索引文件名（注入用，格式与全局 Light Memory INDEX.md 一致） */
   INDEX_FILENAME: 'MEMORY.md',
   /** 工作履历文件名（产物清单，设计 §4.3） */
@@ -239,17 +253,17 @@ export const ROLE_ASSETS = {
   FIRST_WAKE_MAX_ITERATIONS: 6,
   /** 首次醒来内部指令的固定首行（两个提示词模板共用）。写回层拿它识别「这份
    *  taskPrompt 不是用户原话」：合成指令绝不外显为履历摘要/专家列表的最近工作行。 */
-  FIRST_WAKE_PROMPT_HEAD: '你刚被用户创建为一位持久化专家，此刻是创建后的第一次巡览。这不是用户发来的消息，用户现在不在场。',
+  FIRST_WAKE_PROMPT_HEAD: wakeText.zh.FIRST_WAKE_PROMPT_HEAD,
   /** 定时巡检醒来内部指令的固定首行（供 roleProactivity.buildWakePrompt 构造、isSyntheticWakeTask 识别） */
-  WAKE_PROMPT_HEAD_CADENCE: '你被定时唤醒。这不是用户发来的消息，用户现在不在。',
+  WAKE_PROMPT_HEAD_CADENCE: wakeText.zh.WAKE_PROMPT_HEAD_CADENCE,
   /** 事件巡检醒来内部指令的固定首行（供 roleProactivity.buildWakePrompt 构造、isSyntheticWakeTask 识别） */
-  WAKE_PROMPT_HEAD_EVENT: '你被任务结束事件唤醒。这不是用户发来的消息，用户现在不在。',
+  WAKE_PROMPT_HEAD_EVENT: wakeText.zh.WAKE_PROMPT_HEAD_EVENT,
   /** 首次醒来写回无人工摘要时的履历回落短句：不外显内部指令，也不装作干过活
    *  （2026-11-12 owner 裁决：首次见面的最近工作行绝不回落到任务提示词）。 */
-  FIRST_WAKE_HISTORY_FALLBACK_SUMMARY: '刚创建，还没开始工作',
+  FIRST_WAKE_HISTORY_FALLBACK_SUMMARY: wakeText.zh.FIRST_WAKE_HISTORY_FALLBACK_SUMMARY,
   /** Cadence/event scaffold recognition shared by write-back and legacy history presentation. */
   WAKE_TASK_PROMPT_PATTERN: /你被(?:定时|任务结束事件)唤醒。这不是用户发来的消息，用户现在不在。/,
-  WAKE_HISTORY_FALLBACK_SUMMARY: '例行巡检记录',
+  WAKE_HISTORY_FALLBACK_SUMMARY: wakeText.zh.WAKE_HISTORY_FALLBACK_SUMMARY,
   /** 已删角色回收站根目录名（相对 getUserConfigDir()）：~/.code-agent/roles-trash/（N-ROLE-CREATE-DIRECT-DELETE） */
   TRASH_DIR_NAME: 'roles-trash',
   /** 回收站保留天数：过期条目在下次 trash/restore 时惰性清理（不新增定时器） */
@@ -269,6 +283,11 @@ export const ROLE_FIRST_WAKE_THINKING_TIMER_MAX_AGE_MS = 10 * 60 * 1000;
 
 /** 角色主动性（cadence 触发器 + 醒来循环，内部文档） */
 export const ROLE_PROACTIVITY = {
+  REPORT_RETRY_MS: 30_000,
+  REPORT_SEND_TIMEOUT_MS: 15_000,
+  REPORT_PENDING_LIMIT: 32,
+  TELEGRAM_PART_LENGTH: 4096,
+  FEISHU_PART_LENGTH: 4096,
   /** 单次醒来最大工具调用轮数（硬约束，传给醒来实例的 maxIterations）。
    *  提示词按「读履历 → 逐个检查产物 → 四选一决策」的多步工作流设计，15 轮是完整预算。 */
   WAKE_MAX_ITERATIONS: 15,
@@ -281,7 +300,7 @@ export const ROLE_PROACTIVITY = {
   /** cadence cron job 的幂等 tag（启动时按 tag 同步注册，参考 memory-consolidation 模式） */
   CADENCE_JOB_TAG: 'role-cadence',
   /** 醒来会话标题前缀（会话列表识别用） */
-  WAKE_SESSION_TITLE_PREFIX: '主动巡检',
+  WAKE_SESSION_TITLE_PREFIX: wakeText.zh.WAKE_SESSION_TITLE_PREFIX,
   /** 醒来实例的运行超时（ms），超时按失败处理 */
   WAKE_TIMEOUT_MS: 600000,
   /** 无人值守 goal run 的暂停巡检间隔（ms）：anti_spin 暂停后没有用户会恢复，
@@ -301,6 +320,8 @@ export const ROLE_PROACTIVITY = {
   /** 提取不到决策标记时的保守兜底决策 */
   FALLBACK_DECISION: 'report',
   BASIS_TAG_PATTERN: /<basis>\s*([^<>]*?)\s*<\/basis>/i,
+  WAKE_CHECKPOINT_TTL_MS: 7 * 24 * 60 * 60 * 1000,
+  WAKE_OBSERVE_TIMEOUT_MS: 15_000,
   WAKE_LEDGER_MAX_ROWS: 256,
   WAKE_LEDGER_DEDUP_DAYS: 30,
   WAKE_LEDGER_FUNNEL_DAYS: 7,
@@ -345,7 +366,7 @@ export const CRON_URGENCY_CRITERIA = {
   MAX_CHARS: 200,
 } as const;
 
-/** Cron 结果推送的字面去重（存放在 agent action.context 共享袋中）。 */
+/** Cron 结果推送的去重（存放在 agent action.context 共享袋中）。 */
 export const CRON_RESULT_PUSH = {
   /**
    * action.context 中记录「上次真推出去的正文」的键。与上轮运行快照分开：
@@ -353,6 +374,13 @@ export const CRON_RESULT_PUSH = {
    * 且只在通道真推成功后才更新（推失败不更新，下一轮还会再试）。
    */
   LAST_PUSHED_CONTEXT_KEY: 'lastPushedResult',
+  LAST_PUSHED_TARGET_CONTEXT_KEY: 'lastPushedTarget',
+  /** Only for truncated snapshots. Covers the entire whitespace-folded report. */
+  LAST_PUSHED_DIGEST_CONTEXT_KEY: 'lastPushedFullDigest',
+  /** Guarded long report for comparing edits beyond the snapshot. Never store a partial comparison. */
+  LONG_REPORT_CONTEXT_KEY: 'lastPushedGuardedReport',
+  MAX_COMPARISON_BYTES: 64 * 1024,
+  MAX_EDIT_LENGTH: 1024,
 } as const;
 
 /** GAP-005: 经验沉淀管线（learningPipeline → failure journal / skill 草稿） */

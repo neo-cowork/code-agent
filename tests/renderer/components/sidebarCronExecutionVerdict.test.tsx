@@ -247,7 +247,6 @@ function seedOutcomeFixture(language: 'zh' | 'en') {
       handleSetSidebarProjectStatus={vi.fn()}
       handleSetSidebarProjectDescription={vi.fn()}
       createWorkspaceChat={vi.fn()}
-      openWorkspacePreview={vi.fn()}
       handleNewChat={vi.fn()}
       handleNewIndependentSpace={vi.fn()}
       sessionItemProps={makeSharedSessionProps()}

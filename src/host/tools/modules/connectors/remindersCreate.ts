@@ -14,6 +14,7 @@ import type {
 } from '../../../protocol/tools';
 import { normalizeReminderCreateTime } from '../../reminderCreateTime';
 import { getConnectorRegistry } from '../../../connectors';
+import { stoppableWhileWaiting } from '../../../connectors/native/waitStop';
 import { formatConnectorUnavailableMessage } from './connectorStatusText';
 import {
   appleScriptFailureLogDetail,
@@ -82,13 +83,8 @@ function buildRemindersCreateSuccessResult(
   let remindAtText: string;
   if (remindAtMs !== null) {
     const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-    const parts = new Intl.DateTimeFormat(locale === 'en' ? 'en-US' : 'zh-CN', {
-      timeZone, year: 'numeric', month: '2-digit', day: '2-digit',
-      hour: '2-digit', minute: '2-digit', hourCycle: 'h23', weekday: 'short',
-    }).formatToParts(new Date(remindAtMs));
-    const part = (type: Intl.DateTimeFormatPartTypes) => parts.find((p) => p.type === type)?.value ?? '';
     const relativeDay = relativeReminderDay(remindAtMs, timeZone, copy.days);
-    remindAtText = copy.timeContext(formatConnectorTime(remindAtMs, timeZone), [...(relativeDay ? [relativeDay] : []), part('weekday'), timeZone]);
+    remindAtText = copy.timeContext(formatConnectorTime(remindAtMs, timeZone, locale), relativeDay ? [relativeDay, timeZone] : [timeZone]);
   } else {
     remindAtText = reminder.remindAtMs === null ? copy.notSet : copy.unknownTime;
   }
@@ -244,7 +240,7 @@ async function executeRemindersCreate(
   }
 
   try {
-    const result = await connector.execute('create_reminder', args);
+    const result = await stoppableWhileWaiting(ctx.abortSignal, () => connector.execute('create_reminder', args));
     const reminder = result.data as CreatedReminder;
     return buildRemindersCreateSuccessResult(reminder, args, ctx);
   } catch (error) {
@@ -259,6 +255,12 @@ async function executeRemindersCreate(
       code: described.code,
       detail: appleScriptFailureLogDetail(error),
     });
+
+    if (described.code === 'awaiting_permission') {
+      const waiting = describeAppleScriptFailure('Reminders', error, { timeoutContext: 'write' });
+      const failure = `${waiting.message} Nothing was created. ${NO_BASH_NO_RETRY_GUIDANCE}`;
+      return buildRemindersCreateFailureResult(failure, args, ctx, described.code);
+    }
 
     let items: CreatedReminder[];
     try {

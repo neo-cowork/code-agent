@@ -127,21 +127,6 @@ resign_app_if_possible() {
   fi
 }
 
-kill_zombie_webserver() {
-  # 杀掉可能占用 WEB_PORT 的 zombie webServer.cjs（前次 Tauri main 异常退出残留）。
-  # 不清这些 zombie 会导致新 Tauri main 启动时 webServer spawn 检测失败而 abort(SIGABRT)。
-  # 只按「谁 LISTEN 在 WEB_PORT」定位，绝不能按进程名 pkill：
-  # 别的 Dev 槽 / verify-slotless / 其他会话的 webServer 同名不同端口，按名字杀会把
-  # 它们一起带走（FB-553）。-sTCP:LISTEN 同时避免把 merely 连着这个端口的客户端
-  # （比如开着 localhost 页面的浏览器 tab）一并 kill -9。
-  local zombies
-  zombies=$(lsof -ti tcp:"${WEB_PORT}" -sTCP:LISTEN 2>/dev/null || true)
-  if [ -n "$zombies" ]; then
-    echo "[tauri-install] killing zombie processes on port ${WEB_PORT}: $zombies"
-    echo "$zombies" | xargs kill -9 2>/dev/null || true
-  fi
-}
-
 # 关闭正在运行的实例（只在装到 /Applications 时动本机进程；
 # APPLICATIONS_DIR 覆盖用于 /tmp fixture，不能误杀用户正在跑的包）。
 mark_target_unindexed
@@ -210,9 +195,8 @@ if is_system_install; then
   unregister_duplicate_app_entries
   "$LSREGISTER" -f "$INSTALLED_APP" >/dev/null 2>&1 || true
 
-  # 清掉占着 WEB_PORT 的 zombie webServer（前次 Tauri 异常退出残留），
-  # 否则新 Tauri main 启动时 webServer spawn 失败会 abort(SIGABRT)。
-  kill_zombie_webserver
+  # 不在安装脚本里按端口发信号：端口相同不能证明进程归属。打包壳启动前
+  # 已由 src-tauri/src/stale_port.rs 做精确身份核验，只清对得上本次 webServer 的残留。
 fi
 
 echo "Done. Launch from Spotlight or: open '$INSTALLED_APP'"

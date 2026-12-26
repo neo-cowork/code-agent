@@ -65,8 +65,6 @@ export type KeybindingActionId =
 
 export interface KeybindingDefinition {
   id: KeybindingActionId;
-  label: string;
-  description: string;
   category: KeybindingCategory;
   scope: KeybindingScope;
   configurable: boolean;
@@ -92,13 +90,10 @@ export interface KeybindingConflict {
   normalizedShortcut: string;
   scope: KeybindingScope;
   actionIds: KeybindingActionId[];
-  labels: string[];
 }
 
 export interface KeybindingSystemWarning {
   actionId: KeybindingActionId;
-  label: string;
   shortcut: string;
   normalizedShortcut: string;
-  reason: string;
 }

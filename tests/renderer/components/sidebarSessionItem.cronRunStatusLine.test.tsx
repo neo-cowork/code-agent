@@ -163,7 +163,7 @@ async function readRows(page: Page, ids: string[]): Promise<Record<string, RowGe
       const nameBox = box(name);
       const label = row.querySelector('[data-testid="sidebar-cron-run-completed"], [data-testid="sidebar-cron-permission-denied"]');
       const labelBox = box(label);
-      const overlay = row.querySelector(':scope > div.absolute');
+      const overlay = row.querySelector('[data-archive]');
       const overlayBox = box(overlay);
       if (!overlay || !overlayBox) throw new Error(`archive overlay missing on row ${id}`);
       rows[id] = {
@@ -173,7 +173,7 @@ async function readRows(page: Page, ids: string[]): Promise<Record<string, RowGe
         statusLine: box(row.querySelector('[data-testid="sidebar-cron-run-status-line"]')),
         label: label && labelBox ? { ...labelBox, text: label.textContent ?? '' } : null,
         toggle: box(row.querySelector('[data-testid="sidebar-cron-run-toggle"]')),
-        overlay: { ...overlayBox, opacity: getComputedStyle(overlay).opacity },
+        overlay: { ...overlayBox, opacity: getComputedStyle(overlay).display === 'none' ? '0' : getComputedStyle(overlay).opacity },
         spinnerCount: row.querySelectorAll('[data-testid="session-active-dot"]').length,
       };
     }
@@ -263,7 +263,7 @@ describe('定时运行行的终态标签走状态行', () => {
     await vite?.close();
   });
 
-  it.each(['zh', 'en'] as const)('任务名不截断，标签和历史开关落在标题下方的状态行（%s）', async (language) => {
+  it.each(['zh', 'en'] as const)('任务名不截断，标签落在标题下方的状态行（%s）', async (language) => {
     const ids = [`one-${language}`, `latest-${language}`, `open-${language}`, `older-${language}`];
     const rows = await readRows(page, ids);
     console.info(`[cron-run-status-line ${language}]`, JSON.stringify(rows));
@@ -282,10 +282,7 @@ describe('定时运行行的终态标签走状态行', () => {
     }
     for (const id of [`latest-${language}`, `open-${language}`]) {
       const row = rows[id];
-      expect(row.toggle).not.toBeNull();
-      expect(row.toggle!.top).toBeGreaterThanOrEqual(row.name!.bottom);
-      expect(row.toggle!.left).toBeGreaterThanOrEqual(row.label!.right);
-      expect(row.toggle!.right).toBeLessThanOrEqual(row.overlay.left);
+      expect(row.toggle).toBeNull();
     }
     expect(rows[`one-${language}`].toggle).toBeNull();
     expect(rows[`older-${language}`].toggle).toBeNull();
@@ -298,7 +295,7 @@ describe('定时运行行的终态标签走状态行', () => {
       await page.waitForTimeout(300);
       const rest = (await readRows(page, [id]))[id];
       expect(rest.overlay.opacity).toBe('0');
-      expect(rest.overlay.left - rest.label!.right).toBeGreaterThanOrEqual(4);
+      expect(rest.overlay.width).toBe(0);
 
       await row.hover();
       await page.waitForTimeout(300);
@@ -328,18 +325,15 @@ describe('定时运行行的终态标签走状态行', () => {
     expect(row.label?.text).toBe(DECLINED_LABEL[language]);
     expect(row.name!.clientWidth).toBeGreaterThanOrEqual(row.name!.scrollWidth);
     expect(row.label!.top).toBeGreaterThanOrEqual(row.name!.bottom);
-    expect(row.toggle!.left).toBeGreaterThanOrEqual(row.label!.right);
-    expect(row.toggle!.right).toBeLessThanOrEqual(row.overlay.left);
   });
 
-  it('没有终态标签的行保持单行：历史开关仍在标题行的行尾，普通会话不出状态行', async () => {
+  it('没有终态标签的行保持单行：不显示历史开关，普通会话不出状态行', async () => {
     const rows = await readRows(page, ['failed-zh', 'failed-en', 'manual-zh', 'manual-en']);
     console.info('[cron-run-status-line label-less]', JSON.stringify(rows));
     for (const id of ['failed-zh', 'failed-en']) {
       expect(rows[id].statusLine).toBeNull();
       expect(rows[id].label).toBeNull();
-      expect(rows[id].toggle!.top).toBeLessThan(rows[id].name!.bottom);
-      expect(rows[id].toggle!.right).toBeLessThanOrEqual(rows[id].row.right);
+      expect(rows[id].toggle).toBeNull();
     }
     for (const id of ['manual-zh', 'manual-en']) {
       expect(rows[id].statusLine).toBeNull();

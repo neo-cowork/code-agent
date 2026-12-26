@@ -1,3 +1,4 @@
+import { hasCalendarAutoRecoveryFallback } from '@shared/contract/durableRun';
 import type { DurableResumeState } from '@shared/contract/session';
 import type { EnvAssistNotice } from '@shared/contract/envAssist';
 import { getProviderDisplayName } from '@shared/constants';
@@ -23,7 +24,9 @@ export function useEnvParkedStep(sessionId: string | null | undefined): { toolCa
   const block = useSessionStore(useShallow((state) => {
     const session = sessionId ? state.sessions?.find((candidate) => candidate.id === sessionId) : undefined;
     const resume = session?.durableResume;
-    if (resume?.interruptCause === 'env_blocked') return resume.envBlocked;
+    if (resume?.interruptCause === 'env_blocked') {
+      return hasCalendarAutoRecoveryFallback(resume.envBlocked) ? undefined : resume.envBlocked;
+    }
     // History can arrive before the session's durable projection. Only a host-marked park qualifies;
     // An already loaded session's durable state outranks a leftover permission card.
     if (session || state.currentSessionId !== sessionId) return undefined;

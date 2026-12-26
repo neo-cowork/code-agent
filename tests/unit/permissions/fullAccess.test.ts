@@ -124,7 +124,7 @@ describe('Full access on the ToolExecutor permission path', () => {
       'bypassPermissions', PermissionRequestReason.FileWriteOutsideHome));
 
   it('keeps mail_send confirmation ahead of preapproval', () =>
-    check('mail_send', { to: ['recipient@example.com'], subject: 'Meeting notes', body: 'Meeting notes' },
+    check('mail_send', { to: ['recipient@acme.com'], subject: 'Meeting notes', body: 'Meeting notes' },
       'bypassPermissions', PermissionRequestReason.OutboundSend, true));
 
   it('keeps the default workspace boundary for an in-home Write', () =>

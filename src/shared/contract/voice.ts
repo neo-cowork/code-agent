@@ -433,8 +433,10 @@ export type VoiceTransportHandle =
       /**
        * server VAD 只切轮，不自动建回复；Host 在 final 语义决策后显式调用。
        * instructions 只约束这一次 response，避免取消后的旧回复目标压过最新用户要求。
+       * 排队中的请求会被后一次覆盖；onSent 只在这次请求真正发出 response.create 时回调，
+       * outstanding 表示此前还有已发出、未收到 response.created 的请求。
        */
-      respond(instructions?: string, toolChoice?: 'auto' | 'required'): void;
+      respond(instructions?: string, toolChoice?: 'auto' | 'required', onSent?: (outstanding: boolean) => void): void;
       /**
        * 将违规 assistant item 排队到下一次 Host 明确请求回复时删除。
        * transport 必须等当前用户 ASR final 到达后，由调用方触发 respond，才可真正发删除帧。
@@ -481,7 +483,10 @@ export interface VoiceTransport {
       name: string;
       arguments: string;
       origin: VoiceToolCallOrigin;
+      responseId?: string;
     }) => Promise<string>;
+    /** Side-channel invoked synchronously before onToolCall with the owning responseId. */
+    onToolCallMeta?: (meta: { callId: string; responseId: string }) => void;
   }): Promise<VoiceTransportHandle>;
 }
 

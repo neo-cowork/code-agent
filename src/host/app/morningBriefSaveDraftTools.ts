@@ -1,7 +1,8 @@
 import { resolveTurnToolFace } from '../agent/runtime/turnToolFace';
 import { resolveToolAlias } from '../services/toolSearch/deferredTools';
 import { getTextForegroundToolNames } from '../tools/protocolRegistry';
-import { isMorningBriefSaveDraftReply } from './sessionCommandCenterBrain';
+import type { NativeConnectorIntentInput } from '../connectors/nativeConnectorIntent';
+import { isMorningBriefSaveDraftReply, sessionAsksToWorkAlone } from './sessionCommandCenterBrain';
 
 // 存草稿轮、角色又没开邮件（未声明 mail/mail_draft）时整批撤下的工具名（FB-726）：
 // - mail 连接器三件套：没有邮件权限的角色不该看到任何发信面——此前只撤 mail_draft，
@@ -39,22 +40,24 @@ export function resolveRoleChatToolFace(
   roleId?: string,
   foregroundFace = false,
   turnExtraToolNames?: readonly string[],
+  priorMessages?: NativeConnectorIntentInput['priorMessages'],
 ): string[] | undefined {
   const key = (name: string) => resolveToolAlias(name).toLowerCase();
   const declared = declaredToolNames?.length ? declaredToolNames : undefined;
+  const effectiveForeground = foregroundFace && !sessionAsksToWorkAlone(prompt, priorMessages);
   if (!declared || !baseToolNames) {
     return applyMorningBriefSaveDraftRoleTools(prompt, resolveTurnToolFace({
-      baseToolNames, declaredToolNames, roleId, turnExtraToolNames,
+      baseToolNames, declaredToolNames, roleId, turnExtraToolNames, foreground: effectiveForeground,
     }), declaredToolNames);
   }
-  const standing = new Set((foregroundFace ? getTextForegroundToolNames() : []).map(key));
+  const standing = new Set((effectiveForeground ? getTextForegroundToolNames() : []).map(key));
   const callerAllowed = new Set(baseToolNames.map(key));
-  const faceTurnExtraToolNames = foregroundFace
-    ? [...(turnExtraToolNames ?? []), ...baseToolNames.filter((name) => !standing.has(key(name)))]
+  const faceTurnExtraToolNames = effectiveForeground
+    ? [...(turnExtraToolNames ?? []), ...baseToolNames.filter((name) => name !== 'web_fetch' && name !== 'EpisodicRecall' && !standing.has(key(name)))]
     : turnExtraToolNames;
   return applyMorningBriefSaveDraftRoleTools(prompt, resolveTurnToolFace({
     declaredToolNames: declared, roleId,
     turnExtraToolNames: faceTurnExtraToolNames,
-    ...(foregroundFace ? {} : { hardBoundary: (name: string) => callerAllowed.has(key(name)) }),
+    ...(effectiveForeground ? {} : { hardBoundary: (name: string) => callerAllowed.has(key(name)) }),
   }), declaredToolNames);
 }

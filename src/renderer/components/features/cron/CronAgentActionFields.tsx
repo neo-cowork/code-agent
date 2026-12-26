@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import { ChevronRight } from 'lucide-react';
+import { cronSourceSessionIdFromDefinition } from '@shared/cronWriteScope';
 import { CRON_AGENT_TYPES, CRON_URGENCY_CRITERIA } from '@shared/constants';
 import { FormField } from '../../composites/FormField';
 import { Input } from '../../primitives/Input';
@@ -9,6 +10,7 @@ import { useI18n } from '../../../hooks/useI18n';
 import type { CronJobDraft } from './types';
 import { CronPersonalSkillFields } from './CronPersonalSkillFields';
 import { CronMailboxDigestFields } from './CronMailboxDigestFields';
+import { CronChangeTracking } from './CronChangeTracking';
 import { CronWorkingFolderRow } from './CronWorkingFolderRow';
 
 interface CronAgentActionFieldsProps {
@@ -18,22 +20,21 @@ interface CronAgentActionFieldsProps {
   isEditing?: boolean;
 }
 
-function hasExtraParameters(value: string): boolean {
-  const trimmed = value.trim();
-  if (!trimmed) return false;
+function parseContext(value: string): Record<string, unknown> | undefined {
   try {
-    const parsed = JSON.parse(trimmed) as unknown;
-    return typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)
-      || Object.keys(parsed as Record<string, unknown>).length > 0;
+    const parsed: unknown = JSON.parse(value.trim() || '{}');
+    if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) return parsed as Record<string, unknown>;
   } catch {
-    return true;
+    // Leave incomplete JSON untouched while the user edits it.
   }
+  return undefined;
 }
 
 export const CronAgentActionFields: React.FC<CronAgentActionFieldsProps> = ({ draft, setField, errors, isEditing }) => {
   const { t } = useI18n();
   const copy = t.cronCenter.manualEditor;
-  const [contextExpanded, setContextExpanded] = useState(() => hasExtraParameters(draft.agentContextText));
+  const context = useMemo(() => parseContext(draft.agentContextText), [draft.agentContextText]);
+  const [contextExpanded, setContextExpanded] = useState(() => !context || Object.keys(context).length > 0);
   const agentTypeOptions = useMemo(() => {
     const options = CRON_AGENT_TYPES.map((value) => ({
       value,
@@ -67,6 +68,11 @@ export const CronAgentActionFields: React.FC<CronAgentActionFieldsProps> = ({ dr
           minRows={5}
         />
       </FormField>
+      <CronChangeTracking
+        context={context}
+        disabled={!context}
+        onChange={(next) => setField('agentContextText', JSON.stringify(next, null, 2))}
+      />
       <FormField label={t.cronCenter.urgencyCriteriaLabel} hint={t.cronCenter.urgencyCriteriaHint}>
         <Input
           value={draft.agentUrgencyCriteria ?? ''}
@@ -81,6 +87,10 @@ export const CronAgentActionFields: React.FC<CronAgentActionFieldsProps> = ({ dr
       <CronWorkingFolderRow
         runsOn={draft.runsOn}
         locationLocked={isEditing}
+        sourceSessionId={cronSourceSessionIdFromDefinition({
+          metadata: draft.metadata,
+          action: { type: 'agent', agentType: draft.agentType, prompt: draft.agentPrompt, context },
+        })}
         metadata={draft.metadata}
         onMetadataChange={(metadata) => setField('metadata', metadata)}
       />

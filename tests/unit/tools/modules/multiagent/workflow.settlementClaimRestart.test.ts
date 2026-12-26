@@ -30,11 +30,16 @@ import type { ScriptRunSpec, ScriptRunState, ScriptRunHostDeps } from '../../../
 // 生产 applySchema：顺带钉「新表在真 schema 里存在 + 二次应用是 no-op」。
 import { applyTestSessionSchema } from '../../../../utils/applyTestSessionSchema';
 
-// ── 与 workflow.test.ts 同款的 mock 栈：startRun 可控终态、审批默认放行 ──────────
+// ── startRun 可控终态、审批默认放行；不拉起与 settlement 无关的 host 服务 ──────
 const startRunMock = vi.fn();
-vi.mock('../../../../../src/host/agent/scriptRuntime', async (orig) => {
-  const actual = await orig<typeof import('../../../../../src/host/agent/scriptRuntime')>();
-  return { ...actual, startRun: (spec: ScriptRunSpec, deps: ScriptRunHostDeps) => startRunMock(spec, deps) };
+vi.mock('../../../../../src/host/agent/scriptRuntime', async () => {
+  const nestedGraphMetadata = await import('../../../../../src/host/agent/scriptRuntime/nestedGraphMetadata');
+  return {
+    ...nestedGraphMetadata,
+    startRun: (spec: ScriptRunSpec, deps: ScriptRunHostDeps) => startRunMock(spec, deps),
+    cancelRun: vi.fn(),
+    getRunState: () => undefined,
+  };
 });
 
 const resolveSessionDefaultMock = vi.fn();
@@ -68,31 +73,66 @@ vi.mock('../../../../../src/host/agent/backgroundSubagentIdleWake', () => ({
   scheduleBackgroundSubagentIdleWake: (record: unknown) => idleWakeMock(record),
 }));
 
-vi.mock('../../../../../src/host/handoff/longTaskRecoveryProposal', async (orig) => {
-  const actual = await orig<typeof import('../../../../../src/host/handoff/longTaskRecoveryProposal')>();
-  return {
-    ...actual,
-    recordLongTaskRecoveryProposal: (input: Parameters<typeof actual.recordLongTaskRecoveryProposal>[0]) => {
-      recordRecoveryMock(input);
-      return actual.recordLongTaskRecoveryProposal(input);
-    },
-  };
-});
+vi.mock('../../../../../src/host/handoff/longTaskRecoveryProposal', () => ({
+  buildRecoveryPriorProjection: () => undefined,
+  buildWorkflowFailureRecoveryProposal: (input: { sessionId?: string; runId: string; status: string; error?: string }) => (
+    input.sessionId
+      ? {
+        sessionId: input.sessionId,
+        sourceMessageId: `workflow:${input.runId}:failure`,
+        source: 'workflow_failure',
+        title: `重试 workflow：${input.runId}`,
+        prompt: `retry ${input.runId}`,
+        reason: `workflow ${input.status}: ${input.error ?? 'unknown error'}`,
+      }
+      : null
+  ),
+  buildAgentTeamFailureRecoveryProposal: () => null,
+  recordLongTaskRecoveryProposal: (input: unknown) => {
+    recordRecoveryMock(input);
+    return null;
+  },
+}));
 
-vi.mock('../../../../../src/host/agent/workflowLaunchApproval', async (orig) => {
-  const actual = await orig<typeof import('../../../../../src/host/agent/workflowLaunchApproval')>();
-  return {
-    ...actual,
-    getWorkflowLaunchApprovalGate: () => ({
-      requestApproval: async ({ request }: { request: unknown }) => ({
-        approved: approvalHolder.approved,
-        autoApproved: true,
-        feedback: approvalHolder.approved ? undefined : '用户拒绝',
-        request,
-      }),
+vi.mock('../../../../../src/host/agent/workflowLaunchApproval', () => ({
+  buildWorkflowLaunchRequest: (input: {
+    id: string;
+    preview: { phases: string[]; agentCallSites: number; parallelCallSites: number; pipelineCallSites: number; writeHint: boolean };
+    goal?: string;
+    budgetTokens?: number;
+    sessionId?: string;
+    now: number;
+  }) => ({
+    id: input.id,
+    status: 'pending',
+    requestedAt: input.now,
+    sessionId: input.sessionId,
+    goal: input.goal,
+    phases: [...input.preview.phases],
+    estimatedAgentCalls: input.preview.agentCallSites,
+    fanoutSites: input.preview.parallelCallSites + input.preview.pipelineCallSites,
+    writeHint: input.preview.writeHint,
+    budgetTokens: input.budgetTokens,
+    dimensions: { cost: '', network: '', contextLeak: '', background: '' },
+  }),
+  getWorkflowLaunchApprovalGate: () => ({
+    requestApproval: async ({ request }: { request: unknown }) => ({
+      approved: approvalHolder.approved,
+      autoApproved: true,
+      feedback: approvalHolder.approved ? undefined : '用户拒绝',
+      request,
     }),
-  };
-});
+  }),
+}));
+
+vi.mock('../../../../../src/host/tools/utils/backgroundQuestionLedger', () => ({
+  abortBackgroundQuestionsForHelper: vi.fn(),
+  hasBackgroundQuestionAtShutdown: () => false,
+}));
+
+vi.mock('../../../../../src/host/services/commandCenter/backgroundTaskStopNote', () => ({
+  recordBackgroundTaskStopNote: vi.fn(async () => undefined),
+}));
 
 // ── 本单特有的接线：访问器指向真实 repo（真实 better-sqlite3 文件库）──────────────
 // mock 只覆写 getWorkflowJournalRepository，类本体来自 actual——夹具直接 new。
@@ -166,7 +206,6 @@ async function launchAndSettle(
     expect(status === 'completed' || status === 'failed').toBe(true);
   });
   await registry.await(runId);
-  for (let i = 0; i < 40; i++) await new Promise((resolve) => setImmediate(resolve));
   return runId;
 }
 
@@ -176,6 +215,7 @@ describe('workflow settlement claim across a simulated process restart', () => {
   const openDbs: BetterSqlite3.Database[] = [];
 
   beforeEach(() => {
+    vi.resetModules();
     dir = mkdtempSync(path.join(tmpdir(), 'wf-settlement-restart-'));
     dbPath = path.join(dir, 'claims.db');
     startRunMock.mockReset();
@@ -225,6 +265,8 @@ describe('workflow settlement claim across a simulated process restart', () => {
 
     // ── 进程 2：同 currentToolCallId + 同 uuid → 同 runId 再次 settle 同终态 ──
     const p2 = await bootProcess(db2);
+    expect(p2.workflow).not.toBe(p1.workflow);
+    expect(p2.registry).not.toBe(p1.registry);
     const rerunId = await launchAndSettle(p2.handler, p2.registry, 'restart-call');
     expect(rerunId).toBe(runId);
 
@@ -270,6 +312,8 @@ describe('workflow settlement claim across a simulated process restart', () => {
     // ── 进程 2：同 runId 重跑并真正 settle——宣布恰好一次，不被不存在的旧 claim 吞掉 ──
     startRunMock.mockResolvedValue(failedState('rerun failure'));
     const p2 = await bootProcess(db2);
+    expect(p2.workflow).not.toBe(p1.workflow);
+    expect(p2.registry).not.toBe(p1.registry);
     const runId = await launchAndSettle(p2.handler, p2.registry, 'died-mid-run');
     expect(runId).toBe('wf-died-mid-run-cafef00d');
     expect(recordRecoveryMock).toHaveBeenCalledTimes(1);

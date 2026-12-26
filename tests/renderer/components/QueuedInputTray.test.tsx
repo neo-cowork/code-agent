@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { QueuedInput, QueuedInputSettledEvent } from '../../../src/shared/contract/queuedInput';
 
@@ -16,21 +16,26 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
   },
 }));
 
+const i18nState = vi.hoisted(() => ({
+  waitingInputTray: {
+    title: '排队中 · {count}',
+    collapse: '收起',
+    expand: '展开',
+    edit: '编辑',
+    retract: '撤回',
+    redirectNow: '立即改道',
+    failed: '没发出去',
+    retry: '重试',
+    delete: '删除',
+    editing: '编辑中',
+    attachmentPreviewMore: '{name}（另有 {count} 个文件）',
+  },
+}));
+
 vi.mock('../../../src/renderer/hooks/useI18n', () => ({
   useI18n: () => ({
     t: {
-      waitingInputTray: {
-        title: '排队中 · {count}',
-        collapse: '收起',
-        expand: '展开',
-        edit: '编辑',
-        retract: '撤回',
-        redirectNow: '立即改道',
-        failed: '没发出去',
-        retry: '重试',
-        delete: '删除',
-        editing: '编辑中',
-      },
+      waitingInputTray: i18nState.waitingInputTray,
     },
   }),
 }));
@@ -194,6 +199,73 @@ describe('QueuedInputTray', () => {
     ));
   });
 
+  it.each(['撤回', '删除'])('%s releases only the matching edit, once', async label => {
+    items = [input('a', { pausedReason: label === '删除' ? 'paused' : null }), input('b')];
+    const onEditingGone = vi.fn();
+    render(<QueuedInputTray sessionId="session-1" revision={0} editingId="a" onEdit={vi.fn()} onEditingGone={onEditingGone} />);
+    await screen.findByTestId('queued-input-row-a');
+    await act(async () => { fireEvent.click(within(screen.getByTestId('queued-input-row-b')).getByText('撤回')); });
+    expect(onEditingGone).not.toHaveBeenCalled();
+    await act(async () => { fireEvent.click(screen.getByText(label)); });
+    expect(onEditingGone.mock.calls).toEqual([['withdrawn']]);
+  });
+
+  it('refreshes after a withdrawal even if an earlier list arrived during the action', async () => {
+    items = [input('a')];
+    const onEditingGone = vi.fn();
+    render(<QueuedInputTray sessionId="session-1" revision={0} editingId="a" onEdit={vi.fn()} onEditingGone={onEditingGone} />);
+    const withdraw = await screen.findByText('撤回');
+    const pending = Promise.withResolvers<{ retracted: boolean }>();
+    ipc.invokeDomain.mockImplementationOnce(() => pending.promise);
+    fireEvent.click(withdraw);
+    await act(async () => {
+      ipc.settledHandler?.({ sessionId: 'session-1', id: 'b', status: 'consumed' });
+    });
+    items = [];
+    expect(onEditingGone).not.toHaveBeenCalled();
+    await act(async () => pending.resolve({ retracted: true }));
+    expect(screen.queryByTestId('queued-input-tray')).toBeNull();
+    expect(onEditingGone.mock.calls).toEqual([['withdrawn']]);
+  });
+
+  it('ignores an older list after a stale update refresh removes just the target', async () => {
+    items = [input('a'), input('b')];
+    const onEditingGone = vi.fn();
+    const tray = (revision: number) => (
+      <QueuedInputTray sessionId="session-1" revision={revision} editingId={revision ? null : 'a'}
+        onEdit={vi.fn()} onEditingGone={onEditingGone} />
+    );
+    const view = render(tray(0));
+    await screen.findByTestId('queued-input-row-a');
+    const old = Promise.withResolvers<QueuedInput[]>();
+    ipc.invokeDomain.mockImplementationOnce(() => old.promise);
+    await act(async () => ipc.settledHandler?.({ sessionId: 'session-1', id: 'a', status: 'sending' }));
+    items = [input('b')];
+    view.rerender(tray(1));
+    await waitFor(() => expect(screen.queryByTestId('queued-input-row-a')).toBeNull());
+    await act(async () => old.resolve([input('a'), input('b')]));
+    expect(screen.queryByTestId('queued-input-row-a')).toBeNull();
+    expect(screen.getByTestId('queued-input-row-b')).toBeTruthy();
+    expect(onEditingGone).not.toHaveBeenCalled();
+  });
+
+  it('reports a settled edit even when the list is folded and other rows remain', async () => {
+    items = [input('a'), input('b')];
+    const onEditingGone = vi.fn();
+    render(<QueuedInputTray sessionId="session-1" revision={0} editingId="a" onEdit={vi.fn()} onEditingGone={onEditingGone} />);
+    fireEvent.click(await screen.findByText('排队中 · 2'));
+    items = [input('a', { status: 'sending' }), input('b')];
+    await act(async () => {
+      ipc.settledHandler?.({ sessionId: 'session-1', id: 'a', status: 'sending' });
+    });
+    expect(onEditingGone).not.toHaveBeenCalled();
+    expect(screen.getByText('排队中 · 1')).toBeTruthy();
+    items = [input('a', { status: 'consumed' }), input('b')];
+    await act(async () => ipc.settledHandler?.({ sessionId: 'session-1', id: 'a', status: 'consumed' }));
+    expect(onEditingGone.mock.calls).toEqual([['gone']]);
+    expect(screen.getByText('排队中 · 1')).toBeTruthy();
+  });
+
   it('收到 settled 事件后重新拉取列表', async () => {
     items = [input('one')];
     render(<QueuedInputTray sessionId="session-1" revision={0} editingId={null} onEdit={vi.fn()} />);
@@ -255,5 +327,38 @@ describe('QueuedInputTray', () => {
       await screen.findByTestId('queued-input-row-delegated');
       const redirect = screen.getAllByRole('button', { name: '立即改道' })[0];
       expect(redirect).toBeTruthy();
+    });
+
+    it('仅附件无文字的排队行显示首个附件名，多个附件追加剩余计数（中英文）', async () => {
+      const fileOne = {
+        id: 'f-1', type: 'file' as const, category: 'text' as const,
+        name: '/workspace/会议纪要.md', size: 120, mimeType: 'text/markdown',
+      };
+      const fileTwo = {
+        id: 'f-2', type: 'file' as const, category: 'text' as const,
+        name: '项目周报.md', size: 240, mimeType: 'text/markdown',
+      };
+      items = [
+        input('one-file', { envelope: { content: '', attachments: [fileOne] } }),
+        input('two-files', { position: 1, envelope: { content: '   ', attachments: [fileOne, fileTwo] } }),
+        input('with-text', { position: 2, envelope: { content: '比对这两份文件', attachments: [fileOne, fileTwo] } }),
+      ];
+
+      const view = render(<QueuedInputTray sessionId="session-1" revision={0} editingId={null} onEdit={vi.fn()} />);
+      expect((await screen.findByTestId('queued-input-row-one-file')).textContent).toContain('会议纪要.md');
+      expect(screen.getByTestId('queued-input-row-one-file').textContent).not.toContain('/workspace/');
+      expect(screen.getByTestId('queued-input-row-two-files').textContent).toContain('会议纪要.md（另有 1 个文件）');
+      expect(screen.getByTestId('queued-input-row-with-text').textContent).toContain('比对这两份文件');
+
+      const prevMore = i18nState.waitingInputTray.attachmentPreviewMore;
+      i18nState.waitingInputTray.attachmentPreviewMore = '{name} (+{count} more)';
+      try {
+        view.rerender(<QueuedInputTray sessionId="session-1" revision={1} editingId={null} onEdit={vi.fn()} />);
+        await waitFor(() => {
+          expect(screen.getByTestId('queued-input-row-two-files').textContent).toContain('会议纪要.md (+1 more)');
+        });
+      } finally {
+        i18nState.waitingInputTray.attachmentPreviewMore = prevMore;
+      }
     });
 });

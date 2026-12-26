@@ -123,6 +123,7 @@ export function runStartupMaintenance(deps: StartupMaintenanceDeps): RecoverySna
           Date.now(),
           sessionRepo.getSession(sessionId)?.workingDirectory || null,
           sessionRepo.getSession(sessionId)?.origin?.kind ?? null,
+          deps.db,
         )
         : new Set<string>();
       for (const assistantMessage of messages) {
@@ -139,6 +140,7 @@ export function runStartupMaintenance(deps: StartupMaintenanceDeps): RecoverySna
           messages,
           assistantMessage,
           toolCalls: toolCallsToInterrupt,
+          sessionId,
           placeholderFor: (toolCall) => interruptedToolCallSettleText(toolCall.name),
           messageIdSuffix: 'interrupted-tool-results',
           persistMessage: (message) => {

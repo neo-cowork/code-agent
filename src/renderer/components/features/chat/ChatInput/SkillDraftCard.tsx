@@ -7,7 +7,10 @@
 import React, { lazy, Suspense, useEffect, useRef, useState } from 'react';
 import { useComposerNoticeStore } from '../../../../stores/composerNoticeStore';
 import { FlaskConical, Check, X } from 'lucide-react';
+import { toolUserLabel } from '@shared/utils/toolUserLabel';
 import { SKILL_CHANNELS } from '@shared/ipc';
+import { DemoDraftEditor } from '../../../workbench/DemoDraftEditor';
+import { demoCopy } from '../../../../i18n/demoDraft';
 import { Button } from '../../../primitives/Button';
 import { useSessionStore } from '../../../../stores/sessionStore';
 import ipcService from '../../../../services/ipcService';
@@ -16,61 +19,20 @@ import { useI18n } from '../../../../hooks/useI18n';
 import { interpolatePlural } from '../../../../i18n/interpolate';
 import type { Translations } from '../../../../i18n/zh';
 import type { SkillDraftOrigin } from '../../../../../shared/contract/agent';
+import { splitSkillDraftDescription } from '../../../../../shared/skillDraftTitle';
 
 const MarkdownCore = lazy(() => import('../MessageBubble/MarkdownCore'));
 
 interface SkillDraftSummary {
   id: string;
   name: string;
+  /** 入队时由描述首分句生成的可读标题；旧草稿缺省或等于 name（队列回退值）时按描述兜底 */
+  displayName?: string;
   description: string;
   toolSequence: string[];
   occurrences: number;
   /** 来源：缺省按经验蒸馏处理（兼容旧事件） */
   origin?: SkillDraftOrigin;
-}
-
-/** 标题展示上限（含末尾省略号），超出时英文按词边界截断，CJK 按字截断 */
-const MAX_TITLE_CHARS = 40;
-const CLAUSE_BREAK_RE = /(?:[。；;！!？?—，,：:]|\.(?=\s|$))/;
-const LEADING_CLAUSE_PUNCT_RE = /^[。；;！!？?—，,：:.\s]+/;
-const LATIN_WORD_CHAR_RE = /[A-Za-z0-9\u00C0-\u024F'-]/;
-const TRAILING_LATIN_WORD_RE = /[A-Za-z0-9\u00C0-\u024F'-]+$/;
-
-function deriveDraftDisplay(
-  description: string | undefined,
-  fallbackTitle: string,
-): { title: string; rest: string; fullDescription: string } {
-  const fullDescription = (description ?? '').trim();
-  const normalized = fullDescription.replace(LEADING_CLAUSE_PUNCT_RE, '');
-  if (!normalized) {
-    return { title: fallbackTitle, rest: '', fullDescription: '' };
-  }
-
-  const breakMatch = CLAUSE_BREAK_RE.exec(normalized);
-  const firstClause = breakMatch ? normalized.slice(0, breakMatch.index).trim() : normalized;
-
-  if (firstClause.length <= MAX_TITLE_CHARS) {
-    const rest = breakMatch
-      ? normalized.slice(breakMatch.index + breakMatch[0].length).trim()
-      : '';
-    return { title: firstClause, rest, fullDescription };
-  }
-
-  const limit = MAX_TITLE_CHARS - 1;
-  const head = firstClause.slice(0, limit);
-  let cutLength = limit;
-  if (
-    LATIN_WORD_CHAR_RE.test(firstClause[limit - 1] ?? '') &&
-    LATIN_WORD_CHAR_RE.test(firstClause[limit] ?? '')
-  ) {
-    const wordStart = head.search(TRAILING_LATIN_WORD_RE);
-    if (wordStart > 0 && head.slice(0, wordStart).trim()) {
-      cutLength = wordStart;
-    }
-  }
-  const cut = firstClause.slice(0, cutLength).trimEnd();
-  const rest = normalized.slice(cut.length).replace(LEADING_CLAUSE_PUNCT_RE, '').trim();
-  return { title: `${cut}…`, rest, fullDescription };
 }
 
 /** 来源徽标文案 + 配色（区分 telemetry 经验蒸馏 vs LLM 自沉淀） */
@@ -108,12 +70,18 @@ function SessionSkillDraftNotifications({ sessionId }: { sessionId: string }) {
       if (event.type !== 'skill_draft_pending' || event.data.sessionId !== sessionId) return;
       merge(event.data.drafts);
     });
-    void Promise.resolve(ipcService.invoke(SKILL_CHANNELS.DRAFT_LIST)).then((listed) => {
+    const refresh = () => void Promise.resolve(ipcService.invoke(SKILL_CHANNELS.DRAFT_LIST)).then((listed) => {
       if (active && listed) merge(listed.filter((draft) => draft.sessionId === sessionId));
     }).catch(() => {
       // Live draft notifications remain available if the queue cannot be listed.
     });
+    refresh();
+    const enabled = (event: Event) => setDrafts(prev => prev.filter(d => d.id !== (event as CustomEvent).detail));
+    window.addEventListener('demo-enabled', enabled);
+    window.addEventListener('demo-draft-saved', refresh);
     return () => {
+      window.removeEventListener('demo-enabled', enabled);
+      window.removeEventListener('demo-draft-saved', refresh);
       active = false;
       unsubscribe?.();
     };
@@ -154,7 +122,10 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
   onResolved,
   onDismiss,
 }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
+  const copy = demoCopy(language);
+  const sessionId = useSessionStore(state => state.currentSessionId);
+  const [editing, setEditing] = useState<string>();
   const s = t.skillDraft;
   const [busyId, setBusyId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
@@ -177,14 +148,15 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
   };
 
   const handleConfirm = async (draftId: string) => {
+    const demonstration = drafts.some(draft => draft.id === draftId && draft.origin === 'demonstration');
     setBusyId(draftId);
     try {
       const result = await ipcService.invoke(SKILL_CHANNELS.DRAFT_CONFIRM, draftId);
       if (result?.success) {
         onResolved(draftId);
-        toast.success(s.savedToast);
+        toast.success(demonstration ? copy.enabled : s.savedToast);
       } else {
-        toast.error(s.acceptFailedToast);
+        toast.error(result?.error === 'DEMO_TRIAL_REQUIRED' ? copy.trial : s.acceptFailedToast);
       }
     } catch {
       toast.error(s.acceptFailedToast);
@@ -217,19 +189,24 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
       <div className="flex items-center gap-2 mb-1">
         <FlaskConical className="w-4 h-4 text-badge-info flex-shrink-0" />
         <span className="text-xs text-badge-info flex-1">
-          {interpolatePlural(s.banner, drafts.length)}
+          {drafts.every(draft => draft.origin === 'demonstration') ? copy.review : interpolatePlural(s.banner, drafts.length)}
         </span>
         <Button variant="ghost" size="sm" type="button" onClick={onDismiss} title={s.laterTitle} aria-label={s.laterTitle}>
           <X className="w-3.5 h-3.5" />
         </Button>
       </div>
 
+      {editing && sessionId && <DemoDraftEditor conversationId={sessionId} draftId={editing} onClose={() => setEditing(undefined)} />}
       {drafts.map((draft) => {
+        const demonstration = draft.origin === 'demonstration';
         const badge = originBadge(t, draft.origin);
-        const display = deriveDraftDisplay(draft.description, s.untitledDraft);
+        const display = splitSkillDraftDescription(draft.description);
+        // 旧草稿的 displayName 由队列回退成 slug，等于 name 时不算可读标题
+        const humanName = draft.displayName?.trim() !== draft.name ? draft.displayName?.trim() : '';
+        const title = humanName || display.title || s.untitledDraft;
         const distilledFromUsage = !draft.origin || draft.origin === 'telemetry-distilled';
         const subtitle = distilledFromUsage
-          ? `${draft.toolSequence.join(' → ')}${s.subtitleSuffix.replace('{n}', String(draft.occurrences))}`
+          ? `${draft.toolSequence.map((tool) => toolUserLabel(tool, language)).join(' → ')}${s.subtitleSuffix.replace('{n}', String(draft.occurrences))}`
           : display.rest;
         const expanded = expandedId === draft.id;
         const body = bodies[draft.id];
@@ -240,14 +217,14 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
               <div className="flex-1 min-w-0">
                 <div className="flex items-center gap-1.5">
                   <span className={`px-1.5 py-px text-[10px] rounded flex-shrink-0 ${badge.className}`}>
-                    {badge.label}
+                    {demonstration ? copy.badge : badge.label}
                   </span>
                   <span
                     data-testid="skill-draft-title"
                     className="text-xs text-badge-info truncate"
-                    title={display.fullDescription || display.title}
+                    title={display.fullDescription || title}
                   >
-                    {display.title}
+                    {title}
                   </span>
                 </div>
                 {subtitle && (
@@ -260,9 +237,11 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
                   </div>
                 )}
               </div>
-              <Button type="button" size="sm" variant="secondary" aria-expanded={expanded} onClick={() => void togglePreview(draft.id)}>
+              {demonstration ? <Button type="button" size="sm" variant="secondary" onClick={() => setEditing(draft.id)}>
+                {copy.edit}
+              </Button> : <Button type="button" size="sm" variant="secondary" aria-expanded={expanded} onClick={() => void togglePreview(draft.id)}>
                 {expanded ? s.hidePreview : s.preview}
-              </Button>
+              </Button>}
               <Button
                 type="button"
                 size="sm"

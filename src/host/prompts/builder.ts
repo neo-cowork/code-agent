@@ -1,3 +1,4 @@
+import type { SessionMemoryMode } from '../../shared/contract/session';
 // ============================================================================
 // Prompt Builder - Assembles system prompts
 // ============================================================================
@@ -21,6 +22,7 @@ import {
   needsGameArtifactContract,
 } from './artifactGeneration';
 import { DYNAMIC_BOUNDARY_MARKER } from './cacheBreakDetection';
+import { readPromptClock } from './promptClock';
 import { formatTodayAnchor } from '../../shared/todayAnchor';
 import { applyOverlays, type OverlayConfig } from './overlayEngine';
 import { type PromptProfile, type PromptContext, getProfileOverlays } from './profiles';
@@ -100,7 +102,7 @@ export const WEB_SOURCE_OUTPUT_RULE = `## Web 来源展示约定
 // Prompt Builder
 // ----------------------------------------------------------------------------
 
-export function buildPrompt(): string {
+export function buildPrompt(memoryMode: SessionMemoryMode = 'auto'): string {
   const basePrompt = TOOLS_PROMPT;
 
   if (!basePrompt) {
@@ -108,17 +110,18 @@ export function buildPrompt(): string {
   }
 
   const promptLanguage = readPromptLanguage();
+  const { now, timeZone } = readPromptClock();
   const replyDirective = replyLanguageDirective(promptLanguage);
 
   // Stable prefix (cacheable across turns)
   const stablePrefix = [
-    getSoul(),
+    getSoul(memoryMode),
     basePrompt,
     NON_PROGRAMMER_COMMUNICATION_CONTRACT,
     ...(replyDirective ? [replyDirective] : []),
     CITATION_CONVENTIONS,
     ...getToolDescriptions(),
-    formatTodayAnchor(new Date(), undefined, promptLanguage).prompt,
+    formatTodayAnchor(now, timeZone, promptLanguage).prompt,
   ].join('\n\n');
   // Dynamic section (rules 等；GENERATIVE_UI_PROMPT 改为按意图注入)
   const dynamicSection = [
@@ -189,8 +192,8 @@ You are a helpful AI coworker. Help the user with their request directly and con
 - Keep responses focused on the task
 `;
 
-export function getPromptForTask(): string {
-  return SYSTEM_PROMPT;
+export function getPromptForTask(memoryMode?: SessionMemoryMode): string {
+  return memoryMode === 'off' ? buildPrompt(memoryMode) : SYSTEM_PROMPT;
 }
 
 // ----------------------------------------------------------------------------

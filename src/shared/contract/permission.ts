@@ -1,3 +1,5 @@
+import { permissionReasonCopy } from '../i18n/permissionReasonText';
+
 // ============================================================================
 // Permission Types
 // ============================================================================
@@ -69,6 +71,8 @@ export enum HostReasonCode {
   PermissionPeerOriginConfirmationRequired = 'PERMISSION_PEER_ORIGIN_CONFIRMATION_REQUIRED',
   PermissionDeniedPeermsgLaunder = 'PERMISSION_DENIED_PEERMSG_LAUNDER',
   PermissionLaunderRetryConfirmationRequired = 'PERMISSION_LAUNDER_RETRY_CONFIRMATION_REQUIRED',
+  PermissionBrowserSubmitClickConfirmationRequired = 'PERMISSION_BROWSER_SUBMIT_CLICK_CONFIRMATION_REQUIRED',
+  PermissionBrowserKeySubmitConfirmationRequired = 'PERMISSION_BROWSER_KEY_SUBMIT_CONFIRMATION_REQUIRED',
   PermissionDeniedTimeout = 'PERMISSION_DENIED_TIMEOUT',
   PermissionDeniedCancelled = 'PERMISSION_DENIED_CANCELLED',
   PermissionDeniedFailClosed = 'PERMISSION_DENIED_FAIL_CLOSED',
@@ -159,6 +163,16 @@ export interface PermissionRequestOrigin {
     strict?: boolean;
     source?: import('./agentSkill').SkillSource;
   };
+  /**
+   * Host-only parallel tool-batch correlation used when an environment blocker
+   * withdraws sibling approval waiters. Consumed before the request is emitted
+   * or persisted; never part of the renderer/ledger contract.
+   */
+  toolBatch?: {
+    runId: string;
+    batchId: string;
+    toolCallId: string;
+  };
 }
 
 // 权限请求
@@ -193,6 +207,8 @@ export interface PermissionRequest {
    */
   sourceMessageId?: string;
   forceConfirm?: boolean;
+  /** Host-only opening read scope. Missing mail account means all accounts. */
+  privateRead?: { category: 'mail' | 'calendar' | 'reminders' | 'meeting_records'; account?: string };
   /**
    * N-RESIDENT-SCHEDULE-KEEPALIVE-DAEMON-FU1 返修 r2：forceConfirm 的成因标记。
    * true 仅当 W3 写边界 ask（boundaryAskForcesConfirmation）是唯一成因且无 peer 触发；
@@ -203,12 +219,32 @@ export interface PermissionRequest {
   type: PermissionType;
   tool: string;
   details: {
+    /** Built only by the host from the intercepted request. */
+    demoSend?: import('./demoRun').DemoSend;
+    screenshotSend?: {
+      provider: string;
+      model: string;
+      scope: 'screen' | 'window' | 'region';
+      sha256: string;
+      toolCallId?: string;
+    };
     /** Raw id of the plugin that registered this tool, when applicable. */
     pluginId?: string;
     /** Host-resolved display name of the plugin that registered this tool. */
     pluginName?: string;
     /** Host-only snapshot field names: prefilled context, not proposed update arguments. */
     calendarApprovalSnapshotFields?: string[];
+    /**
+     * Host-owned exact native calendar read scopes presented together on one batch confirmation card.
+     * Renderer displays this list; it must never be trusted from tool/model arguments.
+     */
+    calendarBatchReadScopes?: Array<{
+      action: 'get_status' | 'list_calendars' | 'list_events';
+      calendar?: string;
+      from_ms?: number;
+      to_ms?: number;
+      limit?: number;
+    }>;
     /** Host-resolved only; true when outbound sensitive data was masked. */
     outboundMasked?: boolean;
     /** Host-resolved card annotation for the same draft after a restart. */
@@ -230,6 +266,10 @@ export interface PermissionRequest {
     toolName?: string;
     /** Host catalog classification; never trusted from tool arguments or renderer input. */
     connectorAccess?: { connectorId: string; connectorName: string; access: 'read' | 'write' };
+    /** Host-owned: which document, sheet and cells an online-document write changes; never trusted from tool arguments. */
+    connectorWriteTarget?: import('./connectorWriteTarget').ConnectorWriteTarget;
+    /** Host-owned classification for built-in in-process MCP connectors; never trusted from tool arguments. */
+    localConnector?: { serverId: string; action?: 'read' | 'write' | 'delete' };
     purpose?: string;
     /** Host-owned quote of the user message of the turn that started this call; never trusted from tool arguments. */
     userRequest?: { text: string; truncated: boolean };
@@ -246,6 +286,8 @@ export interface PermissionRequest {
     affectedFileCount?: number;
     /** Host-owned：details.path 按真实上传 / 临时根分类的结论；渲染层只据此用位置词显示。 */
     pathDisplay?: { path: string; kind: 'upload' | 'temp'; rest: string };
+    /** Host-owned: one pathDisplay per params.paths entry (same index); unclassified entries are empty (null after JSON). */
+    pathDisplays?: Array<{ path: string; kind: 'upload' | 'temp'; rest: string } | null | undefined>;
     /**
      * Host 对 file_path 做 path.resolve + stat 后的目标种类。
      * 渲染层只消费：device 出设备文案；regular / unknown / 缺省一律覆盖警告。
@@ -260,6 +302,10 @@ export interface PermissionRequest {
     commandGrantTarget?: string | null;
     /** Host-only：这次询问时已记住的授权本可放行（没有任何强制确认）。同任务后来点的授权覆盖到它时自动放行。 */
     grantEligible?: boolean;
+    /** Host-only：点允许后同类操作会被长期记住，卡上写「始终允许」；缺省只管这一次。 */
+    alwaysAllow?: boolean;
+    /** 「始终允许」管到哪个文件夹（host 算出，覆盖模型自报）。 */
+    folderGrant?: string;
     /** Host-only action + exact origin; null means one-time permission only. */
     browserSessionGrant?: { target: string | null; previousOrigins: string[] };
     /**
@@ -533,28 +579,28 @@ export enum PermissionRequestReason {
  * switch 穷尽所有枚举值，
  * 末尾的 `never` 守卫保证：未来给枚举新增值却忘了补文案时，TypeScript 编译报错。
  */
-export function permissionReasonText(code: PermissionRequestReason): string {
+export function permissionReasonText(code: PermissionRequestReason, language: 'zh' | 'en' = 'zh'): string {
   switch (code) {
     case PermissionRequestReason.FileWriteOutsideWorkspace:
-      return '写入工作区外的文件';
+      return permissionReasonCopy.FileWriteOutsideWorkspace[language];
     case PermissionRequestReason.FileWriteOutsideHome:
-      return 'This writes outside your home folder. Full access still asks before writing there.';
+      return permissionReasonCopy.FileWriteOutsideHome[language];
     case PermissionRequestReason.ProtectedSettingsWrite:
-      return 'This changes files that protect Neo’s settings and permissions. Full access still asks before changing them.';
+      return permissionReasonCopy.ProtectedSettingsWrite[language];
     case PermissionRequestReason.OutboundSend:
-      return 'This sends information to someone or to an external service. Full access still asks before sending.';
+      return permissionReasonCopy.OutboundSend[language];
     case PermissionRequestReason.UncertainWriteTargetWithPathDeny:
-      return '写目标无法解析且已配置路径禁止';
+      return permissionReasonCopy.UncertainWriteTargetWithPathDeny[language];
     case PermissionRequestReason.ShellHighRisk:
-      return '执行 Shell 命令';
+      return permissionReasonCopy.ShellHighRisk[language];
     case PermissionRequestReason.NetworkEgress:
-      return '访问外部网络资源';
+      return permissionReasonCopy.NetworkEgress[language];
     case PermissionRequestReason.McpTool:
-      return '调用 MCP 服务器工具';
+      return permissionReasonCopy.McpTool[language];
     case PermissionRequestReason.SensitiveStepHandback:
-      return '敏感步骤交回用户';
+      return permissionReasonCopy.SensitiveStepHandback[language];
     case PermissionRequestReason.Unknown:
-      return '此操作需要你的确认';
+      return permissionReasonCopy.Unknown[language];
     default: {
       // 穷尽性守卫：新增枚举值未补文案时此处编译报错
       const _exhaustive: never = code;

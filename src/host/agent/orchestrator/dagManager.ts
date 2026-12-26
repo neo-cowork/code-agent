@@ -4,12 +4,15 @@
 
 import type { AgentEvent } from '../../../shared/contract';
 import type { DAGVisualizationEvent, TaskStatusEventData } from '../../../shared/contract/dagVisualization';
+import { isTerminalAgentError } from '../../../shared/utils/agentErrorClassification';
 
 /**
  * 根据 AgentEvent 类型生成对应的 DAG 任务状态更新
  * @returns TaskStatusEventData or null if event type doesn't map to a status update
  */
-export function mapAgentEventToDAGStatus(event: AgentEvent): TaskStatusEventData | null {
+export function mapAgentEventToDAGStatus(
+  event: Pick<AgentEvent, 'type'> & { data?: unknown },
+): TaskStatusEventData | null {
   switch (event.type) {
     case 'turn_start':
       return {
@@ -36,6 +39,9 @@ export function mapAgentEventToDAGStatus(event: AgentEvent): TaskStatusEventData
       };
 
     case 'error':
+      if (!isTerminalAgentError(event.data)) {
+        return null;
+      }
       return {
         type: 'task:status',
         taskId: 'main',

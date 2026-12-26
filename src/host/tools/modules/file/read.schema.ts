@@ -4,33 +4,34 @@ import type { ToolSchema } from '../../../protocol/tools';
 export const readSchema: ToolSchema = {
   name: 'Read',
   description:
-    'Never Bash cat/head/tail; Read text with line numbers. ' +
-    'One field, version, or config value: Read limit=20 of that file. ' +
-    'Grep must set path to that file, never the repo. ' +
-    'default 2000 is wrong for one value. ' +
-    'file_path accepts "<path> offset=N limit=N" or "<path> lines N-M". ' +
-    'Early stop names unread lines. ' +
-    'Dirs: ListDirectory or Glob. Missing: report, do not create.',
+    'Read named files directly by workspace-relative or absolute path. No Glob first. Never Bash cat/head/tail. Count lines excluding the empty row added by a final newline. ' +
+    'One value/version: limit=20, default 2000 is wrong. Grep this file, never the repo. ' +
+    'Path suffix: offset=N limit=N or lines N-M. Reports unread lines. Dirs: Glob. Missing: never create.',
   outputSchema: { type: 'string' },
   inputSchema: {
     type: 'object',
     properties: {
       file_path: {
         type: 'string',
-        description: 'Path; ~ expands.',
+        description: 'Path (~ allowed).',
       },
       offset: {
         type: 'number',
-        description: 'First line, 1-indexed. Default 1.',
+        description: 'From line 1.',
       },
       limit: {
         type: 'number',
-        description: 'Line count. Default 2000. One value: small limit.',
+        description: 'Default 2000; small limit for one value.',
       },
       encoding: {
         type: 'string',
         enum: ['utf-8', 'gbk'],
-        description: 'gbk if GBK.',
+      },
+      scan: {
+        type: 'object',
+        description: 'Case-sensitive literal to EOF unless limited. Repeat args with cursor=next.',
+        properties: { literal: { type: 'string' }, cursor: { type: 'string' } },
+        required: ['literal'],
       },
     },
     required: ['file_path'],

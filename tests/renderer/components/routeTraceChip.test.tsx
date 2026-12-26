@@ -1,10 +1,52 @@
+// @vitest-environment jsdom
 import React from 'react';
+import { cleanup, render } from '@testing-library/react';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { RouteTraceChip } from '../../../src/renderer/components/features/chat/RouteTraceChip';
 
+const initialLanguage = useAppStore.getState().language;
+
 afterEach(() => {
+  cleanup();
+  useAppStore.setState({ language: initialLanguage });
   vi.useRealTimers();
+});
+
+describe.each(['zh', 'en'] as const)('RouteTraceChip %s', (language) => {
+  const labels = language === 'zh'
+    ? ['能力切换', '视觉能力', '可用性降级']
+    : ['Capability switch', 'Vision needed', 'Model unavailable'];
+  it.each([
+    ['reasoning', 'capability-fallback', 'capability', 'reasoning', labels[0]],
+    ['other', 'capability-fallback', undefined, undefined, labels[0]],
+    ['legacy with kind', 'fallback-availability', 'capability', 'reasoning', labels[0]],
+    ['kind only', 'fallback-availability', 'capability', undefined, labels[0]],
+    ['capability only', 'fallback-availability', undefined, 'reasoning', labels[0]],
+    ['vision', 'capability-vision', undefined, undefined, labels[1]],
+    ['legacy vision', 'fallback-availability', 'capability', 'vision', labels[1]],
+    ['availability', 'fallback-availability', 'availability', undefined, labels[2]],
+    ['legacy without kind', 'fallback-availability', undefined, undefined, labels[2]],
+  ] as const)('%s (%s, %s, %s) → %s checks text-badge-warning and icon', (
+    _name, reason, fallbackKind, fallbackCapability, label,
+  ) => {
+    useAppStore.setState({ language });
+    const { getByTestId } = render(<RouteTraceChip decision={{
+      requestedProvider: 'openai', requestedModel: 'source',
+      resolvedProvider: 'openai', resolvedModel: 'target',
+      role: null, billingMode: 'plan', fallbackFrom: 'openai/source',
+      reason, fallbackKind, fallbackCapability,
+    }} />);
+    const chip = getByTestId('route-trace-chip');
+    const warning = label === labels[2];
+    expect(chip.textContent).toContain(label);
+    expect(chip.textContent?.includes(labels[2])).toBe(warning);
+    expect(chip.classList.contains('text-badge-warning')).toBe(warning);
+    expect(chip.classList.contains('text-zinc-400')).toBe(!warning);
+    expect(chip.querySelector('.lucide-git-branch') !== null).toBe(!warning);
+    expect(chip.querySelector('.lucide-triangle-alert, .lucide-alert-triangle') !== null).toBe(warning);
+  });
 });
 
 describe('RouteTraceChip', () => {
@@ -72,20 +114,21 @@ describe('RouteTraceChip', () => {
     expect(html).toContain('不代表模型质量评分');
 	    expect(html).toContain('MCP');
     expect(html).toContain('github');
-    expect(html).toContain('本地估算少占 128 tokens 上下文');
+    expect(html).toContain('工具说明约占 128 个词元');
     expect(html).toContain('本地工具规格估算');
-    expect(html).toContain('字段 name/description/inputSchema');
+    expect(html).toContain('名称/说明/参数');
     expect(html).toContain('预览 3 个');
     expect(html).toContain('服务商用量');
-    expect(html).toContain('输入 1200 / 输出 80 tokens');
+    expect(html).toContain('输入 1200 / 输出 80 个词元');
     expect(html).toContain('合计 1280');
-    expect(html).toContain('上下文少占=本地估算');
+    expect(html).toContain('工具说明=本地估算');
     expect(html).toContain('用量=服务商用量');
     expect(html).toContain('无服务商回传的节省量');
-    expect(html).toContain('节省量是工具规格少占上下文的本地估算');
+    expect(html).toContain('工具说明的估算大小不等同服务商账单节省');
     expect(html).toContain('不等同服务商账单节省');
     expect(html).toContain('真实账单以服务商用量为准');
-    // host 原串仍是英文工程词，渲染层必须映射掉
+    expect(html).not.toContain('少占');
+    expect(html).not.toContain('inputSchema');
     expect(html).not.toContain('provider usage');
     expect(html).not.toContain('saved tokens');
 	  });
@@ -140,11 +183,12 @@ describe('RouteTraceChip', () => {
 	      }),
 	    );
 
-	    expect(html).toContain('服务商回传节省 42 tokens');
-	    expect(html).toContain('服务商回传的节省量');
+	    expect(html).toContain('服务商回传节省 42 个词元');
+	    expect(html).toContain('旧记录未确认是否提供');
+        expect(html).not.toContain('programmatic tool');
 	    expect(html).toContain('节省=服务商回传');
 	    expect(html).toContain('服务商已回传节省量');
-	    expect(html).toContain('输入 500 / 输出 50 tokens');
+	    expect(html).toContain('输入 500 / 输出 50 个词元');
 	    expect(html).not.toContain('不等同服务商账单节省');
 	  });
 
@@ -235,7 +279,8 @@ describe('RouteTraceChip', () => {
     expect(unknownHtml).toContain('计费跳过');
     expect(unknownHtml).toContain('未知计费');
     expect(unknownHtml).toContain('计费未知保守');
-    expect(unknownHtml).toContain('识别为简单任务，但 provider 计费方式未知，保守沿用主任务模型。');
+    expect(unknownHtml).toContain('识别为简单任务，但服务计费方式未知，保守沿用主任务模型。');
+    expect(unknownHtml).not.toContain('provider 计费方式未知');
   });
 
   it('shows external engine reliability in the expanded strategy details', () => {
@@ -429,5 +474,40 @@ describe('RouteTraceChip', () => {
     // server id 不上屏：cua-driver → 「电脑操作」（与右栏 MCP 行同词），已知 server → 友好名
     expect(html).toContain('2 个外部工具 · 电脑操作, Exa');
     expect(html).not.toContain('cua-driver');
+  });
+});
+
+describe.each(['zh', 'en'] as const)('programmatic evidence %s', language => {
+  it('separates offered, selected and completed from usage, estimates and old records', () => {
+    useAppStore.setState({ language });
+    const zh = language === 'zh';
+    const show = (programmaticEvidence?: { workflowExperiment: boolean; selected?: boolean; succeeded?: boolean }) => {
+      const { getByTestId, unmount } = render(<RouteTraceChip defaultExpanded defaultDiagnosticsExpanded decision={{
+        requestedProvider: 'test', requestedModel: 'source', resolvedProvider: 'test', resolvedModel: 'target',
+        role: null, billingMode: 'unknown', fallbackFrom: null, reason: 'strategy-main',
+        toolStrategy: {
+          visibleToolCount: 5, mcpToolCount: 0, programmaticToolCalling: 'available', programmaticToolCount: 2,
+          programmaticEvidence,
+          tokenSavings: {
+            status: 'estimated', savedTokens: 45,
+            providerUsage: { source: 'model-response-usage', inputTokens: 80, outputTokens: 17 },
+          },
+        },
+      }} />);
+      const panel = getByTestId('route-tool-diagnostics');
+      const text = panel.textContent;
+      expect(panel.firstElementChild?.textContent).not.toMatch(/45|80|17|节省|saved/i);
+      unmount();
+      return text;
+    };
+    expect(show()).toContain(zh ? '旧记录未确认' : 'Availability unknown');
+    const offered = show({ workflowExperiment: false });
+    expect(offered).toContain(zh ? '可调用 2 个工具' : '2 callable tools');
+    expect(offered).toContain(zh ? '输入 80 / 输出 17' : '80 input / 17 output');
+    expect(offered).toContain(zh ? '工具说明约占 45' : 'definitions take about 45');
+    expect(offered).not.toMatch(/已选择|成功|节省|Selected|Succeeded|saved/i);
+    expect(show({ workflowExperiment: false, selected: true })).toContain(zh ? '已选择' : 'Selected');
+    expect(show({ workflowExperiment: false, selected: true, succeeded: false })).toContain(zh ? '未成功' : 'Failed');
+    expect(show({ workflowExperiment: false, selected: true, succeeded: true })).toContain(zh ? '已成功' : 'Succeeded');
   });
 });

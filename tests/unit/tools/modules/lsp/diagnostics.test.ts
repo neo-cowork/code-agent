@@ -19,6 +19,7 @@ const getLSPManagerMock = vi.fn();
 
 vi.mock('../../../../../src/host/lsp', () => ({
   getLSPManager: () => getLSPManagerMock(),
+  getLSPManagerForFile: () => null,
 }));
 
 import { diagnosticsModule } from '../../../../../src/host/tools/modules/lsp/diagnostics';

@@ -22,6 +22,7 @@ import {
   type JevQuestionSpec,
 } from '../../../shared/constants/jevQuestions';
 import { guardSensitiveText } from '../../security/sensitiveDataGuard';
+import { runWithHookIsolation } from '../../hooks/hookIsolation';
 import {
   POST_LAUNCH_JUDGE_DIMENSIONS,
   POST_LAUNCH_JUDGE_VERSION,
@@ -342,7 +343,7 @@ function jevVerdict(
 
 /**
  * 四个应判维全部决断才 fullyDecided；任一弃权 / cannot_tell / 形状不对则升级。
- * 空 toolCalls 改问 no_tools_but_needed：≥0.65 → tools=0，≤0.35 → tools 跳过（仍算决断），中间弃权。
+ * 空 toolCalls 改问 no_tools_but_needed：≥0.85 → tools=0，≤0.15 → tools 跳过（仍算决断），中间弃权。
  * userPromptSource=none 则 goal 不是应判维。已决断维写进 verdict，供预算停评时保留。
  */
 function decidePrescreen(
@@ -435,41 +436,43 @@ export async function judgePostLaunchTurn(
   input: PostLaunchJudgeInput,
   llmCall: PostLaunchJudgeLlmCall,
 ): Promise<PostLaunchJudgeVerdict> {
-  const source = resolveUserPrompt(input.turn, input.carriedUserPrompt).userPromptSource;
-  const state = projectTurnForJudge(input.turn, input.signals, input.carriedUserPrompt);
-  let prescreenCalled = false;
-  let prescreenCostUsd = 0;
-  const finish = (verdict: PostLaunchJudgeVerdict): PostLaunchJudgeVerdict =>
-    prescreenCalled ? { ...verdict, prescreenCalled: true, prescreenCostUsd } : verdict;
+  return runWithHookIsolation({ mode: 'isolated', reason: 'post_launch_judge' }, async () => {
+    const source = resolveUserPrompt(input.turn, input.carriedUserPrompt).userPromptSource;
+    const state = projectTurnForJudge(input.turn, input.signals, input.carriedUserPrompt);
+    let prescreenCalled = false;
+    let prescreenCostUsd = 0;
+    const finish = (verdict: PostLaunchJudgeVerdict): PostLaunchJudgeVerdict =>
+      prescreenCalled ? { ...verdict, prescreenCalled: true, prescreenCostUsd } : verdict;
 
-  try {
-    if (input.prescreen) {
-      prescreenCostUsd = estimatePostLaunchPrescreenUsd(input.turn, input.signals, input.carriedUserPrompt);
-      let partial: PostLaunchJudgeVerdict | undefined;
-      try {
-        prescreenCalled = true;
-        const answers = await input.prescreen(state, buildPrescreenQuestions(state, source));
-        const decided = decidePrescreen(state, source, answers);
-        if (decided.fullyDecided) return finish(applyGoalAbstainWhenNone(decided.verdict, source));
-        partial = applyGoalAbstainWhenNone(decided.verdict, source);
-      } catch {
-        // Jev 抛错 / 超时 / 形状不对：能升级则视同全弃权走生成式；预算不够升级则
-        // 走既有 judge_error，避免落库成 jev 四维全 null 且不计 judgeUnavailableTurns。
-        if (input.canEscalate && !input.canEscalate()) {
-          return finish(unavailable('judge_error', 'Jev 初筛失败且预算不够升级生成式', JEV_JUDGE_MODEL));
+    try {
+      if (input.prescreen) {
+        prescreenCostUsd = estimatePostLaunchPrescreenUsd(input.turn, input.signals, input.carriedUserPrompt);
+        let partial: PostLaunchJudgeVerdict | undefined;
+        try {
+          prescreenCalled = true;
+          const answers = await input.prescreen(state, buildPrescreenQuestions(state, source));
+          const decided = decidePrescreen(state, source, answers);
+          if (decided.fullyDecided) return finish(applyGoalAbstainWhenNone(decided.verdict, source));
+          partial = applyGoalAbstainWhenNone(decided.verdict, source);
+        } catch {
+          // Jev 抛错 / 超时 / 形状不对：能升级则视同全弃权走生成式；预算不够升级则
+          // 走既有 judge_error，避免落库成 jev 四维全 null 且不计 judgeUnavailableTurns。
+          if (input.canEscalate && !input.canEscalate()) {
+            return finish(unavailable('judge_error', 'Jev 初筛失败且预算不够升级生成式', JEV_JUDGE_MODEL));
+          }
+          partial = applyGoalAbstainWhenNone(
+            jevVerdict({ goal: null, orchestration: null, tools: null, permission: null }, ''),
+            source,
+          );
         }
-        partial = applyGoalAbstainWhenNone(
-          jevVerdict({ goal: null, orchestration: null, tools: null, permission: null }, ''),
-          source,
-        );
+        if (input.canEscalate && !input.canEscalate()) return finish(partial);
       }
-      if (input.canEscalate && !input.canEscalate()) return finish(partial);
+      const verdict = parseVerdict(
+        await llmCall(buildPostLaunchJudgePrompt(input.turn, input.signals, input.carriedUserPrompt)),
+      );
+      return finish(applyGoalAbstainWhenNone(verdict, source));
+    } catch (error) {
+      return finish(unavailable('judge_error', error instanceof Error ? error.message : String(error), 'unknown'));
     }
-    const verdict = parseVerdict(
-      await llmCall(buildPostLaunchJudgePrompt(input.turn, input.signals, input.carriedUserPrompt)),
-    );
-    return finish(applyGoalAbstainWhenNone(verdict, source));
-  } catch (error) {
-    return finish(unavailable('judge_error', error instanceof Error ? error.message : String(error), 'unknown'));
-  }
+  });
 }

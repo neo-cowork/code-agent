@@ -29,7 +29,7 @@ import type {
   UpdateProjectInput,
 } from '@shared/contract/project';
 import type { ArtifactIssue, ArtifactIssueStatus } from '@shared/contract/productClosure';
-import ipcService from './ipcService';
+import ipcService, { DomainInvokeError } from './ipcService';
 import { notifyProjectSpaceList } from './projectSpaceListEvents';
 
 export async function listProjects(includeArchived = false): Promise<Project[]> {
@@ -128,6 +128,42 @@ export async function createProject(input: CreateProjectInput): Promise<Project>
 
 export async function getProjectDetail(projectId: string): Promise<ProjectDetail> {
   return ipcService.invokeDomain<ProjectDetail>(IPC_DOMAINS.PROJECT, 'detail', { projectId });
+}
+
+// A missing primary normally fails the host's trust or writability check even
+// when adding an additional source. In that case submit the final set atomically
+// under the same revision and all of updateProject's normal safeguards.
+export async function replaceMissingProjectFolder(projectId: string, path: string): Promise<ProjectDetail> {
+  const detail = await getProjectDetail(projectId);
+  const { project, sources } = detail;
+  const old = sources.find(source => source.role === 'primary');
+  if (old?.trustFailureKind !== 'source_missing') throw new Error('Primary folder changed');
+  const revision = project.sourceRevision ?? 0;
+  let added: ProjectDetail;
+  try {
+    added = await ipcService.invokeDomain<ProjectDetail>(IPC_DOMAINS.PROJECT, 'addSource', { projectId, revision, path });
+  } catch (error) {
+    if (!(error instanceof DomainInvokeError)) throw error;
+    // Folder trust resolves the retained primary with realpath before it
+    // can return a typed trust error for a deleted directory.
+    const missingPath = error.code === 'PROJECT_ERROR' && error.message.startsWith('ENOENT:');
+    if (!missingPath && error.code !== 'PROJECT_UPDATE_FOLDER_TRUST'
+      && error.code !== 'PROJECT_UPDATE_PRIMARY_UNWRITABLE') throw error;
+    return updateProject({
+      projectId, revision, name: project.name, description: project.description,
+      sources: sources.map(source => source.id === old.id
+        ? { path, role: 'primary', access: 'read_write' }
+        : { id: source.id, path: source.path, role: source.role, access: source.access, trustState: source.trustState }),
+    });
+  }
+  const next = added.sources.find(source => !sources.some(existing => existing.id === source.id));
+  if (!next) throw new Error('Missing added source');
+  const promoted = await ipcService.invokeDomain<ProjectDetail>(IPC_DOMAINS.PROJECT, 'setPrimarySource', {
+    projectId, revision: added.project.sourceRevision, sourceId: next.id,
+  });
+  return ipcService.invokeDomain<ProjectDetail>(IPC_DOMAINS.PROJECT, 'removeSource', {
+    projectId, revision: promoted.project.sourceRevision, sourceId: old.id,
+  });
 }
 
 export async function getProjectSourceGitStates(projectId: string): Promise<ProjectSourceGitState[]> {

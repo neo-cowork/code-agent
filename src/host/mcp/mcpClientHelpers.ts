@@ -5,6 +5,7 @@
 import type { ToolResult } from '../../shared/contract';
 import { CUA_DRIVER_SERVER_NAME } from './types';
 import { CUA_READONLY_TOOLS } from './cuaSessionLock';
+import type { CuaTakeoverOwner } from './cuaTakeoverWindow';
 import { isCuaStateV2Enabled } from './cuaStateConfig';
 
 import type { McpAppToolResult } from '../../shared/contract/mcpApp';
@@ -24,6 +25,7 @@ export interface MCPToolCallOptions {
   cuaStatefulFacade?: boolean;
   cuaPrivateGoalPayload?: boolean;
   cuaLockScope?: string; // Surface Session owner for input lock and trajectory budget.
+  cuaTakeover?: CuaTakeoverOwner; // Run that operates the desktop, and where its takeover signal goes.
 }
 
 export function isAbortError(error: unknown): boolean {

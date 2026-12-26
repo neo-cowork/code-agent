@@ -45,7 +45,8 @@ const DECIDE_LIMITS = {
   maxChoiceOptions: 8,
   minScoreTiers: 2,
   maxScoreTiers: 6,
-  defaultSureMin: 0.7,
+  /** 绑 JEV_MODEL（jev-1.16.0），换版本先重跑 docs/research/assets/2026-12-17-jev-1.16/decide-samples.json。 */
+  defaultSureMin: 0.85,
 } as const;
 
 const NO_ROUTE_ERROR =

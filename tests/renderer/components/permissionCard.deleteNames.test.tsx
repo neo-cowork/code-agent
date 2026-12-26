@@ -4,7 +4,7 @@
 // 命令同时显示确切目标与匹配范围，单文件删除保持原句。走 PermissionCard 的真实渲染路径。
 import React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import type { PermissionRequest } from '../../../src/shared/contract';
 
 const i18nState = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
@@ -84,7 +84,7 @@ describe('PermissionCard delete consequence names', () => {
   it.each([
     ['zh', '删除 old-notes.txt', '允许删除 old-notes.txt？', '将永久删除 old-notes.txt，不进回收站。'],
     ['en', 'Delete old-notes.txt', 'Allow deleting old-notes.txt?', 'Permanently deletes old-notes.txt without using Trash.'],
-  ] as const)('%s: shows the single file name on a folded card', (language, title, question, consequence) => {
+  ] as const)('%s: names the single file in the question and keeps the full command below', (language, title, question, consequence) => {
     const target = '/Users/example/outside/old-notes.txt';
     const request: PermissionRequest = {
       ...rmRequest('delete-one', `rm "${target}"`),
@@ -102,9 +102,9 @@ describe('PermissionCard delete consequence names', () => {
     expect(consequenceOf(request, language)).toBe(consequence);
     expect(screen.getByText(title, { exact: true })).toBeTruthy();
     expect(screen.getByText(question, { exact: true })).toBeTruthy();
-    const card = screen.getByTestId('permission-card');
-    expect(screen.queryByTestId('permission-card-details-scroll')).toBeNull();
-    for (const path of ['/Users/', '~/', target]) expect(card.textContent).not.toContain(path);
+    const face = screen.getByTestId('permission-card-face');
+    for (const path of ['/Users/', '~/', target]) expect(face.textContent).not.toContain(path);
+    expect(within(screen.getByTestId('permission-card-details-scroll')).getByText(`rm "${target}"`)).toBeTruthy();
   });
 
   it.each([
@@ -129,21 +129,19 @@ describe('PermissionCard delete consequence names', () => {
     expect(screen.getByText('运行命令', { exact: true })).toBeTruthy();
     expect(screen.getByText('允许执行这条命令？', { exact: true })).toBeTruthy();
     const details = screen.getByTestId('permission-card-details-scroll');
-    expect(details.closest('[data-view-mode]')?.getAttribute('data-view-mode')).toBe('expanded');
     expect(within(details).getByText(command).closest('[hidden], [aria-hidden="true"]')).toBeNull();
   });
 
   it.each([
-    ['zh', '这条命令没有指定要删除的文件，不会删除任何文件。', '更多选项与详情'],
-    ['en', 'This command names no file, so it deletes nothing.', 'More options & details'],
-  ] as const)('%s: rm --help displays the no-file consequence and keeps the command in details', (language, expected, expandLabel) => {
+    ['zh', '这条命令没有指定要删除的文件，不会删除任何文件。'],
+    ['en', 'This command names no file, so it deletes nothing.'],
+  ] as const)('%s: rm --help displays the no-file consequence and keeps the command in details', (language, expected) => {
     const request = {
       ...plainRmFiveLogs,
       id: 'delete-no-target',
       details: { command: 'rm --help' },
     };
     expect(consequenceOf(request, language)).toBe(expected);
-    fireEvent.click(screen.getByRole('button', { name: expandLabel }));
     expect(screen.getByText('rm --help', { exact: true }).textContent).toBe('rm --help');
   });
 
@@ -178,16 +176,15 @@ describe('PermissionCard delete consequence names', () => {
   });
 
   it.each([
-    ['zh', '将写入 notes.txt（约 1 个文件），可能覆盖现有内容。', '更多选项与详情'],
-    ['en', 'Writes notes.txt (1 file) and may overwrite existing content.', 'More options & details'],
-  ] as const)('%s: rm --help > notes.txt names the truncated file and keeps the command', (language, expected, expandLabel) => {
+    ['zh', '将写入 notes.txt（约 1 个文件），可能覆盖现有内容。'],
+    ['en', 'Writes notes.txt (1 file) and may overwrite existing content.'],
+  ] as const)('%s: rm --help > notes.txt names the truncated file and keeps the command', (language, expected) => {
     const request = {
       ...plainRmFiveLogs,
       id: 'delete-redirect',
       details: { command: 'rm --help > notes.txt' },
     };
     expect(consequenceOf(request, language)).toBe(expected);
-    fireEvent.click(screen.getByRole('button', { name: expandLabel }));
     expect(screen.getByText('rm --help > notes.txt', { exact: true }).textContent).toBe('rm --help > notes.txt');
   });
 

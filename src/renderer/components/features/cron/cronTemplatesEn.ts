@@ -4,9 +4,7 @@
 // 手写英文版（方案 A1）：不用模型翻译——非确定性会改写契约标记。与中文版逐段对译，
 // 以下字节必须与中文版/host 注入完全一致，不许翻译：
 //   - <cron_snapshot>…</cron_snapshot> / <cron_alert>…</cron_alert> 标签；
-//   - 工具与字段名：mail_send、mail_draft、calendar_create_event、calendar_update_event、
-//     calendar_delete_event、appTableRecord.search、start_time、end_time、app_token、
-//     table_id、record_id；
+//   - 飞书工具与字段名：appTableRecord.search、start_time、end_time、app_token、table_id、record_id；
 //   - host 注入的时间锚标签「今天本地 00:00」「次日本地 00:00」（cronAgentPrompt.ts
 //     注入的中文标签本身，英文任务照抄这两个值）；
 //   - 晨间分诊契约行：块头 "Draft N (not sent)"、失败腿 "Not read: <source>"、
@@ -15,13 +13,17 @@
 // 本文件只进 en 档；zh 输出与 cronTemplates.ts 内的中文原文逐字节相同。
 // ============================================================================
 
+import { TODAY_MIDNIGHT_LABEL, TOMORROW_MIDNIGHT_LABEL } from '@shared/i18n/cronTimeAnchorLabels';
+import { MORNING_TRIAGE_READ_ONLY_EN } from '../../../i18n/morningTriageReadOnly';
+
 /** 晨间分诊未绑定角色时的提示词（en）。结构与中文 MORNING_TRIAGE_BASE_PROMPT 逐段对应。 */
 const MORNING_TRIAGE_BASE_PROMPT_EN =
   'Please give me a morning triage of my unread email, instant messages, and calendar changes since last night. ' +
   'First take stock of the connections I currently have (mail, IM, calendar) and use whatever is available. ' +
   'Sort the items worth attention into three tiers — "Must handle today" / "Can wait" / "Just so you know" — with at most 5 items per tier, picking the most important ones; for each item, one sentence on what it is and why it belongs in that tier. ' +
   'If there is nothing to handle or worth knowing this morning, say so plainly as "Nothing needs attention this morning"; do not pad with filler items and do not produce an empty list. ' +
-  'Sources that are connected but failed to read this run (mail/IM/calendar) must each be named in the output as "Not read: <source>"; a read failure must never be reported as "Nothing needs attention this morning". ' +
+  'In both the final reply and the run summary, keep findings from sources read first. Whether some or all sources are disconnected or a connected source failed to read, give each unread source its own line starting with "Not read: <source>" (Mail, Calendar, WeChat/IM), with the specific reason and next step. ' +
+  'For disconnected mail or calendar, point to Connectors. If a personal chat line is provided, use it verbatim for WeChat/IM just once in each. A read failure must never be reported as "Nothing needs attention this morning". ' +
   'If there are no mail/IM/calendar connections at all, do not report an error: state in the output which connections are missing and what each would add, and suggest that I connect them in Settings.';
 
 /** 绑了角色才追加的起草规则（en）。块头/回复指令是契约行，见文件头注。 */
@@ -32,7 +34,7 @@ const MORNING_TRIAGE_DRAFTING_BLOCK_EN =
   'The third line is only the subject, without the word "Subject". From the fourth line until the next block is the body; do not write the word "Body" there; write the body in the language of the sender\'s email, with a tone that follows the injected role memory. ' +
   'Mark the source at the end of every item: for email, "(source: sender · subject)"; for calendar events, "(source: event title · time)". ' +
   'Compare today\'s calendar events pairwise and name every overlapping pair — for example, when a call lands mid-flight, write "Schedule conflict: the 14:00 call overlaps the 13:30 flight (source: calendar)". ' +
-  'Do not call mail_send or mail_draft, do not call calendar_create_event, calendar_update_event, calendar_delete_event, or any tool that would create, modify, or delete calendar events; drafts live only in this morning brief and must not be sent out. ' +
+  `${MORNING_TRIAGE_READ_ONLY_EN} ` +
   'On a final line of its own, tell the user: to file one of these into the mailbox, reply "save draft N" in this conversation, where N is the draft number.';
 
 function morningTriagePromptEn(values: Record<string, string>): string {
@@ -41,10 +43,6 @@ function morningTriagePromptEn(values: Record<string, string>): string {
     ? `${MORNING_TRIAGE_BASE_PROMPT_EN}\n${MORNING_TRIAGE_DRAFTING_BLOCK_EN}`
     : MORNING_TRIAGE_BASE_PROMPT_EN;
 }
-
-/** host 注入的时间锚标签（cronAgentPrompt.ts 原文，不翻译——见文件头注）。 */
-const TODAY_MIDNIGHT_LABEL = '今天本地 00:00';
-const TOMORROW_MIDNIGHT_LABEL = '次日本地 00:00';
 
 // 带用户输入的三个构造器先具名再入表：对象字面量里 kebab 键直接挂箭头函数会被
 // @typescript-eslint/naming-convention 按 objectLiteralMethod 判红（CI 实红），

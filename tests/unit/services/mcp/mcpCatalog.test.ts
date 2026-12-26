@@ -12,6 +12,7 @@ import {
   mergeMcpCatalogWithBuiltinOfficialFeatured,
 } from '../../../../src/shared/constants/mcpCatalog';
 import { getBuiltinConfig } from '../../../../src/host/services/cloud/builtinConfig';
+import { classifyConnectorTool } from '../../../../src/host/permissions/connectorToolAccess';
 import { getEntryAction } from '../../../../src/renderer/components/features/settings/tabs/McpDiscoverTab';
 
 describe('recommended MCP catalog integrity', () => {
@@ -85,6 +86,7 @@ describe('recommended MCP catalog integrity', () => {
       'tencent-docs-oa': ['http', 'https://saas.docs.qq.com/api/v6/open/agent/mcp', 'oauth'],
       'tencent-survey': ['http', 'https://wj.qq.com/api/v2/mcp', 'oauth'],
       'tencent-weiyun': ['http', 'https://www.weiyun.com/api/v3/mcpserver', 'oauth'],
+      kdocs: ['http', 'https://mcp-center.wps.cn/skill_hub/mcp', 'wps-personal'],
       'tencent-map': ['sse', 'https://mcp.map.qq.com/sse?key=${TENCENT_MAP_KEY}&format=0', undefined],
     } as const;
 
@@ -98,9 +100,36 @@ describe('recommended MCP catalog integrity', () => {
     expect(findRecommendedMcpServer('notion')?.connection?.auth).toBe('oauth');
     expect(findRecommendedMcpServer('figma')?.connection?.auth).toBe('oauth');
 
-    for (const excludedId of ['qq-mail', 'kdocs', 'github-remote']) {
+    for (const excludedId of ['qq-mail', 'github-remote']) {
       expect(findRecommendedMcpServer(excludedId)).toBeUndefined();
     }
+  });
+
+  it('lists Kingsoft Docs as a browser sign-in connector with exactly five read tools', () => {
+    const entry = findRecommendedMcpServer('kdocs')!;
+    expect(entry).toMatchObject({
+      name: '金山文档',
+      displayNameEn: 'Kingsoft Docs',
+      category: 'office-collab',
+      builtin: false,
+      chinaDirect: true,
+      requiredCredentials: findRecommendedMcpServer('tencent-docs')!.requiredCredentials,
+      connection: { headers: { 'X-Skill-Version': '1.6.14' } },
+    });
+    expect(entry.readOnlyTools).toEqual([
+      'search_files',
+      'get_file_info',
+      'read_file',
+      'sheet.get_sheets_info',
+      'sheet.get_range_data',
+    ]);
+    expect(entry.logo).toBeUndefined();
+    expect(entry.tools).toBeUndefined();
+
+    const access = (tool: string) => classifyConnectorTool(`mcp__kdocs__${tool}`)?.access;
+    for (const tool of entry.readOnlyTools!) expect(access(tool.replace(/\./g, '_')), tool).toBe('read');
+    expect(access('sheet_range_data_batch_update')).toBe('write');
+    expect(access('sheet_update_range_data')).toBe('write');
   });
 
   it('groups servers by category preserving MCP_CATEGORIES order', () => {

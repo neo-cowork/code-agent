@@ -285,6 +285,8 @@ describe('win32：不取锁也不执行锁（平台裁剪）', () => {
     const originalPlatform = process.platform;
     Object.defineProperty(process, 'platform', { value: 'win32', configurable: true });
     try {
+      expect(acquireDaemonLock(dataDir)).toEqual({ acquired: true, pid: process.pid });
+      expect(fs.existsSync(path.join(dataDir, 'daemon.pid'))).toBe(false);
       // 现场还原返修前的死锁：pid 文件指着一个活进程（win32 下身份永远 unknown）。
       writePidRecord(dataDir, live.pid, psLstart(live.pid));
       expect(acquireDaemonLock(dataDir, 555)).toEqual({ acquired: true, pid: 555 });

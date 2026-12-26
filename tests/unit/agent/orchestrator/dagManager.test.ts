@@ -33,6 +33,25 @@ describe('dagManager', () => {
       expect(r?.completedAt).toEqual(expect.any(Number));
     });
 
+    it('terminal error payload → failed + completedAt', () => {
+      const r = mapAgentEventToDAGStatus({
+        type: 'error',
+        data: { code: 'RUN_FAILED', message: 'fatal failure' },
+      } as AgentEvent);
+      expect(r).toMatchObject({ taskId: 'main', status: 'failed' });
+      expect(r?.completedAt).toEqual(expect.any(Number));
+    });
+
+    it.each([
+      ['level=warning', { level: 'warning', message: 'recoverable warning' }],
+      ['severity=warning', { severity: 'warning', message: 'recoverable warning' }],
+      ['terminal=false', { terminal: false, message: 'normalized payload error' }],
+      ['nested terminal=false', { data: { terminal: false, message: 'nested warning' } }],
+    ])('recoverable error (%s) → null', (_label, data) => {
+      const r = mapAgentEventToDAGStatus({ type: 'error', data } as AgentEvent);
+      expect(r).toBeNull();
+    });
+
     it('未映射的事件类型 → null', () => {
       const r = mapAgentEventToDAGStatus({ type: 'tool_call' } as unknown as AgentEvent);
       expect(r).toBeNull();

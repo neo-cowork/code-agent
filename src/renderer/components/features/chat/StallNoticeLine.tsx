@@ -83,7 +83,8 @@ async function stopAndAskAgain(sessionId: string): Promise<void> {
 // agentRowFlagged：右栏专家行已经在提示「暂无进展」。此时 spawn_agent 的卡住提示让位给行徽标，
 // 其他工具的卡住提示照常显示；通知本身保留，行恢复后若仍卡住会重新露出，host 的 clear 照常清掉。
 // 「重试」只给模型阶段：等模型没回答时重新问一遍能换来回答；工具卡住时重问只会把同一步再跑一次。
-export const StallNoticeLine: React.FC<{ hidden?: boolean; agentRowFlagged?: boolean }> = ({
+export const StallNoticeLine: React.FC<{ direction?: string; hidden?: boolean; agentRowFlagged?: boolean }> = ({
+  direction,
   hidden = false,
   agentRowFlagged = false,
 }) => {
@@ -91,7 +92,7 @@ export const StallNoticeLine: React.FC<{ hidden?: boolean; agentRowFlagged?: boo
   const sessionId = useSessionStore((state) => state.currentSessionId);
   const [notice, setNotice] = useState<StallNotice | null>(null);
   const hiddenRef = useRef(hidden);
-  hiddenRef.current = hidden;
+  hiddenRef.current = hidden || Boolean(direction);
 
   useEffect(() => {
     const unsubscribe = ipcService.on(IPC_CHANNELS.STALL_NOTICE, (payload: StallNotice) => {
@@ -111,12 +112,12 @@ export const StallNoticeLine: React.FC<{ hidden?: boolean; agentRowFlagged?: boo
   }, [sessionId]);
 
   useEffect(() => {
-    if (hidden) setNotice(null);
-  }, [hidden]);
+    if (hidden || direction) setNotice(null);
+  }, [hidden, direction]);
 
-  if (!notice || hidden || !notice.level) return null;
-  if (agentRowFlagged && notice.detail === 'spawn_agent') return null;
-  const target = notice.sessionId ?? sessionId ?? undefined;
+  if (hidden || (!direction && !notice?.level)) return null;
+  if (!direction && agentRowFlagged && notice?.detail === 'spawn_agent') return null;
+  const target = notice?.sessionId ?? sessionId ?? undefined;
   // 与待决卡同一套聊天列外壳（chat-col-pad + max-w-3xl 居中），不再贴在主区最左边。
   return (
     <div className="w-full shrink-0 chat-col-pad">
@@ -124,8 +125,8 @@ export const StallNoticeLine: React.FC<{ hidden?: boolean; agentRowFlagged?: boo
         data-testid="stall-notice"
         className="mx-auto flex max-w-3xl items-center gap-2 px-1 py-1.5 text-[12px] text-zinc-500"
       >
-        <span>{stallNoticeText(notice, t)}</span>
-        {notice.phase === 'model' && target && (
+        <span>{direction ?? (notice && stallNoticeText(notice, t))}</span>
+        {!direction && notice?.phase === 'model' && target && (
           <Button
             size="sm"
             variant="ghost"

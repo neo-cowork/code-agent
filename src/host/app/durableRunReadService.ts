@@ -6,7 +6,8 @@ import {
   type RunInterruptCause,
   type RunStatus,
 } from '../../shared/contract/durableRun';
-import type { DurableResumeState, SessionStatus } from '../../shared/contract/session';
+import { wakeIdentity } from '../agent/wakeRejoin';
+import type { DurableResumeState, SessionStatus, SessionOrigin } from '../../shared/contract/session';
 import { isDurableResumeQueued } from '../runtime/durableRecoveryQueueState';
 import {
   readWithDurablePreference,
@@ -26,17 +27,21 @@ export interface DurableRunView {
   source: 'durable' | 'legacy';
   consumer: DurableRunConsumer;
   runId: string | null;
+  parentRunId?: string | null;
   sessionId: string;
   status: RunStatus | 'idle' | 'unknown';
   engine: RunEngineRef | null;
   terminal: boolean;
   abandonedParked?: true;
+  sessionFailedAfterChild?: true;
   attempt?: number;
   updatedAt?: number;
   interruptCause?: RunInterruptCause;
   autoResumeCount?: number;
   /** 本进程能否接手这条停靠 run（重启后未被认领的旧 run 为 false，「继续」会找不到它）。 */
   continuable?: boolean;
+  /** Whether the session currently has an actionable pending approval, question, or team launch gate. */
+  hasActionablePendingInput?: boolean;
   quotaWaitDueAt?: number;
   envBlocked?: RunEnvelope['envBlocked'];
 }
@@ -54,6 +59,7 @@ export class DurableRunReadService {
     readonly policy: DurableRunRolloutPolicy,
     private readonly reader: DurableRunFactReader | null,
     private readonly canContinueRun?: (runId: string) => boolean,
+    private readonly hasActionablePendingInput?: (sessionId: string) => boolean,
   ) {}
 
   async read(
@@ -69,6 +75,22 @@ export class DurableRunReadService {
     });
     if (selected.source !== 'durable') return mapLegacyRunView(consumer, sessionId, selected.value);
     const view = mapDurableRunView(consumer, selected.value);
+    // The latest durable row can be a helper. Its successful execution predates
+    // the resident parent's wake verdict, which has no durable row of its own.
+    const run = selected.value;
+    if (consumer === 'session_replay' && run.parentRunId && run.status === 'completed'
+      && this.reader?.hasSessionErrorAfter?.(sessionId, run.updatedAt)) {
+      view.sessionFailedAfterChild = true;
+    }
+    // A paused team keeps its checkpoint waiting for review after its parent has settled as failed.
+    // Nothing is running, so the parent decides. Recovery may re-stamp the child, never the parent.
+    if (consumer === 'session_replay' && run.parentRunId && run.status === 'waiting' && run.engine.kind === 'agent_team'
+      && (await this.reader?.get?.(run.parentRunId))?.status === 'failed') {
+      view.sessionFailedAfterChild = true;
+    }
+    if (consumer === 'session_replay' && this.hasActionablePendingInput) {
+      view.hasActionablePendingInput = this.hasActionablePendingInput(sessionId);
+    }
     return this.canContinueRun && view.runId ? { ...view, continuable: this.canContinueRun(view.runId) } : view;
   }
 
@@ -107,6 +129,7 @@ export function mapDurableRunView(consumer: DurableRunConsumer, envelope: RunEnv
     source: 'durable',
     consumer,
     runId: envelope.runId,
+    ...(envelope.parentRunId ? { parentRunId: envelope.parentRunId } : {}),
     sessionId: envelope.sessionId,
     status: envelope.status,
     engine: envelope.engine,
@@ -152,23 +175,41 @@ export function mapDurableRunToSessionStatus(
   return 'idle';
 }
 
-export function hasDurableWaitingApprovalRun(view: DurableRunView): boolean {
-  return view.source === 'durable' && view.status === 'waiting';
+function isParkedNativeWaitingRun(view: DurableRunView): boolean {
+  return view.source === 'durable'
+    && view.status === 'waiting'
+    && view.engine?.kind !== 'external_cli'
+    && view.interruptCause !== undefined
+    && view.interruptCause !== 'crash_or_quit';
 }
 
-export function projectDurableRunToSessionPayload(view: DurableRunView): {
+export function hasDurableWaitingApprovalRun(view: DurableRunView): boolean {
+  return view.source === 'durable' && view.status === 'waiting' && !isParkedNativeWaitingRun(view);
+}
+
+export function projectDurableRunToSessionPayload(view: DurableRunView, origin?: SessionOrigin): {
   status: SessionStatus;
   durableWaitingInput?: true;
   durableResume?: DurableResumeState;
 } {
-  const durableResume = projectDurableResumeState(view);
+  if (view.sessionFailedAfterChild) return { status: 'error' };
+  // The approval card is the only valid continuation control for an expert wake.
+  const durableResume = wakeIdentity(origin) && view.hasActionablePendingInput ? undefined : projectDurableResumeState(view);
+  const durableWaitingInput = view.hasActionablePendingInput === true
+    || (hasDurableWaitingApprovalRun(view) && durableResume?.mode !== 'continue');
+  // The first session.load may beat startup recovery. If it says running,
+  // the later list refresh cannot clear the live turn that hides Continue.
+  // Never advertise a stopped run as active while ownership is pending.
+  const stoppedBeforeClaim = view.interruptCause === 'user_stop'
+    && view.continuable === false && !durableWaitingInput;
+  const parked = isParkedNativeWaitingRun(view) && (Boolean(view.parentRunId) || stoppedBeforeClaim);
   return {
     status: view.status === 'cancelled' && view.abandonedParked
       ? 'cancelled'
-      : mapDurableRunToSessionStatus(view.status, durableResume),
-    ...(hasDurableWaitingApprovalRun(view) && durableResume?.mode !== 'continue'
-      ? { durableWaitingInput: true as const }
-      : {}),
+      : parked
+        ? 'interrupted'
+        : mapDurableRunToSessionStatus(view.status, durableResume),
+    ...(durableWaitingInput ? { durableWaitingInput: true as const } : {}),
     ...(durableResume ? { durableResume } : {}),
   };
 }
@@ -196,6 +237,18 @@ function projectDurableResumeState(view: DurableRunView): DurableResumeState | u
   }
   // 按停靠标记（ADR-075 修订二）：crash_or_quit 的 waiting 是等审批，不出「继续」。
   const canContinue = view.status === 'waiting' && view.continuable !== false && view.interruptCause !== 'crash_or_quit';
+  // 租约还没被本进程认领时，env_blocked 仍要在首屏说「等你允许」。canContinue 保持 false，继续/放弃先不出现。
+  if (!canContinue && view.status === 'waiting' && view.continuable === false && view.interruptCause === 'env_blocked') {
+    return {
+      runId: view.runId,
+      mode: 'continue',
+      interruptCause: view.interruptCause,
+      autoResumeCount,
+      maxAutoResumeCount: MAX_AUTO_RESUME_COUNT,
+      canContinue: false,
+      ...(view.envBlocked ? { envBlocked: view.envBlocked } : {}),
+    };
+  }
   if (!canContinue) return undefined;
   const quotaWait = view.interruptCause === 'quota_wait' && typeof view.quotaWaitDueAt === 'number'
     ? { dueAt: view.quotaWaitDueAt, duePassed: view.quotaWaitDueAt <= Date.now() }

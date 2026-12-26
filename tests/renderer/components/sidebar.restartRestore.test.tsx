@@ -4,7 +4,7 @@ import { act, cleanup, fireEvent, render, screen, within } from '@testing-librar
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { AuthStatus, AuthUser, Session } from '../../../src/shared/contract';
 import { IPC_CHANNELS, IPC_DOMAINS, type AuthEvent } from '../../../src/shared/ipc';
-import { DEFAULT_MODEL, DEFAULT_PROVIDER } from '../../../src/shared/constants';
+import { DEFAULT_MODEL, DEFAULT_PROVIDER, LOCAL_WEB_TEST_USER_ID } from '../../../src/shared/constants';
 
 const boundary = vi.hoisted(() => ({
   invoke: vi.fn(),
@@ -24,10 +24,6 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
     },
   },
 }));
-vi.mock('../../../src/renderer/hooks/useI18n', async () => {
-  const { zh } = await import('../../../src/renderer/i18n/zh');
-  return { useI18n: () => ({ t: zh, language: 'zh' }) };
-});
 
 import { Sidebar } from '../../../src/renderer/components/Sidebar';
 import { SessionExpiredNotice } from '../../../src/renderer/components/SessionExpiredNotice';
@@ -115,6 +111,20 @@ async function loadList() {
 }
 
 describe('Sidebar restart restore through initializeAuthStore', () => {
+  it('localizes the stand-in account when the sidebar language changes', async () => {
+    authResult = async () => ({
+      ...restored, user: { ...user, id: LOCAL_WEB_TEST_USER_ID, nickname: 'Local Web Test User', isAdmin: true },
+    });
+    mount();
+    await act(async () => { await initializeAuthStore(); });
+    expectAccount('本地测试账号');
+    expect(screen.queryByText('Local Web Test User')).toBeNull();
+    act(() => { useAppStore.setState({ language: 'en' }); });
+    const menu = screen.getByRole('button', { name: 'Account menu' });
+    expect(within(menu).getByText('Test account')).toBeTruthy();
+    expect(screen.queryByText('Local Web Test User')).toBeNull();
+  });
+
   it('restore ok: neutral placeholder until getStatus settles, then account while list is pending, then restores all groups', async () => {
     const list = deferred<Session[]>();
     listResult = () => list.promise;

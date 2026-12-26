@@ -1,3 +1,5 @@
+import { useApprovalPathContext } from '../../PermissionDialog/useApprovalPathContext';
+import { approvalMcpLabel, formatApprovalCommand, formatApprovalText } from '../../PermissionDialog/approvalText';
 import React, { useRef, useState, useSyncExternalStore } from 'react';
 import type { ParkedApprovalInboxItem } from '@shared/contract/pendingApproval';
 import { IPC_CHANNELS } from '@shared/ipc';
@@ -16,9 +18,10 @@ import { Button } from '../../primitives';
 import { getObservedCronRunStatusForSession, subscribeObservedCronRunStatus } from './cronRunSessionStatus';
 
 function ParkedApprovalCard({ item }: { item: ParkedApprovalInboxItem }) {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const [busy, setBusy] = useState(false);
   const responding = useRef(false);
+  const pathContext = useApprovalPathContext(item.sessionId);
   const copy = t.cronCenter;
   const respond = async (response: 'allow' | 'deny') => {
     if (responding.current || !claimApprovalResponse(item.id)) return;
@@ -54,18 +57,18 @@ function ParkedApprovalCard({ item }: { item: ParkedApprovalInboxItem }) {
     <section
       aria-label={t.decisionCard.permission.genericApprovalTitle}
       data-testid="parked-approval-card"
-      className="mx-auto mb-2 w-full max-w-3xl rounded-lg border border-badge-warning/60 bg-surface-primary p-3 text-sm"
+      className="mx-auto mb-2 w-full max-w-3xl rounded-lg border border-badge-warning/60 bg-surface p-3 text-sm"
     >
       <div className="mb-2 font-medium text-zinc-200">
-        {humanizeToolStep(
+        {approvalMcpLabel(item.tool, t.receiptPresentation.humanToolLabels, language) ?? formatApprovalText(humanizeToolStep(
           item.tool,
           item.displayAction ? { description: item.displayAction, command: item.commandPreview ?? item.argsPreview } : undefined,
           t,
           undefined,
           'pending-approval',
-        )}
+        ), pathContext)}
       </div>
-      <div className="mb-2 empty:hidden"><UserRequestQuote details={item} labels={t.decisionCard.permission} /></div>
+      <div className="mb-2 empty:hidden"><UserRequestQuote pathContext={pathContext} details={item} labels={t.decisionCard.permission} /></div>
       {item.tool.trim().toLowerCase() === 'bash' ? (() => {
         const bashCommand = item.argsPreview?.endsWith('…') && item.commandPreview
           ? item.commandPreview
@@ -73,18 +76,18 @@ function ParkedApprovalCard({ item }: { item: ParkedApprovalInboxItem }) {
         return bashCommand ? (
           <details className="mb-2 text-xs text-zinc-400">
             <summary className="cursor-pointer">{t.automationPresentation.showCommand}</summary>
-            <pre className="whitespace-pre-wrap break-words">{bashCommand}</pre>
+            <pre className="whitespace-pre-wrap break-words">{formatApprovalCommand(bashCommand, pathContext)}</pre>
           </details>
         ) : null;
       })() : (
         <>
           {item.argsPreview && (
-            <p className="mb-2 whitespace-pre-wrap break-words text-xs text-zinc-400">{item.argsPreview}</p>
+            <p className="mb-2 whitespace-pre-wrap break-words text-xs text-zinc-400">{formatApprovalText(item.argsPreview, pathContext)}</p>
           )}
           {item.commandPreview && item.commandPreview !== item.argsPreview && (
             <details className="mb-2 text-xs text-zinc-400">
               <summary>{t.decisionCard.permission.detailCommand}</summary>
-              <pre className="whitespace-pre-wrap break-words">{item.commandPreview}</pre>
+              <pre className="whitespace-pre-wrap break-words">{formatApprovalCommand(item.commandPreview, pathContext)}</pre>
             </details>
           )}
         </>

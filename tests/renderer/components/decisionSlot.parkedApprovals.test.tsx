@@ -126,11 +126,20 @@ describe('DecisionSlot persisted decisions after restart', () => {
     expect(api.invoke).toHaveBeenCalledWith(IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, request.id, response, SESSION);
     // The host mirror has not polled yet: answering moves the live request into history atomically.
     expect(screen.queryByTestId('parked-approval-card')).toBeNull();
-    fireEvent.click(screen.getByRole('button', { name: '更多选项与详情' }));
     expect(screen.getByTestId('permission-card').textContent).toContain('second-export.csv');
     await act(async () => { await refreshParkedApprovals(); });
     expect(screen.queryByTestId('parked-approval-card')).toBeNull();
     expect(api.invoke).toHaveBeenCalledTimes(1);
+  });
+
+  it.each([
+    ['zh', 'mcp__kdocs__sheet.update_range_data', '写入金山文档'],
+    ['en', 'mcp__kdocs__sheet.update_range_data', 'Write to Kingsoft Docs'],
+    ['zh', 'mcp__my-server__run', 'My Server / run'],
+  ] as const)('names a catalog connector as the catalog does (%s, %s)', async (language, tool, title) => {
+    useAppStore.setState({ language });
+    await open([row({ tool })]);
+    expect(screen.getByTestId('parked-approval-card').firstElementChild?.textContent).toBe(title);
   });
 
   it('updates the preview when the ids have not changed', async () => {

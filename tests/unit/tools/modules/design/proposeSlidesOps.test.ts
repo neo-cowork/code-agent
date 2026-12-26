@@ -115,6 +115,23 @@ describe('ProposeSlidesOps 免费大纲路径', () => {
 });
 
 describe('ProposeSlidesOps 付费配图路径', () => {
+  it('报价确认就是授权：不再经 canUseTool 问第二遍', async () => {
+    const perm = vi.fn(deny);
+    const r = await run({ topic: 'AI 产品经理转型', illustrate: true }, makeCtx(), perm);
+    expect(confirmMock).toHaveBeenCalledTimes(1);
+    expect(perm).not.toHaveBeenCalled();
+    expect(r.ok).toBe(true);
+  });
+
+  it('模型声明配图但没有可配图页（不出报价）→ 仍要过普通权限', async () => {
+    const perm = vi.fn(deny);
+    const r = await run({ topic: 'AI', slidesCount: 1, illustrate: true }, makeCtx(), perm);
+    expect(confirmMock).not.toHaveBeenCalled();
+    expect(perm).toHaveBeenCalledTimes(1);
+    expect(r.ok).toBe(false);
+    expect(deckMock).not.toHaveBeenCalled();
+  });
+
   it('illustrate 开 + 用户取消 → 不生成、不花钱', async () => {
     confirmMock.mockResolvedValue(false);
     const r = await run({ topic: 'AI 产品经理转型', illustrate: true });

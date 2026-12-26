@@ -28,6 +28,7 @@ import type {
   TerminalCommit,
   UnresumableParkedRunCancel,
 } from '../../../runtime/durableRunStores';
+import { TeamRecordRepository } from './TeamRecordRepository';
 import { runWithSqliteBusyRetry } from '../database/sqliteBusyRetry';
 import { applyDurableRunMigrationDraft } from '../database/migrations/durableRun';
 
@@ -137,7 +138,11 @@ export class DurableRunRepository implements DurableRunStores {
    * 停非终态（N-CLI-DURABLE-TERMINAL-LOST，night=2026-09-27 exit 0 会话遗留 78 条）。
    * IMMEDIATE 在读之前拿写锁 ⇒ 快照不可能过期；整体重跑安全（事务已回滚）。
    */
-  constructor(private readonly db: BetterSqlite3.Database) {}
+  readonly teamRecord: TeamRecordRepository;
+
+  constructor(private readonly db: BetterSqlite3.Database) {
+    this.teamRecord = new TeamRecordRepository(db);
+  }
 
   migrate(): void {
     applyDurableRunMigrationDraft(this.db);
@@ -183,6 +188,19 @@ export class DurableRunRepository implements DurableRunStores {
     const row = this.db.prepare(`SELECT envelope_json FROM durable_runs
       WHERE session_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`).get(sessionId) as Row | undefined;
     return row ? rowToEnvelope(row) : null;
+  }
+
+  hasSessionErrorAfter(sessionId: string, updatedAt: number): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM sessions
+      WHERE id = ? AND status = 'error' AND updated_at > ?`).get(sessionId, updatedAt));
+  }
+
+  hasActiveRootBySession(sessionId: string): boolean {
+    return Boolean(this.db.prepare(`SELECT 1 FROM durable_runs
+      WHERE session_id = ?
+        AND parent_run_id IS NULL
+        AND status IN ('created','running','waiting','paused','recovering')
+      LIMIT 1`).get(sessionId));
   }
 
   async getLatestActiveRootBySession(sessionId: string): Promise<RunEnvelope | null> {
@@ -457,6 +475,9 @@ export class DurableRunRepository implements DurableRunStores {
       }
       if (input.checkpoint.eventSeq !== seq - 1 || input.checkpoint.cursor.nextEventSeq !== seq) {
         throw new Error('Checkpoint event boundary mismatch');
+      }
+      if (envelope.engine.kind === 'agent_team' || input.teamHandoffs?.length) {
+        this.teamRecord.project(envelope, input);
       }
       this.db.prepare(`INSERT INTO durable_run_checkpoints
         (run_id, checkpoint_seq, attempt, event_seq, status, cursor_json, state_json, checksum, created_at)

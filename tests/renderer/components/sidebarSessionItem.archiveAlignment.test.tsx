@@ -151,9 +151,10 @@ describe('SidebarSessionItem 归档按钮双轴几何', () => {
     expect(Math.abs(geometry.archiveMinusBadgePx)).toBeLessThanOrEqual(1);
   });
 
-  it('保留 hover 压层且不带 Tailwind v4 死 class', () => {
+  it('归档留在行内且不带 Tailwind v4 死 class', () => {
     const html = renderRow('row-static');
-    expect(html).toContain('z-10');
+    expect(html).toContain('data-archive');
+    expect(html).not.toContain('absolute right-');
     expect(html).not.toContain('!p-1');
   });
 });

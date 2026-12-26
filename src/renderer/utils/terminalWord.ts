@@ -240,15 +240,29 @@ export function classifyToolSteps(
  * beats a cancellation, a delete that left the file behind keeps its own word. Undefined while one is
  * still running, or when none failed or was cancelled.
  */
-export function resolveDelegatedTerminalKey(
+function delegatedLedgerTasks(
   steps: readonly FinishedToolStep[],
   tasks: readonly DelegationLedgerTask[] = [],
-): OutcomeKey | undefined {
+): DelegationLedgerTask[] {
   const callIds = new Set(steps.flatMap((step) => [
     ...(step.name === 'delegate_task' && step.id ? [step.id] : []),
     ...(step.handoffTaskToolCallId ? [step.handoffTaskToolCallId] : []),
   ]));
-  const delegated = tasks.filter((task) => task.toolCallId !== undefined && callIds.has(task.toolCallId));
+  return tasks.filter((task) => task.toolCallId !== undefined && callIds.has(task.toolCallId));
+}
+
+export function hasPendingDelegatedTask(
+  steps: readonly FinishedToolStep[],
+  tasks: readonly DelegationLedgerTask[] = [],
+): boolean {
+  return delegatedLedgerTasks(steps, tasks).some((task) => !TASK_ENDED.has(task.status));
+}
+
+export function resolveDelegatedTerminalKey(
+  steps: readonly FinishedToolStep[],
+  tasks: readonly DelegationLedgerTask[] = [],
+): OutcomeKey | undefined {
+  const delegated = delegatedLedgerTasks(steps, tasks);
   if (delegated.some((task) => !TASK_ENDED.has(task.status))) return undefined;
   if (delegated.some((task) => task.failure?.reason === BACKGROUND_TASK_DELETE_INCOMPLETE)) return 'delete-incomplete';
   const isTakeover = (task: DelegationLedgerTask) => task.failure?.reason === BACKGROUND_TASK_BROWSER_TAKEOVER;

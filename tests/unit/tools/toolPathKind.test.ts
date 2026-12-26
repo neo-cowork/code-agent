@@ -23,6 +23,15 @@ describe('classifyToolPath (real upload / temp roots only)', () => {
     if (process.platform !== 'win32') expect(classifyToolPath('/tmp/a/b.txt')?.rest).toBe('a/b.txt');
   });
 
+  it('glob entries classify by their root prefix; the pattern stays in the sub-path', () => {
+    const tmpGlob = path.join(os.tmpdir(), 'a', '*.jpg');
+    expect(classifyToolPath(tmpGlob)).toEqual({ path: tmpGlob, kind: 'temp', rest: 'a/*.jpg' });
+    if (process.platform !== 'win32') expect(classifyToolPath('/tmp/a/*.jpg')).toEqual({ path: '/tmp/a/*.jpg', kind: 'temp', rest: 'a/*.jpg' });
+    const uploadGlob = path.join(dataDir, 'uploads', UUID, '*.png');
+    expect(classifyToolPath(uploadGlob)).toEqual({ path: uploadGlob, kind: 'upload', rest: '*.png' });
+    expect(classifyToolPath('/project/photos/*.png')).toBeUndefined();
+  });
+
   it.runIf(process.platform === 'darwin')('/private/var alias of the tmpdir still matches', () => {
     expect(classifyToolPath(`/private${path.join(os.tmpdir(), 's.csv')}`)).toMatchObject({ kind: 'temp', rest: 's.csv' });
   });

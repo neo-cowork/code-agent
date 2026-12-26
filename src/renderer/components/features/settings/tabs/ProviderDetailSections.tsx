@@ -2,19 +2,19 @@
 // ProviderDetailSections - Provider 详情面板的「连接」与「高级」区块
 //
 // Master-Detail 重构（由 CurrentModelConfigurationSection 重组而来）：
-//   连接 = 显示名 / 协议 / 地址(+恢复官方) / API Key / 测试连接
+//   连接 = 协议 / 地址(+恢复官方) / API Key / 测试连接
 //   高级 = 并发 / 代理 / 温度（默认折叠，1% 用户才碰的配置）
 // 「模型」区块（发现/手动添加/启用/默认）依赖 handler 多，留在 ModelSettings 内联。
 // ============================================================================
 
 import React from 'react';
+import type { ModelTemperatureControl } from '@shared/modelSampling';
 import { Key } from 'lucide-react';
 import type { ModelProviderProtocol, ProxyMode } from '@shared/contract';
 import { useI18n } from '../../../../hooks/useI18n';
 import { isWebMode } from '../../../../utils/platform';
 import { Button, Input, Select } from '../../../primitives';
 import { getProtocolLabel } from './ModelSettings.helpers';
-import { type ProviderIconPreset } from '@shared/modelRuntime';
 
 // ── 区块外壳：编号 + 标题 + 右侧动作 ──
 export const ProviderDetailCard: React.FC<{
@@ -44,12 +44,6 @@ export const ProviderDetailCard: React.FC<{
 // ============================================================================
 
 interface ProviderConnectionSectionProps {
-  providerDisplayName: string;
-  providerIcon: string;
-  providerIconPresets: ProviderIconPreset[];
-  providerFavorite: boolean;
-  providerIdentityManaged?: boolean;
-  providerNamePlaceholder: string;
   effectiveProtocol: ModelProviderProtocol;
   isCustomProviderProtocolEditable: boolean;
   showOfficialEndpointReset: boolean;
@@ -60,11 +54,6 @@ interface ProviderConnectionSectionProps {
   hasStoredApiKey: boolean;
   isTesting: boolean;
   canTestConnection: boolean;
-  onDisplayNameChange: (value: string) => void;
-  onProviderIconChange: (value: string) => void;
-  onProviderIconImageUpload?: (dataUrl: string) => Promise<string | undefined>;
-  onProviderIconUploadError?: (message: string) => void;
-  onProviderFavoriteChange: (value: boolean) => void;
   onProviderProtocolChange: (protocol: ModelProviderProtocol) => void;
   onResetOfficialEndpoint: () => void;
   onBaseUrlChange: (value: string) => void;
@@ -199,7 +188,7 @@ interface ProviderAdvancedSectionProps {
   capacityAutoSwitch?: boolean;
   onCapacityAutoSwitchChange?: (enabled: boolean) => void;
   temperature: number;
-  temperatureLocked?: boolean;
+  temperatureReason?: ModelTemperatureControl['reason'];
   onMaxConcurrentChange: (value: number | undefined) => void;
   onProxyModeChange: (mode: ProxyMode) => void;
   onTemperatureChange: (temperature: number) => void;
@@ -213,7 +202,7 @@ export const ProviderAdvancedSection: React.FC<ProviderAdvancedSectionProps> = (
   capacityAutoSwitch = false,
   onCapacityAutoSwitchChange,
   temperature,
-  temperatureLocked = false,
+  temperatureReason,
   onMaxConcurrentChange,
   onProxyModeChange,
   onTemperatureChange,
@@ -299,30 +288,35 @@ export const ProviderAdvancedSection: React.FC<ProviderAdvancedSectionProps> = (
             </div>
           ) : null}
 
-          <div>
-            <label className="mb-2 block text-sm font-medium text-zinc-200">
-              {advancedText.temperature}: {temperature}
-            </label>
-            <input
-              type="range"
-              min="0"
-              max="1"
-              step="0.1"
-              value={temperature}
-              onChange={(event) => onTemperatureChange(parseFloat(event.target.value))}
-              disabled={temperatureLocked}
-              className={`w-full ${temperatureLocked ? 'cursor-not-allowed opacity-60' : ''}`}
-            />
-            <div className="flex justify-between text-xs text-zinc-500">
-              <span>{advancedText.temperaturePrecise}</span>
-              <span>{advancedText.temperatureCreative}</span>
-            </div>
-            {temperatureLocked ? (
+          {temperatureReason ? (
+            <div>
+              <div className="text-sm font-medium text-zinc-200">{advancedText.temperature}</div>
               <p className="mt-2 text-xs text-badge-warning">
-                {advancedText.temperatureDefaultOnlyHint}
+                {temperatureReason === 'unsupported'
+                  ? advancedText.temperatureUnsupportedHint
+                  : advancedText.temperatureDefaultOnlyHint}
               </p>
-            ) : null}
-          </div>
+            </div>
+          ) : (
+            <div>
+              <label className="mb-2 block text-sm font-medium text-zinc-200">
+                {advancedText.temperature}: {temperature}
+              </label>
+              <input
+                type="range"
+                min="0"
+                max="1"
+                step="0.1"
+                value={temperature}
+                onChange={(event) => onTemperatureChange(parseFloat(event.target.value))}
+                className="w-full"
+              />
+              <div className="flex justify-between text-xs text-zinc-500">
+                <span>{advancedText.temperaturePrecise}</span>
+                <span>{advancedText.temperatureCreative}</span>
+              </div>
+            </div>
+          )}
         </div>
       )}
     </section>

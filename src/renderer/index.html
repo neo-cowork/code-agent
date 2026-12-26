@@ -3,7 +3,8 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' blob: https://us-assets.i.posthog.com; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: https:; media-src 'self' blob: data:; connect-src 'self' https: http://localhost:* http://127.0.0.1:* wss: ws://localhost:* ws://127.0.0.1:*; frame-src 'self' https: http://localhost:* http://127.0.0.1:*;" />
+    <!-- ponytail: object-src 'self' data: 和 frame-src data: 是给 PreviewPanel 内嵌 PDF 用的（Chrome 的 PDF 查看器里还有一层框，FB-5622）。PDF 优先走同源地址（'self'），不在 /api/workspace/file 放行范围的才退回 data:；哪天不再退回 data:，就把两处 data: 收回，tauri.conf.json / tauri.dev.conf.json 的 frame-src 同步。 -->
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline' blob: https://us-assets.i.posthog.com; worker-src 'self' blob:; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: https:; media-src 'self' blob: data:; object-src 'self' data:; connect-src 'self' https: http://localhost:* http://127.0.0.1:* wss: ws://localhost:* ws://127.0.0.1:*; frame-src 'self' https: http://localhost:* http://127.0.0.1:* data:;" />
     <link rel="icon" href="./favicon.ico" sizes="any" />
     <title></title>
     <script>

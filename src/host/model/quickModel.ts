@@ -12,6 +12,7 @@ import { createLogger } from '../services/infra/logger';
 import {
   DEFAULT_MODELS,
   DEFAULT_PROVIDER,
+  INFERENCE_TIMEOUTS,
   MODEL_API_ENDPOINTS,
   MODEL_FEATURES,
   QUICK_LANE_LOW_REASONING_EFFORT_MODELS,
@@ -19,14 +20,15 @@ import {
   QUICK_LANE_THINKING_OFF_MODELS,
   QUICK_MODEL_AUTH_BLACKLIST_MS,
 } from '../../shared/constants';
+import { resolveModelRequestTemperature } from '../../shared/modelSampling';
 import { getConfigService } from '../services/core/configService';
 import { normalizeApiKey } from '../services/core/configHelpers';
-import { getProviderLimiter } from './concurrencyLimiter';
+import { getProviderLimiter, type ConcurrencyLane } from './concurrencyLimiter';
 import { isZhipuFreeModel, resolveProviderApiKey, resolveProviderBaseUrl } from './providers/providerResolution';
 import { resolveConfiguredDefaultProvider } from '../../shared/modelDefaults';
 import { resolveProviderProtocol } from '../../shared/modelRuntime';
 import { resolveModelCapabilities } from './modelCapabilityMatrix';
-import { getMemoryModelOverride, type MemoryModelOverride } from './memoryModelOverrideScope';
+import { getMemoryModelOverride, getQuickModelSignal, type MemoryModelOverride } from './memoryModelOverrideScope';
 import type { ModelConfig, ModelProvider } from '../../shared/contract';
 import { applyOutboundSecretMask } from '../security/outboundSecretMask';
 import { looksLikeSse, parseSseChatCompletion, readChatCompletionFinishReason } from './parseSseChatCompletion';
@@ -97,6 +99,11 @@ interface QuickModelConfig {
   reasoningEffort?: 'low' | 'none';
   temperature?: number;
   routeSource: 'memory' | 'fast' | 'code' | 'default' | 'env';
+}
+
+interface QuickTaskOptions {
+  literalText?: boolean;
+  lane?: ConcurrencyLane;
 }
 
 let quickModelAuthFailure: QuickModelAuthFailure | null = null;
@@ -186,7 +193,24 @@ async function parseQuickModelResponse(response: Response): Promise<QuickModelRe
   return content ? { kind: 'content', content, finishReason } : { kind: 'empty', finishReason };
 }
 
-function isThinkingModel(model: string): boolean {
+/**
+ * Providers whose `/chat/completions` endpoints accept `thinking: { type: 'disabled' }`.
+ * OpenAI, Grok, Qwen, OpenRouter, Gemini, etc. reject an unknown top-level `thinking` field
+ * with HTTP 400 even for models tagged `'reasoning'` in MODEL_FEATURES.
+ */
+const THINKING_DISABLED_PARAM_PROVIDERS = new Set([
+  'zhipu',
+  'xiaomi',
+  'moonshot',
+  'deepseek',
+  'volcengine',
+  'longcat',
+]);
+
+function isThinkingModel(provider: string, model: string): boolean {
+  if (!THINKING_DISABLED_PARAM_PROVIDERS.has(provider)) {
+    return false;
+  }
   return (MODEL_FEATURES[model] ?? []).includes('reasoning') || QUICK_LANE_THINKING_OFF_MODELS.includes(model);
 }
 
@@ -260,7 +284,7 @@ function resolveRole(
     baseUrl,
     model,
     provider,
-    disableThinking: reasoningEffort === undefined && isThinkingModel(model),
+    disableThinking: reasoningEffort === undefined && isThinkingModel(provider, model),
     reasoningEffort,
     routeSource,
   };
@@ -284,32 +308,37 @@ function resolveMemoryOverride(override: MemoryModelOverride): QuickModelConfig 
     baseUrl,
     model: override.model,
     provider: override.provider,
-    disableThinking: reasoningEffort === undefined && isThinkingModel(override.model),
+    disableThinking: reasoningEffort === undefined && isThinkingModel(override.provider, override.model),
     reasoningEffort,
     routeSource: 'memory',
   };
 }
 
+const NON_OPENAI_CHAT_PROVIDERS = new Set(['claude', 'anthropic', 'gemini', 'dashscope']);
+
 /**
- * 用户默认 provider 是自配的 custom-* 中转（不在内置端点表里）时，用它自己的
- * 端点 + key + model 作 quick 车道候选。内置 provider 不走这里（由 routing.* 管）。
+ * 当 `routing.fast` 和 `routing.code` 都未解析出可用候选时，回落到用户已配置的默认
+ * OpenAI 兼容 provider（包括自定义 `custom-*` 中转与显式配置的内置 provider，如仅配了
+ * `models.default = "openai"` 而未单独配 `routing.fast` 的环境）。
  *
  * 协议门：quick 车道只会说 OpenAI /chat/completions + Bearer（executeQuickAttempt）。
- * 主 loop 会按协议把 claude / responses 中转改道到各自的 adapter
- * （modelRouter.getDynamicCustomProvider），本车道没有对应线格式——放进去就是错格式
- * 请求：401/403 会把主聊天还在用的 key 拉黑（quickAuthBlacklist）并污染
- * quickModelAuthFailure 诊断，其余形状则是恒定 http_error。判定与主 loop 同源：
- * 声明协议（settings.models.providers[id].protocol，缺省 openai）+ 能力矩阵按模型
- * 改道 Responses 的行（矩阵 responses 且声明非 claude → responses）。
+ * 非 OpenAI Chat 协议（claude / gemini / dashscope / responses）不进本车道——否则错格式
+ * 请求会把主聊天还在用的 key 拉黑（quickAuthBlacklist）并污染 quickModelAuthFailure 诊断。
  */
-function resolveDefaultCustomProvider(misses: string[]): QuickModelConfig | null {
+function resolveDefaultOpenAiCompatibleProvider(misses: string[]): QuickModelConfig | null {
   const settings = getConfigService().getSettings().models;
+  const configuredExplicit = Boolean(settings.default?.trim() || settings.defaultProvider?.trim());
   const provider = resolveConfiguredDefaultProvider(settings, DEFAULT_PROVIDER) as string;
-  if ((MODEL_API_ENDPOINTS as Record<string, string>)[provider]) return null;
+  const isBuiltin = Boolean((MODEL_API_ENDPOINTS as Record<string, string>)[provider]);
   const providerSettings = settings.providers?.[provider];
+  if (isBuiltin && !configuredExplicit && !providerSettings?.enabled) return null;
   const model = providerSettings?.model;
   if (!model) {
-    misses.push(`default ${provider}: no model configured`);
+    if (!isBuiltin) misses.push(`default ${provider}: no model configured`);
+    return null;
+  }
+  if (NON_OPENAI_CHAT_PROVIDERS.has(provider)) {
+    misses.push(`default ${provider}: protocol unsupported by quick lane (OpenAI-compatible only)`);
     return null;
   }
   const declaredProtocol = resolveProviderProtocol(provider, providerSettings);
@@ -358,7 +387,7 @@ function initializeQuickModelCandidates(route: 'quick' | 'memory' = 'quick'): Qu
     }
     pushUniqueCandidate(resolved, resolveRole(routing.fast.provider, routing.fast.model, 'fast', misses));
     pushUniqueCandidate(resolved, resolveRole(routing.code.provider, routing.code.model, 'code', misses));
-    if (resolved.length === 0) pushUniqueCandidate(resolved, resolveDefaultCustomProvider(misses));
+    if (resolved.length === 0) pushUniqueCandidate(resolved, resolveDefaultOpenAiCompatibleProvider(misses));
   } catch (error) {
     logger.warn(`${route === 'memory' ? 'Memory' : 'Quick'} model config resolution failed, falling back to env`, {
       error: String(error),
@@ -466,26 +495,77 @@ function isRateLimitFailure(status: number, body: string): boolean {
     || /(?:code\D*)?(?:1302|1305)|速率限制|访问量过大/u.test(body);
 }
 
+function toAbortError(signal: AbortSignal): Error {
+  const reason: unknown = signal.reason;
+  if (reason instanceof Error) return reason;
+  if (typeof reason === 'string' && reason.length > 0) return new Error(reason);
+  return new Error('Quick model request aborted');
+}
+
+function raceWithAbort<T>(promise: Promise<T>, signal?: AbortSignal): Promise<T> {
+  if (!signal) return promise;
+  if (signal.aborted) {
+    promise.catch(() => {});
+    return Promise.reject(toAbortError(signal));
+  }
+  return new Promise<T>((resolve, reject) => {
+    const onAbort = () => reject(toAbortError(signal));
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err) => {
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
 async function executeQuickAttempt(
   config: QuickModelConfig,
   prompt: string,
   effectiveMaxTokens: number,
   signal?: AbortSignal,
   requireComplete = false,
+  defaultTimeoutMs: number = INFERENCE_TIMEOUTS.QUICK_MODEL_REQUEST_MS,
+  lane: ConcurrencyLane = 'primary',
 ): Promise<QuickModelResult> {
   const limiter = getProviderLimiter(config.provider);
+  const timeoutController = new AbortController();
+  const callerSignal = signal ?? getQuickModelSignal();
+  const raceSignal = callerSignal
+    ? AbortSignal.any([callerSignal, timeoutController.signal])
+    : timeoutController.signal;
+  const timeoutId = setTimeout(() => {
+    timeoutController.abort(new Error(`Quick model request timed out after ${defaultTimeoutMs}ms`));
+  }, defaultTimeoutMs);
+  timeoutId.unref?.();
 
+  let acquired = false;
   try {
-    await limiter?.acquire(signal);
+    if (limiter) {
+      await limiter.acquire(raceSignal, lane);
+      acquired = true;
+    }
   } catch (error) {
-    return quickFailure(
-      config,
-      'limiter_unavailable',
-      error instanceof Error ? error.message : String(error),
-    );
+    clearTimeout(timeoutId);
+    const failureReason: QuickModelFailureReason = raceSignal.aborted
+      ? 'transport_error'
+      : 'limiter_unavailable';
+    const abortReason: unknown = raceSignal.aborted ? raceSignal.reason : undefined;
+    const message = abortReason instanceof Error
+      ? abortReason.message
+      : error instanceof Error ? error.message : String(error);
+    return quickFailure(config, failureReason, message);
   }
 
   try {
+    if (raceSignal.aborted) {
+      throw toAbortError(raceSignal);
+    }
     // 出云密钥掩码（N-PROMPT-SECRET-MASK）：快模型旁路（建议/归档判断等）也带会话原文，
     // 开关开时同样掩码、回包还原；掩码失败落入下方 catch → 失败结果，不发请求。
     const outboundMask = applyOutboundSecretMask(
@@ -493,29 +573,35 @@ async function executeQuickAttempt(
       undefined,
       { provider: config.provider, model: config.model },
     );
+    const temperature = resolveModelRequestTemperature(config.model, config.temperature ?? 0.1, config.provider);
     const body: Record<string, unknown> = {
       model: config.model,
       messages: outboundMask?.messages ?? [{ role: 'user', content: prompt }],
       max_tokens: effectiveMaxTokens,
-      temperature: config.temperature ?? 0.1,
+      ...(temperature !== undefined ? { temperature } : {}),
       stream: false,
     };
     if (config.disableThinking) {
       body.thinking = { type: 'disabled' };
     }
-    if (config.reasoningEffort) {
-      body.reasoning_effort = config.reasoningEffort;
+    const effectiveReasoningEffort = config.reasoningEffort
+      ?? (config.provider === 'xiaomi' && QUICK_LANE_NO_REASONING_EFFORT_MODELS.includes(config.model) ? 'none' : undefined);
+    if (effectiveReasoningEffort) {
+      body.reasoning_effort = effectiveReasoningEffort;
     }
 
-    const response = await fetch(`${config.baseUrl}/chat/completions`, {
-      method: 'POST',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${config.apiKey}`,
-      },
-      body: JSON.stringify(body),
-      signal,
-    });
+    const response = await raceWithAbort(
+      fetch(`${config.baseUrl}/chat/completions`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${config.apiKey}`,
+        },
+        body: JSON.stringify(body),
+        signal: raceSignal,
+      }),
+      raceSignal,
+    );
 
     if (!response.ok) {
       if (response.status === 401 || response.status === 403) {
@@ -538,7 +624,7 @@ async function executeQuickAttempt(
           { authFailed: true, status: response.status },
         );
       }
-      const responseBody = await response.text();
+      const responseBody = await raceWithAbort(response.text(), raceSignal);
       if (isRateLimitFailure(response.status, responseBody)) {
         limiter?.onRateLimit();
         return quickFailure(
@@ -566,7 +652,7 @@ async function executeQuickAttempt(
 
     quickModelAuthFailure = null;
     limiter?.onSuccess();
-    const parsed = await parseQuickModelResponse(response);
+    const parsed = await raceWithAbort(parseQuickModelResponse(response), raceSignal);
     if (requireComplete && parsed.kind !== 'invalid'
         && (parsed.finishReason === 'length' || parsed.finishReason === 'max_tokens')) {
       return quickFailure(config, 'truncated_response', 'Quick model reached its output token limit');
@@ -600,7 +686,8 @@ async function executeQuickAttempt(
       error instanceof Error ? error.message : String(error),
     );
   } finally {
-    limiter?.release();
+    clearTimeout(timeoutId);
+    if (acquired) limiter?.release(lane);
   }
 }
 
@@ -615,7 +702,7 @@ export async function quickTask(
   prompt: string,
   maxTokens?: number,
   signal?: AbortSignal,
-  options?: { literalText?: boolean },
+  options?: QuickTaskOptions,
 ): Promise<QuickModelResult> {
   const candidates = initializeQuickModelCandidates();
   const [primary] = candidates;
@@ -643,6 +730,8 @@ export async function quickTask(
       effectiveMaxTokens,
       signal,
       options?.literalText,
+      INFERENCE_TIMEOUTS.QUICK_MODEL_REQUEST_MS,
+      options?.lane ?? 'primary',
     );
     const withAttempts = { ...result, attempts: index + 1 };
     if (withAttempts.success) return trackQuickModelResult(withAttempts);
@@ -688,7 +777,15 @@ export async function memoryTask(
   const effectiveMaxTokens = maxTokens ?? 512;
   const attempts = candidates.length > 1 ? candidates.slice(0, 2) : [primary, primary];
   for (const [index, config] of attempts.entries()) {
-    const result = await executeQuickAttempt(config, prompt, effectiveMaxTokens, signal);
+    const result = await executeQuickAttempt(
+      config,
+      prompt,
+      effectiveMaxTokens,
+      signal,
+      false,
+      INFERENCE_TIMEOUTS.MEMORY_MODEL_REQUEST_MS,
+      'background',
+    );
     const withAttempts = { ...result, attempts: index + 1 };
     if (withAttempts.success) return trackQuickModelResult(withAttempts);
     if (withAttempts.failureReason !== 'rate_limited' && withAttempts.failureReason !== 'server_error') {

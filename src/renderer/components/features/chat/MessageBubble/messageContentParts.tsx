@@ -384,6 +384,7 @@ export const InlineCode = memo(function InlineCode({
   onOpenFile?: (filePath: string, lineNumber?: number) => void;
   onPreviewHtml?: (filePath: string) => void;
 }) {
+  const { t } = useI18n();
   const text = String(children);
   const isFile = isFilePath(text);
   const isHtml = isHtmlFile(text);
@@ -411,7 +412,7 @@ export const InlineCode = memo(function InlineCode({
           onOpenFile(filePath, lineNumber);
         }
       }}
-      title={isHtml ? '点击预览' : lineNumber ? `点击预览（第 ${lineNumber} 行）` : '点击预览'}
+      title={isHtml ? t.messageActions.preview : lineNumber ? t.messageActions.previewLine.replace('{lineNumber}', () => String(lineNumber)) : t.messageActions.preview}
     >
       {children}
       <ExternalLink className="w-3 h-3 self-center opacity-0 group-hover:opacity-60 transition-opacity" />
@@ -483,6 +484,31 @@ const RAW_HTML_TAG_PATTERN = /<\/?(?:span|div|p|br|hr|b|i|em|strong|u|s|del|ins|
 
 const plainMarkdownParser = unified().use(remarkParse);
 
+// Only repair literal prose. Source offsets keep code, escapes and already parsed
+// links/images intact, without re-serializing Markdown or decoding the path here.
+const bareLocalPng = /(?<!\\)(!\[[^[\]\\\r\n]*\]\()((?:\/(?![/\\])|[a-z]:[/\\])[^()<>\r\n\t"?#]*?\.png)\)/i;
+
+export function normalizeLocalPngImages(source: string): string {
+  if (!source.includes(' ') || !bareLocalPng.test(source)) return source;
+  const pattern = new RegExp(bareLocalPng, 'gi');
+  let cursor = 0;
+  let result = '';
+  const visit = (node: Nodes) => {
+    if (node.type === 'text' && node.position) {
+      const { start, end } = node.position;
+      if (start.offset === undefined || end.offset === undefined) return;
+      const raw = source.slice(start.offset, end.offset);
+      result += source.slice(cursor, start.offset) + raw.replace(pattern, (match, prefix: string, path: string) =>
+        path.includes(' ') ? `${prefix}<${path}>)` : match);
+      cursor = end.offset;
+    } else if ('children' in node && node.type !== 'link' && node.type !== 'linkReference') {
+      node.children.forEach(visit);
+    }
+  };
+  visit(plainMarkdownParser.parse(source));
+  return result + source.slice(cursor);
+}
+
 export function keepMarkdownImageLabels(source: string): string {
   if (!source.includes('![')) return source;
   let cursor = 0;
@@ -512,7 +538,7 @@ export function keepMarkdownImageLabels(source: string): string {
  * - HTML 标签剥掉只留内部文本（与 react-markdown 默认丢弃 html 节点的行为对齐）。
  */
 export function sanitizePlainTextFallback(text: string): string {
-  return keepMarkdownImageLabels(text)
+  return keepMarkdownImageLabels(normalizeLocalPngImages(text))
     .replace(/\[([^\]]*)\]\(![^)]*\)/g, '$1')
     .replace(/`([^`\n]+)`\(!(?:open|preview)(?:[:?][^)\r\n]*)?\)/g, '$1')
     .replace(/\(!(?:open|preview)(?:[:?][^)\r\n]*)?\)/g, '')
@@ -534,6 +560,7 @@ export function stripRawHtmlOutsideCode(text: string): string {
 
 // IACT Copy button with copied state feedback
 export const IACTCopyButton: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const { t } = useI18n();
   const [copied, setCopied] = useState(false);
   const text = typeof children === 'string' ? children
     : Array.isArray(children) ? children.map(c => typeof c === 'string' ? c : '').join('')
@@ -547,7 +574,7 @@ export const IACTCopyButton: React.FC<{ children: React.ReactNode }> = ({ childr
         setTimeout(() => setCopied(false), 1500);
       }}
       className="inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded-md bg-zinc-500/10 text-zinc-400 hover:bg-zinc-500/20 hover:text-zinc-300 border border-zinc-500/20 hover:border-zinc-500/40 transition-all cursor-pointer text-sm font-medium"
-      title="复制到剪贴板"
+      title={t.messageActions.copyClipboard}
     >
       {children}
       {copied ? <Check className="w-3 h-3 text-badge-success" /> : <ClipboardCopy className="w-3 h-3 opacity-60" />}
@@ -557,6 +584,7 @@ export const IACTCopyButton: React.FC<{ children: React.ReactNode }> = ({ childr
 
 // IACT: [label](neo://...) — 应用内导航卡片（开/切会话、新建会话、跳设置 Tab）
 export const IACTNavCard: React.FC<{ href: string; children: React.ReactNode }> = ({ children, href }) => {
+  const { t } = useI18n();
   const rest = href.slice('neo://'.length);
   const [head, ...tail] = rest.split('/');
   const arg = tail.join('/');
@@ -568,16 +596,16 @@ export const IACTNavCard: React.FC<{ href: string; children: React.ReactNode }> 
   if (head === 'thread') {
     if (arg === '' || arg === 'new') {
       Icon = MessageSquarePlus;
-      title = '新建会话';
+      title = t.messageActions.newConversation;
       onClick = () => { void useSessionStore.getState().createSession(); };
     } else {
       Icon = MessageSquare;
-      title = '打开会话';
+      title = t.messageActions.openConversation;
       onClick = () => { void useSessionStore.getState().switchSession(arg); };
     }
   } else if (head === 'settings' && (SETTINGS_TAB_IDS as readonly string[]).includes(arg) && !isAdminSettingsTab(arg as SettingsTab)) {
     Icon = Settings;
-    title = '打开设置';
+    title = t.messageActions.openSettings;
     onClick = () => { useAppStore.getState().openSettingsTab(arg as SettingsTab); };
   }
 

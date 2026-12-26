@@ -5,6 +5,7 @@ import type { SkillInvocationMatchKind } from '../../services/skills/skillInvoca
 
 export interface ActiveSkillInvocation {
   skillName: string;
+  hostReply?: string;
   source: string;
   basePath: string;
   matchKind: SkillInvocationMatchKind;
@@ -39,6 +40,14 @@ const ADVISORY_TAIL_ORDER: readonly AdvisoryTailKey[] = [
  */
 export class TurnState {
   // --- turn/iteration 生命周期 ---
+  private desktopLookRequested = false;
+
+  claimDesktopLook(): boolean {
+    if (this.desktopLookRequested) return false;
+    this.desktopLookRequested = true;
+    return true;
+  }
+
   private _browserBusyResults = 0;
   private _currentTurnId = '';
   private _messageDeltaSeq = 0;
@@ -54,9 +63,19 @@ export class TurnState {
    * toolRunPolicy 的委派面收口）读这里，不扫 messages。
    */
   private _runUserPrompt = '';
+  /**
+   * Identity of the current run, replaced by beginRun. Host-owned state that must reset
+   * with every run keys a WeakMap on it. Opaque on purpose: this state class carries no
+   * budget or tool imports of its own.
+   */
+  private _runScope: object = {};
 
   // --- 推理流转 ---
   private _lastStreamedContent = '';
+  private _emittedDeltaContent = '';
+  private _emittedDeltaReasoning = '';
+  private _streamSegment = 0;
+  private _segmentBaseDeltaSeq = 0;
   private _commandCenterPreannounce = '';
   /** Preview already shown for this user submission. Survives inference retries; beginRun clears it. */
   private _submissionCommandCenterPreannounce = '';
@@ -97,12 +116,18 @@ export class TurnState {
 
   get currentTurnId(): string { return this._currentTurnId; }
   get runUserPrompt(): string { return this._runUserPrompt; }
+  /** Identity of the current run; a new object after every beginRun. */
+  get runScope(): object { return this._runScope; }
   get messageDeltaSeq(): number { return this._messageDeltaSeq; }
   get currentIterationSpanId(): string { return this._currentIterationSpanId; }
   get turnStartTime(): number { return this._turnStartTime; }
   get toolsUsedInTurn(): string[] { return this._toolsUsedInTurn; }
   get requestToolNames(): readonly string[] | undefined { return this._requestToolNames; }
   get lastStreamedContent(): string { return this._lastStreamedContent; }
+  get emittedDeltaContent(): string { return this._emittedDeltaContent; }
+  get emittedDeltaReasoning(): string { return this._emittedDeltaReasoning; }
+  get streamSegment(): number { return this._streamSegment; }
+  get segmentBaseDeltaSeq(): number { return this._segmentBaseDeltaSeq; }
   get needsReinference(): boolean { return this._needsReinference; }
   get isSimpleTaskMode(): boolean { return this._isSimpleTaskMode; }
   get modelFacingUserMessage(): ModelFacingUserMessage | undefined { return this._modelFacingUserMessage; }
@@ -124,8 +149,14 @@ export class TurnState {
 
   /** run 开始：清 turn 标识与上一轮 run 残留的 advisory 注记，并记下本轮开跑 prompt */
   beginRun(runUserPrompt?: string): void {
+    this.desktopLookRequested = false;
     this._browserBusyResults = 0;
     this._currentTurnId = '';
+    this._runScope = {};
+    this._emittedDeltaContent = '';
+    this._emittedDeltaReasoning = '';
+    this._streamSegment = 0;
+    this._segmentBaseDeltaSeq = 0;
     this._requestToolNames = undefined;
     this._deferredPreloadWarnings.clear();
     this._advisoryTailBlocks.clear();
@@ -146,9 +177,14 @@ export class TurnState {
   /** iteration 开始：新 turn id + delta 序号归零 + iteration span（原 streamHandler#setupIteration 前段） */
   beginTurn(turnId: string, iterationSpanId: string): void {
     this._currentTurnId = turnId;
+    this._turnStartTime = Date.now();
     this._requestToolNames = undefined;
     this._deferredPreloadWarnings.clear();
     this._messageDeltaSeq = 0;
+    this._emittedDeltaContent = '';
+    this._emittedDeltaReasoning = '';
+    this._streamSegment = 0;
+    this._segmentBaseDeltaSeq = 0;
     this._currentIterationSpanId = iterationSpanId;
   }
 
@@ -167,6 +203,14 @@ export class TurnState {
     return ++this._messageDeltaSeq;
   }
 
+  /** 自增 deltaSeq 并同步记录实际发往渲染层的正文/思考字节（与快照水位严格同源） */
+  recordEmittedMessageDelta(path: 'content' | 'reasoning', text: string): number {
+    const seq = this.nextMessageDeltaSeq();
+    if (path === 'reasoning') this._emittedDeltaReasoning += text;
+    else this._emittedDeltaContent += text;
+    return seq;
+  }
+
   claimDeferredPreloadWarning(toolName: string): boolean {
     if (this._deferredPreloadWarnings.has(toolName)) return false;
     this._deferredPreloadWarnings.add(toolName);
@@ -178,7 +222,15 @@ export class TurnState {
   }
 
   resetStreamedContent(): void {
+    if (this._emittedDeltaContent.trim().length > 0) {
+      this._streamSegment += 1;
+    }
+    if (this._messageDeltaSeq > this._segmentBaseDeltaSeq) {
+      this._segmentBaseDeltaSeq = this._messageDeltaSeq;
+    }
     this._lastStreamedContent = '';
+    this._emittedDeltaContent = '';
+    this._emittedDeltaReasoning = '';
     this._commandCenterPreannounce = '';
   }
 

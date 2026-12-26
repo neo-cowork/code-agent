@@ -247,4 +247,288 @@ describe('inferenceViaAiSdk —— per-request 超时 + 重试', () => {
     expect(retryInfos).toHaveLength(1);
     expect(retryInfos[0]).toMatchObject({ kind: 'reconnect', attempt: 1 });
   });
+
+  it('lets ordinary streams deliver the first token 90s after start-step without retrying', async () => {
+    vi.mocked(streamText).mockImplementation(() => ({
+      stream: (async function* () {
+        yield { type: 'start' };
+        yield { type: 'start-step', request: {}, warnings: [] };
+        await new Promise<void>((resolve) => setTimeout(resolve, 90_000));
+        yield { type: 'text-delta', id: 't', text: 'ready' };
+        yield { type: 'finish', finishReason: 'stop', totalUsage: { inputTokens: 2, outputTokens: 1 } };
+      })(),
+    }) as unknown as ReturnType<typeof streamText>);
+    const onInferenceRetry = vi.fn();
+    const p = inferenceViaAiSdk([{ role: 'user', content: 'hi' }], [], CONFIG, makeCollector().onStream, undefined, {
+      onInferenceRetry,
+    });
+
+    await vi.advanceTimersByTimeAsync(90_000);
+    expect(vi.mocked(streamText).mock.calls[0][0].abortSignal?.aborted).toBe(false);
+    expect((await p).content).toBe('ready');
+    expect(onInferenceRetry).not.toHaveBeenCalled();
+    expect(streamText).toHaveBeenCalledTimes(1);
+  });
+
+  it('foreground command center keeps the first-byte deadline across start-step and empty envelope frames before the first output token', async () => {
+    let calls = 0;
+    vi.mocked(streamText).mockImplementation((opts: Parameters<typeof streamText>[0]) => {
+      calls += 1;
+      if (calls === 1) {
+        return hangingStream(opts.abortSignal, [
+          { type: 'start' },
+          { type: 'start-step', request: {}, warnings: [] },
+          { type: 'reasoning-start', id: 'r' },
+          { type: 'reasoning-delta', id: 'r', text: '' },
+          { type: 'text-start', id: 't' },
+          { type: 'text-delta', id: 't', text: '' },
+        ]);
+      }
+      return streamOf([
+        { type: 'text-delta', id: 't', text: 'delegated' },
+        { type: 'finish', finishReason: 'stop', totalUsage: { inputTokens: 2, outputTokens: 1 } },
+      ]);
+    });
+    const col = makeCollector();
+    const onInferenceRetry = vi.fn();
+
+    const p = inferenceViaAiSdk([{ role: 'user', content: 'hi' }], [], CONFIG, col.onStream, undefined, {
+      requireStreamOutputActivity: true,
+      firstByteTimeoutMs: 1000,
+      inactivityTimeoutMs: 9000,
+      onInferenceRetry,
+    });
+    await vi.advanceTimersByTimeAsync(1000);
+    expect(onInferenceRetry).toHaveBeenCalledWith(expect.objectContaining({ kind: 'timeout', error: 'first-byte timeout' }));
+    await vi.advanceTimersByTimeAsync(1000);
+    const result = await p;
+
+    expect(calls).toBe(2);
+    expect(result.content).toBe('delegated');
+  });
+
+  it('reconnects a mid-tool-call stall after submission_key and completes delegate_task cleanly', async () => {
+    let calls = 0;
+    vi.mocked(streamText).mockImplementation((opts: Parameters<typeof streamText>[0]) => {
+      calls += 1;
+      if (calls === 1) {
+        return hangingStream(opts.abortSignal, [
+          { type: 'start' },
+          { type: 'start-step', request: {}, warnings: [] },
+          { type: 'reasoning-delta', id: 'r', text: 'Route curl request via delegate_task.' },
+          { type: 'tool-input-start', id: 'call_stalled', toolName: 'delegate_task' },
+          { type: 'tool-input-delta', id: 'call_stalled', delta: '{"title":"fetch","submission_key":"curl-example-1"' },
+        ]);
+      }
+      return streamOf([
+        { type: 'tool-input-start', id: 'call_ok', toolName: 'delegate_task' },
+        { type: 'tool-input-delta', id: 'call_ok', delta: '{"title":"fetch","prompt":"curl https://example.com -o example.html"}' },
+        {
+          type: 'tool-call',
+          toolCallId: 'call_ok',
+          toolName: 'delegate_task',
+          input: { title: 'fetch', prompt: 'curl https://example.com -o example.html' },
+        },
+        { type: 'finish', finishReason: 'tool-calls', totalUsage: { inputTokens: 10, outputTokens: 20 } },
+      ]);
+    });
+    const col = makeCollector();
+    const retryInfos: Array<{ kind: string; attempt: number }> = [];
+
+    const p = inferenceViaAiSdk([{ role: 'user', content: 'curl example.com' }], [], CONFIG, col.onStream, undefined, {
+      requireStreamOutputActivity: true,
+      firstByteTimeoutMs: 1000,
+      inactivityTimeoutMs: 1500,
+      onInferenceRetry: (info) => retryInfos.push(info),
+    });
+    await vi.advanceTimersByTimeAsync(1500);
+    await vi.advanceTimersByTimeAsync(1000);
+    const result = await p;
+
+    expect(calls).toBe(2);
+    expect(retryInfos).toEqual([expect.objectContaining({ kind: 'reconnect', attempt: 1 })]);
+    expect(result.toolCalls).toEqual([
+      {
+        id: 'call_ok',
+        name: 'delegate_task',
+        arguments: { title: 'fetch', prompt: 'curl https://example.com -o example.html' },
+      },
+    ]);
+  });
+
+  it('applies artifact stream inactivity budget and falls back to non-streaming generateText after reconnects exhaust (NEO-081)', async () => {
+    vi.mocked(streamText).mockImplementation((opts: Parameters<typeof streamText>[0]) =>
+      hangingStream(opts.abortSignal, [
+        { type: 'text-delta', id: 't', text: '1. 制作单文件小游戏' },
+      ]),
+    );
+    vi.mocked(generateText).mockResolvedValueOnce({
+      text: '',
+      content: [],
+      toolCalls: [{
+        toolCallId: 'call_write_fallback',
+        toolName: 'Write',
+        input: { file_path: 'firefly.html', content: '<!DOCTYPE html><html></html>' },
+      }],
+      finishReason: 'tool-calls',
+      usage: { inputTokens: 100, outputTokens: 200 },
+    } as never);
+
+    const col = makeCollector();
+    const p = inferenceViaAiSdk(
+      [{ role: 'user', content: '做一个能离线打开的单文件小游戏 firefly.html，支持点击和重玩。' }],
+      [{
+        name: 'Write',
+        description: 'write file',
+        inputSchema: { type: 'object', properties: {} },
+        outputSchema: { type: 'object', properties: {} },
+        requiresPermission: false,
+        permissionLevel: 'write',
+      }],
+      CONFIG,
+      col.onStream,
+      undefined,
+      { streamReconnectMax: 1 },
+    );
+
+    // At 150s (> 120s default SSE inactivity), artifact stream should still be alive under ARTIFACT_STREAM_INACTIVITY_MS (180s)
+    await vi.advanceTimersByTimeAsync(150_000);
+    expect(streamText).toHaveBeenCalledTimes(1);
+
+    // Advance past 180s inactivity -> triggers reconnect 1/1 -> advance past backoff + 180s -> non-streaming fallback
+    await vi.advanceTimersByTimeAsync(35_000);
+    expect(streamText).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(185_000);
+
+    const result = await p;
+    expect(generateText).toHaveBeenCalledTimes(1);
+    expect(result.type).toBe('tool_use');
+    expect(result.toolCalls).toEqual([
+      expect.objectContaining({
+        id: 'call_write_fallback',
+        name: 'Write',
+        arguments: { file_path: 'firefly.html', content: '<!DOCTYPE html><html></html>' },
+      }),
+    ]);
+  });
+
+  it('preserves explicit config reasoningEffort, thinkingEnabled=false, and later non-artifact turns', async () => {
+    const { resolveAiSdkArtifactInferenceOptions } = await import('../../../src/host/model/modelRouterInferenceOptions');
+    const artifactMsgs = [{ role: 'user' as const, content: '做一个能离线打开的单文件小游戏 firefly.html，支持点击和重玩。' }];
+    const onStream = () => {};
+
+    const highCfg = resolveAiSdkArtifactInferenceOptions(artifactMsgs, onStream, undefined, { reasoningEffort: 'high' });
+    expect(highCfg?.reasoningEffort).toBeUndefined();
+    expect(highCfg?.inactivityTimeoutMs).toBeGreaterThan(120_000);
+
+    const thinkingOff = resolveAiSdkArtifactInferenceOptions(artifactMsgs, onStream, undefined, { thinkingEnabled: false });
+    expect(thinkingOff?.reasoningEffort).toBeUndefined();
+
+    const followUpChat = resolveAiSdkArtifactInferenceOptions(
+      [
+        ...artifactMsgs,
+        { role: 'assistant' as const, content: '已做好 firefly.html' },
+        { role: 'user' as const, content: '谢谢，顺便解释下什么是闭包' },
+      ],
+      onStream,
+      undefined,
+      {},
+    );
+    expect(followUpChat).toBeUndefined();
+  });
+});
+
+describe('attended computer task first output', () => {
+  const messages = [{ role: 'user' as const, content: 'edit note' }];
+  const options = {
+    requireStreamOutputActivity: true,
+    firstOutputWaitMs: (_bytes: number, retry: boolean) => retry ? 60_000 : 15_000,
+  };
+  const frames = [
+    { type: 'start' }, { type: 'response-metadata' }, { type: 'start-step' },
+    { type: 'text-delta', text: '' }, { type: 'reasoning-delta', text: '' },
+    { type: 'tool-input-delta', id: 'empty', delta: '' },
+  ];
+
+  it('aborts a silent attempt, then sends the same prompt once', async () => {
+    const onStreamFirstOutput = vi.fn();
+    vi.mocked(streamText).mockImplementationOnce(opts => hangingStream(opts.abortSignal))
+      .mockReturnValueOnce(streamOf([{ type: 'text-delta', id: 'a', text: 'saved' }]));
+    const result = inferenceViaAiSdk(messages, [], CONFIG, vi.fn(), undefined, { ...options, onStreamFirstOutput });
+    await vi.advanceTimersByTimeAsync(14_999);
+    const first = vi.mocked(streamText).mock.calls[0][0];
+    expect(first.abortSignal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(first.abortSignal?.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(1000);
+    expect((await result).content).toBe('saved');
+    expect(streamText).toHaveBeenCalledTimes(2);
+    const second = vi.mocked(streamText).mock.calls[1][0];
+    expect(second.model).toBe(first.model);
+    expect(second.messages).toEqual(first.messages);
+    expect(onStreamFirstOutput.mock.calls.map(([info]) => info)).toEqual([
+      expect.objectContaining({ attempt: 1, firstOutputMs: null, hasOutput: false, elapsedMs: 15_000 }),
+      expect.objectContaining({ attempt: 2, firstOutputMs: 0, hasOutput: true }),
+    ]);
+    expect(JSON.stringify(onStreamFirstOutput.mock.calls)).not.toMatch(/edit note|saved/);
+  });
+
+  it('headers and empty frames never buy a third attempt or reset the first wait', async () => {
+    const col = makeCollector();
+    const onInferenceRetry = vi.fn();
+    vi.mocked(streamText).mockImplementation(opts => hangingStream(opts.abortSignal, frames));
+    const result = inferenceViaAiSdk(messages, [], CONFIG, col.onStream, undefined, { ...options, onInferenceRetry });
+    const assertion = expect(result).rejects.toThrow(/^first-byte timeout$/);
+    await vi.advanceTimersByTimeAsync(75_999);
+    expect(streamText).toHaveBeenCalledTimes(2);
+    expect(vi.mocked(streamText).mock.calls[1][0].abortSignal?.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    await assertion;
+    expect(onInferenceRetry).toHaveBeenCalledTimes(1);
+    expect(onInferenceRetry).toHaveBeenCalledWith(expect.objectContaining({ kind: 'timeout', maxRetries: 1 }));
+    expect(col.byType('error')).toHaveLength(1);
+    expect(JSON.stringify(col.byType('error'))).toMatch(/两次|twice/);
+    expect(JSON.stringify(col.byType('error'))).not.toContain('first-byte');
+  });
+
+  it.each([
+    { type: 'reasoning-delta', text: 'checking' },
+    { type: 'tool-call', toolCallId: 'c', toolName: 'computer_use', input: {} },
+  ])('keeps the stream after $type', async part => {
+    const controller = new AbortController();
+    vi.mocked(streamText).mockImplementation(opts => hangingStream(opts.abortSignal, [part]));
+    const result = inferenceViaAiSdk(messages, [], CONFIG, vi.fn(), controller.signal, options);
+    const assertion = expect(result).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(16_000);
+    expect(vi.mocked(streamText).mock.calls[0][0].abortSignal?.aborted).toBe(false);
+    controller.abort();
+    await assertion;
+    expect(streamText).toHaveBeenCalledTimes(1);
+  });
+
+  it('preserves the transient budget across a silent retry', async () => {
+    const onInferenceRetry = vi.fn();
+    const transient = () => streamOf([{ type: 'error', error: Object.assign(new Error('busy'), { statusCode: 429 }) }]);
+    vi.mocked(streamText).mockImplementationOnce(transient)
+      .mockImplementationOnce(opts => hangingStream(opts.abortSignal))
+      .mockImplementationOnce(transient).mockImplementationOnce(transient).mockImplementationOnce(transient)
+      .mockReturnValueOnce(streamOf([{ type: 'text-delta', id: 't', text: 'ok' }]));
+    const result = inferenceViaAiSdk(messages, [], CONFIG, vi.fn(), undefined, { ...options, onInferenceRetry });
+    await vi.runAllTimersAsync();
+    expect((await result).content).toBe('ok');
+    expect(onInferenceRetry.mock.calls.map(([event]) => [event.kind, event.attempt])).toEqual([
+      ['transient', 1], ['timeout', 1], ['transient', 2], ['transient', 3], ['transient', 4],
+    ]);
+  });
+
+  it.each([1, 2])('honors stop during attempt %i', async attempt => {
+    const controller = new AbortController();
+    vi.mocked(streamText).mockImplementation(opts => hangingStream(opts.abortSignal, frames));
+    const result = inferenceViaAiSdk(messages, [], CONFIG, vi.fn(), controller.signal, options);
+    const assertion = expect(result).rejects.toThrow();
+    await vi.advanceTimersByTimeAsync(attempt === 1 ? 500 : 17_000);
+    controller.abort();
+    await assertion;
+    expect(streamText).toHaveBeenCalledTimes(attempt);
+  });
 });

@@ -24,7 +24,7 @@ export function setProviderProxyOverrides(map: Record<string, ProxyMode>): void 
   }
 }
 
-export function getHttpsAgent(targetUrl?: string, provider?: string): HttpsProxyAgent<string> | undefined {
+export function getProviderProxyUrl(targetUrl?: string, provider?: string): string | undefined {
   const url = process.env.HTTP_PROXY || process.env.HTTPS_PROXY;
   if (!url || process.env.NO_PROXY === 'true' || process.env.DISABLE_PROXY === 'true') {
     return undefined;
@@ -36,6 +36,12 @@ export function getHttpsAgent(targetUrl?: string, provider?: string): HttpsProxy
   } else if (targetUrl && isDirectConnectHost(targetUrl)) {
     return undefined;
   }
+  return url;
+}
+
+export function getHttpsAgent(targetUrl?: string, provider?: string): HttpsProxyAgent<string> | undefined {
+  const url = getProviderProxyUrl(targetUrl, provider);
+  if (!url) return undefined;
   if (url !== _cachedProxyUrl) {
     _cachedProxyUrl = url;
     _cachedAgent = new HttpsProxyAgent(url);
@@ -73,6 +79,8 @@ export interface ElectronFetchOptions {
   provider?: string;
   /** 保留响应体供协议专用 SSE parser 消费；普通请求仍按 JSON 缓冲。 */
   stream?: boolean;
+  /** 截图一次性外发审批校验钩子；启用时同时禁止 HTTP 重定向。 */
+  checkScreenshot?: (url: string, body: unknown) => void;
 }
 
 export interface ElectronFetchResponse<T = unknown> {
@@ -105,6 +113,7 @@ export async function electronFetch<T = unknown>(
 ): Promise<ElectronFetchResponse<T>> {
   try {
     devFaultCheckOutbound(url);
+    options.checkScreenshot?.(url, options.body);
     noteFirstModelRequestDispatched(options.provider);
     const response: AxiosResponse<T> = await axios({
       url,
@@ -116,6 +125,7 @@ export async function electronFetch<T = unknown>(
       validateStatus: () => true,
       maxContentLength: Infinity,
       maxBodyLength: Infinity,
+      ...(options.checkScreenshot ? { maxRedirects: 0 } : {}),
       ...(options.stream ? { responseType: 'stream' as const } : {}),
       signal: options.signal,
     });

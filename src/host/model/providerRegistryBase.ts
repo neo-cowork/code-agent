@@ -15,14 +15,17 @@ export const BASE_PROVIDER_REGISTRY: Record<string, ProviderConfig> = {
       {
         id: 'deepseek-flash',
         name: 'DeepSeek V4.1 Flash',
-        capabilities: ['general', 'code'],
+        capabilities: ['general', 'code', 'vision'],
         maxTokens: 32768,
         supportsTool: true,
-        // 模型本身原生视觉，但 Responses 输入转换目前会丢掉非文本 part。
-        // 在 responsesProvider 能传图之前，不能让 UI 以为能发图。
-        supportsVision: false,
+        supportsVision: true,
         supportsStreaming: true,
         costType: 'payg',
+        visionCapabilities: {
+          supportsBase64: true,
+          supportsUrl: true,
+          supportedFormats: ['png', 'jpeg', 'gif', 'webp'],
+        },
       },
       {
         id: 'deepseek-v4-flash',
@@ -447,10 +450,11 @@ export const BASE_PROVIDER_REGISTRY: Record<string, ProviderConfig> = {
         // 非 thinking、实测短分类 ~1.6s，满足 3s timeout；不得换 glm-4.7-flash（thinking 档，27-40s）。
         id: 'glm-5.3-flash',
         name: 'GLM-5.3 Flash (快速判断)',
-        capabilities: ['general', 'code', 'fast'],
+        capabilities: ['general', 'code', 'fast', 'vision'],
         maxTokens: 8192,
         supportsTool: true,
-        supportsVision: false,
+        supportsVision: true,
+        visionCapabilities: { supportsBase64: true, supportsUrl: true, supportedFormats: ['png', 'jpeg', 'gif', 'webp'] },
         supportsStreaming: true,
         thinking: { kind: 'none' },
         costType: 'yearly',

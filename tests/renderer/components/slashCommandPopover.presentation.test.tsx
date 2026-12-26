@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { doctorCommand } from '../../../src/shared/commands/definitions/doctorCommands';
+import { pluginsCommand } from '../../../src/shared/commands/definitions/newCommands';
 import React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
@@ -42,7 +44,7 @@ const registryDefs = vi.hoisted(() => ({
     id: string;
     name: string;
     description: string;
-    handler: (...args: unknown[]) => unknown;
+    handler: import('../../../src/shared/commands/types').CommandDefinition['handler'];
   }>,
 }));
 const modeState = vi.hoisted(() => ({
@@ -97,7 +99,8 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
 }));
 
 import { SlashCommandPopover, type SlashCommand } from '../../../src/renderer/components/features/chat/ChatInput/SlashCommandPopover';
-import { invokeDomain } from '../../../src/renderer/services/ipcService';
+import { BUILTIN_PROMPT_COMMANDS } from '../../../src/shared/commands/builtinPromptCommands';
+import { invokeDomain, unsafeInvoke } from '../../../src/renderer/services/ipcService';
 
 beforeEach(() => {
   vi.restoreAllMocks();
@@ -110,6 +113,45 @@ beforeEach(() => {
 afterEach(cleanup);
 
 describe('SlashCommandPopover 候选行呈现', () => {
+  it('translates shipped rows for / and /doc without changing personal descriptions', async () => {
+    locale.language = 'en';
+    const original = skillState.availableSkills;
+    skillState.availableSkills = [{ ...original[0], name: 'docker', description: '管理 Docker 容器和镜像' }];
+    vi.mocked(unsafeInvoke).mockResolvedValueOnce(BUILTIN_PROMPT_COMMANDS.map(command => ({
+      ...command, contentSearchText: command.template,
+    })));
+    const props = { isOpen: true, agents: [], skillRecommendations: [], capabilityItems: [],
+      capabilitySuggestions: [], onClose: vi.fn(), onSelect: vi.fn() };
+    try {
+      const { container, rerender } = render(<SlashCommandPopover {...props} filter="" />);
+      expect(container.textContent).toContain('Manage Docker containers and images');
+      rerender(<SlashCommandPopover {...props} filter="doc" />);
+      await waitFor(() => expect(container.textContent).toContain('Draft CLAUDE.md'));
+      expect(container.textContent).toContain('Draft project notes for review');
+      expect(container.textContent).not.toMatch(/\p{Script=Han}/u);
+      skillState.availableSkills = [{ ...original[0], source: 'user', name: 'docker', description: '我的容器' }];
+      rerender(<SlashCommandPopover {...props} filter="docker" />);
+      expect(container.textContent).toContain('我的容器');
+    } finally {
+      skillState.availableSkills = original;
+    }
+  });
+
+  it.each([
+    ['en', doctorCommand, 'System diagnostics', 'Check the environment, database, network, MCP, hooks and version'],
+    ['en', pluginsCommand, 'Plugins', 'List and manage installed plugins and skills'],
+    ['zh', doctorCommand, '系统诊断', '运行健康检查（环境含 OS 沙箱 / 数据库 / 网络 / MCP / Hooks / 版本…）'],
+    ['zh', pluginsCommand, '插件', '列出并管理已安装扩展（插件 + 技能）'],
+  ] as const)('renders registry rows in %s for %s', (language, definition, name, description) => {
+    locale.language = language;
+    registryDefs.defs = [doctorCommand, pluginsCommand];
+    render(<SlashCommandPopover isOpen filter={definition.id} agents={[]} skillRecommendations={[]}
+      capabilityItems={[]} capabilitySuggestions={[]} onClose={vi.fn()} onSelect={vi.fn()} />);
+    const row = document.querySelector(`[data-slash-command-id="${definition.id}"]`);
+    expect(row?.textContent).toContain(name);
+    expect(row?.textContent).toContain(description);
+  });
+
   it.each([
     { language: 'zh' as const, labels: ['启动协作助手', '启动协作助手', '启动协作助手', '网页抓取', '外部工具', '外部工具', '管理后台任务', '操作'] },
     { language: 'en' as const, labels: ['Start helper', 'Start helper', 'Start helper', 'Web fetch', 'External tool', 'External tool', 'Manage background jobs', 'Action'] },

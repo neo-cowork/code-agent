@@ -38,6 +38,14 @@ export interface AgentCancelRequest {
   abandonParked?: boolean;
   /** Timestamp of the background panel row whose Stop button was clicked. */
   backgroundStopAt?: number;
+  /** The user took the computer back while Neo was operating it; the next request tells the model so. */
+  origin?: 'computer_takeover';
+}
+
+/** The runs that operate the desktop right now, each with the time of its last signal. */
+export interface CuaTakeoverSnapshot {
+  at: number;
+  windows: Array<{ takeoverId: string; ownerSessionId: string; pointerHeld: boolean; at: number }>;
 }
 
 export interface AgentPermissionResponseRequest {
@@ -243,6 +251,7 @@ export type NativeConnectorDetailCode =
   | 'unchecked'
   | 'ready'
   | 'automation_not_authorized'
+  | 'awaiting_permission'
   | 'not_found'
   | 'timeout'
   | 'read_failed'

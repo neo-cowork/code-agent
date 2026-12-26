@@ -54,6 +54,11 @@ async function forwardLegacyPermissionRequest(
     reason,
     request,
   );
+  if (request.tool === 'screenshot.analyze') {
+    if (result.allow && result.approvalSource === 'user') return true;
+    if (!result.allow && result.denialSource === 'user') return false;
+    throw new Error('SCREENSHOT_APPROVAL_UNAVAILABLE');
+  }
   return result.allow;
 }
 

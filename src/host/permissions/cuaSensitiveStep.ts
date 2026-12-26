@@ -18,14 +18,11 @@ import type { ComputerTargetApp } from './computerAppTarget';
 import type { PermissionRequestData } from '../tools/types';
 import { PermissionRequestReason } from '../../shared/contract/permission';
 import { readCuaClickTargets, readCuaInputFields, readCuaWindowSecureField } from '../mcp/cuaNarration';
-import { CUA_SENSITIVE_BUTTON_WORDS, type CuaSensitiveButtonKind } from '../../shared/constants';
+import { CUA_TEXT_INPUT_TOOLS, CUA_SENSITIVE_BUTTON_WORDS, type CuaSensitiveButtonKind } from '../../shared/constants';
 import { parseCuaToolName } from './cuaAppTarget';
 import { createLogger } from '../services/infra/logger';
 
 const logger = createLogger('CuaSensitiveStep');
-
-/** 一期覆盖的文本输入工具；type_text_chars 是驱动 invoke 期别名（不进 tools/list，mod.rs:698-706）。 */
-const SENSITIVE_INPUT_CUA_TOOLS = new Set(['type_text', 'set_value', 'type_text_chars']);
 
 /** 二期点击类工具（element_index 路径 + 像素窗口级兜底）。 */
 const SENSITIVE_CLICK_CUA_TOOLS = new Set(['click', 'double_click', 'right_click']);
@@ -33,20 +30,28 @@ const SENSITIVE_CLICK_CUA_TOOLS = new Set(['click', 'double_click', 'right_click
 const escapeRegExp = (w: string): string => w.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 /** 词表编译一次：cjk 子串 + latin 单词边界（repay / payload 不命中），大小写不敏感。 */
-const SENSITIVE_BUTTON_MATCHERS = CUA_SENSITIVE_BUTTON_WORDS.map(({ kind, cjk, latin }) => ({
-  kind,
-  re: new RegExp(
+export function cuaLabelMatcher({ cjk, latin }: { cjk: readonly string[]; latin: readonly string[] }): RegExp {
+  return new RegExp(
     [
       ...cjk.map(escapeRegExp),
       ...latin.map((w) => `(?<![A-Za-z0-9])${escapeRegExp(w)}(?![A-Za-z0-9])`),
     ].join('|'),
     'i',
-  ),
+  );
+}
+
+const SENSITIVE_BUTTON_MATCHERS = CUA_SENSITIVE_BUTTON_WORDS.map(words => ({
+  kind: words.kind,
+  re: cuaLabelMatcher(words),
 }));
+
+export function matchesCuaPasswordLabel(label: string): boolean {
+  return SENSITIVE_BUTTON_MATCHERS.some(({ kind, re }) => kind === 'password' && re.test(label));
+}
 
 function matchSensitiveButtonKind(label: string): CuaSensitiveButtonKind | null {
   for (const { kind, re } of SENSITIVE_BUTTON_MATCHERS) {
-    if (re.test(label)) return kind;
+    if (kind !== 'irreversible' && re.test(label)) return kind;
   }
   return null;
 }
@@ -99,25 +104,29 @@ function isPastePressKey(params: Record<string, unknown> | null | undefined): bo
   return isPasteHotkey({ keys: [...(modifiers as unknown[]), key] });
 }
 
-/** hotkey 仅交回粘贴组合键（cmd/ctrl + v，含 cmd+shift+v 等无样式粘贴变体，大小写不敏感）。 */
-function isPasteHotkey(params: Record<string, unknown> | null | undefined): boolean {
-  const rawKeys = params?.keys;
+export function cuaKeyTokens(rawKeys: unknown): string[] {
   const items: unknown[] = Array.isArray(rawKeys)
     ? rawKeys
     : typeof rawKeys === 'string'
       ? [rawKeys]
       : [];
-  if (items.length === 0) return false;
+  if (items.length === 0) return [];
   const tokens: string[] = [];
   for (const item of items) {
-    if (typeof item !== 'string') return false;
+    if (typeof item !== 'string') return [];
     const parts = item.length > 1 && item.includes('+') ? item.split('+') : [item];
     for (const part of parts) {
       const normalized = part.trim().toLowerCase();
-      if (!normalized) return false;
+      if (!normalized) return [];
       tokens.push(normalized);
     }
   }
+  return tokens;
+}
+
+/** hotkey 仅交回粘贴组合键（cmd/ctrl + v，含 cmd+shift+v 等无样式粘贴变体，大小写不敏感）。 */
+function isPasteHotkey(params: Record<string, unknown> | null | undefined): boolean {
+  const tokens = cuaKeyTokens(params?.keys);
   let hasPrimary = false;
   const nonModifiers: string[] = [];
   for (const token of tokens) {
@@ -134,7 +143,7 @@ function isSensitiveCandidateCuaCall(
   bareTool: string,
   params: Record<string, unknown> | null | undefined,
 ): boolean {
-  if (SENSITIVE_INPUT_CUA_TOOLS.has(bareTool)) return true;
+  if (CUA_TEXT_INPUT_TOOLS.has(bareTool)) return true;
   if (bareTool === 'press_key') return isCharacterProducingPressKey(params) || isPastePressKey(params);
   if (bareTool === 'hotkey') return isPasteHotkey(params);
   return false;
@@ -206,6 +215,20 @@ function classifyUnresolvedInputTarget(params: Record<string, unknown>): CuaSens
 
 /** 点击类：element_index 先 join 目标 label；像素点击退到窗口里是否有命中词表的可点击元素。 */
 function classifyClick(executionToolName: string, params: Record<string, unknown>): CuaSensitiveStep | null {
+  for (const label of clickLabels(executionToolName, params)) {
+    const kind = matchSensitiveButtonKind(label);
+    if (kind) return { kind, elementLabel: label };
+  }
+  return null;
+}
+
+export function irreversibleClickLabel(tool: string, params: Record<string, unknown>): string | undefined {
+  if (!SENSITIVE_CLICK_CUA_TOOLS.has(tool)) return undefined;
+  const matcher = SENSITIVE_BUTTON_MATCHERS.find(({ kind }) => kind === 'irreversible');
+  return clickLabels(tool, params).find(label => matcher?.re.test(label));
+}
+
+function clickLabels(executionToolName: string, params: Record<string, unknown>): string[] {
   const snapshot = readCuaClickTargets(params);
   if (snapshot === null) {
     logger.debug('cua sensitive click: no window snapshot cached, no signal (gap)', {
@@ -213,20 +236,13 @@ function classifyClick(executionToolName: string, params: Record<string, unknown
       pid: typeof params.pid === 'number' ? params.pid : undefined,
       windowId: typeof params.window_id === 'number' ? params.window_id : undefined,
     });
-    return null;
+    return [];
   }
   if (typeof params.element_index === 'number') {
-    const label = snapshot.target?.label;
-    if (!label) return null; // 索引未命中缓存 / 无 label（图标按钮）：已知缺口，规格 §8
-    const kind = matchSensitiveButtonKind(label);
-    return kind ? { kind, elementLabel: label } : null;
+    return snapshot.target?.label ? [snapshot.target.label] : [];
   }
-  if (typeof params.x !== 'number' || typeof params.y !== 'number') return null;
-  for (const el of snapshot.clickables) {
-    const kind = matchSensitiveButtonKind(el.label);
-    if (kind) return { kind, elementLabel: el.label };
-  }
-  return null;
+  return typeof params.x === 'number' && typeof params.y === 'number'
+    ? snapshot.clickables.map(el => el.label) : [];
 }
 
 /**

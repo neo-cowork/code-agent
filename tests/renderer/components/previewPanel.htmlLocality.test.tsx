@@ -95,6 +95,8 @@ describe('StaticHtmlPreview 圈选与反馈', () => {
     expect(ARTIFACT_PREVIEW_SANDBOX.split(/\s+/)).not.toContain('allow-same-origin');
     expect(sandbox).toEqual(['allow-scripts', 'allow-forms', 'allow-popups', 'allow-pointer-lock']);
     expect(iframeRef.current?.getAttribute('allow')).toBe('fullscreen *; gamepad; autoplay');
+    expect(iframeRef.current?.srcdoc).toContain('<main><button>开始规划行程</button></main>');
+    expect(iframeRef.current?.srcdoc).not.toContain('neo-artifact-state-ready');
   });
 
   it('keeps spoofed selector and tag text inside sanitized user data when submitting feedback', async () => {
@@ -179,6 +181,33 @@ describe('StaticHtmlPreview 圈选与反馈', () => {
       expect(screen.queryByPlaceholderText(feedbackInput)).toBeNull();
     });
     expect(postMessage).toHaveBeenLastCalledWith({ type: 'neo-preview-clear' }, '*');
+  });
+
+  it('wraps feedback controls cleanly at narrow widths and submits via Send button click', async () => {
+    const iframeRef = React.createRef<HTMLIFrameElement>();
+    render(previewElement(iframeRef));
+    const iframe = iframeRef.current!;
+    await waitForPreviewFrameLoad(iframe);
+    fireEvent.click(screen.getByRole('button', { name: '圈选' }));
+    replyFromFrame(iframe, selectedButton);
+
+    const input = await screen.findByPlaceholderText(feedbackInput);
+    const sendButton = screen.getByRole('button', { name: '发送' });
+    const clearButton = screen.getByRole('button', { name: '取消选中' });
+    const outerRow = clearButton.parentElement;
+    const barRoot = input.parentElement?.parentElement;
+
+    expect(outerRow?.className).toContain('flex-wrap');
+    expect(barRoot?.className).toContain('flex-wrap');
+    expect(input.className).toContain('min-w-0');
+    expect(sendButton.className).toContain('shrink-0');
+    expect(sendButton.className).toContain('whitespace-nowrap');
+    expect(clearButton.className).toContain('shrink-0');
+    expect(clearButton.className).toContain('whitespace-nowrap');
+
+    fireEvent.change(input, { target: { value: '改成深蓝色' } });
+    fireEvent.click(sendButton);
+    await waitFor(() => expect(sendPrompt).toHaveBeenCalledTimes(1));
   });
 
   it('clears on deselect, mode reset, and srcdoc replacement and ignores the retired frame', () => {
@@ -289,5 +318,72 @@ describe('PreviewPanel 三态工具栏', () => {
     expect(useAppStore.getState().previewTabs[0].mode).toBe('edit');
     fireEvent.click(screen.getByTestId('preview-mode-preview'));
     expect(useAppStore.getState().previewTabs[0].mode).toBe('preview');
+  });
+});
+
+describe('StaticHtmlPreview user state', () => {
+  const html = '<input type="checkbox" id="first"><input type="checkbox" id="second"><textarea id="note"></textarea>';
+
+  function nonceFor(frame: HTMLIFrameElement): string {
+    return frame.srcdoc.match(/"([a-f0-9]{32})",\{"bytes":/)![1];
+  }
+
+  function send(frame: HTMLIFrameElement, data: object, options: MessageEventInit = {}) {
+    act(() => window.dispatchEvent(new MessageEvent('message', {
+      source: frame.contentWindow,
+      origin: 'null',
+      data: { nonce: nonceFor(frame), ...data },
+      ...options,
+    })));
+  }
+
+  it('hydrates on reopen and forwards only validated edits for the renderer-bound artifact', async () => {
+    const saved: Record<string, string | boolean> = {};
+    const invoke = vi.fn(async (_domain, _action, payload: { edits?: typeof saved }) => {
+      if (payload.edits) Object.assign(saved, payload.edits);
+      return { success: true, data: { ...saved } };
+    });
+    vi.stubGlobal('domainAPI', { invoke });
+    try {
+      const iframeRef = React.createRef<HTMLIFrameElement>();
+      const preview = render(previewElement(iframeRef, html));
+      const frame = iframeRef.current!;
+      const nonce = nonceFor(frame);
+      expect(frame.srcdoc).not.toContain('__CODE_AGENT_TOKEN__');
+
+      const port = { postMessage: vi.fn(), close: vi.fn() };
+      send(frame, { type: 'neo-artifact-state-ready' }, { ports: [port as unknown as MessagePort] });
+      await waitFor(() => expect(port.postMessage).toHaveBeenCalledWith({ nonce, state: {} }));
+
+      const edit = { type: 'neo-artifact-state-edit', edits: { first: true } };
+      send(frame, { ...edit, nonce: 'forged' });
+      send(frame, edit, { source: window });
+      send(frame, edit, { origin: 'https://other.invalid' });
+      send(frame, { ...edit, filePath: '/tmp/travel/../outside.html' });
+      await act(async () => {});
+      expect(invoke).toHaveBeenCalledTimes(1);
+
+      send(frame, edit);
+      send(frame, { ...edit, edits: { second: true } });
+      send(frame, { ...edit, edits: { note: 'keep it' } });
+      preview.unmount();
+
+      render(previewElement(iframeRef, html));
+      const reopened = iframeRef.current!;
+      expect(nonceFor(reopened)).not.toBe(nonce);
+      send(reopened, { type: 'neo-artifact-state-ready' }, { ports: [port as unknown as MessagePort] });
+      await waitFor(() => expect(port.postMessage).toHaveBeenLastCalledWith({
+        nonce: nonceFor(reopened), state: { first: true, second: true, note: 'keep it' },
+      }));
+      expect(invoke.mock.calls.map((call) => call[2])).toEqual([
+        { filePath: '/tmp/travel/prototype.html', sessionId: null },
+        { filePath: '/tmp/travel/prototype.html', sessionId: null, edits: { first: true } },
+        { filePath: '/tmp/travel/prototype.html', sessionId: null, edits: { second: true } },
+        { filePath: '/tmp/travel/prototype.html', sessionId: null, edits: { note: 'keep it' } },
+        { filePath: '/tmp/travel/prototype.html', sessionId: null },
+      ]);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 });

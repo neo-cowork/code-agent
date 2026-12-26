@@ -1,5 +1,7 @@
 /** UI 配置 */
 export const UI = {
+  /** Windows 默认双击间隔为两次按下相隔 500 ms，click 在松开时触发，额外留 100 ms。 */
+  SEND_DOUBLE_CLICK_WINDOW_MS: 600,
   /** 防抖延迟 (ms) */
   DEBOUNCE_DELAY: 300,
   /** 动画时长 (ms) */
@@ -110,3 +112,6 @@ export const TELEMETRY_RETENTION = {
   /** VACUUM 所需空闲磁盘 = 库体积 × 该倍数(全库重写 = 一份副本 + WAL) */
   VACUUM_FREE_SPACE_FACTOR: 2.5,
 } as const;
+
+/** 界面字号三档（px）；设置页与 change_setting 共用。 */
+export const FONT_SIZE_PX = { small: 13, medium: 14, large: 16 } as const;

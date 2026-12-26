@@ -111,8 +111,11 @@ describe('hover actions remain visible to keyboard users', () => {
     // :focus-visible 照常显现，鼠标点击残留的 :focus 不再让动作簇粘滞。
     // 2026-07-29：hover 动作簇只留归档（Replay/产物图标撤到右键菜单与项目 ⋯ 菜单），
     // 焦点环由 IconButton 自带 focus-visible 样式承载，不再有行内自定义 ring-1。
-    expect(html).toContain('group-focus-visible:opacity-100');
-    expect(html).toContain('group-focus-visible:opacity-0');
+    const archive = html.match(/<button[^>]*data-archive[^>]*>/)?.[0];
+    expect(archive).toContain('group-focus-visible:inline-flex!');
+    expect(archive).toMatch(/\sfocus-visible:inline-flex!/);
+    expect(html).toContain('group-focus-visible:hidden');
+    expect(html).toContain('group-has-[[data-archive]:focus-visible]:hidden');
     expect(html).not.toContain('group-focus-within');
     expect(html).toContain('aria-label="归档会话 M2 键盘验收"');
   });

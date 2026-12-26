@@ -535,28 +535,32 @@ const PrivacySettings: React.FC<PrivacySettingsProps> = ({ onNavigateSettings })
           {feedbackHookSaved ? (
             <div className="mt-1 text-xs text-badge-success">{privacyText.evaluation.savedHint}</div>
           ) : null}
-          <Button
-            variant="ghost"
-            size="sm"
-            className="-ml-3 mt-1"
-            aria-expanded={feedbackHookAdvancedOpen}
-            aria-controls={feedbackHookAdvancedOpen ? feedbackHookAdvancedBodyId : undefined}
-            data-testid="eval-feedback-hook-advanced-toggle"
-            onClick={() => setFeedbackHookAdvancedOpen((current) => !current)}
-            rightIcon={feedbackHookAdvancedOpen
-              ? <ChevronDown className="h-3.5 w-3.5" />
-              : <ChevronRight className="h-3.5 w-3.5" />}
-          >
-            {privacyText.evaluation.advancedToggle}
-          </Button>
-          {feedbackHookAdvancedOpen ? (
-            <p
-              id={feedbackHookAdvancedBodyId}
-              className="mt-1 text-xs leading-5 text-zinc-500"
-              data-testid="eval-feedback-hook-advanced-body"
-            >
-              {privacyText.evaluation.advancedBody}
-            </p>
+          {isAdmin ? (
+            <>
+              <Button
+                variant="ghost"
+                size="sm"
+                className="-ml-3 mt-1"
+                aria-expanded={feedbackHookAdvancedOpen}
+                aria-controls={feedbackHookAdvancedOpen ? feedbackHookAdvancedBodyId : undefined}
+                data-testid="eval-feedback-hook-advanced-toggle"
+                onClick={() => setFeedbackHookAdvancedOpen((current) => !current)}
+                rightIcon={feedbackHookAdvancedOpen
+                  ? <ChevronDown className="h-3.5 w-3.5" />
+                  : <ChevronRight className="h-3.5 w-3.5" />}
+              >
+                {privacyText.evaluation.advancedToggle}
+              </Button>
+              {feedbackHookAdvancedOpen ? (
+                <p
+                  id={feedbackHookAdvancedBodyId}
+                  className="mt-1 text-xs leading-5 text-zinc-500"
+                  data-testid="eval-feedback-hook-advanced-body"
+                >
+                  {privacyText.evaluation.advancedBody}
+                </p>
+              ) : null}
+            </>
           ) : null}
         </div>
       </SettingsSection>

@@ -9,6 +9,8 @@
 // interrupted，显示已中断。
 // ============================================================================
 
+import { classifyCronFailure, cronTimeLimitSeconds } from '@shared/utils/cronFailureClassification';
+import { UNATTENDED_APPROVAL_TIMEOUT_CODE } from '@shared/cronDeniedApprovalReplay';
 import type { RoleWakeRunStatus } from '@shared/contract/sessionAutomation';
 import type { CronJobExecution } from '@shared/contract/cron';
 import type { TraceTurn } from '@shared/contract/trace';
@@ -22,6 +24,8 @@ export interface CronRunAwaitingApproval {
   /** 工具名 / 脱敏参数预览（有才显示「等你确认：在干什么」）。 */
   label?: string;
   command?: string;
+  /** Connector call: the redacted preview of what it changes, always visible next to the buttons. */
+  detail?: string;
   /** Host-owned origin copied from the parked row (scheduled-task flag/name). */
   origin?: Pick<ParkedApprovalInboxItem, 'userRequest' | 'startedByAutomation' | 'startedByFirstWake' | 'scheduledTaskName'>;
 }
@@ -30,8 +34,9 @@ export type CronRunStatusLine =
   | { kind: 'running'; startedAt: number }
   | { kind: 'awaiting'; approval: CronRunAwaitingApproval }
   | { kind: 'approval-expired' }
-  | { kind: 'interrupted' }
+  | { kind: 'interrupted'; wakeRestart?: true }
   | { kind: 'failed-denied' }
+  | { kind: 'failed-timeout'; seconds?: string }
   | { kind: 'failed-generic' }
   | { kind: 'cancelled' }
   | { kind: 'finished'; durationMs: number };
@@ -78,6 +83,9 @@ export function deriveCronRunStatusLine(input: {
   if (input.pendingApproval) return { kind: 'awaiting', approval: input.pendingApproval };
   if (input.wakeRun) {
     const { run, approvalTimedOut } = input.wakeRun;
+    if (run.status === 'failed' && run.config?.interruptedByRestart === true) {
+      return { kind: 'interrupted', wakeRestart: true };
+    }
     if (approvalTimedOut) return { kind: 'approval-expired' };
     if (run.status === 'running') return { kind: 'running', startedAt: run.createdAt };
     if (run.status === 'failed') return { kind: 'failed-generic' };
@@ -91,7 +99,7 @@ export function deriveCronRunStatusLine(input: {
   if (execution.status === 'running' || execution.status === 'pending' || execution.status === 'paused') {
     return { kind: 'running', startedAt: execution.startedAt ?? execution.scheduledAt };
   }
-  if (execution.status === 'completed') {
+  if (execution.status === 'completed' || execution.status === 'incomplete') {
     const durationMs = execution.duration
       ?? (execution.completedAt != null && execution.startedAt != null
         ? execution.completedAt - execution.startedAt
@@ -101,9 +109,12 @@ export function deriveCronRunStatusLine(input: {
   if (execution.status === 'interrupted') return { kind: 'interrupted' };
   if (execution.status === 'cancelled') return { kind: 'cancelled' };
   if (execution.status === 'failed') {
-    return isCronExecutionPermissionDenialError(execution.error)
-      ? { kind: 'failed-denied' }
-      : { kind: 'failed-generic' };
+    const { error } = execution;
+    if (isCronExecutionPermissionDenialError(error)) return { kind: 'failed-denied' };
+    if (!error?.startsWith(UNATTENDED_APPROVAL_TIMEOUT_CODE) && classifyCronFailure(error).kind === 'timeout') {
+      return { kind: 'failed-timeout', seconds: cronTimeLimitSeconds(error) };
+    }
+    return { kind: 'failed-generic' };
   }
   return null;
 }
@@ -114,6 +125,7 @@ export function isTerminalCronRunStatusKind(kind: CronRunStatusLine['kind'] | nu
     kind === 'finished'
     || kind === 'interrupted'
     || kind === 'failed-denied'
+    || kind === 'failed-timeout'
     || kind === 'failed-generic'
     || kind === 'cancelled'
   );

@@ -89,6 +89,13 @@ function expectNoCjk(dialog: HTMLElement): void {
   expect(dialog.textContent, 'English UI must not show Chinese characters').not.toMatch(han);
 }
 
+// Chinese UI must not show English sentences or internal error codes (ignore email addresses).
+const englishSentenceOrCode = /\b(?:[A-Za-z]{2,}\s+[A-Za-z]{2,}|AUTH_[A-Z_]+)\b/;
+function expectNoEnglishSentence(dialog: HTMLElement): void {
+  const withoutEmails = (dialog.textContent ?? '').replace(/\S+@\S+\.\S+/g, '');
+  expect(withoutEmails, 'Chinese UI must not show English sentences or internal codes').not.toMatch(englishSentenceOrCode);
+}
+
 describe('AuthModal every-view language coverage', () => {
   // FB-3585 起「记住密码」只在桌面壳出现：逐视图语言覆盖放在桌面壳里跑（web 模式见 authModal.savedCredentials.test.tsx）
   beforeEach(() => { Object.assign(window, { __TAURI_INTERNALS__: {} }); });
@@ -122,19 +129,147 @@ describe('AuthModal every-view language coverage', () => {
     fireEvent.click(screen.getByRole('button', { name: en ? 'Forgot password?' : '忘记密码？' }));
     expect(screen.getByRole('dialog', { name: en ? 'Reset password' : '找回密码' })).toBeTruthy();
     expect(screen.getByText(en ? text.backToSignIn : '返回登录')).toBeTruthy();
-    expect(screen.getByText(en ? text.resetInstructions : '输入您的注册邮箱，我们将向您发送密码重置链接。')).toBeTruthy();
-    expect(screen.getByRole('button', { name: en ? 'Send reset link' : '发送重置链接' })).toBeTruthy();
+    expect(screen.getByText(en ? text.resetInstructions : '输入您的注册邮箱，我们将向您发送密码重置验证码。')).toBeTruthy();
+    expect(screen.getByRole('button', { name: en ? 'Send code' : '发送验证码' })).toBeTruthy();
     if (en) expectNoCjk(screen.getByRole('dialog'));
+    else expectNoEnglishSentence(screen.getByRole('dialog'));
 
-    // View 4: forgot-password-sent (success panel, driven through the real store resetPassword)
+    // View 4: forgot-password-sent (code + new password form, driven through the real store resetPassword)
     fireEvent.change(screen.getByPlaceholderText('your@email.com'), { target: { value: 'reader@example.test' } });
-    fireEvent.submit(screen.getByRole('button', { name: en ? 'Send reset link' : '发送重置链接' }).closest('form')!);
-    await waitFor(() => expect(screen.getByText(en ? 'Reset link sent' : '重置链接已发送')).toBeTruthy());
+    fireEvent.submit(screen.getByRole('button', { name: en ? 'Send code' : '发送验证码' }).closest('form')!);
+    await waitFor(() => expect(screen.getByText(en ? 'Verification code sent' : '验证码已发送')).toBeTruthy());
     const dialog = screen.getByRole('dialog');
-    expect(dialog.textContent).toContain(en ? 'Please check your inbox at' : '请检查您的邮箱');
-    expect(dialog.textContent).toContain(en ? 'Click the link in the email to reset your password' : '点击邮件中的链接重置密码');
+    expect(dialog.textContent).toContain(en ? 'Code sent to' : '验证码已发送至');
+    expect(dialog.textContent).toContain('reader@example.test');
+    expect(dialog.textContent).toContain(en
+      ? 'Enter the code from the email and choose a new password'
+      : '请输入邮件中的验证码并设置新密码');
+    expect(screen.getByRole('button', { name: en ? 'Resend code' : '重新发送验证码' })).toBeTruthy();
     expect(screen.getAllByRole('button', { name: en ? 'Back to sign in' : '返回登录' }).length).toBeGreaterThan(0);
     if (en) expectNoCjk(dialog);
+    else expectNoEnglishSentence(dialog);
+  });
+
+  it.each(['en', 'zh'] as const)('handles wrong-code error, resend, and verify-ok/update-fail retry in %s', async (language) => {
+    useAppStore.setState({ language });
+    const en = language === 'en';
+    const text = languages[language].authModal;
+    const resetCopy = languages[language].auth.passwordReset;
+    const errCopy = languages[language].auth.errors;
+
+    let verifyCount = 0;
+    let updateCount = 0;
+    let resetCount = 0;
+    const invoke = vi.fn(async (_domain: string, action: string, payload?: Record<string, unknown>) => {
+      if (action === 'getSavedCredentials') return { success: true, data: null };
+      if (action === 'resetPassword') {
+        resetCount += 1;
+        return { success: true, data: { success: true } };
+      }
+      if (action === 'verifyResetCode') {
+        verifyCount += 1;
+        if (payload?.code === '000000') {
+          return { success: true, data: { success: false, error: 'AUTH_RESET_CODE_INVALID' } };
+        }
+        return { success: true, data: { success: true, user: { id: 'u-reset', email: 'reader@example.test' } } };
+      }
+      if (action === 'updatePassword') {
+        updateCount += 1;
+        if (updateCount === 1) {
+          return { success: true, data: { success: false, error: 'Password is too weak' } };
+        }
+        if (updateCount === 2) {
+          return { success: true, data: { success: false, error: 'Unexpected policy rejection from provider' } };
+        }
+        return { success: true, data: { success: true } };
+      }
+      return { success: true, data: { success: true } };
+    });
+    window.domainAPI = { invoke } as unknown as typeof window.domainAPI;
+
+    render(<AuthModal />);
+    fireEvent.click(screen.getByRole('button', { name: text.forgotPassword }));
+    fireEvent.change(screen.getByPlaceholderText(text.emailPlaceholder), { target: { value: 'reader@example.test' } });
+    fireEvent.submit(screen.getByRole('button', { name: text.sendResetLink }).closest('form')!);
+    await waitFor(() => expect(screen.getByPlaceholderText(text.verificationCodePlaceholder)).toBeTruthy());
+    expect(resetCount).toBe(1);
+
+    const codeInput = screen.getByPlaceholderText(text.verificationCodePlaceholder) as HTMLInputElement;
+    expect(codeInput.inputMode).toBe('numeric');
+    expect(codeInput.autocomplete).toBe('one-time-code');
+    const newPwInput = screen.getByPlaceholderText(resetCopy.newPasswordPlaceholder);
+    const confirmPwInput = screen.getByPlaceholderText(resetCopy.confirmPasswordPlaceholder);
+
+    // Spaces and non-digits stripped
+    fireEvent.change(codeInput, { target: { value: '00 0-0a00' } });
+    expect(codeInput.value).toBe('000000');
+
+    // Client checks reuse auth.passwordReset mismatch / too-short copy without calling IPC
+    fireEvent.change(newPwInput, { target: { value: 'NeoTest-1' } });
+    fireEvent.change(confirmPwInput, { target: { value: 'NeoTest-2' } });
+    fireEvent.submit(screen.getByRole('button', { name: text.resetPasswordSubmit }).closest('form')!);
+    expect(screen.getByText(resetCopy.mismatchError)).toBeTruthy();
+    expect(verifyCount).toBe(0);
+    fireEvent.change(newPwInput, { target: { value: '12345' } });
+    fireEvent.change(confirmPwInput, { target: { value: '12345' } });
+    fireEvent.submit(screen.getByRole('button', { name: text.resetPasswordSubmit }).closest('form')!);
+    expect(screen.getByText(resetCopy.tooShortError)).toBeTruthy();
+    expect(verifyCount).toBe(0);
+
+    // Wrong code → mapped error + Resend button right there
+    fireEvent.change(newPwInput, { target: { value: 'NeoTest-2026x' } });
+    fireEvent.change(confirmPwInput, { target: { value: 'NeoTest-2026x' } });
+    fireEvent.submit(screen.getByRole('button', { name: text.resetPasswordSubmit }).closest('form')!);
+    await waitFor(() => expect(screen.getByText(errCopy.resetCodeInvalid)).toBeTruthy());
+    expect(screen.getByRole('dialog').textContent).not.toContain('AUTH_RESET_CODE_INVALID');
+    expect(screen.getByRole('button', { name: text.resendCode })).toBeTruthy();
+    if (en) expectNoCjk(screen.getByRole('dialog'));
+    else expectNoEnglishSentence(screen.getByRole('dialog'));
+
+    // Click Resend → calls resetPassword route a second time and shows new-code-sent notice
+    fireEvent.click(screen.getByRole('button', { name: text.resendCode }));
+    await waitFor(() => expect(screen.getByText(text.codeResent)).toBeTruthy());
+    expect(resetCount).toBe(2);
+    if (en) expectNoCjk(screen.getByRole('dialog'));
+    else expectNoEnglishSentence(screen.getByRole('dialog'));
+
+    // Correct code + updatePassword fails with English provider error → localized reason, no raw provider text, code stays accepted
+    fireEvent.change(codeInput, { target: { value: '123456' } });
+    fireEvent.submit(screen.getByRole('button', { name: text.resetPasswordSubmit }).closest('form')!);
+    await waitFor(() => expect(screen.getByText(errCopy.passwordTooWeak)).toBeTruthy());
+    expect(screen.getByRole('dialog').textContent).not.toContain('Password is too weak');
+    expect(verifyCount).toBe(2);
+    expect(updateCount).toBe(1);
+    expect(codeInput.disabled).toBe(true);
+    if (en) expectNoCjk(screen.getByRole('dialog'));
+    else expectNoEnglishSentence(screen.getByRole('dialog'));
+
+    // Second update failure with unmapped English provider error → localized fallback, still no raw provider text, verify NOT re-called
+    fireEvent.change(newPwInput, { target: { value: 'NeoTest-2026y' } });
+    fireEvent.change(confirmPwInput, { target: { value: 'NeoTest-2026y' } });
+    fireEvent.submit(screen.getByRole('button', { name: text.resetPasswordSubmit }).closest('form')!);
+    await waitFor(() => expect(screen.getByText(errCopy.updatePasswordFailed)).toBeTruthy());
+    expect(screen.getByRole('dialog').textContent).not.toContain('Unexpected policy rejection from provider');
+    expect(verifyCount).toBe(2);
+    expect(updateCount).toBe(2);
+    expect(codeInput.disabled).toBe(true);
+    if (en) expectNoCjk(screen.getByRole('dialog'));
+    else expectNoEnglishSentence(screen.getByRole('dialog'));
+
+    // Resubmit → calls ONLY updatePassword (verifyResetCode NOT called again), shows success view, Done closes
+    fireEvent.change(newPwInput, { target: { value: 'NeoTest-2026z' } });
+    fireEvent.change(confirmPwInput, { target: { value: 'NeoTest-2026z' } });
+    fireEvent.submit(screen.getByRole('button', { name: text.resetPasswordSubmit }).closest('form')!);
+    await waitFor(() => expect(screen.getByText(resetCopy.successTitle)).toBeTruthy());
+    expect(verifyCount).toBe(2);
+    expect(updateCount).toBe(3);
+    expect(useAuthStore.getState().isAuthenticated).toBe(true);
+    expect(useAuthStore.getState().showAuthModal).toBe(true);
+    if (en) expectNoCjk(screen.getByRole('dialog'));
+    else expectNoEnglishSentence(screen.getByRole('dialog'));
+
+    fireEvent.click(screen.getByRole('button', { name: resetCopy.done }));
+    expect(useAuthStore.getState().showAuthModal).toBe(false);
   });
 
   it.each(['en', 'zh'] as const)('shows the localised formatAuthErrorMessage prompt for wrong credentials in %s', async (language) => {

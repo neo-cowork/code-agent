@@ -247,7 +247,7 @@
 | Computer-use MCP 入口归位（Level 1） | Computer + Screenshot 暴露成独立 native ToolModule，统一走 MCP 工具入口；当前是 wrapper-mode，执行仍委托 legacy ComputerTool，并通过 `adaptVisionLegacyResult` 适配结果；Level 2 原生重写后再替换执行内核 | [tool-system.md](./tool-system.md) |
 | Workbench 诊断面板群 | Context Health、Knowledge Memory Audit、Activity Entry、Computer-use Diagnostics、Time Capability 五类诊断面板进入聊天主链路工作台；Workspace Preview 露出活动与工作区产物 | [workbench.md](./workbench.md) |
 | Runtime Steer | 运行中途用户输入通过 `injectSteerMessage` 进入当前轮次消息历史，置 `needsReinference` 继续推理；guided UI 用 `RuntimeInputDelivery` 回显真实投递结果；web host follow-up 带 `clientMessageId` | [agent-core.md](./agent-core.md) |
-| Vision 模型切换 | `ZHIPU_VISION_MODEL` 切到免费档 `glm-4.1v-thinking-flash`（带推理链），8 个视觉模块统一从常量读取 | — |
+| Vision 模型切换 | 直连智谱的看图工具统一从 `ZHIPU_VISION_MODEL`（`glm-5.3-flash`）读取；看图默认型号按供应商地址选，见 `visionDefaultModel` | — |
 | Channel / 本地活动隐私防火墙 | 渠道入站消息与本地桌面活动落地前统一脱敏：`channelPrivacyFirewall` 三模式（local-redact/allow-raw/off）+ 飞书接入，`localActivityPrivacyFirewall` + `screenshotPrivacyRedactor` 截图区域级 blur，`sensitiveDataGuard` 补 SSN / 信用卡 Luhn 脱敏，`native_desktop.rs` Rust 侧对称脱敏 | [sensitive-data-guard.md](./sensitive-data-guard.md) |
 
 ## 2026-05 当前架构增量
@@ -330,7 +330,7 @@
 | **取消级联 / Shutdown Protocol** | `src/shared/contract/cancellation.ts` + `src/host/agent/shutdownProtocol.ts` + `src/host/agent/subagentExecutor.ts` | `CancellationReason` 区分 CASCADE/NON_CASCADE，四阶段 shutdown，idle watchdog，per-agent Stop UI |
 | **Agent Engine Adapters** | `src/shared/contract/agentEngine.ts` + `src/host/services/agentEngine/` + `src/host/ipc/agentEngine.ipc.ts` | Native / Codex CLI / Claude Code engine 元数据、检测、read-only 执行、历史导入和 task ledger 回带 |
 | **Capability Center** | `src/shared/contract/capability.ts` + `src/host/services/capabilities/` + `docs/capabilities/` | 本地能力货架，覆盖 skill、MCP template、workflow recipe、connector、agent engine，MCP draft 默认 disabled |
-| **In-App HTML Validation** | `src/shared/contract/browserInteraction.ts` + `src/host/tools/modules/vision/validateHtmlInApp.ts` + `InAppValidationWorkspace.tsx` | HTML artifact 在 app 内 iframe 中运行交互脚本和 expect 断言，形成用户可见的验证轨迹 |
+| **In-App HTML Validation** | `src/shared/contract/browserInteraction.ts` + `src/host/plugins/builtin/browserControl/validateHtmlInApp.ts` + `InAppValidationWorkspace.tsx` | HTML artifact 在 app 内 iframe 中运行交互脚本和 expect 断言，形成用户可见的验证轨迹 |
 | **Admin / Invite Management** | `src/host/ipc/adminGuard.ts` + `src/host/services/admin/` + `supabase/migrations/20260516000000_user_invite_management.sql` | 管理员用户 dashboard、邀请码管理、RLS/RPC admin guard |
 | **Conversation Automation Cards** | `ScheduleComposerCard` + `scheduleTemplates` + `LoopStatusBar` + `TaskStatusBar` | `/schedule` 空参模板创建，`/loop` 后台任务状态进入主聊天和 task rail |
 | **Role Authoring Drafts** | `roleDraftQueue` + `propose_role` + `RoleDraftCard` + `create-role/edit-role` builtin skills | 对话式创建/修改持久化角色，草稿隔离，用户确认后落盘 |

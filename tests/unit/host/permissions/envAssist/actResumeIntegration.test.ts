@@ -132,6 +132,7 @@ function nativeStubs(scenario: Scenario, onGrant: () => void) {
       expect(scenario.route).toBe('helper');
       if (pane === 'accessibility' || pane === 'screenCapture') granted[pane] = true;
       onGrant();
+      return 'requested' as const;
     }),
   };
   host.shellPost.mockImplementation(async (route: string, body?: { targetBundleId: string }) => {

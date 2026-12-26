@@ -97,7 +97,7 @@ export function detectProjectFramework(projectPath: string): FrameworkDetectionR
       packageManager: 'npm',
       devScript: null,
       supported: false,
-      reason: `目录不存在: ${absPath}`,
+      reasonCode: 'directory-not-found',
     };
   }
 
@@ -108,7 +108,7 @@ export function detectProjectFramework(projectPath: string): FrameworkDetectionR
       packageManager: 'npm',
       devScript: null,
       supported: false,
-      reason: '未找到 package.json',
+      reasonCode: 'package-json-unavailable',
     };
   }
 
@@ -122,7 +122,7 @@ export function detectProjectFramework(projectPath: string): FrameworkDetectionR
       packageManager,
       devScript,
       supported: false,
-      reason: 'Next.js App Router 计划在 V2-C 支持，当前请手动 `next dev` 后填入 URL',
+      reasonCode: 'next-not-supported',
     };
   }
 
@@ -132,7 +132,7 @@ export function detectProjectFramework(projectPath: string): FrameworkDetectionR
       packageManager,
       devScript,
       supported: false,
-      reason: '无法识别项目框架（仅支持 Vite / CRA），请手动启动 dev server 后填 URL',
+      reasonCode: 'unknown-framework',
     };
   }
 
@@ -142,7 +142,7 @@ export function detectProjectFramework(projectPath: string): FrameworkDetectionR
       packageManager,
       devScript: null,
       supported: false,
-      reason: 'package.json 没有 scripts.dev，无法自动启动',
+      reasonCode: 'missing-start-script',
     };
   }
 
@@ -178,8 +178,8 @@ export class DevServerManager {
    */
   start(projectPath: string): DevServerSession {
     const detection = this.detect(projectPath);
-    if (!detection.supported || !detection.devScript) {
-      throw new Error(detection.reason || 'dev server 不支持');
+    if (!detection.supported) {
+      throw new Error(`Unsupported project (${detection.reasonCode})`);
     }
 
     const sessionId = randomUUID();

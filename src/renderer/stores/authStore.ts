@@ -68,10 +68,8 @@ function getErrorMessage(error: unknown): string {
   return readErrorLikeMessage(error) ?? String(error);
 }
 
-export function formatAuthErrorMessage(message: unknown): string {
+function formatKnownAuthErrorMessage(rawMessage: string): string | null {
   const copy = authErrorCopy();
-  const rawMessage = getErrorMessage(message).trim();
-  if (!rawMessage) return copy.operationFailed;
   if (/^(?:\{\}|\[object Object\])$/i.test(rawMessage)) {
     return copy.backendReachability;
   }
@@ -84,13 +82,38 @@ export function formatAuthErrorMessage(message: unknown): string {
   if (/user already registered|already been registered/i.test(rawMessage)) {
     return copy.emailAlreadyRegistered;
   }
+  if (/auth_reset_code_invalid|otp_expired|token has expired or is invalid/i.test(rawMessage)) {
+    return copy.resetCodeInvalid;
+  }
+  if (/auth_reset_rate_limited|over_email_send_rate_limit|over_request_rate_limit|email rate limit exceeded/i.test(rawMessage)) {
+    return copy.resetRateLimited;
+  }
+  if (/same_password|different from the old password/i.test(rawMessage)) {
+    return copy.passwordSameAsOld;
+  }
+  if (/weak_password|password is too weak|password should be at least|password.*weak/i.test(rawMessage)) {
+    return copy.passwordTooWeak;
+  }
   if (/auth_request_failed|fetch failed|failed to fetch|networkerror|network request failed|timeout|timed out|aborted|econn|enotfound|eai_again|epipe|socket hang up|proxy|tls handshake|service unavailable/i.test(rawMessage)) {
     return copy.backendReachability;
   }
   if (/supabase not initialized|auth_backend_unavailable|invalid supabase url|missing supabase anon key/i.test(rawMessage)) {
     return copy.backendStartup;
   }
-  return rawMessage;
+  return null;
+}
+
+export function formatAuthErrorMessage(message: unknown): string {
+  const copy = authErrorCopy();
+  const rawMessage = getErrorMessage(message).trim();
+  if (!rawMessage) return copy.operationFailed;
+  return formatKnownAuthErrorMessage(rawMessage) ?? rawMessage;
+}
+
+function formatLocalizedAuthErrorMessage(message: unknown, fallback: string): string {
+  const rawMessage = getErrorMessage(message).trim();
+  if (!rawMessage) return fallback;
+  return formatKnownAuthErrorMessage(rawMessage) ?? fallback;
 }
 
 function getDisplayErrorMessage(error: unknown): string {
@@ -150,6 +173,7 @@ interface AuthState {
   // UI state
   showAuthModal: boolean;
   signInSkipped: boolean;
+  resetFlowActive: boolean;
   showPasswordResetModal: boolean;
   passwordResetTokens: { accessToken: string; refreshToken: string } | null;
 
@@ -179,6 +203,7 @@ interface AuthState {
   updateProfile: (updates: Partial<AuthUser>) => Promise<boolean>;
   generateQuickToken: () => Promise<string | null>;
   resetPassword: (email: string) => Promise<boolean>;
+  verifyResetCode: (email: string, code: string) => Promise<boolean>;
   updatePassword: (newPassword: string) => Promise<boolean>;
   handlePasswordResetCallback: (accessToken: string, refreshToken: string) => Promise<boolean>;
 
@@ -241,6 +266,7 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
   },
   showAuthModal: false,
   signInSkipped: false,
+  resetFlowActive: false,
   showPasswordResetModal: false,
   passwordResetTokens: null,
 
@@ -262,7 +288,10 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
     hasCachedAdminClaim: status.hasCachedAdminClaim ?? false,
   }),
   setSyncStatus: (syncStatus) => set({ syncStatus }),
-  setShowAuthModal: (showAuthModal) => set({ showAuthModal }),
+  setShowAuthModal: (showAuthModal) => set({
+    showAuthModal,
+    ...(showAuthModal ? {} : { resetFlowActive: false }),
+  }),
   setSignInSkipped: (signInSkipped) => set({ signInSkipped }),
   setShowPasswordResetModal: (showPasswordResetModal) => set({ showPasswordResetModal }),
   setPasswordResetTokens: (passwordResetTokens) => set({ passwordResetTokens }),
@@ -390,8 +419,40 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
     }
   },
 
+  verifyResetCode: async (email, code) => {
+    set({ isLoading: true, error: null, resetFlowActive: true });
+    try {
+      const result = await invokeDomain<AuthActionResult>(IPC_DOMAINS.AUTH, 'verifyResetCode', { email, code });
+      if (result?.success) {
+        if (result.user) {
+          set({
+            user: result.user,
+            isAuthenticated: true,
+            signInSkipped: false,
+            sessionTrustState: 'verified',
+            authBackendAvailable: true,
+            hasCachedAdminClaim: false,
+          });
+          await reloadSessionsForAuthenticatedUser();
+        }
+        set({ isLoading: false });
+        return true;
+      }
+      set({
+        error: getResultErrorMessage(result, languages[useAppStore.getState().language].auth.errors.verifyResetCodeFailed),
+        isLoading: false,
+        resetFlowActive: false,
+      });
+      return false;
+    } catch (error) {
+      set({ error: getDisplayErrorMessage(error), isLoading: false, resetFlowActive: false });
+      return false;
+    }
+  },
+
   updatePassword: async (newPassword) => {
     set({ isLoading: true, error: null });
+    const fallback = languages[useAppStore.getState().language].auth.errors.updatePasswordFailed;
     try {
       const result = await invokeDomain<AuthActionResult>(IPC_DOMAINS.AUTH, 'updatePassword', { password: newPassword });
       if (result?.success) {
@@ -402,10 +463,10 @@ export const useAuthStore = create<AuthState>()((set, get) => ({
         });
         return true;
       }
-      set({ error: getResultErrorMessage(result, languages[useAppStore.getState().language].auth.errors.updatePasswordFailed), isLoading: false });
+      set({ error: formatLocalizedAuthErrorMessage(result?.error, fallback), isLoading: false });
       return false;
     } catch (error) {
-      set({ error: getDisplayErrorMessage(error), isLoading: false });
+      set({ error: formatLocalizedAuthErrorMessage(error, fallback), isLoading: false });
       return false;
     }
   },
@@ -494,13 +555,26 @@ export async function initializeAuthStore(): Promise<void> {
       // 启动时 host 会对同一用户重复推 signed_in（缓存用户 → profile 验证完成）。
       // 只有登录主体真的变了才允许破坏性的会话清空重载，否则窗口可见后会闪。
       // 订阅先于首次 getStatus：身份也可能先由事件落地，这「第一次」同上不算主体变化。
-      const wasResolved = useAuthStore.getState().hasResolvedStatus;
-      const prevUserId = useAuthStore.getState().user?.id ?? null;
+      const state = useAuthStore.getState();
+      const wasResolved = state.hasResolvedStatus;
+      const prevUserId = state.user?.id ?? null;
+      const keepModalOpen = state.resetFlowActive;
       appliedAuthEventGeneration += 1;
-      store.setUser(event.user);
-      store.setLoading(false);
-      useAuthStore.setState({ hasResolvedStatus: true });
-      store.setShowAuthModal(false);
+      if (keepModalOpen) {
+        useAuthStore.setState({
+          user: event.user,
+          isAuthenticated: true,
+          signInSkipped: false,
+          statusLoadFailed: false,
+          statusLoadFailureCount: 0,
+          hasResolvedStatus: true,
+        });
+      } else {
+        store.setUser(event.user);
+        store.setLoading(false);
+        useAuthStore.setState({ hasResolvedStatus: true });
+        store.setShowAuthModal(false);
+      }
       store.setAuthStatusMeta({
         sessionTrustState: event.sessionTrustState ?? 'verified',
         authBackendAvailable: event.authBackendAvailable ?? true,

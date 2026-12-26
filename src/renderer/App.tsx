@@ -6,10 +6,13 @@ import React, { useRef, useState, useEffect, useCallback } from 'react';
 import { useAppStore } from './stores/appStore';
 import { listRoles } from './services/rolesClient';
 import { useWorkbenchFocusStore } from './stores/workbenchFocusStore';
+import { useMemberViewNavigation } from './hooks/useMemberViewNavigation';
 import { useAuthStore, initializeAuthStore } from './stores/authStore';
-import { initializeAgentRegistryStore } from './stores/agentRegistryStore';
+import { initializeAgentRegistryStore, useAgentRegistryStore } from './stores/agentRegistryStore';
+import { shouldRevealBackgroundActivity } from './services/surfaceIntentDispatcher';
 import { useSessionStore } from './stores/sessionStore';
 import { initializeStatusStore } from './stores/statusStore';
+import { RosterPage } from './components/features/expert/RosterPage';
 import { Sidebar } from './components/Sidebar';
 import { ChatView } from './components/ChatView';
 import { ErrorBoundary } from './components/ErrorBoundary';
@@ -66,6 +69,9 @@ import { MemoFloater } from './components/features/memo/MemoFloater';
 import { useAppshots } from './hooks/useAppshots';
 import { useSurfaceExecutionPip } from './hooks/useSurfaceExecutionPip';
 import { useSurfaceExecutionEffects } from './hooks/agent/effects/useSurfaceExecutionEffects';
+import { useCuaTakeoverStop } from './hooks/useCuaTakeoverStop';
+import { useHaloCountdown } from './hooks/useHaloCountdown';
+import { useScreenAnnotation } from './hooks/useScreenAnnotation';
 import { useAgentHalo } from './hooks/useAgentHalo';
 import { useConnectorRequiredWatcher } from './hooks/useConnectorRequiredWatcher';
 import { useRendererBundleAutoReload } from './hooks/useRendererBundleAutoReload';
@@ -73,11 +79,13 @@ import { IPC_CHANNELS, IPC_DOMAINS, type ConfirmActionRequest } from '@shared/ip
 import type { AppSettings, ModelConfig, MCPElicitationRequest, MCPOAuthConsentRequest, UpdateInfo } from '@shared/contract';
 import { isOpenTaskStatus } from '@shared/contract/planning';
 import { UI } from '@shared/constants';
+import { registerBootSettingsRetry } from './stores/sessionListReconnect';
 import { applyModelSettings, loadModelSettings } from './services/modelSettings';
 import { applyRendererPrivacyFlags, readReportedTelemetryEnv, resolvePrivacyFlags } from './observability/privacyFlags';
 import { UNSORTED_PROJECT_ID } from '@shared/contract/project';
 import { createLogger } from './utils/logger';
 import { applyFontSizeBase } from './utils/fontSize';
+import { useSettingsEvents } from './hooks/useSettingsEvents';
 import ipcService from './services/ipcService';
 import { useSwarmStore } from './stores/swarmStore';
 import { useWorkflowStore } from './stores/workflowStore';
@@ -161,6 +169,9 @@ export const App: React.FC = () => {
   useShellLanguage(shellLanguageReady);
   useAppshots(); // 挂载 Appshots 事件监听（热键截图 → composer）
   useSurfaceExecutionPip(); // 当前会话 Browser / Computer 共享的可信实时 PiP
+  useHaloCountdown();
+  useCuaTakeoverStop(); // 操作电脑时连按两次 Esc（或前台投递时动鼠标）停下
+  useScreenAnnotation();
   useAgentHalo(); // CUA 原生驱动时的系统级光晕跟随（单指针共驾聚光灯）
   useConnectorRequiredWatcher(); // 连接卡 pending 时盯连接状态，连上后追加续跑消息
   useInAppValidationBridge(); // browser-control 共用验证链路，不依赖内部评测包
@@ -187,6 +198,7 @@ export const App: React.FC = () => {
     showProjectCollaborationPage,
     projectCollaborationPageProjectId,
     closeProjectCollaborationPage,
+    showRosterPage,
     showProjectSpacePage,
     closeProjectSpacePage,
     showLibraryPanel,
@@ -228,6 +240,7 @@ export const App: React.FC = () => {
     if (workbenchFocused && !showWorkbench) setWorkbenchFocused(false);
   }, [workbenchFocused, showWorkbench, setWorkbenchFocused]);
   const autoCollapsedByNarrowRef = useRef(false);
+  useMemberViewNavigation(showNarrowWorkbench);
 
   const [mcpElicitation, setMcpElicitation] = useState<MCPElicitationRequest | null>(null);
   const [mcpOAuthConsent, setMcpOAuthConsent] = useState<MCPOAuthConsentRequest | null>(null);
@@ -293,6 +306,7 @@ export const App: React.FC = () => {
 
   // Theme Hook - 初始化主题系统
   const { setTheme } = useTheme();
+  useSettingsEvents(setTheme);
 
   // Task state 同步：mount 时拉取后端 sessionStates + 30s 兜底轮询
   // 防止 dev server 重启 / 网络断开导致前端 isProcessing 卡住不放
@@ -382,10 +396,12 @@ export const App: React.FC = () => {
   // Load settings from backend on mount
   const { setModelConfig, setDisclosureLevel, sidebarCollapsed, setSidebarCollapsed } = useAppStore();
 
+  const onboardingReadFailed = useRef(false);
   const openModelOnboardingIfNeeded = useCallback(async (preferSignup = false) => {
     if (modelOnboardingCompletedRef.current) return;
     try {
       const configured = await invokeDomain<boolean>(IPC_DOMAINS.SETTINGS, 'checkApiKeyConfigured');
+      onboardingReadFailed.current = false;
       if (configured) {
         modelOnboardingCompletedRef.current = true;
         return;
@@ -405,6 +421,7 @@ export const App: React.FC = () => {
 
       setShowModelOnboarding(true);
     } catch (error) {
+      onboardingReadFailed.current = true;
       logger.error('Failed to check model onboarding state', error);
     }
   }, []);
@@ -497,8 +514,19 @@ export const App: React.FC = () => {
         setShellLanguageReady(true);
       }
     };
-    loadSettings();
-  }, [setLanguage, setModelConfig, setDisclosureLevel, setTheme]);
+    const initial = loadSettings();
+    return registerBootSettingsRetry(async (canRestoreSession) => {
+      await initial;
+      if (!useAppStore.getState().settingsLoaded) await loadSettings();
+      const registry = useAgentRegistryStore.getState();
+      if (registry.loadError) void registry.refresh();
+      void initializeStatusStore().catch((error) => logger.error('Failed to hydrate today cost', error));
+      if (useAuthStore.getState().statusLoadFailed && canRestoreSession()) {
+        await initializeAuthStore().catch((error) => logger.error('Failed to initialize auth store', error));
+      }
+      if (onboardingReadFailed.current) await openModelOnboardingIfNeeded(true);
+    });
+  }, [setLanguage, setModelConfig, setDisclosureLevel, setTheme, openModelOnboardingIfNeeded]);
 
   const folderTrust = useFolderTrustPrompt(currentSessionWorkingDirectory);
 
@@ -593,10 +621,11 @@ export const App: React.FC = () => {
   // 决定自动展开，不再因为会话处于 thinking/processing 这类瞬时运行态就展开——否则未开始/
   // 纯思考阶段会出现「没内容却占地」。权限请求固定在输入框上方，不再拉起右栏；活动结束
   // 只清活动标记，已打开的概览保留本轮结果。
+  const revealBackgroundActivity = useSessionStore(shouldRevealBackgroundActivity);
   const hasTaskWorkbenchContent = (
     hasOpenSessionTask
     || hasOpenTodo
-    || hasBackgroundTaskActivity
+    || (hasBackgroundTaskActivity && revealBackgroundActivity)
     || hasSwarmActivity
     || hasWorkflowActivity
   );
@@ -652,6 +681,7 @@ export const App: React.FC = () => {
   // 侧栏是否真的在画（只跟「收起」走）——顶栏该不该存在跟着它走。
   // 披露档位只管聊天过程呈现的繁简（workDetailPolicy），不影响侧栏/导航骨架：
   // 一旦跟档位联动，「简洁」档会连会话列表/新任务/账号菜单一起藏掉，用户失去导航。
+  const newChatRef = useRef<() => Promise<void>>(null);
   const isSidebarVisible = !sidebarCollapsed;
   // 侧栏常驻的 inline 二级页（能力中心/资料库/自动化/专家详情/本机操作，
   // 以及 2026-07-29 起统一收进 inline 的账号菜单页：提示词库/Lab/时间能力/活动/
@@ -665,7 +695,7 @@ export const App: React.FC = () => {
   );
   const inlineSecondaryPageActive = !settingsActive && isSecondaryPageActive({
     expertDetailRoleId, showLibraryPanel, showCapabilityHub, showCronCenter, showLocalOpsPanel,
-    showInAppValidation, activeInternalFeatureId, showProjectSpacePage, showSettings: false,
+    showInAppValidation, activeInternalFeatureId, showRosterPage, showProjectSpacePage, showSettings: false,
     showPromptManager, showLab, showTimeCapabilityCenter, showActivityPanel,
     showProjectCollaborationPage, showDesktopPanel,
   });
@@ -716,7 +746,7 @@ export const App: React.FC = () => {
             aria-hidden={sidebarCollapsed}
           >
             <div className="w-60 h-full flex flex-col">
-              <Sidebar />
+              <Sidebar newChatRef={newChatRef} />
             </div>
           </div>
 
@@ -777,6 +807,8 @@ export const App: React.FC = () => {
                 <React.Suspense fallback={null}>
                   <CapabilityHubPage />
                 </React.Suspense>
+              ) : !settingsActive && showRosterPage ? (
+                <RosterPage onNewChat={() => void newChatRef.current?.()} />
               ) : !settingsActive && showProjectSpacePage ? (
                 <ProjectSpacePage onClose={closeProjectSpacePage} />
               ) : !settingsActive && showCronCenter ? (

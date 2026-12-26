@@ -146,6 +146,8 @@ SENSITIVE_STEP_SKIPPED_BY_USER — I did NOT perform this step. The user chose t
 
 停车 24h 兜底超时走 skipped 模板，追加一行：`The hand-back expired unanswered (parked approval backstop), so it counts as skipped.` 模板中的 `{label}` / `{kind}` 来自 `details.sensitiveStep`（不是参数原文）。模板对模型的纪律要求（不代做、不重试、先重读窗口）就写在模板正文里，不依赖模板之外的机制或记忆。
 
+**注入扫描只看 `{label}`**：模板里的「重新读窗口、不要重试」是 Neo 写给模型的话，语义扫描（`scanWithJevInjection`）会把它当成注入指令，让后续审批卡误挂提示。所以 `ToolExecutor` 返回回话时用 `untrustedOutputText` 单独交出 `{label}`，扫描只读这一段；`{label}` 来自外部窗口，夹带指令时照样告警。这个字段只由 `ToolExecutor` 写，工具、MCP 和插件的结果带不进来，照抄模板原文的外部结果仍按全文扫描。
+
 ## 6. 无人值守 / 云端行为（Unattended / cloud）
 
 以下全部为**代码实证**（2026-11-03 main，非猜测）：
@@ -216,3 +218,5 @@ SENSITIVE_STEP_SKIPPED_BY_USER — I did NOT perform this step. The user chose t
 - 判定位置：`src/host/tools/toolExecutor.ts:resolvePreAskGrant`、`src/host/tools/toolExecutor.ts:cuaAppGrantForcesClassification`、`src/host/tools/toolExecutor.ts:buildPermissionRequest`
 - 契约与常量：`src/shared/contract/permission.ts:PermissionRequestReason`、`src/shared/contract/permission.ts:permissionReasonText`、`src/shared/constants/timeouts.ts:INTERACTION_TIMEOUTS`
 - 无人值守：`src/host/permissions/modes.ts:markUnattendedSession`、`src/host/permissions/modes.ts:isUnattendedSession`、`src/host/permissions/modes.ts:isUnattendedApprovalTerminal`、`src/host/permissions/unattendedReadOnlyTools.ts:isUnattendedAllowedReadOnlyTool`、`src/host/agent/unattendedApprovalTerminal.ts:UNATTENDED_APPROVAL_TIMEOUT`、`src/host/services/infra/notificationService.ts:notifyNeedsInput`
+
+**Owner 决策 A**　同一词表的 `irreversible`（发送、删除、永久删除、提交及 send/delete/submit）只触发暂停，绝不触发交回卡。原生桌面免卡点击（含像素点击的窗口级匹配）和 Cmd+Shift+D、Cmd+Return/Enter 在执行前等 3 秒。按 Esc 或移动鼠标只取消这一步。接受 Delete draft 等误暂停。支付、验证码和密码仍优先交回，用户已点卡批准的步骤不再等待。

@@ -32,6 +32,7 @@ interface MessageFileArtifact {
   /** 解析后的路径（相对路径按工作目录补全），也是产物列表里同一条去重键的依据 */
   path: string;
   title: string;
+  role: 'deliverable' | 'material';
   file: WorkspacePreviewFileRef;
 }
 
@@ -46,14 +47,17 @@ export function collectMessageFileArtifacts(
       ...(message.metadata?.backgroundTaskResult?.artifacts ?? []),
     ];
     for (const artifact of collectToolArtifactsFromMetadata({ artifacts })) {
-      if (!artifact.path || resolveArtifactRole(artifact) !== 'deliverable') continue;
+      const role = resolveArtifactRole(artifact);
+      if (!artifact.path || (role !== 'deliverable' && role !== 'material')) continue;
       const path = resolvePath(artifact.path, workingDirectory);
+      if (!path) continue;
       const title = artifact.label || basename(path);
       collected.push({
         messageId: message.id,
         createdAt: message.timestamp,
         path,
         title,
+        role,
         file: {
           path,
           name: artifact.name || title,

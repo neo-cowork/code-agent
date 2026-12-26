@@ -59,7 +59,7 @@ export const SidebarMessageHitList: React.FC<SidebarMessageHitListProps> = ({
             {getRoleLabel(hit.role, t)}
           </span>
           <span className="shrink-0 text-zinc-600">
-            {formatSidebarMessageSearchHitMeta(hit)}
+            {formatSidebarMessageSearchHitMeta(hit, undefined, language)}
           </span>
           <span className="truncate">{displaySnippet}</span>
           {hit.matchCount > 1 && (

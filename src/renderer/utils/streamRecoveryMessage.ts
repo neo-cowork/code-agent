@@ -14,6 +14,7 @@ import type { StreamRecoverySnapshot } from '@shared/contract/session';
 import {
   deriveStreamInterruptionReason,
   isPersistedStreamInterruptionMessage,
+  streamInterruptionReasonFromContent,
 } from './streamInterruptionPresentation';
 
 /** metadata 标记：这条 assistant 消息是从 streamSnapshot 回填的（非 DB 落库消息）。 */
@@ -120,6 +121,14 @@ export function buildStreamRecoveryMessage(
       arguments: parseSnapshotToolArguments(toolCall.arguments),
     }));
 
+  // 仍在流的快照带上它覆盖到的序号与 host 段号，重载时按序号重建这一轮（streamTurnRecovery）。
+  const sequence = !interruptionReason && typeof snapshot.deltaSeq === 'number'
+    ? {
+        deltaSeq: snapshot.deltaSeq,
+        ...(typeof snapshot.streamSegment === 'number' ? { streamSegment: snapshot.streamSegment } : {}),
+        ...(typeof snapshot.segmentBaseDeltaSeq === 'number' ? { segmentBaseDeltaSeq: snapshot.segmentBaseDeltaSeq } : {}),
+      }
+    : {};
   return {
     id: snapshot.turnId,
     role: 'assistant',
@@ -128,7 +137,7 @@ export function buildStreamRecoveryMessage(
     timestamp: snapshot.timestamp,
     toolCalls,
     metadata: {
-      [STREAM_RECOVERY_META_KEY]: { turnId: snapshot.turnId },
+      [STREAM_RECOVERY_META_KEY]: { turnId: snapshot.turnId, ...sequence },
       ...(interruptionReason ? { streamInterruptionReason: interruptionReason } : {}),
     },
   };
@@ -161,6 +170,7 @@ function stripSnapshotInterruptionMarker(content: string): string {
 function hasPersistedInterruptedSnapshotTurn(
   turnPrefix: Message[],
   snapshot: StreamRecoverySnapshot,
+  segmentedStream: boolean,
 ): boolean {
   const snapshotBody = stripSnapshotInterruptionMarker(snapshot.content);
   for (let index = turnPrefix.length - 1; index >= 0; index -= 1) {
@@ -169,7 +179,9 @@ function hasPersistedInterruptedSnapshotTurn(
     if (isStreamRecoveryMessage(message) || !isPersistedStreamInterruptionMessage(message)) continue;
     const messageTurnId = message.metadata?.correlation?.turnId?.trim();
     if (messageTurnId) {
-      if (messageTurnId === snapshot.turnId) return true;
+      // 带序号的活跃快照里，同轮的 B2 断点落库行是已结束的前几段，不是这一轮停了。
+      if (messageTurnId === snapshot.turnId
+        && !(segmentedStream && streamInterruptionReasonFromContent(message.content) === 'stream-break')) return true;
       continue;
     }
     if (snapshotBody && stripSnapshotInterruptionMarker(message.content) === snapshotBody) {
@@ -187,23 +199,25 @@ export function mergeStreamSnapshotIntoMessages(
   if (!snapshot || snapshot.isFinal) return messages;
   if (messages.some((message) => message.id === snapshot.turnId)) return messages;
   const hasToolCalls = snapshot.toolCalls.some((toolCall) => Boolean(toolCall.name));
+  const segmentedStream = isSessionActive && typeof snapshot.deltaSeq === 'number';
   const hasPartial = Boolean(snapshot.content.trim() || snapshot.reasoning.trim()) || hasToolCalls;
-  if (!hasPartial) return messages;
+  if (!hasPartial && !segmentedStream) return messages;
   const turnEnd = getStreamRecoveryTurnEnd(messages, snapshot);
   const turnPrefix = messages.slice(0, turnEnd);
-  const persistedInterruptedTurn = hasPersistedInterruptedSnapshotTurn(turnPrefix, snapshot);
+  const persistedInterruptedTurn = hasPersistedInterruptedSnapshotTurn(turnPrefix, snapshot, segmentedStream);
   // 续跑起跑后（isSessionActive=true）在新 turn 落首包快照前，磁盘快照仍指向上一次已落库的
   // 停止 turn；无未决工具时其正文已在落库停止行里，再按活跃快照回填会造出第二份半截正文。
   if (isSessionActive && persistedInterruptedTurn && !hasToolCalls) return messages;
+  // A resumed run can inherit its previous stop cause. An explicit restart
+  // or an already-persisted interrupted turn still settles the snapshot.
+  const streaming = isSessionActive && !persistedInterruptedTurn && snapshot.interruptionReason !== 'app-restart';
+  // 仍在流的带序号快照即使正文为空也回填：它标出当前段，较早段的草稿据此让位给落库的断点行。
+  if (!hasPartial && !streaming) return messages;
   return [
     ...turnPrefix,
     buildStreamRecoveryMessage(
       snapshot,
-      // A resumed run can inherit its previous stop cause. An explicit restart
-      // or an already-persisted interrupted turn still settles the snapshot.
-      isSessionActive && !persistedInterruptedTurn && snapshot.interruptionReason !== 'app-restart'
-        ? null
-        : snapshot.interruptionReason ?? deriveStreamInterruptionReason(turnPrefix, snapshot.turnId),
+      streaming ? null : snapshot.interruptionReason ?? deriveStreamInterruptionReason(turnPrefix, snapshot.turnId),
     ),
     ...messages.slice(turnEnd),
   ];

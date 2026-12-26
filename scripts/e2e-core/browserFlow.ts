@@ -1,8 +1,10 @@
+import { readdir, readFile, stat } from 'node:fs/promises';
+import path from 'node:path';
 import http from 'node:http';
 import type { AddressInfo, Socket } from 'node:net';
-import { describeRows, expectDb, family, inSessions, lastAssistantText } from './db';
+import { describeRows, expectDb, family, inSessions, lastAssistantText, recordedTerminalRunError } from './db';
 import type { AttemptEnv, DbSnapshot, FlowDef } from './types';
-import { approveCard, driveTurn, openNewSession, sendMessage, sleep, waitFor } from './ui';
+import { approveCard, backgroundTaskRow, driveTurn, openNewSession, sendMessage, sleep, waitFor } from './ui';
 
 const TURN_TIMEOUT_MS = 240_000;
 const TAKEOVER_WAIT_TIMEOUT_MS = 90_000;
@@ -309,6 +311,180 @@ export const f11: FlowDef = {
   ],
 };
 
+// Evidence floor, not another timeout: parallel model requests count only once.
+const TAKEOVER_MODEL_OCCUPANCY_MS = 60_000;
+const STREAM_EVIDENCE_FRESHNESS_MS = 5_000;
+const MODEL_STALL_LABEL = '疑似供应商响应停滞（模型分支）';
+const FIRST_OUTPUT_MARKER = 'stream_first_output ';
+
+interface FirstOutput {
+  sessionId: string;
+  turnId?: string;
+  at: number;
+  delay: number;
+}
+
+function diagnosticJson<T>(text: string): T | null {
+  try {
+    return JSON.parse(text) as T;
+  } catch {
+    return null; // The log or SSE file may end with a partially written line.
+  }
+}
+
+interface TakeoverSseEvent {
+  channel?: string;
+  args?: {
+    type?: string;
+    sessionId?: string;
+    data?: { timestamp: number; latencyMs: number; outputTokens: number; turnId?: string };
+  };
+}
+
+async function readTakeoverCapture(file: string) {
+  const before = await stat(file).catch(() => null);
+  const text = await readFile(file, 'utf8').catch(() => '');
+  const after = await stat(file).catch(() => null);
+  const stable = before && after && before.mtimeMs === after.mtimeMs && before.size === after.size;
+  return { lines: text.split('\n'), lastWriteAt: stable ? after.mtimeMs : null };
+}
+
+type RequestSpan = { start: number; end: number };
+
+function occupiedModelTime(spans: RequestSpan[], waitStartedAt: number): number {
+  let occupied = 0;
+  let coveredUntil = waitStartedAt;
+  for (const { start, end } of [...spans].sort((a, b) => a.start - b.start)) {
+    occupied += Math.max(0, end - Math.max(coveredUntil, start));
+    coveredUntil = Math.max(coveredUntil, end);
+  }
+  return occupied;
+}
+
+function slowTakeoverModelOutput(
+  env: AttemptEnv, ids: string[], firstOutputs: FirstOutput[], waitStartedAt: number, waitEndedAt: number,
+  events: DbSnapshot['toolEvents'] | null, { lines, lastWriteAt }: Awaited<ReturnType<typeof readTakeoverCapture>>,
+) {
+  const calls = lines.flatMap((line) => {
+    if (!line.startsWith('data:') || !line.includes('"model_call"')) return [];
+    const event = diagnosticJson<TakeoverSseEvent>(line.slice(5));
+    const call = event?.args?.data;
+    const sessionId = event?.args?.sessionId;
+    if (event?.channel !== 'telemetry:event' || event.args?.type !== 'model_call'
+      || !sessionId || !ids.includes(sessionId) || !call
+      || !(call.timestamp >= env.startedAtMs && call.timestamp <= waitEndedAt)
+      || !Number.isFinite(call.latencyMs) || call.latencyMs <= 0
+      || !Number.isFinite(call.outputTokens) || call.outputTokens < 0) return [];
+    return [{ ...call, sessionId, start: call.timestamp - call.latencyMs }];
+  }).sort((a, b) => a.timestamp - b.timestamp);
+
+  const seconds = (ms: number) => Math.round(ms / 100) / 10;
+  const first = (output: FirstOutput | undefined) => output ? `（首字 ${seconds(output.delay)} 秒）` : '';
+  const outputs = [...firstOutputs].sort((a, b) => a.at - b.at);
+  const details = calls.map((call) => {
+    // Telemetry records completion time, not dispatch time. Match using the
+    // session and inferred interval; a later delegated request can reuse the session ID.
+    const output = outputs.find((o) => o.sessionId === call.sessionId && o.at >= call.start && o.at <= call.timestamp);
+    return `已完成的模型请求耗时 ${seconds(call.latencyMs)} 秒、输出 ${call.outputTokens} 个词元${first(output)}`;
+  });
+  const spans = calls.map((call) => ({ start: call.start, end: call.timestamp }));
+  const unconfirmed: RequestSpan[] = [];
+  // A missing model_call is not evidence of a live stream: capture can disconnect
+  // and completion telemetry can be suppressed. Require a recent final SSE write
+  // containing output from the exact same turn before counting an open interval.
+  // EventBatcher flushes message_delta / stream_tool_call_delta before emitting
+  // stream_token_estimate immediately after, and narrationHold can hold text
+  // deltas while stream_token_estimate still flows for the same turn.
+  const lastData = lines.findLast((line) => line.startsWith('data:'));
+  const latest = lastData && diagnosticJson<TakeoverSseEvent>(lastData.slice(5));
+  const recentDelta = latest && latest.channel === 'agent:event'
+    && ['message_delta', 'stream_tool_call_delta', 'stream_token_estimate'].includes(latest.args?.type ?? '')
+    && lastWriteAt !== null && lastWriteAt <= waitEndedAt && waitEndedAt - lastWriteAt <= STREAM_EVIDENCE_FRESHNESS_MS
+    ? latest.args : undefined;
+  const handedOff = events?.some((e) => e.tool_name === 'delegate_task' && e.phase === 'complete' && e.status === 'success');
+  const active = new Map<string, FirstOutput>();
+  for (const output of outputs) active.set(output.sessionId, output);
+  for (const output of active.values()) {
+    if (calls.some((call) => call.sessionId === output.sessionId && call.timestamp >= output.at)) continue;
+    const start = output.at - output.delay;
+    if (lastWriteAt !== null && lastWriteAt >= output.at && output.turnId
+      && recentDelta?.sessionId === output.sessionId && recentDelta.data?.turnId === output.turnId) {
+      spans.push({ start, end: lastWriteAt });
+      const phase = handedOff || !env.sessionIds.includes(output.sessionId) ? '后台' : events ? '前台' : '';
+      details.push(`${phase}模型请求流式输出 ${seconds(lastWriteAt - output.at)} 秒仍未完成${first(output)}`);
+    } else {
+      unconfirmed.push({ start, end: waitEndedAt });
+      details.push(`模型请求首字后已过 ${seconds(waitEndedAt - output.at)} 秒${first(output)}，未采集到完成记录`);
+    }
+  }
+
+  if (occupiedModelTime([...spans, ...unconfirmed], waitStartedAt) < TAKEOVER_MODEL_OCCUPANCY_MS) return null;
+  details.push(!events ? '未能核对是否交接后台' : handedOff ? '已交接后台' : '尚未交接后台');
+  return { details, occupiedMs: occupiedModelTime(spans, waitStartedAt) };
+}
+
+async function takeoverWaitDiagnostic(env: AttemptEnv, waitStartedAt: number, waitEndedAt: number, timedOut: boolean): Promise<string | null> {
+  const capture = timedOut ? await readTakeoverCapture(env.sseFile) : null;
+  const snapshot = await env.readDb().catch(() => null);
+  const ids = snapshot ? family(snapshot.data, env.sessionIds) : env.sessionIds;
+  const terminal = snapshot && recordedTerminalRunError(snapshot.data, ids);
+  const events = snapshot && inSessions(snapshot.data.toolEvents, ids);
+  const task = await backgroundTaskRow(env.page).catch(() => null);
+
+  let firstByte = 0;
+  let exhausted = 0;
+  let quick = 0;
+  let otherQuick = 0;
+  const firstOutputs: FirstOutput[] = [];
+  const dir = path.join(env.server.dataDir, 'logs');
+  for (const file of await readdir(dir).catch(() => [])) {
+    if (!/^code-agent-.*\.log$/.test(file)) continue;
+    const log = await readFile(path.join(dir, file), 'utf8').catch(() => '');
+    for (const line of log.split('\n')) {
+      if (!/first-byte timeout|首字节超时重试已达上限|Quick model request timed out|stream_first_output /.test(line)) continue;
+      const entry = diagnosticJson<{ timestamp: string; sessionId?: string; turnId?: string; message?: string }>(line);
+      if (!entry) continue;
+      const at = Date.parse(entry.timestamp);
+      if (!(at >= env.startedAtMs)) continue;
+      if (entry.message?.startsWith(FIRST_OUTPUT_MARKER)) {
+        const stream = diagnosticJson<{ hasOutput?: boolean; firstOutputMs?: number }>(entry.message.slice(FIRST_OUTPUT_MARKER.length));
+        const delay = stream?.firstOutputMs;
+        if (entry.sessionId && ids.includes(entry.sessionId) && at <= waitEndedAt && stream?.hasOutput === true
+          && typeof delay === 'number' && Number.isFinite(delay) && delay >= 0) {
+          firstOutputs.push({ sessionId: entry.sessionId, turnId: entry.turnId, at, delay });
+        }
+        continue;
+      }
+      // 上一次尝试的快速模型请求可能在本轮才超时，只作旁证。
+      if (entry.sessionId && !ids.includes(entry.sessionId)) {
+        if (line.includes('Quick model request timed out')) otherQuick++;
+        continue;
+      }
+      if (entry.message?.includes('first-byte timeout')) firstByte++;
+      if (entry.message?.includes('首字节超时重试已达上限')) exhausted++;
+      if (line.includes('Quick model request timed out')) quick++;
+    }
+  }
+
+  const slow = capture && slowTakeoverModelOutput(env, ids, firstOutputs, waitStartedAt, waitEndedAt, events, capture);
+  if (!terminal && !firstByte && !exhausted && !quick && !slow) return null;
+  const details = [];
+  if (terminal) details.push(`接管前运行失败：${terminal}`);
+  if (task) details.push(`后台任务「${task.title}」${task.status}`);
+  if (firstByte) details.push(`模型请求首字节超时 ${firstByte} 次`);
+  if (exhausted) details.push(`首字节超时重试已达上限 ${exhausted} 次`);
+  if (quick) details.push(`快速模型请求超时 ${quick} 次`);
+  if (slow) details.push(...slow.details);
+  const legacyModelTimeout = firstByte || exhausted || quick;
+  const slowModelBranch = slow && slow.occupiedMs >= TAKEOVER_MODEL_OCCUPANCY_MS
+    && events && !events.some((e) => BROWSER_TOOLS.has(String(e.tool_name)));
+  if (legacyModelTimeout || slowModelBranch) {
+    details.push(MODEL_STALL_LABEL);
+  }
+  if (otherQuick) details.push(`同期其他会话快速模型请求超时 ${otherQuick} 次`);
+  return details.join('，');
+}
+
 export const f12: FlowDef = {
   id: 'F12',
   title: '浏览器人工接管（登录）',
@@ -329,14 +505,26 @@ export const f12: FlowDef = {
       run: async (env) => {
         const fixture = requireFixture();
         const bar = env.page.getByTestId('browser-human-takeover-bar');
-        await driveTurn(env.page, {
-          onPermissionCard: async (page) => { await approveCard(page); },
-          until: async () => bar.isVisible(),
-        }, TAKEOVER_WAIT_TIMEOUT_MS);
+        const waitStartedAt = Date.now();
+        try {
+          await driveTurn(env.page, {
+            onPermissionCard: async (page) => { await approveCard(page); },
+            until: async () => bar.isVisible(),
+          }, TAKEOVER_WAIT_TIMEOUT_MS);
+        } catch (error) {
+          const waitEndedAt = Date.now();
+          const reason = error instanceof Error ? error.message : String(error);
+          const timedOut = reason.startsWith('等待回合收尾超时');
+          const diagnostic = await takeoverWaitDiagnostic(env, waitStartedAt, waitEndedAt, timedOut).catch(() => null);
+          if (!diagnostic) throw error;
+          throw new Error(`${reason}，接管条等待失败：${diagnostic}`, { cause: error });
+        }
 
         if (!(await bar.isVisible().catch(() => false))) {
-          await assertNoNonBrowserTools(env);
-          throw new Error('未出现人工接管提示条 browser-human-takeover-bar');
+          const data = await assertNoNonBrowserTools(env);
+          const terminal = recordedTerminalRunError(data, family(data, env.sessionIds));
+          const missingBar = '未出现人工接管提示条 browser-human-takeover-bar';
+          throw new Error(terminal ? `${missingBar}（接管前运行失败：${terminal}）` : missingBar);
         }
         if (fixture.state.signedInAtMs !== null) {
           throw new Error('人工接管前测试站点已被登录（模型自行点击了登录控件）');

@@ -32,6 +32,18 @@ export const MAILBOX_TRANSFER_MAX_EXPANSION: Readonly<Partial<Record<string, num
 };
 /** Bytes read from one text part of a message; a longer body is cut there. */
 export const MAILBOX_TEXT_MAX_BYTES = 1024 * 1024;
+export const MAILBOX_SEND_UNCONFIRMED_CODE = 'MAILBOX_SEND_UNCONFIRMED';
+export const MAILBOX_WAIT_ID_PREFIX = 'mail-wait-';
+export const MAILBOX_REPLY_TEXT_MAX_CHARS = 12_000;
+/** One shared header page per wake tick. Older, quiet inquiries poll less often. */
+export const MAILBOX_REPLY_POLL = {
+  batchSize: 32,
+  lifetimeMs: 30 * 24 * 60 * 60_000,
+  recentMs: 60 * 60_000,
+  idleIntervalMs: 5 * 60_000,
+  // IMAP SINCE compares calendar days in the server's timezone.
+  dateOverlapMs: 24 * 60 * 60_000,
+} as const;
 export const MAILBOX_DEFAULT_LIST_LIMIT = 10;
 export const MAILBOX_MAX_LIST_LIMIT = 50;
 
@@ -93,6 +105,16 @@ export const MAIL_APP_SYNC = {
   MIN_INTERVAL_MS: 120_000,
   /** Longest the sync script may run before it is stopped and counted as a timeout. */
   COMMAND_TIMEOUT_MS: 15_000,
+  /**
+   * Only when a fetch is unconfirmed, use the newest message age to choose the notice. The stale
+   * notice copy says "over a day" (CRON_MAIL_SYNC_STALE_NOTICE, renderer cronMailSync.staleNotice).
+   */
+  STALE_AFTER_MS: 24 * 60 * 60 * 1_000,
+  /**
+   * Longest the read of Mail's own sync log (`log show`, about 3 s) may take; past it there is no
+   * evidence that Mail compared the inbox with the server, and the refresh is not confirmed.
+   */
+  SYNC_LOG_TIMEOUT_MS: 10_000,
 } as const;
 
 /** Sent with the IMAP ID command. NetEase 163 rejects SELECT INBOX without it. */

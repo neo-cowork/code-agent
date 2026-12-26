@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 
 import React from 'react';
+import { foregroundReports, substantiveTails, weeklyReport } from './weeklyReportFixtures';
 import { cleanup, fireEvent, isInaccessible, render } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../src/shared/constants';
@@ -202,6 +203,99 @@ describe('expanded helper result observations', () => {
   const findings = 'Findings are in docs/summary.md.';
   const prose = 'Calling the release team is the next step.\nCalling Write(draft) is an example.';
 
+  function setHelperEvidence(hasFile: boolean) {
+    const node: AgentTreeNode = {
+      id: 'helper-fixture', role: 'coder',
+      task: 'Summarize README.md.',
+      status: 'completed', statusLabel: 'completed', children: [],
+      worktreeState: { status: 'none' },
+      budgetSummary: {},
+      evidenceRefs: hasFile ? [{
+        id: 'summary', kind: 'file',
+        ref: '/repo/docs/summary.md',
+        source: 'helper-fixture',
+        freshness: { capturedAtMs: 4, state: 'fresh' },
+        redactionStatus: 'clean',
+      }] : [],
+      sources: ['spawnGuard'],
+    };
+    mocks.snapshot = {
+      generatedAt: 5, roots: [node], nodes: [node],
+      summary: { total: 1, running: 0, completed: 1, failed: 0, cancelled: 0, blocked: 0, withWorktree: 0, ownershipConflicts: [] },
+    };
+  }
+
+  it.each(foregroundReports)('weekly report execution narration from recording %#', (output) => {
+    const call = completedSpawnCall();
+    setHelperEvidence(false);
+    call.result = { toolCallId: call.id, success: true, output, metadata: { agentId: 'helper-fixture', artifactRole: 'multiagent-result' } };
+    const view = renderCall(call);
+    fireEvent.click(view.getByTestId('tool-call-row-spawn_agent'));
+    const more = view.queryByRole('button', { name: /展开剩余/ });
+    if (more) fireEvent.click(more);
+    const result = view.getByText('结果', { exact: true }).closest('.animate-fadeIn')?.querySelector('pre');
+    expect(result?.textContent).not.toMatch(/一次|1 次|shell|[0-9]+ 字符|Created file|工具返回|未做任何改动|未修改|\*\*|`/);
+    expect(result?.textContent).toMatch(/三条中文摘要[\s\S]*邀请[\s\S]*导入[\s\S]*安全评审/);
+    expect(result?.textContent).toContain('summary.md');
+    if (output.includes('含标题行')) expect(result?.textContent).toContain('summary.md（含标题行「# README 摘要」）');
+    if (output.includes('（新建）')) expect(result?.textContent).toContain('summary.md（新建）');
+    expect(view.getByTestId('delegation-headline').textContent).toContain('已完成');
+    expect(call.result.output).toBe(output);
+  });
+
+  it.each([true, false])('weekly report execution narration with file evidence %s', (hasFile) => {
+    setHelperEvidence(hasFile);
+    const call = completedSpawnCall();
+    call.result = {
+      toolCallId: call.id, success: true, output: weeklyReport, metadata: { agentId: 'helper-fixture', artifactRole: 'multiagent-result' },
+    };
+    const original = structuredClone(call.result);
+    const view = renderCall(call);
+    fireEvent.click(view.getByTestId('tool-call-row-spawn_agent'));
+    const more = view.queryByRole('button', { name: /展开剩余/ });
+    if (more) fireEvent.click(more);
+    const result = view.getByText('结果', { exact: true }).closest('.animate-fadeIn')?.querySelector('pre');
+    expect(result && !isInaccessible(result)).toBe(true);
+    expect(result?.textContent).toContain('三条中文摘要（来自 README.md 实际内容）：');
+    const points = weeklyReport.split('Result:')[1].split('\n').filter(line => /^[123]\. /.test(line));
+    expect(points).toHaveLength(3);
+    for (const line of points) expect(result?.textContent).toContain(line);
+    expect(result?.textContent).toContain('summary.md 已写入路径： summary.md');
+    expect(result?.textContent).not.toMatch(/执行说明|Created file|108 chars|Glob\/Grep|\*\*|`/);
+    expect(view.getByTestId('delegation-headline').textContent).toContain('已完成');
+    if (hasFile) {
+      fireEvent.click(view.getByRole('button', { name: /^summary\.md$/ }));
+      expect(mocks.openPreview).toHaveBeenCalledWith('/repo/docs/summary.md');
+    } else {
+      expect(view.queryByRole('button', { name: /^summary\.md$/ })).toBeNull();
+    }
+    expect(call.result).toEqual(original);
+  });
+  it.each(substantiveTails)('weekly report execution narration at end: %s', (tail, expected) => {
+    const result = { toolCallId: 'agent', success: true, output: `Report\n${tail}`, metadata: { agentId: 'helper-fixture' } };
+    const original = structuredClone(result);
+    const view = renderCall({ id: 'agent', name: 'Task', arguments: {}, result });
+    fireEvent.click(view.getByTestId('tool-call-row-Task'));
+    const text = view.getByText('结果', { exact: true }).closest('.animate-fadeIn')?.querySelector('pre')?.textContent;
+    expect(text).toBe(expected);
+    if (!expected.includes('执行说明')) expect(text).not.toMatch(/执行说明|调用|一次|Read\b|Write|工具返回|Created file|chars|未创建/);
+    expect(result).toEqual(original);
+  });
+  it.each(['AgentSpawn', 'Task', 'Explore', 'wait_agent', 'collect_agent', 'agent_message', 'Read'])(
+    'weekly report execution narration preserves discussion in %s', (name) => {
+      const tail = '执行说明：仅读取一次，只写入一次（Created file，72 chars）。';
+      const body = '1. **Findings** in `docs/summary.md`';
+      const discussion = '执行说明：Glob/Grep can miss ignored files.\n> ' + tail + '\n```js\nx ** 2; `value`\n```';
+      const output = [body, discussion, tail].join('\n');
+      const view = renderCall({ id: 'mixed', name, arguments: {}, result: { toolCallId: 'mixed', success: true, output } });
+      fireEvent.click(view.getByTestId(`tool-call-row-${name}`));
+      const more = view.queryByRole('button', { name: /展开剩余/ });
+      if (more) fireEvent.click(more);
+      const result = view.getByText('结果', { exact: true }).closest('.animate-fadeIn')?.querySelector('pre');
+      expect(result?.textContent).toBe(name === 'Read' ? output : `1. Findings in docs/summary.md\n${discussion}`);
+    },
+  );
+
   it.each([
     ['opening brace', 'Calling Write({'],
     ['closing parenthesis', 'Calling Write({"file_path":"docs/summary.md","content":"Done"})'],
@@ -295,29 +389,7 @@ Stats:
       output,
       metadata: { agentId: 'helper-fixture', artifactRole: 'multiagent-result' },
     };
-    const node: AgentTreeNode = {
-      id: 'helper-fixture',
-      role: 'coder',
-      task: 'Summarize README.md.',
-      status: 'completed',
-      statusLabel: 'completed',
-      children: [],
-      worktreeState: { status: 'none' },
-      budgetSummary: {},
-      evidenceRefs: hasFile ? [{
-        id: 'summary',
-        kind: 'file',
-        ref: '/repo/docs/summary.md',
-        source: 'helper-fixture',
-        freshness: { capturedAtMs: 4, state: 'fresh' },
-        redactionStatus: 'clean',
-      }] : [],
-      sources: ['spawnGuard'],
-    };
-    mocks.snapshot = {
-      generatedAt: 5, roots: [node], nodes: [node],
-      summary: { total: 1, running: 0, completed: 1, failed: 0, cancelled: 0, blocked: 0, withWorktree: 0, ownershipConflicts: [] },
-    };
+    setHelperEvidence(hasFile);
     const view = renderCall(call);
     const row = view.getByTestId('tool-call-row-spawn_agent');
     const headline = view.getByTestId('delegation-headline');
@@ -432,6 +504,24 @@ describe('delegation receipt', () => {
     const view = renderCall();
     expect(view.queryByText('做了 1 步')).toBeNull();
     if (expected) expect(view.getByText('做了 2 步')).toBeTruthy();
+  });
+
+  it.each([
+    { language: 'zh' as const, claim: '做了 1 步', two: '做了 2 步' },
+    { language: 'en' as const, claim: 'Ran 1 step', two: 'Ran 2 steps' },
+  ])('a failed receipt does not count the declined command as a step that ran ($language)', ({ language, claim, two }) => {
+    mocks.language = language;
+    const declined = (toolSteps: number) => task({
+      status: 'failed',
+      failure: { message: 'The requested command was declined, so it was not run.' },
+      progress: { toolSteps, lastToolStep: { tool: 'Bash', callId: 'bash-1', notRun: true, at: 3 } },
+    });
+    mocks.tasks = [declined(1)];
+    const single = renderCall();
+    expect(single.getByTestId('delegation-receipt').textContent).not.toContain(claim);
+    single.unmount();
+    mocks.tasks = [declined(3)];
+    expect(renderCall().getByText(two)).toBeTruthy();
   });
 
   it('shows the cumulative tool count on a failed receipt', () => {
@@ -800,7 +890,7 @@ describe('delegation receipt — cancelled retry and details', () => {
     if (!presentation) throw new Error('Expected a delegation presentation');
     const view = render(<>
       <DelegationHeader presentation={presentation} />
-      <DelegationReceipt presentation={presentation} superseded />
+      <DelegationReceipt presentation={presentation} />
     </>);
 
     expect(view.getByTestId('delegation-headline').textContent).toBe(`${title} · 已取消`);
@@ -849,6 +939,59 @@ it.each([
     mocks.language = 'zh';
     cleanup();
   }
+});
+
+it.each(['cancelled', 'failed'] as const)('suppresses future-tense GUI disclosure on terminal %s delegation receipt', (status) => {
+  const progress = { guiDisclosures: [{ app: '文本编辑', callId: 'textedit-call' }] };
+  mocks.tasks = [task({ status, progress })];
+  const view = renderCall();
+  expect(view.queryByTestId('gui-takeover-disclosure')).toBeNull();
+  expect(view.container.textContent).not.toContain('接下来我会直接操作');
+});
+
+describe('delegation receipt — action hierarchy, superseded retry hiding, and unified typography', () => {
+  it('renders flush-left bounded primary Retry (with icon) and outlined secondary View details on active cancelled card', () => {
+    mocks.tasks = [task({ status: 'cancelled', updatedAt: 2_000, completedAt: 2_000, progress: { toolSteps: 3 } })];
+    const view = renderCall();
+
+    const headline = view.getByTestId('delegation-headline');
+    const receipt = view.getByTestId('delegation-receipt');
+    const actions = view.getByTestId('delegation-failed-actions');
+    const retry = view.getByTestId('delegation-retry');
+    const details = view.getByTestId('delegation-view-details');
+
+    expect(headline.className).toContain('text-xs');
+    expect(headline.className).toContain('leading-5');
+    expect(receipt.className).toContain('text-xs');
+    expect(receipt.className).toContain('leading-5');
+    expect(actions.className).toContain('mt-1.5');
+    expect(retry.className).toContain('border-badge-accent');
+    expect(retry.querySelector('svg')).toBeTruthy();
+    expect(details.className).toContain('border-border-default');
+    expect(details.className).toContain('bg-transparent');
+  });
+
+  it('hides the dead Retry button on a historical cancelled card superseded by a newer attempt while keeping View details', () => {
+    const older = task({ id: 'task-1', toolCallId: 'delegate-call-1', status: 'cancelled', createdAt: 1_000, updatedAt: 2_000, completedAt: 2_000 });
+    const newer = task({ id: 'task-2', toolCallId: 'delegate-call-2', status: 'cancelled', createdAt: 3_000, updatedAt: 4_000, completedAt: 4_000 });
+    mocks.tasks = [older, newer];
+
+    const view = renderCall();
+    expect(view.queryByTestId('delegation-retry')).toBeNull();
+    expect(view.getByTestId('delegation-view-details')).toBeTruthy();
+  });
+
+  it('hides the dead Retry button on a cancelled card while the session is busy', () => {
+    mocks.tasks = [task({ status: 'cancelled', updatedAt: 2_000, completedAt: 2_000 })];
+    mocks.runningSessions.add('session-1');
+    try {
+      const view = renderCall();
+      expect(view.queryByTestId('delegation-retry')).toBeNull();
+      expect(view.getByTestId('delegation-view-details')).toBeTruthy();
+    } finally {
+      mocks.runningSessions.clear();
+    }
+  });
 });
 
 
@@ -924,4 +1067,92 @@ it('disables both incomplete receipt actions during an active turn', () => {
   } finally {
     mocks.runningSessions.clear();
   }
+});
+
+describe.each([
+  {
+    lang: 'zh' as const,
+    pending: '请求运行命令',
+    running: '正在运行命令',
+    notRun: '有一条命令没有执行',
+    ran: '运行了一条命令',
+    failed: '运行命令未成功',
+  },
+  {
+    lang: 'en' as const,
+    pending: 'Request to run a command',
+    running: 'Running a command',
+    notRun: 'A command did not run',
+    ran: 'Ran a command',
+    failed: 'Could not run a command',
+  },
+])('DelegationReceipt Bash activity wording ($lang)', ({ lang, pending, running, notRun, ran, failed }) => {
+  it('never claims a pending or declined command ran, and shows ran only when succeeded', () => {
+    mocks.language = lang;
+    const command = 'python3 -c "print(23+56)"';
+    const baseStep = { tool: 'Bash', target: command, callId: 'bash-1', at: 1 };
+
+    // 1. Approval card visible → pending-approval copy.
+    mocks.pendingPermissionRequest = {
+      id: 'perm-bash-1',
+      type: 'command',
+      tool: 'Bash',
+      details: {},
+      timestamp: 1,
+      turnOrigin: [{ senderKind: 'user', sessionId: 'session-1', runId: 'task-1' }],
+    };
+    mocks.pendingPermissionSessionId = 'session-1';
+    mocks.tasks = [task({ progress: { lastToolStep: baseStep } })];
+    const pendingView = renderCall();
+    expect(pendingView.getByTestId('delegation-activity').textContent).toBe(pending);
+    pendingView.unmount();
+
+    // 2. Right after user clicks decline or approve (card gone, no result yet) → running, never ran.
+    mocks.pendingPermissionRequest = null;
+    mocks.pendingPermissionSessionId = null;
+    const gapView = renderCall();
+    expect(gapView.getByTestId('delegation-activity').textContent).toBe(running);
+    expect(gapView.getByTestId('delegation-activity').textContent).not.toBe(ran);
+    gapView.unmount();
+
+    // 3. Declined result arrives → notRun copy.
+    mocks.tasks = [task({ progress: { lastToolStep: { ...baseStep, notRun: true } } })];
+    const declinedView = renderCall();
+    expect(declinedView.getByTestId('delegation-activity').textContent).toBe(notRun);
+    expect(declinedView.getByTestId('delegation-activity').textContent).not.toBe(ran);
+    declinedView.unmount();
+
+    // 4. Successful result arrives while task is still working → ran copy.
+    mocks.tasks = [task({ progress: { lastToolStep: { ...baseStep, succeeded: true } } })];
+    const okView = renderCall();
+    expect(okView.getByTestId('delegation-activity').textContent).toBe(ran);
+    okView.unmount();
+
+    // 5. Ran and failed → failed copy.
+    mocks.tasks = [task({ progress: { lastToolStep: { ...baseStep, failed: true } } })];
+    const failedView = renderCall();
+    expect(failedView.getByTestId('delegation-activity').textContent).toBe(failed);
+    failedView.unmount();
+  });
+
+  it('a usable description keeps the running wording until the result is back', () => {
+    mocks.language = lang;
+    mocks.pendingPermissionRequest = null;
+    mocks.pendingPermissionSessionId = null;
+    const description = lang === 'zh' ? '计算三张发票金额合计' : 'Add up the three invoice amounts';
+    const step = {
+      tool: 'Bash', target: 'python3 -c "print(sum([1280, 960, 415]))"', description, callId: 'bash-2', at: 1,
+    };
+    const rowText = (marks: { notRun?: boolean; succeeded?: boolean; failed?: boolean }) => {
+      mocks.tasks = [task({ progress: { lastToolStep: { ...step, ...marks } } })];
+      const view = renderCall();
+      const text = view.getByTestId('delegation-activity').textContent;
+      view.unmount();
+      return text;
+    };
+    expect(rowText({})).toBe(`${running} · ${description}`);
+    expect(rowText({ notRun: true })).toBe(notRun);
+    expect(rowText({ succeeded: true })).toBe(description);
+    expect(rowText({ failed: true })).toBe(`${failed} · ${description}`);
+  });
 });

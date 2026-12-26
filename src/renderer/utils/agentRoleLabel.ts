@@ -4,6 +4,7 @@ import type { AgentTreeNode } from '@shared/contract/agentTree';
 import { languages, type Translations } from '../i18n';
 import { useAppStore } from '../stores/appStore';
 import { localizeBuiltinRole } from '@shared/localizeBuiltinRole';
+import { parseScopedSwarmAgentId } from '@shared/contract/swarm';
 
 /** Resolve at render time so persisted sessions keep their original role ids. */
 export function agentRoleLabel(
@@ -16,27 +17,46 @@ export function agentRoleLabel(
   return labels.assistant;
 }
 
-/** Background agents with a known role use its localized name instead of the execution name. */
+/** A member nobody named is stored under its role id. Its public name, numbered as on the team panel. */
+export function unnamedMemberLabel(memberId: string, stored: string, { roles }: Translations['agentRoleLabels']): string | undefined {
+  const role = stored.replace(/-\d+$/, '');
+  if (!Object.hasOwn(roles, role)) return undefined;
+  const position = parseScopedSwarmAgentId(memberId)?.localAgentId.match(/_(\d+)$/)?.[1];
+  return roles[role as keyof typeof roles] + (position ? ` ${Number(position) + 1}` : '');
+}
+
+export function spawnLabel(name: unknown, role: unknown, labels: Translations['agentRoleLabels']): string {
+  const given = typeof name === 'string' ? name.trim() : '';
+  if (given && !isForeignBackgroundTaskTitle(given, labels === languages.en.agentRoleLabels ? 'en' : 'zh')) return given;
+  return typeof role === 'string' && role.trim() ? agentRoleLabel(role, labels) : '';
+}
+
 export function agentNodeLabel(
-  node: Pick<AgentTreeNode, 'role' | 'displayName' | 'background'>,
+  node: Pick<AgentTreeNode, 'role' | 'displayName' | 'background' | 'explicitName'>,
   labels: Translations['agentRoleLabels'] = (languages[useAppStore.getState().language] ?? languages.zh).agentRoleLabels,
 ): string {
-  if (node.background && node.role !== 'background' && Object.hasOwn(labels.roles, node.role)) {
-    return agentRoleLabel(node.role, labels);
-  }
-  return node.background && labels === languages.en.agentRoleLabels
-    ? labels.roles.background
-    : agentRoleLabel(node.displayName || node.role, labels);
+  // With no provenance, keep only the readable Han names the previous renderer
+  // supported. Execution defaults like Explorer and generated role ids are not task names.
+  const stored = node.displayName?.trim();
+  const legacyName = stored && /\p{Script=Han}/u.test(stored) && !stored.startsWith(`${node.role}-`)
+    ? stored : undefined;
+  const name = node.explicitName === undefined ? legacyName : node.explicitName;
+  return spawnLabel(name, node.role, labels) || labels.assistant;
+}
+
+function hasUserTitle(task: Partial<Pick<Task, 'source' | 'metadata'>>): boolean {
+  return task.source === 'session_command_center' && task.metadata?.titleFromUser === true;
 }
 
 /** Model-generated background titles may be in the other language than the UI. */
-export function backgroundTaskLabel(task: { source?: Task['source']; title: string; status?: string; command?: string }, t: Translations): string {
+export function backgroundTaskLabel(task: { source?: Task['source']; title: string; status?: string; command?: string; metadata?: Task['metadata'] }, t: Translations): string {
   const shell = task.source === 'shell' || task.source === 'pty';
   const fallback = shell
     ? t.agentRoleLabels.backgroundCommand
     : t.agentRoleLabels.roles.background;
   const locale = t === languages.en ? 'en' : 'zh';
-  const label = resolveBackgroundTaskTitle(task, locale, fallback);
+  const label = hasUserTitle(task)
+    ? task.title : resolveBackgroundTaskTitle(task, locale, fallback);
   if (task.status !== 'failed' || (!shell && task.source !== 'delegate_task' && task.source !== 'session_command_center')) return label;
   if (/^(?:AppleScript|osascript)$/i.test(label.trim())) return fallback;
   const scriptName = locale === 'zh' ? / *\b(?:AppleScript|osascript)\b */gi : /\b(?:AppleScript|osascript)\b/gi;
@@ -56,7 +76,7 @@ export function backgroundTaskLabels(
   const labels = new Map(tasks.map((task) => {
     const shell = task.source === 'shell' || task.source === 'pty';
     const shortName = typeof task.metadata?.shortName === 'string' ? task.metadata.shortName.trim() : '';
-    const title = !shell && shortName && !isForeignBackgroundTaskTitle(shortName, locale) ? shortName : task.title;
+    const title = !shell && !hasUserTitle(task) && shortName && !isForeignBackgroundTaskTitle(shortName, locale) ? shortName : task.title;
     return [task.id, backgroundTaskLabel({ ...task, title }, t)] as const;
   }));
   const folded = new Map<string, typeof tasks>();

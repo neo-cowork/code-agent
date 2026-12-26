@@ -11,12 +11,25 @@
 // ============================================================================
 
 import type { Message, ToolResult } from '../../shared/contract';
+import { canonicalToolName } from '../tools/toolNames';
 import { serializeToolResultsForModel } from '../tools/toolResultMessageContent';
 import type { ToolExecutionResult } from '../tools/types';
 
 export async function executeRecoveredLedgerTool(
   input: Parameters<LedgerToolExecutionPorts['executeTool']>[0],
 ): Promise<ToolExecutionResult> {
+  // Recovery has only a boolean permission callback and no live turn to
+  // register the wait or stop on uncertain SMTP delivery. Fail before sending.
+  if (canonicalToolName(input.name) === 'mail_send' && input.arguments.waitForReply === true) {
+    const { getHostUiLocale } = await import('../config/hostUiLocale');
+    const { mailboxWaitReplyCopy } = await import('../../shared/i18n/mailboxWaitReply');
+    return {
+      success: false,
+      error: 'ORIGINAL_TASK_REQUIRED',
+      userMessage: mailboxWaitReplyCopy[getHostUiLocale()].originalTaskRequired,
+      metadata: { executionStarted: false, code: 'ORIGINAL_TASK_REQUIRED' },
+    };
+  }
   const { ToolExecutor } = await import('../tools/toolExecutor');
   const executor = new ToolExecutor({
     // The recovery caller has already fenced the exact approved call.
@@ -108,6 +121,7 @@ export async function dispatchLedgerToolApproval(
     toolCallId: string;
     sessionId: string;
     runId?: string;
+    preflightFailure?: ToolExecutionResult & { success: false };
     sourceMessageId?: string;
     workingDirectory: string;
   },
@@ -116,7 +130,7 @@ export async function dispatchLedgerToolApproval(
   if (!persisted) return { status: 'payload_unavailable' };
   const existing = toolResultEvidence(input.messages, input.toolCallId);
   if (existing) return { status: 'already_present', resultRef: existing.resultRef };
-  const result = await ports.executeTool({
+  const result = input.preflightFailure ?? await ports.executeTool({
     name: persisted.toolCall.name,
     arguments: persisted.toolCall.arguments,
     sessionId: input.sessionId,

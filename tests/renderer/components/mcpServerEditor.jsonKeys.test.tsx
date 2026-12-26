@@ -22,6 +22,10 @@ const switchToJson = () => {
   fireEvent.click(within(screen.getByRole('dialog')).getByText('JSON'));
 };
 
+const clickForm = () => {
+  fireEvent.click(within(screen.getByRole('dialog')).getByText('表单'));
+};
+
 const typeJson = (value: object) => {
   const textarea = document.querySelector('textarea') as HTMLTextAreaElement;
   fireEvent.change(textarea, { target: { value: JSON.stringify(value, null, 2) } });
@@ -82,5 +86,58 @@ describe('McpServerEditor JSON 视图的未知字段提示', () => {
     fireEvent.change(textarea, { target: { value: '{ "name": "probe", "enabled": ' } });
 
     expect(screen.queryByText(/以下字段不会被保存/)).toBeNull();
+  });
+});
+
+describe('McpServerEditor 重复点击当前视图', () => {
+  const completeDraft = '{"name":"dogfood-preview","type":"http","url":"http://127.0.0.1:1/mcp"}';
+  const incompleteDraft = '{"name":"dogfood-preview","type":"http","url":';
+
+  const openHttpJsonView = () => {
+    renderEditor({});
+    const dialog = screen.getByRole('dialog');
+    fireEvent.click(within(dialog).getByText('HTTP'));
+    switchToJson();
+    return dialog;
+  };
+
+  it('JSON 视图重复点击 JSON 时，完整草稿逐字保留', () => {
+    openHttpJsonView();
+    const textarea = document.querySelector('textarea') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: completeDraft } });
+
+    switchToJson();
+
+    expect(textarea.value).toBe(completeDraft);
+  });
+
+  it('JSON 视图重复点击 JSON 时，未写完的草稿也逐字保留', () => {
+    openHttpJsonView();
+    const textarea = document.querySelector('textarea') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: incompleteDraft } });
+
+    switchToJson();
+
+    expect(textarea.value).toBe(incompleteDraft);
+  });
+
+  it('表单视图重复点击表单时，未保存的名称和 URL 不被旧 JSON 快照覆盖', () => {
+    const dialog = openHttpJsonView();
+    const textarea = document.querySelector('textarea') as HTMLTextAreaElement;
+    fireEvent.change(textarea, { target: { value: completeDraft } });
+    clickForm();
+
+    const inputs = dialog.querySelectorAll('input');
+    const nameInput = inputs[0] as HTMLInputElement;
+    const urlInput = inputs[1] as HTMLInputElement;
+    expect(nameInput.value).toBe('dogfood-preview');
+    expect(urlInput.value).toBe('http://127.0.0.1:1/mcp');
+
+    fireEvent.change(nameInput, { target: { value: 'dogfood-preview-revised' } });
+    fireEvent.change(urlInput, { target: { value: 'http://127.0.0.1:1/revised' } });
+    clickForm();
+
+    expect(nameInput.value).toBe('dogfood-preview-revised');
+    expect(urlInput.value).toBe('http://127.0.0.1:1/revised');
   });
 });

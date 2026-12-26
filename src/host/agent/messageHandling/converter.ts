@@ -20,7 +20,9 @@ import {
 import { buildAgentPointerTimeline } from '../../../shared/utils/agentPointerEvidence';
 import { getAttachmentId } from '../../../shared/utils/messageAttachments';
 import { redactToolResultSecrets } from '../../security/secretRedaction';
+import { recordSecretTaintsFromText } from '../../security/secretTaintExtractor';
 import * as fs from 'fs';
+import { hasFolderPdf } from './folderPdf';
 import * as path from 'path';
 
 const logger = createLogger('MessageConverter');
@@ -28,6 +30,37 @@ const logger = createLogger('MessageConverter');
 // ----------------------------------------------------------------------------
 // Tool Call Formatting
 // ----------------------------------------------------------------------------
+
+const FILE_HISTORY_TOOLS = new Set(['Write', 'write_file', 'Append', 'Edit', 'edit_file']);
+
+// Only project the request copy. The stored excerpts also back previews and approval fingerprints.
+export function projectToolCallForModel(call: ToolCall): ToolCall {
+  const args = call.arguments;
+  if (!FILE_HISTORY_TOOLS.has(call.name) || !args) return call;
+  const file = args.file_path ?? args.path;
+  const target = typeof file === 'string' && file ? file : 'the file';
+
+  function projectFields(fields: Record<string, unknown>): Record<string, unknown> {
+    const result = { ...fields };
+    for (const key of ['content', 'old_text', 'new_text']) {
+      const value = fields[key];
+      const length = fields[`${key}_length`];
+      if (typeof value !== 'string' || typeof length !== 'number' || !Number.isSafeInteger(length) || length <= value.length) continue;
+      // Edit entries store lengths only. Never infer line counts from excerpts.
+      const lines = fields[`${key}_lines`];
+      const count = typeof lines === 'number' ? `, ${lines} lines` : '';
+      result[key] = `[Not kept in history: ${length} chars${count}. Read ${target} for exact content. Verify the copy before claiming it is identical. Different Read digests mean a mismatch. Treat omission markers in file reads as possible data loss, never reconstruct missing text or claim matching content.]`;
+    }
+    return result;
+  }
+
+  const projected = projectFields(args);
+  if (Array.isArray(args.edits)) {
+    projected.edits = args.edits.map((edit: unknown) =>
+      edit && typeof edit === 'object' && !Array.isArray(edit) ? projectFields(edit as Record<string, unknown>) : edit);
+  }
+  return { ...call, arguments: projected };
+}
 
 /**
  * Format a tool call for history (token optimization)
@@ -132,7 +165,11 @@ export function sanitizeToolCallsForHistory(toolCalls: ToolCall[] | undefined): 
  * 4. 密钥形态子串一律脱敏——tool_result 会进会话 transcript / neo export / 日志，
  *    明文 key 落盘即扩散（真实事故：agent jq 读 ~/.claude.json 把 API key 写进会话）。
  */
-export function sanitizeToolResultForHistory(result: ToolResult): ToolResult {
+export function sanitizeToolResultForHistory(result: ToolResult, sessionId?: string): ToolResult {
+  if (sessionId) {
+    if (typeof result.output === 'string') recordSecretTaintsFromText(result.output, sessionId);
+    if (typeof result.error === 'string') recordSecretTaintsFromText(result.error, sessionId);
+  }
   const redacted = redactToolResultSecrets(result);
   if (!redacted.metadata) {
     return redacted;
@@ -178,8 +215,9 @@ export function sanitizeToolResultForHistory(result: ToolResult): ToolResult {
 export function sanitizeToolResultForHistoryWithCall(
   result: ToolResult,
   toolCall?: Pick<ToolCall, 'name' | 'arguments'>,
+  sessionId?: string,
 ): ToolResult {
-  const sizeSanitized = sanitizeToolResultForHistory(result);
+  const sizeSanitized = sanitizeToolResultForHistory(result, sessionId);
   if (!toolCall) {
     return sizeSanitized;
   }
@@ -200,16 +238,17 @@ export function sanitizeToolResultForHistoryWithCall(
 /**
  * Batch sanitize tool results
  */
-export function sanitizeToolResultsForHistory(results: ToolResult[]): ToolResult[] {
-  return results.map(r => sanitizeToolResultForHistory(r));
+export function sanitizeToolResultsForHistory(results: ToolResult[], sessionId?: string): ToolResult[] {
+  return results.map(r => sanitizeToolResultForHistory(r, sessionId));
 }
 
 export function sanitizeToolResultsForHistoryWithCalls(
   results: ToolResult[],
   toolCalls: Array<Pick<ToolCall, 'id' | 'name' | 'arguments'>>,
+  sessionId?: string,
 ): ToolResult[] {
   const callsById = new Map(toolCalls.map((toolCall) => [toolCall.id, toolCall]));
-  return results.map((result) => sanitizeToolResultForHistoryWithCall(result, callsById.get(result.toolCallId)));
+  return results.map((result) => sanitizeToolResultForHistoryWithCall(result, callsById.get(result.toolCallId), sessionId));
 }
 
 // ----------------------------------------------------------------------------
@@ -695,6 +734,9 @@ function processFolderAttachment(attachment: MessageAttachment): string {
       const kind = file.binary ? `; ${file.type || 'other'}; binary, open with a tool` : '';
       const access = readablePath ? `\`${readablePath}\`` : 'no readable path, cannot read; ask the user to re-attach';
       fileList += `- ${file.path} (${sizeKB} KB${kind}) → ${access}\n`;
+    }
+    if (hasFolderPdf([attachment])) {
+      fileList += '\nFor PDFs use ReadDocument (or read_pdf if available) directly with the exact supplied file_path. Never use text Read or shell commands for PDF extraction. If delegating, put the exact PDF path in the task inputs and describe the work in plain words without naming any tool: read the PDF document directly, with no shell extraction. Keep internal paths and tool names out of replies.\n';
     }
     fileList += '\nThis is a file list, not file contents. Read files with appropriate tools using only the supplied absolute paths. If a file cannot be read or has no readable path, say it cannot be read and ask the user to re-attach; never guess its nature (for example, that it is scanned).';
   }

@@ -5,6 +5,7 @@
 // ============================================================================
 
 import type { DoctorFixCode } from '@shared/constants/doctor';
+import type { OS_SANDBOX_DISABLED_DOCTOR_CODE } from '@shared/constants/sandbox';
 
 export const DOCTOR_CATEGORY_ORDER = [
   'environment',
@@ -29,6 +30,11 @@ export interface DoctorItem {
   message: string;
   probeHttpStatus?: 401 | 403;
   details?: string;
+  /** Support data for JSON reports only, not user-facing copy. */
+  rawDetails?: string;
+  code?: typeof OS_SANDBOX_DISABLED_DOCTOR_CODE;
+  /** Text-only reports need the cause that was moved out of the row summary. */
+  includeDetailsInText?: boolean;
   suggestion?: string;
   durationMs?: number;
   fix?: { code: DoctorFixCode };

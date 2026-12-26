@@ -5,6 +5,7 @@ import {
   shouldSuppressCuaAutoReplay,
 } from '../../../src/host/mcp/mcpClient';
 import { MCPToolRegistry } from '../../../src/host/mcp/mcpToolRegistry';
+import { MemoryKVServer } from '../../../src/host/mcp/servers/memoryKVServer';
 import { getToolSearchService, resetToolSearchService } from '../../../src/host/services/toolSearch';
 import {
   createRunTraceContext,
@@ -353,6 +354,32 @@ describe('MCPToolRegistry permission metadata', () => {
       permissionLevel: 'network',
       readOnly: true,
     });
+  });
+
+  it('keeps requiresPermission=true and permissionLevel=network for every in-process memory-kv tool', async () => {
+    const server = new MemoryKVServer();
+    try {
+      await server.start();
+      const registry = new MCPToolRegistry();
+      registry.tools = await server.listTools();
+      const definitions = registry.getToolDefinitions();
+
+      expect(definitions.map((d) => d.name).sort()).toEqual([
+        'mcp__memory-kv__kv_clear',
+        'mcp__memory-kv__kv_delete',
+        'mcp__memory-kv__kv_get',
+        'mcp__memory-kv__kv_list',
+        'mcp__memory-kv__kv_set',
+      ]);
+      for (const definition of definitions) {
+        expect(definition).toMatchObject({
+          requiresPermission: true,
+          permissionLevel: 'network',
+        });
+      }
+    } finally {
+      await server.stop();
+    }
   });
 
   it('maps CUA agent cursor lifecycle tools as read-only permissions', () => {

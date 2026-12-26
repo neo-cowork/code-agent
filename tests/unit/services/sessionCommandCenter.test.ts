@@ -3,6 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TaskManager, TaskManagerEvent } from '../../../src/host/task/TaskManager';
 import { TaskProgressSchema } from '../../../src/shared/ipc/schemas/backgroundTask';
 import type { AgentEvent } from '../../../src/shared/contract';
+import { AgentFailureCode } from '../../../src/shared/contract/agentFailure';
+import { HostReasonCode } from '../../../src/shared/contract/permission';
 import type { CanUseToolFn, ToolContext } from '../../../src/host/protocol/tools';
 import {
   SessionCommandCenter,
@@ -823,6 +825,172 @@ describe('SessionCommandCenter', () => {
     expect(projected?.progress?.lastToolFailure).toBeUndefined();
     center.dispose();
   });
+
+  it('tracks Bash step states (no result yet, declined, succeeded, ran and failed) from agent events by callId', async () => {
+    const manager = new FakeTaskManager();
+    const center = new SessionCommandCenter(manager as unknown as TaskManager, {
+      projectTerminalResult: vi.fn(),
+      wakeForegroundBrain: vi.fn(),
+    });
+    const spawned = await center.spawn(input(1, 'bash-outcomes'));
+    if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+    const taskId = spawned.task.id;
+    const command = 'python3 -c "print(23+56)"';
+    const readProgress = () => getBackgroundTaskLedger().getTask(taskId)?.progress;
+    const startBash = (callId: string, toolIndex: number) => {
+      manager.emitAgent('session-a', {
+        type: 'task_progress',
+        data: { turnId: 'turn-1', phase: 'tool_running', tool: 'Bash', toolIndex, toolTotal: 3, toolCallId: callId, target: command },
+      }, taskId);
+      manager.emitAgent('session-a', {
+        type: 'tool_call_start',
+        data: { id: callId, name: 'Bash', arguments: { command } },
+      }, taskId);
+    };
+
+    try {
+      // 1. No result yet: step has callId and no outcome marks.
+      startBash('bash-1', 0);
+      expect(readProgress()?.lastToolStep).toMatchObject({ tool: 'Bash', target: command, callId: 'bash-1' });
+      expect(readProgress()?.lastToolStep?.notRun).toBeUndefined();
+      expect(readProgress()?.lastToolStep?.failed).toBeUndefined();
+      expect(readProgress()?.lastToolStep?.succeeded).toBeUndefined();
+      expect(readProgress()?.bashSteps).toEqual([{ command, callId: 'bash-1' }]);
+
+      // 2. Declined by user: marked notRun by callId, never failed or succeeded.
+      manager.emitAgent('session-a', {
+        type: 'tool_call_end',
+        data: {
+          toolCallId: 'bash-1',
+          success: false,
+          error: 'Permission denied by user.',
+          metadata: {
+            executionStarted: false,
+            failureCode: AgentFailureCode.PermissionDenied,
+            denialSource: 'user',
+            hostReason: { code: HostReasonCode.PermissionDeniedByUser, modelText: 'Permission denied by user.' },
+          },
+        },
+      }, taskId);
+      const afterDecline = TaskProgressSchema.parse(readProgress());
+      expect(afterDecline.lastToolStep).toMatchObject({ tool: 'Bash', callId: 'bash-1', notRun: true });
+      expect(afterDecline.lastToolStep?.failed).toBeUndefined();
+      expect(afterDecline.lastToolStep?.succeeded).toBeUndefined();
+      expect(afterDecline.bashSteps).toEqual([{ command, callId: 'bash-1', notRun: true }]);
+
+      // 3. Succeeded (same command text, distinct callId): publishes once and marks only bash-2 succeeded.
+      startBash('bash-2', 1);
+      const upsertSpy = vi.spyOn(getBackgroundTaskLedger(), 'upsertTask');
+      manager.emitAgent('session-a', {
+        type: 'tool_call_end',
+        data: { toolCallId: 'bash-2', success: true, output: '79' },
+      }, taskId);
+      expect(upsertSpy).toHaveBeenCalledTimes(1);
+      upsertSpy.mockRestore();
+      const afterSuccess = TaskProgressSchema.parse(readProgress());
+      expect(afterSuccess.lastToolStep).toMatchObject({ tool: 'Bash', callId: 'bash-2', succeeded: true });
+      expect(afterSuccess.lastToolStep?.notRun).toBeUndefined();
+      expect(afterSuccess.lastToolStep?.failed).toBeUndefined();
+      expect(afterSuccess.bashSteps).toEqual([
+        { command, callId: 'bash-1', notRun: true },
+        { command, callId: 'bash-2', succeeded: true },
+      ]);
+
+      // 4. Ran and failed: marked failed by callId, never notRun or succeeded.
+      startBash('bash-3', 2);
+      manager.emitAgent('session-a', {
+        type: 'tool_call_end',
+        data: { toolCallId: 'bash-3', success: false, error: 'exit code 1', metadata: { executionStarted: true } },
+      }, taskId);
+      const afterFail = TaskProgressSchema.parse(readProgress());
+      expect(afterFail.lastToolStep).toMatchObject({ tool: 'Bash', callId: 'bash-3', failed: true });
+      expect(afterFail.lastToolStep?.notRun).toBeUndefined();
+      expect(afterFail.lastToolStep?.succeeded).toBeUndefined();
+      expect(afterFail.bashSteps).toEqual([
+        { command, callId: 'bash-1', notRun: true },
+        { command, callId: 'bash-2', succeeded: true },
+        { command, callId: 'bash-3', failed: true },
+      ]);
+    } finally {
+      center.dispose();
+    }
+  });
+
+  it('publishes nothing for a success that marks no step and clears no failure', async () => {
+    const manager = new FakeTaskManager();
+    const center = new SessionCommandCenter(manager as unknown as TaskManager, { projectTerminalResult: vi.fn() });
+    const spawned = await center.spawn(input(1, 'silent-success'));
+    if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+    const upsertSpy = vi.spyOn(getBackgroundTaskLedger(), 'upsertTask');
+    upsertSpy.mockClear();
+    try {
+      manager.emitAgent('session-a', {
+        type: 'tool_call_end',
+        data: { toolCallId: 'call-unknown', success: true, output: 'ok' },
+      }, spawned.task.id);
+      expect(upsertSpy).not.toHaveBeenCalled();
+      expect(getBackgroundTaskLedger().getTask(spawned.task.id)?.progress).toBeUndefined();
+    } finally {
+      upsertSpy.mockRestore();
+      center.dispose();
+    }
+  });
+
+  it('publishes a Bash success without moving the update time the ledger reads the start time from', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    vi.setSystemTime(new Date('2026-12-25T00:00:00.000Z'));
+    const startedAt = Date.now();
+    const manager = new FakeTaskManager();
+    const center = new SessionCommandCenter(manager as unknown as TaskManager, { projectTerminalResult: vi.fn() });
+    try {
+      const spawned = await center.spawn(input(1, 'start-time'));
+      if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+      const taskId = spawned.task.id;
+      const read = () => getBackgroundTaskLedger().getTask(taskId);
+      manager.emitAgent('session-a', {
+        type: 'task_progress',
+        data: { turnId: 'turn-1', phase: 'tool_running', tool: 'Bash', toolIndex: 0, toolTotal: 1, toolCallId: 'c1', target: 'ls' },
+      }, taskId);
+      manager.emitAgent('session-a', {
+        type: 'tool_call_start',
+        data: { id: 'c1', name: 'Bash', arguments: { command: 'ls' } },
+      } as AgentEvent, taskId);
+      const atStart = read();
+      if (!atStart?.startedAt || !atStart.updatedAt) throw new Error('the step start must be projected with its times');
+      expect(atStart.status).toBe('running');
+
+      // A ten-minute command returns while the task is still working.
+      vi.setSystemTime(new Date(startedAt + 10 * 60 * 1000));
+      const upsertSpy = vi.spyOn(getBackgroundTaskLedger(), 'upsertTask');
+      manager.emitAgent('session-a', {
+        type: 'tool_call_end',
+        data: { toolCallId: 'c1', success: true, output: 'ok' },
+      } as AgentEvent, taskId);
+      expect(upsertSpy).toHaveBeenCalledTimes(1);
+      // The mark travels; the start time and the update time stay where the step start put them.
+      expect(upsertSpy.mock.calls[0][0]).toMatchObject({
+        status: 'running',
+        startedAt: atStart.startedAt,
+        updatedAt: atStart.updatedAt,
+        progress: { lastToolStep: { callId: 'c1', succeeded: true } },
+      });
+      upsertSpy.mockRestore();
+      expect(read()).toMatchObject({
+        status: 'running',
+        startedAt: atStart.startedAt,
+        progress: { lastToolStep: { callId: 'c1', succeeded: true } },
+      });
+
+      // The finished row keeps that start time.
+      vi.setSystemTime(new Date(startedAt + 11 * 60 * 1000));
+      manager.emitTask({ type: 'task_completed', sessionId: 'session-a', data: { taskId, conclusion: 'done' } });
+      await vi.waitFor(() => expect(read()?.status).toBe('completed'));
+      expect(read()?.startedAt).toBe(atStart.startedAt);
+    } finally {
+      center.dispose();
+      vi.useRealTimers();
+    }
+  });
 });
 
 const IDLE_TIMEOUT_ENV = 'CODE_AGENT_SESSION_TASK_IDLE_TIMEOUT_MS';
@@ -1379,19 +1547,16 @@ describe('model-facing task result text', () => {
 });
 
 // ============================================================================
-// N-FIX-BGTASK-STATUS-POLL-TRIPLE-CARDS-REST1：task_status 同 turn 去重
-// 派活后模型常在几秒内连查 2-3 次 task_status，全量回答每次重画一张「进行中」卡片。
-// 同一 turn + 签名未变 → 短提示（meta 原样，卡片与折叠行为不变）；签名变化、换 turn、
-// 缺 turnId 或终态 → 照旧全量。全部走生产入口 executeTaskStatus + 真实单例指挥台。
-// ============================================================================
-describe('task_status same-turn dedupe', () => {
+// task_status 按用户请求去重
+describe('task_status same-request dedupe', () => {
   const SESSION = 'session-dedupe';
   const allow = vi.fn().mockResolvedValue({ allow: true }) as CanUseToolFn;
 
-  function statusCtx(turnId?: string): ToolContext {
+  function statusCtx(sourceMessageId?: string, turnId = 'turn-1'): ToolContext {
     return {
       sessionId: SESSION,
-      ...(turnId === undefined ? {} : { turnId }),
+      turnId,
+      ...(sourceMessageId === undefined ? {} : { sourceMessageId }),
       logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
       abortSignal: new AbortController().signal,
     } as unknown as ToolContext;
@@ -1453,13 +1618,11 @@ describe('task_status same-turn dedupe', () => {
     vi.useRealTimers();
   });
 
-  it('answers the first poll of a turn with the full list and repeats with the short hint while meta stays identical', async () => {
+  it('answers the first poll of a request with the full list and two later iterations with the short hint while meta stays identical', async () => {
     await spawnRunning();
-    const ctx = statusCtx('turn-1');
-
-    const first = await expectOkStatus(ctx);
-    const second = await expectOkStatus(ctx);
-    const third = await expectOkStatus(ctx);
+    const first = await expectOkStatus(statusCtx('message-1', 'turn-1'));
+    const second = await expectOkStatus(statusCtx('message-1', 'turn-2'));
+    const third = await expectOkStatus(statusCtx('message-1', 'turn-3'));
 
     // 第 1 次：全量列表（含运行中护栏行），不含短提示
     expect(first.output).toContain('1. 任务1：进行中');
@@ -1471,11 +1634,14 @@ describe('task_status same-turn dedupe', () => {
     // meta 三次 deep-equal：用户卡片由 meta 构建、foldSessionTaskStatus 只键在 meta 上，行为不变
     expect(second.meta).toEqual(first.meta);
     expect(third.meta).toEqual(first.meta);
+
+    const next = await expectOkStatus(statusCtx('message-2', 'turn-4'));
+    expect(next.output).toBe(first.output);
   });
 
   it('returns the full answer again once the task completes (status and result text changed)', async () => {
     const task = await spawnRunning();
-    const ctx = statusCtx('turn-1');
+    const ctx = statusCtx('message-1');
     const first = await expectOkStatus(ctx);
     const second = await expectOkStatus(ctx);
     expect(first.output).not.toContain(TASK_STATUS_UNCHANGED_HINT);
@@ -1508,7 +1674,7 @@ describe('task_status same-turn dedupe', () => {
       const spawnedB = await center.spawn({ ...input(2), sessionId: SESSION });
       if (spawnedB.outcome === 'requires_choice') throw new Error('unexpected admission result');
 
-      const ctx = statusCtx('turn-2');
+      const ctx = statusCtx('message-2');
       const first = await expectOkStatus(ctx);
       const second = await expectOkStatus(ctx);
       const third = await expectOkStatus(ctx);
@@ -1529,7 +1695,7 @@ describe('task_status same-turn dedupe', () => {
       await vi.waitFor(() => {
         expect(getSessionCommandCenter().list(SESSION)).toMatchObject([{ status: 'completed' }]);
       });
-      const ctx = statusCtx('turn-1');
+      const ctx = statusCtx('message-1');
       const first = await expectOkStatus(ctx);
       const second = await expectOkStatus(ctx);
       expect(first.output).not.toContain(TASK_STATUS_UNCHANGED_HINT);
@@ -1541,7 +1707,7 @@ describe('task_status same-turn dedupe', () => {
 
   it('returns the full answer again once the task fails', async () => {
     const task = await spawnRunning();
-    const ctx = statusCtx('turn-1');
+    const ctx = statusCtx('message-1');
     const first = await expectOkStatus(ctx);
     const second = await expectOkStatus(ctx);
     expect(first.output).not.toContain(TASK_STATUS_UNCHANGED_HINT);
@@ -1562,22 +1728,22 @@ describe('task_status same-turn dedupe', () => {
     }
   });
 
-  it('returns the full answer when the turnId differs (the user asked again in a new turn)', async () => {
+  it('returns the full answer when sourceMessageId differs (the user asked again)', async () => {
     await spawnRunning();
-    const firstCtx = statusCtx('turn-1');
-    const secondCtx = statusCtx('turn-2');
+    const firstCtx = statusCtx('message-1');
+    const secondCtx = statusCtx('message-2');
 
     const first = await expectOkStatus(firstCtx);
     expect(first.output).not.toContain(TASK_STATUS_UNCHANGED_HINT);
     const second = await expectOkStatus(secondCtx);
     expect(second.output).not.toContain(TASK_STATUS_UNCHANGED_HINT);
     expect(second.output).toContain('1. 任务1：进行中');
-    // 新 turn 的全量回答已入账：同一新 turn 内再查才回短提示
+    // 新请求的全量回答已入账：同一请求 内再查才回短提示
     const third = await expectOkStatus(secondCtx);
     expect(third.output).toContain(TASK_STATUS_UNCHANGED_HINT);
   });
 
-  it('answers in full and logs one debug line when turnId is absent', async () => {
+  it('answers in full and logs one debug line per poll when sourceMessageId is absent', async () => {
     await spawnRunning();
     const ctx = statusCtx();
 
@@ -1587,8 +1753,9 @@ describe('task_status same-turn dedupe', () => {
     expect(second.output).not.toContain(TASK_STATUS_UNCHANGED_HINT);
     expect(second.output).toContain('1. 任务1：进行中');
     const logger = (ctx as unknown as { logger: { debug: ReturnType<typeof vi.fn> } }).logger;
+    expect(logger.debug).toHaveBeenCalledTimes(2);
     expect(logger.debug).toHaveBeenCalledWith(
-      expect.stringContaining('turnId'),
+      expect.stringContaining('sourceMessageId'),
       expect.objectContaining({ sessionId: SESSION }),
     );
   });
@@ -1600,7 +1767,7 @@ describe('task_status same-turn dedupe', () => {
       () => new Promise(() => {}),
       { sessionId: SESSION, title: '调研' },
     );
-    const ctx = statusCtx('turn-1');
+    const ctx = statusCtx('message-1');
 
     const first = await expectOkStatus(ctx);
     expect(first.output).toContain(`（Agent ID: ${agentId}）`);
@@ -1616,9 +1783,9 @@ describe('task_status same-turn dedupe', () => {
 
   it('treats a changed result text as a new answer even while the status is unchanged', () => {
     const task = { id: 'task-1', shortName: '任务1', status: 'running' } as SessionCommandTask;
-    recordTaskStatusAnswer(SESSION, 'turn-1', [task], []);
+    recordTaskStatusAnswer(SESSION, 'turn-1', [task], [], new Set());
     // 签名里的 resultText 变了（生产里命令任务的结果文本只在终态出现，这里直接钉签名敏感性）
-    expect(shouldReturnTaskStatusUnchangedHint(SESSION, 'turn-1', [{ ...task, resultText: '新结论' }], [])).toBe(false);
-    expect(shouldReturnTaskStatusUnchangedHint(SESSION, 'turn-1', [task], [])).toBe(true);
+    expect(shouldReturnTaskStatusUnchangedHint(SESSION, 'turn-1', [{ ...task, resultText: '新结论' }], [], new Set())).toBe(false);
+    expect(shouldReturnTaskStatusUnchangedHint(SESSION, 'turn-1', [task], [], new Set())).toBe(true);
   });
 });

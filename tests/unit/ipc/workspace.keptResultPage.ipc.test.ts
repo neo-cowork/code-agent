@@ -11,7 +11,7 @@ import { captureKeptResultSnapshot } from '../../../src/host/services/surfaceExe
 
 type Links = Pick<
   UserBrowserLinkService,
-  'open' | 'end' | 'history' | 'dispatchUserInput' | 'setViewport' | 'adopt' | 'keptState'
+  'open' | 'end' | 'history' | 'dispatchUserInput' | 'setViewport' | 'adopt' | 'keptState' | 'demo'
 >;
 
 function setup(adopt: Links['adopt']) {
@@ -26,6 +26,7 @@ function setup(adopt: Links['adopt']) {
   const links = {
     open: vi.fn(), end: vi.fn(), history: vi.fn(), dispatchUserInput: vi.fn(), setViewport: vi.fn(),
     adopt,
+    demo: vi.fn<UserBrowserLinkService['demo']>(),
     keptState: (conversationId: string, options?: { includeSnapshot?: boolean }) =>
       registry.snapshot(conversationId.trim(), options),
   } as unknown as Links;

@@ -5,6 +5,8 @@ import {
   removePromotedAssistantProgressFromThinking,
   sanitizeThinkingForDisplay,
 } from '../../../src/renderer/utils/toolGrouping';
+import { isInternalThinkingLine } from '../../../src/renderer/utils/internalThinkingLine';
+import * as commandCenterSchemas from '../../../src/host/tools/modules/commandCenter/sessionCommandCenter.schema';
 
 describe('thinking display helpers', () => {
   it('filters runtime diagnostics from displayed thinking', () => {
@@ -18,6 +20,77 @@ describe('thinking display helpers', () => {
     expect(sanitizeThinkingForDisplay(text)).toBe(
       'The user asked me to run the validation command.\nI now have the results.',
     );
+  });
+
+  // Reasoning recorded in a real run after a dropped contract folder was delegated.
+  const argumentPlan = [
+    "The user's message is in Chinese, so the title and short_name should be in Chinese (short_name should be 2–4 CJK characters).",
+    '',
+    "Let's create the delegate_task:",
+    '- title: A one-sentence title in Chinese',
+    '- short_name: 2–4 CJK characters, e.g., 合同要点',
+    '- lane_key, submission_key: some kind of ID',
+    '- prompt: Self-contained, including the exact PDF path',
+    '- inputs: The path to the PDF',
+    '- outputs: Probably the expected output file, e.g., 合同要点.md',
+    '',
+    'According to the instructions: "When delegating, put the exact PDF path in the task inputs and describe the work in plain language without mentioning tool names: read the PDF document directly, without using shell extraction."',
+    '',
+    'After that, reply with a single sentence in Chinese.',
+  ];
+
+  it('drops the whole argument plan of a delegated task from displayed thinking', () => {
+    expect(sanitizeThinkingForDisplay(argumentPlan.join('\n'))).toBe('After that, reply with a single sentence in Chinese.');
+    // The plan has no call name in front of it, or marks the keys up.
+    expect(sanitizeThinkingForDisplay('I will hand this off.\n1. **title**: 合同要点\n2. `lane_key`: contract\n\n3. prompt: read it\nThen report.'))
+      .toBe('I will hand this off.\nThen report.');
+  });
+
+  it('never shows part of an argument plan while it is still streaming', () => {
+    const full = argumentPlan.join('\n');
+    for (let end = 1; end <= full.indexOf('After that'); end += 1) {
+      const visible = sanitizeThinkingForDisplay(full.slice(0, end)) ?? '';
+      expect(visible).not.toMatch(/short_name|lane_key|submission_key|tool names|^- /m);
+    }
+  });
+
+  it('keeps ordinary lists and user column names in displayed thinking', () => {
+    const text = [
+      'The contract says:',
+      '- service: weekly cleaning',
+      '- fee: 260 yuan per visit',
+      'The sheet has order_id and start_date columns.',
+      'I should mention the tools the cleaner brings.',
+      'The tool names column lists three drills.',
+    ].join('\n');
+    expect(sanitizeThinkingForDisplay(text)).toBe(text);
+  });
+
+  it.each([
+    'No mention of internal tool names or paths.',
+    'Also I should not mention tool names.',
+    'Describe the work in plain words without naming any tool.',
+    'Keep internal paths and tool names out of replies.',
+    '回复里不要出现工具函数名。',
+    'Report concisely and mention the file. No tool names.',
+    "I should present it in the user's language (Chinese), plainly, without tool names or internal IDs.",
+  ])('hides an echoed reply rule: %s', (line) => {
+    expect(isInternalThinkingLine(line)).toBe(true);
+  });
+
+  it('hides planned PDF shell commands', () => {
+    expect(isInternalThinkingLine('Let me just run pdftotext plainly to confirm the full text.')).toBe(true);
+    expect(isInternalThinkingLine('Check the page count with pdfinfo.')).toBe(true);
+  });
+
+  it('treats every compound argument of the background task tools as internal', () => {
+    const names = Object.values(commandCenterSchemas)
+      .flatMap((schema) => Object.keys(schema.inputSchema.properties ?? {}))
+      .filter((name) => name.includes('_'));
+    expect(names).toContain('lane_key');
+    for (const name of [...names, 'file_path']) {
+      expect(isInternalThinkingLine(`I need to retry with ${name} specified.`), name).toBe(true);
+    }
   });
 
   it('hides thinking when only runtime diagnostics are present', () => {
@@ -105,5 +178,13 @@ describe('thinking display helpers', () => {
     const progress = extractAssistantProgressSummary(text);
 
     expect(removePromotedAssistantProgressFromThinking(text, progress)).toBeUndefined();
+  });
+
+  it('recognises Chinese progress sentences via regex matchers and normalizes leading phrases', () => {
+    const progress = extractAssistantProgressSummary(
+      '现在来让我先定位问题所在，正在修复加载失败并准备下一步验证通过。',
+    );
+
+    expect(progress).toBe('现在先定位问题所在，正在修复加载失败并准备下一步验证通过。');
   });
 });

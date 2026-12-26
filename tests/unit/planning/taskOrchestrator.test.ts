@@ -17,6 +17,7 @@ vi.mock('../../../src/host/services/infra/logger', () => ({
 }));
 
 import { getTaskOrchestrator } from '../../../src/host/planning/taskOrchestrator';
+import { setProviderConcurrencyOverrides } from '../../../src/host/model/concurrencyLimiter';
 import { resetQuickModel } from '../../../src/host/model/quickModel';
 import { GROQ_DEFAULT_MODEL, MODEL_API_ENDPOINTS } from '../../../src/shared/constants';
 
@@ -81,6 +82,79 @@ beforeEach(() => {
 afterEach(() => {
   vi.unstubAllGlobals();
   vi.unstubAllEnvs();
+});
+
+describe('startup judgment deadline', () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ now: 0 });
+    // The shared limiter remembers request times across fake clock resets.
+    setProviderConcurrencyOverrides({ xiaomi: { maxConcurrent: 1, minIntervalMs: 0 } });
+  });
+  afterEach(() => {
+    setProviderConcurrencyOverrides({});
+    vi.useRealTimers();
+  });
+
+  function silentTransport() {
+    const fetchMock = vi.fn((_url: RequestInfo | URL, init?: RequestInit) =>
+      new Promise<Response>((_resolve, reject) => {
+        const signal = init!.signal!;
+        signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+      }));
+    vi.stubGlobal('fetch', fetchMock);
+    return fetchMock;
+  }
+
+  it('aborts a silent judge at five seconds including time spent on the first attempt', async () => {
+    const transport = silentTransport();
+    transport.mockImplementationOnce(() => new Promise(resolve => {
+      setTimeout(() => resolve(new Response('', { status: 503 })), 2_000);
+    }));
+    const orchestrator = getTaskOrchestrator();
+    const pending = orchestrator.judge('audit rollout');
+    await vi.advanceTimersByTimeAsync(4_999);
+    expect(transport).toHaveBeenCalledTimes(2);
+    const signal = transport.mock.calls[1][1]!.signal!;
+    expect(signal.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(signal.aborted).toBe(true);
+    expect(signal.reason.name).toBe('TimeoutError');
+    const result = await pending;
+    expect(result).toMatchObject({ shouldParallel: false, confidence: 0 });
+    expect(orchestrator.generateParallelHint(result)).toBe('');
+    expect(loggerMocks.warn).toHaveBeenCalledWith(
+      '[TaskOrchestrator] Judgment fallback used',
+      expect.objectContaining({ elapsedMs: 5_000, reason: 'Parallel judgment timed out' }),
+    );
+  });
+
+  it('keeps a timely parallel verdict and releases its deadline', async () => {
+    mockModelResponse(JSON.stringify({
+      shouldParallel: true, reason: 'independent', criticalPathLength: 8,
+      parallelDimensions: 3, confidence: 0.9,
+    }));
+    const orchestrator = getTaskOrchestrator();
+    const pending = orchestrator.judge('audit three independent areas');
+    await vi.advanceTimersByTimeAsync(4_999);
+    const result = await pending;
+    expect(result).toMatchObject({ shouldParallel: true, confidence: 0.9 });
+    expect(orchestrator.generateParallelHint(result)).toContain('<parallel-hint>');
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(vi.mocked(fetch).mock.calls[0][1]?.signal?.aborted).toBe(false);
+  });
+
+  it('preserves a user abort just before the deadline', async () => {
+    const transport = silentTransport();
+    const run = new AbortController();
+    const pending = getTaskOrchestrator().judge('audit rollout', run.signal);
+    await vi.advanceTimersByTimeAsync(4_999);
+    run.abort();
+    const result = await pending;
+    await vi.advanceTimersByTimeAsync(1);
+    expect(transport.mock.calls[0][1]?.signal?.reason).toBe(run.signal.reason);
+    expect(result).toMatchObject({ shouldParallel: false, confidence: 0 });
+    expect(transport).toHaveBeenCalledTimes(1);
+  });
 });
 
 describe('TaskOrchestrator JSON parsing', () => {

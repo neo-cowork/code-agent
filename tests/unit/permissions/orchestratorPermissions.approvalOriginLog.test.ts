@@ -140,6 +140,22 @@ describe('Approval request raised 审批溯源日志', () => {
     resetPermissionModeManager();
   });
 
+  it('withdraws only the stopped child and refuses late approval', async () => {
+    const events: PermissionEvent[] = [];
+    const island = makeIsland(events, makeRepo().insert);
+    const stop = new AbortController();
+    const waiting = island.requestPermission(bashAskRequest('child'), stop.signal);
+    const direct = island.requestPermission(bashAskRequest('direct'));
+    const cards = events.filter(e => e.type === 'permission_request');
+    expect(cards).toHaveLength(2);
+    stop.abort();
+    stop.abort();
+    expect(await waiting).toMatchObject({ approved: false, denialSource: 'cancelled' });
+    expect(island.handlePermissionResponse(cards[0].data.id, 'allow')).not.toBe('delivered');
+    expect(island.handlePermissionResponse(cards[1].data.id, 'deny')).toBe('delivered');
+    expect((await direct).approved).toBe(false);
+  });
+
   it('交互路径：日志带脱敏命令摘要 / 规则 id（截 8）/ skillBoundary / ledgerOrigin / reasonCode', async () => {
     const events: PermissionEvent[] = [];
     const { insert } = makeRepo();

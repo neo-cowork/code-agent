@@ -110,7 +110,7 @@ const UsageSchema = z
     cached_tokens: z.number().optional(),
     // OpenAI / Zhipu
     prompt_tokens_details: z
-      .object({ cached_tokens: z.number().optional() })
+      .object({ cached_tokens: z.number().optional(), cache_write_tokens: z.number().optional() })
       .passthrough()
       .nullable()
       .optional(),

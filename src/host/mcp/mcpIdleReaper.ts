@@ -44,6 +44,10 @@ export class McpIdleReaper {
   readonly lastUsedAt: Map<string, number> = new Map();
   private readonly activeRequests: Map<string, number> = new Map();
   private readonly connectionLeases: Map<string, Map<string, MCPConnectionLease>> = new Map();
+  // Only a speculative connection that has never been taken by a consumer can
+  // retire without stateless opt-in. Client identity pins this to one generation.
+  private readonly preparationOwners = new Map<string, Set<string>>();
+  private readonly preparations = new Map<string, { client?: Client }>();
   private readonly reapingServers: Set<string> = new Set();
   /** Set when a server is reaped; cleared when the next tool result delivers the restart notice. */
   private readonly reapedPendingNotice = new Set<string>();
@@ -82,8 +86,33 @@ export class McpIdleReaper {
     this.lastUsedAt.set(serverName, now);
   }
 
+  holdPreparation(serverName: string, owner: string): () => void {
+    const owners = this.preparationOwners.get(serverName) ?? new Set<string>();
+    this.preparationOwners.set(serverName, owners);
+    owners.add(owner);
+    return () => {
+      owners.delete(owner);
+      if (!owners.size) this.preparationOwners.delete(serverName);
+      this.touchServer(serverName);
+    };
+  }
+
+  startPreparation(serverName: string): (client: Client) => void {
+    const preparation: { client?: Client } = {};
+    if (!this.activeRequests.has(serverName) && !this.hasValidConnectionLease(serverName)) {
+      this.preparations.set(serverName, preparation);
+    }
+    // A consumer may have claimed the pending connection during discovery.
+    return (client) => { preparation.client = client; };
+  }
+
+  claimConnection(serverName: string): void {
+    this.preparations.delete(serverName);
+  }
+
   beginServerUse(serverName: string): () => void {
     this.touchServer(serverName);
+    this.claimConnection(serverName);
     this.activeRequests.set(serverName, (this.activeRequests.get(serverName) ?? 0) + 1);
     let released = false;
     return () => {
@@ -134,7 +163,7 @@ export class McpIdleReaper {
   }
 
   private isIdleConnection(serverName: string, now = this.currentTime()): boolean {
-    if (this.activeRequests.get(serverName)) return false;
+    if (this.preparationOwners.has(serverName) || this.activeRequests.get(serverName)) return false;
     if (this.connectingServers.has(serverName)) return false;
     if (this.hasValidConnectionLease(serverName, now)) return false;
     const lastUsed = this.lastUsedAt.get(serverName);
@@ -145,15 +174,18 @@ export class McpIdleReaper {
     if (!this.idleReapingEnabled) return;
     const now = this.currentTime();
     for (const [serverName, expectedClient] of this.clients) {
-      if (!this.isReapable(serverName)) continue;
+      const unused = this.preparations.get(serverName)?.client === expectedClient;
+      if (!unused && !this.isReapable(serverName)) continue;
       if (!this.isIdleConnection(serverName, now) || this.reapingServers.has(serverName)) continue;
       this.reapingServers.add(serverName);
       try {
         // Re-check after marking the server. A request started between the scan and
         // this point wins over cleanup and keeps the connection alive.
         if (this.clients.get(serverName) === expectedClient && this.isIdleConnection(serverName, now)) {
+          this.claimConnection(serverName);
           await this.disconnect(serverName);
           this.markLazyAfterReap(serverName);
+          if (!unused) this.reapedPendingNotice.add(serverName);
         }
       } catch (error) {
         logger.warn(`Failed to reap idle MCP server ${serverName}`, {
@@ -166,6 +198,7 @@ export class McpIdleReaper {
   }
 
   acquireConnectionLease(serverName: string, leaseId: string, expiresAt?: number): void {
+    this.claimConnection(serverName);
     let leases = this.connectionLeases.get(serverName);
     if (!leases) {
       leases = new Map();
@@ -182,10 +215,6 @@ export class McpIdleReaper {
     this.touchServer(serverName);
   }
 
-  markReaped(serverName: string): void {
-    this.reapedPendingNotice.add(serverName);
-  }
-
   wasReaped(serverName: string): boolean {
     return this.reapedPendingNotice.has(serverName);
   }
@@ -199,6 +228,7 @@ export class McpIdleReaper {
   }
 
   clearServer(serverName: string): void {
+    this.claimConnection(serverName);
     this.lastUsedAt.delete(serverName);
     this.activeRequests.delete(serverName);
     this.connectionLeases.delete(serverName);
@@ -207,6 +237,7 @@ export class McpIdleReaper {
   }
 
   clearActiveRequests(serverName: string): void {
+    this.claimConnection(serverName);
     this.activeRequests.delete(serverName);
   }
 

@@ -95,10 +95,10 @@ describe('mail_draft recipient pre-check through ToolExecutor', () => {
     expect(saveDraft).toHaveBeenCalledExactlyOnceWith('draft_message', expect.objectContaining({ to: ['li.wei@acme.com'] }));
   });
 
-  it('without an approval card (acceptEdits), the handler itself rejects with the same code and saves nothing', async () => {
-    getPermissionModeManager().setMode('acceptEdits');
+  it('without an approval card (bypassPermissions), the handler itself rejects with the same code and saves nothing', async () => {
+    getPermissionModeManager().setMode('bypassPermissions', true);
     const handler = setup();
-    const result = await executor.execute('mail_draft', draft(['请填写同事邮箱']), { sessionId: 'mail-recipient-accept-edits' });
+    const result = await executor.execute('mail_draft', draft(['请填写同事邮箱']), { sessionId: 'mail-recipient-bypass' });
 
     expect(requests).toHaveLength(0);
     expect(handler).toHaveBeenCalledTimes(1);

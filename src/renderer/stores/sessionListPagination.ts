@@ -1,3 +1,4 @@
+import { languages } from '../i18n';
 // ============================================================================
 // sessionListPagination —— 侧栏会话列表分页（2026-08-07 工单：历史会话够不到）。
 //
@@ -18,7 +19,7 @@ import { sessionLoadErrorCode } from './sessionLoadRecovery';
 import type { Session } from '@shared/contract';
 import { normalizeAgentEngineSession } from '@shared/contract/agentEngine';
 import { deriveSessionWorkbenchSnapshot } from '@shared/contract/sessionWorkspace';
-import { IPC_DOMAINS } from '@shared/ipc';
+import { invokeSession } from './sessionCommands';
 import { SESSION_LIST_PAGE_SIZE } from '@shared/constants';
 import type { SessionListQueryOptions } from '@shared/contract/appService';
 import { createLogger } from '../utils/logger';
@@ -29,14 +30,6 @@ import type { SessionFilter } from './sessionStore';
 import { commitPendingDeletes, isSessionDeleteInFlight, readPendingDeleteIds } from './sessionPendingDeletes';
 
 const logger = createLogger('SessionListPagination');
-
-async function invokeSession<T>(action: string, payload?: unknown): Promise<T> {
-  const response = await window.domainAPI?.invoke<T>(IPC_DOMAINS.SESSION, action, payload);
-  if (!response?.success) {
-    throw Object.assign(new Error(response?.error?.message || `Session action failed: ${action}`), { code: response?.error?.code });
-  }
-  return response.data as T;
-}
 
 /** List readiness is independent of opening a session (which also uses isLoading). */
 export const useSessionListLoadStore = create<{
@@ -115,7 +108,7 @@ interface SessionListMeta extends Session {
 function normalizeSession(session: Session & { messageCount?: number; turnCount?: number }): SessionListMeta {
   return {
     ...session,
-    title: session.title || '未命名会话',
+    title: session.title || languages[useAppStore.getState().language].sidebar.unnamedSessionTitle,
     type: session.type || 'chat',
     engine: normalizeAgentEngineSession(session.engine),
     memoryMode: session.memoryMode || 'auto',

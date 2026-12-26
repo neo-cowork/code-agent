@@ -1,3 +1,4 @@
+import { checkSpreadsheetWrite } from '../security/spreadsheetGuard';
 import fs from 'node:fs/promises';
 import { resolveSandboxPath } from '../security/sandbox';
 import type { ToolDefinition } from '../types';
@@ -26,6 +27,7 @@ export const fileEditTool: ToolDefinition = {
     }
 
     const next = replaceAll ? content.split(oldString).join(newString) : content.replace(oldString, newString);
+    await checkSpreadsheetWrite(filePath);
     await fs.writeFile(filePath, next, 'utf8');
     return JSON.stringify({ path: filePath, occurrences, replaceAll }, null, 2);
   },

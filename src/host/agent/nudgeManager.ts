@@ -120,6 +120,7 @@ export class NudgeManager {
   private _lastStructureInfo: string | null = null;
   private _enforceTaskCompletion: boolean = false;
   private _readOnlyTaskIntent: ReadOnlyTaskIntent = 'mutation';
+  private _isExplicitBoundedPolling: boolean = false;
 
   // ── Shared detector ──
   private antiPatternDetector: AntiPatternDetector;
@@ -174,6 +175,8 @@ export class NudgeManager {
     this._enforceTaskCompletion = /任务|待办|todo|task|plan|计划|分工|TaskManager|task_create|task_update|task_list/i.test(cleanedUserMessage);
     this._taskManagerUsedInRun = false;
     this._readOnlyTaskIntent = this.inferReadOnlyTaskIntent(cleanedUserMessage, targetFiles, expectedOutputFiles);
+    this._isExplicitBoundedPolling =
+      !this.expectsMutationCompletion && this.isExplicitBoundedPollingPrompt(cleanedUserMessage);
 
     // P5-3: snapshot initial data files
     try {
@@ -587,6 +590,25 @@ export class NudgeManager {
   // ──────────────────────────────────────────────────────────────────────────
 
   /**
+   * Record the active run's user prompt so premature exploration/persistence nudges
+   * stay quiet during explicit bounded polling without clearing session-level tracking.
+   */
+  setUserPromptForRun(userMessage: string): void {
+    const cleaned = stripTelemetryRecoveryNoticeOrResidue(userMessage);
+    this._isExplicitBoundedPolling =
+      !this.hasExplicitMutationIntent(cleaned) && this.isExplicitBoundedPollingPrompt(cleaned);
+  }
+
+  /**
+   * Whether the current prompt explicitly asks for bounded repeated polling/observation.
+   * Premature exploration/persistence nudges must stay quiet so the real stall/doom guards
+   * (or the user's requested bound) decide when polling ends.
+   */
+  isExplicitBoundedPollingActive(): boolean {
+    return this._isExplicitBoundedPolling;
+  }
+
+  /**
    * Evaluate task progress state and nudge if stuck in exploring.
    * Called after each tool execution turn.
    */
@@ -596,6 +618,11 @@ export class NudgeManager {
     options: { mutationToolPrompt?: string; taskIntent?: ReadOnlyTaskIntent } = {},
   ): void {
     const currentState = this.evaluateProgressState(toolsUsedInTurn);
+    if (this._isExplicitBoundedPolling) {
+      this.consecutiveExploringCount = 0;
+      this.lastProgressState = currentState;
+      return;
+    }
     if (currentState === 'exploring') {
       this.consecutiveExploringCount++;
       if (this.consecutiveExploringCount >= this.maxConsecutiveExploring) {
@@ -821,6 +848,13 @@ export class NudgeManager {
 
   private hasExplicitMutationIntent(userMessage: string): boolean {
     return /修改|改掉|改成|修复|修一下|实现|增加|新增|补上|补齐|落地|写入|创建|生成.*文件|编辑|重构|提交|删掉|删除|替换|跑通|完成/i.test(userMessage);
+  }
+
+  private isExplicitBoundedPollingPrompt(userMessage: string): boolean {
+    const hasBoundedCount =
+      /(?:最多|至多|不超过|重复|连续|交替|轮询|循环).{0,16}\d+\s*(?:次|对|轮|遍|组)|\b(?:up to|at most|max(?:imum)?(?: of)?|for)\s+\d+\s*(?:times?|pairs?|rounds?|checks?|polls?|cycles?|iterations?)\b/i.test(userMessage);
+    if (!hasBoundedCount) return false;
+    return /(?:轮询|交替|连续查看|反复查看|重复查看|等.{0,16}变成|等待.{0,16}状态|监控|观测|\bpoll(?:ing)?\b|\balternat(?:e|ing)\b|\bkeep checking\b|\brepeatedly\s+(?:check|observe|read|inspect)\b|\bwait(?:ing)?\s+(?:for|until)\b)/i.test(userMessage);
   }
 
   private generateExploringNudge(

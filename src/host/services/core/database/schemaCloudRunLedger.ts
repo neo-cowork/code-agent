@@ -25,8 +25,19 @@ export function applyCloudRunLedgerSchema(db: BetterSqlite3.Database, logger: Lo
       state TEXT NOT NULL CHECK (state IN (${sqlLiteralList(CLOUD_RUN_STATES)})),
       workspace_id TEXT NOT NULL,
       workspace_status TEXT NOT NULL DEFAULT 'active',
+      workspace_path TEXT,
+      workspace_seed_entries_json TEXT,
+      workspace_predecessor_path TEXT,
       retention_notice_at INTEGER,
+      retention_final_notice_at INTEGER,
       export_available INTEGER,
+      workspace_cleaned_at INTEGER,
+      workspace_cleaned_by TEXT,
+      last_cleanup_attempt_at INTEGER,
+      cleanup_error_class TEXT,
+      cleanup_attempt_count INTEGER,
+      next_cleanup_retry_at INTEGER,
+      cleanup_exhausted_notified_at INTEGER,
       enqueued_seq INTEGER,
       request_json TEXT,
       client_message_id TEXT,
@@ -91,8 +102,41 @@ export function applyCloudRunLedgerSchema(db: BetterSqlite3.Database, logger: Lo
   // ADR-087 S4B：通道幂等键 (account_id, channel_delivery_id)——同一通道投递
   // 重放只算一次准入，不消耗 slot 与 enqueued_seq。
   safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN channel_delivery_id TEXT', logger);
+  safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN workspace_path TEXT', logger);
+  safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN workspace_seed_entries_json TEXT', logger);
+  safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN workspace_predecessor_path TEXT', logger);
+  safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN retention_final_notice_at INTEGER', logger);
+  safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN workspace_cleaned_at INTEGER', logger);
+  safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN workspace_cleaned_by TEXT', logger);
+  safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN last_cleanup_attempt_at INTEGER', logger);
+  safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN cleanup_error_class TEXT', logger);
+  safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN cleanup_attempt_count INTEGER', logger);
+  safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN next_cleanup_retry_at INTEGER', logger);
+  safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN cleanup_exhausted_notified_at INTEGER', logger);
 
   db.exec(`
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_cloud_workspace_path ON cloud_runs(workspace_path)
+    WHERE workspace_path IS NOT NULL;
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_cloud_execution ON cloud_runs(execution_run_id)
+      WHERE execution_run_id IS NOT NULL;
+
+    CREATE TABLE IF NOT EXISTS cloud_budget (
+      account_id TEXT PRIMARY KEY,
+      limit_usd REAL NOT NULL CHECK(limit_usd >= 0),
+      start_ms INTEGER NOT NULL,
+      expected INTEGER NOT NULL DEFAULT 0,
+      fault TEXT
+    );
+    CREATE TABLE IF NOT EXISTS cloud_usage (
+      id INTEGER PRIMARY KEY,
+      run_id TEXT NOT NULL REFERENCES cloud_runs(run_id),
+      recorded_ms INTEGER NOT NULL,
+      cost_usd REAL CHECK(cost_usd >= 0),
+      fault TEXT,
+      in_flight INTEGER NOT NULL DEFAULT 0
+    );
+    CREATE INDEX IF NOT EXISTS idx_cloud_usage_run ON cloud_usage(run_id, recorded_ms);
+
     CREATE UNIQUE INDEX IF NOT EXISTS idx_cloud_runs_client_message
       ON cloud_runs (account_id, session_id, client_message_id)
       WHERE client_message_id IS NOT NULL;
@@ -110,5 +154,17 @@ export function applyCloudRunLedgerSchema(db: BetterSqlite3.Database, logger: Lo
     BEGIN
       SELECT RAISE(ABORT, 'cloud_runs.execution_run_id can only be set once');
     END;
+
+    CREATE TRIGGER IF NOT EXISTS trg_cloud_runs_workspace_path_set_once
+    BEFORE UPDATE ON cloud_runs
+    WHEN OLD.workspace_path IS NOT NULL AND (
+      NEW.workspace_path IS NOT OLD.workspace_path OR NEW.workspace_predecessor_path IS NOT OLD.workspace_predecessor_path
+    )
+    BEGIN
+      SELECT RAISE(ABORT, 'cloud_runs.workspace_path can only be set once');
+    END;
   `);
+
+  safeAlter(db, 'ALTER TABLE cloud_usage ADD COLUMN reserved_usd REAL CHECK(reserved_usd >= 0)', logger);
+  safeAlter(db, 'ALTER TABLE cloud_usage ADD COLUMN in_flight INTEGER NOT NULL DEFAULT 0', logger);
 }

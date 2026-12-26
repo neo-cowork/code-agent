@@ -16,6 +16,7 @@ import {
   type DurableRunRolloutPolicy,
 } from './durableRunRollout';
 import { DurableRunReadService } from './durableRunReadService';
+import { hasSessionActionablePendingInput } from './sessionActionablePendingInput';
 import { armBackgroundSubagentDurableLedger } from '../agent/backgroundSubagentDurableLedger';
 import { armLoopDurableLedger, resetLoopDurableLedger } from '../loop/loopDurableLedger';
 import { createLogger } from '../services/infra/logger';
@@ -52,6 +53,8 @@ interface DurableRunAssemblyInput {
   leaseDurationMs?: number;
   /** degraded/readonly/corrupt：装配 stores=null 的 kernel，创建 run 必抛 DURABLE_RUN_PERSISTENCE_UNAVAILABLE。 */
   persistenceUnavailable?: boolean;
+  /** Optional override for actionable pending-input detection (defaults to host-level sources). */
+  hasActionablePendingInput?: (sessionId: string) => boolean;
 }
 
 interface DurableRunRecoveryInput {
@@ -92,6 +95,7 @@ export function assembleDurableRun(
     policy,
     input.repository,
     (runId) => Boolean(input.registry.findRecoveredWaitingRun({ runId })),
+    input.hasActionablePendingInput ?? hasSessionActionablePendingInput,
   );
   if (!policy.durableActivation) {
     resetLoopDurableLedger();

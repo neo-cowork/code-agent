@@ -2,6 +2,7 @@
 // Memory IPC Handlers - memory:* 通道
 // ============================================================================
 
+import { renderDataDir } from '../config/renderDataDir';
 import { memoryInjectionPauses, resumeMemoryInjection } from '../memory/memoryUsageEviction';
 import {
   clearMemoryInjectionFlag,
@@ -41,7 +42,10 @@ import {
   updateMemoryEntry,
   writeEntryToLightMemory,
 } from '../memory/memoryEntryRuntime';
-import { batchReviewMemoryEntries } from '../memory/memoryEntryReview';
+import {
+  isProjectScopedCandidateEntryId,
+  reviewMemoryEntriesWithScopedSupport,
+} from '../memory/scopedManualGuard';
 import {
   listConsolidationRuns,
   restoreConsolidationRun,
@@ -614,6 +618,9 @@ async function handleRebuildMemoryMirror(): Promise<MemoryMirrorRebuildResult> {
 
 async function handleMemoryEntryUpdate(payload: MemoryEntryUpdateRequest): Promise<Awaited<ReturnType<typeof updateMemoryEntry>>> {
   if (!payload?.entryId) throw new Error('memory entry update requires entryId');
+  if (isProjectScopedCandidateEntryId(payload.entryId)) {
+    throw new Error('Scoped memory candidates must be reviewed via the scoped review action');
+  }
   if (isProjectScopedEntryId(payload.entryId)) return updateProjectScopedMemoryEntry(payload);
   return updateMemoryEntry(getDatabase(), payload, { journal: PANEL_JOURNAL });
 }
@@ -642,6 +649,9 @@ async function handleMemoryEntryClearInjectionFlag(payload: { entryId?: string }
 
 async function handleMemoryEntryDelete(payload: MemoryEntryDeleteRequest): Promise<Awaited<ReturnType<typeof deleteMemoryEntry>>> {
   if (!payload?.entryId) throw new Error('memory entry delete requires entryId');
+  if (isProjectScopedCandidateEntryId(payload.entryId)) {
+    throw new Error('Scoped memory candidates must be reviewed via the scoped review action');
+  }
   if (isProjectScopedEntryId(payload.entryId)) return deleteProjectScopedMemoryEntry(payload);
   return deleteMemoryEntry(getDatabase(), payload, { journal: PANEL_JOURNAL });
 }
@@ -653,14 +663,14 @@ async function handleMemoryEntryJournal(payload: MemoryChangeJournalRequest): Pr
   return { rows: getDatabase().listMemoryJournal({ entryId, memoryId, limit: payload?.limit }) };
 }
 
-async function handleMemoryEntryBatchReview(payload: MemoryEntryBatchReviewRequest): Promise<Awaited<ReturnType<typeof batchReviewMemoryEntries>>> {
+async function handleMemoryEntryBatchReview(payload: MemoryEntryBatchReviewRequest): Promise<Awaited<ReturnType<typeof reviewMemoryEntriesWithScopedSupport>>> {
   if (!Array.isArray(payload?.entryIds) || payload.entryIds.length === 0) {
     throw new Error('memory entry batch review requires entryIds');
   }
   if (payload.decision !== 'approve' && payload.decision !== 'reject') {
     throw new Error('memory entry batch review requires approve or reject');
   }
-  return batchReviewMemoryEntries(getDatabase(), payload);
+  return reviewMemoryEntriesWithScopedSupport(getDatabase(), payload);
 }
 
 /** 「最近整理」列表（N-MEM-CONSOLIDATION-HISTORY-UNDO）：审计行 + 最近一次演练预览。 */
@@ -816,7 +826,7 @@ async function handleMemoryInboxResolve(payload: MemoryInboxResolveRequest): Pro
       source: {
         ...activeEntry.source,
         filePath: writtenFile.filename,
-        label: `~/.code-agent/memory/${writtenFile.filename}`,
+        label: renderDataDir(`~/.code-agent/memory/${writtenFile.filename}`),
       },
       updatedAt: Date.parse(writtenFile.updatedAt) || activeEntry.updatedAt,
     };

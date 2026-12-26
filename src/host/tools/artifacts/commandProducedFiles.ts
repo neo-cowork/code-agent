@@ -60,7 +60,8 @@ const CLOSING_OPENING_QUOTES: readonly [string, string][] = [
 ];
 
 /** 一段输出/回复里最多核对这么多路径：find/ls 打出整棵目录树时不逐个 stat。 */
-const MAX_REPORTED_PATHS_PER_TEXT = 40;
+export const MAX_EXPLICIT_FILE_PATH_PROBES = 40;
+const MAX_REPORTED_PATHS_PER_TEXT = MAX_EXPLICIT_FILE_PATH_PROBES;
 
 /**
  * 文件系统时间戳的粒度（秒级盘）加上命令启动到写盘之间的取整差：留出这点余量，
@@ -145,6 +146,11 @@ function statFreshNonEmptyFile(filePath: string, sinceMs: number): ReportedProdu
     }
   }
   return undefined;
+}
+
+/** 生产路径显式写出的交付物路径 token：同一个有界扫描器供 run 起点做直接落盘探针。 */
+export function extractExplicitProducedFilePathTokens(text: string): string[] {
+  return extractReportedFilePaths(text, COMMAND_PATH_PATTERNS);
 }
 
 /**

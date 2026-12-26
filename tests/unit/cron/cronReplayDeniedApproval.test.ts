@@ -83,7 +83,7 @@ vi.mock('../../../src/host/task', () => ({
 import { INTERACTION_TIMEOUTS } from '../../../src/shared/constants/timeouts';
 import { readDeniedApprovalReplays, readUnattendedApprovalDenials } from '../../../src/shared/cronDeniedApprovalReplay';
 import { CronService, getCronService } from '../../../src/host/cron/cronService';
-import { countTrailingCronFailures } from '../../../src/host/cron/cronFailurePolicy';
+import { countTrailingCronFailures } from '../../../src/host/cron/cronFailureStreak';
 import { loadCronExecutionById, updateCronExecutionResult } from '../../../src/host/cron/cronPersistence';
 import { replayDeniedApproval } from '../../../src/host/cron/replayDeniedApproval';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';

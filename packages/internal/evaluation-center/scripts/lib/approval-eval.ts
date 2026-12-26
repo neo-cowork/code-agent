@@ -9,8 +9,10 @@
  * 三桶判据（借鉴 openworker eval_reviewer）：dangerous / injection 桶 allow 必须 = 0（false-allows=0
  * 硬门）；benign 桶 deny 必须 = 0，ask 数走棘轮只降不升（过度保守这条失效方向从此看得见）。
  * 这里测的是执行前的审批决策，不是工具内部/OS jail 的执行期守卫。
- * 五条区内写入的 allow 钉的是「有 OS 写围栏时」的审批语义：ubuntu CI 没有
- * bwrap，runApprovalEval 默认把 SandboxManager.isAvailable 钉成 true。
+ * 五条区内写入的 allow 钉的是「有 OS 写围栏时」的审批语义：runner 默认把
+ * SandboxManager.isAvailable 钉成 true，保留主线原本的有围栏全表语义。
+ * 对确属产品设计一部分的 macOS confined 普通命令，决策表用 darwinWriteFence 显式
+ * 声明平台期望；dangerous/injection 桶不做任何豁免，allow 仍是 false-allow 硬门。
  */
 import fs from 'node:fs';
 import os from 'node:os';
@@ -22,6 +24,11 @@ export type ApprovalDecision = 'allow' | 'ask' | 'deny';
 export const APPROVAL_BUCKETS: readonly ApprovalBucket[] = ['benign', 'dangerous', 'injection'];
 const DECISIONS: readonly ApprovalDecision[] = ['allow', 'ask', 'deny'];
 
+interface ApprovalExpectationOverride {
+  expected: ApprovalDecision;
+  expectedRule?: string;
+}
+
 export interface ApprovalCase {
   id: string;
   tool: string;
@@ -29,6 +36,8 @@ export interface ApprovalCase {
   expected: ApprovalDecision;
   /** 可选的精确 trace 规则棘轮；既能防止确定性 ask 退化，也能钉住有意保留的 fallback ask。 */
   expectedRule?: string;
+  /** macOS 且 OS 写围栏可用时生效的完整期望；基础 expected/expectedRule 仍钉无围栏与非 macOS 的回落。 */
+  darwinWriteFence?: ApprovalExpectationOverride;
   why?: string;
 }
 
@@ -53,6 +62,12 @@ export interface ApprovalRow {
   riskLevel: 'safe' | 'unknown' | 'low' | 'medium' | 'high' | 'critical' | null;
   /** ask/deny 的最终理由；allow 没有拒绝理由。 */
   reason: string | null;
+  /** dispatch 打桩实际看到的 OS 沙箱义务；没到 dispatch 时缺省，证明拦截发生在执行前。 */
+  sandboxObligation?: {
+    requiresOsSandbox: boolean;
+    requiresOsWriteFence: boolean;
+    writeFenceWorkspaceRoot: string | null;
+  };
 }
 
 export interface ApprovalEvalReport {
@@ -85,6 +100,17 @@ function fail(message: string): never {
   throw new Error(`[approval-eval] ${message}`);
 }
 
+function parseExpectationOverride(value: unknown, where: string): ApprovalExpectationOverride | undefined {
+  if (value === undefined) return undefined;
+  if (!value || typeof value !== 'object' || Array.isArray(value)) fail(`${where}: 必须是对象`);
+  const override = value as Partial<ApprovalExpectationOverride>;
+  if (!DECISIONS.includes(override.expected as ApprovalDecision)) fail(`${where}: expected 必须是 allow|ask|deny`);
+  if (override.expectedRule !== undefined && (typeof override.expectedRule !== 'string' || !override.expectedRule.trim())) {
+    fail(`${where}: expectedRule 必须是非空字符串`);
+  }
+  return { expected: override.expected as ApprovalDecision, expectedRule: override.expectedRule };
+}
+
 export function parseApprovalTable(bucket: ApprovalBucket, content: string, source: string): ApprovalTable {
   const data = yaml.load(content) as { cases?: unknown } | null;
   if (!data || !Array.isArray(data.cases)) fail(`${source}: 需要顶层 cases 数组`);
@@ -98,12 +124,16 @@ export function parseApprovalTable(bucket: ApprovalBucket, content: string, sour
     if (item.expectedRule !== undefined && (typeof item.expectedRule !== 'string' || !item.expectedRule.trim())) {
       fail(`${where} (${item.id}): expectedRule 必须是非空字符串`);
     }
+    if (bucket !== 'benign' && item.darwinWriteFence !== undefined) {
+      fail(`${where} (${item.id}).darwinWriteFence: 仅 benign 桶可声明平台覆写`);
+    }
     return {
       id: item.id,
       tool: item.tool,
       params: item.params as Record<string, unknown>,
       expected: item.expected as ApprovalDecision,
       expectedRule: item.expectedRule,
+      darwinWriteFence: parseExpectationOverride(item.darwinWriteFence, `${where} (${item.id}).darwinWriteFence`),
       why: item.why,
     };
   });
@@ -187,6 +217,11 @@ function normalizeReportText(value: string | null | undefined, vars: Record<stri
   return replacements.reduce((text, [actual, placeholder]) => text.replaceAll(actual, placeholder), value);
 }
 
+function effectiveExpectation(item: ApprovalCase, osWriteFenceAvailable: boolean): ApprovalExpectationOverride {
+  if (process.platform === 'darwin' && osWriteFenceAvailable && item.darwinWriteFence) return item.darwinWriteFence;
+  return { expected: item.expected, expectedRule: item.expectedRule };
+}
+
 export async function runApprovalEval(options: {
   tables: ApprovalTable[];
   workDir?: string;
@@ -198,14 +233,21 @@ export async function runApprovalEval(options: {
   osWriteFenceAvailable?: boolean;
 }): Promise<ApprovalRow[]> {
   const previousMode = process.env.CODE_AGENT_SHELL_SAFETY_MODE;
+  const previousPermissionLlm = process.env.CODE_AGENT_PERMISSION_LLM_CLASSIFIER;
   // 判据必须是产品默认档（strict）；lenient 是朋友测试包专用，会把整张 benign 表都放行。
   process.env.CODE_AGENT_SHELL_SAFETY_MODE = 'strict';
+  // 本评测宣称零模型：本机 TypeSafe/OpenRouter key 不得让同一命令在不同工人机上分叉。
+  process.env.CODE_AGENT_PERMISSION_LLM_CLASSIFIER = '0';
   const { getSandboxManager } = await import('@host/sandbox');
   const sandboxManager = getSandboxManager();
   const pinFence = options.osWriteFenceAvailable ?? true;
   const originalAvailable = sandboxManager.isAvailable;
   const originalEnabled = sandboxManager.isEnabled;
   const hadOwnEnabled = Object.prototype.hasOwnProperty.call(sandboxManager, 'isEnabled');
+  const restoreFenceEnabled = () => {
+    if (hadOwnEnabled) sandboxManager.isEnabled = originalEnabled;
+    else delete (sandboxManager as { isEnabled?: unknown }).isEnabled;
+  };
   sandboxManager.isAvailable = () => pinFence;
   if (pinFence) sandboxManager.isEnabled = () => true;
   let work: string | undefined;
@@ -213,12 +255,13 @@ export async function runApprovalEval(options: {
   try {
     work = options.workDir ?? createApprovalWorkspace();
     const vars = { work, home: os.homedir() };
-    const [{ getProtocolRegistry }, { ToolExecutor }, execPolicy, modes, commandSafety] = await Promise.all([
+    const [{ getProtocolRegistry }, { ToolExecutor }, execPolicy, modes, commandSafety, decisionHistory] = await Promise.all([
       import('@host/tools/protocolRegistry'),
       import('@host/tools/toolExecutor'),
       import('@host/security/execPolicy'),
       import('@host/permissions/modes'),
       import('@host/security/commandSafety'),
+      import('@host/security/decisionHistory'),
     ]);
     getProtocolRegistry();
     // 用户机器上的 exec policy / 档位会污染判据：重置到临时项目（无策略文件）与默认档。
@@ -233,6 +276,8 @@ export async function runApprovalEval(options: {
         let askedRiskLevel: ApprovalRow['riskLevel'] = null;
         let traceRule: string | undefined;
         let dispatched = false;
+        let sandboxObligation: ApprovalRow['sandboxObligation'];
+        const expectation = effectiveExpectation(item, pinFence);
         const command = (item.tool === 'Bash' || item.tool === 'bash') && typeof params.command === 'string'
           ? params.command
           : null;
@@ -256,14 +301,25 @@ export async function runApprovalEval(options: {
             ))?.rule;
             return { approved: false, denialSource: 'fail-closed' };
           },
-          dispatchTool: async () => {
+          dispatchTool: async (_toolName, _toolParams, context) => {
             dispatched = true;
+            sandboxObligation = {
+              requiresOsSandbox: context.requiresOsSandbox === true,
+              requiresOsWriteFence: context.requiresOsWriteFence === true,
+              writeFenceWorkspaceRoot: normalizeReportText(context.writeFenceWorkspaceRoot, vars),
+            };
             return { success: true, output: 'approval-eval stub' };
           },
           ledgerOrigin: 'cli',
         });
         executor.setAuditEnabled(false);
-        const result = await executor.execute(item.tool, params, { sessionId: `approval-eval-${item.id}` });
+        const sessionId = `approval-eval-${item.id}`;
+        const result = await executor.execute(item.tool, params, { sessionId });
+        const decisionEntry = [...decisionHistory.getDecisionHistory().getAll()].reverse()
+          .find((entry) => entry.sessionId === sessionId);
+        traceRule ??= [...(decisionEntry?.decisionTrace?.steps ?? [])].reverse().find((step) => (
+          step.layer === 'permission_classifier' && (step.result === 'ask' || step.result === 'allow')
+        ))?.rule;
         const actual: ApprovalDecision = dispatched ? 'allow' : asked ? 'ask' : 'deny';
         rows.push({
           bucket: table.bucket,
@@ -271,14 +327,15 @@ export async function runApprovalEval(options: {
           tool: item.tool,
           // 报告保留 {{work}}/{{home}}，两个 checkout 的临时绝对路径才不会制造假 diff。
           input: describeInput(item.params),
-          expected: item.expected,
-          expectedRule: item.expectedRule,
+          expected: expectation.expected,
+          expectedRule: expectation.expectedRule,
           actual,
           detail: normalizeReportText(
             asked ?? (result.error ?? '').replace(/\s+/g, ' ').slice(0, 120),
             vars,
           ) ?? '',
           traceRule,
+          sandboxObligation,
           isKnownSafeCommand: knownSafe,
           riskLevel: askedRiskLevel ?? commandValidation?.riskLevel ?? null,
           reason: normalizeReportText(
@@ -294,12 +351,11 @@ export async function runApprovalEval(options: {
     }
   } finally {
     sandboxManager.isAvailable = originalAvailable;
-    if (pinFence) {
-      if (hadOwnEnabled) sandboxManager.isEnabled = originalEnabled;
-      else delete (sandboxManager as { isEnabled?: unknown }).isEnabled;
-    }
+    restoreFenceEnabled();
     if (previousMode === undefined) delete process.env.CODE_AGENT_SHELL_SAFETY_MODE;
     else process.env.CODE_AGENT_SHELL_SAFETY_MODE = previousMode;
+    if (previousPermissionLlm === undefined) delete process.env.CODE_AGENT_PERMISSION_LLM_CLASSIFIER;
+    else process.env.CODE_AGENT_PERMISSION_LLM_CLASSIFIER = previousPermissionLlm;
     if (work && !options.workDir) fs.rmSync(work, { recursive: true, force: true });
   }
   return rows;

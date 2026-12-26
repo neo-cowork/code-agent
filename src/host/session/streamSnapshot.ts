@@ -15,6 +15,10 @@ import { redactSecrets, sanitizeLogValue } from '../security/secretRedaction';
 import type { StreamSnapshot } from '../model/providers/sseStream';
 import type { StreamInterruptionReason } from '../../shared/contract';
 import { stripStreamingTaskOutcomeMarker } from '../task/taskOutcomeMarkerStrip';
+import {
+  drainActiveRunStreamBeforeSnapshotRead,
+  sealActiveRunStreamBatches,
+} from './activeStreamBatchRegistry';
 
 const logger = createLogger('StreamSnapshot');
 
@@ -318,6 +322,13 @@ function writeOwnedSnapshot(snapshot: StreamSnapshot, identity: StreamSnapshotId
   const interruptionReason = previous?.runId === owner.runId
     ? previous.interruptionReason
     : undefined;
+  if (!sanitized.isFinal && typeof sanitized.deltaSeq === 'number') {
+    sealActiveRunStreamBatches({
+      workspace: owner.workspace,
+      sessionId: owner.sessionId,
+      runId: owner.runId,
+    });
+  }
   const data: PersistedSnapshot = {
     ...sanitized,
     schemaVersion: SNAPSHOT_SCHEMA_VERSION,
@@ -352,12 +363,22 @@ export function loadStreamSnapshot(selector: StreamSnapshotSelector): PersistedS
   try {
     let sessionDir = getSessionSnapshotDirectory(selector);
     let owner = readOwner(selector, sessionDir);
+    let usingLegacyDirectory = false;
     if (!owner && !isLegacySuperseded(resolveWorkspace(selector.workingDir), encodeSnapshotSegment(requireIdentityPart(selector.sessionId, 'sessionId')))) {
       // 只读回退：旧版本把快照写在工作文件夹的 .code-agent 里
       sessionDir = getLegacySessionSnapshotDirectory(selector);
       owner = readOwner(selector, sessionDir);
+      usingLegacyDirectory = true;
     }
     if (!owner || (selector.runId && selector.runId.trim() !== owner.runId)) return null;
+
+    if (!usingLegacyDirectory) {
+      drainActiveRunStreamBeforeSnapshotRead({
+        workspace: owner.workspace,
+        sessionId: owner.sessionId,
+        runId: owner.runId,
+      });
+    }
 
     const filePath = path.join(sessionDir, `${encodeSnapshotSegment(owner.runId)}.json`);
     const data = readJsonFile<PersistedSnapshot>(filePath);

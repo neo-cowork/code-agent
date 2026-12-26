@@ -4,6 +4,7 @@
 // 设计：用小模型快速判断任务是否适合并行，不做具体分解
 // 借鉴 KIMI K2.5 的 Critical Steps（关键路径）概念
 
+import { truncateForOutbound } from '../security/outboundSecretMask';
 import { STARTUP_TIMEOUTS } from '../../shared/constants';
 import { createLogger } from '../services/infra/logger';
 import { quickTask, type QuickModelResult } from '../model/quickModel';
@@ -93,7 +94,7 @@ function truncateForReason(value: string, maxLength = 160): string {
   if (compact.length <= maxLength) {
     return compact;
   }
-  return `${compact.slice(0, maxLength - 3)}...`;
+  return `${truncateForOutbound(compact, maxLength - 3)}...`;
 }
 
 function truncateForLog(value: string, maxLength = PARSE_LOG_PREVIEW_LENGTH): string {
@@ -306,10 +307,15 @@ class TaskOrchestrator {
     const startTime = Date.now();
     logger.info('[TaskOrchestrator] Judging task parallelism...');
 
+    // One deadline spans candidate selection, limiter waits and any retry.
+    const deadline = new AbortController();
+    const timer = setTimeout(() => {
+      deadline.abort(new DOMException('Parallel judgment timed out', 'TimeoutError'));
+    }, STARTUP_TIMEOUTS.PARALLEL_JUDGMENT_MS);
+    timer.unref?.();
     let result: QuickModelResult | undefined;
     try {
-      const timeout = AbortSignal.timeout(STARTUP_TIMEOUTS.PARALLEL_JUDGMENT_MS);
-      const signal = runSignal ? AbortSignal.any([runSignal, timeout]) : timeout;
+      const signal = runSignal ? AbortSignal.any([runSignal, deadline.signal]) : deadline.signal;
       result = await quickTask([
         PARALLEL_JUDGMENT_PROMPT,
         '',
@@ -320,6 +326,7 @@ class TaskOrchestrator {
         userMessage,
         '</task_to_judge>',
       ].join('\n'), 500, signal);
+      signal.throwIfAborted();
       if (result.failureReason === 'not_configured') {
         logger.warn('[TaskOrchestrator] Judgment skipped: no quick model configured');
         return { ...this.createFallbackJudgment('no quick model configured'), skipped: true };
@@ -344,12 +351,15 @@ class TaskOrchestrator {
       const reason = error instanceof Error ? error.message : 'Unknown';
       logger.warn('[TaskOrchestrator] Judgment fallback used', {
         reason,
+        elapsedMs: Date.now() - startTime,
         failureReason: result?.failureReason,
         provider: result?.provider,
         model: result?.model,
         messagePreview: truncateForLog(userMessage, 180),
       });
       return this.createFallbackJudgment(`fallback: ${truncateForReason(reason)}`);
+    } finally {
+      clearTimeout(timer);
     }
   }
 

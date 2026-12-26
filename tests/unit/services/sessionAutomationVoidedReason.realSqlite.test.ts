@@ -30,6 +30,8 @@ import { PendingApprovalRepository } from '../../../src/host/services/core/repos
 import { describeParkedApprovalClosure } from '../../../src/host/agent/parkedApprovalSurvival';
 import { SessionAutomationService } from '../../../src/host/services/sessionAutomation/sessionAutomationService';
 
+import { targets, workingDirectory, writers } from '../../fixtures/voidedFiles';
+
 const DAY = 86_400_000;
 
 describe('getVoidedApprovalReason (real SQLite file)', () => {
@@ -169,6 +171,26 @@ describe('getVoidedApprovalReason (real SQLite file)', () => {
     const items = new SessionAutomationService().listParkedApprovals();
     expect(items.find((i) => i.id === 'v')?.argsPreview).toBe(expected);
     expect(items.find((i) => i.id === 'o')?.argsPreview).toBe(preview);
+  });
+
+  it.each(writers)('%s voided file locations through listParkedApprovals', (tool) => {
+    sessions.createSessionWithId('club', { title: 'Club', workingDirectory, modelConfig: { provider: 'openai', model: 'm' } });
+    targets.forEach(([argsPreview, , argsSummary], index) => {
+      const id = String(index);
+      approvals.insert({
+        id, kind: 'tool_approval', agentId: null, agentName: null, coordinatorId: 'club',
+        payload: { sessionId: 'club', tool, requestedAt: 1000, argsPreview, argsSummary } as never, submittedAt: 1000,
+      });
+      approvals.resolve({ id, status: 'rejected', feedback: 'Auto-rejected after restart: expired_after_restart_24h', resolvedAt: Date.now() });
+    });
+    const items = new SessionAutomationService().listParkedApprovals();
+    expect(JSON.stringify(items)).not.toContain('fixture-user');
+    targets.forEach(([target, location], index) => {
+      const item = items.find(row => row.id === String(index))!;
+      expect(item.voidedFileLocation, target).toBe(location);
+      expect(item.voidReason).toContain('24');
+      if (!location) expect(item.argsPreview).toBe(target);
+    });
   });
 
   it('voided inbox tolerates deleted sessions, failed title lookups and DB-not-ready', () => {

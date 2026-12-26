@@ -18,6 +18,7 @@ const h = vi.hoisted(() => ({
     updateProfile: vi.fn(async (..._a: unknown[]) => ({ id: 'u1', name: 'n' })),
     generateQuickLoginToken: vi.fn(async () => 'qt-1'),
     resetPassword: vi.fn(async (..._a: unknown[]) => ({ sent: true })),
+    verifyResetCode: vi.fn(async (..._a: unknown[]) => ({ verified: true })),
     updatePassword: vi.fn(async (..._a: unknown[]) => ({ updated: true })),
     handlePasswordResetCallback: vi.fn(async (..._a: unknown[]) => ({ ok: true })),
   },
@@ -81,6 +82,8 @@ describe('auth.ipc dispatch 特征：委派', () => {
     expect(await call('generateQuickToken')).toEqual({ success: true, data: 'qt-1' });
     expect(await call('resetPassword', { email: 'a@b.c' })).toEqual({ success: true, data: { sent: true } });
     expect(h.auth.resetPassword).toHaveBeenCalledWith('a@b.c');
+    expect(await call('verifyResetCode', { email: 'a@b.c', code: '123456' })).toEqual({ success: true, data: { verified: true } });
+    expect(h.auth.verifyResetCode).toHaveBeenCalledWith('a@b.c', '123456');
     expect(await call('updatePassword', { password: 'np' })).toEqual({ success: true, data: { updated: true } });
     expect(h.auth.updatePassword).toHaveBeenCalledWith('np');
     expect(await call('passwordResetCallback', { accessToken: 'at', refreshToken: 'rt' })).toEqual({ success: true, data: { ok: true } });

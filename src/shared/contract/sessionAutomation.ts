@@ -123,6 +123,7 @@ export interface SessionAutomationConfig extends Record<string, unknown> {
   runsOn?: 'local' | 'cloud';
   /** 进程归属戳（见 SessionAutomationOwnerStamp）；进入终态时清除。 */
   ownerProcess?: SessionAutomationOwnerStamp;
+  interruptedByRestart?: boolean;
   sourceMessageId?: string;
   handoffPrompt?: string;
   nextStage?: SessionAutomationNextStageConfig;
@@ -142,6 +143,8 @@ export interface SessionAutomationConfig extends Record<string, unknown> {
     digest?: {
       artifactCount: number;
       summaryLine?: string;
+      /** Explicit item labels in a triage summary. Review and notification remain per run. */
+      triage?: { items: Array<{ urgency: CronUrgency; text: string }>; notes?: string };
       /** Complete result summary for click-to-expand, without the urgency header. */
       summaryText?: string;
       notDone?: true;
@@ -223,6 +226,8 @@ export interface SessionAutomationSessionSummary {
 }
 
 export interface SessionAutomationMessageMetadata {
+  /** Only the explicit composer or /loop handoff text. Never grants preapproval. */
+  userAuthoredHandoff?: boolean;
   automationId: string;
   automationType: SessionAutomationType;
   event: SessionAutomationEventKind;

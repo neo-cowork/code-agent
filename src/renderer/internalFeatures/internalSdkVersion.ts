@@ -1,1 +1,1 @@
-export const RENDERER_INTERNAL_SDK_VERSION = 'cec1088c';
+export const RENDERER_INTERNAL_SDK_VERSION = '6fda0b9d';

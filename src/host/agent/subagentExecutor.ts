@@ -1,3 +1,4 @@
+import { cloudSingleRequestOptions, observeCloudRequest, trackCloudRequest } from '../services/cloudRun/cloudObservation';
 // ============================================================================
 // Subagent Executor - Executes subtasks with limited tool access
 // Enhanced with unified pipeline (T4)
@@ -6,6 +7,7 @@
 import { modelVisibleToolOutput } from '../tools/toolResultMessageContent';
 import { markSubagentToolOutcome, noteSubagentToolCall, toolStepOutcome, type SubagentToolSteps } from './bashStepOutcome';
 import { publishEnvAssistToolNotice } from '../permissions/envAssist/toolNotice';
+import { holdConnectorScriptRefusal } from '../tools/connectorScriptBypassGate';
 import { buildConnectorToolFailureEvent } from './runtime/connectorScopeCard';
 import { resolveSubagentPreset } from './subagentFirstRunPreset';
 import type { AgentMessageOrigin } from './messageOrigin';
@@ -25,8 +27,11 @@ import {
 } from './agentDefinition';
 import { routeExternalSubagentExecution } from './subagentExecutionRouter';
 import { attachGuiTakeoverDisclosures } from './runtime/guiTakeoverDisclosure';
+import { endCuaTakeover } from '../mcp/cuaTakeoverWindow';
 import { compactSubagentMessages } from './subagentCompaction';
 import { SubagentContextProjection } from './subagentContextProjection';
+import { VISION_IMAGE } from '../../shared/constants/vision';
+import { flattenTransparentImagesInModelMessages } from '../services/media/visionImageAlpha';
 import { SUBAGENT_COMPACTION } from '../../shared/constants';
 import { AgentFailureCode } from '../../shared/contract/agentFailure';
 import { getPlanApprovalGate } from './planApproval';
@@ -38,6 +43,7 @@ import { getSubagentContextStore } from '../context/subagentContextStore';
 import { getConfigService } from '../services/core/configService';
 import { applyInterventionsToMessages } from '../context/contextInterventionHelpers';
 import { getContextInterventionState } from '../context/contextInterventionState';
+import { projectToolCallForModel } from './messageHandling/converter';
 import { projectReadSubagentMessages } from '../context/readResultProjection';
 import { getTelemetryCollector } from '../telemetry/telemetryCollector';
 import {
@@ -147,7 +153,7 @@ export class SubagentExecutor {
     if (externalExecution) return externalExecution;
     return withSubagentRunOwner(request, (ownedRequest) => runSubagentExecutionWithTrace(
       ownedRequest,
-      () => this.executeInternal(ownedRequest.prompt, ownedRequest.config, ownedRequest.context),
+      (bindOwnership) => this.executeInternal(ownedRequest.prompt, ownedRequest.config, ownedRequest.context, bindOwnership),
     ));
   }
 
@@ -155,6 +161,7 @@ export class SubagentExecutor {
     prompt: string,
     config: SubagentConfig,
     context: SubagentExecutionContext,
+    bindOwnership: (agentId: string) => void = () => {},
   ): Promise<SubagentResult> {
     // ADR-019 批 1：单一防御点——subagent 永不继承父会话的 adaptive 标志。
     // 所有 spawn 路径（Task 工具 / spawn_agent / parallel coordinator）都经过
@@ -258,13 +265,14 @@ export class SubagentExecutor {
       parentRemainingBudget: context.parentRemainingBudget, executionTopology: context.executionTopology,
     });
     const executionAgentId = context.executionAgentId || context.spawnGuardId || pipelineContext.agentId;
+    bindOwnership(executionAgentId);
     // peek 与 drain 必须是同一个 id。spawnGuardId 为空时 peek 会落到 executionAgentId，
     // drain 若只认 spawnGuardId，续跑看得见消息却取不走。
     const memberInputQueueId = context.spawnGuardId || executionAgentId;
     const answerLedger = createMemberAnswerLedger(memberInputQueueId, context.swarmRunScope);
     const executionRunId = context.runId || context.swarmRunScope?.runId || context.traceContext?.runId || agentTask.id;
     const turnObservability = createSubagentTurnObservability({
-      sessionId, events: context.events,
+      sessionId, events: context.events, completionFacts: context.completionFacts,
       identity: { agentId: executionAgentId, runId: executionRunId, parentToolUseId: context.parentToolUseId },
       workingDirectory: context.worktreePath || context.cwd, warn: (message, error) => logger.warn(`[${config.name}] ${message}`, error),
     });
@@ -527,7 +535,7 @@ export class SubagentExecutor {
       // 注入重入消息督办，上限 2 次（MiMo subagent 上限），防跑飞
       let taskGateReentries = 0;
       let memberInputReentries = 0;
-      const textToolCallGuard = new SubagentTextToolCallGuard();
+      const textToolCallGuard = new SubagentTextToolCallGuard(surface.toolNames, toolsUsed, context.worktreePath || context.cwd);
       // finalOutput 在循环之后才声明。进度回调若读它，会在 TDZ 里抛 ReferenceError，
       // 被记账的 catch 吞掉，重启通知就永远没有花费和进度。
       let latestAssistantText = '';
@@ -603,6 +611,13 @@ export class SubagentExecutor {
         }
 
         const inferenceMessages = projectReadSubagentMessages(projectedMessages);
+        // Read projection copies the message envelope but shares its parts with history.
+        for (const message of inferenceMessages) {
+          if (message.toolCalls) message.toolCalls = message.toolCalls.map(projectToolCallForModel);
+          if (Array.isArray(message.content)) message.content = message.content.map(part => ({ ...part }));
+        }
+        const prep = await flattenTransparentImagesInModelMessages(inferenceMessages, VISION_IMAGE.MAX_BYTES);
+        if (prep.total) logger.info(`[${config.name}] vision prep flattened ${prep.flattened}/${prep.total} images`);
         const providerMessages = buildInferenceMessages(inferenceMessages);
         const telemetryTurnStartedAt = Date.now();
         const currentTelemetryTurnNumber = ++telemetryTurnNumber;
@@ -629,15 +644,21 @@ export class SubagentExecutor {
         // 请求在途期间不判 idle：子代理非流式，一次大上下文调用可以远超 idle 阈值
         // （实测 GLM-5 >120s），在途请求另有 per-request 超时 + 总预算兜底。
         markRequestStart();
-        const response = await (useAiSdk
-          ? inferenceViaAiSdk(inferenceMessages as unknown as Parameters<typeof inferenceViaAiSdk>[0], toolDefinitions, context.modelConfig, undefined, effectiveSignal, { requestTimeoutMs: subagentRequestTimeoutMs })
-          : this.modelRouter.inference(
-              providerMessages,
-              toolDefinitions,
-              context.modelConfig,
-              () => {}, // No streaming for subagents
-              effectiveSignal,
-            )
+        const response = await observeCloudRequest(
+          executionRunId,
+          context.modelConfig,
+          effectiveSignal,
+          maxTokens => {
+            const config = maxTokens === undefined ? context.modelConfig : { ...context.modelConfig, maxTokens };
+            const single = maxTokens === undefined ? undefined
+              : cloudSingleRequestOptions;
+            return useAiSdk
+              ? inferenceViaAiSdk(inferenceMessages as unknown as Parameters<typeof inferenceViaAiSdk>[0],
+                toolDefinitions, config, undefined, effectiveSignal, { requestTimeoutMs: subagentRequestTimeoutMs, ...single })
+              : this.modelRouter.inference(providerMessages, toolDefinitions, config, () => {}, effectiveSignal, single);
+          },
+          trackCloudRequest(useAiSdk ? inferenceMessages as unknown as Parameters<typeof trackCloudRequest>[0] : providerMessages, undefined),
+          toolDefinitions,
         ).finally(markRequestEnd);
         const inferenceDuration = Date.now() - inferenceStartedAt;
         markProgress();
@@ -662,6 +683,8 @@ export class SubagentExecutor {
         pipeline.recordTokenUsage(pipelineContext, {
           inputTokens: modelCall.inputTokens,
           outputTokens: modelCall.outputTokens,
+          ...(modelCall.cacheReadTokens ? { cacheReadTokens: modelCall.cacheReadTokens } : {}),
+          ...(modelCall.cacheCreationTokens ? { cacheCreationTokens: modelCall.cacheCreationTokens } : {}),
           // 响应实报档位随记账透传（缺席 = standard 计价）：子代理继承根会话的 flex 档时
           // 折价不能在这一重建点丢失，否则子代理开销按标准价记账、预算虚高一倍（r2）
           ...(response.usage?.serviceTier ? { serviceTier: response.usage.serviceTier } : {}),
@@ -936,16 +959,18 @@ export class SubagentExecutor {
                   subagentPolicy,
                 },
               ).finally(markToolEnd);
+              const keepScriptRefusal = holdConnectorScriptRefusal(result);
               await publishEnvAssistToolNotice({ toolName: toolCall.name, result, sessionId: context.sessionId, runId: executionRunId, onEvent: (event) => context.events.emit(event.type, event.data), signal: effectiveSignal });
+              keepScriptRefusal();
               descendantUsage = addSubagentUsage(descendantUsage, result.metadata);
-              steps = markSubagentToolOutcome(steps, toolCall.id, toolStepOutcome(result));
+              const outcome = toolStepOutcome(result);
+              textToolCallGuard.recordOutcome(toolCall, outcome);
+              steps = markSubagentToolOutcome(steps, toolCall.id, outcome);
               // MCP 权限范围不足：子代理（文字前台委派的常见路径）的失败也要给用户一张「重新授权」卡
               const scopeCard = buildConnectorToolFailureEvent(result);
               if (scopeCard) context.events.emit(scopeCard.type, scopeCard.data);
               const toolDuration = Date.now() - toolStartTime;
-              toolResults.push(
-                `Tool ${toolCall.name}: ${result.success ? 'Success' : 'Failed'}\n${modelVisibleToolOutput(result)}`
-              );
+              toolResults.push(`Tool ${toolCall.name}: ${result.success ? 'Success' : 'Failed'}\n${modelVisibleToolOutput(result)}`);
               // 持久化角色履历：从工具结果里收集产物引用
               if (config.roleId && result.success && result.metadata && typeof result.metadata === 'object') {
                 const artifact = (result.metadata as { artifact?: { name?: string; path?: string; id?: string } }).artifact;
@@ -1090,13 +1115,14 @@ export class SubagentExecutor {
           iterations, toolsUsed, toolCallCount: turnObservability.getToolCallCount(), output: answerLedger.settled(),
           failureCode: AgentFailureCode.StepCapReached,
           // 只读提示：前台照 main 按失败返回；后台注册表据此给用户一句白话（而不是「额度用完了」）。
-          ...(answerLedger.settled() ? {} : { stopHint: { kind: 'step_cap' as const, conclusion: buildStepCapConclusion({ iterations, maxIterations, messages }) } }),
+          ...(answerLedger.settled() ? {} : { stopHint: { kind: 'step_cap' as const, conclusion: buildStepCapConclusion({ iterations, maxIterations, sentActions: context.completionFacts?.sentActions, messages }) } }),
         });
       }
-      return finalizeSubagentSuccess(completionDeps, { iterations, latestContextSnapshot, maxIterations, messages });
+      return finalizeSubagentSuccess(completionDeps, { iterations, latestContextSnapshot, maxIterations, messages }, textToolCallGuard);
     } catch (error) {
       return handleSubagentFailure(completionDeps, { error, iterations, latestContextSnapshot });
     } finally {
+      endCuaTakeover({ sessionId: context.sessionId, runId: executionRunId, agentId: executionAgentId });
       turnObservability.endRun(terminal.status, terminal.error);
     }
   }

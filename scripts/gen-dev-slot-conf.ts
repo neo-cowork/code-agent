@@ -51,6 +51,7 @@ export function buildSlotConfig(template: Record<string, unknown>, slot: number)
 
   return {
     ...template,
+    ...(process.env.NEO_WK_PROBE === '1' ? { build: { features: ['wk-probe'] } } : {}),
     productName: devSlotProductName(slot),
     identifier: devSlotBundleId(slot),
     app: {

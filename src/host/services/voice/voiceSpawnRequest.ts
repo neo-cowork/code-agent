@@ -1,6 +1,9 @@
 import type { VoiceToolCallOrigin } from '../../../shared/contract/voice';
 
 export interface VoiceSpawnRequest {
+  speechStoppedAt?: number;
+  utteranceId?: string;
+  earlyStepContext?: string;
   title: string;
   prompt: string;
   shortName: string;

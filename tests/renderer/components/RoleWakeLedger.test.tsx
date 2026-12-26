@@ -298,4 +298,21 @@ describe('RoleWakeLedger', () => {
     expect(list).not.toContain('previously_reported');
     expect(list).not.toContain('suppressed_duplicate');
   });
+
+  it('matches an unchanged check once even after a failed execution and localizes unreadable input', async () => {
+    listJobs.mockResolvedValue([job('wake-a', { type: 'role-wake', roleId: 'role-a' })]);
+    getExecutions.mockResolvedValue([
+      wakeExecution('earlier', { status: 'failed', startedAt: NOW - 1000, completedAt: NOW - 500 }),
+      wakeExecution('quiet', { result: { status: 'skipped', skipReason: 'no_delta' } }),
+    ]);
+    getRoleWakeLedgerRecent.mockResolvedValueOnce([
+      { at: NOW, decision: 'skipped_no_delta', reason: 'no_delta', newBasis: { mail: 0, calendar: 0 } },
+      { at: NOW + 500, decision: 'silent', reason: 'no_action_needed', preflightUnreadable: true, newBasis: { mail: 0, calendar: 0 } },
+    ]);
+    render(<RoleWakeLedger roleId="role-a" />);
+    const rows = await screen.findByTestId('role-wake-ledger-list');
+    expect(rows.textContent?.match(/跳过：无新增/g)).toHaveLength(1);
+    expect(rows.textContent).toContain('巡检前未能读取全部来源');
+    expect(rows.textContent).not.toContain('no_delta');
+  });
 });

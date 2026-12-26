@@ -3,6 +3,10 @@ import Database from 'better-sqlite3';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+// 只测沙盒直通之前的判断链：关掉「沙盒里的普通命令不问」，它由 tests/unit/permissions/folderGrant.test.ts 覆盖。
+vi.mock('../../../src/host/permissions/folderGrant', async (original) => ({
+  ...await original<typeof import('../../../src/host/permissions/folderGrant')>(), commandFolder: () => undefined,
+}));
 import { computeActionFingerprint, getDenialRegistry } from '../../../src/host/security/denialRegistry';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
 import { getPermissionModeManager, resetPermissionModeManager } from '../../../src/host/permissions/modes';

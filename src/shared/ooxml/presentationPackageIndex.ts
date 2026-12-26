@@ -105,9 +105,9 @@ export async function resolvePresentationPackageIndexFromZip(
 ): Promise<PresentationPackageIndexEntry[]> {
   const presentationEntry = zip.files['ppt/presentation.xml'];
   const relationshipsEntry = zip.files['ppt/_rels/presentation.xml.rels'];
-  if (!presentationEntry || presentationEntry.dir) throw new Error('PPTX 缺少 ppt/presentation.xml');
+  if (!presentationEntry || presentationEntry.dir) throw new Error('PPTX is missing ppt/presentation.xml');
   if (!relationshipsEntry || relationshipsEntry.dir) {
-    throw new Error('PPTX 缺少 ppt/_rels/presentation.xml.rels');
+    throw new Error('PPTX is missing ppt/_rels/presentation.xml.rels');
   }
 
   const [presentationXml, relationshipsXml] = await Promise.all([
@@ -131,17 +131,17 @@ export async function resolvePresentationPackageIndexFromZip(
   let slideIdMatch: RegExpExecArray | null;
   while ((slideIdMatch = slideIdRegex.exec(presentationXml)) !== null) {
     const relationshipId = xmlAttribute(slideIdMatch[1], 'r:id');
-    if (!relationshipId) throw new Error('presentation.xml 的 sldId 缺少 r:id');
+    if (!relationshipId) throw new Error('presentation.xml sldId is missing r:id');
     slideIds.push(relationshipId);
   }
-  if (slideIds.length === 0) throw new Error('presentation.xml 的 sldIdLst 为空');
+  if (slideIds.length === 0) throw new Error('presentation.xml sldIdLst is empty');
 
   const index: PresentationPackageIndexEntry[] = [];
   for (const [displayIndex, relationshipId] of slideIds.entries()) {
     const slidePartName = relationships.get(relationshipId);
-    if (!slidePartName) throw new Error(`找不到 presentation relationship：${relationshipId}`);
+    if (!slidePartName) throw new Error(`presentation relationship not found: ${relationshipId}`);
     const slideEntry = zip.files[slidePartName];
-    if (!slideEntry || slideEntry.dir) throw new Error(`找不到 slide part：${slidePartName}`);
+    if (!slideEntry || slideEntry.dir) throw new Error(`slide part not found: ${slidePartName}`);
     const slideXml = await slideEntry.async('string');
     index.push({
       displayIndex,

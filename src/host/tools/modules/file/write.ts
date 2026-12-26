@@ -1,3 +1,4 @@
+import { spreadsheetWriteFailure } from '../../excel/spreadsheetGuard';
 // ============================================================================
 // Write (P0-6.3 Batch 1 — file-core: native ToolModule rewrite)
 //
@@ -17,6 +18,7 @@
 // - 注意：file checkpoint 由 toolExecutor 上游统一处理，工具内部不调 checkpoint
 // ============================================================================
 
+import { fileSaveReceipt } from '../lightMemory/saveReceipt';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { resolveWrittenFileArtifactRole } from '../../../../shared/contract/artifactRoleRegistry';
@@ -501,6 +503,8 @@ class WriteHandler implements ToolHandler<Record<string, unknown>, string> {
           return { ok: false, error: currentTarget.reason, code: 'SANDBOX_WRITE_DENIED' };
         }
       }
+      const blocked = await spreadsheetWriteFailure(resolvedPath);
+      if (blocked) return blocked;
       if (existed && !existingIsRegular) {
         await fs.writeFile(resolvedPath, content, 'utf-8');
       } else {
@@ -510,6 +514,8 @@ class WriteHandler implements ToolHandler<Record<string, unknown>, string> {
       const newDigest = computeContentDigest(content);
       if (fileReadTracker.getReadRecord(resolvedPath, actorId)) {
         fileReadTracker.updateAfterEdit(resolvedPath, newStats.mtimeMs, newStats.size, newDigest, actorId);
+      } else {
+        fileReadTracker.recordRead(resolvedPath, newStats.mtimeMs, newStats.size, { digest: newDigest, actorId });
       }
       const action = existed ? 'Updated' : 'Created';
 
@@ -576,7 +582,7 @@ class WriteHandler implements ToolHandler<Record<string, unknown>, string> {
       ctx.logger.info('Write done', { filePath: resolvedPath, bytes: content.length, existed });
       return {
         ok: true,
-        output,
+        output: fileSaveReceipt(output, resolvedPath, ctx.logger),
         meta: {
           artifact: newStats.isFile()
             ? await createFileArtifact(resolvedPath, schema.name, ctx, {

@@ -23,7 +23,7 @@ import type {
   ToolContext as LegacyToolContext,
   ToolExecutionResult,
 } from '../types';
-import { hasProtocolTool, resolveProtocolTool } from '../protocolToolRegistration';
+import { hasProtocolTool, ProtocolLoadAborted, resolveProtocolTool } from '../protocolToolRegistration';
 import { permissionDenialError } from '../toolPermissionClassification';
 import { sameToolName } from '../toolNames';
 import { getActiveRunTraceContext } from '../../telemetry/runTraceContext';
@@ -131,6 +131,7 @@ export function buildProtocolContext(input: ProtocolContextInput): ProtocolToolC
     runId: input.runId,
     spawnParentRunId: legacy?.spawnParentRunId as string | undefined,
     questionAgentId: legacy?.questionAgentId as string | undefined,
+    waitForBackgroundAnswer: input.legacyCtx.waitForBackgroundAnswer,
     ...(input.legacyCtx.questionTask ? { questionTask: input.legacyCtx.questionTask } : {}),
     // FB-772：委托幂等键（submission_key）按发起轮 origin_turn_id 派生，漏搬 =
     // 协议工具恒看到 undefined，delegate_session 只能落跨轮共享的 'unknown-turn'
@@ -146,12 +147,15 @@ export function buildProtocolContext(input: ProtocolContextInput): ProtocolToolC
     // Per-call write-fence obligation. Leak-omitting this lets bash recompute and
     // skip the cage after classifier skip-confirm.
     requiresOsWriteFence: input.legacyCtx.requiresOsWriteFence,
+    requiresOsSandbox: input.legacyCtx.requiresOsSandbox,
     writeFenceWorkspaceRoot: input.legacyCtx.writeFenceWorkspaceRoot,
     deniedReadRoots: input.legacyCtx.deniedReadRoots,
     // 漏搬 = bash 扩权检查拿不到绑定实例，按未核验硬拒（不弹卡）。
     policyEnforcer: input.legacyCtx.policyEnforcer,
     workingDir: input.workingDirectory,
-    abortSignal: input.abortSignal ?? new AbortController().signal,
+    abortSignal: input.abortSignal && input.legacyCtx.abortSignal && input.abortSignal !== input.legacyCtx.abortSignal
+      ? AbortSignal.any([input.abortSignal, input.legacyCtx.abortSignal])
+      : input.abortSignal ?? input.legacyCtx.abortSignal ?? new AbortController().signal,
     deniedToolNames: legacy?.deniedToolNames as readonly string[] | undefined,
     allowedToolNames: legacy?.allowedToolNames as readonly string[] | undefined,
     foregroundToolFace: legacy?.foregroundToolFace === true ? true : undefined,
@@ -163,8 +167,11 @@ export function buildProtocolContext(input: ProtocolContextInput): ProtocolToolC
     neoTag: input.legacyCtx.neoTag,
     // PTC 再入口原样透传：由 ToolExecutor 绑定，adapter 只搬运不改写
     // （漏搬 = PTC 通道在真实调用路径上恒关闭，而单测里注入 ctx 又永远是通的）。
-    executeTool: legacy?.executeTool as ProtocolToolContext['executeTool'],
+    executeTool: input.legacyCtx.executeTool,
+    program: input.legacyCtx.program,
     agentId,
+    // The request's plan for a declared program's parent call: moved as is, like executeTool.
+    programCall: input.legacyCtx.programCall,
     logger: {
       debug: (msg, meta) => logger.debug(msg, meta),
       info: (msg, meta) => logger.info(msg, meta),
@@ -268,6 +275,9 @@ export function buildCanUseToolFromLegacy(
             ? commandGrantTarget(requestedToolName, input)
             : undefined,
           grantEligible: grantable,
+          // 按文件夹、按应用的长期授权只认执行器给的；子 agent 的请求由它自己的执行器核过才转发。
+          folderGrant: requestHint?.ledgerRecordedByChild ? details.folderGrant as string | undefined : undefined,
+          ...(!requestHint && typeof details.targetApp === 'object' ? { targetApp: undefined } : {}),
         },
         reason: requestHint?.reason ?? cleanReason ?? (terminalInput === undefined
           ? `protocol tool ${requestedToolName}`
@@ -327,7 +337,7 @@ export async function executePocToolViaProtocol(
       return { success: false, error: `protocol tool not registered: ${input.toolName}` };
     }
 
-    const handler = await resolveProtocolTool(input.toolName);
+    const handler = await resolveProtocolTool(input.toolName, input.abortSignal);
 
     const legacyCtx = {
       workingDirectory: input.workingDirectory,
@@ -343,6 +353,7 @@ export async function executePocToolViaProtocol(
 
     const canUseTool = buildCanUseToolFromLegacy(legacyCtx, input.toolName);
 
+    if (ctx.abortSignal.aborted) return { success: false, error: 'ABORTED', metadata: { code: 'ABORTED' } };
     const protoResult = withConnectorReconnectGuidance(input.toolName, await handler.execute(input.params, ctx, canUseTool));
 
     if (protoResult.ok) {
@@ -364,6 +375,7 @@ export async function executePocToolViaProtocol(
       };
     }
   } catch (err) {
+    if (input.abortSignal?.aborted && err instanceof ProtocolLoadAborted) return err.result();
     return {
       success: false,
       error: err instanceof Error ? err.message : String(err),

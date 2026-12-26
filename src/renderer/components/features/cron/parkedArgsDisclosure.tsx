@@ -25,6 +25,8 @@ export function ParkedArgsDisclosure({
   tool,
   argsPreview,
   groupPaths,
+  voidedFileLocation,
+  workingFolder,
   previewLabel,
   groupSeparator,
   showCommand,
@@ -33,12 +35,16 @@ export function ParkedArgsDisclosure({
   tool: string;
   argsPreview?: string;
   groupPaths?: string[];
+  voidedFileLocation?: string;
+  workingFolder: string;
   previewLabel: string;
   groupSeparator: string;
   showCommand: string;
   showLocation: string;
 }): React.ReactElement | null {
-  if (!argsPreview) return null;
+  const location = voidedFileLocation?.replace(/^\.\//, () => workingFolder + '/');
+  const preview = location || argsPreview;
+  if (!preview) return null;
   if (isShellTool(tool)) {
     return (
       <details className="text-[11px] text-zinc-400">
@@ -48,10 +54,11 @@ export function ParkedArgsDisclosure({
     );
   }
   const multiPaths = groupPaths && groupPaths.length > 1 ? groupPaths : undefined;
-  const fileTool = isFilePreviewTool(tool);
+  const fileTool = !!location || isFilePreviewTool(tool);
   const visible = multiPaths
     ? multiPaths.map((path) => folderDisplayName(path)).join(groupSeparator)
-    : fileTool ? filePreviewName(argsPreview) : argsPreview;
+    : location ? location.replace(/(?<=.)\//g, ' / ')
+    : fileTool ? filePreviewName(preview) : preview;
   // A single file's absolute path lives in the location disclosure. A multi-file
   // group has no separate disclosure, so the existing hover title keeps every path.
   const title = multiPaths ? multiPaths.join('\n') : fileTool ? undefined : argsPreview;
@@ -67,7 +74,7 @@ export function ParkedArgsDisclosure({
       {fileTool && !multiPaths && (
         <details className="text-[11px] text-zinc-400">
           <summary className="cursor-pointer">{showLocation}</summary>
-          <div className="whitespace-pre-wrap break-words" data-testid="parked-file-location">{argsPreview}</div>
+          <div className="whitespace-pre-wrap break-words" data-testid="parked-file-location">{preview}</div>
         </details>
       )}
     </>

@@ -14,12 +14,10 @@ import {
   buildProviderSavePromotion,
   buildProviderSettingsUpdate,
   createCustomProviderId,
-  describeProviderIconValidationError,
   describeKeylessReadiness,
   getModelLabel,
   hasCustomEndpointOverride,
   isModelMetadataLocked,
-  isProviderIdentityManaged,
   isLegacyLongCatProviderConfig,
   normalizeLongCatModelId,
   orderProviderManagementRows,
@@ -75,7 +73,13 @@ describe('ModelSettings management helpers', () => {
     };
     const rows = buildProviderManagementRows({
       language: 'zh',
-      providers: [openaiProvider, moonshotProvider],
+      providers: [
+        openaiProvider,
+        {
+          ...moonshotProvider,
+          models: [{ id: 'kimi-k3.1-pro', label: 'Kimi K3.1 Pro' }, ...moonshotProvider.models],
+        },
+      ],
       config,
       providerConfigs,
     });
@@ -87,13 +91,13 @@ describe('ModelSettings management helpers', () => {
       modelCount: 2,
       enabledModelCount: 1,
       evalEligibleCount: 1,
-      defaultModel: 'gpt-5.5',
+      defaultModel: 'gpt-6.2-sol',
       selectedModelLabel: 'GPT-5.4 Mini',
     });
     expect(rows[1]).toMatchObject({
       id: 'moonshot',
       selected: false,
-      selectedModelLabel: 'Kimi K2.5',
+      selectedModelLabel: 'Kimi K3.1 Pro',
     });
   });
 
@@ -281,7 +285,6 @@ describe('ModelSettings management helpers', () => {
       updatedAt: 12345,
     });
 
-    expect(isProviderIdentityManaged(providerConfig)).toBe(true);
     expect(providerConfig).toMatchObject({
       managedByCloud: true,
       displayName: 'Team OpenAI Relay',
@@ -371,11 +374,6 @@ describe('ModelSettings management helpers', () => {
       model: 'custom-model',
     });
     expect(providerConfig.icon).toBeUndefined();
-    expect(describeProviderIconValidationError({
-      valid: false,
-      kind: 'invalid',
-      reason: 'unsupported-data-url',
-    })).toContain('base64 data:image');
   });
 
   it('builds explicit default model updates only for the set-default action', () => {

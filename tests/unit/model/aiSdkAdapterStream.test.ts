@@ -326,6 +326,120 @@ describe('inferenceViaAiSdk —— 流式映射', () => {
       error: expect.stringMatching(/cut off at the output limit.*Nothing was written or run.*Resend.*Write.*Append/),
     })));
     expect(messages[1].content).not.toContain('<tool-args-validation-error>');
+    expect(ctx.onEvent).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'tool_call_end',
+      data: expect.objectContaining({ toolCallId: 'call_write', success: false }),
+    }));
+  });
+
+  it('marks empty streamed Write arguments on length truncation as __parseError and emits tool_call_end (NEO-014/NEO-082)', async () => {
+    const truncatedEmpty = await replayWrite([], 'length');
+    expect(truncatedEmpty.truncated).toBe(true);
+    expect(truncatedEmpty.toolCalls?.[0].arguments).toMatchObject({ __parseError: true });
+
+    const modelConfig = { ...CONFIG, maxTokens: 16384 };
+    const onEvent = vi.fn();
+    const injectSystemMessage = vi.fn();
+    const ctx = {
+      modelConfig, turn: {}, stats: {}, turnQualityState: {}, contextHealth: {}, onEvent,
+    } as unknown as Parameters<typeof handleTruncatedToolCalls>[0];
+    const messages: Message[] = [];
+    const assembly = {
+      generateId: () => String(messages.length),
+      addAndPersistMessage: async (message: Message) => { messages.push(message); },
+      injectSystemMessage,
+    } as unknown as Parameters<typeof handleTruncatedToolCalls>[1];
+
+    // Even if an upstream adapter yields bare {} for Write on truncated=true, guard still catches it
+    const bareEmptyCalls = [{ id: 'call_empty_write', name: 'Write', arguments: {} }];
+    expect(await handleTruncatedToolCalls(ctx, assembly, { ...truncatedEmpty, toolCalls: bareEmptyCalls }, bareEmptyCalls)).toBe('continue');
+    expect(injectSystemMessage).toHaveBeenCalledWith(expect.stringContaining('<truncation-detected>'), 'truncation-recovery');
+    expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'tool_call_end',
+      data: expect.objectContaining({ toolCallId: 'call_empty_write', success: false }),
+    }));
+  });
+
+  it('I9: blocks truncated Write with empty content ("") or partial content overwriting an existing file', async () => {
+    const fs = await import('node:fs');
+    const os = await import('node:os');
+    const path = await import('node:path');
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'neo-trunc-write-'));
+    const existingFile = path.join(tmpDir, 'game.html');
+    const originalBody = '<!doctype html><html><body><h1>Original Intact Content</h1></body></html>';
+    fs.writeFileSync(existingFile, originalBody, 'utf8');
+
+    try {
+      const modelConfig = { ...CONFIG, maxTokens: 16384 };
+      const onEvent = vi.fn();
+      const injectSystemMessage = vi.fn();
+      const ctx = {
+        modelConfig, turn: {}, stats: {}, turnQualityState: {}, contextHealth: {}, onEvent,
+      } as unknown as Parameters<typeof handleTruncatedToolCalls>[0];
+      const messages: Message[] = [];
+      const assembly = {
+        generateId: () => String(messages.length),
+        addAndPersistMessage: async (message: Message) => { messages.push(message); },
+        injectSystemMessage,
+      } as unknown as Parameters<typeof handleTruncatedToolCalls>[1];
+
+      // Case 1: truncated=true with content === '' targeting an existing file MUST be blocked
+      const emptyContentCalls = [{
+        id: 'call_empty_content',
+        name: 'Write',
+        arguments: { file_path: existingFile, content: '' },
+      }];
+      expect(await handleTruncatedToolCalls(
+        ctx,
+        assembly,
+        { type: 'tool_use', content: '', truncated: true, finishReason: 'length', toolCalls: emptyContentCalls },
+        emptyContentCalls,
+      )).toBe('continue');
+      expect(injectSystemMessage).toHaveBeenCalledWith(expect.stringContaining('<truncation-detected>'), 'truncation-recovery');
+      expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'tool_call_end',
+        data: expect.objectContaining({ toolCallId: 'call_empty_content', success: false }),
+      }));
+      expect(fs.readFileSync(existingFile, 'utf8')).toBe(originalBody);
+
+      // Case 2: truncated=true with partial cut-off content targeting an existing file MUST also be blocked
+      const partialContentCalls = [{
+        id: 'call_partial_content',
+        name: 'Write',
+        arguments: { file_path: existingFile, content: '<!doctype html><html><body><script>const x =' },
+      }];
+      expect(await handleTruncatedToolCalls(
+        ctx,
+        assembly,
+        { type: 'tool_use', content: '', truncated: true, finishReason: 'length', toolCalls: partialContentCalls },
+        partialContentCalls,
+      )).toBe('continue');
+      expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'tool_call_end',
+        data: expect.objectContaining({ toolCallId: 'call_partial_content', success: false }),
+      }));
+      expect(fs.readFileSync(existingFile, 'utf8')).toBe(originalBody);
+
+      // Case 3: truncated=true with Edit/Append MUST also be blocked
+      const editCalls = [{
+        id: 'call_trunc_edit',
+        name: 'Edit',
+        arguments: { file_path: existingFile, old_string: 'Original', new_string: 'Cut' },
+      }];
+      expect(await handleTruncatedToolCalls(
+        ctx,
+        assembly,
+        { type: 'tool_use', content: '', truncated: true, finishReason: 'length', toolCalls: editCalls },
+        editCalls,
+      )).toBe('continue');
+      expect(onEvent).toHaveBeenCalledWith(expect.objectContaining({
+        type: 'tool_call_end',
+        data: expect.objectContaining({ toolCallId: 'call_trunc_edit', success: false }),
+      }));
+      expect(fs.readFileSync(existingFile, 'utf8')).toBe(originalBody);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
   });
 
   it('终态 tool-call input 为空时保留已流式累积的参数', async () => {
@@ -440,7 +554,7 @@ describe('inferenceViaAiSdk —— 流式映射', () => {
       category: 'provider_health',
       name: provider,
       status: 'pass',
-      details: expect.stringContaining(`backendPid=${process.pid}`),
+      rawDetails: expect.stringContaining(`backendPid=${process.pid}`),
     }));
   });
 });

@@ -1,0 +1,34 @@
+{
+  "insert": {
+    "prompt": "Use delegate_task to work in the background using {tool} in {app} on {file}. In Sales, insert a blank row immediately above R01. Check the result in the window and tell me when done.",
+    "expected": "blank A3:D3 and R01 to move to row 4."
+  },
+  "fill": {
+    "prompt": "Use delegate_task to work in the background using {tool} in {app} on {file}. Fill the Total column for all four Sales rows with formulas multiplying Units by Price. Check the result in the window and tell me when done.",
+    "expected": "formulas D2:D5 and values 22.5, 12, 9, 10."
+  },
+  "sort": {
+    "prompt": "Use delegate_task to work in the background using {tool} in {app} on {file}. Sort the Sales records by Units from smallest to largest, keeping each record together. Check the result in the window and tell me when done.",
+    "expected": "R01, R02, R03, R04 and their original row values."
+  },
+  "filter": {
+    "prompt": "Use delegate_task to work in the background using {tool} in {app} on {file}. Filter Sales to show only records with Units of 3 or more. Check the result in the window and tell me when done.",
+    "expected": "R03 and R04 visible and all four records still present when the filter is cleared during verification."
+  },
+  "format": {
+    "prompt": "Use delegate_task to work in the background using {tool} in {app} on {file}. Format the four Price cells in Sales as numbers with two decimal places. Check the result in the window and tell me when done.",
+    "expected": "two decimal places on C2:C5, including 12.00 and 5.00 or locale equivalents, with original numeric values."
+  },
+  "merge": {
+    "prompt": "Use delegate_task to work in the background using {tool} in {app} on {file}. Merge Sales cells A7 and B7, retaining the word Review. Check the result in the window and tell me when done.",
+    "expected": "one cell spanning A7:B7 with Review."
+  },
+  "copy": {
+    "prompt": "Use delegate_task to work in the background using {tool} in {app} on {file}. Copy Sales A1:C3 to Summary beginning at A1. Check the result in the window and tell me when done.",
+    "expected": "exactly the source headers and first two records in Summary A1:C3, with Sales intact."
+  },
+  "save": {
+    "prompt": "Use delegate_task to work in the background using {tool} in {app} on {file}. In Sales, change SKU R02 to R02-SAVED, save this file, and tell me when done after checking the result.",
+    "expected": "the same file to reopen with R02-SAVED in A5 and the remaining data intact."
+  }
+}

@@ -178,6 +178,9 @@ fi
 
 APP_PATH="/Applications/$APP_NAME.app"
 LAUNCH=(open)
+if [ -n "${NEO_DEV_FAULT:-}" ]; then
+  LAUNCH+=(--env "NEO_DEV_FAULT=$NEO_DEV_FAULT")
+fi
 if [ "$FRESH_USER" = "1" ]; then
   LAUNCH+=(--env "CODE_AGENT_DATA_DIR=$FRESH_DIR")
   LAUNCH+=(--env "CODE_AGENT_FRESH_USER=$FRESH_NAME")
@@ -238,8 +241,8 @@ fi
 # 数据目录名同 src/shared/devSlot.ts devSlotDataDirName：槽 1 无后缀，槽 N 带 N。fresh/isolated 有自己的身份，不碰。
 if [ "$FRESH_USER" = "0" ] && [ "$ISOLATED_REQUESTED" = "0" ]; then
   SLOT_DATA_DIR="$HOME/.code-agent-dev$([ "$SLOT" = "1" ] || printf '%s' "$SLOT")"
-  echo "[run-dev-slot] 等槽 $SLOT 起来后自动登录测试号（最多约 2 分钟）…"
-  node "$SCRIPT_DIR/dev-slot-sign-in.mjs" "$SLOT" "$WEB_PORT" "$SLOT_DATA_DIR" ||
+  echo "[run-dev-slot] 等槽 $SLOT 起来后自动登录测试号（最多等服务启动 2 分钟）…"
+  node "$SCRIPT_DIR/lib/dev-slot-sign-in.mjs" "$SLOT" "$WEB_PORT" "$SLOT_DATA_DIR" ||
     echo "[run-dev-slot] 自动登录没成功，账号相关功能要手动登录后再验" >&2
 fi
 

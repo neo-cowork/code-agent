@@ -11,6 +11,13 @@ import type {
   ManagedBrowserSessionState,
 } from '@shared/contract/desktop';
 import { IPC_CHANNELS, IPC_DOMAINS, type ManagedBrowserSessionChangedEvent } from '@shared/ipc';
+import { defaultLanguage, type Language } from '../i18n';
+import {
+  browserSessionCopy,
+  formatBrowserWorkbenchBlockedState,
+  type BrowserWorkbenchBlockedFact,
+  type BrowserWorkbenchDesktopIssueCode,
+} from '../i18n/browserWorkbenchCopy';
 import { useAppStore } from '../stores/appStore';
 import { useComposerStore } from '../stores/composerStore';
 import { useSessionStore } from '../stores/sessionStore';
@@ -20,6 +27,7 @@ import {
   useSurfaceExecutionStore,
 } from '../stores/surfaceExecutionStore';
 import ipcService from '../services/ipcService';
+import { SURFACE_USER_BROWSER_AGENT_ID } from '@shared/contract/surfaceExecution';
 import { openSurfaceForArtifact } from '../services/surfaceIntentDispatcher';
 import {
   getFrontmostDesktopContext,
@@ -113,6 +121,7 @@ export interface BrowserWorkbenchState {
   preview: BrowserWorkbenchPreview | null;
   readinessItems: BrowserWorkbenchReadinessItem[];
   blocked: boolean;
+  blockedFact?: BrowserWorkbenchBlockedFact | null;
   blockedDetail?: string;
   blockedHint?: string;
   repairActions: BrowserWorkbenchRepairAction[];
@@ -137,6 +146,8 @@ export interface BrowserWorkbenchState {
    */
   browserSurfaceTitle: string | null;
   browserSurfaceOrigin: string | null;
+  /** True when managedSession is about another window of this conversation, so its tab must not label this one. */
+  managedTabIsOther: boolean;
 }
 
 function getPermissionStatus(
@@ -146,26 +157,27 @@ function getPermissionStatus(
   return snapshot?.permissions.find((permission) => permission.kind === kind) || null;
 }
 
-function getPermissionLabel(status: NativePermissionStatus | null): string {
+function getPermissionLabel(status: NativePermissionStatus | null, language: Language): string {
+  const copy = browserSessionCopy[language].permissions;
   if (!status) {
-    return '未探测';
+    return copy.notProbed;
   }
 
   switch (status?.status) {
     case 'granted':
-      return '已授权';
+      return copy.granted;
     case 'denied':
-      return '未授权';
+      return copy.denied;
     case 'needs_restart':
-      return '需重启';
+      return copy.needsRestart;
     case 'wrong_bundle_id':
-      return 'Bundle 不匹配';
+      return copy.wrongBundle;
     case 'unsupported':
-      return '不支持';
+      return copy.unsupported;
     case 'unknown':
-      return '未确认';
+      return copy.unconfirmed;
     default:
-      return '未确认';
+      return copy.unconfirmed;
   }
 }
 
@@ -181,58 +193,61 @@ export function getPermissionReadinessTone(
 function getPermissionDetail(
   status: NativePermissionStatus | null,
   label: string,
+  language: Language,
 ): string | null {
   if (status?.detail) {
     return status.detail;
   }
 
+  const copy = browserSessionCopy[language].permissions;
+
   if (!status) {
-    return `${label}尚未主动探测；为了避免自动触发系统权限检查，只在点击检查/授权入口后刷新。`;
+    return copy.detailNotProbed(label);
   }
 
   if (status.status === 'unknown') {
-    return `${label}状态未确认。`;
+    return copy.detailUnknown(label);
   }
 
   if (status.status === 'denied') {
-    return `${label}未授权。`;
+    return copy.detailDenied(label);
   }
 
   if (status.status === 'needs_restart') {
-    return `${label}授权后需要重启 Agent Neo。`;
+    return copy.detailNeedsRestart(label);
   }
 
   if (status.status === 'wrong_bundle_id') {
-    return `${label}授权落在了另一个 bundle id 上，请给当前包重新授权。`;
+    return copy.detailWrongBundle(label);
   }
 
   if (status.status === 'unsupported') {
-    return `${label}在当前平台不支持。`;
+    return copy.detailUnsupported(label);
   }
 
   return null;
 }
 
-function getPermissionIssue(
+function getPermissionIssueCode(
   status: NativePermissionStatus | null,
-  label: string,
-): string | null {
+  kind: 'screen_capture' | 'accessibility',
+): BrowserWorkbenchDesktopIssueCode | null {
   if (status?.status === 'granted') {
     return null;
   }
   if (status?.status === 'unsupported') {
-    return `${label}不支持`;
+    return `${kind}_unsupported`;
   }
   if (status?.status === 'denied') {
-    return `${label}未授权`;
+    return `${kind}_denied`;
   }
   if (status?.status === 'needs_restart') {
-    return `${label}需重启`;
+    return `${kind}_needs_restart`;
   }
   if (status?.status === 'wrong_bundle_id') {
-    return `${label}Bundle 不匹配`;
+    return `${kind}_wrong_bundle_id`;
   }
-  return `${label}未确认`;
+  return `${kind}_unconfirmed`;
 }
 
 function asRecord(value: unknown): Record<string, unknown> | null {
@@ -361,16 +376,20 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
   runRepairAction: (action: BrowserWorkbenchRepairAction) => Promise<void>;
 } {
   const mode = useComposerStore((state) => state.browserSessionMode);
+  const language = useAppStore((state) => state.language) ?? defaultLanguage;
   const setShowDesktopPanel = useAppStore((state) => state.setShowDesktopPanel);
   const currentSessionId = useSessionStore((state) => state.currentSessionId);
-  const managedConversationId = includeParked ? currentSessionId : null;
+
   const noteManagedBrowserSession = useManagedBrowserOwnerStore((state) => state.noteManagedBrowserSession);
   const noteBrowserSurfaceSession = useManagedBrowserOwnerStore((state) => state.noteBrowserSurfaceSession);
   const managedOwnerSessionId = useManagedBrowserOwnerStore((state) => state.ownerSessionId);
   const browserSurfaceSession = useSurfaceExecutionStore(
-    (state) => selectActiveBrowserSurfaceSessionV1(state.sessionsByScope, currentSessionId),
+    (state) => selectActiveBrowserSurfaceSessionV1(state.sessionsByScope, currentSessionId, {
+      selectedScope: state.selectedBrowserScope, managedOnly: true,
+    }),
   );
   const browserSurfaceSessionId = browserSurfaceSession?.session.sessionId ?? null;
+  const managedConversationId = includeParked || browserSurfaceSessionId ? currentSessionId : null;
   const browserSurfaceTarget = browserSurfaceSession?.session.activeTarget;
   const browserSurfaceBrowserTarget = browserSurfaceTarget?.kind === 'browser'
     ? browserSurfaceTarget
@@ -383,7 +402,7 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
   const [frontmostContext, setFrontmostContext] = useState<FrontmostContextSnapshot | null>(null);
   const [lastScreenshotAtMs, setLastScreenshotAtMs] = useState<number | null>(null);
   const [busyActionKind, setBusyActionKind] = useState<BrowserWorkbenchRepairActionKind | null>(null);
-  const [actionError, setActionError] = useState<string | null>(null);
+  const [actionErrorState, setActionErrorState] = useState<{ kind: 'fallback' } | { kind: 'raw'; message: string } | null>(null);
 
   // refresh 不再触达 OS 权限 API —— CGPreflightScreenCaptureAccess 和
   // AXIsProcessTrusted 是同步阻塞 FFI，会记入 macOS 访问日志并可能卡死主线程。
@@ -453,7 +472,7 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
       IPC_CHANNELS.MANAGED_BROWSER_SESSION_CHANGED,
       (event: ManagedBrowserSessionChangedEvent) => {
         const nextSession = getManagedSessionFromChangeEvent(event);
-        if (nextSession && !includeParked) {
+        if (nextSession && !managedConversationId) {
           setManagedSession(nextSession);
           return;
         }
@@ -464,10 +483,13 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
     return () => {
       unsubscribe?.();
     };
-  }, [includeParked, refresh]);
+  }, [managedConversationId, refresh]);
 
   // 托管浏览器 IPC 状态观察 —— 只更新归属标注的退化猜测值，不触发 auto-open。
   useEffect(() => {
+    // Several readers share the owner record, and one mounts on every conversation switch. Its
+    // initial or failed read says nothing about the window, so it must not reset who started it.
+    if (managedSession === EMPTY_MANAGED_BROWSER_SESSION) return;
     noteManagedBrowserSession({
       running: managedSession.running,
       browserSessionId: managedSession.sessionId ?? null,
@@ -475,28 +497,20 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
     });
   }, [
     currentSessionId,
-    managedSession.running,
-    managedSession.sessionId,
+    managedSession,
     noteManagedBrowserSession,
   ]);
 
-  // B1-R·R2 auto-open：改挂 **browser surface 会话启动**，不再看 composer 模式。
-  //
-  // 旧闸是 composer 的 browserSessionMode !== 'none'，真机实测证伪：用户让 agent 自己
-  // 开浏览器时 composer 是 none，主路径永不触发。surface 会话自带 conversationId 与
-  // surface 类型，是 host 给的真信号——「本会话起了一个 browser surface 会话」正是
-  // 「agent 开了浏览器」。
-  //
-  // 抢焦点的节制（产物会话不匹配 fail-closed / 每轮只抢一次 / 用户手动切走后不抢回）
-  // 复用 surfaceIntent 既有礼仪，没有另造一套；会话级去重在 owner store 里做。
+  // Deduplicate the start signal here. The dispatcher checks the user's turn before consuming focus.
   useEffect(() => {
-    if (noteBrowserSurfaceSession(browserSurfaceSessionId) && currentSessionId) {
+    if (noteBrowserSurfaceSession(browserSurfaceSessionId) && currentSessionId
+      && browserSurfaceSession?.scope.agentId !== SURFACE_USER_BROWSER_AGENT_ID && browserSurfaceSession?.source !== 'persisted') {
       openSurfaceForArtifact({
         artifact: { kind: 'managed-browser' },
         artifactSessionId: currentSessionId,
       });
     }
-  }, [browserSurfaceSessionId, currentSessionId, noteBrowserSurfaceSession]);
+  }, [browserSurfaceSession, browserSurfaceSessionId, currentSessionId, noteBrowserSurfaceSession]);
 
   useEffect(() => {
     if (mode === 'none' && !managedSession.running && !collectorStatus?.running) {
@@ -519,6 +533,8 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
     [permissionSnapshot],
   );
 
+  const sessionCopy = browserSessionCopy[language];
+
   const readinessItems = useMemo<BrowserWorkbenchReadinessItem[]>(() => {
     if (mode !== 'desktop') {
       return [];
@@ -527,54 +543,60 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
     const browserContextSupported = Boolean(capabilities?.supportsBrowserContext);
     const browserContextKnown = Boolean(capabilities);
     const collectorKnown = Boolean(collectorStatus);
+    const readinessCopy = sessionCopy.readiness;
+    const permissionCopy = sessionCopy.permissions;
     return [
       {
         key: 'screenCapture',
-        label: 'Screen Capture',
+        label: readinessCopy.screenCaptureLabel,
         ready: screenCapturePermission?.status === 'granted',
-        value: getPermissionLabel(screenCapturePermission),
+        value: getPermissionLabel(screenCapturePermission, language),
         tone: getPermissionReadinessTone(screenCapturePermission),
-        detail: getPermissionDetail(screenCapturePermission, '屏幕录制'),
+        detail: getPermissionDetail(screenCapturePermission, permissionCopy.screenCaptureName, language),
       },
       {
         key: 'accessibility',
-        label: 'Accessibility',
+        label: readinessCopy.accessibilityLabel,
         ready: accessibilityPermission?.status === 'granted',
-        value: getPermissionLabel(accessibilityPermission),
+        value: getPermissionLabel(accessibilityPermission, language),
         tone: getPermissionReadinessTone(accessibilityPermission),
-        detail: getPermissionDetail(accessibilityPermission, '辅助功能'),
+        detail: getPermissionDetail(accessibilityPermission, permissionCopy.accessibilityName, language),
       },
       {
         key: 'browserContext',
-        label: 'Browser Context',
+        label: readinessCopy.browserContextLabel,
         ready: browserContextSupported,
-        value: browserContextKnown ? (browserContextSupported ? '支持' : '不支持') : '未知',
+        value: browserContextKnown
+          ? (browserContextSupported ? readinessCopy.supported : readinessCopy.unsupported)
+          : readinessCopy.unknown,
         tone: browserContextKnown ? (browserContextSupported ? 'ready' : 'blocked') : 'neutral',
         detail: browserContextSupported
-          ? '当前桌面 runtime 可以读取前台浏览器 URL / title。'
+          ? readinessCopy.browserContextSupportedDetail
           : browserContextKnown
-            ? '当前桌面 runtime 不能读取浏览器上下文。'
-            : '尚未读到 desktop runtime capabilities。',
+            ? readinessCopy.browserContextUnsupportedDetail
+            : readinessCopy.browserContextUnknownDetail,
       },
       {
         key: 'collector',
-        label: 'Collector',
+        label: readinessCopy.collectorLabel,
         ready: Boolean(collectorStatus?.running),
-        value: collectorKnown ? (collectorStatus?.running ? '采集中' : '已停止') : '未知',
+        value: collectorKnown
+          ? (collectorStatus?.running ? readinessCopy.collecting : readinessCopy.stopped)
+          : readinessCopy.unknown,
         tone: collectorKnown ? (collectorStatus?.running ? 'ready' : 'blocked') : 'neutral',
-        detail: collectorStatus?.lastError || (collectorKnown ? null : 'collector 状态未返回。'),
+        detail: collectorStatus?.lastError || (collectorKnown ? null : readinessCopy.collectorUnknownDetail),
       },
       {
         key: 'computerSurface',
-        label: 'Computer Surface',
+        label: readinessCopy.computerSurfaceLabel,
         ready: Boolean(computerSurface?.ready),
         value: computerSurface
           ? computerSurface.background
-            ? '后台 Accessibility'
+            ? readinessCopy.backgroundAccessibility
             : computerSurface.mode === 'foreground_fallback'
-              ? '前台窗口兜底'
-              : '不可用'
-          : '未知',
+              ? readinessCopy.foregroundFallback
+              : readinessCopy.unavailable
+          : readinessCopy.unknown,
         tone: computerSurface
           ? computerSurface.background
             ? 'ready'
@@ -583,50 +605,44 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
               : 'blocked'
           : 'neutral',
         detail: computerSurface?.background
-          ? (computerSurface.safetyNote || 'Computer Use 会通过 macOS Accessibility 操作指定 app/window。')
+          ? (computerSurface.safetyNote || readinessCopy.computerSurfaceBackgroundDetail)
           : computerSurface?.mode === 'foreground_fallback'
-            ? (computerSurface.safetyNote || 'Computer Use 会作用于当前前台 app/window；没有后台隔离。')
-            : 'Computer Surface 状态未返回。',
+            ? (computerSurface.safetyNote || readinessCopy.computerSurfaceForegroundDetail)
+            : readinessCopy.computerSurfaceUnknownDetail,
       },
     ];
-  }, [accessibilityPermission, capabilities?.supportsBrowserContext, collectorStatus?.lastError, collectorStatus?.running, computerSurface?.background, computerSurface?.mode, computerSurface?.ready, computerSurface?.safetyNote, mode, screenCapturePermission]);
+  }, [accessibilityPermission, capabilities, collectorStatus, computerSurface, language, mode, screenCapturePermission, sessionCopy]);
 
-  const blockedState = useMemo(() => {
+  const blockedFact = useMemo<BrowserWorkbenchBlockedFact | null>(() => {
     if (mode === 'managed') {
-      if (managedSession.running) {
-        return null;
-      }
-      return {
-        detail: '托管浏览器还没启动，本轮如果走 browser_action / computer_use 的智能浏览器路径会直接失败。',
-        hint: '先启动托管浏览器；如果你是想借当前桌面上的浏览器标签页，改选 Desktop。',
-      };
+      return managedSession.running ? null : { kind: 'managed_not_running' };
     }
 
     if (mode !== 'desktop') {
       return null;
     }
 
-    const issues: string[] = [];
+    const issues: BrowserWorkbenchDesktopIssueCode[] = [];
     if (!isNativeDesktopAvailable()) {
-      issues.push('当前不是桌面 runtime');
+      issues.push('not_desktop_runtime');
     } else {
       if (!capabilities) {
-        issues.push('desktop capabilities 未返回');
+        issues.push('capabilities_missing');
       } else if (!capabilities.supportsBrowserContext) {
-        issues.push('browser context 不支持');
+        issues.push('browser_context_unsupported');
       }
-      const screenCaptureIssue = getPermissionIssue(screenCapturePermission, '屏幕录制');
+      const screenCaptureIssue = getPermissionIssueCode(screenCapturePermission, 'screen_capture');
       if (screenCaptureIssue) {
         issues.push(screenCaptureIssue);
       }
-      const accessibilityIssue = getPermissionIssue(accessibilityPermission, '辅助功能');
+      const accessibilityIssue = getPermissionIssueCode(accessibilityPermission, 'accessibility');
       if (accessibilityIssue) {
         issues.push(accessibilityIssue);
       }
       if (!collectorStatus) {
-        issues.push('collector 状态未返回');
+        issues.push('collector_status_missing');
       } else if (!collectorStatus.running) {
-        issues.push('collector 未启动');
+        issues.push('collector_not_running');
       }
     }
 
@@ -634,26 +650,29 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
       return null;
     }
 
-    return {
-      detail: `当前桌面浏览器上下文未就绪：${issues.join('、')}。`,
-      hint: '先确认权限并启动采集；权限未确认时不会后台自动探测，点击检查/授权入口后再刷新。',
-    };
+    return { kind: 'desktop_issues', issues };
   }, [
-    accessibilityPermission?.status,
-    capabilities?.supportsBrowserContext,
-    collectorStatus?.running,
+    accessibilityPermission,
+    capabilities,
+    collectorStatus,
     managedSession.running,
     mode,
-    screenCapturePermission?.status,
+    screenCapturePermission,
   ]);
 
+  const blockedState = useMemo(
+    () => formatBrowserWorkbenchBlockedState(blockedFact, language),
+    [blockedFact, language],
+  );
+
   const repairActions = useMemo<BrowserWorkbenchRepairAction[]>(() => {
+    const repairCopy = sessionCopy.repair;
     if (mode === 'managed') {
       return managedSession.running
         ? []
         : [
-            { kind: 'launch_managed_browser', label: '启动 Headless' },
-            { kind: 'launch_managed_browser_visible', label: '启动 Visible' },
+            { kind: 'launch_managed_browser', label: repairCopy.launchManagedBrowser },
+            { kind: 'launch_managed_browser_visible', label: repairCopy.launchManagedBrowserVisible },
           ];
     }
 
@@ -670,7 +689,7 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
     if (screenCaptureStatus !== 'granted' && screenCaptureStatus !== 'unsupported') {
       actions.push({
         kind: 'open_screen_capture_settings',
-        label: '检查屏幕录制',
+        label: repairCopy.openScreenCaptureSettings,
       });
     }
 
@@ -678,24 +697,24 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
     if (accessibilityStatus !== 'granted' && accessibilityStatus !== 'unsupported') {
       actions.push({
         kind: 'open_accessibility_settings',
-        label: '检查辅助功能',
+        label: repairCopy.openAccessibilitySettings,
       });
     }
 
     if (isNativeDesktopAvailable() && !collectorStatus?.running) {
       actions.push({
         kind: 'start_desktop_collector',
-        label: '启动采集',
+        label: repairCopy.startDesktopCollector,
       });
     }
 
     actions.push({
       kind: 'open_desktop_panel',
-      label: '查看桌面状态',
+      label: repairCopy.openDesktopPanel,
     });
 
     return actions;
-  }, [accessibilityPermission?.status, collectorStatus?.running, managedSession.running, mode, screenCapturePermission?.status]);
+  }, [accessibilityPermission?.status, collectorStatus?.running, managedSession.running, mode, screenCapturePermission?.status, sessionCopy.repair]);
 
   const preview = useMemo<BrowserWorkbenchPreview | null>(() => {
     if (mode === 'managed') {
@@ -736,7 +755,7 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
 
   const runRepairAction = useCallback(async (action: BrowserWorkbenchRepairAction) => {
     setBusyActionKind(action.kind);
-    setActionError(null);
+    setActionErrorState(null);
 
     try {
       switch (action.kind) {
@@ -789,11 +808,19 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
 
       await refresh();
     } catch (error) {
-      setActionError(error instanceof Error ? error.message : '操作失败');
+      setActionErrorState(
+        error instanceof Error && error.message
+          ? { kind: 'raw', message: error.message }
+          : { kind: 'fallback' },
+      );
     } finally {
       setBusyActionKind(null);
     }
   }, [currentSessionId, probePermissions, refresh, setShowDesktopPanel]);
+
+  const actionError = actionErrorState
+    ? (actionErrorState.kind === 'raw' ? actionErrorState.message : sessionCopy.actionFailed)
+    : null;
 
   return {
     mode,
@@ -802,6 +829,7 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
     preview,
     readinessItems,
     blocked: Boolean(blockedState),
+    blockedFact,
     blockedDetail: blockedState?.detail,
     blockedHint: blockedState?.hint,
     repairActions,
@@ -815,6 +843,7 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
     browserSurfaceSessionId,
     browserSurfaceTitle: browserSurfaceBrowserTarget?.title || null,
     browserSurfaceOrigin: browserSurfaceBrowserTarget?.origin || null,
+    managedTabIsOther: Boolean(browserSurfaceBrowserTarget && browserSurfaceBrowserTarget.tabRef !== managedSession.activeTab?.id),
     refresh,
     probePermissions,
     runRepairAction,

@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react';
 import type { CronEventDecision, CronJobExecution } from '@shared/contract';
 import { CRON_EVENT_DECISIONS } from '@shared/constants';
 import { useI18n } from '../../../hooks/useI18n';
-import { cronRecordedAction } from '../../../i18n/cronRecordedAction';
+import { cronRecordedAction } from '@shared/i18n/cronRecordedAction';
 import { cronClient } from '../../../services/cronClient';
 import { useSessionStore } from '../../../stores/sessionStore';
 

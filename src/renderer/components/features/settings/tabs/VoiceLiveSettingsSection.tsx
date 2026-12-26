@@ -33,7 +33,7 @@ import { Toggle } from '../../../primitives/Toggle';
 import { Button } from '../../../primitives/Button';
 import { ConfirmDialog } from '../../../composites/ConfirmDialog';
 import { useVoiceLiveAvailability } from '../../voice/useVoiceLiveAvailability';
-import { deriveInterruptMode, deriveTurnDetection, deriveVadSensitivity } from '../../voice/voiceSettingsDerivation';
+import { deriveInterruptMode, deriveTurnDetection, deriveVadSensitivity } from '@shared/voiceSettingsDerivation';
 import { resolveVoiceInputDevice } from '../../../../services/voiceAudioPipeline';
 import {
   createDefaultKeybindingsSettings,

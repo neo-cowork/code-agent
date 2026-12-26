@@ -9,6 +9,7 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { WorkspacePreviewItem } from '../../../src/shared/contract';
 
 const appState = vi.hoisted(() => ({
   workingDirectory: '/repo/app',
@@ -43,6 +44,7 @@ const runWorkbenchState = vi.hoisted(() => ({
 }));
 
 const backgroundTaskStore = vi.hoisted(() => ({
+  tasks: [] as Array<{id: string; status: string; sessionId: string}>,
   readFailure: null as { message: string; failedAt: number } | null,
   isLoading: false,
   requestStatusReadRetry: vi.fn(),
@@ -58,8 +60,10 @@ const memberViewState = vi.hoisted(() => ({
 }));
 
 const memberPills = vi.hoisted(() => ({
-  pills: [] as Array<{ key: string; roleId: string; name: string; status: string; isLead: boolean }>,
+  pills: [] as Array<{ key: string; roleId: string; name: string; status: string; isLead: boolean; record?: { runId: string } }>,
 }));
+
+const teamRecord = vi.hoisted(() => ({ current: null as null | { progress: { members: Array<Record<string, unknown>> } } }));
 
 const artifactOwnershipState = vi.hoisted(() => ({
   current: null as null | {
@@ -72,6 +76,7 @@ const artifactOwnershipState = vi.hoisted(() => ({
 
 const previewItemsState = vi.hoisted(() => ({
   items: [] as Array<Record<string, unknown>>,
+  materialItems: [] as WorkspacePreviewItem[],
   receiptItems: [] as Array<Record<string, unknown>>,
 }));
 
@@ -111,6 +116,7 @@ vi.mock('../../../src/renderer/stores/memberViewStore', () => ({
 vi.mock('../../../src/renderer/components/features/expert/SessionMemberBar', () => ({
   useSessionMembers: () => memberPills.pills,
 }));
+vi.mock('../../../src/renderer/hooks/useTeamRecord', () => ({ useTeamRecord: () => teamRecord.current }));
 
 vi.mock('../../../src/renderer/hooks/useStatusRailModel', () => ({
   useStatusRailModel: () => statusRailState,
@@ -124,7 +130,7 @@ vi.mock('../../../src/renderer/hooks/useCurrentTurnArtifactOwnership', () => ({
 vi.mock('../../../src/renderer/hooks/useWorkspacePreviewModel', () => ({
   useWorkspacePreviewModel: () => previewItemsState.items,
   // 角色轴（ADR-055）：概览改用 …State 取 { items, materialItems }；替身要跟上新导出
-  useWorkspacePreviewModelState: () => ({ items: previewItemsState.items, materialItems: [], receiptItems: previewItemsState.receiptItems, currentTurnArtifacts: null }),
+  useWorkspacePreviewModelState: () => ({ items: previewItemsState.items, materialItems: previewItemsState.materialItems, receiptItems: previewItemsState.receiptItems, currentTurnArtifacts: null }),
 }));
 vi.mock('../../../src/renderer/services/ipcService', () => ({
   default: { invoke: vi.fn(), isAvailable: () => false },
@@ -160,6 +166,7 @@ afterEach(() => cleanup());
 
 beforeEach(() => {
   locale.language = 'zh';
+  teamRecord.current = null;
   setRun('running');
   runWorkbenchState.tasks = [];
   runWorkbenchState.tools = [];
@@ -167,9 +174,11 @@ beforeEach(() => {
   statusRailState.context.items = [];
   statusRailState.outputs.files = [];
   statusRailState.outputs.count = 0;
+  backgroundTaskStore.tasks = [];
   backgroundTaskStore.readFailure = null;
   artifactOwnershipState.current = null;
   previewItemsState.items = [];
+  previewItemsState.materialItems = [];
   previewItemsState.receiptItems = [];
   appState.openPreview.mockReset();
   appState.openContentPreview.mockReset();
@@ -220,6 +229,44 @@ describe('四模块归位', () => {
   it('无上下文时上下文模块不渲染', () => {
     render(<TaskWorkspaceOverview />);
     expect(screen.queryByTestId('overview-context-module')).toBeNull();
+  });
+});
+
+describe('Materials', () => {
+  it.each([
+    ['zh', '写入文件', '读取文件'],
+    ['en', 'Write file', 'Read file'],
+  ] as const)('localizes file action labels in expanded Materials (%s)', (language, writeLabel, readLabel) => {
+    locale.language = language;
+    setRun('completed');
+    const files = [
+      { path: '/repo/app/build_ppt.py', name: 'build_ppt.py', tool: 'Write' },
+      { path: '/repo/app/.venv/build-environment.md', name: 'build-environment.md', tool: 'Write' },
+      { path: '/repo/app/sales.xlsx', name: 'sales.xlsx', tool: 'read_xlsx' },
+    ];
+    previewItemsState.materialItems = files.map(({ path, name, tool }) => ({
+      id: `file:${path}`,
+      title: name,
+      subtitle: tool,
+      kind: 'file',
+      status: 'ready',
+      createdAt: 1,
+      source: { kind: 'tool', label: tool },
+      file: { path, name },
+      actions: [],
+    }));
+
+    render(<TaskWorkspaceOverview />);
+    expect(screen.queryByTestId('overview-materials-list')).toBeNull();
+    fireEvent.click(screen.getByTestId('overview-materials-toggle'));
+    const rows = screen.getAllByTestId('overview-materials-row');
+    expect(rows.map((row) => Array.from(row.children, (cell) => cell.textContent))).toEqual([
+      ['build_ppt.py', writeLabel],
+      ['build-environment.md', writeLabel],
+      ['sales.xlsx', readLabel],
+    ]);
+    rows.forEach((row) => fireEvent.click(row));
+    expect(appState.openPreview.mock.calls).toEqual(files.map(({ path }) => [path]));
   });
 });
 
@@ -460,7 +507,7 @@ describe('产物模块：完成态收拢缩略行', () => {
     render(<TaskWorkspaceOverview />);
 
     fireEvent.click(screen.getAllByTestId('overview-artifact-thumb')[0]);
-    expect(appState.openPreview).toHaveBeenCalledWith('/repo/app/pricing-chart.png');
+    expect(appState.openPreview).toHaveBeenCalledWith('/repo/app/pricing-chart.png', { artifactSessionId: 'session-1' });
     expect(appState.openWorkspacePreview).not.toHaveBeenCalled();
   });
 
@@ -553,6 +600,21 @@ describe('Todo 模块：组队会话成员级清单', () => {
     expect(todoModule.textContent).toContain('青禾');
     expect(todoModule.textContent).toContain('拉竞品数据');
     expect(screen.getAllByTestId('subagent-run-row')).toHaveLength(2);
+  });
+
+  it.each([
+    ['zh', ['已取消', '知微', '未成功', '青禾', '待命', '主理人']],
+    ['en', ['Cancelled', '知微', 'Failed', '青禾', 'Waiting', 'Lead']],
+  ] as const)('names the one-off lead by duty and states each status in the interface language (%s)', (language, shown) => {
+    const team = [['a', '知微', 'cancelled'], ['b', '青禾', 'failed'], ['c', '规划员 3', 'queued']];
+    locale.language = language;
+    runWorkbenchState.subagents = team.map(([id, role, status]) => ({ id, parentRunId: 'r', role, status, inputSummary: '', lastOutput: '' })) as never;
+    memberPills.pills = team.map(([key, roleId, status]) => ({ key, roleId, name: roleId, status, isLead: false, record: { runId: 'r' } }));
+    teamRecord.current = { progress: { members: team.map(([memberId, role]) => ({ memberId, role, status: 'failed', ...(memberId === 'c' ? { divisionDuty: 'lead' } : {}) })) } };
+
+    render(<TaskWorkspaceOverview />);
+
+    expect(screen.getAllByTestId('subagent-run-row').flatMap(row => [...row.querySelectorAll('span')].map(span => span.textContent))).toEqual(shown);
   });
 
   it('点成员行直达成员视图', () => {
@@ -662,4 +724,20 @@ describe('上下文模块 MCP 行人话名（FB-2291）', () => {
     expect(text).not.toContain('totally-unknown-server');
     expect(text).toContain('Totally Unknown Server');
   });
+});
+
+it('shows a queued local task as pending until a slot opens', () => {
+  locale.language = 'en';
+  backgroundTaskStore.tasks = [{ id: 'brief', status: 'queued', sessionId: 'session-1' }];
+  runWorkbenchState.tasks = [{
+    id: 'background:brief', scope: 'global', source: 'session_command_center',
+    title: 'Rollout briefing', status: 'in_progress', steps: [],
+  }];
+  const view = render(<TaskWorkspaceOverview />);
+  expect(screen.getByTestId('task-record-status').textContent).toBe('Pending');
+  expect(screen.getByTestId('task-record-row').textContent).toContain('Queued · Rollout briefing');
+  backgroundTaskStore.tasks = [{ ...backgroundTaskStore.tasks[0], status: 'running' }];
+  view.rerender(<TaskWorkspaceOverview />);
+  expect(screen.getByTestId('task-record-status').textContent).toBe('Running');
+  expect(screen.getByTestId('task-record-row').textContent).not.toContain('Queued');
 });

@@ -1,20 +1,22 @@
+import { listHomeLinks, resolveHome } from './sessionExpertHomes';
 // ============================================================================
 // Session Manager - 会话管理和恢复（中期记忆）
 // 支持云端优先的渐进加载策略
 // ============================================================================
 
 import { getHostUiLocale } from '../../config/hostUiLocale';
+import { applySessionOriginPermissionMarks } from '../../permissions/sessionOriginMarks';
 import { AppWindow } from '../../platform';
 import { getDatabase, type StoredSession } from '../core';
 import { getToolCache } from './toolCache';
 import { sanitizeModelConfigForSession, resolveCloudSessionTitle } from './sessionManagerNormalization';
-import { backfillMissingTelemetryUserPrompts } from './sessionManagerTelemetryBackfill';
-import { restoreLocalMessageContent } from './sessionMessagePresentation';
+import { backfillMissingTelemetryUserPrompts, normalizePersistedSessionMessages } from './sessionManagerTelemetryBackfill';
+import { isSessionForkAnchorCandidate, restoreLocalMessageContent } from './sessionMessagePresentation';
 import { getAuthService } from '../auth/authService';
 import { getSupabase, isSupabaseInitialized } from './supabaseService';
 import { IPC_CHANNELS } from '../../../shared/ipc';
 import { SESSION_LIST_PAGE_SIZE } from '@shared/constants';
-import type { Session, Message, ModelConfig, TodoItem, NeoUIExportSnapshotV1 } from '../../../shared/contract';
+import { parseGoalNoticeMessageId, type Session, type Message, type ModelConfig, type TodoItem, type NeoUIExportSnapshotV1 } from '../../../shared/contract';
 import { toGenerativeUIExportSnapshot } from '../generativeUI/generativeUIExport';
 import { getGenerativeUIRepository } from '../generativeUI/generativeUIRepositoryAccess';
 import { normalizeAgentEngineSession } from '../../../shared/contract/agentEngine';
@@ -23,6 +25,7 @@ import { resolveSessionTitle, type SessionTitleModelAnswer, isProvisionalAutoTit
 import { deriveSessionWorkbenchSnapshot, toSessionWorkbenchProvenance } from '../../../shared/contract/sessionWorkspace';
 import { SESSION_PROJECT_PINNED_METADATA_KEY, UNSORTED_PROJECT_ID } from '@shared/contract/project';
 import { createLogger } from './logger';
+import { releaseLspOwnerBestEffort } from './lspSessionOwnerRelease';
 import { initMemorySessionTitle } from './sessionFolderName';
 import { pushSessionTitleToCloud } from './sessionTitleCloudPush';
 import { isCloudSessionListSkipped } from './cloudSessionListGate';
@@ -35,6 +38,7 @@ import { clearScheduleDraftRequest } from '../../cron/scheduleDraftRequests';
 import { clearSessionRuntimeCaches } from '../../session/sessionCacheLifecycle';
 import { trackPendingSessionTitle } from '../../session/pendingSessionTitle';
 import { removeToolScreenshotDir } from '../../tools/utils/toolScreenshotDir';
+import { removeSessionToolResultSpills } from '../../utils/toolResultSpill';
 import { withoutTaskOutcomeMarker } from '../../task/taskOutcomeMarkerStrip';
 
 import { Disposable, getServiceRegistry } from '../serviceRegistry';
@@ -57,16 +61,6 @@ function isVisibleHistoryMessage(message: Message): boolean {
   return !message.isMeta && message.visibility !== 'rewound';
 }
 
-function isSessionForkAnchorCandidate(message: Message): boolean {
-  return message.role === 'assistant'
-    && !message.isMeta
-    && message.subtype !== 'tool_use'
-    && message.visibility !== 'rewound'
-    && message.content.trim().length > 0
-    && (!message.toolCalls || message.toolCalls.length === 0)
-    && !message.contentParts?.some((part) => part.type === 'tool_call');
-}
-
 export interface SessionCreateOptions {
   /** Reserved durable command identity, supplied by trusted Host callers only. */
   id?: string;
@@ -84,7 +78,7 @@ export interface SessionCreateOptions {
 	  projectId?: string;
 	  readOnly?: boolean;
   retryOfSessionId?: string;
-  userId?: string | null; memoryMode?: Session['memoryMode'];
+  userId?: string | null; memoryMode?: Session['memoryMode']; executionMode?: Session['executionMode'];
 }
 
 export interface SessionListOptions {
@@ -224,7 +218,7 @@ export class SessionManager implements Disposable {
 	      parentSessionId: options.parentSessionId,
       sourceRunId: options.sourceRunId,
       engine: normalizeAgentEngineSession(options.engine),
-      memoryMode: options.memoryMode ?? 'auto',
+      memoryMode: options.memoryMode ?? 'auto', executionMode: options.executionMode === 'worktree' ? 'worktree' : 'local',
       suppressedMemoryEntryIds: [],
       readOnly: options.readOnly,
       retryOfSessionId: options.retryOfSessionId,
@@ -254,15 +248,9 @@ export class SessionManager implements Disposable {
     // cron/heartbeat 的审批由 B2 停车卡等待用户（24h backstop）；不要再把它们送进旧的 60s 终态路径。
     try {
       const { getPermissionModeManager } = await import('../../permissions/modes');
-      const { markShortTierSession } = await import('../../tools/shell/foregroundTier');
       const permissionManager = getPermissionModeManager();
       const originKind = session.origin?.kind;
-      if (originKind === 'cron' || originKind === 'heartbeat' || originKind === 'channel') {
-        permissionManager.markUnattendedSession(session.id);
-        markShortTierSession(session.id);
-        if (originKind !== 'channel') permissionManager.markUnattendedApprovalDegrade(session.id);
-        if (originKind === 'cron' && session.origin?.metadata?.trigger === 'first_wake') permissionManager.markFirstWakeSession(session.id);
-      }
+      await applySessionOriginPermissionMarks(session);
       permissionManager.initSessionMode(session.id, !session.parentSessionId && !session.retryOfSessionId && !session.readOnly && (originKind === undefined || originKind === 'manual') && !('useSettingsPermissionDefault' in options && options.useSettingsPermissionDefault === true) ? { userTask: true, isAdmin: (await import('../../ipc/adminGuard')).isCurrentUserAdmin } : undefined);
     } catch (err) {
       logger.warn('[SessionManager] 初始化会话权限档失败（不阻塞）:', err instanceof Error ? err.message : String(err));
@@ -313,7 +301,10 @@ export class SessionManager implements Disposable {
         const requiredMessageCount = Math.min(messageLimit, knownMessageCount);
         if (backfilled > 0 || cached.messages.length < requiredMessageCount) {
           const reloadLimit = Math.max(messageLimit, cached.messages.length + backfilled);
-          cached.messages = db.getRecentMessages(sessionId, reloadLimit);
+          cached.messages = normalizePersistedSessionMessages(
+            sessionId,
+            db.getRecentMessages(sessionId, reloadLimit),
+          );
           this.updateCachedWorkbenchState(cached);
           cached.messageCount = knownMessageCount;
         }
@@ -324,6 +315,7 @@ export class SessionManager implements Disposable {
     let storedSession = db.getSession(sessionId, { userId: ownerId });
     if (!storedSession) return null;
 
+    await applySessionOriginPermissionMarks(storedSession);
     const replayBoundary = {
       ownerUserId: storedSession.userId ?? null,
       projectId: storedSession.projectId ?? null,
@@ -351,13 +343,13 @@ export class SessionManager implements Disposable {
     // 懒加载：只加载最近 N 条消息（性能优化）
     const loadPersistedMessages = (): Message[] => {
       if (options.messageSource !== 'ledger') {
-        return db.getRecentMessages(sessionId, messageLimit);
+        return normalizePersistedSessionMessages(sessionId, db.getRecentMessages(sessionId, messageLimit));
       }
       if (!db.hasConversationBranch(sessionId)) return [];
       const messages = backfilled > 0 || !preloadedLedgerMessages
         ? loadLedgerMessages()
         : preloadedLedgerMessages;
-      return messages.slice(-messageLimit);
+      return normalizePersistedSessionMessages(sessionId, messages.slice(-messageLimit));
     };
 
     let messages = loadPersistedMessages();
@@ -494,7 +486,10 @@ export class SessionManager implements Disposable {
     return db.listArchivedSessions(limit, offset, this.currentOwnerUserId());
   }
 
-  /** 按专家 roleId 找最近活跃的专家主 thread（「去 TA 的会话」续聊判定，N-NAMEDMATE 刀 1）。纯 SQL 查询，不触发云端列表同步。 */
+  resolveExpertHome = (request: import('../../../shared/contract/expertThread').ExpertHomeRequest, scheduled = false) =>
+    resolveHome(this, this.currentOwnerUserId(), request, scheduled);
+  expertHomeLinks = (id: string, busy: (id: string) => boolean) => listHomeLinks(this.currentOwnerUserId(), id, busy);
+
   async findLatestExpertThreadSession(roleId: string): Promise<StoredSession | null> { return getDatabase().findLatestExpertThreadSession(roleId, this.currentOwnerUserId()); }
 
   /**
@@ -546,6 +541,7 @@ export class SessionManager implements Disposable {
               deletedAt: cloudSession.updated_at,
               syncOrigin: 'remote'
             });
+            releaseLspOwnerBestEffort(cloudSession.id, 'session-deleted');
             clearScheduleDraftRequest(cloudSession.id);
             this.sessionCache.delete(cloudSession.id);
           }
@@ -628,10 +624,19 @@ export class SessionManager implements Disposable {
     }
   }
 
+  backfillChannelChatName(sessionId: string, accountId: string, chatId: string, name: string, updatedAt?: number): void {
+    this.assertAccessibleSession(sessionId, this.currentOwnerUserId());
+    if (!getDatabase().backfillChannelChatName(sessionId, accountId, chatId, name, updatedAt)) return;
+    const cached = this.sessionCache.get(sessionId);
+    if (cached?.origin) {
+      cached.origin.metadata = { ...cached.origin.metadata, chatName: name };
+    }
+  }
+
   /**
    * 更新会话
    */
-  async updateSession(sessionId: string, updates: Partial<Session>, options?: { allowEngineUpdate?: boolean; commit?: (write: () => void) => void }): Promise<void> {
+  async updateSession(sessionId: string, updates: Partial<Session>, options?: { allowEngineUpdate?: boolean; commit?: (write: () => void) => void; preserveProject?: boolean }): Promise<void> {
     if (updates.engine !== undefined && !options?.allowEngineUpdate) {
       throw new Error('Agent Engine metadata must be changed through the Agent Engine selector.');
     }
@@ -667,8 +672,9 @@ export class SessionManager implements Disposable {
       pushSessionTitleToCloud(sessionId, updates.title);
     }
 
-    // 工作目录后补时，仅为未归桶/待整理会话重算项目归属；明确归属不覆盖。
-    if (typeof updates.workingDirectory === 'string' && updates.workingDirectory.trim()) {
+    // A managed cloud run's scratch folder is not a user-selected project.
+    // For ordinary cwd updates only recalculate the attribution of unfiled sessions.
+    if (!options?.preserveProject && typeof updates.workingDirectory === 'string' && updates.workingDirectory.trim()) {
       try {
         const current = db.getSession(sessionId);
         const currentProjectId = current?.projectId ?? null;
@@ -815,12 +821,12 @@ export class SessionManager implements Disposable {
     }
     clearScheduleDraftRequest(sessionId);
     // Companion retains its own durable cleanup job after committing the tombstone.
-    if (!commit) await removeToolScreenshotDir(sessionId);
+    if (!commit) await Promise.all([removeToolScreenshotDir(sessionId), removeSessionToolResultSpills(sessionId)]);
 
     this.sessionCache.delete(sessionId);
-    if (this.currentSessionId === sessionId) {
-      this.currentSessionId = null;
-    }
+    if (this.currentSessionId === sessionId) this.currentSessionId = null;
+
+    releaseLspOwnerBestEffort(sessionId, 'session-deleted');
 
     // 通知前端
     this.notifySessionListUpdated();
@@ -834,8 +840,8 @@ export class SessionManager implements Disposable {
     clearScheduleDraftRequest(sessionId);
     await (await import('../surfaceExecution/ManagedBrowserProviderAdapter')).getManagedBrowserProviderAdapter().clearConversationResumeState(sessionId);
     await this.deleteTerminalFrames(sessionId);
-    // 工具截图目录随会话回收（内部自吞失败，只 warn 不阻断）
-    await removeToolScreenshotDir(sessionId);
+    // 工具截图与工具结果归档目录随会话回收（内部自吞失败，不阻断）
+    await Promise.all([removeToolScreenshotDir(sessionId), removeSessionToolResultSpills(sessionId)]);
   }
 
   /**
@@ -848,6 +854,8 @@ export class SessionManager implements Disposable {
 
     // 归档会话
     if (commit) commit(() => db.archiveSession(sessionId)); else db.archiveSession(sessionId);
+
+    releaseLspOwnerBestEffort(sessionId, 'session-archived');
 
     // 清除缓存
     this.sessionCache.delete(sessionId);
@@ -959,10 +967,10 @@ export class SessionManager implements Disposable {
       db.addMessage(sessionId, stored);
       inserted = true;
     } catch (error) {
-      if (!this.isDuplicateMessageError(error)) {
+      // Fixed goal-card ids are append-only, not retries of arbitrary user-supplied message ids.
+      if (!this.isDuplicateMessageError(error) || stored.metadata?.goalNotice || parseGoalNoticeMessageId(stored.id)) {
         throw error;
       }
-
       logger.debug('Message already exists; treating addMessageToSession as idempotent', { sessionId, messageId: stored.id });
       db.updateMessage(stored.id, stored, sessionId);
     }
@@ -1039,7 +1047,7 @@ export class SessionManager implements Disposable {
     if (!this.getAccessibleStoredSession(sessionId)) {
       return [];
     }
-    return db.getMessages(sessionId, limit, undefined, options);
+    return normalizePersistedSessionMessages(sessionId, db.getMessages(sessionId, limit, undefined, options));
   }
 
   async replaceMessages(sessionId: string, messages: Message[], updatedAt?: number): Promise<void> {
@@ -1099,7 +1107,7 @@ export class SessionManager implements Disposable {
     if (!this.getAccessibleStoredSession(sessionId)) {
       return [];
     }
-    return db.getRecentMessages(sessionId, count, options);
+    return normalizePersistedSessionMessages(sessionId, db.getRecentMessages(sessionId, count, options));
   }
 
   /**
@@ -1113,10 +1121,10 @@ export class SessionManager implements Disposable {
         hasMore: false
       };
     }
-    const messages = db.getMessagesBefore(sessionId, beforeTimestamp, limit);
+    const rawMessages = db.getMessagesBefore(sessionId, beforeTimestamp, limit);
     return {
-      messages,
-      hasMore: messages.length === limit
+      messages: normalizePersistedSessionMessages(sessionId, rawMessages),
+      hasMore: rawMessages.length === limit
     };
   }
 

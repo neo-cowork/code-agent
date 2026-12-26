@@ -7,6 +7,7 @@ import type { AgentEngineSessionMetadata } from './agentEngine';
 import type { SessionWorkbenchProvenance, SessionWorkbenchSnapshot } from './sessionWorkspace';
 import type { StreamInterruptionReason } from './message';
 import type { RunEnvelope, RunInterruptCause } from './durableRun';
+import type { SessionExecutionMode } from './worktree';
 
 /**
  * 会话运行状态
@@ -76,6 +77,12 @@ export interface StreamRecoverySnapshot {
   turnId: string;
   content: string;
   reasoning: string;
+  /** Turn-scoped message_delta sequence watermark covered by content and reasoning. */
+  deltaSeq?: number;
+  /** Zero-based B2 segment ordinal within the turn (`0` before any mid-turn streamed-content reset). */
+  streamSegment?: number;
+  /** Last message_delta sequence emitted before this segment started (`0` for the initial segment). */
+  segmentBaseDeltaSeq?: number;
   toolCalls: Array<{ id: string; name: string; arguments: string }>;
   estimatedTokens: number;
   timestamp: number;
@@ -149,6 +156,8 @@ export interface Session {
   prLink?: PRLink; // GitHub PR 关联信息
   // Git 分支
   gitBranch?: string; // 创建会话时的 git 分支
+  // 会话执行隔离模式（原文件夹 / 独立副本）
+  executionMode?: SessionExecutionMode;
   // 项目空间（P0-2）：归属的 project；存量由 backfillSessions 回填，新建时按 workspace 隐式归桶
   projectId?: string;
 }

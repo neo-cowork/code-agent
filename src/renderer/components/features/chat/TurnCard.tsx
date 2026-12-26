@@ -28,11 +28,14 @@ import { TraceNodeRenderer } from './TraceNodeRenderer'; import { getFallbackDup
 import { ExpandableContent } from './ExpandableContent';
 import { StreamingIndicator, getRunningSubagentCount, getRunningToolStartTime, getStreamingWaitingReason } from './StreamingIndicator';
 import { TurnDiffSummary } from './MessageBubble/TurnDiffSummary';
+import { LostFilesNotice } from './MessageBubble/LostFilesNotice';
 import { buildTurnFileChanges } from '../../../utils/turnDiffSummary';
 import { isBareInterruptionNode } from '../../../utils/bareInterruptionNode';
-import { envParkedTurnDuration } from '../../../utils/envParkedTurn';
+import { isSealedStoppedDispatch } from '../../../utils/stoppedDispatches';
+import { presentStoppedPartial } from '../../../utils/stoppedPartialNote';
+import { envParkedSpans, envParkedTurnDuration } from '../../../utils/envParkedTurn';
 import { useSessionStore } from '../../../stores/sessionStore';
-import { getTurnChipOwnerId, getTurnFinalTextNode, getTurnUserNode } from '../../../utils/turnRailItems';
+import { getTurnChipOwnerId } from '../../../utils/turnRailItems';
 import { hasUsedMemory } from './MemorySourceChip';
 import { TurnFeedback } from './TurnFeedback';
 import { MessageContextMenu } from './MessageContextMenu';
@@ -66,11 +69,11 @@ import { useMessageActionStore } from '../../../stores/messageActionStore';
 import { useAppStore } from '../../../stores/appStore';
 import { useWorkDetailPolicy } from '../../../utils/workDetailPolicy';
 import { useVoiceLiveRuntime } from '../../../hooks/useVoiceLiveRuntime';
-import { hasPendingPermissionForSession, hasQueuedPermissionForSession } from '../../../utils/sessionNeedsInput';
+import { hasPendingPermissionForSession, hasPendingUserQuestionForSession, hasQueuedPermissionForSession } from '../../../utils/sessionNeedsInput';
 import { useSessionTurnActive } from '../../../hooks/useSessionTurnActive';
 import { useBusySignal } from '../../../hooks/useBusySignal';
 import { useTurnCardExpansion } from './useTurnCardExpansion';
-import { hasFoldHiddenMiddle, isNodeSkippedInMiddle } from './turnFoldVisibility';
+import { getFoldAnchors, hasFoldHiddenMiddle, isNodeSkippedInMiddle } from './turnFoldVisibility';
 import { getObservedCronRunStatusForSession, hasParkedApprovalClosure, isLiveCronRunStatusKind, subscribeObservedCronRunStatus } from './cronRunSessionStatus';
 import { interpolatePlural } from '../../../i18n/interpolate';
 interface TurnCardProps {
@@ -86,6 +89,8 @@ interface TurnCardProps {
   isActiveTurn?: boolean;
   /** 会话最后一轮：操作行（复制/赞/踩/分叉）只在这轮常驻，历史轮 hover 才显示 */
   isLastTurn?: boolean;
+  /** 下一轮对话的开始时间，用来界定哪些命令属于这一轮 */
+  nextTurnStartTime?: number;
   sessionStatus?: RuntimeSessionStatus | null;
   isSessionProcessing?: boolean;
   streamSnapshot?: StreamRecoverySnapshot | null;
@@ -106,6 +111,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
   highlightActive,
   isActiveTurn,
   isLastTurn,
+  nextTurnStartTime,
   sessionStatus,
   isSessionProcessing,
   streamSnapshot,
@@ -116,6 +122,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
 }) => {
   const { t, language } = useI18n(); const policy = useWorkDetailPolicy();
   const createForkFromReply = useMessageActionStore((state) => state.createForkFromReply);
+  const sendPrompt = useMessageActionStore((state) => state.sendPrompt);
   const sessionTurnActive = useSessionTurnActive(sessionId);
   const turnActive = Boolean(isSessionProcessing) || sessionTurnActive;
   const waitingForApproval = useAppStore((state) => (
@@ -125,11 +132,26 @@ export const TurnCard: React.FC<TurnCardProps> = ({
       : false
   ));
   const developerMode = useAppStore((state) => state.developerMode);
+  const appWorkingDirectory = useAppStore((state) => state.workingDirectory);
+  const sessionWorkingDirectory = useSessionStore((state) => (
+    sessionId ? state.sessions?.find((s) => s.id === sessionId)?.workingDirectory : undefined
+  ));
+  const turnWorkingDirectory = useMemo(() => {
+    for (const node of turn.nodes) {
+      const wd = node.turnTimeline?.snapshot?.workingDirectory;
+      if (typeof wd === 'string' && wd.trim()) return wd.trim();
+    }
+    return sessionWorkingDirectory ?? appWorkingDirectory ?? undefined;
+  }, [appWorkingDirectory, sessionWorkingDirectory, turn.nodes]);
   const voiceRuntime = useVoiceLiveRuntime();
   const voiceCallInFlight = voiceRuntime.phase === 'live' || voiceRuntime.phase === 'connecting';
   const [isForking, setIsForking] = useState(false);
   const hasEnvPark = useMemo(() => turn.nodes.some(node => node.metadata?.envAssist?.parkedToolCallId), [turn.nodes]);
   const messages = useSessionStore(state => hasEnvPark && state.currentSessionId === sessionId ? state.messages : undefined);
+  const parkedSpans = useMemo(
+    () => (hasEnvPark ? envParkedSpans(turn, messages ?? []) : []),
+    [hasEnvPark, turn, messages],
+  );
   const stats = useMemo(() => {
     const duration = envParkedTurnDuration(turn, messages ?? []);
     const time = new Date(turn.startTime).toLocaleTimeString('zh-CN', {
@@ -139,6 +161,11 @@ export const TurnCard: React.FC<TurnCardProps> = ({
     return { duration, time };
   }, [turn, messages]);
   const isStreaming = turn.status === 'streaming';
+  const waitingForAnswer = useSessionStore((state) => Boolean(
+    isActiveTurn && isStreaming && turnActive && sessionId && !waitingForApproval
+    && hasPendingUserQuestionForSession(sessionId, state.pendingUserQuestionsBySessionId),
+  ));
+  const showProgress = isStreaming && !suppressBusySignal && !waitingForAnswer;
   const displayNodes = useMemo(
     () => groupAdjacentToolCalls(turn.nodes),
     [turn.nodes]
@@ -160,8 +187,16 @@ export const TurnCard: React.FC<TurnCardProps> = ({
       .map((change) => [change.filePath, change]),
   ), [deliverableDiffPaths, turn]);
   const hasStreamInterruption = useMemo(() => turn.nodes.some((node) => (
-    !isBareInterruptionNode(node) && Boolean(node.metadata?.streamInterruptionReason || node.metadata?.streamRecovery)
+    !isBareInterruptionNode(node)
+    && !isSealedStoppedDispatch(node)
+    && node.metadata?.streamInterruptionReason !== 'user'
+    && Boolean(node.metadata?.streamInterruptionReason || node.metadata?.streamRecovery)
   )), [turn.nodes]);
+  const hasTurnFailure = useMemo(() => (
+    turn.status === 'error'
+    || hasStreamInterruption
+    || turn.nodes.some((node) => Boolean(node.metadata?.agentError))
+  ), [turn.status, hasStreamInterruption, turn.nodes]);
   const voiceDispatch = useMemo(() => {
     for (const node of turn.nodes) {
       const dispatch = node.metadata?.voiceDispatch;
@@ -171,23 +206,59 @@ export const TurnCard: React.FC<TurnCardProps> = ({
   }, [turn.nodes]);
   const isVoiceTurn = Boolean(voiceDispatch);
   const foldedView = useMemo(() => ({
-    userNode: getTurnUserNode(turn),
-    finalTextNode: getTurnFinalTextNode(turn, isVoiceTurn),
+    ...getFoldAnchors(turn, isVoiceTurn, Boolean(afterUserMessage)),
     chipOwnerId: getTurnChipOwnerId(turn, isVoiceTurn, (node) => Boolean(node.metadata?.turnQuality && hasUsedMemory(node.metadata.turnQuality))), dupChipIds: getFallbackDuplicateChipNodeIds(turn.nodes),
-  }), [turn, isVoiceTurn]);
+  }), [turn, isVoiceTurn, afterUserMessage]);
   const observedCronRunStatus = useSyncExternalStore(subscribeObservedCronRunStatus, () => getObservedCronRunStatusForSession(sessionId), () => null);
   const hasExternalStatusLine = Boolean(afterUserMessage) && !hasParkedApprovalClosure(turn); const hasLiveExternalStatusLine = hasExternalStatusLine && isLiveCronRunStatusKind(observedCronRunStatus?.kind);
-  const canFold = isVoiceTurn ? turn.nodes.length > 0
+  const hasDurableUserStopNotice = useSessionStore((state) => Boolean(
+    isLastTurn && !turnActive && sessionId
+    && state.sessions?.find((s) => s.id === sessionId)?.durableResume?.mode === 'continue'
+    && state.sessions?.find((s) => s.id === sessionId)?.durableResume?.interruptCause === 'user_stop',
+  ));
+  const hasVisibleFailureCard = useMemo(() => (
+    isSendFailureTurn(turn)
+    || turn.nodes.some((node) => Boolean(
+      node.metadata?.agentError
+      || node.metadata?.envAssist
+      || node.metadata?.sendFailureCode
+      || (node.type === 'system' && node.subtype === 'error'),
+    ))
+  ), [turn]);
+  // 回信卡片的正文是宿主占位文，不是用户原话，不能拿去重发；该轮只留「继续」。
+  const retryUserPrompt = foldedView.userNode?.content?.trim() && !foldedView.userNode.metadata?.mailboxWait ? foldedView.userNode.content : null;
+  const turnUserPrompt = foldedView.userNode?.content
+    ?? turn.nodes.find((node) => node.type === 'user' && Boolean(node.content?.trim()))?.content;
+  const showFallbackFailureRecovery = Boolean(
+    isLastTurn
+    && !turnActive
+    && !isStreaming
+    && !hasVisibleFailureCard
+    && (turn.status === 'error' || sessionStatus === 'error'),
+  );
+  const needsRecovery = isLastTurn && !turnActive && (
+    showFallbackFailureRecovery
+    || turn.nodes.some(node =>
+      node.toolCall && (node.metadata?.streamInterruptionReason || node.metadata?.streamRecovery ||
+        (node.toolCall.result === undefined && node.toolCall.success !== true)))
+  );
+  const canFold = needsRecovery ? false : isVoiceTurn ? turn.nodes.length > 0
     : hasExternalStatusLine
       ? !hasLiveExternalStatusLine
       : turn.status === 'completed' &&
         !isStreaming &&
         turn.nodes.length >= policy.foldThreshold &&
         Boolean(foldedView.finalTextNode) &&
-        hasFoldHiddenMiddle(displayNodes, foldedView.userNode, foldedView.finalTextNode);
+        hasFoldHiddenMiddle(displayNodes, foldedView.userNode, foldedView.finalTextNode, foldedView.middleIds);
   const { expanded, folded, handleToggleExpanded } = useTurnCardExpansion({
     canFold, hasExternalStatusLine, keepLastTurnOpen: policy.keepLastTurnOpen,
     defaultExpanded, isSessionProcessing, forceExpanded, expandRequest,
+  });
+  // 输入框上方已在说同一件事、或点「继续」后正在重跑时，正文下方不重复说停止。
+  const withStopNote = (node: TraceNode) => presentStoppedPartial(node, {
+    hidden: hasDurableUserStopNotice || Boolean(isLastTurn && turnActive),
+    folded,
+    wakeRestart: Boolean(afterUserMessage && observedCronRunStatus?.kind === 'interrupted' && observedCronRunStatus.wakeRestart),
   });
   const lastIndex = displayNodes.length - 1;
   const lastDisplay = displayNodes[lastIndex];
@@ -220,7 +291,11 @@ export const TurnCard: React.FC<TurnCardProps> = ({
     () => turn.nodes.some((node) => node.type === 'user' && Boolean(node.metadata?.neoTag)),
     [turn.nodes],
   );
-  const thinkingSegments = useMemo(() => getTurnThinkingSegments(turn), [turn]);
+  const { questionUnavailable, decisionTimeout, deniedRequests } = t.deliveryExperience;
+  const thinkingSegments = useMemo(
+    () => getTurnThinkingSegments(turn, questionUnavailable, decisionTimeout, deniedRequests, language === 'en' ? 'en' : 'zh'),
+    [turn, questionUnavailable, decisionTimeout, deniedRequests, language],
+  );
   const hasTimelineActivity = turn.nodes.some((node) => node.type !== 'user' && (
     node.type !== 'assistant_text'
     || Boolean(node.content?.trim())
@@ -230,11 +305,11 @@ export const TurnCard: React.FC<TurnCardProps> = ({
     ? hasTimelineActivity ? 'organizing' : undefined
     : undefined;
   // 合成行仅在无任何思考文本时渲染；有思考段时底部指示器照常（活跃思考时它本就让位）。
-  const pendingThinkingSince = isStreaming && !suppressBusySignal && !waitingForApproval
+  const pendingThinkingSince = showProgress && !waitingForApproval
     && busySignal === 'text-caret' && !lastNodeIsStreamingText && thinkingSegments.length === 0
     && !displayNodes.some((d) => d.kind === 'tool_group')
     ? turn.startTime : undefined;
-  const streamingIndicator = isStreaming && !suppressBusySignal && pendingThinkingSince === undefined ? (
+  const streamingIndicator = !folded && showProgress && pendingThinkingSince === undefined ? (
     <StreamingIndicator
       startTime={turn.startTime}
       runningToolStartTime={!waitingForApproval && busySignal === 'text-caret' ? runningToolStartTime : undefined}
@@ -315,7 +390,8 @@ export const TurnCard: React.FC<TurnCardProps> = ({
   };
   return (
     <div
-      className={`mb-2 transition-colors group/turncard ${
+      // Virtuoso measures the border box. Collapsed margins would change the gap as rows mount.
+      className={`pb-2 transition-colors group/turncard ${
         highlightActive ? 'bg-amber-500/5' : ''
       }`}
     >
@@ -372,7 +448,7 @@ export const TurnCard: React.FC<TurnCardProps> = ({
         )}
         <TurnRunHeader turn={turn} streamingState={streamingState} />
         {developerMode && <TurnOutcomeBadge turn={turn} sessionId={sessionId} />}
-        {shouldShowStreamingState(streamingState) && (
+        {!waitingForAnswer && shouldShowStreamingState(streamingState) && (
           <StreamingStateBanner state={streamingState} />
         )}
         {hookActivity && <HookExecutionBanner activity={hookActivity} />}
@@ -400,19 +476,21 @@ export const TurnCard: React.FC<TurnCardProps> = ({
             </span>
           </button>
         )}
-        {/* Middle content (folded: hide; expanded: show all except user) */}
-        {!folded && (
+        {/* Keep intermediate questions and answers in the same stream in both states. */}
+        {(!folded || foldedView.middleIds.size > 0) && (
           <>
             {/* 一个回合内所有思考段合并成一个横幅。流式 reasoning 是唯一的「正在思考」
                 信号，底部指示器让位。简洁档只在回合结束后藏横幅，流式期间必须留下。 */}
-            {(policy.showThinkingDigest || isStreaming) && <ThinkingDigestBanner
+            {!folded && (policy.showThinkingDigest || isStreaming) && <ThinkingDigestBanner
               segments={thinkingSegments}
               activeSegmentId={activeThinkingSegmentId}
               hasNonThinkingContentAfterThinking={hasNonThinkingContentAfterThinking}
               turnEndTime={turn.endTime}
               pendingSinceMs={pendingThinkingSince}
+              parkedSpans={parkedSpans}
             />}
             {displayNodes.map((d, i) => {
+              if (folded && (d.kind === 'tool_group' || !foldedView.middleIds.has(d.node.id))) return null;
               if (d.kind === 'tool_group') {
                 return (
                   <ToolStepGroup
@@ -430,8 +508,18 @@ export const TurnCard: React.FC<TurnCardProps> = ({
                   />
                 );
               }
-              const node: TraceNode = d.node;
+              // Only the original automation turn owns the status bar. Later manual stops keep their cause.
+              const node: TraceNode = afterUserMessage && observedCronRunStatus?.kind === 'interrupted'
+                && observedCronRunStatus.wakeRestart && isBareInterruptionNode(d.node)
+                && d.node.metadata?.streamInterruptionReason === 'user'
+                ? { ...d.node, metadata: { ...d.node.metadata, streamInterruptionReason: 'app-restart' } }
+                : withStopNote(d.node);
               if (isNodeSkippedInMiddle(node, foldedView.userNode, foldedView.finalTextNode, canFold)) {
+                return null;
+              }
+              // NEO-048：当底部 DurableParkedNotice 已提示「你停止了这次任务 · 点继续可接着做」时，
+              // 隐藏同轮多余的裸停止注记，避免同一停顿出现两次停止提示。
+              if (hasDurableUserStopNotice && isBareInterruptionNode(node) && node.metadata?.streamInterruptionReason === 'user') {
                 return null;
               }
               const isNodeStreaming = isStreaming
@@ -452,6 +540,8 @@ export const TurnCard: React.FC<TurnCardProps> = ({
                   onStreamingDisplayUpdate={shouldReportDisplayUpdate ? handleAnchorStreamingDisplayUpdate : undefined}
                   onRewindUserPrompt={onRewindUserPrompt}
                   rewindDisabled={Boolean(isSessionProcessing)}
+                  workingDirectory={turnWorkingDirectory}
+                  userPrompt={turnUserPrompt}
                 />
               );
             })}
@@ -460,14 +550,18 @@ export const TurnCard: React.FC<TurnCardProps> = ({
             {streamingIndicator}
           </>
         )}
+        {waitingForAnswer && (
+          <div role="status" className="py-1 text-xs text-badge-accent">{t.sidebarSession.waitingQuestion}</div>
+        )}
         {/* 语音任务卡折叠态仍在流式时：过程收在卡身里，live 信号不能全灭——
             底部保留呼吸态指示。 */}
-        {isVoiceTurn && folded && isStreaming && busySignal === 'text-caret' && (
+        {isVoiceTurn && folded && showProgress && (waitingForApproval || busySignal === 'text-caret') && (
           <StreamingIndicator
             startTime={turn.startTime}
-            runningToolStartTime={runningToolStartTime}
+            runningToolStartTime={waitingForApproval ? undefined : runningToolStartTime}
             showCaret
-            preparationPhase={preparationPhase}
+            waitingReason={waitingForApproval ? 'approval' : undefined}
+            preparationPhase={waitingForApproval ? undefined : preparationPhase}
             subagentCount={getRunningSubagentCount(turn.nodes)}
           />
         )}
@@ -485,12 +579,50 @@ export const TurnCard: React.FC<TurnCardProps> = ({
             .some((node) => node.type === 'tool_call' && node.toolCall?.result === undefined)
         ) && (
           <TraceNodeRenderer
-            node={foldedView.finalTextNode}
+            node={withStopNote(foldedView.finalTextNode)}
             sessionId={sessionId}
             attachments={foldedView.finalTextNode.attachments}
             inVoiceDispatchCard={isVoiceTurn} showMemoryChip={foldedView.finalTextNode.id === foldedView.chipOwnerId} hideRouteChip={!folded && foldedView.dupChipIds.has(foldedView.finalTextNode.id)}
             onStreamingDisplayUpdate={handleAnchorStreamingDisplayUpdate}
           />
+        )}
+        {showFallbackFailureRecovery && (
+          <div
+            data-testid="turn-failure-recovery-card"
+            className="rounded-lg border border-border-muted bg-surface-subtle p-3 text-xs"
+          >
+            <div className="flex items-start gap-2">
+              <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-badge-warning" />
+              <div className="min-w-0 flex-1 space-y-2">
+                <div>
+                  <div className="font-medium text-zinc-200">{t.turnCard.failedIncompleteTitle}</div>
+                  <div className="mt-0.5 text-zinc-400">{t.turnCard.failedIncompleteDetail}</div>
+                </div>
+                <div className="flex flex-wrap items-center gap-2">
+                  {retryUserPrompt && (
+                    <Button
+                      type="button"
+                      variant="secondary"
+                      size="sm"
+                      data-testid="turn-failure-retry-button"
+                      onClick={() => void sendPrompt(retryUserPrompt)}
+                    >
+                      {t.turnCard.retryTurn}
+                    </Button>
+                  )}
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="sm"
+                    data-testid="turn-failure-continue-button"
+                    onClick={() => void sendPrompt(t.turnCard.continueTurnPrompt)}
+                  >
+                    {t.turnCard.continueTurn}
+                  </Button>
+                </div>
+              </div>
+            </div>
+          </div>
         )}
         {/* 产物/来源固定锚点：始终渲染在最终答案之后，位置稳定（与正文内 Sources 一致），
             不再随工具调用在流中的位置而在答案上方/下方漂移。 */}
@@ -502,12 +634,24 @@ export const TurnCard: React.FC<TurnCardProps> = ({
             node={residualArtifactNode}
             sessionId={sessionId}
             isStreaming={isStreaming}
+            turnFailed={hasTurnFailure}
             fileChangesByPath={deliverableFileChanges}
+            workingDirectory={turnWorkingDirectory}
+            userPrompt={turnUserPrompt}
           />
         ) : null}
         {/* 非交付物继续走轮级 diff；deliverable 的 diff 收在产物卡内。 */}
         {!hasStreamInterruption && (
           <TurnDiffSummary turn={turn} excludedFilePaths={deliverableDiffPaths} />
+        )}
+        {sessionId && !turn.standalone && (
+          <LostFilesNotice
+            sessionId={sessionId}
+            startTime={turn.startTime}
+            nextTurnStartTime={nextTurnStartTime}
+            running={Boolean(isLastTurn) && turnActive}
+            revision={turn.nodes.length}
+          />
         )}
         {/* 评价对象是这一轮的回答，所以位置在整轮最后——挂在正文节点里会插在答案和
             它产出的文件卡之间，看起来像在给上面那一句话打分。
@@ -698,7 +842,7 @@ function getTurnRunStatus(turn: TraceTurn, t: Translations, streamingState?: Str
 
   const lastTool = getLastToolNode(turn)?.toolCall;
   if (turn.status === 'streaming') {
-    if (lastTool && (lastTool._streaming || lastTool.result === undefined)) {
+    if (lastTool && lastTool.result === undefined) {
       return { key: 'using_tools', label: t.turnRun.status.usingTools, tone: 'neutral', icon: <Wrench className="h-3.5 w-3.5" /> };
     }
     return { key: 'running', label: t.turnRun.status.running, tone: 'info', icon: <CircleDot className="h-3.5 w-3.5" /> };
@@ -714,12 +858,12 @@ function getTurnPhase(turn: TraceTurn, t: Translations): string | null {
 
   const scope = turn.nodes.find((node) => node.turnTimeline?.kind === 'capability_scope')?.turnTimeline?.capabilityScope;
   if (scope) {
-    if (scope.blocked.length > 0) return `${scope.blocked.length} 个能力未生效`;
-    if (scope.invoked.length > 0) return `${scope.invoked.length} 个能力已调用`;
+    if (scope.blocked.length > 0) return interpolatePlural(t.chatTrace.turnPhase.capabilitiesBlocked, scope.blocked.length);
+    if (scope.invoked.length > 0) return interpolatePlural(t.chatTrace.turnPhase.capabilitiesInvoked, scope.invoked.length);
   }
 
   const lastTool = getLastToolNode(turn)?.toolCall;
-  if (lastTool) return humanizeToolStep(lastTool.name, lastTool.args, t, lastTool.shortDescription, lastTool.result === undefined || lastTool._streaming ? 'running' : 'completed', undefined, { resultMetadata: lastTool.metadata });
+  if (lastTool) return humanizeToolStep(lastTool.name, lastTool.args, t, lastTool.shortDescription, lastTool.result === undefined ? 'running' : 'completed', undefined, { resultMetadata: lastTool.metadata });
 
   if (turn.status === 'streaming') return null;
 

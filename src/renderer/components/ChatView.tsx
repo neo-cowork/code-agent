@@ -14,6 +14,7 @@ import { useStreamingMessageAccumulatorStore } from '../stores/streamingMessageA
 import { selectHasStoppableSwarmWork, useSwarmStore } from '../stores/swarmStore';
 import { useBackgroundTaskStore } from '../stores/backgroundTaskStore';
 import { useTaskStore } from '../stores/taskStore';
+import { isRewindDoublePress } from '../stores/takeoverStopStore';
 import {
   ensureNeoWorkCardLiveUpdates,
   isNeoWorkCardAwaitingRuntimeTerminal,
@@ -27,32 +28,37 @@ import { useTurnProjection } from '../hooks/useTurnProjection';
 import { useSessionTurnActive } from '../hooks/useSessionTurnActive';
 import { useTurnExecutionClarity } from '../hooks/useTurnExecutionClarity';
 import { McpAppConversationProvider } from './features/chat/McpAppConversation';
+import { PreMountEntryWheel, usePreMountEntryWheel } from './features/chat/preMountEntryWheel';
 import { TurnBasedTraceView } from './features/chat/TurnBasedTraceView';
 import { AssistantFeedbackIndicator } from './features/chat/AssistantFeedbackIndicator';
 import { NewSessionWelcome } from './features/chat/NewSessionWelcome';
+import { OfflineHistoryNotice } from './features/chat/OfflineHistoryNotice';
 import { EmptySessionArea } from './features/chat/SessionSwitchSkeleton';
 import { MemberConversationView } from './features/expert/MemberConversationView';
 import { useMemberViewStore } from '../stores/memberViewStore';
 export { buildDefaultSuggestions } from './features/chat/NewSessionWelcome';
+import { TurnBrowserActivity } from './features/surfaceExecution/TurnBrowserActivity';
 import { SurfaceExecutionChatPanel } from './features/surfaceExecution/SurfaceExecutionChatPanel';
 import { detectMessageLanguage } from '@shared/sessionTitlePrompt';
 import { BrowserTakeoverParkCard } from './features/surfaceExecution/BrowserTakeoverParkCard';
 import { PinnedTodoBar } from './features/chat/PinnedTodoBar';
 import { BackgroundSessionPanel } from './features/background';
 import { SessionRecapBanner } from './features/chat/SessionRecapBanner';
+import { ContextProvenanceBar } from './features/chat/ContextProvenanceBar';
 import { RoleFirstWakeThreadBanner } from './features/chat/RoleFirstWakeCard';
 import { ForkSourceHint } from './features/chat/ForkSourceHint';
 import { CronRunSessionIntro } from './features/chat/CronRunSessionIntro';
 import { CronRunSessionStatusBar } from './features/chat/CronRunSessionStatusBar';
 import { ActiveConversationRewindBanner } from './features/chat/ActiveConversationRewindBanner';
-import { ChatInput } from './features/chat/ChatInput';
+import { ChatInput, type ChatInputHandle } from './features/chat/ChatInput';
 import { applyVoicePartialsToProjection } from '../utils/voicePartialOverlay';
 import { compareVersions } from '../utils/versionCompare';
 import { useVoiceLiveRuntime } from '../hooks/useVoiceLiveRuntime';
+import { FailedTaskNotice } from './features/chat/FailedTaskNotice';
 import { GoalStatusBar } from './features/chat/GoalStatusBar';
 import { DoomLoopHandbackBar } from './features/chat/DoomLoopHandbackBar';
+import { TakeoverStopNotice } from './features/chat/TakeoverStopNotice';
 import { buildGoalNoticeMessage } from './features/chat/goalNotice';
-import type { ChatInputHandle } from './features/chat/ChatInput';
 import { useFileUpload } from './features/chat/ChatInput/useFileUpload';
 import { WorkflowInlineMonitor } from './features/workflow/WorkflowInlineMonitor';
 import { WorkflowLaunchCard } from './features/workflow/WorkflowLaunchCard';
@@ -61,8 +67,8 @@ import { TaskStatusBar } from './features/chat/TaskStatusBar';
 import { LocalBridgePrompt } from './features/chat/LocalBridgePrompt';
 import { BridgeUpdatePrompt } from './features/chat/BridgeUpdatePrompt';
 import { DirectoryPickerModal } from './features/chat/DirectoryPickerModal';
+import { useChatSearchState } from './useChatSearchState';
 import { ChatSearchBar } from './features/chat/ChatSearchBar';
-import type { SearchMatch } from './features/chat/ChatSearchBar';
 import { InlineStrip } from './features/chat/InlineStrip';
 import { ConfirmDialog } from './composites/ConfirmDialog';
 import { useLocalBridgeStore } from '../stores/localBridgeStore';
@@ -70,11 +76,7 @@ import { useMessageActionStore } from '../stores/messageActionStore';
 import { useModeStore } from '../stores/modeStore';
 import { isWebMode } from '../utils/platform';
 import { toast } from '../hooks/useToast';
-import {
-  ensureModelConfiguredForSend,
-  readSessionRuntimeModelState,
-  validateOfflineRetry,
-} from '../utils/ensureModelConfigured';
+import { ensureModelConfiguredForSend, readSessionRuntimeModelState, validateOfflineRetry } from '../utils/ensureModelConfigured';
 import {
   finishOfflineAutoReplayAttempt,
   getOfflineAutoReplaySurface,
@@ -99,6 +101,7 @@ import { generateMessageId } from '@shared/utils/id';
 import type { RewindConversationResult } from '@shared/contract/sessionRewind';
 import type { TurnCheckoutResult } from '@shared/contract/turnCheckout';
 import type { ConversationEnvelope, ConversationEnvelopeContext } from '@shared/contract/conversationEnvelope';
+import { ExpertHomeBar } from './features/expert/ExpertHomeBar';
 import { useI18n } from '../hooks/useI18n';
 import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
 import ipcService from '../services/ipcService';
@@ -106,12 +109,10 @@ import { formatChannelSessionSource } from './features/chat/chatViewSessionSourc
 import { submitSteerEnvelope } from './features/chat/chatViewSteer';
 import { useChatGlobalFileDrop } from './features/chat/useChatGlobalFileDrop';
 import { useChatGlobalDragState } from './features/chat/useChatGlobalDragState';
-import { applyStreamingMessageDeltasToProjection } from '../utils/streamingProjectionOverlay';
+import { projectContinuedChat } from '../utils/continuedListProjection';
 import { getStreamRecoveryTurnEnd, isStreamRecoveryMessage } from '../utils/streamRecoveryMessage';
 import { deriveStreamInterruptionDecision } from '../utils/streamInterruptionDecision';
-import {
-  isPersistedStreamInterruptionMessage,
-} from '../utils/streamInterruptionPresentation';
+import { isPersistedStreamInterruptionMessage } from '../utils/streamInterruptionPresentation';
 import { recordStreamingPerformanceCounter } from '../utils/streamingPerformanceMetrics';
 import { findSearchMatchForPendingJump } from '../utils/sessionSearchJump';
 import { buildProjectGoalChatStart } from '../utils/projectGoalChatSeed';
@@ -165,7 +166,7 @@ export const ChatView: React.FC = () => {
   const durableResume = currentSession?.durableResume;
   const isDurableAutoResuming = durableResume?.mode === 'auto-resuming';
   const isDurableResumeQueued = durableResume?.mode === 'queued';
-  const channelSessionSource = formatChannelSessionSource(currentSession);
+  const channelSessionSource = formatChannelSessionSource(currentSession, t.automationPresentation);
   const launchRequests = useSwarmStore((state) => state.launchRequests);
   // 订阅节流快照而非原始 entries：原始 entries 每 token 变一次，会把投影重算推到 token 频率
   const streamingMessageEntries = useStreamingMessageAccumulatorStore((state) => state.visibleEntries);
@@ -180,6 +181,7 @@ export const ChatView: React.FC = () => {
     researchDetected,
     dismissResearchDetected,
     isInterrupting,
+    taskProgress,
   } = useAgent();
   const buildComposerContext = useComposerStore((state) => state.buildContext);
   const hydrateComposer = useComposerStore((state) => state.hydrateFromSession);
@@ -297,13 +299,9 @@ export const ChatView: React.FC = () => {
   const lastEscRef = useRef<number>(0);
 
   // Search 状态
-  const [showSearch, setShowSearch] = useState(false);
-  const [searchMatches, setSearchMatches] = useState<SearchMatch[]>([]);
-  const [activeMatchIndex, setActiveMatchIndex] = useState(0);
+  const { showSearch, setShowSearch, searchMatches, setSearchMatches, activeMatchIndex, setActiveMatchIndex, searchSeedQuery, setSearchSeedQuery, searchSeedMatch, setSearchSeedMatch, handleSearchMatchesChange, handleActiveMatchChange } = useChatSearchState(currentSessionId);
   const pendingSearchJump = useSessionUIStore((state) => state.pendingSearchJump);
   const [searchJumpTick, setSearchJumpTick] = useState(0);
-  const [searchSeedQuery, setSearchSeedQuery] = useState('');
-  const [searchSeedMatch, setSearchSeedMatch] = useState<SearchMatch | undefined>(undefined);
   const setPendingSearchJump = useSessionUIStore((state) => state.setPendingSearchJump);
   const [pendingPromptRewind, setPendingPromptRewind] = useState<{
     messageId: string;
@@ -312,15 +310,6 @@ export const ChatView: React.FC = () => {
   const [isPromptRewinding, setIsPromptRewinding] = useState(false);
   const [rewindRefreshToken, setRewindRefreshToken] = useState(0);
   const [pendingAssistantFeedback, setPendingAssistantFeedback] = useState<AssistantFeedbackState | null>(null);
-
-  const handleSearchMatchesChange = useCallback((matches: SearchMatch[], activeIdx: number) => {
-    setSearchMatches(matches);
-    setActiveMatchIndex(activeIdx);
-  }, []);
-
-  const handleActiveMatchChange = useCallback((activeIdx: number) => {
-    setActiveMatchIndex(activeIdx);
-  }, []);
 
   // Esc+Esc 检测 + Cmd+F 搜索
   useEffect(() => {
@@ -336,13 +325,7 @@ export const ChatView: React.FC = () => {
           setShowSearch(false);
           return;
         }
-        const now = Date.now();
-        if (now - lastEscRef.current < 500) {
-          setShowRewindPanel(true);
-          lastEscRef.current = 0; // Reset to avoid triple-tap
-        } else {
-          lastEscRef.current = now;
-        }
+        if (isRewindDoublePress(lastEscRef)) setShowRewindPanel(true);
       }
     };
     window.addEventListener('keydown', handleKeyDown);
@@ -525,6 +508,7 @@ export const ChatView: React.FC = () => {
   const forkSourceHint = React.useMemo(
     () => (
       <>
+        <OfflineHistoryNotice />
         <CronRunSessionIntro sessionId={currentSessionId} />
         <ForkSourceHint sessionId={currentSessionId} />
       </>
@@ -545,7 +529,7 @@ export const ChatView: React.FC = () => {
   );
   const projection = React.useMemo(
     () => applyVoicePartialsToProjection(
-      applyStreamingMessageDeltasToProjection(clarityProjection, messages, streamingMessageEntries),
+      projectContinuedChat(clarityProjection, messages, streamingMessageEntries),
       {
         live: voiceCallPhase === 'live' && voiceCallSessionId === currentSessionId,
         user: voicePartialUser,
@@ -558,6 +542,7 @@ export const ChatView: React.FC = () => {
       voiceCallPhase, voiceCallSessionId, voicePartialUser, voicePartialAssistant, voiceStartedAt,
     ],
   );
+  const { wheel, shellRef } = usePreMountEntryWheel(viewingMemberId ? null : currentSessionId, isHydratingSession, projection.turns.length);
   // EmptySessionArea 真正展示 NewSessionWelcome 的同一条件。专家空态已经把 pending
   // wake proposals 画成起手卡，此时顶部 banner 必须让位，避免同一提议出现两次。
   const isEmptySessionWelcomeVisible = projection.turns.length === 0
@@ -576,9 +561,7 @@ export const ChatView: React.FC = () => {
   }, [projection, streamingMessageEntries]);
 
   useEffect(() => {
-    if (pendingSearchJump?.sessionId !== currentSessionId) {
-      return;
-    }
+    if (pendingSearchJump?.sessionId !== currentSessionId) return;
 
     const match = findSearchMatchForPendingJump(projection, pendingSearchJump);
     if (match) {
@@ -591,20 +574,20 @@ export const ChatView: React.FC = () => {
       return;
     }
 
-    if (projection.turns.length > 0) {
-      const remaining = 3000 - (Date.now() - pendingSearchJump.createdAt);
-      if (remaining <= 0) {
-        setSearchSeedQuery(pendingSearchJump.query);
-        setShowSearch(true);
-        setPendingSearchJump(null);
-        return;
-      }
-      // 投影不再变化时（如只命中工具输出、对话里没有对应节点），没有别的依赖会重跑本 effect：
-      // 到点自己重跑一次，才能真正落到「打开会话内搜索」兜底。
+    if (!projection.turns.length) {
+      if (!isHydratingSession && !isSessionLoading && !pendingSearchJump.query.trim()) setPendingSearchJump(null);
+      return;
+    }
+    const remaining = 3000 - (Date.now() - pendingSearchJump.createdAt);
+    if (remaining > 0) {
       const timer = setTimeout(() => setSearchJumpTick((tick) => tick + 1), remaining);
       return () => clearTimeout(timer);
     }
-  }, [currentSessionId, pendingSearchJump, projection, setPendingSearchJump, searchJumpTick]);
+    setPendingSearchJump(null);
+    if (!pendingSearchJump.query.trim()) return;
+    setSearchSeedQuery(pendingSearchJump.query);
+    setShowSearch(true);
+  }, [currentSessionId, isHydratingSession, isSessionLoading, pendingSearchJump, projection, setPendingSearchJump, searchJumpTick]);
 
   // Global drop zone state（N-MAXLINES-MINEFIELD-2-FU1-S10 抽到 features/chat/useChatGlobalDragState，
   // 回调体与依赖数组逐字保留；drop 处理仍走 useChatGlobalFileDrop）
@@ -625,7 +608,7 @@ export const ChatView: React.FC = () => {
     onDropStart: clearGlobalDragState,
     onAttachments: (attachments) => chatInputRef.current?.addAttachments(attachments),
   });
-  const checkModelForSend = useCallback((sessionId: string | null) => ensureModelConfiguredForSend(t, language, sessionId), [t, language]);
+  const checkModelForSend = useCallback((sessionId: string | null, envelope?: ConversationEnvelope) => ensureModelConfiguredForSend(t, language, sessionId, envelope), [t, language]);
   useOfflineOutboxReplay({ currentSessionId, effectiveIsProcessing });
   const handleSendEnvelope = useCallback(async (envelope: ConversationEnvelope): Promise<boolean> => {
     const clientMessageId = envelope.clientMessageId ?? generateMessageId();
@@ -674,7 +657,7 @@ export const ChatView: React.FC = () => {
           return true;
         };
         const sendConfiguredMessage = async () => {
-          const modelState = await checkModelForSend(feedbackSessionId);
+          const modelState = await checkModelForSend(feedbackSessionId, isBlankOrNewSession ? undefined : envelope);
           if (modelState === 'unconfigured') return false;
           if (modelState === 'offline') {
             if (isBlankOrNewSession) {
@@ -746,7 +729,7 @@ export const ChatView: React.FC = () => {
     return handleSendEnvelopeWithCronFollowUp(buildEnvelope(content, attachments));
   }, [buildEnvelope, handleSendEnvelopeWithCronFollowUp]);
 
-  const durableContinue = useGuardedDurableContinue(durableResume?.interruptCause, useDurableResumeContinuation(currentSessionId));
+  const durableContinue = useGuardedDurableContinue(durableResume?.interruptCause, useDurableResumeContinuation(currentSessionId, durableResume?.runId));
   const showDurableContinue = useDurableContinueVisible(durableResume, effectiveIsProcessing);
   const durableAbandon = useAbandonParkedRun(currentSessionId, durableResume?.runId);
   const parkedNoticeYields = useParkedNoticeYields(durableResume);
@@ -784,11 +767,8 @@ export const ChatView: React.FC = () => {
     useAppStore.getState().setPendingProjectGoalChatSeed(null);
     const start = buildProjectGoalChatStart(seed, buildEnvelope(seed.content));
     useAppStore.getState().startGoalRun(currentSessionId, start.runInit);
-    useSessionStore.getState().setTodos(buildGoalSeedTodos(start.goalText));
-    useSessionStore.getState().addMessage(buildGoalNoticeMessage({
-      kind: 'start',
-      goal: start.goalText,
-    }));
+    useSessionStore.getState().setTodos(buildGoalSeedTodos(start.goalText, language));
+    useSessionStore.getState().addMessage(buildGoalNoticeMessage({ kind: 'start', goal: start.goalText }, start.clientMessageId));
     void handleSendEnvelopeWithCronFollowUp(start.envelope).then((sent) => {
       if (!sent) {
         useAppStore.getState().clearGoalRun(currentSessionId);
@@ -796,7 +776,7 @@ export const ChatView: React.FC = () => {
     }).catch(() => {
       useAppStore.getState().clearGoalRun(currentSessionId);
     });
-  }, [pendingProjectGoalChatSeed, currentSessionId, effectiveIsProcessing, buildEnvelope, handleSendEnvelopeWithCronFollowUp]);
+  }, [pendingProjectGoalChatSeed, language, currentSessionId, effectiveIsProcessing, buildEnvelope, handleSendEnvelopeWithCronFollowUp]);
 
   // 项目协作空间底部输入框：composer 已建好新会话、乐观上屏首条用户消息（落地即在
   // 时间线上）并落 seed（完整 envelope，clientMessageId 与乐观消息同 id）。
@@ -903,6 +883,7 @@ export const ChatView: React.FC = () => {
 
         {/* In-session search bar (Cmd+F) */}
         <ChatSearchBar
+          key={currentSessionId}
           visible={showSearch}
           seedQuery={searchSeedQuery}
           seedMatch={searchSeedMatch}
@@ -927,6 +908,8 @@ export const ChatView: React.FC = () => {
           interruptionPointInViewport={streamSnapshot ? interruptionPointInViewport : false}
         />
 
+        <ContextProvenanceBar sessionId={currentSessionId} />
+
         <ActiveConversationRewindBanner
           sessionId={currentSessionId}
           refreshToken={rewindRefreshToken}
@@ -947,6 +930,7 @@ export const ChatView: React.FC = () => {
         />
 
         <SurfaceExecutionChatPanel conversationId={currentSessionId} />
+        {currentSessionId && <TurnBrowserActivity conversationId={currentSessionId} turns={viewingMemberId ? [] : projection.turns} />}
         {/* N-FIX-FIX-BROWSER-SECRETREF-HARDEN（FB-578）：secretRef 接管停靠的聊天「继续」卡。
             「继续」发送一条用户消息开启下一轮（下一段任务在 ensureBinding 认领停靠窗），
             不 resume 已完结的会话。 */}
@@ -959,12 +943,15 @@ export const ChatView: React.FC = () => {
 
         <RoleFirstWakeThreadBanner suppressWakeProposals={isEmptySessionWelcomeVisible} />
 
+        {currentSessionId && currentSession?.metadata?.expertThread && !viewingMemberId
+          ? <ExpertHomeBar key={currentSessionId} sessionId={currentSessionId} /> : null}
         {/* Messages - Turn-based trace view（查看某位成员时整块换成他的对话）
             负 margin 把主栏让出的滚动条窄带要回：Virtuoso 滚动条摆进窄带，
             内容盒回到与 composer/横幅相同的内轨；配合 global.css 对该 scroller 的
             overflow-y:scroll 恒定占位，右轨与「列表是否溢出」无关（现象 9）。
             负 margin 只能加在这层——它自己有 overflow-hidden，加到子级会被裁掉。 */}
-        <div className="relative flex-1 min-h-0 overflow-hidden mr-[calc(var(--scrollbar-size)*-1)]">
+        <div className="relative flex-1 min-h-0 overflow-hidden mr-[calc(var(--scrollbar-size)*-1)]" ref={shellRef}>
+          <PreMountEntryWheel.Provider value={wheel}>
           {viewingMemberId ? (
             <MemberConversationView sessionId={currentSessionId} />
           ) : projection.turns.length === 0 ? (
@@ -1010,6 +997,7 @@ export const ChatView: React.FC = () => {
               />
             </McpAppConversationProvider>
           )}
+          </PreMountEntryWheel.Provider>
         </div>
 
         <div className="shrink-0">
@@ -1084,7 +1072,7 @@ export const ChatView: React.FC = () => {
 
           {isDurableAutoResuming && <DurableResumeNotice text={t.chat.durableResumeNotice} />}
           {isDurableResumeQueued && <DurableResumeNotice text={t.chat.durableResumeQueuedNotice} />}
-          {shouldShowParkedNotice(durableResume, effectiveIsProcessing, parkedNoticeYields) && <DurableParkedNotice interruptCause={durableResume?.interruptCause} envBlocked={durableResume?.envBlocked} />}
+          {shouldShowParkedNotice(durableResume, effectiveIsProcessing, parkedNoticeYields) && <DurableParkedNotice interruptCause={durableResume?.interruptCause} envBlocked={durableResume?.envBlocked} canContinue={durableResume?.canContinue} onRetry={durableContinue.onContinue} />}
           <ConnectorRequiredCards />
           {durableResume?.quotaWait && <QuotaWaitNotice dueAt={durableResume.quotaWait.dueAt} duePassed={durableResume.quotaWait.duePassed} onCancel={() => { cancel(); }} onRetryNow={() => { durableContinue.onContinue(); }} />}
 
@@ -1099,7 +1087,9 @@ export const ChatView: React.FC = () => {
 
           {/* /goal 运行进度条（独立一行，仅 goal 运行中显示） */}
           <GoalStatusBar />
+          <FailedTaskNotice progress={taskProgress} />
           <DoomLoopHandbackBar sessionId={currentSessionId} />
+          <TakeoverStopNotice sessionId={currentSessionId} />
           {durableContinue.confirmDialog}
           {durableAbandon.confirmDialog}
 

@@ -1,3 +1,5 @@
+import { teamRecipeValidationCopy } from '../i18n/teamRecipeValidation';
+import { TEAM_CHECK_GRAPH_INVALID } from '../constants/teamCheck';
 import type { SkillCategory } from './skillRepository';
 
 export const TEAM_LEAD_METADATA_KEY = 'teamLead';
@@ -25,6 +27,8 @@ export function readPersistedTeamLead(
 }
 
 export interface TeamRecipeMember {
+  /** Independent attribution check on this member's sole dependency. */
+  checkSource?: string;
   /** member-local 唯一键，dependsOn 引用它（同角色多实例时区分）；缺省视为 roleId */
   id?: string;
   /** 可解析的持久化角色 id（roles/<id>/ 目录名，内置或用户建） */
@@ -68,6 +72,7 @@ type TeamRecipeValidationErrorCode =
   | 'lead-member-collision'
   | 'unknown-dependency'
   | 'cycle'
+  | 'invalid-check'
   | 'empty-task';
 
 /** 每个 member 的解析键（dependsOn 的引用目标） */
@@ -82,43 +87,57 @@ export function teamRecipeMemberKey(member: TeamRecipeMember): string {
 export function validateTeamRecipe(
   recipe: TeamRecipe,
   knownRoleIds: ReadonlySet<string> | readonly string[],
+  language: 'zh' | 'en' = 'zh',
 ): TeamRecipeValidationError[] {
+  const copy = teamRecipeValidationCopy[language];
   const known = knownRoleIds instanceof Set ? knownRoleIds : new Set(knownRoleIds);
   const errors: TeamRecipeValidationError[] = [];
   const err = (code: TeamRecipeValidationErrorCode, reason: string) => errors.push({ recipeId: recipe.id, code, reason });
 
   if (recipe.lead) {
     if (!recipe.lead.roleId || !known.has(recipe.lead.roleId)) {
-      err('unresolvable-role', `lead roleId 不可解析：${recipe.lead.roleId || '(空)'}`);
+      err('unresolvable-role', copy.unknownLead(recipe.lead.roleId));
     }
     if (!recipe.lead.briefTemplate.trim()) {
-      err('missing-brief', 'lead 的 briefTemplate 为空');
+      err('missing-brief', copy.emptyBrief);
     }
   }
 
-  if (!recipe.members.length) err('empty-members', 'members 不能为空');
+  if (!recipe.members.length) err('empty-members', copy.emptyMembers);
 
   const keys = recipe.members.map(teamRecipeMemberKey);
   if (recipe.lead && keys.includes(recipe.lead.roleId)) {
-    err('lead-member-collision', `lead roleId 与 member 键重复：${recipe.lead.roleId}`);
+    err('lead-member-collision', copy.leadCollision(recipe.lead.roleId));
   }
 
   const duplicateKeys = keys.filter((key, index) => keys.indexOf(key) !== index);
   if (duplicateKeys.length) {
-    err('duplicate-member-key', `member 键重复：${[...new Set(duplicateKeys)].join(', ')}（同角色多实例请给不同 id）`);
+    err('duplicate-member-key', copy.duplicateMembers([...new Set(duplicateKeys)].join(', ')));
   }
 
   for (const member of recipe.members) {
     if (!member.roleId || !known.has(member.roleId)) {
-      err('unresolvable-role', `member roleId 不可解析：${member.roleId || '(空)'}`);
+      err('unresolvable-role', copy.unknownMember(member.roleId));
     }
     if (!member.taskTemplate.trim()) {
-      err('empty-task', `member ${teamRecipeMemberKey(member)} 的 taskTemplate 为空`);
+      err('empty-task', copy.emptyTask(teamRecipeMemberKey(member)));
     }
     for (const dependency of member.dependsOn ?? []) {
       if (!keys.includes(dependency)) {
-        err('unknown-dependency', `member ${teamRecipeMemberKey(member)} 依赖不存在的 ${dependency}`);
+        err('unknown-dependency', copy.unknownDependency(teamRecipeMemberKey(member), dependency));
       }
+    }
+  }
+
+  const reviews = recipe.members.filter(m => m.checkSource !== undefined);
+  if (reviews.length) {
+    const authors = recipe.members.filter(m => m.checkSource === undefined);
+    if (!recipe.lead || authors.length !== reviews.length
+      || reviews.some(m => typeof m.checkSource !== 'string' || !/^[\p{L}\p{N}_-][\p{L}\p{N}._ -]{0,100}\.md$/u.test(m.checkSource)
+        || m.dependsOn?.length !== 1)
+      || authors.some(a => a.dependsOn?.length || reviews.filter(r =>
+        r.dependsOn?.[0] === teamRecipeMemberKey(a) && r.roleId !== a.roleId).length !== 1)) {
+      err('invalid-check', TEAM_CHECK_GRAPH_INVALID);
     }
   }
 
@@ -147,7 +166,7 @@ export function validateTeamRecipe(
 
   for (const key of keys) {
     if ((color.get(key) ?? WHITE) === WHITE && hasCycle(key)) {
-      err('cycle', 'dependsOn 存在环');
+      err('cycle', copy.cycle);
       break;
     }
   }

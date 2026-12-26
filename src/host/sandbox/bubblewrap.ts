@@ -13,10 +13,10 @@ import * as path from 'path';
 import * as os from 'os';
 import * as fs from 'fs';
 import { createHash } from 'crypto';
-import { quote } from 'shell-quote';
 import { createLogger } from '../services/infra/logger';
 import { SANDBOX_TIMEOUTS } from '../../shared/constants';
 import { getSensitiveSandboxPaths, type SensitiveSandboxPath } from './sensitivePaths';
+import { quoteArgs } from './wrapperMarkers';
 
 const logger = createLogger('Bubblewrap', { lane: 'sandbox' });
 
@@ -515,7 +515,7 @@ export class Bubblewrap {
     }
     const fullConfig: BubblewrapConfig = { ...DEFAULT_CONFIG, ...config };
     const bwrapArgs = this.buildArgs(fullConfig);
-    const wrapped = quote(['bwrap', ...bwrapArgs, '--', '/bin/sh', '-c', command]);
+    const wrapped = quoteArgs(['bwrap', ...bwrapArgs, '--', '/bin/sh', '-c', command]);
     return { command: wrapped, cleanup: () => { /* no profile file to clean */ } };
   }
 

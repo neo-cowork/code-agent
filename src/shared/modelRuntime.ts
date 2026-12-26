@@ -1,4 +1,4 @@
-import type { AppSettings, BillingMode, ModelCapability, ModelProvider, ModelProviderProtocol, ModelProviderSettings } from './contract';
+import type { AppSettings, BillingMode, ModelCapability, ModelProvider, ModelProviderProtocol, ModelProviderSettings, TaskStrategyModelSlot } from './contract';
 import {
   DEFAULT_MODELS,
   MODEL_FEATURES,
@@ -7,10 +7,21 @@ import {
   getModelDisplayLabel,
   getProviderDisplayName,
   getProviderInfo,
+  type ModelPricingEntry,
   type ProviderInfo,
   type ProviderModelEntry,
 } from './constants';
+import {
+  getProviderRuntimeModelsWithLiveCatalog,
+  type LiveCatalogModelOverlay,
+} from './liveModelCatalogMerge';
 import { resolveConfiguredDefaultProvider } from './modelDefaults';
+
+// 旧设置没有来源标记，只有出厂同款视为未选。面板自愈与预处理必须使用同一判断。
+export function isUserSelectedVisionSlot(slot: TaskStrategyModelSlot): boolean {
+  if (slot.selectionSource) return slot.selectionSource === 'user';
+  return slot.provider !== 'xiaomi' || slot.model !== DEFAULT_MODELS.vision;
+}
 
 export type RuntimeModelFeature = 'tool' | 'vision' | 'reasoning';
 
@@ -44,6 +55,7 @@ export interface RuntimeProviderModel extends ProviderModelEntry {
   /** 输入上下文上限（context window），与 maxTokens（最大输出）区分 */
   contextWindow?: number;
   source: 'catalog' | 'discovered';
+  pricing?: ModelPricingEntry | null;
 }
 
 export interface RuntimeModelOption {
@@ -60,6 +72,7 @@ export interface RuntimeModelOption {
   providerProtocol?: ModelProviderProtocol;
   providerTransportLabel?: string;
   providerEndpoint?: string;
+  pricing?: ModelPricingEntry | null;
   features: RuntimeModelFeature[];
 }
 
@@ -93,14 +106,9 @@ export interface RuntimeModelOptionGroup {
   options: RuntimeModelOption[];
 }
 
-export interface ProviderIconPreset {
-  icon: string;
-  label: string;
-}
-
 export type ProviderIconValidationReason = 'unsupported-data-url' | 'unsupported-asset-ref' | 'image-too-large';
 
-export type ProviderIconValidationResult =
+type ProviderIconValidationResult =
   | { valid: true; kind: 'empty'; normalized?: undefined }
   | { valid: true; kind: 'text'; normalized: string; truncated: boolean }
   | { valid: true; kind: 'image'; normalized: string; imageBytes: number }
@@ -113,96 +121,6 @@ export const PROVIDER_ICON_ASSET_URI_PREFIX = 'provider-icon://local/';
 const PROVIDER_ICON_IMAGE_MAX_DATA_URL_LENGTH = Math.ceil(PROVIDER_ICON_IMAGE_MAX_BYTES * 4 / 3) + 128;
 const PROVIDER_ICON_IMAGE_MIME_PATTERN = /^data:image\/(?:png|jpe?g|webp|gif|svg\+xml);base64,([a-z0-9+/=\s]+)$/i;
 const PROVIDER_ICON_ASSET_URI_PATTERN = /^provider-icon:\/\/local\/([a-z0-9][a-z0-9._-]{0,127})$/i;
-
-const COMMON_PROVIDER_ICON_PRESETS: ProviderIconPreset[] = [
-  { icon: 'AI', label: 'AI' },
-  { icon: 'API', label: 'API' },
-];
-
-const PROVIDER_ICON_PRESETS: Record<string, ProviderIconPreset[]> = {
-  openai: [
-    { icon: 'AI', label: 'AI' },
-    { icon: 'GPT', label: 'GPT' },
-    { icon: 'OA', label: 'OpenAI' },
-  ],
-  claude: [
-    { icon: 'CL', label: 'Claude' },
-    { icon: 'AN', label: 'Anthropic' },
-  ],
-  anthropic: [
-    { icon: 'CL', label: 'Claude' },
-    { icon: 'AN', label: 'Anthropic' },
-  ],
-  gemini: [
-    { icon: 'GM', label: 'Gemini' },
-    { icon: 'GG', label: 'Google' },
-  ],
-  deepseek: [
-    { icon: 'DS', label: 'DeepSeek' },
-  ],
-  zhipu: [
-    { icon: 'GL', label: 'GLM' },
-    { icon: 'ZP', label: 'Zhipu' },
-  ],
-  moonshot: [
-    { icon: 'KM', label: 'Kimi' },
-    { icon: 'MS', label: 'Moonshot' },
-  ],
-  qwen: [
-    { icon: 'QW', label: 'Qwen' },
-    { icon: 'TY', label: 'Tongyi' },
-  ],
-  xiaomi: [
-    { icon: 'MI', label: 'MiMo' },
-    { icon: 'XM', label: 'Xiaomi' },
-  ],
-  longcat: [
-    { icon: 'LC', label: 'LongCat' },
-  ],
-  openrouter: [
-    { icon: 'OR', label: 'OpenRouter' },
-    { icon: 'RT', label: 'Router' },
-  ],
-  minimax: [
-    { icon: 'MM', label: 'MiniMax' },
-  ],
-  perplexity: [
-    { icon: 'PX', label: 'Perplexity' },
-    { icon: 'SR', label: 'Search' },
-  ],
-  grok: [
-    { icon: 'GK', label: 'Grok' },
-  ],
-  groq: [
-    { icon: 'GQ', label: 'Groq' },
-  ],
-  volcengine: [
-    { icon: 'DB', label: 'Doubao' },
-    { icon: 'VC', label: 'Volcengine' },
-  ],
-  local: [
-    { icon: 'LO', label: 'Local' },
-    { icon: 'OL', label: 'Ollama' },
-  ],
-  custom: [
-    { icon: 'CU', label: 'Custom' },
-    { icon: 'API', label: 'API' },
-    { icon: 'AI', label: 'AI' },
-  ],
-};
-
-export const MODEL_CAPABILITY_OPTIONS: Array<{ id: ModelCapability; label: string }> = [
-  { id: 'general', label: '通用' },
-  { id: 'code', label: '代码' },
-  { id: 'reasoning', label: '推理' },
-  { id: 'vision', label: '视觉' },
-  { id: 'fast', label: '快速' },
-  { id: 'longContext', label: '长上下文' },
-  { id: 'search', label: '搜索' },
-  { id: 'imageGen', label: '生图' },
-  { id: 'videoGen', label: '生视频' },
-  { id: 'musicGen', label: '生音乐' },
-];
 
 export function isRuntimeProviderConfigured(
   providerId: ModelProvider,
@@ -402,22 +320,6 @@ export function isProviderImageIcon(value?: string): boolean {
 export function normalizeProviderIcon(value?: string): string | undefined {
   const result = validateProviderIcon(value);
   return result.valid ? result.normalized : undefined;
-}
-
-export function getProviderIconPresets(providerId: string): ProviderIconPreset[] {
-  const normalizedProvider = isDynamicCustomProviderId(providerId) ? 'custom' : providerId;
-  const presets = PROVIDER_ICON_PRESETS[normalizedProvider] ?? COMMON_PROVIDER_ICON_PRESETS;
-  const seen = new Set<string>();
-  return presets
-    .map((preset) => ({
-      ...preset,
-      icon: normalizeProviderIcon(preset.icon) ?? preset.icon,
-    }))
-    .filter((preset) => {
-      if (!preset.icon || seen.has(preset.icon)) return false;
-      seen.add(preset.icon);
-      return true;
-    });
 }
 
 function looksLikeClaudeModelId(modelId?: string): boolean {
@@ -752,6 +654,7 @@ export function buildRuntimeModelOptions(
      * 设置页档位要能看到/校验每个已配来源，传 false，否则被去重掉的来源会被误判「不可用」并被自愈改写。
      */
     dedupeProviderGroups?: boolean;
+    liveModelsByProvider?: Partial<Record<string, LiveCatalogModelOverlay>>;
   } = {},
 ): RuntimeModelOption[] {
   const options: RuntimeModelOption[] = [];
@@ -788,7 +691,8 @@ export function buildRuntimeModelOptions(
       getProviderDisplayName(providerId) || provider.name,
     );
     const protocol = resolveProviderProtocol(providerId, providerConfig);
-    const runtimeModels = getProviderRuntimeModels(provider, providerConfig);
+    const liveModels = runtimeOptions.liveModelsByProvider?.[providerId];
+    const runtimeModels = getProviderRuntimeModelsWithLiveCatalog(provider, providerConfig, liveModels);
     const localDiscoveredModelIds = providerId === 'local'
       ? new Set(Object.entries(providerConfig?.models ?? {})
         .filter(([, modelConfig]) => typeof modelConfig.discoveredAt === 'number')
@@ -877,6 +781,7 @@ export function buildRuntimeModelOptions(
 	        ...(source.providerProtocol ? { providerProtocol: source.providerProtocol } : {}),
 	        ...(source.providerTransportLabel ? { providerTransportLabel: source.providerTransportLabel } : {}),
 	        ...(source.providerEndpoint ? { providerEndpoint: source.providerEndpoint } : {}),
+	        ...(model.pricing !== undefined ? { pricing: model.pricing } : {}),
 	        features: featuresFromModelMetadata({
 	          modelId: model.id,
 	          capabilities: model.capabilities,
@@ -901,9 +806,11 @@ export function buildRuntimeModelOptions(
   );
 }
 
-export function hasConfiguredRuntimeModels(settings?: AppSettings | null): boolean {
+export function hasConfiguredRuntimeModels(
+  settings?: AppSettings | null, options?: { liveModelsByProvider?: Partial<Record<string, LiveCatalogModelOverlay>> },
+): boolean {
   if (!settings) return false;
-  return buildRuntimeModelOptions(settings).length > 0;
+  return buildRuntimeModelOptions(settings, DEFAULT_SWITCHER_PROVIDERS, options).length > 0;
 }
 
 export function hasConfiguredRuntimeProvider(

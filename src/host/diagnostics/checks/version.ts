@@ -12,7 +12,9 @@ import {
 } from '../../services/cloud/updateService';
 import { DOCTOR_FIX_CODES } from '../../../shared/constants/doctor';
 import type { DoctorItem } from '../types';
+import { readUiLanguage } from '../../session/sessionTitleHostPrompt';
 import { doctorCopy } from '../i18n/doctorCopy';
+import { splitDiagnosticCause } from './diagnosticCause';
 
 export async function checkAppVersion(): Promise<DoctorItem> {
   if (!isUpdateServiceInitialized()) {
@@ -47,12 +49,18 @@ export async function checkAppVersion(): Promise<DoctorItem> {
       message: doctorCopy().version.upToDate(currentVersion),
     };
   } catch (err) {
+    const language = readUiLanguage();
+    const copy = doctorCopy(language);
+    const cause = splitDiagnosticCause(err instanceof Error ? err.message : String(err));
+    const showInDetails = language === 'zh' && !!cause.readable;
     return {
       category: 'version',
-      name: doctorCopy().names.appVersion,
+      name: copy.names.appVersion,
       status: 'warn',
-      message: doctorCopy().version.checkFailed(err instanceof Error ? err.message : String(err)),
-      suggestion: doctorCopy().version.checkFailedSuggestion(currentVersion),
+      message: copy.version.checkFailed(showInDetails ? '' : cause.readable ?? ''),
+      ...(showInDetails && { details: cause.readable, includeDetailsInText: true }),
+      rawDetails: cause.raw,
+      suggestion: copy.version.checkFailedSuggestion(currentVersion),
       fix: { code: DOCTOR_FIX_CODES.OPEN_PROXY_HELP },
     };
   }

@@ -34,6 +34,7 @@ import { rememberMemberEngine } from '../memberRuntimeEngine';
 import type { MultiagentExecutionResult } from '../multiagentExecutionTypes';
 import { isParentRunAlive } from '../orphanLiveness';
 import { isToolWriteReadonlyRole } from '../routingToolPolicy';
+import { checkRoleCapabilityForTask } from '../../routing/roleCapabilityGate';
 import { capabilityManifestForTools } from '../scriptRuntime/capabilityManifest';
 import { getSpawnGuard } from '../spawnGuard';
 import { resolveSubagentUserLabel } from '../resolveSubagentUserLabel';
@@ -42,6 +43,7 @@ import {
   getAgentContextLevel,
 } from '../subagentContextBuilder';
 import { getSubagentExecutor } from '../subagentExecutor';
+import { SubagentCompletionFacts } from '../subagentCompletionFacts';
 import type { SubagentExecutionContext } from '../subagentExecutorTypes';
 import { resolveSubagentParentContext } from '../subagentProtocolContext';
 import { resolveSpawnAgentEngine } from './spawnAgentEngine';
@@ -122,6 +124,31 @@ export async function executeSingleSpawnAgent(
 
     const engineResolution = resolveSpawnAgentEngine(params.engine, parallel, !!isDynamicMode, role);
     if ('error' in engineResolution) return { success: false, error: engineResolution.error };
+
+    // Pre-check role capability before context injection, slot acquisition, or worktree setup
+    // so desktop/computer-use tasks never launch a role whose allowlist lacks computer_use tools.
+    const preDisabledTools = isToolWriteReadonlyRole(role, agentConfig)
+      ? guard.getReadonlyDisabledTools(background)
+      : guard.getDisabledTools(background);
+    const effectiveToolsForCheck = tools.filter(t => !preDisabledTools.includes(t));
+    const capabilityCheck = checkRoleCapabilityForTask({
+      task,
+      role: isDynamicMode ? undefined : role,
+      roleName: agentName,
+      tools: effectiveToolsForCheck,
+    });
+    if (!capabilityCheck.compatible) {
+      return {
+        success: false,
+        error: capabilityCheck.error,
+        metadata: {
+          code: 'ROLE_CAPABILITY_MISMATCH',
+          role: isDynamicMode ? 'dynamic' : role,
+          missingCapability: capabilityCheck.missingCapability,
+          failureCode: AgentFailureCode.ToolUnavailable,
+        },
+      };
+    }
 
     // ========================================================================
     // Phase 1: Subagent suffix 注入（借鉴 Cline + Codex 行为规范）
@@ -242,6 +269,7 @@ export async function executeSingleSpawnAgent(
     let startedExecution: Promise<unknown> | undefined;
     let snapshotRelay: ReturnType<typeof createBackgroundSnapshotRelay> | undefined;
     let worktreeInfo: { worktreePath: string; branchName: string; baseCommit: string } | undefined;
+    let completionFacts: SubagentCompletionFacts | undefined;
     let worktreeFinalized = false;
     let worktreeCleanupDelegated = false;
     const abortController = new AbortController();
@@ -334,8 +362,9 @@ export async function executeSingleSpawnAgent(
 
       const childEvents = forkSubagentEventPort(context.events, !waitForCompletion);
       snapshotRelay = createBackgroundSnapshotRelay(context.onContextSnapshot, abortController.signal);
+      completionFacts = new SubagentCompletionFacts(cwd, !!worktreeInfo);
       const executorContext: SubagentExecutionContext = {
-        ...context, cwd,
+        ...context, cwd, completionFacts,
         events: childEvents,
         onContextSnapshot: snapshotRelay.onContextSnapshot,
         // swarm 护栏 P1-2 #2：把递增后的深度沿 execution context 传递
@@ -364,6 +393,7 @@ export async function executeSingleSpawnAgent(
 
       const executorConfig = {
         name: agentName,
+        explicitName: explicitName || null,
         engine: engineResolution.engine,
         // 持久化角色资产绑定 key（roles/<roleId>/）。declarative 模式下 role 即 agent 注册 id；
         // dynamic 模式没有 role，不参与角色资产链路。
@@ -407,7 +437,7 @@ export async function executeSingleSpawnAgent(
           parentRunId: context.runId,
           background: Boolean(managedAgentId),
           completionByBackgroundRegistry: Boolean(managedAgentId && !context.swarmRunScope && !context.suppressBackgroundSubagentIdleWake),
-          completion: { title: completionTitle, kind: 'user_visible' },
+          completion: { title: completionTitle, kind: 'user_visible', getFacts: () => completionFacts },
           parentId: context.spawnParentAgentId,
           slotAcquired: true,
           scope: context.swarmRunScope,
@@ -434,7 +464,7 @@ export async function executeSingleSpawnAgent(
             agentName,
             completionTitle,
             role,
-            context,
+            context: executorContext,
             treeId,
             task,
             agentStartedAt,
@@ -446,6 +476,7 @@ export async function executeSingleSpawnAgent(
 
         snapshotRelay.close();
         const result = raced.result;
+        completionFacts.settle(result.filesChanged);
 
         // Worktree cleanup: check for changes and cleanup or preserve
         const finalizedWorktree = await finalizeForegroundSpawnAgentWorktree({
@@ -484,7 +515,7 @@ Stats:
               agentId,
               cost: result.cost,
               tokensUsed: result.tokensUsed,
-              ...(managedAgentId ? { toolsUsed: result.toolsUsed, iterations: result.iterations } : {}),
+              ...(managedAgentId ? { toolsUsed: result.toolsUsed, iterations: result.iterations, completionFacts } : {}),
               ...(result.filesChanged?.length ? { filesChanged: result.filesChanged } : {}),
               ...(result.missingTools?.length ? { missingTools: result.missingTools } : {}),
               ...(context.swarmRunScope ?? {}),
@@ -501,7 +532,7 @@ Stats:
               agentId,
               cost: result.cost,
               tokensUsed: result.tokensUsed,
-              ...(managedAgentId ? { toolsUsed: result.toolsUsed, iterations: result.iterations } : {}),
+              ...(managedAgentId ? { toolsUsed: result.toolsUsed, iterations: result.iterations, completionFacts } : {}),
               ...(result.filesChanged?.length ? { filesChanged: result.filesChanged } : {}),
               ...(result.missingTools?.length ? { missingTools: result.missingTools } : {}),
               ...(context.swarmRunScope ?? {}),
@@ -531,7 +562,7 @@ Stats:
           treeId,
           parentRunId: context.runId,
           background: true,
-          completion: { title: completionTitle, kind: 'user_visible' },
+          completion: { title: completionTitle, kind: 'user_visible', getFacts: () => completionFacts },
           parentId: context.spawnParentAgentId,
           slotAcquired: true,
           scope: context.swarmRunScope,
@@ -544,7 +575,7 @@ Stats:
         if (!context.swarmRunScope && !context.suppressBackgroundSubagentIdleWake) {
           registerDetachedSubagent({
             promise: worktreeInfo ? withBackgroundWorktreeNote(promise, worktreeNoteSettled, agentId) : promise,
-            agentId, completionTitle, role, context, treeId, agentStartedAt,
+            agentId, completionTitle, role, context: executorContext, treeId, agentStartedAt,
             abort: () => abortController.abort('cancelled'),
           });
         }
@@ -595,6 +626,7 @@ Use wait_agent to block until done, or close_agent to cancel.`,
         }
         slotLease?.release();
       }
+      completionFacts?.settle();
       if (worktreeInfo && !worktreeFinalized && !worktreeCleanupDelegated) {
         const repoPath = context.cwd;
         if (abortController.signal.aborted) {
@@ -608,6 +640,7 @@ Use wait_agent to block until done, or close_agent to cancel.`,
         success: false,
         error: `Failed to spawn agent: ${errorMsg}`,
         metadata: {
+          ...(managedAgentId ? { completionFacts } : {}),
           failureCode: inferAgentFailureCode({ error: errorMsg, defaultCode: AgentFailureCode.ModelError }),
         },
       };

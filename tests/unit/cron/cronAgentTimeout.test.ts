@@ -162,6 +162,7 @@ describe('CronService agent action timeout', () => {
     expect((settled as { error: Error }).error.message).toBe('Cron job run exceeded its 1s time limit.');
     expect((settled as { error: { cronSessionId?: string } }).error.cronSessionId).toBe('cron-session-1');
     expect(agentState.cancel).toHaveBeenCalledTimes(1);
+    expect(agentState.cancel).toHaveBeenCalledWith('time-limit');
     expect(agentState.releaseSettledSession).toHaveBeenCalledWith('cron-session-1');
     // 取消后 5s 的假 run 即使自行 resolve，也不会触发第二次模型调用或把任务算成功。
     await vi.advanceTimersByTimeAsync(5000);

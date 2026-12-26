@@ -63,6 +63,7 @@ import type { HistoricalSessionRecoveryRequest } from '../../../shared/contract/
 import type { CrossSessionSearchOptions } from '../../../shared/ipc/types';
 import type { DomainRouteHandlers, DomainRouteTable } from '../../../shared/ipc/domainRoutes';
 import { SessionSchemas, type SessionDomainRequest } from '../../../shared/ipc/schemas/session';
+import { createKeyedSerializer } from '../../runtime/keyedSerializer';
 import { defineDomainRoutes } from './registry';
 import { createLogger } from '../../services/infra/logger';
 
@@ -74,6 +75,8 @@ export type SessionCommandService = Pick<
   | 'listSessions'
   | 'createSession'
   | 'loadSession'
+  | 'closeSession'
+  | 'resolveExpertHome' | 'expertHomeLinks'
   | 'findExpertThreadSession'
   | 'getMessages'
   | 'sessionExists'
@@ -96,6 +99,8 @@ export type SessionCommandService = Pick<
   | 'repairConversationLineage'
   | 'recordConversationEvaluationAttribution'
   | 'listConversationEvaluationAttributions'
+  | 'listLostFiles'
+  | 'restoreLostFiles'
   | 'restoreWorkspaceFilesAtCheckpoint'
   | 'turnCheckout'
   | 'turnRedo'
@@ -173,6 +178,10 @@ function requireTrimmed(value: unknown, message: string): string {
   return trimmed;
 }
 
+// Web constructs services lazily per request. Order activation and release here,
+// before either request awaits backend setup or session restoration.
+const serializeSessionView = createKeyedSerializer();
+
 const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommandContext> = {
   archive: async (ctx, payload) =>
     (await ctx.sessions()).archiveSession((payload as { sessionId?: string } | undefined)?.sessionId as string),
@@ -202,10 +211,12 @@ const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommand
       workingDirectory?: string;
       expertRoleId?: string;
       memoryMode?: unknown;
+      executionMode?: unknown;
       projectId?: unknown;
     } | undefined;
     // memoryMode 是不可信边界上的枚举：只认 'off'|'auto'，其余静默忽略（落回 'auto'）
     const memoryMode = p?.memoryMode === 'off' || p?.memoryMode === 'auto' ? p.memoryMode : undefined;
+    const executionMode = p?.executionMode === 'worktree' || p?.executionMode === 'local' ? p.executionMode : undefined;
     const projectId = typeof p?.projectId === 'string' ? p.projectId.trim() : '';
     return (await ctx.sessions()).createSession({
       title: p?.title || 'New Session',
@@ -213,6 +224,7 @@ const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommand
       ...(projectId ? { projectId } : {}),
       expertRoleId: p?.expertRoleId,
       memoryMode,
+      ...(executionMode ? { executionMode } : {}),
     });
   },
 
@@ -276,6 +288,20 @@ const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommand
     (await ctx.sessions()).getForkLineage(
       requireTrimmed((payload as { sessionId?: string } | undefined)?.sessionId, 'sessionId is required'),
     ),
+
+  resolveExpertHome: async (ctx, payload) => {
+    const p = payload as Partial<import('../../../shared/contract/expertThread').ExpertHomeRequest>;
+    return (await ctx.sessions()).resolveExpertHome({
+      roleId: requireTrimmed(p?.roleId, 'roleId is required'),
+      title: typeof p.title === 'string' ? p.title : undefined,
+      workspaceSessionId: p.workspaceSessionId === undefined ? undefined : requireTrimmed(p.workspaceSessionId, 'Invalid workspace'),
+      ...(p.memoryMode === 'off' ? { memoryMode: 'off' as const } : {}),
+      choiceId: p.choiceId === undefined ? undefined : requireTrimmed(p.choiceId, 'Invalid choice'),
+    });
+  },
+  expertHomeLinks: async (ctx, payload) => (await ctx.sessions()).expertHomeLinks(
+    requireTrimmed((payload as { sessionId?: string })?.sessionId, 'sessionId is required'),
+  ),
 
   findExpertThread: async (ctx, payload) =>
     (await ctx.sessions()).findExpertThreadSession(
@@ -354,9 +380,17 @@ const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommand
       requireTrimmed((payload as { sessionId?: string } | undefined)?.sessionId, 'sessionId is required'),
     ),
 
+  close: async (ctx, payload) => {
+    const sessionId = requireTrimmed((payload as { sessionId?: string } | undefined)?.sessionId, 'sessionId is required');
+    return serializeSessionView(sessionId, async () => {
+      await (await ctx.sessions()).closeSession(sessionId);
+      return null;
+    });
+  },
+
   load: async (ctx, payload) => {
     const sessionId = (payload as { sessionId?: string } | undefined)?.sessionId as string;
-    const session = await ctx.loadSession(sessionId);
+    const session = await serializeSessionView(sessionId, () => ctx.loadSession(sessionId));
     if (session) {
       await ctx.decorateLoadedSession(session);
       // 用户回到会话 = 环境恢复等待的武装时机（ADR-090 §7：重启后不在启动时武装；
@@ -433,6 +467,19 @@ const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommand
     const sessionId = requireTrimmed(p?.sessionId, message);
     const rewindId = requireTrimmed(p?.rewindId, message);
     return ctx.restoreConversationRewind({ sessionId, rewindId });
+  },
+
+  listLostFiles: async (ctx, payload) => (await ctx.sessions()).listLostFiles(
+    requireTrimmed((payload as { sessionId?: string } | undefined)?.sessionId, 'sessionId is required'),
+  ),
+
+  restoreLostFiles: async (ctx, payload) => {
+    const p = payload as { sessionId?: string; recordId?: string } | undefined;
+    const message = 'sessionId and recordId are required';
+    return (await ctx.sessions()).restoreLostFiles({
+      sessionId: requireTrimmed(p?.sessionId, message),
+      recordId: requireTrimmed(p?.recordId, message),
+    });
   },
 
   restoreWorkspaceFilesAtCheckpoint: async (ctx, payload) => {

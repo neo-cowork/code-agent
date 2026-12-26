@@ -1,8 +1,11 @@
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeliverableArtifact } from '../../../shared/contract/artifactRoleRegistry';
 import type { NormalizedToolArtifactMeta } from '../../../shared/contract/artifactBlob';
+import { isSubstituteOrProcessFileForRequest } from '../../agent/runtime/requestedOutputs';
+import type { RequestedOutputs } from '../../task/requestedOutputSlots';
 import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
 import { delegatedOriginalUserRequest, isDelegatedTaskPrompt } from './delegationGuidance';
 
@@ -77,10 +80,14 @@ function findBalancedActionClose(source: string, openParenPos: number): number |
   if (source[openParenPos] !== '(' || source[openParenPos + 1] !== '!') return undefined;
   const prefix = source.slice(openParenPos + 2, openParenPos + 11);
   if (!/^(?:open|preview)(?:[:?)]|$)/.test(prefix)) return undefined;
+  return findLinkClose(source, openParenPos);
+}
+
+function findLinkClose(source: string, openParenPos: number): number | undefined {
   let depth = 1;
-  for (let pos = openParenPos + 2; pos < source.length; pos += 1) {
+  for (let pos = openParenPos + 1; pos < source.length; pos += 1) {
     const ch = source[pos];
-    if (/[\r\n<>`]/.test(ch)) return undefined;
+    if (/[\r\n]/.test(ch) || (source[openParenPos + 1] === '!' && /[<>`]/.test(ch))) return undefined;
     if (ch === '\\' && /[()\\]/.test(source[pos + 1] ?? '')) {
       pos += 1;
     } else if (ch === '(') {
@@ -142,8 +149,40 @@ function escapeMarkdownLinkLabel(label: string): string {
   return label.replace(/([[\]\\])/g, '\\$1');
 }
 
+function shortenReportPaths(text: string, workingDirectory?: string): string {
+  const cwd = workingDirectory && path.isAbsolute(workingDirectory) ? workingDirectory.replace(/[\\/]+$/, '') : '';
+  const roots = [cwd, os.homedir()].filter(root => root && text.includes(root));
+  if (!roots.length) return text;
+
+  const alternatives = roots.map(root => root.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')).join('|');
+  // Require a start of token and a complete directory segment. Consume the separator only for children.
+  const tokenStart = /(?<![\w./\\~%-])/;
+  const segmentEnd = /([/\\]|(?=$|[\s"'`\])>,;:，。；、）」】*]|\.(?:\s|$)))/;
+  const prefix = new RegExp(`${tokenStart.source}(${alternatives})${segmentEnd.source}`, 'g');
+  const shorten = (value: string) => value.replace(prefix, (_, root, separator) =>
+    root === cwd ? (separator ? '' : '.') : '~' + separator);
+
+  // Link destinations can contain spaces and nested parentheses. Only rewrite the visible parts.
+  let start = 0;
+  let result = '';
+  for (let pos = text.indexOf(']('); pos !== -1; pos = text.indexOf('](', pos + 1)) {
+    const end = findLinkClose(text, pos + 1);
+    if (end === undefined) continue;
+    result += shorten(text.slice(start, pos)) + text.slice(pos, end + 1);
+    start = end + 1;
+    pos = end;
+  }
+  return result + shorten(text.slice(start));
+}
+
+// A label-only link would otherwise lose its destination when its absolute label is shortened.
+function fileActionSuffix(original: string, action: string, candidate: string): string {
+  if (original !== `(!${action})` || !path.isAbsolute(candidate)) return original;
+  return `(!${action}:${encodeURI(candidate).replace(/#/g, '%23').replace(/\?/g, '%3F').replace(/\(/g, '%28').replace(/\)/g, '%29')})`;
+}
+
 function normalizeProseSegment(segment: string, workingDirectory: string | undefined, allowFileLinks: boolean): string {
-  if (!segment.includes('!open') && !segment.includes('!preview')) return segment;
+  if (!segment.includes('(!')) return shortenReportPaths(segment, workingDirectory);
 
   let out = '';
   let index = 0;
@@ -165,6 +204,12 @@ function normalizeProseSegment(segment: string, workingDirectory: string | undef
         }
       }
       if (closeBracket !== -1 && segment[closeBracket + 1] === '(') {
+        const action = /^\(!(?:send|add|ticket)\)/.exec(segment.slice(closeBracket + 1));
+        if (action) {
+          out += plainTextFromMarkdownLabel(segment.slice(index + 1, closeBracket));
+          index = closeBracket + 1 + action[0].length;
+          continue;
+        }
         const closeParen = findBalancedActionClose(segment, closeBracket + 1);
         if (closeParen !== undefined) {
           const rawLabel = segment.slice(index + 1, closeBracket);
@@ -176,7 +221,8 @@ function normalizeProseSegment(segment: string, workingDirectory: string | undef
             if (HTTP_URL_RE.test(candidate)) {
               out += formatUrlReplacement(rawLabel || candidate, plainLabel, candidate);
             } else if (allowFileLinks && resolveExistingFilePath(candidate, workingDirectory)) {
-              out += segment.slice(index, closeParen + 1);
+              out += segment.slice(index, closeBracket + 1)
+                + fileActionSuffix(segment.slice(closeBracket + 1, closeParen + 1), parsed.action, candidate);
             } else {
               out += rawLabel || plainLabel;
             }
@@ -206,7 +252,7 @@ function normalizeProseSegment(segment: string, workingDirectory: string | undef
               if (HTTP_URL_RE.test(candidate)) {
                 out += formatUrlReplacement(codeValue.trim() || candidate, codeValue.trim(), candidate);
               } else if (allowFileLinks && resolveExistingFilePath(candidate, workingDirectory)) {
-                out += `[${escapeMarkdownLinkLabel(codeValue)}]${segment.slice(afterCode, closeParen + 1)}`;
+                out += `[${escapeMarkdownLinkLabel(codeValue)}]${fileActionSuffix(segment.slice(afterCode, closeParen + 1), parsed.action, candidate)}`;
               } else {
                 out += codeValue;
               }
@@ -237,7 +283,7 @@ function normalizeProseSegment(segment: string, workingDirectory: string | undef
           } else if (allowFileLinks && resolveExistingFilePath(candidate, workingDirectory)) {
             const label = precedingToken || path.basename(candidate);
             if (precedingToken) out = out.slice(0, out.length - precedingToken.length);
-            out += `[${escapeMarkdownLinkLabel(label)}]${segment.slice(index, closeParen + 1)}`;
+            out += `[${escapeMarkdownLinkLabel(label)}]${fileActionSuffix(segment.slice(index, closeParen + 1), parsed.action, candidate)}`;
           } else if (!precedingToken && out.endsWith(' ') && /^[,，。；;：:、.!！?？)\]}]/.test(segment.slice(closeParen + 1))) {
             out = out.slice(0, -1);
           }
@@ -251,7 +297,7 @@ function normalizeProseSegment(segment: string, workingDirectory: string | undef
     index += 1;
   }
 
-  return out;
+  return shortenReportPaths(out, workingDirectory);
 }
 
 function transformOutsideFencedCode(
@@ -259,15 +305,15 @@ function transformOutsideFencedCode(
   workingDirectory: string | undefined,
   allowFileLinks: boolean,
 ): string | undefined {
-  if (text === undefined || (!text.includes('!open') && !text.includes('!preview'))) return text;
+  if (!text) return text;
   return text
-    .split(/(```[\s\S]*?(?:```|$))/g)
+    .split(/(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$))/g)
     .map((part, idx) => (idx % 2 === 1 ? part : normalizeProseSegment(part, workingDirectory, allowFileLinks)))
     .join('');
 }
 
 /**
- * Normalize inline `!open` / `!preview` markers in a background task's report before it enters chat:
+ * Shorten visible paths and flatten action choices in a background task's report before it enters chat:
  * real files stay clickable links, page/URL references become plain text or URLs, non-file labels drop `(!open)`.
  */
 export function normalizeBackgroundTaskReportText(
@@ -275,6 +321,68 @@ export function normalizeBackgroundTaskReportText(
   workingDirectory?: string,
 ): string | undefined {
   return transformOutsideFencedCode(text, workingDirectory, true);
+}
+
+const HAN_RE = /\p{Script=Han}/u;
+
+function withoutFileName(text: string, name: string): string {
+  const stem = name.replace(/\.[A-Za-z0-9]{1,8}$/, '');
+  return text.split(name).join(' ').split(stem || name).join(' ');
+}
+
+/**
+ * A wake report reads in one language. The model sometimes writes the report in English and still labels a file link in
+ * Chinese (`[打开 notes.md](!open:notes.md)`): the system prompt says to localize labels and it picks the UI or
+ * saved-preference language. Wording in the wake notice lowers the rate but does not remove it (1 in 50 real runs).
+ * When nothing else in the reply is Chinese, relabel such a link with the file's own name, the form host-built links use.
+ * Chinese file names are left alone, and a reply that has Chinese prose is returned unchanged.
+ */
+export function relabelChineseFileLinksInNonChineseReply(text: string | undefined): string | undefined {
+  if (!text || !text.includes('](!') || !HAN_RE.test(text)) return text;
+  const parts = text.split(/(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$))/g);
+  const links: Array<{ part: number; labelStart: number; labelEnd: number; label: string; name: string }> = [];
+  let prose = '';
+  parts.forEach((part, partIndex) => {
+    if (partIndex % 2 === 1) return;
+    let index = 0;
+    while (index < part.length) {
+      if (part[index] === '`') {
+        let ticks = 1;
+        while (part[index + ticks] === '`') ticks += 1;
+        const closeCode = part.indexOf('`'.repeat(ticks), index + ticks);
+        if (closeCode !== -1) {
+          index = closeCode + ticks;
+          continue;
+        }
+      }
+      if (part[index] === '[' && part[index - 1] !== '!') {
+        const closeBracket = part.slice(index + 1).search(/(?<!\\)[\]\n\r[]/) + index + 1;
+        if (closeBracket > index && part[closeBracket] === ']' && part[closeBracket + 1] === '(') {
+          const closeParen = findBalancedActionClose(part, closeBracket + 1);
+          const parsed = closeParen === undefined
+            ? null
+            : parseActionHref(part.slice(closeBracket + 2, closeParen).replace(/\\([()\\])/g, '$1'));
+          const name = parsed?.target?.trim().split(/[\\/]/).filter(Boolean).pop();
+          if (closeParen !== undefined && name) {
+            links.push({ part: partIndex, labelStart: index + 1, labelEnd: closeBracket, label: part.slice(index + 1, closeBracket), name });
+            index = closeParen + 1;
+            continue;
+          }
+        }
+      }
+      prose += part[index];
+      index += 1;
+    }
+    prose += '\n';
+  });
+  const proseWithoutNames = links.reduce((rest, link) => withoutFileName(rest, link.name), prose);
+  if (HAN_RE.test(proseWithoutNames) || !/[A-Za-z]{2}/.test(proseWithoutNames)) return text;
+  for (const link of links.reverse()) {
+    if (!HAN_RE.test(withoutFileName(plainTextFromMarkdownLabel(link.label), link.name))) continue;
+    const part = parts[link.part];
+    parts[link.part] = part.slice(0, link.labelStart) + escapeMarkdownLinkLabel(link.name) + part.slice(link.labelEnd);
+  }
+  return parts.join('');
 }
 
 /** Plain-text surfaces (240-char ledger summary, task_status output) never render markdown links, so strip all `!open`/`!preview` syntax. */
@@ -330,16 +438,21 @@ export function syncBackgroundTaskScreenshotPolicy(
 
 export function collectBackgroundTaskDeliverables(
   artifacts: readonly NormalizedToolArtifactMeta[] | undefined,
-  task: { id?: string; prompt: string; options?: { browserShellDetourUserPrompt?: string } },
+  task: { id?: string; prompt: string; options?: { browserShellDetourUserPrompt?: string; requestedOutputs?: RequestedOutputs } },
 ): NormalizedToolArtifactMeta[] {
-  return filterBackgroundTaskDeliverables(artifacts, shouldKeepBackgroundTaskScreenshots(task));
+  return filterBackgroundTaskDeliverables(
+    artifacts,
+    shouldKeepBackgroundTaskScreenshots(task),
+    extractOriginalUserRequest(task),
+    task.options?.requestedOutputs,
+  );
 }
 
 export function prepareSettledBackgroundTaskReport(
   task: {
     id: string;
     prompt: string;
-    options?: { browserShellDetourUserPrompt?: string };
+    options?: { browserShellDetourUserPrompt?: string; requestedOutputs?: RequestedOutputs };
     workspaceScope?: { primaryRoot?: string };
     rawDetail?: string;
     conclusion?: string;
@@ -442,12 +555,22 @@ function filterBackgroundTaskDeliverables<
     path?: string;
     metadata?: Record<string, unknown>;
   },
->(artifacts: readonly T[] | undefined, keepScreenshots: boolean): T[] {
+>(
+  artifacts: readonly T[] | undefined,
+  keepScreenshots: boolean,
+  originalUserRequest?: string,
+  requestedOutputs?: RequestedOutputs,
+): T[] {
   if (!artifacts?.length) return [];
-  const adjusted = keepScreenshots
-    ? artifacts
-    : artifacts.map((artifact) => (
-        isBrowserOrComputerScreenshotArtifact(artifact) ? { ...artifact, role: 'material' } : artifact
-      ));
+  const adjusted = artifacts.map((artifact) => {
+    if (!keepScreenshots && isBrowserOrComputerScreenshotArtifact(artifact)) {
+      return { ...artifact, role: 'material' };
+    }
+    const fileRef = artifact.path || artifact.name || artifact.label;
+    if (fileRef && isSubstituteOrProcessFileForRequest(fileRef, originalUserRequest, requestedOutputs)) {
+      return { ...artifact, role: 'material' };
+    }
+    return artifact;
+  });
   return adjusted.filter((artifact) => isDeliverableArtifact(artifact));
 }

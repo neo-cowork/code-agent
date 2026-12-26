@@ -1,3 +1,4 @@
+import { hideReceiptUrgency } from '@shared/cronReceiptPresentation';
 import { CRON_WORKING_DIRECTORY_METADATA_KEY, cronSourceSessionIdFromDefinition, cronWorkingDirectoryFromMetadata } from '@shared/cronWriteScope';
 import { normalizePersonalSkillIds } from '@shared/cronPersonalSkills';
 import {
@@ -21,11 +22,13 @@ import type {
 } from '@shared/contract';
 import { validateEventScheduleConstraints } from '@shared/cronEventValidation';
 import { isCronPermissionDeniedMarker } from '@shared/cronPermissionDenied';
-import { isIncompleteCronResult } from '@shared/cronRunDigest';
+import { hasCronRunResult, isIncompleteCronResult } from '@shared/cronRunDigest';
 import { CRON_AGENT_TYPES, CRON_EVENT_TRIGGER } from '@shared/constants';
 import { formatCronExpressionLabel, humanizeEverySchedule, type CronHumanLang } from '@shared/cronHumanize';
 import { redactCommandKeywordSecrets, redactCredentialText } from '@shared/security/secretPatterns';
 import { cronEditorChromeZh } from '../../../i18n/cronEditorChrome';
+import { getCronScheduleCopy } from '../../../i18n/cronScheduleCopy';
+import { presentMorningTriageReadOnly } from '../../../i18n/morningTriageReadOnly';
 import { formatDateTime } from '../../../utils/formatDateTime';
 import { mailboxDisplayName } from '../../../utils/mailboxDisplayName';
 import { readWakeSkipFromResult } from '@shared/cronRunLedger';
@@ -103,6 +106,8 @@ export interface CronJobDraft {
   toolParametersText: string;
   agentType: string;
   agentPrompt: string;
+  /** Stored text when the editor presents an updated template sentence. Never sent as draft metadata. */
+  originalAgentPrompt?: string;
   agentContextText: string;
   agentRoleId?: string;
   agentLibraryProjectId?: string;
@@ -261,7 +266,8 @@ export function buildDraftFromJob(job: CronJobDefinition): CronJobDraft {
       const action = job.action as AgentAction;
       draft.actionType = 'agent';
       draft.agentType = action.agentType;
-      draft.agentPrompt = action.prompt;
+      draft.agentPrompt = presentMorningTriageReadOnly(action.prompt);
+      if (draft.agentPrompt !== action.prompt) draft.originalAgentPrompt = action.prompt;
       draft.agentContextText = stringifyJson(action.context);
       draft.agentRoleId = action.roleId ?? '';
       draft.agentLibraryProjectId = action.libraryProjectId ?? '';
@@ -525,7 +531,10 @@ export function buildCronJobInput(
     action = {
       type: 'agent',
       agentType: draft.agentType.trim(),
-      prompt: draft.agentPrompt.trim(),
+      // Keep the stored approval fingerprint when only other fields were edited.
+      prompt: isEditing && draft.originalAgentPrompt !== undefined
+        && draft.agentPrompt === presentMorningTriageReadOnly(draft.originalAgentPrompt)
+        ? draft.originalAgentPrompt : draft.agentPrompt.trim(),
       context: parseJsonValue(draft.agentContextText, 'Agent context') as Record<string, unknown>,
       roleId: draft.agentRoleId?.trim() || undefined,
       libraryProjectId: draft.agentLibraryProjectId?.trim() || undefined,
@@ -601,7 +610,7 @@ export function formatDuration(ms: number | null | undefined, lang: CronHumanLan
   if (ms === 0) return '0s';
   if (ms < 1000) return '<1s';
   const total = Math.round(ms / 1000);
-  const units = zh ? ['天', '小时', '分', '秒'] : ['d', 'h', 'm', 's'];
+  const units = getCronScheduleCopy(lang).durationUnits;
   const sizes = [86400, 3600, 60, 1];
   const start = sizes.findIndex((size) => total >= size);
   const major = Math.floor(total / sizes[start]);
@@ -633,12 +642,13 @@ export function formatScheduleSummary(
   lang: CronHumanLang,
   eventNames?: EventScheduleDisplayNames,
 ): string {
+  const copy = getCronScheduleCopy(lang).scheduleSummary;
   switch (job.schedule.type) {
     case 'at':
-      return `一次性 · ${formatDateTime(job.schedule.datetime, lang)}`;
+      return copy.oneTime(formatDateTime(job.schedule.datetime, lang));
     case 'every': {
       if ((job.schedule.unit as string) === 'weeks') {
-        return `不支持的周间隔 · ${job.schedule.interval} weeks`;
+        return copy.unsupportedWeeks(job.schedule.interval);
       }
       return humanizeEverySchedule(job.schedule.interval, job.schedule.unit, lang);
     }
@@ -648,23 +658,20 @@ export function formatScheduleSummary(
     case 'event': {
       // webhook 源：绑定是 hook URL，没有账号/会话维度可陈述。
       if (job.schedule.source === 'webhook') {
-        return lang === 'en' ? 'Webhook delivery' : 'Webhook 投递';
+        return copy.webhookDelivery;
       }
       // connector 源（mail）：账号是 Mail 账号名、绑定粒度是邮箱，不查通道目录。
       if (job.schedule.source === 'connector') {
-        const mailLabel = lang === 'en' ? 'Mail message' : '邮件消息';
         const mailbox = mailboxDisplayName(job.schedule.mailbox ?? CRON_EVENT_TRIGGER.DEFAULT_MAILBOX, lang);
-        return `${mailLabel} · ${job.schedule.accountId} · ${mailbox}`;
+        return `${copy.mailMessage} · ${job.schedule.accountId} · ${mailbox}`;
       }
       // 显示名优先（通道目录里的账号名/群名），目录没有或还没加载完才回落 id；
       // chatId 缺省 = 该账号任意会话。
-      const eventLabel = lang === 'en' ? 'Channel message' : '通道消息';
-      const anyChatLabel = lang === 'en' ? 'any chat' : '任意会话';
       const accountDisplay = eventNames?.accountName || job.schedule.accountId;
       const chatDisplay = job.schedule.chatId
         ? (eventNames?.chatName || job.schedule.chatId)
-        : anyChatLabel;
-      return `${eventLabel} · ${accountDisplay} · ${chatDisplay}`;
+        : copy.anyChat;
+      return `${copy.channelMessage} · ${accountDisplay} · ${chatDisplay}`;
     }
     default:
       return job.scheduleType;
@@ -687,6 +694,7 @@ export function formatActionSummary(job: CronJobDefinition, lang: CronHumanLang)
       return `${job.action.method} ${job.action.url}`;
     case 'ipc':
       return job.action.channel;
+    case 'demonstration': return redactCronDisplayText(job.name);
     case 'role-wake':
       return roleWakeActionLabel(lang);
     default:
@@ -694,52 +702,56 @@ export function formatActionSummary(job: CronJobDefinition, lang: CronHumanLang)
   }
 }
 
-/** Renderer-only masking for user-visible automation text; stored actions stay byte-identical. */
+/** Renderer-only cleanup for user-visible automation text; stored actions stay byte-identical. */
 export function redactCronDisplayText(value: string): string {
   return redactCommandKeywordSecrets(
-    redactCredentialText(value, { redacted: '***REDACTED***' }),
+    redactCredentialText(presentMorningTriageReadOnly(value), { redacted: '***REDACTED***' }),
     { redacted: '***REDACTED***' },
   );
 }
 
-function getExecutionStatusMeta(status: CronJobStatus): { label: string; className: string } {
+function getExecutionStatusClassName(status: Exclude<CronJobStatus, 'incomplete'>): string {
   switch (status) {
     case 'completed':
-      return { label: '成功', className: 'text-badge-success bg-emerald-500/10' };
+      return 'text-badge-success bg-emerald-500/10';
     case 'running':
-      return { label: '运行中', className: 'text-badge-info bg-blue-500/10' };
+      return 'text-badge-info bg-blue-500/10';
     case 'failed':
-      return { label: '失败', className: 'text-badge-danger bg-red-500/10' };
+      return 'text-badge-danger bg-red-500/10';
     case 'cancelled':
-      return { label: '已取消', className: 'text-zinc-300 bg-zinc-500/10' };
+      return 'text-zinc-300 bg-zinc-500/10';
     case 'paused':
-      return { label: '已暂停', className: 'text-badge-warning bg-yellow-500/10' };
+      return 'text-badge-warning bg-yellow-500/10';
     case 'interrupted':
-      return { label: '已中断', className: 'text-badge-warning bg-orange-500/10' };
+      return 'text-badge-warning bg-orange-500/10';
     default:
-      return { label: '待执行', className: 'text-zinc-300 bg-zinc-500/10' };
+      return 'text-zinc-300 bg-zinc-500/10';
   }
 }
 
-/**
- * 完成态运行是否要按「需处理」呈现（N-CRON-RUN-COMPLETED-BUT-DENIED）：结果带
- * permissionDenied 标记 = 有命令没获批准且没有产出。状态仍是 completed——调用方
- * 只换徽章文案与配色，不改任何状态语义。旧结果无标记恒 false（绿色成功不变）。
- */
+// Preserve the denial reason and retry action even when the agent reports not_done.
 export function isPermissionDeniedExecution(
   execution: Pick<CronJobExecution, 'status' | 'result'>,
 ): boolean {
   const result = execution.result;
-  return execution.status === 'completed'
+  return hasCronRunResult(execution.status)
     && typeof result === 'object' && result !== null
     && isCronPermissionDeniedMarker((result as { permissionDenied?: unknown }).permissionDenied);
 }
 
-export function prettyJson(value: unknown): string {
+function resultFieldForDisplay(key: string, value: unknown): unknown {
+  return typeof value === 'string' && (key === 'summary' || key === 'fullSummary' || key === 'alertReason')
+    ? hideReceiptUrgency(value)
+    : value;
+}
+
+export function prettyJson(value: unknown, mode: 'folded' | 'display' = 'display'): string {
   if (value == null) return '—';
   if (typeof value === 'string') return value;
   try {
-    return JSON.stringify(value, null, 2);
+    return mode === 'folded'
+      ? JSON.stringify(value, null, 2)
+      : JSON.stringify(value, resultFieldForDisplay, 2);
   } catch {
     return String(value);
   }
@@ -748,7 +760,7 @@ export function prettyJson(value: unknown): string {
 /** Shared localized verdict for run rows, run details and latest-run summaries. */
 export function getLatestExecutionStatus(
   execution: CronJobExecution | null | undefined,
-  copy: { status: Record<CronJobStatus | 'none', string>; permissionDeniedBadge: string; incompleteBadge: string; partialReportBadge?: string },
+  copy: { status: Record<Exclude<CronJobStatus, 'incomplete'> | 'none', string>; permissionDeniedBadge: string; incompleteBadge: string; partialReportBadge?: string },
   wakeCopy?: { skippedBadge: string },
 ): { label: string; className: string } {
   if (!execution) {
@@ -764,8 +776,9 @@ export function getLatestExecutionStatus(
   if (wakeCopy && readWakeSkipFromResult(execution.result)) {
     return { label: wakeCopy.skippedBadge, className: 'text-zinc-300 bg-zinc-500/10' };
   }
-  if (execution.status === 'completed' && execution.runsOn !== 'cloud' && isIncompleteCronResult(execution.result)) {
+  if (execution.status === 'incomplete'
+    || (execution.status === 'completed' && execution.runsOn !== 'cloud' && isIncompleteCronResult(execution.result))) {
     return { label: copy.incompleteBadge, className: 'text-badge-warning bg-amber-500/10' };
   }
-  return { label: copy.status[execution.status], className: getExecutionStatusMeta(execution.status).className };
+  return { label: copy.status[execution.status], className: getExecutionStatusClassName(execution.status) };
 }

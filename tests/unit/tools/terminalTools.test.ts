@@ -296,7 +296,7 @@ describe('terminal_write through ToolExecutor and the protocol registry', () => 
     expect(written).toEqual([]);
   });
 
-  it('asks only once in Ask every time mode when a bad session_id retry falls back to the live conversation terminal', async () => {
+  it('asks only once in the default mode when a bad session_id retry falls back to the live conversation terminal', async () => {
     const command = "printf 'NEO-ALLOW-9357-B'";
     const requestPermission = vi.fn<(request: PermissionRequestData) => Promise<RequestPermissionResult>>()
       .mockResolvedValueOnce(allowOnce)

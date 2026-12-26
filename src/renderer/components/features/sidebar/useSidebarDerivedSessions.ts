@@ -4,6 +4,7 @@ import type { AgentTrajectorySessionQualitySummary } from '@shared/contract/agen
 import type { AdminReviewQueueItem } from '@shared/contract/productClosure';
 import type { BackgroundSessionInfo } from '@shared/contract/sessionState';
 import type { CrossSessionSearchProjectScope, CrossSessionSearchResults, SessionReviewItemsRequest } from '@shared/ipc/types';
+import { useProjectNameStore } from '../../../stores/projectNameStore';
 import { isBlankNewSession, useSessionStore, type SessionWithMeta } from '../../../stores/sessionStore';
 import { useSessionUIStore, type TrajectoryReviewFilter } from '../../../stores/sessionUIStore';
 import { useAppStore } from '../../../stores/appStore';
@@ -15,7 +16,7 @@ import ipcService from '../../../services/ipcService';
 import { createLogger } from '../../../utils/logger';
 import { groupByWorkspace } from '../../../utils/workspaceGrouping';
 import { DEFAULT_MODEL, DEFAULT_PROVIDER, DESIGN_WORKSPACE } from '@shared/constants';
-import { primarySourceFolderMissing, type SidebarProjectMeta } from '../../../utils/sidebarProjectSummary';
+import { type SidebarProjectMeta } from '../../../utils/sidebarProjectSummary';
 import {
   buildSessionSearchText,
   getSessionStatusPresentation,
@@ -35,7 +36,7 @@ import {
   type SidebarSearchScope,
 } from '../../../utils/sidebarMessageSearch';
 import { buildSessionReplayEvidenceMap } from '../../../utils/sessionReplayEvidence';
-import { getProjectArtifacts, getProjectDetail } from '../../../services/projectClient';
+import { useSidebarProjectSummaries } from './useSidebarProjectSummaries';
 import {
   hideArchivedCollaborationSpaces,
   mergeEmptyCollaborationSpaces,
@@ -159,8 +160,8 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
   );
 
   const replayEvidenceBySessionId = useMemo(
-    () => buildSessionReplayEvidenceMap(workflowRuns, durableBackgroundTasks, t),
-    [durableBackgroundTasks, workflowRuns, t],
+    () => buildSessionReplayEvidenceMap(workflowRuns, durableBackgroundTasks, t, language),
+    [durableBackgroundTasks, language, t, workflowRuns],
   );
 
   const durableWaitingApprovalSessionIds = useMemo(
@@ -324,7 +325,7 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
             throw new Error('SESSION_SEARCH returned no result payload');
           }
           const messageHits = typedResults.results.filter((item) => item.sessionArchived !== true);
-          setMessageSearchHitsBySessionId(buildSidebarMessageSearchHitGroups(messageHits));
+          setMessageSearchHitsBySessionId(buildSidebarMessageSearchHitGroups(messageHits, undefined, 3, language));
           const remote = new Map<string, SessionWithMeta>();
           for (const item of messageHits) {
             if (item.sessionTitle === undefined || remote.has(item.sessionId)) continue;
@@ -362,7 +363,7 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
       cancelled = true;
       clearTimeout(timer);
     };
-  }, [projectScopeKey, searchQuery]);
+  }, [language, projectScopeKey, searchQuery]);
 
   const hasActiveTrajectoryFilter =
     trajectoryTierFilter !== 'all' || trajectoryFailureFilter !== 'all' || trajectoryReviewFilter !== 'all';
@@ -631,16 +632,22 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
       ).sort(),
     [groupedWithEmptySpaces],
   );
-  const [projectMetaById, setProjectMetaById] = useState<Record<string, SidebarProjectMeta>>({});
-  // visibleProjectIds 已 .sort()，join 成内容稳定 key：活动轮里每条 SSE 事件都会重建
-  // workspaceGroupedSessions → visibleProjectIds 变成新数组引用（内容不变）。若直接以数组引用做
-  // effect 依赖，会随每个 token 重拉 project detail/artifacts 打爆 socket 池（ERR_INSUFFICIENT_RESOURCES）。
-  // 与下方 visibleSessionIdsKey / trajectoryQualityCandidateKey 同款处理。
-  const visibleProjectIdsKey = visibleProjectIds.join('\n');
+  // The sidebar also shows unsent drafts. Typing or clearing a draft must
+  // not count as adding or removing a session before its first send.
+  const projectSessions = useMemo(
+    () => sessions.filter((session) => !isBlankNewSession(session, language)),
+    [sessions, language],
+  );
+  const { projectMetaById, setProjectMetaById } = useSidebarProjectSummaries(
+    visibleProjectIds.join('\n'), collaborationSpaceRevision, projectSessions, sessionStates,
+  );
   const projectMetaForDisplay = useMemo(
     () => overlaySpaceCatalogMeta(projectMetaById, collaborationSpaces),
     [collaborationSpaces, projectMetaById],
   );
+  useEffect(() => {
+    useProjectNameStore.getState().remember(projectMetaForDisplay);
+  }, [projectMetaForDisplay]);
   // 已归档空间的目录行只用在这里：详情没到也能认出它已归档，组连同会话一起隐藏；不进展示用的 meta。
   const workspaceGroupedSessions = useMemo(
     () => hideArchivedCollaborationSpaces(
@@ -654,92 +661,6 @@ export function useSidebarDerivedSessions(params: UseSidebarDerivedSessionsParam
     [workspaceGroupedSessions],
   );
   const visibleSessionIdsKey = visibleSessionIds.join('\n');
-
-  useEffect(() => {
-    if (visibleProjectIds.length === 0) {
-      setProjectMetaById({});
-      return undefined;
-    }
-
-    let cancelled = false;
-    void Promise.all(
-      visibleProjectIds.map(async (projectId): Promise<[string, SidebarProjectMeta] | null> => {
-        try {
-          const [detail, artifacts] = await Promise.all([getProjectDetail(projectId), getProjectArtifacts(projectId)]);
-          const visibleGoals = detail.goals.filter((goal) => goal.status !== 'archived');
-          const activeGoals = visibleGoals.filter((goal) => goal.status === 'active');
-          const sortedGoals = [...visibleGoals].sort((left, right) => {
-            const statusRank = (status: typeof left.status) => (status === 'active' ? 0 : status === 'aborted' ? 1 : 2);
-            const rankDiff = statusRank(left.status) - statusRank(right.status);
-            if (rankDiff !== 0) return rankDiff;
-            return (right.updatedAt || 0) - (left.updatedAt || 0);
-          });
-          return [
-            projectId,
-            {
-              name: detail.project.name,
-              primaryPath: detail.sources.find((source) => source.role === 'primary')?.path
-                || detail.project.workspacePath || undefined,
-              status: detail.project.status,
-              description: detail.project.description,
-              spacePromotedAt: detail.project.spacePromotedAt ?? null,
-              cloudProjectId: detail.project.cloudProjectId ?? null,
-              goalCount: visibleGoals.length,
-              activeGoalTitles: activeGoals.map((goal) => goal.goal),
-              goals: sortedGoals.slice(0, 5).map((goal) => ({
-                id: goal.id,
-                title: goal.goal,
-                verify: goal.verify,
-                review: goal.review,
-                status: goal.status,
-                updatedAt: goal.updatedAt,
-                lastRunSessionId: goal.lastRunSessionId,
-              })),
-              roleCount: detail.roles.length,
-              roleIds: detail.roles.map((role) => role.roleId),
-              artifactCount: artifacts.length,
-              recentArtifactTitles: artifacts.map((artifact) => artifact.title || artifact.kind),
-              recentArtifacts: artifacts.slice(0, 5).map((artifact) => ({
-                id: artifact.id,
-                sessionId: artifact.sessionId,
-                messageId: artifact.messageId,
-                title: artifact.title || artifact.kind,
-                kind: artifact.kind,
-                sessionTitle: artifact.sessionTitle,
-                createdAt: artifact.createdAt,
-                path: artifact.path,
-                url: artifact.url,
-                toolCallId: artifact.toolCallId,
-                toolName: artifact.toolName,
-                previewItemId: artifact.previewItemId,
-              })),
-              sessionCount: detail.sessionIds.length,
-              updatedAt: detail.project.updatedAt,
-              folderMissing: primarySourceFolderMissing(detail.sources),
-            },
-          ];
-        } catch (error) {
-          logger.warn('Failed to load sidebar project summary', {
-            projectId,
-            errorMessage: error instanceof Error ? error.message : String(error),
-          });
-          return null;
-        }
-      }),
-    ).then((entries) => {
-      if (cancelled) return;
-      setProjectMetaById(
-        Object.fromEntries(entries.filter((entry): entry is [string, SidebarProjectMeta] => entry !== null)),
-      );
-    });
-
-    return () => {
-      cancelled = true;
-    };
-    // 依赖 visibleProjectIdsKey（内容稳定）而非 visibleProjectIds（每次渲染新引用），
-    // 否则活动轮里每个 SSE tick 都会重拉 → 请求风暴。
-    // collaborationSpaceRevision：改名/归档/删除后 id 集合可能不变，仍要重拉详情。
-  }, [collaborationSpaceRevision, visibleProjectIdsKey]);
 
   useEffect(() => {
     if (!canOpenSessionReplay || visibleSessionIds.length === 0) {

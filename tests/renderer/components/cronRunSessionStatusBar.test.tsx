@@ -41,6 +41,8 @@ vi.mock('../../../src/renderer/services/sessionAutomationClient', () => ({
   },
 }));
 
+import { parseCronRunDigest } from '../../../src/shared/cronRunDigest';
+import { CronRunMessageFrame } from '../../../src/renderer/components/features/chat/MessageBubble/CronRunMessageFrame';
 import { CronRunSessionStatusBar } from '../../../src/renderer/components/features/chat/CronRunSessionStatusBar';
 import { CronRunSessionIntro } from '../../../src/renderer/components/features/chat/CronRunSessionIntro';
 import {
@@ -182,7 +184,7 @@ describe('deriveCronRunStatusLine（纯判定）', () => {
     expect(statusForError('')).toBe('failed-generic');
     expect(statusForError('Command failed: exit code 1')).toBe('failed-generic');
     expect(statusForError('429 Too Many Requests')).toBe('failed-generic');
-    expect(statusForError('Execution timed out after 60000ms')).toBe('failed-generic');
+    expect(statusForError('Execution timed out after 60000ms')).toBe('failed-timeout');
   });
 
   it('裸 "Permission denied" 是 shell/文件系统权限错，不算「命令被拒绝」（review r6）', () => {
@@ -310,6 +312,7 @@ describe('CronRunSessionStatusBar（组件）', () => {
     expect(screen.getByTestId('cron-run-status-text').textContent).toContain('等你确认');
     expect(screen.getByTestId('cron-run-status-text').textContent).toContain('运行命令');
     expect(screen.queryByTestId('cron-run-command')).toBeNull();
+    expect(screen.queryByTestId('cron-run-approval-detail')).toBeNull();
     const toggle = screen.getByTestId('cron-run-command-toggle');
     expect(toggle.getAttribute('aria-expanded')).toBe('false');
     fireEvent.click(toggle);
@@ -327,6 +330,25 @@ describe('CronRunSessionStatusBar（组件）', () => {
     await waitFor(() => {
       expect(invokeMock).toHaveBeenCalledWith(IPC_CHANNELS.AGENT_PERMISSION_RESPONSE, 'req-1', 'deny', 'session-1');
     });
+  });
+
+  it.each([
+    ['zh', '等你确认：写入金山文档', '文件「周报.xlsx」 · 工作表「Sheet1」 · A1 → 已确认'],
+    ['en', 'Needs your approval: Write to Kingsoft Docs', 'File "Weekly.xlsx" · Sheet "Sheet1" · A1 → Confirmed'],
+  ] as const)('%s: a connector write says what it changes next to the approve button, without the tool name', async (language, line, argsPreview) => {
+    useAppStore.setState({ language });
+    showSession(cronRunSession);
+    getExecutionsMock.mockResolvedValue([makeExecution({ status: 'running' })]);
+    listParkedApprovalsMock.mockResolvedValue([{
+      id: 'req-write', kind: 'tool_approval', sessionId: 'session-1', tool: 'mcp__kdocs__sheet.update_range_data',
+      requestedAt: Date.now() - 5_000, status: 'pending', argsPreview,
+    }]);
+    render(<CronRunSessionStatusBar sessionId="session-1" />);
+    expect((await screen.findByTestId('cron-run-approval-detail')).textContent).toBe(argsPreview);
+    expect(screen.getByTestId('cron-run-status-text').textContent).toBe(line);
+    expect(screen.getByTestId('cron-run-status').textContent).not.toMatch(/sheet\.update_range_data|mcp__/);
+    expect(screen.getByTestId('cron-run-status').contains(screen.getByTestId('cron-run-approval-detail'))).toBe(true);
+    expect(screen.queryByTestId('cron-run-command-toggle')).toBeNull();
   });
 
   it('等批准：en 用半角冒号模板，整行无 CJK 字符或全角标点（N-FIX-EN-UI-HARDCODED-ZH-SYSTEMIC-FU3）', async () => {
@@ -589,6 +611,22 @@ describe('CronRunSessionStatusBar（组件）', () => {
     });
   });
 
+  it.each([
+    ['zh', 'Cron job run exceeded its 4.2s time limit.', '本次执行超过了任务的 4.2 秒时限', '运行记录'],
+    ['en', 'Cron job run exceeded its 4.2s time limit.', 'This run exceeded the task time limit of 4.2s', 'Run history'],
+    ['zh', 'Execution timed out after 60000ms', '这次运行超时被停了', '运行记录'],
+  ] as const)('localizes a timeout in %s for %s', async (language, error, label, history) => {
+    showSession(cronRunSession);
+    useAppStore.setState({ language });
+    getExecutionsMock.mockResolvedValue([makeExecution({ status: 'failed', error })]);
+    render(<CronRunSessionStatusBar sessionId="session-1" />);
+    const node = await screen.findByTestId('cron-run-status');
+    expect(screen.getByTestId('cron-run-status-text').textContent).toBe(label);
+    expect(node.textContent).not.toContain(error);
+    expect(node.textContent).toContain(history);
+    expect(screen.getByTestId('cron-run-status-rerun')).toBeTruthy();
+  });
+
   it('失败（其他原因）：显示「没跑成」，绝不把裸 error 串吐到状态行 + 再跑一次走 triggerJob', async () => {
     showSession(cronRunSession);
     getExecutionsMock.mockResolvedValue([
@@ -619,6 +657,24 @@ describe('CronRunSessionStatusBar（组件）', () => {
       expect(triggerJobMock).toHaveBeenCalledWith('job-1');
     });
   });
+
+  it.each([['zh', '未完成'], ['en', 'Incomplete']] as const)(
+    'shows the incomplete verdict and calendar read reason together (%s)', async (language, label) => {
+      useAppStore.setState({ language });
+      showSession(cronRunSession);
+      const reason = '已连接的日历读取时连接中断';
+      const source = `<cron_summary>outcome 判定：${reason}，邮件汇总任务已完成。\noutcome: not_done</cron_summary>`;
+      const digest = parseCronRunDigest(source);
+      getExecutionsMock.mockResolvedValue([makeExecution({ status: 'completed', result: { digest } })]);
+      render(<>
+        <CronRunSessionStatusBar sessionId="session-1" />
+        <CronRunMessageFrame sessionId="session-1" source={source} renderSlice={(text) => text} />
+      </>);
+      expect((await screen.findByTestId('cron-run-status-text')).textContent).toBe(label);
+      expect(screen.getByTestId('cron-run-summary').textContent).toContain(reason);
+      expect(screen.getByTestId('cron-run-summary').textContent).not.toMatch(/outcome|not_done/i);
+    },
+  );
 
   it('已完成：显示用时', async () => {
     showSession(cronRunSession);

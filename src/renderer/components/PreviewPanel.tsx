@@ -3,7 +3,7 @@
 // ============================================================================
 
 import './reportPreview.css';
-import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
+import React, { Suspense, lazy, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { Archive, Check, ChevronDown, File, Folder, X, RefreshCw, ExternalLink, Maximize2, Minimize2, Camera, Save, FolderOpen, Presentation, MousePointerClick, MoreHorizontal } from 'lucide-react';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { useAppStore } from '../stores/appStore';
@@ -14,7 +14,7 @@ import { isWebMode, copyPathToClipboard } from '../utils/platform';
 import { formatPathForDisplay } from '../utils/formatPathForDisplay';
 import { toolScreenshotDisplayName } from '../utils/toolScreenshotLabel';
 import { inlineHtmlAssets } from '../utils/inlineHtmlAssets';
-import { resolveFileUrl } from '../utils/resolveFileUrl';
+import { namedPdfPreviewUrl, resolveFileUrl } from '../utils/resolveFileUrl';
 import { revealNativePath } from '../services/tauriPluginFacade';
 import { DocumentBlock } from './features/chat/MessageBubble/DocumentBlock';
 import { SpreadsheetBlock } from './features/chat/MessageBubble/SpreadsheetBlock';
@@ -26,11 +26,11 @@ import { htmlLocalityLocationLabel } from '../utils/htmlLocality';
 import {
   ARTIFACT_PREVIEW_SANDBOX,
   clearPreviewFrameSelection,
-  createPreviewFrameDocument,
-  readPreviewFrameSelection,
+  readPreviewFrameSelection, rememberPreviewFrameScroll, restorePreviewFrameScroll,
   sendPreviewFrameSelectionMode,
 } from '../utils/previewFrameBridge';
 import { usePreviewLongScreenshotExport } from '../hooks/usePreviewLongScreenshotExport';
+import { usePreviewFrameUserState } from '../utils/previewFrameUserState';
 import { loadPreviewFrameCaptureSource } from '../utils/previewFrameCaptureSource';
 import { DeliverableStatusBadge } from './DeliverableStatusBadge';
 import { ArtifactStandingRefresh, type ArtifactStandingRefreshHandle } from './ArtifactStandingRefresh';
@@ -311,13 +311,11 @@ export function PresentationPreview({ content }: { content: string }) {
 }
 
 export function StaticHtmlPreview({
-  html,
-  filePath,
-  iframeRef,
-  title,
+  html, filePath, publishedVersion, iframeRef, title,
 }: {
   html: string;
   filePath: string;
+  publishedVersion?: number;
   iframeRef: React.RefObject<HTMLIFrameElement | null>;
   title: string;
 }) {
@@ -335,10 +333,8 @@ export function StaticHtmlPreview({
     );
     return () => { active = false; };
   }, [captureSource, requiresCaptureBootstrap]);
-  const frameDocument = useMemo(() => {
-    if (requiresCaptureBootstrap && captureSource === undefined) return null;
-    return createPreviewFrameDocument(html, captureSource || undefined);
-  }, [captureSource, filePath, html, requiresCaptureBootstrap]);
+  const frameDocument = usePreviewFrameUserState(html, filePath, publishedVersion, iframeRef,
+    captureSource || undefined, requiresCaptureBootstrap && captureSource === undefined);
   const revision = frameDocument?.revision ?? 0;
   const [selection, setSelection] = useState<{ revision: number; anchor: HtmlLocalityAnchor } | null>(null);
 
@@ -354,8 +350,9 @@ export function StaticHtmlPreview({
   };
 
   useEffect(() => {
-    if (!selectionMode) return;
     const handleMessage = (event: MessageEvent<unknown>) => {
+      rememberPreviewFrameScroll(event, iframeRef.current, revision);
+      if (!selectionMode) return;
       const next = readPreviewFrameSelection(event, iframeRef.current, revision);
       if (next === undefined) return;
       setSelection(next ? {
@@ -399,15 +396,16 @@ export function StaticHtmlPreview({
           sandbox={ARTIFACT_PREVIEW_SANDBOX}
           allow="fullscreen *; gamepad; autoplay"
           allowFullScreen
-          onLoad={() => {
+          onLoad={({ currentTarget }) => {
+            restorePreviewFrameScroll(currentTarget, revision, filePath, publishedVersion);
             setSelection(null);
             sendPreviewFrameSelectionMode(iframeRef.current, selectionMode);
           }}
         />
       )}
       {selection?.revision === revision && (
-        <div className="flex shrink-0 items-center gap-2 border-t border-zinc-700 bg-zinc-900 px-3 py-2">
-          <div className="min-w-0 flex-1">
+        <div className="flex shrink-0 flex-wrap items-center justify-end gap-2 border-t border-zinc-700 bg-zinc-900 px-3 py-2">
+          <div className="min-w-0 grow shrink basis-80">
             <LocalityFeedbackBar
               anchor={selection.anchor}
               locationLabel={htmlLocalityLocationLabel(selection.anchor, pv.htmlElementFallback)}
@@ -418,7 +416,7 @@ export function StaticHtmlPreview({
           <button
             type="button"
             onClick={clearSelection}
-            className="shrink-0 rounded px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
+            className="shrink-0 whitespace-nowrap rounded px-2 py-1 text-xs text-zinc-400 hover:bg-zinc-800 hover:text-zinc-200"
           >
             {pv.clearSelection}
           </button>
@@ -450,6 +448,13 @@ export const PreviewPanel: React.FC = () => {
   const followPaused = useArtifactFollowStore((state) => currentSessionId ? state.pausedSessionIds.has(currentSessionId) : false);
   const setSessionPaused = useArtifactFollowStore((state) => state.setSessionPaused);
   const clearFollowAttention = useArtifactFollowStore((state) => state.clearAttention);
+  const setActiveMediaPlaybackPath = useArtifactFollowStore((state) => state.setActiveMediaPlaybackPath);
+
+  useEffect(() => () => {
+    if (previewFilePath && useArtifactFollowStore.getState().activeMediaPlaybackPath === previewFilePath) {
+      setActiveMediaPlaybackPath(null);
+    }
+  }, [previewFilePath, setActiveMediaPlaybackPath]);
 
   const [isSaving, setIsSaving] = useState(false);
   const [isLoading, setIsLoading] = useState(false);
@@ -468,7 +473,8 @@ export const PreviewPanel: React.FC = () => {
   const [moreActionsOpen, setMoreActionsOpen] = useState(false);
   const [versionsOpen, setVersionsOpen] = useState(false);
   const [publishInfo, setPublishInfo] = useState<DeliverablePublishInfo | null>(null);
-  const [selectedPublishedVersion, setSelectedPublishedVersion] = useState<PublishedDeliverableVersion | null>(null);
+  const selectedPublishedVersion = activeTab?.selectedPublishedVersion ?? null;
+  const requestPreviewReload = useAppStore((s) => s.requestPreviewReload);
   const { fileMetadata, refreshFileMetadata } = usePreviewFileMetadata(previewFilePath);
   const moreActionsRef = useRef<HTMLDivElement | null>(null);
   const versionsRef = useRef<HTMLDivElement | null>(null);
@@ -498,7 +504,6 @@ export const PreviewPanel: React.FC = () => {
   const viewingPublishedVersion = selectedPublishedVersion !== null || directPublishedVersion !== undefined;
 
   useEffect(() => {
-    setSelectedPublishedVersion(null);
     setVersionsOpen(false);
     if (!previewFilePath || isVirtual || directPublishedVersion) {
       setPublishInfo(null);
@@ -509,7 +514,7 @@ export const PreviewPanel: React.FC = () => {
       .then((info) => { if (!cancelled) setPublishInfo(info); })
       .catch(() => { if (!cancelled) setPublishInfo(null); });
     return () => { cancelled = true; };
-  }, [previewFilePath, isVirtual, directPublishedVersion]);
+  }, [previewFilePath, isVirtual, directPublishedVersion, activeTab?.reloadNonce]);
 
   useEffect(() => {
     if (!moreActionsOpen && !versionsOpen) return;
@@ -528,11 +533,19 @@ export const PreviewPanel: React.FC = () => {
     };
   }, [moreActionsOpen, versionsOpen]);
 
+  // Invalidate outstanding reads even when switching back to the same tab.
+  const tabGeneration = useRef(0);
+  useLayoutEffect(() => {
+    setErrorState(null);
+    setIsLoading(false);
+    setPreviewHtml(null);
+    return () => { tabGeneration.current++; };
+  }, [activePreviewTabId]);
+
   // Load content when the active tab changes and hasn't been loaded yet.
   useEffect(() => {
-    if (!activeTab) return;
-    if (activeTab.isLoaded) return;
-    void loadContent(activeTab.id, activeTab.path);
+    if (!activeTab || activeTab.isLoaded) return;
+    void loadContent(activeTab.id, selectedPublishedVersion?.snapshotPath ?? activeTab.path);
   }, [activeTab?.id, activeTab?.isLoaded, activeTab?.reloadNonce]);
 
   // 产物更新回执：只在同一 tab 的磁盘重载落地、且新内容不是用户刚看到/刚保存的
@@ -565,12 +578,19 @@ export const PreviewPanel: React.FC = () => {
   }, [content, previewFilePath, isHtml]);
 
   const loadContent = async (tabId: string, filePath: string) => {
+    const generation = tabGeneration.current;
+    const isCurrent = () => {
+      const state = useAppStore.getState();
+      return generation === tabGeneration.current && state.activePreviewTabId === tabId
+        && state.previewTabs.find((tab) => tab.id === tabId)?.reloadNonce === activeTab?.reloadNonce;
+    };
     setIsLoading(true);
     setErrorState(null);
     try {
       const formatted = await loadFormatPreview(filePath, invokeWorkspace);
+      let loaded: string;
       if (formatted !== null) {
-        markPreviewTabLoaded(tabId, formatted);
+        loaded = formatted;
       } else {
       const tabDispatch = previewDispatch(filePath);
       const isArchiveTab = tabDispatch.isArchive;
@@ -583,34 +603,42 @@ export const PreviewPanel: React.FC = () => {
           filePath,
           limit: 200,
         });
-        markPreviewTabLoaded(tabId, JSON.stringify(inspection, null, 2));
+        loaded = JSON.stringify(inspection, null, 2);
       } else if (isPresentationTab) {
         const preview = await invokeWorkspace<PresentationPagePreviewResult>('previewPresentation', { filePath });
-        markPreviewTabLoaded(tabId, JSON.stringify(preview, null, 2));
+        loaded = JSON.stringify(preview, null, 2);
       } else if (isDocxTab) {
         const result = await commandApi()?.extractDocxHtml(filePath);
         if (!result) throw new Error('DOCX preview extractor is unavailable');
-        markPreviewTabLoaded(tabId, buildDocxPreviewSpec(filePath, result));
+        loaded = buildDocxPreviewSpec(filePath, result);
       } else if (isExcelTab) {
         const result = await commandApi()?.extractExcelJson(filePath);
         if (!result) throw new Error('Excel preview extractor is unavailable');
-        markPreviewTabLoaded(tabId, buildExcelPreviewSpec(filePath, result));
+        loaded = buildExcelPreviewSpec(filePath, result);
       } else if (isBinaryTab) {
-        // Media: fetch as base64 + mime, store the data: URL as content. It
-        // never diverges from savedContent (read-only), so isDirty stays false.
-        const binary = await invokeWorkspace<{ base64: string; mimeType: string }>(
-          'readBinary', { filePath },
-        );
-        const dataUrl = `data:${binary.mimeType};base64,${binary.base64}`;
-        markPreviewTabLoaded(tabId, dataUrl);
+        // PDF 能走同源地址就不读 base64：查看器标题栏显示文件名，大文件也不用整份塞进内存。
+        const namedPdf = tabDispatch.isPdf ? await namedPdfPreviewUrl(filePath) : null;
+        if (namedPdf) {
+          loaded = namedPdf;
+        } else {
+          // Media: fetch as base64 + mime, store the data: URL as content. It
+          // never diverges from savedContent (read-only), so isDirty stays false.
+          const binary = await invokeWorkspace<{ base64: string; mimeType: string }>(
+            'readBinary', { filePath },
+          );
+          loaded = `data:${binary.mimeType};base64,${binary.base64}`;
+        }
       } else {
         const fetched = await invokeWorkspace<string>('readFile', { filePath });
         // readFile returns '' for empty files — that's valid content, not an error.
-        markPreviewTabLoaded(tabId, fetched ?? '');
+        loaded = fetched ?? '';
       }
       }
+      if (!isCurrent()) return;
+      markPreviewTabLoaded(tabId, loaded);
       void refreshFileMetadata(filePath);
     } catch (err) {
+      if (!isCurrent()) return;
       logger.error('Failed to load file', err);
       const errorScreenshotName = toolScreenshotDisplayName(filePath, t.deliveryExperience, language);
       const displayName = errorScreenshotName ?? basename(filePath);
@@ -618,30 +646,31 @@ export const PreviewPanel: React.FC = () => {
       const originalName = basename(filePath.replaceAll('\\', '/'));
       setErrorState(message, errorScreenshotName && detail.toLowerCase().includes(originalName.toLowerCase()) ? message : detail);
     } finally {
-      setIsLoading(false);
+      if (isCurrent()) setIsLoading(false);
     }
   };
 
   const handleRefresh = () => {
-    if (activeTab) void loadContent(activeTab.id, selectedPublishedVersion?.snapshotPath ?? activeTab.path);
+    if (activeTab) requestPreviewReload(activeTab.id, selectedPublishedVersion);
   };
 
   const handleVersionSelect = (version: PublishedDeliverableVersion | null) => {
     if (!activeTab) return;
-    setSelectedPublishedVersion(version);
     setVersionsOpen(false);
-    void loadContent(activeTab.id, version?.snapshotPath ?? activeTab.path);
+    requestPreviewReload(activeTab.id, version);
   };
 
   const handleFollowToggle = () => {
     if (!currentSessionId || !activeTab) return;
     setSessionPaused(currentSessionId, !followPaused);
     if (!followPaused) return;
-    clearFollowAttention(currentSessionId, activeTab.path); void loadContent(activeTab.id, activeTab.path);
+    clearFollowAttention(currentSessionId, activeTab.path);
+    requestPreviewReload(activeTab.id, null);
   };
 
   const handleSave = async () => {
     if (!activeTab || !isDirty || isSaving || viewingPublishedVersion) return;
+    const generation = tabGeneration.current;
     setIsSaving(true);
     setErrorState(null);
     try {
@@ -651,6 +680,7 @@ export const PreviewPanel: React.FC = () => {
         .then(setPublishInfo)
         .catch(() => undefined);
     } catch (err) {
+      if (generation !== tabGeneration.current) return;
       logger.error('Failed to save file', err);
       const { message, detail } = toPreviewErrorState(err, pv.saveFailed);
       setErrorState(message, detail);
@@ -707,11 +737,15 @@ export const PreviewPanel: React.FC = () => {
   if (!activeTab) return null;
   if (activeTab.kind === 'liveDev') return null;
 
-  const completedMeta = artifactCompletionMeta({ entry: followEntry, metadata: fileMetadata, filePath: activeTab.path, language, label: pv.generationComplete });
+  const completedMeta = error
+    ? null
+    : artifactCompletionMeta({ entry: followEntry, metadata: fileMetadata, filePath: activeTab.path, language, label: pv.generationComplete });
   const copyPathTitle = previewFilePath ? formatPathForDisplay(previewFilePath) : activeTab.title;
-  const visibleFollowPhase = followEntry?.phase === 'generating' && sessionTurnActive
-    ? 'generating'
-    : followEntry?.phase ? 'complete' : undefined;
+  const visibleFollowPhase = error
+    ? undefined
+    : followEntry?.phase === 'generating' && sessionTurnActive
+      ? 'generating'
+      : followEntry?.phase ? 'complete' : undefined;
 
   return (
     <div
@@ -720,7 +754,7 @@ export const PreviewPanel: React.FC = () => {
       }`}
     >
       {/* Single header: semantic path first, one direct action, remaining actions in overflow. */}
-      <div className="flex items-center gap-2 bg-zinc-800 px-3 py-2">
+      <div className="flex flex-wrap items-center gap-2 bg-zinc-800 px-3 py-2">
         <button /* ds-allow:button: path is a copy target, not a generic action button */
           type="button"
           onClick={() => void handleCopyPath()}
@@ -772,7 +806,7 @@ export const PreviewPanel: React.FC = () => {
             )}
           </div>
         )}
-        {!isVirtual && previewFilePath && <ArtifactStandingRefresh ref={standingRefreshRef} filePath={previewFilePath} />}
+        {!isVirtual && previewFilePath && <ArtifactStandingRefresh key={previewFilePath} ref={standingRefreshRef} filePath={previewFilePath} groupingSourceSessionId={activeTab.artifactSessionId} reloadNonce={activeTab.reloadNonce} onUpdated={isHtml && !viewingPublishedVersion ? handleRefresh : undefined} />}
         {!isVirtual && (
           <button /* ds-allow:button: compact file-header icon action */
             type="button"
@@ -843,7 +877,7 @@ export const PreviewPanel: React.FC = () => {
           }
         }}
       >
-        {isLoading || (visibleFollowPhase === 'generating' && !activeTab.isLoaded) ? (
+        {isLoading || (!activeTab.isLoaded && (!error || visibleFollowPhase === 'generating')) ? (
           <ArtifactPreviewLoading label={visibleFollowPhase === 'generating' ? pv.waitingForFile : pv.loading} />
         ) : error ? (
           <PreviewErrorState message={error} detail={errorDetail} onRetry={handleRefresh} />
@@ -867,7 +901,22 @@ export const PreviewPanel: React.FC = () => {
               <div className="mb-3 truncate text-sm font-medium text-zinc-100">
                 {previewFilePath?.split('/').pop() || 'Audio preview'}
               </div>
-              <audio controls src={content} className="w-full" />
+              <audio
+                controls
+                src={content}
+                className="w-full"
+                onPlay={() => setActiveMediaPlaybackPath(previewFilePath)}
+                onPause={() => {
+                  if (useArtifactFollowStore.getState().activeMediaPlaybackPath === previewFilePath) {
+                    setActiveMediaPlaybackPath(null);
+                  }
+                }}
+                onEnded={() => {
+                  if (useArtifactFollowStore.getState().activeMediaPlaybackPath === previewFilePath) {
+                    setActiveMediaPlaybackPath(null);
+                  }
+                }}
+              />
             </div>
           </div>
         ) : isVideo ? (
@@ -876,6 +925,17 @@ export const PreviewPanel: React.FC = () => {
               controls
               src={content}
               className="max-h-full max-w-full rounded-lg border border-white/[0.08] bg-black"
+              onPlay={() => setActiveMediaPlaybackPath(previewFilePath)}
+              onPause={() => {
+                if (useArtifactFollowStore.getState().activeMediaPlaybackPath === previewFilePath) {
+                  setActiveMediaPlaybackPath(null);
+                }
+              }}
+              onEnded={() => {
+                if (useArtifactFollowStore.getState().activeMediaPlaybackPath === previewFilePath) {
+                  setActiveMediaPlaybackPath(null);
+                }
+              }}
             />
           </div>
         ) : isArchive ? (
@@ -960,7 +1020,7 @@ export const PreviewPanel: React.FC = () => {
           </Suspense>
         ) : isHtml ? (
           <StaticHtmlPreview
-            html={previewHtml ?? content}
+            html={previewHtml ?? content} publishedVersion={selectedPublishedVersion?.version}
             filePath={activeTab.path}
             iframeRef={iframeRef}
             title={pv.htmlPreviewTitle}

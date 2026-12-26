@@ -44,6 +44,10 @@ export const CRON_EVENT_TRIGGER = {
   DEFAULT_MAILBOX: 'INBOX',
   /** mail 源单次轮询拉取的邮件条数上限（list_messages 的 limit）。 */
   MAIL_POLL_LIST_LIMIT: 25,
+  /** One wider poll after a permission pause; also caps the connector's scan. */
+  MAIL_POLL_CATCH_UP_LIMIT: 100,
+  MAIL_ACCESS_OPEN_TIMEOUT_MS: 10_000,
+  MAIL_ACCESS_RECHECK_MS: 500,
   /** 每个 mail 任务持久化的已见邮件键上限。 */
   MAIL_WATERMARK_MAX_KEYS: 200,
   /** mail 轮询扫描 tick（毫秒）：到期任务的轮询由这个粒度驱动（任务增删改即时生效）。 */

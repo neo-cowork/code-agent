@@ -27,6 +27,7 @@ const AuthDomainRequestSchema = z.object({
     'signUpEmail',
     'updatePassword',
     'updateProfile',
+    'verifyResetCode',
   ]),
   payload: z.unknown().optional(),
   requestId: z.string().optional(),

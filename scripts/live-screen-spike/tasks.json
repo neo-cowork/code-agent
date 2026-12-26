@@ -1,0 +1,7 @@
+[
+  {"id":"open","targetApp":"Finder","text":"Open Calculator from the Applications folder in Finder."},
+  {"id":"form","targetApp":"Safari","text":"Fill the visible form with the name Test and the city London. Do not submit it."},
+  {"id":"find","targetApp":"Safari","text":"Find the word Privacy on the current web page."},
+  {"id":"draft","targetApp":"Notes","text":"Draft a message in Notes saying the meeting starts at noon. Do not send it."},
+  {"id":"switch","targetApp":"TextEdit","text":"Switch to the other open TextEdit window."}
+]

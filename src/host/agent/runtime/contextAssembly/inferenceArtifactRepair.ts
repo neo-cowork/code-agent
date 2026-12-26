@@ -191,6 +191,7 @@ export function emitAssistantMessageDelta(
   // 只有正文算回答进展；思考增量只说明模型还活着，单独计数（卡住提示据此说「在想、还没开始回答」）。
   if (path === 'content') noteStreamProgress(ctx.runtime.sessionId);
   else noteStreamThinking(ctx.runtime.sessionId);
+  const deltaSeq = ctx.runtime.turn.recordEmittedMessageDelta(path, text);
   ctx.runtime.onEvent({
     type: 'message_delta',
     data: {
@@ -200,7 +201,7 @@ export function emitAssistantMessageDelta(
       text,
       turnId: ctx.runtime.turn.currentTurnId,
       messageId: ctx.runtime.turn.currentTurnId,
-      deltaSeq: ctx.runtime.turn.nextMessageDeltaSeq(),
+      deltaSeq,
       ...(ctx.runtime.historyVisibility === 'meta' ? { isMeta: true } : {}),
     },
   });

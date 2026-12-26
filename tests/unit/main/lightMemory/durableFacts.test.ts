@@ -67,8 +67,10 @@ import {
 import { writeDurableFacts } from '../../../../src/host/lightMemory/durableFactWriter';
 import {
   rebuildLightMemoryIndex,
+  updateLightMemoryIndexPointers,
   writeLightMemoryFile,
 } from '../../../../src/host/lightMemory/lightMemoryIpc';
+import { memoryWriteModule } from '../../../../src/host/tools/modules/lightMemory/memoryWrite';
 import { SESSION_JUDGE } from '../../../../src/shared/constants';
 
 interface SummaryRunner {
@@ -394,8 +396,8 @@ describe('默认助手长期事实写回', () => {
   }
 
   /**
-   * origin/main 基线产物：main 的 writeDurableFacts 就是按这个入参形状直调
-   * writeLightMemoryFile（不传 status/supersedes）。r5 写入路径的逐字节一致
+   * 判断器写入的基线产物：origin/main 的入参形状（不传 status/supersedes），加上
+   * N-FIX-F14-MEMORY-PREFERENCE-LOSS 要求的 source: session-judge 行。r5 写入路径的逐字节一致
    * 以它为对照——多出来的任何 frontmatter 行（status/deprecated_by/…）都会红。
    */
   async function mainReference(fact: DurableFact): Promise<string> {
@@ -405,6 +407,7 @@ describe('默认助手长期事实写回', () => {
       description: fact.description,
       type: fact.type,
       content: fact.content,
+      source: 'session-judge',
     });
     return fs.readFile(path.join(memoryDir, file.filename), 'utf-8');
   }
@@ -522,11 +525,15 @@ describe('默认助手长期事实写回', () => {
     expect(await readIndex()).toContain('[fact-1.md]');
   });
 
+  // N-FIX-F14-MEMORY-PREFERENCE-LOSS：这组用例原先断言「同名无 source 的既有文件被判断器整文件替换」。
+  // 那正是 F14 夜跑红（main 3ee8837152，N-FIX-E2E-NIGHTLY-F14-20261125-FU1）的根因：用户确认的
+  // 周报规则文件（type: user、无 source）被判断器同名写覆盖成只剩一条事实。新契约：自动写入方只能
+  // 覆盖自己写的文件，别的文件原样保留，新文本存为 -pending- 候选。
   it.each([
     ['同名已存在 status=active 文件', 'active'],
     ['同名已存在 status=candidate 文件', 'candidate'],
     ['同名已存在无 status 行的存量文件', undefined],
-  ] as const)('r5：%s 被过门事实覆盖时与 main 行为一致（整文件重写、无 status 行、单文件单索引行）', async (_label, preexistingStatus) => {
+  ] as const)('r5：%s（无 source）不被过门事实覆盖：原文件逐字节不变，新文本转为候选', async (_label, preexistingStatus) => {
     await writeLightMemoryFile({
       filename: 'fact-1.md',
       name: '旧名称',
@@ -535,19 +542,77 @@ describe('默认助手长期事实写回', () => {
       content: '旧内容',
       ...(preexistingStatus === undefined ? {} : { status: preexistingStatus }),
     });
+    const before = await fs.readFile(path.join(memoryDir, 'fact-1.md'), 'utf-8');
     const fact = makeFact(1, { confidence: 0.9, content: '新内容' });
-    const reference = await mainReference(fact);
 
     const result = await writeDurableFacts([fact]);
 
-    // main 的语义：writeLightMemoryFile 按名原子覆盖——旧 frontmatter（含 status）
-    // 整体被本次写入的元数据替换，新文件没有 status 行，读侧按缺省 active 处理。
-    expect(result).toMatchObject({ written: 1, active: 1, skipped: 0, dropped: 0 });
-    expect(await listFactFiles(memoryDir)).toContain('fact-1.md');
-    expect(await listFactFiles(memoryDir)).toHaveLength(2); // fact-1.md + main-reference.md
-    expect(await fs.readFile(path.join(memoryDir, 'fact-1.md'), 'utf-8')).toBe(reference);
-    expect((await readFrontmatter('fact-1.md')).status).toBeUndefined();
-    expect(await readIndex()).toContain('[fact-1.md]');
+    expect(result).toMatchObject({ written: 0, active: 0, skipped: 1, dropped: 0, files: [] });
+    expect(await fs.readFile(path.join(memoryDir, 'fact-1.md'), 'utf-8')).toBe(before);
+    const pending = (await listFactFiles(memoryDir)).filter((f) => f.includes('-pending-'));
+    expect(pending).toHaveLength(1);
+    const candidate = await readFrontmatter(pending[0]);
+    expect(candidate).toMatchObject({ status: 'candidate', source: 'session-judge' });
+    expect(candidate.supersedes).toBeUndefined();
+    expect(await readIndex()).not.toContain(pending[0]);
+  });
+
+  describe('F14：用户确认过的记忆不被判断器同名写覆盖', () => {
+    const filename = 'weekly-report-format.md';
+    const description = '周报按本周进展/风险/下周计划三段式，金额用万';
+    const body = '写周报固定三段：\n\n## 本周进展\n\n## 风险\n\n## 下周计划\n\n金额单位统一用「万」，例如 12.5 万。';
+    const wanOnly = makeFact(1, {
+      filename,
+      name: '金额单位偏好',
+      description: '周报金额统一用万',
+      content: '用户要求周报里的金额统一用「万」作单位。',
+    });
+
+    async function indexLine(): Promise<string | undefined> {
+      return (await readIndex()).split('\n').find((line) => line.startsWith(`- [${filename}]`));
+    }
+
+    async function expectPreserved(before: string, lineBefore: string | undefined): Promise<void> {
+      const result = await writeDurableFacts([wanOnly]);
+      expect(result).toMatchObject({ written: 0, skipped: 1, files: [] });
+      expect(await fs.readFile(path.join(memoryDir, filename), 'utf-8')).toBe(before);
+      expect(lineBefore).toBe(`- [${filename}](${filename}) — ${description}`);
+      expect(await indexLine()).toBe(lineBefore);
+      const pending = (await listFactFiles(memoryDir)).filter((f) => f.includes('-pending-'));
+      expect(pending).toHaveLength(1);
+      expect(pending[0]).toMatch(/^weekly-report-format-pending-[0-9a-f]{8}\.md$/);
+      const candidate = await readFrontmatter(pending[0]);
+      expect(candidate).toMatchObject({ status: 'candidate', source: 'session-judge' });
+      expect(candidate.supersedes).toBeUndefined();
+      expect(await readIndex()).not.toContain(pending[0]);
+    }
+
+    it('(a) 授权 Write 落盘的规则文件（type: user、无 source）+ INDEX 指针：逐字节不变，判断器事实转候选', async () => {
+      await fs.mkdir(memoryDir, { recursive: true });
+      const raw = `---\nname: 周报格式偏好\ndescription: ${description}\ntype: user\n---\n\n${body}\n`;
+      await fs.writeFile(path.join(memoryDir, filename), raw, 'utf-8');
+      await updateLightMemoryIndexPointers({ remove: [], add: [{ filename, description }] });
+
+      await expectPreserved(raw, await indexLine());
+    });
+
+    it('(b) MemoryWrite 写下的偏好文件：逐字节不变，判断器事实转候选', async () => {
+      const handler = await memoryWriteModule.createHandler();
+      const written = await handler.execute(
+        { action: 'write', filename, name: '周报格式偏好', description, type: 'user', content: body },
+        { sessionId: 'f14', workingDir: process.cwd(), abortSignal: new AbortController().signal,
+          logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() }, emit: () => undefined,
+          directiveMemoryWriteGrant: {
+            authority: 'directive-memory-write', fingerprint: 'f14', requestId: 'f14-confirm', confirmedAt: Date.now(),
+          } },
+        async () => ({ allow: true }),
+      );
+      expect(written).toMatchObject({ ok: true });
+      const before = await fs.readFile(path.join(memoryDir, filename), 'utf-8');
+      expect(before).not.toContain('source:');
+
+      await expectPreserved(before, await indexLine());
+    });
   });
 
   it('r5：supersedes 只记录链接：旧条目逐字节不变、仍 active、仍在 INDEX，链接记在新条目 supersedes 字段', async () => {

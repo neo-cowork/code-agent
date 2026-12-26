@@ -27,6 +27,7 @@ import type {
 } from '../../../protocol/tools';
 import { executeReadXlsx } from '../network/readXlsx';
 import { executeExcelGenerate } from '../network/excelGenerate';
+import { executeNumbers } from './numbers';
 import { executeXlwingsExecute } from '../network/xlwingsExecute';
 import { executeExcelEdit, type ExcelEditParams } from '../../excel/excelEdit';
 import { executePythonScript } from '../../utils/pythonBridge';
@@ -202,6 +203,9 @@ export async function executeExcelAutomate(
         onProgress?.({ stage: 'completing', percent: 100 });
         ctx.logger.debug('ExcelAutomate done', { action, ok: legacyResult.success });
         const result = adaptLegacyResult(legacyResult);
+        if (!result.ok && legacyResult.userMessage) {
+          return { ...result, code: legacyResult.code, userMessage: legacyResult.userMessage };
+        }
         if (!result.ok) return result;
         const artifact = args.dry_run
           ? undefined
@@ -241,6 +245,11 @@ export async function executeExcelAutomate(
           error: 'action "automate" requires operation parameter',
           code: 'INVALID_ARGS',
         };
+      }
+      if (args.app === 'numbers') {
+        const result = await executeNumbers(args, ctx);
+        onProgress?.({ stage: 'completing', percent: 100 });
+        return result;
       }
       const automateArgs = {
         operation: args.operation,

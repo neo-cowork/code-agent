@@ -5,6 +5,8 @@
 // ============================================================================
 
 import { getHostUiLocale } from '../../../config/hostUiLocale';
+import { MailQueueTimeout } from '../../../connectors/native/mailWriteBudget';
+import { stoppableWhileWaiting } from '../../../connectors/native/waitStop';
 import { getHostConnectorCopy } from '../../../../shared/i18n/hostConnectorCopy';
 import type {
   ToolHandler,
@@ -68,7 +70,7 @@ async function executeMailDraft(
   const locale = getHostUiLocale();
   const { separator, mail: copy, appleScriptFailure } = getHostConnectorCopy(locale);
   try {
-    const result = await connector.execute('draft_message', args);
+    const result = await stoppableWhileWaiting(ctx.abortSignal, () => connector.execute('draft_message', args));
     const draft = result.data as {
       subject: string;
       to: string[];
@@ -156,13 +158,14 @@ async function executeMailDraft(
     const to = normalizeAddresses(args.to);
     const title = String(args.subject);
     const failureName = title ? `${copy.draftFailed}${separator}${title}` : copy.draftFailed;
-    const userMessage = locale === 'en' ? appleScriptFailureForDisplay(error, 'Mail', appleScriptFailure) : undefined;
+    const userMessage = error instanceof MailQueueTimeout ? copy.draftBusy
+      : locale === 'en' ? appleScriptFailureForDisplay(error, 'Mail', appleScriptFailure) : undefined;
     const recipientLine = `To: ${to.join(', ')}`;
     return {
       ok: false,
-      error: failure,
+      error: error instanceof MailQueueTimeout ? copy.draftBusy : failure,
       ...(userMessage ? { userMessage } : {}),
-      ...appleScriptWriteFailureCode(error),
+      ...(error instanceof MailQueueTimeout ? { code: error.code } : appleScriptWriteFailureCode(error)),
       meta: {
         action: 'draft_message',
         connector: 'mail',
@@ -176,7 +179,7 @@ async function executeMailDraft(
           action: 'draft_message',
           name: failureName,
           ...(userMessage ? { preview: [`${failureName}${separator}${userMessage}`, recipientLine].join('\n') } : {}),
-          error: failure,
+          error: error instanceof MailQueueTimeout ? copy.draftBusy : failure,
           metadata: { connector: 'mail', subject: args.subject, toCount: to.length },
           detailLines: [recipientLine],
         }),

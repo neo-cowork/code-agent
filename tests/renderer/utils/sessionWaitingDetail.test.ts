@@ -41,6 +41,16 @@ describe('session waiting detail', () => {
     } })).toEqual({ kind: 'permission' });
   });
 
+  it('keeps a computer-use action card generic when the app arrives as plain text', () => {
+    // The strict card for one desktop action carries the tool arguments as they are.
+    const card = permission('action');
+    card.details = JSON.parse('{"operation":"act","targetApp":"Notes"}') as PermissionRequest['details'];
+    expect(getSessionWaitingDetail('target', { permissionState: {
+      pendingPermissionRequest: card,
+      pendingPermissionSessionId: 'target',
+    } })).toEqual({ kind: 'permission' });
+  });
+
   it('keeps a queued head without an app generic instead of borrowing a later app', () => {
     expect(getSessionWaitingDetail('target', { permissionState: {
       queuedPermissionRequests: { target: [permission('head'), permission('later', 'Notes')] },
@@ -64,7 +74,9 @@ describe('session waiting detail', () => {
     { backgroundTasks: [{ id: 'background', sessionId: 'target', status: 'waiting_input' } as Task] },
     { durableWaitingApprovalSessionIds: new Set(['target']) },
   ])('preserves other needs-input sources without matching another session: %j', (sources) => {
-    expect(getSessionWaitingDetail('target', sources)).toEqual({ kind: 'other' });
+    const kind = sources.pendingUserQuestionsBySessionId ? 'question' : sources.backgroundTasks ? 'background' : 'other';
+    expect(getSessionWaitingDetail('target', sources)).toEqual({ kind });
+    expect(hasNeedsInputForSession('target', sources)).toBe(true);
     expect(getSessionWaitingDetail('other', sources)).toBeUndefined();
   });
 

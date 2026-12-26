@@ -1,3 +1,4 @@
+import { DemoRecordingBar } from './DemoRecordingBar';
 import { selectBrowserEndedSession } from './browserEndedSession';
 import { BrowserPageOverflowHint } from './BrowserPageOverflowHint';
 import { resolveBrowserEmptyText } from './browserAgentWindowEmptyText';
@@ -7,12 +8,12 @@ import {
   ArrowRight,
   ExternalLink,
   Loader2,
-  Lock,
   MessageSquarePlus,
   RefreshCw,
   X,
 } from 'lucide-react';
 import { useAppStore } from '../../stores/appStore';
+import { useBackgroundTaskStore } from '../../stores/backgroundTaskStore';
 import { useI18n } from '../../hooks/useI18n';
 import { useLiveAgentPointer } from '../../hooks/useLiveAgentPointer';
 import { useSurfaceLiveFrames } from '../../hooks/useSurfaceLiveFrames';
@@ -24,10 +25,7 @@ import {
   selectActiveBrowserSurfaceSessionV1,
   useSurfaceExecutionStore,
 } from '../../stores/surfaceExecutionStore';
-import {
-  isUserOpenedSurfaceV1,
-  surfaceExecutionScopeKeyV1,
-} from '../../utils/surfaceExecutionProjection';
+import { surfaceExecutionScopeKeyV1 } from '../../utils/surfaceExecutionProjection';
 import {
   formatSurfaceExecutionCopy,
   getSurfaceExecutionTranslations,
@@ -47,10 +45,11 @@ import { useBrowserStageUserInput } from '../../hooks/useBrowserStageUserInput';
 import { confirmLiveBrowserInterrupt } from '../../hooks/requestBrowserHumanTakeover';
 import { BrowserHumanTakeoverBar } from './BrowserHumanTakeoverBar';
 import { BrowserKeptResultBar } from './BrowserKeptResultBar';
+import { BrowserWindowRestrictionNotice } from './BrowserWindowRestrictionNotice';
 import { BROWSER_STAGE_VIEWPORT } from '@shared/constants';
 import { resolveStageFollowPlan } from '@shared/utils/browserStageViewportFollow';
 import { normalizeBrowserAddressInput } from '../../utils/browserAddressBar';
-import { formatAddressBarDisplay, extractBrowserHostname } from '../../utils/browserAddressDisplay';
+import { formatAddressBarDisplay, extractBrowserHostname, isBrowserErrorPageState } from '../../utils/browserAddressDisplay';
 import {
   createNavigationPending,
   failNavigationPending,
@@ -66,6 +65,7 @@ import {
   type BrowserAnnotationPin,
 } from '../../utils/browserAnnotation';
 import { openExternalLink } from '../../utils/platform';
+import { endedBrowserLabel } from '../features/surfaceExecution/surfaceExecutionPresentation';
 
 // B1-R·R1：workbench「浏览器」tab = **一扇浏览器**，不是状态卡片堆。
 // 一条细 chrome（状态点 + 标题 + ⋯）压顶，其下是用户地址栏（2026-08-04 工单，URL 显示
@@ -110,7 +110,7 @@ export const BrowserAgentWindow: React.FC = () => {
   const openAdvancedPanel = useCallback(() => openLocalOpsPanel('desktop'), [openLocalOpsPanel]);
 
   const {
-    managedSession, preview, ownedByCurrentSession,
+    managedSession, preview, ownedByCurrentSession: sessionOwned,
     browserSurfaceSessionId, browserSurfaceTitle, browserSurfaceOrigin,
   } = browserSession;
   const endedSessionRef = useRef<ReturnType<typeof selectBrowserEndedSession>>(null);
@@ -118,6 +118,10 @@ export const BrowserAgentWindow: React.FC = () => {
     state.sessionsByScope, currentSessionId, browserSurfaceSessionId, managedSession.activeTab?.url, endedSessionRef.current,
   ));
   if (terminalSurfaceSession) endedSessionRef.current = terminalSurfaceSession;
+  const endedTask = useBackgroundTaskStore(store => store.tasks.find(item => item.id === terminalSurfaceSession?.session.runId));
+  const endedState = terminalSurfaceSession?.session.state;
+  const endedOutcome = endedState === 'completed' && endedTask ? endedBrowserLabel(endedTask, surfaceCopy)
+    : (endedState === 'completed' || endedState === 'failed') && surfaceCopy.state[endedState];
   const terminalScopeKey = terminalSurfaceSession
     ? surfaceExecutionScopeKeyV1(terminalSurfaceSession.scope)
     : null;
@@ -132,8 +136,28 @@ export const BrowserAgentWindow: React.FC = () => {
   // page_load / framenavigated 会刷新 URL·title·canGoBack 并广播——managed tab 是实时真源。
   // 结束卡使用历史目标描述画面；活流仍在 managed 尚未回填时回退到 surface origin/title。
   // 活流状态点仍以 surface 会话存在为准，防默认单例 running=false 把状态点刷灰。
-  const managedUrl = managedSession.activeTab?.url || preview?.url || null;
-  const managedTitle = managedSession.activeTab?.title || preview?.title || null;
+  const selectedTarget = useSurfaceExecutionStore(state => selectActiveBrowserSurfaceSessionV1(
+    state.sessionsByScope, currentSessionId, { selectedScope: state.selectedBrowserScope, managedOnly: true },
+  )?.session.activeTarget);
+  const matchesTab = !browserSession.managedTabIsOther;
+  // User input still routes by conversation. When two physical windows are active
+  // this route cannot safely address either, even if the stream identifies one.
+  const ambiguousWindow = useSurfaceExecutionStore(state => {
+    if (selectedTarget?.kind !== 'browser') return false;
+    return Object.values(state.sessionsByScope).some(({ scope, session }) =>
+      scope.conversationId === currentSessionId && session.surface === 'browser'
+      && !session.provider.includes('relay') && session.state !== 'completed' && session.state !== 'failed'
+      && session.activeTarget?.kind === 'browser' && session.activeTarget.browserInstanceId !== selectedTarget.browserInstanceId);
+  });
+  const ownedByCurrentSession = sessionOwned && !ambiguousWindow;
+  // Both block input, for different reasons: only the first is about another conversation.
+  const restriction = !sessionOwned
+    ? { kind: 'foreign' as const, title: copy.foreignSessionTitle, hint: copy.foreignSessionHint }
+    : ambiguousWindow
+      ? { kind: 'parallel' as const, title: copy.parallelWindowTitle, hint: copy.parallelWindowHint }
+      : null;
+  const managedUrl = matchesTab ? managedSession.activeTab?.url || preview?.url || null : null;
+  const managedTitle = matchesTab ? managedSession.activeTab?.title || preview?.title || null : null;
   const running = !terminalSurfaceSession && (Boolean(browserSurfaceSessionId) || managedSession.running);
   const activeTitle = terminalSurfaceSession ? terminalBrowserTarget?.title ?? null
     : managedTitle || (browserSurfaceSessionId ? browserSurfaceTitle : null);
@@ -141,22 +165,21 @@ export const BrowserAgentWindow: React.FC = () => {
   // （同一扇窗），必须回写完整 URL；surface origin 只在 managed 空时兜底。
   const activeUrl = terminalSurfaceSession ? terminalBrowserTarget?.origin ?? null
     : managedUrl || (browserSurfaceSessionId ? browserSurfaceOrigin : null);
-  const pointerEvent = livePointer.event || livePointer.lastEvent;
-  const modeLabel = browserSession.mode === 'managed'
+  const pointerEvent = ambiguousWindow ? null : livePointer.event || livePointer.lastEvent;
+  const modeLabel = browserSurfaceSessionId || browserSession.mode === 'managed'
     ? copy.modeManaged
     : browserSession.mode === 'desktop' ? copy.modeDesktop : copy.modeNone;
 
   // 地址栏（2026-08-04 工单）：显示当前页 URL、可编辑回车导航。导航走 #926 同一条
   // openHttpLinkInRail 链路（UserBrowserLinkService 起 user run，与 agent run 共用同一扇
   // 物理窗），不另起 session/profile；agent 忙时先弹确认，不另造抢占协议。
-  const activeBrowserSurface = useSurfaceExecutionStore((state) => (
-    selectActiveBrowserSurfaceSessionV1(state.sessionsByScope, currentSessionId)
+  // A viewport refresh can make the displayed user link newer than the agent sharing the page.
+  const agentSurface = useSurfaceExecutionStore((state) => (
+    selectActiveBrowserSurfaceSessionV1(state.sessionsByScope, currentSessionId, { excludeUserOpened: true, selectedScope: state.selectedBrowserScope, managedOnly: true })
   ));
-  // 「agent 忙」= 本会话有活着的 browser surface 会话且不属于用户链接 run
-  // （agentId === user-browser-link 的是用户自己开的页面，接力导航无需确认）。
-  const agentSurfaceBusy = Boolean(
-    activeBrowserSurface && !isUserOpenedSurfaceV1(activeBrowserSurface),
-  );
+  const agentSurfaceBusy = Boolean(agentSurface);
+  const agentSessionId = agentSurface?.session.sessionId ?? null;
+  const agentSurfaceState = agentSurface?.session.state ?? null;
   const addressInputDisabled = !ownedByCurrentSession || !currentSessionId;
   const [addressDraft, setAddressDraft] = useState('');
   const [addressEditing, setAddressEditing] = useState(false);
@@ -321,6 +344,9 @@ export const BrowserAgentWindow: React.FC = () => {
   ]);
 
   const liveStream = useSurfaceLiveFrames({
+    captureRevision: selectedTarget?.kind === 'browser' ? selectedTarget.captureRevision : undefined,
+    documentRevision: selectedTarget?.kind === 'browser' ? selectedTarget.documentRevision : undefined,
+    tabRef: selectedTarget?.kind === 'browser' ? selectedTarget.tabRef : undefined,
     conversationId: currentSessionId,
     surfaceSessionId: browserSurfaceSessionId,
     visible: activeWorkbenchTab === 'browser' && !workbenchCollapsed,
@@ -335,7 +361,7 @@ export const BrowserAgentWindow: React.FC = () => {
     ownedByCurrentSession,
     annotateMode,
     ready: Boolean(liveStream.frame && browserSurfaceSessionId && !terminalSurfaceSession),
-    agentSurfaceBusy,
+    agentSurfaceBusy: agentSurfaceBusy && agentSurfaceState !== 'waiting_human',
     contentWidth: stageFollow?.viewport.width
       ?? liveStream.frame?.width
       ?? managedSession.viewport?.width
@@ -344,8 +370,8 @@ export const BrowserAgentWindow: React.FC = () => {
       ?? liveStream.frame?.height
       ?? managedSession.viewport?.height
       ?? null,
-    surfaceSessionId: browserSurfaceSessionId,
-    agentSurfaceState: activeBrowserSurface && !isUserOpenedSurfaceV1(activeBrowserSurface) ? activeBrowserSurface.session.state : null,
+    surfaceSessionId: agentSessionId,
+    agentSurfaceState,
   });
 
   // 重启/刷新后内存 frameByScope 是空的：终态会话还在（host 投影恢复），试着从盘上
@@ -486,11 +512,13 @@ export const BrowserAgentWindow: React.FC = () => {
         screenshotDataUrl: stamped,
         pageUrl: activeUrl,
         pageTitle: activeTitle,
+        language,
       });
       const messageText = buildBrowserAnnotationMessageText({
         pins: pinsToSend,
         pageUrl: activeUrl,
         pageTitle: activeTitle,
+        language,
       });
       useAppshotsStore.getState().setPending(capture, currentSessionId);
       // 注入 composer 文本并触发提交（ChatInput 监听 browser-annotation:submit，走 appshot 主路径）。
@@ -511,6 +539,7 @@ export const BrowserAgentWindow: React.FC = () => {
     copy.navigationFailedGeneric,
     currentSessionId,
     exitAnnotateMode,
+    language,
     liveStream.frame?.dataUrl,
     pinDraft,
     pins,
@@ -525,6 +554,10 @@ export const BrowserAgentWindow: React.FC = () => {
   const annotateHostLabel = extractBrowserHostname(activeUrl) || (activeUrl ? activeUrl : '…');
 
   const isNavPending = navigationPending?.status === 'pending';
+  const isBrowserErrorPage = !terminalSurfaceSession && isBrowserErrorPageState({
+    url: activeUrl,
+    title: activeTitle,
+  });
   const navFailedMessage = navigationPending?.status === 'failed'
     ? formatSurfaceExecutionCopy(copy.navigationFailed, {
       error: navigationPending.error || copy.navigationFailedGeneric,
@@ -620,7 +653,7 @@ export const BrowserAgentWindow: React.FC = () => {
             placeholder={copy.addressBarPlaceholder}
             value={addressDisplayValue}
             disabled={addressInputDisabled || isNavPending}
-            title={!ownedByCurrentSession ? copy.foreignSessionHint : (addressDraft || undefined)}
+            title={restriction?.hint ?? (addressDraft || undefined)}
             error={addressInvalid || navigationPending?.status === 'failed'}
             errorMessage={
               addressInvalid
@@ -683,16 +716,6 @@ export const BrowserAgentWindow: React.FC = () => {
           onClick={handleOpenExternal}
           data-testid="browser-agent-window-open-external"
         />
-        {!ownedByCurrentSession && (
-          <span
-            data-testid="browser-agent-window-foreign"
-            title={`${copy.foreignSessionTitle} · ${copy.foreignSessionHint}`}
-            className="flex shrink-0 items-center gap-1 rounded-full border border-badge-warning/20 bg-amber-500/[0.06] px-2 py-0.5 text-[10px] text-badge-warning"
-          >
-            <Lock className="h-3 w-3" />
-            {copy.foreignSessionTitle}
-          </span>
-        )}
         <BrowserAgentWindowOverflowMenu
           copy={copy}
           modeLabel={modeLabel}
@@ -700,6 +723,8 @@ export const BrowserAgentWindow: React.FC = () => {
           onImportNotice={(message, kind) => setCookieImportNotice({ message, kind })}
         />
       </div>
+      {restriction && <BrowserWindowRestrictionNotice {...restriction} />}
+      {currentSessionId && ownedByCurrentSession && <DemoRecordingBar key={currentSessionId} conversationId={currentSessionId} running={running} afterInputs={stageInput.afterInputs} />}
       {cookieImportNotice && (
         <div
           data-testid="browser-agent-window-cookie-import-notice"
@@ -762,6 +787,26 @@ export const BrowserAgentWindow: React.FC = () => {
               {navigationPending?.url}
             </div>
           </div>
+        ) : isBrowserErrorPage ? (
+          <div
+            data-testid="browser-agent-window-connection-error"
+            className="flex h-full flex-col items-center justify-center gap-2.5 px-6 text-center"
+          >
+            <div className="text-sm font-medium text-zinc-200">{copy.localConnectionFailedTitle}</div>
+            <div className="max-w-xs text-xs leading-5 text-zinc-400">{copy.localConnectionFailedHint}</div>
+            {toolbar.reloadEnabled && (
+              <Button
+                type="button"
+                variant="secondary"
+                size="sm"
+                loading={toolbarBusy === 'reload'}
+                onClick={() => void runHistoryAction('reload')}
+                data-testid="browser-agent-window-connection-retry"
+              >
+                {copy.localConnectionRetry}
+              </Button>
+            )}
+          </div>
         ) : liveStream.frame && !terminalSurfaceSession ? (
           <img
             data-testid="browser-agent-window-frame"
@@ -802,8 +847,7 @@ export const BrowserAgentWindow: React.FC = () => {
               className="rounded-full border border-white/10 bg-zinc-900/80 px-2 py-0.5 text-[10px] text-zinc-300"
             >
               {surfaceCopy.terminal.badge}
-              {(terminalSurfaceSession.session.state === 'completed' || terminalSurfaceSession.session.state === 'failed')
-                && ` · ${surfaceCopy.state[terminalSurfaceSession.session.state]}`}
+              {endedOutcome && endedOutcome !== surfaceCopy.terminal.badge && ` · ${endedOutcome}`}
             </span>
             <div className="max-w-[320px] truncate text-xs text-zinc-300">
               {terminalBrowserTarget?.title || surfaceCopy.terminal.untitled}
@@ -978,7 +1022,7 @@ export const BrowserAgentWindow: React.FC = () => {
           navigateTo,
           confirmStagePreempt: () => stageInput.confirmPreempt(),
           conversationId: currentSessionId,
-          surfaceSessionId: activeBrowserSurface?.session.sessionId ?? null,
+          surfaceSessionId: agentSessionId,
         })}
         onCancel={() => {
           setPendingInterruptUrl(null);

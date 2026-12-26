@@ -284,7 +284,7 @@ function sendError(res: ControlPlaneResponseLike, statusCode: number, code: stri
 //（实测烧掉 4 个 runtimeAssetsManifestSigning 单测 + release:runtime-assets 脚本）。
 // audit 调用全部是 API 请求路径的 fire-and-forget 埋点；构建脚本只用
 // createControlPlaneEnvelopeFromEnv，永远不会触发这里的动态加载。
-// 加载失败时静默跳过埋点——埋点不可用不应影响响应本身。
+// 加载失败时只记录固定原因——埋点不可用不应影响响应本身。
 type AuditModule = typeof import('./controlPlaneAudit.js');
 let auditModulePromise: Promise<AuditModule | null> | null = null;
 
@@ -295,18 +295,39 @@ function loadAuditModule(): Promise<AuditModule | null> {
   return auditModulePromise;
 }
 
+async function runAuditWrite(
+  write: (mod: AuditModule) => Promise<import('./controlPlaneAudit.js').ControlPlaneAuditResult>,
+): Promise<void> {
+  const mod = await loadAuditModule();
+  if (!mod) {
+    console.warn('[control-plane-audit] module_unavailable');
+    return;
+  }
+  try {
+    const result = await write(mod);
+    // Raw database errors can contain request data. Only report fixed failure categories.
+    if (!result.ok) {
+      console.warn('[control-plane-audit] write_failed');
+    } else if (result.skippedReason === 'audit_circuit_open' || result.skippedReason === 'fetch_unavailable') {
+      console.warn('[control-plane-audit]', result.skippedReason);
+    }
+  } catch {
+    console.warn('[control-plane-audit] write_failed');
+  }
+}
+
 function recordControlPlaneAuditEventBackground(
   req: ControlPlaneRequestLike,
   options: Parameters<AuditModule['recordControlPlaneAuditEvent']>[1],
 ): void {
-  safeWaitUntil(loadAuditModule().then((mod) => mod?.recordControlPlaneAuditEvent(req, options)));
+  safeWaitUntil(runAuditWrite((mod) => mod.recordControlPlaneAuditEvent(req, options)));
 }
 
 function recordControlPlaneAuditErrorBackground(
   req: ControlPlaneRequestLike,
   options: Parameters<AuditModule['recordControlPlaneAuditError']>[1],
 ): void {
-  safeWaitUntil(loadAuditModule().then((mod) => mod?.recordControlPlaneAuditError(req, options)));
+  safeWaitUntil(runAuditWrite((mod) => mod.recordControlPlaneAuditError(req, options)));
 }
 
 function sendCreatedControlPlaneEnvelope<TPayload>(

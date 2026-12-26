@@ -6,8 +6,10 @@ const sendMock = vi.hoisted(() => vi.fn());
 const getAllWindowsMock = vi.hoisted(() => vi.fn());
 const hasInteractiveRendererMock = vi.hoisted(() => vi.fn());
 const notifyNeedsInputMock = vi.hoisted(() => vi.fn());
+const estop = vi.hoisted(() => ({ active: false }));
 const ui = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
 
+vi.mock('../../../../../src/host/security/emergencyStop', () => ({ isEmergencyStopActive: () => estop.active }));
 vi.mock('../../../../../src/host/services/core/configService', () => ({
   getConfigService: () => ({ getSettings: () => ({ ui }) }),
 }));
@@ -28,9 +30,10 @@ vi.mock('../../../../../src/host/services/infra/notificationService', () => ({
   notificationService: { notifyNeedsInput: notifyNeedsInputMock },
 }));
 
-import { proposeCanvasOpsModule, computeProposalTimeoutMs } from '../../../../../src/host/tools/modules/design/proposeCanvasOps';
+import { proposeCanvasOpsModule, executeProposeCanvasOps, computeProposalTimeoutMs } from '../../../../../src/host/tools/modules/design/proposeCanvasOps';
 import { IPC_CHANNELS } from '../../../../../src/shared/ipc';
 import { INTERACTION_TIMEOUTS } from '../../../../../src/shared/constants';
+import { estimateImageCostCny, formatCny } from '../../../../../src/shared/media/imageCost';
 
 function makeLogger(): Logger {
   return { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -40,11 +43,11 @@ function makeCtx(overrides: Partial<ToolContext> = {}): ToolContext {
   return { sessionId: 's1', workingDir: '/tmp', abortSignal: ctrl.signal, logger: makeLogger(), emit: vi.fn(), ...overrides } as unknown as ToolContext;
 }
 const allowAll: CanUseToolFn = async () => ({ allow: true });
-const denyAll: CanUseToolFn = async () => ({ allow: false, reason: 'blocked' });
 const validOps = [{ kind: 'addConnector', fromNodeId: 'a', toNodeId: 'b', label: '下一步' }];
 
 beforeEach(() => {
   vi.clearAllMocks();
+  estop.active = false;
   ui.language = 'zh';
   getAllWindowsMock.mockReturnValue([]);
   hasInteractiveRendererMock.mockReturnValue(false);
@@ -55,6 +58,7 @@ describe('schema', () => {
     expect(proposeCanvasOpsModule.schema.name).toBe('ProposeCanvasOps');
     expect(proposeCanvasOpsModule.schema.category).toBe('planning');
     expect(proposeCanvasOpsModule.schema.permissionLevel).toBe('execute');
+    expect(proposeCanvasOpsModule.schema.requiresPermission).toBe(false);
     expect(proposeCanvasOpsModule.schema.inputSchema.required).toEqual(['ops']);
     const opSchema = proposeCanvasOpsModule.schema.inputSchema.properties!.ops!.items!;
     expect(opSchema.required).toEqual(['kind', 'intent', 'source', 'affectedNodes']);
@@ -163,11 +167,21 @@ describe('校验', () => {
     }
   });
 
-  it('canUseTool 拒绝 → PERMISSION_DENIED', async () => {
+  it('急停中 → ESTOP，不发确认', async () => {
+    estop.active = true;
     const h = await proposeCanvasOpsModule.createHandler();
-    const r = await h.execute({ ops: validOps }, makeCtx(), denyAll);
+    const r = await h.execute({ ops: validOps }, makeCtx(), allowAll);
     expect(r.ok).toBe(false);
-    if (!r.ok) expect(r.code).toBe('PERMISSION_DENIED');
+    if (!r.ok) expect(r.code).toBe('ESTOP');
+    expect(sendMock).not.toHaveBeenCalled();
+  });
+
+  it('画布上的确认就是唯一一问：不再经 canUseTool 弹权限卡', async () => {
+    const ask = vi.fn<CanUseToolFn>(async () => ({ allow: false, reason: 'blocked' }));
+    const h = await proposeCanvasOpsModule.createHandler();
+    const r = await h.execute({ ops: validOps }, makeCtx(), ask);
+    expect(ask).not.toHaveBeenCalled();
+    expect(r.ok).toBe(true);
   });
 
   it('已 abort → ABORTED', async () => {
@@ -280,6 +294,23 @@ describe('二刀：含付费生成', () => {
     }
   });
 
+  it('出图失败 → 输出失败原因，不说成用户跳过', async () => {
+    getAllWindowsMock.mockReturnValue([{ webContents: { send: sendMock } }]);
+    hasInteractiveRendererMock.mockReturnValue(true);
+    const h = await proposeCanvasOpsModule.createHandler();
+    const p = h.execute({ ops: [{ kind: 'generateImage', prompt: 'a' }] }, makeCtx(), allowAll);
+    await new Promise((r) => setTimeout(r, 10));
+    const reqId = sendMock.mock.calls[0][1].requestId as string;
+    await captured.responseCb!(null, { requestId: reqId, verdict: 'apply', appliedCount: 0, skippedCount: 1, generateFailure: { count: 1, reason: '连接出图服务失败' } });
+    const r = await p;
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.output).toContain('连接出图服务失败');
+      expect(r.output).toContain('画布没有变化');
+      expect(r.output).not.toContain('跳过');
+    }
+  });
+
   it('apply 回灌 costCny → 输出含实际花费', async () => {
     getAllWindowsMock.mockReturnValue([{ webContents: { send: sendMock } }]);
     hasInteractiveRendererMock.mockReturnValue(true);
@@ -291,6 +322,132 @@ describe('二刀：含付费生成', () => {
     const r = await p;
     expect(r.ok).toBe(true);
     if (r.ok) expect(r.output).toContain('实际花费 ¥0.14');
+  });
+
+  it('approve 回灌 generatedImages → 附带图片路径、单张重生成价及先看图核验与不自动重生成规则', async () => {
+    getAllWindowsMock.mockReturnValue([{ webContents: { send: sendMock } }]);
+    hasInteractiveRendererMock.mockReturnValue(true);
+    const p = executeProposeCanvasOps(
+      { ops: [{ kind: 'generateImage', prompt: '傍晚餐厅' }] },
+      makeCtx(),
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    const reqId = sendMock.mock.calls[0][1].requestId as string;
+    const imgPath = '/tmp/ws/design/run-1/assets/gen-101.png';
+    await captured.responseCb!(null, {
+      requestId: reqId,
+      verdict: 'apply',
+      appliedCount: 1,
+      skippedCount: 0,
+      costCny: 0.5,
+      generatedImages: [{ path: imgPath, costCny: 0.5 }],
+    });
+    const r = await p;
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.output).toContain(imgPath);
+      expect(r.output).toContain('¥0.50');
+      expect(r.output).toContain('image_analyze');
+      expect(r.output).toContain('select:image_analyze');
+      expect(r.output).toContain('陈述的数量须与列出的未达成条目一致');
+      expect(r.output).toContain('不要自动再次提议或重新生成');
+      expect(r.output).toContain('严禁向用户输出文件路径');
+    }
+  });
+
+  it('generatedImages 引导包含无法看图时的兜底规则（只说已放画布请用户查看，不描述画面内容）', async () => {
+    getAllWindowsMock.mockReturnValue([{ webContents: { send: sendMock } }]);
+    hasInteractiveRendererMock.mockReturnValue(true);
+    const p = executeProposeCanvasOps(
+      { ops: [{ kind: 'generateImage', prompt: '傍晚餐厅' }] },
+      makeCtx(),
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    const reqId = sendMock.mock.calls[0][1].requestId as string;
+    await captured.responseCb!(null, {
+      requestId: reqId,
+      verdict: 'apply',
+      appliedCount: 1,
+      skippedCount: 0,
+      generatedImages: [{ path: '/tmp/ws/design/run-1/assets/gen-102.png' }],
+    });
+    const r = await p;
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.output).toContain('无法看图');
+      expect(r.output).toContain('只说明图片已生成并放到画布上');
+      expect(r.output).toContain('不要描述画面内容');
+      // 缺省 costCny 时回退 estimateImageCostCny()
+      expect(r.output).toContain(formatCny(estimateImageCostCny()));
+    }
+  });
+
+  it('部分成功部分失败时保留既有失败句与「不要自动重试」，同时为成功图片附看图引导', async () => {
+    getAllWindowsMock.mockReturnValue([{ webContents: { send: sendMock } }]);
+    hasInteractiveRendererMock.mockReturnValue(true);
+    const p = executeProposeCanvasOps(
+      { ops: [{ kind: 'generateImage', prompt: 'a' }, { kind: 'generateImage', prompt: 'b' }] },
+      makeCtx(),
+    );
+    await new Promise((r) => setTimeout(r, 10));
+    const reqId = sendMock.mock.calls[0][1].requestId as string;
+    const okPath = '/tmp/ws/design/run-1/assets/gen-ok.png';
+    await captured.responseCb!(null, {
+      requestId: reqId,
+      verdict: 'apply',
+      appliedCount: 1,
+      skippedCount: 1,
+      costCny: 0.14,
+      generatedImages: [{ path: okPath, costCny: 0.14 }],
+      generateFailure: { count: 1, reason: '服务超时' },
+    });
+    const r = await p;
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.output).toContain('服务超时');
+      expect(r.output).toContain('不要自动重试');
+      expect(r.output).toContain(okPath);
+      expect(r.output).toContain('image_analyze');
+    }
+  });
+
+  it.each([false, true])('ADR-027 自主出图先核验并保留预算指引 exhausted=%s', async (exhausted) => {
+    getAllWindowsMock.mockReturnValue([{ webContents: { send: sendMock } }]);
+    hasInteractiveRendererMock.mockReturnValue(true);
+    const p = executeProposeCanvasOps(
+      { ops: [{ kind: 'generateImage', prompt: 'a' }] },
+      makeCtx(),
+    );
+    await vi.waitFor(() => expect(notifyNeedsInputMock).toHaveBeenCalled());
+    const reqId = sendMock.mock.calls[0][1].requestId as string;
+    await captured.responseCb!(null, {
+      requestId: reqId,
+      verdict: 'apply',
+      appliedCount: 1,
+      skippedCount: 0,
+      costCny: 0.14,
+      generatedImages: [{ path: '/tmp/ws/design/run-1/assets/gen-auto.png', costCny: 0.14 }],
+      autonomy: { remainingVariants: exhausted ? 0 : 1, remainingCny: 0.36, exhausted },
+    });
+    const r = await p;
+    expect(r.ok).toBe(true);
+    if (r.ok) {
+      expect(r.output).toContain('自动应用');
+      expect(r.output).toContain('/tmp/ws/design/run-1/assets/gen-auto.png（重生成约 ¥0.14）');
+      expect(r.output).toContain('回复用户前必须先看图核验');
+      expect(r.output).toContain('每张图片各调用一次 image_analyze');
+      expect(r.output).toContain('把用户的具体要求写入 prompt 逐项核对');
+      expect(r.output).toContain('按上面对应金额告知再重生成一张大约花费多少');
+      expect(r.output).toContain('不要自动再次提议或重新生成这张未达标的图片');
+      expect(r.output).toContain('若无法看图（无 image_analyze/ToolSearch 或调用失败）');
+      expect(r.output).toContain('只说明图片已生成并放到画布上，请用户在画布上查看确认，不要描述画面内容');
+      if (exhausted) {
+        expect(r.output).toContain('自主信封已耗尽（剩 0 个变体 / ¥0.36）。停止生成');
+        expect(r.output).not.toContain('可继续提议');
+      } else {
+        expect(r.output).toContain('自主信封剩余 1 个变体 / ¥0.36。可继续提议下一个**明显不同方向**的变体');
+      }
+    }
   });
 });
 

@@ -61,6 +61,7 @@ export const ProjectListView = React.forwardRef<ProjectListViewHandle, ProjectLi
   const ps = t.projectSpace;
   const showNativeDirectoryPicker = isTauriMode();
   const workspaceHintId = useId();
+  const workspaceErrorId = useId();
   const [projects, setProjects] = useState<ProjectWithActivity[] | null>(null);
   const [loadFailed, setLoadFailed] = useState(false);
   const [editing, setEditing] = useState<ProjectWithActivity | null>(null);
@@ -77,7 +78,13 @@ export const ProjectListView = React.forwardRef<ProjectListViewHandle, ProjectLi
   const [createName, setCreateName] = useState('');
   const [createDescription, setCreateDescription] = useState('');
   const [createSource, setCreateSource] = useState<CreateSource>('directory');
-  const [createWorkspacePath, setCreateWorkspacePath] = useState('');
+  const [createWorkspacePath, setWorkspacePath] = useState('');
+  const [missingPath, setMissingPath] = useState<string | null>(null);
+  const showMissingPath = missingPath !== null && missingPath === createWorkspacePath.trim();
+  const setCreateWorkspacePath = (path: string) => {
+    setWorkspacePath(path);
+    setMissingPath(null);
+  };
   const [promoteCandidates, setPromoteCandidates] = useState<ProjectWithActivity[]>([]);
   const [promoteProjectId, setPromoteProjectId] = useState('');
   const [createSaving, setCreateSaving] = useState(false);
@@ -195,6 +202,11 @@ export const ProjectListView = React.forwardRef<ProjectListViewHandle, ProjectLi
       setTrustConfirm(null);
       loadList();
     } catch (error) {
+      if (createSource === 'directory' && (error as { code?: unknown } | null)?.code === 'PROJECT_SPACE_FOLDER_MISSING') {
+        setTrustConfirm(null);
+        setMissingPath(workspacePath);
+        return;
+      }
       // 竞态兜底：host 在提交瞬间发现危险项 → 重新评估并进同一确认步，不 toast 报错
       if (
         error instanceof Error
@@ -456,7 +468,8 @@ export const ProjectListView = React.forwardRef<ProjectListViewHandle, ProjectLi
                     value={createWorkspacePath}
                     onChange={(event) => setCreateWorkspacePath(event.target.value)}
                     aria-label={ps.sourceDirectory}
-                    aria-describedby={showNativeDirectoryPicker ? undefined : workspaceHintId}
+                    aria-invalid={showMissingPath || undefined}
+                    aria-describedby={showMissingPath ? workspaceErrorId : showNativeDirectoryPicker ? undefined : workspaceHintId}
                     placeholder={showNativeDirectoryPicker ? ps.directoryPlaceholder : undefined}
                     data-testid="project-space-create-workspace"
                   />
@@ -471,6 +484,11 @@ export const ProjectListView = React.forwardRef<ProjectListViewHandle, ProjectLi
                     </SecondaryButton>
                   )}
                 </div>
+                {showMissingPath && (
+                  <p id={workspaceErrorId} role="alert" className="text-xs text-badge-danger break-all" data-testid="project-space-create-workspace-error">
+                    {ps.folderMissing.replace('{path}', () => missingPath)}
+                  </p>
+                )}
                 {!showNativeDirectoryPicker && (
                   <p id={workspaceHintId} className="text-xs text-zinc-400">{ps.webDirectoryHint}</p>
                 )}

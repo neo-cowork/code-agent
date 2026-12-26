@@ -17,6 +17,8 @@ import {
   recordVoiceInterruptDecisionSample,
 } from './voiceInterruptDecision';
 import { beginFalseInterruptionWindow, confirmHeldInterrupt, extendFalseInterruptionMaxHold } from './voiceFalseInterruption';
+import { handleVoiceEarlyFirstStepTranscript, isSpeakerReadySync } from './voiceEarlyFirstStepSession';
+import { flushNarrationQueue } from './voiceNarrationQueue';
 import type { ActiveSession } from './voiceSessionTypes';
 import { VOICE_INTERRUPT_EARLY_JUDGE_MIN_CHARS } from '../../../shared/constants/voice';
 
@@ -42,20 +44,26 @@ async function requestResponse(
   isSessionLive: (session: ActiveSession) => boolean,
   session: ActiveSession,
   userFinal: string,
+  candidateId?: string,
 ): Promise<void> {
   if (session.upstream.kind !== 'relay') return;
   const latest = userFinal.trim();
+  const bindOrigin = (outstanding: boolean) => session.responseOrigins?.requested(latest, candidateId, outstanding);
   const ambiguity = detectVoiceReceptionAmbiguity(latest);
-  const route = ambiguity ? undefined : resolveVoiceActionRoute(latest);
+  const openTurn = candidateId && session.voiceToolsAvailable && isSpeakerReadySync(
+    session, candidateId, session.speaker.tracker?.verdictFor(candidateId) === 'mismatch',
+  ) ? candidateId : undefined;
+  const route = ambiguity ? undefined : resolveVoiceActionRoute(latest, openTurn);
   if (route && session.voiceToolsAvailable) {
     logger.info('voice action tool accepted', { provider: session.upstream.provider, origin: 'host_routed', toolName: route.toolName });
-    const output = await executeVoiceTool(route.toolName, route.rawArguments, 'host_routed');
+    const output = await executeVoiceTool(route.toolName, route.rawArguments, 'host_routed', candidateId);
     if (!isSessionLive(session) || session.ending || session.upstream.kind !== 'relay') return;
-    session.upstream.respond(`Host 已按用户最新一句话执行了对应工具。只简短说明工具结果，不要再次调用工具。\n用户最新一句话：${latest}\n工具结果：${output}`, 'auto'); return;
+    session.upstream.respond(`Host 已按用户最新一句话执行了对应工具。只简短说明工具结果，不要再次调用工具。\n用户最新一句话：${latest}\n工具结果：${output}`, 'auto', bindOrigin); return;
   }
   session.upstream.respond(
     buildVoiceTurnPrompt(latest),
     !ambiguity && requiresVoiceActionTool(latest) ? 'required' : 'auto',
+    bindOrigin,
   );
 }
 
@@ -74,7 +82,7 @@ export function evaluateInterrupt(
   const resolved = resolveInterruptCandidate(session.interruption, identity);
   const candidateId = resolved?.candidateId;
   if (!candidateId) {
-    if (stage === 'final' && text.trim()) void requestResponse(isSessionLive, session, text);
+    if (stage === 'final' && text.trim()) void requestResponse(isSessionLive, session, text, candidateId);
     return;
   }
   const candidate = resolved.candidate;
@@ -85,13 +93,25 @@ export function evaluateInterrupt(
   }
   const assistantPlaying = candidate.assistantPlaying
     ?? (session.upstream.kind === 'relay' && session.upstream.isResponding());
+  const speakerMismatch = session.speaker.tracker?.verdictFor(candidateId) === 'mismatch';
   const { decision, evidence: interruptEvidence, priorStartedAt } = evaluateVoiceInterruptDecision({
     candidate,
     candidates: session.interruption.candidates.values(),
     assistantPlaying,
     text,
     stage,
-    speakerMismatch: session.speaker.tracker?.verdictFor(candidateId) === 'mismatch',
+    speakerMismatch,
+  });
+
+  const earlyStep = handleVoiceEarlyFirstStepTranscript({
+    isSessionLive,
+    session,
+    candidateId,
+    candidate,
+    text,
+    stage,
+    assistantSaying: assistantSayingNow(session),
+    speakerMismatch,
   });
 
   if (stage === 'partial' && !decision.terminal) {
@@ -119,14 +139,14 @@ export function evaluateInterrupt(
       const judged = verdict ? judgedDecision(verdict) : decision;
       logger.info('voice interrupt judged', { voiceSessionId: session.id, candidateId, verdict: verdict ?? 'fallback_rules', classification: judged.classification });
       if (judged.shouldRespond && subtitleHeld) {
-        releaseUserFinal(session, text, identity.itemId);
+        releaseUserFinal(session, text, candidateId, identity.itemId);
         identity.onUserFinalReleased?.(text);
       }
-      applyInterruptDecision(isSessionLive, session, { candidateId, candidate, assistantPlaying, priorStartedAt, text, stage, identity, decision: judged, evidence: interruptEvidence });
+      applyInterruptDecision(isSessionLive, session, { candidateId, candidate, assistantPlaying, priorStartedAt, text, stage, identity, decision: judged, evidence: interruptEvidence, suppressResponse: earlyStep.suppressResponse });
     });
     return;
   }
-  applyInterruptDecision(isSessionLive, session, { candidateId, candidate, assistantPlaying, priorStartedAt, text, stage, identity, decision, evidence: interruptEvidence });
+  applyInterruptDecision(isSessionLive, session, { candidateId, candidate, assistantPlaying, priorStartedAt, text, stage, identity, decision, evidence: interruptEvidence, suppressResponse: earlyStep.suppressResponse });
 }
 
 /** 回复文字常比音频先到齐、response.done 时缓冲就删了，播放尾段插话时退到已落定的最后一条助手字幕。 */
@@ -171,9 +191,9 @@ function judgedDecision(verdict: VoiceInterruptJevVerdict): VoiceInterruptDecisi
 }
 
 /** 判官放行的那句话：同步路径上被当 unverified 压住的字幕、落库、说做一致记账补回来。 */
-function releaseUserFinal(session: ActiveSession, text: string, itemId?: string): void {
+function releaseUserFinal(session: ActiveSession, text: string, candidateId: string, itemId?: string): void {
   send(session.clientRef.current, { type: 'user.transcript', text, done: true, ...(itemId ? { itemId } : {}) });
-  session.sayDoGuard.rememberUserTurn(text);
+  session.sayDoGuard.rememberUserTurn(text, candidateId);
   void persistTranscript(session.neoSessionId, session.id, 'user', text, session.transcriptCounter, session.transcriptMerge, itemId ? { itemId } : undefined);
 }
 
@@ -190,9 +210,10 @@ function applyInterruptDecision(
     identity: { classificationSource?: 'empty-text-fallback' | 'transcript' };
     decision: VoiceInterruptDecision;
     evidence: VoiceInterruptEvidence;
+    suppressResponse?: boolean;
   },
 ): void {
-  const { candidateId, candidate, assistantPlaying, priorStartedAt, text, stage, identity, decision } = input;
+  const { candidateId, candidate, assistantPlaying, priorStartedAt, text, stage, identity, decision, suppressResponse } = input;
   const interruptEvidence = input.evidence;
   // L2 证据闸：判定与遥测消费同一份 evidence，避免「量的一套、判的另一套」。
   if (decision.terminal && !candidate.decided) {
@@ -247,8 +268,11 @@ function applyInterruptDecision(
   if (stage === 'final' && text.trim()) {
     confirmHeldInterrupt(session, candidateId, candidate, 'final_transcript');
   }
-  if (stage === 'final' && decision.shouldRespond && !candidate.responseRequested) {
+  if (stage === 'final' && suppressResponse) {
+    flushNarrationQueue(session);
+  }
+  if (stage === 'final' && decision.shouldRespond && !suppressResponse && !candidate.responseRequested) {
     candidate.responseRequested = true;
-    void requestResponse(isSessionLive, session, text);
+    void requestResponse(isSessionLive, session, text, candidateId);
   }
 }

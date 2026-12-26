@@ -183,6 +183,7 @@ describe('runInteractiveCommand（!run 按钮 host 入口）', () => {
     expect(cards).toHaveLength(1);
     expect(cards[0]!.details.command).toBe(payload);
     expect(cards[0]!.forceConfirm).toBe(true);
+    expect(cards[0]!.outsideAgentTurn).toBe(true);
     expect(cards[0]!.type).toBe('command');
     orchestrator.handlePermissionResponse(cards[0]!.id, 'allow');
 

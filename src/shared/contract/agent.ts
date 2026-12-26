@@ -55,6 +55,7 @@ export interface TaskProgressData {
   target?: string;         // 当前工具最像宾语的一个参数（已截断）
   action?: string;         // 当前工具的 action 参数（同名工具按 action 区分读/写，如 ExcelAutomate）
   description?: string;    // Bash 调用的 arguments.description（模型自写人话；渲染端过滤后才上屏）
+  desktopVerification?: 'unverified'; // phase: failed 时，最后一步桌面操作的结果没有核对到
 }
 
 // 任务完成事件数据
@@ -157,13 +158,15 @@ export interface MemoryLearnedData {
 
 // GAP-005: Skill 蒸馏草稿待确认事件数据（半自动确认制，严禁自动入库）
 /** skill 草稿来源：telemetry 蒸馏、LLM 复盘或用户描述 */
-export type SkillDraftOrigin = 'telemetry-distilled' | 'llm-review' | 'user-described';
+export type SkillDraftOrigin = 'telemetry-distilled' | 'llm-review' | 'user-described' | 'demonstration';
 
 export interface SkillDraftPendingData {
   sessionId: string;
   drafts: Array<{
     id: string;
     name: string;
+    /** 给用户看的标题（描述首分句）；name 是 kebab id */
+    displayName?: string;
     description: string;
     toolSequence: string[];
     occurrences: number;
@@ -279,6 +282,9 @@ export interface TaskStatsData {
 export type HookActivitySource = 'global' | 'project';
 export type HookActivityType = 'decision' | 'observer';
 
+export type HookFailure = import('zod').infer<typeof import('./hookFailures').hookFailuresSchema>[number];
+export type HookFailureKind = HookFailure['kind'];
+
 export interface HookTriggerEventData {
   timestamp: number;
   event: string;
@@ -291,6 +297,7 @@ export interface HookTriggerEventData {
   /** 触发的 hook 各自的名字（配置里的 name，没写就退回脚本名）。 */
   names?: string[];
   errorCount?: number;
+  failures?: HookFailure[];
   message?: string;
   /**
    * block/modify 的决策原因摘要（首行截断、host 侧已脱敏）。渲染层只允许看到这个

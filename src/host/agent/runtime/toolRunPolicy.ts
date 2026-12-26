@@ -28,7 +28,7 @@ import {
   type RunToolPolicy,
 } from '../../tools/runToolPolicy';
 import { canonicalStrictBoundaryToolNames } from '../../tools/skillBoundaryScope';
-import { backgroundPreferenceOf, detectTaskFeatures } from '../../prompts/systemReminders';
+import { asksToWorkAlone, backgroundPreferenceOf, detectTaskFeatures } from '../../prompts/systemReminders';
 
 const logger = createLogger('AgentLoop');
 
@@ -148,6 +148,15 @@ function userDeclinedBackground(ctx: RuntimeContext): boolean {
   return hasUserDeclinedBackground(ctx.turn?.runUserPrompt, ctx.messages);
 }
 
+function userAsksToWorkAlone(ctx: RuntimeContext): boolean {
+  if (!userDeclinedBackground(ctx)) return false;
+  const runPrompt = ctx.turn?.runUserPrompt;
+  if (runPrompt && !isBackgroundWakeMessage({ content: runPrompt }) && asksToWorkAlone(cleanUserMessageText(runPrompt))) {
+    return true;
+  }
+  return realUserMessagesNewestFirst(ctx.messages).some((text) => asksToWorkAlone(text));
+}
+
 function canForegroundDelegateToBackground(ctx: RuntimeContext): boolean {
   return ctx.foregroundToolFace === true
     && !ctx.unattendedTurn
@@ -225,9 +234,11 @@ export function filterToolsByRunPolicy(
   const askUnattended = ctx.unattendedTurn === true;
   const oneTurnFileDeliverable = detectTaskFeatures(latestUserPrompt(ctx)).isOneTurnFileDeliverable === true;
   const boundedComparison = isBoundedComparisonTurn(ctx);
+  const noDelegation = ctx.foregroundToolFace === true && userDeclinedBackground(ctx);
+  const workAlone = noDelegation && userAsksToWorkAlone(ctx);
   const role = ctx.agentId ? resolveAgent(ctx.agentId) : undefined;
   const hasPolicy = ctx.channelGuest || (ctx.deniedToolNames?.length ?? 0) > 0 || (ctx.allowedToolNames?.length ?? 0) > 0;
-  if (!hasPolicy && !askUnattended && !oneTurnFileDeliverable && !boundedComparison && !role?.tools?.length) return tools;
+  if (!hasPolicy && !noDelegation && !askUnattended && !oneTurnFileDeliverable && !boundedComparison && !role?.tools?.length) return tools;
   const policy = runtimeToolPolicy(ctx);
   const names = resolveTurnToolFace({
     baseToolNames: tools.filter((tool) => !isOneTurnDelegationBypassTool(tool.name, ctx)).map((tool) => tool.name),
@@ -236,12 +247,27 @@ export function filterToolsByRunPolicy(
     declaredToolNames: role?.tools,
     turnExtraToolNames: role ? ctx.allowedToolNames : undefined,
     roleId: role?.id,
-    foreground: ctx.foregroundToolFace,
+    foreground: ctx.foregroundToolFace && !workAlone,
     hardBoundary: (name) => !(askUnattended && ASK_USER_QUESTION_TOOL_NAMES.some((ask) => ask === name))
+      && !(noDelegation && ONE_TURN_DELEGATION_TOOLS.has(name.trim().toLowerCase()))
       && !isToolDeniedByRunPolicy(policy, name),
   });
   const allowed = new Set(names?.map((name) => name.toLowerCase()));
-  return tools.filter((tool) => allowed.has(tool.name.toLowerCase()));
+  const filtered = tools.filter((tool) => allowed.has(tool.name.toLowerCase()));
+  if (!ctx.foregroundToolFace) return filtered;
+  return filtered.flatMap((tool): ToolDefinition[] => {
+    if (tool.name !== 'EpisodicRecall') return [tool];
+    if (ctx.memoryMode !== 'auto' || ctx.channelGuest || ctx.unattendedTurn) return [];
+    return [{
+      ...tool,
+      description: 'Search original messages in this session only. Plain queries match literal phrases.',
+      inputSchema: {
+        ...tool.inputSchema,
+        properties: { ...tool.inputSchema.properties, session_scope: { type: 'string', enum: ['current'] } },
+        required: [...new Set([...(tool.inputSchema.required ?? []), 'session_scope'])],
+      },
+    }];
+  });
 }
 
 /**

@@ -1,3 +1,4 @@
+import { CronSourceNotice } from '../cron/CronSourceNotice';
 import { Badge } from '../../primitives/Badge';
 import { presentReplyBody } from '@shared/replyBodyPresentation';
 import { HumanizedText } from '../../HumanizedText';
@@ -11,6 +12,7 @@ import { HumanizedText } from '../../HumanizedText';
 import { resolveRoleLabel, useRoleLabels } from '../../../stores/roleLabelsStore';
 import React, { useState, useRef, useEffect, useCallback } from 'react';
 import type { TraceNode } from '@shared/contract/trace';
+import { useApprovalPresentation } from '../../../hooks/useToolCallTerminalResolver';
 import { traceTerminalToolCall } from '../../../utils/toolCallTerminalState';
 import type { FileChange } from '../../../utils/turnDiffSummary';
 import { stripAppshotBlocks } from '@shared/contract/appshot';
@@ -46,6 +48,7 @@ import { humanizeToolError } from '../../../utils/toolExecutionPresentation';
 import { useI18n } from '../../../hooks/useI18n';
 import { getRoleToolCapabilities } from '../../../utils/roleToolCapabilities';
 import { formatEditRoleUserPrompt } from '../../../utils/formatEditRoleUserPrompt';
+import { isInternalBackgroundDispatchPrompt } from '../../../utils/userBubbleSanitizer';
 import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 import { getStreamInterruptionReasonLabel } from '../../../utils/streamInterruptionPresentation';
 import { localizeSteerInterruptionTail } from '../../../utils/localizeSteerInterruptionTail';
@@ -62,6 +65,7 @@ import { messageContextMenuId } from './useMessageContextInterventions';
 import { BackgroundWakeFailureNote } from './BackgroundWakeFailureNote';
 import { mailboxForwardCopy } from '@shared/i18n/mailboxForward';
 import { MailboxForwardRedo } from './MailboxForwardRedo';
+import { MailboxWaitReceipt } from './MailboxWaitReceipt';
 import { MailboxFollowUpCard } from './MailboxFollowUpCard';
 import { StepLimitContinue } from './StepLimitContinue';
 
@@ -89,6 +93,12 @@ interface TraceNodeRendererProps {
   showMemoryChip?: boolean;
   /** 本轮已有降级横幅时隐藏仅因降级而存在的路由 chip。 */
   hideRouteChip?: boolean;
+  /** 本轮处于失败/中断终态：产物区不得展示绿色成功框（NEO-090）。 */
+  turnFailed?: boolean;
+  /** 当前会话/轮次的工作目录，用于按相对路径区分交付物与过程子目录。 */
+  workingDirectory?: string | null;
+  /** 当前轮次用户原始请求，用于尊重用户显式点名的交付文件名或格式。 */
+  userPrompt?: string;
 }
 
 export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
@@ -105,9 +115,16 @@ export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
   fileChangesByPath,
   showMemoryChip,
   hideRouteChip,
+  turnFailed,
+  workingDirectory,
+  userPrompt,
 }) => {
   const { t } = useI18n();
   let content: React.ReactNode;
+
+  if (node.metadata?.mailboxWait) {
+    return <MailboxWaitReceipt receipt={node.metadata.mailboxWait} />;
+  }
 
   switch (node.type) {
     case 'user':
@@ -116,6 +133,7 @@ export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
           messageId={messageContextMenuId(node) ?? node.id}
           sessionId={sessionId}
           content={node.content}
+          metadata={node.metadata}
           attachments={attachments}
           sourceType={node.metadata?.source}
           mcpAppSource={node.metadata?.workbench?.mcpAppSource}
@@ -139,6 +157,14 @@ export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
       // 用户给成员补话的折叠记录（isMeta + memberInput）：一行灰字，不走助手气泡
       if (node.metadata?.memberInput) {
         content = <MemberInputNote node={node} />;
+        break;
+      }
+      if (node.metadata?.automation?.event === 'completed' && node.messageId?.startsWith('automation:execution:')) {
+        content = (
+          <CronSourceNotice node={node}>
+            {(notice) => <AssistantTextNode node={notice} sessionId={sessionId} />}
+          </CronSourceNotice>
+        );
         break;
       }
       content = (
@@ -181,7 +207,10 @@ export const TraceNodeRenderer: React.FC<TraceNodeRendererProps> = ({
           node={node}
           sessionId={sessionId}
           isStreaming={isStreaming}
+          turnFailed={turnFailed}
           fileChangesByPath={fileChangesByPath}
+          workingDirectory={workingDirectory}
+          userPrompt={userPrompt}
         />
       );
       break;
@@ -204,6 +233,7 @@ const UserNode: React.FC<{
   messageId: string;
   sessionId?: string;
   content: string;
+  metadata?: import('@shared/contract').MessageMetadata;
   attachments?: import('@shared/contract').MessageAttachment[];
   /** 输入来源（§8.2）：voice/dictation 的气泡加来源小标 */
   sourceType?: 'voice' | 'dictation' | 'typed';
@@ -221,7 +251,7 @@ const UserNode: React.FC<{
   onRewind?: (messageId: string, content: string) => void;
   rewindDisabled?: boolean;
   streaming?: boolean;
-}> = ({ messageId, sessionId, content, attachments, sourceType, delegationTitle, sendFailed, imageDataLost, telemetryRecovered, suppressVoiceBadge, mcpAppSource, isNeoTagMessage, onRewind, rewindDisabled, streaming }) => {
+}> = ({ messageId, sessionId, content, metadata, attachments, sourceType, delegationTitle, sendFailed, imageDataLost, telemetryRecovered, suppressVoiceBadge, mcpAppSource, isNeoTagMessage, onRewind, rewindDisabled, streaming }) => {
   const { t, language } = useI18n();
   const roleLabels = useRoleLabels();
   const editAndResendMessage = useMessageActionStore((state) => state.editAndResendMessage);
@@ -236,6 +266,16 @@ const UserNode: React.FC<{
     ? normalizeSpokenFileName(rawDisplayContent)
     : rawDisplayContent;
   const shownContent = formatEditRoleUserPrompt(displayContent, t.roleEditReceipt.userPrompt, roleLabels, language);
+  // NEO-087 渲染层兜底：仅按可信元数据、消息开头协议信封与历史 telemetryRecovered 标记拦截内部后台指令，不误杀真实用户气泡。
+  if (
+    (
+      isInternalBackgroundDispatchPrompt(content, metadata, { messageId })
+      || isInternalBackgroundDispatchPrompt(shownContent, metadata, { messageId })
+    )
+    && !attachments?.length
+  ) {
+    return null;
+  }
   const showUserChrome = Boolean(shownContent) || sendFailed || imageDataLost;
 
   return (
@@ -375,14 +415,14 @@ function getSelectionCopyState(root: HTMLElement | null, content: HTMLElement | 
   const buttonHeight = 30;
   const offset = 6;
   const maxLeft = Math.max(0, rootRect.width - buttonWidth);
-  const maxTop = Math.max(0, rootRect.height - buttonHeight);
   const topAboveSelection = selectionRect.top - rootRect.top - buttonHeight - offset;
   const topBelowSelection = selectionRect.bottom - rootRect.top + offset;
 
   return {
     text: selectedText,
     left: clamp(selectionRect.right - rootRect.left - buttonWidth, 0, maxLeft),
-    top: clamp(topAboveSelection >= 0 ? topAboveSelection : topBelowSelection, 0, maxTop),
+    // 放到选区下方时允许超出消息底边（外层 absolute + z-20）：一两行的短消息若按消息高度收回，按钮会压住选中的文字
+    top: topAboveSelection >= 0 ? topAboveSelection : topBelowSelection,
   };
 }
 
@@ -498,7 +538,7 @@ const AssistantTextNode: React.FC<{
     turnStreaming && !hasRenderableContent && !(node.thinking || node.reasoning)?.trim();
   const bareStopReason = !node.content && !node.metadata?.agentError ? node.metadata?.streamInterruptionReason : undefined;
   if (bareStopReason) {
-    return <div data-testid="bare-interruption-note" className="py-1 text-xs text-zinc-500">{getStreamInterruptionReasonLabel(bareStopReason, t)}</div>;
+    return <div data-testid="bare-interruption-note" className="py-1 text-xs leading-5 text-zinc-500">{getStreamInterruptionReasonLabel(bareStopReason, t)}</div>;
   }
   if (!hasRenderableContent) {
     if (!isActiveEmptyGap) return null;
@@ -520,7 +560,7 @@ const AssistantTextNode: React.FC<{
         mediaContext={{ sessionId, messageId }}
       />
       {(turnStreaming || isAnimating) && (
-        <span className="sr-only">正在生成</span>
+        <span className="sr-only">{t.chatTrace.generatingSrOnly}</span>
       )}
     </div>
   ) : null;
@@ -543,8 +583,8 @@ const AssistantTextNode: React.FC<{
             onMouseDown={(event) => event.preventDefault()}
             onClick={handleCopySelection}
             className="flex h-7 w-7 items-center justify-center rounded-md border border-zinc-700 bg-zinc-800/95 text-zinc-300 shadow-lg transition-colors hover:bg-zinc-700 hover:text-zinc-100"
-            title="复制选中文本"
-            aria-label="复制选中文本"
+            title={t.chatTrace.copySelection}
+            aria-label={t.chatTrace.copySelection}
           >
             {copied ? <Check className="w-3.5 h-3.5 text-badge-success" /> : <Copy className="w-3.5 h-3.5" />}
           </button>
@@ -589,17 +629,21 @@ const AssistantTextNode: React.FC<{
         </div>
       )}
 
-      {/* Text content. Badge only on the feedback-eligible final reply. */}
+      {/* Text content. Badge only on the feedback-eligible final reply; the frame stays
+          mounted when the reply becomes eligible at completion, so the body is not remounted. */}
       {node.content && (
-        contextMenuId ? (
-          <MessageContextFrame sessionId={sessionId} messageId={contextMenuId}>
-            {assistantTextBody}
-          </MessageContextFrame>
-        ) : assistantTextBody
+        <MessageContextFrame sessionId={sessionId} messageId={contextMenuId}>
+          {assistantTextBody}
+        </MessageContextFrame>
+      )}
+
+      {/* 用户停掉的半截回答：正文之外的一行说明，不进复制内容 */}
+      {node.content && node.stoppedPartialReason && !node.stoppedPartialCovered && !turnStreaming && !isAnimating && (
+        <div data-testid="stopped-partial-note" className="py-1 text-xs text-zinc-500">{getStreamInterruptionReasonLabel(node.stoppedPartialReason, t)}</div>
       )}
 
       {handoffEnded && (
-        <div data-testid="background-handoff-ended-note" className="mt-1 text-xs text-zinc-500">
+        <div data-testid="background-handoff-ended-note" className="mt-1 text-xs leading-5 text-zinc-500">
           {t.backgroundPanel.handoffEnded[handoffEnded]}
         </div>
       )}
@@ -675,12 +719,13 @@ const AssistantTextNode: React.FC<{
 const ToolCallNode: React.FC<{ node: TraceNode; sessionId?: string; unfinishedToolIsLive?: boolean }> = ({ node, sessionId, unfinishedToolIsLive }) => {
   const sessionProcessing = useAppStore(state => Boolean(sessionId && state.processingSessionIds.has(sessionId)));
   const sessionLive = Boolean(unfinishedToolIsLive || sessionProcessing);
-  if (!node.toolCall) return null;
+  const [presented] = useApprovalPresentation(sessionId, sessionLive, [node]);
+  if (!presented.toolCall) return null;
 
   // Reconstruct ToolCall object for ToolCallDisplay
   // 必须把语义字段（shortDescription / targetContext / expectedOutcome）一起带回来，
   // 否则 ToolCallDisplay / ToolHeader 拿不到，会 fallback 到机械路径并多渲染重复信息
-  const toolCall = traceTerminalToolCall(node.toolCall);
+  const toolCall = traceTerminalToolCall(presented.toolCall);
 
   return (
     <ToolCallDisplay
@@ -699,7 +744,7 @@ const LaunchRequestNode: React.FC<{ node: TraceNode }> = ({ node }) => {
   if (!node.launchRequest) return null;
 
   return (
-    <div className="py-1">
+    <div className="py-1" tabIndex={-1} id={`team-launch-${node.launchRequest.id}`}>
       <LaunchRequestCard request={node.launchRequest} />
     </div>
   );
@@ -839,7 +884,7 @@ const SystemNode: React.FC<{ node: TraceNode; sessionId?: string }> = ({ node, s
           className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg bg-amber-500/10 border border-badge-warning/20 hover:bg-amber-500/15 transition-colors"
         >
           <Archive className="w-4 h-4 text-badge-warning" />
-          <span className="text-xs font-medium text-badge-warning">上下文已压缩</span>
+          <span className="text-xs font-medium text-badge-warning">{t.chatTrace.compaction.compacted}</span>
           {expanded ? (
             <ChevronDown className="w-3.5 h-3.5 text-badge-warning ml-auto" />
           ) : (
@@ -864,9 +909,11 @@ const SystemNode: React.FC<{ node: TraceNode; sessionId?: string }> = ({ node, s
   }
 
   if (node.subtype === 'goal_notice') {
+    const notice = node.metadata?.goalNotice;
+    if (!notice) return null;
     return (
       <GoalNoticeMessage
-        content={node.content}
+        notice={notice}
         messageId={node.messageId ?? node.id}
         sessionId={sessionId}
       />

@@ -14,6 +14,9 @@ import { cleanToolResultDisplayText } from '../../../src/renderer/utils/toolResu
 import type { ToolArtifact } from '../../../src/shared/contract/artifactBlob';
 import { toolProgressLabel } from '../../../src/shared/utils/toolProgressLabel';
 
+import { getToolResolver } from '../../../src/host/tools/dispatch/toolResolver';
+import { getProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
+import { calendarSchema } from '../../../src/host/tools/modules/connectors/calendar.schema';
 import { withConnectorReconnectGuidance } from '../../../src/host/tools/dispatch/connectorReconnectGuidance';
 import { calendarModule } from '../../../src/host/tools/modules/connectors/calendar';
 import { mailSendModule } from '../../../src/host/tools/modules/connectors/mailSend';
@@ -262,6 +265,42 @@ describe('mail, reminders and Calendar read receipts', () => {
     });
   });
 
+  it.each([
+    ['English request', 'en'],
+    ['Chinese request', 'zh'],
+    ['no request words (UI fallback)', undefined],
+  ] as const)('uses %s for disconnected Calendar guidance with Chinese UI', async (_, requestLanguage) => {
+    vi.mocked(getHostUiLocale).mockReturnValue('zh');
+    const platform = vi.spyOn(process, 'platform', 'get').mockReturnValue('darwin');
+    try {
+      const registry = getProtocolRegistry();
+      if (!registry.has(calendarSchema.name)) {
+        registry.register(calendarSchema, async () => calendarModule);
+      }
+      execute.mockResolvedValue({ data: { connected: false, unavailable: true, capabilities: [] } });
+      const result = await getToolResolver().execute('calendar', { action: 'get_status' }, {
+        workingDirectory: process.cwd(),
+        requestPermission: async () => true,
+        ...(requestLanguage ? { requestLanguage } : {}),
+      });
+      const chinese = '日历还没有连接，所以这次看不到你的日程，请在能力中心 > 连接器打开后再试。';
+      expect(result.success).toBe(true);
+      expect(result.output).toBe(chinese);
+      expect(result.metadata?.artifact).toMatchObject({ preview: chinese, contentLength: chinese.length });
+      const guidance = result.metadata?.modelGuidance;
+      expect(result.metadata?.modelGuidanceReplacesOutput).toBe(true);
+      expect(guidance).toContain('never state that there are no events');
+      if (requestLanguage === 'en') {
+        expect(guidance).toContain('“Calendar is disconnected, so I cannot see your events until you connect it in Capability Hub > Connectors.”');
+        expect(guidance).not.toMatch(/\p{Script=Han}/u);
+      } else {
+        expect(guidance).toContain(chinese);
+      }
+    } finally {
+      platform.mockRestore();
+    }
+  });
+
   it('localizes disconnected Calendar status through the dispatch guidance', async () => {
     execute.mockResolvedValue({ data: { connected: false, capabilities: [] } });
     const handler = await calendarModule.createHandler();
@@ -316,7 +355,7 @@ describe('mail, reminders and Calendar read receipts', () => {
 
   const reads = [
     [calendarModule, { action: 'list_calendars' }, ['Work'], 'Available calendars (1)', '可用日历 (1)：\n- Work'],
-    [calendarModule, { action: 'list_events', from_ms: args.start_ms, to_ms: args.end_ms }, [event], 'Calendar events (1)', `日历事件 (1)：\n- [Work] Project Review\n  ${formatConnectorTime(event.startAtMs)} -> ${formatConnectorTime(event.endAtMs)} | Meeting Room\n  uid: opaque-event-42`],
+    [calendarModule, { action: 'list_events', from_ms: args.start_ms, to_ms: args.end_ms }, [event], 'Calendar events (1)', `日历事件 (1)：\n- [Work] Project Review\n  ${formatConnectorTime(event.startAtMs, undefined, 'zh')} -> ${formatConnectorTime(event.endAtMs, undefined, 'zh')} | Meeting Room\n  uid: opaque-event-42`],
     [remindersModule, { action: 'list_lists' }, ['Work'], 'Available reminder lists (1)', '可用提醒列表 (1)：\n- Work'],
     [remindersModule, { action: 'list_reminders' }, [reminder], 'Reminders (1)', '提醒事项 (1)：\n- #opaque-reminder-42 [Work] Project Review | 无提醒时间'],
   ] as const;

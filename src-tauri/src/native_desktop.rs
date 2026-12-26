@@ -110,6 +110,7 @@ pub struct DesktopActivityEvent {
     battery_percent: Option<u8>,
     battery_charging: Option<bool>,
     screenshot_path: Option<String>,
+    screenshot_status: Option<String>,
     analyze_text: Option<String>,
     fingerprint: String,
 }
@@ -288,45 +289,57 @@ pub(crate) fn run_command_with_timeout(binary: &str, args: &[&str], timeout: Dur
         .map_err(|error| format!("Failed to run {binary}: {error}"))?;
 
     let start = std::time::Instant::now();
-    loop {
+    // Drain both pipes immediately. A descendant can retain either write end
+    // after child exit, so wait for results only within the original budget.
+    fn drain(mut pipe: impl Read + Send + 'static) -> mpsc::Receiver<std::io::Result<Vec<u8>>> {
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let mut bytes = Vec::new();
+            let result = pipe.read_to_end(&mut bytes).map(|_| bytes);
+            let _ = tx.send(result);
+        });
+        rx
+    }
+    let stdout = drain(child.stdout.take().expect("piped stdout"));
+    let stderr = drain(child.stderr.take().expect("piped stderr"));
+    let remaining = || timeout.saturating_sub(start.elapsed());
+    let timed_out = || format!("{binary} timed out after {}s", timeout.as_secs_f64());
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(status)) => {
-                let stdout = child.stdout.take().map(|mut s| {
-                    let mut buf = String::new();
-                    std::io::Read::read_to_string(&mut s, &mut buf).ok();
-                    buf
-                }).unwrap_or_default();
-                let stderr = child.stderr.take().map(|mut s| {
-                    let mut buf = String::new();
-                    std::io::Read::read_to_string(&mut s, &mut buf).ok();
-                    buf
-                }).unwrap_or_default();
-
-                if status.success() {
-                    return Ok(stdout.trim().to_string());
-                } else {
-                    let stderr = stderr.trim().to_string();
-                    let stdout = stdout.trim().to_string();
-                    let detail = if stderr.is_empty() { stdout } else { stderr };
-                    return Err(if detail.is_empty() {
-                        format!("{binary} exited with status {status}")
-                    } else {
-                        detail
-                    });
-                }
+            Ok(Some(status)) => break status,
+            Ok(None) if !remaining().is_zero() => {
+                thread::sleep(remaining().min(Duration::from_millis(50)));
             }
-            Ok(None) => {
-                if start.elapsed() >= timeout {
-                    let _ = child.kill();
-                    let _ = child.wait();
-                    return Err(format!("{binary} timed out after {}s", timeout.as_secs()));
-                }
-                thread::sleep(Duration::from_millis(50));
-            }
-            Err(error) => {
-                return Err(format!("Failed to wait for {binary}: {error}"));
+            result => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Err(match result {
+                    Err(error) => format!("Failed to wait for {binary}: {error}"),
+                    _ => timed_out(),
+                });
             }
         }
+    };
+
+    let receive = |name: &str, rx: mpsc::Receiver<std::io::Result<Vec<u8>>>| {
+        let bytes = rx.recv_timeout(remaining()).map_err(|error| match error {
+            mpsc::RecvTimeoutError::Timeout => {
+                format!("{} (child exited, {name} pipe still open)", timed_out())
+            }
+            mpsc::RecvTimeoutError::Disconnected => format!("{binary} {name} reader stopped"),
+        })?.map_err(|error| format!("Failed to read {binary} {name}: {error}"))?;
+        Ok::<_, String>(String::from_utf8_lossy(&bytes).trim().to_owned())
+    };
+    let stdout = receive("stdout", stdout)?;
+    let stderr = receive("stderr", stderr)?;
+    if status.success() {
+        Ok(stdout)
+    } else if !stderr.is_empty() {
+        Err(stderr)
+    } else if !stdout.is_empty() {
+        Err(stdout)
+    } else {
+        Err(format!("{binary} exited with status {status}"))
     }
 }
 
@@ -469,7 +482,6 @@ fn run_osascript(script: &str) -> Result<String, String> {
 #[cfg(target_os = "macos")]
 #[link(name = "CoreGraphics", kind = "framework")]
 extern "C" {
-    fn CGPreflightScreenCaptureAccess() -> bool;
     fn CGRequestScreenCaptureAccess() -> bool;
 }
 
@@ -646,9 +658,9 @@ fn probe_accessibility_permission() -> NativePermissionStatus {
 
 #[cfg(target_os = "macos")]
 fn probe_screen_capture_permission() -> NativePermissionStatus {
-    // Call CGPreflightScreenCaptureAccess() directly via FFI — checks THIS process's TCC record
+    // Own preflight first, then a fresh process: this one keeps reading a stale "denied" after a mid-run grant.
     let bundle_id = current_bundle_id();
-    let granted = unsafe { CGPreflightScreenCaptureAccess() };
+    let granted = crate::env_assist_passive::check_screen_capture().unwrap_or(false);
     if granted {
         permission_status(
             "screenCapture",
@@ -657,16 +669,6 @@ fn probe_screen_capture_permission() -> NativePermissionStatus {
             false,
             Some("CGPreflightScreenCaptureAccess() returned true.".to_string()),
             None,
-            bundle_id,
-        )
-    } else if SCREEN_CAPTURE_REQUESTED.load(Ordering::SeqCst) {
-        permission_status(
-            "screenCapture",
-            "Screen Recording",
-            "needs_restart",
-            false,
-            Some("Screen Recording was requested in this session. Restart Agent Neo after granting it in System Settings.".to_string()),
-            Some("restart_after_grant".to_string()),
             bundle_id,
         )
     } else {
@@ -1086,9 +1088,59 @@ fn parse_numeric_value(haystack: &str, key: &str) -> Option<u64> {
         })
 }
 
+#[cfg(any(target_os = "macos", test))]
+fn session_or_default(
+    result: Result<SessionSnapshot, String>,
+    previous: &Mutex<Option<String>>,
+    warn: impl FnOnce(&str),
+) -> SessionSnapshot {
+    let mut last = previous.lock().unwrap_or_else(|error| error.into_inner());
+    match result {
+        Ok(session) => {
+            *last = None;
+            session
+        }
+        Err(reason) => {
+            if last.as_ref() != Some(&reason) {
+                warn(&reason);
+                *last = Some(reason);
+            }
+            SessionSnapshot::default()
+        }
+    }
+}
+
+#[test]
+fn session_warnings_follow_failure_changes() {
+    let previous = Mutex::new(None);
+    let mut warnings = Vec::new();
+    let console = || probe_session("Finder", |_| Err("ioreg failed".into()));
+    let idle = || probe_session("Finder", |args| match args[0] {
+        "-n" => Ok(String::new()),
+        _ => Err("ioreg failed".into()),
+    });
+    for result in [console(), console(), idle(), idle(), Ok(SessionSnapshot::default()), idle()] {
+        session_or_default(result, &previous, |reason| warnings.push(reason.to_owned()));
+    }
+    assert_eq!(warnings, [
+        "console state: ioreg failed",
+        "idle time: ioreg failed",
+        "idle time: ioreg failed",
+    ]);
+}
+
 fn session_snapshot(app_name: &str) -> Result<SessionSnapshot, String> {
-    let console_output = run_command("ioreg", &["-n", "Root", "-d1"])?;
-    let idle_output = run_command("ioreg", &["-c", "IOHIDSystem"])?;
+    probe_session(app_name, |args| run_command("ioreg", args))
+}
+
+fn probe_session(
+    app_name: &str,
+    ioreg: impl Fn(&[&str]) -> Result<String, String>,
+) -> Result<SessionSnapshot, String> {
+    let console_output = ioreg(&["-n", "Root", "-d1"])
+        .map_err(|error| format!("console state: {error}"))?;
+    let idle_output = ioreg(&["-c", "IOHIDSystem"])
+        .map_err(|error| format!("idle time: {error}"))?;
 
     let on_console = parse_bool_marker(&console_output, "kCGSSessionOnConsoleKey");
     let login_done = parse_bool_marker(&console_output, "kCGSessionLoginDoneKey");
@@ -1483,6 +1535,7 @@ fn cleanup_native_desktop_storage(
 // 返回 Err 走调用方既有降级（IPC 报不支持 / 采集循环跳过），与本文件截图函数同风格
 #[cfg(not(target_os = "macos"))]
 fn capture_frontmost_context_snapshot(
+    _app: &AppHandle,
     _include_document_path: bool,
 ) -> Result<FrontmostContextSnapshot, String> {
     Err("Desktop activity capture is only implemented on macOS.".to_string())
@@ -1490,6 +1543,7 @@ fn capture_frontmost_context_snapshot(
 
 #[cfg(target_os = "macos")]
 fn capture_frontmost_context_snapshot(
+    app: &AppHandle,
     include_document_path: bool,
 ) -> Result<FrontmostContextSnapshot, String> {
     let (app_name, bundle_id, window_title) = frontmost_app_triplet()?;
@@ -1502,7 +1556,10 @@ fn capture_frontmost_context_snapshot(
     } else {
         None
     };
-    let session = session_snapshot(&app_name).unwrap_or_default();
+    static LAST_FAILURE: Mutex<Option<String>> = Mutex::new(None);
+    let session = session_or_default(session_snapshot(&app_name), &LAST_FAILURE, |reason| {
+        crate::log_shell_line(app, "warn", "desktop-session-probe-failed", reason);
+    });
     let power = power_snapshot().unwrap_or_default();
 
     Ok(FrontmostContextSnapshot {
@@ -1545,18 +1602,18 @@ fn capture_screenshot_to_path(output_path: &PathBuf, silent: bool) -> Result<Scr
 
     #[cfg(target_os = "macos")]
     {
-        // Check permission via FFI — runs in THIS process so TCC checks the correct app bundle.
-        let granted = unsafe { CGPreflightScreenCaptureAccess() };
+        // Checks this app bundle's own grant (see check_screen_capture for why a second process may answer).
+        let granted = crate::env_assist_passive::check_screen_capture().unwrap_or(false);
         if !granted {
             // First time this session: trigger the system permission dialog via CGRequestScreenCaptureAccess().
             // This shows the popup ONCE; subsequent calls just return the cached result.
             if !SCREEN_CAPTURE_REQUESTED.swap(true, Ordering::SeqCst) {
                 let requested = unsafe { CGRequestScreenCaptureAccess() };
                 if !requested {
-                    return Err("Screen Recording permission not granted. A permission dialog should appear — please allow it and restart the app.".to_string());
+                    return Err("Screen Recording permission not granted. A permission dialog should appear — please allow it and try again.".to_string());
                 }
             } else {
-                return Err("Screen Recording permission not granted. Enable in System Settings > Privacy > Screen Recording, then restart the app.".to_string());
+                return Err("Screen Recording permission not granted. Enable in System Settings > Privacy > Screen Recording, then try again.".to_string());
             }
         }
 
@@ -1591,9 +1648,81 @@ fn capture_screenshot_to_path(output_path: &PathBuf, silent: bool) -> Result<Scr
     })
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ScreenshotDecision {
+    Capture,
+    SkippedAway,
+    SkippedSensitive,
+    Paused,
+    Disabled,
+}
+
+fn collector_screenshot_decision(
+    capture_screenshots: bool,
+    is_sensitive: bool,
+    paused: bool,
+    session_state: Option<&str>,
+) -> ScreenshotDecision {
+    if !capture_screenshots {
+        ScreenshotDecision::Disabled
+    } else if is_sensitive {
+        ScreenshotDecision::SkippedSensitive
+    } else if paused {
+        ScreenshotDecision::Paused
+    } else if matches!(session_state, Some("idle" | "locked")) {
+        ScreenshotDecision::SkippedAway
+    } else {
+        ScreenshotDecision::Capture
+    }
+}
+
+impl ScreenshotDecision {
+    fn status(self, captured: bool) -> &'static str {
+        match self {
+            Self::Capture if captured => "captured",
+            Self::Capture => "failed",
+            Self::SkippedAway => "skipped_away",
+            Self::SkippedSensitive => "skipped_sensitive",
+            Self::Paused => "paused",
+            Self::Disabled => "disabled",
+        }
+    }
+}
+
+#[derive(Default)]
+struct ScreenshotBackoff {
+    failures: u32,
+    paused_until_ms: u128,
+}
+
+impl ScreenshotBackoff {
+    fn is_paused(&mut self, now: u128) -> bool {
+        if self.paused_until_ms != 0 && now >= self.paused_until_ms {
+            *self = Self::default();
+        }
+        self.paused_until_ms != 0
+    }
+
+    fn record_success(&mut self) {
+        *self = Self::default();
+    }
+
+    // Return the retry delay in seconds, or None during the hour-long pause.
+    fn record_failure(&mut self, now: u128) -> Option<u64> {
+        self.failures += 1;
+        if self.failures >= 5 {
+            self.paused_until_ms = now + 3_600_000;
+            None
+        } else {
+            Some(10 << (self.failures - 1))
+        }
+    }
+}
+
 fn build_activity_event(
     snapshot: FrontmostContextSnapshot,
     fingerprint: String,
+    decision: ScreenshotDecision,
     screenshot_path: Option<String>,
 ) -> DesktopActivityEvent {
     DesktopActivityEvent {
@@ -1611,6 +1740,7 @@ fn build_activity_event(
         on_ac_power: snapshot.on_ac_power,
         battery_percent: snapshot.battery_percent,
         battery_charging: snapshot.battery_charging,
+        screenshot_status: Some(decision.status(screenshot_path.is_some()).to_owned()),
         screenshot_path,
         analyze_text: None,
         fingerprint,
@@ -1902,8 +2032,8 @@ pub async fn desktop_get_permission_status() -> Result<NativePermissionSnapshot,
 }
 
 #[tauri::command]
-pub async fn desktop_get_frontmost_context() -> Result<FrontmostContextSnapshot, String> {
-    capture_frontmost_context_snapshot(false)
+pub async fn desktop_get_frontmost_context(app: AppHandle) -> Result<FrontmostContextSnapshot, String> {
+    capture_frontmost_context_snapshot(&app, false)
 }
 
 #[tauri::command]
@@ -2002,9 +2132,7 @@ pub fn desktop_start_collector(
             }
         }
 
-        // P0-3: screencapture exponential backoff state
-        let mut screenshot_consecutive_failures: u32 = 0;
-        let mut screenshot_paused_until_ms: u128 = 0;
+        let mut screenshot_backoff = ScreenshotBackoff::default();
 
         while !stop_flag_for_thread.load(Ordering::SeqCst) {
             let should_cleanup = {
@@ -2035,7 +2163,7 @@ pub fn desktop_start_collector(
                 }
             }
 
-            let snapshot = match capture_frontmost_context_snapshot(true) {
+            let snapshot = match capture_frontmost_context_snapshot(&app, true) {
                 Ok(snapshot) => snapshot,
                 Err(error) => {
                     if let Ok(mut shared) = shared.lock() {
@@ -2076,17 +2204,14 @@ pub fn desktop_start_collector(
             };
 
             if should_persist {
-                // P0-3: Check if screenshots are paused due to repeated failures
-                if screenshot_paused_until_ms > 0 && now_ms() >= screenshot_paused_until_ms {
-                    // Pause period expired, reset and retry
-                    screenshot_consecutive_failures = 0;
-                    screenshot_paused_until_ms = 0;
-                }
-                let screenshot_currently_paused = screenshot_paused_until_ms > 0;
+                let decision = collector_screenshot_decision(
+                    capture_screenshots,
+                    is_sensitive,
+                    screenshot_backoff.is_paused(now_ms()),
+                    snapshot.session_state.as_deref(),
+                );
 
-                let should_capture = capture_screenshots && !is_sensitive && !screenshot_currently_paused;
-
-                let screenshot_path = if should_capture {
+                let screenshot_path = if decision == ScreenshotDecision::Capture {
                     // P0-1: Enforce disk quota before capturing
                     enforce_screenshot_disk_quota(&screenshot_dir_for_thread, max_screenshot_disk_mb);
 
@@ -2094,37 +2219,27 @@ pub fn desktop_start_collector(
                         .and_then(|path| capture_screenshot_to_path(&path, true))
                     {
                         Ok(result) => {
-                            // Reset failure counter on success
-                            screenshot_consecutive_failures = 0;
+                            screenshot_backoff.record_success();
                             Some(result.path)
                         }
                         Err(error) => {
-                            screenshot_consecutive_failures += 1;
-
-                            if screenshot_consecutive_failures >= 5 {
-                                // Pause screenshots for 1 hour, then reset
-                                screenshot_paused_until_ms = now_ms() + 3_600_000;
-                                let pause_msg = format!(
-                                    "screencapture failed {} consecutive times, pausing screenshots for 1 hour. Last error: {}",
-                                    screenshot_consecutive_failures, error
-                                );
-                                if let Ok(mut shared) = shared.lock() {
-                                    shared.status.last_error = Some(pause_msg);
-                                    let _ = persist_collector_status(&native_root_for_thread, &shared.status);
-                                }
-                                screenshot_consecutive_failures = 0;
-                            } else {
-                                // Exponential backoff: 10s * 2^(failures-1) => 10, 20, 40, 80
-                                let backoff_secs = 10u64 * (1u64 << (screenshot_consecutive_failures - 1));
-                                let backoff_msg = format!(
+                            let delay = screenshot_backoff.record_failure(now_ms());
+                            let message = match delay {
+                                Some(seconds) => format!(
                                     "screencapture failed ({}/5), backing off {}s. Error: {}",
-                                    screenshot_consecutive_failures, backoff_secs, error
-                                );
-                                if let Ok(mut shared) = shared.lock() {
-                                    shared.status.last_error = Some(backoff_msg);
-                                    let _ = persist_collector_status(&native_root_for_thread, &shared.status);
-                                }
-                                sleep_with_stop(&stop_flag_for_thread, backoff_secs);
+                                    screenshot_backoff.failures, seconds, error
+                                ),
+                                None => format!(
+                                    "screencapture failed {} consecutive times, pausing screenshots for 1 hour. Last error: {}",
+                                    screenshot_backoff.failures, error
+                                ),
+                            };
+                            if let Ok(mut shared) = shared.lock() {
+                                shared.status.last_error = Some(message);
+                                let _ = persist_collector_status(&native_root_for_thread, &shared.status);
+                            }
+                            if let Some(seconds) = delay {
+                                sleep_with_stop(&stop_flag_for_thread, seconds);
                             }
                             None
                         }
@@ -2133,7 +2248,7 @@ pub fn desktop_start_collector(
                     None
                 };
 
-                let event = build_activity_event(snapshot.clone(), fingerprint.clone(), screenshot_path);
+                let event = build_activity_event(snapshot.clone(), fingerprint.clone(), decision, screenshot_path);
                 let events_file = match collector_event_file_for_date(&event_dir_for_thread) {
                     Ok(file) => file,
                     Err(error) => {
@@ -2260,13 +2375,11 @@ pub fn desktop_update_analyze_text(
 pub fn desktop_open_system_settings(request: OpenSystemSettingsRequest) -> Result<bool, String> {
     #[cfg(target_os = "macos")]
     {
+        // 辅助功能和录屏的列表支持拖入 App：带上拖拽浮条，用户不用自己去找 Neo。
+        if let Some(pane) = crate::permission_guide::Pane::parse(&request.kind) {
+            return crate::permission_guide::show(pane, None).map(|()| true);
+        }
         let url = match request.kind.as_str() {
-            "screenCapture" => {
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
-            }
-            "accessibility" => {
-                "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
-            }
             "microphone" => {
                 "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
             }
@@ -3367,5 +3480,163 @@ mod privacy_tests {
             VoiceAecFrame::Diagnostic(code) => assert_eq!(code, "configuration-recovered"),
             _ => panic!("expected diagnostic frame"),
         }
+    }
+}
+
+#[cfg(test)]
+mod collector_screenshot_tests {
+    use super::*;
+    use ScreenshotDecision::*;
+
+    fn decide(state: Option<&str>) -> ScreenshotDecision {
+        collector_screenshot_decision(true, false, false, state)
+    }
+
+    #[test]
+    fn active_captures() {
+        assert_eq!(decide(Some("active")), Capture);
+    }
+
+    #[test]
+    fn idle_skips_away() {
+        assert_eq!(decide(Some("idle")), SkippedAway);
+    }
+
+    #[test]
+    fn locked_skips_away() {
+        assert_eq!(decide(Some("locked")), SkippedAway);
+    }
+
+    #[test]
+    fn returning_from_idle_resumes_without_reset() {
+        let decisions = ["active", "idle", "active"].map(|state| decide(Some(state)));
+        assert_eq!(decisions, [Capture, SkippedAway, Capture]);
+    }
+
+    #[test]
+    fn missing_state_captures() {
+        assert_eq!(decide(None), Capture);
+    }
+
+    #[test]
+    fn existing_guards_apply_in_every_session_state() {
+        for state in [Some("active"), Some("idle"), Some("locked"), None] {
+            assert_eq!(collector_screenshot_decision(false, false, false, state), Disabled);
+            assert_eq!(collector_screenshot_decision(true, true, false, state), SkippedSensitive);
+            assert_eq!(collector_screenshot_decision(true, false, true, state), Paused);
+        }
+    }
+
+    #[test]
+    fn status_distinguishes_capture_results_and_skip_reasons() {
+        assert_eq!(Capture.status(true), "captured");
+        assert_eq!(Capture.status(false), "failed");
+        assert_eq!(SkippedAway.status(false), "skipped_away");
+        assert_eq!(SkippedSensitive.status(false), "skipped_sensitive");
+        assert_eq!(Paused.status(false), "paused");
+        assert_eq!(Disabled.status(false), "disabled");
+    }
+
+    #[test]
+    fn screenshot_status_is_camel_case_and_optional_on_old_events() {
+        let old = r#"{"id":"evt-1","capturedAtMs":1,"appName":"Test","fingerprint":"a"}"#;
+        let mut event: DesktopActivityEvent = serde_json::from_str(old).unwrap();
+        assert_eq!(event.screenshot_status, None);
+        event.screenshot_status = Some("skipped_away".to_owned());
+        let line = serde_json::to_string(&event).unwrap();
+        let json: serde_json::Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(json["screenshotStatus"], "skipped_away");
+        assert!(json.get("screenshot_status").is_none());
+    }
+
+    #[test]
+    fn fifth_failure_pauses_for_one_hour_then_restarts_backoff() {
+        let mut backoff = ScreenshotBackoff::default();
+        for seconds in [10, 20, 40, 80] {
+            assert_eq!(backoff.record_failure(0), Some(seconds));
+            assert!(!backoff.is_paused(0));
+        }
+        let now = 150_000;
+        assert_eq!(backoff.record_failure(now), None);
+        assert!(backoff.is_paused(now));
+        assert!(backoff.is_paused(now + 3_599_999));
+        assert!(!backoff.is_paused(now + 3_600_000));
+        assert_eq!(backoff.record_failure(now + 3_600_000), Some(10));
+    }
+
+    #[test]
+    fn success_resets_failure_counter() {
+        let mut backoff = ScreenshotBackoff::default();
+        assert_eq!(backoff.record_failure(0), Some(10));
+        backoff.record_success();
+        assert_eq!(backoff.record_failure(20_000), Some(10));
+    }
+}
+#[cfg(all(test, unix))]
+mod command_tests {
+    use super::*;
+    use std::time::Instant;
+
+    const LIMIT: Duration = Duration::from_secs(2);
+    const SHORT: Duration = Duration::from_millis(300);
+
+    #[test]
+    fn large_stdout() {
+        let start = Instant::now();
+        let output =
+            run_command_with_timeout("sh", &["-c", "head -c 262144 /dev/zero"], LIMIT).unwrap();
+        assert_eq!(output.len(), 262144);
+        assert!(start.elapsed() < LIMIT / 2);
+    }
+
+    #[test]
+    fn large_stderr() {
+        let start = Instant::now();
+        let error =
+            run_command_with_timeout("sh", &["-c", "head -c 262144 /dev/zero >&2; exit 1"], LIMIT)
+                .unwrap_err();
+        assert_eq!(
+            error.len(),
+            262144,
+            "stderr prefix: {:?}",
+            error.chars().take(64).collect::<String>()
+        );
+        assert!(error.bytes().all(|byte| byte == 0));
+        assert!(start.elapsed() < LIMIT / 2);
+    }
+
+    #[test]
+    fn lossy_output_and_error_priority() {
+        let run = |script| run_command_with_timeout("sh", &["-c", script], LIMIT);
+        assert_eq!(run("printf ' a\\377 '").unwrap(), "a�");
+        assert_eq!(
+            run("echo out; printf ' err\\377 ' >&2; exit 1").unwrap_err(),
+            "err�"
+        );
+        assert_eq!(run("echo out; exit 1").unwrap_err(), "out");
+        assert!(run("exit 1").unwrap_err().contains("exited with status"));
+    }
+
+    fn bounded_error(script: &str) -> String {
+        let start = Instant::now();
+        let error = run_command_with_timeout("sh", &["-c", script], SHORT).unwrap_err();
+        assert!(start.elapsed() < SHORT + Duration::from_millis(400));
+        assert!(error.contains("timed out after"), "{error}");
+        error
+    }
+
+    #[test]
+    fn sleeping_child() {
+        bounded_error("exec sleep 2");
+    }
+
+    #[test]
+    fn exited_child_open_pipe() {
+        assert!(bounded_error("sleep 2 & exit 0").contains("pipe still open"));
+    }
+
+    #[test]
+    fn killed_child_open_pipe() {
+        assert!(!bounded_error("sleep 2 & exec sleep 2").contains("child exited"));
     }
 }

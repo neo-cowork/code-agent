@@ -174,6 +174,23 @@ async function checkWebDeliverablePreview(args: WebDeliverablePreviewRepairArgs)
     return;
   }
 
+  const probe = health.diagnostics?.buttonClick;
+  // Finalization may reuse an already delivered Write when the model made no edit.
+  if (probe?.checked && probe.results && !toolResult.metadata?.hostSelfCheck) {
+    const skipped = probe.results.filter(result => result.skipped).length;
+    const clicked = probe.results.length - skipped;
+    const responded = probe.results.filter(result => result.responded).length;
+    const dead = clicked - responded;
+    const notReached = probe.notReached ?? 0;
+    const counts = { clicked, responded, dead, skipped, notReached };
+    const total = clicked + skipped + notReached;
+    const line = `Host self-check (headless browser): clicked ${clicked} of ${total} visible buttons; `
+      + `${responded} responded, ${dead} did not; page errors: ${health.diagnostics?.pageErrors.length ?? 0}.`;
+    toolResult.output = toolResult.output ? `${toolResult.output}\n${line}` : line;
+    toolResult.metadata = { ...toolResult.metadata, hostSelfCheck: counts };
+    logger.info('[WebDeliverablePreviewRepair] host self-check', { ...counts, filePath: absolutePath });
+  }
+
   const categories = [...new Set(health.findings.map((finding) => finding.code))];
 
   if (awaitingRecheck) {
@@ -198,7 +215,7 @@ async function checkWebDeliverablePreview(args: WebDeliverablePreviewRepairArgs)
     return;
   }
 
-  // 无问题路径：不加消息、不改 tool result（与旧代码逐字节一致）。
+  // 无问题路径：不加消息或修复指令。
   if (assessment.findings.length === 0) return;
 
   state.pending.set(absolutePath, args);

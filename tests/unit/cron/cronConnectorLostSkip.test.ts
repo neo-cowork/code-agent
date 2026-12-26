@@ -26,7 +26,7 @@ const agentState = vi.hoisted(() => ({
     workingDirectory: undefined,
     modelConfig: { provider: 'xiaomi', model: 'mimo-v2.6-flash' },
   })),
-  findLatestExpertThreadSession: vi.fn(async () => ({ id: 'expert-thread-1' })),
+  resolveExpertHome: vi.fn(async () => ({ kind: 'home', sessionId: 'expert-thread-1' })),
   addMessageToSession: vi.fn(async () => undefined),
 }));
 
@@ -81,7 +81,7 @@ vi.mock('../../../src/host/services', () => ({
     getCurrentSessionId: () => null,
     getSession: vi.fn(async () => null),
     createSession: agentState.createSession,
-    findLatestExpertThreadSession: agentState.findLatestExpertThreadSession,
+    resolveExpertHome: agentState.resolveExpertHome,
     addMessageToSession: agentState.addMessageToSession,
   }),
 }));
@@ -92,7 +92,7 @@ vi.mock('../../../src/host/services/infra/sessionManager', () => ({
     setCurrentSession: vi.fn(),
     getSession: vi.fn(async () => null),
     createSession: agentState.createSession,
-    findLatestExpertThreadSession: agentState.findLatestExpertThreadSession,
+    resolveExpertHome: agentState.resolveExpertHome,
     addMessageToSession: agentState.addMessageToSession,
   }),
 }));
@@ -146,7 +146,7 @@ import {
   replaceCliConnectorConnectionStatusCache,
 } from '../../../src/host/connectors/cli/cliConnectorStatusCache';
 import { executeCronAgentAction } from '../../../src/host/cron/cronAgentAction';
-import { countTrailingCronFailures } from '../../../src/host/cron/cronFailurePolicy';
+import { countTrailingCronFailures } from '../../../src/host/cron/cronFailureStreak';
 import { CronService } from '../../../src/host/cron/cronService';
 import { notificationService } from '../../../src/host/services/infra/notificationService';
 
@@ -242,7 +242,7 @@ beforeEach(() => {
     workingDirectory: undefined,
     modelConfig: { provider: 'xiaomi', model: 'mimo-v2.6-flash' },
   });
-  agentState.findLatestExpertThreadSession.mockResolvedValue({ id: 'expert-thread-1' });
+  agentState.resolveExpertHome.mockResolvedValue({ kind: 'home', sessionId: 'expert-thread-1' });
   registerCliConnectorStatusProbeStarter(() => probeStarts());
 });
 

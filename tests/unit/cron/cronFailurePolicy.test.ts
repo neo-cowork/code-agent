@@ -19,7 +19,6 @@ vi.mock('../../../src/host/services/infra/notificationService', () => ({
 
 import {
   classifyCronFailure,
-  countTrailingCronFailures,
   cronNotifyQuietRound,
   cronRetryBackoffMs,
   CronFailureNoticeGate,
@@ -27,6 +26,7 @@ import {
   notifyCronAgentExecution,
   notifyCronJobDisabled,
 } from '../../../src/host/cron/cronFailurePolicy';
+import { countTrailingCronFailures } from '../../../src/host/cron/cronFailureStreak';
 import { buildCronAgentActionResult, cronAgentRunHasAlert } from '../../../src/host/cron/cronNormalizers';
 import { CRON_GUARDRAILS } from '../../../src/shared/constants';
 import type { CronJobDefinition, CronJobExecution } from '../../../src/shared/contract/cron';
@@ -169,8 +169,8 @@ describe('notifyCronJobDisabled：预算 / permanent / max_runs 文案', () => {
   });
 
   it.each([
-    ['zh', '本次运行花费 $0.0234，超过了你设的单次预算上限 $0.01，任务已自动停用。可在「自动化中心 → 定时任务」编辑该任务，调高「单次预算上限 (USD)」后重新启用。'],
-    ['en', 'This run spent $0.0234, over your per-run budget cap of $0.01, so the task was disabled. Raise "Per-run budget cap (USD)" under Automation Center → Scheduled tasks and re-enable it.'],
+    ['zh', '本次运行花费 $0.0234，超过了你设的单次预算上限 $0.01，任务已自动停用。可在「自动化 → 自动化任务」编辑该任务，调高「单次预算上限 (USD)」后重新启用。'],
+    ['en', 'This run spent $0.0234, over your per-run budget cap of $0.01, so the task was disabled. Raise "Per-run budget cap (USD)" under Automations → Automation tasks and re-enable it.'],
   ] as const)('%s budget copy includes spend, cap, and re-enable path', (language, expected) => {
     configState.language = language;
     notifyCronJobDisabled(
@@ -186,12 +186,23 @@ describe('notifyCronJobDisabled：预算 / permanent / max_runs 文案', () => {
     expect(expected).not.toContain('exceeded its $');
   });
 
+  it.each([['zh', cronCenterZh.cronCenter], ['en', cronCenterEn.cronCenter]] as const)('%s notices name the entry exactly as the Automations page does', (language, page) => {
+    configState.language = language;
+    notifyCronJobDisabled(definition, execution('Cron job run exceeded its $0.01 budget limit.'), 'budget');
+    notifyCronJobDisabled(definition, execution('unsupported_action'), 'permanent');
+    notifyCronJobDisabled(definition, execution('boom'), 'consecutive');
+    notifyCronJobDisabled(definition, execution(), 'max_runs');
+    const summaries = notifyState.notifyTaskComplete.mock.calls.map((call) => String(call[0]?.summary));
+    expect(summaries).toHaveLength(4);
+    for (const summary of summaries) expect(summary).toContain(`${page.title} → ${page.tabJobs}`);
+  });
+
   it('legacy budget copy drops the unparseable spend and the other branches keep their copy', () => {
     notifyCronJobDisabled(definition, execution('Cron job run exceeded its $0.01 budget limit.'), 'budget');
     notifyCronJobDisabled(definition, execution('unsupported_action'), 'permanent');
     notifyCronJobDisabled(definition, execution(), 'max_runs');
     const summaries = notifyState.notifyTaskComplete.mock.calls.map((call) => String(call[0]?.summary));
-    expect(summaries[0]).toBe('本次运行超过了你设的单次预算上限 $0.01，任务已自动停用。可在「自动化中心 → 定时任务」编辑该任务，调高「单次预算上限 (USD)」后重新启用。');
+    expect(summaries[0]).toBe('本次运行超过了你设的单次预算上限 $0.01，任务已自动停用。可在「自动化 → 自动化任务」编辑该任务，调高「单次预算上限 (USD)」后重新启用。');
     expect(summaries[1]).toContain('因配置/鉴权类错误停用');
     expect(summaries[2]).toContain('已达运行次数上限（2 次）已自动停用');
   });
@@ -204,7 +215,7 @@ describe('notifyCronJobDisabled：预算 / permanent / max_runs 文案', () => {
     expect(reason).toBe('budget');
     notifyCronJobDisabled(definition, execution(joined), reason);
     const summary = String(notifyState.notifyTaskComplete.mock.calls[0][0]?.summary);
-    expect(summary).toBe('本次运行花费 $0.0141，超过了你设的单次预算上限 $0.01，任务已自动停用。可在「自动化中心 → 定时任务」编辑该任务，调高「单次预算上限 (USD)」后重新启用。');
+    expect(summary).toBe('本次运行花费 $0.0141，超过了你设的单次预算上限 $0.01，任务已自动停用。可在「自动化 → 自动化任务」编辑该任务，调高「单次预算上限 (USD)」后重新启用。');
   });
 });
 
@@ -600,7 +611,7 @@ describe('notifyCronJobDisabled：停用通知载荷带 jobId（三种原因）'
     const error = CRON_CLOUD_UNAVAILABLE_MESSAGE_EN + ' ' + 'cause '.repeat(40);
     notifyCronJobDisabled(disabledDefinition, { ...disabledExecution(), error }, 'consecutive');
     expect(notifyState.notifyTaskComplete.mock.calls[0]?.[0].summary).toBe(
-      'The task was disabled after 5 consecutive failures. Re-enable it under Automation Center → Scheduled tasks. Last error: '
+      'The task was disabled after 5 consecutive failures. Re-enable it under Automations → Automation tasks. Last error: '
         + error.slice(0, 200) + '…',
     );
   });
@@ -622,12 +633,12 @@ describe('notifyCronJobDisabled：停用通知载荷带 jobId（三种原因）'
       const summaries = notifyState.notifyTaskComplete.mock.calls.map((call) => call[0].summary);
       expect(summaries).toEqual(language === 'en'
         ? [
-            `The task was disabled after ${count} consecutive failures. Re-enable it under Automation Center → Scheduled tasks. Last error: ${sentence}`,
-            `The task was disabled because of a configuration or authentication error. Fix the configuration, then re-enable it under Automation Center → Scheduled tasks. Error: ${sentence}`,
+            `The task was disabled after ${count} consecutive failures. Re-enable it under Automations → Automation tasks. Last error: ${sentence}`,
+            `The task was disabled because of a configuration or authentication error. Fix the configuration, then re-enable it under Automations → Automation tasks. Error: ${sentence}`,
           ]
         : [
-            `连续失败 ${count} 次已自动停用。最后错误：${zhSentence}可在「自动化中心 → 定时任务」重新启用。`,
-            `因配置/鉴权类错误停用（重试无效）。错误：${zhSentence}修正配置后可在「自动化中心 → 定时任务」重新启用。`,
+            `连续失败 ${count} 次已自动停用。最后错误：${zhSentence}可在「自动化 → 自动化任务」重新启用。`,
+            `因配置/鉴权类错误停用（重试无效）。错误：${zhSentence}修正配置后可在「自动化 → 自动化任务」重新启用。`,
           ]);
     });
   });

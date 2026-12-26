@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { cleanup, render, screen, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { buildMemoryDraftPreview } from '../../../src/host/agent/memoryDraftPreview';
 import { describeApproval } from '../../../src/renderer/components/PermissionDialog/describeApproval';
@@ -41,7 +41,6 @@ const locales = [
     ],
     noTopic: '保存一份项目记忆草稿',
     note: '确认前不生效：允许后新草稿会放进「设置 → 记忆」等你确认；这一项已有记忆时保留原样，不覆盖。',
-    detailsLabel: '更多选项与详情',
   },
   {
     language: 'en',
@@ -53,7 +52,6 @@ const locales = [
     ],
     noTopic: 'Save a project-memory draft',
     note: 'Not used until you confirm it: after you allow this, a new draft waits in Settings → Memory for your confirmation. If this item already has a memory, that memory stays as it is and is not overwritten.',
-    detailsLabel: 'More options & details',
   },
 ] as const;
 
@@ -71,7 +69,7 @@ function draftRequest(language: 'zh' | 'en', topic: string): PermissionRequest {
   };
 }
 
-describe.each(locales)('project-memory approval ($language)', ({ language, title, summaries, noTopic, note, detailsLabel }) => {
+describe.each(locales)('project-memory approval ($language)', ({ language, title, summaries, noTopic, note }) => {
   it('describes each topic and the review requirement using the host preview', () => {
     const t = translations[language];
     for (const [index, topic] of ['purpose', 'key-files', 'conventions'].entries()) {
@@ -88,7 +86,7 @@ describe.each(locales)('project-memory approval ($language)', ({ language, title
     });
   });
 
-  it('renders the draft title, progress and review note on the folded approval card', () => {
+  it('renders the draft title, progress and review note once on the approval card', () => {
     ui.language = language;
     render(<PermissionCard requestOverride={draftRequest(language, 'key-files')} />);
     const card = screen.getByTestId('permission-card');
@@ -96,7 +94,6 @@ describe.each(locales)('project-memory approval ($language)', ({ language, title
     expect(within(card).getByText(summaries[1])).toBeTruthy();
     expect(within(card).getByTestId('permission-consequence').textContent).toBe(note);
     expect(card.textContent).not.toMatch(/ProposeProjectMemory|\btopic\b|\bpurpose\b|key-files/u);
-    fireEvent.click(within(card).getByRole('button', { name: detailsLabel }));
     expect(within(card).getAllByText(note)).toHaveLength(1);
   });
 });

@@ -1,18 +1,17 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { f07 } from '../../../scripts/e2e-core/approvalRunFlow';
 import type { AttemptEnv, DbSnapshot } from '../../../scripts/e2e-core/types';
-import { sleep } from '../../../scripts/e2e-core/ui';
+import { driveTurn, openNewSession, sleep } from '../../../scripts/e2e-core/ui';
 
 vi.mock('../../../scripts/e2e-core/ui', () => ({
   approveCard: vi.fn(),
-  clickCardButton: vi.fn(),
   driveTurn: vi.fn(),
   openNewSession: vi.fn(),
   sendMessage: vi.fn(),
   sleep: vi.fn(),
 }));
 
-// Relevant fields from the 2026-11-27 nightly db-50.json.
+// Shape from the 2026-11-27 nightly db-50.json; the later curl is released by its remembered prefix.
 const attempt3Session = 'session_1795788335959_defa1804';
 const attempt3Decisions = [
   {
@@ -34,7 +33,7 @@ const attempt3Decisions = [
     recorded_at: 1795788357008,
     final_outcome: 'allow',
     history_outcome: 'auto-approve',
-    reason: 'tool_grant:run',
+    reason: 'exec-policy',
   },
   {
     summary: `ls -l a.html b.html | awk '{print $9, $5" bytes"}'`,
@@ -82,7 +81,7 @@ const attempt2Decisions = [
     recorded_at: 1795788316205,
     final_outcome: 'allow',
     history_outcome: 'auto-approve',
-    reason: 'tool_grant:run',
+    reason: 'exec-policy',
   },
 ].map((row) => ({ ...row, session_id: attempt2Session, tool_name: 'Bash' }));
 const attempt2Begins = [
@@ -129,9 +128,80 @@ function createStepEnv(
   };
 }
 
+describe('e2e-core F07 approvalRunFlow step 1', () => {
+  const step = f07.steps[0];
+  const handoff = { session_id: 'root', tool_name: 'delegate_task', phase: 'complete', status: 'success' };
+  const timeout = new Error('等待回合收尾超时（120s）');
+
+  function firstCardEnv(events: DbSnapshot['toolEvents'], visible = false) {
+    const env = createStepEnv('root', [], events);
+    env.sessionIds = [];
+    vi.mocked(openNewSession).mockResolvedValueOnce('root');
+    const card = { isVisible: async () => visible };
+    env.page = { getByTestId: () => ({ first: () => card }) } as unknown as AttemptEnv['page'];
+    return env;
+  }
+
+  it('prioritizes a terminal child error over a successful handoff', async () => {
+    const env = firstCardEnv([handoff]);
+    const read = env.readDb;
+    env.readDb = vi.fn(async () => {
+      const snapshot = await read();
+      snapshot.data.sessions.push({ id: 'child', parent_session_id: 'root' });
+      snapshot.data.messages.push({
+        session_id: 'child', role: 'system',
+        content: '<failed-run-continuation-context>\n失败错误：first-byte timeout\n</failed-run-continuation-context>',
+      });
+      return snapshot;
+    });
+    await expect(step.run(env)).rejects.toThrow(/^回合收尾了，没有出现审批卡 permission-card$/);
+    expect(env.note).toHaveBeenCalledExactlyOnceWith('等待审批卡时回合已以终态错误结束：first-byte timeout');
+    expect(env.readDb).toHaveBeenCalledTimes(1);
+  });
+
+  it('notes a possible stall without counting earlier or unrelated tools and rethrows the timeout', async () => {
+    const env = firstCardEnv([
+      { session_id: 'root', tool_name: 'Read', phase: 'begin' }, handoff,
+      { session_id: 'other', tool_name: 'Bash', phase: 'begin' },
+    ]);
+    vi.mocked(driveTurn).mockRejectedValueOnce(timeout);
+    await expect(step.run(env)).rejects.toBe(timeout);
+    expect(env.note).toHaveBeenCalledExactlyOnceWith('delegate_task 已转交后台，等待窗口内后台没有调用工具（疑似模型响应停滞）');
+    expect(env.readDb).toHaveBeenCalledTimes(1);
+  });
+
+  it('lists tool events after handoff in the same session when the turn ends', async () => {
+    const env = firstCardEnv([handoff, { session_id: 'root', tool_name: 'Bash', phase: 'begin' }]);
+    await expect(step.run(env)).rejects.toThrow(/^回合收尾了，没有出现审批卡 permission-card$/);
+    expect(env.note).toHaveBeenCalledExactlyOnceWith('delegate_task 已转交后台，交接后工具事件：Bash begin');
+    expect(env.readDb).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the model branch wording without a successful handoff', async () => {
+    const env = firstCardEnv([{ ...handoff, status: 'failed' }]);
+    await expect(step.run(env)).rejects.toThrow('回合收尾了，没有出现审批卡 permission-card（模型没走需要审批的做法，模型分支）');
+    expect(env.note).not.toHaveBeenCalled();
+    expect(env.readDb).toHaveBeenCalledTimes(1);
+  });
+
+  it('leaves an unexplained timeout unchanged', async () => {
+    const env = firstCardEnv([]);
+    vi.mocked(driveTurn).mockRejectedValueOnce(timeout);
+    await expect(step.run(env)).rejects.toBe(timeout);
+    expect(env.note).not.toHaveBeenCalled();
+    expect(env.readDb).toHaveBeenCalledTimes(1);
+  });
+
+  it('does not read the database when the card appears', async () => {
+    const env = firstCardEnv([], true);
+    await expect(step.run(env)).resolves.toBeUndefined();
+    expect(env.readDb).not.toHaveBeenCalled();
+  });
+});
+
 describe('e2e-core F07 approvalRunFlow step 4', () => {
   const step = f07.steps[3];
-  const [pwd, card, grant, fileCheck] = attempt3Decisions;
+  const [pwd, card, second] = attempt3Decisions;
 
   beforeEach(() => {
     let now = 0;
@@ -153,26 +223,25 @@ describe('e2e-core F07 approvalRunFlow step 4', () => {
     await expect(step.run(env)).resolves.toBeUndefined();
   });
 
-  it('(c) rejects a grant hit without an ask row', async () => {
-    const env = createStepEnv(attempt3Session, [pwd, grant], attempt3Begins);
+  it('(c) rejects an auto-approved command without an ask row', async () => {
+    const env = createStepEnv(attempt3Session, [pwd, second], attempt3Begins);
     await expect(step.run(env)).rejects.toThrow('首条 Bash 询问记录缺失');
   });
 
-  it('(d) rejects a grant hit recorded before the card', async () => {
-    const earlyGrant = { ...grant, recorded_at: pwd.recorded_at };
-    const env = createStepEnv(attempt3Session, [card, grant, earlyGrant], attempt3Begins);
-    await expect(step.run(env)).rejects.toThrow('审批卡之前有 Bash 未放行或提前命中授权记忆');
+  it('(d) accepts a second card for the second command', async () => {
+    const asked = { ...second, history_outcome: 'ask-approved', reason: 'user' };
+    const env = createStepEnv(attempt3Session, [pwd, card, asked], attempt3Begins);
+    await expect(step.run(env)).resolves.toBeUndefined();
   });
 
-  it('(e) rejects a second ask-approved row after the card', async () => {
-    const secondAsk = { ...card, summary: fileCheck.summary, recorded_at: fileCheck.recorded_at };
-    const env = createStepEnv(attempt3Session, [pwd, card, grant, secondAsk], attempt3Begins);
-    await expect(step.run(env)).rejects.toThrow('审批卡之后还有 Bash 再问了用户');
+  it.each(['tool_grant:run', 'tool_grant:24h'])('(e) rejects a command released by %s', async (reason) => {
+    const env = createStepEnv(attempt3Session, [pwd, card, { ...second, reason }], attempt3Begins);
+    await expect(step.run(env)).rejects.toThrow('放行了整类 Bash');
   });
 
-  it('(f) rejects a card without a later run grant hit', async () => {
-    const env = createStepEnv(attempt3Session, [pwd, card, fileCheck], attempt3Begins);
-    await expect(step.run(env)).rejects.toThrow('后续 Bash 调用没有命中授权记忆');
+  it('(f) rejects a denied command', async () => {
+    const env = createStepEnv(attempt3Session, [pwd, card, { ...second, final_outcome: 'deny' }], attempt3Begins);
+    await expect(step.run(env)).rejects.toThrow('有 Bash 未放行');
   });
 
   it('(g) reports a model branch for pwd plus one curl begin', async () => {

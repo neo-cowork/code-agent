@@ -78,28 +78,37 @@ async function deliveryReceipt(runtime: ReturnType<typeof getDelegationToolRunti
   if (!cloud || input.runStatus || (replay && replay.record.state !== 'queued')) return successfulOutput(input);
 
   const report = await wait;
+  if (report?.kind === 'blocked') {
+    const payload = {
+      delegationId: input.delegationId, target: input.targetName, status: 'aborted',
+      message: report.block.code === 'CLOUD_BUDGET_REACHED'
+        ? 'The cloud task did not start. The daily cloud budget was reached. Ask the user to adjust it in Settings or retry after reset. Do not retry automatically.'
+        : 'The cloud task did not start because spending cannot be checked. Ask the user to retry later. Do not retry automatically.',
+    };
+    return { ok: true as const, output: JSON.stringify(payload), meta: { ...payload, budgetBlock: report.block } };
+  }
   if (report?.kind === 'direct' || report?.kind === 'started') return successfulOutput(input);
-  const position = replay?.position?.queuePosition ?? (report?.kind === 'queued' ? report.queuePosition : undefined);
+  const position = report?.kind === 'queued' ? report : replay?.position;
   return successfulOutput(input, position ?? 'waiting');
 }
 
-function successfulOutput(input: Receipt, pending?: number | 'waiting'): ToolResult<string> {
+function successfulOutput(input: Receipt, pending?: { queuePosition: number; ahead: number } | 'waiting'): ToolResult<string> {
   const payload = {
     delegationId: input.delegationId,
     target: input.targetName,
     status: input.status,
     ...(input.runStatus ? { runStatus: input.runStatus } : {}),
-    queuedAhead: input.queuedAhead,
+    ...(!pending ? { queuedAhead: input.queuedAhead } : {}),
     ...(input.reused ? {
       reused: true as const,
       stateDescription: plainStateOf(input.status, input.runStatus),
       message: 'This request was already delivered; no second request was sent. Tell the user it was already delivered, and describe the current state using the wording in stateDescription. Never quote the raw status or runStatus values to the user. Do not retry or describe this as a rejection or an idempotency conflict.',
     } : {}),
     ...(pending ? {
-      ...(pending === 'waiting' ? { awaitingStart: true } : { cloudQueuePosition: pending }),
+      ...(pending === 'waiting' ? { awaitingStart: true } : { cloudQueuePosition: pending.queuePosition, queuedAhead: pending.ahead }),
       stateDescription: pending === 'waiting'
         ? 'Delivered, waiting for it to start. No queue position is known.'
-        : `Queued at position ${pending}. It will start automatically when its turn comes.`,
+        : `Queued at position ${pending.queuePosition}. It will start automatically when its turn comes.`,
       message: `${input.reused ? 'Already delivered; no second request was sent. ' : ''}Tell the user the stateDescription in their language. Never say the task is done or started, invent a position, or quote internal status values.`,
     } : {}),
   };

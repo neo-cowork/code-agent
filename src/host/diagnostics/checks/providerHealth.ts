@@ -10,6 +10,7 @@ import type { DoctorItem } from '../types';
 import { doctorCopy } from '../i18n/doctorCopy';
 
 export function checkProviderHealth(): DoctorItem[] {
+  const { names, providerHealth: copy } = doctorCopy();
   const monitor = getProviderHealthMonitor();
   const healthMap = monitor.getHealthMap();
   const backendProcess = `backendPid=${process.pid}`;
@@ -18,10 +19,10 @@ export function checkProviderHealth(): DoctorItem[] {
     return [
       {
         category: 'provider_health',
-        name: doctorCopy().names.providerHealthMonitor,
+        name: names.providerHealthMonitor,
         status: 'skip',
-        message: doctorCopy().providerHealth.noRuntimeData,
-        details: backendProcess,
+        message: copy.noRuntimeData,
+        rawDetails: backendProcess,
       },
     ];
   }
@@ -36,15 +37,15 @@ export function checkProviderHealth(): DoctorItem[] {
         break;
       case 'degraded':
         status = 'warn';
-        suggestion = doctorCopy().providerHealth.degradedSuggestion;
+        suggestion = copy.degradedSuggestion;
         break;
       case 'recovering':
         status = 'warn';
-        suggestion = doctorCopy().providerHealth.recoveringSuggestion;
+        suggestion = copy.recoveringSuggestion;
         break;
       case 'unavailable':
         status = 'fail';
-        suggestion = doctorCopy().providerHealth.unavailableSuggestion;
+        suggestion = copy.unavailableSuggestion;
         break;
       default:
         status = 'warn';
@@ -55,8 +56,13 @@ export function checkProviderHealth(): DoctorItem[] {
       category: 'provider_health',
       name: provider,
       status,
-      message: `${health.status} · p50 ${health.latencyP50}ms · err ${errorRatePct}%`,
-      details: `consecutiveErrors=${health.consecutiveErrors}, p95=${health.latencyP95}ms, ${backendProcess}`,
+      message: copy[health.status] ?? copy.unknown,
+      details: [
+        health.lastSuccessAt > 0 ? copy.replyTimes(health.latencyP50, health.latencyP95) : copy.noSuccessfulReplies,
+        copy.failureCounts(errorRatePct, health.consecutiveErrors),
+      ].join('\n'),
+      rawDetails: `${health.status} · p50 ${health.latencyP50}ms · err ${errorRatePct}%\nconsecutiveErrors=${health.consecutiveErrors}, p95=${health.latencyP95}ms, ${backendProcess}`,
+      includeDetailsInText: true,
       suggestion,
       fix: status === 'pass' ? undefined : { code: DOCTOR_FIX_CODES.OPEN_PROVIDER_SETTINGS },
     });

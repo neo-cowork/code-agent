@@ -32,6 +32,12 @@ function renderMcpSheet(overrides: Partial<WorkbenchMcpCapability>): string {
 }
 
 describe('WorkbenchCapabilitySheetLite', () => {
+  it('shows the web purpose for disabled Brave Search without the files purpose', () => {
+    const html = renderMcpSheet({ id: 'brave-search', label: 'Brave 搜索', enabled: false });
+    expect(html).toContain('适合搜索网页、查找最新的公开信息。');
+    expect(html).not.toContain('适合读取、查找和总结文件内容。');
+  });
+
   it('renders one shared capability detail sheet with current state, blocked reason, actions, and recent usage', () => {
     const html = renderToStaticMarkup(
       React.createElement(WorkbenchCapabilitySheetLite, {
@@ -145,7 +151,7 @@ describe('WorkbenchCapabilitySheetLite', () => {
 
     expect(html).toContain('当前已停用');
     expect(html).toContain('已停用');
-    expect(html).toContain('github 已停用，本轮不会调用。');
+    expect(html).toContain('GitHub 已停用，本轮不会调用。');
     expect(html).toContain('在连接器页重新启用后再试。');
     expect(html).not.toContain('懒加载');
     expect(html).not.toContain('需要时自动连接');
@@ -156,7 +162,7 @@ describe('WorkbenchCapabilitySheetLite', () => {
     const html = renderMcpSheet({ enabled: false, status: 'disconnected' });
 
     expect(html).toContain('当前已停用');
-    expect(html).toContain('github 已停用，本轮不会调用。');
+    expect(html).toContain('GitHub 已停用，本轮不会调用。');
     expect(html).not.toContain('懒加载');
     expect(html).not.toContain('未连接');
   });
@@ -166,7 +172,7 @@ describe('WorkbenchCapabilitySheetLite', () => {
 
     expect(html).toContain('当前已启用');
     expect(html).toContain('需要时自动连接');
-    expect(html).toContain('github 需要时自动连接，目前还没连上。');
+    expect(html).toContain('GitHub 需要时自动连接，目前还没连上。');
     expect(html).not.toContain('懒加载');
     expect(html).not.toContain('已停用');
   });

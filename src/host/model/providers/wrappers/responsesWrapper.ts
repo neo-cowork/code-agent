@@ -18,7 +18,7 @@ const ResponsesSchema = z.object({
   usage: z.object({
     input_tokens: z.number().optional(),
     output_tokens: z.number().optional(),
-    input_tokens_details: z.object({ cached_tokens: z.number().optional() }).passthrough().nullish(),
+    input_tokens_details: z.object({ cached_tokens: z.number().optional(), cache_write_tokens: z.number().optional() }).passthrough().nullish(),
   }).passthrough().optional(),
   // 响应实报的计费档（N-MODELCAT-SERVICE-TIER-COST）：挂在 usage 上流向预算层。
   // 流式路径由 response.completed 的 response 对象解析，天然走同一 schema。

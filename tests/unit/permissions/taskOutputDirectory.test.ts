@@ -19,7 +19,12 @@ vi.mock('../../../src/host/services/infra/logger', () => ({
 }));
 
 import { getPermissionModeManager, resetPermissionModeManager, type PermissionMode } from '../../../src/host/permissions/modes';
-import { isTaskOutputPathAuthorized, taskOutputDirectoryForShell, withTaskOutputDirectory } from '../../../src/host/permissions/taskOutputDirectory';
+import {
+  isTaskOutputPathAuthorized,
+  taskOutputDirectoryForShell,
+  taskOutputSandboxForShell,
+  withTaskOutputDirectory,
+} from '../../../src/host/permissions/taskOutputDirectory';
 import { PermissionClassifier } from '../../../src/host/tools/permissionClassifier';
 import { resolveToolPermissionClassification } from '../../../src/host/tools/toolPermissionClassification';
 import { createWorkspaceScope } from '../../../src/host/runtime/workspaceScope';
@@ -397,5 +402,216 @@ describe('explicit task output directory authorization', () => {
       ...base, executionToolName: 'mail_send', policyToolName: 'mail_send',
       params: {}, permissionLevel: 'write', sessionPermissionMode: 'acceptEdits',
     })).toMatchObject({ decision: 'ask', trustBoundary: true });
+  });
+});
+
+describe('exact-file save-as task output authority', () => {
+  let homeOutDir: string;
+
+  beforeEach(() => {
+    homeOutDir = fs.realpathSync(fs.mkdtempSync(path.join(os.homedir(), '.neo-exact-file-test-')));
+  });
+
+  afterEach(() => {
+    fs.rmSync(path.join(dataDir, 'ESTOP'), { force: true });
+    fs.rmSync(homeOutDir, { recursive: true, force: true });
+  });
+
+  it('authorizes only the exact save-as file for the owning turn without widening to parent or siblings', async () => {
+    const dest = path.join(homeOutDir, '远程办公小贴士.pptx');
+    const prompt = `/ppt 帮我做一份 3 页的「远程办公效率小贴士」PPT，用 minimal。交付前先用 request_directory 检查 ${homeOutDir}，再用 Bash cp 即可。成品用 Bash cp 复制，保存为 ${dest}`;
+    await withTaskOutputDirectory({ sessionId: SESSION, runId: 'run-1', userText: prompt, internal: false }, async () => {
+      expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `cp deck.pptx "${dest}"`, undefined, 'run-1')).toEqual({
+        directory: undefined,
+        file: dest,
+      });
+      // Exact-file authority never widens into folder authority
+      expect(isTaskOutputPathAuthorized({ sessionId: SESSION, mode: 'bypassPermissions', target: homeOutDir, cwd: homeOutDir })).toBe(false);
+      expect(isTaskOutputPathAuthorized({ sessionId: SESSION, mode: 'bypassPermissions', target: dest, cwd: homeOutDir })).toBe(false);
+      // Turn ownership, session ownership, effective mode, and command hygiene enforced
+      expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `cp deck.pptx "${dest}"`, undefined, 'run-other').file).toBeUndefined();
+      expect(taskOutputSandboxForShell('other-session', 'bypassPermissions', `cp deck.pptx "${dest}"`, undefined, 'run-1').file).toBeUndefined();
+      expect(taskOutputSandboxForShell(SESSION, 'default', `cp deck.pptx "${dest}"`, undefined, 'run-1').file).toBeUndefined();
+      expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `cp deck.pptx "$HOME/x.pptx"`, undefined, 'run-1').file).toBeUndefined();
+      // Local literal variable assignments (e.g. SRC/DST_DIR in a copy script) stay allowed;
+      // env-shadowing, reassigned, and dynamic variables stay rejected.
+      const localVarCopy = `set -e\nSRC="deck.pptx"\nDST_DIR="${homeOutDir}"\ncp "$SRC" "$DST_DIR/远程办公小贴士.pptx"`;
+      expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', localVarCopy, undefined, 'run-1').file).toBe(dest);
+      expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `HOME="${homeOutDir}"\ncp deck.pptx "$HOME/x.pptx"`, undefined, 'run-1').file).toBeUndefined();
+      expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `DST="${homeOutDir}"\nDST="$HOME"\ncp deck.pptx "$DST/x.pptx"`, undefined, 'run-1').file).toBeUndefined();
+      expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `DST="$(pwd)"\ncp deck.pptx "$DST/x.pptx"`, undefined, 'run-1').file).toBeUndefined();
+      // Read-only Project Source still wins
+      const roScope = createWorkspaceScope('project', [
+        { sourceId: 'primary', role: 'primary', access: 'read_write', path: `${homeOutDir}-ws` },
+        { sourceId: 'ro', role: 'additional', access: 'read_only', path: homeOutDir },
+      ]);
+      expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `cp deck.pptx "${dest}"`, roScope, 'run-1').file).toBeUndefined();
+      // Auxiliary / inherited runs do not inherit foreground exact-file authority
+      await withTaskOutputDirectory({ sessionId: SESSION, runId: 'run-1', userText: '继续', internal: true, inherit: true }, async () => {
+        expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `cp deck.pptx "${dest}"`, undefined, 'run-1').file).toBeUndefined();
+      });
+      // Emergency stop revokes immediately
+      fs.writeFileSync(path.join(dataDir, 'ESTOP'), 'stop');
+      expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `cp deck.pptx "${dest}"`, undefined, 'run-1').file).toBeUndefined();
+      fs.rmSync(path.join(dataDir, 'ESTOP'), { force: true });
+      expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `cp deck.pptx "${dest}"`, undefined, 'run-1').file).toBe(dest);
+    });
+    // Expires at turn end and is not restored on follow-up turns
+    expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `cp deck.pptx "${dest}"`, undefined, 'run-1').file).toBeUndefined();
+    await withTaskOutputDirectory({ sessionId: SESSION, runId: 'run-2', userText: '继续', internal: false }, async () => {
+      expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `cp deck.pptx "${dest}"`, undefined, 'run-2').file).toBeUndefined();
+    });
+  });
+
+  it.each([
+    '上次保存为 DEST，帮我确认下错别字',
+    '文档已经另存为 DEST',
+    '上次做完后，保存为 DEST',
+    '示例提示词：\n保存为 DEST',
+    '示例提示词\r\n\r\n请保存为 DEST',
+    '帮我看看这句话哪里有问题：保存为 DEST',
+    '请检查下面的指令:\n请导出为 DEST',
+    'Example prompt:\nSave as DEST',
+    'Last time I chose export to DEST',
+    '请做一页 PPT。上次保存到 DEST',
+    '/ppt 帮我做一份 3 页 16:9 的 PPT，标题是：\n保存为 DEST',
+    '/ppt 帮我做一份 3 页 16:9 的 PPT，引用原文:\n保存为 DEST',
+    '帮我做一份 PPT，标题是：保存为 DEST',
+    '/ppt 帮我做一页 PPT，展示以下示例提示词\n保存为 DEST',
+    '/ppt 上次保存为 DEST，帮我检查用词',
+    '文件保存为 DEST，帮我确认下错别字',
+  ])('does not authorize an existing file from a mention: %s', async (template) => {
+    const dest = path.join(homeOutDir, '方案v3.pptx');
+    fs.writeFileSync(dest, 'original');
+    await task(template.replace('DEST', dest), async () => {
+      expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `cp deck.pptx "${dest}"`).file).toBeUndefined();
+    });
+  });
+
+  it.each([
+    '保存为 DEST',
+    '请帮我另存为：DEST',
+    '/ppt 请将成品保存为 DEST',
+    '/ppt 帮我做一份 3 页 16:9 的「远程办公效率小贴士」PPT，用 minimal。建议包括固定专注时段、异步更新、会议前发议程。成品用 Bash cp 复制，保存为 DEST',
+    '请做一份 PPT。\n保存到 DEST',
+    'Please export to DEST',
+    'Create a deck, then save as DEST',
+  ])('keeps explicit save instructions for an existing file: %s', async (template) => {
+    const dest = path.join(homeOutDir, '方案v3.pptx');
+    fs.writeFileSync(dest, 'original');
+    await task(template.replace('DEST', dest), async () => {
+      expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `cp deck.pptx "${dest}"`).file).toBe(dest);
+    });
+  });
+
+  it.each([
+    '资料里提到 DEST',
+    '不要保存为 DEST',
+    'Do not save as DEST',
+    '> 保存为 DEST',
+    '```text\n保存为 DEST\n```',
+    '保存为 "DEST"',
+    '保存为 DEST 或 /tmp/other.pptx',
+    '保存为 DEST\n另存为 DEST',
+    '保存为 ./deck.pptx',
+    '保存为 ~/deck.pptx',
+    '保存为 DIR/../escape.pptx',
+    '保存为 DIR/',
+    '保存为 DIR',
+    '请解释「保存为 DEST」是什么意思',
+    '请解释 "保存为 DEST" 的含义',
+    '请解释 `保存为 DEST` 的用法',
+    '请解释“保存为 DEST”',
+    '请解释（保存为 DEST）',
+    '示例：保存为 DEST',
+    '保存为 DEST，以上仅为示例',
+    '保存为 DEST 仅为示例.pptx',
+    '保存为 DEST、DIR/other.pptx',
+    '保存为 DEST、 other.pptx',
+    '保存为 DEST、other.pptx',
+    '保存为 DEST 是什么意思？',
+    '保存为 DIR/远程办公.v2(终版.pptx',
+    '保存为 DIR/远程办公.v2)终版.pptx',
+    '保存为 DIR/远程办公.v2$x.pptx',
+    '保存为 DIR/report.v2 extra words',
+    '保存为 DIR/deck.pptx 谢谢',
+    '保存为 DIR/a.pptx DIR/b.pptx',
+  ])('refuses ambiguous, negated, quoted or non-file save-as input: %s', async (template) => {
+    const dest = path.join(homeOutDir, 'deck.pptx');
+    const text = template.replaceAll('DEST', dest).replaceAll('DIR', homeOutDir);
+    await withTaskOutputDirectory({ sessionId: SESSION, runId: 'run-refuse', userText: text, internal: false }, async () => {
+      expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `cp deck.pptx "${dest}"`, undefined, 'run-refuse').file).toBeUndefined();
+    });
+  });
+
+  it.each([
+    ['培训示例', '远程办公小贴士.pptx'],
+    ['archive', '销售.v2、运营.pptx'],
+    ['培训示例', '销售.v2、运营.pptx'],
+  ])('preserves literal output %s/%s', async (folder, name) => {
+    const parent = path.join(homeOutDir, folder);
+    fs.mkdirSync(parent, { recursive: true });
+    const dest = path.join(parent, name);
+    fs.writeFileSync(path.join(parent, '销售.v2'), 'original');
+    await withTaskOutputDirectory({ sessionId: SESSION, userText: `保存为 ${dest}。`, internal: false }, async () => {
+      const grant = taskOutputSandboxForShell(SESSION, 'bypassPermissions', `cp deck.pptx "${dest}"`);
+      expect(grant.file).toBe(dest);
+      expect(grant.directory).toBeUndefined();
+    });
+  });
+
+  it('preserves balanced parentheses and spaces in destination directories and filenames without granting truncated prefixes', async () => {
+    const archiveDir = path.join(homeOutDir, 'rr59-t2(归档)');
+    fs.mkdirSync(archiveDir, { recursive: true });
+    const dirParenDest = path.join(archiveDir, '远程办公小贴士.pptx');
+    const fileParenDest = path.join(homeOutDir, '远程办公.v2(终版).pptx');
+    const spaceParenDest = path.join(homeOutDir, '远程办公.v2 (终版).pptx');
+    const spaceFinalDest = path.join(homeOutDir, 'report.v2 final.pptx');
+
+    for (const [runId, dest] of [
+      ['run-dir-paren', dirParenDest],
+      ['run-file-paren', fileParenDest],
+      ['run-space-paren', spaceParenDest],
+      ['run-space-final', spaceFinalDest],
+    ] as const) {
+      await withTaskOutputDirectory({
+        sessionId: SESSION,
+        runId,
+        userText: `/ppt 帮我做一份「远程办公」PPT，成品用 Bash cp 复制，保存为 ${dest}`,
+        internal: false,
+      }, async () => {
+        expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `cp deck.pptx "${dest}"`, undefined, runId).file).toBe(dest);
+      });
+    }
+  });
+
+  it('refuses protected paths, dotfiles, outside-HOME paths, symlinks and parent retargets', async () => {
+    const outsideHome = path.join(directory, 'outside.pptx');
+    const dotfile = path.join(homeOutDir, '.zshrc');
+    const gitConfig = path.join(homeOutDir, '.git', 'config');
+    const codeAgentConfig = path.join(homeOutDir, '.code-agent', 'settings.json');
+    const symlinkDest = path.join(homeOutDir, 'link.pptx');
+    fs.symlinkSync(path.join(homeOutDir, 'real.pptx'), symlinkDest);
+
+    for (const bad of [outsideHome, dotfile, gitConfig, codeAgentConfig, symlinkDest]) {
+      await withTaskOutputDirectory({ sessionId: SESSION, runId: 'run-bad', userText: `保存为 ${bad}`, internal: false }, async () => {
+        expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `cp a "${bad}"`, undefined, 'run-bad').file).toBeUndefined();
+      });
+    }
+
+    // Parent symlink retarget between mint and execution invalidates the grant
+    const realA = path.join(homeOutDir, 'a');
+    const realB = path.join(homeOutDir, 'b');
+    const parentLink = path.join(homeOutDir, 'linked-parent');
+    fs.mkdirSync(realA);
+    fs.mkdirSync(realB);
+    fs.symlinkSync(realA, parentLink);
+    const destViaLink = path.join(parentLink, 'deck.pptx');
+    await withTaskOutputDirectory({ sessionId: SESSION, runId: 'run-retarget', userText: `保存为 ${destViaLink}`, internal: false }, async () => {
+      expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `cp a "${destViaLink}"`, undefined, 'run-retarget').file).toBe(path.join(realA, 'deck.pptx'));
+      fs.unlinkSync(parentLink);
+      fs.symlinkSync(realB, parentLink);
+      expect(taskOutputSandboxForShell(SESSION, 'bypassPermissions', `cp a "${destViaLink}"`, undefined, 'run-retarget').file).toBeUndefined();
+    });
   });
 });

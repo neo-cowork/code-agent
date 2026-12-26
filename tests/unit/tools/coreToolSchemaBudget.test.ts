@@ -75,7 +75,8 @@ import { CORE_TOOLS } from '../../../src/host/services/toolSearch/deferredTools'
  *   这 194 不是措辞膨胀，是**从「一分钱不花但也一点用没有」换成「花 194 但真的送到」**；
  *   同批 toolUsagePolicy 的委派判据搬进了 Task（非 CORE，按需下发，不计本门）。
  */
-const CORE_SCHEMA_TOKEN_BASELINE = 4847;
+// 2026-12-19 N-FIX-BG-EMPTY-FINAL-OUTPUT-INTENT-COMPLETENESS 新能力参数 delegate_task outputs/inputs +61 token（CORE 4837→4898，默认工具表 5641→5702）。
+const CORE_SCHEMA_TOKEN_BASELINE = 4908;
 
 const MODULES_DIR = join(__dirname, '../../../src/host/tools/modules');
 const FIXED_SCHEMA_CLOCK = new Date(2026, 7, 14, 12);

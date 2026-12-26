@@ -4,6 +4,9 @@
 // 预算（TURN_OUTCOME.MAX_DELIVERABLE_REPAIR_ROUNDS）用尽仍缺 → break 且 final 如实说明。
 // ============================================================================
 
+import PptxGenJS from 'pptxgenjs';
+import { getHostUiLocale } from '../../../src/host/config/hostUiLocale';
+import { desktopVerification } from '../../../src/shared/i18n/desktopVerification';
 import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -13,6 +16,8 @@ import type { RuntimeContext } from '../../../src/host/agent/runtime/runtimeCont
 import type { ContextAssembly } from '../../../src/host/agent/runtime/contextAssembly';
 import type { RunFinalizer } from '../../../src/host/agent/runtime/runFinalizer';
 import type { ToolExecutionEngine } from '../../../src/host/agent/runtime/toolExecutionEngine';
+
+vi.mock('../../../src/host/config/hostUiLocale', () => ({ getHostUiLocale: vi.fn(() => 'zh') }));
 
 const sessionManagerState = vi.hoisted(() => ({
   addMessage: vi.fn(),
@@ -133,6 +138,7 @@ function textResponse(content: string) {
 
 describe('MessageProcessor deliverable disk check (#1998)', () => {
   beforeEach(() => {
+    vi.mocked(getHostUiLocale).mockReturnValue('zh');
     sessionManagerState.addMessage.mockReset();
     sessionManagerState.addMessageToSession.mockReset();
     sessionManagerState.addMessageToSession.mockResolvedValue(undefined);
@@ -196,6 +202,10 @@ describe('MessageProcessor deliverable disk check (#1998)', () => {
       expect.stringContaining(path.join(workRoot, 'ghost.html')),
       'deliverable-disk-check',
     );
+    expect(ctx.onEvent).toHaveBeenCalledWith({
+      type: 'message_delta',
+      data: expect.objectContaining({ role: 'assistant', path: 'content', op: 'replace', text: '', turnId: 'turn-1' }),
+    });
     // 补轮拦截发生在落库前：幻觉回复不进账本。
     expect(contextAssembly.addAndPersistMessage).not.toHaveBeenCalled();
   });
@@ -264,6 +274,35 @@ describe('MessageProcessor deliverable disk check (#1998)', () => {
     expect(ctx.artifact.lastDeliverableCheck?.result.missing).toEqual([]);
   });
 
+  it('explains the remaining PPTX placeholder in English after one repair', async () => {
+    vi.mocked(getHostUiLocale).mockReturnValue('en');
+    const ctx = buildCtx();
+    ctx.messages[0].content = 'Turn office-sales.xlsx into a finished PowerPoint sales summary and save it as office-sales.pptx';
+    const deck = new PptxGenJS();
+    deck.addSlide().addText('[TODO]', { x: 1, y: 1, w: 8, h: 1 });
+    await deck.writeFile({ fileName: path.join(workRoot, 'office-sales.pptx') });
+    ctx.messages[1].toolCalls![0].arguments.file_path = 'office-sales.pptx';
+    const assembly = buildContextAssembly(ctx);
+    const processor = createProcessor(ctx as DeepPartial<RuntimeContext>, assembly, buildRunFinalizer());
+    const claim = 'I saved the finished sales summary. Saved to `office-sales.pptx`.';
+    const close = (iteration: number) => processor.handleTextResponse(
+      { ...textResponse(claim), contentParts: [{ type: 'text', text: claim }] },
+      false, iteration, false, { endSpan: vi.fn() },
+    );
+    expect(await close(2)).toBe('continue');
+    expect(assembly.addAndPersistMessage).not.toHaveBeenCalled();
+    expect(await close(3)).toBe('break');
+    expect(assembly.addAndPersistMessage).toHaveBeenCalledTimes(1);
+    const reply = assembly.addAndPersistMessage.mock.calls[0][0] as { content: string };
+    expect(reply.content).toMatch(/^Delivery is incomplete\./);
+    expect(reply.content).toContain('office-sales.pptx');
+    expect(reply.content).toContain('placeholder');
+    expect(reply.content).toContain('slide 1');
+    expect(reply.content).toContain('[TODO]');
+    expect(reply.content).not.toMatch(/I saved|[一-龥]/);
+    expect(reply).toMatchObject({ contentParts: [{ type: 'text', text: reply.content }] });
+  });
+
   it('still missing after the repair budget → break and the final reply states what was not delivered', async () => {
     const ctx = buildCtx();
     const contextAssembly = buildContextAssembly(ctx);
@@ -271,7 +310,7 @@ describe('MessageProcessor deliverable disk check (#1998)', () => {
     processor.guardStateForTest.deliverableRepairCount = 1;
 
     const action = await processor.handleTextResponse(
-      textResponse('已生成 `ghost.html`，请查收。'),
+      { ...textResponse('已生成 `ghost.html`，请查收。'), contentParts: [{ type: 'text', text: '已生成 `ghost.html`，请查收。' }] },
       false,
       3,
       false,
@@ -286,6 +325,32 @@ describe('MessageProcessor deliverable disk check (#1998)', () => {
     const persisted = contextAssembly.addAndPersistMessage.mock.calls[0][0] as { content: string };
     expect(persisted.content).toContain('本轮实际未交付');
     expect(persisted.content).toContain('ghost.html');
+    expect(persisted.content).not.toContain('已生成');
+    expect(persisted).toMatchObject({ contentParts: [{ type: 'text', text: persisted.content }] });
+  });
+
+  it('an unconfirmed desktop change leaves the undelivered statement whole and drops the claim', async () => {
+    const ctx = buildCtx();
+    ctx.messages.push({
+      id: 'clicked-1', role: 'assistant', content: '', timestamp: Date.now() + 2,
+      toolCalls: [{ id: 'click-1', name: 'mcp__cua-driver__click', arguments: { pid: 101, window_id: 47 } }],
+      toolResults: [{ toolCallId: 'click-1', success: true, output: 'Clicked' }],
+    } as never);
+    ctx.turn.claimDesktopLook();
+    const contextAssembly = buildContextAssembly(ctx);
+    const processor = createProcessor(ctx as DeepPartial<RuntimeContext>, contextAssembly, buildRunFinalizer());
+    processor.guardStateForTest.deliverableRepairCount = 1;
+
+    const action = await processor.handleTextResponse(
+      textResponse('标题已居中。\n已生成 `ghost.html`，请查收。'), false, 3, false, { endSpan: vi.fn() },
+    );
+
+    expect(action).toBe('break');
+    const persisted = contextAssembly.addAndPersistMessage.mock.calls[0][0] as { content: string };
+    expect(persisted).toMatchObject({ metadata: { desktopVerification: 'unverified' } });
+    expect(persisted.content).toMatch(/^交付尚未完成。[\s\S]*本轮实际未交付：\n- ghost\.html/);
+    expect(persisted.content.endsWith('\n\n' + desktopVerification.zh.explanation)).toBe(true);
+    expect(persisted.content).not.toMatch(/标题已居中|已生成/);
   });
 
   it('declared deliverable (declare_deliverables this run) missing → same repair round', async () => {

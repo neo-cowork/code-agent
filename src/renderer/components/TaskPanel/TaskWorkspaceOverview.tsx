@@ -16,6 +16,7 @@ import { useSessionStore } from '../../stores/sessionStore';
 import { useBackgroundTaskStore } from '../../stores/backgroundTaskStore';
 import { useTaskStore } from '../../stores/taskStore';
 import { useRunWorkbenchModel } from '../../hooks/useRunWorkbenchModel';
+import { useTeamRecord } from '../../hooks/useTeamRecord';
 import {
   useStatusRailModel,
   type StatusRailContextModel,
@@ -404,6 +405,21 @@ export const TaskWorkspaceOverview: React.FC = () => {
   const setViewingMemberId = useMemberViewStore((state) => state.setViewingMemberId);
   const statusRail = useStatusRailModel();
   const runWorkbench = useRunWorkbenchModel();
+  const ledger = useBackgroundTaskStore((state) => state.tasks);
+  // The planning model groups live tasks together. Keep queued work pending in
+  // the overview without changing the planning record or its execution state.
+  const overviewTasks = useMemo(() => {
+    const queued = new Set(ledger?.filter((task) => task.sessionId === currentSessionId && task.status === 'queued')
+      .map((task) => `background:${task.id}`));
+    return runWorkbench.tasks.map((task) => {
+      if (task.source !== 'session_command_center' || task.status !== 'in_progress' || !queued.has(task.id)) return task;
+      return {
+        ...task,
+        status: 'pending' as const,
+        displayTitle: `${t.sessionReplay.dialog.taskQueued} · ${task.displayTitle ?? task.title}`,
+      };
+    });
+  }, [ledger, currentSessionId, runWorkbench.tasks, t]);
   const {
     items: workspacePreviewItems,
     materialItems: workspaceMaterialItems,
@@ -451,11 +467,16 @@ export const TaskWorkspaceOverview: React.FC = () => {
   // 又会让「账本里躺着一名成员」的普通会话凭空长出 Todo 模块（2026-08-06 拍板 C；
   // e2e workbench-overview-preview-first 两次抓到这个形态）。
   const memberPills = useSessionMembers(currentSessionId);
+  // Only the public record knows that a one-off member leads. Everyone else keeps the name on the row.
+  const trace = memberPills[0]?.record;
+  const roster = useTeamRecord(currentSessionId, trace?.runId, trace)?.progress.members;
   const memberRows = useMemo(() => {
     if (memberPills.length < 2) return [];
     const keys = new Set(memberPills.map((pill) => pill.key));
-    return runWorkbench.subagents.filter((agent) => keys.has(agent.id));
-  }, [memberPills, runWorkbench.subagents]);
+    const leads = new Set(roster?.filter((member) => member.divisionDuty === 'lead').map((member) => member.memberId));
+    return runWorkbench.subagents.filter((agent) => keys.has(agent.id))
+      .map((agent) => leads.has(agent.id) ? { ...agent, role: t.expert.teamRecord.lead } : agent);
+  }, [memberPills, runWorkbench.subagents, roster, t]);
   const showTodoModule = showReadFailure || runWorkbench.tasks.length > 0 || memberRows.length > 0;
 
   // Session 口径：产物跨全部 run 聚合；workspacePreviewItems 与当前会话 messages 同源，
@@ -476,7 +497,7 @@ export const TaskWorkspaceOverview: React.FC = () => {
 
   const openPreview = (item: (typeof workspacePreviewItems)[number]) => {
     if (item.file?.path) {
-      openFilePreview(item.file.path);
+      openFilePreview(item.file.path, { artifactSessionId: currentSessionId ?? undefined });
       return;
     }
     const content = item.content?.html
@@ -531,7 +552,7 @@ export const TaskWorkspaceOverview: React.FC = () => {
               {(runWorkbench.tasks.length > 0 || memberRows.length === 0) && (
                 <div className={memberRows.length > 0 ? 'mt-1.5' : undefined}>
                   <TaskDashboardSummary
-                    tasks={runWorkbench.tasks}
+                    tasks={overviewTasks}
                     run={runWorkbench.run}
                     showOutputRefs={false}
                   />
@@ -648,7 +669,7 @@ export const TaskWorkspaceOverview: React.FC = () => {
                   </span>
                   {item.subtitle && (
                     <span className="ml-auto max-w-[110px] shrink-0 truncate text-[10px] text-zinc-600">
-                      {getHumanToolLabel({
+                      {getBackgroundTaskToolLabel({
                         toolName: item.subtitle,
                         labels: t.receiptPresentation.humanToolLabels,
                       })}

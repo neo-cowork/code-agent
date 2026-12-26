@@ -2,6 +2,8 @@
 // 纯函数，便于单测与变异验证；UI 只负责采集坐标/截图并调用这里。
 
 import type { AppshotCapture } from '@shared/contract/appshot';
+import { defaultLanguage, type Language } from '../i18n';
+import { BROWSER_ANNOTATION_COPY } from '../i18n/rendererUtilsCopy';
 
 export interface BrowserAnnotationPin {
   id: string;
@@ -20,13 +22,18 @@ export interface BuildBrowserAnnotationCaptureInput {
   pageTitle: string | null;
   requestId?: string;
   capturedAtMs?: number;
+  language?: Language;
 }
 
-export function buildBrowserAnnotationPinListText(pins: BrowserAnnotationPin[]): string {
+export function buildBrowserAnnotationPinListText(
+  pins: BrowserAnnotationPin[],
+  language: Language = defaultLanguage,
+): string {
+  const { noComment } = BROWSER_ANNOTATION_COPY[language];
   return pins
     .slice()
     .sort((a, b) => a.index - b.index)
-    .map((pin) => `pin${pin.index}: ${pin.comment.trim() || '(无评论)'}`)
+    .map((pin) => `pin${pin.index}: ${pin.comment.trim() || noComment}`)
     .join('\n');
 }
 
@@ -34,13 +41,15 @@ export function buildBrowserAnnotationMessageText(input: {
   pins: BrowserAnnotationPin[];
   pageUrl: string | null;
   pageTitle: string | null;
+  language?: Language;
 }): string {
+  const language = input.language ?? defaultLanguage;
   const headerParts = [
-    '浏览器批注',
+    BROWSER_ANNOTATION_COPY[language].header,
     input.pageTitle?.trim() || null,
     input.pageUrl?.trim() || null,
   ].filter(Boolean);
-  const list = buildBrowserAnnotationPinListText(input.pins);
+  const list = buildBrowserAnnotationPinListText(input.pins, language);
   return `${headerParts.join(' · ')}\n\n${list}`.trim();
 }
 
@@ -50,7 +59,7 @@ export function buildBrowserAnnotationCapture(
 ): AppshotCapture {
   const requestId = input.requestId
     || `browser-annotation-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`;
-  const pinText = buildBrowserAnnotationPinListText(input.pins);
+  const pinText = buildBrowserAnnotationPinListText(input.pins, input.language ?? defaultLanguage);
   const host = (() => {
     if (!input.pageUrl) return 'Browser';
     try {

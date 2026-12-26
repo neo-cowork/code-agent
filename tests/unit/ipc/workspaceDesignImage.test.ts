@@ -248,6 +248,14 @@ describe('handleGenerateDesignImage 模型路由', () => {
     const call = (svc.generateImage as any).mock.calls[0];
     expect(call[0]).toBe('cogview');
   });
+  it('连不上出图服务 / 超时：报出说得清的原因，不透传 fetch 内部措辞', async () => {
+    const svc = await import(SVC);
+    const connect = new TypeError('fetch failed', { cause: Object.assign(new Error('x'), { code: 'UND_ERR_CONNECT_TIMEOUT' }) });
+    vi.mocked(svc.generateImage).mockRejectedValueOnce(connect);
+    await expect(handleGenerateDesignImage({ prompt: 'p', outputPath })).rejects.toThrow('Cannot connect to the image service (UND_ERR_CONNECT_TIMEOUT)');
+    vi.mocked(svc.generateImage).mockRejectedValueOnce(new DOMException('This operation was aborted', 'AbortError'));
+    await expect(handleGenerateDesignImage({ prompt: 'p', outputPath })).rejects.toThrow('The image service timed out');
+  });
   it('缺 model 时回退默认 wanx engine', async () => {
     const svc = await import(SVC);
     await handleGenerateDesignImage({ prompt: 'p', outputPath });

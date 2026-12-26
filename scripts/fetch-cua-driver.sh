@@ -26,7 +26,12 @@
 set -euo pipefail
 
 # 重签身份：默认本机 Developer ID；CI 用 CUA_SIGN_IDENTITY 覆盖为 secret 注入的证书。
+# 仅在 NEO_CHANNEL=dev 且显式传入 CUA_SIGN_IDENTITY="-" 时走免证书 ad-hoc 签名（不放宽正式发版校验）。
 CUA_SIGN_IDENTITY="${CUA_SIGN_IDENTITY:-Developer ID Application: jay lem (D7CVTJ72NV)}"
+CUA_ADHOC_DEV=0
+if [[ "$CUA_SIGN_IDENTITY" == "-" && "${NEO_CHANNEL:-}" == "dev" ]]; then
+  CUA_ADHOC_DEV=1
+fi
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ROOT_DIR="$(dirname "$SCRIPT_DIR")"
@@ -82,6 +87,11 @@ cleanup_legacy_script_app() {
 # Apple 的 trusted timestamp 服务会间歇返回 errSecTimestampMissing。签名不能降级成
 # 无时间戳，因此只做有界重试；三次仍失败就 fail closed 交给 CI/操作者重跑。
 codesign_with_timestamp_retry() {
+  if [[ "$CUA_ADHOC_DEV" == "1" ]]; then
+    codesign --force --options runtime \
+      --entitlements "$ENTITLEMENTS" --sign - "$1"
+    return $?
+  fi
   local attempt
   for attempt in 1 2 3; do
     if codesign --force --timestamp --options runtime \
@@ -151,7 +161,9 @@ if [[ "$FETCHED_UPSTREAM" != "1" && -d "$DEST_APP" ]]; then
 fi
 
 # ── 校验签名身份存在 ────────────────────────────────────────
-if ! security find-identity -v -p codesigning | grep -qF "$CUA_SIGN_IDENTITY"; then
+if [[ "$CUA_ADHOC_DEV" == "1" ]]; then
+  echo "→ Dev ad-hoc 免证书模式（NEO_CHANNEL=dev, CUA_SIGN_IDENTITY=-），跳过钥匙串查找"
+elif ! security find-identity -v -p codesigning | grep -qF "$CUA_SIGN_IDENTITY"; then
   echo "❌ 钥匙串里找不到签名身份: $CUA_SIGN_IDENTITY" >&2
   echo "   可用身份:" >&2
   security find-identity -v -p codesigning >&2
@@ -220,12 +232,21 @@ codesign --verify --strict --verbose=2 "$DEST_APP"
 # `--verify --strict` 对此是盲的（它接受 nested component 的自有签名），公证不是。
 # 期望值取自刚签好的 .app 自身，不另立常量，避免两处 team id 走偏。
 APP_TEAM="$(codesign -dv "$DEST_APP" 2>&1 | awk -F= '/^TeamIdentifier=/{print $2}')"
-if [[ -z "$APP_TEAM" ]]; then
+if [[ "$CUA_ADHOC_DEV" == "1" ]]; then
+  APP_TEAM="${APP_TEAM:-not set}"
+  if [[ "$APP_TEAM" != "not set" ]]; then
+    echo "❌ Dev ad-hoc 模式下期望 .app TeamIdentifier=not set，实际=${APP_TEAM}" >&2
+    exit 1
+  fi
+elif [[ -z "$APP_TEAM" ]]; then
   echo "❌ 读不到 ${DEST_APP} 的 TeamIdentifier，无法校验嵌套二进制签名一致性" >&2
   exit 1
 fi
 while IFS= read -r -d '' nested_bin; do
   nested_team="$(codesign -dv "$nested_bin" 2>&1 | awk -F= '/^TeamIdentifier=/{print $2}')"
+  if [[ "$CUA_ADHOC_DEV" == "1" ]]; then
+    nested_team="${nested_team:-not set}"
+  fi
   if [[ "$nested_team" != "$APP_TEAM" ]]; then
     echo "❌ 嵌套可执行文件签名 team 不一致：${nested_bin}" >&2
     echo "   实际=${nested_team:-<无签名>}，期望=${APP_TEAM}（与 .app 一致）" >&2

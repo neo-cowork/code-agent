@@ -17,7 +17,7 @@
 //   ⑤ 运行中「重载」按钮 disabled；结果卡片 key 用每次运行生成的稳定 id（不用 index）。
 // ============================================================================
 import React, { useCallback, useEffect, useRef, useState } from 'react';
-import { Play, RotateCw, AlertTriangle, CheckCircle2, Radio } from 'lucide-react';
+import { ArrowLeft, Play, RotateCw, AlertTriangle, CheckCircle2, Radio } from 'lucide-react';
 import { runInAppInteractions } from '../../../utils/inAppValidationExecutor';
 import {
   IN_APP_VALIDATION_SANDBOX,
@@ -120,6 +120,7 @@ export function InAppValidationWorkspace(): React.ReactElement {
 
   const pendingRequest = useAppStore((s) => s.pendingInAppValidationRequest);
   const setPendingRequest = useAppStore((s) => s.setPendingInAppValidationRequest);
+  const setShowInAppValidation = useAppStore((s) => s.setShowInAppValidation);
 
   const reloadIframe = useCallback(() => {
     setIframeReady(false);
@@ -211,12 +212,19 @@ export function InAppValidationWorkspace(): React.ReactElement {
         if (cancelled) return;
         setRunning(false);
         activeIpcRequestRef.current = null;
-        setPendingRequest(null);
+        const currentState = useAppStore.getState();
+        const samePending = currentState.pendingInAppValidationRequest?.requestId === activeRequest.requestId;
+        if (samePending) {
+          setPendingRequest(null);
+          if (currentState.inAppValidationAutoOpened) {
+            setShowInAppValidation(false);
+          }
+        }
       });
     return () => {
       cancelled = true;
     };
-  }, [iframeReady, pendingRequest, setPendingRequest, setResultsWithKeys]);
+  }, [iframeReady, pendingRequest, setPendingRequest, setResultsWithKeys, setShowInAppValidation]);
 
   const handleLoadHeldRequest = useCallback(() => {
     if (!heldRequest) return;
@@ -236,6 +244,22 @@ export function InAppValidationWorkspace(): React.ReactElement {
     });
   }, [heldRequest, setPendingRequest, v.requestDeclined]);
 
+  const handleClose = useCallback(() => {
+    const inflightId = activeIpcRequestRef.current?.requestId
+      ?? heldRequest?.requestId
+      ?? useAppStore.getState().pendingInAppValidationRequest?.requestId;
+    if (inflightId) {
+      activeIpcRequestRef.current = null;
+      setHeldRequest(null);
+      setPendingRequest(null);
+      void ipcService.invoke(IPC_CHANNELS.IN_APP_VALIDATION_RESULT, {
+        requestId: inflightId,
+        error: v.requestDeclined,
+      });
+    }
+    setShowInAppValidation(false);
+  }, [heldRequest, setPendingRequest, setShowInAppValidation, v.requestDeclined]);
+
   const passedCount = results.filter((r) => r.passed).length;
   const totalCount = results.length;
   const failedCount = totalCount - passedCount;
@@ -250,6 +274,14 @@ export function InAppValidationWorkspace(): React.ReactElement {
     <div className="flex min-h-0 flex-1 flex-col" data-testid="in-app-validation-workspace">
       {/* 工具条：运行 = 主操作（品牌色），Demo/重载 = 次级幽灵按钮 */}
       <div className="flex h-11 shrink-0 items-center gap-2 border-b border-slate-800 px-3">
+        <button /* ds-allow:button: 验证工作台工具条返回按钮，12px 微尺寸行内样式，Button primitive 无对应变体 */
+          type="button"
+          onClick={handleClose}
+          className="flex shrink-0 items-center gap-1 whitespace-nowrap rounded border border-zinc-700 px-2 py-1 text-xs text-zinc-300 hover:bg-zinc-800"
+          data-testid="in-app-validation-close"
+        >
+          <ArrowLeft className="h-3 w-3" /> {v.backToChat}
+        </button>
         {ipcActive ? (
           <span className="flex items-center gap-1 rounded border border-badge-info/30 bg-sky-500/10 px-2 py-0.5 text-xs text-badge-info">
             <Radio className="h-3 w-3 animate-pulse" /> {v.ipcDriven}
@@ -345,6 +377,9 @@ export function InAppValidationWorkspace(): React.ReactElement {
               onChange={(e) => {
                 setHtmlSource(e.target.value);
                 setDirty(true);
+                if (useAppStore.getState().inAppValidationAutoOpened) {
+                  useAppStore.setState({ inAppValidationAutoOpened: false });
+                }
               }}
             />
           </div>
@@ -355,6 +390,9 @@ export function InAppValidationWorkspace(): React.ReactElement {
               onChange={(next) => {
                 setStepsText(next);
                 setDirty(true);
+                if (useAppStore.getState().inAppValidationAutoOpened) {
+                  useAppStore.setState({ inAppValidationAutoOpened: false });
+                }
               }}
               parseErrorTemplate={v.stepsInvalidJson}
             />

@@ -1,3 +1,6 @@
+import { defaultLanguage, type Language } from '../i18n';
+import { LOCAL_BRIDGE_COPY } from '../i18n/rendererUtilsCopy';
+
 export interface BridgeDirectoryEntry {
   name: string;
   path: string;
@@ -27,6 +30,7 @@ export async function invokeLocalBridgeTool(
   token: string | null,
   tool: string,
   params: Record<string, unknown>,
+  language: Language = defaultLanguage,
 ): Promise<unknown> {
   const headers: Record<string, string> = {
     'Content-Type': 'application/json',
@@ -42,7 +46,7 @@ export async function invokeLocalBridgeTool(
       requestId: crypto.randomUUID(),
     }),
   });
-  if (!res.ok) throw new Error('桥接服务调用失败');
+  if (!res.ok) throw new Error(LOCAL_BRIDGE_COPY[language].invokeFailed);
   return await res.json() as unknown;
 }
 

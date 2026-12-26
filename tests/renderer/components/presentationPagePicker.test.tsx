@@ -11,6 +11,7 @@ vi.mock('../../../src/renderer/stores/messageActionStore', () => ({
     selector({ sendPrompt }),
 }));
 
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { PresentationPagePicker } from '../../../src/renderer/components/PresentationPagePicker';
 import { PresentationPreview } from '../../../src/renderer/components/PreviewPanel';
 import { AttachmentDisplay } from '../../../src/renderer/components/features/chat/MessageBubble/AttachmentPreview';
@@ -76,6 +77,43 @@ beforeEach(() => {
 afterEach(() => cleanup());
 
 describe('PresentationPagePicker 截图墙与降级链', () => {
+  it('localizes the slide count, image and feedback location in the English rail', () => {
+    const { language } = useAppStore.getState();
+    useAppStore.setState({ language: 'en' });
+    try {
+      const view = render(<PresentationPagePicker title="deck.pptx" preview={readyPreview} />);
+      expect(view.container.textContent).toContain('2 slides');
+      expect(screen.getByAltText('Slide 1 · 蓝色封面')).toBeTruthy();
+      expect(view.container.textContent).toContain('Local feedback · Slide 1');
+    } finally {
+      cleanup();
+      useAppStore.setState({ language });
+    }
+  });
+
+  it('retains the selected slide and feedback draft when the UI language changes', () => {
+    const { language } = useAppStore.getState();
+    useAppStore.setState({ language: 'zh' });
+    try {
+      render(<PresentationPagePicker title="deck.pptx" filePath={readyPreview.filePath} preview={readyPreview} />);
+      const page = screen.getByRole('button', { name: /经营数据/ });
+      fireEvent.click(page);
+      fireEvent.change(screen.getByPlaceholderText('这里改成…（回车发送）'), { target: { value: 'Make this number 120' } });
+
+      act(() => useAppStore.setState({ language: 'en' }));
+      expect(page.getAttribute('aria-pressed')).toBe('true');
+      const input = screen.getByPlaceholderText('Change this to… (Enter to send)');
+      expect((input as HTMLTextAreaElement).value).toBe('Make this number 120');
+      fireEvent.keyDown(input, { key: 'Enter' });
+      expect(sendPrompt).toHaveBeenCalledWith(expect.stringContaining('slide_index=1'), {
+        localityAnchor: expect.objectContaining({ displayIndex: 1, relationshipId: 'rId2' }),
+      });
+    } finally {
+      cleanup();
+      useAppStore.setState({ language });
+    }
+  });
+
   it('LibreOffice 可用：组件、目标页、选中态、反馈入口和截图都正向渲染', () => {
     const view = render(<PresentationPagePicker title="deck.pptx" filePath="/tmp/deck.pptx" preview={readyPreview} />);
     assertPositivePickerState(view.container, '经营数据');

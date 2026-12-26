@@ -20,6 +20,8 @@ import {
   releaseThenTriggerWebQueuedInputDrain,
   type WebQueuedInputDrain,
 } from '../../../src/web/routes/webQueuedInputDrain';
+import { buildQueuedAgentRunBody } from '../../../src/web/routes/agent';
+import type { AgentRunBody } from '../../../src/web/routes/agentBodySchemas';
 
 function createSchema(db: BetterSqlite3.Database): void {
   db.exec(`
@@ -105,6 +107,43 @@ describe('web queued input drain', () => {
     await settlement;
     expect(triggerDrain).toHaveBeenCalledOnce();
     expect(triggerDrain).toHaveBeenCalledWith('session-release');
+  });
+
+  it('activates sourced view messages once each in queue order across turn releases', async () => {
+    const repository = createRepository();
+    const sessionId = 'clock-session';
+    const activated: QueuedInputActivatedEvent[] = [];
+    const sent: ConversationEnvelope[] = [];
+    let busy = true;
+    const drain = createDrain({
+      repository,
+      activated,
+      hasActiveRun: () => busy,
+      runEnvelope: async (envelope, _response, onActivated) => {
+        busy = true;
+        sent.push(envelope);
+        onActivated({ runId: `run-${sent.length}`, activatedAt: sent.length });
+      },
+    });
+    const envelopes = ['London', 'New York'].map((city) => ({
+      sessionId, content: `Best slot for ${city}?`, clientMessageId: city,
+      context: { mcpAppSource: 'clock', memoryTainted: true },
+    }));
+    for (const [index, envelope] of envelopes.entries()) {
+      repository.enqueue({ id: envelope.clientMessageId, sessionId, envelope, now: index + 1 });
+      drain.handleEnqueued(sessionId);
+    }
+    expect(sent).toEqual([]);
+    for (const [index, envelope] of envelopes.entries()) {
+      await releaseThenTriggerWebQueuedInputDrain({
+        sessionId,
+        release: async () => { busy = false; },
+        triggerDrain: drain.handleReleasedSession,
+      });
+      await vi.waitFor(() => expect(repository.getById(envelope.clientMessageId)?.status).toBe('consumed'));
+      expect(sent).toEqual(envelopes.slice(0, index + 1));
+    }
+    expect(activated.map(event => event.id)).toEqual(['London', 'New York']);
   });
 
   // 真机 2026-08-01：上一轮刚回复完就发下一条，消息进了排队卡却再也没被发出去。
@@ -298,6 +337,36 @@ describe('web queued input drain', () => {
     });
     expect(repository.getNextDispatchable('session-restart')).toBeNull();
     expect(runEnvelope).not.toHaveBeenCalled();
+  });
+
+  it('broadcasts queued after send failure and delivers only the edited retry once', async () => {
+    const repository = createRepository();
+    const sessionId = 'retry-session';
+    const id = 'original';
+    repository.enqueue({ id, sessionId, envelope: { content: 'first' } });
+    const settled: QueuedInputSettledEvent[] = [];
+    const delivered: string[] = [];
+    const failure = Promise.withResolvers<void>();
+    const send = vi.fn(async (envelope: ConversationEnvelope) => {
+      delivered.push(envelope.content);
+    }).mockImplementationOnce(() => failure.promise);
+    const drain = createDrain({ repository, settled, runEnvelope: send });
+    const trigger = () => drain.handleReleasedSession(sessionId);
+
+    trigger();
+    await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+    expect(settled).toEqual([{ sessionId, id, status: 'sending' }]);
+    failure.reject(new Error('offline'));
+    await vi.waitFor(() => expect(settled.at(-1)).toEqual({ sessionId, id, status: 'queued' }));
+    expect(delivered).toEqual([]);
+    expect(repository.listBySession(sessionId)).toMatchObject([{ id, status: 'queued', retryCount: 1 }]);
+    expect(repository.updateEnvelope(id, JSON.stringify({ content: 'edited' }))).toBe(true);
+    trigger();
+    await vi.waitFor(() => expect(settled.at(-1)?.status).toBe('consumed'));
+    expect(settled.map(event => event.status)).toEqual(['sending', 'queued', 'sending', 'consumed']);
+    expect(repository.listBySession(sessionId)).toMatchObject([{ id, status: 'consumed' }]);
+    expect(send).toHaveBeenCalledTimes(2);
+    expect(delivered).toEqual(['edited']);
   });
 
   it('requeues through the shared retry ceiling, then marks failed and broadcasts an error', async () => {
@@ -669,6 +738,93 @@ describe('web queued input drain · 委托钩子（ADR-072 K1C）', () => {
 
     drain.runStartupSweep();
     expect(calls).toContain('projectTerminal:*');
+  });
+
+  it('drains edited queued records with exact updated attachment lists (subset, empty, files-only) through buildQueuedAgentRunBody', async () => {
+    const repository = createRepository();
+    const sessionId = 'session-edited-attachments';
+    const weeklyReport = {
+      id: 'att-weekly',
+      type: 'file' as const,
+      category: 'text' as const,
+      name: '项目周报.md',
+      size: 128,
+      mimeType: 'text/markdown',
+      path: '/workspace/项目周报.md',
+      data: '# 项目周报',
+    };
+    const meetingNotes = {
+      id: 'att-meeting',
+      type: 'file' as const,
+      category: 'text' as const,
+      name: '会议纪要.md',
+      size: 256,
+      mimeType: 'text/markdown',
+      path: '/workspace/会议纪要.md',
+      data: '# 会议纪要',
+    };
+    const runBodies: AgentRunBody[] = [];
+    let busy = true;
+    const drain = createDrain({
+      repository,
+      hasActiveRun: () => busy,
+      runEnvelope: async (envelope) => {
+        busy = true;
+        runBodies.push(buildQueuedAgentRunBody(envelope));
+      },
+    });
+
+    // 1. Remove one file: [weeklyReport, meetingNotes] -> [weeklyReport]
+    repository.enqueue({
+      id: 'q-remove-one',
+      sessionId,
+      envelope: { content: 'Compare files', sessionId, clientMessageId: 'q-remove-one', attachments: [weeklyReport, meetingNotes] },
+      now: 1,
+    });
+    const r1 = JSON.parse(repository.getById('q-remove-one')!.envelopeJson) as ConversationEnvelope;
+    repository.updateEnvelope('q-remove-one', JSON.stringify({ ...r1, attachments: [weeklyReport] }));
+
+    // 2. Remove all files: [weeklyReport, meetingNotes] -> []
+    repository.enqueue({
+      id: 'q-remove-all',
+      sessionId,
+      envelope: { content: 'Text only now', sessionId, clientMessageId: 'q-remove-all', attachments: [weeklyReport, meetingNotes] },
+      now: 2,
+    });
+    const r2 = JSON.parse(repository.getById('q-remove-all')!.envelopeJson) as ConversationEnvelope;
+    repository.updateEnvelope('q-remove-all', JSON.stringify({ ...r2, attachments: [] }));
+
+    // 3. Files-only message: add second file with empty text
+    repository.enqueue({
+      id: 'q-files-only',
+      sessionId,
+      envelope: { content: '', sessionId, clientMessageId: 'q-files-only', attachments: [meetingNotes] },
+      now: 3,
+    });
+    const r3 = JSON.parse(repository.getById('q-files-only')!.envelopeJson) as ConversationEnvelope;
+    repository.updateEnvelope('q-files-only', JSON.stringify({ ...r3, content: '', attachments: [meetingNotes, weeklyReport] }));
+
+    for (const id of ['q-remove-one', 'q-remove-all', 'q-files-only']) {
+      await releaseThenTriggerWebQueuedInputDrain({
+        sessionId,
+        release: async () => { busy = false; },
+        triggerDrain: drain.handleReleasedSession,
+      });
+      await vi.waitFor(() => expect(repository.getById(id)?.status).toBe('consumed'));
+    }
+
+    expect(runBodies).toHaveLength(3);
+    expect(runBodies[0].prompt).toBe('Compare files');
+    expect(runBodies[0].attachments?.map(a => ({ id: a.id, name: a.name }))).toEqual([
+      { id: 'att-weekly', name: '项目周报.md' },
+    ]);
+    expect(runBodies[1].prompt).toBe('Text only now');
+    expect(runBodies[1].attachments).toEqual([]);
+    expect(runBodies[2].prompt).toBe('');
+    expect(runBodies[2].attachments?.map(a => ({ id: a.id, name: a.name }))).toEqual([
+      { id: 'att-meeting', name: '会议纪要.md' },
+      { id: 'att-weekly', name: '项目周报.md' },
+    ]);
   });
 });
 });

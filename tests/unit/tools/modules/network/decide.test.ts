@@ -107,7 +107,7 @@ const allowAll: CanUseToolFn = async () => ({ allow: true });
 
 // ----------------------------------------------------------------------------
 // 30 条合成工单 fixture：n = 条目序号（1 基），规则定死，期望值与 mock 答案同源。
-// kind 按 n % 3 轮换；sure 落在 0.7 两侧。
+// kind 按 n % 3 轮换；sure 落在 0.85 两侧。
 // ----------------------------------------------------------------------------
 
 type FixtureKind = 'yes_no' | 'choice' | 'score';
@@ -282,14 +282,14 @@ describe('decide 30-item synthetic batch', () => {
     };
 
     expect(payload.items).toBe(30);
-    expect(payload.sure_min).toBe(0.7);
+    expect(payload.sure_min).toBe(0.85);
     expect(payload.results).toHaveLength(30);
     for (const item of payload.results) {
       expect(item.sure).not.toBeNull();
     }
 
     const expectedNeedsHuman = items
-      .filter((item) => (fixtureSure(Number(item.id.slice(1)), item.kind) ?? 0) < 0.7)
+      .filter((item) => (fixtureSure(Number(item.id.slice(1)), item.kind) ?? 0) < 0.85)
       .map((item) => item.id);
     expect(expectedNeedsHuman.length).toBeGreaterThan(0);
     expect(payload.needs_human).toEqual(expectedNeedsHuman);

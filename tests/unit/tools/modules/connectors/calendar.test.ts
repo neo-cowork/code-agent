@@ -20,6 +20,13 @@ vi.mock('../../../../../src/host/connectors', () => ({
 
 import { calendarModule } from '../../../../../src/host/tools/modules/connectors/calendar';
 import { CalendarFailure } from '../../../../../src/host/connectors/native/calendar';
+import {
+  beginCalendarAutoRecovery,
+  CalendarAutoRecoveryFallbackParkError,
+  clearCalendarAutoRecovery,
+  getActiveCalendarAutoRecovery,
+} from '../../../../../src/host/runtime/calendarAutoRecovery';
+import { clearEnvBlockedNote, peekEnvBlockedNote } from '../../../../../src/host/agent/runtime/envBlockedNotes';
 
 function makeLogger(): Logger {
   return { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() };
@@ -286,6 +293,102 @@ describe('calendarModule (native)', () => {
       await run({ action: 'list_calendars' }, makeCtx(), allowAll, onProgress);
       const stages = onProgress.mock.calls.map((c) => c[0].stage);
       expect(stages).toContain('starting');
+    });
+  });
+
+  describe('post-restart auto-recovery fencing', () => {
+    it('keeps concurrent calendar reads alive until both appointments return on the same run', async () => {
+      const runId = 'cal-auto-recovery-parallel';
+      const release = beginCalendarAutoRecovery({ runId, sessionId: 'test-session', toolCallId: 'call-1' });
+      const event = (calendar: string, title: string) => ({
+        data: [{ calendar, title, startAtMs: 1700000000000, endAtMs: 1700001800000 }],
+      });
+      let finishSlowRead!: () => void;
+      const slowRead = new Promise<void>((resolve) => { finishSlowRead = resolve; });
+      execMock.mockResolvedValueOnce(event('Project', 'Handover'))
+        .mockImplementationOnce(async () => {
+          await slowRead;
+          return event('Work', 'Standup');
+        });
+      try {
+        const project = run({ action: 'list_events', calendar: 'Project' }, makeCtx({ runId }));
+        const work = run({ action: 'list_events', calendar: 'Work' }, makeCtx({ runId }));
+        await expect(project).resolves.toMatchObject({ ok: true, output: expect.stringContaining('Handover') });
+        expect(execMock).toHaveBeenCalledTimes(2);
+        finishSlowRead();
+        await expect(work).resolves.toMatchObject({ ok: true, output: expect.stringContaining('Standup') });
+        expect(getActiveCalendarAutoRecovery(runId)).toBeUndefined();
+        expect(peekEnvBlockedNote(runId)).toBeUndefined();
+      } finally {
+        finishSlowRead();
+        release();
+        clearEnvBlockedNote(runId);
+      }
+    });
+
+    it('cancels internal timeout timer when outer recovery releases so subsequent manual retry is never polluted', async () => {
+      vi.useFakeTimers();
+      const runId = 'cal-auto-recovery-timeout-race';
+      clearEnvBlockedNote(runId);
+      clearCalendarAutoRecovery(runId);
+      try {
+        let resolveStaleRead: ((value: { data: unknown[] }) => void) | undefined;
+        execMock.mockImplementationOnce(() => new Promise((resolve) => { resolveStaleRead = resolve; }));
+        const release = beginCalendarAutoRecovery({
+          runId,
+          sessionId: 'test-session',
+          toolCallId: 'call-1',
+          timeoutMs: 500,
+        });
+        const staleAttempt = run({ action: 'list_events' }, makeCtx({ runId }));
+        await vi.advanceTimersByTimeAsync(100);
+        // Simulate outer continuation timing out first and releasing the recovery entry.
+        release();
+        const staleResult = await staleAttempt;
+        expect(staleResult).toMatchObject({ ok: false, code: 'ABORTED' });
+
+        // Advance well past the internal 500ms timeout and settle the old read: envBlockedNotes must remain empty.
+        await vi.advanceTimersByTimeAsync(1000);
+        resolveStaleRead?.({ data: [] });
+        await vi.advanceTimersByTimeAsync(50);
+        expect(peekEnvBlockedNote(runId)).toBeUndefined();
+
+        // Subsequent manual retry on the same runId completes cleanly without touching envBlockedNotes.
+        execMock.mockResolvedValueOnce({ data: [] });
+        const retryResult = await run({ action: 'list_events' }, makeCtx({ runId }));
+        expect(retryResult.ok).toBe(true);
+        expect(peekEnvBlockedNote(runId)).toBeUndefined();
+      } finally {
+        clearCalendarAutoRecovery(runId);
+        clearEnvBlockedNote(runId);
+        vi.useRealTimers();
+      }
+    });
+
+    it('throws CalendarAutoRecoveryFallbackParkError on post-grant read failure while recovery is active', async () => {
+      const runId = 'cal-auto-recovery-read-failed';
+      clearEnvBlockedNote(runId);
+      clearCalendarAutoRecovery(runId);
+      const release = beginCalendarAutoRecovery({
+        runId,
+        sessionId: 'test-session',
+        toolCallId: 'call-2',
+        timeoutMs: 500,
+      });
+      try {
+        execMock.mockRejectedValueOnce(new CalendarFailure('read_failed', 'bridge 500'));
+        await expect(run({ action: 'list_events' }, makeCtx({ runId }))).rejects.toBeInstanceOf(CalendarAutoRecoveryFallbackParkError);
+        expect(peekEnvBlockedNote(runId)).toMatchObject({
+          class: 'perm_calendars',
+          target: 'calendar',
+          toolCallId: 'call-2',
+          autoRecoveryFallback: { reason: 'failed' },
+        });
+      } finally {
+        release();
+        clearCalendarAutoRecovery(runId);
+        clearEnvBlockedNote(runId);
+      }
     });
   });
 });

@@ -1,6 +1,7 @@
 import type {
   ContinueNeoWorkCardRequest,
   ContinueNeoWorkCardResult,
+  GrantNeoWorkCardFileRequest,
   CreateNeoWorkCardDraftInput,
   CreateNeoWorkCardDraftRequest,
   CreateNeoWorkCardDraftResult,
@@ -22,6 +23,8 @@ import type {
 import { NEO_TAG_IPC_DOMAIN } from '@shared/contract/tag';
 import { IPC_CHANNELS } from '@shared/ipc';
 import ipcService, { DomainInvokeError } from './ipcService';
+import { getStoreErrorCopy } from '../i18n/storeErrors';
+import { useAppStore } from '../stores/appStore';
 
 export class NeoTagIpcUnavailableError extends Error {
   constructor(message = 'Neo Tag IPC is not available') {
@@ -71,7 +74,7 @@ function toDetail(result: NeoWorkCardWithCurrentRevision): NeoWorkCardDetail {
 function toCreateDraftInput(input: CreateNeoWorkCardDraftRequest): CreateNeoWorkCardDraftInput {
   const projectId = input.projectId?.trim();
   if (!projectId) {
-    throw new Error('当前会话还没有绑定项目，先在项目会话里使用 @neo。');
+    throw new Error(getStoreErrorCopy(useAppStore.getState().language).tagNoProjectBound);
   }
   return {
     projectId,
@@ -124,6 +127,10 @@ export const tagClient = {
   },
 
   // @neo 跨会话续接：既有 topic 追加一轮，落点 = 当前会话（ADR-035）。
+  grantFile(input: GrantNeoWorkCardFileRequest): Promise<NeoWorkCardDetail> {
+    return invokeTag<NeoWorkCardDetail>('grantFile', input);
+  },
+
   async continueAndRun(input: ContinueNeoWorkCardRequest): Promise<ContinueNeoWorkCardResult> {
     const result = await invokeTag<{
       workCard: NeoWorkCardWithCurrentRevision['workCard'];

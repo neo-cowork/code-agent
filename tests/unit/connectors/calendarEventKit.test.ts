@@ -30,6 +30,17 @@ beforeEach(() => {
 const failureOf = (p: Promise<unknown>) => p.then(() => null, (e: unknown) => e);
 
 describe('calendar connector over EventKit', () => {
+  it('requests a full-window fingerprint and rejects a page without one', async () => {
+    await expect(calendarConnector.readWakeSnapshot!()).rejects.toMatchObject({ code: 'read_failed' });
+    expect(fake.state.calls.at(-1)).toEqual({
+      path: '/v1/read/calendar-items',
+      body: { fromMs: new Date().setHours(0, 0, 0, 0), toMs: expect.any(Number), fingerprint: true },
+    });
+    fake.state.status = 2;
+    await expect(calendarConnector.readWakeSnapshot!()).rejects.toMatchObject({ code: 'not_authorized' });
+    expect(fake.state.grants).toBe(0);
+  });
+
   it('never runs AppleScript and never asks for the Apple-events (Calendar.app) permission', async () => {
     fake.state.items.push({ id: 'e1', calendarId: 'c-work', calendar: 'Work', title: '周会', startMs: 1_000, endMs: 2_000 });
     await calendarConnector.execute('list_calendars', {});

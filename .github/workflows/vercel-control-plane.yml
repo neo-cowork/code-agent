@@ -125,6 +125,8 @@ jobs:
         run: vercel deploy --prebuilt --prod --token="${VERCEL_TOKEN}"
 
       - name: Smoke production control-plane
+        env:
+          NEO_DEPLOY_SMOKE_RUN: ${{ github.run_id }}
         run: |
           if [ -n "${CONTROL_PLANE_SMOKE_TOKEN}" ]; then
             node scripts/control-plane-smoke.mjs "${CONTROL_PLANE_PRODUCTION_URL}" --token "${CONTROL_PLANE_SMOKE_TOKEN}"

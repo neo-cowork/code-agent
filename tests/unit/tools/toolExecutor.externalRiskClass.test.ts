@@ -58,6 +58,10 @@ vi.mock('../../../src/host/services/infra/logger', () => ({
 }));
 
 const { ToolExecutor } = await import('../../../src/host/tools/toolExecutor');
+// 只测沙盒直通之前的判断链：关掉「沙盒里的普通命令不问」，它由 tests/unit/permissions/folderGrant.test.ts 覆盖。
+vi.mock('../../../src/host/permissions/folderGrant', async (original) => ({
+  ...await original<typeof import('../../../src/host/permissions/folderGrant')>(), commandFolder: () => undefined,
+}));
 import { register as registerPluginToolOrigin, unregister as unregisterPluginToolOrigin } from '../../../src/host/plugins/pluginToolOrigin';
 import { getAuditLogger } from '../../../src/host/security';
 import { getDecisionHistory } from '../../../src/host/security/decisionHistory';

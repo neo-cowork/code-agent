@@ -13,6 +13,7 @@ import {
   parseContextLengthError,
 } from './shared';
 import { MODEL_API_ENDPOINTS, getModelMaxOutputTokens } from '../../../shared/constants';
+import { resolveModelRequestTemperature } from '../../../shared/modelSampling';
 import { isFallbackEligible, FallbackEligibleError } from './retryStrategy';
 
 export class GeminiProvider implements Provider {
@@ -40,10 +41,11 @@ export class GeminiProvider implements Provider {
 
     const recommendedMaxTokens = getModelMaxOutputTokens(config.model || 'gemini-2.5-flash');
 
+    const temperature = resolveModelRequestTemperature(model, config.temperature ?? 0.7);
     const requestBody: Record<string, unknown> = {
       contents: geminiContents,
       generationConfig: {
-        temperature: config.temperature ?? 0.7,
+        ...(temperature !== undefined ? { temperature } : {}),
         maxOutputTokens: config.maxTokens ?? recommendedMaxTokens,
       },
     };

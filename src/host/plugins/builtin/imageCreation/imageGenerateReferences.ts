@@ -9,6 +9,7 @@
 
 import * as fs from 'fs';
 import * as path from 'path';
+import { DESIGN_IMAGE_MODELS } from '../../../../shared/constants/pricing';
 import { IMAGE_MULTI_REF } from '../../../../shared/constants/visualModels';
 
 /** 参考图/落盘路径扩展名 → mime（读参考图 dataURL 与落盘 artifact 的 mime 兜底共用）。 */
@@ -32,7 +33,9 @@ export function readReferencesAsDataUrls(referencePaths: string[]): string[] {
   );
 }
 
-/** 多参考图（≥2 张）时复述句里的出图模型标签。 */
-export function multiRefEngineLabel(): string {
-  return `${IMAGE_MULTI_REF.MODEL}（百炼多图编辑）`;
+/** 参考图出图的模型标签：2-3 张走百炼多图编辑，1 张走万相描述编辑（都不经智谱/OpenRouter）。 */
+export function referenceEngineLabel(referenceCount: number): string {
+  return referenceCount >= 2
+    ? `${IMAGE_MULTI_REF.MODEL}（百炼多图编辑）`
+    : `${DESIGN_IMAGE_MODELS.edit}（万相描述编辑）`;
 }

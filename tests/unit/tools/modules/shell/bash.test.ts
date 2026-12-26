@@ -1669,6 +1669,19 @@ describe('bashModule OS 沙箱 gating（bypassPermissions）', () => {
     expect(cleanupMock).toHaveBeenCalledTimes(2);
   });
 
+  it.each([
+    ['套沙盒失败', 'echo should-not-run'],
+    ['命令本身不能进沙盒', 'docker build .'],
+  ])('按文件夹授权免确认的命令：%s时拒绝执行，不降级裸跑', async (_label, command) => {
+    wrapMock.mockImplementation(() => {
+      throw new Error('sandbox-exec unavailable');
+    });
+    const handler = await bashModule.createHandler();
+    const result = await handler.execute({ command }, makeCtx({ requiresOsSandbox: true }), allowAll);
+    expect(result.ok).toBe(false);
+    if (!result.ok) expect(result.code).toBe('SANDBOX_UNAVAILABLE');
+  });
+
   it('bypassPermissions 档：越界写失败会把沙盒拒绝路径追加到模型输出', async () => {
     modeMgr.setMode('bypassPermissions', true);
     wrapMock.mockReturnValue({

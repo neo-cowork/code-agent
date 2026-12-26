@@ -17,7 +17,7 @@ describe('system prompt cache cost attribution (N-L8-CACHEWEIGHT-K2)', () => {
 
     expect(result.status).toBe('known_cached');
     if (result.status !== 'known_cached') throw new Error('Expected known cached attribution');
-    expect(result.costUsd).toBeCloseTo((1_000 / 1_000_000) * 0.055, 10);
+    expect(result.costUsd).toBeCloseTo((1_000 / 1_000_000) * 0.022, 10);
     expect(result.inputCostPercent).toBeGreaterThan(0);
   });
 
@@ -33,7 +33,7 @@ describe('system prompt cache cost attribution (N-L8-CACHEWEIGHT-K2)', () => {
     const result = calculateSystemPromptCacheCost(
       1_000,
       { inputTokens: 1_000, cacheReadTokens: 1_200, provider: 'zhipu' },
-      'glm-5',
+      'glm-5.3',
     );
 
     expect(result.status).toBe('known_cached');

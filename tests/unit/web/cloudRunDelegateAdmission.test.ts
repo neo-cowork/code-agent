@@ -208,6 +208,12 @@ describe('delegated delivery into a cloud-marked session goes through admit(dele
       const deps = {
         ...common, listSessions: () => [target], getRuns: () => [], getWorkspaceRoots: () => ['/workspace'],
         getRun: () => busy ? { context: { sessionId: target.id, runId: 'busy' } } : undefined,
+        getSessionManager: () => ({
+          createSession: async ({ id, commit }: { id: string; commit: (write: () => void) => void }) => {
+            commit(() => { metadata[id] = CLOUD_MARKER; });
+            return { id };
+          },
+        }),
         getCloudRunLedger: () => ledger, now: () => 100, notifyEnqueued: vi.fn(drain.handleEnqueued),
       };
       const ctx = { sessionId: 'origin', turnId: 'turn', workspace: '/workspace', workingDir: '/workspace',
@@ -225,8 +231,7 @@ describe('delegated delivery into a cloud-marked session goes through admit(dele
       return { deps, send };
     }
 
-    it.each(['delegate_existing', 'correct', 'resume', 'reused'])('%s matches ledger position', async (action) => {
-      fillQuota();
+    async function sendForAction(action: string) {
       const { deps, send } = setup();
       if (action === 'resume' || action === 'correct') {
         // Keep the original local until it is stopped or superseded.
@@ -234,7 +239,7 @@ describe('delegated delivery into a cloud-marked session goes through admit(dele
         deps.getSessionRow().metadata = undefined;
         deps.notifyEnqueued.mockImplementationOnce(() => {});
       }
-      let receipt = await send();
+      let receipt = await send(action === 'create_new' ? { action, text: 'fresh work' } : undefined);
       if (action === 'resume' || action === 'correct') {
         const delegationId = receipt.delegationId;
         deps.getSessionRow().metadata = metadata['sess-cloud'] = CLOUD_MARKER;
@@ -246,6 +251,22 @@ describe('delegated delivery into a cloud-marked session goes through admit(dele
         expect(receipt.reused).toBe(true);
         expect(deps.notifyEnqueued).toHaveBeenCalledTimes(1);
       }
+      return receipt;
+    }
+
+    it.each(['create_new', 'delegate_existing', 'correct', 'resume', 'reused'])('%s reports one cloud task ahead with an empty local queue', async (action) => {
+      fillQuota();
+      const manual = await runtime.admit({ prompt: 'm', sessionId: 'sess-manual', clientMessageId: 'cm1' });
+      expect(runtime.readRun(manual.record.runId)?.position?.queuePosition).toBe(1);
+      const receipt = await sendForAction(action);
+      expect(runtime.readRun(delegateRunId())?.position).toMatchObject({ queuePosition: 2, ahead: 1 });
+      expect(receipt).toMatchObject({ cloudQueuePosition: 2, queuedAhead: 1 });
+      expect(receipt.stateDescription).toContain('position 2');
+    });
+
+    it.each(['delegate_existing', 'correct', 'resume', 'reused'])('%s matches ledger position', async (action) => {
+      fillQuota();
+      const receipt = await sendForAction(action);
       const read = runtime.readRun(delegateRunId());
       expect(read?.position?.queuePosition).toBe(1);
       expect(receipt.cloudQueuePosition).toBe(read?.position?.queuePosition);
@@ -264,7 +285,9 @@ describe('delegated delivery into a cloud-marked session goes through admit(dele
       deps.notifyEnqueued.mockImplementation(() => {});
       const wait = vi.fn();
       Object.assign(deps, { waitForCloudAdmission: wait });
-      expect(await send()).toMatchObject({ awaitingStart: true, queuedAhead: 0 });
+      const receipt = await send();
+      expect(receipt).toMatchObject({ awaitingStart: true });
+      expect(receipt).not.toHaveProperty('queuedAhead');
       expect(wait).not.toHaveBeenCalled();
     });
 
@@ -279,6 +302,7 @@ describe('delegated delivery into a cloud-marked session goes through admit(dele
       await vi.advanceTimersByTimeAsync(1);
       await receipt;
       expect(done).toHaveBeenCalledWith(expect.objectContaining({ awaitingStart: true }));
+      expect(done.mock.calls[0][0]).not.toHaveProperty('queuedAhead');
     });
   });
 

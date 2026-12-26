@@ -96,6 +96,7 @@ export function ImageResultDisplay({ imagePath, imageBase64, asset, pointerEvent
               {asset ? (
                 <MediaAssetActionBar
                   asset={asset}
+                  previewFailed={imageError}
                   compact
                   onOpenLightbox={() => setLightboxAsset(asset)}
                 />
@@ -193,10 +194,10 @@ export function GenericMediaResultDisplay({
   const displayName = getMediaAssetDisplayName(asset, t.deliveryExperience, language);
   const sourceText = getMediaAssetSourceSummary(asset, t.deliveryExperience);
   const placeholderText = asset.state === 'failed'
-    ? '媒体生成失败'
+    ? t.mediaActions.failed
     : asset.state === 'pending'
-      ? '媒体生成中'
-      : '媒体预览不可用';
+      ? t.mediaActions.pending
+      : t.mediaActions.previewUnavailable;
 
   return (
     <div className="overflow-hidden rounded-lg border border-zinc-700/70 bg-zinc-900/60">
@@ -374,6 +375,7 @@ export function VideoResultDisplay({
   aspectRatio,
   asset,
 }: VideoResultDisplayProps) {
+  const { t } = useI18n();
   const [isPlaying, setIsPlaying] = useState(false);
   const [showCover, setShowCover] = useState(true);
   const [lightboxAsset, setLightboxAsset] = useState<SessionMediaAsset | null>(null);
@@ -475,15 +477,15 @@ export function VideoResultDisplay({
               <button
                 onClick={handleOpenFile}
                 className="flex items-center gap-1 px-2 py-1 rounded-lg bg-gray-700/50 text-zinc-300 hover:bg-gray-600/50 text-xs"
-                title="用默认播放器打开"
+                title={t.mediaActions.openPlayer}
               >
                 <ExternalLink className="w-3 h-3" />
-                打开
+                {t.toolDisplay.open}
               </button>
               <button
                 onClick={handleShowInFolder}
                 className="flex items-center gap-1 px-2 py-1 rounded-lg bg-gray-700/50 text-zinc-300 hover:bg-gray-600/50 text-xs"
-                title="在访达中显示"
+                title={t.mediaActions.reveal}
               >
                 <Folder className="w-3 h-3" />
               </button>

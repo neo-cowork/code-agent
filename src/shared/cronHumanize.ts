@@ -7,8 +7,12 @@
 
 export type CronHumanLang = 'zh' | 'en';
 
-const WEEKDAYS_ZH = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'] as const;
-const WEEKDAYS_EN = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'] as const;
+const WEEKDAYS = {
+  zh: ['周日', '周一', '周二', '周三', '周四', '周五', '周六'],
+  en: ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'],
+  enShort: ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'],
+} as const;
+const DAY_JOINER = { zh: '、', en: ', ' } as const;
 
 /** "8" "30" → "08:30"；非数字或超界返回 null */
 function parseClock(minute: string, hour: string): string | null {
@@ -19,17 +23,16 @@ function parseClock(minute: string, hour: string): string | null {
   return `${String(h).padStart(2, '0')}:${String(m).padStart(2, '0')}`;
 }
 
-const WEEKDAYS_EN_SHORT = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'] as const;
-
 /** 星期字段 → 人话；只认 `*`、`1-5`、逗号分隔的 0-6 单天，其余 null */
 function describeDaysOfWeek(dayOfWeek: string, lang: CronHumanLang): string | null {
-  if (dayOfWeek === '*') return lang === 'zh' ? '每天' : 'every day';
-  if (dayOfWeek === '1-5') return lang === 'zh' ? '工作日' : 'Mon–Fri';
+  const everyDay = { zh: '每天', en: 'every day' } as const;
+  const weekdays = { zh: '工作日', en: 'Mon–Fri' } as const;
+  if (dayOfWeek === '*') return everyDay[lang];
+  if (dayOfWeek === '1-5') return weekdays[lang];
   if (!/^[0-6](,[0-6])*$/.test(dayOfWeek)) return null;
   const days = dayOfWeek.split(',').map(Number);
-  return lang === 'zh'
-    ? days.map((d) => WEEKDAYS_ZH[d]).join('、')
-    : days.map((d) => WEEKDAYS_EN_SHORT[d]).join(', ');
+  const names = lang === 'zh' ? WEEKDAYS.zh : WEEKDAYS.enShort;
+  return days.map((d) => names[d]).join(DAY_JOINER[lang]);
 }
 
 /**
@@ -52,8 +55,11 @@ function humanizeCronExpression(expression: string, lang: CronHumanLang): string
   if (minuteStep && hour === '*' && dayOfMonth === '*' && dayOfWeek === '*') {
     const n = Number(minuteStep[1]);
     if (n <= 0 || n > 59) return null;
-    if (lang === 'zh') return `每 ${n} 分钟`;
-    return n === 1 ? 'Every minute' : `Every ${n} minutes`;
+    const everyMinutes = {
+      zh: `每 ${n} 分钟`,
+      en: n === 1 ? 'Every minute' : `Every ${n} minutes`,
+    };
+    return everyMinutes[lang];
   }
 
   // 窗口内按分钟步进：`*/N A-B * * <dow>`（如 */15 9-17 * * 1-5）
@@ -65,17 +71,22 @@ function humanizeCronExpression(expression: string, lang: CronHumanLang): string
     const days = describeDaysOfWeek(dayOfWeek, lang);
     if (n <= 0 || n > 59 || from > to || to > 23 || !days) return null;
     const window = `${String(from).padStart(2, '0')}:00–${String(to).padStart(2, '0')}:59`;
-    return lang === 'zh'
-      ? `${days} ${window} 每 ${n} 分钟`
-      : `Every ${n === 1 ? 'minute' : `${n} minutes`}, ${window}, ${days}`;
+    const windowed = {
+      zh: `${days} ${window} 每 ${n} 分钟`,
+      en: `Every ${n === 1 ? 'minute' : `${n} minutes`}, ${window}, ${days}`,
+    };
+    return windowed[lang];
   }
 
   const hourStep = /^\*\/(\d+)$/.exec(hour);
   if (hourStep && /^\d{1,2}$/.test(minute) && Number(minute) <= 59 && dayOfMonth === '*' && dayOfWeek === '*') {
     const n = Number(hourStep[1]);
     if (n <= 0 || n > 23) return null;
-    if (lang === 'zh') return `每 ${n} 小时`;
-    return n === 1 ? 'Every hour' : `Every ${n} hours`;
+    const everyHours = {
+      zh: `每 ${n} 小时`,
+      en: n === 1 ? 'Every hour' : `Every ${n} hours`,
+    };
+    return everyHours[lang];
   }
 
   const clock = parseClock(minute, hour);
@@ -87,25 +98,34 @@ function humanizeCronExpression(expression: string, lang: CronHumanLang): string
     if (!/^\d{1,2}$/.test(dayOfMonth)) return null;
     const day = Number(dayOfMonth);
     if (day < 1 || day > 31) return null;
-    return lang === 'zh' ? `每月 ${day} 号 ${clock}` : `Monthly on day ${day} at ${clock}`;
+    const monthly = { zh: `每月 ${day} 号 ${clock}`, en: `Monthly on day ${day} at ${clock}` };
+    return monthly[lang];
   }
 
-  if (dayOfWeek === '*') return lang === 'zh' ? `每天 ${clock}` : `Daily at ${clock}`;
-  if (dayOfWeek === '1-5') return lang === 'zh' ? `工作日 ${clock}` : `Weekdays at ${clock}`;
+  if (dayOfWeek === '*') {
+    const daily = { zh: `每天 ${clock}`, en: `Daily at ${clock}` };
+    return daily[lang];
+  }
+  if (dayOfWeek === '1-5') {
+    const weekdays = { zh: `工作日 ${clock}`, en: `Weekdays at ${clock}` };
+    return weekdays[lang];
+  }
   if (/^[0-6]$/.test(dayOfWeek)) {
     const day = Number(dayOfWeek);
-    return lang === 'zh'
-      ? `每${WEEKDAYS_ZH[day]} ${clock}`
-      : `Weekly on ${WEEKDAYS_EN[day]} at ${clock}`;
+    const weekly = {
+      zh: `每${WEEKDAYS.zh[day]} ${clock}`,
+      en: `Weekly on ${WEEKDAYS.en[day]} at ${clock}`,
+    };
+    return weekly[lang];
   }
   return null;
 }
 
-const EVERY_UNIT_ZH: Record<string, string> = {
-  seconds: '秒',
-  minutes: '分钟',
-  hours: '小时',
-  days: '天',
+const EVERY_UNIT_ZH: Record<string, { zh: string }> = {
+  seconds: { zh: '秒' },
+  minutes: { zh: '分钟' },
+  hours: { zh: '小时' },
+  days: { zh: '天' },
 };
 
 const EVERY_UNIT_EN: Record<string, [singular: string, plural: string]> = {
@@ -117,7 +137,10 @@ const EVERY_UNIT_EN: Record<string, [singular: string, plural: string]> = {
 
 /** every 调度 → 人话（`每 3 小时` / `Every 3 hours`）；unit 未知时原样带上 */
 export function humanizeEverySchedule(interval: number, unit: string, lang: CronHumanLang): string {
-  if (lang === 'zh') return `每 ${interval} ${EVERY_UNIT_ZH[unit] ?? unit}`;
+  if (lang === 'zh') {
+    const every = { zh: `每 ${interval} ${EVERY_UNIT_ZH[unit]?.zh ?? unit}` };
+    return every.zh;
+  }
   const [singular, plural] = EVERY_UNIT_EN[unit] ?? [unit, unit];
   return interval === 1 ? `Every ${singular}` : `Every ${interval} ${plural}`;
 }
@@ -135,5 +158,6 @@ export function formatCronExpressionLabel(
   const human = humanizeCronExpression(expression, lang);
   if (human) return human;
   const raw = timezone ? `${expression} · ${timezone}` : expression;
-  return lang === 'zh' ? `自定义时间 · ${raw}` : `Custom schedule · ${raw}`;
+  const custom = { zh: `自定义时间 · ${raw}`, en: `Custom schedule · ${raw}` };
+  return custom[lang];
 }

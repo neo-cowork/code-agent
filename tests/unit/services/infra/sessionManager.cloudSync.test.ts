@@ -10,6 +10,7 @@ import {
 
 const sendMock = vi.fn();
 const ensureProjectForWorkspaceMock = vi.fn();
+const releaseLspOwnerBestEffortMock = vi.fn();
 
 const dbState = {
   sessions: [] as any[],
@@ -79,6 +80,10 @@ vi.mock('../../../../src/host/services/project/projectService', () => ({
   }),
 }));
 
+vi.mock('../../../../src/host/services/infra/lspSessionOwnerRelease', () => ({
+  releaseLspOwnerBestEffort: releaseLspOwnerBestEffortMock,
+}));
+
 describe('SessionManager cloud sync notifications', () => {
   beforeEach(() => {
     dbState.sessions = [];
@@ -90,6 +95,7 @@ describe('SessionManager cloud sync notifications', () => {
     dbMock.updateSession.mockClear();
     dbMock.deleteSession.mockClear();
     dbMock.logAuditEvent.mockClear();
+    releaseLspOwnerBestEffortMock.mockReset();
     supabaseLimitMock.mockReset();
     supabaseFromMock.mockReset();
     ensureProjectForWorkspaceMock.mockReset();
@@ -365,6 +371,7 @@ describe('SessionManager cloud sync notifications', () => {
         'session-remote-delete',
         { deletedAt: 200, syncOrigin: 'remote' },
       ));
+      expect(releaseLspOwnerBestEffortMock).toHaveBeenCalledWith('session-remote-delete', 'session-deleted');
       await expect(readTerminalFrame(selector)).resolves.toBeNull();
     } finally {
       if (previousDataDir === undefined) delete process.env.CODE_AGENT_DATA_DIR;

@@ -157,8 +157,8 @@ export async function runPartA(): Promise<void> {
   console.log(keyPresence('STEPFUN_API_KEY'));
   console.log(keyPresence('MOONSHOT_API_KEY'));
   console.log(keyPresence('LONGCAT_API_KEY'));
-  if (JEV_MODEL !== 'jev-1.13.0') {
-    console.error(`part A fail-loud: JEV_MODEL is ${JEV_MODEL}, expected jev-1.13.0`);
+  if (JEV_MODEL !== 'jev-1.16.0') {
+    console.error(`part A fail-loud: JEV_MODEL is ${JEV_MODEL}, expected jev-1.16.0`);
     process.exit(1);
   }
   const keyError = resolveTypesafeKey();

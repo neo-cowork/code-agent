@@ -8,7 +8,7 @@
 // 「我已经帮你建好了」的 run，在屏幕上和耳朵里都是绿的——这正是本仓反复踩的谎报。
 //
 // 判据只认机器留下的东西（ADR-050 的产物证据口径），一律不认模型的自述：
-//   改过文件 / 产出过工件 / 有过成功的校验命令 / 有过 commit。
+//   改过文件 / 产出过工件 / 有过成功的校验命令 / 有过 commit；明确打开网页则核对本次任务保留的活页。
 // 拿不到证据不等于「失败」，只等于「还没核验」——所以给中间态而不是报错。
 //
 // 为什么读 completion summary 而不是自己再刮一遍会话：这份 run 级记录是
@@ -16,7 +16,9 @@
 // 本来就是为「这一轮到底干了什么」建的单一真源，再刮一遍等于养第二份判据。
 // ============================================================================
 
-import type { CompletionSummaryRecord } from '../../../shared/contract';
+import type { VoiceSpawnRequest } from './voiceSpawnRequest';
+import { explicitVoiceWebOpen } from './voiceWebDestination';
+import type { CompletionSummaryRecord, ToolResult } from '../../../shared/contract';
 import { VOICE_WORK_EVIDENCE_TIMEOUT_MS } from '../../../shared/constants/voice';
 import { readLatestCompletionSummaryRecord } from '../../session/completionSummaryService';
 import { createLogger } from '../infra/logger';
@@ -39,6 +41,24 @@ export function hasVoiceWorkEvidence(record: CompletionSummaryRecord | null | un
     ));
 }
 
+// A kept page is the deliverable of a host-routed open. An assistant's claim,
+// a stale page or another concurrent run's surface cannot prove this request.
+async function hasKeptVoicePage(sessionId: string, since: number, url: string, results: ToolResult[]) {
+  const { getKeptBrowserRegistry } = await import('../surfaceExecution/keptBrowserRegistry');
+  const page = getKeptBrowserRegistry().getAlive(sessionId);
+  if (page?.reason !== 'keep_result_page' || page.parkedForUser || page.keptAt < since
+    || page.url !== new URL(url).href) return false;
+  const { managedBrowserServiceKey } = await import('../surfaceExecution/ManagedBrowserProviderAdapter');
+  return results.some(({ success, metadata }) => {
+    if (!success || metadata?.engine !== 'managed' || metadata.action !== 'keep_result_page') return false;
+    const surface = metadata.surfaceExecutionSessionV1 as Record<string, unknown> | undefined;
+    if (surface?.conversationId !== sessionId || typeof surface.runId !== 'string' || typeof surface.agentId !== 'string') return false;
+    return page.serviceKey === managedBrowserServiceKey({
+      conversationId: sessionId, runId: surface.runId, agentId: surface.agentId,
+    });
+  });
+}
+
 /**
  * 一件语音派出的活跑完了，该报「已完成」还是「已结束 · 待核验」。
  *
@@ -53,9 +73,13 @@ export function hasVoiceWorkEvidence(record: CompletionSummaryRecord | null | un
 export async function resolveVoiceWorkOutcome(
   neoSessionId: string,
   dispatchedAtMs: number,
+  request?: VoiceSpawnRequest,
+  results?: ToolResult[],
 ): Promise<'done' | 'unverified'> {
   let timer: ReturnType<typeof setTimeout> | undefined;
   try {
+    const url = request?.origin === 'host_routed' && explicitVoiceWebOpen(request.prompt);
+    if (url) return results && await hasKeptVoicePage(neoSessionId, dispatchedAtMs, url, results) ? 'done' : 'unverified';
     const record = await Promise.race([
       readLatestCompletionSummaryRecord(neoSessionId),
       new Promise<null>((resolve) => {

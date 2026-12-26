@@ -159,17 +159,15 @@ describe('Feishu connector approval host -> renderer chain', () => {
     resetPermissionModeManager();
   });
 
-  it('① manual request preserves original words byte-for-byte, displays the quote, deny never executes', async () => {
+  it('① manual request preserves original words byte-for-byte, does not repeat them on the card, deny never executes', async () => {
     const { payload, completion } = start(false);
     expect(payload.details.userRequest?.text).toBe(userWords);
     render(<PermissionCard requestOverride={payload} sessionIdOverride="s1" />);
-    const quote = screen.getByTestId('user-request-quote').textContent;
-    expect(quote).toBe(`来自你的消息：「${userWords}」`);
+    expect(screen.queryByTestId('user-request-quote')).toBeNull();
     expect(screen.queryAllByTestId('scheduled-task-origin')).toHaveLength(0);
     await deny(completion);
     const row = db.prepare('SELECT status FROM pending_approvals WHERE id = ?').get(payload.id);
     expect(row).toEqual({ status: 'rejected' });
-    console.info('Manual approval card text:', quote);
   });
 
   it.each([true, false])('② cron event: same title=%s, one origin and 0/1 purpose rows, deny never executes', async (sameTitle) => {
@@ -178,7 +176,6 @@ describe('Feishu connector approval host -> renderer chain', () => {
     expect(payload.details.scheduledTaskName).toBe(taskName);
     expect(payload.details.purpose).toBe(sameTitle ? taskName : '同步下周会议');
     render(<PermissionCard requestOverride={payload} sessionIdOverride="s1" />);
-    if (screen.queryByRole('button', { name: /更多选项与详情|More options & details/ })) fireEvent.click(screen.getByRole('button', { name: /更多选项与详情|More options & details/ }));
     expect(screen.getAllByTestId('scheduled-task-origin')).toHaveLength(1);
     expect(screen.getByTestId('scheduled-task-origin').textContent).toBe(`由定时任务「${taskName}」启动`);
     expect(screen.queryAllByTestId('user-request-quote')).toHaveLength(0);

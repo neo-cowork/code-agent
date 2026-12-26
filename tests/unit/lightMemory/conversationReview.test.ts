@@ -51,6 +51,93 @@ const chineseConversation = {
   lastAssistant: '收到。',
 };
 
+const CONTAINS_CJK = /[㐀-鿿豈-﫿぀-ヿ가-힯]/;
+
+const outlineArtifactCase = {
+  inputName: 'generating-ai-agent-architecture-ppt',
+  canonicalName: 'generating-presentation-from-outline',
+  description: 'Create an AI Agent architecture presentation with a specific theme.',
+  body: [
+    '## Steps',
+    '1. Convert the outline into slide titles and bullets.',
+    '2. Generate slides.json and page prompts.',
+    '3. Generate background images.',
+    '4. Merge text and images into PPTX/PDF.',
+    '## Verification',
+    '- Render the deck in a browser and capture screenshots.',
+  ].join('\n'),
+  zhDescription: '按结构化大纲制作演示稿的通用方法，含每页内容、配图提示、合成和成稿检查。',
+  enDescription: 'Create a reusable presentation workflow from a structured outline, including slide data, visual prompts, synthesis, and verification.',
+} as const;
+
+const briefArtifactCase = {
+  inputName: 'generating-ai-agent-architecture-ppt',
+  canonicalName: 'generating-presentation-from-brief',
+  description: 'Create an AI Agent architecture presentation with a specific theme.',
+  body: [
+    '## Steps',
+    '1. Turn the brief into slide titles and bullets.',
+    '2. Generate slides.json and page prompts.',
+    '3. Generate background images.',
+    '4. Merge text and images into PPTX/PDF.',
+    '## Verification',
+    '- Render the deck in a browser and capture screenshots.',
+  ].join('\n'),
+  zhDescription: '按需求说明或主题制作演示稿的通用方法，含结构、视觉方向、合成和成稿检查。',
+  enDescription: 'Create a reusable presentation workflow from a brief or topic, including structure, visual direction, synthesis, and verification.',
+} as const;
+
+const posterArtifactCase = {
+  inputName: 'creating-ai-agent-poster',
+  canonicalName: 'generating-poster-from-brief',
+  description: 'Create an AI Agent poster with a specific theme.',
+  body: [
+    '## Steps',
+    '1. Draft the layout direction.',
+    '2. Generate image assets.',
+    '3. Export PDF and render the result.',
+    '## Verification',
+    '- Capture a browser screenshot for visual review.',
+  ].join('\n'),
+  zhDescription: '按需求说明制作海报或信息图的通用方法，含版式、素材生成、导出和成稿检查。',
+  enDescription: 'Create a reusable poster or infographic workflow from a brief, including layout direction, asset generation, export, and verification.',
+} as const;
+
+const htmlArtifactCase = {
+  inputName: 'creating-ai-agent-html-presentation',
+  canonicalName: 'creating-interactive-html-presentation',
+  description: 'Create an AI Agent interactive HTML presentation with a specific theme.',
+  body: [
+    '## Steps',
+    '1. Build the page structure in HTML and CSS.',
+    '2. Use responsive layout for each slide.',
+    '3. Deliver the result in a browser.',
+    '## Verification',
+    '- Capture browser screenshots for visual review.',
+  ].join('\n'),
+  zhDescription: '制作可交互网页演示稿的通用方法，含页面结构、自适应排版、浏览器展示和成稿检查。',
+  enDescription: 'Create a reusable interactive HTML presentation workflow, including page structure, responsive layout, browser delivery, and verification.',
+} as const;
+
+const artifactCanonicalCases = [outlineArtifactCase, briefArtifactCase, posterArtifactCase, htmlArtifactCase] as const;
+
+function artifactReviewJson(inputName: string, description: string, body: string): string {
+  return JSON.stringify({
+    shouldCreate: true,
+    signal: 'reusable_workflow',
+    name: inputName,
+    description,
+    applicability: {
+      semantic: '当前任务需要制作可复用的视觉产物',
+      requires_tools: [],
+      platforms: [],
+      required_env: [],
+      requires_paths: [],
+    },
+    body,
+  });
+}
+
 beforeAll(async () => {
   await writeFile(join(configDir, 'config.json'), JSON.stringify({ ui: { language: 'en' } }));
   expect(await getConfigService().reloadFromDisk()).toBe(true);
@@ -241,10 +328,45 @@ describe('parseReviewedSkill', () => {
         '## Verification',
         '- Render the deck in a browser and capture screenshots.',
       ].join('\n'),
-    }));
+    }), 'en');
     expect(r).not.toBeNull();
     expect(r!.name).toBe('generating-presentation-from-outline');
     expect(r!.description).toContain('structured outline');
+  });
+
+  for (const artifactCase of artifactCanonicalCases) {
+    it(`zh：主题级名称归并为 ${artifactCase.canonicalName} 且描述为中文`, () => {
+      const r = parseReviewedSkill(
+        artifactReviewJson(artifactCase.inputName, artifactCase.description, artifactCase.body),
+        'zh',
+      );
+      expect(r).not.toBeNull();
+      expect(r!.name).toBe(artifactCase.canonicalName);
+      expect(r!.description).toBe(artifactCase.zhDescription);
+      expect(r!.description).toMatch(CONTAINS_CJK);
+    });
+
+    it(`en：主题级名称归并为 ${artifactCase.canonicalName} 且描述为英文`, () => {
+      const r = parseReviewedSkill(
+        artifactReviewJson(artifactCase.inputName, artifactCase.description, artifactCase.body),
+        'en',
+      );
+      expect(r).not.toBeNull();
+      expect(r!.name).toBe(artifactCase.canonicalName);
+      expect(r!.description).toBe(artifactCase.enDescription);
+      expect(r!.description).not.toMatch(CONTAINS_CJK);
+    });
+  }
+
+  it('省略 language 时按基础中文 prompt 使用中文描述', () => {
+    const r = parseReviewedSkill(artifactReviewJson(
+      outlineArtifactCase.inputName,
+      outlineArtifactCase.description,
+      outlineArtifactCase.body,
+    ));
+    expect(r).not.toBeNull();
+    expect(r!.name).toBe(outlineArtifactCase.canonicalName);
+    expect(r!.description).toBe(outlineArtifactCase.zhDescription);
   });
 });
 
@@ -374,6 +496,42 @@ describe('reviewConversationForSkill', () => {
     const r = await reviewConversationForSkill({ userMessages: turns });
     expect(r).not.toBeNull();
     expect(r!.name).toBe('install-via-script');
+  });
+
+  it('中文会话的产物工作流草稿使用中文 canonical 描述', async () => {
+    quickModelMocks.memoryTask.mockResolvedValue({
+      success: true,
+      content: artifactReviewJson(outlineArtifactCase.inputName, outlineArtifactCase.description, outlineArtifactCase.body),
+    });
+    const r = await reviewConversationForSkill({
+      userMessages: [
+        '帮我把《AI Agent 架构汇报》做成演示稿的流程定下来：先按大纲写每页标题要点，再生成 slides.json 和每页配图提示词，生成背景图，合成 PPTX 和 PDF，最后在浏览器里截图检查。',
+        '记住：以后做这类汇报演示稿都按这个流程。',
+      ],
+      lastAssistant: '已经按这个流程整理好了。',
+    });
+    expect(r).not.toBeNull();
+    expect(r!.name).toBe(outlineArtifactCase.canonicalName);
+    expect(r!.description).toBe(outlineArtifactCase.zhDescription);
+    expect(r!.description).toMatch(CONTAINS_CJK);
+  });
+
+  it('英文会话的产物工作流草稿使用英文 canonical 描述', async () => {
+    quickModelMocks.memoryTask.mockResolvedValue({
+      success: true,
+      content: artifactReviewJson(outlineArtifactCase.inputName, outlineArtifactCase.description, outlineArtifactCase.body),
+    });
+    const r = await reviewConversationForSkill({
+      userMessages: [
+        "Lock in the workflow for turning the 'AI Agent architecture review' into slides: outline titles per slide, slides.json and per-slide image prompts, background images, merge into PPTX and PDF, then screenshot-check in a browser.",
+        'Remember: always use this workflow for review decks.',
+      ],
+      lastAssistant: 'The workflow is ready.',
+    });
+    expect(r).not.toBeNull();
+    expect(r!.name).toBe(outlineArtifactCase.canonicalName);
+    expect(r!.description).toBe(outlineArtifactCase.enDescription);
+    expect(r!.description).not.toMatch(CONTAINS_CJK);
   });
 
   it('模型不可用 → null（不抛错）', async () => {

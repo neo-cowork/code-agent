@@ -79,28 +79,23 @@ export function hasNeedsInputForSession(
   sessionId: string,
   sources: SessionNeedsInputSources = {},
 ): boolean {
-  return (
-    hasPendingPermissionForSession(sessionId, sources.permissionState) ||
-    hasQueuedPermissionForSession(sessionId, sources.permissionState) ||
-    hasWaitingInputBackgroundTaskForSession(sessionId, sources.backgroundTasks) ||
-    hasPendingUserQuestionForSession(sessionId, sources.pendingUserQuestionsBySessionId) ||
-    hasDurableWaitingApprovalForSession(sessionId, sources.durableWaitingApprovalSessionIds)
-  );
+  return getSessionWaitingDetail(sessionId, sources) !== undefined;
 }
 
 export function getSessionWaitingDetail(
   sessionId: string,
   sources: SessionNeedsInputSources = {},
-): { kind: 'permission'; appName?: string } | { kind: 'other' } | undefined {
-  if (!hasNeedsInputForSession(sessionId, sources)) return undefined;
-
+): { kind: 'permission'; appName?: string } | { kind: 'question' | 'background' | 'other' } | undefined {
   const state = sources.permissionState;
   const request = hasPendingPermissionForSession(sessionId, state)
     ? state?.pendingPermissionRequest
     : state?.queuedPermissionRequests?.[sessionId]?.find((entry) => entry.resolved !== true);
   if (request) {
-    const appName = request.details?.targetApp?.name.trim();
+    const appName = request.details?.targetApp?.name?.trim();
     return appName ? { kind: 'permission', appName } : { kind: 'permission' };
   }
-  return { kind: 'other' };
+  if (hasPendingUserQuestionForSession(sessionId, sources.pendingUserQuestionsBySessionId)) return { kind: 'question' };
+  if (hasWaitingInputBackgroundTaskForSession(sessionId, sources.backgroundTasks)) return { kind: 'background' };
+  return hasDurableWaitingApprovalForSession(sessionId, sources.durableWaitingApprovalSessionIds)
+    ? { kind: 'other' } : undefined;
 }

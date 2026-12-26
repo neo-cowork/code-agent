@@ -27,9 +27,13 @@ interface ExplorerState {
   // Inline create under a folder path (or tab root). null = not active.
   pendingCreate: { parentPath: string; kind: 'file' | 'folder' } | null;
 
+  // 标签属于哪个会话。undefined = 还没认领（首次挂载沿用现有标签）。
+  ownerSessionId: string | null | undefined;
+
   // Actions
   addTab: (rootPath: string, label: string) => void;
   openOrFocusTab: (rootPath: string, label: string) => void;
+  syncSession: (sessionId: string | null, rootPath: string | null, label: string) => void;
   closeTab: (id: string) => void;
   setActiveTab: (id: string) => void;
   setDirContents: (path: string, contents: FileInfo[]) => void;
@@ -53,6 +57,7 @@ export const useExplorerStore = create<ExplorerState>((set) => ({
   loadingPaths: new Set<string>(),
   selectedPaths: [],
   pendingCreate: null,
+  ownerSessionId: undefined,
 
   addTab: (rootPath, label) => {
     const id = `tab-${++tabCounter}`;
@@ -75,6 +80,32 @@ export const useExplorerStore = create<ExplorerState>((set) => ({
         ...state,
         tabs: [...state.tabs, { id, rootPath, label }],
         activeTabId: id,
+      };
+    });
+  },
+
+  // 面板只显示当前会话的目录（FB-5623）：换会话就丢掉上一个会话的全部标签。同一会话里目录变了
+  // （桌面版「＋」选文件夹也会改会话目录）只打开或聚焦，已开的标签都留着。
+  syncSession: (sessionId, rootPath, label) => {
+    set((state) => {
+      const switched = state.ownerSessionId !== undefined && state.ownerSessionId !== sessionId;
+      let tabs = switched ? [] : state.tabs;
+      let activeTabId = switched ? '' : state.activeTabId;
+      if (rootPath) {
+        const existing = tabs.find((t) => t.rootPath === rootPath);
+        if (existing) {
+          activeTabId = existing.id;
+        } else {
+          const id = `tab-${++tabCounter}`;
+          tabs = [...tabs, { id, rootPath, label }];
+          activeTabId = id;
+        }
+      }
+      return {
+        tabs,
+        activeTabId,
+        ownerSessionId: sessionId,
+        ...(switched ? { pendingCreate: null, selectedPaths: [] } : {}),
       };
     });
   },
@@ -145,5 +176,6 @@ export const useExplorerStore = create<ExplorerState>((set) => ({
     loadingPaths: new Set(),
     selectedPaths: [],
     pendingCreate: null,
+    ownerSessionId: undefined,
   }),
 }));

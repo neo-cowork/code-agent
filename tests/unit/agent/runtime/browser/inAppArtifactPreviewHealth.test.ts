@@ -2,11 +2,14 @@ import { createServer, type Server } from 'http';
 import { mkdtemp, writeFile, rm } from 'fs/promises';
 import { tmpdir } from 'os';
 import path from 'path';
-import type { Page, Route } from 'playwright';
+import type { Page } from 'playwright';
+import { BrowserService } from '../../../../../src/host/services/infra/browserService';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   buildWorkspaceFileUrl,
-  createWorkspaceResourceRoute,
+  createWorkspaceResourceResolver,
+} from '../../../../../src/host/agent/runtime/browser/workspaceResourceResolver';
+import {
   redactPreviewHealthUrl,
   runInAppArtifactPreviewHealth,
 } from '../../../../../src/host/agent/runtime/browser/inAppArtifactPreviewHealth';
@@ -120,7 +123,7 @@ describe('inAppArtifactPreviewHealth', () => {
 
   it('routes synthetic relative resources back through workspace/file', async () => {
     const continued: string[] = [];
-    const route = createWorkspaceResourceRoute({
+    const route = createWorkspaceResourceResolver({
       artifactPath: path.join('/tmp', 'artifact-root', 'index.html'),
       access: {
         baseUrl: 'http://127.0.0.1:8180',
@@ -131,10 +134,9 @@ describe('inAppArtifactPreviewHealth', () => {
       },
     });
 
-    const handled = await route({
-      request: () => ({ url: () => 'http://127.0.0.1:8180/api/workspace/nested/assets/missing.png' }),
-      continue: async (args: { url: string }) => { continued.push(args.url); },
-    } as unknown as Route);
+    const rewritten = route('http://127.0.0.1:8180/api/workspace/nested/assets/missing.png');
+    const handled = rewritten !== null;
+    if (rewritten !== null) continued.push(rewritten);
 
     expect(handled).toBe(true);
     expect(continued).toHaveLength(1);
@@ -146,7 +148,7 @@ describe('inAppArtifactPreviewHealth', () => {
 
   it('does not rewrite synthetic resources outside the artifact directory', async () => {
     const continued: string[] = [];
-    const route = createWorkspaceResourceRoute({
+    const route = createWorkspaceResourceResolver({
       artifactPath: path.join('/tmp', 'artifact-root', 'index.html'),
       access: {
         baseUrl: 'http://127.0.0.1:8180',
@@ -157,10 +159,9 @@ describe('inAppArtifactPreviewHealth', () => {
       },
     });
 
-    const handled = await route({
-      request: () => ({ url: () => 'http://127.0.0.1:8180/api/workspace/%2e%2e/outside.png' }),
-      continue: async (args: { url: string }) => { continued.push(args.url); },
-    } as unknown as Route);
+    const rewritten = route('http://127.0.0.1:8180/api/workspace/%2e%2e/outside.png');
+    const handled = rewritten !== null;
+    if (rewritten !== null) continued.push(rewritten);
 
     expect(handled).toBe(false);
     expect(continued).toEqual([]);
@@ -174,11 +175,12 @@ describe('inAppArtifactPreviewHealth', () => {
     const port = await listen(cleanupServer);
     const baseUrl = `http://127.0.0.1:${port}`;
     const brokenImageSrc = `${baseUrl}/api/workspace/assets/missing.png`;
-    const browserService = {
-      async withIsolatedPage<T>(options: { run: (page: Page) => Promise<T> }): Promise<T> {
+    class PreviewBrowser extends BrowserService {
+      override async withIsolatedPage<T>(options: { run: (page: Page) => Promise<T> }): Promise<T> {
         return options.run(makeFakePage(brokenImageSrc));
-      },
-    };
+      }
+    }
+    const browserService = new PreviewBrowser();
 
     const result = await runInAppArtifactPreviewHealth(artifactPath, {
       webServerBaseUrl: baseUrl,

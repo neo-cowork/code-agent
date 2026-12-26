@@ -12,8 +12,9 @@
 //   failed     启动失败 / 探测失败
 // ============================================================================
 
-import React, { useCallback, useEffect, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { FolderOpen, Loader2, Play, AlertCircle, CheckCircle2 } from 'lucide-react';
+import { useI18n, type Translations } from '../../hooks/useI18n';
 import { useAppStore } from '../../stores/appStore';
 import { Button, Modal } from '../primitives';
 import { invokeDomain } from '../../services/ipcService';
@@ -29,13 +30,15 @@ import type {
 
 type LauncherStatus = 'idle' | 'detecting' | 'detected' | 'starting' | 'ready' | 'failed';
 
+type LauncherCopy = Translations['previewWorkspace']['launcher'];
+
 interface LauncherState {
   status: LauncherStatus;
   projectPath: string;
   detection: FrameworkDetectionResult | null;
   session: DevServerSession | null;
   logs: DevServerLogEntry[];
-  error: string | null;
+  error: keyof LauncherCopy['errors'] | null;
 }
 
 const INITIAL: LauncherState = {
@@ -47,17 +50,20 @@ const INITIAL: LauncherState = {
   error: null,
 };
 
-async function pickDirectory(initial: string): Promise<string | null> {
+async function pickDirectory(initial: string, { pickerTitle, pathPrompt }: LauncherCopy): Promise<string | null> {
   if (isTauriMode()) {
-    return pickNativeDirectory({ title: '选择项目目录' });
+    return pickNativeDirectory({ title: pickerTitle });
   }
   if (isWebMode()) {
-    return window.prompt('输入项目目录绝对路径', initial)?.trim() || null;
+    return window.prompt(pathPrompt, initial)?.trim() || null;
   }
   return null;
 }
 
 export const DevServerLauncher: React.FC = () => {
+  const { t } = useI18n();
+  const copy = t.previewWorkspace.launcher;
+  const folderId = useId();
   const open = useAppStore((s) => s.devServerLauncherOpen);
   const closeModal = useAppStore((s) => s.closeDevServerLauncher);
   const openLivePreview = useAppStore((s) => s.openLivePreview);
@@ -76,24 +82,31 @@ export const DevServerLauncher: React.FC = () => {
   }, [state.logs]);
 
   const handlePickDir = useCallback(async () => {
+    let picked: string | null;
     try {
-      const picked = await pickDirectory(state.projectPath);
-      if (!picked) return;
-      setState((s) => ({ ...s, status: 'detecting', projectPath: picked, error: null }));
+      picked = await pickDirectory(state.projectPath, copy);
+    } catch {
+      setState((s) => ({ ...s, status: 'failed', error: 'pick' }));
+      return;
+    }
+
+    if (!picked) return;
+    setState((s) => ({ ...s, status: 'detecting', projectPath: picked, detection: null, error: null }));
+    try {
       const detection = await invokeDomain<FrameworkDetectionResult>(
         IPC_DOMAINS.LIVE_PREVIEW,
         'detectFramework',
         { path: picked },
       );
       setState((s) => ({ ...s, status: 'detected', detection }));
-    } catch (err) {
+    } catch {
       setState((s) => ({
         ...s,
         status: 'failed',
-        error: err instanceof Error ? err.message : String(err),
+        error: 'detect',
       }));
     }
-  }, [state.projectPath]);
+  }, [state.projectPath, copy]);
 
   const handleStart = useCallback(async () => {
     if (!state.detection?.supported) return;
@@ -106,11 +119,11 @@ export const DevServerLauncher: React.FC = () => {
         'startDevServer',
         { path: state.projectPath },
       );
-    } catch (err) {
+    } catch {
       setState((s) => ({
         ...s,
         status: 'failed',
-        error: err instanceof Error ? err.message : String(err),
+        error: 'start',
       }));
       return;
     }
@@ -142,7 +155,7 @@ export const DevServerLauncher: React.FC = () => {
       // 关掉模态 + 开 live preview tab
       openLivePreview(url, session.sessionId);
       setTimeout(closeModal, 200); // 让 ready 状态闪一下，UX 反馈
-    } catch (err) {
+    } catch {
       clearInterval(logsTimer);
       // 拿一次最终 logs 给用户看
       try {
@@ -155,13 +168,13 @@ export const DevServerLauncher: React.FC = () => {
           ...s,
           status: 'failed',
           logs,
-          error: err instanceof Error ? err.message : String(err),
+          error: 'ready',
         }));
       } catch {
         setState((s) => ({
           ...s,
           status: 'failed',
-          error: err instanceof Error ? err.message : String(err),
+          error: 'ready',
         }));
       }
     }
@@ -187,14 +200,14 @@ export const DevServerLauncher: React.FC = () => {
     <Modal
       isOpen={open}
       onClose={handleCancel}
-      title="启动 Dev Server"
+      title={copy.title}
       size="xl"
       zIndex={Z_LAYERS.devServerModal}
       headerIcon={<Play className="h-4 w-4 text-badge-success" />}
       footer={
         <>
           <Button variant="ghost" size="sm" onClick={handleCancel}>
-            取消
+            {t.common.cancel}
           </Button>
           <button
             type="button"
@@ -208,7 +221,7 @@ export const DevServerLauncher: React.FC = () => {
             ) : (
               <Play className="h-3.5 w-3.5" />
             )}
-            {state.status === 'ready' ? '已就绪' : '启动'}
+            {state.status === 'ready' ? copy.ready : copy.start}
           </button>
         </>
       }
@@ -216,15 +229,16 @@ export const DevServerLauncher: React.FC = () => {
       <div className="space-y-3">
         {/* 1. 选目录 */}
           <div>
-            <label className="mb-1 block text-[10px] uppercase tracking-wider text-zinc-500">
-              项目目录
+            <label htmlFor={folderId} className="mb-1 block text-[10px] uppercase tracking-wider text-zinc-500">
+              {copy.projectFolder}
             </label>
             <div className="flex gap-2">
               <input
+                id={folderId}
                 type="text"
                 readOnly
                 value={state.projectPath}
-                placeholder="点右侧按钮选择…"
+                placeholder={copy.folderPlaceholder}
                 className="flex-1 min-w-0 rounded-md border border-zinc-800 bg-zinc-950 px-3 py-2 text-xs text-zinc-200 placeholder:text-zinc-600"
               />
               <button
@@ -235,7 +249,7 @@ export const DevServerLauncher: React.FC = () => {
                 data-testid="dev-server-launcher-pick"
               >
                 <FolderOpen className="h-3.5 w-3.5" />
-                选目录
+                {copy.chooseFolder}
               </button>
             </div>
           </div>
@@ -244,7 +258,7 @@ export const DevServerLauncher: React.FC = () => {
           {state.status === 'detecting' && (
             <div className="flex items-center gap-2 text-xs text-zinc-400">
               <Loader2 className="h-3.5 w-3.5 animate-spin" />
-              探测框架中…
+              {copy.detecting}
             </div>
           )}
           {detection && state.status !== 'detecting' && (
@@ -262,7 +276,7 @@ export const DevServerLauncher: React.FC = () => {
                 ) : (
                   <AlertCircle className="h-3.5 w-3.5" />
                 )}
-                <span className="font-medium">{detection.framework}</span>
+                <span className="font-medium">{detection.framework === 'unknown' ? copy.unknownFramework : detection.framework}</span>
                 <span className="text-zinc-400">·</span>
                 <span className="text-zinc-400">{detection.packageManager}</span>
                 {detection.devScript && (
@@ -274,8 +288,8 @@ export const DevServerLauncher: React.FC = () => {
                   </>
                 )}
               </div>
-              {detection.reason && (
-                <div className="mt-1.5 text-[11px] leading-relaxed text-zinc-300">{detection.reason}</div>
+              {!detection.supported && (
+                <div className="mt-1.5 text-[11px] leading-relaxed text-zinc-300">{copy.unsupported[detection.reasonCode]}</div>
               )}
             </div>
           )}
@@ -284,7 +298,7 @@ export const DevServerLauncher: React.FC = () => {
           {(state.status === 'starting' || state.status === 'failed' || state.logs.length > 0) && (
             <div>
               <div className="mb-1 flex items-center justify-between text-[10px] uppercase tracking-wider text-zinc-500">
-                <span>{state.status === 'starting' ? '启动中…' : '日志'}</span>
+                <span>{state.status === 'starting' ? copy.starting : copy.logs}</span>
                 {state.session && (
                   <code className="text-[10px] text-zinc-600">
                     {state.session.sessionId.slice(0, 8)}
@@ -297,7 +311,7 @@ export const DevServerLauncher: React.FC = () => {
                 data-testid="dev-server-launcher-logs"
               >
                 {state.logs.length === 0 ? (
-                  <span className="text-zinc-600">{state.status === 'starting' ? '等待 stdout…' : '暂无日志'}</span>
+                  <span className="text-zinc-600">{state.status === 'starting' ? copy.waitingForLogs : copy.noLogs}</span>
                 ) : (
                   state.logs.slice(-50).map((log, i) => (
                     <div
@@ -311,7 +325,7 @@ export const DevServerLauncher: React.FC = () => {
               </div>
               {state.error && (
                 <div className="mt-1.5 text-[11px] text-badge-danger" data-testid="dev-server-launcher-error">
-                  {state.error}
+                  {copy.errors[state.error]}
                 </div>
               )}
             </div>

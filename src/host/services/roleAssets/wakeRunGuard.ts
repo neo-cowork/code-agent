@@ -1,7 +1,8 @@
 import { createLogger } from '../infra/logger';
 import { stallClockHeld } from '../../agent/stallObserver';
+import { takeUnattendedApprovalDenials } from '../../agent/unattendedApprovalTerminal';
 import { ROLE_PROACTIVITY } from '../../../shared/constants';
-import type { RoleWakeResult } from '../../../shared/contract/roleAssets';
+import type { RoleWakeResult, RoleWakeTrigger } from '../../../shared/contract/roleAssets';
 import { ROLE_WAKE_GOAL_PAUSED_PREFIX } from '../../../shared/utils/cronFailureClassification';
 
 // ============================================================================
@@ -162,6 +163,33 @@ export function requireUnpausedWakeResult(result: RoleWakeResult): RoleWakeResul
     });
   }
   return result;
+}
+
+/**
+ * 执行一次醒来 run 后取出并清空该会话的无人值守审批拒绝记录（异常路径同样清空防 map 泄漏）。
+ * 只要本次醒来发生过无人值守审批超时降级拒绝，就返回 true 并记一条 info 日志，
+ * 由 wakeRole 跳过 advance 推断与后续 goal run 发起，让本次醒来和 cron 执行行正常落终态。
+ */
+export async function runWakeWithDenialCheck(
+  sessionId: string,
+  meta: { roleId: string; trigger: RoleWakeTrigger },
+  run: () => Promise<void>,
+): Promise<boolean> {
+  try {
+    await run();
+  } catch (error) {
+    takeUnattendedApprovalDenials(sessionId);
+    throw error;
+  }
+  const denials = takeUnattendedApprovalDenials(sessionId);
+  if (denials.length === 0) return false;
+  logger.info('Wake advance suppressed after unattended approval denial', {
+    roleId: meta.roleId,
+    trigger: meta.trigger,
+    sessionId,
+    denialCount: denials.length,
+  });
+  return true;
 }
 
 /**

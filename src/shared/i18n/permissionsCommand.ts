@@ -49,11 +49,11 @@ const messages = {
 
 const modeLabels = {
   zh: {
-    default: '每次先问我', readOnly: '只读', acceptEdits: '替我审批', bypassPermissions: '完全访问权限',
+    default: '文件夹外先问我', readOnly: '只读', acceptEdits: '替我审批', bypassPermissions: '完全访问权限',
     dontAsk: '不再询问', plan: '计划', delegate: '委派',
   },
   en: {
-    default: 'Ask every time', readOnly: 'Read only', acceptEdits: 'Approve for me', bypassPermissions: 'Full access',
+    default: 'Ask outside folder', readOnly: 'Read only', acceptEdits: 'Approve for me', bypassPermissions: 'Full access',
     dontAsk: "Don't ask", plan: 'Plan', delegate: 'Delegate',
   },
 } as const satisfies Record<Language, Record<string, string>>;
@@ -126,6 +126,7 @@ function permissionTraceLabel(language: Language, finalOutcome: string): string 
 
 function permissionReasonLabel(language: Language, reason: string): string {
   const table: Record<string, string> = reasonLabels[language];
+  if (reason === reasonLabels.zh['safe-command']) return table['safe-command'];
   if (has(table, reason)) return table[reason];
   const generic = language === 'zh' ? '按系统规则' : 'system rule';
   const looksLikeId = /^[a-z0-9_:.-]+$/i.test(reason);

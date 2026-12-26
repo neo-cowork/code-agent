@@ -53,6 +53,13 @@ import { chatTranscriptEn, chatTranscriptZh } from '../../../src/renderer/i18n/c
 import { detectTaskFeatures, getSystemReminders } from '../../../src/host/prompts/systemReminders';
 
 describe('SESSION_COMMAND_CENTER_BRAIN_CONTEXT design notice', () => {
+  it('keeps grouping IDs internal in progress, retry and timeout updates', () => {
+    const [brain] = getSessionCommandCenterBrainContextForPrompt('Run both in the background.');
+    expect(brain).toContain('Reuse lane_key for the same goal and submission_key for retries in the same turn');
+    expect(brain).toContain('describe dependencies in confirmations');
+    expect(brain).toMatch(/internal IDs.*never mention .*lane.*field names.*progress.*retry.*timeout/);
+  });
+
   it('tells the model the tool narrowing is by design, not an environment fault', () => {
     expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).toContain('流程设计');
     expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).toContain('不是权限问题或环境故障');
@@ -96,6 +103,32 @@ describe('SESSION_COMMAND_CENTER_BRAIN_CONTEXT design notice', () => {
     for (const intent of ['跑命令', '联网查证', '等待审批', '生成级长任务']) {
       expect(SESSION_COMMAND_CENTER_BRAIN_CONTEXT).toContain(intent);
     }
+  });
+
+  it.each([
+    '请用浏览器打开 http://127.0.0.1:53362/board 并告诉我开放地点和入场核验码',
+    'Click the login button on https://example.com',
+    'Summarize our conversation.',
+  ])('keeps web_fetch out of delegated URL instructions and tools: %s', (prompt) => {
+    const brain = withSessionCommandCenterBrain(undefined, prompt);
+    const blocks = getSessionCommandCenterBrainContextForPrompt(prompt);
+    expect(brain.allowedToolNames).toContain('delegate_task');
+    expect(brain.allowedToolNames).not.toContain('web_fetch');
+    expect(brain.turnSystemContext).toEqual(blocks);
+    expect(blocks.join(' ')).not.toContain('web_fetch');
+    expect(blocks[0]).toContain('用户要打开或读取 URL、使用浏览器时，直接调用 delegate_task');
+  });
+
+  it('gives a direct public page read precedence over URL delegation for that turn', () => {
+    const prompt = 'Could you please tell me the title of https://example.com?';
+    const brain = withSessionCommandCenterBrain(undefined, prompt);
+    const [standing, ...rules] = getSessionCommandCenterBrainContextForPrompt(prompt);
+    expect(brain.allowedToolNames).toContain('web_fetch');
+    expect(brain.turnSystemContext).toEqual([standing, ...rules]);
+    expect(standing).not.toContain('web_fetch');
+    expect(rules).toContainEqual(expect.stringMatching(
+      /When web_fetch is available, call it once with the exact supplied URL\. For this page only, this direct read takes precedence over the general rule to delegate URLs to a background task/,
+    ));
   });
 
   it('routes opening a URL or using the browser directly to delegate_task', () => {
@@ -501,6 +534,36 @@ describe('文件交付轮的模型可见工具面（组装末端形状）', () =
     expect(surface.map(tool => tool.name)).toContain('delegate_task');
   });
 
+  it.each([
+    '把 sales-rr58.xlsx 做成 10 页 PPT，保存到任务文件夹，做完告诉我文件在哪。',
+    'Convert data.xlsx to PowerPoint',
+  ])('将表格读取和演示稿生成一起派给后台：%s', (prompt) => {
+    expect(getSessionCommandCenterTurnRulesForPrompt(prompt).join(' ')).toContain('call delegate_task first');
+  });
+
+  it.each([
+    '不要在后台跑，把 data.xlsx 做成 PPT',
+    '读取 data.xlsx 总结一下',
+    '对比 data.xlsx 和 deck.pptx',
+  ])('不为拒绝后台或非转换请求增加派发指令：%s', (prompt) => {
+    expect(getSessionCommandCenterTurnRulesForPrompt(prompt).join(' ')).not.toContain('call delegate_task first');
+  });
+
+  it.each([[true, true], [false, false], [undefined, false]])('设计画布开着=%s：画布工具最终送到模型=%s', async (active, visible) => {
+    const { DESIGN_CANVAS_TOOL_NAMES, getCoreToolDefinitions, withDesignCanvasTools } = await import('../../../src/host/tools/dispatch/toolDefinitions');
+    const { filterToolsByRunPolicyObserved } = await import('../../../src/host/agent/runtime/toolRunPolicy');
+    const prompt = '画一只在月球上喝咖啡的猫';
+    // 桌面与 web 两条装配路必须给出同一份白名单
+    const desktop = withSessionCommandCenterBrain({ executionIntent: { designCanvasActive: active } }, prompt).allowedToolNames;
+    expect(desktop).toEqual(getTextForegroundToolNamesForPrompt(prompt, undefined, undefined, undefined, active));
+    const surface = filterToolsByRunPolicyObserved(withDesignCanvasTools(getCoreToolDefinitions({}), active), {
+      allowedToolNames: desktop, messages: [{ role: 'user', content: prompt }],
+    } as Parameters<typeof filterToolsByRunPolicyObserved>[1]).map((tool) => tool.name);
+    for (const name of DESIGN_CANVAS_TOOL_NAMES) expect(surface.includes(name), name).toBe(visible);
+    expect(desktop?.includes('image_analyze') ?? false).toBe(visible);
+    expect(surface).not.toContain('Bash');
+  });
+
   it.each(['把 note.md 转成 .xlsx', '生成一份 budget.xlsx'])('保留单轮表格交付：%s', (prompt) => {
     expect(detectTaskFeatures(prompt).isOneTurnFileDeliverable).toBe(true);
   });
@@ -803,6 +866,106 @@ describe('自由文本跨时区定时任务路由（N-FIX-CRON-FREE-TEXT-SCHEDUL
       '用 Bash 每天定时运行 backup.sh',
     ]) {
       expect(getTextForegroundToolNamesForPrompt(prompt), prompt).toContain('delegate_task');
+    }
+  });
+});
+
+describe('NEO-005/006/064/072/068 creative task routing and standalone execution', () => {
+  it('NEO-006/NEO-064: opens local execution tools when user explicitly asks to work without other agents while keeping delegation stripped by run policy', async () => {
+    const { filterToolsByRunPolicy } = await import('../../../src/host/agent/runtime/toolRunPolicy');
+    const { TurnState } = await import('../../../src/host/agent/runtime/turnState');
+    const prompt = '制作 moon.png、moon.mp4 和 game.html，不要再委派其他代理。';
+    const face = getTextForegroundToolNamesForPrompt(prompt);
+    expect(face).toEqual(expect.arrayContaining(['Bash', 'image_generate', 'image_analyze', 'Browser']));
+
+    const turn = TurnState.forTest();
+    turn.beginRun(prompt);
+    const filtered = filterToolsByRunPolicy(
+      face.map((name) => ({
+        name,
+        description: name,
+        inputSchema: { type: 'object' as const, properties: {} },
+        outputSchema: { type: 'object' as const, properties: {} },
+        requiresPermission: false,
+        permissionLevel: 'read' as const,
+      })),
+      {
+        allowedToolNames: face,
+        foregroundToolFace: true,
+        messages: [{ id: 'u-alone', role: 'user', content: prompt, timestamp: 1 }],
+        turn,
+      } as never,
+    ).map((tool) => tool.name);
+
+    expect(filtered).toContain('Bash');
+    expect(filtered).not.toContain('delegate_task');
+    expect(filtered).not.toContain('spawn_agent');
+
+    // Web routes + AgentOrchestrator both pass foregroundFace through resolveRoleChatToolFace.
+    // When sessionAsksToWorkAlone is true (both on the initial turn and continuation turns),
+    // Bash/Browser must remain available while ordinary foreground turns still strip them.
+    const { resolveRoleChatToolFace } = await import('../../../src/host/app/morningBriefSaveDraftTools');
+    const { sessionAsksToWorkAlone } = await import('../../../src/host/app/sessionCommandCenterBrain');
+    expect(sessionAsksToWorkAlone(prompt)).toBe(true);
+    const afterRoleFace = resolveRoleChatToolFace(prompt, face, undefined, undefined, true);
+    expect(afterRoleFace).toContain('Bash');
+    expect(afterRoleFace).toContain('Browser');
+
+    const { getDeferredToolsToPreloadForTurn } = await import('../../../src/host/agent/runtime/contextAssembly/deferredToolPreload');
+    const preloaded = getDeferredToolsToPreloadForTurn({
+      enableToolDeferredLoading: true,
+      messages: [{ id: 'u-alone', role: 'user', content: prompt, timestamp: 1 }],
+      turn: TurnState.forTest(),
+      allowedToolNames: afterRoleFace,
+      foregroundToolFace: true,
+    });
+    expect(preloaded).toContain('Browser');
+
+    const followUp = '继续，请立刻运行已写好的本地脚本完成剩余缺失作品并核验落盘。';
+    const history = [{ id: 'u-1', role: 'user' as const, content: prompt, timestamp: 1 }];
+    expect(sessionAsksToWorkAlone(followUp, history)).toBe(true);
+    const followUpFace = getTextForegroundToolNamesForPrompt(followUp, undefined, undefined, history);
+    const followUpAfterRoleFace = resolveRoleChatToolFace(
+      followUp, followUpFace, undefined, undefined, true, undefined, history,
+    );
+    expect(followUpAfterRoleFace).toContain('Bash');
+
+    const normalPrompt = '帮我写一份计划，先用 Bash 看看目录。';
+    expect(sessionAsksToWorkAlone(normalPrompt)).toBe(false);
+    const normalAfterRoleFace = resolveRoleChatToolFace(
+      normalPrompt, getTextForegroundToolNamesForPrompt(normalPrompt), undefined, undefined, true,
+    );
+    expect(normalAfterRoleFace).not.toContain('Bash');
+
+    const rules = getSessionCommandCenterTurnRulesForPrompt(prompt).join('\n');
+    expect(rules).toContain('never tell the user to run scripts or build the deliverables themselves');
+  });
+
+  it('NEO-072/NEO-068: guides cohesive end-to-end delegation and non-blocking checklist decline on creative deliverables', () => {
+    const prompt = '请做一页 16:9 的中文投屏页 reading.pptx。';
+    const rules = getSessionCommandCenterTurnRulesForPrompt(prompt).join('\n');
+    expect(rules).toContain('delegate the full end-to-end production');
+    expect(rules).toContain('if the user declines a checklist operation, do not retry checklist tools and do not stop the task');
+  });
+
+  it('routes single self-contained HTML/SVG files to foreground Read/Edit/Write without unnecessary delegate_task', () => {
+    for (const prompt of [
+      '把 coffee_landing.html 的主色改成暖棕色并保存。',
+      '做一个单文件离线网页 landing.html，展示咖啡品牌故事。',
+      '做一个单文件矢量海报 poster.svg，包含中文标题和图标。',
+    ]) {
+      const rules = getSessionCommandCenterTurnRulesForPrompt(prompt).join('\n');
+      expect(rules, prompt).toContain('Produce or update the file directly in the foreground using Read/Edit/Write without calling delegate_task');
+      expect(rules, prompt).not.toContain('delegate the full end-to-end production');
+    }
+
+    for (const delegated of [
+      '做一个单文件网页 index.html，并用浏览器打开截图验收。',
+      '根据 workshops.csv 同时生成 brief.pptx 和 report.html。',
+      '用 Bash 脚本批量重命名文件并生成 index.html。',
+    ]) {
+      const rules = getSessionCommandCenterTurnRulesForPrompt(delegated).join('\n');
+      expect(rules, delegated).toContain('delegate the full end-to-end production');
     }
   });
 });

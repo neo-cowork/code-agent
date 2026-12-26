@@ -294,20 +294,10 @@ launch_app() {
     log "step 7: launch (SKIPPED, --no-install)"
     return 0
   fi
-  log "step 7: kill zombie webServer + launch app"
+  log "step 7: launch app"
 
-  # 清 8180 端口：只按「谁 LISTEN 在 WEB_PORT」定位，绝不能按进程名 pkill ——
-  # 别的 Dev 槽 / verify-slotless / 其他会话的 webServer 同名不同端口，按名字杀
-  # 会把它们一起带走（FB-553）。-sTCP:LISTEN 同时避免把 merely 连着这个端口的
-  # 客户端（浏览器 tab）一并 kill -9。
-  local pids
-  pids="$(lsof -ti tcp:$WEB_PORT -sTCP:LISTEN 2>/dev/null || true)"
-  if [[ -n "$pids" ]]; then
-    log "  killing process on :$WEB_PORT (pid: $pids)"
-    # shellcheck disable=SC2086
-    kill -9 $pids 2>/dev/null || true
-  fi
-
+  # 不在安装/发布脚本里按端口发信号：端口相同不能证明进程归属。打包壳启动前
+  # 已由 src-tauri/src/stale_port.rs 做精确身份核验，只清对得上本次 webServer 的残留。
   log "  open -n /Applications/$APP_NAME.app"
   open -n "/Applications/$APP_NAME.app"
 }

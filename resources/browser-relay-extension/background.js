@@ -296,6 +296,7 @@ function sendHello() {
     type: 'hello',
     protocolVersion: PROTOCOL_VERSION,
     capabilities: [...CAPABILITIES],
+    supportsTabFocus: true,
     extensionInstanceId,
     orphanedLeaseIds: Array.from(leases.values())
       .filter((lease) => ['orphaned', 'recovery_required', 'expired'].includes(lease.state))
@@ -763,6 +764,12 @@ async function executeCommand(command, signal) {
   throwIfAborted(signal);
 
   switch (command.method) {
+    case 'tab.focus':
+      markOperationDeliveryStarted(signal);
+      await chrome.tabs.update(lease.nativeTabId, { active: true });
+      throwIfAborted(signal);
+      await chrome.windows.update(lease.agentWindowId, { focused: true });
+      return { tabRef: lease.tabRef };
     case 'tab.navigate':
       return navigateTab(lease, command.params, signal);
     case 'tab.back':
@@ -1004,7 +1011,16 @@ function parseDomainScope(scope) {
   }
 }
 
+async function checkPreviewDocument(lease, revision) {
+  const tab = await requireLeaseTab(lease, true);
+  if (lease.documentRevision !== revision || !tab.url
+    || /login|sign[-_ ]?in|captcha|oauth|two.factor|verification code|qr.?code|登录|验证码|扫码/i.test(tab.url + ' ' + (tab.title || ''))) {
+    throw new RelayError(ERROR_CODES.TAB_UNAVAILABLE, 'Preview unavailable for this document');
+  }
+}
+
 async function captureScreenshot(lease, params, signal) {
+  if (params.previewRevision !== undefined) await checkPreviewDocument(lease, params.previewRevision);
   throwIfAborted(signal);
   const format = params.format === 'png' ? 'png' : 'jpeg';
   const quality = format === 'jpeg'
@@ -1049,6 +1065,7 @@ async function captureScreenshot(lease, params, signal) {
     },
   );
   throwIfAborted(signal);
+  if (params.previewRevision !== undefined) await checkPreviewDocument(lease, params.previewRevision);
   return {
     imageBase64: result?.data || '',
     imageFormat: format,
@@ -2000,6 +2017,10 @@ function throwIfAborted(signal) {
 }
 
 async function approveLatestPendingLease() {
+  return approveTabLease(false);
+}
+
+async function approveTabLease(allowFocus) {
   const request = pendingLeaseRequest;
   if (!request) {
     throw new RelayError(ERROR_CODES.USER_APPROVAL_REQUIRED, 'There is no pending lease request');
@@ -2075,7 +2096,7 @@ async function approveLatestPendingLease() {
       agentId: request.agentId,
       origin: approvedOrigin,
       hostname: approvedHostname,
-      actions: request.actionScopes,
+      actions: request.actionScopes.filter(action => action !== 'focus_tab' || allowFocus),
       expiresAtMs: request.expiresAt,
       documentRevision: opaqueId('document'),
       approvedAtMs: Date.now(),
@@ -2576,7 +2597,7 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     return true;
   }
   if (message.type === 'approvePendingLease') {
-    approveLatestPendingLease().then(sendResponse).catch((error) => {
+    (message.allowFocus === true ? approveTabLease(true) : approveLatestPendingLease()).then(sendResponse).catch((error) => {
       sendResponse({ error: errorPayload(error) });
     });
     return true;

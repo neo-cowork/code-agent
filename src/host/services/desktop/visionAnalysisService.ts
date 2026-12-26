@@ -1,9 +1,11 @@
+import { randomUUID } from 'node:crypto';
+import { approveScreenshot, resolveScreenshotRecipient, type ScreenshotConsent } from './screenshotSend';
 import * as fs from 'fs';
 import * as os from 'os';
 import * as path from 'path';
 import { getConfigService } from '../core/configService';
 import { createLogger } from '../infra/logger';
-import { ZHIPU_VISION_MODEL, VISION_IMAGE } from '../../../shared/constants';
+import { ROUTED_VISION_MAX_TOKENS, ZHIPU_VISION_MODEL, VISION_IMAGE } from '../../../shared/constants';
 import { resolveSessionDefaultModelConfig } from '../core/sessionDefaults';
 import { ModelRouter } from '../../model/modelRouter';
 import type { ModelConfig, ModelProvider } from '../../../shared/contract/model';
@@ -14,6 +16,9 @@ const logger = createLogger('VisionAnalysisService');
 const DEFAULT_TIMEOUT_MS = 30_000;
 
 export type VisionAnalysisFailureReason =
+  | 'not_approved'
+  | 'unverified_destination'
+  | 'approval_unavailable'
   | 'missing_api_key'
   | 'http_error'
   | 'timeout'
@@ -47,11 +52,13 @@ export type VisionAnalysisResult =
   | ({
     ok: true;
     analysis: string;
+    approvedRecipient?: { provider: string; model: string; origin: string };
     model: string;
   } & VisionImageDims)
   | ({
     ok: false;
     analysis: null;
+    attemptedRecipient?: { provider: string; model: string; origin: string };
     reason: VisionAnalysisFailureReason;
     error: string;
     model: string;
@@ -157,7 +164,7 @@ export async function prepareImageForVision(
     };
   }
 
-  const tempPath = path.join(os.tmpdir(), `code-agent-vision-resized-${Date.now()}.png`);
+  const tempPath = path.join(os.tmpdir(), `code-agent-vision-resized-${randomUUID()}.png`);
   try {
     await runSharpStep(() =>
       sharp(imagePath)
@@ -236,30 +243,39 @@ function resolveVisionModelConfig(): ModelConfig | null {
 
 /**
  * 构建视觉候选的 seed 配置：优先用户配置的 routing.vision；没配则退回 chat 路由，
- * 让 getVisionPreflightCandidates 以"同 provider 视觉模型优先"挑候选（如 chat=xiaomi
- * → 优先 mimo-omni）。getVisionPreflightCandidates 只用到 provider/apiKey/baseUrl/temp。
+ * getVisionPreflightCandidates 只用到 provider/apiKey/baseUrl/temp。
  */
 function buildVisionBaseConfig(): ModelConfig {
   const configured = resolveVisionModelConfig();
   if (configured) return configured;
 
-  // 视觉未配置（或配的模型不支持视觉）时，用会话默认模型（用户配置优先）兜底 seed，
-  // 让 getVisionPreflightCandidates 以用户默认 provider 的视觉模型优先（如 xiaomi → mimo-omni）。
+  // 视觉未配置（或配的模型不支持视觉）时，用会话默认模型（用户配置优先）兜底 seed。
   return resolveSessionDefaultModelConfig({ temperature: 0.3, maxTokens: 2048 });
 }
 
 const MISSING_VISION_MODEL_MESSAGE =
-  '复合视觉理解需要配置一个支持视觉的模型（如智谱 GLM-4.6V / GPT-4o / Claude 4.6+ / Gemini 2.5 / Qwen-VL / MiMo-VL / Doubao-VL / Kimi 视觉等）。请到设置→模型→视觉中选择后重试。OCR 不受影响，依然可通过 ocr_search 工具调用 macOS Vision Framework。';
+  '复合视觉理解需要配置一个支持视觉的模型。请到设置→模型→视觉中选择后重试。OCR 不受影响，依然可通过 ocr_search 工具调用 macOS Vision Framework。';
+
+export function previewScreenshotRecipient() {
+  try {
+    const first = getSharedRouter().getVisionPreflightCandidates(buildVisionBaseConfig())[0];
+    const route = first && resolveScreenshotRecipient(first);
+    return route && { provider: route.provider, model: route.model, origin: route.endpoint.origin };
+  } catch {
+    return null;
+  }
+}
 
 export async function analyzeImageWithVisionDetailed(args: {
   imagePath: string;
   prompt: string;
   source: string;
+  screenshot?: ScreenshotConsent;
   timeoutMs?: number;
   /** 实测 backingScaleFactor（Phase 2 传入）；缺省用 VISION_IMAGE.FALLBACK_SCALE_FACTOR */
   scaleFactorHint?: number;
 }): Promise<VisionAnalysisResult> {
-  // 智能候选路由：同 provider 视觉模型优先 + 逐个 try + 自动兜底（替代原来直连
+  // 智能候选路由：用户选择优先，再按发布日期倒序 + 逐个 try + 自动兜底（替代原来直连
   // 单一 routing.vision 配置——那样一旦配的模型 403/无权限就直接失败不兜底）。
   const router = getSharedRouter();
   const candidates = router.getVisionPreflightCandidates(buildVisionBaseConfig());
@@ -324,19 +340,45 @@ export async function analyzeImageWithVisionDetailed(args: {
     let lastAborted = false;
     let lastFailureReason: VisionAnalysisFailureReason = 'exception';
     let lastModel = reportedModel;
+    let attemptedRecipient: ReturnType<typeof previewScreenshotRecipient> = null;
 
     // 逐个候选尝试，首个成功即返回；全失败则带可执行引导返回
     for (const cfg of candidates) {
       lastModel = cfg.model;
+      const approval = args.screenshot
+        ? await approveScreenshot(args.screenshot, cfg, prepared.base64).catch(() => 'approval_unavailable' as const)
+        : null;
+      if (typeof approval === 'string') {
+        logger.warn('Screenshot send stopped before transport', { reason: approval, provider: cfg.provider, model: cfg.model });
+        return {
+          ok: false, analysis: null, reason: approval, model: cfg.model, retryable: false,
+          error: approval === 'unverified_destination'
+            ? 'Cannot verify the screenshot recipient. Check the vision provider HTTPS address and try again.'
+            : 'Screenshot approval is unavailable. Try again in interactive chat.',
+          ...(attemptedRecipient ? { attemptedRecipient } : {}),
+          ...prepared.dims,
+        };
+      }
+      if ((args.screenshot || args.source === 'screenshot') && !approval) {
+        return {
+          ok: false, analysis: null, reason: 'not_approved', model: cfg.model, retryable: false,
+          ...(attemptedRecipient ? { attemptedRecipient } : {}),
+          error: 'Screenshot analysis was not authorized. Keep the capture local. Do not retry or send it through another tool.',
+          ...prepared.dims,
+        };
+      }
       const timeoutController = new AbortController();
       const timeoutHandle = setTimeout(() => timeoutController.abort(), timeoutMs);
       try {
+        if (approval) attemptedRecipient = approval.recipient;
         const response = await Promise.race([
-          router.inferenceWithVision(
-            [{ role: 'user', content: args.prompt }],
-            [{ data: prepared.base64, mediaType: 'image/png' }],
-            { ...cfg, maxTokens: Math.min(cfg.maxTokens || 2048, 2048) },
-          ),
+          approval
+            ? approval.send(args.prompt, timeoutController.signal)
+            : router.inferenceWithVision(
+              [{ role: 'user', content: args.prompt }],
+              [{ data: prepared.base64, mediaType: 'image/png' }],
+              { ...cfg, maxTokens: Math.min(cfg.maxTokens || ROUTED_VISION_MAX_TOKENS, ROUTED_VISION_MAX_TOKENS) },
+            ),
           new Promise<never>((_, reject) => {
             timeoutController.signal.addEventListener('abort', () => {
               reject(new Error('vision_analysis_timeout'));
@@ -365,16 +407,20 @@ export async function analyzeImageWithVisionDetailed(args: {
         return {
           ok: true,
           analysis: content,
+          ...(approval ? { approvedRecipient: approval.recipient } : {}),
           model: response.actualModel || cfg.model,
           ...prepared.dims,
         };
       } catch (error: unknown) {
-        const errMsg = error instanceof Error ? error.message : String(error);
+        // Keep provider response bodies, URLs and credentials out of diagnostics.
+        const status = (error as { statusCode?: unknown } | null)?.statusCode;
+        const errMsg = approval ? 'Screenshot analysis request failed' : error instanceof Error ? error.message : String(error);
         lastErr = errMsg;
-        lastAborted = errMsg === 'vision_analysis_timeout' || isAbortError(error);
+        lastAborted = timeoutController.signal.aborted || errMsg === 'vision_analysis_timeout' || isAbortError(error);
         lastFailureReason = lastAborted ? 'timeout' : 'exception';
         logger.warn(lastAborted ? 'Vision candidate timed out, trying next' : 'Vision candidate failed, trying next', {
           source: args.source, provider: cfg.provider, model: cfg.model, error: errMsg,
+          ...(approval && typeof status === 'number' ? { httpStatus: status } : {}),
         });
       } finally {
         clearTimeout(timeoutHandle);
@@ -386,6 +432,7 @@ export async function analyzeImageWithVisionDetailed(args: {
       ok: false,
       analysis: null,
       reason: lastFailureReason,
+      ...(attemptedRecipient ? { attemptedRecipient } : {}),
       error: lastAborted
         ? `Vision analysis timed out after ${timeoutMs}ms（已尝试 ${candidates.length} 个视觉模型）`
         : `Vision analysis failed: ${lastErr}。已尝试 ${candidates.length} 个已配置的视觉模型均失败。${MISSING_VISION_MODEL_MESSAGE}`,

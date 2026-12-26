@@ -1,4 +1,6 @@
 // @vitest-environment jsdom
+import { tmpdir } from 'node:os';
+import { toast } from '../../../src/renderer/hooks/useToast';
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -14,6 +16,7 @@ const initialLanguage = useAppStore.getState().language;
 afterEach(() => {
   cleanup();
   vi.unstubAllGlobals();
+  vi.restoreAllMocks();
   vi.resetAllMocks();
   useAppStore.setState({ language: initialLanguage });
 });
@@ -34,6 +37,75 @@ describe.each(locales)('New Space work folder ($language)', ({ language, copy })
     });
     return screen.getByRole<HTMLInputElement>('textbox', { name: copy.sourceDirectory });
   }
+
+  function mockSpaceCreation(existingPath: string) {
+    const invoke = vi.fn(async (_domain: string, action: string, input: { workspacePath?: string }) => {
+      if (action === 'get') return { success: true, data: { state: 'trusted' } };
+      if (action !== 'createSpace') return { success: true, data: [] };
+      if (input.workspacePath !== existingPath) {
+        return { success: false, error: { code: 'PROJECT_SPACE_FOLDER_MISSING', message: 'Missing folder' } };
+      }
+      return { success: true, data: { id: 'weekly', ...input } };
+    });
+    vi.stubGlobal('codeAgentDomainAPI', { invoke });
+    return invoke;
+  }
+
+  async function submit() {
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: copy.createSubmit }));
+    });
+  }
+
+  it('on Web preserves the form, clears the inline error on edit and closes after retry', async () => {
+    const existing = tmpdir();
+    const invoke = mockSpaceCreation(existing);
+    const toastError = vi.spyOn(toast, 'error');
+    const field = await openCreateModal();
+    const name = screen.getByTestId<HTMLInputElement>('project-space-create-name');
+    const description = screen.getByTestId<HTMLInputElement>('project-space-create-description');
+    const missing = '/tmp/does-not-exist';
+    fireEvent.change(name, { target: { value: 'Weekly report' } });
+    fireEvent.change(description, { target: { value: 'Team news' } });
+    fireEvent.change(field, { target: { value: missing } });
+    await submit();
+
+    const alert = screen.getByTestId('project-space-create-workspace-error');
+    expect(alert.getAttribute('role')).toBe('alert');
+    expect(alert.textContent).toBe(copy.folderMissing.replace('{path}', missing));
+    expect(field.getAttribute('aria-describedby')).toBe(alert.id);
+    expect(toastError).not.toHaveBeenCalled();
+    const modal = screen.getByTestId('project-space-create-modal');
+    expect([name, description, field].every(input => modal.contains(input))).toBe(true);
+    expect([name.value, description.value, field.value]).toEqual(['Weekly report', 'Team news', missing]);
+
+    fireEvent.change(field, { target: { value: existing } });
+    expect(screen.queryByTestId('project-space-create-workspace-error')).toBeNull();
+    await submit();
+    expect(invoke).toHaveBeenCalledWith(expect.anything(), 'createSpace', {
+      name: 'Weekly report', description: 'Team news', workspacePath: existing,
+    });
+    expect(screen.queryByTestId('project-space-create-modal')).toBeNull();
+  });
+
+  it('in Tauri creates a space with the selected existing directory', async () => {
+    vi.stubGlobal('__TAURI_INTERNALS__', {});
+    const existing = tmpdir();
+    const invoke = mockSpaceCreation(existing);
+    vi.mocked(open).mockResolvedValueOnce(existing);
+    const field = await openCreateModal();
+    fireEvent.change(screen.getByTestId('project-space-create-name'), { target: { value: 'Weekly report' } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: copy.chooseDirectory }));
+    });
+    expect(field.value).toBe(existing);
+    await submit();
+    expect(invoke).toHaveBeenCalledWith(expect.anything(), 'createSpace', {
+      name: 'Weekly report', workspacePath: existing,
+    });
+    expect(screen.queryByTestId('project-space-create-workspace-error')).toBeNull();
+    expect(screen.queryByTestId('project-space-create-modal')).toBeNull();
+  });
 
   it('on Web hides the native chooser and keeps the accessible hint after typing', async () => {
     expect('__TAURI_INTERNALS__' in window).toBe(false);

@@ -12,13 +12,16 @@
 //   幂等去重 —— key = mail 订阅 id + account|mailbox|id，共用 BoundedDedupeSet。
 // ============================================================================
 
+import { mailEventKey } from './mailEventKey';
 import { createHash } from 'crypto';
 import { createLogger } from '../services/infra/logger';
 import type { CronJobDefinition, EventConnectorMailScheduleConfig } from '../../shared/contract/cron';
+import { isCronJobRunnable } from '../../shared/utils/cronLoginWallPause';
 import { CRON_EVENT_TRIGGER } from '../../shared/constants';
 import { BoundedDedupeSet } from '../channels/inboundDedupe';
 import { getConnectorRegistry } from '../connectors/registry';
 import { isAppleEventsDenied } from '../connectors/native/appleScriptFailure';
+import { CronMailPollError, requireCronMailAccess } from './cronMailAccess';
 import {
   sqliteCronMailWatermarkStore,
   type CronMailWatermarkStore,
@@ -37,20 +40,6 @@ interface CronMailPollMessage {
   sender: string;
   receivedAtMs: number | null;
   read: boolean;
-}
-
-/** mail 轮询失败的可区分原因（降级必须留可区分的痕：缺件 ≠ 未就绪 ≠ 读取失败）。 */
-type CronMailPollFailureCause = 'connector-missing' | 'connector-not-ready' | 'read-error' | 'not-authorized';
-
-/** mail 轮询错误：cause 携带可区分失败原因（本模块与测试经公开入口观测日志分类）。 */
-class CronMailPollError extends Error {
-  constructor(
-    readonly cause: CronMailPollFailureCause,
-    message: string,
-  ) {
-    super(message);
-    this.name = 'CronMailPollError';
-  }
 }
 
 /** mail 源读取 seam：生产缺省走 connector registry，测试注入假实现（无真实 Mail）。 */
@@ -84,6 +73,8 @@ export interface MailEventRecord {
   /** 主题（正文进批后才按需补取）。 */
   text: string;
   timestamp: number;
+  /** Permission recovery can intentionally enqueue more than a single run can carry. */
+  mailPermissionCatchUp?: true;
   mail: MailEventFields;
 }
 
@@ -94,9 +85,8 @@ export function mailErrorMessage(error: unknown): string {
 
 /**
  * 生产缺省 mail 读取器：registry 的 mail 连接器（AppleScript，仅 macOS）。
- * 未注册（设置里没启用）= connector-missing；已注册但探测未通过 = connector-not-ready
- * （重启后 readiness 回 unchecked，这里自动补探测，不逼用户每次手动点授权）；
- * list_messages 抛错 = read-error；两处的 Apple Events 授权拒绝单独分类。
+ * Check passive permission even when the connector cache is ready. Legacy
+ * readiness probing is only for services with no desktop shell.
  */
 export function createDefaultMailReader(): CronMailReader {
   const mailConnector = () => {
@@ -112,8 +102,9 @@ export function createDefaultMailReader(): CronMailReader {
   return {
     async listMessages(account, mailbox, limit) {
       const connector = mailConnector();
+      const access = await requireCronMailAccess();
       const readiness = connector.getCachedStatus?.().readiness;
-      if (readiness !== 'ready') {
+      if (access === 'headless' && readiness !== 'ready') {
         try {
           await connector.execute('probe_access', {});
         } catch (error) {
@@ -125,7 +116,10 @@ export function createDefaultMailReader(): CronMailReader {
         }
       }
       try {
-        const result = await connector.execute('list_messages', { account, mailbox, limit });
+        const result = await connector.execute('list_messages', {
+          account, mailbox, limit,
+          ...(limit === CRON_EVENT_TRIGGER.MAIL_POLL_CATCH_UP_LIMIT ? { scan_limit: limit } : {}),
+        });
         return Array.isArray(result.data) ? (result.data as CronMailPollMessage[]) : [];
       } catch (error) {
         const cause = isAppleEventsDenied(error) ? 'not-authorized' : 'read-error';
@@ -134,6 +128,7 @@ export function createDefaultMailReader(): CronMailReader {
     },
     async readMessage(account, mailbox, messageId) {
       const connector = mailConnector();
+      await requireCronMailAccess();
       const result = await connector.execute('read_message', { account, mailbox, message_id: messageId });
       const data = result.data as { content?: unknown } | null;
       return typeof data?.content === 'string' ? data.content : '';
@@ -147,11 +142,6 @@ function mailSubscriptionId(jobId: string, schedule: EventConnectorMailScheduleC
   return createHash('sha256')
     .update(`${jobId}|${schedule.accountId}|${mailbox}|${schedule.eventName}|mail`)
     .digest('hex');
-}
-
-/** mail 去重/溯源键：account|mailbox|id（id 是 per-mailbox 数值，必须带上定位两元组）。 */
-function mailEventKey(account: string, mailbox: string, messageId: number): string {
-  return `${account}|${mailbox}|${messageId}`;
 }
 
 /** 取定义里的 mail 源调度；不是 connector:mail|mailbox + message 的事件源返回 undefined。 */
@@ -185,6 +175,8 @@ function digestSubscriptionOf(definition: CronJobDefinition) {
 interface MailPollState {
   subscriptionId: string;
   issue?: CronJobDefinition['mailSourceIssue'];
+  permissionCatchUp?: ReturnType<NonNullable<CronMailWatermarkStore['catchUp']>['load']>;
+  loadedPermissionCatchUp?: boolean;
   /** 下次轮询时刻（ms epoch）；到点由轮询 tick 驱动。 */
   nextPollAt: number;
   /**
@@ -267,7 +259,7 @@ export class CronMailPoller {
   syncJob(jobId: string, definition?: CronJobDefinition): void {
     const digestState = this.digestStates.get(jobId);
     if (digestState) {
-      const digestSub = definition?.enabled ? digestSubscriptionOf(definition) : undefined;
+      const digestSub = definition && isCronJobRunnable(definition) ? digestSubscriptionOf(definition) : undefined;
       if (!digestSub || mailboxDigestBindingKey(digestSub) !== digestState.bindingKey) {
         this.digestStates.delete(jobId);
       }
@@ -276,14 +268,15 @@ export class CronMailPoller {
     if (!state) return;
     const schedule = definition && mailScheduleOf(definition);
     // 邮件转交专家关掉期间不留内存水位：再打开时从持久水位重来（打开那一刻收件箱里的邮件只播种）。
-    if (!schedule || (schedule.connector === 'mailbox' && !definition?.enabled)) {
+    if (!schedule || (schedule.connector === 'mailbox' && !isCronJobRunnable(definition))) {
       this.states.delete(jobId);
       return;
     }
     const subscriptionId = mailSubscriptionId(jobId, schedule);
     if (state.subscriptionId !== subscriptionId) {
       // Keep the poll cadence, but detach any pending read for the old mailbox.
-      this.states.set(jobId, { ...state, subscriptionId, issue: undefined });
+      this.updateIssue(jobId, state, undefined);
+      this.states.set(jobId, { ...state, subscriptionId, permissionCatchUp: undefined, loadedPermissionCatchUp: false });
     }
   }
 
@@ -315,7 +308,7 @@ export class CronMailPoller {
       for (const jobId of this.digestStates.keys()) this.syncJob(jobId, byId.get(jobId));
       const due = definitions.flatMap((definition) => {
         const schedule = mailScheduleOf(definition);
-        if (!definition.enabled || !schedule || now < (this.states.get(definition.id)?.nextPollAt ?? 0)) return [];
+        if (!isCronJobRunnable(definition) || !schedule || now < (this.states.get(definition.id)?.nextPollAt ?? 0)) return [];
         return [{ definition, state: this.stateFor(definition.id, mailSubscriptionId(definition.id, schedule)) }];
       });
       for (const { definition, state } of due) {
@@ -324,7 +317,7 @@ export class CronMailPoller {
         if (this.states.get(definition.id) === state) await this.pollJob(definition, state);
       }
       const dueDigests = definitions.flatMap((definition) => {
-        if (!definition.enabled) return [];
+        if (!isCronJobRunnable(definition)) return [];
         const subscription = digestSubscriptionOf(definition);
         if (!subscription) return [];
         const bindingKey = mailboxDigestBindingKey(subscription);
@@ -377,26 +370,52 @@ export class CronMailPoller {
       return;
     }
 
+    const jobId = definition.id;
+    const binding = `${schedule.accountId}|${mailbox}`;
+    if (!state.loadedPermissionCatchUp) {
+      this.withCatchUpStore(jobId, (store) => { state.permissionCatchUp = store.load(jobId); });
+      state.loadedPermissionCatchUp = true;
+    }
+    const paused = state.permissionCatchUp?.binding === binding;
+    const wideRead = paused && state.permissionCatchUp?.needsWideRead;
+    const isCurrent = () => !this.disposed && this.states.get(jobId) === state;
     let messages: readonly CronMailPollMessage[];
     try {
-      messages = await this.mailReader.listMessages(schedule.accountId, mailbox, CRON_EVENT_TRIGGER.MAIL_POLL_LIST_LIMIT);
+      const limit = wideRead ? CRON_EVENT_TRIGGER.MAIL_POLL_CATCH_UP_LIMIT : CRON_EVENT_TRIGGER.MAIL_POLL_LIST_LIMIT;
+      messages = await this.mailReader.listMessages(schedule.accountId, mailbox, limit);
     } catch (error) {
+      if (!isCurrent()) return;
       const cause = error instanceof CronMailPollError
         ? error.cause
         : isAppleEventsDenied(error) ? 'not-authorized' : 'read-error';
-      if (cause === 'not-authorized') state.issue = cause;
-      console.error(`[CronMailPoller] Mail poll failed for job ${definition.id} (cause: ${cause}): ${mailErrorMessage(error)}`);
+      const skipped = error instanceof CronMailPollError && error.skipped;
+      if (cause === 'not-authorized' || cause === 'authorization-pending') {
+        this.updateIssue(jobId, state, cause);
+        if (!paused) this.markCatchUp(jobId, state, binding, true);
+      }
+      if (skipped) {
+        logger.info(`Mail poll skipped job=${jobId} cause=${cause}; no script was run`);
+      } else {
+        console.error(`[CronMailPoller] Mail poll failed for job ${jobId} (cause: ${cause}): ${mailErrorMessage(error)}`);
+        if (wideRead && cause !== 'connector-missing') {
+          logger.warn(`Mail permission catch-up cut short job=${jobId} cause=${cause}; using normal limit next cycle`);
+          this.markCatchUp(jobId, state, binding, false);
+        }
+      }
       return;
     }
     // Drop the result if the job was removed or rebound, or the poller was disposed.
-    if (this.disposed || this.states.get(definition.id) !== state) return;
-    state.issue = undefined;
+    if (!isCurrent()) return;
+    this.updateIssue(jobId, state, undefined);
     const unread = messages.filter((message) => message.read === false);
     // 起播种子：每个绑定 (accountId, mailbox) 的首个成功轮询只登记现有未读、不触发
     // （存量未读不洪水）。种子按绑定键控——updateJob 改绑账号/邮箱后二元组变了，
     // 对新绑定重新播种（只记水位、不触发）。失败轮询不推进种子——基线以最终成功
     // 的那一趟为准。
-    const binding = `${schedule.accountId}|${mailbox}`;
+    // The wide scan can expose pre-job mail outside the original seed, even with a watermark.
+    let toEnqueue = paused
+      ? unread.filter((message) => message.receivedAtMs !== null && message.receivedAtMs > definition.createdAt)
+      : unread;
     if (state.seededFor === undefined) {
       let loaded: ReturnType<CronMailWatermarkStore['load']>;
       try {
@@ -418,25 +437,16 @@ export class CronMailPoller {
         console.warn(`[CronMailPoller] Mail watermark fallback for job ${definition.id} (cause: ${cause})`);
         state.seededFor = binding;
         state.seenKeys = [];
-        for (const message of unread) {
-          this.dedupe.markSeen(`${subscriptionId}:${mailEventKey(schedule.accountId, mailbox, message.id)}`);
-        }
-        this.rememberUnread(state, schedule.accountId, mailbox, unread);
-        this.saveWatermark(definition.id, binding, state);
-        return;
+        if (!paused || loaded.status !== 'missing') toEnqueue = [];
       }
     } else if (state.seededFor !== binding) {
       console.warn(`[CronMailPoller] Mail watermark fallback for job ${definition.id} (cause: binding-changed)`);
       state.seededFor = binding;
       state.seenKeys = [];
-      for (const message of unread) {
-        this.dedupe.markSeen(`${subscriptionId}:${mailEventKey(schedule.accountId, mailbox, message.id)}`);
-      }
-      this.rememberUnread(state, schedule.accountId, mailbox, unread);
-      this.saveWatermark(definition.id, binding, state);
-      return;
+      toEnqueue = [];
     }
-    for (const message of unread) {
+    if (toEnqueue !== unread) this.seedUnread(subscriptionId, schedule.accountId, mailbox, unread, toEnqueue);
+    for (const message of toEnqueue) {
       const eventKey = mailEventKey(schedule.accountId, mailbox, message.id);
       if (!this.dedupe.markSeen(`${subscriptionId}:${eventKey}`)) continue;
       this.enqueue(definition, {
@@ -444,11 +454,49 @@ export class CronMailPoller {
         senderName: message.sender,
         text: message.subject,
         timestamp: message.receivedAtMs ?? this.now(),
+        ...(paused ? { mailPermissionCatchUp: true } : {}),
         mail: { account: schedule.accountId, mailbox, messageId: message.id, subject: message.subject },
       });
     }
     this.rememberUnread(state, schedule.accountId, mailbox, unread);
-    this.saveWatermark(definition.id, binding, state);
+    if (this.saveWatermark(jobId, binding, state) && state.permissionCatchUp) {
+      this.withCatchUpStore(jobId, (store) => store.clear(jobId));
+      state.permissionCatchUp = undefined;
+    } else if (paused && wideRead) {
+      // The read succeeded even if storage is down; don't repeat the wide scan in memory.
+      this.markCatchUp(jobId, state, binding, false);
+    }
+  }
+
+  private updateIssue(jobId: string, state: MailPollState, issue: MailPollState['issue']): void {
+    if (state.issue === issue) return;
+    logger.info(`Mail permission issue changed job=${jobId} from=${state.issue ?? 'none'} to=${issue ?? 'none'}`);
+    state.issue = issue;
+  }
+
+  private withCatchUpStore(jobId: string, operation: (store: NonNullable<CronMailWatermarkStore['catchUp']>) => void): void {
+    const store = this.watermarkStore.catchUp;
+    if (!store) return;
+    try {
+      operation(store);
+    } catch {
+      logger.warn(`Mail permission catch-up checkpoint unavailable job=${jobId}`);
+    }
+  }
+
+  private markCatchUp(jobId: string, state: MailPollState, binding: string, needsWideRead: boolean): void {
+    state.permissionCatchUp = { binding, needsWideRead };
+    this.withCatchUpStore(jobId, (store) => store.save(jobId, binding, needsWideRead));
+  }
+
+  private seedUnread(
+    subscriptionId: string, account: string, mailbox: string,
+    unread: readonly CronMailPollMessage[], toEnqueue: readonly CronMailPollMessage[],
+  ): void {
+    const newIds = new Set(toEnqueue.map((message) => message.id));
+    for (const message of unread) {
+      if (!newIds.has(message.id)) this.dedupe.markSeen(`${subscriptionId}:${mailEventKey(account, mailbox, message.id)}`);
+    }
   }
 
   private rememberUnread(
@@ -469,11 +517,13 @@ export class CronMailPoller {
     }
   }
 
-  private saveWatermark(jobId: string, binding: string, state: MailPollState): void {
+  private saveWatermark(jobId: string, binding: string, state: MailPollState): boolean {
     try {
-      this.watermarkStore.save(jobId, binding, state.seenKeys, this.now());
+      const result = this.watermarkStore.save(jobId, binding, state.seenKeys, this.now());
+      return result === 'ok';
     } catch (error) {
       console.error(`[CronMailPoller] Mail watermark save failed for job ${jobId}:`, mailErrorMessage(error));
+      return false;
     }
   }
 

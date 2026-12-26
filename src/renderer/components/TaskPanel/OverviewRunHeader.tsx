@@ -53,6 +53,7 @@ const DOT_CLASS: Record<RunOverviewTone, string> = {
   live: 'bg-mark-info motion-safe:animate-pulse',
   waiting: 'bg-mark-warning',
   done: 'bg-mark-success',
+  cancelled: 'bg-mark-neutral',
   error: 'bg-mark-danger',
 };
 
@@ -71,9 +72,9 @@ export const OverviewRunHeader: React.FC = () => {
   const session = useSessionStore((state) => state.sessions.find((item) => item.id === state.currentSessionId));
   const cronRun = resolveUnattendedRunIdentity(session);
   const cronJobId = cronRun?.kind === 'cron' ? cronRun.jobId : undefined;
-  const looksCompleted = runWorkbench.run.status === 'completed';
+  const checkTerminalCron = runWorkbench.run.status === 'completed' || session?.status === 'error';
   const cronStatus = useCronStore((state) => {
-    if (!sessionId || !cronJobId || !looksCompleted) return undefined;
+    if (!sessionId || !cronJobId || !checkTerminalCron) return undefined;
     return findCronExecutionForSession(state.executionsByJobId[cronJobId] ?? [], {
       executionId: session?.sourceRunId,
       sessionId,
@@ -81,10 +82,10 @@ export const OverviewRunHeader: React.FC = () => {
   });
   useEffect(() => {
     // The chat status bar normally fills the cache. A focused workbench can open without it.
-    if (cronJobId && looksCompleted && (!cronStatus || cronStatus === 'running' || cronStatus === 'pending' || cronStatus === 'paused')) {
+    if (cronJobId && checkTerminalCron && (!cronStatus || cronStatus === 'running' || cronStatus === 'pending' || cronStatus === 'paused')) {
       void useCronStore.getState().loadExecutions(cronJobId);
     }
-  }, [cronJobId, sessionId, looksCompleted, cronStatus]);
+  }, [cronJobId, sessionId, checkTerminalCron, cronStatus]);
   const sessionStatus = session?.status;
   const backgroundBrowserTakeover = useSessionStore((state) => state.backgroundSessions?.some(
     (item) => item.sessionId === sessionId && item.completionMessage === BACKGROUND_TASK_BROWSER_TAKEOVER
@@ -108,7 +109,7 @@ export const OverviewRunHeader: React.FC = () => {
 
   // 秒表只在活跃回合里装 interval；无 run 时 hook 照样要调用（hooks 规则），
   // 但 active=false 不会起定时器。
-  const now = useNow(backgroundChildren > 0 || (!runtimeSettledIdle && isLiveRunStatus(runWorkbench.run.status)));
+  const now = useNow(backgroundChildren > 0 || runWorkbench.run.delegatedPending === true || (!runtimeSettledIdle && isLiveRunStatus(runWorkbench.run.status)));
   const model = buildOverviewRunHeaderModel({
     run: runWorkbench.run,
     primaryFailed: primaryFailed || sessionStatus === 'error',
@@ -126,28 +127,30 @@ export const OverviewRunHeader: React.FC = () => {
 
   const wt = t.workbenchTabs;
   const terminalWord = model.terminal ? t.outcomeWords[model.terminal].timeline : null;
-  const toneLabel = model.tone === 'waiting' && !terminalWord
+  const incomplete = cronStatus === 'incomplete' && !model.live && !backgroundBrowserTakeover && !backgroundChildren;
+  const tone = incomplete ? 'incomplete' : model.tone;
+  const toneLabel = incomplete ? t.cronCenter.incompleteBadge : model.tone === 'waiting' && !terminalWord
     ? wt.overviewRunWaitingApproval
     : terminalWord
       ? terminalWord.label
       : wt.overviewProgressLabel;
 
   // 第二行小字：waiting → 「等你确认」；非干净终态 → 与徽章同一终态词 + 原因；live → 当前动作句
-  const phaseLine = model.tone === 'waiting' && !terminalWord
+  const phaseLine = incomplete ? (model.steps ? null : toneLabel) : model.tone === 'waiting' && !terminalWord
     ? wt.overviewRunWaitingApproval
     : terminalWord && model.terminal !== 'completed'
       ? `${terminalWord.label} · ${terminalWord.reason}`
       : model.phase;
 
   return (
-    <div data-testid="overview-run-header" data-run-status={model.status} data-tone={model.tone} className="min-w-0">
+    <div data-testid="overview-run-header" data-run-status={incomplete ? 'incomplete' : model.status} data-tone={tone} className="min-w-0">
       <div className="flex min-w-0 items-center gap-2 px-0.5">
         <span
           data-testid="overview-run-header-dot"
-          data-tone={model.tone}
+          data-tone={tone}
           role="img"
           aria-label={formatTemplate(wt.overviewRunDotLabel, { status: toneLabel })}
-          className={`h-2 w-2 shrink-0 rounded-full ${backgroundChildren > 0 ? 'bg-mark-success motion-safe:animate-pulse' : DOT_CLASS[model.tone]}`}
+          className={`h-2 w-2 shrink-0 rounded-full ${backgroundChildren > 0 ? 'bg-mark-success motion-safe:animate-pulse' : incomplete ? DOT_CLASS.waiting : DOT_CLASS[model.tone]}`}
         />
         <span
           className="min-w-0 truncate text-sm font-medium text-zinc-100"
@@ -161,13 +164,15 @@ export const OverviewRunHeader: React.FC = () => {
             data-testid="overview-run-header-steps"
             className="shrink-0 text-[11px] text-zinc-500"
           >
-            {model.live || model.tone === 'waiting'
+            {incomplete ? toneLabel : model.live || model.tone === 'waiting'
               ? formatTemplate(wt.overviewRunStepProgress, {
                 current: model.steps.current,
                 total: model.steps.total,
               })
               : model.terminal === 'completed' || !terminalWord
-                ? interpolatePlural(wt.overviewRunStepsDone, model.steps.total, { total: model.steps.total })
+                ? model.steps.current < model.steps.total
+                  ? formatTemplate(wt.overviewRunStepsPartial, { completed: model.steps.current, total: model.steps.total })
+                  : interpolatePlural(wt.overviewRunStepsDone, model.steps.total, { total: model.steps.total })
                 : terminalWord.label}
           </span>
         )}
@@ -204,7 +209,7 @@ export const OverviewRunHeader: React.FC = () => {
         <div
           data-testid="overview-run-header-phase"
           className={`truncate px-0.5 pl-4 text-[11px] ${
-            model.tone === 'error' ? 'text-badge-danger' : 'text-zinc-400'
+            tone === 'error' ? 'text-badge-danger' : 'text-zinc-400'
           }`}
           title={phaseLine}
         >

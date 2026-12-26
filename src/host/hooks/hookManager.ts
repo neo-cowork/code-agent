@@ -3,7 +3,8 @@
 // ============================================================================
 
 import type { Message } from '../../shared/contract';
-import type { HookActivitySource, HookActivityType } from '../../shared/contract/agent';
+import type { WorkspaceScope } from '../../shared/contract/project';
+import type { HookActivitySource, HookActivityType, HookFailure } from '../../shared/contract/agent';
 import type {
   HookEvent,
   AnyHookContext,
@@ -38,6 +39,7 @@ import {
   executeHooks as runHooks,
   type HookTriggerResult as EngineHookTriggerResult,
 } from './hookExecutionEngine';
+import { getCurrentHookIsolation, isHookAllowedInCurrentContext } from './hookIsolation';
 import { maskSensitiveData } from '../security/sensitiveDetector';
 import { createLogger } from '../services/infra/logger';
 
@@ -52,6 +54,8 @@ const logger = createLogger('HookManager');
 export interface HookManagerConfig {
   /** Working directory for loading configs */
   workingDirectory: string;
+  /** Multi-source WorkspaceScope for scanning trusted additional roots (e.g., AGENTS.md) */
+  workspaceScope?: WorkspaceScope;
   /** Merge strategy for hooks from multiple sources */
   mergeStrategy?: MergeStrategy;
   /** AI completion function for prompt hooks */
@@ -92,6 +96,7 @@ export interface TriggerHistoryEntry {
   /** 触发的 hook 各自的名字（配置里的 name，没写就退回脚本名）。给会话里那行 Hooks 用。 */
   names?: string[];
   errorCount?: number;
+  failures?: HookFailure[];
   message?: string;
   /**
    * block/modify 的决策原因摘要（message 首个非空行、截 120 字、已脱敏）。
@@ -139,7 +144,7 @@ interface HookActivityMetadata {
  * 配它的人知道，系统不从命令内容去猜。没写就退回可执行文件名，再退回类型。
  */
 function hookDisplayName(hook: HookDefinition): string {
-  if (hook.name?.trim()) return hook.name.trim();
+  if (typeof hook.name === 'string' && hook.name.trim()) return hook.name.trim();
   const token = hook.command?.trim().split(/\s+/).find((part) => part.includes('/') || part.includes('.'));
   const basename = token?.split('/').pop();
   if (basename) return basename;
@@ -391,6 +396,7 @@ export class HookManager {
       sessionId,
       timestamp: Date.now(),
       workingDirectory: this.config.workingDirectory,
+      workspaceScope: this.config.workspaceScope,
     };
 
     // 执行用户配置的钩子
@@ -400,6 +406,7 @@ export class HookManager {
     const builtinContext: BuiltinHookContext = {
       sessionId,
       workingDirectory: this.config.workingDirectory,
+      workspaceScope: this.config.workspaceScope,
     };
 
     const builtinResults = await getBuiltinHookExecutor().executeForEvent(
@@ -741,6 +748,7 @@ export class HookManager {
     result: HookTriggerResult,
     metadata?: HookActivityMetadata,
   ): void {
+    const failures = result.results.flatMap(entry => entry.failure ?? []);
     const errorCount = result.results.filter((entry) => entry.action === 'error' || entry.error).length;
     const reason = summarizeHookDecisionReason(result);
     const entry: TriggerHistoryEntry = {
@@ -753,6 +761,7 @@ export class HookManager {
       sources: metadata?.sources || [],
       hookType: metadata?.hookType || 'observer',
       ...(metadata?.names?.length ? { names: metadata.names } : {}),
+      ...(failures.length ? { failures } : {}),
       ...(errorCount > 0 ? { errorCount } : {}),
       // GAP-015: trigger history 是观测日志（UI/导出可见），message 必须脱敏；
       // HookTriggerResult.message 本身（注入上下文用）不脱敏，保持功能不变
@@ -811,6 +820,18 @@ export class HookManager {
       return this.createAllowResult();
     }
 
+    if (!isHookAllowedInCurrentContext(event)) {
+      const isolation = getCurrentHookIsolation();
+      logger.debug('Tool hook event suppressed by isolation context', {
+        event,
+        toolName,
+        mode: isolation.mode,
+        reason: isolation.reason,
+        sessionId: isolation.sessionId ?? context.sessionId,
+      });
+      return this.createAllowResult();
+    }
+
     const matchingHooks = getHooksForTool(this.hooks, event, toolName);
     const metadata = { ...summarizeHookActivity(matchingHooks), toolName };
     this.emitHookStart(event, metadata);
@@ -827,6 +848,17 @@ export class HookManager {
     context: AnyHookContext
   ): Promise<HookTriggerResult> {
     if (!this.config.enabled || !this.initialized) {
+      return this.createAllowResult();
+    }
+
+    if (!isHookAllowedInCurrentContext(event)) {
+      const isolation = getCurrentHookIsolation();
+      logger.debug('Hook event suppressed by isolation context', {
+        event,
+        mode: isolation.mode,
+        reason: isolation.reason,
+        sessionId: isolation.sessionId ?? context.sessionId,
+      });
       return this.createAllowResult();
     }
 

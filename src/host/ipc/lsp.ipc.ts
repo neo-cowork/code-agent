@@ -9,6 +9,7 @@ import {
   initializeLSPManager,
   checkLSPServerInstalled,
   defaultLSPConfigs,
+  lspLanguageKey,
 } from '../lsp';
 import { createLogger } from '../services/infra/logger';
 
@@ -56,7 +57,9 @@ export function registerLSPHandlers(): void {
     const allServers = manager.getAllServers();
 
     const servers: LSPServerStatus[] = defaultLSPConfigs.map((config) => {
-      const server = allServers.get(config.name);
+      // servers 表按语言键索引（lspLanguageKey：typescript/python/…），不是
+      // config.name——按名字查会把运行中的服务器全部误报成 stopped/not_installed。
+      const server = allServers.get(lspLanguageKey(config));
       if (server) {
         return {
           name: config.name,

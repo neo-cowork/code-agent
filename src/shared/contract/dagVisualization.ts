@@ -106,6 +106,8 @@ export type DependencyEdge = Edge<DependencyEdgeData>;
  * DAG 可视化状态
  */
 export interface DAGVisualizationState {
+  /** Only chat projections carry this scope. The graph ID identifies one execution. */
+  chatTurn?: { sessionId: string; messageId?: string; initializedAt: number };
   /** DAG ID */
   dagId: string;
   /** DAG 名称 */

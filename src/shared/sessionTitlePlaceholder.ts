@@ -3,7 +3,9 @@
 // 自动起标题、遥测回填、CLI 回填只允许覆盖这一档。
 // ============================================================================
 
+import { EXACT_PLACEHOLDER_TITLES, fileCount } from './i18n/titleLabels';
 import { stripAppshotBlocks } from './contract/appshot';
+import { isConnectorToolName } from './contract/workbenchTools';
 import leakPatterns from './internalTextLeakPatterns.json';
 import { isTelemetryRecoveryNoticeResidue, stripTelemetryRecoveryNoticeOrResidue } from './telemetryRecovery';
 
@@ -19,10 +21,14 @@ function isInternalToolToken(token: string): boolean {
   return INTERNAL_TOOL_SET.has(token) || /^mcp__[A-Za-z0-9_-]+(?:__[A-Za-z0-9_-]+)*$/.test(token);
 }
 
-function stripLeadingInternalToolDirective(input: string): string {
-  const trimmed = input.trimStart();
+function stripLeadingInternalToolDirective(input: string, includeConnectors = false): string {
+  const trimmed = includeConnectors
+    ? input.trimStart().replace(/^(use|using|call|calling|invoke|invoking|via|with)\s+the\s+/i, '$1 ')
+    : input.trimStart();
   const match = ZH_LEADING_TOOL_DIRECTIVE.exec(trimmed) ?? EN_LEADING_TOOL_DIRECTIVE.exec(trimmed);
-  if (!match || !isInternalToolToken(match[1] ?? '')) return input;
+  const token = match?.[1];
+  if (!match || !token) return input;
+  if (!isInternalToolToken(token) && !(includeConnectors && token.includes('_') && isConnectorToolName(token))) return input;
   const rest = trimmed.slice(match[0].length);
   const newlineIdx = rest.indexOf('\n');
   const firstLine = (newlineIdx >= 0 ? rest.slice(0, newlineIdx) : rest).replace(TOOL_CONSTRAINT_PAREN, '');
@@ -76,12 +82,13 @@ type TitleLanguage = keyof typeof APPSHOT_SESSION_TITLE;
 const CJK_CHAR_RE = /[\u3400-\u9fff\uf900-\ufaff]/;
 const QUOTED_TITLE_PATH_SPAN_RE =
   /(["'`])((?:\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/])[^"'`\r\n]+)\1/g;
-const BARE_TITLE_PATH_START_RE =
-  /(?<![A-Za-z0-9_./\\~:-])(?:\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/])(?:\\ |[^\s"'`“”‘’「」『』()（）[\]【】{}｛｝<>《》，。；：！？、,;:!?~])+/g;
 const TITLE_PATH_PREFIX_START_RE = /^(?:\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/])/;
 const TITLE_PATH_PREFIX_ANY_RE = /\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/]/;
 const BARE_PATH_STOP_RE = /[\s"'`“”‘’「」『』()（）[\]【】{}｛｝<>《》，。；：！？、,;:!?~]/u;
 const FILE_EXTENSION_END_RE = /\.[A-Za-z0-9]{1,10}$/;
+const TITLE_PATH_ROOT_RE = /(?<![A-Za-z0-9_./\\~:-])(?:\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/])/;
+/** First word that ends with a file extension, before trailing dots or a character a file name does not continue with. */
+const FILE_NAME_WORD_END_RE = /\S\.[A-Za-z0-9]{1,10}(?=\.*(?:$|[^A-Za-z0-9_.\\-]))/;
 const SPACED_PROSE_TOKEN_START_RE = /^(?:的|里|中|下|和|与)/u;
 /** The only words that can end a spaced bare path, matched case-insensitively (see `startsConnectorClause`). */
 const PATH_CLAUSE_CONNECTOR_RE = /^(?:and|then|or|plus|please|also|并|然后|和|再)/iu;
@@ -167,7 +174,7 @@ function consumeBarePathBody(input: string): string {
     }
 
     if (!isBarePathTokenChar(char)) break;
-    if ((char === '和' || char === '与') && isTitlePathPrefixAt(input.slice(end + 1))) break;
+    if (/[和与]/.test(char) && isTitlePathPrefixAt(input.slice(end + 1))) break;
     if ((char === '/' || char === '\\') && input[end + 1] !== ' ') {
       segmentStart = end + 1;
     }
@@ -176,18 +183,55 @@ function consumeBarePathBody(input: string): string {
   return input.slice(0, end);
 }
 
-function trimBarePathMatch(raw: string, afterMatch = ''): string {
-  const prefixMatch = TITLE_PATH_PREFIX_START_RE.exec(raw);
-  if (!prefixMatch) return raw;
-  const prefixLen = prefixMatch[0].length;
-  const rawBody = raw.slice(prefixLen);
-  // Stop before a second path glued via Chinese joiner without whitespace (e.g. `x.pdf和/Users/...`).
-  const gluedNextPath = /(?:和|与)(?=\/(?:Users|home|Volumes)\/|~\/|[A-Za-z]:[\\/])/.exec(`${rawBody}${afterMatch.slice(0, 12)}`);
-  const scanSource = `${rawBody}${afterMatch}`;
-  const scanLimit = gluedNextPath && gluedNextPath.index > 0 && gluedNextPath.index < rawBody.length
-    ? gluedNextPath.index
-    : scanSource.length;
-  let body = consumeBarePathBody(scanSource.slice(0, scanLimit));
+/** Find the leaf before parsing its contents. Punctuation can start a filename. */
+function lastNamingSeparator(range: string): number {
+  let found = -1;
+  for (let i = 0; i < range.length; i += 1) {
+    if (range[i] !== '/' && range[i] !== '\\') continue;
+    if (range[i] === '\\' && range[i + 1] === ' ') continue; // Escaped space.
+    // A standalone date in trailing prose (e.g. "在 12/18 前完成") does not start another name.
+    if (range[i] === '/' && /\s\d{1,2}$/.test(range.slice(Math.max(0, i - 3), i))
+      && /^\d{1,2}(?:\s|$)/.test(range.slice(i + 1))) continue;
+    found = i;
+  }
+  return found;
+}
+
+/** A path's range runs from its root to the next root, the line end or the title end. */
+function pathRange(input: string, rootLength: number): string {
+  const nextRoot = new RegExp(TITLE_PATH_ROOT_RE.source, 'g');
+  nextRoot.lastIndex = rootLength;
+  return input.slice(0, nextRoot.exec(input)?.index ?? input.length).split(/[\r\n]/, 1)[0] ?? '';
+}
+
+/** A root followed by a space (`/Volumes/ Team Drive/…`) is a path when its range has a later naming separator. */
+function hasSeparatorAfterRoot(input: string, rootLength: number): boolean {
+  return lastNamingSeparator(pathRange(input, rootLength)) >= rootLength;
+}
+
+/**
+ * Spaces make the end of a bare path undecidable, so privacy wins (owner decision 2026-12-18):
+ * nothing before the last naming separator of a path's range is shown. Only look for a file
+ * extension in the leaf: a dotted volume or account name can precede an extensionless leaf.
+ */
+function measurePathRange(input: string, rootLength: number, scanEnd: number): number {
+  const range = pathRange(input, rootLength);
+  const separator = lastNamingSeparator(range);
+  const nameStart = separator + 1;
+  const fileName = FILE_NAME_WORD_END_RE.exec(range.slice(nameStart));
+  if (fileName) return nameStart + fileName.index + fileName[0].length;
+  // The scan stops before a leaf that opens with a bracket (`[README]`), so take the leaf's whole word.
+  const bracketLeaf = /^[([{（【「『《<｛“‘]\S*/u.exec(range.slice(nameStart));
+  if (bracketLeaf) return nameStart + bracketLeaf[0].length;
+  if (separator < scanEnd) return scanEnd;
+  let end = separator + 1;
+  while (end < range.length && isBarePathTokenChar(range[end] ?? '')) end += 1;
+  return end;
+}
+
+/** `hidePrefixByRange: false` is the scan alone, the rule before 2026-12-18. */
+function trimBarePathMatch(root: string, afterRoot: string, hidePrefixByRange: boolean): string {
+  let body = consumeBarePathBody(afterRoot);
   // Keep sentence-ending periods outside the path unless the whole remainder is dots (`...`).
   const withoutDots = body.replace(/\.+$/, '');
   if (withoutDots.length > 0) {
@@ -203,7 +247,10 @@ function trimBarePathMatch(raw: string, afterMatch = ''): string {
       body = body.slice(0, slashProse.index + 1);
     }
   }
-  return `${prefixMatch[0]}${body}`;
+  const scanned = root + body;
+  if (!hidePrefixByRange) return scanned;
+  const input = root + afterRoot;
+  return input.slice(0, measurePathRange(input, root.length, scanned.length));
 }
 
 function extractTitlePathBasename(rawPath: string): string {
@@ -221,6 +268,10 @@ function extractTitlePathBasename(rawPath: string): string {
  * 出现 2 个及以上路径时合并为首路径位置处的计数短语（`N 个文件` / `N files`）并去掉中间连接词。
  */
 export function rewriteSessionTitlePaths(text: string): string {
+  return rewriteTitlePaths(text, true);
+}
+
+function rewriteTitlePaths(text: string, hidePrefixByRange: boolean): string {
   if (!text || !TITLE_PATH_PREFIX_ANY_RE.test(text)) return text;
 
   const spans: Array<{ start: number; end: number; rawPath: string }> = [];
@@ -231,15 +282,23 @@ export function rewriteSessionTitlePaths(text: string): string {
     const start = match.index ?? 0;
     spans.push({ start, end: start + match[0].length, rawPath: inner });
   }
-  const bareRe = new RegExp(BARE_TITLE_PATH_START_RE.source, 'g');
+  // A name can start with punctuation. Let the range parser determine where it ends.
+  const bareRe = new RegExp(TITLE_PATH_ROOT_RE.source, 'g');
   let match: RegExpExecArray | null;
   while ((match = bareRe.exec(text)) !== null) {
     const start = match.index;
-    const trimmedRaw = trimBarePathMatch(match[0], text.slice(start + match[0].length));
-    const end = start + trimmedRaw.length;
-    if (trimmedRaw.length !== match[0].length && end > start) {
-      bareRe.lastIndex = end;
+    const afterRoot = text.slice(bareRe.lastIndex);
+    if (!afterRoot) continue;
+    if (hidePrefixByRange) {
+      // A root followed by prose (`Open /Volumes/ backup`) stays verbatim.
+      if (/^\s/.test(afterRoot) && !hasSeparatorAfterRoot(text.slice(start), match[0].length)) continue;
+    } else if (!isBarePathTokenChar(afterRoot[0] ?? '')) {
+      // The rule before 2026-12-18 only matched a root followed by a path character.
+      continue;
     }
+    const trimmedRaw = trimBarePathMatch(match[0], afterRoot, hidePrefixByRange);
+    const end = start + trimmedRaw.length;
+    bareRe.lastIndex = end;
     if (spans.some((s) => start < s.end && end > s.start)) continue;
     spans.push({ start, end, rawPath: trimmedRaw });
   }
@@ -255,7 +314,7 @@ export function rewriteSessionTitlePaths(text: string): string {
   const [firstSpan] = spans;
   const lastSpan = spans[spans.length - 1];
   if (!firstSpan || !lastSpan) return text;
-  const countPhrase = detectTitleLanguage(text) === 'zh' ? `${spans.length} 个文件` : `${spans.length} files`;
+  const countPhrase = fileCount[detectTitleLanguage(text)](spans.length);
   let out = `${text.slice(0, firstSpan.start)}${countPhrase}`;
   for (let i = 0; i < spans.length - 1; i += 1) {
     const cur = spans[i];
@@ -294,15 +353,6 @@ export function localizeAppshotSessionTitle(title: string, language: TitleLangua
     ? APPSHOT_SESSION_TITLE[language]
     : title;
 }
-
-const EXACT_PLACEHOLDER_TITLES = new Set([
-  'New Chat',
-  'New Session',
-  'New conversation',
-  '新对话',
-  '新会话',
-  'CLI Session',
-]);
 
 /** 空白、默认档、以及 `Session ` / `CLI Session ` 前缀都还没被命过名。 */
 export function isPlaceholderSessionTitle(title: string | null | undefined): boolean {
@@ -354,6 +404,9 @@ export function isProvisionalAutoTitle(title: string | null | undefined, sourceT
       src,
       rewriteSessionTitlePaths(src),
       rewriteSessionTitlePaths(firstLine),
+      // Drafts already stored under the rule before 2026-12-18 (cloud rows too) are still automatic.
+      rewriteTitlePaths(src, false),
+      rewriteTitlePaths(firstLine, false),
     ];
   })));
   const flat = (text: string) => text.replace(/\s+/g, ' ').trim();
@@ -424,14 +477,14 @@ function isFunctionWord(word: string): boolean {
   return FUNCTION_WORDS.has(word.toLowerCase());
 }
 
-/** 无空格（中文）不算碎片。有空格时，停在功能词上或实词不足两个，侧栏读起来像半截。 */
+/** 无空格（中文）不算碎片。有空格时，停在功能词或裸数字上或实词不足两个，侧栏读起来像半截。 */
 function isTitleFragment(title: string): boolean {
   if (!title.includes(' ')) return false;
   const words = title.split(' ').filter((word) => word.length > 0);
   const last = words[words.length - 1];
   if (!last) return false;
   const contentWords = words.filter((word) => !isFunctionWord(word)).length;
-  return isFunctionWord(last) || contentWords < 2;
+  return isFunctionWord(last) || /^\d+(?:[.,]\d+)*%?$/.test(last) || contentWords < 2;
 }
 
 /**
@@ -515,6 +568,30 @@ interface SessionTitleLog {
   warn(message: string, data?: unknown): void;
 }
 
+const META_OPENER = /^(?:(?:today['’]s date|today is|the user|user wants|i need|i will|let me|okay)\b|好的|用户|今天是)/i;
+const ENGLISH_MONTH = /(?:Jan(?:uary)?|Feb(?:ruary)?|Mar(?:ch)?|Apr(?:il)?|May|Jun(?:e)?|Jul(?:y)?|Aug(?:ust)?|Sep(?:t(?:ember)?)?|Oct(?:ober)?|Nov(?:ember)?|Dec(?:ember)?)/;
+const TITLE_DATE = new RegExp([
+  /(?<!\d)(?:\d{4}-\d{1,2}-\d{1,2}|\d{4}\/\d{1,2}\/\d{1,2})(?!\d)/.source,
+  /(?<!\d)(?:\d{1,2}\/\d{1,2}\/\d{4}|\d{1,2}-\d{1,2}-\d{4})(?!\d)/.source,
+  /\d{4}年\d{1,2}月\d{1,2}日/.source,
+  String.raw`\b${ENGLISH_MONTH.source}\.?\s+\d{1,2}(?!\d)(?:st|nd|rd|th)?(?:,?\s+\d{4}(?!\d))?`,
+  String.raw`\b\d{1,2}(?:st|nd|rd|th)?\s+${ENGLISH_MONTH.source}(?![a-z])(?:\.?,?\s+\d{4}(?!\d))?`,
+].join('|'), 'gi');
+
+function titleRejection(title: string, source: string): string | undefined {
+  if (stripShellCommandFragments(title) !== title) return 'title contains shell command';
+  const text = title.trim();
+  const tooLong = detectTitleLanguage(text) === 'zh' ? Array.from(text).length > 30 : text.split(/\s+/).length > 10;
+  const dates = text.match(TITLE_DATE);
+  const sourceDates = dates && source.match(TITLE_DATE);
+  // Callers strip one terminal period before passing through a model-supplied ellipsis.
+  if (tooLong || /(?:\.{2,}|…)$/.test(text) || META_OPENER.test(text)
+    || dates?.some(date => !sourceDates?.includes(date))) {
+    return 'title not title-shaped';
+  }
+  return isEchoSessionTitle(title, source) ? 'title echo detected' : undefined;
+}
+
 /** 模型标题 -> 回声检查 -> 带更严指令重试一次 -> 规则摘要；每次降级都留痕。 */
 export async function resolveSessionTitle(
   sourceText: string,
@@ -522,27 +599,21 @@ export async function resolveSessionTitle(
   ask: (strict: boolean) => Promise<SessionTitleModelAnswer>,
   log: SessionTitleLog,
 ): Promise<string> {
-  const first = await ask(false);
-  if (first.unavailable) {
-    log.warn('quick model unavailable -> rule summary');
-    return deriveRuleSummaryTitle(sourceText, language, { avoidFragment: true });
+  for (const strict of [false, true]) {
+    const { title, unavailable } = await ask(strict);
+    if (unavailable || !title) {
+      log.warn(unavailable ? 'quick model unavailable -> rule summary' : 'quick model returned no title -> rule summary');
+      break;
+    }
+    const reason = titleRejection(title, sourceText);
+    if (!reason) {
+      log.info(strict ? 'title from quick model (strict retry)' : 'title from quick model', { title });
+      return title;
+    }
+    const label = strict && reason === 'title echo detected' ? 'retry still echo' : reason;
+    log.warn(`${label} -> ${strict ? 'rule summary' : 'retry'}`, { title });
   }
-  const firstHasCommand = first.title !== null && stripShellCommandFragments(first.title) !== first.title;
-  if (first.title && !firstHasCommand && !isEchoSessionTitle(first.title, sourceText)) {
-    log.info('title from quick model', { title: first.title });
-    return first.title;
-  }
-  if (!first.title) {
-    log.warn('quick model returned no title -> rule summary');
-    return deriveRuleSummaryTitle(sourceText, language, { avoidFragment: true });
-  }
-  log.warn(firstHasCommand ? 'title contains shell command -> retry' : 'title echo detected -> retry', { title: first.title });
-  const retry = await ask(true);
-  const retryHasCommand = retry.title !== null && stripShellCommandFragments(retry.title) !== retry.title;
-  if (retry.title && !retryHasCommand && !isEchoSessionTitle(retry.title, sourceText)) {
-    log.info('title from quick model (strict retry)', { title: retry.title });
-    return retry.title;
-  }
-  log.warn(retryHasCommand ? 'title contains shell command -> rule summary' : 'retry still echo -> rule summary', { title: retry.title });
-  return deriveRuleSummaryTitle(sourceText, language, { avoidFragment: true });
+  // Strip connector directives only here, leaving prompt input and folder naming unchanged.
+  const task = stripLeadingInternalToolDirective(sourceText, true);
+  return deriveRuleSummaryTitle(task, language, { avoidFragment: true });
 }

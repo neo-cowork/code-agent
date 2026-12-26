@@ -12,11 +12,13 @@
 import { AgentFailureCode, inferAgentFailureCode } from '../../../shared/contract/agentFailure';
 import type { MessageMetadata } from '../../../shared/contract';
 import { stripCardToolCallMarkup } from '../../../shared/modelMarkupStrip';
-import { formatBackgroundTaskStop } from '../../../shared/i18n/backgroundTaskStop';
+import { formatBackgroundTaskStop, formatLastPage, type SentActions } from '../../../shared/i18n/backgroundTaskStop';
 import { describeSubagentStopReason } from '../../agent/subagentFailureReason';
-import { formatSessionTaskDeliveryFailure, isSessionTaskCommandFailedDetail } from '../../../shared/constants/sessionCommandCenter';
+import { formatSessionTaskCancelledClosing, formatSessionTaskDeliveryFailure, isSessionTaskCommandFailedDetail } from '../../../shared/constants/sessionCommandCenter';
+import { SESSION_TASK_UNVERIFIED_REPORT_LEAD } from '../../../shared/i18n/sessionTaskClosingCopy';
+import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
 
-type StoppedTaskStatus = 'completed' | 'failed';
+type StoppedTaskStatus = 'completed' | 'failed' | 'cancelled';
 
 interface StoppedTaskOutcome {
   status: StoppedTaskStatus;
@@ -24,6 +26,16 @@ interface StoppedTaskOutcome {
   /** 没做完就停下时给用户看的那一句（确定性、不依赖模型转述）；正常结束为 undefined。 */
   notice?: string;
   kind?: Exclude<NonNullable<MessageMetadata['backgroundTaskStopped']>['kind'], 'cancelled'>;
+}
+
+const CANCELLED_MARKER_RE = /^\[(?:cancelled|approval-withdrawn)\]$/i;
+const INTERRUPTED_RESIDUE_RE = /\[(?:连接中断[^\]]*|未完成\s*[—-][^\]]*|已被新消息打断)\]\s*$/;
+
+function stripUnverifiedLead(text: string): string {
+  for (const lead of Object.values(SESSION_TASK_UNVERIFIED_REPORT_LEAD)) {
+    if (text.startsWith(lead)) return text.slice(lead.length).trim();
+  }
+  return text;
 }
 
 /** 结论开头就承认没做成的措辞（封闭列表）。只认第一行行首，正文后面再出现不算。 */
@@ -78,7 +90,11 @@ export function resolveStoppedTaskOutcome(input: {
   stepCap?: { max: number };
   /** detail 已是宿主按结构化结局写好的折叠句（见 backgroundRunOutcome）：原样当失败说明，不再按措辞改写。 */
   hostWritten?: boolean;
+  requestedFileDelivered?: boolean;
+  /** 停下前已经送出的点击、按键、输入：说明里先请用户核对目标窗口，再谈继续。 */
+  sentActions?: SentActions;
 }): StoppedTaskOutcome {
+  const { sentActions } = input;
   const raw = input.detail?.trim() ?? '';
   if (input.status === 'completed') {
     // 可用结论看剥掉工具调用标记之后的正文。只剩标记时与空结论同一句。
@@ -88,12 +104,28 @@ export function resolveStoppedTaskOutcome(input: {
       const head = formatBackgroundTaskStop({
         lastPage: input.lastUrl,
         stepCap: { iterations: max, maxIterations: max },
+        sentActions,
       });
       return { status: 'failed', detail: detail ? `${head}\n\n它停下前留下的说明：${detail}` : head, notice: head, kind: 'step_cap' };
     }
+    if (!detail && input.requestedFileDelivered) return { status: 'completed', detail };
     if (!detail) {
-      const notice = formatBackgroundTaskStop({ lastPage: input.lastUrl });
+      const notice = formatBackgroundTaskStop({ lastPage: input.lastUrl, sentActions });
       return { status: 'failed', detail: notice, notice, kind: 'no_conclusion' };
+    }
+    const unwrapped = stripUnverifiedLead(detail);
+    if (CANCELLED_MARKER_RE.test(unwrapped)) {
+      return { status: 'cancelled', detail: formatSessionTaskCancelledClosing(resolveSessionTaskResultLocale()) };
+    }
+    if (INTERRUPTED_RESIDUE_RE.test(unwrapped)) {
+      const plain = toPlainText(unwrapped.replace(INTERRUPTED_RESIDUE_RE, '').trim());
+      const head = formatBackgroundTaskStop({ lastPage: input.lastUrl, sentActions });
+      return {
+        status: 'failed',
+        detail: plain ? `${head}\n\n${plain}` : head,
+        notice: head,
+        kind: 'error',
+      };
     }
     if (opensWithUnfinished(detail)) {
       // notice → task.stopped.content → 对话里的红色失败块（只放首行）；detail → [任务结果] 行 / 查看详情（全文）。
@@ -109,7 +141,7 @@ export function resolveStoppedTaskOutcome(input: {
   ));
   if (input.hostWritten || isTerminalDeliveryFailure || isSessionTaskCommandFailedDetail(detail)) return { status: 'failed', detail, notice: detail, kind: 'error' };
   const code = inferAgentFailureCode({ error: detail, defaultCode: AgentFailureCode.Unknown });
-  const reason = describeSubagentStopReason(detail || '执行失败', code);
-  const failedDetail = input.lastUrl ? `${reason} 最后停留在页面${input.lastUrl}。` : reason;
+  const reason = describeSubagentStopReason(detail || '执行失败', code, sentActions);
+  const failedDetail = input.lastUrl ? `${reason}${formatLastPage(input.lastUrl, sentActions?.locale)}` : reason;
   return { status: 'failed', detail: failedDetail, notice: failedDetail, kind: 'error' };
 }

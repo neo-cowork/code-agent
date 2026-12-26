@@ -7,18 +7,21 @@
 // 审改 + 命名后经现成 saveBrand 落盘（human-in-loop 防 slop），本模块**不落盘、不自动保存**。
 //
 // 视觉调用复用 imageAnalyze 完全相同的模型/Key 解析：ModelRouter +
-// getVisionPreflightCandidates（用户已配 Key 的识图模型，同 provider 优先）→ 兜底
+// getVisionPreflightCandidates（用户已配 Key 的识图模型，用户选择优先，再按发布日期倒序）→ 兜底
 // 智谱 GLM-V / OpenRouter Gemini。付费一次（vision），调用方须提示成本。
 //
 // 纯解析逻辑（parseBrandDraftJson / JSON 抽取 / 默认兜底）与 IO 分离，可单测；
 // vision 调用经可注入的 visionCall 钩子（测试传 canned JSON，绝不真调）。
 // ============================================================================
 
+import { flattenImageAlphaForVision } from '../media/visionImageAlpha';
 import fsPromises from 'fs/promises';
 import * as path from 'path';
 import { getConfigService } from '../../services';
 import {
   MODEL_API_ENDPOINTS,
+  ROUTED_VISION_MAX_TOKENS,
+  ZHIPU_VISION_MAX_TOKENS,
   ZHIPU_VISION_MODEL,
   MODEL_MAX_TOKENS,
 } from '../../../shared/constants';
@@ -253,7 +256,7 @@ async function defaultVisionCall(
       const resp = await router.inference(
         messages,
         [],
-        { ...cfg, adaptive: false, maxTokens: Math.min(cfg.maxTokens || MODEL_MAX_TOKENS.VISION, 2048) },
+        { ...cfg, adaptive: false, maxTokens: Math.min(cfg.maxTokens || ROUTED_VISION_MAX_TOKENS, ROUTED_VISION_MAX_TOKENS) },
         undefined,
         signal,
       );
@@ -334,7 +337,7 @@ function callZhipuVision(apiKey: string, base64Image: string, mimeType: string, 
   return fetchVision(
     `${resolveZhipuVisionFallbackBaseUrl()}/chat/completions`,
     apiKey,
-    visionBody(ZHIPU_VISION_MODEL, base64Image, mimeType, prompt),
+    { ...visionBody(ZHIPU_VISION_MODEL, base64Image, mimeType, prompt), max_tokens: ZHIPU_VISION_MAX_TOKENS },
     signal,
   );
 }
@@ -349,21 +352,21 @@ function callOpenRouterVision(apiKey: string, base64Image: string, mimeType: str
 }
 
 // ----------------------------------------------------------------------------
-// 把入参（dataUrl / imageBytes / imagePath）归一成 { base64, mimeType }。
+// 把入参（dataUrl / imageBytes / imagePath）归一成 { bytes, mimeType }。
 // ----------------------------------------------------------------------------
-async function resolveImage(input: BrandExtractInput): Promise<{ base64: string; mimeType: string }> {
+async function resolveImage(input: BrandExtractInput): Promise<{ bytes: Buffer; mimeType: string }> {
   if (input.dataUrl) {
     const m = input.dataUrl.match(/^data:([^;]+);base64,(.+)$/s);
     if (!m) throw new Error('extractBrandFromImage: dataUrl 格式非法');
-    return { mimeType: m[1], base64: m[2] };
+    return { mimeType: m[1], bytes: Buffer.from(m[2], 'base64') };
   }
   if (input.imageBytes) {
-    return { base64: input.imageBytes.toString('base64'), mimeType: input.mimeType || 'image/png' };
+    return { bytes: input.imageBytes, mimeType: input.mimeType || 'image/png' };
   }
   if (input.imagePath) {
     const bytes = await fsPromises.readFile(input.imagePath);
     const ext = path.extname(input.imagePath).toLowerCase();
-    return { base64: bytes.toString('base64'), mimeType: MIME_TYPES[ext] || 'image/png' };
+    return { bytes, mimeType: MIME_TYPES[ext] || 'image/png' };
   }
   throw new Error('extractBrandFromImage 需要 dataUrl / imageBytes / imagePath 之一');
 }
@@ -376,9 +379,10 @@ export async function extractBrandFromImage(
   input: BrandExtractInput,
   options: BrandExtractOptions = {},
 ): Promise<BrandDraft> {
-  const { base64, mimeType } = await resolveImage(input);
+  const image = await resolveImage(input);
+  const { bytes, mimeType } = await flattenImageAlphaForVision(image.bytes, image.mimeType);
   const call: VisionCallFn = options.visionCall
     ?? ((b, m, p) => defaultVisionCall(b, m, p, options.signal));
-  const raw = await call(base64, mimeType, pickBrandExtractPrompt());
+  const raw = await call(bytes.toString('base64'), mimeType, pickBrandExtractPrompt());
   return parseBrandDraftJson(raw);
 }

@@ -26,11 +26,15 @@ export interface Tool extends ToolDefinition {
 }
 
 export interface ToolContext {
+  /** Language detected from the foreground request, independent of the UI locale. */
+  requestLanguage?: 'zh' | 'en';
   /** Native Run identity only; Agent Team identity lives in swarmRunScope. */
   runId?: string;
   /** Native parent used for child-agent settlement, distinct from a surface owner. */
   spawnParentRunId?: string;
   questionAgentId?: string;
+  /** Only the pending background question's UI wait, between locked execution phases. */
+  waitForBackgroundAnswer?: <T>(answer: Promise<T>) => Promise<T>;
   questionTask?: { id: string; name: string };
   /** Conversation turn that owns this tool call and its durable projections. */
   turnId?: string;
@@ -44,6 +48,8 @@ export interface ToolContext {
    * Bash must wrap; wrap failure is SANDBOX_UNAVAILABLE, never a naked run.
    */
   requiresOsWriteFence?: boolean;
+  /** 按文件夹授权免确认的命令：必须真的关进沙盒，关不进去就不执行。 */
+  requiresOsSandbox?: boolean;
   /** Canonical workspaceRoot the classifier used for the in-zone check. */
   writeFenceWorkspaceRoot?: string;
   /** Host roots denied by the same OS sandbox profile (eval may provide one). */
@@ -62,6 +68,8 @@ export interface ToolContext {
    */
   restrictWritesToWorkspace?: boolean;
   workingDirectory: string;
+  /** The request's plan for a declared program's parent call. Host-issued; never taken from arguments. */
+  programCall?: import('../protocol/tools').ProgramCall;
 
   requestPermission: (request: PermissionRequestData) => Promise<boolean>;
   /** Per-request rich results used only while a child approval is bridged to its parent. */
@@ -89,10 +97,8 @@ export interface ToolContext {
    * execute()，审批/guards/收缩档全在。详见 protocol ToolContext.executeTool。
    * 只在最外层工具调用上签发，缺省 = 通道关闭。
    */
-  executeTool?: (
-    toolName: string,
-    params: Record<string, unknown>,
-  ) => Promise<ToolExecutionResult>;
+  executeTool?: import('../protocol/tools').ToolContext['executeTool'];
+  program?: import('../protocol/tools').ProgramPort;
   emit?: (event: string, data: unknown) => void;
   emitEvent?: (event: string, data: unknown) => void; // Alias for emit
   planningService?: unknown; // PlanningService instance for persistent planning
@@ -229,6 +235,7 @@ export interface PermissionRequestData {
    */
   sourceMessageId?: string;
   forceConfirm?: boolean;
+  privateRead?: import('../../shared/contract').PermissionRequest['privateRead'];
   /**
    * forceConfirm 的成因标记（N-RESIDENT-SCHEDULE-KEEPALIVE-DAEMON-FU1 返修 r2）：
    * true 仅当 W3 写边界 ask 是唯一成因且无 peer 触发；定时任务写授权只放行这一种形态。
@@ -293,4 +300,11 @@ export interface ToolExecutionResult {
   result?: unknown; // For caching purposes
   fromCache?: boolean; // Indicates if result was from cache
   metadata?: Record<string, unknown>; // Additional metadata for UI/workflow
+  /**
+   * Set only by ToolExecutor when Neo wrote `output` itself instead of running the tool: the parts
+   * of it that came from outside, such as a window's field label. The Jev injection scan reads these
+   * in place of Neo's own wording. Tool, MCP and plugin results are mapped field by field and never
+   * carry it, so outside content cannot claim to be a Neo receipt.
+   */
+  untrustedOutputText?: string;
 }

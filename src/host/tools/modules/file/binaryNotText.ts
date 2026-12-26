@@ -11,6 +11,7 @@ import * as path from 'path';
 import { binaryNotTextUserMessage } from '../../../../shared/i18n/binaryNotTextRefusal';
 import { getHostUiLocale } from '../../../config/hostUiLocale';
 import type { ToolResult } from '../../../protocol/tools';
+import { filePermissionCode } from '../../file/pathUtils';
 
 const BINARY_REDIRECTS: Record<string, readonly string[]> = {
   '.xlsx': ['ExcelAutomate', 'read_xlsx'],
@@ -67,6 +68,13 @@ function imageReadHint(requestToolNames?: readonly string[]): string {
   return IMAGE_READ_HINT_NO_TOOL;
 }
 
+const AUDIO_VIDEO_EXTENSIONS: readonly string[] = ['.mp4', '.mov', '.mp3', '.wav', '.m4a', '.avi', '.mkv', '.webm'];
+
+export function isMediaPath(filePath: string): boolean {
+  const ext = path.extname(filePath).toLowerCase();
+  return IMAGE_EXTENSIONS.has(ext) || AUDIO_VIDEO_EXTENSIONS.includes(ext);
+}
+
 /**
  * 其余二进制后缀按类拒绝：每类一句短提示，只指路（真实可用的替代工具），
  * 绝不解码文件。刻意不含文本格式（.svg/.csv/.json/.txt/.md/.ts 等）。
@@ -78,7 +86,7 @@ const BINARY_SUFFIX_CLASSES: ReadonlyArray<{ extensions: readonly string[]; tool
     hint: 'List its contents with Bash instead (unzip -l <file> / tar -tf <file>).',
   },
   {
-    extensions: ['.mp4', '.mov', '.mp3', '.wav', '.m4a', '.avi', '.mkv', '.webm'],
+    extensions: AUDIO_VIDEO_EXTENSIONS,
     tools: ['Blob', 'Bash'],
     hint: 'Use Blob stat for size/mime and Bash ffprobe (if installed) for duration/metadata.',
   },
@@ -147,6 +155,9 @@ export function binaryRefusalForExtension(
   const readers = BINARY_REDIRECTS[ext];
   if (readers) {
     const redirect = readers.find(name => requestToolNames?.includes(name));
+    if (ext === '.pdf' && redirect) {
+      return refuseBinary(`Use ${redirect} tool instead. Pass the same path below as file_path. Do not use shell commands or show internal paths.`, filePath);
+    }
     if (redirect) return refuseBinary(`Use ${redirect} tool instead.`, filePath);
     // 可搜索时继续找读取器，不能假定某个延迟工具一定可加载。
     const guidance = requestToolNames?.includes('ToolSearch')
@@ -165,11 +176,12 @@ export function binaryRefusalForExtension(
   return null;
 }
 
-/** 后缀 + 魔数；只读前 16 字节。读不到（不存在等）一律放行，交给调用方的原有错误路径。 */
+/** Probe only the signature. Callers that must stop on a denial must not fall through to a second open. */
 export async function guardBinaryNotText(
   filePath: string,
   imageExtraHint = '',
   requestToolNames?: readonly string[],
+  stopOnPermissionFailure = false,
 ): Promise<ToolResult<string> | null> {
   const byExt = binaryRefusalForExtension(filePath, undefined, imageExtraHint, requestToolNames);
   if (byExt) return byExt;
@@ -183,8 +195,9 @@ export async function guardBinaryNotText(
     } finally {
       await handle.close();
     }
-  } catch {
-    return null;
+  } catch (error) {
+    const code = stopOnPermissionFailure ? filePermissionCode(error) : undefined;
+    return code ? { ok: false, code, error: code } : null;
   }
   const sniffed = sniffExtension(head);
   return sniffed ? binaryRefusalForExtension(filePath, sniffed, imageExtraHint, requestToolNames) : null;

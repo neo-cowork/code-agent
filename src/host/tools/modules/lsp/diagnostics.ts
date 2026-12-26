@@ -22,7 +22,7 @@ import type {
   ToolProgressFn,
   ToolResult,
 } from '../../../protocol/tools';
-import { getLSPManager, type LSPDiagnostic } from '../../../lsp';
+import { getLSPManager, getLSPManagerForFile, type LSPDiagnostic } from '../../../lsp';
 import { resolveInputPath } from '../../utils/resolveInputPath';
 import { diagnosticsSchema as schema } from './diagnostics.schema';
 
@@ -85,7 +85,18 @@ export async function executeDiagnostics(
 
   onProgress?.({ stage: 'starting', detail: 'lsp diagnostics' });
 
-  const manager = getLSPManager();
+  const resolvedPath = filePath
+    ? path.resolve(resolveInputPath(filePath, ctx.workingDir))
+    : undefined;
+  // 单文件查询必须与诊断写入（diagnosticsHelper.getPostEditDiagnostics）共享同一
+  // 文件归属优先路由：多根工作区 [A,B] 与单根 [A] 并存时，B 下的文件必须命中多根
+  // 管理器，不能被 ctx.workingDir 的单根管理器提前遮蔽；仅当文件不在任何已登记
+  // 工作区目录内时才回退当前会话 workingDir，最后全局兜底。
+  const manager = resolvedPath
+    ? getLSPManagerForFile(resolvedPath)
+      ?? getLSPManager(ctx.workingDir)
+      ?? getLSPManager()
+    : getLSPManager(ctx.workingDir) ?? getLSPManager();
   if (!manager) {
     return {
       ok: false,
@@ -98,8 +109,7 @@ export async function executeDiagnostics(
   let diagnostics: LSPDiagnostic[];
   let scope: string;
 
-  if (filePath) {
-    const resolvedPath = path.resolve(resolveInputPath(filePath as string, ctx.workingDir));
+  if (resolvedPath) {
     diagnostics = manager.getFileDiagnostics(resolvedPath);
     scope = path.relative(ctx.workingDir, resolvedPath) || resolvedPath;
   } else {

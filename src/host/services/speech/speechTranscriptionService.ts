@@ -8,6 +8,9 @@ import * as path from 'path';
 import { execFile } from 'child_process';
 import { promisify } from 'util';
 import Groq from 'groq-sdk';
+import { Dispatcher1Wrapper, ProxyAgent } from 'undici';
+import { MODEL_API_ENDPOINTS } from '../../../shared/constants';
+import { getProviderProxyUrl } from '../../model/providers/providerHttp';
 import {
   DEFAULT_SPEECH_INPUT_SETTINGS,
   type SpeechInputSettings,
@@ -189,7 +192,9 @@ function clampThreads(value: unknown): number {
 function decodeAudioBuffer(request: SpeechTranscriptionRequest): Buffer {
   if (request.audioBuffer) return request.audioBuffer;
   if (!request.audioData) {
-    throw new LocalSpeechTranscriptionError('INVALID_ARGS', '未提供音频数据');
+    throw new LocalSpeechTranscriptionError('INVALID_ARGS', '未提供音频数据', {
+      failure: { reason: 'audioDataMissing' },
+    });
   }
   return Buffer.from(request.audioData, 'base64');
 }
@@ -228,6 +233,7 @@ function makeFailure(
       error: error.message,
       code: error.code,
       ...(error.missingComponent ? { missingComponent: error.missingComponent } : {}),
+      ...(error.failure ? { failure: error.failure } : {}),
       recoverable: error.code !== 'INVALID_ARGS' && error.code !== 'ABORTED',
       audioPath,
     };
@@ -236,7 +242,7 @@ function makeFailure(
   const message = error instanceof Error ? error.message : String(error);
   return {
     success: false,
-    error: message || '转写失败',
+    error: message || '',
     code: fallbackCode,
     recoverable: true,
     audioPath,
@@ -255,6 +261,7 @@ function ensureMeaningfulText(
       success: false,
       error: '未识别到语音内容',
       code: SPEECH_EMPTY_RESULT_CODE,
+      failure: { reason: 'noSpeech' },
       recoverable: true,
       engine,
       ...meta,
@@ -266,6 +273,7 @@ function ensureMeaningfulText(
       success: false,
       error: '未识别到有效语音，请重新说话',
       code: SPEECH_HALLUCINATION_CODE,
+      failure: { reason: 'hallucination' },
       hallucination: true,
       recoverable: true,
       engine,
@@ -389,7 +397,10 @@ async function splitAudioIntoChunks(
     // ffmpeg 的 stderr 必须显式落日志——error.message 只带截断后的 stderr，
     // 2026-09-12 台账那种「分段崩了、现场零线索、只能靠差分实验定位」就是它造成的。
     logger.warn('ffmpeg 长语音分段失败', { error: message, stderr: getExecFileStderr(error) });
-    throw new LocalSpeechTranscriptionError('SEGMENT_FAILED', `长语音分段失败: ${message}`, { cause: error });
+    throw new LocalSpeechTranscriptionError('SEGMENT_FAILED', `长语音分段失败: ${message}`, {
+      cause: error,
+      failure: { reason: 'segmentFailed', params: { detail: message } },
+    });
   }
 
   const chunks = fs.readdirSync(outputDir)
@@ -398,7 +409,9 @@ async function splitAudioIntoChunks(
     .map((entry) => path.join(outputDir, entry));
 
   if (chunks.length === 0) {
-    throw new LocalSpeechTranscriptionError('EMPTY_RESULT', '长语音分段结果为空。');
+    throw new LocalSpeechTranscriptionError('EMPTY_RESULT', '长语音分段结果为空。', {
+      failure: { reason: 'segmentsEmpty' },
+    });
   }
 
   return chunks;
@@ -430,10 +443,11 @@ async function transcribeWithGroq(
 ): Promise<{ text: string; segments?: SpeechAsrSegment[] }> {
   const apiKey = getConfigService().getApiKey('groq');
   if (!apiKey) {
-    throw new LocalSpeechTranscriptionError('NOT_INITIALIZED', '未配置 Groq API Key');
+    throw new LocalSpeechTranscriptionError('NOT_INITIALIZED', 'Groq credential missing');
   }
 
-  const groq = new Groq({ apiKey });
+  const proxyUrl = getProviderProxyUrl(process.env.GROQ_BASE_URL || MODEL_API_ENDPOINTS.groq, 'groq');
+  const proxy = proxyUrl ? new ProxyAgent(proxyUrl) : undefined;
   const fileStream = fs.createReadStream(filePath);
   fileStream.on('error', (error) => {
     logger.warn('Groq speech file stream error', {
@@ -441,6 +455,10 @@ async function transcribeWithGroq(
     });
   });
   try {
+    // Node fetch uses the older dispatcher API. Keep its native FormData for the SDK upload.
+    const groq = proxy
+      ? new Groq({ apiKey, fetchOptions: { dispatcher: new Dispatcher1Wrapper(proxy) } })
+      : new Groq({ apiKey });
     const transcription: unknown = await groq.audio.transcriptions.create({
       file: fileStream,
       model: 'whisper-large-v3-turbo',
@@ -451,6 +469,7 @@ async function transcribeWithGroq(
     return parseGroqTranscription(transcription);
   } finally {
     fileStream.destroy();
+    await proxy?.close();
   }
 }
 
@@ -500,14 +519,7 @@ async function transcribeAudioFile(
       model: 'whisper-large-v3-turbo',
     }, postProcessingEnabled), keepAudioOnFailure, failureAudioPath);
   } catch (error) {
-    // 没配 key 是配置问题，不是这段音频的问题：拿同一段音频重试永远是同一个结果，
-    // 所以 recoverable=false（UI 据此收掉那个点了没用的「重试」按钮）。
-    // 「本地优先」跌到这里说明两条通道都断了——只报云端那半句会把用户指到错的地方
-    // （真机反馈：报「未配置 Groq API Key」，而本地 whisper.cpp 压根没装过）。
-    // 本地那半句不再原样贴进来（旧文案带 curl 命令和家目录绝对路径）：缺件时只带结构化的
-    // missingComponent，人话由 renderer i18n 生成；缺件以外的本地失败（静音、跑崩）仍给
-    // 本地化句子，因为 renderer 对不带 missingComponent 的 SPEECH_NO_CHANNEL 还按
-    // 「消息是否本地化」区分配置问题和网络失败，换成英文会被误判成网络问题。
+    // Preserve both causes so local setup can take priority over cloud configuration.
     if (error instanceof LocalSpeechTranscriptionError && error.code === 'NOT_INITIALIZED') {
       const localMissing = localFailure?.error instanceof LocalSpeechTranscriptionError
         ? localFailure.error.missingComponent
@@ -520,6 +532,7 @@ async function transcribeAudioFile(
             ? '语音转文字没有可用通道：本地识别不可用，云端识别未配置 Groq API Key。'
             : error.message,
         code: 'SPEECH_NO_CHANNEL',
+        missingCredential: 'groq',
         ...(localMissing ? { missingComponent: localMissing } : {}),
         recoverable: false,
         audioPath: keepAudioOnFailure ? failureAudioPath : undefined,
@@ -584,7 +597,7 @@ async function transcribeChunkedAudio(
     const combined = combineSegmentResults(segments);
     if (!combined.text) {
       return makeFailure(
-        new LocalSpeechTranscriptionError('EMPTY_RESULT', '未识别到语音内容'),
+        new LocalSpeechTranscriptionError('EMPTY_RESULT', '未识别到语音内容', { failure: { reason: 'noSpeech' } }),
         'EMPTY_RESULT',
         request.keepAudioOnFailure ? filePath : undefined,
       );
@@ -615,10 +628,11 @@ export class SpeechTranscriptionService {
     const { buffer, mimeType, settings, mode, language, model, keepAudioOnFailure } = normalized;
 
     if (!settings.enabled && request.source === 'composer') {
-      const result = {
+      const result: SpeechTranscribeResult = {
         success: false,
         error: '语音输入已关闭',
         code: 'DISABLED',
+        failure: { reason: 'disabled' },
         recoverable: false,
       };
       logSpeechTranscriptionResult(result, normalized);
@@ -630,6 +644,7 @@ export class SpeechTranscriptionService {
         success: false,
         error: '音频文件过大（最大 50MB）',
         code: 'AUDIO_TOO_LARGE',
+        failure: { reason: 'audioTooLarge' },
         recoverable: false,
       }, normalized.durationSeconds);
       logSpeechTranscriptionResult(result, normalized);
@@ -641,6 +656,7 @@ export class SpeechTranscriptionService {
         success: false,
         error: '录音时间太短，请说话后再松手',
         code: 'AUDIO_TOO_SHORT',
+        failure: { reason: 'audioTooShort' },
         recoverable: true,
       }, normalized.durationSeconds);
       logSpeechTranscriptionResult(result, normalized);

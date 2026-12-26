@@ -1,0 +1,142 @@
+name: Build Unsigned macOS Dev App
+
+# P0.4: Free Apple Silicon (macos-15) runner pre-builds an unsigned Agent Neo Dev .app
+# artifact so mini realrun-launch.sh can download & install it instead of rebuilding
+# Tauri locally (saves 16G RAM / swap / CPU).
+#
+# Security & scope:
+#   - Uses ad-hoc signing only (no Developer ID cert, no notarization, no updater keys).
+#   - Does NOT touch production release.yml, OSS, or GitHub Releases.
+#   - Uploads artifact with SHA-256 manifest for fail-closed verification on mini.
+on:
+  schedule:
+    - cron: '15 */2 * * *'
+  workflow_dispatch:
+    inputs:
+      slot:
+        description: 'Dev slot number (default 1)'
+        required: false
+        default: '1'
+        type: string
+
+concurrency:
+  group: build-dev-macos-${{ github.ref }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  build-dev-macos:
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v5
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v5
+        with:
+          node-version: 24
+          cache: npm
+
+      - name: Cache Rust build
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Install Tauri CLI (arm64, prebuilt)
+        uses: taiki-e/install-action@v2
+        with:
+          tool: tauri-cli@2.10.1
+
+      - name: Build native helpers and fetch sidecars (dev, unsigned)
+        env:
+          NEO_CHANNEL: dev
+          CUA_FETCH_UPSTREAM: '1'
+          CUA_SIGN_IDENTITY: '-'
+        run: |
+          node scripts/verify-poppler-release-gate.mjs
+          bash scripts/build-audio-capture.sh
+          bash scripts/build-vision-ocr.sh
+          bash scripts/build-vision-tagger.sh
+          bash scripts/fetch-rtk.sh
+          bash scripts/fetch-uv.sh
+          node scripts/fetch-poppler-sidecar.mjs
+          bash scripts/fetch-cua-driver.sh
+
+      - name: Package unsigned Dev .app
+        env:
+          NEO_CHANNEL: dev
+          NEO_SLOT: ${{ inputs.slot || '1' }}
+          APPLE_SIGNING_IDENTITY: '-'
+          SIGNING_IDENTITY: '-'
+        run: npm run tauri:package:dev
+
+      - name: Stamp build-info, re-sign ad-hoc, security-scan, and pack artifact
+        env:
+          GH_RUN_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          BUNDLE_DIR="$(node scripts/lib/dev-bundle-dir.mjs)"
+          APP_NAME="$(node -e "console.log(JSON.parse(require('fs').readFileSync('src-tauri/.dev-slot.json','utf8')).productName)")"
+          APP_PATH="${BUNDLE_DIR}/macos/${APP_NAME}.app"
+          RESOURCES_DIR="${APP_PATH}/Contents/Resources"
+          test -d "${APP_PATH}"
+          rm -f "${RESOURCES_DIR}/_up_/.dev-token" "${RESOURCES_DIR}/_up_/.env" "${RESOURCES_DIR}/_up_/.env.local"
+          COMMIT_FULL="$(git rev-parse HEAD)"
+          COMMIT_SHORT="$(git rev-parse --short=7 HEAD)"
+          BUILT_AT="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          export APP_NAME COMMIT_FULL COMMIT_SHORT BUILT_AT GH_RUN_ID
+          node -e "
+            const fs = require('fs');
+            const info = {
+              appName: process.env.APP_NAME,
+              branch: 'main',
+              commit: process.env.COMMIT_FULL,
+              commitShort: process.env.COMMIT_SHORT,
+              dirty: false,
+              worktree: null,
+              installedFrom: null,
+              source: 'github-actions',
+              runId: process.env.GH_RUN_ID,
+              builtAt: process.env.BUILT_AT,
+            };
+            fs.writeFileSync(process.argv[1], JSON.stringify(info, null, 2) + '\n');
+          " "${RESOURCES_DIR}/build-info.json"
+          node scripts/release-security-scan.mjs "${RESOURCES_DIR}"
+          codesign --force --deep --options runtime --entitlements src-tauri/Entitlements.plist --sign - "${APP_PATH}"
+          codesign --verify --deep --strict --verbose=2 "${APP_PATH}"
+          ARTIFACT_DIR="${RUNNER_TEMP}/dev-macos-artifact"
+          mkdir -p "${ARTIFACT_DIR}"
+          TAR_NAME="agent-neo-dev-macos-arm64.tar.gz"
+          COPYFILE_DISABLE=1 tar -czf "${ARTIFACT_DIR}/${TAR_NAME}" -C "${BUNDLE_DIR}/macos" "${APP_NAME}.app"
+          SHA256="$(shasum -a 256 "${ARTIFACT_DIR}/${TAR_NAME}" | awk '{print $1}')"
+          export TAR_NAME SHA256
+          node -e "
+            const fs = require('fs');
+            const manifest = {
+              schemaVersion: 1,
+              appName: process.env.APP_NAME,
+              commit: process.env.COMMIT_FULL,
+              commitShort: process.env.COMMIT_SHORT,
+              arch: 'arm64',
+              artifact: process.env.TAR_NAME,
+              sha256: process.env.SHA256,
+              builtAt: process.env.BUILT_AT,
+              runId: process.env.GH_RUN_ID,
+            };
+            fs.writeFileSync(process.argv[1], JSON.stringify(manifest, null, 2) + '\n');
+          " "${ARTIFACT_DIR}/manifest.json"
+          ls -lh "${ARTIFACT_DIR}"
+
+      - name: Upload unsigned Dev .app artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: agent-neo-dev-macos-arm64-${{ github.sha }}
+          path: ${{ runner.temp }}/dev-macos-artifact/
+          retention-days: 7
+          if-no-files-found: error

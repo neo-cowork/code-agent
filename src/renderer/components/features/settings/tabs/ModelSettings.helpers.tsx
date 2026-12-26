@@ -1,3 +1,4 @@
+import { useEffect, useRef, useState } from 'react';
 import { localizeModelLabel } from '../../../../i18n/modelLabelDisplay';
 import { getProviderDisplayName } from '../../../../i18n/settingsVocabulary';
 import type {
@@ -22,12 +23,11 @@ import {
   isPureGenerationModel,
   isRuntimeProviderAvailable,
   normalizeProviderIcon,
-  type ProviderIconValidationResult,
   type RuntimeProviderModel,
 } from '@shared/modelRuntime';
 import { IPC_DOMAINS } from '@shared/ipc';
 import { zh } from '../../../../i18n/zh';
-import { ipcService } from '../../../../services/ipcService';
+import ipcService from '../../../../services/ipcService';
 import { createLogger } from '../../../../utils/logger';
 
 const logger = createLogger('ModelSettings');
@@ -93,24 +93,7 @@ export interface BuildProviderConfigForSaveOptions {
   updatedAt?: number;
 }
 
-export function describeProviderIconValidationError(
-  result: ProviderIconValidationResult,
-  labels: ModelSettingsHelperLabels = zh.settings.model.helpers,
-): string | null {
-  if (result.valid) return null;
-  if (result.reason === 'image-too-large') {
-    const sizeDetail = result.imageBytes !== undefined
-      ? `${labels.iconSizePrefix}${(result.imageBytes / 1024).toFixed(1)}${labels.iconSizeMiddle}`
-      : '';
-    return `${sizeDetail}${labels.iconTooLarge}`;
-  }
-  if (result.reason === 'unsupported-asset-ref') {
-    return labels.iconUnsupportedAssetRef;
-  }
-  return labels.iconUnsupportedValue;
-}
-
-export function isProviderIdentityManaged(providerConfig?: Pick<ModelProviderSettings, 'managedByCloud'> | null): boolean {
+function isProviderIdentityManaged(providerConfig?: Pick<ModelProviderSettings, 'managedByCloud'> | null): boolean {
   return providerConfig?.managedByCloud === true;
 }
 
@@ -596,4 +579,77 @@ export function createCustomProviderId(name: string, existingIds: Iterable<strin
     suffix += 1;
   }
   return candidate as ModelProvider;
+}
+
+export function useKeylessProviderProbes(args: {
+  settingsLoaded: boolean;
+  config: ModelConfig;
+  providers: ProviderDisplayInfo[];
+  providerConfigs: ProviderConfigMap;
+  effectiveBaseUrl: string;
+  onAutoDiscoverLocal: () => void;
+}): {
+  keylessReachability: Partial<Record<string, boolean>>;
+  setKeylessReachable: (providerId: string, reachable: boolean) => void;
+} {
+  const {
+    settingsLoaded,
+    config,
+    providers,
+    providerConfigs,
+    effectiveBaseUrl,
+    onAutoDiscoverLocal,
+  } = args;
+
+  const autoDiscoveredRef = useRef<Set<string>>(new Set());
+  const [keylessReachability, setKeylessReachability] = useState<Partial<Record<string, boolean>>>({});
+  const keylessProbedRef = useRef<Set<string>>(new Set());
+
+  useEffect(() => {
+    if (!settingsLoaded) return;
+    if (config.provider !== 'local') return;
+    if (!effectiveBaseUrl) return;
+    if (autoDiscoveredRef.current.has(config.provider)) return;
+    autoDiscoveredRef.current.add(config.provider);
+    onAutoDiscoverLocal();
+  }, [settingsLoaded, config.provider, effectiveBaseUrl, onAutoDiscoverLocal]);
+
+  useEffect(() => {
+    if (!settingsLoaded) return;
+    let cancelled = false;
+    providers
+      .filter((provider) => !providerRequiresApiKey(provider.id))
+      .forEach((provider) => {
+        if (keylessProbedRef.current.has(provider.id)) return;
+        keylessProbedRef.current.add(provider.id);
+        const baseUrl = providerConfigs[provider.id]?.baseUrl
+          || getProviderEndpointForProtocol(provider.id, 'openai')
+          || '';
+        ipcService.invokeDomain<DiscoverModelsResult>(
+          IPC_DOMAINS.PROVIDER,
+          'discover_models',
+          { provider: provider.id, apiKey: '', baseUrl },
+        )
+          .then((result) => {
+            if (!cancelled) {
+              setKeylessReachability((prev) => ({ ...prev, [provider.id]: Boolean(result?.success) }));
+            }
+          })
+          .catch(() => {
+            if (!cancelled) {
+              setKeylessReachability((prev) => ({ ...prev, [provider.id]: false }));
+            }
+          });
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [settingsLoaded, providers, providerConfigs]);
+
+  return {
+    keylessReachability,
+    setKeylessReachable: (providerId: string, reachable: boolean) => {
+      setKeylessReachability((prev) => ({ ...prev, [providerId]: reachable }));
+    },
+  };
 }

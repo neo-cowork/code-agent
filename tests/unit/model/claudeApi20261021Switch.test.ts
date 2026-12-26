@@ -439,7 +439,7 @@ describe('Claude API 2026-10-21 dual-engine switch & server compaction wire capt
 
     it.each([false, true])('ClaudeProvider streaming=%s keeps exact 2023-06-01 headers and JSON body bytes', async (streaming) => {
       const streamField = streaming ? ',"stream":true' : '';
-      const body = `{"model":"claude-sonnet-4-6","max_tokens":64000,"messages":[{"role":"user","content":"ping"}]${streamField}}`;
+      const body = `{"model":"claude-sonnet-4-6","max_tokens":128000,"messages":[{"role":"user","content":"ping"}]${streamField}}`;
       const accept = streaming ? 'text/event-stream' : undefined;
       expectPreSwitchWire(await runLegacyClaude(claudeConfig(), streaming), body, accept);
 

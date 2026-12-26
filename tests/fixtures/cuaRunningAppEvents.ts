@@ -95,3 +95,32 @@ export const RAW_TOOL_CALL_START: Record<'zh' | 'en' | 'noContext', RawToolCallS
     },
   },
 };
+
+export const NOTES_TYPE_TEXT = {
+  id: 'notes-totals-type',
+  name: 'mcp__cua-driver__type_text',
+  arguments: { pid: NOTES_PID, window_id: 7, text: 'Meeting total: 1,280' },
+} as const;
+
+export const RAW_TYPE_TEXT_START: Record<'zh' | 'en', RawToolCallStartEvent> = {
+  zh: {
+    type: 'tool_call_start',
+    data: {
+      ...NOTES_TYPE_TEXT,
+      guiTakeoverDisclosure: { code: 'gui_takeover', app: '备忘录' },
+      targetContext: { kind: 'app', label: '备忘录', iconHint: 'com.apple.Notes' },
+      _index: 0,
+      turnId: 'turn-1',
+    },
+  },
+  en: {
+    type: 'tool_call_start',
+    data: {
+      ...NOTES_TYPE_TEXT,
+      guiTakeoverDisclosure: { code: 'gui_takeover', app: 'Notes' },
+      targetContext: { kind: 'app', label: 'Notes', iconHint: 'com.apple.Notes' },
+      _index: 0,
+      turnId: 'turn-1',
+    },
+  },
+};

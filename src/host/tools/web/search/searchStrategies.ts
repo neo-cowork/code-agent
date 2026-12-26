@@ -282,6 +282,7 @@ async function searchViaCloud(
   }
 
   const response = await fetch(CLOUD_SEARCH_URL, {
+    redirect: 'error',
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify(body),

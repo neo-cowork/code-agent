@@ -18,10 +18,16 @@ import {
 } from './jevJudgeUsageStore.js';
 
 /**
- * 服务端 pin 的判官模型缺省值。必须与 src/shared/constants/jevQuestions.ts 的
- * JEV_MODEL 保持一致（单测钉死）；换版本走 JEV_JUDGE_MODEL env。
+ * 请求没报版本时用的判官模型。已发布的旧客户端（≤ 0.34.2）不带 model，阈值按 1.13 标定，
+ * 所以这里要一直停在 1.13.0，直到旧客户端不再使用。JEV_JUDGE_MODEL env 可强制所有请求用同一版本。
  */
 export const DEFAULT_JEV_JUDGE_MODEL = 'jev-1.13.0';
+
+/**
+ * 客户端可以点名的版本（阈值随客户端发布，所以版本由客户端报）。白名单外一律按缺省值走。
+ * 必须包含 src/shared/constants/jevQuestions.ts 的 JEV_MODEL（单测钉死）。
+ */
+export const ALLOWED_JEV_JUDGE_MODELS: readonly string[] = [DEFAULT_JEV_JUDGE_MODEL, 'jev-1.16.0'];
 
 /**
  * 成本估算用的输入刊例（USD / Mtok）。镜像 src/shared/constants/jevQuestions.ts 的
@@ -132,6 +138,7 @@ export interface JevJudgeHandlerOptions {
 interface JevJudgeRequestShape {
   state: Record<string, unknown>;
   questions: Record<string, unknown>;
+  model: string;
 }
 
 function sendError(res: ControlPlaneResponseLike, statusCode: number, code: string, message: string): void {
@@ -154,12 +161,12 @@ function parseJevJudgeBody(body: unknown): JevJudgeRequestShape | null {
   if (!isRecord(body)) {
     return null;
   }
-  const { state, questions } = body as { state?: unknown; questions?: unknown };
-  // 客户端可能带 model 字段——一律丢弃，模型只认服务端 env（pin 服务端）。
+  const { state, questions, model } = body as { state?: unknown; questions?: unknown; model?: unknown };
   if (!isRecord(state) || !isRecord(questions)) {
     return null;
   }
-  return { state, questions };
+  const requested = typeof model === 'string' && ALLOWED_JEV_JUDGE_MODELS.includes(model) ? model : DEFAULT_JEV_JUDGE_MODEL;
+  return { state, questions, model: requested };
 }
 
 export async function handleJevJudgeRequest(
@@ -229,13 +236,13 @@ export async function handleJevJudgeRequest(
     return;
   }
 
-  // 4) 打上游。key 只从 env 读；模型只从 env 读（缺省 = 与客户端 JEV_MODEL 同版本）。
+  // 4) 打上游。key 只从 env 读；模型 = env 强制值，否则客户端点名的白名单版本，否则缺省值。
   const apiKey = readEnv(env, TYPESAFE_KEY_ENV_NAMES);
   if (!apiKey) {
     sendError(res, 503, 'jev_upstream_unconfigured', 'Upstream judge key is not configured.');
     return;
   }
-  const model = readEnv(env, MODEL_ENV_NAMES) ?? DEFAULT_JEV_JUDGE_MODEL;
+  const model = readEnv(env, MODEL_ENV_NAMES) ?? parsedBody.model;
   const endpoint = readEnv(env, TYPESAFE_ENDPOINT_ENV_NAMES) ?? DEFAULT_JEV_JUDGE_TYPESAFE_ENDPOINT;
   const timeoutMs = readNumberEnv(env, UPSTREAM_TIMEOUT_ENV_NAMES, DEFAULT_JEV_JUDGE_UPSTREAM_TIMEOUT_MS);
 

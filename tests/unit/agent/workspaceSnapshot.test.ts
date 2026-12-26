@@ -10,6 +10,7 @@ import { afterEach, describe, expect, it } from 'vitest';
 import {
   captureWorkspaceSnapshot,
   diffWorkspaceSnapshots,
+  isUnlistedInSnapshot,
 } from '../../../src/host/agent/workspaceSnapshot';
 
 let dirs: string[] = [];
@@ -63,6 +64,23 @@ describe('captureWorkspaceSnapshot / diffWorkspaceSnapshots', () => {
     expect(diffWorkspaceSnapshots(before, after)).toEqual([]);
   });
 
+  it('没扫进去的位置记在 unlisted：跳过的目录、过深的目录、软链', () => {
+    const ws = makeWorkspace();
+    const deep = 'a/b/c/d/e/f/g';
+    mkdirSync(join(ws, deep), { recursive: true });
+    mkdirSync(join(ws, 'out'));
+    symlinkSync(join(ws, 'a'), join(ws, 'link'));
+    const snap = captureWorkspaceSnapshot(ws);
+    expect([...snap.unlisted].sort()).toEqual([deep, 'link', 'out']);
+    expect(isUnlistedInSnapshot(snap, 'out/notes.csv')).toBe(true);
+    expect(isUnlistedInSnapshot(snap, 'outline.csv')).toBe(false);
+    expect(isUnlistedInSnapshot(snap, 'a/notes.csv')).toBe(false);
+    mkdirSync(join(ws, 'cafe\u0301', 'out'), { recursive: true });
+    const accented = captureWorkspaceSnapshot(ws);
+    expect(isUnlistedInSnapshot(accented, 'caf\u00e9/out/notes.csv')).toBe(true);
+    expect(isUnlistedInSnapshot(accented, 'cafe\u0301/out/notes.csv')).toBe(true);
+  });
+
   it('超出 maxEntries → truncated=true（调用方应跳过 diff 防误报）', () => {
     const ws = makeWorkspace();
     for (let i = 0; i < 20; i++) writeFileSync(join(ws, `f${i}.txt`), String(i));
@@ -90,6 +108,13 @@ describe('captureWorkspaceSnapshot / diffWorkspaceSnapshots', () => {
   it('工作目录=家目录 → 拒绝下钻（TCC 护栏），标 truncated 跳过 diff', async () => {
     const { homedir } = await import('os');
     const snap = captureWorkspaceSnapshot(homedir());
+    expect(snap.entries.size).toBe(0);
+    expect(snap.truncated).toBe(true);
+  });
+
+  it('工作目录是家目录的上级 → 同样拒绝下钻', async () => {
+    const { homedir } = await import('os');
+    const snap = captureWorkspaceSnapshot(join(homedir(), '..'));
     expect(snap.entries.size).toBe(0);
     expect(snap.truncated).toBe(true);
   });

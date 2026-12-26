@@ -28,7 +28,57 @@ export function runPreviewFrameDriver(
   }
 
   const { attachHtmlLocalitySelection } = makeSelection();
+  // A fragment in srcdoc otherwise resolves against the embedding app URL.
+  window.addEventListener('click', (event) => {
+    if (selection || event.defaultPrevented || event.button !== 0 || event.metaKey ||
+        event.ctrlKey || event.shiftKey || event.altKey) return;
+    const link = event.target instanceof Element ? event.target.closest('a[href]') : null;
+    const href = link?.getAttribute('href');
+    if (!link || !href?.startsWith('#') || link.hasAttribute('download') ||
+        (link.getAttribute('target') || '_self').toLowerCase() !== '_self' ||
+        document.querySelector('base[href],base[target]')) return;
+    event.preventDefault();
+    let name = href.slice(1);
+    try { name = decodeURIComponent(name); } catch { /* literal percent in an id */ }
+    const target = document.getElementById(name) ??
+      Array.from(document.getElementsByName(name)).find((node) => node.tagName === 'A');
+    if (target) {
+      target.scrollIntoView();
+      target.focus({ preventScroll: true });
+    } else if (!name || name.toLowerCase() === 'top') {
+      window.scrollTo(0, 0);
+    }
+  });
   const reply = (message: object) => window.parent.postMessage({ ...message, revision }, '*');
+  const reportScroll = (type: string) => reply({ type, x: window.scrollX, y: window.scrollY });
+  let scrollPending = false;
+  window.addEventListener('scroll', () => {
+    if (scrollPending) return;
+    scrollPending = true;
+    window.requestAnimationFrame(() => {
+      scrollPending = false;
+      reportScroll('neo-preview-scroll');
+    });
+  }, { passive: true });
+
+  function restoreScroll(x: number, y: number) {
+    const apply = () => window.scrollTo({ left: x, top: y, behavior: 'instant' });
+    const finish = () => {
+      apply();
+      reportScroll('neo-preview-scroll-restored');
+    };
+    window.requestAnimationFrame(() => {
+      apply();
+      if (window.scrollY < y || window.scrollX < x) {
+        const retry = () => window.requestAnimationFrame(finish);
+        if (document.readyState === 'complete') retry();
+        else window.addEventListener('load', retry, { once: true });
+      } else {
+        reportScroll('neo-preview-scroll-restored');
+      }
+    });
+  }
+
   const target = window as Window & { __neoPreviewCapture?: Capture };
   let capture = target.__neoPreviewCapture;
   delete target.__neoPreviewCapture;
@@ -60,6 +110,12 @@ export function runPreviewFrameDriver(
     if (!event.data || typeof event.data !== 'object') return;
     const message = event.data as Record<string, unknown>;
     switch (message.type) {
+      case 'neo-preview-restore-scroll': {
+        const { x, y } = message;
+        if (message.revision === revision && typeof x === 'number' && Number.isFinite(x)
+          && typeof y === 'number' && Number.isFinite(y)) restoreScroll(x, y);
+        break;
+      }
       case 'neo-preview-select':
         if (message.on === false) {
           selection?.destroy();

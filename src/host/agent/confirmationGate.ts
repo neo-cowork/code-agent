@@ -5,6 +5,8 @@
 // 写操作前展示 before/after 预览 + 确认对话框，策略可配置。
 // 复用现有 requestPermission 回调，扩展 PermissionRequest 类型。
 
+import { parse, tokTypes } from 'acorn';
+import { commandEffects } from '../../shared/security/commandEffects';
 import { catalogConnectorToolPhrase } from '../../shared/utils/catalogConnectorToolLabel';
 import * as Diff from 'diff';
 import type {
@@ -12,14 +14,19 @@ import type {
   ConfirmationContext,
   ToolConfirmationConfig,
 } from '../../shared/contract/confirmation';
+import { toolUserLabel } from '../../shared/utils/toolUserLabel';
 import { aggregateEditArgsText } from '../../shared/utils/editToolArgs';
 import { getHostConnectorCopy } from '../../shared/i18n/hostConnectorCopy';
 import { getDelegateSessionPreviewMessages } from '../../shared/i18n/delegateSessionPreview';
 import { getSpawnAgentPreviewMessages } from '../../shared/i18n/spawnAgentPreview';
 import { getToolParamLabel, isHiddenParamEntry, isPathLikeParamKey } from '../../shared/i18n/toolParamLabels';
+import { PARAM_PREVIEW } from '../../shared/constants';
+import { PARAM_PREVIEW_COPY } from '../../shared/i18n/approvalPreview';
+import { isWebActionInput, WEB_ACTION_FIELDS } from '../../shared/utils/webActionPreviewFields';
 import { humanizeToolPath } from '../../shared/utils/humanizeToolPath';
 import { classifyToolPath } from '../tools/utils/toolPathKind';
 import { buildMemoryDraftPreview } from './memoryDraftPreview';
+import { capParamText, describeParamValue, isHostOnlyDetail } from './genericParamPreview';
 import { getHostUiLocale, type HostUiLocale } from '../config/hostUiLocale';
 import { canonicalizeCommand } from '../security/canonicalizeCommand';
 import { hasRmRecursiveOrForce } from '../../shared/rmDangerFlags';
@@ -28,6 +35,7 @@ import { isBashToolName } from '../tools/toolNames';
 import { resolveSubagentUserLabel } from './resolveSubagentUserLabel';
 import { resolveAgent } from './agentRegistry';
 import { relativizeWorkspacePaths } from './workspacePathDisplay';
+import { getTask } from '../services/planning/taskStore';
 import { createLogger } from '../services/infra/logger';
 import { getDatabase } from '../services/core/databaseService';
 
@@ -58,17 +66,32 @@ const DANGEROUS_TOOLS = new Set([
   'reminders_delete',
 ]);
 
-// 高风险 bash 命令模式
-const HIGH_RISK_PATTERNS = [
-  /git\s+(push|reset|rebase|merge)/,
-  /sudo\s/,
-  /chmod\s/,
-  /chown\s/,
-  /mv\s.*\//,
-  />\s*\//,
-  /npm\s+(publish|deprecate)/,
-  /docker\s+(rm|rmi|stop|kill)/,
-];
+// The shell cannot expand a single quoted argument. Ignore only closing
+// delimiters confirmed by the JS parser, never redirects in strings or templates.
+function redirectSource(original: string, canonical: string): string {
+  if (!canonical.includes('>/')) return canonical;
+  const script = /^\s*node\s+(?:-e|--eval)\s+'([^']*)'\s*$/u.exec(original)?.[1];
+  if (!script) return canonical;
+  const characters = script.split('');
+  try {
+    parse(script, {
+      ecmaVersion: 'latest',
+      onToken(token) {
+        if (token.type !== tokTypes.regexp) return;
+        const end = script.lastIndexOf('/', token.end - 1);
+        if (characters[end - 1] === '>') characters[end] = ' ';
+      },
+    });
+  } catch {
+    return canonical;
+  }
+  const filtered = canonicalizeCommand("node -e '" + characters.join('') + "'");
+  return filtered.parsingFailed ? canonical : filtered.command;
+}
+
+function stripNullDeviceRedirects(source: string): string {
+  return source.replace(/>\s*\/dev\/null(?=\s|$|[;&|)])/g, ' ');
+}
 
 function normalizeString(value: unknown): string {
   return typeof value === 'string' ? value.trim() : '';
@@ -120,6 +143,74 @@ const DEFAULT_CONFIG: ToolConfirmationConfig = {
   overrides: {},
 };
 
+const TASK_STATUS_LABELS: Record<HostUiLocale, Record<string, string>> = {
+  zh: {
+    pending: '待开始',
+    in_progress: '进行中',
+    completed: '已完成',
+    blocked: '受阻',
+    cancelled: '已取消',
+    deleted: '已删除',
+    needs_decision: '待你决定',
+    user_action: '需要你操作',
+  },
+  en: {
+    pending: 'Pending',
+    in_progress: 'In progress',
+    completed: 'Completed',
+    blocked: 'Blocked',
+    cancelled: 'Cancelled',
+    deleted: 'Deleted',
+    needs_decision: 'Needs decision',
+    user_action: 'Needs your action',
+  },
+};
+
+function formatTaskStatusLabel(status: unknown, locale: HostUiLocale): string | undefined {
+  if (typeof status !== 'string' || !status.trim()) return undefined;
+  return TASK_STATUS_LABELS[locale][status.trim()] ?? status.trim();
+}
+
+function summarizeValidationSteps(steps: unknown, locale: HostUiLocale): { count: number; detail?: string } {
+  if (!Array.isArray(steps) || steps.length === 0) return { count: 0 };
+  const descriptions: string[] = [];
+  for (const rawStep of steps.slice(0, 3)) {
+    if (!rawStep || typeof rawStep !== 'object') continue;
+    const step = rawStep as { label?: unknown; action?: { type?: unknown } };
+    const label = typeof step.label === 'string' && step.label.trim() ? step.label.trim() : undefined;
+    if (label) {
+      descriptions.push(label);
+      continue;
+    }
+    const actionType = typeof step.action?.type === 'string' ? step.action.type : '';
+    const mapZh: Record<string, string> = {
+      click: '点击页面元素',
+      'click-selector': '点击控件',
+      hover: '悬停检查',
+      type: '输入内容',
+      press: '按键交互',
+      wait: '等待渲染',
+    };
+    const mapEn: Record<string, string> = {
+      click: 'Click element',
+      'click-selector': 'Click control',
+      hover: 'Hover element',
+      type: 'Type text',
+      press: 'Press key',
+      wait: 'Wait for render',
+    };
+    const base = (locale === 'en' ? mapEn[actionType] : mapZh[actionType]) || actionType;
+    if (base) descriptions.push(base);
+  }
+  const suffix = steps.length > 3
+    ? (locale === 'en' ? ` (+${steps.length - 3} more)` : ` 等共 ${steps.length} 步`)
+    : '';
+  return {
+    count: steps.length,
+    detail: descriptions.length > 0 ? `${descriptions.join(locale === 'en' ? ', ' : '、')}${suffix}` : undefined,
+  };
+}
+
 export class ConfirmationGate {
   private config: ToolConfirmationConfig;
   /** sessionId -> (toolNameOrPattern -> 批准时刻)。台账（N-PERM-GRANT-LEDGER）要显示日期。 */
@@ -165,7 +256,7 @@ export class ConfirmationGate {
   buildPreview(
     toolName: string,
     params: Record<string, unknown>,
-    options: { workspaceRoot?: string; delegationTargetTitle?: string } = {},
+    options: { workspaceRoot?: string; delegationTargetTitle?: string; sessionId?: string } = {},
   ): ConfirmationPreview | undefined {
     switch (toolName) {
       case 'edit_file':
@@ -177,6 +268,7 @@ export class ConfirmationGate {
         const newStr = editText.newText;
         const filePath = (params.file_path || params.path) as string | undefined;
 
+        const summary = `${toolUserLabel(toolName, getHostUiLocale())} ${filePath || '(unknown)'}`;
         if (oldStr && newStr) {
           const diff = Diff.createPatch(
             filePath || 'file',
@@ -190,12 +282,12 @@ export class ConfirmationGate {
             before: oldStr.substring(0, 500),
             after: newStr.substring(0, 500),
             diff,
-            summary: `编辑文件 ${filePath || '(unknown)'}`,
+            summary,
           };
         }
         return {
           type: 'generic',
-          summary: `编辑文件 ${filePath || '(unknown)'}`,
+          summary,
         };
       }
 
@@ -384,36 +476,109 @@ export class ConfirmationGate {
         };
       }
 
+      case 'task_create':
+      case 'task_update':
+      case 'TaskManager': {
+        const locale = getHostUiLocale();
+        const taskId = typeof params.taskId === 'string' ? params.taskId.trim() : '';
+        const existing = taskId && options.sessionId ? getTask(options.sessionId, taskId) : undefined;
+        const subject = normalizeString(params.subject) || existing?.subject || '';
+        const statusLabel = formatTaskStatusLabel(params.status, locale);
+        const description = normalizeString(params.description);
+        const lines: string[] = [];
+        if (subject) pushDetail(lines, locale === 'en' ? 'Task' : '任务事项', subject);
+        if (statusLabel) pushDetail(lines, locale === 'en' ? 'Status' : '更新状态', statusLabel);
+        if (description) pushDetail(lines, locale === 'en' ? 'Details' : '说明', description.slice(0, 120));
+        const isCreate = toolName === 'task_create' || params.action === 'create';
+        const summary = locale === 'en'
+          ? (isCreate
+            ? (subject ? `Create task "${subject}"` : 'Create task item')
+            : (subject && statusLabel ? `Update task "${subject}" → ${statusLabel}` : subject ? `Update task "${subject}"` : 'Update task list'))
+          : (isCreate
+            ? (subject ? `创建任务「${subject}」` : '创建会话任务')
+            : (subject && statusLabel ? `更新任务「${subject}」为「${statusLabel}」` : subject ? `更新任务「${subject}」` : '更新会话任务清单'));
+        return {
+          type: 'generic',
+          summary,
+          ...(lines.length > 0 ? { diff: lines.join('\n') } : {}),
+        };
+      }
+
+      case 'validate_html_in_app': {
+        const locale = getHostUiLocale();
+        const rawHtmlPath = typeof params.htmlPath === 'string' ? params.htmlPath.trim() : '';
+        const displayFile = rawHtmlPath
+          ? relativizeWorkspacePaths(redactCommandSecrets(rawHtmlPath), options.workspaceRoot)
+          : (locale === 'en' ? 'inline HTML' : '内联网页');
+        const stepSummary = summarizeValidationSteps(params.steps, locale);
+        const lines: string[] = [];
+        pushDetail(lines, locale === 'en' ? 'Target file' : '验证文件', displayFile);
+        pushDetail(
+          lines,
+          locale === 'en' ? 'Purpose' : '验证操作',
+          locale === 'en'
+            ? `Run ${stepSummary.count || 1} isolated in-app preview check(s) without accessing your browser tabs`
+            : `在应用内隔离预览框执行 ${stepSummary.count || 1} 步页面交互检查（不访问你的浏览器标签页）`,
+        );
+        if (stepSummary.detail) {
+          pushDetail(lines, locale === 'en' ? 'Steps' : '检查步骤', stepSummary.detail.slice(0, 140));
+        }
+        return {
+          type: 'generic',
+          summary: locale === 'en'
+            ? `Validate ${displayFile} in isolated preview`
+            : `在隔离预览中验证 ${displayFile}`,
+          diff: lines.join('\n'),
+        };
+      }
+
       default: {
         const locale = getHostUiLocale();
-        // 浏览器网页操作卡与目录连接器卡的渲染端按原始键名解析逐行预览，保持原格式（web_action 行归另一单）。
-        const keepRawKeys = /^browser(?:$|[_.])/iu.test(toolName) || catalogConnectorToolPhrase(toolName) !== undefined;
-        const entries: Array<{ pathLike: boolean; jsonLike: boolean; line: string }> = [];
+        // 浏览器网页操作卡与目录连接器卡的渲染端按原始键名解析逐行预览，保持原格式。
+        const browser = /^browser(?:$|[_.])/iu.test(toolName);
+        const keepRawKeys = browser || catalogConnectorToolPhrase(toolName) !== undefined;
+        const entries: Array<{ key: string; rank: number; line: string }> = [];
         for (const [key, rawValue] of Object.entries(params)) {
-          if (typeof rawValue !== 'string') continue;
-          const trimmed = rawValue.trim();
-          if (!trimmed || isHiddenParamEntry(key, trimmed)) continue;
+          if (browser ? typeof rawValue !== 'string' || key === 'tabId' : rawValue === undefined || isHostOnlyDetail(key)) continue;
+          if (typeof rawValue !== 'string') {
+            const text = describeParamValue(key, rawValue, locale, options.workspaceRoot);
+            if (!text) continue;
+            entries.push({
+              key, rank: typeof rawValue === 'object' ? 2 : 3,
+              line: `${keepRawKeys ? key : getToolParamLabel(key, locale)}: ${text}`,
+            });
+            continue;
+          }
+          const literal = browser && isWebActionInput(key);
+          const content = literal ? rawValue : rawValue.trim();
+          if (!content || (!literal && isHiddenParamEntry(key, content))) continue;
           const pathLike = isPathLikeParamKey(key);
-          let value = redactCommandSecrets(trimmed);
+          let value = redactCommandSecrets(content);
           if (pathLike) {
-            const display = value === trimmed ? classifyToolPath(trimmed) : undefined;
+            const display = value === content ? classifyToolPath(content) : undefined;
             value = display
-              ? humanizeToolPath(trimmed, locale, display)
+              ? humanizeToolPath(content, locale, display)
               : relativizeWorkspacePaths(value, options.workspaceRoot);
           }
-          const safeVal = isSensitiveLogKey(key) ? '***REDACTED***' : value.slice(0, 120);
+          const safeVal = isSensitiveLogKey(key) ? '***REDACTED***'
+            : browser ? value.slice(0, PARAM_PREVIEW.TEXT_MAX_CHARS)
+              : capParamText(value, PARAM_PREVIEW.TEXT_MAX_CHARS, locale);
           entries.push({
-            pathLike,
-            jsonLike: /^[{[]/.test(trimmed),
+            key,
+            rank: pathLike ? 0 : /^[{[]/.test(content) ? 2 : 1,
             line: `${keepRawKeys ? key : getToolParamLabel(key, locale)}: ${safeVal.replace(/\r?\n/g, '\n  ')}`,
           });
         }
-        const rank = (e: { pathLike: boolean; jsonLike: boolean }) => (e.pathLike ? 0 : e.jsonLike ? 2 : 1);
         const lines = entries
           .map((e, i) => ({ e, i }))
-          .sort((a, b) => rank(a.e) - rank(b.e) || a.i - b.i)
-          .slice(0, 3)
+          .sort((a, b) => a.e.rank - b.e.rank || a.i - b.i)
+          // Keep the usual three lines, plus any input, task or target displaced by browser metadata.
+          .filter(({ e }, index) => index < PARAM_PREVIEW.MAX_LINES || (browser && Object.hasOwn(WEB_ACTION_FIELDS, e.key)))
           .map(x => x.e.line);
+        if (!browser && entries.length > lines.length) {
+          const copy = PARAM_PREVIEW_COPY[locale];
+          lines.push(`${copy.moreLabel}: ${copy.moreItems(entries.length - lines.length)}`);
+        }
         return {
           type: 'generic',
           summary: catalogConnectorToolPhrase(toolName) ?? `执行工具 ${toolName}`,
@@ -434,10 +599,11 @@ export class ConfirmationGate {
     if (isBashToolName(toolName)) {
       const command = (params.command as string) || '';
       const canonical = canonicalizeCommand(command);
+      const filteredRedirectSource = stripNullDeviceRedirects(redirectSource(command, canonical.command));
       if (
         canonical.parsingFailed
         || hasRmRecursiveOrForce(canonical.command)
-        || HIGH_RISK_PATTERNS.some(p => p.test(canonical.command))
+        || commandEffects(canonical.command, filteredRedirectSource).length > 0
       ) {
         return 'high';
       }

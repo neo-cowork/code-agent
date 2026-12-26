@@ -28,6 +28,7 @@ import { useLocalizeRole } from '../../../hooks/useLocalizeRole';
 import { localizeBuiltinRoleCopy } from '@shared/localizeBuiltinRoleCopy';
 import { getJobDisplayName } from '../cron/builtinJobDisplay';
 import * as projectClient from '../../../services/projectClient';
+import { resolveRoleName } from '../../../stores/roleLabelsStore';
 import * as rolesClient from '../../../services/rolesClient';
 import { cronClient } from '../../../services/cronClient';
 import ipcService from '../../../services/ipcService';
@@ -46,6 +47,8 @@ export interface ProjectConfigRailProps {
   onRefreshDetail: () => void;
   /** 成员第五卡（仅云空间注入；不注入 = 四卡，不渲染成员卡位） */
   membersContent?: React.ReactNode;
+  /** Isolated Copies & Changes card injected by ProjectSpaceView */
+  worktreesContent?: React.ReactNode;
 }
 
 const COLLAPSE_STORAGE_KEY = 'projectSpace.configRailCollapsed';
@@ -70,6 +73,7 @@ export const ProjectConfigRail: React.FC<ProjectConfigRailProps> = ({
   detail,
   onRefreshDetail,
   membersContent,
+  worktreesContent,
 }) => {
   const { t, language } = useI18n();
   const localizeRole = useLocalizeRole();
@@ -115,14 +119,14 @@ export const ProjectConfigRail: React.FC<ProjectConfigRailProps> = ({
         const localized = localizeRole(entry.roleId, { name: entry.displayName ?? '', profession: entry.profession });
         return {
           id: entry.roleId,
-          label: entry.displayName ? localized.name : entry.roleId,
+          label: resolveRoleName(entry, language),
           description: localizeBuiltinRoleCopy(entry.roleId, { description: entry.description }, language).description || undefined,
           icon: entry.icon,
           profession: localized.profession || undefined,
         };
       })))
       .catch(() => setRoleOptions([]));
-  }, [localizeRole]);
+  }, [localizeRole, language]);
 
   const nativeConnectorDescriptions = ps.nativeConnectorDescriptions as Record<string, string | undefined>;
   const loadConnectors = useCallback(() => {
@@ -179,7 +183,7 @@ export const ProjectConfigRail: React.FC<ProjectConfigRailProps> = ({
   // 已选 chip 也用 displayName（roles 目录未加载到时回落裸 roleId）
   const expertSelected = (detail?.roles ?? []).map((link) => ({
     id: link.roleId,
-    label: roleOptions.find((option) => option.id === link.roleId)?.label ?? link.roleId,
+    label: roleOptions.find((option) => option.id === link.roleId)?.label ?? resolveRoleName(link.roleId, language),
   }));
   const expertOptions = roleOptions.filter((option) => !selectedRoleIds.has(option.id));
   const handleAddExpert = (roleId: string) => {
@@ -428,6 +432,7 @@ export const ProjectConfigRail: React.FC<ProjectConfigRailProps> = ({
         />
         {/* 成员第五卡：仅云空间注入（卡位语义与四卡一致，卡内「邀请」走页头同一 Modal） */}
         {membersContent}
+        {worktreesContent}
       </div>
       {/* 信任确认：复用既有完整评估弹窗；requireDangerousItems=false —— 撞的是「未信任/失效」本身，
           零危险项也要给确认机会（与技能设置页同一档语义） */}

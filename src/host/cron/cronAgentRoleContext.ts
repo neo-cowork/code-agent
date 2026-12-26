@@ -1,5 +1,7 @@
 import type { AgentRunOptions } from '../research/types';
 import { resolveAgent } from '../agent/agentRegistry';
+import { buildRoleCalendarPermissionContext } from '../app/roleCalendarPermissionContext';
+import { buildRoleMailPermissionContext } from '../app/roleMailPermissionContext';
 import { resolveRoleToolBoundary, toRoleBoundaryRunAllowlist } from '../services/roleAssets/rolePersonalization';
 
 type CronAgentRunOptions = Pick<AgentRunOptions, 'mode' | 'agentOverrideId' | 'turnSystemContext' | 'allowedToolNames'>;
@@ -24,11 +26,17 @@ export async function buildCronAgentRunOptions(
 
   const role = resolveAgent(roleId);
   const toolBoundary = role ? resolveRoleToolBoundary(roleId, role.tools) : null;
+  const roleMailPermissionBlock = await buildRoleMailPermissionContext({
+    roleId,
+    roleTools: role?.tools,
+    source: 'cron',
+  });
+  const calendarBlock = buildRoleCalendarPermissionContext(roleId, role?.tools);
   console.error(`[CronService] agent 以角色身份跑 role=${roleId}（已注入 role context）`);
   return {
     mode: 'normal',
     agentOverrideId: roleId,
-    turnSystemContext: [contextBlock],
+    turnSystemContext: [contextBlock, roleMailPermissionBlock, calendarBlock].filter(block => block !== null),
     ...(toolBoundary ? { allowedToolNames: toRoleBoundaryRunAllowlist(toolBoundary.allowedTools) } : {}),
   };
 }

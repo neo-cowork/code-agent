@@ -26,6 +26,7 @@ import {
   type ParsedShellCommand,
   type SegmentTerminator,
 } from './commandParse';
+import { curlSendsLocalData, httpArgsSend } from './commandReach';
 import {
   rmIsContainedInWorkspace,
   type RecursiveRmPathContext,
@@ -97,6 +98,8 @@ const UNCONDITIONALLY_SAFE = new Set([
   'seq', 'yes',
   // 数学
   'bc',
+  // 字体查询（只读）
+  'fc-list',
 ]);
 
 // ----------------------------------------------------------------------------
@@ -129,6 +132,15 @@ const CONDITIONALLY_SAFE: Record<string, SafetyChecker> = {
 
   // The command and additional operands come from argv/stdin, even with no flags.
   xargs: () => 'delegated',
+
+  // Read-only version / capability queries for common media/OCR/font utilities.
+  ffmpeg: (args) => args.length === 1 && (args[0] === '-version' || args[0] === '--version'),
+  ffprobe: (args) => args.length === 1 && (args[0] === '-version' || args[0] === '--version'),
+  tesseract: (args) => args.length === 1 && (args[0] === '--version' || args[0] === '-v' || args[0] === '--list-langs'),
+  magick: (args) => args.length === 1 && (args[0] === '--version' || args[0] === '-version'),
+  soffice: (args) => args.length === 1 && args[0] === '--version',
+  pdftoppm: (args) => args.length === 1 && args[0] === '-v',
+  gs: (args) => args.length === 1 && (args[0] === '--version' || args[0] === '-v'),
 
   // find: 安全，除非有副作用操作
   find: (args) => !args.some(a =>
@@ -207,12 +219,9 @@ const CONDITIONALLY_SAFE: Record<string, SafetyChecker> = {
   // base64: 不带 -o/--output 是安全的（只输出到 stdout）
   base64: (args) => !args.some(a => a === '-o' || a.startsWith('--output')),
 
-  // curl: 不带 -o/-O/-d/--data/--upload 是安全的（只 GET 到 stdout）
-  curl: (args) => !args.some(a =>
-    ['-o', '-O', '-d', '--data', '--upload-file', '-T', '-X', '--request'].includes(a)
-      // POST/PUT/DELETE 等不是只读
-      || (a === '-X' || a === '--request')
-  ),
+  // curl: 只有 GET 到 stdout 是安全的；上传、提交、改请求方法、落盘（含连写）都不算
+  curl: (args) => !httpArgsSend(args) && !curlSendsLocalData(args)
+    && !args.some((a) => /^(?:-[^-]*[oODcdFTX]|--(?:output|remote-name|dump-header|cookie-jar|trace))/.test(a)),
 
   // wget: 版本查询，或 -q -O - 管道模式安全
   wget: (args) => args[0] === '--version'
@@ -277,6 +286,74 @@ export function lenientCompoundSegments(
  */
 export function commandWords(command: string): string[] | null {
   return commandWordsFromParse(command);
+}
+
+function isLoopbackHost(host: string): boolean {
+  const normalized = host.trim().toLowerCase().replace(/^\[|\]$/g, '');
+  return normalized === 'localhost' || normalized === '127.0.0.1' || normalized === '::1';
+}
+
+function isCurlReadOnlyDiscardOrStdout(args: readonly string[]): boolean {
+  if (httpArgsSend(args) || curlSendsLocalData(args)) return false;
+  for (let index = 0; index < args.length; index += 1) {
+    const arg = args[index];
+    if (arg === '-o' || arg === '--output') {
+      const target = args[index + 1];
+      if (target !== '/dev/null') return false;
+      index += 1;
+      continue;
+    }
+    if (arg.startsWith('--output=')) {
+      if (arg.slice('--output='.length) !== '/dev/null') return false;
+      continue;
+    }
+    if (/^-[^-]*o/.test(arg) && !arg.startsWith('--')) {
+      const idx = arg.indexOf('o');
+      const attached = arg.slice(idx + 1);
+      const target = attached || args[index + 1];
+      if (target !== '/dev/null') return false;
+      if (!attached) index += 1;
+      continue;
+    }
+    if (/^(?:-[^-]*[ODcdFTX]|--(?:remote-name|dump-header|cookie-jar|trace))/.test(arg)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+/**
+ * True when the command is strictly a read-only HTTP probe against a loopback address
+ * (e.g. `curl -I http://127.0.0.1:8765/page.html` or `curl -sS -o /dev/null -w '%{http_code}' http://localhost:...`).
+ * Approval is STILL required (egress_private_host stays active), but callers can show accurate
+ * network-probe copy instead of warning about overwriting the local OS/project.
+ */
+function isReadOnlyLoopbackHttpProbe(command: string, host: string): boolean {
+  if (!isLoopbackHost(host)) return false;
+  if (hasOutputRedirection(command)) return false;
+  const parsed = parseShellCommand(command);
+  if (parsed.parsingFailed || parsed.trailingOperator || parsed.uncertain.length > 0) return false;
+  if (parsed.writeTargets.some((target) => target.path !== '/dev/null')) return false;
+  const executions = qualificationExecutions(command);
+  if (!executions || executions.length === 0) return false;
+  let sawHttpProbe = false;
+  for (const execution of executions) {
+    if (execution.program === 'curl') {
+      if (!isCurlReadOnlyDiscardOrStdout(execution.args)) return false;
+      sawHttpProbe = true;
+      continue;
+    }
+    if (execution.program === 'wget') {
+      if (!CONDITIONALLY_SAFE.wget(execution.args)) return false;
+      sawHttpProbe = true;
+      continue;
+    }
+    if (UNCONDITIONALLY_SAFE.has(execution.program)) continue;
+    const checker = CONDITIONALLY_SAFE[execution.program];
+    if (checker?.(execution.args) === true) continue;
+    return false;
+  }
+  return sawHttpProbe;
 }
 
 /**
@@ -597,12 +674,22 @@ export function validateCommand(
     if (egress) {
       securityFlags.push(
         egress.kind === 'private-host' ? 'egress_private_host' : 'egress_unresolvable_target');
+      const loopbackReadOnly = egress.kind === 'private-host'
+        && securityFlags.length === 1
+        && isReadOnlyLoopbackHttpProbe(command ?? '', egress.host);
+      if (loopbackReadOnly) {
+        securityFlags.push('egress_loopback_readonly');
+      }
       if (riskOrder.indexOf('high') > riskOrder.indexOf(highestRisk)) {
         highestRisk = 'high';
-        blockReason = egress.kind === 'private-host'
-          ? `Network command destination is a private/loopback/metadata host: ${egress.host}`
-          : `Network command '${egress.tool}' destination is not resolvable from the command text`;
-        suggestion = 'Confirm the destination; private network and cloud metadata endpoints require explicit approval';
+        blockReason = loopbackReadOnly
+          ? `Read-only HTTP request to local loopback host: ${egress.host}`
+          : egress.kind === 'private-host'
+            ? `Network command destination is a private/loopback/metadata host: ${egress.host}`
+            : `Network command '${egress.tool}' destination is not resolvable from the command text`;
+        suggestion = loopbackReadOnly
+          ? 'Confirm the local service target before checking its HTTP response'
+          : 'Confirm the destination; private network and cloud metadata endpoints require explicit approval';
       }
     }
   }

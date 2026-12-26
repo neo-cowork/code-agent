@@ -1,3 +1,5 @@
+import { requestedOutputs } from './requestedOutputs';
+import { getFileMutationActorId } from '../../tools/modules/file/fileMutationIdentity';
 import type { ToolCall, ToolResult } from '../../../shared/contract';
 import { existsSync, statSync } from 'fs';
 import path from 'path';
@@ -118,22 +120,18 @@ export function getSearchToReadPreflightBlock(
   const targetPath = getToolFilePath(toolCall, ctx.workingDirectory);
   if (!targetPath) return null;
 
-  if (toolCall.name === 'Write') {
-    try {
-      const stats = statSync(targetPath);
-      if (!stats.isFile()) return null;
-    } catch {
-      // New files and missing targets are not constrained by search-to-read.
-      return null;
-    }
-  } else if (!existsSync(targetPath)) {
-    return null;
-  }
-
-  if (fileReadTracker.hasBeenRead(targetPath)) return null;
-
   const candidate = searchCandidatesBySession.get(sessionKey(ctx))?.get(targetPath);
   if (!candidate) return null;
+
+  try {
+    const stats = statSync(targetPath);
+    if (toolCall.name === 'Write' && !stats.isFile()) return null;
+    // Use identity and observed versions here. The mutation also checks the full content digest.
+    const actorId = getFileMutationActorId({ sessionId: ctx.sessionId, agentId: ctx.agentId?.trim() || 'primary' });
+    if (actorId && fileReadTracker.hasCurrentRead(targetPath, actorId, stats)) return null;
+  } catch {
+    if (!existsSync(targetPath)) return null;
+  }
 
   return {
     code: 'READ_REQUIRED_AFTER_SEARCH',
@@ -153,17 +151,27 @@ export function getSearchToReadPreflightBlock(
 
 export function activateForceFinalResponse(ctx: RuntimeContext, reason: string): void {
   if (ctx.control.forceFinalResponseReason) return;
-  const readLoopEvidenceRequirement = reason.startsWith('连续只读操作达到硬阈值')
-    ? 'Your final reply must name which evidence is missing and state whether a file was produced. If no file was produced, say so explicitly.'
+  if (reason === 'observation_stall') {
+    ctx.control.forceFinalResponse(reason, 'Use only the observations already available. Report the last known state in one plain sentence. Do not use tools or mention internal instructions.');
+    return;
+  }
+  const readLoop = reason.startsWith('连续只读操作达到硬阈值');
+  const readLoopEvidenceRequirement = readLoop
+    ? 'Start your final reply by saying the reading was cut off before it finished, and name what is still unread. ' +
+      'Any total or count covers only the items read: label it a partial subtotal of the items read, never under a heading such as "Total". ' +
+      'Your final reply must name which evidence is missing and state whether a file was produced. If no file was produced, say so explicitly.'
     : '';
   ctx.control.forceFinalResponse(reason, [
     '<force-final-response reason="read-loop-hard-limit">',
-    'The runtime has stopped further tool use because the session entered a repeated read loop.',
+    readLoop
+      ? 'The runtime has stopped further tool use: reads kept returning nothing new, or this run used up its reading budget.'
+      : 'The runtime has stopped further tool use because the session entered a repeated read loop.',
     'Use only the file evidence already present in tool results and persistent context.',
     'Do not call any tool, do not switch to Bash/Python/Grep to re-read, and do not ask the user to repeat context.',
     'Do not emit tool-call markup or function-call syntax of any kind (no <longcat_tool_call>, <tool_call>, or JSON call blocks) — plain prose only.',
     'If exact evidence is missing, say which evidence is missing instead of inventing it.',
     readLoopEvidenceRequirement,
+    requestedOutputs(ctx.messages?.findLast(message => message.role === 'user' && !message.isMeta)?.content ?? ''),
     'Produce the final answer now.',
     '</force-final-response>',
   ].filter(Boolean).join('\n'));

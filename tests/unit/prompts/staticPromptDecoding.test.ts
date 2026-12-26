@@ -22,6 +22,17 @@ import { IDENTITY_PROMPT, MEMORY_SYSTEM } from '../../../src/host/prompts/identi
 import { TOOLS_PROMPT } from '../../../src/host/prompts/base';
 
 const ALWAYS_ON = `${IDENTITY_PROMPT}\n${TOOLS_PROMPT}`;
+it('keeps HTML handoffs and final replies readable', () => {
+  const style = ALWAYS_ON.split('</output_style>')[0];
+  expect(style).toContain('HTML reports and replies: explain checks simply.');
+  expect(style).toContain('开启“减少动态效果”后，圆点会停止闪动。');
+  expect(ALWAYS_ON).toContain('Explain visible reduced-motion effects if implemented.');
+  expect(ALWAYS_ON).toContain('No CSS names, tools, test output or line numbers unless asked about code.');
+  expect(ALWAYS_ON).toContain('[打开预览](!preview:pomodoro.html)');
+  expect(ALWAYS_ON).toContain('[Open](!open:Makefile)');
+  expect(ALWAYS_ON).toContain('%20 for spaces');
+});
+
 const estimateTokens = (t: string) => Math.ceil(t.length / 4);
 
 describe('常驻层：编程独占的断言必须清掉', () => {

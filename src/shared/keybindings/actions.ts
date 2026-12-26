@@ -3,8 +3,6 @@ import type { KeybindingDefinition } from './types';
 export const KEYBINDING_DEFINITIONS = [
   {
     id: 'app.toggle',
-    label: '打开/隐藏应用',
-    description: '从系统任意位置唤起或隐藏主窗口',
     category: 'global',
     scope: 'global',
     configurable: true,
@@ -14,8 +12,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'app.quickAsk',
-    label: '快速提问',
-    description: '唤起轻量输入框，快速向当前 Agent 提问',
     category: 'global',
     scope: 'global',
     configurable: true,
@@ -25,8 +21,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'session.new',
-    label: '新建会话',
-    description: '创建一个新的对话会话',
     category: 'global',
     scope: 'session',
     configurable: true,
@@ -35,8 +29,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'voice.callToggle',
-    label: '拨打/挂断实时通话',
-    description: '从系统任意位置唤起应用并拨打实时通话，通话中再次触发则挂断',
     category: 'global',
     scope: 'global',
     configurable: true,
@@ -46,8 +38,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'voice.toggle',
-    label: '语音输入',
-    description: '开始或停止语音输入',
     category: 'global',
     scope: 'global',
     configurable: true,
@@ -56,8 +46,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'appshot.capture',
-    label: '截图问答',
-    description: '捕捉当前屏幕或窗口并送入会话',
     category: 'global',
     scope: 'global',
     configurable: true,
@@ -67,8 +55,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'composer.send',
-    label: '发送消息',
-    description: '发送当前输入内容',
     category: 'sessionEditing',
     scope: 'composer',
     configurable: true,
@@ -77,8 +63,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'composer.newline',
-    label: '换行',
-    description: '在输入框中插入换行',
     category: 'sessionEditing',
     scope: 'composer',
     configurable: true,
@@ -87,8 +71,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'composer.focus',
-    label: '聚焦输入框',
-    description: '把焦点移动到消息输入框',
     category: 'sessionEditing',
     scope: 'composer',
     configurable: true,
@@ -97,8 +79,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'composer.slashMenu',
-    label: '打开 Slash 菜单',
-    description: '在输入区打开命令提示菜单',
     category: 'sessionEditing',
     scope: 'composer',
     configurable: true,
@@ -107,8 +87,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'commandPalette.open',
-    label: '打开命令面板',
-    description: '搜索和执行应用命令',
     category: 'sessionEditing',
     scope: 'session',
     configurable: true,
@@ -117,8 +95,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'sessionSearch.open',
-    label: '搜索会话',
-    description: '搜索并打开会话',
     category: 'sessionEditing',
     scope: 'session',
     configurable: true,
@@ -127,8 +103,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'session.stop',
-    label: '停止生成',
-    description: '停止当前运行中的任务',
     category: 'sessionEditing',
     scope: 'session',
     configurable: true,
@@ -137,8 +111,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'session.continue',
-    label: '继续任务',
-    description: '继续上一段可恢复的任务',
     category: 'sessionEditing',
     scope: 'session',
     configurable: true,
@@ -147,8 +119,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'session.retry',
-    label: '重试上一步',
-    description: '重新生成最后一条助手回复',
     category: 'sessionEditing',
     scope: 'session',
     configurable: true,
@@ -159,8 +129,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'session.compact',
-    label: '压缩上下文',
-    description: '手动触发上下文压缩',
     category: 'sessionEditing',
     scope: 'session',
     configurable: true,
@@ -170,8 +138,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'session.clear',
-    label: '清空当前对话',
-    description: '清除当前会话消息，需要通过命令确认，不默认占用热键',
     category: 'sessionEditing',
     scope: 'session',
     configurable: true,
@@ -181,8 +147,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'session.previous',
-    label: '上一个会话',
-    description: '切换到上一个会话',
     category: 'sessionEditing',
     scope: 'session',
     configurable: true,
@@ -191,8 +155,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'session.next',
-    label: '下一个会话',
-    description: '切换到下一个会话',
     category: 'sessionEditing',
     scope: 'session',
     configurable: true,
@@ -201,8 +163,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'session.moveToBackground',
-    label: '移至后台',
-    description: '将当前运行中的会话移至后台并开启新会话',
     category: 'sessionEditing',
     scope: 'session',
     configurable: true,
@@ -211,8 +171,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'settings.open',
-    label: '打开设置',
-    description: '打开应用设置',
     category: 'settings',
     scope: 'settings',
     configurable: true,
@@ -221,8 +179,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'artifacts.open',
-    label: '打开 Artifacts',
-    description: '打开当前会话的交付物面板',
     category: 'delivery',
     scope: 'artifact',
     configurable: true,
@@ -231,8 +187,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'artifacts.preview',
-    label: '预览交付物',
-    description: '预览当前交付物',
     category: 'delivery',
     scope: 'artifact',
     configurable: true,
@@ -241,8 +195,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'artifacts.export',
-    label: '导出交付物',
-    description: '导出当前交付物',
     category: 'delivery',
     scope: 'artifact',
     configurable: true,
@@ -251,8 +203,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'artifacts.copy',
-    label: '复制交付物',
-    description: '复制当前交付物内容',
     category: 'delivery',
     scope: 'artifact',
     configurable: true,
@@ -261,8 +211,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'artifacts.previousVersion',
-    label: '上一个交付物版本',
-    description: '切换到上一个交付物版本',
     category: 'delivery',
     scope: 'artifact',
     configurable: true,
@@ -271,8 +219,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'artifacts.nextVersion',
-    label: '下一个交付物版本',
-    description: '切换到下一个交付物版本',
     category: 'delivery',
     scope: 'artifact',
     configurable: true,
@@ -281,8 +227,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'sidebar.toggle',
-    label: '切换侧边栏',
-    description: '显示或隐藏左侧会话栏',
     category: 'workbench',
     scope: 'workbench',
     configurable: true,
@@ -291,8 +235,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'dag.toggle',
-    label: '切换 DAG 面板',
-    description: '显示或隐藏任务 DAG 可视化面板',
     category: 'workbench',
     scope: 'workbench',
     configurable: true,
@@ -301,8 +243,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'workspace.toggle',
-    label: '切换工作区',
-    description: '显示或隐藏工作区面板',
     category: 'workbench',
     scope: 'workbench',
     configurable: true,
@@ -311,8 +251,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'statusRail.toggle',
-    label: '切换概览',
-    description: '显示或隐藏右侧概览视图',
     category: 'workbench',
     scope: 'workbench',
     configurable: true,
@@ -324,8 +262,6 @@ export const KEYBINDING_DEFINITIONS = [
   // 设计画布干脆没接 action，用户看到「概览 ⌘J」而其余三个静默无键。
   {
     id: 'browser.open',
-    label: '打开浏览器视图',
-    description: '打开网页实时预览',
     category: 'workbench',
     scope: 'workbench',
     configurable: true,
@@ -334,8 +270,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'files.open',
-    label: '打开文件视图',
-    description: '打开右栏文件树视图',
     category: 'workbench',
     scope: 'workbench',
     configurable: true,
@@ -344,8 +278,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'designCanvas.open',
-    label: '打开设计画布',
-    description: '打开右栏设计画布视图',
     category: 'workbench',
     scope: 'workbench',
     configurable: true,
@@ -354,8 +286,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'terminal.open',
-    label: '打开终端',
-    description: '打开右栏会话终端视图',
     category: 'workbench',
     scope: 'workbench',
     configurable: true,
@@ -364,8 +294,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'computerUse.open',
-    label: '打开 Computer Use',
-    description: '打开 Computer Use 工作台',
     category: 'workbench',
     scope: 'workbench',
     configurable: true,
@@ -374,8 +302,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'replay.open',
-    label: '回放过程',
-    description: '打开当前会话回放',
     category: 'workbench',
     scope: 'workbench',
     configurable: true,
@@ -384,8 +310,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'reviewQueue.open',
-    label: '打开 Review Queue',
-    description: '打开评审队列',
     category: 'workbench',
     scope: 'workbench',
     configurable: true,
@@ -394,8 +318,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'files.attach',
-    label: '添加文件/附件',
-    description: '打开文件附件选择器',
     category: 'workbench',
     scope: 'composer',
     configurable: true,
@@ -404,8 +326,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'settings.keybindings',
-    label: '打开快捷键设置',
-    description: '打开快捷键设置页',
     category: 'settings',
     scope: 'settings',
     configurable: true,
@@ -414,8 +334,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'settings.mcp',
-    label: '打开 MCP 设置',
-    description: '打开 MCP 服务器设置',
     category: 'settings',
     scope: 'settings',
     configurable: true,
@@ -424,8 +342,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'settings.skills',
-    label: '打开 Skills 设置',
-    description: '打开 Skills 设置',
     category: 'settings',
     scope: 'settings',
     configurable: true,
@@ -434,8 +350,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'settings.plugins',
-    label: '打开插件设置',
-    description: '打开插件设置',
     category: 'settings',
     scope: 'settings',
     configurable: true,
@@ -444,8 +358,6 @@ export const KEYBINDING_DEFINITIONS = [
   },
   {
     id: 'settings.usage',
-    label: '打开使用量',
-    description: '打开模型和成本使用量',
     category: 'settings',
     scope: 'settings',
     configurable: true,

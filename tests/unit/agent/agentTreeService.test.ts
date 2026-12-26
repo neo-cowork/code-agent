@@ -33,6 +33,35 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
 }));
 
 describe('agentTreeService', () => {
+  it('does not promote the completion task to a name and preserves named parallel snapshots', () => {
+    const task = '请阅读所有文档，逐份整理摘要并汇总。'.repeat(12);
+    const tree = buildAgentTreeSnapshot({
+      spawnAgents: [{ id: 'notes', role: 'explore', status: 'running', task, background: true, completion: { title: task } }],
+      parallelTasks: [{ taskId: 'peer', role: 'explore', task, tools: [], status: 'pending', explicitName: '周报整理' }],
+    });
+    expect(tree.nodes.find(node => node.id === 'notes')?.displayName).toBeUndefined();
+    expect(tree.nodes.find(node => node.id === 'peer')?.explicitName).toBe('周报整理');
+  });
+
+  it.each(['文档主题整理', null])('preserves explicit name %s across persisted context reload', (explicitName) => {
+    const dir = mkdtempSync(join(tmpdir(), 'agent-naming-'));
+    const file = join(dir, 'context.json');
+    try {
+      const store = new SubagentContextStore(file);
+      store.upsert({
+        sessionId: 'notes', agentId: 'helper', messages: [], updatedAt: Date.now(),
+        lifecycle: {
+          status: 'completed', role: 'explore', background: true, startedAt: 1,
+          task: '请整理文档并报告数量。', displayName: 'Explorer', explicitName,
+        },
+      });
+      const contextRecords = new SubagentContextStore(file).list('notes');
+      expect(buildAgentTreeSnapshot({ contextRecords }).nodes[0].explicitName).toBe(explicitName);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
   it('builds a read-only tree while keeping SpawnGuard as lifecycle truth', () => {
     const snapshot = buildAgentTreeSnapshot({
       now: 1000,
@@ -241,7 +270,7 @@ describe('agentTreeService', () => {
       contextRecords: [{ sessionId: 'session-1', agentId: 'member', updatedAt: 20, ...record }],
     }).nodes[0];
 
-    it('executor snapshot flags reach node.bashSteps: denied → notRun, ran and failed → failed, succeeded → no flag', () => {
+    it('executor snapshot flags reach node.bashSteps: denied → notRun, ran and failed → failed, succeeded → succeeded', () => {
       const snapshot = ledger(bashCalls, [{ toolCallId: 'b-ok', success: true, output: 'ok' }, denied('b-denied'), ranAndFailed('b-failed')]);
       expect(snapshot.toolSteps).toEqual([
         { tool: 'Bash', callId: 'b-ok', status: 'completed' },
@@ -253,9 +282,44 @@ describe('agentTreeService', () => {
         snapshot,
       });
       expect(tree?.bashSteps).toEqual([
-        { description: 'List the folder', command: 'ls', callId: 'b-ok' },
+        { description: 'List the folder', command: 'ls', callId: 'b-ok', succeeded: true },
         { description: 'Remove the build output', command: 'rm -rf build', callId: 'b-denied', notRun: true },
         { description: 'Check the quarterly ledger', command: 'cat missing-q4-ledger.csv', callId: 'b-failed', failed: true },
+      ]);
+    });
+
+    it('spawn_agent helper derives succeeded from per-call toolSteps outcomes and leaves pending Bash steps unmarked', () => {
+      const sameCmdPending = call('b-pending', 'Bash', { command: 'python3 -c "print(23+56)"' });
+      const sameCmdDone = call('b-done', 'Bash', { command: 'python3 -c "print(23+56)"' });
+      // Snapshot carries toolSteps only (no succeeded flag on bashSteps yet) to verify derivation from toolSteps by callId.
+      const pendingTree = node({
+        messages: [{ id: 'm-1', role: 'assistant', content: '', timestamp: 10, toolCalls: [sameCmdDone, sameCmdPending] }],
+        snapshot: buildContextSnapshot(
+          [],
+          'test-model',
+          'test',
+          ['Bash'],
+          undefined,
+          [{ command: 'python3 -c "print(23+56)"', callId: 'b-done' }, { command: 'python3 -c "print(23+56)"', callId: 'b-pending' }],
+          [{ tool: 'Bash', callId: 'b-done', status: 'completed' }, { tool: 'Bash', callId: 'b-pending' }],
+        ),
+      });
+      expect(pendingTree?.lastToolStep).toMatchObject({ tool: 'Bash', callId: 'b-pending' });
+      expect(pendingTree?.lastToolStep?.succeeded).toBeUndefined();
+      expect(pendingTree?.lastToolStep?.failed).toBeUndefined();
+      expect(pendingTree?.lastToolStep?.notRun).toBeUndefined();
+      expect(pendingTree?.bashSteps).toEqual([
+        { command: 'python3 -c "print(23+56)"', callId: 'b-done', succeeded: true },
+        { command: 'python3 -c "print(23+56)"', callId: 'b-pending' },
+      ]);
+
+      const completedTree = node({
+        messages: [{ id: 'm-1', role: 'assistant', content: '', timestamp: 10, toolCalls: [sameCmdDone] }],
+        snapshot: ledger([sameCmdDone], [{ toolCallId: 'b-done', success: true, output: '79' }]),
+      });
+      expect(completedTree?.lastToolStep).toMatchObject({ tool: 'Bash', callId: 'b-done', succeeded: true });
+      expect(completedTree?.bashSteps).toEqual([
+        { command: 'python3 -c "print(23+56)"', callId: 'b-done', succeeded: true },
       ]);
     });
 

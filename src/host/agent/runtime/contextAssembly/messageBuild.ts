@@ -3,10 +3,12 @@ import type { Message } from '../../../../shared/contract';
 import { ACTIVE_TOOL_RESULT_PRUNE, CONTEXT_LEDGER } from '../../../../shared/constants';
 import { resolveContextWindow, resolveModelMaxOutputTokens } from '../../../model/modelLimits';
 import { resolveToolResultBudget } from '../../../context/layers/toolResultBudget';
+import { resolveArchivePermissionScope, resolveArchivePrincipal } from '../../../utils/toolResultSpill';
 import { resolveTriggerTokens } from '../../../context/triggerTokens';
 import { withTelemetryRecoveryNoticeForModel } from '../../../../shared/telemetryRecovery';
+import { withMailboxRepliesForModel } from '../../../services/mailboxWaitReply/replyContent';
 import type { ModelMessage } from '../../../agent/loopTypes';
-import { formatToolCallForHistory, buildMultimodalContent } from '../../../agent/messageHandling/converter';
+import { projectToolCallForModel, formatToolCallForHistory, buildMultimodalContent } from '../../../agent/messageHandling/converter';
 import {
   injectWorkingDirectoryContext,
   buildEnhancedSystemPrompt,
@@ -25,6 +27,7 @@ import {
 import { buildSessionMetadataBlock } from '../../../lightMemory/sessionMetadata';
 import { appendPinnedLibraryPromptBlock, getSessionPinFingerprint } from './libraryPins';
 import { injectRuntimeModelIdentity } from './runtimeModelIdentity';
+import { injectScreenshotVisionContext, screenshotVisionContextCacheKey } from './screenshotVisionContext';
 import { buildCompressionCacheKey, cloneCompressionState, cloneTranscriptEntries } from './compressionStateUtils';
 import {
   getPromptForTask,
@@ -72,6 +75,7 @@ import { createHash } from 'crypto';
 import type { ContextAssemblyCtx, ContextTranscriptEntry, ModelMessagesWithSources } from './shared';
 import { isMainSessionCheckpointAgent } from '../../../context/checkpoint/runtimeBoundary';
 import { logger } from './shared';
+import { appendDateChangeNote } from './dateChangeNote';
 import { persistRuntimeState } from '../runtimeStatePersistence';
 import { appendNativeGenerativeUIPromptBlocks } from './nativeGenerativeUIPrompt';
 import { getPluginRegistry } from '../../../plugins/pluginRegistry';
@@ -98,6 +102,7 @@ import { applyHistoricalImageBudget } from './imageBudget';
 import { projectReadTranscriptEntries } from '../../../context/readResultProjection';
 import { getRuntimeAssemblyCache } from './runtimeAssemblyCache';
 import { flattenTransparentImagesInModelMessages } from '../../../services/media/visionImageAlpha';
+import { applyAutoHandoffOriginalRecall, canUseOriginalRecallForRun, recallAnswerReminder } from './handoffOriginalRecall';
 
 export { formatArtifactRepairToolResultContent } from './artifactRepairProjection';
 export {
@@ -157,7 +162,7 @@ export function buildDynamicPromptCacheKey(
 ): string {
   return [
     ctx.runtime.sessionId,
-    ctx.runtime.agentId || '',
+    ctx.runtime.agentId || '', ctx.runtime.memoryMode ?? 'auto', ctx.runtime.projectMemoryPolicy ?? 'default',
     ctx.runtime.systemPrompt || '',
     ctx.runtime.workingDirectory || '',
     String(ctx.runtime.isDefaultWorkingDirectory),
@@ -180,11 +185,12 @@ export function buildDynamicPromptCacheKey(
     String(projectSystemPrompt.fullReplace?.length ?? 0),
     // 会话 pin 变更即失效重建（Batch 2 L2：pinned 资料索引注入）
     getSessionPinFingerprint(ctx.runtime.sessionId),
+    screenshotVisionContextCacheKey(userQuery, ctx.runtime.messages),
     userQuery,
   ].join('\u0000');
 }
 
-async function buildCachedDynamicSystemPrompt(ctx: ContextAssemblyCtx): Promise<DynamicPromptParts> {
+async function buildCachedDynamicSystemPrompt(ctx: ContextAssemblyCtx, retryOnRollover = true): Promise<DynamicPromptParts> {
   const lastUserMessage = getLastUserMessage(ctx);
   const userQuery = typeof lastUserMessage?.content === 'string' ? lastUserMessage.content : '';
   const artifactRepairMode = isArtifactRepairMode(ctx);
@@ -198,7 +204,9 @@ async function buildCachedDynamicSystemPrompt(ctx: ContextAssemblyCtx): Promise<
   const cached = cache.dynamicPrompt;
   const now = Date.now();
 
-  if (cached?.key === cacheKey && now - cached.createdAt < DYNAMIC_PROMPT_CACHE_TTL_MS) {
+  // Even a short cache hit must not carry yesterday's anchor and <env> into a new day.
+  if (cached?.key === cacheKey && now - cached.createdAt < DYNAMIC_PROMPT_CACHE_TTL_MS
+    && new Date(cached.createdAt).toDateString() === new Date(now).toDateString()) {
     logger.debug('[ContextAssembly] dynamic system prompt cache hit', { tokens: cached.tokens });
     // GAP-023: 缓存命中时恢复该 prompt 构建时的丢弃记录，保持可见化与实际 prompt 一致
     ctx.runtime.contextHealth.restoreDroppedPromptBlocks([...(cached.droppedBlocks ?? [])]);
@@ -254,7 +262,7 @@ async function buildCachedDynamicSystemPrompt(ctx: ContextAssemblyCtx): Promise<
     });
   } else {
     // Keep the entry point's existing identity/routing instructions when rebuilding requests.
-    systemPrompt = ctx.runtime.systemPrompt || getPromptForTask();
+    systemPrompt = ctx.runtime.systemPrompt || getPromptForTask(ctx.runtime.memoryMode);
     if (ctx.runtime.foregroundToolFace) {
       systemPrompt = systemPrompt.toString()
         .replace(`${GUI_TOOL_ROUTING}\n`, '')
@@ -276,6 +284,12 @@ async function buildCachedDynamicSystemPrompt(ctx: ContextAssemblyCtx): Promise<
     systemPrompt,
     ctx.runtime.modelConfig?.provider,
     ctx.runtime.modelConfig?.model,
+  );
+  systemPrompt = injectScreenshotVisionContext(
+    systemPrompt,
+    userQuery,
+    ctx.runtime.messages,
+    ctx.runtime.foregroundToolFace,
   );
 
   const appendedBlocks = new Map<string, string>();
@@ -363,13 +377,21 @@ async function buildCachedDynamicSystemPrompt(ctx: ContextAssemblyCtx): Promise<
     }
   }
 
+  // Assemble the date anchor and <env> synchronously, before enhancement can span midnight.
+  systemPrompt = injectWorkingDirectoryContext(systemPrompt, ctx.runtime.workingDirectory, ctx.runtime.isDefaultWorkingDirectory, ctx.runtime.foregroundToolFace);
+
+  // The default anchor and <env> read the clock independently. If midnight fell between
+  // them, discard this prefix before recording it. Retry only once even if the clock jumps.
+  if (retryOnRollover && new Date(now).toDateString() !== new Date().toDateString()) {
+    return buildCachedDynamicSystemPrompt(ctx, false);
+  }
+
   const genNum = 8;
   if (genNum >= 3 && !ctx.runtime.turn.isSimpleTaskMode) {
     // Only enhance with RAG for non-simple tasks
     systemPrompt = await buildEnhancedSystemPrompt(systemPrompt, userQuery, ctx.runtime.turn.isSimpleTaskMode);
   }
 
-  systemPrompt = injectWorkingDirectoryContext(systemPrompt, ctx.runtime.workingDirectory, ctx.runtime.isDefaultWorkingDirectory, ctx.runtime.foregroundToolFace);
   systemPrompt += buildRuntimeModeBlock(ctx.runtime.workingDirectory, ctx.runtime.foregroundToolFace);
   recordBasePromptLayer(ctx, systemPrompt, projectSystemPrompt.custom === null ? CONTEXT_LEDGER.BASE_SOURCE.TASK : CONTEXT_LEDGER.BASE_SOURCE.PROJECT, appendedBlocks.values());
 
@@ -453,10 +475,7 @@ ${deferredToolsSummary}
   // 但在文件未变化时可被 provider 前缀缓存；以下 advisory 块按当前轮
   // userQuery 计算，随轮进出——继续在同一 working string 上追加以保留原有的
   // 预算/丢弃/trace 语义，最后 slice 出 turnContext 放进动态尾巴。
-  const memoryContextEnabled =
-    !artifactRepairMode
-    && !shouldInjectArtifactBrief
-    && ctx.runtime.memoryMode !== 'off';
+  const memoryContextEnabled = !artifactRepairMode && !shouldInjectArtifactBrief && ctx.runtime.memoryMode !== 'off' && ctx.runtime.projectMemoryPolicy !== 'space_only';
 
   // 注入轻量记忆索引（File-as-Memory）。索引是 MemoryRead 的常驻目录，放进
   // 稳定前缀以复用 provider prompt cache，不再按单轮查询猜测是否需要。
@@ -562,7 +581,7 @@ ${deferredToolsSummary}
   }
 
   // 注入 Session Metadata（使用频率/行为模式，借鉴 ChatGPT Layer 2）
-  if (!artifactRepairMode && !shouldInjectArtifactBrief && ctx.runtime.memoryMode !== 'off') {
+  if (memoryContextEnabled) {
     systemPrompt = appendPromptBlockWithinBudget(
       systemPrompt,
       await buildSessionMetadataBlock(),
@@ -578,7 +597,7 @@ ${deferredToolsSummary}
 
   // GAP-005: 注入 failure journal（跨会话失败模式，避免重复踩坑）。
   // journal 由 learningPipeline 在 session 结束时自动沉淀；为空时不注入。
-  if (!artifactRepairMode && !shouldInjectArtifactBrief && ctx.runtime.memoryMode !== 'off') {
+  if (memoryContextEnabled) {
     const failureJournalBlock = await buildFailureJournalBlock();
     if (failureJournalBlock) {
       const beforeFailureJournal = systemPrompt;
@@ -723,6 +742,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
   if (gitStatusBlock) {
     tailWorking = appendPromptBlockWithinBudget(tailWorking, gitStatusBlock, 'git status', ctx);
   }
+  tailWorking = appendDateChangeNote(tailWorking, ctx);
 
   // 注入活跃子代理上下文（Phase 3: 让主 Agent 感知当前 team 状态）
   const activeAgentScope = resolveActiveAgentScopeFilter(
@@ -800,6 +820,9 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
     tailWorking = appendPromptBlockWithinBudget(tailWorking, advisoryBlock, 'advisory turn note', ctx);
   }
 
+  const recallNote = recallAnswerReminder(ctx);
+  if (recallNote) tailWorking = appendPromptBlockWithinBudget(tailWorking, recallNote, 'recall answer', ctx);
+
   // 尾巴内容 = 合并视图里稳定前缀之后的部分（trim 前切出，稳定前缀字节不动）
   const dynamicTailContent = tailWorking.slice(stableSystemPrompt.length).trim();
 
@@ -840,12 +863,13 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
   // 不能直接改 ctx.messages：telemetry backfill、renderer、checkpoint 都依赖原话语义。
   const modelFacingUserMessage = ctx.runtime.turn.modelFacingUserMessage;
   // 由运行记录还原的 user 消息正文不带免责声明（界面干净），模型侧在此补回。
+  const history = withMailboxRepliesForModel(ctx.runtime.messages);
   const transcriptMessages = withTelemetryRecoveryNoticeForModel(modelFacingUserMessage
-    ? ctx.runtime.messages.map((message) =>
+    ? history.map((message) =>
         message.id === modelFacingUserMessage.sourceMessageId && message.role === 'user'
           ? { ...message, content: modelFacingUserMessage.content }
           : message)
-    : ctx.runtime.messages);
+    : history);
   const transcriptEntries = ctx.buildContextTranscriptEntries(transcriptMessages);
   const transcriptInterventions = ctx.mapInterventionsToTranscriptEntries(
     effectiveInterventions,
@@ -927,6 +951,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
           interventions: transcriptInterventions,
           // GAP-009: 超预算工具结果落盘到 session 临时目录
           spillSessionId: ctx.runtime.sessionId,
+          spillScope: { principalId: resolveArchivePrincipal(ctx.runtime), workspace: ctx.runtime.workspaceScope?.primaryRoot ?? ctx.runtime.workingDirectory, permissionScope: resolveArchivePermissionScope(ctx.runtime) },
           autocompactTriggerTokens,
         },
       );
@@ -1057,6 +1082,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
     }
   }
 
+  let originalRecallAvailable: boolean | undefined;
   logger.debug('[AgentLoop] Building model messages, total messages:', contextApiView.length);
   for (const entry of contextApiView) {
     logger.debug(` Message role=${entry.role}, hasAttachments=${!!entry.attachments?.length}, attachmentCount=${entry.attachments?.length || 0}`);
@@ -1079,7 +1105,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
         if (REMOVED_TOOLS.has(tc.name)) return false;
         if (!repairHistoryAllowlist) return true;
         return repairHistoryAllowedToolCallIds?.has(tc.id) ?? repairHistoryAllowlist.has(tc.name);
-      });
+      }).map(projectToolCallForModel);
       if (tcs.length === 0 && !entry.content) continue;
       modelMessages.push({
         role: 'assistant',
@@ -1106,7 +1132,13 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
     } else {
       modelMessages.push({
         role: entry.role,
-        content: entry.content,
+        content: entry.role === 'system' && entry.compactionSource === 'auto_threshold'
+          ? applyAutoHandoffOriginalRecall(
+            entry.content, entry.compactionSource,
+            originalRecallAvailable ??= canUseOriginalRecallForRun(ctx),
+            Boolean(ctx.runtime.goalMode || ctx.runtime.foregroundToolFace) || !ctx.runtime.enableToolDeferredLoading,
+          )
+          : entry.content,
         ...(entry.responsesOutput ? { responsesOutput: entry.responsesOutput } : {}),
       });
       modelMessageSourceIds.push(entry.originMessageId);

@@ -75,6 +75,27 @@ describe('CronJobList 人话副标题 + 触发源 chip', () => {
     expect(screen.getByText('启用')).toBeTruthy();
   });
 
+  it.each([
+    ['zh', 'authorization-pending', '等你允许读取邮件'],
+    ['en', 'authorization-pending', 'Waiting for Mail access'],
+    ['en', 'not-authorized', 'Mail access lost'],
+  ] as const)('shows the %s warning badge for %s', (language, mailSourceIssue, label) => {
+    const initialLanguage = useAppStore.getState().language;
+    useAppStore.setState({ language });
+    try {
+      useCronStore.setState({ jobs: [makeJob({
+        scheduleType: 'event',
+        schedule: { type: 'event', source: 'connector', connector: 'mail', accountId: 'iCloud', eventName: 'message' },
+        mailSourceIssue,
+      })] });
+      render(<CronJobList />);
+      expect(screen.getByText(label).className).toContain('text-badge-warning');
+      expect(screen.queryByRole('button', { name: /^(Allow reading Mail|允许读取邮件|Open System Settings|打开系统设置)$/ })).toBeNull();
+    } finally {
+      act(() => useAppStore.setState({ language: initialLanguage }));
+    }
+  });
+
   it('cron 表达式副标题翻成「每天 08:30」，chip 显示定时', () => {
     useCronStore.setState({ jobs: [makeJob({})] });
     render(<CronJobList />);
@@ -384,8 +405,8 @@ describe('CronJobList / CronExecutionList 项目文件夹信任失败原因', ()
     {
       label: 'not_trusted',
       error: cronFailureSourceText(new ProjectSourceTrustError('not_trusted', '/Users/someone/work/notes-proj')),
-      zh: '项目文件夹“notes-proj”尚未获得信任，请在项目设置中确认。',
-      en: 'Project folder “notes-proj” is not trusted. Confirm it in project settings.',
+      zh: '项目文件夹“notes-proj”尚未获得信任，请在「编辑空间」中确认。',
+      en: 'Project folder “notes-proj” is not trusted. Confirm it in “Edit space”.',
     },
     {
       label: 'legacy identity_changed',

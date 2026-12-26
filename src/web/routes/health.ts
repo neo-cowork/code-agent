@@ -1,5 +1,5 @@
 import { createHmac } from 'node:crypto';
-import { WEB_BOOT_CHALLENGE } from '../../shared/constants/webServer';
+import { WEB_BOOT_CHALLENGE, WEB_SERVER_SERVICE } from '../../shared/constants/webServer';
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import { IPC_CHANNELS } from '../../shared/ipc';
@@ -15,6 +15,7 @@ import {
 } from '../helpers/sse';
 import { envelopeWebAgentEvent } from '../helpers/agentStreamCursor';
 import { isCurrentUserAdmin } from '../../host/ipc/adminGuard';
+import { listCuaTakeovers } from '../../host/mcp/cuaTakeoverWindow';
 import { getSessionStateManager } from '../../host/session/sessionStateManager';
 import type {
   BuildInfo,
@@ -31,6 +32,7 @@ interface HealthDeps {
   getBuildInfo: () => BuildInfo | null;
   getPersistenceHealth: () => PersistenceHealth;
   getDurableRunReady: () => boolean;
+  getDataDir?: () => string | null;
   getRendererServeDecision?: () => RendererServeDecision | null;
   getPendingPermissionRequests?: () => PermissionRequest[];
   logger?: Pick<WebRouteLogger, 'info'>;
@@ -89,6 +91,16 @@ function projectPublicHealth(payload: WebHealthDetail): WebHealthPublic {
 export function createHealthRouter(deps: HealthDeps): Router {
   const router = Router();
 
+  router.use((req: Request, res: Response, next) => {
+    if (req.path !== '/health') {
+      const dataDir = deps.getDataDir?.();
+      if (dataDir) {
+        res.setHeader(WEB_SERVER_SERVICE.DATA_DIR_HEADER, encodeURIComponent(dataDir));
+      }
+    }
+    next();
+  });
+
   // ── Health ──────────────────────────────────────────────────────────
   router.get('/health', (req: Request, res: Response) => {
     if (req.query.rendererReady === '1') deps.onRendererReady?.();
@@ -115,6 +127,11 @@ export function createHealthRouter(deps: HealthDeps): Router {
     res.setHeader('Cache-Control', 'no-store');
     if (requests.length) deps.logger?.info(`Pending permission resync fetched ${requests.length} request(s)`);
     res.json(requests);
+  });
+
+  router.get('/agent/list-cua-takeovers', (_req: Request, res: Response) => {
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(listCuaTakeovers());
   });
 
   // ── SSE Events ─────────────────────────────────────────────────────
@@ -155,8 +172,10 @@ export function createHealthRouter(deps: HealthDeps): Router {
     }
 
     const watermark = getSSEStreamCursor();
+    const dataDir = deps.getDataDir?.() ?? null;
     sendSSEPayload(res, 'connected', {
       ...watermark,
+      ...(dataDir ? { dataDir } : {}),
       requiresSnapshot: needsHostSnapshot,
       reason: snapshotReason,
     });

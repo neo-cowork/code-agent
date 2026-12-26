@@ -10,7 +10,7 @@ import type { Request, Response } from 'express';
 import type BetterSqlite3 from 'better-sqlite3';
 import { createLogger } from '../../host/services/infra/logger';
 import { getUserDataPath } from '../../host/platform/appPaths';
-import { getDefaultWorkDirectory, getHomeDir, getLegacyDefaultWorkDirectory } from '../../host/config/configPaths';
+import { getDefaultWorkDirectoryPaths, getHomeDir, getLegacyDefaultWorkDirectory } from '../../host/config/configPaths';
 import { MANAGED_BROWSER_ARTIFACT_DIR } from '../../host/services/infra/browser/managedBrowserHelpers';
 import { resolveNativeDesktopCandidateRoots } from '../../host/services/desktop/nativeDesktopService';
 import { PRESENTATION_PREVIEW_CACHE_DIRNAME } from '../../host/tools/media/ppt/constants';
@@ -416,6 +416,12 @@ function resolveManagedToolScreenshot(target: string, userData: string): string 
   return undefined;
 }
 
+function isDefaultWorkScreenshot(target: string): boolean {
+  const [root, physical] = getDefaultWorkDirectoryPaths();
+  if (isPathWithinBase(target, root)) return true;
+  return Boolean(physical && isSessionWorkspaceFileAllowed(target, [physical]));
+}
+
 export function handleScreenshot(
   req: Request,
   res: Response,
@@ -451,7 +457,7 @@ export function handleScreenshot(
     || isPathWithinBase(resolved, UPLOAD_ROOT_DIR)
     || isPathWithinBase(resolved, path.join(userData, 'cache', PRESENTATION_PREVIEW_CACHE_DIRNAME))
     || isPathWithinBase(resolved, path.join(userData, 'cache', PREVIEW_FORMAT_CACHE_DIRNAME))
-    || isPathWithinBase(resolved, getDefaultWorkDirectory())
+    || isDefaultWorkScreenshot(resolved)
     || isPathWithinBase(resolved, getLegacyDefaultWorkDirectory(userData))
     || isBoundSessionArtifactPath(resolved, accessScope.sessionWorkingDirectories ?? [])
     || nativeDesktopPrefixes.some((prefix) => normalized.startsWith(prefix));
@@ -525,7 +531,7 @@ function isWorkspaceFileAllowed(
   ];
   if (allowedRoots.some((root) => isPathWithinBase(targetPath, root))) return true;
   const workDirectories = [
-    getDefaultWorkDirectory(),
+    ...getDefaultWorkDirectoryPaths(),
     getLegacyDefaultWorkDirectory(getUserDataPath()),
     ...sessionWorkingDirectories,
   ];

@@ -6,6 +6,7 @@
 // 启动时剩下的标记 = 上个进程没来得及收尾的任务，补一条与正常终态同形的失败消息。
 // 选文件而不是扩账本 store：账本 store 只认终态行，加「运行中」行要动 schema 与查询面，
 // 而这里只需要「进程死了还剩谁」一个事实；每任务一个文件也避开并发读改写。
+import type { RequestedOutputs } from '../../task/requestedOutputSlots';
 import fs from 'node:fs';
 import path from 'node:path';
 import type { Message } from '../../../shared/contract';
@@ -18,7 +19,7 @@ import { getDatabase } from '../core';
 import { closeInterruptedCommandTaskChild } from '../../agent/parkedApprovalRunClosure';
 import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
 import { SqliteBackgroundTaskStore } from '../../task/backgroundTaskStore';
-import { formatSessionTaskOutcomeNotDone, formatSessionTaskResultStatusWord } from '../../../shared/constants/sessionCommandCenter';
+import { formatSessionTaskOutcomeNotDone, formatSessionTaskResultLine, formatSessionTaskResultStatusWord } from '../../../shared/constants/sessionCommandCenter';
 import type { SessionTaskResultStatusWordLocale } from '../../../shared/constants/sessionCommandCenter';
 import { createSessionAccessRetry, isSessionNotAccessibleError } from './sessionAccessRetry';
 import { buildSensitiveStepTaskReply, clampTaskResultCardSummary } from './taskResultHandback';
@@ -27,6 +28,7 @@ import { stripCardToolCallMarkup } from '../../../shared/modelMarkupStrip';
 import { normalizeBackgroundTaskReportText } from './backgroundTaskReportCleanup';
 import { sessionCommandMarkerDir, sessionCommandMarkerPath } from './sessionCommandTaskMarker';
 import { BROWSER_TAKEOVER_TASK_COPY } from '../../../shared/i18n/browserTakeoverTask';
+import { desktopVerification } from '../../../shared/i18n/desktopVerification';
 import { cancelOrphanedBrowserTakeoverTasks } from './browserTakeoverTaskHandoff';
 import { matchRawExecutionDetails } from '../../../shared/replyEgressLeakDetect';
 
@@ -35,6 +37,7 @@ const logger = createLogger('SessionCommandRestartRecovery');
 const SESSION_COMMAND_TASK_INTERRUPTED_REASON = 'session_command_task_interrupted_by_restart';
 
 interface RunningMarker {
+  requestedOutputs?: RequestedOutputs;
   taskId: string;
   sessionId: string;
   title: string;
@@ -54,6 +57,7 @@ interface RunningMarker {
     resultText?: string;
     /** Public row text when resultText carries model-only details. */
     resultDisplayText?: string;
+    desktopVerification?: 'unverified';
     sensitiveStepReport?: string;
     hasRawDetail?: true;
     summary?: string;
@@ -74,6 +78,7 @@ export function markSessionCommandTaskRunning(task: {
   createdAt: number;
   permissionRoleId?: string;
   workspaceScope?: { primaryRoot?: string };
+  options?: { requestedOutputs?: RequestedOutputs };
 }): void {
   try {
     fs.mkdirSync(sessionCommandMarkerDir(), { recursive: true });
@@ -84,6 +89,7 @@ export function markSessionCommandTaskRunning(task: {
       shortName: task.shortName,
       createdAt: task.createdAt,
       startedAt: Date.now(),
+      requestedOutputs: task.options?.requestedOutputs,
       permissionRoleId: task.permissionRoleId,
       ...(task.workspaceScope?.primaryRoot ? { workingDirectory: task.workspaceScope.primaryRoot } : {}),
     };
@@ -122,11 +128,13 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
   browserTakeoverWaiting?: true;
   resultText?: string;
   resultDisplayText?: string;
+  desktopVerification?: 'unverified';
   sensitiveStepReport?: string;
   rawDetail?: string;
   summary?: string;
   detail?: string;
   workspaceScope?: { primaryRoot?: string };
+  options?: { requestedOutputs?: RequestedOutputs };
 }): void {
   try {
     fs.mkdirSync(sessionCommandMarkerDir(), { recursive: true });
@@ -137,6 +145,7 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
       shortName: task.shortName,
       createdAt: task.createdAt,
       startedAt: task.createdAt,
+      requestedOutputs: task.options?.requestedOutputs,
       ...(task.workspaceScope?.primaryRoot ? { workingDirectory: task.workspaceScope.primaryRoot } : {}),
     };
     try {
@@ -153,6 +162,7 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
         ...(task.browserTakeoverWaiting ? { browserTakeoverWaiting: true } : {}),
         resultText: task.resultText,
         resultDisplayText: task.resultDisplayText,
+        desktopVerification: task.desktopVerification,
         ...(task.sensitiveStepReport ? { sensitiveStepReport: task.sensitiveStepReport } : {}),
         ...(task.rawDetail ? { hasRawDetail: true } : {}),
         summary: task.summary,
@@ -171,7 +181,7 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
 
 /** 正常终态与重启中断共用的「[任务结果]」系统消息形状（正文用人话状态词，metadata 保持机器可读）。 */
 export function buildSessionTaskResultMessage(
-  task: { id: string; shortName: string; browserTakeoverWaiting?: true; resultDisplayText?: string; workingDirectory?: string },
+  task: { id: string; shortName: string; createdAt?: number; desktopVerification?: 'unverified'; browserTakeoverWaiting?: true; resultDisplayText?: string; workingDirectory?: string },
   status: ResultStatus,
   resultText: string | undefined,
   id: string = `session-task-result-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -186,23 +196,33 @@ export function buildSessionTaskResultMessage(
     ? cleanResultText
     : normalizeBackgroundTaskReportText(stripCardToolCallMarkup(task.resultDisplayText), task.workingDirectory);
   // Some terminal failures carry the worker's full report as detail without a separate rawDetail.
-  const summary = status === 'failed' && cardText && matchRawExecutionDetails(cardText).length > 0
+  const outcomeText = status === 'failed' && cardText && matchRawExecutionDetails(cardText).length > 0
     ? formatSessionTaskOutcomeNotDone(locale, 'failed')
     : clampTaskResultCardSummary(cardText ?? '');
+  // A completed report already opens with this notice. A failure sentence only covers the part that did not work.
+  const notice = desktopVerification[locale].explanation;
+  const summary = status === 'failed' && task.desktopVerification && !outcomeText.startsWith(notice)
+    ? `${notice}\n\n${outcomeText}` : outcomeText;
   return {
     id,
     role: 'system',
-    content: `[任务结果] ${task.shortName}｜${task.browserTakeoverWaiting ? BROWSER_TAKEOVER_TASK_COPY[locale].label : formatSessionTaskResultStatusWord(status, locale)}｜${cleanResultText}`,
+    content: formatSessionTaskResultLine[locale](
+      task.shortName,
+      task.browserTakeoverWaiting ? BROWSER_TAKEOVER_TASK_COPY[locale].label : formatSessionTaskResultStatusWord(status, locale),
+      cleanResultText,
+    ),
     timestamp: Date.now(),
     metadata: {
       backgroundTaskResult: {
         source: 'agent-result',
+        ...(status !== 'cancelled' && task.desktopVerification ? { desktopVerification: task.desktopVerification } : {}),
         taskId: task.id,
         shortName: task.shortName,
         status,
         summary,
         ...(outcome ? { outcome } : {}),
         ...(artifacts.length ? { artifacts } : {}),
+        ...(task.createdAt ? { taskCreatedAt: task.createdAt } : {}),
       },
     },
   };
@@ -267,6 +287,13 @@ async function writeInterruptedMessage(marker: RunningMarker, locale: 'zh' | 'en
   await getSessionManager().addMessageToSession(marker.sessionId, buildInterruptedMessage(marker, locale, text));
 }
 
+function recoveredMetadata(marker: RunningMarker) {
+  return {
+    shortName: marker.shortName, childRunId: marker.taskId, permissionRoleId: marker.permissionRoleId,
+    ...(marker.requestedOutputs && { requestedOutputs: marker.requestedOutputs }),
+  };
+}
+
 function writeInterruptedLedgerRow(
   ledger: ReturnType<typeof getBackgroundTaskLedger>,
   marker: RunningMarker,
@@ -288,7 +315,7 @@ function writeInterruptedLedgerRow(
       startedAt: marker.startedAt,
       completedAt: now,
       failure: { message: text, reason: SESSION_COMMAND_TASK_INTERRUPTED_REASON },
-      metadata: { shortName: marker.shortName, childRunId: marker.taskId, permissionRoleId: marker.permissionRoleId },
+      metadata: recoveredMetadata(marker),
     });
   } catch (error) {
     logger.warn('Restart recovery could not record the ledger row', {
@@ -320,7 +347,7 @@ async function writeDeferredTerminalResultMessage(
   await getSessionManager().addMessageToSession(
     marker.sessionId,
     buildSessionTaskResultMessage(
-      { id: marker.taskId, shortName: marker.shortName, browserTakeoverWaiting: terminal.browserTakeoverWaiting, resultDisplayText, workingDirectory },
+      { id: marker.taskId, shortName: marker.shortName, desktopVerification: terminal.desktopVerification, browserTakeoverWaiting: terminal.browserTakeoverWaiting, resultDisplayText, workingDirectory },
       terminal.status,
       resultText,
       `session-task-result-${marker.taskId}`,
@@ -367,7 +394,7 @@ async function recoverDeferredTerminalResult(
         ...(!terminal.browserTakeoverWaiting && terminal.status === 'failed' && terminal.detail
           ? { failure: { message: terminal.detail, reason: 'session_command_task_failed' } }
           : {}),
-        metadata: { shortName: marker.shortName, childRunId: marker.taskId, permissionRoleId: marker.permissionRoleId },
+        metadata: recoveredMetadata(marker),
       });
     }
   } catch (error) {

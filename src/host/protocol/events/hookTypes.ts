@@ -4,6 +4,8 @@
 // 作为 HOOK_EVENTS 字典的权威定义，替换原 categories.ts 中冗余的 HOOK_EVENTS 常量
 // ============================================================================
 
+import type { HookFailure, HookFailureKind } from '../../../shared/contract/agent';
+
 /**
  * All supported hook event types
  *
@@ -173,6 +175,8 @@ export interface PermissionRequestContext extends HookEventContext {
  */
 export interface SessionContext extends HookEventContext {
   event: 'SessionStart' | 'SessionEnd' | 'Setup';
+  /** Multi-source WorkspaceScope when the session belongs to a project space. */
+  workspaceScope?: import('../../../shared/contract/project').WorkspaceScope;
   /** Session metadata */
   metadata?: Record<string, unknown>;
 }
@@ -329,12 +333,16 @@ export type AnyHookContext =
  * Result returned by a hook execution
  */
 export interface HookExecutionResult {
+  failureKind?: HookFailureKind;
+  failure?: HookFailure;
   /** Whether the action should proceed */
   action: HookActionResult;
   /** Optional message to inject into context */
   message?: string;
   /** Modified input (for PreToolUse hooks that modify tool input) */
   modifiedInput?: string;
+  /** PostToolUse replacement text. Non-text replacements are rejected at delivery. */
+  modifiedOutput?: unknown;
   /** Duration of hook execution in ms */
   duration: number;
   /** Error if hook failed */

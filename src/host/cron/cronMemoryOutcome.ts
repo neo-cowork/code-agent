@@ -8,7 +8,7 @@ import { toolSearchSchema } from '../tools/modules/search/toolSearch.schema';
 import { bashSchema } from '../tools/modules/shell/bash.schema';
 import { compileReadOnlyProbePlan } from '../security/readOnlyProbePlan';
 import { redactCommandSecrets } from '../security/secretRedaction';
-import { buildStepSummary, isReadOnlyCronSuccess, reasonFromHostReasonCode } from './cronPermissionDenied';
+import { buildStepSummary, isDeclinedMemoryConfirmation, isReadOnlyCronSuccess, reasonFromHostReasonCode } from './cronPermissionDenied';
 import type { CronRunArtifactContext } from './cronRunArtifacts';
 
 export function firstCronReasonSentence(reason: string): string {
@@ -26,8 +26,26 @@ const RUN_STATUS_ONLY = /^(?:(?:this|the) (?:run|task) (?:was |is )?(?:complete|
 const NO_FINDING = /^(?:you (?:declined|refused|said no)\b|(?:approval|permission) (?:was |is )?(?:denied|refused|not granted)\b|你(?:拒绝了|没有同意|没有批准)|i (?:could not|couldn['’]t|was unable to|cannot|can['’]t)|no (?:changes|files) (?:were|have been)|nothing (?:was|has been) (?:saved|written|changed)|(?:please |you can |to continue[, ]+)(?:approve|retry|run|allow)|(?:因此|所以)?(?:本次|这次)?(?:无法完成|没能完成|请批准|可以重试|可重新运行|没有(?:创建|修改|写入)|未(?:创建|修改|写入)))/i;
 const CLAUSE_END = /(?<=[。！？；;])|(?<=[.!?])(?=\s|$)|\r?\n/;
 const CONTRAST = /,?\s*\b(?:but|however)\b[:,]?\s*|[，、]?\s*(?:但是|但|不过|然而)\s*/i;
-const ENGLISH_ROW_TALLY = /(?:^|:|\b(?:has|contains|found)\b)\s*\d+\s+(?:rows?|lines?)(?:\s+in total)?(?:[,:—–(\s]+(?:including\s+|and\s+|with\s+|plus\s+)?(?:\d+|one)\s+(?:(?:header|data)\s+)?(?:rows?|lines?|records?|entries|charges?))*\)?[.!]?$/i;
-const CHINESE_ROW_TALLY = /(?:^|[:：])\s*(?:(?:账单)?文件)?(?:共|共有|有)?\s*\d+\s*行(?:[，、（(\s]*(?:其中|包含|含|和|及)?\s*(?:(?:表头|数据)\s*)?\d+\s*(?:行(?:表头|数据)?|笔(?:账单|支出)?|条记录))*[）)]?[。！]?$/;
+// Keep both the lead-in and the breakdown narrow so item names and amounts survive.
+const ENGLISH_ROW_TALLY = new RegExp(
+  // Summary labels, review acknowledgements and file subjects may precede the count.
+  /^(?:(?:(?:(?:bill|file) )?(?:review|check) complete|(?:review |check )?results?|summary):\s*)?/.source
+  + /(?:(?:I|we)\s+(?:(?:checked|reviewed) (?:the )?(?:bill|file) and\s+)?)?/.source
+  + /(?:(?:the )?(?:it|(?:csv |input )?file|csv|bill|report|spreadsheet|[\w.-]+\.[a-z0-9]+)\s*)?/.source
+  + /(?:(?::|has|contains|found)\s*)?\d+\s+(?:rows?|lines?)(?:\s+in total)?/.source
+  + /(?:[,:—–(\s]+(?:(?:including|and|with|plus)\s+)?(?:\d+|one)\s+(?:header|expense\s+records?|(?:(?:header|data)\s+)?(?:rows?|lines?|records?|entries|charges?)))*\)?[.!]?$/.source,
+  'i',
+);
+const CHINESE_ROW_TALLY = new RegExp(
+  /^(?:(?:结果摘要|摘要|(?:账单|文件)?已?(?:核对|检查|读取)(?:结果|已?完成|完毕))[:：]\s*)?/.source
+  + /(?:已读完|已读取)?(?:(?:账单)?文件|(?:账单\s*)?[\w.\p{Script=Han}-]+\.[a-zA-Z0-9]+)?/u.source
+  + /\s*(?:[，,:：]\s*)?(?:(?:共有?|有)\s*)?\d+\s*行/.source
+  + '(?:'
+  + /(?:[，,、+＋（(\s]+(?:(?:其中|实际|包含|含|和|及)\s*)?|(?:其中|实际|包含|含|和|及)\s*)/.source
+  + /(?:表头|(?:(?:表头|数据)\s*)?\d+\s*(?:行(?:表头|数据)?|表头|笔(?:账单|支出|消费|交易|费用)?|条(?:消费|支出|账单|交易|数据)?记录|个(?:计费|消费|支出)?项目))/.source
+  + ')*[）)]?[。！]?$',
+  'u',
+);
 
 function isMemoryRefusal(clause: string): boolean {
   return MEMORY_STEP.test(clause) && REFUSAL.test(clause);
@@ -56,6 +74,10 @@ function findCompletedReadConclusion(reason: string): string | undefined {
   return rowTally;
 }
 
+// Post-run classification only. The shell probe deliberately does not execute awk.
+// Match the entire approved pair of total/nonblank counts on the same plain filename.
+const APPROVED_LINE_COUNTS = /^(?:cd "[\p{L}\p{N}_./ -]+" && )?wc -l ([\p{L}\p{N}_.][\p{L}\p{N}_.-]*) && echo "---" && awk 'NF>0' \1 \| wc -l$/u;
+
 export function readCronMemoryOutcome(
   digest: CronRunDigest,
   messages: CronRunArtifactContext['messages'],
@@ -78,6 +100,7 @@ export function readCronMemoryOutcome(
     for (const result of message.toolResults ?? []) {
       const call = calls.get(result.toolCallId);
       const isSave = call?.name === memoryWriteSchema.name && call.arguments.action === 'write';
+      const declinedSave = isDeclinedMemoryConfirmation(call?.name, result.metadata);
       const hostReasonCode = (result.metadata?.hostReason as { code?: unknown } | undefined)?.code;
       if (result.success) {
         if (isSave && result.metadata?.action === 'write') memorySaved = true;
@@ -87,12 +110,14 @@ export function readCronMemoryOutcome(
         // probes (an `ls` / `wc` listing) leave the declined save as the run's possible gap.
         const command = call?.name === bashSchema.name ? call.arguments.command : undefined;
         const readOnlyProbe = typeof command === 'string'
-          && compileReadOnlyProbePlan(command, { homeDir: os.homedir(), platform: process.platform }) !== null;
+          && (compileReadOnlyProbePlan(command, { homeDir: os.homedir(), platform: process.platform }) !== null
+            || (process.platform !== 'win32' && result.metadata?.executionStarted === true
+              && result.metadata.userApproved === true && APPROVED_LINE_COUNTS.test(command)));
         if (!readOnlyProbe && !isReadOnlyCronSuccess(call?.name, result.metadata)) producedOutput = true;
-      } else if (result.metadata?.failureCode !== AgentFailureCode.PermissionDenied) {
+      } else if (!declinedSave && result.metadata?.failureCode !== AgentFailureCode.PermissionDenied) {
         otherFailed = true;
       } else if (hostReasonCode !== HostReasonCode.PermissionSkippedAfterUserDenial) {
-        const denialReason = reasonFromHostReasonCode(hostReasonCode);
+        const denialReason = declinedSave ? 'user' : reasonFromHostReasonCode(hostReasonCode);
         const tool = call?.name ?? '';
         deniedSteps.push({ tool, summary: buildStepSummary(tool, call?.arguments), reason: denialReason });
         if (readSucceeded && isSave && denialReason === 'user') saveDeclinedAfterRead = true;

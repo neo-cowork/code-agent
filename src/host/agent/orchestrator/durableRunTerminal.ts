@@ -17,7 +17,10 @@ import { isNativeRecoveryDescriptor } from '../../runtime/nativeRecoveryHost';
 import { clearQuotaWaitNote, peekQuotaWaitDueAt } from '../runtime/contextAssembly/quotaWaitTurn';
 import { clearParkedCallApprovals } from '../../permissions/parkedCallApproval';
 import { clearHelperBlockerParks } from '../runtime/helperEnvBlock';
+import { clearFreshNativeRefusals } from '../../permissions/envAssist/nativeToolPermission';
 import { createLogger } from '../../services/infra/logger';
+import { hasCalendarAutoRecoveryFallback } from '../../../shared/contract/durableRun';
+import { broadcastReparkedEnvState } from '../../app/durableRunContinuation';
 import type { AgentEvent } from '../../../shared/contract';
 import { isTerminalAgentError } from '../../../shared/utils/agentErrorClassification';
 
@@ -83,6 +86,7 @@ export async function finalizeOrParkDurableRun(
   input: DurableRunTerminalInput,
   terminal: (input: DurableRunTerminalInput) => Promise<void> = finalizeDurableRun,
 ): Promise<void> {
+  const timedOut = input.handle.acceptedCancelReason === 'time-limit';
   const envBlocked = peekEnvBlockedNote(input.runId);
   const dueAt = peekQuotaWaitDueAt(input.runId);
   if (input.sessionId) {
@@ -91,14 +95,23 @@ export async function finalizeOrParkDurableRun(
   const parkable = envBlocked !== undefined || dueAt !== undefined
     ? canParkResumableUserStop({ ...input, cancelled: true })
     : canParkResumableUserStop(input);
-  if (parkable) {
+  if (!timedOut && parkable) {
     try {
+      const calendarFallback = hasCalendarAutoRecoveryFallback(envBlocked);
       await input.registry.parkDurable(
         input.runId,
-        envBlocked ? { reason: 'env_blocked', envBlocked }
+        envBlocked
+          ? {
+              reason: 'env_blocked',
+              envBlocked,
+              ...(calendarFallback ? { armEnvWaiter: false } : {}),
+            }
           : dueAt !== undefined ? { reason: 'quota_wait', dueAt } : { reason: 'user_stop' },
         input.handle,
       );
+      if (calendarFallback && input.sessionId) {
+        broadcastReparkedEnvState(input.sessionId, input.registry.getDurableEnvelope(input.runId));
+      }
       clearEnvBlockedNote(input.runId);
       clearQuotaWaitNote(input.runId);
     } catch (error) {
@@ -106,6 +119,7 @@ export async function finalizeOrParkDurableRun(
       clearQuotaWaitNote(input.runId);
       clearParkedCallApprovals(input.runId);
       clearHelperBlockerParks(input.runId);
+      clearFreshNativeRefusals(input.runId);
       logger.error('Failed to park durable run on user stop; falling back to terminal cancelled', error);
       await terminal(input);
       return;
@@ -120,8 +134,9 @@ export async function finalizeOrParkDurableRun(
   clearEnvBlockedNote(input.runId);
   clearParkedCallApprovals(input.runId);
   clearHelperBlockerParks(input.runId);
+  clearFreshNativeRefusals(input.runId);
   if (dueAt !== undefined) clearQuotaWaitNote(input.runId);
-  await terminal(input);
+  await terminal(timedOut ? { ...input, cancelled: false, completed: false } : input);
 }
 
 export interface TerminalEventTracker {

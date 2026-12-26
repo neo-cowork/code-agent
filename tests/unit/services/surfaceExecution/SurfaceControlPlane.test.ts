@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import type { SurfaceTargetRefV1 } from '../../../../src/shared/contract/surfaceExecution';
 import { SurfaceAccessGrantService } from '../../../../src/host/services/surfaceExecution/SurfaceAccessGrantService';
 import { SurfaceCapabilityRegistry } from '../../../../src/host/services/surfaceExecution/SurfaceCapabilityRegistry';
@@ -201,6 +201,27 @@ describe('Surface control plane', () => {
     expect(providerAborted).toBe(true);
     expect(releaseCount).toBe(1);
     expect(sessions.get(subject.sessionId)?.state).toBe('stopping');
+  });
+
+  it('rejects instead of crashing the host when a run is cancelled after its owner is gone', async () => {
+    const { sessions, grants, coordinator, subject } = createHarness();
+    const grant = grants.issue({
+      subject, target, capabilities: ['observe'], dataScopes: ['*'],
+      actionClasses: ['managed_browser:screenshot'], ttlMs: 5_000,
+    });
+    const started = deferred<void>();
+    const run = new AbortController();
+    const operation = coordinator.execute({
+      subject, operationId: 'op-cancelled', toolName: 'browser_action', action: 'screenshot',
+      arguments: { action: 'screenshot' }, target, grantId: grant.grantId,
+      providerGeneration: 'provider:1', deadlineMs: 5_000, parentSignal: run.signal,
+      dispatch: () => { started.resolve(); return new Promise(() => {}); },
+    });
+    await started.promise;
+    // The run registry drops its handle before the abort reaches the Surface listener.
+    vi.spyOn(sessions, 'requireOwned').mockImplementation(() => { throw new Error('owner gone'); });
+    run.abort('run cancelled');
+    await expect(operation).rejects.toThrow('owner gone');
   });
 
   it('preserves delivery/verification semantics and validates successor observations', async () => {

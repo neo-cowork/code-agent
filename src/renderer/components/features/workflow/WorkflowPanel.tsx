@@ -3,13 +3,15 @@
 // Session 5: React Flow 可视化
 // ============================================================================
 
-import React, { memo, useCallback, useEffect } from 'react';
+import React, { memo, useCallback, useEffect, useMemo, useState } from 'react';
+import { humanizeInternalText } from '@shared/humanizeInternalText';
 import { Workflow } from 'lucide-react';
 import { DAGViewer } from './DAGViewer';
-import { useDAGStore, useCurrentDAG, useDAGList } from '../../../stores/dagStore';
-import { DAG_CHANNELS } from '@shared/ipc/channels';
-import type { DAGVisualizationEvent } from '@shared/contract/dagVisualization';
-import ipcService from '../../../services/ipcService';
+import { useCurrentDAG, useDAGList } from '../../../stores/dagStore';
+import { useSessionStore } from '../../../stores/sessionStore';
+import { useAppStore } from '../../../stores/appStore';
+import { workflowGraph } from '../../../i18n/workflowGraph';
+import { Button } from '../../primitives/Button';
 import { FullScreenPage, FullScreenPageHeader } from '../shared/FullScreenPage';
 
 interface WorkflowPanelProps {
@@ -21,42 +23,35 @@ interface WorkflowPanelProps {
  * 工作流全屏页面
  */
 export const WorkflowPanel = memo(({ onClose }: WorkflowPanelProps) => {
-  const currentDAG = useCurrentDAG();
-  const dagList = useDAGList();
-  const { selectDAG, handleEvent } = useDAGStore();
-
-  // 订阅 DAG 事件
-  useEffect(() => {
-    const handleDAGEvent = (event: DAGVisualizationEvent) => {
-      handleEvent(event);
+  const language = useAppStore(state => state.language);
+  const copy = workflowGraph[language];
+  const sessionId = useSessionStore(state => state.currentSessionId);
+  const dagList = useDAGList(sessionId);
+  const workflow = useCurrentDAG();
+  const chat = dagList.find(dag => dag.chatTurn);
+  const [selection, setSelection] = useState<{ scope?: string; id: string }>();
+  const scope = chat?.dagId ?? sessionId ?? undefined;
+  const selected = selection?.scope === scope && dagList.find(dag => dag.dagId === selection?.id);
+  const currentDAG = selected || chat || workflow;
+  const view = useMemo(() => {
+    if (!currentDAG?.chatTurn) return currentDAG;
+    return {
+      ...currentDAG,
+      nodes: currentDAG.nodes.map(node => {
+        const text = humanizeInternalText(node.data.description ?? '', language).text;
+        const description = text.length > 96 ? text.slice(0, 96).replace(/\s+\S*$/, '') + '…' : text;
+        return {
+          ...node,
+          data: { ...node.data, description, name: copy.chat, role: undefined, chatStatus: copy[node.data.status] },
+        };
+      }),
     };
-
-    // 订阅 IPC 事件
-    if (ipcService.isAvailable()) {
-      ipcService.on(DAG_CHANNELS.EVENT, handleDAGEvent);
-    }
-
-    return () => {
-      if (ipcService.isAvailable()) {
-        ipcService.off(DAG_CHANNELS.EVENT, handleDAGEvent);
-      }
-    };
-  }, [handleEvent]);
+  }, [currentDAG, copy, language]);
 
   // 处理关闭
   const handleClose = useCallback(() => {
     onClose?.();
   }, [onClose]);
-
-  const inactiveDAGButtonClass = 'bg-gray-800 text-gray-400 hover:bg-gray-700'; // ds-allow:color: DAG 选择器非选中按钮自身固定为 bg-gray-800
-
-  // 处理 DAG 选择
-  const handleSelectDAG = useCallback(
-    (dagId: string) => {
-      selectDAG(dagId);
-    },
-    [selectDAG]
-  );
 
   // ESC 键关闭
   useEffect(() => {
@@ -73,8 +68,8 @@ export const WorkflowPanel = memo(({ onClose }: WorkflowPanelProps) => {
     <FullScreenPage testId="workflow-panel">
       <FullScreenPageHeader
         icon={<Workflow className="h-4 w-4 text-badge-info" />}
-        title="Workflow"
-        description="Agent 执行流程、DAG 状态和节点关系"
+        title={copy.title}
+        description={copy.description}
         onClose={handleClose}
         actions={(
           <>
@@ -84,39 +79,36 @@ export const WorkflowPanel = memo(({ onClose }: WorkflowPanelProps) => {
               className="flex items-center gap-1"
             >
               {dagList.map((dag) => (
-                <button
+                <Button
                   key={dag.dagId}
-                  onClick={() => handleSelectDAG(dag.dagId)}
-                  className={`
-                    px-3 py-1.5 text-sm rounded-lg transition-colors
-                    ${
-                      currentDAG?.dagId === dag.dagId
-                        ? 'bg-blue-600 text-white'
-                        : inactiveDAGButtonClass
-                    }
-                  `}
+                  size="sm"
+                  variant="secondary"
+                  aria-pressed={currentDAG?.dagId === dag.dagId}
+                  className="aria-pressed:bg-blue-600 aria-pressed:text-white"
+                  onClick={() => setSelection({ scope, id: dag.dagId })}
                 >
-                  {dag.name}
-                </button>
+                  {dag.chatTurn ? copy.chat : dag.name}
+                </Button>
               ))}
             </div>
           )}
           {/* 状态指示器 */}
           {currentDAG && (
-            <DAGStatusBadge status={currentDAG.status} />
+            <DAGStatusBadge status={currentDAG.status} label={copy[currentDAG.status]} />
           )}
           </>
         )}
       />
 
       {/* DAG 视图 - 占据剩余空间 */}
-      <div className="flex-1 min-h-0">
+      <div className="flex-1 min-h-0" data-dag-id={view?.dagId}>
         <DAGViewer
-          dagState={currentDAG}
+          key={view?.dagId}
+          dagState={view}
           height="100%"
           showMiniMap={true}
           showControls={true}
-          emptyMessage="暂无工作流。发送消息或执行任务后，这里会显示执行流程图。"
+          emptyMessage={copy.empty}
         />
       </div>
     </FullScreenPage>
@@ -128,22 +120,22 @@ WorkflowPanel.displayName = 'WorkflowPanel';
 /**
  * DAG 状态徽章
  */
-const DAGStatusBadge = memo(({ status }: { status: string }) => {
-  const statusConfig: Record<string, { color: string; label: string }> = {
-    idle: { color: 'bg-gray-500', label: 'Idle' },
-    running: { color: 'bg-blue-500 animate-pulse', label: 'Running' },
-    paused: { color: 'bg-yellow-500', label: 'Paused' },
-    completed: { color: 'bg-green-500', label: 'Completed' },
-    failed: { color: 'bg-red-500', label: 'Failed' },
-    cancelled: { color: 'bg-gray-500', label: 'Cancelled' },
+const DAGStatusBadge = memo(({ status, label }: { status: string; label: string }) => {
+  const statusConfig: Record<string, string> = {
+    idle: 'bg-gray-500',
+    running: 'bg-blue-500',
+    paused: 'bg-yellow-500',
+    completed: 'bg-green-500',
+    failed: 'bg-red-500',
+    cancelled: 'bg-gray-500',
   };
 
   const config = statusConfig[status] || statusConfig.idle;
 
   return (
-    <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-xs font-medium ${config.color} text-white`}>
+    <span className={`inline-flex items-center gap-1.5 px-2 py-0.5 rounded text-xs font-medium ${config} text-white`}>
       <span className={`w-1.5 h-1.5 rounded-full bg-white ${status === 'running' ? 'animate-ping' : ''}`} />
-      {config.label}
+      {label}
     </span>
   );
 });

@@ -2,7 +2,9 @@ import type { Message, StreamInterruptionReason, ToolCall } from '@shared/contra
 import type { Translations } from '../i18n';
 import { resolveStreamInterruptionOutcomeKey } from '../i18n/outcomeWords';
 import {
+  memoryActionForTool,
   getToolFilePath,
+  humanizeApprovedToolAction,
   humanizeToolStep,
 } from './humanizeToolStep';
 
@@ -80,6 +82,9 @@ export function humanizeInterruptedToolAction(
   renderContext: { connectorPrefixRendered?: boolean } = {},
 ): string {
   const args = toolCall.arguments as Record<string, unknown> | undefined;
+  if (memoryActionForTool(toolCall.name, args)) {
+    return humanizeToolStep(toolCall.name, args, t, undefined, 'running');
+  }
   if (WRITE_TOOLS.has(toolCall.name)) {
     const filePath = getToolFilePath(toolCall.name, args);
     const fileName = filePath ? basename(filePath) : '';
@@ -90,6 +95,9 @@ export function humanizeInterruptedToolAction(
   if (toolCall.stepLabel) {
     return t.toolStepHumanize.intent[toolCall.stepLabel];
   }
+  // A titled dispatch embeds the failure verb before the title. Use the
+  // neutral action so cancellation remains the only outcome on the row.
+  if (toolCall.name === 'delegate_task') return humanizeApprovedToolAction(toolCall.name, args, t);
   return stripFailedTerminalFromAction(
     humanizeToolStep(
       toolCall.name,

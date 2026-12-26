@@ -20,6 +20,11 @@ import { warnSessionStorageTrace } from '../auth/sessionStorageTrace';
 const keytar = loadKeytar();
 
 import { createLogger } from '../infra/logger';
+import {
+  registerGlobalSecretTaint,
+  removeGlobalSecretTaint,
+  replaceGlobalSecretTaints,
+} from '../../security/secretTaintRegistry';
 
 const logger = createLogger('SecureStorage');
 
@@ -40,6 +45,7 @@ function parseJsonRecord(value: string): Record<string, unknown> | null {
 const KEYCHAIN_SERVICE = 'code-agent';
 const KEYCHAIN_ACCOUNT_SESSION = 'supabase-session';
 const KEYCHAIN_ACCOUNT_SETTINGS = 'user-settings';
+let loggedSessionRead = false;
 
 function getKeychainSessionAccount(bundleId = process.env.CODE_AGENT_BUNDLE_ID): string {
   const normalizedBundleId = bundleId?.trim();
@@ -314,6 +320,106 @@ class LocalEncryptedStore<T extends object> {
   }
 }
 
+const SECURE_STORAGE_SECRET_KEY_SET = new Set([
+  'supabase.access_token',
+  'supabase.refresh_token',
+  'auth.quick_token',
+  'auth.saved_password',
+]);
+const OAUTH_TOKEN_FIELDS = new Set(['access_token', 'refresh_token', 'id_token']);
+const OAUTH_CLIENT_INFO_FIELDS = new Set(['client_secret', 'registration_access_token']);
+const SUPABASE_SESSION_FIELDS = new Set(['access_token', 'refresh_token', 'provider_token', 'provider_refresh_token']);
+const INTEGRATION_SECRET_FIELDS = new Set([
+  'apiToken', 'api_token', 'apiKey', 'api_key',
+  'accessToken', 'access_token', 'refreshToken', 'refresh_token',
+  'clientSecret', 'client_secret', 'appSecret', 'app_secret',
+  'botToken', 'bot_token', 'secret', 'password', 'passwd',
+  'token', 'cookie', 'privateKey', 'private_key',
+]);
+
+function collectAllowlistedJsonSecrets(
+  value: unknown,
+  allowedFields: ReadonlySet<string>,
+  out: string[],
+  key?: string,
+  depth = 0,
+): void {
+  if (depth > 6 || value === null || value === undefined) return;
+  if (typeof value === 'string') {
+    if (key && allowedFields.has(key) && value.trim().length >= 8) {
+      out.push(value);
+    }
+    return;
+  }
+  if (Array.isArray(value)) {
+    for (const item of value) collectAllowlistedJsonSecrets(item, allowedFields, out, key, depth + 1);
+    return;
+  }
+  if (typeof value === 'object') {
+    for (const [childKey, childValue] of Object.entries(value as Record<string, unknown>)) {
+      collectAllowlistedJsonSecrets(childValue, allowedFields, out, childKey, depth + 1);
+    }
+  }
+}
+
+function collectSecureStorageTaintSecrets(key: string, value: string | undefined): string[] {
+  if (!value) return [];
+  if (key.startsWith('apikey.') && !key.endsWith('_public')) {
+    return [value];
+  }
+  if (SECURE_STORAGE_SECRET_KEY_SET.has(key)) {
+    return [value];
+  }
+  const isOAuthKey = key.startsWith('mcp-oauth:') || key.startsWith('connector-oauth:');
+  if (isOAuthKey) {
+    // Only explicit credential entries may enter the global taint registry.
+    // Public metadata (:issuer, :discovery, :descriptor) must never be tainted.
+    if (key.endsWith(':client-secret') || key.endsWith(':code-verifier')) {
+      return [value];
+    }
+    const allowedFields = key.endsWith(':tokens')
+      ? OAUTH_TOKEN_FIELDS
+      : key.endsWith(':client-info')
+        ? OAUTH_CLIENT_INFO_FIELDS
+        : null;
+    if (!allowedFields) return [];
+    const secrets: string[] = [];
+    try {
+      collectAllowlistedJsonSecrets(JSON.parse(value), allowedFields, secrets);
+    } catch {
+      return [];
+    }
+    return secrets;
+  }
+  const allowedFields = key === 'supabase.session'
+    ? SUPABASE_SESSION_FIELDS
+    : key.startsWith('integration.')
+      ? INTEGRATION_SECRET_FIELDS
+      : null;
+  if (!allowedFields) return [];
+  const secrets: string[] = [];
+  try {
+    collectAllowlistedJsonSecrets(JSON.parse(value), allowedFields, secrets);
+  } catch {
+    return [];
+  }
+  return secrets;
+}
+
+function syncSecureStorageKeyToTaint(key: string, value: string | undefined): void {
+  const sourceKey = `secure-storage:${key}`;
+  const secrets = collectSecureStorageTaintSecrets(key, value);
+  if (secrets.length === 0) {
+    removeGlobalSecretTaint(sourceKey);
+    return;
+  }
+  if (secrets.length === 1) {
+    registerGlobalSecretTaint(sourceKey, secrets[0]);
+    return;
+  }
+  replaceGlobalSecretTaints(sourceKey, secrets);
+}
+
 class SecureStorageService {
   private store: LocalEncryptedStore<SecureStorageData>;
   private encryptionKey: string;
@@ -328,6 +434,9 @@ class SecureStorageService {
       // legacyKey：用旧的 hostname 派生方案，把历史加密文件平滑迁移到新 key
       legacyEncryptionKey: deriveLegacyEncryptionKey(),
     });
+    for (const key of this.store.keys()) {
+      syncSecureStorageKeyToTaint(key, this.store.get(key as keyof SecureStorageData));
+    }
   }
 
   // Get value
@@ -338,11 +447,13 @@ class SecureStorageService {
   // Set value
   set(key: keyof SecureStorageData, value: string): void {
     this.store.set(key, value);
+    syncSecureStorageKeyToTaint(String(key), value);
   }
 
   // Delete value
   delete(key: keyof SecureStorageData): void {
     this.store.delete(key);
+    syncSecureStorageKeyToTaint(String(key), undefined);
   }
 
   // Check if key exists
@@ -353,12 +464,17 @@ class SecureStorageService {
   // Clear all auth data (for logout)
   // Note: Does NOT clear saved credentials (remember password)
   clearAuthData(): void {
-    this.store.delete('supabase.access_token');
-    this.store.delete('supabase.refresh_token');
-    this.store.delete('supabase.session');
-    this.store.delete('auth.quick_token');
-    this.store.delete('auth.user');
-    this.store.delete('auth.dataDirHash');
+    for (const key of [
+      'supabase.access_token',
+      'supabase.refresh_token',
+      'supabase.session',
+      'auth.quick_token',
+      'auth.user',
+      'auth.dataDirHash',
+    ] as const) {
+      this.store.delete(key);
+      syncSecureStorageKeyToTaint(key, undefined);
+    }
   }
 
   /**
@@ -427,6 +543,7 @@ class SecureStorageService {
     this.store.delete('auth.saved_email');
     this.store.delete('auth.saved_password');
     this.store.delete('auth.remember_enabled');
+    syncSecureStorageKeyToTaint('auth.saved_password', undefined);
     logger.info(' Cleared saved login credentials');
   }
 
@@ -453,6 +570,7 @@ class SecureStorageService {
     // Persist to the per-data-dir encrypted store (single source of truth on restart).
     const key = `apikey.${provider}` as keyof SecureStorageData;
     this.store.set(key, apiKey);
+    syncSecureStorageKeyToTaint(String(key), apiKey);
   }
 
   /**
@@ -483,6 +601,7 @@ class SecureStorageService {
 
     const key = `apikey.${provider}` as keyof SecureStorageData;
     this.store.delete(key);
+    syncSecureStorageKeyToTaint(String(key), undefined);
   }
 
   /**
@@ -580,7 +699,16 @@ class SecureStorageService {
       return null;
     }
     try {
-      const value = await keytar.getPassword(KEYCHAIN_SERVICE, getKeychainSessionAccount());
+      const account = getKeychainSessionAccount();
+      if (!loggedSessionRead) {
+        loggedSessionRead = true;
+        logger.info('First session Keychain read', {
+          account,
+          pid: process.pid,
+          bundleIdSet: Boolean(process.env.CODE_AGENT_BUNDLE_ID?.trim()),
+        });
+      }
+      const value = await keytar.getPassword(KEYCHAIN_SERVICE, account);
       if (value === null && opts?.forSessionRead) {
         // session 读每进程会走很多次：条目缺失只告警一次
         warnSessionStorageTrace('keychain_entry_missing', 'Supabase session Keychain entry missing on read');

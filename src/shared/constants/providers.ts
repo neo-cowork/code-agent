@@ -1,5 +1,19 @@
+import { searchSourceCatalogZh } from '../i18n/searchSourceCatalog';
 import type { BuiltInModelProvider, ModelProviderAlias } from '../contract';
+import catalog from '../model-catalog.json';
 import { DEFAULT_MODELS } from './models';
+
+const CATALOG_DEFAULT_MODELS: Record<string, string> = Object.fromEntries(
+  catalog.providers.map((provider) => [provider.id, provider.default]),
+);
+
+function getCatalogDefaultModel(providerId: BuiltInModelProvider): string {
+  const catalogDefault = CATALOG_DEFAULT_MODELS[providerId];
+  if (!catalogDefault) {
+    throw new Error(`Missing catalog default model for provider "${providerId}"`);
+  }
+  return catalogDefault;
+}
 
 function readProcessEnv(name: string, fallback: string): string {
   return typeof process !== 'undefined' ? process.env?.[name] ?? fallback : fallback;
@@ -62,9 +76,9 @@ export const MODEL_API_ENDPOINTS = {
 
 /**
  * OpenRouter 上的 Jev 决策模型。
- * 与官方 `JEV_MODEL`（jev-1.13.0）和判官缓存键 `JEV_JUDGE_MODEL` 都不是同一字符串。
+ * 与官方 `JEV_MODEL`（jev-1.16.0）和判官缓存键 `JEV_JUDGE_MODEL` 都不是同一字符串。
  */
-export const JEV_OPENROUTER_MODEL = 'typesafe/jev-1.13';
+export const JEV_OPENROUTER_MODEL = 'typesafe/jev-1.16';
 
 /** Groq 在售的低时延默认模型；判断步与通用 Groq provider 共用。 */
 export const GROQ_DEFAULT_MODEL = 'openai/gpt-oss-20b';
@@ -187,25 +201,25 @@ export interface CanonicalProviderInfo {
 export const PROVIDER_REGISTRY: Record<BuiltInModelProvider, CanonicalProviderInfo> = {
   deepseek: {
     aliases: ['deepseek'],
-    defaultModel: 'deepseek-flash',
+    defaultModel: getCatalogDefaultModel('deepseek'),
     endpoint: MODEL_API_ENDPOINTS.deepseek,
     displayName: 'DeepSeek',
   },
   claude: {
     aliases: ['claude', 'anthropic'],
-    defaultModel: 'claude-opus-4-7',
+    defaultModel: getCatalogDefaultModel('claude'),
     endpoint: MODEL_API_ENDPOINTS.claude,
     displayName: 'Anthropic Claude',
   },
   openai: {
     aliases: ['openai'],
-    defaultModel: 'gpt-5.5',
+    defaultModel: getCatalogDefaultModel('openai'),
     endpoint: MODEL_API_ENDPOINTS.openai,
     displayName: 'OpenAI',
   },
   gemini: {
     aliases: ['gemini'],
-    defaultModel: 'gemini-3.1-pro-preview',
+    defaultModel: getCatalogDefaultModel('gemini'),
     endpoint: MODEL_API_ENDPOINTS.gemini,
     displayName: 'Google Gemini',
   },
@@ -217,73 +231,73 @@ export const PROVIDER_REGISTRY: Record<BuiltInModelProvider, CanonicalProviderIn
   },
   local: {
     aliases: ['local'],
-    defaultModel: 'qwen2.5-coder:7b',
+    defaultModel: getCatalogDefaultModel('local'),
     endpoint: MODEL_API_ENDPOINTS.ollama,
     displayName: 'Local (Ollama)',
   },
   zhipu: {
     aliases: ['zhipu'],
-    defaultModel: 'glm-5',
+    defaultModel: getCatalogDefaultModel('zhipu'),
     endpoint: MODEL_API_ENDPOINTS.zhipu,
     displayName: 'Zhipu GLM',
   },
   qwen: {
     aliases: ['qwen'],
-    defaultModel: 'qwen3-max',
+    defaultModel: getCatalogDefaultModel('qwen'),
     endpoint: MODEL_API_ENDPOINTS.qwen,
     displayName: 'Qwen',
   },
   moonshot: {
     aliases: ['moonshot'],
-    defaultModel: 'kimi-k2.5',
+    defaultModel: getCatalogDefaultModel('moonshot'),
     endpoint: MODEL_API_ENDPOINTS.moonshot,
     displayName: 'Kimi',
   },
   minimax: {
     aliases: ['minimax'],
-    defaultModel: 'MiniMax-M2.7',
+    defaultModel: getCatalogDefaultModel('minimax'),
     endpoint: MODEL_API_ENDPOINTS.minimax,
     displayName: 'MiniMax',
   },
   perplexity: {
     aliases: ['perplexity'],
-    defaultModel: 'sonar-pro',
+    defaultModel: getCatalogDefaultModel('perplexity'),
     endpoint: MODEL_API_ENDPOINTS.perplexity,
     displayName: 'Perplexity',
   },
   grok: {
     aliases: ['grok'],
-    defaultModel: 'grok-4-1-fast-non-reasoning',
+    defaultModel: getCatalogDefaultModel('grok'),
     endpoint: MODEL_API_ENDPOINTS.grok,
     displayName: 'Grok',
   },
   openrouter: {
     aliases: ['openrouter'],
-    defaultModel: 'google/gemini-3-flash-preview',
+    defaultModel: getCatalogDefaultModel('openrouter'),
     endpoint: MODEL_API_ENDPOINTS.openrouter,
     displayName: 'OpenRouter',
   },
   volcengine: {
     aliases: ['volcengine'],
-    defaultModel: 'doubao-1.5-pro-256k',
+    defaultModel: getCatalogDefaultModel('volcengine'),
     endpoint: MODEL_API_ENDPOINTS.volcengine,
     displayName: 'Volcengine (Doubao)',
   },
   longcat: {
     aliases: ['longcat'],
-    defaultModel: 'LongCat-2.0',
+    defaultModel: getCatalogDefaultModel('longcat'),
     endpoint: MODEL_API_ENDPOINTS.longcat,
     displayName: 'LongCat',
   },
   xiaomi: {
     aliases: ['xiaomi'],
-    defaultModel: 'mimo-v2.5-pro',
+    defaultModel: getCatalogDefaultModel('xiaomi'),
     endpoint: MODEL_API_ENDPOINTS.xiaomi,
     displayName: 'Xiaomi MiMo',
   },
   custom: {
     aliases: ['custom'],
-    defaultModel: 'custom-model',
+    defaultModel: getCatalogDefaultModel('custom'),
     endpoint: MODEL_API_ENDPOINTS.custom,
     displayName: 'Custom Provider',
   },
@@ -402,13 +416,13 @@ export interface SearchSourceCatalogEntry {
 }
 
 export const SEARCH_SOURCE_CATALOG: SearchSourceCatalogEntry[] = [
-  { id: 'firecrawl', label: 'Firecrawl', description: '默认网页数据层，免 key 搜索 / 抓取，正文提取强', requiresKey: false, serviceKey: null, kind: 'infra', defaultPriority: 1 },
-  { id: 'cloud', label: '云端搜索', description: '桌面端云代理搜索（内置基础设施，免配置）', requiresKey: false, serviceKey: null, kind: 'infra', defaultPriority: 2 },
-  { id: 'perplexity', label: 'Perplexity', description: 'AI 摘要 + 引文，中文查询友好', requiresKey: true, serviceKey: 'perplexity', kind: 'premium', defaultPriority: 3 },
-  { id: 'openai', label: 'OpenAI', description: '模型原生 web_search 工具，零额外厂商兜底', requiresKey: true, serviceKey: 'openai', kind: 'premium', defaultPriority: 4 },
-  { id: 'exa', label: 'Exa', description: '语义搜索，擅长技术 / 学术内容', requiresKey: true, serviceKey: 'exa', kind: 'premium', defaultPriority: 5 },
-  { id: 'tavily', label: 'Tavily', description: '结构化提取 + AI 答案，可靠兜底（支持多 key 轮转）', requiresKey: true, serviceKey: 'tavily', kind: 'premium', defaultPriority: 6 },
-  { id: 'brave', label: 'Brave', description: '实时新闻 / 社交，覆盖广（免费档限流）', requiresKey: true, serviceKey: 'brave', kind: 'premium', defaultPriority: 7 },
+  { id: 'firecrawl', ...searchSourceCatalogZh.firecrawl, requiresKey: false, serviceKey: null, kind: 'infra', defaultPriority: 1 },
+  { id: 'cloud', ...searchSourceCatalogZh.cloud, requiresKey: false, serviceKey: null, kind: 'infra', defaultPriority: 2 },
+  { id: 'perplexity', ...searchSourceCatalogZh.perplexity, requiresKey: true, serviceKey: 'perplexity', kind: 'premium', defaultPriority: 3 },
+  { id: 'openai', ...searchSourceCatalogZh.openai, requiresKey: true, serviceKey: 'openai', kind: 'premium', defaultPriority: 4 },
+  { id: 'exa', ...searchSourceCatalogZh.exa, requiresKey: true, serviceKey: 'exa', kind: 'premium', defaultPriority: 5 },
+  { id: 'tavily', ...searchSourceCatalogZh.tavily, requiresKey: true, serviceKey: 'tavily', kind: 'premium', defaultPriority: 6 },
+  { id: 'brave', ...searchSourceCatalogZh.brave, requiresKey: true, serviceKey: 'brave', kind: 'premium', defaultPriority: 7 },
 ];
 
 // ============================================================================

@@ -1,3 +1,4 @@
+import { checkSpreadsheetWrite } from '../security/spreadsheetGuard';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import { resolveSandboxPath } from '../security/sandbox';
@@ -13,6 +14,7 @@ export const fileDownloadTool: ToolDefinition = {
       context.config.workingDirectories,
       String(params.cwd ?? context.cwd),
     );
+    await checkSpreadsheetWrite(filePath);
     await fs.mkdir(path.dirname(filePath), { recursive: true });
     await fs.writeFile(filePath, Buffer.from(String(params.base64 ?? ''), 'base64'));
     return JSON.stringify({ path: filePath, saved: true }, null, 2);

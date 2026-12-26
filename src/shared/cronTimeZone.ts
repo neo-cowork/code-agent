@@ -35,7 +35,11 @@ function withTimeZoneSuffix(value: string, timeZone: string | undefined, languag
   if (!timeZone || !hasDifferentTimeZone(timeZone)) return value;
   const zoneName = getTimeZoneName(timeZone, language);
   if (!zoneName) return value;
-  return language === 'zh' ? `${value}（${zoneName}）` : `${value} (${zoneName})`;
+  const wrapped = {
+    zh: `${value}（${zoneName}）`,
+    en: `${value} (${zoneName})`,
+  };
+  return wrapped[language];
 }
 
 /** Append the configured cron zone name when it differs from this machine. */

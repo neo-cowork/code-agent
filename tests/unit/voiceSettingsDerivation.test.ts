@@ -5,7 +5,7 @@ import {
   deriveTurnDetection,
   deriveVadSensitivity,
   normalizeInterruptMode,
-} from '../../src/renderer/components/features/voice/voiceSettingsDerivation';
+} from '../../src/shared/voiceSettingsDerivation';
 
 describe('deriveTurnDetection', () => {
   it('server_vad：灵敏度三档映射 threshold，其余参数跟随默认安全档', () => {

@@ -1,0 +1,31 @@
+export const demoRecordingZh = {
+  offer: '我来做一遍', start: '开始', cancel: '取消', pause: '暂停', resume: '继续',
+  discard: '放弃', finish: '完成', close: '关闭并清除',
+  scope: '只记这个网页里你点了什么、选了什么，最多 10 分钟。',
+  privacy: '不录声音、不录整屏、不记你按的每个键、不读剪贴板。',
+  warning: '你点发送，内容真的会发出去。请用样例操作。',
+  recording: '正在记录这个网页', remaining: '还剩 {n} 分钟',
+  user: '已暂停记录', 'sensitive-input': '已暂停记录。请在原来的窗口登录，回来后点继续',
+  done: '记录完成', 'time-limit': '已到 10 分钟，之后的步骤没有记录。',
+  'left-page': '已离开原来的网页，记录已停止。', interrupted: '浏览器会话中断，记录已停止。',
+  empty: '没有记录到步骤。', temporary: '这些步骤只临时留在本机，关掉这张卡就会清除。',
+  click: '点了「{name}」', field: '将「{name}」设为「{value}」', unnamed: '输入框',
+  navigation: '打开了「{name}」', download: '下载了「{name}」',
+  error: '无法确认记录状态，请检查网页后重试。', retry: '重试',
+};
+
+export const demoRecordingEn = {
+  offer: 'I’ll do it once', start: 'Start', cancel: 'Cancel', pause: 'Pause', resume: 'Continue',
+  discard: 'Discard', finish: 'Done', close: 'Close and clear',
+  scope: 'Only clicks and choices on this page are recorded, for up to 10 minutes.',
+  privacy: 'No audio, full-screen recording, individual keystrokes or clipboard access.',
+  warning: 'Pressing Send really sends the content. Please use sample data.',
+  recording: 'Recording this page', remaining: '{n} min left',
+  user: 'Recording paused', 'sensitive-input': 'Recording paused. Log in in the original window, then come back and click Continue.',
+  done: 'Recording complete', 'time-limit': 'The 10 minutes are up. Later steps were not recorded.',
+  'left-page': 'You left the original page. Recording stopped.', interrupted: 'The browser session ended. Recording stopped.',
+  empty: 'No steps recorded.', temporary: 'These steps stay on this device only and are cleared when you close this card.',
+  click: 'Clicked “{name}”', field: 'Set “{name}” to “{value}”', unnamed: 'Input',
+  navigation: 'Opened “{name}”', download: 'Downloaded “{name}”',
+  error: 'Couldn’t check the recording status. Check the page and try again.', retry: 'Retry',
+};

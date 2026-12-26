@@ -24,6 +24,8 @@ function hasDarwinLoginKeychain(): boolean {
   return existsSync(path.join(home, 'Library', 'Keychains', 'login.keychain-db'));
 }
 
+let warnedMissingBundleId = false;
+
 export function loadKeytar(
   loader: () => typeof import('keytar') = () => require('keytar') as typeof import('keytar')
 ): typeof import('keytar') | null {
@@ -35,6 +37,14 @@ export function loadKeytar(
   // 上面的 CLI 判断去读 code-agent 条目；跑测试的 Homebrew node 是 adhoc 签名，钥匙串按程序指纹认人，
   // 「始终允许」也留不住——mini 每跑一次门就弹几十个框（12-03）。
   if (process.env.CODE_AGENT_KEYCHAIN_DISABLED === '1') return null;
+  // 手动启动的 webServer 没有桌面壳注入的身份，不能用默认生产账户。
+  if (process.platform === 'darwin' && !process.env.CODE_AGENT_BUNDLE_ID?.trim()) {
+    if (!warnedMissingBundleId) {
+      warnedMissingBundleId = true;
+      console.warn('[SecureStorage] keytar skipped: CODE_AGENT_BUNDLE_ID is unset on macOS; falling back to the file-backed secure store');
+    }
+    return null;
+  }
   if (!hasDarwinLoginKeychain()) {
     console.warn(
       '[SecureStorage] keytar skipped: no default login keychain under $HOME'

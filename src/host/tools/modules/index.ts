@@ -8,6 +8,7 @@
 // ============================================================================
 
 import type { ToolRegistry } from '../registry';
+import { listScheduledTasksSchema } from './cron/listScheduledTasks.schema';
 import { scheduleTaskSchema } from './cron/scheduleTask.schema';
 import { installBrowserJevRouteProbe } from './network/browserJevAvailability';
 
@@ -93,6 +94,7 @@ import { sendInputSchema } from './multiagent/sendInput.schema';
 import { agentMessageSchema } from './multiagent/agentMessage.schema';
 import { workflowOrchestrateSchema } from './multiagent/workflowOrchestrate.schema';
 import { workflowSchema } from './multiagent/workflow.schema';
+import { runCodeSchema } from './multiagent/runCode.schema';
 import { planReviewSchema } from './multiagent/planReview.schema';
 import { sessionManagerSchema } from './session/sessionManager.schema';
 
@@ -161,6 +163,8 @@ import { proposeTeamRecipeSchema } from './teamAuthoring/proposeTeamRecipe.schem
 import { listExpertsSchema } from './teamAuthoring/listExperts.schema';
 import { exitRoleFlowSchema } from './roleAuthoring/exitRoleFlow.schema';
 import { setRoleProactivitySchema } from './roleAuthoring/setRoleProactivity.schema';
+import { viewSettingsSchema } from './settings/viewSettings.schema';
+import { changeSettingSchema } from './settings/changeSetting.schema';
 
 // planning/
 import { planModeFacadeSchema } from './planning/planModeFacade.schema';
@@ -199,6 +203,7 @@ import { wakeNoopSchema } from './commandCenter/wakeNoop.schema';
 import { replyToEventSchema } from './cronEvent/replyToEvent.schema';
 import { isCrossSessionDelegationEnabled } from '../../services/delegation/crossSessionDelegationFlag';
 import { registerCrossSessionDelegationTools } from './delegation/registration';
+import { isolatedProgramTest } from '../programmaticDeclaration';
 
 export function registerMigratedTools(registry: ToolRegistry, platform: NodeJS.Platform = process.platform,
   crossSessionDelegationEnabled: boolean = isCrossSessionDelegationEnabled()): void {
@@ -462,6 +467,11 @@ export function registerMigratedTools(registry: ToolRegistry, platform: NodeJS.P
     planReviewSchema,
     async () => (await import('./multiagent/planReview')).planReviewModule,
   );
+  // The reserved program has an executable side only inside an isolated test run. No
+  // deployment registers it, so no tool table, SDK or search surface can ever list it.
+  if (isolatedProgramTest()) {
+    registry.registerDeclared(runCodeSchema, async () => (await import('./multiagent/runCode')).runCodeModule);
+  }
 
   registry.register(
     sessionManagerSchema,
@@ -847,6 +857,7 @@ export function registerMigratedTools(registry: ToolRegistry, platform: NodeJS.P
     async () => (await import('./lightMemory/history')).historyModule,
   );
 
+  registry.register(listScheduledTasksSchema, async () => (await import('./cron/listScheduledTasks')).listScheduledTasksModule);
   registry.register(scheduleTaskSchema, async () => (await import('./cron/scheduleTask')).scheduleTaskModule);
 
   // roleAuthoring (3): propose_role —— 对话式建角色起草 / exit_role_flow —— 退出严格流程
@@ -870,6 +881,16 @@ export function registerMigratedTools(registry: ToolRegistry, platform: NodeJS.P
   registry.register(
     listExpertsSchema,
     async () => (await import('./teamAuthoring/listExperts')).listExpertsModule,
+  );
+
+  // settings (2): view_settings / change_setting —— 对话里查看和修改应用设置（名单见 agentSettings.ts）
+  registry.register(
+    viewSettingsSchema,
+    async () => (await import('./settings/viewSettings')).viewSettingsModule,
+  );
+  registry.register(
+    changeSettingSchema,
+    async () => (await import('./settings/changeSetting')).changeSettingModule,
   );
 
   // network (2): ppt_generate / ppt_edit

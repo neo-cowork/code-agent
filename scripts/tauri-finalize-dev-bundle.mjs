@@ -5,6 +5,7 @@ import path from 'node:path';
 import process from 'node:process';
 import { fileURLToPath } from 'node:url';
 import { globSync } from 'glob';
+import { devBundleDir } from './lib/dev-bundle-dir.mjs';
 
 const scriptDir = path.dirname(fileURLToPath(import.meta.url));
 const repoRoot = path.resolve(scriptDir, '..');
@@ -22,10 +23,7 @@ if (!fs.existsSync(path.join(repoRoot, SLOT_CONF))) {
   throw new Error(`Missing ${SLOT_CONF}; run \`npm run tauri:gen-dev-slot-conf\` first`);
 }
 const devConf = readJson(SLOT_CONF);
-const defaultApp = path.join(
-  tauriRoot,
-  `target/release/bundle/macos/${devConf.productName}.app`,
-);
+const defaultApp = path.join(devBundleDir(), 'macos', `${devConf.productName}.app`);
 
 function mergedDevResources() {
   const base = readJson('src-tauri/tauri.conf.json').bundle?.resources ?? {};
@@ -65,7 +63,7 @@ function resign(appPath) {
   const identities = execFileSync('/usr/bin/security', ['find-identity', '-v', '-p', 'codesigning'], {
     encoding: 'utf8',
   });
-  const selectedIdentity = identities.includes(`\"${identity}\"`) ? identity : '-';
+  const selectedIdentity = identities.includes(`"${identity}"`) ? identity : '-';
   execFileSync('/usr/bin/codesign', [
     '--force',
     '--deep',
@@ -84,12 +82,19 @@ if (process.platform !== 'darwin') {
   console.log('[tauri-finalize-dev-bundle] skipped: macOS only');
   process.exit(0);
 }
-if (!fs.existsSync(appPath)) throw new Error(`Dev app bundle is missing: ${appPath}`);
+if (!fs.existsSync(appPath)) {
+  throw new Error(
+    `Dev app bundle is missing: ${appPath} (CARGO_TARGET_DIR=${process.env.CARGO_TARGET_DIR ?? '(unset)'})`,
+  );
+}
 
 const resourcesRoot = path.join(appPath, 'Contents/Resources');
 let copied = 0;
 for (const [source, target] of Object.entries(mergedDevResources())) {
   copied += copyResource(source, target, resourcesRoot);
+}
+if (process.env.NEO_WK_PROBE === '1') {
+  execFileSync('/usr/bin/plutil', ['-replace', 'LSUIElement', '-bool', 'true', path.join(appPath, 'Contents/Info.plist')]);
 }
 resign(appPath);
 console.log(`[tauri-finalize-dev-bundle] synchronized ${copied} declared resources and resigned ${appPath}`);

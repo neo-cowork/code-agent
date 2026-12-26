@@ -53,24 +53,24 @@ export function checkMcpServers(): DoctorItem[] {
   const client = getMCPClient();
   const states = client.getServerStates();
 
+  const copy = doctorCopy().mcp;
   if (states.length === 0) {
     return [
       {
         category: 'mcp',
-        name: 'MCP servers',
+        name: copy.listName,
         status: 'skip',
-        message: doctorCopy().mcp.noServers,
+        message: copy.noServers,
       },
     ];
   }
 
-  const statusMap = statusMapFor(doctorCopy().mcp);
+  const statusMap = statusMapFor(copy);
   return states.map((state): DoctorItem => {
     const mapping = statusMap[state.status];
     const detailParts: string[] = [];
-    if (state.toolCount > 0) detailParts.push(`${state.toolCount} tools`);
-    if (state.resourceCount > 0) detailParts.push(`${state.resourceCount} resources`);
-    if (state.error) detailParts.push(`error: ${state.error}`);
+    if (state.toolCount > 0) detailParts.push(copy.toolCount(state.toolCount));
+    if (state.resourceCount > 0) detailParts.push(copy.resourceCount(state.resourceCount));
 
     return {
       category: 'mcp',
@@ -80,6 +80,7 @@ export function checkMcpServers(): DoctorItem[] {
         ? `${mapping.label} · ${detailParts.join(' · ')}`
         : mapping.label,
       details: state.error,
+      includeDetailsInText: state.error ? true : undefined,
       suggestion: mapping.suggestion,
       fix: mapping.fixCode ? { code: mapping.fixCode } : undefined,
     };

@@ -16,9 +16,61 @@ import { useMessageActionStore } from '../../../stores/messageActionStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { clearFailedSend } from '../../../stores/failedSendOutbox';
 import ipcService from '../../../services/ipcService';
+import type { projectTrustTurnCardZh } from '../../../i18n/projectTrust';
 import type { TraceNode } from '@shared/contract/trace';
 
 type ConfirmState = 'idle' | 'confirming' | 'sent' | 'failed';
+type FailureReason = keyof typeof projectTrustTurnCardZh.projectTrustConfirm.reasons;
+
+type Confirmation = {
+  confirmed?: boolean;
+  reason?: string;
+  code?: string;
+  status?: number;
+  folderName?: string;
+};
+
+function isNetworkFailure(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false;
+  const { name, message } = error as { name?: unknown; message?: unknown };
+  if (name === 'AbortError') return true;
+  return error instanceof TypeError
+    && typeof message === 'string'
+    && /fetch|network|load failed/i.test(message);
+}
+
+// 每种失败都落到一句点名原因的话，没有通用兜底句（FB-1185/1202/1334/1388/1415 只看到通用句）。
+function failureReason(outcome: unknown, reasons: Record<FailureReason, string>, thrown: boolean): FailureReason {
+  if (outcome && typeof outcome === 'object') {
+    const { confirmed, reason, code, status } = outcome as Confirmation;
+    if (typeof reason === 'string' && Object.hasOwn(reasons, reason)) return reason as FailureReason;
+    // projectTrust route errors, transport tags, and serverErrors middleware use distinct codes.
+    switch (code) {
+      case 'PROJECT_TRUST_CONFIRM_INVALID_BODY': return 'invalid_body';
+      case 'PROJECT_TRUST_CONFIRM_SESSION_NOT_FOUND': return 'session_not_found';
+      case 'INTERNAL_SERVER_ERROR':
+      case 'INVALID_RESPONSE': return 'server_error';
+      case 'NETWORK_ERROR': return 'request_failed';
+      case 'UNAUTHORIZED':
+      case 'FORBIDDEN': return 'request_rejected';
+    }
+    if (typeof code === 'string') {
+      if (/^HTTP_5\d{2}$/.test(code)) return 'server_error';
+      if (code === 'HTTP_429') return 'rate_limited';
+      if (/^HTTP_4\d{2}$/.test(code)) return 'request_rejected';
+    }
+    if (typeof status === 'number') {
+      if (status >= 500) return 'server_error';
+      if (status === 429) return 'rate_limited';
+      if (status >= 400) return 'request_rejected';
+    }
+    // 宿主明确拒绝、但原因不在这版词条里：页面比宿主旧，刷新后能看到具体原因。
+    if (!thrown && confirmed === false) return 'confirm_declined';
+  }
+  if (isNetworkFailure(outcome)) return 'request_failed';
+  // 抛错却没有 HTTP 状态：请求没发出去就在本页出了错；拿到回包却没有确认结论：按回包无效算 Neo 处理出错。
+  return thrown ? 'client_error' : 'server_error';
+}
 
 export function ProjectTrustConfirmCard({ node, sessionId }: {
   node: TraceNode;
@@ -30,7 +82,7 @@ export function ProjectTrustConfirmCard({ node, sessionId }: {
     ? node.metadata.sendFailureFolderName
     : undefined;
   const [state, setState] = useState<ConfirmState>(presetMissing ? 'failed' : 'idle');
-  const [failure, setFailure] = useState<{ reason?: string; folderName?: string } | undefined>(
+  const [failure, setFailure] = useState<{ reason: FailureReason; folderName?: string } | undefined>(
     presetMissing ? { reason: 'source_missing', folderName: presetFolder } : undefined,
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -47,9 +99,7 @@ export function ProjectTrustConfirmCard({ node, sessionId }: {
   const projectId = useSessionStore((store) => store.sessions.find((session) => session.id === anchorSessionId)?.projectId);
   const copy = t.turnCard.projectTrustConfirm;
   const reason = failure?.reason;
-  const failureText = reason && Object.hasOwn(copy.reasons, reason)
-    ? copy.reasons[reason as keyof typeof copy.reasons].replace('{name}', failure?.folderName || copy.folder)
-    : copy.failed;
+  const failureText = reason ? copy.reasons[reason].replace('{name}', failure?.folderName || copy.folder) : '';
   const canReselect = Boolean(projectId) && (reason === 'source_missing' || reason === 'identity_changed');
 
   const onConfirm = useCallback(async () => {
@@ -57,22 +107,29 @@ export function ProjectTrustConfirmCard({ node, sessionId }: {
     confirming.current = true;
     setState('confirming');
     try {
-      const confirmed = await ipcService.unsafeInvoke<{ confirmed?: boolean; reason?: string; folderName?: string }>(
+      const pending = ipcService.unsafeInvoke<Confirmation>(
         'project:confirm-source-trust',
         { sessionId: anchorSessionId },
       );
-      if (!confirmed?.confirmed) {
-        setFailure(confirmed ?? {});
+      if (!pending) throw new Error('Project trust confirmation bridge unavailable');
+      const confirmed = await pending;
+      if (confirmed?.confirmed !== true) {
+        setFailure({
+          reason: failureReason(confirmed, copy.reasons, false),
+          folderName: confirmed?.folderName,
+        });
         setState('failed');
         return;
       }
       if (anchorSessionId && useSessionStore.getState().currentSessionId !== anchorSessionId) {
-        setState('failed');
+        setFailure(undefined);
+        setState('idle');
         return;
       }
       // 确认成功：复用既有失败重发路径，原 clientMessageId 原样重发
       const resent = useMessageActionStore.getState().regenerateMessage(messageId);
       if (!resent) {
+        setFailure(undefined);
         setState('idle');
         return;
       }
@@ -84,13 +141,16 @@ export function ProjectTrustConfirmCard({ node, sessionId }: {
         sessions.setMessages(sessions.messages.filter((message) => message.id !== messageId));
       }
       setState('sent');
-    } catch {
-      setFailure({});
+    } catch (error) {
+      const folderName = error && typeof error === 'object'
+        ? (error as Confirmation).folderName
+        : undefined;
+      setFailure({ reason: failureReason(error, copy.reasons, true), folderName });
       setState('failed');
     } finally {
       confirming.current = false;
     }
-  }, [anchorSessionId, messageId, retryClientMessageId]);
+  }, [anchorSessionId, copy.reasons, messageId, retryClientMessageId]);
 
   if (state === 'sent') return null;
   // 气泡已经写了「找不到文件夹」这句。首屏只留重新选择，不再把同一句画第二遍，也不给确认按钮。
@@ -108,24 +168,22 @@ export function ProjectTrustConfirmCard({ node, sessionId }: {
         >
           {copy.reselect}
         </Button>
-      ) : state === 'failed' ? (
-        <div className="flex flex-col items-start gap-2">
-          <span className="text-[13px] text-text-secondary">{failureText}</span>
-          {canReselect && (
-            <Button size="sm" variant="secondary" onClick={() => setSettingsOpen(true)}>
-              {copy.reselect}
-            </Button>
-          )}
-        </div>
       ) : (
-        <Button
-          size="sm"
-          variant="secondary"
-          loading={state === 'confirming'}
-          onClick={() => void onConfirm()}
-        >
-          {t.turnCard.projectTrustConfirm.button}
-        </Button>
+        <div className="flex flex-col items-start gap-2">
+          {state === 'failed' && (
+            <>
+              <span className="text-[13px] text-text-secondary">{failureText}</span>
+              {canReselect && (
+                <Button size="sm" variant="secondary" onClick={() => setSettingsOpen(true)}>
+                  {copy.reselect}
+                </Button>
+              )}
+            </>
+          )}
+          <Button size="sm" variant="secondary" loading={state === 'confirming'} onClick={() => void onConfirm()}>
+            {copy.button}
+          </Button>
+        </div>
       )}
       {settingsOpen && projectId && (
         <ProjectSettingsDialog
