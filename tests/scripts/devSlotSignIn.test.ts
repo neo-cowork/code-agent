@@ -1,5 +1,5 @@
 import { execFile } from 'node:child_process';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import os from 'node:os';
@@ -11,7 +11,7 @@ const SCRIPT = path.resolve(__dirname, '../../scripts/lib/dev-slot-sign-in.mjs')
 interface Fake { server: Server; port: number; calls: Array<{ action: string; payload: unknown }>; }
 
 // 假 webServer：只认 .dev-token 里的令牌；signInEmail 之后 getStatus 报登录成 signInAs（缺省就是请求里的邮箱）
-async function fakeServer(initialEmail: string | null, signInAs?: string): Promise<Fake> {
+async function fakeServer(initialEmail: string | null, signInAs?: string, sessionExpired = false): Promise<Fake> {
   let current = initialEmail;
   const calls: Fake['calls'] = [];
   const server = createServer((req, res) => {
@@ -29,7 +29,7 @@ async function fakeServer(initialEmail: string | null, signInAs?: string): Promi
         current = signInAs ?? (payload as { email: string }).email;
         return res.end(JSON.stringify({ success: true, data: { success: true } }));
       }
-      return res.end(JSON.stringify({ success: true, data: { isAuthenticated: !!current, user: current ? { email: current } : null } }));
+      return res.end(JSON.stringify({ success: true, data: { isAuthenticated: !!current, sessionExpired, user: current ? { email: current } : null } }));
     });
   });
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
@@ -43,11 +43,12 @@ afterEach(() => {
   if (root) rmSync(root, { recursive: true, force: true });
 });
 
-function run(slot: string, port: number): Promise<{ code: number; out: string }> {
+function run(slot: string, port: number, mode = 0o600): Promise<{ code: number; out: string }> {
   root = mkdtempSync(path.join(os.tmpdir(), 'slot-sign-in-'));
   writeFileSync(path.join(root, '.dev-token'), 'tok-1\n');
   const env = path.join(root, 'neo-dogfood.env');
-  writeFileSync(env, 'NEO_DOGFOOD_EMAIL=one@agentneo.test\nNEO_DOGFOOD_PASSWORD=p1\nNEO_DOGFOOD_SLOT2_EMAIL=two@agentneo.test\nNEO_DOGFOOD_SLOT2_PASSWORD=p2\n');
+  writeFileSync(env, 'NEO_DOGFOOD_EMAIL=one@agentneo.test\nNEO_DOGFOOD_PASSWORD=p1\nNEO_DOGFOOD_SLOT2_EMAIL=two@agentneo.test\nNEO_DOGFOOD_SLOT2_PASSWORD=p2\n', { mode: 0o600 });
+  chmodSync(env, mode);
   return new Promise((resolve) => {
     execFile('node', [SCRIPT, slot, String(port), root], { env: { ...process.env, NEO_DOGFOOD_ENV: env, NEO_SIGN_IN_WAIT_MS: '5000' } },
       (error, stdout, stderr) => resolve({ code: error ? (error.code as number) : 0, out: stdout + stderr }));
@@ -60,7 +61,8 @@ describe('dev-slot-sign-in.mjs', () => {
     const { code, out } = await run('2', fake.port);
     expect(code).toBe(0);
     expect(fake.calls.find((c) => c.action === 'signInEmail')?.payload).toEqual({ email: 'two@agentneo.test', password: 'p2' });
-    expect(out).toContain('槽 2 已登录 two@agentneo.test');
+    expect(out).toContain('槽 2 已登录');
+    expect(out).not.toContain('two@agentneo.test');
   });
 
   it('slot 1 uses the base account', async () => {
@@ -74,7 +76,24 @@ describe('dev-slot-sign-in.mjs', () => {
     const { code, out } = await run('2', fake.port);
     expect(code).toBe(0);
     expect(fake.calls.map((c) => c.action)).toEqual(['getStatus']);
-    expect(out).toContain('someone@else.test（不是测试号），不动');
+    expect(out).toContain('不是测试号');
+    expect(out).not.toContain('someone@else.test');
+  });
+
+  it('leaves an expired session alone when the previous identity is unavailable', async () => {
+    fake = await fakeServer(null, undefined, true);
+    const { code, out } = await run('2', fake.port);
+    expect(code).toBe(0);
+    expect(fake.calls.map((c) => c.action)).toEqual(['getStatus']);
+    expect(out).toContain('会话已过期');
+  });
+
+  it('rejects credentials with unsafe permissions before contacting the server', async () => {
+    fake = await fakeServer(null);
+    const { code, out } = await run('2', fake.port, 0o644);
+    expect(code).toBe(1);
+    expect(fake.calls).toEqual([]);
+    expect(out).toContain('600');
   });
 
   it('does nothing when the slot already uses its own account', async () => {
@@ -89,7 +108,8 @@ describe('dev-slot-sign-in.mjs', () => {
     const { code, out } = await run('2', fake.port);
     expect(code).toBe(0);
     expect(fake.calls.map((c) => c.action)).toEqual(['getStatus', 'signOut', 'signInEmail', 'getStatus']);
-    expect(out).toContain('槽 2 已登录 two@agentneo.test');
+    expect(out).toContain('槽 2 已登录');
+    expect(out).not.toContain('two@agentneo.test');
   });
 
   it('skips quietly when the slot has no account configured', async () => {
