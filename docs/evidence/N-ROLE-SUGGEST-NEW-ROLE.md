@@ -333,3 +333,164 @@ npm run gates:fast
 ```
 
 Neither relative location for `code-agent-private-archive/eval` exists and `NEO_EVAL_ANSWERS_DIR` is unset. The gate stopped at inputs before any downstream stage. Mini or CI must supply the private answer archive and run the gate. The Cloud exception applies to this missing input only. PR #5429 remains draft. Full CI pending.
+
+## Rework r3 (2026-12-26)
+
+Started at PR #5429 tip `a5933b45c2ac805f0ef2683b818854e3a2911d7e`. Fetched main `1b6fc105e9a7d2023061312a6d8ed1cd946d7ef6` was already an ancestor. Kept the merge, screenshots, prompt note, 47-spec inventory, axe reporter, pill baseline and existing regression tests.
+
+### Host copy regression from job 160819778665
+
+Ran `node scripts/ci/host-user-copy-cjk-ratchet.mjs` in a git archive of fetched main, on the starting branch and after localization. The main archive lacked git metadata for the baseline direction check. The branch ran the full check. The nine previous findings remained. Only the proposal title was new.
+
+```text
+main
+[host-user-copy-cjk-ratchet] 汇总：files=258/258 targets=1279/1279
+[host-user-copy-cjk-ratchet] ✓ 等于基线，通过（未新增）
+a5933b45c
+[host-user-copy-cjk-ratchet] 汇总：files=258/258 targets=1280/1279
+[host-user-copy-cjk-ratchet] ✗ 检测到 1 个文件超出 CJK 字面量棘轮基线：
+  src/host/testing/e2e/e2eLocalAgentModel.ts: current=10 > baseline=9 (+1)
+  src/host/testing/e2e/e2eLocalAgentModel.ts:848:76 [property:title] '安排专人跟进供应商'
+ead93dac7
+[host-user-copy-cjk-ratchet]   src/host/testing/e2e/e2eLocalAgentModel.ts: current=9 baseline=9
+[host-user-copy-cjk-ratchet] 汇总：files=258/258 targets=1279/1279
+[host-user-copy-cjk-ratchet] ✓ 等于基线，通过（未新增）
+```
+
+### Acceptance self-check
+
+For ① and ② the guarded local model now selects `src/shared/i18n/roleWakeFixtureCopy.ts` via `getHostUiLocale()`. The Chinese inputs, wording and revision are preserved. The new zh/en cases check the serialized proposal and both `propose_role` calls. For ③ the seven-day host tests and dismissal path passed again. For ④ and ⑤ the browser exercised the Chinese confirmation path and editable English draft. English model output was checked in Vitest. No live model evaluation.
+
+```text
+npm run typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+
+npx vitest run --maxWorkers=2 tests/unit/services/roleAssets/roleWakeFindWork.test.ts tests/renderer/components/RoleWakeProposalsCard.test.tsx tests/scripts/a11yAxeRatchet.test.ts tests/renderer/components/handWrittenPillNowrapRatchet.test.ts tests/scripts/snapshotReplaySyncGate.test.ts tests/unit/model/e2eLocalAgentModel.test.ts tests/unit/services/skills/skillInvocationResolver.test.ts tests/unit/tools/roleAuthoring/proposeRole.test.ts tests/renderer/components/chatInput.seedComposer.test.tsx tests/renderer/components/roleWakeCardsTheme.test.ts tests/scripts/hostUserCopyCjkRatchet.test.ts
+ Test Files  11 passed (11)
+      Tests  213 passed (213)
+npx eslint $(git diff --name-only origin/main | grep -E "\.tsx?$")
+ESLint passed
+node scripts/host-chinese-error-ratchet.mjs && node scripts/check-design-system.mjs && node scripts/renderer-cjk-literal-ratchet.mjs && node scripts/attention-budget-ratchet.mjs && node scripts/check-copy.mjs
+[host-chinese-error-ratchet] ✓ 等于基线，通过（未新增）
+✓ 设计系统门通过
+[renderer-cjk-literal-ratchet] ✓ 等于基线，通过（未新增）
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+[check-copy] ✓ 文案门通过
+PROMPT_RECEIPTS=1 npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/ec893aa81c83098af9860f97eaa99663edb56015c09716cc61fea3e77c7dd279.json
+```
+
+### 反向变异
+
+Backed up `RoleWakeProposalsCard.tsx`, removed the argument to `startCreateRoleChat`, ran the test, restored the backup and checked the file against git before rerunning.
+
+```text
+npx vitest run --maxWorkers=2 tests/renderer/components/RoleWakeProposalsCard.test.tsx
+ FAIL  tests/renderer/components/RoleWakeProposalsCard.test.tsx > RoleWakeProposalsCard > shows the role draft and hands the accepted slash prefill to role authoring
+AssertionError: expected "vi.fn()" to be called with arguments: [ Array(1) ]
+
+Received:
+
+  1st vi.fn() call:
+
+  [
+-   "/create-role [wake-proposal] {\"name\":\"Supplier Follow-up Specialist\",\"responsibilities\":\"Track quotes and delivery promises\",\"initialRoutine\":\"Review outstanding quotes weekly\"}",
++   undefined,
+  ]
+
+
+Number of calls: 1
+      Tests  1 failed | 8 passed (9)
+Restored
+      Tests  9 passed (9)
+```
+
+### Replay
+
+Ran `npm run acceptance:snapshot-replay:record` in separate archives of fetched main and the staged source committed as `ead93dac7`. Each self-verified 8 sessions and 17 turns. Of 78 files per directory, recursive diff found only the previous r2 note in README.md. All 77 other files matched byte for byte. Retained the checked-in corpus and existing model-visible change note. Receipt creation remains with the queue.
+
+```text
+snapshot replay corpus recorded: 8 条会话 17 轮 → packages/internal/evaluation-center/snapshots/request-replay
+snapshot replay corpus recorded: 8 条会话 17 轮 → packages/internal/evaluation-center/snapshots/request-replay
+npm run acceptance:snapshot-replay
+snapshot replay passed: 8 条会话 17 轮逐字节一致，无 degraded 轮
+
+> code-agent@0.35.0 check:snapshot-replay-sync
+> node scripts/ci/snapshot-replay-sync-gate.mjs
+
+[snapshot-replay-sync-gate] ✓ 快照基线与模型可见行为面同步（base=1b6fc105e9，敏感变更 1 个，快照变更 1 个（渲染 0，持久 0），用例 8 条，三层旁路 write-file 齐全）
+```
+
+### Chromium
+
+The first run passed both cases. The separate axe comparison captured the transient alert's icon-only close button (`.ml-auto`, `Toast.tsx:111`, unchanged from main). Repeated the same command with no source, fixture, reporter or threshold changes.
+
+```text
+npm run verify:browser-runtime -- --channel chrome --require-system-chrome
+  - Chrome executable: /usr/bin/chromium
+CHROMIUM_PATH=/usr/bin/chromium npm run test:e2e:role-wake -- --retries=0
+edited []
+submitted []
+follow-up []
+confirmed [{"roleId":"供应商联络员","description":"每周五下午核对待回复的报价","source":"user","memoryCount":0,"lastWork":null}]
+  ✓  1 tests/e2e/role-wake-confirmation.flow.ts:4:1 › cadence to confirmed persistent role via the actual proposal and draft routes @role-wake (54.5s)
+  ✓  2 tests/e2e/roles-tab.spec.ts:127:1 › accepting a wake proposal opens a new role session with an editable draft @role-wake (22.3s)
+  2 passed (2.3m)
+Scans: 2; rules with violations: 4; violating nodes: 18.
+node scripts/a11y-axe-ratchet.mjs --compare-baseline origin/main
+[a11y-axe-ratchet] ✗ 新增违规规则类型：button-name（1 个节点）
+Repeat
+  2 passed (1.1m)
+Scans: 2; rules with violations: 4; violating nodes: 19.
+[a11y-axe-ratchet] ✗ 新增违规规则类型：button-name（2 个节点）
+```
+
+### 任务书缺什么、我假设了什么
+
+The confirmation scan reproduced the missing name on both success and info alerts. I treated this as a demonstrated gap in the required browser flow. Added only the existing localized `common.close` accessible name to the shared toast dismiss button and an assertion for it in the renderer test. This applies to all toasts. No visual, timing, dismissal or role behavior changed. The scan still covers the whole document.
+
+The initial `npm ci` hit `getaddrinfo EAI_AGAIN api.nuget.org` during ONNX installation. Used the Cloud bootstrap in `.agents/environment.json` with `--ignore-scripts --replace-registry-host=always`, then `npm run rebuild-native:system` and `npm rebuild node-pty`. No browser download, lockfile edit or ONNX inference.
+
+### Final checks
+
+Repeated the checks on the final source including the toast label. ESLint covered all 24 changed TS/TSX files relative to main.
+
+```text
+npx vitest run --maxWorkers=2 tests/unit/services/roleAssets/roleWakeFindWork.test.ts tests/renderer/components/RoleWakeProposalsCard.test.tsx tests/scripts/a11yAxeRatchet.test.ts tests/renderer/components/handWrittenPillNowrapRatchet.test.ts tests/scripts/snapshotReplaySyncGate.test.ts tests/unit/model/e2eLocalAgentModel.test.ts tests/unit/services/skills/skillInvocationResolver.test.ts tests/unit/tools/roleAuthoring/proposeRole.test.ts tests/renderer/components/chatInput.seedComposer.test.tsx tests/renderer/components/roleWakeCardsTheme.test.ts tests/scripts/hostUserCopyCjkRatchet.test.ts tests/renderer/components/toastDeadChannel.test.tsx tests/renderer/components/toastPlacement.test.tsx tests/renderer/hooks/useToast.test.ts
+ Test Files  14 passed (14)
+      Tests  229 passed (229)
+typecheck passed
+ESLint passed
+[host-chinese-error-ratchet] ✓ 等于基线，通过（未新增）
+✓ 设计系统门通过
+[renderer-cjk-literal-ratchet] ✓ 等于基线，通过（未新增）
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+[check-copy] ✓ 文案门通过
+[snapshot-replay-sync-gate] ✓ 快照基线与模型可见行为面同步（base=1b6fc105e9，敏感变更 1 个，快照变更 1 个（渲染 0，持久 0），用例 8 条，三层旁路 write-file 齐全）
+[host-user-copy-cjk-ratchet]   src/host/testing/e2e/e2eLocalAgentModel.ts: current=9 baseline=9
+[host-user-copy-cjk-ratchet] 汇总：files=258/258 targets=1279/1279
+[host-user-copy-cjk-ratchet] ✓ 等于基线，通过（未新增）
+CHROMIUM_PATH=/usr/bin/chromium npm run test:e2e:role-wake -- --retries=0
+edited []
+submitted []
+follow-up []
+confirmed [{"roleId":"供应商联络员","description":"每周五下午核对待回复的报价","source":"user","memoryCount":0,"lastWork":null}]
+  ✓  1 tests/e2e/role-wake-confirmation.flow.ts:4:1 › cadence to confirmed persistent role via the actual proposal and draft routes @role-wake (42.5s)
+  ✓  2 tests/e2e/roles-tab.spec.ts:127:1 › accepting a wake proposal opens a new role session with an editable draft @role-wake (17.7s)
+  2 passed (1.8m)
+Scans: 2; rules with violations: 3; violating nodes: 17.
+node scripts/a11y-axe-ratchet.mjs --compare-baseline origin/main
+Pass: 2 scans; 3 violated rules; 17 violating nodes; 0 new rule types; 4 existing-rule count drifts reported.
+```
+
+The remaining violations comprise 14 color-contrast, two document-title and one target-size nodes. The two selected cases ran without retries. The 47-spec inventory was checked statically. The full browser suite did not run.
+
+### Cloud exception
+
+```text
+npm run gates:fast
+▶ gates:fast inputs
+✗ gates:fast FAILED: FAIL: private inputs missing. receipt=6fa67ac9-2596-43cc-9236-dafabc5fdba8
+```
+
+Both relative code-agent-private-archive/eval paths are absent and NEO_EVAL_ANSWERS_DIR is unset. The input check stopped the run before downstream stages. The private gate and full CI remain for mini/CI. PR #5429 stays draft.
