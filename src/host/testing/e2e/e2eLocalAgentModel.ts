@@ -1,6 +1,8 @@
 import path from 'path';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { roleWakeFixtureCopy } from '../../../shared/i18n/roleWakeFixtureCopy';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import type { ModelConfig, ToolDefinition } from '../../../shared/contract';
 import type { ModelMessage, ModelResponse, StreamCallback } from '../../model/types';
 
@@ -841,30 +843,31 @@ export function buildE2ELocalAgentModelResponse(
       onStream?.({ type: 'complete', finishReason: 'stop' });
       return { type: 'text', content, finishReason: 'stop', ...meta };
     };
-    if (input.includes('wake_proposals') && input.includes('三周询价')) {
-      const draft = { name: '供应商联络员', responsibilities: '追踪供应商报价和交付承诺', initialRoutine: '每周核对待回复的报价' };
+    const copy = roleWakeFixtureCopy[getHostUiLocale()];
+    const { title, draft } = copy;
+    if (input.includes('wake_proposals') && input.includes(copy.evidence)) {
       return reply([
-        '连续三周的调研都需要跟进报价，建议由专人接手。',
-        '```wake_proposals', JSON.stringify([{ kind: 'create_role', title: '安排专人跟进供应商', draft }]), '```',
-        '<decision>suggest</decision><rationale>连续三周都需要跟进报价。</rationale><evidence>三周询价</evidence>',
+        copy.summary,
+        '```wake_proposals', JSON.stringify([{ kind: 'create_role', title, draft }]), '```',
+        `<decision>suggest</decision><rationale>${copy.rationale}</rationale><evidence>${copy.evidence}</evidence>`,
       ].join('\n'));
     }
-    if (input.includes('供应商联络员') && input.includes('每周五核对待回复的报价')) {
-      const revised = input.includes('改为下午');
+    if (input.includes(draft.name) && input.includes(copy.friday)) {
+      const revised = input.includes(copy.revision);
       const id = revised ? 'wake-role-revised' : 'wake-role-first';
-      if (findToolResultContent(messages, id) !== null) return reply('请核对角色草案。');
+      if (findToolResultContent(messages, id) !== null) return reply(copy.review);
       const toolCall = {
         id, name: 'propose_role',
         arguments: {
-          roleId: '供应商联络员', description: revised ? '每周五下午核对待回复的报价' : '每周五核对待回复的报价',
-          systemPrompt: '追踪供应商报价和交付承诺。每周五' + (revised ? '下午' : '') + '核对待回复的报价，列出待办。', tools: ['Read'],
+          roleId: draft.name, description: revised ? copy.afternoon : copy.friday,
+          systemPrompt: revised ? copy.revisedInstructions : copy.instructions, tools: ['Read'],
         },
       };
       onStream?.({ type: 'tool_call_start', toolCall: { index: 0, id, name: toolCall.name } });
       onStream?.({ type: 'complete', finishReason: 'tool_calls' });
       return { type: 'tool_use', content: '', toolCalls: [toolCall], finishReason: 'tool_calls', ...meta };
     }
-    return reply('暂无其他建议。');
+    return reply(copy.empty);
   }
   if (shouldUseE2ELocalAgentModel(env) && latestUserText(messages).includes(EMPTY_FINAL_MARKER)) {
     if (
