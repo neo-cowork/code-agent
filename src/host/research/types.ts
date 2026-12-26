@@ -222,6 +222,8 @@ export interface AgentRunOptions {
   displayContent?: string;
   /** Host-resolved user request for a delegated browser shell detour check. An empty string means no user request was available. */
   browserShellDetourUserPrompt?: string;
+  /** Original, host-captured request for helper naming in a delegated task. Display only. */
+  spawnNamingUserPrompt?: string;
   /** 同一会话内的后台执行槽使用 auxiliary RunHandle，不替换会话主 run。 */
   runRegistration?: 'primary' | 'auxiliary';
   /** 后台槽预分配的稳定 run id；与任务台账 id 共用。 */

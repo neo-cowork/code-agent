@@ -410,6 +410,8 @@ export interface ToolContext {
   readonly turnId?: string;
   /** Stable user message that originated this native turn. */
   readonly sourceMessageId?: string;
+  /** Host-only original request used for helper names, not approval or routing. */
+  readonly spawnNamingUserPrompt?: string;
   readonly sessionId: string;
   /** Immutable authorization/artifact boundary for this run. */
   readonly workspace?: string;

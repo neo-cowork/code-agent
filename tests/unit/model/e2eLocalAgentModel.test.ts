@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
 import {
   buildE2ELocalAgentModelResponse,
@@ -637,5 +637,21 @@ describe('e2eLocalAgentModel', () => {
     );
     expect(final.type).toBe('text');
     expect(final.content).toBe('E2E snapshot replay read-dedupe completed.');
+  });
+});
+
+describe('recovery matrix empty final', () => {
+  it('emits a normal stop without text only when both local test switches are set', () => {
+    const messages: ModelMessage[] = [{ role: 'user', content: 'E2E_RECOVERY_EMPTY_FINAL' }];
+    const onStream = vi.fn();
+    const env = { CODE_AGENT_E2E: '1', CODE_AGENT_E2E_LOCAL_AGENT_MODEL: '1' };
+    expect(buildE2ELocalAgentModelResponse(messages, [], config, onStream, env)).toMatchObject({
+      type: 'text', content: '', finishReason: 'stop',
+    });
+    expect(onStream.mock.calls).toEqual([[{ type: 'complete', finishReason: 'stop' }]]);
+    expect(buildE2ELocalAgentModelResponse(messages, [readTool], config, undefined, { CODE_AGENT_E2E: '1' }).type)
+      .toBe('tool_use');
+    expect(buildE2ELocalAgentModelResponse(messages, [readTool], config, undefined, { CODE_AGENT_E2E_LOCAL_AGENT_MODEL: '1' }).type)
+      .toBe('tool_use');
   });
 });
