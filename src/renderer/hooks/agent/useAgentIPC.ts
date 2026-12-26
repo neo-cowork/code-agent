@@ -14,7 +14,7 @@ import type { MessageMetadata } from '@shared/contract/message';
 import type { SteerOrQueueOutcome } from '@shared/contract/appService';
 import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
 import { VoiceSchemas } from '@shared/ipc/schemas';
-import type { SwarmAgentState } from '@shared/contract/swarm';
+import { parseScopedSwarmAgentId, type SwarmAgentState } from '@shared/contract/swarm';
 import { createLogger } from '../../utils/logger';
 import { useAppStore } from '../../stores/appStore';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -171,6 +171,22 @@ export function resolveDirectRouting(
     targetIds,
     missingTargetIds: targetIds.filter((id) => !agentMap.has(id)),
   };
+}
+
+/**
+ * Members the host still holds until the user names them. Redirecting to one of them hands over work in the
+ * main conversation. Any other member keeps receiving the message privately. Undefined when nobody can tell.
+ */
+async function readAssignableMembers(sessionId: string | null, memberId: string): Promise<Set<string> | undefined> {
+  const scope = parseScopedSwarmAgentId(memberId)?.scope;
+  if (scope?.sessionId !== sessionId) return undefined;
+  try {
+    const { members } = await ipcService.invoke(IPC_CHANNELS.SWARM_GET_TEAM_RECORD, scope);
+    return new Set(members?.filter(member => member.assignable).map(member => member.memberId));
+  } catch (error) {
+    logger.warn('Team roster unavailable, keeping the message private', { message: error instanceof Error ? error.message : String(error) });
+    return undefined;
+  }
 }
 
 function toWorkbenchMetadata(
@@ -390,7 +406,12 @@ export function useAgentIPC({
         return { outcome: 'failed' as const };
       }
 
-      if (!preflightError && directRouting.kind === 'send') {
+      const reassigned = !preflightError && directRouting.kind === 'send'
+        && getRuntimeInputMode(contextWithDesignContext) === 'redirect' ? directRouting : undefined;
+      const assignable = reassigned && await readAssignableMembers(effectiveSessionId, reassigned.targetIds[0]);
+      const handsOver = Boolean(reassigned?.targetIds.some(id => assignable?.has(id)));
+
+      if (!preflightError && directRouting.kind === 'send' && !handsOver) {
         const directRunId = sessionSnapshot!.runId;
         const isDirectScopeActive = () => {
           const sessionState = useSessionStore.getState();
@@ -615,6 +636,25 @@ export function useAgentIPC({
 
       if (context?.mcpAppSource && isCurrentSessionProcessing) {
         return { outcome: 'failed' };
+      }
+
+      if (reassigned && handsOver) {
+        const messageId = envelope.clientMessageId ?? generateMessageId();
+        const delivery = await deliverToForegroundBrain(messageId);
+        const waiting = delivery.outcome === 'steered' && effectiveSessionId
+          ? await readAssignableMembers(effectiveSessionId, reassigned.targetIds[0]) : undefined;
+        if (waiting && effectiveSessionId) {
+          // The host has the last word on who took over, so name only the members its roster no longer holds.
+          const taken = reassigned.targets.filter(target => !waiting.has(target.id));
+          if (taken.length > 0) useTurnExecutionStore.getState().recordRoutingEvidence(effectiveSessionId, {
+            kind: 'direct', mode: 'direct', timestamp: Date.now(), turnMessageId: messageId,
+            targetAgentIds: taken.map(target => target.id),
+            targetAgentNames: taken.map(target => target.name),
+            deliveredTargetIds: taken.map(target => target.id),
+            missingTargetIds: [],
+          });
+        }
+        return delivery;
       }
 
       if (!preflightError && isCurrentSessionProcessing) {

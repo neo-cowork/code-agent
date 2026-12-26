@@ -3,13 +3,15 @@
 import { act, renderHook } from '@testing-library/react';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
-import type { SwarmEvent } from '../../../src/shared/contract/swarm';
+import { createScopedSwarmAgentId, type SwarmEvent } from '../../../src/shared/contract/swarm';
 
 const invokeMock = vi.hoisted(() => vi.fn());
+const invokeDomainMock = vi.hoisted(() => vi.fn());
 
 vi.mock('../../../src/renderer/services/ipcService', () => ({
   default: {
     invoke: invokeMock,
+    invokeDomain: invokeDomainMock,
   },
 }));
 
@@ -17,6 +19,7 @@ import { useAgentIPC } from '../../../src/renderer/hooks/agent/useAgentIPC';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { useSwarmStore } from '../../../src/renderer/stores/swarmStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useTurnExecutionStore } from '../../../src/renderer/stores/turnExecutionStore';
 
 function swarmEvent(type: SwarmEvent['type'], data: SwarmEvent['data']): SwarmEvent {
   return {
@@ -202,5 +205,82 @@ describe('useAgentIPC direct swarm scope', () => {
 
     expect(useSessionStore.getState().messages).toEqual([sessionBMessage]);
     expect(useAppStore.getState().selectedSwarmAgentId).toBe('agent-b');
+  });
+});
+
+describe('useAgentIPC hands work to a waiting member', () => {
+  const runScope = { sessionId: 'session-direct', runId: 'run-direct', treeId: 'tree-direct' };
+  const appendix = createScopedSwarmAgentId(runScope, 'agent_reviewer_3');
+  const final = createScopedSwarmAgentId(runScope, 'agent_explore_4');
+  let assignable: string[];
+
+  const redirectTo = (targetAgentIds: string[], mode?: 'redirect') => ({
+    content: '只交附表', sessionId: 'session-direct', clientMessageId: 'redirect-1',
+    context: { routing: { mode: 'direct' as const, targetAgentIds }, ...(mode ? { runtimeInput: { mode } } : {}) },
+  });
+  const send = async (message: ReturnType<typeof redirectTo>) => {
+    const hook = renderDirectHook();
+    await act(async () => { await hook.result.current.sendMessage(message); });
+  };
+  const privateMessages = () => invokeMock.mock.calls.filter(([channel]) => channel === IPC_CHANNELS.SWARM_SEND_USER_MESSAGE);
+
+  beforeEach(() => {
+    assignable = [appendix, final];
+    invokeMock.mockReset().mockImplementation(async (channel: string) => channel === IPC_CHANNELS.SWARM_GET_TEAM_RECORD
+      ? { posts: [], members: [appendix, final].map(memberId => ({ memberId, ...(assignable.includes(memberId) ? { assignable: true } : {}) })) }
+      : { delivered: true, persisted: true });
+    invokeDomainMock.mockReset().mockImplementation(async () => {
+      assignable = [final];
+      return { outcome: 'steered' };
+    });
+    useSessionStore.setState({ currentSessionId: 'session-direct', messages: [] });
+    useTurnExecutionStore.setState(useTurnExecutionStore.getInitialState());
+    useSwarmStore.getState().reset();
+    useSwarmStore.getState().activateScope('session-direct', 'run-direct');
+    useSwarmStore.getState().handleEvent(swarmEvent('swarm:started', {}));
+    for (const [id, name] of [[appendix, '附表整理'], [final, '终稿整理']]) {
+      useSwarmStore.getState().handleEvent(swarmEvent('swarm:agent:added', {
+        agentId: id, agentState: { id, name, role: 'reviewer', status: 'pending', iterations: 0 },
+      }));
+    }
+  });
+
+  it('sends the redirect to the main conversation with the picked member ids', async () => {
+    await send(redirectTo([appendix], 'redirect'));
+    expect(invokeDomainMock).toHaveBeenCalledTimes(1);
+    expect(invokeDomainMock).toHaveBeenCalledWith('domain:agent', 'interrupt', expect.objectContaining({
+      content: '只交附表', clientMessageId: 'redirect-1',
+      context: expect.objectContaining({
+        routing: { mode: 'direct', targetAgentIds: [appendix] }, runtimeInput: { mode: 'redirect' },
+      }),
+    }));
+    expect(privateMessages()).toEqual([]);
+    const evidence = JSON.stringify(useTurnExecutionStore.getState());
+    expect(evidence).toContain('附表整理');
+    expect(evidence).not.toContain('终稿整理');
+  });
+
+  it('does not say a member took over while the host still holds them', async () => {
+    invokeDomainMock.mockReset().mockResolvedValue({ outcome: 'steered' });
+    await send(redirectTo([appendix], 'redirect'));
+    expect(invokeDomainMock).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(useTurnExecutionStore.getState())).not.toContain('附表整理');
+  });
+
+  it('keeps a plain message to a waiting member private', async () => {
+    await send(redirectTo([appendix]));
+    expect(invokeDomainMock).not.toHaveBeenCalled();
+    expect(privateMessages()).toHaveLength(1);
+  });
+
+  it.each(['nobody is waiting for an assignment', 'the roster cannot be read'])('keeps a redirect private when %s', async reason => {
+    if (reason === 'the roster cannot be read') invokeMock.mockImplementation(async (channel: string) => {
+      if (channel === IPC_CHANNELS.SWARM_GET_TEAM_RECORD) throw new Error('offline');
+      return { delivered: true, persisted: true };
+    });
+    assignable = [];
+    await send(redirectTo([appendix], 'redirect'));
+    expect(invokeDomainMock).not.toHaveBeenCalled();
+    expect(privateMessages()).toHaveLength(1);
   });
 });
