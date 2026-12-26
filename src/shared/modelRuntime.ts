@@ -396,7 +396,7 @@ function modelBelongsToProviderGroup(modelId: string, providerGroup: ModelProvid
   const id = modelId.toLowerCase();
   switch (providerGroup) {
     case 'claude':
-      return looksLikeClaudeModelId(id);
+      return id.startsWith('~anthropic/') || looksLikeClaudeModelId(id);
     case 'openai':
       return /(^|[/\s-])gpt-[\w.-]+|(^|[/\s-])o[1345]([\s./-]|$)|openai/.test(id);
     case 'gemini':
@@ -410,7 +410,7 @@ function modelBelongsToProviderGroup(modelId: string, providerGroup: ModelProvid
     case 'deepseek':
       return /deepseek/.test(id);
     case 'zhipu':
-      return /glm|zhipu/.test(id);
+      return /^~?z-ai\//.test(id) || /glm|zhipu/.test(id);
     case 'qwen':
       return /qwen|dashscope/.test(id);
     case 'minimax':
@@ -418,7 +418,7 @@ function modelBelongsToProviderGroup(modelId: string, providerGroup: ModelProvid
     case 'perplexity':
       return /sonar|perplexity/.test(id);
     case 'grok':
-      return /grok|xai/.test(id);
+      return /^~?x-ai\//.test(id) || /grok|xai/.test(id);
     case 'volcengine':
       return /doubao|volcengine/.test(id);
     default:
