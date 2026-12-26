@@ -51,6 +51,9 @@ def verify(receipt, sentry_id, event, rows):
     run, bundle = identity(receipt)
     check(event["eventID"] == receipt["eventId"] and str(event["projectID"]) == sentry_id,
           "Sentry event or project mismatch")
+    for tag in event["tags"]:
+        check(not (tag["key"].lower() in {"server_name", "hostname", "user", "email", "ip_address"}
+                   and tag.get("value")), "identifying Sentry tag")
     tags = {t["key"]: t["value"] for t in event["tags"]}
     check(tags.get("environment") == "dev" and tags.get("neo_acceptance") == run and
           tags.get("neo_bundle") == bundle and event.get("type") == "error", "Sentry tags or type")
@@ -89,7 +92,7 @@ def verify(receipt, sentry_id, event, rows):
     for data in nested([event, props]):
         for key in ("$ip", "ip_address"):
             check(data.get(key) in (None, "", "0.0.0.0"), "source address")
-        check(not any(data.get(k) for k in ("email", "username", "$email", "prompt",
+        check(not any(data.get(k) for k in ("server_name", "hostname", "email", "username", "$email", "prompt",
                                               "authorization", "password")), "private field")
     return {"sentryProject": sentry_id, "started": receipt["started"], "run": run, "bundle": bundle, "sentry": event["eventID"], "posthog": str(uuid.UUID(event_id)),
             "serverStart": receipt["serverStart"], "timestamps": [event["dateCreated"], event["dateReceived"], timestamp, props["$sent_at"]], "status": "ready_for_review"}

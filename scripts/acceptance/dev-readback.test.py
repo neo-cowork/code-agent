@@ -48,6 +48,11 @@ class Readback(unittest.TestCase):
             probe.readback(self.receipt, "org", "12", "34")
         self.assertEqual(run.call_args.kwargs["env"]["HOG_PROJECT_ID"], "34")
 
+    def test_hostname_in_backend_tags(self):
+        tags = self.event["tags"] + [{"key": "server_name", "value": "private-device.local"}]
+        with self.assertRaises(probe.Unverified):
+            probe.verify(self.receipt, "12", dict(self.event, tags=tags), [self.row])
+
     def test_nested(self):
         with self.assertRaises(probe.Unverified):
             probe.verify(self.receipt, "12", self.event, [self.row[:3]+[dict(self.row[3], extra=[{"Email":"pii"}]), "3"*32]])
