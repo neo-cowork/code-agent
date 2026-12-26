@@ -477,6 +477,15 @@ async function initializeServices(): Promise<void> {
   configService.startWatchingConfigFile();
   process.once('exit', () => configService.stopWatchingConfigFile());
   (await import('../host/observability/privacyGate')).installPrivacyGate(configService);
+  if (process.env.NEO_DEV_TELEMETRY_RUN) {
+    try {
+      const { runDevTelemetry } = await import('../host/observability/devTelemetry');
+      const receipt = runDevTelemetry(configService.getSettings());
+      if (receipt) logger.info('Dev telemetry submitted', receipt);
+    } catch {
+      logger.warn('Dev telemetry verification unavailable');
+    }
+  }
   bootMark('configService');
 
   // Initialize before exposing runtime preparation; SSE does not require mainWindow.
