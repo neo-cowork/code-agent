@@ -1739,6 +1739,19 @@ describe('N-CRON-APPROVAL-PARK-RESUME-IMCARD: unattended Feishu approval cards &
         await expectNothingSent('apv-hand-restarted', 1);
       });
 
+      it('confirmed before this record was kept, then removed: the only other person gets nothing', async () => {
+        const acc = await addFeishuAccount('Feishu Work', {
+          inboundAllowlist: [OWNER_OPEN_ID, OTHER_OPEN_ID], outboundAllowlist: [DM_CHAT_1, DM_CHAT_2],
+        });
+        confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);
+        confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_2, OTHER_OPEN_ID);
+        await removeOther(acc.id);
+        expect(confirmedChats()).toEqual([DM_CHAT_1]);
+        harness.logs.length = 0;
+        park('apv-older-row', { resultChannel: `feishu:${DM_CHAT_2}` });
+        await expectNothingSent('apv-older-row', 0);
+      });
+
       it('wrote to the bot privately but was never allowed to receive: still a person, not a group', async () => {
         await addFeishuAccount('Feishu Work', { inboundAllowlist: [OWNER_OPEN_ID, OTHER_OPEN_ID], outboundAllowlist: [DM_CHAT_1] });
         await receivePrivateMessage(OWNER_OPEN_ID, DM_CHAT_1);
@@ -1892,6 +1905,16 @@ describe('N-CRON-APPROVAL-PARK-RESUME-IMCARD: unattended Feishu approval cards &
           return { handled: true, status: 'executed', resultRef: 'res-1' };
         });
         expect(await tapApprove(parked)).toEqual(APPROVED_TOAST);
+      });
+
+      it('a run that is gone but whose approval could not be closed can be decided again', async () => {
+        const parked = await parkInOwnerDm('apv-not-closed');
+        harness.resumeSurviving.mockResolvedValueOnce({ handled: false });
+        harness.closeDead.mockReturnValueOnce(false);
+        expect(await tapApprove(parked)).toEqual(RETRY_TOAST);
+        expect(harness.closeDead).toHaveBeenCalledWith('apv-not-closed');
+        expect(repo.getById('apv-not-closed')?.status).toBe('pending');
+        expect(harness.patchedCards).toHaveLength(0);
       });
 
       it('a run that really is gone is still closed', async () => {

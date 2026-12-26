@@ -364,4 +364,15 @@ describe('parked approval resume from message ledger', () => {
     expect(outcome).toEqual({ handled: false });
     expect(executions).toBe(0);
   });
+
+  it('台账读不到（库没就绪 / 被锁）→ 请用户再点一次，不当成 run 已结束', async () => {
+    seedSurvivorRow();
+    const locked = { ...repo, getById: () => { throw new Error('database is locked'); } } as unknown as PendingApprovalRepository;
+
+    expect(await resumeSurvivingParkedApproval({ requestId: 'resume-1', response: 'allow' })).toEqual({ handled: true, status: 'retry' });
+    expect(await resumeSurvivingParkedApproval({ requestId: 'resume-1', response: 'allow', now, ports: { ...buildPorts(), repo: locked } }))
+      .toEqual({ handled: true, status: 'retry' });
+    expect(repo.getById('resume-1')?.status).toBe('pending');
+    expect(executions).toBe(0);
+  });
 });
