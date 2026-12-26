@@ -3,10 +3,17 @@
 #import <Cocoa/Cocoa.h>
 #import <ApplicationServices/ApplicationServices.h>
 
+// Missing optional attributes are normal. A failed AX transaction cannot
+// establish focus, identity or permission to inspect the event's value.
+static _Thread_local BOOL readFailed;
+static const NSTimeInterval maxReadGap = 5;
+static const NSTimeInterval saveCompletionLimit = 30;
+
 static id attr(id element, NSString *key) {
     if (!element) return nil;
     CFTypeRef result = NULL;
-    AXUIElementCopyAttributeValue((__bridge AXUIElementRef)element, (__bridge CFStringRef)key, &result);
+    AXError error = AXUIElementCopyAttributeValue((__bridge AXUIElementRef)element, (__bridge CFStringRef)key, &result);
+    if (error != kAXErrorSuccess && error != kAXErrorAttributeUnsupported && error != kAXErrorNoValue) readFailed = YES;
     return CFBridgingRelease(result);
 }
 
@@ -17,6 +24,7 @@ static NSString *text(id element, NSString *key) {
 
 static NSString *document(id window) {
     NSString *url = text(window, @"AXDocument");
+    if (!url.length) { readFailed = YES; return nil; }
     NSURL *file = [NSURL URLWithString:url];
     if (![url hasPrefix:@"file://"] || !file.isFileURL || !file.path.isAbsolutePath ||
         ![file.pathExtension.lowercaseString isEqual:@"xlsx"]) return nil;
@@ -28,8 +36,10 @@ static NSString *basenameOf(NSString *url) {
 }
 
 static BOOL secure(id node) {
-    return [text(node, @"AXSubrole") isEqual:@"AXSecureTextField"] ||
-           [text(node, @"AXRole") isEqual:@"AXSecureTextField"];
+    if (!node) return NO;
+    NSString *role = text(node, @"AXRole");
+    if (!role.length) readFailed = YES;
+    return [role isEqual:@"AXSecureTextField"] || [text(node, @"AXSubrole") isEqual:@"AXSecureTextField"];
 }
 
 static BOOL isAddress(NSString *s) {
@@ -51,27 +61,42 @@ static BOOL tabMatches(NSString *identifier, NSString *layout) {
     return [normalized containsString:[NSString stringWithFormat:@",%@,", identifier]];
 }
 
-static NSString *selectedTab(id window, NSString *layout) {
-    if (!layout.length) return nil;
+// At rest the Name Box is a combo. Subsequent changes may come from
+// its text-field child. Only seed a unique address in the bound tree.
+static NSArray *selection(id window, NSString *layout) {
+    id box = nil;
+    NSString *address = nil;
+    BOOL ambiguous = NO;
     NSMutableArray *nodes = [NSMutableArray arrayWithObject:window];
     NSString *found = nil;
-    for (NSUInteger i = 0; i < nodes.count && i < 700; ++i) {
+    for (NSUInteger i = 0; i < nodes.count && i < 700 && !readFailed; ++i) {
         id node = nodes[i];
         NSString *role = text(node, @"AXRole");
         if ([role isEqual:@"AXButton"]) {
             NSString *identifier = text(node, @"AXIdentifier");
             if (tabMatches(identifier, layout)) {
-                if (found && ![found isEqual:identifier]) return nil;
+                if (found && ![found isEqual:identifier]) return @[];
                 found = identifier;
             }
-        } else if ([role isEqual:@"AXGroup"] || [role isEqual:@"AXTabGroup"] ||
+        } else if ([role isEqual:@"AXComboBox"] && !secure(node) && !readFailed) {
+            NSString *value = text(node, @"AXValue");
+            if (!isAddress(value)) continue;
+            if (box) ambiguous = YES;
+            box = node;
+            address = value;
+            for (id child in attr(node, @"AXChildren")) {
+                if ([text(child, @"AXRole") isEqual:@"AXTextField"] && !secure(child) && !readFailed &&
+                    [value isEqual:text(child, @"AXValue")]) { box = child; break; }
+            }
+        } else if ([role isEqual:@"AXGroup"] || [role isEqual:@"AXToolbar"] || [role isEqual:@"AXTabGroup"] ||
                    [role isEqual:@"AXWindow"] || [role isEqual:@"AXScrollArea"] ||
                    [role isEqual:@"AXSplitGroup"] || [role isEqual:@"AXLayoutArea"]) {
             NSArray *children = attr(node, @"AXChildren");
             if (children.count) [nodes addObjectsFromArray:children];
         }
     }
-    return found;
+    if (!found || readFailed) return @[];
+    return box && !ambiguous ? @[found, box, address] : @[found];
 }
 
 static NSTimeInterval now(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC) / 1e9; }
@@ -101,7 +126,8 @@ static NSThread *worker;
     NSDictionary *_edit;
     NSMutableArray *_steps;
     NSTimeInterval _deadline, _lastRead, _silence, _saveUntil, _returnUntil;
-    BOOL _zh, _readLogged;
+    BOOL _zh, _readLogged, _missed, _starting;
+    NSTimeInterval _retryUntil;
     // Main-thread only
     NSPanel *_panel;
     NSString *_displayId;
@@ -117,7 +143,7 @@ static NSThread *worker;
     NSString *state = _state, *reason = _reason, *key = _recording;
     NSString *name = basenameOf(_file);
     NSUInteger count = _steps.count;
-    BOOL zh = _zh, paused = [state isEqual:@"paused"], ended = [state isEqual:@"stopped"];
+    BOOL zh = _zh, missed = _missed, paused = [state isEqual:@"paused"], ended = [state isEqual:@"stopped"];
     NSLog(@"excel-demo state=%@ reason=%@ steps=%lu", state, reason ?: @"-", (unsigned long)count);
     dispatch_async(dispatch_get_main_queue(), ^{
         [self->_panel orderOut:nil];
@@ -133,6 +159,7 @@ static NSThread *worker;
         panel.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorFullScreenAuxiliary;
         panel.movableByWindowBackground = YES;
         NSString *line = [NSString stringWithFormat:@"%@ · %@ %lu", name, zh ? @"已录步骤" : @"Steps", (unsigned long)count];
+        if (missed) line = zh ? @"地址不明，这次输入未录入。请重新选择单元格。" : @"Cell unknown. Entry skipped. Select the cell again.";
         if (paused) line = zh ? @"密码输入，已暂停。返回工作簿后继续。" : @"Paused for a password. Return to the workbook.";
         if (ended) {
             NSDictionary *messages = @{
@@ -224,7 +251,8 @@ static NSThread *worker;
     _edit = nil;
     _box = nil;
     _address = _tab = _sheet = nil;
-    _saveUntil = 0;
+    _saveUntil = _returnUntil = _retryUntil = 0;
+    _starting = _missed = NO;
 }
 
 - (void)end:(NSString *)why {
@@ -262,7 +290,8 @@ static NSThread *worker;
     if (![self frontmost]) {
         [self end:@"left-app"]; return;
     }
-    if (_observer) [self notify:nil event:@"check"];
+    if (_starting) [self beginObservation];
+    else if (_observer) [self notify:nil event:@"check"];
     else if ([_state isEqual:@"paused"]) {
         NSArray *windows = attr(_app, @"AXWindows");
         if (windows && ![windows containsObject:_window]) [self end:@"closed"];
@@ -280,16 +309,35 @@ static NSThread *worker;
 
 // AXWindow on a child can skip its sheet. Walk AXParent for panels.
 - (BOOL)owns:(id)node panel:(BOOL *)panel {
+    BOOL needsSaveParent = NO, save = NO;
     for (int i = 0; i < 32 && node; ++i) {
-        if ([node isEqual:_window]) return YES;
+        if ([node isEqual:_window]) {
+            if (needsSaveParent) return NO;
+            *panel |= save;
+            return YES;
+        }
         NSString *role = text(node, @"AXRole");
-        if ([role isEqual:@"AXSheet"] || [role isEqual:@"AXWindow"] || [role isEqual:@"AXDialog"]) {
-            if (![role isEqual:@"AXSheet"] || ![text(node, @"AXIdentifier") isEqual:@"save-panel"]) return NO;
-            *panel = YES;
+        BOOL dialog = [role isEqual:@"AXDialog"] ||
+            ([role isEqual:@"AXWindow"] && [text(node, @"AXSubrole") isEqual:@"AXDialog"]);
+        if ([role isEqual:@"AXWindow"] && !dialog) return NO;
+        if ([role isEqual:@"AXSheet"] || dialog) {
+            if ([role isEqual:@"AXSheet"] && [text(node, @"AXIdentifier") isEqual:@"save-panel"]) {
+                save = YES;
+                needsSaveParent = NO;
+            } else needsSaveParent = YES;
         }
         node = attr(node, @"AXParent");
     }
+    if (!node) readFailed = YES;
     return NO;
+}
+
+- (void)unreadable {
+    _edit = nil;
+    _address = _tab = nil;
+    _box = nil;
+    if (!_retryUntil) _retryUntil = now() + maxReadGap;
+    if (now() >= _retryUntil) [self end:@"interrupted"];
 }
 
 - (BOOL)pauseIfSecure:(id)node focus:(id)focus {
@@ -308,6 +356,7 @@ static NSThread *worker;
 }
 
 - (void)handle:(id)node event:(NSString *)event {
+    readFailed = NO;
     id focus = attr(_app, @"AXFocusedUIElement");
     if ([self pauseIfSecure:node focus:focus]) return;
     if ([event isEqual:@"AXUIElementDestroyed"] && [node isEqual:_window]) { [self end:@"closed"]; return; }
@@ -315,21 +364,33 @@ static NSThread *worker;
     if (now() - _lastRead >= _silence) { [self end:@"host-lost"]; return; }
     BOOL panel = NO;
     id front = attr(_app, @"AXFocusedWindow");
-    if (![self frontmost] ||
-        ![self owns:front panel:&panel]) {
+    if (![self frontmost]) { [self end:@"left-app"]; return; }
+    if (!front || !focus || readFailed) {
         NSArray *windows = attr(_app, @"AXWindows");
-        BOOL closed = windows && ![windows containsObject:_window];
-        [self end:closed ? @"closed" : ![self frontmost] ? @"left-app" : @"left-window"];
+        if (windows && ![windows containsObject:_window]) [self end:@"closed"];
+        else [self unreadable];
+        return;
+    }
+    if (![self owns:front panel:&panel]) {
+        if (readFailed) { [self unreadable]; return; }
+        NSArray *windows = attr(_app, @"AXWindows");
+        [self end:windows && ![windows containsObject:_window] ? @"closed" : @"left-window"];
         return;
     }
     NSString *role = text(node, @"AXRole");
     BOOL relevant = [role isEqual:@"AXTextField"] || [role isEqual:@"AXTextArea"] ||
-        [role isEqual:@"AXButton"] || [role isEqual:@"AXLayoutArea"] || [role isEqual:@"AXSheet"] || [role isEqual:@"AXWindow"];
-    if (relevant && ![self owns:node panel:&panel]) { [self end:@"left-window"]; return; }
+        [role isEqual:@"AXButton"] || [role isEqual:@"AXLayoutArea"] || [role isEqual:@"AXSheet"] ||
+        [role isEqual:@"AXDialog"] || [role isEqual:@"AXWindow"];
+    if (relevant && ![self owns:node panel:&panel]) {
+        if (readFailed) [self unreadable]; else [self end:@"left-window"];
+        return;
+    }
     NSString *file = document(_window);
+    if (readFailed) { [self unreadable]; return; }
+    _retryUntil = 0;
     if (panel) {
         _edit = nil;
-        _saveUntil = now() + 2;
+        _saveUntil = now() + saveCompletionLimit;
     }
     if (![_file isEqual:file]) {
         if (!file || _saveUntil < now()) { [self end:@"changed-file"]; return; }
@@ -343,6 +404,7 @@ static NSThread *worker;
     if (_edit && _returnUntil && now() > _returnUntil) _edit = nil;
 
     NSString *identifier = text(node, @"AXIdentifier");
+    if (readFailed) { [self unreadable]; return; }
     if ([role isEqual:@"AXButton"] && [event isEqual:@"AXFocusedUIElementChanged"]) {
         _tab = identifier;
         _address = nil;
@@ -350,29 +412,42 @@ static NSThread *worker;
     } else if ([role isEqual:@"AXLayoutArea"]) {
         if (_edit) _returnUntil = now() + 0.5;
         NSString *layout = text(node, @"AXDescription");
+        NSArray *current = (!_sheet || _tab || !_address || !tabMatches(_sheet, layout))
+            ? selection(_window, layout) : nil;
+        if (readFailed) { [self unreadable]; return; }
         NSString *sheet = tabMatches(_tab, layout) ? _tab :
-            tabMatches(_sheet, layout) ? _sheet : selectedTab(_window, layout);
+            tabMatches(_sheet, layout) ? _sheet : current.firstObject;
         if (sheet && ![sheet isEqual:_sheet] && _tab && [sheet isEqual:_tab]) {
             [_steps addObject:@{@"kind":@"sheet", @"sheet":sheet}];
             [self display];
         }
         if (!sheet || (_sheet && ![sheet isEqual:_sheet])) { _address = nil; _edit = nil; }
+        if (!_address && current.count == 3 && [sheet isEqual:current[0]]) {
+            _box = current[1];
+            _address = current[2];
+        }
         _sheet = sheet;
         _tab = nil;
     } else if ([role isEqual:@"AXTextField"] && !identifier.length && [event isEqual:@"AXValueChanged"]) {
         NSString *address = text(node, @"AXValue");
+        if (readFailed) { [self unreadable]; return; }
         if (!isAddress(address)) { _address = nil; _edit = nil; return; }
         // Return moves the Name Box. Esc without a move never commits.
-        if (_edit && now() <= _returnUntil && ![address isEqual:_address] && [node isEqual:_box]) {
+        if (_edit && now() <= _returnUntil && ![address isEqual:_address] &&
+            ([node isEqual:_box] || [attr(node, @"AXParent") isEqual:_box] ||
+             ([text(_box, @"AXRole") isEqual:@"AXComboBox"] && !secure(_box) && !readFailed &&
+              [address isEqual:text(_box, @"AXValue")]))) {
             [_steps addObject:_edit];
             [self display];
         }
         _edit = nil;
         _box = node;
         _address = address;
+        if (_missed) { _missed = NO; [self display]; }
     } else if ([role isEqual:@"AXTextArea"] && [identifier isEqual:@"XLIncellEditor"]) {
         _saveUntil = 0;
-        if (!_sheet.length || !_address || secure(_box) || ![_address isEqual:text(_box, @"AXValue")]) {
+        if (!_sheet.length || !_address || secure(_box) || readFailed || ![_address isEqual:text(_box, @"AXValue")]) {
+            if (!_missed) { _missed = YES; [self display]; }
             _edit = nil;
             return;
         }
@@ -388,16 +463,21 @@ static NSThread *worker;
 }
 
 - (void)beginObservation {
+    readFailed = NO;
     id focus = attr(_app, @"AXFocusedUIElement");
     if ([self pauseIfSecure:nil focus:focus]) return;
-    if (!focus || ![attr(_app, @"AXFocusedWindow") isEqual:_window] ||
-        ![self frontmost]) {
-        [self end:@"left-window"]; return;
-    }
-    if (![_file isEqual:document(_window)]) { [self end:@"changed-file"]; return; }
-    if (![self attach]) { [self end:@"interrupted"]; return; }
+    _starting = YES;
     _state = @"recording";
     _reason = nil;
+    id front = attr(_app, @"AXFocusedWindow");
+    if (!focus || !front || readFailed) { [self unreadable]; return; }
+    if (![front isEqual:_window] || ![self frontmost]) { [self end:@"left-window"]; return; }
+    NSString *file = document(_window);
+    if (readFailed) { [self unreadable]; return; }
+    if (![_file isEqual:file]) { [self end:@"changed-file"]; return; }
+    _starting = NO;
+    _retryUntil = 0;
+    if (![self attach]) { [self end:@"interrupted"]; return; }
     [self display];
     if ([text(focus, @"AXRole") isEqual:@"AXLayoutArea"]) [self notify:focus event:@"initial"];
 }

@@ -5,9 +5,12 @@
 
 static AXError fixtureAttr(AXUIElementRef node, CFStringRef name, CFTypeRef *value) {
     NSDictionary *attrs = (__bridge NSDictionary *)node;
+    if ([attrs[@"failure"] isEqual:(__bridge NSString *)name]) return kAXErrorCannotComplete;
     *value = CFBridgingRetain(attrs[(__bridge NSString *)name]);
     return kAXErrorSuccess;
 }
+static double advance;
+#define clock_gettime_nsec_np(x) ((uint64_t)((1 + advance) * 1e9))
 #define AXUIElementCopyAttributeValue fixtureAttr
 #import "../../../../src-tauri/src/demo_window.m"
 
@@ -35,26 +38,37 @@ int main(void) {
         NSMutableDictionary *box = [NSMutableDictionary dictionary];
         for (NSDictionary *row in events) {
             if (demo.detached) break;
-            if (row[@"silence"]) {
+            if ([row[@"silence"] boolValue]) {
                 [demo setValue:@(now()-16) forKey:@"lastRead"];
                 [demo tick];
                 break;
             }
-            if (row[@"elapsed"]) {
+            if ([row[@"elapsed"] boolValue]) {
                 [demo setValue:@(now()-1) forKey:@"deadline"];
                 [demo tick];
                 break;
             }
-            if (row[@"otherApp"]) demo.inactive = YES;
-            if (row[@"otherWindow"]) app[@"AXFocusedWindow"] = @{@"AXRole":@"AXWindow", @"AXDocument":file};
+            advance += [row[@"wait"] doubleValue];
+            app[@"failure"] = row[@"appFailure"];
+            window[@"failure"] = row[@"fileFailure"];
+            if ([row[@"resume"] boolValue]) [demo resetInput];
+            if (row[@"selection"]) {
+                [box setDictionary:@{@"AXRole":@"AXTextField", @"AXValue":row[@"selection"]}];
+                NSDictionary *combo = @{@"AXRole":@"AXComboBox", @"AXValue":row[@"selection"], @"AXChildren":@[box]};
+                window[@"AXChildren"] = @[window[@"AXChildren"][0], window[@"AXChildren"][1], combo];
+            }
+            if ([row[@"otherApp"] boolValue]) demo.inactive = YES;
+            if ([row[@"otherWindow"] boolValue]) app[@"AXFocusedWindow"] = @{@"AXRole":@"AXWindow", @"AXDocument":file};
             NSMutableDictionary *node = [row[@"node"] mutableCopy];
-            if ([node[@"AXRole"] isEqual:@"AXWindow"]) node = window;
+            if (!node[@"AXRole"]) node[@"AXRole"] = @"AXGroup";
+            if ([node[@"AXRole"] isEqual:@"AXWindow"] && !node[@"AXSubrole"]) node = window;
             else {
                 if ([node[@"AXRole"] isEqual:@"AXTextField"] && !node[@"AXIdentifier"]) {
                     [box setDictionary:node];
                     node = box;
                 }
-                node[@"AXParent"] = row[@"foreign"] ? @{@"AXRole":@"AXWindow"} : window;
+                node[@"AXParent"] = [row[@"nested"] boolValue] ? @{@"AXRole":@"AXSheet", @"AXIdentifier":@"save-panel", @"AXParent":window} :
+                    [row[@"foreign"] boolValue] ? @{@"AXRole":@"AXWindow"} : window;
             }
             if (row[@"copy"]) window[@"AXDocument"] = [NSURL fileURLWithPath:[@"/a/" stringByAppendingString:row[@"copy"]]].absoluteString;
             app[@"AXFocusedUIElement"] = node;

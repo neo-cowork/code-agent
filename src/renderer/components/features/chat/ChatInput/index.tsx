@@ -1447,8 +1447,9 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
             <LoopStatusBar sessionId={currentSessionId} />
           </SlotEntry>
 
-          {/* 「记这场会」录制条（L3 上下文层，组件自闸；入口在 + 菜单） */}
           <SlotEntry id="desktop-demo"><DesktopDemoCard /></SlotEntry>
+
+          {/* 「记这场会」录制条（L3 上下文层，组件自闸；入口在 + 菜单） */}
           <SlotEntry id="meeting-status">
             <MeetingBar />
           </SlotEntry>

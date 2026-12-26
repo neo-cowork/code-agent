@@ -29,6 +29,7 @@ const session = { conversationId: 'reports' };
 const windows = [{ title: 'Book', fileName: '季度销售.xlsx', windowId },
   { disabled: 'wps' }, { disabled: 'numbers' }, { title: 'Book2', disabled: 'xlsx' }];
 let trusted = false;
+let expired = false;
 let root: string;
 let current: DesktopSnapshot;
 let reply: unknown;
@@ -53,7 +54,7 @@ beforeAll(async () => {
         current = { state: 'recording', reason: '', steps: [], recordingId: args.recordingId };
         reply = current;
         break;
-      case '/v1/demo/read': reply = current; break;
+      case '/v1/demo/read': reply = expired ? { error: 'DEMO_EXPIRED' } : current; break;
       case '/v1/demo/resume': reply = current = { ...current, state: 'recording', reason: '' }; break;
       case '/v1/demo/stop': reply = current = { ...current, state: 'stopped', reason: 'done' }; break;
       case '/v1/demo/discard': reply = current = { ...current, state: 'stopped', steps: [], reason: 'discarded' }; break;
@@ -129,6 +130,23 @@ it('isolates sessions and discards all steps', async () => {
   expect(await routes.desktopDiscard({}, key)).toEqual({ state: 'idle' });
   expect(current.steps).toEqual([]);
   expect(await releaseCuaLock(session.conversationId)).toBe(false);
+});
+
+it('forgets previously polled steps and releases the lock on shell expiry', async () => {
+  const key = await start();
+  current.steps = [{ kind: 'sheet', sheet: '汇总' }];
+  await vi.waitFor(async () => expect(await routes.desktopState({}, session)).toMatchObject({ steps: current.steps }),
+    { timeout: 3000 });
+  expired = true;
+  try {
+    await vi.waitFor(async () => expect(await routes.desktopState({}, session)).toEqual({ state: 'idle' }), { timeout: 2000 });
+    await expect(routes.desktopSynthesize({}, key)).rejects.toThrow('DEMO_STOPPED_REQUIRED');
+    expect((await tryAcquireCuaLock('other')).kind).toBe('acquired');
+  } finally {
+    expired = false;
+    await releaseCuaLock('other');
+    await routes.desktopDiscard({}, key).catch(() => undefined);
+  }
 });
 
 if (process.platform === 'darwin') {
@@ -207,5 +225,48 @@ if (process.platform === 'darwin') {
       node: { AXRole: 'AXSheet', AXIdentifier: 'save-panel' } }]).reason).toBe('left-window');
     expect(replay([...edit, { ...esc, copy: 'other.xlsx' }]).reason).toBe('changed-file');
     expect(replay([...EB1, { silence: true }])).toMatchObject({ detached: true, reason: 'host-lost', steps: [] });
+  });
+
+  const layout = { event: 'AXFocusedUIElementChanged', node: EB1[0].node };
+  const editor = { event: 'AXValueChanged', node: { AXRole: 'AXTextArea', AXIdentifier: 'XLIncellEditor', AXValue: '85' } };
+  const move = { event: 'AXValueChanged', node: { AXRole: 'AXTextField', AXValue: 'A2' } };
+  const initial = { ...EB1[0], selection: 'A1' };
+  const panel = { event: 'AXSheetCreated', node: { AXRole: 'AXSheet', AXIdentifier: 'save-panel' } };
+  const copy = { ...layout, copy: 'quarter.xlsx' };
+  const cell = { kind: 'cell', address: 'A1', value: '85', sheet: '销售明细' };
+  it('seeds the active address at start and after resetting for resume', () => {
+    for (const resume of [false, true]) {
+      expect(replay([{ ...initial, resume }, editor, layout, move]).steps).toEqual([cell]);
+    }
+    expect(replay([layout, editor, layout, move]).steps).toEqual([]);
+  });
+  it('reads the same selection again when the active sheet changes', () => {
+    const tab = { event: layout.event, node: { AXRole: 'AXButton', AXIdentifier: '汇总' } };
+    const next = { event: layout.event, node: { AXRole: 'AXLayoutArea', AXDescription: '表格，汇总，2' } };
+    expect(replay([initial, tab, next, editor, next, move]).steps).toEqual([
+      { kind: 'sheet', sheet: '汇总' }, { ...cell, sheet: '汇总' },
+    ]);
+  });
+  it('keeps a nested replacement confirmation inside the save panel', () => {
+    const nested = { event: panel.event, node: { AXRole: 'AXSheet' }, nested: true };
+    expect(replay([panel, nested, copy]).steps).toEqual([{ kind: 'copy', fileName: copy.copy }]);
+    const dialog = { ...nested, node: { AXRole: 'AXWindow', AXSubrole: 'AXDialog' } };
+    expect(replay([panel, dialog, copy]).steps).toEqual([{ kind: 'copy', fileName: copy.copy }]);
+    expect(replay([{ ...dialog, nested: false }]).reason).toBe('left-window');
+    expect(replay([nested, { ...copy, copy: 'second.xlsx' }, copy]).reason).toBe('changed-file');
+  });
+  it('keeps a slow save bound but clears the save signal on editing', () => {
+    expect(replay([panel, layout, { ...copy, wait: 2.5 }]).steps).toEqual([{ kind: 'copy', fileName: copy.copy }]);
+    expect(replay([panel, editor, copy]).reason).toBe('changed-file');
+  });
+  it.each([{ appFailure: 'AXFocusedWindow' }, { fileFailure: 'AXDocument' }, { appFailure: 'AXFocusedUIElement' }])(
+    'skips a transient read failure and bounds repeated failures %o', failure => {
+      const busy = { ...editor, ...failure };
+      expect(replay([initial, busy, layout, move])).toMatchObject({ state: 'recording', steps: [] });
+      expect(replay([initial, busy, { ...busy, wait: 6 }])).toMatchObject({ state: 'stopped', reason: 'interrupted' });
+    });
+  it('rejects input when the secure subrole cannot be read', () => {
+    const unsafe = { ...editor, node: { ...editor.node, failure: 'AXSubrole' } };
+    expect(replay([initial, { ...move, node: { ...move.node, AXValue: 'A1' } }, unsafe, layout, move]).steps).toEqual([]);
   });
 }

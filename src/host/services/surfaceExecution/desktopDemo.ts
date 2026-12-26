@@ -52,7 +52,7 @@ async function command(op: string, payload: Record<string, string>) {
   do {
     await new Promise(resolve => setTimeout(resolve, timing.replyMs));
     const result = await client().post<{ waiting?: boolean; error?: string; windows?: unknown }>('/v1/demo/result', { ticket });
-    if (result.error) throw new Error(['DEMO_PERMISSION', 'DEMO_BUSY', 'DEMO_WINDOW'].includes(result.error)
+    if (result.error) throw new Error(['DEMO_PERMISSION', 'DEMO_BUSY', 'DEMO_WINDOW', 'DEMO_EXPIRED'].includes(result.error)
       ? result.error : 'DEMO_UNAVAILABLE');
     if (!result.waiting) return result;
   } while (Date.now() < until);
@@ -72,7 +72,10 @@ async function finish(run: Run, reason: DesktopSnapshot['reason']) {
   clearTimeout(run.timer);
   active = undefined;
   run.view = { ...run.view, state: 'stopped', reason, remainingMs: 0 };
-  if (reason !== 'discarded' && reason !== 'host-lost') completed.set(run.session, run.view);
+  if (reason === 'discarded' || reason === 'host-lost') {
+    run.view.steps = [];
+    completed.delete(run.session);
+  } else completed.set(run.session, run.view);
   await releaseCuaLock(run.lock);
 }
 
@@ -95,15 +98,24 @@ async function update(run: Run, op: 'start' | 'read' | 'resume' | 'stop' | 'disc
       run.timer = setTimeout(() => {
         void serial(async () => {
           if (active === run) await update(run, 'read');
-        }).catch(() => logger.warn('desktop_demo:poll_failed'));
+        }).catch(() => { /* update logs a sanitized reason and releases the lock. */ });
       }, Math.min(timing.refreshMs, run.view.remainingMs));
       run.timer.unref?.();
     }
   } catch (error) {
+    const code = error instanceof Error && /^DEMO_(PERMISSION|BUSY|WINDOW|EXPIRED)$/.test(error.message)
+      ? error.message : error instanceof z.ZodError ? 'DEMO_INVALID_SNAPSHOT' : 'DEMO_UNAVAILABLE';
+    logger.warn('desktop_demo:command_failed', { op, code });
+    // A missing reply can also mean the shell cleared an expired recording.
+    // Never expose cached steps after losing contact with the shell.
+    if (code === 'DEMO_EXPIRED') {
+      await finish(run, 'host-lost');
+      return;
+    }
     // Best effort even when the start acknowledgement was lost. The shell
     // also expires independently if the bridge has gone away.
     await client().post('/v1/demo/discard', { recordingId }).catch(() => undefined);
-    await finish(run, op === 'start' || op === 'discard' ? 'discarded' : 'interrupted');
+    await finish(run, op === 'start' || op === 'discard' ? 'discarded' : 'host-lost');
     throw new Error(error instanceof Error && /^DEMO_(PERMISSION|BUSY|WINDOW)$/.test(error.message)
       ? error.message : 'DEMO_UNAVAILABLE', { cause: error });
   }

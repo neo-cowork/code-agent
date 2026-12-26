@@ -151,7 +151,6 @@ export const InputAddMenu: React.FC<Props> = ({
     }
     setDraftMemoryOff(next);
   };
-  // 「记这场会」：只在桌面端出现（录音靠本机采集）；已在记录时禁用，录制条上操作
   const [desktopAvailable, setDesktopAvailable] = useState(false);
   useEffect(() => {
     if (!open) { setDesktopAvailable(false); return; }
@@ -161,6 +160,7 @@ export const InputAddMenu: React.FC<Props> = ({
     }).catch(() => { if (live) setDesktopAvailable(false); });
     return () => { live = false; };
   }, [open]);
+  // 「记这场会」：只在桌面端出现（录音靠本机采集）；已在记录时禁用，录制条上操作
   const meetingRecording = useMeetingSessionStore((s) => Boolean(s.status?.current));
   const startMeeting = useMeetingSessionStore((s) => s.start);
   const [lastFrontApp, setLastFrontApp] = useState<AppshotsLastFrontApp | null>(null);
