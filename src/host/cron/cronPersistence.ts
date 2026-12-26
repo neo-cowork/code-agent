@@ -247,11 +247,28 @@ export async function saveCronExecution(execution: CronJobExecution, cloudManual
 export function reserveCronResultPush(execution: CronJobExecution): boolean {
   const db = getDatabase().getDb();
   if (!db) return false;
-  return db.prepare(`
+  // A local action can be done while its channel is still awaiting an ACK.
+  // Commit both facts together. Already settled rows (cloud or replay) only need the note.
+  const checkpoint = execution.completedAt == null
+    && (execution.status === 'completed' || execution.status === 'incomplete');
+  const now = Date.now();
+  const values = checkpoint ? [
+    execution.status, JSON.stringify(execution.result) ?? null, execution.sessionId ?? null,
+    now, now - (execution.startedAt ?? now), execution.error ?? null, execution.retryAttempt,
+    execution.cost ?? null, execution.flatFee ? 1 : null,
+  ] : [];
+  const reserved = db.prepare(`
     UPDATE cron_executions SET push_note = 'delivery-unconfirmed'
+      ${checkpoint ? `, status = ?, result = ?, session_id = ?, completed_at = ?, duration = ?,
+        error = ?, retry_attempt = ?, cost_usd = ?, flat_fee = ?` : ''}
     WHERE id = ? AND job_id = ?
       AND push_note IS NOT 'pushed' AND push_note IS NOT 'delivery-unconfirmed'
-  `).run(execution.id, execution.jobId).changes === 1;
+  `).run(...values, execution.id, execution.jobId).changes === 1;
+  if (reserved && checkpoint) {
+    execution.completedAt = now;
+    execution.duration = now - (execution.startedAt ?? now);
+  }
+  return reserved;
 }
 
 /**

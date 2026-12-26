@@ -32,6 +32,7 @@ afterEach(() => { cleanup(); language.value = 'zh'; });
 describe('CronExecutionDetail 结果推送卡片', () => {
   it.each([
     ['pushed', '结果已推送'],
+    ['delivery-unconfirmed', '送达未确认，请先查看收件会话。'],
     ['duplicate', '内容与上次相同，未重复推送'],
     ['empty-body', '没有可推送的正文，未推送'],
     ['empty-result', '这次运行没有产出结果，未推送'],
