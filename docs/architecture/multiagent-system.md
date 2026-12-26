@@ -82,12 +82,12 @@ L3 — 未实现（Codex MCP P2 crossVerify 是 L3 雏形）
 
 | 能力 | 当前状态 | 关键文件 / 测试 |
 |------|----------|----------------|
-| parallel executor inbox | `send_input` 先写 SpawnGuard agent queue；找不到时会退到 `ParallelAgentCoordinator` 的 task inbox，executor 迭代前可 drain | `src/host/agent/multiagentTools/sendInput.ts`、`tests/unit/agent/sendInput.test.ts` |
+| parallel executor inbox | `send_input` 先写 SpawnGuard agent queue；找不到时会退到 `ParallelAgentCoordinator` 的 task inbox，executor 迭代前可 drain | `src/host/tools/modules/multiagent/sendInput.ts`、`tests/unit/agent/sendInput.test.ts` |
 | teammate UI/history projection | `TeammateService` 仅维护 Workbench UI/history 与 plan-review 使用的内存 inbox/outbox 投影，历史上限 1000 条；不耐久，也不是消息交付 authority，真实 child 消息会先经 coordinator/SpawnGuard 交付，再由 `onUserMessage()` 留存投影 | `src/host/agent/teammate/teammateService.ts`、`src/host/agent/parallelAgentCoordinator.ts` |
 | dependsOn gate | 下游只在所有依赖成功后启动；上游失败时下游标 `blocked`，不再继续跑 | `parallelAgentCoordinator.ts`、`tests/unit/agent/parallelAgentCoordinator.test.ts` |
 | aggregation shape | 成功、失败、blocked、cancelled agent 都进入结果结构；`successRate` 按总任务数计算 | `src/host/agent/resultAggregator.ts`、`tests/unit/agent/resultAggregator.test.ts` |
 | run-level cancel | `abortAllRunning()` 会中止 running task，并把 pending task 标 cancelled；`swarm:cancel-run` 同时取消 plan/launch approval、SpawnGuard 和 parallel coordinator | `parallelAgentCoordinator.ts`、`src/host/ipc/swarm.ipc.ts` |
-| send_input interrupt | schema 已移除未实现的 `interrupt` 参数，避免承诺抢占式中断 | `src/host/agent/multiagentTools/sendInput.ts` |
+| send_input interrupt | schema 已移除未实现的 `interrupt` 参数，避免承诺抢占式中断 | `src/host/tools/modules/multiagent/sendInput.ts` |
 
 当前边界：
 
@@ -126,7 +126,7 @@ frontmatter 支持 `inputs:` / `outputs:` 字符串数组，条目是自由文�
 | 三层 agent 合并 | builtin、user、project 同名时按 project > user > builtin 覆盖；需要原始内置定义时走 `getBuiltinAgent()` | `src/host/agent/agentRegistry.ts`、`src/host/agent/agentDefinition.ts` |
 | Double-buffer 热加载 | chokidar 触发重扫时先构建 next map，再原子替换当前 registry，避免 in-flight spawn 读到半填充状态 | `src/host/agent/agentRegistry.ts` |
 | Spawn / Task 共用 registry | `spawn_agent` 和 Task 工具不再只读 `PREDEFINED_AGENTS`；错误提示和 validation 使用最新 agent id 集 | `src/host/agent/multiagentTools/spawnAgent.ts`、`src/host/tools/modules/multiagent/task.ts` |
-| CLI / UI 暴露 | `ca list-agents` 显示 builtin/user/project 来源；renderer 通过 `agents:list` 和 `agents:changed` 刷新 StatusBar AgentSwitcher | `src/cli/commands/listAgents.ts`、`src/host/ipc/agentRegistry.ipc.ts`、`src/renderer/components/StatusBar/AgentSwitcher.tsx` |
+| Agent 清单 | CLI 列出定义，宿主提供注册表接口 | `src/cli/commands/listAgents.ts`、`src/host/ipc/agentRegistry.ipc.ts` |
 
 当前边界：`activeAgentId` 已进入 renderer store 和切换 UI，但自动作为下一轮默认 spawn role 的 chat send pipeline 还留在后续小切片。
 
@@ -140,7 +140,7 @@ frontmatter 支持 `inputs:` / `outputs:` 字符串数组，条目是自由文�
 | 权限合并算法 | 子 tools = parent tools ∩ child declared；deny = parent deny ∪ child deny；permission mode 取更严格者 | `tests/agent/permissionInheritance.test.ts` |
 | 用户规则级联 | `settings.permissions.deny/ask/allow` 经 `UserConfigSource` 进入 GuardFabric，主 agent 和 subagent 同时生效 | `src/host/permissions/userConfigSource.ts`、`src/host/permissions/index.ts` |
 | Spawn parentContext | `spawn_agent` 注入父级权限、工具和 role 信息；`subagentExecutor` 可为旧 caller auto-derive parentContext | `src/host/agent/multiagentTools/spawnAgent.ts`、`src/host/agent/subagentExecutor.ts` |
-| Reviewer / readonly 保护 | reviewer / readonly 父 agent 禁止派生带写能力的 coder 类子 agent | `tests/permission-inheritance/scenarios.test.ts` |
+| Reviewer / readonly 保护 | reviewer / readonly 父 agent 禁止派生带写能力的 coder 类子 agent | `tests/integration/permission-inheritance/scenarios.test.ts` |
 | 设置入口 | General settings 暴露继承模式和用户 deny/ask/allow 规则 | `src/renderer/components/features/settings/tabs/GeneralSettings.tsx` |
 
 验证口径：`feature/permission-inheritance` 分支覆盖 52/52 权限测试，包括 26 条 AC 场景、6 条 legacy grandfathering、20 条 unit。产品口径里，它属于多 agent 安全语义升级：从"用户以为会继承"变成"运行时强制继承"。
@@ -165,7 +165,7 @@ frontmatter 支持 `inputs:` / `outputs:` 字符串数组，条目是自由文�
 | 四阶段 initiateShutdown | Signal（`abort(reason)`）→ Grace（5s 等 in-flight 工具收尾）→ Flush（2s 经 TeamManager 持久化 findings）→ Force（返回 partial results） | `src/host/agent/shutdownProtocol.ts` |
 | Idle watchdog | `subagentExecutor` 每 `IDLE_CHECK_INTERVAL`（5s）轮询，`IDLE_TIMEOUT`（2 分钟）无 stream/progress 则 `abort('idle-timeout')` | `src/host/agent/subagentExecutor.ts`、`src/shared/constants/timeouts.ts`（`CANCELLATION_TIMEOUTS`） |
 | 父子信号单向桥接 | `createChildAbortController` 把 parent abortSignal 与内部 timeout 汇入子控制器；子控制器 abort 不反向传播到 parent/sibling，对应 NON_CASCADE 语义 | `src/host/agent/subagentExecutor.ts` |
-| Per-agent Stop UI | `SwarmMonitor` 每个 agent 卡片可独立 Stop，走 `swarm:cancel-agent` IPC（`spawnGuard.cancel` 或 `parallelCoordinator.abortTask`），触发 `agentCancelled` 但不级联兄弟 | `src/renderer/components/features/swarm/SwarmMonitor.tsx`、`src/host/ipc/swarm.ipc.ts` |
+| 停止团队 | 面板优先按运行停止，未成功时再向活跃成员发出单独停止请求 | `src/renderer/components/TaskPanel/SessionAgentsPanel.tsx`、`src/renderer/components/features/swarm/SwarmInlineMonitor.tsx`、`src/host/ipc/swarm.ipc.ts` |
 
 验证口径：`feature/cancellation-cascading` 分支带 AC 测试套件覆盖 cascade / non-cascade 场景。产品口径里，它把多 agent 取消从"取消一个可能误伤一片"升级为"取消语义按 reason 显式分层"。
 
@@ -213,7 +213,7 @@ frontmatter 支持 `inputs:` / `outputs:` 字符串数组，条目是自由文�
 
 子 agent 结束时触发的 `SubagentStop` hook 此前缺少回溯入口——无法把单次 subagent 的 stop 事件关联回 swarm 里的具体 agent。本轮给 `SubagentStop` hook context 补上 `agentId`，作为 swarm trace 的查询入口，并新增 `HOOK_SUBAGENT_ID`（及 `HOOK_SUBAGENT_TYPE`）环境变量给 command hook 使用；`subagentExecutor` 里 4 个 `triggerSubagentStop` 调用点全部带上 `agentTask.id`。
 
-关键文件：`src/host/agent/subagentExecutor.ts`、`src/host/protocol/events/hookTypes.ts`。细节见 [极客时间差距修复 spec](../specs/2026-06-02-geektime-gap-remediation.md)。
+关键文件：`src/host/agent/subagentExecutor.ts`、`src/host/protocol/events/hookTypes.ts`。
 
 ## 0.0.7 2026-06 子代理 skills 全文预注入（GAP-011，PR #194）
 
@@ -223,11 +223,11 @@ frontmatter 支持 `inputs:` / `outputs:` 字符串数组，条目是自由文�
 - 与 GAP-001 fork 限权**正交**：注入 skill 只加知识，不扩张子代理 `availableTools` 的权限边界。
 - 链路：`agentMdLoader → CoreAgentConfig → toFullAgentConfig → spawnAgent / executeFromDefinition → SubagentConfig → subagentExecutor`。
 
-关键文件：`src/host/services/skills/subagentSkillInjection.ts`、`src/host/agent/subagentExecutor.ts`、`src/host/agent/subagentExecutorTypes.ts`。细节见 [极客时间差距修复 spec](../specs/2026-06-02-geektime-gap-remediation.md)。
+关键文件：`src/host/services/skills/subagentSkillInjection.ts`、`src/host/agent/subagentExecutor.ts`、`src/host/agent/subagentExecutorTypes.ts`。
 
 ## 0.0.8 2026-06-03 Swarm goal + 主动性合流（P4）
 
-goal 模式接入 swarm 并行执行，并把角色主动性的 advance 收进 goal-based 执行做完成校验。设计见 [swarm-goal.md](../designs/swarm-goal.md)，产品合同见 [批次 spec](../specs/2026-06-04-swarm-project-space-and-capability-batch.md)。
+goal 模式接入 swarm 并行执行，并把角色主动性的 advance 收进 goal-based 执行做完成校验。
 
 | 能力 | 当前口径 | 关键文件 |
 |------|----------|---------|
@@ -238,12 +238,12 @@ goal 模式接入 swarm 并行执行，并把角色主动性的 advance 收进 g
 
 ## 0.0.9 2026-06-03 Swarm 执行层护栏（P1-2 / P1-4）
 
-延续 0.0.3 取消级联契约，给 spawn 嵌套与跨 agent 协调补结构化失败语义和孤儿回收。无独立设计文档，as-built 见 [批次 spec](../specs/2026-06-04-swarm-project-space-and-capability-batch.md)。
+延续 0.0.3 取消级联契约，给 spawn 嵌套与跨 agent 协调补结构化失败语义和孤儿回收。恢复判定见[团队恢复](./agent-team-durable-recovery.md)。
 
 | 能力 | 当前口径 | 关键文件 |
 |------|----------|---------|
 | 结构化失败码 | NON_CASCADE 新增 `depth-limit` / `child-refusal` / `child-max-tokens` / `parent-gone`；`routeFailureCode()` 路由为 throw / degrade / retry / surface | `src/shared/contract/cancellation.ts`、`src/host/agent/subagentExecutorTypes.ts` |
-| spawn 深度截断 | `SPAWN_GUARD.MAX_DEPTH=1` / `MAX_AGENTS=6`，执行层 2 线防御（非工具黑名单）；越界注入 depth-limit prompt | `src/host/agent/multiagentTools/spawnAgent.ts`、`src/shared/constants/agent.ts`（`SPAWN_GUARD`） |
+| spawn 深度截断 | 由执行层检查深度与全树共享配额，见下文嵌套派生规则 | `src/host/agent/multiagentTools/spawnAgent.ts`、`src/shared/constants/agent.ts`（`SPAWN_GUARD`） |
 | SharedContext 新鲜度 | `lastUpdated` 版本戳 + `isStale` 判定，避免读到过期共享态 | `src/host/agent/parallelAgentCoordinator.ts` |
 | Agent Inbox 桥接 | 已移除：统一读取门面无生产调用方；`peekMessages` 仍供成员收尾检查使用 | `src/host/agent/spawnGuard.ts` |
 | 孤儿回收父探活 | 后台 detached 子代理每轮迭代探活父 run（`isParentRunAlive`），父已不在则自 abort（`parent-gone`）——结构化并发回收，非 heartbeat/WeakRef | `src/host/agent/orphanLiveness.ts`、`src/host/agent/subagentExecutor.ts` |
@@ -260,14 +260,14 @@ goal 模式接入 swarm 并行执行，并把角色主动性的 advance 收进 g
 
 ## 0.0.11 2026-06-03 角色主动性（role-proactivity，P0-1 下半）
 
-角色从被动工具升为主动协作者：按 cadence 或长任务事件醒来，查自己的产物历史，自主决定 advance/report/suggest/silence。设计见 [role-proactivity.md](../designs/role-proactivity.md)。
+角色从被动工具升为主动协作者：按 cadence 或长任务事件醒来，查自己的产物历史，自主决定 advance/report/suggest/silence。
 
 | 能力 | 当前口径 | 关键文件 |
 |------|----------|---------|
 | 双触发入口 | cadence（启动 `syncCadenceJobs()` 注册 per-role cron，幂等 tag `role-cadence`）+ event（长任务 Stop hook，turn≥5 且未超日配额，经 `runFinalizer`） | `src/host/services/roleAssets/roleProactivity.ts`、`src/host/agent/runtime/runFinalizer.ts` |
 | 8 步 wakeRole 循环 | 日配额检查 → `instantiateRole` 注入 memory+history → 建 schedule 会话 → 双路执行（Electron orchestrator / headless cli bootstrap）→ 解析 `<decision>advance\|report\|suggest\|silence</decision>` → silence 归档/非 silence 推 `SESSION_LIST_UPDATED` → 写回 history | `src/host/services/roleAssets/roleProactivity.ts` |
 | 硬预算 | 每次醒来 15 turn、每角色每天 4 次（cadence + event 合并计数）；醒来会话标 `origin=role-cadence`，Stop hook 跳过此类会话防递归 | `src/shared/constants/memory.ts`（`ROLE_PROACTIVITY`）|
-| 配置分层 + 出厂默认 | 角色 frontmatter `proactivity-level` > `settings.roleAssets.proactivity.defaultLevel` > 常量；`RoleProactivityLevel = silent\|daily\|realtime`，**出厂默认 silent（opt-in）**；设置页角色面板露主动等级开关 | `src/shared/contract/roleAssets.ts`、`src/renderer/components/features/settings/tabs/RolesTab.tsx` |
+| 配置分层 + 出厂默认 | 角色 frontmatter `proactivity-level` > `settings.roleAssets.proactivity.defaultLevel` > 常量；`RoleProactivityLevel = silent\|daily\|realtime`，**出厂默认 silent（opt-in）** | `src/shared/contract/roleAssets.ts` |
 
 范围自限：只查角色自己参与的产物历史（P0-2 项目空间落地后升项目维度）；不接外部渠道（飞书等），只走 session 消息 + history append + （realtime）Electron Notification。
 
@@ -277,9 +277,9 @@ goal 模式接入 swarm 并行执行，并把角色主动性的 advance 收进 g
 
 | 能力 | 当前口径 | 关键文件 |
 |------|----------|----------|
-| 深度限制 | 默认允许主→子→孙，配置值会 clamp 到硬上限 5；超限错误包含当前深度与上限，方便模型改路由 | `src/shared/constants/agent.ts`、`src/host/agent/spawnGuard.ts` |
+| 深度限制 | 默认主→子→孙→曾孙，[`DEFAULT_SPAWN_DEPTH: 3`](../../src/shared/constants/agent.ts)，配置受 [`HARD_MAX_SPAWN_DEPTH: 5`](../../src/shared/constants/agent.ts) 限制；超限错误包含当前深度与上限，方便模型改路由 | `src/shared/constants/agent.ts`、`src/host/agent/spawnGuard.ts` |
 | 工具放行边界 | 子 agent 内只放行 `Task` / `spawn_agent` 等内部 delegation 工具；`workflow`、`ask_user_question`、agent 间自由通信和 plan review 仍禁用 | `spawnGuard.ts`、`src/host/tools/permissionClassifier.ts` |
-| 全树配额 | 不再按每层 `MAX_AGENTS` 乘法扩张；根 run 拥有 tree quota，超额请求 FIFO 等待并可超时 | `spawnGuard.ts`、`parallelAgentCoordinator.ts` |
+| 全树配额 | 并发上限由整棵树共享 [`MAX_TREE_AGENTS: 8`](../../src/shared/constants/agent.ts)，超额按先后排队，默认等待上限 [`QUEUE_WAIT_TIMEOUT_MS: 30_000`](../../src/shared/constants/agent.ts) | `spawnGuard.ts`、`parallelAgentCoordinator.ts` |
 | 超时与 token | 子层超时取角色默认值和父剩余时间的较小值；`parentRemainingBudget` 多层传递，tokens/cost 逐层回灌到根 | `subagentPipeline.ts`、`subagentUsageAccounting.ts` |
 | 取消与孤儿 | 用户取消/会话切换向整棵树穿透；中间层超时或失败只清理对应子树；父 run 消失时 DFS 回收后代 | `subagentExecutorCancellation.ts`、`orphanLiveness.ts` |
 | 输出蒸馏 | 子 agent 的最终输出面向父 agent 消费，只返回结论、关键路径和必要证据，不转发大量原始文件内容 | `subagentExecutor.ts`、`spawnAgent.schema.ts`、`task.schema.ts` |
@@ -689,6 +689,6 @@ class WorkflowEngine {
 |-----|---------|------|
 | `src/host/agent/subagentExecutor.ts` | 修改 | 修复图片 base64 处理 |
 | `src/host/agent/agentDefinition.ts` | 修改 | 添加新 Agent 定义 |
-| `src/host/tools/multiagent/workflowOrchestrate.ts` | 重构 | 实现结构化上下文传递 |
+| `src/host/agent/multiagentTools/workflowOrchestrate.ts` | 重构 | 实现结构化上下文传递 |
 | `src/host/utils/imageUtils.ts` | 新增 | 图片数据规范化工具 |
-| `src/host/agent/workflowEngine.ts` | 新增 | 工作流执行引擎 |
+| `src/host/orchestration/graphRunner.ts` | 当前入口 | 图执行与调度 |

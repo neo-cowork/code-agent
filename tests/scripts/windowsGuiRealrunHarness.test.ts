@@ -325,6 +325,16 @@ describe('windows-realrun workflow static and wiring contracts', () => {
     ]);
   });
 
+  it('static: cold attach retries against the current process window and requires exact foreground', () => {
+    expect(readRepoText(PS_SCRIPT_REL)).toContain(". (Join-Path $scriptRoot 'focus-app-window.ps1')");
+    const focus = readRepoText('scripts/acceptance/windows-realrun/focus-app-window.ps1').match(/function Focus-AppWindow \{[\s\S]*?^\}/m)?.[0];
+    expect(focus).toMatch(/do \{\s+\$appProcess\.Refresh\(\)[\s\S]*?\$hwnd = \$appProcess\.MainWindowHandle/);
+    expect(focus).toContain('$window.Current.ProcessId -eq $appProcess.Id');
+    expect(focus).toContain('if ([NeoWin32Gui]::GetForegroundWindow() -eq $hwnd) { return }');
+    expect(focus).toContain('could not acquire foreground');
+    expect(focus).not.toContain('SendKeys');
+  });
+
   it('static: every native SendKeys call checks foreground ownership immediately before sending', () => {
     const psText = readRepoText(PS_SCRIPT_REL);
     const sender = psText.match(/function Send-AppKeys \{[\s\S]*?^\}/m)?.[0];
@@ -378,6 +388,9 @@ describe('windows-realrun workflow static and wiring contracts', () => {
     }
     expect(spawnSync('git', ['init', '--quiet', dir]).status).toBe(0);
     fixture(gate, readRepoText(gate));
+    const drift = 'scripts/ci/documentation-drift.mjs';
+    fixture(drift, readRepoText(drift));
+    fixture('packages/mobile/README.md');
     for (const rel of [
       ...['', 'src/host/', 'tests/', 'scripts/', '.github/'].map((prefix) => prefix + 'README.md'),
       ...['repo-map', 'source-map', 'overview'].map((name) => `docs/architecture/${name}.md`),
