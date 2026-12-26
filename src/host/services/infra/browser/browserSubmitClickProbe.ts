@@ -53,15 +53,63 @@ interface SubmitProbeContext {
 
 type CdpNode = Awaited<ReturnType<typeof describeNode>>;
 
+const BROWSER_KEY_MODIFIER_FLAGS = new Map<string, number>([
+  ['alt', 1],
+  ['option', 1],
+  ['control', 2],
+  ['ctrl', 2],
+  ['command', 4],
+  ['cmd', 4],
+  ['meta', 4],
+  ['shift', 8],
+  // Playwright (managed browser) also accepts ShiftLeft / ShiftRight; keeping them here
+  // keeps the managed browser approval check at least as strict as before.
+  ['shiftleft', 8],
+  ['shiftright', 8],
+]);
+const SHIFT_MODIFIER_FLAG = 8;
+
+function resolveBrowserKeyModifiers(modifiers: string[]): number | null {
+  let mask = 0;
+  for (const modifier of modifiers) {
+    const flag = BROWSER_KEY_MODIFIER_FLAGS.get(modifier.toLowerCase());
+    if (!flag) return null;
+    mask |= flag;
+  }
+  return mask;
+}
+
 /**
  * Keys with which the browser itself activates the focused control. Shift is the only modifier
  * that keeps the native behaviour; Control/Alt/Meta+Enter neither submit a form nor press a button.
+ * Normalizes `+`-separated chords (trimming parts, ignoring case, and accepting the same modifier
+ * names as the relay extension's `keyStroke`) so approval and execution never disagree.
  */
 export function browserActivationKey(key: unknown): BrowserActivationKey | null {
   if (typeof key !== 'string') return null;
-  const bare = key.replace(/^(?:Shift(?:Left|Right)?\+)+/u, '');
-  if (['Enter', 'NumpadEnter', '\n', '\r'].includes(bare)) return 'enter';
-  return bare === 'Space' || bare === ' ' ? 'space' : null;
+
+  // Preserve literal whitespace keys (' ', '\r', '\n', optionally with Shift+) used by Playwright,
+  // which `.trim()` below would otherwise remove.
+  const rawParts = key.split('+');
+  const rawLast = rawParts[rawParts.length - 1];
+  if (rawLast === ' ' || rawLast === '\r' || rawLast === '\n') {
+    const rawModifiers = rawParts.slice(0, -1).map((part) => part.trim()).filter(Boolean);
+    const mask = resolveBrowserKeyModifiers(rawModifiers);
+    if (mask === 0 || mask === SHIFT_MODIFIER_FLAG) {
+      return rawLast === ' ' ? 'space' : 'enter';
+    }
+  }
+
+  // Match the relay extension's `keyStroke` tokenization: split on '+', trim each part, drop empty parts.
+  const parts = rawParts.map((part) => part.trim()).filter(Boolean);
+  const requestedKey = parts.pop()?.toLowerCase();
+  if (!requestedKey) return null;
+
+  const modifiers = resolveBrowserKeyModifiers(parts);
+  if (modifiers !== 0 && modifiers !== SHIFT_MODIFIER_FLAG) return null;
+
+  if (requestedKey === 'enter' || requestedKey === 'numpadenter') return 'enter';
+  return requestedKey === 'space' ? 'space' : null;
 }
 
 /**

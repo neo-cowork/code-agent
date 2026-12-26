@@ -1,4 +1,4 @@
-/* global AbortController, URL, WebSocket, chrome, clearTimeout, console, crypto, fetch, importScripts, setTimeout */
+/* global AbortController, Document, Element, HTMLAnchorElement, HTMLButtonElement, HTMLElement, HTMLInputElement, HTMLLabelElement, HTMLSelectElement, HTMLSlotElement, HTMLTextAreaElement, Node, ShadowRoot, URL, WebSocket, chrome, clearTimeout, console, crypto, fetch, getComputedStyle, importScripts, self, setTimeout, window */
 
 importScripts('protocol-v2.js');
 
@@ -20,6 +20,7 @@ for (const [action, method] of Object.entries(ACTION_METHODS)) {
   METHOD_ACTIONS.set(method, actions);
 }
 METHOD_ACTIONS.set('lease.return', ['lease:return']);
+METHOD_ACTIONS.set('input.inspect_target', ['click', 'click_text', 'press_key']);
 
 const ERROR_CODES = Object.freeze({
   ACTION_NOT_ALLOWED: 'RELAY_ACTION_NOT_ALLOWED',
@@ -297,6 +298,7 @@ function sendHello() {
     protocolVersion: PROTOCOL_VERSION,
     capabilities: [...CAPABILITIES],
     supportsTabFocus: true,
+    supportsTargetInspect: true,
     extensionInstanceId,
     orphanedLeaseIds: Array.from(leases.values())
       .filter((lease) => ['orphaned', 'recovery_required', 'expired'].includes(lease.state))
@@ -468,7 +470,7 @@ function sendProtocolFailure(message, error, registeredOperation = null) {
     ERROR_CODES.ORIGIN_MISMATCH,
     ERROR_CODES.PROTOCOL_UNSUPPORTED,
   ]).has(normalized.code);
-  const delivery = normalized.delivery || (isMutationAction(message?.actionScope)
+  const delivery = normalized.delivery || (isMutationCommand(message?.method, message?.actionScope)
     && (registeredOperation?.deliveryStarted || !rejectedBeforeDelivery)
     ? 'unknown'
     : 'not_attempted');
@@ -492,6 +494,10 @@ function isMutationAction(action) {
     'type', 'press_key', 'scroll', 'hover', 'drag', 'handle_dialog', 'upload_file',
     'close', 'lease:return',
   ].includes(action);
+}
+
+function isMutationCommand(method, actionScope) {
+  return method !== 'input.inspect_target' && isMutationAction(actionScope);
 }
 
 async function handleLeaseRequest(message) {
@@ -629,7 +635,7 @@ async function handleCommand(message) {
         ERROR_CODES.OPERATION_TIMEOUT,
         'Relay command exceeded its Host-provided deadline',
         true,
-        isMutationAction(command.actionScope) ? 'unknown' : 'not_attempted',
+        isMutationCommand(command.method, command.actionScope) ? 'unknown' : 'not_attempted',
       ));
     }, Math.max(1, command.deadlineAt - Date.now()));
     registeredOperation = {
@@ -726,7 +732,7 @@ async function handleCancel(message) {
       ERROR_CODES.OPERATION_CANCELLED,
       'Operation cancelled by Host',
       true,
-      isMutationAction(active.actionScope) ? 'unknown' : 'not_attempted',
+      isMutationCommand(active.method, active.actionScope) ? 'unknown' : 'not_attempted',
     ));
     if (active.method === 'tab.navigate') {
       chrome.debugger.sendCommand({ tabId: lease.nativeTabId }, 'Page.stopLoading', {}).catch(() => {});
@@ -790,6 +796,8 @@ async function executeCommand(command, signal) {
       return clickTarget(lease, command.params, signal);
     case 'input.click_text':
       return clickTextTarget(lease, command.params, signal);
+    case 'input.inspect_target':
+      return inspectTarget(lease, command.actionScope, command.params, signal);
     case 'input.type':
       return typeIntoTarget(lease, command.params, signal);
     case 'input.key':
@@ -943,7 +951,7 @@ function markLeaseDocumentOutOfScope(lease) {
 function abortLeaseOperationsForOriginMismatch(lease) {
   for (const active of activeOperations.values()) {
     if (active.leaseId !== lease.leaseId) continue;
-    const delivery = isMutationAction(active.actionScope) && active.deliveryStarted
+    const delivery = isMutationCommand(active.method, active.actionScope) && active.deliveryStarted
       ? 'unknown'
       : 'not_attempted';
     active.controller.abort(new RelayError(
@@ -1492,6 +1500,525 @@ function createAbortWaiter(signal) {
   return { promise, cancel };
 }
 
+async function sendDebuggerCommandAbortable(tabId, method, params, signal) {
+  throwIfAborted(signal);
+  const abortWaiter = createAbortWaiter(signal);
+  const commandPromise = chrome.debugger.sendCommand({ tabId }, method, params);
+  try {
+    const raced = await Promise.race([
+      commandPromise.then((value) => ({ kind: 'ok', value }), (error) => ({ kind: 'err', error })),
+      abortWaiter.promise.then((reason) => ({ kind: 'aborted', reason })),
+    ]);
+    if (raced.kind === 'aborted') {
+      void commandPromise.catch(() => {});
+      throw raced.reason instanceof Error
+        ? raced.reason
+        : new RelayError(ERROR_CODES.OPERATION_CANCELLED, 'Operation was cancelled', true, 'not_attempted');
+    }
+    if (raced.kind === 'err') throw raced.error;
+    return raced.value;
+  } finally {
+    abortWaiter.cancel();
+  }
+}
+
+/**
+ * Fixed page-side target inspector shipped in the extension (never sent by Host).
+ * Must stay in parity with `inspectSubmitControl` in browserSubmitClickProbe.ts.
+ */
+function inspectSubmitControl(element, input) {
+  const MAX_FALLBACK_TEXT_LENGTH = 60;
+  const EXCLUDED_ROLES = new Set([
+    'tab',
+    'checkbox',
+    'radio',
+    'switch',
+    'menuitemcheckbox',
+    'menuitemradio',
+    'searchbox',
+    'combobox',
+    'textbox',
+    'spinbutton',
+    'slider',
+    'option',
+    'treeitem',
+  ]);
+  const BUTTON_INPUT_TYPES = new Set(['button', 'submit', 'reset', 'image']);
+  const PICKER_INPUT_TYPES = new Set(['file', 'color']);
+  const TEXT_INPUT_TYPES = new Set(['text', 'search', 'tel', 'url', 'email', 'password', 'number']);
+  const STRUCTURAL_TAGS = new Set([
+    'html',
+    'body',
+    'main',
+    'form',
+    'section',
+    'article',
+    'header',
+    'footer',
+    'nav',
+    'aside',
+    'ul',
+    'ol',
+    'table',
+    'tbody',
+    'thead',
+    'tfoot',
+    'tr',
+  ]);
+  const INTERACTIVE_SELECTOR = 'button, input, a, select, textarea, label, [role="button"], [role="link"], [role="tab"], [role="checkbox"], [role="radio"], [role="switch"], [role="menuitemcheckbox"], [role="menuitemradio"], [role="searchbox"], [role="combobox"], [role="textbox"], [role="spinbutton"], [role="slider"], [role="option"], [role="treeitem"]';
+  const NESTED_CONTROL_SELECTOR = 'button, input, a, select, textarea, [role="button"], [role="link"], [role="tab"]';
+
+  const dom = (el, key) => {
+    const value = Reflect.get(HTMLElement.prototype, key, el);
+    return typeof value === 'function' ? value.bind(el) : value;
+  };
+
+  const normalize = (value) => {
+    const cleaned = value?.replace(/\s+/g, ' ').trim();
+    return cleaned ? cleaned : undefined;
+  };
+
+  const closestAcrossShadow = (start, selector) => {
+    let node = start;
+    while (node) {
+      if (dom(node, 'matches')(selector)) return node;
+      const root = dom(node, 'getRootNode')();
+      node = dom(node, 'assignedSlot')
+        ?? dom(node, 'parentElement')
+        ?? (root instanceof ShadowRoot ? root.host : null);
+    }
+    return null;
+  };
+
+  const composedText = (node) => {
+    if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? '';
+    if (node instanceof Element) {
+      if (/^(?:script|style|template|noscript)$/.test(dom(node, 'localName'))) return '';
+      const style = getComputedStyle(node);
+      if (style.display === 'none' || style.visibility === 'hidden') return '';
+      const slotted = node instanceof HTMLSlotElement ? node.assignedNodes({ flatten: true }) : [];
+      const children = slotted.length > 0 ? slotted : Array.from(dom(node, 'shadowRoot')?.childNodes ?? dom(node, 'childNodes'));
+      const text = children.map(composedText).join('');
+      return /^(?:inline|contents)/.test(style.display) ? text : ` ${text} `;
+    }
+    return '';
+  };
+
+  const readButtonText = (el) => {
+    if (el instanceof HTMLInputElement) {
+      const inputType = el.type.toLowerCase();
+      if (inputType === 'image') return normalize(el.getAttribute('alt'));
+      return inputType === 'submit' && !el.hasAttribute('value') ? 'Submit' : normalize(el.value);
+    }
+    const composed = [el, ...Array.from(dom(el, 'querySelectorAll')('*'))]
+      .some((node) => dom(node, 'shadowRoot') !== null || dom(node, 'localName') === 'slot');
+    if (composed) return normalize(composedText(el));
+    return normalize(el instanceof HTMLElement ? dom(el, 'innerText') : el.textContent);
+  };
+
+  const isWebPage = window.location.protocol === 'http:' || window.location.protocol === 'https:';
+  const pageOrigin = isWebPage ? window.location.origin : self.origin;
+  const pageHost = isWebPage
+    ? (window.location.host || null)
+    : (/^https?:/.test(pageOrigin) ? new URL(pageOrigin).host : null);
+
+  const isDisclosingOrSearch = (el, form) => {
+    if (dom(el, 'hasAttribute')('aria-expanded')) return true;
+    const hasPopup = dom(el, 'getAttribute')('aria-haspopup')?.trim().toLowerCase();
+    if (hasPopup && hasPopup !== 'false') return true;
+    if (closestAcrossShadow(el, 'search, [role="search"]')) return true;
+    if (form && dom(form, 'querySelector')('input[type="search"]')
+      && !dom(form, 'querySelector')('input:not([type="hidden"]):not([type="search"]):not([type="submit"]):not([type="button"]):not([type="reset"]):not([type="image"]), textarea, select')) {
+      return true;
+    }
+    return false;
+  };
+
+  const roleOf = (el) => dom(el, 'getAttribute')('role')?.trim().toLowerCase() || '';
+
+  const nonSubmit = (controlKind, isNonSubmittingControl, label = {}) => ({
+    status: 'known',
+    isSubmit: false,
+    method: null,
+    actionCrossOrigin: false,
+    targetHost: null,
+    pageHost,
+    controlLabel: label.ariaLabel || label.visibleText,
+    visibleText: label.visibleText,
+    ariaLabel: label.ariaLabel,
+    controlKind,
+    isNonSubmittingControl,
+  });
+
+  const labelOf = (el) => ({
+    visibleText: readButtonText(el),
+    ariaLabel: normalize(dom(el, 'getAttribute')('aria-label')),
+  });
+
+  const describeSubmit = (form, submitter) => {
+    const attribute = (name) =>
+      submitter?.getAttribute(`form${name}`) ?? dom(form, 'getAttribute')(name);
+    const method = attribute('method')?.toLowerCase();
+    const action = attribute('action') || window.location.href;
+    const actionUrl = URL.canParse(action, dom(form, 'baseURI')) ? new URL(action, dom(form, 'baseURI')) : null;
+    const crossOrigin = !actionUrl || (actionUrl.protocol !== 'about:' && actionUrl.origin !== pageOrigin);
+    const label = submitter ? labelOf(submitter) : {};
+    return {
+      ...nonSubmit(
+        'native_submit',
+        (submitter ? EXCLUDED_ROLES.has(roleOf(submitter)) : false)
+          || isDisclosingOrSearch(submitter ?? form, form),
+        label,
+      ),
+      isSubmit: true,
+      method: method === 'post' || method === 'dialog' ? method.toUpperCase() : 'GET',
+      actionCrossOrigin: crossOrigin,
+      targetHost: actionUrl?.host || (crossOrigin ? null : pageHost),
+      ...(submitter ? {} : {
+        formButtonLabels: Array.from(dom(form, 'querySelectorAll')('button, input[type="button"], [role="button"]'))
+          .flatMap((button) => Object.values(labelOf(button)))
+          .filter((text) => Boolean(text)),
+      }),
+    };
+  };
+
+  const isSubmitControl = (el) =>
+    (el instanceof HTMLButtonElement && el.type === 'submit')
+    || (el instanceof HTMLInputElement && (el.type === 'submit' || el.type === 'image'));
+
+  if (input !== 'click') {
+    const editable = element instanceof HTMLElement && dom(element, 'isContentEditable');
+    if (editable || element instanceof HTMLTextAreaElement) return nonSubmit('excluded', true);
+    const isField = element instanceof HTMLSelectElement
+      || (element instanceof HTMLInputElement && !BUTTON_INPUT_TYPES.has(element.type));
+    if (isField) {
+      const { form, type } = element;
+      if (input === 'space' || !form || PICKER_INPUT_TYPES.has(type)) return nonSubmit('excluded', true);
+      const root = dom(form, 'getRootNode')();
+      const { querySelectorAll } = (root instanceof ShadowRoot ? ShadowRoot : Document).prototype;
+      const controls = Array.from(querySelectorAll.call(root, 'button, input'))
+        .filter((el) => (el instanceof HTMLButtonElement || el instanceof HTMLInputElement) && el.form === form);
+      const isTextField = TEXT_INPUT_TYPES.has(type);
+      const submitters = controls.filter(isSubmitControl);
+      const submitter = isTextField
+        ? submitters[0]
+        : submitters.find((el) => !el.matches(':disabled'));
+      if (submitter) {
+        return submitter.matches(':disabled') ? nonSubmit('excluded', true) : describeSubmit(form, submitter);
+      }
+      const textFields = controls.filter((el) => el instanceof HTMLInputElement && TEXT_INPUT_TYPES.has(el.type));
+      return isTextField && textFields.length === 1
+        ? describeSubmit(form, null)
+        : nonSubmit('excluded', true);
+    }
+  }
+
+  const control = closestAcrossShadow(element, 'button, input');
+  if (control && isSubmitControl(control) && control.form) return describeSubmit(control.form, control);
+
+  const interactive = closestAcrossShadow(element, INTERACTIVE_SELECTOR);
+  if (interactive instanceof HTMLLabelElement) {
+    const labeledControl = interactive.control;
+    if (
+      labeledControl instanceof HTMLSelectElement
+      || labeledControl instanceof HTMLTextAreaElement
+      || (labeledControl instanceof HTMLInputElement && !BUTTON_INPUT_TYPES.has(labeledControl.type.toLowerCase()))
+    ) {
+      return nonSubmit('excluded', true);
+    }
+  } else if (interactive) {
+    const role = roleOf(interactive);
+    if (
+      EXCLUDED_ROLES.has(role)
+      || interactive instanceof HTMLSelectElement
+      || interactive instanceof HTMLTextAreaElement
+      || (interactive instanceof HTMLInputElement && !BUTTON_INPUT_TYPES.has(interactive.type.toLowerCase()))
+    ) {
+      return nonSubmit('excluded', true);
+    }
+    const rawHref = interactive instanceof HTMLAnchorElement
+      ? (interactive.getAttribute('href')?.trim() ?? '')
+      : '';
+    const isNavigatingLink = role !== 'button' && (
+      role === 'link'
+      || (rawHref.length > 0 && !rawHref.startsWith('#') && !/^javascript:/i.test(rawHref))
+    );
+    return isNavigatingLink
+      ? nonSubmit('link', true, labelOf(interactive))
+      : nonSubmit('script_button', isDisclosingOrSearch(interactive), labelOf(interactive));
+  }
+
+  const isContainer = STRUCTURAL_TAGS.has(dom(element, 'localName'))
+    || Boolean(dom(element, 'querySelector')(NESTED_CONTROL_SELECTOR))
+    || Boolean(dom(element, 'shadowRoot')?.querySelector(NESTED_CONTROL_SELECTOR));
+  const label = isContainer ? {} : labelOf(element);
+  const short = (text) => (text && text.length <= MAX_FALLBACK_TEXT_LENGTH ? text : undefined);
+  return nonSubmit('other', isDisclosingOrSearch(element), {
+    visibleText: short(label.visibleText),
+    ariaLabel: short(label.ariaLabel),
+  });
+}
+
+function authorShadowRootNode(node) {
+  return node?.shadowRoots?.find((root) => root.shadowRootType !== 'user-agent');
+}
+
+function isUnreadableFrameNode(node) {
+  return Boolean(node?.frameId) && !node?.contentDocument && node?.localName !== 'html';
+}
+
+function preferInspectTargetLabel(hit, target) {
+  return target?.status === 'known' && target.controlLabel ? target : hit;
+}
+
+function hitNoInspectControl(outcome) {
+  return outcome?.status === 'known' && outcome.controlKind === 'other';
+}
+
+async function resolveNodeObjectForInspect(tabId, target, signal, remoteObjects) {
+  const resolved = await sendDebuggerCommandAbortable(tabId, 'DOM.resolveNode', target, signal);
+  const objectId = resolved?.object?.objectId;
+  if (!isNonEmptyString(objectId)) {
+    throw new RelayError(ERROR_CODES.TARGET_NOT_FOUND, 'page node no longer resolves', false, 'not_attempted');
+  }
+  remoteObjects.add(objectId);
+  return objectId;
+}
+
+async function callInspectSubmitControl(tabId, objectId, input, signal) {
+  const response = await sendDebuggerCommandAbortable(
+    tabId,
+    'Runtime.callFunctionOn',
+    {
+      objectId,
+      functionDeclaration: `function(input) { return (${inspectSubmitControl.toString()})(this, input); }`,
+      arguments: [{ value: input }],
+      returnByValue: true,
+      silent: true,
+    },
+    signal,
+  );
+  if (response?.exceptionDetails) {
+    return {
+      status: 'unknown',
+      cause: response.exceptionDetails.exception?.description || response.exceptionDetails.text || 'inspect failed',
+    };
+  }
+  return response?.result?.value || { status: 'unknown', cause: 'inspect returned no value' };
+}
+
+async function inspectClickPointInLease(tabId, bounds, fallbackTarget, signal, remoteObjects) {
+  const metrics = await sendDebuggerCommandAbortable(tabId, 'Page.getLayoutMetrics', {}, signal);
+  const viewport = metrics?.cssVisualViewport || {};
+  const located = await sendDebuggerCommandAbortable(
+    tabId,
+    'DOM.getNodeForLocation',
+    {
+      x: Math.floor(bounds.centerX + (Number(viewport.pageX) || 0)),
+      y: Math.floor(bounds.centerY + (Number(viewport.pageY) || 0)),
+    },
+    signal,
+  );
+  const backendNodeId = located?.backendNodeId;
+  if (!Number.isInteger(backendNodeId)) {
+    return { status: 'unknown', cause: 'click target did not resolve at click point' };
+  }
+  const described = await sendDebuggerCommandAbortable(tabId, 'DOM.describeNode', { backendNodeId }, signal);
+  const node = described?.node;
+  if (isUnreadableFrameNode(node)) {
+    return { status: 'unknown', cause: 'click lands inside a frame that cannot be read' };
+  }
+  const hitObj = await resolveNodeObjectForInspect(tabId, { backendNodeId }, signal, remoteObjects);
+  const root = authorShadowRootNode(node);
+  let inspectObj = hitObj;
+  if (root && Number.isInteger(root.backendNodeId)) {
+    const rootObj = await resolveNodeObjectForInspect(tabId, { backendNodeId: root.backendNodeId }, signal, remoteObjects);
+    const slotRes = await sendDebuggerCommandAbortable(
+      tabId,
+      'Runtime.callFunctionOn',
+      {
+        objectId: hitObj,
+        functionDeclaration: `function(root) {
+          const hasText = Array.from(this.childNodes).some((node) => node.nodeType === 3 && node.data.trim());
+          return hasText ? root.querySelector('slot:not([name]), slot[name=""]') : null;
+        }`,
+        arguments: [{ objectId: rootObj }],
+        silent: true,
+      },
+      signal,
+    );
+    if (isNonEmptyString(slotRes?.result?.objectId)) {
+      remoteObjects.add(slotRes.result.objectId);
+      inspectObj = slotRes.result.objectId;
+    }
+  }
+  const outcome = await callInspectSubmitControl(tabId, inspectObj, 'click', signal);
+  if (fallbackTarget && hitNoInspectControl(outcome)) {
+    const targetObj = await resolveNodeObjectForInspect(tabId, fallbackTarget, signal, remoteObjects);
+    const targetOutcome = await callInspectSubmitControl(tabId, targetObj, 'click', signal);
+    return preferInspectTargetLabel(outcome, targetOutcome);
+  }
+  return outcome;
+}
+
+async function inspectTarget(lease, actionScope, params, signal) {
+  const tabId = lease.nativeTabId;
+  const remoteObjects = new Set();
+  try {
+    if (actionScope === 'press_key') {
+      const input = params.input === 'enter' || params.input === 'space' ? params.input : null;
+      if (!input) {
+        return { status: 'unknown', cause: 'key does not activate a control' };
+      }
+      const doc = await sendDebuggerCommandAbortable(tabId, 'DOM.getDocument', { depth: 0, pierce: true }, signal);
+      if (!Number.isInteger(doc?.root?.nodeId)) {
+        return { status: 'unknown', cause: 'page document is unavailable' };
+      }
+      const docObj = await resolveNodeObjectForInspect(tabId, { nodeId: doc.root.nodeId }, signal, remoteObjects);
+      const activeElementOf = async (objectId) => {
+        const res = await sendDebuggerCommandAbortable(
+          tabId,
+          'Runtime.callFunctionOn',
+          {
+            objectId,
+            functionDeclaration: `function() {
+              return Reflect.get((this instanceof ShadowRoot ? ShadowRoot : Document).prototype, 'activeElement', this);
+            }`,
+            silent: true,
+          },
+          signal,
+        );
+        const focusedId = res?.result?.objectId;
+        if (isNonEmptyString(focusedId)) {
+          remoteObjects.add(focusedId);
+          return focusedId;
+        }
+        return null;
+      };
+      let focused = await activeElementOf(docObj);
+      if (!focused) return { status: 'unknown', cause: 'page has no focused element' };
+      for (;;) {
+        const described = await sendDebuggerCommandAbortable(tabId, 'DOM.describeNode', { objectId: focused }, signal);
+        const node = described?.node;
+        if (isUnreadableFrameNode(node)) {
+          return { status: 'unknown', cause: 'focus is inside a frame that cannot be read' };
+        }
+        const scope = node?.contentDocument || authorShadowRootNode(node);
+        if (!scope || !Number.isInteger(scope.backendNodeId)) break;
+        const scopeObj = await resolveNodeObjectForInspect(tabId, { backendNodeId: scope.backendNodeId }, signal, remoteObjects);
+        const inner = await activeElementOf(scopeObj);
+        if (!inner) break;
+        focused = inner;
+      }
+      return await callInspectSubmitControl(tabId, focused, input, signal);
+    }
+
+    if (actionScope === 'click_text') {
+      if (!isNonEmptyString(params.text)) {
+        return { status: 'unknown', cause: 'click_text requires text' };
+      }
+      const expected = params.text.trim().toLocaleLowerCase();
+      const ax = await sendDebuggerCommandAbortable(tabId, 'Accessibility.getFullAXTree', {}, signal);
+      const candidates = (Array.isArray(ax?.nodes) ? ax.nodes : []).filter((node) => (
+        Number.isInteger(node.backendDOMNodeId) && isNonEmptyString(node.name?.value)
+      ));
+      const selected = candidates.find((node) => String(node.name.value).trim().toLocaleLowerCase() === expected)
+        || candidates.find((node) => String(node.name.value).toLocaleLowerCase().includes(expected));
+      if (!selected) {
+        return { status: 'unknown', cause: 'No accessible element matched the requested text' };
+      }
+      const doc = await sendDebuggerCommandAbortable(tabId, 'DOM.getDocument', { depth: 1, pierce: true }, signal);
+      if (!Number.isInteger(doc?.root?.nodeId)) {
+        return { status: 'unknown', cause: 'The leased tab document is unavailable' };
+      }
+      const pushed = await sendDebuggerCommandAbortable(
+        tabId,
+        'DOM.pushNodesByBackendIdsToFrontend',
+        { backendNodeIds: [selected.backendDOMNodeId] },
+        signal,
+      );
+      const nodeId = pushed?.nodeIds?.[0];
+      if (!Number.isInteger(nodeId)) {
+        return { status: 'unknown', cause: 'The matching accessible element is no longer attached' };
+      }
+      const boxResult = await sendDebuggerCommandAbortable(tabId, 'DOM.getBoxModel', { nodeId }, signal);
+      const bounds = boundsFromQuad(boxResult?.model?.content || boxResult?.model?.border);
+      if (!bounds) {
+        return { status: 'unknown', cause: 'DOM target has no visible box' };
+      }
+      return await inspectClickPointInLease(
+        tabId,
+        bounds,
+        { backendNodeId: selected.backendDOMNodeId },
+        signal,
+        remoteObjects,
+      );
+    }
+
+    const refs = nodeRefsByLease.get(lease.leaseId);
+    const requestedRef = isNonEmptyString(params.targetRef?.ref) ? params.targetRef.ref : params.nodeRef;
+    if (isNonEmptyString(requestedRef)) {
+      const existing = refs?.get(requestedRef);
+      if (!existing || !Number.isInteger(existing.nodeId)) {
+        return { status: 'unknown', cause: 'Opaque node reference is unknown or stale' };
+      }
+      const boxResult = await sendDebuggerCommandAbortable(tabId, 'DOM.getBoxModel', { nodeId: existing.nodeId }, signal);
+      const bounds = boundsFromQuad(boxResult?.model?.content || boxResult?.model?.border);
+      if (!bounds) {
+        return { status: 'unknown', cause: 'DOM target has no visible box' };
+      }
+      const fallback = Number.isInteger(existing.backendNodeId)
+        ? { backendNodeId: existing.backendNodeId }
+        : { nodeId: existing.nodeId };
+      return await inspectClickPointInLease(tabId, bounds, fallback, signal, remoteObjects);
+    }
+
+    if (isNonEmptyString(params.selector)) {
+      const doc = await sendDebuggerCommandAbortable(tabId, 'DOM.getDocument', { depth: 1, pierce: true }, signal);
+      if (!Number.isInteger(doc?.root?.nodeId)) {
+        return { status: 'unknown', cause: 'The leased tab document is unavailable' };
+      }
+      const queryResult = await sendDebuggerCommandAbortable(
+        tabId,
+        'DOM.querySelector',
+        { nodeId: doc.root.nodeId, selector: params.selector },
+        signal,
+      );
+      const nodeId = queryResult?.nodeId;
+      if (!Number.isInteger(nodeId) || nodeId === 0) {
+        return { status: 'unknown', cause: 'click target did not resolve to a live element' };
+      }
+      const ownObj = await resolveNodeObjectForInspect(tabId, { nodeId }, signal, remoteObjects);
+      const own = await callInspectSubmitControl(tabId, ownObj, 'click', signal);
+      if (own?.status === 'known' && own.isSubmit) return own;
+      const boxResult = await sendDebuggerCommandAbortable(tabId, 'DOM.getBoxModel', { nodeId }, signal).catch(() => null);
+      const bounds = boundsFromQuad(boxResult?.model?.content || boxResult?.model?.border);
+      if (bounds) {
+        const hit = await inspectClickPointInLease(tabId, bounds, { nodeId }, signal, remoteObjects)
+          .catch((error) => ({ status: 'unknown', cause: error?.message || String(error) }));
+        if (hit?.status === 'unknown') return hit;
+        return hitNoInspectControl(hit) ? preferInspectTargetLabel(hit, own) : hit;
+      }
+      return own?.status === 'known' && own.controlKind === 'other' && !own.controlLabel
+        ? { status: 'unknown', cause: 'click target is covered or not visible' }
+        : own;
+    }
+
+    return { status: 'unknown', cause: 'click args have no selector or targetRef' };
+  } catch (error) {
+    if (signal.aborted || error?.code === ERROR_CODES.OPERATION_TIMEOUT || error?.code === ERROR_CODES.OPERATION_CANCELLED) {
+      throw error;
+    }
+    return { status: 'unknown', cause: error?.message || String(error) };
+  } finally {
+    if (!signal.aborted) {
+      for (const objectId of remoteObjects) {
+        void chrome.debugger.sendCommand({ tabId }, 'Runtime.releaseObject', { objectId }).catch(() => {});
+      }
+    }
+  }
+}
+
 async function typeIntoTarget(lease, params, signal) {
   if (typeof params.text !== 'string') {
     throw new RelayError(ERROR_CODES.INVALID_COMMAND, 'input.type requires text');
@@ -1552,7 +2079,7 @@ async function pressKey(lease, params, signal) {
     { tabId: lease.nativeTabId },
     'Input.dispatchKeyEvent',
     {
-      type: 'rawKeyDown',
+      type: stroke.text ? 'keyDown' : 'rawKeyDown',
       key: stroke.key,
       code: stroke.code,
       modifiers: stroke.modifiers,
@@ -1604,7 +2131,8 @@ function keyStroke(value) {
   const normalized = String(requestedKey || '').toLowerCase();
   if (named[normalized]) {
     const [key, code, virtualKeyCode] = named[normalized];
-    return { key, code, virtualKeyCode, modifiers, text: '' };
+    const text = normalized === 'enter' && (modifiers === 0 || modifiers === 8) ? '\r' : '';
+    return { key, code, virtualKeyCode, modifiers, text };
   }
   if (requestedKey?.length !== 1) {
     throw new RelayError(ERROR_CODES.INVALID_COMMAND, `Unsupported key: ${String(requestedKey || '')}`);
@@ -2309,7 +2837,7 @@ async function performLeaseReturn(lease, reason, options) {
 function abortLeaseOperationsForReturn(leaseId, excludeOperationId) {
   for (const [operationId, active] of activeOperations) {
     if (active.leaseId !== leaseId || operationId === excludeOperationId) continue;
-    const delivery = isMutationAction(active.actionScope) && active.deliveryStarted
+    const delivery = isMutationCommand(active.method, active.actionScope) && active.deliveryStarted
       ? 'unknown'
       : 'not_attempted';
     active.controller.abort(new RelayError(

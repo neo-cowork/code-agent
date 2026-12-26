@@ -191,7 +191,7 @@ function createHarness(initialSession: Record<string, unknown> = {}) {
       attach: vi.fn(async () => undefined),
       detach: vi.fn(async () => undefined),
       getTargets: vi.fn(async () => [{ tabId: 7, attached: true }]),
-      sendCommand: vi.fn(async (target: unknown, method: string, params: Record<string, unknown>) => {
+      sendCommand: vi.fn(async (target: unknown, method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> => {
         debuggerCommands.push({ target, method, params });
         if (method === 'Page.captureScreenshot') return { data: 'iVBORw0KGgoAAAANSUhEUg==' };
         if (method === 'Page.navigate') {
@@ -2104,5 +2104,222 @@ describe('Browser Relay extension protocol v2 worker', () => {
     const confusedReturn = await waitFor(() => harness.sent.find((message) => message.id === 'command-return-confusion'));
     expect(confusedReturn.error).toMatchObject({ code: 'RELAY_ACTION_NOT_ALLOWED', delivery: 'not_attempted' });
     expect(harness.tabs.get(7)?.windowId).toBe(20);
+  });
+
+  it('announces supportsTargetInspect, authorizes input.inspect_target under click-only lease without advancing documentRevision, and releases the lease immediately on timeout', async () => {
+    const harness = createHarness();
+    const socket = await connectHarness(harness);
+    const hello = harness.sent.find((message) => message.type === 'hello');
+    expect(hello).toMatchObject({ supportsTargetInspect: true });
+
+    // Approve a lease limited ONLY to click
+    socket.receive({
+      type: 'lease.request',
+      protocolVersion: BROWSER_RELAY_PROTOCOL_VERSION_V2,
+      requestId: 'request-click-only',
+      ...owner,
+      domainScopes: ['selected-tab-origin'],
+      actionScopes: ['click'],
+      consentDeadlineAt: Date.now() + 20_000,
+      expiresAt: Date.now() + 60_000,
+    });
+    await waitFor(() => {
+      const pending = harness.sessionStore.browserRelayPendingLeaseV2 as Record<string, unknown> | undefined;
+      return pending?.requestId === 'request-click-only' ? pending : undefined;
+    });
+    await harness.runtimeMessage({ type: 'approvePendingLease', allowFocus: false });
+    const approval = await waitFor(() => harness.sent.find((message) => message.type === 'lease.approved' && message.requestId === 'request-click-only'));
+    const leaseId = approval.leaseId as string;
+    const initialRevision = (approval.placement as { documentRevision: string }).documentRevision;
+
+    // Mock inspect return value + DOM.getNodeForLocation
+    const baseImpl = requireDebuggerSendCommandImplementation(harness);
+    let hangNextInspect = false;
+    harness.chrome.debugger.sendCommand.mockImplementation(async (target: unknown, method: string, params: Record<string, unknown>) => {
+      if (hangNextInspect && method === 'DOM.getDocument') {
+        return await new Promise(() => undefined);
+      }
+      if (method === 'DOM.getNodeForLocation') return { backendNodeId: 501 };
+      if (method === 'DOM.describeNode') {
+        return { node: { backendNodeId: 501, nodeName: 'BUTTON', localName: 'button' } };
+      }
+      if (method === 'Runtime.callFunctionOn') {
+        return {
+          result: {
+            value: {
+              status: 'known',
+              isSubmit: false,
+              method: null,
+              actionCrossOrigin: false,
+              targetHost: null,
+              pageHost: 'example.test',
+              controlLabel: '确认发布',
+              visibleText: '确认发布',
+              controlKind: 'script_button',
+              isNonSubmittingControl: false,
+            },
+          },
+        };
+      }
+      return await baseImpl(target, method, params);
+    });
+
+    // Authorized under click scope
+    socket.receive({
+      type: 'command',
+      protocolVersion: BROWSER_RELAY_PROTOCOL_VERSION_V2,
+      id: 'inspect-ok',
+      operationId: 'op-inspect-ok',
+      leaseId,
+      ...owner,
+      method: 'input.inspect_target',
+      actionScope: 'click',
+      deadlineAt: Date.now() + 2_000,
+      params: { input: 'click', selector: '#publish' },
+    });
+    const okResp = await waitFor(() => harness.sent.find((message) => message.id === 'inspect-ok'));
+    expect(okResp.error).toBeUndefined();
+    expect(okResp.result).toMatchObject({
+      status: 'known',
+      visibleText: '确认发布',
+      target: { documentRevision: initialRevision },
+    });
+
+    // Rejected under press_key when lease is click-only
+    socket.receive({
+      type: 'command',
+      protocolVersion: BROWSER_RELAY_PROTOCOL_VERSION_V2,
+      id: 'inspect-denied-scope',
+      operationId: 'op-inspect-denied-scope',
+      leaseId,
+      ...owner,
+      method: 'input.inspect_target',
+      actionScope: 'press_key',
+      deadlineAt: Date.now() + 2_000,
+      params: { input: 'enter' },
+    });
+    const deniedResp = await waitFor(() => harness.sent.find((message) => message.id === 'inspect-denied-scope'));
+    expect(deniedResp.error).toMatchObject({
+      code: 'RELAY_ACTION_NOT_ALLOWED',
+      delivery: 'not_attempted',
+    });
+
+    // Timeout during hung CDP call must return not_attempted AND release the lease immediately
+    hangNextInspect = true;
+    socket.receive({
+      type: 'command',
+      protocolVersion: BROWSER_RELAY_PROTOCOL_VERSION_V2,
+      id: 'inspect-timeout',
+      operationId: 'op-inspect-timeout',
+      leaseId,
+      ...owner,
+      method: 'input.inspect_target',
+      actionScope: 'click',
+      deadlineAt: Date.now() + 40,
+      params: { input: 'click', selector: '#slow' },
+    });
+    const timeoutResp = await waitFor(() => harness.sent.find((message) => message.id === 'inspect-timeout'));
+    expect(timeoutResp.error).toMatchObject({
+      code: 'RELAY_OPERATION_TIMEOUT',
+      delivery: 'not_attempted',
+    });
+
+    // Follow-up command on the same lease must NOT fail with OPERATION_IN_PROGRESS
+    hangNextInspect = false;
+    socket.receive({
+      type: 'command',
+      protocolVersion: BROWSER_RELAY_PROTOCOL_VERSION_V2,
+      id: 'inspect-after-timeout',
+      operationId: 'op-inspect-after-timeout',
+      leaseId,
+      ...owner,
+      method: 'input.inspect_target',
+      actionScope: 'click',
+      deadlineAt: Date.now() + 2_000,
+      params: { input: 'click', selector: '#publish' },
+    });
+    const afterTimeoutResp = await waitFor(() => harness.sent.find((message) => message.id === 'inspect-after-timeout'));
+    expect(afterTimeoutResp.error).toBeUndefined();
+    expect(afterTimeoutResp.result).toMatchObject({
+      status: 'known',
+      target: { documentRevision: initialRevision },
+    });
+  });
+
+  it('sends carriage return text with keyDown for Enter and Shift+Enter, and rawKeyDown without text for Control+Enter', async () => {
+    const harness = createHarness();
+    const socket = await connectHarness(harness);
+    const leaseId = await approveLease(harness, socket);
+
+    for (const [id, key] of [['k-enter', 'Enter'], ['k-shift', 'Shift+Enter'], ['k-ctrl', 'Control+Enter']] as const) {
+      socket.receive({
+        type: 'command',
+        protocolVersion: BROWSER_RELAY_PROTOCOL_VERSION_V2,
+        id,
+        operationId: `op-${id}`,
+        leaseId,
+        ...owner,
+        method: BROWSER_RELAY_ACTION_METHODS_V2.press_key,
+        actionScope: 'press_key',
+        deadlineAt: Date.now() + 2_000,
+        params: { key },
+      });
+      await waitFor(() => harness.sent.find((message) => message.id === id));
+    }
+
+    const keyEvents = harness.debuggerCommands
+      .filter((cmd): cmd is { target: unknown; method: string; params: Record<string, unknown> } =>
+        cmd.method === 'Input.dispatchKeyEvent'
+        && typeof cmd.params === 'object'
+        && cmd.params !== null
+        && (cmd.params as Record<string, unknown>).type !== 'keyUp')
+      .map((cmd) => cmd.params);
+    expect(keyEvents).toEqual([
+      expect.objectContaining({ type: 'keyDown', key: 'Enter', modifiers: 0, text: '\r' }),
+      expect.objectContaining({ type: 'keyDown', key: 'Enter', modifiers: 8, text: '\r' }),
+      expect.objectContaining({ type: 'rawKeyDown', key: 'Enter', modifiers: 2 }),
+    ]);
+    expect(keyEvents[2]).not.toHaveProperty('text');
+  });
+
+  it('normalizes case/whitespace/modifier spellings of Enter and Space consistently in input.key', async () => {
+    const harness = createHarness();
+    const socket = await connectHarness(harness);
+    const leaseId = await approveLease(harness, socket);
+
+    const cases = [
+      ['k-lower', 'enter', { type: 'keyDown', key: 'Enter', code: 'Enter', modifiers: 0, text: '\r' }],
+      ['k-upper', 'ENTER', { type: 'keyDown', key: 'Enter', code: 'Enter', modifiers: 0, text: '\r' }],
+      ['k-shift-lower', 'shift+Enter', { type: 'keyDown', key: 'Enter', code: 'Enter', modifiers: 8, text: '\r' }],
+      ['k-shift-spaced', 'Shift + Enter', { type: 'keyDown', key: 'Enter', code: 'Enter', modifiers: 8, text: '\r' }],
+      ['k-trailing-space', 'Enter ', { type: 'keyDown', key: 'Enter', code: 'Enter', modifiers: 0, text: '\r' }],
+      ['k-space-lower', 'space', { type: 'rawKeyDown', key: ' ', code: 'Space', modifiers: 0 }],
+    ] as const;
+
+    for (const [id, key] of cases) {
+      socket.receive({
+        type: 'command',
+        protocolVersion: BROWSER_RELAY_PROTOCOL_VERSION_V2,
+        id,
+        operationId: `op-${id}`,
+        leaseId,
+        ...owner,
+        method: BROWSER_RELAY_ACTION_METHODS_V2.press_key,
+        actionScope: 'press_key',
+        deadlineAt: Date.now() + 2_000,
+        params: { key },
+      });
+      const resp = await waitFor(() => harness.sent.find((message) => message.id === id));
+      expect(resp.error, `input.key(${JSON.stringify(key)})`).toBeUndefined();
+    }
+
+    const keyDownEvents = harness.debuggerCommands
+      .filter((cmd): cmd is { target: unknown; method: string; params: Record<string, unknown> } =>
+        cmd.method === 'Input.dispatchKeyEvent'
+        && typeof cmd.params === 'object'
+        && cmd.params !== null
+        && (cmd.params as Record<string, unknown>).type !== 'keyUp')
+      .map((cmd) => cmd.params);
+    expect(keyDownEvents).toEqual(cases.map(([, , expected]) => expect.objectContaining(expected)));
   });
 });

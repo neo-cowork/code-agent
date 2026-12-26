@@ -368,7 +368,7 @@ describe('browser submit classification on the element that really receives the 
     }
   });
 
-  it('asks on Enter when the focused element cannot be read, and stays quiet for relay or without a page', async () => {
+  it('asks on Enter when the focused element cannot be read, asks fail-closed for relay without touching the managed page, and stays quiet without a page', async () => {
     await openPage(GET_FORM);
     await page.focus('#f');
     const spy = vi.spyOn(page.context(), 'newCDPSession').mockRejectedValue(new Error('frame is unreadable'));
@@ -377,7 +377,13 @@ describe('browser submit classification on the element that really receives the 
       expect(result.decision).toBe('ask');
       expect(result.hostReason).toMatchObject({ code: HostReasonCode.PermissionBrowserKeySubmitConfirmationRequired });
       expect(result.hostReason?.metadata?.site).toBeUndefined();
-      expect((await classify({ action: 'press_key', key: 'Enter', engine: 'relay' })).result.decision).toBe('approve');
+      const cdpCallsBeforeRelay = spy.mock.calls.length;
+      const relayResult = (await classify({ action: 'press_key', key: 'Enter', engine: 'relay' })).result;
+      expect(relayResult.decision).toBe('ask');
+      expect(relayResult.hostReason).toMatchObject({
+        code: HostReasonCode.PermissionBrowserRelayTargetUnknownConfirmationRequired,
+      });
+      expect(spy.mock.calls.length).toBe(cdpCallsBeforeRelay);
     } finally {
       spy.mockRestore();
     }

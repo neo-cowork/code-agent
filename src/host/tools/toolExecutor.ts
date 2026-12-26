@@ -199,6 +199,7 @@ import {
 import type { TurnTraceRecorder } from '../agent/runtime/turnTrace';
 import type { SkillDiscoveryService } from '../services/skills/skillDiscoveryService';
 import type { TelemetryCollector } from '../telemetry/telemetryCollector';
+import type { BrowserSubmitProbeResolver } from './browserSubmitApprovalCheck';
 
 const logger = createLogger('ToolExecutor');
 
@@ -211,8 +212,51 @@ async function probeApprovalBrowser(context: ToolContext) {
   return browserPool.peek(context.agentId);
 }
 
-async function browserReferencePreviewArgs(tool: string, params: Record<string, unknown>, context: ToolContext,
-  formSubmit?: { controlLabel?: string }) {
+async function resolveApprovalBrowserTarget(
+  tool: string,
+  params: Record<string, unknown>,
+  context: ToolContext,
+): Promise<{
+  engine: 'managed' | 'relay';
+  probe: BrowserSubmitProbeResolver;
+} | undefined> {
+  if (tool !== 'Browser' && tool !== 'browser_action') return undefined;
+  const action = typeof params.action === 'string' ? params.action : '';
+  if (action !== 'click' && action !== 'click_text' && action !== 'press_key' && action !== 'type') {
+    return undefined;
+  }
+  const { resolveLiveBrowserEngineRoute } = await import('./vision/browserEngineDispatch');
+  const routeContext = resolveLiveBrowserEngineRoute({
+    action,
+    params,
+    url: typeof params.url === 'string' ? params.url : undefined,
+    executionIntent: context.executionIntent,
+    context,
+  });
+  if (routeContext.route.selectedEngine === 'relay') {
+    return {
+      engine: 'relay',
+      probe: async () => {
+        const { probeRelayBrowserSubmitAction } = await import('../services/infra/browser/relaySubmitClickProbe');
+        return {
+          probeSubmitClick: (probeParams) => probeRelayBrowserSubmitAction(probeParams, routeContext, context.abortSignal),
+        };
+      },
+    };
+  }
+  return {
+    engine: 'managed',
+    probe: () => probeApprovalBrowser(context),
+  };
+}
+
+async function browserReferencePreviewArgs(
+  tool: string,
+  params: Record<string, unknown>,
+  context: ToolContext,
+  formSubmit?: { controlLabel?: string },
+  resolvedEngine?: 'managed' | 'relay',
+) {
   if (tool !== 'Browser' && tool !== 'browser_action') return params;
   const { action, text, targetRef, secretRef, selector } = params;
   const savedSecret = action === 'type' && typeof secretRef === 'string' && secretRef.length > 0;
@@ -221,8 +265,11 @@ async function browserReferencePreviewArgs(tool: string, params: Record<string, 
   const candidates: Array<string | null | undefined> = [formSubmit?.controlLabel];
   if (savedSecret && !targetRef && typeof selector === 'string') candidates.push(selector);
   // Read the name from the action's browser because the model can mislabel a reference.
-  if (referenceAction && params.engine !== 'relay'
-    && (params.engine === 'managed' || context.executionIntent?.browserSessionMode !== 'desktop')) {
+  const canProbeManaged = resolvedEngine
+    ? resolvedEngine === 'managed'
+    : (params.engine !== 'relay'
+      && (params.engine === 'managed' || context.executionIntent?.browserSessionMode !== 'desktop'));
+  if (referenceAction && canProbeManaged) {
     const timeoutMessage = 'Browser approval target lookup timed out';
     try {
       const tabId = typeof params.tabId === 'string' ? params.tabId : undefined;
@@ -2396,6 +2443,7 @@ export class ToolExecutor {
           fullAccessReason ? permissionReasonText(fullAccessReason) : 'Protected write path requires confirmation',
         );
       }
+      const approvalBrowserTarget = await resolveApprovalBrowserTarget(executionToolName, params, context);
       if (commandAnalysisFailedReason) {
         return denyUnanalyzableCommand({
           toolName: executionToolName, params, reason: commandAnalysisFailedReason,
@@ -2430,7 +2478,8 @@ export class ToolExecutor {
             peerOriginForcesConfirmation: escalations.peerOriginForcesConfirmation,
             launderRetryForcesAsk: escalations.launderRetryForcesAsk,
             directiveMemoryWrite: classifierDirectiveAuthorization,
-            browserSubmitProbe: () => probeApprovalBrowser(context),
+            browserSubmitEngine: approvalBrowserTarget?.engine,
+            browserSubmitProbe: approvalBrowserTarget ? approvalBrowserTarget.probe : () => probeApprovalBrowser(context),
             onFormSubmitAsk: (controlLabel) => { formSubmitPreview = { controlLabel }; },
           }), escalations.readOnlyLookupAsk);
           // B1: EXTERNAL 风险类打标进 decisionTrace（result='allow'，不改变审批结果，仅供
@@ -2593,7 +2642,7 @@ export class ToolExecutor {
       try {
         const gate = getConfirmationGate();
         const previewArgs = needsUserApproval
-          ? await browserReferencePreviewArgs(executionToolName, params, context, formSubmitPreview)
+          ? await browserReferencePreviewArgs(executionToolName, params, context, formSubmitPreview, approvalBrowserTarget?.engine)
           : params;
         confirmationPreview = gate.buildPreview(executionToolName, previewArgs, {
           workspaceRoot: this.runtimeWorkspace,

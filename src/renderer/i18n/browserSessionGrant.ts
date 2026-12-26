@@ -19,6 +19,13 @@ export const browserSessionGrantZh = {
   buttonClickUnknownQuestion: '无法确认当前网站。允许 Neo 点击这个按钮吗？',
   buttonClick: '这个按钮可能会提交、发布或触发对外操作。允许仅对这次点击生效，下次仍会询问。',
   buttonClickUnknownSite: '这个按钮可能会提交、发布或触发对外操作，但无法确认当前网站。允许仅对这次点击生效，下次仍会询问。',
+  relayTargetUnknownQuestion: '无法确认当前页面上的按钮。允许 Neo 继续这次操作吗？',
+  relayTargetUnknownKeyQuestion: '无法确认当前页面上选中的控件。允许 Neo 按下这个键吗？',
+  relayTargetUnknown: '无法确认这个按钮或当前页面是否会提交、发布或发送信息。允许仅对这次操作生效，下次仍会询问。',
+  relayTargetUnknownKey: '无法确认这次按键是否会提交表单或触发发送。允许仅对这次操作生效，下次仍会询问。',
+  relayTargetUnknownOldExtension: '无法确认这个按钮或当前页面是否会提交、发布或发送信息。请重新加载应用自带的浏览器扩展，重新加载后普通点击将不再询问。',
+  relayTargetUnknownOldExtensionKey: '无法确认这次按键是否会提交表单或触发发送。请重新加载应用自带的浏览器扩展，重新加载后普通按键将不再询问。',
+  relayTargetUnknownFallback: '无法确认的页面控件',
   unresolved: '无法确认当前网站。这次允许仅对当前操作生效，下次仍会询问。',
 };
 export const browserSessionGrantEn: typeof browserSessionGrantZh = {
@@ -42,5 +49,12 @@ export const browserSessionGrantEn: typeof browserSessionGrantZh = {
   buttonClickUnknownQuestion: 'The current site could not be confirmed. Allow Neo to click this button?',
   buttonClick: 'This button may submit, publish, or send information. Allowing applies to this click only; Neo will ask again next time.',
   buttonClickUnknownSite: 'This button may submit, publish, or send information, and the current site could not be confirmed. Allowing applies to this click only; Neo will ask again next time.',
+  relayTargetUnknownQuestion: 'The button or page could not be confirmed. Allow Neo to continue?',
+  relayTargetUnknownKeyQuestion: 'The focused control on this page could not be confirmed. Allow Neo to press this key?',
+  relayTargetUnknown: 'Neo could not confirm whether this button or page will submit, publish, or send information. Allowing applies to this action only; Neo will ask again next time.',
+  relayTargetUnknownKey: 'Neo could not confirm whether this key press will submit a form or send information. Allowing applies to this action only; Neo will ask again next time.',
+  relayTargetUnknownOldExtension: 'Neo could not confirm whether this button or page will submit, publish, or send information. Please reload the browser extension bundled with the app; after reloading, ordinary clicks will stop asking.',
+  relayTargetUnknownOldExtensionKey: 'Neo could not confirm whether this key press will submit a form or send information. Please reload the browser extension bundled with the app; after reloading, ordinary key presses will stop asking.',
+  relayTargetUnknownFallback: 'Unconfirmed page control',
   unresolved: 'The current site could not be confirmed. Allowing applies to this action only; Neo will ask again next time.',
 };
