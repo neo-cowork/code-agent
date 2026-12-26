@@ -5,7 +5,8 @@
 
 import { existsSync } from 'fs';
 import { stat } from 'fs/promises';
-import { join } from 'path';
+import { homedir } from 'os';
+import { join, sep } from 'path';
 import { DOCTOR_FIX_CODES } from '../../../shared/constants/doctor';
 import { SQLITE_INTEGRITY } from '../../../shared/constants/database';
 import { getUserConfigDir } from '../../config/configPaths';
@@ -16,6 +17,11 @@ import type { DoctorItem } from '../types';
 import { doctorCopy } from '../i18n/doctorCopy';
 
 const REQUIRED_SESSION_COLUMNS = ['id', 'title', 'is_deleted', 'is_archived'] as const;
+
+function displayDataFolder(folder: string): string {
+  const home = homedir();
+  return folder === home || folder.startsWith(`${home}${sep}`) ? `~${folder.slice(home.length)}` : folder;
+}
 
 export function checkNodeVersion(): DoctorItem {
   const { names, environment: copy } = doctorCopy();
@@ -42,7 +48,7 @@ export function checkConfigDir(): DoctorItem {
     name: names.configDir,
     status: exists ? 'pass' : 'warn',
     message: exists ? copy.folderFound : copy.folderMissing,
-    details: configDir,
+    details: displayDataFolder(configDir),
     includeDetailsInText: exists,
     suggestion: exists ? undefined : copy.configDirAutoCreated,
     fix: exists ? undefined : { code: DOCTOR_FIX_CODES.OPEN_DATA_DIRECTORY },
@@ -58,7 +64,7 @@ export async function checkDatabase(): Promise<DoctorItem> {
       name: names.database,
       status: 'warn',
       message: copy.databaseMissing,
-      details: dbPath,
+      rawDetails: dbPath,
       suggestion: copy.databaseAutoCreated,
     };
   }
@@ -74,7 +80,7 @@ export async function checkDatabase(): Promise<DoctorItem> {
         name: names.database,
         status: 'warn',
         message: `${sizeMB} MB · ${copy.databaseUnchecked}`,
-        details: dbPath,
+        rawDetails: dbPath,
         suggestion: copy.databaseNotReady,
       };
     }
@@ -88,42 +94,53 @@ export async function checkDatabase(): Promise<DoctorItem> {
     const readonly = typeof database.isDegradedMode === 'function' && database.isDegradedMode();
     const ledgerCorrupt = getLedgerCorruptionStreak();
     const extras = `backups ${backupStatus} · quick_check ${integrityStatus} · mode ${readonly ? 'readonly' : 'normal'} · ledger_corrupt ${ledgerCorrupt}`;
+    const integrityFailed = integrityStatus.startsWith('failed') || integrityStatus === 'unrecoverable';
+    const needsRepair = integrityFailed || readonly || ledgerCorrupt >= SQLITE_INTEGRITY.LEDGER_CORRUPTION_THRESHOLD;
+    const integrityDetails = integrityFailed ? copy.integrityFailed
+      : integrityStatus === 'never' ? copy.integrityNotChecked : copy.integrityPassed;
+    const details = [
+      backupStatus === 'none' ? copy.backupMissing : copy.backupFound,
+      integrityDetails,
+      ...(readonly ? [copy.cannotSave] : !needsRepair && missingColumns.length === 0 ? [copy.canSave] : []),
+      copy.damagedRecords(ledgerCorrupt),
+    ].join('\n');
     if (missingColumns.length > 0) {
       return {
         category: 'database',
         name: names.database,
         status: 'fail',
         message: `${sizeMB} MB · ${copy.needsRepair}`,
-        details: `${dbPath}\n${extras}\nsessions schema missing: ${missingColumns.join(', ')}`,
+        details: `${copy.missingColumns}\n${details}`,
+        rawDetails: `${dbPath}\n${extras}\nsessions schema missing: ${missingColumns.join(', ')}`,
         includeDetailsInText: true,
         suggestion: copy.restartForMigration,
         fix: { code: DOCTOR_FIX_CODES.OPEN_DATA_DIRECTORY },
       };
     }
-    const integrityFailed = integrityStatus.startsWith('failed')
-      || integrityStatus === 'unrecoverable'
-      || readonly
-      || ledgerCorrupt >= SQLITE_INTEGRITY.LEDGER_CORRUPTION_THRESHOLD;
     return {
       category: 'database',
       name: names.database,
-      status: integrityFailed ? 'warn' : 'pass',
-      message: `${sizeMB} MB · ${readonly ? copy.readOnly : integrityFailed ? copy.needsRepair : copy.normal}`,
-      details: `${dbPath}\n${extras}`,
+      status: needsRepair ? 'warn' : 'pass',
+      message: `${sizeMB} MB · ${readonly ? copy.readOnly : needsRepair ? copy.needsRepair : copy.normal}`,
+      details,
+      rawDetails: `${dbPath}\n${extras}`,
       includeDetailsInText: true,
-      suggestion: integrityFailed
+      suggestion: needsRepair
         ? readonly
           ? copy.readOnlySuggestion
           : copy.restoreSuggestion
         : undefined,
     };
   } catch (err) {
+    const cause = err instanceof Error ? err.message : String(err);
     return {
       category: 'database',
       name: names.database,
       status: 'fail',
       message: copy.databaseUnreadable,
-      details: `${dbPath}\n${err instanceof Error ? err.message : String(err)}`,
+      details: cause.replaceAll(dbPath, 'code-agent.db'),
+      rawDetails: `${dbPath}\n${cause}`,
+      includeDetailsInText: true,
       suggestion: copy.checkDatabasePermissions,
       fix: { code: DOCTOR_FIX_CODES.OPEN_DATA_DIRECTORY },
     };
@@ -139,7 +156,7 @@ export async function checkDiskUsage(): Promise<DoctorItem> {
       name: names.diskUsage,
       status: 'pass',
       message: copy.folderMissing,
-      details: configDir,
+      rawDetails: configDir,
     };
   }
   try {
@@ -149,15 +166,17 @@ export async function checkDiskUsage(): Promise<DoctorItem> {
       name: names.configDirSize,
       status: 'pass',
       message: copy.checked,
-      details: configDir,
+      rawDetails: configDir,
     };
-  } catch {
+  } catch (err) {
     return {
       category: 'disk',
       name: names.diskUsage,
       status: 'warn',
       message: copy.diskUnavailable,
-      details: configDir,
+      details: (err instanceof Error ? err.message : String(err)).replaceAll(configDir, displayDataFolder(configDir)),
+      rawDetails: configDir,
+      includeDetailsInText: true,
       suggestion: copy.checkConfigDirAccess,
       fix: { code: DOCTOR_FIX_CODES.OPEN_DATA_DIRECTORY },
     };
