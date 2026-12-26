@@ -13,12 +13,17 @@ import type { DeliverablePublishInfo, DeliverablePublishState, PublishedDelivera
 export interface LibraryItemPublishModel {
   publishState: DeliverablePublishState;
   publishedVersions: PublishedDeliverableVersion[];
+  standingRefresh?: DeliverablePublishInfo['standingRefresh'];
 }
 
 export function projectLibraryItemPublishModel(
   info?: DeliverablePublishInfo,
 ): LibraryItemPublishModel {
-  return info ?? { publishState: { kind: 'draft' }, publishedVersions: [] };
+  return {
+    publishState: info?.publishState ?? { kind: 'draft' },
+    publishedVersions: info?.publishedVersions ?? [],
+    ...(info?.standingRefresh?.enabled ? { standingRefresh: info.standingRefresh } : {}),
+  };
 }
 
 /** 标题 / 摘要 / 路径 / 标签任一命中即算匹配（大小写不敏感）。 */
