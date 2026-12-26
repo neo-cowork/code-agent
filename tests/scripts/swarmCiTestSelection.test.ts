@@ -8,7 +8,7 @@ const repoRoot = resolve(import.meta.dirname, '../..');
 const testsRoot = resolve(repoRoot, 'tests');
 const workflowsRoot = resolve(repoRoot, '.github/workflows');
 
-type WorkflowStep = { name?: string; run?: string };
+type WorkflowStep = { name?: string; run?: string; if?: string };
 type WorkflowJob = {
   'timeout-minutes'?: number;
   strategy?: { 'fail-fast'?: boolean; matrix?: { shard?: number[] } };
