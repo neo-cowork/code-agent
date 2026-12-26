@@ -135,3 +135,16 @@ The remaining 73 failures are in local HTML game and preview tests. Chromium den
 - artifactPreviewHealthInteraction (12), artifactPreviewHealthParity (1), visualSmoke (3), browserHostPreview (5)
 
 Evidence classes cover static-contract, hermetic-protocol and fault-injection. No real-runtime claim for this fix. The full repository suite was not run.
+
+### Fast gate
+
+```text
+npm run gates:fast
+▶ gates:fast inputs
+✗ gates:fast FAILED: FAIL: private inputs missing. receipt=3e8c5c87-2b7c-4c27-809c-3fd8ef09e353
+node scripts/tsc-tests-ratchet.mjs
+[tsc-tests-ratchet] tests+scripts TypeScript errors current=0 baseline=0 delta=0
+[tsc-tests-ratchet] ✓ 等于基线，通过（未新增）
+```
+
+The input gate requires code-agent-private-archive/eval or a configured NEO_EVAL_ANSWERS_DIR. One gate failed and 11 did not run. The receipt predates this evidence addendum. Ran the test TypeScript ratchet separately. Draft only under the Cloud exception pending private CI and mini acceptance.
