@@ -3,6 +3,7 @@ import type { RoleIdleWakeSummary, RoleWakeSource, RoleWakeTrigger } from '../..
 import type { WakeLedgerStoredRow } from './roleWakeLedger';
 
 export async function resolveWakeSource(
+  roleId: string,
   trigger: RoleWakeTrigger,
   source?: { wakeSource?: RoleWakeSource; sourceSessionId?: string },
 ): Promise<RoleWakeSource> {
@@ -13,7 +14,7 @@ export async function resolveWakeSource(
       const { getSessionManager } = await import('../infra/sessionManager');
       const session = await getSessionManager().getSession(source.sourceSessionId, 1);
       const thread = readPersistedExpertThread(session?.metadata);
-      if (thread) return { kind: 'role', roleId: thread.roleId };
+      if (thread && thread.roleId !== roleId) return { kind: 'role', roleId: thread.roleId };
     } catch {
       // A missing or inaccessible source session still represents an event wake.
     }

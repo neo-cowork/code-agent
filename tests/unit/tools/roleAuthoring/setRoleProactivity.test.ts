@@ -8,6 +8,7 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import os from 'os';
+import { HostReasonCode } from '../../../../src/shared/contract/permission';
 import type { RoleProactivityConfig } from '../../../../src/shared/contract/roleAssets';
 import type { CanUseToolFn, ToolResult } from '../../../../src/host/protocol/tools';
 
@@ -244,6 +245,15 @@ describe('set_role_proactivity（真实 configService，临时数据目录）', 
 
     const denied = expectFail(result);
     expect(denied.code).toBe('PERMISSION_DENIED');
+    expect(denied.error).toMatch(/declined|closed/i);
+    expect(denied.error).toMatch(/unchanged/i);
+    expect(denied.meta).toMatchObject({
+      roleId: '研究员',
+      changed: false,
+      denialSource: 'user',
+      executionStarted: false,
+      hostReason: { code: HostReasonCode.PermissionDeniedByUser },
+    });
     expect(deny).toHaveBeenCalledTimes(1); // 审批确实被问了（forceConfirm 卡）
     const after = await readConfigJsonBytes();
     expect(after.equals(before)).toBe(true); // 字节级一致 = 什么都没写

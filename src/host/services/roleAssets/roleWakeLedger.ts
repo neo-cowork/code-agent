@@ -108,7 +108,7 @@ export async function recordWakeDecision(
   };
 
   const write = (writes.get(file) ?? Promise.resolve(false)).then(async () => {
-    row.wakeSource = await resolveWakeSource(trigger, source);
+    row.wakeSource = await resolveWakeSource(roleId, trigger, source);
     const rows = await readRows(file);
     if (row.decision === 'report' && !input.preserveReport && !row.fallbackDecision && row.basisIds.length > 0) {
       const first = firstReportCoveringBasis(rows, row);

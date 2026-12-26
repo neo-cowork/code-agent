@@ -25,6 +25,7 @@ import { getSessionManager } from '../../../services/infra/sessionManager';
 import { isPersistentRole, listPersistentRoles } from '../../../services/roleAssets/roleAssetService';
 import { resolveRoleProactivityConfig } from '../../../services/roleAssets/roleProactivity';
 import { writeRoleProactivityConfig } from '../../../services/roleAssets/roleProactivityWrite';
+import { permissionDenialError } from '../../toolPermissionClassification';
 import { setRoleProactivitySchema as schema } from './setRoleProactivity.schema';
 import { getHostUiLocale, type HostUiLocale } from '../../../config/hostUiLocale';
 
@@ -311,7 +312,23 @@ export async function executeSetRoleProactivity(
     },
   );
   if (!permit.allow) {
-    return { ok: false, error: `permission denied: ${permit.reason}`, code: 'PERMISSION_DENIED' };
+    const denialSource = permit.denialSource ?? 'user';
+    const hostReason = permissionDenialError(schema.name, denialSource);
+    const error = denialSource === 'user'
+      ? `User declined the confirmation card for role "${roleId}". The confirmation card is now closed and no proactivity or cadence changes were written; the role's current settings remain unchanged. Confirm clearly to the user that no changes were made and do not say a confirmation card is still open or waiting for approval.`
+      : `permission denied: ${permit.reason}`;
+    return {
+      ok: false,
+      error,
+      code: 'PERMISSION_DENIED',
+      meta: {
+        roleId,
+        changed: false,
+        denialSource,
+        executionStarted: false,
+        hostReason,
+      },
+    };
   }
   if (ctx.abortSignal.aborted) {
     return { ok: false, error: 'aborted', code: 'ABORTED' };

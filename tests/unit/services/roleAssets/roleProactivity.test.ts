@@ -992,6 +992,39 @@ describe('roleProactivity', () => {
       });
     });
 
+    it('attributes an event wake from the role’s own expert thread as event instead of self-delegation', async () => {
+      await seedProductHistory(RESEARCHER);
+      primeWakeRun('silence', 'self-event-wake-session');
+
+      const ownSessionId = 'researcher-own-thread-1';
+      recordRoleParticipation(ownSessionId, RESEARCHER);
+
+      mockSessionManager.getSession.mockImplementation(async (id: string) => {
+        if (id === ownSessionId) {
+          return {
+            id: ownSessionId,
+            origin: { kind: 'manual' },
+            messages: [],
+            metadata: { expertThread: { roleId: RESEARCHER, setAt: 1 } },
+          };
+        }
+        return {
+          id,
+          messages: [
+            { id: 'm1', role: 'user', content: 'wake', timestamp: 1 },
+            { id: 'm2', role: 'assistant', content: '暂无新增。<decision>silence</decision>', timestamp: 2 },
+          ],
+        };
+      });
+
+      await triggerEventWakes(ownSessionId, ROLE_PROACTIVITY.LONG_TASK_MIN_TURNS, '主任务结束');
+      await vi.waitFor(async () => {
+        expect(await readWakeLedgerRows(RESEARCHER)).toEqual([
+          expect.objectContaining({ wakeSource: 'event', decision: 'silent' }),
+        ]);
+      });
+    });
+
     it('run 迭代数低于长任务门槛 → 不触发且清空参与记录', async () => {
       await seedProductHistory(RESEARCHER);
       primeWakeRun('report');
