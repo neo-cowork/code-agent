@@ -54,7 +54,7 @@ interface UsePendingUploadSendParams {
 
 /**
  * 上传中的提交挂起器。提交入口（submitWithRuntimeChoice）在 isUploading 时
- * 调 park() 并直接返回；本 hook 三个 effect 负责「作废 / 重放 / 告知」。
+ * 调 park() 并直接返回；本 hook 的 effect 负责「作废 / 重放 / 告知」。
  */
 export function usePendingUploadSend(params: UsePendingUploadSendParams): {
   /** 有挂起的发送（composer 换「正在上传，完成后自动发送」提示行） */
@@ -102,25 +102,19 @@ export function usePendingUploadSend(params: UsePendingUploadSendParams): {
     ));
   }, [attachments, editingQueuedInputId, hasPendingCommand, sessionId, value]);
 
-  // 挂起期间草稿被编辑（文本变化 / 删了已有附件 / 移除命令 chip）→ 改变主意，作废。
-  // 上传落地新增附件不算编辑——那正是我们在等的东西。
   useEffect(() => {
-    setPendingSend((pending) => {
-      if (!pending || pending.sessionId !== sessionId) return null;
-      if (value.trim() !== pending.content) return null;
-      if (hasPendingCommand !== pending.hadPendingCommand) return null;
-      if (editingQueuedInputId !== pending.editingQueuedInputId) return null;
-      const currentIds = new Set(attachments.map((attachment) => attachment.id));
-      if (!pending.attachmentIds.every((id) => currentIds.has(id))) return null;
-      return pending;
-    });
-  }, [attachments, editingQueuedInputId, hasPendingCommand, sessionId, value]);
-
-  // 上传结束分流：全部文件读出来了 → 重放挂起的提交；有失败 → 不发并告知。
-  // disabled（如正在建会话）且非运行中时先压着，能发时再放。
-  useEffect(() => {
-    if (isUploading || !pendingSend || pendingSend.sessionId !== sessionId
-      || pendingSend.editingQueuedInputId !== editingQueuedInputId) return;
+    if (!pendingSend) return;
+    // Additions from an upload are expected. Other edits invalidate the waiting send.
+    const currentIds = new Set(attachments.map((attachment) => attachment.id));
+    if (pendingSend.sessionId !== sessionId
+      || pendingSend.editingQueuedInputId !== editingQueuedInputId
+      || pendingSend.content !== value.trim()
+      || pendingSend.hadPendingCommand !== hasPendingCommand
+      || !pendingSend.attachmentIds.every((id) => currentIds.has(id))) {
+      setPendingSend(null);
+      return;
+    }
+    if (isUploading) return;
     if (disabled && !isProcessing) return;
     setPendingSend(null);
     if (uploadFailed) {
@@ -131,7 +125,7 @@ export function usePendingUploadSend(params: UsePendingUploadSendParams): {
       ...(pendingSend.steer ? { steer: true } : {}),
       content: pendingSend.content,
     });
-  }, [disabled, editingQueuedInputId, isProcessing, isUploading, pendingSend, replayRef, sessionId, t, uploadFailed]);
+  }, [attachments, disabled, editingQueuedInputId, hasPendingCommand, isProcessing, isUploading, pendingSend, replayRef, sessionId, t, uploadFailed, value]);
 
   return { pending: pendingSend !== null, park };
 }

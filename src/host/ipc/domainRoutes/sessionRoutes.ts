@@ -182,6 +182,7 @@ function requireTrimmed(value: unknown, message: string): string {
 // Web constructs services lazily per request. Order activation and release here,
 // before either request awaits backend setup or session restoration.
 const serializeSessionView = createKeyedSerializer();
+const serializeBlankSessionAllocation = createKeyedSerializer();
 
 const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommandContext> = {
   archive: async (ctx, payload) =>
@@ -196,10 +197,12 @@ const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommand
     const p = payload as { sessionId?: unknown; windowId?: unknown } | undefined;
     const sessionId = requireTrimmed(p?.sessionId, 'sessionId is required');
     const windowId = requireTrimmed(p?.windowId, 'windowId is required');
-    const sessions = await ctx.sessions();
-    if (!await sessions.sessionExists(sessionId)) return false;
-    const messages = await sessions.getMessages(sessionId);
-    return Array.isArray(messages) && messages.length === 0 && claimBlankSession(sessionId, windowId);
+    return serializeBlankSessionAllocation('blank-session', async () => {
+      const sessions = await ctx.sessions();
+      if (!await sessions.sessionExists(sessionId)) return false;
+      const messages = await sessions.getMessages(sessionId);
+      return Array.isArray(messages) && messages.length === 0 && claimBlankSession(sessionId, windowId);
+    });
   },
 
   clearModelOverride: async (ctx, payload) => {
@@ -230,7 +233,7 @@ const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommand
     const memoryMode = p?.memoryMode === 'off' || p?.memoryMode === 'auto' ? p.memoryMode : undefined;
     const executionMode = p?.executionMode === 'worktree' || p?.executionMode === 'local' ? p.executionMode : undefined;
     const projectId = typeof p?.projectId === 'string' ? p.projectId.trim() : '';
-    const session = await (await ctx.sessions()).createSession({
+    const create = async () => (await ctx.sessions()).createSession({
       title: p?.title || 'New Session',
       workingDirectory: typeof p?.workingDirectory === 'string' ? p.workingDirectory : undefined,
       ...(projectId ? { projectId } : {}),
@@ -238,10 +241,13 @@ const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommand
       memoryMode,
       ...(executionMode ? { executionMode } : {}),
     });
-    if (session && typeof p?.windowId === 'string' && p.windowId) {
-      claimBlankSession(session.id, p.windowId);
-    }
-    return session;
+    const windowId = typeof p?.windowId === 'string' ? p.windowId.trim() : '';
+    if (!windowId) return create();
+    return serializeBlankSessionAllocation('blank-session', async () => {
+      const session = await create();
+      claimBlankSession(session.id, windowId);
+      return session;
+    });
   },
 
   delete: async (ctx, payload) => {
