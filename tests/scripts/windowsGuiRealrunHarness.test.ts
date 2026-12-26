@@ -325,6 +325,16 @@ describe('windows-realrun workflow static and wiring contracts', () => {
     ]);
   });
 
+  it('static: cold attach retries against the current process window and requires exact foreground', () => {
+    expect(readRepoText(PS_SCRIPT_REL)).toContain(". (Join-Path $scriptRoot 'focus-app-window.ps1')");
+    const focus = readRepoText('scripts/acceptance/windows-realrun/focus-app-window.ps1').match(/function Focus-AppWindow \{[\s\S]*?^\}/m)?.[0];
+    expect(focus).toMatch(/do \{\s+\$appProcess\.Refresh\(\)[\s\S]*?\$hwnd = \$appProcess\.MainWindowHandle/);
+    expect(focus).toContain('$window.Current.ProcessId -eq $appProcess.Id');
+    expect(focus).toContain('if ([NeoWin32Gui]::GetForegroundWindow() -eq $hwnd) { return }');
+    expect(focus).toContain('could not acquire foreground');
+    expect(focus).not.toContain('SendKeys');
+  });
+
   it('static: every native SendKeys call checks foreground ownership immediately before sending', () => {
     const psText = readRepoText(PS_SCRIPT_REL);
     const sender = psText.match(/function Send-AppKeys \{[\s\S]*?^\}/m)?.[0];

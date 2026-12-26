@@ -352,7 +352,11 @@ async function main() {
         const bash = checklist && payload.tools?.find(t => t.function?.name === 'Bash');
         const skill = bash && messagesText.includes(checklist.prompt.slice(6)) &&
           messagesText.includes('<required-skill-invocation name="test"');
-        const matchedControlledPrompt = checklist ? Boolean(skill && !writerCall) : matchesControlledPrompt(messagesText);
+        // Follow-up suggestions quote the previous turn, including its task marker.
+        // They must finish immediately, even between release-all and the next hold.
+        const matchedControlledPrompt = checklist
+          ? Boolean(skill && !writerCall)
+          : payload.stream === true && matchesControlledPrompt(messagesText);
         const promptPreview = messagesText.slice(-160);
         const startedAt = new Date().toISOString();
 
