@@ -19,6 +19,10 @@
 //     主动性 + 角色记忆 + 工作履历在「记录」，角色定义在「个性化」。
 // ============================================================================
 
+import { rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { ROLE_ASSETS } from '../../src/shared/constants/memory';
 import { test, expect, type Page } from './fixtures/axeTest';
 import { dismissFirstRunDialogs } from './firstRunDialogs';
 
@@ -121,4 +125,32 @@ test('主动性开关：开启每日简报 → 立即生效并持久化', async 
   // 收尾：改回静默（不污染后续测试/环境）
   await detail.getByText('静默', { exact: true }).click();
   await expect(detail.locator('button[aria-pressed="true"]')).toContainText('静默', { timeout: 10_000 });
+});
+
+test('weekly idle wakes appear on the roster and wake panel only for the idle role', async ({ page }) => {
+  const roleId = '溯真';
+  const dataDir = process.env.CODE_AGENT_E2E_DATA_DIR
+    || join(tmpdir(), `code-agent-e2e-data-${process.env.E2E_WEB_PORT}`);
+  const ledger = join(dataDir, ROLE_ASSETS.ROLES_DIR, roleId, ROLE_ASSETS.WAKE_LEDGER_FILENAME);
+  await writeFile(ledger, JSON.stringify({
+    id: 'e2e-idle-wake', at: Date.now(), trigger: 'cadence', wakeSource: 'schedule',
+    workspaceKey: null, decision: 'silent', reason: 'no_action_needed', basisIds: [],
+  }) + '\n', { flag: 'wx' });
+  try {
+    await openExpertPanel(page);
+    await page.getByTestId('sidebar-capability-roster').click();
+    const roster = page.getByTestId('roster-page');
+    const insight = roster.getByTestId('role-idle-wake-insight');
+    await expect(insight).toHaveCount(1);
+    await expect(insight).toContainText('过去 7 天有 1 次空转唤醒（主要来源：定时唤醒）');
+    await expect(insight.getByRole('button', { name: '交给它处理' })).toBeVisible();
+
+    const hub = await openExpertPanel(page);
+    await hub.getByTestId(`expert-detail-${roleId}`).click();
+    const detail = page.getByTestId(`role-detail-page-${roleId}`);
+    await detail.getByTestId('role-detail-tab-records').click();
+    await expect(detail.getByTestId('role-idle-wake-insight').getByRole('button', { name: '交给它处理' })).toBeVisible();
+  } finally {
+    await rm(ledger, { force: true });
+  }
 });

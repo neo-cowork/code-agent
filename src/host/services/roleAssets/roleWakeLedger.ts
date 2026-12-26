@@ -1,8 +1,9 @@
 import { randomUUID } from 'node:crypto';
 import * as fs from 'node:fs/promises';
 import { ROLE_PROACTIVITY } from '../../../shared/constants';
-import type { RoleWakeDecision, RoleWakeFunnel, RoleWakeTrigger } from '../../../shared/contract/roleAssets';
+import type { RoleWakeDecision, RoleWakeFunnel, RoleWakeSource, RoleWakeTrigger } from '../../../shared/contract/roleAssets';
 import { createLogger } from '../infra/logger';
+import { resolveWakeSource, summarizeIdleWakes } from './roleWakeIdleSummary';
 import { getProjectKey, getRoleWakeLedgerPath } from './roleAssetPaths';
 
 const logger = createLogger('RoleWakeLedger');
@@ -13,6 +14,7 @@ export interface WakeLedgerStoredRow {
   id: string;
   at: number;
   trigger: RoleWakeTrigger;
+  wakeSource?: RoleWakeSource;
   workspaceKey: string | null;
   decision: Exclude<RoleWakeDecision, 'silence'> | 'silent' | 'suppressed_duplicate' | 'skipped_no_delta';
   reason: string;
@@ -87,6 +89,7 @@ export async function recordWakeDecision(
   workspacePath: string | undefined,
   at: number,
   input: WakeLedgerDecision,
+  source?: { wakeSource?: RoleWakeSource; sourceSessionId?: string },
 ): Promise<RoleWakeDecision> {
   const file = getRoleWakeLedgerPath(roleId);
   const fallbackDecision = input.finalOutput !== undefined && !ROLE_PROACTIVITY.DECISION_TAG_PATTERN.test(input.finalOutput);
@@ -105,6 +108,7 @@ export async function recordWakeDecision(
   };
 
   const write = (writes.get(file) ?? Promise.resolve(false)).then(async () => {
+    row.wakeSource = await resolveWakeSource(trigger, source);
     const rows = await readRows(file);
     if (row.decision === 'report' && !input.preserveReport && !row.fallbackDecision && row.basisIds.length > 0) {
       const first = firstReportCoveringBasis(rows, row);
@@ -146,7 +150,8 @@ function rowReason(decision: RoleWakeDecision): string {
 
 export async function readRoleWakeFunnel(roleId: string): Promise<RoleWakeFunnel> {
   const rows = await readRows(getRoleWakeLedgerPath(roleId));
-  const cutoff = Date.now() - ROLE_PROACTIVITY.WAKE_LEDGER_FUNNEL_DAYS * DAY_MS;
+  const now = Date.now();
+  const cutoff = now - ROLE_PROACTIVITY.WAKE_LEDGER_FUNNEL_DAYS * DAY_MS;
   const funnel: RoleWakeFunnel = { wakes: 0, reports: 0, suppressed: 0, fallbackSent: 0, duplicates: [] };
   for (const row of rows) {
     if (row.at < cutoff) continue;
@@ -164,5 +169,7 @@ export async function readRoleWakeFunnel(roleId: string): Promise<RoleWakeFunnel
     }
   }
   funnel.duplicates.sort((a, b) => b.at - a.at);
+  const idleWakes = summarizeIdleWakes(rows, cutoff, now);
+  if (idleWakes.count > 0) funnel.idleWakes = idleWakes;
   return funnel;
 }

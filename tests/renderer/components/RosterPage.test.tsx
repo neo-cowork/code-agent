@@ -41,7 +41,7 @@ afterEach(() => {
   vi.restoreAllMocks();
   invoke.mockReset();
   useRoleLabelsStore.setState(useRoleLabelsStore.getInitialState());
-  useAppStore.setState({ language: 'zh' });
+  useAppStore.setState({ language: 'zh', pendingRoleChatSeed: null });
   useSessionStore.setState(useSessionStore.getInitialState());
 });
 
@@ -57,6 +57,31 @@ describe('RosterPage', () => {
     await act(async () => { fireEvent.click(rows.getByText('Alice')); });
     expect(go).toHaveBeenCalledWith('alpha', { title: 'Alice' });
     expect(invoke).toHaveBeenCalledWith(IPC_DOMAINS.SESSION, 'resolveExpertHome', { roleId: 'alpha', title: 'Alice', workspaceSessionId: 'existing' });
+  });
+
+  it('shows the delegating role, hides zero idle counts and opens a seeded role conversation', async () => {
+    useAppStore.setState({ language: 'en' });
+    const entries = [role('idle'), role('lead', { displayName: 'Research lead' }), role('active')];
+    useRoleLabelsStore.getState().setRoles(entries);
+    useSessionStore.setState({ currentSessionId: 'existing' });
+    invoke.mockImplementation(async (_domain, action, payload) => {
+      if (action === 'wakeLedgerGet') {
+        return { idleWakes: payload.roleId === 'idle'
+          ? { count: 2, topSource: { kind: 'role', roleId: 'lead' } }
+          : { count: 0 } };
+      }
+      if (action === 'resolveExpertHome') return { kind: 'home', sessionId: 'existing' };
+      return null;
+    });
+    render(<RosterPage onNewChat={vi.fn()} />);
+    expect(await screen.findByText('2 idle wakes in the last 7 days (primary source: Research lead)')).toBeTruthy();
+    expect(screen.getAllByTestId('role-idle-wake-insight')).toHaveLength(1);
+    const handoff = screen.getByRole('button', { name: 'Hand this to it' });
+    expect(handoff.parentElement?.closest('button')).toBeNull();
+    await act(async () => { fireEvent.click(handoff); });
+    expect(invoke).toHaveBeenCalledWith(IPC_DOMAINS.SESSION, 'resolveExpertHome', expect.objectContaining({ roleId: 'idle' }));
+    expect(useAppStore.getState().pendingRoleChatSeed).toContain('wait for me to approve the confirmation card');
+    expect(invoke.mock.calls.some(([, action]) => action === 'setProactivity')).toBe(false);
   });
 
   it('routes the lead to New task without calling goToExpertThread', async () => {

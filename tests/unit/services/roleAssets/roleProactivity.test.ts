@@ -126,6 +126,7 @@ vi.mock('../../../../src/host/hooks', () => ({
   }),
 }));
 
+import { readWakeLedgerRows } from '../../../../src/host/services/roleAssets/roleWakeLedger';
 import {
   wakeRole,
   recordRoleParticipation,
@@ -942,7 +943,10 @@ describe('roleProactivity', () => {
       // 主 run 的会话（非醒来会话）
       mockSessionManager.getSession.mockImplementation(async (id: string) => {
         if (id === runSessionId) {
-          return { id: runSessionId, origin: { kind: 'manual' }, messages: [] };
+          return {
+            id: runSessionId, origin: { kind: 'manual' }, messages: [],
+            metadata: { expertThread: { roleId: 'delegating-role', setAt: 1 } },
+          };
         }
         return {
           id,
@@ -970,6 +974,9 @@ describe('roleProactivity', () => {
       await vi.waitFor(async () => {
         const history = await loadRoleHistory(RESEARCHER, 100);
         expect(history.some((l) => l.includes(`${ROLE_PROACTIVITY.WAKE_SESSION_TITLE_PREFIX}(event)`))).toBe(true);
+        expect(await readWakeLedgerRows(RESEARCHER)).toEqual([
+          expect.objectContaining({ wakeSource: { kind: 'role', roleId: 'delegating-role' } }),
+        ]);
       });
       await vi.waitFor(() => {
         expect(mockSessionAutomation.recordCreated).toHaveBeenCalledWith(expect.objectContaining({

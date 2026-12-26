@@ -4,13 +4,13 @@
 // 2) 行内显示成本或未运行原因；
 // 3) 每日小计与自动化中心共用 CronDailyCostSummary（同一纯函数口径）。
 import React from 'react';
-import { cleanup, render, screen, waitFor } from '@testing-library/react';
+import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import type { RoleWakeLedgerRecentRow } from '@shared/contract/roleAssets';
+import type { RoleWakeFunnel, RoleWakeLedgerRecentRow } from '@shared/contract/roleAssets';
 const { listJobs, getExecutions, getRoleWakeFunnel, getRoleWakeLedgerRecent } = vi.hoisted(() => ({
   listJobs: vi.fn(),
   getExecutions: vi.fn(),
-  getRoleWakeFunnel: vi.fn(async () => ({ wakes: 0, reports: 0, suppressed: 0, fallbackSent: 0, duplicates: [] as Array<{ at: number; firstReportedAt: number }> })),
+  getRoleWakeFunnel: vi.fn(async (): Promise<RoleWakeFunnel> => ({ wakes: 0, reports: 0, suppressed: 0, fallbackSent: 0, duplicates: [] as Array<{ at: number; firstReportedAt: number }> })),
   getRoleWakeLedgerRecent: vi.fn(async (): Promise<RoleWakeLedgerRecentRow[]> => []),
 }));
 vi.mock('../../../src/renderer/services/rolesClient', () => ({ getRoleWakeFunnel, getRoleWakeLedgerRecent }));
@@ -22,6 +22,8 @@ vi.mock('../../../src/renderer/services/cronClient', () => ({
 }));
 import type { CronJobDefinition, CronJobExecution } from '@shared/contract';
 import { RoleWakeLedger } from '../../../src/renderer/components/features/expert/RoleWakeLedger';
+import { goToExpertThread } from '../../../src/renderer/utils/inviteExpert';
+vi.mock('../../../src/renderer/utils/inviteExpert', () => ({ goToExpertThread: vi.fn() }));
 import { formatDateTime } from '../../../src/renderer/utils/formatDateTime';
 
 const todayAtNine = new Date();
@@ -79,6 +81,33 @@ describe('RoleWakeLedger', () => {
     );
     expect(screen.getByText(/未重复推送，已于 .* 报告/)).toBeTruthy();
     expect(getRoleWakeFunnel).toHaveBeenCalledWith('role-a');
+  });
+
+  it('hands the weekly idle-wake review to the role through a confirmation-card prompt', async () => {
+    listJobs.mockResolvedValue([]);
+    getRoleWakeFunnel.mockResolvedValueOnce({
+      wakes: 3, reports: 0, suppressed: 0, fallbackSent: 0, duplicates: [],
+      idleWakes: { count: 3, topSource: 'schedule' },
+    });
+    render(<RoleWakeLedger roleId="role-a" />);
+    expect(await screen.findByText('过去 7 天有 3 次空转唤醒（主要来源：定时唤醒）')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '交给它处理' }));
+    expect(goToExpertThread).toHaveBeenCalledExactlyOnceWith('role-a', {
+      title: 'role-a',
+      seed: expect.stringContaining('set_role_proactivity 提出变更并等待我在确认卡上批准'),
+    });
+  });
+
+  it('hides the idle insight and its action when the count is zero', async () => {
+    listJobs.mockResolvedValue([]);
+    getRoleWakeFunnel.mockResolvedValueOnce({
+      wakes: 2, reports: 2, suppressed: 0, fallbackSent: 0, duplicates: [],
+      idleWakes: { count: 0, topSource: 'event' },
+    });
+    render(<RoleWakeLedger roleId="role-a" />);
+    await screen.findByTestId('role-wake-weekly-funnel');
+    expect(screen.queryByTestId('role-idle-wake-insight')).toBeNull();
+    expect(screen.queryByRole('button', { name: '交给它处理' })).toBeNull();
   });
 
   it('a flat-fee wake reads "not billed in USD" in the row and the daily line', async () => {
