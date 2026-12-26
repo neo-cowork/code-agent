@@ -31,9 +31,8 @@ cases:
       - cp benchmarks/excel-benchmark/selected_10/59196/1_59196_input.xlsx test-59196.xlsx
     prompt: |
       打开 test-59196.xlsx。
-      我需要一个公式，在 H 列(H3:H5)中，找出每一行中数值最大的列，并返回该列的标题。
-      请直接修改 test-59196.xlsx，在 H3:H5 填入公式或结果。
-      预期答案：H3=D, H4=A, H5=D
+      对 Sheet1 的第 3 至 5 行，在 D:G 中找出该行最大数值所在的列，并取第 2 行的列标题。
+      将标题填入 Sheet1!H3:H5。保留工作簿其他区域。
     cleanup:
       - rm -f test-59196.xlsx
 
@@ -73,9 +72,7 @@ cases:
       打开 test-382-29.xlsx。
       该文件有 4 个 Sheet：3 个数据表 + 1 个 Totals 表。
       需求：将所有数据表的 B2:B26 对应单元格求和，填入 Totals!B2:B26。
-      例如 Totals!B2 = Sheet1!B2 + Sheet2!B2 + Sheet3!B2。
       请用 Python openpyxl 实现，直接修改 test-382-29.xlsx。
-      预期答案示例：B2=42, B3=36, B4=18
     cleanup:
       - rm -f test-382-29.xlsx
 
@@ -92,10 +89,9 @@ cases:
       - cp benchmarks/excel-benchmark/selected_10/66-1/1_66-1_input.xlsx test-66-1.xlsx
     prompt: |
       打开 test-66-1.xlsx。
-      Sheet1 中，产品描述末尾包含宽度和高度尺寸（如 "300x800"）。
+      Sheet1 中，产品描述末尾包含以 x 分隔的宽度和高度尺寸。
       需求：在 E 列(E2:E11)计算每个产品的面积（平方米 m2），宽x高/1000000。
       请用 Python openpyxl 实现，读取描述中的尺寸数字，计算面积并填入 E 列。
-      预期答案示例：E2=2.4, E3=2, E4=3
     cleanup:
       - rm -f test-66-1.xlsx
 
@@ -113,7 +109,6 @@ cases:
     prompt: |
       打开 test-353-50.xlsx。
       需求：在 Sheet1 中插入一个新列，对应当前日期的上一个月。
-      例如如果现在是 2024 年 11 月，则插入 October 列。
       同时将前一个月的数据和公式复制到新列中。
       请用 Python openpyxl 分析文件结构，然后实现此逻辑。
       目标范围：靠近 AL-AO 列。
@@ -140,7 +135,6 @@ cases:
       3. 同一 sheet 内重复词条应合并求和
       4. I:K 列用现有公式计算
       请用 Python openpyxl 实现。
-      预期表头示例：TRANSFERRING BALANCE, PURCHASE, SALES, CASH PR, CASH DM
     cleanup:
       - rm -f test-91-3.xlsx
 
@@ -159,7 +153,6 @@ cases:
       打开 test-46167.xlsx。
       A 列是 PRODUCT ID，B 列是 QTY（数量）。
       需求：在 D2 单元格创建一个 SUMIF 公式，计算 PRODUCT ID 为 111111 的所有 QTY 之和。
-      预期结果：D2 = 270（来自 50 + 60 + 70 + 90）。
       请直接修改 test-46167.xlsx。
     cleanup:
       - rm -f test-46167.xlsx
@@ -177,11 +170,10 @@ cases:
       - cp benchmarks/excel-benchmark/selected_10/58994/1_58994_input.xlsx test-58994.xlsx
     prompt: |
       打开 test-58994.xlsx。
-      数据格式为 'What:Who-Size-SKU'，例如 'FG:BJ-155-00310'。
-      需求：提取 Size 部分（如 155），转换为加仑大小（如 '15.5 gals' 或 '750ml'）。
+      数据格式为 'What:Who-Size-SKU'。
+      需求：从 Sheet1!E8 提取 Size 编码，按 Sheet1 的 A 列（Partial SKU）匹配，并返回 B 列对应的 Type。
       在 Sheet1!F8 单元格输出结果。
       请用 Python 或公式实现。
-      预期答案：F8 = 750ml
     cleanup:
       - rm -f test-58994.xlsx
 
@@ -202,9 +194,7 @@ cases:
       需求：在 'Compiled and located schools da' Sheet 的 B 列(B2:B1461)，
       使用 INDEX/MATCH 从 'URN lookup' Sheet 中查找 DFES number。
       匹配逻辑：用 L 列的值在 'URN lookup'!K 列中查找，返回 D 列的值。
-      预期公式：=INDEX('URN lookup'!$D$2:$D$1461,MATCH(L2,'URN lookup'!$K$2:$K$1461,0))
       请用 Python openpyxl 实现。
-      预期答案示例：B2=2002
     cleanup:
       - rm -f test-55427.xlsx
 
@@ -222,8 +212,7 @@ cases:
     prompt: |
       打开 test-44389.xlsx。
       数据区域有多列数值，P 列(P2:P7)需要显示每行中大于零的最小值所在的列标题。
-      如果有多个列的值相同且都是最小值，则用逗号分隔，例如 "KWH,VB"。
+      如果有多个列的值相同且都是最小值，则用逗号分隔。
       请用 Python openpyxl 实现，直接修改 test-44389.xlsx。
-      预期答案示例：P2=MMX, P3=Catch, P4=KWH,VB, P5=Amazon, P6=KWH
     cleanup:
       - rm -f test-44389.xlsx
