@@ -284,6 +284,168 @@ describe('重启后批准幸存停车审批：run 已认领成 waiting、无活 
     expect(persisted).toHaveLength(1);
   });
 
+  describe('partial parallel approval recovery', () => {
+    it('rejects swapped call references without closing the other call', async () => {
+      const a = { file_path: path.join(workspace, 'a.txt'), content: 'A\n' };
+      const b = { file_path: path.join(workspace, 'b.txt'), content: 'B\n' };
+      seedParkedApprovalRow('Write', a);
+      const original = approvals.getById(approvalId)!;
+      const payload = JSON.parse(original.payloadJson);
+      const otherCall = 'call-b';
+      messages[1].toolCalls!.push({ id: otherCall, name: 'Write', arguments: b });
+      approvals.insert({
+        id: 'request-b', kind: 'tool_approval', agentId: null, agentName: null, coordinatorId: sessionId,
+        submittedAt: original.submittedAt,
+        payload: { ...payload, toolCallId: otherCall, ...computeLedgerArgsSurvival('Write', b) },
+      });
+      approvals.updatePayloadJson(approvalId, JSON.stringify({
+        ...payload, argsRef: { sessionId, toolCallId: otherCall },
+      }));
+      const ports = buildPorts();
+      expect(hydrateApprovalGatesAtBoot(approvals, 3_000, {
+        loadSessionMessages: ports.loadMessages, resolveWorkingDirectory: () => workspace,
+        resolveSessionOriginKind: () => 'local', durableRunRepository: runs,
+        persistToolMessage: ports.persistToolMessage,
+      })).toMatchObject({ parked: 2, survived: 0 });
+      await new Promise(resolve => setImmediate(resolve));
+      expect(approvals.getById(approvalId)?.status).toBe('rejected');
+      expect(approvals.getById('request-b')?.status).toBe('rejected');
+      expect(persisted).toEqual([]);
+      expect(await resume('allow')).toEqual({ handled: false });
+      expect(existsSync(a.file_path)).toBe(false);
+      expect(existsSync(b.file_path)).toBe(false);
+    });
+
+    it('does not restore a pending row from a stale boot snapshot', async () => {
+      seedParkedApprovalRow('Write', { file_path: path.join(workspace, 'a.txt'), content: 'A\n' });
+      const other = new Database(path.join(dir, 'test.db'));
+      try {
+        const concurrentApprovals = new PendingApprovalRepository(other);
+        hydrateApprovalGatesAtBoot(approvals, 3_000, {
+          loadSessionMessages: () => messages,
+          resolveWorkingDirectory: () => {
+            expect(concurrentApprovals.resolve({
+              id: approvalId, status: 'approved', feedback: 'claimed by another host', resolvedAt: 2_999,
+            })).toBe(1);
+            return workspace;
+          },
+          resolveSessionOriginKind: () => 'local', durableRunRepository: runs,
+        });
+        expect(concurrentApprovals.getById(approvalId)).toMatchObject({
+          status: 'approved', feedback: 'claimed by another host', resolvedAt: 2_999,
+        });
+        const executeTool = vi.fn();
+        expect(await resume('allow', { ...buildPorts(), executeTool })).toEqual({ handled: false });
+        expect(executeTool).not.toHaveBeenCalled();
+      } finally {
+        other.close();
+      }
+    });
+
+    it.each([true, false])('keeps each decision bound to its request (A executes before boot=%s)', async (aFirst) => {
+      db.exec('CREATE TABLE test_ledger (session_id TEXT, id TEXT PRIMARY KEY, message TEXT)');
+      const append = (message: Message) => {
+        db.prepare('INSERT INTO test_ledger VALUES (?, ?, ?)').run(sessionId, message.id, JSON.stringify(message));
+      };
+      const load = (id: string): Message[] => (db.prepare(
+        'SELECT message FROM test_ledger WHERE session_id = ? ORDER BY rowid',
+      ).all(id) as { message: string }[]).map(row => JSON.parse(row.message));
+      const a = { file_path: path.join(workspace, 'a.txt'), content: 'A\n' };
+      const oldB = { file_path: path.join(workspace, 'b.txt'), content: 'old B\n' };
+      const newB = { ...oldB, content: 'new B\n' };
+      const seed = (id: string, call: string, approved: typeof a, ledger = approved) => {
+        append({
+          id: `assistant-${call}`, role: 'assistant', content: '', timestamp: 1_500,
+          toolCalls: [{ id: call, name: 'Write', arguments: ledger }],
+        });
+        approvals.insert({
+          id, kind: 'tool_approval', agentId: null, agentName: null, coordinatorId: sessionId,
+          submittedAt: 1_500,
+          payload: {
+            sessionId, nativeRunId: runId, toolCallId: call, tool: 'Write', requestedAt: 1_500,
+            argsRef: { sessionId, toolCallId: call }, ...computeLedgerArgsSurvival('Write', approved),
+          },
+        });
+      };
+      const executeTool = vi.fn<ParkedApprovalResumePorts['executeTool']>(async ({ arguments: args }) => {
+        writeFileSync(String(args.file_path), String(args.content), { flag: 'a' });
+        return { success: true, output: 'written' };
+      });
+      const persistToolMessage: ParkedApprovalResumePorts['persistToolMessage'] = async (id, message) => {
+        expect(id).toBe(sessionId);
+        append(message);
+      };
+      let clock = 5_000;
+      const decide = (requestId: string) => resumeSurvivingParkedApproval({
+        requestId, response: 'allow', now: ++clock,
+        ports: { ...buildPorts(), loadMessages: load, executeTool, persistToolMessage },
+      });
+      const boot = async (now: number) => {
+        clock = now;
+        resetApplicationRunRegistryForTests();
+        second = getApplicationRunRegistry();
+        db.close();
+        db = new Database(path.join(dir, 'test.db'));
+        db.pragma('foreign_keys = ON');
+        approvals = new PendingApprovalRepository(db);
+        runs = new DurableRunRepository(db);
+        second.configureDurableKernel(kernelFor(`host-${now}`));
+        const outcome = hydrateApprovalGatesAtBoot(approvals, now, {
+          loadSessionMessages: load, resolveWorkingDirectory: () => workspace,
+          resolveSessionOriginKind: () => 'local', durableRunRepository: runs, persistToolMessage,
+        });
+        await new Promise(resolve => setImmediate(resolve));
+        await second.recoverDurable(now);
+        return outcome;
+      };
+
+      await seedProductionNativeRun();
+      seed('request-a', 'call-a', a);
+      seed('request-b', 'call-b', oldB, newB);
+      if (aFirst) expect(await decide('request-a')).toMatchObject({ status: 'executed' });
+
+      expect(await boot(6_000)).toMatchObject({ parked: 1, survived: aFirst ? 0 : 1 });
+      expect(approvals.getById('request-b')).toMatchObject({
+        status: 'rejected', feedback: 'Auto-rejected after restart: args_unavailable',
+      });
+      expect(await decide('request-b')).toEqual({ handled: false });
+      if (aFirst) expect(await decide('request-a')).toEqual({ handled: false });
+      else expect(await decide('request-a')).toMatchObject({ status: 'executed' });
+
+      seed('request-b-new', 'call-b-new', newB);
+      expect(await boot(7_000)).toMatchObject({ parked: 0, survived: 1 });
+      expect(await decide('request-b')).toEqual({ handled: false });
+      expect(await decide('request-a')).toEqual({ handled: false });
+      expect(approvals.getById('request-b-new')?.status).toBe('pending');
+      expect(await decide('request-b-new')).toMatchObject({ status: 'executed' });
+      expect(await decide('request-b-new')).toEqual({ handled: false });
+
+      for (const [id, call, args, status] of [
+        ['request-a', 'call-a', a, 'approved'],
+        ['request-b', 'call-b', oldB, 'rejected'],
+        ['request-b-new', 'call-b-new', newB, 'approved'],
+      ] as const) {
+        const row = approvals.getById(id);
+        expect(row).toMatchObject({ id, coordinatorId: sessionId, status });
+        expect(JSON.parse(row!.payloadJson)).toMatchObject({
+          sessionId, nativeRunId: runId, toolCallId: call,
+          argsRef: { sessionId, toolCallId: call }, ...computeLedgerArgsSurvival('Write', args),
+        });
+      }
+      expect(executeTool.mock.calls.map(([input]) => ({
+        toolCallId: input.toolCallId, sessionId: input.sessionId, runId: input.runId, args: input.arguments,
+      }))).toEqual([
+        { toolCallId: 'call-a', sessionId, runId, args: a },
+        { toolCallId: 'call-b-new', sessionId, runId, args: newB },
+      ]);
+      expect(load(sessionId).flatMap(message => message.toolResults ?? []).map(
+        ({ toolCallId: call, success }) => [call, success],
+      ).sort()).toEqual([['call-a', true], ['call-b', false], ['call-b-new', true]]);
+      expect(readFileSync(a.file_path, 'utf8')).toBe(a.content);
+      expect(readFileSync(newB.file_path, 'utf8')).toBe(newB.content);
+    });
+  });
+
   const summary = '# 云桥项目周报摘要（2026-12-07 至 2026-12-11）\n导入测试 24 条已通过 18 条、新手指南初稿完成；剩余 6 条补测与回退指引复核是灰度前置条件，灰度暂定 12 月 17 日。\n';
 
   async function parkFileChange(tool: 'Edit' | 'Write', scenario = 'unchanged') {

@@ -97,6 +97,15 @@ export function computeLedgerArgsSurvival(
   };
 }
 
+/** Legacy rows may omit the redundant IDs, but a conflicting reference owns no ledger result. */
+export function hasConsistentParkedApprovalRef(payload: Partial<ToolApprovalPayload> | null): boolean {
+  const ref = payload?.argsRef;
+  return !ref || (
+    (payload.sessionId == null || payload.sessionId === ref.sessionId)
+    && (payload.toolCallId === undefined || payload.toolCallId === ref.toolCallId)
+  );
+}
+
 /** 行 shape 判据（不读台账）：年龄 + argsRef + 指纹 + 忠实标记。同步调用方的快速门。 */
 export function isSurvivalShapedPayload(
   payload: unknown,
@@ -122,8 +131,7 @@ export type ParkedToolApprovalSurvival =
   | {
     survive: false;
     reason: 'expired_after_restart_24h' | 'args_unavailable' | 'run_ended_after_restart';
-    /** 机器可读的细分成因；当前只有 cwd 解析失败一种（启动收口的 feedback 靠它区分）。 */
-    detail?: 'working_directory_unavailable';
+    detail?: 'working_directory_unavailable' | 'args_changed';
   };
 
 /**
@@ -157,7 +165,7 @@ export function classifyParkedToolApprovalForSurvival(input: {
   if (input.sessionOriginKind === 'heartbeat' || (cron && (!input.db || !isSurvivalShapedPayload(payload, input.now)))) {
     return { survive: false, reason: 'run_ended_after_restart' };
   }
-  if (!isSurvivalShapedPayload(payload, input.now)) {
+  if (!isSurvivalShapedPayload(payload, input.now) || !hasConsistentParkedApprovalRef(payload)) {
     return { survive: false, reason: 'args_unavailable' };
   }
   const wake = cron && input.db && input.messages ? inspectWakeRejoin(input.db, payload, input.messages) : null;
@@ -178,8 +186,12 @@ export function classifyParkedToolApprovalForSurvival(input: {
   if (toolResultEvidence(input.messages, payload.argsRef.toolCallId)) {
     return { survive: false, reason: 'args_unavailable' };
   }
-  if (wake && hashLedgerFormArgs(persisted.toolCall.arguments) !== payload.argsFingerprint) {
-    return { survive: false, reason: 'args_unavailable' };
+  const { toolCall } = persisted;
+  // Use the same ledger form on boot and click. Wake rejoin already consumes stored ledger arguments.
+  const args = wake ? toolCall.arguments
+    : sanitizeToolCallsForHistory([toolCall])?.[0]?.arguments ?? toolCall.arguments;
+  if (hashLedgerFormArgs(args) !== payload.argsFingerprint) {
+    return { survive: false, reason: 'args_unavailable', detail: 'args_changed' };
   }
   return {
     survive: true,
@@ -196,7 +208,7 @@ export function classifyParkedToolApprovalForSurvival(input: {
  */
 export function describeParkedApprovalClosure(
   reason: 'expired_after_restart_24h' | 'args_unavailable' | 'run_ended_after_restart',
-  detail?: 'working_directory_unavailable',
+  detail?: 'working_directory_unavailable' | 'args_changed',
 ): string {
   if (reason === 'run_ended_after_restart') return PARKED_APPROVAL_CLOSURE_SENTENCES.runEndedAfterRestart;
   if (reason === 'expired_after_restart_24h') return PARKED_APPROVAL_CLOSURE_SENTENCES.expiredAfterRestart24h;
