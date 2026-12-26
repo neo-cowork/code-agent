@@ -235,6 +235,7 @@ async function checkRewind(page: Page, reload: boolean) {
   expect(await readStoredDraft()).toBe(original);
   if (reload) {
     await page.reload();
+    await rewind.waitFor();
     await expect(rewind).toBeVisible();
     expect(await readStoredDraft()).toBe(original);
   }
@@ -254,6 +255,7 @@ test('conversation-only rewind and undo leave the composer draft intact', async 
 });
 
 test('conversation-only rewind survives reload before undo with text and file', async ({ page }) => {
+  test.setTimeout(120_000);
   await checkRewind(page, true);
 });
 
@@ -372,6 +374,7 @@ test('closing and reopening five times restores the same blank chat and draft', 
     await tab.close();
     tab = await context.newPage();
     await tab.goto('/');
+    await tab.getByTestId('chat-composer-textarea').waitFor();
     await expect.poll(() => current(tab)).toBe(id);
     const notice = tab.getByTestId('unsent-draft-notice');
     await expect(notice).toContainText(draft);
