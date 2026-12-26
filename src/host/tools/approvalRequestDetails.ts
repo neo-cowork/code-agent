@@ -22,6 +22,7 @@ import {
 } from '../sandbox/osSandboxPolicy';
 import { isBashToolName } from './toolNames';
 import { canParkUnstartedNativeWrite, parkUnstartedNativeWrite } from '../agent/runtime/envBlockedTurn';
+import { observeNativeAutomation } from '../permissions/envAssist/nativeToolPermission';
 import { withConnectorReconnectGuidance } from './dispatch/connectorReconnectGuidance';
 
 interface ApprovalRequestDetailsInputs {
@@ -120,12 +121,24 @@ export async function decorateApprovalRequest(
     // 空更新（模型只传了认不出的字段名）：不弹一张拿旧时间冒充修改的卡，直接让模型补字段重试。
     const noChangeError = executionToolName === 'reminders_update' ? remindersUpdateNoChangeError(params) : null;
     if (noChangeError) return { kind: 'early', result: { success: false, error: noChangeError, metadata: { code: 'INVALID_ARGS' } } };
-    try { Object.assign(permissionRequest.details, await remindersApprovalDetails(executionToolName, params, canParkUnstartedNativeWrite(effectiveRunId))); }
-    catch (error) {
-      const permission = remindersAutomationFailureResult(executionToolName, error);
-      if (!permission) return { kind: 'early', result: { success: false, error: error instanceof Error ? error.message : String(error) } };
-      const failure = withConnectorReconnectGuidance(executionToolName, permission);
-      if (failure.ok) throw new Error('Unexpected successful Reminders permission result', { cause: error });
+    const previewSignal = options.abortSignal ?? new AbortController().signal;
+    const preview = await observeNativeAutomation(executionToolName, effectiveRunId, previewSignal, async () => {
+      try {
+        return { ok: true as const, details: await remindersApprovalDetails(executionToolName, params, canParkUnstartedNativeWrite(effectiveRunId)) };
+      } catch (error) {
+        const permission = remindersAutomationFailureResult(executionToolName, error);
+        return permission
+          ? { ok: false as const, code: permission.code, permission, error }
+          : { ok: false as const, error };
+      }
+    });
+    if (preview.ok) {
+      Object.assign(permissionRequest.details, preview.details);
+    } else if (!('permission' in preview) || !preview.permission) {
+      return { kind: 'early', result: { success: false, error: preview.error instanceof Error ? preview.error.message : String(preview.error) } };
+    } else {
+      const failure = withConnectorReconnectGuidance(executionToolName, preview.permission);
+      if (failure.ok) throw new Error('Unexpected successful Reminders permission result', { cause: preview.error });
       await parkUnstartedNativeWrite({ toolName: executionToolName, code: failure.code, runId: effectiveRunId, toolCallId: options.currentToolCallId,
         sourceMessageId: options.sourceMessageId ?? approvalQuoteMessageId, signal: options.abortSignal });
       return { kind: 'early', result: { success: false, error: failure.error, userMessage: failure.userMessage, metadata: { ...failure.meta, code: failure.code } } };

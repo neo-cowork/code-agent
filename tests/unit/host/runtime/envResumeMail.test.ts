@@ -367,6 +367,28 @@ describe('Mail and Reminders Automation: production resolver and continuation', 
     expect(toolTexts(f).find((r) => r.toolCallId === 'env-call')?.error).toContain('not run:');
   });
 
+  it.each(['reminders_update', 'reminders_delete'] as const)('does not park %s when the user declines Automation during the approval preview lookup', async (tool) => {
+    let calls = 0;
+    store.bridge = {
+      ...mailBridge(-1744),
+      AEDeterminePermissionToAutomateTarget: async (bundleId: string) => {
+        asked.push(bundleId);
+        calls += 1;
+        return calls === 1 ? -1744 : -1743;
+      },
+    };
+    const f = await automationFixture(tool, 'not_authorized', true);
+    const { ctx, results } = await f.park(undefined, false);
+    expect(ctx.control.isCancelled).toBe(false);
+    expect(f.approvalCards()).toEqual([]);
+    expect(f.counts().seenCalls).toEqual([]);
+    expect(results).toEqual([expect.objectContaining({
+      toolCallId: 'env-call',
+      success: false,
+      metadata: expect.objectContaining({ code: 'not_authorized' }),
+    })]);
+  });
+
   it.each(['mail', 'reminders'])('settles an expired %s read as not run and asks again through the normal path', async (tool) => {
     store.bridge = mailBridge(-1744);
     const f = await automationFixture(tool, 'awaiting_permission');
