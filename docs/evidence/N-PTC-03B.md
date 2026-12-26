@@ -72,6 +72,9 @@ npx vitest run tests/unit/tools/programPages.test.ts tests/unit/tools/programLis
 
 证据档位：static-contract + hermetic-protocol + fault-injection
 
-未跑全仓、UI E2E、真机、真实供应商、账单或灰度评测。无 renderer、请求字节或事件变更。未启用线上程序工具。npm run gates:fast 回执绑定含本文件的最终提交，另见交付记录。
+未跑全仓、UI E2E、真机、真实供应商、账单或灰度评测。无 renderer、请求字节或事件变更。未启用线上程序工具。
+## 云端快门阻断
+
+在 185b10007 执行 npm run gates:fast，唯一报错为 `✗ gates:fast FAILED: FAIL: private inputs missing. receipt=a0722347-bed3-4e0a-b1a0-139e49d4f171`。scripts/gates-fast.mjs:260–264 在记录 HEAD 之前即停止，后续门未跑。src/host/testing/answerSide.ts:38–60 未解析到 NEO_EVAL_ANSWERS_DIR 或约定的 code-agent-private-archive/eval 私档目录。依云端例外，PR #5384 转为草稿，待有私档的 mini/CI 补跑。
 
 DONE N-PTC-03B d75e3ad80
