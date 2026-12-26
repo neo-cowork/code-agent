@@ -199,6 +199,7 @@ import {
 import type { TurnTraceRecorder } from '../agent/runtime/turnTrace';
 import type { SkillDiscoveryService } from '../services/skills/skillDiscoveryService';
 import type { TelemetryCollector } from '../telemetry/telemetryCollector';
+import type { BrowserSubmitProbeResolver } from './browserSubmitApprovalCheck';
 
 const logger = createLogger('ToolExecutor');
 
@@ -217,7 +218,7 @@ async function resolveApprovalBrowserTarget(
   context: ToolContext,
 ): Promise<{
   engine: 'managed' | 'relay';
-  probe: () => Promise<import('./browserSubmitApprovalCheck').BrowserSubmitProbe | undefined>;
+  probe: BrowserSubmitProbeResolver;
 } | undefined> {
   if (tool !== 'Browser' && tool !== 'browser_action') return undefined;
   const action = typeof params.action === 'string' ? params.action : '';

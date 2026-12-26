@@ -23,7 +23,7 @@ const BROWSER_COMPUTER_CONSEQUENCE_TRACE_RULE = 'browser_computer_consequence';
 const SUBMIT_SELECTOR_PATTERN = /\[\s*type\s*=\s*["']?(?:submit|image)(?:["']|\s*\])/iu;
 const logger = createLogger('ToolPermissionClassification');
 
-export type BrowserSubmitProbe = {
+type BrowserSubmitProbe = {
   probeSubmitClick: (
     params: Record<string, unknown>,
   ) => ReturnType<BrowserService['probeSubmitClick']> | Promise<RelaySubmitClickProbeOutcome>;
