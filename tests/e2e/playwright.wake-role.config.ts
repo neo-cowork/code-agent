@@ -18,7 +18,8 @@ const server = base.webServer;
 if (!server || Array.isArray(server)) throw new Error('Expected one E2E web server');
 export default defineConfig({
   ...base,
-  testMatch: ['**/role-wake-proposal.spec.ts', '**/role-wake-confirmation.flow.ts'],
+  testMatch: ['**/roles-tab.spec.ts', '**/role-wake-confirmation.flow.ts'],
+  grep: /@role-wake\b/,
   use: { ...base.use, launchOptions: { executablePath: process.env.CHROMIUM_PATH }, video: 'off' },
   webServer: {
     ...server,

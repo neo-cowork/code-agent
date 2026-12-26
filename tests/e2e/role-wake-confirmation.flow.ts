@@ -1,7 +1,7 @@
 import { expect, test } from './fixtures/axeTest';
 import { dismissFirstRunDialogs } from './firstRunDialogs';
 
-test('cadence to confirmed persistent role via the actual proposal and draft routes', async ({ page, request }, info) => {
+test('cadence to confirmed persistent role via the actual proposal and draft routes', { tag: '@role-wake' }, async ({ page, request }, info) => {
   await page.goto('/');
   await dismissFirstRunDialogs(page);
   const token = await page.evaluate(() => (window as unknown as Record<string, unknown>).__CODE_AGENT_TOKEN__);

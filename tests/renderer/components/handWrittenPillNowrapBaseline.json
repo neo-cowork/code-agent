@@ -103,7 +103,6 @@
     "src/renderer/components/features/chat/MessageBubble/messageContentParts.tsx": 3,
     "src/renderer/components/features/chat/ResearchProgress.tsx": 2,
     "src/renderer/components/features/chat/RoleFirstWakeCard.tsx": 1,
-    "src/renderer/components/features/chat/RoleWakeProposalsCard.tsx": 1,
     "src/renderer/components/features/chat/RouteTraceChip.tsx": 2,
     "src/renderer/components/features/chat/SessionRecapBanner.tsx": 1,
     "src/renderer/components/features/chat/SideChatFloater.tsx": 2,
