@@ -94,7 +94,7 @@ async function finishPreview(conclusion: string, stage: 'preview' | 'ordinary' =
     const spawned = await center.spawn({
       sessionId: 'chat', prompt: 'samples', title: 'Style samples', shortName: 'samples', laneKey: 'slides', submissionKey: 'samples',
       workspaceScope: createWorkspaceScope('slides', [{ sourceId: 'project', path: '/work/Q3 report', role: 'primary', access: 'read_write' }]),
-      ...(stage === 'preview' ? { options: { pptSample: job, requestedOutputs: pptSampleRequestedOutputs(job) } } : {}),
+      ...(stage === 'preview' ? { options: { mode: 'normal' as const, pptSample: job, requestedOutputs: pptSampleRequestedOutputs(job) } } : {}),
     });
     if (spawned.outcome !== 'started') throw new Error(spawned.outcome);
     manager.emit('task_completed', { type: 'task_completed', sessionId: 'chat', data: { taskId: spawned.task.id, conclusion } });
