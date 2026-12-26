@@ -1,12 +1,14 @@
 // @vitest-environment jsdom
 import React from 'react';
-import { act, cleanup, render, screen, within } from '@testing-library/react';
+import { act, cleanup, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { SurfaceConversationSnapshotV1 } from '../../../src/shared/contract/surfaceExecution';
 import { BrowserAgentWindow } from '../../../src/renderer/components/workbench/BrowserAgentWindow';
 import { WorkbenchTabs } from '../../../src/renderer/components/WorkbenchTabs';
-import type { useWorkbenchBrowserSession } from '../../../src/renderer/hooks/useWorkbenchBrowserSession';
+import ipcService from '../../../src/renderer/services/ipcService';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useComposerStore } from '../../../src/renderer/stores/composerStore';
+import { useManagedBrowserOwnerStore } from '../../../src/renderer/stores/managedBrowserOwnerStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { useSurfaceExecutionStore } from '../../../src/renderer/stores/surfaceExecutionStore';
 
@@ -16,28 +18,6 @@ const liveTab = {
   url: 'https://live.example.test/dashboard',
   faviconUrl: 'https://live.example.test/favicon.ico',
 };
-
-vi.mock('../../../src/renderer/hooks/useWorkbenchBrowserSession', () => ({
-  useWorkbenchBrowserSession: (): ReturnType<typeof useWorkbenchBrowserSession> => ({
-    mode: 'managed',
-    managedSession: { running: true, tabCount: 1, activeTab: liveTab },
-    preview: { mode: 'managed', title: 'Live preview', url: 'https://preview.example.test' },
-    ownedByCurrentSession: useSessionStore((state) => state.currentSessionId === 'live'),
-    managedTabIsOther: false,
-    browserSurfaceSessionId: null,
-    browserSurfaceTitle: null,
-    browserSurfaceOrigin: null,
-    computerSurface: null,
-    readinessItems: [],
-    blocked: false,
-    repairActions: [],
-    busyActionKind: null,
-    actionError: null,
-    refresh: async () => {},
-    probePermissions: async () => {},
-    runRepairAction: async () => {},
-  }),
-}));
 
 vi.mock('../../../src/renderer/hooks/useSurfaceLiveFrames', () => ({
   useSurfaceLiveFrames: () => ({ frame: null, streaming: false, unavailableReason: null }),
@@ -106,6 +86,9 @@ function expectBrowserTab(label: string, title: string, favicon?: string) {
 
 afterEach(() => {
   cleanup();
+  vi.restoreAllMocks();
+  useComposerStore.setState({ browserSessionMode: 'none' });
+  useManagedBrowserOwnerStore.getState().resetManagedBrowserOwnerForTests();
   useSurfaceExecutionStore.getState().reset();
   useSessionStore.setState({ currentSessionId: null });
 });
@@ -114,18 +97,26 @@ describe('workbench browser tab scene', () => {
   it.each([
     ['en', 'Browser', 'The browser Neo drives'],
     ['zh', '浏览器', 'Neo 操作的浏览器'],
-  ] as const)('switches between live, ended, and neutral metadata in %s', (language, neutralLabel, neutralTitle) => {
+  ] as const)('switches between live, ended, and neutral metadata in %s', async (language, neutralLabel, neutralTitle) => {
     useAppStore.setState({
       language,
       workbenchTabs: ['browser'],
       activeWorkbenchTab: 'browser',
       workbenchCollapsed: false,
     });
+    vi.spyOn(ipcService, 'invokeDomain').mockImplementation(async <T,>(_domain: string, action: string) => {
+      const response = action === 'getManagedBrowserSession'
+        ? { running: true, sessionId: 'live-browser', tabCount: 1, activeTab: liveTab }
+        : undefined;
+      return response as T;
+    });
+    useComposerStore.setState({ browserSessionMode: 'managed' });
     useSessionStore.setState({ currentSessionId: 'live' });
     // A read-only snapshot may still report the last running state after a restart.
     seedSnapshot('running', true);
     render(<WorkbenchTabs><BrowserAgentWindow /></WorkbenchTabs>);
 
+    await waitFor(() => expect(screen.getByTestId('rail-tab-favicon')).toBeTruthy());
     expectBrowserTab(liveTab.title, liveTab.url, liveTab.faviconUrl);
     const address = screen.getByTestId<HTMLInputElement>('browser-agent-window-address-input');
     expect(address.disabled).toBe(false);
@@ -133,8 +124,8 @@ describe('workbench browser tab scene', () => {
     act(() => useSessionStore.setState({ currentSessionId: 'ended' }));
     expect.soft(screen.queryByTestId('browser-agent-window-terminal-summary')).not.toBeNull();
     expectBrowserTab('Vercel deployment', 'https://vercel.com');
-    expect(screen.getByTestId('browser-agent-window-foreign')).toBeTruthy();
-    expect(address.disabled).toBe(true);
+    expect.soft(screen.queryByTestId('browser-agent-window-foreign')).not.toBeNull();
+    expect.soft(address.disabled).toBe(true);
 
     act(() => seedSnapshot('completed', false));
     expectBrowserTab(neutralLabel, neutralTitle);

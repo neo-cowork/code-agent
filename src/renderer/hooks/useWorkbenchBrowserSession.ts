@@ -835,9 +835,8 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
     repairActions,
     busyActionKind,
     actionError,
-    // 有 surface 会话就是本会话的（选择器已按 conversationId 收窄），这是 host 侧真归属；
-    // 没有时才退回 renderer 记账的猜测值。
-    ownedByCurrentSession: Boolean(browserSurfaceSessionId)
+    // A persisted running projection describes history and cannot prove live ownership.
+    ownedByCurrentSession: Boolean(browserSurfaceSession && browserSurfaceSession.source !== 'persisted')
       || !managedSession.running
       || managedOwnerSessionId === currentSessionId,
     browserSurfaceSessionId,
