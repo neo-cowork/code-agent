@@ -3,7 +3,7 @@ import type {
   SurfaceExecutionEventV1,
   SurfaceTargetRefV1,
 } from '../../../shared/contract/surfaceExecution';
-import { isSurfaceExecutionEventV1 } from '../../../shared/contract/surfaceExecution';
+import { isComputerInputLockEvent, isSurfaceExecutionEventV1 } from '../../../shared/contract/surfaceExecution';
 import { projectLegacyBrowserComputerResultToSurfaceEventV1 } from '../../../shared/utils/surfaceExecutionProjection';
 import { sanitizeSurfaceExecutionEventV1 } from '../../../shared/utils/surfaceExecutionRedaction';
 
@@ -114,22 +114,17 @@ export function attachSurfaceExecutionResultProjection(input: {
     startedAt: input.startedAt,
     completedAt: input.completedAt,
   });
-  const terminalEvent = existingEvents.length > 0
+  const action = existingEvents.findLast((event) => !isComputerInputLockEvent(event));
+  const terminalEvent = action
     ? sanitizeSurfaceExecutionEventV1({
-        ...existingEvents[existingEvents.length - 1],
-        evidenceRefs: Array.from(new Set([
-          ...existingEvents[existingEvents.length - 1].evidenceRefs,
-          ...projected.evidenceRefs,
-        ])),
-        artifactRefs: Array.from(new Set([
-          ...existingEvents[existingEvents.length - 1].artifactRefs,
-          ...projected.artifactRefs,
-        ])),
+        ...action,
+        evidenceRefs: Array.from(new Set([...action.evidenceRefs, ...projected.evidenceRefs])),
+        artifactRefs: Array.from(new Set([...action.artifactRefs, ...projected.artifactRefs])),
       })
     : projected;
-  const events = existingEvents.length > 0
-    ? [...existingEvents.slice(0, -1), terminalEvent]
-    : modeEvent ? [modeEvent, terminalEvent] : [terminalEvent];
+  const events = action
+    ? existingEvents.map((event) => event === action ? terminalEvent : event)
+    : [...existingEvents, ...(modeEvent ? [modeEvent] : []), terminalEvent];
   return {
     ...input.result,
     metadata: {

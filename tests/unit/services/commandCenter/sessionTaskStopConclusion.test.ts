@@ -166,3 +166,25 @@ it.each([
     }
   }
 });
+
+it.each([
+  ['任务失败率已降到 0%，报告已交付。', 'completed'],
+  ['抓取失败的页面已经全部重试成功。', 'completed'],
+  ['上次成功了，但这次提交失败了。', 'failed'],
+  ['任务失败，文件没有生成。', 'failed'],
+  ['任务失败：上次登录已过期', 'failed'],
+  ['无法打开之前的链接', 'failed'],
+  ['无法获取上次保存的报表', 'failed'],
+  ['任务失败是因为上次登录已过期', 'failed'],
+  ['任务失败的原因是网站要求登录', 'failed'],
+  ['任务失败，上次登录已过期', 'failed'],
+  ['任务未完成，已修复 2 个问题，还剩 3 个', 'failed'],
+  ['任务失败，登录问题已解决，但提交按钮点不了', 'failed'],
+  ['抓取失败因为网站要求登录', 'failed'],
+  ['任务失败原因：网站要求登录', 'failed'],
+  ['任务失败原因已修复，结果已交付', 'completed'],
+  ['抓取失败（HTTP 403）', 'failed'],
+  ['第一次提交失败了，重试后已恢复', 'completed'],
+])('scopes a terminal claim to the current result: %s', (detail, expected) => {
+  expect(resolveStoppedTaskOutcome({ status: 'completed', detail, requestedFileDelivered: detail.includes('交付') }).status).toBe(expected);
+});

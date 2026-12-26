@@ -72,6 +72,7 @@ export function createProtocolSubagentExecutionContext(
   return {
     runId: ctx.spawnParentRunId ?? ctx.runId,
     sourceMessageId: ctx.sourceMessageId,
+    spawnNamingUserPrompt: ctx.spawnNamingUserPrompt,
     sessionId: ctx.sessionId,
     workspace: ctx.workspace,
     workspaceScope: ctx.workspaceScope,
