@@ -488,6 +488,12 @@ describe('live model catalog cache via handleDiscoverModels', () => {
 
   it.each([
     {
+      provider: 'custom-gemini',
+      excluded: ['lyria-4', 'gemini-nano-banana-3', 'gemini-omni-1.1-flash', 'gemini-omni-1.2-flash']
+        .flatMap(id => ['', ':batch', ':free', ':tee'].map(suffix => `~google/${id}${suffix}`)),
+      chat: ['~google/gemini-flash-latest'],
+    },
+    {
       provider: 'custom-openrouter',
       excluded: [
         'google/lyria-4', 'google/lyria-3-pro-preview', 'google/gemini-nano-banana-3',
@@ -527,7 +533,7 @@ describe('live model catalog cache via handleDiscoverModels', () => {
       baseUrl: 'https://catalog.test/v1',
       apiKey: 'test-catalog',
       liveCatalog: true,
-      ...(provider.startsWith('custom-') ? { includeAllModels: true } : {}),
+      ...(provider.startsWith('custom-') && provider !== 'custom-gemini' ? { includeAllModels: true } : {}),
     };
     const live = await handleDiscoverModels(payload);
     // Simulate a catalog written before the filter was tightened.

@@ -38,7 +38,7 @@ const NON_CHAT_MODEL_ID_PATTERN =
   /embed|embedding|rerank|tts|audio|whisper|speech|cogvideo|cogview|dall-?e|stable-diffusion|midjourney|ideogram|recraft|seedream|kolors|(?:^|[/\s_-])(bge|asr|realtime|transcribe|transcription|flux|imagen|wanx|sdxl)(?:[/\s_.-]|$)/i;
 
 const NON_CHAT_RELAY_MODEL_ID_PATTERN =
-  /^(?:google\/)?(?:lyria-|gemini-nano-banana-|gemini-omni-1\.[12]-flash$)/;
+  /^(?:~?google\/)?(?:lyria-|gemini-nano-banana-|gemini-omni-1\.[12]-flash$)/;
 
 const KNOWN_NON_CHAT_MODEL_IDS = new Set<string>([
   QWEN_OMNI_REALTIME_TRANSCRIPTION_MODEL.toLowerCase(),
