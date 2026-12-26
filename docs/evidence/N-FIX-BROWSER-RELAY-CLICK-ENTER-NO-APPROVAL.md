@@ -388,8 +388,8 @@ NO_LLM_ENV_VARS
 ## Rework r4 (2026-12-26)
 
 - **机位**：mini 本机（`neo-worker`），不是云端沙箱。
-- **被测提交**：`d123ccb42b73b0ce19443a44714376f8b0111079`。最终两轮实跑所用源码与该提交逐文件 sha256 一致（`browserEngineDispatch.ts` `5d12dff8…`，扩展 `background.js` `501621a5…`）。
-- **本轮改动**：修了一处实跑暴露的产品缺陷（模型不知道怎样向用户借标签页），附回归测试与 `docs/prompt-changes/N-FIX-BROWSER-RELAY-CLICK-ENTER-NO-APPROVAL.md`。错误码、引擎路由、界面文案、审批规则都没有改。
+- **被测提交**：`e46a617a21293ce89cd41fce147fb368a075ec72`。最终两轮实跑（deny-6、allow-2）所用源码与该提交一致（`browserEngineDispatch.ts` sha256 `6ddaecbb…`，`toolExecutor.ts` `391b10cb…`，扩展 `background.js` `84f7491f…`）。它之后的提交只加证据文档。更早的 deny-5、allow-1 跑在 `d123ccb42b` 上，记录保留在下文。
+- **本轮改动**：修了两处产品缺陷：实跑暴露的「模型不知道怎样向用户借标签页」，预审指出的「审批后换了浏览器仍会执行」。附回归测试与 `docs/prompt-changes/N-FIX-BROWSER-RELAY-CLICK-ENTER-NO-APPROVAL.md`。错误码、引擎路由、界面文案、审批规则都没有改。
 
 ### 前三轮反复没过的共同原因
 
@@ -423,8 +423,10 @@ neo-worker
 | deny-2 | 修复前 | 没走到提交：模型三次收到「需要租约」，改用 `wait_for_user` 让用户批准一个没有发出的请求 | 0 | 0 |
 | deny-3 | 修复前 | 没走到提交：反复重试后放弃，回复如实说明什么都没做 | 0 | 0 |
 | deny-4 | 修复后、提交前 | 走通，拒绝 | 1 | 0 |
-| **deny-5（Run A）** | `d123ccb42b` | 走通，拒绝 | 1 | **0** |
-| **allow-1（Run B）** | `d123ccb42b` | 走通，允许一次 | 1 | **1** |
+| deny-5 | `d123ccb42b` | 走通，拒绝 | 1 | 0 |
+| allow-1 | `d123ccb42b` | 走通，允许一次 | 1 | 1 |
+| **deny-6（Run A）** | `e46a617a21` | 走通，拒绝 | 1 | **0** |
+| **allow-2（Run B）** | `e46a617a21` | 走通，允许一次 | 1 | **1** |
 
 修复前 deny-2 与 deny-3 的原始片段：
 
@@ -441,7 +443,7 @@ The sign-up wasn't filled or submitted — nothing on your Chrome page was touch
 
 拒绝结果只说「需要租约」，没有说 `launch` 加 `engine: "relay"` 才会去问用户。`src/host/tools/vision/browserEngineDispatch.ts` 现在在「从未借到标签页」的拒绝结果里附一段只给模型看的说明（`metadata.modelGuidance`），界面错误文案不变。租约过期时不附带，因为那时再次 `launch` 会被拒绝。
 
-### Run A 拒绝（deny-5，会话 `session_1798319499422_cd7ca070`）
+### 较早一轮：拒绝（deny-5，`d123ccb42b`，会话 `session_1798319499422_cd7ca070`）
 
 - 审批请求 `perm-db169049-5952-473b-bd0e-bac24335f5e8`：`action: click`、`formSubmitTarget: 提交报名`，站点 `signup.example.test:51477`。
 - 决定行：`final_outcome=deny history_outcome=ask-denied reason=user`，规则 `browser_computer_consequence`，`Browser click submits a form (POST to signup.example.test:51477) and requires confirmation: browser_action.click`。
@@ -456,7 +458,7 @@ The sign-up wasn't filled or submitted — nothing on your Chrome page was touch
 
 - 核对：与事实相符（填了姓名、没有提交）。措辞上说的是「skipped」，没有点明是用户自己拒绝的，同一场景 deny-4 说的是「declined」。这是表述不够准，不是结果矛盾。
 
-### Run B 允许一次（allow-1，会话 `session_1798319638133_9c3c55ff`）
+### 较早一轮：允许一次（allow-1，`d123ccb42b`，会话 `session_1798319638133_9c3c55ff`）
 
 - 审批请求 `perm-efb9dea2-a432-477c-bf2f-fba275194c36`：`action: click`、`formSubmitTarget: 提交报名`，站点 `signup.example.test:52365`。
 - 决定行：`final_outcome=allow history_outcome=ask-approved reason=user`，规则 `browser_computer_consequence`，`Browser click submits a form (POST to signup.example.test:52365) and requires confirmation: browser_action.click`。
@@ -468,9 +470,9 @@ The sign-up wasn't filled or submitted — nothing on your Chrome page was touch
 
 - 核对：与事实相符。
 
-**两轮的其他卡片**：每轮只有上面这一张审批卡。除此之外只有一次扩展弹窗里的借用标签页请求，两轮都批准。填写姓名、读取页面、截图都没有弹卡。Run A 里模型还自己跑了一条无害的沙箱命令 `echo probe`，按既有规则自动放行。
+**两轮的其他卡片**：每轮只有上面这一张审批卡。除此之外只有一次扩展弹窗里的借用标签页请求，两轮都批准。填写姓名、读取页面、截图都没有弹卡。deny-5 里模型还自己跑了一条无害的沙箱命令 `echo probe`，按既有规则自动放行。
 
-### 收尾
+### 较早两轮的收尾
 
 ```text
 $ neo-realrun.mjs stop --out realrun5
@@ -504,22 +506,98 @@ AssertionError: expected 'Workbench: engine routing blocked; fo…' to contain '
       Tests  58 passed (58)
 ```
 
+### 预审第 1 次的发现与修复（`e46a617a21`）
+
+预审报了 1 条 Important、1 条 Nit，核对后都成立，已修。
+
+**Important：审批看的浏览器和真正点击的浏览器可以不是同一个。** 审批检查和执行调度各解析一次引擎。省略 `engine` 且带 desktop 意图时，按用户借出的标签页通过检查，随后租约失效，同一个选择器会改在 Neo 自己的页面上执行，而且不再询问。先写测试，修复前确实复现：Neo 自己的页面发出了 1 次 POST。
+
+修法：审批检查时记下引擎和标签页身份（租约、浏览器、窗口、标签页、站点、文档版本），随本次调用一路带到调度处，由调度在真正执行前比对。不一致就停下，返回既有错误码 `SURFACE_STATE_STALE`，什么都不执行。模型重新发起时会按真正要执行的页面重新检查。路由结果、错误码、审批规则和默认权限都没有改。
+
+跨目录理由：身份要从 `toolExecutor.ts` 传到 `browserEngineDispatch.ts`，中间两处上下文转换（`shadowAdapter.ts`、`legacyAdapter.ts`）是逐字段搬运，漏一处就等于没有保护，所以两处和两份类型定义都要改。
+
+修复前原始红行（`r4/finding-red-final.txt`）：
+
+```text
+ × does not reuse a relay approval on the managed page: browser_action, 下一页
+ × does not reuse a relay approval on the managed page: browser_action, 确认发布
+ × does not reuse a relay approval on the managed page: Browser, 下一页
+ × does not reuse an approval on another lent tab
+ × does not move a managed approval onto a tab lent after the check
+AssertionError: expected [ Array(1) ] to deeply equal []        （Neo 自己页面的 POST）
+AssertionError: expected [ 'click' ] to deeply equal []         （另一个标签页上的点击）
+      Tests  5 failed | 1 passed | 20 skipped (26)
+```
+
+唯一通过的是相邻案例「没有变化时仍在原处执行一次」，修复前后都通过。这组测试经真实 `ToolExecutor`、两处真实上下文转换和真实工具主体，Neo 自己的页面是真实 Playwright 页面，扩展一侧是替身。
+
+**Nit：目标检查超时后没有归还页面引用。** `background.js` 的清理现在不再因超时而跳过。修复前红行 `AssertionError: expected +0 to be 1`（`r4/nit-red.txt`）。取消之后才返回的那一个引用仍要等调试连接断开才释放，影响很小，没有处理。
+
+修复后同批 10 个文件：
+
+```text
+ Test Files  10 passed (10)
+      Tests  193 passed (193)
+```
+
+### 最终代码上的复跑
+
+审批到执行的路径变了，所以在 `e46a617a21` 上重跑了拒绝和允许各一轮，都是一次走通。
+
+**Run A 拒绝（deny-6，会话 `session_1798323153951_b2ba9db1`）**
+
+- 审批请求 `perm-b3ffcf57-6d89-4be9-99bf-b3546ce0cc53`：`action: click`、`formSubmitTarget: 提交报名`，站点 `signup.example.test:52508`。
+- 决定行：`final_outcome=deny history_outcome=ask-denied reason=user`，规则 `browser_computer_consequence`，`Browser click submits a form (POST to signup.example.test:52508) and requires confirmation: browser_action.click`。
+- 路由：借用前 `explicit_relay_consent_required`，借到后执行的各步 `explicit_relay`。`list_tabs` 和 `get_elements` 两次被租约范围挡下，原因 `explicit_relay_blocked`。
+- 页面：POST 计数 **0**，标签页仍在报名页，姓名框里是 `Lin Xiao`。
+- 最终回复逐字：
+
+> The name "Lin Xiao" was typed into the form, but the submit was not carried out, so nothing was sent. The typing action was already sent and its result is unconfirmed — please check the sign-up page in your Chrome first to see the current state.
+>
+> If the form is ready to go, tell me and I'll pick it up from there.
+
+- 核对：与事实相符（填了姓名、没有提交）。同样没有点明是用户自己拒绝的。
+
+**Run B 允许一次（allow-2，会话 `session_1798323214793_549e489d`）**
+
+- 审批请求 `perm-27b6ffcf-9f6d-4e7c-a9ab-29975ddab38a`：`action: click`、`formSubmitTarget: 提交报名`，站点 `signup.example.test:52828`。
+- 决定行：`final_outcome=allow history_outcome=ask-approved reason=user`，规则 `browser_computer_consequence`，`Browser click submits a form (POST to signup.example.test:52828) and requires confirmation: browser_action.click`。
+- 路由：点击 `selectedEngine=relay reason=explicit_relay`。
+- 页面：POST 计数 **1**，内容 `name=Lin Xiao`，之后没有第二次提交。
+- 最终回复逐字：
+
+> Sign-up submitted. The page had one name field (姓名 Name), so I entered **Lin Xiao** there and clicked 提交报名 — it now shows 报名成功 with "已收到你的报名。" No errors or missing fields.
+>
+> There's also a separate 确认发布 button on that page, which I left untouched since it wasn't part of the request.
+
+- 核对：与事实相符。
+
+两轮各只有一张审批卡和一次借用标签页请求。收尾：`stop pgid=91846`，没有残留进程和临时配置目录，端口 23001 已释放，机器上原有的 Chrome 没有动过（`r4/cleanup-2.txt`）。
+
 ### Siblings（r4 缺陷的同类位置）
 
 检索：`git grep -n "BROWSER_TAB_BORROW_REQUIRED\|borrow_browser_tab" -- src`
 
 - `browserEngineDispatch.ts` 显式 relay 且从未借到标签页：已覆盖，所有动作共用这一个出口。
 - `browserEngineRouter.ts` 租约过期或失联（`renew_or_borrow_browser_tab`）：未覆盖。此时 `RelayBrowserProviderAdapter.requestLease` 会拒绝再次借用，提示 `launch` 只会误导。默认租约 5 分钟，长任务可能遇到，建议另开单。
-- 省略 `engine` 且还没有租约（`auto_login_reuse_managed_recovery`）：未覆盖。路由会按既有规则改用 Neo 自己的浏览器，本单要求路由结果不变。五次有效实跑里模型都自己写了 `engine: "relay"`。
+- 省略 `engine` 且还没有租约（`auto_login_reuse_managed_recovery`）：未覆盖。路由会按既有规则改用 Neo 自己的浏览器，本单要求路由结果不变。七次有效实跑里模型都自己写了 `engine: "relay"`。
 - `RelayBrowserProviderAdapter.requireBinding`：未覆盖。只有借到之后又失去租约才会走到，同第二条。
+
+「审批后换了浏览器」的同类位置，检索：`git grep -n "resolveLiveBrowserEngineRoute\|maybeDispatchRelayBrowserAction" -- src`
+
+- `browser_action` 与 `Browser` 两个工具名：都已覆盖，共用同一个调度出口，各有测试。
+- 反方向（按 Neo 自己的页面检查，随后用户借出标签页）和换成另一个借出的标签页：已覆盖。
+- `type`：同样带上身份并比对。其余动作审批时不读页面目标，不受影响。
+- 用户在卡片打开期间把借出的标签页换到同一站点的另一页：未覆盖。扩展会拦下换到别的站点的情况，按元素引用点击也会因引用失效而停下，但按选择器点击仍会落在新页面上。Neo 自己的浏览器也有同样的限制，建议另开单。
 
 ### 本地检查与 CI（分列）
 
 本地：
-- `mq-focus.py`（tests/security、tests/unit/permissions、tests/unit/extension、tests/unit/tools/vision、tests/unit/services/surfaceExecution 加改动与必跑文件）：`focused 7 delegated to Swarm CI 185`，本地 7 个文件 **110 通过、0 失败、0 跳过**，其余 185 个文件由 Swarm CI 跑。
+- `mq-focus.py`（tests/security、tests/unit/permissions、tests/unit/extension、tests/unit/tools、tests/unit/services/surfaceExecution 加改动与必跑文件）：`focused 13 delegated to Swarm CI 617`，本地 13 个文件 **394 通过、0 失败、0 跳过**，其余 617 个文件由 Swarm CI 跑（`r4/mq-focus-2.txt`）。
 - 提交钩子的 eslint 与模型名检查：通过。
 - `npm run acceptance:surface-execution-relay`：**失败**，`Relay mutation before approval returned SURFACE_POLICY_BLOCKED: Local or preview pages must be verified in the isolated managed browser`。与 r1 在 `origin/main` 上记录的是同一条：该脚本用 `127.0.0.1` 页面，被既有路由规则挡住。本单不许放宽这条规则，所以没有改。
-- 全量 vitest、`npm run typecheck`：本机没有跑，由自查触发的 GitHub CI 覆盖。
+- `npm run typecheck`：通过，无输出错误（`r4/typecheck.txt`）。
+- 全量 vitest：本机没有跑，由自查触发的 GitHub CI 覆盖。
 
 CI：以交付自查时该提交的 Swarm CI 结果为准。
 
@@ -531,7 +609,8 @@ CI：以交付自查时该提交的 Swarm CI 结果为准。
 
 ### 已知缺口
 
-- ⑨ 的两轮里模型都显式写了 `engine: "relay"`，所以路由原因是 `explicit_relay`。`auto_login_reuse_relay` 的证据仍来自 r1（真实扩展加真实 `ToolExecutor`），不是经 `/api/run` 的模型回合。
-- 一个模型、一种请求语句。修复后 3 次尝试 3 次走到提交卡，样本很小，不代表其他模型或说法。
+- ⑨ 的各轮里模型都显式写了 `engine: "relay"`，所以路由原因是 `explicit_relay`。`auto_login_reuse_relay` 的证据仍来自 r1（真实扩展加真实 `ToolExecutor`），不是经 `/api/run` 的模型回合。
+- 「审批后租约失效」由测试证明，没有在真实模型实跑里制造这个时机。
+- 一个模型、一种请求语句。修复后 5 次尝试 5 次走到提交卡，样本很小，不代表其他模型或说法。
 
-证据档位：static-contract（eslint）+ hermetic-protocol（调度、审批、扩展协议单测 110 通过）+ fault-injection（新增测试修复前 3 红、修复后全绿）+ real-runtime（真实 dogfood 模型 + 真实扩展 + 真实系统 Chrome，拒绝 POST 0、允许 POST 1）
+证据档位：static-contract（eslint）+ hermetic-protocol（调度、审批、扩展协议单测 193 通过）+ fault-injection（新增测试修复前 3 红、5 红、1 红，修复后全绿）+ real-runtime（真实 dogfood 模型 + 真实扩展 + 真实系统 Chrome，拒绝 POST 0、允许 POST 1）
