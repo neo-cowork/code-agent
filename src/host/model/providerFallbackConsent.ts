@@ -2,15 +2,20 @@ import { getModelErrorStatus } from '../../shared/modelErrorDiagnostics';
 import { classifyModelEnvBlockerClass, resolveModelNearQuotaResetDueAt } from '../permissions/envAssist/classify';
 import { createLogger } from '../services/infra/logger';
 import { classifyProviderFallbackReason, type ProviderFallbackTarget } from './modelRouterPolicy';
+import type { QuotaWaitSuspendError } from './providers/quotaWaitSuspend';
 import { describeFallbackError, isQuotaWaitSuspendError } from './providers/retryStrategy';
 
 const logger = createLogger('ProviderFallback');
 
 // Keep the failed provider for the ask flow without modifying or wrapping the original error.
-const refusedProviders = new WeakMap<object, string>();
+const refusals = new WeakMap<object, { provider: string; wait?: QuotaWaitSuspendError }>();
+
+export function getRefusedQuotaWait(error: unknown): QuotaWaitSuspendError | undefined {
+  return error && typeof error === 'object' ? refusals.get(error)?.wait : undefined;
+}
 
 export function getRefusedProvider(error: unknown): string | undefined {
-  return error && typeof error === 'object' ? refusedProviders.get(error) : undefined;
+  return error && typeof error === 'object' ? refusals.get(error)?.provider : undefined;
 }
 
 function failureCategory(error: unknown) {
@@ -36,7 +41,7 @@ export function assertCrossProviderFallbackAllowed(failure: unknown, failed: Pro
     ?? (category === 'quota' || category === 'billing' ? 'quota_exhausted' : category === 'rate_limit' ? 'rate_limit' : null);
   if (!blocker) return;
 
-  if (error && typeof error === 'object') refusedProviders.set(error, failed.provider);
+  if (error && typeof error === 'object') refusals.set(error, { provider: failed.provider, wait });
   logger.warn(
     `Cross-provider fallback refused (consent_required): ${failed.provider}/${failed.model} (category=${category}, blocker=${blocker})`,
   );

@@ -13,6 +13,8 @@ import type { VoiceEarlyFirstStepLedger } from './voiceEarlyFirstStepCoordinator
 import type { EarlyFirstStepRetractionKind } from './voiceEarlyFirstStepJev';
 import type { EarlyFirstStepAction } from './voiceEarlyFirstStepPolicy';
 
+type EndCallDecision = 'ready' | 'confirm' | 'continue';
+
 /** 方案 §6.3。share_context 归批 H 的焦点上报（文本焦点，不含像素）。 */
 export type VoiceIntent = { origin?: VoiceToolCallOrigin } & (
   | { kind: 'status' }
@@ -92,6 +94,7 @@ export interface VoiceDispatchBinding {
    * 模型答「好，通话已挂断」——而日志里 `reason: client-end` 说明是用户自己点的 X，
    * 模型只是嘴上说。语音层此前压根没有挂断这个动作，这是第二例「说了没做」。
    */
+  endCallDecision?: () => EndCallDecision;
   onEndCall: () => void;
   /**
    * 发言人协议（W6-1）：一件活落 done/failed 时「该念哪句、以谁的身份念」。
@@ -133,6 +136,7 @@ export interface LedgerState {
   onFailed: (item: VoiceWorkItem) => void;
   /** 终态回流；与 emit 同寿命，挂断置 null。 */
   narrate: ((narration: VoiceWorkNarration) => void) | null;
+  endCallDecision?: () => EndCallDecision;
   endCall: () => void;
   items: Map<string, VoiceWorkItem>;
   slots: VoiceTaskSlotLedger;

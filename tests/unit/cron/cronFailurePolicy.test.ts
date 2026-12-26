@@ -643,3 +643,7 @@ describe('notifyCronJobDisabled：停用通知载荷带 jobId（三种原因）'
     });
   });
 });
+
+it('counts a failed shell command even when it quotes an admission event', () => {
+  expect(classifyCronFailure('Command failed: grep "cancelled while waiting" app.log')).toBe('transient');
+});
