@@ -65,6 +65,7 @@ import { settleModelEnvBlockedInference } from '../../../../../src/host/agent/ru
 import { clearExhaustedProvidersForRun, pickAvailableModel, resolveRunModelConfig } from '../../../../../src/host/agent/orchestrator/modelConfigResolver';
 import { finalizeOrParkDurableRun } from '../../../../../src/host/agent/orchestrator/durableRunTerminal';
 import { clearEnvBlockedNote, peekEnvBlockedNote } from '../../../../../src/host/agent/runtime/envBlockedTurn';
+import { classifyModelEnvBlockerClass } from '../../../../../src/host/permissions/envAssist/classify';
 import { quotaSuspendErrorFor } from '../../../../../src/host/model/providers/retryStrategy';
 import { clearQuotaWaitNote, peekQuotaWaitDueAt } from '../../../../../src/host/agent/runtime/contextAssembly/quotaWaitTurn';
 import { getApplicationRunRegistry, resetApplicationRunRegistryForTests } from '../../../../../src/host/app/applicationRunRegistry';
@@ -329,6 +330,19 @@ describe('N-ENV-ASSIST-S6 model ask flow (layered production path)', () => {
     expect(peekEnvBlockedNote(runId)).toEqual({ class: 'quota_exhausted', target: 'deepseek' });
     expect(events.filter(event => event.type === 'env_assist_notice')).toHaveLength(1);
     expect(mockInferenceViaAiSdk).toHaveBeenCalledTimes(2);
+  });
+
+  it('binds quota waits to their original candidate error, never to another 503', () => {
+    const quota = Object.assign(new Error('quota exceeded'), { statusCode: 503, retryAfterMs: 120000 });
+    const gateway = Object.assign(new Error('service unavailable'), { statusCode: 503, retryAfterMs: 120000 });
+    const now = Date.now();
+    const wait = quotaSuspendErrorFor(quota, now);
+    const transient = quotaSuspendErrorFor(gateway, now);
+    if (!wait || !transient) throw new Error('Expected two suspendable waits');
+    expect(classifyModelEnvBlockerClass(quota, now, wait)).toBe('quota_exhausted');
+    expect(classifyModelEnvBlockerClass(gateway, now, wait)).toBeNull();
+    expect(classifyModelEnvBlockerClass(gateway, now, transient)).toBeNull();
+    expect(classifyModelEnvBlockerClass(gateway, now)).toBeNull();
   });
 
   it('parks on 402 without calling fallback, stays parked until user clicks confirm, then switches override and continues same run', async () => {

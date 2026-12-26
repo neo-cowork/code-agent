@@ -57,7 +57,20 @@ export function truncateMiddle(
 
 // 错误感知截断（借鉴 MiMoCode tool/truncate.ts 的设计）：
 // 截断前扫描输出尾部找错误模式，命中则头 70%/尾 30% 分配预算保住报错信息。
-const ERROR_PATTERN = /error|exception|failed|fatal|traceback|panic|exit code/i;
+function hasErrorEvent(tail: string): boolean {
+  return tail.split('\n').some((line) => {
+    const fields = line.toLowerCase().split(/[\s,|:;()[\]]+/);
+    return fields.some((field, index) => {
+      if (field === 'failed' || field === 'error' || field === 'errors') {
+        const count = fields[index - 1];
+        return !count || !Number.isFinite(Number(count)) || Number(count) > 0;
+      }
+      if (field === 'exit' && fields[index + 1] === 'code') return Number(fields[index + 2]) !== 0;
+      return field.endsWith('error') || field.endsWith('exception')
+        || ['fatal', 'traceback', 'panic', 'panicked'].includes(field);
+    });
+  });
+}
 const TAIL_SCAN_CHARS = 2048;
 const ERROR_AWARE_HEAD_RATIO = 0.7;
 
@@ -72,7 +85,7 @@ const ERROR_AWARE_HEAD_RATIO = 0.7;
 export function truncateMiddleErrorAware(text: string, maxLength: number): string {
   if (text.length <= maxLength) return text;
   const tailScan = text.length > TAIL_SCAN_CHARS ? text.slice(-TAIL_SCAN_CHARS) : text;
-  const headRatio = ERROR_PATTERN.test(tailScan) ? ERROR_AWARE_HEAD_RATIO : 0.5;
+  const headRatio = hasErrorEvent(tailScan) ? ERROR_AWARE_HEAD_RATIO : 0.5;
   return truncateMiddle(text, maxLength, headRatio);
 }
 
