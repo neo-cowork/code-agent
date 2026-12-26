@@ -1,6 +1,6 @@
 # N-FIX-PPT-PREVIEW-DELIVERABLE-CHECK
 
-Pull request 5337, branch `mq/fix-ppt-preview-deliverable-check`. Product code and tests under check: `ef5e16b4a04b6deafd6db65342db453aee9d1c4c`, on top of `origin/main` at `c28f957913`. Later commits on the branch only correct two code comments and update this file. All counts, log lines and real runs below come from that commit unless a line says otherwise.
+Pull request 5337, branch `mq/fix-ppt-preview-deliverable-check`. Product code and tests under check: `ef5e16b4a04b6deafd6db65342db453aee9d1c4c`, on top of `origin/main` at `c28f957913`. Later commits on the branch only correct two code comments, add a missing field to one test (`d6faf71e0b`) and update this file. All counts, log lines and real runs below come from that commit unless a line says otherwise.
 
 ## What changed
 
@@ -542,7 +542,8 @@ Host log of `en6-named`:
 | `eslint` on the changed files | 0 errors |
 | `check-copy`, `host-chinese-error-ratchet`, `attention-budget-ratchet`, snapshot replay sync | Passed |
 | `npm run build:renderer` | Exit 0 |
-| Type check, full test suite | Not run here for this commit. Left to CI |
+| Full test suite on GitHub (Swarm CI, precheck of `6f5c635a49`) | All six test shards, the end-to-end job and the sandbox job passed. The smoke job failed on one type error in the new test file, fixed in `d6faf71e0b` |
+| Type check, full test suite for the last commit | Left to CI |
 
 On an earlier commit of this round (`7ca65bf562`), `tests/integration/session/assistantCorrelationCoverage.test.ts` hit its 30-second limit on this busy machine. With a longer limit in a temporary copy it passed 2 of 2, so CI has to confirm it.
 
