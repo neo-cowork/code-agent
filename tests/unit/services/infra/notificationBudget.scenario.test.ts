@@ -59,6 +59,28 @@ describe('notification budget one-hour replay', () => {
     vi.useRealTimers();
   });
 
+  it('routes a local shell failure by job during the quiet window without echoing stderr', () => {
+    const shell: CronJobDefinition = {
+      ...definition, id: 'local-check', name: '核对库存', action: { type: 'shell', command: 'wc -l input.txt' },
+    };
+    const gate = new CronFailureNoticeGate();
+    const failed = {
+      ...execution('failed'), jobId: shell.id, sessionId: undefined,
+      error: 'Command failed: wc -l /private/fixture/inventory.txt: No such file or directory',
+    };
+    notifyCronAgentExecution(definition, execution('completed', {}), gate);
+    notifyCronAgentExecution(shell, { ...failed, status: 'completed' }, gate);
+    notifyCronAgentExecution(shell, { ...failed, status: 'cancelled' }, gate);
+    expect(notificationService.getRecentNotifications()).toHaveLength(1);
+    notifyCronAgentExecution(shell, failed, gate);
+    notifyCronAgentExecution(shell, failed, gate);
+    const entries = notificationService.getRecentNotifications();
+    expect(entries).toHaveLength(2);
+    expect(entries[1]).toMatchObject({ type: 'task_failed', jobId: shell.id });
+    expect(entries[1]?.title).toContain(shell.name);
+    expect(JSON.stringify(entries[1])).not.toContain('inventory.txt');
+  });
+
   it('folds 20 ordinary completions while urgent and failed results arrive immediately', () => {
     const sources = ['role-a', 'role-b', 'role-c', 'cron-a', 'cron-b', 'cron-c', 'cron-d'];
     for (let index = 0; index < 20; index += 1) {
