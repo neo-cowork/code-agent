@@ -10,8 +10,12 @@ const transport = vi.hoisted(() => ({
   onError: null as null | ((code: string, message: string) => void),
 }));
 
+const dashscope = vi.hoisted(() => ({
+  apiKey: 'test-key' as string | undefined,
+}));
+
 vi.mock('../../../../src/host/services/media/imageGenerationService', () => ({
-  getDashscopeApiKey: () => 'test-key',
+  getDashscopeApiKey: () => dashscope.apiKey,
 }));
 vi.mock('../../../../src/host/services/speech/gummyRealtimeTransport', () => ({
   connectGummyRealtime: transport.connect,
@@ -49,6 +53,7 @@ function events(client: FakeClient) {
 describe('dictationStreamService', () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    dashscope.apiKey = 'test-key';
     transport.onTranscript = null;
     transport.onError = null;
     transport.connect.mockImplementation(async (options: {
@@ -63,6 +68,23 @@ describe('dictationStreamService', () => {
         close: transport.close,
       };
     });
+  });
+
+  it('未配置 DashScope API Key 时发送结构化 missingCredential 且不含中文', async () => {
+    dashscope.apiKey = undefined;
+    const client = new FakeClient();
+    await attachDictationClient(client as never);
+
+    expect(events(client)).toEqual([
+      {
+        type: 'error',
+        code: 'SPEECH_NO_CHANNEL',
+        missingCredential: 'dashscope',
+        message: 'DashScope API key is not configured',
+      },
+    ]);
+    expect(client.sent[0]).not.toMatch(/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/);
+    expect(hasActiveDictationStream()).toBe(false);
   });
 
   it('客户端二进制帧透传到上游', async () => {

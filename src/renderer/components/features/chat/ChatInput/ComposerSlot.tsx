@@ -33,7 +33,7 @@ interface SlotEntryProps {
 export function SlotEntry({ id, active, children }: SlotEntryProps) {
   if (!(id in COMPOSER_SLOT_LAYER)) {
     throw new Error(
-      `[ComposerSlot] 占用者 "${String(id)}" 未在 COMPOSER_SLOT_LAYER 登记层级，进不了输入框上方那一格`,
+      `[ComposerSlot] Entry "${String(id)}" has no registered layer in COMPOSER_SLOT_LAYER.`,
     );
   }
   const mountGated = active !== undefined;
@@ -41,7 +41,7 @@ export function SlotEntry({ id, active, children }: SlotEntryProps) {
     // L2 的互斥表读的是 inProgress，挂载点写进 slotActive 不会被它看见——那样只会
     // 静默地永远不显示。宁可现在报错，也不留一个「登记了却看不见」的哑口。
     throw new Error(
-      `[ComposerSlot] L2 进行中层占用者 "${String(id)}" 的活跃态必须走 useRegisterComposerInProgress（互斥表在那里），不能由挂载点传 active`,
+      `[ComposerSlot] L2 entry "${String(id)}" must use useRegisterComposerInProgress instead of passing active.`,
     );
   }
   useRegisterComposerSlotOccupant(id, active ?? false, mountGated);
@@ -67,8 +67,8 @@ export function ComposerSlot({ children }: { children: React.ReactNode }) {
   React.Children.forEach(children, (child) => {
     if (!React.isValidElement(child) || child.type !== SlotEntry) {
       throw new Error(
-        '[ComposerSlot] 输入框上方那一格只渲染 <SlotEntry id>：新占用者必须声明身份与层级，'
-        + '层级登记在 composerNoticeStore 的 COMPOSER_SLOT_LAYER',
+        '[ComposerSlot] Only <SlotEntry id> is rendered above the composer. New entries must declare an ID and layer. '
+        + 'Register layers in composerNoticeStore.COMPOSER_SLOT_LAYER.',
       );
     }
   });
