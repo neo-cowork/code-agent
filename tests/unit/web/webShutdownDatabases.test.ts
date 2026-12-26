@@ -1,14 +1,15 @@
 vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
-import { existsSync, mkdtempSync, rmSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, readFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
 import { closeAllDatabaseConnections } from '../../../src/web/webShutdownDatabases';
 
 const state = vi.hoisted(() => ({ db: null as Database.Database | null, trust: vi.fn(), afterClose: vi.fn() }));
 vi.mock('../../../src/host/services/core/databaseService', () => ({
-  getDatabase: () => ({ getDb: () => state.db, close: () => { state.db!.close(); state.afterClose(); } }),
+  getDatabase: () => ({ close: () => { state.db?.close(); state.db = null; state.afterClose(); } }),
 }));
 vi.mock('../../../src/host/security/folderTrustService', () => ({
   closeFolderTrustService: () => state.trust(),
@@ -22,6 +23,11 @@ function open(file: string, readonly = false) {
   handles.push(db);
   return db;
 }
+function checkpoint(file: string) {
+  const code = readFileSync('src-tauri/src/windows_checkpoint.cjs', 'utf8');
+  return spawnSync(process.execPath, ['-e', code, '--', resolve('node_modules/better-sqlite3'), file]);
+}
+
 function setup() {
   const file = join(dir, String(++sequence));
   const db = state.db = open(file);
@@ -48,7 +54,7 @@ it('leaves checkpoint to the last writable connection and preserves committed ro
     writerOpen = db.open;
     reader.close();
   });
-  await closeAllDatabaseConnections('win32');
+  await closeAllDatabaseConnections();
   expect(writerOpen).toBe(true);
   expect(existsSync(file + '-wal')).toBe(false);
   expect(existsSync(file + '-shm')).toBe(false);
@@ -57,7 +63,8 @@ it('leaves checkpoint to the last writable connection and preserves committed ro
 
 it('leaves a live reader and its WAL intact during shutdown', async () => {
   const { reader, file } = setup();
-  await closeAllDatabaseConnections('win32');
+  await closeAllDatabaseConnections();
+  expect(checkpoint(file).status).toBe(2);
   expect(existsSync(file + '-wal')).toBe(true);
   expect(reader.prepare('SELECT count(*) FROM t').pluck().get()).toBe(1);
   reader.close();
@@ -71,9 +78,16 @@ it('allows SQLite to checkpoint if the last reader released immediately after th
     reader.close();
     leftWal = existsSync(file + '-wal');
   });
-  await closeAllDatabaseConnections('win32');
+  await closeAllDatabaseConnections();
   expect(leftWal).toBe(true);
+  expect(checkpoint(file).status).toBe(0);
   expect(existsSync(file + '-wal')).toBe(false);
   expect(existsSync(file + '-shm')).toBe(false);
   expect(open(file).prepare('SELECT count(*) FROM t').pluck().get()).toBe(2);
+});
+
+it('never creates a database when no WAL exists', () => {
+  const file = join(dir, 'missing');
+  expect(checkpoint(file).status).toBe(0);
+  expect(existsSync(file)).toBe(false);
 });
