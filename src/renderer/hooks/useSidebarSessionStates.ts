@@ -6,8 +6,9 @@ import { useTaskStore } from '../stores/taskStore';
 export function useSidebarSessionStates() {
   const states = useTaskStore((state) => state.sessionStates);
   const sessions = useSessionStore((state) => state.sessions);
-  const revision = useSyncExternalStore(subscribeFailedSends, getFailedSendRevision);
+  const revision = useSyncExternalStore(subscribeFailedSends, getFailedSendRevision, () => 0);
   return useMemo(() => {
+    if (typeof window === 'undefined') return states;
     const merged = { ...states };
     for (const session of sessions) {
       if (hasProjectTrustFailure(session.id)) merged[session.id] = { status: 'error' };
