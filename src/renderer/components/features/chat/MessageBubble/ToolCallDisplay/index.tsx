@@ -16,8 +16,7 @@ import { ToolHeader } from './ToolHeader';
 import { ResultSummary } from './ResultSummary';
 import { McpAppFrame, readMcpAppLink } from './McpAppFrame';
 import { ToolDetails } from './ToolDetails';
-import { ImageResultDisplay } from './ToolResultMediaDisplays';
-import { readSubagentResultImages } from '@shared/contract/subagentResultImage';
+import { SubagentImagePreviews } from './SubagentImagePreviews';
 import { getStatusColor, type ToolStatus } from './styles';
 import {
   buildBrowserComputerActionPreview,
@@ -453,12 +452,7 @@ export function ToolCallDisplay({
 
       {delegationPresentation && !declined && <DelegationReceipt presentation={delegationPresentation} />}
 
-      {toolCall.result?.success && readSubagentResultImages(toolCall.result.metadata?.images).map((image) => (
-        <figure key={image.path} className="ml-6 mt-2">
-          <ImageResultDisplay imagePath={image.path} alt={image.alt} />
-          {image.caption && <figcaption className="text-xs text-zinc-500">{image.caption}</figcaption>}
-        </figure>
-      ))}
+      <SubagentImagePreviews toolCall={toolCall} />
 
       {!delegationPresentation && actionPreview && (
         <BrowserComputerActionPreviewLine preview={actionPreview} />
