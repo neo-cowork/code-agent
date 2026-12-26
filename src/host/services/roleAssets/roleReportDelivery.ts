@@ -43,6 +43,7 @@ export class RoleReportDelivery {
   constructor(private db: Database.Database, private channels: Channels) {
     db.exec(`
       CREATE TABLE IF NOT EXISTS role_report_dm(target TEXT PRIMARY KEY, account TEXT, chat TEXT, sender TEXT);
+      CREATE TABLE IF NOT EXISTS role_report_private_chat(chat TEXT PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS role_report_binding(role TEXT PRIMARY KEY, target TEXT, generation TEXT);
       CREATE TABLE IF NOT EXISTS role_report_outbox(
         report TEXT PRIMARY KEY, target TEXT, generation TEXT, role TEXT, body TEXT, state TEXT,
@@ -109,6 +110,8 @@ export class RoleReportDelivery {
       const sender = message.sender.id;
       if (message.channelId !== account || message.ingressAuth !== 'paired' || message.sender.isBot
         || message.context.chatType !== 'p2p' || !chat || !sender) return;
+      // That this chat is one person's stays true after it is revoked, or if it is never confirmed.
+      this.db.prepare('INSERT OR IGNORE INTO role_report_private_chat(chat) VALUES(?)').run(chat);
       const target = this.configured(account, chat, sender);
       if (target && this.adapter({ account, chat, target, sender })) {
         const result = this.db.prepare('INSERT OR IGNORE INTO role_report_dm(target,account,chat,sender) VALUES(?,?,?,?)')
@@ -128,6 +131,7 @@ export class RoleReportDelivery {
           if (this.configured(pair.account, pair.chat, pair.sender) === pair.target) continue;
           this.db.prepare("UPDATE role_report_outbox SET state='revoked',body=NULL WHERE target=? AND state='pending'").run(pair.target);
           this.db.prepare('DELETE FROM role_report_binding WHERE target=?').run(pair.target);
+          this.db.prepare('INSERT OR IGNORE INTO role_report_private_chat(chat) VALUES(?)').run(pair.chat);
           this.db.prepare('DELETE FROM role_report_dm WHERE target=?').run(pair.target);
         }
       }).immediate();

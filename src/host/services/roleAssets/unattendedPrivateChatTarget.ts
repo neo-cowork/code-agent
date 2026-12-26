@@ -123,11 +123,15 @@ function namesDm(row: { chat: string; sender: string | null }, recipient: string
 }
 
 /**
- * True when a result recipient is a person rather than a group: an open ID always is, and a chat ID is
- * when it was once paired. Revoking a chat deletes its confirmed row, so the pairing record is what remains.
+ * True when a result recipient is a person rather than a group: a Feishu open ID or a positive Telegram
+ * chat ID always is. A Feishu chat ID says nothing by itself, so ask the record of chats that proved to be
+ * private; it outlives the confirmed row, which goes when the chat is revoked. Pairings approved before that
+ * record existed still count.
  */
 function namesPerson(db: Database.Database, recipient: string): boolean {
-  if (recipient.startsWith('ou_')) return true;
+  if (recipient.startsWith('ou_') || Number(recipient) > 0) return true;
+  if (hasTable(db, 'role_report_private_chat')
+    && db.prepare('SELECT 1 FROM role_report_private_chat WHERE chat = ?').get(recipient)) return true;
   return hasTable(db, 'pending_approvals') && Boolean(db
     .prepare(`SELECT 1 FROM pending_approvals
       WHERE kind = 'channel_pairing' AND status = 'approved' AND json_extract(payload_json, '$.chatId') = ? LIMIT 1`)
