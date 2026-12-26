@@ -71,14 +71,17 @@ function conclusionHead(conclusion: string): string {
     .replace(/^[*_`\s]+/, '');
 }
 
-function admitsNegativeResultInFirstSentence(head: string): boolean {
-  const sentence = head.split(/[。！？!?]/)[0] ?? '';
-  return NEGATIVE_RESULT_CLAUSE.test(sentence) && !HISTORICAL_QUALIFIER.test(sentence);
-}
-
 function opensWithUnfinished(conclusion: string): boolean {
   const head = conclusionHead(conclusion);
-  return UNFINISHED_OPENERS.some((opener) => head.startsWith(opener)) || UNFINISHED_OPENERS_EN.test(head) || admitsNegativeResultInFirstSentence(head);
+  const sentence = head.split(/[。！？!?]/)[0] ?? '';
+  const clauses = sentence.split(/[，,；;]/).map((part) => part.trim());
+  // A failure label must be the complete predicate, not a noun modifier.
+  // Historical scope ends at the clause boundary, including across contrasts.
+  const label = clauses[0].split(/[:：—\s]/, 1)[0].replaceAll('*', '');
+  const declared = UNFINISHED_OPENERS.some((opener) =>
+    opener.endsWith('失败') ? label === opener : head.startsWith(opener));
+  return declared || UNFINISHED_OPENERS_EN.test(head)
+    || clauses.some((part) => !HISTORICAL_QUALIFIER.test(part) && NEGATIVE_RESULT_CLAUSE.test(part));
 }
 
 /** 无需改写（已完成且有正常结论 / 已是白话失败说明）时原样返回。 */
@@ -127,7 +130,7 @@ export function resolveStoppedTaskOutcome(input: {
         kind: 'error',
       };
     }
-    if (opensWithUnfinished(detail)) {
+    if (!input.requestedFileDelivered && opensWithUnfinished(detail)) {
       // notice → task.stopped.content → 对话里的红色失败块（只放首行）；detail → [任务结果] 行 / 查看详情（全文）。
       const plain = toPlainText(detail);
       const firstLine = plain.split('\n').map((line) => line.trim()).find(Boolean) ?? '';

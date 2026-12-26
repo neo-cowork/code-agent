@@ -166,3 +166,12 @@ it.each([
     }
   }
 });
+
+it.each([
+  ['任务失败率已降到 0%，报告已交付。', 'completed'],
+  ['抓取失败的页面已经全部重试成功。', 'completed'],
+  ['上次成功了，但这次提交失败了。', 'failed'],
+  ['任务失败，文件没有生成。', 'failed'],
+])('scopes a terminal claim to the current result: %s', (detail, expected) => {
+  expect(resolveStoppedTaskOutcome({ status: 'completed', detail, requestedFileDelivered: detail.includes('交付') }).status).toBe(expected);
+});

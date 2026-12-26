@@ -125,3 +125,10 @@ describe('backgroundPreferenceOf and foreground refusal policy', () => {
       .not.toContain(BACKGROUND_REFUSED_GUIDANCE);
   });
 });
+
+it('binds negation and requests to an action', () => {
+  expect(backgroundPreferenceOf('请把识别结果放后台运行')).toBe('requested');
+  expect(backgroundPreferenceOf('请不用翻译直接放后台运行')).toBe('requested');
+  expect(backgroundPreferenceOf('请解释什么叫后台任务')).toBeNull();
+  expect(backgroundPreferenceOf('请不要在后台运行')).toBe('refused');
+});

@@ -478,14 +478,7 @@ const OFFICE_FILE_OPERATION_RE = new RegExp([
  * 两道防误判：① 「后台」作名词（商家后台/管理后台/用后台导出的数据）不算——正则只收「在/放到…后台」
  * 这类动作介词和「后台任务/后台跑」等，且「后台管理/系统/页面…」排除；② 命中前同一分句里有否定
  * （不要在后台跑 / don't run it in the background）不算。
- * ③ 「别」只认祈使（别在/请别放/千万别）：复合词里的「别」不是否定——裸「别」会把「分别在后台跑」
- * 「特别说明：请在后台任务里做」误判成否定，让模型编出「没有后台槽位」转前台
- * （N-FIX-BG-NEGATION-RE-BIE-FALSE-NEGATIVE）。做法是先把「别」复合词**整词**从分句里摘掉
- * （BIE_COMPOUND_WORDS_RE），剩下的裸「别」再按祈使计——不按前后单字排除：单字会把「这份报告
- * 别放后台」（报告+别）误组出「告别」、「这个别放后台」误组出「个别」、「别处理成后台任务」误当
- * 「别处」，真否定被放走（ai-review r1）。消歧前词（报告/部分/这个/各种/发送/属性/知识/升级/部门…）
- * 列在同一张表里：左起扫描先吃掉它们，紧随的祈使「别」就不会被当成复合词尾巴摘掉；「别开（灯）」
- * 「别提」「别说」「别处理/别处于」是祈使，不进表。
+ * 分词识别祈使和复合词，名词单独出现不能证明用户在要求派发。
  */
 const BACKGROUND_NOUN_EXCLUSION = '(?!管理|系统|页面|界面|登录|账号|入口|数据)';
 const EXPLICIT_BACKGROUND_PATTERNS = [
@@ -504,26 +497,39 @@ const STAY_IN_FOREGROUND_RE = new RegExp([
   String.raw`\bright\s+here\s+in\s+this\s+(?:chat|conversation)\b`,
   String.raw`\b(?:(?:do|run|handle|complete|finish|perform|execute|keep|solve|calculate|compute|answer|process|work\s+on)\s+(?:it|this|that|everything|the\s+\w+)?\s*(?:directly\s+|right\s+|just\s+)?|(?:directly|right\s+here|stay)\s+)in\s+this\s+(?:conversation|chat)\b`,
 ].join('|'), 'gi');
-const BACKGROUND_NEGATION_RE = /不要|别|不用|不必|无需|不需要|不想|不许|禁止|勿|\b(?:don'?t|do not|never|not|no need to|without|instead of)\b/i;
+const wordSegmenter = new Intl.Segmenter('zh', { granularity: 'word' });
+const negations = new Set(['不要', '别', '不用', '不必', '无需', '不需要', '不想', '不许', '禁止', '勿']);
+const englishNegation = /\b(?:don'?t|do not|never|not|no need to|without|instead of)\b/i;
 
-/**
- * 「别」复合词整词表 + 消歧前词（r1）。消歧前词都以复合词首字收尾（报告→告别、部分→分别、
- * 这个→个别、各种→种别、发送→送别、属性→性别、知识→识别、升级→级别…），列进来只为在左起
- * 扫描中先被吃掉，防止「报告别」「部分别」这类词尾字+祈使别被误组词摘走。打头复合词的窄化：
- * 以汉字收尾的易混词（个别/类别/级别/告别/识别/送别/性别/国别/种别）只在前一字不是汉字时摘：
- * 前一字是汉字时多半是别的词尾+祈使别（这一个别放后台/警告别/班级别），留下「别」按否定计（r2）。
- * 「别处」不吃「别处理/处于/处置」，「别名」不吃「别名单」，「别致」不吃「别致函/致电/致谢」。
- * 替换占位符「□」隔开两侧，防止摘词后跨洞拼出新的否定词。
- */
-const BIE_COMPOUND_WORDS_RE = /分门别类|分别|特别|差别|区别|派别|鉴别|判别|辨别|诀别|惜别|阔别|暂别|(?<![\u4e00-\u9fff])(?:个别|类别|级别|告别|识别|送别|性别|国别|种别)|别人|别的|别处(?![理于置])|别名(?![单])|别称|别国|别墅|别致(?![函电谢])|别论|报告|广告|部分|这个|那个|哪个|某个|每个|各个|这种|那种|各种|某种|每种|分类|归类|种类|地区|校区|街区|社区|小区|园区|误差|时差|温差|偏差|升级|等级|降级|知识|常识|学识|标识|发送|属性|个性|中国|美国|部门|专门/g;
+function wordsOf(text: string): string[] {
+  return Array.from(wordSegmenter.segment(text), (part) => part.segment.trim()).filter(Boolean);
+}
 
 function isBackgroundClauseNegated(message: string, matchIndex: number): boolean {
-  const clause = message.slice(0, matchIndex).split(/[，,。.;；!！?？\n]/).pop() ?? '';
-  return BACKGROUND_NEGATION_RE.test(clause.replace(BIE_COMPOUND_WORDS_RE, '□'));
+  const clause = message.slice(0, matchIndex).split(/[，,。.;；!！?？\n]/).pop()?.trim() ?? '';
+  if (englishNegation.test(clause)) return true;
+  const words = wordsOf(clause);
+  if (words.some((word) => negations.has(word))) {
+    // Scope the modifier to the nearest action. An earlier instruction
+    // followed by another verb doesn't veto that verb.
+    const last = words.at(-1);
+    return last !== undefined && (negations.has(last) || words[0] === '别' || words[1] === '别');
+  }
+  // Resolve competing segmentations e.g. 小区 + 别 vs 小 + 区别.
+  if (clause.endsWith('别')) {
+    const previous = wordsOf(clause.slice(0, -1)).at(-1);
+    return !!previous && previous.length > 1;
+  }
+  return Array.from(negations).some((word) => word.length > 1 && clause.endsWith(word));
 }
 
 function hasExplicitBackgroundRequest(message: string): boolean {
   for (const m of message.matchAll(EXPLICIT_BACKGROUND_REQUEST_RE)) {
+    // An isolated noun phrase is a topic. Require an action governing it.
+    if (m[0].replaceAll(' ', '') === '后台任务') {
+      const before = message.slice(0, m.index).trimEnd();
+      if (!/(?:开|创建|启动|作为|设为|转为|交给)(?:一个|个)?$/.test(before)) continue;
+    }
     if (!isBackgroundClauseNegated(message, m.index ?? 0)) return true;
   }
   return false;
