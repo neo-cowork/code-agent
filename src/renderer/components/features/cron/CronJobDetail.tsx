@@ -41,6 +41,7 @@ import { isWebhookCronJob } from '@shared/cronWebhookJob';
 import { getCronLoginWallPause } from '@shared/utils/cronLoginWallPause';
 import { openCronLoginWallSite } from './cronLoginWallNotice';
 import { CronWriteScopePanel } from './CronWriteScopePanel';
+import { CronArchiveProjectDetail } from './CronArchiveProject';
 import { CronJobWorkingFolderStatus } from './CronWorkingFolderStatus';
 import { formatDetailDuration } from './formatDetailDuration';
 import { requestConfirm } from '../../../services/confirmPrompt';
@@ -398,6 +399,9 @@ export const CronJobDetail: React.FC<CronJobDetailProps> = ({
             云端任务不在本机写），其余动作面不渲染。 */}
         {job.runsOn === 'local' && job.action.type === 'agent' && (
           <CronWriteScopePanel job={job} />
+        )}
+        {job.action.type === 'agent' && job.action.libraryProjectId && (
+          <CronArchiveProjectDetail key={job.action.libraryProjectId} projectId={job.action.libraryProjectId} />
         )}
         <CronJobWorkingFolderStatus job={job} showHint />
 

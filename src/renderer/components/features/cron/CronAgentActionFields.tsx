@@ -11,6 +11,7 @@ import type { CronJobDraft } from './types';
 import { CronPersonalSkillFields } from './CronPersonalSkillFields';
 import { CronMailboxDigestFields } from './CronMailboxDigestFields';
 import { CronChangeTracking } from './CronChangeTracking';
+import { CronArchiveProjectSelect } from './CronArchiveProject';
 import { CronWorkingFolderRow } from './CronWorkingFolderRow';
 
 interface CronAgentActionFieldsProps {
@@ -84,6 +85,10 @@ export const CronAgentActionFields: React.FC<CronAgentActionFieldsProps> = ({ dr
       </FormField>
       <CronPersonalSkillFields draft={draft} runsOn={draft.runsOn} setField={setField} />
       <CronMailboxDigestFields draft={draft} runsOn={draft.runsOn} setField={setField} />
+      <CronArchiveProjectSelect
+        projectId={draft.agentLibraryProjectId ?? ''}
+        onChange={(value) => setField('agentLibraryProjectId', value)}
+      />
       <CronWorkingFolderRow
         runsOn={draft.runsOn}
         locationLocked={isEditing}
