@@ -395,7 +395,7 @@ export class CloudRunRetentionSweep {
     const locale = this.locale();
     const copy = getCloudRunRetentionNoticeCopy(locale, kind, removalAt);
     const message: Message = {
-      id: `cloud-run-retention:${sessionId}:${kind}:${periodKey}`,
+      id: `cloud-run-retention:${sessionId}:${kind}:${periodKey}:${items[0].candidate.runId}`,
       role: 'assistant',
       source: 'automation',
       content: copy.body,
@@ -455,7 +455,16 @@ export class CloudRunRetentionSweep {
     // Finish asynchronous inspection before the final synchronous eligibility checks.
     const inspection = await this.fsOps.lstat(targetPath).then(
       stat => ({ stat }),
-      (error: unknown) => ({ error }),
+      async (error: unknown) => {
+        if ((error as NodeJS.ErrnoException)?.code !== 'ENOENT') return { error };
+        // An unavailable parent can look like a completed removal after a crash.
+        try {
+          await this.fsOps.readdir(path.dirname(targetPath));
+          return { missing: true };
+        } catch (parentError) {
+          return { error: parentError };
+        }
+      },
     );
 
     if (this.hasActiveSessionRun(initial.sessionId)) {
@@ -507,30 +516,23 @@ export class CloudRunRetentionSweep {
     const cleanedBy: CloudRunCleanedBy = fresh.workspaceStatus === 'cleanup_failed' ? 'retry' : 'retention';
 
     if ('error' in inspection) {
-      const { error } = inspection;
-      if ((error as NodeJS.ErrnoException).code === 'ENOENT') {
-        const hadInFlightRemoval = fresh.workspaceStatus === 'active'
-          ? fresh.lastCleanupAttemptAt !== null
-          : fresh.lastCleanupAttemptAt !== null
-            && fresh.nextCleanupRetryAt !== null
-            && fresh.lastCleanupAttemptAt >= fresh.nextCleanupRetryAt;
-        if (hadInFlightRemoval) {
-          this.repository.markCleaned(fresh.runId, cleanedBy, now);
-          this.logDecision(fresh.runId, 'cleaned_after_prior_attempt', { cleanedBy });
-          return 'cleaned';
-        }
-        try {
-          await this.fsOps.readdir(path.dirname(targetPath));
-        } catch (parentError) {
-          await this.handleCleanupFailure(fresh, parentError, now);
-          return 'failed';
-        }
-        this.repository.markLost(fresh.runId, now);
-        this.logDecision(fresh.runId, 'lost_missing_folder');
-        return 'lost';
-      }
-      await this.handleCleanupFailure(fresh, error, now);
+      await this.handleCleanupFailure(fresh, inspection.error, now);
       return 'failed';
+    }
+    if ('missing' in inspection) {
+      const hadInFlightRemoval = fresh.workspaceStatus === 'active'
+        ? fresh.lastCleanupAttemptAt !== null
+        : fresh.lastCleanupAttemptAt !== null
+          && fresh.nextCleanupRetryAt !== null
+          && fresh.lastCleanupAttemptAt >= fresh.nextCleanupRetryAt;
+      if (hadInFlightRemoval) {
+        this.repository.markCleaned(fresh.runId, cleanedBy, now);
+        this.logDecision(fresh.runId, 'cleaned_after_prior_attempt', { cleanedBy });
+        return 'cleaned';
+      }
+      this.repository.markLost(fresh.runId, now);
+      this.logDecision(fresh.runId, 'lost_missing_folder');
+      return 'lost';
     }
 
     const { stat } = inspection;

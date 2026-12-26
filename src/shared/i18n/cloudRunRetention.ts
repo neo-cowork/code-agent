@@ -11,7 +11,10 @@ function formatCloudRunRetentionDateTime(timestampMs: number, locale: CloudRunRe
     minute: '2-digit',
     hour12: false,
   });
-  return formatter.format(new Date(timestampMs));
+  // Append the offset explicitly. Some locales put it directly against the hour.
+  const offset = new Intl.DateTimeFormat('en-US', { timeZoneName: 'shortOffset' })
+    .formatToParts(timestampMs).find(part => part.type === 'timeZoneName')?.value;
+  return `${formatter.format(timestampMs)} (${offset ?? formatter.resolvedOptions().timeZone})`;
 }
 
 export function getCloudRunRetentionNoticeCopy(

@@ -885,4 +885,52 @@ describe('CloudRunRetentionSweep', () => {
       }
     });
   });
+
+  it('records storage failure if the parent disappears after a recorded attempt', async () => {
+    const ledger = makeLedger();
+    const dir = await createPlannedFolder('crash-offline');
+    insertSession('offline', dir);
+    const id = seedRun(ledger, {
+      sessionId: 'offline', folderPath: dir, finalState: 'succeeded',
+      exportAvailable: 1, firstNoticeAt: now, finalNoticeAt: now + 6 * DAY_MS,
+    });
+    now += 8 * DAY_MS;
+    db.prepare('UPDATE cloud_runs SET last_cleanup_attempt_at = ? WHERE run_id = ?').run(now, id);
+    await fs.rename(workRoot, workRoot + '-offline');
+    now += HOUR_MS;
+    await makeSweep().tick();
+    expect(ledger.getRun(id)).toMatchObject({
+      workspaceStatus: 'cleanup_failed', workspaceCleanedAt: null,
+      cleanupErrorClass: 'storage-unavailable', cleanupAttemptCount: 1,
+      lastCleanupAttemptAt: now, nextCleanupRetryAt: now + CLOUD_RUN_RETENTION_RETRY_INITIAL_MS,
+    });
+    await fs.rename(workRoot + '-offline', workRoot);
+    now += CLOUD_RUN_RETENTION_RETRY_INITIAL_MS;
+    expect((await makeSweep().tick()).cleaned).toBe(1);
+    expect(await pathExists(dir)).toBe(false);
+  });
+
+  it('labels both deadlines with the time zone and keeps separate final messages for split batches', async () => {
+    const ledger = makeLedger();
+    insertSession('split');
+    const ids = [];
+    for (const name of ['one', 'two']) {
+      ids.push(seedRun(ledger, {
+        sessionId: 'split', folderPath: await createPlannedFolder(name),
+        finalState: 'succeeded', exportAvailable: 1,
+      }));
+    }
+    await makeSweep().tick();
+    expect(savedMessages[0].message.content).toContain('GMT');
+    now += CLOUD_RUN_RETENTION_FINAL_NOTICE_OFFSET_MS;
+    const toggle = db.prepare('UPDATE cloud_runs SET export_available = ? WHERE run_id = ?');
+    toggle.run(0, ids[1]);
+    const sweep = makeSweep({ locale: () => 'en' });
+    await sweep.tick();
+    expect(savedMessages[1].message.content).toContain('GMT');
+    toggle.run(1, ids[1]);
+    now += HOUR_MS;
+    await sweep.tick();
+    expect(savedMessages[2].message.id).not.toBe(savedMessages[1].message.id);
+  });
 });
