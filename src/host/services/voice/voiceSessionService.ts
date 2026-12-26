@@ -412,6 +412,7 @@ async function connectAndBind(
   // 低置信近邻只负责暴露正式闸的盲区。等本轮 response.done 才知道模型也没调 end_call。
   let pendingHangupNearMiss = false;
   let confirmClosing = false;
+  let userTurnRevision = 0;
   const baseInstructions = withLanguageDirective(routing.personaInstructions, liveSettings?.language);
   const [continuity, userProfile, memoryFacts] = await Promise.all([loadVoiceContinuity(neoSessionId), import('./voiceUserProfile').then((m) => m.loadVoiceUserProfile()).catch(() => ''), import('./voiceMemoryContext').then((m) => m.loadVoiceMemoryContext(neoSessionId))]);
   // 声纹（N-L7-SPK）：embedder 加载与上游建连并行；已注册本人时 continuity 扣住等认人。
@@ -456,6 +457,16 @@ async function connectAndBind(
     if (endCallRequested.timer) clearTimeout(endCallRequested.timer);
     endCallRequested.timer = null;
     logger.info('end call disarmed by new user turn', { voiceSessionId: id });
+  };
+  // Both immediately accepted and asynchronously released final transcripts
+  // use the same transition. Filtering can veto a grant, never create one.
+  const applyClosingTurn = (text: string, accepted: boolean): void => {
+    const closing = detectHangupIntent(text);
+    confirmClosing = accepted && !closing && needsHangupConfirmation(text);
+    if (accepted && closing) return requestEndCall();
+    pendingHangupNearMiss ||= accepted && detectHangupIntentNearMiss(text);
+    if (!closing && shouldDisarmHangup(text)) disarmEndCall();
+    else endCallRequested.awaitingUserTurn = false;
   };
   // 绑定必须早于建连：上游一旦握手成功就可能立刻发 function_call，
   // 晚绑一步那次调用会落到「通话还没就绪」的兜底上。
@@ -520,6 +531,7 @@ async function connectAndBind(
         voice: selection.voice,
       },
       onEvent: (event) => {
+        if (event.type === 'speech.started' || (event.type === 'user.transcript' && event.done)) userTurnRevision++;
         if (event.type === 'notice' && event.code === 'VOICE_TOOLS_DROPPED') {
           voiceToolsAvailable = false;
           if (active?.id === id) active.voiceToolsAvailable = false;
@@ -598,11 +610,16 @@ async function connectAndBind(
             });
             if (event.itemId && transcriptCandidate) transcriptCandidate.candidate.itemId ??= event.itemId;
             if (!voiceQuestionConsumed) {
+              const revision = userTurnRevision;
               evaluateInterrupt((session) => active?.id === session.id, active, event.text, event.done ? 'final' : 'partial', {
                 candidateId: event.candidateId,
                 itemId: event.itemId,
                 // 判官放行的那句在同步路径上被压住了，派活歧义闸要的「用户最新一句」在这里补上。
-                onUserFinalReleased: (text) => { responseOrigins.latest = { text: text.trim(), utteranceId: transcriptCandidate?.candidateId ?? event.candidateId }; },
+                onUserFinalReleased: (text) => {
+                  if (revision !== userTurnRevision || active?.id !== id) return;
+                  responseOrigins.latest = { text: text.trim(), utteranceId: transcriptCandidate?.candidateId ?? event.candidateId };
+                  applyClosingTurn(text, true);
+                },
               });
             }
             if (event.done && event.itemId) {
@@ -656,21 +673,7 @@ async function connectAndBind(
           // 挂断确定性闸（A1）：只看用户说的话，绝不看 assistant 字幕——
           // 模型复述「好的，挂断」会把它自己的话当成用户的指令。
           // 反过来（R2）：告别窗里的新一句话若不是挂断，就是反悔，解除武装继续通话。
-          confirmClosing = false;
-          if (active?.id === id) {
-            // Starting and revoking are separate transitions. Only an
-            // accepted user turn can grant. Even a filtered turn may
-            // retract, but acknowledgement alone preserves existing state.
-            const accepted = !voiceQuestionConsumed && !suppressUserFragment;
-            const closing = detectHangupIntent(event.text);
-            if (accepted && closing) requestEndCall();
-            else {
-              confirmClosing = accepted && needsHangupConfirmation(event.text);
-              pendingHangupNearMiss ||= accepted && detectHangupIntentNearMiss(event.text);
-              if (!closing && shouldDisarmHangup(event.text)) disarmEndCall();
-              else endCallRequested.awaitingUserTurn = false;
-            }
-          }
+          if (active?.id === id) applyClosingTurn(event.text, !voiceQuestionConsumed && !suppressUserFragment);
         } else if (event.type === 'assistant.transcript') {
           const key = event.responseId ?? 'legacy';
           if (cancelledResponse) {
