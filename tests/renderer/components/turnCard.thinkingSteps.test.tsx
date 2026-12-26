@@ -372,4 +372,35 @@ describe('ThinkingDigestBanner — steps mode (Acceptance ①②③)', () => {
     expect(screen.getByTestId('thinking-steps-list').textContent).toContain('读取了 合同.pdf，共 3 页');
     expect(screen.queryByText('先核对合同核心条款。')).toBeNull();
   });
+
+  it.each(['zh', 'en'] as const)(
+    '① sanitizes raw error stacks and paths on failed steps (%s)',
+    (language) => {
+      setupStore(language, 'standard');
+      const turn = makeTurn(
+        [
+          { id: 'r-err', type: 'assistant_text', content: '', timestamp: BASE_TIME + 100, reasoning: LEAKY_REASONING } as TraceNode,
+          makeToolNode(
+            't-err',
+            'Read',
+            { file_path: '/Users/alice/.code-agent/uploads/u99/missing-report.pdf' },
+            {
+              success: false,
+              result: "ENOENT: no such file or directory, open '/Users/alice/.code-agent/uploads/u99/missing-report.pdf'\n    at Object.openSync (node:fs:581:18)",
+            },
+          ),
+        ],
+        { status: 'completed' },
+      );
+
+      render(<TurnCard turn={turn} sessionId={SESSION_ID} />);
+      fireEvent.click(screen.getByTestId('thinking-digest').querySelector('button') as HTMLButtonElement);
+      const rowText = screen.getByTestId('thinking-step-row').textContent ?? '';
+      expect(rowText).toContain('missing-report.pdf');
+      expect(rowText).not.toMatch(/\/Users\/|\/uploads\/|\.code-agent|openSync|node:fs|ENOENT/);
+      if (language === 'en') {
+        expect(rowText).not.toMatch(/[\u4e00-\u9fff]/);
+      }
+    },
+  );
 });

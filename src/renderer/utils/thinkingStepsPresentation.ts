@@ -317,13 +317,11 @@ export function useTurnThinkingSteps(input: {
   );
   const filteredNodes = useMemo(() => {
     if (!enabled) return EMPTY_NODES;
-    return turnNodes.filter((node) => (
-      node.type === 'tool_call'
-      && Boolean(node.toolCall)
-      && !supersededCalls.has(node.toolCall!.id)
-      && !isInternalStreamTool(node.toolCall!.name)
-    )).map((node) => {
-      const tc = node.toolCall!;
+    return turnNodes.flatMap((node) => {
+      const tc = node.type === 'tool_call' ? node.toolCall : undefined;
+      if (!tc || supersededCalls.has(tc.id) || isInternalStreamTool(tc.name)) {
+        return [];
+      }
       if (getToolPreflightKind({
         name: tc.name,
         result: tc.result === undefined ? undefined : {
@@ -332,8 +330,8 @@ export function useTurnThinkingSteps(input: {
           output: tc.result,
           metadata: tc.metadata,
         },
-      }) !== 'question') return node;
-      return { ...node, toolCall: { ...tc, success: false } };
+      }) !== 'question') return [node];
+      return [{ ...node, toolCall: { ...tc, success: false } }];
     });
   }, [enabled, turnNodes, supersededCalls]);
 
