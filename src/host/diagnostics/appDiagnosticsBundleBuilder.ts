@@ -20,6 +20,7 @@ import os from 'os';
 import path from 'path';
 import { createHash } from 'node:crypto';
 import JSZip from 'jszip';
+import { buildAppDiagnosticsReadme } from './i18n/appDiagnosticsReadme';
 import { VOICE_RECORDING_DIR_NAME } from '../../shared/constants/voice';
 import { getAppVersion, getLogsPath, getUserDataPath } from '../platform/appPaths';
 import { gatherEnvFingerprint } from '../telemetry/diagnosticBundleService';
@@ -276,28 +277,9 @@ export async function buildAppDiagnosticsBundle(
     addText('doctor-report.json', json(sanitizePackageValue(options.doctorReport, 'shareable', homeDir)));
   }
 
-  addText('README.txt', [
-    'Neo app diagnostics package',
-    `Generated: ${new Date(now).toISOString()}`,
-    `Window: last ${windowDays} days`,
-    '',
-    'logs/            host 进程日志（近 7 天，按 mtime 过滤）',
-    'desktop-shell/   Tauri 壳 boot 诊断 + 生命周期事件（若存在）',
-    'audit/           安全审计日志（近 7 天）',
-    'config.sanitized.json   应用设置副本，key/token/secret/password/credential 字段已抹除',
-    'environment.json        操作系统/Node/应用版本/git 状态指纹',
-    'renderer-cache-manifest.json  renderer 热更新缓存目录清单（仅元数据，不含内容）',
-    hasDoctorReport ? 'doctor-report.json      导出时的体检报告' : null,
-    voiceRecordingFiles > 0
-      ? 'voice-recordings/       通话录音（你在导出时显式勾选的；含麦克风与助手播报原始音频）'
-      : null,
-    '',
-    '本包内容已脱敏（home 目录替换为 ~，密钥形态字符串与敏感字段值已抹除），仍可能包含',
-    '项目路径、命令历史等信息，请仅发送给可信的开发/支持人员。',
-    voiceRecordingFiles > 0
-      ? '⚠️ 本包含通话录音原始音频，无法脱敏。发送前请确认接收方可信。'
-      : null,
-  ].filter((line): line is string => line !== null).join('\n'));
+  addText('README.txt', buildAppDiagnosticsReadme({
+    now, windowDays, hasDoctorReport, hasVoiceRecordings: voiceRecordingFiles > 0,
+  }));
 
   const manifest: AppDiagnosticsManifest = {
     schemaVersion: 1,

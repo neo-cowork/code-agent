@@ -12,6 +12,7 @@ import { channelSchema } from './core';
 const WorkspaceDomainRequestSchema = z.object({
   action: z.enum([
     'adoptKeptResultPage',
+    'artifactUserState',
     'classifyPreviewFile',
     'closeLinkInRail',
     'controlUserBrowserHistory',

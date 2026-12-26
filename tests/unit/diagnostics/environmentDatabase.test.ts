@@ -49,7 +49,7 @@ describe('database environment diagnostics', () => {
     await expect(checkDatabase()).resolves.toMatchObject({
       status: 'fail',
       message: `0.0 MB · ${doctorCopy().environment.needsRepair}`,
-      details: expect.stringContaining('sessions schema missing: is_archived'),
+      rawDetails: expect.stringContaining('sessions schema missing: is_archived'),
     });
   });
 
@@ -61,8 +61,8 @@ describe('database environment diagnostics', () => {
 
     const item = await checkDatabase();
     expect(item.status).toBe('warn');
-    expect(item.details).toContain('mode readonly');
-    expect(item.details).toContain('ledger_corrupt 3');
+    expect(item.rawDetails).toContain('mode readonly');
+    expect(item.rawDetails).toContain('ledger_corrupt 3');
     expect(item.message).toBe(`0.0 MB · ${doctorCopy().environment.readOnly}`);
     expect(item.suggestion).toBe(doctorCopy().environment.readOnlySuggestion);
   });
