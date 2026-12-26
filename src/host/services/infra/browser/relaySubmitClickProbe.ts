@@ -8,7 +8,23 @@ import {
   BrowserRelayProtocolError,
 } from '../browserRelayService';
 import { getRelayBrowserProviderAdapter } from '../../surfaceExecution/RelayBrowserProviderAdapter';
-import type { LiveBrowserEngineRouteContext } from '../../../tools/vision/browserEngineDispatch';
+
+interface RelaySubmitProbeRouteContext {
+  relayIdentity: {
+    conversationId: string;
+    runId: string;
+    agentId: string;
+  } | null;
+  sourceRouteTarget: {
+    identityStatus?: 'verified' | 'host_derived' | 'ambiguous' | 'mismatch' | 'stale';
+  } | null;
+  ownerBoundSourceTargetRef: unknown;
+  route: {
+    recovery?: {
+      reason?: string;
+    };
+  };
+}
 
 export type RelaySubmitProbeUnknownCause = 'old_extension' | 'timeout' | 'unreadable';
 
@@ -88,7 +104,7 @@ function parseRelayInspectOutcome(raw: unknown): RelaySubmitClickProbeOutcome {
  */
 export async function probeRelayBrowserSubmitAction(
   params: Record<string, unknown>,
-  routeContext?: LiveBrowserEngineRouteContext,
+  routeContext?: RelaySubmitProbeRouteContext,
   abortSignal?: AbortSignal,
 ): Promise<RelaySubmitClickProbeOutcome> {
   const action = params.action === 'click' || params.action === 'click_text' || params.action === 'press_key'
