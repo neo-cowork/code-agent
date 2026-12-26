@@ -1,4 +1,4 @@
-// Standalone synthetic companion to the queue's verify-scale.mjs.
+// Standalone companion to the queue's verify-scale.mjs.
 // After build:web and build:renderer run node tests/e2e/relayScale.mjs [glm].
 import process from 'node:process';
 import console from 'node:console';
@@ -11,11 +11,16 @@ import { createServer } from 'node:http';
 import fs from 'node:fs';
 import { relayScaleFixture } from '../main/ipc/relayScaleFixture.ts';
 const { data, selectable, source } = relayScaleFixture();
-if (source !== 'synthetic') throw Error('Use the queue driver for external catalog labels');
+console.log(source);
+expect(data).toHaveLength(490);
 fs.mkdirSync('.reports/relay-scale', { recursive: true });
-const glm = process.argv.includes('glm'),
-  provider = glm ? 'custom-glm' : 'custom-neutral',
-  model = glm ? 'z-ai/glm-test-0' : selectable[0];
+const glm = process.argv.includes('glm');
+const provider = glm ? 'custom-glm' : 'custom-neutral';
+const expected = glm ? selectable.filter((id) => /^~?z-ai\//.test(id)) : selectable;
+if (glm) expect(expected).toHaveLength(26);
+const target = glm ? expected.find((id) => id.startsWith('~z-ai/')) : 'openrouter/auto-code';
+expect(target).toBeTruthy();
+const model = expected.find((id) => id !== target);
 let offline = false;
 const relay = createServer((req, res) => {
   if (req.url !== '/v1/models') {
@@ -101,13 +106,15 @@ try {
   page.setDefaultTimeout(15000);
   await page.goto(url);
   const trigger = page.locator('[aria-label="切换模型"]');
-  const expected = glm ? selectable.filter((x) => /^~?z-ai\//.test(x)) : selectable;
-  const target = glm ? '~z-ai/latest' : 'openrouter/auto-code';
   const options = page.locator('[data-model-option-id]');
   const panel = page.locator('[data-model-provider="' + provider + '"]');
   const rows = panel.locator(
     'div.flex.flex-wrap.items-center.justify-between > div.min-w-0.flex-1 > div:first-child > span:first-child',
   );
+  async function expandUnverified() {
+    const summary = panel.locator('[data-testid="provider-models-unverified"]:not([open]) > summary');
+    if (await summary.isVisible()) await summary.click();
+  }
   async function check(surface, list, ids) {
     await expect(list).toHaveCount(ids.length, { timeout: 15000 });
     const actual = await list.evaluateAll((a) => a.map((x) => x.dataset.modelOptionId ?? x.textContent));
@@ -156,7 +163,11 @@ try {
     await check('picker', options, [target]);
     await page.screenshot({ path: dir + '/' + mode + '-picker.png' });
     await options.first().click();
-    await expect(trigger).toHaveText(glm ? '~z Ai/latest' : 'Openrouter/auto Code');
+    // The trigger humanizes IDs while the option can display a raw ID.
+    if (source === 'synthetic') await expect(trigger).toHaveText(glm ? '~z Ai/latest' : 'Openrouter/auto Code');
+    await trigger.click();
+    await expect(page.locator('[data-model-option-id="' + target + '"]')).toHaveClass(/text-badge-accent/);
+    await trigger.click();
     console.log('selected', await trigger.innerText());
     await page.screenshot({ path: dir + '/' + mode + '-selected.png' });
     await page.locator('[aria-label="用户菜单"]').click();
@@ -164,7 +175,7 @@ try {
     await panel.waitFor();
     if (!offline) await panel.getByTestId('provider-models-refresh').click();
     if (!offline) await panel.getByTestId('provider-models-refresh-status').waitFor();
-    await panel.getByTestId('provider-models-unverified').locator('summary').click();
+    await expandUnverified();
 
     await check('settings', rows, expected);
     const query = panel.getByPlaceholder('搜索模型…');
@@ -175,7 +186,7 @@ try {
     console.log('search', target);
     await query.fill(target);
     await check('settings', rows, [target]);
-    await panel.getByTestId('provider-models-unverified').locator('summary').click();
+    await expandUnverified();
     await rows.first().scrollIntoViewIfNeeded();
     await page.screenshot({ path: dir + '/' + mode + '-settings.png' });
     console.log(dir);
