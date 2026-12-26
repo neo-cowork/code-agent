@@ -15,7 +15,7 @@
 - 🎨 **"帮我把这张海报的背景换掉，再出三个配色版本"** → 在无限画布上文生图、圈选局部重绘、A/B 对比，直接导出。
 - 📊 **"分析这份销售数据，做成一页能汇报的看板"** → 读数据、跑分析、生成可交互 Dashboard，并自动校验数字对不对。
 - 🌐 **"调研这三个竞品，整理成一份对比文档"** → 联网检索、抓取网页、交叉核实，产出带引用的结构化文档。
-- 🖥️ **"每天早上九点把昨天的行业新闻汇总发给我"** → 定时任务后台跑，到点把整理好的结果推给你。
+- 🖥️ **"每天早上九点把昨天的行业新闻汇总发给我"** → 设好时间和接收通道，运行后可在「运行记录」里查结果。
 - 🕹️ **"登录这个后台，把这批订单状态改成已发货"** → 它能真的操作浏览器和你的电脑——打开网页、点击、填表、跨软件把活干完。
 - 🎮 **"做一个能玩的贪吃蛇小游戏"** → 生成代码、真机运行、发现 bug 自己修，直到能跑通。
 
@@ -35,10 +35,10 @@
 
 - **对话工作台** —— 主链路聊天里就能直接出活，内联能力工作台（Workbench）不用先开侧面板。
 - **设计画布** —— 无限画布上文生图、局部重绘、标注重绘、扩图去水印、A/B 对比、做演示稿、图生视频。
-- **浏览器操作（Browser Use）** —— 像人一样开网页、点击、填表、抓取，能登录后台自动跑流程。
+- **浏览器操作（Browser Use）** —— 像人一样开网页、点击、填表、抓取，需要登录或验证时可以交给你接管。
 - **电脑操作（Computer Use）** —— 直接操控你的电脑：截屏、点按、跨应用协作，把网页做不到的活也干了。
-- **任务与多 Agent** —— 长任务后台跑、多个 Agent 组队并行、DAG 调度、任务中断了能恢复。
-- **自动化** —— 定时（cron）/ 循环任务、心跳、到点通知，无人值守也能干活。
+- **任务与多 Agent** —— 长任务后台跑、多个 Agent 组队并行、DAG 调度、中断后可查看进度，按提示继续或重新发起。
+- **自动化** —— 支持定时和循环任务。本机定时任务需要保持应用开启。[没收到结果、等待登录或重启后怎么办？](docs/architecture/task-continuity.md)
 - **产物验证** —— 游戏 / 演示稿 / 看板等产物自动校验，跑不通就自己修。
 - **多模型多内核** —— 一个应用里挂多个大模型和执行内核，按任务和成本自动路由。
 
@@ -150,7 +150,7 @@ code-agent/
 | `src/web/` | webServer（renderer 与 host 间的本地 HTTP/SSE 桥） |
 | `src/cli/` | 命令行入口与 CLIAgent 适配层 |
 | `src/design/` | 设计工作区相关共享逻辑 |
-| `src/artifacts/` | 产物（artifact）相关类型与处理 |
+| `src/shared/contract/artifactLocator.ts`、`src/shared/contract/artifactBlob.ts` | 产物定位与内容契约 |
 
 ### `src/host` —— 后端/主进程（最核心）
 
@@ -159,13 +159,13 @@ code-agent/
 | 分组 | 主要子目录 |
 |------|-----------|
 | **Agent 运行核心** | `agent/`（Agent Loop 与运行时）· `loop/` · `routing/`（意图分类/路由）· `model/`（模型路由/provider 适配）· `protocol/` · `planning/`（自动规划） |
-| **任务 / 编排 / 会话** | `task/`（并发闸 + 后台任务账本）· `scheduler/`（DAG 调度）· `cron/`（定时/心跳）· `handoff/`（任务交接/长任务恢复）· `session/` · `cowork/`（人机协作契约） |
+| **任务 / 编排 / 会话** | `task/`（并发闸 + 后台任务账本）· `scheduler/`（DAG 调度）· `cron/`（定时/心跳）· `handoff/`（任务交接/长任务恢复）· `session/` · `externalImport/`（外部历史导入） |
 | **工具 / 能力 / 外部集成** | `tools/`（工具注册与执行）· `skills/` · `mcp/` · `connectors/` · `plugins/` · `lsp/` · `desktop/`（Computer Use）· `sandbox/` · `research/` · `channels/`（飞书等外部通道） |
 | **上下文 / 记忆 / 提示词** | `context/`（上下文工程/压缩）· `memory/` · `lightMemory/`（轻记忆/失败日志）· `prompts/` |
-| **质量 / 评测 / 观测** | `evaluation/`（**评测引擎**：实验适配/会话质量评分/回放/遥测查询）· `quality/`（产物质量检测）· `observability/` · `telemetry/` · `diagnostics/` · `testing/` · `hooks/` |
+| **质量 / 评测 / 观测** | `internalFeatures/`（内部能力装载）· `quality/`（产物质量检测）· `observability/` · `telemetry/` · `diagnostics/` · `testing/` · `hooks/` |
 | **平台 / 基础设施** | `app/`（应用宿主/bootstrap）· `platform/` · `runtime/`（运行时资产）· `ipc/`（renderer↔host）· `services/`（core/infra/design/agentEngine 等）· `config/` · `security/` · `permissions/` · `errors/` · `extension/` · `utils/` |
 
-评测相关目录有四类：`src/host/evaluation/` 是产品里的回放、轨迹、遥测和实验适配；`packages/eval-harness/` 是可复用的外部评测框架；`benchmarks/` 放外部 benchmark 的 runner 和样本；`tests/eval/` 放评测相关测试。
+评测执行、回放和轨迹归因由[内部评测中心](packages/internal/evaluation-center/README.md)提供。默认应用保留反馈、遥测与诊断。外部跑分和测试的位置见[评测目录](docs/architecture/repo-map.md#评测目录怎么分)。
 
 ## 文档
 

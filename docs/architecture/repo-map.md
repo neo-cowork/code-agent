@@ -34,13 +34,13 @@ Agent Neo 的主产品是一个本地优先的桌面应用。仓库里同时保�
 
 | 目录 | 用途 |
 |------|------|
-| `src/host/` | 后端主进程。Agent 运行时、工具、模型、权限、记忆、任务、评测都在这里。 |
+| `src/host/` | 后端主进程。Agent 运行时、工具、模型、权限、记忆、任务和诊断都在这里。 |
 | `src/renderer/` | 前端界面。React 组件、状态、hooks、设置页、设计工作区 UI 都在这里。 |
 | `src/shared/` | 前后端共享的类型、契约、常量。改接口时通常要看这里。 |
 | `src/web/` | 本地 web server，负责 renderer 和 host 之间的 HTTP/SSE 桥。 |
 | `src/cli/` | 命令行入口和 CLI Agent 适配层。 |
 | `src/design/` | 设计工作区相关的共享逻辑。 |
-| `src/artifacts/` | 产物类型、产物处理、产物状态相关逻辑。 |
+| `src/shared/contract/artifactLocator.ts`、`src/shared/contract/artifactBlob.ts` | 产物定位与内容契约 |
 
 `src/host/` 子域很多，具体“改什么去哪儿”见 [source-map.md](./source-map.md)。
 
@@ -69,7 +69,7 @@ Agent Neo 里有几组词容易混。它们都和“让 Agent 做事”有关，
 
 | 目录 | 用途 |
 |------|------|
-| `src/host/evaluation/` | 产品里的回放、轨迹、遥测查询、实验适配。 |
+| [内部评测中心](../../packages/internal/evaluation-center/README.md) | 评测执行、回放、轨迹归因和界面，限内部渠道，默认应用包不包含。 |
 | `packages/eval-harness/` | 可复用的外部评测框架。 |
 | `benchmarks/` | SWE-bench、Excel benchmark 这类外部 benchmark 的 runner 和样本。 |
 | `tests/eval/` | 评测相关测试。 |
