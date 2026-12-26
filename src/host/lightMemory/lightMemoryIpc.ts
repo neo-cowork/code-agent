@@ -604,6 +604,7 @@ export async function rebuildLightMemoryIndex(): Promise<LightMemoryRebuildResul
       if ((parseMemoryEntryStatus(parsed.metadata.status) || 'active') !== 'active') {
         continue;
       }
+      if (parseMemoryEntryScope(parsed.metadata.scope) === 'project' && !parsed.metadata.project_path?.trim()) continue;
       indexEntries.push({ filename: entry, description: parsed.description.trim() });
     } catch (error) {
       skippedFiles.push({ filename: entry, reason: errorMessage(error) });

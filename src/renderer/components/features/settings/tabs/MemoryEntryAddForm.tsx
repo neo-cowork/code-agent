@@ -1,7 +1,7 @@
 import React, { useState } from 'react';
 import { Plus } from 'lucide-react';
 import type { MemoryEntry, MemoryEntryCreateResult } from '@shared/contract/memory';
-import { Button, Select, Textarea } from '../../../primitives';
+import { Button, Input, Select, Textarea } from '../../../primitives';
 import { MEMORY_ENTRY_ADD_COPY } from '../../../../i18n/memoryEntryAdd';
 
 type AddKind = 'user' | 'feedback' | 'project' | 'people' | 'reference';
@@ -24,6 +24,7 @@ export const MemoryEntryAddForm: React.FC<{
   const [open, setOpen] = useState(false);
   const [content, setContent] = useState('');
   const [kind, setKind] = useState<AddKind>('user');
+  const [folder, setFolder] = useState(projectPath ?? '');
   const [saving, setSaving] = useState(false);
   const [notice, setNotice] = useState<string | null>(null);
 
@@ -39,16 +40,21 @@ export const MemoryEntryAddForm: React.FC<{
       setNotice(copy.emptyContent);
       return;
     }
+    if (kind === 'project' && !folder.trim()) {
+      setNotice(copy.bindingRequired);
+      return;
+    }
     setSaving(true);
     setNotice(null);
-    const response = await submit({ content, kind, projectPath: kind === 'project' ? projectPath : null });
+    const response = await submit({ content, kind, projectPath: kind === 'project' ? folder.trim() : null });
     setSaving(false);
     if (response.success && response.data) {
       await onCreated(response.data.entry, response.data.duplicate);
       close();
       return;
     }
-    setNotice(response.error?.includes('MEMORY_CREATE_EMPTY') ? copy.emptyContent : copy.failed);
+    if (response.error?.includes('MEMORY_PROJECT_BINDING_REQUIRED')) setNotice(copy.bindingRequired);
+    else setNotice(response.error?.includes('MEMORY_CREATE_EMPTY') ? copy.emptyContent : copy.failed);
   };
 
   if (!open) {
@@ -59,7 +65,7 @@ export const MemoryEntryAddForm: React.FC<{
           size="sm"
           leftIcon={<Plus className="h-3.5 w-3.5" />}
           disabled={disabled}
-          onClick={() => setOpen(true)}
+          onClick={() => { setFolder(projectPath ?? ''); setOpen(true); }}
           data-testid="memory-entry-add-open"
         >
           {copy.button}
@@ -102,6 +108,12 @@ export const MemoryEntryAddForm: React.FC<{
           </Button>
         </div>
       </div>
+      {kind === 'project' && (
+        <label className="block text-xs">
+          {copy.projectPath}
+          <Input value={folder} onChange={(event) => setFolder(event.target.value)} required />
+        </label>
+      )}
       {notice && <div className="text-xs text-badge-danger" data-testid="memory-entry-add-notice">{notice}</div>}
     </div>
   );

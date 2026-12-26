@@ -894,6 +894,9 @@ export async function updateMemoryEntry(
   if (!current) throw new Error(`Memory entry not found: ${request.entryId}`);
 
   const next = buildUpdatedMemoryEntry(current, request);
+  if (next.status === 'active' && next.scope === 'project' && !next.projectPath?.trim()) {
+    throw new Error('MEMORY_PROJECT_BINDING_REQUIRED');
+  }
   if (current.source.sourceOfTruth === 'light_file') {
     const filename = current.source.filePath || memoryEntryFilenameForId(current.id);
     // The automatic-writer guard compares this provenance with the next writer: a status change keeps it,
@@ -1031,6 +1034,9 @@ export async function applyImportMemoryBundleV2(
       continue;
     }
 
+    if (entry.status === 'active' && entry.scope === 'project' && !entry.projectPath?.trim()) {
+      throw new Error('MEMORY_PROJECT_BINDING_REQUIRED');
+    }
     if (entry.source.sourceOfTruth === 'light_file') {
       const filename = await writeImportedLightEntry(entry);
       writtenFiles.push(filename);
