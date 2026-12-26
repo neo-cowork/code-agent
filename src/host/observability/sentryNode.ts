@@ -61,6 +61,8 @@ export function initSentryNode(): void {
     },
     beforeSend(event) {
       if (!enabled) return null;
+      // The Node SDK defaults to the machine hostname, which can contain the owner’s name.
+      delete event.server_name;
       scrubEvent(event as unknown as ScrubbableEvent, { homeDir });
       return event;
     },
