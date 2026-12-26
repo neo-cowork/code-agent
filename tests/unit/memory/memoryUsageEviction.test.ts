@@ -334,7 +334,7 @@ describe('memoryUsageEviction（seed 注入用量淘汰）', () => {
     const journal = { actor: 'user_manual' } as const;
     const neverRead = await createManualMemoryEntry(currentDb(), { content: 'I prefer Chinese replies, keep answers short', kind: 'user' }, journal);
     const readLongAgo = await createManualMemoryEntry(currentDb(), { content: 'Skip closing summaries in replies', kind: 'feedback' }, journal);
-    const manualProject = await createManualMemoryEntry(currentDb(), { content: 'Release notes live in the docs folder', kind: 'project' }, journal);
+    const manualProject = await createManualMemoryEntry(currentDb(), { content: 'Release notes live in the docs folder', kind: 'project', projectPath: dataDir }, journal);
     const autoLearned = await mirrorEntry('auto-pref', 'zircgautopref');
     expect((await rebuildMemoryMirrorFromLightFiles(currentDb())).skipped).toEqual([]);
 

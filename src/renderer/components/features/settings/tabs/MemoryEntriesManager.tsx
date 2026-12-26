@@ -26,6 +26,7 @@ import type {
   MemoryEntryUpdateResult,
 } from '@shared/contract/memory';
 import {
+  needsProjectBinding,
   findSourceSessionRef,
   formatBatchReviewSkippedDetail,
   formatMemoryEntriesTotalCaption,
@@ -158,7 +159,7 @@ export function buildMemoryEntryRows({
   const { adoptManualReplacement } = getMemoryConfirmWords(language);
   return entries
     .filter((entry) => showArchived || entry.status !== 'archived')
-    .filter((entry) => statusFilter === 'all' || entry.status === statusFilter)
+    .filter((entry) => statusFilter === 'all' || (entry.status === statusFilter && (statusFilter !== 'active' || !needsProjectBinding(entry))))
     .filter((entry) => kindFilter === 'all' || entry.kind === kindFilter)
     .filter((entry) => sourceFilter === 'all' || entry.source.sourceOfTruth === sourceFilter)
     .filter((entry) => {
@@ -172,7 +173,9 @@ export function buildMemoryEntryRows({
       id: entry.id,
       title: entry.title,
       summary: entry.summary,
-      statusLabel: getMemoryEntryStatusLabel(entry.status, labels.entries.statusLabels),
+      statusLabel: entry.status === 'active' && needsProjectBinding(entry)
+        ? MEMORY_ENTRY_ADD_COPY[language === 'en' ? 'en' : 'zh'].bindingRequired
+        : getMemoryEntryStatusLabel(entry.status, labels.entries.statusLabels),
       replacementHint: entry.status === 'candidate' && entry.supersedes
         ? adoptManualReplacement(
           (entry.scopedCandidate ? entriesById.get(entry.scopedCandidate.targetEntryId)?.title : undefined)
@@ -462,7 +465,9 @@ export const MemoryEntriesManager: React.FC<{
       await loadEntries();
       await onChanged?.();
     } else {
-      setMessage({ type: 'error', text: response.error || memoryText.entries.updateFailed });
+      setMessage({ type: 'error', text: response.error?.includes('MEMORY_PROJECT_BINDING_REQUIRED')
+        ? MEMORY_ENTRY_ADD_COPY[language === 'en' ? 'en' : 'zh'].bindingRequired
+        : response.error || memoryText.entries.updateFailed });
     }
     setBusy(null);
   };
@@ -510,7 +515,7 @@ export const MemoryEntriesManager: React.FC<{
           {[
             [memoryText.entries.stats.total, String(entries.length), formatMemoryEntriesTotalCaption(entries, memoryText.entries.stats)],
             [memoryText.entries.stats.currentMatched, String(rows.length), memoryText.entries.stats.filteredCaption],
-            [memoryText.entries.stats.active, String(entries.filter((entry) => entry.status === 'active').length), memoryText.entries.stats.activeCaption],
+            [memoryText.entries.stats.active, String(entries.filter((entry) => entry.status === 'active' && !needsProjectBinding(entry)).length), memoryText.entries.stats.activeCaption],
             [memoryText.entries.stats.governance, String(entries.filter((entry) => entry.status === 'candidate' || entry.status === 'stale').length), memoryText.entries.stats.governanceCaption],
           ].map(([label, value, caption]) => (
             <div key={label} className="bg-zinc-900/80 px-3 py-3">
@@ -829,7 +834,9 @@ export const MemoryEntriesManager: React.FC<{
                       className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-2 text-xs text-zinc-300"
                     >
                       {STATUS_OPTIONS.map((status) => (
-                        <option key={status} value={status}>{getMemoryEntryStatusLabel(status, memoryText.entries.statusLabels)}</option>
+                        <option key={status} value={status}>{status === 'active' && needsProjectBinding({ scope: selectedEntry.scope, projectPath: draft.projectPath })
+                          ? MEMORY_ENTRY_ADD_COPY[language === 'en' ? 'en' : 'zh'].bindingRequired
+                          : getMemoryEntryStatusLabel(status, memoryText.entries.statusLabels)}</option>
                       ))}
                     </select>
                   </label>

@@ -14,7 +14,7 @@ import { Button } from '../../primitives/Button';
 import { useI18n } from '../../../hooks/useI18n';
 import { useMessageActionStore } from '../../../stores/messageActionStore';
 import { useSessionStore } from '../../../stores/sessionStore';
-import { clearFailedSend } from '../../../stores/failedSendOutbox';
+import { clearFailedSend, updateFailedSendReason } from '../../../stores/failedSendOutbox';
 import ipcService from '../../../services/ipcService';
 import type { projectTrustTurnCardZh } from '../../../i18n/projectTrust';
 import type { TraceNode } from '@shared/contract/trace';
@@ -77,13 +77,21 @@ export function ProjectTrustConfirmCard({ node, sessionId }: {
   sessionId?: string;
 }): React.JSX.Element | null {
   const { t } = useI18n();
-  const presetMissing = node.metadata?.sendFailureKind === 'source_missing';
+  const copy = t.turnCard.projectTrustConfirm;
+  const storedReason = node.metadata?.sendFailureKind;
+  const showStoredReason = node.metadata?.sendFailureAfterConfirmation === true
+    || storedReason === 'source_missing'
+    || storedReason === 'identity_changed';
+  const presetReason = showStoredReason && typeof storedReason === 'string' && Object.hasOwn(copy.reasons, storedReason)
+    ? storedReason as FailureReason
+    : undefined;
+  const presetMissing = presetReason === 'source_missing' && !node.metadata?.sendFailureAfterConfirmation;
   const presetFolder = typeof node.metadata?.sendFailureFolderName === 'string'
     ? node.metadata.sendFailureFolderName
     : undefined;
-  const [state, setState] = useState<ConfirmState>(presetMissing ? 'failed' : 'idle');
+  const [state, setState] = useState<ConfirmState>(presetReason ? 'failed' : 'idle');
   const [failure, setFailure] = useState<{ reason: FailureReason; folderName?: string } | undefined>(
-    presetMissing ? { reason: 'source_missing', folderName: presetFolder } : undefined,
+    presetReason ? { reason: presetReason, folderName: presetFolder } : undefined,
   );
   const [settingsOpen, setSettingsOpen] = useState(false);
   const confirming = useRef(false);
@@ -97,7 +105,6 @@ export function ProjectTrustConfirmCard({ node, sessionId }: {
     : undefined;
 
   const projectId = useSessionStore((store) => store.sessions.find((session) => session.id === anchorSessionId)?.projectId);
-  const copy = t.turnCard.projectTrustConfirm;
   const reason = failure?.reason;
   const failureText = reason ? copy.reasons[reason].replace('{name}', failure?.folderName || copy.folder) : '';
   const canReselect = Boolean(projectId) && (reason === 'source_missing' || reason === 'identity_changed');
@@ -106,6 +113,20 @@ export function ProjectTrustConfirmCard({ node, sessionId }: {
     if (confirming.current) return;
     confirming.current = true;
     setState('confirming');
+    const fail = (reason: FailureReason, folderName?: string) => {
+      const metadata = { sendFailureKind: reason, sendFailureFolderName: folderName, sendFailureAfterConfirmation: true };
+      if (anchorSessionId && retryClientMessageId) {
+        updateFailedSendReason(anchorSessionId, retryClientMessageId, metadata);
+      }
+      const sessions = useSessionStore.getState();
+      if (!anchorSessionId || sessions.currentSessionId === anchorSessionId) {
+        sessions.setMessages(sessions.messages.map((message) => message.id === messageId
+          ? { ...message, metadata: { ...message.metadata, ...metadata } }
+          : message));
+      }
+      setFailure({ reason, folderName });
+      setState('failed');
+    };
     try {
       const pending = ipcService.unsafeInvoke<Confirmation>(
         'project:confirm-source-trust',
@@ -114,11 +135,7 @@ export function ProjectTrustConfirmCard({ node, sessionId }: {
       if (!pending) throw new Error('Project trust confirmation bridge unavailable');
       const confirmed = await pending;
       if (confirmed?.confirmed !== true) {
-        setFailure({
-          reason: failureReason(confirmed, copy.reasons, false),
-          folderName: confirmed?.folderName,
-        });
-        setState('failed');
+        fail(failureReason(confirmed, copy.reasons, false), confirmed?.folderName);
         return;
       }
       if (anchorSessionId && useSessionStore.getState().currentSessionId !== anchorSessionId) {
@@ -145,8 +162,7 @@ export function ProjectTrustConfirmCard({ node, sessionId }: {
       const folderName = error && typeof error === 'object'
         ? (error as Confirmation).folderName
         : undefined;
-      setFailure({ reason: failureReason(error, copy.reasons, true), folderName });
-      setState('failed');
+      fail(failureReason(error, copy.reasons, true), folderName);
     } finally {
       confirming.current = false;
     }

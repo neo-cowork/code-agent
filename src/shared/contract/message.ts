@@ -456,13 +456,27 @@ export interface MessageMetadata {
    * 失败 assistant 气泡据此挂「确认并重发」等就地恢复入口；正文仍是人话句子。
    */
   sendFailureCode?: string;
-  /**
-   * Trust-gate kind from the 422 body (source_missing / identity_changed / not_trusted).
-   * source_missing paints the missing-folder sentence and the re-select button on first view.
-   */
-  sendFailureKind?: ProjectSourceTrustFailureKind;
-  /** Folder basename from the 422 body. Never a full path. */
+  /** Reason from the send trust gate or a subsequent confirmation attempt. */
+  sendFailureKind?: ProjectSourceTrustFailureKind
+    | 'folder_trust_blocked'
+    | 'folder_trust_review_required'
+    | 'folder_trust_record_failed'
+    | 'update_rejected'
+    | 'verification_failed'
+    | 'project_not_found'
+    | 'invalid_body'
+    | 'session_not_found'
+    | 'server_error'
+    | 'request_rejected'
+    | 'rate_limited'
+    | 'request_failed'
+    | 'nothing_to_confirm'
+    | 'confirm_declined'
+    | 'client_error';
+  /** Folder basename from the trust response. */
   sendFailureFolderName?: string;
+  /** Distinguishes feedback from confirmation from the original send failure bubble. */
+  sendFailureAfterConfirmation?: boolean;
   /** Structured verification evidence carried by message-level projections. */
   evidenceRefs?: EvidenceRef[];
   /**

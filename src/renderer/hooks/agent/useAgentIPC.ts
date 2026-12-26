@@ -872,10 +872,10 @@ export function useAgentIPC({
         setSessionProcessing(effectiveSessionId!, false);
         // taskStore 也必须重置，否则会话永远卡在 'running'：
         // 后续消息全部进入"运行中排队"分支但没有 run 去消费，表现为永远不回复。
-        // 文件夹已不存在不是运行错误：恢复发送前的状态，侧栏不打出错徽章、不计入未完成。
+        // 项目文件夹导致的发送失败从失败发件箱计算侧栏徽章。
         useTaskStore.getState().updateSessionState(
           effectiveSessionId!,
-          trustFields?.kind === 'source_missing'
+          sendFailureCode === 'PROJECT_SOURCE_TRUST'
             ? (previousTaskState ?? { status: 'idle' })
             : { status: 'error', error: String(sendFailure) },
         );

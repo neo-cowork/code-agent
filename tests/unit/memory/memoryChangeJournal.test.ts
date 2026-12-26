@@ -66,7 +66,7 @@ function createDb(): BetterSqlite3.Database {
 
 function makeMemoryInput(content: string, overrides: Partial<Omit<MemoryRecord, 'id' | 'accessCount' | 'createdAt' | 'updatedAt'>> = {}) {
   return {
-    type: 'project_knowledge',
+    type: 'user_preference',
     category: 'context',
     content,
     source: 'user_defined',
@@ -260,6 +260,7 @@ describe('memory change journal — mirror rebuild no-op flood', () => {
 name: Entry ${entryId}
 description: Summary ${entryId}
 type: project
+project_path: /repo
 entry_id: ${entryId}
 status: active
 source: knowledge_inbox
@@ -407,6 +408,7 @@ describe('memory change journal — per-row undo restore (FU2)', () => {
 name: Entry evict
 description: Summary evict
 type: project
+project_path: /repo
 entry_id: entry_evict
 status: active
 source: knowledge_inbox

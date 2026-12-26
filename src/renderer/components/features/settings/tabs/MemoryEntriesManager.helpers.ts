@@ -131,3 +131,8 @@ export function formatMemoryEntriesTotalCaption(
   if (dbCount > 0) parts.push(labels.totalCaptionDb.replace('{count}', String(dbCount)));
   return parts.join(' · ');
 }
+
+
+export function needsProjectBinding(entry: Pick<MemoryEntry, 'scope' | 'projectPath'>): boolean {
+  return entry.scope === 'project' && !entry.projectPath?.trim();
+}
