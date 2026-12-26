@@ -5,7 +5,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
-import type { Task } from '../../../src/shared/contract/backgroundTask';
+import type { BashStep, Task } from '../../../src/shared/contract/backgroundTask';
 import type { SwarmAgentState } from '../../../src/shared/contract/swarm';
 import type { SwarmRunAgentRecord, SwarmRunDetail, SwarmRunListItem } from '../../../src/shared/contract/swarmTrace';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
@@ -47,7 +47,7 @@ const CASES = [
 ] as const;
 
 function taskWith(descriptions: readonly string[], latestDenied: boolean): Task {
-  const steps = descriptions.map((description, index) => ({
+  const steps: BashStep[] = descriptions.map((description, index) => ({
     description, command: `cmd-${index} ~/Downloads/secret`, callId: `c${index + 1}`,
     ...(index === 1 || (latestDenied && index === 2) ? { notRun: true } : { succeeded: true }),
   }));
