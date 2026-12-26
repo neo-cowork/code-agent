@@ -194,3 +194,34 @@ for (const { shortcut, delay } of [
     await expect(editor).toHaveAttribute('data-plain-text', 'Keep this draft');
   });
 }
+
+test('conversation-only rewind and undo leave the composer draft intact', async ({ page }) => {
+  const editor = await openComposer(page, true);
+  await page.keyboard.type('Keep the unsent revision');
+  await editor.locator('xpath=../..').locator('input[type=file]').setInputFiles({
+    name: 'planning-notes.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('Planning notes for the report.'),
+  });
+  const chip = editor.locator('[data-composer-chip-kind="file"]');
+  await expect(chip).toContainText('planning-notes.txt');
+  const readStoredDraft = () => page.evaluate(() => {
+    const current = sessionStorage.getItem('neo:last-viewed-session');
+    return current ? localStorage.getItem(`neo.composerDraft.v1:${current}`) : null;
+  });
+  await expect.poll(readStoredDraft).toContain('planning-notes.txt');
+  const original = await readStoredDraft();
+  await page.getByText('Outline my weekly report.', { exact: true }).hover();
+  await page.getByRole('button', { name: /回到这条提示词|Return to this prompt/ }).click();
+  await page.getByRole('button', { name: /仅回退对话|Rewind conversation only/ }).click();
+
+  const rewind = page.getByTestId('active-conversation-rewind');
+  await expect(rewind).toBeVisible();
+  await expect(editor).toHaveAttribute('data-plain-text', 'Keep the unsent revision');
+  await expect(chip).toContainText('planning-notes.txt');
+  await rewind.getByRole('button').first().click();
+  await expect(page.getByText(assistantReply, { exact: true })).toBeVisible();
+  await expect(editor).toHaveAttribute('data-plain-text', 'Keep the unsent revision');
+  await expect(chip).toContainText('planning-notes.txt');
+  expect(await readStoredDraft()).toBe(original);
+});
