@@ -60,6 +60,7 @@ export interface ParkedApprovalResumePorts extends LedgerToolExecutionPorts {
 }
 
 export type ParkedApprovalResumeOutcome =
+  /** 台账确实读到了，且这行不是可恢复的待批行：调用方可以收口。读不到台账一律回 retry，不走这里。 */
   | { handled: false }
   | { handled: true; status: 'executed'; resultRef: string }
   /** 批准的动作没执行（工具未派发即失败，台账已落失败结果）：别让调用方当「已执行」回报。 */
@@ -68,6 +69,9 @@ export type ParkedApprovalResumeOutcome =
   | { handled: true; status: 'already_present'; resultRef: string }
   | { handled: true; status: 'lost_race' | 'retry' }
   | { handled: true; status: 'closed'; reason: 'expired_after_restart_24h' | 'args_unavailable' | 'run_ended_after_restart' | 'unattended_budget_used_up' };
+
+/** 台账暂时读不到（库没就绪 / 被锁）：什么都没裁决，行留着 pending，请用户再点一次。 */
+const LEDGER_UNAVAILABLE = { handled: true, status: 'retry' } as const;
 
 function defaultPorts(nowFn: () => number): ParkedApprovalResumePorts | null {
   let repo: PendingApprovalRepository;
@@ -165,13 +169,13 @@ export async function resumeSurvivingParkedApproval(input: {
 }): Promise<ParkedApprovalResumeOutcome> {
   const now = input.now ?? Date.now();
   const ports = input.ports ?? defaultPorts(() => now);
-  if (!ports) return { handled: false };
+  if (!ports) return LEDGER_UNAVAILABLE;
   let row: PendingApprovalRecord | null;
   try {
     row = ports.repo.getById(input.requestId);
   } catch {
     logger.warn('Approval lookup failed', { requestId: input.requestId });
-    return { handled: false };
+    return LEDGER_UNAVAILABLE;
   }
   const payload = row?.kind === 'tool_approval' && parseParkedApprovalPayload(row.payloadJson);
   const sessionId = payload && (payload.sessionId ?? payload.argsRef?.sessionId);
@@ -189,7 +193,7 @@ export async function resumeSurvivingParkedApproval(input: {
   const outcome = await resumeWithPorts(input, now, ports);
   // 行已收口（执行过 / 已有结果 / 拒绝 / 作废）且该会话没有别的待批行：run 不会再被推进，
   // 把 waiting 的 root run 收成 cancelled，别让会话永远投影成 running。不续跑（A′）。
-  if (outcome.handled && outcome.status !== 'lost_race') {
+  if (outcome.handled && outcome.status !== 'lost_race' && outcome.status !== 'retry') {
     await closeRunAfterOutcome(ports, input.requestId, now);
   }
   return outcome;
@@ -303,7 +307,8 @@ async function resumeWithPorts(
   try {
     row = repo.getById(input.requestId);
   } catch {
-    return { handled: false };
+    logger.warn('Approval lookup failed', { requestId: input.requestId });
+    return LEDGER_UNAVAILABLE;
   }
   if (row?.kind !== 'tool_approval' || row.status !== 'pending') {
     return { handled: false };

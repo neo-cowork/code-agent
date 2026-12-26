@@ -195,13 +195,15 @@ export function isChannelOperatorAllowed(accountId: string, operatorOpenId: stri
  *   2. Live run holds it → resolve in place, re-check ledger afterwards.
  *      If still pending while live run holds it → transient storage failure → retry toast, leave buttons usable.
  *      A background run of the same session holds it → same first-responder decision through TaskManager.
- *   3. Still pending and no live run holds it → resumeSurvivingParkedApproval, then closeDeadParkedApproval.
+ *   3. Still pending and no live run holds it → resumeSurvivingParkedApproval, then closeDeadParkedApproval
+ *      once the ledger was read and holds nothing to resume. A ledger that cannot be read or written is a retry.
  *   4. Never block the Feishu callback past FEISHU_CARD_CALLBACK_ACK_MS (< 3s).
  */
 export async function decideValidatedUnattendedApproval(input: {
   decoded: DecodedApprovalValue;
   db: Database.Database | null;
   inFlightResumes: Set<string>;
+  /** Neither of these rejects: once decided, a card or notice that fails must not undo the answer given here. */
   syncCardWithLedger: (approvalId: string) => Promise<void>;
   sendRetryNoticeToDm: (approvalId: string) => Promise<void>;
 }): Promise<FeishuCardCallbackResponse> {
@@ -280,25 +282,19 @@ export async function decideValidatedUnattendedApproval(input: {
         requestId: decoded.approvalId,
         response: decoded.resolution,
       });
-      if (!outcome.handled) {
-        closeDeadParkedApproval(decoded.approvalId);
-        await syncCardWithLedger(decoded.approvalId);
-        return 'closed';
-      }
-      if (outcome.status === 'retry') {
+      const stillOpen = outcome.handled
+        ? outcome.status === 'retry'
+        : !closeDeadParkedApproval(decoded.approvalId) && repo.getById(decoded.approvalId)?.status === 'pending';
+      if (stillOpen) {
         if (timedOutForToast) {
           await sendRetryNoticeToDm(decoded.approvalId);
         }
         return 'retry';
       }
-      if (outcome.status === 'lost_race') {
-        await syncCardWithLedger(decoded.approvalId);
-        return 'already_handled';
-      }
       await syncCardWithLedger(decoded.approvalId);
-      if (outcome.status === 'closed') return 'closed';
-      if (outcome.status === 'denied') return 'rejected';
-      return 'approved';
+      if (!outcome.handled || outcome.status === 'closed') return 'closed';
+      if (outcome.status === 'lost_race') return 'already_handled';
+      return outcome.status === 'denied' ? 'rejected' : 'approved';
     } catch (err) {
       logger.warn('Post-restart Feishu approval decision failed', {
         approvalId: decoded.approvalId,
