@@ -1,0 +1,58 @@
+# N-BATCH-UX-COMPOSER-DRAFT-20261225
+
+The Cloud checkout lacks the fleet-console real-run harness, its recipes and fixture, and the dogfood model selection file. The numbered acceptance criteria below remain the requirements for that environment. The local Chromium runs use the repository's test server and fixtures.
+
+## Acceptance
+
+> ① A, real run: send "清晨读书会，请给三个主题。只在聊天里回答。" and wait. Copy the input with `cp ~/work/fleet-console/mini/fixtures/realrun/会议纪要.md "$workspace/"`, attach that copy, type "请把第二个主题缩成六个字。" and do not send. Hover the first message, go back to that prompt, choose conversation only, wait 5 s, then undo. Two passes: without a refresh, and with a refresh between rewind and undo. Text and file are still in the box or return with "Put it back in the input". Path proof: the `rewindConversation` response with its empty draft, and the stored draft value after each step.
+
+Cloud real run blocked by missing harness.
+
+> ② B, real run: in one chat choose another chat through `@` and type "请沿用上次复盘时间。"; switch away and back, and put it back. Repeat with an output reference, and with a reference and no text. The reference chip returns each time; then send one and quote `context.sessionReferences` or `context.artifactReferences` from the request body.
+
+Cloud real run blocked by missing harness. The draft writer test covers reference-only entries, older entries, and old entries without reference fields.
+
+> ③ C, browser test with real key events: focus in the message box, Ctrl+F, wait 50 ms, type abc. The find box holds abc and the message box is unchanged. Also with no wait, and with Cmd+F. Red before the fix.
+
+Added the three cases to `tests/e2e/composer-shift-enter.spec.ts`.
+
+> ④ D, real run with two `browser.newContext()`: A types "请给秋日登山活动想个名字" without sending; B clicks "New quick chat" and sends "帮我想一个冬季滑雪节标题，只回一个标题，不用工具。". A stays in its own blank chat with its draft; Enter in A sends only there. Quote both chat ids and the `messages` rows of both chats.
+
+Cloud real run blocked by missing harness.
+
+> ⑤ D, the other ways in, each with A holding a blank chat: B's first load; B on the welcome page clicking "New task"; B in an old chat clicking "New task". None lands in A's chat. Repeat the first one with two pages of the same context. Path proof: the refused claim and the following `create` request.
+
+Added a boot test for a refused claim with a stored draft. The two-window scenarios remain open.
+
+> ⑥ D, no pile-up: in one window, refresh five times and click "New task" five times. Quote the number of blank `sessions` rows before and after; it does not grow after the first. After A's window is closed and its claim has expired, B may reuse that chat.
+
+The domain route test covers renewal and reassignment after expiry. The refresh and row counts require a browser run.
+
+> ⑦ E, real `ChatInput` tests with delayed uploads, plus one browser run that delays `/api/upload/temp`: an empty box while uploading ignores Enter; switching chats sends nothing there and the file is offered in the original chat; two batches in a queued edit are both saved after one Enter; moving to another queued message keeps the file out of it; a file added while the save is running stays in the box. Quote the `update` request and the `queued_inputs` row for the two-batch case.
+
+Added a ChatInput delayed upload case for empty Enter and navigation. Browser evidence and queued row receipts remain open.
+
+> ⑧ Tests for A to E through the production entries (`ChatView`, `ChatInput`, `openInitialSession`, `createSession`, the session domain route), including two claims at the same moment and drafts stored in the old format. Existing assertions stay as strict; list any changed one with its reason.
+
+The strict session action count changed from 53 to 54 to include `claimBlankSession`. The route and shared schema changes expose that action through the existing session domain on web and desktop. Regression scope covers route/schema parity, create and boot reuse, and ordinary session domain operations.
+
+> ⑨ Reverse mutation, one per sub-item, from a backup copy: write the empty draft again; drop references from storage; restore the 50 ms delay; skip the claim; restore the single upload flag. Each turns a named test red. Paste the raw red lines, restore, show green.
+
+Reverse mutations remain open.
+
+> ⑩ Expected gain: what the user has written, referenced or attached is never lost or sent to another chat, and find text stays out of the message; all six feedback items close in one delivery — proven by ①, ②, ④ and ⑦ on the web build with the current dogfood model (`~/.ship/grab/realrun-dev-model`), raw rows and screenshots pasted.
+
+The requested dogfood evidence remains open. Feedback closure is unverified.
+
+## Cloud checks
+
+- Renderer build: `✓ built in 57.31s`
+- Design system: `✓ 设计系统门通过`
+- Copy: `[check-copy] ✓ 文案门通过`
+- Host copy: `[host-chinese-error-ratchet] ✓ 等于基线，通过（未新增）`
+- Fast gate: `✗ gates:fast FAILED: FAIL: private inputs missing. receipt=3a4120e5-57e5-47ae-949d-fa710f28aa00`
+- Browser download: `Error: Download failed: server returned code 403 body 'Domain forbidden'.` The focused browser test uses the installed Cloud Chromium.
+
+## Implementation decisions
+
+The host lease lasts 120 seconds, and the renderer renews it every 20 seconds. Session storage keeps the window identifier across a refresh. Automatic reuse requires the host's positive response. Direct sidebar navigation remains available.
