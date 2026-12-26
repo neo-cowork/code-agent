@@ -9,6 +9,10 @@ export const toolErrorCodesZh = {
     summary: '还没确认目标已达成，所以这一步没有执行',
     detail: '还没确认目标已达成，所以这一步没有执行。Neo 会先处理检查发现的问题。',
   },
+  ENV_BLOCKED_NOT_RUN: {
+    summary: '等待授权期间未执行这一步',
+    detail: '授权前没有发出或改动任何内容。',
+  },
   HELPER_CANNOT_ASK_USER: {
     summary: '这位助手不能直接向你提问',
     detail: '可以让 Neo 现在问你，改用后台助手并在聊天里回答它的问题，或等助手汇报后再问。',
@@ -154,6 +158,10 @@ export const toolErrorCodesEn: typeof toolErrorCodesZh = {
   GOAL_COMPLETION_BATCH_SKIPPED: {
     summary: 'This step did not run because the goal was not yet confirmed complete',
     detail: 'This step did not run because the goal was not yet confirmed complete.',
+  },
+  ENV_BLOCKED_NOT_RUN: {
+    summary: 'This step did not run while waiting for access',
+    detail: 'Nothing was sent or changed before access was granted.',
   },
   HELPER_CANNOT_ASK_USER: {
     summary: 'This helper cannot ask you directly',

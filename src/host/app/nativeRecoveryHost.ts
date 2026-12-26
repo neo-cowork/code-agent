@@ -592,6 +592,7 @@ export function createApplicationNativeRecoveryPorts(
         const needsApproval = automationReplay && !result.success && result.metadata?.recoveryApprovalRequired === true;
         const toolResult: ToolResult = needsApproval ? {
           toolCallId: persisted.toolCall.id, success: false, duration: 0, error: AUTOMATION_READ_APPROVAL_NOT_RUN,
+          metadata: { code: 'ENV_BLOCKED_NOT_RUN', executionStarted: false },
         } : {
           toolCallId: persisted.toolCall.id,
           success: result.success,
@@ -660,13 +661,20 @@ export function createApplicationNativeRecoveryPorts(
           : loginSkipped ? LOGIN_SKIPPED_NOT_RUN(parkedHere.target)
           : loginBlocked ? LOGIN_RECOVERED_NOT_RUN(parkedHere.target)
           : interruptedToolCallSettleText(persisted.toolCall.name);
+        const envNotRun = declined || automationBlocked || Boolean(refusedHelper) || Boolean(runtimeReady) || Boolean(loginBlocked);
         const toolResult: ToolResult = {
           toolCallId: persisted.toolCall.id,
           success: false,
           // 存储型自动操作来自账本，必然有 begin 事件 → 恒为 OUTCOME_UNKNOWN 档
           error: errorText,
           duration: 0,
-          ...(declined && parkedHere?.attended ? { metadata: attendedRefusalMetadata(parkedHere.target) } : {}),
+          ...(envNotRun ? {
+            metadata: {
+              code: 'ENV_BLOCKED_NOT_RUN',
+              executionStarted: false,
+              ...(declined && parkedHere?.attended ? attendedRefusalMetadata(parkedHere.target) : {}),
+            },
+          } : {}),
         };
         const message = buildRecoveredToolMessage({
           assistantMessage: persisted.assistantMessage,
@@ -676,6 +684,13 @@ export function createApplicationNativeRecoveryPorts(
           kind: 'interrupted',
         });
         await deps.persistToolMessage(input.plan.envelope.sessionId, message);
+        if (envNotRun) {
+          try {
+            emitExternalAgentEvent(input.plan.envelope.sessionId, { type: 'message', data: message });
+          } catch (error) {
+            logger.warn('Could not broadcast settled env-blocked tool result', { messageId: message.id, error });
+          }
+        }
         deps.acknowledgeToolRecovery(
           input.plan.envelope.sessionId,
           input.operation.providerOperationId,

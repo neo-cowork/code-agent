@@ -109,7 +109,8 @@ export function resolveToolCallTerminalState(input: {
     && !handedOff
     && Boolean(toolCall && isDelegationTool(toolCall.name));
   const notRun = result?.success === false && result.metadata?.recovered !== true
-    && (isParkedApprovalClosureSentence(result.error) || bouncedDelegationNotRun || meta?.code === 'GOAL_COMPLETION_BATCH_SKIPPED');
+    && (isParkedApprovalClosureSentence(result.error) || bouncedDelegationNotRun
+      || meta?.code === 'GOAL_COMPLETION_BATCH_SKIPPED' || meta?.code === 'ENV_BLOCKED_NOT_RUN');
   return { state, displayStatus, stepStatus, notRun, skipped: neverRun, neverRun, handedOff, handedOffOutcome, handoffTask: handedOff ? task : undefined };
 }
 

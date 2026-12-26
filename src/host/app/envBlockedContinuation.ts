@@ -118,7 +118,7 @@ export async function continueEnvBlockedRun(input: {
         // permission requirement is denied rather than inferring fresh consent.
         let approvalRequired = false;
         const executor = new ToolExecutor({
-          requestPermission: async () => { approvalRequired = true; return false; },
+          requestPermission: async () => { approvalRequired = true; return { approved: false, denialSource: 'no-approval-ui' }; },
           workingDirectory: handle.context.cwd, runContext: handle.context,
         });
         const result = await executor.execute(tool.name, tool.arguments, {

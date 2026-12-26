@@ -173,8 +173,13 @@ describe('③ the grant resumes the same run; the draft is saved once, without a
     const notice = emitted.find((e) => e.type === 'env_assist_notice')?.data as { sentenceKey: string; phase: string };
     process.stdout.write(`REUSE_NOTICE ${JSON.stringify(notice)}\n`);
     expect(notice).toMatchObject({ sentenceKey: 'env.reused.mail', phase: 'resolved' });
-    const message = emitted.find((e) => e.type === 'message')?.data;
+    const message = emitted.find((e) => e.type === 'message' && (e.data as { role?: string })?.role === 'assistant')?.data;
     expect(normalizeStandaloneMessagePayload(message)).not.toBeNull();
+    const settledDraft = f.messages().find((m) => m.id.includes(':interrupted-tool-result:env-call'));
+    expect(emitted).toContainEqual({
+      type: 'message',
+      data: expect.objectContaining({ id: settledDraft?.id, toolResults: settledDraft?.toolResults }),
+    });
   });
 
   it('a changed recipient / subject / body asks again (2 cards)', async () => {
@@ -342,6 +347,12 @@ describe('Mail and Reminders Automation: production resolver and continuation', 
       { toolCallId: 'env-call', success: false, error: expect.stringContaining('call this tool again once with the same arguments') },
       { toolCallId: 'env-call-2', success: true },
     ]);
+    const settledReceipt = f.messages().find((m) => m.id.includes(':interrupted-tool-result:env-call'));
+    expect(settledReceipt?.toolResults?.[0]?.metadata).toMatchObject({ code: 'ENV_BLOCKED_NOT_RUN', executionStarted: false });
+    expect(emitted).toContainEqual({
+      type: 'message',
+      data: expect.objectContaining({ id: settledReceipt?.id, toolResults: settledReceipt?.toolResults }),
+    });
   });
 
   it.each(['awaiting_permission', 'not_authorized'])('parks before confirmation when the delete preview lookup gives %s', async (code) => {
@@ -369,6 +380,7 @@ describe('Mail and Reminders Automation: production resolver and continuation', 
     expect(f.approvalCards()).toEqual([tool, tool]);
     expect(f.counts().seenCalls).toEqual(['env-call', 'env-call-2']);
     expect(toolTexts(f)[0]?.error).toContain('not run: this read still needs confirmation');
+    expect(toolTexts(f)[0]?.metadata).toMatchObject({ code: 'ENV_BLOCKED_NOT_RUN', executionStarted: false });
   });
 
   it('a late TCC refusal settles the parked call and card exactly once, without dispatching the write', async () => {
@@ -381,7 +393,16 @@ describe('Mail and Reminders Automation: production resolver and continuation', 
     await vi.advanceTimersByTimeAsync(ENV_RESUME_POLL_INTERVAL_MS * 2);
     await settled(f);
     expect(f.counts()).toMatchObject({ resumes: 1, seenCalls: ['env-call'] });
-    expect(toolTexts(f)).toEqual([expect.objectContaining({ success: false, error: expect.stringContaining('tell the user which part was skipped') })]);
+    expect(toolTexts(f)).toEqual([expect.objectContaining({
+      success: false,
+      error: expect.stringContaining('tell the user which part was skipped'),
+      metadata: expect.objectContaining({ code: 'ENV_BLOCKED_NOT_RUN', executionStarted: false }),
+    })]);
+    const settledReceipt = f.messages().find((m) => m.id.includes(':interrupted-tool-result:env-call'));
+    expect(emitted).toContainEqual({
+      type: 'message',
+      data: expect.objectContaining({ id: settledReceipt?.id, toolResults: settledReceipt?.toolResults }),
+    });
     expect(permissionCards(f)).toEqual([expect.objectContaining({ sentenceKey: 'env.sentence.remindersDenied', resume: { mode: 'manual' } })]);
     expect(permissionCards(f)[0]).not.toHaveProperty('parkedToolCallId');
   });

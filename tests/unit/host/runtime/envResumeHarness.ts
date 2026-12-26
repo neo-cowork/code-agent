@@ -15,6 +15,7 @@ import { finalizeOrParkDurableRun } from '../../../../src/host/agent/orchestrato
 import { AwaitingAutomationPermission } from '../../../../src/host/connectors/native/appleScriptFailure';
 import { EnvBlockedError } from '../../../../src/host/permissions/envAssist/EnvBlockedError';
 import { getProtocolRegistry } from '../../../../src/host/tools/protocolRegistry';
+import { getDenialRegistry } from '../../../../src/host/security/denialRegistry';
 import { getToolDefinitionWithCloudMeta } from '../../../../src/host/tools/dispatch/toolDefinitions';
 import { setToolLedgerSink } from '../../../../src/host/tools/toolLedgerSink';
 import { ToolExecutor } from '../../../../src/host/tools/toolExecutor';
@@ -241,6 +242,8 @@ export async function harness(
   };
   const executor = (forcePermissionHandler = false) => {
     const instance = new ToolExecutor({ workingDirectory: workspace, forcePermissionHandler, requestPermission: mail || automation ? async (request) => {
+      const sticky = getDenialRegistry().refuseIfGoalDenied(request);
+      if (sticky) return sticky;
       const { approvedBeforeRestart } = request.details;
       approvalCardDetails.push({ tool: request.tool, ...(approvedBeforeRestart !== undefined ? { approvedBeforeRestart } : {}),
         ...(automation ? { forceConfirm: request.forceConfirm === true } : {}) });
