@@ -225,3 +225,41 @@ test('conversation-only rewind and undo leave the composer draft intact', async 
   await expect(chip).toContainText('planning-notes.txt');
   expect(await readStoredDraft()).toBe(original);
 });
+
+test('a delayed upload stays with its original chat after empty Enter and navigation', async ({ page }) => {
+  const editor = await openComposer(page, true);
+  const originalId = await page.evaluate(() => sessionStorage.getItem('neo:last-viewed-session'));
+  expect(originalId).toBeTruthy();
+  const uploadStarted = Promise.withResolvers<void>();
+  const uploadMayFinish = Promise.withResolvers<void>();
+  await page.route('**/api/upload/temp', async (route) => {
+    uploadStarted.resolve();
+    await uploadMayFinish.promise;
+    await route.continue();
+  });
+  let sends = 0;
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/run') sends += 1;
+  });
+  await editor.locator('xpath=../..').locator('input[type=file]').setInputFiles({
+    name: 'delayed-notes.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('Planning notes for later.'),
+  });
+  try {
+    await uploadStarted.promise;
+    await editor.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('composer-upload-status')).not.toHaveAttribute('data-pending-send', 'true');
+    await page.getByRole('button', { name: /^(新任务|New task)/ }).click();
+    await expect(page.getByTestId('chat-welcome-title')).toBeVisible();
+  } finally {
+    uploadMayFinish.resolve();
+  }
+
+  await expect(page.getByTestId('composer-upload-status')).toHaveCount(0);
+  await expect(editor.locator('[data-composer-chip-kind="file"]')).toHaveCount(0);
+  await page.locator(`[data-session-id="${originalId}"]`).first().click();
+  await expect(page.getByTestId('unsent-draft-notice')).toContainText('delayed-notes.txt');
+  expect(sends).toBe(0);
+});
