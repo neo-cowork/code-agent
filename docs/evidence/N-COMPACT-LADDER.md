@@ -96,3 +96,93 @@ Restored the source from backup, confirmed a clean tracked diff, and reran the s
 ```
 
 证据档位：static-contract + hermetic-protocol + fault-injection
+
+## Rework r1 (2026-12-26)
+
+Started at PR #5403 tip `b7a325397999fb271d2e015bc3b385a75c6bc9d3`. Fetched `origin/main` at `9e125c91a2b3ff9340c52b7e68ba8d9c748b0287`. No merge needed. The merge base remains `b981235e3`.
+
+I1 accepted in `df5675d35`. Provider exhaustion preserves the final ContextLengthExceededError. Proactive exhaustion captures the projected count and target before dispatch. Both keep localized guidance. RunFinalizer previously emitted RUN_FAILED unconditionally. It now passes the context code and requested/max details to the card classifier while retaining RUN_FAILED for other failures.
+
+I2 accepted in `16617cf66`. Ran `npm run acceptance:snapshot-replay:record` at the merge base and `df5675d35` in separate worktrees. Both self-verified. `diff -qr` between recordings exited 0 across 78 files. Compared with checked-in fixtures, all 17 canonical requests matched after accounting for calendar, OS, shell, time zone and availability of the Jev-dependent decide tool. Restored the fixtures from backup and recorded the comparison in the request-replay README per RC-10. The corpus does not exercise overflow.
+
+## 验收条件对照
+
+> ① Context overflow or post-compression threshold overrun progresses through multiple ordered shrink tiers instead of failing/pausing after a single boolean retry.
+
+Passed in the targeted Vitest run below. Pipeline and inference exercise truncate, compact and drop, including proactive escalation.
+
+> ② Each tier preserves valid message/tool-call pairing and strictly reduces context size or advances to the next tier; exhausting all tiers terminates cleanly with `shouldPause` (zero infinite retry loops).
+
+Passed in the targeted Vitest run below. The ladder tests cover paired exchanges and protected content. Inference stops after four provider calls or before dispatch on proactive exhaustion. The finalizer test checks card classification and counts.
+
+> ③ A subsequent successful inference turn resets the ladder state so later overflows start from Tier 1 again.
+
+Passed in the targeted Vitest run below. The same inference fixture succeeds and starts a later overflow at Tier 1.
+
+> ④ Automated tests cover Tier 1 recovery, multi-tier escalation through Tier 3, ladder exhaustion pause, reset on success, and JEV protection parity. Reverse mutation: short-circuit the ladder back to single-step pause on a backed-up copy, run vitest to paste raw red lines, restore from backup, and rerun to green.
+
+Passed in the targeted Vitest run below. The original single-tier mutation above failed five tests and passed 34 after restoration. The fresh run includes JEV protection.
+
+> ⑤ Expected gain: Long sessions recover smoothly from context overflow across progressive shrink tiers instead of prematurely pausing and asking the user to abandon the conversation, proven by deterministic compression pipeline and inference recovery tests.
+
+Passed in the targeted Vitest run below. The real pipeline and deterministic provider fixture complete long requests on Tier 1 and Tier 3. No live provider was used.
+
+## 反向变异
+
+The original ladder mutation remains under Reverse mutation above. For I1, backed up inferenceContextRecovery.ts and runFinalizer.ts, added regression assertions and ran `npx vitest run --maxWorkers=2 tests/unit/agent/inference.streamResumeB2.test.ts tests/unit/agent/runtime/runFinalizer.failedModel.test.ts` before the fix. Restored both source copies before applying the fix. The same tests passed in the seven-file run below.
+
+```text
+ FAIL  tests/unit/agent/inference.streamResumeB2.test.ts > inference context shrink retries > ends the turn once all three retries overflow
+AssertionError: expected Error: 此轮已暂停。精简对话后，继续处理当前请求所需的内容仍超过可用容量。请… to match object { …(4) }
+ FAIL  tests/unit/agent/inference.streamResumeB2.test.ts > inference context shrink retries > pauses before dispatch when all tiers leave the projected request over the summary threshold
+AssertionError: expected Error: 此轮已暂停。精简对话后，继续处理当前请求所需的内容仍超过可用容量。请… to match object { …(3) }
+ FAIL  tests/unit/agent/runtime/runFinalizer.failedModel.test.ts > RunFinalizer 失败事件 > preserves context limits for the error card
+AssertionError: expected { code: 'RUN_FAILED', …(8) } to match object { category: 'context_length', …(2) }
+ Test Files  2 failed (2)
+      Tests  3 failed | 52 passed (55)
+```
+
+For I2, ran `node scripts/ci/snapshot-replay-sync-gate.mjs` with the backed-up corpus restored before adding the confirmation, then repeated with the confirmation.
+
+```text
+[snapshot-replay-sync-gate] ✗ 改了模型可见行为面但没同 PR 重录 request-replay 快照。敏感变更：src/host/agent/runtime/contextAssembly/compression.ts, src/host/agent/runtime/contextAssembly/inference.ts, src/host/agent/runtime/contextAssembly/inferenceContextRecovery.ts, src/host/agent/runtime/contextAssembly/messageBuild.ts, src/host/agent/runtime/contextAssembly/shared.ts。请跑 npm run acceptance:snapshot-replay:record 并把快照diff随本 PR 提交；若确认改动行为不可见（注释/重命名），重录确认零漂移后在 packages/internal/evaluation-center/snapshots/request-replay/README.md 的「重录确认」节追加一行说明。
+[snapshot-replay-sync-gate] ✓ 快照基线与模型可见行为面同步（base=b981235e38，敏感变更 5 个，快照变更 1 个（渲染 0，持久 0），用例 8 条，三层旁路 write-file 齐全）
+```
+
+## Acceptance self-check
+
+`npm run typecheck` exited 0. `npx eslint $(git diff --name-only -- '*.ts')` on the seven r1 TypeScript files exited 0 without diagnostics. `git diff --check origin/main...HEAD` passed.
+
+`npx vitest run --maxWorkers=2 tests/unit/context/{compressionPipeline,compressionPipelineJevProtection,compressionState,contextShrinkLadder}.test.ts tests/unit/agent/{contextAssembly,inference.streamResumeB2,runtime/runFinalizer.failedModel}.test.ts`
+
+`node scripts/host-chinese-error-ratchet.mjs && node scripts/attention-budget-ratchet.mjs` exited 0. Ran `npm run acceptance:snapshot-replay` against the retained corpus.
+
+```text
+> code-agent@0.35.0 typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+ Test Files  7 passed (7)
+      Tests  179 passed (179)
+[host-chinese-error-ratchet] 中文 error 字面量 current=146 baseline=146
+[host-chinese-error-ratchet] 同步通道桥出站 send 调用 5 个，内联中文 current=0 baseline=0
+[host-chinese-error-ratchet] ✓ 等于基线，通过（未新增）
+[attention-budget-ratchet] 扫描 22 个命中文件、113 个 injectSystemMessage/injectAdvisoryTailMessage 调用
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+snapshot replay corpus recorded: 8 条会话 17 轮 → packages/internal/evaluation-center/snapshots/request-replay
+snapshot replay passed: 8 条会话 17 轮逐字节一致，无 degraded 轮
+```
+
+`npm run gates:fast` stopped at input discovery on `16617cf66`. The private evaluation answer archive is unavailable. Subsequent gates did not run. Applying the cloud exception for updating the existing draft. The queue helper is absent, so `mq-gate.sh --check N-COMPACT-LADDER` could not launch Swarm CI. No full CI pass claimed.
+
+```text
+▶ gates:fast inputs
+✗ gates:fast FAILED: FAIL: private inputs missing. receipt=236d0bb2-f59e-4dcd-a107-55adb3271bee
+/bin/bash: line 1: mq-gate.sh: command not found
+```
+
+## 任务书缺什么、我假设了什么
+
+The proactive maximum is the history budget used by the ladder because no provider request occurred. The host test exercises the shared error classifier. No renderer or interaction code changed, so Playwright was inapplicable. Inference remains 968 lines. The initial npm install hit EAI_AGAIN for NuGet. Used the repository cloud bootstrap with install scripts disabled, rebuilt native SQLite and ran `npm rebuild node-pty` for Bash replay.
+
+证据档位：static-contract + hermetic-protocol + fault-injection
