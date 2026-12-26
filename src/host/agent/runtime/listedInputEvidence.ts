@@ -102,8 +102,10 @@ const READS_EACH_RE = /(?:逐个|逐一|依次|全部|都|先)\s*(?:读取?|阅�
 const SOURCE_NOUN = String.raw`来源|出处|源(?:文件|页面|网页)|资料|素材|材料|原文|原始(?:页面|网页|文件|数据|内容)?|输入(?:页面|网页|文件|内容)?|参考|\b(?:sources?|inputs?|references)\b`;
 const SOURCE_NOUN_RE = new RegExp(SOURCE_NOUN, 'giu');
 const DIGEST_VERB = '汇总|合并|总结|归纳|整合|提炼|梳理|整理|对比|比较|分析';
-/** 读的说法：「先读取……」「需要读取的……」「待合并的……」「把……合并成一份」。「读完需求」后面另有正事，不算。 */
-const READS_LIST_RE = new RegExp(String.raw`^[\s*#]*(?:[请先再需要]|直接|分别|逐个|逐一|帮我|任务)*(?:读取?|阅读)(?!完|过)|(?:读取?|阅读|参考|引用|${DIGEST_VERB})的|(?:把|将)[^，,。；;]{0,60}(?:${DIGEST_VERB})[成为]一\s*[份篇张]|^\s*(?:please\s+)?read\b(?!.*\band\b)|\bto\s+(?:read|merge|summari[sz]e|combine|review|compare)\b|^\s*(?:(?:the|these|here|are|two|three)\s+)*(?:(?:sources?|inputs?|references?)\s+(?:pages?|files?|materials?)|(?:sources?|inputs?|references)(?=\s+(?:is|are)\b|[\s：:]*$))`, 'iu');
+/** 「先读取……」「read ……」打头的引言，后面读的是什么另看。 */
+const READS_FIRST_RE = /^[\s*#]*(?:(?:[请先再需要]|直接|分别|逐个|逐一|帮我|任务)*(?:读取?|阅读)(?!完|过)|(?:please\s+)?read\b)/iu;
+/** 读的说法：「读取的……」「待合并的……」「把三个部门的周报合并成一份：」。光说「整理的活动站」「把需求合并成一份活动站」看不出手上有那几页。 */
+const READS_LIST_RE = new RegExp(String.raw`(?:读取?|阅读|参考|引用)的|(?:需要?|要|待|供|用于|用来)\s*(?:${DIGEST_VERB}){1,2}的|(?:把|将)[^，,。；;]{0,30}${COUNT}[^，,。；;]{0,30}(?:${DIGEST_VERB})[成为]一\s*[份篇张][\s：:]*$|\bto\s+(?:read|merge|summari[sz]e|combine|review|compare)\b|^\s*(?:(?:the|these|here|are|two|three)\s+)*(?:(?:sources?|inputs?|references?)\s+(?:pages?|files?|materials?)|(?:sources?|inputs?|references)(?=\s+(?:is|are)\b|[\s：:]*$))`, 'iu');
 /** 说东西手上已经有：「目录下有三个部门的页面」「三个页面都在工作区」「已生成」。「目录里要有」「还缺」不是。 */
 const PLACE = '(?:工作目录|目录|工作区|工作空间|文件夹|手上|手头|这里)';
 const EXISTING_RE = new RegExp(String.raw`(?:${PLACE}[下里中内]?|[下里中内])\s*(?:现在|目前|已经?)?\s*(?:有|放着|存着|包含)|(?:现有|已有|原有)|[都均放存就]在[^，,。；;]{0,8}${PLACE}[下里中内]?了?[\s：:]*$|在这里[\s：:]*$|已经?(?:保存|另存|存|写|生成|制作|创建|输出|导出|产出|交付|下载|抓取)|\b(?:folder|directory|workspace)\s+(?:has|have|contains?)\b|\bexisting\b`, 'iu');
@@ -113,6 +115,16 @@ const NOT_YET_RE = /待|需|要(?!点)|缺|没|未|应|完成|做完|交付时|�
 const PLAIN_WORD = String.raw`${COUNT}|以下|下列|下面|上面|上述|如下|分别|需要?|所需|页面|网页|文件|单页|单行|单文件|本地|绝对|工作区|工作目录|工作空间|根目录|目录|文件夹|内容|正文|原文|数据|补充|路径|清单|列表|要点|完整|核心|实际|已确认|已读取|已知|存在|任务|[要待可供仅用这那该此些的了里中内下在是为有都均各及其和与到就]|\b(?:html|workspace|the|these|this|an?|following|below|two|three|four|five|\d+|pages?|files?|folder|directory|working|current|has|have|contains?|contents?|are|is|as|follows?|of|in|to|and|weekly|here)\b`;
 const PLAIN_WORDS_RE = new RegExp(PLAIN_WORD, 'giu');
 const isPlain = (text: string) => !/\p{L}/u.test(text.replace(PLAIN_WORDS_RE, ' '));
+/** 指得到清单的说法：数量、「以下」、页面或文件、所在的目录。 */
+const POINTS_AT_LIST_RE = new RegExp(String.raw`${COUNT}|以下|下列|下面|如下|这些|各|${PAGE_NOUN}|工作区|目录|文件夹|\b(?:following|below|these|two|three|four|five|pages?|files?)\b`, 'iu');
+/** 「读取工作目录里的三个部门周报」：先指到清单，剩下认不得的只够一个名目。「读需求搭活动站」「读取两份需求落地活动站」不是。 */
+const readsTheList = (label: string) => {
+  const verb = READS_FIRST_RE.exec(label);
+  if (!verb) return false;
+  const [pointed, ...unknown] = label.slice(verb[0].length).replace(PLAIN_WORDS_RE, (word) => (POINTS_AT_LIST_RE.test(word) ? '#' : ' ')).split(/(?=\p{L})/u);
+  const said = unknown.join('').match(/[\u4e00-\u9fff]|[\p{L}\d]+/gu) ?? [];
+  return pointed.includes('#') && said.length <= (/[\u4e00-\u9fff]/u.test(said.join('')) ? 4 : 2);
+};
 /** 数量前面是认不得的词，多半是动词：「准备两份素材」「落地两屏」是要求，不是名目。 */
 const ORDERS_COUNT_RE = /([\u4e00-\u9fff]{2})(?=[一二两三四五六七八九十几\d]{1,4}\s*[个份张页屏套版篇])/u;
 /** 接在材料后面介绍清单的半句：「内容分别是销售、产品、客服三个板块」。 */
@@ -283,14 +295,17 @@ const labelText = (clause: string) => clause.replace(/`[^`]*`|[~.]?(?:\/[^\s/，
 const lastMatch = (text: string, pattern: RegExp) => [...text.matchAll(pattern)].pop();
 const PAGE_NOUNS_RE = new RegExp(PAGE_NOUN, 'giu');
 
+/** 「源文件」「三个部门的源文件」「数据来源」前面没有认不得的词，或者它在数量后面、由「的」接着；「准备活动素材」里的「准备」多半是动词。 */
+const COUNTED_OWNER_RE = new RegExp(String.raw`(?:${COUNT}|各)[^，,。；;]{1,12}的\s*$`, 'u');
+const namesSources = (before: string) => isPlain(before.replace(SOURCE_NOUN_RE, ' ').replace(/[现已原]有/gu, ' ')) || COUNTED_OWNER_RE.test(before);
 /** 引言的这半句是不是在交代材料：source 说底下是要读的，existing 说手上已经有；两样都看不出返回 undefined。 */
 function labelsMaterial(clause: string): 'source' | 'existing' | undefined {
   const label = labelText(clause);
   if (PRODUCE_RE.test(label.replace(ALREADY_DONE_RE, ' '))) return undefined;
-  if (READS_LIST_RE.test(label)) return 'source';
+  if (READS_LIST_RE.test(label) || readsTheList(label)) return 'source';
   const head = lastMatch(label, SOURCE_NOUN_RE);
   const ordered = ORDERS_COUNT_RE.exec(label)?.[1];
-  if (head && isPlain(label.slice(head.index + head[0].length)) && !/请|帮|麻烦|\bplease\b/iu.test(label) && (!ordered || isPlain(ordered))) return 'source';
+  if (head && isPlain(label.slice(head.index + head[0].length)) && !/请|帮|麻烦|\bplease\b/iu.test(label) && (!ordered || isPlain(ordered)) && namesSources(label.slice(0, head.index))) return 'source';
   const existing = EXISTING_RE.exec(label);
   if (!existing || NOT_YET_RE.test(label) || !isPlain(label.slice(0, existing.index))) return undefined;
   // 「有两个页面待开发」：页面后面还有认不得的话，就不只是在交代手上有什么。没提页面时，「目录下有三个部门周报」算，「手头有个官网的活」不算。

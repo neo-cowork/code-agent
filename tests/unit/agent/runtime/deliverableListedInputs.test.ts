@@ -1090,6 +1090,53 @@ describe('a list whose opening does not say the pages are material stays owed', 
     expect(result.missing).toEqual(['a.html', 'b.html']);
   });
 
+  // 话里带着「读」「素材」「目录」「合并」，要的却是新页面。
+  it.each([
+    '读需求搭活动站：',
+    '阅读需求文档，搭活动站：',
+    '读取两份需求落地活动站：',
+    '读取目录下的需求落地活动站：',
+    '准备活动素材：',
+    '活动素材：',
+    '补齐两个活动的素材：',
+    '上线用的素材：',
+    '素材齐了，拼两页：',
+    '原文改写成两页：',
+    '参考资料：公司官网。落地：',
+    '基于原始数据上线看板：',
+    '目录里有原始数据，拼两张看板：',
+    '目录下有两个页面的位置：',
+    '目录下将有两个页面：',
+    '整理的活动站：',
+    '合并整理的活动站：',
+    '把需求合并成一份活动站：',
+    '把两份需求合并成一份活动站：',
+    'Read the brief to code two screens:',
+    'Read the brief for two pages:',
+    'Inputs for two new screens:',
+    'The folder has a brief. Ship two screens:',
+  ])('words about reading or sources do not make new pages material: %s', async (opening) => {
+    const result = await gate(`${opening}\n${list}\n${endings[1]}${closing}`, ['a.html', 'b.html'], ['说明.md']);
+
+    expect(result.missing).toEqual(['a.html', 'b.html']);
+  });
+
+  it.each([
+    '读取两份周报：',
+    '先读取下面两个文件：',
+    '三个部门的源文件：',
+    '各部门的素材：',
+    '现有材料：',
+    '两个页面都在工作区：',
+    '需要合并的周报：',
+    'Read these two pages:',
+    'Read the two department reports:',
+  ])('an opening that points at the pages as material still leaves nothing missing: %s', async (opening) => {
+    const result = await gate(`${opening}\n${list}\n${endings[1]}${closing}`, ['a.html', 'b.html'], ['说明.md']);
+
+    expect(result.missing).toEqual([]);
+  });
+
   it('a label that repeats pages already read keeps them inputs', async () => {
     const result = await gate(`请读取以下三个页面文件，把它们的内容合并成一份周报，保存为 本周周报.md。\n\n文件路径：\n${PAGES.map((page, i) => `${i + 1}. ${workspace}/${page}`).join('\n')}${closing}`, PAGES, ['本周周报.md']);
 
