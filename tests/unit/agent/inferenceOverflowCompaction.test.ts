@@ -1,6 +1,8 @@
 // Provider overflow through the real ContextAssembly, inference and compression pipeline.
 // Only the provider, the summary model and prompt side inputs are stubbed.
 
+import { createServer, type Server } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '../../../src/shared/contract';
 import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
@@ -73,6 +75,13 @@ vi.mock('../../../src/host/context/compactModel', () => ({
   getCompactModelInfo: vi.fn().mockReturnValue({ provider: 'zhipu', model: 'glm-5.3-flash' }),
   compactModelSummarize: vi.fn().mockResolvedValue('summary'),
   compactModelSummarizeWithMetadata: vi.fn(),
+}));
+
+// The background checkpoint writer would call its own model over the network.
+vi.mock('../../../src/host/agent/checkpointWriterService', () => ({
+  getCheckpointWriterService: () => ({
+    trigger: vi.fn(), maybeTriggerPeriodic: vi.fn(), waitForIdle: vi.fn().mockResolvedValue(true),
+  }),
 }));
 
 vi.mock('../../../src/host/telemetry/systemPromptCache', () => ({
@@ -285,5 +294,95 @@ describe('stored history after a provider overflow', () => {
     await expect(assembly.inference()).resolves.toMatchObject({ content: 'done' });
     expect(JSON.stringify(provider.mock.calls[0][0])).toContain('[collapsed: 3 turns]');
     expect(preserveCounts()).toEqual([6]);
+  });
+});
+
+describe('provider overflow through the default AI SDK engine', () => {
+  let server: Server;
+  let received: number[];
+  let rejection: { status: number; message: string; aboveLength: number };
+
+  beforeEach(async () => {
+    vi.mocked(compactMessagesWithSummary).mockClear();
+    vi.mocked(compactModelSummarizeWithMetadata).mockReset().mockResolvedValue({
+      summary: HANDOFF,
+      metadata: { provider: 'zhipu', model: 'glm-5.3-flash', useMainModel: false },
+    } as never);
+    received = [];
+    server = createServer((request, response) => {
+      let body = '';
+      request.on('data', (chunk) => { body += chunk; });
+      request.on('end', () => {
+        // The adapter resends a rejected request without reasoning_effort. Count that as one attempt.
+        const sent = JSON.parse(body);
+        const length = JSON.stringify(sent.messages).length;
+        if ('reasoning_effort' in sent) received.push(length);
+        if (length > rejection.aboveLength) {
+          response.writeHead(rejection.status, { 'content-type': 'application/json' })
+            .end(JSON.stringify({ error: { message: rejection.message } }));
+          return;
+        }
+        const chunk = (choice: unknown) => `data: ${JSON.stringify({
+          id: 'reply', object: 'chat.completion.chunk', model: 'test-model', choices: [choice],
+        })}\n\n`;
+        response.writeHead(200, { 'content-type': 'text/event-stream' }).end(
+          chunk({ index: 0, delta: { role: 'assistant', content: 'done' } })
+          + chunk({ index: 0, delta: {}, finish_reason: 'stop' })
+          + 'data: [DONE]\n\n',
+        );
+      });
+    });
+    await new Promise<void>((resolve) => { server.listen(0, '127.0.0.1', resolve); });
+  });
+  afterEach(async () => {
+    server.closeAllConnections();
+    await new Promise((resolve) => { server.close(resolve); });
+  });
+
+  function driveHttp() {
+    const driven = drive();
+    Object.assign(driven.runtime.modelConfig, {
+      provider: 'xiaomi', baseUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}/v1`,
+    });
+    return driven;
+  }
+
+  it.each([
+    'This model\'s maximum context length is 32000 tokens. However, you requested 43413 tokens.',
+    'prompt is too long: 215000 tokens > 200000 maximum',
+    'Your request exceeded model token limit: 262144 (requested: 300000)',
+  ])('starts the ladder for "%s"', async (message) => {
+    const { assembly, messages } = driveHttp();
+    rejection = { status: 400, message, aboveLength: 50_000 };
+
+    await expect(assembly.inference()).resolves.toMatchObject({ content: 'done' });
+    expect(received).toHaveLength(2);
+    expect(received[0]).toBeGreaterThan(50_000);
+    expect(received[1]).toBeLessThan(50_000);
+    expect(preserveCounts()).toEqual([10]);
+    expect(messages.some((entry) => entry.compaction)).toBe(true);
+  });
+
+  it('ends with the card data once every level was rejected', async () => {
+    const { assembly } = driveHttp();
+    rejection = {
+      status: 400,
+      message: 'This model\'s maximum context length is 32000 tokens. However, you requested 43413 tokens.',
+      aboveLength: 0,
+    };
+
+    await expect(assembly.inference()).rejects.toMatchObject({
+      code: 'CONTEXT_LENGTH_EXCEEDED', requestedTokens: 43_413, maxTokens: 32_000, retainedRounds: expect.any(Number),
+    });
+    expect(received).toHaveLength(4);
+    expect(preserveCounts()).toEqual([10, 6, 3]);
+  });
+
+  it('leaves other rejections alone, even when they mention a token limit', async () => {
+    const { assembly } = driveHttp();
+    rejection = { status: 403, message: 'Key over its token limit: 100000 per day, used 100400', aboveLength: 0 };
+
+    await expect(assembly.inference()).rejects.not.toMatchObject({ code: 'CONTEXT_LENGTH_EXCEEDED' });
+    expect(preserveCounts()).toEqual([]);
   });
 });

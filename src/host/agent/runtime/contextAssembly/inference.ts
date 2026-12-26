@@ -16,7 +16,6 @@ import type { ModelResponse } from '../../../agent/loopTypes';
 import { inferenceViaAiSdk, aiSdkSupportsProvider } from '../../../model/adapters/aiSdkAdapter';
 import { getConfigService, getLangfuseService } from '../../../services';
 import { logCollector } from '../../../mcp/logCollector.js';
-import { ContextLengthExceededError } from '../../../model/modelRouter';
 import {
   getCoreToolDefinitions,
   getLoadedDeferredToolDefinitions,
@@ -53,7 +52,7 @@ import type { ContextAssemblyCtx } from './shared';
 import { logger } from './shared';
 import { isCrossSessionDelegationEnabled } from '../../../services/delegation/crossSessionDelegationFlag';
 import { maxModeBudgetHeadroomOk } from './maxModePolicy';
-import { pauseContextRecovery, recoverInferenceContext, resetInferenceContextRecovery } from './inferenceContextRecovery';
+import { pauseContextRecovery, readContextLengthError, recoverInferenceContext, resetInferenceContextRecovery } from './inferenceContextRecovery';
 import {
   seedArtifactRepairGuardFromContext,
 } from '../artifactRepairGuard';
@@ -851,7 +850,8 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
       error instanceof Error ? error.message : 'Unknown error'
     );
 
-    if (error instanceof ContextLengthExceededError) return recoverInferenceContext(ctx, error);
+    const contextLengthError = readContextLengthError(error, effectiveConfig.provider);
+    if (contextLengthError) return recoverInferenceContext(ctx, contextLengthError);
 
     // 网络/TLS 瞬态错误：在 agentLoop 层做有限重试（provider 层重试已耗尽后的最后兜底）
     const errMsg = error instanceof Error ? error.message : String(error);

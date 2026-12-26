@@ -4,7 +4,7 @@ import type { AgentEvent } from '../../../src/shared/contract/agent';
 import type { ModelConfig } from '../../../src/shared/contract';
 import { inference, buildAiSdkAdaptiveFallbackInfo } from '../../../src/host/agent/runtime/contextAssembly/inference';
 import { handleImagePayloadExceededError } from '../../../src/host/agent/runtime/contextAssembly/inferenceImagePayloadError';
-import { ContextLengthExceededError } from '../../../src/host/model/modelRouter';
+import { ContextLengthExceededError } from '../../../src/host/model/types';
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
 import { ControlState } from '../../../src/host/agent/runtime/controlState';
 import { ContextHealthState } from '../../../src/host/agent/runtime/contextHealthState';

@@ -4,6 +4,8 @@ import { getHostTurnProgress } from '../../../../shared/i18n/hostTurnProgress';
 import { getHostUiLocale } from '../../../config/hostUiLocale';
 import { getProtectedMessageIds } from '../../../context/contextInterventionHelpers';
 import type { ModelResponse } from '../../../agent/loopTypes';
+import { classifyError } from '../../../model/errorClassifier';
+import { parseContextLengthError } from '../../../model/providers/shared';
 import { ContextLengthExceededError } from '../../../model/types';
 import { resolveArchivePermissionScope, resolveArchivePrincipal } from '../../../utils/toolResultSpill';
 import { emitContextCompressionSignal, emitOverflowRecoverySignal } from './compressionSignal';
@@ -89,6 +91,16 @@ export function pauseContextRecovery(ctx: ContextAssemblyCtx, error: ContextLeng
   error.message = copy.contextRecoveryPaused(retainedRounds);
   error.retainedRounds = retainedRounds;
   throw error;
+}
+
+/**
+ * The AI SDK engine reports an overflow as a plain API error with the provider's own wording,
+ * so read the sizes out of it. A rate limit that mentions tokens is not an overflow.
+ */
+export function readContextLengthError(error: unknown, provider: string): ContextLengthExceededError | null {
+  if (error instanceof ContextLengthExceededError) return error;
+  if (!(error instanceof Error) || classifyError(error) !== 'overflow') return null;
+  return parseContextLengthError(error.message, provider);
 }
 
 /** Each provider rejection moves one level up. Undefined means every level was tried. */
