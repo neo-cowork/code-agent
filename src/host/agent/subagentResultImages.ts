@@ -1,6 +1,7 @@
-import { constants } from 'node:fs';
-import { lstat, open, realpath } from 'node:fs/promises';
-import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
+import { pipeline } from 'node:stream/promises';
+import { constants, createWriteStream } from 'node:fs';
+import { lstat, mkdir, mkdtemp, open, realpath } from 'node:fs/promises';
+import { basename, extname, isAbsolute, relative, resolve, sep } from 'node:path';
 import { VISION_IMAGE } from '../../shared/constants/vision';
 import { requireSharp } from '../runtime/sharpRuntime';
 import type { SubagentResultImage } from '../../shared/contract/subagentResultImage';
@@ -45,7 +46,22 @@ function detectMime(header: Buffer): SubagentResultImage['mimeType'] | undefined
   return undefined;
 }
 
-async function inspectImage(candidate: string, roots: string[], maxBytes?: number) {
+async function sessionImagePath(sessionId: string, source: string, mime: SubagentResultImage['mimeType']) {
+  await mkdir(getUserConfigDir(), { recursive: true });
+  const config = await realpath(getUserConfigDir());
+  const root = resolve(config, basename(getToolScreenshotsRoot()));
+  const directory = resolve(root, basename(getToolScreenshotDir(sessionId)));
+  for (const dir of [root, directory]) {
+    await mkdir(dir, { recursive: true });
+    if (await realpath(dir) !== dir) return;
+  }
+  const extension = mime === 'image/jpeg' ? 'jpg' : mime.slice('image/'.length);
+  const slot = await mkdtemp(resolve(directory, 'result-'));
+  if (await realpath(slot) !== slot) return;
+  return resolve(slot, `${basename(source, extname(source))}.${extension}`);
+}
+
+async function inspectImage(candidate: string, roots: string[], maxBytes?: number, retainFor?: string) {
   try {
     const path = await realpath(candidate);
     if (!roots.some((root) => contains(root, path))) return;
@@ -59,6 +75,14 @@ async function inspectImage(candidate: string, roots: string[], maxBytes?: numbe
       const { bytesRead } = await file.read(header, 0, header.length, 0);
       const mimeType = detectMime(header.subarray(0, bytesRead));
       if (!mimeType) return;
+      if (retainFor) {
+        const retained = await sessionImagePath(retainFor, path, mimeType);
+        if (!retained) return;
+        // Copy from the same verified descriptor before worktree teardown.
+        await pipeline(file.createReadStream({ start: 0, end: stats.size - 1, autoClose: false }),
+          createWriteStream(retained, { flags: 'wx', mode: 0o600 }));
+        return { path: retained, mimeType };
+      }
       if (maxBytes === undefined) return { path, mimeType };
       if (stats.size > Math.min(maxBytes, VISION_IMAGE.MAX_BYTES)) return;
       const data = Buffer.alloc(stats.size);
@@ -111,14 +135,18 @@ export function createSubagentResultImageCollector(workspace: string, sessionId:
       const snapshot = meta?.computerSurfaceSnapshot;
       if (snapshot && typeof snapshot === 'object' && 'screenshotPath' in snapshot) add(snapshot.screenshotPath);
     },
-    async finish(changedFiles: string[]): Promise<SubagentResultImage[]> {
+    async finish(changedFiles: string[], isolated = false): Promise<SubagentResultImage[]> {
       changedFiles.forEach(add);
       if (candidates.size === 0) return [];
       const roots = await imageRoots(workspace, sessionId);
+      const worktree = isolated ? await canonical(workspace) : undefined;
       const images = new Map<string, SubagentResultImage>();
       for (const candidate of candidates) {
-        const image = await inspectImage(candidate, roots);
-        if (image) images.set(image.path, { path: image.path, mimeType: image.mimeType });
+        const source = await canonical(candidate);
+        if (!source || images.has(source)) continue;
+        const retain = worktree && contains(worktree, source);
+        const image = await inspectImage(source, roots, undefined, retain ? sessionId : undefined);
+        if (image) images.set(source, { path: image.path, mimeType: image.mimeType });
       }
       return [...images.values()];
     },

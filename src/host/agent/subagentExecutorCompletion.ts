@@ -350,7 +350,7 @@ export async function finalizeSubagentSuccess(
         status: 'completed', detail: '', sentActions: context.completionFacts?.sentActions,
       }).detail, leftoverReport };
 
-  const images = await turnObservability.getImages(turnObservability.getFilesChanged());
+  const images = await turnObservability.getImages(turnObservability.getFilesChanged(), Boolean(context.worktreePath));
   terminal.status = 'completed';
   return {
     ...(images.length ? { images } : {}),
