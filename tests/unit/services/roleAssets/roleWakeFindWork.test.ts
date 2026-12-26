@@ -511,6 +511,30 @@ describe('roleWakeFindWork — ① wakeRole 行为', () => {
     })).toBe(0);
   });
 
+  it('cools down rewritten supplier work for exactly seven days without blocking another specialty', async () => {
+    vi.useFakeTimers({ toFake: ['Date'] });
+    try {
+      const start = Date.now();
+      const store = (title: string, name: string, responsibilities: string, initialRoutine: string) =>
+        storeWakeProposalsFromWake({
+          roleId: RESEARCHER,
+          finalOutput: PROPOSALS_FENCE([{ kind: 'create_role', title, draft: { name, responsibilities, initialRoutine } }]),
+        });
+      const repeat = () => store('安排采购对接', '采购联络员', '追踪供应商报价及交货承诺', '每周核对还未回复的报价');
+      expect(await store('设立供应商跟进专员', '供应商跟进专员', '跟踪供应商报价和交付承诺', '每周检查待回复报价，起草跟进清单')).toBe(1);
+      expect(await dismissWakeProposal(RESEARCHER, '设立供应商跟进专员')).toEqual({ success: true });
+      const expiry = start + 7 * 24 * 60 * 60 * 1000;
+      vi.setSystemTime(expiry - 1);
+      expect(await repeat()).toBe(0);
+      expect(await store('安排招聘', '招聘专员', '跟踪候选人面试进度', '每周检查待回复简历，起草面试清单')).toBe(1);
+      expect((await listWakeProposals(RESEARCHER)).map((item) => item.title)).toEqual(['安排招聘']);
+      vi.setSystemTime(expiry);
+      expect(await repeat()).toBe(1);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('suppresses equivalent create_role drafts for seven full days', async () => {
     const now = new Date('2026-10-29T12:00:00Z');
     vi.useFakeTimers({ toFake: ['Date'] });

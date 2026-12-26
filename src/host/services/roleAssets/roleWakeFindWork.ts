@@ -110,6 +110,7 @@ function parseWakeProposals(input: {
     if (topicExcludeHits(`${proposal.title}\n${details}`, input.config?.topicsExclude)) continue;
     const keys = roleKeys(proposal);
     if (keys.some((key) => seenRoleKeys.has(key))) continue;
+    if (proposal.kind === 'create_role' && matchesDismissedWork(proposal.draft, input.avoidRoleKeys)) continue;
     keys.forEach((key) => seenRoleKeys.add(key));
     seen.add(proposal.title);
     proposals.push(proposal);
@@ -155,6 +156,32 @@ function roleKeys(proposal: RoleWakeProposal): string[] {
   ].filter((key) => /[\p{L}\p{N}]/u.test(key));
 }
 
+// Older dismissals already store normalized duties|routine. Preserve word
+// boundaries for new drafts so English paraphrases can also be compared.
+const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
+function workTerms(text: string): Set<string> {
+  return new Set(Array.from(segmenter.segment(text.normalize('NFKC').toLowerCase()))
+    .filter(({ isWordLike, segment }) => isWordLike && segment.length > 1)
+    .map(({ segment }) => segment)
+    .filter((term) => !/^(每周|每日|每天|每月|检查|核对|跟踪|负责|the|and|for|weekly|daily|review|check|track)$/u.test(term)));
+}
+
+function matchesDismissedWork(
+  draft: Extract<RoleWakeProposal, { kind: 'create_role' }>['draft'],
+  keys: readonly string[],
+): boolean {
+  const duties = workTerms(draft.responsibilities);
+  const terms = new Set([...duties, ...workTerms(draft.initialRoutine)]);
+  return keys.some((key) => {
+    if (!key.includes('|')) return false;
+    const previousDuties = workTerms(key.split('|')[0]);
+    if (![...duties].some((term) => previousDuties.has(term))) return false;
+    const previous = workTerms(key);
+    const common = [...terms].filter((term) => previous.has(term)).length;
+    return common >= 3 && 2 * common >= Math.min(terms.size, previous.size);
+  });
+}
+
 async function readWakeProposalsState(roleId: string): Promise<WakeProposalsState> {
   try {
     const parsed = JSON.parse(await fs.readFile(getRoleWakeProposalsPath(roleId), 'utf-8')) as Partial<WakeProposalsState>;
@@ -195,7 +222,7 @@ async function updateProposals<T>(roleId: string, update: (state: WakeProposalsS
 
 function activeDismissals(state: WakeProposalsState, now = Date.now()): WakeProposalsState['dismissed'] {
   const cutoff = now - ROLE_PROACTIVITY.PROPOSAL_DISMISS_DAYS * 24 * 60 * 60 * 1000;
-  return state.dismissed.filter((entry) => Date.parse(entry.dismissedAt) >= cutoff);
+  return state.dismissed.filter((entry) => Date.parse(entry.dismissedAt) > cutoff);
 }
 
 function activeAvoidTitles(state: WakeProposalsState): string[] {
@@ -335,7 +362,7 @@ export async function dismissWakeProposal(roleId: string, title: string): Promis
     state.dismissed.push({
       title: found.title,
       dismissedAt: new Date().toISOString(),
-      ...(found.kind === 'create_role' ? { roleKeys: roleKeys(found) } : {}),
+      ...(found.kind === 'create_role' ? { roleKeys: [...roleKeys(found), found.draft.responsibilities + '|' + found.draft.initialRoutine] } : {}),
     });
     await writeWakeProposalsState(roleId, state);
     return { success: true };
