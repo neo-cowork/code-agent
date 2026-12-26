@@ -3,9 +3,10 @@ export function runPreviewFrameUserState(
   nonce: string, limits: { key: number; note: number },
 ) {
   type Control = HTMLInputElement | HTMLTextAreaElement;
-  const selector = 'input[type="checkbox"], textarea, input[type="text"][data-user-state], input:not([type])[data-user-state]';
+  const selector = 'input[type="checkbox"], textarea, input[type="text"], input:not([type])';
   const touched = new Set<string>();
-  let saved: Record<string, boolean | string> = {};
+  const settled = new WeakSet<Control>();
+  let saved: Record<string, boolean | string> | undefined;
   let started = false;
 
   function controls() {
@@ -22,14 +23,18 @@ export function runPreviewFrameUserState(
   }
 
   function hydrate() {
+    if (!saved) return;
     for (const { element, key } of controls()) {
-      if (!Object.hasOwn(saved, key) || touched.has(key)) continue;
+      if (settled.has(element) || touched.has(key) || !Object.hasOwn(saved, key)) continue;
       const value = saved[key];
       if (typeof value === 'boolean' && element instanceof HTMLInputElement && element.type === 'checkbox') {
         element.checked = value;
       } else if (typeof value === 'string' && element.type !== 'checkbox') {
         element.value = value;
+      } else {
+        continue;
       }
+      settled.add(element);
     }
   }
 
@@ -48,6 +53,15 @@ export function runPreviewFrameUserState(
     parent.postMessage({ type: 'neo-artifact-state-ready', nonce }, '*', [channel.port2]);
   }
 
+  new MutationObserver(() => {
+    connect();
+    hydrate();
+  }).observe(document, {
+    childList: true,
+    subtree: true,
+    // Scripts can supply the control type or storage key after insertion.
+    attributeFilter: ['type', 'data-user-state', 'id', 'name', 'value'],
+  });
   document.addEventListener('DOMContentLoaded', connect, { once: true });
   window.addEventListener('focusin', (event) => {
     if (!(event.target instanceof Element) || !event.target.matches(selector)) return;
@@ -57,10 +71,12 @@ export function runPreviewFrameUserState(
   window.addEventListener('input', (event) => {
     if (!event.isTrusted || !(event.target instanceof Element) || !event.target.matches(selector)) return;
     const field = controls().find(({ element }) => element === event.target);
-    if (!field || field.key.length > limits.key) return;
+    if (!field) return;
     connect();
     const { element, key } = field;
+    settled.add(element);
     touched.add(key);
+    if (key.length > limits.key) return;
     const value = element instanceof HTMLInputElement && element.type === 'checkbox' ? element.checked : element.value;
     if (typeof value === 'string' && value.length > limits.note) return;
     parent.postMessage({ type: 'neo-artifact-state-edit', nonce, edits: { [key]: value } }, '*');
