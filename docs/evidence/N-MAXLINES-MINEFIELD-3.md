@@ -343,3 +343,211 @@ FINAL_GREEN_RC=0
 
 证据档位：static-contract + hermetic-protocol
 （纯重构与受控依赖单元测试，未涉及真实外部 LLM / 网络 / 原生桌面进程；全量 CI 套件随 PR #5436 在 GitHub Actions 运行。）
+
+---
+
+## Rework r2 (2026-12-26)
+
+### Gap Addressed (G1 — Acceptance ②)
+
+> G1 — Acceptance ②: "②只做纯搬移：行为和公开导出不变，不加白名单、不改 max-lines 阈值和 architecture-debt 门，搬出的新文件各自 ≤900 有效行，task、agent、cron 相关单测和 typecheck 全绿" — 【条款②】agent 相关单测缺绿灯证据。只跑了 tests/unit/agent 中直接导入三个原文件的 25 个文件，漏掉搬出的路由事件路径对应的 routingResolvedEvent.test.ts，最终提交也未附该项 CI 结果。
+
+No production code or existing test files were modified in r2 (pure evidence gap; code HEAD remains identical to `43512f89cc35b9c1f5dbfc1e905424089d6993dc`). All prior mutation, diff, export-parity, and line-count proofs remain valid and preserved above.
+
+### Local Explicit Batches Covering Missed Agent & Moved-Call Tests
+
+`~/work/fleet-console/mini/bin/mq-focus.py` is unavailable in the Linux cloud sandbox, so affected agent tests missed by the direct-import filter were identified by tracing every helper call in the extracted modules (including `buildRoutingResolvedEventData` in `src/host/agent/orchestrator/standardLoopHelpers.ts:80,90`, `taskComplexityAnalyzer`, `sessionMemoryPolicy`, `agentNotice`, `agentRequirementsAnalyzer`, `autoAgentRunner`, `spawnDenialTimeout`, `toolSearchService`, `errorClassifier`, `modelErrorDiagnostics`, `sessionTitlePlaceholder`, `sessionStateManager`, and `telemetry`) and run locally in explicit `--maxWorkers=2` batches:
+
+#### 1. Batch A — Missed agent, orchestrator, routing, effort, memory & auto-agent tests (28 files)
+
+Command:
+```bash
+NO_COLOR=1 npx vitest run --maxWorkers=2 \
+  tests/unit/agent/routingResolvedEvent.test.ts \
+  tests/unit/agent/routingToolPolicy.test.ts \
+  tests/unit/agent/agentRequirementsAnalyzer.test.ts \
+  tests/unit/agent/autoAgentCoordinator.test.ts \
+  tests/unit/agent/autoAgentDurableRuntime.lease.test.ts \
+  tests/unit/agent/autoAgentOrchestrator.realRegistry.test.ts \
+  tests/unit/agent/autoAgentRunner.durable.test.ts \
+  tests/unit/agent/autoAgentRunner.telemetry.test.ts \
+  tests/unit/agent/effortControls.golden.test.ts \
+  tests/unit/agent/effortControls.passthrough.test.ts \
+  tests/unit/agent/contextAssembly.effortControls.test.ts \
+  tests/unit/agent/agentLoop.memoryOff.test.ts \
+  tests/unit/agent/agentLoop.turnSystemContext.test.ts \
+  tests/unit/agent/runtime/sessionStartMemoryGate.test.ts \
+  tests/unit/agent/runtime/dutyFirstRoleRoute.test.ts \
+  tests/unit/agent/goalNoticePersistence.test.ts \
+  tests/unit/agent/orchestrator/dagManager.test.ts \
+  tests/unit/agent/orchestrator/modelConfigResolver.test.ts \
+  tests/unit/agent/orchestratorDagSync.test.ts \
+  tests/unit/agent/orchestratorGoalSeed.test.ts \
+  tests/unit/agent/conversationRuntime.startupCancel.test.ts \
+  tests/unit/agent/conversationRuntime.test.ts \
+  tests/unit/agent/conversationRuntime.turnScaffoldConsumers.test.ts \
+  tests/unit/agent/parentRunLease.test.ts \
+  tests/unit/agent/telemetryAdapterFailureIsolation.test.ts \
+  tests/unit/planning/taskComplexityAnalyzer.test.ts \
+  tests/unit/host/maxlinesExtractionDelegation.test.ts \
+  tests/agent/agentOrchestrator.test.ts
+```
+
+Raw per-file results & summary (exit 0):
+```text
+ ✓ tests/unit/agent/conversationRuntime.test.ts (128 tests) 2533ms
+ ✓ tests/agent/agentOrchestrator.test.ts (104 tests | 2 skipped) 2711ms
+ ✓ tests/unit/agent/conversationRuntime.turnScaffoldConsumers.test.ts (12 tests) 462ms
+ ✓ tests/unit/host/maxlinesExtractionDelegation.test.ts (9 tests) 99ms
+ ✓ tests/unit/agent/autoAgentCoordinator.test.ts (22 tests) 78ms
+ ✓ tests/unit/agent/conversationRuntime.startupCancel.test.ts (3 tests) 8084ms
+ ✓ tests/unit/agent/runtime/dutyFirstRoleRoute.test.ts (6 tests) 464ms
+ ✓ tests/unit/agent/parentRunLease.test.ts (11 tests) 153ms
+ ✓ tests/unit/agent/agentLoop.turnSystemContext.test.ts (8 tests) 136ms
+ ✓ tests/unit/agent/autoAgentRunner.durable.test.ts (9 tests) 76ms
+ ✓ tests/unit/agent/autoAgentDurableRuntime.lease.test.ts (5 tests) 119ms
+ ✓ tests/unit/agent/agentLoop.memoryOff.test.ts (9 tests) 95ms
+ ✓ tests/unit/agent/orchestrator/modelConfigResolver.test.ts (21 tests) 37ms
+ ✓ tests/unit/agent/autoAgentOrchestrator.realRegistry.test.ts (4 tests) 130ms
+ ✓ tests/unit/agent/routingToolPolicy.test.ts (19 tests) 19ms
+ ✓ tests/unit/agent/autoAgentRunner.telemetry.test.ts (2 tests) 14ms
+ ✓ tests/unit/agent/effortControls.passthrough.test.ts (6 tests) 17ms
+ ✓ tests/unit/agent/orchestrator/dagManager.test.ts (28 tests) 17ms
+ ✓ tests/unit/agent/routingResolvedEvent.test.ts (6 tests) 10ms
+ ✓ tests/unit/agent/orchestratorGoalSeed.test.ts (3 tests) 14ms
+ ✓ tests/unit/agent/runtime/sessionStartMemoryGate.test.ts (3 tests) 11ms
+ ✓ tests/unit/agent/orchestratorDagSync.test.ts (4 tests) 11ms
+ ✓ tests/unit/agent/effortControls.golden.test.ts (1 test) 159ms
+ ✓ tests/unit/agent/telemetryAdapterFailureIsolation.test.ts (1 test) 10ms
+ ✓ tests/unit/agent/agentRequirementsAnalyzer.test.ts (3 tests) 22ms
+ ✓ tests/unit/agent/contextAssembly.effortControls.test.ts (3 tests) 9ms
+ ✓ tests/unit/planning/taskComplexityAnalyzer.test.ts (3 tests) 10ms
+ ✓ tests/unit/agent/goalNoticePersistence.test.ts (20 tests) 97201ms
+ Test Files  28 passed (28)
+      Tests  451 passed | 2 skipped (453)
+   Duration  146.92s (tests 45%, transform 35%, import 20%)
+```
+
+#### 2. Batch B — Additional moved-call dependency tests (23 files)
+
+Command:
+```bash
+NO_COLOR=1 npx vitest run --maxWorkers=2 --reporter=verbose --silent=true \
+  tests/unit/agent/agentLoop.test.ts \
+  tests/unit/agent/agentLoop.serviceTier.test.ts \
+  tests/unit/agent/deferredToolSessionOwners.test.ts \
+  tests/unit/agent/inference.modelDecision.test.ts \
+  tests/unit/agent/contextAssembly.test.ts \
+  tests/unit/agent/contextAssembly.originalRecall.test.ts \
+  tests/unit/agent/contextAssembly.thinkingEvent.test.ts \
+  tests/unit/agent/messageProcessor.deferredAutoExecute.test.ts \
+  tests/unit/agent/messageProcessorTelemetry.test.ts \
+  tests/unit/agent/planModeToolVisibility.test.ts \
+  tests/unit/agent/programmaticToolPlan.test.ts \
+  tests/unit/agent/sessionToolLifecycle.test.ts \
+  tests/unit/agent/runtime/sessionRecoveryRunGate.test.ts \
+  tests/unit/agent/runtime/runFinalizer.autoAdvance.test.ts \
+  tests/unit/services/toolSearchService.test.ts \
+  tests/unit/model/errorClassifier.test.ts \
+  tests/shared/modelErrorDiagnostics.test.ts \
+  tests/unit/taskManagerErrorPayload.test.ts \
+  tests/unit/shared/sessionTitlePlaceholder.recoveryNotice.test.ts \
+  tests/unit/shared/sessionTitleShape.test.ts \
+  tests/unit/web/agentRouter.test.ts \
+  tests/renderer/utils/routingDegradation.test.ts \
+  tests/renderer/components/agentNoticeToast.test.ts
+```
+
+Per-file pass counts & raw summary (exit 0):
+```text
+ ✓ tests/renderer/components/agentNoticeToast.test.ts (11 passed)
+ ✓ tests/renderer/utils/routingDegradation.test.ts (7 passed)
+ ✓ tests/shared/modelErrorDiagnostics.test.ts (14 passed)
+ ✓ tests/unit/agent/agentLoop.serviceTier.test.ts (9 passed)
+ ✓ tests/unit/agent/agentLoop.test.ts (24 passed)
+ ✓ tests/unit/agent/contextAssembly.originalRecall.test.ts (16 passed)
+ ✓ tests/unit/agent/contextAssembly.test.ts (67 passed)
+ ✓ tests/unit/agent/contextAssembly.thinkingEvent.test.ts (2 passed)
+ ✓ tests/unit/agent/deferredToolSessionOwners.test.ts (2 passed)
+ ✓ tests/unit/agent/inference.modelDecision.test.ts (19 passed)
+ ✓ tests/unit/agent/messageProcessor.deferredAutoExecute.test.ts (17 passed)
+ ✓ tests/unit/agent/messageProcessorTelemetry.test.ts (2 passed)
+ ✓ tests/unit/agent/planModeToolVisibility.test.ts (9 passed)
+ ✓ tests/unit/agent/programmaticToolPlan.test.ts (7 passed)
+ ✓ tests/unit/agent/runtime/runFinalizer.autoAdvance.test.ts (4 passed)
+ ✓ tests/unit/agent/runtime/sessionRecoveryRunGate.test.ts (2 passed)
+ ✓ tests/unit/agent/sessionToolLifecycle.test.ts (23 passed)
+ ✓ tests/unit/model/errorClassifier.test.ts (61 passed)
+ ✓ tests/unit/services/toolSearchService.test.ts (51 passed)
+ ✓ tests/unit/shared/sessionTitlePlaceholder.recoveryNotice.test.ts (185 passed)
+ ✓ tests/unit/shared/sessionTitleShape.test.ts (39 passed)
+ ✓ tests/unit/taskManagerErrorPayload.test.ts (2 passed)
+ ✓ tests/unit/web/agentRouter.test.ts (207 passed)
+
+ Test Files  23 passed (23)
+      Tests  780 passed | 3 skipped (783)
+   Start at  22:52:35
+   Duration  71.43s (import 50%, transform 33%, tests 15%, environment 1%, setup 1%)
+```
+
+#### 3. Key Required Regression Files Verification (5 files)
+
+Command:
+```bash
+NO_COLOR=1 npx vitest run --maxWorkers=2 \
+  tests/unit/agent/routingResolvedEvent.test.ts \
+  tests/unit/task/TaskManager.persistence.test.ts \
+  tests/agent/agentOrchestrator.test.ts \
+  tests/unit/cron/cronService.test.ts \
+  tests/unit/host/maxlinesExtractionDelegation.test.ts
+```
+
+Raw results (exit 0):
+```text
+ ✓ tests/unit/cron/cronService.test.ts (50 tests) 2312ms
+ ✓ tests/unit/task/TaskManager.persistence.test.ts (27 tests) 281ms
+ ✓ tests/agent/agentOrchestrator.test.ts (104 tests | 2 skipped) 2319ms
+ ✓ tests/unit/agent/routingResolvedEvent.test.ts (6 tests) 11ms
+ ✓ tests/unit/host/maxlinesExtractionDelegation.test.ts (9 tests) 82ms
+
+ Test Files  5 passed (5)
+      Tests  194 passed | 2 skipped (196)
+   Start at  22:54:02
+   Duration  24.58s (import 50%, transform 37%, tests 12%, setup 1%)
+```
+
+### GitHub Actions CI Evidence on Code HEAD `43512f89cc35b9c1f5dbfc1e905424089d6993dc`
+
+All code and test files in PR #5436 are unchanged since `43512f89cc35b9c1f5dbfc1e905424089d6993dc` (r2 adds only this evidence section). Authoritative CI run [`51998407350`](https://github.com/neo-cowork/code-agent/actions/runs/51998407350) (`Swarm CI (ADR-010)`) passed across all 6 Vitest shards (covering 100% of `tests/unit/agent` [492 files], `tests/agent`, `tests/unit/task`, `tests/unit/cron`, and `tests/unit/host/maxlinesExtractionDelegation.test.ts`), smoke typechecks, and full E2E:
+
+- **`Swarm smoke (unit + integration)`** (`job/160772684028`): `SUCCESS`
+  - `node node_modules/typescript7/bin/tsc --noEmit`: PASS (0 errors)
+  - `node scripts/tsc-tests-ratchet.mjs`: `[tsc-tests-ratchet] tests+scripts TypeScript errors current=0 baseline=0 delta=0 ✓ 等于基线，通过（未新增）`
+  - `npm --prefix vercel-api run typecheck`: PASS
+- **`Unit + renderer vitest (shard 1/6)`** (`job/160773214351`): `SUCCESS` — `Test Files 904 passed | 3 skipped (907)`, `Tests 10505 passed | 38 skipped (10543)` (includes `✓ tests/agent/agentOrchestrator.test.ts (104 tests | 2 skipped)`)
+- **`Unit + renderer vitest (shard 2/6)`** (`job/160773214397`): `SUCCESS` — `Test Files 905 passed | 2 skipped (907)`, `Tests 11851 passed | 37 skipped (11888)` (includes `✓ tests/unit/cron/cronService.test.ts (50 tests)`)
+- **`Unit + renderer vitest (shard 3/6)`** (`job/160773214342`): `SUCCESS` — `Test Files 907 passed (907)`, `Tests 9810 passed | 16 skipped (9826)`
+- **`Unit + renderer vitest (shard 4/6)`** (`job/160773214403`): `SUCCESS` — `Test Files 905 passed | 2 skipped (907)`, `Tests 12921 passed | 50 skipped (12971)` (includes `✓ tests/unit/agent/routingResolvedEvent.test.ts (6 tests) 7ms`)
+- **`Unit + renderer vitest (shard 5/6)`** (`job/160773214377`): `SUCCESS` — `Test Files 905 passed | 2 skipped (907)`, `Tests 9931 passed | 59 skipped (9990)`
+- **`Unit + renderer vitest (shard 6/6)`** (`job/160773214435`): `SUCCESS` — `Test Files 905 passed | 2 skipped (907)`, `Tests 13310 passed | 82 skipped (13392)`
+- **Combined 6-shard Vitest total**: **5,431 passed | 11 skipped (5,442) files, 68,328 passed | 282 skipped (68,610) tests, 0 failed**.
+- **`Swarm full (smoke + e2e)`** (`job/160773214387`): `SUCCESS`
+- **`Linux bubblewrap integration`** (`job/160772646941`): `SUCCESS`
+- **Additional PR gates on `43512f89`**: `Repository Structure Gate` (`51998407326`), `WebServer Boot Gate` (`51998407380`), `Security leak gate` (`51998407391`), `Long-session Scroll Gate` (`51998407360`) — all `SUCCESS`.
+- **CI on new r2 evidence commit HEAD**: `pending` (triggers automatically after push to PR #5436; production/test tree is byte-for-byte identical to `43512f89`).
+
+### Refreshed Local Checks (r2)
+
+- **`npm run typecheck`**: PASS (exit 0, 0 errors).
+- **`node scripts/tsc-tests-ratchet.mjs`**: `[tsc-tests-ratchet] tests+scripts TypeScript errors current=0 baseline=0 delta=0 ✓ 等于基线，通过（未新增）`.
+- **`npx eslint`** (all 11 changed TS files): 0 errors, 5 pre-existing warnings (`@typescript-eslint/no-non-null-assertion` on untouched lines of `agentOrchestrator.ts` and `cronService.ts`).
+- **`node scripts/host-chinese-error-ratchet.mjs`**: PASS (`current=146 baseline=146`, bridge `0/0`).
+- **`node scripts/attention-budget-ratchet.mjs`**: PASS (`current=86 baseline=86`, voice `103/103`).
+- **`node scripts/ci/host-user-copy-cjk-ratchet.mjs`**: PASS (`files=258/258 targets=1280/1280`).
+- **`npm run -s check:snapshot-replay-sync`**: PASS (`base=c28f957913，敏感变更 0 个，快照变更 0 个（渲染 0，持久 0），用例 8 条，三层旁路 write-file 齐全`).
+- **`node scripts/architecture-debt-report.mjs --json --skip-eslint --max-lines 1 --limit 100000`**: unchanged (`TaskManager.ts=893`, `agentOrchestrator.ts=845`, `cronService.ts=826`; all 7 extracted modules `65`–`157` effective lines).
+- **`npm run gates:fast`**: still blocked in Linux cloud sandbox by missing external private archive `../code-agent-private-archive/eval` (`✗ gates:fast FAILED: FAIL: private inputs missing. receipt=eb0925d8-1613-4a90-86a3-92db9bc37e67`).
+- **Council suggested checks note**: Pure mechanical code move with no change to turn-resource scoping or persistence write order (`normalModeRunner.ts` preserves exact `sessionId`-keyed `finally` cleanup order; `cronJobLoader.ts` preserves exact DB load/reconcile/persist order); existing persistence and turn-lifecycle regression tests (`TaskManager.persistence.test.ts`, `agentOrchestrator.test.ts`, `conversationRuntime*.test.ts`, `goalNoticePersistence.test.ts`, `maxlinesExtractionDelegation.test.ts`) all passed.
+
+证据档位：static-contract + hermetic-protocol
+（纯重构与受控依赖单元测试及 PR 全量 6 分片 Vitest CI 绿灯；未涉及真实外部 LLM / 网络 / 原生桌面进程。）
