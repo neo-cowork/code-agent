@@ -12,7 +12,7 @@ import { MAILBOX_CONNECTOR_ID } from '../../shared/constants';
 import type { Message } from '../../shared/contract/message';
 import { isScheduleTaskChatIntent } from '../app/scheduleTaskChatIntent';
 import { CONNECTOR_TOOL_NAMES } from '../../shared/contract/workbenchTools';
-import { explicitNativeConnectorIntent } from '../../shared/nativeConnectorIntent';
+import { explicitNativeConnectorIntent, type NativeConnectorIntentId } from '../../shared/nativeConnectorIntent';
 import { isCoreToolName } from '../services/toolSearch/deferredTools';
 import { createLogger } from '../services/infra/logger';
 import { getMailboxStore } from './mailbox/store';
@@ -24,6 +24,7 @@ const logger = createLogger('ContextAssembly');
 export interface NativeConnectorIntentInput {
   /** 本轮用户输入（最新一条 user 消息或前台 prompt 原文）。 */
   userText: string;
+  signals?: Partial<Record<NativeConnectorIntentId, boolean>>;
   /** Attended session history before this user message; never an authorization grant. */
   priorMessages?: readonly Pick<Message, 'role' | 'content' | 'isMeta' | 'visibility' | 'source'>[];
   /**
@@ -86,7 +87,11 @@ function connectorIntent(input: NativeConnectorIntentInput): string[] {
  * （以及 Mail 上次探测超时）时，只放读工具，让调用方刷新状态或拿到对应连接器指引。
  */
 export function getNativeConnectorToolNamesForIntent(input: NativeConnectorIntentInput): string[] {
-  const matched = connectorIntent(input);
+  const ids: NativeConnectorIntentId[] = ['reminders', 'mail', 'calendar'];
+  const fallback = ids.every(id => input.signals?.[id] !== undefined) ? [] : connectorIntent(input);
+  const matched = input.signals
+    ? ids.filter(id => input.signals?.[id] ?? fallback.includes(id))
+    : fallback;
   if (matched.length === 0) return [];
 
   let enabledNative: readonly string[] = [];

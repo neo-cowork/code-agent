@@ -1,3 +1,5 @@
+import { readTurnSignals, turnJudgeReady } from '../../model/jevTurnSignals';
+import { RESULT_QUESTIONS } from '../../../shared/constants/jevTurnQuestions';
 import { hasBackgroundQuestionAtShutdown } from '../../tools/utils/backgroundQuestionLedger';
 import { ExecutedTaskActionsTracker, wasActionExecuted } from './executedTaskActions';
 import { readableBrowserPage, browserPageFromOutput } from '../../agent/subagentStepCapConclusion';
@@ -47,7 +49,7 @@ import { SESSION_COMMAND_TASK_IDLE_TIMEOUT_MS, resolveSessionCommandTaskIdleTime
 import type { RuntimeInputMode } from '../../../shared/contract/conversationEnvelope';
 import { RUNTIME_INPUT_REDIRECT_LINE, RUNTIME_INPUT_SUPPLEMENT_LINE } from '../../../shared/constants/runtimeInput';
 import { commandMayAwaitSystemPrompt } from '../../task/macosAutomationPrompt';
-import { composeModelResultText, readOutcomeFields } from './sessionTaskOutcomeFields';
+import { composeModelResultText, readOutcomeFields, type SessionTaskEventData } from './sessionTaskOutcomeFields';
 import { clearAllBackgroundRunScreenshotDemotions, collectBackgroundTaskDeliverables, prepareSettledBackgroundTaskReport, projectSettledBackgroundOutputRefs, syncBackgroundTaskScreenshotPolicy } from './backgroundTaskReportCleanup';
 import { isBuiltInScreenshotAnalysisResult, screenshotTaskReport, trackScreenshotCall, type ScreenshotTaskState } from '../desktop/screenshotReport';
 import { appendBashStep, bashStepFromProgress, withSuccessfulToolCall, withToolCallOutcome } from '../../agent/bashStepOutcome';
@@ -641,16 +643,7 @@ export class SessionCommandCenter {
   }
 
   private async handleTaskEvent(event: TaskManagerEvent): Promise<void> {
-    const data = event.data as {
-      taskId?: unknown;
-      error?: unknown;
-      conclusion?: unknown;
-      detail?: unknown;
-      artifacts?: unknown;
-      requestedWrite?: { outcome: 'written_this_run'; files: { path: string }[] };
-      cancellationReason?: unknown;
-      serviceKey?: unknown;
-    } | undefined;
+    const data = event.data as SessionTaskEventData | undefined;
     const id = typeof data?.taskId === 'string' ? data.taskId : undefined;
     if (!id) return;
     const task = this.tasksBySession.get(event.sessionId)?.get(id);
@@ -681,14 +674,24 @@ export class SessionCommandCenter {
         logger.info('Deferring task settlement until its background command exits', { taskId: task.id });
         return;
       }
-      const stopped = resolveStoppedTaskOutcome({
-        status: 'completed',
+      const input = {
+        status: 'completed' as const,
         detail: conclusion,
         requestedFileDelivered: data?.requestedWrite?.outcome === 'written_this_run'
           && collectBackgroundTaskDeliverables(artifacts, task).some((file) => data.requestedWrite?.files.some(({ path }) => path === file.path)),
         lastUrl: this.lastUrlByTask.get(task.id),
         stepCap, sentActions: this.executedActions.sentActions(task.id, resolveSessionTaskResultLocale()),
-      });
+      };
+      let stopped = resolveStoppedTaskOutcome(input);
+      if (stopped.status === 'completed' && !input.requestedFileDelivered && conclusion
+        && !artifacts?.length && !stepCap && !task.verdict && !task.outcome && !task.browserFormReceipt && !task.screenshotReport && turnJudgeReady()) {
+        const revision = task.userInputCount;
+        const { unfinished } = await readTurnSignals('worker', conclusion, RESULT_QUESTIONS);
+        if (this.tasksBySession.get(event.sessionId)?.get(id) !== task || TERMINAL.has(task.status)) return;
+        if (unfinished && task.userInputCount === revision && task.status !== 'cancelling') {
+          stopped = resolveStoppedTaskOutcome({ ...input, reportedUnfinished: true });
+        }
+      }
       if (stopped.notice && stopped.kind) task.stopped = { content: stopped.notice, kind: stopped.kind };
       await this.settle(task, stopped.status, stopped.detail, stopped.status === 'completed' ? artifacts : undefined,
         stopped.status === 'completed' && stopped.kind !== 'step_cap');

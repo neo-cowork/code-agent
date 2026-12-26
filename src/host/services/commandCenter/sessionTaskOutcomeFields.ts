@@ -46,3 +46,14 @@ export function composeModelResultText(
 export function composeExpandedDetailText(task: { rawDetail?: string; detail?: string }) {
   return composeSessionCommandTaskDisplayText(withRawDetail(task, task.detail));
 }
+
+export interface SessionTaskEventData {
+  taskId?: unknown;
+  error?: unknown;
+  conclusion?: unknown;
+  detail?: unknown;
+  artifacts?: unknown;
+  requestedWrite?: { outcome: 'written_this_run'; files: { path: string }[] };
+  cancellationReason?: unknown;
+  serviceKey?: unknown;
+}

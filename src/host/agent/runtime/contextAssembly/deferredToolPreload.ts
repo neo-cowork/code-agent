@@ -150,32 +150,36 @@ export function getDeferredToolsToPreloadForTurn(
   const priorMessages = runtime.foregroundToolFace && !runtime.unattendedTurn
     ? runtime.messages.slice(0, runtime.messages.findLastIndex((message) => message.role === 'user' && message.visibility !== 'rewound'))
     : undefined;
-  if (isRoleProactivityChatIntent(userText, priorMessages)) {
-    tools.add('set_role_proactivity');
-  }
+  // The attended turn already resolved the tool list (including connector
+  // scope and readiness). Repeating lexical guesses can undo its decision.
+  if (!runtime.foregroundToolFace || !runtime.allowedToolNames?.length || runtime.unattendedTurn) {
+    if (isRoleProactivityChatIntent(userText, priorMessages)) {
+      tools.add('set_role_proactivity');
+    }
 
-  if (isSettingsChatIntent(userText)) {
-    tools.add('view_settings');
-    tools.add('change_setting');
-  }
+    if (isSettingsChatIntent(userText)) {
+      tools.add('view_settings');
+      tools.add('change_setting');
+    }
 
-  if (isScheduleTaskChatIntent(userText)) tools.add('schedule_task');
-  const latestUserIndex = runtime.messages.findLastIndex((message) => message.role === 'user' && message.visibility !== 'rewound');
-  if (isScheduledTaskInventoryTurn(userText, runtime.messages.slice(0, Math.max(latestUserIndex, 0)))) tools.add('list_scheduled_tasks');
-  if (isSkillDraftChatIntent(userText)) tools.add('propose_skill');
+    if (isScheduleTaskChatIntent(userText)) tools.add('schedule_task');
+    const latestUserIndex = runtime.messages.findLastIndex((message) => message.role === 'user' && message.visibility !== 'rewound');
+    if (isScheduledTaskInventoryTurn(userText, runtime.messages.slice(0, Math.max(latestUserIndex, 0)))) tools.add('list_scheduled_tasks');
+    if (isSkillDraftChatIntent(userText)) tools.add('propose_skill');
+
+    for (const toolName of getNativeConnectorToolNamesForIntent({
+      userText,
+      allowedConnectorIds: runtime.toolScope?.allowedConnectorIds,
+      priorMessages,
+    })) {
+      tools.add(toolName);
+    }
+  }
 
   for (const connectorId of runtime.toolScope?.allowedConnectorIds ?? []) {
     for (const toolName of CONNECTOR_TOOL_NAMES[connectorId] ?? []) {
       if (!isCoreToolName(toolName)) tools.add(toolName);
     }
-  }
-
-  for (const toolName of getNativeConnectorToolNamesForIntent({
-    userText,
-    allowedConnectorIds: runtime.toolScope?.allowedConnectorIds,
-    priorMessages,
-  })) {
-    tools.add(toolName);
   }
 
   const allowedMcpServerIds = new Set(runtime.toolScope?.allowedMcpServerIds ?? []);

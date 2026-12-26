@@ -1,3 +1,4 @@
+import { judgeChatTurn } from './chatTurnIntent';
 // ============================================================================
 // AgentAppServiceImpl — AgentApplicationService 接口的适配器实现
 //
@@ -845,10 +846,12 @@ export class AgentAppServiceImpl implements AgentApplicationService {
       thinkingEnabled: envelope.thinkingEnabled ?? true,
       ...(envelope.effortLevel !== undefined ? { effortLevel: envelope.effortLevel } : {}),
     };
-    const options = isSessionCommandCenterTurn({
+    const foreground = isSessionCommandCenterTurn({
       prompt: envelope.content,
       hasGoal: Boolean(optionsWithTurnSettings.goal),
-    })
+    });
+    const history = foreground ? await getSessionManager().getMessages(resolvedSessionId) : [];
+    const options = foreground
       ? withSessionCommandCenterBrain(
         {
           ...optionsWithTurnSettings,
@@ -856,8 +859,11 @@ export class AgentAppServiceImpl implements AgentApplicationService {
         },
         envelope.content,
         resolveForegroundImageTurn(resolvedSessionId, envelope.attachments, optionsWithTurnSettings.modelSpec),
-        (await getSessionManager().getMessages(resolvedSessionId)).slice().reverse().find(message => message.role === 'assistant' && !message.isMeta && message.visibility !== 'rewound')?.metadata?.stoppedByStepLimit === true,
-        await getSessionManager().getMessages(resolvedSessionId),
+        history.findLast(message => message.role === 'assistant' && !message.isMeta && message.visibility !== 'rewound')?.metadata?.stoppedByStepLimit === true,
+        history,
+        undefined,
+        envelope.context?.memoryTainted || envelope.context?.mcpAppSource
+          ? undefined : await judgeChatTurn(envelope.content, history),
       )
       : optionsWithTurnSettings;
 
@@ -1099,10 +1105,12 @@ export class AgentAppServiceImpl implements AgentApplicationService {
         workingDirectory: envelope.context?.workingDirectory ?? effectiveWorkingDirectory ?? orchestrator?.getWorkingDirectory(),
       },
     );
-    const options = isSessionCommandCenterTurn({
+    const foreground = isSessionCommandCenterTurn({
       prompt: envelope.content,
       hasGoal: Boolean(workbenchOptions?.goal),
-    })
+    });
+    const history = foreground ? await getSessionManager().getMessages(resolvedSessionId) : [];
+    const options = foreground
       ? withSessionCommandCenterBrain(
         {
           ...(workbenchOptions ?? {}),
@@ -1110,8 +1118,11 @@ export class AgentAppServiceImpl implements AgentApplicationService {
         },
         envelope.content,
         resolveForegroundImageTurn(resolvedSessionId, envelope.attachments, workbenchOptions?.modelSpec),
-        (await getSessionManager().getMessages(resolvedSessionId)).slice().reverse().find(message => message.role === 'assistant' && !message.isMeta && message.visibility !== 'rewound')?.metadata?.stoppedByStepLimit === true,
-        await getSessionManager().getMessages(resolvedSessionId),
+        history.findLast(message => message.role === 'assistant' && !message.isMeta && message.visibility !== 'rewound')?.metadata?.stoppedByStepLimit === true,
+        history,
+        undefined,
+        envelope.context?.memoryTainted || envelope.context?.mcpAppSource
+          ? undefined : await judgeChatTurn(envelope.content, history),
       )
       : workbenchOptions && { ...workbenchOptions, foregroundAutoMcpServerIds: undefined };
     const turnRoleId = envelope.context?.preferredAgentId ?? options?.agentOverrideId ?? undefined;
