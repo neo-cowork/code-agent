@@ -119,9 +119,9 @@
 - **Preconditions**: surface web；工作目录里有 `q1-sales.xlsx`（或拖入附件）。
 - **Steps**: 1. 说「帮我看一下 q1-sales.xlsx，哪个区域哪个月卖得最好，再告诉我各区域一季度的合计」。2. 遇到读文件审批点允许。3. 读回复。
 - **Selectors**: `testid:composer-upload-status` @ `src/renderer/components/features/chat/ChatInput/ComposerUploadStatus.tsx`；`testid:chat-composer-textarea` @ `src/renderer/components/features/chat/ChatInput/InputArea.tsx`；附件入口是 `src/renderer/components/features/chat/ChatInput/InputAddMenu.tsx` 里的隐藏文件框（无 testid，用 `input[type=file]`）。
-- **Expected UI**: 回复给出「华东区 3 月、150,000 元」这类具体结论，并带季度小结；数字与表一致。
+- **Expected UI**: 回复给出「华东区 3 月、150,000 元」这类具体结论，并带季度小结；数字与表一致。只按最终交付的那一条回复判（会话 + 后台子会话里最后一条有正文的助手消息，不拼历史）：华东 405,000、华北 310,000、华南 234,000 三区都要在各自名下（千分位或「40.5 万」都认）。
 - **Observable**: `tool_execution_events` 里 `Glob` → `delegate_task` →（后台）`ExcelAutomate` / `Bash`；`permission_decisions` 为 `ask-approved`。
-- **Failure looks like**: 编造数字；说读不了文件；审批卡无人看见导致超时、回复变成「审批请求超时了，重新发起」。
+- **Failure looks like**: 编造数字；说读不了文件；审批卡无人看见导致超时、回复变成「审批请求超时了，重新发起」；漏区、串区（别区合计写在本区名下）、中途答对最终改口；只有 `Glob` / `ls` 列目录或读了别的表、没有读本题 `q1-sales.xlsx` 的成功工具事件。
 - **Proof**: 本单真跑：`realrun2/db-4.json` 最终回复含「华东区 3 月卖得最好，150,000 元」，合计 405,000 / 663,000 与表一致。
 
 ### F11 — 浏览器读网页
