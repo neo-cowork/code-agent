@@ -263,3 +263,37 @@ test('a delayed upload stays with its original chat after empty Enter and naviga
   await expect(page.getByTestId('unsent-draft-notice')).toContainText('delayed-notes.txt');
   expect(sends).toBe(0);
 });
+
+test('blank chat claims isolate a second context and a second page across reload', async ({ page, browser, baseURL }) => {
+  const editor = await openComposer(page, false);
+  await page.keyboard.type('Keep this in the first chat');
+  const mem = (target: Page) => target.evaluate(() => sessionStorage.getItem('neo:last-viewed-session'));
+  const originalId = await mem(page);
+  expect(originalId).toBeTruthy();
+  const otherContext = await browser.newContext({ baseURL });
+  try {
+    const sameContextPage = await page.context().newPage();
+    const otherContextPage = await otherContext.newPage();
+    const used = new Set([originalId]);
+    for (const second of [sameContextPage, otherContextPage]) {
+      const refusal = second.waitForResponse(async (response) =>
+        response.url().endsWith('/api/domain/session/claimBlankSession')
+        && (await response.json() as { data?: boolean }).data === false);
+      const creation = second.waitForResponse((response) => response.url().endsWith('/api/domain/session/create') && response.ok());
+      await second.goto('/');
+      await refusal;
+      await creation;
+      await expect.poll(async () => {
+        const id = await mem(second);
+        return id !== null && !used.has(id);
+      }).toBe(true);
+      const allocated = await mem(second);
+      used.add(allocated);
+      await second.reload();
+      await expect.poll(() => mem(second)).toBe(allocated);
+    }
+    await expect(editor).toHaveAttribute('data-plain-text', 'Keep this in the first chat');
+  } finally {
+    await otherContext.close();
+  }
+});
