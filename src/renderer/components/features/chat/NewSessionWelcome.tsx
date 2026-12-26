@@ -214,7 +214,7 @@ export const NewSessionWelcome: React.FC<{
     onSend(prompt);
   };
   const removeWakeProposalCard = (title: string) => {
-    setExpert((current) => current && current.roleId === answeringRoleId ? {
+    setExpert((current) => current?.roleId === answeringRoleId ? {
       ...current,
       cards: current.cards.filter((card) => card.wakeProposalTitle !== title),
     } : current);
