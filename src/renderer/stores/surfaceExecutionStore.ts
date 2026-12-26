@@ -112,6 +112,8 @@ interface SurfaceExecutionStoreState {
   noteKeptResultSnapshot: (conversationId: string, view: KeptResultSnapshotView) => void;
   nativeByConversation: Record<string, RendererSurfaceConversationProjectionV1>;
   compatibilityByConversation: Record<string, RendererSurfaceConversationProjectionV1>;
+  endedBrowserByConversation: Record<string, RendererSurfaceSessionProjectionV1>;
+  rememberEndedBrowser: (scene: RendererSurfaceSessionProjectionV1) => void;
   sessionsByScope: Record<string, RendererSurfaceSessionProjectionV1>;
   frameByScope: Record<string, SurfaceFrameViewStateV1>;
   evidenceByScope: Record<string, SurfaceEvidenceScopeStateV1>;
@@ -278,6 +280,14 @@ export const useSurfaceExecutionStore = create<SurfaceExecutionStoreState>()((se
   })),
   nativeByConversation: {},
   compatibilityByConversation: {},
+  endedBrowserByConversation: {},
+  rememberEndedBrowser: (scene) => set((state) => {
+    const { conversationId } = scene.scope;
+    if (state.endedBrowserByConversation[conversationId] === scene) return state;
+    return {
+      endedBrowserByConversation: { ...state.endedBrowserByConversation, [conversationId]: scene },
+    };
+  }),
   sessionsByScope: {},
   frameByScope: {},
   evidenceByScope: {},
@@ -411,6 +421,8 @@ export const useSurfaceExecutionStore = create<SurfaceExecutionStoreState>()((se
   clearConversation: (conversationId) => set((state) => {
     const nativeByConversation = { ...state.nativeByConversation };
     const compatibilityByConversation = { ...state.compatibilityByConversation };
+    const endedBrowserByConversation = { ...state.endedBrowserByConversation };
+    delete endedBrowserByConversation[conversationId];
     delete nativeByConversation[conversationId];
     delete compatibilityByConversation[conversationId];
     const openedKeptResultsByConversation = { ...state.openedKeptResultsByConversation };
@@ -422,6 +434,7 @@ export const useSurfaceExecutionStore = create<SurfaceExecutionStoreState>()((se
       keptResultSnapshotByConversation,
       nativeByConversation,
       compatibilityByConversation,
+      endedBrowserByConversation,
       sessionsByScope: withoutConversation(state.sessionsByScope, conversationId),
       frameByScope: withoutConversation(state.frameByScope, conversationId),
       evidenceByScope: withoutConversation(state.evidenceByScope, conversationId),
@@ -435,6 +448,7 @@ export const useSurfaceExecutionStore = create<SurfaceExecutionStoreState>()((se
     keptResultSnapshotByConversation: {},
     nativeByConversation: {},
     compatibilityByConversation: {},
+    endedBrowserByConversation: {},
     sessionsByScope: {},
     frameByScope: {},
     evidenceByScope: {},

@@ -1,5 +1,5 @@
 import { DemoRecordingBar } from './DemoRecordingBar';
-import { selectBrowserEndedSession } from './browserEndedSession';
+import { useBrowserEndedFrame, useBrowserEndedSession } from './browserEndedSession';
 import { BrowserPageOverflowHint } from './BrowserPageOverflowHint';
 import { resolveBrowserEmptyText } from './browserAgentWindowEmptyText';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -18,14 +18,12 @@ import { useI18n } from '../../hooks/useI18n';
 import { useLiveAgentPointer } from '../../hooks/useLiveAgentPointer';
 import { useSurfaceLiveFrames } from '../../hooks/useSurfaceLiveFrames';
 import { useWorkbenchBrowserSession } from '../../hooks/useWorkbenchBrowserSession';
-import { getPersistedSurfaceTerminalFrame } from '../../services/surfaceExecutionClient';
 import { useSessionStore } from '../../stores/sessionStore';
 import { useAppshotsStore } from '../../stores/appshotsStore';
 import {
   selectActiveBrowserSurfaceSessionV1,
   useSurfaceExecutionStore,
 } from '../../stores/surfaceExecutionStore';
-import { surfaceExecutionScopeKeyV1 } from '../../utils/surfaceExecutionProjection';
 import {
   formatSurfaceExecutionCopy,
   getSurfaceExecutionTranslations,
@@ -113,22 +111,12 @@ export const BrowserAgentWindow: React.FC = () => {
     managedSession, preview, ownedByCurrentSession: sessionOwned,
     browserSurfaceSessionId, browserSurfaceTitle, browserSurfaceOrigin,
   } = browserSession;
-  const endedSessionRef = useRef<ReturnType<typeof selectBrowserEndedSession>>(null);
-  const terminalSurfaceSession = useSurfaceExecutionStore((state) => selectBrowserEndedSession(
-    state.sessionsByScope, currentSessionId, browserSurfaceSessionId, managedSession.activeTab?.url, endedSessionRef.current,
-  ));
-  if (terminalSurfaceSession) endedSessionRef.current = terminalSurfaceSession;
+  const terminalSurfaceSession = useBrowserEndedSession(currentSessionId, browserSession);
   const endedTask = useBackgroundTaskStore(store => store.tasks.find(item => item.id === terminalSurfaceSession?.session.runId));
   const endedState = terminalSurfaceSession?.session.state;
   const endedOutcome = endedState === 'completed' && endedTask ? endedBrowserLabel(endedTask, surfaceCopy)
     : (endedState === 'completed' || endedState === 'failed') && surfaceCopy.state[endedState];
-  const terminalScopeKey = terminalSurfaceSession
-    ? surfaceExecutionScopeKeyV1(terminalSurfaceSession.scope)
-    : null;
-  // 留影帧按 scope 键取——别的会话/别的 run 的帧隔离在别的键下，不会串现场。
-  const terminalFrameDataUrl = useSurfaceExecutionStore((state) => (
-    terminalScopeKey ? state.frameByScope[terminalScopeKey]?.dataUrl ?? null : null
-  ));
+  const terminalFrameDataUrl = useBrowserEndedFrame(terminalSurfaceSession);
   const terminalTarget = terminalSurfaceSession?.session.activeTarget;
   const terminalBrowserTarget = terminalTarget?.kind === 'browser' ? terminalTarget : null;
   // chrome 条必须描述**画面里那扇窗**。
@@ -136,9 +124,10 @@ export const BrowserAgentWindow: React.FC = () => {
   // page_load / framenavigated 会刷新 URL·title·canGoBack 并广播——managed tab 是实时真源。
   // 结束卡使用历史目标描述画面；活流仍在 managed 尚未回填时回退到 surface origin/title。
   // 活流状态点仍以 surface 会话存在为准，防默认单例 running=false 把状态点刷灰。
-  const selectedTarget = useSurfaceExecutionStore(state => selectActiveBrowserSurfaceSessionV1(
+  const selectedSurface = useSurfaceExecutionStore(state => selectActiveBrowserSurfaceSessionV1(
     state.sessionsByScope, currentSessionId, { selectedScope: state.selectedBrowserScope, managedOnly: true },
-  )?.session.activeTarget);
+  ));
+  const selectedTarget = selectedSurface?.session.activeTarget;
   const matchesTab = !browserSession.managedTabIsOther;
   // User input still routes by conversation. When two physical windows are active
   // this route cannot safely address either, even if the stream identifies one.
@@ -289,6 +278,8 @@ export const BrowserAgentWindow: React.FC = () => {
     void navigateTo(normalized.url);
   }, [activeUrl, addressDraft, agentSurfaceBusy, copy.navigationNeedsSession, currentSessionId, navigateTo, workingDirectory]);
 
+  // Publishing a viewport can create a user browser link. History must never open one.
+  const canPushViewport = ownedByCurrentSession && !terminalSurfaceSession && selectedSurface?.source === 'live';
   // R4：ResizeObserver 去抖上报 stage CSS → setViewport + 帧采集 max 尺寸
   useEffect(() => {
     const el = stageRef.current;
@@ -306,7 +297,7 @@ export const BrowserAgentWindow: React.FC = () => {
         setStageFollow(plan);
       }
       // 会话可能晚于 stage 量测就绪：单独按「会话+视口」去重推送，避免 key 已锁死零上报
-      if (currentSessionId && browserSurfaceSessionId && ownedByCurrentSession) {
+      if (currentSessionId && browserSurfaceSessionId && canPushViewport) {
         const pushKey = `${currentSessionId}:${browserSurfaceSessionId}:${plan.viewport.width}x${plan.viewport.height}`;
         if (stageViewportPushedKeyRef.current !== pushKey) {
           stageViewportPushedKeyRef.current = pushKey;
@@ -336,7 +327,7 @@ export const BrowserAgentWindow: React.FC = () => {
   }, [
     browserSurfaceSessionId,
     currentSessionId,
-    ownedByCurrentSession,
+    canPushViewport,
     workingDirectory,
     // 面板可见时再挂 observer；折叠时 stage 可能 0 尺寸
     activeWorkbenchTab,
@@ -373,39 +364,6 @@ export const BrowserAgentWindow: React.FC = () => {
     surfaceSessionId: agentSessionId,
     agentSurfaceState,
   });
-
-  // 重启/刷新后内存 frameByScope 是空的：终态会话还在（host 投影恢复），试着从盘上
-  // 把留影帧读回来补进 store（标 'stale'，三态渲染自然落留影）。每个 scope 只试一次，
-  // 读不到就保持摘要卡兜底，不重复打 IPC。
-  const persistedFrameTriedRef = useRef<Set<string>>(new Set());
-  // scope 走 ref 而不是进依赖数组：terminalSurfaceSession 来自内联 selector，每次 store
-  // 变动都是**新对象**，进依赖数组会让 effect 每次渲染重跑。配上「每个 scope 只试一次」
-  // 的 ref，后果是读回请求发出去了、响应也回来了，却被 cleanup 判成过期丢掉，且永不重试
-  // ——真机实测正是这样：HTTP 200 帧完好，屏幕永远停在摘要卡。
-  const terminalScopeRef = useRef(terminalSurfaceSession?.scope ?? null);
-  terminalScopeRef.current = terminalSurfaceSession?.scope ?? null;
-  useEffect(() => {
-    const scope = terminalScopeRef.current;
-    if (!scope || !terminalScopeKey || terminalFrameDataUrl) return;
-    if (persistedFrameTriedRef.current.has(terminalScopeKey)) return;
-    persistedFrameTriedRef.current.add(terminalScopeKey);
-    void getPersistedSurfaceTerminalFrame({
-      version: 1,
-      conversationId: scope.conversationId,
-      surfaceSessionId: scope.surfaceSessionId,
-    })
-      .then((result) => {
-        // 不设 cancelled 守卫：帧是按 scope 键写进 store 的，即便这时用户已经切走，
-        // 写的也只是它自己那把键下的内容，不会串到别的现场；而丢弃它等于永久失去。
-        if (!result.frame) return;
-        useSurfaceExecutionStore.getState().setFrameState(scope, {
-          status: 'stale',
-          dataUrl: result.frame.dataUrl,
-          updatedAt: Date.now(),
-        });
-      })
-      .catch(() => undefined);
-  }, [terminalScopeKey, terminalFrameDataUrl]);
 
   const [primaryRepair, ...secondaryRepairs] = ownedByCurrentSession
     ? browserSession.repairActions
