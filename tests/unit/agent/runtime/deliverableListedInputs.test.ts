@@ -1336,3 +1336,130 @@ describe('a list whose opening does not say the pages are material stays owed', 
     }
   }, 60_000);
 });
+
+// 汇总出来的也是网页时，「页面顶部……」默认说新页面；但括号里、引号里、逗号后面的话各有各的指向，点明了来源页面就是对它们的要求。
+describe('a demand that names the source pages survives the clean-up of layout notes and quotes', () => {
+  const closing = '\n完成后确认文件已保存。';
+  const ask = (report: string, said: string) => `源文件：\n- a.html\n- b.html\n\n把这两个页面的内容汇总成一份报告，保存为 ${report}。\n${said}${closing}`;
+  const owed = ['a.html', 'b.html'];
+
+  it.each([
+    '要求：\n- 页面顶部加上导航（两个源页面都要加上）。',
+    '要求：\n- 页面顶部加上导航（源页面也要加上）。',
+    '要求：\n- 页面顶部加上导航（两个来源页面都套用）。',
+    '要求：\n- 页面顶部加上导航 (both source pages need it too).',
+    '要求：\n- 页面顶部加上导航（a.html 和 b.html 也一样）。',
+    '要求：\n- 页面顶部加上导航(两个源页面同样处理)。',
+    '要求：\n- 页面顶部加上导航，源页面也加。',
+    '要求：\n- 页面顶部加上导航——两个源页面都要加上。',
+    '要求：\n- 页面顶部加上导航：两个源页面都要加上。',
+    '要求：\n- 页面顶部加上导航并给两个源页面也加上。',
+    '要求：\n- 页面顶部加上导航（新报告放中间，两个源页面放左边）。',
+    '要求：\n- 页面背景用深色（两个源页面的背景也用深色，内容不变）。',
+    '用户要求"两个页面背景用深色"。',
+    '用户要求「两个页面背景用深色」。',
+    '用户要求“两个页面的背景用深色”。',
+    '用户要求『源页面背景用深色』。',
+    '要求：\n- 用户原话："两个页面背景用深色"。',
+    '备注（用户说「两个页面背景用深色」）。',
+    '备注（用户说「a.html 和 b.html 也要深色背景」）。',
+    '另外处理两个页面（统一这两个页面）。',
+    '把「两个页面」的背景换深色。',
+    '给"源页面"也做一份导航。',
+    'The user asked for "both pages should use a dark background".',
+  ])('the listed pages stay owed: %s', async (said) => {
+    for (const report of ['report.html', 'report.md']) {
+      const result = await gate(ask(report, said), ['a.html', 'b.html'], [report]);
+
+      expect(result.missing).toEqual(owed);
+      expect(result.reply).not.toBe(result.finalText);
+    }
+  });
+
+  it('the same demand inside the sentence that asks for the digest is not covered by the digest wording', async () => {
+    for (const report of ['report.html', 'report.md']) {
+      const result = await gate(`源文件：\n- a.html\n- b.html\n\n把两个页面的内容汇总成一份报告（两个页面背景都用深色），保存为 ${report}。${closing}`, ['a.html', 'b.html'], [report]);
+
+      expect(result.missing).toEqual(owed);
+    }
+  });
+
+  it.each([
+    '要求：\n- 页面顶部加上导航。',
+    '要求：\n- 页面背景用深色。',
+    '要求：\n- 页面顶部加上导航（只在新报告里加）。',
+    '要求：\n- 页面顶部加上导航（链接指向报告的各小节）。',
+    '要求：\n- 页面顶部加上导航（不要改两个源页面）。',
+    '要求：\n- 页面底部加上两个源页面的链接。',
+    '要求：\n- 页面底部注明数据来源是这两个源文件。',
+    '要求：\n- 页面末尾加一段小结（只依据两个页面里的事实，不要编造）。',
+    '要求：\n- 页面末尾加一段小结（源页面没有的不要编造）。',
+    '用户要求"报告背景用深色"。',
+    '缺的字段写"源页面未提供"。',
+    '标题为"两个页面的本周汇总"。',
+  ])('layout of the new report alone leaves the sources as inputs: %s', async (said) => {
+    const result = await gate(ask('report.html', said), ['a.html', 'b.html'], ['report.html']);
+
+    expect(result.missing).toEqual([]);
+    expect(result.reply).toBe(result.finalText);
+  });
+
+  it('a demand that names one page keeps that page owed and does not touch the other', async () => {
+    const result = await gate(ask('report.html', '要求：\n- 附上日期；另外，b.html 的顶部也放一个。'), ['a.html', 'b.html'], ['report.html']);
+
+    expect(result.missing).toEqual(['b.html']);
+  });
+
+  it('doing what was asked clears the debt: both sources rewritten together with the report', async () => {
+    const said = '要求：\n- 页面顶部加上导航（两个源页面都要加上）。';
+
+    expect((await gate(ask('report.html', said), ['a.html', 'b.html'], ['report.html', 'a.html', 'b.html'])).missing).toEqual([]);
+    expect((await gate(ask('report.html', said), ['a.html', 'b.html'], ['report.html', 'a.html'])).missing).toEqual(['b.html']);
+  });
+
+  // 同名不同目录：写了同名的报告不替来源页面抵账，改了哪一页就只清哪一页。
+  it('a source that shares its file name with the report is told apart by its folder', async () => {
+    for (const folder of ['old', 'new']) mkdirSync(path.join(workspace, folder), { recursive: true });
+    const request = `源文件：\n- old/index.html\n- b.html\n\n把这两个页面的内容汇总成一份报告，保存为 new/index.html。\n要求：\n- 页面顶部加上导航（两个源页面都要加上）。${closing}`;
+
+    expect((await gate(request, ['old/index.html', 'b.html'], ['new/index.html'])).missing).toEqual(['old/index.html', 'b.html']);
+    expect((await gate(request, ['old/index.html', 'b.html'], ['new/index.html', 'old/index.html'])).missing).toEqual(['b.html']);
+  });
+
+  // 助手在历轮 F08 里真写过的括号和引号：都点到了来源页面，但说的是取材、保护或缺什么。
+  it.each([
+    '（从两个页面中提取，产品页面提到下周计划发布新版本）',
+    '（不要改动原始两个页面文件）',
+    '（可直接读取原文件核对）',
+    '（只依据两个页面里的事实，不要编造数字或结论）',
+    '（如果源页面里有相关信息就照实写，源页面没有的不要编造）',
+    '（一小段总结两个页面的要点）',
+    '，末尾列未提供信息（两个页面中缺失或含糊的字段集中列出，说明缺什么）',
+    '（用 Read 工具直接读取，它们都是小文件）',
+    '（绝对路径，直接读取，不要改动或删除它们）',
+    '（请以此为准，不要编造额外数据；如需补充细节可再 Read 这些文件核对）',
+    '，缺的字段写"该项源页面未提供"',
+  ])('a real aside about reading the sources leaves them as inputs: %s', async (aside) => {
+    for (const report of ['report.html', 'report.md']) {
+      const result = await gate(ask(report, `要求：\n- 分两节写清楚${aside}。`), ['a.html', 'b.html'], [report]);
+
+      expect(result.missing).toEqual([]);
+    }
+  });
+
+  it('a gloss in brackets right after the pages only says which pages they are', async () => {
+    const result = await gate(`目录下有两个页面文件（销售、产品两个部门的周报页面）：\n- a.html\n- b.html\n\n把它们的内容整理合并成一份周报，保存为 report.html。${closing}`, ['a.html', 'b.html'], ['report.html']);
+
+    expect(result.missing).toEqual([]);
+  });
+
+  it.each(['（两个源页面都要加上', '「两个页面', '（', '「（', '页面顶部（源页面'])('long runs of %j are judged quickly', (unit) => {
+    for (const size of [280, 1_000, 4_000]) {
+      const request = `源文件：\n- a.html\n- b.html\n把内容汇总，保存为 report.html。\n- 页面顶部${unit.repeat(Math.ceil(size / unit.length))}${closing}`;
+      const startedAt = performance.now();
+      findReadOnlyListedInputs({ request, requestFiles: ['a.html', 'b.html'], missing: ['a.html', 'b.html'], produced: ['report.html'], isUntouchedExistingFile: () => true });
+
+      expect(performance.now() - startedAt).toBeLessThan(2_000);
+    }
+  }, 60_000);
+});
