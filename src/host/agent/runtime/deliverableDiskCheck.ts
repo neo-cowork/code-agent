@@ -752,6 +752,7 @@ export async function checkDeliverablesOnDisk(
         continue;
       }
       logger.info('claimed file predates this turn and was accepted', { event: 'deliverable_older_file_accepted', path: claim.resolved, reason: accepted });
+      if (accepted === 'uncertain_reference' || accepted === 'input_file') { skippedWritten.add(claim); continue; }
     }
     let boundary: ReturnType<typeof inspectFileEvidenceBoundary>;
     try {

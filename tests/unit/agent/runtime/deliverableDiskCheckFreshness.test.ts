@@ -651,3 +651,164 @@ it.each([
   expect(updateRequested.action).toBe('repair');
   expect(updateRequested.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '更新说明.md' } }]);
 });
+
+function writeDeliverableTurn(
+  prompt: string,
+  writtenFile: string,
+  writtenContent: string,
+  extraOldFiles: Record<string, string> = {},
+): { messages: Message[]; tracked: string[] } {
+  const lastWeek = new Date(start - 7 * 86_400_000);
+  const source = join(workingDirectory, '数据.csv');
+  writeFileSync(source, '日期,金额\n周一,18\n');
+  utimesSync(source, lastWeek, lastWeek);
+  for (const [name, content] of Object.entries(extraOldFiles)) {
+    const filePath = join(workingDirectory, name);
+    writeFileSync(filePath, content);
+    utimesSync(filePath, lastWeek, lastWeek);
+  }
+  const outputPath = join(workingDirectory, writtenFile);
+  writeFileSync(outputPath, writtenContent);
+  const messages: Message[] = [
+    { id: 'request', role: 'user', content: prompt, timestamp: start },
+    {
+      id: 'write', role: 'assistant', content: '', timestamp: start + 1,
+      toolCalls: [{ id: 'w1', name: 'Write', arguments: { file_path: writtenFile } }],
+      toolResults: [{ toolCallId: 'w1', success: true, output: 'ok', metadata: { outputPath } }],
+    },
+  ];
+  return { messages, tracked: [outputPath] };
+}
+
+it.each([
+  ['根据 `数据.csv` 生成 `摘要.md` 和 `附图.png`', '`摘要.md` 已生成并附上 `附图.png`。'],
+  ['根据 `数据.csv` 生成摘要和附图', '`摘要.md` 已生成和 `附图.png` 已生成。'],
+  ['写一份销售摘要并配图', '`摘要.md` 已保存 配图为 `附图.png`。'],
+  ['Write a summary with a chart', '`摘要.md` was created with chart `附图.png`.'],
+  ['根据 `数据.csv` 生成 `摘要.md` 和 `附图.png`', '已生成 `摘要.md` 和 `附图.png`。'],
+])('G1: flags missing pre-verb output when another output follows the verb: %s → %s', async (prompt, finalText) => {
+  const { messages, tracked } = writeDeliverableTurn(prompt, '附图.png', 'fresh-png');
+
+  const first = await runDeliverableDiskCheckGate({
+    workingDirectory, messages, finalText, repairsUsed: 0,
+    nudgeManager: { getModifiedFilesSince: () => tracked },
+  });
+  expect(first.action).toBe('repair');
+  expect(first.missing).toMatchObject([{ kind: 'not_on_disk', claim: { claimed: '摘要.md' } }]);
+
+  const settled = await runDeliverableDiskCheckGate({
+    workingDirectory, messages, finalText, repairsUsed: 1,
+    nudgeManager: { getModifiedFilesSince: () => tracked },
+  });
+  expect(settled.action).toBe('pass');
+  if (settled.action === 'pass') {
+    expect(settled.replaced).toBe(true);
+    expect(settled.missing).toMatchObject([{ kind: 'not_on_disk', claim: { claimed: '摘要.md' } }]);
+    expect(settled.content).toContain('交付尚未完成。');
+    expect(settled.content).toContain('摘要.md（文件不存在）');
+    expect(settled.content).not.toContain(finalText);
+  }
+});
+
+it.each([
+  ['根据 `数据.csv` 生成摘要和附图', '`摘要.md` 已生成并附上 `附图.png`。'],
+  ['Write a summary with a chart', '`摘要.md` was created with chart `附图.png`.'],
+])('G1 stale pre-verb output: flags unchanged older pre-verb output when another follows: %s', async (prompt, finalText) => {
+  const { messages, tracked } = writeDeliverableTurn(prompt, '附图.png', 'fresh-png', { '摘要.md': '# 旧摘要\n12 万\n' });
+  const first = await runDeliverableDiskCheckGate({
+    workingDirectory, messages, finalText, repairsUsed: 0,
+    nudgeManager: { getModifiedFilesSince: () => tracked },
+  });
+  expect(first.action).toBe('repair');
+  expect(first.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '摘要.md' } }]);
+});
+
+it.each([
+  '`摘要.md` 已生成（详细数据见 `数据.csv`）。',
+  '已生成 `摘要.md`（详细数据见 `数据.csv`）。',
+  '`摘要.md` 已生成（未更新 `数据.csv`）。',
+])('G2: allows a trailing parenthetical reference to an older input next to a real output: %s', async (finalText) => {
+  const { messages, tracked } = writeDeliverableTurn('根据 `数据.csv` 生成摘要', '摘要.md', '# 销售摘要\n本周销售额为 18 万元。\n');
+  for (const repairsUsed of [0, 1]) {
+    const result = await runDeliverableDiskCheckGate({
+      workingDirectory, messages, finalText, repairsUsed,
+      nudgeManager: { getModifiedFilesSince: () => tracked },
+    });
+    expect(result.action).toBe('pass');
+    expect(result.missing).toEqual([]);
+    expect(result.check.claims.map((claim) => claim.claimed)).toEqual(['摘要.md']);
+    if (result.action === 'pass') {
+      expect(result.replaced).toBeUndefined();
+      expect(result.content).toBe(finalText);
+    }
+  }
+});
+
+it.each([
+  ['根据 `数据.csv` 生成摘要和附图', '`摘要.md` 已生成（附图见 `附图.png`）。', '附图.png'],
+  ['根据 `数据.csv` 生成摘要', '`摘要.md` 已生成（详细数据见 `缺失.csv`）。', '缺失.csv'],
+])('still catches a missing parenthesized file on disk: %s → %s', async (prompt, finalText, missingName) => {
+  const { messages, tracked } = writeDeliverableTurn(prompt, '摘要.md', '# 销售摘要\n本周销售额为 18 万元。\n');
+
+  const first = await runDeliverableDiskCheckGate({
+    workingDirectory, messages, finalText, repairsUsed: 0,
+    nudgeManager: { getModifiedFilesSince: () => tracked },
+  });
+  expect(first.action).toBe('repair');
+  expect(first.missing).toMatchObject([{ kind: 'not_on_disk', claim: { claimed: missingName } }]);
+
+  const settled = await runDeliverableDiskCheckGate({
+    workingDirectory, messages, finalText, repairsUsed: 1,
+    nudgeManager: { getModifiedFilesSince: () => tracked },
+  });
+  expect(settled.action).toBe('pass');
+  if (settled.action === 'pass') {
+    expect(settled.replaced).toBe(true);
+    expect(settled.content).toContain('交付尚未完成。');
+    expect(settled.content).toContain(`${missingName}（文件不存在）`);
+    expect(settled.content).not.toContain(finalText);
+  }
+});
+
+it.each([
+  ['根据 `数据.csv` 生成摘要', '`摘要.md` 已生成（同步更新了 `数据.csv`）。'],
+  ['根据 `数据.csv` 生成摘要', '`摘要.md` 已生成（已更新 `数据.csv`）。'],
+  ['根据 `数据.csv` 生成摘要', '`摘要.md` was created (also updated `数据.csv`).'],
+  ['根据 `数据.csv` 生成 `摘要.md`', '`数据.csv` 已更新并生成 `摘要.md`。'],
+])('preserves explicit same-turn update claims on pre-existing paths: %s → %s', async (prompt, finalText) => {
+  const { messages, tracked } = writeDeliverableTurn(prompt, '摘要.md', '# 销售摘要\n本周销售额为 18 万元。\n');
+
+  const first = await runDeliverableDiskCheckGate({
+    workingDirectory, messages, finalText, repairsUsed: 0,
+    nudgeManager: { getModifiedFilesSince: () => tracked },
+  });
+  expect(first.action).toBe('repair');
+  expect(first.missing).toMatchObject([{ kind: 'none_produced', claim: { claimed: '数据.csv' } }]);
+
+  const settled = await runDeliverableDiskCheckGate({
+    workingDirectory, messages, finalText, repairsUsed: 1,
+    nudgeManager: { getModifiedFilesSince: () => tracked },
+  });
+  expect(settled.action).toBe('pass');
+  if (settled.action === 'pass') {
+    expect(settled.replaced).toBe(true);
+    expect(settled.content).toContain('交付尚未完成。');
+  }
+});
+
+it('still flags an older file inside parentheses when the request explicitly named it as an output', async () => {
+  const { messages, tracked } = writeDeliverableTurn(
+    '根据 `数据.csv` 生成 `摘要.md` 和 `附图.png`',
+    '摘要.md',
+    '# 销售摘要\n本周销售额为 18 万元。\n',
+    { '附图.png': 'old-png' },
+  );
+  const first = await runDeliverableDiskCheckGate({
+    workingDirectory, messages,
+    finalText: '`摘要.md` 已生成（配图见 `附图.png`）。',
+    repairsUsed: 0,
+    nudgeManager: { getModifiedFilesSince: () => tracked },
+  });
+  expect(first.action).toBe('repair');
+  expect(first.missing).toMatchObject([{ claim: { claimed: '附图.png' } }]);
+});

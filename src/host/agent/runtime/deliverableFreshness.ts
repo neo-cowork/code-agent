@@ -3,8 +3,9 @@
 //
 // 文件本轮写没写过，由 deliverableDiskCheck 看盘和本轮写入账来定。这里回答两个读文字的问题：
 //   1. 这条请求是不是在要产出（先按原偏移屏蔽文件名，文件名里的「更新/生成」不算动作）；
-//   2. 回复里每个提及的文件扮演「产出」还是「输入/来源」角色（保留原始偏移逐文件判定，
-//      不再按子句整段裁切后把同句的「（输入：数据.csv）」一并算作完成声称）。
+//   2. 回复里每个提及的文件扮演「产出（output）」「不确定提及（uncertain）」还是「显式输入（input）」：
+//      存在性核对覆盖所有非输入提及（output + uncertain），避免前置或括注内缺失文件被放过；
+//      新鲜度义务则仅对显式产出声称、或请求明确点名输出的提及生效，避免同句引用的旧输入被误杀。
 //
 // 三条规矩（此前几轮都栽在同一处：「后 / 别 / 会」这类单字出现在「节后 / 特别 / 例会」里，
 // 一命中，核对就不声不响地关掉了）：
@@ -183,12 +184,13 @@ export function requestTurn(
  */
 function namesOutputFile(request: string, claimed: string): boolean {
   const name = (claimed.normalize('NFC').split(/[\\/]/).pop() ?? '').replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  const coordItem = '(?:[`"\'「『《]?[^\\s，。；,;]+\\.[A-Za-z0-9]{1,8}[`"\'」』》]?\\s*(?:、|和|与|及|以及|\\band\\b)\\s*){0,2}';
   return name.length > 0 && new RegExp(
     `(?:保存[为到成在]|另存为|存[为成到入]|命名为|取名为|文件名[为是用叫]?|名为|叫做?|导出[为到成]|输出[为到成]|写[入到进]|放[到在入]`
     + `|(?:生成|新建|创建|制作|起草|写|更新|做|产出|填充)\\s*(?:一?[个份张套]|新的?)?`
     + `|\\b(?:(?:sav(?:e|ed|ing)|writ(?:e|ten|ing)|export(?:ed|ing)?|output|stor(?:e|ed|ing))\\b[^.\\n，。；;]{0,40}?\\b(?:as|to|into)(?: an?| the)?(?: new| separate)?(?: file| document)?(?: at| named| called)?`
     + `|(?:new|output|resulting|target|separate) (?:file|document)(?: at| named| called)?|named?|call(?:ed)? it))`
-    + `\\s*[:：]?\\s*[\`"'「『《]?\\s*(?:[^\\s，。；,;]*[\\\\/])?${name}(?![A-Za-z0-9])`, 'i',
+    + `\\s*[:：]?\\s*${coordItem}[\`"'「『《]?\\s*(?:[^\\s，。；,;]*[\\\\/])?${name}(?![A-Za-z0-9])`, 'i',
   ).test(request);
 }
 
@@ -297,7 +299,15 @@ const NOT_DONE_AFTER = new RegExp(`\\uE003+\\s*(?:${NOT_MADE})\\s*(?:被|能)?(?
 const NEW = /最新|全新|新版|新的|新生成|新建|成品|终稿|定稿|成稿|最终版|交付物|新(?=周报|日报|月报|季报|年报|报告|报表|纪要|方案|简报|提案|文档|文件|版本)|\b(?:new|latest|updated|final|finished|deliverable)\b/i;
 const POINTED = /请(?:打开|查看|查收|查阅|过目|验收|参阅)|详见|\uE003+\s*了|\b(?:here is|here's|please (?:see|open|find|check))\b/i;
 
-type FileMentionRole = 'output' | 'input';
+/** 处置式介词（把/将）引出被加工的对象；当动词后另出现外层产出文件时，前置文件角色不确定。 */
+const PRE_VERB_DISPOSAL_BEFORE = /(?:^|[\s，,；;]|已(?:经)?|现已|顺便|先|再|并|然后)(?:把|将)\s*(?:[^\s，。；,;\uE003]{0,8}的)?\s*$/;
+/**
+ * 动词前置主语与其后产出动词之间只允许：空白、可选括注修饰、并列主语占位（连词后紧跟文件占位）、副词/助动词。
+ * 一旦中间隔着别的动作或子句连词（如「汇总并」「转换后」「and」「then」），前置文件不是该产出动词的直接主语。
+ */
+const PRE_VERB_SUBJECT_BRIDGE = /^(?:[\s]|(?:（[^（）]*）|\([^()]*\))|(?:(?:、|,|，|\s*(?:和|与|及|以及|&|\band\b)\s*)\uE003+)|也|都|均|现|已|已经|被|顺利|成功|重新|最终|\b(?:is|are|was|were|has|have|had|been|already|now|successfully)\b)*$/i;
+
+type FileMentionRole = 'output' | 'uncertain' | 'input';
 
 interface LocatedFileMention {
   path: string;
@@ -400,15 +410,26 @@ function innermostParen(mention: LocatedFileMention, parens: readonly ParenSpan[
   return best;
 }
 
+function findPrevPeer(index: number, parenOf: readonly (ParenSpan | undefined)[]): number {
+  const paren = parenOf[index];
+  for (let j = index - 1; j >= 0; j -= 1) {
+    if (parenOf[j] === paren) return j;
+  }
+  return -1;
+}
+
 /**
- * 逐文件判定角色（output / input），全程在原始子句偏移上判断：
- *   1. 括注内有输入/来源标注（如「（输入：数据.csv）」「(input: a.csv)」）或紧贴来源介词/标签
+ * 逐文件判定三态角色（output / uncertain / input），全程在原始子句偏移上判断：
+ *   1. 括注内显式输入/来源标注（如「（输入：数据.csv）」「(input: a.csv)」）或紧贴来源介词/标签
  *      （根据/基于/来源：/输入：/from/using/based on）→ input；同层级并列项继承该角色，
  *      遇显式输出标签（输出：/保存为）切回 output；
- *   2. 存在产出动词时，若动词之后已有至少一个非输入文件（显式输出），则位于动词之前的文件
- *      （如「已将 `周报.md` 汇总并保存到 `摘要.md`」「Read `周报.md` and created `摘要.md`」）
- *      判为 input；若动词之后没有非输入文件，则动词之前的主语文件（如「`周报.md` 已生成（来源：`sales.csv`）」）
- *      保留为 output。
+ *   2. 句内已有括号外 output 时，括号内没有独立产出/更新动词或显式输出标签的附注提及
+ *      （如「`摘要.md` 已生成（详细数据见 `数据.csv`）」「`摘要.md` 已生成（附图见 `附图.png`）」）
+ *      判为 uncertain：存在性照核（缺失即报 not_on_disk），新鲜度默认放行（不误杀旧输入），
+ *      除非括号内显式声称更新/产出或请求点名要求输出该文件；
+ *   3. 存在产出动词且动词后已有括号外 output 时，位于动词前的非主语提及（如「已将 `周报.md` 汇总并保存到 `摘要.md`」
+ *      的把/将字前置或中间隔了别的动作）判为 uncertain；直接充当产出动词主语的前置文件
+ *      （如「`摘要.md` 已生成并附上 `附图.png`」「`摘要.md` was created with chart `附图.png`」）保持 output。
  */
 function classifyClauseFileRoles(
   clause: string,
@@ -423,14 +444,7 @@ function classifyClauseFileRoles(
   for (let i = 0; i < mentions.length; i += 1) {
     const mention = mentions[i];
     const paren = parenOf[i];
-    // 找同括号层级的前一个文件（括注外的「和 附图.png」不会继承括注内「输入：数据.csv」的角色）。
-    let prevPeer = -1;
-    for (let j = i - 1; j >= 0; j -= 1) {
-      if (parenOf[j] === paren) {
-        prevPeer = j;
-        break;
-      }
-    }
+    const prevPeer = findPrevPeer(i, parenOf);
     const scopeStart = prevPeer >= 0 ? mentions[prevPeer].end : (paren ? paren.start + 1 : 0);
     const localBefore = masked.slice(scopeStart, mention.start);
 
@@ -458,11 +472,39 @@ function classifyClauseFileRoles(
     }
   }
 
+  const hasOuterOutput = mentions.some((_, i) => !parenOf[i] && roles[i] === 'output');
+  if (hasOuterOutput) {
+    for (let i = 0; i < mentions.length; i += 1) {
+      const paren = parenOf[i];
+      if (!paren || roles[i] !== 'output') continue;
+      const prevPeer = findPrevPeer(i, parenOf);
+      const scopeStart = prevPeer >= 0 ? mentions[prevPeer].end : paren.start + 1;
+      const localBefore = masked.slice(scopeStart, mentions[i].start);
+      const parenEnd = (clause[paren.end - 1] === ')' || clause[paren.end - 1] === '）') ? paren.end - 1 : paren.end;
+      const parenInner = masked.slice(paren.start + 1, parenEnd);
+      const explicitOutputInParen = OUTPUT_LABEL_RE.test(localBefore)
+        || ((PRODUCED.test(parenInner) || CLAIM_VERB_PATTERN.test(parenInner) || MAKES_BEFORE.test(localBefore))
+          && !NOT_DONE_MENTION.test(parenInner)
+          && !/(?:^|[^\u4e00-\u9fff])未\s*(?:更新|修改|改动|生成|保存|写|覆盖)/.test(parenInner)
+          && !EXISTING.test(parenInner)
+          && !EXAMPLE.test(localBefore)
+          && !PROPOSAL.test(localBefore));
+      if (!explicitOutputInParen) roles[i] = 'uncertain';
+    }
+  }
+
   if (verbStart !== undefined) {
-    const hasOutputAfterVerb = mentions.some((mention, i) => roles[i] === 'output' && mention.start >= verbStart);
-    if (hasOutputAfterVerb) {
+    const hasOuterOutputAfterVerb = mentions.some((mention, i) => !parenOf[i] && roles[i] === 'output' && mention.start >= verbStart);
+    if (hasOuterOutputAfterVerb) {
       for (let i = 0; i < mentions.length; i += 1) {
-        if (roles[i] === 'output' && mentions[i].end <= verbStart) roles[i] = 'input';
+        if (parenOf[i] || roles[i] !== 'output' || mentions[i].end > verbStart) continue;
+        const prevPeer = findPrevPeer(i, parenOf);
+        const scopeStart = prevPeer >= 0 ? mentions[prevPeer].end : 0;
+        const localBefore = masked.slice(scopeStart, mentions[i].start);
+        const between = masked.slice(mentions[i].end, verbStart);
+        const coordinatedUncertain = prevPeer >= 0 && roles[prevPeer] === 'uncertain' && COORD_CONNECTOR.test(localBefore);
+        const directSubject = !PRE_VERB_DISPOSAL_BEFORE.test(localBefore) && PRE_VERB_SUBJECT_BRIDGE.test(between);
+        if (coordinatedUncertain || !directSubject) roles[i] = 'uncertain';
       }
     }
   }
@@ -563,15 +605,16 @@ function readPresentedClause(
 }
 
 /**
- * 从最终回复正文抽取「声称交付」的文件路径（逐文件区分 output 与 input 角色后再筛选）。
- * 先剥 URL、host:port 与闭合代码围栏，再按子句处理；每个子句保留原始偏移，屏蔽文件后识别动词与豁免语境，
- * 再逐文件剔除引用输入（如「（输入：数据.csv）」「根据 数据.csv」「from sales.csv」）。
+ * 按视角抽取回复中的文件提及：
+ * - includeUncertain=true：用于存在性核对（output + uncertain，剔除显式 input），以及配合 namesOutputFile 的提及；
+ * - includeUncertain=false：用于新鲜度义务判定（仅显式 output，避免把不确定前置/括注旧引用当成新产出声称）。
  */
-export function extractClaimedDeliverablePaths(
+function extractDeliverableMentionPaths(
   text: string,
   view?: 'stated' | 'completed' | 'unlisted' | 'mentioned' | 'presented' | 'result',
   exempted?: Map<string, string>,
   nouns: readonly string[] = [],
+  includeUncertain = false,
 ): string[] {
   const prose = text
     .replace(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\/\S+/g, ' ')
@@ -581,6 +624,7 @@ export function extractClaimedDeliverablePaths(
     .replace(/[，,]\s*(?=(?:(?:文件|文档|产物)名?(?:位置|路径|在|为|是|：|:)|(?:路径|位置)(?:在|为|是|：|:)|保存在|存放在|放在|位于|详见|请见|见\s*[`"'「『]))/g, ' ');
   const found: string[] = [];
   const shown = view === 'presented' || view === 'result';
+  const roleAllowed = (mention: ClassifiedFileMention) => (includeUncertain ? mention.role !== 'input' : mention.role === 'output');
   for (const piece of (shown ? prose.replace(/[?？]/g, '\uE001$&') : prose).split(view ? FRESHNESS_CLAUSE_BOUNDARY : CLAUSE_BOUNDARY)) {
     const asked = piece.endsWith('\uE001');
     const clause = piece.replace(/\uE001/g, '');
@@ -593,7 +637,7 @@ export function extractClaimedDeliverablePaths(
       const claimed = masked.match(CLAIM_VERB_PATTERN);
       if (!claimed) continue;
       const outputs = classifyClauseFileRoles(clause, masked, rawMentions, claimed.index ?? 0)
-        .filter((mention) => mention.role === 'output')
+        .filter(roleAllowed)
         .map((mention) => mention.path);
       found.push(...outputs);
       continue;
@@ -611,11 +655,23 @@ export function extractClaimedDeliverablePaths(
     const reading = readClaimClause(clause, masked, rawMentions);
     if (!(reading.claim || view === 'mentioned')) continue;
     if ((view === 'completed' || view === 'unlisted') && !(reading.completed && reading.listed === (view === 'completed'))) continue;
-    const paths = reading.mentions.filter((mention) => mention.role === 'output').map((mention) => mention.path);
+    const paths = reading.mentions.filter(roleAllowed).map((mention) => mention.path);
     if (reading.exempt) for (const filePath of paths) exempted?.set(filePath, reading.exempt);
     else found.push(...paths);
   }
   return [...new Set(found)].filter((candidate) => !referencesInputMaterials(candidate));
+}
+
+/**
+ * 从最终回复正文抽取需要核对存在性的交付物路径（包含 output 与 uncertain，仅排除显式 input）。
+ */
+export function extractClaimedDeliverablePaths(
+  text: string,
+  view?: 'stated' | 'completed' | 'unlisted' | 'mentioned' | 'presented' | 'result',
+  exempted?: Map<string, string>,
+  nouns: readonly string[] = [],
+): string[] {
+  return extractDeliverableMentionPaths(text, view, exempted, nouns, true);
 }
 
 const CONTENT_READ_TOOLS = new Set(['read', 'read_file', 'file_read', 'readdocument', 'read_docx', 'read_pdf', 'read_xlsx']);
@@ -681,14 +737,14 @@ function presentedStaleFiles(
     }
     return raw;
   });
-  const presented = extractClaimedDeliverablePaths(reply, 'presented', spared, turn.nouns);
+  const presented = extractDeliverableMentionPaths(reply, 'presented', spared, turn.nouns, false);
   const ledger = typeof input.nudgeManager?.getModifiedFilesSince === 'function' ? input.nudgeManager.getModifiedFilesSince(turn.since) : [];
   if ([...ledger, ...input.touchedPaths].some((raw) => fresh(raw, true))
     || [...presented, ...claimedPaths, ...collectProducedPathsThisRun(input)].some((raw) => fresh(raw, false))) {
     spared?.clear();
     return NO_FILES;
   }
-  const results = new Set(extractClaimedDeliverablePaths(reply, 'result', undefined, turn.nouns));
+  const results = new Set(extractDeliverableMentionPaths(reply, 'result', undefined, turn.nouns, false));
   return new Set(presented.filter((filePath) => onDiskFile(filePath)).filter((filePath) => {
     const reason = results.has(filePath) ? undefined
       : namesInputFile(turn.text, filePath) ? 'input_file' : runReadFileContent(input.messages, filePath) ? 'read_this_turn' : undefined;
@@ -712,11 +768,11 @@ export function collectExistingProductionClaims(input: {
   claimedPaths: readonly string[];
   turnText: string;
 }): { candidates: string[]; spared: Map<string, string> } {
-  const pointed = extractClaimedDeliverablePaths(input.finalText, 'mentioned')
+  const pointed = extractDeliverableMentionPaths(input.finalText, 'mentioned', undefined, [], true)
     .filter((candidate) => namesOutputFile(input.turnText, candidate));
   const spared = new Map<string, string>();
   const presented = presentedStaleFiles(input, input.claimedPaths, spared);
-  const candidates = [...extractClaimedDeliverablePaths(input.finalText, 'unlisted'), ...pointed, ...presented]
+  const candidates = [...extractDeliverableMentionPaths(input.finalText, 'unlisted', undefined, [], false), ...pointed, ...presented]
     .filter((candidate) => existsSync(input.normalizePath(candidate)));
   return { candidates, spared };
 }
@@ -747,14 +803,14 @@ export function createOlderClaimEvaluator(input: {
   return {
     since: turn.since,
     acceptReason(claim) {
-      stated ??= new Set(extractClaimedDeliverablePaths(input.reply, 'stated', notStated));
+      stated ??= new Set(extractDeliverableMentionPaths(input.reply, 'stated', notStated, [], false));
       completed ??= new Set([
-        ...extractClaimedDeliverablePaths(input.reply, 'completed'),
-        ...extractClaimedDeliverablePaths(input.reply, 'unlisted'),
+        ...extractDeliverableMentionPaths(input.reply, 'completed', undefined, [], false),
+        ...extractDeliverableMentionPaths(input.reply, 'unlisted', undefined, [], false),
       ]);
       writes ??= new Set(input.getTouchedPaths(true).map(input.normalizePath));
       const stem = (claim.claimed.split(/[\\/]/).pop() ?? '').replace(/\.[A-Za-z0-9]{1,8}$/, '');
-      mentioned ??= new Set(extractClaimedDeliverablePaths(input.reply, 'mentioned', notStated));
+      mentioned ??= new Set(extractDeliverableMentionPaths(input.reply, 'mentioned', notStated, [], true));
       presented ??= presentedStaleFiles(
         {
           messages: input.messages,
@@ -773,7 +829,7 @@ export function createOlderClaimEvaluator(input: {
           || (mentioned.has(claim.claimed) && namesOutputFile(turn.text, claim.claimed))));
       return !turn.production ? 'request_not_production'
         : writes.has(claim.resolved) ? 'written_this_turn'
-          : statedAsNew ? undefined : tentative ?? notStated.get(claim.claimed) ?? (stated.has(claim.claimed) ? 'file_not_requested' : 'input_file');
+          : statedAsNew ? undefined : tentative ?? notStated.get(claim.claimed) ?? (stated.has(claim.claimed) ? 'file_not_requested' : 'uncertain_reference');
     },
   };
 }
