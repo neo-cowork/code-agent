@@ -360,8 +360,10 @@ export function useComposerDraftPersistence(args: {
     if (wasSuspendedRef.current) {
       wasSuspendedRef.current = false;
       ignoreNextEmptyRef.current = true;
-      const currentStored = readComposerDraftEntries(key);
-      if (!hasComposerDraftContent(value, attachments, references) && currentStored.length > 0) {
+      // Residual references or edits made during save are new content. Park the
+      // idle drafts behind them before scheduling a write or flushing on switch.
+      const currentStored = readComposerDraftEntries(prevKeyRef.current);
+      if (currentStored.length > 0) {
         unclaimedStoredRef.current = true;
         updateStoredEntries(currentStored);
       }

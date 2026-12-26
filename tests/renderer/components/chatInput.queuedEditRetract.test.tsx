@@ -8,6 +8,7 @@ import {
   COMPOSER_DRAFT_SEND_TIMEOUT_MS,
   composerDraftStorageKey,
   readComposerDraftEntries,
+  writeComposerDraft,
 } from '../../../src/renderer/components/features/chat/ChatInput/composerDraftStore';
 import { useToastStore } from '../../../src/renderer/hooks/useToast';
 import { zh } from '../../../src/renderer/i18n/zh';
@@ -228,6 +229,28 @@ describe('ChatInput queued edits', () => {
       }
     },
   );
+
+  it('keeps the idle draft behind a reference left after a queued save', async () => {
+    const key = composerDraftStorageKey('first', false)!;
+    const sessions = [{ id: 'second', title: 'Planning chat' }];
+    const idle = 'Continue planning';
+    writeComposerDraft(key, idle, [], localStorage, [], [], { sessions, artifacts: [] });
+    const view = render(<ChatInput isProcessing onSend={onSend} />);
+    await screen.findByTestId('queued-input-row-a');
+    fireEvent.click(screen.getByTestId('unsent-draft-put-back'));
+    expect(editor().textContent).toContain(idle);
+    fireEvent.click(row('a').getByText(copy.edit));
+    await act(async () => { enter(); });
+    expect(mutations.at(-1)).toMatchObject({ action: 'update' });
+    expect(screen.queryByText(copy.editing)).toBeNull();
+    await waitFor(() => expect(readComposerDraftEntries(key)[0]?.text).toBe(''));
+    expect(readComposerDraftEntries(key).map(entry => entry.text)).toEqual(['', idle]);
+    view.unmount();
+    render(<ChatInput isProcessing onSend={onSend} />);
+    fireEvent.click(screen.getAllByTestId('unsent-draft-put-back')[1]);
+    expect(editor().textContent).toContain(idle);
+    expect(editor().textContent).toContain('Planning chat');
+  });
 
   it('shows the gone notice if the host wins the withdrawal race', async () => {
     await editA();
@@ -731,6 +754,8 @@ describe('ChatInput queued edits', () => {
 
     it('keeps a file added while saving a queued edit', async () => {
       setTwoFileItem();
+      const key = composerDraftStorageKey('first', false)!;
+      writeComposerDraft(key, 'Idle message');
       const pending = Promise.withResolvers<{ updated: boolean }>();
       update = () => pending.promise;
       vi.spyOn(ipcService, 'getPathForFile').mockResolvedValue('/workspace/late.txt');
@@ -743,6 +768,10 @@ describe('ChatInput queued edits', () => {
       expect(removeButton('late.txt')).toBeTruthy();
       expect(items[0].envelope.attachments).toEqual([weeklyReport, meetingNotes]);
       expect(screen.queryByText(copy.editing)).toBeNull();
+      await waitFor(() => expect(readComposerDraftEntries(key)).toMatchObject([
+        { text: '', attachments: [{ name: 'late.txt' }] },
+        { text: 'Idle message' },
+      ]));
     });
 
     it('keeps the edit open and shows the existing warning notice if an in-flight upload fails', async () => {
