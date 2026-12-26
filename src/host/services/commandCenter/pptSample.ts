@@ -410,6 +410,11 @@ export function pptSampleImages(task: SessionCommandTask): string[] | undefined 
   return files.every(file => task.resultText?.includes(file)) ? files : undefined;
 }
 
+/** The deck a merge step still owes when its result goes to the model: composedDeck found none. A preview owes no file. */
+export function undeliveredDeck(job: PptSampleJob): string[] {
+  return job.stage === 'compose' ? [outputPath(job.directory)] : [];
+}
+
 export function pptSampleReport(task: SessionCommandTask): string {
   const job = task.options?.pptSample;
   if (!job || task.resultDisplayText !== undefined) return '';

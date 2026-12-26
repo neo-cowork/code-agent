@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 import fs from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { createServer } from 'node:http';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -285,7 +286,13 @@ async function main() {
       if (req.method === 'GET' && pathname === '/__stub/db-snapshot') {
         const sessionId = parsedUrl.searchParams.get('sessionId') || '';
         try {
-          writeJson(res, 200, { ok: true, ...readDbSnapshot(opts.dataDir, sessionId, opts.stopResume) });
+          // End the observer process before measuring Windows WAL/SHM cleanup.
+          // A long-lived test server must not own any SQLite handles at quit.
+          const snapshot = opts.stopResume
+            ? JSON.parse(execFileSync(process.execPath, [fileURLToPath(import.meta.url), '--read-stop-run', opts.dataDir, sessionId],
+                { encoding: 'utf8', windowsHide: true, timeout: 4000, maxBuffer: 8 * 1024 * 1024 }))
+            : readDbSnapshot(opts.dataDir, sessionId, false);
+          writeJson(res, 200, { ok: true, ...snapshot });
         } catch (err) {
           writeJson(res, 500, {
             ok: false,
@@ -352,7 +359,11 @@ async function main() {
         const bash = checklist && payload.tools?.find(t => t.function?.name === 'Bash');
         const skill = bash && messagesText.includes(checklist.prompt.slice(6)) &&
           messagesText.includes('<required-skill-invocation name="test"');
-        const matchedControlledPrompt = checklist ? Boolean(skill && !writerCall) : matchesControlledPrompt(messagesText);
+        // Follow-up suggestions quote the previous turn, including its task marker.
+        // They must finish immediately, even between release-all and the next hold.
+        const matchedControlledPrompt = checklist
+          ? Boolean(skill && !writerCall)
+          : payload.stream === true && matchesControlledPrompt(messagesText);
         const promptPreview = messagesText.slice(-160);
         const startedAt = new Date().toISOString();
 
@@ -514,4 +525,8 @@ async function main() {
   process.on('SIGTERM', shutdownSignal);
 }
 
-await main();
+if (process.argv[2] === '--read-stop-run') {
+  process.stdout.write(JSON.stringify(readDbSnapshot(requireArgValue('--data-dir', process.argv[3]), process.argv[4], true)));
+} else {
+  await main();
+}

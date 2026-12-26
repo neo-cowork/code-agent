@@ -1,4 +1,6 @@
-import { homedir } from 'node:os';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '../../../src/shared/contract';
 import {
@@ -404,6 +406,61 @@ describe('systemContextStack.addAndPersistMessage', () => {
     const reply: Message = { id: 'reply', role: 'assistant', timestamp: 4, content: 'Got it.' };
     await addAndPersistMessage(ctx, reply);
     expect(reply.content).toBe(theme ? `Got it.\n\n[Build the full slide deck in the ${theme} style](!send)` : 'Got it.');
+  });
+
+  describe('one language per wake report: file-link labels', () => {
+    // 真跑里出过：用户存了中文回复偏好、这次写明 Reply in English，汇报正文是英文，末尾却是「[打开 trip-summary.md](!open:…)」。
+    // 通知里点名链接文字的语言只能降低比例（50 次真跑仍有 1 次），所以落库前再兜一次：正文没有中文时，中文链接文字换成文件名。
+    const wakeReply = async (content: string, wake = true) => {
+      const dir = mkdtempSync(join(tmpdir(), 'wake-link-label-'));
+      try {
+        writeFileSync(join(dir, 'trip-summary.md'), '# Trip Summary\n');
+        writeFileSync(join(dir, '季度报告.md'), '# 季度报告\n');
+        const ctx = makeCtx('wake-link-label');
+        ctx.runtime.workingDirectory = dir;
+        ctx.runtime.messages.push(wake
+          ? { role: 'user', content: '后台任务 Trip Summary 已完成，结果摘要：done', metadata: { relayedInput: { source: 'background-wake' } } }
+          : { role: 'user', content: 'Reply in English. Where is the summary?' });
+        const reply: Message = { id: 'reply', role: 'assistant', timestamp: 1, content, contentParts: [{ type: 'text', text: content }] };
+        await addAndPersistMessage(ctx, reply);
+        expect(reply.contentParts).toEqual([{ type: 'text', text: reply.content }]);
+        expect(sessionManagerState.addMessageToSession).toHaveBeenLastCalledWith('wake-link-label', expect.objectContaining({ content: reply.content }));
+        return reply.content;
+      } finally {
+        rmSync(dir, { recursive: true, force: true });
+      }
+    };
+    const englishReport = 'Done — `trip-summary.md` is written in the workspace with three bullets.\n\nI read the file back to confirm the content matches.\n\n';
+
+    it('relabels a Chinese file-link label under an English report with the file name', async () => {
+      const clean = await wakeReply(`${englishReport}[打开 trip-summary.md](!open:trip-summary.md)`);
+      expect(clean).toBe(`${englishReport}[trip-summary.md](!open:trip-summary.md)`);
+      expect(clean).not.toMatch(/\p{Script=Han}/u);
+    });
+
+    it('relabels a Chinese preview label and a label that carries no file name', async () => {
+      expect(await wakeReply(`${englishReport}[打开预览](!preview:trip-summary.md) or [查看文件](!open:trip-summary.md)`))
+        .toBe(`${englishReport}[trip-summary.md](!preview:trip-summary.md) or [trip-summary.md](!open:trip-summary.md)`);
+    });
+
+    it('keeps a Chinese file name, and only drops the Chinese words around it', async () => {
+      expect(await wakeReply(`${englishReport}[季度报告.md](!open:季度报告.md)`)).toBe(`${englishReport}[季度报告.md](!open:季度报告.md)`);
+      expect(await wakeReply(`${englishReport}[打开 季度报告.md](!open:季度报告.md)`)).toBe(`${englishReport}[季度报告.md](!open:季度报告.md)`);
+    });
+
+    it('leaves Chinese reports, English labels and code untouched', async () => {
+      const chinese = '摘要已写好，三条要点确认无误。\n\n[打开 trip-summary.md](!open:trip-summary.md)';
+      expect(await wakeReply(chinese)).toBe(chinese);
+      const english = `${englishReport}[Open trip-summary.md](!open:trip-summary.md)`;
+      expect(await wakeReply(english)).toBe(english);
+      const code = `${englishReport}Use \`[打开 trip-summary.md](!open:trip-summary.md)\` as the link form.\n\n\`\`\`md\n[打开 trip-summary.md](!open:trip-summary.md)\n\`\`\``;
+      expect(await wakeReply(code)).toBe(code);
+    });
+
+    it('does not touch ordinary foreground replies', async () => {
+      const content = `${englishReport}[打开 trip-summary.md](!open:trip-summary.md)`;
+      expect(await wakeReply(content, false)).toBe(content);
+    });
   });
 
   it('persists to ctx.runtime.sessionId instead of the global current session', async () => {

@@ -19,10 +19,13 @@ export function backgroundWakePromptHead(shortName: string, outcome: '完成' | 
 // 例外的先后与常驻偏好说明（conversationRuntimeContextBootstrap 的 user-stated-preferences）同口径：
 // 对这项任务仍然有效的明确要求（发起任务的那条消息，或对话里仍有效的长期要求）> 设置里保存的回复语言偏好 > 按用户请求识别出的语言。
 // 只针对之前某一次回复的要求已经过期，不能压过设置偏好。
+// 链接和按钮上的文字紧跟在点名的语言后面一起点名：系统提示词让模型把这类文字本地化，存了中文偏好又被要求英文时，真跑里出现过英文汇报配「打开 xxx」链接；
+// 只在句末笼统写「整条回复同一种语言」的写法真跑 10 次仍出现 1 次，所以改成直接点名。
+// 不举「Open notes.md」这类例子：带例子的那一版真跑里 25 次有 18 次主动加了打开文件的链接（之前约十次一次），其中 2 次链接写法是坏的。
 export function backgroundWakeReplyLanguageRule(locale: 'zh' | 'en'): string {
   return locale === 'en'
-    ? "Reply only in English, once; do not add a translation. Two exceptions, in this order: if the user's own message that started this task (not this background-task notice) explicitly asks for a specific reply language, or the user earlier gave a standing reply-language instruction in this conversation that still applies, use that language (a one-time request made for an earlier reply does not count); otherwise, if the user saved a reply-language preference in Settings, use that preference."
-    : '只用中文回复一次，不要附带其他语言翻译。两种例外，按这个顺序：用户发起这项任务的那条消息（不是这条后台任务通知）里明确指定了回复语言，或者用户在本次对话里提过仍然有效的长期回复语言要求的，用那种语言（只针对之前某一次回复的要求不算）；否则用户在设置里保存了回复语言偏好的，用该偏好。';
+    ? "Reply only in English, once; do not add a translation. Any link or button label in the reply must be in English as well. Two exceptions, in this order, and each one switches the whole reply, labels included, to that language: if the user's own message that started this task (not this background-task notice) explicitly asks for a specific reply language, or the user earlier gave a standing reply-language instruction in this conversation that still applies, use that language (a one-time request made for an earlier reply does not count); otherwise, if the user saved a reply-language preference in Settings, use that preference."
+    : '只用中文回复一次，不要附带其他语言翻译。回复里如果有链接或按钮，上面的文字也必须是中文。两种例外，按这个顺序，命中任何一种都是整条回复连同链接文字一起改用那种语言：用户发起这项任务的那条消息（不是这条后台任务通知）里明确指定了回复语言，或者用户在本次对话里提过仍然有效的长期回复语言要求的，用那种语言（只针对之前某一次回复的要求不算）；否则用户在设置里保存了回复语言偏好的，用该偏好。';
 }
 
 const FOREGROUND_WAKE_PROMPT_RE = /^后台任务 [^\n]* 已(?:完成|失败)，结果摘要：/u;

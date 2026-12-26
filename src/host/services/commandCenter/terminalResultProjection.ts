@@ -98,7 +98,7 @@ export async function projectTerminalResult(
   const pptSamples = status === 'completed' && task.options?.pptSample?.stage === 'preview'
     ? task.options.requestedOutputs?.outputs.flatMap(({ file }) => file ?? []) : undefined;
   const resultMessage = buildSessionTaskResultMessage(
-    { id: task.id, shortName: task.shortName, desktopVerification: task.desktopVerification,
+    { id: task.id, shortName: task.shortName, createdAt: task.createdAt, desktopVerification: task.desktopVerification,
       browserTakeoverWaiting: task.browserTakeoverWaiting, resultDisplayText, workingDirectory, pptSamples },
     status, resultText, `session-task-result-${task.id}`, resolveLocale(), task.deliverableArtifacts, task.outcome,
   );

@@ -292,11 +292,14 @@ export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Mes
   if (message.role === 'assistant' && !message.isMeta && typeof message.content === 'string') {
     // The foreground model can regenerate paths and choices even after a clean handback.
     if (isBackgroundWakeRun(ctx.runtime)) {
-      const { normalizeBackgroundTaskReportText } = await import('../../../services/commandCenter/backgroundTaskReportCleanup');
+      const { normalizeBackgroundTaskReportText, relabelChineseFileLinksInNonChineseReply } = await import('../../../services/commandCenter/backgroundTaskReportCleanup');
       const { pptSampleComposeAction } = await import('../../../services/commandCenter/pptSample');
       const keepActionLink = pptSampleComposeAction(ctx.runtime.messages);
       if (message.thinking) message.thinking = normalizeBackgroundTaskReportText(message.thinking, ctx.runtime.workingDirectory);
-      const clean = normalizeBackgroundTaskReportText(message.content, ctx.runtime.workingDirectory, keepActionLink);
+      const normalized = normalizeBackgroundTaskReportText(message.content, ctx.runtime.workingDirectory, keepActionLink);
+      // One report, one language: a Chinese file-link label under an otherwise non-Chinese report becomes the file name.
+      // Narration next to tool calls keeps the per-part cleanup below; only the final report is relabelled.
+      const clean = message.toolCalls?.length ? normalized : relabelChineseFileLinksInNonChineseReply(normalized);
       if (clean !== undefined && clean !== message.content) {
         message.content = clean;
         message.contentParts = message.toolCalls?.length
