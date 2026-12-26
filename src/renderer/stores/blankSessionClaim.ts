@@ -1,4 +1,5 @@
 import { IPC_DOMAINS } from '@shared/ipc';
+import { getRendererInstanceId } from '../api/rendererInstanceId';
 import { invokeDomain } from '../services/ipcService';
 
 const WINDOW_ID_KEY = 'neo:blank-session-window';
@@ -8,7 +9,7 @@ let renewal: ReturnType<typeof setInterval> | undefined;
 
 export function getBlankSessionWindowId(): string {
   if (windowId) return windowId;
-  windowId = crypto.randomUUID();
+  windowId = getRendererInstanceId();
   try {
     windowId = window.sessionStorage.getItem(WINDOW_ID_KEY) || windowId;
     window.sessionStorage.setItem(WINDOW_ID_KEY, windowId);
