@@ -719,7 +719,11 @@ describe('inference context shrink retries', () => {
     const { ctx, provider, overflow, depths } = driveOverflow();
     provider.mockRejectedValue(overflow);
 
-    await expect(inference(ctx)).rejects.toThrow(getHostTurnProgress(getHostUiLocale()).contextRecoveryPaused);
+    const attempt = inference(ctx);
+    await expect(attempt).rejects.toThrow(getHostTurnProgress(getHostUiLocale()).contextRecoveryPaused);
+    await expect(attempt).rejects.toMatchObject({
+      code: 'CONTEXT_LENGTH_EXCEEDED', requestedTokens: 5400, maxTokens: 5000, provider: 'mock',
+    });
     expect(depths).toEqual([0, 1, 2, 3]);
     expect(provider).toHaveBeenCalledTimes(4);
     expect(ctx.compressionRecovery._autoCompactPaused).toBe(true);
@@ -734,7 +738,11 @@ describe('inference context shrink retries', () => {
     const { ctx, provider, state } = driveOverflow();
     ctx.compressionRecovery.contextShrinkTarget = 5;
 
-    await expect(inference(ctx)).rejects.toThrow(getHostTurnProgress(getHostUiLocale()).contextRecoveryPaused);
+    const attempt = inference(ctx);
+    await expect(attempt).rejects.toThrow(getHostTurnProgress(getHostUiLocale()).contextRecoveryPaused);
+    await expect(attempt).rejects.toMatchObject({
+      code: 'CONTEXT_LENGTH_EXCEEDED', requestedTokens: expect.any(Number), maxTokens: 5,
+    });
     expect(provider).not.toHaveBeenCalled();
     expect(state.getCommitsByLayer('overflow-recovery').map((commit) => commit.metadata?.tier))
       .toEqual(['truncate', 'compact', 'drop']);

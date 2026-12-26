@@ -1,3 +1,4 @@
+import type { ContextLengthExceededError } from '../../../model/types';
 import { readdirSync, readFileSync, statSync } from 'fs';
 import type { CompactionSource, Message, ToolCall, ToolResult } from '../../../../shared/contract';
 import type { ContextInterventionSnapshot } from '../../../../shared/contract/contextView';
@@ -150,7 +151,7 @@ export interface InferenceRecoveryState {
 /** 2c: compression 恢复/断路状态（原 RuntimeContext 字段，ADR-038 批2c 下沉） */
 export interface CompressionRecoveryState {
   contextShrinkTarget?: number;
-  contextShrinkPauseTokens?: number;
+  contextShrinkError?: ContextLengthExceededError;
   _autoCompactPaused: boolean;
   _summaryFailureStreak: number;
   _summaryCooldownUntil: number;

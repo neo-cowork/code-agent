@@ -3228,7 +3228,8 @@ describe('ContextAssembly.checkAndAutoCompress()', () => {
       && message.content === 'stuck transcript '.repeat(700))).toBe(true);
     expect(ctx.contextHealth.compressionState.getCommitsByLayer('overflow-recovery')
       .map((commit) => commit.metadata?.tier)).toEqual(['truncate', 'compact', 'drop']);
-    expect(assembly.compressionRecoveryForTest.contextShrinkPauseTokens).toBeGreaterThan(999);
+    expect(assembly.compressionRecoveryForTest.contextShrinkError?.requestedTokens).toBeGreaterThan(999);
+    expect(assembly.compressionRecoveryForTest.contextShrinkError?.maxTokens).toBe(999);
     expect(assembly.compressionRecoveryForTest._autoCompactPaused).toBe(false);
   });
 

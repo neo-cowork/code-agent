@@ -1,5 +1,7 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { ContextLengthExceededError } from '../../../../src/host/model/types';
+import { classifyAgentError } from '../../../../src/shared/utils/agentErrorClassification';
 import type { AgentEvent } from '../../../../src/shared/contract';
 
 vi.mock('../../../../src/host/services/core/databaseService', () => ({
@@ -163,7 +165,7 @@ describe('RunFinalizer 失败事件', () => {
     expect(buildCompletionSummaryRecord).toHaveBeenCalledWith(expect.objectContaining({ status: 'completed' }));
   });
 
-  it('RUN_FAILED 带上这一轮真正跑的 provider/model', async () => {
+  async function failedEvent(error: Error) {
     const events: AgentEvent[] = [];
     const finalizer = new RunFinalizer({
       sessionId: 'sess-failed-model',
@@ -191,10 +193,21 @@ describe('RunFinalizer 失败事件', () => {
       '你好',
       { endTrace: vi.fn() } as never,
       8,
-      { status: 'failed', error: new Error('Cannot connect to API') },
+      { status: 'failed', error },
     ).catch(() => { /* 失败分支之后的收尾依赖不在本测试范围 */ });
 
-    const errorEvent = events.find((event) => event.type === 'error');
+    return events.find((event) => event.type === 'error');
+  }
+
+  it('preserves context limits for the error card', async () => {
+    const event = await failedEvent(new ContextLengthExceededError(5400, 5000, 'custom-100xlabs'));
+    expect(classifyAgentError(event?.data)).toMatchObject({
+      category: 'context_length', requestedTokens: 5400, maxTokens: 5000,
+    });
+  });
+
+  it('RUN_FAILED 带上这一轮真正跑的 provider/model', async () => {
+    const errorEvent = await failedEvent(new Error('Cannot connect to API'));
     // 失败卡上「实际使用」那一栏的唯一真源。host 不带，渲染侧只能拿前端当前选中的
     // 模型顶上，用户刚切过模型时就会指认一个根本没跑过的模型。
     expect(errorEvent?.data).toMatchObject({

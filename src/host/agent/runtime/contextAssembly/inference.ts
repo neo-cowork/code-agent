@@ -381,8 +381,8 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
   let artifactRequest = false, pendingCapabilityFallback: ModelFallbackInfo | null = null;
 
   const builtModelMessages = await ctx.buildModelMessages();
-  const pauseTokens = ctx.compressionRecovery.contextShrinkPauseTokens;
-  if (pauseTokens !== undefined) return pauseContextRecovery(ctx, pauseTokens);
+  const shrinkError = ctx.compressionRecovery.contextShrinkError;
+  if (shrinkError !== undefined) return pauseContextRecovery(ctx, shrinkError);
   let modelMessages: ModelMessage[] = builtModelMessages;
   if (ctx.runtime.control.forceFinalResponsePrompt) {
     modelMessages = [
