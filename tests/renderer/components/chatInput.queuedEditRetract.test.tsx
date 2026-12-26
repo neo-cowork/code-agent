@@ -720,10 +720,11 @@ describe('ChatInput queued edits', () => {
       const { container } = await renderAndEditA();
       pickFile(container, new File(['late'], 'late.txt', { type: 'text/plain' }));
       fireEvent.click(row('b').getByText(copy.edit));
+      expect(editor().getAttribute('data-plain-text')).toBe('Second edit');
       await act(async () => pending.resolve('/workspace/late.txt'));
-      expect(toasts()).toContainEqual(expect.objectContaining({
+      await waitFor(() => expect(toasts()).toContainEqual(expect.objectContaining({
         type: 'warning', message: zh.chatInput.uploadEditLeft,
-      }));
+      })));
       expect(screen.queryByLabelText(zh.chatInput.attachRemoveAria.replace('{name}', 'late.txt'))).toBeNull();
       expect(mutations).toHaveLength(0);
     });
