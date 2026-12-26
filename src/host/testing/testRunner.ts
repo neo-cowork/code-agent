@@ -2,6 +2,7 @@
 // Test Runner - Execute test cases against the agent
 // ============================================================================
 
+import { blindPrompt, isExcelBlindSetup, runBlindVariant } from './excel59196';
 import { exec } from 'child_process';
 import { promisify } from 'util';
 import os from 'os';
@@ -135,7 +136,7 @@ export class TestRunner {
     testCase: TestCase,
     fallback?: TestExecutionContext,
   ): Promise<TestResult> {
-    if (!this.isolatedExecutionFactory) return this.runSingleTest(testCase, fallback);
+    if (!this.isolatedExecutionFactory || isExcelBlindSetup(testCase)) return this.runSingleTest(testCase, fallback);
     const context = await this.isolatedExecutionFactory();
     try {
       return await this.runSingleTest(testCase, context);
@@ -525,6 +526,7 @@ export class TestRunner {
     testCase: TestCase,
     trialsPerCase: number,
     context: TestExecutionContext,
+    execute = (_trial: number) => this.runIsolatedSingleTest(testCase, context),
   ): Promise<TestResult> {
     if (testCase.answerSide === 'missing' || trialsPerCase <= 1) return this.runIsolatedSingleTest(testCase, context);
 
@@ -533,7 +535,7 @@ export class TestRunner {
     for (let trial = 0; trial < trialsPerCase; trial++) {
       if (this.aborted) break;
       logger.info(`Running trial ${trial + 1}/${trialsPerCase} for case ${testCase.id}`);
-      const result = await this.runIsolatedSingleTest(testCase, context);
+      const result = await execute(trial);
       completedTrials.push(result);
 
       if (result.status === 'cost_exceeded') {
@@ -610,6 +612,13 @@ export class TestRunner {
       workingDirectory: this.config.workingDirectory,
     },
   ): Promise<TestResult> {
+    if (isExcelBlindSetup(testCase) && testCase.answerSide !== 'missing' && !context.agent.usesMockEvalPolicy?.()) {
+      const request = { ...testCase, setup: undefined, prompt: blindPrompt(testCase.prompt, this.config.excel59196Mode ?? 'values') };
+      return this.runParallelCaseTrials(request, 3, context, trial => runBlindVariant(
+        this.config.testCaseDir, trial + 1, this.agentFactory, this.isolatedExecutionFactory,
+        isolated => this.runSingleTest(request, isolated),
+      ));
+    }
     const { agent, workingDirectory } = context;
     const startTime = Date.now();
     const result: TestResult = {

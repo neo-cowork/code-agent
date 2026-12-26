@@ -9,3 +9,11 @@ Excel 题库中的盲测题面去除当前工作簿的答案、可直接照填�
 ```sh
 npx vitest run tests/unit/testing/excel59196.test.ts
 ```
+
+## Rework r1 (2026-12-26)
+
+题库原先固定复制第 1 份原表，模型打开文件即可看到 H3 的已填值。现在 `excel-bench-59196` 的 `excel-59196-blind` setup 让 TestRunner 依次载入三份输入，清空 Sheet1!H3:H5，再将副本写入各自的空目录。模型看到的文件名始终为 `test-59196.xlsx`。题号、配对和训练示例不变。
+
+常规请求沿用 YAML 的求解说明，追加与离线判题一致的提交要求。默认模式追加「H3:H5 可以填写计算结果。将完成的工作簿另存为 result.xlsx。」。Excel 入口指定 `--formulas` 时追加「H3:H5 每格必须使用能随输入重算的 Excel 公式。将完成的工作簿另存为 result.xlsx。」。同一模式的三次请求使用完全相同的文本。
+
+`tests/unit/testing/excel59196.runner.test.ts` 通过真实题库加载和 TestRunner.runAll，在本地适配器的 sendMessage 入口检查请求、文件清单和单元格。

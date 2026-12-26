@@ -28,7 +28,7 @@ cases:
     difficulty: medium
     description: "公式：返回行中最大值所在列的标题"
     setup:
-      - cp benchmarks/excel-benchmark/selected_10/59196/1_59196_input.xlsx test-59196.xlsx
+      - excel-59196-blind
     prompt: |
       打开 test-59196.xlsx。
       对 Sheet1 的第 3 至 5 行，在 D:G 中找出该行最大数值所在的列，并取第 2 行的列标题。

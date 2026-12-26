@@ -5,6 +5,7 @@ import path from 'node:path';
 import { isDeepStrictEqual } from 'node:util';
 import ExcelJS from 'exceljs';
 import * as XLSX from 'xlsx';
+import { blindPrompt, stageBlindInput } from '../../src/host/testing/excel59196';
 import { loadTestSuite } from '../../src/host/testing/testCaseLoader';
 import type { AgentFactory } from '../../src/host/testing/testRunnerAgentInterface';
 
@@ -136,8 +137,7 @@ export async function runExcel59196(repoRoot: string, group: Group, createAgent:
     if (!example) throw new Error('Missing 59196 training example');
     prompt = example;
   } else {
-    const mode = group === 'formulas' ? 'H3:H5 每格必须使用能随输入重算的 Excel 公式。' : 'H3:H5 可以填写计算结果。';
-    prompt += `\n${mode} 将完成的工作簿另存为 ${OUTPUT}。`;
+    prompt = blindPrompt(prompt, group);
   }
 
   const outcomes: { variant: typeof VARIANTS[number]; verdict: Verdict }[] = [];
@@ -148,10 +148,9 @@ export async function runExcel59196(repoRoot: string, group: Group, createAgent:
       const work = path.join(root, 'work');
       await fs.mkdir(work);
       const pair = path.join(fixtures, 'selected_10/59196', `${variant}_59196`);
-      const workbook = await readWorkbook(`${pair}_input.xlsx`);
-      if (group !== 'example') targetCells(workbook).forEach(cell => { cell.value = null; });
       const inputPath = path.join(work, INPUT);
-      await workbook.xlsx.writeFile(inputPath);
+      if (group === 'example') await (await readWorkbook(`${pair}_input.xlsx`)).xlsx.writeFile(inputPath);
+      else await stageBlindInput(repoRoot, variant, work);
       const stagedInput = await readWorkbook(inputPath);
       const agent = await createAgent({ workingDirectory: work });
       await agent.reset();
