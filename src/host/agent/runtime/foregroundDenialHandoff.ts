@@ -195,30 +195,78 @@ function fallbackHandoffName(): string {
   return resolveSessionTaskResultLocale() === 'en' ? 'Background task' : '后台任务';
 }
 
-const OUTPUT_NOUN = /\b(?:deck|presentations?|powerpoint|storyboards?|handouts?|slides?|slide ?show|pptx?|report|summary|document|spreadsheet|workbook|pdf|outline|proposal|brief|memo|chart|table|file|video|poster|page|website|dashboard)(?=$| (?:on|about|of|[a-z]+ing|focused on|based on|that|which|where) )/i;
+const OUTPUT_NOUN_WORD = /^(?:presentations?|powerpoint|storyboards?|handouts?|decks?|slides?|slideshow|pptx?|reports?|summar(?:y|ies)|documents?|spreadsheets?|workbooks?|pdfs?|outlines?|proposals?|briefs?|memos?|charts?|tables?|files?|videos?|posters?|pages?|websites?|dashboards?)$/i;
+const NP_DETERMINER_OR_PRONOUN = /^(?:a|an|the|this|that|these|those|my|your|our|their|its|it|them|him|her|us|me)$/i;
+const NP_BOUNDARY_WORD = /^(?:of|out|from|to|into|in|on|at|for|with|by|about|as|via|over|under|without|between|through|before|after|against|during|since|until|per|that|which|who|whose|where|when|while|if|unless|because|so|than|or|but|then)$/i;
+const DIRECT_CREATE_VERB = /^(create|make|build|draft|generate|prepare|design|produce|write)\s+(.+)$/i;
+const CONVERSION_VERB = /^(turn|convert|transform|change|make)\s+(.+)$/i;
 
-// Only split a topic after an output noun, so modifiers like "state of the art" survive.
-function withoutOutputTopic(text: string): string {
-  const noun = OUTPUT_NOUN.exec(text);
-  return noun ? text.slice(0, noun.index + noun[0].length) : text;
+interface LeadingOutputTarget {
+  phrase: string;
+  head: string;
+  endIndex: number;
 }
 
-function outputPhrase(target: string): string {
-  const phrase = withoutOutputTopic(target).split(/[;.!?]|\s+(?:from|with|for|to|in|using|on|about|covering|regarding|concerning|focused on|based on|that|which|where)\s+/i, 1)[0].trim();
-  // Commas and "and" can join modifiers ("concise, professional presentation",
-  // "sales and marketing deck") or start a new instruction after the output.
-  const parts = phrase.split(/(, *| and )/i);
-  let targetName = parts[0];
-  for (let i = 1; i < parts.length; i += 2) {
-    const next = parts[i + 1];
-    if (OUTPUT_NOUN.test(parts[i - 1])
-      || /^(?:[a-z]+ (?:it|them|its|their|this|these|that|those|a|an|the|my|your)|then|please|use|apply|make|set|style|format|keep|add|include|send|share|save|write|export|email|publish|upload|show|give|return)\b/i.test(next)) break;
-    targetName += parts[i] + next;
+// Separate a leading deliverable noun phrase from trailing modifiers and clauses by NP syntax.
+function extractLeadingOutputTarget(text: string): LeadingOutputTarget | undefined {
+  const tokens = Array.from(text.matchAll(/\S+/g), (match) => {
+    const raw = match[0];
+    const index = match.index ?? 0;
+    const trailingPunct = raw.match(/[,;.!?:]+$/)?.[0] ?? '';
+    return {
+      start: index,
+      end: index + raw.length,
+      word: trailingPunct ? raw.slice(0, -trailingPunct.length) : raw,
+      trailingPunct,
+    };
+  });
+  if (tokens.length === 0 || /^(?:it|them|him|her|us|me)$/i.test(tokens[0].word)) return undefined;
+
+  const isSlideShowAt = (index: number): boolean => (
+    /^slide$/i.test(tokens[index]?.word ?? '')
+    && !tokens[index].trailingPunct
+    && /^show$/i.test(tokens[index + 1]?.word ?? '')
+  );
+  const isOutputWord = (index: number): boolean => (
+    OUTPUT_NOUN_WORD.test(tokens[index]?.word ?? '') || isSlideShowAt(index)
+  );
+
+  let npEnd = -1;
+  let seenOutput = false;
+  for (let i = 0; i < tokens.length; i++) {
+    const { word, trailingPunct } = tokens[i];
+    if (!word) break;
+    if (i > 0) {
+      if (NP_DETERMINER_OR_PRONOUN.test(word) || NP_BOUNDARY_WORD.test(word)) break;
+      if (/^and$/i.test(word) && seenOutput) break;
+      if (seenOutput && !isOutputWord(i) && /^[a-z]+(?:ing|ed)$/i.test(word)) break;
+    }
+
+    if (isSlideShowAt(i)) {
+      seenOutput = true;
+      i++;
+      npEnd = i;
+      if (tokens[i].trailingPunct) break;
+      continue;
+    }
+    if (OUTPUT_NOUN_WORD.test(word)) seenOutput = true;
+    npEnd = i;
+    if (/[;.!?:]/.test(trailingPunct) || (trailingPunct === ',' && seenOutput)) break;
   }
-  return targetName;
+
+  if (npEnd < 0) return undefined;
+  const last = tokens[npEnd];
+  const endIndex = last.end - last.trailingPunct.length;
+  if (npEnd > 0 && isSlideShowAt(npEnd - 1)) {
+    return { phrase: text.slice(0, endIndex), head: 'slide show', endIndex };
+  }
+  if (OUTPUT_NOUN_WORD.test(last.word)) {
+    return { phrase: text.slice(0, endIndex), head: last.word, endIndex };
+  }
+  return undefined;
 }
 
-// Preserve the output noun when the conversion target has more modifiers than fit.
+// Preserve the output noun when the deliverable phrase has more modifiers than fit.
 function outputTitle(action: string, targetName: string): string | undefined {
   const words = targetName.split(' ');
   const article = /^(?:a|an|the)$/i.test(words[0]) ? words.shift() : undefined;
@@ -230,6 +278,10 @@ function outputTitle(action: string, targetName: string): string | undefined {
     title = candidate;
   }
   return title || undefined;
+}
+
+function outputShortName(action: string, head: string): string {
+  return handoffShortName([], `${action} ${head.replace(/\bslide show$/i, 'slideshow')}`);
 }
 
 function completeSkillAction(phrase: string): string | undefined {
@@ -246,10 +298,42 @@ interface HandoffName {
   shortName?: string;
 }
 
+interface ParsedConversion {
+  verb: string;
+  source: string;
+  link: 'into' | 'to';
+  target: string;
+}
+
+function parseConversionClause(verb: string, rest: string, allowMakeTo: boolean): ParsedConversion | undefined {
+  const intoMatch = rest.match(/^(.+?)\s+into\s+(.+)$/i);
+  if (intoMatch) {
+    return { verb, source: intoMatch[1], link: 'into', target: intoMatch[2] };
+  }
+  if (/^make$/i.test(verb) && !allowMakeTo) return undefined;
+
+  const toMatches = Array.from(rest.matchAll(/\s+to\s+/gi));
+  if (toMatches.length === 0) return undefined;
+  let chosen = toMatches[0];
+  for (const match of toMatches) {
+    const matchIndex = match.index ?? 0;
+    const candidate = rest.slice(matchIndex + match[0].length);
+    if (extractLeadingOutputTarget(candidate)) {
+      chosen = match;
+      break;
+    }
+  }
+  const chosenIndex = chosen.index ?? 0;
+  const source = rest.slice(0, chosenIndex);
+  const target = rest.slice(chosenIndex + chosen[0].length);
+  if (!source || !target) return undefined;
+  return { verb, source, link: 'to', target };
+}
+
 // Decide both names before shortening. Only a positive edit match can omit the value.
-function conversionName(body: string, conversion: RegExpMatchArray): HandoffName | undefined {
-  const [, verb, source, link, target] = conversion;
-  const explicitOutput = /^into$/i.test(link) && !/^change$/i.test(verb)
+function conversionName(body: string, conversion: ParsedConversion): HandoffName | undefined {
+  const { verb, source, link, target } = conversion;
+  const explicitOutput = link === 'into' && !/^change$/i.test(verb)
     && /^(?:an?|the|\d+)\b/i.test(target);
   const property = /\b(?:headings?|titles?|fonts?|sizes?|colou?rs?|styles?|weights?|spacing|alignment|case)$/i.test(source)
     || /^(?:match|follow|use|mirror|fit|reflect|include|show|say|read)\b/i.test(target);
@@ -260,12 +344,12 @@ function conversionName(body: string, conversion: RegExpMatchArray): HandoffName
     return { title };
   }
 
-  const output = outputPhrase(target);
+  const output = extractLeadingOutputTarget(target);
   // In "make changes to the deck", the deck receives the edit.
-  const ambiguousMake = /^make$/i.test(verb) && /^to$/i.test(link);
-  if (!ambiguousMake && OUTPUT_NOUN.test(output)) {
-    const title = outputTitle('Create', output);
-    return title ? { title } : undefined;
+  const ambiguousMake = /^make$/i.test(verb) && link === 'to';
+  if (!ambiguousMake && output) {
+    const title = outputTitle('Create', output.phrase);
+    return title ? { title, shortName: outputShortName('Create', output.head) } : undefined;
   }
 
   // Unknown outputs must fit intact, including the delegate's two-word short name.
@@ -276,12 +360,46 @@ function conversionName(body: string, conversion: RegExpMatchArray): HandoffName
   return { title, shortName };
 }
 
-function longSkillTitle(body: string): string | undefined {
-  const direct = body.match(/^(create|make|build|draft|generate|prepare|design|produce|write) (.+)$/i);
-  if (direct) {
-    const output = outputPhrase(direct[2]);
-    if (OUTPUT_NOUN.test(output)) return outputTitle(direct[1], output);
+function directCreationName(requestBody: string, action: string, rest: string, target: LeadingOutputTarget): HandoffName | undefined {
+  const shortName = outputShortName(action, target.head);
+  const remainder = rest.slice(target.endIndex).trimStart();
+  const hasCoordinatedClause = /^(?:[,;]|and\b|or\b|but\b|then\b)/i.test(remainder);
+  if (!hasCoordinatedClause && Array.from(requestBody).length <= SKILL_TITLE_MAX_CODE_POINTS
+    && !HANDOFF_TRAILING_WORD.test(requestBody)) {
+    return { title: requestBody, shortName };
   }
+  const title = outputTitle(action, target.phrase);
+  return title ? { title, shortName } : undefined;
+}
+
+function resolveEnglishSkillName(requestBody: string): { matched: true; result: HandoffName | undefined } | { matched: false } {
+  const leadingCreate = requestBody.match(DIRECT_CREATE_VERB);
+  const leadingTarget = leadingCreate ? extractLeadingOutputTarget(leadingCreate[2]) : undefined;
+  const leadingMakeInto = leadingCreate && /^make$/i.test(leadingCreate[1])
+    && (!leadingTarget || /^\s+into\b/i.test(leadingCreate[2].slice(leadingTarget.endIndex)));
+
+  if (leadingCreate && leadingTarget && !leadingMakeInto) {
+    return { matched: true, result: directCreationName(requestBody, leadingCreate[1], leadingCreate[2], leadingTarget) };
+  }
+
+  const leadingConversion = requestBody.match(CONVERSION_VERB);
+  if (leadingConversion) {
+    const parsed = parseConversionClause(leadingConversion[1], leadingConversion[2], true);
+    if (parsed) return { matched: true, result: conversionName(requestBody, parsed) };
+  }
+
+  if (!leadingCreate) {
+    const chainedConversion = requestBody.match(/\band (turn|convert|transform|change|make)\s+(.+)$/i);
+    if (chainedConversion) {
+      const parsed = parseConversionClause(chainedConversion[1], chainedConversion[2], false);
+      if (parsed) return { matched: true, result: conversionName(requestBody, parsed) };
+    }
+  }
+
+  return { matched: false };
+}
+
+function longSkillTitle(body: string): string | undefined {
   const clause = body.split(/[,;:]|\s+(?:and|with|from|for|about|then|by)\s+/i, 1)[0].trim();
   return /^(?:read|summarize|review|check|edit|update|analy[sz]e) .+/i.test(clause)
     ? completeSkillAction(clause) : undefined;
@@ -327,10 +445,9 @@ function handoffTitle(userText: string, slashSkill?: string): HandoffName | unde
   const sentence = sentenceEnd > 0 ? text.slice(0, sentenceEnd) : text;
   const phrase = sentence.replace(HANDOFF_FILLER, '').replace(CJK_SPACE, '');
   const body = slashSkill ? phrase.replace(/^[\s:：,，]+/u, '').replace(/^to\s+/i, '') : phrase;
-  if (slashSkill) {
-    const requestBody = body.replace(HANDOFF_TRAILING_PUNCTUATION, '');
-    const conversion = requestBody.match(/(?:^|\band )(turn|convert|transform|change|make) (.+?) (into|to) (.+)$/i);
-    if (conversion) return conversionName(requestBody, conversion);
+  if (slashSkill && /^[a-z]/i.test(body)) {
+    const resolved = resolveEnglishSkillName(body.replace(HANDOFF_TRAILING_PUNCTUATION, ''));
+    if (resolved.matched) return resolved.result;
   }
   const cleaned = slashSkill && /^[a-z]/i.test(body) && Array.from(body).length > SKILL_TITLE_MAX_CODE_POINTS
     ? longSkillTitle(body) : body;
@@ -506,7 +623,7 @@ async function handOffInThisTurn(ctx: RuntimeContext, handedOffCalls: readonly T
     const title = requestName?.title ?? neutral?.title ?? fallbackHandoffName();
     // The panel shows only the short name. A blocked skill step can describe unrelated setup work.
     const shortName = requestName?.shortName ?? neutral?.shortName ?? (slashSkill
-      ? handoffShortName([], withoutOutputTopic(title).replace(/\bslide show$/i, 'slideshow'))
+      ? handoffShortName([], title.replace(/\bslide show$/i, 'slideshow'))
       : handoffShortName(handedOffCalls, title));
     const args: Record<string, unknown> = {
       title,

@@ -458,4 +458,27 @@ describe('slash skill handoff titles', () => {
     if (title.startsWith('Create ')) expect(task.shortName).toBe(`Create ${title.split(' ').at(-1)}`);
     expect(task.shortName).not.toMatch(/^(交接|handoff|Background task|后台任务)$/i);
   });
+
+  it.each([
+    ['Create a deck and make it easy to read', 'Create a deck', 'Create deck'],
+    ['Turn this introduction to AI into a deck', 'Create a deck', 'Create deck'],
+    ['Create a deck out of the quarterly report', 'Create a deck', 'Create deck'],
+    ['Create a 5-slide deck out of the quarterly report', 'Create a 5-slide deck', 'Create deck'],
+    ['Make a deck and change all headings to blue', 'Make a deck', 'Make deck'],
+    ['Make a deck out of the quarterly report', 'Make a deck', 'Make deck'],
+    ['Make the quarterly report into a deck', 'Create a deck', 'Create deck'],
+    ['Convert this introduction to AI to a deck', 'Create a deck', 'Create deck'],
+    ['Convert the notes to a deck to share with leadership', 'Create a deck', 'Create deck'],
+    ['Create a brief corporate deck from the quarterly report', 'Create a corporate deck', 'Create deck'],
+    ['Create a deck based on the quarterly report', 'Create a deck', 'Create deck'],
+    ['Read notes-a.md and make it easy to read', 'Read notes-a.md', 'Read notes'],
+    ['Make a deck and put the numbers into a table', 'Make a deck', 'Make deck'],
+    ['Turn this introduction to AI into a briefing pack', 'Create a briefing pack', 'briefing pack'],
+    ['Create a briefing pack and change the headings to blue', 'Presentation task', 'Presentation'],
+  ])('separates primary target and modifiers for /ppt %s', async (request, title, shortName) => {
+    settings.ui.language = 'en';
+    const task = await taskFromHandoff(`/ppt ${request}`);
+    expect({ title: task.title, shortName: task.shortName }).toEqual({ title, shortName });
+    expect(Array.from(task.title).length).toBeLessThanOrEqual(24);
+  });
 });
