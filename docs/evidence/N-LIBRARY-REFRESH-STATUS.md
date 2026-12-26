@@ -104,3 +104,139 @@ Error: [geometry] [{"kind":"layout-shift","region":"other","detail":"layout shif
 ```
 
 证据档位：static-contract + hermetic-protocol + fault-injection. The Chromium run exercises the built renderer with controlled IPC fixtures.
+
+## Rework
+
+PR #5404 continued at `62e9015e96b4ef6c19305b2690f94bb41af43c3e`. The fetched rework baseline was `origin/main` at `9e125c91a2b3ff9340c52b7e68ba8d9c748b0287`. Test move commit `9f3f05fdc8b1c2b8c34943713307d83ddb116542`. The collector binds the evidence commit.
+
+GitHub job metadata for run 51907172195, job 160485719130, identified **step 32, Script gates (vitest tests/scripts)**. Both `gh run view 51907172195 --job 160485719130 --log-failed` and the jobs/logs API returned `Forbidden` on the download. The supplied excerpt and local reproduction agree.
+
+```text
+ FAIL  tests/scripts/a11yAxeRatchet.test.ts > axe e2e wiring > 当前全部 47 个 spec 走自动 fixture，配置统一挂聚合 reporter (initial run, 1st retry)
+AssertionError: expected [ 'app.spec.ts', …(47) ] to have a length of 47 but got 48
+ ❯ tests/scripts/a11yAxeRatchet.test.ts:189:23
+##[error]Process completed with exit code 1.
+```
+
+The new top-level spec made 48 files against the required 47 and imported Playwright directly. The entire test body moved unchanged to `tests/e2e/secondary-pages-layout.spec.ts`, where the existing `./fixtures/axeTest` import runs automatic axe and geometry checks. The old standalone path in earlier results is historical. No product code, gate numbers, rules, or assertions changed in rework.
+
+```sh
+node scripts/ci/vitest-with-flake-ledger.mjs --job "Script gates (vitest tests/scripts)" -- npx vitest run tests/scripts --retry=1
+```
+
+The workflow command reproduced the count failure before the move. It passed the affected suite after the move. The whole command exited 1 locally both times. The initial run also encountered file modes, missing bundled Chromium, timing and hook failures. The rerun used umask 022 and system Chromium 156.0.8078.79 via Playwright cache links. No browsers were downloaded.
+
+```text
+Before
+ Test Files  7 failed | 151 passed | 2 skipped (160)
+      Tests  9 failed | 1506 passed | 30 skipped (1545)
+After
+ ✓ tests/scripts/a11yAxeRatchet.test.ts (11 tests) 2709ms
+ Test Files  4 failed | 154 passed | 2 skipped (160)
+      Tests  5 failed | 1519 passed | 21 skipped (1545)
+AssertionError: expected 384 to be 420 // Object.is equality
+TestTimeoutError: Test timed out in 30000ms.
+TestTimeoutError: Test timed out in 30000ms.
+AssertionError: row 1 (backchannel/backchannel-13) arm qwen: |deviation| 176.3711ms (offset 286.3711ms, playedMs 110ms) exceeds max-start-skew-ms 100ms
+Error: page.goto: net::ERR_BLOCKED_BY_ADMINISTRATOR
+```
+
+The managed Chromium policy blocks the nightly report's local file URL. The web server packaging test copied a checkout file with mode 0600 instead of 0644. Both retired-case tests timed out and audio replay exceeded its 100 ms timing bound. After restoring the bootstrap file's normal 0644 mode locally, without changing its contents, I ran the following diagnostic.
+
+```text
+npx vitest run --maxWorkers=1 tests/scripts/evalRetiredCases.test.ts tests/scripts/liveScreenSpike/replayArmsVerify.test.ts tests/scripts/esbuildExecutableArtifacts.test.ts --retry=1
+AssertionError: row 2 (bystander/bystander-05) arm qwen: |deviation| 203.1079ms (offset 298.1079ms, playedMs 95ms) exceeds max-start-skew-ms 100ms
+ Test Files  1 failed | 2 passed (3)
+      Tests  1 failed | 13 passed (14)
+```
+
+The packaging and retired-case tests passed serially. Audio timing remained red on a different row. Neither the replay code nor its timing limit was changed.
+
+## 验收条件对照
+
+The renderer command for ①–⑤ was `npx vitest run --maxWorkers=2 tests/renderer/components/LibraryPanel.test.tsx tests/renderer/components/libraryItemModel.test.ts`.
+
+> ① `LibraryPanel.tsx` consumes existing `getPublishInfo` / `standingRefresh` data and shows localized auto-update frequency and last updated time in both list and detail views.
+
+Passed. English and Chinese component cases check the daily label and formatted timestamp in both views.
+
+> ② On refresh failure, Library shows the localized "update failed · previous version kept" badge, opening the artifact still opens the previous usable version, and detail view lets the user edit the update instruction or disable auto-update.
+
+Passed. The component cases verify the retained file path passed to preview, the warning, instruction save and disabling. The browser case exercises save, reopen and disable with controlled IPC responses.
+
+> ③ Reverse check: ordinary artifacts without standing refresh render identically to before with no extra badges or broken actions.
+
+Passed. Ordinary rows retain four actions and the original preview target with no refresh control.
+
+> ④ Automated tests cover ①–③ in both zh and en (plus headless Playwright check with pre-installed Chromium if web build runs). Reverse mutation: strip the `standingRefresh` badge/failure rendering in a backed-up copy, run vitest to paste raw red lines, restore from backup, and rerun to green.
+
+Passed for the affected tests. See the new mutation run below and the browser result. The full scripts run is separately qualified above.
+
+> ⑤ Expected gain: Users can tell at a glance in Library which artifacts auto-update, when they last refreshed, and whether any refresh failed while preserving the previous version, proven by `LibraryPanel` component tests.
+
+Passed. The component cases render active, failed and ordinary rows together in both locales and check the visible status and detail actions.
+
+## 反向变异
+
+Backed up `LibraryStandingRefresh.tsx`, removed the frequency and failure JSX at lines 33–42 and ran the renderer command above. Restored the backup, checked byte equality with `cmp`, and repeated the same command.
+
+```text
+TestingLibraryElementError: Unable to find an element with the text: 自动更新 · 每天. This could be because the text is broken up by multiple elements. In this case, you can provide a function for your text matcher to make your matcher more flexible.
+TestingLibraryElementError: Unable to find an element with the text: 更新失败 · 已保留上一版. This could be because the text is broken up by multiple elements. In this case, you can provide a function for your text matcher to make your matcher more flexible.
+TestingLibraryElementError: Unable to find an element with the text: Auto-update · Daily. This could be because the text is broken up by multiple elements. In this case, you can provide a function for your text matcher to make your matcher more flexible.
+TestingLibraryElementError: Unable to find an element with the text: Update failed · previous version kept. This could be because the text is broken up by multiple elements. In this case, you can provide a function for your text matcher to make your matcher more flexible.
+ Test Files  1 failed | 1 passed (2)
+      Tests  4 failed | 33 passed (37)
+Restored
+ Test Files  2 passed (2)
+      Tests  37 passed (37)
+```
+
+## Acceptance self-check
+
+```text
+npm run typecheck (exit 0)
+> node node_modules/typescript7/bin/tsc --noEmit
+
+npx vitest run tests/unit/cron/artifactStandingRefresh.test.ts tests/unit/cron/artifactStandingRefreshSettlement.test.ts tests/unit/shared/artifactStandingRefresh.test.ts
+ Test Files  3 passed (3)
+      Tests  48 passed (48)
+
+npx vitest run tests/scripts/a11yAxeRatchet.test.ts --retry=1
+ Test Files  1 passed (1)
+      Tests  11 passed (11)
+
+npx eslint (seven files, exit 0, no output)
+src/renderer/components/features/knowledge/LibraryPanel.tsx
+src/renderer/components/features/knowledge/LibraryStandingRefresh.tsx
+src/renderer/components/features/knowledge/libraryItemModel.ts
+src/renderer/i18n/library.ts
+tests/renderer/components/LibraryPanel.test.tsx
+tests/renderer/components/libraryItemModel.test.ts
+tests/e2e/secondary-pages-layout.spec.ts
+
+node scripts/check-design-system.mjs && node scripts/renderer-cjk-literal-ratchet.mjs && node scripts/attention-budget-ratchet.mjs
+✓ 设计系统门通过
+[renderer-cjk-literal-ratchet] 汇总：files=19/19 targets=110/110
+[renderer-cjk-literal-ratchet] ✓ 等于基线，通过（未新增）
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] 实时语音条件路径 current=103 baseline=103 tolerance=±10%
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+
+npm run verify:browser-runtime && npx playwright test --config tests/e2e/playwright.e2e.config.ts tests/e2e/secondary-pages-layout.spec.ts -g 'shows refresh and rollback status'
+  ✓  1 tests/e2e/secondary-pages-layout.spec.ts:166:1 › shows refresh and rollback status and lets users manage refresh from Library (54.4s)
+  1 passed (3.1m)
+Scans: 1; rules with violations: 3; violating nodes: 5.
+
+npm run gates:fast
+▶ gates:fast inputs
+✗ gates:fast FAILED: FAIL: private inputs missing. receipt=d694f760-f708-40c2-9072-f50c26941271
+```
+
+The automatic scan reported three color-contrast nodes, one document-title and one select-name. The affected case passed with the automatic fixture. The broader Swarm browser suite was not repeated for this test-only move. The fast gate stopped at the private evaluation answer tree (`code-agent-private-archive/eval`). The skipped downstream stages match the earlier Cloud fast-gate exception.
+
+证据档位：static-contract + hermetic-protocol + fault-injection.
+
+## 任务书缺什么、我假设了什么
+
+The workflow metadata supplied the step name missing from the excerpt. The existing secondary-page suite already covers Library navigation, so it hosts the unchanged case. The timestamp, rollback and IPC interpretations in the original implementation decisions still apply. Only the affected browser case was selected. The full smoke command still needs a green result on a runner supporting the nightly report's local file navigation.
