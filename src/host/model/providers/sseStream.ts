@@ -1,3 +1,4 @@
+import { providerDiagnosticLabels } from '../../../shared/i18n/modelErrors';
 import { StreamUsage } from './streamUsage';
 import { noteFirstModelRequestDispatched } from '../../agent/runtime/firstModelRequestWatch';
 // ============================================================================
@@ -334,7 +335,7 @@ export function openAISSEStream(options: SSEStreamOptions): Promise<ModelRespons
         res.on('data', (chunk) => { errorData += chunk; });
         res.on('end', () => {
           logger.warn(`[${providerName}] API 错误: ${res.statusCode} POST ${url.toString()}`, errorData);
-          let errorMessage = `${providerName} API 错误 (${res.statusCode})`;
+          let errorMessage = `${providerName} API ${providerDiagnosticLabels.apiError} (${res.statusCode})`;
           try {
             // OpenAI/兼容供应商的错误体结构基本一致：{ error: { message, type?, code? } }，
             // 这里只用 message 一个字段。出现非常规 shape 时类型断言失败也只走 catch fallback。
@@ -359,7 +360,7 @@ export function openAISSEStream(options: SSEStreamOptions): Promise<ModelRespons
           }
           // 404 = 路径不存在（非业务错误），带上实际 URL 方便定位 Base URL 配错（缺 /v1、末尾多斜杠等）
           if (res.statusCode === 404) {
-            errorMessage += `\n请求 URL: ${url.toString()} — 请检查 Base URL 是否完整（OpenAI 兼容通常以 /v1 结尾）`;
+            errorMessage += `${providerDiagnosticLabels.urlHint} ${url.toString()} — 请检查 Base URL 是否完整（OpenAI 兼容通常以 /v1 结尾）`;
           }
           // Emit error event with diagnostic info
           if (onStream) {
