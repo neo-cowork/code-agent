@@ -78,7 +78,22 @@ describe('product closure contracts', () => {
     expect(normalizeLongTaskStatus('done')).toBe('completed');
     expect(normalizeLongTaskStatus('error')).toBe('failed');
     expect(normalizeLongTaskStatus('aborted')).toBe('cancelled');
-    expect(getLongTaskStatusLabel('waiting_approval')).toBe('等待确认');
+    expect(getLongTaskStatusLabel('waiting_approval', 'zh')).toBe('等待确认');
+    const labels = [
+      ['queued', '等待启动', 'Waiting to start'],
+      ['running', '执行中', 'Running'],
+      ['waiting_approval', '等待确认', 'Waiting for confirmation'],
+      ['paused', '已暂停', 'Paused'],
+      ['completed', '已完成', 'Completed'],
+      ['failed', '执行失败', 'Failed'],
+      ['cancelled', '已取消', 'Cancelled'],
+      ['blocked', '阻塞中', 'Blocked'],
+    ] as const;
+    for (const [status, zh, en] of labels) {
+      expect(getLongTaskStatusLabel(status, 'zh')).toBe(zh);
+      expect(getLongTaskStatusLabel(status, 'en')).toBe(en);
+      expect(getLongTaskStatusLabel(status, 'en')).not.toMatch(/\p{Script=Han}/u);
+    }
   });
 
   it('keeps artifact issues tied to the unified replay identity', () => {

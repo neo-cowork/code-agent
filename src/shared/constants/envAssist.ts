@@ -35,6 +35,7 @@ export const ENV_ASSIST_CALENDAR_CONFIRM_MS = 60_000;
 export const AUTOMATION_BUNDLE_IDS = {
   mail: 'com.apple.mail',
   reminders: 'com.apple.reminders',
+  photos: 'com.apple.Photos',
 } as const;
 
 /** Apps whose connector refusal also stops shell scripts that control the same app. */

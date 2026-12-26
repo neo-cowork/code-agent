@@ -1,3 +1,4 @@
+import { FINAL_DELIVERABLE_LIBRARY_TAG } from '@shared/i18n/storedLabels';
 import { CRON_NOT_DONE, trackCronTerminalVerdict } from '../task/cronTerminalVerdict';
 import { withTrackedAutomationRun } from '../task/automationRunTracker';
 import { cronRunPreapproval } from './cronPreapproval';
@@ -403,7 +404,7 @@ export async function executeCronAgentAction(
               projectId: action.libraryProjectId,
               title: definition.name,
               text: readableText,
-              tags: ['定稿'],
+              tags: [FINAL_DELIVERABLE_LIBRARY_TAG],
               sourceSessionId: cronSession.id,
               sourceRoleId: action.roleId,
             });
