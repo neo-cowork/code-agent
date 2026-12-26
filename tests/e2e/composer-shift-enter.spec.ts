@@ -321,7 +321,7 @@ test('five refreshes and five New task clicks keep one blank chat', async ({ pag
   });
   const waitForClaim = () => page.waitForResponse(async (response) =>
     response.url().endsWith('/api/domain/session/claimBlankSession')
-    && response.request().postDataJSON()?.sessionId === id
+    && response.request().postDataJSON()?.payload?.sessionId === id
     && (await response.json() as { data?: boolean }).data === true);
   for (let i = 0; i < 5; i += 1) {
     const claim = waitForClaim();
