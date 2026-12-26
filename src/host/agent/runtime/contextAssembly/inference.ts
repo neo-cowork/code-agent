@@ -57,6 +57,7 @@ import { emitOverflowRecoverySignal } from './compressionSignal';
 import {
   seedArtifactRepairGuardFromContext,
 } from '../artifactRepairGuard';
+import { goalToolHints } from './goalToolHints';
 import { preloadDeferredToolsForTurn } from './deferredToolPreload';
 import { runMaxModeInference } from './inferenceMaxMode';
 import { assertCrossProviderFallbackAllowed } from '../../../model/providerFallbackConsent';
@@ -304,7 +305,8 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
   const descCtx = { provider: ctx.runtime.modelConfig.provider, model: ctx.runtime.modelConfig.model };
   let tools;
   if (ctx.runtime.enableToolDeferredLoading) {
-    preloadDeferredToolsForTurn(ctx.runtime);
+    const hints = ctx.runtime.goalMode && !ctx.runtime.foregroundToolFace ? await goalToolHints(ctx.runtime) : undefined;
+    preloadDeferredToolsForTurn(ctx.runtime, hints);
     const coreTools = getCoreToolDefinitions({ searchEnabled: ctx.runtime.turn.searchEnabled }, descCtx);
     const loadedDeferredTools = getLoadedDeferredToolDefinitions(descCtx, ctx.runtime.foregroundToolFace && ctx.runtime.allowedToolNames?.includes('web_fetch'));
     tools = [...coreTools, ...loadedDeferredTools];
