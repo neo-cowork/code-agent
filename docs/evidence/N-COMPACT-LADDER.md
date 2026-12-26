@@ -186,3 +186,14 @@ snapshot replay passed: 8 条会话 17 轮逐字节一致，无 degraded 轮
 The proactive maximum is the history budget used by the ladder because no provider request occurred. The host test exercises the shared error classifier. No renderer or interaction code changed, so Playwright was inapplicable. Inference remains 968 lines. The initial npm install hit EAI_AGAIN for NuGet. Used the repository cloud bootstrap with install scripts disabled, rebuilt native SQLite and ran `npm rebuild node-pty` for Bash replay.
 
 证据档位：static-contract + hermetic-protocol + fault-injection
+
+## Rework r2 (2026-12-26)
+
+This section replaces the tier descriptions above, which no longer match the code.
+
+- The three levels now carry their own values: 10, 6 and 3 recent messages, 2000, 800 and 400 tokens per tool result, and tool rounds collapsed from 3, 2 and 2 messages. They are defined once in `CONTEXT_SHRINK_LEVELS`.
+- Recovery no longer changes only the projection. When the provider rejects a request as too long, the stored history is compacted too, through `checkAndAutoCompress({ providerConfirmedOverflow: true })`. If that is rejected or fails, the projection keeps shrinking.
+- When every level is used up, the error card first says how many recent rounds Neo kept, then gives the advice.
+- The default AI SDK engine reported an overflow as a plain API error, so the ladder never started there. `readContextLengthError` now recognizes it.
+
+What changes for the model is described in `docs/prompt-changes/N-COMPACT-LADDER.md`.
