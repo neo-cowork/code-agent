@@ -490,3 +490,104 @@ For the fresh walkthrough I used a temporary copy of the web bundle with a scrip
 - [Parent input](N-SUBAGENT-RESULT-IMAGES/integration-request.png) shows a browser rendering of the captured image block with shortened base64 and the decoded PNG. No headers, private paths or session identifiers are shown.
 
 证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime
+
+## Rework
+
+PR #5405 started at 7d020f176971a0e54d7ac8cd4f55a182732196e4. Merge 68d6cd6c2 includes main 1b6fc105e9a7d2023061312a6d8ed1cd946d7ef6 and preserves the feature and replay history. All 42 conflicts were generated request snapshots. I recorded them from the combined code and verified playback.
+
+ToolStepGroup renders successful results while collapsed. In the truncated view it skips the running call already displayed by ToolCallDisplay. Expanded steps and folded turns keep their existing renderers. BackgroundReportImages is unchanged.
+
+## 验收条件对照
+
+> ① `SubagentResult` carries deduplicated, boundary-validated image references produced by subagents/delegated roles (screenshots and generated images inside workspace/artifact dirs), persisted to parent session history.
+
+Passed. The host command below runs the real executor, collector and SessionRepository round trip, including worktree retention and canonical deduplication.
+
+> ② When the parent model supports vision, returned images are passed so the parent model can inspect them during synthesis; the parent UI renders image previews that survive session reload.
+
+Passed. Context assembly covers vision and text-only inputs. Chromium checked exact counts, unique accessible names, visibility and decoded width after each click and reload.
+
+> ③ Reverse check: subagent runs with no images or with out-of-bounds image paths attach zero images and emit zero errors.
+
+Passed. The executor's outside and none cases check zero attachments and no tool errors. The collector also rejects sibling sessions and missing files.
+
+> ④ Automated tests cover ①–③ through the real `SubagentExecutor` / result-collector production path (plus renderer preview test). Reverse mutation: bypass boundary validation or strip `images` propagation on a backed-up copy, run vitest to paste raw red lines, restore from backup, and rerun to green.
+
+Passed. See both negative controls and restored runs below. The renderer test mounts TurnCard with a completed Task and clicks through the real step group.
+
+> ⑤ Expected gain: Screenshots and charts produced by subagents appear directly in the parent conversation and can be visually summarized by the parent model, proven by executor, persistence, and UI preview tests.
+
+Passed at the parent model input and rendered timeline. The preserved integration walkthrough above compares image bytes. This rerun did not evaluate live model interpretation.
+
+## 反向变异
+
+Before the renderer change, both folded assertions passed. Both failed immediately after clicking 用时 while the group was collapsed. The unchanged axe inventory also reproduced the CI failure.
+
+```text
+npx vitest run --maxWorkers=2 tests/renderer/components/turnCard.workDetail.test.tsx -t 'Task images' tests/scripts/a11yAxeRatchet.test.ts
+ FAIL  tests/renderer/components/turnCard.workDetail.test.tsx > TurnCard work detail policy > shows each of 1 Task images once at every disclosure level
+AssertionError: expected [] to deeply equal [ 'Chart 0' ]
+ FAIL  tests/renderer/components/turnCard.workDetail.test.tsx > TurnCard work detail policy > shows each of 3 Task images once at every disclosure level
+AssertionError: expected [] to deeply equal [ 'Chart 0', 'Chart 1', 'Chart 2' ]
+      Tests  2 failed | 27 skipped (29)
+npx vitest run tests/scripts/a11yAxeRatchet.test.ts -t 'axe e2e wiring'
+AssertionError: expected [ 'app.spec.ts', …(47) ] to have a length of 47 but got 48
+ ❯ tests/scripts/a11yAxeRatchet.test.ts:189:23
+```
+
+I copied subagentResultImages.ts, removed only the roots.some containment guard, ran the collector tests, restored from backup and verified equality with cmp. The same command then passed.
+
+```text
+npx vitest run --maxWorkers=2 tests/unit/agent/subagentResultImages.test.ts
+ FAIL  tests/unit/agent/subagentResultImages.test.ts > subagent result images > collects changed files and tool artifacts, rejects escapes and fake images, and rechecks before loading vision bytes
+AssertionError: expected [ { …(2) }, { …(2) } ] to deeply equal [ { …(2) } ]
+ FAIL  tests/unit/agent/subagentResultImages.test.ts > subagent result images > collects a managed screenshot from the current session and rejects sibling session screenshots
+AssertionError: expected [ { …(2) }, { …(2) } ] to deeply equal [ { …(2) } ]
+      Tests  2 failed | 4 passed (6)
+ Test Files  1 passed (1)
+      Tests  6 passed (6)
+```
+
+## Acceptance self-check
+
+```text
+npm run acceptance:snapshot-replay:record && npm run acceptance:snapshot-replay
+snapshot replay corpus recorded: 8 条会话 17 轮 → packages/internal/evaluation-center/snapshots/request-replay
+snapshot replay passed: 8 条会话 17 轮逐字节一致，无 degraded 轮
+npm run typecheck (exit 0)
+> node node_modules/typescript7/bin/tsc --noEmit
+npx vitest run --maxWorkers=2 tests/renderer/components/turnCard.workDetail.test.tsx tests/unit/renderer/toolCallDisplay.subagentImages.test.tsx tests/scripts/a11yAxeRatchet.test.ts
+ Test Files  3 passed (3)
+      Tests  32 passed (32)
+npx vitest run --maxWorkers=2 tests/unit/agent/subagentExecutor.contextCompression.test.ts tests/unit/agent/subagentResultImages.test.ts tests/unit/agent/contextAssembly.test.ts tests/unit/services/SessionRepository.runtimeState.test.ts
+ Test Files  4 passed (4)
+      Tests  96 passed (96)
+npx eslint src/renderer/components/features/chat/ToolStepGroup.tsx tests/renderer/components/turnCard.workDetail.test.tsx tests/e2e/swarm-chain.spec.ts (exit 0, no diagnostics)
+node scripts/host-chinese-error-ratchet.mjs && node scripts/check-design-system.mjs && node scripts/attention-budget-ratchet.mjs
+[host-chinese-error-ratchet] ✓ 等于基线，通过（未新增）
+✓ 设计系统门通过
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+npm run verify:browser-runtime && npx playwright test --config tests/e2e/playwright.e2e.config.ts tests/e2e/swarm-chain.spec.ts
+  ✓  1 tests/e2e/swarm-chain.spec.ts:75:1 › swarm event 从 EventBus 一路传到 DOM (17.4s)
+  ✓  2 tests/e2e/swarm-chain.spec.ts:197:1 › dev route 拒绝格式非法的 body (13.4s)
+  ✓  3 tests/e2e/swarm-chain.spec.ts:208:1 › pending launch request 会以内联卡片出现在聊天区 (17.3s)
+  ✓  4 tests/e2e/swarm-chain.spec.ts:275:3 › delegated image pixels are visible in the parent timeline after reloading (1 images) (40.4s)
+  ✓  5 tests/e2e/swarm-chain.spec.ts:275:3 › delegated image pixels are visible in the parent timeline after reloading (3 images) (39.4s)
+  5 passed (3.1m)
+Scans: 5; rules with violations: 4; violating nodes: 51.
+npm run gates:fast
+✗ gates:fast FAILED: FAIL: private inputs missing. receipt=d8f2cf53-f9ec-449c-ae6f-022ffcd1673b
+```
+
+Cloud lacks code-agent-private-archive/eval. The receipt lists provider, private, src-typecheck, shell, no-direct-app-exec, commit-checks, vitest, package-typechecks, tests-typecheck, shared-host-boundary and user-visible-leak as not run. Standalone checks above ran independently. PR #5405 remains draft.
+
+## 任务书缺什么、我假设了什么
+
+The current browser selector is tests/e2e/swarm-chain.spec.ts. Earlier paths above identify historical runs. The existing suite has no conflicting hooks and already uses axeTest and the configured reporter. The two parameterized cases retain the PNG checks and all three original swarm cases. I used system Chromium with video disabled. The affected suite ran without retries. The page-level axe report counted 42 color-contrast, five document-title, two aria-required-children and two nested-interactive nodes. Attribution is unknown. No broader visual baseline run this round.
+
+|Seeded Task|Folded|用时 clicked, group collapsed|Group expanded|Reloaded|
+|---|---:|---:|---:|---:|
+|One PNG|1|1|1|1|
+|Three PNGs|3|3|3|3|
+
+This rework leaves the model contract and existing ticket prompt note unchanged. npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path returned docs/eval/prompt-receipts/ec893aa81c83098af9860f97eaa99663edb56015c09716cc61fea3e77c7dd279.json. No manual receipt or version changes. The executor remains 1,161 lines. No event schema or protected file edits in this rework.
