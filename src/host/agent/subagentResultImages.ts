@@ -1,6 +1,8 @@
 import { constants } from 'node:fs';
 import { lstat, open, realpath } from 'node:fs/promises';
 import { basename, isAbsolute, relative, resolve, sep } from 'node:path';
+import { VISION_IMAGE } from '../../shared/constants/vision';
+import { requireSharp } from '../runtime/sharpRuntime';
 import type { SubagentResultImage } from '../../shared/contract/subagentResultImage';
 import { readSubagentResultImages } from '../../shared/contract/subagentResultImage';
 import type { MessageContent } from './loopTypes';
@@ -58,15 +60,27 @@ async function inspectImage(candidate: string, roots: string[], maxBytes?: numbe
       const mimeType = detectMime(header.subarray(0, bytesRead));
       if (!mimeType) return;
       if (maxBytes === undefined) return { path, mimeType };
-      if (stats.size > maxBytes) return;
+      if (stats.size > Math.min(maxBytes, VISION_IMAGE.MAX_BYTES)) return;
       const data = Buffer.alloc(stats.size);
       const read = await file.read(data, 0, data.length, 0);
-      if (read.bytesRead === data.length && detectMime(data) === mimeType) return { path, mimeType, data };
+      if (read.bytesRead !== data.length || detectMime(data) !== mimeType) return;
+      // Some decoders tolerate missing end markers even in strict mode.
+      if (mimeType === 'image/png' && !data.subarray(-12).equals(Buffer.from('0000000049454e44ae426082', 'hex'))) return;
+      if (mimeType === 'image/jpeg' && data.readUInt16BE(data.length - 2) !== 0xffd9) return;
+      if (mimeType === 'image/gif' && data.at(-1) !== 0x3b) return;
+      if (mimeType === 'image/webp' && data.readUInt32LE(4) + 8 !== data.length) return;
+      const edge = VISION_IMAGE.MAX_EDGE_PX;
+      const decoder = requireSharp()(data, { failOn: 'warning', limitInputPixels: edge * edge, animated: true });
+      const { width, height } = await decoder.metadata();
+      if (width > edge || height > edge) return;
+      // Metadata alone cannot validate a damaged pixel stream.
+      await decoder.raw().toBuffer();
+      return { path, mimeType, data };
     } finally {
       await file.close();
     }
   } catch {
-    // Artifacts can disappear between tool completion and inspection.
+    // Missing, undecodable or changed artifacts must not break parent inference.
   }
 }
 

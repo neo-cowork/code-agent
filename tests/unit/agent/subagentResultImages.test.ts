@@ -1,3 +1,5 @@
+import { VISION_IMAGE } from '../../../src/shared/constants/vision';
+import { requireSharp } from '../../../src/host/runtime/sharpRuntime';
 import { mkdtemp, mkdir, realpath, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +11,28 @@ import { getToolScreenshotDir } from '../../../src/host/tools/utils/toolScreensh
 const PNG = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPQKT0LAAI/AW+RQuZeAAAAAElFTkSuQmCC';
 
 describe('subagent result images', () => {
+  it.each(['truncated', 'corrupt', 'excess bytes', 'excess width'])('omits %s images on every projection', async (kind) => {
+    const root = await mkdtemp(join(tmpdir(), 'result-vision-'));
+    try {
+      const path = join(root, 'chart.png');
+      const png = Buffer.from(PNG, 'base64');
+      await writeFile(path, png);
+      const refs = await createSubagentResultImageCollector(root, 'parent').finish([path]);
+      expect(refs).toHaveLength(1);
+      const invalid = kind === 'truncated' ? png.subarray(0, 44)
+        : kind === 'corrupt' ? Buffer.concat([png.subarray(0, 41), Buffer.alloc(12), png.subarray(53)])
+        : kind === 'excess bytes' ? Buffer.concat([png, Buffer.alloc(VISION_IMAGE.MAX_BYTES)])
+        : await requireSharp()(png).resize(VISION_IMAGE.MAX_EDGE_PX + 1, 1).png().toBuffer();
+      await writeFile(path, invalid);
+      for (let turn = 0; turn < 2; turn++) {
+        const project = createSubagentResultVisionProjection(root, 'parent', { bytes: VISION_IMAGE.MAX_BYTES * 3, images: 1 });
+        expect((await project(refs)).length).toBe(0);
+      }
+    } finally {
+      await rm(root, { recursive: true, force: true });
+    }
+  });
+
   it('collects changed files and tool artifacts, rejects escapes and fake images, and rechecks before loading vision bytes', async () => {
     const root = await mkdtemp(join(tmpdir(), 'result-images-'));
     try {
