@@ -1,13 +1,13 @@
 import { randomUUID } from 'node:crypto';
-import { isChannelSendTimeout } from '../channelSendTimeout';
+import { isChannelDeliveryUncertain } from '../channelDeliveryUncertain';
 
 export class FeishuSendOutcomeUnknownError extends Error {
   constructor(cause: unknown) {
-    super('Feishu delivery outcome uncertain after timeout', { cause });
+    super('Feishu delivery outcome uncertain after a lost response', { cause });
   }
 }
 
-/** Retry a timed-out request once with the same 36-character Feishu uuid. */
+/** When the response is lost, retry once with the same 36-character Feishu uuid. */
 export async function sendFeishuMessageWithRetry<T extends { code?: number; data?: { message_id?: string } }>(
   send: (uuid: string) => Promise<T>,
 ): Promise<T> {
@@ -15,7 +15,7 @@ export async function sendFeishuMessageWithRetry<T extends { code?: number; data
   try {
     return await send(uuid);
   } catch (error) {
-    if (!isChannelSendTimeout(error)) throw error;
+    if (!isChannelDeliveryUncertain(error)) throw error;
 
     // The first request may have delivered. A rejected retry leaves that outcome unknown.
     let retried: T;

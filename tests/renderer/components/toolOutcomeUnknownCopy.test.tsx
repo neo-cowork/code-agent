@@ -17,7 +17,7 @@ const ui = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
 
 vi.mock('../../../src/host/channels/channelManager', () => ({
   getChannelManager: () => ({
-    sendMessage: vi.fn().mockResolvedValue({ success: false, outcomeUnknown: true, error: 'Feishu delivery outcome uncertain after timeout' }),
+    sendMessage: vi.fn().mockResolvedValue({ success: false, outcomeUnknown: true, error: 'Feishu delivery outcome uncertain after a lost response' }),
   }),
 }));
 vi.mock('../../../src/renderer/hooks/useI18n', () => ({

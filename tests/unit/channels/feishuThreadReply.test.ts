@@ -258,7 +258,15 @@ describe('Feishu thread-aware outbound routing', () => {
     expect(sdkMocks.reply).not.toHaveBeenCalled();
   });
 
-  function mockRemoteDelivery(endpoint: typeof sdkMocks.create, loseRetryResponse: boolean) {
+  const lostResponses = [
+    ['timeout', Object.assign(new Error('socket did not return a response'), { code: 'ETIMEDOUT' })],
+    ['connection reset', Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })],
+    ['socket hang up', new Error('socket hang up')],
+    ['broken pipe', Object.assign(new Error('write EPIPE'), { code: 'EPIPE' })],
+    ['gateway 502', Object.assign(new Error('Request failed with status code 502'), { response: { status: 502 } })],
+  ] as const;
+
+  function mockRemoteDelivery(endpoint: typeof sdkMocks.create, loseRetryResponse: boolean, lost: Error = lostResponses[0][1]) {
     const delivered = new Map<string, string>();
     let calls = 0;
     endpoint.mockImplementation(async ({ data }: { data: { uuid?: string } }) => {
@@ -267,7 +275,7 @@ describe('Feishu thread-aware outbound routing', () => {
       const messageId = delivered.get(key) ?? `om_delivered_${calls}`;
       delivered.set(key, messageId);
       if (calls === 1 || (calls === 2 && loseRetryResponse)) {
-        throw Object.assign(new Error('socket did not return a response'), { code: 'ETIMEDOUT' });
+        throw lost;
       }
       return { code: 0, data: { message_id: messageId } };
     });
@@ -311,37 +319,60 @@ describe('Feishu thread-aware outbound routing', () => {
     expect(lost.size).toBe(1);
   });
 
-  it('reports uncertain delivery to reply_to_event when both responses time out after one remote delivery', async () => {
-    const accountId = await addConnectedAccount('feishu');
-    const delivered = mockRemoteDelivery(sdkMocks.create, true);
-    const sessionId = 'reply-feishu-timeout';
+  async function replyOnce(accountId: string) {
+    const sessionId = 'reply-feishu-lost-response';
     const unbind = bindEventReplySession(sessionId, accountId, [
       { eventId: 'om_parent', chatId: 'oc_group', chatName: 'Test group' },
     ]);
     try {
       const handler = await replyToEventModule.createHandler();
-      const result = await handler.execute(
+      return await handler.execute(
         { text: 'reply once' },
-        { sessionId, abortSignal: new AbortController().signal } as ToolContext,
+        { sessionId, abortSignal: new AbortController().signal, logger: { info: vi.fn() } } as unknown as ToolContext,
         vi.fn(),
       );
-
-      expect(sdkMocks.create).toHaveBeenCalledTimes(2);
-      expect(delivered.size).toBe(1);
-      expect(result).toMatchObject({
-        ok: false,
-        code: 'CHANNEL_SEND_OUTCOME_UNKNOWN',
-        meta: { outcomeUnknown: true },
-        error: expect.stringMatching(/Delivery outcome uncertain for Test group.*Do not blindly resend/),
-      });
     } finally {
       unbind();
     }
+  }
+
+  it.each(lostResponses)('reports uncertain delivery to reply_to_event when both responses are lost to a %s after one remote delivery', async (_kind, lost) => {
+    const accountId = await addConnectedAccount('feishu');
+    const delivered = mockRemoteDelivery(sdkMocks.create, true, lost);
+    const result = await replyOnce(accountId);
+
+    expect(sdkMocks.create).toHaveBeenCalledTimes(2);
+    expect(delivered.size).toBe(1);
+    expect(result).toMatchObject({
+      ok: false,
+      code: 'CHANNEL_SEND_OUTCOME_UNKNOWN',
+      meta: { outcomeUnknown: true },
+      error: expect.stringMatching(/Delivery outcome uncertain for Test group.*Do not blindly resend/),
+    });
   });
 
-  it('does not fall back to the group timeline after a thread reply times out twice', async () => {
+  it.each([
+    ['refused connection', () => Promise.reject(Object.assign(new Error('connect ECONNREFUSED 127.0.0.1:443'), { code: 'ECONNREFUSED' }))],
+    ['unknown host', () => Promise.reject(Object.assign(new Error('getaddrinfo ENOTFOUND open.feishu.cn'), { code: 'ENOTFOUND' }))],
+    ['business rejection', () => Promise.resolve({ code: 230002, msg: 'Bot is not in the chat' })],
+  ] as const)('keeps a %s as a definite failure with the existing fallback', async (_kind, respond) => {
     const accountId = await addConnectedAccount('feishu');
-    const delivered = mockRemoteDelivery(sdkMocks.reply, true);
+    sdkMocks.create.mockImplementation(respond);
+    expect(await replyOnce(accountId)).toMatchObject({ ok: false, code: 'CHANNEL_SEND_FAILED' });
+    expect(sdkMocks.create).toHaveBeenCalledTimes(1);
+
+    sdkMocks.reply.mockImplementation(respond);
+    sdkMocks.create.mockReset().mockResolvedValue({ code: 0, data: { message_id: 'om_fallback' } });
+    await expect(ChannelManager.getInstance().sendMessage(accountId, 'oc_group', 'topic reply', {
+      replyToMessageId: 'om_parent',
+      threadId: 'omt_topic',
+    })).resolves.toEqual({ success: true, messageId: 'om_fallback' });
+    expect(sdkMocks.reply).toHaveBeenCalledTimes(1);
+  });
+
+  it.each(lostResponses)('does not fall back to the group timeline after a thread reply loses both responses to a %s', async (_kind, lost) => {
+    const accountId = await addConnectedAccount('feishu');
+    const delivered = mockRemoteDelivery(sdkMocks.reply, true, lost);
     const result = await ChannelManager.getInstance().sendMessage(accountId, 'oc_group', 'topic reply', {
       replyToMessageId: 'om_parent',
       threadId: 'omt_topic',
