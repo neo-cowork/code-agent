@@ -23,6 +23,7 @@ vi.mock('../../../src/renderer/services/cronClient', () => ({
 import type { CronJobDefinition, CronJobExecution } from '@shared/contract';
 import { RoleWakeLedger } from '../../../src/renderer/components/features/expert/RoleWakeLedger';
 import { goToExpertThread } from '../../../src/renderer/utils/inviteExpert';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 vi.mock('../../../src/renderer/utils/inviteExpert', () => ({ goToExpertThread: vi.fn() }));
 import { formatDateTime } from '../../../src/renderer/utils/formatDateTime';
 
@@ -66,6 +67,7 @@ function wakeExecution(id: string, overrides: Partial<CronJobExecution> = {}): C
 afterEach(() => {
   cleanup();
   vi.clearAllMocks();
+  useAppStore.setState({ language: 'zh' });
 });
 
 describe('RoleWakeLedger', () => {
@@ -83,19 +85,37 @@ describe('RoleWakeLedger', () => {
     expect(getRoleWakeFunnel).toHaveBeenCalledWith('role-a');
   });
 
-  it('hands the weekly idle-wake review to the role through a confirmation-card prompt', async () => {
+  it.each([
+    {
+      language: 'zh' as const,
+      summary: '过去 7 天有 3 次空转唤醒（主要来源：定时唤醒）',
+      action: '交给它处理',
+      promptFragment: '确认卡上批准',
+    },
+    {
+      language: 'en' as const,
+      summary: '3 idle wakes in the last 7 days (primary source: schedule)',
+      action: 'Hand this to it',
+      promptFragment: 'approve the confirmation card',
+    },
+  ])('hands the weekly idle-wake review to the role in plain user language ($language)', async ({ language, summary, action, promptFragment }) => {
+    useAppStore.setState({ language });
     listJobs.mockResolvedValue([]);
     getRoleWakeFunnel.mockResolvedValueOnce({
       wakes: 3, reports: 0, suppressed: 0, fallbackSent: 0, duplicates: [],
       idleWakes: { count: 3, topSource: 'schedule' },
     });
     render(<RoleWakeLedger roleId="role-a" />);
-    expect(await screen.findByText('过去 7 天有 3 次空转唤醒（主要来源：定时唤醒）')).toBeTruthy();
-    fireEvent.click(screen.getByRole('button', { name: '交给它处理' }));
+    expect(await screen.findByText(summary)).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: action }));
     expect(goToExpertThread).toHaveBeenCalledExactlyOnceWith('role-a', {
       title: 'role-a',
-      seed: expect.stringContaining('set_role_proactivity 提出变更并等待我在确认卡上批准'),
+      seed: expect.stringContaining(promptFragment),
     });
+    const seed = vi.mocked(goToExpertThread).mock.calls[0]?.[1]?.seed ?? '';
+    expect(seed).toContain(summary);
+    expect(seed).not.toContain('set_role_proactivity');
+    expect(seed).not.toMatch(/\b[a-z]+_[a-z_]+\b/);
   });
 
   it('hides the idle insight and its action when the count is zero', async () => {

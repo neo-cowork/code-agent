@@ -59,29 +59,46 @@ describe('RosterPage', () => {
     expect(invoke).toHaveBeenCalledWith(IPC_DOMAINS.SESSION, 'resolveExpertHome', { roleId: 'alpha', title: 'Alice', workspaceSessionId: 'existing' });
   });
 
-  it('shows the delegating role, hides zero idle counts and opens a seeded role conversation', async () => {
-    useAppStore.setState({ language: 'en' });
-    const entries = [role('idle'), role('lead', { displayName: 'Research lead' }), role('active')];
+  it.each([
+    {
+      language: 'en' as const,
+      summary: '2 idle wakes in the last 7 days (primary source: Research lead)',
+      action: 'Hand this to it',
+      promptFragment: 'wait for me to approve the confirmation card',
+    },
+    {
+      language: 'zh' as const,
+      summary: '过去 7 天有 2 次空转唤醒（主要来源：Research lead）',
+      action: '交给它处理',
+      promptFragment: '确认卡上批准',
+    },
+  ])('shows the delegating role, hides zero idle counts and opens a plain-language role conversation ($language)', async ({ language, summary, action, promptFragment }) => {
+    useAppStore.setState({ language });
+    const entries = [role('idle', { displayName: 'Researcher' }), role('lead', { displayName: 'Research lead' }), role('active')];
     useRoleLabelsStore.getState().setRoles(entries);
     useSessionStore.setState({ currentSessionId: 'existing' });
-    invoke.mockImplementation(async (_domain, action, payload) => {
-      if (action === 'wakeLedgerGet') {
+    invoke.mockImplementation(async (_domain, rpcAction, payload) => {
+      if (rpcAction === 'wakeLedgerGet') {
         return { idleWakes: payload.roleId === 'idle'
           ? { count: 2, topSource: { kind: 'role', roleId: 'lead' } }
           : { count: 0 } };
       }
-      if (action === 'resolveExpertHome') return { kind: 'home', sessionId: 'existing' };
+      if (rpcAction === 'resolveExpertHome') return { kind: 'home', sessionId: 'existing' };
       return null;
     });
     render(<RosterPage onNewChat={vi.fn()} />);
-    expect(await screen.findByText('2 idle wakes in the last 7 days (primary source: Research lead)')).toBeTruthy();
+    expect(await screen.findByText(summary)).toBeTruthy();
     expect(screen.getAllByTestId('role-idle-wake-insight')).toHaveLength(1);
-    const handoff = screen.getByRole('button', { name: 'Hand this to it' });
+    const handoff = screen.getByRole('button', { name: action });
     expect(handoff.parentElement?.closest('button')).toBeNull();
     await act(async () => { fireEvent.click(handoff); });
-    expect(invoke).toHaveBeenCalledWith(IPC_DOMAINS.SESSION, 'resolveExpertHome', expect.objectContaining({ roleId: 'idle' }));
-    expect(useAppStore.getState().pendingRoleChatSeed).toContain('wait for me to approve the confirmation card');
-    expect(invoke.mock.calls.some(([, action]) => action === 'setProactivity')).toBe(false);
+    expect(invoke).toHaveBeenCalledWith(IPC_DOMAINS.SESSION, 'resolveExpertHome', expect.objectContaining({ roleId: 'idle', title: 'Researcher' }));
+    const seed = useAppStore.getState().pendingRoleChatSeed ?? '';
+    expect(seed).toContain(summary);
+    expect(seed).toContain(promptFragment);
+    expect(seed).not.toContain('set_role_proactivity');
+    expect(seed).not.toMatch(/\b[a-z]+_[a-z_]+\b/);
+    expect(invoke.mock.calls.some(([, rpcAction]) => rpcAction === 'setProactivity')).toBe(false);
   });
 
   it('routes the lead to New task without calling goToExpertThread', async () => {

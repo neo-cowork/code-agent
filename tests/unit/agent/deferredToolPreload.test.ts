@@ -23,6 +23,7 @@ import {
   preloadDeferredToolsForTurn,
 } from '../../../src/host/agent/runtime/contextAssembly/deferredToolPreload';
 import { needsArtifactTaskBrief } from '../../../src/host/prompts/builder';
+import { expertEn, expertZh } from '../../../src/renderer/i18n/expert';
 import { getToolSearchService, resetToolSearchService } from '../../../src/host/services/toolSearch';
 import { getProtocolRegistry, resetProtocolRegistry } from '../../../src/host/tools/protocolRegistry';
 import { getLoadedDeferredToolDefinitions } from '../../../src/host/tools/dispatch/toolDefinitions';
@@ -352,6 +353,48 @@ describe('deferred tool preload', () => {
     const messages = [...history, { id: 'm3', role: 'user' as const, content, timestamp: 3 }];
     const preload = getDeferredToolsToPreloadForTurn({ ...runtime({ messages }), foregroundToolFace: true });
     const foreground = getTextForegroundToolNamesForPrompt(content, undefined, undefined, history);
+    expect(preload.includes('set_role_proactivity')).toBe(expected);
+    expect(foreground.includes('set_role_proactivity')).toBe(expected);
+  });
+
+  it.each([
+    ['zh', `过去 7 天有 4 次空转唤醒（主要来源：定时唤醒）\n\n${expertZh.expert.roleDetail.idleWake.prompt}`],
+    ['en', `4 idle wakes in the last 7 days (primary source: schedule)\n\n${expertEn.expert.roleDetail.idleWake.prompt}`],
+  ] as const)('preloads set_role_proactivity for plain-language idle-wake cadence handoff (%s)', (_lang, content) => {
+    expect(content).not.toContain('set_role_proactivity');
+    expect(getDeferredToolsToPreloadForTurn(runtime({
+      messages: [{ id: 'm1', role: 'user', content, timestamp: 1 }],
+    }))).toContain('set_role_proactivity');
+    expect(getTextForegroundToolNamesForPrompt(content)).toContain('set_role_proactivity');
+  });
+
+  it.each([
+    [
+      '过去 7 天有 4 次空转唤醒（主要来源：定时唤醒）\n\n请根据这些空转唤醒记录评估你的主动唤醒频率。',
+      '过去一周定时检查大多没有变化，建议改成每天一次的每日简报或先调成静默，你更倾向哪种？',
+      '按你的建议，改成每日简报吧。',
+      true,
+    ],
+    [
+      '4 idle wakes in the last 7 days (primary source: schedule)\n\nReview these idle wakes and assess your proactive wake cadence.',
+      'Scheduled checks found no changes four times this week. Would you prefer switching to a daily brief or pausing proactive wakes?',
+      'Yes, switch to daily brief.',
+      true,
+    ],
+    [
+      '帮我总结会议纪要',
+      '好的，要按主题还是按行动项整理？',
+      '按行动项整理吧。',
+      false,
+    ],
+  ] as const)('keeps set_role_proactivity available on direct follow-up to idle-wake cadence review: %s', (request, question, reply, expected) => {
+    const history = [
+      { id: 'm1', role: 'user' as const, content: request, timestamp: 1 },
+      { id: 'm2', role: 'assistant' as const, content: question, timestamp: 2 },
+    ];
+    const messages = [...history, { id: 'm3', role: 'user' as const, content: reply, timestamp: 3 }];
+    const preload = getDeferredToolsToPreloadForTurn({ ...runtime({ messages }), foregroundToolFace: true });
+    const foreground = getTextForegroundToolNamesForPrompt(reply, undefined, undefined, history);
     expect(preload.includes('set_role_proactivity')).toBe(expected);
     expect(foreground.includes('set_role_proactivity')).toBe(expected);
   });
