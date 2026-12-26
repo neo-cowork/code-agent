@@ -366,4 +366,5 @@ it('only marks a model unavailable when the model itself was rejected', () => {
     { status: 404, message: 'file not found at /home/model/cards.pdf' },
   ]) expect(getModelUnavailableMarker(error)).toBeUndefined();
   expect(getModelUnavailableMarker({ status: 404, message: 'Model not found' })).toBeDefined();
+  expect(getModelUnavailableMarker(new Error('OpenAI API error: 404 - {"error":{"message":"The model x does not exist or you do not have access to it."}}'))).toBeDefined();
 });

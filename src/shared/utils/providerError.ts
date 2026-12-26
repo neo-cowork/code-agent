@@ -13,11 +13,24 @@ export function getProviderErrorStatus(error: unknown): number | undefined {
   return typeof status === 'number' ? status : undefined;
 }
 
-/** Only the status position of a wire header or SDK error can supply HTTP status. */
+/** Decode the same wire formats emitted by the SDK, base provider and SSE stream. */
+export function providerResponse(text: string): { status?: number; message: string; code?: unknown } {
+  const source = text.trim();
+  const header = /^(?:[\w.-]+ API error:\s*(\d{3})\s*-\s*|[\w.-]+ API \((\d{3})\):\s*|(?:AI_APICallError:\s*)?(?:HTTP(?:\/[\d.]+)?\s+|status(?: code)?[:= ]+)?([45]\d\d)(?=\s|:|$)[:\s]*)/i.exec(source);
+  const status = header ? Number(header[1] ?? header[2] ?? header[3]) : undefined;
+  const message = source.slice(header?.[0].length ?? 0);
+  if (message.startsWith('{')) {
+    try {
+      const json = JSON.parse(message);
+      const body = typeof json.error === 'object' && json.error ? json.error : json;
+      return { status, message: typeof body.message === 'string' ? body.message : message, code: body.code };
+    } catch { /* Incomplete JSON is opaque; do not guess a code. */ }
+  }
+  return { status, message };
+}
+
 export function providerStatusLine(text: string): number | undefined {
-  const first = text.trimStart().split('\n', 1)[0];
-  const match = /^(?:AI_APICallError:\s*)?(?:HTTP(?:\/[\d.]+)?\s+|status(?: code)?[:= ]+)?([45]\d\d)(?=\s|:|$)/i.exec(first);
-  return match ? Number(match[1]) : undefined;
+  return providerResponse(text).status;
 }
 
 const quotaCodes = new Set(['1308', '1310', '1316', '1317', '1318', '1319', '1320', '1321']);
@@ -31,13 +44,9 @@ export function providerQuotaCode(value: unknown): boolean {
   }
   if (typeof value !== 'string') return false;
   return value.split('\n').some((source) => {
-    const line = source.trim();
-    if (line.startsWith('{')) {
-      try {
-        const body: unknown = JSON.parse(line);
-        return typeof body === 'object' && providerQuotaCode(body);
-      } catch { return false; }
-    }
+    const response = providerResponse(source);
+    if (response.code !== undefined || response.message.startsWith('{')) return providerQuotaCode(response);
+    const line = response.message;
     const code = /(?:^|[，,:\s])(?:code\s*[:=]|错误码)\s*(\d+)\b/i.exec(line)?.[1];
     return code !== undefined && quotaCodes.has(code);
   });

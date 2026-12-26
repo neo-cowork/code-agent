@@ -402,12 +402,10 @@ async function connectAndBind(
    */
   const endCallRequested: {
     value: boolean;
-    reason: 'model-end-call' | 'user-hangup-intent';
     timer: NodeJS.Timeout | null;
     awaitingUserTurn: boolean;
   } = {
     value: false,
-    reason: 'model-end-call',
     timer: null,
     awaitingUserTurn: false,
   };
@@ -429,28 +427,21 @@ async function connectAndBind(
   // 最近一轮 final 是接待确定性保险的唯一输入。它随下一轮覆盖，不拼接、不计时：补齐后自然放行。
   const responseOrigins = new VoiceResponseOrigins();
   /**
-   * 收线的**唯一**入口——模型调 end_call 与 host 从用户字幕判出的挂断意图共用。
+   * 收线的**唯一**入口——仅由用户最终字幕中的明确指令启动。
    *
    * 不当场 teardown：立刻断会把这句告别掐掉，用户听到的是电话突然没了。等这一轮
    * response.done 再断；上游不回那一帧时由兜底定时器收尾（同 dictation finish 的先例）。
    */
-  const requestEndCall = (reason: 'model-end-call' | 'user-hangup-intent'): void => {
+  const requestEndCall = (): void => {
     endCallRequested.awaitingUserTurn = false;
     if (endCallRequested.value) return;
     // 武装之后转发的下行音频就是这句告别，从这里开始记时长。
     goodbyeAudio.firstFrameAt = 0;
     goodbyeAudio.bytes = 0;
     endCallRequested.value = true;
-    endCallRequested.reason = reason;
-    // 字幕内容不进日志（音频/字幕内容不落日志是硬纪律），只记命中这件事。
-    logger.info(
-      reason === 'model-end-call'
-        ? 'end call requested by model, waiting for goodbye'
-        : 'hangup intent matched from user transcript',
-      { voiceSessionId: id },
-    );
+    logger.info('hangup intent matched from user transcript', { voiceSessionId: id });
     endCallRequested.timer = setTimeout(() => {
-      if (active?.id === id && endCallRequested.value) void teardown(`${reason}-timeout`);
+      if (active?.id === id && endCallRequested.value) void teardown('user-hangup-intent-timeout');
     }, VOICE_END_CALL_GOODBYE_TIMEOUT_MS);
   };
   /** 用户反悔（告别窗里说了句不是挂断的话）：解除武装，通话继续。 */
@@ -655,7 +646,7 @@ async function connectAndBind(
           // 模型复述「好的，挂断」会把它自己的话当成用户的指令。
           // 反过来（R2）：告别窗里的新一句话若不是挂断，就是反悔，解除武装继续通话。
           if (active?.id === id && !voiceQuestionConsumed) {
-            if (detectHangupIntent(event.text)) requestEndCall('user-hangup-intent');
+            if (detectHangupIntent(event.text)) requestEndCall();
             else {
               pendingHangupNearMiss ||= detectHangupIntentNearMiss(event.text);
               if (shouldDisarmHangup(event.text)) disarmEndCall();
@@ -737,7 +728,7 @@ async function connectAndBind(
             if (active?.id !== id || !endCallRequested.value || endCallRequested.awaitingUserTurn) return;
             endCallRequested.value = false;
             endCallRequested.timer = null;
-            void teardown(endCallRequested.reason);
+            void teardown('user-hangup-intent');
           }, waitMs);
         }
         // 空闲结束 / 上游报错 / 上游连接关闭都必须就地释放 active。

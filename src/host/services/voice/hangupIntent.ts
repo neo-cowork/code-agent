@@ -30,7 +30,7 @@ function closingClause(clause: string): boolean {
 function command(text: string): boolean {
   if (closingClause(text)) return true;
   // An introductory courtesy can qualify a command, never arbitrary free text.
-  for (const intro of ['请', '帮我', '可以', '那就', '今天']) {
+  for (const intro of ['请', '帮我', '可以', '那就', '今天', '我要']) {
     if (text.startsWith(intro) && closingClause(text.slice(intro.length))) return true;
   }
   return false;
@@ -74,7 +74,7 @@ function hasNearMissSuffix(tail: string, phrase: string): boolean {
 /** 这句话是不是在说「挂了吧」。只喂用户说的话，绝不喂 assistant 字幕。 */
 export function detectHangupIntent(text: string): boolean {
   const clauses = text.trim().normalize('NFKC').split(/[，,。.!、\s]+/u).filter(Boolean);
-  if (['好', '好了', '好的', '行'].includes(clauses[0])) clauses.shift();
+  while (['好', '好了', '好的', '行', '谢谢', '没事了'].includes(clauses[0])) clauses.shift();
   if (!clauses.length) return false;
   return clauses.every((clause) => command(clause) ||
     (clause.endsWith('拜拜') && command(clause.slice(0, -2))));

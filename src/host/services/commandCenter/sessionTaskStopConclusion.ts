@@ -77,11 +77,14 @@ function opensWithUnfinished(conclusion: string): boolean {
   const clauses = sentence.split(/[，,；;]/).map((part) => part.trim());
   // A failure label must be the complete predicate, not a noun modifier.
   // Historical scope ends at the clause boundary, including across contrasts.
-  const label = clauses[0].split(/[:：—\s]/, 1)[0].replaceAll('*', '');
+  const label = clauses[0].split(/[:：—（(\s]/, 1)[0].replaceAll('*', '');
   const declared = UNFINISHED_OPENERS.some((opener) =>
     opener.endsWith('失败') ? label === opener : head.startsWith(opener));
   return declared || UNFINISHED_OPENERS_EN.test(head)
-    || clauses.some((part) => !HISTORICAL_QUALIFIER.test(part) && NEGATIVE_RESULT_CLAUSE.test(part));
+    || clauses.reduce((failed, part) => {
+      if (HISTORICAL_QUALIFIER.test(part)) return false;
+      return failed || NEGATIVE_RESULT_CLAUSE.test(part);
+    }, false);
 }
 
 /** 无需改写（已完成且有正常结论 / 已是白话失败说明）时原样返回。 */

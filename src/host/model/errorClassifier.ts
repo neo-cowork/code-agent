@@ -3,7 +3,7 @@
 // ============================================================================
 
 import type { ModelAuthFailureMarker, ModelQuotaFailureMarker, ModelUnavailableMarker, ModelUsageLimitFailureMarker } from '../../shared/contract/model';
-import { hasInsufficientBalanceSignal } from '../../shared/utils/providerError';
+import { hasInsufficientBalanceSignal, providerResponse } from '../../shared/utils/providerError';
 import { detectUsageLimit } from '../../shared/utils/usageLimitDetection';
 import { getModelErrorStatus } from '../../shared/modelErrorDiagnostics';
 
@@ -216,9 +216,11 @@ function classifyAvailabilityFailure(error: unknown): AvailabilityFailure | unde
  * A parameter, resource path or quoted example is not a model identifier. */
 function missingModel(error: unknown, status: number | undefined): boolean {
   const record = error as { code?: unknown; error?: { code?: unknown } } | null;
-  const code = record?.error?.code ?? record?.code;
+  const response = providerResponse(getMessage(error));
+  const code = record?.error?.code ?? record?.code ?? response.code;
+  status ??= response.status;
   if (code === 'model_not_found' || code === 'model_deprecated') return true;
-  const words = getMessage(error).trim().toLowerCase().split(/\s+/);
+  const words = response.message.trim().toLowerCase().split(/\s+/);
   if (words[0] === 'the') words.shift();
   if (words[0] === 'unsupported' && words[1]?.split(':')[0] === 'model') return status === 400;
   if (!['model', 'engine', 'deployment'].includes(words.shift() ?? '')) return false;
@@ -227,7 +229,7 @@ function missingModel(error: unknown, status: number | undefined): boolean {
   for (const offset of [0, 1]) {
     const rest = words.slice(offset);
     if (rest[0] === 'is' || rest[0] === 'was') rest.shift();
-    const predicate = rest.join(' ').split(/[.:,;]/, 1)[0];
+    const predicate = rest.join(' ').split(' or ', 1)[0].split(/[.:,;]/, 1)[0];
     if (predicates.includes(predicate)) return true;
   }
   return false;

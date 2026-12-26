@@ -130,5 +130,8 @@ it('binds negation and requests to an action', () => {
   expect(backgroundPreferenceOf('请把识别结果放后台运行')).toBe('requested');
   expect(backgroundPreferenceOf('请不用翻译直接放后台运行')).toBe('requested');
   expect(backgroundPreferenceOf('请解释什么叫后台任务')).toBeNull();
+  expect(backgroundPreferenceOf('派一个后台任务')).toBe('requested');
+  expect(backgroundPreferenceOf('用后台任务生成 report.docx')).toBe('requested');
+  expect(backgroundPreferenceOf('不要把这个任务放到后台')).toBe('refused');
   expect(backgroundPreferenceOf('请不要在后台运行')).toBe('refused');
 });

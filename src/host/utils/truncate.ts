@@ -66,7 +66,8 @@ function hasErrorEvent(tail: string): boolean {
         return !count || !Number.isFinite(Number(count)) || Number(count) > 0;
       }
       if (field === 'exit' && fields[index + 1] === 'code') return Number(fields[index + 2]) !== 0;
-      return ['exception', 'fatal', 'traceback', 'panic'].includes(field);
+      return field.endsWith('error') || field.endsWith('exception')
+        || ['fatal', 'traceback', 'panic', 'panicked'].includes(field);
     });
   });
 }

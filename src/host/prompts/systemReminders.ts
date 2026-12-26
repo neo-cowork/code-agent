@@ -509,11 +509,14 @@ function isBackgroundClauseNegated(message: string, matchIndex: number): boolean
   const clause = message.slice(0, matchIndex).split(/[，,。.;；!！?？\n]/).pop()?.trim() ?? '';
   if (englishNegation.test(clause)) return true;
   const words = wordsOf(clause);
-  if (words.some((word) => negations.has(word))) {
-    // Scope the modifier to the nearest action. An earlier instruction
-    // followed by another verb doesn't veto that verb.
-    const last = words.at(-1);
-    return last !== undefined && (negations.has(last) || words[0] === '别' || words[1] === '别');
+  const modifier = words.findLastIndex((word) => negations.has(word));
+  if (modifier !== -1) {
+    // A direct object can separate a prohibition from the action. Only a
+    // complete preceding predicate followed by a new action resets its scope.
+    const predicate = words.slice(modifier + 1);
+    const transition = predicate.at(-1) === '直接' && predicate.length > 1
+      && words[modifier] === '不用' && !predicate.includes('把');
+    return !transition;
   }
   // Resolve competing segmentations e.g. 小区 + 别 vs 小 + 区别.
   if (clause.endsWith('别')) {
@@ -527,8 +530,11 @@ function hasExplicitBackgroundRequest(message: string): boolean {
   for (const m of message.matchAll(EXPLICIT_BACKGROUND_REQUEST_RE)) {
     // An isolated noun phrase is a topic. Require an action governing it.
     if (m[0].replaceAll(' ', '') === '后台任务') {
-      const before = message.slice(0, m.index).trimEnd();
-      if (!/(?:开|创建|启动|作为|设为|转为|交给)(?:一个|个)?$/.test(before)) continue;
+      const before = message.slice(0, m.index).split(/[，,。.;；!！?？\n]/).pop()?.trim() ?? '';
+      const frame = wordsOf(before.startsWith('请') ? before.slice(1) : before);
+      if (['一个', '个'].includes(frame.at(-1) ?? '')) frame.pop();
+      const verb = frame.at(-1);
+      if (!verb || !['开', '创建', '启动', '作为', '设为', '转为', '交给', '派', '用', '安排'].includes(verb)) continue;
     }
     if (!isBackgroundClauseNegated(message, m.index ?? 0)) return true;
   }

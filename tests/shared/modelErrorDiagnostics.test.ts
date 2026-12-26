@@ -209,6 +209,7 @@ describe('auth_failed / quota_exhausted（2026-08-30 欠费卡死批）', () => 
 });
 
 it('preserves retryable gateway status over diagnostic prose', () => {
+  expect(classifyModelErrorMessage('X API (503): unavailable')?.code).toBe('upstream_unavailable');
   for (const message of ['account balance is sufficient', 'previous unauthorized request recovered']) {
     expect(classifyModelErrorMessage(message, 503)).toMatchObject({ code: 'upstream_unavailable', retryable: true });
   }
