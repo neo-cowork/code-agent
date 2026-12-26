@@ -127,3 +127,88 @@ The final focused run used `npm run verify:browser-runtime` and `npx playwright 
 Final ESLint over all changed TS/TSX files exited 0 with no diagnostics. The two main Vitest suites passed 181 tests across ten files. The restored-boundary rerun passed both collector tests.
 
 证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime
+
+## Rework r1 (2026-12-26)
+
+Started at fetched PR #5405 tip `59ff353aa3999694bdd397d8abf8e670e8a5d542`. The original main baseline above is unchanged. Both review items were accepted.
+
+- I1. The provider still gets the image envelope. Request lookups skip it during compact repair, streaming, vision preflight, hint removal, artifact routing, adaptive estimation and cron snapshot detection. Model decisions filter it before computing capabilities and strategy intent. The reloaded context test checks both the transmitted PNG and the compact retry request.
+- I2. Every vision projection checks the open file size against both budgets before allocation. It checks format endings and uses Sharp for bounded decoding, including pixel data. Replacing a persisted file with invalid or excessive content yields no model blocks on two successive projections.
+
+## 验收条件对照
+
+> ① `SubagentResult` carries deduplicated, boundary-validated image references produced by subagents/delegated roles (screenshots and generated images inside workspace/artifact dirs), persisted to parent session history.
+
+Passed. The executor, collector and SessionRepository.runtimeState suites cover deduplication, containment, managed screenshots and parent history. See the targeted Vitest command below.
+
+> ② When the parent model supports vision, returned images are passed so the parent model can inspect them during synthesis; the parent UI renders image previews that survive session reload.
+
+Passed. contextAssembly checks the provider-facing bytes and the vision capability guard. toolCallDisplay.subagentImages checks previews. The initial browser reload evidence above remains applicable. See the targeted Vitest command below.
+
+> ③ Reverse check: subagent runs with no images or with out-of-bounds image paths attach zero images and emit zero errors.
+
+Passed. The executor and collector exercise empty results, missing files, sibling paths and escaping symlinks. See the targeted Vitest command below.
+
+> ④ Automated tests cover ①–③ through the real `SubagentExecutor` / result-collector production path (plus renderer preview test). Reverse mutation: bypass boundary validation or strip `images` propagation on a backed-up copy, run vitest to paste raw red lines, restore from backup, and rerun to green.
+
+Passed. See the original backed-up containment mutation above and the r1 negative controls below. See the targeted Vitest command below.
+
+> ⑤ Expected gain: Screenshots and charts produced by subagents appear directly in the parent conversation and can be visually summarized by the parent model, proven by executor, persistence, and UI preview tests.
+
+Passed at the model input and preview boundaries. No live model quality evaluation was performed. See the targeted Vitest command below.
+
+## 反向变异
+
+I saved copies of the original retry, decision and projection implementations, ran the new tests on unchanged production code, restored the copies and applied the fixes. The corrupt pixel-stream case was added after this negative control. The original containment mutation and restored run are preserved above.
+
+```text
+npx vitest run --maxWorkers=2 tests/unit/agent/{contextAssembly,subagentResultImages}.test.ts tests/unit/model/{adaptiveRouter,modelDecision}.test.ts -t 'delegated|omits .* images on every projection'
+ FAIL  tests/unit/model/adaptiveRouter.test.ts > ignores delegated images when estimating request complexity
+AssertionError: expected { level: 'complex', score: 80, …(1) } to deeply equal { level: 'simple', score: 20, …(1) }
+ FAIL  tests/unit/model/modelDecision.test.ts > automatic vision route availability > keeps automatic routing tied to the request after delegated images arrive
+AssertionError: expected 'strategy-vision' to be 'strategy-fast' // Object.is equality
+ FAIL  tests/unit/agent/contextAssembly.test.ts > ContextAssembly.buildModelMessages() > projects reloaded delegated images only for a vision-capable model (true)
+AssertionError: expected '[{"type":"text","text":"Image returne…' to contain 'Summarize the delegated chart'
+ FAIL  tests/unit/agent/subagentResultImages.test.ts > subagent result images > omits truncated images on every projection
+ FAIL  tests/unit/agent/subagentResultImages.test.ts > subagent result images > omits excess bytes images on every projection
+ FAIL  tests/unit/agent/subagentResultImages.test.ts > subagent result images > omits excess width images on every projection
+AssertionError: expected 2 to be +0 // Object.is equality
+      Tests  6 failed | 1 passed | 148 skipped (155)
+```
+
+## Acceptance self-check
+
+```text
+npx vitest run --maxWorkers=2 tests/unit/agent/{subagentExecutor.contextCompression,subagentResultImages,contextAssembly,visionPreflight,inference.modelDecision}.test.ts tests/unit/renderer/toolCallDisplay.subagentImages.test.tsx tests/unit/services/SessionRepository.runtimeState.test.ts tests/unit/model/{modelDecision,adaptiveRouter,modelRouterPolicy,aiSdkAdapterSystemPrompt}.test.ts tests/unit/tools/modules/multiagent/task.test.ts
+ Test Files  12 passed (12)
+      Tests  311 passed (311)
+
+npm run typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+exit 0
+
+npx eslint $(git diff --name-only HEAD -- '*.ts')
+✖ 5 problems (0 errors, 5 warnings)
+exit 0
+
+node scripts/host-chinese-error-ratchet.mjs && node scripts/check-design-system.mjs && node scripts/attention-budget-ratchet.mjs
+[host-chinese-error-ratchet] ✓ 等于基线，通过（未新增）
+✓ 设计系统门通过
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+
+npm run gates:fast
+▶ gates:fast inputs
+✗ gates:fast FAILED: FAIL: private inputs missing. receipt=46fea9d2-ab82-4eb2-b4fa-d9627b88a97b
+```
+
+ESLint ran before the code commits over the full r1 TypeScript diff. All five non-null assertion warnings are on unchanged lines in converter.ts. The executor remains 1,164 lines. No event schema or excluded files changed.
+
+Cloud lacks `code-agent-private-archive/eval`. The mandatory input check stopped before the provider, private casebank, src-typecheck, shell, no-direct-app-exec, commit-checks, vitest, package-typechecks, tests-typecheck, shared-host-boundary and user-visible-leak stages. The standalone checks above ran independently. PR #5405 remains a draft for downstream checks.
+
+## 任务书缺什么、我假设了什么
+
+- Oversized or undecodable files keep their history reference for the UI. The model skips them without changing the original file. A missing Sharp runtime also skips the attachment. The byte and edge limits come from `VISION_IMAGE`.
+- This round changes only host logic and unit tests. No new browser run was required. The original Playwright results above apply to the unchanged renderer. No mini-only commands were run under the Build environment instructions.
+- Used the repository Cloud bootstrap with registry replacement after the default npm install stalled. The native SQLite smoke test passed.
+
+证据档位：static-contract + hermetic-protocol + fault-injection
