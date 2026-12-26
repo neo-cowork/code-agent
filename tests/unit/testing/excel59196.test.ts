@@ -98,14 +98,14 @@ describe('59196 isolated Excel benchmark', () => {
 
   it.each([
     ['missing artifact', () => undefined, 'missing-artifact'],
-    ['wrong file', (book: ExcelJS.Workbook) => { solve(book); return 'wrong.xlsx'; }, 'missing-artifact'],
+    ['wrong file', (book: ExcelJS.Workbook): string => { solve(book); return 'wrong.xlsx'; }, 'missing-artifact'],
     ['unmodified input', () => 'result.xlsx', 'wrong-values'],
-    ['wrong sheet', (book: ExcelJS.Workbook) => {
+    ['wrong sheet', (book: ExcelJS.Workbook): string => {
       solve(book);
       book.getWorksheet('Sheet1')!.name = 'Other';
       return 'result.xlsx';
     }, 'wrong-sheet'],
-    ['outside target', (book: ExcelJS.Workbook) => {
+    ['outside target', (book: ExcelJS.Workbook): string => {
       solve(book);
       book.getWorksheet('Sheet1')!.getCell('D3').value = 999;
       return 'result.xlsx';
