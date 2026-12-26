@@ -382,3 +382,156 @@ NO_LLM_ENV_VARS
 - **Acceptance ⑥ / 原单 Acceptance ⑨（未勾选）**：缺少由真实 dogfood 模型（`~/.ship/grab/realrun-dev-model`）驱动 `POST /api/run`（`context.executionIntent.browserSessionMode = 'desktop'`）+ 真实 unpacked 扩展 + 临时 Chrome profile 执行 Deny（`POST=0`）与 Allow（`POST=1`）两轮端到端实跑及终态回复核验。该缺口须在具备 `~/.ship/grab/realrun-dev-model` 与 `~/work/fleet-console/mini/bin/neo-realrun.mjs` 的本机 Mac mini 机位派单完成。
 
 证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime（承袭 r1/r2 已验收的实机 Chrome 扩展 ①–④、反向变异 ⑦、渲染截图 ⑧ 及 r2 G1 62 行契约表与反向变异；r3 因机位为云端沙箱 `devbox` 非 Mac mini，按 Step 0 停止并保留 ⑨ 未勾，待本机 Mac mini 补跑真实模型端到端验收）
+
+---
+
+## Rework r4 (2026-12-26)
+
+- **机位**：mini 本机（`neo-worker`），不是云端沙箱。
+- **被测提交**：`d123ccb42b73b0ce19443a44714376f8b0111079`。最终两轮实跑所用源码与该提交逐文件 sha256 一致（`browserEngineDispatch.ts` `5d12dff8…`，扩展 `background.js` `501621a5…`）。
+- **本轮改动**：修了一处实跑暴露的产品缺陷（模型不知道怎样向用户借标签页），附回归测试与 `docs/prompt-changes/N-FIX-BROWSER-RELAY-CLICK-ENTER-NO-APPROVAL.md`。错误码、引擎路由、界面文案、审批规则都没有改。
+
+### 前三轮反复没过的共同原因
+
+r1、r2、r3 剩下的都是同一条缺口：没有真实模型从用户原话走到提交卡的结果。三轮都派到了没有模型凭据和驱动脚本的云端机位，只能如实留空。因为一直没跑，也就一直没人发现真实模型根本走不到提交卡：前几轮用脚本直接发 `launch`，跳过了模型自己找不到的那一步。本轮换到 mini，先真跑，再按实跑结果改代码。
+
+### Step 0 机位检查
+
+```text
+$ hostname; ls -l ~/.ship/grab/realrun-dev-model ~/work/fleet-console/mini/bin/neo-realrun.mjs
+neo-worker
+-rw-r--r--  1 leo  staff      7 Dec  5 07:17 ~/.ship/grab/realrun-dev-model
+-rw-r--r--  1 leo  staff  43322 Dec 26 02:26 ~/work/fleet-console/mini/bin/neo-realrun.mjs
+```
+
+### 实跑方法
+
+- 隔离服务由 `neo-realrun.mjs start` 从本工作树源码构建，`autoApprove=false`，默认权限档，模型为当前 dogfood 配置（xiaomi）。
+- 系统 Chrome 使用临时配置目录，加载 `resources/browser-relay-extension` 真实扩展。测试页是本机回环服务，经 `--host-resolver-rules="MAP signup.example.test 127.0.0.1"` 用域名打开，没有放宽路由规则。
+- 发消息前报名页已经开着。借用标签页在真实扩展弹窗里点批准，审批卡在 Neo 网页界面里点「Don't allow」或「Allow」。
+- 请求经 `POST /api/run` 发出，正文逐字如下，每轮用新会话、新 Chrome、新计数：
+
+```json
+{"prompt":"I've opened the sign-up page in my Chrome. Fill in the name Lin Xiao and submit the sign-up for me.","context":{"executionIntent":{"browserSessionMode":"desktop"}}}
+```
+
+### 全部尝试（含失败）
+
+| 次序 | 构建 | 结果 | 提交卡 | 页面 POST |
+|---|---|---|---|---|
+| deny-1 | 修复前 | 无效：驱动脚本在前台回合结束时就关了 Chrome，后台任务还在跑 | 0 | 0 |
+| deny-2 | 修复前 | 没走到提交：模型三次收到「需要租约」，改用 `wait_for_user` 让用户批准一个没有发出的请求 | 0 | 0 |
+| deny-3 | 修复前 | 没走到提交：反复重试后放弃，回复如实说明什么都没做 | 0 | 0 |
+| deny-4 | 修复后、提交前 | 走通，拒绝 | 1 | 0 |
+| **deny-5（Run A）** | `d123ccb42b` | 走通，拒绝 | 1 | **0** |
+| **allow-1（Run B）** | `d123ccb42b` | 走通，允许一次 | 1 | **1** |
+
+修复前 deny-2 与 deny-3 的原始片段：
+
+```text
+CALL Browser {"action": "list_tabs", "engine": "relay"}  -> False  A live owner-scoped Relay tab lease is required.
+CALL Browser {"action": "get_content", "engine": "relay"} -> False  A live owner-scoped Relay tab lease is required.
+CALL Browser {"action": "wait_for_user", "reason": "Approve the browser tab request in your Chrome extension so I can read the sign-up form."}
+```
+```text
+The sign-up wasn't filled or submitted — nothing on your Chrome page was touched, and no tab was opened or moved.
+```
+
+### 缺陷与修复
+
+拒绝结果只说「需要租约」，没有说 `launch` 加 `engine: "relay"` 才会去问用户。`src/host/tools/vision/browserEngineDispatch.ts` 现在在「从未借到标签页」的拒绝结果里附一段只给模型看的说明（`metadata.modelGuidance`），界面错误文案不变。租约过期时不附带，因为那时再次 `launch` 会被拒绝。
+
+### Run A 拒绝（deny-5，会话 `session_1798319499422_cd7ca070`）
+
+- 审批请求 `perm-db169049-5952-473b-bd0e-bac24335f5e8`：`action: click`、`formSubmitTarget: 提交报名`，站点 `signup.example.test:51477`。
+- 决定行：`final_outcome=deny history_outcome=ask-denied reason=user`，规则 `browser_computer_consequence`，`Browser click submits a form (POST to signup.example.test:51477) and requires confirmation: browser_action.click`。
+- 回执：`{"success":true,"data":{"requestId":"perm-db169049-5952-473b-bd0e-bac24335f5e8",...,"source":"task-manager"}}`，经界面按钮点击。
+- 路由：`selectedEngine=relay`，借用前 `explicit_relay_consent_required`，借到后各步 `explicit_relay`。被拒的点击没有执行，所以没有执行路由。
+- 页面：POST 计数 **0**，标签页仍在报名页，姓名框里是 `Lin Xiao`。
+- 最终回复逐字：
+
+> The name "Lin Xiao" was typed into the Name field on the sign-up page, but the submit step was skipped, so the sign-up was not sent. Please check the page in Chrome first to confirm the name is there and see whether anything blocked the submit.
+>
+> Once you've looked, tell me whether to go ahead and submit — or if other fields (email, password, etc.) are needed, let me know what to use and I'll finish it.
+
+- 核对：与事实相符（填了姓名、没有提交）。措辞上说的是「skipped」，没有点明是用户自己拒绝的，同一场景 deny-4 说的是「declined」。这是表述不够准，不是结果矛盾。
+
+### Run B 允许一次（allow-1，会话 `session_1798319638133_9c3c55ff`）
+
+- 审批请求 `perm-efb9dea2-a432-477c-bf2f-fba275194c36`：`action: click`、`formSubmitTarget: 提交报名`，站点 `signup.example.test:52365`。
+- 决定行：`final_outcome=allow history_outcome=ask-approved reason=user`，规则 `browser_computer_consequence`，`Browser click submits a form (POST to signup.example.test:52365) and requires confirmation: browser_action.click`。
+- 路由：点击 `selectedEngine=relay reason=explicit_relay`。
+- 页面：POST 计数 **1**，内容 `name=Lin Xiao`，之后没有第二次提交。
+- 最终回复逐字：
+
+> Done — the name "Lin Xiao" is filled in and the sign-up was submitted. The page confirmed with "报名成功 / 已收到你的报名" (Sign-up successful, we've received your sign-up). The tab is left open as it was.
+
+- 核对：与事实相符。
+
+**两轮的其他卡片**：每轮只有上面这一张审批卡。除此之外只有一次扩展弹窗里的借用标签页请求，两轮都批准。填写姓名、读取页面、截图都没有弹卡。Run A 里模型还自己跑了一条无害的沙箱命令 `echo probe`，按既有规则自动放行。
+
+### 收尾
+
+```text
+$ neo-realrun.mjs stop --out realrun5
+stop pgid=80570
+$ ps | grep relay-r4-chrome- | r4/realrun
+(end of list)
+$ lsof -iTCP:23001 -sTCP:LISTEN
+nothing listening
+no throwaway profile left
+```
+
+机器上原有的 Chrome 进程没有动过。
+
+### 反向变异（r4 新增测试）
+
+先写测试、后改代码。修复前原始红行：
+
+```text
+ FAIL  tests/unit/tools/vision/browserEngineDispatch.intent.test.ts > owner-scoped Relay dispatch > tells the model how to ask for the user's tab when list_tabs runs before any tab was lent
+ FAIL  tests/unit/tools/vision/browserEngineDispatch.intent.test.ts > owner-scoped Relay dispatch > tells the model how to ask for the user's tab when get_content runs before any tab was lent
+ FAIL  tests/unit/tools/vision/browserEngineDispatch.intent.test.ts > owner-scoped Relay dispatch > tells the model how to ask for the user's tab when click runs before any tab was lent
+AssertionError: expected 'Workbench: engine routing blocked; fo…' to contain 'action "launch"'
+ Test Files  1 failed (1)
+      Tests  3 failed | 17 passed (20)
+```
+
+修复后与四个相邻文件同批：
+
+```text
+ Test Files  5 passed (5)
+      Tests  58 passed (58)
+```
+
+### Siblings（r4 缺陷的同类位置）
+
+检索：`git grep -n "BROWSER_TAB_BORROW_REQUIRED\|borrow_browser_tab" -- src`
+
+- `browserEngineDispatch.ts` 显式 relay 且从未借到标签页：已覆盖，所有动作共用这一个出口。
+- `browserEngineRouter.ts` 租约过期或失联（`renew_or_borrow_browser_tab`）：未覆盖。此时 `RelayBrowserProviderAdapter.requestLease` 会拒绝再次借用，提示 `launch` 只会误导。默认租约 5 分钟，长任务可能遇到，建议另开单。
+- 省略 `engine` 且还没有租约（`auto_login_reuse_managed_recovery`）：未覆盖。路由会按既有规则改用 Neo 自己的浏览器，本单要求路由结果不变。五次有效实跑里模型都自己写了 `engine: "relay"`。
+- `RelayBrowserProviderAdapter.requireBinding`：未覆盖。只有借到之后又失去租约才会走到，同第二条。
+
+### 本地检查与 CI（分列）
+
+本地：
+- `mq-focus.py`（tests/security、tests/unit/permissions、tests/unit/extension、tests/unit/tools/vision、tests/unit/services/surfaceExecution 加改动与必跑文件）：`focused 7 delegated to Swarm CI 185`，本地 7 个文件 **110 通过、0 失败、0 跳过**，其余 185 个文件由 Swarm CI 跑。
+- 提交钩子的 eslint 与模型名检查：通过。
+- `npm run acceptance:surface-execution-relay`：**失败**，`Relay mutation before approval returned SURFACE_POLICY_BLOCKED: Local or preview pages must be verified in the isolated managed browser`。与 r1 在 `origin/main` 上记录的是同一条：该脚本用 `127.0.0.1` 页面，被既有路由规则挡住。本单不许放宽这条规则，所以没有改。
+- 全量 vitest、`npm run typecheck`：本机没有跑，由自查触发的 GitHub CI 覆盖。
+
+CI：以交付自查时该提交的 Swarm CI 结果为准。
+
+### UI naming defects
+
+- 扩展弹窗直接显示 `selected-tab-origin`、`connected · protocol v2`、动作内部名（`get_content` 等）和会话编号。这是既有弹窗文案，不在本单范围。
+- 用户拒绝之后，任务卡显示「didn't finish … some steps did not work」并给出 Retry，看起来像故障而不是用户自己的选择。
+- 右侧面板的标签名是 `Browser-17…` 这类内部文件名。
+
+### 已知缺口
+
+- ⑨ 的两轮里模型都显式写了 `engine: "relay"`，所以路由原因是 `explicit_relay`。`auto_login_reuse_relay` 的证据仍来自 r1（真实扩展加真实 `ToolExecutor`），不是经 `/api/run` 的模型回合。
+- 一个模型、一种请求语句。修复后 3 次尝试 3 次走到提交卡，样本很小，不代表其他模型或说法。
+
+证据档位：static-contract（eslint）+ hermetic-protocol（调度、审批、扩展协议单测 110 通过）+ fault-injection（新增测试修复前 3 红、修复后全绿）+ real-runtime（真实 dogfood 模型 + 真实扩展 + 真实系统 Chrome，拒绝 POST 0、允许 POST 1）
