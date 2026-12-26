@@ -5,6 +5,8 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testi
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ProjectTrustConfirmCard } from '../../../src/renderer/components/features/chat/ProjectTrustConfirmCard';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { clearFailedSend, mergeFailedSendOutbox, recordFailedSend } from '../../../src/renderer/stores/failedSendOutbox';
+import { useSidebarSessionStates } from '../../../src/renderer/hooks/useSidebarSessionStates';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { useMessageActionStore } from '../../../src/renderer/stores/messageActionStore';
 import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
@@ -53,15 +55,41 @@ beforeEach(() => {
   }] });
   mocks.detail.mockResolvedValue(detail);
   mocks.update.mockResolvedValue(detail);
-  mocks.domain.mockResolvedValue({});
+  mocks.domain.mockResolvedValue({ canonicalRealpath: '/repo/reselected' });
 });
 afterEach(() => {
   cleanup();
+  clearFailedSend('session-a');
   useMessageActionStore.getState().unregister();
   useSessionStore.setState({ currentSessionId: null, sessions: [], messages: [] });
 });
 
 describe('ProjectTrustConfirmCard rejection recovery', () => {
+  it('restores the confirmation failure and sidebar error from the outbox', async () => {
+    useSessionStore.setState({ currentSessionId: 'session-a' });
+    recordFailedSend('session-a', messages[0]!, messages[1]!);
+    mocks.confirm.mockResolvedValue({ confirmed: false, reason: 'identity_changed', folderName: 'notes' });
+    const copy = languages.en.turnCard.projectTrustConfirm;
+    const expected = copy.reasons.identity_changed.replace('{name}', 'notes');
+    const first = render(<ProjectTrustConfirmCard node={node} />);
+    fireEvent.click(screen.getByRole('button', { name: copy.button }));
+    await screen.findByText(expected);
+    expect(localStorage.getItem('neo-failed-send-outbox:session-a')).toContain('identity_changed');
+    first.unmount();
+    const restored = mergeFailedSendOutbox('session-a', [], []);
+    const restoredNode = projectTurns(restored, 'session-a', false).turns.flatMap((turn) => turn.nodes)
+      .find((item) => item.messageId === 'trust-error' || item.id.startsWith('trust-error'))!;
+    function SidebarStatus() {
+      return <span>{useSidebarSessionStates()['session-a']?.status}</span>;
+    }
+    render(<><ProjectTrustConfirmCard node={restoredNode} /><SidebarStatus /></>);
+    expect(screen.getByText(expected)).toBeTruthy();
+    expect(screen.getByRole('button', { name: copy.reselect })).toBeTruthy();
+    expect(screen.getByText('error')).toBeTruthy();
+    act(() => clearFailedSend('session-a', 'original-client-id'));
+    expect(screen.queryByText('error')).toBeNull();
+  });
+
   it.each(['zh', 'en'] as const)('renders a distinct plain sentence for every reason in %s', async (language) => {
     useAppStore.setState({ language });
     const copy = languages[language].turnCard.projectTrustConfirm;

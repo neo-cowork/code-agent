@@ -141,7 +141,7 @@ export function recordFailedSend(sessionId: string, user: Message, error: Messag
 export function updateFailedSendReason(
   sessionId: string,
   clientMessageId: string,
-  metadata: { sendFailureKind: string; sendFailureFolderName?: string },
+  metadata: { sendFailureKind: string; sendFailureFolderName?: string; sendFailureAfterConfirmation: boolean },
 ): void {
   const entries = read(sessionId);
   if (!entries?.some((entry) => entry.user.id === clientMessageId)) return;

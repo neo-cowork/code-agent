@@ -82,7 +82,7 @@ export function ProjectTrustConfirmCard({ node, sessionId }: {
   const presetReason = typeof storedReason === 'string' && Object.hasOwn(copy.reasons, storedReason)
     ? storedReason as FailureReason
     : undefined;
-  const presetMissing = presetReason === 'source_missing';
+  const presetMissing = presetReason === 'source_missing' && !node.metadata?.sendFailureAfterConfirmation;
   const presetFolder = typeof node.metadata?.sendFailureFolderName === 'string'
     ? node.metadata.sendFailureFolderName
     : undefined;
@@ -111,7 +111,7 @@ export function ProjectTrustConfirmCard({ node, sessionId }: {
     confirming.current = true;
     setState('confirming');
     const fail = (reason: FailureReason, folderName?: string) => {
-      const metadata = { sendFailureKind: reason, sendFailureFolderName: folderName };
+      const metadata = { sendFailureKind: reason, sendFailureFolderName: folderName, sendFailureAfterConfirmation: true };
       if (anchorSessionId && retryClientMessageId) {
         updateFailedSendReason(anchorSessionId, retryClientMessageId, metadata);
       }
