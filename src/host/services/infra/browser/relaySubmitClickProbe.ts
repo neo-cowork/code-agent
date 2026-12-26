@@ -21,8 +21,8 @@ interface RelaySubmitProbeRouteContext {
   ownerBoundSourceTargetRef: unknown;
   route: {
     recovery?: {
-      reason?: string;
-    };
+      reason?: string | null;
+    } | null;
   };
 }
 
