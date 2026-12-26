@@ -491,7 +491,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
               data-iact-send={text}
               onClick={() => dispatchIactSend(text)}
               className="group inline-flex items-center gap-0.5 px-0.5 rounded text-accent-accessible font-medium underline decoration-dotted decoration-[rgba(45,212,191,0.45)] underline-offset-4 hover:bg-primary-500/10 hover:decoration-solid transition-colors cursor-pointer"
-              title="点击发送"
+              title={t.messageActions.send}
             >
               {children}
               <Send className="w-[11px] h-[11px] opacity-0 group-hover:opacity-[0.55] transition-opacity" />
@@ -509,7 +509,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
                 window.dispatchEvent(new CustomEvent('iact:add', { detail: text }));
               }}
               className="inline-flex items-center gap-1 px-1.5 py-0.5 mx-0.5 rounded-md bg-amber-500/10 text-badge-warning hover:bg-amber-500/20 hover:text-badge-warning border border-badge-warning/20 hover:border-badge-warning/40 transition-all cursor-pointer text-sm font-medium"
-              title="点击填入输入框"
+              title={t.messageActions.fill}
             >
               {children}
               <PenLine className="w-3 h-3 opacity-60" />
@@ -596,7 +596,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
               type="button"
               onClick={() => { navigator.clipboard.writeText(text); }}
               className="text-badge-info hover:text-badge-info underline underline-offset-2 cursor-pointer font-mono text-[0.95em]"
-              title={`点击复制 ${text}`}
+              title={t.messageActions.copy.replace('{text}', () => text)}
             >
               {children}
             </button>
@@ -618,7 +618,7 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
               href={href}
               onClick={(e) => { e.preventDefault(); handlePreviewHtml(htmlPreviewPath); }}
               className="inline-flex items-center gap-1 text-accent-accessible hover:text-accent-accessible underline underline-offset-2 cursor-pointer"
-              title="点击预览"
+              title={t.messageActions.preview}
             >
               {children}
               <Play className="w-3 h-3 opacity-60 text-badge-info" />

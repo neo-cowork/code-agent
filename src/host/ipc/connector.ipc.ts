@@ -24,6 +24,7 @@ import type { DomainRouteHandlers } from '../../shared/ipc/domainRoutes';
 import { ConnectorSchemas, type ConnectorDomainRequest } from '../../shared/ipc/schemas/connector';
 import { defineDomainRoutes, installDomainRoutes } from './domainRoutes/registry';
 import { getConnectorRegistry } from '../connectors';
+import type { Connector, ConnectorStatus } from '../connectors/base';
 import { ConnectorAuth } from '../connectors/oauth/connectorAuth';
 import { ConnectorOAuthStore } from '../connectors/oauth/connectorOAuthStore';
 import { getGoogleCalendarOAuthClientSecret } from '../connectors/oauth/googleCalendarOAuth';
@@ -133,11 +134,11 @@ export function serializeConnectorStatuses(statuses: ConnectorStatusSummary[]): 
   return JSON.stringify(normalizeConnectorStatuses(statuses));
 }
 
-async function handleListStatuses(): Promise<ConnectorStatusSummary[]> {
+async function handleListStatuses(checked?: { connector: Connector; status: ConnectorStatus }): Promise<ConnectorStatusSummary[]> {
   const connectors = getConnectorRegistry().list()
     .filter((connector) => connector.id !== MAILBOX_CONNECTOR_ID);
   return Promise.all(connectors.map(async (connector) => {
-    const status = await connector.getStatus();
+    const status = checked?.connector === connector ? checked.status : await connector.getStatus();
     return {
       id: connector.id,
       label: connector.label,
@@ -278,9 +279,29 @@ async function handleOpenCalendarSettings(): Promise<{ opened: boolean }> {
   return { opened: await openEnvSettings('calendars') };
 }
 
+type BroadcastConnectorStatuses = (statuses?: ConnectorStatusSummary[]) => Promise<void>;
+
+async function runConnectorPermissionAction(
+  connector: Connector,
+  action: 'probe_access' | 'repair_permissions',
+  broadcast: BroadcastConnectorStatuses,
+): Promise<ConnectorStatusSummary[]> {
+  let statuses: ConnectorStatusSummary[] | undefined;
+  try {
+    await executeConnectorAction(connector, action);
+    // Calendar has already read the shell during this click. Reuse the result for both consumers.
+    const status = connector.id === 'calendar' ? connector.getCachedStatus?.() : undefined;
+    if (status) statuses = await handleListStatuses({ connector, status });
+  } finally {
+    lastConnectorStatusSnapshot = '';
+    await broadcast(statuses);
+  }
+  return statuses ?? handleListStatuses();
+}
+
 async function handleProbeConnector(
   connectorId: string | undefined,
-  broadcast: () => Promise<void>,
+  broadcast: BroadcastConnectorStatuses,
 ): Promise<ConnectorStatusSummary[]> {
   if (!connectorId) {
     throw new Error('connectorId is required');
@@ -291,14 +312,7 @@ async function handleProbeConnector(
     throw new Error(`Unknown connector: ${connectorId}`);
   }
 
-  try {
-    await executeConnectorAction(connector, 'probe_access');
-  } finally {
-    lastConnectorStatusSnapshot = '';
-    await broadcast();
-  }
-
-  return handleListStatuses();
+  return runConnectorPermissionAction(connector, 'probe_access', broadcast);
 }
 
 async function handleDisconnectConnector(
@@ -356,7 +370,7 @@ async function handleRemoveConnector(
 async function handleRepairConnectorPermission(
   getConfigService: () => ConfigService | null,
   connectorId: string | undefined,
-  broadcast: () => Promise<void>,
+  broadcast: BroadcastConnectorStatuses,
 ): Promise<ConnectorStatusSummary[]> {
   const next = getEnabledNativeConnectorIdsAfterPermissionRepair({
     connectorId,
@@ -375,14 +389,7 @@ async function handleRepairConnectorPermission(
     throw new Error(`Unknown connector: ${connectorId}`);
   }
 
-  try {
-    await executeConnectorAction(connector, 'repair_permissions');
-  } finally {
-    lastConnectorStatusSnapshot = '';
-    await broadcast();
-  }
-
-  return handleListStatuses();
+  return runConnectorPermissionAction(connector, 'repair_permissions', broadcast);
 }
 
 async function handleOpenConnectorApp(connectorId: string | undefined): Promise<{ opened: boolean; app?: string }> {
@@ -735,8 +742,9 @@ async function handleConnectorOAuthCancelConnect(
 
 async function pollAndBroadcastConnectorStatuses(
   getMainWindow: () => AppWindow | null,
+  checkedStatuses?: ConnectorStatusSummary[],
 ): Promise<void> {
-  const statuses = await handleListStatuses();
+  const statuses = checkedStatuses ?? await handleListStatuses();
   const nextSnapshot = serializeConnectorStatuses(statuses);
   if (nextSnapshot === lastConnectorStatusSnapshot) {
     return;
@@ -785,7 +793,7 @@ export function stopConnectorStatusWatcher(): void {
 
 interface ConnectorRouteCtx {
   getConfigService: () => ConfigService | null;
-  broadcast: () => Promise<void>;
+  broadcast: BroadcastConnectorStatuses;
 }
 
 /**
@@ -948,7 +956,7 @@ export function registerConnectorHandlers(
 ): void {
   ensureConnectorStatusWatcher(getMainWindow);
 
-  const broadcast = () => pollAndBroadcastConnectorStatuses(getMainWindow);
+  const broadcast: BroadcastConnectorStatuses = (statuses) => pollAndBroadcastConnectorStatuses(getMainWindow, statuses);
 
   installDomainRoutes(ipcMain, connectorRoutes, { getConfigService, broadcast });
 }

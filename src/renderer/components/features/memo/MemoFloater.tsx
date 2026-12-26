@@ -1,3 +1,4 @@
+import { NEW_CONVERSATION_PLACEHOLDER } from '@shared/i18n/storedLabels';
 // ============================================================================
 // MemoFloater - 全局热键唤起的快速输入浮窗
 // 监听 Tauri 事件：memo:activate, memo:new_chat, memo:paste_context
@@ -32,7 +33,7 @@ export const MemoFloater: React.FC = () => {
   }, []);
 
   const handleNewChat = useCallback(async () => {
-    await useSessionStore.getState().createSession('新对话');
+    await useSessionStore.getState().createSession(NEW_CONVERSATION_PLACEHOLDER);
     setIsVisible(false);
   }, []);
 
@@ -124,7 +125,7 @@ export const MemoFloater: React.FC = () => {
             <button
               onClick={handleNewChat}
               className="p-1 text-zinc-500 hover:text-zinc-300 rounded transition-colors"
-              title="新建对话"
+              title={t.memoFloater.newChat}
             >
               <MessageSquarePlus className="w-3.5 h-3.5" />
             </button>
@@ -136,7 +137,7 @@ export const MemoFloater: React.FC = () => {
                 } catch { /* ignore */ }
               }}
               className="p-1 text-zinc-500 hover:text-zinc-300 rounded transition-colors"
-              title="粘贴剪贴板"
+              title={t.memoFloater.paste}
             >
               <Clipboard className="w-3.5 h-3.5" />
             </button>
@@ -157,7 +158,7 @@ export const MemoFloater: React.FC = () => {
             onChange={(e) => setValue(e.target.value)}
             onKeyDown={handleKeyDown}
             rows={3}
-            placeholder="输入消息或粘贴内容…"
+            placeholder={t.memoFloater.placeholder}
             className="w-full bg-zinc-800 border border-zinc-700 rounded-lg px-3 py-2 text-sm text-zinc-200 placeholder-zinc-600 outline-hidden focus:border-zinc-600 resize-none"
             autoFocus
           />
@@ -165,14 +166,14 @@ export const MemoFloater: React.FC = () => {
 
         {/* Footer */}
         <div className="flex items-center justify-between px-4 py-2 border-t border-zinc-800">
-          <span className="text-[10px] text-zinc-600">Enter 发送 · Shift+Enter 换行 · Esc 关闭</span>
+          <span className="text-[10px] text-zinc-600">{t.memoFloater.shortcuts}</span>
           <button
             onClick={handleSubmit}
             disabled={!value.trim()}
             className="flex items-center gap-1 px-3 py-1 text-xs bg-primary-500/20 text-badge-accent rounded-md hover:bg-primary-500/30 transition-colors disabled:opacity-30"
           >
             <Send className="w-3 h-3" />
-            发送
+            {t.chatIo.send}
           </button>
         </div>
       </div>

@@ -415,26 +415,7 @@ function Invoke-DomScript {
   return $res.value
 }
 
-function Focus-AppWindow {
-  if (-not $appProcess) { throw 'Application process is not running' }
-  $appProcess.Refresh()
-  if ($appProcess.HasExited) {
-    throw "Installed Agent Neo exited prematurely with code $($appProcess.ExitCode)"
-  }
-  $hwnd = $appProcess.MainWindowHandle
-  if ($hwnd -eq [IntPtr]::Zero) {
-    throw 'Installed Agent Neo MainWindowHandle is zero'
-  }
-  [void][NeoWin32Gui]::ShowWindow($hwnd, 9)
-  [void][NeoWin32Gui]::SetForegroundWindow($hwnd)
-  $deadline = [DateTime]::UtcNow.AddSeconds(3)
-  while ([NeoWin32Gui]::GetForegroundWindow() -ne $hwnd -and [DateTime]::UtcNow -lt $deadline) {
-    Start-Sleep -Milliseconds 50
-  }
-  if ([NeoWin32Gui]::GetForegroundWindow() -ne $hwnd) {
-    throw "Agent Neo window $hwnd could not acquire foreground"
-  }
-}
+. (Join-Path $scriptRoot 'focus-app-window.ps1')
 
 function Send-AppKeys {
   param(

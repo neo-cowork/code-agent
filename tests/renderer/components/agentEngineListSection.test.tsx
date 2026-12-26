@@ -53,6 +53,7 @@ vi.mock('../../../src/renderer/stores/sessionStore', () => ({
 
 const appState = {
   workingDirectory: '/workspace' as string | undefined,
+  developerMode: false,
 };
 
 vi.mock('../../../src/renderer/stores/appStore', () => ({
@@ -115,6 +116,7 @@ const sources: AgentEngineSourceDescriptor[] = [
     manifestId: 'codebuddy_code',
     kind: 'codebuddy_code',
     label: 'WorkBuddy',
+    binaryPath: '/opt/engines/codebuddy',
     detected: true,
     selectable: true,
     authState: 'authenticated',
@@ -178,6 +180,18 @@ describe('AgentEngineListSection', () => {
   afterEach(() => {
     cleanup();
     i18nState.language = 'zh';
+    appState.developerMode = false;
+  });
+
+  it.each(['en', 'zh'] as const)('shows the executable path only in Developer mode (%s)', async (language) => {
+    i18nState.language = language;
+    const page = render(<AgentEngineListSection />);
+    await screen.findByText('WorkBuddy', { exact: true });
+    expect(screen.queryByText('engines/codebuddy')).toBeNull();
+    expect(screen.queryByTitle('engines/codebuddy')).toBeNull();
+    appState.developerMode = true;
+    page.rerender(<AgentEngineListSection />);
+    expect(screen.getByText('engines/codebuddy')).toBe(screen.getByTitle('engines/codebuddy'));
   });
 
   it('初始加载并行调用 listSources 与 list，渲染完整探测来源', async () => {
