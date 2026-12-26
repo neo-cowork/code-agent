@@ -177,3 +177,65 @@ e2e-core: 找不到 neo-realrun（/tmp/tmp.jGvN6rXUuL/work/fleet-console/mini/bi
 ### 任务书缺什么、我假设了什么（本轮）
 
 writeHtmlPages 会重置目录，因此通过 freshServerPerAttempt 让每次 F15 只使用自身临时服务和工作目录。报告核对限 UTF-8 文本，不支持 DOCX 等二进制文件，流程卡已注明。测试仅使用临时文件和模拟动作、通道，未调用付费模型、未真实外发。
+
+## PR #5439 第二次文档返修（CI job 160801233201）
+
+`git fetch origin main mq/qa26-03-f15-result` 取得主线 `1b6fc105e9a7d2023061312a6d8ed1cd946d7ef6`，共同祖先仍为 `2d2ab9d984282bcc0e574c3c7910a82d01df5355`。从远端返修头 `03366c01585a4269a1fc5b11428a750d5d561729` 继续，被测修复 `ad5f8d998e3b2a29dd240da8c7d45e2cb54674c6`。与前次工作目录、产物检查不同，此次失败发生在读取 Markdown 后检查文件标注时。仅补 docs/e2e/feature-map.md:166 的行选择器路径，定义见 src/renderer/components/features/cron/CronJobList.tsx:95，使用见 scripts/e2e-core/cronFlow.ts:213。F10、步骤、ID、G1/G2 和断言均未变。
+
+### 反向变异与串行输出
+
+Node v24.22.3，沿用上文隔离环境，另设 `NO_COLOR=1`。A 在缺路径的原提交与修复后各跑一次。B 在修复后串行跑六文件。C 为独立投递对照。
+
+```sh
+# A
+npx vitest run --maxWorkers=1 tests/unit/docs/featureMap.static.test.ts
+# B
+F15_SCOPE_TRACE=1 npx vitest run --maxWorkers=1 tests/unit/docs/featureMap.static.test.ts tests/unit/scripts/e2eCoreResult.test.ts tests/unit/scripts/e2eCoreCronFlow*.test.ts tests/unit/cron/cronServiceCroner11Schedule.test.ts tests/renderer/components/CronSimpleCreate.test.tsx
+# C
+npx vitest run --maxWorkers=1 tests/unit/cron/cronResultDelivery.test.ts -t 'writes the upstream gate codes|keeps the failure error text|writes nothing when no push target'
+```
+
+```text
+A 03366c015
+ FAIL  tests/unit/docs/featureMap.static.test.ts > docs/e2e/feature-map.md > every testid mention is well-formed and carries its file
+AssertionError: expected [ '`testid:cron-job-row`' ] to deeply equal []
+ Test Files  1 failed (1)
+      Tests  1 failed | 5 passed (6)
+
+A ad5f8d998
+ Test Files  1 passed (1)
+      Tests  6 passed (6)
+
+B ad5f8d998
+ Test Files  6 passed (6)
+      Tests  140 passed (140)
+   Duration  25.49s (transform 58%, import 19%, tests 17%, environment 5%)
+
+C ad5f8d998
+ Test Files  1 passed (1)
+      Tests  3 passed | 61 skipped (64)
+```
+
+### 验收条件对照
+
+| 条款 | 命令、预期与实测 | 证据档位 |
+| --- | --- | --- |
+| AC-1 | B 表单 47/47，调度 8/8。三组 CronService 自动回调各在上海周一 08:59:59.999 执行 0 次、09:00 累计 1 次、17:30 新增 0 次。手动触发另测。 | hermetic-protocol |
+| AC-2 | B 按本轮 ID 校验 completed 和正文。模拟未配置、接受、拒绝三组符合预期。C 3/3，无目标无回执，明确静默只记 quiet-watch-round 或 notify-quiet-round，拒送保留 invalid receive_id 原因且无成功回执。61 项由 -t 过滤。既有错误追加逻辑仅静读 src/host/cron/cronResultDelivery.ts，未改写。 | hermetic-protocol、fault-injection |
+| AC-3 | B CronFlow 35/35、Scope 18/18。17:30、旧成功掩盖本次失败、中断、空文件均被拦截，有原因未完成仅通过说明检查。 | fault-injection |
+| AC-4 | A 从 1 失败变为 0 失败。B 两个直接入口 6/6、26/26，原四文件 108/108，合计 140 通过、0 失败、0 跳过。trace 只批准 perm-cur / sess-cur，清理 job-new，保留 job-old、job-twin、job-other。 | static-contract、hermetic-protocol |
+
+### Acceptance self-check
+
+`npm run typecheck` 和 `git diff --check` 退出 0。`npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` 返回 `docs/eval/prompt-receipts/20117261dc7a6745a47de814571349338034eaf0cb2e0512f1e4bd4f3a330891.json`。沿用本单已有提示词说明，无模型可见变化，未执行评测或编辑回执。
+
+`npm run gates:fast` 退出 1，只有 inputs 失败，缺 code-agent-private-archive/eval（NEO_EVAL_ANSWERS_DIR），后续未执行。保留草稿待 mini / CI 补跑。
+
+```text
+▶ gates:fast inputs
+✗ gates:fast FAILED: FAIL: private inputs missing. receipt=2117266b-acb5-480c-ac79-17beb79bb553
+```
+
+### 任务书缺什么、我假设了什么
+
+本次仅修正文档定位，未改 UI、交互或执行代码，未重跑浏览器或全仓门。真实 F15 浏览器路径仍沿用上轮受阻记录。模拟通道、临时数据，无真实消息或付费模型调用。
