@@ -236,3 +236,84 @@ describe('calendar agenda fresh-read foreground allowlist and turn rule', () => 
     expect(excludedFace).not.toContain('calendar');
   });
 });
+
+describe('agenda turns are recognised by their words, not by a list of sentence shapes', () => {
+  beforeEach(enableReadyCalendar);
+
+  const calendarRead = [
+    { role: 'user' as const, content: '看一下我日历里大后天的安排' },
+    { role: 'assistant' as const, content: '大后天 10:00 有下周排期核对。', toolCalls: [{ name: 'calendar' }] },
+  ];
+  type History = NonNullable<Parameters<typeof getTextForegroundToolNamesForPrompt>[3]>;
+  const calendarTools = (prompt: string, history: History = calendarRead) =>
+    getTextForegroundToolNamesForPrompt(prompt, undefined, undefined, history).filter(name => name.startsWith('calendar'));
+  const hasRule = (prompt: string, history: History = calendarRead) =>
+    getSessionCommandCenterBrainContextForPrompt(prompt, history).join('\n').includes('<calendar_fresh_read>');
+
+  const QUESTIONS = [
+    '后天有安排没有', '明天几点开会', '周末有啥事吗', '看看我大后天都有啥', '大后天日子排得满吗', '列一下明天的会议',
+    '明天上午有几个会议', '再说一遍大后天的安排', '下个星期的安排', '十二月二十九日有什么安排', '我的安排变了吗',
+    '明天上午的会取消了吗', '我这周哪天有空', '周五有 meeting 吗',
+    "Tomorrow's meetings?", 'My schedule for Friday', "What's on for tomorrow?", 'Do I have time tomorrow morning?',
+    'When is my first meeting tomorrow?', 'What does my day look like tomorrow?', 'How many meetings do I have next week?',
+  ];
+
+  it.each(QUESTIONS)('re-reads the calendar, read-only, for %s', (prompt) => {
+    expect(calendarTools(prompt)).toEqual(['calendar']);
+    expect(hasRule(prompt)).toBe(true);
+    // The same words in a chat that never used the calendar change nothing.
+    expect(calendarTools(prompt, [])).toEqual([]);
+    expect(hasRule(prompt, [])).toBe(false);
+  });
+
+  it.each(['明天下午我有空吗', '明天上午有几个会议', '周五下午3点我忙吗'])(
+    'never takes write tools away because of an unknown word next to: %s', (question) => {
+      expect(calendarTools(question)).toEqual(['calendar']);
+      const prompt = `老板和客户想知道${question}`;
+      expect(calendarTools(prompt)).toEqual(['calendar', ...CALENDAR_WRITE_TOOLS]);
+      expect(hasRule(prompt)).toBe(true);
+    },
+  );
+
+  it.each(['那明天呢？', '周五下午呢', 'What about Friday?', 'And tomorrow?'])(
+    'lets a bare day repeat the previous request only: %s', (prompt) => {
+      const thanks = [{ role: 'user' as const, content: '好的' }, { role: 'assistant' as const, content: '嗯。' }];
+      for (const history of [calendarRead, [...calendarRead, ...thanks], [...calendarRead, { role: 'user' as const, content: '后天呢' }]]) {
+        expect(calendarTools(prompt, history)).toEqual(['calendar']);
+        expect(hasRule(prompt, history)).toBe(true);
+      }
+      const afterWrite = [...calendarRead, { role: 'user' as const, content: '帮我建一个周四下午的日程' }];
+      const afterOther = [...calendarRead, { role: 'user' as const, content: '上海今天天气怎么样' }];
+      expect(calendarTools(prompt, afterWrite)).not.toEqual(['calendar']);
+      expect(calendarTools(prompt, afterOther)).toEqual([]);
+      expect(hasRule(prompt, afterWrite) || hasRule(prompt, afterOther)).toBe(false);
+    },
+  );
+
+  it.each([
+    '帮我把明天的会议改到后天', '把周五的安排都删了', '明天下午2点到3点有空吗，有的话占一下', '大后天有几个会？把最后一个取消',
+    '明天下午有会吗，没有的话帮我排一个', 'Is Friday at 3pm free? If so, book it', 'What do I have on Friday? Cancel everything',
+  ])('keeps the write tools and adds no rule when the turn also asks for a change: %s', (prompt) => {
+    expect(calendarTools(prompt)).toEqual(['calendar', ...CALENDAR_WRITE_TOOLS]);
+    expect(hasRule(prompt)).toBe(false);
+  });
+
+  it('keeps the write tools when a time is only proposed with a question mark', () => {
+    expect(calendarTools('明天下午3点开会？')).toEqual(['calendar', ...CALENDAR_WRITE_TOOLS]);
+  });
+
+  it.each([
+    '明天北京天气怎么样', '今天的新闻有哪些', '昨天的会议有什么结论', '明天会议的PPT怎么写', '大后天是几号', '明天会下雨吗',
+    '帮我写一份明天的演讲稿', '这个会议纪要写得怎么样', '时间管理有什么方法', '每天早上8点告诉我当天有什么安排',
+    "What's the weather tomorrow?", "Summarize yesterday's meeting", 'Is there a free version?', "Draft an agenda for tomorrow's kickoff",
+  ])('leaves other requests alone: %s', (prompt) => {
+    expect(calendarTools(prompt)).toEqual([]);
+    expect(hasRule(prompt)).toBe(false);
+  });
+
+  it('finds the question at the end of a long paste without narrowing the turn', () => {
+    const prompt = `${'会议记录：客户提到预算和排期。'.repeat(400)}\n看完告诉我，明天我有空吗？`;
+    expect(calendarTools(prompt)).toEqual(['calendar']);
+    expect(hasRule(prompt)).toBe(true);
+  });
+});
