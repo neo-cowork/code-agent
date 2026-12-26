@@ -42,7 +42,6 @@ import {
   type EditHistoryStack,
 } from './canvasEditHistory';
 import { languages, type Translations } from '../../i18n';
-import { interpolate } from '../../i18n/interpolate';
 import { useAppStore } from '../../stores/appStore';
 
 /** 图解层选中引用（形状或连线，统一一个字段，互斥于节点选择）。 */
@@ -70,9 +69,9 @@ export function formatCanvasError(
 ): string {
   switch (detail.code) {
     case 'exportPdfFailedWithReason':
-      return interpolate(copy.exportPdfFailedWithReason, { reason: detail.reason ?? '' });
+      return copy.exportPdfFailedWithReason.replace('{reason}', () => detail.reason ?? '');
     case 'exportPptxFailedWithReason':
-      return interpolate(copy.exportPptxFailedWithReason, { reason: detail.reason ?? '' });
+      return copy.exportPptxFailedWithReason.replace('{reason}', () => detail.reason ?? '');
     default:
       return copy[detail.code];
   }

@@ -71,6 +71,14 @@ describe('English lab components and reactive untouched inputs', () => {
     fireEvent.change(input, { target: { value: 'custom sentence' } });
     act(() => useAppStore.getState().setLanguage('en'));
     expect(input.value).toBe('custom sentence');
+
+    // Inherited Object.prototype property names like __proto__ must not crash React rendering
+    fireEvent.change(input, { target: { value: '__proto__ Hello' } });
+    const protoIds = Array.from(container.querySelectorAll('span.text-xs.text-badge-info.font-mono')).map((el) =>
+      el.textContent,
+    );
+    expect(protoIds.every((id) => /^\d+$/.test(id ?? ''))).toBe(true);
+    expect(protoIds[protoIds.length - 1]).toBe('42');
   });
 
   it('GPT-1 InferenceTest English suggestion buttons all return specific answers instead of fallback', async () => {
@@ -127,9 +135,18 @@ describe('English lab components and reactive untouched inputs', () => {
     expect(infInput.value).toBe('She was a');
     act(() => useAppStore.getState().setLanguage('zh'));
     expect(infInput.value).toBe('她是一个');
-    fireEvent.change(infInput, { target: { value: 'Custom prompt' } });
+    fireEvent.change(infInput, { target: { value: 'Custom prompt $&' } });
     act(() => useAppStore.getState().setLanguage('en'));
-    expect(infInput.value).toBe('Custom prompt');
+    expect(infInput.value).toBe('Custom prompt $&');
+    // Prompt containing $& replacement sequence must be rendered literally, not expanded to {prompt}
+    vi.useFakeTimers();
+    fireEvent.click(screen.getByRole('button', { name: /Start writing/ }));
+    act(() => {
+      vi.advanceTimersByTime(10_000);
+    });
+    expect(rInf.container.textContent).toContain('Custom prompt $&');
+    expect(rInf.container.textContent).not.toContain('{prompt}');
+    vi.useRealTimers();
     rInf.unmount();
   });
 

@@ -75,7 +75,7 @@ Raw ratchet output without flags and deletion-only baseline diff against `origin
 0	4	scripts/renderer-cjk-literal-baseline.json
 ```
 
-Lane-exception rationale & regression scope: `src/renderer/hooks/agent/agentDesignContext.ts` owned 3 in-scope `todo` entries (model-facing design brief and acceptance contract reminders); literals moved unchanged into `src/renderer/i18n/designModelText.ts` and verified byte-identical by Acceptance ② and the four `tests/renderer/hooks/useAgentIPC.*.test.ts` suites (21/21 passed). `scripts/ci/renderer-cjk-expanded-baseline.json` and `scripts/renderer-cjk-literal-baseline.json` were regenerated with `--update-baseline` (deletions only).
+Lane-exception rationale & regression scope: `src/renderer/hooks/agent/agentDesignContext.ts` owned 3 in-scope `todo` entries (model-facing design brief and acceptance contract reminders); literals moved unchanged into `src/renderer/i18n/designModelText.ts` and verified byte-identical by Acceptance ② and the four `tests/renderer/hooks/useAgentIPC.*.test.ts` suites (21/21 passed). `scripts/ci/renderer-cjk-expanded-baseline.json` and `scripts/renderer-cjk-literal-baseline.json` were regenerated with `--update-baseline` (deletions only). `docs/evidence/N-FIX-EN-UI-HARDCODED-ZH-SYSTEMIC-REDESIGN-REST1-CLEAN-UI-DESIGN-LAB.md` is added as required by the PR #5379 continuation handoff (docs-only evidence, zero runtime impact).
 
 ## 验收②
 
@@ -401,7 +401,7 @@ Opened and visually inspected all 38 PNG screenshots once at medium resolution; 
 - `zh-validation.png` — shows dark-theme `InAppValidationWorkspace`, `5/5 通过` / `全部通过`, focused input `测试用户`, greeting `你好, 测试用户!`.
 
 UI naming defects:
-- `en-gpt-data.png`: pre-existing English intro copy mentions "have a conversation in Chinese" and lacks a space after the colon in `Listen more than once:Just like…` / `Vary the topics:Greetings…` (pre-existing `labGpt1En` copy).
+- `en-gpt-data.png`: pre-existing `labGpt1En` copy lacks a space after the colon in `Listen more than once:Just like…` / `Vary the topics:Greetings…` (the "have a conversation in Chinese" contradiction was fixed in Rework r3 below).
 - `en-canvas-repaint-confirm.png` / `zh-canvas-repaint-confirm.png`: pre-existing `BYOK` acronym in paid confirmation copy.
 - `en-preview-tweak.png` / `zh-preview-tweak.png`: pre-existing `Tweak`, CSS class names (`text-3xl`), and Tailwind abbreviations (`bg`, `px`, `py`, `gap`, `xs..5xl`).
 - `zh-preview-selection.png`: pre-existing `selected` badge and full local file path preserved intentionally in Chinese control.
@@ -444,3 +444,46 @@ UI naming defects:
 - [x] 验收⑧ English canvas: raw `ENOENT` `readBinary` failures, cancelled repaint confirm (`paid calls 0`), and 12 canvas screenshots in `## 真实运行`
 - [x] 验收⑨ English labs and validation: 18 lab screenshots, real Xiaomi `tips.html` run, and 2 real-Chromium validation fallback screenshots (`5/5 passed` / `5/5 通过`)
 - [x] 验收⑩ Expected gain: 19 English web-build screenshots with zero CJK and real Xiaomi `Corner Bakery` → `Fresh bread every morning` diff
+
+## Rework r3 (2026-12-26)
+
+Addressed all findings from pre-review #1 (2 ai-review Important, 1 Nit, and Collector G1):
+
+1. **Prototype-safe vocab lookup (ai-review Important #1)**: switched `vocab[substr] !== undefined` to `Object.prototype.hasOwnProperty.call(vocab, substr)` in `src/renderer/components/features/lab/gpt1/stages/TokenizerStage.tsx` and `tests/renderer/i18n/labEnglishCopy.test.ts`; added unit/component assertions covering `__proto__`, `constructor`, and `toString` alongside normal tokens so prototype keys never enter `token.id` or break React rendering.
+2. **Literal `$&` / `$$` preservation (ai-review Important #2)**: replaced `interpolate(...)` with callback `.replace('{key}', () => value)` in `src/renderer/components/features/lab/nanogpt/stages/Inference.tsx`, `src/renderer/components/LivePreview/LivePreviewFrame.tsx`, and `src/renderer/components/design/designCanvasStore.ts` (preserving `interpolate.ts`'s pinned contract in `tests/renderer/i18n/interpolate.test.ts`), and added `$&` regression assertions in `labAndValidationI18n.test.tsx` and `livePreviewAndCanvasI18n.test.tsx`.
+3. **Typed PDF/PPTX mocks (ai-review Nit #1)**: bound `exportImagePdfMock` / `exportCanvasPptxMock` in `tests/renderer/components/livePreviewAndCanvasI18n.test.tsx` to real `designFiles.ts` function signatures and added `filePath: null` to every failure mock return value.
+4. **English GPT-1 copy alignment (Collector G1)**: updated `labGpt1En` only (`labGpt1Zh` and all `{count}` plural strings unchanged):
+   - `dataPreparation.whyIntro`: `"Imagine teaching an alien to hold a conversation. How would you do it?"`
+   - `stages.inference.learningPoint`: `'AI "pops out" one token at a time when it talks — each one is its best guess for the next token'`
+   - `inferenceTest.terms` (`Autoregressive`): `"GPT's generation method: predicting one token at a time, using prior text to predict what comes next"`
+
+### r3 Verification (red before fix → green after fix, plus fresh screenshots)
+
+Backed up `src/renderer/i18n/labGpt1.ts` (`r3/backups/labGpt1.ts.bak`), added the no-`"Chinese"` assertion in `tests/renderer/i18n/labEnglishCopy.test.ts`, and ran before fixing `labGpt1.ts` (`r3/g1-chinese-red.log`):
+
+```text
+G1_RED_EXIT=1
+ FAIL  tests/renderer/i18n/labEnglishCopy.test.ts > English lab teaching copy (GPT-1 / NanoGPT) > English GPT-1 and nanoGPT copy never refers to Chinese text
+AssertionError: expected [ [ …(2) ] ] to deeply equal []
++     "labGpt1En.labGpt1.dataPreparation.whyIntro",
+      Tests  1 failed | 7 passed (8)
+```
+
+After applying the `labGpt1En` fix, re-ran `check-copy`, Vitest, `build:renderer`, CJK ratchets, and Chinese parity (`r3/vitest-r3.log`, `r3/accept-3-r3.log`):
+
+```text
+[check-copy] ✓ 文案门通过
+Test Files  27 passed (27) | Tests  160 passed (160) (tests/renderer/i18n + labAndValidationI18n.test.tsx + livePreviewAndCanvasI18n.test.tsx)
+✓ built in 7.88s
+[renderer-cjk-expanded-ratchet] ✓ 30 条与基线一致
+[renderer-cjk-literal-ratchet] 汇总：files=10/10 targets=73/73 / ✓ 等于基线，通过（未新增）
+Chinese removed literals: 260 comparisons / Chinese rendered fragments: 10 comparisons / Chinese lab & validation outputs: 48 comparisons / Total: 318 comparisons; 0 differences
+```
+
+Retook English GPT-1 data and chat screenshots on the rebuilt renderer (`r3/r3-shots.log`, stopped `pgid=96566` cleanly):
+- `~/work/out/N-FIX-EN-UI-HARDCODED-ZH-SYSTEMIC-REDESIGN-REST1-CLEAN-UI-DESIGN-LAB/r3/shots/en-gpt-data.png` — visually inspected: displays `"Imagine teaching an alien to hold a conversation. How would you do it?"` above English dialogues; zero CJK, zero mention of `"Chinese"`.
+  - `ASSERT r3 en gpt-data: visible; no CJK; no "Chinese"; "Imagine teaching an alien to hold a conversation."`
+- `~/work/out/N-FIX-EN-UI-HARDCODED-ZH-SYSTEMIC-REDESIGN-REST1-CLEAN-UI-DESIGN-LAB/r3/shots/en-gpt-chat-1.png` — visually inspected: displays `"generates one token at a time:"`, completed `Assistant: Hello! Nice to chat with you.` bubble, and bottom bar `"AI \"pops out\" one token at a time when it talks — each one is its best guess for the next token"`; zero CJK, zero `"one character at a time"`.
+  - `ASSERT r3 en gpt-chat-1: visible; no CJK; bottom bar & Autoregressive use "one token at a time"`
+
+Pending CI: whole-repo `typecheck`, `eslint-ratchet`, `knip`, and full Vitest shards run via `mq-gate.sh --check` / Swarm CI on the new commit.

@@ -6,7 +6,6 @@
 import React, { useState, useCallback, useEffect } from 'react';
 import { ChevronLeft, MessageSquare, RefreshCw } from 'lucide-react';
 import { useI18n } from '../../../../../hooks/useI18n';
-import { interpolate } from '../../../../../i18n/interpolate';
 import type { LabSampleSet } from '../../../../../i18n/labSamples';
 
 interface InferenceProps {
@@ -30,17 +29,17 @@ const generateText = (
   // 高温度 = 更随机、更有创意但可能混乱
   if (temperature > 1.2) {
     const picked = samples.highTempOutputs[Math.floor(Math.random() * samples.highTempOutputs.length)];
-    return interpolate(picked, { prompt });
+    return picked.replace('{prompt}', () => prompt);
   }
 
   // 低温度 = 更确定、更保守
   if (temperature < 0.5) {
-    return interpolate(samples.lowTempOutput, { prompt });
+    return samples.lowTempOutput.replace('{prompt}', () => prompt);
   }
 
   // 中等温度 = 平衡
   const picked = samples.balancedOutputs[Math.floor(Math.random() * samples.balancedOutputs.length)];
-  return interpolate(picked, { prompt });
+  return picked.replace('{prompt}', () => prompt);
 };
 
 export const Inference: React.FC<InferenceProps> = ({ onBack }) => {

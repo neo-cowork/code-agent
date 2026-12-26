@@ -18,7 +18,7 @@ const tokenize = (text: string, vocab: Record<string, number>): { token: string;
     // 尝试匹配最长的词
     for (let len = Math.min(maxTokenLen, remaining.length); len >= 1; len--) {
       const substr = remaining.slice(0, len);
-      if (vocab[substr] !== undefined) {
+      if (Object.prototype.hasOwnProperty.call(vocab, substr)) {
         result.push({ token: substr, id: vocab[substr] });
         remaining = remaining.slice(len);
         matched = true;

@@ -17,7 +17,6 @@ import { useMessageActionStore } from '../../stores/messageActionStore';
 import { invokeDomain } from '../../services/ipcService';
 import { TweakPanel } from './TweakPanel';
 import { useI18n } from '../../hooks/useI18n';
-import { interpolate } from '../../i18n/interpolate';
 import type { Translations } from '../../i18n';
 import { normalizeBrowserUrl } from '../../utils/browserUrl';
 
@@ -44,9 +43,9 @@ function formatFrameError(
     case 'frameNotLoaded':
       return copy.errFrameNotLoaded;
     case 'sourceNotFound':
-      return interpolate(copy.errSourceNotFound, { relative: reason.relative });
+      return copy.errSourceNotFound.replace('{relative}', () => reason.relative);
     case 'sourceDenied':
-      return interpolate(copy.errSourceDenied, { detail: reason.detail });
+      return copy.errSourceDenied.replace('{detail}', () => reason.detail);
     case 'invalidUrl':
       return copy.errInvalidDevServerUrl;
     case 'iframeError':

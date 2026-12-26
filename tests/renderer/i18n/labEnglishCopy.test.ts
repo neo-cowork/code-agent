@@ -34,7 +34,7 @@ function tokenizeWithVocab(text: string, vocab: Record<string, number>): Array<{
     let matched = false;
     for (let len = Math.min(maxLen, remaining.length); len >= 1; len--) {
       const sub = remaining.slice(0, len);
-      if (vocab[sub] !== undefined) {
+      if (Object.prototype.hasOwnProperty.call(vocab, sub)) {
         result.push({ token: sub, id: vocab[sub], known: true });
         remaining = remaining.slice(len);
         matched = true;
@@ -68,6 +68,24 @@ describe('English lab teaching copy (GPT-1 / NanoGPT)', () => {
     const paths = cjk.map(([p]) => p);
     expect(paths.filter((p) => !(p in ALLOW))).toEqual([]);
     expect(Object.keys(ALLOW).filter((p) => !paths.includes(p))).toEqual([]);
+  });
+
+  it('English GPT-1 and nanoGPT copy never refers to Chinese text', () => {
+    const labCopy = [
+      ...strings(labGpt1En, 'labGpt1En'),
+      ...strings(labNanogptEn, 'labNanogptEn'),
+    ];
+    const hits = labCopy.filter(([, v]) => /\bChinese\b/i.test(v));
+    expect(hits).toEqual([]);
+  });
+
+  it('tokenizer helper ignores inherited Object.prototype keys like __proto__ and toString', () => {
+    const { vocab } = labSamplesEn.labSamples.gpt1.tokenizer;
+    for (const key of ['__proto__', 'constructor', 'toString']) {
+      const tokens = tokenizeWithVocab(key, vocab);
+      expect(tokens.every((t) => typeof t.id === 'number')).toBe(true);
+      expect(tokens.some((t) => t.token === key && t.known)).toBe(false);
+    }
   });
 
   it('English GPT-1 tokenizer splits default input into whole words with no unknown tokens and printed IDs match', () => {

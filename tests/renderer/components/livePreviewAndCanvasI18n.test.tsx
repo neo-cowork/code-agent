@@ -11,8 +11,12 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
 }));
 
 const readWorkspaceImageAsDataUrlMock = vi.hoisted(() => vi.fn());
-const exportImagePdfMock = vi.hoisted(() => vi.fn());
-const exportCanvasPptxMock = vi.hoisted(() => vi.fn());
+const exportImagePdfMock = vi.hoisted(() =>
+  vi.fn<typeof import('../../../src/renderer/components/design/designFiles').exportImagePdf>(),
+);
+const exportCanvasPptxMock = vi.hoisted(() =>
+  vi.fn<typeof import('../../../src/renderer/components/design/designFiles').exportCanvasPptx>(),
+);
 vi.mock('../../../src/renderer/components/design/designFiles', () => ({
   readWorkspaceImageAsDataUrl: readWorkspaceImageAsDataUrlMock,
   exportImagePdf: exportImagePdfMock,
@@ -187,7 +191,7 @@ describe('LivePreviewFrame selection bar and diagnostics i18n', () => {
     vi.useRealTimers();
     useAppStore.setState({ language: 'zh' });
     const tabId5 = setupDevServerTab('http://localhost:4173', null);
-    invokeDomainMock.mockResolvedValueOnce({ exists: false, relative: 'src/Missing.tsx', absolute: '' });
+    invokeDomainMock.mockResolvedValueOnce({ exists: false, relative: 'src/$&.tsx', absolute: '' });
     const r5 = render(<LivePreviewFrame tabId={tabId5} devServerUrl="http://localhost:4173" />);
     const iframeEl = screen.getByTitle('Live Preview') as HTMLIFrameElement;
     Object.defineProperty(iframeEl, 'contentWindow', { value: window, configurable: true });
@@ -204,7 +208,7 @@ describe('LivePreviewFrame selection bar and diagnostics i18n', () => {
               tag: 'h1',
               text: 'Hi',
               rect: { x: 0, y: 0, width: 10, height: 10 },
-              location: { file: 'src/Missing.tsx', line: 1, column: 1 },
+              location: { file: 'src/$&.tsx', line: 1, column: 1 },
             },
           },
         }),
@@ -212,10 +216,11 @@ describe('LivePreviewFrame selection bar and diagnostics i18n', () => {
     });
     await waitFor(() => expect(screen.getByRole('button', { name: '查看详情' })).toBeTruthy());
     fireEvent.click(screen.getByRole('button', { name: '查看详情' }));
-    expect(r5.container.textContent).toContain('bridge 源码定位失败：src/Missing.tsx 不存在');
+    expect(r5.container.textContent).toContain('bridge 源码定位失败：src/$&.tsx 不存在');
     act(() => useAppStore.getState().setLanguage('en'));
     assertNoCjk(r5.container);
-    expect(r5.container.textContent).toContain('src/Missing.tsx');
+    expect(r5.container.textContent).toContain('src/$&.tsx');
+    expect(r5.container.textContent).not.toContain('{relative}');
 
     // Now trigger sourceDenied
     act(() => useAppStore.getState().setLanguage('zh'));
@@ -379,19 +384,19 @@ describe('Design Canvas export failures, reactive error banner, and resize limit
     act(() => useAppStore.getState().setLanguage('en'));
     expect(CJK_RE.test(mirror.textContent ?? '')).toBe(false);
 
-    // 4) PDF host reason appended unchanged
+    // 4) PDF host reason appended unchanged (including literal $& sequences)
     act(() => useAppStore.getState().setLanguage('zh'));
     readWorkspaceImageAsDataUrlMock.mockResolvedValueOnce('data:image/png;base64,AA==');
-    exportImagePdfMock.mockResolvedValueOnce({ error: 'ENOSPC' });
+    exportImagePdfMock.mockResolvedValueOnce({ filePath: null, error: 'ENOSPC $&' });
     await act(async () => { await api.exportImagePdf(SAMPLE_NODE); });
-    expect(mirror.textContent).toBe('PDF 导出失败：ENOSPC');
+    expect(mirror.textContent).toBe('PDF 导出失败：ENOSPC $&');
     act(() => useAppStore.getState().setLanguage('en'));
-    expect(mirror.textContent).toBe('PDF export failed: ENOSPC');
+    expect(mirror.textContent).toBe('PDF export failed: ENOSPC $&');
 
     // 5) PDF generic failure
     act(() => useAppStore.getState().setLanguage('zh'));
     readWorkspaceImageAsDataUrlMock.mockResolvedValueOnce('data:image/png;base64,AA==');
-    exportImagePdfMock.mockResolvedValueOnce({});
+    exportImagePdfMock.mockResolvedValueOnce({ filePath: null });
     await act(async () => { await api.exportImagePdf(SAMPLE_NODE); });
     expect(mirror.textContent).toBe('PDF 导出失败，请稍后重试。');
     act(() => useAppStore.getState().setLanguage('en'));
@@ -405,19 +410,19 @@ describe('Design Canvas export failures, reactive error banner, and resize limit
     act(() => useAppStore.getState().setLanguage('en'));
     expect(CJK_RE.test(mirror.textContent ?? '')).toBe(false);
 
-    // 7) PPTX host reason appended unchanged
+    // 7) PPTX host reason appended unchanged (including literal $& sequences)
     act(() => useAppStore.getState().setLanguage('zh'));
     readWorkspaceImageAsDataUrlMock.mockResolvedValueOnce('data:image/png;base64,AA==');
-    exportCanvasPptxMock.mockResolvedValueOnce({ error: 'EACCES' });
+    exportCanvasPptxMock.mockResolvedValueOnce({ filePath: null, error: 'EACCES $&' });
     await act(async () => { await api.exportCanvasPptx(); });
-    expect(mirror.textContent).toBe('PPTX 导出失败：EACCES');
+    expect(mirror.textContent).toBe('PPTX 导出失败：EACCES $&');
     act(() => useAppStore.getState().setLanguage('en'));
-    expect(mirror.textContent).toBe('PPTX export failed: EACCES');
+    expect(mirror.textContent).toBe('PPTX export failed: EACCES $&');
 
     // 8) PPTX generic failure
     act(() => useAppStore.getState().setLanguage('zh'));
     readWorkspaceImageAsDataUrlMock.mockResolvedValueOnce('data:image/png;base64,AA==');
-    exportCanvasPptxMock.mockResolvedValueOnce({});
+    exportCanvasPptxMock.mockResolvedValueOnce({ filePath: null });
     await act(async () => { await api.exportCanvasPptx(); });
     expect(mirror.textContent).toBe('PPTX 导出失败，请稍后重试。');
     act(() => useAppStore.getState().setLanguage('en'));
