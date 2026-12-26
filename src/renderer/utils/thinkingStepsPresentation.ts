@@ -18,7 +18,7 @@ import {
   memoryActionForTool,
   parseDelegateSessionReceipt,
 } from './humanizeToolStep';
-import { humanizeToolFailureReason, isAutoLoadedRetry } from './toolExecutionPresentation';
+import { humanizeToolError, humanizeToolFailureReason, isAutoLoadedRetry } from './toolExecutionPresentation';
 import { buildToolStatusLineCopy } from './toolStatusLinePresentation';
 import { getToolPreflightKind, toolPreflightCopy } from './toolPreflightPresentation';
 import { readHelperOutcomes } from './helperOutcomeCopy';
@@ -209,6 +209,23 @@ function formatNonCompletedGlobStep(
 
 const PDF_READ_TOOLS = new Set(['ReadDocument', 'read_pdf']);
 const EXPAND_DETAILS_HINT_RE = /展开|expand/i;
+// WebFetch sends NETWORK_ERROR for every failure. Only its own fixed wording is read
+// here: search errors repeat the user's query and setup advice, so they stay unread.
+const FETCH_FAILURE_RE = /^Failed to fetch URL: (?:(?<address>web_fetch blocked:|Invalid URL:)|(?<status>HTTP \d{3})\b|(?<timeout>Request timed out|The operation was aborted due to timeout))/;
+
+/** The cause of a failed step. Shared copy pairs it (`summary`) with next-step advice (`detail`). */
+function readFailureCause(toolCall: ToolCall, t: Translations): string {
+  const { error, metadata } = toolCall.result ?? {};
+  const fetchFailure = FETCH_FAILURE_RE.exec(error ?? '')?.groups;
+  if (fetchFailure?.address) return t.thinkingSteps.failureReasons.addressNotAllowed;
+  if (fetchFailure?.status) return t.toolStepHumanize.failureCode.replace('{code}', fetchFailure.status);
+  if (fetchFailure?.timeout) return t.thinkingSteps.failureReasons.timeout;
+  const reason = humanizeToolFailureReason(toolCall, t);
+  const copy = humanizeToolError(error, toolCall.name, t, metadata);
+  const detailIsAdvice = copy?.kind !== undefined
+    || (typeof metadata?.code === 'string' && Object.hasOwn(t.toolErrors.codes, metadata.code));
+  return copy && detailIsAdvice && reason === copy.detail ? copy.summary : reason;
+}
 
 function resolveStepFailureReason(
   toolCall: ToolCall,
@@ -216,7 +233,7 @@ function resolveStepFailureReason(
   language: 'zh' | 'en',
   allowEmpty = false,
 ): string {
-  const raw = reduceLocalPathsInText(humanizeToolFailureReason(toolCall, t));
+  const raw = reduceLocalPathsInText(allowEmpty ? humanizeToolFailureReason(toolCall, t) : readFailureCause(toolCall, t));
   if (
     !raw
     || raw === t.toolStepHumanize.failureReasonMissing
@@ -274,7 +291,7 @@ function formatThinkingStepRow(
   const tc = node.toolCall;
   if (!tc || terminal.state === 'hidden') return null;
 
-  const benign = isAutoLoadedRetry(tc.metadata) || (tc.recovered === true && !terminal.handedOff);
+  const benign = isAutoLoadedRetry(tc.metadata);
   const stepState: ThinkingStepState = terminal.state === 'interrupted'
     ? 'interrupted'
     : terminal.stepStatus === 'pending-approval'
@@ -328,7 +345,7 @@ function formatThinkingStepRow(
       success: tc.success ?? true,
       error: tc.success === false ? tc.result : undefined,
       output: tc.result,
-      metadata: tc.recovered ? { ...tc.metadata, recovered: true } : tc.metadata,
+      metadata: tc.metadata,
     },
   }, t);
 
@@ -471,9 +488,19 @@ export function useTurnThinkingSteps(input: {
   return useMemo(() => {
     if (!enabled || terminalCalls.length === 0) return [];
     const rows: ThinkingStepRow[] = [];
-    for (const { node, toolCall, agentId } of terminalCalls) {
+    for (const call of terminalCalls) {
+      const { agentId } = call;
+      let { node, toolCall } = call;
       const interruptionReason = resolveRecoveryInterruptionReason(node.metadata, sessionLive);
-      const terminal = resolveTerminal(toolCall, interruptionReason, agentId, sessionLive);
+      let terminal = resolveTerminal(toolCall, interruptionReason, agentId, sessionLive);
+      // `recovered` keeps a tool row quiet after a later success. This list states what
+      // each call did, so a call that ran and failed is read without that mark.
+      if (node.toolCall?.recovered && !terminal.neverRun) {
+        const ownResult = { ...node.toolCall, recovered: undefined };
+        node = { ...node, toolCall: ownResult };
+        toolCall = traceTerminalToolCall(ownResult);
+        terminal = resolveTerminal(toolCall, interruptionReason, agentId, sessionLive);
+      }
       const row = formatThinkingStepRow(node, toolCall, terminal, interruptionReason, envParkedStep, t, language);
       if (row) rows.push({ ...row, label: reduceLocalPathsInText(row.label) });
     }

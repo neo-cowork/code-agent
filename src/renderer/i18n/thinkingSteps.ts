@@ -19,6 +19,7 @@ export const thinkingStepsZh = {
       timeout: '这一步超时了',
       aborted: '这一步已中止',
       networkError: '网络连接出错',
+      addressNotAllowed: '这个地址不能作为网页打开',
       delegationRejected: '这次交接没有成功，没有交接出去，请稍后再试',
     },
     glob: {
@@ -62,6 +63,7 @@ export const thinkingStepsEn = {
       timeout: 'This step timed out',
       aborted: 'This step was stopped',
       networkError: 'Network request failed',
+      addressNotAllowed: 'This address cannot be opened as a web page',
       delegationRejected: 'This hand-off did not go through, so nothing was handed over. Try again in a moment.',
     },
     glob: {

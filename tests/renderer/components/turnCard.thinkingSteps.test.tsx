@@ -3,6 +3,7 @@ import React from 'react';
 import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AgentFailureCode } from '../../../src/shared/contract/agentFailure';
+import type { Message, ToolCall } from '../../../src/shared/contract';
 import type { TraceNode, TraceTurn } from '../../../src/shared/contract/trace';
 
 vi.mock('../../../src/renderer/components/features/chat/TraceNodeRenderer', () => ({
@@ -24,6 +25,7 @@ vi.mock('../../../src/renderer/components/features/chat/ToolStepGroup', () => ({
 }));
 
 import { useAppStore, type DisclosureLevel } from '../../../src/renderer/stores/appStore';
+import { projectTurns } from '../../../src/renderer/hooks/useTurnProjection';
 import { TurnCard } from '../../../src/renderer/components/features/chat/TurnCard';
 
 const BASE_TIME = 1_800_000_000_000;
@@ -86,6 +88,43 @@ function makeTurn(
       ...nodes,
     ],
   };
+}
+
+type StepCall = Pick<ToolCall, 'name' | 'arguments'> & {
+  result: { success: boolean; error?: string; output?: string; metadata?: Record<string, unknown> };
+};
+
+/** Real turn projection, so a failure followed by a success carries `recovered`. */
+function projectStepTurn(calls: StepCall[]): TraceTurn {
+  const toolCalls = calls.map(({ name, arguments: args, result }, index) => ({
+    id: `c-${index}`,
+    name,
+    arguments: args,
+    result: { toolCallId: `c-${index}`, duration: 200, ...result },
+  }));
+  const messages: Message[] = [
+    { id: 'u-1', role: 'user', content: '把两家保洁的报价记下来', timestamp: BASE_TIME },
+    {
+      id: 'a-1',
+      role: 'assistant',
+      content: '',
+      reasoning: LEAKY_REASONING,
+      timestamp: BASE_TIME + 500,
+      toolCalls,
+      contentParts: toolCalls.map(({ id }) => ({ type: 'tool_call' as const, toolCallId: id })),
+    },
+    { id: 'a-2', role: 'assistant', content: '报价已经记好。', timestamp: BASE_TIME + 3_000 },
+  ];
+  return projectTurns(messages, SESSION_ID, false).turns[0];
+}
+
+function openStepRows(turn: TraceTurn) {
+  render(<TurnCard turn={turn} sessionId={SESSION_ID} defaultExpanded />);
+  fireEvent.click(screen.getByTestId('thinking-digest').querySelector('button') as HTMLButtonElement);
+  return screen.getAllByTestId('thinking-step-row').map((row) => ({
+    state: row.getAttribute('data-step-state'),
+    text: row.textContent ?? '',
+  }));
 }
 
 function setupStore(language: 'zh' | 'en', disclosureLevel: DisclosureLevel = 'standard') {
@@ -602,6 +641,168 @@ describe('ThinkingDigestBanner — steps mode (Acceptance ①②③)', () => {
       expect(rows).toHaveLength(2);
       expect(rows[0]).toContain('https://example.com/docs/a.pdf');
       expect(rows[1]).toContain('核对合同 和/或 附件');
+    },
+  );
+
+  const pageUrl = 'https://www.example.com/cleaning-prices';
+  const editArgs = { file_path: '/Users/someone/家政/保洁报价.md', old_text: '40 元', new_text: '45 元' };
+  const failedFetch = (error: string, metadata?: Record<string, unknown>, url = pageUrl): StepCall => (
+    { name: 'WebFetch', arguments: { url }, result: { success: false, error, ...(metadata ? { metadata } : {}) } }
+  );
+  const failedEdit = (code: string): StepCall => (
+    { name: 'Edit', arguments: editArgs, result: { success: false, error: code, metadata: { code } } }
+  );
+  const secondFetch: StepCall = { name: 'WebFetch', arguments: { url: 'https://www.example.org/home-cleaning' }, result: { success: true, output: 'ok' } };
+  const sameEdit: StepCall = { name: 'Edit', arguments: editArgs, result: { success: true, output: 'ok' } };
+  const laterWrite: StepCall = { name: 'Write', arguments: { file_path: '/Users/someone/家政/合同要点.md', content: '要点' }, result: { success: true, output: 'ok' } };
+  const languages = ['zh', 'en'] as const;
+  type RecoveredCase = { name: string; calls: [StepCall, StepCall]; zh: string; en: string };
+
+  const failedCases: RecoveredCase[] = [
+    {
+      name: 'WebFetch timeout, then another page',
+      calls: [failedFetch('Failed to fetch URL: Request timed out after 30000ms'), secondFetch],
+      zh: `打开 ${pageUrl} 未成功 · 这一步超时了`,
+      en: `Could not open ${pageUrl} · This step timed out`,
+    },
+    {
+      name: 'WebFetch missing page, then another page',
+      calls: [failedFetch('Failed to fetch URL: HTTP 404 Not Found', { code: 'NETWORK_ERROR' }), secondFetch],
+      zh: `打开 ${pageUrl} 未成功 · 错误码 HTTP 404`,
+      en: `Could not open ${pageUrl} · Error code HTTP 404`,
+    },
+    {
+      name: 'WebFetch without a connection, then another page',
+      calls: [failedFetch('Failed to fetch URL: fetch failed'), secondFetch],
+      zh: `打开 ${pageUrl} 未成功 · 网络异常，连接失败`,
+      en: `Could not open ${pageUrl} · Network error: connection failed`,
+    },
+    {
+      name: 'file:// WebFetch, then a Write',
+      calls: [
+        failedFetch(
+          'Failed to fetch URL: web_fetch blocked: only http/https URLs are allowed, got file:.',
+          { code: 'NETWORK_ERROR' },
+          'file:///Users/someone/.code-agent/uploads/u1/周报.html',
+        ),
+        laterWrite,
+      ],
+      zh: '打开 周报.html 未成功 · 这个地址不能作为网页打开',
+      en: 'Could not open 周报.html · This address cannot be opened as a web page',
+    },
+    {
+      // The search tool appends setup advice that names quota; it is not the cause.
+      name: 'web search, then another search',
+      calls: [
+        {
+          name: 'WebSearch',
+          arguments: { query: '保洁报价' },
+          result: { success: false, error: '保洁报价: Search failed\n\nquota / insufficient_quota', metadata: { code: 'NETWORK_ERROR' } },
+        },
+        { name: 'WebSearch', arguments: { query: '家政保洁报价' }, result: { success: true, output: 'ok' } },
+      ],
+      zh: '联网搜索 保洁报价 未成功 · 网络连接出错',
+      en: 'Could not search the web for 保洁报价 · Network request failed',
+    },
+    {
+      name: 'Edit on a missing file, then the same Edit',
+      calls: [failedEdit('ENOENT'), sameEdit],
+      zh: '编辑 保洁报价.md 未成功 · 找不到这个文件或目录，请确认路径是否正确',
+      en: 'Could not edit 保洁报价.md · Could not find that file or folder; check the path',
+    },
+    {
+      name: 'Edit on a changed file, then the same Edit',
+      calls: [failedEdit('STALE_FILE'), sameEdit],
+      zh: '编辑 保洁报价.md 未成功 · 文件在 Neo 读取之后被改动过，这次没有写入',
+      en: 'Could not edit 保洁报价.md · The file changed after Neo read it, so nothing was written',
+    },
+    {
+      name: 'Edit before reading, then the same Edit',
+      calls: [failedEdit('NOT_READ'), sameEdit],
+      zh: '未修改 · 保洁报价.md · 需要先读取文档，才能修改。',
+      en: 'Not modified · 保洁报价.md · Read the document before modifying it.',
+    },
+    {
+      name: 'Edit with an unknown cause, then the same Edit',
+      calls: [failedEdit('NOT_FOUND'), sameEdit],
+      zh: '编辑 保洁报价.md 未成功 · 没有拿到原因',
+      en: 'Could not edit 保洁报价.md · No reason was given',
+    },
+    {
+      name: 'gate-bounced command that did run, then a page',
+      calls: [
+        { name: 'Bash', arguments: { command: 'wc -l 报价.md' }, result: { success: false, error: 'exit code 1', metadata: { bounced: true, executed: true } } },
+        secondFetch,
+      ],
+      zh: '运行命令未成功 · 错误码 1',
+      en: 'Could not run a command · Error code 1',
+    },
+  ];
+
+  it.each(failedCases.flatMap((entry) => languages.map((language) => ({ ...entry, language }))))(
+    '① r5: a failed call stays failed after a later success ($language): $name',
+    ({ calls, language, ...expected }) => {
+      setupStore(language, 'standard');
+      const turn = projectStepTurn(calls);
+      // The projection marks this failure as recovered; without that the case proves nothing.
+      expect(turn.nodes.flatMap((node) => (node.toolCall ? [node.toolCall.recovered] : []))).toEqual([true, undefined]);
+
+      const rows = openStepRows(turn);
+      expect(rows.map((row) => row.state)).toEqual(['failed', 'done']);
+      expect(rows[0].text).toBe(expected[language]);
+      expect(rows[0].text).not.toMatch(/打开了|Opened|搜索了|Searched|编辑了|Edited|运行了|Ran /);
+    },
+  );
+
+  const denied = { executionStarted: false, failureCode: AgentFailureCode.PermissionDenied };
+  const keptCases: Array<RecoveredCase & { state: string }> = [
+    {
+      name: 'gate-bounced page that never ran',
+      calls: [failedFetch('x', { skipped: true, bounced: true, code: 'TOOL_DISABLED_FOR_RUN' }), secondFetch],
+      state: 'not-run',
+      zh: `未执行 · 请求打开 ${pageUrl} · 请在新消息里再告诉 Neo 你想做什么（比如具体的时间或内容），它会重新发起。`,
+      en: `Not run · Request to open ${pageUrl} · Tell Neo again in a new message what you want (for example the exact time or details) and it will retry.`,
+    },
+    {
+      name: 'page refused before it started',
+      calls: [failedFetch('denied', denied), secondFetch],
+      state: 'not-run',
+      zh: `未执行 · 打开 ${pageUrl} 未成功 · 审批被拒绝`,
+      en: `Not run · Could not open ${pageUrl} · The approval was denied`,
+    },
+    {
+      name: 'page handed to a background task',
+      calls: [failedFetch('HANDED_OFF_TO_BACKGROUND', { skipped: true, bounced: true, code: 'HANDED_OFF_TO_BACKGROUND' }), secondFetch],
+      state: 'done',
+      zh: '这一步已交给后台任务去做',
+      en: 'Handed to a background task',
+    },
+    {
+      name: 'page interrupted by a crash',
+      calls: [failedFetch('No result was recorded because the process crashed'), secondFetch],
+      state: 'interrupted',
+      zh: `已中断 · 打开 ${pageUrl}`,
+      en: `Interrupted · open ${pageUrl}`,
+    },
+    {
+      name: 'tool loaded on demand and retried',
+      calls: [failedFetch('Tool WebFetch was not loaded yet and has now been auto-loaded.', { autoLoadedTools: 'WebFetch', autoLoaded: true }), secondFetch],
+      state: 'done',
+      zh: `打开了 ${pageUrl}`,
+      en: `Opened ${pageUrl}`,
+    },
+  ];
+
+  it.each(keptCases.flatMap((entry) => languages.map((language) => ({ ...entry, language }))))(
+    '① r5: a recovered call that did not run and fail keeps its row ($language): $name',
+    ({ calls, language, state, ...expected }) => {
+      setupStore(language, 'standard');
+      const turn = projectStepTurn(calls);
+      expect(turn.nodes.flatMap((node) => (node.toolCall ? [node.toolCall.recovered] : []))).toEqual([true, undefined]);
+
+      const rows = openStepRows(turn);
+      expect(rows.map((row) => row.state)).toEqual([state, 'done']);
+      expect(rows[0].text).toBe(expected[language]);
     },
   );
 });
