@@ -238,3 +238,67 @@ AssertionError: expected 2 to be 1 // Object.is equality
 ### 任务书缺什么、我假设了什么（r3）
 
 沿用 r2 的模拟通道、隔离 HOME、临时数据和本地模型。首次 npm ci --replace-registry-host=always 在 onnxruntime-node 安装时遇到 getaddrinfo EAI_AGAIN api.nuget.org，改按 .agents/environment.json 使用 npm ci --ignore-scripts --replace-registry-host=always，再执行 npm run rebuild-native:system 与 npm rebuild node-pty --foreground-scripts。未连接真实收件端，不能据此推断平台自身去重能力。
+
+## Rework
+
+### r4 · 完成后的结果推送错误
+
+从 origin/mq/qa26-07-cron-ack 的 628a70eeff6a250370489af52bdbb6e70350f18a 续作。fetch 同时取得 origin/main 22d23ad8b856a0e53682ebb0aeef059a94531059。未合入或重置分支。被测代码提交 75be2c4c50874e3fcff90fca11e42c1528ed779c。
+
+cronResultDelivery.ts 在外发前失败时写入既有错误行，未设置 pushNote。CronExecutionDetail.tsx 过去会将其交给运行失败分类。现在宿主和界面共享持久化前缀，只有 completed、无推送备注且错误以该前缀开头才显示推送失败，保留技术详情，不给出重跑操作。未改投递、飞书或模型行为。
+
+### 命令（r4）
+
+```bash
+# R4 先在原实现执行，再在修复后执行
+npx vitest run tests/renderer/components/CronExecutionPushNote.test.tsx tests/unit/cron/cronService.test.ts -t 'distinguishes a pre-send|recovers a scheduled'
+# U4
+npx vitest run tests/unit/cron/{cronService,cronResultDelivery,cronObserveMode,cronExecutionCostPersistence,cronPersistence,cronRunCostMeter,cronRunTerminalStatusPersistence,cronAgentSnapshot,cronAgentFlatFeeBudgetWarn,cronCloudRuntime,cronCloudGhostExecutions.realSqlite}.test.ts tests/renderer/components/{CronExecutionPushNote,cronFailurePlain}.test.tsx --maxWorkers=2
+# M4 临时副本按 M3 清除本轮占位，之后覆盖为原文件再跑，最后移除
+npx vitest run tests/unit/cron/ackMutation.temp.test.ts -t 'throws after delivery'
+# B4 沿用 B3 临时配置和隔离环境
+CHROME_PATH=/usr/bin/chromium npm run verify:browser-runtime -- --channel chrome --require-system-chrome
+npx playwright test --config tests/e2e/ack.temp.config.ts tests/e2e/cronDetailHeaderScroll.spec.ts -g 'completed cron run explains' --retries=0
+npm run typecheck
+node scripts/check-copy.mjs
+npx eslint $(git diff --name-only -- src tests)
+PROMPT_RECEIPTS=1 npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+PROMPT_RECEIPTS=1 npm run gates:fast
+```
+
+### 验收条件对照（r4）
+
+| 条件 | 命令和证据档位 | 预期与实测 |
+| --- | --- | --- |
+| AC-1 | U4、B4 · fault-injection | 收件已写、ACK 挂起时重启，agent 和 shell 各恢复 1 条完成记录。重启后另建 offline 账号任务，走 runScheduledJob 和产品投递方法，收件箱仍仅原键 1 条，新增 0 条。观察档 0 外发。 |
+| AC-2 | R4、U4、B4 · real-runtime | Web 库只读查询两行均 completed，原键 delivery-unconfirmed，离线任务 push_note 为 NULL，错误为结果推送失败。重新打开历史，完成徽标和摘要保留，推送错误与运行失败分开。未配置和观察模式均无推送错误。 |
+| AC-3 | M4、U4 · fault-injection | 按键查独立 SQLite 收件箱，去掉占位后 2 条被拦，恢复后 1 条。 |
+| AC-4 | R4、U4、B4 · hermetic-protocol、fault-injection | 收件后抛错、超时和 ACK 持久化故障，重启重放各 1 条且为未确认。发送前失败先 0 条，账号恢复后 1 条且 pushed。真实执行失败仍按运行失败展示。 |
+
+### 反向变异（r4）
+
+原实现 R4 和修复后的同命令，以及 M4 的收件箱对照。过滤只用于红绿对照，U4 未过滤。
+
+```text
+Expected: "运行已完成，但结果推送失败。"
+Received: "运行失败"
+Expected: "The run completed, but the result could not be sent."
+Received: "The run failed."
+      Tests  2 failed | 2 passed | 60 skipped (64)
+      Tests  4 passed | 60 skipped (64)
+
+AssertionError: expected 2 to be 1 // Object.is equality
+      Tests  1 failed | 70 skipped (71)
+      Tests  1 passed | 70 skipped (71)
+```
+
+### Acceptance self-check（r4）
+
+- U4 共 13 文件 272 通过，0 失败、0 跳过。typecheck、定向 ESLint 和文案检查退出 0。滚动调整后另跑 npx eslint tests/e2e/cronDetailHeaderScroll.spec.ts 通过。
+- B4 预检通过，系统 Chromium 无头运行，1 passed (1.5m)，0 失败、0 跳过。第一次中文已匹配新文案但视口断言报 `Received: viewport ratio 0`。保留断言，按真实使用滚动到详情卡片，换全新数据目录重跑。1440×900 逐张核对临时 cron-presend-zh.png 和 cron-presend-en.png，完成 / Done、上列新文案和「QA-17 已验收，QA-23 待复核」同屏可见，运行失败操作 0 个。丢 ACK 另验原有 1440×1080 场景。21628 无监听，WebServer 和浏览器退出，仅剩 4 个 Chromium Z 项。
+- 仅解析 docs/eval/prompt-receipts/ec893aa81c83098af9860f97eaa99663edb56015c09716cc61fea3e77c7dd279.json，未跑提示词评测或改动回执。
+- `✗ gates:fast FAILED: FAIL: private inputs missing. receipt=56ff9af2-79fc-4e31-9f8a-64e8de647f35`。inputs 阶段无 NEO_EVAL_ANSWERS_DIR 或兄弟仓 code-agent-private-archive/eval，后续未执行。保留原草稿，待具备私有资料的环境补验。未跑全仓 CI。
+
+### 任务书缺什么、我假设了什么（r4）
+
+未访问本机归档，按反馈文案和尺寸使用仓内定向 Playwright 场景。使用 B3 的隔离 HOME、临时数据、模拟通道、本地模型，未发真实消息。npm ci 下载 npmmirror 返回 403，停止后按仓内云端配置执行 npm ci --ignore-scripts --replace-registry-host=always、npm run rebuild-native:system 和 npm rebuild node-pty --foreground-scripts。安装期间的预检提示缺 Playwright，安装完成后预检通过。
