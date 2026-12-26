@@ -1,24 +1,35 @@
 import type { MessageAttachment } from '../../../shared/contract/message';
-import { SCRIPT_RUNTIME } from '../../../shared/constants/scriptRuntime';
+import { CONTEXT_SHRINK_LEVELS } from '../../../shared/constants';
 import { SPILL_NOTICE_MARKER } from '../../utils/toolResultSpill';
-import { ACTIVE_PRUNE_PLACEHOLDER_MARKER, getFreshToolResultMessageIds } from './activeToolResultPrune';
-import type { ProjectableMessage } from '../projectionEngine';
+import { CompressionState } from '../compressionState';
+import { ProjectionEngine, type ProjectableMessage } from '../projectionEngine';
 import { estimateImageTokens, estimateTokens, truncateToTokenBudget } from '../tokenEstimator';
-
-const TIERS = ['truncate', 'compact', 'drop'] as const;
-type ShrinkTier = typeof TIERS[number];
+import { getFreshToolResultMessageIds } from './activeToolResultPrune';
+import { applyContextCollapse } from './contextCollapse';
+import { applyToolResultBudget, truncateHeadTail, type ToolResultBudgetConfig } from './toolResultBudget';
 
 export interface ContextShrinkOptions {
-  /** Number of tiers to apply, cumulatively. */
-  depth?: number;
+  /** Level chosen by the retry counter after a provider rejection. Absent: step up until the target is met. */
+  confirmedLevel?: number;
   targetTokens: number;
   provider?: string;
   model?: string;
   protectedMessageIds?: ReadonlySet<string>;
+  spillSessionId?: string;
+  spillScope?: ToolResultBudgetConfig['spillScope'];
 }
 
-const TOOL_OUTPUT_TOKENS = 256;
+export interface ContextShrinkView<T> {
+  apiView: T[];
+  totalTokens: number;
+  /** Most recent user rounds still complete in the view, counting the active one. */
+  retainedRounds: number;
+}
+
 const TURN_EXCERPT_TOKENS = 96;
+const COLLAPSE_EXCERPT_TOKENS = 200;
+/** Leaves room for ellipses so an excerpt never exceeds its collapse budget. */
+const COLLAPSE_EXCERPT_FILL_RATIO = 0.8;
 const DROP_TARGET_RATIO = 0.8;
 
 function toolCallIds(message: ProjectableMessage): string[] {
@@ -41,6 +52,10 @@ function messageTokens(message: ProjectableMessage, options: ContextShrinkOption
     }
   }
   return total;
+}
+
+export function countContextTokens(messages: ProjectableMessage[], options: ContextShrinkOptions): number {
+  return messages.reduce((sum, message) => sum + messageTokens(message, options), 3);
 }
 
 interface Turn<T> {
@@ -90,7 +105,85 @@ function groupTurns<T extends ProjectableMessage>(
   return turns;
 }
 
-function compactTurn<T extends ProjectableMessage>(messages: T[], options: ContextShrinkOptions): T[] {
+/** Keep head, tail and error lines. Fall back to the head when one long line would leave nothing. */
+function capText(text: string, maxTokens: number): string {
+  const capped = truncateHeadTail(text, maxTokens);
+  return estimateTokens(capped) < maxTokens / 4 ? truncateToTokenBudget(text, maxTokens) : capped;
+}
+
+/** Cap every unprotected tool result at the level's budget. Full output stays recoverable from its archive. */
+function capToolResults<T extends ProjectableMessage>(
+  messages: T[],
+  state: CompressionState,
+  maxTokensPerResult: number,
+  protectedMessageIds: Set<string>,
+  options: ContextShrinkOptions,
+): T[] {
+  const copies = messages.map((message) => {
+    // An earlier layer already archived this output. Shorten the body and keep its pointer.
+    const notice = message.role === 'tool' && !protectedMessageIds.has(message.id)
+      ? message.content.lastIndexOf(`\n${SPILL_NOTICE_MARKER}`) : -1;
+    if (notice < 0 || estimateTokens(message.content) <= maxTokensPerResult) return { ...message };
+    const pointer = message.content.slice(notice);
+    const body = capText(message.content.slice(0, notice), Math.max(0, maxTokensPerResult - estimateTokens(pointer)));
+    return { ...message, content: body + pointer };
+  });
+  applyToolResultBudget(copies, state, {
+    maxTokensPerResult,
+    protectedMessageIds,
+    truncate: capText,
+    spillSessionId: options.spillSessionId,
+    spillScope: options.spillScope,
+  });
+  return copies;
+}
+
+/**
+ * Collapse completed tool rounds of at least minSpanSize messages into short extracts.
+ * A round goes as a whole, so no call or result is left without its partner.
+ */
+async function collapseToolRounds<T extends ProjectableMessage>(
+  messages: T[],
+  minSpanSize: number,
+  protectedMessageIds: Set<string>,
+): Promise<{ messages: T[]; collapsedIds: Set<string> }> {
+  // The scratch state keeps these extracts out of later, unpressured requests.
+  const collapse = new CompressionState();
+  await applyContextCollapse(
+    messages.map((message, turnIndex) => ({
+      ...message,
+      turnIndex,
+      content: typeof message.toolName === 'string' ? `${message.toolName}: ${message.content}` : message.content,
+    })),
+    collapse,
+    {
+      minSpanSize,
+      maxSummaryTokens: COLLAPSE_EXCERPT_TOKENS,
+      protectedMessageIds,
+      summarize: async (span) => {
+        const budget = Math.floor(COLLAPSE_EXCERPT_TOKENS * COLLAPSE_EXCERPT_FILL_RATIO);
+        const share = Math.max(1, Math.floor(budget / span.length));
+        const lines = span.map((message) => truncateToTokenBudget(message.content, share)).filter(Boolean);
+        return truncateToTokenBudget(lines.join('\n'), budget);
+      },
+    },
+  );
+  const collapsedIds = new Set(collapse.getSnapshot().collapsedSpans.map((span) => span.messageIds[0]));
+  if (collapsedIds.size === 0) return { messages, collapsedIds };
+  const projected = new ProjectionEngine().projectMessages(messages, collapse) as T[];
+  return {
+    messages: projected.map((message) => collapsedIds.has(message.id)
+      ? { ...message, thinking: undefined, responsesOutput: undefined }
+      : message),
+    collapsedIds,
+  };
+}
+
+function compactTurn<T extends ProjectableMessage>(
+  messages: T[],
+  isAnchor: (message: T) => boolean,
+  options: ContextShrinkOptions,
+): T[] {
   const user = messages[0];
   if (user.role !== 'user') return messages;
   // Keep only bounded excerpts of the old request and its latest textual reply.
@@ -99,13 +192,41 @@ function compactTurn<T extends ProjectableMessage>(messages: T[], options: Conte
   const sections = [`[Earlier turn excerpt] ${truncateToTokenBudget(user.content, TURN_EXCERPT_TOKENS)}`];
   if (reply) sections.push(`Reply: ${truncateToTokenBudget(reply.content, TURN_EXCERPT_TOKENS)}`);
   const excerpt = { ...user, content: sections.join('\n'), attachments: undefined };
-  const compacted = [excerpt, ...messages.filter((message) => message.role === 'system')];
-  const count = (items: T[]) => items.reduce((sum, item) => sum + messageTokens(item, options), 0);
-  return count(compacted) < count(messages) ? compacted : messages;
+  const compacted = [excerpt, ...messages.filter(isAnchor)];
+  return countContextTokens(compacted, options) < countContextTokens(messages, options) ? compacted : messages;
 }
 
-export function shrinkContext<T extends ProjectableMessage>(messages: T[], options: ContextShrinkOptions) {
-  const isProactive = options.depth === undefined;
+function countRetainedRounds<T extends ProjectableMessage>(before: T[], after: T[]): number {
+  const survivors = new Map(after.map((message) => [message.id, message]));
+  let rounds = 0;
+  let intact = true;
+  for (const message of before.toReversed()) {
+    if (message.role === 'system') continue;
+    const survivor = survivors.get(message.id);
+    // Shortened tool output still counts. A dropped or excerpted message does not.
+    if (survivor?.role !== message.role || (message.role === 'user' && survivor.content !== message.content)) {
+      intact = false;
+    }
+    if (message.role !== 'user') continue;
+    // The active request and its latest step always stay, even when older steps were shed.
+    if (rounds > 0 && !intact) break;
+    rounds += 1;
+    intact = true;
+  }
+  return Math.max(1, rounds);
+}
+
+/**
+ * Apply one level of CONTEXT_SHRINK_LEVELS. Every level starts from the same messages,
+ * so its own three values take effect directly and a later level is never looser.
+ */
+export async function shrinkContext<T extends ProjectableMessage>(
+  state: CompressionState,
+  level: number,
+  messages: T[],
+  options: ContextShrinkOptions,
+): Promise<ContextShrinkView<T>> {
+  const { preserveRecentCount, maxTokensPerResult, minSpanSize } = CONTEXT_SHRINK_LEVELS[level];
   const protectedIds = getFreshToolResultMessageIds(messages);
   const activeUser = messages.findLast((message) => message.role === 'user');
   if (activeUser) protectedIds.add(activeUser.id);
@@ -119,65 +240,42 @@ export function shrinkContext<T extends ProjectableMessage>(messages: T[], optio
       protectedIds.add(message.id);
     }
   }
+  const lockedIds = new Set(protectedIds);
+  for (const turn of groupTurns(messages, protectedIds)) {
+    if (turn.protocolProtected) for (const message of turn.messages) lockedIds.add(message.id);
+  }
+  // Beyond the per-result cap, the level's most recent messages stay as they are.
+  const recent = messages.filter((message) => message.role !== 'system').slice(-preserveRecentCount);
+  const keptIds = new Set([...protectedIds, ...recent.map((message) => message.id)]);
+  // Collapse before capping: a capped round would look too small to be worth collapsing.
+  const collapsed = await collapseToolRounds(messages, minSpanSize, new Set([...lockedIds, ...keptIds]));
+  let apiView = capToolResults(collapsed.messages, state, maxTokensPerResult, lockedIds, options);
+  const isAnchor = (message: T) => message.role === 'system' && !collapsed.collapsedIds.has(message.id);
 
-  const count = (items: T[]) => items.reduce((sum, item) => sum + messageTokens(item, options), 3);
-  let apiView = messages;
-  let totalTokens = count(apiView);
-  const tiers: ShrinkTier[] = [];
-
-  for (const tier of TIERS.slice(0, options.depth ?? TIERS.length)) {
-    if (isProactive && totalTokens <= options.targetTokens) break;
-    tiers.push(tier);
-    if (tier === 'truncate') {
-      const turns = groupTurns(apiView, protectedIds);
-      apiView = turns.flatMap((turn) => turn.protocolProtected ? turn.messages : turn.messages.map((message) => {
-        if (
-          message.role !== 'tool' || protectedIds.has(message.id)
-          || message.toolName === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT
-          || message.content.includes(SPILL_NOTICE_MARKER)
-          || message.content.startsWith(ACTIVE_PRUNE_PLACEHOLDER_MARKER)
-        ) return message;
-        const content = truncateToTokenBudget(message.content, TOOL_OUTPUT_TOKENS);
-        return estimateTokens(content) < estimateTokens(message.content)
-          ? { ...message, content }
-          : message;
-      }));
-    } else {
-      // Tier 3 can shed older completed tool exchanges inside a long active
-      // user turn. The active request and latest assistant step stay intact.
-      const turns = groupTurns(apiView, protectedIds, tier === 'drop');
-      if (tier === 'compact') {
-        const firstUserTurn = turns.findIndex((turn) => turn.messages[0].role === 'user');
-        apiView = turns.flatMap((turn, index) =>
-          turn.protected || turn.protocolProtected || index <= firstUserTurn || index >= turns.length - 2
-            ? turn.messages
-            : compactTurn(turn.messages, options));
-      } else {
-        const target = isProactive ? options.targetTokens
-          : Math.min(options.targetTokens, Math.floor(totalTokens * DROP_TARGET_RATIO));
-        for (const turn of turns.slice(0, -1)) {
-          if (totalTokens <= target) break;
-          if (turn.protected || turn.protocolProtected) continue;
-          const retained = turn.messages.filter((message) => message.role === 'system');
-          totalTokens -= count(turn.messages) - count(retained);
-          turn.messages = retained;
-        }
-        apiView = turns.flatMap((turn) => turn.messages);
-      }
-    }
-    totalTokens = count(apiView);
+  if (level > 0) {
+    const turns = groupTurns(apiView, keptIds);
+    const firstUserTurn = turns.findIndex((turn) => turn.messages[0].role === 'user');
+    apiView = turns.flatMap((turn, index) =>
+      turn.protected || turn.protocolProtected || index <= firstUserTurn
+        ? turn.messages
+        : compactTurn(turn.messages, isAnchor, options));
   }
 
-  return {
-    apiView,
-    totalTokens,
-    tiers,
-    shouldPause: isProactive && tiers.length === TIERS.length && totalTokens > options.targetTokens,
-  };
-}
+  let totalTokens = countContextTokens(apiView, options);
+  if (level === CONTEXT_SHRINK_LEVELS.length - 1) {
+    const target = options.confirmedLevel === undefined ? options.targetTokens
+      : Math.min(options.targetTokens, Math.floor(totalTokens * DROP_TARGET_RATIO));
+    // Drop oldest first, splitting a long active request into its assistant steps.
+    const turns = groupTurns(apiView, keptIds, true);
+    for (const turn of turns) {
+      if (totalTokens <= target) break;
+      if (turn.protected || turn.protocolProtected) continue;
+      const retained = turn.messages.filter(isAnchor);
+      totalTokens -= countContextTokens(turn.messages, options) - countContextTokens(retained, options);
+      turn.messages = retained;
+    }
+    apiView = turns.flatMap((turn) => turn.messages);
+  }
 
-/** Zero is the normal request; an absent next depth means all retries were used. */
-export function nextShrinkDepth(depth: number | undefined): number | undefined {
-  const next = (depth ?? 0) + 1;
-  return next <= TIERS.length ? next : undefined;
+  return { apiView, totalTokens, retainedRounds: countRetainedRounds(messages, apiView) };
 }

@@ -1,16 +1,17 @@
 import type { ContextInterventionSnapshot } from '../../../../shared/contract/contextView';
+import { CONTEXT_SHRINK_LEVELS } from '../../../../shared/constants';
 import { getHostTurnProgress } from '../../../../shared/i18n/hostTurnProgress';
 import { getHostUiLocale } from '../../../config/hostUiLocale';
 import { getProtectedMessageIds } from '../../../context/contextInterventionHelpers';
-import { nextShrinkDepth } from '../../../context/layers/contextShrinkLadder';
 import type { ModelResponse } from '../../../agent/loopTypes';
 import { ContextLengthExceededError } from '../../../model/types';
+import { resolveArchivePermissionScope, resolveArchivePrincipal } from '../../../utils/toolResultSpill';
 import { emitContextCompressionSignal, emitOverflowRecoverySignal } from './compressionSignal';
 import { logger, type ContextAssemblyCtx, type ContextTranscriptEntry } from './shared';
 import { getRuntimeAssemblyCache } from './runtimeAssemblyCache';
 import { persistRuntimeState } from '../runtimeStatePersistence';
 
-export function projectContextRecovery(
+export async function projectContextRecovery(
   ctx: ContextAssemblyCtx,
   apiView: ContextTranscriptEntry[],
   interventions: ContextInterventionSnapshot,
@@ -20,10 +21,11 @@ export function projectContextRecovery(
     combinedPromptTokens: number;
     projectionCacheKey?: string;
   },
-): ContextTranscriptEntry[] {
+): Promise<ContextTranscriptEntry[]> {
   const overflow = ctx.inferenceRecovery.contextOverflow;
   const proactiveTarget = ctx.compressionRecovery.contextShrinkTarget;
   ctx.compressionRecovery.contextShrinkError = undefined;
+  ctx.compressionRecovery.contextShrink = undefined;
   if (!overflow && proactiveTarget === undefined) return apiView;
 
   const providerWindow = overflow?.windowTokens;
@@ -33,19 +35,27 @@ export function projectContextRecovery(
     ? Math.min(budgets.autocompactTriggerTokens, inputBudget) - budgets.combinedPromptTokens
     : proactiveTarget ?? budgets.autocompactTriggerTokens;
   const state = ctx.runtime.contextHealth.compressionState;
-  const result = ctx.runtime.compressionPipeline.handleOverflow(state, apiView, {
-    depth: overflow?.depth,
+  const result = await ctx.runtime.compressionPipeline.handleOverflow(state, apiView, {
+    confirmedLevel: overflow?.level,
     targetTokens,
     provider: ctx.runtime.modelConfig.provider,
     model: ctx.runtime.modelConfig.model,
     protectedMessageIds: getProtectedMessageIds(interventions),
+    spillSessionId: ctx.runtime.sessionId,
+    spillScope: {
+      principalId: resolveArchivePrincipal(ctx.runtime),
+      workspace: ctx.runtime.workspaceScope?.primaryRoot ?? ctx.runtime.workingDirectory,
+      permissionScope: resolveArchivePermissionScope(ctx.runtime),
+    },
   });
-  if (result.tiers.length > 0) {
+  const level = result.levels.at(-1);
+  if (level !== undefined) {
+    ctx.compressionRecovery.contextShrink = { level, retainedRounds: result.retainedRounds };
     const cached = getRuntimeAssemblyCache(ctx).compression;
     if (cached && cached.key === budgets.projectionCacheKey) cached.state = state.serialize();
     persistRuntimeState(ctx.runtime, { compressionState: true, persistentSystemContext: false });
     ctx.runtime.turnTrace.record('compaction', {
-      layersTriggered: result.tiers.map((tier) => `overflow-recovery:${tier}`),
+      layersTriggered: result.levels.map((applied) => `overflow-recovery:${applied}`),
       totalTokens: result.totalTokens,
       commitCount: state.getCommitLog().length,
       autocompactNeeded: result.shouldPause,
@@ -61,9 +71,9 @@ export function projectContextRecovery(
 }
 
 export function pauseContextRecovery(ctx: ContextAssemblyCtx, error: ContextLengthExceededError): never {
-  ctx.inferenceRecovery.contextOverflow = undefined;
-  ctx.compressionRecovery.contextShrinkTarget = undefined;
-  ctx.compressionRecovery.contextShrinkError = undefined;
+  // The active request always survives the ladder, so one round is the floor.
+  const retainedRounds = ctx.compressionRecovery.contextShrink?.retainedRounds ?? 1;
+  resetInferenceContextRecovery(ctx);
   ctx.compressionRecovery._autoCompactPaused = true;
   emitContextCompressionSignal(ctx, {
     kind: 'paused',
@@ -76,26 +86,43 @@ export function pauseContextRecovery(ctx: ContextAssemblyCtx, error: ContextLeng
   const copy = getHostTurnProgress(getHostUiLocale());
   ctx.taskProgress.emitTaskProgress('failed', copy.contextLimit);
   // End the turn through normal error finalization, including in goal mode.
-  error.message = copy.contextRecoveryPaused;
+  error.message = copy.contextRecoveryPaused(retainedRounds);
+  error.retainedRounds = retainedRounds;
   throw error;
+}
+
+/** Each provider rejection moves one level up. Undefined means every level was tried. */
+function nextShrinkLevel(ctx: ContextAssemblyCtx): number | undefined {
+  const lastLevel = CONTEXT_SHRINK_LEVELS.length - 1;
+  const retried = ctx.inferenceRecovery.contextOverflow?.level;
+  if (retried !== undefined) return retried < lastLevel ? retried + 1 : undefined;
+  // The rejected request may already have been shrunk before dispatch. Continue from there,
+  // and keep at least one retry because the provider may report a smaller window.
+  const applied = ctx.compressionRecovery.contextShrink?.level ?? -1;
+  return Math.min(applied + 1, lastLevel);
 }
 
 export async function recoverInferenceContext(
   ctx: ContextAssemblyCtx,
   error: ContextLengthExceededError,
 ): Promise<ModelResponse> {
-  const recovery = ctx.inferenceRecovery.contextOverflow;
-  const depth = nextShrinkDepth(recovery?.depth);
-  if (depth === undefined) return pauseContextRecovery(ctx, error);
+  const level = nextShrinkLevel(ctx);
+  if (level === undefined) return pauseContextRecovery(ctx, error);
 
-  logger.warn('[AgentLoop] Retrying inference with context shrink tier', {
-    depth,
+  logger.warn('[AgentLoop] Retrying inference with context shrink level', {
+    level,
     requested: error.requestedTokens,
     max: error.maxTokens,
   });
-  if (depth === 1) emitOverflowRecoverySignal(ctx, error.requestedTokens);
-  ctx.inferenceRecovery.contextOverflow = { depth, windowTokens: error.maxTokens };
+  if (!ctx.inferenceRecovery.contextOverflow) emitOverflowRecoverySignal(ctx, error.requestedTokens);
+  ctx.inferenceRecovery.contextOverflow = { level, windowTokens: error.maxTokens };
   try {
+    // Compact the stored history too, or every later turn overflows again. A rejected or
+    // failed summary leaves the history alone and the retry still gets the shrunk projection.
+    await ctx.checkAndAutoCompress({
+      providerConfirmedOverflow: true,
+      preserveRecentCount: CONTEXT_SHRINK_LEVELS[level].preserveRecentCount,
+    });
     return await ctx.inference();
   } finally {
     ctx.inferenceRecovery.contextOverflow = undefined;
@@ -106,5 +133,6 @@ export function resetInferenceContextRecovery(ctx: ContextAssemblyCtx): void {
   ctx.inferenceRecovery.contextOverflow = undefined;
   ctx.compressionRecovery.contextShrinkTarget = undefined;
   ctx.compressionRecovery.contextShrinkError = undefined;
+  ctx.compressionRecovery.contextShrink = undefined;
   ctx.compressionRecovery._autoCompactPaused = false;
 }

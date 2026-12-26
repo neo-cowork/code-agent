@@ -1041,7 +1041,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
     }
   }
 
-  contextApiView = projectContextRecovery(ctx, contextApiView, transcriptInterventions, {
+  contextApiView = await projectContextRecovery(ctx, contextApiView, transcriptInterventions, {
     contextWindowSize, autocompactTriggerTokens, combinedPromptTokens, projectionCacheKey,
   });
 

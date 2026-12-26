@@ -23,6 +23,8 @@ export interface CheckAndAutoCompressOptions {
    * 压了也没用，绕过它只会每轮白烧摘要钱。
    */
   providerConfirmedOverflow?: boolean;
+  /** Overrides the configured count, so each overflow level can keep fewer recent messages. */
+  preserveRecentCount?: number;
 }
 import { SYSTEM_PROMPT_BUDGET } from '../../../../shared/constants';
 import { getHarnessKnob } from '../harnessKnobs';
@@ -137,7 +139,8 @@ export type ModelMessagesWithSources = ModelMessage[] & {
 
 /** 2b: inference 一次性重试恢复状态（原 RuntimeContext 字段，ADR-038 批2b 下沉） */
 export interface InferenceRecoveryState {
-  contextOverflow?: { depth: number; windowTokens: number };
+  /** Shrink level of the retry in flight after a provider overflow. */
+  contextOverflow?: { level: number; windowTokens: number };
   _artifactNonStreamingRetried: boolean;
   _artifactRepairCompactWriteRetried: boolean;
   _networkRetried: boolean;
@@ -151,6 +154,8 @@ export interface InferenceRecoveryState {
 /** 2c: compression 恢复/断路状态（原 RuntimeContext 字段，ADR-038 批2c 下沉） */
 export interface CompressionRecoveryState {
   contextShrinkTarget?: number;
+  /** Last shrink level applied to an assembled request, and the rounds it kept intact. */
+  contextShrink?: { level: number; retainedRounds: number };
   contextShrinkError?: ContextLengthExceededError;
   _autoCompactPaused: boolean;
   _summaryFailureStreak: number;

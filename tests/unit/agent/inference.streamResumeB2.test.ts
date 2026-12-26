@@ -651,15 +651,15 @@ describe('inference context shrink retries', () => {
         id: 'call', role: 'assistant', content: '',
         toolCalls: [{ id: 'output-call', name: 'Read', arguments: '{}' }],
       },
-      { id: 'output', role: 'tool', content: 'output '.repeat(800), toolCallId: 'output-call' },
+      { id: 'output', role: 'tool', content: 'output line\n'.repeat(2500), toolCallId: 'output-call' },
       { id: 'reply', role: 'assistant', content: 'done' },
       { id: 'recent', role: 'user', content: 'recent' },
       { id: 'active', role: 'user', content: 'finish the task' },
     ];
-    const depths: number[] = [];
+    // Undefined marks an ordinary request without a shrink level.
+    const levels: Array<number | undefined> = [];
     ctx.buildModelMessages = vi.fn(async () => {
-      const overflow = ctx.inferenceRecovery.contextOverflow;
-      depths.push(overflow?.depth ?? 0);
+      levels.push(ctx.inferenceRecovery.contextOverflow?.level);
       const { apiView } = await pipeline.evaluate(transcript.map((message) => ({ ...message })), state, {
         maxTokens: 10_000,
         currentTurnIndex: 4,
@@ -669,10 +669,11 @@ describe('inference context shrink retries', () => {
         enableSnip: false,
         enableMicrocompact: false,
         enableContextCollapse: false,
+        toolResultBudget: 16_000,
       });
       const entries = apiView.map((entry, turnIndex) =>
         ({ ...entry, originMessageId: entry.id, timestamp: 1, turnIndex })) as ContextTranscriptEntry[];
-      return projectContextRecovery(ctx, entries, { pinned: [], retained: [], excluded: [] }, {
+      return await projectContextRecovery(ctx, entries, { pinned: [], retained: [], excluded: [] }, {
         contextWindowSize: 10_000,
         autocompactTriggerTokens: 705,
         combinedPromptTokens: 5,
@@ -681,11 +682,11 @@ describe('inference context shrink retries', () => {
     ctx.inference = () => inference(ctx);
     const provider = vi.mocked(ctx.runtime.modelRouter.inference);
     const overflow = new ContextLengthExceededError(5400, 5000, 'mock');
-    return { ctx, provider, overflow, depths, state };
+    return { ctx, provider, overflow, levels, state };
   }
 
-  it('recovers at Tier 1 and starts a later overflow at Tier 1 again', async () => {
-    const { ctx, provider, overflow, depths } = driveOverflow();
+  it('recovers at level 0 and starts a later overflow at level 0 again', async () => {
+    const { ctx, provider, overflow, levels } = driveOverflow();
     provider.mockRejectedValueOnce(overflow).mockResolvedValueOnce({ type: 'text', content: 'recovered' });
     await expect(inference(ctx)).resolves.toMatchObject({ content: 'recovered' });
 
@@ -698,33 +699,35 @@ describe('inference context shrink retries', () => {
     expect(ctx.inferenceRecovery.contextOverflow).toBeUndefined();
     provider.mockRejectedValueOnce(overflow).mockResolvedValueOnce({ type: 'text', content: 'recovered again' });
     await expect(inference(ctx)).resolves.toMatchObject({ content: 'recovered again' });
-    expect(depths).toEqual([0, 1, 0, 0, 1]);
+    expect(levels).toEqual([undefined, 0, undefined, undefined, 0]);
   });
 
-  it('succeeds against the provider on the Tier 3 request', async () => {
-    const { ctx, provider, overflow, depths, state } = driveOverflow();
+  it('succeeds against the provider on the request shrunk by the last level', async () => {
+    const { ctx, provider, overflow, levels, state } = driveOverflow();
     provider.mockRejectedValue(overflow)
       .mockRejectedValueOnce(overflow).mockRejectedValueOnce(overflow).mockRejectedValueOnce(overflow)
-      .mockResolvedValueOnce({ type: 'text', content: 'recovered on Tier 3' });
+      .mockResolvedValueOnce({ type: 'text', content: 'recovered on the last level' });
 
-    await expect(inference(ctx)).resolves.toMatchObject({ content: 'recovered on Tier 3' });
-    expect(depths).toEqual([0, 1, 2, 3]);
+    await expect(inference(ctx)).resolves.toMatchObject({ content: 'recovered on the last level' });
+    expect(levels).toEqual([undefined, 0, 1, 2]);
     expect(provider.mock.calls[3][0].map((message) => message.content)).toContain('finish the task');
     expect(provider.mock.calls[3][0].some((message) => String(message.content).startsWith('oldest '))).toBe(false);
-    expect(state.getCommitsByLayer('overflow-recovery').map((commit) => commit.metadata?.tier))
-      .toEqual(['truncate', 'compact', 'drop']);
+    expect(state.getCommitsByLayer('overflow-recovery').map((commit) => commit.metadata?.level))
+      .toEqual([0, 1, 2]);
   });
 
   it('ends the turn once all three retries overflow', async () => {
-    const { ctx, provider, overflow, depths } = driveOverflow();
+    const { ctx, provider, overflow, levels } = driveOverflow();
     provider.mockRejectedValue(overflow);
 
     const attempt = inference(ctx);
-    await expect(attempt).rejects.toThrow(getHostTurnProgress(getHostUiLocale()).contextRecoveryPaused);
+    await expect(attempt).rejects.toThrow(getHostTurnProgress(getHostUiLocale()).contextRecoveryPaused(2));
     await expect(attempt).rejects.toMatchObject({
       code: 'CONTEXT_LENGTH_EXCEEDED', requestedTokens: 5400, maxTokens: 5000, provider: 'mock',
+      // The last level keeps the "recent" and "active" rounds and drops part of the one before.
+      retainedRounds: 2,
     });
-    expect(depths).toEqual([0, 1, 2, 3]);
+    expect(levels).toEqual([undefined, 0, 1, 2]);
     expect(provider).toHaveBeenCalledTimes(4);
     expect(ctx.compressionRecovery._autoCompactPaused).toBe(true);
     expect(ctx.runtime.onEvent).toHaveBeenCalledWith(expect.objectContaining({
@@ -734,17 +737,17 @@ describe('inference context shrink retries', () => {
     expect(ctx.inferenceRecovery.contextOverflow).toBeUndefined();
   });
 
-  it('pauses before dispatch when all tiers leave the projected request over the summary threshold', async () => {
+  it('pauses before dispatch when all levels leave the projected request over the summary threshold', async () => {
     const { ctx, provider, state } = driveOverflow();
     ctx.compressionRecovery.contextShrinkTarget = 5;
 
     const attempt = inference(ctx);
-    await expect(attempt).rejects.toThrow(getHostTurnProgress(getHostUiLocale()).contextRecoveryPaused);
+    await expect(attempt).rejects.toThrow(getHostTurnProgress(getHostUiLocale()).contextRecoveryPaused(2));
     await expect(attempt).rejects.toMatchObject({
       code: 'CONTEXT_LENGTH_EXCEEDED', requestedTokens: expect.any(Number), maxTokens: 5,
     });
     expect(provider).not.toHaveBeenCalled();
-    expect(state.getCommitsByLayer('overflow-recovery').map((commit) => commit.metadata?.tier))
-      .toEqual(['truncate', 'compact', 'drop']);
+    expect(state.getCommitsByLayer('overflow-recovery').map((commit) => commit.metadata?.level))
+      .toEqual([0, 1, 2]);
   });
 });

@@ -1,0 +1,289 @@
+// Provider overflow through the real ContextAssembly, inference and compression pipeline.
+// Only the provider, the summary model and prompt side inputs are stubbed.
+
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { Message } from '../../../src/shared/contract';
+import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
+import { ContextAssembly } from '../../../src/host/agent/runtime/contextAssembly';
+import { ContextHealthState } from '../../../src/host/agent/runtime/contextHealthState';
+import { ControlState } from '../../../src/host/agent/runtime/controlState';
+import { RunStatsState } from '../../../src/host/agent/runtime/runStatsState';
+import { TurnState } from '../../../src/host/agent/runtime/turnState';
+import { compactModelSummarizeWithMetadata } from '../../../src/host/context/compactModel';
+import { compactMessagesWithSummary } from '../../../src/host/context/compactionService';
+import { countContextTokens } from '../../../src/host/context/layers/contextShrinkLadder';
+import { estimateTokens } from '../../../src/host/context/tokenEstimator';
+import { CompressionPipeline } from '../../../src/host/context/compressionPipeline';
+import { CompressionState } from '../../../src/host/context/compressionState';
+import { ContextLengthExceededError } from '../../../src/host/model/types';
+import type { ModelMessage } from '../../../src/host/agent/loopTypes';
+
+const HANDOFF = '# Context Handoff\n\n## Current State\nIn progress.\n\n## Files And Changes\nNone.\n\n## Commands And Evidence\nNone.\n\n## Errors And Resolutions\nNone.\n\n## User Preferences And Constraints\nNone.\n\n## Open Work\nFinish the report.\n\n## Continue From Here\nResume.\n\n## Needs Re-read\nNone.';
+
+vi.mock('../../../src/host/services', () => ({
+  getDatabase: vi.fn(),
+  getConfigService: () => ({
+    onSettingsUpdated: vi.fn(),
+    getApiKey: vi.fn().mockReturnValue('mock-key'),
+    getSettings: vi.fn().mockReturnValue({}),
+  }),
+  getAuthService: () => ({}),
+  getLangfuseService: () => ({
+    isEnabled: () => false, startGenerationInSpan: vi.fn(), startGeneration: vi.fn(), endGeneration: vi.fn(),
+  }),
+  getSessionManager: () => ({
+    addMessage: vi.fn(),
+    addMessageToSession: vi.fn(),
+    getCurrentSessionId: vi.fn().mockReturnValue('test-session'),
+  }),
+  getSessionMetadataService: () => ({}),
+  getBudgetService: () => ({ recordUsage: vi.fn() }),
+}));
+
+vi.mock('../../../src/host/services/core/configService', () => ({
+  getConfigService: () => ({
+    onSettingsUpdated: vi.fn(),
+    getApiKey: vi.fn().mockReturnValue('mock-key'),
+    getServiceApiKey: vi.fn().mockReturnValue(undefined),
+    getSettings: vi.fn().mockReturnValue({}),
+  }),
+}));
+
+vi.mock('../../../src/host/services/cloud', () => ({
+  getCloudConfigService: () => ({ getAllToolMeta: vi.fn().mockReturnValue({}) }),
+}));
+
+vi.mock('../../../src/host/context/contextHealthService', () => ({
+  getContextHealthService: () => ({
+    get: vi.fn().mockReturnValue({ usagePercent: 12, currentTokens: 15_000, maxTokens: 128_000 }),
+    update: vi.fn(),
+  }),
+}));
+
+vi.mock('../../../src/host/context/compactionAuditRecorder', () => ({
+  recordCompactionAuditSnapshot: vi.fn(),
+}));
+
+vi.mock('../../../src/host/context/compactionService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../src/host/context/compactionService')>();
+  return { ...actual, compactMessagesWithSummary: vi.fn(actual.compactMessagesWithSummary) };
+});
+
+vi.mock('../../../src/host/context/compactModel', () => ({
+  getCompactModelInfo: vi.fn().mockReturnValue({ provider: 'zhipu', model: 'glm-5.3-flash' }),
+  compactModelSummarize: vi.fn().mockResolvedValue('summary'),
+  compactModelSummarizeWithMetadata: vi.fn(),
+}));
+
+vi.mock('../../../src/host/telemetry/systemPromptCache', () => ({
+  getSystemPromptCache: () => ({ store: vi.fn(), get: vi.fn(), clear: vi.fn() }),
+}));
+
+vi.mock('../../../src/host/lightMemory/indexLoader', () => ({
+  listMemoryIndexTargets: vi.fn().mockReturnValue([]),
+  loadMemoryIndex: vi.fn().mockResolvedValue(null),
+  loadMemoryIndexForSession: vi.fn().mockResolvedValue(null),
+}));
+
+vi.mock('../../../src/host/lightMemory/failureJournal', () => ({
+  buildFailureJournalBlock: vi.fn().mockResolvedValue(null),
+}));
+
+vi.mock('../../../src/host/lightMemory/skillLoader', () => ({
+  loadRelevantSkills: vi.fn().mockResolvedValue([]),
+  buildSkillInjectionBlock: vi.fn().mockReturnValue(''),
+}));
+
+vi.mock('../../../src/host/lightMemory/sessionMetadata', () => ({
+  buildSessionMetadataBlock: vi.fn().mockReturnValue(''),
+}));
+
+vi.mock('../../../src/host/prompts/projectSystemPrompt', () => ({
+  loadProjectSystemPrompt: vi.fn().mockReturnValue({ custom: null, append: null, fullReplace: null, sources: {} }),
+}));
+
+vi.mock('../../../src/host/prompts/spaceContextPrompt', () => ({
+  buildSpaceContextPrompt: vi.fn().mockReturnValue(''),
+}));
+
+vi.mock('../../../src/host/context/repoMap', () => ({
+  getRepoMap: vi.fn().mockResolvedValue(null),
+}));
+
+vi.mock('../../../src/host/plugins/pluginRegistry', () => ({
+  getPluginRegistry: () => ({ getActivePlugins: () => [] }),
+}));
+
+vi.mock('../../../src/host/agent/activeAgentContext', () => ({
+  buildActiveAgentContext: vi.fn().mockReturnValue(''),
+  drainCompletionNotifications: vi.fn().mockReturnValue([]),
+  resolveActiveAgentScopeFilter: vi.fn().mockReturnValue({}),
+}));
+
+vi.mock('../../../src/host/agent/messageHandling/contextBuilder', () => ({
+  injectWorkingDirectoryContext: vi.fn((prompt: string) => prompt),
+  buildEnhancedSystemPrompt: vi.fn((prompt: string) => prompt),
+  buildRuntimeModeBlock: vi.fn().mockReturnValue(''),
+  buildGitStatusBlock: vi.fn().mockReturnValue(''),
+}));
+
+const FILLER = 'quarterly sales figures by region '.repeat(60);
+
+/** Fifteen finished rounds of a report-writing chat plus the request being answered. */
+function longChat(): Message[] {
+  const history: Message[] = [];
+  for (let round = 0; round < 15; round += 1) {
+    history.push(
+      { id: `ask-${round}`, role: 'user', content: `Ask ${round}: ${FILLER}`, timestamp: 1_700_000_000_000 + round * 2 },
+      { id: `reply-${round}`, role: 'assistant', content: `Reply ${round}: ${FILLER}`, timestamp: 1_700_000_000_001 + round * 2 },
+    );
+  }
+  history.push({ id: 'active', role: 'user', content: 'Finish the quarterly report', timestamp: 1_700_000_001_000 });
+  return history;
+}
+
+function drive() {
+  const provider = vi.fn();
+  const messages = longChat();
+  const runtime = {
+    sessionId: `session-overflow-${Math.random().toString(36).slice(2, 8)}`,
+    agentId: undefined,
+    messages,
+    persistMessage: vi.fn(),
+    hookMessageBuffer: { add: vi.fn(), flush: vi.fn().mockReturnValue(''), size: 0 },
+    onEvent: vi.fn(),
+    modelConfig: { provider: 'mock', model: 'test-model', apiKey: 'mock-key', temperature: 0, maxTokens: 1024 },
+    modelRouter: {
+      inference: provider,
+      detectRequiredCapabilities: vi.fn().mockReturnValue([]),
+      getModelInfo: vi.fn().mockReturnValue({ supportsVision: true, supportsTool: true, capabilities: ['general'] }),
+      getFallbackConfig: vi.fn().mockReturnValue(null),
+      getVisionPreflightCandidates: vi.fn().mockReturnValue([]),
+    },
+    toolRegistry: { getDeferredToolsSummary: vi.fn().mockReturnValue('') },
+    workingDirectory: process.cwd(),
+    isDefaultWorkingDirectory: true,
+    enableToolDeferredLoading: false,
+    memoryMode: 'off',
+    stats: RunStatsState.forTest({ traceId: 'trace-1' } as never),
+    control: ControlState.forTest(),
+    turn: TurnState.forTest({ isSimpleTaskMode: false, currentTurnId: 'turn-1', effortLevel: 'medium' }),
+    turnQualityState: {},
+    turnTrace: { record: vi.fn() },
+    artifact: new ArtifactState(),
+    compressionPipeline: new CompressionPipeline(),
+    contextHealth: ContextHealthState.forTest({
+      persistentSystemContext: [], compressionState: new CompressionState(),
+    } as never),
+    messageHistoryCompressor: { shouldProactivelyCompress: vi.fn().mockReturnValue(false) },
+    autoCompressor: {
+      // Local estimates see no pressure. Only the provider reports the overflow.
+      shouldTriggerByTokens: vi.fn().mockReturnValue(false),
+      getConfig: vi.fn().mockReturnValue({ enabled: true, warningThreshold: 0.75, preserveRecentCount: 20 }),
+      shouldWrapUp: vi.fn().mockReturnValue(false),
+      getCompactionCount: vi.fn().mockReturnValue(0),
+      getStats: vi.fn().mockReturnValue({ compressionCount: 0, totalSavedTokens: 0 }),
+      recordCompaction: vi.fn(),
+    },
+    systemPrompt: 'Base system prompt.',
+    hookManager: undefined,
+  };
+  const assembly = new ContextAssembly(runtime as never);
+  assembly.taskProgress = { emitTaskProgress: vi.fn() } as never;
+  const requestSize = (call: number) => (provider.mock.calls[call][0] as ModelMessage[])
+    .reduce((sum, message) => sum + JSON.stringify(message.content).length, 0);
+  return { assembly, runtime, provider, messages, requestSize };
+}
+
+const overflow = () => new ContextLengthExceededError(140_000, 128_000, 'mock');
+const preserveCounts = () => vi.mocked(compactMessagesWithSummary).mock.calls.map(([options]) => options.preserveRecentCount);
+
+describe('stored history after a provider overflow', () => {
+  beforeEach(() => {
+    vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'legacy');
+    vi.mocked(compactMessagesWithSummary).mockClear();
+    vi.mocked(compactModelSummarizeWithMetadata).mockReset().mockResolvedValue({
+      summary: HANDOFF,
+      metadata: { provider: 'zhipu', model: 'glm-5.3-flash', useMainModel: false },
+    } as never);
+  });
+  afterEach(() => vi.unstubAllEnvs());
+
+  it('is compacted, so the next ordinary request is smaller than the one that overflowed', async () => {
+    const { assembly, runtime, provider, messages, requestSize } = drive();
+    provider.mockRejectedValueOnce(overflow()).mockResolvedValue({ type: 'text', content: 'done' });
+
+    await expect(assembly.inference()).resolves.toMatchObject({ content: 'done' });
+    expect(messages.some((message) => message.compaction)).toBe(true);
+    expect(messages.map((message) => message.id)).not.toContain('ask-0');
+    const shrinkCommits = () => runtime.contextHealth.compressionState.getCommitsByLayer('overflow-recovery').length;
+    expect(shrinkCommits()).toBe(1);
+
+    messages.push(
+      { id: 'answer', role: 'assistant', content: 'done', timestamp: 1_700_000_002_000 },
+      { id: 'follow-up', role: 'user', content: 'Now add a chart', timestamp: 1_700_000_002_001 },
+    );
+    await expect(assembly.inference()).resolves.toMatchObject({ content: 'done' });
+    expect(provider).toHaveBeenCalledTimes(3);
+    expect(requestSize(2)).toBeLessThan(requestSize(0) / 2);
+    // The later request ran without the ladder. The smaller size comes from the stored history.
+    expect(shrinkCommits()).toBe(1);
+    expect(preserveCounts()).toEqual([10]);
+  });
+
+  it('uses the preserve count of each level and stops after the last one', async () => {
+    const { assembly, provider } = drive();
+    provider.mockRejectedValue(overflow());
+
+    await expect(assembly.inference()).rejects.toMatchObject({
+      code: 'CONTEXT_LENGTH_EXCEEDED', retainedRounds: expect.any(Number),
+    });
+    expect(provider).toHaveBeenCalledTimes(4);
+    expect(preserveCounts()).toEqual([10, 6, 3]);
+  });
+
+  it('keeps shrinking the projection when the summary call fails', async () => {
+    const { assembly, provider, messages, requestSize } = drive();
+    vi.mocked(compactModelSummarizeWithMetadata).mockRejectedValue(new Error('summary model unavailable'));
+    provider.mockRejectedValueOnce(overflow()).mockRejectedValueOnce(overflow())
+      .mockResolvedValue({ type: 'text', content: 'done' });
+
+    await expect(assembly.inference()).resolves.toMatchObject({ content: 'done' });
+    expect(messages.some((message) => message.compaction)).toBe(false);
+    expect(provider).toHaveBeenCalledTimes(3);
+    expect(requestSize(2)).toBeLessThan(requestSize(1));
+  });
+
+  it('still runs while a proactive shrink target is pending', async () => {
+    const { assembly, provider, messages } = drive();
+    assembly.compressionRecoveryForTest.contextShrinkTarget = 1_000_000;
+    provider.mockRejectedValueOnce(overflow()).mockResolvedValue({ type: 'text', content: 'done' });
+
+    await expect(assembly.inference()).resolves.toMatchObject({ content: 'done' });
+    expect(preserveCounts()).toEqual([10]);
+    expect(messages.some((message) => message.compaction)).toBe(true);
+    expect(assembly.compressionRecoveryForTest.contextShrinkTarget).toBeUndefined();
+  });
+
+  it('continues above the level a proactive shrink already reached', async () => {
+    const { assembly, provider, messages } = drive();
+    // One old round of parallel reads. Level 0 collapses it, which is enough for this target.
+    const output = 'region,total\n'.repeat(400);
+    messages.splice(2, 0,
+      {
+        id: 'reads', role: 'assistant', content: '', timestamp: 1_700_000_000_001,
+        toolCalls: [{ id: 'north', name: 'Read', arguments: {} }, { id: 'south', name: 'Read', arguments: {} }],
+      },
+      {
+        id: 'sheets', role: 'tool', content: '', timestamp: 1_700_000_000_001,
+        toolResults: [{ toolCallId: 'north', success: true, output }, { toolCallId: 'south', success: true, output }],
+      });
+    const chatTokens = countContextTokens(messages as never, { targetTokens: 0 });
+    assembly.compressionRecoveryForTest.contextShrinkTarget = chatTokens + estimateTokens(output);
+    provider.mockRejectedValueOnce(overflow()).mockResolvedValue({ type: 'text', content: 'done' });
+
+    await expect(assembly.inference()).resolves.toMatchObject({ content: 'done' });
+    expect(JSON.stringify(provider.mock.calls[0][0])).toContain('[collapsed: 3 turns]');
+    expect(preserveCounts()).toEqual([6]);
+  });
+});

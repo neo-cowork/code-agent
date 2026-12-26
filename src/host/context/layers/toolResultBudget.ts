@@ -44,6 +44,8 @@ export interface ToolResultBudgetConfig {
    * 不提供则保持纯截断（兼容旧行为 / 测试）。
    */
   spillSessionId?: string;
+  /** Replaces the default head+tail truncation. */
+  truncate?: (text: string, maxTokens: number) => string;
   /** Optional strict scope metadata for ProgramOutcome L1 budget archiving (never falls back to shared). */
   spillScope?: {
     principalId?: string;
@@ -396,7 +398,7 @@ export function applyToolResultBudget(
         })
       : null;
 
-    const truncated = truncateHeadTail(msg.content, maxTokensPerResult);
+    const truncated = (cfg.truncate ?? truncateHeadTail)(msg.content, maxTokensPerResult);
     const truncatedTokens = estimateTokens(truncated);
 
     // Mutate the message content

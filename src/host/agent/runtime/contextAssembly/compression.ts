@@ -385,7 +385,11 @@ export async function checkAndAutoCompress(
   try {
     // Item2 卡死护栏：已判定窗口太小而暂停，则不再尝试压缩（避免每轮烧 token 摘要）。
     // 消费 pipeline one-shot 信号，避免 stale true 残留。
-    if (ctx.compressionRecovery._autoCompactPaused || ctx.compressionRecovery.contextShrinkTarget !== undefined) {
+    // 已排上收缩阶梯的下一次请求不再重复付费摘要；provider 确认溢出时仍要压落库历史。
+    if (
+      ctx.compressionRecovery._autoCompactPaused
+      || (!options?.providerConfirmedOverflow && ctx.compressionRecovery.contextShrinkTarget !== undefined)
+    ) {
       ctx.runtime.contextHealth.setPipelineAutocompactNeeded(false);
       return;
     }
@@ -562,8 +566,7 @@ export async function checkAndAutoCompress(
     }
 
     // WP2-3 摘要失败冷却：冷却期内跳过付费 AI 摘要（确定性压缩层不受影响），
-    // 避免连续失败反复烧 token。
-    //
+    // 避免连续失败反复烧 token。provider 已确认溢出时放行：这一轮不压，下一轮必然再撞墙。
     if (
       !options?.providerConfirmedOverflow
       && Date.now() < ctx.compressionRecovery._summaryCooldownUntil
@@ -581,18 +584,21 @@ export async function checkAndAutoCompress(
       return;
     }
 
-    const preserveCount = compressorConfig.preserveRecentCount;
+    const preserveCount = options?.preserveRecentCount ?? compressorConfig.preserveRecentCount;
     const interventions = getContextInterventionState().getEffectiveSnapshot(
       ctx.runtime.sessionId,
       ctx.runtime.agentId,
     );
     // Check the next projected request even when summary was rejected. Raw
     // history can overcount archived output or miss provider-visible payloads.
-    const hardLine = resolveTriggerTokens(contextWindow, compressorConfig.triggerTokens, maxOutputTokens);
-    const warningLine = health?.maxTokens
-      ? Math.floor(health.maxTokens * compressorConfig.warningThreshold)
-      : hardLine;
-    ctx.compressionRecovery.contextShrinkTarget = Math.min(hardLine, warningLine) - 1;
+    // A provider overflow already drives the ladder through its retry counter.
+    if (!options?.providerConfirmedOverflow) {
+      const hardLine = resolveTriggerTokens(contextWindow, compressorConfig.triggerTokens, maxOutputTokens);
+      const warningLine = health?.maxTokens
+        ? Math.floor(health.maxTokens * compressorConfig.warningThreshold)
+        : hardLine;
+      ctx.compressionRecovery.contextShrinkTarget = Math.min(hardLine, warningLine) - 1;
+    }
     const compactionResult = await compactMessagesWithSummary({
       sessionId: ctx.runtime.sessionId,
       source: 'auto_threshold',

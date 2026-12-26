@@ -598,8 +598,8 @@ describe('CompressionPipeline', () => {
   // handleOverflow
   // --------------------------------------------------------------------------
   describe('handleOverflow', () => {
-    it('should write a drain commit to state', () => {
-      pipeline.handleOverflow(state, [], { depth: 1, targetTokens: 100 });
+    it('should write a drain commit to state', async () => {
+      await pipeline.handleOverflow(state, [], { confirmedLevel: 0, targetTokens: 100 });
 
       const commits = state.getCommitLog();
       expect(commits).toHaveLength(1);
@@ -607,9 +607,9 @@ describe('CompressionPipeline', () => {
       expect(commits[0].operation).toBe('drain');
     });
 
-    it('should append drain commit on each overflow call', () => {
-      pipeline.handleOverflow(state, [], { depth: 1, targetTokens: 100 });
-      pipeline.handleOverflow(state, [], { depth: 1, targetTokens: 100 });
+    it('should append drain commit on each overflow call', async () => {
+      await pipeline.handleOverflow(state, [], { confirmedLevel: 0, targetTokens: 100 });
+      await pipeline.handleOverflow(state, [], { confirmedLevel: 0, targetTokens: 100 });
 
       const commits = state.getCommitLog().filter((c) => c.layer === 'overflow-recovery');
       expect(commits).toHaveLength(2);

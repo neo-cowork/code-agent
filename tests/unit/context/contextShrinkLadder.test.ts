@@ -1,10 +1,13 @@
 import { describe, expect, it } from 'vitest';
 import { CompressionPipeline, type PipelineConfig } from '../../../src/host/context/compressionPipeline';
 import { CompressionState } from '../../../src/host/context/compressionState';
+import { applyOverflowRecovery } from '../../../src/host/context/layers/overflowRecovery';
 import type { ProjectableMessage } from '../../../src/host/context/projectionEngine';
+import { estimateTokens } from '../../../src/host/context/tokenEstimator';
+import { buildSpillNotice } from '../../../src/host/utils/toolResultSpill';
 
 const config: PipelineConfig = {
-  maxTokens: 10_000,
+  maxTokens: 1_000_000,
   currentTurnIndex: 4,
   isMainThread: true,
   cacheHot: false,
@@ -16,105 +19,184 @@ const config: PipelineConfig = {
 
 const message = (id: string, role: string, content = id): ProjectableMessage => ({ id, role, content });
 const toolCall = (id: string) => ({ id, name: 'Shell', arguments: { command: 'pwd' } });
+const call = (id: string, ...calls: string[]) =>
+  ({ ...message(id, 'assistant', ''), toolCalls: (calls.length ? calls : [id]).map(toolCall) });
+const result = (id: string, toolCallId: string, content: string) =>
+  ({ ...message(id, 'tool', content), toolCallId, toolName: 'Shell' });
+const output = (tokens: number) => 'north region total\n'.repeat(Math.ceil(tokens / 4));
 
 function history(): ProjectableMessage[] {
   return [
     message('system', 'system'),
     message('oldest', 'user', 'oldest '.repeat(500)),
     message('middle', 'user', 'middle '.repeat(500)),
-    { ...message('call', 'assistant'), toolCalls: [toolCall('completed')] },
-    { ...message('result', 'tool', 'observation '.repeat(900)), toolCallId: 'completed' },
+    call('call', 'completed'),
+    result('result', 'completed', output(6000)),
     message('reply', 'assistant', 'response '.repeat(500)),
     message('recent', 'user', 'recent '.repeat(500)),
     message('active', 'user'),
-    { ...message('active-call', 'assistant'), toolCalls: [toolCall('new'), toolCall('pending')] },
-    { ...message('fresh', 'tool', 'fresh '.repeat(300)), toolCallId: 'new' },
+    call('active-call', 'new', 'pending'),
+    result('fresh', 'new', output(3000)),
   ];
 }
 
-describe('context shrink ladder after normal compression', () => {
-  it('truncates an old observation at Tier 1 and preserves the call and fresh pair', async () => {
-    const pipeline = new CompressionPipeline();
-    const state = new CompressionState();
-    const transcript = history();
-    const before = await pipeline.evaluate(transcript.map((item) => ({ ...item })), state, config);
-    const after = pipeline.handleOverflow(state, before.apiView, { targetTokens: 3000 });
+/** One long request: a round of two parallel calls, six single-call rounds, then a text reply. */
+function longRequest(): ProjectableMessage[] {
+  return [
+    message('system', 'system'),
+    message('ask', 'user'),
+    call('wide', 'wide-1', 'wide-2'),
+    result('wide-a', 'wide-1', output(3000)),
+    result('wide-b', 'wide-2', output(3000)),
+    ...[1, 2, 3, 4, 5, 6].flatMap((round) => [
+      call(`call-${round}`), result(`result-${round}`, `call-${round}`, output(3000)),
+    ]),
+    message('reply', 'assistant'),
+  ];
+}
 
-    expect(after.tiers).toEqual(['truncate']);
-    expect(after.totalTokens).toBeLessThan(before.totalTokens);
-    expect(after.shouldPause).toBe(false);
-    expect(after.apiView.find((item) => item.id === 'result')).toMatchObject({
-      toolCallId: 'completed',
-      content: expect.stringContaining('observation'),
-    });
-    expect(after.apiView.find((item) => item.id === 'result')?.content.length)
-      .toBeLessThan(transcript[4].content.length);
-    expect(after.apiView).toContainEqual(transcript[3]);
-    expect(after.apiView.slice(-3)).toEqual(transcript.slice(-3));
+async function project(transcript: ProjectableMessage[], overrides: Partial<PipelineConfig> = {}) {
+  const pipeline = new CompressionPipeline();
+  const state = new CompressionState();
+  const { apiView } = await pipeline.evaluate(transcript.map((item) => ({ ...item })), state, { ...config, ...overrides });
+  return { pipeline, state, apiView };
+}
+
+function expectPairsIntact(messages: ProjectableMessage[]) {
+  const calls = messages.flatMap((item) => (item.toolCalls as Array<{ id: string }> | undefined) ?? []).map(({ id }) => id);
+  const results = messages.flatMap((item) => typeof item.toolCallId === 'string' ? [item.toolCallId] : []);
+  expect(results.toSorted()).toEqual(calls.toSorted());
+}
+
+describe('context shrink levels', () => {
+  it.each([
+    // The newest 10, 6 and 3 messages reach back to result-2, result-4 and call-6.
+    { level: 0, preserveRecentCount: 10, cap: 2000, minSpanSize: 3, collapsed: ['wide'], rounds: [1, 2, 3, 4, 5, 6] },
+    { level: 1, preserveRecentCount: 6, cap: 800, minSpanSize: 2, collapsed: ['wide', 'call-1', 'call-2', 'call-3'], rounds: [4, 5, 6] },
+    { level: 2, preserveRecentCount: 3, cap: 400, minSpanSize: 2, collapsed: ['wide', 'call-1', 'call-2', 'call-3', 'call-4', 'call-5'], rounds: [6] },
+  ])('applies the three values of level $level', async ({ level, preserveRecentCount, cap, minSpanSize, collapsed, rounds }) => {
+    const { apiView, state } = await project(longRequest());
+    const view = await applyOverflowRecovery(state, level, apiView, { targetTokens: 1_000_000 });
+
+    expect(view.apiView.filter((item) => item.content.startsWith('[collapsed: ')).map((item) => item.id)).toEqual(collapsed);
+    const tools = view.apiView.filter((item) => item.role === 'tool');
+    expect(tools.map((item) => item.id)).toEqual(rounds.map((round) => `result-${round}`));
+    for (const tool of tools) {
+      expect(estimateTokens(tool.content)).toBeLessThanOrEqual(cap);
+      expect(estimateTokens(tool.content)).toBeGreaterThan(cap / 2);
+    }
+    expectPairsIntact(view.apiView);
+    expect(view.apiView.slice(0, 2)).toEqual(apiView.slice(0, 2));
+    expect(state.getCommitsByLayer('overflow-recovery').map((commit) => commit.metadata))
+      .toEqual([{ level, preserveRecentCount, maxTokensPerResult: cap, minSpanSize }]);
   });
 
-  it('compacts the middle atomically then drops oldest turns to the strict target', async () => {
-    const pipeline = new CompressionPipeline();
-    const state = new CompressionState();
-    const transcript = history();
-    const { apiView } = await pipeline.evaluate(transcript.map((item) => ({ ...item })), state, config);
-    const tier1 = pipeline.handleOverflow(state, apiView, { targetTokens: 700, depth: 1 });
-    const tier2 = pipeline.handleOverflow(state, apiView, { targetTokens: 700, depth: 2 });
-    const tier3 = pipeline.handleOverflow(state, apiView, { targetTokens: 700 });
+  it('steps up one level at a time and stops once the target is met', async () => {
+    const sizes: number[] = [];
+    for (const confirmedLevel of [0, 1, 2]) {
+      const { pipeline, state, apiView } = await project(longRequest());
+      sizes.push((await pipeline.handleOverflow(state, apiView, { targetTokens: 1_000_000, confirmedLevel })).totalTokens);
+    }
+    expect(sizes[1]).toBeLessThan(sizes[0]);
+    expect(sizes[2]).toBeLessThan(sizes[1]);
 
-    expect(tier2.tiers).toEqual(['truncate', 'compact']);
-    expect(tier2.totalTokens).toBeLessThan(tier1.totalTokens);
-    expect(tier2.apiView.map((item) => item.id)).toEqual(['system', 'oldest', 'middle', 'recent', 'active', 'active-call', 'fresh']);
-    expect(tier2.apiView[1]).toEqual(transcript[1]);
-    expect(tier2.apiView[2].content).toContain('[Earlier turn excerpt]');
-    expect(tier3.tiers).toEqual(['truncate', 'compact', 'drop']);
-    expect(tier3.totalTokens).toBeLessThanOrEqual(700);
-    expect(tier3.shouldPause).toBe(false);
-    expect(tier3.apiView).toEqual([transcript[0], ...transcript.slice(-3)]);
-    expect(apiView.map((item) => item.id)).toEqual(transcript.map((item) => item.id));
+    for (const [targetTokens, levels] of [
+      [1_000_000, []], [sizes[0], [0]], [sizes[0] - 1, [0, 1]], [sizes[1] - 1, [0, 1, 2]],
+    ] as const) {
+      const { pipeline, state, apiView } = await project(longRequest());
+      const shrunk = await pipeline.handleOverflow(state, apiView, { targetTokens });
+      expect(shrunk.levels).toEqual(levels);
+      expect(shrunk.shouldPause).toBe(false);
+      expect(shrunk.totalTokens).toBeLessThanOrEqual(targetTokens);
+      expect(state.getCommitsByLayer('overflow-recovery').map((commit) => commit.metadata?.level)).toEqual(levels);
+    }
   });
 
-  it('protects evidence, user interventions, and cross-turn exchanges even when no tier can fit', async () => {
-    const pipeline = new CompressionPipeline();
-    const state = new CompressionState();
+  it('caps an old observation first and preserves its call and the fresh pair', async () => {
+    const { pipeline, state, apiView } = await project(history());
+    const after = await pipeline.handleOverflow(state, apiView, { confirmedLevel: 0, targetTokens: 1 });
+
+    const shortened = after.apiView.find((item) => item.id === 'result');
+    expect(shortened).toMatchObject({ toolCallId: 'completed', content: expect.stringContaining('north region') });
+    expect(estimateTokens(shortened?.content ?? '')).toBeLessThanOrEqual(2000);
+    expect(after.apiView.filter((item) => item.id !== 'result')).toEqual(apiView.filter((item) => item.id !== 'result'));
+  });
+
+  it('compacts older rounds, then drops the oldest history outside the last three messages', async () => {
+    const { pipeline, state, apiView } = await project(history());
+    const compacted = await pipeline.handleOverflow(state, apiView, { targetTokens: 1, confirmedLevel: 1 });
+    // The last six messages start inside the middle round, so only level 2 may shorten it.
+    expect(compacted.apiView.map((item) => item.id)).toEqual(apiView.map((item) => item.id));
+
+    const dropped = await pipeline.handleOverflow(state, apiView, { targetTokens: 1 });
+    expect(dropped.levels).toEqual([0, 1, 2]);
+    expect(dropped.shouldPause).toBe(true);
+    expect(dropped.apiView).toEqual([apiView[0], ...apiView.slice(-3)]);
+    expect(apiView).toHaveLength(history().length);
+
+    const roomy = history();
+    roomy.splice(6, 0, message('later', 'user'), message('later-reply', 'assistant'));
+    const next = await project(roomy);
+    const excerpted = await next.pipeline.handleOverflow(next.state, next.apiView, { targetTokens: 1, confirmedLevel: 1 });
+    expect(excerpted.apiView.map((item) => item.id))
+      .toEqual(['system', 'oldest', 'middle', 'later', 'later-reply', 'recent', 'active', 'active-call', 'fresh']);
+    expect(excerpted.apiView[2].content).toContain('[Earlier turn excerpt] middle');
+  });
+
+  it('protects evidence, user interventions, and cross-turn exchanges even when no level can fit', async () => {
     const transcript = history();
-    const evidence = { ...transcript[4], preserveObservation: true, evidenceKind: 'file_read' };
-    transcript[4] = evidence;
-    const crossCall = { ...message('cross-call', 'assistant'), toolCalls: [toolCall('cross')] };
-    const crossResult = { ...message('cross-result', 'tool'), toolCallId: 'cross' };
-    transcript.splice(2, 0, crossCall);
-    transcript.splice(4, 0, crossResult);
-    const { apiView } = await pipeline.evaluate(transcript.map((item) => ({ ...item })), state, {
-      ...config,
+    transcript[4] = { ...transcript[4], preserveObservation: true, evidenceKind: 'file_read' };
+    transcript.splice(2, 0, call('cross-call', 'cross'));
+    transcript.splice(4, 0, result('cross-result', 'cross', output(3000)));
+    const { pipeline, state, apiView } = await project(transcript, {
       protectedToolResultPredicate: (item) => item.preserveObservation === true,
     });
-    const result = pipeline.handleOverflow(state, apiView, {
-      targetTokens: 5,
-      protectedMessageIds: new Set(['recent']),
+    const shrunk = await pipeline.handleOverflow(state, apiView, {
+      targetTokens: 5, protectedMessageIds: new Set(['recent']),
     });
 
-    expect(result.tiers).toEqual(['truncate', 'compact', 'drop']);
-    expect(result.shouldPause).toBe(true);
+    expect(shrunk.levels).toEqual([0, 1, 2]);
+    expect(shrunk.shouldPause).toBe(true);
     const required = new Set(['system', 'cross-call', 'middle', 'cross-result', 'call', 'result',
       'recent', 'active', 'active-call', 'fresh']);
-    expect(result.apiView.filter((item) => required.has(item.id)))
+    expect(shrunk.apiView.filter((item) => required.has(item.id)))
       .toEqual(transcript.filter((item) => required.has(item.id)));
-    expect(state.getCommitsByLayer('overflow-recovery').map((commit) => commit.metadata?.tier))
-      .toEqual(result.tiers);
   });
 
-  it('removes completed exchanges in a long active user turn while preserving pending calls', async () => {
-    const pipeline = new CompressionPipeline();
-    const state = new CompressionState();
-    const transcript = history().filter((item) => !['oldest', 'middle', 'recent'].includes(item.id));
-    const active = transcript.splice(transcript.findIndex((item) => item.id === 'active'), 1)[0];
-    transcript.splice(1, 0, active);
-    const { apiView } = await pipeline.evaluate(transcript.map((item) => ({ ...item })), state, config);
-    const result = pipeline.handleOverflow(state, apiView, { targetTokens: 450 });
+  it('removes completed exchanges in a long active request while preserving pending calls', async () => {
+    const transcript = longRequest();
+    transcript.push(call('active-call', 'new', 'pending'), result('fresh', 'new', output(300)));
+    const { pipeline, state, apiView } = await project(transcript);
+    const shrunk = await pipeline.handleOverflow(state, apiView, { targetTokens: 450 });
 
-    expect(result.tiers).toEqual(['truncate', 'compact', 'drop']);
-    expect(result.shouldPause).toBe(false);
-    expect(result.totalTokens).toBeLessThanOrEqual(450);
-    expect(result.apiView).toEqual([transcript[0], active, ...transcript.slice(-2)]);
+    expect(shrunk.shouldPause).toBe(false);
+    expect(shrunk.apiView).toEqual([...apiView.slice(0, 2), ...apiView.slice(-3)]);
+    expect(shrunk.retainedRounds).toBe(1);
+  });
+
+  it('keeps the archive pointer and the head of a result written as one long line', async () => {
+    const notice = buildSpillNotice('~/tool-results/report.txt');
+    const transcript = longRequest();
+    transcript[12] = { ...transcript[12], content: output(5000) + notice };
+    transcript[14] = { ...transcript[14], content: 'x1 '.repeat(4000) };
+    const { state, apiView } = await project(transcript);
+    const { apiView: view } = await applyOverflowRecovery(state, 1, apiView, { targetTokens: 1_000_000 });
+
+    const archived = view.find((item) => item.id === transcript[12].id)?.content ?? '';
+    expect(archived.endsWith(notice)).toBe(true);
+    expect(estimateTokens(archived)).toBeLessThanOrEqual(800);
+    const oneLine = view.find((item) => item.id === transcript[14].id)?.content ?? '';
+    expect(oneLine.startsWith('x1 x1')).toBe(true);
+    expect(estimateTokens(oneLine)).toBeGreaterThan(400);
+  });
+
+  it('counts only the newest rounds that are still complete', async () => {
+    const { pipeline, state, apiView } = await project(history());
+    const at = async (confirmedLevel: number) =>
+      (await pipeline.handleOverflow(state, apiView, { targetTokens: 1, confirmedLevel })).retainedRounds;
+    // Four rounds: oldest, middle, recent, active. The last level drops oldest, middle and recent.
+    expect(await at(0)).toBe(4);
+    expect(await at(1)).toBe(4);
+    expect(await at(2)).toBe(1);
   });
 });
