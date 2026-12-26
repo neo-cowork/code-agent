@@ -75,7 +75,7 @@ function CloudCardRow({ card }: { card: CloudCollabCard }) {
         </span>
       </div>
       <div className="mt-1.5 flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[10px] text-zinc-600">
-        <span className="truncate">{formatRequesterLabel(card.requesterUserId, currentUser)}</span>
+        <span className="truncate">{formatRequesterLabel(card.requesterUserId, currentUser, language)}</span>
         <span>{formatDateTime(card.updatedAt, language)}</span>
         {card.dueAt != null && (
           <span

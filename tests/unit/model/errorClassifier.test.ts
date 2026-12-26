@@ -359,3 +359,21 @@ describe('getModelQuotaFailureMarker', () => {
     expect(getModelQuotaFailureMarker(undefined)).toBeUndefined();
   });
 });
+
+it('only marks a model unavailable when the model itself was rejected', () => {
+  for (const error of [
+    { status: 400, message: 'For this model the parameter temperature is not supported' },
+    { status: 404, message: 'file not found at /home/model/cards.pdf' },
+  ]) expect(getModelUnavailableMarker(error)).toBeUndefined();
+  expect(getModelUnavailableMarker({ status: 404, message: 'Model not found' })).toBeDefined();
+  expect(getModelUnavailableMarker(new Error('OpenAI API error: 404 - {"error":{"message":"The model x does not exist or you do not have access to it."}}'))).toBeDefined();
+});
+
+it('separates a provider response body from its appended diagnostic URL', () => {
+  const hint = '\n请求 URL: https://example.test/v1 — 请检查 Base URL 是否完整';
+  for (const body of [
+    '智谱 API error: 404 - {"error":{"message":"The model x does not exist or you do not have access to it."}}',
+    'OpenAI API (404): Model not found',
+  ]) expect(getModelUnavailableMarker(new Error(body + hint))).toBeDefined();
+  expect(getModelUnavailableMarker(new Error('X API (404): File not found' + hint))).toBeUndefined();
+});

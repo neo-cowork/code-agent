@@ -5,6 +5,7 @@ import type {
   SurfaceExecutionEventV1,
 } from '../../../shared/contract/surfaceExecution';
 import {
+  isComputerInputLockEvent,
   isSurfaceEvidenceCardV1,
   isSurfaceExecutionEventV1,
 } from '../../../shared/contract/surfaceExecution';
@@ -272,10 +273,12 @@ function attachLiveSurfaceOutputs(
       ...(append ? registeredRefs : []),
     ]))),
   });
-  const projectedEvents = events.map((event, index) => replaceRefs(event, index === events.length - 1));
+  const actionIndex = events.findLastIndex((event) => !isComputerInputLockEvent(event));
+  const projectedEvents = events.map((event, index) => replaceRefs(event, index === actionIndex));
   const terminal = isSurfaceExecutionEventV1(metadata.surfaceExecutionEventV1)
+    && !isComputerInputLockEvent(metadata.surfaceExecutionEventV1)
     ? replaceRefs(metadata.surfaceExecutionEventV1, true)
-    : projectedEvents.at(-1);
+    : projectedEvents[actionIndex];
   return {
     ...result,
     metadata: {
