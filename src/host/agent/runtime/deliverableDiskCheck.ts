@@ -47,7 +47,7 @@ import {
 } from '../../security/untrustedContentBoundary';
 import { createLogger } from '../../services/infra/logger';
 import { withCronResultBlocks } from './cronResultBlocks';
-import { filesLeftToPptPreview, withoutPptPreviewFiles, withPptPreviewNote } from './pptPreviewTurn';
+import { filesLeftToPptPreview, withoutFilesBesideHostList, withoutPptPreviewFiles, withPptPreviewNote } from './pptPreviewTurn';
 import {
   isPlaceholderScannablePath,
   scanDeliverablesForPlaceholders,
@@ -1102,11 +1102,11 @@ function appendMissingNamedRequestedOutputs(
     : check;
 }
 
-/** 见 checkRequestedNoneProduced；本轮已派出打包样张预览时，去掉留给后续步骤的成稿和样张。 */
+/** 见 checkRequestedNoneProduced；去掉打包 PPT 流程里不归本轮的文件：派出预览的那一轮不欠成稿和样张，打包步骤自己只欠宿主列出的文件。 */
 export function appendRequestedNoneProduced(
   check: DeliverableDiskCheckResult, input: Parameters<typeof checkRequestedNoneProduced>[1],
 ): DeliverableDiskCheckResult {
-  return withoutPptPreviewFiles(checkRequestedNoneProduced(check, input), input.messages);
+  return withoutFilesBesideHostList(withoutPptPreviewFiles(checkRequestedNoneProduced(check, input), input.messages), input.requestedOutputs);
 }
 
 /**

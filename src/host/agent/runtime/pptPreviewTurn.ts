@@ -5,6 +5,7 @@ import { existsSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import type { Message } from '../../../shared/contract';
 import { PPT_PREVIEW_ONLY_NOTE } from '../../../shared/i18n/pptPreviewTurn';
+import type { RequestedOutputs } from '../../task/requestedOutputSlots';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { createLogger } from '../../services/infra/logger';
 import type { DeliverableDiskCheckResult } from './deliverableDiskCheck';
@@ -70,6 +71,21 @@ export function withoutPptPreviewFiles(check: DeliverableDiskCheckResult, messag
   logger.info('close-out: packaged PPT preview dispatched, later files not owed by this turn', {
     event: 'deliverable_left_to_ppt_preview',
     files: check.missing.filter((item) => !missing.includes(item)).map((item) => item.requestedFormat ?? item.claim.resolved),
+  });
+  return { ...check, missing };
+}
+
+/**
+ * Inside the packaged step itself only the files the host listed are owed. The model may declare another one there,
+ * such as the user's own name for the deck, but the packaged command never writes it.
+ */
+export function withoutFilesBesideHostList(check: DeliverableDiskCheckResult, contract: RequestedOutputs | undefined): DeliverableDiskCheckResult {
+  if (!contract?.hostOwned) return check;
+  const listed = new Set(contract.outputs.map(({ file }) => file?.normalize('NFC')));
+  const missing = check.missing.filter((item) => item.kind !== 'not_on_disk' || listed.has(item.claim.resolved));
+  if (missing.length === check.missing.length) return check;
+  logger.info('close-out: files beside the host list are not owed by this packaged step', {
+    event: 'deliverable_beside_host_list', files: check.missing.filter((item) => !missing.includes(item)).map((item) => item.claim.resolved),
   });
   return { ...check, missing };
 }

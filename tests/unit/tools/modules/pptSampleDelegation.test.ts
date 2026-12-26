@@ -460,7 +460,7 @@ async function composeAfterChoice(content: string, root: string) {
   const compose: SessionCommandTask = started.task;
   // The child runs exactly the packaged command the host handed it.
   const command = compose.prompt.split('\n').find(line => line.includes('merge-to-pptx-hybrid.mjs')) ?? '';
-  return { receipt, compose, history, file: path.join(directory, path.basename(directory) + '.pptx'), command };
+  return { receipt, preview, compose, history, file: path.join(directory, path.basename(directory) + '.pptx'), command };
 }
 
 function packagedRun(title: string, directory: string, startedAt: number, success: boolean): Message[] {
@@ -772,6 +772,34 @@ it.each(['non-zero', 'no file', 'empty', 'stale', 'fresh'])('checks compose comp
     const completion = resolveBackgroundRunCompletion({ getMessages: () => run } as AgentOrchestrator, new Set(), root, 'chat', undefined, undefined, compose.id, requestedOutputs, startedAt);
     expect(completion.type).toBe(state === 'fresh' ? 'task_completed' : 'task_error');
     if (['no file', 'empty', 'stale'].includes(state)) expect(completion.data.verdict).toBe('deliverable_incomplete');
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  ['compose', 'written', true], ['compose', 'missing', false], ['preview', 'written', true], ['preview', 'missing', false], ['ordinary', 'written', false],
+] as const)('holds the packaged %s step to the host files (%s) when the model declares the deck under the user\'s own name', async (stage, state, complete) => {
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'declared-in-step-')));
+  try {
+    const { preview, compose } = await composeAfterChoice(request, root);
+    const task = stage === 'preview' ? preview : compose;
+    const contract = task.options!.requestedOutputs!;
+    const files = contract.outputs.map(({ file }) => file!);
+    const startedAt = Date.now() - 1000;
+    mkdirSync(path.dirname(files[0]), { recursive: true });
+    // One file short: the step's own file is what is missing then, not only the declared one.
+    files.slice(state === 'missing' ? 1 : 0).forEach(file => writeFileSync(file, 'made by the packaged command'));
+    const requestedOutputs = stage === 'ordinary' ? { outputs: contract.outputs, inputs: [] } : contract;
+    const finalText = stage === 'preview' ? files.map(file => `![sample](<${file}>)`).join('\n') : `[PPTX](<${files[0]}>)`;
+    const run = [...packagedRun(task.title, path.dirname(files[0]), startedAt, true), { id: 'end', role: 'assistant' as const, content: finalText, timestamp: startedAt + 9 }];
+    const declaredDeliverables = { finalArtifacts: [path.join(root, 'q3-review.pptx')], declaredAtMs: startedAt + 2 } as ArtifactState['declaredDeliverables'];
+    const gate = await runDeliverableDiskCheckGate({ workingDirectory: root, messages: run, declaredDeliverables, requestedOutputs, finalText, repairsUsed: 0 });
+    expect(gate.action).toBe(complete ? 'pass' : 'repair');
+    expect(gate.missing.map(item => item.claim.resolved)).toEqual(complete ? [] : [stage === 'ordinary' ? path.join(root, 'q3-review.pptx') : files[0]]);
+    if (stage === 'ordinary') return;
+    const completion = resolveBackgroundRunCompletion({ getMessages: () => run } as AgentOrchestrator, new Set(), root, 'chat', undefined, undefined, task.id, contract, startedAt);
+    expect(completion.type).toBe(complete ? 'task_completed' : 'task_error');
   } finally {
     rmSync(root, { recursive: true, force: true });
   }
