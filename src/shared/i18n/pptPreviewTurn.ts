@@ -5,6 +5,12 @@ export const PPT_PREVIEW_ONLY_NOTE = {
   en: 'Only the style samples have been started so far. They will be shown here when they are ready. The full deck is built after you pick a style, so there is no deck file yet.',
 } as const;
 
+/** 用户点名了一份成稿，样张任务里却没提它：宿主分不清它是样张对应的那份还是另一份，只说它还没有，两种情况都是真话。 */
+export const PPT_NAMED_DECK_NOT_MADE = {
+  zh: (files: string) => `${files} 现在还没有生成。如果它是另外一份现在就要的 PPT，请告诉我，会单独制作。`,
+  en: (files: string) => `${files} has not been made yet. If it is a separate deck you want now, tell me and it will be made on its own.`,
+} as const;
+
 /**
  * What the user reads about the three packaged deck styles, next to the samples, on the style card and after the
  * choice. The model does not see the pictures, so the host describes them. Colours: THEMES in merge-to-pptx-hybrid.bundle.mjs.

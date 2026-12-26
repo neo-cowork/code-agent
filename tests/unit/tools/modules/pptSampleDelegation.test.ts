@@ -16,7 +16,7 @@ import type { RuntimeContext } from '../../../../src/host/agent/runtime/runtimeC
 import { TurnState } from '../../../../src/host/agent/runtime/turnState';
 import { resolveBackgroundRunCompletion } from '../../../../src/host/task/backgroundRunFinish';
 import type { Message } from '../../../../src/shared/contract';
-import { PPT_PREVIEW_ONLY_NOTE } from '../../../../src/shared/i18n/pptPreviewTurn';
+import { PPT_NAMED_DECK_NOT_MADE, PPT_PREVIEW_ONLY_NOTE } from '../../../../src/shared/i18n/pptPreviewTurn';
 import type { CanUseToolFn, ToolContext } from '../../../../src/host/protocol/tools';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
 import { executeDelegateTask } from '../../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
@@ -614,8 +614,10 @@ it.each([
     expect(firstPass.action).toBe(missing.length ? 'repair' : 'pass');
     expect(firstPass.missing.map(item => item.claim.claimed)).toEqual(missing);
     // After the one repair round the turn is reported as failed. Otherwise its reply goes out, and when it names the
-    // later deck or a sample the host adds what this turn really did, however the reply words it.
-    const note = /q3\.pptx|a\.png/.test(finalText) ? `\n\n${PPT_PREVIEW_ONLY_NOTE.zh}` : '';
+    // later deck or a sample the host adds what this turn really did, however the reply words it. The one deck the
+    // user named is reported by name when the plan does not mention it.
+    const note = (/q3\.pptx|a\.png/.test(finalText) ? `\n\n${PPT_PREVIEW_ONLY_NOTE.zh}` : '')
+      + (alsoAsked.includes('成稿保存为') ? `\n\n${PPT_NAMED_DECK_NOT_MADE.zh('`q3.pptx`')}` : '');
     if (missing.length) for (const file of missing) expect('content' in settled ? settled.content : '').toContain(path.basename(file));
     else expect(settled).toMatchObject({ action: 'pass', content: finalText + note });
     if (missing.length) expect('content' in settled ? settled.content : '').not.toContain(PPT_PREVIEW_ONLY_NOTE.zh);
@@ -642,6 +644,34 @@ it.each([
     ];
     const gate = await runDeliverableDiskCheckGate({ workingDirectory: root, messages: turn, finalText, repairsUsed: 0 });
     expect(gate).toMatchObject({ action: 'pass', missing: [], content: noted ? `${finalText}\n\n${PPT_PREVIEW_ONLY_NOTE[locale]}` : finalText });
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  ['zh', '，另外现在就直接交付 training.pptx', '', '样张在后台制作。', undefined, '\n\n`training.pptx` 现在还没有生成。如果它是另外一份现在就要的 PPT，请告诉我，会单独制作。'],
+  ['en', '，另外现在就直接交付 training.pptx', '', 'The samples are being made.', undefined, '\n\n`training.pptx` has not been made yet. If it is a separate deck you want now, tell me and it will be made on its own.'],
+  ['zh', '，另外现在就直接交付 training.pptx', '', '`training.pptx` 已生成。', undefined, `\n\n${PPT_PREVIEW_ONLY_NOTE.zh}\n\n\`training.pptx\` 现在还没有生成。如果它是另外一份现在就要的 PPT，请告诉我，会单独制作。`],
+  ['zh', '，成稿保存为 training.pptx', '。成稿 training.pptx 等用户选完再做', '样张在后台制作。', undefined, ''],
+  ['zh', '，另外现在就直接交付 training.pptx', '', '样张在后台制作，另一份已写好。', 'out/training.pptx', ''],
+] as const)('in the %s UI names the one deck the user asked for (%s) unless the preview plan has it (%s): %s', async (locale, asked, planned, finalText, onDisk, note) => {
+  ui.locale = locale;
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'preview-named-')));
+  try {
+    const declared = onDisk ?? 'training.pptx';
+    if (onDisk) { mkdirSync(path.join(root, 'out')); writeFileSync(path.join(root, onDisk), 'deck'); }
+    const artifact = ArtifactState.forTest();
+    const declare = { id: 'declare', name: 'declare_deliverables', arguments: { final_artifacts: [declared] } };
+    recordDeclareDeliverables({ workingDirectory: root, sessionId: 'chat', turnTrace: { record: vi.fn() }, artifact } as unknown as RuntimeContext, [declare]);
+    const turn: Message[] = [
+      { id: 'first', role: 'user', content: request + delegate + asked, timestamp: 1 },
+      { id: 'plan', role: 'assistant', content: '', timestamp: 2, toolCalls: [declare, { id: 'delegate', name: 'delegate_task', arguments: { ...args, prompt: args.prompt + planned } }] },
+      { id: 'receipt', role: 'tool', content: '', timestamp: 3, toolResults: [{ toolCallId: 'delegate', success: true, output: 'ok', metadata: { pptSampleStage: 'preview', pptSampleTaskId: 'task' } }] },
+    ];
+    const gate = await runDeliverableDiskCheckGate({ workingDirectory: root, messages: turn, declaredDeliverables: artifact.declaredDeliverables, finalText, repairsUsed: 0 });
+    // The host cannot tell this deck from the one the samples are for, so the turn does not fail, but the user is told.
+    expect(gate).toMatchObject({ action: 'pass', missing: [], content: finalText + note });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

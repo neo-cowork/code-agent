@@ -4,7 +4,7 @@
 import { existsSync } from 'node:fs';
 import { basename, resolve } from 'node:path';
 import type { Message } from '../../../shared/contract';
-import { PPT_PREVIEW_ONLY_NOTE } from '../../../shared/i18n/pptPreviewTurn';
+import { PPT_NAMED_DECK_NOT_MADE, PPT_PREVIEW_ONLY_NOTE } from '../../../shared/i18n/pptPreviewTurn';
 import type { RequestedOutputs } from '../../task/requestedOutputSlots';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { createLogger } from '../../services/infra/logger';
@@ -19,23 +19,34 @@ const IMAGE_PATTERN = /\.(?:png|jpe?g|webp)$/i;
 const PACKAGED_SAMPLE_PATTERN = /(?:^|[\\/])theme-samples[\\/][^\\/]+$/;
 
 const fileKey = (file: string) => basename(file).normalize('NFC').toLowerCase();
-const deckKeys = (files: readonly unknown[]) => new Set(files
-  .filter((file): file is string => typeof file === 'string' && DECK_PATTERN.test(file.trim())).map((file) => fileKey(file.trim())));
+/** Deck files by name, so that `q3.pptx` and `out/q3.pptx` are one deck. */
+const decksByKey = (files: readonly unknown[]) => new Map(files
+  .filter((file): file is string => typeof file === 'string' && DECK_PATTERN.test(file.trim())).map((file) => [fileKey(file.trim()), file.trim()]));
+
+interface PreviewTurn {
+  leftToPreview: (file: string) => boolean;
+  /** Decks the user named that may or may not be the previewed one, with the path the model declared for each. */
+  unclear: string[];
+}
 
 /**
  * One preview stands for one later deck. When the user named or the model declared more decks than that, a deck the
  * replaced plan does not mention is a separate one if the user named it, or if the plan does mention another.
+ * With no more decks than previews, a deck the user named and the plan does not mention stays unclear: a plan often
+ * leaves out the name of its own deck, so the turn does not fail for it, and the user is told that it is not there.
  */
-function separateDecks(active: readonly Message[], previews: number, plans: readonly string[]): (file: string) => boolean {
-  const named = deckKeys(active.filter((message) => message.role === 'user' && !message.isMeta)
+function sortDecks(active: readonly Message[], previews: number, plans: readonly string[]): { separate: (file: string) => boolean; unclear: string[] } {
+  const named = decksByKey(active.filter((message) => message.role === 'user' && !message.isMeta)
     .flatMap((message) => analyzeRequestedOutputs(message.content).targetFiles));
-  const declared = deckKeys(active.flatMap((message) => message.toolCalls ?? [])
+  const declared = decksByKey(active.flatMap((message) => message.toolCalls ?? [])
     .filter((call) => call.name === 'declare_deliverables')
     .flatMap((call) => (Array.isArray(call.arguments.final_artifacts) ? call.arguments.final_artifacts as unknown[] : [])));
-  if (Math.max(named.size, declared.size) <= previews) return () => false;
   const planned = (key: string) => plans.some((plan) => plan.toLowerCase().includes(key));
-  const planNamesOne = [...named, ...declared].some(planned);
-  return (file) => !planned(fileKey(file)) && (named.has(fileKey(file)) || (named.size === 0 && planNamesOne));
+  if (Math.max(named.size, declared.size) <= previews) {
+    return { separate: () => false, unclear: [...named].filter(([key]) => !planned(key)).map(([key, file]) => declared.get(key) ?? file) };
+  }
+  const planNamesOne = [...named.keys(), ...declared.keys()].some(planned);
+  return { separate: (file) => !planned(fileKey(file)) && (named.has(fileKey(file)) || (named.size === 0 && planNamesOne)), unclear: [] };
 }
 
 /**
@@ -43,7 +54,11 @@ function separateDecks(active: readonly Message[], previews: number, plans: read
  * images the packaged step owns or the replaced plan named. Undefined when this turn dispatched no such preview.
  * The marker is on the delegate_task receipt, or on the bounced call when the host handed the turn off itself.
  */
-export function filesLeftToPptPreview(messages: readonly Message[]): ((file: string) => boolean) | undefined {
+export function filesLeftToPptPreview(messages: readonly Message[]): PreviewTurn['leftToPreview'] | undefined {
+  return readPreviewTurn(messages)?.leftToPreview;
+}
+
+function readPreviewTurn(messages: readonly Message[]): PreviewTurn | undefined {
   const active = currentMessages(messages);
   const marked = active.flatMap((message) => message.toolResults ?? [])
     .filter((result) => result.metadata?.pptSampleStage === 'preview');
@@ -55,9 +70,12 @@ export function filesLeftToPptPreview(messages: readonly Message[]): ((file: str
   const replacedPlans = active.flatMap((message) => message.toolCalls ?? [])
     .filter((call) => dispatched.has(call.id))
     .map((call) => JSON.stringify(call.arguments ?? {}).normalize('NFC'));
-  const separate = separateDecks(active, previews, replacedPlans);
-  return (file) => (DECK_PATTERN.test(file) && !separate(file)) || (IMAGE_PATTERN.test(file)
-    && (PACKAGED_SAMPLE_PATTERN.test(file) || replacedPlans.some((plan) => plan.includes(basename(file).normalize('NFC')))));
+  const { separate, unclear } = sortDecks(active, previews, replacedPlans);
+  return {
+    unclear,
+    leftToPreview: (file) => (DECK_PATTERN.test(file) && !separate(file)) || (IMAGE_PATTERN.test(file)
+      && (PACKAGED_SAMPLE_PATTERN.test(file) || replacedPlans.some((plan) => plan.includes(basename(file).normalize('NFC'))))),
+  };
 }
 
 /** Drops the missing files that are left to the preview from a disk check. What this turn wrote itself stays checked. */
@@ -98,13 +116,21 @@ const readings = (name: string) => [name, name.replace(/^.*[\u4e00-\u9fff]/, '')
 /**
  * The reply of a preview turn names the later deck, or a sample, that is not there yet: the host adds what this turn
  * really did. Whether the reply said the file is done or comes later does not matter, the note is true after both.
+ * A deck the user named that may be a separate one is reported by name as well, whether the reply mentions it or not.
  */
-export function withPptPreviewNote(content: string, messages: readonly Message[], workingDirectory: string): string {
-  const leftToPreview = filesLeftToPptPreview(messages);
-  if (!leftToPreview) return content;
+export function withPptPreviewNote(content: string, messages: readonly Message[], workingDirectory: string, made: readonly string[]): string {
+  const turn = readPreviewTurn(messages);
+  if (!turn) return content;
+  const locale = getHostUiLocale();
+  const missing = (file: string) => !existsSync(resolve(workingDirectory, file));
   const absent = [...content.matchAll(NAMED_FILE)].map((match) => match[1] ?? match[2])
-    .filter((file) => readings(file).every((name) => leftToPreview(name) && !existsSync(resolve(workingDirectory, name))));
-  if (absent.length === 0) return content;
-  logger.info('close-out: reply names files left to the PPT preview, host note added', { event: 'ppt_preview_note', files: absent });
-  return `${content.trimEnd()}\n\n${PPT_PREVIEW_ONLY_NOTE[getHostUiLocale()]}`;
+    .filter((file) => readings(file).every((name) => turn.leftToPreview(name) && missing(name)));
+  const unclear = turn.unclear.filter((file) => missing(file) && !made.some((path) => fileKey(path) === fileKey(file))).map((file) => basename(file));
+  if (absent.length === 0 && unclear.length === 0) return content;
+  logger.info('close-out: files left to the PPT preview, host note added', { event: 'ppt_preview_note', files: absent, unclear });
+  return [
+    content.trimEnd(),
+    ...(absent.length > 0 ? [PPT_PREVIEW_ONLY_NOTE[locale]] : []),
+    ...(unclear.length > 0 ? [PPT_NAMED_DECK_NOT_MADE[locale](unclear.map((file) => `\`${file}\``).join(', '))] : []),
+  ].join('\n\n');
 }

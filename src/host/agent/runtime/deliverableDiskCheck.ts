@@ -1295,7 +1295,7 @@ export async function runDeliverableDiskCheckGate(input: {
   const settled = remaining.length === 0 || input.repairsUsed >= TURN_OUTCOME.MAX_DELIVERABLE_REPAIR_ROUNDS;
   if (settled) input.artifact?.setLastDeliverableCheck?.(check, Date.now(), remaining);
   if (remaining.length === 0) {
-    const content = withPptPreviewNote(input.finalText, input.messages, input.workingDirectory);
+    const content = withPptPreviewNote(input.finalText, input.messages, input.workingDirectory, check.claims.map((claim) => claim.resolved));
     if (check.missing.length === 0) return { action: 'pass', content, missing: [], check };
     return { action: 'pass', content: appendUndeliveredNote(content, exempt, input.workingDirectory), missing: check.missing, check };
   }

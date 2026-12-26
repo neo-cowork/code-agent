@@ -8,6 +8,8 @@ When a wake turn calls a tool it cannot use, the refusal now asks for the user's
 
 When the reply of the turn that dispatched the preview names the later deck or a sample file that is not there yet, the host adds one sentence to that reply: only the samples were started, and the deck is built after a style is picked. The assistant sees the sentence as part of its earlier reply. No instruction changed. Earlier versions of this branch judged the wording of the reply instead ("done" or "later"); that rule is gone.
 
+When the user named one deck and the delegated preview does not mention that name, the host cannot tell whether it is the deck the samples are for or a separate one. It then adds a second sentence with the file name: the file has not been made yet, and if it is a separate deck the user should say so. No instruction changed here either.
+
 The host now writes everything the user reads about how the three styles look. In a real run the assistant described the samples in colours none of them has, although the wake prompt names the right ones, because the summary of the background task named the wrong ones and the assistant repeated that. What the assistant sees differently in a packaged preview wake:
 
 - The summary of the finished preview is the host's text: one line, then each image under its own caption.
