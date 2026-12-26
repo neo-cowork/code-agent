@@ -240,7 +240,7 @@ export function RosterPage({ onNewChat }: { onNewChat: () => void }) {
         <div
           role="alert"
           data-testid="roster-activity-error"
-          className="mx-6 mb-3 flex items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-2 text-xs text-zinc-300"
+          className="mx-6 mb-3 flex shrink-0 items-center justify-between gap-3 rounded-lg border border-zinc-800 bg-zinc-900/70 px-3 py-2 text-xs text-zinc-300"
         >
           <span>{text.loadFailed}</span>
           <Button variant="ghost" size="sm" data-testid="roster-activity-retry" onClick={bumpRetry}>
