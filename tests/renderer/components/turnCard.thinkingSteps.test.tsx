@@ -784,13 +784,6 @@ describe('ThinkingDigestBanner — steps mode (Acceptance ①②③)', () => {
       zh: `已中断 · 打开 ${pageUrl}`,
       en: `Interrupted · open ${pageUrl}`,
     },
-    {
-      name: 'tool loaded on demand and retried',
-      calls: [failedFetch('Tool WebFetch was not loaded yet and has now been auto-loaded.', { autoLoadedTools: 'WebFetch', autoLoaded: true }), secondFetch],
-      state: 'done',
-      zh: `打开了 ${pageUrl}`,
-      en: `Opened ${pageUrl}`,
-    },
   ];
 
   it.each(keptCases.flatMap((entry) => languages.map((language) => ({ ...entry, language }))))(
@@ -805,4 +798,43 @@ describe('ThinkingDigestBanner — steps mode (Acceptance ①②③)', () => {
       expect(rows[0].text).toBe(expected[language]);
     },
   );
+
+  // The host answers a call to a tool that is not loaded yet with a record that asks the
+  // model to call again, and skips the rest of that batch. Nothing in it has run.
+  const autoLoad = { autoLoadedTools: 'WebFetch', autoLoaded: true };
+  const autoLoadRecord = failedFetch('Tool WebFetch was not loaded yet and has now been auto-loaded. Call it again with the correct arguments.', autoLoad);
+  const skippedPeer: StepCall = {
+    name: 'Write',
+    arguments: { file_path: '/Users/someone/家政/保洁报价.md', content: '报价' },
+    result: { success: false, error: 'Skipped because the same model response included not-yet-loaded tools.', metadata: autoLoad },
+  };
+
+  it.each(languages)('② r6: an auto-load record and the calls skipped with it are not steps, the retry is (%s)', (language) => {
+    setupStore(language, 'standard');
+    for (const calls of [[autoLoadRecord, secondFetch], [autoLoadRecord, skippedPeer, secondFetch]]) {
+      const rows = openStepRows(projectStepTurn(calls));
+      const url = 'https://www.example.org/home-cleaning';
+      expect(rows).toEqual([{ state: 'done', text: language === 'zh' ? `打开了 ${url}` : `Opened ${url}` }]);
+      expect(screen.getByTestId('thinking-digest').querySelector('button')?.textContent)
+        .toBe(language === 'zh' ? '执行过程 · 1 步' : 'Steps · 1');
+      cleanup();
+    }
+  });
+
+  it.each(languages)('② r6: a retry that fails keeps its own failure (%s)', (language) => {
+    setupStore(language, 'standard');
+    const rows = openStepRows(projectStepTurn([autoLoadRecord, failedFetch('Failed to fetch URL: HTTP 404 Not Found')]));
+    expect(rows).toEqual([{
+      state: 'failed',
+      text: language === 'zh' ? `打开 ${pageUrl} 未成功 · 错误码 HTTP 404` : `Could not open ${pageUrl} · Error code HTTP 404`,
+    }]);
+  });
+
+  it.each(languages)('② r6: a turn with only auto-load records shows the seconds and no button (%s)', (language) => {
+    setupStore(language, 'standard');
+    render(<TurnCard turn={projectStepTurn([autoLoadRecord, skippedPeer])} sessionId={SESSION_ID} defaultExpanded />);
+    const banner = screen.getByTestId('thinking-digest');
+    expect(banner.querySelector('button')).toBeNull();
+    expect(banner.textContent).toMatch(language === 'zh' ? /^已思考 \d+ 秒$/ : /^Thought for \d+s$/);
+  });
 });

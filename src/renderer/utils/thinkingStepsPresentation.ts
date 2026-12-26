@@ -291,7 +291,6 @@ function formatThinkingStepRow(
   const tc = node.toolCall;
   if (!tc || terminal.state === 'hidden') return null;
 
-  const benign = isAutoLoadedRetry(tc.metadata);
   const stepState: ThinkingStepState = terminal.state === 'interrupted'
     ? 'interrupted'
     : terminal.stepStatus === 'pending-approval'
@@ -300,7 +299,7 @@ function formatThinkingStepRow(
         ? 'running'
         : terminal.neverRun || terminal.notRun
           ? 'not-run'
-          : terminal.state === 'failed' && !benign
+          : terminal.state === 'failed'
             ? 'failed'
             : 'done';
 
@@ -337,7 +336,7 @@ function formatThinkingStepRow(
         : 'completed';
 
   const connectorId = findConnectorIdForToolName(tc.name);
-  const preflight = benign ? null : toolPreflightCopy({
+  const preflight = toolPreflightCopy({
     name: tc.name,
     arguments: safeArgs ?? {},
     result: tc.result === undefined ? undefined : {
@@ -458,7 +457,10 @@ export function useTurnThinkingSteps(input: {
     if (!enabled) return EMPTY_NODES;
     return turnNodes.flatMap((node) => {
       const tc = node.type === 'tool_call' ? node.toolCall : undefined;
-      if (!tc || supersededCalls.has(tc.id) || isInternalStreamTool(tc.name)) {
+      // An auto-load record only asks the model to call again. Neither the call nor
+      // the calls skipped with it ran, so only the actual retry is a step.
+      if (!tc || supersededCalls.has(tc.id) || isInternalStreamTool(tc.name)
+        || (tc.success === false && isAutoLoadedRetry(tc.metadata))) {
         return [];
       }
       if (getToolPreflightKind({
