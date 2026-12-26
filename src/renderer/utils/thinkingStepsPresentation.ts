@@ -69,18 +69,19 @@ function extractBasename(rawPath: string): string {
 const PATH_CHAR = String.raw`[^\s\\/"'<>|]`;
 const EXTENSION = String.raw`\.(?=[A-Za-z0-9]{0,7}[A-Za-z])[A-Za-z0-9]{1,8}`;
 // A folder name may hold spaces (「My Docs」) but never runs past the end of a
-// file name, so prose after 「合同.pdf，」 is not taken for another folder.
+// file name or into an either/or phrase, so the prose after it stays.
 const FOLDER_WORD = String.raw`(?:(?!${EXTENSION}(?![A-Za-z0-9._/\\-]))${PATH_CHAR})+`;
-const FOLDER = String.raw`${FOLDER_WORD}(?: (?!(?:和/或|and/or)(?!\p{L}))${FOLDER_WORD})*[\\/]`;
+const FOLDER = String.raw`${FOLDER_WORD}(?: (?!(?:\p{Script=Han}/\p{Script=Han}|and/or)(?!\p{L}))${FOLDER_WORD})*[\\/]`;
 const PATH_TAIL = `(?:${FOLDER})*(?:${PATH_CHAR}+)?`;
 const TEXT_BOUNDARY = String.raw`(?<![\p{L}\p{N}_.:/\\~%@-])`;
 // Known roots also count right after Chinese text or a colon (「整理/Users/…」).
 const ROOT_BOUNDARY = String.raw`(?<![A-Za-z0-9_./\\~%@-])`;
 const KNOWN_ROOT = '(?:Users|home|root|private|var|tmp|Volumes|Applications|Library|System|opt|usr|etc|mnt)';
+const NOT_CJK_PUNCTUATION = /(?![，。；、！？：（）「」『』【】《》])/u.source;
 // A known root after such text starts its own path and is not a relative folder.
-const RELATIVE_FOLDER = String.raw`[^\s\\/"'<>|*?:~，。；、！？：（）「」『』【】《》]+/(?!(?<![A-Za-z0-9_-]/)${KNOWN_ROOT}/)`;
+const RELATIVE_FOLDER = String.raw`(?:${NOT_CJK_PUNCTUATION}[^\s\\/"'<>|*?:~])+/(?!(?<![A-Za-z0-9_-]/)${KNOWN_ROOT}/)`;
 const LOCAL_PATH_RE = new RegExp([
-  String.raw`(?<web>https?://[^\s?#"'<>，。；、！？：（）「」『』【】《》]*)`,
+  String.raw`(?<web>https?://(?:${NOT_CJK_PUNCTUATION}[^\s?#"'<>])*)`,
   String.raw`(?<file>file://${PATH_CHAR}*/${PATH_TAIL})`,
   String.raw`(?<![A-Za-z0-9_])[A-Za-z]:[\\/]${PATH_TAIL}`,
   String.raw`(?<!\\)\\\\${PATH_CHAR}+\\${PATH_TAIL}`,
