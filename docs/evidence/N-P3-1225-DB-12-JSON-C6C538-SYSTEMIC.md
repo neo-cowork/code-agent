@@ -124,3 +124,78 @@ Received: true
 - “Solely” means the run reached the external delivery decision without an upstream quiet gate. A gated run with no destination still follows the existing no-push path. The current local notification, result, and wake behavior are independent of this metadata.
 - The cloud API client's `delivery: { mode: 'none' }` configures its transport. External results use the destination resolved in `cronResultDelivery.ts`.
 - The naming defect addressed here is the user-facing reference on wake. Stored task names and routing identifiers remain stable.
+
+## Rework for collector receipt 66996708-bedc-4404-ba07-e5f24f1baec3
+
+The fetched PR tip was `bfdfc43e2add8172468ce67d8b748a417b4c49b5`. The acceptance baseline for this pass is `origin/main` at `cf373bb54f4a578d77ac69defe6a11899f952011`. No merge was needed. The four audited host files have no changes between the merge base and this fetched main.
+
+### Acceptance self-check for the rework
+
+- ① The new case in `tests/unit/cron/cronResultDelivery.test.ts` calls `deliverCronResultToChannel` with the same job and result twice. A notify gate suppresses the first write. Without that gate, the test captures the completed execution at the storage boundary and checks its ID, missing-channel note, absence of error and zero sends. The SQLite and configured-channel cases passed again.
+- ② Main contains `1b2f3fdd7f`. Both wake branches use the detected locale and shared language rule (`foregroundWake.ts:319–323,732–737,933`). The cron digest already names Chinese on both prompt paths (`cronAgentPrompt.ts:120–123,175–181,212,238`). The new `tests/unit/agent/runtime/backgroundWakeMessage.test.ts` calls the shared rule directly in both languages. It checks the additional short-name guidance missing from main. The existing first-turn tests exercise the assembled prompt.
+- ③ Each independent mutation below failed only its corresponding new test. Both backups matched the restored sources with `cmp`.
+- ④ These tests cover stored metadata and instructions sent to the model. They do not measure live model compliance.
+
+### 反向变异 — independent controls on the two flagged paths
+
+Ran this command before mutation, after each single change and after restoration. The filter selects the three new cases. All 65 filtered cases ran in the unfiltered suite.
+
+```sh
+npx vitest run --maxWorkers=2 tests/unit/agent/runtime/backgroundWakeMessage.test.ts tests/unit/cron/cronResultDelivery.test.ts -t 'backgroundWakeReplyLanguageRule|writes the missing-channel reason'
+```
+
+Removed only `note: 'no_delivery_channel'` from the missing-target return in `src/host/cron/cronResultDelivery.ts`. Exit 1.
+
+```text
+ FAIL  tests/unit/cron/cronResultDelivery.test.ts > deliverCronResultToChannel push note on the run record > writes the missing-channel reason only when the notify gate permits delivery
+AssertionError: expected [] to deeply equal [ ObjectContaining{…} ]
+-     "pushNote": "no_delivery_channel",
++ []
+ Test Files  1 failed | 1 passed (2)
+      Tests  1 failed | 2 passed | 65 skipped (68)
+```
+
+Restored cron, then removed only the Chinese prohibition on internal and invented short names from `src/host/agent/runtime/backgroundWakeMessage.ts`. Exit 1.
+
+```text
+ FAIL  tests/unit/agent/runtime/backgroundWakeMessage.test.ts > backgroundWakeReplyLanguageRule > pairs Chinese reporting with natural task names on the first wake
+AssertionError: expected '需要提到任务名称时，沿用用户自己的说法，或用回复所用语言里的常用词组说明做…' to contain '不要照搬内部短名，也不要生造简称'
+ Test Files  1 failed | 1 passed (2)
+      Tests  1 failed | 2 passed | 65 skipped (68)
+```
+
+Restored wake. Both focused and unfiltered runs exited 0.
+
+```text
+ Test Files  2 passed (2)
+      Tests  3 passed | 65 skipped (68)
+npx vitest run --maxWorkers=2 tests/unit/services/foregroundWake.test.ts tests/unit/agent/runtime/backgroundWakeMessage.test.ts tests/unit/cron/cronResultDelivery.test.ts tests/unit/cron/cronRoleNotifyWhenCompletion.integration.test.ts tests/unit/cron/cronAgentPromptReplyLanguage.test.ts tests/unit/cron/cronService.test.ts tests/renderer/components/CronExecutionPushNote.test.tsx
+ Test Files  7 passed (7)
+      Tests  195 passed (195)
+```
+
+### Local checks and assumptions
+
+The rework changes tests and evidence only. The previous browser and snapshot recording results above still apply to the same UI and prompt bytes. No new Playwright run or snapshot recording. Default npm install scripts hit `getaddrinfo EAI_AGAIN api.nuget.org` for ONNX. The cloud bootstrap in `.agents/environment.json` with install scripts disabled and `npm run rebuild-native:system` passed the SQLite smoke.
+
+```text
+npm run typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+typecheck=0
+npx eslint $(git diff --name-only origin/main... | grep -E 'tsx?$') tests/unit/agent/runtime/backgroundWakeMessage.test.ts
+lint=0
+node scripts/host-chinese-error-ratchet.mjs && node scripts/attention-budget-ratchet.mjs
+[host-chinese-error-ratchet] 中文 error 字面量 current=146 baseline=146
+[host-chinese-error-ratchet] ✓ 等于基线，通过（未新增）
+[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+PROMPT_RECEIPTS=1 npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/b1af60352df5ed5f63be897b995755d16e6429e8a22562b3720a9bc82ec8bc0b.json
+npm run -s check:snapshot-replay-sync
+[snapshot-replay-sync-gate] ✓ 快照基线与模型可见行为面同步（base=c28f957913，敏感变更 0 个，快照变更 0 个（渲染 0，持久 0），用例 8 条，三层旁路 write-file 齐全）
+npm run gates:fast
+▶ gates:fast inputs
+✗ gates:fast FAILED: FAIL: private inputs missing. receipt=1b7329eb-ded2-4f47-b4bf-b9cca5a58c3a
+```
+
+The private answer archive (`code-agent-private-archive/eval`) remains unavailable. The private casebank and subsequent fast-gate checks await downstream CI. PR #5433 remains a draft. The queue owns prompt receipts.
