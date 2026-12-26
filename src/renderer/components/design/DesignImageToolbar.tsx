@@ -103,7 +103,7 @@ const PRESET_NAME_KEYS: Record<ResizeRatioPresetId, keyof Translations['design']
 // 菜单锚定触发按钮（2026-08-01 审美关返工#1）：每个下拉相对其触发按钮定位——左缘对齐、紧贴下方，
 // 不再五个菜单共用条中心（旧实现所有菜单都从同一 x 铺开，看不出从哪个按钮来）。
 const MENU_CLASS =
-  'pointer-events-auto absolute left-0 top-full z-20 mt-2 w-64 rounded-xl border border-white/[0.1] bg-zinc-900/95 p-2 shadow-xl backdrop-blur';
+  'pointer-events-auto absolute left-0 top-full z-20 mt-2 w-64 whitespace-normal rounded-xl border border-white/[0.1] bg-zinc-900/95 p-2 shadow-xl backdrop-blur';
 
 // w-64 = 256px，右缘内收测量用（见 menuShift effect）。
 const MENU_WIDTH_PX = 256;

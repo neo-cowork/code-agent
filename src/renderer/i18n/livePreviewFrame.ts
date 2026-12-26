@@ -26,7 +26,8 @@ const frameZh = {
     expandTitle: '展开 Tweak 面板',
     collapse: '收起',
     noClassName:
-      '元素无 className 属性。Tweak 面板只能在已有 className 字面量的元素上工作。先给元素加 {attr} 后再选中。',
+      '元素无 className 属性。Tweak 面板只能在已有 className 字面量的元素上工作。 先给元素加 {attr} 后再选中。',
+    noClassNameAttr: 'className=""',
     errExpression: 'className 是表达式（cn/三元等），需走 visual_edit',
   },
 };
@@ -57,6 +58,7 @@ const frameEn: typeof frameZh = {
     collapse: 'Collapse',
     noClassName:
       'This element has no className attribute. The Tweak panel only works on elements with a plain className string. Add {attr} first, then select the element again.',
+    noClassNameAttr: 'className="text-base"',
     errExpression:
       'This element uses dynamic styles. Describe the change you want in the feedback box above instead.',
   },

@@ -159,7 +159,7 @@ export const LivePreviewDiagnosticStrip: React.FC<{
 };
 
 export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
-  const { t } = useI18n();
+  const { t, language } = useI18n();
   const iframeRef = useRef<HTMLIFrameElement>(null);
   const setSelectedElement = useAppStore((s) => s.setSelectedElement);
   const jumpToFileLine = useAppStore((s) => s.jumpToFileLine);
@@ -380,8 +380,9 @@ export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
 
   const displayFile = useMemo(() => {
     if (!selectedElement) return null;
-    return `${selectedElement.file}:${selectedElement.line}:${selectedElement.column}`;
-  }, [selectedElement]);
+    const file = language === 'en' ? selectedElement.relativeFile : selectedElement.file;
+    return `${file}:${selectedElement.line}:${selectedElement.column}`;
+  }, [language, selectedElement]);
 
   return (
     <div className="flex flex-col h-full bg-zinc-900">
@@ -451,12 +452,12 @@ export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
           data-testid="live-preview-selection-bar"
           className="border-b border-accent-accessible/30 bg-primary-500/10"
         >
-          <div className="flex items-center gap-2 px-3 py-1.5 text-xs text-accent-accessible font-mono">
+          <div className="flex flex-wrap items-center gap-2 px-3 py-1.5 text-xs text-accent-accessible font-mono">
             <span className="text-accent-accessible">{t.livePreviewFrame.selectedBadge}</span>
             <span className="text-zinc-400">&lt;{selectedElement.tag}&gt;</span>
-            <span className="text-accent-accessible">{displayFile}</span>
+            <span className="min-w-0 break-all text-accent-accessible">{displayFile}</span>
             <button
-              className="ml-2 flex items-center gap-1 px-2 py-0.5 rounded bg-primary-500/20 hover:bg-primary-500/30 text-accent-accessible"
+              className="ml-2 flex shrink-0 items-center gap-1 whitespace-nowrap px-2 py-0.5 rounded bg-primary-500/20 hover:bg-primary-500/30 text-accent-accessible"
               onClick={() => jumpToFileLine(selectedElement.file, selectedElement.line)}
               title={t.livePreviewFrame.openSourceTitle}
             >
@@ -464,7 +465,7 @@ export const LivePreviewFrame: React.FC<Props> = ({ tabId, devServerUrl }) => {
               {t.livePreviewFrame.openSource}
             </button>
             <button
-              className="ml-auto text-zinc-400 hover:text-zinc-200"
+              className="ml-auto shrink-0 whitespace-nowrap text-zinc-400 hover:text-zinc-200"
               onClick={() => setSelectedElement(tabId, null)}
             >
               {t.livePreviewFrame.clearSelection}

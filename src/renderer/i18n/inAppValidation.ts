@@ -23,12 +23,14 @@ const demoHtmlZh = `<!doctype html>
     <div id="greeting" style="margin-top:8px;"></div>
   </div>
   <script>
+    const nameField = document.getElementById('name');
+    nameField.addEventListener('click', () => nameField.focus());
     document.getElementById('toggle').addEventListener('click', () => {
       const msg = document.getElementById('msg');
       msg.style.display = msg.style.display === 'block' ? 'none' : 'block';
     });
     document.getElementById('greet').addEventListener('click', () => {
-      const name = document.getElementById('name').value;
+      const name = nameField.value;
       document.getElementById('greeting').textContent = name ? '你好, ' + name + '!' : '请先输入姓名';
     });
   </script>
@@ -84,12 +86,14 @@ const demoHtmlEn = `<!doctype html>
     <div id="greeting" style="margin-top:8px;"></div>
   </div>
   <script>
+    const nameField = document.getElementById('name');
+    nameField.addEventListener('click', () => nameField.focus());
     document.getElementById('toggle').addEventListener('click', () => {
       const msg = document.getElementById('msg');
       msg.style.display = msg.style.display === 'block' ? 'none' : 'block';
     });
     document.getElementById('greet').addEventListener('click', () => {
-      const name = document.getElementById('name').value;
+      const name = nameField.value;
       document.getElementById('greeting').textContent = name ? 'Hello, ' + name + '!' : 'Please enter a name first';
     });
   </script>

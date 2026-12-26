@@ -285,7 +285,7 @@ export const TweakPanel: React.FC<Props> = ({ selected, collapsed, onToggleColla
       {hasNoClassName ? (
         <div className="px-3 py-4 text-[11px] leading-relaxed text-zinc-400">
           {noClassBefore}
-          <code className="rounded bg-zinc-800 px-1">className=&quot;&quot;</code>
+          <code className="rounded bg-zinc-800 px-1">{t.livePreviewFrame.tweak.noClassNameAttr}</code>
           {noClassAfter}
         </div>
       ) : (

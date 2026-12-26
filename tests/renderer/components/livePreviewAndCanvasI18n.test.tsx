@@ -278,11 +278,13 @@ describe('TweakPanel i18n and reactive error language switch', () => {
     );
     expect(rNoClass.container.textContent).toContain('收起');
     expect(rNoClass.container.textContent).toContain(
-      '元素无 className 属性。Tweak 面板只能在已有 className 字面量的元素上工作。先给元素加 className="" 后再选中。',
+      '元素无 className 属性。Tweak 面板只能在已有 className 字面量的元素上工作。 先给元素加 className="" 后再选中。',
     );
+    expect(rNoClass.container.querySelector('code')?.textContent).toBe('className=""');
     act(() => useAppStore.getState().setLanguage('en'));
     assertNoCjk(rNoClass.container);
-    expect(rNoClass.container.textContent).toContain('className=""');
+    expect(rNoClass.container.textContent).toContain('className="text-base"');
+    expect(rNoClass.container.querySelector('code')?.textContent).toBe('className="text-base"');
     rNoClass.unmount();
 
     // Expression error live language switch
