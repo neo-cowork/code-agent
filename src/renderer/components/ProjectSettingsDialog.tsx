@@ -34,10 +34,13 @@ export interface ProjectSettingsDialogProps {
   onSaved?: (detail: ProjectDetail | null) => void;
 }
 
-function toDraft(detail: ProjectDetail): ProjectSourceInput[] {
+type SourceDraft = ProjectSourceInput & { canonicalPath: string };
+
+function toDraft(detail: ProjectDetail): SourceDraft[] {
   return detail.sources.map((source) => ({
     id: source.id,
     path: source.path,
+    canonicalPath: source.canonicalPath,
     role: source.role,
     access: source.access,
     trustState: source.trustState,
@@ -56,7 +59,7 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
   const [memoryPolicy, setMemoryPolicy] = useState<ProjectMemoryPolicy>('default');
-  const [sources, setSources] = useState<ProjectSourceInput[]>([]);
+  const [sources, setSources] = useState<SourceDraft[]>([]);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [gitStates, setGitStates] = useState<ProjectSourceGitState[]>([]);
@@ -131,28 +134,31 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
           path = target.path.slice(0, target.path.length - displayed.length + 1) + selected.slice(1);
         }
       }
-      await ipcService.invokeDomain(IPC_DOMAINS.FOLDER_TRUST, 'set', {
+      const decision = await ipcService.invokeDomain<{ canonicalRealpath: string }>(IPC_DOMAINS.FOLDER_TRUST, 'set', {
         workingDirectory: path,
         state: 'trusted',
         decidedBy: 'project-settings',
       });
       setError(null);
-      if (target) {
-        // A replacement needs a fresh identity even when the path is unchanged.
-        setSources((current) => current.map((source) => source.id === target.id
-          ? { path, role: source.role, access: source.access, trustState: 'trusted' }
-          : source));
-        setReplacement(null);
-      } else {
-        setSources((current) => {
-          const hasPrimary = current.some((source) => source.role === 'primary');
-          return [...current, {
-            path, role: hasPrimary ? 'additional' : 'primary',
-            access: hasPrimary ? 'read_only' : 'read_write', trustState: 'trusted',
-          }];
-        });
-        setSourcePath('');
-      }
+      const canonicalPath = decision.canonicalRealpath;
+      setSources((current) => {
+        const duplicate = current.find((source) => source.canonicalPath === canonicalPath);
+        if (duplicate?.trustState === 'trusted') return current;
+        const replaced = duplicate ?? current.find((source) => target && source.id === target.id);
+        if (replaced) {
+          return current.map((source) => source === replaced ? {
+            path: canonicalPath, canonicalPath, role: source.role, access: source.access, trustState: 'trusted',
+          } : source);
+        }
+        if (target) return current;
+        const hasPrimary = current.some((source) => source.role === 'primary');
+        return [...current, {
+          path: canonicalPath, canonicalPath, role: hasPrimary ? 'additional' : 'primary',
+          access: hasPrimary ? 'read_only' : 'read_write', trustState: 'trusted',
+        }];
+      });
+      if (target) setReplacement(null);
+      else setSourcePath('');
     } catch {
       setError(target ? copy.saveErrors.PROJECT_UPDATE_FOLDER_TRUST : copy.saveErrors.fallback);
     }
@@ -169,7 +175,7 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
         name: name.trim(),
         description: description.trim() || null,
         memoryPolicy,
-        sources,
+        sources: sources.map(({ id, path, role, access, trustState }) => ({ id, path, role, access, trustState })),
         confirmedDirtySourceIds,
       });
       setDetail(updated);
