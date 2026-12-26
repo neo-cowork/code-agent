@@ -18,7 +18,7 @@
 
 中文请求时收到对应的中文句。系统提示词和沟通约定没有改动。
 
-这句话不举「Open notes.md」这类例子。带例子的写法在真跑里让模型在 25 次汇报中有 19 次主动附上打开文件的链接（此前约十次一次），其中 2 次链接写法是坏的。
+这句话不举「Open notes.md」这类例子。带例子的写法在真跑里让模型在 25 次汇报中有 18 次主动附上打开文件的链接（此前约十次一次），其中 2 次链接写法是坏的。
 
 只靠这句话还不够：用户存了中文回复偏好、这次写明 Reply in English 时，50 次真跑仍有 1 次英文汇报的末尾出现「[打开 trip-summary.md](!open:trip-summary.md)」。所以汇报落库前再检查一次（后台汇报本来就是整条写完、清理过路径和链接后才显示）：正文里没有中文、而打开或预览文件的链接文字里有中文时，把链接文字换成文件名本身。中文文件名保持原样，正文是中文的汇报不动，普通对话的回复不经过这一步。检查在 `src/host/services/commandCenter/backgroundTaskReportCleanup.ts` 的 `relabelChineseFileLinksInNonChineseReply`，由 `systemContextStack.ts` 在后台汇报轮调用，对应测试在 `tests/unit/agent/systemContextStack.persistence.test.ts`。
 

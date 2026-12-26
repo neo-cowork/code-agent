@@ -1583,7 +1583,7 @@ describe('foreground task-result wake', () => {
         // 上一版把这句放在句末、不点名语言。
         expect(prompt).not.toContain('Whichever language applies');
         expect(prompt).not.toContain('不论最后用哪种语言');
-        // 带例子的那一版会让模型在大多数汇报里主动加链接（真跑 25 次里 19 次），语言句不举链接文字的例子。
+        // 带例子的那一版会让模型在大多数汇报里主动加链接（真跑 25 次里 18 次），语言句不举链接文字的例子。
         expect(prompt).not.toContain('Open notes.md');
         expect(prompt).not.toContain('打开 notes.md');
       }
