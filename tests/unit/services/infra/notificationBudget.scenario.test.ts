@@ -286,6 +286,35 @@ describe('notification budget one-hour replay', () => {
     expect(events().filter(e => e.markSessionUnread)).toHaveLength(1);
   });
 
+  it('fits six scheduled results into four native rows without losing the unfinished status', () => {
+    const jobs = ['儿童读书活动提醒', '旧书捐赠分类提纲', '志愿物资清点安排',
+      '阅读角陈列筹备稿', '图书捐赠值班提示', '开馆交接备忘录'];
+    for (const name of ['首条', ...jobs]) {
+      notificationService.notifyTaskComplete({
+        sessionId: 'session-' + name, sessionTitle: '[定时] ' + name, jobId: name,
+        incomplete: name === jobs[1], toolsUsed: [],
+      }, { force: true });
+    }
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
+    expect(notificationService.getRecentNotifications().at(-1)).toMatchObject({
+      title: '另有 6 条通知',
+      body: [
+        jobs[0], '任务未完成 - [定时] 旧书捐赠分类提纲',
+        '志愿物资清点安排、阅读角陈列筹备稿', '图书捐赠值班提示、开馆交接备忘录',
+      ].join('\n'),
+    });
+  });
+
+  it('packs short successes in order while leaving ambiguous job names on separate rows', () => {
+    for (const name of ['首条', '甲、乙', '丙', '丁', '戊', '己']) {
+      notificationService.notifyTaskComplete({
+        sessionId: 'session-' + name, sessionTitle: '[定时] ' + name, jobId: name, toolsUsed: [],
+      }, { force: true });
+    }
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
+    expect(notificationService.getRecentNotifications().at(-1)?.body).toBe('甲、乙\n丙、丁\n戊\n己');
+  });
+
   it('keeps the incomplete status when one scheduled job did not finish', () => {
     for (const name of ['首条', '月报', '日报', '周报']) {
       notificationService.notifyTaskComplete({
