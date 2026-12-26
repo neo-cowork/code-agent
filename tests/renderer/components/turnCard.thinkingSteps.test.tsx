@@ -1,0 +1,375 @@
+// @vitest-environment jsdom
+import React from 'react';
+import { act, cleanup, fireEvent, render, screen } from '@testing-library/react';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import { AgentFailureCode } from '../../../src/shared/contract/agentFailure';
+import type { TraceNode, TraceTurn } from '../../../src/shared/contract/trace';
+
+vi.mock('../../../src/renderer/components/features/chat/TraceNodeRenderer', () => ({
+  TraceNodeRenderer: ({ node }: { node: { type: string; content?: string } }) => (
+    React.createElement('div', { 'data-testid': `trace-node-${node.type}` }, node.content || node.type)
+  ),
+}));
+vi.mock('../../../src/renderer/components/features/chat/StreamingIndicator', () => ({
+  StreamingIndicator: () => null,
+  getRunningToolStartTime: () => undefined,
+  getRunningSubagentCount: () => 0,
+  getStreamingWaitingReason: () => undefined,
+}));
+vi.mock('../../../src/renderer/components/features/chat/MessageBubble/TurnDiffSummary', () => ({
+  TurnDiffSummary: () => null,
+}));
+vi.mock('../../../src/renderer/components/features/chat/ToolStepGroup', () => ({
+  ToolStepGroup: () => React.createElement('div', { 'data-testid': 'mock-tool-group' }, 'tool group'),
+}));
+
+import { useAppStore, type DisclosureLevel } from '../../../src/renderer/stores/appStore';
+import { TurnCard } from '../../../src/renderer/components/features/chat/TurnCard';
+
+const BASE_TIME = 1_800_000_000_000;
+const SESSION_ID = 'session-thinking-steps';
+
+const LEAKY_REASONING = [
+  'I need to review the contract carefully before answering the user.',
+  'Check lane_key, short_name, and submission_key for the background task.',
+  'Also check attempt_completion, evidence.commands, test -s weekly-summary.md, and !open.',
+].join('\n');
+
+function makeToolNode(
+  id: string,
+  name: string,
+  args: Record<string, unknown>,
+  options: {
+    success?: boolean;
+    result?: string;
+    metadata?: Record<string, unknown>;
+    _streaming?: boolean;
+    nodeMetadata?: TraceNode['metadata'];
+    timestamp?: number;
+  } = {},
+): TraceNode {
+  return {
+    id,
+    type: 'tool_call',
+    content: '',
+    timestamp: options.timestamp ?? BASE_TIME + 500,
+    metadata: options.nodeMetadata,
+    toolCall: {
+      id: `${id}-call`,
+      name,
+      args,
+      ...(options.success !== undefined ? { success: options.success } : {}),
+      ...(options.result !== undefined ? { result: options.result } : {}),
+      ...(options.metadata !== undefined ? { metadata: options.metadata } : {}),
+      ...(options._streaming !== undefined ? { _streaming: options._streaming } : {}),
+    },
+  } as TraceNode;
+}
+
+function makeTurn(
+  nodes: TraceNode[],
+  options: {
+    status?: TraceTurn['status'];
+    userText?: string;
+    endTime?: number;
+  } = {},
+): TraceTurn {
+  const status = options.status ?? 'completed';
+  return {
+    turnNumber: 1,
+    turnId: 'turn-steps-1',
+    status,
+    startTime: BASE_TIME,
+    endTime: status === 'completed' ? (options.endTime ?? BASE_TIME + 3_000) : undefined,
+    nodes: [
+      { id: 'user-1', type: 'user', content: options.userText ?? '这份合同讲什么', timestamp: BASE_TIME } as TraceNode,
+      ...nodes,
+    ],
+  };
+}
+
+function setupStore(language: 'zh' | 'en', disclosureLevel: DisclosureLevel = 'standard') {
+  useAppStore.setState({
+    language,
+    disclosureLevel,
+    processingSessionIds: new Set(),
+    pendingPermissionRequest: null,
+    pendingPermissionSessionId: null,
+    queuedPermissionRequests: {},
+    resolvedPermissionRequests: {},
+  });
+}
+
+afterEach(() => {
+  cleanup();
+  setupStore('zh', 'standard');
+  vi.useRealTimers();
+});
+
+describe('ThinkingDigestBanner — steps mode (Acceptance ①②③)', () => {
+  it.each(['zh', 'en'] as const)(
+    '① strips folder parts for upload/absolute/relative/write paths, shows PDF page count, distinguishes all 6 states, fixes Glob non-done wording and missing failure reason (%s)',
+    (language) => {
+      setupStore(language, 'standard');
+      useAppStore.setState({
+        pendingPermissionSessionId: SESSION_ID,
+        pendingPermissionRequest: {
+          id: 'perm-wait-1',
+          parentToolUseId: 't-wait-call',
+          type: 'file_read',
+          tool: 'Glob',
+          details: { pattern: '**/*.pdf' },
+          timestamp: BASE_TIME + 1_200,
+        },
+      });
+
+      const turn = makeTurn(
+        [
+          { id: 'r-1', type: 'assistant_text', content: '', timestamp: BASE_TIME + 100, reasoning: LEAKY_REASONING } as TraceNode,
+          makeToolNode('t-upload', 'Read', { file_path: '/Users/alice/.code-agent/uploads/u42/合同.pdf' }, { success: true, result: 'ok', metadata: { pageCount: 3 } }),
+          makeToolNode('t-abs', 'Read', { file_path: '/Users/alice/Documents/机密目录/附件.pdf' }, { success: true, result: 'ok' }),
+          makeToolNode('t-rel', 'Read', { file_path: '合同/条款.md' }, { success: true, result: 'ok' }),
+          makeToolNode('t-write', 'Write', { file_path: '/Users/alice/任务_1224_整理/合同要点.md' }, { success: true, result: 'ok' }),
+          makeToolNode('t-run', 'Read', { file_path: '合同/补充协议.pdf' }),
+          makeToolNode('t-wait', 'Glob', { pattern: '**/*.pdf' }),
+          makeToolNode('t-notrun', 'Write', { file_path: '任务_1224_整理/草稿.md' }, {
+            success: false,
+            result: '',
+            metadata: { executionStarted: false, failureCode: AgentFailureCode.PermissionDenied },
+          }),
+          makeToolNode('t-fail-glob', 'Glob', { pattern: '**/*.pdf' }, { success: false, result: '' }),
+          makeToolNode('t-interrupted', 'Read', { file_path: '合同/中断文件.pdf' }, {
+            success: false,
+            result: 'No result was recorded because the process crashed',
+          }),
+        ],
+        { status: 'streaming' },
+      );
+
+      render(<TurnCard turn={turn} sessionId={SESSION_ID} isSessionProcessing />);
+
+      // Rows are rendered only while the list is open.
+      expect(screen.queryByTestId('thinking-steps-list')).toBeNull();
+      const toggle = screen.getByTestId('thinking-digest').querySelector('button') as HTMLButtonElement;
+      expect(toggle).not.toBeNull();
+
+      fireEvent.click(toggle);
+      const list = screen.getByTestId('thinking-steps-list');
+      const rows = Array.from(list.querySelectorAll('[data-testid="thinking-step-row"]'));
+      expect(rows).toHaveLength(9);
+
+      const states = rows.map((row) => row.getAttribute('data-step-state'));
+      expect(states).toEqual([
+        'done',
+        'done',
+        'done',
+        'done',
+        'running',
+        'waiting-approval',
+        'not-run',
+        'failed',
+        'interrupted',
+      ]);
+
+      const texts = rows.map((row) => row.textContent ?? '');
+      const fullText = texts.join('\n');
+
+      // File names only, no folder parts or internal paths.
+      expect(texts[0]).toContain('合同.pdf');
+      expect(texts[0]).toContain(language === 'zh' ? '共 3 页' : '3 pages');
+      expect(texts[1]).toContain('附件.pdf');
+      expect(texts[2]).toContain('条款.md');
+      expect(texts[3]).toContain('合同要点.md');
+      expect(fullText).not.toMatch(/\/Users\/|\/uploads\/|\.code-agent|机密目录|任务_1224_整理|合同\//);
+
+      // Each of the six states has its own wording.
+      const distinctStateWordings = new Set([
+        texts[1], // done
+        texts[4], // running
+        texts[5], // waiting-approval
+        texts[6], // not-run
+        texts[7], // failed
+        texts[8], // interrupted
+      ]);
+      expect(distinctStateWordings.size).toBe(6);
+
+      // Waiting and failed Glob must not read as done.
+      const doneGlobPhrase = language === 'zh' ? '查找了 .pdf 文件' : 'Looked for .pdf files';
+      expect(texts[5]).not.toContain(doneGlobPhrase);
+      expect(texts[7]).not.toContain(doneGlobPhrase);
+      expect(texts[5]).toContain(language === 'zh' ? '请求查找 .pdf 文件' : 'Request to look for .pdf files');
+      expect(texts[7]).toContain(language === 'zh' ? '查找 .pdf 文件未成功' : 'Could not look for .pdf files');
+
+      // Missing failure reason uses the new sentence, not "expand the details".
+      expect(texts[7]).toContain(language === 'zh' ? '没有拿到原因' : 'No reason was given');
+      expect(fullText).not.toMatch(/展开详情|expand the details/i);
+
+      // Interrupted row reads as interrupted, not done.
+      expect(texts[8]).toContain(language === 'zh' ? '已中断' : 'Interrupted');
+    },
+  );
+
+  it('② hides all leaky reasoning tokens at simple (streaming) and standard, skips internal/hidden/superseded calls, and keeps user/reply text unchanged', () => {
+    const forbidden = [
+      'lane_key',
+      'short_name',
+      'submission_key',
+      'attempt_completion',
+      'evidence.commands',
+      'test -s weekly-summary.md',
+      '!open',
+    ];
+
+    const streamingSimpleTurn = makeTurn(
+      [
+        { id: 'r-1', type: 'assistant_text', content: '', timestamp: BASE_TIME + 100, reasoning: LEAKY_REASONING } as TraceNode,
+        makeToolNode('t-read', 'Read', { file_path: '合同/合同.pdf' }),
+      ],
+      { status: 'streaming', userText: '请检查这份合同' },
+    );
+
+    // Simple while streaming: shows running step wording and expands to steps, never raw reasoning.
+    setupStore('zh', 'simple');
+    const simpleView = render(<TurnCard turn={streamingSimpleTurn} sessionId={SESSION_ID} isSessionProcessing />);
+    const simpleToggle = screen.getByTestId('thinking-digest').querySelector('button') as HTMLButtonElement;
+    expect(simpleToggle.textContent).toContain('正在读取 合同.pdf');
+    fireEvent.click(simpleToggle);
+    const simpleText = screen.getByTestId('thinking-digest').textContent ?? '';
+    for (const token of forbidden) {
+      expect(simpleText).not.toContain(token);
+    }
+    simpleView.unmount();
+
+    // Standard completed: skips attempt_completion (internal), ToolSearch (internal),
+    // _streaming placeholder (hidden), and superseded env-parked call.
+    setupStore('zh', 'standard');
+    const completedTurn = makeTurn(
+      [
+        { id: 'r-1', type: 'assistant_text', content: '', timestamp: BASE_TIME + 100, reasoning: LEAKY_REASONING } as TraceNode,
+        makeToolNode('t-search', 'ToolSearch', { query: 'pdf' }, { success: true, result: 'ok' }),
+        makeToolNode('t-parked', 'calendar', { action: 'list_events', calendar: 'Work' }),
+        {
+          id: 'env-1',
+          type: 'system',
+          content: '',
+          timestamp: BASE_TIME + 400,
+          metadata: { envAssist: { parkedToolCallId: 't-parked-call', phase: 'resolved' } },
+        } as TraceNode,
+        makeToolNode('t-cal-ok', 'calendar', { action: 'list_events', calendar: 'Work' }, { success: true, result: 'ok', timestamp: BASE_TIME + 600 }),
+        makeToolNode('t-delegate', 'delegate_task', {
+          description: '整理合同要点',
+          short_name: 'contract_lane',
+          lane_key: 'lane_1',
+          submission_key: 'sub_1',
+        }, { success: true, result: 'ok' }),
+        makeToolNode('t-hidden', 'Read', { file_path: 'ghost.pdf' }, { _streaming: true }),
+        makeToolNode('t-done', 'attempt_completion', { summary: 'done' }, { success: true, result: 'ok' }),
+        { id: 'a-final', type: 'assistant_text', content: '合同共 3 页，已整理完成。', timestamp: BASE_TIME + 2_500 } as TraceNode,
+      ],
+      { status: 'completed', userText: '请检查这份合同' },
+    );
+
+    render(<TurnCard turn={completedTurn} sessionId={SESSION_ID} defaultExpanded />);
+    const toggle = screen.getByTestId('thinking-digest').querySelector('button') as HTMLButtonElement;
+    expect(toggle.textContent).toBe('执行过程 · 2 步');
+    fireEvent.click(toggle);
+
+    const rows = screen.getAllByTestId('thinking-step-row');
+    expect(rows).toHaveLength(2);
+    const digestText = screen.getByTestId('thinking-digest').textContent ?? '';
+    for (const token of forbidden) {
+      expect(digestText).not.toContain(token);
+    }
+    expect(digestText).not.toContain('contract_lane');
+    expect(digestText).not.toContain('ghost.pdf');
+    expect(screen.getByText('请检查这份合同')).toBeTruthy();
+    expect(screen.getByText('合同共 3 页，已整理完成。')).toBeTruthy();
+  });
+
+  it.each(['zh', 'en'] as const)(
+    '② turns with no tool call or only attempt_completion show seconds only, no button, no arrow, and no English-reasoning note (%s)',
+    (language) => {
+      setupStore(language, 'standard');
+      const onlyInternal = makeTurn(
+        [
+          { id: 'r-1', type: 'assistant_text', content: '', timestamp: BASE_TIME, reasoning: LEAKY_REASONING } as TraceNode,
+          makeToolNode('t-internal', 'attempt_completion', {}, { success: true, result: 'ok', timestamp: BASE_TIME + 2_800 }),
+          { id: 'a-1', type: 'assistant_text', content: 'OK', timestamp: BASE_TIME + 3_000 } as TraceNode,
+        ],
+        { status: 'completed', endTime: BASE_TIME + 3_000 },
+      );
+
+      const first = render(<TurnCard turn={onlyInternal} />);
+      const banner1 = screen.getByTestId('thinking-digest');
+      expect(banner1.querySelector('button')).toBeNull();
+      expect(banner1.querySelector('svg.lucide-chevron-right, svg.lucide-chevron-down')).toBeNull();
+      expect(banner1.textContent).toBe(language === 'zh' ? '已思考 3 秒' : 'Thought for 3s');
+      expect(banner1.textContent).not.toContain('推理原文为英文');
+      first.unmount();
+
+      const noCalls = makeTurn(
+        [
+          { id: 'r-1', type: 'assistant_text', content: 'Hi!', timestamp: BASE_TIME, reasoning: LEAKY_REASONING } as TraceNode,
+        ],
+        { status: 'completed', endTime: BASE_TIME + 3_000 },
+      );
+
+      render(<TurnCard turn={noCalls} />);
+      const banner2 = screen.getByTestId('thinking-digest');
+      expect(banner2.querySelector('button')).toBeNull();
+      expect(banner2.querySelector('svg.lucide-chevron-right, svg.lucide-chevron-down')).toBeNull();
+      expect(banner2.textContent).toBe(language === 'zh' ? '已思考 3 秒' : 'Thought for 3s');
+    },
+  );
+
+  it('③ keeps raw reasoning at advanced/expert and switches live on an open turn without reload', () => {
+    setupStore('zh', 'standard');
+    const turn = makeTurn(
+      [
+        { id: 'r-1', type: 'assistant_text', content: '', timestamp: BASE_TIME, reasoning: '先核对合同核心条款。' } as TraceNode,
+        makeToolNode('t-read', 'Read', { file_path: '合同/合同.pdf' }, {
+          success: true,
+          result: 'ok',
+          metadata: { pageCount: 3 },
+          timestamp: BASE_TIME + 2_000,
+        }),
+        { id: 'a-1', type: 'assistant_text', content: '合同要点如下。', timestamp: BASE_TIME + 3_000 } as TraceNode,
+      ],
+      { status: 'completed', endTime: BASE_TIME + 3_000 },
+    );
+
+    render(<TurnCard turn={turn} />);
+
+    // Open at standard -> steps list
+    const toggle = () => screen.getByTestId('thinking-digest').querySelector('button') as HTMLButtonElement;
+    expect(toggle().textContent).toBe('执行过程 · 1 步');
+    fireEvent.click(toggle());
+    expect(screen.getByTestId('thinking-steps-list').textContent).toContain('读取了 合同.pdf，共 3 页');
+    expect(screen.queryByText('先核对合同核心条款。')).toBeNull();
+
+    // Switch live to advanced without remounting -> raw reasoning appears immediately while staying open
+    act(() => {
+      useAppStore.setState({ disclosureLevel: 'advanced' });
+    });
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
+    expect(toggle().textContent).toBe('思考 2s · 1 段');
+    expect(screen.queryByTestId('thinking-steps-list')).toBeNull();
+    expect(screen.getByText('先核对合同核心条款。')).toBeTruthy();
+
+    // Expert also shows raw reasoning
+    act(() => {
+      useAppStore.setState({ disclosureLevel: 'expert' });
+    });
+    expect(toggle().textContent).toBe('思考 2s · 1 段');
+    expect(screen.getByText('先核对合同核心条款。')).toBeTruthy();
+
+    // Switch back to standard -> steps list returns immediately without reload
+    act(() => {
+      useAppStore.setState({ disclosureLevel: 'standard' });
+    });
+    expect(toggle().getAttribute('aria-expanded')).toBe('true');
+    expect(toggle().textContent).toBe('执行过程 · 1 步');
+    expect(screen.getByTestId('thinking-steps-list').textContent).toContain('读取了 合同.pdf，共 3 页');
+    expect(screen.queryByText('先核对合同核心条款。')).toBeNull();
+  });
+});
