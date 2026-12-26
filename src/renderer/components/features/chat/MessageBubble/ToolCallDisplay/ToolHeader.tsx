@@ -26,7 +26,7 @@ import type { Task } from '@shared/contract/backgroundTask';
 import { TargetContextIcon } from './TargetContextIcon';
 import { useI18n } from '../../../../../hooks/useI18n';
 import { useAppStore } from '../../../../../stores/appStore';
-import { formatDisplayPath } from '../../../../../utils/displayPath';
+import { formatDisplayPath, literalStepTargets } from '../../../../../utils/displayPath';
 import { formatPathForDisplay } from '../../../../../utils/formatPathForDisplay';
 import { isToolInterruptionPlaceholder } from '../../../../../utils/toolExecutionPresentation';
 import { computerStepLabelArgs } from '../../../../../utils/computerStepApp';
@@ -62,7 +62,9 @@ function visibleToolLocation(
   workspaceRoot: string | null | undefined,
   language: InternalTextLanguage,
 ): string {
-  const humanized = humanizeInternalText(raw, language).text;
+  const humanized = humanizeInternalText(raw, language, {
+    preserveToolLiterals: literalStepTargets({ file_path: raw }),
+  }).text;
   if (humanized !== raw) return humanized;
   const folded = formatPathForDisplay(raw, { workspaceRoot });
   if (folded.startsWith('~') || folded.startsWith('./') || folded.startsWith('.\\')) return folded;
@@ -183,7 +185,12 @@ export function ToolHeader({
   const interruptionOutcome = t.outcomeWords[
     resolveStreamInterruptionOutcomeKey(interruptionReason)
   ].timeline;
-  const title = memory ? displayName : humanizeInternalText(buildToolHeaderTitle(toolCall, displayName, assembled?.terminalKey === 'env-waiting' ? assembled.terminal : interruptionOutcome.label, workspaceRoot, language), language).text;
+  const literalTargets = literalStepTargets(toolCall.arguments as Record<string, unknown> | undefined);
+  const title = memory ? displayName : humanizeInternalText(
+    buildToolHeaderTitle(toolCall, displayName, assembled?.terminalKey === 'env-waiting' ? assembled.terminal : interruptionOutcome.label, workspaceRoot, language),
+    language,
+    { preserveToolLiterals: literalTargets },
+  ).text;
   // aria-label 与 tooltip 同口径：临时路径保持人话，其余走 formatPathForDisplay。
   const previewTarget = filePath ? visibleToolLocation(filePath, workspaceRoot, language) : '';
   const pluginOriginDisplayName = getPluginOriginDisplayName(toolCall);

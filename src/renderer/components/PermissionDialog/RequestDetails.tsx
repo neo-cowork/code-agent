@@ -2,7 +2,9 @@
 // RequestDetails - 权限请求详情组件
 // ============================================================================
 
-import { approvalMcpLabel, formatApprovalCommand, formatApprovalText } from './approvalText';
+import { toolUserLabel } from '@shared/utils/toolUserLabel';
+import { ApprovalTechnicalDetails } from './ApprovalTechnicalDetails';
+import { approvalMcpLabel, approvalMcpTool, formatApprovalCommand, formatApprovalText } from './approvalText';
 import React, { useState } from 'react';
 import type { PermissionRequest } from './types';
 import { getPermissionBoundary, permissionReasonText, type DecisionTrace, type PermissionBoundary } from '@shared/contract';
@@ -134,13 +136,15 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
   const [openCommand, setOpenCommand] = useState<string>();
   const { type, details } = request;
   const formatPreview = details.preview?.type === 'command' ? formatApprovalCommand : formatApprovalText;
-  // Structured requests already carry the configured server name. Only decode protocol IDs.
-  const mcpLabel = approvalMcpLabel(request.tool, t.receiptPresentation.humanToolLabels, language) ?? (details.server && details.toolName
-    ? approvalMcpLabel(details.toolName, t.receiptPresentation.humanToolLabels, language) ?? `${details.server} / ${details.toolName}`
-    : undefined);
+  const mcpTool = details.localConnector ? undefined : approvalMcpTool(request);
+  const mcpLabel = mcpTool && approvalMcpLabel(mcpTool, language);
   const labels = t.decisionCard.permission;
   const cc = t.cronCenter;
-  const { kind, question, consequence, dedicatedBrowserCard, formSubmit, taskRows } = describeApproval(request, t, language, resolvedPathContext);
+  const { kind, title, question, consequence, dedicatedBrowserCard, formSubmit, taskRows } = describeApproval(request, t, language, resolvedPathContext);
+
+  const summary = details.preview?.summary;
+  const sharedPreview = details.preview?.type === 'generic' && (summary === toolUserLabel(request.tool, 'zh')
+    || summary === toolUserLabel(request.tool, 'en'));
 
   const browser = details.browserSessionGrant;
   const browserCopy = language === 'en' ? browserSessionGrantEn : browserSessionGrantZh;
@@ -319,9 +323,11 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
       )}
 
       {/* MCP 工具 */}
-      {!details.connectorAccess && !details.localConnector && mcpLabel && (
+      {!details.connectorAccess && !details.localConnector && mcpLabel && mcpLabel !== title && (
         <DetailItem label={labels.detailMcpTool} value={mcpLabel} />
       )}
+
+      {mcpTool && <ApprovalTechnicalDetails key={`technical-${request.id}`} tool={mcpTool} />}
 
       {/* 确认门控 Diff 预览（E2） */}
       {details.preview?.type === 'diff' && details.preview.before != null && details.preview.after != null && (
@@ -364,7 +370,8 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
         <div className="mt-4">
           {!(details.connectorAccess && details.preview.type === 'generic')
             && details.preview.summary !== question
-            && !(details.preview.type === 'generic' && details.preview.summary.includes(request.tool)) && (
+            && !(details.preview.type === 'generic' && (details.preview.summary.includes(request.tool)
+              || sharedPreview)) && (
             <div className="text-xs text-zinc-400 mb-2 whitespace-pre-line">
               {(kind === 'role_setting' && describeRoleSettingChange(details as unknown as Record<string, unknown>, t, language)) || formatPreview(details.preview.summary, resolvedPathContext)}
             </div>

@@ -1,3 +1,5 @@
+import { externalApprovalFunction } from '@shared/utils/toolUserLabel';
+import { approvalMcpLabel, approvalMcpTool } from './approvalText';
 import { runCopy } from '../../i18n/demoRun';
 // ============================================================================
 // describeApproval - 审批卡标题 / 图标 / 问句 / 后果行的唯一解析点
@@ -406,6 +408,10 @@ function describeKind(
   const p = t.decisionCard.permission;
   const icon = iconFor(kind, request);
   const url = request.details.url ? redactCredentialText(request.details.url) : undefined;
+  const mcpTool = approvalMcpTool(request);
+  const mcpTitle = mcpTool && !request.details.localConnector && !request.details.connectorAccess && externalApprovalFunction(mcpTool)
+    ? approvalMcpLabel(mcpTool, language) : undefined;
+
   const reasonLine = (text: string): string => {
     const reason = userFacingReason(request.reason);
     return reason ? `${text}\n${p.reasonLine.replace('{reason}', reason)}` : text;
@@ -426,7 +432,7 @@ function describeKind(
       const connectorName = connector ? catalogConnectorDisplayName(connector.connectorId, language, connector.connectorName) : '';
       return {
         kind,
-        title,
+        title: mcpTitle ?? title,
         question: connector
           ? (connector.access === 'read' ? p.connectorRead : p.connectorWrite).replace('{connector}', connectorName)
           : permissionSummary(request, t, language),
@@ -520,7 +526,7 @@ function describeKind(
     case 'generic':
       return {
         kind,
-        title: p.genericApprovalTitle,
+        title: mcpTitle ?? p.genericApprovalTitle,
         question: actionObjectQuestion(request, t, language) ?? p.genericApprovalQuestion,
         consequence: undefined,
         icon,

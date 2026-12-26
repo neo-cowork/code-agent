@@ -10,7 +10,7 @@
 // ============================================================================
 
 import { useApprovalPathContext } from '../../PermissionDialog/useApprovalPathContext';
-import { approvalMcpLabel, formatApprovalCommand, formatApprovalText } from '../../PermissionDialog/approvalText';
+import { approvalMcpLabel, resolvedApprovalLabel, formatApprovalCommand, formatApprovalText } from '../../PermissionDialog/approvalText';
 import { ROLE_PROACTIVITY } from '@shared/constants';
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CronJobExecution } from '@shared/contract/cron';
@@ -37,6 +37,7 @@ import { classifyToolName, humanizeToolStep, usableBashDescription } from '../..
 import { approvalPreviewBasename } from '../../../utils/approvalPreviewBasename';
 import { toast } from '../../../hooks/useToast';
 import { classifyPermissionDelivery } from '../../PermissionDialog/permissionDelivery';
+import { ApprovalTechnicalDetails } from '../../PermissionDialog/ApprovalTechnicalDetails';
 import { UserRequestQuote } from '../../PermissionDialog/UserRequestQuote';
 import {
   clearObservedCronRunStatusForSession,
@@ -69,7 +70,7 @@ function findParkedApprovalForSession(
   const bashDescription = category === 'bash'
     ? usableBashDescription('Bash', { description: pending.displayAction, command: pending.commandPreview ?? pending.argsPreview }, t)
     : undefined;
-  const mcpLabel = approvalMcpLabel(pending.tool, t.receiptPresentation.humanToolLabels, language);
+  const mcpLabel = approvalMcpLabel(pending.tool, language);
   const label = pending.kind === 'launch'
     ? t.decisionCard.swarm.title
     : mcpLabel ?? (args ? humanizeToolStep(pending.tool, args, t, undefined, 'pending-approval') : toolUserLabel(pending.tool, language));
@@ -79,6 +80,7 @@ function findParkedApprovalForSession(
     label: category === 'bash' ? (bashDescription ?? t.automationPresentation.runCommand) : label,
     command: category === 'bash' ? pending.commandPreview ?? pending.argsPreview : undefined,
     detail: mcpLabel ? pending.argsPreview : undefined,
+    tool: pending.tool,
     origin: pending,
   };
 }
@@ -320,11 +322,14 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
   const receiptLines = resolvedApprovals.length > 0 ? (
     <div className="space-y-0.5 py-1 text-xs text-zinc-500" data-testid="cron-run-approval-receipts">
       {resolvedApprovals.map((receipt) => (
-        <p key={receipt.id} data-testid="cron-run-approval-receipt">
-          {(receipt.decision === 'approved'
-            ? copy.approvalApprovedReceipt
-            : copy.approvalRejectedReceipt).replace('{summary}', () => receipt.summary)}
-        </p>
+        <div key={receipt.id}>
+          <p data-testid="cron-run-approval-receipt">
+            {(receipt.decision === 'approved'
+              ? copy.approvalApprovedReceipt
+              : copy.approvalRejectedReceipt).replace('{summary}', () => resolvedApprovalLabel(receipt, language))}
+          </p>
+          <ApprovalTechnicalDetails tool={receipt.toolName} />
+        </div>
       ))}
     </div>
   ) : null;
@@ -398,8 +403,11 @@ export const CronRunSessionStatusBar: React.FC<{ sessionId: string }> = ({ sessi
           </p>
         )}
         {status.approval.origin && (
-          <div className="basis-full empty:hidden"><UserRequestQuote pathContext={pathContext} details={status.approval.origin} labels={t.decisionCard.permission} /></div>
+          <div className="basis-full empty:hidden">
+            <UserRequestQuote pathContext={pathContext} details={status.approval.origin} labels={t.decisionCard.permission} />
+          </div>
         )}
+        <ApprovalTechnicalDetails key={status.approval.id} tool={status.approval.tool} />
         {status.approval.command !== undefined && expandedApprovalId === status.approval.id && (
           <pre
             id={`cron-command-${status.approval.id}`}

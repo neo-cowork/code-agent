@@ -1,9 +1,29 @@
 // N-FIX-UI-RAW-TOOL-NAMES-EXPOSED：host 通知/收件箱不得把内部工具名、原始命令露给用户
 import { describe, expect, it } from 'vitest';
 import { runCodeDeclaration } from '../../../src/host/tools/programmaticDeclaration';
-import { permissionNotice, toolUserLabel } from '../../../src/shared/utils/toolUserLabel';
+import { externalApprovalFunction, mcpToolPartsLabel, permissionNotice, toolUserLabel } from '../../../src/shared/utils/toolUserLabel';
 
 describe('toolUserLabel', () => {
+  it('preserves structured MCP server names containing double underscores without splitting on __', () => {
+    const parts = { server: 'github__staging', tool: 'close_deal' };
+    expect(mcpToolPartsLabel(parts, 'zh')).toBe('Github Staging · 外部工具');
+    expect(mcpToolPartsLabel(parts, 'en')).toBe('Github Staging · External tool');
+    expect(externalApprovalFunction(parts)).toBe('close_deal');
+  });
+
+  it('names valid registered service slugs with repeated separators and preserves the approval function', () => {
+    const tool = 'mcp__team--crm__close_deal';
+    expect(toolUserLabel(tool, 'zh')).toBe('Team Crm · 外部工具');
+    expect(toolUserLabel(tool, 'en')).toBe('Team Crm · External tool');
+    expect(externalApprovalFunction(tool)).toBe('close_deal');
+  });
+  it('keeps invalid names neutral but makes complete references inspectable on approval', () => {
+    const tool = 'mcp__acme crm__close_deal';
+    expect(toolUserLabel(tool, 'zh')).toBe('外部工具');
+    expect(toolUserLabel(tool, 'en')).toBe('External tool');
+    expect(externalApprovalFunction(tool)).toBe(tool);
+    expect(externalApprovalFunction('mcp__broken')).toBeUndefined();
+  });
   it.each(['approval', 'parked', 'first_wake', 'role_wake'] as const)(
     'omits English session names from Chinese %s notices without losing the action or instructions',
     context => {
@@ -72,7 +92,7 @@ describe('toolUserLabel', () => {
   });
   it('连接器工具给连接器名，外部工具给「外部工具」，未知给「操作」', () => {
     expect(toolUserLabel('mail_send')).toContain('邮件');
-    expect(toolUserLabel('mcp__feishu__sendMessage')).toBe('外部工具'); // 目录里没有的 MCP server 仍是中性词
+    expect(toolUserLabel('mcp__feishu__sendMessage')).toBe('Feishu · 外部工具'); // 未登记的服务只显示服务名和中性标签
     expect(toolUserLabel('some_internal_tool_v2')).toBe('操作');
     expect(toolUserLabel(undefined)).toBe('操作');
   });
@@ -85,7 +105,7 @@ describe('toolUserLabel', () => {
   });
   it('英文界面给英文动作名', () => {
     expect(toolUserLabel('Bash', 'en')).toBe('Run command');
-    expect(toolUserLabel('mcp__x__y', 'en')).toBe('External tool');
+    expect(toolUserLabel('mcp__x__y', 'en')).toBe('X · External tool');
     expect(toolUserLabel('some_internal_tool_v2', 'en')).toBe('Action');
     expect(toolUserLabel('Grep')).toBe('搜索内容');
   });

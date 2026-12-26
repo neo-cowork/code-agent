@@ -1,8 +1,47 @@
 import { describe, expect, it } from 'vitest';
 import { en, zh } from '../../../src/renderer/i18n';
 import { CONNECTOR_TOOL_NAMES } from '../../../src/shared/contract/workbenchTools';
-import { toolUserLabel } from '../../../src/shared/utils/toolUserLabel';
+import { resolveToolUserLabel, toolUserLabel } from '../../../src/shared/utils/toolUserLabel';
+import { humanizeInternalText } from '../../../src/shared/humanizeInternalText';
+import { approvalMcpLabel } from '../../../src/renderer/components/PermissionDialog/approvalText';
 import { getHumanToolLabel } from '../../../src/renderer/utils/toolHumanLabel';
+
+describe.each([['zh', zh, 1], ['en', en, 2]] as const)('shared tool wording (%s)', (language, copy, index) => {
+  const names = [
+    ['mcp__kdocs__sheet.update_range_data', '写入金山文档', 'Write to Kingsoft Docs'],
+    ['mcp__cua-driver__click', '电脑操作', 'Computer action'],
+    ['mcp__acme-crm__close_deal', 'Acme Crm · 外部工具', 'Acme Crm · External tool'],
+    ['mcp__acme.crm__close_invoice', 'Acme.crm · 外部工具', 'Acme.crm · External tool'],
+    ['mcp__broken', '外部工具', 'External tool'],
+    ['mcp__', '外部工具', 'External tool'],
+    ['MemoryWrite', '保存到记忆', 'Save to memory'],
+    ['http_request', '网络请求', 'Network request'],
+  ] as const;
+  it.each(names)('uses the same vocabulary for %s', (...fixture) => {
+    const [toolName] = fixture;
+    const label = fixture[index];
+    expect(resolveToolUserLabel(toolName, language)).toBe(label);
+    expect(toolUserLabel(toolName, language)).toBe(label);
+    expect(getHumanToolLabel({ toolName, labels: copy.receiptPresentation.humanToolLabels })).toBe(label);
+    expect(approvalMcpLabel(toolName, language)).toBe(toolName.startsWith('mcp__') ? label : undefined);
+    expect(humanizeInternalText(`(${toolName}).`, language).text).toBe(`(${label}).`);
+  });
+
+  it.each([
+    'Process the Plan and finish the Task.',
+    'Fix readFile and update `taskList`.',
+    '修复 readFile 报错，再修改 `taskList` 组件。',
+    'MemoryWrite.md and http_request.json',
+    'Open ~/notes/MemoryWrite or docs/http_request.',
+    String.raw`Open C:\notes\MemoryWrite or Windows\http_request.`,
+    'Run `printf "%s" MemoryWrite` from the project.',
+    'https://example.test/mcp__kdocs__sheet.update_range_data?method=http_request',
+    '$ printf "%s\\n" MemoryWrite http_request',
+    '```bash\nprintf "%s" mcp__acme-crm__close_deal\n```',
+  ])('leaves non-tool text literal: %s', (input) => {
+    expect(humanizeInternalText(input, language).text).toBe(input);
+  });
+});
 
 describe('getHumanToolLabel', () => {
   it.each([
@@ -40,14 +79,14 @@ describe('getHumanToolLabel', () => {
   });
 
   it.each([
-    ['mcp__kdocs__sheet.update_range_data', '金山文档', 'Kingsoft Docs'],
-    ['mcp_kdocs_search_files', '金山文档', 'Kingsoft Docs'],
-    ['mcp__lark__calendar_v4_calendarEvent_list', '飞书', 'Feishu'],
+    ['mcp__kdocs__sheet.update_range_data', '写入金山文档', 'Write to Kingsoft Docs'],
+    ['mcp_kdocs_search_files', '读取金山文档', 'Read from Kingsoft Docs'],
+    ['mcp__lark__calendar_v4_calendarEvent_list', '在飞书查看日程', 'View events in Feishu'],
     ['mcp__tencent-docs__create_doc', '腾讯文档', 'Tencent Docs'],
     ['mcp__amap__maps_weather', '高德地图', 'Amap'],
     ['mcp__github__search_code', 'GitHub', 'GitHub'],
-    ['mcp__my-server__run', 'My Server', 'My Server'],
-  ])('%s：目录连接器用目录里的双语名，已登记和不在目录里的保持原样', (toolName, expectedZh, expectedEn) => {
+    ['mcp__my-server__run', 'My Server · 外部工具', 'My Server · External tool'],
+  ])('%s：目录连接器沿用目录用语，未登记的只显示服务名和中性标签', (toolName, expectedZh, expectedEn) => {
     expect(getHumanToolLabel({ toolName, labels: zh.receiptPresentation.humanToolLabels })).toBe(expectedZh);
     expect(getHumanToolLabel({ toolName, labels: en.receiptPresentation.humanToolLabels })).toBe(expectedEn);
   });
@@ -62,11 +101,11 @@ describe('getHumanToolLabel', () => {
     })).toBe(expected);
   });
 
-  it('未知工具复用 getToolDisplayName 兜底且永不空白', () => {
+  it('未知工具使用中性标签且永不空白', () => {
     expect(getHumanToolLabel({
       toolName: 'brand_new_tool',
       labels: zh.receiptPresentation.humanToolLabels,
-    })).toBe('brand_new_tool');
+    })).toBe('工具');
     expect(getHumanToolLabel({
       toolName: '',
       labels: zh.receiptPresentation.humanToolLabels,

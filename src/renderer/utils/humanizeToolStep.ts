@@ -20,7 +20,7 @@ import { storedDescriptionUsableInUi } from './storedToolDescriptionLanguage';
 // ============================================================================
 
 import { isSemanticToolUIEnabled } from './featureFlags';
-import { formatDisplayPath } from './displayPath';
+import { formatDisplayPath, literalStepTargets } from './displayPath';
 import type { Translations } from '../i18n';
 import type { OfficeToolKind } from '../i18n/toolStepVerbs';
 import type { ToolCallTargetContext, ToolStepLabelKey, ToolStepStatus } from '@shared/contract';
@@ -540,7 +540,7 @@ export function humanizeToolStep(...args: Parameters<typeof buildToolStep>): str
     : notRun || skipped
     ? `${t.toolStepHumanize.notRunPrefix} · ${buildToolStep(args[0], args[1], t, args[3], actionStatus, args[5], args[6])}`
     : buildToolStep(...args);
-  return humanizeInternalText(step, language).text;
+  return humanizeInternalText(step, language, { preserveToolLiterals: literalStepTargets(args[1]) }).text;
 }
 
 /**

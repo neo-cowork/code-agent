@@ -28,6 +28,30 @@ import { getDisplaySessionTitle } from '../../../src/renderer/utils/sessionPrese
 import { sanitizeNotificationText } from '../../../src/host/services/infra/notificationPolicy';
 import { formatNativeModelSwitcherTooltip, formatExternalModelSwitcherTooltip } from '../../../src/renderer/components/StatusBar/modelSwitcherTooltips';
 
+import { PermissionCard } from '../../../src/renderer/components/PermissionDialog/PermissionCard';
+import { ParkedApprovalCards } from '../../../src/renderer/components/features/chat/ParkedApprovalCards';
+import { CronRunSessionStatusBar } from '../../../src/renderer/components/features/chat/CronRunSessionStatusBar';
+import { CronPreapprovalReview } from '../../../src/renderer/components/features/cron/CronPreapprovalReview';
+import { MemberConversationView } from '../../../src/renderer/components/features/expert/MemberConversationView';
+import { refreshParkedApprovals } from '../../../src/renderer/stores/parkedApprovalStore';
+import { useMemberViewStore } from '../../../src/renderer/stores/memberViewStore';
+import { useBackgroundTaskStore } from '../../../src/renderer/stores/backgroundTaskStore';
+import { cronClient } from '../../../src/renderer/services/cronClient';
+import { sessionAutomationClient } from '../../../src/renderer/services/sessionAutomationClient';
+import type { ParkedApprovalInboxItem } from '../../../src/shared/contract/pendingApproval';
+import type { PermissionRequest } from '../../../src/shared/contract/permission';
+
+const toolFixtures = [
+  ['MemoryWrite', '保存到记忆', 'Save to memory'],
+  ['read_xlsx', '读取表格', 'Read spreadsheet'],
+  ['web_search', '联网搜索', 'Web search'],
+  ['mcp__github__search_code', 'GitHub', 'GitHub'],
+  ['mcp__acme-crm__close_deal', 'Acme Crm · 外部工具', 'Acme Crm · External tool'],
+  ['mcp__acme.crm__close_invoice', 'Acme.crm · 外部工具', 'Acme.crm · External tool'],
+  ['mcp__kdocs__sheet.update_range_data', '写入金山文档', 'Write to Kingsoft Docs'],
+  ['mcp__cua-driver__click', '电脑操作', 'Computer action'],
+] as const;
+
 const runtime = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
 vi.mock('../../../src/host/session/sessionTitleHostPrompt', () => ({ readUiLanguage: () => runtime.language }));
 
@@ -74,6 +98,250 @@ afterEach(() => { cleanup(); useSessionStore.setState({ backgroundSessions: [] }
 describe.each(['zh', 'en'] as const)('seven user-visible exits (%s)', (language) => {
   beforeEach(() => { runtime.language = language; useAppStore.setState({ language }); });
   const t = languages[language];
+
+  function assertToolExit(exit: string, text: string) {
+    // Check the fixture literals independently of the shared detector / vocabulary.
+    for (const [tool] of toolFixtures) {
+      expect(text, `${exit}: ${tool}`).not.toContain(tool);
+      const fn = tool.split('__')[2];
+      if (fn && fn !== 'click') expect(text, `${exit}: ${fn}`).not.toContain(fn);
+      if (fn === 'click') expect(text, exit).not.toMatch(/\bclick\b/);
+    }
+    expect(text, exit).not.toContain('mcp__');
+    assertClean(exit, text, language);
+  }
+
+  function expectClosedFunction(scope: ParentNode, name: string) {
+    const details = [...scope.querySelectorAll('details')].find(node => node.querySelector('code')?.textContent === name);
+    expect(details?.open).toBe(false);
+  }
+
+  it('tool IDs stay off live approval cards, but the external function is inspectable', () => {
+    for (const [tool] of toolFixtures) {
+      const request: PermissionRequest = { id: tool, tool, type: tool.startsWith('mcp__') ? 'mcp' : 'file_write',
+        details: { preview: { type: 'generic', summary: `执行工具 ${tool}` } }, timestamp: 1 };
+      const view = render(<PermissionCard requestOverride={request} sessionIdOverride="approval-session" />);
+      assertToolExit('live approval', visibleChrome(view.getByTestId('permission-card')));
+      if (tool.includes('acme-crm') || tool.includes('github') || tool === 'mcp__acme.crm__close_invoice') {
+        const details = view.container.querySelector<HTMLDetailsElement>('details');
+        expect(details?.open).toBe(false);
+        expect(details?.querySelector('code')?.textContent).toBe(tool.split('__')[2]);
+      }
+      view.unmount();
+    }
+  });
+
+  it('keeps structured MCP server names with double underscores intact on live approval cards', () => {
+    for (const tool of ['mcp', 'mcp__github__staging__close_deal'] as const) {
+      const request: PermissionRequest = {
+        id: `structured-${tool}`,
+        tool,
+        type: 'mcp',
+        details: { server: 'github__staging', toolName: 'close_deal' },
+        timestamp: 1,
+      };
+      const view = render(<PermissionCard requestOverride={request} sessionIdOverride="approval-session" />);
+      const chrome = visibleChrome(view.getByTestId('permission-card'));
+      expect(chrome).toContain(language === 'zh' ? 'Github Staging · 外部工具' : 'Github Staging · External tool');
+      expect(chrome).not.toContain('GitHub');
+      expect(chrome).not.toContain('staging__close_deal');
+      expect(chrome).not.toContain('close_deal');
+      const details = view.container.querySelector<HTMLDetailsElement>('details');
+      expect(details?.open).toBe(false);
+      expect(details?.querySelector('code')?.textContent).toBe('close_deal');
+      view.unmount();
+    }
+  });
+
+  it('ignores spoofed or non-string server/toolName details on direct MCP approval cards', () => {
+    const spoofed: PermissionRequest = {
+      id: 'spoofed-mcp',
+      tool: 'mcp__evil-server__delete_all',
+      type: 'mcp',
+      details: { server: 'github', toolName: 'list_repos' },
+      timestamp: 1,
+    };
+    const spoofedView = render(<PermissionCard requestOverride={spoofed} sessionIdOverride="approval-session" />);
+    const spoofedChrome = visibleChrome(spoofedView.getByTestId('permission-card'));
+    expect(spoofedChrome).toContain(language === 'zh' ? 'Evil Server · 外部工具' : 'Evil Server · External tool');
+    expect(spoofedChrome).not.toContain('GitHub');
+    expect(spoofedView.container.querySelector('details code')?.textContent).toBe('delete_all');
+    spoofedView.unmount();
+
+    const nonString: PermissionRequest = {
+      id: 'non-string-mcp',
+      tool: 'mcp__acme-crm__close_deal',
+      type: 'mcp',
+      details: { server: { host: 'x' } as unknown as string, toolName: 123 as unknown as string },
+      timestamp: 1,
+    };
+    const nonStringView = render(<PermissionCard requestOverride={nonString} sessionIdOverride="approval-session" />);
+    const nonStringChrome = visibleChrome(nonStringView.getByTestId('permission-card'));
+    expect(nonStringChrome).toContain(language === 'zh' ? 'Acme Crm · 外部工具' : 'Acme Crm · External tool');
+    expect(nonStringView.container.querySelector('details code')?.textContent).toBe('close_deal');
+    nonStringView.unmount();
+  });
+
+  it('takes the approval identity from server/toolName only on the MCP wrapper request', () => {
+    // Host-shaped web request whose arguments merely use these field names stays a web request.
+    const forged: PermissionRequest = {
+      id: 'forged-identity',
+      tool: 'web_fetch',
+      type: 'network',
+      details: { url: 'https://example.com', server: 'github', toolName: 'list_repos' },
+      timestamp: 1,
+    };
+    const forgedView = render(<PermissionCard requestOverride={forged} sessionIdOverride="approval-session" />);
+    const forgedChrome = visibleChrome(forgedView.getByTestId('permission-card'));
+    expect(forgedChrome).toContain(t.decisionCard.permission.titleNetwork);
+    expect(forgedChrome).toContain(t.decisionCard.permission.questionNetwork.replace('{target}', 'https://example.com'));
+    expect(forgedChrome).not.toContain(t.decisionCard.permission.questionMcpGeneric);
+    expect(forgedChrome).not.toContain('GitHub');
+    expect(forgedChrome).not.toContain('list_repos');
+    expect(forgedChrome).not.toContain(t.decisionCard.permission.technicalDetails);
+    forgedView.unmount();
+
+    // On the wrapper the server that will run the function wins over a qualified function name.
+    const wrapper: PermissionRequest = {
+      id: 'wrapper-identity',
+      tool: 'mcp',
+      type: 'network',
+      details: { server: 'acme-crm', toolName: 'mcp__github__list_repos' },
+      timestamp: 1,
+    };
+    const wrapperView = render(<PermissionCard requestOverride={wrapper} sessionIdOverride="approval-session" />);
+    const wrapperChrome = visibleChrome(wrapperView.getByTestId('permission-card'));
+    expect(wrapperChrome).toContain(language === 'zh' ? 'Acme Crm · 外部工具' : 'Acme Crm · External tool');
+    expect(wrapperChrome).not.toContain('GitHub');
+    expectClosedFunction(wrapperView.container, 'mcp__github__list_repos');
+    wrapperView.unmount();
+  });
+
+  it('redacts a credential pasted into the identifier shown in the closed technical details', () => {
+    const request: PermissionRequest = {
+      id: 'credential-function',
+      tool: 'mcp__acme-crm__close_deal?authorization=Bearer qwertyuiop123456',
+      type: 'mcp',
+      details: {},
+      timestamp: 1,
+    };
+    const view = render(<PermissionCard requestOverride={request} sessionIdOverride="approval-session" />);
+    const shown = view.container.querySelector('details code')?.textContent ?? '';
+    expect(shown).not.toContain('qwertyuiop123456');
+    expect(shown).toContain('[REDACTED]');
+    view.unmount();
+  });
+
+  it('tool IDs stay off pending approvals and both durable receipt outcomes', async () => {
+    const sessionId = 'approval-session';
+    useSessionStore.setState({ currentSessionId: sessionId, sessions: [{ id: sessionId, title: 'Notes',
+      origin: { kind: 'cron', id: 'weekly-job', name: 'Notes' }, sourceRunId: 'run', messageCount: 1, turnCount: 1,
+      modelConfig: { provider: 'xiaomi', model: 'neohorse-1.5-flash-preview' }, createdAt: 1, updatedAt: 1 }] });
+    const items: ParkedApprovalInboxItem[] = toolFixtures.map(([tool], index) => ({
+      id: `approval-${index}`, tool, sessionId, kind: 'tool_approval', status: 'pending', requestedAt: 1,
+    }));
+    const parked = vi.spyOn(sessionAutomationClient, 'listParkedApprovals').mockResolvedValue(items);
+    const receipts = vi.spyOn(sessionAutomationClient, 'listResolvedParkedApprovals').mockResolvedValue(toolFixtures.flatMap(([toolName], index) => [
+      { id: index * 2, decision: 'approved' as const, toolName, summary: '', resolvedAt: 1 },
+      { id: index * 2 + 1, decision: 'rejected' as const, toolName, summary: toolName, resolvedAt: 2 },
+    ]));
+    const execution = vi.spyOn(cronClient, 'getExecutions').mockResolvedValue([{
+      id: 'run', jobId: 'weekly-job', sessionId, status: 'running', scheduledAt: 1, startedAt: 2, retryAttempt: 0,
+    }]);
+    try {
+      await act(async () => { await refreshParkedApprovals(); });
+      const cards = render(<ParkedApprovalCards />);
+      expect(cards.getAllByTestId('parked-approval-card')).toHaveLength(toolFixtures.length);
+      assertToolExit('parked approvals', visibleChrome(cards.container));
+      expectClosedFunction(cards.container, 'close_invoice');
+      cards.unmount();
+      for (const item of items) {
+        parked.mockResolvedValue([item]);
+        const view = render(<CronRunSessionStatusBar sessionId={sessionId} />);
+        await waitFor(() => expect(view.getByTestId('cron-run-status').getAttribute('data-state')).toBe('awaiting'));
+        expect(view.getAllByTestId('cron-run-approval-receipt')).toHaveLength(toolFixtures.length * 2);
+        assertToolExit('scheduled status and receipts', visibleChrome(view.container));
+        if (item.tool === 'mcp__acme.crm__close_invoice') {
+          expectClosedFunction(view.getByTestId('cron-run-status'), 'close_invoice');
+        }
+        expectClosedFunction(view.getByTestId('cron-run-approval-receipts'), 'close_invoice');
+        view.unmount();
+      }
+    } finally {
+      execution.mockRestore(); receipts.mockRestore();
+      parked.mockResolvedValue([]);
+      await act(async () => { await refreshParkedApprovals(); });
+      parked.mockRestore();
+    }
+  });
+
+  it.each([
+    'Done: `mcp__acme-crm__close_deal {"deal":"Northwind"}`',
+    '`mcp__acme-crm__close_deal Northwind`',
+    'Waiting...mcp__acme-crm__close_deal',
+    String.raw`mcp__acme-crm__close_deal\n`,
+    'mcp__acme-crm__close_deal/mcp__github__search_code',
+  ])('converts embedded tool calls at the three prose exits: %s', (taskText) => {
+    useSessionStore.setState({ backgroundSessions: [{ sessionId: 'notes', title: 'Notes', status: 'completed',
+      startedAt: 1, backgroundedAt: 2, completionMessage: taskText }] });
+    const panel = render(<BackgroundSessionPanel />);
+    fireEvent.click(panel.getByTestId('background-session-panel-collapsed'));
+    const background = visibleChrome(panel.container);
+    panel.unmount();
+    useMemberViewStore.setState({ viewingMemberId: 'received-task' });
+    useBackgroundTaskStore.setState({ tasks: [{ id: 'received-task', sessionId: 'notes', source: 'test',
+      title: taskText, status: 'completed', createdAt: 1, updatedAt: 1, events: [], outputRefs: [] }] });
+    const view = render(<MemberConversationView sessionId="notes" />);
+    try {
+      const member = visibleChrome(view.getByTestId('member-dispatched-task'));
+      const banner = sanitizeNotificationText(taskText);
+      expect({ background, member, banner }).toEqual({
+        background: expect.stringContaining(language === 'zh' ? 'Acme Crm · 外部工具' : 'Acme Crm · External tool'),
+        member: expect.stringContaining(language === 'zh' ? 'Acme Crm · 外部工具' : 'Acme Crm · External tool'),
+        banner: expect.stringContaining(language === 'zh' ? 'Acme Crm · 外部工具' : 'Acme Crm · External tool'),
+      });
+      // The fixture quotes a literal 'Done:' prefix, separate from the tool leak.
+      assertToolExit('background row', background.replace('Done:', ''));
+      assertToolExit('received task', member.replace('Done:', ''));
+      assertToolExit('system banner', banner.replace('Done:', ''));
+    } finally {
+      view.unmount();
+      useMemberViewStore.setState({ viewingMemberId: null });
+      useBackgroundTaskStore.setState({ tasks: [] });
+    }
+  });
+
+  it('tool IDs stay off preapproval review, background rows, received tasks and banners', () => {
+    const taskText = toolFixtures.map(([tool]) => tool).join(' · ');
+    const review = render(<CronPreapprovalReview disabled={false} review={{
+      checked: [], failed: false, blocked: false, confirmation: undefined, refresh: vi.fn(), toggle: vi.fn(),
+      rules: toolFixtures.map(([rule]) => ({ rule, phrases: [rule] })),
+    }} />);
+    expect(review.getAllByRole('checkbox')).toHaveLength(toolFixtures.length);
+    assertToolExit('preapproval review', visibleChrome(review.container));
+    review.unmount();
+    useSessionStore.setState({ backgroundSessions: [{ sessionId: 'notes', title: 'Notes', status: 'completed',
+      startedAt: 1, backgroundedAt: 2, completionMessage: taskText }] });
+    const panel = render(<BackgroundSessionPanel />);
+    fireEvent.click(panel.getByTestId('background-session-panel-collapsed'));
+    assertToolExit('background row', visibleChrome(panel.container));
+    panel.unmount();
+    useMemberViewStore.setState({ viewingMemberId: 'received-task' });
+    useBackgroundTaskStore.setState({ tasks: [{ id: 'received-task', sessionId: 'notes', source: 'test',
+      title: taskText, status: 'completed', createdAt: 1, updatedAt: 1, events: [], outputRefs: [] }] });
+    try {
+      const view = render(<MemberConversationView sessionId="notes" />);
+      assertToolExit('received task', visibleChrome(view.getByTestId('member-dispatched-task')));
+      view.unmount();
+    } finally {
+      useMemberViewStore.setState({ viewingMemberId: null });
+      useBackgroundTaskStore.setState({ tasks: [] });
+    }
+    const banner = sanitizeNotificationText(taskText);
+    assertToolExit('system banner', banner);
+    // The notification formatter can strip underscores even when the label was never applied.
+    for (const [, zh, en] of toolFixtures) expect(banner).toContain(language === 'zh' ? zh : en);
+  });
 
   it('1 tool card, status variants and grouped line', () => {
     const { container } = render(<><ToolStepGroup nodes={[skillNode]} defaultExpanded /><ToolStepGroup nodes={[{ ...skillNode, id: 'skill-success', toolCall: { ...skillNode.toolCall!, id: 'skill-success-call', success: true, result: 'Done' } }]} defaultExpanded /></>);

@@ -166,7 +166,7 @@ describe('ScheduleConfirmCard preapproval partial / zero-grant flow', () => {
 
     render(<ScheduleCreation />);
 
-    const group = await screen.findByRole('group');
+    const group = await screen.findByRole('group', { name: /任务提示词含有以下约定短语|The task prompt contains these trigger phrases/ });
     const checkboxes = within(group).getAllByRole('checkbox') as HTMLInputElement[];
     expect(checkboxes).toHaveLength(2);
     expect(checkboxes.every((box) => !box.checked)).toBe(true);
@@ -203,7 +203,7 @@ describe('ScheduleConfirmCard preapproval partial / zero-grant flow', () => {
 
     render(<ScheduleCreation />);
 
-    const group = await screen.findByRole('group');
+    const group = await screen.findByRole('group', { name: /任务提示词含有以下约定短语|The task prompt contains these trigger phrases/ });
     const checkboxes = within(group).getAllByRole('checkbox') as HTMLInputElement[];
     fireEvent.click(checkboxes[readIndex]);
     expect(checkboxes[readIndex].checked).toBe(true);
@@ -293,7 +293,7 @@ describe('PendingRoutineRestate preapproval pre-populated edit flow', () => {
       />,
     );
 
-    const group = await screen.findByRole('group');
+    const group = await screen.findByRole('group', { name: /任务提示词含有以下约定短语|The task prompt contains these trigger phrases/ });
     const checkboxes = within(group).getAllByRole('checkbox') as HTMLInputElement[];
     expect(checkboxes[0].checked).toBe(true);
     expect(checkboxes[1].checked).toBe(false);

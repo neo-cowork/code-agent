@@ -174,6 +174,7 @@ export const RECOMMENDED_MCP_SERVERS: RecommendedMcpServerEntry[] = [
   {
     id: 'tencent-docs',
     name: MCP_SERVER_COPY.tencentDocs.name.zh,
+    displayNameEn: MCP_SERVER_COPY.tencentDocs.name.en,
     logo: 'tencent-docs',
     description: MCP_SERVER_COPY.tencentDocs.description.zh,
     category: 'office-collab',
@@ -190,6 +191,7 @@ export const RECOMMENDED_MCP_SERVERS: RecommendedMcpServerEntry[] = [
   {
     id: 'tencent-docs-oa',
     name: MCP_SERVER_COPY.tencentDocsOa.name.zh,
+    displayNameEn: MCP_SERVER_COPY.tencentDocsOa.name.en,
     logo: 'tencent-docs',
     description: MCP_SERVER_COPY.tencentDocsOa.description.zh,
     category: 'office-collab',
@@ -589,6 +591,7 @@ export const RECOMMENDED_MCP_SERVERS: RecommendedMcpServerEntry[] = [
   {
     id: 'amap',
     name: MCP_SERVER_COPY.amap.name.zh,
+    displayNameEn: MCP_SERVER_COPY.amap.name.en,
     logo: 'amap',
     description: MCP_SERVER_COPY.amap.description.zh,
     category: 'dev-tools',

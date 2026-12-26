@@ -12,6 +12,8 @@ import { refreshParkedApprovals, useParkedApprovals } from '../../../stores/park
 import { claimApprovalResponse, releaseApprovalResponse } from '../../../utils/approvalResponseGuard';
 import { humanizeToolStep } from '../../../utils/humanizeToolStep';
 import { classifyPermissionDelivery } from '../../PermissionDialog/permissionDelivery';
+import { toolUserLabel } from '@shared/utils/toolUserLabel';
+import { ApprovalTechnicalDetails } from '../../PermissionDialog/ApprovalTechnicalDetails';
 import { UserRequestQuote } from '../../PermissionDialog/UserRequestQuote';
 import { SensitiveStepParkedRow } from '../../PermissionDialog/SensitiveStepHandbackCard';
 import { Button } from '../../primitives';
@@ -23,6 +25,9 @@ function ParkedApprovalCard({ item }: { item: ParkedApprovalInboxItem }) {
   const responding = useRef(false);
   const pathContext = useApprovalPathContext(item.sessionId);
   const copy = t.cronCenter;
+  const step = humanizeToolStep(item.tool,
+    item.displayAction ? { description: item.displayAction, command: item.commandPreview ?? item.argsPreview } : undefined,
+    t, undefined, 'pending-approval');
   const respond = async (response: 'allow' | 'deny') => {
     if (responding.current || !claimApprovalResponse(item.id)) return;
     responding.current = true;
@@ -60,13 +65,7 @@ function ParkedApprovalCard({ item }: { item: ParkedApprovalInboxItem }) {
       className="mx-auto mb-2 w-full max-w-3xl rounded-lg border border-badge-warning/60 bg-surface p-3 text-sm"
     >
       <div className="mb-2 font-medium text-zinc-200">
-        {approvalMcpLabel(item.tool, t.receiptPresentation.humanToolLabels, language) ?? formatApprovalText(humanizeToolStep(
-          item.tool,
-          item.displayAction ? { description: item.displayAction, command: item.commandPreview ?? item.argsPreview } : undefined,
-          t,
-          undefined,
-          'pending-approval',
-        ), pathContext)}
+        {approvalMcpLabel(item.tool, language) ?? formatApprovalText(step === item.tool ? toolUserLabel(item.tool, language) : step, pathContext)}
       </div>
       <div className="mb-2 empty:hidden"><UserRequestQuote pathContext={pathContext} details={item} labels={t.decisionCard.permission} /></div>
       {item.tool.trim().toLowerCase() === 'bash' ? (() => {
@@ -92,6 +91,7 @@ function ParkedApprovalCard({ item }: { item: ParkedApprovalInboxItem }) {
           )}
         </>
       )}
+      <ApprovalTechnicalDetails tool={item.tool} />
       {item.sensitiveStep ? (
         <SensitiveStepParkedRow step={item.sensitiveStep} disabled={busy} onRespond={(response) => void respond(response)} />
       ) : (
