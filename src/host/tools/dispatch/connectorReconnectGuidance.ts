@@ -1,6 +1,6 @@
 import type { ToolResult } from '../../protocol/tools';
 import { findConnectorIdForToolName } from '../../../shared/contract/workbenchTools';
-import { CALENDAR_DISCONNECTED_ANSWER_EN, CONNECTOR_EXIT_PREFIX, getConnectorReconnectCopy, getSpecificConnectorStatusCopy } from '../../../shared/i18n/connectorReconnect';
+import { calendarDesktopQuery, CALENDAR_DISCONNECTED_ANSWER_EN, CONNECTOR_EXIT_PREFIX, getConnectorReconnectCopy, getSpecificConnectorStatusCopy } from '../../../shared/i18n/connectorReconnect';
 import type { NativeConnectorDetailCode } from '../../../shared/ipc/types';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { createLogger } from '../../services/infra/logger';
@@ -72,9 +72,11 @@ function isPlatformDetailCode(code: NativeConnectorDetailCode | undefined): bool
   return code === 'platform_unsupported' || code === 'calendar_desktop_only';
 }
 
-function platformUnsupportedExit(connectorId: string, locale: 'en' | 'zh'): ConnectorExit {
+function platformUnsupportedExit(connectorId: string, locale: 'en' | 'zh', queryDate: unknown): ConnectorExit {
   const detailCode: NativeConnectorDetailCode = connectorId === 'calendar' ? 'calendar_desktop_only' : 'platform_unsupported';
-  const userMessage = getSpecificConnectorStatusCopy(detailCode)?.[locale] ?? '';
+  const userMessage = connectorId === 'calendar' && typeof queryDate === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(queryDate)
+    ? calendarDesktopQuery[locale](queryDate)
+    : getSpecificConnectorStatusCopy(detailCode)?.[locale] ?? '';
   const emptyGuard = connectorId === 'calendar' || connectorId === 'mail' || connectorId === 'reminders'
     ? ` Do not answer this question from other sources (for example meeting records or files), and never state that there are no ${EMPTY_NOUN[connectorId]}.`
     : '';
@@ -128,7 +130,7 @@ export function withConnectorReconnectGuidance<T>(
   const uiLocale = getHostUiLocale();
   const notConnected = reason === 'not-enabled-or-registered' || (reason === 'status-not-connected' && status?.unavailable === true);
   const exitFor = (locale: 'zh' | 'en'): ConnectorExit => {
-    if (reason === 'platform-unsupported') return platformUnsupportedExit(connectorId, locale);
+    if (reason === 'platform-unsupported') return platformUnsupportedExit(connectorId, locale, result.meta?.calendarQueryDate);
     const copy = getConnectorReconnectCopy(locale);
     if (reason === 'status-unchecked' || reason === 'access-probe-denied') {
       return connectorAccessExit(connectorId, reason, copy);

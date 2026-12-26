@@ -162,7 +162,7 @@ function formatLocalRelativeDates(year: number, month: number, day: number): str
   return labels.map((label, offset) => {
     const date = new Date(Date.UTC(year, month - 1, day + offset));
     return `${label}: ${date.toISOString().slice(0, 10)} (${weekday.format(date)})`;
-  }).join('; ');
+  }).reverse().join('; ');
 }
 
 function buildEnvironmentBlock(workingDirectory: string, _foregroundToolFace: boolean): string {
@@ -191,7 +191,7 @@ Default Shell: ${shell}
 Home Directory: ${os.homedir()}
 ${clockLabel}Today's date: ${today} (${weekday})
 Local timezone: ${timeZone} (${utcOffset})
-Local relative dates: ${formatLocalRelativeDates(year, month, day)}
+Local relative dates: ${formatLocalRelativeDates(year, month, day)}. Match the whole term before calling tools: 大后天 = today + 3 days, not 后天 (+2).
 </env>`;
 
   let block = baseBlock;

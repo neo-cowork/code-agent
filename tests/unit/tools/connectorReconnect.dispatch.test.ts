@@ -24,13 +24,13 @@ vi.mock('../../../src/host/services/infra/logger', async (importOriginal) => {
   };
 });
 
-const execute = async (path: string, action: string, toolName = 'calendar') => {
+const execute = async (path: string, action: string, toolName = 'calendar', window: Record<string, string> = {}) => {
   const requestPermission = vi.fn(async () => true);
   return path === 'resolver'
-    ? getToolResolver().execute(toolName, { action }, {
+    ? getToolResolver().execute(toolName, { action, ...window }, {
       workingDirectory: '/tmp', requestPermission, abortSignal: new AbortController().signal,
     } as unknown as ToolContext)
-    : executePocToolViaProtocol({ toolName, params: { action }, workingDirectory: '/tmp', requestPermission });
+    : executePocToolViaProtocol({ toolName, params: { action, ...window }, workingDirectory: '/tmp', requestPermission });
 };
 
 function registerReminders(status: ConnectorStatus) {
@@ -245,6 +245,21 @@ describe('connector reconnect guidance through real protocol dispatch', () => {
       expect(warn).toHaveBeenCalledWith('Connector call unsupported on current platform', {
         connectorId: 'calendar', toolName: 'calendar', reason: 'platform-unsupported',
       });
+    });
+
+    it.each(['resolver', 'adapter'])('%s preserves the local day in a desktop-only calendar reply', async (path) => {
+      getConnectorRegistry().register({
+        id: 'calendar', label: 'Calendar', capabilities: ['list_events'],
+        getStatus: async () => ({ connected: false, capabilities: [] }),
+        execute: async () => { throw new CalendarFailure('unavailable'); },
+      });
+      const from = '2026-12-29 00:00';
+      const result = await execute(path, 'list_events', 'calendar', { from_local: from, to_local: '2026-12-29 23:59' });
+      expect(result.success).toBe(false);
+      expect(result.error).toContain('只能在桌面应用中查看 2026-12-29 的日程。');
+      expect(result.error).toContain('never state that there are no events');
+      const range = await execute(path, 'list_events', 'calendar', { from_local: from, to_local: '2026-12-30 23:59' });
+      expect(range.error).toContain('只能在桌面应用中访问日历。');
     });
 
     it('is idempotent when withConnectorReconnectGuidance is called twice on a platform-unsupported result', () => {
