@@ -16,18 +16,42 @@
 // code-agent.db-shm，剩了就是有连接没关。
 // ============================================================================
 
-/** 关闭所有主库连接。best-effort：单个失败不阻断其余，也不阻断退出。 */
-export async function closeAllDatabaseConnections(): Promise<void> {
-  try {
-    const { getDatabase } = await import('../host/services/core/databaseService');
-    getDatabase().close();
-  } catch (error) {
-    console.warn('[shutdown] databaseService close failed:', error);
-  }
+import { existsSync } from 'node:fs';
+import type BetterSqlite3 from 'better-sqlite3';
+
+/** 让主库的写连接最后关闭。单个服务失败不阻断其余，也不阻断退出。 */
+export async function closeAllDatabaseConnections(platform: NodeJS.Platform = process.platform): Promise<void> {
   try {
     const { closeFolderTrustService } = await import('../host/security/folderTrustService');
     closeFolderTrustService();
   } catch (error) {
     console.warn('[shutdown] folderTrustService close failed:', error);
+  }
+  try {
+    const { getDatabase } = await import('../host/services/core/databaseService');
+    const service = getDatabase();
+    const db = platform === 'win32' ? service.getDb() : null;
+    service.close();
+    if (db && !db.readonly && !db.memory && existsSync(db.name + '-wal')) {
+      retryWindowsCheckpoint(db);
+    }
+  } catch (error) {
+    console.warn('[shutdown] databaseService close failed:', error);
+  }
+}
+
+// 当最后一个读者略晚于写者离开时，SQLite 会保留 WAL。复用原生绑定，
+// 只重开已有库一次，不等锁、不删除文件。仍有读者时由 SQLite 保留快照。
+function retryWindowsCheckpoint(db: BetterSqlite3.Database): void {
+  try {
+    const Database = db.constructor as typeof BetterSqlite3;
+    const writer = new Database(db.name, { fileMustExist: true, timeout: 0 });
+    try {
+      console.info('[shutdown] Windows WAL checkpoint', writer.pragma('wal_checkpoint(PASSIVE)'));
+    } finally {
+      writer.close();
+    }
+  } catch (error) {
+    console.warn('[shutdown] Windows WAL checkpoint failed:', error);
   }
 }
