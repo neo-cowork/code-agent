@@ -21,6 +21,7 @@ import { describeSubagentStopReason } from './subagentFailureReason';
 import { appendSubagentLeftoverShellReport } from './subagentLeftoverShells';
 import { randomUUID } from 'node:crypto';
 import type { SubagentResult } from './subagentExecutorTypes';
+import type { SubagentWrittenFiles } from './subagentCompletionFacts';
 import { AgentFailureCode, inferAgentFailureCode, type AgentFailureCode as AgentFailureCodeType } from '../../shared/contract/agentFailure';
 import { createLogger } from '../services/infra/logger';
 import { taskNoticeMark } from '../services/infra/taskNoticeMarks';
@@ -57,6 +58,8 @@ export interface BackgroundSubagentHandle {
   result?: SubagentResult;
   error?: string;
   failureCode?: AgentFailureCodeType;
+  /** Complete list of files the finished run left behind; the completion notice may show only the first ones. */
+  writtenFiles?: SubagentWrittenFiles;
   startedAt: number;
   finishedAt?: number;
 }
@@ -427,8 +430,9 @@ export class BackgroundSubagentRegistry {
     if (entry.sessionId && entry.failureCode && entry.finishedAt !== undefined) {
       persistBackgroundSubagentFailure(entry.sessionId, entry.agentId, entry.failureCode, entry.finishedAt);
     }
-    if (options.completionNotificationGate?.suppress) return;
     const completionFacts = options.completionFacts ?? entry.result?.completionFacts;
+    entry.writtenFiles = completionFacts?.writtenFiles(entry.result?.filesChanged);
+    if (options.completionNotificationGate?.suppress) return;
     const record = buildSubagentCompletionRecord({
       agentId: entry.agentId,
       title: entry.title,

@@ -75,6 +75,13 @@ export async function executeCollectAgent(
     lines.push(`Missing tools: ${handle.result.missingTools.join(', ')}（声明的工具未全部装配，该子代理能力可能不完整）`);
   }
 
+  // The completion notice shows only the first files and leaves the history after the report turn.
+  if (handle.writtenFiles) {
+    const { files, scope } = handle.writtenFiles;
+    lines.push(`Files written (${files.length}): ${JSON.stringify(files, null, 2)}`);
+    if (scope) lines.push(scope);
+  }
+
   return withMultiagentMeta(
     { ok: true, output: lines.join('\n') },
     ctx,

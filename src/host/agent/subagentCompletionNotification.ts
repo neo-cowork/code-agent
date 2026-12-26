@@ -1,8 +1,6 @@
-import { existsSync } from 'node:fs';
-import { homedir } from 'node:os';
-import path from 'node:path';
 import { sentActionsReportRule } from '../services/commandCenter/executedTaskActions';
 import type { SubagentCompletionFacts } from './subagentCompletionFacts';
+import { createLogger } from '../services/infra/logger';
 import { SUBAGENT_COMPLETION_NOTIFICATIONS } from '../../shared/constants';
 import { buildSpillNotice, spillToolResultArchive, type ToolResultArchiveRef } from '../utils/toolResultSpill';
 import type { AgentFailureCode } from '../../shared/contract/agentFailure';
@@ -129,6 +127,30 @@ function buildOutputSummary(input: BuildSubagentCompletionRecordInput): {
   };
 }
 
+/** The notice stays short; past the limit it says how many files there are and where the rest is. */
+function describeOmittedFiles(input: BuildSubagentCompletionRecordInput, files: string[]): Record<string, unknown> {
+  const limit = SUBAGENT_COMPLETION_NOTIFICATIONS.FILES_WRITTEN_LIMIT;
+  if (files.length <= limit) return {};
+  const archiveId = spillToolResultArchive({
+    content: JSON.stringify(files, null, 2),
+    toolName: 'subagent_files_written',
+    sessionId: input.sessionId,
+    toolCallId: input.agentId,
+    reason: 'subagent-files-written',
+  })?.archiveRef.artifactId;
+  if (!archiveId) {
+    createLogger('SubagentCompletion').warn('Could not archive the full list of written files', {
+      agentId: input.agentId, reason: 'files_written_spill_failed', total: files.length,
+    });
+  }
+  return {
+    files_written_total: files.length,
+    files_written_archive: archiveId,
+    files_written_note: `files_written lists only the first ${limit} of ${files.length} files. Say the total and that the full list is available on request.`
+      + (archiveId ? ' When tools are available, read_tool_result_archive returns the full list for the artifact_id in files_written_archive.' : ''),
+  };
+}
+
 export function buildSubagentCompletionRecord(input: BuildSubagentCompletionRecordInput): SubagentCompletionRecord {
   const { summary, archiveRef } = buildOutputSummary(input);
   const title = input.title?.trim() || '后台任务';
@@ -137,28 +159,12 @@ export function buildSubagentCompletionRecord(input: BuildSubagentCompletionReco
     ? Math.max(0, input.finishedAt - input.startedAt)
     : undefined;
   const facts = input.completionFacts;
-  let hasRelativeFiles = false;
-  const files: string[] = [];
-  if (facts) for (const [physical, file] of facts.settle(input.filesChanged)) {
-    const relative = path.relative(facts.displayRoot, physical);
-    if (relative !== '..' && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative)) {
-      hasRelativeFiles = true;
-      files.push(relative);
-    } else {
-      const home = homedir();
-      files.push(file.startsWith(home + path.sep) ? '~' + file.slice(home.length) : file);
-    }
-  }
-  const limit = SUBAGENT_COMPLETION_NOTIFICATIONS.FILES_WRITTEN_LIMIT;
+  const written = facts?.writtenFiles(input.filesChanged);
   const sentActions = input.status === 'completed' || input.status === 'stalled' ? undefined : facts?.sentActions;
   const payload = {
-    files_written: files.length ? files.slice(0, limit) : undefined,
-    files_written_scope: facts?.isolated && hasRelativeFiles
-      ? existsSync(facts.cwd)
-        ? 'Relative paths were written only in an isolated worktree. They are separate from the parent folder. If a branch was preserved, explain that merging is required.'
-        : 'The isolated worktree was removed. Explicitly say the relative files were written there and then removed. They are no longer available.'
-      : undefined,
-    files_written_total: files.length > limit ? files.length : undefined,
+    files_written: written?.files.slice(0, SUBAGENT_COMPLETION_NOTIFICATIONS.FILES_WRITTEN_LIMIT),
+    files_written_scope: written?.scope,
+    ...(written ? describeOmittedFiles(input, written.files) : {}),
     denied_step: facts?.deniedStep,
     executed_actions: sentActions?.labels,
     // The wake turn rebuilds the instruction block, so the rule travels with the actions it applies to.

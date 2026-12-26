@@ -19,7 +19,7 @@ afterAll(async () => {
   await rm(root, { recursive: true, force: true });
 });
 
-async function startScriptedModel(file: string, write: boolean, ending: string, firstAction?: { name: string; arguments: string }) {
+async function startScriptedModel(file: string, write: boolean, ending: string, firstActions?: { name: string; arguments: string } | { name: string; arguments: string }[]) {
   let sequence = 0;
   const server = createServer((req, res) => {
     let body = '';
@@ -32,7 +32,7 @@ async function startScriptedModel(file: string, write: boolean, ending: string, 
         return;
       }
       const action = first
-        ? firstAction ?? { name: 'Write', arguments: JSON.stringify({ file_path: file, content: 'written' }) }
+        ? firstActions ?? { name: 'Write', arguments: JSON.stringify({ file_path: file, content: 'written' }) }
         : ending === 'doom loop'
           ? { name: 'Read', arguments: JSON.stringify({ file_path: file }) }
           : { name: 'Bash', arguments: JSON.stringify({ command: 'cp helper-note.md ../copy.md', description: 'Copy the note outside' }) };
@@ -42,7 +42,7 @@ async function startScriptedModel(file: string, write: boolean, ending: string, 
         : !first && ending === 'markup-only reply' ? { role: 'assistant', content: '<!--neo-look app="Shop"-->' }
         : !first && ending === 'normal reply' ? { role: 'assistant', content: 'The order page now shows the receipt.' }
         : { role: 'assistant', content: null,
-          tool_calls: [{ id: String(++sequence), type: 'function', function: action }] };
+          tool_calls: [action].flat().map(call => ({ id: String(++sequence), type: 'function', function: call })) };
       res.setHeader('content-type', 'application/json');
       res.end(JSON.stringify({
         id: 'scripted', object: 'chat.completion', created: 1, model: 'glm-5.3',
@@ -199,10 +199,81 @@ it('filters deleted paths, deduplicates aliases and counts surviving files befor
   const payload = JSON.parse(content.split('<subagent_notification>')[1].split('<completion_ack_instruction>')[0]);
   expect(payload.files_written).toEqual(files.slice(0, limits.FILES_WRITTEN_LIMIT));
   expect(payload.files_written_total).toBe(files.length);
+  const { findToolResultArchiveRef, readToolResultArchive } = await import('../../../src/host/utils/toolResultSpill');
+  const archived = findToolResultArchiveRef(payload.files_written_archive);
+  expect(archived && JSON.parse(readToolResultArchive(archived)!.content)).toEqual(files);
   expect(payload.files_written_scope).toContain('isolated worktree');
   expect(payload.files_written_scope).toContain('If a branch was preserved');
   expect(filesChanged[0]).toBe('deleted');
 });
+
+it.each([20, 21])('wrote %i files and clicked, then denied: the main chat can reach every file', async count => {
+  const { spawnAgentModule } = await import('../../../src/host/tools/modules/multiagent/spawnAgent');
+  const { collectAgentModule } = await import('../../../src/host/tools/modules/multiagent/collectAgent');
+  const { toolResultArchiveModule } = await import('../../../src/host/tools/modules/file/toolResultArchive');
+  const { getBackgroundSubagentRegistry } = await import('../../../src/host/agent/backgroundSubagentRegistry');
+  const { formatSystemReminderForCompletions } = await import('../../../src/host/agent/subagentCompletionNotification');
+  const { SUBAGENT_COMPLETION_NOTIFICATIONS: limits } = await import('../../../src/shared/constants');
+  const { getToolResolver } = await import('../../../src/host/tools/dispatch/toolResolver');
+  const { createLogger } = await import('../../../src/host/services/infra/logger');
+  const workingDir = await mkdtemp(path.join(root, 'workspace-'));
+  const sessionId = path.basename(workingDir);
+  const files = Array.from({ length: count }, (_, i) => `note-${String(i + 1).padStart(2, '0')}.md`);
+  const model = await startScriptedModel('', true, 'denied', [...files.map(file => (
+    { name: 'Write', arguments: JSON.stringify({ file_path: path.join(workingDir, file), content: 'written' }) })),
+  { name: 'computer_use', arguments: JSON.stringify({ action: 'smart_click', text: 'Pay now' }) }]);
+  const resolver = getToolResolver();
+  // Only the desktop driver is replaced: no real window may be clicked from a unit test.
+  const define = resolver.getDefinition.bind(resolver);
+  const lookup = vi.spyOn(resolver, 'getDefinition').mockImplementation(name => name === 'computer_use' ? {
+    name, description: 'Click in a window', inputSchema: { type: 'object', properties: {}, required: [] },
+    outputSchema: { type: 'string' }, requiresPermission: true, permissionLevel: 'execute',
+  } : define(name));
+  const execute = resolver.execute.bind(resolver);
+  const run = vi.spyOn(resolver, 'execute').mockImplementation(async (...call) => call[0] === 'computer_use'
+    ? { success: true, output: 'clicked' } : execute(...call));
+  try {
+    const context = {
+      sessionId, workingDir, workspace: workingDir, abortSignal: new AbortController().signal,
+      logger: createLogger('written-files'), emit: () => {}, resolver,
+      modelConfig: { provider: 'zhipu', model: 'glm-5.3', apiKey: 'scripted-test-key', baseUrl: model.baseUrl, temperature: 0 },
+    } as unknown as ToolContext;
+    const started = await (await spawnAgentModule.createHandler()).execute(
+      { customPrompt: 'You write notes.', customTools: ['Write', 'Bash', 'computer_use'], isolation: 'none', task: 'Write the notes and copy one outside', run_in_background: true },
+      context, async tool => tool === 'Bash'
+        ? { allow: false, reason: 'Copy not approved', denialSource: 'user' } : { allow: true });
+    expect(started.ok).toBe(true);
+    const registry = getBackgroundSubagentRegistry();
+    const [handle] = registry.listBySession(sessionId);
+    await registry.await(handle.agentId);
+    // Drain before any other wait: the idle wake takes the notice after a short debounce.
+    const reminder = formatSystemReminderForCompletions(registry.drainCompletionNotifications({ sessionId }), { delivery: 'wake' });
+    for (const file of files) expect(await readFile(path.join(workingDir, file), 'utf8')).toBe('written');
+    const payload = JSON.parse(reminder.split('<subagent_notification>')[1].split('<completion_ack_instruction>')[0]);
+    expect(payload.failure_code).toBe('permission-denied');
+    expect(payload.user_approvals).toEqual({ approved: 0, denied: 1 });
+    expect(payload.denied_step).toBe('Copy the note outside');
+    expect(payload.executed_actions).toEqual(['点击']);
+    expect(payload.files_written).toHaveLength(limits.FILES_WRITTEN_LIMIT);
+
+    // The report turn cannot call tools and its notice leaves the history, so a later turn has only the helper id.
+    const collected = await (await collectAgentModule.createHandler())
+      .execute({ agentId: handle.agentId }, context, async () => ({ allow: true }));
+    if (!collected.ok) throw new Error(collected.error);
+    for (const file of files) expect(collected.output).toContain(file);
+
+    if (count === limits.FILES_WRITTEN_LIMIT) {
+      for (const field of ['files_written_total', 'files_written_archive', 'files_written_note']) expect(payload).not.toHaveProperty(field);
+      return;
+    }
+    expect(payload.files_written_total).toBe(count);
+    expect(payload.files_written_note).toContain(`first ${limits.FILES_WRITTEN_LIMIT} of ${count}`);
+    const archive = await (await toolResultArchiveModule.createHandler())
+      .execute({ artifact_id: payload.files_written_archive }, context, async () => ({ allow: true }));
+    if (!archive.ok) throw new Error(archive.error);
+    for (const file of files) expect(archive.output).toContain(file);
+  } finally { lookup.mockRestore(); run.mockRestore(); model.close(); }
+}, 60_000);
 
 it.each(['internal', 'user_visible', 'shell'] as const)('keeps conditional instructions on %s wake and inline', async kind => {
   const { buildSubagentCompletionRecord, formatSystemReminderForCompletions } = await import('../../../src/host/agent/subagentCompletionNotification');
