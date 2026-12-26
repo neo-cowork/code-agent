@@ -385,8 +385,11 @@ describe('Mail and Reminders Automation: production resolver and continuation', 
     expect(results).toEqual([expect.objectContaining({
       toolCallId: 'env-call',
       success: false,
-      metadata: expect.objectContaining({ code: 'not_authorized' }),
+      metadata: expect.objectContaining({
+        envAssist: expect.objectContaining({ sentenceKey: 'env.sentence.remindersDenied', resume: { mode: 'manual' } }),
+      }),
     })]);
+    expect((results[0]?.metadata as { envAssist?: Record<string, unknown> })?.envAssist).not.toHaveProperty('parkedToolCallId');
   });
 
   it.each(['mail', 'reminders'])('settles an expired %s read as not run and asks again through the normal path', async (tool) => {

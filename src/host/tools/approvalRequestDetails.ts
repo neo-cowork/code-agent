@@ -122,16 +122,17 @@ export async function decorateApprovalRequest(
     const noChangeError = executionToolName === 'reminders_update' ? remindersUpdateNoChangeError(params) : null;
     if (noChangeError) return { kind: 'early', result: { success: false, error: noChangeError, metadata: { code: 'INVALID_ARGS' } } };
     const previewSignal = options.abortSignal ?? new AbortController().signal;
+    const canParkPreview = canParkUnstartedNativeWrite(effectiveRunId);
     const preview = await observeNativeAutomation(executionToolName, effectiveRunId, previewSignal, async () => {
       try {
-        return { ok: true as const, details: await remindersApprovalDetails(executionToolName, params, canParkUnstartedNativeWrite(effectiveRunId)) };
+        return { ok: true as const, details: await remindersApprovalDetails(executionToolName, params, canParkPreview) };
       } catch (error) {
         const permission = remindersAutomationFailureResult(executionToolName, error);
         return permission
           ? { ok: false as const, code: permission.code, permission, error }
           : { ok: false as const, error };
       }
-    });
+    }, canParkPreview);
     if (preview.ok) {
       Object.assign(permissionRequest.details, preview.details);
     } else if (!('permission' in preview) || !preview.permission) {
