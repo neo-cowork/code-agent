@@ -1,14 +1,16 @@
 import { homedir } from 'node:os';
 import type * as lark from '@larksuiteoapi/node-sdk';
 import { ROLE_PROACTIVITY } from '../../../shared/constants';
-import { FEISHU_CARD_REQUEST_MAX_BYTES } from '../../../shared/constants/feishu';
+import { FEISHU_CARD_RECIPIENTS_MAX_CHARS, FEISHU_CARD_REQUEST_MAX_BYTES } from '../../../shared/constants/feishu';
 import { OUTBOUND_APPROVAL_DEGRADE } from '../../../shared/constants/pendingApproval';
 import { UNATTENDED_APPROVAL_TIMEOUT_CODE } from '../../../shared/cronDeniedApprovalReplay';
 import type { PendingApprovalRecord, ToolApprovalPayload } from '../../../shared/contract/pendingApproval';
 import { FEISHU_APPROVAL_CARD_TEXT } from '../../../shared/i18n/feishuApprovalCard';
 import { PARKED_APPROVAL_CLOSURE_SENTENCES } from '../../../shared/parkedApprovalClosure';
 import { toolUserLabel } from '../../../shared/utils/toolUserLabel';
+import { cleanPreviewText } from '../../permissions/untrustedPreviewText';
 import { guardOutboundText } from '../../security/sensitiveDataGuard';
+import { isExternalSideEffectTool } from '../../tools/externalSideEffect';
 import { createLogger } from '../../services/infra/logger';
 import type { FeishuApprovalCardFacts } from './feishuApprovalCardStore';
 import { isRecord, readRecordField } from './feishuMessageEvent';
@@ -290,6 +292,28 @@ export function selectParkedStepText(
 }
 
 /**
+ * Who a mail or message step reaches, from fields only the host fills in. The tool's own arguments never
+ * count: the model can add any it likes. When the host cannot name everyone exactly as they will be used,
+ * the card says so and the user decides in the app, because what is sent cannot be taken back.
+ */
+export function selectRecipientFacts(
+  tool: string,
+  payload: Partial<ToolApprovalPayload> | null,
+  sessionId: string | null,
+): Pick<FeishuApprovalCardFacts, 'mailRecipients' | 'recipientsNotShown'> {
+  const mail = payload?.mailRecipients;
+  if (mail) {
+    const everyone = [...mail.to, ...mail.cc, ...mail.bcc];
+    const exact = everyone.length > 0
+      && everyone.join(', ').length <= FEISHU_CARD_RECIPIENTS_MAX_CHARS
+      && everyone.every((entry) => sanitizeFeishuOutboundText(cleanPreviewText(entry), sessionId) === entry);
+    return exact ? { mailRecipients: mail } : { recipientsNotShown: true };
+  }
+  const named = payload?.replyDestination || (tool === 'browser_action.demo_send' && payload?.displayAction);
+  return isExternalSideEffectTool(tool) && !named ? { recipientsNotShown: true } : {};
+}
+
+/**
  * Build the localized parked-approval card (no internal tool names, ~ home paths, guarded text).
  * A shell command never appears in the visible text; it waits in a section that starts collapsed.
  */
@@ -317,10 +341,18 @@ export function buildApprovalParkedCard(input: {
     summary.push(template.replace('{name}', () => trimmedName));
   }
   summary.push(copy.action.replace('{label}', () => label));
-  if (preview && !command) {
+  if (preview && !command && !input.facts?.recipientsNotShown) {
     summary.push(copy.target.replace('{target}', () => preview));
   }
-  const { requestedAccess, accessReason, replyDestination } = input.facts ?? {};
+  const { requestedAccess, accessReason, replyDestination, mailRecipients, recipientsNotShown } = input.facts ?? {};
+  for (const [line, list] of [
+    [copy.mailTo, mailRecipients?.to],
+    [copy.mailCc, mailRecipients?.cc],
+    [copy.mailBcc, mailRecipients?.bcc],
+  ] as const) {
+    if (list?.length) summary.push(line.replace('{list}', () => list.join(', ')));
+  }
+  if (recipientsNotShown) summary.push(copy.recipientsNotShown);
   if (replyDestination) summary.push(copy.replyTo.replace('{destination}', () => replyDestination));
   if (requestedAccess) {
     summary.push(requestedAccess === 'read_write' ? copy.accessReadWrite : copy.accessReadOnly);

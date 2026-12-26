@@ -12,6 +12,8 @@
 // max-lines=1000，只允许净行数下降，逻辑整块下放到这里。
 // ============================================================================
 
+import { PARKED_APPROVAL_PREVIEW_FIELDS } from '../../shared/constants/pendingApproval';
+import type { ToolDefinition } from '../../shared/contract/tool';
 import type { ClassificationResult } from './permissionClassifier';
 import { createTraceStep } from '../security/decisionTraceBuilder';
 import { findConnectedOAuthProviderForHost } from '../connectors/oauth/providerRegistry';
@@ -128,12 +130,28 @@ export function connectorWriteAskClassification(
 }
 
 /**
+ * 审批预览按字段名（path、url、replyText…）取文，而 schema 根上不剥额外参数：工具自己没有声明的
+ * 同名参数是模型多写的，执行时没人用，留在 details 里就会在审批卡上冒充「这步的目标」。
+ */
+function connectorWriteDetails(
+  tool: Partial<Pick<ToolDefinition, 'inputSchema'>>,
+  params: Record<string, unknown>,
+): Record<string, unknown> {
+  const declared = tool.inputSchema?.properties ?? {};
+  const details = { ...params };
+  for (const field of PARKED_APPROVAL_PREVIEW_FIELDS) {
+    if (!Object.hasOwn(declared, field)) delete details[field];
+  }
+  return details;
+}
+
+/**
  * 审批卡 default 分支的连接器请求构造：既有连接器写回（工具名判据）与新增
  * http_request 令牌写共用 connector.external_write 边界；后者额外带结构化
  * details.connectorTokenAttached，便于测试与 UI 区分「本次会附带授权」。
  */
 export function connectorWritePermissionRequest(
-  tool: { name: string; permissionLevel: string },
+  tool: { name: string; permissionLevel: string } & Partial<Pick<ToolDefinition, 'inputSchema'>>,
   params: Record<string, unknown>,
 ): PermissionRequestData | undefined {
   const connector = findConnectorToolMetadata(tool.name);
@@ -144,7 +162,7 @@ export function connectorWritePermissionRequest(
     return {
       type: 'file_write',
       tool: tool.name,
-      details: { ...params },
+      details: connectorWriteDetails(tool, params),
       reason: externalWriteReason,
       boundary: {
         id: 'connector.external_write',
@@ -160,7 +178,7 @@ export function connectorWritePermissionRequest(
   return {
     type: permissionRequestTypeForLevel(tool.permissionLevel),
     tool: tool.name,
-    details: { ...params, connectorTokenAttached: true },
+    details: { ...connectorWriteDetails(tool, params), connectorTokenAttached: true },
     reason: connectorTokenWriteReason(tokenMatch),
     boundary: {
       id: 'connector.external_write',

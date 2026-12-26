@@ -16,6 +16,10 @@ interface FeishuApprovalCardCopy {
   accessReadWrite: string;
   accessReason: string;
   replyTo: string;
+  mailTo: string;
+  mailCc: string;
+  mailBcc: string;
+  recipientsNotShown: string;
   viewCommand: string;
   commandTooLong: string;
   external: string;
@@ -51,6 +55,10 @@ export const FEISHU_APPROVAL_CARD_TEXT: Record<'zh' | 'en', FeishuApprovalCardCo
     accessReadWrite: '权限：查看和修改这个文件夹里的文件，批准后在这个项目里一直有效。',
     accessReason: '理由：{reason}',
     replyTo: '回复到：{destination}',
+    mailTo: '收件人：{list}',
+    mailCc: '抄送：{list}',
+    mailBcc: '密送：{list}',
+    recipientsNotShown: '收件人在这里无法完整显示，请先在电脑上核对。',
     viewCommand: '查看命令',
     commandTooLong: `命令太长，这里放不下。完整命令请到 Neo 的${PARKED_APPROVAL_ENTRY_PATH}查看。`,
     external: '⚠️ 离开本机：该操作会发送到外部，发出后收不回。',
@@ -84,6 +92,10 @@ export const FEISHU_APPROVAL_CARD_TEXT: Record<'zh' | 'en', FeishuApprovalCardCo
     accessReadWrite: 'Access: view and change files in this folder. Once approved, it stays in effect for this project.',
     accessReason: 'Reason: {reason}',
     replyTo: 'Reply to: {destination}',
+    mailTo: 'To: {list}',
+    mailCc: 'CC: {list}',
+    mailBcc: 'BCC: {list}',
+    recipientsNotShown: 'The recipients cannot be shown in full here. Check them on your computer first.',
     viewCommand: 'View command',
     commandTooLong: 'The command is too long to show here. See all of it in Agent Neo under Automations → Run history.',
     external: '⚠️ Leaves this computer: the action sends data outside and cannot be taken back once sent.',

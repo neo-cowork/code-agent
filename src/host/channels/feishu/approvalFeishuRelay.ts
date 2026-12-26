@@ -42,6 +42,7 @@ import {
   classifyLedgerApprovalOutcome,
   sanitizeFeishuOutboundText,
   selectParkedStepText,
+  selectRecipientFacts,
   type FeishuApprovalSendResult,
   type FeishuCardButton,
 } from './feishuApprovalCardBuilder';
@@ -156,6 +157,10 @@ function cardDmTarget(card: FeishuApprovalCardRow): UnattendedFeishuDmTarget | n
   };
 }
 
+function errorText(err: unknown): string {
+  return err instanceof Error ? err.message : String(err);
+}
+
 export class ApprovalFeishuRelay {
   private readonly cards = new Map<string, ApprovalCardRecord>();
   private readonly patching = new Set<string>();
@@ -171,7 +176,7 @@ export class ApprovalFeishuRelay {
     tool: string;
     riskClass?: string | null;
   }) => {
-    void this.onParked(event);
+    this.runDetached('parked', () => this.onParked(event));
   };
 
   private readonly resolvedListener = (event: {
@@ -179,26 +184,32 @@ export class ApprovalFeishuRelay {
     sessionId: string | null;
     status: 'approved' | 'rejected' | 'expired';
   }) => {
-    void this.onResolved(event);
+    this.runDetached('resolved', () => this.onResolved(event));
   };
 
   private readonly cardActionListener = (accountId: string, payload: CardActionPayload) => {
-    void this.onCardAction(accountId, payload);
+    this.runDetached('card_action', () => this.onCardAction(accountId, payload));
   };
 
   private readonly accountsChangedListener = () => {
-    void this.refreshAndReconcile();
+    this.runDetached('accounts_changed', () => this.refreshAndReconcile());
   };
 
   private readonly statusChangeListener = (_accountId: string, status: string) => {
     if (status === 'connected') {
-      void this.refreshAndReconcile();
+      this.runDetached('connected', () => this.refreshAndReconcile());
     }
   };
 
-  private readonly clickHandler = (input: LongConnectionApprovalClickInput) => (
-    this.handleLongConnectionApprovalClick(input)
-  );
+  private readonly clickHandler = async (input: LongConnectionApprovalClickInput): Promise<FeishuCardCallbackResponse> => {
+    try {
+      return await this.handleLongConnectionApprovalClick(input);
+    } catch (err) {
+      // A check that could not be made has not failed: no refusal, no audit entry. Another tap reads the ledger again.
+      logger.warn('Feishu approval click could not be handled', { approvalId: input.decoded.approvalId, error: errorText(err) });
+      return { toast: { type: 'warning', content: FEISHU_APPROVAL_CARD_TEXT[getHostUiLocale()].toastRetry } };
+    }
+  };
 
   start(): void {
     if (this.started) return;
@@ -211,10 +222,10 @@ export class ApprovalFeishuRelay {
     channels.on('accounts_changed', this.accountsChangedListener);
     channels.on('account_status_change', this.statusChangeListener);
     this.reconcileTimer = setInterval(() => {
-      void this.refreshAndReconcile();
+      this.runDetached('timer', () => this.refreshAndReconcile());
     }, ROLE_PROACTIVITY.REPORT_RETRY_MS);
     this.reconcileTimer.unref();
-    void this.refreshAndReconcile();
+    this.runDetached('start', () => this.refreshAndReconcile());
     logger.info('Approval → Feishu relay started');
   }
 
@@ -232,6 +243,14 @@ export class ApprovalFeishuRelay {
       clearInterval(this.reconcileTimer);
       this.reconcileTimer = undefined;
     }
+  }
+
+  /**
+   * Event listeners and timers await nothing, so a failure must end here: an escaped rejection would end
+   * the whole process. Cards left open or unsent stay in SQLite and the next reconcile takes them up again.
+   */
+  private runDetached(stage: string, step: () => Promise<void>): void {
+    step().catch((err: unknown) => logger.warn('Feishu approval step failed', { stage, error: errorText(err) }));
   }
 
   private async refreshAndReconcile(): Promise<void> {
@@ -300,7 +319,8 @@ export class ApprovalFeishuRelay {
       const payload = parseParkedApprovalPayload(ledgerRow.payloadJson);
       // Mask before storing: the record of secrets seen in a session does not survive a restart, the card does.
       const mask = (text: string | null | undefined) => (text ? sanitizeFeishuOutboundText(text, event.sessionId) : null);
-      const noButtons = needsUserAtComputer(payload);
+      const recipientFacts = selectRecipientFacts(event.tool, payload, event.sessionId);
+      const noButtons = needsUserAtComputer(payload) || recipientFacts.recipientsNotShown === true;
       const { displayAction, argsPreview } = selectParkedStepText(event.tool, payload);
       const riskClass = event.riskClass ?? payload?.riskClass ?? null;
       const taskName = isRoleWake
@@ -328,6 +348,7 @@ export class ApprovalFeishuRelay {
           requestedAccess: payload?.requestedAccess,
           accessReason: mask(payload?.accessReason) ?? undefined,
           replyDestination: mask(payload?.replyDestination) ?? undefined,
+          ...recipientFacts,
         },
         riskClass,
         noButtons,
@@ -519,7 +540,19 @@ export class ApprovalFeishuRelay {
     }
   }
 
+  /**
+   * Bring one card in line with its ledger row. Never throws: the decision is already made, so a card that
+   * cannot be updated now must not turn into a failed decision. It stays open for the next reconcile.
+   */
   private async syncCardWithLedger(approvalId: string, preloaded?: FeishuApprovalCardRow): Promise<void> {
+    try {
+      await this.patchCardFromLedger(approvalId, preloaded);
+    } catch (err) {
+      logger.warn('Failed to patch Feishu approval card from ledger', { approvalId, error: errorText(err) });
+    }
+  }
+
+  private async patchCardFromLedger(approvalId: string, preloaded?: FeishuApprovalCardRow): Promise<void> {
     if (this.patching.has(approvalId)) return;
     const db = tryGetRelayDb();
     if (!db) return;
@@ -557,8 +590,6 @@ export class ApprovalFeishuRelay {
         markFeishuApprovalCardFinalState(db, approvalId, outcome);
         this.cards.delete(approvalId);
       }
-    } catch (err) {
-      logger.warn('Failed to patch Feishu approval card from ledger', err);
     } finally {
       this.patching.delete(approvalId);
     }
@@ -631,12 +662,7 @@ export class ApprovalFeishuRelay {
       if (!stored.senderId || operatorOpenId !== stored.senderId) return deny('operator_mismatch');
       const target = cardDmTarget(stored);
       if (!target || !isConfirmedFeishuDmAllowed(db, getChannelManager(), target)) return deny('pairing_revoked');
-      try {
-        if (!isSessionReachable(decoded.sessionId)) return deny('session_unavailable');
-      } catch (err) {
-        logger.warn('Feishu approval click could not read its session', err);
-        return { toast: { type: 'warning', content: copy.toastRetry } };
-      }
+      if (!isSessionReachable(decoded.sessionId)) return deny('session_unavailable');
 
       logger.info('Feishu approval callback handled', {
         messageId,
@@ -674,20 +700,21 @@ export class ApprovalFeishuRelay {
       };
     }
 
+    if (!db) return { toast: { type: 'warning', content: copy.toastRetry } };
     return deny('unknown_card');
   }
 
   private async sendRetryNoticeToDm(approvalId: string): Promise<void> {
-    const db = tryGetRelayDb();
-    if (!db) return;
-    const card = getFeishuApprovalCard(db, approvalId);
-    if (card?.routeKind !== 'unattended_dm') return;
-    const target = cardDmTarget(card);
-    const channels = getChannelManager();
-    if (!target || !isConfirmedFeishuDmAllowed(db, channels, target)) return;
-    const channel = channels.getActiveChannel(card.accountId);
-    if (!channel || typeof channel.sendMessage !== 'function') return;
     try {
+      const db = tryGetRelayDb();
+      if (!db) return;
+      const card = getFeishuApprovalCard(db, approvalId);
+      if (card?.routeKind !== 'unattended_dm') return;
+      const target = cardDmTarget(card);
+      const channels = getChannelManager();
+      if (!target || !isConfirmedFeishuDmAllowed(db, channels, target)) return;
+      const channel = channels.getActiveChannel(card.accountId);
+      if (!channel || typeof channel.sendMessage !== 'function') return;
       await channel.sendMessage({
         chatId: card.chatId,
         content: FEISHU_APPROVAL_CARD_TEXT[getHostUiLocale()].toastRetry,

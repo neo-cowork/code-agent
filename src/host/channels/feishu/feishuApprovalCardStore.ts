@@ -5,8 +5,14 @@ import type { ToolApprovalPayload } from '../../../shared/contract/pendingApprov
 type FeishuApprovalCardRouteKind = 'unattended_dm' | 'channel';
 type FeishuApprovalCardSendState = 'pending' | 'ambiguous' | 'sent' | 'failed' | 'closed';
 
-/** What the approval decides on beyond its target: how much folder access and why, or where a reply goes. */
-export type FeishuApprovalCardFacts = Pick<ToolApprovalPayload, 'requestedAccess' | 'accessReason' | 'replyDestination'>;
+/** What the approval decides on beyond its target: how much folder access and why, or who a reply or mail reaches. */
+export type FeishuApprovalCardFacts = Pick<
+  ToolApprovalPayload,
+  'requestedAccess' | 'accessReason' | 'replyDestination' | 'mailRecipients'
+> & {
+  /** The host knows who this reaches but the card cannot show it exactly, so it must not be approved from here. */
+  recipientsNotShown?: boolean;
+};
 
 export interface FeishuApprovalCardRow {
   approvalId: string;

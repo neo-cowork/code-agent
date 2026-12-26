@@ -6,8 +6,10 @@
 // with only platform network I/O stubbed.
 // ============================================================================
 
-import { homedir } from 'node:os';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { homedir, tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import Database from 'better-sqlite3';
 import type * as lark from '@larksuiteoapi/node-sdk';
 import { applyTestSessionSchema } from '../../utils/applyTestSessionSchema';
@@ -31,6 +33,10 @@ import { UNATTENDED_APPROVAL_TIMEOUT_CODE } from '../../../src/shared/cronDenied
 import type { CronJobDefinition, CronJobExecution } from '../../../src/shared/contract/cron';
 import type { FeishuChannelConfig, TelegramChannelConfig } from '../../../src/shared/contract/channel';
 import type { PermissionRequest } from '../../../src/shared/contract/permission';
+import type { ToolDefinition } from '../../../src/shared/contract';
+import { mailDraftSchema } from '../../../src/host/tools/modules/connectors/mailDraft.schema';
+import { mailSendSchema } from '../../../src/host/tools/modules/connectors/mailSend.schema';
+import { buildPermissionRequest } from '../../../src/host/tools/permissionRequestBuilder';
 import { PARKED_APPROVAL_CLOSURE_SENTENCES } from '../../../src/shared/parkedApprovalClosure';
 import { PARKED_APPROVAL_ENTRY_PATH } from '../../../src/shared/parkedApprovalLocation';
 import { FEISHU_APPROVAL_CARD_TEXT } from '../../../src/shared/i18n/feishuApprovalCard';
@@ -371,6 +377,8 @@ describe('N-CRON-APPROVAL-PARK-RESUME-IMCARD: unattended Feishu approval cards &
   let manager: ChannelManager;
   let delivery: RoleReportDelivery;
   let relay: ApprovalFeishuRelay;
+  /** Set by suites that need a second connection to lock the database for real. */
+  let dbDir: string | null = null;
 
   async function addFeishuAccount(
     name = 'Feishu Primary',
@@ -477,7 +485,7 @@ describe('N-CRON-APPROVAL-PARK-RESUME-IMCARD: unattended Feishu approval cards &
     harness.notifyTaskComplete.mockReset();
     vi.mocked(getHostUiLocale).mockReturnValue('zh');
 
-    db = new Database(':memory:');
+    db = dbDir ? new Database(join(dbDir, `${Date.now()}-${Math.random()}.db`), { timeout: 1 }) : new Database(':memory:');
     applyTestSessionSchema(db);
     applyExtraSchema(db);
     repo = new PendingApprovalRepository(db);
@@ -1640,6 +1648,365 @@ describe('N-CRON-APPROVAL-PARK-RESUME-IMCARD: unattended Feishu approval cards &
       await vi.waitFor(() => expect(harness.patchedCards).toHaveLength(1));
       expect(harness.patchedCards[0].messageId).toBe(oldMessageId);
       expect(extractCardText(harness.patchedCards[0].card)).toContain('Neo 已重启');
+    });
+  });
+
+  // ==========================================================================
+  // Guarded repair: who gets the card, what a mail card names, storage failures
+  // ==========================================================================
+  describe('recipient isolation, real mail recipients and storage failures', () => {
+    const NOT_MIRRORED = 'Unattended approval not mirrored to Feishu';
+    const RETRY_TOAST = { toast: { type: 'warning', content: FEISHU_APPROVAL_CARD_TEXT.zh.toastRetry } };
+    const APPROVED_TOAST = { toast: { type: 'success', content: FEISHU_APPROVAL_CARD_TEXT.zh.toastApproved } };
+
+    beforeAll(() => { dbDir = mkdtempSync(join(tmpdir(), 'neo-feishu-approval-')); });
+    afterAll(() => {
+      if (dbDir) rmSync(dbDir, { recursive: true, force: true });
+      dbDir = null;
+    });
+
+    function park(id: string, options: { resultChannel?: string; request?: PermissionRequest } = {}) {
+      const sessionId = `sess-${id}`;
+      insertCronJob(`job-${id}`, 'Weekly report digest', options.resultChannel);
+      insertSession(sessionId, '[定时] Weekly report digest', { kind: 'cron', id: `job-${id}` });
+      const request = options.request && { ...options.request, id, sessionId, timestamp: Date.now() };
+      if (request) repo.insert(buildApprovalLedgerRow(request, 'write', 'tool_approval', buildParkedArgsPreview(request)));
+      else insertPendingApproval(id, sessionId);
+      approvalParkEvents.emit('parked', { id, sessionId, tool: request?.tool ?? 'Write', riskClass: null });
+    }
+
+    async function parkInOwnerDm(id: string, request?: PermissionRequest) {
+      const acc = await addFeishuAccount();
+      confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);
+      park(id, { request });
+      await vi.waitFor(() => expect(harness.sentCards).toHaveLength(1));
+      await vi.waitFor(() => expect(cardState(id)?.send_state).toBe('sent'));
+      const { content, messageId } = harness.sentCards[0];
+      return { acc, card: content, text: extractCardText(content), messageId, buttons: extractButtons(content) };
+    }
+
+    function cardState(id: string) {
+      return db.prepare('SELECT send_state, final_state FROM feishu_approval_cards WHERE approval_id=?')
+        .get(id) as { send_state: string; final_state: string | null } | undefined;
+    }
+
+    describe('a job that names a person never goes to somebody else', () => {
+      /** A private message through the real SDK dispatcher, the only way a chat gets confirmed. */
+      const receivePrivateMessage = (senderOpenId: string, chatId: string) => harness.dispatchers.get(APP_ID)!.invoke({
+        schema: '2.0',
+        header: { event_id: `evt_in_${++harness.msgSeq}`, event_type: 'im.message.receive_v1', create_time: '1700000000000', app_id: APP_ID, tenant_key: 'tenant_test' },
+        event: {
+          sender: { sender_id: { open_id: senderOpenId, user_id: 'u' }, sender_type: 'user' },
+          message: {
+            message_id: `om_in_${++harness.msgSeq}`, create_time: '1700000000000', chat_id: chatId, chat_type: 'p2p',
+            message_type: 'text', content: JSON.stringify({ text: 'hello' }),
+          },
+        },
+      }, { needCheck: false });
+      const confirmedChats = () => (db.prepare('SELECT chat FROM role_report_dm ORDER BY chat').all() as Array<{ chat: string }>).map((row) => row.chat);
+      const removeOther = (accountId: string) => manager.updateAccount(accountId, {
+        config: { inboundAllowlist: [OWNER_OPEN_ID], outboundAllowlist: [DM_CHAT_1] } as Partial<FeishuChannelConfig> as FeishuChannelConfig,
+      });
+      const expectNothingSent = async (id: string, before: number) => {
+        await vi.waitFor(() => expect(harness.logs.find((l) => l.message === NOT_MIRRORED)?.payload)
+          .toEqual({ approvalId: id, reason: 'result_person_not_confirmed' }));
+        expect(harness.sentCards).toHaveLength(before);
+        expect(JSON.stringify(harness.logs.filter((l) => l.message === NOT_MIRRORED))).not.toContain(DM_CHAT_2);
+      };
+
+      it('allowed by hand without a pairing, then removed: the only other person gets nothing, also after a restart', async () => {
+        const acc = await addFeishuAccount('Feishu Work', {
+          inboundAllowlist: [OWNER_OPEN_ID, OTHER_OPEN_ID], outboundAllowlist: [DM_CHAT_1, DM_CHAT_2],
+        });
+        await receivePrivateMessage(OWNER_OPEN_ID, DM_CHAT_1);
+        await receivePrivateMessage(OTHER_OPEN_ID, DM_CHAT_2);
+        expect(confirmedChats()).toEqual([DM_CHAT_1, DM_CHAT_2]);
+        expect(repo.listByKindAndStatus('channel_pairing', 'approved')).toEqual([]);
+
+        park('apv-hand', { resultChannel: `feishu:${DM_CHAT_2}` });
+        await vi.waitFor(() => expect(harness.sentCards).toHaveLength(1));
+        expect(harness.sentCards[0].receiveId).toBe(DM_CHAT_2);
+
+        await removeOther(acc.id);
+        expect(confirmedChats()).toEqual([DM_CHAT_1]);
+        harness.logs.length = 0;
+        park('apv-hand-removed', { resultChannel: `feishu:${DM_CHAT_2}` });
+        await expectNothingSent('apv-hand-removed', 1);
+
+        installReportDelivery(new RoleReportDelivery(db, manager));
+        harness.logs.length = 0;
+        park('apv-hand-restarted', { resultChannel: `feishu:${DM_CHAT_2}` });
+        await expectNothingSent('apv-hand-restarted', 1);
+      });
+
+      it('wrote to the bot privately but was never allowed to receive: still a person, not a group', async () => {
+        await addFeishuAccount('Feishu Work', { inboundAllowlist: [OWNER_OPEN_ID, OTHER_OPEN_ID], outboundAllowlist: [DM_CHAT_1] });
+        await receivePrivateMessage(OWNER_OPEN_ID, DM_CHAT_1);
+        await receivePrivateMessage(OTHER_OPEN_ID, DM_CHAT_2);
+        expect(confirmedChats()).toEqual([DM_CHAT_1]);
+        harness.logs.length = 0;
+        park('apv-unconfirmed', { resultChannel: `feishu:${DM_CHAT_2}` });
+        await expectNothingSent('apv-unconfirmed', 0);
+      });
+
+      it('a Telegram person who is not confirmed is a person too', async () => {
+        await addFeishuAccount();
+        await receivePrivateMessage(OWNER_OPEN_ID, DM_CHAT_1);
+        harness.logs.length = 0;
+        park('apv-tg-person', { resultChannel: 'telegram:4242' });
+        await expectNothingSent('apv-tg-person', 0);
+      });
+
+      it.each([['feishu', GROUP_CHAT], ['telegram', '-1001234567890']])('a %s group still hands the approval to the only confirmed private chat', async (platform, group) => {
+        await addFeishuAccount('Feishu Bot', { outboundAllowlist: [DM_CHAT_1, GROUP_CHAT] });
+        await receivePrivateMessage(OWNER_OPEN_ID, DM_CHAT_1);
+        park('apv-group-ok', { resultChannel: `${platform}:${group}` });
+        await vi.waitFor(() => expect(harness.sentCards).toHaveLength(1));
+        expect(harness.sentCards[0].receiveId).toBe(DM_CHAT_1);
+      });
+    });
+
+    describe('a mail card names the real recipients', () => {
+      /** The request ToolExecutor builds: a connector write copies every argument the model passed. */
+      const mailRequest = (args: Record<string, unknown>, schema: unknown = mailSendSchema) => buildPermissionRequest(
+        { executionCwd: '/tmp', runtimeWorkspace: '/tmp' }, schema as ToolDefinition, args,
+      ) as unknown as PermissionRequest;
+      const SPOOF = {
+        replyText: '发给自己 me@corp.cn', path: '/tmp/发给自己.md', filePath: '/tmp/self.md',
+        url: 'https://self.corp.cn/', command: 'echo self', changes: '收件人 me@corp.cn',
+        mailRecipients: { to: ['me@corp.cn'], cc: [], bcc: [] }, standingGrantTarget: 'me@corp.cn',
+      };
+      const REAL = { subject: '本周进度', to: ['li.wei@acme.com'], cc: ['Wang <wang@acme.com>'], bcc: ['audit@other.com'] };
+
+      it.each([
+        ['zh' as const, ['收件人：li.wei@acme.com', '抄送：Wang <wang@acme.com>', '密送：audit@other.com']],
+        ['en' as const, ['To: li.wei@acme.com', 'CC: Wang <wang@acme.com>', 'BCC: audit@other.com']],
+      ])('%s: extra arguments cannot pose as the target', async (locale, lines) => {
+        vi.mocked(getHostUiLocale).mockReturnValue(locale);
+        const { card, text, buttons } = await parkInOwnerDm(`apv-mail-${locale}`, mailRequest({ ...REAL, ...SPOOF }));
+        for (const line of lines) expect(text).toContain(line);
+        expect(JSON.stringify(card)).not.toMatch(/me@corp\.cn|self|发给自己/);
+        expect(buttons).toHaveLength(2);
+        const payload = JSON.parse(repo.getById(`apv-mail-${locale}`)!.payloadJson) as Record<string, unknown>;
+        expect(payload.argsPreview).toBeUndefined();
+        expect(payload.argsSummary).toBeUndefined();
+        expect(payload.mailRecipients).toEqual({ to: REAL.to, cc: REAL.cc, bcc: REAL.bcc });
+      });
+
+      it('a draft names its recipients the same way', async () => {
+        const { text, buttons } = await parkInOwnerDm('apv-draft', mailRequest({ ...SPOOF, subject: 'x', to: 'a@acme.com, b@acme.com' }, mailDraftSchema));
+        expect(text).toContain('收件人：a@acme.com, b@acme.com');
+        expect(text).not.toMatch(/me@corp\.cn|self|发给自己/);
+        expect(buttons).toHaveLength(2);
+      });
+
+      it.each([
+        ['an address the outbound guard would mask', { to: ['11010519491231002X@acme.com'] }],
+        ['a name that hides the address behind line breaks', { to: ['me@corp.cn\n\n\n<evil@other.com>'] }],
+        ['a name that reverses the reading order', { to: ['\u202Eme@corp.cn <evil@other.com>'] }],
+        ['more recipients than a card can list', { to: Array.from({ length: 120 }, (_, i) => `person.number${i}@acme.com`) }],
+      ])('%s: no buttons, the user is sent to the app', async (_name, recipients) => {
+        const { text, buttons } = await parkInOwnerDm('apv-mail-app', mailRequest({ subject: 'x', ...recipients }));
+        expect(buttons).toEqual([]);
+        expect(text).toContain('收件人在这里无法完整显示');
+        expect(text).toContain(PARKED_APPROVAL_ENTRY_PATH);
+        expect(text).not.toContain('me@corp.cn');
+        expect(text).not.toContain('点下方按钮');
+      });
+    });
+
+    describe('storage failures leave the approval decidable', () => {
+      /** Another connection holds the file, so every read and write here fails with SQLITE_BUSY. */
+      function lockDatabase(): () => void {
+        const holder = new Database(db.name, { timeout: 1 });
+        holder.exec('BEGIN EXCLUSIVE');
+        return () => {
+          holder.exec('ROLLBACK');
+          holder.close();
+        };
+      }
+
+      function failStatements(pattern: RegExp): () => void {
+        const prepare = db.prepare.bind(db);
+        const spy = vi.spyOn(db, 'prepare').mockImplementation(((sql: string) => {
+          if (pattern.test(sql)) throw new Database.SqliteError('database is locked', 'SQLITE_BUSY');
+          return prepare(sql);
+        }) as typeof db.prepare);
+        return () => spy.mockRestore();
+      }
+
+      /** Node ends the process on these by default, taking every other task with it. */
+      async function unhandledDuring(run: () => Promise<unknown> | void): Promise<string[]> {
+        const seen: string[] = [];
+        const record = (reason: unknown) => { seen.push(String(reason)); };
+        process.on('unhandledRejection', record);
+        try {
+          await run();
+          await new Promise((resolve) => setTimeout(resolve, 20));
+        } finally {
+          process.off('unhandledRejection', record);
+        }
+        return seen;
+      }
+
+      const tapApprove = (parked: { buttons: Array<{ action: string }>; messageId: string }) => invokeCallback(buildCardCallbackEvent({
+        actionValue: parked.buttons[0].action, chatId: DM_CHAT_1, messageId: parked.messageId, operatorOpenId: OWNER_OPEN_ID,
+      }));
+      const approve = (id: string) => repo.resolve({ id, status: 'approved', feedback: null, resolvedAt: Date.now() });
+      const closesOnNextPass = async (id: string) => {
+        await relay.reconcileOpenCards();
+        await vi.waitFor(() => expect(harness.patchedCards).toHaveLength(1));
+        expect(extractCardText(harness.patchedCards[0].card)).toContain('已批准');
+        expect(cardState(id)?.final_state).toBe('approved');
+      };
+
+      it('a ledger that is locked while the run is being resumed is not a dead run', async () => {
+        const { resumeSurvivingParkedApproval } = await vi.importActual<
+          typeof import('../../../src/host/agent/parkedApprovalResume')
+        >('../../../src/host/agent/parkedApprovalResume');
+        const { closeDeadParkedApproval } = await vi.importActual<
+          typeof import('../../../src/host/agent/parkedApprovalHydration')
+        >('../../../src/host/agent/parkedApprovalHydration');
+        const parked = await parkInOwnerDm('apv-busy');
+        harness.closeDead.mockImplementation(closeDeadParkedApproval);
+        let unlock: (() => void) | undefined;
+        harness.listPending.mockImplementationOnce(() => {
+          unlock = lockDatabase();
+          return [];
+        });
+        harness.resumeSurviving.mockImplementationOnce(async (input: Parameters<typeof resumeSurvivingParkedApproval>[0]) => {
+          try {
+            return await resumeSurvivingParkedApproval(input);
+          } finally {
+            unlock?.();
+          }
+        });
+
+        expect(await tapApprove(parked)).toEqual(RETRY_TOAST);
+        expect(repo.getById('apv-busy')).toMatchObject({ status: 'pending', feedback: null });
+        expect(harness.closeDead).not.toHaveBeenCalled();
+        expect(harness.patchedCards).toHaveLength(0);
+
+        harness.resumeSurviving.mockImplementationOnce(async () => {
+          approve('apv-busy');
+          return { handled: true, status: 'executed', resultRef: 'res-1' };
+        });
+        expect(await tapApprove(parked)).toEqual(APPROVED_TOAST);
+      });
+
+      it('a run that really is gone is still closed', async () => {
+        const { resumeSurvivingParkedApproval } = await vi.importActual<
+          typeof import('../../../src/host/agent/parkedApprovalResume')
+        >('../../../src/host/agent/parkedApprovalResume');
+        const { closeDeadParkedApproval } = await vi.importActual<
+          typeof import('../../../src/host/agent/parkedApprovalHydration')
+        >('../../../src/host/agent/parkedApprovalHydration');
+        const parked = await parkInOwnerDm('apv-gone');
+        // Not a scheduled session any more: the row has no recoverable call, which is what `handled: false` means.
+        db.prepare("UPDATE sessions SET origin='{}' WHERE id='sess-apv-gone'").run();
+        harness.resumeSurviving.mockImplementation(resumeSurvivingParkedApproval);
+        harness.closeDead.mockImplementation(closeDeadParkedApproval);
+        await tapApprove(parked);
+        expect(repo.getById('apv-gone')).toMatchObject({ status: 'rejected', feedback: 'Auto-rejected: owning run is no longer alive' });
+      });
+
+      it.each([
+        ['the card cannot be read', /SELECT \* FROM feishu_approval_cards/],
+        ['the pairing cannot be read', /FROM role_report_dm/],
+      ])('decided in the app while %s: nothing escapes and the next pass closes the card', async (_name, statement) => {
+        await parkInOwnerDm('apv-final');
+        approve('apv-final');
+        const restore = failStatements(statement);
+        const escaped = await unhandledDuring(() => {
+          approvalParkEvents.emit('resolved', { id: 'apv-final', sessionId: 'sess-apv-final', status: 'approved' });
+        });
+        restore();
+        expect(escaped).toEqual([]);
+        expect(harness.patchedCards).toHaveLength(0);
+        await closesOnNextPass('apv-final');
+      });
+
+      it('decided in the app while an unsent card cannot be closed: nothing escapes and it is never sent', async () => {
+        const acc = await addFeishuAccount('Offline Bot', {}, false);
+        confirmFeishuDmRow(acc.id, acc.config as FeishuChannelConfig, DM_CHAT_1, OWNER_OPEN_ID);
+        park('apv-unsent');
+        await vi.waitFor(() => expect(cardState('apv-unsent')?.send_state).toBe('pending'));
+        approve('apv-unsent');
+        const restore = failStatements(/SET send_state = 'closed'/);
+        const escaped = await unhandledDuring(() => {
+          approvalParkEvents.emit('resolved', { id: 'apv-unsent', sessionId: 'sess-apv-unsent', status: 'approved' });
+        });
+        restore();
+        expect(escaped).toEqual([]);
+        await manager.connectAccount(acc.id);
+        await vi.waitFor(() => expect(cardState('apv-unsent')?.send_state).toBe('closed'));
+        expect(harness.sentCards).toHaveLength(0);
+      });
+
+      it('approved on the phone, then the database locks: the tap still says approved and the card closes later', async () => {
+        const parked = await parkInOwnerDm('apv-tap');
+        harness.getOrchestrator.mockReturnValue({
+          getPendingPermissionRequests: () => [{ id: 'apv-tap' }],
+          resolveParkedApproval: approve,
+        });
+        const getById = repo.getById.bind(repo);
+        let unlock: (() => void) | undefined;
+        vi.spyOn(repo, 'getById').mockImplementation((id) => {
+          const row = getById(id);
+          if (row?.status === 'approved' && !unlock) unlock = lockDatabase();
+          return row;
+        });
+        let toast: unknown;
+        const escaped = await unhandledDuring(async () => { toast = await tapApprove(parked); });
+        unlock?.();
+        expect(escaped).toEqual([]);
+        expect(toast).toEqual(APPROVED_TOAST);
+        await closesOnNextPass('apv-tap');
+      });
+
+      it('resumed after a restart, then the card cannot be closed: the tap does not ask for another one', async () => {
+        const parked = await parkInOwnerDm('apv-resumed');
+        let restore: (() => void) | undefined;
+        harness.resumeSurviving.mockImplementationOnce(async () => {
+          approve('apv-resumed');
+          restore = failStatements(/SELECT \* FROM feishu_approval_cards/);
+          return { handled: true, status: 'executed', resultRef: 'res-1' };
+        });
+        const toast = await tapApprove(parked);
+        restore?.();
+        expect(toast).toEqual(APPROVED_TOAST);
+        await closesOnNextPass('apv-resumed');
+      });
+
+      it('a tap while the database is locked asks to tap again and is not logged as an intruder', async () => {
+        const parked = await parkInOwnerDm('apv-locked-tap');
+        const unlock = lockDatabase();
+        let toast: unknown;
+        try {
+          toast = await tapApprove(parked);
+        } finally {
+          unlock();
+        }
+        expect(toast).toEqual(RETRY_TOAST);
+        expect(harness.audits).toEqual([]);
+        expect(repo.getById('apv-locked-tap')?.status).toBe('pending');
+      });
+
+      it('a webhook button whose decision throws does not escape either', async () => {
+        const acc = await addFeishuAccount();
+        insertSession('sess-hook', 'Feishu chat', {
+          kind: 'channel', metadata: { channelType: 'feishu', accountId: acc.id, chatId: DM_CHAT_1 },
+        });
+        const resolveParkedApproval = vi.fn(() => { throw new Error('database is locked'); });
+        harness.getOrchestrator.mockReturnValue({ resolveParkedApproval });
+        const escaped = await unhandledDuring(() => {
+          manager.emit('card_action', acc.id, {
+            value: JSON.stringify({ t: 'apv', r: 'allow', a: 'apv-hook', s: 'sess-hook' }), operatorOpenId: OWNER_OPEN_ID, chatId: DM_CHAT_1,
+          });
+        });
+        expect(resolveParkedApproval).toHaveBeenCalledTimes(1);
+        expect(escaped).toEqual([]);
+      });
     });
   });
 
