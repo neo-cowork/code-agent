@@ -192,11 +192,12 @@ export class MemoryRepository {
 
   /**
    * N-MEM-SOURCE-WRONG-FEEDBACK r2：按 entryId 直查行，不依赖「updated_at 最新 N 行」扫描窗口。
-   * `db:<rowId>` 走主键；其余（light:/mem_entry_*）按 metadata.memoryEntry.id 匹配。
+   * `db:<rowId>` 优先查主键；来自其他数据库的条目可能只在元数据中保留原 ID。
    */
   findMemoryByEntryId(entryId: string): MemoryRecord | null {
     if (entryId.startsWith('db:')) {
-      return this.getMemory(entryId.slice(3));
+      const record = this.getMemory(entryId.slice(3));
+      if (record) return record;
     }
     const row = this.db.prepare(
       `SELECT * FROM memories WHERE CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.memoryEntry.id') END = ? ORDER BY updated_at DESC LIMIT 1`,
