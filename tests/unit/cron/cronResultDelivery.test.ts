@@ -1,4 +1,5 @@
 import type { JevSystemOneCall } from '../../../src/shared/constants/jevQuestions';
+import * as cronPersistence from '../../../src/host/cron/cronPersistence';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { recordSecretTaintsFromText } from '../../../src/host/security/secretTaintExtractor';
@@ -555,6 +556,27 @@ describe('deliverCronResultToChannel push note on the run record', () => {
     }, gate);
     return { execution, outcome };
   }
+
+  it('writes the missing-channel reason only when the notify gate permits delivery', async () => {
+    const saved: CronJobExecution[] = [];
+    const save = vi.spyOn(cronPersistence, 'saveCronExecution').mockImplementation(async execution => {
+      saved.push({ ...execution });
+    });
+    try {
+      const definition = job();
+      await run(definition, '本周简报', { skip: 'notify-quiet-round' }).outcome;
+      expect(saved).toHaveLength(0);
+
+      await run(definition, '本周简报').outcome;
+      expect(saved).toEqual([expect.objectContaining({
+        id: 'exec-1', status: 'completed', pushNote: 'no_delivery_channel',
+      })]);
+      expect(saved[0].error).toBeUndefined();
+      expect(sendMessage).not.toHaveBeenCalled();
+    } finally {
+      save.mockRestore();
+    }
+  });
 
   it('gives each of the four silent branches a different code and never touches status/error', async () => {
     const withLast = job('feishu:oc_group1');
