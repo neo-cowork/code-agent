@@ -6,6 +6,7 @@
 // 启动时剩下的标记 = 上个进程没来得及收尾的任务，补一条与正常终态同形的失败消息。
 // 选文件而不是扩账本 store：账本 store 只认终态行，加「运行中」行要动 schema 与查询面，
 // 而这里只需要「进程死了还剩谁」一个事实；每任务一个文件也避开并发读改写。
+import { projectItemRun } from './sessionItems';
 import type { RequestedOutputs } from '../../task/requestedOutputSlots';
 import fs from 'node:fs';
 import path from 'node:path';
@@ -301,6 +302,8 @@ function writeInterruptedLedgerRow(
 ): void {
   try {
     const now = Date.now();
+    projectItemRun({ id: marker.taskId, sessionId: marker.sessionId, title: marker.title, status: 'failed',
+      interrupted: true, createdAt: marker.createdAt, updatedAt: now, options: { requestedOutputs: marker.requestedOutputs } }, true);
     ledger.upsertTask({
       id: marker.taskId,
       kind: 'session_command_task',

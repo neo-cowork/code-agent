@@ -29,7 +29,7 @@ import {
   runDeliverableDiskCheckGate,
   type DeliverableDiskCheckResult,
 } from '../../../../src/host/agent/runtime/deliverableDiskCheck';
-import { collectReplyFileArtifacts } from '../../../../src/host/agent/runtime/deliverableProducedFiles';
+import { collectReplyFileArtifacts, namedRequestedFileWrittenThisTurn } from '../../../../src/host/agent/runtime/deliverableProducedFiles';
 import { TURN_OUTCOME } from '../../../../src/shared/constants/agent';
 import type { Message, ToolResult } from '../../../../src/shared/contract';
 
@@ -573,4 +573,30 @@ describe('collectReplyFileArtifacts', () => {
     }
   });
 
+});
+
+describe('a named file on disk is recognised through the declared format', () => {
+  it.each([
+    ['doc', 'memo.doc'], ['doc', 'memo.docx'], ['word', 'memo.docx'], ['xls', 'sheet.xls'], ['excel', 'sheet.xlsx'],
+    ['markdown', 'brief.md'], ['html', 'page.htm'], ['image', 'cover.webp'], ['pptx', 'deck.ppt'], ['pdf', 'report.pdf'],
+  ])('%s accepts %s', (format, name) => {
+    writeFileSync(path.join(workRoot, name), 'body');
+    expect(namedRequestedFileWrittenThisTurn(`Save it as ${name}, please`, workRoot, format, turnStart)).toBe(true);
+  });
+
+  it('reads an unknown format name literally', () => {
+    writeFileSync(path.join(workRoot, 'main.c++'), 'body');
+    writeFileSync(path.join(workRoot, 'data.axb'), 'body');
+    expect(namedRequestedFileWrittenThisTurn('Save main.c++', workRoot, 'c++', turnStart)).toBe(true);
+    expect(namedRequestedFileWrittenThisTurn('Save data.axb', workRoot, 'a.b', turnStart)).toBe(false);
+  });
+
+  it('still rejects another format, an old file and a missing file', () => {
+    writeFileSync(path.join(workRoot, 'notes.md'), 'body');
+    writeFileSync(path.join(workRoot, 'old.docx'), 'body');
+    utimesSync(path.join(workRoot, 'old.docx'), new Date(turnStart - 60_000), new Date(turnStart - 60_000));
+    expect(namedRequestedFileWrittenThisTurn('Save notes.md', workRoot, 'pdf', turnStart)).toBe(false);
+    expect(namedRequestedFileWrittenThisTurn('Save old.docx', workRoot, 'word', turnStart)).toBe(false);
+    expect(namedRequestedFileWrittenThisTurn('Save absent.docx', workRoot, 'word', turnStart)).toBe(false);
+  });
 });

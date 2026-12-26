@@ -8,6 +8,7 @@ import fs from 'fs';
 import { execFile } from 'child_process';
 import { CaptureSchemas, type CaptureDomainRequest } from '../../shared/ipc/schemas/capture';
 import { defineDomainRoutes, installDomainRoutes } from './domainRoutes/registry';
+import { checkItemPreview } from '../services/commandCenter/sessionItems';
 import { getCaptureService } from '../services/knowledge/captureService';
 import { getDocumentContextService } from '../context/documentContext/documentContextService';
 import { createLogger } from '../services/infra/logger';
@@ -150,6 +151,7 @@ const captureRoutes = defineDomainRoutes<CaptureDomainRequest, CaptureRouteCtx>(
           results.push({ path: fp, success: false, error: `不支持的文件格式: ${ext}` });
           continue;
         }
+        checkItemPreview(fp);
         await importLocalFile(fp);
         results.push({ path: fp, success: true });
       } catch (e) {

@@ -1,5 +1,6 @@
 // src/host/services/checkpoint/fileCheckpointService.ts
 
+import { noteRepeatedTarget } from './repeatedWriteTargets';
 import fs from 'fs/promises';
 import path from 'path';
 import { createHash } from 'node:crypto';
@@ -210,7 +211,10 @@ export class FileCheckpointService {
           ${perMessage ? 'AND message_id = ?' : ''}
         LIMIT 1
       `).get(...(perMessage ? [sessionId, uncertainTarget, messageId] : [sessionId, uncertainTarget])) as { id: string } | undefined;
-      if (existing) return existing.id;
+      if (existing) {
+        if (path.isAbsolute(uncertainTarget)) noteRepeatedTarget(db, existing.id, messageId);
+        return existing.id;
+      }
 
       await this.enforceUncertainLimit(sessionId, perMessage);
 

@@ -1,3 +1,4 @@
+import { checkItemPreview } from '../../host/services/commandCenter/sessionItems';
 import { Router } from 'express';
 import type { Request, Response } from 'express';
 import path from 'path';
@@ -42,6 +43,17 @@ function readSpeechTranscribeBody(body: unknown): {
 export function createExtractRouter(deps: ExtractDeps): Router {
   const router = Router();
   const { handlers } = deps;
+
+  // Answer like the other file routes when the caller does not own a saved version.
+  router.use('/extract', (req, res, next) => {
+    try {
+      checkItemPreview(readFilePathBody(req.body as unknown).filePath ?? '');
+    } catch {
+      res.status(404).json({ error: 'not_found' });
+      return;
+    }
+    next();
+  });
 
   router.post('/extract/pdf', async (req: Request, res: Response) => {
     try {

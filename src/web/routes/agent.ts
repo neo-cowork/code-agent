@@ -1,3 +1,4 @@
+import { recordWebChatRevision } from '../../host/services/commandCenter/chatTurnRevision';
 import { projectInferenceHistory } from '../../host/context/inferenceHistory';
 import { noteFirstModelRequestPhase, watchFirstModelRequest } from '../../host/agent/runtime/firstModelRequestWatch';
 import { expandSlashPromptForModel } from './agentSlashExpansion';
@@ -1929,6 +1930,10 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       cloudRunTerminalState = finalStatus === 'completed'
         ? 'succeeded'
         : finalStatus === 'interrupted' ? 'cancelled' : 'failed';
+      if (finalStatus === 'completed' && !userMsg.isMeta) {
+        recordWebChatRevision(sessionId, runContext.runId, runContext.createdAt, Boolean(heldHandoff),
+          runEventCollector.assistantToolCalls.filter(call => call.result?.success).map(call => call.id), nativeRunWorkspaceScope);
+      }
       await runController.updateSessionStatus(finalStatus);
 
       // 转后台会话在 web 直连轮的终态收线（桌面 orchestrator 轮在 TaskManager 的

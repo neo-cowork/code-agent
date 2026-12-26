@@ -1,0 +1,178 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { closeSync, constants, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, statSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
+import { ITEM_COPY_MAX_BYTES, ITEM_VERSION_DIRECTORY } from '../../../shared/constants/itemVersions';
+import type { ItemVersion } from '../../../shared/contract/sessionItem';
+import { htmlAssetRefs } from '../../../shared/utils/htmlAssetRefs';
+import { getUserConfigDir } from '../../config/configPaths';
+import type { WorkspaceScope } from '../../../shared/contract/project';
+import { isPathWithinRoot, resolveWorkspacePath } from '../../runtime/workspaceScope';
+import { isSensitiveCredentialPath } from '../../sandbox/sensitivePaths';
+import { createLogger } from '../infra/logger';
+
+const logger = createLogger('ItemCopies');
+
+// Log the step and error code only. File names and folders stay private.
+export function noteUnavailable(step: 'preview' | 'artifact' | 'capture' | 'asset', error: unknown): void {
+  const code = (error as NodeJS.ErrnoException).code ?? 'unknown';
+  if (code === 'ENOENT') logger.debug('Item file does not exist', { step, code });
+  else logger.warn('Item file unavailable', { step, code });
+}
+
+export function itemRoot(): string {
+  return path.resolve(getUserConfigDir(), ITEM_VERSION_DIRECTORY);
+}
+
+function allowed(root: string, real: string, scope?: WorkspaceScope) {
+  if (isSensitiveCredentialPath(real) || isPathWithinRoot(real, itemRoot())) return false;
+  return scope ? Boolean(resolveWorkspacePath(scope, real, 'read_write')) : isPathWithinRoot(real, root);
+}
+
+// Artifact history includes intermediate files renamed or removed before settlement.
+// Only declared outputs are mandatory. Recheck every selected file during capture.
+export function currentArtifact(root: string, name: string, scope?: WorkspaceScope) {
+  try {
+    const real = realpathSync(path.resolve(root, name));
+    if (!allowed(root, real, scope)) return;
+    const stat = statSync(real);
+    if (stat.isFile() && stat.nlink === 1) return real;
+  } catch (error) {
+    // A stale artifact cannot fulfill a required output.
+    noteUnavailable('artifact', error);
+  }
+  return undefined;
+}
+
+function inspect(root: string, name: string, scope?: WorkspaceScope) {
+  const file = path.resolve(root, name);
+  const real = realpathSync(file);
+  if (!allowed(root, real, scope)) return;
+  const fd = openSync(real, constants.O_RDONLY | constants.O_NOFOLLOW | constants.O_NONBLOCK);
+  try {
+    const stat = fstatSync(fd);
+    if (!stat.isFile() || stat.nlink !== 1 || realpathSync(file) !== real) return;
+    const bytes = stat.size <= ITEM_COPY_MAX_BYTES ? Buffer.alloc(stat.size) : undefined;
+    const chunk = bytes ?? Buffer.alloc(65536);
+    const hash = createHash('sha256');
+    for (let offset = 0; offset < stat.size;) {
+      const start = bytes ? offset : 0;
+      const count = readSync(fd, chunk, start, Math.min(chunk.length, stat.size - offset), offset);
+      if (!count) return;
+      hash.update(chunk.subarray(start, start + count));
+      offset += count;
+    }
+    return { path: file, digest: hash.digest('hex'), bytes };
+  } finally {
+    closeSync(fd);
+  }
+}
+
+/** Whether a file was rewritten since a run began, and differs from the copy its last version kept. */
+export function changedSince(root: string, name: string, since: number, digest: string | undefined, scope?: WorkspaceScope): boolean {
+  try {
+    if (statSync(path.resolve(root, name)).mtimeMs <= since) return false;
+    const file = inspect(root, name, scope);
+    return Boolean(file) && file?.digest !== digest;
+  } catch (error) {
+    noteUnavailable('artifact', error);
+    return false;
+  }
+}
+
+// Keep folder relations inside a version, so a saved page still finds the styles and scripts saved with it.
+function copyTarget(folder: string, file: string, index: number, roots: string[]): string {
+  const relatives = roots.map(root => path.relative(root, file));
+  const source = relatives.findIndex(name => name && !path.isAbsolute(name) && name.split(path.sep)[0] !== '..');
+  const target = source < 0 ? undefined : path.join(folder, String(source), relatives[source]);
+  // Names differing only by case or Unicode form can meet on one path. Neither copy may be lost.
+  return target && !existsSync(target) ? target : path.join(folder, `file-${index}`, path.basename(file));
+}
+
+type Inspected = NonNullable<ReturnType<typeof inspect>>;
+type Asset = { path: string; digest?: string; bytes?: Buffer };
+
+function pageRefs({ path: page, bytes }: Inspected) {
+  if (!bytes || !/\.html?$/i.test(page)) return [];
+  return [...new Set(htmlAssetRefs(bytes.toString('utf8')).map(({ ref }) => path.resolve(path.dirname(page), ref)))];
+}
+
+/** Paths these results load right now, including one that is still missing and may be written later. */
+export function pageAssetPaths(root: string, names: string[], scope?: WorkspaceScope): string[] {
+  return names.flatMap(name => {
+    try {
+      const file = inspect(root, name, scope);
+      return file ? pageRefs(file) : [];
+    } catch (error) {
+      noteUnavailable('asset', error);
+      return [];
+    }
+  });
+}
+
+// What the preview loads for this page, read under the same workspace rules as the page itself.
+// One that exists but cannot be kept stays listed without a copy, so the card can say so.
+function pageAssets(root: string, page: Inspected, scope?: WorkspaceScope): Asset[] {
+  return pageRefs(page).flatMap((name): Asset[] => {
+    try {
+      return [inspect(root, name, scope) ?? { path: name }];
+    } catch (error) {
+      noteUnavailable('asset', error);
+      // The page has no such file in the workspace either, so its copy loses nothing.
+      return (error as NodeJS.ErrnoException).code === 'ENOENT' ? [] : [{ path: name }];
+    }
+  });
+}
+
+function writeCopy(copy: string, bytes: Buffer) {
+  const folder = path.dirname(copy);
+  mkdirSync(folder, { recursive: true, mode: 0o700 });
+  if (realpathSync(folder) !== path.join(realpathSync(getUserConfigDir()), path.relative(getUserConfigDir(), folder))) {
+    throw new Error('item_copy_unavailable');
+  }
+  writeFileSync(copy, bytes, { flag: 'wx', mode: 0o400 });
+}
+
+// The page finds an asset by relative path only, so its copy goes exactly there or nowhere.
+function keepAsset(folder: string, page: { path: string; copy: string }, { path: file, digest, bytes }: Asset) {
+  const copy = path.resolve(path.dirname(page.copy), path.relative(path.dirname(page.path), file));
+  if (!bytes || !isPathWithinRoot(copy, folder)) return { path: file, digest };
+  if (!existsSync(copy)) writeCopy(copy, bytes);
+  else if (createHash('sha256').update(readFileSync(copy)).digest('hex') !== digest) return { path: file, digest };
+  return { path: file, digest, copy };
+}
+
+const fingerprint = (assets: { path: string; digest?: string }[] = []) => JSON.stringify(assets.map(a => [a.path, a.digest]));
+
+export function captureFiles(root: string, itemId: string, names: string[], previous?: ItemVersion, scope?: WorkspaceScope) {
+  const inspected: (Inspected & { assets: Asset[] })[] = [];
+  for (const name of names) {
+    try {
+      const file = inspect(root, name, scope);
+      if (file) {
+        inspected.push({ ...file, assets: pageAssets(root, file, scope) });
+        continue;
+      }
+    } catch (error) {
+      // A removed or unreadable output cannot count as a delivery.
+      noteUnavailable('capture', error);
+    }
+    return { missing: path.basename(name) };
+  }
+  if (previous && inspected.every((file, i) => file.digest === previous.files[i]?.digest
+    && fingerprint(file.assets) === fingerprint(previous.files[i]?.assets))) return;
+  const id = randomUUID();
+  const folder = path.join(itemRoot(), itemId, id);
+  const saved = inspected.map(({ path: file, digest, bytes }, i) => {
+    if (!bytes) return { path: file, digest };
+    const copy = copyTarget(folder, file, i, [root, ...scope?.roots.map(source => source.path) ?? []]);
+    writeCopy(copy, bytes);
+    return { path: file, digest, copy };
+  });
+  // Results take their places first. An asset that is also a result shares its copy.
+  const files = saved.map((file, i) => {
+    const { copy } = file;
+    const { assets } = inspected[i];
+    return copy && assets.length ? { ...file, assets: assets.map(asset => keepAsset(folder, { path: file.path, copy }, asset)) } : file;
+  });
+  return { id, files };
+}

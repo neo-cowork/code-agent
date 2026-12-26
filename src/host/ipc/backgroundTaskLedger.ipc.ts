@@ -1,3 +1,7 @@
+import { SessionItemService } from '../services/commandCenter/sessionItems';
+import { hasLiveBackgroundQuestion } from '../tools/utils/backgroundQuestionLedger';
+import { getTaskManager } from '../task/TaskManager';
+import { getSessionCommandCenter } from '../services/commandCenter/sessionCommandCenter';
 import { open } from 'fs/promises';
 import type { IpcMain } from '../platform';
 import type { IPCResponse } from '../../shared/ipc';
@@ -110,6 +114,14 @@ async function readTaskLog(
 
 export function registerBackgroundTaskLedgerHandlers(ipcMain: IpcMain): void {
   installBackgroundTaskEventAdapters(getLedger());
+  const items = new SessionItemService(
+    id => getTaskManager().hasPendingBackgroundPermission(id) || hasLiveBackgroundQuestion(id),
+    async (sessionId, id) => {
+      const center = getSessionCommandCenter();
+      if (!center.active(sessionId).some(task => task.id === id)) return false;
+      return (await center.cancel(sessionId, id)).outcome === 'resolved';
+    },
+  );
 
   defineHandler(BackgroundTaskSchemas.REQUEST, async (_event, request) => {
     const { action, payload } = request;
@@ -117,6 +129,11 @@ export function registerBackgroundTaskLedgerHandlers(ipcMain: IpcMain): void {
 
     try {
       switch (action) {
+        case 'listItems':
+          return { success: true, data: items.list(payload.sessionId) } satisfies IPCResponse;
+        case 'markItemDone':
+        case 'cancelItem':
+          return { success: true, data: await items.decide(payload, action === 'markItemDone' ? 'done' : 'cancelled') } satisfies IPCResponse;
         case 'listTasks': {
           syncSnapshots(ledger);
           const filter = payload || {};

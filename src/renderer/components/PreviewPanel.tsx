@@ -1,3 +1,5 @@
+import { sessionItems } from '../i18n/sessionItems';
+import { savedCopyFolder, savedCopyReader } from '../utils/inlineHtmlAssets';
 // ============================================================================
 // PreviewPanel - Right side panel for HTML/Web preview
 // ============================================================================
@@ -503,7 +505,9 @@ export const PreviewPanel: React.FC = () => {
     ? toolScreenshotDisplayName(previewFilePath ?? undefined, t.deliveryExperience, language)
     : null;
   const directPublishedVersion = previewFilePath?.match(/\.published-v(\d+)(?:\.[^./]+)?$/)?.[1];
-  const viewingPublishedVersion = selectedPublishedVersion !== null || directPublishedVersion !== undefined;
+  const copyFolder = previewFilePath ? savedCopyFolder(previewFilePath) : undefined;
+  const itemCopy = copyFolder !== undefined;
+  const viewingPublishedVersion = selectedPublishedVersion !== null || directPublishedVersion !== undefined || itemCopy;
 
   useEffect(() => {
     setVersionsOpen(false);
@@ -571,9 +575,9 @@ export const PreviewPanel: React.FC = () => {
     }
     const fileDir = previewFilePath.slice(0, previewFilePath.lastIndexOf('/'));
     let cancelled = false;
-    void inlineHtmlAssets(content, fileDir, (absPath) =>
-      invokeWorkspace<string>('readFile', { filePath: absPath }),
-    )
+    const read = (absPath: string) => invokeWorkspace<string>('readFile', { filePath: absPath });
+    // A saved copy only pulls in what was saved beside it, never a file outside its version's folder.
+    void inlineHtmlAssets(content, fileDir, copyFolder ? savedCopyReader(copyFolder, read) : read)
       .then((html) => { if (!cancelled) setPreviewHtml(html); })
       .catch(() => { if (!cancelled) setPreviewHtml(null); });
     return () => { cancelled = true; };
@@ -766,7 +770,7 @@ export const PreviewPanel: React.FC = () => {
         >
           {isVirtual || !previewFilePath
             ? activeTab.title
-            : `${screenshotLabel ?? (previewFilePath.split(/[\\/]/).filter(Boolean).pop() || activeTab.title)} · ${t.deliveryExperience.currentFile}`}
+            : `${screenshotLabel ?? (previewFilePath.split(/[\\/]/).filter(Boolean).pop() || activeTab.title)} · ${itemCopy ? sessionItems[language].savedCopy : t.deliveryExperience.currentFile}`}
         </button>
         {activeTab.deliverableStatus && <DeliverableStatusBadge status={activeTab.deliverableStatus} />}
         {directPublishedVersion && (
@@ -808,7 +812,7 @@ export const PreviewPanel: React.FC = () => {
             )}
           </div>
         )}
-        {!isVirtual && previewFilePath && <ArtifactStandingRefresh key={previewFilePath} ref={standingRefreshRef} filePath={previewFilePath} groupingSourceSessionId={activeTab.artifactSessionId} reloadNonce={activeTab.reloadNonce} onUpdated={isHtml && !viewingPublishedVersion ? handleRefresh : undefined} />}
+        {!isVirtual && !itemCopy && previewFilePath && <ArtifactStandingRefresh key={previewFilePath} ref={standingRefreshRef} filePath={previewFilePath} groupingSourceSessionId={activeTab.artifactSessionId} reloadNonce={activeTab.reloadNonce} onUpdated={isHtml && !viewingPublishedVersion ? handleRefresh : undefined} />}
         {!isVirtual && (
           <button /* ds-allow:button: compact file-header icon action */
             type="button"
@@ -863,7 +867,7 @@ export const PreviewPanel: React.FC = () => {
       <ArtifactFollowToolbar
         phase={visibleFollowPhase}
         paused={followPaused}
-        hasSourceModes={hasSourceModes}
+        hasSourceModes={hasSourceModes && !itemCopy}
         mode={mode}
         completedMeta={completedMeta}
         onModeChange={(nextMode) => updatePreviewTabMode(activeTab.id, nextMode)}

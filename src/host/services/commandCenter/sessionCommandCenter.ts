@@ -32,6 +32,7 @@ import { getTaskManager, type TaskManager, type TaskManagerEvent } from '../../t
 import { SESSION_STOP_REQUESTED_EVENT } from '../../task/taskManagerTypes';
 import { getBackgroundApprovalWithdrawalText } from '../../../shared/i18n/backgroundApprovalWithdrawal';
 import { SessionTaskSlotLedger, getSessionTaskConcurrencyPool, type SessionTaskSlotLedgerOptions, type SessionTaskSlotRecovery } from './sessionTaskSlotLedger';
+import { noteTaskWrites, taskWrites } from './taskWrites';
 import { projectSessionCommandTask } from './sessionCommandTaskProjection';
 import { registerBrowserTakeoverHandoff } from './browserTakeoverTaskHandoff';
 import { createForegroundWake } from './foregroundWake';
@@ -447,14 +448,11 @@ export class SessionCommandCenter {
     const resolution = this.resolve(sessionId, target);
     if (resolution.outcome !== 'resolved') return resolution;
     const task = resolution.task;
-    if (task.status === 'queued') {
-      await this.settle(task, 'cancelled', '任务在开始前被取消。');
-      return { outcome: 'resolved', task: { ...task } };
-    }
-    if (this.shellHold.isHeld(task.id)) {
-      const live = this.tasksBySession.get(sessionId)?.get(task.id);
-      if (live) await this.settle(live, 'cancelled', '任务已取消。');
-      return { outcome: 'resolved', task: { ...(live ?? task) } };
+    // resolve() returns a copy. Settle the ledger's own task so its status and role context stay with it.
+    const live = this.tasks(sessionId).get(task.id) ?? task;
+    if (task.status === 'queued' || this.shellHold.isHeld(task.id)) {
+      await this.settle(live, 'cancelled', task.status === 'queued' ? '任务在开始前被取消。' : '任务已取消。');
+      return { outcome: 'resolved', task: { ...live } };
     }
     const accepted = await this.manager.cancelBackgroundTask(task.id);
     if (!accepted) return { outcome: 'missing' };
@@ -803,6 +801,7 @@ export class SessionCommandCenter {
         const page = browserPageFromOutput(result.output);
         if (page) this.lastUrlByTask.set(taskId, page);
       }
+      noteTaskWrites(task, result, tool);
       const produced = collectBackgroundTaskDeliverables(collectDeliverableFileArtifacts([result]), task);
       if (produced.length) {
         const known = task.deliverableArtifacts ?? [];
@@ -992,7 +991,7 @@ export class SessionCommandCenter {
     if (singleSentenceDeleteReceipt !== undefined) task.resultDisplayText = singleSentenceDeleteReceipt;
     else if (modelNote !== undefined) task.resultDisplayText = detail;
     task.updatedAt = Date.now();
-    this.projectTask(task);
+    this.projectTask(task, cleaned.artifacts);
     // A delete that left the file behind is a finished (failed) task, not a crash: if the sweeper already
     // parked its durable run as resumable, close it so the "app quit unexpectedly · Continue" banner never shows.
     if (task.leftoverPaths) {
@@ -1111,8 +1110,11 @@ export class SessionCommandCenter {
     }
   }
 
-  private projectTask(task: SessionCommandTask): void {
-    projectSessionCommandTask(task, TERMINAL.has(task.status), this.userRuleContexts.get(task)?.roleId);
+  /** Pass the ledger's own task object: a copy has no entry in userRuleContexts and would erase the stored role. */
+  private projectTask(task: SessionCommandTask, settled: NormalizedToolArtifactMeta[] = []): void {
+    const extra = TERMINAL.has(task.status) ? [...settled, ...taskWrites(task)] : settled;
+    const view = extra.length ? { ...task, deliverableArtifacts: [...(task.deliverableArtifacts ?? []), ...extra] } : task;
+    projectSessionCommandTask(view, TERMINAL.has(task.status), this.userRuleContexts.get(task)?.roleId);
   }
 
   private previousTaskId(sessionId: string, submissionKey: string, currentTaskId: string): string | undefined {

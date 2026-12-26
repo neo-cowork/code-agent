@@ -1,3 +1,4 @@
+import { projectItemRun } from './sessionItems';
 import { BACKGROUND_TASK_BROWSER_TAKEOVER, BACKGROUND_TASK_DELETE_INCOMPLETE } from '../../../shared/constants';
 import { AgentFailureCode } from '../../../shared/contract/agentFailure';
 import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
@@ -8,6 +9,7 @@ import { composeExpandedDetailText } from './sessionTaskOutcomeFields';
 const logger = createLogger('SessionCommandCenter');
 
 export function projectSessionCommandTask(task: SessionCommandTask, terminal: boolean, permissionRoleId?: string): void {
+  projectItemRun(task, terminal);
   try {
     let reason = 'session_command_task_failed';
     if (task.leftoverPaths) reason = BACKGROUND_TASK_DELETE_INCOMPLETE;
@@ -34,6 +36,9 @@ export function projectSessionCommandTask(task: SessionCommandTask, terminal: bo
         ? { failure: { message: task.detail, reason, ...(task.outcome ? { outcome: task.outcome } : {}), ...(task.verdict ? { verdict: task.verdict } : {}) } }
         : {}),
       metadata: {
+        ...(terminal && task.outcome && { itemOutcome: task.outcome.status }),
+        // An item that misses this projection reads the delivered paths back from here.
+        ...(terminal && task.deliverableArtifacts?.length && { itemFiles: task.deliverableArtifacts.map(({ path, role }) => ({ path, role })) }),
         ...(task.options?.requestedOutputs && { requestedOutputs: task.options.requestedOutputs }),
         // Draft deletion uses a localized action label, not the user's first clause.
         ...(task.toolCallId?.startsWith('host-handoff:') && !task.pendingDraftPath && { titleFromUser: true }),
