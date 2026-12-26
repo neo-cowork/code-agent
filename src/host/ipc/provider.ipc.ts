@@ -277,7 +277,7 @@ const PROVIDER_MODEL_FAMILY_SPECS: readonly ProviderModelFamilySpec[] = [
   {
     family: 'claude',
     providerAliases: ['claude', 'anthropic'],
-    modelMatchers: [/^claude-/, /^~?anthropic\//],
+    modelMatchers: [/^claude-/, /^~?anthropic\//, /^(?!~).*\/claude-/],
   },
   {
     family: 'openai',

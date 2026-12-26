@@ -149,9 +149,20 @@ describe('provider model discovery parsing', () => {
   ] as const;
 
   it.each(relayAliases)('isolates %s relay aliases in a mixed listing', (family, expected) => {
-    const ids = [...new Set(relayAliases.flatMap(([, aliases]) => [...aliases])), 'other/claude-latest'];
+    const ids = [...new Set(relayAliases.flatMap(([, aliases]) => [...aliases])), '~other/claude-latest'];
     const models = parseDiscoveredModelsResponse({ data: ids.map(id => ({ id })) });
     expect(filterDiscoveredModelsForProvider(`custom-relay-${family}`, models).map(model => model.id))
+      .toEqual(expected);
+  });
+
+  it.each([
+    ['custom-relay-claude', undefined],
+    ['custom-relay', 'claude'],
+  ] as const)('keeps gateway Claude models for %s', (provider, protocol) => {
+    const expected = ['bedrock', 'aws', 'vertex', 'openrouter', 'other'].map(host => `${host}/claude-latest`);
+    const ids = [...expected, 'aws/other-model', '~other/claude-latest'];
+    const models = parseDiscoveredModelsResponse({ data: ids.map(id => ({ id })) });
+    expect(filterDiscoveredModelsForProvider(provider, models, protocol).map(model => model.id))
       .toEqual(expected);
   });
 
