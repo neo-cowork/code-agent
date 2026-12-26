@@ -10,6 +10,7 @@ import type {
   SurfaceTargetRefV1,
 } from '../../../shared/contract/surfaceExecution';
 import {
+  isComputerInputLockEvent,
   isSurfaceExecutionEventV1,
   isSurfaceTargetRefV1,
 } from '../../../shared/contract/surfaceExecution';
@@ -545,7 +546,8 @@ function attachCardToEvents(
 ): Record<string, unknown> {
   const events = eventsFromMetadata(metadata);
   const index = events.findLastIndex((event) => (
-    event.sessionId === scope.surfaceSessionId
+    !isComputerInputLockEvent(event)
+      && event.sessionId === scope.surfaceSessionId
       && event.runId === scope.runId
       && event.agentId === scope.agentId
       && (!event.conversationId || event.conversationId === scope.conversationId)
