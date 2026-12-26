@@ -1,6 +1,9 @@
+import { mkdtemp, readdir, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { f15 } from '../../../scripts/e2e-core/cronFlow';
-import type { AttemptEnv } from '../../../scripts/e2e-core/types';
+import type { AttemptEnv, ServerInfo } from '../../../scripts/e2e-core/types';
 import { sleep } from '../../../scripts/e2e-core/ui';
 
 vi.mock('../../../scripts/e2e-core/ui', () => ({ sleep: vi.fn() }));
@@ -24,7 +27,7 @@ const execution = {
 function attempt(overrides: Record<string, unknown> = {}, enabled = 1) {
   const note = vi.fn();
   const env = {
-    startedAtMs: execution.started_at, note, scratch: { createdJobId: execution.job_id },
+    startedAtMs: execution.started_at, note, scratch: { createdJobId: execution.job_id, priorExecutionIds: ['old'] },
     readDb: vi.fn(async () => ({
       file: 'db-330.json',
       data: {
@@ -34,7 +37,7 @@ function attempt(overrides: Record<string, unknown> = {}, enabled = 1) {
       },
     })),
   };
-  return { note, run: () => f15.steps[3].run(env as unknown as AttemptEnv) };
+  return { env, note, run: () => f15.steps[3].run(env as unknown as AttemptEnv) };
 }
 
 describe('F15 manual run settlement', () => {
@@ -79,5 +82,106 @@ describe('F15 manual run settlement', () => {
 
   it('requires an enabled job', async () => {
     await expect(attempt({}, 0).run()).rejects.toThrow('enabled=0');
+  });
+});
+
+const report = '本周周报\n本周完成登录修复，新增两个测试。下周计划上线。';
+const result = (summary = report, artifacts: string[] = [], sessionId = 'session-1') =>
+  JSON.stringify({ sessionId, digest: { summary, artifacts } });
+
+async function verify(overrides: Record<string, unknown>, channel = '', workspace = '') {
+  const { env, note } = attempt();
+  const { data } = await env.readDb();
+  const row = { ...execution, status: 'completed', error: null, result: result(), ...overrides };
+  const context = {
+    ...env, server: { workspace },
+    readDb: async () => ({ file: 'fixture', data: {
+      ...data, cronJobs: [{ ...data.cronJobs[0], result_channel: channel }],
+      cronExecutions: [
+        { ...execution, id: 'old', session_id: 'previous', status: 'completed',
+          error: null, result: result(report, [], 'previous'), push_note: 'pushed' },
+        row,
+      ],
+    } }),
+  } as unknown as AttemptEnv;
+  for (const step of f15.steps.slice(3)) await step.run(context);
+  return note;
+}
+
+describe('F15 weekly report', () => {
+  it.each([
+    { status: 'failed' }, { status: 'interrupted' }, execution,
+    { result: null }, { result: result(' ') }, { result: result('本周周报') }, { result: result('周报已完成') },
+    { result: result(report, [], 'previous') },
+  ])('blocks stale success and invalid current report %#', async (row) => {
+    await expect(verify(row)).rejects.toThrow(/周报/);
+  });
+});
+
+it.each(['valid', 'empty', 'old'])('F15 report file %s', async (kind) => {
+  const workspace = await mkdtemp(join(tmpdir(), 'f15-'));
+  try {
+    const file = join(workspace, 'weekly.md');
+    await writeFile(file, kind === 'empty' ? '' : report);
+    const time = new Date(execution.started_at + (kind === 'old' ? -1000 : 1000));
+    await utimes(file, time, time);
+    const check = verify({ result: result(report, ['weekly.md']) }, '', workspace);
+    if (kind === 'valid') expect(await check).toHaveBeenCalledWith('执行 run-1 周报已完成');
+    else await expect(check).rejects.toThrow('非空周报文件');
+  } finally {
+    await rm(workspace, { recursive: true, force: true });
+  }
+});
+
+it('F15 does not reuse a previous push receipt', async () => {
+  await expect(verify({}, 'feishu:oc_test')).rejects.toThrow('没有成功推送回执');
+});
+
+describe('F15 artifact candidates', () => {
+  let workspace: string;
+  beforeEach(async () => { workspace = await mkdtemp(join(tmpdir(), 'f15-')); });
+  afterEach(async () => { await rm(workspace, { recursive: true, force: true }); });
+
+  it('rejects all three seeded pages before the run starts', async () => {
+    await f15.prepare!({ workspace } as ServerInfo);
+    const pages = (await readdir(workspace, { recursive: true })).filter(name => name.endsWith('.html'));
+    expect(pages).toHaveLength(3);
+    const times = await Promise.all(pages.map(async name => (await stat(join(workspace, name))).mtimeMs));
+    const started_at = Math.floor(Math.max(...times)) + 1;
+    await expect(verify({ started_at, completed_at: started_at + 1000, result: result(report, pages) }, '', workspace))
+      .rejects.toThrow('没有本轮写入的非空周报文件');
+  });
+
+  it.each([
+    { artifacts: ['nope.md', '周报.md'] },
+    { artifacts: ['周报.md（本周周报）'] },
+    { artifacts: ['`周报.md`'] },
+    { artifacts: ['https://example.invalid/report', '.', '周报.md (本周周报)'] },
+  ])('finds the current report in $artifacts', async ({ artifacts }) => {
+    const file = join(workspace, '周报.md');
+    await writeFile(file, report);
+    const time = new Date(execution.started_at + 1000);
+    await utimes(file, time, time);
+    expect(await verify({ result: result(report, artifacts) }, '', workspace)).toHaveBeenCalledWith('执行 run-1 周报已完成');
+  });
+
+  it('lists missing paths when no report qualifies', async () => {
+    await expect(verify({ result: result(report, ['nope.md', 'missing.md']) }, '', workspace))
+      .rejects.toThrow(/没有本轮写入的非空周报文件.*nope\.md.*missing\.md/);
+  });
+
+  it('rejects a symlink to a current report outside the workspace', async () => {
+    const outside = await mkdtemp(join(tmpdir(), 'f15-out-'));
+    try {
+      const file = join(outside, '周报.md');
+      await writeFile(file, report);
+      const time = new Date(execution.started_at + 1000);
+      await utimes(file, time, time);
+      await symlink(file, join(workspace, 'link.md'));
+      await expect(verify({ result: result(report, ['link.md']) }, '', workspace))
+        .rejects.toThrow(/没有本轮写入的非空周报文件.*link\.md/);
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
   });
 });

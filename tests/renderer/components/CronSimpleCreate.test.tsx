@@ -555,6 +555,17 @@ describe('CronSimpleCreate', () => {
       expect(screen.queryByText('周五')).toBeNull();
     });
 
+    it('F15 只填目标句，提交周一九点的排程', async () => {
+      createJob.mockImplementation(async (input) => ({ ...(input as object), id: 'j', createdAt: 1, updatedAt: 1 } as CronJobDefinition));
+      render(<CronSimpleCreate onDone={vi.fn()} />);
+      fireEvent.change(goalBox(), { target: { value: '每周一早上 9 点帮我整理周报' } });
+      expect(hour()).toBe('09');
+      fireEvent.click(screen.getByText('创建自动化'));
+      fireEvent.click(await screen.findByTestId('cron-pending-routine-confirm'));
+      await waitFor(() => expect(createJob).toHaveBeenCalled());
+      expect(createJob.mock.calls[0][0]).toMatchObject({ schedule: { type: 'cron', expression: '0 9 * * 1' } });
+    });
+
     it('英文 nightly → 22:00；提交后 cron 小时为 22', async () => {
       createJob.mockImplementation(async (input) => ({ ...(input as object), id: 'j', createdAt: 1, updatedAt: 1 } as CronJobDefinition));
       render(<CronSimpleCreate onDone={vi.fn()} />);

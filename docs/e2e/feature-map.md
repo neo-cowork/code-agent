@@ -161,13 +161,16 @@
 - **Proof**: （改前历史：当时需要两次确认；现已取消第二个确认）本单真跑闭环成功（`realrun3`）：脚本在 `/api/events` 收到 `memory:confirm-request` 后向 `/api/memory/confirm-response` 回 `confirmed:true`（`confirm-responses.jsonl` t=1794931748146，等价于点「确认保存规则」）；随后同一次 `Write` 又走普通权限分类，`realrun3/db-3.json:522` `"history_outcome": "ask-approved"`、`:525` `"wait_ms": 301590`、`:528` trace 含 `W3: outside_project`；`realrun3/approvals.jsonl:1` `"tool":"Write","response":"allow"`、`"source":"foreground-permission-island"`（由 `--auto-approve` 客户端代答第二个卡）。之后新会话先 `Read` 该文件再按三段式起草。两个点击都不是浏览器真点，标 partial。不回应第一个弹窗的失败形态见 `realrun2/db-4.json:875`。
 
 ### F15 — 定时任务创建并运行
-- **Preconditions**: surface web；已配置模型。
-- **Steps**: 1. 说「每周一早上 9 点帮我整理周报」或在自动化页新建。2. 确认任务摘要。3. 手动「运行一次」。
-- **Selectors**: `testid:cron-simple-create` @ `src/renderer/components/features/cron/CronSimpleCreate.tsx`；`testid:cron-job-detail` @ `src/renderer/components/features/cron/CronJobDetail.tsx`；`testid:cron-job-next-run` @ `src/renderer/components/features/cron/CronJobList.tsx`；`testid:cron-run-status` @ `src/renderer/components/features/chat/CronRunSessionStatusBar.tsx`。
-- **Expected UI**: 列表出现任务及人话的执行时间，下次执行时间正确；运行一次后有执行记录和结果。
-- **Observable**: `cron_jobs` 新增 `enabled=1` 的行；运行后 `cron_executions` 有该 `job_id` 的行，`session_id` 非空，`status` 为 `completed`、`incomplete`、`failed` 或 `interrupted`。`incomplete` 表示执行已结束但未达成目标，须有 `error=cron_not_done`、`digest.notDone=true` 和非空原因摘要。此流程不证明周报已生成。
-- **Failure looks like**: 任务建了但下次执行时间为空；到点不跑；执行记录一直 running；原始 cron 表达式暴露给用户。
-- **Proof**: 编辑器布局类 Playwright 用例（hermetic）；运行链路尚无真跑样本。
+- **Preconditions**: surface web；服务和浏览器使用 Asia/Shanghai，已配置本地测试模型。每次尝试使用独立服务，创建前在工作目录放入销售、产品、客服三页本周素材。
+- **Steps**: 1. 在自动化页新建「每周一早上 9 点帮我整理周报」，填写素材所在的工作文件夹。 2. 确认任务摘要并核对创建结果中的工作文件夹。 3. 手动「运行一次」。 4. 核对可观测量：cron_jobs 新增 enabled=1 的行；运行后 cron_executions 有该 job_id 的行，status 终态且 session_id 非空。 5. 核对本轮周报已完成并有正文。 6. 按任务配置单独核对本轮推送回执。
+- **Selectors**: `testid:cron-simple-create` @ `src/renderer/components/features/cron/CronSimpleCreate.tsx`；`testid:cron-working-folder-input` @ `src/renderer/components/features/cron/CronWorkingFolderRow.tsx`；`testid:cron-pending-routine-confirm` @ `src/renderer/components/features/cron/PendingRoutineRestate.tsx`；`testid:cron-job-row` @ `src/renderer/components/features/cron/CronJobList.tsx`；`testid:cron-job-next-run` @ `src/renderer/components/features/cron/CronJobList.tsx`；`testid:cron-job-detail` @ `src/renderer/components/features/cron/CronJobDetail.tsx`。
+- **Expected UI**: 在自动化页填写目标句和工作文件夹，保留自动带出的频率、星期和时间，确认后按本页唯一成功的 `createJob` 响应 ID 定位任务行。响应中的 `metadata.workingDirectory` 必须与本轮工作目录一致。下次运行显示有效的周一日期和 09:00，创建的排程为 Asia/Shanghai 的 `0 9 * * 1`（未指定时区时取运行环境时区）。
+- **Observable**: 第 3 步排除触发前已有执行，按该任务的 `triggerJob` 响应 ID 或唯一新增执行锁定本轮。只代批该执行会话的请求，收尾只删除本轮确证创建的任务。
+  - 第 4 步接受 `completed`、`failed`、`interrupted` 或 `incomplete` 终态。`incomplete` 还须有 `error=cron_not_done`、`digest.notDone=true` 和非空原因摘要。终态记录本身不代表交付。
+  - 第 5 步要求本轮 `completed`，`result.sessionId` 与 `session_id` 一致，无拒绝授权或未完成标记。`digest.artifacts` 为空数组时，核对 `fullSummary`（缺省取 `summary`）中的周报正文和具体工作项。声明文件时，须在工作目录内读到本轮执行期间写入的 UTF-8 周报正文，运行前的素材不计。逐项检查，忽略不可读路径和网址，不支持 DOCX 等二进制格式。
+  - 第 6 步未配置 `result_channel` 时记推送不适用。配置后要求同一执行的 `push_note=pushed` 且无 `error`。
+- **Failure looks like**: 下次运行为空、显示原始 cron 表达式或周一 17:30；到点不跑；执行一直 running；拿旧周报、空文件或其他执行的推送回执充当本轮结果。
+- **Proof**: 手动流程见 `scripts/e2e-core/cronFlow.ts` 和 `scripts/e2e-core/cronReport.ts`。自动触发由 `tests/unit/cron/cronServiceCroner11Schedule.test.ts` 用受控时钟和模拟通道单独验证，周一 09:00 触发一次，到 17:30 无新增执行（hermetic-protocol）。
 
 ### F16 — 重新打开很长的旧会话
 - **Preconditions**: surface web；已有一条几十轮的会话。
