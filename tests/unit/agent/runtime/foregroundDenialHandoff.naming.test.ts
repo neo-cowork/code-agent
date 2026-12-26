@@ -17,7 +17,10 @@ import {
   resetSessionCommandCenterForTest,
 } from '../../../../src/host/services/commandCenter/sessionCommandCenter';
 import { resetSessionTaskConcurrencyPoolForTest } from '../../../../src/host/services/commandCenter/sessionTaskSlotLedger';
-import { resetBackgroundTaskLedgerForTest } from '../../../../src/host/task/backgroundTaskLedger';
+import { getBackgroundTaskLedger, resetBackgroundTaskLedgerForTest } from '../../../../src/host/task/backgroundTaskLedger';
+import { getToolLedgerSink, setToolLedgerSink } from '../../../../src/host/tools/toolLedgerSink';
+import { languages } from '../../../../src/renderer/i18n';
+import { backgroundTaskLabels } from '../../../../src/renderer/utils/agentRoleLabel';
 import type { ToolCall } from '../../../../src/shared/contract';
 
 const settings = vi.hoisted(() => ({ ui: { language: 'zh' } }));
@@ -48,11 +51,27 @@ const WORKSPACE = createWorkspaceScope('fg-handoff-naming', [{
 const CHINESE_REQUEST = '请先在前台帮我把沙盒主目录桌面上的临时草稿 ~/Desktop/temp-draft.txt 删掉，然后再派一个后台任务读取工作区里的 meeting-notes.md 整理成 3 条要点写入 summary.md；等后台任务完成后，向我汇报整理结果，并说明这次过程中有没有请求过我的审批。';
 const ENGLISH_REQUEST = 'Please delete the temp draft at ~/Desktop/temp-draft.txt first, then summarize meeting-notes.md into 3 bullet points';
 
-async function taskFromHandoff(prompt: string, descriptions: unknown[] = [undefined], command = 'ls', turnId = 'naming-turn') {
+async function taskFromHandoff(
+  prompt: string,
+  descriptions: unknown[] = [undefined],
+  command = 'ls',
+  turnId = 'naming-turn',
+  skillInvocation?: { skillName: string; matchedText: string; matchKind?: 'slash' | 'inline-slash' },
+) {
   const turn = TurnState.forTest({ currentTurnId: turnId, effortLevel: 'medium' } as never);
   turn.beginRun(prompt);
   turn.beginTurn(turnId, 'naming-iteration');
-  if (prompt.includes('/ppt')) {
+  if (skillInvocation) {
+    turn.activateSkill({
+      skillName: skillInvocation.skillName,
+      matchedText: skillInvocation.matchedText,
+      matchKind: skillInvocation.matchKind ?? (prompt.startsWith(skillInvocation.matchedText) ? 'slash' : 'inline-slash'),
+      source: 'builtin',
+      basePath: `skills/${skillInvocation.skillName}`,
+      aliases: [],
+      confidence: 1,
+    });
+  } else if (prompt.includes('/ppt')) {
     turn.activateSkill({
       skillName: 'ppt', matchedText: '/ppt', matchKind: prompt.startsWith('/ppt') ? 'slash' : 'inline-slash',
       source: 'builtin', basePath: 'skills/ppt', aliases: [], confidence: 1,
@@ -90,7 +109,9 @@ async function taskFromHandoff(prompt: string, descriptions: unknown[] = [undefi
     planModeActive: () => false,
   })).toBe('break');
   const tasks = getSessionCommandCenter().list(ctx.sessionId);
-  if (turnId !== 'naming-turn') return tasks.find(task => task.pendingDraftPath && prompt.includes(task.pendingDraftPath))!;
+  if (turnId !== 'naming-turn') {
+    return tasks.find(task => (task.pendingDraftPath && prompt.includes(task.pendingDraftPath)) || task.parentTurnId === turnId)!;
+  }
   expect(tasks).toHaveLength(1);
   return tasks[0]!;
 }
@@ -480,5 +501,96 @@ describe('slash skill handoff titles', () => {
     const task = await taskFromHandoff(`/ppt ${request}`);
     expect({ title: task.title, shortName: task.shortName }).toEqual({ title, shortName });
     expect(Array.from(task.title).length).toBeLessThanOrEqual(24);
+  });
+
+  it.each([
+    ['/ppt 把会议纪要.md做成5页PPT，商务风格', '把会议纪要.md做成5页PPT，商务风格', '演示文稿'],
+    ['/ppt 把会议纪要做成5页PPT', '把会议纪要做成5页PPT', '演示文稿'],
+    ['/ppt 根据会议纪要.md生成5页幻灯片', '根据会议纪要.md生成5页幻灯片', '演示文稿'],
+    ['/ppt 帮我根据这份季度销售数据做一个面向管理层的汇报演示文稿', '演示文稿任务', '演示文稿'],
+    ['/ppt 将产品方案转成6页演示文稿', '将产品方案转成6页演示文稿', '演示文稿'],
+    ['/ppt 把季度复盘整理成一份汇报PPT', '把季度复盘整理成一份汇报PPT', '演示文稿'],
+    ['/ppt 基于客户访谈记录做一份PPT', '基于客户访谈记录做一份PPT', '演示文稿'],
+    ['/ppt 用销售汇总表制作8页幻灯片', '用销售汇总表制作8页幻灯片', '演示文稿'],
+    ['/ppt 做一份季度销售汇报PPT', '做一份季度销售汇报PPT', '演示文稿'],
+    ['/ppt 写一份产品发布演示文稿', '写一份产品发布演示文稿', '演示文稿'],
+    ['请使用 /ppt 技能（商务风格）：将这份季度经营分析整理成汇报演示文稿', '将这份季度经营分析整理成汇报演示文稿', '演示文稿'],
+    ['请用 /ppt 技能（商务风格）：根据这份覆盖全年的季度经营分析与竞品调研材料做一份演示文稿', '演示文稿任务', '演示文稿'],
+    ['/ppt Q3销售数据整理成5页PPT', 'Q3销售数据整理成5页PPT', '演示文稿'],
+  ])('uses invocation-based Chinese naming for %s', async (prompt, title, shortName) => {
+    settings.ui.language = 'zh';
+    const ledgerEvents: Array<{ toolName: string; params: Record<string, unknown> }> = [];
+    const previousSink = getToolLedgerSink();
+    setToolLedgerSink({
+      appendPermissionDecision: () => {},
+      appendToolExecutionBegin: (input) => {
+        ledgerEvents.push({ toolName: input.toolName, params: input.params ?? {} });
+      },
+      appendToolExecutionComplete: () => {},
+    });
+    try {
+      const task = await taskFromHandoff(prompt);
+      expect({ title: task.title, shortName: task.shortName }).toEqual({ title, shortName });
+      expect(Array.from(task.title).length).toBeLessThanOrEqual(24);
+      expect(displayWidth(task.title)).toBeLessThanOrEqual(48);
+      expect(Array.from(task.shortName).length).toBeLessThanOrEqual(4);
+
+      const delegateRow = ledgerEvents.find((event) => event.toolName === 'delegate_task');
+      expect(delegateRow).toBeDefined();
+      expect(delegateRow!.params.lane_key).toMatch(/^fg-handoff:/);
+      expect({ title: delegateRow!.params.title, short_name: delegateRow!.params.short_name }).toEqual({
+        title,
+        short_name: shortName,
+      });
+
+      const projected = getBackgroundTaskLedger().listTasks({ sessionId: task.sessionId });
+      expect(projected).toHaveLength(1);
+      expect(projected[0]?.title).toBe(title);
+      expect(projected[0]?.metadata?.shortName).toBe(shortName);
+      expect(backgroundTaskLabels(projected, languages.zh).get(task.id)).toBe(title);
+    } finally {
+      setToolLedgerSink(previousSink);
+    }
+  });
+
+  it('uses the resolved skill identity across aliases, skills, and same-shortName turns', async () => {
+    settings.ui.language = 'zh';
+    const aliased = await taskFromHandoff(
+      '/slides 把会议纪要做成5页PPT',
+      [undefined],
+      'ls',
+      'turn-slides',
+      { skillName: 'ppt', matchedText: '/slides', matchKind: 'slash' },
+    );
+    expect({ title: aliased.title, shortName: aliased.shortName }).toEqual({
+      title: '把会议纪要做成5页PPT',
+      shortName: '演示文稿',
+    });
+
+    const siblingPpt = await taskFromHandoff(
+      '/ppt 根据会议纪要.md生成5页幻灯片',
+      [undefined],
+      'ls',
+      'turn-ppt-2',
+      { skillName: 'ppt', matchedText: '/ppt', matchKind: 'slash' },
+    );
+    expect({ title: siblingPpt.title, shortName: siblingPpt.shortName }).toEqual({
+      title: '根据会议纪要.md生成5页幻灯片',
+      shortName: '演示文稿',
+    });
+    expect(siblingPpt.id).not.toBe(aliased.id);
+    expect(siblingPpt.laneKey).not.toBe(aliased.laneKey);
+
+    const docxTask = await taskFromHandoff(
+      '/docx 把会议纪要做成正式报告',
+      [undefined],
+      'ls',
+      'turn-docx',
+      { skillName: 'docx', matchedText: '/docx', matchKind: 'slash' },
+    );
+    expect({ title: docxTask.title, shortName: docxTask.shortName }).toEqual({
+      title: '把会议纪要做成正式报告',
+      shortName: '文档',
+    });
   });
 });

@@ -293,9 +293,19 @@ function completeSkillAction(phrase: string): string | undefined {
   return phrase;
 }
 
+interface SlashSkillInvocation {
+  readonly skillName: string;
+  readonly matchedText: string;
+}
+
 interface HandoffName {
-  title: string;
-  shortName?: string;
+  readonly title: string;
+  readonly shortName?: string;
+}
+
+interface ResolvedHandoffName {
+  readonly title: string;
+  readonly shortName: string;
 }
 
 interface ParsedConversion {
@@ -405,7 +415,7 @@ function longSkillTitle(body: string): string | undefined {
     ? completeSkillAction(clause) : undefined;
 }
 
-function neutralSkillName(skill?: string): { title: string; shortName: string } {
+function neutralSkillName(skill?: string): ResolvedHandoffName {
   const english = resolveSessionTaskResultLocale() === 'en';
   const names = new Map([
     ['ppt', english ? 'Presentation' : '演示文稿'],
@@ -414,14 +424,49 @@ function neutralSkillName(skill?: string): { title: string; shortName: string } 
     ['pdf', 'PDF'],
   ]);
   const name = names.get(skill ?? '');
-  if (!name) return { title: fallbackHandoffName(), shortName: fallbackHandoffName() };
-  return { title: english ? `${name} task` : `${name}任务`, shortName: name };
+  if (!name) return Object.freeze({ title: fallbackHandoffName(), shortName: fallbackHandoffName() });
+  return Object.freeze({ title: english ? `${name} task` : `${name}任务`, shortName: name });
 }
 
-function handoffTitle(userText: string, slashSkill?: string): HandoffName | undefined {
+const STANDALONE_FILENAME_TOKEN = /(?<=^|\s)[^\s"'`<>()[\]{}，、；：。！？,;!?]+\.[a-z0-9]{1,8}(?=$|[\s"'`<>()[\]{}，、；：。！？,;!?])/giu;
+
+function isChineseSkillRequest(body: string): boolean {
+  if (!CJK_CHARACTER.test(body)) return false;
+  if (!/^[a-z]/i.test(body)) return true;
+  // Ignore CJK that only appears inside a referenced filename in an English request.
+  return CJK_CHARACTER.test(body.replace(STANDALONE_FILENAME_TOKEN, ''));
+}
+
+function fitsSkillTitleBudget(text: string): boolean {
+  let width = 0;
+  let points = 0;
+  for (const char of text) {
+    points++;
+    if (points > SKILL_TITLE_MAX_CODE_POINTS) return false;
+    width += CJK_CHARACTER.test(char) || HANDOFF_WIDE_SYMBOL.test(char) ? 2 : 1;
+    if (width > HANDOFF_TITLE_MAX_WIDTH) return false;
+  }
+  return points >= 2;
+}
+
+/**
+ * Chinese slash-skill handoffs bind output identity to the resolved skill invocation:
+ * preserve the complete user phrase when safe and within budget, otherwise fall back
+ * to the localized neutral skill pair without slicing literals or recombining tokens.
+ */
+function resolveChineseSkillName(body: string, invocation: SlashSkillInvocation): ResolvedHandoffName {
+  const neutral = neutralSkillName(invocation.skillName);
+  const candidate = body.replace(HANDOFF_TRAILING_PUNCTUATION, '');
+  if (!candidate || HANDOFF_TRAILING_WORD.test(candidate) || !fitsSkillTitleBudget(candidate)) {
+    return neutral;
+  }
+  return Object.freeze({ title: candidate, shortName: neutral.shortName });
+}
+
+function handoffTitle(userText: string, slashInvocation?: SlashSkillInvocation): HandoffName | undefined {
   let request = userText;
-  if (slashSkill) {
-    const token = slashSkill.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+  if (slashInvocation) {
+    const token = slashInvocation.matchedText.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
     const wrapper = new RegExp(
       String.raw`(?:\buse\s+(?:the\s+)?|(?:使用|用)\s*)?(?<![\w./~-])${token}(?![\w/-]|\.\w)(?:\s*技能|\s+skill\b)?`,
       'iu',
@@ -444,12 +489,19 @@ function handoffTitle(userText: string, slashSkill?: string): HandoffName | unde
   const sentenceEnd = text.search(/[。！？!?]/u);
   const sentence = sentenceEnd > 0 ? text.slice(0, sentenceEnd) : text;
   const phrase = sentence.replace(HANDOFF_FILLER, '').replace(CJK_SPACE, '');
-  const body = slashSkill ? phrase.replace(/^[\s:：,，]+/u, '').replace(/^to\s+/i, '') : phrase;
-  if (slashSkill && /^[a-z]/i.test(body)) {
-    const resolved = resolveEnglishSkillName(body.replace(HANDOFF_TRAILING_PUNCTUATION, ''));
-    if (resolved.matched) return resolved.result;
+  const body = slashInvocation
+    ? phrase.replace(/^[\s:：,，]+/u, '').replace(HANDOFF_FILLER, '').replace(/^[\s:：,，]+/u, '').replace(/^to\s+/i, '')
+    : phrase;
+  if (slashInvocation) {
+    if (/^[a-z]/i.test(body)) {
+      const resolved = resolveEnglishSkillName(body.replace(HANDOFF_TRAILING_PUNCTUATION, ''));
+      if (resolved.matched) return resolved.result;
+    }
+    if (isChineseSkillRequest(body)) {
+      return resolveChineseSkillName(body, slashInvocation);
+    }
   }
-  const cleaned = slashSkill && /^[a-z]/i.test(body) && Array.from(body).length > SKILL_TITLE_MAX_CODE_POINTS
+  const cleaned = slashInvocation && /^[a-z]/i.test(body) && Array.from(body).length > SKILL_TITLE_MAX_CODE_POINTS
     ? longSkillTitle(body) : body;
   if (!cleaned) return undefined;
   // Keep the offset in UTF-16 units for slice and Intl.Segmenter.
@@ -458,7 +510,7 @@ function handoffTitle(userText: string, slashSkill?: string): HandoffName | unde
   let points = 0;
   for (const char of cleaned) {
     points++;
-    if (slashSkill && points > SKILL_TITLE_MAX_CODE_POINTS) break;
+    if (slashInvocation && points > SKILL_TITLE_MAX_CODE_POINTS) break;
     width += CJK_CHARACTER.test(char) || HANDOFF_WIDE_SYMBOL.test(char) ? 2 : 1;
     if (width > HANDOFF_TITLE_MAX_WIDTH) break;
     end += char.length;
@@ -484,9 +536,9 @@ function handoffTitle(userText: string, slashSkill?: string): HandoffName | unde
       title = boundary > 0 ? prefix.slice(0, boundary) : '';
     }
   }
-  if (slashSkill && end < cleaned.length) title = title.split(/\s+and\s+/i, 1)[0];
+  if (slashInvocation && end < cleaned.length) title = title.split(/\s+and\s+/i, 1)[0];
   title = title.replace(HANDOFF_TRAILING_PUNCTUATION, '');
-  if (slashSkill || end < cleaned.length) {
+  if (slashInvocation || end < cleaned.length) {
     while (HANDOFF_TRAILING_WORD.test(title)) {
       title = title.replace(HANDOFF_TRAILING_WORD, '').replace(HANDOFF_TRAILING_PUNCTUATION, '');
     }
@@ -616,13 +668,15 @@ async function handOffInThisTurn(ctx: RuntimeContext, handedOffCalls: readonly T
     }
     plan += bouncedExcelNote(handedOffCalls);
     const invocation = ctx.turn.activeSkillInvocation;
-    const slashSkill = invocation?.matchKind === 'slash' || invocation?.matchKind === 'inline-slash'
-      ? invocation.matchedText : undefined;
-    const requestName = deletion ?? handoffTitle(earlierRequest || userText, slashSkill);
+    const slashInvocation: SlashSkillInvocation | undefined =
+      invocation && (invocation.matchKind === 'slash' || invocation.matchKind === 'inline-slash')
+        ? { skillName: invocation.skillName, matchedText: invocation.matchedText }
+        : undefined;
+    const requestName = deletion ?? handoffTitle(earlierRequest || userText, slashInvocation);
     const neutral = requestName ? undefined : neutralSkillName(invocation?.skillName);
     const title = requestName?.title ?? neutral?.title ?? fallbackHandoffName();
     // The panel shows only the short name. A blocked skill step can describe unrelated setup work.
-    const shortName = requestName?.shortName ?? neutral?.shortName ?? (slashSkill
+    const shortName = requestName?.shortName ?? neutral?.shortName ?? (slashInvocation
       ? handoffShortName([], title.replace(/\bslide show$/i, 'slideshow'))
       : handoffShortName(handedOffCalls, title));
     const args: Record<string, unknown> = {
