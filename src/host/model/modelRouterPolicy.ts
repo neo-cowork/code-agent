@@ -1,3 +1,4 @@
+import { isUserRequest } from './userRequest';
 import { stripAppshotBlocks } from '../../shared/contract/appshot';
 import { extractUserRequest } from '../../shared/utils/turnScaffold';
 import { PROVIDER_FALLBACK_CHAIN } from '../../shared/constants';
@@ -169,7 +170,7 @@ export function isArtifactLikeRequest(messages: ModelMessage[]): boolean {
 
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i];
-    if (message.role !== 'user') continue;
+    if (!isUserRequest(message)) continue;
 
     const text = extractMessageText(message);
     if (needsArtifactTaskBrief(text)) return true;
@@ -221,7 +222,7 @@ export function hasExplicitFileArtifactIntent(messages: ModelMessage[]): boolean
 
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i];
-    if (message.role !== 'user' && message.role !== 'system') continue;
+    if (!isUserRequest(message) && message.role !== 'system') continue;
     const text = extractMessageText(message);
     if (!text) continue;
     if (text.includes('<artifact-file-write-required>')) return true;
@@ -266,7 +267,7 @@ function requestsFileRepair(text: string): boolean {
 export function hasExplicitArtifactRepairIntent(messages: ModelMessage[]): boolean {
   for (let i = messages.length - 1; i >= 0; i -= 1) {
     const message = messages[i];
-    if (message.role === 'user' && !message.transient) {
+    if (isUserRequest(message) && !message.transient) {
       // buildMultimodalContent puts the prompt before attachment descriptions.
       const prompt = typeof message.content === 'string' ? message.content
         : message.content.find(part => part.type === 'text')?.text;

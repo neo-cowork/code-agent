@@ -1,3 +1,4 @@
+import { buildCompactArtifactRepairWriteRetryMessages } from '../../../src/host/agent/runtime/contextAssembly/artifactRepairRetryMessages';
 import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
 // ============================================================================
 // ContextAssembly Tests
@@ -647,6 +648,9 @@ describe('ContextAssembly.buildModelMessages()', () => {
       const vision = wire.filter(message => message.delegatedToolImages);
       if (supportsVision) {
         expect(vision).toHaveLength(1);
+        const retry = buildCompactArtifactRepairWriteRetryMessages({ runtime: context } as never, wire, 'timeout');
+        expect(retry.find(message => message.role === 'user')?.content).toContain('Summarize the delegated chart');
+        expect(JSON.stringify(retry)).not.toContain(png);
         expect(wire[chartResult + 2]).toBe(vision[0]);
         expect(vision[0].content).toContainEqual({
           type: 'image', source: { type: 'base64', media_type: 'image/png', data: png },

@@ -1,3 +1,4 @@
+import { isUserRequest } from '../../../model/userRequest';
 import { cloudBudgetReason } from '../../../../shared/i18n/cloudBudget';
 import { CloudBudgetError } from '../../../services/cloudRun/cloudBudget';
 import { createInferenceStream } from './inferenceStream';
@@ -446,7 +447,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
   try {
     // Capability detection and model fallback
     effectiveConfig = ctx.runtime.modelConfig;
-    const lastUserIndex = modelMessages.findLastIndex((message) => message.role === 'user' && !message.delegatedToolImages);
+    const lastUserIndex = modelMessages.findLastIndex(isUserRequest);
     const lastUserMessage = modelMessages[lastUserIndex];
     const currentTurnMessages = lastUserMessage ? [lastUserMessage] : [];
     const requiredCapabilities = ctx.runtime.modelRouter.detectRequiredCapabilities(currentTurnMessages);

@@ -35,6 +35,8 @@ export interface ModelToolCall {
 }
 
 export interface ModelMessage {
+  /** Provider-only user envelope carrying tool output, never a user request. */
+  delegatedToolImages?: boolean;
   role: string;
   content: string | MessageContent[];
   /** assistant 消息的结构化工具调用（保留 id/name/args） */

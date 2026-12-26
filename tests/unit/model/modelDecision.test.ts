@@ -636,6 +636,20 @@ describe('resolveModelDecision — 决策对象契约', () => {
 });
 
 describe('automatic vision route availability', () => {
+  it('keeps automatic routing tied to the request after delegated images arrive', () => {
+    const input = makeInput({
+      requestedConfig: makeConfig({ adaptive: true }), taskStrategy,
+      messages: [{ role: 'user', content: 'Summarize the delegated chart' }],
+    });
+    const original = resolveModelDecision(input);
+    const delegated = { role: 'user', delegatedToolImages: true,
+      content: [{ type: 'image' as const, source: { type: 'base64' as const, media_type: 'image/png', data: 'aGVsbG8=' } }] };
+    const result = resolveModelDecision({ ...input, messages: [...input.messages, delegated] });
+    expect(result.decision.reason).toBe(original.decision.reason);
+    expect(result.config).toEqual(original.config);
+    expect(result.decision.taskClass).toBe(original.decision.taskClass);
+  });
+
   it.each([
     { enabled: false, apiKeyConfigured: true },
     { enabled: true, apiKeyConfigured: false },

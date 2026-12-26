@@ -507,3 +507,10 @@ describe('withClarificationHint（澄清提示组装，纯函数）', () => {
     expect(hinted[1].content).toContain('clarifying question');
   });
 });
+
+it('ignores delegated images when estimating request complexity', () => {
+  const router = new AdaptiveRouter();
+  const request = { role: 'user', content: 'Hello' };
+  const image = { role: 'user', delegatedToolImages: true, content: [{ type: 'image' as const }] };
+  expect(router.estimateComplexity([request, image])).toEqual(router.estimateComplexity([request]));
+});

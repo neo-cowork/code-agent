@@ -2,6 +2,7 @@
 // Message Converter - Convert between different message formats
 // ============================================================================
 
+import { isUserRequest } from '../../model/userRequest';
 import type {
   ArchiveManifest,
   MessageAttachment,
@@ -461,7 +462,7 @@ const IMAGE_ANALYZE_ATTACHMENT_HINT =
   `\n如果当前模型不能直接看图，先调用 image_analyze 读取这个路径，再回答用户问题。${IMAGE_ANALYZE_LOAD_NOTE}`;
 
 export function stripImageAnalyzeHintFromLastUserMessage(messages: ModelMessage[]): ModelMessage[] {
-  const index = messages.findLastIndex((message) => message.role === 'user');
+  const index = messages.findLastIndex(isUserRequest);
   const message = messages[index];
   if (!Array.isArray(message?.content)) return messages;
 
