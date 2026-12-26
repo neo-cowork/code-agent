@@ -7,7 +7,7 @@ import { classifyModelErrorMessage, getModelErrorStatus } from '../../../shared/
 import { hasInsufficientBalanceSignal } from '../../../shared/utils/providerError';
 import { detectUsageLimit } from '../../../shared/utils/usageLimitDetection';
 import { getModelUnavailableMarker } from '../../model/errorClassifier';
-import { isQuotaSuspendWaitMs, isQuotaWaitSuspendError } from '../../model/providers/quotaWaitSuspend';
+import { isQuotaSuspendWaitMs, isQuotaWaitSuspendError, type QuotaWaitSuspendError } from '../../model/providers/quotaWaitSuspend';
 import { classifyCuaFailure } from '../../mcp/cuaFailureStats';
 import { isDataAccessPending } from '../../connectors/native/passiveAutomation';
 // The task requires reusing the exact proof bash.ts uses for sandbox write denials; no modules/ wrapper exports it.
@@ -207,6 +207,7 @@ export function resolveModelNearQuotaResetDueAt(error: unknown, now = Date.now()
 export function classifyModelEnvBlockerClass(
   error: unknown,
   now = Date.now(),
+  quotaWait?: QuotaWaitSuspendError,
 ): 'quota_exhausted' | 'model_capability' | null {
   if (isQuotaWaitSuspendError(error)) return null;
   const { message, statusCode } = extractModelErrorTextAndStatus(error);
@@ -216,6 +217,9 @@ export function classifyModelEnvBlockerClass(
     if (resolveModelNearQuotaResetDueAt(error, now) !== undefined) return null;
     return 'quota_exhausted';
   }
+  // Candidate waits are unwrapped at the fallback boundary. Only the wait
+  // for this very error can supply the quota reason lost in that transition.
+  if (quotaWait?.failureCategory === 'quota' && quotaWait.cause === error) return 'quota_exhausted';
   // Some providers report a quota denial with an authorization status.
   const quotaInBody = diagnostic?.code === 'auth_failed'
     && classifyModelErrorMessage(message)?.code === 'quota_exhausted';
@@ -239,6 +243,7 @@ export function classifyModelEnvBlockerClass(
  */
 export function classifyModelEnvBlocker(input: {
   error: unknown;
+  quotaWait?: QuotaWaitSuspendError;
   provider: string;
   providerDisplayName?: string;
   sessionId: string;
@@ -247,7 +252,7 @@ export function classifyModelEnvBlocker(input: {
   now?: number;
 }): EnvAssistNotice | null {
   const now = input.now ?? Date.now();
-  const blocker = classifyModelEnvBlockerClass(input.error, now);
+  const blocker = classifyModelEnvBlockerClass(input.error, now, input.quotaWait);
   if (!blocker) return null;
 
   const fromDisplayName = getProviderDisplayName(input.provider)
