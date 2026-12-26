@@ -31,7 +31,7 @@ export async function batchReviewMemoryEntries(
       skipped.push({ entryId, reason: 'directive-requires-explicit-confirmation' });
       continue;
     }
-    if (request.decision === 'approve' && current.scope === 'project' && !current.projectPath) {
+    if (request.decision === 'approve' && current.scope === 'project' && !current.projectPath?.trim()) {
       skipped.push({ entryId, reason: 'project-binding-required' });
       continue;
     }

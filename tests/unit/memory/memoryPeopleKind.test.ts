@@ -152,7 +152,7 @@ describe('memory kind people', () => {
   it('keeps old-type files byte-identical, round-trips people through export→import, and still imports an old bundle', async () => {
     const oldFiles: Record<string, string> = {
       'pref.md': '---\nname: Pref\ndescription: reply style\ntype: user\nentry_id: mem_pref\nstatus: active\nschema_version: 2\n---\n\nShort answers.\n',
-      'proj.md': '---\nname: Proj\ndescription: rule\ntype: project\nentry_id: mem_proj\nstatus: active\nschema_version: 2\n---\n\nUse patterns.\n',
+      'proj.md': '---\nname: Proj\ndescription: rule\ntype: project\nentry_id: mem_proj\nproject_path: /repo\nstatus: active\nschema_version: 2\n---\n\nUse patterns.\n',
     };
     for (const [n, t] of Object.entries(oldFiles)) await fs.writeFile(path.join(memDir, n), t, 'utf-8');
     const oldBundle = await exportMemoryBundleV2(fakeDb());

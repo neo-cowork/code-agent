@@ -47,7 +47,7 @@ function insertRow(db: BetterSqlite3.Database, row: {
     INSERT INTO memories (id, type, category, content, summary, source, confidence, metadata, status, access_count, created_at, updated_at, last_accessed_at)
     VALUES (?, 'project_knowledge', 'context', ?, ?, 'manual', ?, ?, 'active', ?, ?, ?, ?)
   `).run(
-    row.id, row.content, row.content, row.confidence ?? 1, JSON.stringify(row.metadata ?? {}),
+    row.id, row.content, row.content, row.confidence ?? 1, JSON.stringify(row.metadata ?? { memoryEntry: { scope: 'global' } }),
     row.accessCount ?? 0, row.updatedAt ?? NOW, row.updatedAt ?? NOW, row.lastAccessedAt ?? null,
   );
 }
@@ -94,9 +94,9 @@ describe('packMemoryEntries — 使用增益排序', () => {
     insertRow(db, { id: 'lowconf', content: '记忆 低', confidence: 0.5, updatedAt: NOW });
 
     const packed = await packMemoryEntries({ maxItems: 8 }, repo);
-    // items 经 antiLostInMiddleOrder 重排，这里按 id 核对分数（旧公式：25 active + 12*confidence）
+    // items 经 antiLostInMiddleOrder 重排，这里按 id 核对分数（旧公式：25 active + 4 global + 12*confidence）
     const scores = Object.fromEntries(packed.items.map((i) => [i.entryId, i.score]));
-    expect(scores).toEqual({ 'db:newer': 37, 'db:older': 37, 'db:lowconf': 31 });
+    expect(scores).toEqual({ 'db:newer': 41, 'db:older': 41, 'db:lowconf': 35 });
   });
 
   it('(c) light 文件记忆的使用度在镜像行上，也要带进排序', async () => {
@@ -105,6 +105,7 @@ describe('packMemoryEntries — 使用增益排序', () => {
 name: ${id}
 description: ${id}
 type: project
+scope: global
 entry_id: ${id}
 status: active
 source: knowledge_inbox

@@ -333,6 +333,9 @@ export async function writeLightMemoryFile(input: {
   directiveConfirmedByUser?: boolean;
 }, options: { createOnly?: boolean } = {}): Promise<LightMemoryFile> {
   assertDirectivePersistenceAuthorized(input.type, input.directiveConfirmedByUser === true);
+  if ((input.status ?? 'active') === 'active' && input.scope === 'project' && !input.projectPath?.trim()) {
+    throw new Error('MEMORY_PROJECT_BINDING_REQUIRED');
+  }
   const dir = getMemoryDir();
   await fs.mkdir(dir, { recursive: true });
 
