@@ -3,15 +3,16 @@
 // ----------------------------------------------------------------------------
 // Decided by what the words are, not by sentence shape. Every word an agenda question is
 // normally made of is masked out; what is left over is the part that may ask for something else.
-//   nothing left over -> the whole turn is the question ('only')
-//   leftovers         -> 'mixed' if a clause still asks about the agenda, whatever else it says
-// The caller must never take a tool away from a 'mixed' turn, so a word missing from the lists
-// cannot remove a capability. Words that are also commands ("安排", "更新", "开会", "do it")
-// are masked only where they cannot be one, for the same reason.
+//   'only'  -> a complete agenda question and nothing after it; the caller may leave write tools out
+//   'mixed' -> some clause asks about the agenda, whatever else the turn says
+//   'date'  -> a bare day ("那周五呢？"), which means whatever the previous request meant
+// Leaving write tools out needs proof that nothing else is asked, so 'only' is the narrow case:
+// an unknown word, a bare day, a bare "明天下午的会议", or anything said after the question makes
+// it 'mixed'. Words that are also commands ("安排", "更新", "do it") are masked only where they
+// cannot be one.
 // Only consulted once the chat has used the calendar (see nativeConnectorIntent.ts).
 // ============================================================================
 
-/** 'date' is a bare day ("那周五呢？") that only means something after a calendar question. */
 export type AgendaTurn = 'only' | 'mixed' | 'date';
 
 const MAX_CLAUSE_CHARS = 120;
@@ -84,6 +85,7 @@ const NOUN_PHRASE_RE = re(
 // "明天的安排" can only mean the whole day; "明天下午的会议" may answer "which one should I cancel?".
 const WHOLE_DAY_RE = re('安排|行程|\\b(?:schedule|agenda)\\b');
 const DATE_ONLY_RE = re(`(?:${TIME}|${CLOCK}|那么?|的|和|到|至|[呢呀啊\\s,，、]|\\b(?:what|how)\\s+about\\b|\\b(?:and|then|on|for|in)\\b)`, 'gi');
+const THANKS_RE = re('谢谢|多谢|\\b(?:thanks|thank\\s+you|please)\\b|[\\s呀啊哈啦]', 'gi');
 const DATE_ASK_RE = re('呢[呀啊]?$|\\b(?:what|how)\\s+about\\b');
 /** Named targets that are never the agenda; shared with the connector follow-up carry. */
 export const OTHER_TARGET_RE = /\b(?:file|folder|report|spreadsheet|document|code|function|website|image|video)\b|文件|文件夹|报告|表格|代码|函数|网页|图片|视频/iu;
@@ -94,20 +96,27 @@ const isAgendaTopic = (text: string, dated: boolean): boolean => (
   NOUN_RE.test(text) || (dated && (AVAILABILITY_RE.test(text) || LOOSE_RE.test(text)))
 );
 
+/** "明天下午有空吗，3点会议" / "Am I free on Friday? New meeting at 3pm": every word is known, yet it may be a request. */
+function saysMoreAfterAsking(text: string): boolean {
+  const clauses = text.split(/[，,]|然后|\b(?:and|then|also|plus)\b/iu);
+  const asked = clauses.findIndex((clause) => ASK_RE.test(clause));
+  return clauses.slice(asked + 1).some((clause) => !ASK_RE.test(clause) && !!leftover(clause, THANKS_RE));
+}
+
 function classifyWhole(request: string): AgendaTurn | null {
   const text = request.replace(re(`(?:${BREAK})+`, 'g'), '，').replace(/^[，\s]+|[，\s]+$/gu, '');
   const endsWithQuestionMark = /[?？]\s*$/u.test(request);
   const dated = TIME_RE.test(text);
   if (dated && !leftover(text, DATE_ONLY_RE)) return endsWithQuestionMark || DATE_ASK_RE.test(text) ? 'date' : null;
   if (dated && !CLOCK_RE.test(text) && !leftover(text, NOUN_PHRASE_RE)) {
-    return endsWithQuestionMark || DATE_ASK_RE.test(text) || WHOLE_DAY_RE.test(text) ? 'only' : 'mixed';
+    return WHOLE_DAY_RE.test(text) && !text.includes('，') ? 'only' : 'mixed';
   }
   if (leftover(text, AGENDA_WORDS_RE)) return null;
   const asks = ASK_RE.test(text);
   const onTopic = isAgendaTopic(text, dated);
   // "周五下午开会吗" / "明天下午3点的会？" may propose a time rather than look one up.
   const proposes = MEET_RE.test(text.replace(re(ASK_MEET, 'g'), ''));
-  if (asks && onTopic && !proposes) return 'only';
+  if (asks && onTopic && !proposes && !saysMoreAfterAsking(text)) return 'only';
   return (asks || endsWithQuestionMark) && (onTopic || (dated && proposes)) ? 'mixed' : null;
 }
 

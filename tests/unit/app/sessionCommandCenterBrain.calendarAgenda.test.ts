@@ -276,7 +276,7 @@ describe('agenda turns are recognised by their words, not by a list of sentence 
     },
   );
 
-  it.each(['那明天呢？', '周五下午呢', 'What about Friday?', 'And tomorrow?'])(
+  it.each(['那明天呢？', '周五呢', 'What about Friday?', 'And tomorrow?'])(
     'lets a bare day repeat the previous request only: %s', (prompt) => {
       const thanks = [{ role: 'user' as const, content: '好的' }, { role: 'assistant' as const, content: '嗯。' }];
       for (const history of [calendarRead, [...calendarRead, ...thanks], [...calendarRead, { role: 'user' as const, content: '后天呢' }]]) {
@@ -308,7 +308,6 @@ describe('agenda turns are recognised by their words, not by a list of sentence 
   it.each(['明天下午的会议', '今晚的会', '12月29日的会议'])(
     'keeps the write tools when the turn may answer "which one should I cancel?": %s', (prompt) => {
       expect(calendarTools(prompt)).toEqual(['calendar', ...CALENDAR_WRITE_TOOLS]);
-      expect(calendarTools(`${prompt}？`)).toEqual(['calendar']);
     },
   );
 
@@ -349,11 +348,20 @@ describe('agenda turns are recognised by their words, not by a list of sentence 
     expect(missed).toEqual([]);
   });
 
+  it.each(['把日历里的会议提前半小时', '日历里那个会往后挪挪', 'Push the calendar event back a bit', '看一下我日历里大后天的安排'])(
+    'a bare day never takes away write tools the previous request had: %s', (previous) => {
+      const history = [...calendarRead, { role: 'user' as const, content: previous }, { role: 'assistant' as const, content: '哪天？' }];
+      for (const prompt of ['明天下午？', '周五下午呢', '那12月29日呢？']) {
+        expect(calendarTools(prompt, history)).toEqual(['calendar', ...CALENDAR_WRITE_TOOLS]);
+      }
+    },
+  );
+
   it('never narrows a turn that adds a change request to the question', () => {
     const narrowed: string[] = [];
     for (const question of ['看看明天下午的会议', '明天下午有空吗', '周五下午的安排', "What's on for tomorrow afternoon", 'Am I free tomorrow at 3pm']) {
-      for (const change of ['更新到周五', '更新一下', '变到周五', '重新安排', '安排', '帮我安排', '要开会', '到周五', '取消了吧', '预约', 'do it', 'have it on Friday', 'clear my afternoon']) {
-        for (const turn of [`${question}，${change}`, `${question}？${change}`, `${question}，然后${change}`]) {
+      for (const change of ['更新到周五', '更新一下', '变到周五', '重新安排', '安排', '帮我安排', '要开会', '到周五', '取消了吧', '预约', 'do it', 'have it on Friday', 'clear my afternoon', '3点会议', '下午4点', '周五', '周五的会议', 'new meeting at 3pm', 'Friday']) {
+        for (const turn of [`${question}，${change}`, `${question}？${change}`, `${question}，然后${change}`, `${question}。${change}，谢谢`]) {
           if (classifyAgendaTurn(turn) === 'only') narrowed.push(turn);
         }
       }

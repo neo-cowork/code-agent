@@ -60,7 +60,7 @@ const READ_CONTINUATION = /^(?:(?:ok(?:ay)?|yes|please)[,，! ]+)?(?:go ahead an
 
 // Withholds the fresh-read rule when the turn may also change the calendar. A missed verb is
 // harmless: the rule is then attached next to the write tools, which stay available either way.
-const CALENDAR_CHANGE_RE = /(?:取消|改(?!天)|推迟)(?!了[吗没])|删|占(?:一|个|上)|换|挪|移[到动]|延[后期]|顺延|提前到|[新创]建|建(?:一|个|立)|添加|(?<!参)加(?:一|个|上|到)|(?<!预)约(?![会了好])|预?订(?:一|个)|安排(?:一|个|在|到)|排(?:一|个)|更新(?=[到为成一])|变[到成]|\b(?:cancel|delete|remove|move|reschedule|postpone|change|update|edit|create|add|book|invite|set\s+up|schedule\s+(?:a|an|the|it|this|that|another))\b/iu;
+const CALENDAR_CHANGE_RE = /(?:取消|改(?!天)|推迟)(?!了[吗没])|删|占(?:一|个|上)|换|挪|移[到动]|延[后期]|顺延|提前(?!了[吗没])|[新创]建|建(?:一|个|立)|添加|(?<!参)加(?:一|个|上|到)|(?<!预)约(?![会了好])|预?订(?:一|个)|安排(?:一|个|在|到)|排(?:一|个)|更新(?=[到为成一])|变[到成]|\b(?:cancel|delete|remove|move|reschedule|postpone|change|update|edit|create|add|book|invite|set\s+up|schedule\s+(?:a|an|the|it|this|that|another))\b/iu;
 const CALENDAR_TOOL_NAMES: ReadonlySet<string> = new Set(CONNECTOR_TOOL_NAMES.calendar);
 
 function isConnectorFollowup(text: string): boolean {
@@ -117,7 +117,7 @@ interface TurnConnectorIntent {
 /**
  * Three separate decisions, each wrong in its harmless direction:
  *   - add the read tool whenever the turn asks about the agenda;
- *   - drop write tools only when the turn asks nothing else;
+ *   - leave write tools out only when the turn is a complete agenda question and nothing more;
  *   - require a fresh read unless the turn may also change the calendar.
  */
 function connectorIntent(input: NativeConnectorIntentInput): TurnConnectorIntent {
@@ -130,7 +130,8 @@ function connectorIntent(input: NativeConnectorIntentInput): TurnConnectorIntent
     return { connectorIds: current, calendarReadOnly: false, freshCalendarRead: calendarInUse && !mayChange };
   }
   const turn = calendarInUse ? classifyAgendaTurn(text) : null;
-  const agenda = turn === 'date' ? repeatsCalendarRead(input.priorMessages) && 'only' : turn;
+  // A bare day may also complete a change ("明天下午？"), so it can add the read tool but never narrows.
+  const agenda = turn === 'date' ? repeatsCalendarRead(input.priorMessages) && 'mixed' : turn;
   if (agenda === 'only' && !current.length) {
     return { connectorIds: ['calendar'], calendarReadOnly: true, freshCalendarRead: true };
   }
