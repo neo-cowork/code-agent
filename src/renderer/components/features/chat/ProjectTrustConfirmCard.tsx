@@ -79,7 +79,10 @@ export function ProjectTrustConfirmCard({ node, sessionId }: {
   const { t } = useI18n();
   const copy = t.turnCard.projectTrustConfirm;
   const storedReason = node.metadata?.sendFailureKind;
-  const presetReason = typeof storedReason === 'string' && Object.hasOwn(copy.reasons, storedReason)
+  const showStoredReason = node.metadata?.sendFailureAfterConfirmation === true
+    || storedReason === 'source_missing'
+    || storedReason === 'identity_changed';
+  const presetReason = showStoredReason && typeof storedReason === 'string' && Object.hasOwn(copy.reasons, storedReason)
     ? storedReason as FailureReason
     : undefined;
   const presetMissing = presetReason === 'source_missing' && !node.metadata?.sendFailureAfterConfirmation;
