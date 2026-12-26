@@ -213,3 +213,133 @@ Each file was backed up to `/tmp/mut_bak/<file>.bak` via `cp -p`, mutated by rem
 3. **Full `tests/unit/agent` runtime**: With 492 files, running all of `tests/unit/agent` with `--maxWorkers=2` exceeded the 10-minute command timeout. Ran all 25 `tests/unit/agent` files that import `TaskManager`, `agentOrchestrator`, or `cronService` plus all 7 files in `tests/agent`; the remaining unrelated agent tests are left to PR CI.
 4. **`cronService.ts` line 102**: `export { computeCronFireJitterMs } from './cronExecutionPolicy'; const execAsync = promisify(exec);` shared one line. Dropping the unused `execAsync` statement changes the text of that line while leaving the export statement itself identical.
 5. **Pre-existing failures on `origin/main`**: `delegateRemindersCreateFaultInjection.test.ts` (2 tests) and `ptcRequests.test.ts` (`web` case) were verified failing identically on `origin/main` (`c28f9579`) and are not regressions from this refactor.
+
+---
+
+## Rework r1 — Hermetic Vitest Coverage & Reverse Mutation (`receipt=57e5e171-4cfc-4ce9-ae1a-61aa44442e57`)
+
+### Gap Addressed
+
+The collector could not automatically register the 10 changed source paths because PR #5436 initially added no `.test.ts` file:
+1. `src/host/agent/agentOrchestrator.ts`
+2. `src/host/agent/orchestrator/normalModeRunner.ts`
+3. `src/host/agent/orchestrator/standardLoopHelpers.ts`
+4. `src/host/cron/cronActionExecutor.ts`
+5. `src/host/cron/cronJobLoader.ts`
+6. `src/host/cron/cronService.ts`
+7. `src/host/task/TaskManager.ts`
+8. `src/host/task/taskManagerBackgroundRun.ts`
+9. `src/host/task/taskManagerOrchestrator.ts`
+10. `src/host/task/taskManagerQueue.ts`
+
+### New Hermetic Vitest File
+
+Added `tests/unit/host/maxlinesExtractionDelegation.test.ts` (no existing test files modified; all 10 listed source paths imported unmocked and executed hermetically with only external leaf infrastructure mocked):
+
+| Listed Path | Exercised Coverage in `tests/unit/host/maxlinesExtractionDelegation.test.ts` |
+|---|---|
+| `src/host/task/TaskManager.ts` | `TaskManager.enqueueTask`, `removeFromQueue`, `createOrchestrator`, `startBackgroundTask`, `'event'` emission |
+| `src/host/task/taskManagerQueue.ts` | `enqueueTaskManagerTask`, `removeTaskManagerFromQueue`, `updateTaskManagerQueuePositions` (both via `TaskManager` and direct) |
+| `src/host/task/taskManagerOrchestrator.ts` | `createTaskManagerOrchestrator` (real `AgentOrchestrator` creation via `TaskManager.createOrchestrator` + uninitialized guard) |
+| `src/host/task/taskManagerBackgroundRun.ts` | `startTaskManagerBackgroundRun` (via `TaskManager.startBackgroundTask` lifecycle & cleanup + uninitialized guard) |
+| `src/host/agent/agentOrchestrator.ts` | Real `AgentOrchestrator` construction & `runNormalMode` delegation preserving instance hooks (`applyTurnSystemContext`, `runStandardAgentLoop`) |
+| `src/host/agent/orchestrator/normalModeRunner.ts` | `runNormalMode` normal path, `sessionStateManager` / `toolSearchService` / `telemetry` cleanup, and structured error event + rethrow path |
+| `src/host/agent/orchestrator/standardLoopHelpers.ts` | `selectAutomaticEffort` (explicit override & automatic analysis), `announceRoutingResolution` (matched + null), `readSessionMemoryPreferences` (default, cloned list, error fallback) |
+| `src/host/cron/cronService.ts` | Real `CronService` delegation of `executeAction`, `loadJobsFromDatabase`, and `reconcileJobsFromDatabase` |
+| `src/host/cron/cronActionExecutor.ts` | `executeCronAction` across `tool`, `ipc`, `demonstration` (missing `executionId` & direct `executeDemo` session recording), and `agent` |
+| `src/host/cron/cronJobLoader.ts` | `loadCronJobsFromDatabase` (invalid row skip, `cloud_job_id`, expired one-time disable/persist/missed) & `reconcileCronJobsFromDatabase` (update, add, delete + execution cleanup, uninitialized no-op) |
+
+### 反向变异（Rework r1 — Vitest 回归测试变红验证）
+
+Each mutated file was backed up via `cp -p` to `/tmp/mut_rework_bak/<file>.bak`, mutated in place, verified **RED** with `NO_COLOR=1 npx vitest run tests/unit/host/maxlinesExtractionDelegation.test.ts`, restored byte-for-byte via `cp -p` (not `git checkout -- <file>`, confirmed with `diff -u` → `RESTORE_EXACT_MATCH=OK`), and verified **GREEN** (`9 passed (9)`).
+
+1. **`TaskManager.ts` → `src/host/task/taskManagerQueue.ts` (skipped `updateTaskManagerQueuePositions(deps)` inside `removeTaskManagerFromQueue`)**
+   ```text
+    ❯ tests/unit/host/maxlinesExtractionDelegation.test.ts (9 tests | 2 failed) 96ms
+      ❯ TaskManager + taskManagerQueue + taskManagerOrchestrator + taskManagerBackgroundRun (4)
+        × delegates queue ordering, removal, and cancellation via TaskManager and taskManagerQueue 19ms
+        × updates queue positions directly in taskManagerQueue helpers 4ms
+
+   FAIL  tests/unit/host/maxlinesExtractionDelegation.test.ts > N-MAXLINES-MINEFIELD-3 hermetic delegation & extracted modules > TaskManager + taskManagerQueue + taskManagerOrchestrator + taskManagerBackgroundRun > delegates queue ordering, removal, and cancellation via TaskManager and taskManagerQueue
+   AssertionError: expected 2 to be 1 // Object.is equality
+   - Expected
+   + Received
+   - 1
+   + 2
+    ❯ tests/unit/host/maxlinesExtractionDelegation.test.ts:270:65
+
+   FAIL  tests/unit/host/maxlinesExtractionDelegation.test.ts > N-MAXLINES-MINEFIELD-3 hermetic delegation & extracted modules > TaskManager + taskManagerQueue + taskManagerOrchestrator + taskManagerBackgroundRun > updates queue positions directly in taskManagerQueue helpers
+   AssertionError: expected 2 to be 1 // Object.is equality
+   - Expected
+   + Received
+   - 1
+   + 2
+    ❯ tests/unit/host/maxlinesExtractionDelegation.test.ts:310:60
+
+   Test Files  1 failed (1)
+        Tests  2 failed | 7 passed (9)
+   MUT_RED_RC=1
+   RESTORE_EXACT_MATCH=OK
+   ```
+
+2. **`agentOrchestrator.ts` → `src/host/agent/orchestrator/normalModeRunner.ts` (passed raw `content` instead of `executionContent` to `deps.runStandardAgentLoop`)**
+   ```text
+    ❯ tests/unit/host/maxlinesExtractionDelegation.test.ts (9 tests | 1 failed) 90ms
+      ❯ AgentOrchestrator + normalModeRunner + standardLoopHelpers (3)
+        × delegates AgentOrchestrator.runNormalMode through normalModeRunner and preserves instance hooks 12ms
+
+   FAIL  tests/unit/host/maxlinesExtractionDelegation.test.ts > N-MAXLINES-MINEFIELD-3 hermetic delegation & extracted modules > AgentOrchestrator + normalModeRunner + standardLoopHelpers > delegates AgentOrchestrator.runNormalMode through normalModeRunner and preserves instance hooks
+   AssertionError: expected 'Draft outline' to be '[ctx] Draft outline' // Object.is equality
+   Expected: "[ctx] Draft outline"
+   Received: "Draft outline"
+    ❯ tests/unit/host/maxlinesExtractionDelegation.test.ts:457:42
+
+   Test Files  1 failed (1)
+        Tests  1 failed | 8 passed (9)
+   MUT_RED_RC=1
+   RESTORE_EXACT_MATCH=OK
+   ```
+
+3. **`cronService.ts` → `src/host/cron/cronJobLoader.ts` (skipped `deps.executions.delete(jobId)` inside `reconcileCronJobsFromDatabase`)**
+   ```text
+    ❯ tests/unit/host/maxlinesExtractionDelegation.test.ts (9 tests | 1 failed) 111ms
+      ❯ CronService + cronActionExecutor + cronJobLoader (2)
+        × delegates CronService.loadJobsFromDatabase and reconcileJobsFromDatabase to cronJobLoader 14ms
+
+   FAIL  tests/unit/host/maxlinesExtractionDelegation.test.ts > N-MAXLINES-MINEFIELD-3 hermetic delegation & extracted modules > CronService + cronActionExecutor + cronJobLoader > delegates CronService.loadJobsFromDatabase and reconcileJobsFromDatabase to cronJobLoader
+   AssertionError: expected true to be false // Object.is equality
+   - Expected
+   + Received
+   - false
+   + true
+    ❯ tests/unit/host/maxlinesExtractionDelegation.test.ts:678:54
+
+   Test Files  1 failed (1)
+        Tests  1 failed | 8 passed (9)
+   MUT_RED_RC=1
+   RESTORE_EXACT_MATCH=OK
+   ```
+
+Restored green verification:
+```text
+ ✓ tests/unit/host/maxlinesExtractionDelegation.test.ts (9 tests) 85ms
+ Test Files  1 passed (1)
+      Tests  9 passed (9)
+FINAL_GREEN_RC=0
+```
+
+### Rework r1 Verification Summary
+
+- `npx vitest run tests/unit/host/maxlinesExtractionDelegation.test.ts`: **1 passed (1), 9 passed (9), 0 failed, 0 skipped**.
+- `npx eslint tests/unit/host/maxlinesExtractionDelegation.test.ts`: **0 errors, 0 warnings**.
+- `node scripts/tsc-tests-ratchet.mjs`: `tests+scripts TypeScript errors current=0 baseline=0 delta=0 ✓ 等于基线，通过（未新增）`.
+- `npm run typecheck`: PASS (0 errors). CI typecheck on final HEAD: pending (will run after push to PR #5436).
+- `gates:fast` contract verification (`selectTests` + `validateFiles` + `validateReport` with `tests/unit/host/maxlinesExtractionDelegation.test.ts` registering all 10 changed source paths):
+  - `SELECT_TESTS_OK {"files":["tests/renderer/stores/swarmStore.test.ts","tests/unit/agentEventSchemas.test.ts","tests/unit/host/maxlinesExtractionDelegation.test.ts","tests/unit/security/commandSafety.relativeDelete.test.ts"],"matchedRules":[],"packages":[],"testsTypecheck":true}`
+  - `VALIDATE_REPORT_OK {"files":4,"tests":72,"passed":72,"hash":"e63710f184d1d4695bd2b23f4398abfff096aade87ad1f4e7aca2a06a434dc2a"}`
+- `npm run gates:fast`: still blocked in Linux cloud sandbox by missing external private archive `../code-agent-private-archive/eval` (`✗ gates:fast FAILED: FAIL: private inputs missing. receipt=b1502a1b-ce82-42b0-afca-d9d583ea1478`).
+- Ratchets re-verified green: `host-chinese-error-ratchet` (146/146), `attention-budget-ratchet` (86/86, 103/103), `host-user-copy-cjk-ratchet` (258/258, 1280/1280), `check:snapshot-replay-sync` (0 sensitive changes), `shared-host-boundary` (0 violations), `user-visible-leak` (0 baseline hits), `check-provider-symmetry.sh` (OK), `shell-fail-loud-lint` (0/0), `check-no-direct-app-exec` (0 outside whitelist), `check-prompt-version-bump.sh` (OK).
+- Line counts re-verified unchanged: `TaskManager.ts` `893`, `agentOrchestrator.ts` `845`, `cronService.ts` `826`; all 7 extracted modules `65`–`157` effective lines.
+
+证据档位：static-contract + hermetic-protocol
+（纯重构与受控依赖单元测试，未涉及真实外部 LLM / 网络 / 原生桌面进程；全量 CI 套件随 PR #5436 在 GitHub Actions 运行。）
