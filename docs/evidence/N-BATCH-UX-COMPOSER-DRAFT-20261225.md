@@ -90,3 +90,76 @@ Additional check summaries:
 The host lease lasts 120 seconds, and the renderer renews it every 20 seconds while an open chat is blank. Session storage keeps the window identifier across a refresh, using the existing renderer ID generator for the initial value. Automatic reuse requires the host's positive response. Direct sidebar navigation remains available.
 
 证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime (Cloud Chromium with fixtures)
+
+## Rework r1 (2026-12-26)
+
+I1 accepted. The starting PR tip was ecffc171bcc46d9620b061f4b17475597df73aeb. The fresh Cloud checkout had no additional edits. Commit db021cc34 changes the resume path in useComposerDraftPersistence. A queued edit suspends writes and clears the in-memory older list. On exit the previous composer key now supplies the unclaimed entries even if a reference, file or new text remains. The existing scheduling and switch paths retain those entries behind new content. I checked the mount, adoption, unmount, send and session-switch paths for the same omission. No changes to IPC, shared contracts, strings or queued edit entry in r1.
+
+## 反向变异
+
+The five original controls and raw failures are under ⑨ above. For I1 I saved the original hook as a backup, added the ChatInput test, ran against the unmodified hook, then copied the backup back before applying the fix. Command was `npx vitest run tests/renderer/components/chatInput.queuedEditRetract.test.tsx -t 'keeps the idle draft'`.
+
+```text
+ FAIL  tests/renderer/components/chatInput.queuedEditRetract.test.tsx > ChatInput queued edits > keeps the idle draft behind a reference left after a queued save
+AssertionError: expected [ '' ] to deeply equal [ '', 'Continue planning' ]
+
+- Expected
++ Received
+
+  [
+    "",
+-   "Continue planning",
+  ]
+
+ Test Files  1 failed (1)
+      Tests  1 failed | 50 skipped (51)
+```
+
+After the fix, `npx vitest run tests/renderer/components/chatInput.queuedEditRetract.test.tsx tests/renderer/components/chatInput.composerDraft.test.tsx` exercised the debounced write, remount and selection of the older entry. It restored both “Continue planning” and “Planning chat”. The existing late-file test also verifies the saved draft list contains the newly added file and the idle message. All prior expectations remain.
+
+```text
+ Test Files  2 passed (2)
+      Tests  147 passed (147)
+```
+
+## 验收条件对照
+
+The original verbatim criteria and receipts above still apply. For r1, the browser command below ran against the web build with installed Chromium 156 via temporary Playwright executable links and video disabled.
+
+```sh
+npm run verify:browser-runtime
+npm run test:e2e:new-session -- tests/e2e/composer-shift-enter.spec.ts --grep 'routes immediate|conversation-only|delayed upload|blank chat claims|five refreshes'
+```
+
+| Item | Result and evidence |
+| --- | --- |
+| ① | Chromium rewind and undo with unsent text and file passed. Refresh and bilingual dogfood receipts pending. |
+| ② | Composer draft tests passed for both reference kinds. I1 restored a referenced entry after queued save. Live output creation and request receipt pending. |
+| ③ | Three real-key Chromium cases passed, including zero delay. |
+| ④ | Two-context isolation passed with fixtures. Live sends and both database rows pending. |
+| ⑤ | Separate context and same-context page passed. Store suite passed. Welcome and old-chat live paths pending. |
+| ⑥ | Repeated refresh and New task passed on Playwright retry. First attempt lost a response body during navigation. Original row and expiry coverage above. |
+| ⑦ | Delayed-upload Chromium case and all 51 queued-edit tests passed. See I1 for new storage assertions. Live queued row still pending. |
+| ⑧ | Focused suites, store and IPC checks below. No weakened assertions. |
+| ⑨ | Original five controls above plus I1 red and green here. |
+| ⑩ | No dogfood closure claim. The Cloud runs use fixture data. |
+
+## Acceptance self-check
+
+- `npm run typecheck` exited 0. `npx eslint` on the two changed TypeScript files exited 0.
+- `node scripts/check-design-system.mjs` printed `✓ 设计系统门通过`.
+- `node scripts/check-copy.mjs` printed `[check-copy] ✓ 文案门通过`.
+- `node scripts/host-chinese-error-ratchet.mjs` printed `[host-chinese-error-ratchet] ✓ 等于基线，通过（未新增）`.
+- `npx vitest run tests/renderer/stores` printed `Test Files  105 passed (105)` and `Tests  798 passed (798)`.
+- `npx vitest run tests/unit/ipc` printed `Test Files  146 passed (146)` and `Tests  1565 passed | 6 skipped (1571)`.
+- Browser diagnostics exited 0. After `npm rebuild node-pty` resolved a missing native binary, `npm run test:swarm:e2e` reported `3 failed` and `11 passed (18.4m)`. Both wheel timing variants passed on the fresh run. Approval screenshot comparisons remained different by 5578 light and 5096 dark pixels. No baselines changed. An additional new-session smoke case timed out with the initialization dialog intercepting its click.
+- The focused command above exited 0 with `1 flaky` and `6 passed (4.8m)`. The repeated-reload case reported `Error: page.waitForResponse: response.json: Protocol error (Network.getResponseBody): No resource with given identifier found` before passing on retry.
+- `npm run gates:fast` on db021cc34 stopped at the private input check. `✗ gates:fast FAILED: FAIL: private inputs missing. receipt=3b5819ab-ec19-49c7-8b39-1146c1063915`
+- `npx vitest run tests/renderer/components --reporter=default` reported `Test Files  4 failed | 1181 passed (1185)` and `Tests  3 failed | 13886 passed | 7 skipped (13896)`. The failures were a sidebar setup timeout, a missing sales.csv button, two scroll calls instead of three, and an empty model read list. The two focused files passed here too.
+- `npx vitest run tests/renderer/components/{sidebarSessionItem.cronRunStatusLine,chatInput.attachmentDedupe,chatSearchJumpLanding,teamRecordPanel}.test.tsx --maxWorkers=1` then reported `Test Files  4 passed (4)` and `Tests  71 passed (71)`.
+
+## 任务书缺什么、我假设了什么
+
+The rework request limits code changes to I1. I used the permitted task-specific Playwright script for the affected interaction checks. The broader screenshot comparisons and setup-dialog smoke case remain open for CI. The Cloud exception applies to the missing sibling code-agent-private-archive/eval inputs. The existing PR stays in draft. The Cloud instructions supersede mini delivery commands. Fleet-console, its recipes, fixture and the dogfood selector were unavailable. There were no live approval cards, decisions or receipts to report. No new live screenshots or database rows were obtained. Browser results apply to fixtures only.
+
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime (fixture-backed Chromium)
