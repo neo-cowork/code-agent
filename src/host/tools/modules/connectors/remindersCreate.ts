@@ -155,13 +155,15 @@ function buildRemindersCreateFailureResult(
   ctx: ToolContext,
   code?: AppleScriptFailureCode,
   unconfirmed = false,
+  userMessageOverride?: string,
 ): ToolResult<string> {
   const locale = getHostUiLocale();
   const { separator, reminders: copy, appleScriptFailure } = getHostConnectorCopy(locale);
   const name = `${copy.createFailed}${separator}${String(args.title)}`;
-  const userMessage = locale === 'en'
-    ? (unconfirmed ? copy.unconfirmed : appleScriptFailureForDisplay(undefined, 'Reminders', appleScriptFailure, code))
-    : undefined;
+  const userMessage = userMessageOverride
+    ?? (locale === 'en'
+      ? (unconfirmed ? copy.unconfirmed : appleScriptFailureForDisplay(undefined, 'Reminders', appleScriptFailure, code))
+      : undefined);
   return {
     ok: false,
     error: failure,
@@ -208,6 +210,44 @@ function matchesExpectedReminder(item: CreatedReminder, args: Record<string, unk
   return true;
 }
 
+function findPartialReminder(
+  items: CreatedReminder[],
+  args: Record<string, unknown>,
+  copy: ReturnType<typeof getHostConnectorCopy>['reminders'],
+): { item: CreatedReminder; reasons: string[] } | undefined {
+  const expectedTitle = normalizeSanitizedReminderText(args.title);
+  if (!expectedTitle) return undefined;
+  const expectedNotes = normalizeSanitizedReminderText(args.notes);
+  const candidates: Array<{ item: CreatedReminder; reasons: string[]; missingField: boolean }> = [];
+  for (const item of items) {
+    if (item.completed) continue;
+    if (normalizeSanitizedReminderText(item.title) !== expectedTitle) continue;
+    const reasons: string[] = [];
+    let missingField = false;
+    if (expectedNotes !== '') {
+      const actualNotes = normalizeSanitizedReminderText(item.notes);
+      if (actualNotes === '') {
+        reasons.push(copy.partialMissingNotes);
+        missingField = true;
+      } else if (actualNotes !== expectedNotes) {
+        reasons.push(copy.partialNotesMismatch);
+      }
+    }
+    if (typeof args.remind_at_ms === 'number' && Number.isFinite(args.remind_at_ms)) {
+      if (typeof item.remindAtMs !== 'number' || !Number.isFinite(item.remindAtMs)) {
+        reasons.push(copy.partialMissingTime);
+        missingField = true;
+      } else if (Math.abs(item.remindAtMs - args.remind_at_ms) > REMIND_AT_TOLERANCE_MS) {
+        reasons.push(copy.partialTimeMismatch);
+      }
+    }
+    if (reasons.length > 0) {
+      candidates.push({ item, reasons, missingField });
+    }
+  }
+  return candidates.find((candidate) => candidate.missingField) ?? candidates[0];
+}
+
 async function executeRemindersCreate(
   args: Record<string, unknown>,
   ctx: ToolContext,
@@ -249,7 +289,7 @@ async function executeRemindersCreate(
       return buildRemindersCreateFailureResult(failure, args, ctx, connectorNotFoundCode(error));
     }
 
-    const described = describeAppleScriptFailure('Reminders', error);
+    const described = describeAppleScriptFailure('Reminders', error, { timeoutContext: 'write' });
     ctx.logger.warn('reminders_create osascript failed', {
       connector: 'reminders',
       code: described.code,
@@ -283,9 +323,24 @@ async function executeRemindersCreate(
       return buildRemindersCreateSuccessResult(matched, args, ctx, true);
     }
 
+    const { reminders: copy } = getHostConnectorCopy(getHostUiLocale());
+    const partial = findPartialReminder(items, args, copy);
+    if (partial) {
+      const partialList = partial.item.list || String(args.list ?? '');
+      const partialMessage = copy.partialCreated(partialList, partial.item.title, partial.reasons);
+      const failure = `${described.message} ${partialMessage} ${NO_BASH_NO_RETRY_GUIDANCE}`;
+      return buildRemindersCreateFailureResult(failure, args, ctx, described.code, true, partialMessage);
+    }
+
     if (items.length >= RECONCILE_LIMIT) {
       const failure = `${described.message} Creation could not be confirmed because the list returned ${RECONCILE_LIMIT} reminders (may be truncated); do not retry blindly, ask the user to check the Reminders list. ${NO_BASH_NO_RETRY_GUIDANCE}`;
       return buildRemindersCreateFailureResult(failure, args, ctx, described.code, true);
+    }
+
+    if (described.code === 'timeout') {
+      const uncertainMessage = copy.uncertainCreated;
+      const failure = `${described.message} ${uncertainMessage} ${NO_BASH_NO_RETRY_GUIDANCE}`;
+      return buildRemindersCreateFailureResult(failure, args, ctx, described.code, true, uncertainMessage);
     }
 
     const failure = `${described.message} Nothing was created. ${NO_BASH_RETRY_ONCE_GUIDANCE}`;
