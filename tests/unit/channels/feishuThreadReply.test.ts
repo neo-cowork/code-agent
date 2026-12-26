@@ -4,6 +4,7 @@ import * as path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { ChannelAgentBridge } from '../../../src/host/channels/channelAgentBridge';
 import { ChannelManager } from '../../../src/host/channels/channelManager';
+import type { FeishuChannel } from '../../../src/host/channels/feishu/feishuChannel';
 import type { ConfigService } from '../../../src/host/services/core/configService';
 import type { ChannelMessage } from '../../../src/shared/contract/channel';
 import type { ToolContext } from '../../../src/host/protocol/tools';
@@ -293,6 +294,21 @@ describe('Feishu thread-aware outbound routing', () => {
     expect(keys[1]).toBe(keys[0]);
     expect(keys[2]).not.toBe(keys[0]);
     expect(sdkMocks[route === 'reply' ? 'create' : 'reply']).not.toHaveBeenCalled();
+  });
+
+  it('deduplicates a timed-out card and reports it as uncertain when the retry times out too', async () => {
+    const accountId = await addConnectedAccount('feishu');
+    const channel = ChannelManager.getInstance().getActiveChannel(accountId) as FeishuChannel;
+
+    const delivered = mockRemoteDelivery(sdkMocks.create, false);
+    await expect(channel.sendCard('oc_group', 'Approve this step?'))
+      .resolves.toEqual({ success: true, messageId: 'om_delivered_1' });
+    expect(delivered.size).toBe(1);
+
+    const lost = mockRemoteDelivery(sdkMocks.create, true);
+    await expect(channel.sendCard('oc_group', 'Approve this step?'))
+      .resolves.toMatchObject({ success: false, outcomeUnknown: true });
+    expect(lost.size).toBe(1);
   });
 
   it('reports uncertain delivery to reply_to_event when both responses time out after one remote delivery', async () => {
