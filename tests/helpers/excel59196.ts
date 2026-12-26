@@ -9,7 +9,8 @@ import { loadTestSuite } from '../../src/host/testing/testCaseLoader';
 import type { AgentFactory } from '../../src/host/testing/testRunnerAgentInterface';
 
 type IndexFunction = (range: unknown[][], row: number, column?: number) => unknown;
-const calculate = createRequire(import.meta.url)('xlsx-calc') as {
+const require = createRequire(import.meta.url);
+const calculate = require('xlsx-calc') as {
   (workbook: XLSX.WorkBook): void;
   xlsx_Fx: { INDEX: IndexFunction };
   set_fx(name: string, evaluate: IndexFunction): void;

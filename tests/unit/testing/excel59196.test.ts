@@ -3,7 +3,7 @@ import path from 'node:path';
 import ExcelJS from 'exceljs';
 import { describe, expect, it } from 'vitest';
 import { loadTestSuite } from '../../../src/host/testing/testCaseLoader';
-import { runExcel59196 } from '../../../benchmarks/excel-benchmark/excel59196';
+import { runExcel59196 } from '../../helpers/excel59196';
 import type { AgentFactory } from '../../../src/host/testing/testRunnerAgentInterface';
 
 const root = path.resolve(__dirname, '../../..');
