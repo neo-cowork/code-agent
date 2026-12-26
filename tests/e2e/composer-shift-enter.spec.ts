@@ -309,3 +309,32 @@ test('blank chat claims isolate a second context and a second page across reload
     await otherContext.close();
   }
 });
+
+test('five refreshes and five New task clicks keep one blank chat', async ({ page }) => {
+  test.setTimeout(120_000);
+  await openComposer(page, false);
+  const id = await page.evaluate(() => sessionStorage.getItem('neo:last-viewed-session'));
+  expect(id).toBeTruthy();
+  let creates = 0;
+  page.on('request', (request) => {
+    if (request.url().endsWith('/api/domain/session/create')) creates += 1;
+  });
+  const waitForClaim = () => page.waitForResponse(async (response) =>
+    response.url().endsWith('/api/domain/session/claimBlankSession')
+    && response.request().postDataJSON()?.sessionId === id
+    && (await response.json() as { data?: boolean }).data === true);
+  for (let i = 0; i < 5; i += 1) {
+    const claim = waitForClaim();
+    await page.reload();
+    await claim;
+    await expect(page.getByTestId('chat-welcome-title')).toBeVisible();
+  }
+  for (let i = 0; i < 5; i += 1) {
+    const claim = waitForClaim();
+    await page.getByRole('button', { name: /^(新任务|New task)/ }).click();
+    await claim;
+    await expect(page.getByRole('button', { name: /^(新任务|New task)/ })).toBeEnabled();
+  }
+  expect(creates).toBe(0);
+  expect(await page.evaluate(() => sessionStorage.getItem('neo:last-viewed-session'))).toBe(id);
+});
