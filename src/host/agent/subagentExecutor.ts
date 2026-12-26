@@ -95,6 +95,7 @@ import {
 } from './subagentProtocolContext';
 import { startSubagentLifecycle } from './subagentLifecycleHooks';
 import { SubagentDoomLoopGuard } from './subagentDoomLoopGuard';
+import { resolveSpawnDisplayArgs } from './spawnDisplayNamePolicy';
 import { createSubagentTurnObservability } from './subagentTurnTrace';
 import { buildStepCapConclusion } from './subagentStepCapConclusion';
 import { noteSubagentLiveProgress } from './backgroundSubagentLiveProgress';
@@ -756,14 +757,16 @@ export class SubagentExecutor {
             steps = markSubagentToolOutcome(noteSubagentToolCall(steps, call), call.id, 'notRun');
           };
           const assistantToolCalls: ToolCall[] = response.toolCalls.map(
-            ({ guiTakeoverDisclosure: _disclosure, ...toolCall }) => toolCall,
+            ({ guiTakeoverDisclosure: _disclosure, ...toolCall }) => ({
+              ...toolCall,
+              arguments: resolveSpawnDisplayArgs(toolCall.name, toolCall.arguments, context.spawnNamingUserPrompt),
+            }),
           );
+          const callSummary = assistantToolCalls.map((tc) => `Calling ${tc.name}(${JSON.stringify(tc.arguments)})`).join('\n');
           pushObservabilityMessage({
             id: generateMessageId(),
             role: 'assistant',
-            content: response.toolCalls
-              .map((tc) => `Calling ${tc.name}(${JSON.stringify(tc.arguments)})`)
-              .join('\n'),
+            content: callSummary,
             toolCalls: assistantToolCalls,
             timestamp: Date.now(),
           });
@@ -933,6 +936,7 @@ export class SubagentExecutor {
                   runId: executionRunId,
                   sessionId: context.sessionId,
                   sourceMessageId: context.sourceMessageId,
+                  spawnNamingUserPrompt: context.spawnNamingUserPrompt,
                   agentId: executionAgentId,
                   spawnDepth: context.spawnDepth,
                   spawnMaxDepth: context.spawnMaxDepth,
@@ -1050,9 +1054,7 @@ export class SubagentExecutor {
           // Add tool results to messages
           messages.push(createRuntimeMessage({
             role: 'assistant',
-            content: response.toolCalls
-              .map((tc) => `Calling ${tc.name}(${JSON.stringify(tc.arguments)})`)
-              .join('\n'),
+            content: callSummary,
             toolCalls: assistantToolCalls,
             observation: buildObservation(
               'tool_result',
@@ -1091,12 +1093,7 @@ export class SubagentExecutor {
             timestamp: Date.now(),
           });
           emitContextSnapshot();
-          persistTelemetryTurn(
-            response.toolCalls
-              .map((tc) => `Calling ${tc.name}(${JSON.stringify(tc.arguments)})`)
-              .join('\n'),
-            response.thinking,
-          );
+          persistTelemetryTurn(callSummary, response.thinking);
 
           continue;
         }
