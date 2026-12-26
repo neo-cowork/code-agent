@@ -202,3 +202,141 @@ npx vitest run --maxWorkers=2 $(git ls-files tests/renderer/components | grep -E
 - The latest build instructions bind evidence to the pushed commit in the collector. No self-referential completion marker is included.
 
 证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime
+
+## Rework r2 (2026-12-26)
+
+Started at the fetched PR #5399 tip `a79837f9838f3131147d0e43fb4a77f0fbf6f2c3`. The initial fetch of `origin/main` returned `397d6468ec7f653fdb098912a0ecb19976e659f2`. No merge or rebase. Earlier results above remain historical.
+
+### 验收条件对照
+
+① and ⑤ pass for the original bilingual morning-triage cards and the additional G1/G2 paths. The three-file Vitest run below checks pending and saved rendering for morning triage. The row tests cover every generated template in both languages, compare the saved action summary and exercise edited goals. The six images below show the actual pending cards.
+
+② FB-6173 still reproduces on this main in the shared CLI reporting only. I read the JSON with `git show origin/main:scripts/ci/renderer-cjk-expanded-baseline.json` and summed `count ?? 1` by status. The 403 todo keys represent 413 occurrences and 30 exempt keys represent 30 occurrences. The JSON matches this branch. In `git diff origin/main HEAD -- scripts/ci/renderer-cjk-expanded-ratchet.mjs`, main omits status in the stale diagnostic and has no removal breakdown. The existing PR counts dropped occurrences by entry status, including reductions to a nonzero count. Retained the fix and fixture unchanged.
+
+③ and ④ are covered by the local checks and backup experiment below. No execution prompt, host tag, approval input or model-visible behavior changed.
+
+## Siblings
+
+Both PendingRoutineRestate and SavedRoutineRestate use buildSavedRoutineRestateRows. To let types.ts use the same matcher without importing its own consumer cronTemplates.ts, I extracted getCronTemplateRestateSummary to cronTemplateSummary.ts. For Feishu, the saved externalWatch configuration supplies the inputs to the existing zh/en prompt builders. Only a complete match after trimming selects the UI-language copy. Missing or inconsistent watch data and custom instructions keep the goal with the existing credential redaction.
+
+| Template or surface | Result | Reason |
+| --- | --- | --- |
+| morning-triage | Fixed | Both languages and role variants use the short summary. Earlier read-only wording still matches. |
+| feishu-calendar-conflict | Fixed | Rebuild with calendarId. Describe only new overlaps today. |
+| feishu-table-change | Fixed | Rebuild with baseAppToken and tableId. Describe added or changed rows without printing identifiers. |
+| daily-lookahead | Not affected | Ordinary request for upcoming events, conflicts and preparation. |
+| daily-review | Not affected | Plain request about progress and blockers. |
+| weekly-review | Not affected | Plain request about this week and next week. |
+| web-change-watch | Not affected | The requested URL and change criteria are user-facing. No internal fields or tags. |
+| group-listen | Not affected | The task is the user's own text. |
+| CronJobDetail and TimeCapabilityPanel | Fixed | Both use formatActionSummary. The explicit expandable read-only brief in detail retains the redacted instructions so the user can inspect sending, drafting and calendar restrictions. |
+| CronAgentActionFields | Not covered by summary replacement | The editable instructions must show the actual goal for review and changes. |
+| CronFeaturedTemplates and the template picker | Not affected | They display localized template metadata. Prompt comparisons identify existing jobs. |
+| CronPreapprovalReview and usePendingRoutineGate | Not affected | Send the actual instructions for preapproval without rendering them as summary copy. |
+| Chat schedule confirmation | Not covered | Separate chat proposals. The automation cards override the generic what row. The sibling-owned chat and scheduling files are unchanged. |
+
+## Screenshot self-check
+
+Headless system Chromium at 1440 × 960 on the local web build with renderer hot updates disabled. I set the test UI language through /api/settings before navigation. In each language I opened Automation from the sidebar and chose featured morning triage, or New → From a template → Feishu calendar or table → Create task. Used synthetic inputs `team-calendar`, `example-base` and `tblExample`. Playwright asserted the localized what row and checked the full pending card for the forbidden tokens before capturing its bounds. Stopped before confirmation. No Feishu access or schedule execution was needed.
+
+| Image | Visible assertion | Visual inspection |
+| --- | --- | --- |
+| [zh morning](cron-5399/zh-morning.png) | 查看昨晚以来的未读邮件、即时消息和日历变动，按轻重缓急整理。 | No English, internal names or markup. |
+| [zh calendar](cron-5399/zh-calendar.png) | 检查今天的飞书日程，只在出现新的时间冲突时提醒我。 | No English, internal names or markup. |
+| [zh table](cron-5399/zh-table.png) | 对比上次检查的结果，提醒我飞书多维表格中新增或修改的行。 | No English, internal names or markup. |
+| [en morning](cron-5399/en-morning.png) | Unread emails, chat messages and calendar changes since last night, grouped by urgency. | Two lines, no internal names, markup or mixed language. |
+| [en calendar](cron-5399/en-calendar.png) | Only new scheduling conflicts today. | Feishu is the product name. No identifiers or markup. |
+| [en table](cron-5399/en-table.png) | Added or changed rows since the previous check. | No token, table ID, tool name or markup. |
+
+All six show the edit and save controls. The Feishu notification row still uses the general completion or exception fallback. The specific change criterion appears in the what row.
+
+### 反向变异
+
+Before changing production code, `npx vitest run --maxWorkers=2 tests/renderer/components/cronSavedRoutineRows.test.ts` with the new tests produced these lines.
+
+```text
+ FAIL  tests/renderer/components/cronSavedRoutineRows.test.ts > template summaries > feishu-calendar-conflict hides internal instructions (zh)
+AssertionError: expected '请用飞书日历工具查看日历 team-calendar 今天的日程。star…' not to match /<[^>]+>|\bIM\b|start_time|appTableRec…/
+ FAIL  tests/renderer/components/cronSavedRoutineRows.test.ts > template summaries > feishu-calendar-conflict hides internal instructions (en)
+AssertionError: expected 'Use the Feishu calendar tools to chec…' not to match /<[^>]+>|\bIM\b|start_time|appTableRec…/
+ FAIL  tests/renderer/components/cronSavedRoutineRows.test.ts > template summaries > feishu-table-change hides internal instructions (zh)
+AssertionError: expected '请用飞书多维表格的记录搜索工具（appTableRecord.search…' not to match /<[^>]+>|\bIM\b|start_time|appTableRec…/
+ FAIL  tests/renderer/components/cronSavedRoutineRows.test.ts > template summaries > feishu-table-change hides internal instructions (en)
+AssertionError: expected 'Use the Feishu base record search too…' not to match /<[^>]+>|\bIM\b|start_time|appTableRec…/
+ Test Files  1 failed (1)
+      Tests  8 failed | 42 passed (50)
+```
+
+I copied cronTemplateSummary.ts to a backup and temporarily returned undefined for agent actions to restore the raw prompt fallback. Then I restored the file with cp, verified it with cmp and repeated the identical command.
+
+```text
+npx vitest run --maxWorkers=2 tests/renderer/components/cronSavedRoutineRows.test.ts tests/renderer/components/cronSavedRoutineRestateView.test.tsx tests/unit/cron/cronTemplatesEn.test.ts
+ FAIL  tests/renderer/components/cronSavedRoutineRestateView.test.tsx > morning-triage restate cards > shows plain-language intent before and after saving (zh)
+AssertionError: expected '请汇总我从昨晚到现在的未读邮件、即时消息和日历变动，给我一份晨间分诊。先盘…' to be '查看昨晚以来的未读邮件、即时消息和日历变动，按轻重缓急整理。' // Object.is equality
+ FAIL  tests/renderer/components/cronSavedRoutineRestateView.test.tsx > morning-triage restate cards > shows plain-language intent before and after saving (en)
+AssertionError: expected 'Please give me a morning triage of my…' to be 'Review unread emails, chat messages, …' // Object.is equality
+ FAIL  tests/renderer/components/cronSavedRoutineRows.test.ts > template summaries > feishu-calendar-conflict hides internal instructions (zh)
+AssertionError: expected '请用飞书日历工具查看日历 team-calendar 今天的日程。star…' not to match /<[^>]+>|\bIM\b|start_time|appTableRec…/
+ FAIL  tests/renderer/components/cronSavedRoutineRows.test.ts > template summaries > feishu-table-change hides internal instructions (en)
+AssertionError: expected 'Use the Feishu base record search too…' not to match /<[^>]+>|\bIM\b|start_time|appTableRec…/
+ Test Files  2 failed | 1 passed (3)
+      Tests  12 failed | 69 passed (81)
+ Test Files  3 passed (3)
+      Tests  81 passed (81)
+```
+
+### Acceptance self-check
+
+Local results after restoring the matcher, including the 81 passes above, total 163 passed, 0 failed and 0 skipped in five Vitest files.
+
+```text
+npm run typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+exit 0, no diagnostics
+
+npx vitest run --maxWorkers=2 --testTimeout=120000 tests/renderer/components/CronJobDetail.test.tsx tests/scripts/rendererCjkExpandedRatchet.test.ts
+ Test Files  2 passed (2)
+      Tests  82 passed (82)
+
+npx eslint $(git diff --cached --name-only)
+exit 0, no diagnostics on all seven staged TS/TSX files
+
+node scripts/check-design-system.mjs && node scripts/renderer-cjk-literal-ratchet.mjs && node scripts/attention-budget-ratchet.mjs && node scripts/check-copy.mjs
+✓ 设计系统门通过
+[renderer-cjk-literal-ratchet] 汇总：files=19/19 targets=110/110
+[renderer-cjk-literal-ratchet] ✓ 等于基线，通过（未新增）
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+[check-copy] ✓ 文案门通过
+
+npm run build:web
+  ✓ Web Server → dist/web/webServer.bundle.cjs (5041ms)
+npm run build:renderer
+✓ built in 10.41s
+npm run verify:browser-runtime -- --config tests/e2e/playwright.e2e.config.ts --channel chrome --require-system-chrome
+  - Chrome executable: /usr/bin/chromium
+CI=true E2E_WEB_PORT=15399 npx playwright test --config .reports/r2/playwright.config.ts tests/e2e/cronEditorFooterVisible.spec.ts --grep 'morning triage'
+  1 passed (18.3s)
+node .reports/r2/shots.cjs
+zh morning 查看昨晚以来的未读邮件、即时消息和日历变动，按轻重缓急整理。
+zh calendar 检查今天的飞书日程，只在出现新的时间冲突时提醒我。
+zh table 对比上次检查的结果，提醒我飞书多维表格中新增或修改的行。
+en morning Review unread emails, chat messages, and calendar changes since last night, then group them by urgency.
+en calendar Check today’s Feishu calendar and alert me only to new scheduling conflicts.
+en table Alert me to rows added or changed in the Feishu table since the last check.
+
+npm run gates:fast
+▶ gates:fast inputs
+✗ gates:fast FAILED: FAIL: private inputs missing. receipt=a6bd8196-f69d-4cb0-a3ae-99112149d6f3
+```
+
+Both parent-relative code-agent-private-archive/eval candidates in answerSide.ts are absent. The gate stopped at inputs. The remaining stages in this receipt did not run (provider, private, src-typecheck, shell, no-direct-app-exec, commit-checks, vitest, package-typechecks, tests-typecheck, shared-host-boundary, user-visible-leak). Separate checks above do not constitute a fast-gate pass. After the code commit, command lookup found no mq-gate.sh in PATH or the repo.
+
+**GitHub CI** is pending for r2 at evidence preparation. The earlier action download failure is documented above. No new failing CI command was supplied for these gaps. PR #5399 stays in draft for downstream checks.
+
+### 任务书缺什么、我假设了什么
+
+- Used the specific affected Playwright scenario plus six real-entry card checks. Temporary local configuration inherited the repository E2E settings and used the separately built loopback server with system Chromium. No browser download, external accounts, live model runs or full swarm suite.
+- The initial npm ci failed in ONNX setup with `getaddrinfo EAI_AGAIN api.nuget.org`. An early Vitest launch during installation found no Vite and ran no tests. Used the repository Cloud bootstrap with --ignore-scripts --replace-registry-host=always, separate vercel-api install, rebuild-native:system and npm rebuild node-pty.
+- The work order's Cloud delivery instructions take precedence over mini-only commands. The collector binds the evidence to the pushed head.
+
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime
