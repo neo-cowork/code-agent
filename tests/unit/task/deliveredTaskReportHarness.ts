@@ -58,10 +58,18 @@ export function persist(event: AgentEvent, primaryRunId?: string): Promise<void>
 }
 
 function recordReport(report: Report): void {
+  const index = messages.length;
   if (report === 'replied' || report === 'cut_off') add('assistant', 'The regional totals are saved.');
   if (report === 'partial') add('assistant', 'Part of this is missing.', { metadata: { taskOutcome: { status: 'partial', reason: 'missing part' } } });
   if (report === 'model_error') {
     add('assistant', '', { metadata: { agentError: { category: 'bad_request', rawMessage: 'HTTP 400', timestamp: Date.now() } } });
+  }
+  const reply = messages[index];
+  if (reply?.content) {
+    // The foreground orchestrator emits the saved reply on the main run, without a task id.
+    vi.mocked(manager.observeAgentEvents).mock.calls.forEach(([observe]) => {
+      observe(sessionId, { type: 'message', data: reply });
+    });
   }
 }
 

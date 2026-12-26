@@ -369,3 +369,101 @@ exit 0
 - ⑤「run-N.sse」编号：dump 也占编号，实际三次运行文件为 run-1 / run-3 / run-5，如实记录。
 - 返工说明要求「合法静默」测试：按设计依据，完成任务一律必报，故以「失败且未发出动作」作为合法静默场景。
 - 本轮只改测试文件，按「有新改动才重复可选检查」只重跑 tests/unit/services 目录，agent/task/scripts 目录交给队列与 CI。
+
+## Rework r2 (2026-12-26)
+
+### G1 and acceptance coverage
+
+Started at 902d8dc9ff2e4d5ec3ebf08820b1e8447f6d6c59 on PR #5406. `git merge origin/main` produced 261e33974 with second parent c28f957913. `git merge-base --is-ancestor origin/main HEAD` exited 0.
+
+For ①–②, the harness now sends the exact visible assistant row recorded by `recordReport` to the observers as a main-run `message` without a task ID. The previous fixture wrote only to history, so the wake observer saw silence and delivered the card summary too. The production path persists and emits the reply in `messageProcessor.ts` (lines 628 and 813). Indexing the first new row avoids replaying an earlier reply for no output. Empty error rows produce no visible report. No assertion, expected list, skip, host fallback, prompt, or browser lane changed in r2.
+
+③ and ④–⑦ retain the collector-accepted results above. The only r2 code edit is in the test harness, so no new model run, Playwright interaction, permission decision, or prompt recording applies. The lane regression range is the earlier tests/scripts run and the pending Swarm CI script job. Cloud replaces mini-only focus and delivery commands.
+
+### Previous Swarm CI failure
+
+[Shard 6/6](https://github.com/neo-cowork/code-agent/actions/runs/51940680720/job/160590793877) failed on the previous PR tip. Command from the workflow with the shard expanded, counts from the collector.
+
+```sh
+node scripts/ci/vitest-with-flake-ledger.mjs --job "Unit + renderer vitest shard 6" -- npx vitest run tests/unit tests/renderer \
+  tests/shared tests/agent tests/main tests/wrappers tests/services tests/channels \
+  tests/tools tests/web tests/artifacts tests/utils tests/integration \
+  --shard=6/6 --retry=1 \
+  --exclude 'tests/unit/tools/modules/network/webSearch.test.ts' \
+  --exclude 'tests/unit/agent/goalVerifyGate.test.ts' \
+  --exclude 'tests/unit/permissions/writebackEdit.test.ts' \
+  --exclude 'tests/unit/runtime/runtimeAssetStatus.test.ts' \
+  --exclude 'tests/unit/security/commandSafety.approvalDecisionGaps.test.ts' \
+  --exclude 'tests/integration/delegate-reminders/delegateRemindersCreateFaultInjection.test.ts' \
+  --exclude 'tests/integration/sandbox/bubblewrapWrap.test.ts'
+```
+```text
+Tests  6 failed | 13289 passed | 82 skipped (13377)
+```
+
+### Local negative control for G1
+
+Ran the same command on the merged tree before editing and after restoring the corrected harness from a backup copy.
+
+```sh
+npx vitest run tests/unit/task/deliveredTaskReportFailure.test.ts tests/unit/services/foregroundWakeFallback.test.ts
+```
+
+Merged tree without the event
+
+```text
+ FAIL  tests/unit/task/deliveredTaskReportFailure.test.ts > the failed report leaves one note and no second warning about a delivered file > the user gives only the file name, and the task saves the file in a folder > two tasks share the request, and the last report fails > both files are there, with lists: completed after a no_output report
+ FAIL  tests/unit/task/deliveredTaskReportFailure.test.ts > the failed report leaves one note and no second warning about a delivered file > the user gives only the file name, and the task saves the file in a folder > two tasks share the request, and the last report fails > both files are there, with lists: completed after a model_error report
+ FAIL  tests/unit/task/deliveredTaskReportFailure.test.ts > the failed report leaves one note and no second warning about a delivered file > the user gives only the file name, and the task saves the file in a folder > two tasks share the request, and the last report fails > both files are there, without lists: completed after a no_output report
+ FAIL  tests/unit/task/deliveredTaskReportFailure.test.ts > the failed report leaves one note and no second warning about a delivered file > the user gives only the file name, and the task saves the file in a folder > two tasks share the request, and the last report fails > both files are there, without lists: completed after a model_error report
+ FAIL  tests/unit/task/deliveredTaskReportFailure.test.ts > the failed report leaves one note and no second warning about a delivered file > the user gives only the file name, and the task saves the file in a folder > a task of another request saved a file of that name > the later one does not make up for the missing file: stays failed
+ FAIL  tests/unit/task/deliveredTaskReportFailure.test.ts > the failed report leaves one note and no second warning about a delivered file > the user gives only the file name, and the task saves the file in a folder > a task of another request saved a file of that name > the earlier one does not make up for the missing file: stays failed
+AssertionError: expected [ …(2) ] to deeply equal [ 'The regional totals are saved.' ]
+
+- Expected
++ Received
+
+  [
+    "The regional totals are saved.",
++   "Regional totals saved.",
+  ]
+ Test Files  1 failed | 1 passed (2)
+      Tests  6 failed | 295 passed (301)
+```
+
+Restored harness with event
+
+```text
+ Test Files  2 passed (2)
+      Tests  301 passed (301)
+```
+
+### R2 local results and acceptance self-check
+
+The full task directory includes all three harness consumers. The two service suites cover the wake contracts and fallback. The pair above overlaps this run.
+
+```text
+npx vitest run tests/unit/task tests/unit/services/foregroundWake.test.ts tests/unit/services/foregroundWakeFallback.test.ts
+ Test Files  45 passed (45)
+      Tests  2288 passed (2288)
+npm run typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+exit 0
+npx eslint tests/unit/task/deliveredTaskReportHarness.ts
+exit 0
+node scripts/tsc-tests-ratchet.mjs
+[tsc-tests-ratchet] tests+scripts TypeScript errors current=0 baseline=0 delta=0
+node scripts/host-chinese-error-ratchet.mjs
+[host-chinese-error-ratchet] ✓ 等于基线，通过（未新增）
+node scripts/attention-budget-ratchet.mjs
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+npm run -s check:snapshot-replay-sync
+[snapshot-replay-sync-gate] ✓ 快照基线与模型可见行为面同步（base=c28f957913，敏感变更 0 个，快照变更 0 个（渲染 0，持久 0），用例 8 条，三层旁路 write-file 齐全）
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/b1af60352df5ed5f63be897b995755d16e6429e8a22562b3720a9bc82ec8bc0b.json
+npm run gates:fast
+▶ gates:fast inputs
+✗ gates:fast FAILED: FAIL: private inputs missing. receipt=2cccafde-d490-4fc4-8eb7-85ac0a8d3cc2
+```
+
+Cloud lacks code-agent-private-archive/eval or a configured NEO_EVAL_ANSWERS_DIR. The input gate stopped before downstream checks. Keep #5406 in draft for provisioned checks. Swarm CI including full services coverage is pending at commit time. The queue owns prompt receipts. No manual receipt edits.
