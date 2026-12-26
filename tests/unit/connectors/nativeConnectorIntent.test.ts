@@ -165,6 +165,20 @@ describe('calendar agenda questions after prior calendar use (N-FIX-ENV-ASSIST-S
     })).toEqual([]);
   });
 
+  it.each([
+    '大后天我的安排？', '我明天的安排', '下周三的安排', '这个周末的行程', '12月28日的安排',
+    '明天和后天的安排', '周一到周五的会议', '今天的会议安排', '明天有什么安排吗', '明天忙不忙呀',
+  ])('exposes only read tool calendar for the dated agenda phrase %s', (userText) => {
+    expect(getNativeConnectorToolNamesForIntent({ userText, priorMessages: priorByUserIntent })).toEqual(['calendar']);
+    expect(getNativeConnectorToolNamesForIntent({ userText, priorMessages: unrelatedTurn })).toEqual([]);
+  });
+
+  it.each(['安排明天的会议', '准备明天的会议', '总结一下昨天的会议', '明天的会议纪要', '那明天安排吧'])(
+    'does not treat %s as a dated agenda phrase', (userText) => {
+      expect(getNativeConnectorToolNamesForIntent({ userText, priorMessages: priorByUserIntent })).toEqual([]);
+    },
+  );
+
   it('never matches requests to arrange something and still respects allowedConnectorIds', () => {
     expect(getNativeConnectorToolNamesForIntent({
       userText: '帮我安排一下出差行李清单',

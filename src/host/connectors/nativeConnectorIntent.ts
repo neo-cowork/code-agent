@@ -62,8 +62,17 @@ const READ_CONTINUATION = /^(?:(?:ok(?:ay)?|yes|please)[,，! ]+)?(?:go ahead an
 // for a day/period. Only active after this chat has already used the calendar, and
 // only ever exposes the read-only `calendar` tool.
 const AGENDA_ARRANGE_ACTION_ZH_RE = /安排(?:一下|下|一个|个|好|份)/u;
-const AGENDA_TIME_ZH_RE = /今天|今日|明天|明日|后天|大后天|昨天|前天|本周|这周|下周|下下周|这星期|下星期|本月|这个月|下个月|星期[一二三四五六日天]|周[一二三四五六日天末]|礼拜[一二三四五六日天]|今早|明早|今晚|明晚|上午|下午|晚上|中午|傍晚|这几天|接下来几天|\d{1,2}\s*月\s*\d{1,2}\s*[日号]?|\d{1,2}\s*[号日]|\d+\s*天后/u;
+const AGENDA_TIME_ZH_RE = /今天|今日|明天|明日|后天|大后天|昨天|前天|本周|这周|下周|下下周|这星期|下星期|本月|这个月|下个月|(?:这个?|本|上个?|下{1,2}个?)?(?:星期[一二三四五六日天]|周[一二三四五六日天末]|礼拜[一二三四五六日天])|今早|明早|今晚|明晚|上午|下午|晚上|中午|傍晚|这几天|接下来几天|\d{1,2}\s*月\s*\d{1,2}\s*[日号]?|\d{1,2}\s*[号日]|\d+\s*天后/u;
 const AGENDA_QUERY_ZH_RE = /(?:有什么|有哪些|有没有|有啥|有几个?|有几场|排了什么|排了哪些|都有些什么|都有什么|都有哪些)[^，。,.;；\n]{0,6}(?:安排|事|事情|会|会议|活动|约会|预约|计划|行程)|(?:看(?:一下|看|下)|查(?:一下|查|下))[^，。,.;；\n]{0,10}(?:的)?(?:安排|行程|会议)|(?:的)?(?:安排|行程|会议)(?:是什么|有哪些|有什么|怎么排|多不多|满不满|吗)|有(?:会|会议|约会|预约)吗|忙不忙|很忙吗|忙吗|有空吗|有空没有|有没有空|有时间吗|有没有时间|空不空|空闲吗/u;
+
+// A whole utterance that is only a dated agenda noun phrase ("那大后天的安排呢"). Both ends are
+// anchored on purpose: with a verb in front ("安排明天的会议", "总结一下昨天的会议") it is not a
+// lookup. Clock times are not in the vocabulary, so "明天下午3点的会议" stays with follow-up carry.
+const AGENDA_NOUN_PHRASE_ZH_RE = new RegExp(
+  `^那?(?:我的?)?\\s*(?:${AGENDA_TIME_ZH_RE.source})(?:(?:\\s*[和到至])?\\s*(?:${AGENDA_TIME_ZH_RE.source})){0,2}\\s*(?:我?的\\s*)?(?:(?:会议|行程)?安排|行程|会议)[呢呀啊]?$`,
+  'u',
+);
+const AGENDA_QUERY_PARTICLE_ZH_RE = /^[呢呀啊吗]?$/u;
 
 const AGENDA_TIME_EN_RE = /\b(?:today|tomorrow|tonight|yesterday|the\s+day\s+after\s+tomorrow|in\s+(?:\d+|one|two|three|four|five|six|seven)\s+days?|this\s+(?:morning|afternoon|evening|week|weekend|month)|next\s+(?:week|weekend|month|monday|tuesday|wednesday|thursday|friday|saturday|sunday)|(?:monday|tuesday|wednesday|thursday|friday|saturday|sunday)|(?:jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|jun(?:e)?|jul(?:y)?|aug(?:ust)?|sep(?:t(?:ember)?)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\s+\d{1,2})\b/i;
 const AGENDA_QUERY_EN_RE = /\b(?:what(?:'s|\s+is|\s+are)?\s+(?:planned|scheduled|on\s+(?:my\s+)?(?:agenda|schedule|plate))|what\s+do\s+i\s+have(?:\s+(?:planned|scheduled|going\s+on|coming\s+up|on))?|what\s+(?:meetings?|events?|plans?|appointments?)\s+do\s+i\s+have|do\s+i\s+have\s+(?:any(?:thing)?|a\s+meeting|meetings?|events?|plans?|appointments?)|any\s+(?:meetings?|events?|plans?|appointments?)|am\s+i\s+(?:free|busy|available|booked)|are\s+(?:we|there)\s+any\s+meetings?|how\s+busy\s+am\s+i|is\s+my\s+(?:day|week|morning|afternoon|evening|schedule)\s+(?:free|busy|open|full|clear))\b/i;
@@ -86,9 +95,10 @@ function isCalendarAgendaQuestion(text: string): boolean {
   const question = standaloneCalendarRequest(text);
   if (!question || OTHER_TARGET_RE.test(question) || isScheduleTaskChatIntent(question) || hasCalendarWriteIntent(question)) return false;
 
+  if (AGENDA_NOUN_PHRASE_ZH_RE.test(question)) return true;
   const zh = AGENDA_QUERY_ZH_RE.exec(question);
   if (zh && !AGENDA_ARRANGE_ACTION_ZH_RE.test(question) && AGENDA_TIME_ZH_RE.test(question)) {
-    return zh.index + zh[0].length === question.length;
+    return AGENDA_QUERY_PARTICLE_ZH_RE.test(question.slice(zh.index + zh[0].length));
   }
   const en = AGENDA_QUERY_EN_RE.exec(question);
   if (!en || !AGENDA_TIME_EN_RE.test(question)) return false;

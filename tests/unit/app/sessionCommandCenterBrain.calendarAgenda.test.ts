@@ -38,6 +38,12 @@ const AGENDA_PROMPTS = [
   '明天忙不忙',
   'What do I have on Friday?',
   'Am I free tomorrow?',
+  // Whole-utterance dated noun phrases and trailing particles.
+  '大后天的安排？',
+  '明天的会议',
+  '后天的行程',
+  '那大后天的安排呢？',
+  '大后天有什么安排呀',
 ];
 const CALENDAR_WRITE_TOOLS = ['calendar_create_event', 'calendar_update_event', 'calendar_delete_event'];
 
@@ -189,6 +195,14 @@ describe('calendar agenda fresh-read foreground allowlist and turn rule', () => 
         .not.toContain('<calendar_fresh_read>');
     },
   );
+
+  it('keeps a clock-time noun phrase on the existing follow-up carry', () => {
+    const prompt = '明天下午3点的会议';
+    expect(getTextForegroundToolNamesForPrompt(prompt, undefined, undefined, priorByUserIntent))
+      .toContain('calendar_create_event');
+    expect(getSessionCommandCenterBrainContextForPrompt(prompt, priorByUserIntent).join('\n'))
+      .not.toContain('<calendar_fresh_read>');
+  });
 
   it('does not turn a meeting summary into a calendar lookup', () => {
     const prompt = '总结一下昨天的会议';
