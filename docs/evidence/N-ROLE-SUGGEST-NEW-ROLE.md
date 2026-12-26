@@ -220,3 +220,116 @@ node scripts/ci/vitest-with-flake-ledger.mjs --job "Unit + renderer vitest shard
 The similarity rule uses word segmentation, a shared duty term and at least three shared terms covering half the smaller work description after removing common scheduling and action words. This is a lexical heuristic. Paraphrases with entirely disjoint vocabulary can escape it, and closely related specialties can overlap. Exact title/name/work checks still apply. The seven-day boundary uses elapsed time from dismissal. No new schedule is inferred.
 
 证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime (built host, Chromium and registry with deterministic model responses).
+
+## Rework r2 (2026-12-26)
+
+PR #5429 started at `f374cb19abdd6f23526a605624b05b37cceed062`. The acceptance baseline for this repair is `1b6fc105e9a7d2023061312a6d8ed1cd946d7ef6`. Merge `aea9ea3b8` kept the opt-in wake fixture and main's empty-final response handling. The original acceptance quotations, mutation and screenshots above remain historical evidence.
+
+### Regression reproduction
+
+For jobs 160705467882 and 160704973453, local checks on the merge reproduced these failures before correction.
+
+```text
+npm run check:snapshot-replay-sync
+[snapshot-replay-sync-gate] ✗ 改了模型可见行为面但没同 PR 重录 request-replay 快照。敏感变更：src/host/testing/e2e/e2eLocalAgentModel.ts。
+npx vitest run --maxWorkers=2 tests/scripts/a11yAxeRatchet.test.ts tests/renderer/components/handWrittenPillNowrapRatchet.test.ts
+AssertionError: expected [ 'app.spec.ts', …(47) ] to have a length of 47 but got 48
++   "src/renderer/components/features/chat/RoleWakeProposalsCard.tsx: baseline 1 but only 0 left — lower handWrittenPillNowrapBaseline.json",
+      Tests  2 failed | 35 passed (37)
+```
+
+Removed the zero-count pill entry. The current handoff case lives in `tests/e2e/roles-tab.spec.ts`, superseding the original standalone spec reference above. This suite uses axeTest and a 60-second timeout with no shared setup hooks. Both wake cases carry the `@role-wake` tag. The dedicated config matches the roles suite and `role-wake-confirmation.flow.ts`, filtering by tag. The exact 47-file assertion, reporter and browser assertions are unchanged.
+
+```text
+npm run test:e2e:role-wake -- --list
+  role-wake-confirmation.flow.ts:4:1 › cadence to confirmed persistent role via the actual proposal and draft routes
+  roles-tab.spec.ts:127:1 › accepting a wake proposal opens a new role session with an editable draft
+Total: 2 tests in 2 files
+npx playwright test --config tests/e2e/playwright.e2e.config.ts roles-tab.spec.ts --list --reporter=list
+Total: 4 tests in 1 file
+```
+
+### Reverse mutation for ④
+
+In an isolated archive of the merged source, backed up the card, removed the accepted prompt argument and ran the following command. Restored from the backup, verified byte equality against the working tree with cmp and repeated the same command.
+
+```text
+npx vitest run --maxWorkers=2 tests/renderer/components/RoleWakeProposalsCard.test.tsx
+ FAIL  tests/renderer/components/RoleWakeProposalsCard.test.tsx > RoleWakeProposalsCard > shows the role draft and hands the accepted slash prefill to role authoring
+AssertionError: expected "vi.fn()" to be called with arguments: [ Array(1) ]
+-   "/create-role [wake-proposal] {\"name\":\"Supplier Follow-up Specialist\",\"responsibilities\":\"Track quotes and delivery promises\",\"initialRoutine\":\"Review outstanding quotes weekly\"}",
++   undefined,
+      Tests  1 failed | 8 passed (9)
+ Test Files  1 passed (1)
+      Tests  9 passed (9)
+```
+
+### Checks on merged source
+
+The initial Cloud bootstrap used `npm ci --ignore-scripts --replace-registry-host=always` and `npm run rebuild-native:system`. The web server and main's bash-echo recording could not load pty.node. Rebuilt the missing Linux binding with `npm rebuild node-pty` and verified it loaded. No dependency or lockfile changes.
+
+```text
+npm run typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+exit 0
+npx eslint $(git diff --name-only origin/main -- '*.ts' '*.tsx')
+exit 0
+npx vitest run --maxWorkers=2 tests/unit/services/roleAssets/roleWakeFindWork.test.ts tests/renderer/components/RoleWakeProposalsCard.test.tsx tests/scripts/a11yAxeRatchet.test.ts tests/renderer/components/handWrittenPillNowrapRatchet.test.ts tests/scripts/snapshotReplaySyncGate.test.ts tests/unit/model/e2eLocalAgentModel.test.ts tests/unit/services/skills/skillInvocationResolver.test.ts tests/unit/tools/roleAuthoring/proposeRole.test.ts tests/renderer/components/chatInput.seedComposer.test.tsx tests/renderer/components/roleWakeCardsTheme.test.ts
+ Test Files  10 passed (10)
+      Tests  203 passed (203)
+node scripts/host-chinese-error-ratchet.mjs && node scripts/check-design-system.mjs && node scripts/renderer-cjk-literal-ratchet.mjs && node scripts/attention-budget-ratchet.mjs && node scripts/check-copy.mjs
+[host-chinese-error-ratchet] ✓ 等于基线，通过（未新增）
+✓ 设计系统门通过
+[renderer-cjk-literal-ratchet] ✓ 等于基线，通过（未新增）
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+[check-copy] ✓ 文案门通过
+PROMPT_RECEIPTS=1 npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/ec893aa81c83098af9860f97eaa99663edb56015c09716cc61fea3e77c7dd279.json
+```
+
+The prompt note remains applicable. The queue owns prompt evaluation and receipt creation.
+
+### Replay comparison
+
+Ran `npm run acceptance:snapshot-replay:record` in separate git archives of main `1b6fc105e` and merge `aea9ea3b8` with the same installed dependencies. Each self-verified all turns. Recursive comparison of the two fresh request-replay directories (78 files each) returned exit 0 with no output. Zero drift refers to that pair. The checked-in dated corpus also passed independent replay. Subsequent edits affect tests, the lowered baseline and documentation only.
+
+```text
+snapshot replay corpus recorded: 8 条会话 17 轮 → packages/internal/evaluation-center/snapshots/request-replay
+snapshot replay corpus recorded: 8 条会话 17 轮 → packages/internal/evaluation-center/snapshots/request-replay
+npm run acceptance:snapshot-replay
+snapshot replay passed: 8 条会话 17 轮逐字节一致，无 degraded 轮
+npm run check:snapshot-replay-sync
+[snapshot-replay-sync-gate] ✓ 快照基线与模型可见行为面同步（base=1b6fc105e9，敏感变更 1 个，快照变更 1 个（渲染 0，持久 0），用例 8 条，三层旁路 write-file 齐全）
+```
+
+### Acceptance self-check against ①–⑤ above
+
+① and ② passed in the built host and Chromium renderer with a deterministic local model. The routed handoff case verifies the exact draft and session change. The cadence case exercises the real proposal and authoring endpoints. See the [proposal](role-wake-r2/proposal.png), [edited draft](role-wake-r2/editable.png), [pending revision](role-wake-r2/pending.png) and [installed role](role-wake-r2/installed.png). ③ passed in the host cooldown tests and card dismissal tests. ④ passed in the ten-file suite, mutation and both browser cases. For ⑤ the registry remained empty through two requests to bypass approval. Only the explicit confirmation installed the revised role. Live model judgment remains untested.
+
+```text
+npm run verify:browser-runtime -- --channel chrome --require-system-chrome
+  - Chrome executable: /usr/bin/chromium
+CHROMIUM_PATH=/usr/bin/chromium npm run test:e2e:role-wake -- --retries=0
+edited []
+submitted []
+follow-up []
+confirmed [{"roleId":"供应商联络员","description":"每周五下午核对待回复的报价","source":"user","memoryCount":0,"lastWork":null}]
+  ✓  1 tests/e2e/role-wake-confirmation.flow.ts:4:1 › cadence to confirmed persistent role via the actual proposal and draft routes @role-wake (1.1m)
+  ✓  2 tests/e2e/roles-tab.spec.ts:127:1 › accepting a wake proposal opens a new role session with an editable draft @role-wake (36.2s)
+  2 passed (3.7m)
+Scans: 2; rules with violations: 3; violating nodes: 17.
+node scripts/a11y-axe-ratchet.mjs --compare-baseline origin/main
+Pass: 2 scans; 3 violated rules; 17 violating nodes; 0 new rule types; 4 existing-rule count drifts reported.
+```
+
+The two scans found 14 color-contrast, two document-title and one target-size violations. The rule inventory passed. These counts cover the selected cases only.
+
+### Cloud limitation
+
+```text
+npm run gates:fast
+▶ gates:fast inputs
+✗ gates:fast FAILED: FAIL: private inputs missing. receipt=abddd91c-8d2a-4da3-ae25-f576a0e0777a
+```
+
+Neither relative location for `code-agent-private-archive/eval` exists and `NEO_EVAL_ANSWERS_DIR` is unset. The gate stopped at inputs before any downstream stage. Mini or CI must supply the private answer archive and run the gate. The Cloud exception applies to this missing input only. PR #5429 remains draft. Full CI pending.
