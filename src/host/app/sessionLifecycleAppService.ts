@@ -88,7 +88,7 @@ export class SessionLifecycleAppService {
 
     const byRole: ExpertRosterActivity = {};
     for (const candidate of candidates) {
-      const { sessionId, roleId, kind, title, workspace, updatedAt, status, origin } = candidate;
+      const { sessionId, roleId, kind, title, workspace, workspaceKey, bound, updatedAt, status, origin } = candidate;
       const { status: taskStatus } = tasks.getSessionState(sessionId);
       let busy = (taskStatus !== 'idle' && taskStatus !== 'error')
         || tasks.hasActivePrimaryRun(sessionId)
@@ -109,7 +109,7 @@ export class SessionLifecycleAppService {
         busy ||= !!await this.deps.durableRunReadService.hasActiveSessionRoot(sessionId);
       }
 
-      if (kind === 'wake' && !busy && !waiting) continue;
+      if ((kind === 'wake' || kind === 'other') && !busy && !waiting) continue;
 
       (byRole[roleId] ??= []).push({
         sessionId,
@@ -119,6 +119,8 @@ export class SessionLifecycleAppService {
         kind,
         busy,
         waiting,
+        ...(kind === 'home' && workspaceKey !== undefined ? { workspaceKey } : {}),
+        ...(bound ? { bound: true } : {}),
       });
     }
 

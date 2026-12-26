@@ -157,6 +157,8 @@ export interface ExpertRosterCandidate {
   kind: import('../../../../shared/contract/expertThread').ExpertRosterChatKind;
   title: string;
   workspace: string | null;
+  workspaceKey?: string;
+  bound?: boolean;
   updatedAt: number;
   status: string;
   origin?: import('../../../../shared/contract/session').SessionOrigin;
@@ -203,13 +205,51 @@ export function listExpertRosterCandidates(
       )
     ORDER BY s.updated_at DESC,s.id`).all(owner) as RosterCandidateRow[];
 
+  const workspaces = rows.map((row) => workspace(db, row));
+  const liveThreadById = new Map<string, { roleId: string; workspaceKey: string }>();
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    if (typeof row.role === 'string' && row.role.length > 0) {
+      liveThreadById.set(row.id, { roleId: row.role, workspaceKey: workspaces[i].key });
+    }
+  }
+
+  // Consult live bindings in expert_homes in one read-only query (never mutating expert_homes).
+  const bindingRows = db.prepare(`SELECT workspace_key, role_id, session_id FROM expert_homes
+    WHERE owner_key = ? AND session_id IS NOT NULL`).all(JSON.stringify(owner)) as Array<{
+    workspace_key: string;
+    role_id: string;
+    session_id: string;
+  }>;
+  const liveBindings = new Map<string, string>();
+  for (const binding of bindingRows) {
+    const liveRow = liveThreadById.get(binding.session_id);
+    if (liveRow?.roleId === binding.role_id && liveRow.workspaceKey === binding.workspace_key) {
+      liveBindings.set(`${binding.role_id}\0${binding.workspace_key}`, binding.session_id);
+    }
+  }
+
   const result: ExpertRosterCandidate[] = [];
-  for (const row of rows) {
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i];
+    const ws = workspaces[i];
     let kind: ExpertRosterCandidate['kind'];
     let roleId: string;
+    let bound: boolean | undefined;
+    let workspaceKey: string | undefined;
     if (typeof row.role === 'string' && row.role.length > 0) {
-      kind = 'home';
       roleId = row.role;
+      workspaceKey = ws.key;
+      const boundSessionId = liveBindings.get(`${row.role}\0${ws.key}`);
+      if (boundSessionId === row.id) {
+        kind = 'home';
+        bound = true;
+      } else if (boundSessionId === undefined) {
+        kind = 'home';
+      } else {
+        // Workspace already has a live binding to another main chat; keep only while active.
+        kind = 'other';
+      }
     } else if (typeof row.side_home_id === 'string' && row.side_home_id.length > 0
       && typeof row.side_role === 'string' && row.side_role.length > 0) {
       kind = 'side';
@@ -221,7 +261,12 @@ export function listExpertRosterCandidates(
       continue;
     }
     result.push({
-      ...link(db, row),
+      sessionId: row.id,
+      title: row.title,
+      updatedAt: row.updated_at,
+      workspace: ws.name,
+      ...(workspaceKey !== undefined ? { workspaceKey } : {}),
+      ...(bound ? { bound: true } : {}),
       roleId,
       kind,
       status: row.status,

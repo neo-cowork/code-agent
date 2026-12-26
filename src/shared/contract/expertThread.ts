@@ -51,12 +51,14 @@ export interface ExpertHomeLinks {
   sides: (ExpertChatLink & { busy: boolean })[];
 }
 
-export type ExpertRosterChatKind = 'home' | 'side' | 'wake';
+export type ExpertRosterChatKind = 'home' | 'side' | 'wake' | 'other';
 
 export interface ExpertRosterChat extends ExpertChatLink {
   kind: ExpertRosterChatKind;
   busy: boolean;
   waiting: boolean;
+  workspaceKey?: string;
+  bound?: boolean;
 }
 
 export type ExpertRosterActivity = Record<string, ExpertRosterChat[]>;

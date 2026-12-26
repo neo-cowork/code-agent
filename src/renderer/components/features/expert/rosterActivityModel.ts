@@ -6,12 +6,17 @@ import {
   type ExpertRosterChat,
   type ExpertRosterChatKind,
 } from '@shared/contract/expertThread';
+import { isNeoTaskFolderPath } from '@shared/utils/neoTaskFolderPath';
 import type { UserQuestionRequest } from '@shared/contract';
 import type { SessionWithMeta } from '../../../stores/sessionStore';
 import {
   getSessionWaitingDetail,
   type SessionPermissionNeedsInputState,
 } from '../../../utils/sessionNeedsInput';
+import {
+  getSidebarGroupKeyForSession,
+  UNCATEGORIZED_WORKSPACE_KEY,
+} from '../../../utils/workspaceGrouping';
 import {
   composerDraftStorageKey,
   readComposerDraftEntry,
@@ -63,6 +68,19 @@ function readRoleFromSession(session: SessionWithMeta): { roleId: string; kind: 
   }
 
   return null;
+}
+
+function toExpertWorkspaceKey(session: SessionWithMeta): string {
+  const raw = getSidebarGroupKeyForSession(session);
+  if (raw === UNCATEGORIZED_WORKSPACE_KEY) return 'quick';
+  if (raw.startsWith('project:')) return raw;
+  return `path:${raw}`;
+}
+
+function nonPlannedDirKey(session: SessionWithMeta): string | null {
+  const dir = session.workingDirectory?.trim();
+  if (!dir || isNeoTaskFolderPath(dir)) return null;
+  return `path:${dir}`;
 }
 
 function chatPriority(chat: ResolvedRosterChat): number {
@@ -143,6 +161,16 @@ export function buildExpertRosterSummaries(
     return map;
   };
 
+  const boundWorkspacesByRole = new Map<string, Set<string>>();
+  const recordBoundWorkspace = (roleId: string, key: string) => {
+    let keys = boundWorkspacesByRole.get(roleId);
+    if (!keys) {
+      keys = new Set<string>();
+      boundWorkspacesByRole.set(roleId, keys);
+    }
+    keys.add(key);
+  };
+
   const resolveFlags = (sessionId: string, hostBusy: boolean, hostWaiting: boolean) => {
     const loaded = sessionById.get(sessionId);
     const taskState = sources.sessionStates[sessionId];
@@ -162,8 +190,18 @@ export function buildExpertRosterSummaries(
     for (const [roleId, chats] of Object.entries(hostActivity)) {
       const roleMap = ensureRoleMap(roleId);
       for (const chat of chats) {
+        if (chat.kind === 'home' && chat.bound) {
+          if (chat.workspaceKey) recordBoundWorkspace(roleId, chat.workspaceKey);
+          const loadedBound = sessionById.get(chat.sessionId);
+          if (loadedBound) {
+            recordBoundWorkspace(roleId, toExpertWorkspaceKey(loadedBound));
+            const dirKey = nonPlannedDirKey(loadedBound);
+            if (dirKey) recordBoundWorkspace(roleId, dirKey);
+          }
+        }
         const flags = resolveFlags(chat.sessionId, chat.busy, chat.waiting);
         if (chat.kind === 'wake' && !flags.busy && !flags.waiting) continue;
+        if (chat.kind === 'other' && !flags.busy && !flags.waiting && !flags.hasDraft) continue;
         roleMap.set(chat.sessionId, {
           ...chat,
           ...flags,
@@ -180,13 +218,26 @@ export function buildExpertRosterSummaries(
     const roleMap = ensureRoleMap(identity.roleId);
     if (roleMap.has(session.id)) continue;
     const flags = resolveFlags(session.id, false, false);
-    if (identity.kind === 'wake' && !flags.busy && !flags.waiting) continue;
+    let kind: ExpertRosterChatKind = identity.kind;
+    if (kind === 'home') {
+      const boundKeys = boundWorkspacesByRole.get(identity.roleId);
+      if (boundKeys) {
+        const wsKey = toExpertWorkspaceKey(session);
+        const dirKey = nonPlannedDirKey(session);
+        if (boundKeys.has(wsKey) || (dirKey !== null && boundKeys.has(dirKey))) {
+          // Host already has a live expert_homes binding in this workspace; do not add unbound idle chats back.
+          kind = 'other';
+        }
+      }
+    }
+    if (kind === 'wake' && !flags.busy && !flags.waiting) continue;
+    if (kind === 'other' && !flags.busy && !flags.waiting && !flags.hasDraft) continue;
     roleMap.set(session.id, {
       sessionId: session.id,
       title: session.title,
       workspace: null,
       updatedAt: session.updatedAt,
-      kind: identity.kind,
+      kind,
       ...flags,
     });
   }

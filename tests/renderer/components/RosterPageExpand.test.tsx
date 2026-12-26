@@ -16,6 +16,10 @@ import { useBackgroundTaskStore } from '../../../src/renderer/stores/backgroundT
 import { useTaskStore } from '../../../src/renderer/stores/taskStore';
 import * as invite from '../../../src/renderer/utils/inviteExpert';
 import { sanitizeLastWork } from '../../../src/host/ipc/roles.ipc';
+import {
+  composerDraftStorageKey,
+  writeComposerDraft,
+} from '../../../src/renderer/components/features/chat/ChatInput/composerDraftStore';
 
 vi.unmock('better-sqlite3');
 
@@ -310,5 +314,131 @@ describe('RosterPage expansion, waiting counts, grouping and error handling', ()
       expect(screen.queryByTestId('roster-activity-error')).toBeNull();
     });
     expect(screen.getByTestId('roster-waiting-analyst').textContent).toBe('1 waiting for you');
+  });
+
+  it('G1: does not add back a loaded unbound idle chat from the store in a bound workspace, while keeping an unbound draft chat and unbound-workspace chats reachable', async () => {
+    const memDb = new Database(':memory:');
+    applyTestSessionSchema(memDb);
+    memDb.prepare('INSERT INTO projects(id, name, created_at, updated_at) VALUES (?, ?, 1, 1)').run('proj-a', 'Workspace Alpha');
+    memDb.prepare('INSERT INTO projects(id, name, created_at, updated_at) VALUES (?, ?, 1, 1)').run('proj-a-dup', 'Workspace Alpha');
+
+    const insertRow = (id: string, title: string, projectId: string, updatedAt: number) => {
+      memDb.prepare(`INSERT INTO sessions(id, title, user_id, project_id, status, is_deleted, metadata, created_at, updated_at, model_provider, model_name)
+        VALUES (?, ?, 'owner-1', ?, 'idle', 0, ?, ?, ?, 'test', 'test')`).run(
+        id,
+        title,
+        projectId,
+        JSON.stringify({ expertThread: { roleId: 'analyst', setAt: updatedAt }, projectPinned: true }),
+        updatedAt,
+        updatedAt,
+      );
+    };
+
+    insertRow('home-bound', 'Bound Main', 'proj-a', 500);
+    insertRow('unbound-idle', 'Older Unbound Idle', 'proj-a', 300);
+    insertRow('unbound-draft', 'Older Unbound With Draft', 'proj-a', 250);
+    insertRow('unbound-ws-chat', 'Same Name Unbound Workspace', 'proj-a-dup', 400);
+
+    memDb.prepare('INSERT INTO expert_homes(owner_key, workspace_key, role_id, session_id) VALUES (?, ?, ?, ?)')
+      .run(JSON.stringify('owner-1'), 'project:proj-a', 'analyst', 'home-bound');
+
+    // Write an unsent draft for unbound-draft
+    writeComposerDraft(composerDraftStorageKey('unbound-draft', false), 'Unsent draft note');
+
+    const readFromDb = (): ExpertRosterActivity => {
+      const byRole: ExpertRosterActivity = {};
+      for (const c of listExpertRosterCandidates(memDb, 'owner-1')) {
+        if (c.kind === 'wake' || c.kind === 'other') continue;
+        (byRole[c.roleId] ??= []).push({
+          sessionId: c.sessionId,
+          title: c.title,
+          workspace: c.workspace,
+          updatedAt: c.updatedAt,
+          kind: c.kind,
+          busy: false,
+          waiting: false,
+          ...(c.workspaceKey !== undefined ? { workspaceKey: c.workspaceKey } : {}),
+          ...(c.bound ? { bound: true } : {}),
+        });
+      }
+      return byRole;
+    };
+
+    try {
+      useAppStore.setState({ language: 'en' });
+      // All 4 sessions are loaded in the renderer store — including unbound-idle!
+      useSessionStore.setState({
+        sessions: [
+          {
+            id: 'home-bound',
+            title: 'Bound Main',
+            projectId: 'proj-a',
+            status: 'idle',
+            updatedAt: 500,
+            createdAt: 500,
+            metadata: { expertThread: { roleId: 'analyst', setAt: 500 }, projectPinned: true },
+          },
+          {
+            id: 'unbound-idle',
+            title: 'Older Unbound Idle',
+            projectId: 'proj-a',
+            status: 'idle',
+            updatedAt: 300,
+            createdAt: 300,
+            metadata: { expertThread: { roleId: 'analyst', setAt: 300 }, projectPinned: true },
+          },
+          {
+            id: 'unbound-draft',
+            title: 'Older Unbound With Draft',
+            projectId: 'proj-a',
+            status: 'idle',
+            updatedAt: 250,
+            createdAt: 250,
+            metadata: { expertThread: { roleId: 'analyst', setAt: 250 }, projectPinned: true },
+          },
+          {
+            id: 'unbound-ws-chat',
+            title: 'Same Name Unbound Workspace',
+            projectId: 'proj-a-dup',
+            status: 'idle',
+            updatedAt: 400,
+            createdAt: 400,
+            metadata: { expertThread: { roleId: 'analyst', setAt: 400 }, projectPinned: true },
+          },
+        ] as never,
+      });
+
+      setupMocks([role('analyst', { displayName: 'Alice' })], readFromDb);
+      render(<RosterPage onNewChat={vi.fn()} />);
+
+      const expandBtn = await screen.findByTestId('roster-expand-analyst');
+      fireEvent.click(expandBtn);
+
+      await waitFor(() => {
+        expect(screen.getByTestId('roster-chat-home-bound')).toBeTruthy();
+      });
+
+      const chatList = screen.getByTestId('roster-chats-analyst');
+      const chatIds = within(chatList)
+        .getAllByRole('button')
+        .filter((btn) => btn.dataset.testid?.startsWith('roster-chat-'))
+        .map((btn) => btn.dataset.testid);
+
+      // Bound main chat, unbound-workspace chat, and unbound draft chat appear; loaded unbound-idle is NOT added back
+      expect(chatIds).toEqual([
+        'roster-chat-home-bound',
+        'roster-chat-unbound-ws-chat',
+        'roster-chat-unbound-draft',
+      ]);
+      expect(screen.queryByTestId('roster-chat-unbound-idle')).toBeNull();
+      expect(screen.queryByTestId('roster-view-all-analyst')).toBeNull();
+      // Only main chats show the workspace label; unbound-draft shows Draft badge and no workspace label
+      expect(screen.getByTestId('roster-chat-workspace-home-bound').textContent).toBe('Workspace Alpha');
+      expect(screen.getByTestId('roster-chat-workspace-unbound-ws-chat').textContent).toBe('Workspace Alpha');
+      expect(screen.queryByTestId('roster-chat-workspace-unbound-draft')).toBeNull();
+      expect(screen.getByTestId('roster-chat-unbound-draft').textContent).toContain('Draft');
+    } finally {
+      memDb.close();
+    }
   });
 });
