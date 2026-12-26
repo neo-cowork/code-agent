@@ -186,6 +186,11 @@ for (const { shortcut, delay } of [
   test(`${shortcut} routes immediate typing to Find (delay ${delay} ms)`, async ({ page }) => {
     const editor = await openComposer(page, true);
     await page.keyboard.type('Keep this draft');
+    if (!delay) {
+      // Keep browser timers still across Playwright's separate keyboard commands.
+      await page.clock.install();
+      await page.clock.pauseAt(new Date(Date.now() + 5_000));
+    }
     await page.keyboard.press(shortcut);
     if (delay) await page.waitForTimeout(delay);
     await page.keyboard.type('abc');
