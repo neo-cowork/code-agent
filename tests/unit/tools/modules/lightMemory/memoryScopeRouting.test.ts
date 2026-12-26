@@ -211,7 +211,21 @@ describe('memory scope routing (三层记忆)', () => {
   describe('MemoryRead scope', () => {
     it('schema declares scope enum', () => {
       const scopeProp = memoryReadModule.schema.inputSchema.properties?.scope as { enum?: string[] };
-      expect(scopeProp?.enum).toEqual(['global', 'role', 'project']);
+      expect(scopeProp?.enum).toEqual(['global', 'role', 'project', 'materials']);
+    });
+
+    it('requires an active role for materials and rejects writes through MemoryWrite', async () => {
+      const reader = await memoryReadModule.createHandler();
+      const writer = await memoryWriteModule.createHandler();
+      const args = { scope: 'materials', filename: 'index' };
+      expect(await reader.execute(args, makeCtx(), allowAll)).toMatchObject({
+        ok: false, code: 'PERMISSION_DENIED',
+      });
+      const ctx = makeCtx({ subagent: { agentRole: 'researcher' } });
+      expect(await writer.execute(writeArgs('materials'), ctx, allowAll)).toMatchObject({
+        ok: false, error: expect.stringContaining('Unknown scope'),
+      });
+      expect(await reader.execute(args, ctx, allowAll)).toMatchObject({ ok: true, output: '[]' });
     });
 
     it('reads role-scoped memory written by MemoryWrite', async () => {

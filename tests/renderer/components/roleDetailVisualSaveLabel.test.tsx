@@ -36,7 +36,7 @@ function mockHost(roleDetail: RolePanelDetail, saveVisual: () => Promise<RoleVis
   invokeDomain.mockImplementation((_domain: string, action: string) => {
     if (action === 'detail') return Promise.resolve(roleDetail);
     if (action === 'updateVisual') return saveVisual();
-    if (action === 'listBoundCronJobs' || action === 'listBindings') return Promise.resolve([]);
+    if (action === 'listBoundCronJobs' || action === 'listBindings' || action === 'listMaterials') return Promise.resolve([]);
     return Promise.resolve(undefined);
   });
 }

@@ -25,6 +25,7 @@ import * as path from 'path';
 import type { IpcMain } from '../platform';
 import type { RawDomainRouteHandlers } from '../../shared/ipc/domainRoutes';
 import { RolesSchemas, type RolesDomainRequest } from '../../shared/ipc/schemas/roles';
+import { roleMaterialHandlers } from './roleMaterials.ipc';
 import { defineDomainRoutes, installDomainRoutes } from './domainRoutes/registry';
 import type {
   ExpertBindingKind,
@@ -542,6 +543,7 @@ async function handleSetProactivity(
  * `Roles IPC error` 日志。请求体为 null / 非对象时，原实现在 try 外解构抛错（IPC reject），现返回 UNKNOWN_ACTION。
  */
 const rolesHandlers: RawDomainRouteHandlers<RolesDomainRequest, void> = {
+  ...roleMaterialHandlers,
   list: async (_ctx, _payload) => {
     return { success: true, data: await handleList() };
   },

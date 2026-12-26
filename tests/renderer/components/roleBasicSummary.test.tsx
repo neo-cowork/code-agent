@@ -35,7 +35,7 @@ function mockDetail(...queue: RolePanelDetail[]) {
   let i = 0;
   invokeDomain.mockImplementation((_d: string, action: string) => {
     if (action === 'detail') return Promise.resolve(queue[Math.min(i++, queue.length - 1)]);
-    if (action === 'listBoundCronJobs' || action === 'listBindings') return Promise.resolve([]);
+    if (action === 'listBoundCronJobs' || action === 'listBindings' || action === 'listMaterials') return Promise.resolve([]);
     return Promise.resolve(undefined);
   });
 }

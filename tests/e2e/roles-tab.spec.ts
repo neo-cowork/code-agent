@@ -122,3 +122,18 @@ test('主动性开关：开启每日简报 → 立即生效并持久化', async 
   await detail.getByText('静默', { exact: true }).click();
   await expect(detail.locator('button[aria-pressed="true"]')).toContainText('静默', { timeout: 10_000 });
 });
+
+test('角色详情可以添加和删除背景资料', async ({ page }) => {
+  const hub = await openExpertPanel(page);
+  await hub.getByTestId('expert-detail-溯真').click();
+  const detail = page.getByTestId('role-detail-page-溯真');
+  await detail.getByRole('button', { name: '添加资料' }).click();
+  await detail.getByRole('button', { name: '本地文件' }).click();
+  await detail.getByLabel('本地文件', { exact: true }).setInputFiles({
+    name: 'role-material-fixture.md', mimeType: 'text/markdown', buffer: Buffer.from('Private to this role.'),
+  });
+  await detail.getByRole('button', { name: '保存', exact: true }).click();
+  await expect(detail.getByText('role-material-fixture.md', { exact: true })).toBeVisible();
+  await detail.getByRole('button', { name: '删除 role-material-fixture.md' }).click();
+  await expect(detail.getByText('role-material-fixture.md', { exact: true })).toHaveCount(0);
+});

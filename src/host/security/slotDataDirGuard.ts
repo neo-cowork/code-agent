@@ -27,6 +27,7 @@ import path from 'node:path';
 import { resolveBashWorkingDirectory, resolveToolWriteTargets, type ResolveToolWriteTargetsInput } from '../tools/writeTargets';
 import { getHomeDir, getUserConfigDir } from '../config/configPaths';
 import { resolveCanonicalRunPath } from '../runtime/runContext';
+import { ROLE_ASSETS } from '../../shared/constants/memory';
 import { CONFIG_DIR_NEW } from '../../shared/constants/configDir';
 
 export const FOREIGN_SLOT_DATA_DIR_CODE = 'FOREIGN_SLOT_DATA_DIR';
@@ -476,6 +477,36 @@ function foreignSlotsUnderSearchRoot(
  * 递归搜索在遍历前要用的别人槽根。返回与 searchPath 重叠（在其下方或将其包住）的槽，
  * 当前槽和白名单槽不在内。ignore 是相对搜索根的字面路径，不逐文件 realpath。
  */
+/** Background material storage is accessed through MemoryRead, outside generic tools. */
+export function collectRoleMaterialRoots(configDir = getUserConfigDir()): string[] {
+  const roles = path.join(configDir, ROLE_ASSETS.ROLES_DIR);
+  try {
+    return readdirSync(roles, { withFileTypes: true })
+      .filter((role) => role.isDirectory())
+      .map((role) => path.join(roles, role.name, ROLE_ASSETS.MATERIALS_SUBDIR))
+      .filter((root) => {
+        try {
+          realpathSync(root);
+          return true;
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code === 'ENOENT') return false;
+          throw error;
+        }
+      });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return [];
+    throw error;
+  }
+}
+
+function isRoleMaterialPath(candidate: string, configDir: string): boolean {
+  return [lexicalPath(configDir), canonicalize(configDir)].some((root) => {
+    const roles = path.join(root, ROLE_ASSETS.ROLES_DIR);
+    return isSameOrChild(candidate, roles)
+      && path.relative(roles, candidate).split(path.sep)[1] === ROLE_ASSETS.MATERIALS_SUBDIR;
+  });
+}
+
 export function collectForeignSlotTraversalExcludes(
   searchPath: string,
   options: SlotDataDirGuardOptions = {},
@@ -496,6 +527,17 @@ export function collectForeignSlotTraversalExcludes(
       ?? toPosixRelative(searchLexical, slot.canonicalRoot);
     if (relative) {
       ignoreGlobs.push(relative, `${relative}/**`);
+    }
+  }
+
+  for (const root of collectRoleMaterialRoots(options.currentDataDir)) {
+    const canonical = canonicalize(root);
+    const relative = toPosixRelative(searchLexical, root) ?? toPosixRelative(searchCanonical, canonical);
+    if (relative) {
+      roots.push(root, canonical);
+      ignoreGlobs.push(relative, `${relative}/**`);
+    } else if (isSameOrChild(searchCanonical, canonical)) {
+      roots.push(root, canonical, searchLexical);
     }
   }
 
@@ -529,6 +571,15 @@ export function evaluateToolSlotDataDirAccess(
       }
     }
     for (const candidate of candidates) {
+      if (isRoleMaterialPath(candidate, options.currentDataDir ?? getUserConfigDir())) {
+        return {
+          allowed: false,
+          reason: 'Access role background materials through MemoryRead with the materials scope.',
+          slotName: 'role-materials',
+          slotRoot: options.currentDataDir ?? getUserConfigDir(),
+          candidatePath: candidate,
+        };
+      }
       const verdict = evaluateCandidate(candidate, ctx);
       if (!verdict.allowed) return verdict;
     }

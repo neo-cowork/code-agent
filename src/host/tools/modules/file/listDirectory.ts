@@ -10,6 +10,7 @@
 // ============================================================================
 
 import fs from 'fs/promises';
+import { collectRoleMaterialRoots, isListedPathInsideForeignSlot } from '../../../security/slotDataDirGuard';
 import path from 'path';
 import type {
   ToolHandler,
@@ -72,6 +73,7 @@ async function listDir(
   currentDepth: number,
   rootPath: string,
   shouldIgnore: (relativePath: string, isDirectory: boolean) => boolean,
+  materialRoots: string[],
 ): Promise<DirEntry[]> {
   const entries = await fs.readdir(dirPath, { withFileTypes: true });
   const result: DirEntry[] = [];
@@ -81,6 +83,7 @@ async function listDir(
       if (entry.isDirectory()) continue;
     }
     const fullPath = path.join(dirPath, entry.name);
+    if (isListedPathInsideForeignSlot(fullPath, materialRoots)) continue;
     const relativePath = path.relative(rootPath, fullPath);
     if (entry.isDirectory() && IGNORED_DIRS.has(entry.name)) continue;
     if (shouldIgnore(relativePath, entry.isDirectory())) continue;
@@ -102,7 +105,7 @@ async function listDir(
 
     if (entry.isDirectory() && recursive && currentDepth < maxDepth) {
       try {
-        dirEntry.children = await listDir(fullPath, recursive, maxDepth, currentDepth + 1, rootPath, shouldIgnore);
+        dirEntry.children = await listDir(fullPath, recursive, maxDepth, currentDepth + 1, rootPath, shouldIgnore, materialRoots);
       } catch {
         // permission errors on subdir
       }
@@ -256,7 +259,7 @@ class ListDirectoryHandler implements ToolHandler<Record<string, unknown>, strin
     try {
       const gitignoreLines = respectGitignore ? await readGitignoreLines(dirPath) : [];
       const shouldIgnore = buildGitignoreMatcher(gitignoreLines);
-      const entries = await listDir(dirPath, recursive, maxDepth, 0, dirPath, shouldIgnore);
+      const entries = await listDir(dirPath, recursive, maxDepth, 0, dirPath, shouldIgnore, collectRoleMaterialRoots());
       const flatEntries = sortEntries(flattenEntries(entries), sort);
       const pageEntries = flatEntries.slice(offset, offset + limit);
       const nextOffset = offset + pageEntries.length < flatEntries.length ? offset + pageEntries.length : null;
