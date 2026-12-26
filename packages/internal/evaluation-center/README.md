@@ -4,6 +4,11 @@ This private package owns Neo's evaluation runner, replay explorer, trajectory a
 evaluation UI, and eval/trajectory scripts. It is distributed only through the internal
 dogfood channel and its manifest requires administrator installation.
 
+[Host loading](../../../src/host/internalFeatures/internalFeatureHostRuntime.ts) requires a first-party
+allowlisted ID and an internal feature manifest. The host entry must stay inside the plugin
+directory and export `activate(ctx)` returning a `deactivate()` function. Check those conditions
+before diagnosing missing evaluation UI as a data problem.
+
 The default application bundle must not import this directory. User feedback submission,
 telemetry preferences, telemetry health, and diagnostic/log export remain in the core app.
 

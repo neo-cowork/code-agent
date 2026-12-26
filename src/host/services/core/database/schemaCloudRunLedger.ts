@@ -29,7 +29,15 @@ export function applyCloudRunLedgerSchema(db: BetterSqlite3.Database, logger: Lo
       workspace_seed_entries_json TEXT,
       workspace_predecessor_path TEXT,
       retention_notice_at INTEGER,
+      retention_final_notice_at INTEGER,
       export_available INTEGER,
+      workspace_cleaned_at INTEGER,
+      workspace_cleaned_by TEXT,
+      last_cleanup_attempt_at INTEGER,
+      cleanup_error_class TEXT,
+      cleanup_attempt_count INTEGER,
+      next_cleanup_retry_at INTEGER,
+      cleanup_exhausted_notified_at INTEGER,
       enqueued_seq INTEGER,
       request_json TEXT,
       client_message_id TEXT,
@@ -97,6 +105,14 @@ export function applyCloudRunLedgerSchema(db: BetterSqlite3.Database, logger: Lo
   safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN workspace_path TEXT', logger);
   safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN workspace_seed_entries_json TEXT', logger);
   safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN workspace_predecessor_path TEXT', logger);
+  safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN retention_final_notice_at INTEGER', logger);
+  safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN workspace_cleaned_at INTEGER', logger);
+  safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN workspace_cleaned_by TEXT', logger);
+  safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN last_cleanup_attempt_at INTEGER', logger);
+  safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN cleanup_error_class TEXT', logger);
+  safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN cleanup_attempt_count INTEGER', logger);
+  safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN next_cleanup_retry_at INTEGER', logger);
+  safeAlter(db, 'ALTER TABLE cloud_runs ADD COLUMN cleanup_exhausted_notified_at INTEGER', logger);
 
   db.exec(`
     CREATE UNIQUE INDEX IF NOT EXISTS idx_cloud_workspace_path ON cloud_runs(workspace_path)

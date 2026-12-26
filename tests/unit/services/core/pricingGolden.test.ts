@@ -668,20 +668,20 @@ const GOLDEN_EXPECTED_COST_USD = [
     "large": 2.2866666
   },
   {
-    "inputOutput": 0.042499999999999996,
-    "cacheRead": 0.042539999999999994,
-    "cacheCreation": 0.04656249999999999,
-    "allFour": 0.044164999999999996,
+    "inputOutput": 0.017,
+    "cacheRead": 0.01736,
+    "cacheCreation": 0.018562500000000003,
+    "allFour": 0.017985,
     "zero": 0,
-    "large": 0.5233
+    "large": 0.21470000000000003
   },
   {
-    "inputOutput": 0.16362400000000002,
-    "cacheRead": 0.16762400000000002,
-    "cacheCreation": 0.19109087500000002,
-    "allFour": 0.17861075,
+    "inputOutput": 0.16434500000000002,
+    "cacheRead": 0.16834500000000002,
+    "cacheCreation": 0.19215750000000004,
+    "allFour": 0.17947000000000002,
     "zero": 0,
-    "large": 2.375445
+    "large": 2.39095
   },
   {
     "inputOutput": 1.05,

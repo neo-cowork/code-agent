@@ -579,12 +579,18 @@ export const NativeConnectorsSection: React.FC<NativeConnectorsSectionProps> = (
     setError(null);
     const request = getNativeConnectorLifecycleRequest(id, action);
     try {
-      await ipcService.invokeDomain(
+      const next = await ipcService.invokeDomain<ConnectorStatusSummary[]>(
         IPC_DOMAINS.CONNECTOR,
         request.ipcAction,
         request.payload,
       );
-      await refresh();
+      // The Calendar action already returned a fresh reading; do not ask the shell again.
+      if (id === 'calendar' && (action === 'probe' || action === 'repair_permissions')
+        && Array.isArray(next) && next.some((status) => status.id === id)) {
+        setStatuses(next);
+      } else {
+        await refresh();
+      }
     } catch (err) {
       logger.error('Failed to run native connector lifecycle action', { id, action, err });
       const nextStatuses = await refreshStatusesQuietly();
