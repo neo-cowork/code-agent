@@ -24,6 +24,7 @@ import { applySnip } from './layers/snip';
 import { applyMicrocompact } from './layers/microcompact';
 import { applyContextCollapse } from './layers/contextCollapse';
 import { applyOverflowRecovery } from './layers/overflowRecovery';
+import type { ContextShrinkOptions } from './layers/contextShrinkLadder';
 import type { ContextInterventionSnapshot } from '../../shared/contract/contextView';
 import { getProtectedMessageIds } from './contextInterventionHelpers';
 import { createLogger } from '../services/infra/logger';
@@ -372,10 +373,12 @@ export class CompressionPipeline {
     };
   }
 
-  /**
-   * Handle API overflow: apply L6 overflow recovery.
-   */
-  handleOverflow(state: CompressionState): void {
-    applyOverflowRecovery(state);
+  /** Shrink the assembled projection after standard compression and hydration. */
+  handleOverflow<T extends ProjectableMessage>(
+    state: CompressionState,
+    messages: T[],
+    options: ContextShrinkOptions,
+  ) {
+    return applyOverflowRecovery(state, messages, options);
   }
 }

@@ -11,7 +11,7 @@ import { computerUseFirstOutputOptions } from './computerUseFirstOutput';
 import { RepeatedFirstOutputTimeout } from '../../../../shared/modelErrorDiagnostics';
 import { getHostTurnProgress } from '../../../../shared/i18n/hostTurnProgress';
 import { getHostUiLocale } from '../../../config/hostUiLocale';
-import type { AgentEvent, ToolCall, ToolDefinition } from '../../../../shared/contract';
+import type { ToolCall, ToolDefinition } from '../../../../shared/contract';
 import type { ModelResponse } from '../../../agent/loopTypes';
 import { inferenceViaAiSdk, aiSdkSupportsProvider } from '../../../model/adapters/aiSdkAdapter';
 import { getConfigService, getLangfuseService } from '../../../services';
@@ -53,7 +53,7 @@ import type { ContextAssemblyCtx } from './shared';
 import { logger } from './shared';
 import { isCrossSessionDelegationEnabled } from '../../../services/delegation/crossSessionDelegationFlag';
 import { maxModeBudgetHeadroomOk } from './maxModePolicy';
-import { emitOverflowRecoverySignal } from './compressionSignal';
+import { pauseContextRecovery, recoverInferenceContext, resetInferenceContextRecovery } from './inferenceContextRecovery';
 import {
   seedArtifactRepairGuardFromContext,
 } from '../artifactRepairGuard';
@@ -381,6 +381,8 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
   let artifactRequest = false, pendingCapabilityFallback: ModelFallbackInfo | null = null;
 
   const builtModelMessages = await ctx.buildModelMessages();
+  const pauseTokens = ctx.compressionRecovery.contextShrinkPauseTokens;
+  if (pauseTokens !== undefined) return pauseContextRecovery(ctx, pauseTokens);
   let modelMessages: ModelMessage[] = builtModelMessages;
   if (ctx.runtime.control.forceFinalResponsePrompt) {
     modelMessages = [
@@ -744,6 +746,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
       response.actualModel = pendingCapabilityFallback.to.model;
       response.fallback = pendingCapabilityFallback;
     }
+    resetInferenceContextRecovery(ctx);
     completeRequestManifest(requestManifestData, response, requestConfig);
     const toolStrategy = buildToolStrategyDiagnostics(effectiveTools, response.usage);
     const modelDecision = buildModelDecisionWithToolStrategy(ctx.inferenceRecovery.currentModelDecision, effectiveTools, response.usage, response);
@@ -848,69 +851,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
       error instanceof Error ? error.message : 'Unknown error'
     );
 
-    if (error instanceof ContextLengthExceededError) {
-      logger.warn(`[AgentLoop] Context length exceeded: ${error.requestedTokens} > ${error.maxTokens}`);
-      logCollector.agent('WARN', `Context overflow, attempting auto-recovery`);
-
-      // L6 落一条 overflow-recovery commit 进压缩审计轨迹。在此之前 handleOverflow
-      // 在生产代码里零调用方（只有单测自调），而 renderer 早就备好了 'overflow-recovery'
-      // → 'overflow' 的展示映射在等它 —— 溢出发生过这件事在轨迹上完全看不见。
-      ctx.runtime.compressionPipeline.handleOverflow(ctx.runtime.contextHealth.compressionState);
-
-      // 通知用户正在恢复
-      ctx.runtime.onEvent({
-        type: 'context_compressed',
-        data: {
-          savedTokens: 0,
-          strategy: 'overflow_recovery',
-          newMessageCount: ctx.runtime.messages.length,
-        },
-      } as AgentEvent);
-      emitOverflowRecoverySignal(ctx, error.requestedTokens);
-
-      // 尝试自动压缩 + 重试
-      try {
-        // provider 已确认溢出 ⇒ 压缩不再受本地 token 估算的阈值把关。
-        // 不传这个标记时，checkAndAutoCompress 会拿「刚被 provider 证伪的估算」去过
-        // 50/60/75 三道阈值，估算说没满就直接 return —— 于是「自动恢复」一个 token
-        // 都没压，紧接着把 maxTokens 砍 30% 重试，再撞一次同样的墙。
-        await ctx.checkAndAutoCompress({ providerConfirmedOverflow: true });
-
-        if (!ctx.inferenceRecovery._contextOverflowRetried) {
-          ctx.inferenceRecovery._contextOverflowRetried = true;
-          const originalMaxTokens = ctx.runtime.modelConfig.maxTokens;
-          ctx.runtime.modelConfig.maxTokens = Math.floor((originalMaxTokens || error.maxTokens) * 0.7);
-          logger.info(`[AgentLoop] Auto-recovery: maxTokens reduced from ${originalMaxTokens} to ${ctx.runtime.modelConfig.maxTokens}`);
-
-          try {
-            return await ctx.inference();
-          } finally {
-            ctx.inferenceRecovery._contextOverflowRetried = false;
-            ctx.runtime.modelConfig.maxTokens = originalMaxTokens;
-          }
-        }
-      } catch (recoveryError) {
-        logger.error('[AgentLoop] Auto-recovery failed:', recoveryError);
-      }
-
-      // 恢复失败，回退到原行为
-      ctx.runtime.onEvent({
-        type: 'error',
-        data: {
-          code: 'CONTEXT_LENGTH_EXCEEDED',
-          message: '上下文压缩后仍超限，建议新开会话。',
-          suggestion: '建议新开一个会话继续对话。', terminal: false,
-          details: {
-            requested: error.requestedTokens,
-            max: error.maxTokens,
-            provider: error.provider,
-          },
-        },
-      });
-
-      ctx.taskProgress.emitTaskProgress('failed', getHostTurnProgress(getHostUiLocale()).contextLimit);
-      return { type: 'text', content: '' };
-    }
+    if (error instanceof ContextLengthExceededError) return recoverInferenceContext(ctx, error);
 
     // 网络/TLS 瞬态错误：在 agentLoop 层做有限重试（provider 层重试已耗尽后的最后兜底）
     const errMsg = error instanceof Error ? error.message : String(error);

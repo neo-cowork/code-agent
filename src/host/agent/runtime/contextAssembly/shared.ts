@@ -136,7 +136,7 @@ export type ModelMessagesWithSources = ModelMessage[] & {
 
 /** 2b: inference 一次性重试恢复状态（原 RuntimeContext 字段，ADR-038 批2b 下沉） */
 export interface InferenceRecoveryState {
-  _contextOverflowRetried: boolean;
+  contextOverflow?: { depth: number; windowTokens: number };
   _artifactNonStreamingRetried: boolean;
   _artifactRepairCompactWriteRetried: boolean;
   _networkRetried: boolean;
@@ -149,7 +149,8 @@ export interface InferenceRecoveryState {
 
 /** 2c: compression 恢复/断路状态（原 RuntimeContext 字段，ADR-038 批2c 下沉） */
 export interface CompressionRecoveryState {
-  _consecutiveCompacts: number;
+  contextShrinkTarget?: number;
+  contextShrinkPauseTokens?: number;
   _autoCompactPaused: boolean;
   _summaryFailureStreak: number;
   _summaryCooldownUntil: number;

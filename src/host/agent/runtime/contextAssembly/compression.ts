@@ -14,6 +14,7 @@ import {
 import type { ToolResultArchiveRef } from '../../../utils/toolResultSpill';
 import { estimateTokens } from '../../../context/tokenOptimizer';
 import { estimateImageTokens } from '../../../context/tokenEstimator';
+import { resolveTriggerTokens } from '../../../context/triggerTokens';
 import { assessContextPressure } from '../../../context/contextPressureController';
 import { resolveContextWindow, resolveModelMaxOutputTokens } from '../../../model/modelLimits';
 import { applyToolResultBudget, resolveToolResultBudget } from '../../../context/layers/toolResultBudget';
@@ -361,22 +362,8 @@ export function estimatePrunedTranscriptTokens(messages: Message[], contextWindo
 }
 
 /**
- * Item2 卡死护栏的纯状态转移：付费摘要后仍≥阈值则连续计数 +1，达上限即应暂停；
- * 降下去则清零。抽出便于单测，与 _consecutiveTruncations 断路器同范式。
- */
-export function nextCompactionGuardState(
-  prevConsecutive: number,
-  maxConsecutive: number,
-  stillOverThreshold: boolean,
-): { consecutive: number; shouldPause: boolean } {
-  if (!stillOverThreshold) return { consecutive: 0, shouldPause: false };
-  const consecutive = prevConsecutive + 1;
-  return { consecutive, shouldPause: consecutive >= maxConsecutive };
-}
-
-/**
  * WP2-3 摘要失败冷却的纯状态转移：连续 N 次摘要失败（校验不过/调用异常）进入
- * 冷却期，冷却期内跳过付费 AI 摘要；成功即清零。与 nextCompactionGuardState 同范式。
+ * 冷却期，冷却期内跳过付费 AI 摘要；成功即清零。
  */
 export function nextSummaryFailureState(input: {
   streak: number;
@@ -398,7 +385,7 @@ export async function checkAndAutoCompress(
   try {
     // Item2 卡死护栏：已判定窗口太小而暂停，则不再尝试压缩（避免每轮烧 token 摘要）。
     // 消费 pipeline one-shot 信号，避免 stale true 残留。
-    if (ctx.compressionRecovery._autoCompactPaused) {
+    if (ctx.compressionRecovery._autoCompactPaused || ctx.compressionRecovery.contextShrinkTarget !== undefined) {
       ctx.runtime.contextHealth.setPipelineAutocompactNeeded(false);
       return;
     }
@@ -473,8 +460,8 @@ export async function checkAndAutoCompress(
     if (decision.action === 'execute' && decision.trigger === 'token-threshold') {
       const prunedTokens = estimatePrunedTranscriptTokens(ctx.runtime.messages, contextWindow);
       if (!ctx.runtime.autoCompressor.shouldTriggerByTokens(prunedTokens, contextWindow, maxOutputTokens)) {
-        // 无损预算化即可化解，不算卡死 → 清零计数器，跳过付费摘要。
-        ctx.compressionRecovery._consecutiveCompacts = 0;
+        // 无损预算化即可化解，跳过付费摘要。
+        ctx.compressionRecovery.contextShrinkTarget = undefined;
         logger.info(
           `[AgentLoop] Lossless tool-result budgeting suffices (${currentTokens}→${prunedTokens} tokens) — skipping paid summary`,
         );
@@ -577,10 +564,6 @@ export async function checkAndAutoCompress(
     // WP2-3 摘要失败冷却：冷却期内跳过付费 AI 摘要（确定性压缩层不受影响），
     // 避免连续失败反复烧 token。
     //
-    // 🔴 provider 已确认溢出时不受冷却拦截：溢出意味着这一轮不压就必然再撞一次墙，
-    // 「省下这次摘要钱」换来的是整个会话卡死。原注释说「溢出恢复有独立路径兜底」——
-    // 那条独立路径（L6 overflowRecovery）实测是个不剪任何 token 的空壳且生产零调用方，
-    // 兜底并不存在，故改由本档直接放行。
     if (
       !options?.providerConfirmedOverflow
       && Date.now() < ctx.compressionRecovery._summaryCooldownUntil
@@ -603,6 +586,13 @@ export async function checkAndAutoCompress(
       ctx.runtime.sessionId,
       ctx.runtime.agentId,
     );
+    // Check the next projected request even when summary was rejected. Raw
+    // history can overcount archived output or miss provider-visible payloads.
+    const hardLine = resolveTriggerTokens(contextWindow, compressorConfig.triggerTokens, maxOutputTokens);
+    const warningLine = health?.maxTokens
+      ? Math.floor(health.maxTokens * compressorConfig.warningThreshold)
+      : hardLine;
+    ctx.compressionRecovery.contextShrinkTarget = Math.min(hardLine, warningLine) - 1;
     const compactionResult = await compactMessagesWithSummary({
       sessionId: ctx.runtime.sessionId,
       source: 'auto_threshold',
@@ -691,44 +681,6 @@ export async function checkAndAutoCompress(
         tokensBefore: currentTokens,
         messagesCount: ctx.runtime.messages.length,
       });
-
-      // Item2 卡死护栏：压缩后重算 raw tokens，若仍≥触发口径（绝对阈值 OR 百分比 warning）
-      // 说明窗口太小、再压也降不下去 → 连续计数；达上限即暂停自动压缩并提示模型收窄范围，
-      // 避免每轮无谓地烧 token 摘要。与 shouldWrapUp（总预算）是不同维度，可并存。
-      const postTokens = ctx.runtime.messages.reduce(
-        (sum, msg) => sum + estimateTokens(msg.content || ''),
-        0,
-      );
-      const postRatio = health?.maxTokens ? postTokens / health.maxTokens : 0;
-      const stillOver = ctx.runtime.autoCompressor.shouldTriggerByTokens(postTokens, contextWindow, maxOutputTokens)
-        || postRatio >= compressorConfig.warningThreshold;
-      const guard = nextCompactionGuardState(
-        ctx.compressionRecovery._consecutiveCompacts,
-        ctx.runtime.MAX_CONSECUTIVE_COMPACTS,
-        stillOver,
-      );
-      ctx.compressionRecovery._consecutiveCompacts = guard.consecutive;
-      if (guard.shouldPause) {
-        ctx.compressionRecovery._autoCompactPaused = true;
-        logger.warn(
-          `[AgentLoop] Compaction stuck: ${guard.consecutive} consecutive compactions still over threshold — pausing auto-compaction`,
-        );
-        emitContextCompressionSignal(ctx, {
-          kind: 'paused',
-          code: 'auto-compaction-paused',
-          surface: 'conversation',
-          retryable: false,
-          tokensBefore: postTokens,
-          messagesCount: ctx.runtime.messages.length,
-        });
-        ctx.injectSystemMessage(
-          '<context-window-too-small>\n' +
-          '上下文窗口太小，连续压缩后仍接近上限，已暂停自动压缩以免反复消耗 token。\n' +
-          '请收窄当前任务范围、尽快收尾，或开启新会话继续。\n' +
-          '</context-window-too-small>',
-          'compression',
-        );
-      }
 
       // 检查是否应该收尾（总预算超限）—— 同样统一到所有触发路径
       if (ctx.runtime.autoCompressor.shouldWrapUp(contextWindow, maxOutputTokens)) {

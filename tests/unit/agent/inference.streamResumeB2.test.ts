@@ -12,7 +12,10 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { ContextAssemblyCtx } from '../../../src/host/agent/runtime/contextAssembly';
 import { inference } from '../../../src/host/agent/runtime/contextAssembly/inference';
-import { logger } from '../../../src/host/agent/runtime/contextAssembly/shared';
+import { logger, type ContextTranscriptEntry } from '../../../src/host/agent/runtime/contextAssembly/shared';
+import { projectContextRecovery } from '../../../src/host/agent/runtime/contextAssembly/inferenceContextRecovery';
+import { getHostUiLocale } from '../../../src/host/config/hostUiLocale';
+import { getHostTurnProgress } from '../../../src/shared/i18n/hostTurnProgress';
 import { retryEvents } from '../../../src/host/model/providers/retryStrategy';
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
 import { ControlState } from '../../../src/host/agent/runtime/controlState';
@@ -20,7 +23,10 @@ import { ContextHealthState } from '../../../src/host/agent/runtime/contextHealt
 import { RunStatsState } from '../../../src/host/agent/runtime/runStatsState';
 import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
 import type { AgentEvent } from '../../../src/shared/contract/agent';
-import type { StreamCallback } from '../../../src/host/model/types';
+import { ContextLengthExceededError, type StreamCallback } from '../../../src/host/model/types';
+import { CompressionPipeline } from '../../../src/host/context/compressionPipeline';
+import { CompressionState } from '../../../src/host/context/compressionState';
+import type { ProjectableMessage } from '../../../src/host/context/projectionEngine';
 import { resolveToolCallTerminalState } from '../../../src/renderer/utils/toolCallTerminalState';
 
 const { mockGetApiKey, mockGetSettings, mockAddMessageToSession } = vi.hoisted(() => ({
@@ -87,12 +93,8 @@ vi.mock('../../../src/host/context/tokenOptimizer', () => ({
   estimateTokens: vi.fn().mockReturnValue(5),
 }));
 
-vi.mock('../../../src/host/model/modelRouter', () => ({
-  ContextLengthExceededError: class ContextLengthExceededError extends Error {
-    requestedTokens = 0;
-    maxTokens = 0;
-    provider = 'mock';
-  },
+vi.mock('../../../src/host/model/modelRouter', async () => ({
+  ContextLengthExceededError: (await import('../../../src/host/model/types')).ContextLengthExceededError,
 }));
 
 vi.mock('../../../src/host/prompts/builder', () => ({
@@ -138,8 +140,8 @@ function buildCtx(overrides: Partial<ContextAssemblyCtx['runtime']> = {}): Conte
 
   return {
     runtime,
+    compressionRecovery: { _autoCompactPaused: false, _summaryFailureStreak: 0, _summaryCooldownUntil: 0 },
     inferenceRecovery: {
-      _contextOverflowRetried: false,
       _artifactNonStreamingRetried: false,
       _artifactRepairCompactWriteRetried: false,
       _networkRetried: false,
@@ -625,5 +627,116 @@ describe('contextAssembly inference —— B2 诚实分段与重发收编（ADR-
         success: false,
       }),
     }));
+  });
+});
+
+
+describe('inference context shrink retries', () => {
+  beforeEach(() => vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'legacy'));
+  afterEach(() => vi.unstubAllEnvs());
+
+  function driveOverflow() {
+    const state = new CompressionState();
+    const pipeline = new CompressionPipeline();
+    const ctx = buildCtx({
+      compressionPipeline: pipeline,
+      contextHealth: ContextHealthState.forTest({ compressionState: state }),
+      turnTrace: { record: vi.fn() } as unknown as ContextAssemblyCtx['runtime']['turnTrace'],
+    });
+    const transcript: ProjectableMessage[] = [
+      { id: 'system', role: 'system', content: 'system' },
+      { id: 'oldest', role: 'user', content: 'oldest '.repeat(900) },
+      { id: 'middle', role: 'user', content: 'middle '.repeat(400) },
+      {
+        id: 'call', role: 'assistant', content: '',
+        toolCalls: [{ id: 'output-call', name: 'Read', arguments: '{}' }],
+      },
+      { id: 'output', role: 'tool', content: 'output '.repeat(800), toolCallId: 'output-call' },
+      { id: 'reply', role: 'assistant', content: 'done' },
+      { id: 'recent', role: 'user', content: 'recent' },
+      { id: 'active', role: 'user', content: 'finish the task' },
+    ];
+    const depths: number[] = [];
+    ctx.buildModelMessages = vi.fn(async () => {
+      const overflow = ctx.inferenceRecovery.contextOverflow;
+      depths.push(overflow?.depth ?? 0);
+      const { apiView } = await pipeline.evaluate(transcript.map((message) => ({ ...message })), state, {
+        maxTokens: 10_000,
+        currentTurnIndex: 4,
+        isMainThread: true,
+        cacheHot: true,
+        idleMinutes: 0,
+        enableSnip: false,
+        enableMicrocompact: false,
+        enableContextCollapse: false,
+      });
+      const entries = apiView.map((entry, turnIndex) =>
+        ({ ...entry, originMessageId: entry.id, timestamp: 1, turnIndex })) as ContextTranscriptEntry[];
+      return projectContextRecovery(ctx, entries, { pinned: [], retained: [], excluded: [] }, {
+        contextWindowSize: 10_000,
+        autocompactTriggerTokens: 705,
+        combinedPromptTokens: 5,
+      }) as unknown as Awaited<ReturnType<typeof ctx.buildModelMessages>>;
+    });
+    ctx.inference = () => inference(ctx);
+    const provider = vi.mocked(ctx.runtime.modelRouter.inference);
+    const overflow = new ContextLengthExceededError(5400, 5000, 'mock');
+    return { ctx, provider, overflow, depths, state };
+  }
+
+  it('recovers at Tier 1 and starts a later overflow at Tier 1 again', async () => {
+    const { ctx, provider, overflow, depths } = driveOverflow();
+    provider.mockRejectedValueOnce(overflow).mockResolvedValueOnce({ type: 'text', content: 'recovered' });
+    await expect(inference(ctx)).resolves.toMatchObject({ content: 'recovered' });
+
+    const original = provider.mock.calls[0][0].find((message) => message.role === 'tool');
+    const shrunk = provider.mock.calls[1][0].find((message) => message.role === 'tool');
+    expect(shrunk?.content.length).toBeLessThan(original?.content.length ?? 0);
+
+    provider.mockResolvedValueOnce({ type: 'text', content: 'normal turn' });
+    await expect(inference(ctx)).resolves.toMatchObject({ content: 'normal turn' });
+    expect(ctx.inferenceRecovery.contextOverflow).toBeUndefined();
+    provider.mockRejectedValueOnce(overflow).mockResolvedValueOnce({ type: 'text', content: 'recovered again' });
+    await expect(inference(ctx)).resolves.toMatchObject({ content: 'recovered again' });
+    expect(depths).toEqual([0, 1, 0, 0, 1]);
+  });
+
+  it('succeeds against the provider on the Tier 3 request', async () => {
+    const { ctx, provider, overflow, depths, state } = driveOverflow();
+    provider.mockRejectedValue(overflow)
+      .mockRejectedValueOnce(overflow).mockRejectedValueOnce(overflow).mockRejectedValueOnce(overflow)
+      .mockResolvedValueOnce({ type: 'text', content: 'recovered on Tier 3' });
+
+    await expect(inference(ctx)).resolves.toMatchObject({ content: 'recovered on Tier 3' });
+    expect(depths).toEqual([0, 1, 2, 3]);
+    expect(provider.mock.calls[3][0].map((message) => message.content)).toContain('finish the task');
+    expect(provider.mock.calls[3][0].some((message) => String(message.content).startsWith('oldest '))).toBe(false);
+    expect(state.getCommitsByLayer('overflow-recovery').map((commit) => commit.metadata?.tier))
+      .toEqual(['truncate', 'compact', 'drop']);
+  });
+
+  it('ends the turn once all three retries overflow', async () => {
+    const { ctx, provider, overflow, depths } = driveOverflow();
+    provider.mockRejectedValue(overflow);
+
+    await expect(inference(ctx)).rejects.toThrow(getHostTurnProgress(getHostUiLocale()).contextRecoveryPaused);
+    expect(depths).toEqual([0, 1, 2, 3]);
+    expect(provider).toHaveBeenCalledTimes(4);
+    expect(ctx.compressionRecovery._autoCompactPaused).toBe(true);
+    expect(ctx.runtime.onEvent).toHaveBeenCalledWith(expect.objectContaining({
+      type: 'context_compression_signal',
+      data: expect.objectContaining({ kind: 'paused', code: 'auto-compaction-paused' }),
+    }));
+    expect(ctx.inferenceRecovery.contextOverflow).toBeUndefined();
+  });
+
+  it('pauses before dispatch when all tiers leave the projected request over the summary threshold', async () => {
+    const { ctx, provider, state } = driveOverflow();
+    ctx.compressionRecovery.contextShrinkTarget = 5;
+
+    await expect(inference(ctx)).rejects.toThrow(getHostTurnProgress(getHostUiLocale()).contextRecoveryPaused);
+    expect(provider).not.toHaveBeenCalled();
+    expect(state.getCommitsByLayer('overflow-recovery').map((commit) => commit.metadata?.tier))
+      .toEqual(['truncate', 'compact', 'drop']);
   });
 });
