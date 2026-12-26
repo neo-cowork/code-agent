@@ -184,7 +184,7 @@ for (const { shortcut, delay } of [
   { shortcut: 'Meta+f', delay: 0 },
 ]) {
   test(`${shortcut} routes immediate typing to Find (delay ${delay} ms)`, async ({ page }) => {
-    const editor = await openComposer(page, true);
+    await openComposer(page, true);
     await page.keyboard.type('Keep this draft');
     if (!delay) {
       // Keep browser timers still across Playwright's separate keyboard commands.
