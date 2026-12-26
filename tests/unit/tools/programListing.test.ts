@@ -99,18 +99,78 @@ it('counts listed files that were never read, and knows nothing about an empty s
   expect(none.evidence).toMatchObject({ state: 'unknown', unresolved: [] });
 });
 
-it.skipIf(process.getuid?.() === 0)('keeps an unreadable folder open', async () => {
+it('keeps an unreadable folder open after a non-permission I/O error', async () => {
+  const dir = await tree(['a.txt', 'closed/b.txt']);
+  patchFs('fs', 'readdir', readdir => (folder: string, options: unknown, cb: (error: unknown) => void) => {
+    if (folder === join(dir, 'closed')) return queueMicrotask(() => cb(Object.assign(new Error('I/O error'), { code: 'EIO' })));
+    return readdir(folder, options, cb);
+  });
+  const { result, evidence } = await readListed(dir, '**/*.txt');
+  expect(JSON.parse(result.output!)).toBe('unknown');
+  expect(evidence).toMatchObject({ state: 'partial', unresolved: [{ code: 'UNREADABLE_FOLDER' }] });
+  const { reply } = await listing(dir, { pattern: '**/*.txt' });
+  expect(reply.data.gaps).toEqual([{ code: 'UNREADABLE_FOLDER', count: 1, paths: ['closed'] }]);
+});
+
+it.skipIf(process.getuid?.() === 0)('stops after an operating-system denial in a child folder', async () => {
   const dir = await tree(['a.txt', 'closed/b.txt']);
   await fs.chmod(join(dir, 'closed'), 0o000);
   try {
-    const { result, evidence } = await readListed(dir, '**/*.txt');
-    expect(JSON.parse(result.output!)).toBe('unknown');
-    expect(evidence).toMatchObject({ state: 'partial', unresolved: [{ code: 'UNREADABLE_FOLDER' }] });
-    const { reply } = await listing(dir, { pattern: '**/*.txt' });
-    expect(reply.data.gaps).toEqual([{ code: 'UNREADABLE_FOLDER', count: 1, paths: ['closed'] }]);
+    // The direct tool still returns partial matches; the program must stop.
+    const shown = await direct(dir, 'Glob', { pattern: '**/*.txt' });
+    expect(shown.success).toBe(true);
+    expect(shown.metadata!.matches).toEqual(['a.txt']);
+    expect(shown.output).toContain('[partial]');
+    const { result, evidence } = await runProgram(dir, async call => {
+      expect(await call('Glob', { pattern: '**/*.txt' })).toEqual({
+        ok: false, code: 'EACCES', retryable: false, execution: 'completed',
+      });
+      expect(await call('Read', { file_path: 'a.txt' })).toEqual({
+        ok: false, code: 'NESTED_CALL_STOPPED', retryable: false, execution: 'not_started',
+      });
+      return { finished: true };
+    });
+    expect(result.success).toBe(false);
+    expect(evidence).toMatchObject({ state: 'partial', calls: 1, sourceRefs: [], unresolved: [
+      { code: 'EACCES' }, { code: 'NESTED_CALL_STOPPED' },
+    ] });
   } finally {
     await fs.chmod(join(dir, 'closed'), 0o755);
   }
+});
+
+it.each(['read directory', 'stat the root', 'lstat a selected path', 'stat for sorting'])('does not publish a page after EPERM: %s', async access => {
+  const dir = await tree(['a.txt']);
+  let refusals = 0;
+  const denied = () => {
+    refusals++;
+    return Object.assign(new Error('listing refused'), { code: 'EPERM' });
+  };
+  if (access === 'read directory') {
+    patchFs('fs', 'readdir', readdir => (folder: string, options: unknown, cb: (error: unknown) => void) => {
+      if (folder === dir) return queueMicrotask(() => cb(denied()));
+      return readdir(folder, options, cb);
+    });
+  } else {
+    const method = access === 'lstat a selected path' ? 'lstat' : 'stat';
+    const target = access === 'stat the root' ? dir : join(dir, 'a.txt');
+    patchFs('fs/promises', method, stat => async (file: string, ...args: unknown[]) => {
+      if (file === target) throw denied();
+      return stat(file, ...args);
+    });
+  }
+  const { result, evidence } = await runProgram(dir, async call => {
+    const pattern = access === 'lstat a selected path' ? 'a.txt' : '*.txt';
+    expect(await call('Glob', { pattern, sort: 'size' })).toEqual({
+      ok: false, code: 'EPERM', retryable: false, execution: 'completed',
+    });
+    expect(await call('Glob', { pattern: '*' })).toMatchObject({ ok: false, code: 'NESTED_CALL_STOPPED' });
+  });
+  expect(refusals).toBe(1);
+  expect(result.success).toBe(false);
+  expect(evidence).toMatchObject({ state: 'partial', calls: 1, sourceRefs: [], unresolved: [
+    { code: 'EPERM' }, { code: 'NESTED_CALL_STOPPED' },
+  ] });
 });
 
 it.each([
@@ -296,6 +356,23 @@ it.each(['EACCES', 'EPERM'])('stops when the system refuses ignore rules with %s
   expect(evidence).toMatchObject({ state: 'partial', calls: 1, sourceRefs: [] });
   await fs.rm(join(dir, '.gitignore'));
   expect((await listing(dir, { pattern: '*.txt' })).reply.data.paths).toEqual(['a.txt', 'skip.txt']);
+});
+
+it('does not take an I/O error reading ignore rules as permission to publish the unfiltered list', async () => {
+  const dir = await tree(['a.txt', 'skip.txt']);
+  await fs.writeFile(join(dir, '.gitignore'), 'skip.txt\n');
+  patchFs('fs/promises', 'open', open => async (...args: unknown[]) => {
+    if (String(args[0]).endsWith('/.gitignore')) throw Object.assign(new Error('I/O error'), { code: 'EIO' });
+    return open(...args);
+  });
+  const { result, evidence } = await runProgram(dir, async call => {
+    expect(await call('Glob', { pattern: '*.txt' })).toEqual({
+      ok: false, code: 'EIO', retryable: false, execution: 'completed',
+    });
+    expect(page(await call('Read', { file_path: 'a.txt' })).data.rows).toEqual([{ line: 1, text: 'a.txt' }]);
+  });
+  expect(result.success).toBe(true);
+  expect(evidence).toMatchObject({ state: 'partial', calls: 2, unresolved: [{ code: 'EIO' }] });
 });
 
 it('reports a missing root and rejects a bad pattern without ending the program', async () => {

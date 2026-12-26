@@ -20,6 +20,8 @@ import type { ScriptRunAgentSnapshot, ScriptRunAgentStatus, ScriptRunSnapshot } 
 import { buildWorkflowTimeline, WORKFLOW_TIMELINE_NO_PHASE } from '../../../utils/workflowTimeline';
 import { deriveWorkflowStallLevel } from '../../../utils/workflowStallLevel';
 import { useI18n } from '../../../hooks/useI18n';
+import { defaultLanguage } from '../../../i18n';
+import { workflowInlineMonitorCopy } from '../../../i18n/workflowInlineMonitor';
 import { Badge } from '../../primitives';
 
 /** 停顿提示的「现在」刷新节拍（UI 本地节拍，阈值本身在 WORKFLOW_STALL_THRESHOLDS）。 */
@@ -48,7 +50,8 @@ export function WorkflowInlineMonitor() {
   const snap = useWorkflowStore((s) => s.activeSnapshot(currentSessionId));
   const [collapsed, setCollapsed] = useState(false);
   const [cancelling, setCancelling] = useState(false);
-  const { t } = useI18n();
+  const { t, language = defaultLanguage } = useI18n();
+  const copy = workflowInlineMonitorCopy[language] ?? workflowInlineMonitorCopy[defaultLanguage];
   // 停顿提示需要一个会走的「现在」。组件常驻挂载（无快照时 return null），节拍只在
   // run 进行中开，unmount / 停跑即清，不给空闲会话留定时器。
   const isRunning = snap?.status === 'running';
@@ -133,7 +136,7 @@ export function WorkflowInlineMonitor() {
                 onClick={handleCancel}
                 disabled={cancelling}
                 className="text-zinc-500 hover:text-badge-danger disabled:opacity-50 transition-colors"
-                title="取消 workflow"
+                title={copy.cancelTooltip}
               >
                 <Square size={12} />
               </button>
@@ -142,7 +145,7 @@ export function WorkflowInlineMonitor() {
               type="button"
               onClick={() => setCollapsed(!collapsed)}
               className="text-zinc-400 hover:text-zinc-200 transition-colors"
-              title={collapsed ? '展开' : '折叠'}
+              title={collapsed ? copy.expand : copy.collapse}
             >
               {collapsed ? <ChevronUp size={14} /> : <ChevronDown size={14} />}
             </button>
@@ -152,7 +155,7 @@ export function WorkflowInlineMonitor() {
           <div className="border-t border-zinc-700/40 max-h-64 overflow-y-auto py-1">
             {timeline.phases.length === 0 && (
               <div className="px-3 py-2 text-zinc-500 italic">
-                {snap.currentPhase ? `phase: ${snap.currentPhase}` : '正在启动…'}
+                {snap.currentPhase ? `phase: ${snap.currentPhase}` : copy.starting}
               </div>
             )}
             {timeline.phases.map((phase) => (
@@ -163,7 +166,7 @@ export function WorkflowInlineMonitor() {
                   </div>
                 )}
                 {phase.pinned.map((agent) => (
-                  <WorkflowAgentRow key={agent.id} agent={agent} />
+                  <WorkflowAgentRow key={agent.id} agent={agent} cachedTooltip={copy.cachedTooltip} />
                 ))}
                 {phase.hiddenCount > 0 && (
                   <div className="px-3 py-1 text-zinc-500 font-medium uppercase tracking-wide text-[10px]">
@@ -184,7 +187,7 @@ export function WorkflowInlineMonitor() {
   );
 }
 
-function WorkflowAgentRow({ agent }: { agent: ScriptRunAgentSnapshot }) {
+function WorkflowAgentRow({ agent, cachedTooltip }: { agent: ScriptRunAgentSnapshot; cachedTooltip: string }) {
   const detail = agent.status === 'error' ? agent.error : agent.resultPreview ?? agent.promptPreview;
   return (
     <div className="flex items-start gap-2 px-3 py-1 pl-5 hover:bg-zinc-800/40 transition-colors">
@@ -201,7 +204,7 @@ function WorkflowAgentRow({ agent }: { agent: ScriptRunAgentSnapshot }) {
           {agent.cached && (
             <span
               className="inline-flex items-center gap-0.5 text-badge-info/80 text-[10px]"
-              title="resumable 重放命中缓存：结果来自上一次运行，未重新调用模型（0 token）"
+              title={cachedTooltip}
             >
               <Zap size={9} className="shrink-0" />cached
             </span>

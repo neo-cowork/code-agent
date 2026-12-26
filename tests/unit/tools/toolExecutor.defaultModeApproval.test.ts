@@ -32,6 +32,7 @@ vi.mock('../../../src/host/services/infra/logger', () => ({
 }));
 
 import { createSubagentToolRuntime } from '../../../src/host/agent/subagentToolRuntime';
+import * as hostUiLocale from '../../../src/host/config/hostUiLocale';
 import { resetDecisionHistory } from '../../../src/host/security/decisionHistory';
 import { spawnAgentSchema } from '../../../src/host/tools/modules/multiagent/spawnAgent.schema';
 import { ToolExecutor, type ToolExecutorConfig } from '../../../src/host/tools/toolExecutor';
@@ -119,6 +120,22 @@ describe('default permission tier approval and subagent shell Parity', () => {
       sessionId, origin: 'desktop', toolName: 'spawn_agent', historyOutcome: 'auto-approve',
       reason: expect.stringMatching(/.+/),
     }));
+  });
+
+  it('preserves a single helper name for a user request outside the foreground tool face', async () => {
+    const locale = vi.spyOn(hostUiLocale, 'getHostUiLocale').mockReturnValue('en');
+    resolverState.getDefinition.mockReturnValue({ ...spawnAgentSchema, requiresPermission: true });
+    const executor = new ToolExecutor({ workingDirectory, permissionModeOverride: 'default', requestPermission: vi.fn() });
+    const args = { role: 'explore', name: '费用核算', task: 'Review the costs', run_in_background: true };
+    try {
+      const result = await executor.execute('spawn_agent', args, {
+        sessionId: 'non-foreground-spawn', spawnNamingUserPrompt: '/review 请让费用核算核对出行费用。',
+      });
+      expect(result.success).toBe(true);
+      expect(resolverState.execute.mock.calls[0]?.slice(0, 2)).toEqual(['spawn_agent', args]);
+    } finally {
+      locale.mockRestore();
+    }
   });
 
   it('requests approval once for an outside-folder Write and executes only after approval', async () => {

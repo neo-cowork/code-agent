@@ -111,17 +111,24 @@ export function resolvePath(inputPath: string, workingDirectory: string): string
   return confineEvalPath(resolvedPath, workingDirectory);
 }
 
+/** Classify an OS permission refusal without carrying paths or OS messages. */
+export function filePermissionCode(error: unknown): 'EACCES' | 'EPERM' | undefined {
+  const code = (error as NodeJS.ErrnoException | null | undefined)?.code;
+  return code === 'EACCES' || code === 'EPERM' ? code : undefined;
+}
+
 /**
  * 路径是否不存在（stat ENOENT）。只读搜索工具（Grep/Glob）进引擎前用它拦下缺失的
  * 搜索路径：计划中的会话产出目录（懒创建、尚未落盘）按空目录处理，其余报 ENOENT，
  * 引擎不在缺失路径上空跑。stat 的其他错误（EACCES 等）不算「不存在」，返回 false
- * 交给引擎与既有错误分流。
+ * 交给引擎与既有错误分流。程序调用保留权限错误，不再尝试遍历。
  */
-export async function isPathMissing(target: string): Promise<boolean> {
+export async function isPathMissing(target: string, preservePermissionFailure = false): Promise<boolean> {
   try {
     await statPath(target);
     return false;
   } catch (err) {
+    if (preservePermissionFailure && filePermissionCode(err)) throw err;
     return (err as NodeJS.ErrnoException).code === 'ENOENT';
   }
 }
