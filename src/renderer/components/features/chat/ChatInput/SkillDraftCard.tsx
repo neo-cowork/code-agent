@@ -9,6 +9,7 @@ import { useComposerNoticeStore } from '../../../../stores/composerNoticeStore';
 import { FlaskConical, Check, X } from 'lucide-react';
 import { toolUserLabel } from '@shared/utils/toolUserLabel';
 import { SKILL_CHANNELS } from '@shared/ipc';
+import { SKILL_DRAFT_NAME_CONFLICT } from '@shared/skillDraftConflict';
 import { DemoDraftEditor } from '../../../workbench/DemoDraftEditor';
 import { demoCopy } from '../../../../i18n/demoDraft';
 import { Button } from '../../../primitives/Button';
@@ -33,6 +34,7 @@ interface SkillDraftSummary {
   occurrences: number;
   /** 来源：缺省按经验蒸馏处理（兼容旧事件） */
   origin?: SkillDraftOrigin;
+  nameConflict?: boolean;
 }
 
 /** 来源徽标文案 + 配色（区分 telemetry 经验蒸馏 vs LLM 自沉淀） */
@@ -60,20 +62,25 @@ function SessionSkillDraftNotifications({ sessionId }: { sessionId: string }) {
 
   useEffect(() => {
     let active = true;
-    const merge = (incoming: SkillDraftSummary[]) => {
+    const merge = (incoming: SkillDraftSummary[], fromQueue = false) => {
       setDrafts((prev) => {
-        const known = new Set(prev.map((draft) => draft.id));
-        return [...prev, ...incoming.filter((draft) => !known.has(draft.id) && !hiddenDraftIds.current.has(draft.id))];
+        const merged = new Map(prev.map((draft) => [draft.id, draft]));
+        for (const draft of incoming) {
+          if (hiddenDraftIds.current.has(draft.id)) continue;
+          if (fromQueue || !merged.has(draft.id)) merged.set(draft.id, draft);
+        }
+        return [...merged.values()];
       });
     };
+    const refresh = () => void Promise.resolve(ipcService.invoke(SKILL_CHANNELS.DRAFT_LIST)).then((listed) => {
+      if (active && listed) merge(listed.filter((draft) => draft.sessionId === sessionId), true);
+    }).catch(() => {
+      // Live draft notifications remain available if the queue cannot be listed.
+    });
     const unsubscribe = ipcService.on('agent:event', (event) => {
       if (event.type !== 'skill_draft_pending' || event.data.sessionId !== sessionId) return;
       merge(event.data.drafts);
-    });
-    const refresh = () => void Promise.resolve(ipcService.invoke(SKILL_CHANNELS.DRAFT_LIST)).then((listed) => {
-      if (active && listed) merge(listed.filter((draft) => draft.sessionId === sessionId));
-    }).catch(() => {
-      // Live draft notifications remain available if the queue cannot be listed.
+      refresh();
     });
     refresh();
     const enabled = (event: Event) => setDrafts(prev => prev.filter(d => d.id !== (event as CustomEvent).detail));
@@ -127,6 +134,7 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
   const sessionId = useSessionStore(state => state.currentSessionId);
   const [editing, setEditing] = useState<string>();
   const s = t.skillDraft;
+  const [conflictedIds, setConflictedIds] = useState<string[]>([]);
   const [busyId, setBusyId] = useState<string | null>(null);
   const [expandedId, setExpandedId] = useState<string | null>(null);
   const [bodies, setBodies] = useState<Partial<Record<string, string | null>>>({});
@@ -155,6 +163,8 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
       if (result?.success) {
         onResolved(draftId);
         toast.success(demonstration ? copy.enabled : s.savedToast);
+      } else if (result?.error === SKILL_DRAFT_NAME_CONFLICT) {
+        setConflictedIds((prev) => prev.includes(draftId) ? prev : [...prev, draftId]);
       } else {
         toast.error(result?.error === 'DEMO_TRIAL_REQUIRED' ? copy.trial : s.acceptFailedToast);
       }
@@ -256,6 +266,9 @@ export const SkillDraftCard: React.FC<SkillDraftCardProps> = ({
                 {s.reject}
               </Button>
             </div>
+            {(draft.nameConflict || conflictedIds.includes(draft.id)) && (
+              <p role="alert" className="mt-1 text-xs text-badge-warning">{s.nameConflict}</p>
+            )}
             {expanded && (
               <div data-testid="skill-draft-preview" className="mt-2 max-h-48 overflow-auto rounded bg-black/10 p-2 text-xs text-badge-info break-words">
                 {body === undefined && <p role="status">{s.previewLoading}</p>}

@@ -20,7 +20,8 @@ import {
   type ReviewedSkillApplicability,
 } from '../../lightMemory/conversationReview';
 import { createLogger } from '../infra/logger';
-import { parseSkillMd } from './skillParser';
+import { parseSkillMd, parseSkillMetadataOnly } from './skillParser';
+import { SKILL_DRAFT_NAME_CONFLICT, type SkillDraftConfirmResult } from '../../../shared/skillDraftConflict';
 import { hasSkillApplicabilityBoundary } from './skillApplicability';
 import {
   getDistillPositiveEvidenceCount,
@@ -297,10 +298,37 @@ async function recordAcceptedKey(patternKey: string, skillName: string, accepted
   await fs.writeFile(getAcceptedLedgerPath(), JSON.stringify(Array.from(accepted.values()), null, 2), 'utf-8');
 }
 
+function requiresSkillUsageEvidence(meta: SkillDraftMeta): boolean {
+  return meta.origin !== 'user-described' && meta.origin !== 'demonstration';
+}
+
+function isFileError(error: unknown, code: string): boolean {
+  return (error as NodeJS.ErrnoException | undefined)?.code === code;
+}
+
+async function installedSkillState(targetDir: string, meta: SkillDraftMeta): Promise<'missing' | 'update' | 'conflict'> {
+  const stat = await fs.lstat(path.join(targetDir, 'SKILL.md')).catch((error: unknown) => {
+    if (isFileError(error, 'ENOENT')) return null;
+    throw error;
+  });
+  if (!stat) return 'missing';
+  if (!stat.isFile() || !requiresSkillUsageEvidence(meta)) return 'conflict';
+
+  // Soft retirement leaves SKILL.md in place. Its provenance survives lifecycle changes.
+  const installed = await parseSkillMetadataOnly(targetDir, 'user').catch(() => null);
+  const metadata = installed?.metadata;
+  return installed?.name === meta.name
+    && metadata?.source === (meta.origin ?? 'telemetry-distilled')
+    && metadata?.['distilled-at']
+    && metadata.session
+    ? 'update'
+    : 'conflict';
+}
+
 /**
  * 列出待确认的草稿。
  */
-export async function listSkillDrafts(): Promise<SkillDraftMeta[]> {
+export async function listSkillDrafts(): Promise<Array<SkillDraftMeta & { nameConflict?: boolean }>> {
   const dir = getSkillDraftsDir();
   const drafts: SkillDraftMeta[] = [];
   let entries: string[];
@@ -322,7 +350,11 @@ export async function listSkillDrafts(): Promise<SkillDraftMeta[]> {
     }
   }
 
-  return drafts.sort((a, b) => b.createdAt - a.createdAt);
+  const skillsDir = getSkillsDir().user.new;
+  return Promise.all(drafts.sort((a, b) => b.createdAt - a.createdAt).map(async (meta) => {
+    const state = await installedSkillState(path.join(skillsDir, meta.name), meta).catch(() => undefined);
+    return state === 'conflict' ? { ...meta, nameConflict: true } : meta;
+  }));
 }
 
 /**
@@ -547,7 +579,7 @@ export async function readSkillDraftBody(id: string): Promise<string | null> {
 export async function confirmSkillDraft(
   id: string,
   workingDirectory?: string,
-): Promise<{ success: boolean; skillPath?: string; error?: string }> {
+): Promise<SkillDraftConfirmResult> {
   const draftDir = path.join(getSkillDraftsDir(), path.basename(id));
   const metaPath = path.join(draftDir, DRAFT_META_FILENAME);
 
@@ -588,6 +620,13 @@ export async function confirmSkillDraft(
       }
     }
 
+    const skillsDir = getSkillsDir(workingDirectory);
+    const targetDir = path.join(skillsDir.user.new, meta.name);
+    const skillPath = path.join(targetDir, 'SKILL.md');
+    const conflict = { success: false, error: SKILL_DRAFT_NAME_CONFLICT };
+    const installed = await installedSkillState(targetDir, meta);
+    if (installed === 'conflict') return conflict;
+
     // ADR-034 层③：没有机器元数据，也没有语义 [IF] 边界的草稿不得转正。
     // 在确认时检查，允许用户先在待确认目录补写边界再重试。
     const parsedDraft = await parseSkillMd(draftDir, 'user');
@@ -600,7 +639,7 @@ export async function confirmSkillDraft(
     }
 
     // 2026-12-02 owner decision A1: a user-described draft relies on explicit confirmation.
-    const requiresUsageEvidence = meta.origin !== 'user-described' && !demonstration;
+    const requiresUsageEvidence = requiresSkillUsageEvidence(meta);
     if (requiresUsageEvidence) {
       // ADR-034 层④：草稿照常生成和保留，但转正必须拿到 N 个不同真实会话的正向证据。
       // DB 不可用时 fail-closed，不能把“无法核验”当成“证据足够”。
@@ -648,8 +687,6 @@ export async function confirmSkillDraft(
       }
     }
 
-    const skillsDir = getSkillsDir(workingDirectory);
-    const targetDir = path.join(skillsDir.user.new, meta.name);
     if (promotion) {
       await fs.mkdir(skillsDir.user.new, { recursive: true });
       await fs.mkdir(targetDir);
@@ -659,8 +696,24 @@ export async function confirmSkillDraft(
       await fs.mkdir(targetDir, { recursive: true });
     }
 
-    const skillPath = path.join(targetDir, 'SKILL.md');
-    await fs.writeFile(skillPath, skillContent, { encoding: 'utf-8', flag: requiresUsageEvidence ? 'w' : 'wx' });
+    if (installed === 'update') {
+      const stagingDir = await fs.mkdtemp(path.join(targetDir, '.skill-update-'));
+      try {
+        const replacement = path.join(stagingDir, 'SKILL.md');
+        await fs.writeFile(replacement, skillContent, { flag: 'wx' });
+        if (await installedSkillState(targetDir, meta) !== 'update') return conflict;
+        await fs.rename(replacement, skillPath);
+      } finally {
+        await fs.rm(stagingDir, { recursive: true, force: true });
+      }
+    } else {
+      try {
+        await fs.writeFile(skillPath, skillContent, { flag: 'wx' });
+      } catch (error) {
+        if (isFileError(error, 'EEXIST')) return conflict;
+        throw error;
+      }
+    }
     await fs.rm(draftDir, { recursive: true, force: true });
     // 记入 accepted ledger：同一 pattern 已采纳后不再跨会话重复蒸馏打扰
     await recordAcceptedKey(meta.patternKey, meta.name, acceptedAt);

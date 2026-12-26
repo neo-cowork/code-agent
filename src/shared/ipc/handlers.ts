@@ -1,3 +1,4 @@
+import type { SkillDraftConfirmResult } from '../skillDraftConflict';
 // ============================================================================
 // IPC Handlers - Invoke + Event handler 接口定义
 // ============================================================================
@@ -366,13 +367,10 @@ export interface IpcInvokeHandlers {
     sessionId: string;
     createdAt: number;
     status: 'pending';
+    nameConflict?: boolean;
   }>>;
   [SKILL_CHANNELS.DRAFT_READ]: (draftId: string) => Promise<string | null>;
-  [SKILL_CHANNELS.DRAFT_CONFIRM]: (draftId: string, workingDirectory?: string) => Promise<{
-    success: boolean;
-    skillPath?: string;
-    error?: string;
-  }>;
+  [SKILL_CHANNELS.DRAFT_CONFIRM]: (draftId: string, workingDirectory?: string) => Promise<SkillDraftConfirmResult>;
   [SKILL_CHANNELS.DRAFT_REJECT]: (draftId: string) => Promise<{ success: boolean; error?: string }>;
 
   // Session status (multi-session parallel support)
