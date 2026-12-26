@@ -14,15 +14,12 @@ import type { MessageMetadata } from '@shared/contract/message';
 import type { SteerOrQueueOutcome } from '@shared/contract/appService';
 import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
 import { VoiceSchemas } from '@shared/ipc/schemas';
-import { parseScopedSwarmAgentId, type SwarmAgentState } from '@shared/contract/swarm';
-import type { TeamRecordPage } from '@shared/contract/teamRecord';
+import type { SwarmAgentState } from '@shared/contract/swarm';
 import { createLogger } from '../../utils/logger';
 import { useAppStore } from '../../stores/appStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { usePendingStopStore } from '../../stores/pendingStopStore';
 import { useSwarmStore } from '../../stores/swarmStore';
-import { useTeamReadingStore } from '../../stores/teamReadingStore';
-import { withWaitingMembers } from '../../utils/teamProgress';
 import { useTaskStore } from '../../stores/taskStore';
 import {
   clearResolvedSendFailure,
@@ -174,23 +171,6 @@ export function resolveDirectRouting(
     targetIds,
     missingTargetIds: targetIds.filter((id) => !agentMap.has(id)),
   };
-}
-
-/** The host's roster of the run this member belongs to. Undefined when nobody can tell. */
-async function readTeamMembers(sessionId: string | null, memberId: string): Promise<TeamRecordPage['members']> {
-  const scope = parseScopedSwarmAgentId(memberId)?.scope;
-  if (scope?.sessionId !== sessionId) return undefined;
-  try {
-    return (await ipcService.invoke(IPC_CHANNELS.SWARM_GET_TEAM_RECORD, scope)).members;
-  } catch (error) {
-    logger.warn('Team roster unavailable, keeping the message private', { message: error instanceof Error ? error.message : String(error) });
-    return undefined;
-  }
-}
-
-/** Which revision last named this member, so a higher number afterwards means the host gave them this one. */
-function lastAssigned(members: TeamRecordPage['members'], memberId: string): number {
-  return members?.find(member => member.memberId === memberId)?.assigned ?? 0;
 }
 
 function toWorkbenchMetadata(
@@ -393,16 +373,7 @@ export function useAgentIPC({
         effectiveSessionId,
       );
 
-      // A redirect can also name members the live list lost on a reload. Their ids carry the session and run.
-      const redirected = !preflightError && getRuntimeInputMode(contextWithDesignContext) === 'redirect'
-        ? resolveDirectRouting(envelope, withWaitingMembers(swarmAgents, useTeamReadingStore.getState().waitingMembers)) : undefined;
-      const reassigned = redirected?.kind === 'send' ? redirected : undefined;
-      const rosterBefore = reassigned && await readTeamMembers(effectiveSessionId, reassigned.targetIds[0]);
-      // Redirecting to a member the host still holds hands over work in the main conversation.
-      // Any other member keeps receiving the message privately.
-      const handsOver = Boolean(rosterBefore?.some(member => member.assignable && reassigned?.targetIds.includes(member.memberId)));
-
-      if (!preflightError && directRouting.kind === 'error' && !handsOver) {
+      if (!preflightError && directRouting.kind === 'error') {
         const errorContent =
           directRouting.reason === 'attachments-not-supported'
             ? 'Direct 路由暂不支持附件，先去掉附件，或切回 Auto / Parallel。'
@@ -419,7 +390,7 @@ export function useAgentIPC({
         return { outcome: 'failed' as const };
       }
 
-      if (!preflightError && directRouting.kind === 'send' && !handsOver) {
+      if (!preflightError && directRouting.kind === 'send') {
         const directRunId = sessionSnapshot!.runId;
         const isDirectScopeActive = () => {
           const sessionState = useSessionStore.getState();
@@ -644,28 +615,6 @@ export function useAgentIPC({
 
       if (context?.mcpAppSource && isCurrentSessionProcessing) {
         return { outcome: 'failed' };
-      }
-
-      if (reassigned && handsOver) {
-        const messageId = envelope.clientMessageId ?? generateMessageId();
-        const delivery = await deliverToForegroundBrain(messageId);
-        const rosterAfter = delivery.outcome === 'steered' && effectiveSessionId
-          ? await readTeamMembers(effectiveSessionId, reassigned.targetIds[0]) : undefined;
-        if (rosterAfter && effectiveSessionId) {
-          // The host has the last word on who took over. Anyone else picked, such as a finished member, is missed.
-          const tookOver = (id: string) => lastAssigned(rosterAfter, id) > lastAssigned(rosterBefore, id);
-          const taken = reassigned.targets.filter(target => tookOver(target.id));
-          const missed = reassigned.targets.filter(target => !tookOver(target.id));
-          if (taken.length > 0) useTurnExecutionStore.getState().recordRoutingEvidence(effectiveSessionId, {
-            kind: 'direct', mode: 'direct', timestamp: Date.now(), turnMessageId: messageId,
-            targetAgentIds: taken.map(target => target.id),
-            targetAgentNames: taken.map(target => target.name),
-            deliveredTargetIds: taken.map(target => target.id),
-            missingTargetIds: [...missed.map(target => target.id), ...reassigned.missingTargetIds],
-            missingTargetNames: [...missed.map(target => target.name), ...reassigned.missingTargetIds],
-          });
-        }
-        return delivery;
       }
 
       if (!preflightError && isCurrentSessionProcessing) {
