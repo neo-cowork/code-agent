@@ -169,3 +169,72 @@ node scripts/ci/vitest-with-flake-ledger.mjs --job "Unit + renderer vitest shard
 ### 任务书缺什么、我假设了什么（r2）
 
 没有指定交接数据和调度频率，使用两张虚构工单与每三小时的本地任务，直接调用生产 tick 入口，不等待墙钟。接收端以测试边界可见的执行 ID 关联收件行，无通道幂等假设。发送进程结束前调用服务 shutdown 并关闭数据库，原投递始终挂起，没有使用 SIGKILL。Web 只读取复制的恢复行，未连接外部帐号。
+
+## Rework r3 · auto 执行记录对照
+
+远端 main 为 `cf373bb54f4a578d77ac69defe6a11899f952011`，共同祖先 `c28f9579136dc4ca913b4befc68a37386861d0bf`。从 #5425 的 `c8cc1b042a242d651492969f8cea72c91d4c25d3` 续修，复测代码提交 `042e96c2131c687836b605733842887aaca8b08b`。保留 r2 产品实现及截图。
+
+CronService 在执行前写 running，agent 分支调用 settleLocalCronAction 后才投递。cronResultDelivery 的 beforeSend 要求同任务的执行对象，cronPersistence 的 reserveCronResultPush 有条件更新已有行。旧夹具传空 Map 和不存在的 ID，正确触发拒发。正例现在使用真实 SQLite schema、saveCronExecution 和相同的结算方法，空 Map 重放验证持久化读取。另测缺行拒发。未改生产、审批、连接器或模型可见内容。
+
+### 命令（r3）
+
+```bash
+# R
+npx vitest run tests/unit/cron/cronObserveMode.test.ts
+# T
+npx vitest run tests/unit/cron/{cronService,cronResultDelivery,cronObserveMode}.test.ts --maxWorkers=2
+# U3
+npx vitest run tests/unit/cron/{cronService,cronResultDelivery,cronObserveMode,cronExecutionCostPersistence,cronPersistence,cronRunCostMeter,cronRunTerminalStatusPersistence,cronAgentSnapshot,cronAgentFlatFeeBudgetWarn,cronCloudRuntime,cronCloudGhostExecutions.realSqlite}.test.ts tests/renderer/components/CronExecutionPushNote.test.tsx --maxWorkers=2
+# M3
+npx vitest run tests/unit/cron/ackMutation.temp.test.ts -t 'throws after delivery'
+# B3 沿用 r2 的隔离变量及临时配置
+CHROME_PATH=/usr/bin/chromium npm run verify:browser-runtime -- --channel chrome --require-system-chrome
+npx playwright test --config tests/e2e/ack.temp.config.ts tests/e2e/cronDetailHeaderScroll.spec.ts -g 'completed cron run explains' --retries=0
+npm run typecheck
+npx eslint tests/unit/cron/cronObserveMode.test.ts
+PROMPT_RECEIPTS=1 npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+PROMPT_RECEIPTS=1 npm run gates:fast
+```
+
+### 验收条件对照（r3）
+
+| 条件 | 命令和档位 | 预期与实测一致 |
+| --- | --- | --- |
+| AC-1 | T、U3、B3 · fault-injection、real-runtime | agent 和 shell 各在收件落盘、ACK 挂起时重启。各恢复 1 条完成记录，重放后每键 1 条。账号不可用、占位写失败各 0 条，解除故障后各 1 条。观察模式 0 条，would_act 1 条。 |
+| AC-2 | T、U3、B3 · hermetic-protocol、real-runtime | auto 首发及空缓存重放合计 1 次，参数精确为 account-uuid、oc_group、收到，决策标签未外发，台账 0 条，运行 completed、推送 pushed。未配置目标 0 条且无推送错误。恢复后的 UI 显示完成、原摘要和送达未确认，失败操作 0 个。 |
+| AC-3 | M3、T · fault-injection | 无唯一约束的独立 SQLite 收件箱按 delivery_key 计数，故意丢失占位后 2 条触发失败，恢复后 1 条。 |
+| AC-4 | T、U3、B3 · fault-injection、real-runtime | 无执行记录时 0 次，查询仍为空。收件后抛错、超时返回、ACK 写库失败三组各重启重放，均为 1 条，completed 与 delivery-unconfirmed 并存；并发重放也仅 1 条。 |
+
+### 反向变异（r3）
+
+R 原分支红线与 T 修复后原始输出如下。新增缺记录对照 1 项。
+
+```text
+AssertionError: expected "vi.fn()" to be called with arguments: [ 'account-uuid', 'oc_group', '收到' ]
+Number of calls: 0
+ ❯ tests/unit/cron/cronObserveMode.test.ts:205:38
+      Tests  1 failed | 10 passed (11)
+
+ Test Files  3 passed (3)
+      Tests  135 passed (135)
+```
+
+M3 将 cronResultDelivery.test.ts 复制到同目录临时文件，在读取 beforeRetry 后仅对临时发送库执行 `UPDATE cron_executions SET push_note = NULL WHERE id = ?`，绑定 receipt-run，调用原 replay。再用原文件覆盖副本并重复命令，随后移除副本。过滤仅用于变异对照。
+
+```text
+AssertionError: expected 2 to be 1 // Object.is equality
+    1127|       expect(receiptCount()).toBe(1);
+      Tests  1 failed | 70 skipped (71)
+      Tests  1 passed | 70 skipped (71)
+```
+
+### Acceptance self-check（r3）
+
+- T 3 文件 135 通过。U3 原 11 文件加 cronObserveMode，`Test Files  12 passed (12)`，`Tests  224 passed (224)`，均 0 失败、0 跳过。编排报告为 222/223，本轮独立复现使用 R。typecheck 和定向 ESLint 均退出 0。
+- B3 系统 Chromium 预检通过，`1 passed (2.2m)`，0 失败、0 跳过。两次独立进程执行 send 和 recover。Web 库只读查 cron_executions 仅 1 行，`4e4ddd5a-4303-44e0-8aec-e1501ec4c773 | completed | delivery-unconfirmed | QA-17 已验收，QA-23 待复核`。端口 21628 无监听，WebServer 退出，Chromium 仅余两个 Z 状态项。
+- 只解析回执路径 `docs/eval/prompt-receipts/b1af60352df5ed5f63be897b995755d16e6429e8a22562b3720a9bc82ec8bc0b.json`。未运行提示词评测或手改回执。
+- `✗ gates:fast FAILED: FAIL: private inputs missing. receipt=651dc0c6-ae74-46a8-9e73-0751bc25f6e4`。inputs 阶段缺 NEO_EVAL_ANSWERS_DIR 或兄弟仓 code-agent-private-archive/eval，后续阶段未执行。保留原草稿，由具备私有输入的环境补验。未跑全仓 CI 或无关 E2E。
+
+### 任务书缺什么、我假设了什么（r3）
+
+沿用 r2 的模拟通道、隔离 HOME、临时数据和本地模型。首次 npm ci --replace-registry-host=always 在 onnxruntime-node 安装时遇到 getaddrinfo EAI_AGAIN api.nuget.org，改按 .agents/environment.json 使用 npm ci --ignore-scripts --replace-registry-host=always，再执行 npm run rebuild-native:system 与 npm rebuild node-pty --foreground-scripts。未连接真实收件端，不能据此推断平台自身去重能力。
