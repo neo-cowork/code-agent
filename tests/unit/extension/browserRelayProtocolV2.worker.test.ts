@@ -191,7 +191,7 @@ function createHarness(initialSession: Record<string, unknown> = {}) {
       attach: vi.fn(async () => undefined),
       detach: vi.fn(async () => undefined),
       getTargets: vi.fn(async () => [{ tabId: 7, attached: true }]),
-      sendCommand: vi.fn(async (target: unknown, method: string, params: Record<string, unknown>) => {
+      sendCommand: vi.fn(async (target: unknown, method: string, params: Record<string, unknown>): Promise<Record<string, unknown>> => {
         debuggerCommands.push({ target, method, params });
         if (method === 'Page.captureScreenshot') return { data: 'iVBORw0KGgoAAAANSUhEUg==' };
         if (method === 'Page.navigate') {
@@ -2268,7 +2268,11 @@ describe('Browser Relay extension protocol v2 worker', () => {
     }
 
     const keyEvents = harness.debuggerCommands
-      .filter((cmd) => cmd.method === 'Input.dispatchKeyEvent' && cmd.params.type !== 'keyUp')
+      .filter((cmd): cmd is { target: unknown; method: string; params: Record<string, unknown> } =>
+        cmd.method === 'Input.dispatchKeyEvent'
+        && typeof cmd.params === 'object'
+        && cmd.params !== null
+        && (cmd.params as Record<string, unknown>).type !== 'keyUp')
       .map((cmd) => cmd.params);
     expect(keyEvents).toEqual([
       expect.objectContaining({ type: 'keyDown', key: 'Enter', modifiers: 0, text: '\r' }),

@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Page } from 'playwright';
-import type { PermissionRequest, ToolDefinition } from '../../../src/shared/contract';
+import type { ToolDefinition } from '../../../src/shared/contract';
 import type { ToolResolver } from '../../../src/host/tools/dispatch/toolResolver';
 
 const resolverState = vi.hoisted(() => ({
@@ -35,6 +35,10 @@ import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 import { browserActionTool } from '../../../src/host/tools/vision/browserAction';
 import { HostReasonCode } from '../../../src/shared/contract';
 
+type CapturedPermissionRequest = Parameters<
+  NonNullable<ConstructorParameters<typeof ToolExecutor>[0]['requestPermission']>
+>[0];
+
 const MANAGED_SITE = 'managed-other.example.test';
 const MANAGED_BUTTON = 'Managed Secret Submit';
 const RELAY_SITE = 'chrome-user.example.test';
@@ -67,19 +71,22 @@ function makeBinding(actionScopes: string[]): RelayBindingView {
     providerGeneration: 'gen-1',
     predecessorStateId: 'state-1',
     lease: {
+      version: 1,
       leaseId: 'host-lease-1',
-      sessionId: 'surface-relay-session-1',
-      conversationId: OWNER.sessionId,
-      runId: OWNER.runId,
-      agentId: OWNER.agentId,
+      subject: {
+        conversationId: OWNER.sessionId,
+        sessionId: 'surface-relay-session-1',
+        runId: OWNER.runId,
+        agentId: OWNER.agentId,
+      },
       browserInstanceId: 'ext-instance-1',
       tabRef: 'tab-ref-1',
       agentWindowRef: 'agent-win-1',
       originalPlacement: { windowRef: 'orig-win-1', index: 0, pinned: false },
       state: 'leased',
-      approvalRef: 'approval-1',
       domainScopes: [`origin:${RELAY_ORIGIN}`],
       actionScopes,
+      returnPolicy: 'session_end_or_expiry',
       expiresAt: Date.now() + 60_000,
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -90,7 +97,7 @@ function makeBinding(actionScopes: string[]): RelayBindingView {
 describe('Relay browser click and Enter/Space approval through ToolExecutor', () => {
   let managedPage: Page;
   let managedTabId: string;
-  const requests: PermissionRequest[] = [];
+  const requests: CapturedPermissionRequest[] = [];
   let nextAllow = false;
   let executor: ToolExecutor;
 
@@ -173,10 +180,17 @@ describe('Relay browser click and Enter/Space approval through ToolExecutor', ()
     return { binding, inspectSpy };
   }
 
-  function assertNoManagedLeak(request: PermissionRequest) {
+  function assertNoManagedLeak(request: CapturedPermissionRequest) {
     const serialized = JSON.stringify(request);
     expect(serialized).not.toContain(MANAGED_SITE);
     expect(serialized).not.toContain(MANAGED_BUTTON);
+  }
+
+  function previewDiff(request: CapturedPermissionRequest): string | undefined {
+    const preview = request.details.preview;
+    return preview && typeof preview === 'object' && 'diff' in preview && typeof preview.diff === 'string'
+      ? preview.diff
+      : undefined;
   }
 
   it.each([
@@ -275,7 +289,7 @@ describe('Relay browser click and Enter/Space approval through ToolExecutor', ()
     }, { ...OWNER, sourceMessageId: 'msg-omitted', executionIntent: { browserSessionMode: 'desktop' } });
     expect(omittedRes.success).toBe(false);
     expect(requests).toHaveLength(1);
-    expect(requests[0].details.preview?.diff).toContain('确认发布');
+    expect(previewDiff(requests[0])).toContain('确认发布');
     expect(requests[0].decisionTrace?.steps.find((s) => s.rule === 'browser_computer_consequence')?.reason).toMatchObject({
       code: HostReasonCode.PermissionBrowserSubmitClickConfirmationRequired,
       metadata: { site: RELAY_SITE },
@@ -337,7 +351,7 @@ describe('Relay browser click and Enter/Space approval through ToolExecutor', ()
       }, { ...OWNER, sourceMessageId: `relay-ask-${label}` });
       expect(res.success, `relay ask: ${label}`).toBe(false);
       expect(requests, `relay card shown: ${label}`).toHaveLength(1);
-      expect(requests[0].details.preview?.diff, `relay card label: ${label}`).toContain(label);
+      expect(previewDiff(requests[0]), `relay card label: ${label}`).toContain(label);
     }
 
     for (const label of CARD_FREE_LABELS) {
@@ -363,7 +377,7 @@ describe('Relay browser click and Enter/Space approval through ToolExecutor', ()
       }, { ...OWNER, sourceMessageId: `managed-ask-${label}` });
       expect(res.success, `managed ask: ${label}`).toBe(false);
       expect(requests, `managed card shown: ${label}`).toHaveLength(1);
-      expect(requests[0].details.preview?.diff, `managed card label: ${label}`).toContain(label);
+      expect(previewDiff(requests[0]), `managed card label: ${label}`).toContain(label);
     }
 
     for (const label of CARD_FREE_LABELS) {
