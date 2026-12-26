@@ -109,10 +109,10 @@ async function finishPreview(conclusion: string, stage: 'preview' | 'ordinary' =
 }
 
 /** Sends one model reply with a tool call through the message processor; returns what each reader of it receives. */
-async function handle(messages: Message[], content: string, toolCall: ToolCall) {
+async function handle(messages: Message[], content: string, toolCall: ToolCall, beside: ToolCall[] = []) {
   const onEvent = vi.fn();
   const runtime = {
-    sessionId: 'chat', messages, workingDirectory: '/work/Q3 report', onEvent,
+    sessionId: 'chat', messages, workingDirectory: '/work/Q3 report', onEvent, allowedToolNames: ['Read', 'AskUserQuestion'], turnTrace: { record: vi.fn() },
     artifact: ArtifactState.forTest(), stats: RunStatsState.forTest({ totalToolCallCount: 0 } as never),
     control: ControlState.forTest({} as never), contextHealth: ContextHealthState.forTest({} as never),
     turn: TurnState.forTest({ effortLevel: 'medium', currentTurnId: 'turn', currentIterationSpanId: 'span', toolsUsedInTurn: [] } as never),
@@ -121,7 +121,7 @@ async function handle(messages: Message[], content: string, toolCall: ToolCall) 
   } as unknown as RuntimeContext;
   let executed: ToolCall[] = [];
   const assembly = {
-    stripInternalFormatMimicry: (text: string) => text, generateId: () => toolCall.id + '-message',
+    stripInternalFormatMimicry: (text: string) => text, generateId: () => toolCall.id + '-message', injectSystemMessage: vi.fn(),
     addAndPersistMessage: (message: Message) => addAndPersistMessage({ runtime, recordContextEventsForMessage: vi.fn() } as never, message),
   } as unknown as ContextAssembly;
   const toolEngine = {
@@ -132,10 +132,10 @@ async function handle(messages: Message[], content: string, toolCall: ToolCall) 
     }),
   } as unknown as ToolExecutionEngine;
   const finalizer = { emitTaskProgress: vi.fn(), tryParseTodosFromResponse: vi.fn(), autoAdvanceTodos: vi.fn() } as unknown as RunFinalizer;
-  const response: ModelResponse = { type: 'tool_use', content, toolCalls: [toolCall] };
+  const response: ModelResponse = { type: 'tool_use', content, toolCalls: [...beside, toolCall] };
   await new MessageProcessor(runtime, assembly, finalizer, toolEngine).handleToolResponse(response, false, 1, { endSpan: vi.fn() } as never);
   const live = onEvent.mock.calls.map(([event]) => event).find(event => event.type === 'message')!.data as Message;
-  return { runtime, live, stored: runtime.messages.find(message => message.id === live.id)!, card: executed[0].arguments };
+  return { runtime, live, stored: runtime.messages.find(message => message.id === live.id)!, executed, card: executed.at(-1)?.arguments ?? {} };
 }
 
 const ask = (options: Said['options'], id = 'style'): ToolCall => ({
@@ -199,6 +199,14 @@ describe('the three packaged styles are described as they are rendered', () => {
     expect(reply.content).toContain(language === 'en' ? 'use the minimal style (white background' : '已选定 minimal 风格（白底');
   });
 
+  it('opens the card alone when the model updates its task list in the same message, as in a real run', async () => {
+    const { request, wake } = await finishPreview(images);
+    const { stored, live, executed } = await handle([request, wake], images, ask(recorded.options), [{ id: 'todo', name: 'task_update', arguments: { status: 'completed', taskId: '1' } }]);
+    expect(executed.map(call => call.name)).toEqual(['AskUserQuestion']);
+    expect(stored.toolCalls?.map(call => call.id)).toEqual(['style']);
+    expect(live.content).toBe(samplesText('en'));
+  });
+
   it('leaves the report and the question of any other task as the model wrote them', async () => {
     const { row, request, wake } = await finishPreview(`Done.\n\n${recorded.report}`, 'ordinary');
     expect(row.content).toContain('teal accent');
@@ -207,6 +215,8 @@ describe('the three packaged styles are described as they are rendered', () => {
     const { stored, card } = await handle([request, wake], 'Pick a style.', structuredClone(question));
     expect(card).toEqual(question.arguments);
     expect(stored.content).toBe('Pick a style.');
+    const both = await handle([request, wake], 'Pick a style.', structuredClone(question), [{ id: 'notes', name: 'Read', arguments: { file_path: '/work/Q3 report/notes.md' } }]);
+    expect(both.executed.map(call => call.name)).toEqual(['Read', 'AskUserQuestion']);
   });
 
   it('names the colours of the packaged themes', () => {

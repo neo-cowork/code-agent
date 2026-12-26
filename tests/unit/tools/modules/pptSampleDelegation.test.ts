@@ -655,7 +655,12 @@ it.each([
   ['zh', '，另外现在就直接交付 training.pptx', '', '`training.pptx` 已生成。', undefined, `\n\n${PPT_PREVIEW_ONLY_NOTE.zh}\n\n\`training.pptx\` 现在还没有生成。如果它是另外一份现在就要的 PPT，请告诉我，会单独制作。`],
   ['zh', '，成稿保存为 training.pptx', '。成稿 training.pptx 等用户选完再做', '样张在后台制作。', undefined, ''],
   ['zh', '，另外现在就直接交付 training.pptx', '', '样张在后台制作，另一份已写好。', 'out/training.pptx', ''],
-] as const)('in the %s UI names the one deck the user asked for (%s) unless the preview plan has it (%s): %s', async (locale, asked, planned, finalText, onDisk, note) => {
+  // Another task has it: that task reports it, so nothing is said about it here. The deck of the samples still is not there.
+  ['en', '，另外现在就直接交付 training.pptx', '', 'Both jobs are running, the samples and `training.pptx`.', undefined, '', 1],
+  ['en', '，另外现在就直接交付 training.pptx', '', 'Both are running. `q3.pptx` follows `training.pptx`.', undefined, `\n\n${PPT_PREVIEW_ONLY_NOTE.en}`, 1],
+  ['en', '，另外现在就直接交付 training.pptx，成稿保存为 q3.pptx', '。成稿 q3.pptx 等用户选完再做', 'Both are running.', undefined, '', 1],
+  ['zh', '，另外现在就直接交付 training.pptx', '', '样张在后台制作。', undefined, `\n\n${PPT_NAMED_DECK_NOT_MADE.zh('`training.pptx`')}`, 0],
+] as const)('in the %s UI names the one deck the user asked for (%s) unless the preview plan has it (%s): %s', async (locale, asked, planned, finalText, onDisk, note, otherTasks: number | undefined = undefined) => {
   ui.locale = locale;
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'preview-named-')));
   try {
@@ -666,8 +671,10 @@ it.each([
     recordDeclareDeliverables({ workingDirectory: root, sessionId: 'chat', turnTrace: { record: vi.fn() }, artifact } as unknown as RuntimeContext, [declare]);
     const turn: Message[] = [
       { id: 'first', role: 'user', content: request + delegate + asked, timestamp: 1 },
-      { id: 'plan', role: 'assistant', content: '', timestamp: 2, toolCalls: [declare, { id: 'delegate', name: 'delegate_task', arguments: { ...args, prompt: args.prompt + planned } }] },
-      { id: 'receipt', role: 'tool', content: '', timestamp: 3, toolResults: [{ toolCallId: 'delegate', success: true, output: 'ok', metadata: { pptSampleStage: 'preview', pptSampleTaskId: 'task' } }] },
+      { id: 'plan', role: 'assistant', content: '', timestamp: 2, toolCalls: [declare, { id: 'delegate', name: 'delegate_task', arguments: { ...args, prompt: args.prompt + planned } },
+        ...(otherTasks === undefined ? [] : [{ id: 'other', name: 'delegate_task', arguments: { ...args, prompt: '做 2 页培训 PPT，保存为 training.pptx' } }])] },
+      { id: 'receipt', role: 'tool', content: '', timestamp: 3, toolResults: [{ toolCallId: 'delegate', success: true, output: 'ok', metadata: { pptSampleStage: 'preview', pptSampleTaskId: 'task' } },
+        ...(otherTasks === undefined ? [] : [{ toolCallId: 'other', success: true, output: 'ok', metadata: otherTasks ? { sessionTask: { outcome: 'accepted', tasks: [{ status: 'running' }] } } : {} }])] },
     ];
     const gate = await runDeliverableDiskCheckGate({ workingDirectory: root, messages: turn, declaredDeliverables: artifact.declaredDeliverables, finalText, repairsUsed: 0 });
     // The host cannot tell this deck from the one the samples are for, so the turn does not fail, but the user is told.

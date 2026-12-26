@@ -40,7 +40,7 @@ const themeText = (text: string) => text.toLowerCase().replace(/bold\s+editorial
 
 const isStyleQuestion = (call: { name: string; arguments: unknown }) => {
   if (!/^(ask_user_question|AskUserQuestion)$/.test(call.name)) return false;
-  const asked = themeText(JSON.stringify(call.arguments));
+  const asked = themeText(JSON.stringify(call.arguments) ?? '');
   return themes.every(t => asked.includes(t));
 };
 
@@ -342,21 +342,25 @@ export function pptSampleComposeAction(messages: readonly Message[]): ((link: st
 /**
  * The style card of a preview wake as the host asks it: one question, the packaged styles and what each looks like.
  * From the model it takes only which style it recommends and whether it offers to go ahead with that one.
+ * Returns the calls to run. The card opens alone: a wake may use few tools, and one refused call beside the question,
+ * such as a task list update, would refuse the whole batch and leave the user without a card.
  */
-export function bindPptStyleQuestion(messages: readonly Message[], toolCalls: readonly ToolCall[]): void {
-  if (!previewWake(messages)) return;
+export function bindPptStyleQuestion(messages: readonly Message[], toolCalls: ToolCall[]): ToolCall[] {
+  const call = toolCalls.find(isStyleQuestion);
+  if (!call || !previewWake(messages)) return toolCalls;
   const copy = PPT_STYLE_COPY[resolveSessionTaskResultLocale()];
-  for (const call of toolCalls.filter(isStyleQuestion)) {
-    const asked = questionOptions(call.arguments);
-    const offered = asked.filter(o => !onlyTheme(o.label)).map(o => recommendedTheme(call.arguments, themeText(o.label).trim())).find(Boolean);
-    const recommended = asked.filter(o => o.recommended || /推荐|recommended/i.test(o.label)).map(o => onlyTheme(o.label)).find(Boolean) ?? offered;
-    const options: UserQuestionOption[] = themes.map(theme => ({
-      label: theme, description: copy.looks[theme], ...(theme === recommended ? { recommended: true } : {}),
-    }));
-    if (offered && recommended) options.push({ label: copy.pickForMe, description: copy.pickForMeMeans(recommended, copy.looks[recommended]) });
-    call.arguments = { questions: [{ header: copy.header, question: copy.question, options, multiSelect: false }] };
-    wakeLogger.info('PPT style question asked in the words of the host', { toolCallId: call.id, recommended, pickForMe: Boolean(offered) });
-  }
+  const asked = questionOptions(call.arguments);
+  const offered = asked.filter(o => !onlyTheme(o.label)).map(o => recommendedTheme(call.arguments, themeText(o.label).trim())).find(Boolean);
+  const recommended = asked.filter(o => o.recommended || /推荐|recommended/i.test(o.label)).map(o => onlyTheme(o.label)).find(Boolean) ?? offered;
+  const options: UserQuestionOption[] = themes.map(theme => ({
+    label: theme, description: copy.looks[theme], ...(theme === recommended ? { recommended: true } : {}),
+  }));
+  if (offered && recommended) options.push({ label: copy.pickForMe, description: copy.pickForMeMeans(recommended, copy.looks[recommended]) });
+  call.arguments = { questions: [{ header: copy.header, question: copy.question, options, multiSelect: false }] };
+  wakeLogger.info('PPT style question asked in the words of the host', {
+    toolCallId: call.id, recommended, pickForMe: Boolean(offered), leftOut: toolCalls.filter(other => other !== call).map(other => other.name),
+  });
+  return [call];
 }
 
 function setText(message: Message, text: string): void {

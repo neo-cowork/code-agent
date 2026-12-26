@@ -25,6 +25,8 @@ const decksByKey = (files: readonly unknown[]) => new Map(files
 
 interface PreviewTurn {
   leftToPreview: (file: string) => boolean;
+  /** Files another task of this turn was started for. That task reports them, so nothing is said about them here. */
+  elsewhere: (file: string) => boolean;
   /** Decks the user named that may or may not be the previewed one, with the path the model declared for each. */
   unclear: string[];
 }
@@ -34,11 +36,15 @@ interface PreviewTurn {
  * replaced plan does not mention is a separate one if the user named it, or if the plan does mention another.
  * With no more decks than previews, a deck the user named and the plan does not mention stays unclear: a plan often
  * leaves out the name of its own deck, so the turn does not fail for it, and the user is told that it is not there.
+ * A deck another task was started for counts for neither.
  */
-function sortDecks(active: readonly Message[], previews: number, plans: readonly string[]): { separate: (file: string) => boolean; unclear: string[] } {
-  const named = decksByKey(active.filter((message) => message.role === 'user' && !message.isMeta)
+function sortDecks(
+  active: readonly Message[], previews: number, plans: readonly string[], elsewhere: (file: string) => boolean,
+): { separate: (file: string) => boolean; unclear: string[] } {
+  const here = (files: readonly unknown[]) => new Map([...decksByKey(files)].filter(([key]) => !elsewhere(key)));
+  const named = here(active.filter((message) => message.role === 'user' && !message.isMeta)
     .flatMap((message) => analyzeRequestedOutputs(message.content).targetFiles));
-  const declared = decksByKey(active.flatMap((message) => message.toolCalls ?? [])
+  const declared = here(active.flatMap((message) => message.toolCalls ?? [])
     .filter((call) => call.name === 'declare_deliverables')
     .flatMap((call) => (Array.isArray(call.arguments.final_artifacts) ? call.arguments.final_artifacts as unknown[] : [])));
   const planned = (key: string) => plans.some((plan) => plan.toLowerCase().includes(key));
@@ -46,7 +52,7 @@ function sortDecks(active: readonly Message[], previews: number, plans: readonly
     return { separate: () => false, unclear: [...named].filter(([key]) => !planned(key)).map(([key, file]) => declared.get(key) ?? file) };
   }
   const planNamesOne = [...named.keys(), ...declared.keys()].some(planned);
-  return { separate: (file) => !planned(fileKey(file)) && (named.has(fileKey(file)) || (named.size === 0 && planNamesOne)), unclear: [] };
+  return { separate: (file) => !planned(fileKey(file)) && !elsewhere(file) && (named.has(fileKey(file)) || (named.size === 0 && planNamesOne)), unclear: [] };
 }
 
 /**
@@ -67,12 +73,18 @@ function readPreviewTurn(messages: readonly Message[]): PreviewTurn | undefined 
   // Only delegate_task receipts name their task, and a reused preview names the same one again. A handoff marks every
   // call of its batch and carries the whole request, so next to a delegated preview it is about the same deck.
   const previews = new Set(marked.flatMap((result) => result.metadata?.pptSampleTaskId ?? [])).size || 1;
-  const replacedPlans = active.flatMap((message) => message.toolCalls ?? [])
-    .filter((call) => dispatched.has(call.id))
+  const plansOf = (calls: ReadonlySet<string>) => active.flatMap((message) => message.toolCalls ?? [])
+    .filter((call) => calls.has(call.id))
     .map((call) => JSON.stringify(call.arguments ?? {}).normalize('NFC'));
-  const { separate, unclear } = sortDecks(active, previews, replacedPlans);
+  const replacedPlans = plansOf(dispatched);
+  // A delegate_task receipt carries `sessionTask` only when there is a task for it.
+  const otherPlans = plansOf(new Set(active.flatMap((message) => message.toolResults ?? [])
+    .filter((result) => result.metadata?.sessionTask && !dispatched.has(result.toolCallId)).map((result) => result.toolCallId)));
+  const elsewhere = (file: string) => otherPlans.some((plan) => plan.toLowerCase().includes(fileKey(file)));
+  const { separate, unclear } = sortDecks(active, previews, replacedPlans, elsewhere);
   return {
     unclear,
+    elsewhere,
     leftToPreview: (file) => (DECK_PATTERN.test(file) && !separate(file)) || (IMAGE_PATTERN.test(file)
       && (PACKAGED_SAMPLE_PATTERN.test(file) || replacedPlans.some((plan) => plan.includes(basename(file).normalize('NFC'))))),
   };
@@ -124,7 +136,7 @@ export function withPptPreviewNote(content: string, messages: readonly Message[]
   const locale = getHostUiLocale();
   const missing = (file: string) => !existsSync(resolve(workingDirectory, file));
   const absent = [...content.matchAll(NAMED_FILE)].map((match) => match[1] ?? match[2])
-    .filter((file) => readings(file).every((name) => turn.leftToPreview(name) && missing(name)));
+    .filter((file) => readings(file).every((name) => turn.leftToPreview(name) && !turn.elsewhere(name) && missing(name)));
   const unclear = turn.unclear.filter((file) => missing(file) && !made.some((path) => fileKey(path) === fileKey(file))).map((file) => basename(file));
   if (absent.length === 0 && unclear.length === 0) return content;
   logger.info('close-out: files left to the PPT preview, host note added', { event: 'ppt_preview_note', files: absent, unclear });
