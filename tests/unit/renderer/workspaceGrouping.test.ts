@@ -36,6 +36,16 @@ function makeSession(overrides: SessionOverrides = {}): SessionWithMeta {
 }
 
 describe('groupByWorkspace', () => {
+  it('keeps Windows path keys distinct but displays only the final folder', () => {
+    const paths = ['D:\\temporary\\用户 数据\\', 'C:\\work/用户 数据', '\\\\server\\share\\用户 数据'];
+    const groups = groupByWorkspace(
+      paths.map((workingDirectory, i) => makeSession({ id: String(i), workingDirectory })),
+      UNCATEGORIZED_NAME, PROJECT_FALLBACK_NAME,
+    );
+    expect(groups.map((group) => group.key).sort()).toEqual([...paths].sort());
+    expect(groups.map((group) => group.name)).toEqual(paths.map(() => '用户 数据'));
+  });
+
   it('buckets sessions without project metadata by full workingDirectory path, using basename for display', () => {
     const sessions = [
       makeSession({ id: 's1', workingDirectory: '/Users/me/Downloads/ai/code-agent', updatedAt: 100 }),

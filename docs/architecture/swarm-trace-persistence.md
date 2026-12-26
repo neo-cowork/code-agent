@@ -160,7 +160,7 @@ Context 把 trace id 作为 message header 一等公民的实践。`runId` 由
 |------|----------|
 | `src/cli/bootstrap.ts` | 未提供 SQLite DB 时**直接** `new FileSwarmTraceRepository(storageDir)`（不走 factory，硬编码 JSONL），通过 `installCLISwarmTraceWriterIfNeeded()` 把 writer 装进事件链 |
 | `src/host/services/core/databaseService.ts` | **唯一调用 `createSwarmTraceRepo` 的地方**（line 192），按 env 路由 SQLite vs JSONL |
-| `src/host/index.ts` / `src/web/webServer.ts` | 通过 `db.getSwarmTraceRepo()` 间接拿到 factory 产物，不直接调 factory |
+| `src/host/services/core/databaseService.ts` / `src/web/webServer.ts` | 数据库服务提供仓库访问入口，Web 宿主通过 `getSwarmTraceRepo()` 获取 |
 | `src/cli/adapter.ts` / `src/cli/commands/run.ts` | 不直接持有 swarm trace repo —— CLI 路径的 trace 接线全部在 bootstrap.ts |
 
 > ⚠️ bootstrap.ts 没走 factory 是已知不一致。新增第三种后端（如 cloud）时需要把 bootstrap.ts 一并切到 `createSwarmTraceRepo(...)`，否则 CLI 会继续硬编码 JSONL。
@@ -220,7 +220,7 @@ IPC 把 `CompletedAgentRun` 写进 `~/.code-agent/agent-history.json`
 | 文件 | 角色 |
 |------|------|
 | `src/renderer/components/features/swarm/SwarmTraceHistory.tsx` | list + detail 两层视图 |
-| `src/renderer/components/TaskPanel/Orchestration.tsx` | empty / active 两种状态都挂载历史面板 |
+| `src/renderer/components/TaskPanel/SessionTeamRecordView.tsx` | 展示团队运行记录 |
 
 最小可用版（对齐 LangSmith / Langfuse trace viewer v1）：
 - list：按 `started_at DESC` 拉 N 条，每行 status / agents / duration /
