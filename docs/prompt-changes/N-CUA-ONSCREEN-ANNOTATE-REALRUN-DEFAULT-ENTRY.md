@@ -4,3 +4,4 @@
 - The desktop protocol gives teaching requests a read-and-mark workflow, including when delegating. It specifies a look that supplies bounds, no input or separate screenshot, and a verbal fallback if the mark is not shown.
 - ToolSearch and the deferred summary only list the mark tool when its protocol schema is registered. Users without Computer Use no longer pay for that entry in the prompt.
 - Replay snapshots were re-recorded through the acceptance recorder. The native trace uses the stdio fixture; native overlay rendering is separate desktop-package evidence.
+- A delegated English request produced a Chinese caption during the web run. The native instruction field and both sides of the handoff now specify the language of the original request. The foreground passes the language to the worker so the displayed caption stays readable even when tool output is in another language. The state-v2 schema is unchanged.

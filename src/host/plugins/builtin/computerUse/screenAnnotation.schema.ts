@@ -33,7 +33,7 @@ export const nativeScreenAnnotationSchema: ToolSchema = {
       pid: { type: 'integer', minimum: 1, description: 'App PID from the look' },
       window_id: { type: 'integer', minimum: 1, description: 'Window ID from the look' },
       element_index: { type: 'integer', description: 'Control number in the latest look' },
-      instruction: { type: 'string', description: 'One short instruction shown next to the control' },
+      instruction: { type: 'string', description: 'One short instruction shown next to the control. Write it in the language of the user’s original request (English request = English).' },
     },
   },
 };

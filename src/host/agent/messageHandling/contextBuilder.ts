@@ -291,7 +291,7 @@ When explaining solutions, frame them from the user's perspective — describe w
 </runtime_mode>${cuaBlock}`;
 }
 
-const NATIVE_TEACHING_WORKFLOW = 'Find the app with list_windows, look with mcp__cua-driver__get_window_state (numeric pid/window_id, capture_mode:"som" with Screen Recording for bounds), then use point_on_screen for one control at a time; do not click or take a separate screenshot. If the mark was not shown, describe the control in words without retrying or claiming it is visible.';
+const NATIVE_TEACHING_WORKFLOW = 'Find the app with list_windows, look with mcp__cua-driver__get_window_state (numeric pid/window_id, capture_mode:"som" with Screen Recording for bounds), then use point_on_screen for one control at a time; do not click or take a separate screenshot. Write the instruction in the language of the user’s original request (English request = English) and name that language when delegating. If the mark was not shown, describe the control in words without retrying or claiming it is visible.';
 
 /**
  * cua-driver computer-use 操作协议块。

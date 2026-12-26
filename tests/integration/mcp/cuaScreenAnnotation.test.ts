@@ -2,6 +2,7 @@ import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'no
 import { tmpdir } from 'node:os';
 import { resolve } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { buildComputerUseBlock, buildRuntimeModeBlock } from '../../../src/host/agent/messageHandling/contextBuilder';
 import { getMCPClient } from '../../../src/host/mcp/mcpClient';
 import { resetCuaBudget } from '../../../src/host/mcp/cuaTrajectoryBudget';
 import { CUA_DRIVER_SERVER_NAME } from '../../../src/host/mcp/types';
@@ -12,7 +13,7 @@ import { CUA_OBSERVATION_TTL_MS } from '../../../src/shared/constants/cuaSensiti
 import type { ToolModule } from '../../../src/host/protocol/tools';
 import { ToolSearchService } from '../../../src/host/services/toolSearch/toolSearchService';
 import { getDeferredToolsSummary } from '../../../src/host/tools/dispatch/toolDefinitions';
-import { registerProtocolTool, unregisterProtocolTool } from '../../../src/host/tools/protocolToolRegistration';
+import { getProtocolToolSchemas, registerProtocolTool, unregisterProtocolTool } from '../../../src/host/tools/protocolToolRegistration';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 
 const windowArgs = { pid: 42, window_id: 7 };
@@ -220,6 +221,22 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
     else {
       expect(await point()).toMatchObject({ success: true });
       expect(annotations).toEqual([expect.objectContaining(signIn)]);
+    }
+  });
+
+  it('keeps the request language in the registered caption and delegated teaching instructions', async () => {
+    vi.stubEnv('CODE_AGENT_DATA_DIR', dir);
+    vi.stubEnv('CODE_AGENT_ENABLE_CUA', '1');
+    vi.stubEnv('CODE_AGENT_WEB_MODE', 'true');
+    await install();
+    const mark = getProtocolToolSchemas().find(schema => schema.name === 'point_on_screen');
+    const language = /language of the user['’]s (?:original )?request/i;
+    expect(mark?.inputSchema).toMatchObject({
+      properties: { instruction: { description: expect.stringMatching(language) } },
+    });
+    for (const block of [buildRuntimeModeBlock(dir, true), buildComputerUseBlock()]) {
+      expect(block).toMatch(language);
+      expect(block).toContain('English request = English');
     }
   });
 
