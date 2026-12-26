@@ -15,7 +15,7 @@ import { useBackgroundTaskStore } from './backgroundTaskStore';
 import { usePendingStopStore } from './pendingStopStore';
 import { rememberLastViewedSession } from './sessionBootDraft';
 import { runningBroadcastLightsTurn } from './parkedContinueTurn';
-import { useSessionStore, type SessionWithMeta } from './sessionStore';
+import { isBlankNewSession, useSessionStore, type SessionWithMeta } from './sessionStore';
 import { useStatusStore } from './statusStore';
 import { selectHasStoppableSwarmWork, useSwarmStore } from './swarmStore';
 import { useTaskStore } from './taskStore';
@@ -61,15 +61,21 @@ const handleTerminalStatusReconcile = createTerminalStatusReconciler({
 export async function bindInitializedSessionBroadcasts(
   normalize: (session: NormalizableSession) => SessionWithMeta,
 ): Promise<void> {
+  const syncBlankLease = ({ currentSessionId, messages, sessions }: ReturnType<typeof useSessionStore.getState>) => {
+    const session = messages.length === 0 && sessions.find(({ id }) => id === currentSessionId);
+    renewOpenBlankSession(session && isBlankNewSession(session) ? session.id : null);
+  };
   useSessionStore.subscribe((state, previous) => {
     if (state.currentSessionId !== previous.currentSessionId) {
       clearDeferredRunningRuntime();
       rememberLastViewedSession(state.currentSessionId);
-      renewOpenBlankSession(state.currentSessionId);
     }
+    if (state.currentSessionId !== previous.currentSessionId || state.messages !== previous.messages
+      || state.sessions !== previous.sessions) syncBlankLease(state);
   });
-  rememberLastViewedSession(useSessionStore.getState().currentSessionId);
-  renewOpenBlankSession(useSessionStore.getState().currentSessionId);
+  const initialState = useSessionStore.getState();
+  rememberLastViewedSession(initialState.currentSessionId);
+  syncBlankLease(initialState);
 
   ipcService.on(IPC_CHANNELS.SESSION_UPDATED, (event: SessionUpdatedEvent) => {
     const { sessionId, updates } = event;

@@ -3,6 +3,7 @@ import { invokeDomain } from '../services/ipcService';
 
 const WINDOW_ID_KEY = 'neo:blank-session-window';
 let windowId: string | undefined;
+let renewableSession: string | null = null;
 let renewal: ReturnType<typeof setInterval> | undefined;
 
 export function getBlankSessionWindowId(): string {
@@ -28,6 +29,8 @@ export async function tryClaimBlankSession(sessionId: string): Promise<boolean> 
 }
 
 export function renewOpenBlankSession(sessionId: string | null): void {
+  if (sessionId === renewableSession) return;
+  renewableSession = sessionId;
   clearInterval(renewal);
   if (!sessionId) return;
   void tryClaimBlankSession(sessionId);
