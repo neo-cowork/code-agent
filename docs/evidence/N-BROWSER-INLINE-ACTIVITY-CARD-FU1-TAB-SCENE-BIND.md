@@ -351,3 +351,66 @@ Pass for the exercised transitions. The active kept link stays visible while its
 ## 任务书缺什么、我假设了什么
 
 The hosted assertion was unavailable, so the PR-only toolbar failure is identified by local comparison. A missing managed URL leaves a targeted active user link in place. An explicit blank page still permits historical recovery. The Cloud bootstrap used the repository's ignore-scripts install after the ONNX postinstall failed with `getaddrinfo EAI_AGAIN api.nuget.org`, then rebuilt the SQLite and node-pty bindings. The fetched main checkout shared the same installed dependencies. No tests or timeouts changed. The collector binds the delivered commit.
+
+## Rework r2 (2026-12-26)
+
+G1 reproduced on `54fbe73d26e1eaf4b976e2787c2d683c9eb9fc5b`. Fetched `origin/main` at `c28f9579136dc4ca913b4befc68a37386861d0bf` for the acceptance baseline. Continued PR #5401 without merging or rebasing.
+
+### Acceptance self-check
+
+The five verbatim criteria in 验收条件对照 above still apply. Local results for r2 follow.
+
+- ① and ⑤ passed. Both consumers of `useBrowserEndedSession` now read the same conversation entry in `useSurfaceExecutionStore`. The effect remembers the selected projection after render. A repeated reference returns the unchanged store state. The existing selector still excludes foreign managed URLs and only reuses scoped read-only persisted history for the blank placeholder.
+- ② passed. The real WorkbenchTabs and BrowserAgentWindow test covers persisted running history, then history plus a writable user session, then the user session alone. Removing and restoring the child keeps the Vercel label, origin tooltip, globe, vercel.com address and ended card. Another conversation with a blank session gets no Vercel tooltip or card. Clearing it preserves the original scene. Clearing the owner or resetting the store forgets it even after the blank session returns. The zh/en cases still check foreign input locking and live favicon restoration.
+- ③ passed in zh and en component tests with fixture IPC. The six linked bilingual captures above are from the earlier delivery. Fresh Chromium overview screenshots were saved locally in `.reports/browser-tab-scene/r2/` as `workbench-overview-preview-first.png` and `workbench-overview-with-artifacts.png`. The overview suite exercises the surrounding UI. The remount checks run in jsdom.
+- ④ passed as shown below.
+
+### 反向变异 r2
+
+Backed up the fixed hook, substituted its original per-component ref implementation from the starting copy and ran `npx vitest run tests/renderer/components/workbenchTabsBrowserScene.test.tsx`. Raw excerpts from exit 1 follow.
+
+```text
+ FAIL  tests/renderer/components/workbenchTabsBrowserScene.test.tsx > workbench browser tab scene > keeps restart history across view remounts until clearConversation
+ FAIL  tests/renderer/components/workbenchTabsBrowserScene.test.tsx > workbench browser tab scene > keeps restart history across view remounts until reset
+AssertionError: expected '' to be 'vercel.com' // Object.is equality
+AssertionError: expected null not to be null
+AssertionError: expected 'https://vercel.com' not to contain 'vercel.com'
+ Test Files  1 failed (1)
+      Tests  2 failed | 2 passed (4)
+```
+
+Restored the hook with cp, confirmed byte equality with cmp and ran the focused set below. The four scene tests include both cleanup paths.
+
+### Cloud checks for r2
+
+```text
+npm run typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+exit 0
+
+npx vitest run --maxWorkers=2 tests/unit/renderer/workbenchTabs.test.ts tests/renderer/components/workbenchTabsA11yI18n.test.tsx tests/renderer/components/workbenchTabsBrowserScene.test.tsx tests/renderer/components/browserAgentWindowToolbar.test.tsx tests/renderer/components/browserAgentWindowTerminalPersisted.test.tsx tests/renderer/components/browserAgentWindowParallel.test.tsx tests/renderer/stores/surfaceExecutionStore.test.ts
+ Test Files  7 passed (7)
+      Tests  94 passed (94)
+
+npx eslint src/renderer/components/workbench/browserEndedSession.ts src/renderer/stores/surfaceExecutionStore.ts tests/renderer/components/workbenchTabsBrowserScene.test.tsx
+eslint exit 0
+
+node scripts/check-design-system.mjs && node scripts/attention-budget-ratchet.mjs
+✓ 设计系统门通过
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+
+npm run verify:browser-runtime && npm run test:e2e:workbench-overview
+  2 passed (2.6m)
+
+npm run gates:fast
+▶ gates:fast inputs
+✗ gates:fast FAILED: FAIL: private inputs missing. receipt=a83dcefa-b4b1-4eb7-921e-a0c39858ead3
+```
+
+The affected Playwright suite used system Chromium through temporary executable links with video off. The runtime diagnostic reported a partial bundled cache. Axe reported 19 nodes across five rule types. The fast gate stopped at private archive inputs on `a83822fcc`. All subsequent gate steps require the configured environment. PR remains draft. Swarm CI for r2 is pending. The previous shard command and results above belong to the previous round.
+
+### 任务书缺什么、我假设了什么
+
+Used the requested focused suites directly through Vitest on Cloud. The mini wrapper and queue self-check are unavailable here. No model-visible changes or prompt edits. The receipt lookup via `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` returned `docs/eval/prompt-receipts/b1af60352df5ed5f63be897b995755d16e6429e8a22562b3720a9bc82ec8bc0b.json`. No receipt was edited.
+
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime (Chromium overview)
