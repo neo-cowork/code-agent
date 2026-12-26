@@ -11,11 +11,11 @@ type PrivacyBoundaryIndexCopy =
 export const privacyBoundaryIndexZh: Record<PrivacyBoundaryIndexId, PrivacyBoundaryIndexCopy> = {
   desktop: {
     title: '桌面采集与控制',
-    summary: '截图、读取窗口文字、代你点击和读取系统声音各有独立权限。',
+    summary: '截图、读取窗口文字、代你点击和读取系统声音是四件不同的事，分开管理。',
     data: ['屏幕截图', '窗口标题和文本', '辅助功能可以读取的界面结构', '系统音频状态'],
     storage: '截图和根据截图生成的摘要保存在本机缓存或当前会话附件。',
     cloud: '只有在云端模型参与桌面任务时，截图或摘要才会发送给模型。',
-    revoke: '去 macOS 系统设置撤回屏幕录制/辅助功能权限，或关闭 Appshots/Native Desktop。',
+    revoke: '去 macOS 系统设置撤回屏幕录制或辅助功能权限，或在 Neo 里关闭应用截图和桌面活动。',
     actionLabel: '打开应用截图设置',
   },
   voice: {
@@ -24,7 +24,7 @@ export const privacyBoundaryIndexZh: Record<PrivacyBoundaryIndexId, PrivacyBound
     data: ['麦克风音频', '临时音频文件', '转写文本', '转写服务和处理时间'],
     storage: '音频只应临时保存在设备上；转写文本进入当前会话、剪贴板或通道回复。',
     cloud: '使用 Groq、智谱、Kimi 等外部转写服务时，语音数据会发往这些服务。',
-    revoke: '撤回麦克风权限，或在对应语音/通道/模型服务设置里关闭云端路径。',
+    revoke: '撤回麦克风权限，或在对应的语音、通道或模型服务设置里关闭云端转写。',
     actionLabel: '查看语音转写边界',
   },
   voiceprint: {
@@ -69,12 +69,12 @@ export const privacyBoundaryIndexZh: Record<PrivacyBoundaryIndexId, PrivacyBound
     data: ['模型服务密钥', '服务地址', '发给模型的相关内容', '工具摘要'],
     storage: '密钥保存在受保护的位置（如系统钥匙串）。设置只显示是否已保存密钥。',
     cloud: '使用云端模型时，你发的话、工具摘要和必要附件会发给模型服务。',
-    revoke: '删除模型服务密钥，切换本地模型，或去服务商控制台轮换。',
+    revoke: '删除模型服务密钥，切换本地模型，或去服务商网站换一个新密钥。',
     actionLabel: '打开模型设置',
   },
   memory: {
-    title: 'Memory',
-    summary: '记忆默认保存在本机；发送给模型时才可能出云端。',
+    title: '记忆',
+    summary: '记忆默认保存在本机；只有发送给模型时才可能离开本机。',
     data: ['记忆文本', '关联会话', '更新时间', '简短摘要'],
     storage: '保存在本机数据库或用户配置的记忆目录。',
     cloud: '如果使用云端模型，选中的记忆片段会发送给当前模型服务。',

@@ -783,7 +783,7 @@ export const enSettingsWork = {
     openchronicle: enSettingsScreenMemory,
     privacy: {
       webDescription: 'The local PII guard redacts named entities such as names, addresses, and medical IDs before collaboration content goes to a cloud LLM.',
-      pageDescription: 'See what Neo can access, what stays on this device by default, what goes to online services, and how it handles connection keys and troubleshooting reports.',
+      pageDescription: 'See what Neo can access, what stays on this device by default, what goes to online services, and how it handles connection keys and diagnostic bundles.',
       permissionGrants: permissionGrantsEn,
       setupState: {
         idle: 'Not enabled',

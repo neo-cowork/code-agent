@@ -785,7 +785,7 @@ export const zhSettingsWork = {
     openchronicle: zhSettingsScreenMemory,
     privacy: {
       webDescription: '本地 PII 防线，启用后协作内容进入云端 LLM 前自动脱敏命名实体（姓名/地址/医疗 ID 等）。',
-      pageDescription: '了解 Neo 可以访问哪些信息、哪些默认保存在本机、哪些会发给外部服务，以及连接密钥和诊断报告如何处理。',
+      pageDescription: '了解 Neo 可以访问哪些信息、哪些默认保存在本机、哪些会发给外部服务，以及连接密钥和诊断包如何处理。',
       permissionGrants: permissionGrantsZh,
       setupState: {
         idle: '未启用',
