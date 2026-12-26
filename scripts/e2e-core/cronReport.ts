@@ -47,11 +47,23 @@ export async function checkWeeklyReport(run: Row, workspace: string): Promise<vo
   if (!workspace) throw new Error('周报缺少工作目录');
   const root = await realpath(workspace);
   for (const artifact of digest.artifacts) {
-    const file = await realpath(path.resolve(root, artifact));
-    if (!file.startsWith(root + path.sep)) throw new Error('周报文件越出工作目录');
-    const info = await stat(file);
-    if (info.isFile() && info.mtimeMs >= Number(run.started_at) && info.mtimeMs < Number(run.completed_at) + 1
-      && hasReportBody(await readFile(file, 'utf8'))) return;
+    if (typeof artifact !== 'string') continue;
+    const unquoted = artifact.trim().replace(/^`(.*)`$/, '$1');
+    if (/^[a-z][a-z\d+.-]*:\/\//i.test(unquoted)) continue;
+    // 和 cronRunArtifacts 一样先试原名，避免误删文件名自带的括号。
+    const bare = unquoted.replace(/\s*(?:（[^）]*）|\([^)]*\))$/, '');
+    for (const candidate of new Set([unquoted, bare])) {
+      try {
+        const file = await realpath(path.resolve(root, candidate));
+        if (!file.startsWith(root + path.sep)) continue;
+        const info = await stat(file);
+        if (info.isFile() && info.mtimeMs >= Number(run.started_at) && info.mtimeMs < Number(run.completed_at) + 1
+          && hasReportBody(await readFile(file, 'utf8'))) return;
+      } catch {
+        // 产物可能已删除或不可读，继续核对其余候选文件。
+        continue;
+      }
+    }
   }
-  throw new Error('没有本轮写入的非空周报文件');
+  throw new Error(`没有本轮写入的非空周报文件，已尝试：${JSON.stringify(digest.artifacts)}`);
 }

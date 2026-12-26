@@ -1,5 +1,7 @@
 import type { Page, Response } from 'playwright';
 import { hasCronRunResult, readCronDigestReason } from '../../src/shared/cronRunDigest';
+import { cronWorkingDirectoryFromMetadata } from '../../src/shared/cronWriteScope';
+import { writeHtmlPages } from './fixtures';
 import { checkWeeklyReport, checkWeeklyTime } from './cronReport';
 import { expectDb } from './db';
 import type { AttemptEnv, DbSnapshot, FlowDef, ServerInfo } from './types';
@@ -160,10 +162,13 @@ async function settledRun(env: AttemptEnv) {
 export const f15: FlowDef = {
   id: 'F15',
   title: '「每周一早上 9 点帮我整理周报」',
+  // writeHtmlPages 会重置目录，只在本次尝试的隔离服务内准备素材。
+  freshServerPerAttempt: true,
+  prepare: async (server) => { writeHtmlPages(server); },
   cleanup,
   steps: [
     {
-      text: '说「每周一早上 9 点帮我整理周报」或在自动化页新建。',
+      text: '在自动化页新建「每周一早上 9 点帮我整理周报」，填写素材所在的工作文件夹。',
       run: async (env) => {
         const page = env.page;
         await page.getByTestId('sidebar-capability-automation').click();
@@ -171,13 +176,14 @@ export const f15: FlowDef = {
         await page.getByRole('button', { name: '新建', exact: true }).click();
         const form = page.getByTestId('cron-simple-create');
         await form.waitFor({ state: 'visible', timeout: CREATE_TIMEOUT_MS });
-        // 只填目标：频率/星期/时间是表单按目标里的「每周一早上 9 点」自动带出的，用户不动它们
+        // 频率/星期/时间是表单按目标里的「每周一早上 9 点」自动带出的，用户不动它们
         await form.getByPlaceholder('例如：读一遍我关注的竞品动态，整理成简报').fill(GOAL);
+        await form.getByTestId('cron-working-folder-input').fill(env.server.workspace);
         env.note('频率（每周）/星期（周一）/时间（09:00）用表单按目标句自动带出的值，未手动改');
       },
     },
     {
-      text: '确认任务摘要。',
+      text: '确认任务摘要并核对创建结果中的工作文件夹。',
       run: async (env) => {
         const page = env.page;
         // 任务 id 只取本页 createJob 的成功响应；同名任务可能是别的任务或上一轮建的，不按名字认
@@ -200,6 +206,8 @@ export const f15: FlowDef = {
           else if (created.length > 1) env.note(`本页收到 ${created.length} 个创建成功响应，无法确证本轮任务，不认领任何 id`);
         }
         const jobId = requireCreatedJobId(env);
+        const folder = cronWorkingDirectoryFromMetadata(created[0].metadata as Row | undefined);
+        if (!folder || folder !== env.server.workspace) throw new Error('createJob 未保留本轮工作文件夹');
         // 任务行 = 列表滚动区里 data-job-id 等于本轮 id 的行按钮（复述卡也含任务名，所以先等它收起）
         const row = page.getByTestId('cron-center-scroll')
           .locator(`[data-testid="cron-job-row"][data-job-id=${JSON.stringify(jobId)}]`).getByRole('button').first();

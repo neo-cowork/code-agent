@@ -1,9 +1,9 @@
-import { mkdtemp, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdtemp, readdir, rm, stat, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { f15 } from '../../../scripts/e2e-core/cronFlow';
-import type { AttemptEnv } from '../../../scripts/e2e-core/types';
+import type { AttemptEnv, ServerInfo } from '../../../scripts/e2e-core/types';
 import { sleep } from '../../../scripts/e2e-core/ui';
 
 vi.mock('../../../scripts/e2e-core/ui', () => ({ sleep: vi.fn() }));
@@ -135,4 +135,53 @@ it.each(['valid', 'empty', 'old'])('F15 report file %s', async (kind) => {
 
 it('F15 does not reuse a previous push receipt', async () => {
   await expect(verify({}, 'feishu:oc_test')).rejects.toThrow('没有成功推送回执');
+});
+
+describe('F15 artifact candidates', () => {
+  let workspace: string;
+  beforeEach(async () => { workspace = await mkdtemp(join(tmpdir(), 'f15-')); });
+  afterEach(async () => { await rm(workspace, { recursive: true, force: true }); });
+
+  it('rejects all three seeded pages before the run starts', async () => {
+    await f15.prepare!({ workspace } as ServerInfo);
+    const pages = (await readdir(workspace, { recursive: true })).filter(name => name.endsWith('.html'));
+    expect(pages).toHaveLength(3);
+    const times = await Promise.all(pages.map(async name => (await stat(join(workspace, name))).mtimeMs));
+    const started_at = Math.floor(Math.max(...times)) + 1;
+    await expect(verify({ started_at, completed_at: started_at + 1000, result: result(report, pages) }, '', workspace))
+      .rejects.toThrow('没有本轮写入的非空周报文件');
+  });
+
+  it.each([
+    { artifacts: ['nope.md', '周报.md'] },
+    { artifacts: ['周报.md（本周周报）'] },
+    { artifacts: ['`周报.md`'] },
+    { artifacts: ['https://example.invalid/report', '.', '周报.md (本周周报)'] },
+  ])('finds the current report in $artifacts', async ({ artifacts }) => {
+    const file = join(workspace, '周报.md');
+    await writeFile(file, report);
+    const time = new Date(execution.started_at + 1000);
+    await utimes(file, time, time);
+    expect(await verify({ result: result(report, artifacts) }, '', workspace)).toHaveBeenCalledWith('执行 run-1 周报已完成');
+  });
+
+  it('lists missing paths when no report qualifies', async () => {
+    await expect(verify({ result: result(report, ['nope.md', 'missing.md']) }, '', workspace))
+      .rejects.toThrow(/没有本轮写入的非空周报文件.*nope\.md.*missing\.md/);
+  });
+
+  it('rejects a symlink to a current report outside the workspace', async () => {
+    const outside = await mkdtemp(join(tmpdir(), 'f15-out-'));
+    try {
+      const file = join(outside, '周报.md');
+      await writeFile(file, report);
+      const time = new Date(execution.started_at + 1000);
+      await utimes(file, time, time);
+      await symlink(file, join(workspace, 'link.md'));
+      await expect(verify({ result: result(report, ['link.md']) }, '', workspace))
+        .rejects.toThrow(/没有本轮写入的非空周报文件.*link\.md/);
+    } finally {
+      await rm(outside, { recursive: true, force: true });
+    }
+  });
 });

@@ -13,6 +13,7 @@ const PORT = 18_015;
 type Row = Record<string, unknown>;
 type Create = 'ok' | 'fail' | 'none' | 'double';
 interface Options {
+  dropFolder?: boolean;
   nextRun?: string;
   timezone?: string;
   create?: Create;
@@ -38,6 +39,8 @@ const approval = (id: string, sessionId: string): Row => ({
 });
 
 function world(opts: Options) {
+  const workspace = '/tmp/f15-workspace';
+  const fill = vi.fn();
   const jobs: Row[] = [
     { id: 'job-old', name: GOAL, enabled: 1, created_at: T0 - 86_400_000 },
     { id: 'job-twin', name: GOAL, enabled: 1, created_at: T0 - 1_000 },
@@ -84,6 +87,7 @@ function world(opts: Options) {
       approvals.push(approval('perm-prev', 'sess-prev'));
     }
     return { success: true, data: { id, name: GOAL, enabled: true,
+      metadata: opts.dropFolder ? {} : { workingDirectory: workspace },
       schedule: { type: 'cron', expression: '0 9 * * 1', timezone: opts.timezone ?? 'Asia/Shanghai' } } };
   };
   const onClick = (label: string) => {
@@ -124,6 +128,7 @@ function world(opts: Options) {
           }
         };
       }
+      if (prop === 'fill') return (value: string) => fill(path.at(-1), value);
       if (prop === 'innerText') return async () => opts.nextRun ?? '2027/1/4 09:00';
       if (prop === 'locator') return (selector: string) => locator([...path, selector]);
       if (prop === 'click') return async () => onClick(path.join(' > '));
@@ -169,7 +174,7 @@ function world(opts: Options) {
   const note = vi.fn();
   const env = {
     page, sessionIds: [], startedAtMs: T0, sseFile: 'sse.txt', note, scratch: {},
-    server: { port: PORT, token: 'test-token' } as ServerInfo,
+    server: { workspace, port: PORT, token: 'test-token' } as ServerInfo,
     readDb: vi.fn(async () => {
       if (lag > 0 && --lag === 0) settleCur();
       return {
@@ -187,7 +192,7 @@ function world(opts: Options) {
     process.stdout.write(`\n[F15 trace] ${name}\n  triggers: ${JSON.stringify(triggers)}\n  calls: ${JSON.stringify(writes(), null, 0)}\n  notes: ${
       JSON.stringify(note.mock.calls.map((c) => c[0]))}\n  jobs left: ${jobs.map((j) => j.id).join(',')}\n`);
   };
-  return { env, note, calls, triggers, jobs, writes, trace, fetchRecorder, listeners };
+  return { env, fill, note, calls, triggers, jobs, writes, trace, fetchRecorder, listeners };
 }
 
 const step = (env: AttemptEnv, n: number) => f15.steps[n].run(env);
@@ -211,6 +216,23 @@ describe('F15 only approves and cleans up IDs proven to belong to this attempt',
   afterEach(() => {
     vi.unstubAllGlobals();
     vi.useRealTimers();
+  });
+
+  it('fills the goal and working folder without editing the schedule', async () => {
+    const { env, fill } = start();
+    await step(env, 0);
+    expect(fill.mock.calls).toEqual([
+      [expect.stringContaining('getByPlaceholder'), GOAL],
+      ['getByTestId(["cron-working-folder-input"])', env.server.workspace],
+    ]);
+  });
+
+  it('rejects missing createJob folder before triggering but keeps the cleanup ID', async () => {
+    const { env, calls, triggers } = start({ dropFolder: true });
+    await expect(step(env, 1)).rejects.toThrow(/工作文件夹/);
+    expect(triggers).toEqual([]);
+    await cleanup(env);
+    expect(deleteCalls(calls, 'job-new')).toBe(1);
   });
 
   it.each([
