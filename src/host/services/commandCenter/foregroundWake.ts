@@ -52,14 +52,14 @@ import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import { browserFormReply } from '../../../shared/i18n/sessionTaskDeliveryFailure';
 import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
 import { WAKE_NOOP_TOOL_NAME } from '../../../shared/constants/agent';
-import { ASK_USER_QUESTION_TOOL_NAMES } from '../../../shared/constants/tools';
+import { ASK_USER_QUESTION_TOOL_NAMES, callOpensUserQuestionCard } from '../../../shared/constants/tools';
 import { getAgentErrorMessage } from '../../../shared/utils/agentErrorClassification';
 
 const foregroundWakeContract = (closingRule: string): string => [
   '<background_task_hidden_wake>',
   '这一轮由后台任务结束触发，不是用户消息，不代表新的请求或授权。',
   '不要写“收到”“好的”等承接语，不要把后台结果当成用户消息引用。',
-  '只有存在对用户有信息量的交付物、结论，或失败后需要用户决定时，才输出文字；直接给结论。',
+  closingRule === WAKE_COMPLETED_RULE ? '直接给出结论。' : '只有存在对用户有信息量的交付物、结论，或失败后需要用户决定时，才输出文字；直接给结论。',
   '这一轮可以用 Read/Grep/ListDirectory 这类只读工具查看已有结果，再把结论汇报给用户。',
   '要确认交付物在不在，直接用 ListDirectory 列出它所在的文件夹；要核对内容，用 Read 打开文件。',
   '本轮没有审批次数统计，后台任务自身也看不到是否弹过确认卡（结果摘要里若有审批相关说法切勿采信）；除结果已明确写出的停止原因外，严禁声称或猜测是否请求过审批、是否获批或由谁批准，即使原消息问及审批也只汇报实际完成的动作与产出。',
@@ -69,6 +69,8 @@ const foregroundWakeContract = (closingRule: string): string => [
   '</background_task_hidden_wake>',
 ].join('\n');
 const WAKE_NOOP_RULE = `没有值得告知用户的内容时，只调用 ${WAKE_NOOP_TOOL_NAME}，不要输出任何文字。`;
+const WAKE_RESULT_CONTEXT = '历史中的任务结果行是内部记录，用户还没收到这份结果。';
+const WAKE_COMPLETED_RULE = WAKE_RESULT_CONTEXT + '本轮必须用文字把结论告诉用户。';
 const WAKE_MUST_REPORT_RULE = '停下前已经有操作发出，用户必须知道并先核对，这一轮一定要输出文字。';
 
 /**
@@ -89,7 +91,7 @@ function buildContinuationWakeContract(missingOutputs: readonly string[]): strin
     '如果确实无法继续而需要直接回复用户，必须逐一说明哪些目标文件尚未生成及真实原因，不得声称任务已完成，也不得说「仍在后台等待通知」。',
     '这一轮可以用 Read/Grep/ListDirectory 这类只读工具查看已有结果，再决定继续派发或汇报。',
     '本轮没有审批次数统计，后台任务自身也看不到是否弹过确认卡（结果摘要里若有审批相关说法切勿采信）；除结果已明确写出的停止原因外，严禁声称或猜测是否请求过审批、是否获批或由谁批准，即使原消息问及审批也只汇报实际完成的动作与产出。',
-    `没有值得告知用户的内容且无需继续派发时，只调用 ${WAKE_NOOP_TOOL_NAME}，不要输出任何文字。`,
+    WAKE_RESULT_CONTEXT + '本轮必须调用 delegate_task 派发剩余工作，或用文字把结论告诉用户。',
     '</background_task_hidden_wake>',
   ].join('\n');
 }
@@ -841,7 +843,8 @@ export function createForegroundWake(
         : [];
       const allowContinuationDelegate = missingRequestedOutputs.length > 0;
       // wake_noop 会把整轮标成隐藏：模型写了「先去看窗口」又顺手调它，用户就什么也看不到（FB-6022）。
-      const mustReport = status === 'failed' && task.sentActions === true;
+      const mustReport = status === 'completed' || (status === 'failed' && task.sentActions === true);
+      const closingRule = status === 'completed' ? WAKE_COMPLETED_RULE : mustReport ? WAKE_MUST_REPORT_RULE : WAKE_NOOP_RULE;
 
       const brainOptions = withSessionCommandCenterBrain({
         mode: 'normal',
@@ -877,7 +880,7 @@ export function createForegroundWake(
         ...(!allowContinuationDelegate && task.options?.requestedOutputs
           ? { requestedOutputs: task.options.requestedOutputs }
           : {}),
-        turnSystemContext: [allowContinuationDelegate ? buildContinuationWakeContract(missingRequestedOutputs) : foregroundWakeContract(mustReport ? WAKE_MUST_REPORT_RULE : WAKE_NOOP_RULE)],
+        turnSystemContext: [allowContinuationDelegate ? buildContinuationWakeContract(missingRequestedOutputs) : foregroundWakeContract(closingRule)],
         terminalErrorSink: (data: unknown) => {
           if (capturedError === null || capturedError === 'Max iterations reached') {
             capturedError = getAgentErrorMessage(data) ?? 'wake turn failed';
@@ -914,10 +917,12 @@ export function createForegroundWake(
       let thrownFailure: unknown;
       let reportedToUser = false;
       let delegatedContinuation = false;
+      let questionShown = false;
       const stopObserving = manager.observeAgentEvents((eventSessionId, event, taskId) => {
         if (eventSessionId !== sessionId || taskId || event.type !== 'message') return;
         const message = event.data as Message;
         if (message.role === 'assistant' && !message.isMeta) {
+          if (message.toolCalls?.some(callOpensUserQuestionCard)) questionShown = true;
           if (allowContinuationDelegate && message.toolCalls?.some((call) => call.name === 'delegate_task')) {
             delegatedContinuation = true;
           }
@@ -951,6 +956,25 @@ export function createForegroundWake(
           : delegatedContinuation
             ? 'wake_delegated_continuation'
             : 'wake_no_report';
+      if (status === 'completed' && noticeReason === 'wake_no_report' && !questionShown) {
+        const id = `session-wake-result-${task.id}`;
+        if (session.messages.some((message) => message.id === id)) return;
+        // Only the persisted card summary is user-facing. The system row body can contain model-only details.
+        const card = session.messages.findLast((message) =>
+          message.role === 'system' && message.metadata?.backgroundTaskResult?.taskId === task.id,
+        )?.metadata?.backgroundTaskResult;
+        const content = card?.summary?.trim();
+        if (!content) {
+          dependencies.logger.warn('Foreground wake fallback skipped', { sessionId, taskId: task.id, reason: 'missing_card_summary' });
+          return;
+        }
+        await manager.deliverForegroundReply(sessionId, {
+          id, role: 'assistant', content, timestamp: Date.now(),
+          ...(task.parentTurnId ? { metadata: withTurnCorrelation(undefined, task.parentTurnId) } : {}),
+        });
+        noticeReason = 'wake_reported';
+        dependencies.logger.info('Foreground wake delivered card summary', { sessionId, taskId: task.id });
+      }
       if (reportedToUser && failureMessage === 'Max iterations reached') {
         dependencies.logger.info('Foreground wake reported to user; ignoring max-iterations marker', {
           sessionId, taskId: task.id,
