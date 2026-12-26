@@ -346,7 +346,9 @@ function LiveDecisionSlot({
   const progress = team?.record?.progress;
   const roster = progress?.members;
   // The composer offers these members after @.
-  useEffect(() => useTeamReadingStore.setState({ waitingMembers: waitingMembers(roster, language) }), [roster, language]);
+  useEffect(() => {
+    useTeamReadingStore.setState({ waitingMembers: waitingMembers(roster, language) });
+  }, [roster, language]);
   const direction = memberNames && !progress?.waiting && !candidates.length
     ? teamDirection(language, progress?.stallBlockers, memberNames) : undefined;
   const agentRowLevels = useAgentRowStallLevels(agentRows);
