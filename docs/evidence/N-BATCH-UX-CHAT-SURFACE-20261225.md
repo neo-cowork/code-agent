@@ -39,7 +39,7 @@ Restoring the fix passed all 30 tests across the four mutation suites.
 
 The card summary that stood here was replaced in r2, because its Memory row did not match the code. The table below has one row per changed string. It is generated from `git diff origin/main...HEAD` on the eight copy files, so a row cannot describe a change that is not there. Old examples for the Chinese credential cards come from `src/shared/contract/authInventory.ts`, which the page showed before. Captures of the running web app: [Permissions and data boundaries zh](N-BATCH-UX-CHAT-SURFACE-20261225/privacy-boundaries-zh.png) · [Permissions and data boundaries en](N-BATCH-UX-CHAT-SURFACE-20261225/privacy-boundaries-en.png) · [Voice transcription zh](N-BATCH-UX-CHAT-SURFACE-20261225/privacy-voice-zh.png) · [Voice transcription en](N-BATCH-UX-CHAT-SURFACE-20261225/privacy-voice-en.png) · [Stored credentials zh](N-BATCH-UX-CHAT-SURFACE-20261225/privacy-credentials-zh.png) · [Stored credentials en](N-BATCH-UX-CHAT-SURFACE-20261225/privacy-credentials-en.png)
 
-**src/shared/i18n/privacyBoundaryIndexZh.ts** (39 strings)
+**src/shared/i18n/privacyBoundaryIndexZh.ts** (38 strings)
 
 | # | Entry id | Field | Old text | New text | Promise unchanged |
 | ---: | --- | --- | --- | --- | --- |
@@ -81,176 +81,174 @@ The card summary that stood here was replaced in r2, because its Memory row did 
 | 36 | telemetry_diagnostic | data | 运行元数据; 错误分类; 版本指纹; scrub 后的 raw payload | 运行情况; 错误分类; 版本标识; 遮盖敏感信息后的诊断详情 | Yes. Same 4 items. |
 | 37 | telemetry_diagnostic | storage | 诊断包先生成在本机；上传前 scrub。 | 诊断包先在本机生成，上传前会遮盖敏感信息。 | Yes. |
 | 38 | telemetry_diagnostic | cloud | 自动 telemetry 不含完整 prompt/代码内容；诊断上传需要单独说明。 | 自动收集的记录不包含完整的提问或代码。上传诊断包需要单独说明。 | Yes. "Needs a separate explanation" kept as a requirement (corrected in r2). |
-| 39 | telemetry_diagnostic | revoke | 关闭遥测；诊断包上传保持显式动作。 | 关闭遥测；诊断包只有经你主动操作才会上传。 | Yes. Same statement as before: upload is an explicit action. The app does not match it, see "Found while checking". |
 
-**src/renderer/i18n/privacyBoundaryIndexEn.ts** (36 strings)
+**src/renderer/i18n/privacyBoundaryIndexEn.ts** (35 strings)
 
 | # | Entry id | Field | Old text | New text | Promise unchanged |
 | ---: | --- | --- | --- | --- | --- |
-| 40 | desktop | summary | App screenshots, window text, accessibility clicks and system audio are four separate boundaries. | Taking screenshots, reading window text, clicking for you and reading system audio are four different things, each managed separately. | Yes. |
-| 41 | desktop | data | Screenshots; Window titles and text; Accessibility tree; System audio status | Screenshots; Window titles and text; On-screen controls that Accessibility access can read; System audio status | Yes. Same 4 items. |
-| 42 | desktop | storage | Screenshots and derived summaries are kept in the local cache or as attachments of the current conversation. | Screenshots and summaries made from them are kept in the local cache or as attachments of the current conversation. | Yes. |
-| 43 | desktop | cloud | Screenshots or summaries enter the model context only when a cloud model takes part in a desktop task. | Screenshots or summaries are sent to the model only when a cloud model takes part in a desktop task. | Yes. |
-| 44 | desktop | revoke | Revoke Screen Recording / Accessibility in macOS System Settings, or turn off Appshots / Native Desktop. | Turn off Screen Recording or Accessibility access in macOS System Settings, or turn off app screenshots and desktop activity in Neo. | Yes. |
-| 45 | voice | summary | Chat voice, voice paste, desktop audio and channel voice each declare their provider, local/cloud path and logging policy. | Chat voice, voice paste, desktop audio and channel voice messages each have their own transcription service, rules for where audio goes and rules for what is logged. | Yes. |
-| 46 | voice | data | Microphone audio; Temporary audio files; Transcribed text; Provider and timing metadata | Microphone audio; Temporary audio files; Transcribed text; Service used and processing time | Yes. Same 4 items. |
-| 47 | voice | storage | Audio should only touch disk temporarily; transcribed text goes into the current conversation, a clipboard action or a channel reply. | Audio should be stored on this device only temporarily; transcribed text goes into the current conversation, the clipboard or a channel reply. | Yes. |
-| 48 | voice | cloud | Depends on the transcription path; external providers such as Groq, Zhipu and Kimi send audio to the cloud. | When an outside transcription service such as Groq, Zhipu or Kimi is used, your audio is sent to that service. | Yes. |
-| 49 | voice | revoke | Revoke microphone permission, or turn off the cloud path in the matching voice / channel / provider settings. | Turn off microphone access, or turn off cloud transcription in the matching voice, channel or model provider settings. | Yes. |
-| 50 | voiceprint | data | Voiceprint feature vector (a 192-dimension mathematical vector, not audio); Enrollment and latest match timestamps | Voice characteristics represented by 192 numbers; When you enrolled and when your voice last matched | Yes. Same 2 items. |
-| 51 | voiceprint | cloud | Never uploaded: the voiceprint vector does not leave this computer and is not included in diagnostic bundles. Recognition accuracy cannot be fully guaranteed, so voiceprints are used only for personalization and telling speakers apart, never to unlock or authorize anything. | Never uploaded: your voice characteristics stay on this computer and are not included in diagnostic bundles. Recognition accuracy cannot be fully guaranteed, so voiceprints are used only for personalization and telling speakers apart, never to unlock or authorize anything. | Yes. Never uploaded, not in diagnostic bundles, never used to unlock or authorize. |
-| 52 | channel | summary | For HTTP API, Feishu and Telegram, the message side and the credential side should be looked at separately. | Messages from the HTTP API, Feishu and Telegram are handled separately from the credentials used to connect those services. | Yes. |
-| 53 | channel | data | Inbound messages; Sender / chat metadata; Attachments; Channel token / app secret | Received messages; Sender and chat details; Attachments; Connection keys and app passwords | Yes. Same 4 items. |
-| 54 | channel | storage | Channel configuration goes into secure storage; messages are redacted locally by default before entering a conversation. | Channel settings are kept in a protected location. By default, sensitive details are hidden on this device before messages are added to a chat. | Yes. |
-| 55 | channel | cloud | Replies are sent back to the channel; model inference may use the redacted message content. | Replies are sent back to the channel; the model may use message content after sensitive details are hidden. | Yes. |
-| 56 | channel | revoke | Disable or delete the channel account, or revoke the token on the external platform. | Disable or delete the channel account, or cancel the connection key on the external platform. | Yes. |
-| 57 | mcp_plugin | summary | The risks of MCP servers, plugin commands, hooks and external services need to be visible on their detail pages. | Detail pages need to show the risks of MCP services, plugin commands, automatic actions and external services. | Yes. "Needs to be visible on the detail page" kept as a requirement (corrected in r2). |
-| 58 | mcp_plugin | data | Server / tool names; Tool arguments; Resources; Plugin manifest; Hook context | Service and tool names; Information sent to tools; Materials they can read; Plugin description; Information used by automatic actions | Yes. Same 5 items. |
-| 59 | mcp_plugin | storage | MCP / plugin configuration is stored locally; OAuth tokens are tracked in the matching sign-in inventory. | MCP and plugin settings are stored on this device; sign-in credentials are listed under Stored credentials below. | Yes. "auth inventory" is the Stored credentials section on the same page. |
-| 60 | mcp_plugin | cloud | Depends on the server or plugin; open-world and external-service capabilities are treated as high risk by default. | Whether data leaves this device depends on the service or plugin. Features that can reach the open internet or outside services are marked high risk by default. | Yes. |
-| 61 | mcp_plugin | revoke | Disable the server or plugin, revoke OAuth, or delete the env / header secret. | Turn off the service or plugin, cancel its sign-in access, or delete the keys used to start the service or send requests. | Yes. |
-| 62 | model_provider | summary | A provider key is a credential boundary; whether prompts and tool results go to the cloud is a data boundary. | A key connects you to the model provider. The model you use determines whether messages and tool results leave your device. | Yes. |
-| 63 | model_provider | data | Provider API key; Base URL; Model request context; Tool summaries | Provider API key; Service address; Related content sent to the model; Tool summaries | Yes. Same 4 items. |
-| 64 | model_provider | storage | API keys go into secure storage / Keychain; regular settings reads only show whether one is configured. | Keys are kept in a protected location such as the system Keychain. Settings only show whether a key is saved. | Yes. |
-| 65 | model_provider | cloud | When a cloud model is used, prompts, tool summaries and necessary attachments are sent to the provider. | When a cloud model is used, your messages, tool summaries and necessary attachments are sent to the provider. | Yes. |
-| 66 | model_provider | revoke | Delete the provider key, switch to a local model, or rotate the key in the provider's console. | Delete the provider key, switch to a local model, or replace the key on the provider's website. | Yes. |
-| 67 | memory | summary | Memory is stored locally by default; it can reach the cloud only when it enters the model context. | Memory is stored on this device by default; it can leave the device only when it is sent to the model. | Yes. Local by default; leaves the device only when sent to the model. |
-| 68 | memory | data | Memory text; Linked conversations; Last updated time; Compacted summaries | Memory text; Linked conversations; Last updated time; Short summaries | Yes. Same 4 items. |
-| 69 | memory | storage | Stored in the local database or the memory folder you configured. | Stored in a database on this device or in the memory folder you chose. | Yes. |
-| 70 | memory | cloud | Memory snippets selected into the model context are sent to the current provider. | If you use a cloud model, the selected memory snippets are sent to the current model provider. | Yes. Only selected snippets, only to the current provider. |
-| 71 | telemetry_diagnostic | summary | Automatic telemetry is metadata only; failure diagnostic bundles and user exports are separate boundaries. | Automatic usage reports contain only information about how the app runs. Diagnostic bundles for troubleshooting and files you export yourself are handled separately. | Yes. |
-| 72 | telemetry_diagnostic | data | Run metadata; Error categories; Version fingerprint; Scrubbed raw payload | Run details; Error categories; Version identifier; Troubleshooting details with sensitive information hidden | Yes. Same 4 items. |
-| 73 | telemetry_diagnostic | storage | Diagnostic bundles are generated on this computer first and scrubbed before upload. | Diagnostic bundles are generated on this computer first and have sensitive information hidden before upload. | Yes. |
-| 74 | telemetry_diagnostic | cloud | Automatic telemetry contains no full prompts or code; uploading a diagnostic bundle needs a separate explanation. | Automatic reports contain no full prompts or code. Uploading a diagnostic bundle needs a separate explanation. | Yes. "Needs a separate explanation" kept as a requirement (corrected in r2). |
-| 75 | telemetry_diagnostic | revoke | Turn off telemetry; uploading a diagnostic bundle stays an explicit action. | Turn off telemetry; a diagnostic bundle is uploaded only when you choose to do it. | Yes. Same statement as before: upload is an explicit action. The app does not match it, see "Found while checking". |
+| 39 | desktop | summary | App screenshots, window text, accessibility clicks and system audio are four separate boundaries. | Taking screenshots, reading window text, clicking for you and reading system audio are four different things, each managed separately. | Yes. |
+| 40 | desktop | data | Screenshots; Window titles and text; Accessibility tree; System audio status | Screenshots; Window titles and text; On-screen controls that Accessibility access can read; System audio status | Yes. Same 4 items. |
+| 41 | desktop | storage | Screenshots and derived summaries are kept in the local cache or as attachments of the current conversation. | Screenshots and summaries made from them are kept in the local cache or as attachments of the current conversation. | Yes. |
+| 42 | desktop | cloud | Screenshots or summaries enter the model context only when a cloud model takes part in a desktop task. | Screenshots or summaries are sent to the model only when a cloud model takes part in a desktop task. | Yes. |
+| 43 | desktop | revoke | Revoke Screen Recording / Accessibility in macOS System Settings, or turn off Appshots / Native Desktop. | Turn off Screen Recording or Accessibility access in macOS System Settings, or turn off app screenshots and desktop activity in Neo. | Yes. |
+| 44 | voice | summary | Chat voice, voice paste, desktop audio and channel voice each declare their provider, local/cloud path and logging policy. | Chat voice, voice paste, desktop audio and channel voice messages each have their own transcription service, rules for where audio goes and rules for what is logged. | Yes. |
+| 45 | voice | data | Microphone audio; Temporary audio files; Transcribed text; Provider and timing metadata | Microphone audio; Temporary audio files; Transcribed text; Service used and processing time | Yes. Same 4 items. |
+| 46 | voice | storage | Audio should only touch disk temporarily; transcribed text goes into the current conversation, a clipboard action or a channel reply. | Audio should be stored on this device only temporarily; transcribed text goes into the current conversation, the clipboard or a channel reply. | Yes. |
+| 47 | voice | cloud | Depends on the transcription path; external providers such as Groq, Zhipu and Kimi send audio to the cloud. | When an outside transcription service such as Groq, Zhipu or Kimi is used, your audio is sent to that service. | Yes. |
+| 48 | voice | revoke | Revoke microphone permission, or turn off the cloud path in the matching voice / channel / provider settings. | Turn off microphone access, or turn off cloud transcription in the matching voice, channel or model provider settings. | Yes. |
+| 49 | voiceprint | data | Voiceprint feature vector (a 192-dimension mathematical vector, not audio); Enrollment and latest match timestamps | Voice characteristics represented by 192 numbers; When you enrolled and when your voice last matched | Yes. Same 2 items. |
+| 50 | voiceprint | cloud | Never uploaded: the voiceprint vector does not leave this computer and is not included in diagnostic bundles. Recognition accuracy cannot be fully guaranteed, so voiceprints are used only for personalization and telling speakers apart, never to unlock or authorize anything. | Never uploaded: your voice characteristics stay on this computer and are not included in diagnostic bundles. Recognition accuracy cannot be fully guaranteed, so voiceprints are used only for personalization and telling speakers apart, never to unlock or authorize anything. | Yes. Never uploaded, not in diagnostic bundles, never used to unlock or authorize. |
+| 51 | channel | summary | For HTTP API, Feishu and Telegram, the message side and the credential side should be looked at separately. | Messages from the HTTP API, Feishu and Telegram are handled separately from the credentials used to connect those services. | Yes. |
+| 52 | channel | data | Inbound messages; Sender / chat metadata; Attachments; Channel token / app secret | Received messages; Sender and chat details; Attachments; Connection keys and app passwords | Yes. Same 4 items. |
+| 53 | channel | storage | Channel configuration goes into secure storage; messages are redacted locally by default before entering a conversation. | Channel settings are kept in a protected location. By default, sensitive details are hidden on this device before messages are added to a chat. | Yes. |
+| 54 | channel | cloud | Replies are sent back to the channel; model inference may use the redacted message content. | Replies are sent back to the channel; the model may use message content after sensitive details are hidden. | Yes. |
+| 55 | channel | revoke | Disable or delete the channel account, or revoke the token on the external platform. | Disable or delete the channel account, or cancel the connection key on the external platform. | Yes. |
+| 56 | mcp_plugin | summary | The risks of MCP servers, plugin commands, hooks and external services need to be visible on their detail pages. | Detail pages need to show the risks of MCP services, plugin commands, automatic actions and external services. | Yes. "Needs to be visible on the detail page" kept as a requirement (corrected in r2). |
+| 57 | mcp_plugin | data | Server / tool names; Tool arguments; Resources; Plugin manifest; Hook context | Service and tool names; Information sent to tools; Materials they can read; Plugin description; Information used by automatic actions | Yes. Same 5 items. |
+| 58 | mcp_plugin | storage | MCP / plugin configuration is stored locally; OAuth tokens are tracked in the matching sign-in inventory. | MCP and plugin settings are stored on this device; sign-in credentials are listed under Stored credentials below. | Yes. "auth inventory" is the Stored credentials section on the same page. |
+| 59 | mcp_plugin | cloud | Depends on the server or plugin; open-world and external-service capabilities are treated as high risk by default. | Whether data leaves this device depends on the service or plugin. Features that can reach the open internet or outside services are marked high risk by default. | Yes. |
+| 60 | mcp_plugin | revoke | Disable the server or plugin, revoke OAuth, or delete the env / header secret. | Turn off the service or plugin, cancel its sign-in access, or delete the keys used to start the service or send requests. | Yes. |
+| 61 | model_provider | summary | A provider key is a credential boundary; whether prompts and tool results go to the cloud is a data boundary. | A key connects you to the model provider. The model you use determines whether messages and tool results leave your device. | Yes. |
+| 62 | model_provider | data | Provider API key; Base URL; Model request context; Tool summaries | Provider API key; Service address; Related content sent to the model; Tool summaries | Yes. Same 4 items. |
+| 63 | model_provider | storage | API keys go into secure storage / Keychain; regular settings reads only show whether one is configured. | Keys are kept in a protected location such as the system Keychain. Settings only show whether a key is saved. | Yes. |
+| 64 | model_provider | cloud | When a cloud model is used, prompts, tool summaries and necessary attachments are sent to the provider. | When a cloud model is used, your messages, tool summaries and necessary attachments are sent to the provider. | Yes. |
+| 65 | model_provider | revoke | Delete the provider key, switch to a local model, or rotate the key in the provider's console. | Delete the provider key, switch to a local model, or replace the key on the provider's website. | Yes. |
+| 66 | memory | summary | Memory is stored locally by default; it can reach the cloud only when it enters the model context. | Memory is stored on this device by default; it can leave the device only when it is sent to the model. | Yes. Local by default; leaves the device only when sent to the model. |
+| 67 | memory | data | Memory text; Linked conversations; Last updated time; Compacted summaries | Memory text; Linked conversations; Last updated time; Short summaries | Yes. Same 4 items. |
+| 68 | memory | storage | Stored in the local database or the memory folder you configured. | Stored in a database on this device or in the memory folder you chose. | Yes. |
+| 69 | memory | cloud | Memory snippets selected into the model context are sent to the current provider. | If you use a cloud model, the selected memory snippets are sent to the current model provider. | Yes. Only selected snippets, only to the current provider. |
+| 70 | telemetry_diagnostic | summary | Automatic telemetry is metadata only; failure diagnostic bundles and user exports are separate boundaries. | Automatic usage reports contain only information about how the app runs. Diagnostic bundles for troubleshooting and files you export yourself are handled separately. | Yes. |
+| 71 | telemetry_diagnostic | data | Run metadata; Error categories; Version fingerprint; Scrubbed raw payload | Run details; Error categories; Version identifier; Troubleshooting details with sensitive information hidden | Yes. Same 4 items. |
+| 72 | telemetry_diagnostic | storage | Diagnostic bundles are generated on this computer first and scrubbed before upload. | Diagnostic bundles are generated on this computer first and have sensitive information hidden before upload. | Yes. |
+| 73 | telemetry_diagnostic | cloud | Automatic telemetry contains no full prompts or code; uploading a diagnostic bundle needs a separate explanation. | Automatic reports contain no full prompts or code. Uploading a diagnostic bundle needs a separate explanation. | Yes. "Needs a separate explanation" kept as a requirement (corrected in r2). |
 
 **src/shared/i18n/voiceTranscriptionZh.ts** (16 strings)
 
 | # | Entry id | Field | Old text | New text | Promise unchanged |
 | ---: | --- | --- | --- | --- | --- |
-| 76 | chat_voice | cloud | 当前实现走 Groq Whisper，音频会发送到外部服务。 | 音频会发送给 Groq Whisper 转成文字。 | Yes. |
-| 77 | chat_voice | temporaryStorage | 主进程在系统临时目录写入音频文件，转写完成后删除。 | 音频文件暂存在系统的临时文件夹，转写完成后删除。 | Yes. |
-| 78 | chat_voice | logPolicy | 日志只记录 size、mimeType、duration、错误码，不记录转写正文。 | 日志只记录文件大小、音频格式、时长、错误码，不记录转写正文。 | Yes. Same logged fields, transcript still excluded. |
-| 79 | voice_paste | title | Voice Paste | 语音粘贴 | Yes. Name only. |
-| 80 | voice_paste | trigger | 触发全局 voice paste 录音并把转写结果粘贴到当前应用。 | 开始语音粘贴录音，把转成的文字粘贴到当前应用。 | Yes. |
-| 81 | voice_paste | providers | 本地 whisper-cpp; Groq Whisper; 智谱/Kimi 后处理 | 本地 whisper-cpp; Groq Whisper; 智谱/Kimi（整理文字） | Yes. Same 3 items. |
-| 82 | voice_paste | cloud | 优先本地 whisper-cpp；本地不可用时回落 Groq，后处理可能调用智谱或 Kimi。 | 优先在本机用 whisper-cpp 转写。本机无法转写时会使用 Groq，整理文字时可能用到智谱或 Kimi。 | Yes. Local first, Groq as fallback, Zhipu or Kimi for the text. |
-| 83 | voice_paste | logPolicy | 日志只记录转写服务、字符数、duration、错误码，不记录正文片段。 | 日志只记录转写服务、字数、耗时、错误码，不记录正文片段。 | Yes. Same logged fields, transcript still excluded. |
-| 84 | desktop_audio | trigger | 启用桌面音频、会议转写或 Native Desktop 音频能力。 | 启用桌面音频、会议转写或桌面助手的声音功能。 | Yes. |
-| 85 | desktop_audio | providers | whisper-cpp; qwen3-asr; none | whisper-cpp; qwen3-asr; 不转写 | Yes. Same 3 items. |
-| 86 | desktop_audio | cloud | 取决于当前 Native Desktop ASR engine；本地 engine 不出云端。 | 取决于桌面助手选用的转写服务。使用本机转写时，音频不会离开这台设备。 | Yes. |
-| 87 | desktop_audio | logPolicy | 日志记录 engine、duration、音频段数量和错误码，不记录转写正文。 | 日志记录所用转写服务、耗时、音频段数量和错误码，不记录转写正文。 | Yes. Same logged fields, transcript still excluded. |
-| 88 | channel_audio | providers | 通道 adapter 配置的转写服务 | 为这项外部连接选用的转写服务 | Yes. Same 1 item. |
-| 89 | channel_audio | cloud | 独立于桌面 Whisper 设置；是否出云端由通道 ASR 配置决定。 | 音频是否离开设备取决于这项外部连接的转写设置，与桌面 Whisper 设置无关。 | Yes. |
-| 90 | channel_audio | temporaryStorage | 下载的音频附件应只在本机临时保存并按消息处理周期清理。 | 下载的音频附件应只在本机临时保存，消息处理完成后清理。 | Yes. Temporary, on this device, removed with the message. |
-| 91 | channel_audio | logPolicy | 日志只记录 channel、转写服务、duration、错误码，不记录正文。 | 日志只记录消息来源、转写服务、耗时、错误码，不记录正文。 | Yes. Same logged fields, transcript still excluded. |
+| 74 | chat_voice | cloud | 当前实现走 Groq Whisper，音频会发送到外部服务。 | 音频会发送给 Groq Whisper 转成文字。 | Yes. |
+| 75 | chat_voice | temporaryStorage | 主进程在系统临时目录写入音频文件，转写完成后删除。 | 音频文件暂存在系统的临时文件夹，转写完成后删除。 | Yes. |
+| 76 | chat_voice | logPolicy | 日志只记录 size、mimeType、duration、错误码，不记录转写正文。 | 日志只记录文件大小、音频格式、时长、错误码，不记录转写正文。 | Yes. Same logged fields, transcript still excluded. |
+| 77 | voice_paste | title | Voice Paste | 语音粘贴 | Yes. Name only. |
+| 78 | voice_paste | trigger | 触发全局 voice paste 录音并把转写结果粘贴到当前应用。 | 开始语音粘贴录音，把转成的文字粘贴到当前应用。 | Yes. |
+| 79 | voice_paste | providers | 本地 whisper-cpp; Groq Whisper; 智谱/Kimi 后处理 | 本地 whisper-cpp; Groq Whisper; 智谱/Kimi（整理文字） | Yes. Same 3 items. |
+| 80 | voice_paste | cloud | 优先本地 whisper-cpp；本地不可用时回落 Groq，后处理可能调用智谱或 Kimi。 | 优先在本机用 whisper-cpp 转写。本机无法转写时会使用 Groq，整理文字时可能用到智谱或 Kimi。 | Yes. Local first, Groq as fallback, Zhipu or Kimi for the text. |
+| 81 | voice_paste | logPolicy | 日志只记录转写服务、字符数、duration、错误码，不记录正文片段。 | 日志只记录转写服务、字数、耗时、错误码，不记录正文片段。 | Yes. Same logged fields, transcript still excluded. |
+| 82 | desktop_audio | trigger | 启用桌面音频、会议转写或 Native Desktop 音频能力。 | 启用桌面音频、会议转写或桌面助手的声音功能。 | Yes. |
+| 83 | desktop_audio | providers | whisper-cpp; qwen3-asr; none | whisper-cpp; qwen3-asr; 不转写 | Yes. Same 3 items. |
+| 84 | desktop_audio | cloud | 取决于当前 Native Desktop ASR engine；本地 engine 不出云端。 | 取决于桌面助手选用的转写服务。使用本机转写时，音频不会离开这台设备。 | Yes. |
+| 85 | desktop_audio | logPolicy | 日志记录 engine、duration、音频段数量和错误码，不记录转写正文。 | 日志记录所用转写服务、耗时、音频段数量和错误码，不记录转写正文。 | Yes. Same logged fields, transcript still excluded. |
+| 86 | channel_audio | providers | 通道 adapter 配置的转写服务 | 为这项外部连接选用的转写服务 | Yes. Same 1 item. |
+| 87 | channel_audio | cloud | 独立于桌面 Whisper 设置；是否出云端由通道 ASR 配置决定。 | 音频是否离开设备取决于这项外部连接的转写设置，与桌面 Whisper 设置无关。 | Yes. |
+| 88 | channel_audio | temporaryStorage | 下载的音频附件应只在本机临时保存并按消息处理周期清理。 | 下载的音频附件应只在本机临时保存，消息处理完成后清理。 | Yes. Temporary, on this device, removed with the message. |
+| 89 | channel_audio | logPolicy | 日志只记录 channel、转写服务、duration、错误码，不记录正文。 | 日志只记录消息来源、转写服务、耗时、错误码，不记录正文。 | Yes. Same logged fields, transcript still excluded. |
 
 **src/shared/i18n/authInventoryZh.ts** (23 strings)
 
 | # | Entry id | Field | Old text | New text | Promise unchanged |
 | ---: | --- | --- | --- | --- | --- |
-| 92 | provider.api_key | storage | secure storage / Keychain / encrypted backup | 受保护的存储位置、系统钥匙串或加密备份 | Yes. |
-| 93 | provider.api_key | display | 普通读取只显示 apiKeyConfigured；不展示完整密钥。 | 平时只显示是否已保存密钥，完整密钥不会显示。 | Yes. The full key is never shown. |
-| 94 | provider.api_key | diagnosticPolicy | 诊断包和日志必须脱敏模型服务密钥。 | 诊断包和日志必须隐藏模型服务密钥。 | Yes. |
-| 95 | channel.token | title | 通道 Token 和 App Secret | 外部通道的连接密钥和应用密码 | Yes. Name only. |
-| 96 | channel.token | storage | 通道配置保存在 secure storage。 | 通道设置保存在受保护的位置。 | Yes. |
-| 97 | channel.token | display | 表单默认 password/masked；复制完整值必须是显式动作。 | 表单默认隐藏密钥和密码。只有你主动复制，才会取得完整内容。 | Yes. Hidden by default; copying is your own action. |
-| 98 | channel.token | diagnosticPolicy | channel raw payload 和日志默认隐藏 token、secret、authorization、cookie。 | 通道的消息详情和日志默认隐藏连接密钥、密码、授权信息和登录信息（Cookie）。 | Yes. |
-| 99 | mcp.env | title | MCP 环境变量凭证 | MCP 服务启动时使用的凭证 | Yes. Name only. |
-| 100 | mcp.env | storage | MCP server config，本地保存。 | 保存在本机的 MCP 服务设置中。 | Yes. |
-| 101 | mcp.env | display | 疑似 secret 的 env value 默认只显示 configured/masked。 | 看起来像密钥或密码的内容默认隐藏，只显示是否已设置。 | Yes. |
-| 102 | mcp.env | diagnosticPolicy | MCP 调用日志递归隐藏 secret-like env。 | MCP 操作日志会隐藏各层记录中看起来像密钥或密码的启动设置。 | Yes. |
-| 103 | mcp.header | title | MCP Header 凭证 | MCP 发送请求时使用的凭证 | Yes. Name only. |
-| 104 | mcp.header | storage | MCP server config，本地保存。 | 保存在本机的 MCP 服务设置中。 | Yes. |
-| 105 | mcp.header | display | Header value 默认 masked；JSON 原文编辑需要提示风险。 | 随请求发送的凭证默认隐藏。直接编辑完整配置时需要提示风险。 | Yes. "Needs a risk warning" kept as a requirement (corrected in r2). |
-| 106 | mcp.header | diagnosticPolicy | 诊断和日志隐藏 Authorization、cookie、密钥。 | 诊断和日志隐藏授权信息、登录信息（Cookie）和密钥。 | Yes. |
-| 107 | mcp.oauth | title | MCP OAuth 授权 | MCP 服务的登录授权 | Yes. Name only. |
-| 108 | mcp.oauth | storage | OAuth token store / secure storage。 | 保存在授权凭证库或其他受保护的位置。 | Yes. |
-| 109 | mcp.oauth | display | UI 只显示 connected、expired、reauthorize、revoke，不展示 token。 | 页面只显示已连接或已过期，以及重新授权和撤销授权的选项。凭证不会显示。 | Yes. |
-| 110 | mcp.oauth | diagnosticPolicy | OAuth token 永不进入普通设置 payload、日志或诊断明文。 | 普通设置数据、日志和诊断资料永远不会包含可直接读取的授权凭证。 | Yes. "Never" kept. |
-| 111 | browser.relay_token | title | 浏览器 Relay Token | 浏览器连接密钥 | Yes. Name only. |
-| 112 | browser.relay_token | storage | 浏览器扩展本地存储和本机 relay 配置。 | 保存在本机的浏览器扩展及其连接设置中。 | Yes. |
-| 113 | browser.relay_token | display | 只显示 token hint 和连接状态；完整 token 只在受控管理动作中出现。 | 只显示密钥提示和连接状态。完整密钥只在受控的管理操作中显示。 | Yes. Full key only in controlled management actions. |
-| 114 | browser.relay_token | diagnosticPolicy | relay token、cookie、authorization 在日志和诊断包里脱敏。 | 日志和诊断包会隐藏浏览器连接密钥、登录信息（Cookie）和授权信息。 | Yes. |
+| 90 | provider.api_key | storage | secure storage / Keychain / encrypted backup | 受保护的存储位置、系统钥匙串或加密备份 | Yes. |
+| 91 | provider.api_key | display | 普通读取只显示 apiKeyConfigured；不展示完整密钥。 | 平时只显示是否已保存密钥，完整密钥不会显示。 | Yes. The full key is never shown. |
+| 92 | provider.api_key | diagnosticPolicy | 诊断包和日志必须脱敏模型服务密钥。 | 诊断包和日志必须隐藏模型服务密钥。 | Yes. |
+| 93 | channel.token | title | 通道 Token 和 App Secret | 外部通道的连接密钥和应用密码 | Yes. Name only. |
+| 94 | channel.token | storage | 通道配置保存在 secure storage。 | 通道设置保存在受保护的位置。 | Yes. |
+| 95 | channel.token | display | 表单默认 password/masked；复制完整值必须是显式动作。 | 表单默认隐藏密钥和密码。只有你主动复制，才会取得完整内容。 | Yes. Hidden by default; copying is your own action. |
+| 96 | channel.token | diagnosticPolicy | channel raw payload 和日志默认隐藏 token、secret、authorization、cookie。 | 通道的消息详情和日志默认隐藏连接密钥、密码、授权信息和登录信息（Cookie）。 | Yes. |
+| 97 | mcp.env | title | MCP 环境变量凭证 | MCP 服务启动时使用的凭证 | Yes. Name only. |
+| 98 | mcp.env | storage | MCP server config，本地保存。 | 保存在本机的 MCP 服务设置中。 | Yes. |
+| 99 | mcp.env | display | 疑似 secret 的 env value 默认只显示 configured/masked。 | 看起来像密钥或密码的内容默认隐藏，只显示是否已设置。 | Yes. |
+| 100 | mcp.env | diagnosticPolicy | MCP 调用日志递归隐藏 secret-like env。 | MCP 操作日志会隐藏各层记录中看起来像密钥或密码的启动设置。 | Yes. |
+| 101 | mcp.header | title | MCP Header 凭证 | MCP 发送请求时使用的凭证 | Yes. Name only. |
+| 102 | mcp.header | storage | MCP server config，本地保存。 | 保存在本机的 MCP 服务设置中。 | Yes. |
+| 103 | mcp.header | display | Header value 默认 masked；JSON 原文编辑需要提示风险。 | 随请求发送的凭证默认隐藏。直接编辑完整配置时需要提示风险。 | Yes. "Needs a risk warning" kept as a requirement (corrected in r2). |
+| 104 | mcp.header | diagnosticPolicy | 诊断和日志隐藏 Authorization、cookie、密钥。 | 诊断和日志隐藏授权信息、登录信息（Cookie）和密钥。 | Yes. |
+| 105 | mcp.oauth | title | MCP OAuth 授权 | MCP 服务的登录授权 | Yes. Name only. |
+| 106 | mcp.oauth | storage | OAuth token store / secure storage。 | 保存在授权凭证库或其他受保护的位置。 | Yes. |
+| 107 | mcp.oauth | display | UI 只显示 connected、expired、reauthorize、revoke，不展示 token。 | 页面只显示已连接或已过期，以及重新授权和撤销授权的选项。凭证不会显示。 | Yes. |
+| 108 | mcp.oauth | diagnosticPolicy | OAuth token 永不进入普通设置 payload、日志或诊断明文。 | 普通设置数据、日志和诊断资料永远不会包含可直接读取的授权凭证。 | Yes. "Never" kept. |
+| 109 | browser.relay_token | title | 浏览器 Relay Token | 浏览器连接密钥 | Yes. Name only. |
+| 110 | browser.relay_token | storage | 浏览器扩展本地存储和本机 relay 配置。 | 保存在本机的浏览器扩展及其连接设置中。 | Yes. |
+| 111 | browser.relay_token | display | 只显示 token hint 和连接状态；完整 token 只在受控管理动作中出现。 | 只显示密钥提示和连接状态。完整密钥只在受控的管理操作中显示。 | Yes. Full key only in controlled management actions. |
+| 112 | browser.relay_token | diagnosticPolicy | relay token、cookie、authorization 在日志和诊断包里脱敏。 | 日志和诊断包会隐藏浏览器连接密钥、登录信息（Cookie）和授权信息。 | Yes. |
 
 **src/renderer/i18n/privacyVoiceAuthEn.ts** (43 strings)
 
 | # | Entry id | Field | Old text | New text | Promise unchanged |
 | ---: | --- | --- | --- | --- | --- |
-| 115 | chat_voice | cloud | Currently uses Groq Whisper; audio is sent to an external service. | Audio is sent to Groq Whisper to turn it into text. | Yes. |
-| 116 | chat_voice | temporaryStorage | The main process writes the audio file to the system temp folder and deletes it once transcription finishes. | The recording is saved in the system’s temporary folder and deleted after transcription. | Yes. |
-| 117 | chat_voice | logPolicy | Logs record only size, mimeType, duration and error codes, never the transcribed text. | Logs record only file size, audio format, duration and error codes, never the transcribed text. | Yes. Same logged fields, transcript still excluded. |
-| 118 | voice_paste | trigger | Start a global voice paste recording and paste the transcript into the current app. | Start a Voice Paste recording from any app and paste the transcript into the current app. | Yes. |
-| 119 | voice_paste | providers | Local whisper-cpp; Groq Whisper; Zhipu/Kimi post-processing | Local whisper-cpp; Groq Whisper; Zhipu/Kimi for tidying up text | Yes. Same 3 items. |
-| 120 | voice_paste | cloud | Prefers local whisper-cpp; falls back to Groq when it is unavailable, and post-processing may call Zhipu or Kimi. | Uses whisper-cpp on this device first. If it is unavailable, Groq is used instead, and tidying up the text may use Zhipu or Kimi. | Yes. Local first, Groq as fallback, Zhipu or Kimi for the text. |
-| 121 | voice_paste | logPolicy | Logs record only provider, character count, duration and error codes, never fragments of the text. | Logs record only the transcription service, character count, duration and error codes, never fragments of the text. | Yes. Same logged fields, transcript still excluded. |
-| 122 | desktop_audio | trigger | Turn on desktop audio, meeting transcription or the Native Desktop audio capability. | Turn on desktop audio, meeting transcription or the desktop assistant audio feature. | Yes. |
-| 123 | desktop_audio | providers | whisper-cpp; qwen3-asr; none | whisper-cpp; qwen3-asr; No transcription | Yes. Same 3 items. |
-| 124 | desktop_audio | cloud | Depends on the current Native Desktop ASR engine; local engines never leave the device. | This depends on the desktop assistant’s transcription service. When it runs locally, audio stays on this device. | Yes. |
-| 125 | desktop_audio | logPolicy | Logs record engine, duration, number of audio segments and error codes, never the transcribed text. | Logs record the transcription service, duration, number of audio segments and error codes, never the transcribed text. | Yes. Same logged fields, transcript still excluded. |
-| 126 | channel_audio | providers | The ASR provider configured in the channel adapter | The transcription service selected for the channel | Yes. Same 1 item. |
-| 127 | channel_audio | cloud | Independent of the desktop Whisper settings; whether audio leaves the device is decided by the channel ASR configuration. | The channel’s transcription settings determine whether audio leaves this device, independently of desktop Whisper settings. | Yes. |
-| 128 | channel_audio | temporaryStorage | Downloaded audio attachments should be kept only temporarily on this device and cleaned up with the message handling cycle. | Downloaded audio attachments should be kept only temporarily on this device and removed once the message has been handled. | Yes. Temporary, on this device, removed with the message. |
-| 129 | channel_audio | logPolicy | Logs record only channel, provider, duration and error codes, never the text. | Logs record only the message source, transcription service, duration and error codes, never the text. | Yes. Same logged fields, transcript still excluded. |
-| 130 | provider.api_key | storage | secure storage / Keychain / encrypted backup | Protected storage, the system Keychain or an encrypted backup | Yes. |
-| 131 | provider.api_key | display | Normal reads only show apiKeyConfigured; the full key is never displayed. | Settings only show whether a key is saved. The full key is never shown. | Yes. The full key is never shown. |
-| 132 | provider.api_key | diagnosticPolicy | Diagnostic bundles and logs must redact provider keys. | Diagnostic bundles and logs must hide model provider keys. | Yes. |
-| 133 | channel.token | title | Channel tokens and app secrets | Channel connection keys and app passwords | Yes. Name only. |
-| 134 | channel.token | examples | HTTP API key; Feishu appSecret; Telegram botToken | HTTP API key; Feishu app password; Telegram bot connection key | Yes. Same 3 items. |
-| 135 | channel.token | storage | Channel configuration is kept in secure storage. | Channel settings are kept in a protected location. | Yes. |
-| 136 | channel.token | display | Forms default to password/masked; copying the full value must be an explicit action. | Forms hide keys and passwords by default. The full value is copied only when you choose to copy it. | Yes. Hidden by default; copying is your own action. |
-| 137 | channel.token | diagnosticPolicy | Channel raw payloads and logs hide token, secret, authorization and cookie by default. | Channel message details and logs hide keys, passwords, authorization details and sign-in cookies by default. | Yes. |
-| 138 | mcp.env | title | MCP environment variable credentials | Credentials used to start MCP services | Yes. Name only. |
-| 139 | mcp.env | examples | TOKEN; API_KEY; PRIVATE_KEY | Connection keys; Service keys; Private keys | Yes. Same 3 items. |
-| 140 | mcp.env | storage | MCP server config, stored locally. | Stored on this device in the MCP service settings. | Yes. |
-| 141 | mcp.env | display | Env values that look like secrets only show configured/masked by default. | By default, values that look like passwords or keys are hidden. The page only shows whether they’re set. | Yes. |
-| 142 | mcp.env | diagnosticPolicy | MCP call logs recursively hide secret-like env values. | MCP logs hide startup settings that look like passwords or keys, even within nested details. | Yes. |
-| 143 | mcp.header | title | MCP header credentials | Credentials sent with MCP requests | Yes. Name only. |
-| 144 | mcp.header | examples | Authorization; X-API-Key; Cookie | Authorization details; Service keys; Sign-in cookies | Yes. Same 3 items. |
-| 145 | mcp.header | storage | MCP server config, stored locally. | Stored on this device in the MCP service settings. | Yes. |
-| 146 | mcp.header | display | Header values are masked by default; editing the raw JSON needs a risk warning. | Values sent with requests are hidden by default. Editing the full configuration directly needs a risk warning. | Yes. "Needs a risk warning" kept as a requirement (corrected in r2). |
-| 147 | mcp.header | diagnosticPolicy | Diagnostics and logs hide Authorization, cookie and API key values. | Diagnostic bundles and logs hide authorization details, sign-in cookies and service keys. | Yes. |
-| 148 | mcp.oauth | title | MCP OAuth authorization | Sign-in access for MCP services | Yes. Name only. |
-| 149 | mcp.oauth | examples | access token; refresh token; client secret | Access credentials; Renewal credentials; App passwords | Yes. Same 3 items. |
-| 150 | mcp.oauth | storage | OAuth token store / secure storage. | Kept in the sign-in credential store or another protected location. | Yes. |
-| 151 | mcp.oauth | display | The UI only shows connected, expired, reauthorize and revoke; tokens are never displayed. | The page only shows whether the connection is active or expired, with options to renew or remove access. It never displays the credentials. | Yes. |
-| 152 | mcp.oauth | diagnosticPolicy | OAuth tokens never enter ordinary settings payloads, logs or diagnostics in plain text. | Ordinary settings data, logs and diagnostic bundles never contain readable sign-in credentials. | Yes. "Never" kept. |
-| 153 | browser.relay_token | title | Browser relay token | Browser connection key | Yes. Name only. |
-| 154 | browser.relay_token | examples | Chrome extension token; local relay token | Chrome extension connection key; Local browser connection key | Yes. Same 2 items. |
-| 155 | browser.relay_token | storage | Browser extension local storage and the local relay configuration. | Stored on this device in the browser extension and its connection settings. | Yes. |
-| 156 | browser.relay_token | display | Only the token hint and connection status are shown; the full token appears only in controlled management actions. | The page shows a hint and connection status. The full connection key appears only during controlled management actions. | Yes. Full key only in controlled management actions. |
-| 157 | browser.relay_token | diagnosticPolicy | Relay token, cookie and authorization are redacted in logs and diagnostic bundles. | Logs and diagnostic bundles hide the browser connection key, sign-in cookies and authorization details. | Yes. |
+| 113 | chat_voice | cloud | Currently uses Groq Whisper; audio is sent to an external service. | Audio is sent to Groq Whisper to turn it into text. | Yes. |
+| 114 | chat_voice | temporaryStorage | The main process writes the audio file to the system temp folder and deletes it once transcription finishes. | The recording is saved in the system’s temporary folder and deleted after transcription. | Yes. |
+| 115 | chat_voice | logPolicy | Logs record only size, mimeType, duration and error codes, never the transcribed text. | Logs record only file size, audio format, duration and error codes, never the transcribed text. | Yes. Same logged fields, transcript still excluded. |
+| 116 | voice_paste | trigger | Start a global voice paste recording and paste the transcript into the current app. | Start a Voice Paste recording from any app and paste the transcript into the current app. | Yes. |
+| 117 | voice_paste | providers | Local whisper-cpp; Groq Whisper; Zhipu/Kimi post-processing | Local whisper-cpp; Groq Whisper; Zhipu/Kimi for tidying up text | Yes. Same 3 items. |
+| 118 | voice_paste | cloud | Prefers local whisper-cpp; falls back to Groq when it is unavailable, and post-processing may call Zhipu or Kimi. | Uses whisper-cpp on this device first. If it is unavailable, Groq is used instead, and tidying up the text may use Zhipu or Kimi. | Yes. Local first, Groq as fallback, Zhipu or Kimi for the text. |
+| 119 | voice_paste | logPolicy | Logs record only provider, character count, duration and error codes, never fragments of the text. | Logs record only the transcription service, character count, duration and error codes, never fragments of the text. | Yes. Same logged fields, transcript still excluded. |
+| 120 | desktop_audio | trigger | Turn on desktop audio, meeting transcription or the Native Desktop audio capability. | Turn on desktop audio, meeting transcription or the desktop assistant audio feature. | Yes. |
+| 121 | desktop_audio | providers | whisper-cpp; qwen3-asr; none | whisper-cpp; qwen3-asr; No transcription | Yes. Same 3 items. |
+| 122 | desktop_audio | cloud | Depends on the current Native Desktop ASR engine; local engines never leave the device. | This depends on the desktop assistant’s transcription service. When it runs locally, audio stays on this device. | Yes. |
+| 123 | desktop_audio | logPolicy | Logs record engine, duration, number of audio segments and error codes, never the transcribed text. | Logs record the transcription service, duration, number of audio segments and error codes, never the transcribed text. | Yes. Same logged fields, transcript still excluded. |
+| 124 | channel_audio | providers | The ASR provider configured in the channel adapter | The transcription service selected for the channel | Yes. Same 1 item. |
+| 125 | channel_audio | cloud | Independent of the desktop Whisper settings; whether audio leaves the device is decided by the channel ASR configuration. | The channel’s transcription settings determine whether audio leaves this device, independently of desktop Whisper settings. | Yes. |
+| 126 | channel_audio | temporaryStorage | Downloaded audio attachments should be kept only temporarily on this device and cleaned up with the message handling cycle. | Downloaded audio attachments should be kept only temporarily on this device and removed once the message has been handled. | Yes. Temporary, on this device, removed with the message. |
+| 127 | channel_audio | logPolicy | Logs record only channel, provider, duration and error codes, never the text. | Logs record only the message source, transcription service, duration and error codes, never the text. | Yes. Same logged fields, transcript still excluded. |
+| 128 | provider.api_key | storage | secure storage / Keychain / encrypted backup | Protected storage, the system Keychain or an encrypted backup | Yes. |
+| 129 | provider.api_key | display | Normal reads only show apiKeyConfigured; the full key is never displayed. | Settings only show whether a key is saved. The full key is never shown. | Yes. The full key is never shown. |
+| 130 | provider.api_key | diagnosticPolicy | Diagnostic bundles and logs must redact provider keys. | Diagnostic bundles and logs must hide model provider keys. | Yes. |
+| 131 | channel.token | title | Channel tokens and app secrets | Channel connection keys and app passwords | Yes. Name only. |
+| 132 | channel.token | examples | HTTP API key; Feishu appSecret; Telegram botToken | HTTP API key; Feishu app password; Telegram bot connection key | Yes. Same 3 items. |
+| 133 | channel.token | storage | Channel configuration is kept in secure storage. | Channel settings are kept in a protected location. | Yes. |
+| 134 | channel.token | display | Forms default to password/masked; copying the full value must be an explicit action. | Forms hide keys and passwords by default. The full value is copied only when you choose to copy it. | Yes. Hidden by default; copying is your own action. |
+| 135 | channel.token | diagnosticPolicy | Channel raw payloads and logs hide token, secret, authorization and cookie by default. | Channel message details and logs hide keys, passwords, authorization details and sign-in cookies by default. | Yes. |
+| 136 | mcp.env | title | MCP environment variable credentials | Credentials used to start MCP services | Yes. Name only. |
+| 137 | mcp.env | examples | TOKEN; API_KEY; PRIVATE_KEY | Connection keys; Service keys; Private keys | Yes. Same 3 items. |
+| 138 | mcp.env | storage | MCP server config, stored locally. | Stored on this device in the MCP service settings. | Yes. |
+| 139 | mcp.env | display | Env values that look like secrets only show configured/masked by default. | By default, values that look like passwords or keys are hidden. The page only shows whether they’re set. | Yes. |
+| 140 | mcp.env | diagnosticPolicy | MCP call logs recursively hide secret-like env values. | MCP logs hide startup settings that look like passwords or keys, even within nested details. | Yes. |
+| 141 | mcp.header | title | MCP header credentials | Credentials sent with MCP requests | Yes. Name only. |
+| 142 | mcp.header | examples | Authorization; X-API-Key; Cookie | Authorization details; Service keys; Sign-in cookies | Yes. Same 3 items. |
+| 143 | mcp.header | storage | MCP server config, stored locally. | Stored on this device in the MCP service settings. | Yes. |
+| 144 | mcp.header | display | Header values are masked by default; editing the raw JSON needs a risk warning. | Values sent with requests are hidden by default. Editing the full configuration directly needs a risk warning. | Yes. "Needs a risk warning" kept as a requirement (corrected in r2). |
+| 145 | mcp.header | diagnosticPolicy | Diagnostics and logs hide Authorization, cookie and API key values. | Diagnostic bundles and logs hide authorization details, sign-in cookies and service keys. | Yes. |
+| 146 | mcp.oauth | title | MCP OAuth authorization | Sign-in access for MCP services | Yes. Name only. |
+| 147 | mcp.oauth | examples | access token; refresh token; client secret | Access credentials; Renewal credentials; App passwords | Yes. Same 3 items. |
+| 148 | mcp.oauth | storage | OAuth token store / secure storage. | Kept in the sign-in credential store or another protected location. | Yes. |
+| 149 | mcp.oauth | display | The UI only shows connected, expired, reauthorize and revoke; tokens are never displayed. | The page only shows whether the connection is active or expired, with options to renew or remove access. It never displays the credentials. | Yes. |
+| 150 | mcp.oauth | diagnosticPolicy | OAuth tokens never enter ordinary settings payloads, logs or diagnostics in plain text. | Ordinary settings data, logs and diagnostic bundles never contain readable sign-in credentials. | Yes. "Never" kept. |
+| 151 | browser.relay_token | title | Browser relay token | Browser connection key | Yes. Name only. |
+| 152 | browser.relay_token | examples | Chrome extension token; local relay token | Chrome extension connection key; Local browser connection key | Yes. Same 2 items. |
+| 153 | browser.relay_token | storage | Browser extension local storage and the local relay configuration. | Stored on this device in the browser extension and its connection settings. | Yes. |
+| 154 | browser.relay_token | display | Only the token hint and connection status are shown; the full token appears only in controlled management actions. | The page shows a hint and connection status. The full connection key appears only during controlled management actions. | Yes. Full key only in controlled management actions. |
+| 155 | browser.relay_token | diagnosticPolicy | Relay token, cookie and authorization are redacted in logs and diagnostic bundles. | Logs and diagnostic bundles hide the browser connection key, sign-in cookies and authorization details. | Yes. |
 
 **src/renderer/i18n/privacyCredentialExamplesZh.ts** (5 strings)
 
 | # | Entry id | Field | Old text | New text | Promise unchanged |
 | ---: | --- | --- | --- | --- | --- |
-| 158 | channel.token | examples | HTTP API key; Feishu appSecret; Telegram botToken | HTTP 接口密钥; 飞书应用密码; Telegram 机器人连接密钥 | Yes. Same 3 items. |
-| 159 | mcp.env | examples | TOKEN; API_KEY; PRIVATE_KEY | 连接密钥; 服务密钥; 私钥 | Yes. Same 3 items. |
-| 160 | mcp.header | examples | Authorization; X-API-Key; Cookie | 授权信息; 服务密钥; 登录信息（Cookie） | Yes. Same 3 items. |
-| 161 | mcp.oauth | examples | access token; refresh token; client secret | 访问凭证; 续期凭证; 应用密码 | Yes. Same 3 items. |
-| 162 | browser.relay_token | examples | Chrome extension token; local relay token | Chrome 扩展连接密钥; 本机浏览器连接密钥 | Yes. Same 2 items. |
+| 156 | channel.token | examples | HTTP API key; Feishu appSecret; Telegram botToken | HTTP 接口密钥; 飞书应用密码; Telegram 机器人连接密钥 | Yes. Same 3 items. |
+| 157 | mcp.env | examples | TOKEN; API_KEY; PRIVATE_KEY | 连接密钥; 服务密钥; 私钥 | Yes. Same 3 items. |
+| 158 | mcp.header | examples | Authorization; X-API-Key; Cookie | 授权信息; 服务密钥; 登录信息（Cookie） | Yes. Same 3 items. |
+| 159 | mcp.oauth | examples | access token; refresh token; client secret | 访问凭证; 续期凭证; 应用密码 | Yes. Same 3 items. |
+| 160 | browser.relay_token | examples | Chrome extension token; local relay token | Chrome 扩展连接密钥; 本机浏览器连接密钥 | Yes. Same 2 items. |
 
 **src/renderer/i18n/zhSettingsWork.ts** (5 strings)
 
 | # | Entry id | Field | Old text | New text | Promise unchanged |
 | ---: | --- | --- | --- | --- | --- |
-| 163 | privacy | pageDescription | 权限与数据边界总览。默认本地优先；会出云端的路径、通道凭证和诊断包单独表达。 | 了解 Neo 可以访问哪些信息、哪些默认保存在本机、哪些会发给外部服务，以及连接密钥和诊断包如何处理。 | Yes. Page or section introduction, no storage or sharing rule changed. |
-| 164 | privacy.boundary | description | 只解释和跳转，具体开关仍留在原设置页。 | 查看各项功能能访问哪些信息，以及去哪里更改设置。 | Yes. Page or section introduction, no storage or sharing rule changed. |
-| 165 | privacy.voice | description | 桌面语音、voice paste、桌面音频和通道语音不共用一个权限解释。 | 查看各类录音在哪里转成文字、文件会保存多久，以及日志会记录什么。 | Yes. Page or section introduction, no storage or sharing rule changed. |
-| 166 | privacy.auth | title | 凭证库存 | 已保存的凭证 | Yes. Page or section introduction, no storage or sharing rule changed. |
-| 167 | privacy.auth | description | 模型服务密钥、OAuth、channel token、MCP env/header、browser relay token 分开管理和展示。 | 查看模型服务、外部通道、MCP 服务和浏览器连接使用的密钥与登录凭证如何保存和展示。 | Yes. Page or section introduction, no storage or sharing rule changed. |
+| 161 | privacy | pageDescription | 权限与数据边界总览。默认本地优先；会出云端的路径、通道凭证和诊断包单独表达。 | 了解 Neo 可以访问哪些信息、哪些默认保存在本机、哪些会发给外部服务，以及连接密钥和诊断包如何处理。 | Yes. Page or section introduction, no storage or sharing rule changed. |
+| 162 | privacy.boundary | description | 只解释和跳转，具体开关仍留在原设置页。 | 查看各项功能能访问哪些信息，以及去哪里更改设置。 | Yes. Page or section introduction, no storage or sharing rule changed. |
+| 163 | privacy.voice | description | 桌面语音、voice paste、桌面音频和通道语音不共用一个权限解释。 | 查看各类录音在哪里转成文字、文件会保存多久，以及日志会记录什么。 | Yes. Page or section introduction, no storage or sharing rule changed. |
+| 164 | privacy.auth | title | 凭证库存 | 已保存的凭证 | Yes. Page or section introduction, no storage or sharing rule changed. |
+| 165 | privacy.auth | description | 模型服务密钥、OAuth、channel token、MCP env/header、browser relay token 分开管理和展示。 | 查看模型服务、外部通道、MCP 服务和浏览器连接使用的密钥与登录凭证如何保存和展示。 | Yes. Page or section introduction, no storage or sharing rule changed. |
 
 **src/renderer/i18n/enSettingsWork.ts** (6 strings)
 
 | # | Entry id | Field | Old text | New text | Promise unchanged |
 | ---: | --- | --- | --- | --- | --- |
-| 168 | privacy | pageDescription | Overview of permissions and data boundaries. Local-first by default; cloud paths, channel credentials, and diagnostic packages are shown separately. | See what Neo can access, what stays on this device by default, what goes to online services, and how it handles connection keys and diagnostic bundles. | Yes. Page or section introduction, no storage or sharing rule changed. |
-| 169 | privacy.boundary | description | Explains and links out only. The actual switches stay on their original settings pages. | See what each feature can access and where to change its settings. | Yes. Page or section introduction, no storage or sharing rule changed. |
-| 170 | privacy.voice | description | Desktop voice, voice paste, desktop audio, and channel voice do not share one permission explanation. | See where each type of recording is turned into text, how long files are kept and what is logged. | Yes. Page or section introduction, no storage or sharing rule changed. |
-| 171 | privacy.auth | title | Credential inventory | Stored credentials | Yes. Page or section introduction, no storage or sharing rule changed. |
-| 172 | privacy.auth | description | API keys, OAuth, channel tokens, MCP env/header values, and browser relay tokens are managed and shown separately. | See how Neo stores and shows keys and sign-in details for model services, channels, MCP services and the browser connection. | Yes. Page or section introduction, no storage or sharing rule changed. |
-| 173 | privacy.telemetry.crashReports | body | Crash and error reports (scrubbed before upload — never contain source code, prompts or secrets). Helps us fix crashes you hit. | Crash and error reports help us fix problems you encounter. Sensitive details are removed before upload. Reports never contain source code, prompts or secrets. | Yes. Cleaned before upload; no source code, prompts or secrets. |
+| 166 | privacy | pageDescription | Overview of permissions and data boundaries. Local-first by default; cloud paths, channel credentials, and diagnostic packages are shown separately. | See what Neo can access, what stays on this device by default, what goes to online services, and how it handles connection keys and diagnostic bundles. | Yes. Page or section introduction, no storage or sharing rule changed. |
+| 167 | privacy.boundary | description | Explains and links out only. The actual switches stay on their original settings pages. | See what each feature can access and where to change its settings. | Yes. Page or section introduction, no storage or sharing rule changed. |
+| 168 | privacy.voice | description | Desktop voice, voice paste, desktop audio, and channel voice do not share one permission explanation. | See where each type of recording is turned into text, how long files are kept and what is logged. | Yes. Page or section introduction, no storage or sharing rule changed. |
+| 169 | privacy.auth | title | Credential inventory | Stored credentials | Yes. Page or section introduction, no storage or sharing rule changed. |
+| 170 | privacy.auth | description | API keys, OAuth, channel tokens, MCP env/header values, and browser relay tokens are managed and shown separately. | See how Neo stores and shows keys and sign-in details for model services, channels, MCP services and the browser connection. | Yes. Page or section introduction, no storage or sharing rule changed. |
+| 171 | privacy.telemetry.crashReports | body | Crash and error reports (scrubbed before upload — never contain source code, prompts or secrets). Helps us fix crashes you hit. | Crash and error reports help us fix problems you encounter. Sensitive details are removed before upload. Reports never contain source code, prompts or secrets. | Yes. Cleaned before upload; no source code, prompts or secrets. |
 
 > ⑤ B, the word check: put one listed word back → red; restore → green. Existing privacy copy tests pass, and zh/en ids match one to one.
 
@@ -647,8 +645,9 @@ Runs used the web build of this branch with the dogfood model `xiaomi/neohorse-1
 | Tool result box | Read step expanded in the app. Light: 2.19:1 before, 16.12:1 after. Dark: 6.93:1 before, 16.12:1 after. |
 | Logs panel | Two text-only follow-ups in each language. Tabs, active tab and collapsed state are the same before and after each reply, and the new turn is listed. On `origin/main` the first reply closes the panel. |
 | Expert for the next message | 万卷 → 持衡 and 持衡 → 万卷 through `/agent`, plus starter cards. The request and the stored reply name the chosen expert, and the box returns to the owner. |
+| Expert, other ways to send | A message queued or steered while a turn is running, and a retried message, now follow the same rule. Checked in the app for the queue in both languages, and by tests for all three. |
 | Privacy copy | Fixed grammar, stray spaces and leftover jargon. Three statements had turned a requirement into a claim ("needs a risk warning" had become "warns you"). They are requirements again in both languages. |
 
 ### Found while checking
 
-The privacy page says a diagnostic bundle is uploaded only when the user chooses to do it. `src/host/telemetry/telemetryCollector.ts` queues a masked bundle by itself after a session with errors, and `src/host/telemetry/telemetryUploaderService.ts` uploads it while cloud upload is on. The page already said this before the rewrite, so the wording was kept. Whether to change the page or the behaviour is a product decision.
+The privacy page says that uploading a diagnostic bundle stays an explicit action. `src/host/telemetry/telemetryCollector.ts` queues a masked bundle by itself after a session with errors, and `src/host/telemetry/telemetryUploaderService.ts` uploads it while cloud upload is on. The page already said this before the rewrite, so both sentences are back to their original wording. Whether to change the page or the behaviour is a product decision.
