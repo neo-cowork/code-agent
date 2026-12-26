@@ -55,6 +55,7 @@ type StoredSession = SessionWithMeta;
 async function coldStart(stored: StoredSession[]) {
   vi.resetModules();
   const invoke = vi.fn(async (_domain: string, action: string, payload?: Record<string, unknown>) => {
+    if (action === 'claimBlankSession') return { success: true, data: true };
     if (action === 'list') {
       return { success: true, data: stored };
     }
