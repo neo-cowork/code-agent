@@ -24,7 +24,7 @@ export const screenAnnotationSchema: ToolSchema = {
 
 export const nativeScreenAnnotationSchema: ToolSchema = {
   ...screenAnnotationSchema,
-  description: 'Show the user where to click without clicking for them. Use pid, window_id and element_index from your latest get_window_state look with window bounds (capture_mode: "som" with Screen Recording). Mark one control with a short instruction. The mark lasts 5 seconds or until Esc.',
+  description: 'Show the user where to click without clicking for them. Use pid, window_id and element_index from your latest get_window_state look with window bounds (capture_mode: "som", include_screenshot: true, only with Screen Recording granted). Mark one control with a short instruction. The mark lasts 5 seconds or until Esc.',
   inputSchema: {
     type: 'object',
     additionalProperties: false,

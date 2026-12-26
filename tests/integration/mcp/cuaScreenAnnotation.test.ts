@@ -186,6 +186,15 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
     await expectRefused(index);
   });
 
+  it('does not mark a som observation that explicitly excludes the image and bounds', async () => {
+    await install();
+    expect(await executor.execute('mcp__cua-driver__get_window_state', {
+      ...windowArgs, capture_mode: 'som', include_screenshot: false,
+    }, options)).toMatchObject({ success: true });
+    await expectRefused();
+    expect(calls()).toEqual(['list_apps', 'get_window_state']);
+  });
+
   it('requires the same session, run and agent and expires a look at the v2 lifetime', async () => {
     await install();
     await look();
@@ -230,11 +239,14 @@ describe('native point_on_screen through ToolExecutor and stdio', () => {
     vi.stubEnv('CODE_AGENT_WEB_MODE', 'true');
     await install();
     const mark = getProtocolToolSchemas().find(schema => schema.name === 'point_on_screen');
+    const bounds = /include_screenshot:\s*true/;
+    expect(mark?.description).toMatch(bounds);
     const language = /language of the user['’]s (?:original )?request/i;
     expect(mark?.inputSchema).toMatchObject({
       properties: { instruction: { description: expect.stringMatching(language) } },
     });
     for (const block of [buildRuntimeModeBlock(dir, true), buildComputerUseBlock()]) {
+      expect(block).toMatch(bounds);
       expect(block).toMatch(language);
       expect(block).toContain('English request = English');
     }
