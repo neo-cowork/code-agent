@@ -82,3 +82,79 @@ AssertionError: expected [ { …(5) }, { …(5) } ] to deeply equal []
 
 - 变更后的 B 以新工具调用和新请求模拟正常重试。旧点击只携原请求 ID。重启模拟清空进程内 registry 并重新打开真实 SQLite。合成文件写入和结果端口只接触临时数据。
 - 夹具结果行由生产恢复逻辑生成，通过 SQL 端口持久化并回读。完整系统启动时，先运行的 startup maintenance 也可能为不可恢复调用写入中断结果，后续 hydrate 沿用已有结果。
+
+## Rework
+
+### Rework r1
+
+返修从远端原分支 `ee0324f3ba044c0e1e15ac6dfa2612cb85557b77` 续作。此次 fetch 的 `origin/main` 为 `cf373bb54f4a578d77ac69defe6a11899f952011`。被测测试代码提交 `dda97b91ab26f18819a5dc5ba74d3a28a7813f11`。原有两个顺序手工插入新 B，引用交换例只改 argsRef。现在两个顺序都走生产申请入口，另增两例交换请求 ID。原生产代码通过新例，未发现需要扩大修复的缺陷。
+
+证据档位为 hermetic-protocol + fault-injection。沿用上文环境变量，HOME 和 XDG_DATA_HOME 指向临时目录。命令如下。
+
+```bash
+recovered=tests/unit/agent/parkedApprovalResume.recoveredRun.realSqlite.test.ts
+npx vitest run --maxWorkers=2 tests/unit/agent/parkedApprovalResume.recoveredRun.realSqlite.test.ts -t 'partial parallel approval recovery' --reporter=verbose
+npm run typecheck
+npx vitest run --maxWorkers=2 tests/unit/agent/parkedApproval{Resume.recoveredRun.realSqlite,Resume,Resume.workingDirectory,ResumeGrant,Closure.realSqlite,Hydration}.test.ts
+npm run gates:fast
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+```
+
+#### 验收条件对照（r1）
+
+- **1 / G1**。上面两条 Vitest 命令的 `keeps each decision bound to its request through requestPermission`（true、false）。首启失效 1，幸存分别为 0、1。A 执行后仅追加新 B 的助手调用，断线模式下调用 OrchestratorPermissionIsland.requestPermission。事件产生 1 个全新 ID，SQLite 仅读到 1 条 pending，核对 session、run、call-b-new、argsRef 和新参数指纹。丢弃计时器模拟进程死亡，清 registry、关库重开后失效 0、幸存 1。旧点击均未接手，新 B 经 resumeSurvivingParkedApproval 执行 1 次，重放 0 次。
+- **2**。同两例逐项符合预期。3 条审批 approved/rejected/approved，旧 B 整行不变。3 条 SQLite 工具结果 A 成功、旧 B 失败、新 B 成功。合成追加写参数逐次比对，A=1、旧 B=0、新 B=1。文件分别只有 `A\n`、`new B\n`。
+- **3 / G2**。同两条命令的 `rejects exchanged request IDs`（true、false）。A 已执行且 B 待批时将 B 的 deny 投给 A，旧 B 因 args_unavailable 被拒且 A 待批时将 A 的 allow 投给 B。两项结束后每例再交换投递两个方向。6 次均返回 handled=false。每次前后按 ID 读两条审批、读全部工具结果、检查两文件存在性及内容，变化均为 0。两例最终各有 A 成功、B 失败各 1 条，A 写 1 次，B 写 0 次、文件不存在。原调用引用冲突例和 A 重放断言保留。
+- **4**。六文件命令含拒绝、启动默认拒绝、24h 外迟到点击及 25h 过期行收口。未放宽授权或过期规则。反例实测如下。
+
+#### 反向变异（r1）
+
+局部命令原状 6 通过。备份两个源文件后，在 parkedApprovalResume.ts 调用 resumeWithPorts 前，把已终结 ID 的点击错误转投第一条待批工具审批。同时在 approvalLedgerRow.ts 将落库指纹替换为 wrong-fingerprint。G2 两例分别错误拒绝 B、错误批准 A。G1 先执行 A 的顺序捕获坏指纹，另一顺序在旧 B 点击错误执行 A 时提前失败。以下为原始输出摘行。
+
+```text
+ FAIL  tests/unit/agent/parkedApprovalResume.recoveredRun.realSqlite.test.ts > 重启后批准幸存停车审批：run 已认领成 waiting、无活 handle（real SQLite + 真 ToolExecutor） > partial parallel approval recovery > rejects exchanged request IDs (A executes first=true)
+AssertionError: expected { Object (rows, results, ...) } to deeply equal { Object (rows, results, ...) }
++       "success": false,
+-       "status": "pending",
++       "status": "rejected",
+ FAIL  tests/unit/agent/parkedApprovalResume.recoveredRun.realSqlite.test.ts > 重启后批准幸存停车审批：run 已认领成 waiting、无活 handle（real SQLite + 真 ToolExecutor） > partial parallel approval recovery > rejects exchanged request IDs (A executes first=false)
+AssertionError: expected { Object (rows, results, ...) } to deeply equal { Object (rows, results, ...) }
++       "success": true,
+-       "status": "pending",
++       "status": "approved",
+ FAIL  tests/unit/agent/parkedApprovalResume.recoveredRun.realSqlite.test.ts > 重启后批准幸存停车审批：run 已认领成 waiting、无活 handle（real SQLite + 真 ToolExecutor） > partial parallel approval recovery > keeps each decision bound to its request through requestPermission (A executes before boot=true)
+AssertionError: expected { …(15) } to match object { …(7) }
++   "argsFingerprint": "wrong-fingerprint",
+ FAIL  tests/unit/agent/parkedApprovalResume.recoveredRun.realSqlite.test.ts > 重启后批准幸存停车审批：run 已认领成 waiting、无活 handle（real SQLite + 真 ToolExecutor） > partial parallel approval recovery > keeps each decision bound to its request through requestPermission (A executes before boot=false)
+AssertionError: expected { handled: true, …(2) } to deeply equal { handled: false }
++   "status": "executed",
+      Tests  4 failed | 2 passed | 21 skipped (27)
+```
+
+从备份复制还原，`git diff --exit-code -- src/host/agent/parkedApprovalResume.ts src/host/agent/approvalLedgerRow.ts` 退出 0。原命令复测，21 例仅因 -t 过滤。末两行为六文件无过滤结果。
+
+```text
+ ✓ tests/unit/agent/parkedApprovalResume.recoveredRun.realSqlite.test.ts > 重启后批准幸存停车审批：run 已认领成 waiting、无活 handle（real SQLite + 真 ToolExecutor） > partial parallel approval recovery > rejects exchanged request IDs (A executes first=true) 397ms
+ ✓ tests/unit/agent/parkedApprovalResume.recoveredRun.realSqlite.test.ts > 重启后批准幸存停车审批：run 已认领成 waiting、无活 handle（real SQLite + 真 ToolExecutor） > partial parallel approval recovery > rejects exchanged request IDs (A executes first=false) 424ms
+ ✓ tests/unit/agent/parkedApprovalResume.recoveredRun.realSqlite.test.ts > 重启后批准幸存停车审批：run 已认领成 waiting、无活 handle（real SQLite + 真 ToolExecutor） > partial parallel approval recovery > keeps each decision bound to its request through requestPermission (A executes before boot=true) 531ms
+ ✓ tests/unit/agent/parkedApprovalResume.recoveredRun.realSqlite.test.ts > 重启后批准幸存停车审批：run 已认领成 waiting、无活 handle（real SQLite + 真 ToolExecutor） > partial parallel approval recovery > keeps each decision bound to its request through requestPermission (A executes before boot=false) 214ms
+ Test Files  1 passed (1)
+      Tests  6 passed | 21 skipped (27)
+ Test Files  6 passed (6)
+      Tests  79 passed (79)
+```
+
+#### Siblings
+
+webServer 启动调用 hydrateApprovalGatesAtBoot，由 Hydration、Closure.realSqlite 与本次双重启覆盖。webPermissionResponseHandler 直接恢复，agentAppService 经 kickSurvivingParkedApprovalResume 恢复，两者也调用 closeDeadParkedApproval。Resume、ResumeGrant、workingDirectory 和 Closure 验证共用判定与收口，未跑 Web/应用入口端到端。approvalRequestDetails 的 computeLedgerArgsSurvival 与本次申请共用，未跑完整工具请求装饰链。startupMaintenance 的 listSurvivingParkedToolCallIds 沿用上一轮 orphanToolCallClosure 证据。roleWakeStartupRecovery、wakeApprovalDecision 的分类调用及 parkedApprovalRunClosure、sessionAutomationService、outboundDraft、replayDeniedApproval、steerSupersedeRegistry 的解析、文案或哈希调用仅核对源码，未逐个跑集成。
+
+#### Acceptance self-check（r1）
+
+- Node v24.22.3。初装 onnxruntime-node 遇到 `getaddrinfo EAI_AGAIN api.nuget.org`，依赖回滚期间预跑未能加载模块。按云端配置用 `npm ci --ignore-scripts --replace-registry-host=always --prefer-offline --no-audit` 和 `npm run rebuild-native:system` 恢复，SQLite smoke 通过。
+- typecheck 退出 0。目标 6 文件，79 通过、0 失败、0 跳过。快门原文 `✗ gates:fast FAILED: FAIL: private inputs missing. receipt=18674a8a-2505-4cfa-b17e-c6b442918c6d`。scripts/gates-fast.mjs 的 resolveAnswerSideRoot 找不到 code-agent-private-archive/eval 或 NEO_EVAL_ANSWERS_DIR 对应私有输入，后续子项未执行，待下游补验。未跑全量或 CI。本次仅测试和证据，无 UI 改动，未启动浏览器、未跑浏览器预检和 E2E。
+- receipt-path 仍为 `docs/eval/prompt-receipts/b1af60352df5ed5f63be897b995755d16e6429e8a22562b3720a9bc82ec8bc0b.json`。本轮无新增模型可见变化，沿用原说明，未运行 prompt gate 或修改回执。
+- 开工及交付前 `gh pr view 5434 --json isDraft,state,headRefOid` 均显示 OPEN、isDraft=false，已可评审，无需重复 ready。只更新原 PR。
+
+#### 任务书缺什么、我假设了什么（r1）
+
+恢复协议只提供 requestId 和 response，无法从一个有效待批 ID 推断点击者心中的另一项。以不同决定区分来源，测试终态 ID 不得转投待批项或改写已结束项。使用临时文件 SQLite、合成工具和通知替身，模拟重启没有启动独立操作系统进程。无付费模型或真实消息。
