@@ -118,7 +118,7 @@ describe('ThinkingDigestBanner — steps mode (Acceptance ①②③)', () => {
           parentToolUseId: 't-wait-call',
           type: 'file_read',
           tool: 'Glob',
-          details: { pattern: '**/*.pdf' },
+          details: {},
           timestamp: BASE_TIME + 1_200,
         },
       });
