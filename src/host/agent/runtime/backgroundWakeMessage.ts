@@ -28,15 +28,21 @@ export function backgroundWakeReplyLanguageRule(locale: 'zh' | 'en'): string {
     : '只用中文回复一次，不要附带其他语言翻译。回复里如果有链接或按钮，上面的文字也必须是中文。两种例外，按这个顺序，命中任何一种都是整条回复连同链接文字一起改用那种语言：用户发起这项任务的那条消息（不是这条后台任务通知）里明确指定了回复语言，或者用户在本次对话里提过仍然有效的长期回复语言要求的，用那种语言（只针对之前某一次回复的要求不算）；否则用户在设置里保存了回复语言偏好的，用该偏好。';
 }
 
-const FOREGROUND_WAKE_PROMPT_RE = /^后台任务 [^\n]* 已(?:完成|失败)，结果摘要：/u;
+const FOREGROUND_WAKE_PROMPT_RE = /^后台任务 [^\n]* 已(完成|失败)，结果摘要：/u;
 const IDLE_WAKE_AUTOMATION_PREFIX = 'background-subagent:';
+
+export function parseForegroundWakeOutcome(content: string): 'completed' | 'failed' | null {
+  const match = FOREGROUND_WAKE_PROMPT_RE.exec(content);
+  if (!match) return null;
+  return match[1] === '失败' ? 'failed' : 'completed';
+}
 
 export function isBackgroundWakeMessage(message: {
   content?: unknown;
   metadata?: { automation?: { automationId?: string } } | null;
 }): boolean {
   if (message.metadata?.automation?.automationId?.startsWith(IDLE_WAKE_AUTOMATION_PREFIX)) return true;
-  return typeof message.content === 'string' && FOREGROUND_WAKE_PROMPT_RE.test(message.content);
+  return typeof message.content === 'string' && parseForegroundWakeOutcome(message.content) !== null;
 }
 
 /**

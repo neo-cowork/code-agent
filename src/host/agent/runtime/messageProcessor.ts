@@ -84,6 +84,7 @@ import { emitArtifactRepairStopError } from './artifactRepairStopError';
 import { networkReply } from './foregroundNetworkTurn';
 import { emitAssistantClose } from './emitAssistantClose';
 import { ensureUniqueToolCallIds } from './toolCallIdUniqueness';
+import { resolveSpawnDisplayArgs, spawnNamingRequestForTurn } from '../spawnDisplayNamePolicy';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { userFacingMessage } from './narrationSuppression';
 const logger = createLogger('MessageProcessor');
@@ -690,8 +691,14 @@ export class MessageProcessor {
     // 下游一律以 toolCallId 为 Map 键做配对，同 id 后写覆盖前写（导出里 Bash 的
     // 结果被同 id 调用的错误顶掉）。入口统一改写成全局唯一 id，细节见
     // toolCallIdUniqueness.ts。
+    // Slash and Goal turns can use a different tool face but still have an original user request.
+    const namingRequest = spawnNamingRequestForTurn(this.ctx);
+    const calls = (response.toolCalls ?? []).map((call) => {
+      const args = resolveSpawnDisplayArgs(call.name, call.arguments, namingRequest);
+      return args === call.arguments ? call : { ...call, arguments: args };
+    });
     // PPT 样张的风格题由宿主写、单独执行：卡片、落库、拒绝口和工具执行读的是同一批调用，所以在入口改。
-    const toolCalls = bindPptStyleQuestion(this.ctx.messages, ensureUniqueToolCallIds(response.toolCalls ?? [], this.ctx.messages).toolCalls);
+    const toolCalls = bindPptStyleQuestion(this.ctx.messages, ensureUniqueToolCallIds(calls, this.ctx.messages).toolCalls);
     const requestedToolNames = toolCalls.map((toolCall) => toolCall.name).join(', ');
 
     // 强制收尾生效中模型仍回了 tool_use：整轮封口——不派发 executor、不计工具失败

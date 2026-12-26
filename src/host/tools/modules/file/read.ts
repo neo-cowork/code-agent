@@ -36,7 +36,7 @@ import type {
 } from '../../../protocol/tools';
 import { makeEvidenceRef } from '../../../../shared/contract/evidence';
 import { computeContentDigest, fileReadTracker } from '../../fileReadTracker';
-import { buildExpiredChatUploadResult, confineEvalPath, isChatUploadPath } from '../../file/pathUtils';
+import { buildExpiredChatUploadResult, confineEvalPath, filePermissionCode, isChatUploadPath } from '../../file/pathUtils';
 import { guardUnattendedInputPath, parseEmbeddedParams, resolveInputPath } from '../../utils/resolveInputPath';
 import { getFileMutationActorId } from './fileMutationIdentity';
 import { extractFileFacts, dataFingerprintStore } from '../../dataFingerprint';
@@ -106,7 +106,7 @@ async function scanRead(
   try {
     // Avoid blocking on a FIFO even in the magic-byte probe.
     if (!(await fs.stat(file)).isFile()) throw new Error('SCAN_UNSUPPORTED_SOURCE');
-    const refusal = await guardBinaryNotText(file, '', ctx.requestToolNames);
+    const refusal = await guardBinaryNotText(file, '', ctx.requestToolNames, true);
     if (refusal) return refusal;
     ctx.abortSignal.throwIfAborted();
     const { result: { hits, ...coverage }, canonical, lines } =
@@ -185,8 +185,6 @@ async function slideRead(
   start: number, limit: number, refusal: ToolResult<string>,
 ): Promise<ToolResult<string>> {
   const { cursor } = args;
-  // A search of slide text has no direct counterpart to agree with.
-  if (args.scan !== undefined) return refusal;
   if (!validPage(start, limit, cursor)) return { ok: false, code: 'INVALID_ARGS', error: 'Invalid line range or cursor' };
   try {
     const page = await pageSlides({ file, start, limit, cursor: cursor as string | undefined }, ctx, program);
@@ -259,6 +257,12 @@ class ReadHandler implements ToolHandler<Record<string, unknown>, string> {
     const refusal = binaryRefusalForExtension(filePath, undefined, '', ctx.requestToolNames);
     if (refusal) {
       if (path.extname(filePath).toLowerCase() === '.pptx') {
+        // Slide extraction is a preview, not a literal scan. Do not silently
+        // ignore scan parameters or open the deck for either calling path.
+        if (scanning) return {
+          ...refusal, ok: false, code: 'SCAN_UNSUPPORTED_SOURCE',
+          error: 'Scan incomplete: literal scan is not supported for slide decks. Read without scan to preview slide text.',
+        };
         if (ctx.program) return slideRead(filePath, args, ctx, ctx.program, parsed.offset, parsed.limit, refusal);
         const deck = await directSlides(filePath).catch(() => undefined);
         if (deck) {
@@ -278,6 +282,8 @@ class ReadHandler implements ToolHandler<Record<string, unknown>, string> {
         try {
           await fs.access(filePath);
         } catch (err) {
+          const code = ctx.program && filePermissionCode(err);
+          if (code) return { ok: false, code, error: code };
           if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
             return isChatUploadPath(filePath)
               ? buildExpiredChatUploadResult(filePath)
@@ -295,7 +301,7 @@ class ReadHandler implements ToolHandler<Record<string, unknown>, string> {
     }
 
     // 无后缀/改名的图片、PDF：魔数兜底
-    const sniffed = await guardBinaryNotText(filePath, '', ctx.requestToolNames);
+    const sniffed = await guardBinaryNotText(filePath, '', ctx.requestToolNames, ctx.program !== undefined);
     if (sniffed) return sniffed;
     if (ctx.program) return pageRead(filePath, args, ctx, ctx.program, encoding, parsed.offset, parsed.limit);
 
