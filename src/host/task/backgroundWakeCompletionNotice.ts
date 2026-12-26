@@ -12,12 +12,16 @@ const withheldBySessionTask = new Map<string, {
   sessionId: string;
   mark: number;
   inherited: Map<string, string>;
+  inheritedIds: Set<string>;
 }>();
+const takenHelperIdsByTask = new Map<string, Set<string>>();
 
 /** The helper's completion banner now belongs to the wake that will report it. */
 export function withholdHelperCompletionNotice(sessionId: string, taskId: string): void {
-  const inherited = withheldBySessionTask.get(taskId)?.inherited ?? new Map<string, string>();
-  withheldBySessionTask.set(taskId, { sessionId, mark: taskNoticeMark(sessionId), inherited });
+  const existing = withheldBySessionTask.get(taskId);
+  const inherited = existing?.inherited ?? new Map<string, string>();
+  const inheritedIds = existing?.inheritedIds ?? new Set<string>();
+  withheldBySessionTask.set(taskId, { sessionId, mark: taskNoticeMark(sessionId), inherited, inheritedIds });
 }
 
 /** A newer wake replaced this one, so it also inherits the withheld banner. */
@@ -27,11 +31,13 @@ export function moveWithheldCompletionNotice(fromTaskId: string, toTaskId: strin
   withheldBySessionTask.delete(fromTaskId);
   const to = withheldBySessionTask.get(toTaskId);
   const inherited = from.inherited;
+  const inheritedIds = new Set<string>([...from.inheritedIds, fromTaskId, ...(to?.inheritedIds ?? [])]);
   if (completedName !== undefined) inherited.set(fromTaskId, completedName);
   for (const [id, name] of to?.inherited ?? []) inherited.set(id, name);
   inherited.delete(toTaskId);
+  inheritedIds.delete(toTaskId);
   withheldBySessionTask.set(toTaskId, {
-    sessionId: from.sessionId, mark: Math.max(from.mark, to?.mark ?? from.mark), inherited,
+    sessionId: from.sessionId, mark: Math.max(from.mark, to?.mark ?? from.mark), inherited, inheritedIds,
   });
 }
 
@@ -50,6 +56,7 @@ export function takeWithheldCompletionNoticeMarks(sessionId: string, taskId: str
   const withheld = withheldBySessionTask.get(taskId);
   if (withheld?.sessionId !== sessionId) return [];
   withheldBySessionTask.delete(taskId);
+  takenHelperIdsByTask.set(taskId, new Set<string>([taskId, ...withheld.inheritedIds]));
   return [withheld.mark];
 }
 
@@ -67,6 +74,8 @@ export async function settleWakeCompletionNotice(input: {
   whenAgentEventsSettled?: () => Promise<void>;
 }): Promise<void> {
   const { sessionId, marks, reason, logger, taskId } = input;
+  const ignoreChildIds = taskId ? takenHelperIdsByTask.get(taskId) : undefined;
+  if (taskId) takenHelperIdsByTask.delete(taskId);
   const parallelMark = taskId ? parallelWakeOutcome(sessionId, taskId)?.noticeMark : undefined;
   if (marks.length === 0 && parallelMark === undefined) return;
   const details = { sessionId, ...(taskId === undefined ? {} : { taskId }), reason };
@@ -81,7 +90,12 @@ export async function settleWakeCompletionNotice(input: {
     const group = parallelWakeOutcome(sessionId, taskId);
     if (group?.deferNotice) return;
     const { notifyForegroundTaskComplete } = await import('./backgroundTaskTerminal');
-    await notifyForegroundTaskComplete(sessionId, group?.failed ? { succeeded: false, summary: group.failureSummary } : {});
+    await notifyForegroundTaskComplete(
+      sessionId,
+      group?.failed
+        ? { succeeded: false, summary: group.failureSummary, fromWake: true, ignoreChildIds }
+        : { fromWake: true, ignoreChildIds },
+    );
     logger.info('Background wake completion fallback banner', details);
   } catch (error) {
     logger.warn('Background wake completion fallback banner failed', { ...details, error: String(error) });

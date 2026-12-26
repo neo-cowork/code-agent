@@ -42,6 +42,7 @@ export function stableAgentTeamApprovalId(runId: string): string {
 }
 
 export function agentTeamTaskPermissionProfile(task: AgentTask): AgentTeamCheckpointNode['permissionProfile'] {
+  if (task.division === 'library' && task.check?.kind === 'lead') return 'write';
   const names = task.tools.map((tool) => tool.toLowerCase());
   if (names.some((tool) => /(browser|computer|web|fetch|http|network)/.test(tool))) return 'network';
   if (names.some((tool) => /(bash|shell|execute|command|terminal|run)/.test(tool))) return 'execute';
@@ -227,8 +228,12 @@ class Controller implements AgentTeamDurableController {
     const step = reviewer.definition?.check;
     if (step?.kind !== 'review' || reviewer.result?.error !== 'TEAM_CHECK_RETURN'
       || reviewer.result.receipt?.passed !== false || !this.owner || this.state.cancelled) throw new Error('INVALID_TEAM_RETURN');
-    const author = this.requireNode(step.authorId);
-    const tasks = [author, reviewer].map(node => {
+    const returned = (reviewer.result.reviews ?? [reviewer.result.receipt]).filter(r => !r.passed);
+    const authors = returned.map(r => {
+      if (r.reviewerId !== reviewerId || !reviewer.dependsOn.includes(r.authorId)) throw new Error('INVALID_TEAM_RETURN');
+      return this.requireNode(r.authorId);
+    });
+    const tasks = [...authors, reviewer].map(node => {
       const task = node.definition;
       const previous = node.result;
       if (!task || !previous || task.previous || !task.maxBudget || task.maxBudget <= (previous.cost ?? 0)) {
@@ -253,6 +258,14 @@ class Controller implements AgentTeamDurableController {
     this.state.updatedAt = now;
     await this.checkpoint();
     return structuredClone(tasks);
+  }
+
+  async recordBrief(itemId: string) {
+    this.assertMutable();
+    const lead = this.state.taskGraph.find(n => n.definition?.division === 'library' && n.definition.check?.kind === 'lead');
+    if (lead?.status !== 'completed' || this.state.cancelled || !itemId) throw new Error('INVALID_TEAM_BRIEF');
+    this.state.brief = { taskId: lead.id, itemId };
+    await this.checkpoint();
   }
 
   async recordReview(review: TeamReview, now = Date.now()): Promise<void> {
@@ -294,7 +307,7 @@ class Controller implements AgentTeamDurableController {
   async markApprovalWaiting(approvalId: string, now = Date.now()): Promise<void> {
     this.assertMutable();
     const operationId = `approval:${approvalId}`;
-    this.operations.set(operationId, this.kernel.prepareOperation({
+    const operation = this.kernel.prepareOperation({
       runId: this.scope.runId,
       operationId,
       logicalOperationId: approvalId,
@@ -304,8 +317,8 @@ class Controller implements AgentTeamDurableController {
       canDeduplicate: true,
       requiresHumanConfirmation: true,
       now,
-    }));
-    this.operations.set(operationId, { ...this.operations.get(operationId)!, status: 'waiting', updatedAt: now });
+    });
+    this.operations.set(operationId, { ...operation, status: 'waiting', updatedAt: now });
     this.state.pendingApprovalRefs = [{ approvalId, operationId, status: 'waiting' }];
     this.state.updatedAt = now;
     await this.checkpoint('waiting');
@@ -353,11 +366,58 @@ class Controller implements AgentTeamDurableController {
     await this.persist('running', [{ kind: 'assign', taskId: node.id, correction: !!task.previous }]);
   }
 
-  async markNodeWorktree(taskId: string, worktreeRef: string, now = Date.now()): Promise<void> {
+  async markNodeWorktree(
+    taskId: string,
+    worktreeRef: string,
+    now = Date.now(),
+    meta?: { worktreeBranch?: string; parentWorktreePath?: string; baseCommit?: string },
+  ): Promise<void> {
     this.assertMutable();
     const node = this.requireNode(taskId);
     node.worktreeRef = worktreeRef;
+    if (meta?.worktreeBranch) node.worktreeBranch = meta.worktreeBranch;
+    if (meta?.parentWorktreePath) node.parentWorktreePath = meta.parentWorktreePath;
+    if (meta?.baseCommit) node.worktreeBaseCommit = meta.baseCommit;
     this.state.worktreeRefs[taskId] = worktreeRef;
+    this.state.updatedAt = now;
+    await this.checkpoint('running');
+  }
+
+  async prepareMemberResume(taskId: string, followUpMessage: string, now = Date.now()): Promise<void> {
+    this.assertMutable();
+    if (this.state.cancelled) throw new Error('TEAM_MEMBER_CANCELLED');
+    const node = this.requireNode(taskId);
+    if (node.status !== 'completed') {
+      throw new Error(`TEAM_MEMBER_NOT_RESUMABLE: ${taskId} (${node.status})`);
+    }
+    node.operationId = `${node.operationId}:resume:${now}`;
+    node.status = 'prepared';
+    delete node.resultRef;
+    delete node.error;
+    delete this.state.completedNodeResultRefs[node.id];
+    this.operations.set(node.operationId, this.kernel.prepareOperation({
+      runId: this.scope.runId,
+      operationId: node.operationId,
+      logicalOperationId: node.operationId,
+      attempt: this.attempt,
+      kind: 'child_run',
+      sideEffect: node.sideEffect,
+      canDeduplicate: false,
+      now,
+    }));
+    const seq = this.state.mailbox.nextSeq++;
+    this.state.mailbox.pending.push({
+      id: `${this.scope.treeId}:mail:${seq}`,
+      seq,
+      treeId: this.scope.treeId,
+      agentId: taskId,
+      from: 'user',
+      type: 'text',
+      body: followUpMessage,
+      createdAt: now,
+      origin: { senderKind: 'user', sessionId: this.scope.sessionId, runId: this.scope.runId },
+    });
+    node.received = seq;
     this.state.updatedAt = now;
     await this.checkpoint('running');
   }
@@ -397,7 +457,10 @@ class Controller implements AgentTeamDurableController {
       taskId: node.id, correction: !!task.previous,
     }];
     if (task.check?.kind === 'review' && result.receipt) {
-      handoffs.push({ kind: 'checked', taskId: task.check.authorId, reviewerId: task.id, round: task.previous ? 2 : 1 });
+      for (const receipt of result.reviews ?? [result.receipt]) {
+        const corrected = this.requireNode(receipt.authorId).definition?.previous;
+        handoffs.push({ kind: 'checked', taskId: receipt.authorId, reviewerId: task.id, round: corrected ? 2 : 1 });
+      }
     }
     const write = this.persist('running', handoffs);
     this.terminalWrites.set(node.id, write);
@@ -414,7 +477,7 @@ class Controller implements AgentTeamDurableController {
     if (!id || !body.trim() || !revisions || revisions.includes(id) || this.state.cancelled || !pendingApprovalRefs.length
       || pendingApprovalRefs.some(ref => ref.status !== 'approved')) return [];
     const recipients = taskGraph.filter(n => !TERMINAL_NODE_STATUSES.has(n.status) && n.definition?.waitFor !== 'observe'
-      && !n.definition?.check && readsMailbox(n.definition));
+      && (!n.definition?.check || (n.definition.division && n.definition.check.kind === 'author')) && readsMailbox(n.definition));
     if (!recipients.length) return [];
     const revision = revisions.push(id);
     const messages = recipients.map(node => {

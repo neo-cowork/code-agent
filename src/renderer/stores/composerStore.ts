@@ -71,6 +71,7 @@ function readLiveSlot(state: Pick<ComposerState, keyof ComposerSlotSnapshot>): C
     selectedConnectorIds: state.selectedConnectorIds,
     selectedMcpServerIds: state.selectedMcpServerIds,
     turnCapabilityScopeMode: state.turnCapabilityScopeMode,
+    divisionGoal: state.divisionGoal,
     selectedTeamRecipeId: state.selectedTeamRecipeId,
     standbyExcludedMemberKeys: state.standbyExcludedMemberKeys,
     pendingCommand: state.pendingCommand,
@@ -173,6 +174,9 @@ interface ComposerState extends ComposerSlotSnapshot {
   setSelectedConnectorIds: (ids: string[]) => void;
   setSelectedMcpServerIds: (ids: string[]) => void;
   setTurnCapabilityScopeMode: (mode: TurnCapabilityScopeMode) => void;
+  dismissedDivision?: { goal: string; revision: number };
+  dismissDivision: () => void;
+  previewDivision: (goal: string) => void;
   setSelectedTeamRecipeId: (id: string | null) => void;
   setStandbyExcludedMemberKeys: (keys: string[]) => void;
   setPendingCommand: (command: PendingCommandSelection | null) => void;
@@ -429,7 +433,21 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
     })),
 
   // 换配方（或取消预选）时旧的排除标记一并作废——排除只隶属于当前这次预选
+  dismissDivision: () => set((state) => ({
+    dismissedDivision: state.divisionGoal ? { goal: state.divisionGoal, revision: state.selectionRevision + 1 } : undefined,
+    selectionRevision: state.selectionRevision + 1,
+    divisionGoal: null,
+  })),
+
+  previewDivision: (goal) => set((state) => ({
+    selectionRevision: state.selectionRevision + 1,
+    divisionGoal: goal,
+    selectedTeamRecipeId: null,
+    standbyExcludedMemberKeys: [],
+  })),
+
   setSelectedTeamRecipeId: (id) => set((state) => ({
+    divisionGoal: null,
     selectionRevision: state.selectionRevision + 1,
     selectedTeamRecipeId: id,
     standbyExcludedMemberKeys: [],
@@ -462,6 +480,7 @@ export const useComposerStore = create<ComposerState>((set, get) => ({
         turnCapabilityScopeMode: 'auto',
         targetAgentIds: state.routingMode === 'direct' ? state.targetAgentIds : [],
         // 配方已经启动，预选态就该退场——留着会让下一句话又想启动一次
+        divisionGoal: null,
         selectedTeamRecipeId: null,
         standbyExcludedMemberKeys: [],
         pendingCommand: null,

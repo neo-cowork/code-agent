@@ -28,6 +28,8 @@ mod agent_halo;
 mod appshots;
 mod appshots_hotkey_gate;
 mod background_resident;
+#[cfg(all(target_os = "macos", feature = "wk-probe"))]
+mod wk_probe;
 mod env_assist_bridge;
 mod env_assist_calendar;
 mod exit_watchdog;
@@ -49,6 +51,8 @@ mod quit_flow_tests;
 mod quit_dialog_i18n;
 mod resident_host;
 mod resident_host_windows;
+#[cfg(target_os = "windows")]
+mod windows_checkpoint;
 mod stale_port;
 mod traffic_lights;
 mod webserver_exit;
@@ -75,6 +79,7 @@ use native_desktop::{
 use native_notification::{post_system_notification, retract_system_notification};
 use agent_halo::annotate::{end_screen_annotation, start_screen_annotation};
 use agent_halo::countdown::{end_halo_countdown, start_halo_countdown};
+use agent_halo::takeover::{arm_takeover_stop, disarm_takeover_stop, set_takeover_pointer};
 use agent_halo::{agent_halo_hide, agent_halo_mode, agent_halo_show, AgentHaloState};
 use pip::{pip_control, pip_controls, pip_frame, pip_hide, pip_show};
 
@@ -2403,12 +2408,15 @@ fn recreate_main_window(app: &tauri::AppHandle) -> Result<(), String> {
 /// 启动，tauri-plugin-dialog 的 blocking_show 无法呈现 modal（会静默失败）。
 /// 改用 osascript 拉起独立的原生 alert 进程，不依赖宿主事件循环，确保用户
 /// 一定能看到提示而不是无声闪退。
-fn show_startup_failure(error: &str, diagnostic_file: Option<&str>) {
+fn show_startup_failure(app: &AppHandle, error: &str, diagnostic_file: Option<&str>) {
     let message = match diagnostic_file {
         Some(path) => format!("{error}\n\n诊断文件: {path}"),
         None => error.to_string(),
     };
     eprintln!("Startup failure: {message}");
+    if hidden_verification(app) {
+        return;
+    }
     // AppleScript 字符串转义：反斜杠、双引号、换行
     let safe = message
         .replace('\\', "\\\\")
@@ -2419,6 +2427,8 @@ fn show_startup_failure(error: &str, diagnostic_file: Option<&str>) {
 }
 
 fn cleanup_server<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
+    #[cfg(test)]
+    quit_flow_tests::record(app, "cleanup");
     // 先立停机牌再收尸：监督重启路径（spawn 前后两道检查 + store_child 的锁内
     // 检查）从此绝不再拉起/入槽，退出竞态下不会漏出一个孤儿 webServer。
     app.state::<AppState>()
@@ -2429,17 +2439,20 @@ fn cleanup_server<R: tauri::Runtime>(app: &tauri::AppHandle<R>) {
         .state::<Arc<quit_guard::QuitCoordinator>>()
         .stop_intent_landed();
     if let Some(cleanup) = app.state::<AppState>().cleanup(stop_intent_landed) {
+        #[cfg(target_os = "windows")]
+        windows_checkpoint::after_exit(&cleanup);
         write_process_cleanup_event(app, cleanup);
     }
 }
 
-/// 「停止并退出」意图落地后的等待期藏掉全部 webview 窗口：排空最多 65s
-/// （STOP_INTENT_WAIT），用户已拍板退出，不能让无响应的窗口杵在屏幕上——main 之外
-/// halo / pip / appshots overlay 也都是独立窗口，一样要藏（fallback 的 3s 旧通道不藏）。
+/// Hide the main window (including its sheet) and every auxiliary window.
 fn hide_windows_for_stop_wait<R: tauri::Runtime>(app: &AppHandle<R>) {
     for win in app.webview_windows().into_values() {
         win.hide().ok();
+        #[cfg(test)]
+        quit_flow_tests::record(app, "hide");
     }
+    background_resident::flush_window_hides(app);
 }
 
 /// 更新安装前显式优雅停 webServer。
@@ -2692,11 +2705,15 @@ fn execute_quit_exit_plan<R: tauri::Runtime>(
     origin: QuitFlowOrigin,
     plan: quit_guard::QuitExitPlan,
 ) {
-    // 停止并退出：在退壳 / cleanup 之前声明意图。
+    hide_windows_for_stop_wait(&app);
     // POST 失败不拦退出：没 token 和请求失败分开记一条警告。
     let token = resolve_server_script(&app).ok().and_then(|(_script, root)| {
+        #[cfg(test)]
+        let root = app.try_state::<quit_flow_tests::EmptyRoot>().map_or(root, |dir| dir.0.clone());
         quit_guard::read_quit_guard_token(&root, real_data_dir().as_deref())
     });
+    #[cfg(test)]
+    quit_flow_tests::record(&app, if token.is_some() { "POST" } else { "no token" });
     if token.is_none() {
         eprintln!("quit-intent: no token; continuing exit (stop)");
     } else if !quit_guard::post_quit_intent(
@@ -2707,11 +2724,11 @@ fn execute_quit_exit_plan<R: tauri::Runtime>(
     ) {
         eprintln!("quit-intent: request failed; continuing exit (stop)");
     } else if plan.cleanup_server {
-        // stop 意图已被 daemon 确认：cleanup 换「EOF + 等自退」通道（最多
-        // 65s），等待期藏掉全部窗口；POST 失败/无 token 仍走旧 SIGTERM+3s。
+        // Only an acknowledged stop switches cleanup to EOF + graceful wait.
         coordinator.set_stop_intent_landed();
-        hide_windows_for_stop_wait(&app);
     }
+    #[cfg(test)]
+    quit_flow_tests::record(&app, "exit");
     coordinator.allow_exit();
     coordinator.finish();
     match origin {
@@ -4293,6 +4310,9 @@ fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
 }
 
 fn request_main_window_focus(app_handle: &AppHandle) -> bool {
+    if hidden_verification(app_handle) {
+        return false;
+    }
     if let Some(win) = app_handle.get_webview_window("main") {
         return win.show().is_ok() && win.unminimize().is_ok() && win.set_focus().is_ok();
     }
@@ -4499,6 +4519,14 @@ fn align_traffic_lights(app: &AppHandle) {
 /// 超时兜底，肉眼只看到"窗口慢了两秒"，没有这行日志无法从外部分辨渲染器→壳的 invoke
 /// 到底通不通（2026-07-30 原生 AEC ACL 事故就是这么潜伏下来的）。
 fn present_main_window(app: &AppHandle, via: &str) {
+    if hidden_verification(app) {
+        append_shell_event_payload(app, serde_json::json!({
+            "schemaVersion": 1, "source": "tauri-shell", "level": "info",
+            "generatedAt": now_millis_string(), "event": "desktop-shell-window-kept-hidden",
+            "message": "Verification window kept hidden", "presentedVia": via
+        }));
+        return;
+    }
     append_shell_event_payload(
         app,
         serde_json::json!({
@@ -4561,6 +4589,9 @@ fn keybindings_set_global_hotkeys(
     state: State<'_, KeybindingHotkeysState>,
     bindings: Vec<KeybindingGlobalHotkeyInput>,
 ) -> Vec<KeybindingGlobalHotkeyResult> {
+    if hidden_verification(&app) {
+        return Vec::new();
+    }
     unregister_configurable_global_hotkeys(&app, state.inner());
 
     let mut registered = Vec::new();
@@ -4714,6 +4745,12 @@ fn setup_global_shortcut(app: &tauri::App) -> Result<(), Box<dyn std::error::Err
     Ok(())
 }
 
+fn hidden_verification(app: &AppHandle) -> bool {
+    cfg!(target_os = "macos")
+        && dev_slot(&app.config().identifier).is_some()
+        && env::var("NEO_VERIFY_NO_FOREGROUND").as_deref() == Ok("1")
+}
+
 fn main() {
     native_notification::dispatch_notify_only();
     env_assist_passive::dispatch_screen_access_probe();
@@ -4722,10 +4759,29 @@ fn main() {
     // 是空操作。
     install_windows_process_containment();
 
-    let app = tauri::Builder::default()
+    let context = tauri::generate_context!();
+    let builder = tauri::Builder::default();
+    #[cfg(all(target_os = "macos", feature = "wk-probe"))]
+    let (context, builder) = {
+        let mut context = context;
+        let mut builder = builder;
+        if dev_slot(&context.config().identifier).is_some()
+            && env::var("NEO_VERIFY_NO_FOREGROUND").as_deref() == Ok("1")
+        {
+            for window in &mut context.config_mut().app.windows {
+                window.background_throttling = Some(tauri::utils::config::BackgroundThrottlingPolicy::Disabled);
+            }
+            builder = builder.append_invoke_initialization_script(include_str!("wk_clock.js"));
+        }
+        (context, builder)
+    };
+    let app = builder
         // single-instance 必须在其他 plugin 之前注册：后启动的进程会直接退出，
         // 并把 argv/cwd 传给已运行的实例，由 callback 聚焦已有窗口。
         .plugin(tauri_plugin_single_instance::init(|app, _argv, _cwd| {
+            if hidden_verification(app) {
+                return;
+            }
             // 有窗口就弹出聚焦；窗口已销毁（僵尸实例）就重建，
             // 保证用户双击图标永远能得到一个窗口而不是"闪退"。
             if let Some(win) = app.get_webview_window("main") {
@@ -4794,6 +4850,9 @@ fn main() {
             pip_hide,
             start_halo_countdown,
             end_halo_countdown,
+            arm_takeover_stop,
+            set_takeover_pointer,
+            disarm_takeover_stop,
             start_screen_annotation,
             end_screen_annotation,
             agent_halo_show,
@@ -4908,7 +4967,7 @@ fn main() {
                     }
                     Err(error) => {
                         // 不走 panic（SIGABRT 闪退无提示）：弹错误框告知用户后干净退出
-                        show_startup_failure(&error, boot_diagnostics.diagnostic_file.as_deref());
+                        show_startup_failure(app.handle(), &error, boot_diagnostics.diagnostic_file.as_deref());
                         std::process::exit(1);
                     }
                 }
@@ -4923,7 +4982,7 @@ fn main() {
                     "desktop-shell-renderer-window-missing",
                     &error,
                 );
-                show_startup_failure(&error, boot_diagnostics.diagnostic_file.as_deref());
+                show_startup_failure(app.handle(), &error, boot_diagnostics.diagnostic_file.as_deref());
                 std::process::exit(1);
             };
 
@@ -4949,7 +5008,7 @@ fn main() {
                     "desktop-shell-renderer-navigation-failed",
                     &error,
                 );
-                show_startup_failure(&error, boot_diagnostics.diagnostic_file.as_deref());
+                show_startup_failure(app.handle(), &error, boot_diagnostics.diagnostic_file.as_deref());
                 std::process::exit(1);
             }
             // 窗口在 tauri.conf.json 里是 visible:false。此前是 navigate() 一返回就
@@ -4987,6 +5046,12 @@ fn main() {
                 DesktopShellBootStage::WindowNavigated,
             );
 
+            if hidden_verification(app.handle()) {
+                #[cfg(all(target_os = "macos", feature = "wk-probe"))]
+                wk_probe::start(app.handle().clone());
+                return Ok(());
+            }
+
             // macOS app 菜单（把预定义 Quit 换成走守卫的自定义项，⌘Q 由此拦截）
             #[cfg(target_os = "macos")]
             if let Err(e) = setup_app_menu(app) {
@@ -5010,9 +5075,18 @@ fn main() {
 
             Ok(())
         })
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("failed to build Tauri application");
 
+    // Set the policy before tao activates the process, not after RunEvent::Ready.
+    #[cfg(target_os = "macos")]
+    let app = {
+        let mut app = app;
+        if hidden_verification(app.handle()) {
+            app.set_activation_policy(tauri::ActivationPolicy::Prohibited);
+        }
+        app
+    };
     install_signal_handler(app.handle());
     // macOS：系统关机时置豁免标志，退出请求不再弹框（不能让模态框拖住关机流程）
     quit_guard::install_shutdown_observer(

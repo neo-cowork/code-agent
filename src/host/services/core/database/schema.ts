@@ -8,6 +8,7 @@ import { applySessionDelegationsSchema } from './schemaSessionDelegations';
 import { applyCloudRunLedgerSchema } from './schemaCloudRunLedger';
 import { applyCloudCronSchedulesSchema } from './schemaCloudCronSchedules';
 import { applyMailboxForwardRedoSchema } from './schemaMailboxForwardRedo';
+import { applyMailboxWaitsSchema } from './schemaMailboxWaits';
 import { applyMailboxFollowUpsSchema } from './schemaMailboxFollowUps';
 import { applyMailboxDigestSchema } from './schemaMailboxDigest';
 import { applyMailboxFollowUpMigrations } from './migrations';
@@ -40,6 +41,7 @@ export function applySchema(db: BetterSqlite3.Database, logger: Logger): void {
       source_run_id TEXT,
       agent_engine TEXT,
       memory_mode TEXT NOT NULL DEFAULT 'auto',
+      execution_mode TEXT NOT NULL DEFAULT 'local',
       suppressed_memory_entry_ids TEXT NOT NULL DEFAULT '[]',
       read_only INTEGER NOT NULL DEFAULT 0,
       retry_of_session_id TEXT,
@@ -53,6 +55,7 @@ export function applySchema(db: BetterSqlite3.Database, logger: Logger): void {
   `);
   safeAlter(db, `ALTER TABLE sessions ADD COLUMN user_id TEXT`, logger);
   safeAlter(db, `ALTER TABLE sessions ADD COLUMN memory_mode TEXT NOT NULL DEFAULT 'auto'`, logger);
+  safeAlter(db, `ALTER TABLE sessions ADD COLUMN execution_mode TEXT NOT NULL DEFAULT 'local'`, logger);
   safeAlter(db, `ALTER TABLE sessions ADD COLUMN suppressed_memory_entry_ids TEXT NOT NULL DEFAULT '[]'`, logger);
   safeAlter(db, `ALTER TABLE sessions ADD COLUMN metadata TEXT`, logger);
   safeAlter(db, `ALTER TABLE sessions ADD COLUMN project_id TEXT`, logger);
@@ -774,6 +777,7 @@ export function applySchema(db: BetterSqlite3.Database, logger: Logger): void {
   // N-TRIGGER-OBSERVE-MODE：事件自动化执行档（带一次性迁移戳）+ 逐事件决策台账。
   applyCronEventDecisionsSchema(db, logger);
   applyMailboxFollowUpsSchema(db);
+  applyMailboxWaitsSchema(db);
   applyMailboxForwardRedoSchema(db);
   applyMailboxDigestSchema(db);
   applyMailboxFollowUpMigrations(db, logger);
@@ -1152,11 +1156,13 @@ export function applySchema(db: BetterSqlite3.Database, logger: Logger): void {
       job_id TEXT,
       event_name TEXT,
       reason TEXT NOT NULL DEFAULT '',
+      tool_scope_json TEXT,
       status TEXT NOT NULL DEFAULT 'pending',
       created_at INTEGER NOT NULL,
       fired_at INTEGER
     )
   `);
+  safeAlter(db, 'ALTER TABLE agent_wakes ADD COLUMN tool_scope_json TEXT', logger);
   db.exec(`
     CREATE INDEX IF NOT EXISTS idx_agent_wakes_pending
     ON agent_wakes (status, due_at)
@@ -1492,6 +1498,7 @@ export function applySchema(db: BetterSqlite3.Database, logger: Logger): void {
   safeAlter(db, `ALTER TABLE projects ADD COLUMN space_promoted_at INTEGER`, logger);
   // null 表示本地项目尚未升级或加入云协同空间；云项目 id 是唯一空间映射。
   safeAlter(db, `ALTER TABLE projects ADD COLUMN cloud_project_id TEXT`, logger);
+  safeAlter(db, `ALTER TABLE projects ADD COLUMN memory_policy TEXT NOT NULL DEFAULT 'default'`, logger);
   // Multi-Source Projects allow the same canonical path to belong to different Projects.
   // Drop the legacy global uniqueness; per-Project Source uniqueness lives on project_sources.
   db.exec(`DROP INDEX IF EXISTS idx_projects_workspace_key`);
@@ -1693,4 +1700,30 @@ export function applySchema(db: BetterSqlite3.Database, logger: Logger): void {
       FOREIGN KEY (delta_id) REFERENCES neo_work_card_deltas(id) ON DELETE SET NULL
     )
   `);
+
+  db.exec(`
+    CREATE TABLE IF NOT EXISTS session_worktrees (
+      id TEXT PRIMARY KEY,
+      session_id TEXT,
+      project_id TEXT,
+      repo_root TEXT NOT NULL,
+      worktree_path TEXT NOT NULL UNIQUE,
+      branch_name TEXT NOT NULL,
+      base_branch TEXT NOT NULL,
+      parent_worktree_id TEXT,
+      owner_member_id TEXT,
+      kind TEXT NOT NULL CHECK (kind IN ('session', 'attached', 'member')),
+      status TEXT NOT NULL DEFAULT 'active' CHECK (status IN ('active', 'in_review', 'merged', 'discarded', 'conflict')),
+      note TEXT,
+      created_at INTEGER NOT NULL,
+      updated_at INTEGER NOT NULL,
+      FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE SET NULL,
+      FOREIGN KEY (project_id) REFERENCES projects(id) ON DELETE CASCADE,
+      FOREIGN KEY (parent_worktree_id) REFERENCES session_worktrees(id) ON DELETE SET NULL
+    )
+  `);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_session_worktrees_session ON session_worktrees(session_id)`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_session_worktrees_project ON session_worktrees(project_id)`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_session_worktrees_parent ON session_worktrees(parent_worktree_id)`);
+  db.exec(`CREATE INDEX IF NOT EXISTS idx_session_worktrees_status ON session_worktrees(status)`);
 }

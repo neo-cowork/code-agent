@@ -158,6 +158,7 @@ function createFakeBrowser(failSnapshotAt?: number, options?: {
       if (snapshot === failSnapshotAt) throw new Error('snapshot unavailable');
       return {
         snapshotId: `snapshot-${snapshot}`,
+        captureRevision: snapshot === 1 ? 'initial' : 'loaded',
         tabId: 'managed-tab-1',
         capturedAtMs: Date.now(),
         url: snapshot === 1 ? 'about:blank' : 'https://example.test/after',
@@ -382,6 +383,8 @@ describe('ManagedBrowserProviderAdapter', () => {
         return { success: true, metadata: { domSnapshot: await browserService.getDomSnapshot() } };
       },
     });
+    const previous = adapter.getBinding(identity)?.target;
+    expect(previous?.captureRevision).toBe('loaded');
     const snapshotsBefore = (fake.service.getDomSnapshot as ReturnType<typeof vi.fn>).mock.calls.length;
     // 模拟用户透传引发的有机跳转
     fake.raw.emitSessionChangedForTest('page_load');
@@ -391,6 +394,32 @@ describe('ManagedBrowserProviderAdapter', () => {
     });
     const binding = adapter.getBinding(identity);
     expect(binding?.target.origin).toBe('https://example.test');
+    expect(binding?.target.captureRevision).toBe(previous?.captureRevision);
+    expect(binding?.target.documentRevision).not.toBe(previous?.documentRevision);
+  });
+
+  it('keeps the opened scene on the latest capture when the page redirects during observation', async () => {
+    const { identity, fake, adapter } = createHarness();
+    await adapter.execute({
+      identity,
+      operationId: 'open-scene',
+      action: 'get_dom_snapshot',
+      params: { action: 'get_dom_snapshot' },
+      async executeProvider(_signal, browserService) {
+        return { success: true, metadata: { domSnapshot: await browserService.getDomSnapshot() } };
+      },
+    });
+    const snapshot = fake.raw.getDomSnapshot;
+    const page = await snapshot();
+    snapshot.mockClear();
+    snapshot.mockResolvedValueOnce({ ...page, captureRevision: 'loading' })
+      .mockResolvedValueOnce({ ...page, captureRevision: 'redirected' });
+    fake.raw.emitSessionChangedForTest('page_load');
+    fake.raw.emitSessionChangedForTest('history');
+    fake.raw.emitSessionChangedForTest('page_load');
+    expect(snapshot).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(adapter.getBinding(identity)?.target.captureRevision).toBe('redirected'));
+    expect(snapshot).toHaveBeenCalledTimes(2);
   });
 
   it('binds the returned DOM target refs to the current Surface observation', async () => {
@@ -428,6 +457,24 @@ describe('ManagedBrowserProviderAdapter', () => {
     });
     expect(clicked.success).toBe(true);
     expect(fake.service.getDomSnapshot).toHaveBeenCalledTimes(3);
+  });
+
+  it('records navigation errors without exposing provider text before session cleanup', async () => {
+    const { runtime, identity, adapter } = createHarness();
+    const emitSurfaceEvent = vi.fn();
+    const result = await adapter.execute({
+      identity: { ...identity, emitSurfaceEvent },
+      operationId: 'navigation-error',
+      action: 'navigate',
+      params: { action: 'navigate', url: 'https://example.invalid' },
+      async executeProvider() { throw new Error('private-provider-detail'); },
+    });
+    expect(result.success).toBe(false);
+    expect(emitSurfaceEvent).toHaveBeenCalledWith(expect.objectContaining({
+      status: 'failed', userSummary: 'navigate failed',
+    }));
+    expect(JSON.stringify(emitSurfaceEvent.mock.calls)).not.toContain('private-provider-detail');
+    await runtime.endRun(identity);
   });
 
   it('uses a run-scoped isolated profile and executes mutations through Surface control', async () => {

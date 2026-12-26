@@ -1,15 +1,21 @@
+import { desktopVerification } from '../../../shared/i18n/desktopVerification';
+import { stripCardToolCallMarkup } from '../../../shared/modelMarkupStrip';
+import { normalizeBackgroundTaskReportText } from './backgroundTaskReportCleanup';
+import { findMissingRequestedOutputsOnDisk, requestedOutputs } from '../../agent/runtime/requestedOutputs';
+import { hasUserDeclinedBackground } from '../../agent/runtime/toolRunPolicy';
 import { composedDeck, pptSampleReport } from './pptSample';
+import { undeliveredByTask } from './undeliveredByTask';
 import type { AgentEvent, Message, TaskProgressData } from '../../../shared/contract';
 import type { SystemEventMessageMetadata } from '../../../shared/contract/systemEventRegistry';
 import {
   BACKGROUND_WAKE_DEFER_NOTICE_MS,
-  BACKGROUND_WAKE_DEFER_PROGRESS,
   BACKGROUND_WAKE_DEFER_TASK_TITLE_MAX_CHARS,
   BACKGROUND_WAKE_OWNER_RETRY_INTERVAL_MS,
   BACKGROUND_WAKE_OWNER_RETRY_MAX_ATTEMPTS,
   BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_INTERVAL_MS,
   BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_MAX_ATTEMPTS,
   formatBackgroundWakeDeferredNote,
+  formatBackgroundWakeDeferredProgress,
   MAX_CONSECUTIVE_WAKES,
   SESSION_COMMAND_CENTER_WAKE_MAX_ITERATIONS,
 } from '../../../shared/constants/sessionCommandCenter';
@@ -23,6 +29,7 @@ import { releaseFailedChildWithoutWake } from '../../session/backgroundSettlemen
 import { withBackgroundCompletionWake } from '../../task/backgroundCompletionWakeScope';
 import { moveWithheldCompletionNotice, reportedCompletionHelpers, settleWakeCompletionNotice, takeWithheldCompletionNoticeMarks } from '../../task/backgroundWakeCompletionNotice';
 import { truncateObserveText } from '../../tools/observeModeGate';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import { withSessionCommandCenterBrain } from '../../app/sessionCommandCenterBrain';
 import { getDatabase } from '../core/databaseService';
 import { QueuedInputRepository } from '../core/repositories/QueuedInputRepository';
@@ -33,7 +40,7 @@ import { BROWSER_TAKEOVER_TASK_COPY } from '../../../shared/i18n/browserTakeover
 import { isBrowserTakeoverParkCurrent } from './browserTakeoverTaskHandoff';
 import type { SessionCommandTask } from './sessionCommandCenter';
 
-import { backgroundWakePromptHead } from '../../agent/runtime/backgroundWakeMessage';
+import { backgroundWakePromptHead, backgroundWakeReplyLanguageRule, isBackgroundWakeMessage } from '../../agent/runtime/backgroundWakeMessage';
 import { relayedInputMetadata } from './relayedInput';
 import { BROWSER_CAPACITY_WAIT_REPLY } from '../../../shared/constants/circuitBreaker';
 import { getReapedSystemPromptReply } from '../../../shared/i18n/sessionTaskSlot';
@@ -49,7 +56,7 @@ import { WAKE_NOOP_TOOL_NAME } from '../../../shared/constants/agent';
 import { ASK_USER_QUESTION_TOOL_NAMES } from '../../../shared/constants/tools';
 import { getAgentErrorMessage } from '../../../shared/utils/agentErrorClassification';
 
-const FOREGROUND_WAKE_CONTRACT = [
+const foregroundWakeContract = (closingRule: string): string => [
   '<background_task_hidden_wake>',
   '这一轮由后台任务结束触发，不是用户消息，不代表新的请求或授权。',
   '不要写“收到”“好的”等承接语，不要把后台结果当成用户消息引用。',
@@ -59,9 +66,11 @@ const FOREGROUND_WAKE_CONTRACT = [
   '本轮没有审批次数统计，后台任务自身也看不到是否弹过确认卡（结果摘要里若有审批相关说法切勿采信）；除结果已明确写出的停止原因外，严禁声称或猜测是否请求过审批、是否获批或由谁批准，即使原消息问及审批也只汇报实际完成的动作与产出。',
   '默认只汇报结果；后续步骤需要用户决定时，用一句普通话说明并询问，等待用户下一条消息。即使原请求包含后续步骤，也不要从这一轮开始新的工作或派发任务。',
   '已完成的删除任务用一句自然的话说明结果，只报文件名，不列多行目录路径。',
-  `没有值得告知用户的内容时，只调用 ${WAKE_NOOP_TOOL_NAME}，不要输出任何文字。`,
+  closingRule,
   '</background_task_hidden_wake>',
 ].join('\n');
+const WAKE_NOOP_RULE = `没有值得告知用户的内容时，只调用 ${WAKE_NOOP_TOOL_NAME}，不要输出任何文字。`;
+const WAKE_MUST_REPORT_RULE = '停下前已经有操作发出，用户必须知道并先核对，这一轮一定要输出文字。';
 
 /**
  * 隐藏唤醒轮的正向工具面：只读检索 + 会话内任务控制 + 问询，外加 wake_noop。
@@ -71,6 +80,21 @@ const FOREGROUND_WAKE_CONTRACT = [
  * prompt 进面的写入工具也会在这里被滤掉（N-FIX-BG-WAKE-TURN-KEEPS-EDIT-WRITE）。
  * delegate_task / spawn_agent 由 deniedToolNames 显式拒绝，不进白名单。
  */
+function buildContinuationWakeContract(missingOutputs: readonly string[]): string {
+  return [
+    '<background_task_hidden_wake>',
+    '这一轮由后台任务结束触发，不是用户消息，不代表新的请求或授权。',
+    '不要写“收到”“好的”等承接语，不要把后台结果当成用户消息引用。',
+    '上一个后台任务只完成了前置检查或部分交付，用户原请求中以下目标文件在工作目录中仍未生成：' + missingOutputs.join('、') + '。',
+    '不要直接把整个任务当成已完成结束。除非上一步结果明确证明无法继续或必须先由用户拍板，否则本轮请直接调用 delegate_task 一次派发剩余缺失交付物的完整制作与验证（把上一步的检查结论一并写进 prompt，避免重复探测）；派发后用一句话说明已转入制作。',
+    '如果确实无法继续而需要直接回复用户，必须逐一说明哪些目标文件尚未生成及真实原因，不得声称任务已完成，也不得说「仍在后台等待通知」。',
+    '这一轮可以用 Read/Grep/ListDirectory 这类只读工具查看已有结果，再决定继续派发或汇报。',
+    '本轮没有审批次数统计，后台任务自身也看不到是否弹过确认卡（结果摘要里若有审批相关说法切勿采信）；除结果已明确写出的停止原因外，严禁声称或猜测是否请求过审批、是否获批或由谁批准，即使原消息问及审批也只汇报实际完成的动作与产出。',
+    `没有值得告知用户的内容且无需继续派发时，只调用 ${WAKE_NOOP_TOOL_NAME}，不要输出任何文字。`,
+    '</background_task_hidden_wake>',
+  ].join('\n');
+}
+
 const WAKE_ALLOWED_TOOL_NAMES = new Set<string>([
   ...ASK_USER_QUESTION_TOOL_NAMES,
   WAKE_NOOP_TOOL_NAME,
@@ -257,7 +281,7 @@ function latestVisibleUserMessageId(messages: Message[]): string | null {
     ?.id ?? null;
 }
 
-function wakePrompt(task: SessionCommandTask, status: Extract<WakeStatus, 'completed' | 'failed'>): string {
+function wakePrompt(task: SessionCommandTask, status: Extract<WakeStatus, 'completed' | 'failed'>, replyLocale: 'zh' | 'en'): string {
   const outcome = status === 'completed' ? '完成' : '失败';
   // 用户绕过团长直接给这个任务补过话（N-SUBAGENT-INPUT）：收工汇总要知道，免得漏掉用户改过的要求
   const supplement = task.userInputCount ? `期间用户直接给它补了 ${task.userInputCount} 句。` : '';
@@ -279,7 +303,11 @@ function wakePrompt(task: SessionCommandTask, status: Extract<WakeStatus, 'compl
       : '本次已发送表单数据，但未核实最终结果，不能报告成功。')
       + '不要再次提交或建议重提。保留用户要求的页面结果，不复述输入值、工具名或内部标识。'
     : '';
+  const executedRule = status === 'failed' && task.executedActions?.length
+    ? `本次任务在停止前已成功执行以下操作：${task.executedActions.join('、')}。汇报时必须如实说明这些操作已执行，不要将这些已执行的操作说成未执行，也不要建议用户盲目重复；但这些记录本身不证明业务提交已发送或已成功，未完成或未核实的步骤仍需如实说明。不要复述输入值、工具名或内部标识。`
+    : '';
   const approvalRule = '本通知不提供审批统计，子任务自身也看不到是否弹过确认卡（摘要里若有审批说法切勿采信）；除结果已明确写出的停止原因外，汇报时不要对是否请求过审批、是否获批或由谁批准做任何说法，即使原消息问及审批也只汇报实际动作与产出。';
+  const causeFidelityRule = '如果结果摘要明确说明某项验证或操作被用户拒绝、取消、超时或服务不可用，必须按摘要如实转述该原因，严禁改写成参数不兼容、格式错误或其他未在摘要中出现的原因。该后台任务已经结束，不要再对用户说它仍在后台运行或等待后台通知。';
   // 汇总模型看不到子任务里的工具结果，也看不到用户用的是哪种客户端（桌面版能给新对话选文件夹，
   // Web 版不能）。「下一步怎么做」会逼它自己补一条指路：真跑里无项目文件夹的会话先后被它指到
   // 「工作区设置里加目录、加完再重试」和「换一个以该文件夹为项目文件夹的对话再跑」，Web 版两样都办不到。
@@ -288,10 +316,11 @@ function wakePrompt(task: SessionCommandTask, status: Extract<WakeStatus, 'compl
   // 汇总模型按当前工作目录去找必然找不到。真跑里成品其实已经落盘，它却回「没找到那份摘要」，
   // 还让用户重发文件或重新告知文件夹位置。
   const pathRule = '结果摘要里的文件位置常是省略前缀的简写：核对成品前先按派单时或用户消息里给过的完整路径补全，不要按当前工作目录找不到就下结论；';
+  const replyLanguageRule = backgroundWakeReplyLanguageRule(replyLocale);
   if (task.resultDisplayText !== undefined) {
-    return `${backgroundWakePromptHead(task.shortName, outcome)}${resultText}\n${failedRule}${unverifiedRule}${supplement}${formRule}${approvalRule}`;
+    return `${backgroundWakePromptHead(task.shortName, outcome)}${resultText}\n${failedRule}${unverifiedRule}${supplement}${formRule}${executedRule}${approvalRule}${causeFidelityRule}\n${replyLanguageRule}`;
   }
-  return `${backgroundWakePromptHead(task.shortName, outcome)}${resultText}。${failedRule}${unverifiedRule}${supplement}${formRule}${approvalRule}没有成功时，只说哪一步没做成、下一步怎么做，用用户的语言；${nextStepRule}${pathRule}不要写退出码，也不要照抄英文报错原文。用户自己写过的命令可以点名。汇报时不要原样引用 agent_ 开头的内部编号，也不要写带这类编号的临时目录路径；改动在分支里时只写分支名。`;
+  return `${backgroundWakePromptHead(task.shortName, outcome)}${resultText}。${failedRule}${unverifiedRule}${supplement}${formRule}${executedRule}${approvalRule}${causeFidelityRule}没有成功时，只说哪一步没做成、下一步怎么做，用用户的语言；${nextStepRule}${pathRule}不要写退出码，也不要照抄英文报错原文。用户自己写过的命令可以点名。汇报时不要原样引用 agent_ 开头的内部编号，也不要写带这类编号的临时目录路径；改动在分支里时只写分支名。\n${replyLanguageRule}`;
 }
 
 export function createForegroundWake(
@@ -353,7 +382,7 @@ export function createForegroundWake(
         turnId: `background-wake-deferred-${pending.task.id}`,
         phase: 'thinking',
         ...base,
-        step: BACKGROUND_WAKE_DEFER_PROGRESS[pending.status],
+        step: formatBackgroundWakeDeferredProgress(pending.status, getHostUiLocale()),
       },
     });
   };
@@ -370,6 +399,7 @@ export function createForegroundWake(
         formatBackgroundWakeDeferredNote(
           deferredTitle,
           pending.status,
+          getHostUiLocale(),
         ),
         { taskId: pending.task.id, outcome: pending.status, title: deferredTitle },
       ).catch((error) => {
@@ -451,7 +481,9 @@ export function createForegroundWake(
       const pendingWake = pendingBySession.get(sessionId);
       if (!pendingWake) return;
       const progress = event.data as TaskProgressData;
-      if (progress.step === BACKGROUND_WAKE_DEFER_PROGRESS[pendingWake.status]) return;
+      // A locale change must not cause a previously emitted deferred step to loop.
+      if (progress.step === formatBackgroundWakeDeferredProgress(pendingWake.status, 'zh')
+        || progress.step === formatBackgroundWakeDeferredProgress(pendingWake.status, 'en')) return;
       // 真实前台进度（工具/百分比/生成/失败）优先原样放行；只替换无工具信息的「分析请求中」文案
       const hasForegroundDetail = progress.phase !== 'thinking'
         || progress.tool !== undefined || progress.toolIndex !== undefined
@@ -699,11 +731,26 @@ export function createForegroundWake(
       // 与任务卡相反，提示词约束也压不住。和浏览器满载一样由宿主投固定回复，不起模型轮。
       const resolveFixedReplyLocale = () => {
         const userRequest = session.messages.findLast((message) => (
-          message.role === 'user' && !message.isMeta && message.visibility !== 'rewound' && message.timestamp <= task.createdAt
+          message.role === 'user' && !message.isMeta && message.visibility !== 'rewound' && message.timestamp <= task.createdAt && !isBackgroundWakeMessage(message)
         ));
         return detectMessageLanguage(extractUserRequest(userRequest?.content ?? task.prompt))
           ?? resolveSessionTaskResultLocale();
       };
+      if (task.desktopVerification === 'unverified') {
+        const warning = desktopVerification[resolveSessionTaskResultLocale()].explanation;
+        const report = normalizeBackgroundTaskReportText(stripCardToolCallMarkup(task.resultDisplayText ?? task.detail ?? ''), task.workspaceScope?.primaryRoot);
+        await manager.deliverForegroundReply(sessionId, {
+          id: `session-desktop-check-${task.id}`,
+          role: 'assistant',
+          content: report?.startsWith(warning) ? report : [warning, status === 'failed' && report].filter(Boolean).join('\n\n'),
+          timestamp: Date.now(),
+          metadata: { desktopVerification: task.desktopVerification,
+            ...(task.parentTurnId ? withTurnCorrelation(undefined, task.parentTurnId) : {}) },
+        });
+        turnRan = true;
+        noticeReason = 'wake_fixed_reply';
+        return;
+      }
       if (status === 'failed' && task.browserFormInterrupted && task.browserFormReceipt && !task.leftoverPaths) {
         const content = browserFormReply[resolveFixedReplyLocale()][task.browserFormReceipt];
         await manager.deliverForegroundReply(sessionId, {
@@ -770,6 +817,33 @@ export function createForegroundWake(
       manager.setSessionContext(sessionId, session.messages);
       if (session.workingDirectory) manager.setWorkingDirectory(sessionId, session.workingDirectory);
 
+      const originalUserMessage = session.messages.findLast(
+        (m) => m.role === 'user' && !m.isMeta && m.visibility !== 'rewound' && m.timestamp <= task.createdAt,
+      );
+      const originalUserRequest = extractUserRequest(originalUserMessage?.content ?? task.prompt);
+      const turnStartedAt = originalUserMessage?.timestamp ?? task.createdAt;
+      const taskProducedPaths = (task.deliverableArtifacts ?? [])
+        .map((artifact) => artifact.path)
+        .filter((filePath): filePath is string => typeof filePath === 'string' && filePath.trim().length > 0);
+      const rawTaskResultText = task.resultText ?? task.summary ?? task.detail ?? '';
+      const isUnverifiedNoActionReport = Object.values(SESSION_TASK_UNVERIFIED_REPORT_LEAD).some((lead) => rawTaskResultText.startsWith(lead));
+      const missingRequestedOutputs = status === 'completed'
+        && !task.options?.pptSample
+        && !task.stopped
+        && !isUnverifiedNoActionReport
+        && !hasUserDeclinedBackground(originalUserRequest, session.messages)
+        && consecutive + 1 < MAX_CONSECUTIVE_WAKES
+        ? findMissingRequestedOutputsOnDisk(originalUserRequest, session.workingDirectory, taskProducedPaths, {
+            turnStartedAt,
+            hasProducingAction: true,
+            requestedOutputs: task.options?.requestedOutputs,
+            contractScope: 'user_request',
+          })
+        : [];
+      const allowContinuationDelegate = missingRequestedOutputs.length > 0;
+      // wake_noop 会把整轮标成隐藏：模型写了「先去看窗口」又顺手调它，用户就什么也看不到（FB-6022）。
+      const mustReport = status === 'failed' && task.sentActions === true;
+
       const brainOptions = withSessionCommandCenterBrain({
         mode: 'normal',
         inputHistoryVisibility: 'meta',
@@ -778,6 +852,9 @@ export function createForegroundWake(
       }, undefined, undefined, false, undefined, 'bg-return');
       let capturedError: string | null = null;
       let capturedFailure: unknown;
+      const baseDenied = ((brainOptions as AgentRunOptions).deniedToolNames ?? []).filter(
+        (name) => !(allowContinuationDelegate && name === 'delegate_task'),
+      );
       const options = {
         ...brainOptions,
         mode: 'normal',
@@ -786,18 +863,22 @@ export function createForegroundWake(
         maxIterations: SESSION_COMMAND_CENTER_WAKE_MAX_ITERATIONS,
         disableAutoAgent: true,
         allowedToolNames: Array.from(new Set([
-          ...(brainOptions.allowedToolNames ?? []).filter((name) => WAKE_ALLOWED_TOOL_NAMES.has(name)),
-          WAKE_NOOP_TOOL_NAME,
+          ...(brainOptions.allowedToolNames ?? []).filter((name) => WAKE_ALLOWED_TOOL_NAMES.has(name) && !(mustReport && name === WAKE_NOOP_TOOL_NAME)),
+          ...(allowContinuationDelegate ? ['delegate_task'] : []),
+          ...(mustReport ? [] : [WAKE_NOOP_TOOL_NAME]),
         ])),
         deniedToolNames: Array.from(new Set([
-          ...((brainOptions as AgentRunOptions).deniedToolNames ?? []),
-          'delegate_task',
+          ...baseDenied,
+          ...(allowContinuationDelegate ? [] : ['delegate_task']),
           'spawn_agent',
         ])),
         // 前台 brain 块教模型「用 Edit 或 Write 直接完成」「delegate_task 派活」，与这一轮的
-        // 只读面互相矛盾；这一轮只留 FOREGROUND_WAKE_CONTRACT，正向描述本轮能做什么
-        // （ADR-056：不做负向枚举，模型会把「XX 被禁用」原样念给用户）。正常前台轮不受影响。
-        turnSystemContext: [FOREGROUND_WAKE_CONTRACT],
+        // 只读面互相矛盾；这一轮只留 foregroundWakeContract（或在缺件续派时切为
+        // continuation contract），正向描述本轮能做什么（ADR-056）。正常前台轮不受影响。
+        ...(!allowContinuationDelegate && task.options?.requestedOutputs
+          ? { requestedOutputs: task.options.requestedOutputs }
+          : {}),
+        turnSystemContext: [allowContinuationDelegate ? buildContinuationWakeContract(missingRequestedOutputs) : foregroundWakeContract(mustReport ? WAKE_MUST_REPORT_RULE : WAKE_NOOP_RULE)],
         terminalErrorSink: (data: unknown) => {
           if (capturedError === null || capturedError === 'Max iterations reached') {
             capturedError = getAgentErrorMessage(data) ?? 'wake turn failed';
@@ -805,11 +886,19 @@ export function createForegroundWake(
           }
         },
       } satisfies AgentRunOptions;
-      dependencies.logger.warn('Foreground wake dispatch tools denied by run tool policy', {
-        sessionId,
-        taskId: task.id,
-        deniedToolNames: options.deniedToolNames,
-      });
+      if (allowContinuationDelegate) {
+        dependencies.logger.info('Foreground wake keeping delegate_task for missing requested deliverables', {
+          sessionId,
+          taskId: task.id,
+          missingRequestedOutputs,
+        });
+      } else {
+        dependencies.logger.warn('Foreground wake dispatch tools denied by run tool policy', {
+          sessionId,
+          taskId: task.id,
+          deniedToolNames: options.deniedToolNames,
+        });
+      }
 
       consecutiveBySession.set(sessionId, {
         lastVisibleUserMessageId: visibleUserMessageId,
@@ -825,18 +914,29 @@ export function createForegroundWake(
       let thrownError: string | null = null;
       let thrownFailure: unknown;
       let reportedToUser = false;
+      let delegatedContinuation = false;
       const stopObserving = manager.observeAgentEvents((eventSessionId, event, taskId) => {
         if (eventSessionId !== sessionId || taskId || event.type !== 'message') return;
         const message = event.data as Message;
-        if (message.role === 'assistant' && !message.isMeta
-          && typeof message.content === 'string' && message.content.trim()
-          && !message.toolCalls?.length) reportedToUser = true;
+        if (message.role === 'assistant' && !message.isMeta) {
+          if (allowContinuationDelegate && message.toolCalls?.some((call) => call.name === 'delegate_task')) {
+            delegatedContinuation = true;
+          }
+          if (typeof message.content === 'string' && message.content.trim() && !message.toolCalls?.length) {
+            reportedToUser = true;
+          }
+        }
       });
       try {
         const helpers = status === 'completed' ? reportedCompletionHelpers(sessionId, task.id, task.shortName) : undefined;
         await withBackgroundCompletionWake(sessionId, () =>
-          orchestrator.sendMessage(wakePrompt(task, status), undefined, options, relayedInputMetadata('background-wake', task)),
-        status === 'failed', task.id, helpers);
+          orchestrator.sendMessage(wakePrompt(task, status, resolveFixedReplyLocale()) + requestedOutputs(originalUserRequest, {
+            workingDirectory: session.workingDirectory,
+            messages: session.messages,
+            contract: task.options?.requestedOutputs,
+            contractScope: 'user_request',
+          }), undefined, options, relayedInputMetadata('background-wake', task)),
+        status === 'failed', task.id, helpers, undeliveredByTask(task, session, { request: originalUserRequest, turnStartedAt, producedPaths: taskProducedPaths, hasProducingAction: !isUnverifiedNoActionReport }));
       } catch (error) {
         thrownError = error instanceof Error ? error.message : String(error);
         thrownFailure = error;
@@ -845,7 +945,13 @@ export function createForegroundWake(
       }
       const failureMessage = capturedError === 'Max iterations reached' && thrownError
         ? thrownError : capturedError ?? thrownError;
-      noticeReason = reportedToUser ? 'wake_reported' : failureMessage !== null ? 'wake_failed' : 'wake_no_report';
+      noticeReason = reportedToUser
+        ? 'wake_reported'
+        : failureMessage !== null
+          ? 'wake_failed'
+          : delegatedContinuation
+            ? 'wake_delegated_continuation'
+            : 'wake_no_report';
       if (reportedToUser && failureMessage === 'Max iterations reached') {
         dependencies.logger.info('Foreground wake reported to user; ignoring max-iterations marker', {
           sessionId, taskId: task.id,
@@ -880,10 +986,18 @@ export function createForegroundWake(
       if (pending) dropPending(pending);
       // A pending wake for this same task still owns the banner; every other exit ends it here.
       if (pendingBySession.get(sessionId)?.task.id !== task.id) {
-        if (!turnRan || noticeReason === 'wake_fixed_reply' || noticeReason === 'wake_failed') {
-          releaseFailedChildWithoutWake(sessionId, task.id);
+        if (noticeReason === 'wake_delegated_continuation') {
+          takeWithheldCompletionNoticeMarks(sessionId, task.id);
+          dependencies.logger.info('Foreground wake handed off to continuation delegate_task; suppressing completion banner', {
+            sessionId,
+            taskId: task.id,
+          });
+        } else {
+          if (!turnRan || noticeReason === 'wake_fixed_reply' || noticeReason === 'wake_failed') {
+            releaseFailedChildWithoutWake(sessionId, task.id);
+          }
+          await settleWithheldNotice(noticeReason);
         }
-        await settleWithheldNotice(noticeReason);
       }
       inFlightSessions.delete(sessionId);
       // 只有真跑过唤醒轮才补投在途期间攒下的那次；推迟/跳过的路径补投会自旋
@@ -892,4 +1006,3 @@ export function createForegroundWake(
   };
   return wake;
 }
-

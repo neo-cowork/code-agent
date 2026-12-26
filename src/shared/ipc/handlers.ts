@@ -71,7 +71,7 @@ import type { NeoTagEvent } from '../contract/tag';
 
 import { IPC_CHANNELS } from './legacy-channels';
 
-import type { AgentMessageRequest, AgentCancelRequest, SessionExport, MCPStatus, MCPTool, MCPResource, ConnectorStatusSummary, CacheStats, DataStats, TaskItemIpc, TaskListStateIpc, TaskListEventIpc, CrossSessionSearchOptions, CrossSessionSearchResults, SessionReviewItemsRequest, AgentTrajectoryQualitySummariesRequest, AgentTrajectoryCollectionUpdateRequest } from './types';
+import type { AgentMessageRequest, AgentCancelRequest, CuaTakeoverSnapshot, SessionExport, MCPStatus, MCPTool, MCPResource, ConnectorStatusSummary, CacheStats, DataStats, TaskItemIpc, TaskListStateIpc, TaskListEventIpc, CrossSessionSearchOptions, CrossSessionSearchResults, SessionReviewItemsRequest, AgentTrajectoryQualitySummariesRequest, AgentTrajectoryCollectionUpdateRequest } from './types';
 import type { PostLaunchReport, PostLaunchScoringRequest, PostLaunchScoringResult } from '../contract/postLaunchScore';
 import type { AdminReviewQueueItem } from '../contract/productClosure';
 import type { AgentTrajectorySessionQualitySummary } from '../contract/agentTrajectory';
@@ -90,6 +90,7 @@ export interface IpcInvokeHandlers {
   [IPC_CHANNELS.AGENT_CANCEL]: (payload?: AgentCancelRequest) => Promise<void>;
   [IPC_CHANNELS.AGENT_PERMISSION_RESPONSE]: (requestId: string, response: PermissionResponse, sessionId?: string, updatedArgs?: Record<string, unknown>) => Promise<void>;
   [IPC_CHANNELS.AGENT_LIST_PENDING_PERMISSIONS]: () => Promise<PermissionRequest[]>;
+  [IPC_CHANNELS.AGENT_LIST_CUA_TAKEOVERS]: () => Promise<CuaTakeoverSnapshot>;
   [IPC_CHANNELS.AGENT_DOOM_LOOP_HANDBACK]: (sessionId: string, choice: 'retry' | 'stop') => Promise<boolean>;
 
   // Session
@@ -859,6 +860,13 @@ export interface BudgetAlertEvent {
  * 发 reason code + 参数，不发拼好的中文原文；renderer 侧按 i18n 模板渲染，见 AgentNoticeToast.tsx。
  * 2026-08-08 从 AgentEvent 的 'notification' 分支迁出（那条通路桌面 renderer 端零消费者）。
  */
+export type ExpiredDecisionKind =
+  | 'mcp_elicitation'
+  | 'mcp_oauth_consent'
+  | 'confirm_action'
+  | 'workflow_launch_approval'
+  | 'user_question';
+
 export interface AgentNoticeEvent {
   reasonCode:
     | 'heartbeat_check_failed'
@@ -875,6 +883,6 @@ export interface AgentNoticeEvent {
     status?: string;
     agentName?: string;
     count?: number;
-    kind?: string;
+    kind?: ExpiredDecisionKind;
   };
 }

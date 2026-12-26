@@ -234,4 +234,24 @@ describe('background task title localisation', () => {
     expect(deriveTaskRailView(bg('a', 'Summarize the report now', 'user'), null, 'zh').title).toBe('Summarize the report now');
     expect(deriveTaskRailView(bg('a', '提炼合同关键条款', 'user'), null, 'en').title).toBe('提炼合同关键条款');
   });
+
+  it('suppresses tautological cancel reasons while preserving informative cancel reasons', () => {
+    for (const tautology of ['任务已取消。', '已取消', '这个后台任务已取消。', 'Task cancelled.', 'This background task was cancelled.']) {
+      const view = deriveTaskRailView(makeTask({
+        scope: 'global',
+        title: '补分工',
+        status: 'cancelled',
+        resumeHint: tautology,
+      }), null, 'zh');
+      expect(view.currentAction, tautology).toBeUndefined();
+    }
+
+    const denied = deriveTaskRailView(makeTask({
+      scope: 'global',
+      title: '抓取网页',
+      status: 'cancelled',
+      resumeHint: '你拒绝了这一步，任务已停止。',
+    }), null, 'zh');
+    expect(denied.currentAction).toBe('你拒绝了这一步，任务已停止。');
+  });
 });

@@ -59,15 +59,3 @@ export function isHandoffProposalStatus(status: unknown): status is HandoffPropo
 export function isHandoffProposalSource(source: unknown): source is HandoffProposalSource {
   return source === 'assistant_tail' || source === 'workflow_failure' || source === 'agent_team_failure';
 }
-
-export function getHandoffProposalStatusLabel(status: HandoffProposalStatus): string {
-  switch (status) {
-    case 'accepted':
-      return '已继续';
-    case 'dismissed':
-      return '已忽略';
-    case 'pending':
-    default:
-      return '待处理';
-  }
-}

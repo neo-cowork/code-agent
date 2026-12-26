@@ -341,6 +341,28 @@ describe('ProjectSettingsDialog', () => {
     expect(mocks.invokeDomain).not.toHaveBeenCalled();
   });
 
+  it('loads and saves space memoryPolicy via updateProject', async () => {
+    const base = detail();
+    mocks.getProjectDetail.mockResolvedValue({
+      ...base,
+      project: { ...base.project, memoryPolicy: 'space_only' },
+    });
+    mocks.updateProject.mockResolvedValueOnce({
+      ...base,
+      project: { ...base.project, memoryPolicy: 'isolated', sourceRevision: 4 },
+    });
+
+    render(<ProjectSettingsDialog projectId="project-1" open onClose={() => undefined} />);
+    const select = await screen.findByLabelText(en.sidebarProject.settings.memoryPolicyLabel) as HTMLSelectElement;
+    expect(select.value).toBe('space_only');
+
+    fireEvent.change(select, { target: { value: 'isolated' } });
+    fireEvent.click(screen.getByRole('button', { name: 'Save' }));
+
+    await waitFor(() => expect(mocks.updateProject).toHaveBeenCalledTimes(1));
+    expect(mocks.updateProject.mock.calls[0][0].memoryPolicy).toBe('isolated');
+  });
+
   it('accepts an explicit Source path in web mode', async () => {
     mocks.isWebMode.mockReturnValue(true);
     render(<ProjectSettingsDialog projectId="project-1" open onClose={() => undefined} />);

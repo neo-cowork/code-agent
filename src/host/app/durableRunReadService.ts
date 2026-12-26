@@ -6,7 +6,8 @@ import {
   type RunInterruptCause,
   type RunStatus,
 } from '../../shared/contract/durableRun';
-import type { DurableResumeState, SessionStatus } from '../../shared/contract/session';
+import { wakeIdentity } from '../agent/wakeRejoin';
+import type { DurableResumeState, SessionStatus, SessionOrigin } from '../../shared/contract/session';
 import { isDurableResumeQueued } from '../runtime/durableRecoveryQueueState';
 import {
   readWithDurablePreference,
@@ -186,20 +187,26 @@ export function hasDurableWaitingApprovalRun(view: DurableRunView): boolean {
   return view.source === 'durable' && view.status === 'waiting' && !isParkedNativeWaitingRun(view);
 }
 
-export function projectDurableRunToSessionPayload(view: DurableRunView): {
+export function projectDurableRunToSessionPayload(view: DurableRunView, origin?: SessionOrigin): {
   status: SessionStatus;
   durableWaitingInput?: true;
   durableResume?: DurableResumeState;
 } {
   if (view.sessionFailedAfterChild) return { status: 'error' };
-  const durableResume = projectDurableResumeState(view);
+  // The approval card is the only valid continuation control for an expert wake.
+  const durableResume = wakeIdentity(origin) && view.hasActionablePendingInput ? undefined : projectDurableResumeState(view);
   const durableWaitingInput = view.hasActionablePendingInput === true
     || (hasDurableWaitingApprovalRun(view) && durableResume?.mode !== 'continue');
-  const parkedChild = isParkedNativeWaitingRun(view) && Boolean(view.parentRunId);
+  // The first session.load may beat startup recovery. If it says running,
+  // the later list refresh cannot clear the live turn that hides Continue.
+  // Never advertise a stopped run as active while ownership is pending.
+  const stoppedBeforeClaim = view.interruptCause === 'user_stop'
+    && view.continuable === false && !durableWaitingInput;
+  const parked = isParkedNativeWaitingRun(view) && (Boolean(view.parentRunId) || stoppedBeforeClaim);
   return {
     status: view.status === 'cancelled' && view.abandonedParked
       ? 'cancelled'
-      : parkedChild
+      : parked
         ? 'interrupted'
         : mapDurableRunToSessionStatus(view.status, durableResume),
     ...(durableWaitingInput ? { durableWaitingInput: true as const } : {}),

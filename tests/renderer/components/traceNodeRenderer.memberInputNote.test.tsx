@@ -5,6 +5,7 @@
 import React from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it, vi } from 'vitest';
+import { createScopedSwarmAgentId } from '../../../src/shared/contract/swarm';
 import type { TraceNode } from '../../../src/shared/contract/trace';
 
 const i18nState = vi.hoisted(() => ({ language: 'zh' as 'zh' | 'en' }));
@@ -64,5 +65,31 @@ describe('TraceNodeRenderer · member input note', () => {
     expect(noteText(zhHtml)).toBe(zhLine);
     expect(noteText(zhHtml)).toContain(FULLWIDTH_COLON);
     expect(noteText(zhHtml)).not.toContain('Suzhen');
+  });
+
+  const teamMember = (local: string) => createScopedSwarmAgentId({ sessionId: 's', runId: 'r', treeId: 'r' }, local);
+
+  // The record keeps the role id. A reader sees the same name as on the team panel.
+  it.each([
+    ['explore', teamMember('agent_explore_0'), '调研员 1', 'Researcher 1'],
+    ['explore', teamMember('agent_explore_1'), '调研员 2', 'Researcher 2'],
+    ['explore-2', teamMember('agent_explore_1'), '调研员 2', 'Researcher 2'],
+    ['explore', teamMember('agent_explore_6f1c2d3e-0000-4000-8000-000000000001'), '调研员', 'Researcher'],
+    ['explore', 'task-7', '调研员', 'Researcher'],
+    ['交接笔记', teamMember('agent_explore_1'), '交接笔记', '交接笔记'],
+    ['my-helper', teamMember('agent_my-helper_0'), 'my-helper', 'my-helper'],
+  ] as const)('names %s (%#) without its role id', (memberName, memberId, zhName, enName) => {
+    const line = (language: 'zh' | 'en', mode: 'supplement' | 'redirect') => {
+      i18nState.language = language;
+      return noteText(renderToStaticMarkup(React.createElement(TraceNodeRenderer, { node: {
+        id: 'steer-1-member-input', messageId: 'steer-1', type: 'assistant_text', content: '7', timestamp: 110,
+        metadata: { memberInput: { memberId, memberName, mode } },
+      } })));
+    };
+
+    expect(line('zh', 'supplement')).toBe(`你给 ${zhName} 补了一句：7`);
+    expect(line('zh', 'redirect')).toBe(`你让 ${zhName} 改道：7`);
+    expect(line('en', 'supplement')).toBe(`You added a note for ${enName}: 7`);
+    expect(line('en', 'redirect')).toBe(`You redirected ${enName}: 7`);
   });
 });

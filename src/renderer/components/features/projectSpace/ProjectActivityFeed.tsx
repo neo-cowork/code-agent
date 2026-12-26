@@ -15,7 +15,7 @@ import { tagClient } from '../../../services/tagClient';
 import { getProjectArtifacts } from '../../../services/projectClient';
 import { formatRelativeTime } from '../../../utils/i18nTime';
 import { Badge } from '../../primitives/Badge';
-import { NEO_WORK_CARD_PHASE_LABEL, statusPhase } from '../chat/neoWorkCardPhase';
+import { statusPhase } from '../chat/neoWorkCardPhase';
 import { EmptyState } from '../../primitives/EmptyState';
 import { IconButton } from '../../primitives/IconButton';
 import { buildProjectActivityFeed, type ProjectActivityEntry } from './projectSpaceData';
@@ -63,7 +63,7 @@ export const ProjectActivityFeed: React.FC<ProjectActivityFeedProps> = ({
     const projectSessions = sessions
       .filter((session) => session.projectId === projectId)
       .map((session) => ({ id: session.id, title: getDisplaySessionTitle(session.title, language), updatedAt: session.updatedAt }));
-    return buildProjectActivityFeed({ sessions: projectSessions, cards, artifacts });
+    return buildProjectActivityFeed({ sessions: projectSessions, cards, artifacts, language });
   }, [sessions, cards, artifacts, projectId, language]);
 
   if (loaded && entries.length === 0) {
@@ -104,7 +104,7 @@ export const ProjectActivityFeed: React.FC<ProjectActivityFeedProps> = ({
               <span className="flex-shrink-0 text-xs text-zinc-500">{kindLabel(entry)}</span>
               {entry.topicStatus ? (
                 <Badge className="border-zinc-700 bg-zinc-800/60 text-[10px] text-zinc-400">
-                  {NEO_WORK_CARD_PHASE_LABEL[statusPhase(entry.topicStatus)]}
+                  {t.chatTrace.workCardPhase[statusPhase(entry.topicStatus)]}
                 </Badge>
               ) : null}
             </span>

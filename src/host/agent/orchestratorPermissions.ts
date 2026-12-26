@@ -23,7 +23,8 @@ import type { InsertPendingApprovalInput, PendingApprovalRepository } from '../s
 import { terminalApprovalPreviewText } from '../tools/modules/terminal/terminalApprovalPreview';
 import { EDITABLE_PERMISSION_TIMEOUT_MS, isEditableTool } from '../../shared/contract/permissionEdit';
 import { buildApprovalLedgerRow, buildBashApprovalDescription, buildParkedArgsPreview, hasBackgroundRunIdentity } from './approvalLedgerRow';
-import { clearAttendedApprovalLive, markAttendedApprovalLive } from './attendedLiveApprovals';
+import { isBackgroundHelperApproval } from './backgroundHelperApproval';
+import { clearAttendedApprovalLive, markAttendedApprovalLive, trackAgentApprovalPending } from './attendedLiveApprovals';
 import { approvalParkEvents } from './approvalParkEvents';
 import {
   buildUnattendedDegradeFeedback,
@@ -85,7 +86,7 @@ function decisionRuleIdsFromTrace(trace: PermissionRequest['decisionTrace']): st
 
 /**
  * 审批应答 → 富结果。走到这里的 'deny' 有两种来源：真人点了拒绝，或
- * `drainPendingPermissions`（取消/新消息）统一解除。后者是机器做的判断，
+ * `drainPendingPermissions`（取消/清理过期前台请求）统一解除。后者是机器做的判断，
  * 账本必须能分出来（N-PERMTRACE）。
  */
 function toAskResult(
@@ -369,14 +370,32 @@ export class OrchestratorPermissionIsland {
    * N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO：`skipBackgroundLanes` 让 run 收线清理只解除
    * 本 run 自己的（无 runId/agentId 身份）请求；后台任务/子代理 lane 的审批带着自己的
    * run 身份，消费它的那条 run 还活着，不能因为前台 run 结束就被机器拒绝。
+   *
+   * `keepBackgroundHelpers`：用户发来新消息时用。只留宿主登记为后台的助手的卡，主对话自己的卡
+   * （含工具执行中途带 runId 的二次确认、前台子代理的卡）照旧过期。
    */
-  drainPendingPermissions(response: PermissionResponse = 'deny', options?: { skipBackgroundLanes?: boolean }): void {
+  private retractNeedsInputSafe(requestId: string): void {
+    try {
+      notificationService.retractNeedsInput(requestId);
+    } catch (err) {
+      logger.warn('Pending approval notification retract failed', { requestId, error: err instanceof Error ? err.message : String(err) });
+    }
+  }
+
+  drainPendingPermissions(
+    response: PermissionResponse = 'deny',
+    options?: { skipBackgroundLanes?: boolean; keepBackgroundHelpers?: boolean; sessionId?: string | null },
+  ): void {
     if (this.pendingPermissions.size === 0) return;
     const skipBackgroundLanes = options?.skipBackgroundLanes === true;
+    const targetSessionId = options?.sessionId ?? undefined;
     const entries = [...this.pendingPermissions.entries()];
-    const drainable = skipBackgroundLanes
-      ? entries.filter(([, entry]) => !hasBackgroundRunIdentity(entry.request))
-      : entries;
+    const drainable = entries.filter(([, entry]) => {
+      if (skipBackgroundLanes && hasBackgroundRunIdentity(entry.request)) return false;
+      if (options?.keepBackgroundHelpers && isBackgroundHelperApproval(entry.request)) return false;
+      if (targetSessionId && entry.request.sessionId && entry.request.sessionId !== targetSessionId) return false;
+      return true;
+    });
     if (drainable.length === 0) {
       logger.info(`Skipped draining ${entries.length} pending background-lane permission(s) (owning run still alive)`, { response });
       return;
@@ -407,9 +426,10 @@ export class OrchestratorPermissionIsland {
           data: { ...entry.request, resolved: true },
         });
       } catch (err) {
+        this.retractNeedsInputSafe(id);
         logger.warn('Drained permission event could not be emitted; resolving cancelled anyway', err);
       }
-      // 取消/新消息统一解除 ≠ 用户拒绝（N-PERMTRACE）。
+      // 取消/清理统一解除 ≠ 用户拒绝（N-PERMTRACE）。
       entry.resolve(response, 'cancelled');
       clearAttendedApprovalLive(id);
     }
@@ -448,6 +468,7 @@ export class OrchestratorPermissionIsland {
         data: { ...entry.request, resolved: true },
       });
     } catch (err) {
+      this.retractNeedsInputSafe(id);
       logger.warn('Cancelled permission event could not be emitted; resolving cancelled anyway', err);
     }
     entry.resolve('deny', 'cancelled', undefined, undefined, undefined, options?.withdrawal === 'env-blocked-sibling');
@@ -462,11 +483,14 @@ export class OrchestratorPermissionIsland {
   }
 
   /**
-   * 用户中途改向：只作废还挂着的交互审批卡。停车（无人值守）审批不动，
+   * 用户中途改向/补充：只作废还挂着的交互审批卡。停车（无人值守）审批不动，
    * 解除语义与 drain 相同——机器取消，不是用户拒绝。
+   * `keepBackgroundHelpers` 为 true（补充模式）时放过后台助手的审批卡，只作废主对话自己的卡。
    */
-  supersedeInteractivePendingApprovals(): void {
-    const interactive = [...this.pendingPermissions.entries()].filter(([, entry]) => !entry.parked);
+  supersedeInteractivePendingApprovals(options?: { keepBackgroundHelpers?: boolean }): void {
+    const interactive = [...this.pendingPermissions.entries()].filter(([, entry]) => (
+      !entry.parked && !(options?.keepBackgroundHelpers && isBackgroundHelperApproval(entry.request))
+    ));
     for (const [id, entry] of interactive) {
       noteCompanionApprovalSettlement({ requestId: id, outcome: 'cancelled' });
       this.pendingPermissions.delete(id);
@@ -476,6 +500,7 @@ export class OrchestratorPermissionIsland {
           data: { ...entry.request, resolved: true, decision: 'superseded' },
         });
       } catch (error) {
+        this.retractNeedsInputSafe(id);
         logger.warn('Superseded permission event could not be emitted; resolving cancelled anyway', error);
       }
       entry.resolve('deny', 'cancelled', undefined, undefined, 'superseded');
@@ -500,11 +525,15 @@ export class OrchestratorPermissionIsland {
 
   // Both close_agent and the member stop button abort the member's own controller.
   // The island also holds unrelated requests, so never drain it for a member stop.
+  private readonly childSignals = new WeakMap<PermissionRequest, AbortSignal>();
+
   private bindMemberCancellation(request: PermissionRequest, pending: Promise<PermissionAskResult>): Promise<PermissionAskResult> {
-    if (!request.agentId || !request.sessionId) return pending;
-    const member = getSpawnGuard().get(request.agentId, { sessionId: request.sessionId });
-    if (!member) return pending;
-    const signal = member.abortController.signal;
+    const member = request.agentId && request.sessionId
+      ? getSpawnGuard().get(request.agentId, { sessionId: request.sessionId }) : undefined;
+    const child = this.childSignals.get(request);
+    const signal = member && child ? AbortSignal.any([member.abortController.signal, child])
+      : child ?? member?.abortController.signal;
+    if (!signal) return pending;
     const cancel = () => this.cancelPendingRequest(request.id);
     if (signal.aborted) {
       cancel();
@@ -516,7 +545,9 @@ export class OrchestratorPermissionIsland {
 
   async requestPermission(
     request: OrchestratorPermissionRequest,
+    childSignal?: AbortSignal,
   ): Promise<PermissionAskResult> {
+    if (childSignal?.aborted) return { approved: false, denialSource: 'cancelled' };
     const details = withUserRequestQuote(request.sessionId, connectorApprovalDetails(request), quoteAnchorAfterSteer(request.sessionId, request.sourceMessageId));
     const fullRequest: PermissionRequest = {
       ...request,
@@ -528,6 +559,7 @@ export class OrchestratorPermissionIsland {
       ...(this.backgroundTask ? { backgroundTask: this.backgroundTask } : {}),
     };
 
+    if (childSignal) this.childSignals.set(fullRequest, childSignal);
     // details 里混着模型参数：同名键一律由 host 覆盖，防自报。
     delete fullRequest.details.alwaysAllow;
     if (canAlwaysAllow(fullRequest)) fullRequest.details.alwaysAllow = true;
@@ -615,7 +647,7 @@ export class OrchestratorPermissionIsland {
       // Full Access 仍弹卡的取证（N-FIX-FULL-ACCESS-STILL-PROMPTS-PROBE-FU1-FU1）：
       // 一行日志点破「谁在问」——问了什么（脱敏命令摘要）、哪条规则（decisionTrace 的
       // <layer>:<rule>，截 8 条）、哪个 skill 边界、哪个执行器来源（desktop/subagent/...）。
-      commandSummary: buildParkedArgsPreview(fullRequest) ?? null,
+      commandSummary: details.connectorWriteTarget ? null : buildParkedArgsPreview(fullRequest) ?? null,
       decisionRuleIds: decisionRuleIdsFromTrace(fullRequest.decisionTrace),
       skillBoundary: origin?.skillBoundary ?? null,
       ledgerOrigin: origin?.ledgerOrigin ?? null,
@@ -740,6 +772,7 @@ export class OrchestratorPermissionIsland {
             data: { ...fullRequest, resolved: true, decision: 'timeout' },
           });
         } catch (error) {
+          this.retractNeedsInputSafe(fullRequest.id);
           // 事件发不出去也必须把 Promise 解除：否则这条 run 照样永久挂着，
           // 正是这个 watchdog 本来要根治的病。
           safeWarn('Permission timeout event could not be emitted; resolving fail-closed anyway', error);
@@ -812,6 +845,7 @@ export class OrchestratorPermissionIsland {
         },
         request: fullRequest,
       });
+      trackAgentApprovalPending(fullRequest.id, fullRequest.agentId);
       const { id: requestId, sessionId, parentToolUseId, tool } = fullRequest;
       // The explicit legacy unattended terminal mode still times out without a ledger row.
       if (sessionId && !approvalTerminal && (parentToolUseId || forceConfirm)) {
@@ -901,13 +935,16 @@ export class OrchestratorPermissionIsland {
         parked: true,
         resolve: (response, machineDenial, _updatedArgs, message) => {
           clearTimeout(timeoutId);
+          clearAttendedApprovalLive(fullRequest.id);
           recordHumanGrant(response, fullRequest);
           resolve(toAskResult(response, machineDenial, undefined, response === 'user_did_it' ? NL_RULE_K2_TEXT.handbackDoneModelText(fullRequest.tool) : message));
         },
         request: fullRequest,
       });
+      trackAgentApprovalPending(fullRequest.id, fullRequest.agentId);
 
       const row = buildApprovalLedgerRow(fullRequest, permissionLevel, kind, argsPreview, writeGrantFolder);
+      if (this.backgroundTaskLane) row.payload.backgroundLane = true;
       try {
         repo.insert(row);
       } catch (err) {

@@ -1,3 +1,4 @@
+import { classifyModelErrorMessage } from '../../shared/modelErrorDiagnostics';
 import { classifyError, type ErrorClass } from './errorClassifier';
 
 const FIRST_BYTE_TIMEOUT = /\bfirst-byte timeout\b/i;
@@ -19,7 +20,9 @@ export function isPostDenialReceiptError(input: {
   hasFailureMarker?: boolean;
 }): boolean {
   if (input.hasFailureMarker) return false;
-  if (FIRST_BYTE_TIMEOUT.test(input.message)) return true;
+  // RUN_FAILED carries the localized summary before the raw exception arrives.
+  if (FIRST_BYTE_TIMEOUT.test(input.message)
+    || classifyModelErrorMessage(input.message)?.code === 'first_output_timeout') return true;
   const cls = classifyError({ status: input.httpStatus, message: input.message });
   if (EXCLUDED_ERROR_CLASSES.has(cls)) return false;
   if (input.httpStatus === 400 || input.httpStatus === 422) return true;

@@ -1,3 +1,8 @@
+import { voiceInputFailuresZh } from './voiceInputFailures';
+import { bridgeAndPromptManagerZh } from './bridgeAndPromptManager';
+import { chatContentCopyZh } from './chatContentCopy';
+import { chatIoZh } from './chatIo';
+import { chatDialogsZh } from './chatDialogs';
 import { capabilitySheetZh } from './capabilitySheet';
 import { connectorRecoveryZh } from './connectorRecovery';
 import { toolCreateConfirmZh } from './toolCreateConfirm'; import { authModalZh } from './authModal'; import { modelSetupZh } from './modelSetup'; import { agentRoleLabelsZh } from '@shared/i18n/agentRoleLabels'; import { authZh } from './auth';
@@ -41,6 +46,7 @@ import { capabilityHubZh } from './capabilityHub';
 import { neoTopicsZh } from './neoTopics';
 import { designToolbarZh } from './designToolbar';
 import { projectSpaceZh } from './projectSpace';
+import { worktreeZh } from './worktree';
 import { inAppValidationZh } from './inAppValidation';
 import { localOpsZh } from './localOps';
 import { onboardingZh } from './onboarding';
@@ -63,15 +69,17 @@ import { roleFirstWakeZh } from './roleFirstWake';
 import { roleWakeProposalsZh } from './roleWakeProposals';
 import { permissionRuleNlZh } from './permissionRuleNl';
 import { sessionTaskPresentationZh } from './sessionTaskPresentation'; import { toolResultSummaryZh } from './toolResultSummary'; import { codeBlockZh } from './codeBlock';
-import { confirmPromptsZh } from './confirmPrompts';
+import { confirmPromptsZh } from './confirmPrompts'; import { chatTraceZh } from './chatTrace';
 
 export const zh = {
+  expertHome: { archived: '请先恢复已归档的工作区，再新建主聊。', choose: '选择要继续的主聊', cancel: '取消', quick: '快速对话', open: '打开', unfinished: '未完成的支线', error: '无法打开主聊，请重试' },
   ...authModalZh, ...toolCreateConfirmZh, ...modelSetupZh, ...agentRoleLabelsZh, ...canvasActorZh, ...activityPanelZh, ...authZh,
   ...imageNarrationZh, ...mermaidZh,
   ...voiceAuditZh, ...memorySourceZh,
   ...capabilityHubZh,
   ...neoTopicsZh,
   ...projectSpaceZh,
+  ...worktreeZh,
   ...inAppValidationZh,
   ...localOpsZh,
   ...onboardingZh,
@@ -80,7 +88,7 @@ export const zh = {
   ...workbenchTabsZh,
   ...receiptPresentationZh,
   ...renderHumanPipeZh,
-  ...outcomeWordsZh, ...delegationFailedActionsZh,
+  chatTrace: chatTraceZh, ...outcomeWordsZh, ...delegationFailedActionsZh,
   ...catalogCopyZh,
   ...jevAdvisoryZh,
   ...workflowStallZh,
@@ -868,6 +876,9 @@ export const zh = {
 
   // /goal 生命周期通知卡片
   goalNotice: {
+    checkPassed: '自动检查已通过。',
+    checkFailed: '自动检查没有通过，结果可能还有问题，请先确认再使用。',
+    checkNotRun: '自动检查没有运行，本次结果未经自动核对，请你自己确认一下。',
     startPrefix: '开启目标：',
     metPrefix: '目标已完成：',
     abortedPrefix: '目标已中止：',
@@ -918,6 +929,11 @@ export const zh = {
   ...chatTranscriptZh,
   ...attachmentPreviewZh, ...chatImageAnnotateZh,
   ...chatInputZh,
+  voiceInputFailures: voiceInputFailuresZh,
+  ...bridgeAndPromptManagerZh,
+  ...chatContentCopyZh,
+  ...chatIoZh,
+  ...chatDialogsZh,
   ...backgroundPanelZh,
   ...voiceZh,
   ...sidebarZh,

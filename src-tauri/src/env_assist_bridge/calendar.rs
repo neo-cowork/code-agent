@@ -2,6 +2,7 @@
 //! `imp::handle_connection`, so it shares the same token / Host / body checks that already ran in `handle_connection`).
 //!
 //! - `/v1/passive/calendar`      → `{ "status": 0..4 }`, never prompts.
+//! - `/v1/passive/reminders`     → `{ "status": 0..4 }` for reminders data, never prompts.
 //! - `/v1/grant/calendar`        → `{ "requested": true }`, fires the system dialog and returns at once.
 //! - `/v1/read/calendar-events`  → `{ "events": [...] }` (meeting reminder: starts in a ≤1h window).
 //! - `/v1/read/calendars`        → `{ "calendars": [{ id, title, writable }] }` (chat calendar tool).
@@ -148,11 +149,18 @@ fn item_err(detail: String) -> (u16, &'static str, serde_json::Value) {
 
 type RouteErr = (u16, &'static str, serde_json::Value);
 
-/// Raw class status plus our own request's answer → the one status every route trusts.
+/// Corroborate an ambiguous grant with a fresh, non-prompting EventKit read.
 fn calendar_status(handlers: &dyn BridgeHandlers) -> Result<(i64, i64, Option<bool>), RouteErr> {
     let raw = handlers.passive_calendar().map_err(native_err)?;
     let answer = handlers.calendar_request_answer();
-    Ok((effective_status(raw, answer), raw, answer))
+    let calendars_visible = raw == 0 && answer == Some(true) && match handlers.list_calendars() {
+        Ok(calendars) => !calendars.is_empty(),
+        Err(reason) => {
+            eprintln!("[env-assist] Calendar grant check failed: {reason}");
+            false
+        }
+    };
+    Ok((effective_status(raw, answer, calendars_visible), raw, answer))
 }
 
 fn require_full_access(handlers: &dyn BridgeHandlers) -> Result<(), RouteErr> {
@@ -171,6 +179,14 @@ pub(super) fn route(path: &str, body: &[u8], handlers: &dyn BridgeHandlers) -> O
                 // raw / answer ride along so the host can log when they disagree (diagnosis only; status is the truth)
                 calendar_status(handlers)
                     .map(|(status, raw, answer)| serde_json::json!({ "status": status, "raw": raw, "answer": answer }))
+            }),
+        "/v1/passive/reminders" => parse_empty_or_empty_object(body)
+            .map_err(|_| bad_body())
+            .and_then(|()| {
+                handlers
+                    .passive_reminders()
+                    .map(|status| serde_json::json!({ "status": status }))
+                    .map_err(native_err)
             }),
         "/v1/grant/calendar" => parse_empty_or_empty_object(body)
             .map_err(|_| bad_body())
@@ -248,9 +264,12 @@ mod tests {
     #[derive(Default)]
     struct FakeCalendar {
         status: AtomicI64,
+        reminders_status: AtomicI64,
         status_reads: AtomicUsize,
         grants: AtomicUsize,
         reads: AtomicUsize,
+        calendar_reads: AtomicUsize,
+        calendars: Mutex<Option<Result<Vec<CalendarInfo>, String>>>,
         writes: AtomicUsize,
         items: Mutex<Vec<CalendarItem>>,
         answer: Mutex<Option<bool>>,
@@ -266,10 +285,14 @@ mod tests {
         }
     }
 
+    fn visible_calendars() -> Vec<CalendarInfo> {
+        vec![CalendarInfo { id: "c1".into(), title: "工作".into(), writable: true, is_default: true }]
+    }
+
     impl BridgeHandlers for FakeCalendar {
         fn list_calendars(&self) -> Result<Vec<CalendarInfo>, String> {
-            self.reads.fetch_add(1, Ordering::SeqCst);
-            Ok(vec![CalendarInfo { id: "c1".into(), title: "工作".into(), writable: true, is_default: true }])
+            self.calendar_reads.fetch_add(1, Ordering::SeqCst);
+            self.calendars.lock().unwrap().clone().unwrap_or_else(|| Ok(visible_calendars()))
         }
         fn read_calendar_items(&self, _: i64, _: i64, calendar_id: Option<&str>) -> Result<Vec<CalendarItem>, String> {
             self.reads.fetch_add(1, Ordering::SeqCst);
@@ -321,6 +344,9 @@ mod tests {
             self.status_reads.fetch_add(1, Ordering::SeqCst);
             Ok(self.status.load(Ordering::SeqCst))
         }
+        fn passive_reminders(&self) -> Result<i64, String> {
+            Ok(self.reminders_status.load(Ordering::SeqCst))
+        }
         fn grant_calendar(&self) -> Result<(), String> {
             self.grants.fetch_add(1, Ordering::SeqCst);
             Ok(())
@@ -356,6 +382,23 @@ mod tests {
     }
 
     #[test]
+    fn passive_reminders_returns_its_own_status_and_never_grants() {
+        // Full calendar access says nothing about reminders.
+        let (fake, server) = start(FULL_ACCESS);
+        for status in 0..=4 {
+            fake.reminders_status.store(status, Ordering::SeqCst);
+            let (code, raw) = post(server.port, &server.token, "/v1/passive/reminders", "{}");
+            assert_eq!(code, 200, "{raw}");
+            assert!(raw.ends_with(&format!(r#"{{"status":{status}}}"#)), "{raw}");
+        }
+        assert_eq!(post(server.port, &server.token, "/v1/passive/reminders", r#"{"x":1}"#).0, 400);
+        assert_eq!(post(server.port, &"0".repeat(64), "/v1/passive/reminders", "{}").0, 401);
+        assert_eq!(fake.grants.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.status_reads.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.reads.load(Ordering::SeqCst), 0);
+    }
+
+    #[test]
     fn passive_returns_raw_status_and_never_grants() {
         let (fake, server) = start(4);
         let (code, raw) = post(server.port, &server.token, "/v1/passive/calendar", "{}");
@@ -364,7 +407,7 @@ mod tests {
         assert_eq!(fake.grants.load(Ordering::SeqCst), 0);
     }
 
-    /// 11-15 real run: Allow in our own dialog, class status still notDetermined in-process; the completion's granted wins.
+    /// A newly granted completion still works when the class status lags but calendars are visible.
     #[test]
     fn a_granted_completion_lifts_a_stale_not_determined_status_for_passive_and_reads() {
         let (fake, server) = start(0);
@@ -373,6 +416,14 @@ mod tests {
         assert_eq!(code, 200);
         assert!(raw.ends_with(r#"{"answer":true,"raw":0,"status":3}"#), "{raw}");
         assert_eq!(post(server.port, &server.token, "/v1/read/calendars", "{}").0, 200);
+        fake.items.lock().unwrap().push(occurrence(1_000));
+        for (path, body) in [CHAT_ROUTES[1], EVENT_READ] {
+            let (code, raw) = post(server.port, &server.token, path, body);
+            assert_eq!(code, 200, "{path}: {raw}");
+            assert!(raw.contains(r#""title":"周会""#), "{path}: {raw}");
+        }
+        assert_eq!(post(server.port, &server.token, CREATE_EVENT.0, CREATE_EVENT.1).0, 200);
+        assert_eq!(fake.writes.load(Ordering::SeqCst), 1);
         // A refusal read after an old granted answer stays a refusal.
         fake.status.store(2, Ordering::SeqCst);
         assert_eq!(post(server.port, &server.token, "/v1/read/calendars", "{}").0, 403);
@@ -397,6 +448,7 @@ mod tests {
             assert_eq!(code, 403, "status {status}: {raw}");
             assert!(raw.contains("calendar_not_authorized"));
             assert_eq!(fake.status_reads.load(Ordering::SeqCst), 1);
+            assert_eq!(fake.calendar_reads.load(Ordering::SeqCst), 0);
             assert_eq!(fake.reads.load(Ordering::SeqCst), 0);
             assert_eq!(fake.grants.load(Ordering::SeqCst), 0);
         }
@@ -418,6 +470,7 @@ mod tests {
             assert_eq!(post(server.port, &wrong, path, r#"{"fromMs":0,"toMs":1}"#).0, 401, "{path}");
         }
         assert_eq!(fake.status_reads.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.calendar_reads.load(Ordering::SeqCst), 0);
         assert_eq!(fake.reads.load(Ordering::SeqCst), 0);
         assert_eq!(fake.grants.load(Ordering::SeqCst), 0);
     }
@@ -429,6 +482,67 @@ mod tests {
         ("/v1/write/calendar-event", r#"{"op":"delete","eventId":"series"}"#),
     ];
 
+    const EVENT_READ: (&str, &str) = ("/v1/read/calendar-events", r#"{"fromMs":0,"toMs":120000}"#);
+    const CREATE_EVENT: (&str, &str) = (
+        "/v1/write/calendar-event", r#"{"op":"create","title":"New meeting","startMs":10,"endMs":20}"#,
+    );
+
+    #[test]
+    fn stale_grant_with_no_visible_calendars_refuses_passive_reads_and_writes() {
+        for calendars in [Ok(vec![]), Err("calendar_probe_failed".into())] {
+            let (fake, server) = start(0);
+            *fake.answer.lock().unwrap() = Some(true);
+            *fake.calendars.lock().unwrap() = Some(calendars);
+            let original = occurrence(1_000);
+            fake.items.lock().unwrap().push(original.clone());
+            let (code, raw) = post(server.port, &server.token, "/v1/passive/calendar", "{}");
+            assert_eq!(code, 200, "{raw}");
+            assert!(raw.ends_with(r#"{"answer":true,"raw":0,"status":0}"#), "{raw}");
+            for (path, body) in [EVENT_READ].into_iter().chain(CHAT_ROUTES) {
+                let (code, raw) = post(server.port, &server.token, path, body);
+                assert_eq!(code, 403, "{path}: {raw}");
+                assert!(raw.ends_with(r#"{"error":"calendar_not_authorized","status":0}"#), "{path}: {raw}");
+            }
+            assert_eq!(fake.calendar_reads.load(Ordering::SeqCst), CHAT_ROUTES.len() + 2);
+            assert_eq!(fake.reads.load(Ordering::SeqCst), 0);
+            assert_eq!(fake.writes.load(Ordering::SeqCst), 0);
+            assert_eq!(fake.grants.load(Ordering::SeqCst), 0);
+            assert_eq!(fake.items.lock().unwrap().as_slice(), &[original]);
+        }
+    }
+
+    #[test]
+    fn stale_grant_tracks_calendar_visibility_on_one_server() {
+        let (fake, server) = start(0);
+        *fake.answer.lock().unwrap() = Some(true);
+        let request = |(path, body)| post(server.port, &server.token, path, body);
+        assert_eq!(request(EVENT_READ).0, 200);
+        *fake.calendars.lock().unwrap() = Some(Ok(vec![]));
+        for route in [EVENT_READ, CREATE_EVENT] {
+            let (code, raw) = request(route);
+            assert_eq!(code, 403, "{}: {raw}", route.0);
+            assert!(raw.contains("calendar_not_authorized"), "{raw}");
+        }
+        *fake.calendars.lock().unwrap() = Some(Ok(visible_calendars()));
+        assert_eq!(request(EVENT_READ).0, 200);
+        assert_eq!(request(CREATE_EVENT).0, 200);
+        let probes = fake.calendar_reads.load(Ordering::SeqCst);
+        assert_eq!(probes, 5);
+        for status in [1, 2, 4] {
+            fake.status.store(status, Ordering::SeqCst);
+            let (code, raw) = request(EVENT_READ);
+            assert_eq!(code, 403, "{raw}");
+            assert!(raw.ends_with(&format!(r#"{{"error":"calendar_not_authorized","status":{status}}}"#)), "{raw}");
+        }
+        fake.status.store(FULL_ACCESS, Ordering::SeqCst);
+        *fake.calendars.lock().unwrap() = Some(Ok(vec![]));
+        let (code, raw) = request(("/v1/passive/calendar", "{}"));
+        assert_eq!(code, 200, "{raw}");
+        assert!(raw.ends_with(r#"{"answer":true,"raw":3,"status":3}"#), "{raw}");
+        assert_eq!(request(EVENT_READ).0, 200);
+        assert_eq!(fake.calendar_reads.load(Ordering::SeqCst), probes);
+    }
+
     #[test]
     fn chat_routes_recheck_status_natively_and_refuse_unless_full_access() {
         for status in [0, 1, 2, 4] {
@@ -439,6 +553,7 @@ mod tests {
                 assert_eq!(code, 403, "{path} status {status}: {raw}");
                 assert!(raw.contains("calendar_not_authorized"));
                 assert_eq!(fake.status_reads.load(Ordering::SeqCst), 1);
+                assert_eq!(fake.calendar_reads.load(Ordering::SeqCst), 0, "{path}");
                 assert_eq!(fake.reads.load(Ordering::SeqCst) + fake.writes.load(Ordering::SeqCst), 0, "{path}");
                 assert_eq!(fake.grants.load(Ordering::SeqCst), 0);
                 assert_eq!(fake.items.lock().unwrap().len(), 1, "{path} must not touch data");
@@ -515,6 +630,7 @@ mod tests {
             assert_eq!(post(server.port, &server.token, "/v1/write/calendar-event", body).0, 400, "{body}");
         }
         assert_eq!(fake.status_reads.load(Ordering::SeqCst), 0);
+        assert_eq!(fake.calendar_reads.load(Ordering::SeqCst), 0);
         assert_eq!(fake.reads.load(Ordering::SeqCst) + fake.writes.load(Ordering::SeqCst), 0);
     }
 

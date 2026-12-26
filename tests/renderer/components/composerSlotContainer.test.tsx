@@ -76,7 +76,7 @@ describe('ComposerSlot 容器', () => {
         <SlotEntry id="rogue-occupant"><div /></SlotEntry>
       </ComposerSlot>
     );
-    expect(() => render(rogue)).toThrow(/未在 COMPOSER_SLOT_LAYER 登记/);
+    expect(() => render(rogue)).toThrow(/has no registered layer in COMPOSER_SLOT_LAYER/);
   });
 
   // ── 判据 2：门——那一格只准 SlotEntry 进 ──
@@ -86,12 +86,12 @@ describe('ComposerSlot 容器', () => {
         <div data-testid="rogue-bare-node" />
       </ComposerSlot>
     );
-    expect(() => render(rogue)).toThrow(/只渲染 <SlotEntry id>/);
+    expect(() => render(rogue)).toThrow(/Only <SlotEntry id> is rendered/);
   });
 
   it('L2 进行中层不许由挂载点声明 active（互斥表读的是 inProgress，那样会静默永不显示）', () => {
     expect(() => render(<ComposerSlot>{mountGated('upload', true)}</ComposerSlot>))
-      .toThrow(/必须走 useRegisterComposerInProgress/);
+      .toThrow(/must use useRegisterComposerInProgress/);
   });
 
   it('voice-live 默认未安装时 ChatInput 不抛错，也不把 voice 写入进行中互斥表', () => {

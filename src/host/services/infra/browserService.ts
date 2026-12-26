@@ -76,7 +76,7 @@ import {
 } from './browser/pageInspectionHelpers';
 import { BrowserTargetRefRegistry } from './browser/targetRefRegistry';
 import {
-  probeBrowserSubmitClick,
+  probeBrowserSubmitAction,
   type BrowserSubmitClickProbeOutcome,
 } from './browser/browserSubmitClickProbe';
 import {
@@ -466,6 +466,7 @@ export class BrowserService implements Disposable {
     }
     const tab: BrowserTab = {
       id: tabId,
+      captureRevision: randomUUID(),
       page,
       url: page.url(),
       title: await page.title(),
@@ -493,6 +494,8 @@ export class BrowserService implements Disposable {
     // 主 frame 导航更早于 load：用户透传引发的跳转先回写 URL/历史，load 再补 title/favicon
     page.on('framenavigated', async (frame) => {
       if (frame !== page.mainFrame()) return;
+      // Rotate synchronously even on a reload at the exact same URL.
+      tab.captureRevision = randomUUID();
       try {
         await this.refreshTabMetadata(tab);
         this.emitSessionChanged('page_load');
@@ -751,31 +754,7 @@ export class BrowserService implements Disposable {
   async click(selector: string, tabId?: string, timeout?: number): Promise<void> { await this.getTab(tabId).page.click(selector, { timeout }); }
 
   async probeSubmitClick(args: Record<string, unknown>): Promise<BrowserSubmitClickProbeOutcome> {
-    try {
-      const tabId = typeof args.tabId === 'string' ? args.tabId : undefined;
-      if (args.targetRef) {
-        const resolved = await this.targetRefs.resolveBounds(
-          args.targetRef,
-          (id) => this.getTab(id),
-          tabId,
-        );
-        const point = {
-          x: resolved.bounds.x + (resolved.bounds.width / 2),
-          y: resolved.bounds.y + (resolved.bounds.height / 2),
-        };
-        return await probeBrowserSubmitClick(this.getTab(resolved.targetRef.tabId).page, { point });
-      }
-      const page = this.getTab(tabId).page;
-      if (typeof args.selector === 'string' && args.selector) {
-        return await probeBrowserSubmitClick(page, { selector: args.selector });
-      }
-      if (typeof args.text === 'string' && args.text) {
-        return await probeBrowserSubmitClick(page, { text: args.text });
-      }
-      return { status: 'unknown', cause: 'click args have no selector, targetRef, or text' };
-    } catch (error) {
-      return { status: 'unknown', cause: error instanceof Error ? error.message : String(error) };
-    }
+    return await probeBrowserSubmitAction(args, { getTab: (id) => this.getTab(id), targetRefs: this.targetRefs });
   }
 
   async getElementBoundingBox(selector: string, tabId?: string): Promise<ElementInfo['rect'] | null> {
@@ -891,7 +870,10 @@ export class BrowserService implements Disposable {
   }
 
   async getDomSnapshot(tabId?: string): Promise<BrowserDomSnapshot> {
-    return captureBrowserDomSnapshot(this.getTab(tabId), this.targetRefs);
+    const tab = this.getTab(tabId);
+    const captureRevision = tab.captureRevision;
+    const snapshot = await captureBrowserDomSnapshot(tab, this.targetRefs);
+    return { ...snapshot, captureRevision };
   }
 
   async captureJevPage(tabId?: string): Promise<JevCapturedSnapshot> {

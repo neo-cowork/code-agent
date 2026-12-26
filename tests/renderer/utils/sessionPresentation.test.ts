@@ -105,6 +105,13 @@ describe('sessionPresentation', () => {
     expect(text).toContain('/repo/code-agent');
     expect(text).toContain('browser');
     expect(text).toContain('执行中');
+    const internalFolderText = buildSessionSearchText({
+      session: { ...session, workingDirectory: '/Neo/Task_1212_Weekly/generated-out' },
+      language: 'zh',
+      status: { kind: 'live', label: '执行中', toneClassName: '', showBadge: true },
+    });
+    expect(internalFolderText).not.toMatch(/task_1212|generated-out/);
+    expect(internalFolderText).toContain('修复浏览器上下文');
   });
 });
 

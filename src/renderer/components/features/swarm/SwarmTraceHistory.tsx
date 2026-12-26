@@ -40,28 +40,28 @@ import type {
 } from '@shared/contract/swarmTrace';
 import { formatDuration } from '../../../../shared/utils/format';
 import { parseSwarmTraceStorageId } from '../../../../shared/contract/swarm';
+import { useI18n } from '../../../hooks/useI18n';
+import { defaultLanguage } from '../../../i18n';
+import { interpolatePlural } from '../../../i18n/interpolate';
+import { swarmTimelineCopy } from '../../../i18n/swarmTimeline';
 
-const STATUS_META: Record<
+const STATUS_STYLE: Record<
   SwarmRunStatus,
-  { label: string; tone: string; icon: React.ReactNode }
+  { tone: string; icon: React.ReactNode }
 > = {
   running: {
-    label: '运行中',
     tone: 'text-badge-warning bg-amber-500/10 border-badge-warning/30',
     icon: <Loader2 className="w-3 h-3 animate-spin" />,
   },
   completed: {
-    label: '已完成',
     tone: 'text-badge-success bg-emerald-500/10 border-badge-success/30',
     icon: <CheckCircle className="w-3 h-3" />,
   },
   failed: {
-    label: '失败',
     tone: 'text-badge-danger bg-red-500/10 border-red-500/30',
     icon: <XCircle className="w-3 h-3" />,
   },
   cancelled: {
-    label: '已取消',
     tone: 'text-zinc-300 bg-zinc-500/10 border-zinc-500/30',
     icon: <XCircle className="w-3 h-3" />,
   },
@@ -94,6 +94,8 @@ interface Props {
 }
 
 export const SwarmTraceHistory: React.FC<Props> = ({ sessionId, limit = 20, compact = false }) => {
+  const { language = defaultLanguage } = useI18n();
+  const copy = (swarmTimelineCopy[language] ?? swarmTimelineCopy[defaultLanguage]).traceHistory;
   const [runs, setRuns] = useState<SwarmRunListItem[]>([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -207,14 +209,14 @@ export const SwarmTraceHistory: React.FC<Props> = ({ sessionId, limit = 20, comp
       <div className={`${sectionPadding} flex items-center justify-between border-b border-white/[0.04]`}>
         <div className="flex items-center gap-2">
           <History className="w-4 h-4 text-badge-accent" />
-          <span className="text-sm font-medium text-zinc-200">历史 Swarm 运行</span>
+          <span className="text-sm font-medium text-zinc-200">{copy.title}</span>
           <span className="text-xs text-zinc-500">({runs.length})</span>
         </div>
         <button
           type="button"
           onClick={() => void loadList()}
           className="p-1 rounded text-zinc-500 hover:text-zinc-200 hover:bg-zinc-700 transition-colors"
-          title="刷新"
+          title={copy.refresh}
         >
           <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
         </button>
@@ -222,13 +224,13 @@ export const SwarmTraceHistory: React.FC<Props> = ({ sessionId, limit = 20, comp
 
       {error && (
         <div className="px-4 py-2 text-xs text-badge-danger bg-red-500/5 border-b border-red-500/20">
-          加载失败: {error}
+          {copy.loadFailed}{error}
         </div>
       )}
 
       {!loading && runs.length === 0 && !error && (
         <div className="px-4 py-6 text-center text-xs text-zinc-500">
-          暂无历史 swarm 运行
+          {copy.empty}
         </div>
       )}
 
@@ -242,7 +244,9 @@ export const SwarmTraceHistory: React.FC<Props> = ({ sessionId, limit = 20, comp
 };
 
 const RunListRow: React.FC<{ run: SwarmRunListItem; onClick: () => void }> = ({ run, onClick }) => {
-  const meta = STATUS_META[run.status];
+  const { language = defaultLanguage } = useI18n();
+  const copy = (swarmTimelineCopy[language] ?? swarmTimelineCopy[defaultLanguage]).traceHistory;
+  const style = STATUS_STYLE[run.status];
   return (
     <button
       type="button"
@@ -251,17 +255,17 @@ const RunListRow: React.FC<{ run: SwarmRunListItem; onClick: () => void }> = ({ 
     >
       <div className="flex items-center gap-2 mb-1.5">
         <span
-          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] ${meta.tone}`}
+          className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] ${style.tone}`}
         >
-          {meta.icon}
-          {meta.label}
+          {style.icon}
+          {copy.statusLabels[run.status]}
         </span>
         <span className="text-[11px] text-zinc-500 font-mono truncate">{displayRunId(run.id).slice(0, 8)}</span>
         <span className="ml-auto text-[11px] text-zinc-500">{formatTime(run.startedAt)}</span>
       </div>
       <div className="grid grid-cols-4 gap-2 text-[11px]">
         <Stat label="agents" value={`${run.completedCount}/${run.totalAgents}`} />
-        <Stat label="耗时" value={run.durationMs != null ? formatDuration(run.durationMs) : '—'} />
+        <Stat label={copy.duration} value={run.durationMs != null ? formatDuration(run.durationMs) : '—'} />
         <Stat label="tokens" value={formatTokens(run.totalTokensIn + run.totalTokensOut)} />
         <Stat label="cost" value={run.totalCostUsd > 0 ? `$${run.totalCostUsd.toFixed(4)}` : '—'} />
       </div>
@@ -283,8 +287,11 @@ const SwarmRunDetailView: React.FC<{
   onBack: () => void;
   compact: boolean;
 }> = ({ runId, detail, loading, onBack, compact }) => {
+  const { t, language = defaultLanguage } = useI18n();
+  const copy = (swarmTimelineCopy[language] ?? swarmTimelineCopy[defaultLanguage]).traceHistory;
   const sectionPadding = compact ? 'px-3 py-2' : 'px-4 py-3';
-  const meta = detail ? STATUS_META[detail.run.status] : null;
+  const style = detail ? STATUS_STYLE[detail.run.status] : null;
+  const statusLabel = detail ? copy.statusLabels[detail.run.status] : null;
 
   const sortedAgents = useMemo(() => {
     if (!detail) return [];
@@ -300,13 +307,13 @@ const SwarmRunDetailView: React.FC<{
           className="flex items-center gap-1.5 text-xs text-zinc-400 hover:text-zinc-200 transition-colors"
         >
           <ArrowLeft className="w-3.5 h-3.5" />
-          返回列表
+          {copy.backToList}
         </button>
         <div className="flex items-center gap-2">
-          {meta && (
-            <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] ${meta.tone}`}>
-              {meta.icon}
-              {meta.label}
+          {style && statusLabel && (
+            <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded border text-[10px] ${style.tone}`}>
+              {style.icon}
+              {statusLabel}
             </span>
           )}
           <span className="text-[11px] text-zinc-500 font-mono">{displayRunId(runId).slice(0, 12)}</span>
@@ -315,12 +322,12 @@ const SwarmRunDetailView: React.FC<{
 
       {loading && (
         <div className="px-4 py-6 text-center text-xs text-zinc-500 flex items-center justify-center gap-2">
-          <Loader2 className="w-3.5 h-3.5 animate-spin" /> 加载中…
+          <Loader2 className="w-3.5 h-3.5 animate-spin" /> {copy.loading}
         </div>
       )}
 
       {!loading && !detail && (
-        <div className="px-4 py-6 text-center text-xs text-zinc-500">未找到该 run</div>
+        <div className="px-4 py-6 text-center text-xs text-zinc-500">{copy.notFound}</div>
       )}
 
       {!loading && detail && (
@@ -329,16 +336,16 @@ const SwarmRunDetailView: React.FC<{
           <div className={`${sectionPadding} grid grid-cols-2 gap-2 border-b border-white/[0.04]`}>
             <SummaryCell
               icon={<Clock className="w-3.5 h-3.5" />}
-              label="开始"
+              label={copy.started}
               value={formatTime(detail.run.startedAt)}
             />
             <SummaryCell
               icon={<Activity className="w-3.5 h-3.5" />}
-              label="耗时"
+              label={copy.duration}
               value={
                 detail.run.endedAt != null
                   ? formatDuration(detail.run.endedAt - detail.run.startedAt)
-                  : '运行中'
+                  : copy.running
               }
             />
             <SummaryCell
@@ -356,13 +363,13 @@ const SwarmRunDetailView: React.FC<{
           {/* Aggregation summary */}
           {detail.run.aggregation && (
             <div className={`${sectionPadding} text-xs space-y-1 border-b border-white/[0.04]`}>
-              <div className="text-zinc-500 uppercase tracking-wider text-[10px]">聚合摘要</div>
+              <div className="text-zinc-500 uppercase tracking-wider text-[10px]">{copy.aggregationSummary}</div>
               <div className="text-zinc-300 line-clamp-3">{detail.run.aggregation.summary}</div>
               {detail.run.aggregation.filesChanged.length > 0 && (
                 <div className="text-[11px] text-zinc-500">
-                  变更文件 {detail.run.aggregation.filesChanged.length}：
+                  {interpolatePlural(copy.changedFiles, detail.run.aggregation.filesChanged.length)}{t.punctuation.colon}
                   <span className="text-zinc-300 font-mono ml-1">
-                    {detail.run.aggregation.filesChanged.slice(0, 3).join('、')}
+                    {detail.run.aggregation.filesChanged.slice(0, 3).join(t.punctuation.listSeparator)}
                     {detail.run.aggregation.filesChanged.length > 3 ? '...' : ''}
                   </span>
                 </div>
@@ -372,7 +379,7 @@ const SwarmRunDetailView: React.FC<{
 
           {detail.run.errorSummary && (
             <div className="px-4 py-2 text-[11px] text-badge-danger bg-red-500/5 border-b border-red-500/20">
-              错误：{detail.run.errorSummary}
+              {copy.errorLabel}{t.punctuation.colon}{detail.run.errorSummary}
             </div>
           )}
 
@@ -383,7 +390,7 @@ const SwarmRunDetailView: React.FC<{
             </div>
             <div className="space-y-1.5">
               {sortedAgents.map((a) => {
-                const aMeta = STATUS_META[
+                const aStyle = STATUS_STYLE[
                   (a.status === 'pending' || a.status === 'ready' || a.status === 'running'
                     ? 'running'
                     : a.status) as SwarmRunStatus
@@ -394,9 +401,9 @@ const SwarmRunDetailView: React.FC<{
                     className="flex items-center gap-2 text-[11px] py-1 border-b border-white/[0.02] last:border-0"
                   >
                     <span
-                      className={`inline-flex items-center gap-1 px-1 py-0.5 rounded border text-[9px] ${aMeta.tone}`}
+                      className={`inline-flex items-center gap-1 px-1 py-0.5 rounded border text-[9px] ${aStyle.tone}`}
                     >
-                      {aMeta.icon}
+                      {aStyle.icon}
                       {a.status}
                     </span>
                     <span className="text-zinc-200 font-medium truncate flex-1">{a.name || a.agentId}</span>

@@ -112,12 +112,15 @@ export async function decorateApprovalRequest(
   }
   if (executionToolName === 'reminders_update' || executionToolName === 'reminders_delete') {
     if (executionToolName === 'reminders_delete') { delete permissionRequest.details.title; delete permissionRequest.details.remind_at_ms; }
-    const { remindersApprovalDetails, remindersUpdateNoChangeError } = await import('./modules/connectors/remindersApprovalDetails');
+    const { remindersApprovalDetails, remindersAwaitingPermissionResult, remindersUpdateNoChangeError } = await import('./modules/connectors/remindersApprovalDetails');
     // 空更新（模型只传了认不出的字段名）：不弹一张拿旧时间冒充修改的卡，直接让模型补字段重试。
     const noChangeError = executionToolName === 'reminders_update' ? remindersUpdateNoChangeError(params) : null;
     if (noChangeError) return { kind: 'early', result: { success: false, error: noChangeError, metadata: { code: 'INVALID_ARGS' } } };
     try { Object.assign(permissionRequest.details, await remindersApprovalDetails(executionToolName, params)); }
-    catch (error) { return { kind: 'early', result: { success: false, error: error instanceof Error ? error.message : String(error) } }; }
+    catch (error) {
+      return { kind: 'early', result: remindersAwaitingPermissionResult(executionToolName, error)
+        ?? { success: false, error: error instanceof Error ? error.message : String(error) } };
+    }
   }
   // 邮件草稿/发送没有真实收件人：不弹一张批了也必然失败的卡，直接让模型去问用户要地址。
   const mailRecipientTool = executionToolName === 'mail_draft' || executionToolName === 'mail_send' ? executionToolName : null;
@@ -230,6 +233,29 @@ export async function decorateApprovalRequest(
     permissionRequest.details.browserSessionGrant = browserSessionGrant;
     if (browserSessionGrant.previousOrigins.length) permissionRequest.reason =
       `Earlier approval covered only ${browserSessionGrant.previousOrigins.join(', ')}. This action is on ${browserSessionGrant.target?.split('@')[1]}; please approve this site separately.`;
+    // Ensure display URL is available on browser cards even when the action does not carry
+    // a per-site session grant (e.g. screenshot/navigate/set_viewport under skill boundary),
+    // so the card never falls back to a blank "unknown site" prompt when a managed tab is open.
+    if (!permissionRequest.details.url) {
+      const targetSite = browserSessionGrant.target?.includes('@')
+        ? browserSessionGrant.target.slice(browserSessionGrant.target.indexOf('@') + 1)
+        : undefined;
+      if (targetSite) {
+        permissionRequest.details.url = targetSite;
+      } else {
+        try {
+          const { getManagedBrowserProviderAdapter, surfaceIdentityFromToolContext } = await import('../services/surfaceExecution/ManagedBrowserProviderAdapter');
+          const identity = surfaceIdentityFromToolContext(context as ToolContext);
+          const adapter = getManagedBrowserProviderAdapter();
+          const binding = identity ? adapter.getBinding(identity) : null;
+          const browser = binding && identity ? adapter.getBrowserService(identity) : null;
+          const liveUrl = browser?.isRunning() ? browser.getLiveTabUrl(params.tabId as string | undefined) : undefined;
+          if (typeof liveUrl === 'string' && liveUrl.trim() && liveUrl !== 'about:blank') {
+            permissionRequest.details.url = liveUrl.trim();
+          }
+        } catch { /* Read-only enrichment; never create a browser or fail approval construction. */ }
+      }
+    }
   }
   // B1：external 工具（离开本机、发出去收不回）在交互审批卡上标作用域（N-APPROVAL-EXTERNAL-SCOPENOTE）。
   // 只打标：非 external 不写该属性（缺省≠null），不改任何 allow/deny/ask 裁决。

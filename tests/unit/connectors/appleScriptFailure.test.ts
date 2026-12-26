@@ -8,6 +8,7 @@ vi.mock('../../../src/host/services/core/configService', () => ({
 }));
 
 import { describeAppleScriptFailure, sharedAppleScriptHandlers } from '../../../src/host/connectors/native/osascript';
+import { AwaitingAutomationPermission, isAppleScriptFailure } from '../../../src/host/connectors/native/appleScriptFailure';
 import { NATIVE_APP_NAMES } from '../../../src/host/connectors/native/appNames';
 
 const SCRIPT = 'tell application "Mail"\nset x to every mailbox\nend tell';
@@ -37,6 +38,18 @@ describe('describeAppleScriptFailure', () => {
     expect(b.message).toMatch(en);
     expect(b.message).not.toMatch(FORBIDDEN);
     expect(b.message).not.toBe(a.message);
+  });
+
+  it('recognizes an unanswered dialog without exposing timeout wording or the script', () => {
+    const failure = new AwaitingAutomationPermission();
+    expect(isAppleScriptFailure(failure)).toBe(true);
+    for (const [lang, nextStep] of [['zh', /授权提示.*再问一次/], ['en', /Answer the macOS dialog, then ask again/]] as const) {
+      configState.language = lang;
+      const result = describeAppleScriptFailure(NATIVE_APP_NAMES.mail, failure);
+      expect(result.code).toBe('awaiting_permission');
+      expect(result.message).toMatch(nextStep);
+      expect(result.message).not.toMatch(/timeout|did not respond|超时|osascript/i);
+    }
   });
 
   it('treats ETIMEDOUT code as timeout', () => {

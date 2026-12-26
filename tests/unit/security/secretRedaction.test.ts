@@ -1,5 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import { redactSecrets, redactToolResultSecrets, sanitizeLogOutput, sanitizeLogValue } from '../../../src/host/security/secretRedaction';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { redactSecrets, redactToolResultSecrets, sanitizeBusinessValue, sanitizeLogOutput, sanitizeLogValue } from '../../../src/host/security/secretRedaction';
 import { sanitizeToolResultForHistory } from '../../../src/host/agent/messageHandling/converter';
 import type { ToolResult } from '../../../src/shared/contract';
 
@@ -94,6 +96,24 @@ describe('tool result 脱敏（transcript / 导出 / 事件流）', () => {
     note: 'MAX_TOKENS = 128000',
   }, null, 2);
 
+  it.each([undefined, 2])('masks a URL credential inside JSON without swallowing later fields (indent %s)', (indent) => {
+    const value = {
+      site: 'https://acme.test', email: 'ops@acme.test', link: 'https://acme.test/x?token=abcdef123456',
+      nested: ['https://user:hunter2secret@acme.test/y'], tailTotal: 1099,
+    };
+    const once = redactSecrets(JSON.stringify(value, null, indent));
+    expect(JSON.parse(once)).toEqual({
+      ...value, link: 'https://acme.test/x?token=***REDACTED***', nested: ['https://***REDACTED***@acme.test/y'],
+    });
+    // Masking the masked text again must not eat the closing quote either.
+    expect(redactSecrets(once)).toBe(once);
+  });
+
+  it('still masks a URL credential that itself contains a quote', () => {
+    expect(redactSecrets('https://user:hun"ter2@acme.test/x?password=ab"cdef&b=1'))
+      .toBe('https://***REDACTED***@acme.test/x?password=***REDACTED***&b=1');
+  });
+
   it('redactToolResultSecrets 脱敏 output/error 里的密钥，正常内容原样保留', () => {
     const result: ToolResult = {
       toolCallId: 'call-1',
@@ -181,6 +201,56 @@ describe('tool result 脱敏（transcript / 导出 / 事件流）', () => {
         output: 'run password=hunter2xyz\napiKey: options.apiKey,\n',
       };
       expect(redactToolResultSecrets(result)).toBe(result);
+    });
+  });
+
+  describe('business value vs audit redaction (sanitizeBusinessValue)', () => {
+    it('preserves verified numeric tokenCount while audit sanitizeLogValue keeps redacting it', () => {
+      const input = { tokenCount: 1234, totalTokens: 5678, passwordLength: 16 };
+      const business = sanitizeBusinessValue(input);
+      expect(business.value).toEqual(input);
+      expect(business.redacted).toBe(false);
+      expect(business.criticalRedacted).toBe(false);
+      expect(business.redactedScopes).toEqual([]);
+
+      // Audit path stays strictly redacted.
+      expect(sanitizeLogValue(input)).toEqual({
+        tokenCount: '***REDACTED***',
+        totalTokens: '***REDACTED***',
+        passwordLength: '***REDACTED***',
+      });
+    });
+
+    it('redacts synthetic secrets, non-numeric tokenCount strings, and flags critical masking with scope', () => {
+      const fakeKey = `sk-proj-${'z'.repeat(28)}`;
+      const sampleWorkspace = path.join(os.tmpdir(), 'example-workspace');
+      const res = sanitizeBusinessValue(
+        {
+          tokenCount: fakeKey,
+          note: `found ${fakeKey}`,
+          total: `Bearer ${'t'.repeat(24)}`,
+          secretValue: 1099,
+          pathText: path.join(sampleWorkspace, 'file.log'),
+        },
+        { hostPaths: [sampleWorkspace] },
+      );
+      expect(res.redacted).toBe(true);
+      expect(res.criticalRedacted).toBe(true);
+      expect(JSON.stringify(res.value)).not.toContain(fakeKey);
+      expect(JSON.stringify(res.value)).not.toContain(sampleWorkspace);
+      expect(res.redactedScopes).toEqual(expect.arrayContaining([
+        expect.objectContaining({ path: '$.tokenCount', reason: 'sensitive_key' }),
+        expect.objectContaining({ path: '$.note', reason: 'secret_pattern', critical: false }),
+        expect.objectContaining({ path: '$.total', reason: 'secret_pattern', critical: true }),
+        expect.objectContaining({ path: '$.secretValue', reason: 'sensitive_key', critical: true }),
+        expect.objectContaining({ path: '$.pathText', reason: 'host_path', critical: false }),
+      ]));
+    });
+
+    it('handles circular references safely in sanitizeLogValue', () => {
+      const cyclic: Record<string, unknown> = { ok: true };
+      cyclic.self = cyclic;
+      expect(sanitizeLogValue(cyclic)).toEqual({ ok: true, self: '[Circular]' });
     });
   });
 });

@@ -4,6 +4,8 @@ import * as path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { isDeliverableArtifact } from '../../../shared/contract/artifactRoleRegistry';
 import type { NormalizedToolArtifactMeta } from '../../../shared/contract/artifactBlob';
+import { isSubstituteOrProcessFileForRequest } from '../../agent/runtime/requestedOutputs';
+import type { RequestedOutputs } from '../../task/requestedOutputSlots';
 import { getBackgroundTaskLedger } from '../../task/backgroundTaskLedger';
 import { delegatedOriginalUserRequest, isDelegatedTaskPrompt } from './delegationGuidance';
 
@@ -321,6 +323,68 @@ export function normalizeBackgroundTaskReportText(
   return transformOutsideFencedCode(text, workingDirectory, true);
 }
 
+const HAN_RE = /\p{Script=Han}/u;
+
+function withoutFileName(text: string, name: string): string {
+  const stem = name.replace(/\.[A-Za-z0-9]{1,8}$/, '');
+  return text.split(name).join(' ').split(stem || name).join(' ');
+}
+
+/**
+ * A wake report reads in one language. The model sometimes writes the report in English and still labels a file link in
+ * Chinese (`[打开 notes.md](!open:notes.md)`): the system prompt says to localize labels and it picks the UI or
+ * saved-preference language. Wording in the wake notice lowers the rate but does not remove it (1 in 50 real runs).
+ * When nothing else in the reply is Chinese, relabel such a link with the file's own name, the form host-built links use.
+ * Chinese file names are left alone, and a reply that has Chinese prose is returned unchanged.
+ */
+export function relabelChineseFileLinksInNonChineseReply(text: string | undefined): string | undefined {
+  if (!text || !text.includes('](!') || !HAN_RE.test(text)) return text;
+  const parts = text.split(/(```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$))/g);
+  const links: Array<{ part: number; labelStart: number; labelEnd: number; label: string; name: string }> = [];
+  let prose = '';
+  parts.forEach((part, partIndex) => {
+    if (partIndex % 2 === 1) return;
+    let index = 0;
+    while (index < part.length) {
+      if (part[index] === '`') {
+        let ticks = 1;
+        while (part[index + ticks] === '`') ticks += 1;
+        const closeCode = part.indexOf('`'.repeat(ticks), index + ticks);
+        if (closeCode !== -1) {
+          index = closeCode + ticks;
+          continue;
+        }
+      }
+      if (part[index] === '[' && part[index - 1] !== '!') {
+        const closeBracket = part.slice(index + 1).search(/(?<!\\)[\]\n\r[]/) + index + 1;
+        if (closeBracket > index && part[closeBracket] === ']' && part[closeBracket + 1] === '(') {
+          const closeParen = findBalancedActionClose(part, closeBracket + 1);
+          const parsed = closeParen === undefined
+            ? null
+            : parseActionHref(part.slice(closeBracket + 2, closeParen).replace(/\\([()\\])/g, '$1'));
+          const name = parsed?.target?.trim().split(/[\\/]/).filter(Boolean).pop();
+          if (closeParen !== undefined && name) {
+            links.push({ part: partIndex, labelStart: index + 1, labelEnd: closeBracket, label: part.slice(index + 1, closeBracket), name });
+            index = closeParen + 1;
+            continue;
+          }
+        }
+      }
+      prose += part[index];
+      index += 1;
+    }
+    prose += '\n';
+  });
+  const proseWithoutNames = links.reduce((rest, link) => withoutFileName(rest, link.name), prose);
+  if (HAN_RE.test(proseWithoutNames) || !/[A-Za-z]{2}/.test(proseWithoutNames)) return text;
+  for (const link of links.reverse()) {
+    if (!HAN_RE.test(withoutFileName(plainTextFromMarkdownLabel(link.label), link.name))) continue;
+    const part = parts[link.part];
+    parts[link.part] = part.slice(0, link.labelStart) + escapeMarkdownLinkLabel(link.name) + part.slice(link.labelEnd);
+  }
+  return parts.join('');
+}
+
 /** Plain-text surfaces (240-char ledger summary, task_status output) never render markdown links, so strip all `!open`/`!preview` syntax. */
 export function stripInlineFileActionsForPlainText(text: string | undefined): string | undefined {
   return transformOutsideFencedCode(text, undefined, false);
@@ -374,16 +438,21 @@ export function syncBackgroundTaskScreenshotPolicy(
 
 export function collectBackgroundTaskDeliverables(
   artifacts: readonly NormalizedToolArtifactMeta[] | undefined,
-  task: { id?: string; prompt: string; options?: { browserShellDetourUserPrompt?: string } },
+  task: { id?: string; prompt: string; options?: { browserShellDetourUserPrompt?: string; requestedOutputs?: RequestedOutputs } },
 ): NormalizedToolArtifactMeta[] {
-  return filterBackgroundTaskDeliverables(artifacts, shouldKeepBackgroundTaskScreenshots(task));
+  return filterBackgroundTaskDeliverables(
+    artifacts,
+    shouldKeepBackgroundTaskScreenshots(task),
+    extractOriginalUserRequest(task),
+    task.options?.requestedOutputs,
+  );
 }
 
 export function prepareSettledBackgroundTaskReport(
   task: {
     id: string;
     prompt: string;
-    options?: { browserShellDetourUserPrompt?: string };
+    options?: { browserShellDetourUserPrompt?: string; requestedOutputs?: RequestedOutputs };
     workspaceScope?: { primaryRoot?: string };
     rawDetail?: string;
     conclusion?: string;
@@ -486,12 +555,22 @@ function filterBackgroundTaskDeliverables<
     path?: string;
     metadata?: Record<string, unknown>;
   },
->(artifacts: readonly T[] | undefined, keepScreenshots: boolean): T[] {
+>(
+  artifacts: readonly T[] | undefined,
+  keepScreenshots: boolean,
+  originalUserRequest?: string,
+  requestedOutputs?: RequestedOutputs,
+): T[] {
   if (!artifacts?.length) return [];
-  const adjusted = keepScreenshots
-    ? artifacts
-    : artifacts.map((artifact) => (
-        isBrowserOrComputerScreenshotArtifact(artifact) ? { ...artifact, role: 'material' } : artifact
-      ));
+  const adjusted = artifacts.map((artifact) => {
+    if (!keepScreenshots && isBrowserOrComputerScreenshotArtifact(artifact)) {
+      return { ...artifact, role: 'material' };
+    }
+    const fileRef = artifact.path || artifact.name || artifact.label;
+    if (fileRef && isSubstituteOrProcessFileForRequest(fileRef, originalUserRequest, requestedOutputs)) {
+      return { ...artifact, role: 'material' };
+    }
+    return artifact;
+  });
   return adjusted.filter((artifact) => isDeliverableArtifact(artifact));
 }

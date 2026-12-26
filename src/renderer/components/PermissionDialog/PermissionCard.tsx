@@ -11,6 +11,7 @@ import { Button as SendButton } from '../primitives';
 // ============================================================================
 
 import { formatApprovalCommand, formatApprovalText } from './approvalText';
+import { mailboxWaitReplyCopy } from '@shared/i18n/mailboxWaitReply';
 import { redactCredentialText } from '@shared/security/secretPatterns';
 import { catalogConnectorDisplayName } from '@shared/utils/catalogConnectorToolLabel';
 import React, { useCallback, useEffect, useRef, useState } from 'react';
@@ -21,6 +22,7 @@ import { usePermissionStore, type PermissionRequestForMemory } from '../../store
 import { DecisionCard, isEditableTarget, type DecisionOption } from '../DecisionCard';
 import { Button } from '../primitives/Button';
 import { MediaPriceNotice, RequestDetails } from './RequestDetails';
+import { ConnectorWriteTargetFace, ConnectorWriteTargetMore } from './ConnectorWriteTargetView';
 import { OutboundMaskNotice } from './OutboundMaskNotice';
 import { UserRequestQuote, scheduledTaskOriginName } from './UserRequestQuote';
 import type { PermissionRequest, ApprovalLevel } from './types';
@@ -28,6 +30,7 @@ import type { PermissionRequest as ContractPermissionRequest, PermissionResponse
 import { isEditableTool, PermissionRequestReason } from '@shared/contract';
 import { IPC_CHANNELS } from '@shared/ipc';
 import { describeApproval } from './describeApproval';
+import { connectorWriteTargetCopy } from '../../i18n/connectorWriteTarget';
 import { fullAccessReasonText } from '../../i18n/decisionCard';
 import { useI18n } from '../../hooks/useI18n';
 import { useActivationClickGuard } from '../../hooks/useActivationClickGuard';
@@ -301,7 +304,7 @@ export function PermissionCard({
         if (!requestOverride) {
           setPendingPermissionRequest(requestSnapshot, requestSessionId);
         }
-        toast.error('审批响应发送失败，请重试');
+        toast.error(t.chatIo.approvalResponseFailed);
       }
     },
     [
@@ -411,7 +414,7 @@ export function PermissionCard({
   const requesterLine = memberLabel ? p.requestedBy.replace('{name}', () => memberLabel)
     : role && role !== 'background'
     ? p.requestedBy.replace('{name}', agentNodeLabel({ role }, t.agentRoleLabels))
-    : backgroundTitle && described.kind !== 'shell'
+    : backgroundTitle && described.kind !== 'shell' && request.tool !== 'screenshot.analyze'
       ? p.requestedByBackgroundTask.replace('{title}', () => backgroundTitle)
       : backgroundTitle || request.backgroundLane
         ? p.requestedByBackgroundTaskGeneric
@@ -544,6 +547,11 @@ export function PermissionCard({
     // 长期记住的是这个连接器的所有只读工具，范围要写在卡面上。
     : allowLevel === 'always' && connector?.access === 'read' ? p.connectorReadScope.replace('{connector}', connectorName)
     : quietFace && FACE_CONSEQUENCE_KINDS.has(described.kind) ? described.consequence : undefined;
+  const writeTarget = request.details.connectorWriteTarget;
+  // 写入的「始终允许」按工具记、不按文件记：卡上刚写了 A1，不说清范围就会被当成只管 A1。
+  const writeScope = allowLevel === 'always' && connector?.access === 'write' && !request.details.standingGrantTarget
+    ? connectorWriteTargetCopy[language].alwaysScope.replace('{connector}', connectorName)
+    : undefined;
   const purpose = described.kind === 'shell' && !sandboxEscalation ? commandPurpose(request) : undefined;
   const showDangerBadge = safeDefaultDeny && (!quietFace || (request !== null && isHighRiskCommandRequest(request)));
   const headerEnd = showDangerBadge || pendingHeaderEnd ? (
@@ -672,9 +680,15 @@ export function PermissionCard({
       faceContent={<>
         {/* 只说明自动任务 / 专家首见这类来源；用户自己发起的步骤不引用原话，也不标成自动任务。 */}
         {(editable || !request.details.userRequest) && <UserRequestQuote pathContext={pathContext} details={{ ...request.details, userRequest: undefined }} labels={p} />}
+        {writeTarget && <ConnectorWriteTargetFace target={writeTarget} />}
         {/* 价格紧跟问句，先看到张数和总价再决定批不批 */}
         <MediaPriceNotice request={displayRequest} />
         {fullAccessReason && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="permission-reason">{formatApprovalText(fullAccessReason, pathContext)}</p>}
+        {request.tool === 'mail_send' && request.rawArgs?.waitForReply === true && (
+          <p className="text-xs leading-5 text-muted-foreground" data-testid="mailbox-wait-approval">
+            {mailboxWaitReplyCopy[language === 'en' ? 'en' : 'zh'].approval}
+          </p>
+        )}
         {canCheckName && (
           <Button
             type="button"
@@ -692,10 +706,12 @@ export function PermissionCard({
         )}
         {purpose && !faceConsequence && <p className="text-xs text-badge-warning">{p.checkCommand}</p>}
         {faceConsequence && <p className="whitespace-pre-line break-words text-xs leading-5 text-zinc-400" data-testid="permission-consequence">{formatApprovalText(faceConsequence, pathContext)}</p>}
+        {writeScope && <p className="break-words text-xs leading-5 text-zinc-400" data-testid="connector-write-scope">{writeScope}</p>}
         {request.details.approvedBeforeRestart === true && <OutboundMaskNotice message={w.approvedBeforeRestartNote} testId="approved-before-restart-notice" />}
       </>}
       details={read ? undefined :
         <>
+          {writeTarget && <ConnectorWriteTargetMore target={writeTarget} />}
           {request.details.outboundMasked === true && <OutboundMaskNotice message={w.outboundMaskedNote} />}
           {sandboxPath ? (
             <p
@@ -712,7 +728,7 @@ export function PermissionCard({
             </p>
           )}
           {/* 停车审批参数预览（host 已脱敏 + 截断）：一眼看清这步要干什么，缺省或 RequestDetails 已展示同源字段时不重复渲染 */}
-          {described.kind !== 'session_task' && request.argsPreview && !hasDetailFields && !question.includes(request.argsPreview) && (
+          {described.kind !== 'session_task' && !writeTarget && request.argsPreview && !hasDetailFields && !question.includes(request.argsPreview) && (
             <div className="rounded-lg bg-zinc-900/60 px-2.5 py-1.5" data-testid="permission-args-preview">
               <p className="break-all text-xs leading-5 text-zinc-300">{request.type === 'command' || request.type === 'dangerous_command'
                 ? formatApprovalCommand(request.argsPreview, pathContext)

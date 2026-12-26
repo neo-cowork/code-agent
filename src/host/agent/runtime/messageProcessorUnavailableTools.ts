@@ -158,7 +158,7 @@ export async function handleUnavailableToolCalls(
       };
       await contextAssembly.addAndPersistMessage(toolMsg);
       ctx.onEvent({ type: 'message', data: toolMsg });
-      const sanitizedRecovery = sanitizeToolResultsForHistoryWithCalls(recoveryResults, toolCalls);
+      const sanitizedRecovery = sanitizeToolResultsForHistoryWithCalls(recoveryResults, toolCalls, ctx.sessionId);
       sanitizedRecovery.forEach((result) => {
         ctx.onEvent({
           type: 'tool_call_end',
@@ -273,7 +273,7 @@ export async function handleUnavailableToolCalls(
     toolResults: syntheticResults,
   };
   await contextAssembly.addAndPersistMessage(toolMsg);
-  const sanitizedResults = sanitizeToolResultsForHistoryWithCalls(syntheticResults, toolCalls);
+  const sanitizedResults = sanitizeToolResultsForHistoryWithCalls(syntheticResults, toolCalls, ctx.sessionId);
   ctx.onEvent({ type: 'message', data: toolMsg });
   sanitizedResults.forEach((result) => {
     ctx.onEvent({

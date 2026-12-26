@@ -8,6 +8,7 @@
 
 import { HostReasonCode, type Message, type ToolCall } from '../../../shared/contract';
 import type { GoalGateVerdict } from '../../../shared/contract/agent';
+import { isToolResultEcho } from '../../../shared/toolResultEcho';
 import type { ModelResponse } from '../loopTypes';
 import type { RuntimeContext } from './runtimeContext';
 import type { ContextAssembly } from './contextAssembly';
@@ -17,7 +18,7 @@ import { runReviewGate } from '../goalReviewGate';
 import { runGoalEvidenceGate } from './goalEvidenceGate';
 import { goalTokensUsedWithSwarm } from './swarmGoalIntegration';
 import { emitGoalAbort } from './goalAbort';
-import { userFacingMessage } from './narrationSuppression';
+import { isEnglishNarrationForZh, userFacingMessage } from './narrationSuppression';
 import {
   buildVerificationCard,
   buildNotRunVerificationEvidence,
@@ -183,10 +184,18 @@ export async function handleGoalCompletionGate(
   const rawSummary = completionCall.arguments?.summary;
   const summary = typeof rawSummary === 'string' ? rawSummary : '';
   ctx.goalMode.requestCompletion(summary);
+  ctx.goalMode.recordToolAttempts(toolCalls);
+
+  const rawTurnText = typeof contextAssembly.stripInternalFormatMimicry === 'function'
+    ? contextAssembly.stripInternalFormatMimicry(response?.content || '').trim()
+    : (response?.content || '').trim();
+  const visibleTurnText = ctx.historyVisibility !== 'meta' && !isToolResultEcho(rawTurnText)
+    && !isEnglishNarrationForZh(rawTurnText, ctx.turn?.runUserPrompt ?? '', true)
+    ? rawTurnText : '';
 
   // 闸0（公开证据自证核验，maka self-check gate 借鉴）：零 LLM 成本的程序化前置闸。
   // 产物文件存在性 + 命令真实执行过；不足则有界打回，预算用尽放行进闸1/闸2。
-  const evidenceVerdict = runGoalEvidenceGate(ctx, completionCall);
+  const evidenceVerdict = runGoalEvidenceGate(ctx, completionCall, visibleTurnText);
   ctx.turnTrace?.record('goal_evidence_gate', {
     verdict: evidenceVerdict.verdict,
     reason: evidenceVerdict.reason,
@@ -415,8 +424,9 @@ export async function handleGoalCompletionGate(
   // 闸2（软评审）：闸1 pass/跳过后，若契约带 reviewCondition，派 Reviewer 子代理（强模型）
   // 评无法落退出码的软条件。fail → 注理由 + continue 让模型继续改。
   if (reviewCondition) {
+    const visibleReply = evidenceVerdict.visibleReply;
     const outputs = collectSuccessfulOutputs(ctx);
-    const verifiedBrowserRecords = collectVerifiedBrowserRecords(ctx, outputs);
+    const verifiedBrowserRecords = visibleReply ? [] : collectVerifiedBrowserRecords(ctx, outputs);
     const verifiedRecallRecords = collectVerifiedRecallRecords(ctx, outputs);
     const review = await runReviewGate(reviewCondition, ctx.goalMode.getGoal(), {
       workingDirectory: ctx.workingDirectory,
@@ -425,7 +435,9 @@ export async function handleGoalCompletionGate(
       hookManager: ctx.hookManager,
       // 可用性降级链：powerful tier 没配 key 时，闸2 降级用主 run 的模型
       parentModelConfig: ctx.modelConfig,
-      candidateAnswer: buildCandidateAnswer(ctx, summary, response?.content, verifiedRecallRecords.length > 0),
+      ...(visibleReply
+        ? { replyEvidence: { messages: visibleReply, claimedSummary: summary, quotedReplies: evidenceVerdict.quotedReplies, lookupCommands: ctx.goalMode.getLookupCommands() } }
+        : { candidateAnswer: buildCandidateAnswer(ctx, summary, response?.content, verifiedRecallRecords.length > 0) }),
       ...(verifiedRecallRecords.length ? { verifiedRecallRecords } : {}),
       ...(verifiedBrowserRecords.length > 0 ? { verifiedBrowserRecords } : {}),
     });
@@ -532,6 +544,7 @@ export async function handleGoalCompletionGate(
             '<goal-review-failed>',
             `软评审条件未通过：${reviewCondition}`,
             `修复机会 ${attempt}/${GOAL_MODE.GATE_REPAIR_MAX_ATTEMPTS}：请根据下面的评审意见继续改进，改好后再调 attempt_completion；修复机会用尽后将按当前评审结果收尾。`,
+            ...(visibleReply ? ['评审只看用户在聊天里能看到的正文，summary 和思考都不算。这一轮先不调用工具，直接在聊天正文里写出缺少的内容；写完后系统会让你继续，那时再调 attempt_completion。'] : []),
             '--- 评审意见（截断）---',
             review.reason,
             '</goal-review-failed>',
@@ -585,11 +598,18 @@ export async function handleGoalCompletionGate(
   // 闸1（或跳过）+ 闸2（或跳过）全过 → 达成。终态已被占住则不注入第二份完成摘要。
   if (!ctx.goalMode.markMet()) return 'break';
   if (response && typeof contextAssembly.addAndPersistMessage === 'function') {
-    const rawTurnText = typeof contextAssembly.stripInternalFormatMimicry === 'function'
-      ? contextAssembly.stripInternalFormatMimicry(response.content || '')
-      : (response.content || '');
-    const lastMessage = (ctx.messages || [])[(ctx.messages || []).length - 1];
-    const finalContent = rawTurnText.trim() || (lastMessage?.role !== 'assistant' ? summary.trim() : '');
+    const lastMessage = (ctx.messages || []).at(-1);
+    const repeatsReply = Boolean(evidenceVerdict.visibleReply && visibleTurnText
+      && ctx.goalMode.getReplyEvidence()?.at(-1) === visibleTurnText);
+    const turnId = ctx.turn?.currentTurnId;
+    // The repeat is never saved, but it has already streamed into the chat. Take it back.
+    if (repeatsReply && turnId) ctx.onEvent({
+      type: 'message_delta',
+      data: { role: 'assistant', path: 'content', op: 'replace', text: '', turnId, messageId: turnId, deltaSeq: ctx.turn.nextMessageDeltaSeq() },
+    });
+    const finalContent = evidenceVerdict.visibleReply
+      ? (repeatsReply ? '' : visibleTurnText)
+      : rawTurnText || (lastMessage?.role !== 'assistant' ? summary.trim() : '');
     if (finalContent) {
       const finalAssistantMessage: Message = {
         id: typeof contextAssembly.generateId === 'function' ? contextAssembly.generateId() : `goal-final-${Date.now()}`,

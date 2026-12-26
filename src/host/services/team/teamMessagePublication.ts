@@ -33,13 +33,17 @@ async function saveAssistantMessage(sessionId: string, content: string, metadata
 }
 
 /** Save text to the library, then confirm the saved file opens with exactly that text. */
-export function archiveReadable(entry: Parameters<ReturnType<typeof getLibraryService>['archiveText']>[0]): boolean {
+export function archiveReadable(entry: Parameters<ReturnType<typeof getLibraryService>['archiveText']>[0],
+  onVerified?: (itemId: string) => void): boolean {
   let stage = 'archive';
   let reason = 'content_changed';
   try {
     const item = getLibraryService().archiveText(entry);
     stage = 'reopen';
-    if (readFileSync(item.pathOrUri).equals(Buffer.from(entry.text))) return true;
+    if (readFileSync(item.pathOrUri).equals(Buffer.from(entry.text))) {
+      onVerified?.(item.id);
+      return true;
+    }
   } catch (error) {
     // The message can carry a full path, so keep only the code or the error type.
     reason = (error as NodeJS.ErrnoException | undefined)?.code ?? (error instanceof Error ? error.name : 'unknown');

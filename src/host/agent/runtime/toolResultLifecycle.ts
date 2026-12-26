@@ -1,3 +1,17 @@
+import { MAILBOX_SEND_UNCONFIRMED_CODE, SCRIPT_RUNTIME } from '../../../shared/constants';
+import { INTERACTIVE_SCRIPT } from '../../../shared/constants/interactiveScript';
+import { archiveAndCompressProgramOutcome, buildProgramOutcome, type ProgramEvidenceSnapshot } from '../scriptRuntime/programOutcome';
+import type { ProgramOutcome } from '../../protocol/tools';
+import { rewriteBusinessStrings } from '../../security/secretRedaction';
+import { resolveArchivePermissionScope, resolveArchivePrincipal } from '../../utils/toolResultSpill';
+import {
+  addRewriteScopes,
+  compressProgramOutcomeToBudget,
+  isProgramOutcome,
+  recordCancelledProgramOutcome,
+  utf8Bytes,
+} from '../scriptRuntime/programOutcomePure';
+import { peekEnvBlockedNote } from './envBlockedNotes';
 import type { HookManager } from '../../hooks/hookManager';
 import { trimIdentifierArgs } from '../../tools/trimIdentifierArgs';
 import { getSearchToReadPreflightBlock } from './toolPreflightGuards';
@@ -162,7 +176,7 @@ async function governToolContent(
   contextAssembly: ContextAssembly | undefined,
   name: string,
   toolResult: ToolExecutionResult,
-  rewritten = false,
+  { rewritten = false, untrustedOutputText }: { rewritten?: boolean; untrustedOutputText?: string } = {},
 ): Promise<boolean> {
   const canonicalName = canonicalToolName(name);
   const untrustedContentPolicy = getUntrustedContentPolicy(name);
@@ -223,7 +237,8 @@ async function governToolContent(
         try {
           const jevScan = await scanWithJevInjection(
             canonicalName,
-            toolResult.output,
+            // Only the executor knows which parts of a hand-back receipt came from the window.
+            untrustedOutputText ?? toolResult.output,
             undefined,
             ctx?.control.runAbortController?.signal,
           );
@@ -295,7 +310,23 @@ export async function handleToolResultBookkeeping({
   }
 
   const canonicalName = canonicalToolName(toolCall.name);
-  const isExternalData = await governToolContent(ctx, contextAssembly, toolCall.name, toolResult);
+  if (canonicalName === 'mail_send' && toolResult.metadata?.mailboxWaitRequested === true) {
+    const { registerApprovedMailboxWait } = await import('../../services/mailboxWaitReply/registerWait');
+    // A stop can land after the engine's own check. A run parked on the environment is also marked cancelled, but it resumes.
+    if (!ctx.control.isCancelled || peekEnvBlockedNote(ctx.runId)) await registerApprovedMailboxWait({
+      sessionId: ctx.sessionId,
+      runId: ctx.runId,
+      turnId: ctx.turn.currentTurnId,
+      sourceMessageId: ctx.messages.findLast((message) => message.role === 'user')?.id,
+      result: toolResult,
+    });
+  }
+  if (canonicalName === 'mail_send' && toolResult.metadata?.mailboxWaitOutcomeUncertain === true) {
+    ctx.control.forceFinalResponse(MAILBOX_SEND_UNCONFIRMED_CODE);
+  }
+  const isExternalData = await governToolContent(ctx, contextAssembly, toolCall.name, toolResult, {
+    untrustedOutputText: normalizedResult.untrustedOutputText,
+  });
 
   if (isExternalData && normalizedResult.success && !ctx.nudgeManager?.isExplicitBoundedPollingActive?.()) {
     const externalDataCallCount = ctx.control.incrementExternalDataCalls();
@@ -478,7 +509,7 @@ export class SessionToolLifecycle {
       return { success: false, error: 'POST_TOOL_HOOK_REJECTED', metadata };
     }
     const result = { success: true, output: hook.modifiedOutput, metadata };
-    await governToolContent(this.ctx, this.assembly, call.name, result, true);
+    await governToolContent(this.ctx, this.assembly, call.name, result, { rewritten: true });
     if (!result.success || detectStructuredToolFailure(result.output)) {
       return { success: false, error: 'POST_TOOL_HOOK_REJECTED', metadata };
     }
@@ -498,7 +529,11 @@ export class SessionToolLifecycle {
     }
   }
 
-  async nested(call: Call, dispatch: (args: Call['arguments']) => Promise<ToolExecutionResult>): Promise<ToolExecutionResult> {
+  async nested(
+    call: Call,
+    dispatch: (args: Call['arguments']) => Promise<ToolExecutionResult>,
+    onGoverned?: (metadata?: Record<string, unknown>) => void,
+  ): Promise<ToolExecutionResult> {
     const pre = await this.before(call);
     if (pre.error) return { success: false, error: pre.error };
     const finalCall = { name: call.name, arguments: trimIdentifierArgs(pre.args, { includeCommand: true }) };
@@ -509,6 +544,7 @@ export class SessionToolLifecycle {
     const checked: ToolExecutionResult = failure ? { success: false, error: failure } : { ...raw };
     await governToolContent(this.ctx, this.assembly, call.name, checked);
     const final = await this.after(finalCall, checked, raw.result);
+    onGoverned?.(final.metadata);
     await this.planAfter(finalCall, { success: final.success, output: final.output, error: final.error });
     if (!final.success) return { success: false, error: final.error ?? 'TOOL_RESULT_BLOCKED' };
     // Preserve workflow's typed value only if governance left its representation intact.
@@ -518,4 +554,190 @@ export class SessionToolLifecycle {
     }
     return { success: true, result: raw.result };
   }
+}
+
+function programBudgetBytes(outcome: ProgramOutcome, metadata?: Record<string, unknown>): number {
+  const program = metadata?.program as { remainingOutputBytes?: number } | undefined;
+  return outcome.previewMeta?.budgetBytes ?? program?.remainingOutputBytes ?? INTERACTIVE_SCRIPT.outputBytes;
+}
+
+/**
+ * Rebuild an outcome whose content must not reach the model. Fields are listed, not spread:
+ * a preview carries statistics, scope paths and an archive reference taken from the withheld value.
+ */
+function withholdProgramOutcome(
+  base: ProgramOutcome,
+  status: 'failed' | 'cancelled',
+  errorCode: string,
+  metadata?: Record<string, unknown>,
+): ProgramOutcome {
+  const outcome: ProgramOutcome = {
+    kind: base.kind,
+    version: base.version,
+    status,
+    delivery: 'unavailable',
+    redacted: base.redacted,
+    untrusted: status === 'failed' || base.untrusted,
+    errorCode,
+    evidence: { ...base.evidence, unresolved: [...new Set([...base.evidence.unresolved, errorCode])] },
+  };
+  const budget = programBudgetBytes(base, metadata);
+  return utf8Bytes(outcome) > Math.max(budget, INTERACTIVE_SCRIPT.minEnvelopeBytes)
+    ? compressProgramOutcomeToBudget(outcome, budget)
+    : outcome;
+}
+
+/**
+ * Reconcile host-issued ProgramOutcome after content governance (`governToolContent`)
+ * and `PostToolUse` hooks settle. Conservatively merges untrusted taint, propagates
+ * non-blocking InputSanitizer string rewrites (e.g. stripped control tokens / nonces)
+ * into `programOutcome.value` and `previewMeta.summaryStats`, and downgrades
+ * sanitizer/hook blocks to `status: 'failed', delivery: 'unavailable'`.
+ */
+export function reconcileProgramOutcomeAfterLifecycle(
+  toolCall: Pick<ToolCall, 'name'>,
+  result: ToolResult,
+  ctx: Pick<RuntimeContext, 'sessionId' | 'agentId' | 'channelGuest' | 'workspaceScope' | 'workingDirectory' | 'toolScope'>,
+): ToolResult {
+  const isProgram = toolCall.name.trim().toLowerCase() === SCRIPT_RUNTIME.PROGRAMMATIC_PARENT;
+  const existing = result.metadata?.programOutcome;
+  if (!isProgram && !isProgramOutcome(existing)) return result;
+
+  const evidence = result.metadata?.programEvidence as ProgramEvidenceSnapshot | undefined;
+  const base = isProgramOutcome(existing)
+    ? existing
+    : buildProgramOutcome({
+        ok: result.success,
+        rawValue: undefined,
+        errorCode: typeof result.metadata?.code === 'string' ? result.metadata.code : result.error,
+        settled: true,
+        cancelled: false,
+        evidence,
+      });
+
+  const mergedUntrusted = base.untrusted || result.metadata?.memoryTainted === true;
+  const blockedByLifecycle = !result.success && (
+    base.status === 'complete'
+    || base.status === 'partial'
+    || (base.status === 'unknown' && base.delivery !== 'unavailable')
+    || result.error === 'POST_TOOL_HOOK_REJECTED'
+    || (typeof result.output === 'string' && result.output.startsWith('[BLOCKED]'))
+  );
+
+  if (blockedByLifecycle) {
+    const errorCode = result.error === 'POST_TOOL_HOOK_REJECTED'
+      ? 'POST_TOOL_HOOK_REJECTED'
+      : 'CONTENT_BLOCKED';
+    const updated = withholdProgramOutcome(base, 'failed', errorCode, result.metadata);
+    return {
+      ...result,
+      success: false,
+      output: undefined,
+      error: result.error ?? errorCode,
+      metadata: {
+        ...result.metadata,
+        memoryTainted: true,
+        programOutcome: updated,
+      },
+    };
+  }
+
+  let updatedValue = base.value;
+  let updatedPreviewMeta = base.previewMeta;
+  type Scope = NonNullable<ProgramOutcome['redactedScopes']>[number];
+  const rewrites = new Map<string, Scope>();
+  let priorScopes = base.redactedScopes;
+  if (result.success) {
+    const canonicalName = canonicalToolName(toolCall.name);
+    const sanitizer = getInputSanitizer();
+    const cleanString = (text: string) => sanitizer.sanitize(text, canonicalName, { scope: 'lenient' }).sanitized;
+    const record = (path: string, critical: boolean) => {
+      rewrites.set(path, { path, reason: 'input_sanitizer', critical: critical || rewrites.get(path)?.critical === true });
+    };
+    updatedValue = rewriteBusinessStrings(base.value, cleanString, record, '$', true);
+    if (base.previewMeta?.summaryStats) {
+      let summaryTailKey: string | undefined;
+      const summaryStats = rewriteBusinessStrings(
+        base.previewMeta.summaryStats, cleanString, record, '$.previewMeta.summaryStats', false,
+        (key, finalKey) => { if (key === base.previewMeta?.summaryTailKey) summaryTailKey = finalKey; },
+      ) as Record<string, number | string | boolean>;
+      updatedPreviewMeta = { ...base.previewMeta, summaryStats, summaryTailKey };
+    }
+    priorScopes = priorScopes?.map((scope) => {
+      const path = cleanString(scope.path);
+      if (path !== scope.path) record(path, scope.critical);
+      return { ...scope, path };
+    });
+  }
+
+  if (mergedUntrusted !== base.untrusted || rewrites.size > 0) {
+    let updated = addRewriteScopes({
+      ...base,
+      ...(updatedValue !== undefined ? { value: updatedValue } : {}),
+      ...(updatedPreviewMeta ? { previewMeta: updatedPreviewMeta } : {}),
+      ...(priorScopes ? { redactedScopes: priorScopes } : {}),
+      untrusted: mergedUntrusted,
+    }, [...rewrites.values()]);
+    let previewMeta = updated.previewMeta;
+    if (previewMeta) {
+      // Updating the length field itself can change the serialized byte count.
+      let deliveredBytes = utf8Bytes(updated);
+      while (deliveredBytes !== previewMeta.deliveredBytes) {
+        previewMeta = { ...previewMeta, deliveredBytes };
+        updated = { ...updated, previewMeta };
+        deliveredBytes = utf8Bytes(updated);
+      }
+    }
+    const budget = programBudgetBytes(updated, result.metadata);
+    if (utf8Bytes(updated) > Math.max(budget, INTERACTIVE_SCRIPT.minEnvelopeBytes)) {
+      updated = archiveAndCompressProgramOutcome(updated, budget, {
+        scope: {
+          sessionId: ctx.sessionId,
+          principalId: resolveArchivePrincipal(ctx),
+          workspace: ctx.workspaceScope?.primaryRoot ?? ctx.workingDirectory,
+          permissionScope: resolveArchivePermissionScope(ctx),
+        },
+        toolCallId: result.toolCallId,
+      });
+    }
+    return {
+      ...result,
+      metadata: {
+        ...result.metadata,
+        ...(mergedUntrusted ? { memoryTainted: true } : {}),
+        ...(updated.redacted ? { redacted: true } : {}),
+        programOutcome: updated,
+      },
+    };
+  }
+
+  return result;
+}
+
+/** Attach a host-issued cancelled ProgramOutcome when a run aborts during run_code. */
+export function attachCancelledProgramOutcome(
+  cancelledResult: ToolResult,
+  rawExecutionResult?: Pick<ToolExecutionResult, 'metadata'>,
+  sessionId?: string,
+): ToolResult {
+  const existing = rawExecutionResult?.metadata?.programOutcome;
+  const evidence = rawExecutionResult?.metadata?.programEvidence as ProgramEvidenceSnapshot | undefined;
+  const programOutcome = isProgramOutcome(existing)
+    ? withholdProgramOutcome(existing, 'cancelled', existing.errorCode ?? 'CANCELLED', rawExecutionResult?.metadata)
+    : buildProgramOutcome({
+        ok: false,
+        errorCode: 'CANCELLED',
+        terminal: 'STOPPED',
+        settled: true,
+        cancelled: true,
+        evidence,
+      });
+  cancelledResult.metadata = {
+    ...cancelledResult.metadata,
+    ...(evidence ? { programEvidence: evidence } : {}),
+    programOutcome,
+    ...(programOutcome.untrusted ? { memoryTainted: true } : {}),
+  };
+  recordCancelledProgramOutcome(cancelledResult.toolCallId, programOutcome, sessionId);
+  return cancelledResult;
 }

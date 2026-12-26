@@ -28,6 +28,7 @@ describe('toPlainTaskGoal', () => {
       '在 Neo 应用自带的浏览器面板中打开这个本地页面：http://127.0.0.1:62450/'],
     ['Open http://127.0.0.1:8000/ in the built-in browser panel (builtin.browserControl, Playwright) and leave it for the user. Do not run `open -a` or osascript.',
       'Open http://127.0.0.1:8000/ in the built-in browser panel and leave it for the user.'],
+    ['请用 ReadDocument/read_pdf 直接读取这份 PDF。整理这份合同的要点。', '整理这份合同的要点。'],
   ])('keeps only the objective sentence of a model-to-model brief', (brief, goal) => {
     expect(toPlainTaskGoal(brief)).toBe(goal);
     for (const term of INTERNAL) expect(toPlainTaskGoal(brief)).not.toContain(term);
@@ -44,6 +45,12 @@ describe('toPlainTaskGoal', () => {
     expect(toPlainTaskGoal('不要执行 open -a "Google Chrome"，也不要用 osascript。')).toBe('');
     expect(toPlainTaskGoal('用 osascript 打开 Chrome 再访问 http://example.test/')).toBe('');
     expect(toPlainTaskGoal('```bash\nopen -a "Google Chrome"\n```')).toBe('');
+  });
+
+  it('shortens upload paths before the goal length limit can split the directory ID', () => {
+    const upload = `/home/example/${'workspace/'.repeat(7)}.code-agent/uploads/882bb2d8-eef2-48f5-9b3c-a57c02027a6f`;
+    expect(toPlainTaskGoal(`请阅读这份合同 PDF：${upload}/合同/合同.pdf 。整理要点。`))
+      .toBe('请阅读这份合同 PDF：合同.pdf。');
   });
 
   it('caps the goal to one short line', () => {

@@ -28,6 +28,7 @@ import { delegatedTaskGoal } from '../../../utils/delegatedTaskGoal';
 import { toolScreenshotDisplayName } from '../../../utils/toolScreenshotLabel';
 import { useI18n, type Language } from '../../../hooks/useI18n';
 import { agentNodeLabel, agentRoleLabel, backgroundTaskLabel } from '../../../utils/agentRoleLabel';
+import { teamProgress } from '../../../utils/teamProgress';
 import { agentOutputAfterFailure, backgroundTaskFailureCopy } from '../../../utils/agentFailureCopy';
 import { isStandaloneSpawnTrace } from '../../../utils/agentNodeLifecycle';
 import { humanizeToolStep } from '../../../utils/humanizeToolStep';
@@ -46,6 +47,7 @@ import {
 } from '../../../utils/agentActivity';
 import { GuiTakeoverDisclosureRows } from '../GuiTakeoverDisclosureRows';
 import { Badge } from '../../primitives/Badge';
+import { humanizeInternalText } from '@shared/humanizeInternalText';
 import { keepMarkdownImageLabels } from '../chat/MessageBubble/messageContentParts';
 import { MemberOutputMarkdown } from './MemberOutputMarkdown';
 import { RoleInitialAvatar } from './RoleInitialAvatar';
@@ -71,9 +73,27 @@ function stepRender(outcome: ToolStepOutcome | undefined, isBash: boolean): Step
   return ['completed', undefined];
 }
 
-function bashStepLabel(step: BashStep, t: Translations): string {
-  const [status, renderContext] = stepRender(step.notRun ? 'notRun' : step.failed ? 'failed' : undefined, true);
-  return humanizeToolStep('Bash', { command: step.command, description: step.description }, t, undefined, status, undefined, renderContext);
+function bashStepLabel(
+  step: BashStep,
+  t: Translations,
+  options: { working?: boolean; pendingApproval?: boolean } = {},
+): string {
+  const status: ToolStepStatus = options.pendingApproval
+    ? 'pending-approval'
+    : step.failed
+      ? 'failed'
+      : options.working && !step.notRun && !step.succeeded
+        ? 'running'
+        : 'completed';
+  return humanizeToolStep(
+    'Bash',
+    { command: step.command, description: step.description },
+    t,
+    undefined,
+    status,
+    undefined,
+    step.notRun ? { skipped: true } : undefined,
+  );
 }
 
 /**
@@ -261,6 +281,8 @@ const StopMemberButton: React.FC<{
 
 export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({ sessionId }) => {
   const { t, language } = useI18n();
+  const displayTaskText = (value: string) =>
+    humanizeInternalText(keepMarkdownImageLabels(value), language === 'en' ? 'en' : 'zh').text;
   const text = t.expert.workRecord;
   const memberText = t.expert.memberBar;
   const viewingMemberId = useMemberViewStore((state) => state.viewingMemberId);
@@ -313,11 +335,12 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
   // 只有旧快照没有 toolSteps 时才按工具名回退。已淘汰的结局不从 tools 补回。
   const recentActions = useMemo(() => {
     const snapshot = liveContextSnapshot ?? agent?.contextSnapshot;
+    const memberWorking = member?.status === 'running';
     // 去重后的 tools 会把多条 Bash 折成一个名字；每次 Bash 的 description 随快照带来，
     // 逐条过 humanizeToolStep 的描述过滤（命令样/错语种退通用文案），连续命令才分得清。
     const bashRows = [...(snapshot?.bashSteps ?? [])].reverse().map((step, index) => ({
       key: `Bash-step-${index}`,
-      label: bashStepLabel(step, t),
+      label: bashStepLabel(step, t, { working: memberWorking }),
     }));
     const runs = outcomeRuns(snapshot?.toolSteps);
     const toolRow = (tool: string, key: string, outcome: ToolStepOutcome | undefined) => {
@@ -330,7 +353,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
         ? bashRows
         : (runs.get(tool) ?? [undefined]).map((outcome, run) => toolRow(tool, `${tool}-${index}-${run}`, outcome))
     ));
-  }, [liveContextSnapshot, agent?.contextSnapshot, t]);
+  }, [liveContextSnapshot, agent?.contextSnapshot, member?.status, t]);
 
   // D2 运行轨迹：粗粒度生命周期事件早就落库（SwarmRunEventRecord），此前全仓零消费。
   // 只取这位成员的 + 不挂具体成员的 run 级事件，倒序滚动。
@@ -417,32 +440,37 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
     if (!member || !agent) {
       const name = plainNode ? agentNodeLabel(plainNode, t.agentRoleLabels)
         : plainTask ? backgroundTaskLabel(plainTask, t) : '';
-      // N-APPROVAL-PENDING-STATUS-COPY：审批未决亮「请求…」词形；连接器写工具在目标
-      // 还在干活时亮「正在…」词形；终态/读类维持原词形。
-      const activityStatus = plainNode
-        ? resolveAgentActivityStepStatus({
-          step: plainNode.lastToolStep,
-          working: !isAgentNodeTerminalStatus(plainNode.status),
-          activityIds: [plainNode.id],
-          sessionId,
-          permission: permissionState,
-        })
-        : resolveAgentActivityStepStatus({
-          step: plainTask?.progress?.lastToolStep,
-          working: plainTask ? !isTaskTerminalStatus(plainTask.status) : false,
-          activityIds: plainTask ? taskActivityIds(plainTask) : [],
-          sessionId,
-          permission: permissionState,
-        });
-      const currentAction = plainNode
-        ? describeLastToolStep(plainNode.lastToolStep, t, activityStatus)
-        : describeLastToolStep(plainTask?.progress?.lastToolStep, t, activityStatus);
-    // 委派任务的 Bash 步骤逐条一行（任务结束后仍在），描述过同一过滤，缺描述/命令样退通用文案；
-    // 执行失败 / 被拒未执行的步骤按步骤自带的结局换词形，不写成「运行了」。
-    const stepRows = (plainNode?.bashSteps ?? plainTask?.progress?.bashSteps ?? []).map((step, index) => ({
-      key: `step-${index}`,
-      label: bashStepLabel(step, t),
-    }));
+      // N-APPROVAL-PENDING-STATUS-COPY：审批未决亮「请求…」词形；连接器写工具与未落结局的
+      // Bash 在目标还在干活时亮「正在…」词形；终态/读类维持原词形。
+      const plainWorking = plainNode
+        ? !isAgentNodeTerminalStatus(plainNode.status)
+        : plainTask ? !isTaskTerminalStatus(plainTask.status) : false;
+      const plainLastStep = plainNode ? plainNode.lastToolStep : plainTask?.progress?.lastToolStep;
+      const activityStatus = resolveAgentActivityStepStatus({
+        step: plainLastStep,
+        working: plainWorking,
+        activityIds: plainNode ? [plainNode.id] : plainTask ? taskActivityIds(plainTask) : [],
+        sessionId,
+        permission: permissionState,
+      });
+      const currentAction = describeLastToolStep(plainLastStep, t, activityStatus);
+      // 委派任务的 Bash 步骤逐条一行（任务结束后仍在），描述过同一过滤，缺描述/命令样退通用文案；
+      // 审批中 / 执行中 / 执行失败 / 被拒未执行的步骤与 currentAction 同口径，不写成「运行了」。
+      const plainBashSteps = plainNode?.bashSteps ?? plainTask?.progress?.bashSteps ?? [];
+      const stepRows = plainBashSteps.map((step, index) => {
+        // 没有 callId 的旧记录：当前步骤本身也是没有 callId 的 Bash 时，列表末项才是它；
+        // 别的工具在等批准时，不把请求词形串到这条旧命令上。
+        const isCurrentBashStep = step.callId
+          ? step.callId === plainLastStep?.callId
+          : !plainLastStep?.callId && isBashToolName(plainLastStep?.tool ?? '') && index === plainBashSteps.length - 1;
+        return {
+          key: `step-${index}`,
+          label: bashStepLabel(step, t, {
+            working: plainWorking,
+            pendingApproval: activityStatus === 'pending-approval' && isCurrentBashStep && !step.notRun && !step.succeeded,
+          }),
+        };
+      });
     const dispatchedTask = plainNode?.task ?? plainTask?.title ?? '';
     const dispatchedGoal = plainTask ? delegatedTaskGoal(sessionMessages, plainTask.toolCallId) : '';
     // summary 是 240 字单行（侧栏/账本用）；成员页优先读保留换行的完整结果，围栏代码块才能成立
@@ -514,9 +542,9 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
           <section data-testid="member-dispatched-task">
             <h3 className="mb-1 text-xs font-medium text-zinc-400">{text.receivedTask}</h3>
             <div className="rounded-lg bg-zinc-950/60 px-3 py-2 text-xs leading-relaxed text-zinc-300">
-              {keepMarkdownImageLabels(dispatchedTask) || text.noTask}
+              {displayTaskText(dispatchedTask) || text.noTask}
               {dispatchedGoal && dispatchedGoal !== dispatchedTask && (
-                <p data-testid="member-dispatched-goal" className="mt-1 text-zinc-400">{keepMarkdownImageLabels(dispatchedGoal)}</p>
+                <p data-testid="member-dispatched-goal" className="mt-1 text-zinc-400">{displayTaskText(dispatchedGoal)}</p>
               )}
             </div>
           </section>
@@ -581,10 +609,14 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
   const roleId = member.roleId.trim();
   const roleLabel = agentRoleLabel(roleId, t.agentRoleLabels);
   const displayName = member.displayName.trim() === roleId ? roleLabel : member.displayName;
-  const title = member.displayProfession || displayName;
-  const subtitle = member.profession ? displayName : roleLabel;
-  const showSubtitle = subtitle && subtitle !== title
-    && (member.profession || (subtitle !== roleId && subtitle !== t.agentRoleLabels.assistant));
+  const entry = record?.progress.members?.find(item => item.memberId === member.key);
+  const explicitName = entry?.explicitName?.trim();
+  // A one-off member keeps the name clicked on the panel. The role behind it is not a second name.
+  const oneOffName = entry?.divisionDuty && teamProgress([], '', [], t, record?.progress.members).fullNames.get(member.key);
+  const title = oneOffName || explicitName || member.displayProfession || displayName;
+  const subtitle = explicitName ? roleLabel : (member.profession ? displayName : roleLabel);
+  const showSubtitle = !oneOffName && subtitle && subtitle !== title
+    && (Boolean(explicitName) || member.profession || (subtitle !== roleId && subtitle !== t.agentRoleLabels.assistant));
   const memberTarget: MemberInputTarget = {
     key: member.key,
     kind: 'expert',
@@ -592,6 +624,8 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
     name: member.profession || member.name,
     displayName: title,
     live: member.status === 'running',
+    // The host never resumes reviewed one-off work.
+    resumable: member.status === 'completed' && Boolean(memberRunId) && !entry?.divisionDuty,
   };
 
   return (
@@ -601,7 +635,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
         <BackToMainButton label={text.backToChat} />
       </div>
       <header className="mx-auto flex max-w-3xl items-center gap-3 border-b border-zinc-800 pb-3">
-        <RoleInitialAvatar roleId={member.roleId} name={displayName} className="h-8 w-8 text-xs" />
+        <RoleInitialAvatar roleId={member.roleId} name={oneOffName || displayName} className="h-8 w-8 text-xs" />
         <div className="min-w-0 flex-1">
           <h2 className="truncate text-sm font-semibold text-zinc-100">{title}</h2>
           {showSubtitle && <p className="truncate text-xs text-zinc-400">{subtitle}</p>}
@@ -636,7 +670,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
         {(!team || agent.dispatchedTask) && <section data-testid="member-dispatched-task">
           <h3 className="mb-1 text-xs font-medium text-zinc-400">{text.receivedTask}</h3>
           <div className="rounded-lg bg-zinc-950/60 px-3 py-2 text-xs leading-relaxed text-zinc-300">
-            {keepMarkdownImageLabels(agent.dispatchedTask ?? '') || text.noTask}
+            {displayTaskText(agent.dispatchedTask ?? '') || text.noTask}
           </div>
         </section>}
 

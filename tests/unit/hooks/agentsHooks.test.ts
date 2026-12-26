@@ -62,4 +62,59 @@ describe('sessionStartAgentsInjectHook', () => {
       maxFiles: 12,
     });
   });
+
+  it('passes additional roots from WorkspaceScope and retains their files when includeParents is false', async () => {
+    vi.mocked(discoverAgentFilesCached).mockResolvedValue({
+      files: [
+        {
+          relativePath: 'AGENTS.md',
+          absolutePath: '/repo/main/AGENTS.md',
+          directory: '.',
+          content: '# Main',
+          modifiedAt: 0,
+          sections: [],
+        },
+        {
+          relativePath: 'docs/CLAUDE.md',
+          absolutePath: '/repo/docs/CLAUDE.md',
+          directory: 'docs',
+          content: '# Docs',
+          modifiedAt: 0,
+          sections: [],
+        },
+      ],
+      combinedInstructions: '# Main\n# Docs',
+      totalFiles: 2,
+      discoveryTimeMs: 1,
+    });
+
+    const result = await sessionStartAgentsInjectHook(
+      {
+        event: 'SessionStart',
+        sessionId: 'session-multi',
+        workingDirectory: '/repo/main',
+        workspaceScope: {
+          projectId: 'proj_multi',
+          primaryRoot: '/repo/main',
+          version: 'v1',
+          roots: [
+            { sourceId: 's1', path: '/repo/main', role: 'primary', access: 'read_write' },
+            { sourceId: 's2', path: '/repo/docs', role: 'additional', access: 'read_only' },
+          ],
+        },
+        timestamp: Date.now(),
+      },
+      3,
+      false,
+    );
+
+    expect(discoverAgentFilesCached).toHaveBeenCalledWith('/repo/main', {
+      maxDepth: 3,
+      includeParents: false,
+      maxFiles: 12,
+      additionalRoots: ['/repo/docs'],
+    });
+    expect(result.message).toContain('# AGENTS.md');
+    expect(result.message).toContain('# docs/CLAUDE.md');
+  });
 });

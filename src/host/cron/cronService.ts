@@ -40,6 +40,7 @@ import { cronPreapprovalMetadata } from './cronPreapproval';
 import { executeCronAgentAction } from './cronAgentAction';
 import { deleteMailboxDigestJobState, normalizeAndAssertMailboxDigestOnSave, prepareMailboxDigestOnSave } from './cronMailboxDigestSource';
 import { applyCronRunOutcome, attachCronRunCost, createCronRunCostMeterForExecution, markWakeFlatFee } from './cronRunCostMeter';
+import { wakeStoppedExecutionStatus } from '../services/roleAssets/roleWakeCancellation';
 import { getEventBus } from '../services/eventing/bus';
 import { persistCronMissedTrace } from './cronMissedTrace';
 import {
@@ -68,7 +69,7 @@ import {
   loadCronLastRunAt,
   loadRecentCronExecutions,
   markInterruptedCronExecutions,
-  mergeCronExecutionWindow, patchCachedCronExecutionResult,
+  mergeCronExecutionWindow, patchCachedCronExecutionResult, patchCachedCronExecutionSettlement,
   saveCronExecution,
   saveCronJob,
   upsertCronExecutionInMemory,
@@ -701,6 +702,7 @@ export class CronService implements Disposable {
   }
 
   syncCachedExecutionResult(execution: CronJobExecution, result: unknown): void { patchCachedCronExecutionResult(this.executions, execution, result); }
+  syncCachedExecutionSettlement(execution: Pick<CronJobExecution, 'id' | 'jobId'>, patch: Parameters<typeof patchCachedCronExecutionSettlement>[2]): void { patchCachedCronExecutionSettlement(this.executions, execution, patch); }
 
   /**
    * Get the last execution for a job
@@ -840,7 +842,9 @@ export class CronService implements Disposable {
     }
     // 上一趟（含宽限窗补跑、上一 tick）还没结束就跳过本趟：croner 原生 protect 只看它
     // 自己的回调，直接 executeJob 的补跑会绕过它，与紧接的正常 tick 并发堆会话（R2 审查 Nit-3）。
-    if (this.inFlightJobIds.has(jobId)) {
+    const wakeRunning = current.action.type === 'role-wake'
+      && (await import('../services/roleAssets/roleWakeStartupRecovery')).hasPendingWake(current.action.roleId);
+    if (this.inFlightJobIds.has(jobId) || wakeRunning) {
       console.error(`[CronService] Job ${jobId} run skipped: previous run still in progress`);
       return;
     }
@@ -883,15 +887,12 @@ export class CronService implements Disposable {
       } else {
         const result = await this.executeAction(definition, definition.action, definition.timeout ?? undefined, execution.id, eventPayloadBlock, trigger,
           ...(definition.action.type === 'demonstration' && !manual ? [execution.scheduledAt] as const : []));
-        if (isCronAgentActionResult(result)) {
-          execution.sessionId = result.sessionId;
-        }
-        execution.status = 'completed';
-        execution.result = result;
+        if (isCronAgentActionResult(result)) execution.sessionId = result.sessionId;
+        const wakeStop = wakeStoppedExecutionStatus(definition.action.type, result);
+        execution.status = wakeStop ?? 'completed';
+        execution.result = wakeStop ? undefined : result;
         applyCronRunOutcome(execution, result);
-        if (definition.action.type !== 'agent' && definition.action.type !== 'demonstration') {
-          await this.deliverCronResult(definition, result, execution.id);
-        }
+        if (!wakeStop && definition.action.type !== 'agent' && definition.action.type !== 'demonstration') await this.deliverCronResult(definition, result, execution.id);
       }
     } catch (error) {
       execution.error = cronFailureSourceText(error);
@@ -1064,7 +1065,7 @@ export class CronService implements Disposable {
         const wakeStartedAt = new Date().toISOString();
         // 只计量不设闸：role-wake 历史上不吃 maxRunBudget（本单不扩权），外层闸仍是全局预算池。
         const costMeter = createCronRunCostMeterForExecution(undefined, executionId);
-        const wakeResult = await costMeter.run(() => wakeRole(action.roleId, 'cadence')).then(requireUnpausedWakeResult).catch((error: unknown) => {
+        const wakeResult = await costMeter.run(() => wakeRole(action.roleId, 'cadence', { executionId })).then(requireUnpausedWakeResult).catch((error: unknown) => {
           attachCronRunCost(error, costMeter);
           throw error;
         });
@@ -1129,11 +1130,10 @@ export class CronService implements Disposable {
 
     try {
       const result = await this.executeAction(current, current.action, current.timeout ?? undefined, execution.id, eventPayloadBlock, execution.trigger);
-      if (isCronAgentActionResult(result)) {
-        execution.sessionId = result.sessionId;
-      }
-      execution.status = 'completed';
-      execution.result = result;
+      if (isCronAgentActionResult(result)) execution.sessionId = result.sessionId;
+      const wakeStop = wakeStoppedExecutionStatus(current.action.type, result);
+      execution.status = wakeStop ?? 'completed';
+      execution.result = wakeStop ? undefined : result;
       applyCronRunOutcome(execution, result);
     } catch (error) {
       execution.status = 'failed';

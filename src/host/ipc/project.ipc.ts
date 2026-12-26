@@ -27,6 +27,7 @@ import {
   type CreateSpaceInput,
   type ProjectCapabilityKind,
   type ProjectGoalStatus,
+  type ProjectMemoryPolicy,
   type ProjectSourceAccess,
   type ProjectSourceInput,
   type ProjectStatus,
@@ -40,6 +41,7 @@ import { getProjectSourceGitStates } from '../services/git/gitStatusService';
 const logger = createLogger('ProjectIPC');
 
 const PROJECT_STATUSES: ReadonlySet<string> = new Set(['active', 'idle', 'archived']);
+const PROJECT_MEMORY_POLICIES: ReadonlySet<string> = new Set(['default', 'space_only', 'isolated']);
 const GOAL_STATUSES: ReadonlySet<string> = new Set(['active', 'met', 'aborted', 'archived']);
 
 interface ListPayload {
@@ -62,6 +64,10 @@ interface RenamePayload {
 interface SetDescriptionPayload {
   projectId?: string;
   description?: string | null;
+}
+interface SetMemoryPolicyPayload {
+  projectId?: string;
+  memoryPolicy?: string;
 }
 interface SetStatusPayload {
   projectId?: string;
@@ -424,6 +430,9 @@ const projectHandlers: RawDomainRouteHandlers<ProjectDomainRequest, void> = {
     ) {
       return invalid('projectId, revision, name and sources are required');
     }
+    if (update.memoryPolicy !== undefined && !PROJECT_MEMORY_POLICIES.has(update.memoryPolicy)) {
+      return invalid('memoryPolicy must be default, space_only, or isolated');
+    }
     const updated = await svc.updateProject(update as UpdateProjectInput, now);
     return updated ? { success: true, data: updated } : notFound('project not found');
   },
@@ -480,6 +489,17 @@ const projectHandlers: RawDomainRouteHandlers<ProjectDomainRequest, void> = {
       typeof description === 'string' ? description : null,
       now,
     );
+    return updated ? { success: true, data: updated } : notFound('project not found');
+  },
+
+  setMemoryPolicy: async (_ctx, payload) => {
+    const svc = getProjectService();
+    const now = Date.now();
+    const { projectId, memoryPolicy } = (payload ?? {}) as SetMemoryPolicyPayload;
+    if (!projectId || !memoryPolicy || !PROJECT_MEMORY_POLICIES.has(memoryPolicy)) {
+      return invalid('projectId and memoryPolicy (default|space_only|isolated) are required');
+    }
+    const updated = svc.setProjectMemoryPolicy(projectId, memoryPolicy as ProjectMemoryPolicy, now);
     return updated ? { success: true, data: updated } : notFound('project not found');
   },
 

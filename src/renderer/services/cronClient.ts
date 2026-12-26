@@ -135,7 +135,7 @@ export const cronClient = {
   },
 
   saveArtifactRefresh(input: {
-    filePath: string; jobId?: string; instruction: string; cadence?: StandingRefreshCadence; language: 'zh' | 'en';
+    filePath: string; jobId?: string; groupingSourceSessionId?: string; instruction: string; cadence?: StandingRefreshCadence; language: 'zh' | 'en';
   }) {
     return invokeCron<CronJobDefinition>('saveArtifactRefresh', input);
   },

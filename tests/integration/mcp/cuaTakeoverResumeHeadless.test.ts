@@ -481,6 +481,43 @@ describe('N-CUA-TAKEOVER-RESUME-FU1 headless ToolExecutor + HTTP control bridge 
     ]);
   });
 
+  it('keeps one stop window open across stateful acts although each act releases the input lock, and closes it at end_session', async () => {
+    const conversationId = 'conv-it-stop-window';
+    const runId = 'run-it-stop-window';
+    const executor = startConversationAndRun(conversationId, runId);
+    const { stateId, surfaceSessionId } = await seedObservedViaExecutor(executor, conversationId, runId);
+    const signals: Array<{ phase: string; ownerSessionId: string; takeoverId: string }> = [];
+    const context = (step: string) => ({
+      sessionId: conversationId,
+      runId,
+      agentId: 'main',
+      currentToolCallId: `${runId}:${step}`,
+      emitEvent: (event: string, data: unknown) => {
+        if (event === 'cua_takeover') signals.push(data as (typeof signals)[number]);
+      },
+    });
+    const act = (step: string, state: string) => executor.execute('computer_use', {
+      operation: 'act', targetApp: 'Notes', stateId: state, mutation: { kind: 'click', elementRef: 'e2' },
+    }, context(step));
+
+    expect((await act('act-1', stateId)).success).toBe(true);
+    expect(fs.existsSync(lockFilePath)).toBe(false);
+    expect(signals.map((s) => [s.phase, s.ownerSessionId])).toEqual([['start', conversationId]]);
+
+    const observed = await executor.execute('computer_use', {
+      operation: 'observe', targetApp: 'Notes', target: { pid: 42, windowId: 7 },
+    }, context('observe-2'));
+    const second = JSON.parse(String(observed.output)) as { state: { stateId: string } };
+    expect((await act('act-2', second.state.stateId)).success).toBe(true);
+    expect(signals.map((s) => s.phase)).toEqual(['start', 'update']);
+
+    const ended = await postSurfaceBridge('control', { version: 1, conversationId, surfaceSessionId, action: 'end_session' });
+    expect(ended.success).toBe(true);
+    expect(readDriverLog(driverJsonlPath).at(-1)?.toolName).toBe('end_session');
+    expect(signals.map((s) => s.phase)).toEqual(['start', 'update', 'end']);
+    expect(new Set(signals.map((s) => s.takeoverId)).size).toBe(1);
+  });
+
   it('③ books a >120s takeover wait as human wait via ToolExecutor + watchdog so the 120s no-progress limit never fires', async () => {
     const conversationId = 'conv-it-budget';
     const runId = 'run-it-budget';

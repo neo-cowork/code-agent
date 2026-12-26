@@ -1,0 +1,23 @@
+{
+  "schemaVersion": 1,
+  "evaluationKey": "6991f21bd225e54aa5243593a30b207ba8bb1369466b1698bb352bc86896499e",
+  "generatedAt": "2026-12-23T04:03:05.732Z",
+  "gitHead": "b787b8080320c3c642857fbb5219abf57b132c95",
+  "promptVersion": "sys-652c1452c05f9b01",
+  "promptInputsHash": "652c1452c05f9b016df04ae70e6a1d8fc1cd220afc8eeb448be287a095ff183e",
+  "passed": true,
+  "steps": {
+    "staleScan": {
+      "count": 5,
+      "passed": true
+    },
+    "replayEval": {
+      "count": 1,
+      "passed": true
+    },
+    "realSmoke": {
+      "count": 7,
+      "passed": true
+    }
+  }
+}

@@ -5,7 +5,7 @@
       "$ref": "#/$defs/__schema0"
     },
     {
-      "$ref": "#/$defs/__schema261"
+      "$ref": "#/$defs/__schema264"
     }
   ],
   "title": "AgentEventEnvelope",
@@ -261,6 +261,9 @@
         },
         {
           "$ref": "#/$defs/__schema258"
+        },
+        {
+          "$ref": "#/$defs/__schema261"
         }
       ],
       "title": "AgentEvent",
@@ -1308,6 +1311,84 @@
                 "connectorId",
                 "connectorName",
                 "access"
+              ],
+              "additionalProperties": false
+            },
+            "connectorWriteTarget": {
+              "type": "object",
+              "properties": {
+                "document": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "link": {
+                      "type": "string"
+                    },
+                    "idEnding": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "sheet": {
+                  "type": "object",
+                  "properties": {
+                    "name": {
+                      "type": "string"
+                    },
+                    "id": {
+                      "type": "string"
+                    }
+                  },
+                  "additionalProperties": false
+                },
+                "changes": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "properties": {
+                      "range": {
+                        "type": "string"
+                      },
+                      "kind": {
+                        "type": "string",
+                        "enum": [
+                          "value",
+                          "format",
+                          "merge",
+                          "picture",
+                          "other"
+                        ]
+                      },
+                      "value": {
+                        "type": "string"
+                      },
+                      "valueOmittedChars": {
+                        "type": "integer",
+                        "exclusiveMinimum": 0,
+                        "maximum": 9007199254740991
+                      }
+                    },
+                    "required": [
+                      "range",
+                      "kind"
+                    ],
+                    "additionalProperties": false
+                  }
+                },
+                "changesNotIncluded": {
+                  "type": "integer",
+                  "minimum": 0,
+                  "maximum": 9007199254740991
+                }
+              },
+              "required": [
+                "document",
+                "sheet",
+                "changes",
+                "changesNotIncluded"
               ],
               "additionalProperties": false
             },
@@ -4749,6 +4830,10 @@
         "toolTotal": {
           "type": "number"
         },
+        "desktopVerification": {
+          "type": "string",
+          "const": "unverified"
+        },
         "parentToolUseId": {
           "type": "string"
         }
@@ -6887,6 +6972,61 @@
       "additionalProperties": false
     },
     "__schema261": {
+      "type": "object",
+      "properties": {
+        "type": {
+          "$ref": "#/$defs/__schema262"
+        },
+        "data": {
+          "$ref": "#/$defs/__schema263"
+        }
+      },
+      "required": [
+        "type",
+        "data"
+      ],
+      "additionalProperties": false,
+      "stability": "experimental",
+      "description": "Experimental event. Its shape may change or be removed."
+    },
+    "__schema262": {
+      "type": "string",
+      "const": "cua_takeover"
+    },
+    "__schema263": {
+      "type": "object",
+      "properties": {
+        "phase": {
+          "type": "string",
+          "enum": [
+            "start",
+            "update",
+            "end"
+          ]
+        },
+        "takeoverId": {
+          "type": "string"
+        },
+        "ownerSessionId": {
+          "type": "string"
+        },
+        "pointerHeld": {
+          "type": "boolean"
+        },
+        "at": {
+          "type": "number"
+        }
+      },
+      "required": [
+        "phase",
+        "takeoverId",
+        "ownerSessionId",
+        "pointerHeld",
+        "at"
+      ],
+      "additionalProperties": false
+    },
+    "__schema264": {
       "type": "object",
       "properties": {
         "streamEpoch": {

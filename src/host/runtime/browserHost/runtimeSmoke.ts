@@ -434,6 +434,29 @@ export async function runtimeSmoke(
 
         let breakoutInitialLoadProbe = null;
         try {
+          // NEO-012: Inspect the freshly loaded ready screen BEFORE calling start()
+          // so premature game-over/settlement copy shown alongside the start button is caught.
+          try {
+            const isVis = (el) => {
+              if (!el || el.hasAttribute('hidden')) return false;
+              const style = window.getComputedStyle(el);
+              if (style.display === 'none' || style.visibility === 'hidden' || Number(style.opacity || '1') === 0) return false;
+              const rect = el.getBoundingClientRect();
+              return rect.width > 1 && rect.height > 1;
+            };
+            const visibleButtons = [...document.querySelectorAll('button, [role="button"]')].filter(isVis);
+            const hasStartButton = visibleButtons.some((btn) => /(?:开始|start|play|开跑|挑战)/i.test((btn.textContent || '').trim()));
+            const initialVisibleText = (document.body && document.body.innerText ? document.body.innerText : '').replace(/\\s+/g, ' ').trim();
+            const prematureMatch = initialVisibleText.match(/(?:追逐结束|游戏结束|本局结束|挑战结束|时间到|game\\s*over|time'?s?\\s*up|再试一次)/i);
+            if (hasStartButton && prematureMatch) {
+              failures.push('游戏未开始的首屏状态同时显示了结束/结算文案「' + prematureMatch[0] + '」；开场态只能显示玩法和开始按钮，结束文案只能在结算时出现。');
+            } else {
+              checks.push('initial ready screen does not show premature endgame copy');
+            }
+          } catch {
+            // Non-fatal if DOM inspection fails in synthetic environments.
+          }
+
           if (breakoutSubtype) {
             try {
               const before = await Promise.resolve(contract.snapshot());
@@ -448,6 +471,56 @@ export async function runtimeSmoke(
             }
           }
           await Promise.resolve(contract.start());
+          // NEO-011: Verify real wall-clock HUD timer refresh without calling contract.step().
+          // Catches games where update() forgets to refresh DOM HUD until game-over while
+          // contract.step() masks the bug by calling hud() directly.
+          try {
+            const isVisTimer = (el) => {
+              if (!el || el.hasAttribute('hidden')) return false;
+              const style = window.getComputedStyle(el);
+              if (style.display === 'none' || style.visibility === 'hidden') return false;
+              const rect = el.getBoundingClientRect();
+              return rect.width > 1 && rect.height > 1;
+            };
+            const readHudTimerNum = () => {
+              const el = document.querySelector('#time, #timer, [id*="time"], [id*="timer"], [class*="timer"], [data-timer]');
+              if (el && isVisTimer(el)) {
+                const m = (el.textContent || '').match(/\\d+(?:\\.\\d+)?/);
+                if (m) return Number(m[0]);
+              }
+              return null;
+            };
+            const readSnapTimer = (snap) => {
+              if (!snap || typeof snap !== 'object') return null;
+              for (const k of ['time', 'timeLeft', 'remainingTime', 'countdown', 'timer']) {
+                if (typeof snap[k] === 'number' && Number.isFinite(snap[k])) return snap[k];
+              }
+              return null;
+            };
+            const initialSnap = await Promise.resolve(contract.snapshot());
+            const initialSnapTime = readSnapTimer(initialSnap);
+            const initialHudTime = readHudTimerNum();
+            if (initialSnapTime !== null && initialSnapTime >= 3 && initialHudTime !== null && initialHudTime >= 3) {
+              await sleep(1150);
+              const afterWaitSnap = await Promise.resolve(contract.snapshot());
+              const afterWaitSnapTime = readSnapTimer(afterWaitSnap);
+              const afterWaitHudTime = readHudTimerNum();
+              const stillPlaying = !afterWaitSnap || afterWaitSnap.status === 'playing' || afterWaitSnap.state === 'playing' || afterWaitSnap.mode === 'playing';
+              if (
+                stillPlaying
+                && afterWaitSnapTime !== null
+                && initialSnapTime - afterWaitSnapTime >= 0.6
+                && afterWaitHudTime !== null
+                && afterWaitHudTime === initialHudTime
+              ) {
+                failures.push('游戏进行中内部计时已从 ' + initialSnapTime.toFixed(1) + ' 降至 ' + afterWaitSnapTime.toFixed(1) + '，但界面 HUD 计时仍停留在 ' + initialHudTime + ' 未刷新；请确保实时循环每次更新同步刷新 HUD。');
+              } else if (afterWaitHudTime !== null && afterWaitHudTime < initialHudTime) {
+                checks.push('live HUD countdown timer decremented in real time (' + initialHudTime + ' -> ' + afterWaitHudTime + ')');
+              }
+            }
+          } catch {
+            // Non-fatal HUD check fallback.
+          }
           if (hasStep) {
             checks.push('interactive contract exposes step(inputState, frames)');
           }

@@ -57,6 +57,7 @@ import { registerOpenchronicleHandlers } from '../../src/host/ipc/openchronicle.
 import { registerSoulHandlers } from '../../src/host/ipc/soul.ipc';
 import { registerPlanningHandlers } from '../../src/host/ipc/planning.ipc';
 import { registerTerminalHandlers } from '../../src/host/ipc/terminal.ipc';
+import { registerWorktreeHandlers } from '../../src/host/ipc/worktree.ipc';
 import { registerSessionAutomationHandlers } from '../../src/host/ipc/sessionAutomation.ipc';
 import { registerTeamHandlers } from '../../src/host/ipc/team.ipc';
 import { registerCaptureHandlers } from '../../src/host/ipc/capture.ipc';
@@ -103,6 +104,7 @@ const openchronicleRoutes = registerOpenchronicleHandlers.routes;
 const soulRoutes = registerSoulHandlers.routes;
 const planningRoutes = registerPlanningHandlers.routes;
 const terminalRoutes = registerTerminalHandlers.routes;
+const worktreeRoutes = registerWorktreeHandlers.routes;
 const sessionAutomationRoutes = registerSessionAutomationHandlers.routes;
 const teamRoutes = registerTeamHandlers.routes;
 const captureRoutes = registerCaptureHandlers.routes;
@@ -149,6 +151,7 @@ const ROUTE_TABLES = [
   { table: soulRoutes, manifestDomain: 'domain:soul' as const },
   { table: planningRoutes, manifestDomain: 'domain:planning' as const },
   { table: terminalRoutes, manifestDomain: 'domain:terminal' as const },
+  { table: worktreeRoutes, manifestDomain: 'domain:worktree' as const },
   { table: sessionAutomationRoutes, manifestDomain: 'domain:sessionAutomation' as const },
   { table: teamRoutes, manifestDomain: 'domain:team' as const },
   { table: captureRoutes, manifestDomain: 'domain:capture' as const },
@@ -417,6 +420,7 @@ function collectActualDomainActions(): Map<string, Set<string>> {
   add(IPC_DOMAINS.SOUL, new Set(Object.keys(soulRoutes.actions)));
   add(IPC_DOMAINS.PLANNING, new Set(Object.keys(planningRoutes.actions)));
   add(IPC_DOMAINS.TERMINAL, new Set(Object.keys(terminalRoutes.actions)));
+  add(IPC_DOMAINS.WORKTREE, new Set(Object.keys(worktreeRoutes.actions)));
   add(IPC_DOMAINS.SESSION_AUTOMATION, new Set(Object.keys(sessionAutomationRoutes.actions)));
   add(IPC_DOMAINS.TEAM, new Set(Object.keys(teamRoutes.actions)));
   add(IPC_DOMAINS.CAPTURE, new Set(Object.keys(captureRoutes.actions)));

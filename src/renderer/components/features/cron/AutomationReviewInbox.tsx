@@ -17,6 +17,7 @@ import { isEditableTool } from '@shared/contract';
 import { toolUserLabel } from '@shared/utils/toolUserLabel';
 import type { CronUrgency, PermissionResponse, SessionAutomationRecord } from '@shared/contract';
 import type { OutboundDraftInboxItem, ParkedApprovalInboxItem } from '@shared/contract/pendingApproval';
+import { RESTART_ORIGIN_PREFIX } from '@shared/i18n/restartOriginPrefix';
 import { isCronUrgency } from '@shared/cronUrgency';
 import { isCronPermissionDeniedMarker } from '@shared/cronPermissionDenied';
 import { isIncompleteCronResult } from '@shared/cronRunDigest';
@@ -78,9 +79,8 @@ function voidedSummary(rows: ParkedApprovalInboxItem[], t: ReturnType<typeof use
 
 // Decode only the persisted restart marker; never change host/storage titles.
 function voidedToolTitle(title: string, copy: ReturnType<typeof useI18n>['t']['cronCenter']['parkedVoided']): string {
-  const storedPrefix = '重启前发起 · ';
-  const restarted = title.startsWith(storedPrefix);
-  const name = restarted ? title.slice(storedPrefix.length) : title;
+  const restarted = title.startsWith(RESTART_ORIGIN_PREFIX);
+  const name = restarted ? title.slice(RESTART_ORIGIN_PREFIX.length) : title;
   const key = voidedToolKey(name);
   const known = Object.hasOwn(copy.tools, key) ? copy.tools[key as keyof typeof copy.tools] : undefined;
   const humanName = known ?? (/\s|[\u3400-\u9fff:：]/u.test(name) && !name.startsWith('mcp__') ? name : copy.action);
@@ -108,9 +108,8 @@ function parkedToolTitle(
   t: ReturnType<typeof useI18n>['t'],
 ): string {
   const title = item.displayTool ?? item.tool ?? '';
-  const storedPrefix = '重启前发起 · ';
-  const restarted = title.startsWith(storedPrefix);
-  const name = (restarted ? title.slice(storedPrefix.length) : title).trim();
+  const restarted = title.startsWith(RESTART_ORIGIN_PREFIX);
+  const name = (restarted ? title.slice(RESTART_ORIGIN_PREFIX.length) : title).trim();
   const knownTool = name.toLowerCase();
   const bashDesc = knownTool === 'bash'
     ? usableBashDescription('Bash', { description: item.displayAction, command: item.commandPreview ?? item.argsPreview }, t)

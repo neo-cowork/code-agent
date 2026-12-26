@@ -222,6 +222,7 @@ describe('useArtifactFollow', () => {
     expect(mocks.appState.openPreview).toHaveBeenCalledWith('/workspace/report.html', {
       source: 'auto',
       activate: false,
+      artifactSessionId: 'session-1',
     });
     expect(useArtifactFollowStore.getState().entries[
       artifactFollowKey('session-1', '/workspace/report.html')

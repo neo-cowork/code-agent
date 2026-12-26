@@ -133,8 +133,8 @@ describe('DecisionSlot persisted decisions after restart', () => {
   });
 
   it.each([
-    ['zh', 'mcp__kdocs__sheet.update_range_data', '金山文档 / sheet.update_range_data'],
-    ['en', 'mcp__kdocs__sheet.update_range_data', 'Kingsoft Docs / sheet.update_range_data'],
+    ['zh', 'mcp__kdocs__sheet.update_range_data', '写入金山文档'],
+    ['en', 'mcp__kdocs__sheet.update_range_data', 'Write to Kingsoft Docs'],
     ['zh', 'mcp__my-server__run', 'My Server / run'],
   ] as const)('names a catalog connector as the catalog does (%s, %s)', async (language, tool, title) => {
     useAppStore.setState({ language });

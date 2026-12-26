@@ -1,3 +1,4 @@
+import { visionModelNotesZh } from '../i18n/visionModelNotes';
 import type { ModelProvider } from '../contract';
 import catalog from '../model-catalog.json';
 import catalogTables from '../model-catalog-tables.json';
@@ -335,19 +336,19 @@ export const VISION_MODEL_CAPABILITIES: Record<string, {
     supportsBase64: true,
     supportsUrl: true,
     maxTokens: 2048, // 实测限制
-    note: '智谱视觉模型，支持 base64 和 URL',
+    note: visionModelNotesZh.zhipuVision,
   },
   'glm-4.6v-flash': {
     supportsBase64: false,
     supportsUrl: true,
     maxTokens: 1024, // 文档限制
-    note: '智谱快速视觉模型，仅支持 URL',
+    note: visionModelNotesZh.zhipuVisionFast,
   },
   'gpt-4o': {
     supportsBase64: true,
     supportsUrl: true,
     maxTokens: 4096,
-    note: 'OpenAI 视觉模型',
+    note: visionModelNotesZh.openAiVision,
   },
   // 'claude-3-5-sonnet-20241022' 已 EOL（2026-04-28 audit 清理）
 } as const;
@@ -510,6 +511,9 @@ export const ZHIPU_VISION_MODEL = 'glm-5.3-flash' as const;
 
 /** 看图时它会先思考（短分类那档不明显，见 DEFAULT_MODELS.quick），思考也占输出额度：实测抄 30～60 行小票用约 1400（其中思考 650～820），离原来的 2048 太近。 */
 export const ZHIPU_VISION_MAX_TOKENS = 8192;
+
+/** Routed vision requests share the output budget between reasoning and transcription. */
+export const ROUTED_VISION_MAX_TOKENS = ZHIPU_VISION_MAX_TOKENS;
 
 /**
  * visual_edit 工具专用模型配置 — 可被环境变量 override。

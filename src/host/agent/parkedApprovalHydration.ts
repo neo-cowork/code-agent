@@ -1,3 +1,4 @@
+import { watchRestoredWake } from '../services/roleAssets/roleWakeStartupRecovery';
 // ============================================================================
 // 停车审批的重启收口（D0 上报的 host 根因，2026-07-27）
 //
@@ -21,6 +22,7 @@ import { getSwarmLaunchApprovalGate } from './swarmLaunchApproval';
 import { getDatabase } from '../services/core/databaseService';
 import type { PendingApprovalRepository } from '../services/core/repositories/PendingApprovalRepository';
 import type { DurableRunRepository } from '../services/core/repositories/DurableRunRepository';
+import { RESTART_ORIGIN_PREFIX } from '../../shared/i18n/restartOriginPrefix';
 import { createLogger } from '../services/infra/logger';
 import {
   classifyParkedToolApprovalForSurvival,
@@ -41,7 +43,6 @@ const PARKED_KINDS = ['tool_approval', 'directory_access', 'channel_pairing'] as
  * （真实设备连续重启后出现「重启前发起 · 重启前发起 · … · Bash」）；标记前先剥掉打头的
  * 前缀串再补恰好一枚，displayTool 恒为「一枚前缀 + 工具名」。
  */
-const RESTART_ORIGIN_PREFIX = '重启前发起 · ';
 const RESTART_ORIGIN_PREFIX_RUN = new RegExp(
   `^(?:${RESTART_ORIGIN_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})+`,
 );
@@ -123,6 +124,7 @@ export function hydrateApprovalGatesAtBoot(
     const verdict = classifyParkedToolApprovalForSurvival({
       payload,
       sessionOriginKind: originKind,
+      db: originKind === 'cron' ? repo.ledger : undefined,
       now,
       messages,
       // sessionId 都没有的行连台账都读不到（上面 messages=null 已判 args_unavailable）；
@@ -131,7 +133,13 @@ export function hydrateApprovalGatesAtBoot(
     });
     if (verdict.survive) {
       survivors.push(row.id);
-      markSurvivorRestartOrigin(repo, row, payload);
+      if (verdict.wake) {
+        watchRestoredWake(repo, row.id, verdict.wake.runId, (payload?.requestedAt ?? now) + INTERACTION_TIMEOUTS.PARKED_APPROVAL);
+        // A concurrent claim must never be replaced with a fresh pending row.
+        const displayTool = RESTART_ORIGIN_PREFIX + (payload?.displayTool ?? payload?.tool ?? '').replace(RESTART_ORIGIN_PREFIX_RUN, '');
+        repo.ledger.prepare("UPDATE pending_approvals SET payload_json=? WHERE id=? AND status='pending' AND payload_json=?")
+          .run(JSON.stringify({ ...payload, displayTool }), row.id, row.payloadJson);
+      } else markSurvivorRestartOrigin(repo, row, payload);
       if (sessionId) {
         survivingSessions.add(sessionId);
         parkSessionDurableRuns(sessionId, now);

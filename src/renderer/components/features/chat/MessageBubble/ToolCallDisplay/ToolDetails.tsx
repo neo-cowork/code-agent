@@ -149,7 +149,8 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
   if (memory && !result) return null;
   if (memory && result?.success) return <div className="mt-1 text-xs text-zinc-400">{t.memorySource.hint}</div>;
 
-  const userMessage = result?.userMessage === undefined ? resolveModelFacingErrorCopy(result, t) : localizeToolUserMessage(result.userMessage, t);
+  const userMessage = result?.metadata?.code === 'awaiting_permission' ? undefined
+    : result?.userMessage === undefined ? resolveModelFacingErrorCopy(result, t) : localizeToolUserMessage(result.userMessage, t);
   const displayError = userMessage ?? result?.error;
   const structuredHostReason = isHostReasonPayload(readHostReasonFromMetadata(result?.metadata));
   const humanError = userMessage === undefined
@@ -279,7 +280,7 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
           这里不再摆「未完成 / 不需要处理」之类的占位结果和重试。 */}
       {result && result.metadata?.code !== 'HANDED_OFF_TO_BACKGROUND' && (
         <div className="animate-fadeIn">
-          {!imageResult && !videoResult && !genericMediaAsset && !generatedFileResult && !createdFilePath && (
+          {!imageResult && !videoResult && !genericMediaAsset && !generatedFileResult && !createdFilePath && result.success && (
             <div className="flex items-center gap-2 text-xs font-medium text-gray-500 mb-2">
               <span>{result.success ? copy.result : copy.error}</span>
               <div className="flex-1 h-px bg-gray-700/50" />
@@ -349,7 +350,7 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
               {/* The reason and its next step use the full-strength warning ink: the 90% / 60% tints measured
                   3.97:1 and about 2.4:1 on the light amber panel, below the 4.5:1 readable-text minimum. */}
               {!result.success && !safeBrowserComputerResult ? (
-                <div className="rounded-lg border border-badge-warning/20 bg-amber-500/[0.04] p-3 text-xs">
+                <div className="break-words py-1 text-xs leading-5">
                   <div className="font-medium text-badge-warning">
                     {errorSummary}
                   </div>
@@ -407,7 +408,7 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
                         : typeof result.output === 'string'
                           ? replaceCompletenessWarningInOutput(
                             name,
-                            cleanToolResultDisplayText(name, stripAnsiCodes(formatSessionTaskOutput(result.metadata, result.output, t)), copy),
+                            cleanToolResultDisplayText(name, stripAnsiCodes(formatSessionTaskOutput(result.metadata, result.output, t)), copy, result.metadata),
                             result.metadata,
                             t.rendererHumanPipe.toolDetails.completenessWarningNote,
                             !createdFilePath,

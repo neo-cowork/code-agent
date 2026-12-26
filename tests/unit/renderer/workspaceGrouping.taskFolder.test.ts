@@ -153,7 +153,7 @@ describe('workspaceGrouping: chats in a Neo-made task folder', () => {
     expect(findSessionAfterRemoval(sessions, 'a')?.id).toBe('plain');
   });
 
-  it('reads the task-folder shape from the last segment across separators', () => {
+  it('recognizes Neo task folders and their descendants across separators', () => {
     const groups = group([
       session({ id: 'win', projectId: UNSORTED_PROJECT_ID, workingDirectory: 'C:\\Users\\me\\Neo\\Task_1116_init-memory' }),
       session({ id: 'slash', projectId: UNSORTED_PROJECT_ID, workingDirectory: '/x/Neo/任务_1101_create-role/' }),
@@ -162,7 +162,8 @@ describe('workspaceGrouping: chats in a Neo-made task folder', () => {
 
     expect(groupOf(groups, 'win')?.key).toBe(UNCATEGORIZED_WORKSPACE_KEY);
     expect(groupOf(groups, 'slash')?.key).toBe(UNCATEGORIZED_WORKSPACE_KEY);
-    expect(groupOf(groups, 'parent')).toMatchObject({ key: '/x/Neo/任务_1101_create-role/assets', name: 'assets' });
+    expect(groupOf(groups, 'parent')).toMatchObject({ key: UNCATEGORIZED_WORKSPACE_KEY, name: QUICK_CHATS, paths: [] });
+    expect(groups).toHaveLength(1);
   });
 
   it('only counts the shape directly under a Neo work root, so a user folder named like it keeps its group', () => {

@@ -55,6 +55,8 @@ import { useSessionStore } from '../../../stores/sessionStore';
 import { useMessageActionStore } from '../../../stores/messageActionStore';
 import { Button } from '../../primitives/Button';
 import { redactCredentialText } from '@shared/security/secretPatterns';
+import { finalizeSessionTaskStatus } from '../../../utils/sessionTaskStatusFinalize';
+import { readSessionTask } from '../../../utils/sessionTaskPresentation';
 import { foldSessionTaskStatus, foldTurnSessionTaskStatus } from '../../../utils/foldSessionTaskStatus';
 import { useApprovalPresentation, useToolCallTerminalResolver } from '../../../hooks/useToolCallTerminalResolver';
 import { traceTerminalToolCall } from '../../../utils/toolCallTerminalState';
@@ -449,7 +451,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
     [toolCalls],
   );
   const forceExpandOnFailure = (status === 'error' || status === 'partial') && hasEscalatedError;
-  const [expanded, setExpanded] = useState(defaultExpanded || forceExpandOnFailure);
+  const [expanded, setExpanded] = useState(defaultExpanded || forceExpandOnFailure || Boolean(interruptedNode));
   // 用户手动点过展开/收起后冻结自动档，不再被流式中间档/流式收尾自动切换抢走（ADR-043 决策 2/3）。
   const [userToggled, setUserToggled] = useState(false);
   useEffect(() => {
@@ -485,6 +487,11 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
       ? 'truncated'
       : 'collapsed';
   const ariaExpanded = tier === 'expanded';
+  const unverified = useSessionStore(state => sessionId === state.currentSessionId && toolCalls.some(call => {
+    if (call.name !== 'task_status') return false;
+    const result = finalizeSessionTaskStatus(call, state.messages).result;
+    return readSessionTask(result?.metadata)?.tasks.some(task => task.desktopVerification);
+  }));
 
   // 中间档专用：实时输出截尾 5 行（ADR-043 决策 4，复用 bashOutputPreview 里
   // isPending=true 的现成尾部截断，不新造截断逻辑）。全展开态用原始 runningToolCall——
@@ -636,6 +643,7 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
         ) : (
           <ChevronRight className="w-3 h-3 flex-shrink-0 self-center text-zinc-500" />
         )}
+        {!ariaExpanded && unverified && <span>{t.sessionTaskPresentation.unverified}</span>}
         {status === 'error' && (
           <span
             className={`w-1.5 h-1.5 rounded-full flex-shrink-0 ${hasEscalatedError ? 'bg-mark-danger' : 'bg-zinc-500'}`}
@@ -774,13 +782,22 @@ export const ToolStepGroup: React.FC<ToolStepGroupProps> = ({
               data-trace-id={typeof tc.result?.metadata?.traceId === 'string' ? tc.result.metadata.traceId : undefined}
             >
               <ToolCallDisplay
-              sessionLive={isStreamingTurn || undefined}
+                sessionLive={isStreamingTurn || undefined}
                 agentId={nodes.find(node => node.toolCall?.id === tc.id)?.metadata?.agentTeam?.agentId}
                 toolCall={tc}
                 statusCheckCount={count}
                 index={i}
                 total={toolCallGroups.length}
                 compact
+                hideHeaderRow={
+                  nodes.length === 1
+                  && toolCalls.length === 1
+                  && status === 'error'
+                  && !hasEscalatedError
+                  && permissionEvidenceRows.length === 0
+                  && !receiptByToolCallId.has(tc.id)
+                  && tc.name === 'Read'
+                }
                 mediaContext={{
                   sessionId,
                   messageId: nodes.find((node) => node.toolCall?.id === tc.id)?.messageId || tc.id,

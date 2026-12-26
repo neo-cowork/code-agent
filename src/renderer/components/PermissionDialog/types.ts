@@ -40,6 +40,7 @@ export type DangerLevel = 'normal' | 'warning' | 'danger';
 // 权限请求详情
 export interface PermissionRequestDetails {
   demoSend?: ContractPermissionRequest['details']['demoSend'];
+  screenshotSend?: ContractPermissionRequest['details']['screenshotSend'];
   pluginId?: string;
   pluginName?: string;
   /** Host-resolved outbound masking result. */
@@ -60,6 +61,7 @@ export interface PermissionRequestDetails {
   server?: string;
   toolName?: string;
   connectorAccess?: { connectorId: string; connectorName: string; access: 'read' | 'write' };
+  connectorWriteTarget?: import('@shared/contract/connectorWriteTarget').ConnectorWriteTarget;
   localConnector?: { serverId: string; action?: 'read' | 'write' | 'delete' };
   purpose?: string;
   userRequest?: { text: string; truncated: boolean };
@@ -152,6 +154,13 @@ export interface PermissionRequestDetails {
   name?: string;
   /** ExcelAutomate 卡：automate 的具体操作、宏名与工作簿路径（问句按它们说人话，原名不上卡）。 */
   operation?: string;
+  app?: string;
+  document?: string;
+  sheet?: string;
+  table?: string;
+  range?: string;
+  index?: unknown;
+  count?: unknown;
   macro_name?: string;
   file_path?: string;
   output_path?: string;

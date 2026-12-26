@@ -121,4 +121,48 @@ describe('resolveStoppedTaskOutcome unfinished-opener conclusion', () => {
   it('markup-only stays failed/no_conclusion', () => {
     expect(resolveStoppedTaskOutcome({ status: 'completed', detail: CLOSED })).toMatchObject({ status: 'failed', kind: 'no_conclusion' });
   });
+
+  it('NEO-045/MIX-01/MIX-06: cancelled marker (even wrapped with unverified lead) becomes cancelled instead of completed', () => {
+    expect(resolveStoppedTaskOutcome({
+      status: 'completed',
+      detail: '这个任务没有完成任何实际操作，下面是它自己写的内容，请核对：\n\n[cancelled]',
+    })).toMatchObject({ status: 'cancelled' });
+
+    expect(resolveStoppedTaskOutcome({
+      status: 'completed',
+      detail: '[approval-withdrawn]',
+    })).toMatchObject({ status: 'cancelled' });
+  });
+
+  it('NEO-045: stream-interrupted partial answer becomes failed instead of completed', () => {
+    const outcome = resolveStoppedTaskOutcome({
+      status: 'completed',
+      detail: '我现在直接写入离线小游戏：\n\n[连接中断 — 部分回答已保留]',
+    });
+    expect(outcome).toMatchObject({ status: 'failed', kind: 'error' });
+    expect(outcome.notice).toBeTruthy();
+  });
+});
+
+it.each([
+  { status: 'completed', detail: '', stepCap: { max: 8 } },
+  { status: 'completed', detail: '' },
+  { status: 'completed', detail: '半句话 [连接中断]' },
+  { status: 'failed', detail: 'first-byte timeout' },
+] as const)('asks for a check before continuing whenever a click or key press was already sent (%o)', (input) => {
+  for (const locale of ['zh', 'en'] as const) {
+    const [label, check, next] = locale === 'zh'
+      ? ['按下 Return 键', '请先看一下目标窗口或页面', '回复「继续」']
+      : ['pressed Return', 'check the target window or page first', 'reply "continue"'];
+    const { notice = '' } = resolveStoppedTaskOutcome({ ...input, lastUrl: PAGE, sentActions: { labels: [label], locale } });
+    expect(notice).toContain(label);
+    expect(notice).toContain(PAGE);
+    expect(notice.indexOf(check)).toBeGreaterThan(-1);
+    expect(notice.indexOf(next)).toBeGreaterThan(notice.indexOf(check));
+    expect(notice).not.toMatch(/让它重试|让它接着做/);
+    if (locale === 'en') {
+      expect(notice).not.toMatch(/\p{Script=Han}/u);
+      expect(notice).toContain('stepCap' in input ? 'used all 8 of its steps' : input.status === 'failed' ? 'it ran too long' : 'without a final result');
+    }
+  }
 });

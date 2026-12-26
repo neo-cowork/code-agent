@@ -6,13 +6,11 @@
 // 注入系统消息，把这两者当参数传入，行为与原私有方法完全一致。
 
 import type { Message } from '../../../shared/contract';
+import type { MemoryEntryScope } from '../../../shared/contract/memory';
 import { MEMORY_OFF_NOTICE } from '../../../shared/constants';
 import type { RuntimeContext } from './runtimeContext';
 import type { ContextAssembly } from './contextAssembly';
-import {
-  bootstrapDesktopTurnContext,
-  publishPlanningStateAfterDesktopSync,
-} from '../../desktop/desktopContextBridge';
+import { bootstrapDesktopTurnContext } from '../../desktop/desktopContextBridge';
 import {
   buildPackedManualPreferences,
   buildPackedSeedMemory,
@@ -71,7 +69,6 @@ export async function bootstrapDesktopDerivedContext(
         : 3;
 
   const result = await bootstrapDesktopTurnContext({
-    sessionId: ctx.sessionId,
     userMessage,
     planningService: ctx.planningService,
     existingTodos,
@@ -87,25 +84,6 @@ export async function bootstrapDesktopDerivedContext(
     ctx.onEvent({ type: 'todo_update', data: result.advancedTodos });
   }
 
-  if (result.taskSync.created.length > 0 || result.taskSync.updated.length > 0) {
-    ctx.onEvent({
-      type: 'task_update',
-      data: {
-        tasks: result.taskSync.tasks,
-        action: 'sync',
-        taskIds: [
-          ...result.taskSync.created.map((task) => task.id),
-          ...result.taskSync.updated.map((task) => task.id),
-        ],
-        source: 'desktop_activity',
-      },
-    });
-  }
-
-  if (result.planningSyncChanged && ctx.planningService) {
-    await publishPlanningStateAfterDesktopSync(ctx.planningService);
-  }
-
   if (result.workspaceContextBlock) {
     contextAssembly.injectSystemMessage(
       `<workspace-activity-context>\n${result.workspaceContextBlock}\n</workspace-activity-context>`,
@@ -118,10 +96,6 @@ export async function bootstrapDesktopDerivedContext(
       `<recovered-work-orchestration>\n${result.recoveredWorkHint}\n</recovered-work-orchestration>`,
       'recovered-work',
     );
-  }
-
-  if (result.autoRecovery?.planChanged && ctx.planningService) {
-    await publishPlanningStateAfterDesktopSync(ctx.planningService);
   }
 }
 
@@ -198,9 +172,12 @@ async function injectSeedMemory(
   };
 
   if (ctx.memoryMode === 'off') {
-    recordTurnMemoryDisabled(ctx, 'session_memory_off');
-    recordEmptyAuthorityBlock('user-directives', 'session_memory_off', 'session-memory-mode');
-    recordEmptyAuthorityBlock('user-memory', 'session_memory_off', 'session-memory-mode');
+    const offReason = ctx.projectMemoryPolicy === 'isolated'
+      ? 'project_memory_isolated'
+      : 'session_memory_off';
+    recordTurnMemoryDisabled(ctx, offReason);
+    recordEmptyAuthorityBlock('user-directives', offReason, 'session-memory-mode');
+    recordEmptyAuthorityBlock('user-memory', offReason, 'session-memory-mode');
     // N-TASK-MEMORY-OFF-FU1：off 档只挡不告，模型会把 MemoryRead 被拒误读成「另一个
     // 数据槽」、拿工作区文件当记忆替身。注入任务级告知钉死归因与替身行为；注入块
     // 与 user-memory 同为 run 级临时消息（不落库），每 run 重注一次、会话内不堆积。
@@ -209,6 +186,9 @@ async function injectSeedMemory(
       'memory-off-notice',
     );
   } else {
+    const allowedScopes: MemoryEntryScope[] | undefined = ctx.projectMemoryPolicy === 'space_only'
+      ? ['project', 'session']
+      : undefined;
     try {
       // 设置页手写的常驻偏好（N-FIX-FIX-MEMORY-SETTINGS-NO-MANUAL-ADD-ENTRY-FU1）：
       // 用户自己写下的 user/feedback 条目不按 query 过滤，每个新会话都注入；条目 id
@@ -217,6 +197,7 @@ async function injectSeedMemory(
         projectPath: ctx.workingDirectory,
         sessionId: ctx.sessionId,
         excludeEntryIds: ctx.suppressedMemoryEntryIds,
+        allowedScopes,
       });
       if (manualPreferences) {
         const preferencePrompt = [
@@ -254,6 +235,7 @@ async function injectSeedMemory(
         projectPath: ctx.workingDirectory,
         sessionId: ctx.sessionId,
         excludeEntryIds: ctx.suppressedMemoryEntryIds,
+        allowedScopes,
       });
       if (directives) {
         const directivePrompt = [
@@ -298,13 +280,14 @@ async function injectSeedMemory(
         sessionId: ctx.sessionId,
         query: userMessage,
         excludeEntryIds: userMemoryExcludeIds,
+        allowedScopes,
       });
       let userMemoryBlock = packedSeedMemory?.block ?? null;
       // 空包 = 有 query 但没有记忆命中：明确不注入，不回落到 database-seed 的最近 10 条。
       const packerMatchedNothing = packedSeedMemory?.packed.items.length === 0;
       if (!userMemoryBlock && !packerMatchedNothing) {
         memorySource = 'database-seed';
-        userMemoryBlock = buildSeedMemoryBlock(ctx.workingDirectory, userMemoryExcludeIds);
+        userMemoryBlock = buildSeedMemoryBlock(ctx.workingDirectory, userMemoryExcludeIds, { allowedScopes });
       }
       if (userMemoryBlock) {
         const memoryPrompt = [
@@ -372,7 +355,8 @@ async function injectRecentConversations(
   try {
     const block = await buildRecentConversationsBlock({
       projectId: ctx.projectId,
-      enabled: ctx.includeRecentConversations,
+      ...(ctx.includeRecentConversations !== undefined ? { enabled: ctx.includeRecentConversations } : {}),
+      ...(ctx.projectMemoryPolicy === 'space_only' ? { allowGlobalFallback: false } : {}),
     });
     if (!block) return;
     contextAssembly.injectSystemMessage(block, 'user-memory', 'recent-conversations');
@@ -435,8 +419,8 @@ export async function runStartupContextAssembly(
   const isFirstUserTurn = isSessionFirstUserTurn(ctx.messages);
 
   // Record session start for usage tracking (Light Memory). Same gate as
-  // runFinalizer.persistSessionEndMemory: memoryMode='off' and eval runs leave no trace.
-  if (isFirstUserTurn && ctx.persistLongTermMemory !== false) {
+  // runFinalizer.persistSessionEndMemory: memoryMode='off', space_only, and eval runs leave no global trace.
+  if (isFirstUserTurn && ctx.persistLongTermMemory !== false && ctx.projectMemoryPolicy !== 'space_only') {
     recordSessionStart(ctx.sessionId).catch(() => { /* non-critical */ });
   }
 

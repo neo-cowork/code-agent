@@ -32,11 +32,15 @@ import type { MessageAttachment } from '../../shared/contract';
 
 const logger = createLogger('ChannelCloudAdmission');
 
-export function getCloudChannelCallback(accountId: string, message: ChannelMessage): ChannelResponseCallback | null {
+export function getCloudChannelCallback(
+  accountId: string,
+  message: ChannelMessage,
+  sessionId?: string,
+): ChannelResponseCallback | null {
   const manager = getChannelManager();
   // The SDK can report connected before the manager has registered the instance.
   if (manager.getActiveChannel(accountId)?.status !== 'connected') return null;
-  return manager.getResponseCallback(accountId, message);
+  return manager.getResponseCallback(accountId, message, sessionId ? { sessionId } : undefined);
 }
 
 /**
@@ -53,7 +57,7 @@ export interface ChannelBridgeCloudSurface {
   ): Promise<AgentOrchestrator | null>;
   enrich(message: ChannelMessage): Promise<{ content: string; attachments?: ChannelAttachment[] }>;
   convertAttachments(attachments?: ChannelAttachment[]): MessageAttachment[] | undefined;
-  callback(accountId: string, message: ChannelMessage): ChannelResponseCallback | null;
+  callback(accountId: string, message: ChannelMessage, sessionId?: string): ChannelResponseCallback | null;
   turn(
     accountId: string,
     message: ChannelMessage,
@@ -341,7 +345,15 @@ export async function runChannelCloudTurn(
       content: enrichment.content,
       attachments: enrichment.attachments,
     };
-    const responseCallback = surface.callback(accountId, message);
+    const sessionId = await surface.sessionId(sessionKey, accountId, message).catch((error) => {
+      logger.warn('[ChannelCloud] Failed to resolve sessionId for outbound secret mask; continuing without session taint scope', {
+        accountId,
+        messageId: message.id,
+        reason: error instanceof Error ? error.name : 'unknown',
+      });
+      return undefined;
+    });
+    const responseCallback = surface.callback(accountId, message, sessionId);
     if (!responseCallback) {
       logger.info('[ChannelCloud] Reply callback unavailable before turn; returning claim', { runId, accountId });
       port?.deferUnstarted(runId);

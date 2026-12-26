@@ -369,7 +369,7 @@ export const MermaidDiagram = memo(function MermaidDiagram({ code }: { code: str
           <div className="flex items-center justify-between mb-1.5">
             <span className="text-xs text-zinc-300 truncate">
               <span className="text-badge-accent">✏ {tm.selectedLabel}</span>
-              <span className="font-medium">「{selectedLabel}」</span>
+              <span className="font-medium">{t.chatIo.quotedLabel.replace('{label}', () => selectedLabel)}</span>
             </span>
             <button
               onClick={clearSelection}

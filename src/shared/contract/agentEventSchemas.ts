@@ -56,6 +56,7 @@ import type {
   ModelToolStrategyDiagnostics,
 } from './modelDecision';
 import { FILE_TARGET_KINDS, type HostReasonPayload, type PermissionRequest } from './permission';
+import { CONNECTOR_WRITE_CHANGE_KINDS } from './connectorWriteTarget';
 import type { SessionTask, TodoItem } from './planning';
 import type { SurfaceExecutionEventV1 } from './surfaceExecution';
 import type { ToolCall, ToolResult } from './tool';
@@ -211,6 +212,17 @@ const permissionRequestSchema = typed<PermissionRequest>(z.object({
     server: z.string().optional(),
     toolName: z.string().optional(),
     connectorAccess: z.object({ connectorId: z.string(), connectorName: z.string(), access: z.enum(['read', 'write']) }).optional(),
+    connectorWriteTarget: z.object({
+      document: z.object({ name: z.string().optional(), link: z.string().optional(), idEnding: z.string().optional() }),
+      sheet: z.object({ name: z.string().optional(), id: z.string().optional() }),
+      changes: z.array(z.object({
+        range: z.string(),
+        kind: z.enum(CONNECTOR_WRITE_CHANGE_KINDS),
+        value: z.string().optional(),
+        valueOmittedChars: z.number().int().positive().optional(),
+      })),
+      changesNotIncluded: z.number().int().nonnegative(),
+    }).optional(),
     localConnector: z.object({ serverId: z.string(), action: z.enum(['read', 'write', 'delete']).optional() }).optional(),
     purpose: z.string().optional(),
     userRequest: z.object({ text: z.string(), truncated: z.boolean() }).optional(),
@@ -514,6 +526,7 @@ const stabilityByType = {
   message: 'stable',
   cua_grace_countdown: 'experimental',
   screen_annotation: 'experimental',
+  cua_takeover: 'experimental',
   surface_execution: 'experimental',
   tool_call_start: 'stable',
   tool_call_end: 'stable',
@@ -620,6 +633,13 @@ const ScreenAnnotationSchema = event('screen_annotation', z.object({
   height: z.number(),
   caption: z.string(),
   durationMs: z.number(),
+}));
+const CuaTakeoverSchema = event('cua_takeover', z.object({
+  phase: z.enum(['start', 'update', 'end']),
+  takeoverId: z.string(),
+  ownerSessionId: z.string(),
+  pointerHeld: z.boolean(),
+  at: z.number(),
 }));
 const SurfaceExecutionEventSchema = event('surface_execution', surfaceExecutionSchema);
 const ToolCallStartEventSchema = event('tool_call_start', typed<ToolCall & { _index?: number; turnId?: string; parentToolUseId?: string; agentId?: string; runId?: string }>(toolCallSchema.and(z.object({ _index: z.number().optional(), turnId: z.string().optional(), parentToolUseId: z.string().optional(), agentId: z.string().optional(), runId: z.string().optional() }))));
@@ -757,7 +777,7 @@ const ModelFallbackEventSchema = event('model_fallback', z.object({
   reason: z.string(), from: z.string(), to: z.string().optional(), exhausted: z.boolean().optional(), category: z.string().optional(), strategy: modelFallbackStrategySchema.optional(), tried: z.array(modelFallbackTraceStepSchema).optional(), skipped: z.array(modelFallbackTraceStepSchema).optional(), toolPolicy: modelFallbackToolPolicySchema.optional(), fromIdentity: modelProviderIdentitySchema.optional(), toIdentity: modelProviderIdentitySchema.optional(), turnId: z.string().optional(),
 }));
 const ApiKeyRequiredEventSchema = event('api_key_required', z.object({ provider: z.string(), capability: z.string(), message: z.string() }));
-const TaskProgressEventSchema = event('task_progress', typed<TaskProgressData & { parentToolUseId?: string }>(z.object({ turnId: z.string(), phase: z.enum(['thinking', 'tool_pending', 'tool_running', 'generating', 'completed', 'failed']), step: z.string().optional(), progress: z.number().optional(), tool: z.string().optional(), toolIndex: z.number().optional(), toolTotal: z.number().optional(), parentToolUseId: z.string().optional() })));
+const TaskProgressEventSchema = event('task_progress', typed<TaskProgressData & { parentToolUseId?: string }>(z.object({ turnId: z.string(), phase: z.enum(['thinking', 'tool_pending', 'tool_running', 'generating', 'completed', 'failed']), step: z.string().optional(), progress: z.number().optional(), tool: z.string().optional(), toolIndex: z.number().optional(), toolTotal: z.number().optional(), desktopVerification: z.literal('unverified').optional(), parentToolUseId: z.string().optional() })));
 const TaskCompleteEventSchema = event('task_complete', typed<TaskCompleteData & { parentToolUseId?: string }>(z.object({ turnId: z.string(), summary: z.string().optional(), duration: z.number(), toolsUsed: stringArraySchema, parentToolUseId: z.string().optional() })));
 const backgroundTaskStatusSchema = z.enum([
   'queued', 'running', 'waiting_input', 'stalled', 'completed', 'failed', 'cancelled', 'paused', 'expired', 'orphaned',
@@ -867,7 +887,7 @@ export const AgentEventSchema = z.discriminatedUnion('type', [
   ModelSwitchedEventSchema, ToolProgressEventSchema, ToolOutputDeltaEventSchema, ToolTimeoutEventSchema,
   PlanModeEnteredEventSchema, PlanModeExitedEventSchema, TaskStatsEventSchema, ContextCompactingEventSchema,
   ContextCompactedEventSchema, StreamUsageEventSchema, StreamTokenEstimateEventSchema, ToolCallLocalEventSchema,
-  ToolCancelLocalEventSchema, SuggestionsUpdateEventSchema, StreamReconnectingEventSchema, DoomLoopHandbackEventSchema, CuaGraceCountdownSchema, ScreenAnnotationSchema,
+  ToolCancelLocalEventSchema, SuggestionsUpdateEventSchema, StreamReconnectingEventSchema, DoomLoopHandbackEventSchema, CuaGraceCountdownSchema, ScreenAnnotationSchema, CuaTakeoverSchema,
 ]).meta({
   title: 'AgentEvent',
   description: 'Neo public agent event contract. New events default to experimental; stable event shapes are additive-only.',

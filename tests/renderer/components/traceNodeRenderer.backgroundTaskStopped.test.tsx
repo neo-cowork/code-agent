@@ -332,7 +332,7 @@ describe('cancelled backgroundTaskStopped closing line under a terminal delegati
     expect(secondHtml).toBe(firstHtml);
   });
 
-  it('keeps exactly one closing line for a non-declined cancelled task under a terminal receipt', () => {
+  it('suppresses the redundant generic cancelled closing line when a terminal receipt exists, and keeps it as fallback without a receipt', () => {
     const taskId = 'session-work-manual-cancel-1';
     const closing = '「周报整理」：这个后台任务已取消。';
     const persisted: Message[] = [
@@ -354,8 +354,13 @@ describe('cancelled backgroundTaskStopped closing line under a terminal delegati
       createdAt: 2, updatedAt: 3, events: [], outputRefs: [],
     };
 
-    const html = renderNotes(persisted, [cancelledTask]);
-    expect(html.split(noteTestId)).toHaveLength(2);
-    expect(html).toContain(closing);
+    const withReceiptHtml = renderNotes(persisted, [cancelledTask]);
+    expect(withReceiptHtml).not.toContain(noteTestId);
+    expect(withReceiptHtml).not.toContain(closing);
+
+    const withoutReceiptMessages: Message[] = [persisted[0], persisted[2]];
+    const fallbackHtml = renderNotes(withoutReceiptMessages, [cancelledTask]);
+    expect(fallbackHtml.split(noteTestId)).toHaveLength(2);
+    expect(fallbackHtml).toContain(closing);
   });
 });
