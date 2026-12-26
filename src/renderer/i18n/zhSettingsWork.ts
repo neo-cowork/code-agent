@@ -785,7 +785,7 @@ export const zhSettingsWork = {
     openchronicle: zhSettingsScreenMemory,
     privacy: {
       webDescription: '本地 PII 防线，启用后协作内容进入云端 LLM 前自动脱敏命名实体（姓名/地址/医疗 ID 等）。',
-      pageDescription: '权限与数据边界总览。默认本地优先；会出云端的路径、通道凭证和诊断包单独表达。',
+      pageDescription: '了解 Neo 可以访问哪些信息、哪些默认保存在本机、哪些会发给外部服务，以及连接密钥和诊断包如何处理。',
       permissionGrants: permissionGrantsZh,
       setupState: {
         idle: '未启用',
@@ -795,7 +795,7 @@ export const zhSettingsWork = {
       },
       boundary: {
         title: '权限与数据边界',
-        description: '只解释和跳转，具体开关仍留在原设置页。',
+        description: '查看各项功能能访问哪些信息，以及去哪里更改设置。',
         noticeLink: '查看数据流与能力边界说明',
         dataLabel: '数据: ',
         storageLabel: '存储: ',
@@ -804,13 +804,13 @@ export const zhSettingsWork = {
       },
       voice: {
         title: '语音转写边界',
-        description: '桌面语音、voice paste、桌面音频和通道语音不共用一个权限解释。',
+        description: '查看各类录音在哪里转成文字、文件会保存多久，以及日志会记录什么。',
         temporaryFileLabel: '临时文件: ',
         logLabel: '日志: ',
       },
       auth: {
-        title: '凭证库存',
-        description: '模型服务密钥、OAuth、channel token、MCP env/header、browser relay token 分开管理和展示。',
+        title: '已保存的凭证',
+        description: '查看模型服务、外部通道、MCP 服务和浏览器连接使用的密钥与登录凭证如何保存和展示。',
         examplesLabel: '例子: ',
         displayLabel: '展示: ',
         diagnosticsLabel: '诊断: ',

@@ -191,6 +191,8 @@ export interface AppState {
   activeAgentId: string | null;
   /** activeAgentId 当前绑定的会话 id；null = draft（尚无会话）。 */
   activeAgentSessionKey: string | null;
+  activeAgentOwnerId: string | null;
+  consumeNextExpert: (sessionId: string, agentId: string | null | undefined) => void;
   showCapturePanel: boolean;
   showDesktopPanel: boolean;
   /** 「本机操作」合并整窗页（桌面操作 + 浏览器，页内 tab 切换）。 */

@@ -37,12 +37,12 @@ describe('PrivacySettings boundary copy', () => {
       '外部通道',
       'MCP 和插件',
       '模型服务和密钥',
-      'Memory',
+      '记忆',
       '遥测和诊断包',
       '聊天语音输入',
-      'Voice Paste',
-      'MCP OAuth 授权',
-      '浏览器 Relay Token',
+      '语音粘贴',
+      'MCP 服务的登录授权',
+      '浏览器连接密钥',
       '第三方界面插件',
       '允许第三方插件显示界面',
       '权限和 Neo 本身一样大',
@@ -67,10 +67,10 @@ describe('PrivacySettings boundary copy', () => {
         'Chat voice input',
         'Desktop or meeting audio',
         'Channel voice messages',
-        'Local whisper-cpp, Groq Whisper, Zhipu/Kimi post-processing',
+        'Local whisper-cpp, Groq Whisper, Zhipu/Kimi for tidying up text',
         'Model provider API keys',
         'OpenAI, Anthropic, Groq, Moonshot, Zhipu',
-        'Browser relay token',
+        'Browser connection key',
       ]) {
         expect(html).toContain(text);
       }
@@ -89,12 +89,50 @@ describe('PrivacySettings boundary copy', () => {
     );
     for (const text of [
       '按住或点击聊天输入框里的语音按钮。',
-      '本地 whisper-cpp、Groq Whisper、智谱/Kimi 后处理',
-      '日志只记录 size、mimeType、duration、错误码，不记录转写正文。',
+      '本地 whisper-cpp、Groq Whisper、智谱/Kimi（整理文字）',
+      '日志只记录文件大小、音频格式、时长、错误码，不记录转写正文。',
       'OpenAI、Anthropic、Groq、Moonshot、Zhipu',
-      '诊断包和日志必须脱敏模型服务密钥。',
+      '诊断包和日志必须隐藏模型服务密钥。',
     ]) {
       expect(html).toContain(text);
+    }
+  });
+
+  it.each(['zh', 'en'] as const)('keeps internal terms out of rendered privacy copy (%s)', (language) => {
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    useAppStore.setState({ language });
+    const view = render(React.createElement(PrivacySettings, { onNavigateSettings: vi.fn() }));
+    try {
+      const text = view.container.textContent ?? '';
+      expect(text).not.toMatch(
+        /apiKeyConfigured|configured\s*\/\s*masked|mimeType|raw payload|raw JSON|local-redact|openWorld|scrub|\bhooks?\b|auth inventory|secure storage|OAuth token store/i,
+      );
+    } finally {
+      view.unmount();
+      useAppStore.setState({ language: 'zh' });
+    }
+  });
+
+  it('中文界面：三组卡片的汉字之间没有多余空格', () => {
+    const html = renderToStaticMarkup(
+      React.createElement(PrivacySettings, { onNavigateSettings: vi.fn() }),
+    );
+    const visible = html.replace(/<[^>]+>/g, '\n').split('\n').map((line) => line.trim()).filter(Boolean);
+    expect(visible.filter((line) => /[\u4e00-\u9fff] +[\u4e00-\u9fff]/u.test(line))).toEqual([]);
+  });
+
+  it('English UI: memory, sign-in access and connection keys are described in plain words', () => {
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    useAppStore.setState({ language: 'en' });
+    const view = render(React.createElement(PrivacySettings, { onNavigateSettings: vi.fn() }));
+    try {
+      const text = view.container.textContent ?? '';
+      expect(text).toContain('it can leave the device only when it is sent to the model.');
+      expect(text).toContain('stay on this computer and are not included in diagnostic bundles.');
+      expect(text).not.toMatch(/model context|revoke OAuth|revoke the token|cloud path|Native Desktop|Appshots/i);
+    } finally {
+      view.unmount();
+      useAppStore.setState({ language: 'zh' });
     }
   });
 

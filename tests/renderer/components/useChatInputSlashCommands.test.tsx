@@ -109,6 +109,35 @@ function makeParams(
 }
 
 describe('useChatInputSlashCommands', () => {
+  it('keeps a guest selected by the slash-command picker across a home-chat reload', async () => {
+    const { useAppStore } = await vi.importActual<typeof import('../../../src/renderer/stores/appStore')>(
+      '../../../src/renderer/stores/appStore',
+    );
+    const store = useAppStore.getState();
+    const sessionId = 'slash-expert-home';
+    const options = { metadata: { expertThread: { roleId: 'owner', setAt: 42 } } };
+    store.syncActiveAgentForSession(sessionId, options);
+    const params = { ...makeParams('/guest', vi.fn()), setActiveAgentId: store.setActiveAgentId };
+    try {
+      const { result } = renderHook(() => useChatInputSlashCommands(params));
+      const command: SlashCommand = {
+        ...createCommandCandidate({
+          id: 'guest', label: 'Guest', description: 'Reviews drafts', actionKind: 'select-agent',
+        }, zh.slashCommands.picker),
+        agentId: 'guest',
+        agentToken: 'guest',
+        icon: null,
+        action: vi.fn(),
+      };
+      act(() => result.current.handleSlashCommandSelect(command));
+      store.syncActiveAgentForSession(sessionId, options);
+      expect(useAppStore.getState().activeAgentId).toBe('guest');
+    } finally {
+      store.clearActiveAgentForSession(sessionId);
+      store.syncActiveAgentForSession(null);
+    }
+  });
+
   it('selects a skill without inserting its name into the input value', async () => {
     composerState.selectedSkillIds = [];
     let inputValue = '帮我处理 /doc';

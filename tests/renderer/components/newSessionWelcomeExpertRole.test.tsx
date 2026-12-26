@@ -17,7 +17,7 @@
 // ============================================================================
 
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RoleFirstWakeSnapshot, RolePanelEntry } from '../../../src/shared/contract/roleAssets';
 
@@ -118,6 +118,60 @@ describe('专家空会话：标题写专家名，不再说「继续上次的会�
     expect(screen.queryByText(/这条会话还没有内容/)).toBeNull();
     // 通用职场模板卡与这位专家无关：不摆
     expect(screen.queryByText(GENERIC_CARD_TITLE)).toBeNull();
+  });
+
+  it('shows the owner and the guest’s cards without consuming a guest wake proposal', async () => {
+    const chat = expertThreadSession();
+    const onFillDraft = vi.fn();
+    const onSend = vi.fn();
+    listRoles.mockResolvedValue([ROLE, { ...ROLE, roleId: 'guest', displayName: 'Guest' }]);
+    listWakeProposals.mockImplementation(async (id) => id === 'guest'
+      ? [{ title: 'Guest starter', prompt: 'Guest prompt' }]
+      : []);
+    const store = useAppStore.getState();
+    store.syncActiveAgentForSession(chat.id, { metadata: chat.metadata });
+    store.setActiveAgentId('guest');
+    try {
+      render(<NewSessionWelcome session={chat} onFillDraft={onFillDraft} onSend={onSend} />);
+      fireEvent.click(await screen.findByText('Guest starter'));
+      expect(screen.getByTestId('chat-welcome-title').textContent).toBe('小满');
+      expect(onFillDraft).toHaveBeenCalledWith('Guest prompt');
+      expect(onSend).not.toHaveBeenCalled();
+      expect(acceptWakeProposal).not.toHaveBeenCalled();
+      expect(useAppStore.getState().activeAgentId).toBe('guest');
+    } finally {
+      store.clearActiveAgentForSession(chat.id);
+      store.syncActiveAgentForSession(null);
+    }
+  });
+
+  it('fills the draft instead of sending for another expert if the selection changes during proposal acceptance', async () => {
+    const chat = expertThreadSession();
+    const onFillDraft = vi.fn();
+    const onSend = vi.fn();
+    listRoles.mockResolvedValue([ROLE]);
+    listWakeProposals.mockImplementation(async (id) => id === ROLE.roleId
+      ? [{ title: 'Owner starter', prompt: 'Owner prompt' }]
+      : []);
+    let finish: (result: { prompt: string }) => void = () => undefined;
+    acceptWakeProposal.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    const store = useAppStore.getState();
+    store.syncActiveAgentForSession(chat.id, { metadata: chat.metadata });
+    try {
+      render(<NewSessionWelcome session={chat} onFillDraft={onFillDraft} onSend={onSend} />);
+      fireEvent.click(await screen.findByText('Owner starter'));
+      expect(acceptWakeProposal).toHaveBeenCalledWith(ROLE.roleId, 'Owner starter');
+      await act(async () => {
+        store.setActiveAgentId('guest');
+        finish({ prompt: 'Accepted owner prompt' });
+      });
+      expect(onFillDraft).toHaveBeenCalledWith('Accepted owner prompt');
+      expect(onSend).not.toHaveBeenCalled();
+      expect(useAppStore.getState().activeAgentId).toBe('guest');
+    } finally {
+      store.clearActiveAgentForSession(chat.id);
+      store.syncActiveAgentForSession(null);
+    }
   });
 
   it('listRoles 拿不到展示名时回退 roleId（同 RoleFirstWakeCard 的兜底）', async () => {

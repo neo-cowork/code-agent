@@ -4,6 +4,7 @@ import { useAgentRegistryStore } from '../../../../stores/agentRegistryStore';
 import { useAppStore } from '../../../../stores/appStore';
 import { useI18n } from '../../../../hooks/useI18n';
 import { useLocalizeRole } from '../../../../hooks/useLocalizeRole';
+import { NextExpertNote } from '../NextExpertNote';
 import { RoleInitialAvatar } from '../../expert/RoleInitialAvatar';
 
 interface AgentChipProps {
@@ -22,6 +23,7 @@ export const AgentChip: React.FC<AgentChipProps> = ({ onOpenAgentCommand }) => {
   const isLoaded = useAgentRegistryStore((s) => s.isLoaded);
   const refresh = useAgentRegistryStore((s) => s.refresh);
   const activeAgentId = useAppStore((s) => s.activeAgentId);
+  const owner = useAppStore((s) => s.activeAgentOwnerId);
   const setActiveAgentId = useAppStore((s) => s.setActiveAgentId);
 
   useEffect(() => {
@@ -47,7 +49,7 @@ export const AgentChip: React.FC<AgentChipProps> = ({ onOpenAgentCommand }) => {
   // 删除 = 恢复默认路由（setActiveAgentId(null)），与能力 chip 的 × 同一语义
   const removeAgent = () => setActiveAgentId(null);
 
-  return (
+  const chip = (
     // chip 本体只承载展示/打开面板与焦点：删除收敛到 hover 浮现的 × 按钮与键盘
     // Delete/Backspace（2026-07-29 与 SelectedCapabilityChips 统一的 chip 交互）。
     <div
@@ -94,6 +96,14 @@ export const AgentChip: React.FC<AgentChipProps> = ({ onOpenAgentCommand }) => {
       >
         <X className="h-3 w-3" aria-hidden />
       </button>
+    </div>
+  );
+  if (!owner || owner === activeEntry.id) return chip;
+
+  return (
+    <div className="min-w-0">
+      {chip}
+      <NextExpertNote owner={owner} guest={activeEntry.id} />
     </div>
   );
 };

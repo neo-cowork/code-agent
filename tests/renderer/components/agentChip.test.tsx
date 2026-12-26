@@ -10,6 +10,8 @@ import { cleanup, fireEvent, render, screen } from '@testing-library/react';
 const chipMocks = vi.hoisted(() => ({
   appState: {
     activeAgentId: 'lanxi' as string | null,
+    activeAgentOwnerId: null as string | null,
+    language: 'zh' as const,
     setActiveAgentId: vi.fn(),
   },
   agentRegistryState: {
@@ -85,6 +87,27 @@ describe('AgentChip 可删除（20d）', () => {
     expect(container.firstChild).toBeNull();
     chipMocks.appState.activeAgentId = 'lanxi';
   });
+});
+
+it('shows the next-message note for a guest and removes it when the owner returns', () => {
+  const { appState, agentRegistryState } = chipMocks;
+  const note = '这是万卷的对话。岚析只回复下一条消息。';
+  appState.activeAgentOwnerId = '万卷';
+  agentRegistryState.entries.push({ ...agentRegistryState.entries[0], id: '万卷', name: '万卷' });
+  try {
+    const { rerender } = render(<AgentChip onOpenAgentCommand={vi.fn()} />);
+    expect(screen.getByTestId('chat-input-agent-chip').textContent).toContain('岚析');
+    expect(screen.getByText(note)).toBeTruthy();
+
+    appState.activeAgentId = '万卷';
+    rerender(<AgentChip onOpenAgentCommand={vi.fn()} />);
+    expect(screen.getByTestId('chat-input-agent-chip').textContent).toContain('万卷');
+    expect(screen.queryByText(note)).toBeNull();
+  } finally {
+    appState.activeAgentId = 'lanxi';
+    appState.activeAgentOwnerId = null;
+    agentRegistryState.entries.pop();
+  }
 });
 
 describe('AgentChip display name', () => {
