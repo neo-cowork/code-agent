@@ -140,6 +140,15 @@ describe('merge queue documentation lane', () => {
   const python = scope.split("<<'PYTHON'\n")[1].split('\nPYTHON')[0];
   const gate = jobs['merge-queue-gate'].steps![0].run!;
 
+  it('retains document-specific checks before the scope job can succeed', () => {
+    const checks = jobs['queue-scope'].steps!.find(step => step.run?.includes('npx vitest run'));
+    expect(checks?.if).toBe("steps.scope.outputs.docs == 'true'");
+    for (const file of ['scripts/attention-budget-ratchet.mjs', 'tests/scripts/docVersionConsistency.test.ts',
+      'tests/scripts/modelFacingDocs.test.ts', 'tests/unit/docs/intelX64Support.contract.test.ts']) {
+      expect(checks?.run).toContain(file);
+    }
+  });
+
   it('classifies the complete NUL-delimited diff including type and old paths', () => {
     const modified = ':100644 100644 abc def M\0';
     const docs = modified + 'docs/architecture/overview.md\0';

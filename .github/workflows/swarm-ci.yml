@@ -146,7 +146,7 @@ jobs:
     runs-on: ubuntu-24.04
     permissions:
       contents: read
-    timeout-minutes: 5
+    timeout-minutes: 12
     outputs:
       docs: ${{ steps.scope.outputs.docs }}
     steps:
@@ -186,6 +186,19 @@ jobs:
           else
             echo 'docs=false' >> "$GITHUB_OUTPUT"
           fi
+      - uses: actions/setup-node@v5
+        if: steps.scope.outputs.docs == 'true'
+        with:
+          node-version: 24
+          cache: npm
+      - uses: ./.github/actions/isolate-neo-cloud
+        if: steps.scope.outputs.docs == 'true'
+      - name: Verify document contracts
+        if: steps.scope.outputs.docs == 'true'
+        run: |
+          npm ci --ignore-scripts
+          node scripts/attention-budget-ratchet.mjs
+          npx vitest run tests/scripts/docVersionConsistency.test.ts tests/scripts/modelFacingDocs.test.ts tests/unit/docs/intelX64Support.contract.test.ts
 
   # ---------------------------------------------------------------------------
   # Smoke: 每个 PR 必跑，目标 <30s
