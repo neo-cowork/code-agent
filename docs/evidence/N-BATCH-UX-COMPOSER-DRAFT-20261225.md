@@ -26,7 +26,11 @@ The boot test passed a refused claim with a stored draft. The Chromium case pass
 
 > ⑥ D, no pile-up: in one window, refresh five times and click "New task" five times. Quote the number of blank `sessions` rows before and after; it does not grow after the first. After A's window is closed and its claim has expired, B may reuse that chat.
 
-The domain route test covers renewal and reassignment after expiry. The refresh and row counts require a browser run.
+The domain route test covers renewal and reassignment after expiry. Chromium passed five refreshes and five New task clicks with zero additional create requests. The database was fresh, the first chat established one blank row, and the final read-only query returned one blank row with zero messages.
+
+```text
+('session_1798258821144_9327c02f', '新对话', 0)
+```
 
 > ⑦ E, real `ChatInput` tests with delayed uploads, plus one browser run that delays `/api/upload/temp`: an empty box while uploading ignores Enter; switching chats sends nothing there and the file is offered in the original chat; two batches in a queued edit are both saved after one Enter; moving to another queued message keeps the file out of it; a file added while the save is running stays in the box. Quote the `update` request and the `queued_inputs` row for the two-batch case.
 
@@ -56,7 +60,7 @@ The requested dogfood evidence remains open. Feedback closure is unverified.
 
 ## Cloud checks
 
-- Final renderer build: `✓ built in 32.30s`
+- Final renderer build: `✓ built in 29.98s`
 - Design system: `✓ 设计系统门通过`
 - Copy: `[check-copy] ✓ 文案门通过`
 - Host copy: `[host-chinese-error-ratchet] ✓ 等于基线，通过（未新增）`
@@ -73,11 +77,12 @@ Additional check summaries:
 - `tests/unit/ipc`: `Test Files  146 passed (146)`, `Tests  1565 passed | 6 skipped (1571)`.
 - Initial `tests/renderer/stores`: `Test Files  1 failed | 104 passed (105)`, `Tests  1 failed | 797 passed (798)`. The failed no-duplicate fixture lacked a claim response. Its full file passed in the focused rerun.
 - Final `tests/unit/host/ipc`: `Test Files  5 passed (5)`, `Tests  40 passed (40)`. The existing workspace-owner case timed out at 30 seconds under concurrent checks in the first run.
+- The full components command recorded failures in queued-edit uploads and voice settings. After waiting for deferred file reading in the queued-edit test, the queued-edit and cold-start rerun passed all 58 tests.
 - Voice settings suite reruns: 32 passed on the feature branch and 32 passed on `origin/main`. The required components run had flagged one case in that suite.
-- Chromium with the repository fixture server: 3 Find cases, 1 conversation rewind case, 1 delayed upload case, and 1 two-window claim case passed.
+- Chromium with the repository fixture server: 3 Find cases, 1 conversation rewind case, 1 delayed upload case, 1 two-window claim case, and 1 repeated-refresh and New task case passed.
 
 ## Implementation decisions
 
-The host lease lasts 120 seconds, and the renderer renews it every 20 seconds while an open chat is blank. Session storage keeps the window identifier across a refresh. Automatic reuse requires the host's positive response. Direct sidebar navigation remains available.
+The host lease lasts 120 seconds, and the renderer renews it every 20 seconds while an open chat is blank. Session storage keeps the window identifier across a refresh, using the existing renderer ID generator for the initial value. Automatic reuse requires the host's positive response. Direct sidebar navigation remains available.
 
 证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime (Cloud Chromium with fixtures)
