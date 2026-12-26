@@ -155,6 +155,16 @@ describe('merge queue documentation lane', () => {
     const classify = (input: string) =>
       spawnSync('python3', ['-c', python.replace('pathlib.Path(sys.argv[1]).read_bytes()', 'sys.stdin.buffer.read()')], { input }).status;
     expect(classify(docs + modified + 'README.md\0')).toBe(0);
+    const added = ':000000 100644 000 def A\0';
+    expect(classify(docs + added + 'docs/architecture/task-continuity.md\0')).toBe(0);
+    expect(classify(added + 'docs/guides/calendar.md\0')).toBe(0);
+    for (const entry of ['docs/guides/skill.md', 'docs/architecture/review.md', 'src/index.md',
+      'docs/guides/tool.sh', 'docs/guides/agents.md', 'docs/guides/claude.md']) {
+      expect(classify(docs + added + entry + '\0')).not.toBe(0);
+    }
+    for (const header of [added.replace('100644', '120000'), added.replace('100644', '100755'), added.replace(' A', ' M')]) {
+      expect(classify(header + 'docs/guides/calendar.md\0')).not.toBe(0);
+    }
     for (const extra of ['src/a.ts', 'REVIEW.md', 'docs/architecture/AGENTS.md', 'docs/guides/../x.md', 'docs/architecture/x.md\ny']) {
       expect(classify(docs + modified + extra + '\0')).not.toBe(0);
     }

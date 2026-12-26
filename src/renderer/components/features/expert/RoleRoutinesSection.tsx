@@ -42,7 +42,7 @@ function formatAutomationSchedule(schedule: CronScheduleConfig, text: RoleDetail
       : schedule.source === 'channel'
         ? `${schedule.accountId}${schedule.chatId ? ` · ${schedule.chatId}` : ''}`
         : 'Webhook';
-    return `事件触发 · ${binding}`;
+    return text.automationEvent.replace('{binding}', binding);
   }
   return formatCronScheduleLabelWithZone(schedule.expression, schedule.timezone, lang);
 }

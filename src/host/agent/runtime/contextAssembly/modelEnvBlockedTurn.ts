@@ -2,7 +2,7 @@ import type { ToolDefinition } from '../../../../shared/contract';
 import type { ModelConfig } from '../../../../shared/contract/model';
 import type { ModelMessage } from '../../loopTypes';
 import { getConfiguredApplicationRunRegistry } from '../../../app/applicationRunRegistry';
-import { getRefusedProvider } from '../../../model/providerFallbackConsent';
+import { getRefusedProvider, getRefusedQuotaWait } from '../../../model/providerFallbackConsent';
 import { QuotaWaitSuspendError } from '../../../model/providers/quotaWaitSuspend';
 import {
   classifyModelEnvBlocker,
@@ -41,7 +41,8 @@ export async function settleModelEnvBlockedInference(input: {
     return true;
   }
 
-  const blockerClass = classifyModelEnvBlockerClass(error);
+  const quotaWait = getRefusedQuotaWait(error);
+  const blockerClass = classifyModelEnvBlockerClass(error, Date.now(), quotaWait);
   if (!blockerClass) return false;
 
   const runId = ctx.runtime.runId;
@@ -71,6 +72,7 @@ export async function settleModelEnvBlockedInference(input: {
   }
   const notice = classifyModelEnvBlocker({
     error,
+    quotaWait,
     provider: failedProvider,
     providerDisplayName,
     sessionId: ctx.runtime.sessionId,
