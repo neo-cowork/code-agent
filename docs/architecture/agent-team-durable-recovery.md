@@ -43,9 +43,10 @@ carry only message-free metadata such as tree id, task status, and mailbox curso
 | child ref absent from the checkpoint graph | `requires_review` | report an orphan; never continue silently |
 | missing/unknown checkpoint schema | `requires_review` | fail closed |
 
-The recovery handler exports `canRecoverAgentTeam`, `buildAgentTeamRecoveryDecision`, and
-`rehydrateAgentTeam`. This slice deliberately does not register them in the global startup dispatcher;
-startup ordering and cross-engine dispatch are reserved for the integration slice.
+[The recovery runtime](../../src/host/runtime/durableRecoveryRuntime.ts) registers the Team engine handler.
+[The handler](../../src/host/runtime/durableRecoveryHandlers.ts) checks the checkpoint, ownership and
+active coordinator before rehydrating the Team. A missing lead can defer recovery. An unsafe resume
+context requires review. Registration alone does not imply that every interrupted task can resume.
 
 ## Ownership and late events
 
@@ -71,7 +72,6 @@ observability/replay ledger; it is not a recovery checkpoint and cannot override
 
 ## Remaining integration boundary
 
-- Register the exported handler after `RunRegistry.recoverDurable()` in the unified startup dispatcher.
 - Reattach a resolver/UI continuation to hydrated waiting launch approvals without changing their ids.
-- Add process-kill acceptance coverage once the global dispatcher can restart an actual coordinator.
+- Add process-kill acceptance coverage for coordinator restarts.
 - Keep public `SessionEvent`/SSE fields, external engines, MCP, and DAGScheduler unchanged.

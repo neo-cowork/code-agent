@@ -1,3 +1,4 @@
+import { FINAL_DELIVERABLE_LIBRARY_TAG } from '@shared/i18n/storedLabels';
 import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
 // ============================================================================
 // LibraryPanel - 资料库全屏页（2026-07-26 导航去重方案 9）
@@ -61,10 +62,7 @@ interface LibraryItemDraft {
   title: string;
   tags: string;
   summary: string;
-}
-
-function tagsToInput(tags: string[]): string {
-  return tags.join(', ');
+  finalTagLabel?: string;
 }
 
 function parseTags(value: string): string[] {
@@ -136,7 +134,7 @@ export const LibraryPanel: React.FC = () => {
     const ungrouped: LibraryGroup = { id: 'ungrouped', name: t.library.ungrouped, items: [] };
     const visibleItems = items
       .filter((item) => selectedKind === 'all' || item.kind === selectedKind)
-      .filter((item) => matchesLibraryItemSearch(item, search))
+      .filter((item) => matchesLibraryItemSearch(item, search, t.chatIo.finalTag))
       .sort((left, right) => updatedAtDescending ? right.updatedAt - left.updatedAt : left.updatedAt - right.updatedAt);
 
     for (const item of visibleItems) {
@@ -154,7 +152,7 @@ export const LibraryPanel: React.FC = () => {
       }
     }
     return [...grouped.values(), ...(ungrouped.items.length > 0 ? [ungrouped] : [])];
-  }, [items, search, selectedKind, sessionTitles, t.library.ungrouped, updatedAtDescending]);
+  }, [items, search, selectedKind, sessionTitles, t.chatIo.finalTag, t.library.ungrouped, updatedAtDescending]);
 
   const toggleGroup = (groupId: string) => {
     setCollapsedGroups((current) => {
@@ -257,7 +255,12 @@ export const LibraryPanel: React.FC = () => {
 
   const openEdit = (item: LibraryItem) => {
     setEditingItem(item);
-    setDraft({ title: item.title, tags: tagsToInput(item.tags), summary: item.summary ?? '' });
+    // Only translate the reserved tag already on this item. An existing literal
+    // tag with the same label must remain separately editable and round-trip.
+    const finalTagLabel = item.tags.includes(FINAL_DELIVERABLE_LIBRARY_TAG) && !item.tags.includes(t.chatIo.finalTag)
+      ? t.chatIo.finalTag : undefined;
+    const tags = item.tags.map((tag) => tag === FINAL_DELIVERABLE_LIBRARY_TAG ? finalTagLabel ?? tag : tag);
+    setDraft({ title: item.title, tags: tags.join(', '), summary: item.summary ?? '', finalTagLabel });
   };
 
   const closeEdit = () => {
@@ -270,7 +273,7 @@ export const LibraryPanel: React.FC = () => {
     try {
       const updatedItem = await updateLibraryItem(editingItem.id, {
         title: draft.title.trim(),
-        tags: parseTags(draft.tags),
+        tags: parseTags(draft.tags).map((tag) => tag === draft.finalTagLabel ? FINAL_DELIVERABLE_LIBRARY_TAG : tag),
         summary: draft.summary,
       });
       setItems((currentItems) => currentItems.map((item) => (
@@ -584,7 +587,7 @@ export const LibraryPanel: React.FC = () => {
                                 </div>
                                 {/* 摘要为空不渲染第二行：绝不回退本地 pathOrUri（内部绝对路径），同 atMentionPanelModel libraryRowSubtitle 口径 */}
                                 {item.summary?.trim() && <div className="mt-0.5 truncate text-[11px] text-zinc-500">{item.summary}</div>}
-                                <div className="mt-1 flex flex-wrap gap-1">{item.tags.map((tag) => <span key={tag} className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">{tag}</span>)}</div>
+                                <div className="mt-1 flex flex-wrap gap-1">{item.tags.map((tag) => <span key={tag} className="rounded bg-zinc-800 px-1.5 py-0.5 text-[10px] text-zinc-400">{tag === FINAL_DELIVERABLE_LIBRARY_TAG ? t.chatIo.finalTag : tag}</span>)}</div>
                               </div>
                             </div>
                           </td>

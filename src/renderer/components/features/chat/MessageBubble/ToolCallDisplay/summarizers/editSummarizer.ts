@@ -17,10 +17,10 @@ export function summarizeEdit(toolCall: ToolCall, t: Translations): string | nul
 
     // 空编辑检测：聚合后的 old/new 文本完全相同或都为空
     if (oldString !== undefined && newString !== undefined && oldString === newString) {
-      return '无变化';
+      return t.toolOutputCopy.noChanges;
     }
     if (!oldString && !newString) {
-      return '无变化';
+      return t.toolOutputCopy.noChanges;
     }
 
     if (oldString && newString) {

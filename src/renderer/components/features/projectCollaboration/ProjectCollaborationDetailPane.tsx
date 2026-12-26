@@ -10,7 +10,6 @@ import type { Language } from '../../../i18n';
 import {
   isInternalRuntimeText,
   NEO_WORK_CARD_PHASE_CHIP_STYLE,
-  NEO_WORK_CARD_PHASE_LABEL,
   statusPhase,
 } from '../chat/neoWorkCardPhase';
 import {
@@ -339,7 +338,7 @@ export const ProjectCollaborationDetailPane: React.FC<ProjectCollaborationDetail
             <Badge className={`font-medium ${NEO_WORK_CARD_PHASE_CHIP_STYLE[granted ? 'running' : phase]}`}>
               {phase === 'running' && <Loader2 className="h-3 w-3 animate-spin" />}
               {granted ? t.neoTopics.fileGranted : fileReason ? t.neoTopics.fileUndelivered
-                : requestedFile && phase === 'done' ? t.neoTopics.fileCompleted : requestedFile ? t.neoTopics.phaseFilters[phase] : NEO_WORK_CARD_PHASE_LABEL[phase]}
+                : requestedFile && phase === 'done' ? t.neoTopics.fileCompleted : requestedFile ? t.neoTopics.phaseFilters[phase] : t.chatTrace.workCardPhase[phase]}
             </Badge>
             <span>{t.neoTopics.requester} {requestedFile && workCard.requesterUserId === 'local-user'
               ? t.neoTopics.you : formatRequesterLabel(workCard.requesterUserId, currentUser)}</span>

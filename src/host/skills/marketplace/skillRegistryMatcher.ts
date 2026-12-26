@@ -65,6 +65,7 @@ function toRecommendation(match: CandidateMatch): SkillRecommendation {
     skillName: match.entry.name,
     libraryId: `${match.entry.name}@${SKILL_REGISTRY_MARKETPLACE_ID}`,
     reason: `Matched marketplace signals: ${match.matchedTerms.slice(0, 3).join(', ')}`,
+    match: { kind: 'marketplace', terms: match.matchedTerms.slice(0, 3) },
     score: match.score,
     action: 'install',
     displayName: match.entry.displayName,

@@ -84,7 +84,7 @@ class PhotoArchiveHandler implements ToolHandler<Record<string, unknown>, PhotoA
       return {
         ok: false,
         error: report.error ?? '相册归档失败',
-        code: 'ARCHIVE_FAILED',
+        code: report.code ?? 'ARCHIVE_FAILED',
       };
     }
 

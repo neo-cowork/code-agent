@@ -31,7 +31,7 @@ describe('Browser Relay doctor check', () => {
       name: doctorCopy().names.browserRelay,
       status: 'pass',
       message: doctorCopy().browserRelay.connected,
-      details: expect.stringContaining('protocol 2.2 · 1 connection(s), 2 active lease(s)'),
+      rawDetails: expect.stringContaining('protocol 2.2 · 1 connection(s), 2 active lease(s)'),
     })]);
     expect(JSON.stringify(items)).not.toContain('abcd...wxyz');
   });

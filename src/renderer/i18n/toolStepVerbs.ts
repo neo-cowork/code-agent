@@ -2,6 +2,7 @@ import type { AgentFailureCode } from '@shared/contract/agentFailure';
 import type { ToolStepLabelKey, ToolStepStatus } from '@shared/contract';
 import { PARKED_APPROVAL_CLOSURE_SENTENCES } from '@shared/parkedApprovalClosure';
 import { SANDBOX_APPROVED_RM_STILL_DENIED_FAILURE_CODE } from '@shared/constants';
+import { PHOTO_ARCHIVE_FAILURE_COPY } from '@shared/i18n/photoArchive';
 
 type DeclaredVerbForms = Record<ToolStepLabelKey, string>;
 
@@ -156,6 +157,7 @@ interface ToolStepVerbBundle {
   };
   /** 登记表外仍未翻译的全大写码（^[A-Z][A-Z0-9_]*$）的兜底句；数字退出码 / HTTP nnn 不走这里 */
   rawFailureCodeFallback: string;
+  photoArchiveFailure: typeof PHOTO_ARCHIVE_FAILURE_COPY.en;
   /** 连接器失败码（metadata.code）→ 折叠行单句 + 展开卡摘要/下一步 */
   connectorFailureCodes: Record<
     'not_authorized' | 'not_found' | 'awaiting_permission',
@@ -211,6 +213,7 @@ const permissionWaitZh = '请在 macOS 弹出的窗口中允许访问，然后�
 const permissionWaitEn = 'Answer the macOS dialog, then ask again.';
 
 export const toolStepVerbsZh: ToolStepVerbBundle = {
+  photoArchiveFailure: PHOTO_ARCHIVE_FAILURE_COPY.zh,
   skillDraft: {
     'pending-approval': '请求起草技能',
     'running': '正在起草技能',
@@ -437,6 +440,7 @@ export const toolStepVerbsZh: ToolStepVerbBundle = {
 };
 
 export const toolStepVerbsEn: ToolStepVerbBundle = {
+  photoArchiveFailure: PHOTO_ARCHIVE_FAILURE_COPY.en,
   skillDraft: {
     'pending-approval': 'Request to draft a skill',
     'running': 'Drafting a skill',

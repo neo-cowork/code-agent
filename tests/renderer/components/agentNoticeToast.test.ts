@@ -62,4 +62,41 @@ describe('AgentNoticeToast', () => {
       '7 older images were omitted from this model request; the originals remain in chat history',
     );
   });
+
+  it.each([
+    [
+      'mcp_elicitation',
+      'MCP 输入请求已经按规则处理，这次迟到的应答未生效。',
+      'This MCP input request was already resolved by policy; the late response did not take effect.',
+    ],
+    [
+      'mcp_oauth_consent',
+      'MCP OAuth 授权请求已经按规则处理，这次迟到的应答未生效。',
+      'This MCP OAuth authorization request was already resolved by policy; the late response did not take effect.',
+    ],
+    [
+      'confirm_action',
+      '确认操作已经按规则处理，这次迟到的应答未生效。',
+      'This confirmation request was already resolved by policy; the late response did not take effect.',
+    ],
+    [
+      'workflow_launch_approval',
+      '工作流启动确认已经按规则处理，这次迟到的应答未生效。',
+      'This workflow launch confirmation was already resolved by policy; the late response did not take effect.',
+    ],
+    [
+      'user_question',
+      '用户问题已经按规则处理，这次迟到的应答未生效。',
+      'This question prompt was already resolved by policy; the late response did not take effect.',
+    ],
+  ] as const)('formats interaction_response_expired for %s in zh and en without CJK leakage', (kind, expectedZh, expectedEn) => {
+    const event: AgentNoticeEvent = {
+      reasonCode: 'interaction_response_expired',
+      params: { kind },
+    };
+    expect(formatAgentNoticeToast(event, zh)).toBe(expectedZh);
+    const renderedEn = formatAgentNoticeToast(event, en);
+    expect(renderedEn).toBe(expectedEn);
+    expect(renderedEn).not.toMatch(/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/);
+  });
 });

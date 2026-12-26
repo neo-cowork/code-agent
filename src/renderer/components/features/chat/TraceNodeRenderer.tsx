@@ -560,7 +560,7 @@ const AssistantTextNode: React.FC<{
         mediaContext={{ sessionId, messageId }}
       />
       {(turnStreaming || isAnimating) && (
-        <span className="sr-only">正在生成</span>
+        <span className="sr-only">{t.chatTrace.generatingSrOnly}</span>
       )}
     </div>
   ) : null;
@@ -583,8 +583,8 @@ const AssistantTextNode: React.FC<{
             onMouseDown={(event) => event.preventDefault()}
             onClick={handleCopySelection}
             className="flex h-7 w-7 items-center justify-center rounded-md border border-zinc-700 bg-zinc-800/95 text-zinc-300 shadow-lg transition-colors hover:bg-zinc-700 hover:text-zinc-100"
-            title="复制选中文本"
-            aria-label="复制选中文本"
+            title={t.chatTrace.copySelection}
+            aria-label={t.chatTrace.copySelection}
           >
             {copied ? <Check className="w-3.5 h-3.5 text-badge-success" /> : <Copy className="w-3.5 h-3.5" />}
           </button>
@@ -884,7 +884,7 @@ const SystemNode: React.FC<{ node: TraceNode; sessionId?: string }> = ({ node, s
           className="w-full flex items-center gap-2.5 px-3 py-2 rounded-lg bg-amber-500/10 border border-badge-warning/20 hover:bg-amber-500/15 transition-colors"
         >
           <Archive className="w-4 h-4 text-badge-warning" />
-          <span className="text-xs font-medium text-badge-warning">上下文已压缩</span>
+          <span className="text-xs font-medium text-badge-warning">{t.chatTrace.compaction.compacted}</span>
           {expanded ? (
             <ChevronDown className="w-3.5 h-3.5 text-badge-warning ml-auto" />
           ) : (

@@ -1,9 +1,10 @@
+import type { ExpiredDecisionKind } from '../../../shared/ipc/handlers';
 import type { UserQuestionRequest } from '../../../shared/contract/question';
 import type { BackgroundUserQuestionPayload } from '../../../shared/contract/pendingApproval';
 import { getDatabase } from '../../services/core/databaseService';
 import type { PendingApprovalRepository } from '../../services/core/repositories/PendingApprovalRepository';
 
-export const USER_QUESTION_DECISION_KIND = '用户问题';
+export const USER_QUESTION_DECISION_KIND: ExpiredDecisionKind = 'user_question';
 
 const live = new Map<string, { helperId: string; abort: () => void }>();
 const shutdownHelpers = new Set<string>();

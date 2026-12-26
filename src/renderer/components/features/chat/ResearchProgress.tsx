@@ -18,6 +18,8 @@ import {
   TrendingUp,
   RefreshCw,
 } from 'lucide-react';
+import { useI18n } from '../../../hooks/useI18n';
+import { interpolate } from '../../../i18n/interpolate';
 
 // ============================================================================
 // 类型定义
@@ -25,12 +27,12 @@ import {
 
 export type ResearchPhase = 'planning' | 'researching' | 'reporting' | 'complete' | 'error';
 
-export interface ResearchStep {
+interface ResearchStep {
   title: string;
   status: 'running' | 'completed' | 'failed';
 }
 
-export interface ResearchProgressProps {
+interface ResearchProgressProps {
   phase: ResearchPhase;
   message: string;
   percent: number;
@@ -66,29 +68,7 @@ const PHASE_ICONS: Record<ResearchPhase, React.ReactNode> = {
   error: <AlertCircle className="w-5 h-5 text-badge-danger" />,
 };
 
-const PHASE_LABELS: Record<ResearchPhase, string> = {
-  planning: '制定计划',
-  researching: '执行研究',
-  reporting: '生成报告',
-  complete: '研究完成',
-  error: '研究失败',
-};
-
 const PHASE_ORDER: ResearchPhase[] = ['planning', 'researching', 'reporting'];
-
-/** 数据源显示名称 */
-const SOURCE_LABELS: Record<string, string> = {
-  web_search: '网络搜索',
-  WebSearch: '网络搜索',
-  news_search: '新闻搜索',
-  academic_search: '学术搜索',
-  code_search: '代码搜索',
-  documentation: '官方文档',
-  mcp_deepwiki: 'DeepWiki',
-  mcp_github: 'GitHub',
-  local_codebase: '本地代码',
-  memory_store: '记忆库',
-};
 
 // ============================================================================
 // 组件
@@ -109,6 +89,8 @@ export const ResearchProgress: React.FC<ResearchProgressProps> = ({
   onDeepen,
   onStop,
 }) => {
+  const { t } = useI18n();
+  const copy = t.chatTrace.researchProgress;
   const isActive = phase !== 'complete' && phase !== 'error';
   const currentPhaseIndex = PHASE_ORDER.indexOf(phase);
   const isSemanticTriggered = triggeredBy === 'semantic';
@@ -130,13 +112,13 @@ export const ResearchProgress: React.FC<ResearchProgressProps> = ({
           <div className="flex items-center gap-2">
             <Microscope className="w-4 h-4 text-badge-accent" />
             <span className="text-sm font-medium text-white">
-              深度研究 - {PHASE_LABELS[phase]}
+              {interpolate(copy.titlePrefix, { phase: copy.phases[phase] })}
             </span>
             {/* 语义触发标识 */}
             {isSemanticTriggered && (
               <span className="flex items-center gap-1 px-1.5 py-0.5 bg-amber-500/20 text-badge-warning text-2xs rounded-full">
                 <Zap className="w-3 h-3" />
-                自动触发
+                {copy.autoTriggered}
               </span>
             )}
           </div>
@@ -180,7 +162,7 @@ export const ResearchProgress: React.FC<ResearchProgressProps> = ({
                 isCurrent ? 'text-badge-accent' :
                 'text-zinc-600'
               }`}>
-                {PHASE_LABELS[p]}
+                {copy.phases[p]}
               </span>
             </div>
           );
@@ -196,7 +178,7 @@ export const ResearchProgress: React.FC<ResearchProgressProps> = ({
               <div className="flex items-center gap-2 text-xs">
                 <RefreshCw className="w-3.5 h-3.5 text-zinc-500" />
                 <span className="text-zinc-400">
-                  迭代 {currentIteration}/{maxIterations}
+                  {interpolate(copy.iteration, { current: currentIteration, max: maxIterations })}
                 </span>
               </div>
             )}
@@ -205,7 +187,7 @@ export const ResearchProgress: React.FC<ResearchProgressProps> = ({
               <div className="flex items-center gap-2 text-xs">
                 <TrendingUp className="w-3.5 h-3.5 text-zinc-500" />
                 <span className="text-zinc-400">
-                  覆盖度 {Math.round(coverage * 100)}%
+                  {interpolate(copy.coverage, { percent: Math.round(coverage * 100) })}
                 </span>
                 {/* 覆盖度小进度条 */}
                 <div className="w-16 h-1 bg-zinc-800-700 rounded-full overflow-hidden">
@@ -222,13 +204,13 @@ export const ResearchProgress: React.FC<ResearchProgressProps> = ({
           {activeSources && activeSources.length > 0 && (
             <div className="flex items-center gap-2 text-xs flex-wrap">
               <Database className="w-3.5 h-3.5 text-zinc-500 shrink-0" />
-              <span className="text-zinc-500 shrink-0">数据源:</span>
+              <span className="text-zinc-500 shrink-0">{copy.sourcesLabel}</span>
               {activeSources.map((source) => (
                 <span
                   key={source}
                   className="px-1.5 py-0.5 bg-zinc-800-700 text-zinc-400 rounded text-2xs"
                 >
-                  {SOURCE_LABELS[source] || source}
+                  {copy.sources[source] || source}
                 </span>
               ))}
             </div>
@@ -263,7 +245,7 @@ export const ResearchProgress: React.FC<ResearchProgressProps> = ({
               onClick={onDeepen}
               className="px-3 py-1.5 text-xs bg-primary-500/20 text-badge-accent rounded-md hover:bg-primary-500/30 transition-colors"
             >
-              继续深入
+              {copy.deepen}
             </button>
           )}
           {onStop && (
@@ -272,7 +254,7 @@ export const ResearchProgress: React.FC<ResearchProgressProps> = ({
               onClick={onStop}
               className="px-3 py-1.5 text-xs bg-zinc-600 text-zinc-400 rounded-md hover:bg-zinc-500 transition-colors"
             >
-              停止研究
+              {copy.stop}
             </button>
           )}
         </div>

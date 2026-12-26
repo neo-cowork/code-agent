@@ -1,3 +1,4 @@
+import { languages } from '../../../../i18n';
 import React, { Suspense, lazy, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BoxSelect,
@@ -66,6 +67,7 @@ function getMediaAssetSourceLabels(
   copy: ToolScreenshotCopy & MediaSourceCopy,
   language: Language,
 ): string[] {
+  const t = languages[language];
   return Array.from(new Set(asset.sources.map((source) => {
     const label = toolScreenshotDisplayName(source.label, copy, language)
       || source.label
@@ -78,11 +80,11 @@ function getMediaAssetSourceLabels(
       case 'attachment':
         return label ? `${copy.mediaSource.attachment} ${label}` : copy.mediaSource.attachment;
       case 'markdown':
-        return label ? `正文 ${label}` : '正文图片';
+        return label ? t.mediaActions.markdownLabel.replace('{label}', () => label) : t.mediaActions.markdown;
       case 'tool_result':
-        return label ? `工具 ${label}` : '工具结果';
+        return label ? t.mediaActions.toolLabel.replace('{label}', () => label) : t.mediaActions.tool;
       case 'artifact':
-        return label ? `输出 ${label}` : '输出文件';
+        return label ? t.mediaActions.artifactLabel.replace('{label}', () => label) : t.mediaActions.artifact;
       default:
         return label || source.source;
     }
@@ -198,7 +200,7 @@ async function editMediaAssetInCanvas(asset: SessionMediaAsset): Promise<void> {
   const r = await importAssetToCanvas(asset.path);
   if (!r.ok) {
     // 失败要说人话且看得见——不能静默什么都不发生（用户会以为按钮坏了）。
-    toast.error(r.error ?? '把图放进画布失败');
+    toast.error(r.error ?? languages[useAppStore.getState().language].mediaActions.canvasFailed);
     return;
   }
   useAppStore.getState().openWorkbenchTab('design-canvas');
@@ -356,7 +358,7 @@ export function MediaAssetActionBar({
       icon: <Folder className="h-3.5 w-3.5" />,
       menuIcon: <Folder className="h-3.5 w-3.5 text-zinc-500" />,
       label: 'Finder',
-      title: '在访达中显示',
+      title: t.mediaActions.reveal,
       run: () => void revealMediaAsset(asset),
     },
   };
@@ -384,11 +386,11 @@ export function MediaAssetActionBar({
               event.stopPropagation();
               void editMediaAssetInCanvas(asset);
             }}
-            title="在设计画布里修改"
+            title={t.mediaActions.editInCanvas}
             data-testid="media-asset-edit-in-canvas"
           >
             <Pencil className="h-3.5 w-3.5" />
-            {!compact && <span>修改</span>}
+            {!compact && <span>{t.mediaActions.edit}</span>}
           </button>
           // ds-allow:end
         )}
@@ -417,16 +419,16 @@ export function MediaAssetActionBar({
             void (async () => {
               // 图片复制位图本体；失败（协议不支持/转码失败）回退复制引用，并说清复制了什么。
               if (await copyImageToClipboard(asset)) {
-                toast.success('图片已复制');
+                toast.success(t.mediaActions.copiedImage);
                 return;
               }
               await copyPathToClipboard(getCopyReference(asset));
             })();
           }}
-          title={asset.kind === 'image' ? '复制图片' : '复制引用'}
+          title={asset.kind === 'image' ? t.mediaActions.copyImage : t.mediaActions.copyReference}
         >
           <Copy className="h-3.5 w-3.5" />
-          {!compact && <span>复制</span>}
+          {!compact && <span>{t.toolDisplay.copy}</span>}
         </button>
       </span>
       {itemIds.map(
@@ -458,7 +460,7 @@ export function MediaAssetActionBar({
               event.stopPropagation();
               setMoreOpen((v) => !v);
             }}
-            title="更多"
+            title={t.mediaActions.more}
             aria-expanded={moreOpen}
             data-testid="media-asset-overflow-more"
           >
@@ -561,7 +563,7 @@ export function MediaAssetLightbox({
             )}
             {parentLabels.length > 0 && (
               <div className="mt-1 flex flex-wrap items-center gap-1 text-[11px] text-zinc-500">
-                <span className="shrink-0">输入素材</span>
+                <span className="shrink-0">{t.mediaActions.inputAsset}</span>
                 {parentLabels.map((label) => (
                   <span
                     key={label}
@@ -587,7 +589,7 @@ export function MediaAssetLightbox({
         <div className="flex min-h-0 flex-1 items-center justify-center">
           {!src ? (
             <div className="rounded-lg border border-border-muted bg-zinc-950/90 px-4 py-3 text-sm text-zinc-400 shadow-md dark:shadow-2xl">
-              内联媒体过大，已跳过预览
+              {t.mediaActions.inlineTooLarge}
             </div>
           ) : asset.kind === 'video' ? (
             <video

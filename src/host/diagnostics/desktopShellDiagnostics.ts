@@ -30,6 +30,7 @@ import { app } from '../platform';
 import { readNativeDepManifestAt } from '../runtime/nativeDepManifest';
 import { getRuntimeAssetsStatus } from '../runtime/runtimeAssetStatus';
 import { readRendererBundleStatus, resolveRendererServeDecision } from '../services/renderer/rendererBundleCache';
+import { desktopShellRepairCopy } from './i18n/desktopShellRepairCopy';
 
 const BOOT_DIAGNOSTICS_FILE = 'desktop-shell-boot-latest.json';
 const BOOT_DIAGNOSTICS_PATH_ENV = 'AGENT_NEO_TAURI_BOOT_DIAGNOSTICS_FILE';
@@ -409,6 +410,7 @@ function deriveRepairActions(input: {
   resources: DesktopShellResourceCheck[];
 }): DesktopShellRepairAction[] {
   const actions: DesktopShellRepairAction[] = [];
+  const copy = desktopShellRepairCopy();
   const previousFailure = input.boot?.previousFailure;
   const issueCodes = new Set([
     ...(input.boot?.issues ?? []).map((issue) => issue.code),
@@ -419,10 +421,10 @@ function deriveRepairActions(input: {
   if (previousFailure || input.boot?.stage === 'failed' || input.webStatus !== 'ok') {
     pushRepairAction(actions, {
       kind: 'inspect-boot-diagnostics',
-      label: '查看启动诊断',
+      label: copy.inspect.label,
       reason: previousFailure
-        ? `上次启动停在 ${previousFailure.stage}`
-        : input.webError ?? '桌面壳启动链路需要人工确认',
+        ? copy.inspect.previousFailure(previousFailure.stage)
+        : input.webError ?? copy.inspect.reason,
     });
   }
 
@@ -434,8 +436,8 @@ function deriveRepairActions(input: {
   ) {
     pushRepairAction(actions, {
       kind: 'clear-webserver-port',
-      label: '清理 webServer 端口',
-      reason: `localhost:${input.boot?.webPort ?? 'unknown'} healthcheck 未确认当前壳进程`,
+      label: copy.clearPort.label,
+      reason: copy.clearPort.reason(input.boot?.webPort),
     });
   }
 
@@ -447,22 +449,19 @@ function deriveRepairActions(input: {
   ) {
     pushRepairAction(actions, {
       kind: 'disable-hot-renderer',
-      label: '禁用 hot renderer',
-      reason: 'renderer 热更可能影响当前壳加载，先回到包内前端验证',
+      ...copy.disableHotRenderer,
       env: { CODE_AGENT_DISABLE_RENDERER_HOT_UPDATE: '1' },
     });
     pushRepairAction(actions, {
       kind: 'rebuild-renderer-cache',
-      label: '重建 renderer 缓存',
-      reason: 'active renderer 目录或版本可能与当前壳不匹配',
+      ...copy.rebuildRendererCache,
     });
   }
 
   if (input.resources.some((resource) => resource.required && resource.status !== 'present')) {
     pushRepairAction(actions, {
       kind: 'rebuild-desktop-bundle',
-      label: '重建桌面包资源',
-      reason: 'release 关键资源缺失或不可执行',
+      ...copy.rebuildDesktopBundle,
       command: 'npm run build:web && npm run verify:webserver-boot',
     });
   }

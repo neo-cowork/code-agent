@@ -24,7 +24,6 @@ import {
 } from '../projectCollaboration/projectCollaborationData';
 import {
   NEO_WORK_CARD_PHASE_CHIP_STYLE,
-  NEO_WORK_CARD_PHASE_LABEL,
   statusPhase,
 } from '../chat/neoWorkCardPhase';
 
@@ -71,7 +70,7 @@ function CloudCardRow({ card }: { card: CloudCollabCard }) {
             </span>
           )}
           <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium ${NEO_WORK_CARD_PHASE_CHIP_STYLE[phase]}`}>
-            {NEO_WORK_CARD_PHASE_LABEL[phase]}
+            {t.chatTrace.workCardPhase[phase]}
           </span>
         </span>
       </div>

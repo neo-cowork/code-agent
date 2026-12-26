@@ -46,7 +46,7 @@ export const routeTraceDiagnosticsEn: typeof routeTraceDiagnosticsZh = {
   absent: 'No provider savings reported',
   spec: 'Tool definitions take about {count} tokens',
   report: 'Report',
-  estimate: 'Estimate',
+  estimate: 'Size',
   usage: 'Usage',
   workflow: 'Legacy workflow experiment',
   failed: 'Failed',

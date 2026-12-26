@@ -18,7 +18,6 @@ import {
 import {
   isInternalRuntimeText,
   NEO_WORK_CARD_PHASE_CHIP_STYLE,
-  NEO_WORK_CARD_PHASE_LABEL,
   statusPhase,
   type NeoWorkCardPhase,
 } from '../chat/neoWorkCardPhase';
@@ -370,7 +369,7 @@ function TopicRow({
           <span className={`inline-flex items-center gap-1 rounded border px-1.5 py-0.5 text-[10px] font-medium ${NEO_WORK_CARD_PHASE_CHIP_STYLE[granted ? 'running' : phase]}`}>
             {phase === 'running' && <Loader2 className="h-2.5 w-2.5 animate-spin" />}
             {granted ? t.neoTopics.fileGranted : fileReason ? t.neoTopics.fileUndelivered
-              : file && phase === 'done' ? t.neoTopics.fileCompleted : file ? t.neoTopics.phaseFilters[phase] : NEO_WORK_CARD_PHASE_LABEL[phase]}
+              : file && phase === 'done' ? t.neoTopics.fileCompleted : file ? t.neoTopics.phaseFilters[phase] : t.chatTrace.workCardPhase[phase]}
           </span>
         </span>
       </div>

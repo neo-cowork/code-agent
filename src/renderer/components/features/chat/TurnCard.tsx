@@ -858,8 +858,8 @@ function getTurnPhase(turn: TraceTurn, t: Translations): string | null {
 
   const scope = turn.nodes.find((node) => node.turnTimeline?.kind === 'capability_scope')?.turnTimeline?.capabilityScope;
   if (scope) {
-    if (scope.blocked.length > 0) return `${scope.blocked.length} 个能力未生效`;
-    if (scope.invoked.length > 0) return `${scope.invoked.length} 个能力已调用`;
+    if (scope.blocked.length > 0) return interpolatePlural(t.chatTrace.turnPhase.capabilitiesBlocked, scope.blocked.length);
+    if (scope.invoked.length > 0) return interpolatePlural(t.chatTrace.turnPhase.capabilitiesInvoked, scope.invoked.length);
   }
 
   const lastTool = getLastToolNode(turn)?.toolCall;

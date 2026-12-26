@@ -1,9 +1,10 @@
 // @vitest-environment jsdom
 import React from 'react';
 import { cleanup, fireEvent, render, screen } from '@testing-library/react';
-import { afterEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { TraceNode } from '../../../src/shared/contract/trace';
 import { TraceNodeRenderer } from '../../../src/renderer/components/features/chat/TraceNodeRenderer';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 
 vi.mock('../../../src/renderer/components/features/chat/MessageBubble/MessageContent', () => ({
   MessageContent: ({ content }: { content: string }) => <p data-testid="reply-text">{content}</p>,
@@ -12,7 +13,13 @@ vi.mock('../../../src/renderer/hooks/useSmoothStreamingText', () => ({
   useSmoothStreamingText: ({ content }: { content: string }) => ({ displayContent: content, isAnimating: false, tailStartIndex: content.length }),
 }));
 
-afterEach(() => { cleanup(); vi.restoreAllMocks(); });
+const initialLanguage = useAppStore.getState().language;
+beforeEach(() => useAppStore.setState({ language: 'zh' }));
+afterEach(() => {
+  cleanup();
+  vi.restoreAllMocks();
+  useAppStore.setState({ language: initialLanguage });
+});
 
 interface Box { left: number; top: number; right: number; bottom: number }
 
@@ -26,7 +33,7 @@ const rect = (left: number, top: number, width: number, height: number): DOMRect
 });
 const intersects = (a: Box, b: Box) => !(a.right <= b.left || a.left >= b.right || a.bottom <= b.top || a.top >= b.bottom);
 
-function dragSelect(rootRect: DOMRect, selectionRect: DOMRect, selected = 'BD-2026-088') {
+function dragSelect(rootRect: DOMRect, selectionRect: DOMRect, label = '复制选中文本') {
   render(<TraceNodeRenderer node={{ id: 'sel-copy', type: 'assistant_text', timestamp: 1, content: REPLY } satisfies TraceNode} />);
   const paragraph = screen.getByTestId('reply-text');
   const textNode = paragraph.firstChild as Node;
@@ -36,12 +43,12 @@ function dragSelect(rootRect: DOMRect, selectionRect: DOMRect, selected = 'BD-20
     rangeCount: 1,
     anchorNode: textNode,
     focusNode: textNode,
-    toString: () => selected,
+    toString: () => 'BD-2026-088',
     getRangeAt: () => ({ getBoundingClientRect: () => selectionRect }),
   } as unknown as Selection);
   fireEvent.mouseUp(root);
 
-  const button = screen.getByRole('button', { name: '复制选中文本' });
+  const button = screen.getByRole('button', { name: label });
   const wrapper = button.parentElement as HTMLElement;
   const left = parseFloat(wrapper.style.left);
   const top = parseFloat(wrapper.style.top);
@@ -58,6 +65,21 @@ function dragSelect(rootRect: DOMRect, selectionRect: DOMRect, selected = 'BD-20
 }
 
 describe('assistant reply selection copy control', () => {
+  it('localizes the selection control title and accessible name in English', () => {
+    useAppStore.setState({ language: 'en' });
+    const { button } = dragSelect(rect(472, 206.25, 736, 22.98), rect(587.47, 209.25, 88.3, 16), 'Copy selected text');
+    expect(button.getAttribute('title')).toBe('Copy selected text');
+    expect(button.getAttribute('aria-label')).toBe('Copy selected text');
+  });
+
+  it.each([['en', 'Generating response'], ['zh', '正在生成']] as const)(
+    'announces a streaming reply in %s', (language, announcement) => {
+      useAppStore.setState({ language });
+      render(<TraceNodeRenderer isStreaming node={{ id: 'streaming', type: 'assistant_text', timestamp: 1, content: 'Partial reply' }} />);
+      expect(screen.getByText(announcement).classList.contains('sr-only')).toBe(true);
+    },
+  );
+
   it.each([
     // 真跑测得的一行回复：消息高 22.98，选中 BD-2026-088 在行尾一侧
     ['one-line reply, code on the right part', rect(472, 206.25, 736, 22.98), rect(587.47, 209.25, 88.3, 16)],

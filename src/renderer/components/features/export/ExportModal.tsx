@@ -10,7 +10,7 @@ import { formatDateTime } from '../../../utils/formatDateTime';
 import React, { useState, useCallback } from 'react';
 import { X, Download, FileText, FileJson, Check, Copy } from 'lucide-react';
 import type { Message } from '@shared/contract';
-import type { Language } from '../../../i18n';
+import { languages, type Language } from '../../../i18n';
 import { Button, IconButton, Modal } from '../../primitives';
 import { createLogger } from '../../../utils/logger';
 import { sanitizeMessagesForBrowserComputerExport } from '../../../utils/browserComputerExportRedaction';
@@ -41,7 +41,8 @@ interface ExportModalProps {
 // ============================================================================
 
 function formatMessageToMarkdown(message: Message, surfaceToolCallIds: ReadonlySet<string>, language: Language): string {
-  const role = message.role === 'user' ? '**用户**' : '**助手**';
+  const t = languages[language];
+  const role = message.role === 'user' ? t.conversationExport.user : t.conversationExport.assistant;
   const timestamp = formatDateTime(message.timestamp, language);
   let content = message.content;
 
@@ -50,7 +51,7 @@ function formatMessageToMarkdown(message: Message, surfaceToolCallIds: ReadonlyS
     !surfaceToolCallIds.has(call.id)
   ));
   if (legacyToolCalls && legacyToolCalls.length > 0) {
-    content += '\n\n<details>\n<summary>工具调用</summary>\n\n';
+    content += `\n\n<details>\n<summary>${t.conversationExport.tools}</summary>\n\n`;
     legacyToolCalls.forEach(call => {
       content += `- **${call.name}**\n`;
       if (call.arguments) {
@@ -59,10 +60,10 @@ function formatMessageToMarkdown(message: Message, surfaceToolCallIds: ReadonlyS
       if (call.result) {
         const resultText = call.result.success ? call.result.output : call.result.error;
         if (resultText) {
-          content += `  **结果**\n\n  \`\`\`\n  ${String(resultText).split('\n').join('\n  ')}\n  \`\`\`\n`;
+          content += `  **${t.conversationExport.result}**\n\n  \`\`\`\n  ${String(resultText).split('\n').join('\n  ')}\n  \`\`\`\n`;
         }
         if (call.result.metadata) {
-          content += `  **元数据**\n\n  \`\`\`json\n  ${JSON.stringify(call.result.metadata, null, 2).split('\n').join('\n  ')}\n  \`\`\`\n`;
+          content += `  **${t.conversationExport.metadata}**\n\n  \`\`\`json\n  ${JSON.stringify(call.result.metadata, null, 2).split('\n').join('\n  ')}\n  \`\`\`\n`;
         }
       }
     });
@@ -73,7 +74,8 @@ function formatMessageToMarkdown(message: Message, surfaceToolCallIds: ReadonlyS
 }
 
 export function exportToMarkdown(title: string, messages: Message[], language: Language): string {
-  const header = `# ${title}\n\n导出时间：${formatDateTime(new Date(), language)}\n\n---\n\n`;
+  const t = languages[language];
+  const header = `# ${title}\n\n${t.conversationExport.time.replace('{time}', () => formatDateTime(new Date(), language))}\n\n---\n\n`;
   const safeMessages = sanitizeMessagesForBrowserComputerExport(messages).filter((msg) => !isSkillStatusMessage(msg));
   const surfaceToolCallIds = new Set<string>();
   for (const message of safeMessages) {
@@ -129,7 +131,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
   sessionTitle,
   messages,
 }) => {
-  const { language } = useI18n();
+  const { t, language } = useI18n();
   const displayTitle = getDisplaySessionTitle(sessionTitle, language);
   const [format, setFormat] = useState<ExportFormat>('markdown');
   const [isExporting, setIsExporting] = useState(false);
@@ -189,14 +191,14 @@ export const ExportModal: React.FC<ExportModalProps> = ({
       id: 'markdown' as const,
       label: 'Markdown',
       icon: <FileText className="w-5 h-5" />,
-      description: '适合阅读和分享，支持格式化展示',
+      description: t.conversationExport.markdownDescription,
       extension: '.md',
     },
     {
       id: 'json' as const,
       label: 'JSON',
       icon: <FileJson className="w-5 h-5" />,
-      description: '结构化数据，适合程序处理',
+      description: t.conversationExport.jsonDescription,
       extension: '.json',
     },
   ];
@@ -205,21 +207,21 @@ export const ExportModal: React.FC<ExportModalProps> = ({
     <Modal
       isOpen={isOpen}
       onClose={onClose}
-      title="导出会话"
+      title={t.conversationExport.title}
       size="md"
       header={
         <>
           <div className="flex-1">
-            <h2 className="text-lg font-semibold text-zinc-200">导出会话</h2>
+            <h2 className="text-lg font-semibold text-zinc-200">{t.conversationExport.title}</h2>
             <p className="text-xs text-zinc-500 mt-0.5">
-              {messages.length} 条消息
+              {(messages.length === 1 ? t.conversationExport.oneMessage : t.conversationExport.manyMessages).replace('{count}', String(messages.length))}
             </p>
           </div>
           <IconButton
             variant="default"
             size="md"
             icon={<X className="w-5 h-5" />}
-            aria-label="关闭"
+            aria-label={t.common.close}
             onClick={onClose}
           />
         </>
@@ -237,7 +239,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             }
             onClick={handleCopyToClipboard}
           >
-            {copied ? '已复制' : '复制内容'}
+            {copied ? t.toolDisplay.copied : t.conversationExport.copy}
           </Button>
           <Button
             variant="primary"
@@ -245,7 +247,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
             loading={isExporting}
             onClick={handleDownload}
           >
-            下载文件
+            {t.conversationExport.download}
           </Button>
         </>
       }
@@ -261,7 +263,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         {/* Format selection */}
         <div>
           <label className="block text-sm font-medium text-zinc-400 mb-2">
-            导出格式
+            {t.conversationExport.format}
           </label>
           <div className="grid grid-cols-2 gap-3">
             {formatOptions.map(option => {
@@ -297,7 +299,7 @@ export const ExportModal: React.FC<ExportModalProps> = ({
         {downloadedFile && (
           <div className="flex items-center gap-2 p-3 rounded-lg bg-green-500/10 border border-badge-success/20 text-badge-success">
             <Check className="w-4 h-4" />
-            <span className="text-sm">已下载: {downloadedFile}</span>
+            <span className="text-sm">{t.conversationExport.downloaded.replace('{file}', () => downloadedFile)}</span>
           </div>
         )}
       </div>
