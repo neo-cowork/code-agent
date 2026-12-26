@@ -79,3 +79,95 @@ Restored from backup, confirmed no diff in the source file, and ran the full tar
 - History keeps one prior full Markdown revision per role skill at `memories/.history/<filename>`. Restoring writes that exact Markdown. When both files match, history is no longer actionable. A new tool-created file starts a fresh history.
 - Rollback affects the selected Markdown file only. A description previously published to the role's recall index can remain there until the next normal write. The role detail row reads its description from the restored Markdown.
 - The browser fixture seeds both versions directly so the UI check needs no external model or credentials. The host test exercises the actual tool write path.
+
+## Rework r2 (2026-12-26)
+
+Started at `5ce5daec4826f97bda2595cef6d627d1081084fe` on PR #5426. Fetched main was still `c28f9579136dc4ca913b4befc68a37386861d0bf`. Tested code through `cebcb3682987b0a56777538d50051cb37a6f75c4`. This round supersedes the two limitations above concerning the stale index and seeded snapshots.
+
+### Acceptance self-check
+
+- ① and ④. The Playwright fixture initializes the database and calls the native MemoryWrite handler as 溯真, first for a separate invoice skill, then twice for a weekly team review. It uses the web test's data directory. No direct snapshot seeding or external model. [Write receipt](skill-history-r2/write.json) includes tool outputs, Markdown and matching lines from buildRoleContextBlock after each write.
+- ② and ⑤. Before opening Records, the bad edit replaces Friday retrospective triggers `retro, blockers` with Monday cost triggers `forecast, spend`. Playwright asserts the entire visible comparison, then clicks restore once. [Restore receipt](skill-history-r2/restore.json) contains the reread files and fresh role context for the same generated filenames. Both context lines equal the original lines. The overwritten triggers disappear and the restored weekly Markdown matches byte for byte.
+- ③. The invoice skill has neither control, keeps its original Markdown and retains `Keywords: invoices`. The host test also compares a second role. Restore rejects nonregular index files, replaces just the selected entry in place and rolls the Markdown back if index publication fails. File replacements are individually atomic. A process crash between the two replacements is outside this check.
+
+### Regression failures and 反向变异
+
+Before the fix, `npx vitest run --maxWorkers=2 tests/unit/tools/modules/lightMemory/memoryWrite.test.ts tests/renderer/components/RoleMemoryRow.test.tsx` exposed the following output. The renderer failure dump included the storage header. The final assertion selects the comparison pre specifically because the row has another pre for the current body.
+
+```text
+ FAIL  tests/renderer/components/RoleMemoryRow.test.tsx > MemoryRow skill history > shows changed titles and descriptions without storage fields
+  scope: role
+  created: 2026-12-01
+ FAIL  tests/unit/tools/modules/lightMemory/memoryWrite.test.ts > memoryWriteModule (native) > role skill history > restores weekly review triggers in the next role index without changing another skill
+- - [skill_weekly.md](memories/skill_weekly.md) — Friday retrospective
++ - [skill_weekly.md](memories/skill_weekly.md) — Monday forecast
+      Tests  2 failed | 26 passed (28)
+```
+
+First rerun after fixing both paths gave `Tests  28 passed (28)`. Added explicit Keywords suffixes. Backed up roleSkillHistory.ts and removed only `await atomicWriteMemoryText(paths.previous, current);`. Ran `npx vitest run --maxWorkers=2 tests/unit/tools/modules/lightMemory/memoryWrite.test.ts -t 'snapshots an overwrite'`.
+
+```text
+AssertionError: expected { success: true, data: false } to match object { data: true }
+- Expected
++ Received
+
+  {
+-   "data": true,
++   "data": false,
+  }
+
+ ❯ tests/unit/tools/modules/lightMemory/memoryWrite.test.ts:125:81
+ Test Files  1 failed (1)
+      Tests  1 failed | 23 skipped (24)
+```
+
+Restored the source with cp, verified it with cmp, and ran `npx vitest run --maxWorkers=2 tests/unit/tools/modules/lightMemory/memoryWrite.test.ts tests/renderer/components/RoleMemoryRow.test.tsx tests/unit/memory/scopedManualGuard.test.ts tests/scripts/domainRouteParity.test.ts`.
+
+```text
+ Test Files  4 passed (4)
+      Tests  176 passed (176)
+```
+
+### Local checks and assumptions
+
+Used Cloud commands in place of mini-only tools. NuGet DNS failed during npm ci, so the repository's ignore-scripts bootstrap and native rebuild were used. Rebuilt node-pty with cached Node headers after web startup reported `Failed to load native module: pty.node`. The browser check used the preinstalled /usr/bin/chromium and a temporary executablePath override on the repository E2E config with the build steps run separately.
+
+```text
+npm run typecheck                                      exit=0
+npx eslint <all branch TS and TSX files>               exit=0
+[tsc-tests-ratchet] tests+scripts TypeScript errors current=0 baseline=0 delta=0
+[host-chinese-error-ratchet] ✓ 等于基线，通过（未新增）
+✓ 设计系统门通过
+[renderer-cjk-literal-ratchet] ✓ 等于基线，通过（未新增）
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+[check-copy] ✓ 文案门通过
+wc -l src/renderer/components/features/expert/RoleDetailPage.tsx    797
+```
+
+Ran the same four ratchet/design commands recorded above. `PROMPT_RECEIPTS=1 npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` returned `docs/eval/prompt-receipts/b1af60352df5ed5f63be897b995755d16e6429e8a22562b3720a9bc82ec8bc0b.json`. Queue evaluation pending. The next role context is the recall boundary. No live session refresh is assumed.
+
+### CI and fast gate
+
+[Prior run](https://github.com/neo-cowork/code-agent/actions/runs/51960635486) reported exit 1 in the smoke static step and unit/renderer shard 6. The job logs returned HTTP 403. The workflow invokes `node scripts/ci/vitest-with-flake-ledger.mjs --job "Unit + renderer vitest shard 6" -- npx vitest run tests/unit tests/renderer ... --shard=6/6 --retry=1` with the remaining paths and exclusions in swarm-ci.yml. Full shard cause unconfirmed. Local replay of the static step isolated `node scripts/check-token-integrity.mjs`.
+
+```text
+  src/renderer/components/features/expert/RoleSkillHistoryControls.tsx:91  surface-base
+[token-integrity] ✓ 全部 var(--*) 引用在每套主题下都有定义
+```
+
+The second line is the rerun after switching to bg-surface. Console, accessibility, stale build, settings jargon and rendered jargon checks passed locally (46 rendered jargon tests). New CI remains pending.
+
+```text
+PROMPT_RECEIPTS=1 CI=true npm run gates:fast
+▶ gates:fast inputs
+✗ gates:fast FAILED: FAIL: private inputs missing. receipt=39d79ac3-0dc6-470a-ad41-efa52bc8f6af
+```
+
+Private archive eval inputs unavailable. The later stages listed in the original evidence were again skipped within the aggregate gate. PR remains draft.
+
+### Screenshot self-check
+
+`npm run verify:browser-runtime -- --config tests/e2e/playwright.e2e.config.ts` selected system Chrome. `npm run build:web` and `npm run build:renderer` passed. After the surface fix, rebuilt the renderer and reran `npx playwright test --config tests/e2e/.role-skill-cloud.config.ts tests/e2e/roles-tab.spec.ts --grep 'role skill history' --retries=0` with the unchanged built server. Result was `1 passed (38.4s)`. The page-level axe report still lists three contrast nodes, one document title and two select names. The final row and token tests passed (`Tests  6 passed (6)`).
+
+- [Compare](skill-history-r2/compare.png). Inspected the final row screenshot. The panel shows the changed title and description, the unchanged goal check, red removal of the blockers and owners line and green addition of the cost estimate. No delimiters, scope, creation date or keyword suffix. Both actions and all seven lines fit.
+- [Restored](skill-history-r2/restored.png). The same run shows 团队周复盘, Friday's description and the original blockers and owners instruction. The panel and both history actions have disappeared.

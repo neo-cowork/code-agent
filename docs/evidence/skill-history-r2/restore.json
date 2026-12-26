@@ -1,0 +1,8 @@
+{
+  "markdown": "---\nname: 团队周复盘\ndescription: 周五复盘项目进度。Keywords: retro, blockers\nscope: role\ncreated: 2026-12-26\n---\n\n核对本周目标。\n记录阻塞项和负责人。\n",
+  "other": "---\nname: 费用核对\ndescription: 每月核对发票。Keywords: invoices\nscope: role\ncreated: 2026-12-26\n---\n\n按日期整理发票。\n",
+  "context": [
+    "- [skill_budget_898b1318-4d49-44ab-b9a2-3a943cd39216.md](memories/skill_budget_898b1318-4d49-44ab-b9a2-3a943cd39216.md) — 每月核对发票。Keywords: invoices",
+    "- [skill_weekly_898b1318-4d49-44ab-b9a2-3a943cd39216.md](memories/skill_weekly_898b1318-4d49-44ab-b9a2-3a943cd39216.md) — 周五复盘项目进度。Keywords: retro, blockers"
+  ]
+}
