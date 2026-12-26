@@ -1,6 +1,6 @@
 // Same-turn handoff when the foreground face refuses an execution tool.
 // messageProcessor stays a caller: the denial block lives here so that file does not grow.
-import { inabilityGatePrompt } from './backgroundWakeMessage';
+import { inabilityGatePrompt, isBackgroundWakeRun } from './backgroundWakeMessage';
 import type { ToolCall } from '../../../shared/contract';
 import type { ModelResponse } from '../loopTypes';
 import { extractUserRequest } from '../../../shared/utils/turnScaffold';
@@ -286,6 +286,8 @@ interface HandoffTurnResult {
   toolCallId: string;
   /** The same deliverable was already running, so this turn did not start another copy. */
   stillRunning: boolean;
+  /** Set when the host runs a packaged PPT step instead of the handed-off plan. */
+  pptSampleStage?: unknown;
 }
 
 function sessionTaskOutcome(result: { ok: boolean; meta?: Record<string, unknown> }): string | undefined {
@@ -402,7 +404,10 @@ async function handOffInThisTurn(ctx: RuntimeContext, handedOffCalls: readonly T
     ledger.begin();
     ledger.complete('success');
     logger.info('Foreground denial handed off in the same turn', { sessionId: ctx.sessionId, turnId, stillRunning });
-    return { deletionOnly: !!deletion, toolCallId: toolContext.currentToolCallId ?? `host-handoff:${turnId}`, stillRunning };
+    return {
+      deletionOnly: !!deletion, toolCallId: toolContext.currentToolCallId ?? `host-handoff:${turnId}`, stillRunning,
+      pptSampleStage: result.meta?.pptSampleStage,
+    };
   } catch (error) {
     logger.warn('Foreground denial handoff failed', {
       sessionId: ctx.sessionId,
@@ -424,6 +429,15 @@ export async function settleForegroundToolDenial(input: ForegroundDenialInput): 
 
   recordDenialTraces(ctx, toolCalls, deniedToolCalls);
   const deniedIds = new Set(deniedToolCalls.map((call) => call.id));
+  const pptStyleReply = isBackgroundWakeRun(ctx)
+    ? (await import('../../services/commandCenter/pptSample')).pptStyleChosenReply(ctx.messages)
+    : undefined;
+  if (pptStyleReply) {
+    logger.info('PPT report ended after the style choice', { sessionId: ctx.sessionId, skipped: toolCalls.map((call) => call.name) });
+    await sealBouncedToolCalls({ ctx, contextAssembly, pptStyleChosen: true }, response, toolCalls, 'denied', deniedIds);
+    await emitAssistantClose(ctx, contextAssembly, response, pptStyleReply);
+    return 'break';
+  }
   const eligible = deniedToolCalls.filter((call) => isHandoffEligible(ctx, call, planModeActive));
   // Preserve explicit delegation refusals, unattended runs and role/plan boundaries.
   const readOnlyCheck = eligible.length === deniedToolCalls.length && await isReadOnlyShellCheck(ctx, deniedToolCalls);
@@ -441,7 +455,7 @@ export async function settleForegroundToolDenial(input: ForegroundDenialInput): 
       const handedOffIds = new Set(toolCalls
         .filter((call) => (!handoff.deletionOnly && !deniedIds.has(call.id)) || eligible.includes(call))
         .map((call) => call.id));
-      await sealBouncedToolCalls({ ctx, contextAssembly }, response, toolCalls, 'denied', deniedIds, handedOffIds, handoff.toolCallId);
+      await sealBouncedToolCalls({ ctx, contextAssembly }, response, toolCalls, 'denied', deniedIds, handedOffIds, handoff);
       await emitAssistantClose(
         ctx,
         contextAssembly,

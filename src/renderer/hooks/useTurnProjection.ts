@@ -22,6 +22,7 @@ import { isModelFallbackNoticeContent } from '../components/features/chat/fallba
 import { isContextCompressionSignalContent } from '../components/features/chat/contextCompressionSignal';
 import { measureStreamingPerformanceTiming } from '../utils/streamingPerformanceMetrics';
 import { isToolResultEcho } from '@shared/toolResultEcho';
+import { pptComposedReplyId } from '@shared/constants/sessionCommandCenter';
 import { isDelegationTool } from '../utils/agentActivity';
 import { projectStoppedDispatches } from '../utils/stoppedDispatches';
 import { settleStoppedPartialNotes } from '../utils/stoppedPartialNote';
@@ -58,9 +59,11 @@ function isPersistedExecutionResult(
 }
 
 interface BackgroundArtifactAnchor {
+  taskId: string;
   isVoice: boolean;
   nodeId: string;
   summary: string;
+  pptSamples?: string[];
 }
 
 function projectBackgroundTaskArtifacts(message: Message, turns: TraceTurn[]): BackgroundArtifactAnchor | null {
@@ -107,7 +110,13 @@ function projectBackgroundTaskArtifacts(message: Message, turns: TraceTurn[]): B
     },
   });
   matchedTurn.endTime = message.timestamp;
-  return { nodeId, summary: result.summary, isVoice: Boolean(voiceTurn) };
+  return { taskId: result.taskId, nodeId, summary: result.summary, isVoice: Boolean(voiceTurn), pptSamples: result.pptSamples };
+}
+
+/** 样张预览的前台回复由宿主要求展示同样的三张图，措辞与任务报告不同也是同一次汇报。 */
+function findSampleReply(turns: TraceTurn[], files: readonly string[], since: number): TraceNode | undefined {
+  return turns.flatMap((turn) => turn.nodes).find((node) => node.type === 'assistant_text'
+    && node.timestamp >= since && files.every((file) => node.content.includes(file)));
 }
 
 /**
@@ -122,7 +131,7 @@ function anchorVoiceTaskArtifactsToCompletionBroadcast(
     .toLocaleLowerCase()
     .replace(/[`*_「」『』“”‘’\s，。！？、：；,.!?:;()（）[\]【】]/g, '');
 
-  for (const { nodeId: artifactNodeId, summary, isVoice } of artifactAnchors.values()) {
+  for (const { taskId, nodeId: artifactNodeId, summary, isVoice, pptSamples } of artifactAnchors.values()) {
     const sourceTurn = turns.find((turn) => turn.nodes.some((node) => node.id === artifactNodeId));
     const artifactNode = sourceTurn?.nodes.find((node) => node.id === artifactNodeId);
     if (!sourceTurn || !artifactNode) continue;
@@ -142,7 +151,12 @@ function anchorVoiceTaskArtifactsToCompletionBroadcast(
       && Boolean(node.content?.trim())
       && node.timestamp >= artifactNode.timestamp
     )));
-    const completionTurn = matchingCompletionTurn ?? laterVoiceCompletionTurn;
+    // 前台回复已展示全部样张时不再补副本。
+    const sampleReply = pptSamples?.length ? findSampleReply(turns, pptSamples, artifactNode.timestamp) : undefined;
+    const sampleReplyTurn = sampleReply && turns.find((turn) => turn.nodes.includes(sampleReply));
+    // 合成好的 PPT 由宿主按固定 id 回复，措辞与任务自己的报告无关。
+    const composedReplyTurn = turns.find((turn) => turn.nodes.some((node) => node.messageId === pptComposedReplyId(taskId)));
+    const completionTurn = sampleReplyTurn ?? composedReplyTurn ?? matchingCompletionTurn ?? laterVoiceCompletionTurn;
 
     if (!completionTurn) {
       const artifactIndex = sourceTurn.nodes.findIndex((node) => node.id === artifactNodeId);
@@ -193,6 +207,7 @@ export function projectTurns(
   let currentTurn: TraceTurn | null = null;
   let turnCounter = 0;
   const artifactAnchors = new Map<string, BackgroundArtifactAnchor>();
+  const sampleReports: Message[] = [];
   const seenSystemEventIds = new Set<string>(); // 同 id 的登记事件（直播+重载各送一次）只投一个节点
   // recovery snapshot 是「未执行」的展示权威源。同一 tool call 可能同时残留一条
   // success=false 的旧节点和一条 snapshot 在途节点；渲染只保留 snapshot 那条，
@@ -493,6 +508,7 @@ export function projectTurns(
     // 绝不外泄给用户（规则见上方 projectRegisteredSystemEvent）。
     // 与开启话配对的开始卡由下面用户消息分支放到开启话上方，这里不抢先落位。
     if (msg.role === 'system') {
+      if (msg.metadata?.backgroundTaskResult?.pptSamples?.length) sampleReports.push(msg);
       if (!pairedGoalStartCardIds.has(msg.id)) {
         projectRegisteredSystemEvent(msg, msg.metadata?.goalNotice?.kind === 'start');
       }
@@ -858,6 +874,11 @@ export function projectTurns(
   }
 
   anchorVoiceTaskArtifactsToCompletionBroadcast(turns, artifactAnchors);
+  // 折叠后仍要看得到样张。不依赖派活回执：宿主代为转交的任务在派活轮里没有回执可对。
+  for (const report of sampleReports) {
+    const reply = findSampleReply(turns, report.metadata?.backgroundTaskResult?.pptSamples ?? [], report.timestamp);
+    if (reply) reply.visibleWhenFolded = true;
+  }
 
   // 后台代理续跑提示整段会话只挂一处：最后一条失败消息的最后一个节点（同一消息被重复投影也只一个）。
   const lastFailureNodes = turns.flatMap((turn) => turn.nodes)

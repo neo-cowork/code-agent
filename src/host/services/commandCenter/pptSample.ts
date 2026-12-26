@@ -1,18 +1,26 @@
 import { createHash } from 'node:crypto';
 import { readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import type { Message } from '../../../shared/contract';
+import type { Message, ToolCall } from '../../../shared/contract';
+import { normalizeUserQuestionOption, type UserQuestionOption } from '../../../shared/contract/askUserQuestion';
 import type { WorkspaceScope } from '../../../shared/contract/project';
 import { PPT_STEP_JUDGE } from '../../../shared/constants';
+import { callOpensUserQuestionCard } from '../../../shared/constants/tools';
+import { PPT_STYLE_COPY } from '../../../shared/i18n/pptPreviewTurn';
 import { extractPresentationSlideText } from '../../../shared/ooxml/presentationPackageIndex';
 import { quickTask } from '../../model/quickModel';
+import type { RequestedOutputs } from '../../task/requestedOutputSlots';
 import type { Logger } from '../../protocol/tools';
 import { detectTaskFeatures } from '../../prompts/systemReminders';
 import { resolveWorkspacePath } from '../../runtime/workspaceScope';
 import { loadPresentationPackageIndex } from '../../tools/artifacts/presentationPackageIndex';
+import { createLogger } from '../infra/logger';
 import { FRONTEND_SLIDES_BUILTIN_SKILLS } from '../skills/builtinFrontendSlides';
 import { buildPptStepPrompt, parsePptStep } from './pptStepPrompt';
 import type { SessionCommandTask } from './sessionCommandCenter';
+import { resolveSessionTaskResultLocale } from './sessionTaskResultLocale';
+
+const wakeLogger = createLogger('PptSampleWake');
 
 const themes = ['corporate', 'minimal', 'bold-editorial'] as const;
 type Theme = typeof themes[number];
@@ -27,17 +35,45 @@ interface PptSampleTarget {
   submissionKey: string;
 }
 
-function selectedTheme(history: Message[]): Theme | undefined {
-  const call = history.flatMap(m => m.role === 'assistant' ? m.toolCalls ?? [] : []).findLast(c =>
-    /^(ask_user_question|AskUserQuestion)$/.test(c.name) && themes.every(t => JSON.stringify(c.arguments).includes(t)));
-  if (!call) return;
-  const answer = history.flatMap(m => m.toolResults ?? []).find(r => r.toolCallId === call.id && r.success);
-  const label = answer?.output?.match(/^User responses:\n\[[^\]]+\]: (.*)$/)?.[1]?.trim().toLowerCase();
-  return themes.find(t => label === t || (label?.startsWith(t) && /^[\s(（—–:：·/|]/.test(label.slice(t.length))));
+/** Labels are asked for as written in `themes`; an English reply may still title-case them ("Bold Editorial"). */
+const themeText = (text: string) => text.toLowerCase().replace(/bold\s+editorial/g, 'bold-editorial');
+
+const isStyleQuestion = (call: { name: string; arguments: unknown }) => {
+  if (!/^(ask_user_question|AskUserQuestion)$/.test(call.name)) return false;
+  const asked = themeText(JSON.stringify(call.arguments) ?? '');
+  return themes.every(t => asked.includes(t));
+};
+
+/** The theme a text names, when it names exactly one. */
+const onlyTheme = (text: string): Theme | undefined => {
+  const named = themes.filter(t => themeText(text).includes(t));
+  return named.length === 1 ? named[0] : undefined;
+};
+
+const questionOptions = (args: Record<string, unknown>): UserQuestionOption[] => (Array.isArray(args.questions)
+  ? args.questions as Array<{ options?: UserQuestionOption[] } | null> : [])
+  .flatMap(q => Array.isArray(q?.options) ? q.options : [])
+  .filter(o => typeof o?.label === 'string').map(normalizeUserQuestionOption);
+
+/**
+ * The style question also offers "just build it in the recommended style" beside the three themes. That choice means
+ * the option marked as recommended, or the one theme its own description names. Any other option names no theme.
+ */
+function recommendedTheme(args: Record<string, unknown>, answer: string): Theme | undefined {
+  const options = questionOptions(args);
+  const chosen = options.find(o => themeText(o.label).trim() === answer);
+  if (!chosen || !(chosen.recommended || /推荐|recommended/i.test(chosen.label))) return undefined;
+  return options.filter(o => o.recommended).map(o => onlyTheme(o.label)).find(Boolean) ?? onlyTheme(chosen.description ?? '');
 }
 
-const isStyleQuestion = (call: { name: string; arguments: unknown }) =>
-  /^(ask_user_question|AskUserQuestion)$/.test(call.name) && themes.every(t => JSON.stringify(call.arguments).includes(t));
+function selectedTheme(history: readonly Message[]): Theme | undefined {
+  const call = history.flatMap(m => m.role === 'assistant' ? m.toolCalls ?? [] : []).findLast(isStyleQuestion);
+  if (!call) return;
+  const answer = history.flatMap(m => m.toolResults ?? []).find(r => r.toolCallId === call.id && r.success);
+  const label = themeText(answer?.output?.match(/^User responses:\n\[[^\]]+\]: (.*)$/)?.[1]?.trim() ?? '');
+  return themes.find(t => label === t || (label.startsWith(t) && /^[\s(（—–:：·/|]/.test(label.slice(t.length))))
+    ?? recommendedTheme(call.arguments, label);
+}
 
 /**
  * The style question answered since the last user turn, bound to the completed preview whose samples were shown
@@ -150,7 +186,7 @@ export async function pptSampleRoute(
       : { stage: 'preview', directory: path.join(scope.primaryRoot, 'slides-' + suffix), ...(prepared ? { source: prepared.file } : {}) };
   } else if (step === 'COMPOSE' && earlier) {
     // Naming another theme now overrides the answered question; leave that to the model's own plan.
-    if (themes.some(t => t !== earlier.theme && request.toLowerCase().includes(t))) return;
+    if (themes.some(t => t !== earlier.theme && themeText(request).includes(t))) return;
     job = { stage: 'compose', directory: earlier.directory, theme: earlier.theme };
   } else {
     return;
@@ -179,8 +215,22 @@ function outputPath(dir: string): string {
   return path.join(dir, name + '.pptx');
 }
 
+export function pptSampleRequestedOutputs(job: PptSampleJob): RequestedOutputs {
+  return {
+    hostOwned: true,
+    inputs: [],
+    outputs: job.stage === 'preview'
+      ? themes.map(theme => ({ format: 'png', file: samplePath(job.directory, theme) }))
+      : [{ format: 'pptx', file: outputPath(job.directory) }],
+  };
+}
+
+function imageBlock(files: readonly string[]): string {
+  return files.map(file => `![${path.basename(file, '.png')}](<${file}>)`).join('\n\n');
+}
+
 function images(dir: string): string {
-  return themes.map(t => `![${t}](<${samplePath(dir, t)}>)`).join('\n\n');
+  return imageBlock(themes.map(t => samplePath(dir, t)));
 }
 
 function quote(value: string): string {
@@ -260,6 +310,131 @@ export async function composedDeck(task: SessionCommandTask): Promise<{ file: st
   }
 }
 
+/**
+ * The compose button in the UI language. The wake prompt asks for it and the reply cleanup keeps it, both from here.
+ * The click sends this text, so each one must name a slide deck in words `detectTaskFeatures` knows.
+ */
+const composeLinks = {
+  zh: (theme: string) => `[用 ${theme} 合成整套 PPT](!send)`,
+  en: (theme: string) => `[Build the full slide deck in the ${theme} style](!send)`,
+};
+const composeLink = (theme: string) => composeLinks[resolveSessionTaskResultLocale()](theme);
+
+/** The samples of the completed packaged preview this wake reports, and the messages written in the wake so far. */
+function previewWake(messages: readonly Message[]): { samples: string[]; replies: readonly Message[] } | undefined {
+  const index = messages.findLastIndex(message => message.role === 'user');
+  const metadata = messages[index]?.metadata;
+  if (metadata?.relayedInput?.source !== 'background-wake' || !metadata.pptSamples?.length) return undefined;
+  return { samples: metadata.pptSamples, replies: messages.slice(index + 1) };
+}
+
+/**
+ * Keeps the host-mandated compose button for the theme chosen in a completed packaged preview wake, always in the
+ * UI language: the skill text in the same context shows the Chinese one. Any other action link is not kept.
+ */
+export function pptSampleComposeAction(messages: readonly Message[]): ((link: string) => string | undefined) | undefined {
+  const theme = selectedTheme(previewWake(messages)?.replies ?? []);
+  if (!theme) return undefined;
+  const accepted = Object.values(composeLinks).map(link => link(theme).toLowerCase());
+  return link => accepted.includes(link.toLowerCase()) ? composeLink(theme) : undefined;
+}
+
+/**
+ * The style card of a preview wake as the host asks it: one question, the packaged styles and what each looks like.
+ * From the model it takes only which style it recommends and whether it offers to go ahead with that one.
+ * Returns the calls to run. The card opens alone: a wake may use few tools, and one refused call beside the question,
+ * such as a task list update, would refuse the whole batch and leave the user without a card.
+ */
+export function bindPptStyleQuestion(messages: readonly Message[], toolCalls: ToolCall[]): ToolCall[] {
+  const call = toolCalls.find(isStyleQuestion);
+  if (!call || !previewWake(messages)) return toolCalls;
+  const copy = PPT_STYLE_COPY[resolveSessionTaskResultLocale()];
+  const asked = questionOptions(call.arguments);
+  const offered = asked.filter(o => !onlyTheme(o.label)).map(o => recommendedTheme(call.arguments, themeText(o.label).trim())).find(Boolean);
+  const recommended = asked.filter(o => o.recommended || /推荐|recommended/i.test(o.label)).map(o => onlyTheme(o.label)).find(Boolean) ?? offered;
+  const options: UserQuestionOption[] = themes.map(theme => ({
+    label: theme, description: copy.looks[theme], ...(theme === recommended ? { recommended: true } : {}),
+  }));
+  if (offered && recommended) options.push({ label: copy.pickForMe, description: copy.pickForMeMeans(recommended, copy.looks[recommended]) });
+  call.arguments = { questions: [{ header: copy.header, question: copy.question, options, multiSelect: false }] };
+  wakeLogger.info('PPT style question asked in the words of the host', {
+    toolCallId: call.id, recommended, pickForMe: Boolean(offered), leftOut: toolCalls.filter(other => other !== call).map(other => other.name),
+  });
+  return [call];
+}
+
+function setText(message: Message, text: string): void {
+  message.content = text;
+  if (message.contentParts) {
+    message.contentParts = [{ type: 'text', text }, ...message.contentParts.filter(part => part.type !== 'text')];
+  }
+  // The provider's raw copy of this reply no longer matches what is shown.
+  delete message.responsesOutput;
+}
+
+/** The samples as the user reads them: each picture right under its own caption, in one paragraph, so the two stay together. */
+function samplesText(samples: readonly string[]): string {
+  const copy = PPT_STYLE_COPY[resolveSessionTaskResultLocale()];
+  return [copy.ready, ...themes.flatMap(theme => {
+    const file = samples.find(sample => path.basename(sample, '.png') === theme);
+    return file ? [`${copy.caption(theme, copy.looks[theme])}\n${imageBlock([file])}`] : [];
+  })].join('\n\n');
+}
+
+/**
+ * What a completed packaged preview reports. The worker describes pictures it cannot see. The foreground model retells
+ * its summary, and the chat shows it when no sample message follows, so the host words it instead.
+ * Undefined for any other task, and for a report that does not name all three samples.
+ */
+export function pptSampleResult(task: SessionCommandTask, detail: string | undefined): string | undefined {
+  const job = task.options?.pptSample;
+  if (job?.stage !== 'preview') return undefined;
+  const files = themes.map(theme => samplePath(job.directory, theme));
+  return files.every(file => detail?.includes(file)) ? samplesText(files) : undefined;
+}
+
+/**
+ * The first question card of a preview wake opens under the three samples, each with what it looks like, all written
+ * by the host. The model does not see the pictures, so its own words beside a tool call are kept out of the chat.
+ */
+export function showPptSamples(messages: readonly Message[], message: Message): void {
+  const wake = previewWake(messages);
+  if (!wake) return;
+  const opensCard = (item: Message) => item.role === 'assistant' && item.toolCalls?.some(callOpensUserQuestionCard) === true;
+  if (!opensCard(message) || wake.replies.some(opensCard)) {
+    if (message.content.trim()) message.metadata = { ...message.metadata, narrationSuppressed: true };
+    return;
+  }
+  setText(message, samplesText(wake.samples));
+  delete message.metadata?.narrationSuppressed;
+  wakeLogger.info('PPT samples shown with the style question', { messageId: message.id });
+}
+
+/**
+ * How a preview wake ends once a style is chosen: the host confirms it and offers the button, because the deck is
+ * only built after the user's click. Undefined while no style is chosen.
+ */
+export function pptStyleChosenReply(messages: readonly Message[]): string | undefined {
+  const theme = selectedTheme(previewWake(messages)?.replies ?? []);
+  const copy = PPT_STYLE_COPY[resolveSessionTaskResultLocale()];
+  return theme && `${copy.chosen(theme, copy.looks[theme])}\n\n${composeLink(theme)}`;
+}
+
+export function offerPptCompose(messages: readonly Message[], message: Message): void {
+  const reply = pptStyleChosenReply(messages);
+  if (!reply || !message.content.trim() || message.content === reply) return;
+  setText(message, reply);
+  wakeLogger.info('Style choice confirmed by the host', { messageId: message.id });
+}
+
+/** The three sample files a completed packaged preview reports; undefined for any other task or state. */
+export function pptSampleImages(task: SessionCommandTask): string[] | undefined {
+  const job = task.options?.pptSample;
+  if (job?.stage !== 'preview' || task.status !== 'completed' || task.resultDisplayText !== undefined) return undefined;
+  const files = themes.map(t => samplePath(job.directory, t));
+  return files.every(file => task.resultText?.includes(file)) ? files : undefined;
+}
+
 /** The deck a merge step still owes when its result goes to the model: composedDeck found none. A preview owes no file. */
 export function undeliveredDeck(job: PptSampleJob): string[] {
   return job.stage === 'compose' ? [outputPath(job.directory)] : [];
@@ -273,12 +448,16 @@ export function pptSampleReport(task: SessionCommandTask): string {
     return `\nThe host found no deck written by this task at <${outputPath(job.directory)}>. In the user's language, say that the ${job.theme} deck was not delivered this time.`
       + ' Do not describe slides, figures or files, and do not ask again.';
   }
-  if (!themes.every(t => task.resultText?.includes(samplePath(job.directory, t)))) return '';
+  const samples = pptSampleImages(task);
+  if (!samples) {
+    return '\nDo not show preview images or ask the user to choose a style.';
+  }
   return [
     '',
     'Show these three Markdown images verbatim in one assistant message BEFORE calling AskUserQuestion once for style (labels corporate, minimal, bold-editorial, recommended).',
+    'These three images are the only outputs of this step and replace any filename checklist later in this message. Do not add file links or paths or report the PPTX as missing.',
     'Preserve angle brackets. Describe only the actual palette differences: blue accent on pale background for corporate, white with dark accent for minimal, dark with amber accent for bold-editorial.',
-    'After the user answers, call no more tools. Reply with one short sentence confirming the chosen style, without file paths, and end it with [用 <theme> 合成整套 PPT](!send), substituting the chosen theme.',
-    images(job.directory),
+    `After the user answers, call no more tools. Reply with one short sentence confirming the chosen style, without file paths, and end it with ${composeLink('<theme>')}, substituting the chosen theme.`,
+    imageBlock(samples),
   ].join('\n');
 }

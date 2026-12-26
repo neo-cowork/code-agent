@@ -181,7 +181,7 @@ export function settleSessionCommandTaskMarkerForDeferredProjection(task: {
 
 /** 正常终态与重启中断共用的「[任务结果]」系统消息形状（正文用人话状态词，metadata 保持机器可读）。 */
 export function buildSessionTaskResultMessage(
-  task: { id: string; shortName: string; createdAt?: number; desktopVerification?: 'unverified'; browserTakeoverWaiting?: true; resultDisplayText?: string; workingDirectory?: string },
+  task: { id: string; shortName: string; createdAt?: number; desktopVerification?: 'unverified'; browserTakeoverWaiting?: true; resultDisplayText?: string; workingDirectory?: string; pptSamples?: string[] },
   status: ResultStatus,
   resultText: string | undefined,
   id: string = `session-task-result-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`,
@@ -223,6 +223,7 @@ export function buildSessionTaskResultMessage(
         ...(outcome ? { outcome } : {}),
         ...(artifacts.length ? { artifacts } : {}),
         ...(task.createdAt ? { taskCreatedAt: task.createdAt } : {}),
+        ...(task.pptSamples?.length ? { pptSamples: task.pptSamples } : {}),
       },
     },
   };

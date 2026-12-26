@@ -15300,13 +15300,13 @@ function addTextContent(slide, data, isCover, theme, imageMode = false) {
     });
   }
   if (data.bullets && data.bullets.length > 0) {
-    const bulletTexts = data.bullets.map((text) => ({
+    const bulletTexts = data.bullets.map((text, i) => ({
       text: `  ${text}`,
       options: {
         fontSize: STYLE.bullets.fontSize,
         fontFace: font,
         color: colors.bullet,
-        bullet: { type: "number" },
+        bullet: { type: "number", numberStartAt: i + 1 },
         lineSpacing: STYLE.bullets.lineSpacing,
         paraSpaceBefore: 6
       }

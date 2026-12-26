@@ -59,8 +59,8 @@ keyless 确定性假模型（`CODE_AGENT_E2E_LOCAL_AGENT_MODEL=1`）真会话的
 
 ## 重录确认
 
+- 2026-12-23 / N-FIX-PPT-PREVIEW-DELIVERABLE-CHECK 返修 r1（分支 mq/fix-ppt-preview-deliverable-check）/ 敏感变更：`src/host/agent/runtime/contextAssembly/inferenceStream.ts`、`src/host/agent/runtime/contextAssembly/systemContextStack.ts`（仅当 `relayedInput.source === 'background-wake'` 且 `metadata.pptSampleComposeChoice === true` 时，在后台唤醒输出清理中保留用户已选风格对应的 `[用 <theme> 合成整套 PPT](!send)` 链接；不影响请求组装、系统提示或工具 schema）。本机 `npm run acceptance:snapshot-replay:record` 重录 8 会话 17 轮并自验通过，快照目录零 diff。以本行作为同 PR 快照目录更新。返修 r4（2026-12-25）：标记字段改为 `metadata.pptSamples`（三张样张路径）；链接按界面语言输出中文或英文；同一唤醒里带风格提问卡的回复若缺样张，落库前由宿主补进同一条消息；唤醒回复的语言判断改看用户自己的请求。选完风格后的回复若没带合成按钮，落库前由宿主补上。只动回复侧，请求组装、系统提示和工具 schema 不变。
 - 2026-12-25 / PR #5378 评审返修：后台委托和嵌套工具调用用发起人原话决定 `spawn_agent` 的可选显示名，已定稿的参数进入子代理工具历史。未改系统提示或工具 schema。`npm run acceptance:snapshot-replay:record` 重录并自验 8 会话 17 轮；17 份 canonical request 与提交版本只差日期、明天、星期锚点。语料不走该后台或嵌套分支，保留提交的快照字节。
-
 - 2026-12-25 / PR #5360（`feat/alma-engineering-optimizations`）/ 敏感变更：`src/host/agent/runtime/contextAssembly/inference.ts`、`src/host/tools/dispatch/toolDefinitions.ts`（将 `ActiveToolSet` 伴随工具传递闭包与确定性字典序接入 `getLoadedDeferredToolDefinitions()`，并在 `inference.ts` 复用 `sortToolDefinitionsDeterministically`；同时在 `deferredCatalog` 与 `mcpDefinitions` 两侧保留 `origin/main` 对 `SCRIPT_RUNTIME.PROGRAMMATIC_PARENT` 的排除。后续返修在 `readDeferredToolInjectionSchemas` 增加 `getCommittedDeferredTools()` 严格差集与 `suppressCompanionExpansion` 门控，仅影响延迟工具注入预算判定，未改变已录语料的请求字节）。确定性假模型录制语料 8 会话 17 轮不触发需要伴随展开的延迟工具；本机 `npm run acceptance:snapshot-replay:record` 重录 8 会话 17 轮并自验通过，与已提交快照比对仅含跨日日期锚（`2026-12-23`→`2026-12-25`）、时区（`America/Los_Angeles`→`Asia/Singapore`）与 keyless 口径 `decide` 延迟工具项，语义差异为 0（全部 8 会话归一化后完全一致）。快照本体不更新，重录字节已丢弃，以本行作为同 PR 快照目录更新。
 
 - N-FIX-GOAL-REPLY-ONLY-EVIDENCE-GATE-LOOP：模型可见变化仅在 `/goal` 路径（收尾工具说明、续跑、审计和软评审）。`npm run acceptance:snapshot-replay:record` 重录 8 会话 17 轮并自验通过，已提交快照无字节差异；现有语料未走 `/goal`，该路径另由闸0→闸2测试覆盖。

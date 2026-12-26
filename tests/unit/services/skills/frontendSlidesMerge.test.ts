@@ -91,19 +91,19 @@ ppt/slides/slide1.xml\t70600c69b57a2f0cc300b96771a28c4d96c6d026456893a7c3cdecd07
 ppt/slides/_rels/slide1.xml.rels\tf78f296579095a9d8296d23b5afb91380b7ddb6ec944113187bbd6deffd1b1d0
 ppt/notesSlides/notesSlide1.xml\ta559bf003438191a2723e887544acb00d550c7a9d8a4fd36a41bd877d46e2be6
 ppt/notesSlides/_rels/notesSlide1.xml.rels\t4e7f04378558285258df490583e9ed0e8039b27df83bcdc2e5b4992cf47090f2
-ppt/slides/slide2.xml\tf6d0a33ffccd5980ee242481f36a3504734fa009d93b0c3d0debddb1855a0a30
+ppt/slides/slide2.xml\tdc4fd130bba9b67f6191239f2eb0653251e63d0d405849efeaed4a369321f795
 ppt/slides/_rels/slide2.xml.rels\t21cce9f09d7d0432290df9f83bbb7d1378c5895898f22f0e1a869c4090b590a6
 ppt/notesSlides/notesSlide2.xml\tbae0245bfeb4194074a5dfde0aa08b36a6fa527ddcaccca0bdbc37eee8b3a57c
 ppt/notesSlides/_rels/notesSlide2.xml.rels\td9b0b8b9c1791837bed1ec75969ec1d34486b5e1606a0d739d3c35eeba590d06
-ppt/slides/slide3.xml\td37240a7820f009b88e886d47b2e2dd6995d2d392678bc591606e2ee1ef5e6b7
+ppt/slides/slide3.xml\t2bc9952e0bddc5e817e928320150efae9f5148ad64dbfe29fee1a02081056499
 ppt/slides/_rels/slide3.xml.rels\t509ce02a65832cefe49c42eec7fa0772dfa918adbc81dc87075a2706431b9014
 ppt/notesSlides/notesSlide3.xml\t7ec927f72813271eb244cfe044facb5970f0e26e10a84b83b2cda218e56b92f5
 ppt/notesSlides/_rels/notesSlide3.xml.rels\t578c28b0582eba439178176fb0b102c03bb1ec88abed3503f44bcd0f9a11783c
-ppt/slides/slide4.xml\tf935304bd94a16b833de5a01d27cb02c4cb810cf40c87b8f4b8019a161f7be97
+ppt/slides/slide4.xml\tb82f2c22dd94ed9bb2afa55ee3a447cfd0564afd9fd3bf9ed829c7ce350a0dc1
 ppt/slides/_rels/slide4.xml.rels\t5e69cf9fdab20034cde57cf1b62e0ed7d1d8b1328e476d82daa2376c46a754e4
 ppt/notesSlides/notesSlide4.xml\t81b9ecb4086b52a4868a8f81f611012497f27933c28c9e5a24b05d6b5d891226
 ppt/notesSlides/_rels/notesSlide4.xml.rels\t6de72adb9167a1c1aab19cda70f7d44ca6fc93d97f14b01e74a76a5a7197b958
-ppt/slides/slide5.xml\tc866dd6b0325b0f265ecf15bab288fd29076c3537bfd44747e8b8d0f8b23a6f8
+ppt/slides/slide5.xml\t6390aaad045efd153b47481af1ff1085ad9103d925b0474f90d2f50018c20e19
 ppt/slides/_rels/slide5.xml.rels\te7d16ad24fefea6748107a65ca9e49cf6bed3f8b53148ad8272afeabbc56d593
 ppt/notesSlides/notesSlide5.xml\ta423384449d4f093ae59df5fb176af9078643d1c16262d7fdf35b9af8763483a
 ppt/notesSlides/_rels/notesSlide5.xml.rels\t9c83aa477a5a4c0f5108d5160fd45674eba6e6583f49c67b254b4ea715ddc83b
@@ -218,6 +218,24 @@ describe('frontend-slides packaged merge scripts', () => {
     expect(noFlagHashes).toEqual(BASELINE_HASHES);
     expect(defaultHashes).toEqual(BASELINE_HASHES);
     expect(defaultHashes).toEqual(noFlagHashes);
+  });
+
+  it('numbers three bullets in order and restarts numbering on the next slide', () => {
+    const deck = fs.mkdtempSync(path.join(os.tmpdir(), 'frontend-slides-numbering-'));
+    try {
+      const pages = JSON.parse(slides(3));
+      for (const slide of pages.slice(1)) slide.bullets.push('要点丙');
+      fs.writeFileSync(path.join(deck, 'slides.json'), JSON.stringify(pages));
+      const result = runNode(path.join(packagedScripts, 'merge-to-pptx-hybrid.mjs'), [deck, '--text-only', '--theme', 'minimal'], deck);
+      expect(result.status, result.stderr).toBe(0);
+      for (const slide of [2, 3]) {
+        const xml = spawnSync('unzip', ['-p', path.join(deck, `${path.basename(deck)}.pptx`), `ppt/slides/slide${slide}.xml`], { encoding: 'utf8' });
+        expect(xml.status, xml.stderr).toBe(0);
+        expect([...xml.stdout.matchAll(/<a:buAutoNum\b[^>]*\bstartAt="(\d+)"/g)].map(match => match[1])).toEqual(['1', '2', '3']);
+      }
+    } finally {
+      fs.rmSync(deck, { recursive: true, force: true });
+    }
   });
 
   it('renders pairwise-different named themes with their font and background in slide XML', () => {

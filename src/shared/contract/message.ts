@@ -407,6 +407,8 @@ export interface MessageMetadata {
    * 凡按 role==='user' 取「用户原话」的地方都用 isRelayedInputMessage 跳过它。
    */
   relayedInput?: { source: 'delegated-task' | 'background-wake' | 'mailbox-reply'; taskId: string; title?: string };
+  /** On the wake of a completed packaged PPT preview: its three sample images, which must be shown with the style question. */
+  pptSamples?: string[];
   /** Host-generated preamble only; never infer this marker from assistant prose. */
   backgroundTaskPreannounce?: { text: string; title?: string; toolCallId?: string };
   /** Derived by the renderer for the handoff reply; never persisted. */
@@ -639,6 +641,8 @@ export interface MessageMetadata {
     artifacts?: NormalizedToolArtifactMeta[];
     /** 任务派出的时间，用来认它属于用户的哪一条要求；旧记录缺失。 */
     taskCreatedAt?: number;
+    /** 打包 PPT 样张任务的三张图路径（宿主给定）。前台回复已展示全部样张时，会话里不再补这条任务报告的副本。 */
+    pptSamples?: string[];
   };
   voiceDispatch?: {
     title: string;

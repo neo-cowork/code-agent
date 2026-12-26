@@ -1,3 +1,4 @@
+import { extractUserRequest } from '../../../shared/utils/turnScaffold';
 import type { RuntimeContext } from './runtimeContext';
 
 // 后台任务终态唤醒消息的识别：宿主注入的隐藏用户消息，正文是子任务结果，不是用户自己的请求。
@@ -47,13 +48,14 @@ export function isBackgroundWakeMessage(message: {
 /**
  * The text whose cues decide how a bounced step is reported. On a background-result wake turn the run prompt is
  * host scaffolding (it even says 「用户自己写过的命令可以点名」), so use the user's own latest real request instead.
+ * The live run prompt is wrapped with turn context, so the wake is recognised on the text inside that wrapper.
  */
 export function inabilityGatePrompt(ctx: {
   turn?: { runUserPrompt?: string } | null;
   messages?: ReadonlyArray<{ role: string; content?: unknown; isMeta?: boolean; visibility?: string; metadata?: { automation?: { automationId?: string } } | null }>;
 }): string {
   const prompt = ctx.turn?.runUserPrompt ?? '';
-  if (!isBackgroundWakeMessage({ content: prompt })) return prompt;
+  if (!isBackgroundWakeMessage({ content: extractUserRequest(prompt) })) return prompt;
   const original = [...(ctx.messages ?? [])].reverse().find((message) => (
     message.role === 'user' && !message.isMeta && message.visibility !== 'rewound'
     && typeof message.content === 'string' && !isBackgroundWakeMessage(message)

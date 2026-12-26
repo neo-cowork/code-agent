@@ -363,3 +363,6 @@ export const PPT_STEP_JUDGE = {
   MAX_TOKENS: 512,
   MAX_FIELD_CHARS: 6_000,
 } as const;
+
+/** 合成好的 PPT 由宿主直接回复，这条回复的 id。会话据此认出它就是该任务的完成汇报，不再补一份任务自己的报告。 */
+export const pptComposedReplyId = (taskId: string): string => `session-ppt-composed-${taskId}`;

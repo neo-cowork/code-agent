@@ -7,7 +7,7 @@ import { createLogger } from '../services/infra/logger';
 
 const logger = createLogger('RequestedOutputSlots');
 type Slot = { format: string; file?: string; edit?: true };
-export type RequestedOutputs = { outputs: Slot[]; inputs: string[]; readOnly?: true };
+export type RequestedOutputs = { outputs: Slot[]; inputs: string[]; readOnly?: true; hostOwned?: true };
 
 function filename(value: unknown): string | undefined {
   if (typeof value !== 'string' || !value.trim() || value.includes('\0')) return;

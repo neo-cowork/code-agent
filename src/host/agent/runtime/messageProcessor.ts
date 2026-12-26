@@ -58,6 +58,7 @@ import { getHandoffProposalService } from '../../handoff/handoffProposalService'
 import { extractHandoffProposalTail } from '../../handoff/handoffTail';
 import { collectProposedRoleIds, stripRoleOpenLinkTail } from './roleOpenLinkStrip';
 import { attachGuiTakeoverDisclosures } from './guiTakeoverDisclosure';
+import { bindPptStyleQuestion } from '../../services/commandCenter/pptSample';
 import { limitHandoffReplacement } from './maxStepsFallback';
 import {
   buildSteerModelContent, buildForcedFinalAssistantContent,
@@ -696,7 +697,8 @@ export class MessageProcessor {
       const args = resolveSpawnDisplayArgs(call.name, call.arguments, namingRequest);
       return args === call.arguments ? call : { ...call, arguments: args };
     });
-    const toolCalls = ensureUniqueToolCallIds(calls, this.ctx.messages).toolCalls;
+    // PPT 样张的风格题由宿主写、单独执行：卡片、落库、拒绝口和工具执行读的是同一批调用，所以在入口改。
+    const toolCalls = bindPptStyleQuestion(this.ctx.messages, ensureUniqueToolCallIds(calls, this.ctx.messages).toolCalls);
     const requestedToolNames = toolCalls.map((toolCall) => toolCall.name).join(', ');
 
     // 强制收尾生效中模型仍回了 tool_use：整轮封口——不派发 executor、不计工具失败
