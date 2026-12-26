@@ -38,10 +38,12 @@ The strict session action count changed from 53 to 54 to include `claimBlankSess
 
 > ⑨ Reverse mutation, one per sub-item, from a backup copy: write the empty draft again; drop references from storage; restore the 50 ms delay; skip the claim; restore the single upload flag. Each turns a named test red. Paste the raw red lines, restore, show green.
 
-Used a detached backup worktree and restored the source after testing. The browser fixture failed with the empty rewind draft write restored. The focused Vitest run failed with reference storage removed, the boot claim skipped, and the single upload flag restored.
+Used a detached backup worktree and restored the source after testing. The browser fixture failed with the empty rewind draft write restored and with delayed Find focus restored. The focused Vitest run failed with reference storage removed, the boot claim skipped, and the single upload flag restored.
 
 ```text
 Expected: "Keep the unsent revision"
+Received: ""
+Expected: "abc"
 Received: ""
 AssertionError: expected [ { text: 'older text', …(2) } ] to deeply equal [ { text: '', …(3) }, …(2) ]
 AssertionError: expected "vi.fn()" to be called with arguments: [ 'domain:session', …(2) ]
@@ -66,6 +68,7 @@ Additional check summaries:
 - `npm run -s typecheck` exited 0 after the route and create-session type fixes.
 - Changed-file ESLint exited 0.
 - Focused Vitest: `Test Files  5 passed (5)`, `Tests  281 passed (281)`.
+- Final lease wiring and reuse: `Test Files  7 passed (7)`, `Tests  65 passed (65)`.
 - Queued-edit and cold-start rerun: `Test Files  2 passed (2)`, `Tests  58 passed (58)`.
 - `tests/unit/ipc`: `Test Files  146 passed (146)`, `Tests  1565 passed | 6 skipped (1571)`.
 - Initial `tests/renderer/stores`: `Test Files  1 failed | 104 passed (105)`, `Tests  1 failed | 797 passed (798)`. The failed no-duplicate fixture lacked a claim response. Its full file passed in the focused rerun.
