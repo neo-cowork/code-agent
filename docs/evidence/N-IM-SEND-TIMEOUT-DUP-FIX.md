@@ -1,11 +1,12 @@
 # N-IM-SEND-TIMEOUT-DUP-FIX
 
-Round 2, run on the mini worker. Code under test is `011362eeee`. Baseline `origin/main` fetched at the start of this round is `397d6468ec`; the branch still forks from `b981235e38` and `git merge-tree` reports no conflict with the baseline. The round 1 record is kept at the end.
+Round 2, run on the mini worker. Code under test is `08538cca51`. Baseline `origin/main` fetched at the start of this round is `397d6468ec`; the branch still forks from `b981235e38` and `git merge-tree` reports no conflict with the baseline. The round 1 record is kept at the end.
 
-This round re-ran the acceptance checks and found two defects in the round 1 code, both fixed here:
+This round re-ran the acceptance checks and found three defects in the round 1 code, all fixed here:
 
 1. The timeline did not tell the user the outcome was uncertain. The Chinese UI printed the English model guidance, and the outer timeout said 「稍后重试，或检查网络 / 代理。」 (retry later).
 2. Removing the `uuid` from the card `im.message.create` call left all 520 channel tests green, so nothing guarded it.
+3. Only timeouts counted as uncertain. A dropped connection or a gateway 502 could still put two messages in the group (found by the pre-review, see Rework r3).
 
 ## 验收条件对照
 
@@ -13,9 +14,9 @@ This round re-ran the acceptance checks and found two defects in the round 1 cod
 |---|---|---|
 | 验收① stable `uuid` on `im.message.reply` / `im.message.create` | 通过 | `feishuChannel.ts:240`, `:289`, `:547` via `feishuSend.ts`; tests in 验收①; mutations M1 and M2 |
 | 验收② uncertain outcome to model and user | 通过 | `timeouts.ts:586`, `replyToEvent.ts:45-63`, renderer copy; tests and screenshots in 验收②; mutations M3 and M4 |
-| 验收③ stub: timed out but delivered | 通过 | `feishuThreadReply.test.ts`, one delivered message and `CHANNEL_SEND_OUTCOME_UNKNOWN` |
-| 验收④ reverse mutation | 通过 | Four mutations red, restored files byte-identical, 50 of 50 green |
-| 验收⑤ expected gain | 通过（测试桩范围） | Follows from 验收① to 验收③. Checked against a stubbed Feishu endpoint, not a live group |
+| 验收③ stub: response lost but delivered | 通过 | `feishuThreadReply.test.ts`, five ways to lose the response, one delivered message and `CHANNEL_SEND_OUTCOME_UNKNOWN` each time |
+| 验收④ reverse mutation | 通过 | Five mutations red, restored files byte-identical, 61 of 61 green |
+| 验收⑤ expected gain | 通过（测试桩范围） | Timeouts and dropped connections both covered, mutation M5. Checked against a stubbed Feishu endpoint, not a live group |
 
 ## 验收①
 
@@ -23,7 +24,7 @@ This round re-ran the acceptance checks and found two defects in the round 1 cod
 
 > 台账原文：feishuChannel.ts:239/291 调用 im.message.reply/create 时传入稳定的 uuid 幂等键，避免同一次发送在超时重试时重复投递两条消息
 
-`sendFeishuMessageWithRetry` creates one 36-character UUID per logical send (Feishu allows 50) and retries a timed-out request once with the same UUID. All three send calls in the file go through it: thread reply (line 240), text create (line 289), card create (line 547). A second send with identical text gets a new UUID.
+`sendFeishuMessageWithRetry` creates one 36-character UUID per logical send (Feishu allows 50) and retries once with the same UUID when the response is lost. All three send calls in the file go through it: thread reply (line 240), text create (line 289), card create (line 547). A second send with identical text gets a new UUID.
 
 ```text
  ✓ deduplicates a timed-out group reply and gives the next send a fresh uuid
@@ -69,18 +70,20 @@ en details: row "Reply not confirmed" x4, reason x6, definite failure "Could not
 
 > 台账原文：用测试桩模拟飞书发送超时但远端已送达，重试后群里只有一条且回复写明结果不确定；补单测与反向变异红行
 
-The SDK stub records the delivery by `uuid` and then throws `ETIMEDOUT`. The test enters through `replyToEventModule` and the real `ChannelManager`. With both responses lost, `im.message.create` is called twice, one message is delivered, and the tool result is `CHANNEL_SEND_OUTCOME_UNKNOWN` with "Delivery outcome uncertain for Test group … Do not blindly resend". A thread reply in the same state does not fall back to the group timeline.
+The SDK stub records the delivery by `uuid` and then throws a timeout, `ECONNRESET`, `socket hang up`, `EPIPE` or a gateway 502. The test enters through `replyToEventModule` and the real `ChannelManager`. With both responses lost, `im.message.create` is called twice, one message is delivered, and the tool result is `CHANNEL_SEND_OUTCOME_UNKNOWN` with "Delivery outcome uncertain for Test group … Do not blindly resend". A thread reply in the same state does not fall back to the group timeline.
 
 ```text
- ✓ reports uncertain delivery to reply_to_event when both responses time out after one remote delivery
- ✓ does not fall back to the group timeline after a thread reply times out twice
+ ✓ reports uncertain delivery to reply_to_event when both responses are lost to a timeout after one remote delivery
+ ✓ reports uncertain delivery to reply_to_event when both responses are lost to a connection reset after one remote delivery
+ ✓ does not fall back to the group timeline after a thread reply loses both responses to a timeout
+ ✓ does not fall back to the group timeline after a thread reply loses both responses to a connection reset
 ```
 
 ## 验收④
 
 > Reverse mutation: strip the `uuid` parameter or uncertain-timeout classification on a backed-up copy, run vitest to paste raw red lines, restore from backup, and rerun to green.
 
-Both named mutations were run (M1 and M2 for `uuid`, M3 for the classification), plus M4 for the user-facing copy. Raw lines are in the next section.
+Both named mutations were run (M1 and M2 for `uuid`, M3 for the classification), plus M4 for the user-facing copy and M5 for dropped connections. Raw lines are in the next section.
 
 ```text
 AssertionError: expected 2 to be 1 // Object.is equality
@@ -94,7 +97,7 @@ vitest exit=1
 
 > 台账原文：Expected gain: 飞书发送遇网络抖动或超时不再重复刷屏，也不误导模型二次重发
 
-The retry inside one send cannot add a second message, because Feishu deduplicates on `uuid`. When the outcome stays unknown, the model is told to check first and the user sees the same advice instead of "retry later". The result rests on the stubbed endpoint in 验收③.
+The retry inside one send cannot add a second message, because Feishu deduplicates on `uuid`. This covers timeouts and dropped connections. When the outcome stays unknown, the model is told to check first and the user sees the same advice instead of "retry later". The result rests on the stubbed endpoint in 验收③.
 
 ## 反向变异
 
@@ -108,10 +111,10 @@ M1, `uuid` removed from the thread reply and the text create:
 AssertionError: expected { success: true, …(1) } to deeply equal { success: true, …(1) }
 -   "messageId": "om_delivered_1",
 +   "messageId": "om_delivered_2",
- FAIL  tests/unit/channels/feishuThreadReply.test.ts > Feishu thread-aware outbound routing > reports uncertain delivery to reply_to_event when both responses time out after one remote delivery
+ FAIL  tests/unit/channels/feishuThreadReply.test.ts > Feishu thread-aware outbound routing > reports uncertain delivery to reply_to_event when both responses are lost to a timeout after one remote delivery
 AssertionError: expected 2 to be 1 // Object.is equality
  Test Files  1 failed | 3 passed (4)
-      Tests  18 failed | 32 passed (50)
+      Tests  26 failed | 35 passed (61)
 vitest exit=1
 ```
 
@@ -123,7 +126,7 @@ AssertionError: expected { success: true, …(1) } to deeply equal { success: tr
 -   "messageId": "om_delivered_1",
 +   "messageId": "om_delivered_2",
  Test Files  1 failed | 3 passed (4)
-      Tests  1 failed | 49 passed (50)
+      Tests  1 failed | 60 passed (61)
 vitest exit=1
 ```
 
@@ -137,7 +140,7 @@ AssertionError: expected { timedOut: true, …(3) } to match object { Object (ti
  FAIL  tests/renderer/components/toolOutcomeUnknownCopy.test.tsx > uncertain reply_to_event copy > watchdog timeout in the zh UI asks to check first instead of reporting a failure
 AssertionError: expected '已中断 · 稍后重试，或检查网络 / 代理。处理回复未成功' to contain '回复结果待确认'
  Test Files  2 failed | 2 passed (4)
-      Tests  3 failed | 47 passed (50)
+      Tests  3 failed | 58 passed (61)
 vitest exit=1
 ```
 
@@ -147,25 +150,38 @@ M4, the localized uncertain copy removed from `toolExecutionPresentation.ts`:
  FAIL  tests/renderer/components/toolOutcomeUnknownCopy.test.tsx > uncertain reply_to_event copy > watchdog timeout in the zh UI asks to check first instead of reporting a failure
 AssertionError: expected '参数{  "text": "周报已收到"}复制错误请求超时稍后重试，或检查…' to contain '没等到结果，这一步可能已经完成。请先核实，再决定要不要重试。'
  Test Files  1 failed | 3 passed (4)
-      Tests  4 failed | 46 passed (50)
+      Tests  4 failed | 57 passed (61)
 vitest exit=1
 ```
 
-Restored from backup, `cmp` reports all three source files identical, then rerun:
+M5, dropped connections and 502 removed from `channelDeliveryUncertain.ts`:
+
+```text
+ FAIL  tests/unit/channels/feishuThreadReply.test.ts > Feishu thread-aware outbound routing > reports uncertain delivery to reply_to_event when both responses are lost to a gateway 502 after one remote delivery
+AssertionError: expected "vi.fn()" to be called 2 times, but got 1 times
+ FAIL  tests/unit/channels/feishuThreadReply.test.ts > Feishu thread-aware outbound routing > does not fall back to the group timeline after a thread reply loses both responses to a gateway 502
+AssertionError: expected { success: true, …(1) } to match object { Object (success, outcomeUnknown) }
+ Test Files  1 failed | 3 passed (4)
+      Tests  8 failed | 53 passed (61)
+vitest exit=1
+```
+
+Restored from backup, `cmp` reports all four source files identical, then rerun:
 
 ```text
  Test Files  4 passed (4)
-      Tests  50 passed (50)
+      Tests  61 passed (61)
 vitest exit=0
 ```
 
-Full logs: `~/work/out/N-IM-SEND-TIMEOUT-DUP-FIX/m1-uuid-text.txt`, `m2-uuid-card.txt`, `m3-timeout-class.txt`, `m4-ui-copy.txt` and `restored.txt` in the same directory.
+Full logs: `~/work/out/N-IM-SEND-TIMEOUT-DUP-FIX/m1-uuid-text.txt`, `m2-uuid-card.txt`, `m3-timeout-class.txt`, `m4-ui-copy.txt`, `m5-dropped-connection.txt` and `restored.txt` in the same directory.
 
 ## Local checks
 
 ```text
-npm run typecheck                                             exit 0
-targeted Vitest, 5 files                                      Tests  63 passed (63)
+npm run typecheck (on 011362eeee)                             exit 0
+targeted Vitest, 5 files                                      Tests  74 passed (74)
+mq-focus.py tests/unit/channels plus the changed tests        Tests  558 passed (558)
 renderer tests that touch the changed modules, 138 files      Tests  2177 passed (2177)
 npx eslint <15 changed TypeScript files>                      0 errors, 2 warnings
 [host-chinese-error-ratchet] ✓ 等于基线，通过（未新增）
@@ -174,7 +190,28 @@ npx eslint <15 changed TypeScript files>                      0 errors, 2 warnin
 git diff --check                                              exit 0
 ```
 
-Both lint warnings are non-null assertions in `feishuChannel.ts` that are already on `origin/main`. `feishuChannel.ts` is 1135 lines (was 1137) and `timeouts.ts` is 960. The full Vitest suite and `gates:fast` were not run on this machine; GitHub CI covers them.
+Both lint warnings are non-null assertions in `feishuChannel.ts` that are already on `origin/main`. `feishuChannel.ts` is 1135 lines (was 1137) and `timeouts.ts` is 960. The local typecheck ran once, before the r3 change; CI typechecks the final commit. The 138 renderer files ran before r3, which changed no renderer code. The full Vitest suite and `gates:fast` were not run on this machine; GitHub CI covers them.
+
+## Rework r3 (2026-12-26)
+
+The pre-review on `0aab20b5de` reported one gap: `ECONNRESET`, `EPIPE`, `socket hang up` and HTTP 502 were treated as definite failures. Feishu may already have accepted the message at that point, and a thread reply then fell back to the group with a new `uuid`.
+
+Tests were written first and run on the old code:
+
+```text
+ FAIL  tests/unit/channels/feishuThreadReply.test.ts > Feishu thread-aware outbound routing > reports uncertain delivery to reply_to_event when both responses are lost to a gateway 502 after one remote delivery
+AssertionError: expected "vi.fn()" to be called 2 times, but got 1 times
+ FAIL  tests/unit/channels/feishuThreadReply.test.ts > Feishu thread-aware outbound routing > does not fall back to the group timeline after a thread reply loses both responses to a gateway 502
+AssertionError: expected { success: true, …(1) } to match object { Object (success, outcomeUnknown) }
+ Test Files  1 failed (1)
+      Tests  8 failed | 27 passed (35)
+```
+
+`channelSendTimeout.ts` became `channelDeliveryUncertain.ts` and now covers those errors, so they follow the timeout path: one retry with the same `uuid`, no thread-to-group fallback, `outcomeUnknown` to model and UI. After the change all 35 tests in that file pass.
+
+Adjacent cases that stay definite failures, each tested through `reply_to_event` and through the thread fallback: `ECONNREFUSED`, `ENOTFOUND` and a platform business code.
+
+Lane note: this ticket sits in the connector lane but also touches the shared timeout list, the shared send-result type and the renderer. 验收② names `timeouts.ts` and asks for the uncertain outcome to reach the user, which happens only in the renderer. The 138 renderer test files above are the regression cover for that part.
 
 ## Screenshot self-check
 
@@ -199,7 +236,7 @@ Searches: `git grep` for `message.(create|reply|patch)(`, `sendMessage(`, `outco
 - `feishuReportCallback.ts:81` calls `im.message.create` without `uuid`. Not covered: the brief excludes the file. It does not retry and returns `ambiguous` on timeout.
 - `cronResultDelivery.ts:562` sends through `ChannelManager`, so its Feishu sends get the `uuid`. Its note still starts with "channel rejected the message:" when the outcome is unknown. Not covered: the brief excludes `src/host/cron/`.
 - `approvalFeishuRelay.ts` sends cards through `sendCard`, so it gets the `uuid` without edits to that file.
-- `telegramChannel.ts` has no send retry, so it cannot duplicate by itself. A Telegram timeout inside `reply_to_event` is reported as uncertain through `isChannelSendTimeout`.
+- `telegramChannel.ts:355-380` falls back from Markdown to plain text on any error, so a Telegram send whose response is lost after delivery is sent again. The library also reports timeouts as "Network request for 'sendMessage' failed!", which `reply_to_event` still reads as a definite failure. Found by reading the code, not reproduced. Not covered: this ticket is limited to Feishu, and it deserves its own ticket.
 - `SessionInspector/turnRow.tsx` renders dispatch rows without result metadata, so the diagnostics panel can still show the generic timeout text. Not covered: the trace row does not carry the flag.
 - `message.patch` calls in `feishuChannel.ts` edit an existing message and cannot create a duplicate.
 
@@ -207,15 +244,16 @@ Searches: `git grep` for `message.(create|reply|patch)(`, `sendMessage(`, `outco
 
 - [x] 验收① `im.message.reply` and `im.message.create` pass a stable `uuid`: section 验收①, mutations M1 and M2
 - [x] 验收② Outer timeout on `reply_to_event` reports uncertain outcome to model and user: section 验收②, mutations M3 and M4, six screenshots
-- [x] 验收③ Unit test stub simulates a timed-out send that succeeded remotely: section 验收③
+- [x] 验收③ Unit test stub simulates a timed-out send that succeeded remotely: section 验收③ and Rework r3
 - [x] 验收④ Reverse mutation: section 反向变异
-- [x] 验收⑤ Expected gain: section 验收⑤, within the stubbed endpoint
+- [x] 验收⑤ Expected gain: section 验收⑤ and mutation M5, within the stubbed endpoint
 
 ## 任务书缺什么、我假设了什么
 
 - 任务书没说「回报用户」指哪个界面：我按聊天里的步骤行和展开卡处理，并补了中英文文案。
 - 任务书没说 `im.message.create` 是否含卡片发送：我按包含处理，补了测试。
 - 任务书没说同一次发送重试几次：沿用上一轮的一次重试。
+- 任务书只写了超时，没列断连类错误：按验收⑤的「网络抖动」一并处理。
 - 任务书没要求真实飞书群验证：只用测试桩，没有往真实群里发消息。
 
 证据档位：static-contract + hermetic-protocol + fault-injection
