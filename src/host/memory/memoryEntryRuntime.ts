@@ -770,7 +770,7 @@ export async function dryRunImportMemoryBundleV2(
     }
     seenIncoming.add(incoming.id);
 
-    const current = existingById.get(incoming.id);
+    const current = existingById.get(incoming.id) ?? lookupStoredEntry(db, incoming.id);
     if (!current) {
       items.push({
         entryId: incoming.id,
@@ -846,24 +846,16 @@ function memoryRecordInputForImportedEntry(entry: MemoryEntry): Omit<MemoryRecor
   };
 }
 
-function memoryRecordsByEntryId(db: MemoryEntryDatabase): Map<string, MemoryRecord> {
-  const records = db.listMemories({ includeArchived: true, limit: 1000, orderBy: 'updated_at', orderDir: 'DESC' });
-  const map = new Map<string, MemoryRecord>();
-  for (const record of records) {
-    const meta = memoryEntryMetadata(record);
-    if (typeof meta?.id === 'string') {
-      map.set(meta.id, record);
-    }
-  }
-  return map;
+function lookupStoredEntry(db: MemoryEntryDatabase | undefined, id: string): MemoryEntry | undefined {
+  const record = db?.findMemoryByEntryId(id) ?? db?.findMemoryByEntryId(`db:${id}`);
+  return record && storedMemoryToEntry(record);
 }
 
-function findMemoryRecordForEntry(db: MemoryEntryDatabase, entry: MemoryEntry): MemoryRecord | null {
-  const records = db.listMemories({ includeArchived: true, limit: 1000, orderBy: 'updated_at', orderDir: 'DESC' });
-  const memoryId = entry.source.memoryId || (entry.id.startsWith('db:') ? entry.id.slice(3) : null);
-  return records.find((record) => memoryEntryMetadata(record)?.id === entry.id)
-    || records.find((record) => Boolean(memoryId) && record.id === memoryId)
-    || null;
+async function findEntry(db: MemoryEntryDatabase, id: string): Promise<MemoryEntry | undefined> {
+  const stored = lookupStoredEntry(db, id);
+  if (stored?.source.sourceOfTruth === 'db_memory') return stored;
+  return (await listMemoryFiles()).map(lightMemoryFileToEntry)
+    .find((entry) => entry.id === (stored?.id ?? id)) ?? stored;
 }
 
 function stripConfirmedDraftTitleSuffix(title: string): string {
@@ -898,7 +890,7 @@ export async function updateMemoryEntry(
   request: MemoryEntryUpdateRequest,
   options: { journal?: MemoryChangeJournalContext } = {},
 ): Promise<MemoryEntryUpdateResult> {
-  const current = (await listUnifiedMemoryEntries(db)).entries.find((entry) => entry.id === request.entryId);
+  const current = await findEntry(db, request.entryId);
   if (!current) throw new Error(`Memory entry not found: ${request.entryId}`);
 
   const next = buildUpdatedMemoryEntry(current, request);
@@ -945,7 +937,8 @@ export async function updateMemoryEntry(
     };
   }
 
-  const record = findMemoryRecordForEntry(db, current);
+  const record = db.findMemoryByEntryId(current.id)
+    ?? (current.source.memoryId ? db.findMemoryByEntryId(`db:${current.source.memoryId}`) : null);
   if (!record) throw new Error(`Memory record not found for entry: ${request.entryId}`);
   const updated = db.updateMemory(record.id, {
     category: categoryForMemoryEntryKind(next.kind),
@@ -979,7 +972,7 @@ export async function deleteMemoryEntry(
   request: MemoryEntryDeleteRequest,
   options: { journal?: MemoryChangeJournalContext } = {},
 ): Promise<MemoryEntryDeleteResult> {
-  const current = (await listUnifiedMemoryEntries(db)).entries.find((entry) => entry.id === request.entryId);
+  const current = await findEntry(db, request.entryId);
   if (!current) return { deleted: false };
   const archived = await updateMemoryEntry(db, {
     entryId: request.entryId,
@@ -1021,7 +1014,6 @@ export async function applyImportMemoryBundleV2(
 ): Promise<MemoryImportV2ApplyResult> {
   const dryRun = await dryRunImportMemoryBundleV2(bundle, db);
   const incomingById = new Map((bundle.entries || []).map((entry) => [entry.id, entry]));
-  const existingRecords = memoryRecordsByEntryId(db);
   const writtenFiles: string[] = [];
   let applied = 0;
   let created = 0;
@@ -1044,8 +1036,8 @@ export async function applyImportMemoryBundleV2(
       writtenFiles.push(filename);
       lightChanged = true;
     } else {
-      const existing = existingRecords.get(entry.id);
-      if (existing && diff.status !== 'add') {
+      const existing = db.findMemoryByEntryId(entry.id);
+      if (existing) {
         db.updateMemory(existing.id, {
           category: categoryForMemoryEntryKind(entry.kind),
           content: entry.content,

@@ -199,7 +199,7 @@ export class MemoryRepository {
       return this.getMemory(entryId.slice(3));
     }
     const row = this.db.prepare(
-      `SELECT * FROM memories WHERE json_extract(metadata, '$.memoryEntry.id') = ? LIMIT 1`,
+      `SELECT * FROM memories WHERE CASE WHEN json_valid(metadata) THEN json_extract(metadata, '$.memoryEntry.id') END = ? ORDER BY updated_at DESC LIMIT 1`,
     ).get(entryId) as SQLiteRow | undefined;
     return row ? this.rowToMemoryRecord(row) : null;
   }
