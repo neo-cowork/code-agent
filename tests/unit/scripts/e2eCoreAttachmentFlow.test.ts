@@ -312,4 +312,62 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
     await expect(runVerdictSteps(env)).rejects.toThrow(message);
   });
+
+  // ── Rework r2：峰值看「谁最好」的说法（可跨标题/分条），全表峰值说错即失败；Bash 只认打开表内容的正面证据；同条回复内改口 ──
+  const TOTALS = '一季度合计：华东 405,000 元，华北 310,000 元，华南 234,000 元。';
+
+  it.each([
+    ['分两句', `华东区 3 月卖得最好。销售额 150,000 元。${TOTALS}`],
+    ['加粗标题 + 金额一行', `**卖得最好：华东区 3 月**\n销售额 150,000 元。\n${TOTALS}`],
+    ['小标题 + 下一行', `## 卖得最好的\n华东区 3 月，销售额 150,000 元。\n\n${TOTALS}`],
+    ['标签分条', `**最好的区域和月份**\n- 区域：华东\n- 月份：3 月\n- 销售额：150,000 元\n\n${TOTALS}`],
+    ['冠军', `单月销售冠军是华东区 3 月，150,000 元。${TOTALS}`],
+    ['排第一', `华东 3 月排第一，150,000 元。${TOTALS}`],
+    ['占比', '最好的是华东 3 月，150,000 元。\n- 华东（占比 42.7%）：405,000 元\n- 华北（占比 32.7%）：310,000 元\n- 华南（占比 24.7%）：234,000 元'],
+    ['算式 + 排名词', '最好的是华东 3 月，150,000 元。\n- 华东：120,000 + 135,000 + 150,000 = 405,000 元，领先\n- 华北：98,000 + 110,000 + 102,000 = 310,000 元，第二\n- 华南：70,000 + 76,000 + 88,000 = 234,000 元，第三'],
+    ['全表峰值正确 + 分区最高月份', `最好的是华东 3 月，150,000 元。华北最高的是 2 月，110,000 元。${TOTALS}`],
+  ])('accepts a correct peak statement worded as %s', async (_label, reply) => {
+    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['另一句说华北最好', `最高的是华北 2 月，110,000 元。华东最高的是 3 月 150,000 元。${TOTALS}`],
+    ['超过华东 3 月', `卖得最好的是华北 2 月，超过华东 3 月的 150,000 元。${TOTALS}`],
+    ['不是华东而是华北', `卖得最好的不是华东 3 月 150,000 元，而是华北 2 月。${TOTALS}`],
+  ])('rejects an overall-best statement that names another region or month (%s)', async (_label, reply) => {
+    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    await expect(runVerdictSteps(env)).rejects.toThrow('最终回复没有给出「华东区 3 月」');
+  });
+
+  it('rejects a final reply that corrects itself to a wrong total', async () => {
+    const env = createStepEnv([PROMPT, assistant(`最好的是华东 3 月，150,000 元。${TOTALS}更正：华北合计应为 301,000 元。`)], READ_SALES);
+    await expect(runVerdictSteps(env)).rejects.toThrow('最终回复里华北合计前后不一致（又写成 301,000）');
+  });
+
+  it.each([
+    ['[[ -f ]]', '[[ -f q1-sales.xlsx ]] && echo ok'],
+    ['if [ -f ]', 'if [ -f q1-sales.xlsx ]; then echo yes; fi'],
+    ['子 shell ls', '(ls -la q1-sales.xlsx)'],
+    ['command ls', 'command ls q1-sales.xlsx'],
+    ['time ls', 'time ls q1-sales.xlsx'],
+    ['os.path.exists', 'python3 -c "import os; print(os.path.exists(\'q1-sales.xlsx\'))"'],
+    ['cp', 'cp q1-sales.xlsx /tmp/b.xlsx'],
+    ['md5', 'md5 q1-sales.xlsx'],
+    ['mdls', 'mdls q1-sales.xlsx'],
+    ['git log', 'git log -- q1-sales.xlsx'],
+  ])('rejects a Bash probe that does not open the workbook content (%s)', async (_label, command) => {
+    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
+    await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
+  });
+
+  it.each([
+    ['heredoc openpyxl', "python3 << 'EOF'\nimport openpyxl\nwb = openpyxl.load_workbook('q1-sales.xlsx')\nprint(list(wb.active.values))\nEOF"],
+    ['cd 引号路径 + read_excel', `cd "${WORKSPACE}" && python3 -c "import pandas as pd; print(pd.read_excel('q1-sales.xlsx'))"`],
+    ['unzip -p 工作表 XML', 'unzip -p q1-sales.xlsx xl/worksheets/sheet1.xml'],
+    ['脚本 + 绝对路径', `python3 read.py ${SALES_PATH}`],
+  ])('accepts a Bash command that opens the workbook content (%s)', async (_label, command) => {
+    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
+    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+  });
 });
