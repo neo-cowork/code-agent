@@ -559,7 +559,7 @@ export const SessionTeamRecordView: React.FC<SessionTeamRecordViewProps> = ({
             {interpolate(copy.newDuty, { assignment })}
           </div>
         )}
-        {hasUnstartedRevision(record?.progress.members, row.key) && (
+        {hasUnstartedRevision(record?.progress.members, row.key, recordStatus) && (
           <div data-testid={`team-member-received-${row.key}`} className="mt-1.5 text-[11px] text-badge-warning">
             {teamWakeCopy[language].received}
           </div>

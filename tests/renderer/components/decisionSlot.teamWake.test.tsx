@@ -9,6 +9,7 @@ import { languages } from '../../../src/renderer/i18n';
 import type { AgentRow } from '../../../src/renderer/utils/agentRows';
 import { teamProgress } from '../../../src/renderer/utils/teamProgress';
 import { useSwarmStore } from '../../../src/renderer/stores/swarmStore';
+import { useTeamReadingStore } from '../../../src/renderer/stores/teamReadingStore';
 import { DecisionSlot } from '../../../src/renderer/components/features/chat/DecisionSlot';
 import { releaseApprovalResponse } from '../../../src/renderer/utils/approvalResponseGuard';
 const storeState = vi.hoisted(() => ({
@@ -148,6 +149,17 @@ it('keeps roster numbers before and after a later member starts first', () => {
     expect(progress.names.get('Review')).toBe('Reviewer 1');
     expect(progress.fullNames.get('Appendix')).toBe('Reviewer 2 (Appendix)');
   }
+});
+
+it('offers the composer only the members the host still holds, for the open conversation', async () => {
+  const offered = () => useTeamReadingStore.getState().waitingMembers;
+  invoke.mockImplementation(async () => ({ posts: [], models: [], nextAfter: 0, hasMore: false, incomplete: false,
+    members: members.map(member => member.memberId === 'Appendix' ? { ...member, assignable: true } : member) }));
+  const { rerender } = render(<DecisionSlot />);
+  await waitFor(() => expect(offered()).toEqual([{ id: 'Appendix', explicitName: 'Appendix', name: 'Reviewer 2 (Appendix)' }]));
+  currentSession.id = 'other';
+  rerender(<DecisionSlot />);
+  expect(offered()).toEqual([]);
 });
 
 it('refreshes blockers without posts and drops old notices on resume', async () => {

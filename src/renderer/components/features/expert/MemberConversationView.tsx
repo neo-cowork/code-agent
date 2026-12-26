@@ -649,7 +649,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
         {team && <section className="text-xs leading-6 text-zinc-300">
           <p>{t.expert.teamRecord.duty} · {title}</p>
           {assignment && <p data-testid="member-new-assignment">{interpolate(t.expert.teamRecord.newDuty, { assignment })}</p>}
-          {hasUnstartedRevision(record?.progress.members, member.key) && <p>{teamWakeCopy[language].received}</p>}
+          {hasUnstartedRevision(record?.progress.members, member.key, member.record?.status) && <p>{teamWakeCopy[language].received}</p>}
           {member.record && <p>{t.expert.teamRecord.activity} · {t.expert.teamRecord.states[member.record.status]}</p>}
           <p>{t.expert.teamRecord.last} · {last ? t.expert.teamRecord.kinds[last.kind] + ' · ' + last.seq : t.expert.teamRecord.none}</p>
           {record && <p>{teamMemberModelText(record.models, member.key, member.record?.status, t, language, providerNames)}</p>}

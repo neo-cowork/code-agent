@@ -69,11 +69,9 @@ export function TeamHistory({ record, progress }: { record: RecordView; progress
     const taskLabel = titles.get(post.taskId) ?? c.task;
     switch (post.kind) {
       case 'revise':
-        return interpolate(c.events.revise, { sender: senderLabel, targets: targetsLabel || c.member });
+        return interpolate(c.events.revise, { targets: targetsLabel || c.member });
       case 'assign':
-        if (post.assignment) return interpolate(c.events.reassign, {
-          sender: senderLabel, targets: targetsLabel || c.member, assignment: post.assignment,
-        });
+        if (post.assignment) return interpolate(c.events.reassign, { targets: targetsLabel || c.member, assignment: post.assignment });
         return targetsLabel
           ? interpolate(c.events.assign, { sender: senderLabel, targets: targetsLabel, task: taskLabel })
           : interpolate(c.events.assignHost, { sender: senderLabel, task: taskLabel });

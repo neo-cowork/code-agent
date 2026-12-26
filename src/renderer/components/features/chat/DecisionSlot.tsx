@@ -24,6 +24,8 @@ import { hasInterruptedReplyBody } from '../../../utils/streamInterruptionDecisi
 import { describeSessionTaskApproval } from '../../PermissionDialog/sessionTaskApprovalPresentation';
 import { normalizePermissionRequest } from '../../PermissionDialog/normalizePermissionRequest';
 import { usePanelRecord } from '../../../hooks/useTeamRecord';
+import { useTeamReadingStore } from '../../../stores/teamReadingStore';
+import { waitingMembers } from '../../../utils/teamProgress';
 import { teamDirection } from '../../../i18n/teamDirection';
 import { StallNoticeLine } from './StallNoticeLine';
 import { useSessionAgentRows } from '../../../hooks/useSessionAgentRows';
@@ -342,6 +344,9 @@ function LiveDecisionSlot({
   const inSession = ({ request, sessionId }: DecisionSlotCandidate) =>
     Boolean(currentSessionId && (request.sessionId ?? sessionId) === currentSessionId);
   const progress = team?.record?.progress;
+  const roster = progress?.members;
+  // The composer offers these members after @.
+  useEffect(() => useTeamReadingStore.setState({ waitingMembers: waitingMembers(roster, language) }), [roster, language]);
   const direction = memberNames && !progress?.waiting && !candidates.length
     ? teamDirection(language, progress?.stallBlockers, memberNames) : undefined;
   const agentRowLevels = useAgentRowStallLevels(agentRows);

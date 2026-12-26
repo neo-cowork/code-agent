@@ -8,6 +8,8 @@ export interface MentionRoutingAgent {
   name: string;
   /** 显式 mention 触发 token（如 Neo 工作卡固定 '@neo'）；缺省按 name→id 归一。 */
   mentionToken?: string;
+  /** The member's own name without its role and number. Two members can share it. */
+  explicitName?: string;
 }
 
 export interface ParsedAgentMentionRouting {
@@ -85,7 +87,9 @@ function resolveAgentByToken(
     }
   }
 
-  return null;
+  // A shared name picks nobody. The list shows each member's numbered name instead.
+  const named = agents.filter((agent) => normalizeMentionToken(agent.explicitName ?? '') === normalizedToken);
+  return named.length === 1 ? named[0] : null;
 }
 
 function isLeadingMentionPrefix(prefix: string): boolean {
@@ -243,7 +247,7 @@ export function getLeadingAgentMentionAutocomplete(
     if (!normalizedQuery) {
       return aliases.size > 0;
     }
-    return Array.from(aliases).some((alias) => alias.startsWith(normalizedQuery));
+    return [...aliases, normalizeMentionToken(agent.explicitName ?? '')].some((alias) => alias.startsWith(normalizedQuery));
   });
 
   const matches: AgentMentionRow[] = [...swarmMatches, ...getExpertMentionRows(normalizedQuery, experts)];

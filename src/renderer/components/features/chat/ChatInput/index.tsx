@@ -67,6 +67,8 @@ import { isAgentEventForCurrentSession } from '../../../../hooks/agent/agentEven
 import { usePublishComposerContent } from '../../../../stores/composerContentStore';
 import { useComposerStore } from '../../../../stores/composerStore';
 import { useSwarmStore } from '../../../../stores/swarmStore';
+import { useTeamReadingStore } from '../../../../stores/teamReadingStore';
+import { withWaitingMembers } from '../../../../utils/teamProgress';
 import { useAgentRegistryStore } from '../../../../stores/agentRegistryStore';
 import { ComboSkillCard } from './ComboSkillCard';
 import { SkillDraftNotifications } from './SkillDraftCard';
@@ -587,7 +589,9 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
         || (state.sessions.find((session) => session.id === currentSessionId)?.messageCount ?? 0) > 0
       )
   ));
-  const swarmAgents = useSwarmStore((state) => state.agents);
+  const liveAgents = useSwarmStore((state) => state.agents);
+  const waiting = useTeamReadingStore((state) => state.waitingMembers);
+  const swarmAgents = useMemo(() => withWaitingMembers(liveAgents, waiting), [liveAgents, waiting]);
   const selectedDirectAgents = useMemo(
     () => swarmAgents.filter((agent) => targetAgentIds.includes(agent.id)),
     [swarmAgents, targetAgentIds],

@@ -1253,8 +1253,8 @@ it('switches right panel to a historical Team A run when clicking its LaunchRequ
 it.each(['zh', 'en'] as const)('shows the new assignment to its member and only a receipt to the one still waiting in %s', async language => {
   const [appendix, final] = [id(3), id(4)];
   const words = language === 'zh'
-    ? { duty: '新分工：只交附表', received: '已收到调整，尚未执行', assign: '分派了新分工：只交附表', revise: '通知了范围调整' }
-    : { duty: 'New assignment: 只交附表', received: 'Revision received, work has not started yet', assign: 'a new assignment: 只交附表', revise: 'about the revised scope' };
+    ? { duty: '新分工：只交附表', received: '已收到调整，尚未执行', assign: '你向 附表整理 分派了新分工：只交附表', revise: '你向 终稿整理 通知了范围调整' }
+    : { duty: 'New assignment: 只交附表', received: 'Revision received, work has not started yet', assign: 'You gave 附表整理 a new assignment: 只交附表', revise: 'You told 终稿整理 about the revised scope' };
   append(1, { taskId: appendix, audience: [appendix], revision: 1, assignment: '只交附表' });
   append(2, { kind: 'revise', taskId: final, audience: [final], revision: 1 });
   append(3, { taskId: appendix, audience: [appendix] });
@@ -1264,6 +1264,7 @@ it.each(['zh', 'en'] as const)('shows the new assignment to its member and only 
   for (const node of state.taskGraph) if ([appendix, final].includes(node.id)) node.revision = 1;
   db.prepare('UPDATE durable_run_checkpoints SET state_json=?').run(JSON.stringify({ ...state, revisions: ['redirect'] }));
   useAppStore.setState({ language });
+  statusOverrides = { 4: 'pending' };
   render(<><SessionAgentsPanel /><MemberConversationView sessionId="a" /></>);
   await waitLogsCount(3);
 
@@ -1280,4 +1281,13 @@ it.each(['zh', 'en'] as const)('shows the new assignment to its member and only 
 
   act(() => useMemberViewStore.setState({ viewingMemberId: appendix }));
   expect((await screen.findByTestId('member-new-assignment')).textContent).toBe(words.duty);
+
+  // Once the team is over, "not started yet" would promise work that will never happen.
+  cleanup();
+  statusOverrides = { 4: 'failed' };
+  render(<SessionAgentsPanel />);
+  await waitLogsCount(3);
+  openTab('members');
+  expect(screen.getByTestId('team-member-assignment-' + appendix).textContent).toBe(words.duty);
+  expect(screen.queryByTestId('team-member-received-' + final)).toBeNull();
 });

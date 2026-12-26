@@ -1,6 +1,6 @@
 import { teamWakeCopy } from '@shared/i18n/teamWake';
 import type { TeamPost, TeamRecordPage } from '@shared/contract/teamRecord';
-import type { Translations } from '../i18n';
+import type { Language, Translations } from '../i18n';
 import type { AgentRow } from './agentRows';
 import { agentRoleLabel } from './agentRoleLabel';
 import { languages } from '../i18n';
@@ -22,9 +22,28 @@ export function currentAssignment(posts: TeamPost[] | undefined, memberId: strin
   return posts?.findLast(post => post.kind === 'assign' && post.assignment && post.audience.includes(memberId))?.assignment;
 }
 
-/** Told about a new scope but not working on anything yet. */
-export function hasUnstartedRevision(members: TeamRecordPage['members'], memberId: string): boolean {
-  return Boolean(members?.some(member => member.memberId === memberId && member.status === 'prepared' && member.revision > 0));
+/** Told about a new scope but not working on anything yet. False once the team is over. */
+export function hasUnstartedRevision(members: TeamRecordPage['members'], memberId: string, status?: string): boolean {
+  return (status === 'pending' || status === 'ready') && Boolean(members?.some(member => member.memberId === memberId && member.status === 'prepared' && member.revision > 0));
+}
+
+export interface WaitingMember {
+  id: string;
+  name: string;
+  explicitName?: string;
+}
+
+/** Members the host still holds for the user to name, labelled as in the stall hint. */
+export function waitingMembers(roster: TeamRecordPage['members'], language: Language): WaitingMember[] {
+  return (roster ?? []).filter(member => member.status !== 'observing').flatMap((member, index) => member.assignable ? [{
+    id: member.memberId, explicitName: member.explicitName,
+    name: teamWakeCopy[language].member(member.role ?? '', index + 1, member.explicitName),
+  }] : []);
+}
+
+/** Waiting members come first. The live list has lost them after a reload. */
+export function withWaitingMembers<T extends { id: string; name: string }>(live: T[], waiting: WaitingMember[]): Array<T | WaitingMember> {
+  return waiting.length ? [...waiting, ...live.filter(agent => !waiting.some(member => member.id === agent.id))] : live;
 }
 
 export function teamProgress(rows: AgentRow[], storageId: string, posts: TeamPost[], t: Translations, roster?: TeamRecordPage['members']) {

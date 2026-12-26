@@ -21,8 +21,8 @@ export const teamRecordZh = {
   searchPlaceholder: '搜索成员或事件…',
   newDuty: '新分工：{assignment}',
   events: {
-    revise: '{sender}向 {targets} 通知了范围调整',
-    reassign: '{sender}向 {targets} 分派了新分工：{assignment}',
+    revise: '你向 {targets} 通知了范围调整',
+    reassign: '你向 {targets} 分派了新分工：{assignment}',
     assign: '{sender}向 {targets} 分派了 {task}',
     assignHost: '{sender}登记了 {task}',
     submit: '{sender}提交了 {task} 的产物',
@@ -60,8 +60,8 @@ export const teamRecordEn: typeof teamRecordZh = {
   searchPlaceholder: 'Search members or events…',
   newDuty: 'New assignment: {assignment}',
   events: {
-    revise: '{sender} told {targets} about the revised scope',
-    reassign: '{sender} gave {targets} a new assignment: {assignment}',
+    revise: 'You told {targets} about the revised scope',
+    reassign: 'You gave {targets} a new assignment: {assignment}',
     assign: '{sender} assigned {task} to {targets}',
     assignHost: '{sender} registered {task}',
     submit: '{sender} submitted output for {task}',

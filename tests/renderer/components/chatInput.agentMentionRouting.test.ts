@@ -14,6 +14,7 @@ import {
   NEO_TAG_MENTION_AGENT,
   NEO_TOPIC_MENTION_PREFIX,
 } from '../../../src/renderer/components/features/chat/ChatInput/neoMentionRouting';
+import { waitingMembers, withWaitingMembers } from '../../../src/renderer/utils/teamProgress';
 
 const agents = [
   { id: 'agent-builder', name: 'builder' },
@@ -299,5 +300,33 @@ describe('getLeadingAgentMentionAutocomplete · 已保存专家', () => {
       const rows = getLeadingAgentMentionAutocomplete(q, swarm, undefined, undefined, [expert])?.matches ?? [];
       expect(rows.map((r) => r.kind)).toEqual([undefined, 'expert']);
     }
+  });
+});
+
+describe('members waiting to be named', () => {
+  const roster = (names: string[]) => names.map((explicitName, index) => ({
+    memberId: 'member-' + index, role: 'reviewer', explicitName, received: 0, applied: 0, revision: 0,
+    status: index === 1 ? 'observing' : 'prepared', ...(index > 1 ? { assignable: true as const } : {}),
+  }));
+  const live = [{ id: 'member-0', name: '审阅员 1（核对数据）' }, { id: 'member-2', name: '审阅员 2（附表整理）' }];
+
+  it.each([['live list', live], ['empty list after a reload', []]])('finds them by their own name with the %s', (_, agents) => {
+    const mentionable = withWaitingMembers(agents, waitingMembers(roster(['核对数据', '旁观记录', '附表整理', '终稿整理']), 'zh'));
+    for (const query of ['@附表', '@审阅员-2']) {
+      expect(getLeadingAgentMentionAutocomplete(query, mentionable)?.matches.map(({ id, name }) => [id, name]))
+        .toEqual([['member-2', '审阅员 2（附表整理）']]);
+    }
+    const picked = applyAgentMentionSuggestion('@附表', mentionable[0]);
+    expect(parseLeadingAgentMentions(picked + '只交附表', mentionable)).toEqual({ content: '只交附表', targetAgentIds: ['member-2'] });
+    expect(parseLeadingAgentMentions('@附表整理 @终稿整理 只交附表', mentionable)?.targetAgentIds).toEqual(['member-2', 'member-3']);
+  });
+
+  it('picks nobody by a name two of them share, but keeps both in the list', () => {
+    const mentionable = withWaitingMembers([], waitingMembers(roster(['Check', 'Observer', 'Appendix', 'appendix']), 'en'));
+    expect(parseLeadingAgentMentions('@Appendix only the appendix', mentionable)).toBeNull();
+    const rows = getLeadingAgentMentionAutocomplete('@app', mentionable)?.matches ?? [];
+    expect(rows.map(row => row.name)).toEqual(['Reviewer 2 (Appendix)', 'Reviewer 3 (appendix)']);
+    expect(rows.map(row => parseLeadingAgentMentions(applyAgentMentionSuggestion('@app', row) + 'go', mentionable)?.targetAgentIds))
+      .toEqual([['member-2'], ['member-3']]);
   });
 });

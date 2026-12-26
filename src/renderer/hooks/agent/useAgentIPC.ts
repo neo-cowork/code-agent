@@ -20,6 +20,8 @@ import { useAppStore } from '../../stores/appStore';
 import { useSessionStore } from '../../stores/sessionStore';
 import { usePendingStopStore } from '../../stores/pendingStopStore';
 import { useSwarmStore } from '../../stores/swarmStore';
+import { useTeamReadingStore } from '../../stores/teamReadingStore';
+import { withWaitingMembers } from '../../utils/teamProgress';
 import { useTaskStore } from '../../stores/taskStore';
 import {
   clearResolvedSendFailure,
@@ -389,7 +391,14 @@ export function useAgentIPC({
         effectiveSessionId,
       );
 
-      if (!preflightError && directRouting.kind === 'error') {
+      // A redirect can also name members the live list lost on a reload. Their ids carry the session and run.
+      const redirected = !preflightError && getRuntimeInputMode(contextWithDesignContext) === 'redirect'
+        ? resolveDirectRouting(envelope, withWaitingMembers(swarmAgents, useTeamReadingStore.getState().waitingMembers)) : undefined;
+      const reassigned = redirected?.kind === 'send' ? redirected : undefined;
+      const assignable = reassigned && await readAssignableMembers(effectiveSessionId, reassigned.targetIds[0]);
+      const handsOver = Boolean(reassigned?.targetIds.some(id => assignable?.has(id)));
+
+      if (!preflightError && directRouting.kind === 'error' && !handsOver) {
         const errorContent =
           directRouting.reason === 'attachments-not-supported'
             ? 'Direct 路由暂不支持附件，先去掉附件，或切回 Auto / Parallel。'
@@ -405,11 +414,6 @@ export function useAgentIPC({
         });
         return { outcome: 'failed' as const };
       }
-
-      const reassigned = !preflightError && directRouting.kind === 'send'
-        && getRuntimeInputMode(contextWithDesignContext) === 'redirect' ? directRouting : undefined;
-      const assignable = reassigned && await readAssignableMembers(effectiveSessionId, reassigned.targetIds[0]);
-      const handsOver = Boolean(reassigned?.targetIds.some(id => assignable?.has(id)));
 
       if (!preflightError && directRouting.kind === 'send' && !handsOver) {
         const directRunId = sessionSnapshot!.runId;

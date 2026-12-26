@@ -19,6 +19,7 @@ import { useAgentIPC } from '../../../src/renderer/hooks/agent/useAgentIPC';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import { useSwarmStore } from '../../../src/renderer/stores/swarmStore';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useTeamReadingStore } from '../../../src/renderer/stores/teamReadingStore';
 import { useTurnExecutionStore } from '../../../src/renderer/stores/turnExecutionStore';
 
 function swarmEvent(type: SwarmEvent['type'], data: SwarmEvent['data']): SwarmEvent {
@@ -235,6 +236,7 @@ describe('useAgentIPC hands work to a waiting member', () => {
     });
     useSessionStore.setState({ currentSessionId: 'session-direct', messages: [] });
     useTurnExecutionStore.setState(useTurnExecutionStore.getInitialState());
+    useTeamReadingStore.setState({ waitingMembers: [] });
     useSwarmStore.getState().reset();
     useSwarmStore.getState().activateScope('session-direct', 'run-direct');
     useSwarmStore.getState().handleEvent(swarmEvent('swarm:started', {}));
@@ -265,6 +267,20 @@ describe('useAgentIPC hands work to a waiting member', () => {
     await send(redirectTo([appendix], 'redirect'));
     expect(invokeDomainMock).toHaveBeenCalledTimes(1);
     expect(JSON.stringify(useTurnExecutionStore.getState())).not.toContain('附表整理');
+  });
+
+  it('still names a waiting member after a reload emptied the live list', async () => {
+    useSwarmStore.getState().reset();
+    useTeamReadingStore.setState({ waitingMembers: [{ id: appendix, name: '审阅员 3（附表整理）' }] });
+    await send(redirectTo([appendix], 'redirect'));
+    expect(invokeDomainMock).toHaveBeenCalledTimes(1);
+    expect(JSON.stringify(useTurnExecutionStore.getState())).toContain('审阅员 3（附表整理）');
+    // A private note has no live run to go to, so it is refused and never reaches the main conversation.
+    invokeDomainMock.mockClear();
+    await send(redirectTo([appendix]));
+    expect(invokeDomainMock).not.toHaveBeenCalled();
+    expect(privateMessages()).toEqual([]);
+    expect(useSessionStore.getState().messages.at(-1)?.role).toBe('assistant');
   });
 
   it('keeps a plain message to a waiting member private', async () => {

@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { createJSONStorage, persist } from 'zustand/middleware';
 import type { SwarmRunScope } from '@shared/contract/swarm';
+import type { WaitingMember } from '../utils/teamProgress';
 
 export type TeamPanelTab = 'members' | 'flow' | 'logs';
 export type TeamLogCategory = 'all' | 'deliver' | 'dispatch';
@@ -22,6 +23,8 @@ interface ReadingStore {
   selectedRunScopes: Record<string, SwarmRunScope>;
   highlightedScopeKey: string | null;
   highlightedMemberId: string | null;
+  /** Members of the open conversation the host still holds for the user to name. */
+  waitingMembers: WaitingMember[];
   jump: (key: string, seq: number, top?: number) => void;
   save: (key: string, position: Position) => void;
   setActiveTab: (key: string, tab: TeamPanelTab) => void;
@@ -44,6 +47,7 @@ export const useTeamReadingStore = create<ReadingStore>()(persist((set, get) => 
   selectedRunScopes: {},
   highlightedScopeKey: null,
   highlightedMemberId: null,
+  waitingMembers: [],
   jump: (key, target, top) => {
     const current = get().positions[key] ?? initialReading;
     const back = current.back ?? { ...current, top: top ?? current.top };
