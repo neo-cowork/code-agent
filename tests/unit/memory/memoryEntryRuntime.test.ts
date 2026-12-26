@@ -36,7 +36,8 @@ import {
   updateMemoryEntry,
   writeEntryToLightMemory,
 } from '../../../src/host/memory/memoryEntryRuntime';
-import { readMemoryFile } from '../../../src/host/lightMemory/lightMemoryIpc';
+import { createManualMemoryEntry } from '../../../src/host/memory/memoryEntryCreate';
+import { readMemoryFile, rebuildLightMemoryIndex } from '../../../src/host/lightMemory/lightMemoryIpc';
 
 function sectionForEntry(block: string, entryId: string): string {
   const lines = block.split('\n');
@@ -52,7 +53,7 @@ function sectionForEntry(block: string, entryId: string): string {
 function record(overrides: Partial<MemoryRecord>): MemoryRecord {
   return {
     id: 'mem-default',
-    type: 'project_knowledge',
+    type: 'user_preference',
     category: 'flush_decision',
     content: 'Default',
     summary: 'Default',
@@ -81,6 +82,40 @@ describe('memoryEntryRuntime', () => {
 
   afterEach(async () => {
     await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  it('excludes unbound project memories from packing and the index until a folder is saved', async () => {
+    const projectPath = path.join(tmpDir, 'project');
+    const otherPath = path.join(tmpDir, 'other');
+    await fs.mkdir(projectPath);
+    await fs.mkdir(otherPath);
+    const filename = 'unbound-project.md';
+    await fs.writeFile(path.join(memDir, filename), [
+      '---', 'name: Weekly deadline', 'description: Weekly status report', 'type: project',
+      'entry_id: unbound-project', 'scope: project', 'status: active', '---', '', 'Submit every Thursday.',
+    ].join('\n'));
+    await fs.writeFile(path.join(memDir, 'legacy.md'), [
+      '---', 'name: Legacy note', 'description: A note without scope', 'type: reference', '---', '', 'Legacy.',
+    ].join('\n'));
+    const db = {
+      listMemories: () => [], findMemoryByEntryId: () => null, listMemoriesWithInjectionFeedback: () => [],
+      createMemory: vi.fn((input) => record(input)), updateMemory: vi.fn(),
+    };
+    const packedIds = async (folder?: string) =>
+      (await packMemoryEntries({ projectPath: folder, query: 'Weekly deadline' }, db)).items.map((item) => item.entryId);
+    expect(await packedIds()).not.toContain('unbound-project');
+    expect(await packedIds(otherPath)).not.toContain('unbound-project');
+    await rebuildLightMemoryIndex();
+    const index = await fs.readFile(path.join(memDir, 'INDEX.md'), 'utf8');
+    expect(index).not.toContain(filename);
+    expect(index).toContain('legacy.md');
+    await expect(createManualMemoryEntry(db, { content: 'Weekly deadline', kind: 'project' }, { actor: 'user_manual' }))
+      .rejects.toThrow('MEMORY_PROJECT_BINDING_REQUIRED');
+    await expect(updateMemoryEntry(db, { entryId: 'unbound-project', status: 'active' }))
+      .rejects.toThrow('MEMORY_PROJECT_BINDING_REQUIRED');
+    await updateMemoryEntry(db, { entryId: 'unbound-project', projectPath });
+    expect(await packedIds(projectPath)).toContain('unbound-project');
+    expect(await packedIds(otherPath)).not.toContain('unbound-project');
   });
 
   it('writes approved inbox entries as active Light Memory source files', async () => {
@@ -118,6 +153,7 @@ name: Project Rule
 description: Follow current project patterns
 type: project
 entry_id: mem_entry_project
+project_path: /repo
 status: active
 source: knowledge_inbox
 schema_version: 2
@@ -181,6 +217,7 @@ name: Project Rule
 description: Follow current project patterns
 type: project
 entry_id: mem_entry_project
+project_path: /repo
 status: active
 source: knowledge_inbox
 schema_version: 2
@@ -261,6 +298,7 @@ name: Project Rule
 description: Follow current project patterns
 type: project
 entry_id: mem_entry_project
+project_path: /repo
 status: active
 source: knowledge_inbox
 schema_version: 2
@@ -331,6 +369,7 @@ Use current project patterns.
   it('updates DB memory entries without creating Light Memory files', async () => {
     const dbRecord = record({
       id: 'mem-db',
+      projectPath: '/repo',
       content: 'Original DB content.',
       summary: 'Original DB memory',
       metadata: {
@@ -347,7 +386,7 @@ Use current project patterns.
     });
     const db = {
       listMemories: vi.fn(() => [dbRecord] as MemoryRecord[]),
-      findMemoryByEntryId: vi.fn(() => null),
+      findMemoryByEntryId: vi.fn(() => dbRecord),
       listMemoriesWithInjectionFeedback: vi.fn(() => [] as MemoryRecord[]),
       createMemory: vi.fn(),
       updateMemory: vi.fn((id: string, updates: Partial<MemoryRecord>) => record({
@@ -395,6 +434,7 @@ name: Project Rule
 description: Follow current project patterns
 type: project
 entry_id: mem_entry_project
+project_path: /repo
 status: active
 source: knowledge_inbox
 schema_version: 2
@@ -450,6 +490,7 @@ name: Project Rule
 description: Follow current project patterns
 type: project
 entry_id: mem_entry_project
+project_path: /repo
 status: archived
 deprecated_by: mem_entry_replacement
 source: knowledge_inbox
@@ -649,6 +690,7 @@ name: Left Menu Rule
 description: Keep common actions in the left menu
 type: project
 entry_id: mem_entry_left_menu
+scope: global
 status: active
 source: knowledge_inbox
 schema_version: 2
@@ -924,6 +966,7 @@ name: Project Rule
 description: Follow current project patterns
 type: project
 entry_id: mem_entry_project
+project_path: /repo
 status: active
 source: knowledge_inbox
 schema_version: 2

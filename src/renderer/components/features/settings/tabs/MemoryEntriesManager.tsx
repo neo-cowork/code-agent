@@ -25,7 +25,8 @@ import type {
   MemoryEntryStatus,
   MemoryEntryUpdateResult,
 } from '@shared/contract/memory';
-import { needsProjectBinding,
+import {
+  needsProjectBinding,
   findSourceSessionRef,
   formatBatchReviewSkippedDetail,
   formatMemoryEntriesTotalCaption,
@@ -833,7 +834,7 @@ export const MemoryEntriesManager: React.FC<{
                       className="mt-1 w-full rounded border border-zinc-700 bg-zinc-950 px-2 py-2 text-xs text-zinc-300"
                     >
                       {STATUS_OPTIONS.map((status) => (
-                        <option key={status} value={status}>{status === 'active' && needsProjectBinding(draft)
+                        <option key={status} value={status}>{status === 'active' && needsProjectBinding({ scope: selectedEntry.scope, projectPath: draft.projectPath })
                           ? MEMORY_ENTRY_ADD_COPY[language === 'en' ? 'en' : 'zh'].bindingRequired
                           : getMemoryEntryStatusLabel(status, memoryText.entries.statusLabels)}</option>
                       ))}
