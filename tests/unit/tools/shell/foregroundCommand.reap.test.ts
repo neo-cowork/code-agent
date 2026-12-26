@@ -5,7 +5,8 @@ import { afterEach, describe, expect, it } from 'vitest';
 import type { ToolContext } from '../../../../src/host/protocol/tools';
 import { BASH } from '../../../../src/shared/constants';
 import { WEB_SERVER_SHUTDOWN_TIMEOUTS } from '../../../../src/shared/constants/timeouts';
-import { foregroundKillGraceMs, runForegroundCommand } from '../../../../src/host/tools/modules/shell/foregroundCommand';
+import { foregroundKillGraceMs } from '../../../../src/host/tools/shell/platformShell';
+import { runForegroundCommand } from '../../../../src/host/tools/modules/shell/foregroundCommand';
 import { reapChildProcesses } from '../../../../src/host/tools/shell/shutdownReaper';
 
 it('reserves time for Windows tree exit only on explicit shutdown', () => {
