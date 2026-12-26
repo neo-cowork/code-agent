@@ -932,6 +932,8 @@ export class RunRegistry implements AgentTeamDurableParentHost {
 
   hasSession(sessionId: string): boolean { return this.runIdBySessionId.has(sessionId); }
 
+  ownedDurableRunIds(): string[] { return [...this.durableOwners.keys()]; }
+
   hasDurableOwner(runId: string): boolean { return this.durableOwners.has(runId); }
 
   getDurableRehydrationPlan(runId: string): Promise<RunRehydrationPlan> { return readEnvContinuationPlan(this.requireKernel(), runId, this.requireDurableOwner(runId)); }
