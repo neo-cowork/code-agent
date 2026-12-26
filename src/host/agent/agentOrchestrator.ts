@@ -1100,6 +1100,7 @@ export class AgentOrchestrator {
       // ADR-068 D4 断流续接分档：调用方显式声明（loop 轮）或会话已标无人值守（cron/heartbeat/channel）
       unattendedTurn: options?.unattended === true || getPermissionModeManager().isUnattendedSession(sessionId ?? undefined),
       auxiliaryRun, telemetryTurnSource: options?.telemetryTurnSource,
+      spawnNamingUserPrompt: auxiliaryRun && this.backgroundTaskId ? options?.spawnNamingUserPrompt : undefined,
       approvalQuoteMessageId: options?.approvalQuoteMessageId,
       requestedOutputs: options?.requestedOutputs,
       deniedToolNames,
