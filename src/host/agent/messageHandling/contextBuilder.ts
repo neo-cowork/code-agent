@@ -156,12 +156,21 @@ function renderGitContext(git: GitContextInfo): string {
  */
 const environmentBlockCache = new Map<string, string>();
 
+function formatLocalRelativeDates(year: number, month: number, day: number): string {
+  const labels = ['Today (今天)', 'Tomorrow (明天)', 'Day after tomorrow (后天)', 'Three days from today (大后天)'];
+  const weekday = new Intl.DateTimeFormat('en-US', { timeZone: 'UTC', weekday: 'long' });
+  return labels.map((label, offset) => {
+    const date = new Date(Date.UTC(year, month - 1, day + offset));
+    return `${label}: ${date.toISOString().slice(0, 10)} (${weekday.format(date)})`;
+  }).join('; ');
+}
+
 function buildEnvironmentBlock(workingDirectory: string, _foregroundToolFace: boolean): string {
   // Calendar and Reminders interpret *_local in the host zone, even for a remote job zone.
   const { now, timeZone: promptZone } = readPromptClock();
   const timeZone = resolveTimeZone();
   const clockLabel = promptZone === timeZone ? '' : 'Host clock for local tool inputs only (use the scheduled date for the report):\n';
-  const { isoDate: today, weekday } = formatTodayAnchor(now, timeZone, 'en');
+  const { isoDate: today, weekday, year, month, day } = formatTodayAnchor(now, timeZone, 'en');
   const caps = getEnvCapabilities();
   const cacheKey = `${today}\0${timeZone}\0${clockLabel}\0${workingDirectory}\0${caps ? caps.map((c) => c.name).join(',') : '\x01caps-pending'}`;
   const cached = environmentBlockCache.get(cacheKey);
@@ -182,6 +191,7 @@ Default Shell: ${shell}
 Home Directory: ${os.homedir()}
 ${clockLabel}Today's date: ${today} (${weekday})
 Local timezone: ${timeZone} (${utcOffset})
+Local relative dates: ${formatLocalRelativeDates(year, month, day)}
 </env>`;
 
   let block = baseBlock;
