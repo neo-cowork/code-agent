@@ -56,6 +56,8 @@ export function createActiveAgentActions(
         set({ activeAgentSessionKey: null, activeAgentId: null, activeAgentOwnerId: null });
         return;
       }
+      // Composer hydration follows the host sync without repeating its metadata.
+      if (!opts && get().activeAgentSessionKey === sessionId) return;
       const map = readActiveAgentSessionMap(sessionId, opts?.metadata);
       if (opts?.inheritCurrent) {
         const draftSelection = get().activeAgentId;

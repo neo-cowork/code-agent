@@ -10,6 +10,7 @@
 
 import { describe, it, expect, beforeEach } from 'vitest';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
+import { useComposerStore, DRAFT_SCOPE_KEY } from '../../../src/renderer/stores/composerStore';
 
 const LEGACY_KEY = 'app:activeAgentId';
 const SESSION_MAP_KEY = 'app:activeAgentIdBySession';
@@ -17,6 +18,7 @@ const SESSION_MAP_KEY = 'app:activeAgentIdBySession';
 describe('appStore activeAgentId per-session', () => {
   beforeEach(() => {
     localStorage.clear();
+    useComposerStore.setState({ activeScopeKey: DRAFT_SCOPE_KEY, slots: {} });
     useAppStore.setState({ activeAgentId: null, activeAgentSessionKey: null, activeAgentOwnerId: null });
   });
 
@@ -70,6 +72,19 @@ describe('appStore activeAgentId per-session', () => {
     store.consumeNextExpert('session-a', 'guest');
     expect(useAppStore.getState().activeAgentId).toBe('owner');
     store.syncActiveAgentForSession('session-a', options);
+    expect(useAppStore.getState().activeAgentId).toBe('owner');
+  });
+
+  it('retains the owner and guest when the composer hydrates after session sync', () => {
+    const app = useAppStore.getState();
+    const options = { metadata: { expertThread: { roleId: 'owner', setAt: 42 } } };
+    app.syncActiveAgentForSession('session-a', options);
+    app.setActiveAgentId('guest');
+    app.syncActiveAgentForSession('session-b');
+    app.syncActiveAgentForSession('session-a', options);
+    useComposerStore.getState().hydrateFromSession('session-a', null);
+    expect(useAppStore.getState()).toMatchObject({ activeAgentOwnerId: 'owner', activeAgentId: 'guest' });
+    app.consumeNextExpert('session-a', 'guest');
     expect(useAppStore.getState().activeAgentId).toBe('owner');
   });
 
