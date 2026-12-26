@@ -1,3 +1,4 @@
+import { languages } from '../../i18n';
 import React from 'react';
 import { Eye, Wrench, Brain, Code2, Gauge } from 'lucide-react';
 import type { BillingMode, ModelProvider, ModelProviderProtocol, ModelSearchCapabilityOverview } from '@shared/contract';
@@ -102,28 +103,28 @@ const EFFORT_OPTION_CONFIG: Record<EffortLevel, EffortOption> = {
   low: {
     value: 'low',
     label: 'Low',
-    shortLabel: '低',
+    shortLabel: languages.zh.effortShortLabel.low,
     color: 'text-zinc-400',
     tint: 'bg-zinc-700',
   },
   medium: {
     value: 'medium',
     label: 'Med',
-    shortLabel: '中',
+    shortLabel: languages.zh.effortShortLabel.medium,
     color: 'text-badge-info',
     tint: 'bg-blue-500/15',
   },
   high: {
     value: 'high',
     label: 'High',
-    shortLabel: '高',
+    shortLabel: languages.zh.effortShortLabel.high,
     color: 'text-badge-warning',
     tint: 'bg-amber-500/15',
   },
   xhigh: {
     value: 'xhigh',
     label: 'XHigh',
-    shortLabel: '极高',
+    shortLabel: languages.zh.effortShortLabel.xhigh,
     color: 'text-badge-warning',
     tint: 'bg-orange-500/15',
   },

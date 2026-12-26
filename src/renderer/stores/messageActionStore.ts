@@ -243,8 +243,10 @@ export const useMessageActionStore = create<MessageActionState>((set, get) => ({
     const sessionStore = useSessionStore.getState();
     const sessionId = sessionStore.currentSessionId;
     if (!sessionId) return;
+    const language = useAppStore.getState().language;
+    const forkCopy = languages[language].chatTrace.fork;
     if (sessionStore.isSessionRunning(sessionId)) {
-      toast.error('任务仍在运行，停止后才能创建分支');
+      toast.error(forkCopy.stillRunning);
       return;
     }
 
@@ -263,9 +265,12 @@ export const useMessageActionStore = create<MessageActionState>((set, get) => ({
       // then load the independently persisted child through the normal session path.
       await useSessionStore.getState().loadSessions({ silent: true });
       await useSessionStore.getState().switchSession(result.childSession.id);
-      toast.success(`已创建分支任务：${result.workspaceLabel}`);
+      const workspaceLabel = language === 'en'
+        ? forkCopy.workspaceModes[workspaceMode]
+        : result.workspaceLabel;
+      toast.success(forkCopy.created.replace('{label}', workspaceLabel));
     } catch (error) {
-      toast.error(`创建分支失败: ${error instanceof Error ? error.message : String(error)}`);
+      toast.error(forkCopy.failed.replace('{error}', error instanceof Error ? error.message : String(error)));
     }
   },
 }));

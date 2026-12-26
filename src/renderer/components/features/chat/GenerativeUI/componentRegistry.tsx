@@ -1,3 +1,4 @@
+import { type Translations } from '../../../../i18n';
 import type { ReactNode } from 'react';
 import type {
   NeoUIComponentNodeV1,
@@ -6,6 +7,7 @@ import type {
 } from '@shared/contract/generativeUI';
 
 export interface NeoUIComponentContext {
+  t: Translations;
   instance: NeoUIInstanceV1;
   busyNodeId: string | null;
   dispatch: (
@@ -74,7 +76,7 @@ function actionButtons(node: NeoUIComponentNodeV1, context: NeoUIComponentContex
           })}
           className="rounded-lg border border-zinc-600 bg-zinc-800 px-3 py-2 text-xs font-medium text-zinc-100 hover:bg-zinc-700 disabled:opacity-50"
         >
-          {text(props.fillLabel, '填入输入框')}
+          {text(props.fillLabel, context.t.interactiveSurface.fill)}
         </button>
       )}
       {hasIntent(node, 'conversation.send') && (
@@ -86,7 +88,7 @@ function actionButtons(node: NeoUIComponentNodeV1, context: NeoUIComponentContex
           })}
           className="rounded-lg border border-badge-info/40 bg-cyan-500/10 px-3 py-2 text-xs font-medium text-badge-info hover:bg-cyan-500/20 disabled:opacity-50"
         >
-          {text(props.sendLabel, '发送')}
+          {text(props.sendLabel, context.t.interactiveSurface.send)}
         </button>
       )}
       {hasIntent(node, 'operation.request') && (
@@ -101,7 +103,7 @@ function actionButtons(node: NeoUIComponentNodeV1, context: NeoUIComponentContex
           })}
           className="rounded-lg bg-violet-500 px-3 py-2 text-xs font-semibold text-white hover:bg-violet-400 disabled:opacity-50"
         >
-          {isBusy ? '准备清单…' : text(props.operationButtonLabel, '查看执行范围')}
+          {isBusy ? context.t.interactiveSurface.preparing : text(props.operationButtonLabel, context.t.interactiveSurface.reviewScope)}
         </button>
       )}
     </div>
@@ -116,7 +118,7 @@ const ChoiceGroup: Renderer = (node, context) => {
   const canUpdate = hasIntent(node, 'state.update');
   return (
     <fieldset className="space-y-3" aria-busy={context.busyNodeId === node.id}>
-      <legend className="text-sm font-semibold text-zinc-100">{text(props.label, '请选择')}</legend>
+      <legend className="text-sm font-semibold text-zinc-100">{text(props.label, context.t.interactiveSurface.choose)}</legend>
       {typeof props.description === 'string' && <p className="text-xs leading-relaxed text-zinc-400">{props.description}</p>}
       <div className="grid gap-2">
         {options.map((option, index) => {
@@ -157,8 +159,8 @@ const ParameterGroup: Renderer = (node, context) => {
   const props = node.props ?? {};
   const parameters = Array.isArray(props.parameters) ? props.parameters.filter(isRecord) : [];
   return (
-    <section className="space-y-4" aria-label={text(props.label, '参数调节')}>
-      <h3 className="text-sm font-semibold text-zinc-100">{text(props.label, '参数调节')}</h3>
+    <section className="space-y-4" aria-label={text(props.label, context.t.interactiveSurface.parameters)}>
+      <h3 className="text-sm font-semibold text-zinc-100">{text(props.label, context.t.interactiveSurface.parameters)}</h3>
       {parameters.map((parameter, index) => {
         const key = text(parameter.key, `parameter${index}`);
         const valuePath = pathFor(node, key, key);
@@ -196,7 +198,7 @@ const MetricSummary: Renderer = (node, context) => {
   const props = node.props ?? {};
   const metrics = Array.isArray(props.metrics) ? props.metrics.filter(isRecord) : [];
   return (
-    <section aria-label={text(props.label, '实时指标')}>
+    <section aria-label={text(props.label, context.t.interactiveSurface.metrics)}>
       {typeof props.label === 'string' && <h3 className="mb-3 text-sm font-semibold text-zinc-100">{props.label}</h3>}
       <div className="grid grid-cols-1 gap-2 sm:grid-cols-2 lg:grid-cols-3">
         {metrics.map((metric, index) => {
@@ -221,8 +223,8 @@ const StepperFlow: Renderer = (node, context) => {
   const currentPath = pathFor(node, 'currentStep', `${node.id}.currentStep`);
   const current = number(stateAtPath(context.instance.state, currentPath), number(props.currentStep, 0));
   return (
-    <section aria-label={text(props.label, '引导流程')}>
-      <h3 className="mb-3 text-sm font-semibold text-zinc-100">{text(props.label, '引导流程')}</h3>
+    <section aria-label={text(props.label, context.t.interactiveSurface.steps)}>
+      <h3 className="mb-3 text-sm font-semibold text-zinc-100">{text(props.label, context.t.interactiveSurface.steps)}</h3>
       <ol className="space-y-2">
         {steps.map((step, index) => (
           <li key={text(step.id, String(index))} className="flex gap-3 rounded-lg border border-zinc-700/80 p-3">
@@ -244,7 +246,7 @@ const DiffReview: Renderer = (node, context) => {
   const props = node.props ?? {};
   return (
     <section aria-label={text(props.label, 'Diff review')}>
-      <h3 className="mb-3 text-sm font-semibold text-zinc-100">{text(props.label, '变更审阅')}</h3>
+      <h3 className="mb-3 text-sm font-semibold text-zinc-100">{text(props.label, context.t.interactiveSurface.review)}</h3>
       <div className="grid grid-cols-1 gap-2 md:grid-cols-2">
         <pre className="min-h-[150px] max-h-72 overflow-auto rounded-lg border border-red-500/20 bg-red-950/20 p-3 text-xs text-zinc-300">{text(props.before, 'No previous content')}</pre>
         <pre className="min-h-[150px] max-h-72 overflow-auto rounded-lg border border-badge-success/20 bg-emerald-950/20 p-3 text-xs text-zinc-300">{text(props.after, 'No proposed content')}</pre>
@@ -254,11 +256,11 @@ const DiffReview: Renderer = (node, context) => {
   );
 };
 
-const ModelExecutionSurface: Renderer = (node) => (
+const ModelExecutionSurface: Renderer = (node, context) => (
   <section className="rounded-xl border border-badge-warning/25 bg-amber-500/5 p-3" aria-label="Untrusted execution summary">
-    <div className="text-xs font-semibold text-badge-warning">{text(node.props?.label, '执行范围说明')}</div>
+    <div className="text-xs font-semibold text-badge-warning">{text(node.props?.label, context.t.interactiveSurface.scope)}</div>
     <p className="mt-1 text-xs leading-relaxed text-zinc-400">
-      {text(node.props?.summary, '可信审批控件将在 Host 完成范围校验后显示。')}
+      {text(node.props?.summary, context.t.interactiveSurface.approvalPending)}
     </p>
   </section>
 );

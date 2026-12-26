@@ -420,7 +420,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
       {developerMode && request.reasonCode && !request.decisionTrace && (
         <p className="text-[10px] text-zinc-500" data-testid="developer-permission-reason">
           {fullAccessReasonText(request.reasonCode, t.decisionCard.permission.fullAccessReasons)
-            ?? permissionReasonText(request.reasonCode)}
+            ?? permissionReasonText(request.reasonCode, language)}
         </p>
       )}
     </div>
