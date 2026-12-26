@@ -1,4 +1,5 @@
 import type { ContextCompressionSignalData, Message } from '@shared/contract';
+import type { TraceTurn } from '@shared/contract/trace';
 import { generateMessageId } from '@shared/utils/id';
 
 interface ContextCompressionSignalEnvelope {
@@ -23,6 +24,17 @@ export function parseContextCompressionSignal(content: string): ContextCompressi
 
 export function isContextCompressionSignalContent(content: string): boolean {
   return parseContextCompressionSignal(content) !== null;
+}
+
+/** "Cleaning up before continuing" no longer holds once the turn has failed. The error card says what happened. */
+export function dropEndedRecoveryNotices(turns: TraceTurn[]): void {
+  for (const turn of turns) {
+    const failedAt = turn.nodes.findLastIndex((node) => node.metadata?.agentError);
+    if (failedAt < 0) continue;
+    turn.nodes = turn.nodes.filter((node, index) => index > failedAt
+      || node.subtype !== 'context_compression_signal'
+      || parseContextCompressionSignal(node.content)?.code !== 'overflow-recovery-started');
+  }
 }
 
 export function buildContextCompressionSignalMessage(data: ContextCompressionSignalData): Message {
