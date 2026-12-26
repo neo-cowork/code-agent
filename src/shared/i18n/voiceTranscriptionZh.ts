@@ -1,6 +1,6 @@
 // 语音转写路径的中文显示文案，按路径 id 收全。契约 src/shared/contract/voiceTranscription.ts
 // 只留 id 和取数函数，中文从这里组回去；英文在 src/renderer/i18n/privacyVoiceAuthEn.ts。
-// 中文逐字节与迁出前相同。postProcessing、cleanupPolicy、settingsEntry 目前没有界面显示，原样保留。
+// postProcessing、cleanupPolicy、settingsEntry 目前没有界面显示。
 
 import type { VoiceTranscriptionPath, VoiceTranscriptionPathId } from '../contract/voiceTranscription';
 

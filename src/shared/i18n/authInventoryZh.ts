@@ -1,6 +1,6 @@
 // 凭证清单的中文显示文案，按条目 id 收全。契约 src/shared/contract/authInventory.ts
 // 只留 id 和示例名（产品名、字段名，不分语言），中文从这里组回去；英文在 src/renderer/i18n/privacyVoiceAuthEn.ts。
-// 中文逐字节与迁出前相同。revoke 目前没有界面显示，原样保留。
+// 凭证示例在 renderer 按语言展示。revoke 字段目前没有界面显示。
 
 import type { AuthInventoryItem, AuthInventoryItemId } from '../contract/authInventory';
 

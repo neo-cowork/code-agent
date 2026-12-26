@@ -1,6 +1,6 @@
 // 隐私防线页底部两张表的英文文案：语音转写路径（src/shared/contract/voiceTranscription.ts）
-// 与凭证清单（src/shared/contract/authInventory.ts）。两份契约本身是中文数据，中文界面直接显示；
-// 英文界面经 utils/privacyBoundaryCopy 换成这里的写法。契约新增条目或改字段时这里要同步——
+// 与凭证清单（src/shared/contract/authInventory.ts）。中文界面沿用契约文案，凭证示例单独本地化。
+// 英文界面经 utils/privacyBoundaryCopy 使用这里的文案。契约新增条目或改字段时这里要同步——
 // tests/renderer/utils/privacyVoiceAuthCopy.test.ts 逐条核对。
 import type { AuthInventoryItemId } from '@shared/contract/authInventory';
 import type { VoiceTranscriptionPathId } from '@shared/contract/voiceTranscription';
