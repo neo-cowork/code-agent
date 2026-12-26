@@ -9,6 +9,12 @@ import { SettingsSection } from '../settings/SettingsLayout';
 
 const kinds = ['link', 'text', 'file'] as const;
 
+function isMaterial(value: unknown): value is RoleMaterial {
+  if (!value || typeof value !== 'object') return false;
+  const { id, kind, title } = value as Partial<RoleMaterial>;
+  return typeof id === 'string' && typeof title === 'string' && kind !== undefined && kinds.includes(kind);
+}
+
 async function encodeFile(file: File): Promise<string> {
   if (file.size === 0 || file.size > ROLE_MATERIAL_FILE_LIMIT) {
     throw new Error('ROLE_MATERIAL_INVALID_FILE');
@@ -36,8 +42,12 @@ export function RoleMaterialsSection({ roleId }: { roleId: string }) {
   useEffect(() => {
     let active = true;
     setBusy(true);
-    void ipcService.invokeDomain<RoleMaterial[]>(IPC_DOMAINS.ROLES, 'listMaterials', { roleId })
-      .then((materials) => { if (active) setItems(materials); })
+    void ipcService.invokeDomain<unknown>(IPC_DOMAINS.ROLES, 'listMaterials', { roleId })
+      .then((materials) => {
+        if (!active) return;
+        if (Array.isArray(materials) && materials.every(isMaterial)) setItems(materials);
+        else setError(true);
+      })
       .catch(() => { if (active) setError(true); })
       .finally(() => { if (active) setBusy(false); });
     return () => { active = false; };
@@ -55,7 +65,8 @@ export function RoleMaterialsSection({ roleId }: { roleId: string }) {
       } else {
         material = { kind, title, content };
       }
-      const item = await ipcService.invokeDomain<RoleMaterial>(IPC_DOMAINS.ROLES, 'addMaterial', { roleId, material });
+      const item = await ipcService.invokeDomain<unknown>(IPC_DOMAINS.ROLES, 'addMaterial', { roleId, material });
+      if (!isMaterial(item)) throw new Error('ROLE_MATERIAL_INVALID_RESPONSE');
       setItems((current) => [...current, item]);
       setTitle('');
       setContent('');
@@ -72,7 +83,8 @@ export function RoleMaterialsSection({ roleId }: { roleId: string }) {
     setBusy(true);
     setError(false);
     try {
-      await ipcService.invokeDomain(IPC_DOMAINS.ROLES, 'deleteMaterial', { roleId, id });
+      const deleted = await ipcService.invokeDomain<boolean>(IPC_DOMAINS.ROLES, 'deleteMaterial', { roleId, id });
+      if (deleted !== true) throw new Error('ROLE_MATERIAL_DELETE_FAILED');
       setItems((current) => current.filter((item) => item.id !== id));
     } catch {
       setError(true);

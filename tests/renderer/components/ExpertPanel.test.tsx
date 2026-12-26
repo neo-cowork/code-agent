@@ -148,7 +148,7 @@ beforeEach(() => {
   invokeDomain.mockImplementation((_domain: string, action: string) => {
     if (action === 'detail') return Promise.resolve(makeRoleDetail());
     if (action === 'listBoundCronJobs') return Promise.resolve([]);
-    if (action === 'listBindings') return Promise.resolve([]);
+    if (action === 'listBindings' || action === 'listMaterials') return Promise.resolve([]);
     return Promise.resolve(undefined);
   });
 });
@@ -429,7 +429,7 @@ describe('ExpertPanel', () => {
     cleanup();
     invokeDomain.mockImplementation((_domain: string, action: string) => {
       if (action === 'detail') return Promise.resolve(makeRoleDetail({ locallyModified: true }));
-      if (action === 'listBoundCronJobs' || action === 'listBindings') return Promise.resolve([]);
+      if (action === 'listBoundCronJobs' || action === 'listBindings' || action === 'listMaterials') return Promise.resolve([]);
       return Promise.resolve(undefined);
     });
     render(<RoleDetailPage roleId="牧之" />);
@@ -466,7 +466,7 @@ describe('ExpertPanel', () => {
       if (action === 'detail') {
         return Promise.resolve(makeRoleDetail({ memories: [], history: [] }));
       }
-      if (action === 'listBoundCronJobs' || action === 'listBindings') return Promise.resolve([]);
+      if (action === 'listBoundCronJobs' || action === 'listBindings' || action === 'listMaterials') return Promise.resolve([]);
       return Promise.resolve(undefined);
     });
 
@@ -513,7 +513,7 @@ describe('ExpertPanel', () => {
           proactivity: { level: 'daily', quietHours: { start: '22:00', end: '08:00' } },
         }));
       }
-      if (action === 'listBoundCronJobs' || action === 'listBindings') return Promise.resolve([]);
+      if (action === 'listBoundCronJobs' || action === 'listBindings' || action === 'listMaterials') return Promise.resolve([]);
       return Promise.resolve(undefined);
     });
 
@@ -589,7 +589,7 @@ describe('ExpertPanel', () => {
     listRoles.mockResolvedValue([makeEntry()]);
     invokeDomain.mockImplementation((_domain: string, action: string) => {
       if (action === 'detail') return Promise.resolve(makeRoleDetail());
-      if (action === 'listBindings') return Promise.resolve([]);
+      if (action === 'listBindings' || action === 'listMaterials') return Promise.resolve([]);
       if (action === 'listBoundCronJobs') return Promise.resolve([
         { id: 'daily-report', name: '日报', schedule: { type: 'every', interval: 1, unit: 'days' }, enabled: true, nextRunAt: 1_800_000_000_000, actionType: 'agent' },
         { id: 'wake', name: '主动巡检', schedule: { type: 'cron', expression: '0 9 * * *' }, enabled: false, actionType: 'role_wake' },
@@ -622,7 +622,7 @@ describe('ExpertPanel', () => {
         saved = true;
         return Promise.resolve(payload?.visual);
       }
-      if (action === 'listBindings') return Promise.resolve([]);
+      if (action === 'listBindings' || action === 'listMaterials') return Promise.resolve([]);
       return Promise.resolve(undefined);
     });
     render(<ExpertPanel />);
@@ -645,7 +645,7 @@ describe('ExpertPanel', () => {
   it('装备和正文走独立 IPC 保存；自建角色没有还原出厂入口', async () => {
     invokeDomain.mockImplementation((_domain: string, action: string, payload?: Record<string, unknown>) => {
       if (action === 'detail') return Promise.resolve(makeRoleDetail({ roleId: '自定义专家', isBuiltin: false, restore: undefined }));
-      if (action === 'listBindings') return Promise.resolve([]);
+      if (action === 'listBindings' || action === 'listMaterials') return Promise.resolve([]);
       if (action === 'updateEquipment' || action === 'updateDefinitionBody') return Promise.resolve(payload);
       return Promise.resolve(undefined);
     });
@@ -701,7 +701,7 @@ describe('ExpertPanel', () => {
   it('云包角色在本地改过时显示不会被更新覆盖的提示', async () => {
     invokeDomain.mockImplementation((_domain: string, action: string) => {
       if (action === 'detail') return Promise.resolve(makeRoleDetail({ roleId: '云端产品顾问', isBuiltin: false, locallyModified: true, restore: { available: false, disabledReason: '当前无法取得云端出厂定义' } }));
-      if (action === 'listBindings') return Promise.resolve([]);
+      if (action === 'listBindings' || action === 'listMaterials') return Promise.resolve([]);
       return Promise.resolve(undefined);
     });
     listRoles.mockResolvedValue([makeEntry({ roleId: '云端产品顾问', source: 'user' })]);

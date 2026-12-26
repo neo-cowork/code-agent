@@ -3,6 +3,7 @@ import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, expect, it, vi } from 'vitest';
 import { RoleDetailPage } from '../../../src/renderer/components/features/expert/RoleDetailPage';
+import { RoleMaterialsSection } from '../../../src/renderer/components/features/expert/RoleMaterialsSection';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import type { RoleMaterial, RoleMaterialInput } from '../../../src/shared/contract/roleMaterials';
 
@@ -74,4 +75,20 @@ it('adds and deletes material from the role detail and resets the list when swit
   await waitFor(() => expect(invokeDomain).toHaveBeenCalledWith('domain:roles', 'listMaterials', { roleId: 'role-b' }));
   expect(screen.queryByText('fixture.md')).toBeNull();
   expect(screen.queryByText('Brief')).toBeNull();
+});
+
+it.each([[undefined], [{ success: true, data: [] }], [[null]]])('reports malformed list data %j without crashing', async (data) => {
+  useAppStore.setState({ language: 'en' });
+  invokeDomain.mockResolvedValue(data);
+  render(<RoleMaterialsSection roleId="role-a" />);
+  expect((await screen.findByRole('alert')).textContent).toContain('Could not update materials');
+});
+
+it('keeps the item visible when the host declines deletion', async () => {
+  useAppStore.setState({ language: 'en' });
+  invokeDomain.mockResolvedValueOnce([{ id: '1', kind: 'text', title: 'Brief' }]).mockResolvedValueOnce(false);
+  render(<RoleMaterialsSection roleId="role-a" />);
+  fireEvent.click(await screen.findByRole('button', { name: 'Delete Brief' }));
+  await screen.findByRole('alert');
+  expect(screen.getByText('Brief')).toBeTruthy();
 });
