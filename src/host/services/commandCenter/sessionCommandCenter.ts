@@ -1,5 +1,5 @@
 import { hasBackgroundQuestionAtShutdown } from '../../tools/utils/backgroundQuestionLedger';
-import { ExecutedTaskActionsTracker } from './executedTaskActions';
+import { ExecutedTaskActionsTracker, wasActionExecuted } from './executedTaskActions';
 import { readableBrowserPage, browserPageFromOutput } from '../../agent/subagentStepCapConclusion';
 import { collectDeliverableFileArtifacts } from '../../tools/artifacts/collectDeliverableFileArtifacts';
 import { hasApprovedRmSettlementTargets, takeApprovedRmLeftovers } from '../../session/approvedRmSettlementTargets';
@@ -50,7 +50,7 @@ import { commandMayAwaitSystemPrompt } from '../../task/macosAutomationPrompt';
 import { composeModelResultText, readOutcomeFields } from './sessionTaskOutcomeFields';
 import { clearAllBackgroundRunScreenshotDemotions, collectBackgroundTaskDeliverables, prepareSettledBackgroundTaskReport, projectSettledBackgroundOutputRefs, syncBackgroundTaskScreenshotPolicy } from './backgroundTaskReportCleanup';
 import { isBuiltInScreenshotAnalysisResult, screenshotTaskReport, trackScreenshotCall, type ScreenshotTaskState } from '../desktop/screenshotReport';
-import { appendBashStep, bashStepFromProgress, withToolCallOutcome } from '../../agent/bashStepOutcome';
+import { appendBashStep, bashStepFromProgress, withSuccessfulToolCall, withToolCallOutcome } from '../../agent/bashStepOutcome';
 import { closePlanningTasksForHandoff, findRunningSameDeliverable, pendingDraftLeftovers, linkPlanningTasksToHandoff } from './sessionWorkHandoff';
 
 import { resolveRunUserRuleContext, type RunUserRuleContext } from '../../permissions/runPolicySnapshot';
@@ -63,7 +63,7 @@ export interface SessionCommandTask extends ScreenshotTaskState, Pick<Task, 'lef
   id: string;
   sessionId: string;
   title: string;
-  shortName: string;
+  shortName: string; givenShortName?: string; // 上屏短名（有损归一化）；派活时写的原名，只供 resolve() 精确点名
   laneKey: string;
   submissionKey: string;
   prompt: string;
@@ -111,7 +111,7 @@ export interface SessionCommandTask extends ScreenshotTaskState, Pick<Task, 'lef
   browserFormReceipt?: 'verified' | 'sent';
   browserFormInterrupted?: boolean;
   /** Safe labels for mutating desktop/browser actions that succeeded before an abnormal stop (FB-6022). */
-  executedActions?: string[];
+  executedActions?: string[]; sentActions?: true; // Some of them were clicks, key presses or typing, so the user has to be told to check first.
 }
 
 /** 谁在 steer：团长的 steer_task 工具（缺省）还是用户在成员视图亲手补的话。 */
@@ -125,7 +125,7 @@ export interface SteerOptions {
 }
 
 export interface SpawnSessionTaskInput extends Pick<SessionCommandTask,
-  'sessionId' | 'title' | 'shortName' | 'laneKey' | 'submissionKey' | 'prompt' | 'workspaceScope' | 'pendingDraftPath'
+  'sessionId' | 'title' | 'shortName' | 'givenShortName' | 'laneKey' | 'submissionKey' | 'prompt' | 'workspaceScope' | 'pendingDraftPath'
 > {
   queueWhenFull?: boolean;
   attachments?: MessageAttachment[];
@@ -285,7 +285,7 @@ export class SessionCommandCenter {
       id,
       sessionId: input.sessionId,
       title: input.title,
-      shortName: input.shortName,
+      shortName: input.shortName, givenShortName: input.givenShortName,
       laneKey: input.laneKey,
       submissionKey: input.submissionKey,
       prompt: input.prompt,
@@ -333,6 +333,10 @@ export class SessionCommandCenter {
     return this.shellHold.runningModelNote(taskId);
   }
 
+  taskAwaitsApproval(taskId: string): boolean {
+    return this.waitHold.taskAwaitsApproval(taskId);
+  }
+
   active(sessionId: string): SessionCommandTask[] {
     return this.list(sessionId).filter((task) => !TERMINAL.has(task.status));
   }
@@ -350,6 +354,7 @@ export class SessionCommandCenter {
     const exact = active.filter((task, index) => (
       task.id.toLocaleLowerCase() === normalized
       || task.shortName.toLocaleLowerCase() === normalized
+      || task.givenShortName?.toLocaleLowerCase() === normalized
       || task.title.toLocaleLowerCase() === normalized
       || (Number.isInteger(ordinal) && ordinal === index + 1)
     ));
@@ -682,7 +687,7 @@ export class SessionCommandCenter {
         requestedFileDelivered: data?.requestedWrite?.outcome === 'written_this_run'
           && collectBackgroundTaskDeliverables(artifacts, task).some((file) => data.requestedWrite?.files.some(({ path }) => path === file.path)),
         lastUrl: this.lastUrlByTask.get(task.id),
-        stepCap,
+        stepCap, sentActions: this.executedActions.sentActions(task.id, resolveSessionTaskResultLocale()),
       });
       if (stopped.notice && stopped.kind) task.stopped = { content: stopped.notice, kind: stopped.kind };
       await this.settle(task, stopped.status, stopped.detail, stopped.status === 'completed' ? artifacts : undefined,
@@ -701,8 +706,8 @@ export class SessionCommandCenter {
       const lastUrl = this.lastUrlByTask.get(task.id);
       // The model can report unfinished work in its final turn after the host reaches the step cap.
       const stopped = stepCap && task.outcome && task.outcome.status !== 'done' && !task.verdict
-        ? resolveStoppedTaskOutcome({ status: 'completed', detail: rawError, lastUrl, stepCap })
-        : resolveStoppedTaskOutcome({ status: 'failed', detail: rawError, lastUrl, hostWritten: Boolean(task.verdict || task.outcome || task.rawDetail) });
+        ? resolveStoppedTaskOutcome({ status: 'completed', detail: rawError, lastUrl, stepCap, sentActions: this.executedActions.sentActions(task.id, resolveSessionTaskResultLocale()) })
+        : resolveStoppedTaskOutcome({ status: 'failed', detail: rawError, lastUrl, sentActions: this.executedActions.sentActions(task.id, resolveSessionTaskResultLocale()), hostWritten: Boolean(task.verdict || task.outcome || task.rawDetail) });
       if (stopped.notice && stopped.kind) task.stopped = { content: stopped.notice, kind: stopped.kind };
       await this.settle(task, 'failed', rawError, undefined, true);
       return;
@@ -776,7 +781,7 @@ export class SessionCommandCenter {
     }
     if (event.type === 'tool_call_end') {
       const result = event.data as ToolResult;
-      this.executedActions.recordEnd(taskId, result.toolCallId, result.success);
+      this.executedActions.recordEnd(taskId, result.toolCallId, wasActionExecuted(result));
       const tool = this.toolNamesByCallId.get(`${taskId}:${result.toolCallId}`);
       if (tool === 'screenshot' && !task.nonScreenshotToolSeen && (task.screenshotCallCount ?? 0) <= 1
         && isBuiltInScreenshotAnalysisResult(result)) {
@@ -856,12 +861,11 @@ export class SessionCommandCenter {
     this.shellHold.noteToolCallEnd(task.id, result);
 
     if (result.success) {
-      const failure = task.progress?.lastToolFailure;
-      if (failure && failure.tool === tool) {
-        const progress = { ...task.progress };
-        delete progress.lastToolFailure;
+      const progress = withSuccessfulToolCall(task.progress, result, tool);
+      if (progress !== task.progress) {
         task.progress = progress;
-        task.updatedAt = Date.now();
+        // 只发布进度、不挪 updatedAt：账本把 running 任务的 startedAt 记成 updatedAt
+        // （sessionCommandTaskProjection），挪了就把开始时刻改成结果到达的时刻。
         this.projectTask(task);
       }
       return;
@@ -943,7 +947,7 @@ export class SessionCommandCenter {
       logger.warn('Background task failed', { sessionId: task.sessionId, runId: task.id, error: settlement.message });
     }
     if (status === 'failed' && !task.stopped && !task.leftoverPaths && task.verdict !== 'browser_capacity') {
-      const stopped = resolveStoppedTaskOutcome({ status: 'failed', detail, lastUrl: this.lastUrlByTask.get(task.id) });
+      const stopped = resolveStoppedTaskOutcome({ status: 'failed', detail, lastUrl: this.lastUrlByTask.get(task.id), sentActions: this.executedActions.sentActions(task.id, resolveSessionTaskResultLocale()) });
       task.stopped = { content: stopped.notice ?? stopped.detail, kind: stopped.kind ?? 'error' };
     }
     this.shellHold.drop(task.id);

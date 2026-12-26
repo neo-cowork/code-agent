@@ -1,3 +1,4 @@
+import { longTaskStatusLabels } from '../i18n/longTaskStatus';
 import type { DecisionTrace } from './decisionTrace';
 import {
   getReplayCompletenessReasons,
@@ -143,25 +144,8 @@ export function normalizeLongTaskStatus(status: unknown): LongTaskUiStatus {
   }
 }
 
-export function getLongTaskStatusLabel(status: LongTaskUiStatus): string {
-  switch (status) {
-    case 'queued':
-      return '等待启动';
-    case 'running':
-      return '执行中';
-    case 'waiting_approval':
-      return '等待确认';
-    case 'paused':
-      return '已暂停';
-    case 'completed':
-      return '已完成';
-    case 'failed':
-      return '执行失败';
-    case 'cancelled':
-      return '已取消';
-    case 'blocked':
-      return '阻塞中';
-  }
+export function getLongTaskStatusLabel(status: LongTaskUiStatus, language: 'zh' | 'en'): string {
+  return longTaskStatusLabels[language][status];
 }
 
 export interface ProductClosureEvidenceRef {

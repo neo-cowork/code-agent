@@ -1,11 +1,14 @@
 import type { GoalRunInput } from '@shared/contract/appService';
 import type { ConversationEnvelope } from '@shared/contract/conversationEnvelope';
 import type { PendingProjectGoalChatSeed } from '../stores/appStore';
+import { generateMessageId } from '@shared/utils/id';
 import { buildDefaultGoalReview } from '../components/features/chat/ChatInput/parseGoalCommand';
 
 export interface ProjectGoalChatStart {
   goalText: string;
   envelope: ConversationEnvelope;
+  /** 开启话的消息 id：开始卡与宿主落库的开始行都由它派生。 */
+  clientMessageId: string;
   runInit: {
     goal: string;
     maxTurns?: number;
@@ -37,10 +40,13 @@ export function buildProjectGoalChatStart(
 ): ProjectGoalChatStart {
   const goalText = getProjectGoalSeedText(seed);
   const goal = normalizeGoal(seed, goalText);
+  const clientMessageId = baseEnvelope.clientMessageId ?? generateMessageId();
   return {
     goalText,
+    clientMessageId,
     envelope: {
       ...baseEnvelope,
+      clientMessageId,
       content: seed.content,
       options: {
         ...(baseEnvelope.options ?? {}),

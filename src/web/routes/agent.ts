@@ -121,9 +121,11 @@ import {
   handleCloudRunAdmission,
   registerCloudRunRoutes,
 } from './cloudRunRoutes';
+import { CloudRunWorkspaceError, planCloudRunWorkspace } from './cloudRunWorkspace';
 import { channelCloudRuntimeDeps, wireChannelCloudRun } from './cloudChannelRun';
 import { isWebServiceMode } from '../middleware/auth';
 import { CloudCronScheduler } from '../../host/services/cloudRun/cloudCronScheduler';
+import { CloudRunRetentionSweep } from '../../host/services/cloudRun/cloudRunRetention';
 import type { CloudRunState } from '../../shared/contract/cloudRun';
 import type { CloudRunLedger } from '../../host/services/cloudRun/cloudRunLedger';
 import { answerOverflow } from '../../host/tools/modules/commandCenter/overflowQueueChoice';
@@ -162,6 +164,7 @@ import { beginRunUserRuleContext, endRunPolicy } from '../../host/permissions/ru
 import { resolveRunInitiatingText } from '../../host/permissions/runInitiatingText';
 import { getConfigService as getHostConfigService } from '../../host/services/core/configService';
 import {
+  drainForegroundPermissionIsland,
   registerForegroundPermissionIsland,
   reregisterForegroundPermissionIsland,
   supersedeForegroundInteractiveApprovals,
@@ -481,7 +484,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
   })) !== 'direct';
   deps.registerQueuedInputStartupSweep?.(() => {
     queuedInputDrain.runStartupSweep();
-    void cloudRunRuntime.runStartupSweep().catch((error) => {
+    const startupSweep = cloudRunRuntime.runStartupSweep().catch((error) => {
       logger.error('[CloudRun] Startup sweep failed', error);
     });
     // ADR-087 S4（方案 B）：cloud webServer 自己排程 cron，admit 之后才执行；
@@ -489,6 +492,11 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     const cloudCronDb = getDatabase().getDb();
     if (cloudCronDb) {
       new CloudCronScheduler({ db: cloudCronDb, getLedger: () => cloudRunRuntime.ledger() }).start();
+      if (isWebServiceMode()) {
+        void startupSweep.finally(() => {
+          new CloudRunRetentionSweep({ db: cloudCronDb, runRegistry, logger }).start();
+        });
+      }
     } else {
       logger.error('[CloudCron] Scheduler not started: database unavailable');
     }
@@ -697,12 +705,16 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       void markSessionExecutionEnvironment(sessionId, body.environmentSelection.environmentId);
     }
 
-    let resolvedProject: string | undefined =
+    const rawRequestWorkingDirectory =
       typeof project === 'string' && project.trim().length > 0
         ? project.trim()
         : typeof sessionDir === 'string' && sessionDir.trim().length > 0
           ? sessionDir.trim()
           : extractWorkingDirectory(body.context);
+    const requestedWorkingDirectory = rawRequestWorkingDirectory && !isLegacyDefaultWorkDirectory(rawRequestWorkingDirectory)
+      ? rawRequestWorkingDirectory
+      : undefined;
+    let resolvedProject: string | undefined = rawRequestWorkingDirectory;
     if (!resolvedProject) {
       const fromSession = persistedSession?.workingDirectory?.trim();
       if (fromSession) resolvedProject = fromSession;
@@ -716,7 +728,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     const workDirReservations = needsWorkDirReservations && dbAvailable && !sessionPreflightReadFailed
       ? await listSessionWorkDirectoryReservations({ exceptSessionId: sessionId })
       : [];
-    const selectedEngine = normalizeAgentEngineSession(persistedSession?.engine);
+    let selectedEngine = normalizeAgentEngineSession(persistedSession?.engine);
     let firstRunNoFolderSession = false;
     if (!resolvedProject) {
       // 无文件夹首轮只规划路径，首次非只读工具或外部引擎 preflight 才 mkdir。
@@ -746,6 +758,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
             },
             attachments: body.attachments,
             reservedPaths: workDirReservations,
+            exhaustedSuffix: transport.cloudRunId?.slice(0, 8),
           })
           : await ensureDefaultWebWorkingDirectory();
         if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_run_setup');
@@ -769,11 +782,8 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     // 还没内容时，趁运行还没开始改道到下一个空闲后缀——运行中 cwd 不可变（run-scoped
     // ToolExecutor），落盘那一刻才改道已经晚了，必须在 preflight 收口。
     const sessionRowWorkingDirectory = persistedSession?.workingDirectory?.trim();
-    if (
-      sessionRowWorkingDirectory
-      && resolvedProject === sessionRowWorkingDirectory
-      && sessionManagerForRun?.updateSession
-    ) {
+    const replanExistingSessionDirectory = async (): Promise<void> => {
+      if (!sessionRowWorkingDirectory || resolvedProject !== sessionRowWorkingDirectory || !sessionManagerForRun?.updateSession) return;
       const replanned = await maybeReplanSessionWorkDirectory({
         workingDirectory: sessionRowWorkingDirectory,
         sessionTitle: persistedSession?.title,
@@ -800,7 +810,8 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
           logger.warn(`[AgentRouter] Failed to persist re-planned workingDirectory for ${sessionId}:`, err);
         }
       }
-    }
+    };
+    if (!transport.cloudRunId) await replanExistingSessionDirectory();
 
     const ownerUserId = getAuthService().getCurrentUser()?.id ?? null;
     // 写边界预检（identity 快照缺失/变化、Source 未信任）fail-closed 抛 ProjectSourceTrustError：
@@ -854,10 +865,51 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         logger.info('[AgentRouter] Using verified primary Source after folder replacement', { sessionId, projectId: runWorkspaceScope.projectId });
       }
     }
+    let cloudWorkspacePlan: Awaited<ReturnType<typeof planCloudRunWorkspace>>;
+    let cloudWorkspaceNote: string | undefined;
+    if (transport.cloudRunId) {
+      const updateSession = sessionManagerForRun?.updateSession?.bind(sessionManagerForRun);
+      try {
+        cloudWorkspacePlan = await planCloudRunWorkspace({
+          cloudRunId: transport.cloudRunId,
+          sessionId,
+          ledger: cloudRunRuntime.ledger(),
+          requestedWorkingDirectory,
+          persistedSession,
+          sessionPreflightReadFailed,
+          runWorkspaceScope,
+          plannedWorkingDirectory: firstRunNoFolderSession ? resolvedProject : undefined,
+          prompt,
+          attachments: body.attachments,
+          reservedPaths: workDirReservations,
+          readStoredWorkingDirectory: () => getDatabase().getSession(sessionId)?.workingDirectory,
+          updateSession: updateSession
+            ? async (updates, options) => { await updateSession(sessionId, updates, options); }
+            : undefined,
+          logger,
+        });
+      } catch (error) {
+        cloudRunRuntime.settle(transport.cloudRunId, 'failed');
+        if (transport.connectedClient) {
+          res.status(500).json({ error: formatError(error), code: 'RUN_WORKSPACE_UNAVAILABLE' });
+          return;
+        }
+        throw error;
+      }
+      if (cloudWorkspacePlan) {
+        resolvedProject = cloudWorkspacePlan.workspacePath;
+        if (persistedSession) persistedSession = { ...persistedSession, workingDirectory: resolvedProject };
+        if (isExternalAgentEngine(selectedEngine.kind)) {
+          selectedEngine = { ...selectedEngine, cwd: resolvedProject };
+        }
+      } else if (!runWorkspaceScope) {
+        await replanExistingSessionDirectory();
+      }
+    }
     // 外部引擎把 resolvedProject 当子进程 cwd，缺失会被 assertWorkspaceCwd 硬拒
     // （"must exist"）——懒开目录对它们没有「等首个写工具」的余地，preflight 落盘。
     if (firstRunNoFolderSession) noteFirstModelRequestPhase('web_workspace_materialization');
-    if (isExternalAgentEngine(selectedEngine.kind) && resolvedProject) {
+    if (isExternalAgentEngine(selectedEngine.kind) && resolvedProject && !cloudWorkspacePlan) {
       await materializeRunWorkDirectoryOnce(resolvedProject, { sessionId });
     }
     // 会话有真实 Project scope 时把 native run（durable 与非 durable 同一份）的写边界钉成该项目，
@@ -928,6 +980,8 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       runContext = runHandle.context;
       runCorrelationId = runContext.runId;
       if (transport.cloudRunId) cloudRunRuntime.bindExecutionRunId(transport.cloudRunId, runCorrelationId);
+      // 会话独占到手才复制前一轮文件、改会话目录：撞活跃 run 被拒时什么都没动过。
+      cloudWorkspaceNote = (await cloudWorkspacePlan?.materialize())?.seededNote;
       if (!transport.connectedClient) {
         transport.onDurableActivated?.({
           runId: runCorrelationId,
@@ -936,6 +990,15 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       }
     } catch (error) {
       releaseSseSlot();
+      if (error instanceof CloudRunWorkspaceError) {
+        // 已注册的 run 先让出会话再结算账本：结算会立刻提升下一条排队 run。
+        await durableRunLifecycle.markFailure({ disconnected: false, message: error.message });
+        await releaseThenTriggerWebQueuedInputDrain({
+          release: () => durableRunLifecycle.release(),
+          sessionId,
+          triggerDrain: queuedInputDrain.handleReleasedSession,
+        });
+      }
       if (transport.cloudRunId) cloudRunRuntime.settle(transport.cloudRunId, 'failed');
       if (error instanceof RunSessionConflictError) {
         if (transport.connectedClient) {
@@ -951,24 +1014,29 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         throw error;
       }
       if (transport.connectedClient && !preflightDisconnected && !res.destroyed) {
-        res.status(500).json({ error: formatError(error), code: 'RUN_REGISTRATION_FAILED' });
+        res.status(500).json({
+          error: formatError(error),
+          code: error instanceof CloudRunWorkspaceError ? error.code : 'RUN_REGISTRATION_FAILED',
+        });
         return;
       }
       throw error;
     }
 
     // Auxiliary session-command tasks have their own permission islands, separate
-    // from the foreground registry. Withdraw their pending approvals on a new
-    // user turn; leave background work that is not awaiting approval running.
+    // from the foreground registry. Plain new turns leave waiting background work
+    // alone; only an idle-foreground redirect steer withdraws it.
     if (!('delegationOrigin' in transport && transport.delegationOrigin)) {
       if ('fromSteer' in transport && transport.fromSteer) {
         beginSteerSupersede(sessionId, clientMessageId);
         supersedeForegroundInteractiveApprovals(sessionId);
+        // Parked cards are skipped by the supersede above; a redirect still ends their wait.
+        drainForegroundPermissionIsland(sessionId);
+        getTaskManager().cancelBackgroundTasksAwaitingApproval(sessionId);
         logger.info('[AgentRouter] /interrupt superseded idle-foreground approvals before continuation', { sessionId, runId: runCorrelationId });
       } else {
         clearSteerSupersede(sessionId, clientMessageId);
       }
-      getTaskManager().cancelBackgroundTasksAwaitingApproval(sessionId);
     }
 
     if (transport.connectedClient) {
@@ -1001,16 +1069,16 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     // N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO：后台 lane 的审批可以在 run 收线**之后**
     // 才抛（ask 晚于 finalize 几秒）。收线清理看到「岛上无 pending」已把岛注销，迟到的
     // permission_request 照常发事件，但注册表里没有这座岛——快照补全列不出它、点击应答
-    // 落 unknown_request。收线后岛再抛未裁决审批时把**自己**挂回注册表；新 run 已注册
-    // 自己的岛时 reregister 不回占，且 resolved 收卡事件（超时/drain）绝不把空岛挂回。
+    // 落 unknown_request。岛再抛未裁决审批时把**自己**挂回注册表（已在表里就不动；新 run
+    // 已在位时挂进 retained，不覆盖 active——停靠的旧 run 被新 run 取代、还没收线时也走这里）；
+    // 收线后最后一条审批结算（resolved 且岛已空）时随手注销。
     const emitIslandEvent = (event: AgentEvent): void => {
-      if (
-        event.type === 'permission_request'
-        && !event.data?.resolved
-        && runController.settled
-        && foregroundPermissionIsland
-      ) {
-        reregisterForegroundPermissionIsland(sessionId, foregroundPermissionIsland);
+      if (event.type === 'permission_request' && foregroundPermissionIsland) {
+        if (!event.data?.resolved) {
+          reregisterForegroundPermissionIsland(sessionId, foregroundPermissionIsland);
+        } else if (runController.settled && !foregroundPermissionIsland.hasPendingRequests()) {
+          unregisterForegroundPermissionIsland(sessionId, foregroundPermissionIsland);
+        }
       }
       runController.emitAgentEvent(event);
     };
@@ -1230,6 +1298,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         if (persistedExternalSessionId && !externalDurableLifecycle) {
           throw new Error(`${selectedEngine.kind} continuation requires durable lifecycle identity`);
         }
+        const externalPrompt = cloudWorkspaceNote ? `${cloudWorkspaceNote}\n\n${prompt}` : prompt;
         const resumeLaunch = persistedExternalSessionId && externalDurableLifecycle
           ? selectedEngine.kind === 'codex_cli'
             ? createCodexContinuationResumeLaunch({
@@ -1238,7 +1307,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
                 persistedExternalSessionId,
                 cwd: launch.cwd,
                 model: resolvedEngineModel,
-                continuationInput: prompt,
+                continuationInput: externalPrompt,
                 permissionProfile: launch.permissionProfile,
                 logsRoot: getLogsPath(),
               })
@@ -1249,14 +1318,15 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
                   persistedExternalSessionId,
                   cwd: launch.cwd,
                   model: resolvedEngineModel,
-                  continuationInput: prompt,
+                  continuationInput: externalPrompt,
                   permissionProfile: launch.permissionProfile,
                 })
               : undefined
           : undefined;
         const result = await adapter.run({
           sessionId,
-          prompt,
+          prompt: externalPrompt,
+          ...(cloudWorkspaceNote ? { displayPrompt: prompt } : {}),
           cwd: launch.cwd,
           workspaceRoot: launch.workspaceRoot,
           model: resolvedEngineModel,
@@ -1561,6 +1631,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // turnSystemContext 脚手架；持久化与展示仍用 visiblePrompt（extractUserRequest
       // 负责还原，agentLoop.run 第二参 displayPrompt 即桌面双轨语义的对应物）。
       const capabilityContextLines = buildWorkbenchCapabilityContextLines(body.context);
+      if (cloudWorkspaceNote) capabilityContextLines.push(cloudWorkspaceNote);
       // 候选能力（N-CAP1 / F12「人与 agent 共用同一张表」）：每会话首轮注入一次。
       // 必须在这里补一遍——桌面 renderer 走的就是本路由，
       // agentOrchestrator 的 applyTurnSystemContext 在真机上根本不执行。
@@ -2035,7 +2106,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
       // N-SUBAGENT-APPROVAL-BUBBLE-UP-CARD-REPRO：run 收线只清本 run 自己的（无 runId/agentId
       // 身份）挂起审批；后台任务/子代理 lane 的审批消费方还活着，机器拒绝会让「批准后后台任务
       // 继续」变成不可能，卡也会跟着变成点了就 unknown_request 的死卡。还留着后台审批的岛
-      // 继续注册，让迟到的点击仍能送达（下次同会话新 run 注册时才收口）。
+      // 继续注册，直到它的最后一条后台审批结算或用户显式 Stop/改向才收口。
       foregroundPermissionIsland?.drainPendingPermissions('deny', { skipBackgroundLanes: true });
       if (foregroundPermissionIsland && !foregroundPermissionIsland.hasPendingRequests()) {
         unregisterForegroundPermissionIsland(sessionId, foregroundPermissionIsland);
@@ -2178,6 +2249,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     const activeLoop = runRegistry.resolve({ runId, sessionId });
     const targetSessionId = activeLoop?.context.sessionId;
     const targetRunId = activeLoop?.context.runId;
+    const isSupplement = context?.runtimeInput?.mode === 'supplement';
 
     if (sessionId && body.inputSource !== 'automation' && body.historyVisibility !== 'meta'
       && (!runId || runId === targetRunId) && (!targetSessionId || sessionId === targetSessionId)
@@ -2208,7 +2280,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
         runAgentTurn(
           buildQueuedAgentRunBody(envelope),
           createOfflineAgentRunResponseSink(),
-          { connectedClient: false, fromSteer: true, onDurableActivated: () => settle({ ok: true }) },
+          { connectedClient: false, ...(isSupplement ? {} : { fromSteer: true }), onDurableActivated: () => settle({ ok: true }) },
         ).then(
           // 轮次结束都没走到起跑 = 预检就被拒了（离线 sink 吞掉了 4xx 回执）。
           () => settle({ ok: false, status: 500, code: 'RUN_NOT_STARTED' }),
@@ -2248,8 +2320,10 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
 
     try {
       beginSteerSupersede(targetSessionId, clientMessageId);
-      supersedeForegroundInteractiveApprovals(targetSessionId);
-      getTaskManager().supersedeBackgroundApprovalsForSteer(targetSessionId);
+      supersedeForegroundInteractiveApprovals(targetSessionId, isSupplement ? { keepBackgroundHelpers: true } : undefined);
+      if (!isSupplement) {
+        getTaskManager().supersedeBackgroundApprovalsForSteer(targetSessionId);
+      }
       logger.info('[AgentRouter] /interrupt checked foreground approvals before steer', { runId: targetRunId });
       const outcome = await steerOrQueue(activeLoop, {
         sessionId: targetSessionId,

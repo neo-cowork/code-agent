@@ -606,10 +606,13 @@ export function buildBrowserStepQuestions(
   };
 }
 
+// Browser tool description assembled for the model.
+const browserJevDoneVerified = { zh: '以调用方提供的 assertions 为准' };
+
 const BROWSER_JEV_STEP_DESCRIPTION_SUFFIX = `
 
 ## Goal execution (execute_goal):
-- execute_goal: Run a natural-language \`task\` through the Host-verified browser step loop. If this action returns an error (disabled/unarmed) or fallback=true, continue with click/type/get_dom_snapshot from the current snapshot. Page evidence must pass before the task is done; Jev done is only a signal. done_verified 以调用方提供的 assertions 为准.
+- execute_goal: Run a natural-language \`task\` through the Host-verified browser step loop. If this action returns an error (disabled/unarmed) or fallback=true, continue with click/type/get_dom_snapshot from the current snapshot. Page evidence must pass before the task is done; Jev done is only a signal. done_verified ${browserJevDoneVerified.zh}.
 - task: Natural-language goal for execute_goal
 - assertions: Optional frozen gold assertions for execute_goal
 - jevBudgetUsd: Optional per-task Jev USD budget`;

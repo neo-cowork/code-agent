@@ -67,6 +67,9 @@ export const USER_VISIBLE_SYSTEM_EVENT_REGISTRY = {
     attach: 'standalone',
     displayContent: (metadata: MessageMetadata) => metadata.backgroundTaskResult?.summary ?? '',
   },
+  // /goal 开始卡与回执：结构在 metadata.goalNotice，正文恒空。回执挂当前轮（钉在结论上方）；
+  // 开始卡按 id 跟着开启话走，独立成一条画在开启话上方。恢复续跑、重载各写一次时按行 id 去重。
+  goalNotice: { presentation: 'info', subtype: 'goal_notice', attach: 'current-turn' },
 } as const satisfies Record<string, UserVisibleSystemEventSpec>;
 
 export type UserVisibleSystemEventKey = keyof typeof USER_VISIBLE_SYSTEM_EVENT_REGISTRY;

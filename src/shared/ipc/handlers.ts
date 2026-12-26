@@ -860,6 +860,13 @@ export interface BudgetAlertEvent {
  * 发 reason code + 参数，不发拼好的中文原文；renderer 侧按 i18n 模板渲染，见 AgentNoticeToast.tsx。
  * 2026-08-08 从 AgentEvent 的 'notification' 分支迁出（那条通路桌面 renderer 端零消费者）。
  */
+export type ExpiredDecisionKind =
+  | 'mcp_elicitation'
+  | 'mcp_oauth_consent'
+  | 'confirm_action'
+  | 'workflow_launch_approval'
+  | 'user_question';
+
 export interface AgentNoticeEvent {
   reasonCode:
     | 'heartbeat_check_failed'
@@ -876,6 +883,6 @@ export interface AgentNoticeEvent {
     status?: string;
     agentName?: string;
     count?: number;
-    kind?: string;
+    kind?: ExpiredDecisionKind;
   };
 }

@@ -136,10 +136,57 @@ import { initTaskManager } from '../../../src/host/task/TaskManager';
 import { DEFAULT_MODEL, getContextWindow } from '../../../src/shared/constants';
 import type { AgentApplicationService } from '../../../src/shared/contract/appService';
 import type { CompactResult } from '../../../src/shared/contract/contextHealth';
-import type { Message } from '../../../src/shared/contract';
+import { GoalNoticeJournal } from '../../../src/host/agent/runtime/goalNoticeJournal';
+import { createHostReason, HostReasonCode, parseGoalNoticeMessageId, type AgentEvent, type Message } from '../../../src/shared/contract';
 
 async function unsupportedAppServiceOperation(): Promise<never> {
   throw new Error('not implemented');
+}
+
+/** 用生产写入器 GoalNoticeJournal 产出一个目标的开始卡与回执（id 跟着开启话走），不手拼落库行。 */
+async function goalCardRows(openingId: string, outcome: 'met' | 'aborted'): Promise<[Message, Message]> {
+  const goal = '把项目周报.md 整理成三条要点，写进 weekly-summary.md';
+  const written: Message[] = [];
+  const journal = new GoalNoticeJournal({
+    goal,
+    visible: true,
+    resumed: false,
+    resumedElapsedMs: undefined,
+    messages: [{ id: openingId, role: 'user', content: goal, timestamp: 0 }],
+    persist: async (message) => { written.push(message); },
+    emit: () => {},
+  });
+  await journal.open(goal);
+  journal.observe({
+    type: 'goal_gate',
+    data: {
+      gate: 1,
+      pass: true,
+      verificationCard: {
+        status: 'not_run',
+        summary: 'No verification command was executed.',
+        counts: { passed: 0, failed: 0, notRun: 1, total: 1 },
+        requiredStatus: 'not_run',
+        commands: [],
+        evidenceRefIds: ['evidence_568c5052'],
+        skippedChecks: [],
+      },
+    },
+  } satisfies AgentEvent);
+  journal.observe((outcome === 'met'
+    ? { type: 'goal_complete', data: { status: 'met', turns: 2, tokensUsed: 30 } }
+    : {
+        type: 'goal_complete',
+        data: {
+          status: 'aborted',
+          turns: 2,
+          tokensUsed: 30,
+          reason: createHostReason(HostReasonCode.GoalAbortTurnLimit, '轮次用尽，目标未达成'),
+        },
+      }) satisfies AgentEvent);
+  await journal.settle();
+  expect(written.map((message) => message.id)).toEqual([`goal-start:${openingId}`, `goal-end:${openingId}`]);
+  return written as [Message, Message];
 }
 
 function makeAppService(sessionId: string, messages: Message[], modelOverride?: string): AgentApplicationService {
@@ -565,6 +612,134 @@ describe('resolveContextHealthForSession', () => {
     expect(orchestrator.getMessages()).toEqual(compactMocks.state.persistedMessages);
     expect(orchestrator.getMessages().some((m) => m.compaction?.type === 'compaction')).toBe(true);
     expect(orchestrator.getMessages().length).toBeLessThan(messages.length);
+  });
+
+  // N-FIX-GOAL-RECEIPT-NOT-PERSISTED：目标卡是只供展示的落库行。手动压缩交给摘要模型的消息、
+  // 压缩后写回活跃 orchestrator 的消息都不带卡片；保留窗口里的卡片留在库里的原位，界面重载
+  // 照常看得到；整轮被压掉的目标，卡片随那一轮一起走。
+  // 冷库按时间戳、行号读，缓存按写入顺序读。开始卡都在同戳开启话之后；切进一轮时，如果
+  // 只留了回答，开始卡跟着被压掉的开启话走，回执跟着留下的回答走。
+  const coldOrder = (rows: Message[]) => [...rows].sort((left, right) => left.timestamp - right.timestamp);
+  const arrivalOrder = (rows: Message[]) => rows;
+  it.each([
+    { label: '冷库按时间戳', order: coldOrder },
+    { label: '会话缓存按写入先后', order: arrivalOrder },
+    { label: '压缩边界在开启话与回复之间', order: coldOrder, anchor: 'm10' },
+  ])('手动压缩：摘要与活跃 orchestrator 拿不到目标卡，留下的卡仍在库里原位（$label）', async ({ order, anchor }) => {
+    const sessionId = 'session-compact-goal-cards';
+    const base: Message[] = Array.from({ length: 16 }, (_, index) => ({
+      id: `m${index + 1}`,
+      role: index % 2 === 0 ? 'user' : 'assistant',
+      content: `历史消息 ${index + 1}\n${'这是一段需要被压缩的长上下文。'.repeat(260)}`,
+      timestamp: (index + 1) * 10,
+    }));
+    // 卡片由生产写入器产出：开始卡与开启话同戳，回执在那一轮的回答之后。
+    const placed: Message[] = [];
+    for (const [openingNumber, outcome] of [[1, 'met'], [9, 'met'], [11, 'aborted']] as const) {
+      const [start, receipt] = await goalCardRows(`m${openingNumber}`, outcome);
+      placed.push({ ...start, timestamp: openingNumber * 10 });
+      placed.push({ ...receipt, timestamp: (openingNumber + 1) * 10 + 1 });
+    }
+    // 写入先后：开启话落库后才开始跑、才写开始卡；回执在那一轮的回答之后。
+    // 分支会话里复制来的卡片，行 id 重新铸过，不再带开启话的 id：m3 那一轮（会被压掉）与 m7 那一轮（保留）各一对。
+    const copied = new Map<number, Message>();
+    for (const openingNumber of [3, 7]) {
+      const [start, receipt] = await goalCardRows(`m${openingNumber}`, 'met');
+      copied.set(openingNumber, { ...start, id: `msg_fork_1700000000000_${openingNumber}_start`, timestamp: openingNumber * 10 });
+      copied.set(openingNumber + 1, { ...receipt, id: `msg_fork_1700000000000_${openingNumber}_end`, timestamp: (openingNumber + 1) * 10 + 1 });
+    }
+    const byArrival = base.flatMap((row) => {
+      const number = Number(row.id.slice(1));
+      const [owner, kind] = number % 2 === 1 ? [row.id, 'start'] : [`m${number - 1}`, 'end'];
+      const cards = placed.filter((card) => {
+        const parsed = parseGoalNoticeMessageId(card.id);
+        return parsed?.openingMessageId === owner && parsed.kind === kind;
+      });
+      const copy = copied.get(number);
+      return copy ? [row, ...cards, copy] : [row, ...cards];
+    });
+    const messages = order(byArrival);
+    const appService = makeAppService(sessionId, messages, DEFAULT_MODEL);
+
+    const taskManager = initTaskManager();
+    taskManager.initialize({
+      configService: {
+        getSettings: () => ({
+          permissions: { autoApprove: {}, devModeAutoApprove: false },
+          models: { default: 'openai', providers: {}, routing: {} },
+        }),
+        getApiKey: () => '',
+      } as never,
+      onAgentEvent: () => {},
+    } as never);
+    const orchestrator = taskManager.getOrCreateCurrentOrchestrator(sessionId)!;
+    orchestrator.setMessages(messages);
+
+    registerContextHealthHandlers({
+      getAppService: () => appService,
+      getTaskManager: () => null,
+      getSystemPromptForSession: () => '',
+    });
+
+    const result = (anchor
+      ? await compactMocks.handlers.get('context:compact-from')!({}, anchor)
+      : await compactMocks.handlers.get('context:compact-current')!({}, sessionId)) as CompactResult;
+
+    expect(result.success).toBe(true);
+    // 摘要模型的输入：没有卡片行，也没有卡片里的原因码。
+    const summaryPrompt = compactMocks.compactModelSummarizeWithMetadata.mock.calls[0][0] as string;
+    expect(summaryPrompt).toContain('[user m1]');
+    expect(summaryPrompt).not.toMatch(/\[system (?:goal-(?:start|end):|msg_fork_)/);
+    expect(summaryPrompt).not.toMatch(/GOAL_ABORT|evidence_|goalNotice/);
+    // 活跃 orchestrator：拿到压缩后的对话，没有卡片。
+    const live = orchestrator.getMessages();
+    expect(live.some((m) => m.compaction?.type === 'compaction')).toBe(true);
+    expect(live.some((m) => m.metadata?.goalNotice)).toBe(false);
+    // 库里：保留窗口（m7 起）原样，窗口里的卡片回到原位——复制来的卡按落库先后归到它前面最近的那句
+    // 开启话（m7）：开始卡紧随其后，回执排在那一轮最后一条留下的回复之后；被压掉的那几轮，卡片随之移除。
+    const storedIds = compactMocks.state.persistedMessages
+      .filter((message) => message.compaction?.type !== 'compaction')
+      .map((message) => message.id);
+    expect(storedIds).toEqual([
+      ...(anchor ? [] : [
+        'm7', 'msg_fork_1700000000000_7_start', 'm8', 'msg_fork_1700000000000_7_end',
+        // Same timestamp: keep these start rows after their user anchor so rewind hides them.
+        'm9', 'goal-start:m9',
+      ]),
+      'm10', 'goal-end:m9',
+      'm11', 'goal-start:m11', 'm12', 'goal-end:m11',
+      'm13', 'm14', 'm15', 'm16',
+    ]);
+    expect(compactMocks.state.persistedMessages.find((message) => message.id === 'goal-end:m11').metadata.goalNotice)
+      .toMatchObject({ kind: 'aborted', reasonCode: HostReasonCode.GoalAbortTurnLimit });
+  });
+
+  it('手动压缩切在目标执行中补充的那句话上：补充不算新的一轮，回执跟着留下的答复走', async () => {
+    const sessionId = 'session-compact-goal-supplement';
+    const [start, receipt] = await goalCardRows('m9', 'met');
+    // m9 开启目标，m11 是执行中补充的要求，m12 是目标的最终答复，回执在它之后。
+    const messages: Message[] = Array.from({ length: 16 }, (_, index) => ({
+      id: `m${index + 1}`,
+      role: index % 2 === 0 ? 'user' as const : 'assistant' as const,
+      content: `历史消息 ${index + 1}\n${'这是一段需要被压缩的长上下文。'.repeat(260)}`,
+      timestamp: (index + 1) * 10,
+      ...(index === 10 ? { metadata: { workbench: { runtimeInputMode: 'supplement' as const } } } : {}),
+    })).flatMap((row): Message[] => {
+      if (row.id === 'm9') return [row, { ...start, timestamp: row.timestamp }];
+      return row.id === 'm12' ? [row, { ...receipt, timestamp: row.timestamp + 1 }] : [row];
+    });
+    registerContextHealthHandlers({
+      getAppService: () => makeAppService(sessionId, messages, DEFAULT_MODEL),
+      getTaskManager: () => null,
+      getSystemPromptForSession: () => '',
+    });
+
+    const result = await compactMocks.handlers.get('context:compact-from')!({}, 'm11') as CompactResult;
+
+    expect(result.success).toBe(true);
+    expect(compactMocks.state.persistedMessages
+      .filter((message) => message.compaction?.type !== 'compaction')
+      .map((message) => message.id)).toEqual(['m11', 'm12', 'goal-end:m9', 'm13', 'm14', 'm15', 'm16']);
   });
 
   it('rejects compact-current when preserving the latest user leaves no safe span', async () => {

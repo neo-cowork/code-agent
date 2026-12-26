@@ -17,7 +17,7 @@ const DEFAULT_BOOT_FAIL_COUNT = 3;
 const DEFAULT_CONNECTOR_ID = 'mail';
 // 只支持走 Apple Events 的连接器：它们的授权失败形状是同一种（-1743）。日历走 EventKit，
 // 失败形状与卡片判据不同，包成这种形状会得到错的卡片，所以不在支持范围。
-const APPLE_EVENTS_CONNECTORS: Record<string, string> = { mail: 'Mail', reminders: 'Reminders' };
+const APPLE_EVENTS_CONNECTORS: Record<string, string> = { mail: 'Mail', reminders: 'Reminders', photos: 'Photos' };
 const EXIT_ONCE_DELAY_MS = 4000;
 const STATE_DIR = 'dev-fault';
 
@@ -37,6 +37,16 @@ function authInvalidTarget(): string | undefined {
   const faults = parseFaults();
   if (!faults.has('connector_auth_invalid')) return undefined;
   return faults.get('connector_auth_invalid') ?? DEFAULT_CONNECTOR_ID;
+}
+
+function authIsPending(connectorId: string, ctx: FaultContext): boolean {
+  return ctx.active() && Object.hasOwn(APPLE_EVENTS_CONNECTORS, connectorId)
+    && parseFaults().get('connector_auth_pending') === connectorId;
+}
+
+// Only Reminders has a second system dialog, for the reminders themselves.
+function dataIsPending(connectorId: string, ctx: FaultContext): boolean {
+  return ctx.active() && connectorId === 'reminders' && parseFaults().get('connector_auth_pending') === 'reminders_data';
 }
 
 function stateFile(dataDir: string, name: string): string {
@@ -186,7 +196,7 @@ export const devFaultHooks: DevFaultHooks = {
     const failedStatus = () => ({
       connected: false,
       readiness: 'failed',
-      error: authInvalidError(label).message,
+      ...(connector.id === 'photos' ? { detailCode: 'photos_failed' } : { error: authInvalidError(label).message }),
       errorCode: 'not_authorized',
       checkedAt: Date.now(),
       capabilities: connector.capabilities,
@@ -215,6 +225,16 @@ export const devFaultHooks: DevFaultHooks = {
     if (!Object.hasOwn(APPLE_EVENTS_CONNECTORS, connectorId) || authInvalidTarget() !== connectorId) return false;
     hit(ctx, 'connector_auth_invalid', `${connectorId} passive_automation_denied`);
     return true;
+  },
+
+  isAutomationPending: authIsPending,
+  isDataAccessPending: dataIsPending,
+
+  automationWaitCommand(connectorId, timeoutMs, ctx) {
+    const data = dataIsPending(connectorId, ctx);
+    if (!data && !authIsPending(connectorId, ctx)) return undefined;
+    hit(ctx, 'connector_auth_pending', data ? `${connectorId}_data` : connectorId);
+    return ['/bin/sleep', [String(Math.ceil(timeoutMs / 1000) + 1)]];
   },
 
   // auth_user_blank:<ms>：env 布防，<dataDir>/dev-fault/auth_user_blank.start 出现即触发——
