@@ -20,10 +20,13 @@ export const REPAIR_PROMPT_LIMITS = {
 export const ARTIFACT_REPAIR_MAX_ATTEMPTS = 4;
 
 // The eval adapter recognises repair attempts in either locale's task_progress step.
-const ARTIFACT_REPAIR_PROGRESS_MARKERS = ['次修复', 'The file failed its check. Preparing fix '];
+// The repair progress detector matches these exact substrings.
+const repairProgressMarkers = {
+  zh: ['次修复', 'The file failed its check. Preparing fix '],
+};
 
 export function isArtifactRepairProgress(step: string | undefined): boolean {
-  return ARTIFACT_REPAIR_PROGRESS_MARKERS.some((marker) => step?.includes(marker));
+  return repairProgressMarkers.zh.some((marker) => step?.includes(marker));
 }
 
 export function formatArtifactRepairProgress(

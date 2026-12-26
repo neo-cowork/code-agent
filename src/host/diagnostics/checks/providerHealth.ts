@@ -10,7 +10,7 @@ import type { DoctorItem } from '../types';
 import { doctorCopy } from '../i18n/doctorCopy';
 
 export function checkProviderHealth(): DoctorItem[] {
-  const copy = doctorCopy().providerHealth;
+  const { names, providerHealth: copy } = doctorCopy();
   const monitor = getProviderHealthMonitor();
   const healthMap = monitor.getHealthMap();
   const backendProcess = `backendPid=${process.pid}`;
@@ -19,10 +19,10 @@ export function checkProviderHealth(): DoctorItem[] {
     return [
       {
         category: 'provider_health',
-        name: doctorCopy().names.providerHealthMonitor,
+        name: names.providerHealthMonitor,
         status: 'skip',
         message: copy.noRuntimeData,
-        details: backendProcess,
+        rawDetails: backendProcess,
       },
     ];
   }
@@ -57,7 +57,11 @@ export function checkProviderHealth(): DoctorItem[] {
       name: provider,
       status,
       message: copy[health.status] ?? copy.unknown,
-      details: `${health.status} · p50 ${health.latencyP50}ms · err ${errorRatePct}%\nconsecutiveErrors=${health.consecutiveErrors}, p95=${health.latencyP95}ms, ${backendProcess}`,
+      details: [
+        health.lastSuccessAt > 0 ? copy.replyTimes(health.latencyP50, health.latencyP95) : copy.noSuccessfulReplies,
+        copy.failureCounts(errorRatePct, health.consecutiveErrors),
+      ].join('\n'),
+      rawDetails: `${health.status} · p50 ${health.latencyP50}ms · err ${errorRatePct}%\nconsecutiveErrors=${health.consecutiveErrors}, p95=${health.latencyP95}ms, ${backendProcess}`,
       includeDetailsInText: true,
       suggestion,
       fix: status === 'pass' ? undefined : { code: DOCTOR_FIX_CODES.OPEN_PROVIDER_SETTINGS },

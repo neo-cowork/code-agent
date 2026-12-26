@@ -81,11 +81,12 @@ describe('诊断报告文案跟随界面语言（FB-1291）', () => {
     expect(zh.noServers).toEqual(['MCP 服务器', '尚未配置任何 MCP 服务器']);
     expect(zh.mcp).toEqual([
       'server-0', '已连接 · 3 工具',
-      'server-1', '懒加载（尚未触发首次调用）',
+      'server-1', '需要时自动连接',
       'server-2', '连接中', '如果长时间停在此状态，检查服务器是否真的在启动',
       'server-3', '未连接', '若希望立即可用，可在 MCP 面板手动连接',
       'server-4', '连接错误', '检查服务器命令、网络、依赖；详细错误见详情',
     ]);
+    for (const line of zh.mcp) expect(line).not.toContain('懒加载');
     expect(zh.hooks).toEqual(['项目自动规则配置', '未配置（不存在）']);
   });
 

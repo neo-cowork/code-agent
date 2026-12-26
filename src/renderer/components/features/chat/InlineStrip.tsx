@@ -6,7 +6,7 @@ import React from 'react';
 import { Loader2 } from 'lucide-react';
 import { useContextCompactionStore } from '../../../stores/contextCompactionStore';
 import { useI18n } from '../../../hooks/useI18n';
-import { interpolatePlural } from '../../../i18n/interpolate';
+import { interpolate, interpolatePlural } from '../../../i18n/interpolate';
 
 function formatTokens(n: number): string {
   if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(1)}M`;
@@ -25,11 +25,11 @@ export const InlineStrip: React.FC = () => {
   const isActive = status === 'active';
   const isError = status === 'error';
   const label = isActive
-    ? '正在压缩上下文'
+    ? t.chatTrace.compaction.active
     : isError
-      ? error || '压缩失败'
+      ? error || t.chatTrace.compaction.failed
       : result?.totalSavedTokens && result.totalSavedTokens > 0
-        ? `已释放 ${formatTokens(result.totalSavedTokens)}`
+        ? interpolate(t.chatTrace.compaction.freed, { tokens: formatTokens(result.totalSavedTokens) })
         : interpolatePlural(t.chat.compactionCountBadge, result?.compressionCount ?? 1);
 
   return (

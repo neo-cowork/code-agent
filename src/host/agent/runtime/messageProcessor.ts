@@ -831,6 +831,7 @@ export class MessageProcessor {
         messages: this.ctx.messages,
         assistantMessage,
         toolCalls: envBlockedCancelledClosures(this.ctx.runId, toolCalls),
+        sessionId: this.ctx.sessionId,
         persistMessage: (message) => this.contextAssembly.addAndPersistMessage(message),
       });
       return 'break';
