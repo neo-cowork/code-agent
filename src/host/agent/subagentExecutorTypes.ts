@@ -52,6 +52,7 @@ export interface SubagentConfig {
 }
 
 export interface SubagentResult {
+  images?: import('../../shared/contract/subagentResultImage').SubagentResultImage[];
   completionFacts?: import('./subagentCompletionFacts').SubagentCompletionFacts;
   success: boolean;
   output: string;

@@ -41,6 +41,7 @@ import { TurnFeedback } from './TurnFeedback';
 import { MessageContextMenu } from './MessageContextMenu';
 import { TurnCompactionMarker } from './TurnCompactionMarker';
 import { TurnOutcomeBadge } from './TurnOutcomeBadge';
+import { BackgroundReportImages, FoldedTurnSubagentImagePreviews } from './MessageBubble/ToolCallDisplay/SubagentImagePreviews';
 import { ToolStepGroup } from './ToolStepGroup'; import { FoldedTurnMcpAppFrames } from './MessageBubble/ToolCallDisplay/McpAppFrame';
 import { integrateToolReceipts } from './receiptStepIntegration';
 import {
@@ -628,6 +629,8 @@ export const TurnCard: React.FC<TurnCardProps> = ({
             不再随工具调用在流中的位置而在答案上方/下方漂移。 */}
         {/* 连接器界面卡（MCP Apps）：整轮折叠时同样锚在最终答案之后，不随步骤藏起来 */}
         {folded && <FoldedTurnMcpAppFrames nodes={turn.nodes} />}
+        <BackgroundReportImages nodes={turn.nodes} />
+        {folded && <FoldedTurnSubagentImagePreviews nodes={turn.nodes} />}
         {residualArtifactNode ? (
           <TraceNodeRenderer
             key={residualArtifactNode.id}

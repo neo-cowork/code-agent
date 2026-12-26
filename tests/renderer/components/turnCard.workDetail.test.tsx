@@ -74,6 +74,29 @@ describe('TurnCard work detail policy', () => {
     useAppStore.setState({ disclosureLevel: 'standard', language: 'zh' });
   });
 
+  it.each([1, 3])('shows each of %i Task images once at every disclosure level', count => {
+    const turn = completedTurn();
+    const images = Array.from({ length: count }, (_, index) => ({
+      path: `/work/chart-${index}.png`, mimeType: 'image/png', alt: `Chart ${index}`,
+    }));
+    turn.nodes[1].toolCall = {
+      id: 'chart-call', name: 'Task', args: {}, success: true, result: 'Ready', metadata: { images },
+    };
+    const view = renderLastTurn('simple', turn, false);
+    const checkImages = () => {
+      expect(Array.from(view.container.querySelectorAll('figure img'), img => img.getAttribute('alt')))
+        .toEqual(images.map(image => image.alt));
+    };
+    expect(foldRow().getAttribute('aria-expanded')).toBe('false');
+    checkImages();
+    fireEvent.click(foldRow());
+    expect(toolGroupLabel().closest('button')?.getAttribute('aria-expanded')).toBe('false');
+    checkImages();
+    fireEvent.click(toolGroupLabel());
+    expect(toolGroupLabel().closest('button')?.getAttribute('aria-expanded')).toBe('true');
+    checkImages();
+  });
+
   it.each([
     ['numbers', '请把一至二十的中文数字逐行列出，不用工具。', '一 二 三 四 五 六 七 八 九 十 十一 十二 十三 十四 十五 十六 十七 十八 十九 二十'.split(' ').join('\n'), '最后单独回复「收到了」', '收到了'],
     ['fruit', '请再逐行列出20种不同的水果，编号即可，不使用工具。', '苹果 梨 香蕉 葡萄 桃 杏 西瓜 草莓 蓝莓 柚子 橙子 芒果 荔枝 龙眼 樱桃 李子 椰子 木瓜 榴莲 菠萝'.split(' ').map((name, i) => `${i + 1}、${name}`).join('\n'), '另一个问题，3加5是多少？只答数字。', '8'],

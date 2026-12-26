@@ -1,3 +1,4 @@
+import { isUserRequest } from '../../../model/userRequest';
 import type { ToolDefinition } from '../../../../shared/contract';
 import type { ModelConfig } from '../../../../shared/contract/model';
 import {
@@ -143,7 +144,7 @@ export async function preflightImagesForMainModel(
   userRequestText: string,
   runInference: RunEngineInference,
 ): Promise<ModelMessage[] | null> {
-  const lastUserMessageIndex = modelMessages.findLastIndex((message) => message.role === 'user');
+  const lastUserMessageIndex = modelMessages.findLastIndex(isUserRequest);
   const lastUserMessage = modelMessages[lastUserMessageIndex];
   if (!lastUserMessage || !contentHasImageParts(lastUserMessage.content)) return null;
 
@@ -236,7 +237,7 @@ export async function runVisionPreflightCandidates(
 ): Promise<VisionPreflightRunResult> {
   const hadCandidates = visionCandidates.length > 0;
   const attempts: VisionPreflightAttempt[] = [];
-  const lastUserIndex = modelMessages.findLastIndex((message) => message.role === 'user');
+  const lastUserIndex = modelMessages.findLastIndex(isUserRequest);
   const traceId = ctx.runtime.stats?.traceId;
   const cached = successfulPreflights.get(ctx.runtime);
   if (sourceMessageId && traceId && cached?.sourceMessageId === sourceMessageId && cached.traceId === traceId

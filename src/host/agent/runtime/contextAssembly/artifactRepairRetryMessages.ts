@@ -1,3 +1,4 @@
+import { isUserRequest } from '../../../model/userRequest';
 import type { ModelMessage } from '../../../agent/loopTypes';
 import type { ContextAssemblyCtx } from './shared';
 
@@ -51,7 +52,7 @@ export function buildCompactArtifactRepairWriteRetryMessages(
     ].join('\n'),
   };
 
-  const lastUser = [...messages].reverse().find((message) => message.role === 'user');
+  const lastUser = messages.findLast(isUserRequest);
   const evidenceCandidates = messages
     .filter((message) => {
       if (message.role !== 'tool' && message.role !== 'system') return false;

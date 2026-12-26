@@ -159,7 +159,7 @@ async function flushWake(sessionId: string): Promise<void> {
         },
         messageMetadata,
         `background-subagent:${sessionId}:${Date.now()}`,
-      ), false, undefined, helpers);
+      ), false, undefined, helpers, undefined, records.flatMap(record => record.images ?? []));
     } catch (error) {
       if (!(error instanceof RunSessionConflictError)) throw error;
       // The parent run that won admission reads these records and owns their report.

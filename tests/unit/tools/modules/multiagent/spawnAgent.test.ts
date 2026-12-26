@@ -518,6 +518,22 @@ describe('spawn_agent dispatch to protocol-native service', () => {
     }
   });
 
+  it('returns background images through collect_agent and automatic completion', async () => {
+    const { executeCollectAgent } = await import('../../../../../src/host/tools/modules/multiagent/collectAgent');
+    const ctx = makeCtx({ sessionId: 'chart-session' });
+    const image = { path: '/tmp/test/chart.png', mimeType: 'image/png' };
+    executeSpawnAgentMock.mockResolvedValue({
+      success: true, output: 'Chart ready', metadata: { images: [image, { path: 'invalid' }] },
+    });
+    const handler = await spawnAgentModule.createHandler();
+    const started = await handler.execute({ role: 'coder', task: 'Chart sales', run_in_background: true }, ctx, allowAll);
+    if (!started.ok) throw new Error(started.error);
+    const collected = await executeCollectAgent({ agentId: started.meta?.agentId }, ctx, allowAll);
+    expect(collected.ok && collected.meta?.images).toEqual([image]);
+    const records = getBackgroundSubagentRegistry().drainCompletionNotifications({ sessionId: ctx.sessionId });
+    expect(records[0]).toMatchObject({ images: [image] });
+  });
+
   it('run_in_background preserves usage and tool stats for the completion report', async () => {
     executeSpawnAgentMock.mockResolvedValue({
       success: true,

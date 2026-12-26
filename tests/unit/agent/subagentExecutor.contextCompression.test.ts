@@ -1,5 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { readFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { CompressionPipeline } from '../../../src/host/context/compressionPipeline';
 
 const mocks = vi.hoisted(() => {
@@ -300,5 +303,93 @@ describe('SubagentExecutor shared context compression', () => {
     const without = await runLongSession(aiSdk);
     expect(Math.max(...without)).toBeGreaterThan(REQUEST_BYTE_BOUND);
     process.stdout.write(`request-byte-bound=${REQUEST_BYTE_BOUND} wired-max=${Math.max(...sizes)} disconnected-max=${Math.max(...without)} rounds=${ROUNDS} aisdk=${aiSdk}\n`);
+  });
+});
+
+describe('SubagentExecutor image handback', () => {
+  it('keeps worktree images readable after git worktree removal', async () => {
+    const { resolveAgentWorktreeIsolation } = await import('../../../src/host/agent/agentWorktree');
+    const { createSubagentResultVisionProjection } = await import('../../../src/host/agent/subagentResultImages');
+    const { getToolScreenshotDir } = await import('../../../src/host/tools/utils/toolScreenshotDir');
+    const dir = mkdtempSync(join(tmpdir(), 'isolated-chart-'));
+    mkdirSync(join(dir, 'data'));
+    vi.stubEnv('CODE_AGENT_DATA_DIR', join(dir, 'data'));
+    try {
+      const cwd = join(dir, 'parent');
+      const child = join(dir, 'worker');
+      execFileSync('git', ['init', '-q', cwd]);
+      execFileSync('git', ['-C', cwd, '-c', 'user.name=Test', '-c', 'user.email=test@example.invalid',
+        'commit', '--allow-empty', '-qm', 'base']);
+      const tools = ['Bash', 'Write'];
+      expect(await resolveAgentWorktreeIsolation({ tools, role: 'coder', cwd })).toBe('worktree');
+      execFileSync('git', ['-C', cwd, 'worktree', 'add', '-q', '--detach', child]);
+      const { request } = createHarness();
+      request.context.cwd = child;
+      Object.assign(request.context, { worktreePath: child });
+      request.config.availableTools = tools;
+      const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPQKT0LAAI/AW+RQuZeAAAAAElFTkSuQmCC';
+      mocks.useAiSdk = false;
+      mocks.responses.splice(0, mocks.responses.length,
+        toolResponse([{ id: 'chart', name: 'Bash', arguments: { command: 'draw chart' } }]), textResponse('Done.'));
+      mocks.toolExecute.mockImplementationOnce(async () => {
+        writeFileSync(join(child, 'chart.png'), Buffer.from(png, 'base64'));
+        return { success: true, output: 'Done.', metadata: { path: 'chart.png' } };
+      });
+      const result = await new SubagentExecutor().execute(request);
+      expect(result.images).toHaveLength(1);
+      execFileSync('git', ['-C', cwd, 'worktree', 'remove', '--force', child]);
+      const session = request.context.sessionId;
+      const project = createSubagentResultVisionProjection(cwd, session, { bytes: 4096, images: 1 });
+      expect(await project(result.images)).toContainEqual({
+        type: 'image', source: { type: 'base64', media_type: 'image/png', data: png },
+      });
+      expect(result.images?.[0].path).toContain(getToolScreenshotDir(session));
+    } finally {
+      vi.unstubAllEnvs();
+      rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  it.each(['images', 'outside', 'none'])('returns the expected refs for %s without tool errors', async (mode) => {
+    const dir = mkdtempSync(join(tmpdir(), 'subagent-images-'));
+    try {
+      const cwd = join(dir, 'workspace');
+      mkdirSync(cwd);
+      execFileSync('git', ['init', '-q', cwd]);
+      const image = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGPQKT0LAAI/AW+RQuZeAAAAAElFTkSuQmCC', 'base64');
+      const chart = join(cwd, 'chart.png');
+      const outside = join(dir, 'outside.png');
+      writeFileSync(outside, image);
+      symlinkSync(outside, join(cwd, 'escape.png'));
+      const { request, events } = createHarness();
+      request.context.cwd = cwd;
+      request.config.availableTools = ['Bash'];
+      mocks.useAiSdk = false;
+      mocks.responses.splice(0, mocks.responses.length,
+        toolResponse([{ id: 'chart', name: 'Bash', arguments: { command: 'draw chart' } }]),
+        textResponse('Done.'),
+      );
+      mocks.toolExecute.mockImplementationOnce(async () => {
+        if (mode === 'images') writeFileSync(chart, image);
+        return {
+          success: true,
+          output: 'Done.',
+          metadata: mode === 'none' ? {} : {
+            artifacts: [{ path: outside }, { path: 'escape.png' }, { path: 'missing.png' },
+              ...(mode === 'images' ? [{ path: './chart.png' }] : [])],
+          },
+        };
+      });
+      const result = await new SubagentExecutor().execute(request);
+      expect(result.success).toBe(true);
+      expect(result.error).toBeUndefined();
+      expect(events.filter((event) => event.type === 'tool_call_end' && !event.data.success)).toEqual([]);
+      if (mode === 'images') expect(result.filesChanged).toContain(chart);
+      expect(result.images ?? []).toEqual(mode === 'images'
+        ? [{ path: realpathSync(chart), mimeType: 'image/png' }]
+        : []);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
   });
 });

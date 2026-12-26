@@ -1,3 +1,4 @@
+import { readSubagentResultImages } from '../../../shared/contract/subagentResultImage';
 import { TEAM_CHECK_GRAPH_INVALID, TEAM_CHECK_MEMBER_USD } from '../../../shared/constants/teamCheck';
 import { checkedOutcome, validateCheckedGraph } from '../teamCheck';
 import { executeSingleSpawnAgent } from './spawnSingleAgent';
@@ -577,6 +578,7 @@ async function executeParallelAgents(
       || result.errors.some((error) => isCancelledTaskError(error.error));
     compatibility.setTerminalProjection({ cancelled: wasCancelled, result, aggregation });
 
+    const images = readSubagentResultImages(result.results.flatMap(member => member.success ? member.images ?? [] : []));
     if (checks) {
       // Corrections carry the prior draft in the durable definition, never in the new result.
       const definitions = new Map(durableController.getState().taskGraph.map(n => [n.id, n.definition]));
@@ -599,6 +601,7 @@ async function executeParallelAgents(
       return {
         success, output: success ? outcome.output : undefined, error: success ? undefined : outcome.reason,
         metadata: { ...runScope, cost: aggregation.totalCost, tokensUsed: totalTokensUsed,
+          ...(success && images.length ? { images } : {}),
           drafts: outcome.drafts, outstanding: outcome.checks.filter(c => !c.passed).map(c => c.name) },
       };
     }
@@ -686,6 +689,7 @@ ${agentSummaries}${coordSession ? '\n\n---\n\n' + coordSession.synthesize() : ''
         metadata: {
           cost: aggregation.totalCost,
           tokensUsed: totalTokensUsed,
+          ...(images.length ? { images } : {}),
           ...runScope,
         },
       };
