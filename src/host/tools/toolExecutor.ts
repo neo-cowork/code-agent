@@ -199,8 +199,6 @@ import {
 import type { TurnTraceRecorder } from '../agent/runtime/turnTrace';
 import type { SkillDiscoveryService } from '../services/skills/skillDiscoveryService';
 import type { TelemetryCollector } from '../telemetry/telemetryCollector';
-import { resolveLiveBrowserEngineRoute } from './vision/browserEngineDispatch';
-import { probeRelayBrowserSubmitAction } from '../services/infra/browser/relaySubmitClickProbe';
 
 const logger = createLogger('ToolExecutor');
 
@@ -213,19 +211,20 @@ async function probeApprovalBrowser(context: ToolContext) {
   return browserPool.peek(context.agentId);
 }
 
-function resolveApprovalBrowserTarget(
+async function resolveApprovalBrowserTarget(
   tool: string,
   params: Record<string, unknown>,
   context: ToolContext,
-): {
+): Promise<{
   engine: 'managed' | 'relay';
   probe: () => Promise<import('./browserSubmitApprovalCheck').BrowserSubmitProbe | undefined>;
-} | undefined {
+} | undefined> {
   if (tool !== 'Browser' && tool !== 'browser_action') return undefined;
   const action = typeof params.action === 'string' ? params.action : '';
   if (action !== 'click' && action !== 'click_text' && action !== 'press_key' && action !== 'type') {
     return undefined;
   }
+  const { resolveLiveBrowserEngineRoute } = await import('./vision/browserEngineDispatch');
   const routeContext = resolveLiveBrowserEngineRoute({
     action,
     params,
@@ -236,9 +235,12 @@ function resolveApprovalBrowserTarget(
   if (routeContext.route.selectedEngine === 'relay') {
     return {
       engine: 'relay',
-      probe: async () => ({
-        probeSubmitClick: (probeParams) => probeRelayBrowserSubmitAction(probeParams, routeContext, context.abortSignal),
-      }),
+      probe: async () => {
+        const { probeRelayBrowserSubmitAction } = await import('../services/infra/browser/relaySubmitClickProbe');
+        return {
+          probeSubmitClick: (probeParams) => probeRelayBrowserSubmitAction(probeParams, routeContext, context.abortSignal),
+        };
+      },
     };
   }
   return {
@@ -2440,7 +2442,7 @@ export class ToolExecutor {
           fullAccessReason ? permissionReasonText(fullAccessReason) : 'Protected write path requires confirmation',
         );
       }
-      const approvalBrowserTarget = resolveApprovalBrowserTarget(executionToolName, params, context);
+      const approvalBrowserTarget = await resolveApprovalBrowserTarget(executionToolName, params, context);
       if (commandAnalysisFailedReason) {
         return denyUnanalyzableCommand({
           toolName: executionToolName, params, reason: commandAnalysisFailedReason,

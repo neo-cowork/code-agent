@@ -12,10 +12,9 @@ import {
 } from '../permissions/browserSubmitClickPolicy';
 import type { BrowserService } from '../services/infra/browserService';
 import { browserActivationKey } from '../services/infra/browser/browserSubmitClickProbe';
-import {
-  probeRelayBrowserSubmitAction,
-  type RelaySubmitClickProbeOutcome,
-  type RelaySubmitProbeUnknownCause,
+import type {
+  RelaySubmitClickProbeOutcome,
+  RelaySubmitProbeUnknownCause,
 } from '../services/infra/browser/relaySubmitClickProbe';
 import type { ClassificationResult } from './permissionClassifier';
 import { createLogger } from '../services/infra/logger';
@@ -164,7 +163,7 @@ export async function classifyBrowserSubmitAction(input: {
           }
           return await service.probeSubmitClick(params);
         }
-        return await probeRelayBrowserSubmitAction(params);
+        return await (await import('../services/infra/browser/relaySubmitClickProbe')).probeRelayBrowserSubmitAction(params);
       }
       const service = browserSubmitProbe
         ? await browserSubmitProbe()
