@@ -3,7 +3,6 @@ import { z } from 'zod';
 import { DEMO_OBSERVATION as timing } from '../../../shared/constants/timeouts';
 import type { DesktopState, DesktopSnapshot, WorkbookChoice } from '../../../shared/contract/desktopDemo';
 import { releaseCuaLock, tryAcquireCuaLock } from '../../mcp/cuaSessionLock';
-import { createShellPermissionGuide } from '../../permissions/envAssist/grants/permissionGuide';
 import { resolveShellBridgeClientFromEnv, type ShellBridgeClient } from '../../permissions/envAssist/shellBridge/client';
 import { createLogger } from '../infra/logger';
 
@@ -123,10 +122,6 @@ export const desktopDemo = {
     if (!warned) logger.info('desktop_demo:hidden no_usable_shell');
     warned = true;
     return false;
-  },
-  async allow() {
-    if (!await createShellPermissionGuide(client()).show('accessibility', 'neo')) throw new Error('DEMO_PERMISSION');
-    return true;
   },
   list(session: string) {
     return serial(async () => {

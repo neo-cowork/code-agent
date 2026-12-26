@@ -588,3 +588,10 @@ export const envResumeProbeFactory: EnvResumeProbeFactory = (block, scope) => {
     return status === 'granted' ? 'green' : status === 'unavailable' ? 'unavailable' : 'red';
   };
 };
+
+// Only reached from the explicit Allow button. Passive discovery never opens a guide.
+export async function showExcelDemoAccessibilityGuide(): Promise<boolean> {
+  const client = resolveShellBridgeClientFromEnv();
+  if (!client) return false;
+  return createShellPermissionGuide(client).show('accessibility', 'neo');
+}

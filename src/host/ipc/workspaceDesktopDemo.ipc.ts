@@ -43,7 +43,11 @@ function draftHandler(save: boolean) {
 
 export const desktopDemoRoutes = {
   desktopAvailable: () => desktopDemo.available(),
-  desktopAllow: route(() => desktopDemo.allow()),
+  desktopAllow: route(async () => {
+    const { showExcelDemoAccessibilityGuide } = await import('./envAssist.ipc');
+    if (!await showExcelDemoAccessibilityGuide()) throw new Error('DEMO_PERMISSION');
+    return true;
+  }),
   desktopList: route(session => desktopDemo.list(session)),
   desktopStart: route((session, input) => desktopDemo.start(session, input.windowId)),
   desktopState: route(session => desktopDemo.state(session)),
