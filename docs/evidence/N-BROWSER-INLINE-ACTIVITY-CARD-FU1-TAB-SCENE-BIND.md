@@ -414,3 +414,109 @@ The affected Playwright suite used system Chromium through temporary executable 
 Used the requested focused suites directly through Vitest on Cloud. The mini wrapper and queue self-check are unavailable here. No model-visible changes or prompt edits. The receipt lookup via `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` returned `docs/eval/prompt-receipts/b1af60352df5ed5f63be897b995755d16e6429e8a22562b3720a9bc82ec8bc0b.json`. No receipt was edited.
 
 证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime (Chromium overview)
+
+## Rework
+
+### R3 · delayed managed browser read
+
+Continued draft PR #5401 from `f6ed06b29de06ae0472923f9aa17e7c68d795fe0`. The fetched `origin/main` baseline and merge base are both `c28f9579136dc4ca913b4befc68a37386861d0bf`. No merge or rebase.
+
+A persisted `waiting_human` session has an active surface ID. On mount the empty managed state previously granted ownership, allowing a stage measurement to request a browser link before the first managed read. That link could replace the historical target. Commit `133dc8b91` keeps persisted surfaces read-only independent of the managed read and owner estimate. The viewport effect requires an owned live surface with no ended scene. Its cleanup cancels a pending debounce when eligibility changes. The 300 ms debounce is unchanged.
+
+The address field, toolbar and stage input all consume the ownership result. Stage readiness also excludes the ended scene. The existing ended selector ignores foreign managed URLs. WorkbenchTabs takes the ended target before considering managed title, URL, favicon or preview. No layout, host, relay or selector changes in R3.
+
+## 验收条件对照
+
+> ① Switching to a conversation with an ended browser snapshot (e.g. a Vercel ended snapshot) while another conversation holds a live managed browser updates the right-panel browser tab label, tooltip, and icon to match the displayed ended scene (or neutral fallback when unavailable), with zero cross-conversation leakage.
+
+Pass in the renderer fixture. Every first open and reopen showed `Log in to Vercel`, `https://vercel.com`, globe and ended summary. No historical viewport calls.
+
+> ② Cross-conversation input lock remains intact on the non-owning conversation, and switching back to the live conversation restores the live browser tab label, tooltip, and favicon.
+
+Pass. The delayed test checked the foreign notice and disabled address, back and reload before and after resolution. The live case published its viewport and restored title, URL, favicon and editable address.
+
+> ③ Unit/component tests cover ended-scene switch, neutral fallback, and switch-back restoration; verify both zh and en UI rendering via component test or headless Playwright with pre-installed Chromium (record screenshots if web build runs).
+
+Pass. The bilingual component suite includes neutral fallback and switch-back. The Chromium matrix and captures follow below.
+
+> ④ Reverse mutation: revert the scene-binding fix in a backed-up copy, run vitest to paste raw red lines, restore from backup, and rerun to green.
+
+Pass. See the R3 negative control and restored run below.
+
+> ⑤ Expected gain: Right-panel browser tab metadata always matches the conversation currently on screen rather than bleeding from another session.
+
+Pass for the tested transitions. The pending managed read no longer creates a link through viewport measurement.
+
+## 反向变异
+
+The added test failed on the unmodified PR tip in both languages. For the reverse control I backed up both fixed production files, replaced them with their starting versions via `git show`, and ran `npx vitest run --maxWorkers=2 tests/renderer/components/workbenchTabsBrowserScene.test.tsx`. Raw excerpts from the reverse run follow.
+
+```text
+ FAIL  tests/renderer/components/workbenchTabsBrowserScene.test.tsx > workbench browser tab scene > locks persisted history across delayed managed reads and remounts in en
+ FAIL  tests/renderer/components/workbenchTabsBrowserScene.test.tsx > workbench browser tab scene > locks persisted history across delayed managed reads and remounts in zh
+AssertionError: expected "setUserBrowserViewport" to not be called at all, but actually been called 1 times
+Number of calls: 1
+AssertionError: expected null not to be null
+AssertionError: expected false to be true // Object.is equality
+AssertionError: expected "setUserBrowserViewport" to not be called at all, but actually been called 2 times
+Number of calls: 2
+ Test Files  1 failed (1)
+      Tests  2 failed | 4 passed (6)
+```
+
+Restored both backups with `cp`, verified both with `cmp` and repeated the same command.
+
+```text
+ Test Files  1 passed (1)
+      Tests  6 passed (6)
+```
+
+## Acceptance self-check
+
+```text
+npm run typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+exit 0
+
+npx vitest run --maxWorkers=2 tests/unit/renderer/workbenchTabs.test.ts tests/renderer/components/{workbenchTabsA11yI18n,workbenchTabsBrowserScene,browserAgentWindow,browserAgentWindowToolbar,browserAgentWindowTerminal,browserAgentWindowTerminalPersisted,browserAgentWindowStageInput,browserAgentWindowAddressBar,browserAgentWindowParallel}.test.tsx tests/renderer/hooks/useWorkbenchBrowserSession.{autoOpen.test.tsx,readiness.test.ts} tests/renderer/stores/surfaceExecutionStore.test.ts
+ Test Files  13 passed (13)
+      Tests  162 passed (162)
+
+npx eslint $(git diff --name-only origin/main...HEAD -- '*.ts' '*.tsx')
+exit 0 (six PR TypeScript files)
+
+node scripts/check-design-system.mjs && node scripts/attention-budget-ratchet.mjs
+✓ 设计系统门通过
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+
+npm run verify:browser-runtime && npm run test:e2e:workbench-overview
+  3 passed (2.2m)
+Scans: 3; rules with violations: 5; violating nodes: 31.
+
+npm run gates:fast
+▶ gates:fast inputs
+✗ gates:fast FAILED: FAIL: private inputs missing. receipt=153ef708-c68d-42f0-b6e9-281472f7749d
+```
+
+The runtime diagnostic reported a partial cache. The overview suite used system Chromium through temporary Playwright links with video disabled. Axe findings were nonblocking. The overview screenshots are retained locally in `.reports/`. The fast gate stopped at `resolveAnswerSideRoot` because the private evaluation answer archive was absent. No subsequent fast-gate steps ran. The configured downstream environment must run them. The largest edited file is BrowserAgentWindow.tsx at 992 lines.
+
+### Chromium scene checks
+
+Temporary Vite fixture with the real WorkbenchTabs, BrowserAgentWindow, store and session hook, simulated IPC and a local favicon. Ran `node .reports/race.cjs` against system Chromium. Each row used eight fresh conversation IDs. Each scene mounted twice with an intervening unmount. Checked the DOM at mount, after 400 ms and after the managed response, and tracked viewport requests by conversation. Switched back to a live agent surface after each group. All 64 opens and four live returns passed.
+
+| UI | Managed delay | First open | Reopen | Capture |
+| --- | --- | --- | --- | --- |
+| zh | 0 ms | 8/8 | 8/8 | [Ended](N-BROWSER-INLINE-ACTIVITY-CARD-FU1-TAB-SCENE-BIND/r3/zh-0.png) · [Live](N-BROWSER-INLINE-ACTIVITY-CARD-FU1-TAB-SCENE-BIND/r3/zh-live.png) |
+| zh | 800 ms | 8/8 | 8/8 | [Ended](N-BROWSER-INLINE-ACTIVITY-CARD-FU1-TAB-SCENE-BIND/r3/zh-800.png) · [Live](N-BROWSER-INLINE-ACTIVITY-CARD-FU1-TAB-SCENE-BIND/r3/zh-live.png) |
+| en | 0 ms | 8/8 | 8/8 | [Ended](N-BROWSER-INLINE-ACTIVITY-CARD-FU1-TAB-SCENE-BIND/r3/en-0.png) · [Live](N-BROWSER-INLINE-ACTIVITY-CARD-FU1-TAB-SCENE-BIND/r3/en-live.png) |
+| en | 800 ms | 8/8 | 8/8 | [Ended](N-BROWSER-INLINE-ACTIVITY-CARD-FU1-TAB-SCENE-BIND/r3/en-800.png) · [Live](N-BROWSER-INLINE-ACTIVITY-CARD-FU1-TAB-SCENE-BIND/r3/en-live.png) |
+
+Live captures show the final return per language. The tab visually truncates long labels. Assertions read the full DOM text and title attribute.
+
+## 任务书缺什么、我假设了什么
+
+The private screenshot archive and its `race.cjs` and `run-race.sh` were absent from the workspace. The replacement Chromium fixture exercised renderer state and real resize events. It simulated the foreign managed tab and live agent surface without a host browser, recording service or live video feed. The live captures reflect those limitations. The overview suite ran separately with the web server. The original private host scenario still needs downstream confirmation.
+
+The normal install hit `getaddrinfo EAI_AGAIN api.nuget.org`. Used the Cloud ignore-scripts bootstrap and rebuilt SQLite and node-pty. No prompt content changed. `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` returned `docs/eval/prompt-receipts/b1af60352df5ed5f63be897b995755d16e6429e8a22562b3720a9bc82ec8bc0b.json`. The queue owns the receipt.
+
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime (Chromium overview)
