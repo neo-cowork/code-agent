@@ -645,7 +645,7 @@ Runs used the web build of this branch with the dogfood model `xiaomi/neohorse-1
 | Tool result box | Read step expanded in the app. Light: 2.19:1 before, 16.12:1 after. Dark: 6.93:1 before, 16.12:1 after. |
 | Logs panel | Two text-only follow-ups in each language. Tabs, active tab and collapsed state are the same before and after each reply, and the new turn is listed. On `origin/main` the first reply closes the panel. |
 | Expert for the next message | 万卷 → 持衡 and 持衡 → 万卷 through `/agent`, plus starter cards. The request and the stored reply name the chosen expert, and the box returns to the owner. |
-| Expert, other ways to send | A message queued or steered while a turn is running, and a retried message, now follow the same rule. Checked in the app for the queue in both languages, and by tests for all three. |
+| Expert, other ways to send | A queued message and a retried message use up the choice, because the picked expert answers them. A message steered into a running answer is handled by the expert already answering, so the choice stays for the message after it. Checked in the app for queueing and steering in both languages, and by tests for all three. |
 | Privacy copy | Fixed grammar, stray spaces and leftover jargon. Three statements had turned a requirement into a claim ("needs a risk warning" had become "warns you"). They are requirements again in both languages. |
 
 ### Found while checking
