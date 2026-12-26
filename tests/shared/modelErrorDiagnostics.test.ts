@@ -207,3 +207,14 @@ describe('auth_failed / quota_exhausted（2026-08-30 欠费卡死批）', () => 
     }
   });
 });
+
+it('preserves retryable gateway status over diagnostic prose', () => {
+  for (const name of ['X', '智谱', 'custom-model']) {
+    for (const payload of ['API (503): unavailable', 'API 错误 (503)', 'API error: 503 - unavailable']) {
+      expect(classifyModelErrorMessage(name + ' ' + payload)?.code).toBe('upstream_unavailable');
+    }
+  }
+  for (const message of ['account balance is sufficient', 'previous unauthorized request recovered']) {
+    expect(classifyModelErrorMessage(message, 503)).toMatchObject({ code: 'upstream_unavailable', retryable: true });
+  }
+});

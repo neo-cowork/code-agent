@@ -1,3 +1,10 @@
+// Persisted diagnostics use the original wire locale even when the UI
+// changes. Writers and readers must agree on the envelope boundaries.
+export const providerDiagnosticLabels = {
+  apiError: '错误',
+  urlHint: '\n请求 URL:',
+} as const;
+
 export const modelErrors = {
   en: {
     silentTwice: 'The model did not respond twice. Your completed steps are preserved.',

@@ -9,7 +9,7 @@ import {
 describe('detectHangupIntent', () => {
   it.each([
     '挂断',
-    '挂断吧',
+    '挂断吧', '我要挂了', '没事了，挂断吧', '谢谢，再见', '挂断当前通话',
     '挂断。',
     '帮我挂断电话',
     '好了，挂电话',
@@ -33,6 +33,8 @@ describe('detectHangupIntent', () => {
   });
 
   it.each([
+    '请不要现在挂断', '为什么会自动挂断？', '挂断？', '他说，挂断', '如果我说挂断',
+    '请解释“结束通话”', '别，挂断', '我刚才说的是拜拜',
     // 否定式：说的正是「别挂」
     '别挂断',
     '先别挂断',
@@ -67,4 +69,13 @@ describe('detectHangupIntent', () => {
   ])('已命中、否定或非句尾「%s」不报告盲区', (text) => {
     expect(detectHangupIntentNearMiss(text)).toBe(false);
   });
+});
+
+it('composes subjects and modifiers only inside a complete closing turn', () => {
+  for (const text of ['对，挂断', '嗯，挂断吧', '我先挂了', '挂了吧', '谢谢你，再见', '谢谢您了，我先挂了', '那我就挂了']) {
+    expect(detectHangupIntent(text), text).toBe(true);
+    expect(detectHangupIntent(text + '？'), text).toBe(false);
+    expect(detectHangupIntent('他刚刚说' + text), text).toBe(false);
+  }
+  expect(detectHangupIntent('我先不挂了')).toBe(false);
 });
