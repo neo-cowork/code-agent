@@ -294,3 +294,37 @@ for (const viewport of [
     await assertDetailScrollable(page, jobName, viewport, viewport.tag);
   });
 }
+
+
+test('completed cron run explains that channel delivery is unconfirmed', async ({ page }) => {
+  await waitForAppReady(page);
+  const jobName = '回执状态浏览器夹具';
+  const job = await cronDomain(page, 'createJob', {
+    name: jobName,
+    scheduleType: 'every',
+    schedule: { type: 'every', interval: 1, unit: 'hours' },
+    runsOn: 'local',
+    enabled: false,
+    action: { type: 'shell', command: 'echo fixture' },
+  }) as { id: string };
+  const db = new (require_('better-sqlite3'))(path.join(DATA_DIR, 'code-agent.db'));
+  try {
+    const now = Date.now();
+    db.prepare(`
+      INSERT INTO cron_executions (id, job_id, status, scheduled_at, completed_at, result, error, push_note)
+      VALUES (?, ?, 'completed', ?, ?, ?, ?, 'delivery-unconfirmed')
+    `).run('receipt-display-run', job.id, now, now, JSON.stringify('本轮结果'),
+      '结果推送失败：channel did not confirm delivery: fixture timeout');
+  } finally {
+    db.close();
+  }
+
+  await page.getByTestId('sidebar-capability-automation').click();
+  await page.getByRole('button', { name: new RegExp(jobName) }).click();
+  const completed = page.getByRole('row').filter({ has: page.getByRole('cell', { name: '完成', exact: true }) });
+  await expect(completed).toHaveCount(1);
+  await completed.click();
+  await expect(page.getByTestId('cron-push-note-sentence')).toHaveText('送达未确认，请先查看收件会话。');
+  await expect(page.getByTestId('cron-result')).toContainText('本轮结果');
+  await expect(page.getByTestId('cron-failure-action')).toHaveCount(0);
+});

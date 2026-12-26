@@ -1,3 +1,10 @@
+import { mkdtempSync, rmSync } from 'node:fs';
+import { join } from 'node:path';
+import { tmpdir } from 'node:os';
+import Database from 'better-sqlite3';
+import { createLogger } from '../../../src/host/services/infra/logger';
+import { applySchema } from '../../../src/host/services/core/database/schema';
+import { loadCronExecutionById, saveCronExecution, saveCronJob } from '../../../src/host/cron/cronPersistence';
 import type { JevSystemOneCall } from '../../../src/shared/constants/jevQuestions';
 import { EventEmitter } from 'node:events';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -9,6 +16,15 @@ import { truncateUtf8Snapshot } from '../../../src/host/cron/cronAgentPrompt';
 import { extractCronAlertText } from '../../../src/shared/cronRunDigest';
 
 import { chineseIncompleteCronReply } from '../../fixtures/cronIncompleteReply';
+
+vi.unmock('better-sqlite3');
+
+const databaseState = vi.hoisted(() => ({ db: null as Database.Database | null }));
+vi.mock('../../../src/host/services/core/databaseService', () => ({
+  getDatabase: () => ({ getDb: () => databaseState.db ?? {
+    prepare: () => ({ get: () => undefined, run: () => ({ changes: 1 }) }),
+  } }),
+}));
 
 const sendMessage = vi.fn();
 const getAllAccounts = vi.fn();
@@ -590,12 +606,12 @@ describe('deliverCronResultToChannel push note on the run record', () => {
     expect(sendMessage).not.toHaveBeenCalled();
   });
 
-  it('keeps the failure error text unchanged and sets no push note on a send failure', async () => {
+  it('retains the channel error and marks an unconfirmed send', async () => {
     sendMessage.mockResolvedValueOnce({ success: false, error: 'invalid receive_id' });
     const { execution, outcome } = run(job('feishu:oc_group1'), '内容');
     await outcome;
-    expect(execution.error).toBe('结果推送失败：channel rejected the message: invalid receive_id');
-    expect(execution.pushNote).toBeUndefined();
+    expect(execution.error).toBe('结果推送失败：channel did not confirm delivery: invalid receive_id');
+    expect(execution.pushNote).toBe('delivery-unconfirmed');
     expect(execution.status).toBe('completed');
   });
 
@@ -1023,5 +1039,156 @@ describe('deliverCronResultToChannel channel readiness wait', () => {
     expect(sendMessage).not.toHaveBeenCalled();
     expect(persistAction).not.toHaveBeenCalled();
     expect(harness.listenerCount()).toBe(0);
+  });
+});
+
+
+describe('cron delivery receipt recovery', () => {
+  const runId = 'receipt-run';
+  const body = 'Receipt recovery fixture';
+  let dir: string;
+  let inbox: Database.Database;
+  let definition: CronJobDefinition;
+
+  beforeEach(async () => {
+    dir = mkdtempSync(join(tmpdir(), 'cron-receipt-'));
+    databaseState.db = new Database(join(dir, 'sender.sqlite'));
+    applySchema(databaseState.db, createLogger('CronReceiptTest'));
+    inbox = new Database(join(dir, 'inbox.sqlite'));
+    // No uniqueness constraint: a second external write must be detectable.
+    inbox.exec('CREATE TABLE inbox (delivery_key TEXT, body TEXT)');
+    definition = job('feishu:oc_group1');
+    await saveCronJob(definition);
+    await saveCronExecution({
+      id: runId, jobId: definition.id, runsOn: 'local', status: 'completed',
+      scheduledAt: 1, completedAt: 2, retryAttempt: 0, result: body,
+    });
+  });
+
+  afterEach(() => {
+    databaseState.db?.close();
+    databaseState.db = null;
+    inbox?.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+
+  function receiptCount() {
+    const row = inbox.prepare('SELECT count(*) AS writes FROM inbox WHERE delivery_key = ?')
+      .get(runId) as { writes: number };
+    return row.writes;
+  }
+
+  function receiveThen(ack: () => unknown) {
+    sendMessage.mockImplementation((_account, _chat, text: string) => {
+      inbox.prepare('INSERT INTO inbox (delivery_key, body) VALUES (?, ?)').run(runId, text);
+      return ack();
+    });
+  }
+
+  function replay() {
+    // Reload the execution from the durable sender ledger each time.
+    const run = loadCronExecutionById(runId);
+    if (!run) throw new Error('missing sender run');
+    return deliverCronResultToChannel(definition, body, new Map([[definition.id, [run]]]), runId, {
+      getLatestDefinition: () => definition,
+      persistAction: async () => { throw new Error('injected last-pushed write failure'); },
+    });
+  }
+
+  function restartSender() {
+    databaseState.db?.close();
+    databaseState.db = new Database(join(dir, 'sender.sqlite'));
+    const row = databaseState.db.prepare('SELECT action FROM cron_jobs WHERE id = ?')
+      .get(definition.id) as { action: string };
+    definition = { ...definition, action: JSON.parse(row.action) as CronJobAction };
+    currentChannelManager = { getAllAccounts, sendMessage };
+  }
+
+  it.each(['throws after delivery', 'returns timeout after delivery', 'cannot persist ACK'] as const)(
+    'preserves one inbox write across restart when the sender %s', async fault => {
+      if (fault === 'cannot persist ACK') {
+        databaseState.db?.exec(`
+          CREATE TRIGGER fail_ack BEFORE INSERT ON cron_executions
+          WHEN NEW.push_note = 'pushed'
+          BEGIN SELECT RAISE(ABORT, 'injected ACK write failure'); END
+        `);
+      }
+      receiveThen(() => {
+        if (fault === 'throws after delivery') throw new Error('ACK lost');
+        if (fault === 'returns timeout after delivery') return { success: false, error: 'ACK timeout' };
+        return { success: true, messageId: 'fake-ack' };
+      });
+      await replay();
+      expect(receiptCount()).toBe(1);
+      restartSender();
+      const beforeRetry = loadCronExecutionById(runId);
+      const outcome = await replay();
+      expect(receiptCount()).toBe(1);
+      expect(outcome).toMatchObject({ delivered: false, note: 'delivery-unconfirmed' });
+      expect(beforeRetry).toMatchObject({ status: 'completed', result: body, pushNote: 'delivery-unconfirmed' });
+      expect(loadCronExecutionById(runId)).toEqual(beforeRetry);
+    },
+  );
+
+  it('records a failure before send and permits the first delivery after restart', async () => {
+    receiveThen(() => ({ success: true, messageId: 'fake-ack' }));
+    getAllAccounts.mockReturnValue([]);
+    expect(await replay()).toMatchObject({ delivered: false, reason: expect.stringContaining('not configured') });
+    expect(receiptCount()).toBe(0);
+    expect(loadCronExecutionById(runId)).toMatchObject({
+      status: 'completed', result: body, error: expect.stringContaining('not configured'),
+    });
+    expect(loadCronExecutionById(runId)?.pushNote).toBeUndefined();
+    restartSender();
+    getAllAccounts.mockReturnValue([feishuAccount]);
+    expect(await replay()).toMatchObject({ delivered: true, note: 'pushed' });
+    expect(receiptCount()).toBe(1);
+    restartSender();
+    expect((await replay()).delivered).toBe(false);
+    expect(receiptCount()).toBe(1);
+    expect(loadCronExecutionById(runId)).toMatchObject({ status: 'completed', result: body, pushNote: 'pushed' });
+    expect(loadCronExecutionById(runId)?.error).toBeUndefined();
+  });
+
+  it('does not send when the initial reservation cannot be written', async () => {
+    databaseState.db?.exec(`
+      CREATE TRIGGER fail_reservation BEFORE UPDATE OF push_note ON cron_executions
+      WHEN NEW.push_note = 'delivery-unconfirmed'
+      BEGIN SELECT RAISE(ABORT, 'injected reservation write failure'); END
+    `);
+    receiveThen(() => ({ success: true, messageId: 'fake-ack' }));
+    expect(await replay()).toMatchObject({ delivered: false, reason: expect.stringContaining('injected reservation write failure') });
+    expect(receiptCount()).toBe(0);
+    expect(loadCronExecutionById(runId)?.pushNote).toBeUndefined();
+    restartSender();
+    databaseState.db?.exec('DROP TRIGGER fail_reservation');
+    expect(await replay()).toMatchObject({ delivered: true, note: 'pushed' });
+    expect(receiptCount()).toBe(1);
+  });
+
+  it('reserves one inbox write when the same run is replayed concurrently', async () => {
+    receiveThen(() => ({ success: true, messageId: 'fake-ack' }));
+    const outcomes = await Promise.all([replay(), replay()]);
+    expect(outcomes.filter(outcome => outcome.delivered)).toHaveLength(1);
+    expect(receiptCount()).toBe(1);
+    expect(loadCronExecutionById(runId)?.pushNote).toBe('pushed');
+  });
+
+  it('records observe mode and no target without external writes or push errors', async () => {
+    receiveThen(() => { throw new Error('unexpected send'); });
+    const target = definition.resultChannel;
+    definition.resultChannel = undefined;
+    await expect(replay()).resolves.toEqual({ delivered: false });
+    expect(receiptCount()).toBe(0);
+    expect(loadCronExecutionById(runId)?.error).toBeUndefined();
+    expect(loadCronExecutionById(runId)?.pushNote).toBeUndefined();
+    definition = {
+      ...definition, resultChannel: target, scheduleType: 'event', actionMode: 'observe',
+      schedule: { type: 'event', source: 'channel', accountId: 'test-account', chatId: 'test-chat', eventName: 'message' },
+    };
+    await expect(replay()).resolves.toMatchObject({ delivered: false, observed: true, note: 'observe-mode' });
+    expect(receiptCount()).toBe(0);
+    expect(loadCronExecutionById(runId)).toMatchObject({ status: 'completed', result: body, pushNote: 'observe-mode' });
+    expect(loadCronExecutionById(runId)?.error).toBeUndefined();
   });
 });

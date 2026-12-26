@@ -190,6 +190,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
   const wakeDecision = wakeDecisionOf(execution);
   const pushNoteText = execution.pushNote && {
     pushed: cc.pushNotePushed,
+    'delivery-unconfirmed': cc.pushNoteDeliveryUnconfirmed,
     duplicate: cc.pushNoteDuplicate,
     unchanged: cc.pushNoteUnchanged,
     'empty-body': cc.pushNoteEmptyBody,
@@ -211,7 +212,10 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
             ? cc.runBudgetStopped.replace('{spent}', budgetMatch[2]).replace('{cap}', budgetMatch[1])
             : budgetMatch?.[1] ? cc.runBudgetExceeded.replace('{amount}', budgetMatch[1])
               : timeLimitSeconds ? cc.runTimeExceeded.replace('{seconds}', timeLimitSeconds) : undefined);
-  const classified = execution.status === 'incomplete' || preservedError || !execution.error ? undefined : classifyCronFailure(execution.error);
+  const unconfirmedPush = execution.status === 'completed' && execution.pushNote === 'delivery-unconfirmed';
+  const classified = execution.status === 'incomplete' || unconfirmedPush || preservedError || !execution.error
+    ? undefined
+    : classifyCronFailure(execution.error);
   const failureSentence = classified
     ? cronFailureSentence(classified.kind, classified, cc, language)
     : undefined;

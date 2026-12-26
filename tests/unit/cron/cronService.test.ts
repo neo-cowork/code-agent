@@ -69,7 +69,7 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
             if (index >= 0) dbState.cronRows[index] = row;
             else dbState.cronRows.push(row);
           }
-          return { changes: 0 };
+          return { changes: sql.includes("UPDATE cron_executions SET push_note = 'delivery-unconfirmed'") ? 1 : 0 };
         },
       }),
     }),

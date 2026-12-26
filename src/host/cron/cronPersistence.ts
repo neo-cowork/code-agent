@@ -243,6 +243,17 @@ export async function saveCronExecution(execution: CronJobExecution, cloudManual
   }
 }
 
+/** Atomically reserve the one outbound attempt for this run before calling the channel. */
+export function reserveCronResultPush(execution: CronJobExecution): boolean {
+  const db = getDatabase().getDb();
+  if (!db) return false;
+  return db.prepare(`
+    UPDATE cron_executions SET push_note = 'delivery-unconfirmed'
+    WHERE id = ? AND job_id = ?
+      AND push_note IS NOT 'pushed' AND push_note IS NOT 'delivery-unconfirmed'
+  `).run(execution.id, execution.jobId).changes === 1;
+}
+
 /**
  * 运行中执行的增量成本窄写（N-CRON-RUN-LEDGER-VISIBLE-FU1）：计量器每记一笔真实
  * usage 就把增量累进仍处于 running 的执行行 cost_usd。此前成本只在 run 结束时写，
