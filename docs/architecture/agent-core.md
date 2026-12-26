@@ -877,7 +877,7 @@ turn_start → stream_chunk* → stream_tool_call_start? → tool_call_end → t
 
 ## 任务复杂度分析系统
 
-**位置**: `src/host/planning/TaskComplexityAnalyzer.ts`
+**位置**: `src/host/planning/taskComplexityAnalyzer.ts`
 
 **功能**: 在 AI 执行前自动检测任务复杂度，注入相应的执行策略提示。
 
@@ -913,7 +913,7 @@ planning/
 ├── HooksEngine.ts           # 生命周期钩子引擎
 ├── ErrorTracker.ts          # 错误追踪 (3-Strike Rule)
 ├── FindingsManager.ts       # 发现管理
-├── TaskComplexityAnalyzer.ts # 任务复杂度分析
+├── taskComplexityAnalyzer.ts # 任务复杂度分析
 ├── PlanningService.ts       # 统一服务入口
 └── types.ts                 # 类型定义
 ```
@@ -1052,7 +1052,7 @@ autoApprovePlan: boolean;
 
 ## ModelRouter
 
-**位置**: `src/host/model/ModelRouter.ts`
+**位置**: `src/host/model/modelRouter.ts`
 
 **支持的模型提供商**:
 

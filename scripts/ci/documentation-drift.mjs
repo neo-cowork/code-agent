@@ -21,8 +21,15 @@ export function documentationDrift(root, files) {
   const domains = new Set();
   const documented = new Set();
   const known = new Set(files);
+  // A macOS existsSync check alone accepts paths that fail on Linux.
+  const directories = new Set(['.']);
+  const present = target => (known.has(target) || directories.has(target.replace(/\/$/, '')))
+    && fs.existsSync(path.join(root, target));
   const pages = new Set(['README.md', 'docs/ARCHITECTURE.md', sourceMap, 'packages/mobile/README.md']);
   for (const file of files) {
+    for (let dir = path.posix.dirname(file); !directories.has(dir); dir = path.posix.dirname(dir)) {
+      directories.add(dir);
+    }
     if (architecturePage.test(file) || file === 'packages/internal/evaluation-center/README.md') pages.add(file);
     const domain = /^src\/host\/([^/]+)\//.exec(file);
     if (domain && !domains.has(domain[1]) && fs.existsSync(path.join(root, file))) domains.add(domain[1]);
@@ -55,7 +62,7 @@ export function documentationDrift(root, files) {
       }
       for (const [, target] of line.matchAll(sourcePath)) {
         if (!target.endsWith('/') && !path.extname(target)) continue; // generated sidecars
-        if (target.includes('../') || !fs.existsSync(path.join(root, target))) report(`stale source path: ${target}`);
+        if (!present(target)) report(`stale source path: ${target}`);
       }
       // Exclude examples such as `nodes[](type)`, preserving code-formatted link labels.
       const prose = line.replace(/`[^`]*`/g, 'code');
@@ -72,7 +79,7 @@ export function documentationDrift(root, files) {
         const resolved = path.posix.join(path.posix.dirname(page), target);
         if (target.startsWith('/') || resolved === '..' || resolved.startsWith('../')) {
           report(`link escapes repository: ${raw}`);
-        } else if (!fs.existsSync(path.join(root, resolved))) {
+        } else if (!present(resolved)) {
           report(`missing link target: ${raw}`);
         }
       }

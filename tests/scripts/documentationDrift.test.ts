@@ -74,6 +74,14 @@ describe('documentation drift in the repository structure job', () => {
     expect(result.stderr).toContain('verify documented constant CAP: 2');
   });
 
+  it('uses repository spelling even on case-insensitive volumes', () => {
+    write(guide, '`src/host/task/Ledger.ts`\n[task](../../src/host/Task/)');
+    const result = run();
+    expect(result.status).toBe(1);
+    expect(result.stderr).toContain('stale source path: src/host/task/Ledger.ts');
+    expect(result.stderr).toContain('missing link target: ../../src/host/Task/');
+  });
+
   it('rejects escaping and malformed links with file and line', () => {
     write(guide, '[escape](../../../README.md)\n[invalid](%zz.md)');
     const result = run();
