@@ -77,7 +77,11 @@ Additional check summaries:
 - `tests/unit/ipc`: `Test Files  146 passed (146)`, `Tests  1565 passed | 6 skipped (1571)`.
 - Initial `tests/renderer/stores`: `Test Files  1 failed | 104 passed (105)`, `Tests  1 failed | 797 passed (798)`. The failed no-duplicate fixture lacked a claim response. Its full file passed in the focused rerun.
 - Final `tests/unit/host/ipc`: `Test Files  5 passed (5)`, `Tests  40 passed (40)`. The existing workspace-owner case timed out at 30 seconds under concurrent checks in the first run.
-- The full components command recorded failures in queued-edit uploads and voice settings. After waiting for deferred file reading in the queued-edit test, the queued-edit and cold-start rerun passed all 58 tests.
+- The full components command recorded the following test failures. Aggregate counts were still pending at evidence capture. Its log is available in the local checkout at `.git/composer-draft-checks/components.log`. After waiting for deferred file reading in the queued-edit test, the queued-edit and cold-start rerun passed all 58 tests.
+  ```text
+  ❯ tests/renderer/components/voiceModelSettings.test.tsx (32 tests | 1 failed)
+  ❯ tests/renderer/components/chatInput.queuedEditRetract.test.tsx (50 tests | 1 failed)
+  ```
 - Voice settings suite reruns: 32 passed on the feature branch and 32 passed on `origin/main`. The required components run had flagged one case in that suite.
 - Chromium with the repository fixture server: 3 Find cases, 1 conversation rewind case, 1 delayed upload case, 1 two-window claim case, and 1 repeated-refresh and New task case passed.
 
