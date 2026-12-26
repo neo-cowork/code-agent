@@ -204,6 +204,14 @@ describe('RunFinalizer 失败事件', () => {
     expect(classifyAgentError(event?.data)).toMatchObject({
       category: 'context_length', requestedTokens: 5400, maxTokens: 5000,
     });
+    expect(classifyAgentError(event?.data)?.retainedRounds).toBeUndefined();
+  });
+
+  it('carries the rounds kept by the exhausted shrink ladder to the error card', async () => {
+    const error = new ContextLengthExceededError(5400, 5000, 'custom-100xlabs');
+    error.retainedRounds = 3;
+    const event = await failedEvent(error);
+    expect(classifyAgentError(event?.data)).toMatchObject({ category: 'context_length', retainedRounds: 3 });
   });
 
   it('RUN_FAILED 带上这一轮真正跑的 provider/model', async () => {

@@ -322,6 +322,8 @@ export interface AgentErrorMetadata {
   /** context_length 专用：实际/上限 tokens，供卡片模板填空 */
   requestedTokens?: number;
   maxTokens?: number;
+  /** context_length 专用：自动降级后仍完整保留的最近轮数；没走过降级时缺省。 */
+  retainedRounds?: number;
   /** usage_limit 专用：供应商写的窗口词（如「5 小时」）与重置时间（ISO UTC）。 */
   usageWindowText?: string;
   resetAt?: string;

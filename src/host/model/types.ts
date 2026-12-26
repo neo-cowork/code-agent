@@ -303,6 +303,8 @@ export interface Provider {
  */
 export class ContextLengthExceededError extends Error {
   public readonly code = 'CONTEXT_LENGTH_EXCEEDED';
+  /** Conversation rounds still intact in the last shrunk request. Set once the shrink ladder is exhausted. */
+  public retainedRounds?: number;
 
   constructor(
     public readonly requestedTokens: number,

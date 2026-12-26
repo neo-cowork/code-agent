@@ -440,7 +440,7 @@ export class RunFinalizer {
           // 连接失败，卡片显示刚选的 deepseek）。
           details: {
             provider: contextError?.provider ?? this.ctx.modelConfig.provider,
-            ...(contextError && { requested: contextError.requestedTokens, max: contextError.maxTokens }),
+            ...(contextError && { requested: contextError.requestedTokens, max: contextError.maxTokens, retainedRounds: contextError.retainedRounds }),
             model: this.ctx.modelConfig.model,
             ...(typeof httpStatus === 'number' ? { httpStatus } : {}),
           },

@@ -128,6 +128,43 @@ describe('AgentErrorCard', () => {
     expect(screen.getByText(/4000K tokens/)).toBeTruthy();
   });
 
+  it.each([
+    ['zh', 3, '已自动降级保留最近 3 轮', '剩下的内容约 210K tokens，超过可用的 200K tokens。请缩小这次请求的范围'],
+    ['zh', 1, '已自动降级保留最近 1 轮', '请缩小这次请求的范围'],
+    ['en', 3, 'Neo automatically trimmed this conversation to the most recent 3 rounds', 'What remains is about 210K tokens, over the 200K tokens available. Narrow this request'],
+    ['en', 1, 'Neo automatically trimmed this conversation to the most recent 1 round,', 'Narrow this request'],
+  ] as const)('starts the exhausted-ladder card with the downgrade notice (%s, %i)', (language, retainedRounds, notice, advice) => {
+    i18nState.language = language;
+    try {
+      renderCard(makeError({
+        category: 'context_length', code: 'CONTEXT_LENGTH_EXCEEDED',
+        requestedTokens: 210_000, maxTokens: 200_000, retainedRounds,
+      }));
+      const text = screen.getByRole('alert').textContent ?? '';
+      expect(text.startsWith(notice)).toBe(true);
+      expect(text.indexOf(advice)).toBeGreaterThan(notice.length);
+    } finally {
+      i18nState.language = 'zh';
+    }
+  });
+
+  it.each([
+    ['zh', '对话长度超出模型上下文限制', '建议新开一个会话继续对话。'],
+    ['en', 'Conversation exceeds the model context limit', 'Start a new session to continue.'],
+  ] as const)('keeps the context-length card unchanged when no ladder ran (%s)', (language, title, advice) => {
+    i18nState.language = language;
+    try {
+      renderCard(makeError({
+        category: 'context_length', code: 'CONTEXT_LENGTH_EXCEEDED', requestedTokens: 210_000, maxTokens: 200_000,
+      }));
+      const text = screen.getByRole('alert').textContent ?? '';
+      expect(text.startsWith(title)).toBe(true);
+      expect(text).toContain(advice);
+    } finally {
+      i18nState.language = 'zh';
+    }
+  });
+
   it('shows localized image-limit guidance and avoids a guaranteed-failing retry', () => {
     renderCard(makeError({
       category: 'image_payload',

@@ -114,9 +114,9 @@ function formatResetTime(resetAt: string, locale: string): string | null {
   return formatDateTime(date, locale.startsWith('en') ? 'en' : 'zh');
 }
 
-/** 按 category 查 i18n 文案；context_length 的建议带 token 数模板，usage_limit 带窗口词与恢复时间。 */
+/** 按 category 查 i18n 文案；context_length 的建议带 token 数模板，自动降级后先报保留轮数，usage_limit 带窗口词与恢复时间。 */
 export function resolveAgentErrorCopy(
-  error: Pick<AgentErrorMetadata, 'category' | 'httpStatus' | 'requestedTokens' | 'maxTokens' | 'usageWindowText' | 'resetAt'> & { rawMessage?: string },
+  error: Pick<AgentErrorMetadata, 'category' | 'httpStatus' | 'requestedTokens' | 'maxTokens' | 'retainedRounds' | 'usageWindowText' | 'resetAt'> & { rawMessage?: string },
   t: Translations,
   locale = 'zh-CN',
 ): { title: string; suggestion: string } {
@@ -142,9 +142,11 @@ export function resolveAgentErrorCopy(
   if (error.category !== 'context_length') return copy;
   const requestedK = error.requestedTokens ? Math.round(error.requestedTokens / 1000) : '?';
   const maxK = error.maxTokens ? Math.round(error.maxTokens / 1000) : '?';
+  const context = t.agentError.categories.context_length;
+  const { retainedRounds } = error;
   return {
-    title: copy.title,
-    suggestion: copy.suggestion
+    title: retainedRounds === undefined ? context.title : interpolatePlural(context.shrunkTitle, retainedRounds),
+    suggestion: (retainedRounds === undefined ? context.suggestion : context.shrunkSuggestion)
       .replace('{requestedK}', String(requestedK))
       .replace('{maxK}', String(maxK)),
   };
