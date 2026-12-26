@@ -604,6 +604,104 @@ describe('ChatView send authentication', () => {
     }
   });
 
+  it.each([
+    ['different expert A', 'guest', { outcome: 'queued' as const, queuedInputId: 'q-1', code: 'RUN_SETTLED' as const, message: '', acceptedPreferredAgentId: 'expert-a' }],
+    ['missing acceptedPreferredAgentId', 'guest', { outcome: 'queued' as const, queuedInputId: 'q-1', code: 'RUN_SETTLED' as const, message: '' }],
+    ['null acceptedPreferredAgentId', 'guest', { outcome: 'queued' as const, queuedInputId: 'q-1', code: 'RUN_SETTLED' as const, message: '', acceptedPreferredAgentId: null }],
+    ['matching expert guest', 'owner', { outcome: 'queued' as const, queuedInputId: 'q-1', code: 'RUN_SETTLED' as const, message: '', acceptedPreferredAgentId: 'guest' }],
+  ])('ordinary send queued with %s leaves active expert as %s', async (_label, expectedActive, delivery) => {
+    const { useAppStore } = await vi.importActual<typeof import('../../../src/renderer/stores/appStore')>(
+      '../../../src/renderer/stores/appStore',
+    );
+    const store = useAppStore.getState();
+    const sessionId = 'session-1';
+    const options = { metadata: { expertThread: { roleId: 'owner', setAt: 42 } } };
+    store.syncActiveAgentForSession(sessionId, options);
+    store.setActiveAgentId('guest');
+    appState.activeAgentId = useAppStore.getState().activeAgentId;
+    appState.consumeNextExpert.mockImplementation(store.consumeNextExpert);
+    settingsInvokeMock.mockResolvedValue(configuredModel);
+    sendMessageMock.mockResolvedValueOnce(delivery);
+
+    try {
+      render(React.createElement(ChatView));
+      const input = screen.getByLabelText('chat-input-field');
+      fireEvent.change(input, { target: { value: prompt } });
+      fireEvent.submit(screen.getByTestId('chat-input'));
+
+      await waitFor(() => expect(sendMessageMock).toHaveBeenCalled());
+      await waitFor(() => expect(useAppStore.getState().activeAgentId).toBe(expectedActive));
+    } finally {
+      appState.activeAgentId = null;
+      appState.consumeNextExpert.mockReset();
+      store.clearActiveAgentForSession(sessionId);
+      store.syncActiveAgentForSession(null);
+    }
+  });
+
+  it.each([
+    ['different expert A', false, { outcome: 'queued' as const, queuedInputId: 'q-1', code: 'RUN_SETTLED' as const, message: '', acceptedPreferredAgentId: 'expert-a' }],
+    ['matching expert guest', true, { outcome: 'queued' as const, queuedInputId: 'q-1', code: 'RUN_SETTLED' as const, message: '', acceptedPreferredAgentId: 'guest' }],
+  ])('retry queued with %s clears guest: %s', async (_label, shouldClear, delivery) => {
+    const expertState = Object.assign(appState, {
+      activeAgentId: 'guest', activeAgentOwnerId: 'owner', activeAgentSessionKey: 'session-1',
+    });
+    sendMessageMock.mockResolvedValueOnce(delivery);
+    try {
+      render(React.createElement(ChatView));
+      const retry = registerMessageActions.mock.lastCall?.[0] as (content: string, context?: { clientMessageId?: string }) => void;
+      await act(async () => { retry(prompt, { clientMessageId: 'failed-message' }); });
+
+      if (shouldClear) expect(appState.consumeNextExpert).toHaveBeenCalledWith('session-1', 'guest');
+      else expect(appState.consumeNextExpert).not.toHaveBeenCalled();
+    } finally {
+      Object.assign(expertState, { activeAgentId: null, activeAgentOwnerId: undefined, activeAgentSessionKey: undefined });
+      appState.consumeNextExpert.mockReset();
+    }
+  });
+
+  it('late ordinary-send receipt for session-1 does not clear session-2 selection after switching', async () => {
+    const { useAppStore } = await vi.importActual<typeof import('../../../src/renderer/stores/appStore')>(
+      '../../../src/renderer/stores/appStore',
+    );
+    const store = useAppStore.getState();
+    const opts1 = { metadata: { expertThread: { roleId: 'owner-1', setAt: 42 } } };
+    const opts2 = { metadata: { expertThread: { roleId: 'owner-2', setAt: 43 } } };
+    store.syncActiveAgentForSession('session-1', opts1);
+    store.setActiveAgentId('guest');
+    appState.activeAgentId = 'guest';
+    appState.consumeNextExpert.mockImplementation(store.consumeNextExpert);
+    settingsInvokeMock.mockResolvedValue(configuredModel);
+
+    let resolveSend!: (value: unknown) => void;
+    sendMessageMock.mockImplementationOnce(() => new Promise((resolve) => { resolveSend = resolve; }));
+
+    try {
+      render(React.createElement(ChatView));
+      fireEvent.change(screen.getByLabelText('chat-input-field'), { target: { value: prompt } });
+      fireEvent.submit(screen.getByTestId('chat-input'));
+      await waitFor(() => expect(sendMessageMock).toHaveBeenCalled());
+
+      store.syncActiveAgentForSession('session-2', opts2);
+      store.setActiveAgentId('guest');
+
+      await act(async () => {
+        resolveSend({ outcome: 'queued', queuedInputId: 'q-late', code: 'RUN_SETTLED', message: '', acceptedPreferredAgentId: 'guest' });
+        await Promise.resolve();
+      });
+
+      expect(useAppStore.getState().activeAgentId).toBe('guest');
+      store.syncActiveAgentForSession('session-1', opts1);
+      expect(useAppStore.getState().activeAgentId).toBe('owner-1');
+    } finally {
+      appState.activeAgentId = null;
+      appState.consumeNextExpert.mockReset();
+      store.clearActiveAgentForSession('session-1');
+      store.clearActiveAgentForSession('session-2');
+      store.syncActiveAgentForSession(null);
+    }
+  });
+
   const managedModel = {
     models: {
       ...configuredModel.models,

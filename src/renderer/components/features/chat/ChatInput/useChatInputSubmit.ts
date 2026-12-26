@@ -33,7 +33,7 @@ import { loopClient } from '../../../../services/loopClient';
 import { flushPendingSessionPins } from '../../../../services/sessionPinQueue';
 import ipcService, { invoke, DomainInvokeError } from '../../../../services/ipcService';
 import { enqueueQueuedInput } from '../../../../services/queuedInputClient';
-import { consumeDeliveredNextExpert } from '../nextExpertDelivery';
+import { consumeDeliveredNextExpert, queuedRecordDelivery } from '../nextExpertDelivery';
 import { useComposerStore } from '../../../../stores/composerStore';
 import { shouldPreviewDivision, submitComposerTeam } from './submitComposerTeam';
 import { buildGoalNoticeMessage } from '../goalNotice';
@@ -836,15 +836,15 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
               content: next.envelope.content,
               attachments: next.envelope.attachments,
             });
-            consumeDeliveredNextExpert(currentSessionId, queuedEnvelope, 'queued');
+            consumeDeliveredNextExpert(currentSessionId, queuedEnvelope, queuedRecordDelivery(next));
             onQueuedInputChanged?.();
             return true;
           };
           const forkNewId = async (): Promise<boolean> => {
             try {
               const freshId = generateMessageId();
-              await enqueueQueuedInput(freshId, currentSessionId, queuedEnvelope);
-              consumeDeliveredNextExpert(currentSessionId, queuedEnvelope, 'queued');
+              const forked = await enqueueQueuedInput(freshId, currentSessionId, queuedEnvelope);
+              consumeDeliveredNextExpert(currentSessionId, queuedEnvelope, queuedRecordDelivery(forked));
               onQueuedInputChanged?.();
               return true;
             } catch {

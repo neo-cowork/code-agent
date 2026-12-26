@@ -124,6 +124,7 @@ describe('steerOrQueue', () => {
       queuedInputId: 'message-9',
       code: 'RUN_SETTLED',
       message: '这条先排上了，手头这轮做完就做',
+      acceptedPreferredAgentId: null,
     });
     expect(steer).toHaveBeenCalledWith(scaffolded, 'message-9', undefined, undefined, '改成蓝色', undefined);
     const enqueued = repository.enqueue.mock.calls.at(-1)![0] as { envelope: { content: string } };
@@ -155,6 +156,7 @@ describe('steerOrQueue', () => {
       queuedInputId: 'generated-message-id',
       code: 'RUN_SETTLED',
       message: '这条先排上了，手头这轮做完就做',
+      acceptedPreferredAgentId: null,
     });
 
     expect(repository.enqueue).toHaveBeenCalledOnce();
@@ -198,6 +200,7 @@ describe('steerOrQueue', () => {
       queuedInputId: 'caller-message-id',
       code: 'STEER_UNSUPPORTED',
       message: '这条先排上了，手头这轮做完就做',
+      acceptedPreferredAgentId: null,
     });
 
     expect(repository.enqueue).toHaveBeenCalledOnce();
@@ -247,6 +250,7 @@ describe('steerOrQueue', () => {
       queuedInputId: 'race-message',
       code: 'TURN_CHANGED',
       message: '这条先排上了，手头这轮做完就做',
+      acceptedPreferredAgentId: null,
     });
     expect(repository.enqueue).toHaveBeenCalledOnce();
     expect(enqueuedEnvelope(repository).context).toEqual({ runtimeInput: { mode: 'supplement' } });
@@ -263,6 +267,89 @@ describe('steerOrQueue', () => {
     )).rejects.toBe(error);
 
     expect(repository.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('reports the existing same-id record expert instead of the submitted expert when kept', async () => {
+    const existingEnvelope: ConversationEnvelope = {
+      content: 'Review this clause',
+      clientMessageId: 'same-id-1',
+      sessionId: 'session-1',
+      context: { preferredAgentId: 'expert-a' },
+    };
+    const repository = {
+      enqueue: vi.fn(),
+      getById: vi.fn().mockReturnValue({
+        id: 'same-id-1',
+        envelopeJson: JSON.stringify(existingEnvelope),
+        status: 'queued' as const,
+      }),
+    };
+
+    const outcome = await steerOrQueue(
+      { steer: vi.fn().mockRejectedValue(new SteerRejectedError('TURN_CHANGED')) },
+      {
+        sessionId: 'session-1',
+        content: 'Review this clause',
+        clientMessageId: 'same-id-1',
+        context: { preferredAgentId: 'expert-b' },
+      },
+      repository,
+    );
+
+    expect(outcome).toEqual({
+      outcome: 'queued',
+      queuedInputId: 'same-id-1',
+      code: 'TURN_CHANGED',
+      message: '这条先排上了，手头这轮做完就做',
+      acceptedPreferredAgentId: 'expert-a',
+    });
+    expect(repository.enqueue).not.toHaveBeenCalled();
+  });
+
+  it('reports the submitted expert when no existing same-id record exists (web context & desktop metadata)', async () => {
+    const webRepository = {
+      enqueue: vi.fn(),
+      getById: vi.fn().mockReturnValue(null),
+    };
+    const webOutcome = await steerOrQueue(
+      { steer: vi.fn().mockRejectedValue(new SteerRejectedError('RUN_SETTLED')) },
+      {
+        sessionId: 'session-1',
+        content: 'New question',
+        clientMessageId: 'fresh-web-id',
+        context: { preferredAgentId: 'expert-b' },
+      },
+      webRepository,
+    );
+    expect(webOutcome).toEqual({
+      outcome: 'queued',
+      queuedInputId: 'fresh-web-id',
+      code: 'RUN_SETTLED',
+      message: '这条先排上了，手头这轮做完就做',
+      acceptedPreferredAgentId: 'expert-b',
+    });
+
+    const desktopRepository = {
+      enqueue: vi.fn(),
+      getById: vi.fn().mockReturnValue(null),
+    };
+    const desktopOutcome = await steerOrQueue(
+      { steer: vi.fn().mockRejectedValue(new SteerRejectedError('RUN_SETTLED')) },
+      {
+        sessionId: 'session-1',
+        content: 'New question',
+        clientMessageId: 'fresh-desktop-id',
+        metadata: { workbench: { preferredAgentId: 'expert-b' } },
+      },
+      desktopRepository,
+    );
+    expect(desktopOutcome).toEqual({
+      outcome: 'queued',
+      queuedInputId: 'fresh-desktop-id',
+      code: 'RUN_SETTLED',
+      message: '这条先排上了，手头这轮做完就做',
+      acceptedPreferredAgentId: 'expert-b',
+    });
   });
 });
 

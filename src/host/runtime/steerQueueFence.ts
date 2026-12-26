@@ -149,6 +149,16 @@ function buildQueuedSteerEnvelope(
   };
 }
 
+function readEnvelopePreferredAgentId(envelope: unknown): string | null {
+  if (!envelope || typeof envelope !== 'object') return null;
+  const context = (envelope as { context?: unknown }).context;
+  if (!context || typeof context !== 'object') return null;
+  const agentId = (context as { preferredAgentId?: unknown }).preferredAgentId;
+  if (typeof agentId !== 'string') return null;
+  const trimmed = agentId.trim();
+  return trimmed.length > 0 ? trimmed : null;
+}
+
 export async function steerOrQueue(
   target: SteerAttemptTarget,
   input: SteerOrQueueInput,
@@ -187,6 +197,7 @@ export async function steerOrQueue(
       queuedInputId: accepted.id,
       code,
       message: '这条先排上了，手头这轮做完就做',
+      acceptedPreferredAgentId: readEnvelopePreferredAgentId(accepted.envelope),
     };
   }
 }
