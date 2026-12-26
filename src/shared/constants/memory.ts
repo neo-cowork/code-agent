@@ -203,6 +203,7 @@ export const BUILTIN_MAINTENANCE_JOB_TAGS = {
 export const ROLE_ASSETS = {
   /** 角色资产根目录名（相对 getUserConfigDir()）：~/.code-agent/roles/ */
   ROLES_DIR: 'roles',
+  MATERIALS_SUBDIR: 'materials',
   /** 项目记忆根目录名（相对 getUserConfigDir()）：~/.code-agent/projects/（P0-2 项目空间落地前的过渡 key） */
   PROJECTS_DIR: 'projects',
   /** 角色/项目记忆正文子目录名 */

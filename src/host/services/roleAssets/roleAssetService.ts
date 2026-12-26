@@ -506,6 +506,7 @@ export async function buildRoleContextBlock(roleId: string, workspacePath?: stri
     '',
     '使用规则：',
     '- 索引中的记忆条目，需要详细内容时用 MemoryRead 工具读取（scope 参数填 "role" 或 "project"，filename 填索引中的文件名）。',
+    '- 用户提到背景资料时，使用 MemoryRead（scope: "materials"，filename: "index"）查找本角色的资料，再按条目 ID 读取。',
     '- 与当前任务相关的记忆应优先读取并运用，不要重复踩已记录过的坑。',
     '- 工作中发现"下次还有用"的知识，可用 MemoryWrite 工具（带 scope 参数）即时写入。',
     '</role_assets>',

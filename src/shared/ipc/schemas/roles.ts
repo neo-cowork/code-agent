@@ -12,8 +12,10 @@ import { channelSchema } from './core';
 const RolesDomainRequestSchema = z.object({
   action: z.enum([
     'addBinding',
+    'addMaterial',
     'confirmDraft',
     'deleteMemory',
+    'deleteMaterial',
     'deleteRole',
     'detail',
     'exportMemories',
@@ -26,6 +28,7 @@ const RolesDomainRequestSchema = z.object({
     'listBoundCronJobs',
     'listDeletedRoles',
     'listDrafts',
+    'listMaterials',
     'rejectDraft',
     'removeBinding',
     'restoreDeletedRole',

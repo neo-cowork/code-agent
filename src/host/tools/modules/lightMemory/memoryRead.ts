@@ -25,8 +25,9 @@ import { parseMemoryFileStatus } from '../../../lightMemory/lightMemoryIpc';
 import { formatMemoryAgeLine } from '../../../memory/memoryAge';
 import { recordMemoryReadUsage } from '../../../memory/memoryUsageWriteback';
 import { createFileArtifact } from '../../artifacts/artifactMeta';
-import { guardSensitiveTextAsync } from '../../../security/sensitiveDataGuard';
+import { guardSensitiveText, guardSensitiveTextAsync } from '../../../security/sensitiveDataGuard';
 import { getRoleMemoriesDir, getProjectMemoriesDir } from '../../../services/roleAssets/roleAssetPaths';
+import { listRoleMaterials, readRoleMaterial } from '../../../services/roleAssets/roleMaterials';
 import type { MemoryEntryStatus } from '../../../../shared/contract/memory';
 
 // Schema lives in memoryRead.schema.ts (P0-7 single source of truth)
@@ -105,6 +106,33 @@ class MemoryReadHandler implements ToolHandler<Record<string, unknown>, string> 
 
     if (typeof filename !== 'string' || !filename) {
       return { ok: false, error: 'filename is required', code: 'INVALID_ARGS' };
+    }
+
+    if (args.scope === 'materials') {
+      const roleId = ctx.subagent?.agentRole;
+      if (!roleId) return { ok: false, error: 'Materials require a persistent role.', code: 'PERMISSION_DENIED' };
+      const permit = await canUseTool(schema.name, args);
+      if (!permit.allow) return { ok: false, error: 'Permission denied.', code: 'PERMISSION_DENIED' };
+      if (ctx.abortSignal.aborted) return { ok: false, error: 'aborted', code: 'ABORTED' };
+      try {
+        if (filename === 'index') {
+          const materials = await listRoleMaterials(roleId);
+          return {
+            ok: true,
+            output: JSON.stringify(materials.map((item) => ({
+              ...item,
+              title: guardSensitiveText(item.title, { surface: 'memory', mode: 'model-context' }),
+            }))),
+          };
+        }
+        const content = await readRoleMaterial(roleId, filename, ctx.abortSignal);
+        const output = await guardSensitiveTextAsync(content, {
+          surface: 'memory', mode: 'model-context', maxLength: 50_000,
+        });
+        return { ok: true, output };
+      } catch {
+        return { ok: false, error: 'Role material unavailable.', code: 'ROLE_MATERIAL_UNAVAILABLE' };
+      }
     }
 
     if (!filename.endsWith('.md')) {

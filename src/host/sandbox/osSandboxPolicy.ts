@@ -23,6 +23,7 @@ export interface OsSandboxDecisionInput {
   unattended: boolean;
   writeFence: boolean;
   evalRealRoot: boolean;
+  privateRoleMaterials?: boolean;
   multiRoot: boolean;
   sandboxAvailable: boolean;
   sandboxEnabled?: boolean;
@@ -149,7 +150,7 @@ export function resolveOsSandboxDecision(input: OsSandboxDecisionInput): OsSandb
   // 不可用降级带标记、可走例外；否则 Windows / 无 bwrap Linux 上一直在用的
   // cron 与 bypass 会话会被默认硬失败打死（PR #1789 claude 复审 Important；
   // 与 R1 多根同一条理由，适用面一致）。
-  const strictRequired = input.evalRealRoot
+  const strictRequired = input.evalRealRoot || input.privateRoleMaterials
     || ((input.unattended || input.permissionMode === 'bypassPermissions' || input.multiRoot)
       && explicitOptIn);
   const wraps = strictRequired || rollout
