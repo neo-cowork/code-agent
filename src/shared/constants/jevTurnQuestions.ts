@@ -8,6 +8,12 @@ function question(instructions: string): JevQuestionSpec {
 }
 
 export const CHAT_QUESTIONS = {
+  slides: question('Does the user request producing, designing or revising presentation slides now? Exclude previews, extracting information, and merely naming a file or another task.'),
+  video: question('Is a video deliverable to be created or edited now? Exclude viewing videos, meetings and video calls.'),
+  image: question('Is an image deliverable to be drawn, generated or edited now? Exclude screenshots, existing images to describe and image references.'),
+  workbook: question('Is the user asking to open, explain, modify or run a macro in an existing Excel workbook itself? Not a new spreadsheet, CSV file, inline table or transforming data into slides.'),
+  englishFile: question('Does the current request in English explicitly ask for creation of a deliverable file on disk? Exclude inline text, sample paths, non-English requests and refusals.'),
+  newTopic: question('Does the user explicitly break off the previous subject and ask to discuss a different topic? A correction to a time or another parameter is not a change of subject.'),
   roleDesign: question('Is this turn solely about creating or defining an assistant role, with any tasks described being duties of that role and not requests to perform those tasks now?'),
   oneReminder: question('Is the only requested personal organizer action setting a single reminder? A reminder to call someone at a time is not a calendar event. Exclude requests for both calendar and reminders.'),
   schedule: question('Is the assistant asked to set up or manage scheduled Neo automation or a recurring reminder? Replying with supplied text alone is NO. Exclude one-off personal reminders, calendar events, role descriptions, examples, and explicitly declined scheduling.'),
@@ -28,4 +34,14 @@ export const CLOSING_QUESTIONS = {
 
 export const RESULT_QUESTIONS = {
   unfinished: question('Does this worker report that the requested task as a whole is still unfinished, failed or blocked now? Exclude resolved errors, examples, historical issues, optional next steps and discussing failure statistics.'),
+};
+
+// Discovery hints for attended goal runs. None of these are execution grants.
+export const PRELOAD_QUESTIONS = {
+  desktop: question('Does the user ask to operate the local desktop or inspect the current screen, foreground app or live meeting? Exclude file names and documentation.'),
+  browser: question('Does the user request interactive browser actions on a page, beyond merely fetching or reading a URL?'),
+  scripted: question('Does this request call for building or running a programmatic workflow, not merely writing code or discussing a workflow?'),
+  orchestrate: question('Does the user request multi-agent coordination or orchestration of a workflow now? Exclude descriptions and examples.'),
+  mcp: question('Is the user asking to configure, manage or inspect MCP servers now?'),
+  meetings: question('Does the user want to retrieve records from a past meeting? Exclude a live meeting or writing minutes from supplied text.'),
 };

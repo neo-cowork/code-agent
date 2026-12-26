@@ -1,3 +1,4 @@
+import type { GoalHints } from './goalToolHints';
 import { hasFolderPdf } from '../../messageHandling/folderPdf';
 import { resolveAgent } from '../../agentRegistry';
 import { resolveTurnToolFace } from '../turnToolFace';
@@ -79,6 +80,7 @@ function getLatestUserMessage(runtime: RuntimeForDeferredToolPreload) {
 
 export function getDeferredToolsToPreloadForTurn(
   runtime: RuntimeForDeferredToolPreload,
+  hints?: GoalHints,
 ): string[] {
   if (!runtime.enableToolDeferredLoading) {
     return [];
@@ -114,8 +116,7 @@ export function getDeferredToolsToPreloadForTurn(
 
   if (
     intent?.browserSessionMode === 'desktop' ||
-    COMPUTER_INTENT_RE.test(userText) ||
-    MEETING_DESKTOP_CONTEXT_RE.test(userText)
+    (hints?.desktop ?? (COMPUTER_INTENT_RE.test(userText) || MEETING_DESKTOP_CONTEXT_RE.test(userText)))
   ) {
     tools.add(desktopIntentToolName());
   }
@@ -123,17 +124,17 @@ export function getDeferredToolsToPreloadForTurn(
   if (intent?.browserSessionMode === 'managed' && intent.allowBrowserAutomation !== false) {
     tools.add('Browser');
     tools.add('computer_use');
-  } else if (intent?.allowBrowserAutomation !== false && BROWSER_INTERACTIVE_INTENT_RE.test(userText)) {
+  } else if (intent?.allowBrowserAutomation !== false && (hints?.browser ?? BROWSER_INTERACTIVE_INTENT_RE.test(userText))) {
     tools.add('Browser');
   }
 
-  if (DYNAMIC_WORKFLOW_INTENT_RE.test(userText)) {
+  if ((hints?.scripted ?? DYNAMIC_WORKFLOW_INTENT_RE.test(userText))) {
     tools.add('workflow');
-  } else if (WORKFLOW_ORCHESTRATE_INTENT_RE.test(userText)) {
+  } else if ((hints?.orchestrate ?? WORKFLOW_ORCHESTRATE_INTENT_RE.test(userText))) {
     tools.add('workflow_orchestrate');
   }
 
-  if (MCP_MANAGEMENT_INTENT_RE.test(userText)) {
+  if ((hints?.mcp ?? MCP_MANAGEMENT_INTENT_RE.test(userText))) {
     tools.add('MCPUnified');
   }
 
@@ -141,7 +142,7 @@ export function getDeferredToolsToPreloadForTurn(
     tools.add('spawn_agent');
   }
 
-  if (MEETING_RECORDS_INTENT_RE.test(userText)) {
+  if ((hints?.meetings ?? MEETING_RECORDS_INTENT_RE.test(userText))) {
     tools.add('meeting_records');
   }
 
@@ -242,8 +243,9 @@ export function getDeferredToolsToPreloadForTurn(
 
 export function preloadDeferredToolsForTurn(
   runtime: RuntimeForDeferredToolPreload,
+  hints?: GoalHints,
 ): string[] {
-  const toolNames = getDeferredToolsToPreloadForTurn(runtime);
+  const toolNames = getDeferredToolsToPreloadForTurn(runtime, hints);
   if (toolNames.length === 0) {
     return [];
   }

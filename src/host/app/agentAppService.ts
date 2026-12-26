@@ -1120,9 +1120,7 @@ export class AgentAppServiceImpl implements AgentApplicationService {
         resolveForegroundImageTurn(resolvedSessionId, envelope.attachments, workbenchOptions?.modelSpec),
         history.findLast(message => message.role === 'assistant' && !message.isMeta && message.visibility !== 'rewound')?.metadata?.stoppedByStepLimit === true,
         history,
-        undefined,
-        envelope.context?.memoryTainted || envelope.context?.mcpAppSource
-          ? undefined : await judgeChatTurn(envelope.content, history),
+        // Interrupt first. Do not delay stopping a running tool for a remote hint.
       )
       : workbenchOptions && { ...workbenchOptions, foregroundAutoMcpServerIds: undefined };
     const turnRoleId = envelope.context?.preferredAgentId ?? options?.agentOverrideId ?? undefined;

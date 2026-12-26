@@ -24,9 +24,9 @@ const logger = createLogger('ContextAssembly');
 export interface NativeConnectorIntentInput {
   /** 本轮用户输入（最新一条 user 消息或前台 prompt 原文）。 */
   userText: string;
-  signals?: Partial<Record<NativeConnectorIntentId, boolean>>;
+  signals?: Partial<Record<NativeConnectorIntentId | 'newTopic', boolean>>;
   /** Attended session history before this user message; never an authorization grant. */
-  priorMessages?: readonly Pick<Message, 'role' | 'content' | 'isMeta' | 'visibility' | 'source'>[];
+  priorMessages?: readonly Pick<Message, 'role' | 'content' | 'isMeta' | 'visibility' | 'source' | 'metadata'>[];
   /**
    * 用户本轮手选的连接器（web 工作台 toolScope.allowedConnectorIds）。
    * 非空 = 显式收窄：不在其中的连接器不追加。文字前台无手选时传 undefined。
@@ -72,6 +72,7 @@ function connectorIntent(input: NativeConnectorIntentInput): string[] {
   for (let index = history.length - 1; index >= 0; index--) {
     const message = history[index];
     if (message.role !== 'user' || message.isMeta || message.visibility === 'rewound'
+      || message.metadata?.relayedInput || message.metadata?.automation || message.metadata?.memoryTainted
       || (message.source && message.source !== 'user')) continue;
     const prior = explicitConnectorIntent(message.content);
     if (prior.length) return prior.length === 1 ? prior : [];
@@ -88,8 +89,11 @@ function connectorIntent(input: NativeConnectorIntentInput): string[] {
  */
 export function getNativeConnectorToolNamesForIntent(input: NativeConnectorIntentInput): string[] {
   const ids: NativeConnectorIntentId[] = ['reminders', 'mail', 'calendar'];
-  const fallback = ids.every(id => input.signals?.[id] !== undefined) ? [] : connectorIntent(input);
-  const matched = input.signals
+  const fallback = input.signals?.newTopic ? explicitConnectorIntent(input.userText) : connectorIntent(input);
+  // A correction can refer back past several acknowledgements. A classifier
+  // with a shorter context must not substitute a different target or veto it.
+  const inherited = fallback.length && !explicitConnectorIntent(input.userText).length;
+  const matched = input.signals && !inherited
     ? ids.filter(id => input.signals?.[id] ?? fallback.includes(id))
     : fallback;
   if (matched.length === 0) return [];

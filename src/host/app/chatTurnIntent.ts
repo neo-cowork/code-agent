@@ -13,7 +13,8 @@ export async function judgeChatTurn(
   if (prompt.trimStart().startsWith('/') || isBackgroundWakeMessage({ content: prompt })) return {};
   const current = extractUserRequest(prompt).trim();
   const prior = history?.findLast(m => m.role === 'user' && !m.isMeta && m.visibility !== 'rewound');
-  const previous = prior && (!prior.source || prior.source === 'user') && !isBackgroundWakeMessage(prior)
+  const previous = prior && !prior.metadata?.relayedInput && !prior.metadata?.automation && !prior.metadata?.memoryTainted
+    && (!prior.source || prior.source === 'user') && !isBackgroundWakeMessage(prior)
     ? extractUserRequest(prior.content).trim() : undefined;
   const result = await readTurnSignals('user', current, CHAT_QUESTIONS, call, previous);
   if (result.roleDesign) {
