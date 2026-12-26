@@ -11,7 +11,7 @@
 
 import type BetterSqlite3 from 'better-sqlite3';
 import * as fs from 'node:fs/promises';
-import type { Stats } from 'node:fs';
+import { realpathSync, type Stats } from 'node:fs';
 import * as path from 'node:path';
 import type { Message } from '../../../shared/contract';
 import {
@@ -31,6 +31,7 @@ import { IPC_CHANNELS } from '../../../shared/ipc';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { isPlannedSessionWorkDirectory } from '../../config/sessionWorkDirectory';
 import { broadcastToRenderer } from '../../platform';
+import { canonicalizeWorkspacePath } from '../../runtime/workspaceScope';
 import type { RunRegistry } from '../../runtime/runRegistry';
 import {
   CloudRunRetentionRepository,
@@ -98,6 +99,17 @@ async function defaultSaveNoticeMessage(sessionId: string, message: Message): Pr
     broadcastToRenderer(IPC_CHANNELS.SESSION_AUTOMATION_MESSAGE, { sessionId, message });
   } catch {
     // Persisted notices appear when the conversation is opened.
+  }
+}
+
+// Resolve existing paths before lexical normalization (a link may precede "..").
+// Lazy sessions can reserve a directory whose final components don't exist yet.
+function canonicalDirectory(dir: string): string {
+  try {
+    return realpathSync.native(dir);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== 'ENOENT') throw error;
+    return canonicalizeWorkspacePath(dir);
   }
 }
 
@@ -259,7 +271,9 @@ export class CloudRunRetentionSweep {
         }
       }
 
-      const { basis, validFirstNoticeAt, validFinalNoticeAt } = this.computeClockState(candidate);
+      const clockState = this.computeClockState(candidate);
+      if (!clockState) continue;
+      const { basis, validFirstNoticeAt, validFinalNoticeAt } = clockState;
 
       if (validFirstNoticeAt === null) {
         if (candidate.exportAvailable !== 1) {
@@ -346,17 +360,24 @@ export class CloudRunRetentionSweep {
     basis: number;
     validFirstNoticeAt: number | null;
     validFinalNoticeAt: number | null;
-  } {
+  } | null {
     let basis = candidate.terminalAt;
     const session = this.repository.getSessionRetentionContext(candidate.sessionId);
     if (
       session.exists
       && session.workingDirectory
-      && path.resolve(session.workingDirectory) === path.resolve(candidate.workspacePath)
       && session.lastUserMessageAt !== null
       && session.lastUserMessageAt > basis
     ) {
-      basis = session.lastUserMessageAt;
+      try {
+        if (path.resolve(session.workingDirectory) === path.resolve(candidate.workspacePath)
+          || canonicalDirectory(session.workingDirectory) === canonicalDirectory(candidate.workspacePath)) {
+          basis = session.lastUserMessageAt;
+        }
+      } catch {
+        this.logDecision(candidate.runId, 'session_directory_unresolved');
+        return null;
+      }
     }
 
     const validFirstNoticeAt = candidate.retentionNoticeAt !== null && candidate.retentionNoticeAt >= basis
@@ -481,7 +502,9 @@ export class CloudRunRetentionSweep {
       return 'skipped';
     }
 
-    const { validFirstNoticeAt, validFinalNoticeAt } = this.computeClockState(fresh);
+    const clockState = this.computeClockState(fresh);
+    if (!clockState) return 'skipped';
+    const { validFirstNoticeAt, validFinalNoticeAt } = clockState;
     if (validFirstNoticeAt === null || validFinalNoticeAt === null) {
       this.logDecision(fresh.runId, 'notices_not_valid');
       return 'skipped';
@@ -498,6 +521,11 @@ export class CloudRunRetentionSweep {
       return 'skipped';
     }
 
+    if ('error' in inspection) {
+      await this.handleCleanupFailure(fresh, inspection.error, now);
+      return 'failed';
+    }
+
     let otherSessionDirs: string[];
     try {
       otherSessionDirs = this.listOtherSessionWorkingDirectories(fresh.sessionId);
@@ -508,17 +536,21 @@ export class CloudRunRetentionSweep {
       return 'skipped';
     }
 
-    if (otherSessionDirs.some((dir) => isSamePathOrInside(targetPath, dir))) {
-      this.logDecision(fresh.runId, 'used_by_other_session');
+    try {
+      // Keep lexical reservations too, including links inside the tree pointing out.
+      const canonicalTarget = otherSessionDirs.length ? canonicalDirectory(targetPath) : null;
+      if (canonicalTarget && otherSessionDirs.some((dir) =>
+        isSamePathOrInside(targetPath, dir) || isSamePathOrInside(canonicalTarget, canonicalDirectory(dir)))) {
+        this.logDecision(fresh.runId, 'used_by_other_session');
+        return 'skipped';
+      }
+    } catch {
+      this.logDecision(fresh.runId, 'ownership_directory_unresolved');
       return 'skipped';
     }
 
     const cleanedBy: CloudRunCleanedBy = fresh.workspaceStatus === 'cleanup_failed' ? 'retry' : 'retention';
 
-    if ('error' in inspection) {
-      await this.handleCleanupFailure(fresh, inspection.error, now);
-      return 'failed';
-    }
     if ('missing' in inspection) {
       const hadInFlightRemoval = fresh.workspaceStatus === 'active'
         ? fresh.lastCleanupAttemptAt !== null

@@ -667,6 +667,41 @@ describe('CloudRunRetentionSweep', () => {
   });
 
   describe('⑤ Only registered run folders are deleted', () => {
+    it.each(['exact', 'child', 'planned', 'loop', 'owner'])(
+      'I1 protects a workspace alias (%s)', async (kind) => {
+        const ledger = makeLedger();
+        const dir = await createPlannedFolder('alias');
+        const alias = path.join(tmpRoot, 'alias');
+        await fs.symlink(kind === 'loop' ? alias : dir, alias);
+        if (kind === 'child') await fs.mkdir(path.join(dir, 'child'));
+        insertSession('owner', kind === 'owner' ? alias : dir);
+        const id = seedRun(ledger, {
+          sessionId: 'owner', folderPath: dir, finalState: 'succeeded',
+          exportAvailable: 1, firstNoticeAt: now, finalNoticeAt: now + 6 * DAY_MS,
+        });
+        now += 8 * DAY_MS;
+        if (kind === 'owner') {
+          insertUserMessage('owner', 'continue', now - HOUR_MS);
+        } else {
+          insertSession('fork', kind === 'child' || kind === 'planned' ? path.join(alias, kind) : alias);
+        }
+
+        const result = await makeSweep().tick();
+        expect(result.firstNoticesSent).toBe(kind === 'owner' ? 1 : 0);
+        expect(result.cleaned).toBe(0);
+        expect(ledger.getRun(id)?.workspaceStatus).toBe('active');
+        expect(await fs.readFile(path.join(dir, 'report.txt'), 'utf8')).toBe('content-alias');
+        if (kind === 'owner') {
+          expect(ledger.getRun(id)?.retentionNoticeAt).toBe(now);
+        } else {
+          // An unrelated planned directory must not prevent cleanup indefinitely.
+          db.prepare('UPDATE sessions SET working_directory = ? WHERE id = ?')
+            .run(path.join(tmpRoot, 'unrelated'), 'fork');
+          expect((await makeSweep().tick()).cleaned).toBe(1);
+        }
+      },
+    );
+
     it.each(['live', 'fork', 'export', 'session', 'notice', 'transition'])(
       'rechecks %s after directory inspection on retry', async (change) => {
         const ledger = makeLedger();
