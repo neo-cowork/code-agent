@@ -27,7 +27,8 @@ import { getDisplaySessionTitle } from '../../../../utils/sessionPresentation';
 import { getSessionTitlePlaceholder } from '../../../../utils/sessionTitlePlaceholder';
 import { CronCloudCreateNotice } from '../../cron/CronCloudCreateNotice';
 import { useScheduleEstimateHistory } from '../../cron/useScheduleEstimateHistory';
-import { buildScheduleConfirmRows } from './scheduleConfirm';
+import { getArtifactRefreshMetadata } from '@shared/artifactStandingRefresh';
+import { buildScheduleConfirmRows, getScheduleArtifactCadence } from './scheduleConfirm';
 import { SchedulePlannedActions } from './SchedulePlannedActions';
 import { ScheduleConfirmConnectorPrecheck } from './ScheduleConfirmConnectorPrecheck';
 
@@ -313,6 +314,7 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
     });
   };
 
+  const artifactRefresh = getArtifactRefreshMetadata(draft.input.metadata);
   const [editingWhen, setEditingWhen] = useState(false);
   const [whenEdit, setWhenEdit] = useState<WhenEditState>(() => initialWhenEditState(draft.input.schedule));
   const [editingNotify, setEditingNotify] = useState(false);
@@ -325,8 +327,8 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
     { value: 'weekdays', label: labels.freqWeekdays },
     { value: 'weekly', label: labels.freqWeekly },
     { value: 'hourly', label: labels.freqHourly },
-    { value: 'once', label: labels.freqOnce },
-  ], [labels]);
+    ...(artifactRefresh ? [] : [{ value: 'once', label: labels.freqOnce }]),
+  ], [artifactRefresh, labels]);
   const weekdayOptions = useMemo(
     () => labels.weekdays.map((name, index) => ({ value: String(index), label: name })),
     [labels],
@@ -339,11 +341,16 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
 
   const applyWhenEdit = () => {
     if (!compiledWhen || !onDraftChange) return;
+    const cadence = artifactRefresh && getScheduleArtifactCadence(compiledWhen);
+    if (artifactRefresh && !cadence) return;
+    const metadata = artifactRefresh && cadence
+      ? { ...draft.input.metadata, artifactRefresh: { ...artifactRefresh, cadence } }
+      : draft.input.metadata;
     // 时间真的变了：模型写的 what 句可能还带着旧间隔，清掉让 What 行走兜底链；notifyWhen 是通知门规则，保留。
     const scheduleChanged = stableJson(compiledWhen) !== stableJson(draft.input.schedule);
     onDraftChange({
       ...draft,
-      input: { ...draft.input, schedule: compiledWhen, scheduleType: compiledWhen.type },
+      input: { ...draft.input, schedule: compiledWhen, scheduleType: compiledWhen.type, ...(metadata && { metadata }) },
       ...(scheduleChanged && draft.restatement
         ? { restatement: { what: '', notifyWhen: draft.restatement.notifyWhen } }
         : {}),
@@ -370,7 +377,7 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
     const value = row?.value ?? '';
     return (
       <>
-        <span className="flex-1 min-w-0 text-[11px] leading-relaxed text-zinc-200">
+        <span className="flex-1 min-w-0 break-words text-[11px] leading-relaxed text-zinc-200">
           {value}
           {row?.hint && <span className="block text-badge-warning">{row.hint}</span>}
         </span>
@@ -448,6 +455,7 @@ export const ScheduleConfirmCard: React.FC<ScheduleConfirmCardProps> = ({
         {onDraftChange && draft.input.schedule.type !== 'event' && <label className="block space-y-1 text-xs">
           <span>{cc.executionLocationTitle}</span>
           <Select
+            disabled={Boolean(artifactRefresh)}
             value={draft.input.runsOn ?? 'local'}
             options={[{ value: 'local', label: cc.locationLocal }, { value: 'cloud', label: cc.locationCloud }]}
             onChange={(event) => onDraftChange({ ...draft, creationErrorCode: undefined, input: { ...draft.input, runsOn: event.target.value === 'cloud' ? 'cloud' : 'local' } })}

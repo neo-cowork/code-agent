@@ -350,6 +350,7 @@ export function useChatInputSubmit(params: UseChatInputSubmitParams) {
         ...input,
         action,
         metadata: {
+          ...input.metadata,
           ...(currentSessionId ? { sourceSessionId: currentSessionId } : {}),
           createdVia: 'slash_schedule',
           originalDescription: pending.description,

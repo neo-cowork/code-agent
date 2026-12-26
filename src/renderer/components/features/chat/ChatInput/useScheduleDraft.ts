@@ -4,7 +4,7 @@ import type { ScheduleDraftRef } from '@shared/ipc/schemas/cron';
 import { cronClient, type CreateCronJobInput } from '../../../../services/cronClient';
 import { toast } from '../../../../hooks/useToast';
 import { useI18n } from '../../../../hooks/useI18n';
-import { normalizeScheduleDraft } from './scheduleConfirm';
+import { bindScheduleArtifact, normalizeScheduleDraft } from './scheduleConfirm';
 import type { EventScheduleDisplayNames } from '../../cron/types';
 
 export interface ScheduleRestatement {
@@ -45,11 +45,16 @@ export function buildPendingScheduleDraft(
   sourceSessionId: string | null,
   handoffPrompt?: string,
   trackChanges?: boolean,
+  targetArtifactPath?: string,
 ): PendingScheduleDraft | null {
   const normalized = normalizeScheduleDraft(raw, trackChanges);
   if (!normalized) return null;
+  const input = targetArtifactPath
+    ? bindScheduleArtifact(normalized.input, targetArtifactPath, description, sourceSessionId)
+    : normalized.input;
+  if (!input) return null;
   return {
-    input: normalized.input,
+    input,
     restatement: normalized.restatement,
     description,
     handoffPrompt: handoffPrompt?.trim() || undefined,

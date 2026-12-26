@@ -179,3 +179,44 @@ for (const viewport of [{ width: 1440, height: 900 }, { width: 1200, height: 800
     }
   }
 }
+
+for (const language of ['zh', 'en'] as const) {
+  test(`${language}: chat draft shows the exact refresh target and confirms the binding`, async ({ page }) => {
+    const copy = COPY[language];
+    const caption = (language === 'zh' ? scheduleConfirmZh : scheduleConfirmEn).scheduleConfirm.targetArtifact;
+    const targetArtifactPath = '/workspace/reports/tracker.md';
+    const description = language === 'zh'
+      ? '每天早上 08:00 更新 reports/tracker.md'
+      : 'Update reports/tracker.md every morning at 08:00';
+    const schedule = { type: 'cron', expression: '0 8 * * *' };
+    await useLanguage(page, language);
+    await waitForAppReady(page);
+    await page.getByRole('button', { name: copy.newTask, exact: true }).click();
+    await expect(page.locator('[data-chat-input]')).toBeVisible();
+
+    await page.route('**/api/domain/cron/getScheduleDraftRequest', (route) => {
+      const { sessionId } = route.request().postDataJSON().payload;
+      return route.fulfill({ json: { success: true, data: {
+        state: 'prepared', sessionId, requestId: 'refresh-request', description, targetArtifactPath,
+        draft: { ...copy.draft, schedule },
+      } } });
+    });
+    await page.route('**/api/domain/cron/ackScheduleDraft', (route) =>
+      route.fulfill({ json: { success: true, data: true } }));
+    await page.route('**/api/domain/cron/createJob', (route) =>
+      route.fulfill({ json: { success: true, data: { id: 'refresh-job', name: 'Tracker refresh' } } }));
+    await page.evaluate(() => window.dispatchEvent(new Event('focus')));
+
+    const card = page.locator('[data-schedule-confirm]');
+    const row = card.locator('[data-schedule-row="targetArtifact"]');
+    await expect(row).toContainText(caption);
+    await expect(row).toContainText(targetArtifactPath);
+    const created = page.waitForRequest('**/api/domain/cron/createJob');
+    await card.locator('[data-schedule-confirm-submit]').click();
+    expect((await created).postDataJSON().payload).toMatchObject({
+      schedule,
+      scheduleDraftRequest: { requestId: 'refresh-request' },
+      metadata: { artifactRefresh: { path: targetArtifactPath, instruction: description, cadence: 'daily' } },
+    });
+  });
+}

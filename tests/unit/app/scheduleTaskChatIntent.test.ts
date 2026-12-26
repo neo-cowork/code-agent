@@ -14,6 +14,9 @@ vi.mock('../../../src/host/services/core/configService', async (importOriginal) 
 });
 
 const positives = [
+  'Update reports/tracker.md every morning at 08:00',
+  '每天早上 08:00 更新 reports/tracker.md',
+
   'create a scheduled task: every day at 9am turn yesterday’s sales sheet into a one-page summary',
   '每周五下午5点帮我把本周的会议纪要汇总成周报，建成定时任务',
   'schedule a one-time task for tomorrow 8am to export last month’s invoices',
