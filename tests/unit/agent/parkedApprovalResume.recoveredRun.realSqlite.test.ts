@@ -38,6 +38,9 @@ import type { DurableRecoveryDispatchResult } from '../../../src/host/runtime/du
 import { createDurableRecoveryRuntime } from '../../../src/host/runtime/durableRecoveryRuntime';
 import type { NativeRecoveryDescriptor } from '../../../src/host/runtime/nativeRecoveryHost';
 import { RunRegistry } from '../../../src/host/runtime/runRegistry';
+import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
+import { DEFAULT_SETTINGS } from '../../../src/host/services/core/configDefaults';
+import { notificationService } from '../../../src/host/services/infra/notificationService';
 import { hydrateApprovalGatesAtBoot } from '../../../src/host/agent/parkedApprovalHydration';
 import { DurableRunRepository } from '../../../src/host/services/core/repositories/DurableRunRepository';
 import { PendingApprovalRepository } from '../../../src/host/services/core/repositories/PendingApprovalRepository';
@@ -282,6 +285,259 @@ describe('重启后批准幸存停车审批：run 已认领成 waiting、无活 
     });
     expect(await resume('allow')).toEqual({ handled: false });
     expect(persisted).toHaveLength(1);
+  });
+
+  describe('partial parallel approval recovery', () => {
+    it('rejects swapped call references without closing the other call', async () => {
+      const a = { file_path: path.join(workspace, 'a.txt'), content: 'A\n' };
+      const b = { file_path: path.join(workspace, 'b.txt'), content: 'B\n' };
+      seedParkedApprovalRow('Write', a);
+      const original = approvals.getById(approvalId)!;
+      const payload = JSON.parse(original.payloadJson);
+      const otherCall = 'call-b';
+      messages[1].toolCalls!.push({ id: otherCall, name: 'Write', arguments: b });
+      approvals.insert({
+        id: 'request-b', kind: 'tool_approval', agentId: null, agentName: null, coordinatorId: sessionId,
+        submittedAt: original.submittedAt,
+        payload: { ...payload, toolCallId: otherCall, ...computeLedgerArgsSurvival('Write', b) },
+      });
+      approvals.updatePayloadJson(approvalId, JSON.stringify({
+        ...payload, argsRef: { sessionId, toolCallId: otherCall },
+      }));
+      const ports = buildPorts();
+      expect(hydrateApprovalGatesAtBoot(approvals, 3_000, {
+        loadSessionMessages: ports.loadMessages, resolveWorkingDirectory: () => workspace,
+        resolveSessionOriginKind: () => 'local', durableRunRepository: runs,
+        persistToolMessage: ports.persistToolMessage,
+      })).toMatchObject({ parked: 2, survived: 0 });
+      await new Promise(resolve => setImmediate(resolve));
+      expect(approvals.getById(approvalId)?.status).toBe('rejected');
+      expect(approvals.getById('request-b')?.status).toBe('rejected');
+      expect(persisted).toEqual([]);
+      expect(await resume('allow')).toEqual({ handled: false });
+      expect(existsSync(a.file_path)).toBe(false);
+      expect(existsSync(b.file_path)).toBe(false);
+    });
+
+    it('does not restore a pending row from a stale boot snapshot', async () => {
+      seedParkedApprovalRow('Write', { file_path: path.join(workspace, 'a.txt'), content: 'A\n' });
+      const other = new Database(path.join(dir, 'test.db'));
+      try {
+        const concurrentApprovals = new PendingApprovalRepository(other);
+        hydrateApprovalGatesAtBoot(approvals, 3_000, {
+          loadSessionMessages: () => messages,
+          resolveWorkingDirectory: () => {
+            expect(concurrentApprovals.resolve({
+              id: approvalId, status: 'approved', feedback: 'claimed by another host', resolvedAt: 2_999,
+            })).toBe(1);
+            return workspace;
+          },
+          resolveSessionOriginKind: () => 'local', durableRunRepository: runs,
+        });
+        expect(concurrentApprovals.getById(approvalId)).toMatchObject({
+          status: 'approved', feedback: 'claimed by another host', resolvedAt: 2_999,
+        });
+        const executeTool = vi.fn();
+        expect(await resume('allow', { ...buildPorts(), executeTool })).toEqual({ handled: false });
+        expect(executeTool).not.toHaveBeenCalled();
+      } finally {
+        other.close();
+      }
+    });
+
+    async function parallelApprovals() {
+      db.exec('CREATE TABLE test_ledger (session_id TEXT, id TEXT PRIMARY KEY, message TEXT)');
+      const append = (message: Message) => {
+        db.prepare('INSERT INTO test_ledger VALUES (?, ?, ?)').run(sessionId, message.id, JSON.stringify(message));
+      };
+      const load = (id: string): Message[] => (db.prepare(
+        'SELECT message FROM test_ledger WHERE session_id = ? ORDER BY rowid',
+      ).all(id) as { message: string }[]).map(row => JSON.parse(row.message));
+      const a = { file_path: path.join(workspace, 'a.txt'), content: 'A\n' };
+      const oldB = { file_path: path.join(workspace, 'b.txt'), content: 'old B\n' };
+      const newB = { ...oldB, content: 'new B\n' };
+      const seed = (id: string, call: string, approved: typeof a, ledger = approved) => {
+        append({
+          id: `assistant-${call}`, role: 'assistant', content: '', timestamp: 1_500,
+          toolCalls: [{ id: call, name: 'Write', arguments: ledger }],
+        });
+        approvals.insert({
+          id, kind: 'tool_approval', agentId: null, agentName: null, coordinatorId: sessionId,
+          submittedAt: 1_500,
+          payload: {
+            sessionId, nativeRunId: runId, toolCallId: call, tool: 'Write', requestedAt: 1_500,
+            argsRef: { sessionId, toolCallId: call }, ...computeLedgerArgsSurvival('Write', approved),
+          },
+        });
+      };
+      const executeTool = vi.fn<ParkedApprovalResumePorts['executeTool']>(async ({ arguments: args }) => {
+        writeFileSync(String(args.file_path), String(args.content), { flag: 'a' });
+        return { success: true, output: 'written' };
+      });
+      const persistToolMessage: ParkedApprovalResumePorts['persistToolMessage'] = async (id, message) => {
+        expect(id).toBe(sessionId);
+        append(message);
+      };
+      let clock = 5_000;
+      const decide = (requestId: string, response: PermissionResponse = 'allow') => resumeSurvivingParkedApproval({
+        requestId, response, now: ++clock,
+        ports: { ...buildPorts(), loadMessages: load, executeTool, persistToolMessage },
+      });
+      const boot = async (now: number) => {
+        clock = now;
+        resetApplicationRunRegistryForTests();
+        second = getApplicationRunRegistry();
+        db.close();
+        db = new Database(path.join(dir, 'test.db'));
+        db.pragma('foreign_keys = ON');
+        approvals = new PendingApprovalRepository(db);
+        runs = new DurableRunRepository(db);
+        second.configureDurableKernel(kernelFor(`host-${now}`));
+        const outcome = hydrateApprovalGatesAtBoot(approvals, now, {
+          loadSessionMessages: load, resolveWorkingDirectory: () => workspace,
+          resolveSessionOriginKind: () => 'local', durableRunRepository: runs, persistToolMessage,
+        });
+        await new Promise(resolve => setImmediate(resolve));
+        await second.recoverDurable(now);
+        return outcome;
+      };
+
+      await seedProductionNativeRun();
+      seed('request-a', 'call-a', a);
+      seed('request-b', 'call-b', oldB, newB);
+      return { a, oldB, newB, decide, boot, load, append, executeTool };
+    }
+
+    it.each([true, false])('rejects exchanged request IDs (A executes first=%s)', async (aFirst) => {
+      const { a, oldB, decide, boot, load, executeTool } = await parallelApprovals();
+      const forA = { requestId: 'request-a', response: 'allow' } as const;
+      const forB = { requestId: 'request-b', response: 'deny' } as const;
+      const readState = () => ({
+        rows: [approvals.getById(forA.requestId), approvals.getById(forB.requestId)],
+        results: load(sessionId).flatMap(message => message.toolResults ?? []),
+        files: [a, oldB].map(args => existsSync(args.file_path) ? readFileSync(args.file_path, 'utf8') : null),
+      });
+      // The wire carries only the addressed ID and decision. Target the terminal
+      // sibling while the intended request is pending, then repeat after both close.
+      const misdeliver = async (target: typeof forA | typeof forB, intended: typeof forA | typeof forB) => {
+        const before = readState();
+        const outcome = await decide(target.requestId, intended.response);
+        expect(readState()).toEqual(before);
+        expect(executeTool.mock.calls.map(([input]) => input.arguments)).toEqual(
+          before.rows[0]?.status === 'approved' ? [a] : [],
+        );
+        expect(outcome).toEqual({ handled: false });
+      };
+
+      if (aFirst) {
+        expect(await decide(forA.requestId)).toMatchObject({ status: 'executed' });
+        expect(approvals.getById(forB.requestId)?.status).toBe('pending');
+        await misdeliver(forA, forB);
+      }
+      await boot(6_000);
+      expect(approvals.getById(forB.requestId)).toMatchObject({
+        status: 'rejected', feedback: 'Auto-rejected after restart: args_unavailable',
+      });
+      if (!aFirst) {
+        expect(approvals.getById(forA.requestId)?.status).toBe('pending');
+        await misdeliver(forB, forA);
+        expect(await decide(forA.requestId)).toMatchObject({ status: 'executed' });
+      }
+      expect(readState()).toMatchObject({
+        rows: [{ status: 'approved' }, { status: 'rejected' }],
+        files: [a.content, null],
+      });
+      expect(readState().results.map(r => [r.toolCallId, r.success]).sort()).toEqual([
+        ['call-a', true], ['call-b', false],
+      ]);
+      await misdeliver(forB, forA);
+      await misdeliver(forA, forB);
+    });
+
+    it.each([true, false])('keeps each decision bound to its request through requestPermission (A executes before boot=%s)', async (aFirst) => {
+      const { a, oldB, newB, decide, boot, load, append, executeTool } = await parallelApprovals();
+      if (aFirst) expect(await decide('request-a')).toMatchObject({ status: 'executed' });
+
+      expect(await boot(6_000)).toMatchObject({ parked: 1, survived: aFirst ? 0 : 1 });
+      expect(approvals.getById('request-b')).toMatchObject({
+        status: 'rejected', feedback: 'Auto-rejected after restart: args_unavailable',
+      });
+      expect(await decide('request-b')).toEqual({ handled: false });
+      if (aFirst) expect(await decide('request-a')).toEqual({ handled: false });
+      else expect(await decide('request-a')).toMatchObject({ status: 'executed' });
+
+      const closedB = approvals.getById('request-b');
+      append({
+        id: 'assistant-call-b-new', role: 'assistant', content: '', timestamp: 6_100,
+        toolCalls: [{ id: 'call-b-new', name: 'Write', arguments: newB }],
+      });
+      const notify = vi.spyOn(notificationService, 'notifyNeedsInput').mockImplementation(() => {});
+      const emitted: string[] = [];
+      // Discard the detached host's timeout on crash. A graceful drain would reject the row.
+      vi.useFakeTimers({ now: 6_200, toFake: ['Date', 'setTimeout', 'clearTimeout'] });
+      try {
+        const island = new OrchestratorPermissionIsland({
+          getSettings: () => DEFAULT_SETTINGS,
+          isDevModeAutoApproveEnabled: () => false,
+          getExecutionTopology: () => 'async_agent',
+          hasApprovalUi: () => false,
+          isDetachedRun: () => true,
+          injectedPendingApprovalRepo: approvals,
+          onEvent: event => {
+            if (event.type === 'permission_request') emitted.push(event.data.id);
+          },
+        });
+        void island.requestPermission({
+          sessionId, runId, parentToolUseId: 'call-b-new', type: 'file_write', tool: 'Write',
+          reason: 'retry changed write', details: { filePath: newB.file_path },
+          ...computeLedgerArgsSurvival('Write', newB),
+        });
+        expect(emitted).toHaveLength(1);
+      } finally {
+        vi.useRealTimers();
+        notify.mockRestore();
+      }
+      const [retryId] = emitted;
+      expect(retryId).toBeTruthy();
+      expect(['request-a', 'request-b']).not.toContain(retryId);
+      const pending = approvals.listByKindAndStatus('tool_approval', 'pending');
+      expect(pending).toMatchObject([{ id: retryId, coordinatorId: sessionId, status: 'pending' }]);
+      expect(JSON.parse(pending[0].payloadJson)).toMatchObject({
+        sessionId, nativeRunId: runId, toolCallId: 'call-b-new', tool: 'Write',
+        argsRef: { sessionId, toolCallId: 'call-b-new' }, ...computeLedgerArgsSurvival('Write', newB),
+      });
+      expect(await boot(7_000)).toMatchObject({ parked: 0, survived: 1 });
+      expect(await decide('request-b')).toEqual({ handled: false });
+      expect(await decide('request-a')).toEqual({ handled: false });
+      expect(approvals.getById(retryId)?.status).toBe('pending');
+      expect(await decide(retryId)).toMatchObject({ status: 'executed' });
+      expect(await decide(retryId)).toEqual({ handled: false });
+
+      expect(approvals.getById('request-b')).toEqual(closedB);
+      for (const [id, call, args, status] of [
+        ['request-a', 'call-a', a, 'approved'],
+        ['request-b', 'call-b', oldB, 'rejected'],
+        [retryId, 'call-b-new', newB, 'approved'],
+      ] as const) {
+        const row = approvals.getById(id);
+        expect(row).toMatchObject({ id, coordinatorId: sessionId, status });
+        expect(JSON.parse(row!.payloadJson)).toMatchObject({
+          sessionId, nativeRunId: runId, toolCallId: call,
+          argsRef: { sessionId, toolCallId: call }, ...computeLedgerArgsSurvival('Write', args),
+        });
+      }
+      expect(executeTool.mock.calls.map(([input]) => ({
+        toolCallId: input.toolCallId, sessionId: input.sessionId, runId: input.runId, args: input.arguments,
+      }))).toEqual([
+        { toolCallId: 'call-a', sessionId, runId, args: a },
+        { toolCallId: 'call-b-new', sessionId, runId, args: newB },
+      ]);
+      expect(load(sessionId).flatMap(message => message.toolResults ?? []).map(
+        ({ toolCallId: call, success }) => [call, success],
+      ).sort()).toEqual([['call-a', true], ['call-b', false], ['call-b-new', true]]);
+      expect(readFileSync(a.file_path, 'utf8')).toBe(a.content);
+      expect(readFileSync(newB.file_path, 'utf8')).toBe(newB.content);
+    });
   });
 
   const summary = '# 云桥项目周报摘要（2026-12-07 至 2026-12-11）\n导入测试 24 条已通过 18 条、新手指南初稿完成；剩余 6 条补测与回退指引复核是灰度前置条件，灰度暂定 12 月 17 日。\n';
