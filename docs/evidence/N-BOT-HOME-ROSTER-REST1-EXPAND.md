@@ -216,3 +216,183 @@ Restored from the backup copy via `cp "$SCRATCH/expertHomes.ts.bak" src/host/ser
 4. **Judgment call — working dot vs waiting badge**: When a chat is both `waiting` and `busy`, the row displays the waiting count badge (and the expanded entry displays the waiting badge); the green working dot reflects experts with at least one non-waiting busy chat, matching the walkthrough and `docs/design/2026-12-18-bot-home-roster.md`.
 
 证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime（⑧–⑩ 真机 dogfood 模型实测待本机 Mac mini 验收）
+
+---
+
+## Rework r1 (2026-12-26)
+
+### Mini harness & dogfood model availability (G3 status)
+
+This Linux cloud sandbox seat again has no Mac mini harness (`~/work/fleet-console/mini/bin/neo-realrun.mjs`) and no dogfood model (`~/.ship/grab/realrun-dev-model`), nor external LLM API keys. Per the rework instruction, **G3 is left unchecked** and **G1 and G2 are delivered in full**.
+
+Failing probe command and raw output (`$HOME` shown as `~` per `AGENTS.md §5.8`):
+
+```text
+$ ls -la ~/work/fleet-console/mini/bin/neo-realrun.mjs ~/.ship/grab/realrun-dev-model 2>&1; echo "HARNESS_EXIT=$?"
+ls: cannot access '~/work/fleet-console/mini/bin/neo-realrun.mjs': No such file or directory
+ls: cannot access '~/.ship/grab/realrun-dev-model': No such file or directory
+HARNESS_EXIT=2
+```
+
+Similarly, `~/work/fleet-console/mini/bin/mq-focus.py` is absent in this cloud sandbox; local Vitest runs are reported separately from pending PR CI (`Swarm CI`).
+
+- Rework base tip: `8300c03f30924f0064f11b984ea1a85a0649d708`
+- Rework r1 code commit: `edd115064f4c7a5b9203a6817028d1ce74d27e93`
+- Model-visible prompt changes: none (`npx tsx scripts/check-prompt-gate-evidence.ts` and `bash scripts/check-prompt-version-bump.sh --base "$(git merge-base origin/main HEAD)" --head HEAD` both pass).
+
+### Gap delivery summary
+
+- **G1 (live `expert_homes` bindings + store merge symmetry)**:
+  - `src/shared/contract/expertThread.ts`: Extended `ExpertRosterChatKind` with `'other'` (active unbound `expertThread` chat in an already-bound workspace) and added optional `workspaceKey?: string` and `bound?: boolean` on `ExpertRosterChat`.
+  - `src/host/services/core/repositories/expertHomes.ts`: Updated `listExpertRosterCandidates` to read `expert_homes` for `owner_key = JSON.stringify(owner)` in one read-only query (never writing to `expert_homes`) and validate live bindings against live `expertThread` rows (matching `role_id` and `workspace_key`; stale bindings pointing to archived/deleted/moved rows are ignored). In a workspace with a live binding, only the bound chat is classified as `kind: 'home'` (`bound: true`, `workspaceKey`); other `expertThread` chats in that workspace are classified as `kind: 'other'`. Workspaces with no live binding keep showing their existing `expertThread` chats as `kind: 'home'`.
+  - `src/host/app/sessionLifecycleAppService.ts`: Updated `expertRosterActivity` to emit `kind: 'other'` only while `busy || waiting` (excluding idle unbound chats in bound workspaces) and forward `workspaceKey` / `bound` on `home` entries.
+  - `src/renderer/components/features/expert/rosterActivityModel.ts`: Mirrored the bound-workspace rule during renderer `sources.sessions` merge using `getSidebarGroupKeyForSession` mapped to `expert_homes.workspace_key` format (`project:<id>`, `path:<dir>`, `quick`). Loaded unbound idle `expertThread` chats in a bound workspace are reclassified as `'other'` and omitted unless `waiting || busy || hasDraft`; unbound chats holding an unsent draft remain reachable with the `Draft` badge (not as main chats).
+- **G2 (unmocked production `listActionablePendingInputSessionIds` against real SQLite `pending_approvals`)**:
+  - `tests/unit/services/expertRosterActivity.test.ts`: Removed the `sessionActionablePendingInput` and `sessionExpertHomes` mocks entirely; wired only `databaseService` (`getDb`, `getPendingApprovalRepo: () => new PendingApprovalRepository(db)`) and `authService` (`getCurrentUser`) so the real production `listCurrentOwnerRosterCandidates` and `listActionablePendingInputSessionIds` execute end-to-end through `sessionRoutes` -> `SessionLifecycleAppService.expertRosterActivity` against real SQLite (`better-sqlite3`).
+  - Added G2 test verifying real `PendingApprovalRepository` rows with `coordinatorId: null` and `sessionId` in `payload.argsRef.sessionId` (`tool_approval`) and `payload.sessionId` (`user_question`), plus resolved (`approved` and `rejected`) rows that must not count, and live re-read after resolving/revoking a pending row.
+
+### Council suggested checks
+
+- **Two targets with the same display name (stable identity isolation)**: Covered in both G1 tests (`expertRosterActivity.test.ts` and `RosterPageExpand.test.tsx`). Two distinct projects (`proj-a` and `proj-a-dup`) share the identical display name `'Workspace Alpha'`; only `proj-a` has a live `expert_homes` binding (`project:proj-a`). Verified that only unbound idle chats in `proj-a` are excluded while chats in `proj-a-dup` (`project:proj-a-dup`) remain listed as `kind: 'home'`.
+- **Denied, revoked, and still-authorized cases (no side effect after revocation)**: Covered in the G2 test (`expertRosterActivity.test.ts`). Verified pre-resolved `approved` and `rejected` rows never set `waiting: true`; resolving/revoking a previously pending row (`pa-pending-argsref` -> `rejected`) clears `waiting` on the next read (`home-pending-payload: waiting=false`) while leaving the still-pending row (`wake-pending-payload: waiting=true`) unaffected.
+
+### Verification 1 — G1 & G2 Red-Before, Reverse Mutation, and Green-After
+
+#### 1a. Natural Red-Before (new G1/G2 tests executed on unfixed tip `8300c03f30` before G1 production changes)
+
+Command: `npx vitest run --reporter=verbose tests/unit/services/expertRosterActivity.test.ts tests/renderer/components/RosterPageExpand.test.tsx` (exit code 1):
+
+```text
+  × tests/renderer/components/RosterPageExpand.test.tsx > RosterPage expansion, waiting counts, grouping and error handling > G1: does not add back a loaded unbound idle chat from the store in a bound workspace, while keeping an unbound draft chat and unbound-workspace chats reachable 70ms
+   → expected [ 'roster-chat-home-bound', …(3) ] to deeply equal [ 'roster-chat-home-bound', …(2) ]
+  × tests/unit/services/expertRosterActivity.test.ts > expertRosterActivity (real SQLite via session domain route) > G1: honors live expert_homes bindings per workspace, excludes unbound idle chats, keeps unbound waiting chat as non-home, preserves unbound/same-name workspaces, and never writes expert_homes 4109ms
+   → expected [ 'home-bound', …(6) ] to deeply equal [ 'home-bound', …(4) ]
+
+ FAIL  tests/renderer/components/RosterPageExpand.test.tsx > RosterPage expansion, waiting counts, grouping and error handling > G1: does not add back a loaded unbound idle chat from the store in a bound workspace, while keeping an unbound draft chat and unbound-workspace chats reachable
+AssertionError: expected [ 'roster-chat-home-bound', …(3) ] to deeply equal [ 'roster-chat-home-bound', …(2) ]
+- Expected
++ Received
+  [
+    "roster-chat-home-bound",
+    "roster-chat-unbound-ws-chat",
++   "roster-chat-unbound-idle",
+    "roster-chat-unbound-draft",
+  ]
+
+ FAIL  tests/unit/services/expertRosterActivity.test.ts > expertRosterActivity (real SQLite via session domain route) > G1: honors live expert_homes bindings per workspace, excludes unbound idle chats, keeps unbound waiting chat as non-home, preserves unbound/same-name workspaces, and never writes expert_homes
+AssertionError: expected [ 'home-bound', …(6) ] to deeply equal [ 'home-bound', …(4) ]
+- Expected
++ Received
+  [
+    "home-bound",
+    "unbound-waiting",
+    "unbound-ws-1",
++   "unbound-idle-1",
+    "unbound-ws-2",
++   "unbound-idle-2",
+    "stale-ws-live",
+  ]
+
+ Test Files  2 failed (2)
+      Tests  2 failed | 7 passed (9)
+```
+
+#### 1b. Reverse Mutation Negative Controls for G1 Store-Merge Guard & G2 Production `pending_approvals` Path
+
+Backed up `src/renderer/components/features/expert/rosterActivityModel.ts` and `src/host/app/sessionActionablePendingInput.ts` to scratch copies via `cp` (not `git checkout`), disabled (1) the bound-workspace guard in `rosterActivityModel.ts` store merge and (2) the `repo.listByKindAndStatus(kind, 'pending')` read in `sessionActionablePendingInput.ts`, and ran both suites:
+
+Raw red output (`MUTATED_EXIT=1`):
+
+```text
+  × tests/renderer/components/RosterPageExpand.test.tsx > RosterPage expansion, waiting counts, grouping and error handling > G1: does not add back a loaded unbound idle chat from the store in a bound workspace, while keeping an unbound draft chat and unbound-workspace chats reachable 74ms
+   → expected [ 'roster-chat-home-bound', …(3) ] to deeply equal [ 'roster-chat-home-bound', …(2) ]
+  × tests/unit/services/expertRosterActivity.test.ts > expertRosterActivity (real SQLite via session domain route) > G1: honors live expert_homes bindings per workspace, excludes unbound idle chats, keeps unbound waiting chat as non-home, preserves unbound/same-name workspaces, and never writes expert_homes 4292ms
+   → expected [ 'home-bound', 'unbound-ws-1', …(2) ] to deeply equal [ 'home-bound', …(4) ]
+  × tests/unit/services/expertRosterActivity.test.ts > expertRosterActivity (real SQLite via session domain route) > G2: runs production listActionablePendingInputSessionIds through expertRosterActivity against real SQLite pending_approvals rows 4089ms
+   → expected { …(8) } to match object { …(2) }
+
+ FAIL  tests/renderer/components/RosterPageExpand.test.tsx > ... > G1: does not add back a loaded unbound idle chat from the store in a bound workspace...
+  [
+    "roster-chat-home-bound",
+    "roster-chat-unbound-ws-chat",
++   "roster-chat-unbound-idle",
+    "roster-chat-unbound-draft",
+  ]
+
+ FAIL  tests/unit/services/expertRosterActivity.test.ts > ... > G1: honors live expert_homes bindings per workspace...
+  [
+    "home-bound",
+-   "unbound-waiting",
+    "unbound-ws-1",
+    "unbound-ws-2",
+    "stale-ws-live",
+  ]
+
+ FAIL  tests/unit/services/expertRosterActivity.test.ts > ... > G2: runs production listActionablePendingInputSessionIds through expertRosterActivity against real SQLite pending_approvals rows
+  {
+    "sessionId": "home-pending-payload",
+-   "waiting": true,
++   "waiting": false,
+  }
+
+ Test Files  2 failed (2)
+      Tests  3 failed | 6 passed (9)
+MUTATED_EXIT=1
+```
+
+#### 1c. Restored from Backup (`cp`) — Green-After
+
+Restored both files from backup via `cp` (not `git checkout`) and re-ran (`RESTORED_EXIT=0`):
+
+```text
+  ✓ tests/renderer/components/RosterPageExpand.test.tsx > RosterPage expansion, waiting counts, grouping and error handling > ② ... 177ms
+  ✓ tests/renderer/components/RosterPageExpand.test.tsx > RosterPage expansion, waiting counts, grouping and error handling > ③ ... 87ms
+  ✓ tests/renderer/components/RosterPageExpand.test.tsx > RosterPage expansion, waiting counts, grouping and error handling > ④ ... 54ms
+  ✓ tests/renderer/components/RosterPageExpand.test.tsx > RosterPage expansion, waiting counts, grouping and error handling > ⑤ ... 24ms
+  ✓ tests/renderer/components/RosterPageExpand.test.tsx > RosterPage expansion, waiting counts, grouping and error handling > ⑥ ... 22ms
+  ✓ tests/renderer/components/RosterPageExpand.test.tsx > RosterPage expansion, waiting counts, grouping and error handling > G1: does not add back a loaded unbound idle chat from the store in a bound workspace, while keeping an unbound draft chat and unbound-workspace chats reachable 61ms
+  ✓ tests/unit/services/expertRosterActivity.test.ts > expertRosterActivity (real SQLite via session domain route) > returns only live owner homes, sides, and waiting/running wakes under each expert without mutating expert_homes 4371ms
+  ✓ tests/unit/services/expertRosterActivity.test.ts > expertRosterActivity (real SQLite via session domain route) > G1: honors live expert_homes bindings per workspace, excludes unbound idle chats, keeps unbound waiting chat as non-home, preserves unbound/same-name workspaces, and never writes expert_homes 4033ms
+  ✓ tests/unit/services/expertRosterActivity.test.ts > expertRosterActivity (real SQLite via session domain route) > G2: runs production listActionablePendingInputSessionIds through expertRosterActivity against real SQLite pending_approvals rows 3982ms
+
+ Test Files  2 passed (2)
+      Tests  9 passed (9)
+RESTORED_EXIT=0
+```
+
+### Rework r1 Local Checks Summary (separate from pending CI)
+
+- `npx eslint src/shared/contract/expertThread.ts src/host/services/core/repositories/expertHomes.ts src/host/app/sessionLifecycleAppService.ts src/renderer/components/features/expert/rosterActivityModel.ts tests/unit/services/expertRosterActivity.test.ts tests/renderer/components/RosterPageExpand.test.tsx`: **PASS** (0 errors, 0 warnings)
+- `npm run -s typecheck`: **PASS** (exit 0, 0 errors)
+- `node scripts/tsc-tests-ratchet.mjs`: **PASS** (`tests+scripts TypeScript errors current=0 baseline=0 delta=0`)
+- `node scripts/host-chinese-error-ratchet.mjs`: **PASS** (`中文 error 字面量 current=146 baseline=146`, `内联中文 current=0 baseline=0`)
+- `node scripts/attention-budget-ratchet.mjs`: **PASS** (`本地无守卫静态注入总量 current=86 baseline=86`, `实时语音条件路径 current=103 baseline=103`)
+- `node scripts/check-copy.mjs`: **PASS** (`pressure-word=0`, `ellipsis=0`, `jargon=0/4`)
+- `node scripts/check-design-system.mjs`: **PASS** (`✓ 设计系统门通过`; all baselines held)
+- `node scripts/knip-ratchet.mjs`: **PASS** (`当前 1837 个符号，基线 1956 个符号；✓ 未新增`)
+- `npm run lint:knip-dependency-gate`: **PASS** (`✓ 依赖维度 0 处，档位 0 处错档`)
+- `npm run lint:renderer-cjk-literal-ratchet`: **PASS** (`[renderer-cjk-expanded-ratchet] ✓ 433 条与基线一致`)
+- `npm run gate:internal-text-leak`: **PASS** (`0 new leaks`)
+- `npx tsx scripts/check-prompt-gate-evidence.ts`: **PASS** (`Prompt gate evidence gate passed.`)
+- `npm run gates:fast`: Stopped at `inputs` (`FAIL: private inputs missing. receipt=ad0a3e87-d301-4fd4-8d78-e02116b52d95`) because the private `code-agent-eval-answers` sibling repo is not mounted in this cloud sandbox. Every non-private gate inside `gates:fast` ran directly and passed:
+  - `bash scripts/check-provider-symmetry.sh --quiet`: **PASS**
+  - `node scripts/shell-fail-loud-lint.mjs`: **PASS** (`命中 0 处`)
+  - `node scripts/ci/check-no-direct-app-exec.mjs`: **PASS** (`白名单外 0 处`)
+  - `node scripts/ci/shared-host-boundary.mjs`: **PASS** (`违规 0 处`)
+  - `node scripts/ci/user-visible-leak.mjs`: **PASS** (`0 baseline hits`)
+  - `bash scripts/check-prompt-version-bump.sh --base "$(git merge-base origin/main HEAD)" --head HEAD`: **PASS**
+  - `bash scripts/check-hardcoded-models.sh --file <all 4 changed src files>`: **PASS**
+- Local Vitest runs:
+  - `npx vitest run tests/unit/services/expertRosterActivity.test.ts tests/unit/services/expertHomes.test.ts tests/renderer/components/RosterPageExpand.test.tsx tests/renderer/components/RosterPage.test.tsx`: **4 passed (4 files) | 32 passed (32 tests), 0 failed**
+  - `npx vitest run tests/renderer/components/RosterPage.test.tsx tests/renderer/components/RosterPageExpand.test.tsx tests/renderer/components/handWrittenPillNowrapRatchet.test.ts tests/unit/services/expertHomes.test.ts tests/unit/services/expertRosterActivity.test.ts tests/unit/services/rosterHiddenTextCounterExample.test.ts tests/unit/host/ipc tests/unit/ipc tests/scripts/domainRouteParity.test.ts`: **157 passed, 1 skipped (158 files) | 1,806 passed, 10 skipped (1,816 tests), 0 failed**
+- Playwright E2E (`npm run verify:browser-runtime && npm run test:swarm:e2e`): **13 passed, 2 failed** (only unrelated `tests/e2e/visual-shotbase.spec.ts` `危险命令审批卡 · light/dark` 0.01 pixel diff due to container font metrics; authoritative full E2E runs on PR CI).
+- PR CI (`Swarm CI`): **pending** (will run on push to `mq/bot-home-roster-rest1-expand` / PR #5353).
+- File line counts (max-lines 1000): `expertThread.ts` (64), `expertHomes.ts` (277), `sessionLifecycleAppService.ts` (317), `rosterActivityModel.ts` (306), `expertRosterActivity.test.ts` (542), `RosterPageExpand.test.tsx` (444). `.github/workflows/`: untouched.
+
+### Rework r1 Checklist
+
+- [x] G1: Host consults live `expert_homes` bindings per `(owner, workspace_key, role_id)` without mutating `expert_homes`; excludes idle unbound `expertThread` chats in bound workspaces while keeping active (waiting/running/draft) ones reachable as non-home and keeping unbound workspaces intact; renderer store merge applies the same rule; real-SQLite + component tests added and verified red-before / green-after.
+- [x] G2: Real-SQLite test runs unmocked production `listActionablePendingInputSessionIds` through `expertRosterActivity` against real `pending_approvals` rows (payload `sessionId` counts, resolved/rejected rows do not, post-revocation re-read clears `waiting`); reverse mutation verified red / restored green.
+- [ ] G3: Live dogfood LLM realrun (`~/work/fleet-console/mini/bin/neo-realrun.mjs` + `~/.ship/grab/realrun-dev-model`) + `zh`/`en` screenshots & self-check — unavailable in this cloud sandbox (raw failing probe recorded at top of section); pending Mac mini execution.
+
+证据档位（Rework r1）：static-contract + hermetic-protocol + fault-injection + real-runtime（G3 真机 dogfood 模型实测与 `zh`/`en` 截图自检待本机 Mac mini 验收）
