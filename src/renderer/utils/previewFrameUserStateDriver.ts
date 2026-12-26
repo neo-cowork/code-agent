@@ -56,7 +56,12 @@ export function runPreviewFrameUserState(
   new MutationObserver(() => {
     connect();
     hydrate();
-  }).observe(document, { childList: true, subtree: true });
+  }).observe(document, {
+    childList: true,
+    subtree: true,
+    // Scripts can supply the control type or storage key after insertion.
+    attributeFilter: ['type', 'data-user-state', 'id', 'name', 'value'],
+  });
   document.addEventListener('DOMContentLoaded', connect, { once: true });
   window.addEventListener('focusin', (event) => {
     if (!(event.target instanceof Element) || !event.target.matches(selector)) return;

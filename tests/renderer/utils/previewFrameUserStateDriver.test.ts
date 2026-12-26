@@ -108,3 +108,42 @@ it('keeps an edit made before the saved state arrives, including after replacing
   await Promise.resolve();
   expect(replacement.value).toBe('rendered value');
 });
+
+it.each([false, true])('handles a late checkbox id after state arrives (edited: %s)', async (edited) => {
+  const { doc, send, restore, edit } = start();
+  const field = doc.createElement('input');
+  field.type = 'checkbox';
+  field.checked = edited;
+  doc.body.append(field);
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  restore({ [checkboxKey]: true });
+  if (edited) {
+    field.checked = false;
+    edit(field);
+  }
+  expect(field.checked).toBe(false);
+
+  field.id = 'first';
+  await Promise.resolve();
+  expect(doc.activeElement).toBe(doc.body);
+  expect(field.checked).toBe(!edited);
+
+  field.checked = false;
+  field.name = 'later';
+  await Promise.resolve();
+  expect(field.checked).toBe(false);
+});
+
+it('connects when an existing hidden field becomes eligible', async () => {
+  const { doc, send, restore } = start();
+  const field = doc.createElement('input');
+  field.type = 'hidden';
+  field.id = 'first';
+  doc.body.append(field);
+  await Promise.resolve();
+  expect(send).not.toHaveBeenCalled();
+  field.type = 'checkbox';
+  await vi.waitFor(() => expect(send).toHaveBeenCalledTimes(1));
+  restore({ [checkboxKey]: true });
+  expect(field.checked).toBe(true);
+});

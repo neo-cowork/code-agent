@@ -237,18 +237,38 @@ test('HTML preview persists a script-rendered checklist across reopen and standi
   await mkdir(workspace, { recursive: true });
   const fixtureDir = await mkdtemp(path.join(workspace, 'html-user-state-'));
   const filePath = path.join(fixtureDir, 'checklist.html');
-  const fields = '<label><input type="checkbox" id="first"> First</label>' +
+  const fields = '<label><input type="checkbox"> First</label>' +
     '<label><input type="checkbox" id="second"> Second</label>' +
     '<label>Notes <input type="text" id="notes"></label>';
   const checklist = (title: string) => `<!doctype html><h1>${title}</h1><main></main>
     <script>
       document.addEventListener('DOMContentLoaded', () => {
         document.querySelector('main').innerHTML = ${JSON.stringify(fields)};
+        const first = document.querySelector('main input');
+        first.addEventListener('item-ready', () => { first.id = 'first'; }, { once: true });
       });
     </script>`;
   const sidecar = filePath + '.user-state.json';
   const iframe = page.getByTestId('static-html-preview').locator('iframe');
   const preview = iframe.contentFrame();
+
+  const first = preview.getByRole('checkbox', { name: 'First' });
+  async function supplyItemId() {
+    await expect(first).toHaveJSProperty('id', '');
+    await expect(first).not.toBeChecked();
+    await expect(first).not.toBeFocused();
+    await first.dispatchEvent('item-ready');
+    await expect(first).toHaveId('first');
+  }
+
+  async function expectRestoredChecklist() {
+    // The siblings prove the saved state arrived before the first item gets its id.
+    await expect(preview.getByRole('checkbox', { name: 'Second' })).toBeChecked();
+    await expect(preview.getByRole('textbox', { name: 'Notes' })).toHaveValue('Review on Friday');
+    await supplyItemId();
+    await expect(first).toBeChecked();
+    await expect(first).not.toBeFocused();
+  }
 
   async function openPreview() {
     const token = await getAuthToken(page);
@@ -267,7 +287,8 @@ test('HTML preview persists a script-rendered checklist across reopen and standi
     await expect(preview.getByRole('heading', { name: 'Checklist' })).toBeVisible();
     expect(await preview.locator('body').evaluate(() => typeof Reflect.get(window, '__CODE_AGENT_TOKEN__')))
       .toBe('undefined');
-    await preview.getByRole('checkbox', { name: 'First' }).check();
+    await supplyItemId();
+    await first.check();
     await preview.getByRole('checkbox', { name: 'Second' }).check();
     await preview.getByRole('textbox', { name: 'Notes' }).fill('Review on Friday');
     await expect.poll(async () => {
@@ -278,9 +299,7 @@ test('HTML preview persists a script-rendered checklist across reopen and standi
 
     await waitForAppReady(page);
     await openPreview();
-    await expect(preview.getByRole('checkbox', { name: 'First' })).toBeChecked();
-    await expect(preview.getByRole('checkbox', { name: 'Second' })).toBeChecked();
-    await expect(preview.getByRole('textbox', { name: 'Notes' })).toHaveValue('Review on Friday');
+    await expectRestoredChecklist();
 
     await iframe.screenshot({ path: testInfo.outputPath('after-reopen.png') });
 
@@ -291,9 +310,7 @@ test('HTML preview persists a script-rendered checklist across reopen and standi
     await waitForAppReady(page);
     await openPreview();
     await expect(preview.getByRole('heading', { name: 'Updated checklist' })).toBeVisible();
-    await expect(preview.getByRole('checkbox', { name: 'First' })).toBeChecked();
-    await expect(preview.getByRole('checkbox', { name: 'Second' })).toBeChecked();
-    await expect(preview.getByRole('textbox', { name: 'Notes' })).toHaveValue('Review on Friday');
+    await expectRestoredChecklist();
     await iframe.screenshot({ path: testInfo.outputPath('after-refresh.png') });
   } finally {
     await rm(fixtureDir, { recursive: true, force: true });
