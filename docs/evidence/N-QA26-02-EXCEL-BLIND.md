@@ -100,3 +100,35 @@ Tests  28 passed (28)
 - `npm run typecheck`、`git diff --check` 均退出 0。提示词无增量，按上文命令解析出的回执路径不变。未运行提示词评测或编辑回执。无 UI 改动，Playwright 不适用。
 - `npm run gates:fast` 退出 1，原始输出为 `✗ gates:fast FAILED: FAIL: private inputs missing. receipt=88c099fd-93ba-457d-b01f-a7d280d30d63`。Cloud 仍缺上文私档，inputs 失败，余下 11 项未运行，待下游补验。
 - npm 安装再次遇到 NuGet DNS 错误，沿用上文 ONNX 可选下载处理后安装成功。提交钩子报告缺少 gitleaks 和敏感字符串哈希配置，这两项扫描未执行。
+
+## PR #5427 依赖门返修（Actions job 160717620585）
+
+从指定分支头 `403757567a7b5122b1fc878231587cc660fbff8d` 续修，代码提交 `ada494e1689b349d47f91e2a6a6bf40d10fd55d0`。快门要求包含基线，合入本次 fetch 的 `origin/main`（`cf373bb54f4a578d77ac69defe6a11899f952011`）后在 `e93c0ac3346480b033ef5a7686a709f58fba99d3` 复验。证据档位为 static-contract、hermetic-protocol、fault-injection。
+
+### 反向变异复验
+
+以原分支头为负对照。修复前后均运行 `node scripts/knip-dependency-gate.mjs`。原评分器位于扫描区外，退出 1。将评分器移至 `tests/helpers/excel59196.ts`，由原测试直接导入。通过本地 require 加载公式引擎，初算和换输入重算继续调用同一实现。门、基线、依赖清单和断言均未改动。
+
+```text
+[knip-dependency-gate] ✗ 有 1/163 个已声明包解析不出消费方；不能当作没问题：
+  - xlsx-calc
+[knip-dependency-gate] ✓ 依赖维度 0 处，档位 0 处错档（声明 163 包，运行时非 bundle 9 包，消费解析 163/163 包·12367 文件，knip 豁免 2 项均在册）
+```
+
+### 验收条件复跑
+
+在临时 HOME、TMPDIR 和 XDG_DATA_HOME 下运行 `npx vitest run tests/unit/testing/excel59196.test.ts tests/unit/testing/answerSide.test.ts tests/scripts/checkCasebankAnswers.test.ts --reporter=verbose`。合入主线前后均为 3 文件、28 通过、0 失败、0 跳过。
+
+| 验收 | 预期和观察 |
+| --- | --- |
+| AC-1 | 10 道盲测题面通过 loader 检查，示例组 1/1 通过。结果盲测只收到 1 条去重指令，3/3 工作区仅有清空目标区的输入且均已回收。 |
+| AC-2 | 用 Python zipfile 和 ElementTree 独立读取三份答案 Sheet1 的 H3:H5，顺序与工单一致。结果和换输入重算的公式各通过 3/3，改写 D3 被判 outside-target 3/3。 |
+| AC-3 | 固定 DAD 得到 pass / wrong-values / wrong-values。缺产物和错文件各 3/3 为 missing-artifact，原样输入 3/3 为 wrong-values，错表 3/3 为 wrong-sheet。 |
+| AC-4 | 12 条模型请求和判题测试、16 条配对测试全部通过。公式模式直接交值 3/3 为 formula-required，常量公式 3/3 为 wrong-recalculation。 |
+
+### 交付复核
+
+- `npm run gates:fast` 在 inputs 退出 1。合入前回执为 `4b3e1e0d-e0cf-45b2-9214-6373a96d3912`。合入后原始输出为 `✗ gates:fast FAILED: FAIL: private inputs missing. receipt=9e9798a2-e7e9-4d8c-98c0-9e4c8321d05d`。Cloud 缺少 `code-agent-private-archive/eval` 下的配对答案和 `eval-splits.json`，后续 11 项未执行，保留草稿待下游补验。
+- 返修未改模型可见内容。按上文命令解析的提示词回执路径不变，未运行提示词评测或写入回执。相对主线无 UI 或交互改动，Playwright 不适用。仅用本地测试模型。提交钩子缺 gitleaks 和敏感字符串哈希配置，两项扫描未执行。
+- `npm run typecheck`、`git diff --check origin/main...HEAD` 均退出 0。
+- `CI=true node scripts/tsc-tests-ratchet.mjs` 合入前后均退出 0，输出 `[tsc-tests-ratchet] tests+scripts TypeScript errors current=0 baseline=0 delta=0`。
