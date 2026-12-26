@@ -1,3 +1,4 @@
+import { providerStatusLine } from './utils/providerError';
 import { modelErrors } from './i18n/modelErrors';
 export type ModelErrorDiagnosticCode =
   | 'unsupported_temperature'
@@ -98,6 +99,15 @@ export function classifyModelErrorMessage(
     return incompleteResponseDiagnostic(locale);
   }
 
+  if (statusCode === 502 || statusCode === 503 || statusCode === 504) {
+    return {
+      code: 'upstream_unavailable',
+      message: modelErrors[locale].unavailable,
+      suggestion: modelErrors[locale].retryGateway,
+      retryable: true,
+    };
+  }
+
   // 鉴权失败：401/403 或 key/认证类文案（含中文）。不可重试，必须换 key 或换模型。
   const authFailed =
     statusCode === 401
@@ -127,7 +137,6 @@ export function classifyModelErrorMessage(
     || lower.includes('exceeded your current quota')
     || lower.includes('insufficient balance')
     || lower.includes('insufficient_balance')
-    || lower.includes('account balance')
     || lower.includes('payment required')
     || /欠费|余额不足|配额已用尽/.test(lower);
   if (quotaExhausted) {
@@ -183,7 +192,7 @@ export function classifyModelErrorMessage(
     lower.includes('bad gateway')
     || lower.includes('service unavailable')
     || lower.includes('gateway timeout')
-    || /\b(502|503|504)\b/.test(lower);
+    || [502, 503, 504].includes(providerStatusLine(lower) ?? 0);
 
   if (upstreamUnavailable) {
     return {

@@ -94,3 +94,16 @@ describe('detectUsageLimit · 错误码只认结构化形态', () => {
     });
   });
 });
+
+it('does not interpret addresses and ports as provider metadata', () => {
+  for (const port of [401, 402, 429, 1308]) {
+    expect(classifyAgentError(runFailureEvent('connect ECONNREFUSED 127.0.0.1:' + port))?.category).toBe('network');
+  }
+  for (const key of ['zipcode', 'postcode', 'user_code']) {
+    expect(detectUsageLimit({ status: 400, message: JSON.stringify({ [key]: 1308 }) })).toBeUndefined();
+  }
+  expect(detectUsageLimit({ code: 1308 })).toBeDefined();
+  for (const message of ['No billing issues', 'Billing service temporarily unavailable']) {
+    expect(classifyAgentError(runFailureEvent(message))?.category).not.toBe('insufficient_balance');
+  }
+});

@@ -280,3 +280,9 @@ describe('项目文件夹信任失败标记', () => {
     expect(classifyCronFailure('run failed: PROJECT_SOURCE_TRUST:bogus:x')).toEqual({ kind: 'other' });
   });
 });
+
+it('separates elapsed time and port from quota codes', () => {
+  expect(classifyCronFailure('request took 1308 ms\nMODEL_HTTP_STATUS:401').kind).toBe('auth');
+  expect(classifyCronFailure('connect ECONNREFUSED 127.0.0.1:1308').kind).toBe('network');
+  expect(classifyCronFailure('错误码 1308 已达到使用上限').kind).toBe('quota');
+});

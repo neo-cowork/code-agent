@@ -359,3 +359,11 @@ describe('getModelQuotaFailureMarker', () => {
     expect(getModelQuotaFailureMarker(undefined)).toBeUndefined();
   });
 });
+
+it('only marks a model unavailable when the model itself was rejected', () => {
+  for (const error of [
+    { status: 400, message: 'For this model the parameter temperature is not supported' },
+    { status: 404, message: 'file not found at /home/model/cards.pdf' },
+  ]) expect(getModelUnavailableMarker(error)).toBeUndefined();
+  expect(getModelUnavailableMarker({ status: 404, message: 'Model not found' })).toBeDefined();
+});
