@@ -61,10 +61,85 @@ function extractBasename(rawPath: string): string {
   return segments[segments.length - 1] ?? '';
 }
 
+// ── Local paths inside free text (URL, search text, task title, browser target,
+// failure reason). Every row state passes through `reduceLocalPathsInText`:
+// args before any preview truncation, the failure reason, and the final label.
+// Only local paths are reduced to their last segment; http(s) addresses and
+// ordinary text with a slash (「和/或」) stay as written.
+const PATH_CHAR = String.raw`[^\s\\/"'<>|]`;
+const PATH_WORD = `${PATH_CHAR}+`;
+// A folder segment may contain spaces (「My Docs」), unless its first word
+// already looks like a file name (「b.pdf 和/或」 must not become a folder).
+const SPACED_SEGMENT = String.raw`(?:(?!${PATH_CHAR}*\.[A-Za-z0-9]{1,8} )${PATH_WORD}(?: ${PATH_WORD})*)`;
+const PATH_BOUNDARY = String.raw`(?<![\p{L}\p{N}_.:/\\~%@-])`;
+const FILE_URL_RE = /file:\/\/[^\s"'<>]+/giu;
+const WINDOWS_PATH_RE = new RegExp(
+  String.raw`(?<![\p{L}\p{N}_])[A-Za-z]:[\\/](?:${SPACED_SEGMENT}[\\/])*(?:${PATH_WORD})?`,
+  'gu',
+);
+const POSIX_PATH_RE = new RegExp(
+  `${PATH_BOUNDARY}(?:(?:~|\\.{1,2})/(?:${SPACED_SEGMENT}/)*${PATH_WORD}|/${PATH_WORD}/(?:${SPACED_SEGMENT}/)*(?:${PATH_WORD})?)`,
+  'gu',
+);
+const RELATIVE_SEGMENT = String.raw`[^\s\\/"'<>|*?:]+`;
+const RELATIVE_FILE_PATH_RE = new RegExp(
+  `${PATH_BOUNDARY}(?![A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+/)(?:${RELATIVE_SEGMENT}/)+${RELATIVE_SEGMENT}\\.[A-Za-z0-9]{1,8}(?![A-Za-z0-9_/])`,
+  'gu',
+);
+
+function lastPathSegment(match: string): string {
+  const segments = match.split(/[\\/]+/).filter(Boolean);
+  return segments[segments.length - 1] ?? match;
+}
+
+function fileUrlName(url: string): string {
+  const withoutQuery = url.replace(/[?#].*$/, '');
+  let decoded = withoutQuery;
+  try {
+    decoded = decodeURIComponent(withoutQuery);
+  } catch {
+    // Malformed escapes: fall back to the raw URL text.
+  }
+  const name = lastPathSegment(decoded.replace(/^file:\/\/[^/]*/i, ''));
+  return name.includes(':') ? '' : name;
+}
+
+function reduceLocalPathsInText(text: string): string {
+  if (!text || !/[\\/]/.test(text)) return text;
+  return text
+    .replace(FILE_URL_RE, fileUrlName)
+    .replace(WINDOWS_PATH_RE, lastPathSegment)
+    .replace(POSIX_PATH_RE, lastPathSegment)
+    .replace(RELATIVE_FILE_PATH_RE, lastPathSegment);
+}
+
+function reduceLocalPathsInValue(value: unknown, depth: number): unknown {
+  if (typeof value === 'string') return reduceLocalPathsInText(value);
+  if (depth <= 0 || !value || typeof value !== 'object') return value;
+  if (Array.isArray(value)) {
+    let changed = false;
+    const next = value.map((item) => {
+      const reduced = reduceLocalPathsInValue(item, depth - 1);
+      if (reduced !== item) changed = true;
+      return reduced;
+    });
+    return changed ? next : value;
+  }
+  let changed = false;
+  const next: Record<string, unknown> = {};
+  for (const [key, item] of Object.entries(value)) {
+    const reduced = reduceLocalPathsInValue(item, depth - 1);
+    if (reduced !== item) changed = true;
+    next[key] = reduced;
+  }
+  return changed ? next : value;
+}
+
 /**
  * Strip folder segments from path arguments so thinking-step rows show only
  * the user-facing file name, while preserving memory-path detection and
- * ListDirectory's privacy-safe anchored-path fallback.
+ * ListDirectory's privacy-safe anchored-path fallback. Local paths inside any
+ * other argument are reduced to their file name before preview truncation.
  */
 function sanitizeArgsForThinkingStep(
   name: string,
@@ -76,8 +151,15 @@ function sanitizeArgsForThinkingStep(
   let changed = false;
   const next: Record<string, unknown> = { ...args };
   for (const key of Object.keys(next)) {
-    if (!PATH_ARG_KEYS.has(key)) continue;
     const value = next[key];
+    if (!PATH_ARG_KEYS.has(key)) {
+      const reduced = reduceLocalPathsInValue(value, 3);
+      if (reduced !== value) {
+        next[key] = reduced;
+        changed = true;
+      }
+      continue;
+    }
     if (typeof value !== 'string') continue;
     const trimmed = value.trim();
     if (!trimmed) continue;
@@ -127,7 +209,7 @@ function resolveStepFailureReason(
   language: 'zh' | 'en',
   allowEmpty = false,
 ): string {
-  const raw = humanizeToolFailureReason(toolCall, t);
+  const raw = reduceLocalPathsInText(humanizeToolFailureReason(toolCall, t));
   if (
     !raw
     || raw === t.toolStepHumanize.failureReasonMissing
@@ -386,7 +468,7 @@ export function useTurnThinkingSteps(input: {
       const interruptionReason = resolveRecoveryInterruptionReason(node.metadata, sessionLive);
       const terminal = resolveTerminal(toolCall, interruptionReason, agentId, sessionLive);
       const row = formatThinkingStepRow(node, toolCall, terminal, interruptionReason, envParkedStep, t, language);
-      if (row) rows.push(row);
+      if (row) rows.push({ ...row, label: reduceLocalPathsInText(row.label) });
     }
     return rows;
   }, [enabled, terminalCalls, sessionLive, resolveTerminal, envParkedStep, t, language]);

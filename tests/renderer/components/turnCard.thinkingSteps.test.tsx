@@ -484,4 +484,92 @@ describe('ThinkingDigestBanner — steps mode (Acceptance ①②③)', () => {
       expect(rows[5]).toContain(language === 'zh' ? '找不到这个文件或目录' : 'Could not find that file or folder');
     },
   );
+
+  it.each(['zh', 'en'] as const)(
+    '① r2: local paths inside free text (URL, search text, task title, browser target, failure reason) show the file name only (%s)',
+    (language) => {
+      setupStore(language, 'standard');
+      const uploadDir = '/Users/someone/.code-agent/uploads/u1';
+      const turn = makeTurn(
+        [
+          { id: 'r-r2', type: 'assistant_text', content: '', timestamp: BASE_TIME + 100, reasoning: LEAKY_REASONING } as TraceNode,
+          makeToolNode('t-browser-fail', 'browser_action', { action: 'navigate', url: `file://${uploadDir}/周报.html` }, { success: false, result: '' }),
+          makeToolNode('t-browser-run', 'browser_action', { action: 'navigate', url: `file://${uploadDir}/周报.html` }),
+          makeToolNode('t-fetch-fail', 'WebFetch', { url: `file://${uploadDir}/周报.html` }, { success: false, result: '' }),
+          makeToolNode('t-grep', 'Grep', { pattern: `${uploadDir}/合同.pdf` }, { success: true, result: 'ok' }),
+          makeToolNode('t-delegate', 'delegate_task', { description: `整理 ${uploadDir}/合同.pdf 的要点` }, { success: true, result: 'ok' }),
+          makeToolNode('t-fetch-interrupted', 'WebFetch', { url: 'file:///Users/someone/.code-agent/uploads/u1/%E9%A1%B9%E7%9B%AE%20%E5%91%A8%E6%8A%A5.pdf' }, {
+            success: false,
+            result: 'No result was recorded because the process crashed',
+          }),
+          makeToolNode('t-home', 'delegate_task', { description: '整理 ~/Downloads/资料 2026/项目 周报.pdf 的要点' }, { success: true, result: 'ok' }),
+          makeToolNode('t-win', 'Grep', { pattern: 'C:\\Users\\someone\\My Docs\\报价单.xlsx' }, { success: true, result: 'ok' }),
+          makeToolNode('t-reason', 'WebFetch', { url: 'https://example.com/a' }, {
+            success: false,
+            result: `ENOENT: no such file or directory, open '${uploadDir}/附件.pdf'`,
+            metadata: { code: 'ENOENT' },
+          }),
+        ],
+        { status: 'streaming' },
+      );
+
+      render(<TurnCard turn={turn} sessionId={SESSION_ID} isSessionProcessing />);
+      fireEvent.click(screen.getByTestId('thinking-digest').querySelector('button') as HTMLButtonElement);
+      const rowEls = screen.getAllByTestId('thinking-step-row');
+      expect(rowEls.map((el) => el.getAttribute('data-step-state'))).toEqual([
+        'failed',
+        'running',
+        'failed',
+        'done',
+        'done',
+        'interrupted',
+        'done',
+        'done',
+        'failed',
+      ]);
+      const rows = rowEls.map((el) => el.textContent ?? '');
+
+      expect(rows[0]).toContain('周报.html');
+      expect(rows[0]).toContain(language === 'zh' ? '没有拿到原因' : 'No reason was given');
+      expect(rows[1]).toContain('周报.html');
+      expect(rows[2]).toContain('周报.html');
+      expect(rows[2]).toContain(language === 'zh' ? '没有拿到原因' : 'No reason was given');
+      expect(rows[3]).toContain('合同.pdf');
+      expect(rows[4]).toContain('合同.pdf');
+      expect(rows[4]).toContain('整理 合同.pdf 的要点');
+      expect(rows[5]).toContain('项目 周报.pdf');
+      expect(rows[5]).toContain(language === 'zh' ? '已中断' : 'Interrupted');
+      expect(rows[6]).toContain('整理 项目 周报.pdf 的要点');
+      expect(rows[7]).toContain('报价单.xlsx');
+      expect(rows[8]).not.toContain('附件.pdf/');
+
+      for (const row of rows) {
+        for (const leak of ['/Users/', 'file://', '/uploads/', '.code-agent', 'C:\\', 'Downloads', '资料 2026', 'My Docs', '%E9']) {
+          expect(row).not.toContain(leak);
+        }
+      }
+    },
+  );
+
+  it.each(['zh', 'en'] as const)(
+    '① r2: http(s) web addresses and ordinary text with a slash stay readable (%s)',
+    (language) => {
+      setupStore(language, 'standard');
+      const turn = makeTurn(
+        [
+          { id: 'r-r2-web', type: 'assistant_text', content: '', timestamp: BASE_TIME + 100, reasoning: LEAKY_REASONING } as TraceNode,
+          makeToolNode('t-web', 'WebFetch', { url: 'https://example.com/docs/a.pdf' }, { success: true, result: 'ok' }),
+          makeToolNode('t-and-or', 'delegate_task', { description: '核对合同 和/或 附件' }, { success: true, result: 'ok' }),
+        ],
+        { status: 'completed' },
+      );
+
+      render(<TurnCard turn={turn} sessionId={SESSION_ID} />);
+      fireEvent.click(screen.getByTestId('thinking-digest').querySelector('button') as HTMLButtonElement);
+      const rows = screen.getAllByTestId('thinking-step-row').map((el) => el.textContent ?? '');
+      expect(rows).toHaveLength(2);
+      expect(rows[0]).toContain('https://example.com/docs/a.pdf');
+      expect(rows[1]).toContain('核对合同 和/或 附件');
+    },
+  );
 });
