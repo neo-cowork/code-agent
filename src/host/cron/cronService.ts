@@ -31,7 +31,6 @@ import {
   type ResolveRuntimeDefinition,
 } from './cronAutomationBridge';
 import {
-  isCronAgentActionResult,
   normalizeCronJobRow,
   assertSupportedEveryScheduleUnit,
   type SupportedEveryTimeUnit,
@@ -39,8 +38,7 @@ import {
 import { cronPreapprovalMetadata } from './cronPreapproval';
 import { executeCronAgentAction } from './cronAgentAction';
 import { deleteMailboxDigestJobState, normalizeAndAssertMailboxDigestOnSave, prepareMailboxDigestOnSave } from './cronMailboxDigestSource';
-import { applyCronRunOutcome, attachCronRunCost, createCronRunCostMeterForExecution, markWakeFlatFee } from './cronRunCostMeter';
-import { wakeStoppedExecutionStatus } from '../services/roleAssets/roleWakeCancellation';
+import { settleLocalCronAction, applyCronRunOutcome, attachCronRunCost, createCronRunCostMeterForExecution, markWakeFlatFee } from './cronRunCostMeter';
 import { getEventBus } from '../services/eventing/bus';
 import { persistCronMissedTrace } from './cronMissedTrace';
 import {
@@ -887,11 +885,7 @@ export class CronService implements Disposable {
       } else {
         const result = await this.executeAction(definition, definition.action, definition.timeout ?? undefined, execution.id, eventPayloadBlock, trigger,
           ...(definition.action.type === 'demonstration' && !manual ? [execution.scheduledAt] as const : []));
-        if (isCronAgentActionResult(result)) execution.sessionId = result.sessionId;
-        const wakeStop = wakeStoppedExecutionStatus(definition.action.type, result);
-        execution.status = wakeStop ?? 'completed';
-        execution.result = wakeStop ? undefined : result;
-        applyCronRunOutcome(execution, result);
+        const wakeStop = settleLocalCronAction(execution, definition.action.type, result);
         if (!wakeStop && definition.action.type !== 'agent' && definition.action.type !== 'demonstration') await this.deliverCronResult(definition, result, execution.id);
       }
     } catch (error) {
@@ -927,7 +921,7 @@ export class CronService implements Disposable {
         await this.updateJob(definition.id, { enabled: false });
       }
       if (execution.status !== 'running') {
-        execution.completedAt = Date.now();
+        execution.completedAt ??= Date.now();
         execution.duration = execution.completedAt - execution.startedAt!;
         await saveCronExecution(execution);
         await recordCronAutomationExecution(definition, execution, this.resolveAutomationRuntime, definition.runsOn === 'cloud');
@@ -1022,12 +1016,21 @@ export class CronService implements Disposable {
       }
 
       case 'agent': {
-        return executeCronAgentAction({
+        // The agent chooses the outbound text before returning its full ledger result.
+        // Defer the actual send so the reservation can checkpoint that result too.
+        let deliver: (() => Promise<void>) | undefined;
+        const result = await executeCronAgentAction({
           loadJob: (jobId) => this.jobs.get(jobId)?.definition,
           updateJob: (jobId, updates) => this.updateJob(jobId, updates),
-          deliverCronResult: (job, result, execId, gate) => this.deliverCronResult(job, result, execId, gate),
+          deliverCronResult: async (job, text, execId, gate) => {
+            deliver = () => this.deliverCronResult(job, text, execId, gate);
+          },
           recordSessionId: (execId, sessionId) => this.recordExecutionSessionId(definition.id, execId, sessionId),
         }, definition, action, executionId, eventPayloadBlock, timeout, eventTrigger);
+        const run = this.executions.get(definition.id)?.find(item => item.id === executionId);
+        if (run) settleLocalCronAction(run, action.type, result);
+        await deliver?.();
+        return result;
       }
 
       case 'webhook': {
@@ -1130,11 +1133,7 @@ export class CronService implements Disposable {
 
     try {
       const result = await this.executeAction(current, current.action, current.timeout ?? undefined, execution.id, eventPayloadBlock, execution.trigger);
-      if (isCronAgentActionResult(result)) execution.sessionId = result.sessionId;
-      const wakeStop = wakeStoppedExecutionStatus(current.action.type, result);
-      execution.status = wakeStop ?? 'completed';
-      execution.result = wakeStop ? undefined : result;
-      applyCronRunOutcome(execution, result);
+      settleLocalCronAction(execution, current.action.type, result);
     } catch (error) {
       execution.status = 'failed';
       execution.error = cronFailureSourceText(error);

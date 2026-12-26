@@ -1,3 +1,7 @@
+import Database from 'better-sqlite3';
+import { applySchema } from '../../../src/host/services/core/database/schema';
+import { createLogger } from '../../../src/host/services/infra/logger';
+vi.unmock('better-sqlite3');
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -11,6 +15,7 @@ const wakeState = vi.hoisted(() => ({
 }));
 
 const dbState = vi.hoisted(() => ({
+  ledger: null as Database.Database | null,
   cronRows: [] as unknown[],
   savedRows: [] as unknown[][],
   lastRunAt: new Map<string, number>(),
@@ -42,7 +47,7 @@ const automationState = vi.hoisted(() => ({
 
 vi.mock('../../../src/host/services/core/databaseService', () => ({
   getDatabase: () => ({
-    getDb: () => ({
+    getDb: () => dbState.ledger ?? ({
       prepare: (sql: string) => ({
         all: () => (sql.includes('FROM cron_jobs') ? dbState.cronRows : []),
         get: (jobId: string) => (
@@ -69,7 +74,7 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
             if (index >= 0) dbState.cronRows[index] = row;
             else dbState.cronRows.push(row);
           }
-          return { changes: 0 };
+          return { changes: sql.includes("UPDATE cron_executions SET push_note = 'delivery-unconfirmed'") ? 1 : 0 };
         },
       }),
     }),
@@ -1746,4 +1751,72 @@ describe('webhook hook removal when the job stops being a live webhook job', () 
     expect(disabled.removeHook).toHaveBeenCalledWith(disabled.job.id);
     await disabled.service.shutdown();
   });
+});
+
+// Playwright runs the two halves in separate processes. Vitest alone replaces
+// the service and database connection while the first promise is still pending.
+it.each(['agent', 'shell'] as const)('recovers a scheduled handoff via %s while the channel ACK is pending', async route => {
+  const external = process.env.CRON_HANDOFF_FIXTURE_DIR;
+  const dir = external ?? await mkdtemp(path.join(tmpdir(), 'cron-handoff-'));
+  const ledger = path.join(dir, 'sender.sqlite');
+  const inbox = new Database(path.join(dir, 'inbox.sqlite'));
+  const tickets = [{ id: 'QA-17', state: '已验收' }, { id: 'QA-23', state: '待复核' }];
+  const summary = route === 'shell' ? 'ok' : tickets.map(ticket => ticket.id + ' ' + ticket.state).join('，');
+  let service = new CronService();
+  try {
+    dbState.ledger = new Database(ledger);
+    if (process.env.CRON_HANDOFF_PHASE !== 'recover') {
+      applySchema(dbState.ledger, createLogger('CronHandoff'));
+      inbox.exec('CREATE TABLE inbox (delivery_key TEXT, body TEXT)');
+      dbState.ledger.prepare(`INSERT INTO sessions (id,title,model_provider,model_name,created_at,updated_at)
+        VALUES ('cron-agent-session-1','团队交接','local','fixture',?,?)`).run(Date.now(), Date.now());
+      await service.initialize();
+      const job = await service.createJob({
+        ...shellJob('hours'), name: '每日团队交接', runsOn: 'local',
+        action: route === 'shell' ? shellJob('hours').action : { type: 'agent', agentType: 'default', prompt: '整理交接摘要 ' + JSON.stringify(tickets) },
+        resultChannel: 'feishu:oc_group1',
+      });
+      agentRunState.messages = [{ role: 'assistant', content: '<cron_summary>' + summary + '</cron_summary>' }];
+      const committed = Promise.withResolvers<void>();
+      channelState.sendMessage.mockImplementationOnce(async (_account, _chat, text) => {
+        const [run] = service.getJobExecutions(job.id);
+        inbox.prepare('INSERT INTO inbox VALUES (?, ?)').run(run.id, text);
+        committed.resolve();
+        return new Promise<never>(() => {});
+      });
+      const pending = service['runScheduledJob'](job.id);
+      await Promise.race([committed.promise, pending.then(() => { throw new Error('sender finished before ACK'); })]);
+      expect(inbox.prepare('SELECT body FROM inbox').all()).toEqual([{ body: expect.stringContaining(summary) }]);
+      if (external && process.env.CRON_HANDOFF_PHASE === 'send') return;
+      await service.shutdown();
+      dbState.ledger.close();
+      dbState.ledger = new Database(ledger);
+      service = new CronService();
+    }
+    const { delivery_key: id } = inbox.prepare('SELECT delivery_key FROM inbox').get() as { delivery_key: string };
+    channelState.sendMessage.mockImplementation(async (_account, _chat, text) => {
+      inbox.prepare('INSERT INTO inbox VALUES (?, ?)').run(id, text);
+      return { success: true };
+    });
+    await service.initialize();
+    const [job] = service.listJobs();
+    const runs = service.getJobExecutions(job.id);
+    expect(runs).toHaveLength(1);
+    expect(runs[0]).toMatchObject({
+      id, status: 'completed', completedAt: expect.any(Number), pushNote: 'delivery-unconfirmed',
+      ...(route === 'shell' ? { result: { stdout: 'ok\n' } }
+        : { sessionId: 'cron-agent-session-1', result: { digest: { summary } } }),
+    });
+    await service['deliverCronResult'](job, summary, id);
+    expect(inbox.prepare('SELECT count(*) AS writes FROM inbox WHERE delivery_key = ?').get(id)).toEqual({ writes: 1 });
+    expect(service.getJobExecutions(job.id)[0].pushNote).toBe('delivery-unconfirmed');
+    await service.updateJob(job.id, { enabled: false });
+  } finally {
+    await service.shutdown();
+    dbState.ledger?.close();
+    dbState.ledger = null;
+    inbox.close();
+    channelState.sendMessage.mockReset().mockResolvedValue({ success: true, messageId: 'om_stub' });
+    if (!external) await rm(dir, { recursive: true, force: true });
+  }
 });

@@ -21,7 +21,8 @@ import { createScopedCostLimit, type ScopedCostListener } from '../services/core
 import { createCronExecutionCostWriter } from './cronPersistence';
 import { isZeroPricedModel } from '../../shared/constants';
 import { addCronRunCostUsd } from '../../shared/cronRunLedger';
-import type { CronJobExecution } from '../../shared/contract/cron';
+import { wakeStoppedExecutionStatus } from '../services/roleAssets/roleWakeCancellation';
+import type { CronJobAction, CronJobExecution } from '../../shared/contract/cron';
 import { isCronAgentActionResult, isRecord } from './cronNormalizers';
 
 /** 纯计量档的上限：高到永不触顶；若真越过，说明预算体系整体失守，fail-loud 合理。 */
@@ -150,4 +151,16 @@ export function attachCronRunCost(
   }
   if ('cronRunCostUsd' in error) return;
   (error as Error & { cronRunCostUsd?: number }).cronRunCostUsd = costUsd;
+}
+
+/** Agent delivery needs the final outcome before the outer attempt returns.
+ * Apply each attempt's cost and terminal verdict exactly once, including retries. */
+export function settleLocalCronAction(execution: CronJobExecution, type: CronJobAction['type'], result: unknown) {
+  if (execution.status !== 'running') return;
+  if (isCronAgentActionResult(result)) execution.sessionId = result.sessionId;
+  const wakeStop = wakeStoppedExecutionStatus(type, result);
+  execution.status = wakeStop ?? 'completed';
+  execution.result = wakeStop ? undefined : result;
+  applyCronRunOutcome(execution, result);
+  return wakeStop;
 }

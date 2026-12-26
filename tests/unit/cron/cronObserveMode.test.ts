@@ -33,8 +33,9 @@ vi.mock('../../../src/shared/constants', async (importOriginal) => {
 import { applySchema } from '../../../src/host/services/core/database/schema';
 import { applyCronEventDecisionsSchema } from '../../../src/host/services/core/database/schemaCronEventDecisions';
 import type { ChannelMessage } from '../../../src/shared/contract/channel';
-import type { CronExecutionTrigger, CronJobDefinition } from '../../../src/shared/contract/cron';
-import { saveCronJob } from '../../../src/host/cron/cronPersistence';
+import type { CronExecutionTrigger, CronJobDefinition, CronJobExecution } from '../../../src/shared/contract/cron';
+import { loadCronExecutionById, saveCronExecution, saveCronJob } from '../../../src/host/cron/cronPersistence';
+import { settleLocalCronAction } from '../../../src/host/cron/cronRunCostMeter';
 import { normalizeCronJobRow } from '../../../src/host/cron/cronNormalizers';
 import { actionModeForNewJob, carryEventActionMode } from '../../../src/host/cron/cronEventActionModeChange';
 import { deliverCronResultToChannel } from '../../../src/host/cron/cronResultDelivery';
@@ -195,15 +196,37 @@ describe('② 观察档的通道结果回复：零发送 + 一条 would_act', ()
     databaseState.db = db;
     const definition = eventJob({ actionMode: 'auto' });
     await saveCronJob(definition);
-    await deliverCronResultToChannel(
-      definition,
-      '收到<cron_event_decision id="om_1" action="act">问会议时间</cron_event_decision>',
-      new Map(),
-      'run-auto-1',
-      { getLatestDefinition: () => definition, persistAction: vi.fn() },
+    const body = '收到<cron_event_decision id="om_1" action="act">问会议时间</cron_event_decision>';
+    // 与 CronService 一致：先落 running，agent 返回后在内存中完成，再占位投递。
+    const run: CronJobExecution = {
+      id: 'run-auto-1', jobId: definition.id, runsOn: 'local', status: 'running',
+      scheduledAt: NOW, startedAt: NOW, retryAttempt: 0,
+    };
+    await saveCronExecution(run);
+    settleLocalCronAction(run, definition.action.type, body);
+    const persistence = { getLatestDefinition: () => definition, persistAction: vi.fn() };
+    const outcome = await deliverCronResultToChannel(
+      definition, body, new Map([[definition.id, [run]]]), run.id, persistence,
     );
+    expect(outcome).toMatchObject({ delivered: true, note: 'pushed' });
+    expect(loadCronExecutionById(run.id)).toMatchObject({ status: 'completed', pushNote: 'pushed' });
+    await expect(deliverCronResultToChannel(definition, body, new Map(), run.id, persistence))
+      .resolves.toEqual({ delivered: false, note: 'pushed' });
+    expect(channelState.sendMessage).toHaveBeenCalledTimes(1);
     expect(channelState.sendMessage).toHaveBeenCalledWith('account-uuid', 'oc_group', '收到');
     expect(loadCronEventDecisions(definition.id)).toEqual([]);
+  });
+
+  it('auto：只有执行 ID 没有执行记录时拒绝外发', async () => {
+    databaseState.db = freshDb();
+    const definition = eventJob({ actionMode: 'auto' });
+    await saveCronJob(definition);
+    const outcome = await deliverCronResultToChannel(definition, '收到', new Map(), 'run-auto-1', {
+      getLatestDefinition: () => definition, persistAction: vi.fn(),
+    });
+    expect(outcome).toEqual({ delivered: false, reason: 'could not record the result push attempt' });
+    expect(channelState.sendMessage).not.toHaveBeenCalled();
+    expect(loadCronExecutionById('run-auto-1')).toBeNull();
   });
 });
 

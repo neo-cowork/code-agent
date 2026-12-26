@@ -6,6 +6,7 @@
 // rows; reads still use the real cron route and renderer component.
 // ============================================================================
 
+import { execFileSync } from 'node:child_process';
 import { createRequire } from 'node:module';
 import fs from 'node:fs';
 import os from 'node:os';
@@ -294,3 +295,56 @@ for (const viewport of [
     await assertDetailScrollable(page, jobName, viewport, viewport.tag);
   });
 }
+
+
+test('completed cron run explains that channel delivery is unconfirmed', async ({ page }) => {
+  await page.setViewportSize({ width: 1440, height: 1080 });
+  await waitForAppReady(page);
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cron-restart-'));
+  const jobName = '每日团队交接';
+  try {
+    // The first process exits with sendMessage unresolved. Only the second
+    // opens the original ledger for startup recovery and same-run replay.
+    for (const phase of ['send', 'recover']) {
+      execFileSync(process.execPath, [
+        path.join(path.dirname(require_.resolve('vitest/package.json')), 'vitest.mjs'), 'run', 'tests/unit/cron/cronService.test.ts',
+        '-t', 'recovers a scheduled handoff via agent',
+      ], {
+        env: { ...process.env, CRON_HANDOFF_FIXTURE_DIR: dir, CRON_HANDOFF_PHASE: phase },
+        timeout: 40_000,
+      });
+    }
+    const db = new (require_('better-sqlite3'))(path.join(DATA_DIR, 'code-agent.db'));
+    try {
+      db.prepare('ATTACH DATABASE ? AS recovered').run(path.join(dir, 'sender.sqlite'));
+      // Copy the disabled job and its exact recovered row, including the
+      // original run key. Never supply status, result or receipt in the UI test.
+      db.transaction(() => {
+        db.exec(`INSERT INTO sessions (id,title,model_provider,model_name,created_at,updated_at)
+          SELECT id,title,model_provider,model_name,created_at,updated_at FROM recovered.sessions`);
+        db.exec('INSERT INTO cron_jobs SELECT * FROM recovered.cron_jobs');
+        db.exec('INSERT INTO cron_executions SELECT * FROM recovered.cron_executions');
+      })();
+    } finally {
+      db.close();
+    }
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+
+  // CronService reconciles externally added jobs on its 5 s tick.
+  await expect.poll(async () => {
+    const jobs = await cronDomain(page, 'listJobs', {}) as Array<{ name: string }>;
+    return jobs.some(job => job.name === jobName);
+  }, { timeout: 15_000 }).toBe(true);
+  await page.getByTestId('sidebar-capability-automation').click();
+  await page.getByRole('button', { name: new RegExp(jobName) }).click();
+  const completed = page.getByRole('row').filter({ has: page.getByRole('cell', { name: '完成', exact: true }) });
+  await expect(completed).toHaveCount(1);
+  await completed.click();
+  await expect(page.getByTestId('cron-push-note-sentence')).toHaveText('送达未确认，请先查看收件会话。');
+  await expect(page.getByTestId('cron-result')).toContainText('QA-17 已验收，QA-23 待复核');
+  await expect(page.getByTestId('cron-failure-action')).toHaveCount(0);
+  await expect(page.getByTestId('cron-result-summary')).toBeVisible();
+  await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'cron-recovered.png') });
+});

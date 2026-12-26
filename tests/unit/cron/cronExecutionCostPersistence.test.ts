@@ -182,10 +182,12 @@ describe('cron execution cost persistence (N-CRON-RUN-LEDGER-VISIBLE)', () => {
   it('push_note 往返：落库后读回同一个码，坏值按 undefined（N-FIX-CRON-RESULT-PUSH-SILENT-SKIP）', async () => {
     await saveCronJob(localJob());
     await saveCronExecution(baseExecution({ id: 'exec-pn-1', pushNote: 'duplicate' }));
+    await saveCronExecution(baseExecution({ id: 'exec-pn-3', pushNote: 'delivery-unconfirmed' }));
     await saveCronExecution(baseExecution({ id: 'exec-pn-2' }));
     databaseState.db!.prepare("UPDATE cron_executions SET push_note = 'bogus' WHERE id = ?").run('exec-pn-2');
     const rows = await loadCronExecutionsByJob('job-cost-1', 10);
     expect(rows.find((row) => row.id === 'exec-pn-1')?.pushNote).toBe('duplicate');
+    expect(rows.find((row) => row.id === 'exec-pn-3')?.pushNote).toBe('delivery-unconfirmed');
     expect(rows.find((row) => row.id === 'exec-pn-2')?.pushNote).toBeUndefined();
   });
 });
