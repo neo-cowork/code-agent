@@ -476,6 +476,7 @@ export function humanizeToolError(
   if (isMachineCancelledApproval(metadata)) {
     return { summary: t.toolStepHumanize.notRunPrefix, detail: machineCancelledApprovalReason(metadata, toolCallId, t) };
   }
+  if (metadata?.outcomeUnknown === true) return { summary: t.toolErrors.outcomeUnknown };
   const originalHostReason = readHostReasonFromMetadata(metadata);
   const hostReason = typeof originalHostReason !== 'string'
     && originalHostReason?.code === HostReasonCode.PermissionReadOnlyConfirmationRequired
@@ -649,8 +650,9 @@ function mapRawToolCodeCopy(code: string, t: Translations): string | null {
 // 这些码的 error 原文是写给模型的下一步指令（英文），不是给人看的诊断：展开详情与「复制错误」也只给那句人话。
 const MODEL_FACING_ERROR_CODES: ReadonlySet<string> = new Set(['MAIL_RECIPIENT_REQUIRED']);
 
-/** 失败结果的码在上表里时，返回界面该显示的那句人话；其余返回 undefined。 */
+/** 失败结果的码在上表里、或结果不确定时，返回界面该显示的那句人话；其余返回 undefined。 */
 export function resolveModelFacingErrorCopy(result: ToolCall['result'], t: Translations): string | undefined {
+  if (result?.success === false && result.metadata?.outcomeUnknown === true) return t.toolErrors.outcomeUnknown;
   const code = result?.success === false ? result.metadata?.code : undefined;
   return typeof code === 'string' && MODEL_FACING_ERROR_CODES.has(code) ? mapRawToolCodeCopy(code, t) ?? undefined : undefined;
 }

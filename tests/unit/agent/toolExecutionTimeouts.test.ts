@@ -157,6 +157,17 @@ describe('unified tool execution timeout policy', () => {
     readWatchdog.stop();
   });
 
+  it('reports an inactive reply_to_event as uncertain and advises verification', async () => {
+    vi.useFakeTimers();
+    const watchdog = makeWatchdog('reply_to_event', 'timeout-event-reply');
+    const resultPromise = watchdog.awaitExecution(new Promise<ProbeResult>(() => undefined), vi.fn());
+    await vi.advanceTimersByTimeAsync(DEFAULT_BUDGET_MS + REPORT_INTERVAL_MS);
+    const result = await resultPromise;
+    expect(result.metadata).toMatchObject({ timedOut: true, outcomeUnknown: true });
+    expect(result.error).toContain('verify before retrying');
+    watchdog.stop();
+  });
+
   it('lets self-limiting tools outlive the generic budget', async () => {
     vi.useFakeTimers();
     const abort = vi.fn();

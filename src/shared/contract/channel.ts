@@ -190,6 +190,8 @@ export interface SendMessageOptions {
  * 发送消息结果
  */
 export interface SendMessageResult {
+  /** The platform may already have delivered the message. */
+  outcomeUnknown?: true;
   /** 是否成功 */
   success: boolean;
   /** 发送的消息 ID */
