@@ -10,6 +10,7 @@
 // ============================================================================
 import * as fs from 'fs/promises';
 import * as path from 'path';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import { formatFirstWeekFindWorkPrompt } from '../../prompts/roleFirstWeekFindWork';
 import { createLogger } from '../infra/logger';
 import { ROLE_PROACTIVITY } from '../../../shared/constants';
@@ -190,7 +191,7 @@ export async function resolveWakeExternalDelta(input: {
 
 export async function buildFirstWeekFindWorkPrompt(roleId: string, config: RoleProactivityConfig): Promise<string> {
   const avoidTitles = activeAvoidTitles(await readWakeProposalsState(roleId));
-  return formatFirstWeekFindWorkPrompt(formatTopicPreferencePrompt(config), avoidTitles);
+  return formatFirstWeekFindWorkPrompt(formatTopicPreferencePrompt(config), avoidTitles, getHostUiLocale());
 }
 
 /** 醒来跑完后：解析提议块并落盘（与决策无关；无块/坏块不动现有 pending）。返回入库条数。 */

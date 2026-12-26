@@ -882,6 +882,19 @@ describe('roleProactivity', () => {
         expect(mockRunRoleWriteBack).not.toHaveBeenCalled();
       });
 
+      it('requests English card titles and click prompts in the English UI', async () => {
+        await atRoleAge(dayMs);
+        mockSettings.value.ui = { language: 'en' };
+        primeProposal();
+
+        await wakeRole(RESEARCHER, 'cadence');
+
+        expect(mockOrchestrator.sendMessage).toHaveBeenCalledWith(
+          expect.stringContaining('Write titles, prompts and rationale in English'), undefined, expect.any(Object),
+        );
+        expect(await listWakeProposals(RESEARCHER)).toEqual([expect.objectContaining(card)]);
+      });
+
       it('does not count the first wake introduction as a product', async () => {
         await atRoleAge(dayMs);
         const summary = 'Explained how to connect sources for the daily brief.';

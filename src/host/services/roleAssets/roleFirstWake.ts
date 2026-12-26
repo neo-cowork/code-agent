@@ -288,7 +288,7 @@ const FIRST_WAKE_PROMPT_CONNECTED = (sourceNames: readonly string[], userExpecta
  * 无已连接源：1 句话引导连接（连什么、解锁什么）；绝不编造任务或数据。
  * 同 2026-11-05 返修：不复述名字/职责，不提第一次醒来。
  */
-const FIRST_WAKE_PROMPT_NONE = (userExpectation: string): string => [
+const FIRST_WAKE_PROMPT_NONE = (userExpectation: string, language: 'zh' | 'en'): string => [
   ROLE_ASSETS.FIRST_WAKE_PROMPT_HEAD,
   '',
   ...expectationLine(userExpectation),
@@ -297,10 +297,12 @@ const FIRST_WAKE_PROMPT_NONE = (userExpectation: string): string => [
   '',
   '你的任务：',
   '1. 绝对不要编造任务、数据、文件或来源——你没有数据，编造会误导用户。',
-  '2. 最终回复只有 1 句话：根据你的职责，说连上哪类数据源最有帮助、连上之后你就能多做什么、在哪里连接（能力中心 → 连接器）。不要介绍你自己：用户刚在确认卡里看过你的名字和职责，不要再提你的名字，不要再复述你的职责，也不要把刚被创建、刚被唤醒这件事当开场白。用纯文本，不要任何 Markdown 标记（不要 #、**、列表、表格），不要汇报「已完成/未完成」，不要提工具调用上限或轮数。',
+  `2. 最终回复只有 1 句话：根据你的职责，说连上哪类数据源最有帮助、连上之后你就能多做什么、在哪里连接（${language === 'en' ? 'Capability Hub → Connectors' : '能力中心 → 连接器'}）。不要介绍你自己：用户刚在确认卡里看过你的名字和职责，不要再提你的名字，不要再复述你的职责，也不要把刚被创建、刚被唤醒这件事当开场白。用纯文本，不要任何 Markdown 标记（不要 #、**、列表、表格），不要汇报「已完成/未完成」，不要提工具调用上限或轮数。`,
   `3. 回复末尾必须带一个空建议块（fenced code block，语言标记 ${SUGGESTIONS_BLOCK_TAG}），内容是 []。`,
   '',
-  '语言规则：用用户的语言回答；判断不出用户语言时默认中文。',
+  language === 'en'
+    ? 'Reply in English, including the navigation labels.'
+    : '语言规则：用用户的语言回答；判断不出用户语言时默认中文。',
 ].join('\n');
 
 // ----------------------------------------------------------------------------
@@ -775,10 +777,6 @@ async function runFirstWake(roleId: string, deps?: FirstWakeDeps): Promise<void>
     const sourceNames = await listConnectedSourceNames(roleDeclaresTools ? allowedToolNames : undefined);
     const sourcesMode = sourceNames.length > 0 ? 'connected' : 'none';
     const userExpectation = readRolePersonalization(roleId).userExpectation;
-    const prompt = sourcesMode === 'connected'
-      ? FIRST_WAKE_PROMPT_CONNECTED(sourceNames, userExpectation)
-      : FIRST_WAKE_PROMPT_NONE(userExpectation);
-
     // 建会话（与 wakeRole 同范式；type schedule + cron origin 标记防 event 递归触发）
     const { getSessionManager } = await import('../infra/sessionManager');
     const { getConfigService } = await import('../core/configService');
@@ -787,6 +785,10 @@ async function runFirstWake(roleId: string, deps?: FirstWakeDeps): Promise<void>
     const sessionManager = getSessionManager();
     const settings = getConfigService().getSettings();
     const uiLanguage = settings.ui?.language === 'en' ? 'en' : 'zh';
+    const prompt = sourcesMode === 'connected'
+      ? FIRST_WAKE_PROMPT_CONNECTED(sourceNames, userExpectation)
+      : FIRST_WAKE_PROMPT_NONE(userExpectation, uiLanguage);
+
     const rawDisplayName = await resolveRoleDisplayName(roleId);
     const displayName = localizeBuiltinRole(roleId, { name: rawDisplayName }, uiLanguage).name;
     const sessionTitle = firstWakeTitle(displayName, uiLanguage);
