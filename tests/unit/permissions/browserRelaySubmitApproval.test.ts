@@ -393,4 +393,175 @@ describe('Relay browser click and Enter/Space approval through ToolExecutor', ()
       expect(requests, `managed 0 cards: ${label}`).toHaveLength(0);
     }
   });
+
+  it('⑥ deny blocks execution, allow executes once, and the next submit asks again for both explicit relay and omitted-engine Enter/click', async () => {
+    const managedProbeSpy = vi.spyOn(browserService, 'probeSubmitClick');
+    stubRelayState({
+      inspectImpl: async ({ action }) => (
+        action === 'press_key'
+          ? {
+              status: 'known',
+              isSubmit: true,
+              method: 'POST',
+              actionCrossOrigin: false,
+              targetHost: RELAY_SITE,
+              pageHost: RELAY_SITE,
+              controlLabel: '提交报名',
+              visibleText: '提交报名',
+              controlKind: 'native_submit',
+              isNonSubmittingControl: false,
+            }
+          : {
+              status: 'known',
+              isSubmit: false,
+              method: null,
+              actionCrossOrigin: false,
+              targetHost: null,
+              pageHost: RELAY_SITE,
+              controlLabel: '确认发布',
+              visibleText: '确认发布',
+              controlKind: 'script_button',
+              isNonSubmittingControl: false,
+            }
+      ),
+    });
+
+    // 1. Explicit relay click: deny -> 0 executions, allow -> 1 execution, next -> asks again
+    nextAllow = false;
+    const clickDenied = await executor.execute('browser_action', {
+      action: 'click',
+      engine: 'relay',
+      targetRef: { ref: 'node_publish', tabRef: 'tab-ref-1', documentRevision: 'doc-rev-1' },
+    }, { ...OWNER, sourceMessageId: 'msg-click-deny' });
+    expect(clickDenied.success).toBe(false);
+    expect(resolverState.execute).toHaveBeenCalledTimes(0);
+    expect(requests).toHaveLength(1);
+    expect(previewDiff(requests[0])).toContain('确认发布');
+    assertNoManagedLeak(requests[0]);
+
+    nextAllow = true;
+    const clickAllowed = await executor.execute('browser_action', {
+      action: 'click',
+      engine: 'relay',
+      targetRef: { ref: 'node_publish', tabRef: 'tab-ref-1', documentRevision: 'doc-rev-1' },
+    }, { ...OWNER, sourceMessageId: 'msg-click-allow' });
+    expect(clickAllowed.success).toBe(true);
+    expect(resolverState.execute).toHaveBeenCalledTimes(1);
+    expect(requests).toHaveLength(2);
+
+    nextAllow = false;
+    const clickAgain = await executor.execute('browser_action', {
+      action: 'click',
+      engine: 'relay',
+      targetRef: { ref: 'node_publish', tabRef: 'tab-ref-1', documentRevision: 'doc-rev-1' },
+    }, { ...OWNER, sourceMessageId: 'msg-click-again' });
+    expect(clickAgain.success).toBe(false);
+    expect(resolverState.execute).toHaveBeenCalledTimes(1);
+    expect(requests).toHaveLength(3);
+
+    // 2. Omitted-engine Enter routed via desktop intent: deny -> 0, allow -> 1, next -> asks again
+    resolverState.execute.mockClear();
+    requests.length = 0;
+
+    nextAllow = false;
+    const enterDenied = await executor.execute('browser_action', {
+      action: 'press_key',
+      key: 'Enter',
+    }, { ...OWNER, sourceMessageId: 'msg-enter-deny', executionIntent: { browserSessionMode: 'desktop' } });
+    expect(enterDenied.success).toBe(false);
+    expect(resolverState.execute).toHaveBeenCalledTimes(0);
+    expect(requests).toHaveLength(1);
+    expect(previewDiff(requests[0])).toContain('提交报名');
+    expect(requests[0].decisionTrace?.steps.find((s) => s.rule === 'browser_computer_consequence')?.reason).toMatchObject({
+      code: HostReasonCode.PermissionBrowserKeySubmitConfirmationRequired,
+      metadata: { site: RELAY_SITE, method: 'POST', crossOrigin: false },
+    });
+    assertNoManagedLeak(requests[0]);
+
+    nextAllow = true;
+    const enterAllowed = await executor.execute('browser_action', {
+      action: 'press_key',
+      key: 'Enter',
+    }, { ...OWNER, sourceMessageId: 'msg-enter-allow', executionIntent: { browserSessionMode: 'desktop' } });
+    expect(enterAllowed.success).toBe(true);
+    expect(resolverState.execute).toHaveBeenCalledTimes(1);
+    expect(requests).toHaveLength(2);
+
+    nextAllow = false;
+    const enterAgain = await executor.execute('browser_action', {
+      action: 'press_key',
+      key: 'Enter',
+    }, { ...OWNER, sourceMessageId: 'msg-enter-again', executionIntent: { browserSessionMode: 'desktop' } });
+    expect(enterAgain.success).toBe(false);
+    expect(resolverState.execute).toHaveBeenCalledTimes(1);
+    expect(requests).toHaveLength(3);
+    expect(managedProbeSpy).not.toHaveBeenCalled();
+  });
+
+  it('④ raises 0 cards in relay for paging, expanding, searching, and read-only viewing', async () => {
+    const managedProbeSpy = vi.spyOn(browserService, 'probeSubmitClick');
+    stubRelayState({
+      actionScopes: ['click', 'click_text', 'press_key', 'get_content', 'get_dom_snapshot'],
+      inspectImpl: async ({ action, params }) => {
+        if (action === 'press_key' || params.selector === '#search-btn') {
+          return {
+            status: 'known',
+            isSubmit: true,
+            method: 'GET',
+            actionCrossOrigin: false,
+            targetHost: RELAY_SITE,
+            pageHost: RELAY_SITE,
+            controlLabel: '搜索',
+            visibleText: '搜索',
+            controlKind: 'native_submit',
+            isNonSubmittingControl: true,
+          };
+        }
+        if (params.selector === '#expand') {
+          return {
+            status: 'known',
+            isSubmit: false,
+            method: null,
+            actionCrossOrigin: false,
+            targetHost: null,
+            pageHost: RELAY_SITE,
+            controlLabel: '展开详情',
+            visibleText: '展开详情',
+            controlKind: 'excluded',
+            isNonSubmittingControl: true,
+          };
+        }
+        return {
+          status: 'known',
+          isSubmit: false,
+          method: null,
+          actionCrossOrigin: false,
+          targetHost: null,
+          pageHost: RELAY_SITE,
+          controlLabel: '下一页',
+          visibleText: '下一页',
+          controlKind: 'script_button',
+          isNonSubmittingControl: false,
+        };
+      },
+    });
+
+    const cases = [
+      { action: 'click', engine: 'relay', selector: '#next' },
+      { action: 'click', engine: 'relay', selector: '#expand' },
+      { action: 'click', engine: 'relay', selector: '#search-btn' },
+      { action: 'press_key', engine: 'relay', key: 'Enter' },
+      { action: 'get_content', engine: 'relay' },
+      { action: 'get_dom_snapshot', engine: 'relay' },
+    ];
+    for (const [index, actionParams] of cases.entries()) {
+      const res = await executor.execute('browser_action', actionParams, {
+        ...OWNER,
+        sourceMessageId: `msg-nocard-${index}`,
+      });
+      expect(res.success, `no-card case ${index}: ${JSON.stringify(actionParams)}`).toBe(true);
+    }
+    expect(requests).toHaveLength(0);
+    expect(managedProbeSpy).not.toHaveBeenCalled();
+  });
 });
