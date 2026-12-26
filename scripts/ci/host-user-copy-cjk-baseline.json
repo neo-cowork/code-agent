@@ -44,7 +44,6 @@
     "src/host/connectors/oauth/oauthFetch.ts": 2,
     "src/host/cron/cronExecutionPolicy.ts": 1,
     "src/host/cron/cronService.ts": 2,
-    "src/host/diagnostics/desktopShellDiagnostics.ts": 9,
     "src/host/handoff/longTaskRecoveryProposal.ts": 2,
     "src/host/hooks/builtinHookExecutor.ts": 1,
     "src/host/hooks/templates/hookTemplates.ts": 34,
