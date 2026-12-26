@@ -102,7 +102,9 @@ describe('ProjectSettingsDialog', () => {
         ...source,
       })),
     }));
-    mocks.invokeDomain.mockResolvedValue({ state: 'trusted' });
+    mocks.invokeDomain.mockImplementation(async (_domain, _action, { workingDirectory }) => ({
+      state: 'trusted', canonicalRealpath: workingDirectory,
+    }));
   });
 
   async function blockedRow(web = false) {
@@ -113,6 +115,20 @@ describe('ProjectSettingsDialog', () => {
     render(<ProjectSettingsDialog projectId="project-1" open onClose={() => undefined} />);
     return within(await screen.findByTestId('project-source-row'));
   }
+
+  it('repairs the blocked main folder when an alias resolves to the same path', async () => {
+    await blockedRow(true);
+    const copy = en.sidebarProject.settings;
+    mocks.invokeDomain.mockResolvedValue({ state: 'trusted', canonicalRealpath: '/repo/main' });
+    fireEvent.change(screen.getByRole('textbox', { name: copy.sourcePathAria }), { target: { value: '/repo/alias/' } });
+    fireEvent.click(screen.getByRole('button', { name: copy.addFolder }));
+    await screen.findByText('Trusted');
+    expect(screen.getAllByTestId('project-source-row')).toHaveLength(1);
+    fireEvent.click(screen.getByRole('button', { name: copy.save }));
+    expect(mocks.updateProject.mock.calls[0][0].sources).toStrictEqual([
+      { path: '/repo/main', role: 'primary', access: 'read_write', trustState: 'trusted' },
+    ]);
+  });
 
   async function saveReplacement(path: string) {
     await screen.findByText('Trusted');

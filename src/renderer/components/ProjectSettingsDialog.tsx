@@ -175,7 +175,7 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
         name: name.trim(),
         description: description.trim() || null,
         memoryPolicy,
-        sources: sources.map(({ id, path, role, access, trustState }) => ({ id, path, role, access, trustState })),
+        sources: sources.map(({ id, path, role, access, trustState }) => ({ ...(id ? { id } : {}), path, role, access, trustState })),
         confirmedDirtySourceIds,
       });
       setDetail(updated);
