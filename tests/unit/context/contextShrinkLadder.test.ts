@@ -114,6 +114,7 @@ describe('context shrink ladder after normal compression', () => {
 
     expect(result.tiers).toEqual(['truncate', 'compact', 'drop']);
     expect(result.shouldPause).toBe(false);
-    expect(result.apiView.map((item) => item.id)).toEqual(['system', 'active', 'reply', 'active-call', 'fresh']);
+    expect(result.totalTokens).toBeLessThanOrEqual(450);
+    expect(result.apiView).toEqual([transcript[0], active, ...transcript.slice(-2)]);
   });
 });
