@@ -1,5 +1,5 @@
 // 隐私防线页底部两张表（语音转写路径、凭证清单）跟随界面语言。
-// 英文：每个上屏字段都不含中文和中文标点；中文：与契约里的原文逐字相同。
+// 英文上屏字段不含中文标点；凭证示例按语言提供，同一条目覆盖相同类别。
 import { describe, expect, it } from 'vitest';
 import { listAuthInventoryItems } from '../../../src/shared/contract/authInventory';
 import { listVoiceTranscriptionPaths } from '../../../src/shared/contract/voiceTranscription';
@@ -45,7 +45,7 @@ describe('语音转写路径文案', () => {
 });
 
 describe('凭证清单文案', () => {
-  it('每一条的英文文案齐全，不含中文和中文标点，示例名与契约一致', () => {
+  it('每一条的英文文案齐全，不含中文和中文标点，示例类别数与契约一致', () => {
     const items = listAuthInventoryItems();
     expect(items).toHaveLength(6);
     for (const item of items) {
@@ -54,19 +54,33 @@ describe('凭证清单文案', () => {
       expect(texts.filter((text) => CJK.test(text)), item.id).toEqual([]);
       expect(texts.every((text) => text.trim().length > 0), item.id).toBe(true);
       expect(copy.title, item.id).not.toBe(item.title);
-      expect(copy.examples, item.id).toEqual(item.examples);
+      expect(copy.examples, item.id).toHaveLength(item.examples.length);
     }
   });
 
-  it('中文界面逐字沿用契约原文', () => {
+  it('中文保留契约说明并用易懂的方式列出每类示例', () => {
     for (const item of listAuthInventoryItems()) {
-      expect(getAuthInventoryItemCopy(item, 'zh')).toEqual({
+      const { examples, ...copy } = getAuthInventoryItemCopy(item, 'zh');
+      expect(examples, item.id).toHaveLength(item.examples.length);
+      expect(examples.every((example) => example.trim().length > 0), item.id).toBe(true);
+      expect(copy).toEqual({
         title: item.title,
-        examples: item.examples,
         storage: item.storage,
         display: item.display,
         diagnosticPolicy: item.diagnosticPolicy,
       });
     }
   });
+  it('describes channel credentials in both languages without showing field names', () => {
+    const channel = listAuthInventoryItems().find((item) => item.id === 'channel.token');
+    expect(channel).toBeDefined();
+    if (!channel) throw new Error('Missing channel credential entry');
+    expect(getAuthInventoryItemCopy(channel, 'zh').examples).toEqual([
+      'HTTP 接口密钥', '飞书应用密码', 'Telegram 机器人连接密钥',
+    ]);
+    expect(getAuthInventoryItemCopy(channel, 'en').examples).toEqual([
+      'HTTP API key', 'Feishu app password', 'Telegram bot connection key',
+    ]);
+  });
+
 });

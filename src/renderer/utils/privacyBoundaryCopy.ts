@@ -4,6 +4,7 @@ import {
 } from '@shared/contract/privacyBoundaryIndex';
 import type { AuthInventoryItem } from '@shared/contract/authInventory';
 import type { VoiceTranscriptionPath } from '@shared/contract/voiceTranscription';
+import { privacyCredentialExamplesZh } from '../i18n/privacyCredentialExamplesZh';
 import type { Language } from '../i18n';
 import { privacyBoundaryIndexEn, type PrivacyBoundaryEntryCopy } from '../i18n/privacyBoundaryIndexEn';
 import {
@@ -55,7 +56,7 @@ export function getAuthInventoryItemCopy(item: AuthInventoryItem, language: Lang
   if (english) return english;
   return {
     title: item.title,
-    examples: item.examples,
+    examples: privacyCredentialExamplesZh[item.id],
     storage: item.storage,
     display: item.display,
     diagnosticPolicy: item.diagnosticPolicy,
