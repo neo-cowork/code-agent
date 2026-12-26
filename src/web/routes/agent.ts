@@ -126,6 +126,7 @@ import { CloudRunWorkspaceError, planCloudRunWorkspace } from './cloudRunWorkspa
 import { channelCloudRuntimeDeps, wireChannelCloudRun } from './cloudChannelRun';
 import { isWebServiceMode } from '../middleware/auth';
 import { CloudCronScheduler } from '../../host/services/cloudRun/cloudCronScheduler';
+import { CloudRunRetentionSweep } from '../../host/services/cloudRun/cloudRunRetention';
 import type { CloudRunState } from '../../shared/contract/cloudRun';
 import type { CloudRunLedger } from '../../host/services/cloudRun/cloudRunLedger';
 import { answerOverflow } from '../../host/tools/modules/commandCenter/overflowQueueChoice';
@@ -484,7 +485,7 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
   })) !== 'direct';
   deps.registerQueuedInputStartupSweep?.(() => {
     queuedInputDrain.runStartupSweep();
-    void cloudRunRuntime.runStartupSweep().catch((error) => {
+    const startupSweep = cloudRunRuntime.runStartupSweep().catch((error) => {
       logger.error('[CloudRun] Startup sweep failed', error);
     });
     // ADR-087 S4（方案 B）：cloud webServer 自己排程 cron，admit 之后才执行；
@@ -492,6 +493,11 @@ export function createAgentRouter(deps: AgentRouterDeps): Router {
     const cloudCronDb = getDatabase().getDb();
     if (cloudCronDb) {
       new CloudCronScheduler({ db: cloudCronDb, getLedger: () => cloudRunRuntime.ledger() }).start();
+      if (isWebServiceMode()) {
+        void startupSweep.finally(() => {
+          new CloudRunRetentionSweep({ db: cloudCronDb, runRegistry, logger }).start();
+        });
+      }
     } else {
       logger.error('[CloudCron] Scheduler not started: database unavailable');
     }
