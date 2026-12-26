@@ -10,7 +10,7 @@
 
 import { describe, it, expect, beforeEach } from 'vitest';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
-import { useComposerStore, DRAFT_SCOPE_KEY } from '../../../src/renderer/stores/composerStore';
+import { useComposerStore, DRAFT_SCOPE_KEY, spaceScopeKey } from '../../../src/renderer/stores/composerStore';
 
 const LEGACY_KEY = 'app:activeAgentId';
 const SESSION_MAP_KEY = 'app:activeAgentIdBySession';
@@ -86,6 +86,18 @@ describe('appStore activeAgentId per-session', () => {
     expect(useAppStore.getState()).toMatchObject({ activeAgentOwnerId: 'owner', activeAgentId: 'guest' });
     app.consumeNextExpert('session-a', 'guest');
     expect(useAppStore.getState().activeAgentId).toBe('owner');
+  });
+
+  it.each([DRAFT_SCOPE_KEY, spaceScopeKey('project')])('drops the chat owner on entering %s', (scope) => {
+    const app = useAppStore.getState();
+    const composer = useComposerStore.getState();
+    composer.hydrateFromSession('session-a', null);
+    app.syncActiveAgentForSession('session-a', { metadata: { expertThread: { roleId: 'owner', setAt: 42 } } });
+    composer.activateScope(scope);
+    app.setActiveAgentId('draft-expert');
+    expect(useAppStore.getState()).toMatchObject({
+      activeAgentSessionKey: null, activeAgentOwnerId: null, activeAgentId: 'draft-expert',
+    });
   });
 
   it('宿主没有 expertThread 时兼容读取 localStorage', () => {
