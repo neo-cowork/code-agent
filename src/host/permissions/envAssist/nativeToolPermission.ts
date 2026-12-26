@@ -67,15 +67,17 @@ export function readNativeAutomation(bridge: PassiveBridge | null, target: keyof
   return automationProbe(bridge, AUTOMATION_BUNDLE_IDS[target])();
 }
 
-/** Only Automation can be requested from the card. Check data separately before declaring a grant. */
+/**
+ * Only Automation can be requested from the card. A refusal of the reminders data is no grant. Data that is not decided
+ * yet neither way is asked for by using Reminders, and the run this card parked is what uses it: waiting for that
+ * answer first left the run parked after the user clicked Allow (2026-12-26 real run on a device never asked before).
+ */
 export async function readNativeAutomationReadiness(bridge: (PassiveBridge & Partial<RemindersDataBridge>) | null, target: AutomationTarget): Promise<ProbeResult> {
   const outcome = await readNativeAutomation(bridge, target);
   if (outcome.status !== 'granted' || target !== 'reminders') return outcome;
   const readDataAccess = bridge?.EKAuthorizationStatusForReminders?.bind(bridge);
   const data = await remindersDataAccess(readDataAccess ? { EKAuthorizationStatusForReminders: readDataAccess } : null);
-  // An undetermined data grant can only be triggered by using Reminders, not by the Automation button.
-  if (data === 'refused' || (data === 'unavailable' && isDataAccessRefused(AUTOMATION_BUNDLE_IDS.reminders))
-    || ((data === 'undecided' || data === 'unavailable') && isDataAccessPending(AUTOMATION_BUNDLE_IDS.reminders))) {
+  if (data === 'refused' || (data === 'unavailable' && isDataAccessRefused(AUTOMATION_BUNDLE_IDS.reminders))) {
     return { status: 'unavailable', reason: 'reminders_data_blocked' };
   }
   return outcome;

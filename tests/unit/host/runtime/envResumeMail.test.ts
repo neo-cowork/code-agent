@@ -456,7 +456,39 @@ describe('Mail and Reminders Automation: production resolver and continuation', 
     expect(ctx.control.isCancelled).toBe(false);
     expect(emitted.some((e) => e.type === 'env_assist_notice')).toBe(false);
     if (data === 'refused') expect(results[0]?.userMessage).toMatch(/隐私与安全性 > 提醒事项|Privacy & Security > Reminders/);
-    expect(await envResumeProbeFactory({ class: 'perm_automation', target: 'reminders', toolCallId: 'env-call' })()).toBe('red');
+    // Refused data is no grant. Data whose answer is not in yet is asked for by using Reminders: a parked run may go on.
+    expect(await envResumeProbeFactory({ class: 'perm_automation', target: 'reminders', toolCallId: 'env-call' })()).toBe(data === 'refused' ? 'red' : 'green');
+  });
+
+  // 2026-12-26 real run on a device never asked about the reminders data: the user allowed Automation on the card and the
+  // run stayed parked, because nothing raised the second question. Only using Reminders raises it.
+  it('Reminders: Automation allowed while the data answer is not in yet continues the run once, and the read is what asks', async () => {
+    store.bridge = mailBridge(-1744);
+    const f = await automationFixture('reminders', 'awaiting_permission');
+    await f.park();
+    store.bridge = { ...mailBridge(0), EKAuthorizationStatusForReminders: async () => 0 };
+    store.remindersData = 'pending';
+    f.green();
+    await vi.advanceTimersByTimeAsync(ENV_RESUME_POLL_INTERVAL_MS);
+    await settled(f);
+    expect(info).toHaveBeenCalledWith('Environment auto-continue continuing', expect.objectContaining({ target: 'reminders' }));
+    expect(f.counts()).toMatchObject({ resumes: 1, seenCalls: ['env-call', 'env-call'] });
+    expect(toolTexts(f)).toEqual([expect.objectContaining({ toolCallId: 'env-call', success: true })]);
+    expect(permissionCards(f)).toEqual([expect.objectContaining({ phase: 'resolved' })]);
+  });
+
+  it('Reminders: data refused is still no grant, so the run stays parked on its card', async () => {
+    store.bridge = mailBridge(-1744);
+    const f = await automationFixture('reminders', 'awaiting_permission');
+    await f.park();
+    store.bridge = { ...mailBridge(0), EKAuthorizationStatusForReminders: async () => 2 };
+    store.remindersData = 'refused';
+    f.green();
+    await vi.advanceTimersByTimeAsync(ENV_RESUME_TIMEOUT_MS + 1);
+    expect(info).not.toHaveBeenCalledWith('Environment auto-continue continuing', expect.anything());
+    expect(f.counts().resumes).toBe(0);
+    expect(await f.repository.get('env-run')).toMatchObject({ status: 'waiting', interruptCause: 'env_blocked' });
+    expect(permissionCards(f)).toEqual([expect.objectContaining({ phase: 'needs_user' })]);
   });
 });
 
