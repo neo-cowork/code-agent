@@ -132,3 +132,80 @@ Tests  28 passed (28)
 - 返修未改模型可见内容。按上文命令解析的提示词回执路径不变，未运行提示词评测或写入回执。相对主线无 UI 或交互改动，Playwright 不适用。仅用本地测试模型。提交钩子缺 gitleaks 和敏感字符串哈希配置，两项扫描未执行。
 - `npm run typecheck`、`git diff --check origin/main...HEAD` 均退出 0。
 - `CI=true node scripts/tsc-tests-ratchet.mjs` 合入前后均退出 0，输出 `[tsc-tests-ratchet] tests+scripts TypeScript errors current=0 baseline=0 delta=0`。
+
+## Rework r1 (2026-12-26)
+
+从指定的 `6ae1793c21ef6cdb91721be44cdd6d3042344c5e` 续修。按快门基线要求合入 fetch 得到的 `origin/main`（`22d23ad8b856a0e53682ebb0aeef059a94531059`），合入后基线 `0bb22f2b86f3f10982b4d54d6c24f931de6eb959`。被测代码提交 `035e77465ad782511a10ff8290640ab06c15a557`。此前的 TS7024 和依赖消费问题与本次故障不同。旧回归直接调用适配器，未覆盖 YAML 中固定复制的 setup。
+
+### 验收条件对照
+
+证据档位为 static-contract、hermetic-protocol、fault-injection。下列 Vitest 使用临时 HOME、TMPDIR、XDG_DATA_HOME 和 CODE_AGENT_DATA_DIR。没有外部消息或付费模型调用。
+
+```sh
+npx vitest run --maxWorkers=1 tests/unit/testing/excel59196.runner.test.ts tests/unit/testing/excel59196.test.ts tests/unit/testing/answerSide.test.ts tests/scripts/checkCasebankAnswers.test.ts tests/unit/testing/testRunner.parallel.test.ts tests/unit/testing/evalCiReport.test.ts tests/scripts/evalConfigIsolation.test.ts
+```
+
+| 条款 | 预期与实测 |
+| --- | --- |
+| AC-1 / G1 | 10 题保留原 ID，9 份训练材料仍可按 ID 检索，59196 示例通过 1/1。默认结果与公式模式各 1 条去重指令、各 3 次独立请求。逐份比对 Sheet1!D2:G5 与原始输入，顺序匹配且每组 3 个不同矩阵。6/6 目录只有 test-59196.xlsx，18/18 目标单元格为空。 |
+| AC-2 | 原配对工作簿判题，结果 3/3、公式初算及替换输入后重算 3/3 通过。目标外改动 3/3 为 outside-target。下方另列单源格实验。 |
+| AC-3 | 固定复制 DAD 仅第 1 份通过，第 2、3 份均为 wrong-values。丢产物与错文件名各 3/3 为 missing-artifact，未改输入和错表各 3/3 分别为 wrong-values 和 wrong-sheet。 |
+| AC-4 / G2 | 入口测试 2 条通过。临时仓库复制原 YAML 与三个原始 input，临时答案侧只声明 max_turns，正常经过 loadAllTestSuites、私档合并、TestRunner.runAll、setup 和 sendMessage。入口测试只观测请求。另由原 12 条回归覆盖示例和判题，公式模式直接写值与常量公式各拒绝 3/3。原配对回归 16 条通过。 |
+
+同名回放用上轮同名文件作哨兵，两种模式都保持其内容不变。6 个本轮目录全部回收，其中隔离执行工厂的 3 次 cleanup 精确对应本轮三个目录。
+
+单源格实验在内存中用独立的逐列比较求最大值，修改一个非赢家使其超过原最大值，清除缓存再计算，要求结果既改变又等于新赢家的第 2 行标题。
+
+```sh
+node <<'JS'
+const X=require('xlsx'), calc=require('xlsx-calc'), assert=require('node:assert/strict');
+for (let i=1;i<=3;i++) {
+  const book=X.readFile('benchmarks/excel-benchmark/selected_10/59196/'+i+'_59196_input.xlsx');
+  const s=book.Sheets.Sheet1, cols=[...'DEFG'];
+  const winner=()=>cols.reduce((a,b)=>s[a+3].v>=s[b+3].v?a:b);
+  const before=winner(), next=cols.find(c=>c!==before);
+  s.H3={t:'s',f:'INDEX(D2:G2,1,MATCH(MAX(D3:G3),D3:G3,0))'};
+  calc(book);
+  const first=s.H3.v;
+  assert.equal(first,s[before+2].v);
+  s[next+3].v=s[before+3].v+1;
+  delete s.H3.v;
+  calc(book);
+  assert.equal(s.H3.v,s[winner()+2].v);
+  assert.notEqual(first,s.H3.v);
+  console.log(i,next+'3 -> '+winner()+'2 -> H3 OK');
+}
+JS
+```
+
+```text
+1 D3 -> D2 -> H3 OK
+2 E3 -> E2 -> H3 OK
+3 D3 -> D2 -> H3 OK
+```
+
+### 反向变异
+
+在合入基线先加入口测试，执行 `npx vitest run --maxWorkers=2 tests/unit/testing/excel59196.runner.test.ts`。修复后用备份换回旧 YAML 的固定 cp 再执行同一命令，两次均收到仅 1 份且 H3 已填的工作簿。通过 EXIT trap 从修复版备份复制还原，cmp 确认一致后复跑。
+
+```text
+ FAIL  tests/unit/testing/excel59196.runner.test.ts > runs loaded 59196 setup at sendMessage (values)
+ FAIL  tests/unit/testing/excel59196.runner.test.ts > runs loaded 59196 setup at sendMessage (formulas)
+AssertionError: expected [ [ 'D', null, null ] ] to deeply equal [ [ null, null, null ], …(2) ]
+ Test Files  1 failed (1)
+      Tests  2 failed (2)
+ Test Files  7 passed (7)
+      Tests  42 passed (42)
+```
+
+### Acceptance self-check
+
+- 本地首次上述 7 文件以 `--maxWorkers=2` 与类型检查并行运行，`Tests  6 failed | 36 passed (42)`。调度耗时断言为 `AssertionError: expected 630 to be less than 420`，4 个报告子进程触及 30 秒超时，配置隔离用例在约 60 秒未得到预期诊断。等待重任务结束，启用临时 NODE_COMPILE_CACHE，以单 worker 和原超时、原断言复跑，7 文件 42 通过、0 失败、0 跳过。
+- `npm run typecheck` 退出 0。`CI=true node scripts/tsc-tests-ratchet.mjs` 输出 `[tsc-tests-ratchet] tests+scripts TypeScript errors current=0 baseline=0 delta=0`。ESLint 定向检查 0 错误，5 个警告中新增的两处非空断言已改为显式检查。原 TestRunner 三处存量警告未改。未复跑 ESLint。
+- `PROMPT_RECEIPTS=1 npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` 返回 `docs/eval/prompt-receipts/f21947130e121c01b69f9370983f66f4729971d05b6d584c06b04d730af7c2fb.json`。提示词评测和回执写入留给队列。
+- `npm run gates:fast` 退出 1。原始输出为 `✗ gates:fast FAILED: FAIL: private inputs missing. receipt=eff76991-d7c1-450b-9fa7-1dfbe934ed64`。Cloud 未找到 code-agent-private-archive/eval 的答案侧和 eval-splits.json，inputs 后 11 项 not-run。保留草稿，Swarm CI、私档全量校验待下游执行。
+- 无 UI、renderer 或交互变更，Playwright 不适用。按 Cloud 规则未运行 mini 专属 mq-focus.py。检查范围为本单 Excel、配对、执行器、评测报告和配置隔离。未运行付费评测或使用外网题库数据。
+
+### 任务书缺什么、我假设了什么
+
+默认结果模式，Excel 专项入口用 `--formulas` 选择公式模式。单次 59196 盲测包含三份输入，沿用执行器的全通过聚合。普通执行需要能按工作目录创建适配器的工厂，缺工厂时拒绝在共享目录执行。真实私档缺失时仍沿用 not_run 规则。临时答案侧只供入口测试使用，不能证明真实私档断言通过。
