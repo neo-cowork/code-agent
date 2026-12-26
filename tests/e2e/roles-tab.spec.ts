@@ -126,9 +126,9 @@ test('role skill history shows the line diff and restores the saved version', as
     await hub.getByTestId('expert-detail-溯真').click();
     const detail = page.getByTestId('role-detail-page-溯真');
     await detail.getByTestId('role-detail-tab-records').click();
-    const row = detail.locator('div.rounded-lg').filter({ has: detail.getByText(name, { exact: true }) });
+    const row = detail.locator('div.rounded-lg').filter({ has: page.getByText(name, { exact: true }) });
     const untouchedRow = detail.locator('div.rounded-lg').filter({
-      has: detail.getByText(untouchedName, { exact: true }),
+      has: page.getByText(untouchedName, { exact: true }),
     });
     await expect(untouchedRow.getByText('Keep this file unchanged.')).toBeVisible();
     await expect(untouchedRow.getByRole('button', { name: '恢复上一版本' })).toHaveCount(0);
