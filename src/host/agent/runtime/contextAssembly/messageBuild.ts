@@ -72,9 +72,8 @@ import { logCollector } from '../../../mcp/logCollector.js';
 import { countTraceEntries, recordMemoryInjectionTrace } from '../../../memory/memoryInjectionTrace';
 import { recordTurnMemoryBlock } from '../turnQuality';
 import { createHash } from 'crypto';
-import type { ContextAssemblyCtx, ContextTranscriptEntry, ModelMessagesWithSources } from './shared';
+import { logger, type ContextAssemblyCtx, type ContextTranscriptEntry, type ModelMessagesWithSources } from './shared';
 import { isMainSessionCheckpointAgent } from '../../../context/checkpoint/runtimeBoundary';
-import { logger } from './shared';
 import { appendDateChangeNote } from './dateChangeNote';
 import { persistRuntimeState } from '../runtimeStatePersistence';
 import { appendNativeGenerativeUIPromptBlocks } from './nativeGenerativeUIPrompt';
@@ -896,19 +895,18 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
   const compressionCache = getRuntimeAssemblyCache(ctx);
   let projectionCacheKey: string | undefined;
   try {
-    const compressionCacheKey = buildCompressionCacheKey(
+    projectionCacheKey = buildCompressionCacheKey(
       ctx,
       interventionAdjustedEntries,
       transcriptInterventions,
       contextWindowSize,
       autocompactTriggerTokens,
     );
-    projectionCacheKey = compressionCacheKey;
     const cachedCompression = compressionCache.compression;
     const now = Date.now();
 
     if (
-      cachedCompression?.key === compressionCacheKey &&
+      cachedCompression?.key === projectionCacheKey &&
       now - cachedCompression.createdAt < COMPRESSION_CACHE_TTL_MS
     ) {
       ctx.runtime.contextHealth.replaceCompressionState(CompressionState.deserialize(cachedCompression.state));
@@ -963,7 +961,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
       persistRuntimeState(ctx.runtime, { compressionState: true, persistentSystemContext: false });
       contextApiView = pipelineResult.apiView as ContextTranscriptEntry[];
       compressionCache.compression = {
-        key: compressionCacheKey,
+        key: projectionCacheKey,
         createdAt: now,
         apiView: cloneTranscriptEntries(contextApiView),
         state: nextCompressionState.serialize(),
