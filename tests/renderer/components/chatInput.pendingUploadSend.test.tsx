@@ -180,6 +180,22 @@ describe('上传中的提交不丢（FB-579）', () => {
     expect(envelope.attachments).toHaveLength(1);
   });
 
+  it('ignores Enter in an empty composer and offers the finished file in its original chat', async () => {
+    const onSend = vi.fn(async () => true);
+    const { container } = render(<ChatInput onSend={onSend} />);
+    pickFile(container, new File(['abc'], 'data.txt', { type: 'text/plain' }));
+    fireEvent.keyDown(screen.getByTestId('chat-composer-textarea'), { key: 'Enter', keyCode: 13 });
+    expect(uploadStatus()?.getAttribute('data-pending-send')).toBe('false');
+
+    act(() => showSession(makeSession('session-other')));
+    await act(async () => { resolveGetPath!('/tmp/data.txt'); });
+    expect(onSend).not.toHaveBeenCalled();
+    expect(screen.queryByText('data.txt')).toBeNull();
+
+    act(() => showSession(makeSession('session-upload')));
+    expect((await screen.findByTestId('unsent-draft-notice')).textContent).toContain('data.txt');
+  });
+
   it('连点两次只发一次', async () => {
     const onSend = vi.fn(async (_envelope: ConversationEnvelope) => true);
     const ref = createRef<ChatInputHandle>();

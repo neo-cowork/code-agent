@@ -19,8 +19,7 @@
 //   list / load / update → 基座归属 web（sm 直调；list/load 由 web context 复用
 //                 REST 同款 durable replay projection，update 无 engine 门）
 //   写后失效    → 归属 web（invalidateAfterWrite hook：invalidateSessionCache + messages projection）
-//   import { claimBlankSession } from '../../session/blankSessionClaims';
-import / search / exportMarkdown / exportDiagnostics / getMemoryContext →
+//   import / search / exportMarkdown / exportDiagnostics / getMemoryContext →
 //                 刀 2 曾以 INVALID_ACTION 桩占位（原 web handler 就没有这 5 个 case），
 //                 刀 3 起两侧同走本表真实现（ctx.sessions() → appService），棘轮清零。
 //
@@ -36,6 +35,7 @@ import / search / exportMarkdown / exportDiagnostics / getMemoryContext →
 // 本文件静态依赖保持轻量（zod/schema/类型/logger）；host 服务（终端/浏览器 link/
 // 历史恢复/跨会话搜索）一律 handler 内动态 import，对齐原 web handler 的按需装载。
 
+import { claimBlankSession } from '../../session/blankSessionClaims';
 import type { Session } from '../../../shared/contract';
 import type {
   AgentApplicationService,

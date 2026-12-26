@@ -30,6 +30,8 @@ describe('cold boot lands on the session that holds the unsent draft', () => {
     vi.clearAllMocks();
     vi.resetModules();
     localStorage.clear();
+    sessionStorage.clear();
+    mockDomainInvoke.mockImplementation(async () => ({ success: true, data: true }));
     (globalThis as Record<string, unknown>).window = Object.assign(window, {
       domainAPI: { invoke: mockDomainInvoke },
     });
@@ -39,6 +41,7 @@ describe('cold boot lands on the session that holds the unsent draft', () => {
     storeDraft('blank', 'long task description typed on the home box');
     const list = [wireSession('busy', '其他任务', 3, 20), wireSession('blank', '新对话', 0, 10)];
     mockDomainInvoke.mockImplementation(async (_d: string, action: string, payload?: { sessionId?: string }) => {
+      if (action === 'claimBlankSession') return { success: true, data: true };
       if (action === 'list') return { success: true, data: list };
       if (action === 'load') {
         const found = list.find((s) => s.id === payload?.sessionId) ?? list[0];
@@ -55,6 +58,7 @@ describe('cold boot lands on the session that holds the unsent draft', () => {
     storeDraft('blank', 'draft typed before the account state flipped');
     const list = [wireSession('busy', '其他任务', 3, 20), wireSession('blank', '新对话', 0, 10)];
     mockDomainInvoke.mockImplementation(async (_d: string, action: string, payload?: { sessionId?: string }) => {
+      if (action === 'claimBlankSession') return { success: true, data: true };
       if (action === 'list') return { success: true, data: list };
       if (action === 'load') {
         const found = list.find((s) => s.id === payload?.sessionId) ?? list[0];
@@ -72,6 +76,7 @@ describe('cold boot lands on the session that holds the unsent draft', () => {
     storeDraft('busy', 'draft in a session that already has messages');
     const list = [wireSession('busy', '其他任务', 3, 20), wireSession('blank', '新对话', 0, 10)];
     mockDomainInvoke.mockImplementation(async (_d: string, action: string, payload?: { sessionId?: string }) => {
+      if (action === 'claimBlankSession') return { success: true, data: true };
       if (action === 'list') return { success: true, data: list };
       if (action === 'load') {
         const found = list.find((s) => s.id === payload?.sessionId) ?? list[0];
@@ -82,6 +87,19 @@ describe('cold boot lands on the session that holds the unsent draft', () => {
     const { initializeSessionStore, useSessionStore } = await import('../../../src/renderer/stores/sessionStore');
     await initializeSessionStore();
     expect(useSessionStore.getState().currentSessionId).not.toBe('busy');
+  });
+
+  it('creates a chat on refusal and leaves the draft on its original chat', async () => {
+    storeDraft('held', 'keep this here');
+    mockDomainInvoke.mockResolvedValue({ success: true, data: false });
+    const switchSession = vi.fn();
+    const createSession = vi.fn(async () => ({ id: 'fresh' }));
+    await openInitialSession({ sessions: [{ id: 'held' }], isBlank: () => true, switchSession, createSession });
+    expect(mockDomainInvoke).toHaveBeenCalledWith('domain:session', 'claimBlankSession',
+      expect.objectContaining({ sessionId: 'held' }));
+    expect(switchSession).not.toHaveBeenCalled();
+    expect(createSession).toHaveBeenCalledOnce();
+    expect(readComposerDraft(composerDraftStorageKey('held', false))).toBe('keep this here');
   });
 
   it('with no sessions the home draft moves onto the created session and the home key is cleared', async () => {
@@ -137,6 +155,8 @@ describe('cold boot keeps the chat the user was viewing', () => {
     vi.clearAllMocks();
     vi.resetModules();
     localStorage.clear();
+    sessionStorage.clear();
+    mockDomainInvoke.mockImplementation(async () => ({ success: true, data: true }));
     (globalThis as Record<string, unknown>).window = Object.assign(window, {
       domainAPI: { invoke: mockDomainInvoke },
     });
@@ -191,12 +211,15 @@ describe('cold boot through the production entries (initializeSessionStore / rel
     vi.clearAllMocks();
     vi.resetModules();
     localStorage.clear();
+    sessionStorage.clear();
+    mockDomainInvoke.mockImplementation(async () => ({ success: true, data: true }));
     calls.length = 0;
     (globalThis as Record<string, unknown>).window = Object.assign(window, {
       domainAPI: { invoke: mockDomainInvoke },
     });
     mockDomainInvoke.mockImplementation(async (_d: string, action: string, payload?: { sessionId?: string }) => {
       calls.push(action);
+      if (action === 'claimBlankSession') return { success: true, data: true };
       if (action === 'list') return { success: true, data: list };
       if (action === 'load') {
         const found = list.find((s) => s.id === payload?.sessionId);
@@ -283,6 +306,7 @@ describe('boot session pick keeps a secondary page the user already opened (F15)
   async function bootWithPageOpenedDuringList(openPage: boolean) {
     const { useAppStore } = await import('../../../src/renderer/stores/appStore');
     mockDomainInvoke.mockImplementation(async (_d: string, action: string, payload?: { sessionId?: string }) => {
+      if (action === 'claimBlankSession') return { success: true, data: true };
       if (action === 'list') {
         if (openPage) useAppStore.getState().setShowCronCenter(true);
         return { success: true, data: list };
@@ -303,6 +327,8 @@ describe('boot session pick keeps a secondary page the user already opened (F15)
     vi.clearAllMocks();
     vi.resetModules();
     localStorage.clear();
+    sessionStorage.clear();
+    mockDomainInvoke.mockImplementation(async () => ({ success: true, data: true }));
     (globalThis as Record<string, unknown>).window = Object.assign(window, {
       domainAPI: { invoke: mockDomainInvoke },
     });
