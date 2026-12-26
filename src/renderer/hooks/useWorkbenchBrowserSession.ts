@@ -835,10 +835,10 @@ export function useWorkbenchBrowserSession(includeParked = false): BrowserWorkbe
     repairActions,
     busyActionKind,
     actionError,
-    // A persisted running projection describes history and cannot prove live ownership.
-    ownedByCurrentSession: Boolean(browserSurfaceSession && browserSurfaceSession.source !== 'persisted')
-      || !managedSession.running
-      || managedOwnerSessionId === currentSessionId,
+    // Persisted history stays read-only even while the managed browser read is pending.
+    ownedByCurrentSession: browserSurfaceSession
+      ? browserSurfaceSession.source !== 'persisted'
+      : !managedSession.running || managedOwnerSessionId === currentSessionId,
     browserSurfaceSessionId,
     browserSurfaceTitle: browserSurfaceBrowserTarget?.title || null,
     browserSurfaceOrigin: browserSurfaceBrowserTarget?.origin || null,

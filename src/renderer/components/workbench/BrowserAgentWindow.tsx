@@ -124,9 +124,10 @@ export const BrowserAgentWindow: React.FC = () => {
   // page_load / framenavigated 会刷新 URL·title·canGoBack 并广播——managed tab 是实时真源。
   // 结束卡使用历史目标描述画面；活流仍在 managed 尚未回填时回退到 surface origin/title。
   // 活流状态点仍以 surface 会话存在为准，防默认单例 running=false 把状态点刷灰。
-  const selectedTarget = useSurfaceExecutionStore(state => selectActiveBrowserSurfaceSessionV1(
+  const selectedSurface = useSurfaceExecutionStore(state => selectActiveBrowserSurfaceSessionV1(
     state.sessionsByScope, currentSessionId, { selectedScope: state.selectedBrowserScope, managedOnly: true },
-  )?.session.activeTarget);
+  ));
+  const selectedTarget = selectedSurface?.session.activeTarget;
   const matchesTab = !browserSession.managedTabIsOther;
   // User input still routes by conversation. When two physical windows are active
   // this route cannot safely address either, even if the stream identifies one.
@@ -277,6 +278,8 @@ export const BrowserAgentWindow: React.FC = () => {
     void navigateTo(normalized.url);
   }, [activeUrl, addressDraft, agentSurfaceBusy, copy.navigationNeedsSession, currentSessionId, navigateTo, workingDirectory]);
 
+  // Publishing a viewport can create a user browser link. History must never open one.
+  const canPushViewport = ownedByCurrentSession && !terminalSurfaceSession && selectedSurface?.source === 'live';
   // R4：ResizeObserver 去抖上报 stage CSS → setViewport + 帧采集 max 尺寸
   useEffect(() => {
     const el = stageRef.current;
@@ -294,7 +297,7 @@ export const BrowserAgentWindow: React.FC = () => {
         setStageFollow(plan);
       }
       // 会话可能晚于 stage 量测就绪：单独按「会话+视口」去重推送，避免 key 已锁死零上报
-      if (currentSessionId && browserSurfaceSessionId && ownedByCurrentSession) {
+      if (currentSessionId && browserSurfaceSessionId && canPushViewport) {
         const pushKey = `${currentSessionId}:${browserSurfaceSessionId}:${plan.viewport.width}x${plan.viewport.height}`;
         if (stageViewportPushedKeyRef.current !== pushKey) {
           stageViewportPushedKeyRef.current = pushKey;
@@ -324,7 +327,7 @@ export const BrowserAgentWindow: React.FC = () => {
   }, [
     browserSurfaceSessionId,
     currentSessionId,
-    ownedByCurrentSession,
+    canPushViewport,
     workingDirectory,
     // 面板可见时再挂 observer；折叠时 stage 可能 0 尺寸
     activeWorkbenchTab,
