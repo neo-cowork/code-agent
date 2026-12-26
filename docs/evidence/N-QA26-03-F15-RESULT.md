@@ -103,3 +103,77 @@ AssertionError: F15: 核对本轮周报已完成并有正文。: expected '### F
 - `npm run typecheck` 退出 0。`git diff --check` 通过。仅同步文档，无模型可见变化，沿用已有 prompt-changes 说明。`npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` 返回与上次相同的路径，未运行评测或改回执。
 - `npm run gates:fast` 退出 1，原始输出为 `✗ gates:fast FAILED: FAIL: private inputs missing. receipt=cdba8a83-04d4-4f3c-a867-7ff0d11152f4`。缺少上文所列私有 eval 目录，inputs 后各项未执行，待 mini / CI 补齐。
 - 本次无 UI 或交互代码变化，未重跑 Playwright 或全量 CI。未外发消息，未使用付费模型。
+
+## Rework r1 (2026-12-26)
+
+本次 fetch 的 origin/main 为 `f2cbdf1afc9cb897c3f3c1f8657443b826fd436b`，从 PR #5439 功能分支 `d720db745f55ac3ff38645678eaffb1ee48a2615` 续做，不需合入主线。被测代码提交 `b7d39ebb8e6b6c486e367c211e129dee9a5d8be3`，后续提交只追加证据。核查员提供的 12 月 23–26 日夜跑中，12 次有 11 次因未选择工作文件夹而 incomplete。本席没有重跑这些历史任务。
+
+### 验收条件对照（本轮）
+
+证据档位为 static-contract、hermetic-protocol、fault-injection。下表各行使用同一条五文件命令，计数有交集。
+
+```sh
+export CI=true CODE_AGENT_KEYCHAIN_DISABLED=1 CODE_AGENT_SKIP_CLOUD_SESSION_LIST=1 OS_SANDBOX_ENABLED=false TZ=Asia/Shanghai HOME=$(mktemp -d) NO_COLOR=1
+export CODE_AGENT_DATA_DIR=$HOME/data
+F15_SCOPE_TRACE=1 npx vitest run --maxWorkers=1 tests/unit/scripts/e2eCoreCronFlow*.test.ts tests/unit/cron/cronServiceCroner11Schedule.test.ts tests/renderer/components/CronSimpleCreate.test.tsx tests/unit/scripts/e2eCoreResult.test.ts
+```
+
+| 条款 | 预期和实测 |
+| --- | --- |
+| AC-1 | 表单 47/47、调度 8/8。三组受控时钟沿 CronService 入口，上海周一 08:59:59.999 均 0 次，09:00 各 1 次，至 17:30 各新增 0 次。手动运行独立核对。 |
+| AC-2 | 自动执行 3/3 的记录和周报均为同一 ID、completed，未配置发送 0 次，模拟接收和拒绝各 1 次，拒绝被第 6 步拦住。手动创建目标句不变，只另填工作目录。响应漏目录在第 2 步失败，0 触发、1 次限定 ID 删除。缺失在前、中文括注、反引号、网址与目录在前加英文括注共 4/4 找到本轮报告。 |
+| AC-3 | CronFlow 35/35、Scope 18/18。周一 17:30、09:01、错星期、UTC 共 4/4 被拒。旧成功无法掩盖本轮 failed、interrupted 或有原因的 incomplete。无目录原因可通过记录检查，第 5 步仍拒绝。空文件、旧文件、仅三页素材、全缺失路径、越界软链接均不算交付。 |
+| AC-4 | 五文件 134/134，含流程卡守卫所在文件 26/26。正常轨迹只触发 job-new、批准 sess-cur 一次、删除 job-new 一次，两个成功响应时触发及写入均为 0。保持原审批、执行和收尾范围。 |
+
+### 反向变异（本轮原始输出）
+
+仅加入测试和模拟响应后在原脚本执行 `npx vitest run --maxWorkers=1 tests/unit/scripts/e2eCoreCronFlow*.test.ts`。新增 9 例全红，原 44 例通过。
+
+```text
+ FAIL  tests/unit/scripts/e2eCoreCronFlow.test.ts > F15 artifact candidates > rejects all three seeded pages before the run starts
+TypeError: f15.prepare is not a function
+ FAIL  tests/unit/scripts/e2eCoreCronFlow.test.ts > F15 artifact candidates > finds the current report in [ 'nope.md', '周报.md' ]
+Error: ENOENT: no such file or directory, realpath '/tmp/code-agent-vitest-run-os5Eq9/f15-ksGXmO/nope.md'
+ FAIL  tests/unit/scripts/e2eCoreCronFlow.test.ts > F15 artifact candidates > finds the current report in [ '周报.md（本周周报）' ]
+Error: ENOENT: no such file or directory, realpath '/tmp/code-agent-vitest-run-os5Eq9/f15-UJ7jIp/周报.md（本周周报）'
+ FAIL  tests/unit/scripts/e2eCoreCronFlow.test.ts > F15 artifact candidates > finds the current report in [ '`周报.md`' ]
+Error: ENOENT: no such file or directory, realpath '/tmp/code-agent-vitest-run-os5Eq9/f15-BkTrRz/`周报.md`'
+ FAIL  tests/unit/scripts/e2eCoreCronFlow.test.ts > F15 artifact candidates > finds the current report in [ …(3) ]
+Error: ENOENT: no such file or directory, realpath '/tmp/code-agent-vitest-run-os5Eq9/f15-92dsac/https:/example.invalid/report'
+ FAIL  tests/unit/scripts/e2eCoreCronFlow.test.ts > F15 artifact candidates > lists missing paths when no report qualifies
+AssertionError: expected [Function] to throw error matching /没有本轮写入的非空周报文件.*nope\.md.*missing\.md/ but got 'ENOENT: no such file or directory, re…'
+ FAIL  tests/unit/scripts/e2eCoreCronFlow.test.ts > F15 artifact candidates > rejects a symlink to a current report outside the workspace
+AssertionError: expected [Function] to throw error matching /没有本轮写入的非空周报文件.*link\.md/ but got '周报文件越出工作目录'
+ FAIL  tests/unit/scripts/e2eCoreCronFlowScope.test.ts > F15 only approves and cleans up IDs proven to belong to this attempt > fills the goal and working folder without editing the schedule
+AssertionError: expected [ [ …(2) ] ] to deeply equal [ [ StringContaining{…}, …(1) ], …(1) ]
+ FAIL  tests/unit/scripts/e2eCoreCronFlowScope.test.ts > F15 only approves and cleans up IDs proven to belong to this attempt > rejects missing createJob folder before triggering but keeps the cleanup ID
+AssertionError: promise resolved "undefined" instead of rejecting
+      Tests  9 failed | 44 passed (53)
+```
+
+修复后另存 cronReport.ts 备份，临时去掉 mtimeMs 的 started_at 下限，运行 `npx vitest run --maxWorkers=1 tests/unit/scripts/e2eCoreCronFlow.test.ts -t 'rejects all three seeded'`。运行前素材被误收，单例转红。34 项由 -t 过滤。用 cp 从备份恢复后执行上述五文件命令。
+
+```text
+ FAIL  tests/unit/scripts/e2eCoreCronFlow.test.ts > F15 artifact candidates > rejects all three seeded pages before the run starts
+AssertionError: promise resolved "[Function Mock]" instead of rejecting
+      Tests  1 failed | 34 skipped (35)
+ Test Files  5 passed (5)
+      Tests  134 passed (134)
+```
+
+### Acceptance self-check（本轮）
+
+- 初次 npm ci 的 onnxruntime-node 安装报 `Error: getaddrinfo EAI_AGAIN api.nuget.org`，依赖被回滚，首次变异命令未能启动。按仓库云配置用 `npm ci --ignore-scripts --replace-registry-host=always --no-audit --no-fund` 和 `npm run rebuild-native:system` 恢复，better-sqlite3 smoke 通过，重做变异如上。
+- 本地 `npm run typecheck` 退出 0。五文件首轮与类型检查并发，133 通过、1 失败，`created job carries maxRunBudget typed in the simple form` 在 waitFor 报 `AssertionError: expected "vi.fn()" to be called at least once`。未修改代码、断言或超时，独立串行复跑 134 通过、0 失败、0 跳过。git diff --check 通过。
+- 隔离 HOME 和数据目录，`npm run verify:browser-runtime` 退出 0。系统有 Chromium 156，预检未识别 Chrome 通道且缺 chromium-1223、chromium_headless_shell-1223、ffmpeg-1011。默认无头 `npm run test:e2e:core -- --only F15 --repeat 1 --out "$(mktemp -d)"` 退出 2，未启动浏览器，退出后 chromium/chrome 进程数 0。真实成功路径未执行（0 次，无 F15 结果行）。
+- `npm run gates:fast` 退出 1，仅 inputs 失败，缺 code-agent-private-archive/eval（NEO_EVAL_ANSWERS_DIR），后续未跑。保留草稿，待 mini 补跑。本轮 GitHub CI pending，未跑全仓门。
+- `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` 输出 `docs/eval/prompt-receipts/20117261dc7a6745a47de814571349338034eaf0cb2e0512f1e4bd4f3a330891.json`。无模型可见产品变化，沿用原说明，未运行 prompt 评测或修改回执。
+
+```text
+e2e-core: 找不到 neo-realrun（/tmp/tmp.jGvN6rXUuL/work/fleet-console/mini/bin/neo-realrun.mjs）；用环境变量 NEO_REALRUN_BIN 指向它
+✗ gates:fast FAILED: FAIL: private inputs missing. receipt=a3e0e92a-1ff1-4c89-8d63-9383c7fc5594
+```
+
+### 任务书缺什么、我假设了什么（本轮）
+
+writeHtmlPages 会重置目录，因此通过 freshServerPerAttempt 让每次 F15 只使用自身临时服务和工作目录。报告核对限 UTF-8 文本，不支持 DOCX 等二进制文件，流程卡已注明。测试仅使用临时文件和模拟动作、通道，未调用付费模型、未真实外发。
