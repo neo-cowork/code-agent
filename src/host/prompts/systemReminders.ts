@@ -543,7 +543,7 @@ function hasExplicitBackgroundRequest(message: string): boolean {
       let stem = before;
       if (stem.endsWith('个')) {
         stem = stem.slice(0, -1).trimEnd();
-        while (stem && '0123456789零一二两三四五六七八九十百千万几多'.includes(stem.at(-1)!)) {
+        while (stem && '0123456789零一二两三四五六七八九十百千万几多'.includes(stem.slice(-1))) {
           stem = stem.slice(0, -1);
         }
       }

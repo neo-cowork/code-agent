@@ -13,7 +13,7 @@ import type { VoiceEarlyFirstStepLedger } from './voiceEarlyFirstStepCoordinator
 import type { EarlyFirstStepRetractionKind } from './voiceEarlyFirstStepJev';
 import type { EarlyFirstStepAction } from './voiceEarlyFirstStepPolicy';
 
-export type EndCallDecision = 'ready' | 'confirm' | 'continue';
+type EndCallDecision = 'ready' | 'confirm' | 'continue';
 
 /** 方案 §6.3。share_context 归批 H 的焦点上报（文本焦点，不含像素）。 */
 export type VoiceIntent = { origin?: VoiceToolCallOrigin } & (

@@ -50,8 +50,8 @@ export function providerResponse(text: string): { status?: number; message: stri
   const { status, message } = responseFields(text.trim());
   if (message.startsWith('{')) {
     try {
-      const json = JSON.parse(message);
-      const body = typeof json.error === 'object' && json.error ? json.error : json;
+      const json: Record<string, unknown> = JSON.parse(message) as Record<string, unknown>;
+      const body = typeof json.error === 'object' && json.error ? json.error as Record<string, unknown> : json;
       return { status, message: typeof body.message === 'string' ? body.message : message, code: body.code };
     } catch { /* Incomplete JSON is opaque; do not guess a code. */ }
   }

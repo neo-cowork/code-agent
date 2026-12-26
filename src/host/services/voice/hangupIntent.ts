@@ -99,7 +99,7 @@ function closingParts(text: string): string[] {
 // A suffix in a sentence is not a standalone act.
 export function needsHangupConfirmation(text: string): boolean {
   const parts = closingParts(text);
-  return parts.length > 1 && detectHangupIntent(parts.at(-1)!);
+  return parts.length > 1 && detectHangupIntent(parts[parts.length - 1]);
 }
 
 /** 这句话是不是在说「挂了吧」。只喂用户说的话，绝不喂 assistant 字幕。 */
