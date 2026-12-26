@@ -118,7 +118,7 @@ Dogfood proof pending.
 - `npm run gates:fast` → `✗ gates:fast FAILED: FAIL: private inputs missing. receipt=56256ee5-163c-4df3-a1c1-cd78e83de183`. The private evaluation directory is absent. Push and PR are blocked by the mandatory verification gate.
 
 - `npx vitest run --maxWorkers=2 tests/renderer/stores` → `Test Files  105 passed (105)`, `Tests  797 passed (797)`.
-- `npx vitest run --maxWorkers=2 tests/renderer/components` → running when this evidence was committed.
+- `npx vitest run --maxWorkers=2 tests/renderer/components` → `Test Files  9 failed | 1176 passed (1185)`, `Tests  2 failed | 13867 passed | 21 skipped (13890)`. Eight files reported `Error: browserType.launch: Executable doesn't exist`. The ninth reported `AssertionError: expected 'idle' to be 'error'` in the sidebar assertion described below.
 - The component run reported the old assertion that the task store itself must mark a trust failure as an error. The focused trust rerun now checks the derived sidebar state and passed all 51 tests.
 - The ordered-list browser test also failed on untouched `origin/main` (`1 failed | 4 passed`) with `Error: browserType.launch: Executable doesn't exist` for the bundled Chromium headless shell.
 
