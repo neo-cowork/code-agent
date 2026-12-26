@@ -593,9 +593,9 @@ describe('ChatView send authentication', () => {
       const retry = registerMessageActions.mock.lastCall?.[0] as (content: string, context?: { clientMessageId?: string }) => void;
       await act(async () => { retry(prompt, { clientMessageId: 'failed-message' }); });
 
-      expect(sendMessageMock.mock.lastCall?.[0]).toMatchObject({
-        content: prompt, clientMessageId: 'failed-message', context: { preferredAgentId: 'guest' },
-      });
+      expect(sendMessageMock).toHaveBeenLastCalledWith(expect.objectContaining({
+        content: prompt, clientMessageId: 'failed-message', context: expect.objectContaining({ preferredAgentId: 'guest' }),
+      }), undefined);
       if (outcome === 'sent') expect(appState.consumeNextExpert).toHaveBeenCalledWith('session-1', 'guest');
       else expect(appState.consumeNextExpert).not.toHaveBeenCalled();
     } finally {
