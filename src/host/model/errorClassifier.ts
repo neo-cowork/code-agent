@@ -3,7 +3,7 @@
 // ============================================================================
 
 import type { ModelAuthFailureMarker, ModelQuotaFailureMarker, ModelUnavailableMarker, ModelUsageLimitFailureMarker } from '../../shared/contract/model';
-import { hasInsufficientBalanceSignal, providerResponse } from '../../shared/utils/providerError';
+import { hasInsufficientBalanceSignal, providerErrorCode, providerResponse } from '../../shared/utils/providerError';
 import { detectUsageLimit } from '../../shared/utils/usageLimitDetection';
 import { getModelErrorStatus } from '../../shared/modelErrorDiagnostics';
 
@@ -215,9 +215,8 @@ function classifyAvailabilityFailure(error: unknown): AvailabilityFailure | unde
 /** Resolve the subject of a provider rejection before changing model health.
  * A parameter, resource path or quoted example is not a model identifier. */
 function missingModel(error: unknown, status: number | undefined): boolean {
-  const record = error as { code?: unknown; error?: { code?: unknown } } | null;
   const response = providerResponse(getMessage(error));
-  const code = record?.error?.code ?? record?.code ?? response.code;
+  const code = providerErrorCode(error) ?? response.code;
   status ??= response.status;
   if (code === 'model_not_found' || code === 'model_deprecated') return true;
   const words = response.message.trim().toLowerCase().split(/\s+/);

@@ -62,13 +62,26 @@ export function providerStatusLine(text: string): number | undefined {
   return providerResponse(text).status;
 }
 
+// A thrown SDK object is not JSON. Accessors can throw or run arbitrary
+// code while we are still handling the original error. Only read data fields.
+function ownData(value: unknown, field: string): unknown {
+  if (!value || typeof value !== 'object') return;
+  try {
+    const descriptor = Object.getOwnPropertyDescriptor(value, field);
+    if (descriptor && 'value' in descriptor) return descriptor.value;
+  } catch { /* A proxy can also deny property inspection. */ }
+}
+
+export function providerErrorCode(value: unknown): unknown {
+  return ownData(ownData(value, 'error'), 'code') ?? ownData(value, 'code');
+}
+
 const quotaCodes = new Set(['1308', '1310', '1316', '1317', '1318', '1319', '1320', '1321']);
 
 /** Only decode provider envelopes and labelled SDK fields. Never traverse arbitrary metadata. */
 export function providerQuotaCode(value: unknown): boolean {
   if (value && typeof value === 'object') {
-    const record = value as { code?: unknown; error?: { code?: unknown } };
-    const code = record.error?.code ?? record.code;
+    const code = providerErrorCode(value);
     return (typeof code === 'string' || typeof code === 'number') && quotaCodes.has(String(code));
   }
   if (typeof value !== 'string') return false;

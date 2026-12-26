@@ -77,3 +77,13 @@ describe('getModelUsageLimitFailureMarker', () => {
     expect(getModelUsageLimitFailureMarker(undefined)).toBeUndefined();
   });
 });
+
+it('reads the available quota field without invoking SDK accessors', () => {
+  let calls = 0;
+  const unreadable = () => { calls++; throw new Error('SDK getter'); };
+  for (const error of [
+    { code: '1308', get error() { return unreadable(); } },
+    { error: { code: 1308 }, get code() { return unreadable(); } },
+  ]) expect(getModelUsageLimitFailureMarker(error)?.code).toBe('MODEL_USAGE_LIMIT');
+  expect(calls).toBe(0);
+});
