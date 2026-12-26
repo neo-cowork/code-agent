@@ -116,6 +116,7 @@ const voiceDispatchProbe = vi.hoisted(() => ({
   }) => void),
   fail: null as null | ((item: VoiceWorkItem) => void),
   work: null as null | ((item: VoiceWorkItem) => void),
+  decision: undefined as undefined | (() => string),
   endCall: null as null | (() => void),
   transcripts: [] as Array<{ role: string; text: string; typed?: boolean }>,
 }));
@@ -128,6 +129,7 @@ vi.mock('../../src/host/services/voice/voiceAgentCoordinator', async (importOrig
       voiceDispatchProbe.narrate = binding.onWorkNarration as typeof voiceDispatchProbe.narrate;
       voiceDispatchProbe.fail = binding.onWorkFailed;
       voiceDispatchProbe.work = binding.onWorkItem;
+      voiceDispatchProbe.decision = binding.endCallDecision;
       voiceDispatchProbe.endCall = binding.onEndCall;
       actual.beginVoiceDispatch(binding);
     },
@@ -1773,6 +1775,105 @@ describe('挂断确定性闸（A1）', () => {
     await vi.waitFor(() => expect(client.closeCode).toBe(VOICE_WS_CLOSE_TERMINAL), { timeout: 4000 });
     expect(close).toHaveBeenCalled();
   }, 10_000);
+
+  it.each([false, true])('判官放行的告别只对本轮生效，后续发言=%s', async (newTurn) => {
+    voiceJudge.ready = true;
+    voiceJudge.verdict = 'to_assistant';
+    voiceJudge.calls = [];
+    try {
+      const client = new FakeClient();
+      await attachVoiceClient(client as never, 'session-jev-close');
+      upstreamResponding = true;
+      interruptResponseId = 'report';
+      lastOnEvent?.({ type: 'response.created', responseId: 'report' });
+      lastOnEvent?.({ type: 'speech.started', candidateId: 'closing' });
+      client.emit('message', Buffer.from(JSON.stringify({
+        type: 'interrupt.playback', candidateId: 'closing', playing: true, playedMs: 4000, queuedMs: 8000,
+      })), false);
+      lastOnEvent?.({ type: 'speech.stopped', candidateId: 'closing', durationMs: 1400 });
+      lastOnEvent?.({ type: 'user.transcript', candidateId: 'closing', itemId: 'item-closing', text: '我先挂了', done: true });
+      expect(voiceDispatchProbe.decision?.()).toBe('continue');
+      if (newTurn) {
+        lastOnEvent?.({ type: 'speech.started', candidateId: 'stay' });
+        lastOnEvent?.({ type: 'user.transcript', candidateId: 'stay', text: '不要挂断', done: true });
+      }
+      await vi.waitFor(() => expect(respondMock).toHaveBeenCalled());
+      expect(voiceJudge.calls[0]?.text).toBe('我先挂了');
+      expect(voiceDispatchProbe.decision?.()).toBe(newTurn ? 'continue' : 'ready');
+    } finally {
+      voiceJudge.ready = false;
+      voiceJudge.verdict = null;
+    }
+  });
+
+  it('告别播放时被压住的附和只恢复播放，不撤销收线，也不能单独发起收线', async () => {
+    const client = new FakeClient();
+    await attachVoiceClient(client as never, 'session-ack-after-end');
+    upstreamResponding = true;
+    const ack = (id: string, text: string) => {
+      lastOnEvent?.({ type: 'response.created', responseId: 'resp-' + id });
+      lastOnEvent?.({ type: 'speech.started', candidateId: id });
+      client.emit('message', Buffer.from(JSON.stringify({
+        type: 'interrupt.playback', candidateId: id, playing: true, playedMs: 500, queuedMs: 1500,
+      })), false);
+      lastOnEvent?.({ type: 'user.transcript', itemId: 'user-' + id, candidateId: id, text, done: true });
+    };
+    ack('a', '好的');
+    expect(voiceDispatchProbe.decision?.()).toBe('continue');
+    lastOnEvent?.({ type: 'user.transcript', text: '挂断吧', done: true });
+    for (const [id, text] of [['b', '好的'], ['c', '嗯'], ['d', '拜拜']]) {
+      ack(id, text);
+      expect(voiceDispatchProbe.decision?.(), text).toBe('ready');
+    }
+    ack('e', '请不要现在挂断');
+    expect(voiceDispatchProbe.decision?.()).toBe('continue');
+  });
+
+  it('混合语境中的告别可语音确认一次，之后只有新的明确用户指令能挂断', async () => {
+    await attachVoiceClient(new FakeClient() as never, 'session-hangup-confirm');
+    for (const text of ['我要走了，再见', '没什么事了，挂了吧']) {
+      lastOnEvent?.({ type: 'user.transcript', text, done: true });
+      expect(voiceDispatchProbe.decision?.()).toBe('confirm');
+      expect(voiceDispatchProbe.decision?.()).toBe('continue');
+      lastOnEvent?.({ type: 'response.done' });
+      expect(getActiveVoiceSessionId()).not.toBeNull();
+    }
+    lastOnEvent?.({ type: 'user.transcript', text: '挂断', done: true });
+    expect(voiceDispatchProbe.decision?.()).toBe('ready');
+    lastOnEvent?.({ type: 'response.done' });
+    await vi.waitFor(() => expect(getActiveVoiceSessionId()).toBeNull(), { timeout: 4000 });
+  }, 10000);
+
+  it('告别网络超时也不能抢在新用户语音之前挂断', async () => {
+    vi.useFakeTimers();
+    try {
+      await attachVoiceClient(new FakeClient() as never, 'session-hangup-barge');
+      lastOnEvent?.({ type: 'user.transcript', text: '挂断吧', done: true });
+      lastOnEvent?.({ type: 'speech.started' });
+      await vi.advanceTimersByTimeAsync(VOICE_END_CALL_GOODBYE_TIMEOUT_MS + 1000);
+      expect(voiceDispatchProbe.decision?.()).toBe('continue');
+      expect(getActiveVoiceSessionId()).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it('模型不能绕开用户字幕或在用户反悔后重启挂断计时', async () => {
+    vi.useFakeTimers();
+    try {
+      await attachVoiceClient(new FakeClient() as never, 'session-hangup-model-veto');
+      for (const text of ['为什么会自动挂断？', '挂断吧', '请不要现在挂断']) {
+        lastOnEvent?.({ type: 'user.transcript', text, done: true });
+        voiceDispatchProbe.endCall?.();
+      }
+      lastOnEvent?.({ type: 'response.done' });
+      await vi.advanceTimersByTimeAsync(VOICE_END_CALL_GOODBYE_TIMEOUT_MS + 1000);
+      expect(close).not.toHaveBeenCalled();
+      expect(getActiveVoiceSessionId()).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('否定式不触发：「别挂断」之后 response.done 也不挂', async () => {
     const client = new FakeClient();

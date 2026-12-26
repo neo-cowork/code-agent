@@ -10,6 +10,8 @@
 // 与普通 429（Rate limit reached…）区分：只有明确的「用量上限」措辞才算。
 // ============================================================================
 
+import { providerQuotaCode, providerStatusLine } from './providerError';
+
 export interface UsageLimitInfo {
   /** 服务商写的窗口词，如「5 小时」/ "5-hour"。没有就不填。 */
   windowText?: string;
@@ -23,9 +25,6 @@ const SOURCE_TEXT_LIMIT = 4000;
 const ZONELESS_OFFSET = '+08:00';
 
 const USAGE_LIMIT_WORDING = /已达到[^。\n]{0,16}上限|使用上限|限额将|额度将|usage limit|\b(?:5|five)[- ]hour (?:limit|window|quota)/i;
-// 错误码只认结构化形态（code 字段 / 中文「错误码」措辞）：裸数字 1308/1310 会撞上端口、
-// token 数、毫秒数（connect ECONNREFUSED 127.0.0.1:1308），把网络错误报成「额度用尽」。
-const PROVIDER_QUOTA_CODE = /["']?code["']?\s*[:=]\s*["']?(?:1308|1310|131[6-9]|132[01])\b|错误码\s*(?:1308|1310|131[6-9]|132[01])\b/;
 const WINDOW_TEXT = /(\d+\s*个?\s*小时)|(\d+\s*-?\s*hours?)|(每周|每月|周额度|月额度)|\b(weekly|monthly)\b/i;
 const RESET_TIME = /(?:将在|将于|将|重置时间[:：]?|resets?(?:\s+(?:at|on))?)\s*(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?)\s*(Z|[+-]\d{2}:?\d{2})?|(\d{4}-\d{2}-\d{2}[T ]\d{2}:\d{2}(?::\d{2})?(?:\.\d+)?)\s*(Z|[+-]\d{2}:?\d{2})?\s*重置/i;
 
@@ -34,22 +33,24 @@ function statusOf(record: Record<string, unknown>): number | undefined {
   return typeof status === 'number' ? status : undefined;
 }
 
-function collectChain(error: unknown): { text: string; has429: boolean } {
-  if (typeof error === 'string') return { text: error, has429: /\b429\b/.test(error) };
+function collectChain(error: unknown): { text: string; has429: boolean; hasQuotaCode: boolean } {
+  if (typeof error === 'string') return { text: error, has429: providerStatusLine(error) === 429, hasQuotaCode: providerQuotaCode(error) };
   const parts: string[] = [];
   let has429 = false;
+  let hasQuotaCode = false;
   const seen = new Set<unknown>();
   let cursor: unknown = error;
   for (let depth = 0; depth < MAX_CHAIN_DEPTH && cursor != null && typeof cursor === 'object' && !seen.has(cursor); depth += 1) {
     seen.add(cursor);
     const record = cursor as Record<string, unknown>;
+    hasQuotaCode ||= providerQuotaCode(record);
     if (statusOf(record) === 429) has429 = true;
     if (typeof record.message === 'string' && record.message) parts.push(record.message);
     if (typeof record.responseBody === 'string' && record.responseBody.trim()) parts.push(record.responseBody.trim());
     cursor = record.cause;
   }
   const text = parts.join('\n');
-  return { text: text.length > SOURCE_TEXT_LIMIT ? text.slice(0, SOURCE_TEXT_LIMIT) : text, has429 };
+  return { text: text.length > SOURCE_TEXT_LIMIT ? text.slice(0, SOURCE_TEXT_LIMIT) : text, has429, hasQuotaCode: hasQuotaCode || parts.some(providerQuotaCode) };
 }
 
 function toResetIso(dateTime: string, zone: string | undefined): string | undefined {
@@ -65,9 +66,7 @@ function toResetIso(dateTime: string, zone: string | undefined): string | undefi
  * 普通 429（无用量上限措辞）返回 undefined。
  */
 export function detectUsageLimit(error: unknown): UsageLimitInfo | undefined {
-  const { text, has429 } = collectChain(error);
-  if (!text) return undefined;
-  const hasQuotaCode = PROVIDER_QUOTA_CODE.test(text);
+  const { text, has429, hasQuotaCode } = collectChain(error);
   const hasWording = USAGE_LIMIT_WORDING.test(text);
   if (!hasWording && !hasQuotaCode) return undefined;
   if (!has429 && !hasQuotaCode) return undefined;

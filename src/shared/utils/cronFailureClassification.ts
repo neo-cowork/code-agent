@@ -13,7 +13,7 @@ import { classifyAgentError } from './agentErrorClassification';
 import { CRON_CLOUD_NOT_CONFIGURED } from '../constants/cronErrors';
 import { isCronCloudUnavailableError } from './cronCloudUnavailable';
 import { isCronRuntimeNotReadyError } from './cronRuntimeNotReady';
-import { hasInsufficientBalanceSignal } from './providerError';
+import { hasInsufficientBalanceSignal, providerQuotaCode } from './providerError';
 import type { ProjectSourceTrustFailureKind } from '../contract/project';
 import { getModelErrorStatus } from '../modelErrorDiagnostics';
 
@@ -126,7 +126,7 @@ export function cronTimeLimitSeconds(error?: string): string | undefined {
   return error?.match(CRON_TIME_LIMIT_TEXT)?.[1];
 }
 
-const QUOTA_TEXT = /\b1308\b|\b1310\b|usage limit/i;
+const QUOTA_TEXT = /usage limit/i;
 // 国内 provider 的 401 文案是中文（GLM 实测「令牌已过期或验证不正确」），classifyAgentError
 // 的英文关键词认不出就会漏成 other，这里补认这些**成句的鉴权措辞**。裸 401 不扫：错误原文是
 // 上游自由文本（R2 教训），「请 401 秒后重试」/回显的 URL、shell 输出都可能带独立 401，裸扫会把
@@ -199,11 +199,11 @@ export function classifyCronFailure(error?: string): CronFailureClassification {
   if (isCronRuntimeNotReadyError(text)) return { kind: 'runtime_starting' };
   if (cronTimeLimitSeconds(text)) return { kind: 'timeout' };
   // 额度报文经常带着 HTTP 429。先认额度，避免被 classifyAgentError 收成 rate_limited。
-  if (QUOTA_TEXT.test(text)) return quotaResult(text);
   const statusLine = source.match(MODEL_HTTP_STATUS_LINE);
   const modelStatus = statusLine?.[1];
   if (modelStatus === '401' || modelStatus === '403') return { kind: 'auth' };
   if (modelStatus === '402') return quotaResult(text);
+  if (providerQuotaCode(text) || QUOTA_TEXT.test(text)) return quotaResult(text);
   if (modelStatus === '429') {
     return hasInsufficientBalanceSignal(text) ? quotaResult(text) : { kind: 'rate_limit' };
   }
