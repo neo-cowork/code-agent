@@ -50,7 +50,7 @@ export function buildPendingScheduleDraft(
   const normalized = normalizeScheduleDraft(raw, trackChanges);
   if (!normalized) return null;
   const input = targetArtifactPath
-    ? bindScheduleArtifact(normalized.input, targetArtifactPath, description, sourceSessionId)
+    ? bindScheduleArtifact(normalized.input, targetArtifactPath, description)
     : normalized.input;
   if (!input) return null;
   return {

@@ -287,14 +287,13 @@ export function bindScheduleArtifact(
   input: CreateCronJobInput,
   path: string,
   instruction: string,
-  sourceSessionId: string | null,
 ): CreateCronJobInput | null {
   const cadence = getScheduleArtifactCadence(input.schedule);
   if (!cadence || input.action.type !== 'agent') return null;
   const ref = { path, instruction, cadence };
   const folder = cronWriteScopeFolder({ metadata: { artifactRefresh: ref } }, undefined);
   if (!folder) return null;
-  const { action, metadata, tags } = buildStandingRefreshJobInput(ref, folder, 'en', sourceSessionId ?? undefined);
+  const { action, metadata, tags } = buildStandingRefreshJobInput(ref, folder);
   if (action.type !== 'agent') return null;
   return {
     ...input,
