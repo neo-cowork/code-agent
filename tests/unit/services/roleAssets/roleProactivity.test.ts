@@ -144,7 +144,9 @@ import {
 } from '../../../../src/host/services/roleAssets/wakeRationale';
 import { sanitizeTopicList } from '../../../../src/shared/roleTopicList';
 import { ensureRoleAssetDirs, appendRoleHistory, loadRoleHistory } from '../../../../src/host/services/roleAssets/roleAssetService';
-import { getRoleHistoryPath } from '../../../../src/host/services/roleAssets/roleAssetPaths';
+import { getRoleDir, getRoleHistoryPath } from '../../../../src/host/services/roleAssets/roleAssetPaths';
+import { listWakeProposals } from '../../../../src/host/services/roleAssets/roleWakeFindWork';
+import { readWakeLedgerRows } from '../../../../src/host/services/roleAssets/roleWakeLedger';
 import { ROLE_PROACTIVITY } from '../../../../src/shared/constants';
 import { getBudgetService, initBudgetService, resolveBudgetScope, type BudgetScope } from '../../../../src/host/services/core/budgetService';
 
@@ -841,16 +843,100 @@ describe('roleProactivity', () => {
       expect(history.some((l) => l.includes('巡检无需行动'))).toBe(true);
     });
 
-    it('空产物守卫：履历无产物的 cadence 醒来确定性静默，不跑模型', async () => {
-      // 不 seed 产物履历
-      const result = await wakeRole(RESEARCHER, 'cadence');
+    describe('first-week check-in', () => {
+      const dayMs = 24 * 60 * 60 * 1000;
+      const card = { title: 'Weekly research digest', prompt: 'I want to draft a template for a weekly research digest.' };
 
-      expect(result.status).toBe('completed');
-      expect(result.decision).toBe('silence');
-      expect(mockOrchestrator.sendMessage).not.toHaveBeenCalled();
-      expect(mockSessionManager.createSession).not.toHaveBeenCalled();
-      const history = await loadRoleHistory(RESEARCHER, 100);
-      expect(history.some((l) => l.includes('巡检无需行动'))).toBe(true);
+      async function atRoleAge(ageMs: number): Promise<Date> {
+        const { birthtimeMs } = await fs.stat(getRoleDir(RESEARCHER));
+        const now = new Date(Math.ceil(birthtimeMs) + ageMs);
+        vi.setSystemTime(now);
+        return now;
+      }
+
+      function primeProposal(): void {
+        primeWakeRun('suggest');
+        mockSessionManager.getSession.mockResolvedValue({
+          id: 'wake-session-1',
+          messages: [{
+            id: 'm2', role: 'assistant',
+            content: ['```wake_proposals', JSON.stringify([card]), '```',
+              '<decision>suggest</decision><rationale>A template sets the scope.</rationale>'].join('\n'),
+          }],
+        });
+      }
+
+      afterEach(() => vi.useRealTimers());
+
+      it.each([1, 2, 3, 4, 5, 6, 7])('Day %i routes empty history to a find-work proposal card', async day => {
+        await atRoleAge(day === 7 ? 7 * dayMs - 2 : (day - 1) * dayMs);
+        primeProposal();
+
+        const result = await wakeRole(RESEARCHER, 'cadence');
+
+        expect(result).toMatchObject({ status: 'completed', decision: 'suggest', sessionId: 'wake-session-1' });
+        expect(mockOrchestrator.sendMessage).toHaveBeenCalledWith(
+          expect.stringContaining('```wake_proposals'), undefined, expect.any(Object),
+        );
+        expect(await listWakeProposals(RESEARCHER)).toEqual([expect.objectContaining(card)]);
+        expect(mockRunRoleWriteBack).not.toHaveBeenCalled();
+      });
+
+      it.each([8, 15])('Day %i records no_products silence', async day => {
+        await atRoleAge((day - 1) * dayMs);
+
+        expect(await wakeRole(RESEARCHER, 'cadence')).toMatchObject({ status: 'completed', decision: 'silence' });
+        expect(await readWakeLedgerRows(RESEARCHER)).toEqual([expect.objectContaining({ reason: 'no_products' })]);
+        expect(mockOrchestrator.sendMessage).not.toHaveBeenCalled();
+        expect(await listWakeProposals(RESEARCHER)).toEqual([]);
+      });
+
+      it('skips at the quiet-hours start during the first week', async () => {
+        const now = await atRoleAge(dayMs);
+        now.setHours(22, 0, 0, 0);
+        vi.setSystemTime(now);
+        mockSettings.value = {
+          roleAssets: { proactivity: { roles: {
+            [RESEARCHER]: { level: 'daily', quietHours: { start: '22:00', end: '08:00' } },
+          } } },
+        };
+
+        expect(await wakeRole(RESEARCHER, 'cadence')).toMatchObject({ status: 'skipped', skipReason: 'quiet_hours' });
+        expect(mockSessionManager.createSession).not.toHaveBeenCalled();
+        expect(await countWakesToday(RESEARCHER)).toBe(0);
+      });
+
+      it('admits the fourth wake and skips the fifth even when calls overlap', async () => {
+        await atRoleAge(dayMs);
+        primeProposal();
+
+        for (let i = 0; i < 3; i++) await wakeRole(RESEARCHER, 'cadence');
+        const results = await Promise.all([wakeRole(RESEARCHER, 'cadence'), wakeRole(RESEARCHER, 'cadence')]);
+
+        expect(results.map(result => result.status)).toEqual(['completed', 'skipped']);
+        expect(results[1].skipReason).toBe('daily_budget_exceeded (4/4)');
+        expect(mockOrchestrator.sendMessage).toHaveBeenCalledTimes(4);
+        expect(await countWakesToday(RESEARCHER)).toBe(4);
+        expect(await listWakeProposals(RESEARCHER)).toEqual([expect.objectContaining(card)]);
+      });
+    });
+
+    it('空产物守卫：履历无产物的 cadence 醒来确定性静默，不跑模型', async () => {
+      // A clock before role creation cannot qualify for the first-week exception.
+      const { birthtimeMs } = await fs.stat(getRoleDir(RESEARCHER));
+      vi.setSystemTime(new Date(birthtimeMs - 1000));
+      try {
+        const result = await wakeRole(RESEARCHER, 'cadence');
+
+        expect(result.status).toBe('completed');
+        expect(result.decision).toBe('silence');
+        expect(mockOrchestrator.sendMessage).not.toHaveBeenCalled();
+        expect(mockSessionManager.createSession).not.toHaveBeenCalled();
+        const history = await loadRoleHistory(RESEARCHER, 100);
+        expect(history.some((l) => l.includes('巡检无需行动'))).toBe(true);
+      } finally {
+        vi.useRealTimers();
+      }
     });
 
     it('预算护栏：当天醒来次数达上限 → skipped', async () => {

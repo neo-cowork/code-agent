@@ -17,6 +17,7 @@ export interface WakeRecoveryData {
   checkpoint?: Awaited<ReturnType<typeof preflightCadence>>['checkpoint'];
   unreadable?: boolean;
   externalSources?: readonly string[];
+  firstWeekCheckin?: boolean;
 }
 
 const logger = createLogger('RoleProactivity');
