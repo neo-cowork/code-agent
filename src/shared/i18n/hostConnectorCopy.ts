@@ -71,6 +71,8 @@ type HostConnectorCopy = {
     updated: string;
     deleted: string;
     createFailed: string;
+    createUnconfirmed: string;
+    createUncertain: string;
     updateFailed: string;
     deleteFailed: string;
     time: string;
@@ -176,6 +178,8 @@ const copy: Record<Locale, HostConnectorCopy> = {
       updated: '已更新提醒',
       deleted: '已删除提醒',
       createFailed: '创建提醒失败',
+      createUnconfirmed: '创建提醒未确认',
+      createUncertain: '创建提醒结果不确定',
       updateFailed: '更新提醒失败',
       deleteFailed: '删除提醒失败',
       time: '提醒时间',
@@ -309,6 +313,8 @@ const copy: Record<Locale, HostConnectorCopy> = {
       updated: 'Reminder updated',
       deleted: 'Reminder deleted',
       createFailed: 'Could not create reminder',
+      createUnconfirmed: 'Reminder creation unconfirmed',
+      createUncertain: 'Reminder creation uncertain',
       updateFailed: 'Could not update reminder',
       deleteFailed: 'Could not delete reminder',
       time: 'Reminder time',

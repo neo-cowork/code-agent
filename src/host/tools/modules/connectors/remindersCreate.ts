@@ -149,21 +149,32 @@ function buildRemindersCreateSuccessResult(
   };
 }
 
+type CreateFailureOutcome = 'failed' | 'unconfirmed' | 'partial' | 'uncertain';
+
 function buildRemindersCreateFailureResult(
   failure: string,
   args: Record<string, unknown>,
   ctx: ToolContext,
   code?: AppleScriptFailureCode,
-  unconfirmed = false,
+  outcome: CreateFailureOutcome = 'failed',
   userMessageOverride?: string,
 ): ToolResult<string> {
   const locale = getHostUiLocale();
   const { separator, reminders: copy, appleScriptFailure } = getHostConnectorCopy(locale);
-  const name = `${copy.createFailed}${separator}${String(args.title)}`;
+  const titlePrefix = outcome === 'uncertain'
+    ? copy.createUncertain
+    : outcome === 'partial' || outcome === 'unconfirmed'
+      ? copy.createUnconfirmed
+      : copy.createFailed;
+  const name = `${titlePrefix}${separator}${String(args.title)}`;
   const userMessage = userMessageOverride
-    ?? (locale === 'en'
-      ? (unconfirmed ? copy.unconfirmed : appleScriptFailureForDisplay(undefined, 'Reminders', appleScriptFailure, code))
-      : undefined);
+    ?? (outcome === 'uncertain'
+      ? copy.uncertainCreated
+      : outcome === 'unconfirmed'
+        ? copy.unconfirmed
+        : locale === 'en'
+          ? appleScriptFailureForDisplay(undefined, 'Reminders', appleScriptFailure, code)
+          : undefined);
   return {
     ok: false,
     error: failure,
@@ -315,7 +326,7 @@ async function executeRemindersCreate(
         detail: appleScriptFailureLogDetail(listError),
       });
       const failure = `${described.message} Creation could not be confirmed because listing reminders failed; do not retry blindly, ask the user to check the Reminders list. ${NO_BASH_NO_RETRY_GUIDANCE}`;
-      return buildRemindersCreateFailureResult(failure, args, ctx, described.code, true);
+      return buildRemindersCreateFailureResult(failure, args, ctx, described.code, 'unconfirmed');
     }
 
     const matched = items.find((item) => matchesExpectedReminder(item, args));
@@ -329,18 +340,18 @@ async function executeRemindersCreate(
       const partialList = partial.item.list || String(args.list ?? '');
       const partialMessage = copy.partialCreated(partialList, partial.item.title, partial.reasons);
       const failure = `${described.message} ${partialMessage} ${NO_BASH_NO_RETRY_GUIDANCE}`;
-      return buildRemindersCreateFailureResult(failure, args, ctx, described.code, true, partialMessage);
+      return buildRemindersCreateFailureResult(failure, args, ctx, described.code, 'partial', partialMessage);
     }
 
     if (items.length >= RECONCILE_LIMIT) {
       const failure = `${described.message} Creation could not be confirmed because the list returned ${RECONCILE_LIMIT} reminders (may be truncated); do not retry blindly, ask the user to check the Reminders list. ${NO_BASH_NO_RETRY_GUIDANCE}`;
-      return buildRemindersCreateFailureResult(failure, args, ctx, described.code, true);
+      return buildRemindersCreateFailureResult(failure, args, ctx, described.code, 'unconfirmed');
     }
 
     if (described.code === 'timeout') {
       const uncertainMessage = copy.uncertainCreated;
       const failure = `${described.message} ${uncertainMessage} ${NO_BASH_NO_RETRY_GUIDANCE}`;
-      return buildRemindersCreateFailureResult(failure, args, ctx, described.code, true, uncertainMessage);
+      return buildRemindersCreateFailureResult(failure, args, ctx, described.code, 'uncertain', uncertainMessage);
     }
 
     const failure = `${described.message} Nothing was created. ${NO_BASH_RETRY_ONCE_GUIDANCE}`;
