@@ -1,3 +1,4 @@
+import { languages } from '../i18n';
 // ============================================================================
 // sessionListPagination —— 侧栏会话列表分页（2026-08-07 工单：历史会话够不到）。
 //
@@ -107,7 +108,7 @@ interface SessionListMeta extends Session {
 function normalizeSession(session: Session & { messageCount?: number; turnCount?: number }): SessionListMeta {
   return {
     ...session,
-    title: session.title || '未命名会话',
+    title: session.title || languages[useAppStore.getState().language].sidebar.unnamedSessionTitle,
     type: session.type || 'chat',
     engine: normalizeAgentEngineSession(session.engine),
     memoryMode: session.memoryMode || 'auto',

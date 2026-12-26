@@ -757,7 +757,7 @@ const WorkflowStagePreview: React.FC<{ preview: WorkflowStagePreviewData }> = ({
 const AskUserQuestionRecordBlock: React.FC<{ record: AskUserQuestionRecord }> = ({ record }) => {
   const { t } = useI18n();
   const [expanded, setExpanded] = useState(false);
-  const declinedLine = `${t.userQuestion.declinedRecord}${record.declineReason ? `：${record.declineReason}` : ''}`;
+  const declinedLine = `${t.userQuestion.declinedRecord}${record.declineReason ? t.toolOutputCopy.declineReason.replace('{reason}', () => record.declineReason ?? '') : ''}`;
   const summary = record.kind === 'answered'
     ? t.userQuestion.answeredSummary(record.items.length)
     : declinedLine;

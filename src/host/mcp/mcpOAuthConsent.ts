@@ -115,7 +115,7 @@ export async function requestMcpOAuthConsent(
   const consentPromise = new Promise<{ decision: ConsentDecision; timedOut: boolean }>((resolve) => {
     const timeout = setTimeout(() => {
       pendingConsents.delete(requestId);
-      markDecisionRequestExpired(requestId, 'MCP OAuth 授权请求');
+      markDecisionRequestExpired(requestId, 'mcp_oauth_consent');
       logger.warn('MCP OAuth consent timed out', {
         requestId,
         serverName: request.serverName,

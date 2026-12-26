@@ -1,9 +1,12 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import JSZip from 'jszip';
 import { buildAppDiagnosticsBundle } from '../../../src/host/diagnostics/appDiagnosticsBundleBuilder';
+
+const readUiLanguage = vi.hoisted(() => vi.fn(() => 'zh'));
+vi.mock('../../../src/host/session/sessionTitleHostPrompt', () => ({ readUiLanguage }));
 
 const DAY_MS = 24 * 60 * 60 * 1000;
 
@@ -127,7 +130,10 @@ describe('buildAppDiagnosticsBundle', () => {
   it('embeds the optional doctor report when provided by the renderer', async () => {
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'app-diag-'));
     const dirs = makeDirs(root);
-    const doctorReport = { summary: { pass: 5, warn: 1, fail: 0, skip: 0 }, items: [] };
+    const doctorReport = {
+      summary: { pass: 5, warn: 1, fail: 0, skip: 0 },
+      items: [{ details: 'Healthy', rawDetails: 'backendPid=12345' }],
+    };
 
     const result = await buildAppDiagnosticsBundle({
       ...dirs, now: Date.now(), homeDir: root, workingDirectory: root, doctorReport,
@@ -136,7 +142,7 @@ describe('buildAppDiagnosticsBundle', () => {
     const zip = await JSZip.loadAsync(result.buffer);
     expect(Object.keys(zip.files)).toContain('doctor-report.json');
     const parsed = JSON.parse(await zip.file('doctor-report.json')!.async('string'));
-    expect(parsed).toMatchObject({ summary: { pass: 5 } });
+    expect(parsed).toMatchObject({ summary: { pass: 5 }, items: doctorReport.items });
     expect(result.manifest.includes.doctorReport).toBe(true);
   });
 
@@ -227,7 +233,8 @@ describe('buildAppDiagnosticsBundle', () => {
     }
   });
   // 通话录音（N-L7-REC）判据 4：不勾选 → 包内无音频；勾选 → 有。正负成对。
-  it('通话录音默认不进包，只有显式勾选才拷进去', async () => {
+  it.each(['en', 'zh'] as const)('通话录音默认不进包，只有显式勾选才拷进去 (%s)', async (language) => {
+    readUiLanguage.mockReturnValue(language);
     const root = fs.mkdtempSync(path.join(os.tmpdir(), 'app-diag-rec-'));
     const dirs = makeDirs(root);
     const now = Date.parse('2026-08-14T12:00:00.000Z');
@@ -238,7 +245,9 @@ describe('buildAppDiagnosticsBundle', () => {
     const optOut = await buildAppDiagnosticsBundle({
       ...dirs, now, homeDir: root, workingDirectory: root, voiceRecordingDir: path.join(root, 'voice-recordings'),
     });
-    const optOutNames = Object.keys((await JSZip.loadAsync(optOut.buffer)).files);
+    const optOutZip = await JSZip.loadAsync(optOut.buffer);
+    const optOutNames = Object.keys(optOutZip.files);
+    expect(await optOutZip.file('README.txt')!.async('string')).not.toContain('voice-recordings/');
     expect(optOutNames.some((name) => name.startsWith('voice-recordings/'))).toBe(false);
     expect(optOut.manifest.includes.voiceRecordings).toBe(false);
 
@@ -247,7 +256,13 @@ describe('buildAppDiagnosticsBundle', () => {
       voiceRecordingDir: path.join(root, 'voice-recordings'),
       includeVoiceRecordings: true,
     });
-    const optInNames = Object.keys((await JSZip.loadAsync(optIn.buffer)).files);
+    const optInZip = await JSZip.loadAsync(optIn.buffer);
+    const optInNames = Object.keys(optInZip.files);
+    const readme = await optInZip.file('README.txt')!.async('string');
+    expect(readme).toContain('voice-recordings/');
+    expect(readme).toContain(language === 'en' ? 'Raw call recordings cannot be redacted' : '原始通话录音无法脱敏');
+    expect(readme).toContain(language === 'en' ? 'Share it only with developers or support staff you trust' : '只发给可信的开发或支持人员');
+    if (language === 'en') expect(readme).not.toMatch(/\p{Script=Han}/u);
     expect(optInNames).toContain('voice-recordings/20260814-120000-voice-1/upstream.wav');
     expect(optIn.manifest.includes.voiceRecordings).toBe(true);
   });

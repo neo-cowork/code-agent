@@ -1,3 +1,5 @@
+import { languages } from '../i18n';
+import { NEW_CONVERSATION_PLACEHOLDER } from '@shared/i18n/storedLabels';
 import { invokeAgentEngine, invokeSession } from './sessionCommands';
 import { create } from 'zustand';
 import { useSessionLoadRecoveryStore, sessionLoadErrorCode } from './sessionLoadRecovery';
@@ -88,13 +90,10 @@ export interface SessionWithMeta extends Session {
   turnCount: number;
 }
 
-function normalizeSession(session: Session & {
-  messageCount?: number;
-  turnCount?: number;
-}): SessionWithMeta {
+function normalizeSession(session: Session & { messageCount?: number; turnCount?: number }): SessionWithMeta {
   return {
     ...session,
-    title: session.title || '未命名会话',
+    title: session.title || languages[useAppStore.getState().language].sidebar.unnamedSessionTitle,
     type: session.type || 'chat',
     engine: normalizeAgentEngineSession(session.engine),
     memoryMode: session.memoryMode || 'auto',
@@ -1150,7 +1149,7 @@ async function openBootSession(allowOfflineRestore = true, restoredId?: string |
     sessions,
     isBlank: isBlankNewSession,
     switchSession: (id) => switchBootSession(id, restoredId),
-    createSession: () => store.createSession('新对话', { workingDirectory: null, preserveSecondaryPages: true }),
+    createSession: () => store.createSession(NEW_CONVERSATION_PLACEHOLDER, { workingDirectory: null, preserveSecondaryPages: true }),
   });
 }
 

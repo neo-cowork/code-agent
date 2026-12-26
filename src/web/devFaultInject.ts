@@ -17,7 +17,7 @@ const DEFAULT_BOOT_FAIL_COUNT = 3;
 const DEFAULT_CONNECTOR_ID = 'mail';
 // 只支持走 Apple Events 的连接器：它们的授权失败形状是同一种（-1743）。日历走 EventKit，
 // 失败形状与卡片判据不同，包成这种形状会得到错的卡片，所以不在支持范围。
-const APPLE_EVENTS_CONNECTORS: Record<string, string> = { mail: 'Mail', reminders: 'Reminders' };
+const APPLE_EVENTS_CONNECTORS: Record<string, string> = { mail: 'Mail', reminders: 'Reminders', photos: 'Photos' };
 const EXIT_ONCE_DELAY_MS = 4000;
 const STATE_DIR = 'dev-fault';
 
@@ -196,7 +196,7 @@ export const devFaultHooks: DevFaultHooks = {
     const failedStatus = () => ({
       connected: false,
       readiness: 'failed',
-      error: authInvalidError(label).message,
+      ...(connector.id === 'photos' ? { detailCode: 'photos_failed' } : { error: authInvalidError(label).message }),
       errorCode: 'not_authorized',
       checkedAt: Date.now(),
       capabilities: connector.capabilities,

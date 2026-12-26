@@ -9,6 +9,8 @@ import type {
   NeoWorkCardFileRequest,
 } from '@shared/contract/tag';
 import type { NeoWorkCardContinuationTarget } from '../../../stores/neoWorkCardStore';
+import { useAppStore } from '../../../stores/appStore';
+import { languages } from '../../../i18n';
 import { parseLeadingNeoTagInvocation } from './ChatInput/neoMentionRouting';
 
 export interface BuildNeoWorkCardDraftRequestParams {
@@ -50,7 +52,7 @@ export function buildNeoWorkCardDraftRequest(
   const parsed = parseLeadingNeoTagInvocation(params.envelope.content);
   if (!parsed) return null;
   if (!parsed.userText) {
-    throw new Error('写一下 Neo 要做什么。');
+    throw new Error(languages[useAppStore.getState().language].chatTrace.neoTag.emptyDraft);
   }
 
   const workspacePath = params.workspacePath ?? params.envelope.context?.workingDirectory ?? null;
@@ -165,7 +167,7 @@ export async function submitNeoTagContinuation(
   const parsed = parseLeadingNeoTagInvocation(params.envelope.content);
   const userText = (parsed ? parsed.userText : params.envelope.content).trim();
   if (!userText) {
-    throw new Error('写一下要 Neo 接着做什么。');
+    throw new Error(languages[useAppStore.getState().language].chatTrace.neoTag.emptyContinuation);
   }
   return params.runContinuation({
     workCardId: params.continuationTarget.workCardId,

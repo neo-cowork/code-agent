@@ -39,7 +39,7 @@ Artifact / replay / eval evidence
 | Product quality contract | `src/shared/contract/productClosure.ts` | `ArtifactIssue`、`ArtifactEvidenceRef`、`EvalReplayQualityReport`、`AdminReviewQueueItem` |
 | Persistence | `src/host/services/core/repositories/ArtifactIssueRepository.ts` | 持久化 issue、evidence、quality report 和 admin review 决策 |
 | App-host review API | `src/web/routes/adminReviewQueue.ts` | list / upsert issue / apply decision |
-| Eval adapter | `src/host/evaluation/experimentAdapter.ts` | replay-backed case 转成 quality report，并把 artifact issues 绑到 `UnifiedTraceIdentity` |
+| Eval adapter | `packages/internal/evaluation-center/src/host/evaluation/experimentAdapter.ts` | replay-backed case 转成 quality report，并把 artifact issues 绑到 `UnifiedTraceIdentity` |
 | Game verifier | `src/host/agent/runtime/game/*` | generated game subtype checker、runtime evidence 和 repair issue codes |
 | Deck verifier | `src/host/agent/runtime/deck/DeckVerifier.ts` | deck schema / narrative probes |
 | Browser visual smoke | `src/host/agent/runtime/browser/visualSmoke.ts` | desktop/mobile viewport、console/page errors、canvas 非空、overflow |

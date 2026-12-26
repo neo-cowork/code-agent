@@ -1,0 +1,33 @@
+// Prompt metadata only. Prompt bodies and overrides are not translated.
+type CatalogEntry = { category: string; name: string; description: string };
+
+export const promptCatalogEn: Readonly<Partial<Record<string, CatalogEntry>>> = {
+  'subagent.awaiter': { category: 'Assistants', name: 'Task monitor', description: 'Run long tasks, monitor progress, and report results' },
+  'subagent.coder': { category: 'Assistants', name: 'Coding assistant', description: 'Coding, troubleshooting, and documentation' },
+  'subagent.distill': { category: 'Assistants', name: 'Workflow reviewer', description: 'Turn recurring work into reusable workflow proposals' },
+  'subagent.dream': { category: 'Assistants', name: 'Memory reviewer', description: 'Review conversations and summarize what to remember' },
+  'subagent.explore': { category: 'Assistants', name: 'Research assistant', description: 'Read-only search, reading, and research' },
+  'subagent.plan': { category: 'Assistants', name: 'Planning assistant', description: 'Design an approach and break down a task' },
+  'subagent.reviewer': { category: 'Assistants', name: 'Review assistant', description: 'Review code and tests' },
+  'artifact.taskBrief': { category: 'Deliverables', name: 'Deliverable brief', description: 'Template for creating or repairing a deliverable' },
+  'artifact.gameContract': { category: 'Deliverables', name: 'Browser game requirements', description: 'Metadata, tests, and progress requirements for browser games' },
+  'artifact.gameRepairContract': { category: 'Deliverables', name: 'Game repair requirements', description: 'Guidance for repairing or checking an existing browser game' },
+  'base.tools': { category: 'Basics', name: 'Tool selection', description: 'Rules for finding tools and choosing when to use them' },
+  'tools.bash': { category: 'Tool guidelines', name: 'Command line', description: 'Instructions for running commands' },
+  'tools.edit': { category: 'Tool guidelines', name: 'File editing', description: 'Instructions for editing existing files' },
+  'tools.excel': { category: 'Tool guidelines', name: 'Spreadsheets', description: 'Instructions for working with spreadsheets' },
+  'tools.task': { category: 'Tool guidelines', name: 'Delegated tasks', description: 'Instructions for assigning work to another assistant' },
+  'tools.fileWrite': { category: 'Tool guidelines', name: 'File writing', description: 'Instructions for writing and appending to files' },
+  'identity.objectivity': { category: 'Core', name: 'Professional objectivity', description: 'Check the facts and disagree when warranted' },
+  'identity.taskGuidelines': { category: 'Core', name: 'Task guidance', description: 'How to investigate before acting and carry out a task' },
+  'identity.safety': { category: 'Core', name: 'Safety rules', description: 'Safety requirements that custom personalities cannot override' },
+  'identity.toolDiscipline': { category: 'Core', name: 'Tool usage', description: 'How to pass inputs and run independent actions in parallel' },
+  'identity.memorySystem': { category: 'Core', name: 'Memory system', description: 'How memories are kept in files' },
+  'identity': { category: 'Core', name: 'Identity and role', description: 'Default identity and role, replaceable by a custom personality' },
+  'identity.conciseness': { category: 'Core', name: 'Concise replies', description: 'Writing style and interactive actions in chat' },
+  'templates.soul': { category: 'Templates', name: 'Personality template', description: 'Template for creating a custom personality' },
+  'templates.profile': { category: 'Templates', name: 'Project profile template', description: 'Template for creating a project profile' },
+  'generativeUI': { category: 'Capabilities', name: 'Interactive content', description: 'Output conventions for charts, interactive panels, spreadsheets, and documents' },
+  'designClarification': { category: 'Capabilities', name: 'Design clarification', description: 'Draft first and ask only for missing essentials' },
+  'communication.nonProgrammer': { category: 'Core', name: 'Plain-language communication', description: 'Explain results, causes, and impact in language non-technical collaborators understand' },
+};

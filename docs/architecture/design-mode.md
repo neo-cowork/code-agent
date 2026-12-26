@@ -1,4 +1,6 @@
-# Design Mode 架构（设计工作区 as-built）
+# Design Mode 架构（2026 年 6 月历史快照）
+
+> 当前画布入口见 [DesignCanvasTab](../../src/renderer/components/design/DesignCanvasTab.tsx)，预算与提案审核分别见 [CanvasAutonomyReviewBar](../../src/renderer/components/design/CanvasAutonomyReviewBar.tsx) 和 [CanvasProposalReviewBar](../../src/renderer/components/design/CanvasProposalReviewBar.tsx)。下文的旧标签与路径仅描述当时版本。
 
 > **范围**：Neo/code-agent 顶层「设计」工作区的完整技术架构——网页(HTML) + 图(设计稿/信息图) + 演示稿(厚版 PPT) + 视频 + 设计质量自检。基于 2026-06 多轮迭代（Kun 借鉴打底 + Cowart 式画布 + OpenDesign/Lovart 借鉴 T1-T6 + CD-Parity 四特性 + P2/P3 视频）提炼，2026-06-22 追加 **Tab 4 媒介重规划 + 厚版演示稿全链路（§15）** 与 **统一画布历史批次（UC：参考图垫图 §5.13 + 统一历史 §5.14）**。
 > **状态**：T1-T6 已合 main（PR #258 `b377aa424`）；CD-Parity 四特性已合（§5.9-5.12）；P2/P3 视频已合；**Tab 重规划 + 厚版演示稿 + 4 增强已合（PR #260 `4c9a6fda4`，详见 §15）**。
@@ -22,7 +24,7 @@ Design Mode 是覆盖在 Code 工作区之上的**全屏设计工作台**。UI �
 
 **数据流的根本差异**：网页走 agent loop（模型增量写 HTML）；图/视频/演示稿走 renderer 直连 IPC（无需 agent 推理，直连更确定且可显式选引擎）。
 
-> **媒介聚合映射**：`DesignWorkspace.tsx` 的 `outputToMedia` / `mediaToOutput`（纯函数，`tests/renderer/design/mediaTabs.test.ts` 守护）。「图」聚合 mockup+infographic、切媒介保留子类。预览路由 `isCanvasOutput`(图+视频→canvas) / `isSlidesOutput`(→演示稿编辑器) / 网页→iframe。
+> 当时的工作区按媒介聚合输出类型。当前画布交互测试见 `tests/renderer/design/DesignCanvas.emptyState.test.tsx`。
 
 ---
 
@@ -321,9 +323,9 @@ T6 的运行时换肤（`injectThemeOverride` + 5 套 `PROTO_PALETTES` hue-rotat
 
 ---
 
-### 5.16 有界自主（预算信封 + 人挑收敛，[ADR-027](../decisions/027-bounded-autonomy-design-canvas.md)，2026-06-24）
+### 5.16 有界自主（预算信封 + 人挑收敛，ADR-027，2026-06-24）
 
-§5.15（[ADR-026](../decisions/026-agent-operated-design-canvas.md)）让 agent 能提议改画布、**人逐张审批**。本节再进一刀：**人一次性批预算信封 → agent 在信封内自主出 N 个发散变体（不再逐张问）→ 人挑一个**。铁律——付费闸**没破**，只从「逐张点头」上移到「信封预授权」；¥ 上限是硬天花板，绝不超花；自主的价值在**多样性**不在自我纠错，**人挑=唯一质量信号**（绕开不靠谱 vision-critic）。详细产品契约见 [2026-06-24 spec](../specs/2026-06-24-bounded-autonomy-design-canvas.md)。
+§5.15（ADR-026）让 agent 能提议改画布、**人逐张审批**。本节再进一刀：**人一次性批预算信封 → agent 在信封内自主出 N 个发散变体（不再逐张问）→ 人挑一个**。铁律——付费闸**没破**，只从「逐张点头」上移到「信封预授权」；¥ 上限是硬天花板，绝不超花；自主的价值在**多样性**不在自我纠错，**人挑=唯一质量信号**（绕开不靠谱 vision-critic）。
 
 #### 数据流（批信封 → 自主扇出 → 人挑）
 ```

@@ -1,3 +1,4 @@
+import { useI18n } from '../hooks/useI18n';
 // ============================================================================
 // MCPElicitationModal - Display MCP server elicitation requests
 // ============================================================================
@@ -152,6 +153,7 @@ function ElicitationField({
 }
 
 export const MCPElicitationModal: React.FC<Props> = ({ request, onClose }) => {
+  const { t } = useI18n();
   const [values, setValues] = useState<Record<string, string | number | boolean>>({});
 
   // Initialize with defaults
@@ -211,13 +213,13 @@ export const MCPElicitationModal: React.FC<Props> = ({ request, onClose }) => {
       isOpen={true}
       onClose={() => sendResponse('cancel')}
       size="lg"
-      title="MCP 服务器请求输入"
+      title={t.mcpElicitation.title}
       headerBgClass="bg-purple-500/10"
       headerIcon={<Server className="w-5 h-5 text-badge-accent" />}
       footer={
         <ModalFooter
-          cancelText="拒绝"
-          confirmText={hasFields ? '提交' : '确认'}
+          cancelText={t.mcpElicitation.decline}
+          confirmText={hasFields ? t.mcpElicitation.submit : t.common.confirm}
           onCancel={handleDecline}
           onConfirm={handleSubmit}
           confirmColorClass="bg-purple-500 hover:bg-purple-600"

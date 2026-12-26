@@ -1,7 +1,8 @@
 import { spawn } from 'node:child_process';
-import type { ToolContext } from '../../../protocol/tools';
 import { BASH } from '../../../../shared/constants';
-import { spawnWindowsShell, killProcessTree } from '../../shell/platformShell';
+import type { ToolContext } from '../../../protocol/tools';
+import { getDaemonQuitIntent } from '../../../services/daemon/quitIntent';
+import { spawnWindowsShell, killProcessTree, foregroundKillGraceMs } from '../../shell/platformShell';
 import type { TimedOutCommandHandoverResult } from '../../shell/timeoutHandover';
 
 const MAX_LIVE_OUTPUT_DELTA_LENGTH = 2_000;
@@ -180,7 +181,7 @@ export function runForegroundCommand(options: {
       if (!treeExit) {
         treeExit = killProcessTree(child, {
           posixGroupKill: true,
-          graceMs: BASH.KILL_GRACE_MS,
+          graceMs: foregroundKillGraceMs(process.platform, getDaemonQuitIntent()),
         });
       }
       return treeExit;

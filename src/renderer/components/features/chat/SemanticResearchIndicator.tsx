@@ -5,6 +5,8 @@
 
 import React from 'react';
 import { Zap, X } from 'lucide-react';
+import { useI18n } from '../../../hooks/useI18n';
+import { interpolate } from '../../../i18n/interpolate';
 
 // ============================================================================
 // 类型定义
@@ -29,25 +31,6 @@ export interface SemanticResearchIndicatorProps {
 // 常量配置
 // ============================================================================
 
-const INTENT_LABELS: Record<string, string> = {
-  simple_lookup: '简单查询',
-  factual_question: '事实问题',
-  explanation: '解释说明',
-  comparison: '对比研究',
-  analysis: '深度分析',
-  current_events: '时事新闻',
-  technical_deep_dive: '技术深挖',
-  multi_faceted: '多面分析',
-  code_task: '代码任务',
-  creative_task: '创意任务',
-};
-
-const DEPTH_LABELS: Record<string, string> = {
-  quick: '快速查询',
-  standard: '标准研究',
-  deep: '深度研究',
-};
-
 const DEPTH_COLORS: Record<string, string> = {
   quick: 'text-badge-success bg-green-500/20',
   standard: 'text-badge-warning bg-amber-500/20',
@@ -66,10 +49,12 @@ export const SemanticResearchIndicator: React.FC<SemanticResearchIndicatorProps>
   visible,
   onDismiss,
 }) => {
+  const { t } = useI18n();
   if (!visible) return null;
 
-  const intentLabel = INTENT_LABELS[intent] || intent;
-  const depthLabel = DEPTH_LABELS[suggestedDepth] || suggestedDepth;
+  const copy = t.chatTrace.semanticResearch;
+  const intentLabel = copy.intents[intent] || intent;
+  const depthLabel = copy.depths[suggestedDepth] || suggestedDepth;
   const depthColor = DEPTH_COLORS[suggestedDepth] || 'text-zinc-400 bg-zinc-600/20';
 
   return (
@@ -82,7 +67,7 @@ export const SemanticResearchIndicator: React.FC<SemanticResearchIndicatorProps>
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-2 flex-wrap">
             <span className="text-xs font-medium text-badge-warning">
-              已自动启用深度研究
+              {copy.autoEnabled}
             </span>
             <span className={`px-1.5 py-0.5 text-2xs rounded ${depthColor}`}>
               {depthLabel}
@@ -90,9 +75,9 @@ export const SemanticResearchIndicator: React.FC<SemanticResearchIndicatorProps>
           </div>
 
           <div className="flex items-center gap-2 mt-1 text-2xs text-zinc-500">
-            <span>意图: {intentLabel}</span>
+            <span>{interpolate(copy.intentLabel, { intent: intentLabel })}</span>
             <span>•</span>
-            <span>置信度: {Math.round(confidence * 100)}%</span>
+            <span>{interpolate(copy.confidenceLabel, { percent: Math.round(confidence * 100) })}</span>
           </div>
 
           {reasoning && (

@@ -9,10 +9,10 @@ import { AgentFailureCode, type ToolStepStatus } from '../../../src/shared/contr
 const STATUSES: ToolStepStatus[] = ['completed', 'running', 'pending-approval', 'failed'];
 
 describe('Bash row uses the filtered model description', () => {
-  it('zh: completed/running show the description alone; approval/failed follow the status phrase', () => {
+  it('zh: only completed shows the description alone; running/approval/failed follow the status phrase', () => {
     const args = { command: 'ls ~/Downloads', description: '列出下载文件夹' };
     expect(humanizeToolStep('Bash', args, zh, undefined, 'completed')).toBe('列出下载文件夹');
-    expect(humanizeToolStep('Bash', args, zh, undefined, 'running')).toBe('列出下载文件夹');
+    expect(humanizeToolStep('Bash', args, zh, undefined, 'running')).toBe('正在运行命令 · 列出下载文件夹');
     expect(humanizeToolStep('Bash', args, zh, undefined, 'pending-approval')).toBe('请求运行命令 · 列出下载文件夹');
     expect(humanizeToolStep('Bash', args, zh, undefined, 'failed')).toBe('运行命令未成功 · 列出下载文件夹');
   });
@@ -20,7 +20,7 @@ describe('Bash row uses the filtered model description', () => {
   it('en: same shape', () => {
     const args = { command: 'ls ~/Downloads', description: 'List the downloads folder' };
     expect(humanizeToolStep('Bash', args, en, undefined, 'completed')).toBe('List the downloads folder');
-    expect(humanizeToolStep('Bash', args, en, undefined, 'running')).toBe('List the downloads folder');
+    expect(humanizeToolStep('Bash', args, en, undefined, 'running')).toBe('Running a command · List the downloads folder');
     expect(humanizeToolStep('Bash', args, en, undefined, 'pending-approval')).toBe('Request to run a command · List the downloads folder');
     expect(humanizeToolStep('Bash', args, en, undefined, 'failed')).toBe('Could not run a command · List the downloads folder');
   });
