@@ -16,6 +16,7 @@ describe('ToastContainer renders toast.show', () => {
       toast.show('success', 'Markdown 已导出', 60_000);
     });
     expect(screen.getByText('Markdown 已导出')).toBeTruthy();
+    expect(screen.getByRole('button', { name: '关闭' })).toBeTruthy();
   });
 
   it('keeps a duration=0 toast and returns its id', () => {
