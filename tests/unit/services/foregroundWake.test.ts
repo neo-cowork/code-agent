@@ -1533,23 +1533,26 @@ describe('foreground task-result wake', () => {
       for (const wording of CONVERSATION_WIDE) expect(prompt).not.toContain(wording);
     });
 
-    // 真跑里出过一次：存了中文偏好、本次要求英文，汇报正文是英文，末尾链接却写成「打开 trip-summary.md」。
-    // 单语言要求必须点到链接和按钮上的文字，并且排在两条例外之后，对最后选定的那种语言都生效。
-    const EN_LABELS = 'Whichever language applies, write the whole reply in that one language, including the label of any link or button you add (the text inside the square brackets); only file names, code and quoted text stay as written.';
-    const ZH_LABELS = '不论最后用哪种语言，整条回复都只用这一种语言，链接和按钮上的文字（方括号里的部分）也一样；只有文件名、代码和引用的原文保持原样。';
+    // 真跑里出过：存了中文偏好、本次要求英文，汇报正文是英文，末尾链接却写成「打开 trip-summary.md」。
+    // 链接和按钮上的文字要和回复语言一起被直接点名（紧跟在点名的语言后面），两条例外也要写明连链接文字一起换语言。
+    // 只在句末笼统写「整条回复同一种语言」的那一版真跑 10 次仍有 1 次不通过，不能退回去。
+    const EN_LABELS = 'Link and button labels are part of the reply, so write them in English too (for example "Open notes.md").';
+    const ZH_LABELS = '链接和按钮上的文字也是回复的一部分，同样用中文写（例如「打开 notes.md」）。';
+    const EN_LABELS_FOLLOW_EXCEPTIONS = 'each one switches the whole reply, labels included, to that language';
+    const ZH_LABELS_FOLLOW_EXCEPTIONS = '命中任何一种都是整条回复连同链接文字一起改用那种语言';
 
     it.each([
       {
         name: 'English request that says "Reply in English"',
         request: 'Reply in English. Use delegate_task to read trip-notes.md in the background and write a summary to trip-summary.md.',
-        labels: EN_LABELS, otherLabels: ZH_LABELS, saved: EN_SAVED,
+        lead: `${EN_RULE_CORE}. ${EN_LABELS}`, tail: `${EN_SAVED}.`, labels: EN_LABELS, otherLabels: ZH_LABELS, follow: EN_LABELS_FOLLOW_EXCEPTIONS, explicit: EN_EXPLICIT, saved: EN_SAVED,
       },
       {
         name: 'plain Chinese request',
         request: '帮我在后台把 trip-notes.md 的要点整理到 trip-summary.md。',
-        labels: ZH_LABELS, otherLabels: EN_LABELS, saved: ZH_SAVED,
+        lead: `${ZH_RULE_CORE}。${ZH_LABELS}`, tail: `${ZH_SAVED}。`, labels: ZH_LABELS, otherLabels: EN_LABELS, follow: ZH_LABELS_FOLLOW_EXCEPTIONS, explicit: ZH_EXPLICIT, saved: ZH_SAVED,
       },
-    ])('extends the one-language rule to link and button labels on both branches: $name', async ({ request, labels, otherLabels, saved }) => {
+    ])('names the reply language for link and button labels on both branches: $name', async ({ request, lead, tail, labels, otherLabels, follow, explicit, saved }) => {
       for (const [index, resultDisplayText] of [undefined, 'Summary written to trip-summary.md.'].entries()) {
         sendMessage.mockClear();
         const deps = dependencies({
@@ -1568,12 +1571,18 @@ describe('foreground task-result wake', () => {
         const [prompt] = sendMessage.mock.calls[0] as [string];
         expect(prompt).toContain(labels);
         expect(prompt).not.toContain(otherLabels);
-        // 排在例外之后：不管最后用的是点名的语言、本次指定的语言还是设置偏好，链接文字都跟回复同一种语言。
-        expect(prompt.indexOf(saved)).toBeGreaterThan(-1);
-        expect(prompt.indexOf(saved)).toBeLessThan(prompt.indexOf(labels));
+        // 链接文字的语言紧跟在点名的语言后面、排在例外之前；例外写明连链接文字一起换。
+        expect(prompt).toContain(lead);
+        expect(prompt.indexOf(labels)).toBeLessThan(prompt.indexOf(follow));
+        expect(prompt.indexOf(follow)).toBeGreaterThan(-1);
+        expect(prompt.indexOf(follow)).toBeLessThan(prompt.indexOf(explicit));
+        expect(prompt.indexOf(explicit)).toBeLessThan(prompt.indexOf(saved));
         // 语言句仍在通知末尾，任务名开头不变。
         expect(prompt.startsWith('后台任务 报告 已完成，结果摘要：')).toBe(true);
-        expect(prompt.endsWith(labels)).toBe(true);
+        expect(prompt.endsWith(tail)).toBe(true);
+        // 上一版把这句放在句末、不点名语言。
+        expect(prompt).not.toContain('Whichever language applies');
+        expect(prompt).not.toContain('不论最后用哪种语言');
       }
     });
   });
