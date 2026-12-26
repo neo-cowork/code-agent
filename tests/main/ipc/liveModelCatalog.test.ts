@@ -487,6 +487,25 @@ describe('live model catalog cache via handleDiscoverModels', () => {
   const qwenCalls = ['qwen3.5-omni-flash-realtime', 'qwen3-omni-flash-realtime'];
 
   it.each([
+    {
+      provider: 'custom-gemini',
+      excluded: ['lyria-4', 'gemini-nano-banana-3', 'gemini-omni-1.1-flash', 'gemini-omni-1.2-flash']
+        .flatMap(id => ['', ':batch', ':free', ':tee'].map(suffix => `~google/${id}${suffix}`)),
+      chat: ['~google/gemini-flash-latest'],
+    },
+    {
+      provider: 'custom-openrouter',
+      excluded: [
+        'google/lyria-4', 'google/lyria-3-pro-preview', 'google/gemini-nano-banana-3',
+        'google/gemini-3.1-flash-lite-image', 'openai/gpt-5.4-image-2',
+        'google/gemini-omni-1.1-flash', 'google/gemini-omni-1.2-flash', 'google/veo',
+      ].flatMap(id => ['', ':batch', ':free', ':tee'].map(suffix => id + suffix)),
+      chat: [
+        'google/gemini-3.1-flash-lite', 'openai/gpt-5.4:free', 'openrouter/auto',
+        'openrouter/auto-code', 'openrouter/auto-beta', 'qwen/qwen3.8-omni-flash',
+        'qwen/qwen3.8-omni-flash:tee',
+      ],
+    },
     { provider: 'openai', excluded: openaiCalls, chat: ['gpt-5.5'] },
     { provider: 'qwen', excluded: qwenCalls, chat: ['qwen3.8-omni-flash', 'qwen-vl-max'] },
     { provider: 'custom-relay', excluded: [...openaiCalls, ...qwenCalls], chat: ['hy4'] },
@@ -514,9 +533,16 @@ describe('live model catalog cache via handleDiscoverModels', () => {
       baseUrl: 'https://catalog.test/v1',
       apiKey: 'test-catalog',
       liveCatalog: true,
-      ...(provider.startsWith('custom-') ? { includeAllModels: true } : {}),
+      ...(provider.startsWith('custom-') && provider !== 'custom-gemini' ? { includeAllModels: true } : {}),
     };
     const live = await handleDiscoverModels(payload);
+    // Simulate a catalog written before the filter was tightened.
+    const cachePath = path.join(tmpDir, CACHE_FILE_NAME);
+    const disk = JSON.parse(fs.readFileSync(cachePath, 'utf8'));
+    disk.entries[Object.keys(disk.entries)[0]].models.push(
+      ...excluded.map(id => ({ id, label: id, capabilities: ['general'] })),
+    );
+    fs.writeFileSync(cachePath, JSON.stringify(disk));
     const cached = await handleDiscoverModels(payload);
     expect(fetchSpy).toHaveBeenCalledTimes(1);
     expect([live.source, cached.source]).toEqual(['live', 'cache']);

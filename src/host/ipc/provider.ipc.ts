@@ -277,32 +277,32 @@ const PROVIDER_MODEL_FAMILY_SPECS: readonly ProviderModelFamilySpec[] = [
   {
     family: 'claude',
     providerAliases: ['claude', 'anthropic'],
-    modelMatchers: [/^claude-/, /^anthropic\//, /\/claude-/],
+    modelMatchers: [/^claude-/, /^~?anthropic\//, /^(?!~).*\/claude-/],
   },
   {
     family: 'openai',
     providerAliases: ['openai'],
-    modelMatchers: [/^openai\//, /^gpt-/, /^o[134]\b/, /^chatgpt-/],
+    modelMatchers: [/^~?openai\//, /^gpt-/, /^o[134]\b/, /^chatgpt-/],
   },
   {
     family: 'gemini',
     providerAliases: ['gemini', 'google'],
-    modelMatchers: [/^gemini-/, /^google\/gemini-/],
+    modelMatchers: [/^gemini-/, /^google\/gemini-/, /^~google\//],
   },
   {
     family: 'deepseek',
     providerAliases: ['deepseek'],
-    modelMatchers: [/^deepseek\//, /^deepseek-/],
+    modelMatchers: [/^~?deepseek\//, /^deepseek-/],
   },
   {
     family: 'moonshot',
     providerAliases: ['moonshot', 'kimi', 'moonshotai'],
-    modelMatchers: [/^moonshotai\//, /^moonshot\//, /^moonshot-/, /^kimi-/],
+    modelMatchers: [/^~?(?:moonshotai|moonshot)\//, /^moonshot-/, /^kimi-/],
   },
   {
     family: 'zhipu',
     providerAliases: ['zhipu', 'glm', 'zai'],
-    modelMatchers: [/^zai-org\//, /^zhipu\//, /^glm-/, /^codegeex-/],
+    modelMatchers: [/^~?(?:z-ai|zai-org|zhipu)\//, /^glm-/, /^codegeex-/],
   },
   {
     family: 'qwen',
@@ -317,7 +317,7 @@ const PROVIDER_MODEL_FAMILY_SPECS: readonly ProviderModelFamilySpec[] = [
   {
     family: 'grok',
     providerAliases: ['grok', 'xai', 'x-ai'],
-    modelMatchers: [/^xai\//, /^x-ai\//, /^grok-/],
+    modelMatchers: [/^~?x-?ai\//, /^grok-/],
   },
   {
     family: 'perplexity',

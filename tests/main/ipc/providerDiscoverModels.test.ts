@@ -106,6 +106,9 @@ describe('provider model discovery parsing', () => {
         { id: 'perplexity/sonar-pro' },
         { id: 'sonar-reasoning-pro' },
         { id: 'doubao-seed-1-6' },
+        { id: 'bytedance-seed/seed-2-1-turbo' },
+        { id: 'seed-2.0-lite' },
+        { id: 'seed-2.0-mini' },
         { id: 'LongCat-2.0-Preview' },
         { id: 'LongCat-2.0' },
       ],
@@ -126,8 +129,51 @@ describe('provider model discovery parsing', () => {
     expect(idsFor('custom-commonstack-x-ai')).toEqual(['xai/grok-4-1-fast', 'grok-4-1-fast-non-reasoning']);
     expect(idsFor('custom-commonstack-sonar')).toEqual(['perplexity/sonar-pro', 'sonar-reasoning-pro']);
     expect(idsFor('custom-commonstack-doubao')).toEqual(['doubao-seed-1-6']);
+    expect(idsFor('custom-commonstack-volcengine')).toEqual(['doubao-seed-1-6']);
+    expect(idsFor('custom-commonstack')).toEqual(expect.arrayContaining([
+      'bytedance-seed/seed-2-1-turbo', 'seed-2.0-lite', 'seed-2.0-mini',
+    ]));
     // LongCat-2.0-Preview 只是从官方目录退役；第三方中转自报的同名模型仍按家族放行可选
     expect(idsFor('custom-commonstack-longcat')).toEqual(['LongCat-2.0-Preview', 'LongCat-2.0']);
+  });
+
+  const relayAliases = [
+    ['glm', ['z-ai/glm-5.1', '~z-ai/glm-latest']],
+    ['zhipu', ['z-ai/glm-5.1', '~z-ai/glm-latest']],
+    ['openai', ['~openai/gpt-latest']],
+    ['gemini', ['~google/gemini-flash-latest']],
+    ['deepseek', ['~deepseek/deepseek-latest']],
+    ['moonshot', ['~moonshotai/kimi-latest', '~moonshot/kimi-latest']],
+    ['grok', ['~x-ai/grok-latest', '~xai/grok-latest']],
+    ['claude', ['~anthropic/claude-latest']],
+  ] as const;
+
+  it.each(relayAliases)('isolates %s relay aliases in a mixed listing', (family, expected) => {
+    const ids = [...new Set(relayAliases.flatMap(([, aliases]) => [...aliases])), '~other/claude-latest'];
+    const models = parseDiscoveredModelsResponse({ data: ids.map(id => ({ id })) });
+    expect(filterDiscoveredModelsForProvider(`custom-relay-${family}`, models).map(model => model.id))
+      .toEqual(expected);
+  });
+
+  it.each([
+    ['custom-relay-claude', undefined],
+    ['custom-relay', 'claude'],
+  ] as const)('keeps gateway Claude models for %s', (provider, protocol) => {
+    const expected = ['bedrock', 'aws', 'vertex', 'openrouter', 'other'].map(host => `${host}/claude-latest`);
+    const ids = [...expected, 'aws/other-model', '~other/claude-latest'];
+    const models = parseDiscoveredModelsResponse({ data: ids.map(id => ({ id })) });
+    expect(filterDiscoveredModelsForProvider(provider, models, protocol).map(model => model.id))
+      .toEqual(expected);
+  });
+
+  it('classifies model capabilities independently of the relay suffix', () => {
+    const ids = ['vendor/veo', 'vendor/music', 'vendor/model-image', 'qwen/qwen3.8-omni-flash'];
+    for (const id of ids) {
+      const models = parseDiscoveredModelsResponse({
+        data: ['', ':batch', ':free', ':tee'].map(suffix => ({ id: id + suffix })),
+      });
+      expect(models.map(model => model.capabilities)).toEqual(Array(4).fill(models[0].capabilities));
+    }
   });
 
   it('returns the endpoint model list when requested and keeps normal family filtering by default', async () => {
