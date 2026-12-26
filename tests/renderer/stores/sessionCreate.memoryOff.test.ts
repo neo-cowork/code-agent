@@ -70,6 +70,22 @@ describe('executeCreateSession 的「不用记忆」档接线', () => {
     useComposerStore.getState().setDraftMemoryOff(false);
   });
 
+  it('creates a separate session when another window owns the empty candidate', async () => {
+    mockDomainInvoke.mockImplementation(async (_domain: string, action: string) => {
+      if (action === 'claimBlankSession') return { success: true, data: false };
+      if (action === 'getMessages') return { success: true, data: [] };
+      if (action === 'create') return { success: true, data: makeRawSession('separate') };
+      return { success: true, data: null };
+    });
+    const { deps, getState } = buildHarness(makeRawSession('held', { title: '新对话' }) as SessionWithMeta);
+    await executeCreateSession(deps);
+    expect(mockDomainInvoke).toHaveBeenCalledWith(IPC_DOMAINS.SESSION, 'claimBlankSession',
+      expect.objectContaining({ sessionId: 'held' }));
+    expect(createCallPayload()).toMatchObject({ windowId: expect.any(String) });
+    expect(getState().switchSession).not.toHaveBeenCalledWith('held');
+    expect(getState().currentSessionId).toBe('separate');
+  });
+
   it('草稿槽开着 → create 载荷带 memoryMode=off', async () => {
     mockDomainInvoke.mockImplementation(async (_domain: string, action: string) => {
       if (action === 'create') return { success: true, data: makeRawSession('new-memory-off') };
