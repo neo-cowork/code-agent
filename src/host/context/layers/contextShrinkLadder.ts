@@ -1,3 +1,4 @@
+import type { MessageAttachment } from '../../../shared/contract/message';
 import { SCRIPT_RUNTIME } from '../../../shared/constants/scriptRuntime';
 import { SPILL_NOTICE_MARKER } from '../../utils/toolResultSpill';
 import { ACTIVE_PRUNE_PLACEHOLDER_MARKER, getFreshToolResultMessageIds } from './activeToolResultPrune';
@@ -33,7 +34,7 @@ function messageTokens(message: ProjectableMessage, options: ContextShrinkOption
   if (Array.isArray(message.toolCalls)) total += estimateTokens(JSON.stringify(message.toolCalls));
   if (Array.isArray(message.responsesOutput)) total += estimateTokens(JSON.stringify(message.responsesOutput));
   if (Array.isArray(message.attachments)) {
-    for (const attachment of message.attachments) {
+    for (const attachment of message.attachments as MessageAttachment[]) {
       if (attachment.type === 'image' || attachment.category === 'image') {
         total += estimateImageTokens(attachment, options.provider, options.model);
       }

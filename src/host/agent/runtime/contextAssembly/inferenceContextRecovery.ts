@@ -1,10 +1,59 @@
+import type { ContextInterventionSnapshot } from '../../../../shared/contract/contextView';
 import { getHostTurnProgress } from '../../../../shared/i18n/hostTurnProgress';
 import { getHostUiLocale } from '../../../config/hostUiLocale';
+import { getProtectedMessageIds } from '../../../context/contextInterventionHelpers';
 import { nextShrinkDepth } from '../../../context/layers/contextShrinkLadder';
 import type { ModelResponse } from '../../../agent/loopTypes';
 import type { ContextLengthExceededError } from '../../../model/types';
 import { emitContextCompressionSignal, emitOverflowRecoverySignal } from './compressionSignal';
-import { logger, type ContextAssemblyCtx } from './shared';
+import { logger, type ContextAssemblyCtx, type ContextTranscriptEntry } from './shared';
+import { getRuntimeAssemblyCache } from './runtimeAssemblyCache';
+import { persistRuntimeState } from '../runtimeStatePersistence';
+
+export function projectContextRecovery(
+  ctx: ContextAssemblyCtx,
+  apiView: ContextTranscriptEntry[],
+  interventions: ContextInterventionSnapshot,
+  budgets: {
+    contextWindowSize: number;
+    autocompactTriggerTokens: number;
+    combinedPromptTokens: number;
+    projectionCacheKey?: string;
+  },
+): ContextTranscriptEntry[] {
+  const overflow = ctx.inferenceRecovery.contextOverflow;
+  const proactiveTarget = ctx.compressionRecovery.contextShrinkTarget;
+  ctx.compressionRecovery.contextShrinkPauseTokens = undefined;
+  if (!overflow && proactiveTarget === undefined) return apiView;
+
+  const providerWindow = overflow?.windowTokens;
+  const window = providerWindow !== undefined && providerWindow > 0 ? providerWindow : budgets.contextWindowSize;
+  const historyBudget = window - (ctx.runtime.modelConfig.maxTokens ?? 0) - budgets.combinedPromptTokens;
+  const targetTokens = overflow
+    ? Math.min(budgets.autocompactTriggerTokens, historyBudget)
+    : proactiveTarget ?? budgets.autocompactTriggerTokens;
+  const state = ctx.runtime.contextHealth.compressionState;
+  const result = ctx.runtime.compressionPipeline.handleOverflow(state, apiView, {
+    depth: overflow?.depth,
+    targetTokens,
+    provider: ctx.runtime.modelConfig.provider,
+    model: ctx.runtime.modelConfig.model,
+    protectedMessageIds: getProtectedMessageIds(interventions),
+  });
+  if (result.tiers.length > 0) {
+    const cached = getRuntimeAssemblyCache(ctx).compression;
+    if (cached && cached.key === budgets.projectionCacheKey) cached.state = state.serialize();
+    persistRuntimeState(ctx.runtime, { compressionState: true, persistentSystemContext: false });
+    ctx.runtime.turnTrace.record('compaction', {
+      layersTriggered: result.tiers.map((tier) => `overflow-recovery:${tier}`),
+      totalTokens: result.totalTokens,
+      commitCount: state.getCommitLog().length,
+      autocompactNeeded: result.shouldPause,
+    });
+  }
+  if (result.shouldPause) ctx.compressionRecovery.contextShrinkPauseTokens = result.totalTokens;
+  return result.apiView;
+}
 
 export function pauseContextRecovery(ctx: ContextAssemblyCtx, tokensBefore: number): never {
   ctx.inferenceRecovery.contextOverflow = undefined;

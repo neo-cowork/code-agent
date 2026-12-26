@@ -64,7 +64,7 @@ import { getCheckpointWriterService } from '../../checkpointWriterService';
 import { estimateModelMessageTokens, estimateTokens } from '../../../context/tokenOptimizer';
 import { CompressionState } from '../../../context/compressionState';
 import { getContextInterventionState } from '../../../context/contextInterventionState';
-import { applyInterventionsToMessages, getProtectedMessageIds } from '../../../context/contextInterventionHelpers';
+import { applyInterventionsToMessages } from '../../../context/contextInterventionHelpers';
 import { getContextEventLedger } from '../../../context/contextEventLedger';
 import { getSystemPromptCache } from '../../../telemetry/systemPromptCache';
 import { applyProviderVariant } from '../../../prompts/providerVariants';
@@ -101,6 +101,7 @@ import type { AgentNoticeEvent } from '../../../../shared/ipc/handlers';
 import { applyHistoricalImageBudget } from './imageBudget';
 import { projectReadTranscriptEntries } from '../../../context/readResultProjection';
 import { getRuntimeAssemblyCache } from './runtimeAssemblyCache';
+import { projectContextRecovery } from './inferenceContextRecovery';
 import { flattenTransparentImagesInModelMessages } from '../../../services/media/visionImageAlpha';
 import { applyAutoHandoffOriginalRecall, canUseOriginalRecallForRun, recallAnswerReminder } from './handoffOriginalRecall';
 
@@ -1042,42 +1043,9 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
     }
   }
 
-  const overflow = ctx.inferenceRecovery.contextOverflow;
-  const proactiveTarget = ctx.compressionRecovery.contextShrinkTarget;
-  ctx.compressionRecovery.contextShrinkPauseTokens = undefined;
-  if (overflow || proactiveTarget !== undefined) {
-    const providerWindow = overflow?.windowTokens;
-    const knownWindow = providerWindow !== undefined && providerWindow > 0 ? providerWindow : contextWindowSize;
-    const targetTokens = overflow
-      ? Math.min(autocompactTriggerTokens, knownWindow - (ctx.runtime.modelConfig.maxTokens ?? 0)) - combinedPromptTokens
-      : proactiveTarget ?? autocompactTriggerTokens;
-    const result = ctx.runtime.compressionPipeline.handleOverflow(
-      ctx.runtime.contextHealth.compressionState,
-      contextApiView,
-      {
-        depth: overflow?.depth,
-        targetTokens,
-        provider: ctx.runtime.modelConfig.provider,
-        model: ctx.runtime.modelConfig.model,
-        protectedMessageIds: getProtectedMessageIds(transcriptInterventions),
-      },
-    );
-    contextApiView = result.apiView;
-    if (result.tiers.length > 0) {
-      const cached = compressionCache.compression;
-      if (cached && cached.key === projectionCacheKey) {
-        cached.state = ctx.runtime.contextHealth.compressionState.serialize();
-      }
-      persistRuntimeState(ctx.runtime, { compressionState: true, persistentSystemContext: false });
-      ctx.runtime.turnTrace.record('compaction', {
-        layersTriggered: result.tiers.map((tier) => `overflow-recovery:${tier}`),
-        totalTokens: result.totalTokens,
-        commitCount: ctx.runtime.contextHealth.compressionState.getCommitLog().length,
-        autocompactNeeded: result.shouldPause,
-      });
-    }
-    if (result.shouldPause) ctx.compressionRecovery.contextShrinkPauseTokens = result.totalTokens;
-  }
+  contextApiView = projectContextRecovery(ctx, contextApiView, transcriptInterventions, {
+    contextWindowSize, autocompactTriggerTokens, combinedPromptTokens, projectionCacheKey,
+  });
 
   if (isMainSessionCheckpointAgent(ctx.runtime)) {
     try {
