@@ -1,4 +1,4 @@
-import { ROLE_ASSETS } from "@shared/constants";
+import { ROLE_ASSETS, ROLE_PROACTIVITY } from "@shared/constants";
 import { STORED_WAKE_TRIGGER_PREFIXES } from "../../../i18n/roleWakeStored";
 
 type WakeLabels = Record<'cadence' | 'event' | 'fallback' | 'firstWake', string> & { proactive?: string };
