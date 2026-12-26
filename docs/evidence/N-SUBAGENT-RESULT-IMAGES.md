@@ -212,3 +212,144 @@ Cloud lacks `code-agent-private-archive/eval`. The mandatory input check stopped
 - Used the repository Cloud bootstrap with registry replacement after the default npm install stalled. The native SQLite smoke test passed.
 
 证据档位：static-contract + hermetic-protocol + fault-injection
+
+## Rework r2 (2026-12-26)
+
+Started at the fetched tip of `mq/subagent-result-images`, `c07d38c7e9251a5b786be455809d409949770387`. The run fetched `origin/main` at `c28f9579136dc4ca913b4befc68a37386861d0bf`. No merge or rebase. The merge base remains `b981235e38af72d19d49979ce1bca08815a0c57d`. PR #5405 remains a draft.
+
+**Correction to the original scope note.** Explicit background spawn discarded images while rebuilding the result. Earlier collect and wait tests did not assert images. The new G1 test starts at the real handler with `run_in_background: true`, supplies a service result, waits through `collect_agent` and asserts both the collected metadata and the automatic notification. The wait suite ran for compatibility only. No new claim of image coverage for `wait_agent`.
+
+### Previous CI and pending checks
+
+[Swarm CI 51939392423](https://github.com/neo-cowork/code-agent/actions/runs/51939392423) failed on shards 1, 2 and 3 of 6 at the original tip. The failing files were `messageBuild.microcompact.test.ts`, `messageBuild.gameSkillKnowledge.test.ts` and `contextAssembly.originalRecall.test.ts`. The workflow command below uses matrix.shard = 1, 2 or 3. CI for this push and queue prompt evaluation are pending.
+
+```text
+node scripts/ci/vitest-with-flake-ledger.mjs --job "Unit + renderer vitest shard ${{ matrix.shard }}" -- npx vitest run tests/unit tests/renderer \
+            tests/shared tests/agent tests/main tests/wrappers tests/services tests/channels \
+            tests/tools tests/web tests/artifacts tests/utils tests/integration \
+            --shard=${{ matrix.shard }}/6 --retry=1 \
+            --exclude 'tests/unit/tools/modules/network/webSearch.test.ts' \
+            --exclude 'tests/unit/agent/goalVerifyGate.test.ts' \
+            --exclude 'tests/unit/permissions/writebackEdit.test.ts' \
+            --exclude 'tests/unit/runtime/runtimeAssetStatus.test.ts' \
+            --exclude 'tests/unit/security/commandSafety.approvalDecisionGaps.test.ts' \
+            --exclude 'tests/integration/delegate-reminders/delegateRemindersCreateFaultInjection.test.ts' \
+            --exclude 'tests/integration/sandbox/bubblewrapWrap.test.ts'
+```
+
+## 反向变异
+
+Saved production copies under a temporary backup directory. Ran the new G1–G3 tests and existing G4 cases on the unmodified tip. Restored from those copies before applying the fixes. Selected raw red lines and the rerun with the same filter follow.
+
+```text
+npx vitest run --maxWorkers=2 tests/unit/tools/modules/multiagent/spawnAgent.test.ts tests/unit/agent/{spawnAgent.filesChangedLedger,subagentExecutor.contextCompression,messageBuild.microcompact}.test.ts -t 'background images|parallel spawn_agent|worktree images|microcompact'
+ FAIL  tests/unit/agent/messageBuild.microcompact.test.ts > buildModelMessages microcompact main-thread boundary > commits cold-cache microcompact for a default main session after five idle minutes
+TypeError: Cannot read properties of undefined (reading 'getModelInfo')
+ FAIL  tests/unit/agent/spawnAgent.filesChangedLedger.test.ts > Agent Team 完成账本 filesChanged > parallel spawn_agent returns distinct successful member images
+AssertionError: expected undefined to deeply equal [ { …(2) } ]
+ FAIL  tests/unit/agent/subagentExecutor.contextCompression.test.ts > SubagentExecutor image handback > keeps worktree images readable after git worktree removal
+AssertionError: expected [] to deep equally contain { type: 'image', source: { …(3) } }
+ FAIL  tests/unit/tools/modules/multiagent/spawnAgent.test.ts > spawn_agent dispatch to protocol-native service > returns background images through collect_agent and automatic completion
+AssertionError: expected undefined to deeply equal [ { …(2) } ]
+ Test Files  4 failed (4)
+      Tests  10 failed | 45 skipped (55)
+ Test Files  4 passed (4)
+      Tests  10 passed | 45 skipped (55)
+```
+
+Also backed up the final collector, removed only its canonical containment guard, ran Vitest, copied the backup back and checked it with `cmp`. Repeated the same command on the restored code.
+
+```text
+npx vitest run --maxWorkers=2 tests/unit/agent/subagentResultImages.test.ts
+ FAIL  tests/unit/agent/subagentResultImages.test.ts > subagent result images > collects changed files and tool artifacts, rejects escapes and fake images, and rechecks before loading vision bytes
+AssertionError: expected [ { …(2) }, { …(2) } ] to deeply equal [ { …(2) } ]
+ FAIL  tests/unit/agent/subagentResultImages.test.ts > subagent result images > collects a managed screenshot from the current session and rejects sibling session screenshots
+AssertionError: expected [ { …(2) }, { …(2) } ] to deeply equal [ { …(2) } ]
+ Test Files  1 failed (1)
+      Tests  2 failed | 4 passed (6)
+ Test Files  1 passed (1)
+      Tests  6 passed (6)
+```
+
+## Acceptance self-check
+
+Local Cloud results are separate from the CI run above. The explicit file list includes every requested context assembly and message build suite. The three failing fixtures are unchanged.
+
+```text
+npx vitest run --maxWorkers=2 tests/unit/agent/messageBuild.artifactRepair.test.ts tests/unit/agent/messageBuild.cacheKey.test.ts tests/unit/agent/messageBuild.gameSkillKnowledge.test.ts tests/unit/agent/messageBuild.microcompact.test.ts tests/unit/agent/contextAssembly.effortControls.test.ts tests/unit/agent/contextAssembly.originalRecall.test.ts tests/unit/agent/contextAssembly.screenshotVisionContext.test.ts tests/unit/agent/contextAssembly.test.ts tests/unit/agent/contextAssembly.thinkingEvent.test.ts tests/unit/agent/contextAssemblyArchiveHydration.test.ts tests/unit/agent/subagentExecutor.contextCompression.test.ts tests/unit/agent/subagentResultImages.test.ts tests/unit/agent/spawnAgent.filesChangedLedger.test.ts tests/unit/agent/backgroundSubagentIdleWake.test.ts tests/unit/agent/subagentCompletionNotification.test.ts tests/unit/tools/modules/multiagent/spawnAgent.test.ts tests/unit/tools/modules/multiagent/collectAgent.test.ts tests/unit/tools/modules/multiagent/waitAgent.test.ts tests/unit/tools/modules/multiagent/task.test.ts tests/unit/renderer/toolCallDisplay.subagentImages.test.tsx tests/unit/services/SessionRepository.runtimeState.test.ts
+ Test Files  21 passed (21)
+      Tests  307 passed (307)
+
+npm run typecheck
+> code-agent@0.35.0 typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+
+exit 0
+
+npx eslint $(git diff --name-only c07d38c7 -- '*.ts' '*.tsx')
+exit 0 (no diagnostics)
+
+node scripts/host-chinese-error-ratchet.mjs && node scripts/check-design-system.mjs && node scripts/attention-budget-ratchet.mjs
+[host-chinese-error-ratchet] ✓ 等于基线，通过（未新增）
+✓ 设计系统门通过
+[attention-budget-ratchet] ✓ 注入点计数、无守卫静态总量与语音固定开销均未超基线
+
+npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path
+docs/eval/prompt-receipts/b1af60352df5ed5f63be897b995755d16e6429e8a22562b3720a9bc82ec8bc0b.json
+
+npm run gates:fast
+▶ gates:fast inputs
+✗ gates:fast FAILED: FAIL: private inputs missing. receipt=ebba7714-194f-42d4-b316-4df87252f247
+```
+
+The required private archive `code-agent-private-archive/eval` is absent. The inputs gate stopped the run. The receipt marks provider, private, src-typecheck, shell, no-direct-app-exec, commit-checks, vitest, package-typechecks, tests-typecheck, shared-host-boundary and user-visible-leak as not run. Standalone results above ran independently. No prompt version or receipt edits. The queue owns evaluation. `subagentExecutor.ts` remains 1,164 lines. No event schema or protected file changed.
+
+```text
+npm run verify:browser-runtime && npx playwright test --config tests/e2e/playwright.e2e.config.ts tests/e2e/subagent-result-images.spec.ts tests/e2e/swarm-chain.spec.ts
+  ✓  1 tests/e2e/subagent-result-images.spec.ts:8:1 › delegated image pixels are visible in the parent timeline after reloading (38.3s)
+  ✓  2 tests/e2e/swarm-chain.spec.ts:70:1 › swarm event 从 EventBus 一路传到 DOM (13.9s)
+  ✓  3 tests/e2e/swarm-chain.spec.ts:192:1 › dev route 拒绝格式非法的 body (8.0s)
+  ✓  4 tests/e2e/swarm-chain.spec.ts:203:1 › pending launch request 会以内联卡片出现在聊天区 (7.0s)
+  4 passed (1.7m)
+```
+
+Focused browser checks used the installed Chromium. The nonblocking axe report counted 44 violating nodes across five rules in four scans. Attribution to this change was not established. The seeded 1×1 case remains a folded tool-history regression. The following separate walkthrough ran through the web build without seeded messages.
+
+## Screenshot self-check
+
+I ran a temporary scripted provider in the existing E2E local model fixture with `CODE_AGENT_MODEL_ENGINE=legacy` so both model calls used the fixture. The first attempt with the default child adapter returned HTTP 403. I also corrected the fixture to recognize the child's text-form Bash result. The temporary fixture was restored from backup before the normal Playwright build.
+
+I created a Git workspace with a committed plotting script and no chart, created a web session and submitted the sales prompt through `/api/run`. The parent called `spawn_agent` with a background coder. The helper used Bash to run `python3 chart.py` after approval in its default isolated worktree. Its output was a six-bar 640×320 PNG. The idle parent woke and reported without a collect call. The session messages API returned `metadata.subagentImages` on the assistant report. Playwright opened that conversation and reloaded the same page.
+
+- [parent.png](N-SUBAGENT-RESULT-IMAGES/parent.png) shows the monthly figures, completed helper, report, six labeled bars and sales.png. The existing UI shows a temporary branch name, the scripted model label, local test account, first-run model banner and a diagnostic badge. No raw tool calls, absolute paths, private identifiers or raw Markdown appear in the answer.
+- [reloaded.png](N-SUBAGENT-RESULT-IMAGES/reloaded.png) shows the same selected conversation, report and chart after reload. The branch and model labels remain visible. No tool names, absolute paths or raw Markdown in the report. The existing preview gradient overlaps the bottom of the plot but the month labels are readable.
+- [request.png](N-SUBAGENT-RESULT-IMAGES/request.png) shows the captured parent provider input block rendered in Chromium with the base64 field shortened and the decoded chart underneath. It deliberately includes protocol field names and the filename. No headers, tools, absolute paths or private session data are included. The full decoded block equaled the managed file byte for byte (12,269 bytes, SHA-256 `d850acd1d700784f46c6ca03274df4de25d6056cae2c03c38f3e6d50d00e4ce8`).
+
+## 任务书缺什么、我假设了什么
+
+- The scripted parent emitted the trend report only upon receiving a delegated image block. This proves input delivery and rendering. It does not measure a live model's chart interpretation.
+- The worktree copy streams from the verified file handle into a unique session screenshot subdirectory. The filename keeps its stem and the extension follows detected MIME. No parent read roots were added. The Git regression removes the child worktree before checking model bytes.
+- Active parent runs merge references into the tool result that consumes the reminder. Idle reports use the existing async wake scope to attach images only for that session during reporting, and persist references on the assistant message. The scope check also tests another session and the period after wake completion.
+- The initial install stopped at `getaddrinfo EAI_AGAIN api.nuget.org`. The Cloud bootstrap used `npm ci --ignore-scripts --replace-registry-host=always --no-audit`, `npm run rebuild-native:system` and `npm rebuild node-pty`. SQLite smoke passed. No browser download. The full browser suite and full CI matrix were not run locally this round.
+
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime
+
+## 验收条件对照
+
+The original five English criteria are quoted above. The four ledger items below map to the explicit Vitest, Playwright and walkthrough results in this section.
+
+> ① 扩展 SubagentResult（src/host/agent/subagentExecutorTypes.ts:54 / types.ts:206）携带子代理产出的截图与生成图片引用（校验路径在工作区/产物目录内且去重），结果回到父会话时间线与持久化历史
+
+Passed locally. G1 and G2 cover handler-to-collect and completion records, plus a parallel spawn through the real coordinator with two stubbed executor returns pointing at one chart. The collector, executor and session repository tests check validation and history. The web report persisted a reference.
+
+> ② 父会话模型在收尾总结时能读取/看到这些回传图片（支持视觉输入时），界面也能直接预览，刷新重开会话不丢失
+
+Passed locally. G3 covers a committed Git repository with Bash and Write, removal of the worktree, and projection from the parent. Context assembly checks vision capability and scoped wake delivery. The renderer tests and three screenshots show report persistence and the actual image block.
+
+> ③ 反向：无图片产出或越界路径不附带也不报错；补单测与反向变异红行
+
+Passed locally. G4 collects valid references before model lookup. The no-image spy, all three original failures, empty executor results, escapes, missing files and the restored containment check pass.
+
+> ④ Expected gain: 后台子代理截的图或生成的图表能直接呈现在父会话里，父模型也能基于画面做汇总
+
+Passed at the runtime delivery boundary. The parent received the exact chart pixels and displayed the preview beside the scripted summary on both visits. Live model quality remains untested.
