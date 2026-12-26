@@ -200,6 +200,10 @@ export const INTERACTION_TIMEOUTS = {
   WAKE_OWNER_WAIT: 35_000,
   WAKE_OWNER_POLL: 250,
   WAKE_APPROVAL_RECHECK: 30_000,
+  /** Feishu card.action.trigger callback must reply within 3s; cap synchronous wait below that. */
+  FEISHU_CARD_CALLBACK_ACK_MS: 2_000,
+  /** Feishu refuses to edit a message older than 14 days; stop retrying its card after that. */
+  FEISHU_CARD_PATCH_WINDOW_MS: 1_209_600_000,
   /** cron/heartbeat 及断线续跑的停车审批无人应答降级期限（30 分钟）；channel/voice 仍走 24h 兜底。 */
   UNATTENDED_PARKED_APPROVAL_DEGRADE: 1_800_000,
   /** Pending mail drafts remain available for seven days from creation. */

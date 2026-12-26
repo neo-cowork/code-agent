@@ -19,11 +19,21 @@ import {
   withCronLoginWallPauseMetadata,
 } from '../../shared/utils/cronLoginWallPause';
 import { getHostUiLocale } from '../config/hostUiLocale';
+import { getChannelManager } from '../channels/channelManager';
+import { sanitizeFeishuOutboundText } from '../channels/feishu/feishuApprovalCardBuilder';
 import { broadcastToRenderer } from '../platform';
+import { getDatabase } from '../services/core/databaseService';
+import { createLogger } from '../services/infra/logger';
 import { notificationService } from '../services/infra/notificationService';
+import {
+  isConfirmedFeishuDmAllowed,
+  resolveUnattendedPrivateChatTarget,
+} from '../services/roleAssets/unattendedPrivateChatTarget';
 import { countTrailingCronLoginWallStops } from './cronFailureStreak';
 import { loadCronExecutionsByJob } from './cronPersistence';
 import type { ActiveJob } from './cronRuntimeScheduleState';
+
+const logger = createLogger('CronLoginWallPause');
 
 export interface CronLoginWallPauseHooks {
   getActiveJob: (jobId: string) => ActiveJob | undefined;
@@ -57,6 +67,101 @@ function notifyCronJobLoginWallPaused(
     );
   } catch (error) {
     console.error('[CronService] Failed to send login-wall pause notification:', error);
+  }
+}
+
+function resolveJobResultChannel(definition: CronJobDefinition): string | undefined {
+  const explicit = definition.resultChannel?.trim();
+  if (explicit) return explicit;
+  const ctx = definition.action.type === 'agent'
+    ? definition.action.context as Record<string, unknown> | undefined
+    : undefined;
+  return ctx?.heartbeatTask && typeof ctx.channel === 'string' && ctx.channel.trim()
+    ? ctx.channel.trim()
+    : undefined;
+}
+
+function resolveJobRoleId(
+  definition: CronJobDefinition,
+  execution: CronJobExecution,
+  db: ReturnType<ReturnType<typeof getDatabase>['getDb']>,
+): string | undefined {
+  const mdRole = definition.metadata?.roleId;
+  if (typeof mdRole === 'string' && mdRole.trim()) return mdRole.trim();
+  if (!db || !execution.sessionId) return undefined;
+  try {
+    if (!db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='sessions'").get()) return undefined;
+    const row = db
+      .prepare('SELECT origin FROM sessions WHERE id = ?')
+      .get(execution.sessionId) as { origin?: string | null } | undefined;
+    if (!row?.origin) return undefined;
+    const origin = JSON.parse(row.origin) as { metadata?: Record<string, unknown> } | null;
+    const roleId = origin?.metadata?.roleId;
+    return typeof roleId === 'string' && roleId.trim() ? roleId.trim() : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+async function notifyCronJobLoginWallPausedFeishu(
+  definition: CronJobDefinition,
+  execution: CronJobExecution,
+  siteOrigin: string,
+): Promise<void> {
+  try {
+    const db = getDatabase().getDb?.() ?? null;
+    const channelManager = getChannelManager();
+    if (!db || !channelManager || typeof channelManager.getAccount !== 'function') return;
+
+    const resolution = resolveUnattendedPrivateChatTarget({
+      db,
+      channelManager,
+      roleId: resolveJobRoleId(definition, execution, db),
+      resultChannel: resolveJobResultChannel(definition),
+    });
+    if (!resolution.ok) {
+      logger.info('Login-wall pause notice not sent to Feishu', {
+        jobId: definition.id,
+        reason: resolution.reason,
+      });
+      return;
+    }
+
+    const active = channelManager.getActiveChannel?.(resolution.target.accountId);
+    if (active?.status !== 'connected' || typeof active.sendMessage !== 'function') {
+      logger.info('Login-wall pause notice not sent to Feishu', {
+        jobId: definition.id,
+        reason: 'channel_offline',
+      });
+      return;
+    }
+
+    if (!isConfirmedFeishuDmAllowed(db, channelManager, resolution.target)) {
+      logger.info('Login-wall pause notice not sent to Feishu', {
+        jobId: definition.id,
+        reason: 'chat_revoked',
+      });
+      return;
+    }
+
+    const locale = getHostUiLocale();
+    const content = sanitizeFeishuOutboundText(
+      cronLoginWallPauseNoticeCopy[locale].feishuMessage(definition.name, siteOrigin),
+    );
+    const result = await active.sendMessage({
+      chatId: resolution.target.chatId,
+      content,
+    });
+    if (!result?.success) {
+      logger.warn('Failed to send login-wall pause notice to Feishu', {
+        jobId: definition.id,
+      });
+    }
+  } catch (error) {
+    logger.warn('Failed to send login-wall pause notice to Feishu', {
+      jobId: definition.id,
+      error: error instanceof Error ? error.message : String(error),
+    });
   }
 }
 
@@ -122,6 +227,8 @@ export async function settleCronLoginWallPause(
       console.warn('[CronService] Failed to notify renderer of login-wall pause:', error);
     }
     notifyCronJobLoginWallPaused(paused, execution, loginWall.siteOrigin);
+    // Not awaited: the caller keeps the job in flight until this settles, and a stalled network send must not hold it.
+    void notifyCronJobLoginWallPausedFeishu(paused, execution, loginWall.siteOrigin);
     return true;
   } catch (error) {
     console.error(`[CronService] Job ${jobId} login-wall pause settle failed:`, error);

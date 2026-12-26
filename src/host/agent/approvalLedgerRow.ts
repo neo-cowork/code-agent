@@ -6,7 +6,9 @@ import { getHostUiLocale } from '../config/hostUiLocale';
 import { pickApprovalOrigin } from '../permissions/approvalOriginFields';
 import { redactCommandSecrets } from '../security/secretRedaction';
 import type { InsertPendingApprovalInput } from '../services/core/repositories/PendingApprovalRepository';
+import { EVENT_REPLY_TOOL_NAME } from '../tools/eventReplySession';
 import { isExternalSideEffectTool } from '../tools/externalSideEffect';
+import { requestDirectorySchema } from '../tools/modules/file/requestDirectory.schema';
 import { terminalApprovalPreviewText } from '../tools/modules/terminal/terminalApprovalPreview';
 
 /**
@@ -72,6 +74,11 @@ export function buildApprovalLedgerRow(
   const nativeRunId = fullRequest.runId ?? (localOrigin?.sessionId === fullRequest.sessionId
     && (localOrigin?.senderKind === 'user' || localOrigin?.senderKind === 'orchestrator') ? localOrigin.runId : undefined);
   const send = fullRequest.tool === 'browser_action.demo_send' ? fullRequest.details.demoSend : undefined;
+  // 只认宿主自己构造的回复请求：连接器写入会把模型参数摊进 details，同名参数不能冒充去向。
+  const replyDestination = fullRequest.tool === EVENT_REPLY_TOOL_NAME
+    && typeof fullRequest.details?.replyDestination === 'string'
+    ? fullRequest.details.replyDestination
+    : undefined;
   const payload: ToolApprovalPayload = {
     sessionId: fullRequest.sessionId ?? null,
     ...(fullRequest.parentToolUseId ? { toolCallId: fullRequest.parentToolUseId } : {}),
@@ -108,9 +115,14 @@ export function buildApprovalLedgerRow(
         }）${fullRequest.reason ? `· ${fullRequest.reason}` : ''}`
       // 事件回复（N-TRIGGER-OBSERVE-ACTION-CONTRACT-DESIGN）：卡上点名宿主绑定的去向
       // （群名），不裸奔工具内部名；正文在 argsPreview（参数行）。
-      : typeof fullRequest.details?.replyDestination === 'string' && fullRequest.details.replyDestination
-        ? `回复 ${fullRequest.details.replyDestination}`
+      : replyDestination
+        ? `回复 ${replyDestination}`
         : undefined,
+    ...(fullRequest.tool === requestDirectorySchema.name && isDirectoryAccess && fullRequest.details?.requestedAccess ? {
+      requestedAccess: fullRequest.details.requestedAccess,
+      ...(fullRequest.reason ? { accessReason: redactCommandSecrets(fullRequest.reason) } : {}),
+    } : {}),
+    ...(replyDestination ? { replyDestination } : {}),
     riskClass: isExternalSideEffectTool(fullRequest.tool) ? 'external' : null,
     // B4：external+可提取 target 时非空 → 收件箱审批卡出「每次都允许发 <target>」铸权入口。
     standingGrantTarget: fullRequest.details?.standingGrantTarget ?? null,
