@@ -5,7 +5,7 @@ import { getDisplaySessionTitle } from '../../../utils/sessionPresentation';
 // ============================================================================
 
 import { useRoleLabels } from '../../../stores/roleLabelsStore';
-import React, { useRef, useEffect, useCallback, useState } from 'react';
+import React, { useRef, useEffect, useLayoutEffect, useCallback, useState } from 'react';
 import { Search, X, ChevronUp, ChevronDown, ExternalLink } from 'lucide-react';
 import type { TraceProjection } from '@shared/contract/trace';
 import type { CrossSessionSearchResultItem, CrossSessionSearchResults } from '@shared/ipc/types';
@@ -93,11 +93,11 @@ export const ChatSearchBar: React.FC<ChatSearchBarProps> = ({
   const switchSession = useSessionStore((s) => s.switchSession);
   const setPendingSearchJump = useSessionUIStore((s) => s.setPendingSearchJump);
 
-  // Focus input when opened
-  useEffect(() => {
+  // Focus and seed the input before the next keyboard event.
+  useLayoutEffect(() => {
     if (visible) {
       if (seedQuery) setQuery(seedQuery);
-      setTimeout(() => inputRef.current?.focus(), 50);
+      inputRef.current?.focus();
     } else {
       setQuery('');
       setTab('current');
