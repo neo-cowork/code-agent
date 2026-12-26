@@ -56,6 +56,7 @@ import { readContextLengthError, recoverInferenceContext, resetInferenceContextR
 import {
   seedArtifactRepairGuardFromContext,
 } from '../artifactRepairGuard';
+import { goalToolHints } from './goalToolHints';
 import { preloadDeferredToolsForTurn } from './deferredToolPreload';
 import { runMaxModeInference } from './inferenceMaxMode';
 import { assertCrossProviderFallbackAllowed } from '../../../model/providerFallbackConsent';
@@ -139,6 +140,7 @@ async function runEngineInference(
   if (process.env.CODE_AGENT_E2E === '1') {
     const e2e = await import('../../../testing/e2e/e2eLocalAgentModel');
     if (e2e.shouldUseE2ELocalAgentModelForMessages(messages)) {
+      await e2e.waitForE2EEmptyFinalCancellation(messages, signal);
       return e2e.buildE2ELocalAgentModelResponse(messages, tools, effectiveConfig, onStream);
     }
   }
@@ -302,7 +304,8 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
   const descCtx = { provider: ctx.runtime.modelConfig.provider, model: ctx.runtime.modelConfig.model };
   let tools;
   if (ctx.runtime.enableToolDeferredLoading) {
-    preloadDeferredToolsForTurn(ctx.runtime);
+    const hints = ctx.runtime.goalMode && !ctx.runtime.foregroundToolFace ? await goalToolHints(ctx.runtime) : undefined;
+    preloadDeferredToolsForTurn(ctx.runtime, hints);
     const coreTools = getCoreToolDefinitions({ searchEnabled: ctx.runtime.turn.searchEnabled }, descCtx);
     const loadedDeferredTools = getLoadedDeferredToolDefinitions(descCtx, ctx.runtime.foregroundToolFace && ctx.runtime.allowedToolNames?.includes('web_fetch'));
     tools = [...coreTools, ...loadedDeferredTools];

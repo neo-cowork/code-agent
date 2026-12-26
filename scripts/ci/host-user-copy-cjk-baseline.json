@@ -10,7 +10,7 @@
     "src/host/agent/hybrid/coreAgents.ts": 7,
     "src/host/agent/messageHandling/converter.ts": 5,
     "src/host/agent/multiagentTools/spawnAgent.ts": 1,
-    "src/host/agent/orchestrator/autoAgentRunner.ts": 2,
+    "src/host/agent/orchestrator/autoAgentRunner.ts": 1,
     "src/host/agent/runtime/artifactRenderReview.ts": 3,
     "src/host/agent/runtime/artifactRepairStopError.ts": 2,
     "src/host/agent/runtime/browser/jevBrowserStep.ts": 2,

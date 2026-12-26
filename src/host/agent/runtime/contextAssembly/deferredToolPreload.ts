@@ -1,3 +1,4 @@
+import type { GoalHints } from './goalToolHints';
 import { hasFolderPdf } from '../../messageHandling/folderPdf';
 import { resolveAgent } from '../../agentRegistry';
 import { resolveTurnToolFace } from '../turnToolFace';
@@ -79,6 +80,7 @@ function getLatestUserMessage(runtime: RuntimeForDeferredToolPreload) {
 
 export function getDeferredToolsToPreloadForTurn(
   runtime: RuntimeForDeferredToolPreload,
+  hints?: GoalHints,
 ): string[] {
   if (!runtime.enableToolDeferredLoading) {
     return [];
@@ -114,8 +116,7 @@ export function getDeferredToolsToPreloadForTurn(
 
   if (
     intent?.browserSessionMode === 'desktop' ||
-    COMPUTER_INTENT_RE.test(userText) ||
-    MEETING_DESKTOP_CONTEXT_RE.test(userText)
+    (hints?.desktop ?? (COMPUTER_INTENT_RE.test(userText) || MEETING_DESKTOP_CONTEXT_RE.test(userText)))
   ) {
     tools.add(desktopIntentToolName());
   }
@@ -123,17 +124,17 @@ export function getDeferredToolsToPreloadForTurn(
   if (intent?.browserSessionMode === 'managed' && intent.allowBrowserAutomation !== false) {
     tools.add('Browser');
     tools.add('computer_use');
-  } else if (intent?.allowBrowserAutomation !== false && BROWSER_INTERACTIVE_INTENT_RE.test(userText)) {
+  } else if (intent?.allowBrowserAutomation !== false && (hints?.browser ?? BROWSER_INTERACTIVE_INTENT_RE.test(userText))) {
     tools.add('Browser');
   }
 
-  if (DYNAMIC_WORKFLOW_INTENT_RE.test(userText)) {
+  if ((hints?.scripted ?? DYNAMIC_WORKFLOW_INTENT_RE.test(userText))) {
     tools.add('workflow');
-  } else if (WORKFLOW_ORCHESTRATE_INTENT_RE.test(userText)) {
+  } else if ((hints?.orchestrate ?? WORKFLOW_ORCHESTRATE_INTENT_RE.test(userText))) {
     tools.add('workflow_orchestrate');
   }
 
-  if (MCP_MANAGEMENT_INTENT_RE.test(userText)) {
+  if ((hints?.mcp ?? MCP_MANAGEMENT_INTENT_RE.test(userText))) {
     tools.add('MCPUnified');
   }
 
@@ -141,7 +142,7 @@ export function getDeferredToolsToPreloadForTurn(
     tools.add('spawn_agent');
   }
 
-  if (MEETING_RECORDS_INTENT_RE.test(userText)) {
+  if ((hints?.meetings ?? MEETING_RECORDS_INTENT_RE.test(userText))) {
     tools.add('meeting_records');
   }
 
@@ -150,32 +151,36 @@ export function getDeferredToolsToPreloadForTurn(
   const priorMessages = runtime.foregroundToolFace && !runtime.unattendedTurn
     ? runtime.messages.slice(0, runtime.messages.findLastIndex((message) => message.role === 'user' && message.visibility !== 'rewound'))
     : undefined;
-  if (isRoleProactivityChatIntent(userText, priorMessages)) {
-    tools.add('set_role_proactivity');
-  }
+  // The attended turn already resolved the tool list (including connector
+  // scope and readiness). Repeating lexical guesses can undo its decision.
+  if (!runtime.foregroundToolFace || !runtime.allowedToolNames?.length || runtime.unattendedTurn) {
+    if (isRoleProactivityChatIntent(userText, priorMessages)) {
+      tools.add('set_role_proactivity');
+    }
 
-  if (isSettingsChatIntent(userText)) {
-    tools.add('view_settings');
-    tools.add('change_setting');
-  }
+    if (isSettingsChatIntent(userText)) {
+      tools.add('view_settings');
+      tools.add('change_setting');
+    }
 
-  if (isScheduleTaskChatIntent(userText)) tools.add('schedule_task');
-  const latestUserIndex = runtime.messages.findLastIndex((message) => message.role === 'user' && message.visibility !== 'rewound');
-  if (isScheduledTaskInventoryTurn(userText, runtime.messages.slice(0, Math.max(latestUserIndex, 0)))) tools.add('list_scheduled_tasks');
-  if (isSkillDraftChatIntent(userText)) tools.add('propose_skill');
+    if (isScheduleTaskChatIntent(userText)) tools.add('schedule_task');
+    const latestUserIndex = runtime.messages.findLastIndex((message) => message.role === 'user' && message.visibility !== 'rewound');
+    if (isScheduledTaskInventoryTurn(userText, runtime.messages.slice(0, Math.max(latestUserIndex, 0)))) tools.add('list_scheduled_tasks');
+    if (isSkillDraftChatIntent(userText)) tools.add('propose_skill');
+
+    for (const toolName of getNativeConnectorToolNamesForIntent({
+      userText,
+      allowedConnectorIds: runtime.toolScope?.allowedConnectorIds,
+      priorMessages,
+    })) {
+      tools.add(toolName);
+    }
+  }
 
   for (const connectorId of runtime.toolScope?.allowedConnectorIds ?? []) {
     for (const toolName of CONNECTOR_TOOL_NAMES[connectorId] ?? []) {
       if (!isCoreToolName(toolName)) tools.add(toolName);
     }
-  }
-
-  for (const toolName of getNativeConnectorToolNamesForIntent({
-    userText,
-    allowedConnectorIds: runtime.toolScope?.allowedConnectorIds,
-    priorMessages,
-  })) {
-    tools.add(toolName);
   }
 
   const allowedMcpServerIds = new Set(runtime.toolScope?.allowedMcpServerIds ?? []);
@@ -238,8 +243,9 @@ export function getDeferredToolsToPreloadForTurn(
 
 export function preloadDeferredToolsForTurn(
   runtime: RuntimeForDeferredToolPreload,
+  hints?: GoalHints,
 ): string[] {
-  const toolNames = getDeferredToolsToPreloadForTurn(runtime);
+  const toolNames = getDeferredToolsToPreloadForTurn(runtime, hints);
   if (toolNames.length === 0) {
     return [];
   }

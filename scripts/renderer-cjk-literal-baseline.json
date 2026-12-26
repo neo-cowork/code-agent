@@ -2,12 +2,7 @@
   "schemaVersion": 1,
   "files": {
     "src/renderer/components/design/DesignCanvas.tsx": 1,
-    "src/renderer/components/features/agentTeam/AgentTeamPanel.tsx": 7,
     "src/renderer/components/features/lab/nanogpt/stages/DataPreparation.tsx": 1,
-    "src/renderer/components/features/projectCollaboration/ProjectCollaborationDetailPane.tsx": 3,
-    "src/renderer/components/features/swarm/DiscussionStream.tsx": 1,
-    "src/renderer/components/features/swarm/SwarmTraceHistory.tsx": 13,
-    "src/renderer/components/features/workflow/WorkflowInlineMonitor.tsx": 2,
     "src/renderer/components/LivePreview/LivePreviewFrame.tsx": 5,
     "src/renderer/components/LivePreview/TweakPanel.tsx": 4,
     "src/shared/contract/agentFailure.ts": 1,

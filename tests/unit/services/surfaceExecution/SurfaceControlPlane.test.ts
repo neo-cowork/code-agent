@@ -100,6 +100,60 @@ describe('Surface control plane', () => {
     expect(() => events.listOwned({ ...subject, agentId: 'agent-b' })).toThrow(/another run or agent/);
   });
 
+  it.each(['success', 'failure', 'stop'])('waits for input release before settling on %s', async (mode) => {
+    const { grants, coordinator, interrupts, subject } = createHarness();
+    const grant = grants.issue({
+      subject, target, capabilities: ['observe'], dataScopes: ['*'],
+      actionClasses: ['managed_browser:screenshot'], ttlMs: 5_000,
+    });
+    const started = deferred<void>();
+    const releasing = deferred<void>();
+    const unlock = deferred<void>();
+    const order: string[] = [];
+    const run = coordinator.execute({
+      subject, operationId: 'op-unlock', toolName: 'browser_action', action: 'screenshot',
+      arguments: { action: 'screenshot' }, target, grantId: grant.grantId,
+      providerGeneration: 'provider:1', deadlineMs: 5_000,
+      async dispatch() {
+        started.resolve();
+        if (mode === 'failure') throw new Error('dispatch failed');
+        if (mode === 'stop') return new Promise<never>(() => {});
+        return { delivery: 'confirmed', verification: 'not_requested' };
+      },
+      async releaseInput() {
+        releasing.resolve();
+        await unlock.promise;
+        order.push('unlocked');
+      },
+    }).finally(() => order.push('settled'));
+    const observed = mode === 'success'
+      ? expect(run).resolves.toMatchObject({ overall: 'delivered_unverified' })
+      : expect(run).rejects.toThrow(mode === 'stop' ? /surface-stopped/ : /dispatch failed/);
+    await started.promise;
+    const stop = mode === 'stop' ? interrupts.stop(subject) : undefined;
+    await releasing.promise;
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    unlock.resolve();
+    await Promise.all([observed, stop]);
+    expect(order).toEqual(['unlocked', 'settled']);
+  });
+
+  it('a stop during normal cleanup waits for that release without calling it twice', async () => {
+    const { interrupts, subject } = createHarness();
+    const unlock = deferred<void>();
+    const releaseInput = vi.fn(() => unlock.promise);
+    const handle = interrupts.registerOperation({ subject, operationId: 'op-finishing', releaseInput });
+    const finishing = handle.finish();
+    const stopped = vi.fn();
+    const stop = interrupts.stop(subject).then(stopped);
+    await new Promise<void>((resolve) => setImmediate(resolve));
+    expect(stopped).not.toHaveBeenCalled();
+    unlock.resolve();
+    await Promise.all([finishing, stop]);
+    expect(stopped).toHaveBeenCalledOnce();
+    expect(releaseInput).toHaveBeenCalledOnce();
+  });
+
   it('removes an aborted queued waiter before it can dispatch', async () => {
     const { grants, coordinator, subject } = createHarness();
     const grant = grants.issue({

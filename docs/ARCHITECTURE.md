@@ -10,6 +10,7 @@
 
 | 文档 | 描述 |
 |------|------|
+| [文档合并检查](./architecture/merge-queue.md) | 查看分流条件、完整检查的触发原因与排障步骤（`docs/architecture/merge-queue.md`） |
 | [仓库导览](./architecture/repo-map.md) | 仓库导览的模块说明（`docs/architecture/repo-map.md`） |
 | [系统概览](./architecture/overview.md) | 系统概览的模块说明（`docs/architecture/overview.md`） |
 | [Agent 核心](./architecture/agent-core.md) | Agent 核心的模块说明（`docs/architecture/agent-core.md`） |

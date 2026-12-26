@@ -196,6 +196,9 @@ vi.mock('../../../src/host/agent/spawnGuard', () => ({
 import { formatManagedAgentNotification } from '../../../src/host/agent/spawnGuardNotification';
 import * as memberAnswers from '../../../src/host/agent/memberInputWindDown';
 import { SubagentExecutor } from '../../../src/host/agent/subagentExecutor';
+import { createProtocolSubagentExecutionContext } from '../../../src/host/agent/subagentExecutionContext';
+import { resolveSpawnDisplayArgs } from '../../../src/host/agent/spawnDisplayNamePolicy';
+import * as hostUiLocale from '../../../src/host/config/hostUiLocale';
 
 type CapturedEvent = { type: string; data: Record<string, unknown> };
 
@@ -263,6 +266,46 @@ describe('SubagentExecutor doom-loop guard', () => {
     mocks.spawnGuardBridge.active = null;
     vi.clearAllMocks();
     process.env.CODE_AGENT_MODEL_ENGINE = 'legacy';
+  });
+
+  it.each([
+    { original: '请让两位助手分别核算费用和核对行程。', keepsSecond: true },
+    { original: 'Please have the assistant named 费用核算 check the costs, and ask another assistant to review the itinerary.', keepsSecond: false },
+    { original: undefined, keepsSecond: true },
+  ])('keeps original naming intent when a child dispatches a nested team ($original)', async ({ original, keepsSecond }) => {
+    const { request, events } = createHarness();
+    const source = {
+      sessionId: request.context.sessionId, runId: request.context.runId, spawnDepth: 1,
+      workingDir: request.context.cwd, abortSignal: request.context.abortSignal,
+      modelConfig: request.context.modelConfig, resolver: request.context.resolver,
+      logger: { debug: vi.fn(), info: vi.fn(), warn: vi.fn(), error: vi.fn() },
+      emit: (event: { type: string; data?: unknown }) => request.context.events.emit(event.type, event.data),
+      spawnNamingUserPrompt: original,
+    };
+    const args = { parallel: true, agents: [
+      { role: 'explore', task: 'Review costs', name: '费用核算' },
+      { role: 'explore', task: 'Review itinerary', name: '行程核对' },
+    ] };
+    const expected = { ...args, agents: [args.agents[0], keepsSecond ? args.agents[1] : { role: 'explore', task: 'Review itinerary' }] };
+    const finalized = vi.fn();
+    mocks.toolExecute.mockImplementationOnce(async (name, input, options) => {
+      finalized(resolveSpawnDisplayArgs(name, input, options.spawnNamingUserPrompt ?? options.foregroundUserPrompt));
+      return { success: true, output: 'Team started' };
+    });
+    mocks.responses.push(toolResponse([{ id: 'nested-1', name: 'spawn_agent', arguments: args }]), textResponse('Team started.'));
+    const locale = vi.spyOn(hostUiLocale, 'getHostUiLocale').mockReturnValue('en');
+    try {
+      await new SubagentExecutor().execute({
+        prompt: 'Review trip details. Use assistants if needed.',
+        config: { ...request.config, availableTools: ['spawn_agent'] },
+        context: createProtocolSubagentExecutionContext(source, async () => ({ allow: true })),
+      });
+    } finally {
+      locale.mockRestore();
+    }
+    expect(finalized).toHaveBeenCalledWith(expected);
+    expect(mocks.toolExecute).toHaveBeenCalledWith('spawn_agent', expected, expect.objectContaining({ spawnNamingUserPrompt: original }));
+    expect(events.find((event) => event.type === 'tool_call_start')?.data).toMatchObject({ id: 'nested-1', arguments: expected });
   });
 
   it('reports a step-capped child as failed after its final tool call', async () => {
