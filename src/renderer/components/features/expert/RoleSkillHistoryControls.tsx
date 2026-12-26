@@ -88,7 +88,7 @@ export function RoleSkillHistoryControls({ roleId, memory, onChanged }: Props) {
         </Button>
       </div>
       {changes ? (
-        <pre id={diffId} className="max-h-64 overflow-auto whitespace-pre-wrap rounded bg-surface-base p-2 text-xs text-text-secondary">
+        <pre id={diffId} className="max-h-64 overflow-auto whitespace-pre-wrap rounded bg-surface p-2 text-xs text-text-secondary">
           {changes.map((change, index) => {
             const prefix = change.added ? '+ ' : change.removed ? '− ' : '  ';
             const lines = change.value.replace(/\n$/, '').split('\n');
