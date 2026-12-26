@@ -177,3 +177,20 @@ test('Delete removes the first character after a mid-text Shift+Enter', async ({
   console.log(JSON.stringify({ browserName, step: 'after Delete', ...after }));
   expect(after.plain).toBe('AAA\nCC');
 });
+
+for (const { shortcut, delay } of [
+  { shortcut: 'Control+f', delay: 0 },
+  { shortcut: 'Control+f', delay: 50 },
+  { shortcut: 'Meta+f', delay: 0 },
+]) {
+  test(`${shortcut} routes immediate typing to Find (delay ${delay} ms)`, async ({ page }) => {
+    const editor = await openComposer(page, true);
+    await page.keyboard.type('Keep this draft');
+    await page.keyboard.press(shortcut);
+    if (delay) await page.waitForTimeout(delay);
+    await page.keyboard.type('abc');
+    const find = page.getByPlaceholder(/搜索当前|Search this/i);
+    await expect(find).toHaveValue('abc');
+    await expect(editor).toHaveAttribute('data-plain-text', 'Keep this draft');
+  });
+}

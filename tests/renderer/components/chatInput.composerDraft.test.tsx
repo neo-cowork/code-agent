@@ -207,6 +207,22 @@ describe('useComposerDraftPersistence', () => {
     localStorage.clear();
   });
 
+  it('stores a reference-only draft and preserves references on older entries', () => {
+    const writer = createComposerDraftWriter();
+    const sessions = [{ id: SESSION_B, title: 'Planning' }];
+    const artifacts = [{ id: 'notes', sessionId: SESSION_B, name: 'notes.md' }];
+    writer.flushNow(KEY_A, '', () => false, [], undefined, [
+      { text: '', attachments: [], dropped: [], references: { artifacts } },
+      { text: 'older text', attachments: [], dropped: [] },
+    ], { sessions });
+    expect(readComposerDraftEntries(KEY_A)).toEqual([
+      { text: '', attachments: [], dropped: [], references: { sessions, artifacts: [] } },
+      { text: '', attachments: [], dropped: [], references: { sessions: [], artifacts } },
+      { text: 'older text', attachments: [], dropped: [] },
+    ]);
+    writer.dispose();
+  });
+
   it('deletes the stored draft only after a successful send', async () => {
     const { result, rerender } = renderHook(
       ({ value }: { value: string }) => useComposerDraftPersistence({
