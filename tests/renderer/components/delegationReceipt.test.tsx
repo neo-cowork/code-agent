@@ -1134,4 +1134,25 @@ describe.each([
     expect(failedView.getByTestId('delegation-activity').textContent).toBe(failed);
     failedView.unmount();
   });
+
+  it('a usable description keeps the running wording until the result is back', () => {
+    mocks.language = lang;
+    mocks.pendingPermissionRequest = null;
+    mocks.pendingPermissionSessionId = null;
+    const description = lang === 'zh' ? '计算三张发票金额合计' : 'Add up the three invoice amounts';
+    const step = {
+      tool: 'Bash', target: 'python3 -c "print(sum([1280, 960, 415]))"', description, callId: 'bash-2', at: 1,
+    };
+    const rowText = (marks: { notRun?: boolean; succeeded?: boolean; failed?: boolean }) => {
+      mocks.tasks = [task({ progress: { lastToolStep: { ...step, ...marks } } })];
+      const view = renderCall();
+      const text = view.getByTestId('delegation-activity').textContent;
+      view.unmount();
+      return text;
+    };
+    expect(rowText({})).toBe(`${running} · ${description}`);
+    expect(rowText({ notRun: true })).toBe(notRun);
+    expect(rowText({ succeeded: true })).toBe(description);
+    expect(rowText({ failed: true })).toBe(`${failed} · ${description}`);
+  });
 });
