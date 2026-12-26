@@ -1,0 +1,1 @@
+{ "limitMs": 600000, "hostSilenceMs": 15000, "refreshMs": 400, "replyMs": 50, "commandMs": 5000 }
