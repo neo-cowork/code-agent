@@ -975,3 +975,100 @@ ${workspace}/本周周报.md（Markdown，可直接阅读）。
     expect(result.missing).toEqual(['周报.html']);
   });
 });
+
+describe('a list whose opening does not say the pages are material stays owed', () => {
+  const list = '- a.html\n- b.html\n';
+  // 末句只为让收尾门认出这轮要过文件核对。
+  const closing = '\n完成后确认文件已保存。';
+  const endings = ['最后整理一份说明，保存为 说明.md。', '然后把内容汇总成一份说明，保存为 说明.md。'];
+  const cross = (openings: readonly string[]) => openings.flatMap((opening) => endings.map((ending) => [opening, ending] as const));
+
+  it.each(cross([
+    '帮我做个活动官网，一共两页。',
+    '帮我做个活动官网，一共两页：',
+    '帮我搭一个产品展示站，页面如下。',
+    '请实现登录和注册两个界面。',
+    '做个活动官网。',
+    'Please code up a login screen and a signup screen.',
+  ]))('neither page was written: %s … %s', async (opening, ending) => {
+    const result = await gate(`${opening}\n${list}\n${ending}${closing}`, ['a.html', 'b.html'], ['说明.md']);
+
+    expect(result.missing).toEqual(['a.html', 'b.html']);
+  });
+
+  // 开头里没有一个词在动词或名词表里；后几条带着「参考」「素材」「目录下有」，说的却不是这两页。
+  it.each(cross([
+    '画两张落地页。',
+    '上线内容：',
+    '网站包含两个页面：',
+    '素材在 assets 目录。帮我做个活动官网，一共两页。',
+    '参考竞品官网落地两屏：',
+    '源文件丢了，帮我照着截图重搭：',
+    '准备两份宣传素材：',
+    '目录下有两个页面待开发：',
+    '完成后目录下有两个页面：',
+    '手头有个活动官网的活：',
+    '已创建项目：',
+    'Read the brief and code up two screens:',
+    'After you finish, the folder has two pages:',
+  ]))('an opening nobody listed, or one that only mentions other material: %s … %s', async (opening, ending) => {
+    const result = await gate(`${opening}\n${list}\n${ending}${closing}`, ['a.html', 'b.html'], ['说明.md']);
+
+    expect(result.missing).toEqual(['a.html', 'b.html']);
+  });
+
+  it.each([
+    ['on one line with the opening', `上线内容：a.html、b.html。\n\n${endings[0]}`],
+    ['nested under a numbered step', `1. 帮我做个活动官网，一共两页\n   - a.html\n   - b.html\n2. ${endings[0]}`],
+    ['with no opening at all', `${list}\n${endings[0]}`],
+    ['under a bare section label', `页面规划：\n${list}\n${endings[0]}`],
+    ['again after a list of real material', `目录下有一个页面：\n- brief.html\n\n做个活动官网。\n${list}\n${endings[0]}`],
+    ['after a sentence that names the brief', `帮我做个活动官网，内容看 brief.md。\n${list}\n${endings[0]}`],
+    ['after the reply is told where to save both', `把两个页面整理后保存到工作区根目录：\n${list}\n另${endings[0].slice(2)}`],
+  ])('the pages are listed %s', async (_label, instruction) => {
+    const result = await gate(`${instruction}${closing}`, ['a.html', 'b.html', 'brief.html'], ['说明.md']);
+
+    expect(result.missing).toEqual(['a.html', 'b.html']);
+  });
+
+  it('one doubtful page was written, so the other one is still owed', async () => {
+    const result = await gate(`做个活动官网。\n${list}\n${endings[1]}${closing}`, ['b.html'], ['a.html', '说明.md']);
+
+    expect(result.missing).toEqual(['b.html']);
+  });
+
+  // 反过来：开头说得出这几页是材料，就不记欠交，修饰词认不认得都一样。
+  it.each([
+    '三个部门的源文件：',
+    '本周各部门周报的源文件如下：',
+    '工作目录下有销售、产品、客服三个页面：',
+    '工作区现有三个部门的周报页面：',
+    '需要合并的周报文件：',
+    '读取工作目录里的三个部门周报：',
+    '请把三个部门的周报合并成一份：',
+    'The workspace contains three department reports:',
+    'Department reports to merge:',
+  ])('an opening that calls the pages material leaves nothing missing: %s', async (opening) => {
+    const result = await gate(`${opening}\n${PAGES.map((page) => `- ${page}`).join('\n')}\n\n把内容整理成一份周报，保存为 周报.md。${closing}`, PAGES, ['周报.md']);
+
+    expect(result.missing).toEqual([]);
+    expect(result.reply).toBe(result.finalText);
+  });
+
+  it('a label that repeats pages already read keeps them inputs', async () => {
+    const result = await gate(`请读取以下三个页面文件，把它们的内容合并成一份周报，保存为 本周周报.md。\n\n文件路径：\n${PAGES.map((page, i) => `${i + 1}. ${workspace}/${page}`).join('\n')}${closing}`, PAGES, ['本周周报.md']);
+
+    expect(result.missing).toEqual([]);
+  });
+
+  // 改写途中自己量出来的写法：同一段文字能拆成好几种读法时，耗时会随长度翻倍。
+  it.each(['需要', '源文件原文', '目录下有', '准备两份', '\n', '说明。a.html '])('a long run of %j is judged quickly', async (unit) => {
+    for (const size of [60, 280, 1_000]) {
+      const run = unit.repeat(Math.ceil(size / unit.length));
+      const startedAt = performance.now();
+      await gate(`${run}\n${list}\n${endings[1]}${closing}`, ['a.html', 'b.html'], ['说明.md']);
+
+      expect(performance.now() - startedAt).toBeLessThan(5_000);
+    }
+  }, 60_000);
+});

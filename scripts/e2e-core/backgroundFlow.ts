@@ -1,4 +1,4 @@
-import { describeRows, expectDb, family, inSessions, lastAssistantText, recordedTerminalRunError } from './db';
+import { expectDb, handoffProblem, inSessions, lastAssistantText, recordedTerminalRunError } from './db';
 import { writeHtmlPages } from './fixtures';
 import type { FlowDef } from './types';
 import { approveCard, backgroundTaskRow, driveTurn, openFolderSession, sendMessage, settleBackground } from './ui';
@@ -79,11 +79,8 @@ export const f08: FlowDef = {
     {
       text: '核对可观测量：delegate_task complete success，输出含「后台任务「…」已开始，尚未完成」。',
       run: (env) => expectDb(env, (d) => {
-        const ids = family(d, env.sessionIds);
-        const events = inSessions(d.toolEvents, ids).filter((e) => e.tool_name === 'delegate_task');
-        if (!events.some((e) => e.phase === 'complete' && e.status === 'success')) return `没有 delegate_task complete success：\n${describeRows(inSessions(d.toolEvents, ids), ['tool_name', 'phase', 'status'])}`;
-        const said = inSessions(d.messages, ids).some((m) => /后台任务「.+」已开始，尚未完成/.test(String(m.tool_results ?? '')));
-        if (!said) return 'delegate_task 的输出里没有「后台任务「…」已开始，尚未完成」';
+        const problem = handoffProblem(d, env.sessionIds);
+        if (problem) return problem;
         const status = String(d.sessions.find((x) => x.id === env.sessionIds[0])?.status ?? '');
         return status === 'completed' ? null : `会话 status 是「${status}」，应为 completed`;
       }),

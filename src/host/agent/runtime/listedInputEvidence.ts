@@ -1,7 +1,7 @@
 // 请求里列出、只被读取的现有文件不算欠交的产物。要的是「只读」的正面证据加盘上事实，不看清单标题怎么写。
-// 改动要求的说法列不完，所以任何一项说不准都按欠交处理：漏查会把做了一半的活报成完成。
+// 要求的说法列不完，所以不靠列举：引出清单的话认不出是取材，清单就仍欠交；其余说不准的也按欠交处理。
+// 漏查会把没做的活报成完成，误报只是多问一句。
 import { basename } from 'node:path';
-import { analyzeRequestedOutputs } from './requestedOutputParser';
 
 const FILE_NAME_RE = /[^\s，,。；;：:！？（）()「」『』“”"'`、【】[\]<>|*]{1,160}?\.(?:md|markdown|txt|csv|json|html?|pdf|docx|xlsx|pptx|png|jpe?g|svg|gif|webp|mp4|mov|webm|zip)(?![A-Za-z0-9])/giu;
 /** 几百字没有一处停顿的多半是粘进来的数据：读不出要求，匹配也会很慢，直接按说不准处理。 */
@@ -36,8 +36,10 @@ const NEW_COUNT_RE = new RegExp(String.raw`(?<!重新)(?:生成|制作|创建|�
 const READS_RE = /读|对比|比较|分析|出处|来源|提取|整理|汇总|合并|总结|归纳|整合|提炼|梳理|根据|基于|参考|(?:内容|內容|数据|信息|事实|原文|路径)(?!\s*(?:都|也|要|太|全|得|再))|为准|保留|保持(?=原|不|现)|原样|不动|分别是|分别为|有\s*[一二两三四五六七八九十\d]+\s*个|\b(?:read|summar\w*|merg\w*|combin\w*|from|source|keep|unchanged)\b/iu;
 /** 请求在归纳材料；「汇总改了什么」归纳的是改动，不算。 */
 const CONDENSE_RE = /(?:整理|汇总|合并|总结|归纳|整合|提炼|梳理)(?![^，,。；;]{0,6}(?:改|变更|变化|调整))|\b(?:summar\w*|merg\w*|combin\w*|consolidat\w*|compil\w*)\b(?![^.;]{0,20}\bchang)/iu;
+/** 归纳的是内容，不是「整理一份说明」这种另写一份东西。 */
+const CONDENSES_CONTENT_RE = /内容|要点|数据|数字|信息|正文|原文|\b(?:contents?|data|numbers|points)\b/iu;
 /** 从什么里取材：后面隔着指示词、数量词紧跟那几页，或者独自作清单的引言。 */
-const TAKES_NAME_FROM = String.raw`(?:读取?|阅读|查看|浏览|看(?:完|过|看|一下|一遍)?|分析|对比|比较|研究|提取|引用|根据|基于|依据|参考|参照|按照?|照着?|结合|使用|利用|用|从|来自|取自|出自|源自|摘自|来源|资料|素材|材料|源文件|\b(?:read|review|look(?:ing)?\s+at|study|analy[sz]e|compare|using|use|based\s+on|from|refer\s+to|sources?|inputs?)\b)`;
+const TAKES_NAME_FROM = String.raw`(?:读取?|阅读|查看|浏览|看(?:完|过|看|一下|一遍)?|分析|对比|比较|研究|提取|引用|根据|基于|依据|参考|参照|按照?|照着?|结合|使用|利用|用|从|来自|取自|出自|源自|摘自|\b(?:read|review|look(?:ing)?\s+at|study|analy[sz]e|compare|using|use|based\s+on|from|refer\s+to)\b)`;
 const TAKES_NAME_FROM_RE = new RegExp(TAKES_NAME_FROM, 'giu');
 const TAKES_FROM = String.raw`(?:${TAKES_NAME_FROM}|[与和跟同](?=[^，,。；;]{0,400}(?:一致|相符|吻合))|以(?=[^，,。；;]{0,400}为(?:准|依据|基础)))`;
 /** 把那几页交出去处理的说法。 */
@@ -80,30 +82,45 @@ const PLAIN_DESCRIPTION_RE = /(?:页面|网页|文件)(?:的?(?:结构|内容|�
 /** 「基于这两个页面做英文版」要的是页面的另一版。 */
 const NEW_VERSION_RE = /(?:做|出|弄|生成|制作)(?![^，,。；;]{0,8}一份)[^，,。；;]{0,8}?(?<!汇总|合并|综合|整合|精简)版本?\s*$/u;
 
-/** 清单的引言说底下是材料：「数据来源：」「需要读取的页面：」。 */
-const MATERIAL_WORD_RE = /读|来源|源文件|资料|素材|材料|参考|原文|根据|基于|\b(?:sources?|inputs?|read|based\s+on)\b/iu;
 const ENDS_WITH_COLON_RE = /[：:]\s*$/u;
-/** 「目录下有两个页面」只在交代手上有什么。 */
-const STATES_EXISTING_RE = /(?:目录|工作区|文件夹|手上|手头|现|已)[^，,。；;]{0,6}有|\b(?:folder|directory|workspace)\b[^.;]{0,20}\b(?:has|have|contains?)\b/iu;
 /** 归纳、对比这些页面，页面就是材料。 */
 const DIGEST = String.raw`(?:整理|汇总|合并|总结|归纳|整合|提炼|梳理|对比|比较|分析|摘要|综述|要点|\b(?:summar\w*|merg\w*|combin\w*|compar\w*|overview|digest)\b)`;
-const DIGEST_RE = new RegExp(DIGEST, 'iu');
 const DIGEST_OF_PAGES_RE = new RegExp(String.raw`${PAGE_NOUN}(?:的|里|中|内容|数据)*[^，,。；;]{0,4}?${DIGEST}`, 'iu');
 const MAKE = String.raw`(?:生成|制作|创建|新建|输出|导出|交付|下载|产出|提供|写|做|建|搭|设计|开发|实现|完成|画|补|(?<![列找指看提取得导])出)`;
 /** 点明要做出一组东西：「生成以下两个页面」「做两个网页」「create two pages」。后面列的就是它们。 */
 const ANNOUNCES_SET_RE = new RegExp(String.raw`(?<!重新)${MAKE}(?:了|出|好|一下)*\s*(?:以下|下列|下面|这(?=些|[两几]|${COUNT})|(?=${MANY}))[^，,。；;]{0,12}?${PAGE_NOUN}|[成为]\s*(?=${MANY})[^，,。；;]{0,12}?${PAGE_NOUN}|${MAKE}[^，,。；;]{0,4}新版[^，,。；;]{0,4}?${PAGE_NOUN}|${MAKE}[^，,。；;]{0,10}如下|\b(?:create|generate|produce|make|build|write|design|develop|implement|provide|export|output|deliver|download)\s+(?:(?:the|these|following|two|three|four|five|\d+)\s+)+(?:\w+\s+){0,2}(?:pages?|files)\b`, 'iu');
 /** 「参考这两个页面，生成：」「……，然后生成。」：动词没带宾语，后面列的就是。没有冒号时只认单独的「生成」这类词，「放后台去做」「汇总后输出」不算。 */
 const MAKES_WHAT_FOLLOWS_RE = new RegExp(String.raw`${MAKE}(?:了|出|为|成)*\s*[：:]\s*$|(?:^|[，,])\s*(?:请|再|并|然后|接着|最后|直接)*(?:生成|制作|创建|新建|设计|开发|实现|搭建)[.\s]*$`, 'iu');
-/** 没报数也没说「以下」，但要的就是页面或成品：「做个小网站」「需要首页和关于页」「产物清单」。 */
-const WANTS_PAGES_RE = new RegExp(String.raw`(?:${MAKE}|要有|需要|想要)[^，,。；;]{0,8}(?:网站|站点|页|${PAGE_NOUN})|产物|成果|成品|\b(?:deliverables?|outputs?)\b|\b(?:need|want|create|make|build|implement|design)\b[^.;]{0,40}\b(?:pages?|website|site)\b`, 'iu');
 /** 「已保存到工作区」「已生成以下页面」说的是做完的事，不是要求。 */
 const ALREADY_DONE_RE = /已经?(?:保存|另存|存|写|生成|制作|创建|输出|导出|产出|交付|下载|抓取)/gu;
-/** 整行只有一个文件名，后面顶多带一句括号说明：「- 周报.md（Markdown）。」 */
-const NAME_ONLY_LINE_RE = new RegExp(String.raw`^\s*(?:(?:${BULLET_RE.source})\s*)?(${FILE_NAME_RE.source})\s*(?:（[^（）]{0,80}）|\([^()]{0,80}\))?[。.：:\s]*$`, 'iu');
 /** 句尾说了存到哪、还没写文件名：「保存到工作区根目录：」「save it to:」。「已保存到」说的是手上的文件。 */
-const SAVES_BELOW_RE = /(?<!已|已经|保|另)(?:保存|另存|存|写|输出|导出|交付|放)(?:文件)?(?:到|为|至|在|成|入|进|于)[^，,。；;]{0,30}$|(?:输出|目标|保存|交付)(?:的?(?:文件|路径|位置|地址|名称?))+[^，,。；;]{0,6}$|\b(?:save|write|export|output)\b[^.;]{0,40}\b(?:to|as|in|at|under)\b[^.;]{0,30}$/iu;
+const SAVES_BELOW_RE = /(?<!已|已经|保|另)(?:保存|另存|存|写|输出|导出|交付|放)(?:文件)?(?:到|为|至|在|成|入|进|于)(?!\s*一?[份篇张个])[^，,。；;]{0,30}$|(?:输出|目标|保存|交付)(?:的?(?:文件|路径|位置|地址|名称?))+[^，,。；;]{0,6}$|\b(?:save|write|export|output)\b[^.;]{0,40}\b(?:to|as|in|at|under)\b[^.;]{0,30}$/iu;
 /** 「先逐个读取」没带宾语，读的是上面那份清单。 */
 const READS_EACH_RE = /(?:逐个|逐一|依次|全部|都|先)\s*(?:读取?|阅读|看)(?:完|过|一遍|一下)*\s*$/u;
+
+/** 材料的名目，写在短语末尾才算：「三个部门的源文件」「数据来源」。 */
+const SOURCE_NOUN = String.raw`来源|出处|源(?:文件|页面|网页)|资料|素材|材料|原文|原始(?:页面|网页|文件|数据|内容)?|输入(?:页面|网页|文件|内容)?|参考|\b(?:sources?|inputs?|references)\b`;
+const SOURCE_NOUN_RE = new RegExp(SOURCE_NOUN, 'giu');
+const DIGEST_VERB = '汇总|合并|总结|归纳|整合|提炼|梳理|整理|对比|比较|分析';
+/** 读的说法：「先读取……」「需要读取的……」「待合并的……」「把……合并成一份」。「读完需求」后面另有正事，不算。 */
+const READS_LIST_RE = new RegExp(String.raw`^[\s*#]*(?:[请先再需要]|直接|分别|逐个|逐一|帮我|任务)*(?:读取?|阅读)(?!完|过)|(?:读取?|阅读|参考|引用|${DIGEST_VERB})的|(?:把|将)[^，,。；;]{0,60}(?:${DIGEST_VERB})[成为]一\s*[份篇张]|^\s*(?:please\s+)?read\b(?!.*\band\b)|\bto\s+(?:read|merge|summari[sz]e|combine|review|compare)\b|^\s*(?:(?:the|these|here|are|two|three)\s+)*(?:(?:sources?|inputs?|references?)\s+(?:pages?|files?|materials?)|(?:sources?|inputs?|references)(?=\s+(?:is|are)\b|[\s：:]*$))`, 'iu');
+/** 说东西手上已经有：「目录下有三个部门的页面」「三个页面都在工作区」「已生成」。「目录里要有」「还缺」不是。 */
+const PLACE = '(?:工作目录|目录|工作区|工作空间|文件夹|手上|手头|这里)';
+const EXISTING_RE = new RegExp(String.raw`(?:${PLACE}[下里中内]?|[下里中内])\s*(?:现在|目前|已经?)?\s*(?:有|放着|存着|包含)|(?:现有|已有|原有)|[都均放存就]在[^，,。；;]{0,8}${PLACE}[下里中内]?了?[\s：:]*$|在这里[\s：:]*$|已经?(?:保存|另存|存|写|生成|制作|创建|输出|导出|产出|交付|下载|抓取)|\b(?:folder|directory|workspace)\s+(?:has|have|contains?)\b|\bexisting\b`, 'iu');
+/** 「有两个页面待开发」「完成后目录下有……」：东西还没有。 */
+const NOT_YET_RE = /待|需|要(?!点)|缺|没|未|应|完成|做完|交付时|最终|最后|届时|到时|\b(?:to|needs?|should|must|will|after|once|missing)\b/iu;
+/** 引言里不改变意思的词；材料的名目后面、「目录下」前面只能是它们。 */
+const PLAIN_WORD = String.raw`${COUNT}|以下|下列|下面|上面|上述|如下|分别|需要?|所需|页面|网页|文件|单页|单行|单文件|本地|绝对|工作区|工作目录|工作空间|根目录|目录|文件夹|内容|正文|原文|数据|补充|路径|清单|列表|要点|完整|核心|实际|已确认|已读取|任务|[要待可供仅用这那该此些的了里中内下在是为有都均各及其和与到就]|\b(?:html|workspace|the|these|this|an?|following|below|two|three|four|five|\d+|pages?|files?|folder|directory|working|current|has|have|contains?|contents?|are|is|as|follows?|of|in|to|and|weekly|here)\b`;
+const PLAIN_WORDS_RE = new RegExp(PLAIN_WORD, 'giu');
+const isPlain = (text: string) => !/\p{L}/u.test(text.replace(PLAIN_WORDS_RE, ' '));
+/** 数量前面是认不得的词，多半是动词：「准备两份素材」「落地两屏」是要求，不是名目。 */
+const ORDERS_COUNT_RE = /([\u4e00-\u9fff]{2})(?=[一二两三四五六七八九十几\d]{1,4}\s*[个份张页屏套版篇])/u;
+/** 接在材料后面介绍清单的半句：「内容分别是销售、产品、客服三个板块」。 */
+const DESCRIBES_LIST_RE = /^\s*(?:其?(?:内容|正文|原文|路径|要点)|分别|如下|具体|都|均|各)/u;
+/** 指着后面的话才管得到隔了一句的清单。 */
+const POINTS_FORWARD_RE = /以下|下列|下面|如下|\b(?:following|below)\b/iu;
+/** 「补充：」「文件路径：」是小节名，自己没说底下是什么。 */
+const SECTION_LABEL_RE = /^[\s*#]*[\p{L} ]{1,8}[：:][\s*]*$/u;
 
 /** 判断一个文件名归哪个动词管时往回看多远；整句回看在长清单上是平方级。 */
 const LOOK_BACK_CHARS = 400;
@@ -130,10 +147,22 @@ function fillerStops(text: string, start: number): number[] {
   return stops;
 }
 
+const compiled = new Map<string, RegExp>();
+/** 拼出来的写法按来源缓存，逐句重新编译在长请求上很慢；文件名每次不同，满了就清空。 */
+function compile(source: string, flags: string): RegExp {
+  const key = `${flags}/${source}`;
+  const known = compiled.get(key);
+  if (known) return known;
+  if (compiled.size >= 64) compiled.clear();
+  const made = new RegExp(source, flags);
+  compiled.set(key, made);
+  return made;
+}
+
 /** 找「引出词 + 填充词 + 那几页」，返回起止位置；填充词尽量往后吃。 */
 function findPointing(text: string, cue: string, pages: string, from = 0): { start: number; end: number } | undefined {
-  const cueRe = new RegExp(cue, 'giu');
-  const pagesRe = new RegExp(pages, 'iuy');
+  const cueRe = compile(cue, 'giu');
+  const pagesRe = compile(pages, 'iuy');
   cueRe.lastIndex = from;
   for (let found = cueRe.exec(text); found; found = cueRe.exec(text)) {
     for (const stop of fillerStops(text, cueRe.lastIndex).reverse()) {
@@ -160,10 +189,11 @@ const QUOTED_NAMES_RE = new RegExp(String.raw`${QUOTED_NAME}([ \t]*(?:(?:以及|
 /** 文件名外面的引号、加粗不改变意思：「a.html」「b.html」读作 a.html、b.html。 */
 const unquoteNames = (text: string) => text.replace(QUOTED_NAMES_RE, (_all, name: string, joint?: string) => ` ${name}${joint === undefined ? ' ' : '、'}`);
 
+const NAMES_JOINED_BY_COMMA_RE = new RegExp(String.raw`(${FILE_NAME_RE.source})\s*[，,]\s*(?=(?:and\s+|和)?${FILE_NAME_RE.source})`, 'giu');
 /** 并列文件名之间、括号里头的逗号不是换了一件事说。 */
 const splitClauses = (sentence: string) => sentence
   .replace(/（[^）]*）?|\([^)]*\)?/gu, (note) => note.replace(/[，,]/gu, ' '))
-  .replace(new RegExp(String.raw`(${FILE_NAME_RE.source})\s*[，,]\s*(?=(?:and\s+|和)?${FILE_NAME_RE.source})`, 'giu'), '$1、')
+  .replace(NAMES_JOINED_BY_COMMA_RE, '$1、')
   .split(CLAUSE_SPLIT_RE);
 
 /** 名字前面紧挨着这些字才算从这里开始：「保存为周报.md」点的是 周报.md，「销售周报.md」「new-a.html」点的不是。 */
@@ -191,10 +221,13 @@ type ClauseUse = 'reads' | 'touches' | 'elsewhere';
 function clauseUse(clause: string, names: RegExp, isListingLine = false): ClauseUse {
   // 清单条目里单列的文件名只是在列东西；条目里说「这两个页面」「给 a.html……」「a.html 都要……」才是在提要求。
   const listsOnly = isListingLine && !findPointing(clause, '把|将|给|让|替|帮|使', names.source)
-    && !new RegExp(String.raw`(?:${names.source})[\s：:—-]*(?:都|也|全)?(?:需要|要(?![点闻素义求])|应该|应当|必须|务必|请)`, 'iu').test(clause);
+    && !compile(String.raw`(?:${names.source})[\s：:—-]*(?:都|也|全)?(?:需要|要(?![点闻素义求])|应该|应当|必须|务必|请)`, 'iu').test(clause);
   const pages = listsOnly ? DEFINITE_PAGES : String.raw`(?:(?:${names.source})(?:\s*(?:[、和与及]|\band\b)\s*)?)+|${DEFINITE_PAGES}`;
-  const points = (text: string) => new RegExp(pages, 'iu').test(text);
+  const points = (text: string) => compile(pages, 'iu').test(text);
   if (!points(clause) || REPORT_SECTION_RE.test(clause)) return 'elsewhere';
+  const label = onlyNamesMaterial(clause);
+  // 单独一串文件名只是列出来，怎么算由引言决定。
+  if (label || !/\p{L}/u.test(withoutNames(clause))) return label === 'source' ? 'reads' : 'elsewhere';
   const makesNamedOutput = PRODUCE_RE.test(clause) && (clause.match(FILE_NAME_RE) ?? []).some((name) => !names.test(name));
   const acted = findPointing(clause, HANDS_OVER, pages);
   if (acted) return READ_PREDICATE_RE.test(clause.slice(acted.end)) || makesNamedOutput ? 'reads' : 'touches';
@@ -235,91 +268,129 @@ function itemsAskForPages(lines: readonly string[], names: RegExp): boolean {
   });
 }
 
-/** 这句话只在交代材料：「素材如下」「目录下有两个页面」「把以下页面合并」「以下页面的对比」。 */
-function introducesMaterial(sentence: string, names: RegExp): boolean {
-  const clauses = splitClauses(sentence);
-  const last = clauses.filter((clause) => clause.trim()).pop() ?? '';
-  return STATES_EXISTING_RE.test(sentence) || findPointing(sentence, TAKES_FROM, DEFINITE_PAGES) !== undefined
-    || (!PRODUCE_RE.test(last) && (MATERIAL_WORD_RE.test(last) || DIGEST_RE.test(last)))
-    || clauses.some((clause) => clauseUse(clause, names) === 'reads' || (DIGEST_RE.test(clause) && DEFINITE_PAGES_RE.test(clause)));
+/** 去掉括号里的附注；括号里写着文件名的留下。 */
+const withoutNotes = (text: string) => text.replace(/（[^（）]*）|\([^()]*\)/gu, (note) => (note.match(FILE_NAME_RE) ? note : ' '));
+
+/** 名目里的路径、打头的「任务：」不影响判断。 */
+const labelText = (clause: string) => clause.replace(/`[^`]*`|[~.]?(?:\/[^\s/，,。；;：:]+)+\/?/gu, ' ').replace(/^[^，,。；;：:]{1,6}[：:](?=\s*\p{L})/u, ' ');
+const lastMatch = (text: string, pattern: RegExp) => [...text.matchAll(pattern)].pop();
+const PAGE_NOUNS_RE = new RegExp(PAGE_NOUN, 'giu');
+
+/** 引言的这半句是不是在交代材料：source 说底下是要读的，existing 说手上已经有；两样都看不出返回 undefined。 */
+function labelsMaterial(clause: string): 'source' | 'existing' | undefined {
+  const label = labelText(clause);
+  if (PRODUCE_RE.test(label.replace(ALREADY_DONE_RE, ' '))) return undefined;
+  if (READS_LIST_RE.test(label)) return 'source';
+  const head = lastMatch(label, SOURCE_NOUN_RE);
+  const ordered = ORDERS_COUNT_RE.exec(label)?.[1];
+  if (head && isPlain(label.slice(head.index + head[0].length)) && !/请|帮|麻烦|\bplease\b/iu.test(label) && (!ordered || isPlain(ordered))) return 'source';
+  const existing = EXISTING_RE.exec(label);
+  if (!existing || NOT_YET_RE.test(label) || !isPlain(label.slice(0, existing.index))) return undefined;
+  // 「有两个页面待开发」：页面后面还有认不得的话，就不只是在交代手上有什么。没提页面时，「目录下有三个部门周报」算，「手头有个官网的活」不算。
+  const rest = label.slice(existing.index + existing[0].length);
+  const noun = lastMatch(rest, PAGE_NOUNS_RE);
+  return (noun ? isPlain(rest.slice(noun.index)) : isPlain(rest) || /^(?:工作目录|目录|工作区|工作空间|文件夹|folder|directory|workspace)/iu.test(existing[0])) ? 'existing' : undefined;
 }
 
-/** 这句话要求产出、名字列在后面。产出动词和解析器用同一个判断，用什么标点收尾都不影响。 */
-function opensProduceList(text: string, names: RegExp): boolean {
-  const sentence = text.replace(ALREADY_DONE_RE, ' ');
-  if (MAKES_WHAT_FOLLOWS_RE.test(sentence)) return true;
-  if (splitClauses(sentence).some((clause) => ANNOUNCES_SET_RE.test(clause) && !DIGEST_OF_PAGES_RE.test(clause) && !clause.match(FILE_NAME_RE))) return true;
-  return !sentence.match(FILE_NAME_RE) && !introducesMaterial(sentence, names)
-    && (PRODUCE_RE.test(sentence) || WANTS_PAGES_RE.test(sentence) || analyzeRequestedOutputs(sentence).hasNewOutputObligation);
+/** 除了文件名只剩材料的名目和虚词：「源文件：a.html、b.html」「现有页面 a.html」「素材就是上面三个页面」。多一个认不得的词都不算。 */
+function onlyNamesMaterial(clause: string): 'source' | 'existing' | undefined {
+  const label = labelText(clause.replace(FILE_NAME_RE, ' '));
+  const isSource = label.match(SOURCE_NOUN_RE) !== null;
+  if (NOT_YET_RE.test(label) || !isPlain(label.replace(SOURCE_NOUN_RE, ' ').replace(EXISTING_RE, ' '))) return undefined;
+  return isSource ? 'source' : EXISTING_RE.test(label) ? 'existing' : undefined;
 }
 
-/** 「……合并成周报，保存到工作区根目录：」换行才写路径：紧跟着列的全是新文件时，列的就是产出；列了手上的页面就不按这条算。 */
-function savedOnNextLines(lines: readonly string[], index: number, pages: RegExp): string[] {
-  const last = lines[index].split(SENTENCE_SPLIT_RE).flatMap(splitClauses).filter((clause) => clause.trim()).pop() ?? '';
-  if (!SAVES_BELOW_RE.test(last) || last.match(FILE_NAME_RE)) return [];
-  const names: string[] = [];
-  let bulleted: boolean | undefined;
-  for (let next = index + 1; next < lines.length; next += 1) {
-    const line = lines[next];
-    if (!line.trim()) continue;
-    // 路径单独一行、下面另起一份带符号的清单：清单是别的内容，不接着算。
-    bulleted ??= BULLET_RE.test(line);
-    const name = BULLET_RE.test(line) === bulleted ? NAME_ONLY_LINE_RE.exec(line)?.[1] : undefined;
-    if (!name) break;
-    if (pages.test(name)) return [];
-    names.push(name);
+/** 这半句指着那几页取材：「读取以下两个页面」「把它们合并」「以下页面的对比」。 */
+const readsPages = (clause: string, names: RegExp) => clauseUse(clause, names) === 'reads'
+  || findPointing(clause, `${TAKES_FROM}|${DIGEST}`, `${names.source}|${DEFINITE_PAGES}`) !== undefined || DIGEST_OF_PAGES_RE.test(clause);
+
+/** 这句话点明要做出一组东西，后面列的就是它们。 */
+const announcesSet = (sentence: string) => MAKES_WHAT_FOLLOWS_RE.test(sentence)
+  || splitClauses(sentence).some((clause) => ANNOUNCES_SET_RE.test(clause) && !DIGEST_OF_PAGES_RE.test(clause) && !clause.match(FILE_NAME_RE));
+
+/** 「……合并成周报，保存到工作区根目录：」后面换行写的就是产出。 */
+const savesBelow = (sentence: string) => SAVES_BELOW_RE.test(splitClauses(sentence).filter((clause) => /\p{L}/u.test(clause)).pop() ?? '') && !sentence.match(FILE_NAME_RE);
+
+/** asked：明说要做；material：在交代材料；label：只有小节名；unclear：认不出，仍欠交。 */
+type ListRole = 'asked' | 'material' | 'label' | 'unclear';
+
+/** 引言怎么说后面那份清单，离得最近的话优先。一句引言都没有返回 undefined。 */
+function listRole(leadIn: readonly string[], names: RegExp): ListRole | undefined {
+  let role: ListRole | undefined;
+  for (const [back, sentence] of [...leadIn].reverse().entries()) {
+    if (announcesSet(sentence.replace(ALREADY_DONE_RE, ' '))) return 'asked';
+    const clauses = splitClauses(sentence).filter((clause) => /\p{L}/u.test(clause)).reverse();
+    if (savesBelow(sentence)) return 'asked';
+    const nearest = clauses.findIndex((clause) => !DESCRIBES_LIST_RE.test(clause) || labelsMaterial(clause));
+    const material = clauses.some((clause, index) => (index === nearest && labelsMaterial(clause)) || (readsPages(clause, names) && (index === nearest || DEFINITE_PAGES_RE.test(clause))));
+    // 「完成后目录下有两个页面」说的是以后。
+    if (material && (back === 0 || POINTS_FORWARD_RE.test(sentence)) && !(labelsMaterial(clauses[nearest] ?? '') === 'existing' && NOT_YET_RE.test(sentence))) return 'material';
+    role = SECTION_LABEL_RE.test(sentence) && role !== 'unclear' ? 'label' : 'unclear';
   }
-  return names;
+  return role;
 }
 
-/** 名字前面那几句话里，离得最近、说得准的一句决定这串名字是不是要产出的；都说不准返回 undefined。 */
-function listedForOutput(leadIn: readonly string[], pages: RegExp): boolean | undefined {
-  for (let back = leadIn.length - 1; back >= 0; back -= 1) {
-    const adjacent = back === leadIn.length - 1;
-    if (opensProduceList(leadIn[back], pages) && (adjacent || ANNOUNCES_SET_RE.test(leadIn[back]) || MAKES_WHAT_FOLLOWS_RE.test(leadIn[back]))) return true;
-    if (introducesMaterial(leadIn[back], pages)) return false;
-  }
-  return undefined;
-}
-
-/** 请求里写在产出动词后面、或列在「生成这些」后面的文件名。 */
-function namedOutputs(lines: readonly string[], pages: RegExp): { names: string[]; fromProduceList: boolean } {
+/** 请求里写在产出动词后面、或列在一份清单里又看不出是材料的文件名。 */
+function namedOutputs(request: readonly string[], pages: RegExp): { names: string[]; asked: string[]; fromProduceList: boolean; bareList: boolean } {
+  const lines = request.map(withoutNotes);
   const names: string[] = [];
+  /** 其中话里明说要产出的；只因认不出引言才留着的不在里面。 */
+  const asked: string[] = [];
+  const materials = new Set<string>();
   let fromProduceList = false;
+  /** 列了那几页，前面却一句引言都没有。 */
+  let bareList = false;
   let underProduceHeading = false;
-  // 引言不以冒号收尾时，只管紧跟着列出来的名字；条目间的说明不打断清单，另起材料才算结束。
-  let inProduceList = false;
+  let role: ListRole | undefined;
   let leadIn: string[] = [];
   let afterItem = false;
+  let caption = false;
+  // 每一行后面第一个非空行。
+  const following: string[] = [];
+  for (let at = lines.length - 1, next = ''; at >= 0; at -= 1) {
+    following[at] = next;
+    if (lines[at].trim()) next = lines[at];
+  }
   for (const [index, line] of lines.entries()) {
-    names.push(...savedOnNextLines(lines, index, pages));
     const isItem = LISTING_LINE_RE.test(line);
-    const isNote: boolean = afterItem && /^\s/u.test(line);
+    const indent = line.length - line.trimStart().length;
+    const next = following[index];
+    // 条目底下缩进的话、「【标题】（文件：x）」紧接着的正文，都在说上一条；条目下面还缩进着清单、或条目以冒号收尾，它就是引言。
+    const isNote: boolean = afterItem && (/^\s/u.test(line) || (caption && !isItem));
+    const opensList = isItem && (ENDS_WITH_COLON_RE.test(line) ? next.match(FILE_NAME_RE) !== null : LISTING_LINE_RE.test(next) && next.length - next.trimStart().length > indent);
+    // 「保存为：」下面单独一行的路径用掉了「保存」，再往下另起的清单还归前面的话管。
+    const isPathLine = !BULLET_RE.test(line) && BULLET_RE.test(next) && !/\p{L}/u.test(withoutNames(line));
     for (const sentence of line.split(SENTENCE_SPLIT_RE)) {
       const found = [...sentence.matchAll(FILE_NAME_RE)];
       const announces = ANNOUNCES_SET_RE.test(sentence);
       if (found.length === 0) {
-        if (/\p{L}/u.test(sentence) && (announces || !(isNote || BULLET_RE.test(line)))) leadIn.push(sentence);
+        if (/\p{L}/u.test(sentence) && (announces || opensList || !(isNote || BULLET_RE.test(line)))) leadIn.push(sentence);
         continue;
       }
-      const wording = withoutNames(sentence);
-      inProduceList = (isItem || !(READS_RE.test(wording) || MATERIAL_WORD_RE.test(wording))) && (listedForOutput(leadIn, pages) ?? inProduceList);
-      leadIn = announces ? [sentence] : [];
+      // 名字写在句子里时，名字前面那半句也是引言。
+      const own = isItem ? '' : sentence.slice(0, found[0].index);
+      role = listRole(/\p{L}/u.test(own) ? [...leadIn, own] : leadIn, pages) ?? role;
+      if (isPathLine && leadIn.length > 0 && savesBelow(leadIn[leadIn.length - 1])) leadIn = leadIn.map((said) => splitClauses(said).filter((clause) => !SAVES_BELOW_RE.test(clause)).join('，'));
+      else leadIn = isItem ? [] : [sentence];
       const takenFrom = new Set([...sentence.matchAll(TAKES_NAME_FROM_RE)].flatMap((cue) => fillerStops(sentence, cue.index + cue[0].length)));
+      const governed = isItem ? clauseUse(sentence, pages, true) !== 'reads' : !splitClauses(sentence).some((clause) => readsPages(clause, pages));
       for (const match of found) {
         if (underProduceHeading) fromProduceList = true;
-        if (takenFrom.has(match.index)) continue;
+        const name = basename(match[0]);
+        if (takenFrom.has(match.index)) { materials.add(name); continue; }
         const before = sentence.slice(Math.max(0, match.index - LOOK_BACK_CHARS), match.index);
-        if (underProduceHeading || inProduceList || PRODUCE_RE.test(before + match[0]) || CONDENSED_INTO_RE.test(before)) names.push(match[0]);
+        if (isItem && role === undefined && pages.test(name)) bareList = true;
+        const saidSo = underProduceHeading || PRODUCE_RE.test(before + match[0]) || CONDENSED_INTO_RE.test(before) || (governed && role === 'asked');
+        if (saidSo) asked.push(match[0]);
+        if (saidSo || (governed && pages.test(match[0]) && (role === 'unclear' || (role === 'label' && !materials.has(name))))) names.push(match[0]);
+        else materials.add(name);
       }
     }
-    if (line.trim()) afterItem = isItem || isNote;
-    if (ENDS_WITH_COLON_RE.test(line)) {
-      const heading = line.split(SENTENCE_SPLIT_RE).filter((part) => part.trim()).pop() ?? '';
-      underProduceHeading = opensProduceList(heading, pages);
-    }
+    if (line.trim()) afterItem = isItem || isNote; else if (caption) afterItem = false;
+    if (isItem) caption = /^\s*【/u.test(line);
+    if (ENDS_WITH_COLON_RE.test(line)) underProduceHeading = announcesSet((line.split(SENTENCE_SPLIT_RE).filter((part) => part.trim()).pop() ?? '').replace(ALREADY_DONE_RE, ' '));
   }
-  return { names, fromProduceList };
+  return { names, asked, fromProduceList, bareList };
 }
 
 /**
@@ -348,7 +419,7 @@ export function findReadOnlyListedInputs(input: {
   const labels = filled.filter((line) => LISTING_LINE_RE.test(line) && (line.match(FILE_NAME_RE) ?? []).some(isListed))
     .flatMap((line) => withoutNames(line).match(PAGE_LABEL_RE) ?? []);
   const pointers = [...existing.map((name) => escapeRegExp(basename(name))), ...labels];
-  const { names: outputs, fromProduceList } = namedOutputs(lines, new RegExp(pointers.join('|'), 'iu'));
+  const { names: outputs, asked, fromProduceList, bareList } = namedOutputs(lines, new RegExp(pointers.join('|'), 'iu'));
   const separate = outputs.filter((output) => !isListed(output));
   if (!separate.some((output) => /\.html?$/iu.test(output))) pointers.push(BARE_PAGES);
   const names = new RegExp(pointers.join('|'), 'iu');
@@ -358,8 +429,8 @@ export function findReadOnlyListedInputs(input: {
     const kind = { listing: LISTING_LINE_RE.test(line), introducesList: introducesList(index) };
     return line.split(SENTENCE_SPLIT_RE).some((sentence) => touchesListedFiles(sentence, kind, names));
   })) return none;
-  const isReadFrom = filled.some((line, index) => CONDENSE_RE.test(withoutNames(line))
-    || (ENDS_WITH_COLON_RE.test(line) && MATERIAL_WORD_RE.test(line) && LISTING_LINE_RE.test(filled[index + 1] ?? '') && filled[index + 1].match(FILE_NAME_RE) !== null)
+  const isReadFrom = filled.some((line, index) => withoutNames(line).split(SENTENCE_SPLIT_RE).some((said) => CONDENSE_RE.test(said) && (!bareList || CONDENSES_CONTENT_RE.test(said) || DEFINITE_PAGES_RE.test(said)))
+    || (ENDS_WITH_COLON_RE.test(line) && labelsMaterial(withoutNotes(line)) === 'source' && LISTING_LINE_RE.test(filled[index + 1] ?? '') && filled[index + 1].match(FILE_NAME_RE) !== null)
     || line.split(SENTENCE_SPLIT_RE).flatMap(splitClauses).some((clause) => clauseUse(clause, names) === 'reads' || READS_EACH_RE.test(clause)));
   if (!fromProduceList && !isReadFrom) return none;
   const inputs = new Set(existing.filter((name) => !outputs.some((output) => endsWithName(output, name))));
@@ -370,7 +441,7 @@ export function findReadOnlyListedInputs(input: {
     ? parsed.some((name) => token.normalize('NFC').endsWith(name) && `/${file.replace(/\\/g, '/')}`.endsWith(`/${name}`))
     : endsWithName(token, file));
   const isEditedPage = (file: string) => (input.request.match(FILE_NAME_RE) ?? []).some((token) => namesFile(token, file))
-    && !outputs.some((token) => namesExactly(token, file));
+    && !asked.some((token) => namesExactly(token, file));
   if (input.produced.some(isEditedPage)) return none;
   const accounted = [...input.produced, ...input.missing.filter((name) => !inputs.has(name))];
   if (separate.length === 0 || !separate.every((output) => accounted.some((name) => namesExactly(output, name)))) return none;
