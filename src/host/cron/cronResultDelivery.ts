@@ -26,13 +26,13 @@ import { isCronObserveMode, recordObservedChannelReply } from './cronObserveMode
 
 interface CronResultDeliveryOutcome {
   delivered: boolean;
-  /** 没有配置推送目标或内容重复时为 undefined——那不是失败，是没东西要发。 */
+  /** 仅记录实际推送失败的原因。 */
   reason?: string;
   /** 真推成功时回传用于写回 lastPushed 的去重键（按 CRON_AGENT_SNAPSHOT.MAX_BYTES 截断；≤8KB 时与发出正文一字不差）。 */
   pushedBody?: string;
   /** 观察档（N-TRIGGER-OBSERVE-MODE）：本会推送，已拦下记 would_act，什么都没发。 */
   observed?: boolean;
-  /** 配置了推送目标时的去向码（含「没推」的原因）；没配目标为 undefined。不是失败，不进 error。 */
+  /** 推送去向码（含「没推」的原因）。不是失败，不进 error。 */
   note?: CronPushNote;
 }
 
@@ -485,7 +485,7 @@ async function pushCronResult(
   call?: JevSystemOneCall,
   executionSessionId?: string,
 ): Promise<CronResultDeliveryOutcome & { longBody?: string }> {
-  if (!targetChannel) return { delivered: false };
+  if (!targetChannel) return { delivered: false, note: 'no_delivery_channel' };
   if (!result) return { delivered: false, note: 'empty-result' };
 
   const { action } = definition;

@@ -119,7 +119,7 @@ describe('deliverCronResultToChannel', () => {
 
   it('stays quiet when the user chose no push target', async () => {
     const result = await deliver(job(undefined), '内容').outcome;
-    expect(result).toEqual({ delivered: false });
+    expect(result).toEqual({ delivered: false, note: 'no_delivery_channel' });
     expect(result.reason).toBeUndefined();
     expect(sendMessage).not.toHaveBeenCalled();
   });
@@ -599,10 +599,13 @@ describe('deliverCronResultToChannel push note on the run record', () => {
     expect(execution.status).toBe('completed');
   });
 
-  it('writes nothing when no push target is configured', async () => {
-    const { execution, outcome } = run(job(undefined), '内容');
+  it.each([undefined, '   '])('records the missing push target (%j) without changing run status or error', async (target) => {
+    const { execution, outcome } = run(job(target), '内容');
     await outcome;
-    expect(execution.pushNote).toBeUndefined();
+    expect(execution.pushNote).toBe('no_delivery_channel');
+    expect(execution.status).toBe('completed');
+    expect(execution.error).toBeUndefined();
+    expect(sendMessage).not.toHaveBeenCalled();
   });
 });
 

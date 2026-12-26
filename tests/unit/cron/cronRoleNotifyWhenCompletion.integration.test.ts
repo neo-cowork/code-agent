@@ -118,6 +118,7 @@ vi.mock('../../../src/host/task', () => ({
 
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import { CronService } from '../../../src/host/cron/cronService';
+import { loadCronExecutionById } from '../../../src/host/cron/cronPersistence';
 import { formatCronAgentSessionTitle } from '../../../src/host/cron/cronNormalizers';
 import { applySchema } from '../../../src/host/services/core/database/schema';
 import { createLogger } from '../../../src/host/services/infra/logger';
@@ -385,6 +386,7 @@ describe.each([
     });
 
     expect(quiet.status).toBe('completed');
+    expect(quiet.pushNote).toBeUndefined();
     expect(quiet.result).toMatchObject({ sessionId: quiet.sessionId, urgency: 'can_wait', notifySuppressed: true });
     expect(quiet.result).not.toHaveProperty('alertReason');
     expect(state.sessionManager.addMessageToSession).toHaveBeenCalledExactlyOnceWith(
@@ -430,6 +432,10 @@ describe.each([
     for (const marker of INTERNAL_MARKERS) expect(visible, marker).not.toContain(marker);
     // 目的地独立核对：载荷的会话号 = 本轮执行记录的会话号 = 库里这条运行会话（点击落回的就是它）。
     expect(alertedRow).toMatchObject({ id: alerted.id, job_id: job.id, session_id: payload?.sessionId, status: 'completed', error: null });
+    expect(alertedRow.push_note).toBe('no_delivery_channel');
+    expect(alerted.pushNote).toBe('no_delivery_channel');
+    expect(loadCronExecutionById(alerted.id)?.pushNote).toBe('no_delivery_channel');
+    expect(state.modelCalls.at(-1)?.prompt).toContain('摘要和没有完成的原因都用中文写。');
     expect(JSON.parse(alertedRow.result as string)).toMatchObject({ sessionId: payload?.sessionId, alertReason: ALERT_REASON });
     const runSession = rawRow('SELECT id, title, session_type, origin, source_run_id FROM sessions WHERE id = ?', payload?.sessionId);
     evidence('RUN SESSION ②', runSession);
