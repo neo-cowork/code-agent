@@ -1,3 +1,5 @@
+import type { DesktopStep } from './contract/desktopDemo';
+
 // The editor and the local document generator share the same column and source names.
 export const demoText = {
   zh: {
@@ -31,3 +33,10 @@ export const demoText = {
     opens: 'The new download opens',
   },
 };
+
+export function desktopAction(step: DesktopStep, language: string) {
+  const template = demoText[language === 'en' ? 'en' : 'zh'][step.kind][0];
+  if (step.kind === 'copy') return template.replace('{fileName}', () => step.fileName);
+  return template.replace(/\{(sheet|address)\}/g, (_, key: string) =>
+    key === 'address' && step.kind === 'cell' ? step.address : step.sheet);
+}

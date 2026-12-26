@@ -24,6 +24,9 @@ import { useI18n } from '../../../../hooks/useI18n';
 import { useLocalizeRole } from '../../../../hooks/useLocalizeRole';
 import { localizeBuiltinRoleCopy } from '@shared/localizeBuiltinRoleCopy';
 import { getNativeDesktopPermissionStatus, isNativeDesktopAvailable } from '../../../../services/nativeDesktop';
+import { Button } from '../../../primitives/Button';
+import { desktopCopy } from '../../../../i18n/desktopDemo';
+import { desktopRequest, useDesktopDemoStore } from '../../../../stores/desktopDemoStore';
 import { useMeetingSessionStore } from '../../../../stores/meetingSessionStore';
 import {
   invokeNativeCommandAction,
@@ -149,6 +152,15 @@ export const InputAddMenu: React.FC<Props> = ({
     setDraftMemoryOff(next);
   };
   // 「记这场会」：只在桌面端出现（录音靠本机采集）；已在记录时禁用，录制条上操作
+  const [desktopAvailable, setDesktopAvailable] = useState(false);
+  useEffect(() => {
+    if (!open) { setDesktopAvailable(false); return; }
+    let live = true;
+    void desktopRequest<boolean>('desktopAvailable').then(ok => {
+      if (live) setDesktopAvailable(ok === true);
+    }).catch(() => { if (live) setDesktopAvailable(false); });
+    return () => { live = false; };
+  }, [open]);
   const meetingRecording = useMeetingSessionStore((s) => Boolean(s.status?.current));
   const startMeeting = useMeetingSessionStore((s) => s.start);
   const [lastFrontApp, setLastFrontApp] = useState<AppshotsLastFrontApp | null>(null);
@@ -487,6 +499,17 @@ export const InputAddMenu: React.FC<Props> = ({
               <span className="max-w-[9rem] truncate text-[10px] text-zinc-500">{lastFrontAppReason}</span>
             )}
           </button>
+
+          {desktopAvailable && <Button type="button" size="sm" variant="ghost" fullWidth
+            className="justify-start" data-testid="input-add-desktop-demo"
+            leftIcon={<MonitorUp className="size-3.5" />}
+            onClick={async () => {
+              closeMenu();
+              const session = currentSessionId ?? (await useSessionStore.getState().createSession(
+                desktopCopy(language).entry, { workingDirectory: useComposerStore.getState().workingDirectory },
+              ))?.id;
+              if (session) useDesktopDemoStore.setState({ session });
+            }}>{desktopCopy(language).entry}</Button>}
 
           {isNativeDesktopAvailable() && (
             <button /* ds-allow:button: 添加菜单整行热区（图标+标签+提示），与上方上传项同形，Button primitive 不适配 */

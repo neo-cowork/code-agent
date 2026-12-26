@@ -393,3 +393,11 @@ describe('legacy pending draft from before displayName (real queue, literal old 
     expect(invoke.mock.calls).toEqual([['skill:draft:list'], ['skill:draft:read', id]]);
   });
 });
+
+it('keeps the trial invitation on web drafts only', () => {
+  const demo = { id: 'one', origin: 'demonstration', description: 'Report', toolSequence: [], occurrences: 0 };
+  const desktop = render({ ...demo, name: 'desktop-steps-1234' });
+  expect(desktop).toContain('查看和编辑示范步骤');
+  expect(desktop).not.toContain('试跑');
+  expect(render({ ...demo, name: 'browser-steps-1234' })).toContain('查看示范步骤和试跑结果');
+});

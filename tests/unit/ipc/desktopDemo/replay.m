@@ -12,11 +12,11 @@ static AXError fixtureAttr(AXUIElementRef node, CFStringRef name, CFTypeRef *val
 #import "../../../../src-tauri/src/demo_window.m"
 
 @interface Replay : NeoExcelDemo
-@property BOOL detached;
+@property BOOL detached, inactive;
 @end
 @implementation Replay
 - (void)display {}
-- (BOOL)frontmost { return YES; }
+- (BOOL)frontmost { return !self.inactive; }
 - (void)detach { self.detached = YES; }
 @end
 
@@ -40,6 +40,13 @@ int main(void) {
                 [demo tick];
                 break;
             }
+            if (row[@"elapsed"]) {
+                [demo setValue:@(now()-1) forKey:@"deadline"];
+                [demo tick];
+                break;
+            }
+            if (row[@"otherApp"]) demo.inactive = YES;
+            if (row[@"otherWindow"]) app[@"AXFocusedWindow"] = @{@"AXRole":@"AXWindow", @"AXDocument":file};
             NSMutableDictionary *node = [row[@"node"] mutableCopy];
             if ([node[@"AXRole"] isEqual:@"AXWindow"]) node = window;
             else {

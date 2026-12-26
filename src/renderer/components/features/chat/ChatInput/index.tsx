@@ -89,6 +89,7 @@ import ipcService, { DomainInvokeError } from '../../../../services/ipcService';
 import { invokeNativeCommandAction, isNativeCommandRuntimeAvailable } from '../../../../services/nativeCommandFacade';
 import { goalComposerDraftToParsed } from './parseGoalCommand';
 import { LoopStatusBar } from './LoopStatusBar';
+import { DesktopDemoCard } from './DesktopDemoCard';
 import { MeetingBar } from './MeetingBar';
 import { ScheduleComposerCard } from './ScheduleComposerCard';
 import { ScheduleConfirmCard } from './ScheduleConfirmCard';
@@ -1447,6 +1448,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
           </SlotEntry>
 
           {/* 「记这场会」录制条（L3 上下文层，组件自闸；入口在 + 菜单） */}
+          <SlotEntry id="desktop-demo"><DesktopDemoCard /></SlotEntry>
           <SlotEntry id="meeting-status">
             <MeetingBar />
           </SlotEntry>

@@ -1,0 +1,31 @@
+const zh = {
+  review: '查看和编辑示范步骤', entry: '我来做一遍（Excel）', choose: '选择一个 Excel 工作簿', start: '开始示范', cancel: '取消',
+  permission: 'Neo 需要辅助功能权限，才能识别你在所选 Excel 窗口中的操作。请把 Neo 拖入列表并打开开关。',
+  allow: '允许访问辅助功能', empty: '请用 Microsoft Excel 打开已保存的本地 .xlsx 文件。', refresh: '刷新列表',
+  xlsx: '请先保存为本地 .xlsx 文件', numbers: 'Numbers 无法保留原文件的位置', wps: 'WPS 无法识别文件位置和工作表',
+  scope: '最多录制 10 分钟。只记录能识别地址的单元格输入、切换工作表和另存副本。输入后按回车，其他操作不记录。',
+  privacy: '不录按键、不截屏、不录音。请用样本文件，避免输入敏感内容。离开此窗口会停止录制。',
+  working: '正在录制', finish: '完成', discard: '丢弃', resume: '继续', count: '已记录 {n} 步',
+  trial: '桌面步骤暂未开放试跑。你可以编辑并保存草稿。', loading: '正在查找工作簿',
+  error: '无法连接到 Excel，请检查权限和窗口后重试。', busy: '桌面正在使用中，请稍后再试。',
+  'sensitive-input': '检测到密码框，已暂停。请回到工作簿并在浮条上继续。',
+  'time-limit': '已满 10 分钟，录制结束。', 'left-window': '已切换窗口，录制结束。', 'left-app': '已切换应用，录制结束。',
+  closed: '工作簿已关闭，录制结束。', 'changed-file': '窗口里的文件已改变，录制结束。', interrupted: '录制中断。',
+  done: '示范完成', discarded: '记录已丢弃', 'host-lost': '连接中断，已清除记录。',
+};
+const en: typeof zh = {
+  review: 'Review and edit the steps', entry: 'Show me how in Excel', choose: 'Choose an Excel workbook', start: 'Start recording', cancel: 'Cancel',
+  permission: 'Neo needs Accessibility access to recognize actions in the Excel window you choose. Drag Neo into the list and turn it on.',
+  allow: 'Allow Accessibility access', empty: 'Open a saved local .xlsx file in Microsoft Excel.', refresh: 'Refresh list',
+  xlsx: 'Save as a local .xlsx file first', numbers: 'Numbers loses the original file location', wps: 'WPS does not identify the file location or sheet',
+  scope: 'Up to 10 minutes. Only in-cell typing with a known address, sheet changes and saving a copy are recorded. Press Return after typing.',
+  privacy: 'No keystrokes, screenshots or audio. Use sample data and avoid sensitive entries. Leaving the window ends the recording.',
+  working: 'Recording', finish: 'Done', discard: 'Discard', resume: 'Continue', count: 'Steps recorded · {n}',
+  trial: 'Desktop trials are not available yet. You can edit and save this draft.', loading: 'Looking for workbooks',
+  error: 'Cannot connect to Excel. Check access and the workbook window, then try again.', busy: 'The desktop is busy. Try again later.',
+  'sensitive-input': 'Paused for a password. Return to the workbook and choose Continue on the floating bar.',
+  'time-limit': 'Stopped after 10 minutes.', 'left-window': 'Stopped when you switched windows.', 'left-app': 'Stopped when you switched apps.',
+  closed: 'Stopped when the workbook closed.', 'changed-file': 'Stopped because the file changed.', interrupted: 'Recording interrupted.',
+  done: 'Recording complete', discarded: 'Recording discarded', 'host-lost': 'Disconnected. Recording cleared.',
+};
+export function desktopCopy(language: string) { return language === 'en' ? en : zh; }

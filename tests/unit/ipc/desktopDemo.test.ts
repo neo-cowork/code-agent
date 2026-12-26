@@ -169,6 +169,23 @@ if (process.platform === 'darwin') {
     expect(await readFile(join(getSkillDraftsDir(), draftId, 'steps.json'), 'utf8')).not.toContain('file://');
   });
 
+  it.each([
+    ['left-window', { otherWindow: true, node: {}, event: 'AXFocusedWindowChanged' }],
+    ['left-app', { otherApp: true, node: {}, event: 'check' }],
+    ['closed', { node: { AXRole: 'AXWindow' }, event: 'AXUIElementDestroyed' }],
+    ['time-limit', { elapsed: true }],
+  ] as const)('retains prior steps and ignores later input after %s', async (reason, stop) => {
+    const key = await start();
+    const end = replay([...EB1, stop, ...EB2]);
+    expect(end).toMatchObject({ state: 'stopped', reason, detached: true });
+    expect(end.steps).toHaveLength(4);
+    current = { ...current, ...end };
+    await vi.waitFor(async () => {
+      expect(await routes.desktopState({}, session)).toMatchObject({ state: 'stopped', reason, steps: end.steps });
+    }, { timeout: 3000 });
+    await routes.desktopDiscard({}, key);
+  });
+
   const edit = EB1.slice(0, EB1.findIndex(row => row.node.AXValue === '85') + 1);
   it('detaches on a secure field before classifying a foreign panel and wipes the pending edit', async () => {
     const key = await start();

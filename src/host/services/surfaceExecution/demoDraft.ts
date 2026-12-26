@@ -1,7 +1,7 @@
 import { demoColumns, type DemoDraft, type DemoRow } from '../../../shared/contract/demoDraft';
 import type { DesktopSource, DesktopStep } from '../../../shared/contract/desktopDemo';
 import type { DemoStep } from '../../../shared/contract/demoObservation';
-import { demoText } from '../../../shared/demoDraftText';
+import { demoText, desktopAction } from '../../../shared/demoDraftText';
 
 function dateField(step: DemoStep) {
   return step.kind === 'field' && (/^(date|datetime-local|month|week)$/.test(step.role) ||
@@ -22,11 +22,10 @@ export function synthesizeDemo(events: DemoStep[] | DesktopInput, language: Demo
   if (!Array.isArray(events)) {
     draft.desktopSource = events.source;
     draft.steps = events.steps.map((step, index): DemoRow => {
-      const [template, before, after, mismatch] = copy[step.kind];
+      const [, before, after, mismatch] = copy[step.kind];
       const target = step.kind === 'cell' ? { sheet: step.sheet, address: step.address }
         : step.kind === 'sheet' ? { sheet: step.sheet } : { fileName: step.fileName };
-      const action = template.replace(/\{(sheet|address|fileName)\}/g, (_, key: string) =>
-        (target as Record<string, string>)[key]);
+      const action = desktopAction(step, language);
       if (step.kind === 'copy') {
         draft.copyEvent = index + 1;
         draft.success = copy.copyOpens.replace('{fileName}', () => step.fileName);

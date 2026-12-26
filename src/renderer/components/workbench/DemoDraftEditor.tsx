@@ -4,18 +4,20 @@ import { demoColumns, demoReadiness, type DemoDraft, type DemoValue } from '@sha
 import { WorkspaceSchemas } from '@shared/ipc/schemas/workspace';
 import { typedInvokeDomain } from '../../services/typedInvoke';
 import { useI18n } from '../../hooks/useI18n';
+import { desktopCopy } from '../../i18n/desktopDemo';
 import { demoCopy } from '../../i18n/demoDraft';
 import { Button, Input, Modal, Select, Textarea } from '../primitives';
 
 type Props = {
   conversationId: string;
   recordingId?: string;
+  desktop?: boolean;
   draftId?: string;
   onSaved?: () => void;
   onClose: () => void;
 };
 
-async function request(action: 'demoSynthesize' | 'demoSave' | 'demoRead' | 'demoUpdate', payload: unknown) {
+async function request(action: 'desktopSynthesize' | 'desktopSave' | 'demoSynthesize' | 'demoSave' | 'demoRead' | 'demoUpdate', payload: unknown) {
   const reply = await typedInvokeDomain(WorkspaceSchemas.REQUEST, { action, payload }) as {
     success: boolean; data?: { draft: DemoDraft; draftId?: string };
   };
@@ -23,7 +25,7 @@ async function request(action: 'demoSynthesize' | 'demoSave' | 'demoRead' | 'dem
   return reply.data;
 }
 
-export function DemoDraftEditor({ conversationId, recordingId, draftId, onSaved, onClose }: Props) {
+export function DemoDraftEditor({ conversationId, recordingId, draftId, desktop, onSaved, onClose }: Props) {
   const { language } = useI18n();
   const c = demoCopy(language);
   const [draft, setDraft] = useState<DemoDraft>();
@@ -36,11 +38,11 @@ export function DemoDraftEditor({ conversationId, recordingId, draftId, onSaved,
 
   useEffect(() => {
     let live = true;
-    void request(draftId ? 'demoRead' : 'demoSynthesize', { conversationId, recordingId, draftId, language })
+    void request(draftId ? 'demoRead' : desktop ? 'desktopSynthesize' : 'demoSynthesize', { conversationId, recordingId, draftId, language })
       .then(data => { if (live) setDraft(data.draft); })
       .catch(() => { if (live) setError(true); });
     return () => { live = false; };
-  }, [conversationId, recordingId, draftId, language, attempt]);
+  }, [conversationId, recordingId, draftId, language, attempt, desktop]);
 
   const save = async () => {
     if (!draft || busy) return;
@@ -48,7 +50,7 @@ export function DemoDraftEditor({ conversationId, recordingId, draftId, onSaved,
     setError(false);
     setDirty(false);
     try {
-      const result = await request(savedId ? 'demoUpdate' : 'demoSave',
+      const result = await request(savedId ? 'demoUpdate' : desktop ? 'desktopSave' : 'demoSave',
         { conversationId, recordingId, language: draft.language, draftId: savedId, draft });
       setSavedId(result.draftId);
       // Preserve keystrokes received during the write, then save them against the new revision.
@@ -79,20 +81,21 @@ export function DemoDraftEditor({ conversationId, recordingId, draftId, onSaved,
   const labels = missing.map(item => 'source' in item ? item.source :
     'step' in item ? [c.step, item.step].join(' ') : c.success);
   const blocked = busy || (!!savedId && dirty && !error);
-  if (trial && savedId && draft) return <DemoTrialPanel {...{ draft, conversationId, onClose }} draftId={savedId}
+  const isDesktop = desktop || !!draft?.desktopSource;
+  if (!isDesktop && trial && savedId && draft) return <DemoTrialPanel {...{ draft, conversationId, onClose }} draftId={savedId}
     onBack={() => setTrial(false)} />;
-  return <Modal isOpen portal size="full" title={c.title} closeOnBackdropClick={false}
+  return <Modal isOpen portal size="full" title={isDesktop ? c.desktopTitle : c.title} closeOnBackdropClick={false}
     onClose={blocked ? undefined : onClose} showCloseButton={!blocked}
     footer={<div className="flex w-full items-center gap-3 text-xs">
       <div className="min-w-0 flex-1">
         {draft && <p data-testid="demo-readiness" role="status" className="font-medium break-words">
-          {!draft.siteOrigin ? c.missingSite : !draft.steps.length ? c.empty : !missing.length ? c.complete :
+          {isDesktop ? [desktopCopy(language).trial, ...labels].join(' · ') : !draft.siteOrigin ? c.missingSite : !draft.steps.length ? c.empty : !missing.length ? c.complete :
             [(missing.length === 1 ? c.one : c.left.replace('{n}', String(missing.length))), ...labels].join(' · ')}
         </p>}
         {error ? <p role="alert">{c.error}</p> :
           <p className="text-zinc-400">{busy ? c.saving : savedId ? (draftId ? c.savedEdit : c.saved) : c.clear}</p>}
       </div>
-      {savedId && <Button size="sm" disabled={blocked || error || !!missing.length || !draft}
+      {!isDesktop && savedId && <Button size="sm" disabled={blocked || error || !!missing.length || !draft}
         onClick={() => setTrial(true)}>{c.trySample}</Button>}
       {error ? <Button size="sm" onClick={() => {
         if (draft) void save();
@@ -102,6 +105,7 @@ export function DemoDraftEditor({ conversationId, recordingId, draftId, onSaved,
         <Button size="sm" disabled={busy || !draft} onClick={() => void save()}>{c.save}</Button>}
     </div>}>
     {!draft ? !error && c.loading : <div data-testid="demo-draft" className="space-y-4 text-sm">
+      {draft.desktopSource && <p>{draft.desktopSource.fileName}</p>}
       <h3 className="font-medium">{c.sources}</h3>
       {draft.steps.map(({ value, events }, i) => value && <Source key={events[0]} value={value}
         update={next => change(d => { d.steps[i].value = next; })} />)}
@@ -119,6 +123,7 @@ export function DemoDraftEditor({ conversationId, recordingId, draftId, onSaved,
             </label>)}
             <Button className="self-center" size="sm" variant="ghost" onClick={() => change(d => {
               d.steps.splice(i, 1);
+              if (events.includes(d.copyEvent ?? -1)) { delete d.copyEvent; d.success = ''; }
               if (events.includes(d.downloadEvent ?? -1)) { delete d.downloadEvent; d.success = ''; }
             })}>{c.remove}</Button>
           </React.Fragment>)}

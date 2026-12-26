@@ -49,6 +49,7 @@ export type ComposerSlotOccupantId =
   | 'member-bar'
   | 'task-notice'
   | 'loop-status'
+  | 'desktop-demo'
   | 'meeting-status'
   | 'rejected-uploads'
   | 'attachment-limit'
@@ -70,6 +71,7 @@ export const COMPOSER_SLOT_LAYER: Readonly<Record<ComposerSlotOccupantId, Compos
   'member-bar': 3,
   'task-notice': 3,
   'loop-status': 3,
+  'desktop-demo': 3,
   'meeting-status': 3,
   'rejected-uploads': 3,
   'attachment-limit': 3,
@@ -125,7 +127,7 @@ const selectLayerHasActive = (state: ComposerNoticeState, layer: ComposerSlotLay
 
 /** 输入框上方是否已有 L3 状态条（录制条 / 循环条）：停住任务的原因行据此让位，不叠成多行。 */
 export const selectComposerStatusBarActive = (state: ComposerNoticeState): boolean =>
-  selectOccupantActive(state, 'meeting-status') || selectOccupantActive(state, 'loop-status');
+  selectOccupantActive(state, 'desktop-demo') || selectOccupantActive(state, 'meeting-status') || selectOccupantActive(state, 'loop-status');
 
 /** 当前唯一允许显示的「进行中」占用者。顺序只在本文件定义一次。 */
 const selectCurrentComposerInProgress = (
