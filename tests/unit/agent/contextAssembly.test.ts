@@ -644,7 +644,7 @@ describe('ContextAssembly.buildModelMessages()', () => {
         expect(report[0]?.content).toContainEqual({
           type: 'image', source: { type: 'base64', media_type: 'image/png', data: png },
         });
-      }, false, undefined, undefined, [{ path: chart, mimeType: 'image/png' }]);
+      }, false, undefined, undefined, undefined, [{ path: chart, mimeType: 'image/png' }]);
       expect(await build('parent')).toEqual([]);
     } finally {
       rmSync(workingDirectory, { recursive: true, force: true });
