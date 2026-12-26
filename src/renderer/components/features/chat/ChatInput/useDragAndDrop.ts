@@ -21,6 +21,7 @@ interface UseDragAndDropOptions {
   ) => Promise<MessageAttachment | null>;
   setAttachments: React.Dispatch<React.SetStateAction<MessageAttachment[]>>;
   setIsUploading: (uploading: boolean) => void;
+  routeUpload?: (attachments: MessageAttachment[]) => boolean;
   onDroppedSkillZips?: (files: File[]) => Promise<File[]>;
 }
 
@@ -29,6 +30,7 @@ export function useDragAndDrop({
   processFolderEntry,
   setAttachments,
   setIsUploading,
+  routeUpload,
   onDroppedSkillZips,
 }: UseDragAndDropOptions) {
   const { t } = useI18n();
@@ -79,7 +81,7 @@ export function useDragAndDrop({
         onDroppedSkillZips ?? (async () => []),
       );
 
-      if (newAttachments.length > 0) {
+      if (newAttachments.length > 0 && !routeUpload?.(newAttachments)) {
         setAttachments((prev) => {
           const result = mergeAttachments(prev, newAttachments, UI.MAX_ATTACHMENTS);
           notifyAttachmentMerge(result, t.chatInput);
@@ -89,7 +91,7 @@ export function useDragAndDrop({
     } finally {
       setIsUploading(false);
     }
-  }, [onDroppedSkillZips, processFile, processFolderEntry, setAttachments, setIsUploading, t.chatInput]);
+  }, [onDroppedSkillZips, processFile, processFolderEntry, routeUpload, setAttachments, setIsUploading, t.chatInput]);
 
   return { isDragOver, handleDragOver, handleDragLeave, handleDrop };
 }

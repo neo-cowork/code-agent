@@ -1,3 +1,4 @@
+import { useUploadDestination } from './useUploadDestination';
 import { getDisplaySessionTitle } from '../../../../utils/sessionPresentation';
 // ============================================================================
 // ChatInput - 消息输入组件主入口
@@ -377,6 +378,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     sessionless,
     clearPendingResendClientMessageId,
   );
+  const routeUpload = useUploadDestination(currentSessionId, sessionless, scopeProjectId, editingQueuedInputId);
   const composerDraft = useComposerDraftPersistence({
     sessionId: currentSessionId,
     sessionless,
@@ -566,7 +568,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     processFile,
     processFolderEntry,
     setAttachments,
-    setIsUploading: handleUploadStateChange,
+    setIsUploading: handleUploadStateChange, routeUpload,
     onDroppedSkillZips: handleDroppedSkillZips,
   });
   // Composer typing stays passive for generic heuristics; only official registry skill
@@ -1263,7 +1265,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   } = useChatInputComposerActions({
     processFile,
     inputAreaRef,
-    setIsUploading: handleUploadStateChange,
+    setIsUploading: handleUploadStateChange, routeUpload,
     attachmentCount: attachments.length,
     setAttachments,
     setValue,
