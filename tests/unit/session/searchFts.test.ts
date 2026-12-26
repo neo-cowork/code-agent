@@ -24,6 +24,8 @@ import { repairFtsTable } from '../../../src/host/services/core/database/ftsRepa
 import { SessionRepository } from '../../../src/host/services/core/repositories/SessionRepository';
 import { SESSION_SEARCH } from '../../../src/shared/constants';
 import type { Message } from '../../../src/shared/contract';
+import { createHostReason, HostReasonCode, type AgentEvent } from '../../../src/shared/contract';
+import { GoalNoticeJournal } from '../../../src/host/agent/runtime/goalNoticeJournal';
 
 // ----------------------------------------------------------------------------
 // Schema helper — 与 tests/unit/repositories/sessionRepositoryFts.test.ts 同源：
@@ -258,6 +260,57 @@ describe('searchSessions — FTS 主路径', () => {
     repo.addMessage('sess-short-meta', { ...makeMessage('sm1', '元消息里的验收字样', 'assistant', 1), isMeta: true });
 
     expect(searchSessions('验收', {}, cache, ftsSource).results).toHaveLength(0);
+  });
+
+  // N-FIX-GOAL-RECEIPT-NOT-PERSISTED：目标卡（开始卡 / 回执）是只供展示的落库行，校验引用、
+  // 原因码这些内部字段只在 metadata 里、正文恒空。会话搜索按正文匹配，搜这些词不许把卡片行翻出来。
+  it('搜 evidence_… 或原因码不会命中目标卡行，只命中正文里真写了这个词的消息', async () => {
+    insertSession(db, 'sess-goal-cards');
+    const opening = makeMessage('u-1', '/goal 把项目周报.md 整理成三条要点', 'user', 1);
+    repo.addMessage('sess-goal-cards', opening);
+    const journal = new GoalNoticeJournal({
+      goal: '把项目周报.md 整理成三条要点',
+      visible: true,
+      resumed: false,
+      resumedElapsedMs: undefined,
+      messages: [opening],
+      persist: async (message) => { repo.addMessage('sess-goal-cards', message); },
+      emit: () => {},
+    });
+    await journal.open(opening.content);
+    journal.observe({
+      type: 'goal_gate',
+      data: {
+        gate: 1,
+        pass: true,
+        verificationCard: {
+          status: 'not_run',
+          summary: 'No verification command was executed.',
+          counts: { passed: 0, failed: 0, notRun: 1, total: 1 },
+          requiredStatus: 'not_run',
+          commands: [],
+          evidenceRefIds: ['evidence_568c5052'],
+          skippedChecks: [],
+        },
+      },
+    } satisfies AgentEvent);
+    journal.observe({
+      type: 'goal_complete',
+      data: {
+        status: 'aborted',
+        turns: 2,
+        tokensUsed: 30,
+        reason: createHostReason(HostReasonCode.GoalAbortTurnLimit, '轮次用尽，目标未达成'),
+      },
+    } satisfies AgentEvent);
+    await journal.settle();
+    repo.addMessage('sess-goal-cards', makeMessage('u-2', 'evidence_568c5052 这个引用是哪来的', 'user', 9));
+    expect(repo.getMessages('sess-goal-cards').filter((message) => message.metadata?.goalNotice)).toHaveLength(2);
+
+    const hits = (query: string) => searchSessions(query, {}, cache, ftsSource).results.map((hit) => hit.message.id);
+    expect(hits('evidence_')).toEqual(['u-2']);
+    expect(hits('evidence_568c5052')).toEqual(['u-2']);
+    expect(hits('GOAL_ABORT')).toEqual([]);
   });
 
   it('FTS 结果回填进缓存后，二次搜索走同一形状', () => {

@@ -1,7 +1,7 @@
+import { getDesktopShellDiagnosticRows } from '../../../src/renderer/components/features/settings/tabs/UpdateSettings.helpers';
 import { describe, expect, it } from 'vitest';
 import type { DesktopShellDiagnostics, RendererBundleStatus, UpdateInfo } from '../../../src/shared/contract';
 import {
-  getDesktopShellDiagnosticRows,
   getDesktopShellSummaryText,
   getRendererBundleDiagnosticRows,
   getRendererBundleActivationText,
@@ -853,7 +853,7 @@ describe('UpdateSettings status visibility', () => {
     });
     expect(rows).toContainEqual({
       label: updateText.desktopShell.diagnosticLabels.repairActions,
-      value: '退出占用端口的程序 · 禁用 hot renderer',
+      value: '退出占用端口的程序 · 使用安装包自带的界面',
     });
     expect(rows).toContainEqual({ label: updateText.desktopShell.diagnosticLabels.systemPermissions, value: '0 granted · 1 needs_restart · 1 wrong_bundle_id' });
     expect(rows).toContainEqual({

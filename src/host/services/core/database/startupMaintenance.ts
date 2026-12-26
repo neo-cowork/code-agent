@@ -140,6 +140,7 @@ export function runStartupMaintenance(deps: StartupMaintenanceDeps): RecoverySna
           messages,
           assistantMessage,
           toolCalls: toolCallsToInterrupt,
+          sessionId,
           placeholderFor: (toolCall) => interruptedToolCallSettleText(toolCall.name),
           messageIdSuffix: 'interrupted-tool-results',
           persistMessage: (message) => {

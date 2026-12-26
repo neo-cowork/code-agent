@@ -9,6 +9,7 @@ import type { RuntimeContext } from '../../../../src/host/agent/runtime/runtimeC
 import type { Message, ToolCall, ToolResult } from '../../../../src/shared/contract';
 import { ArtifactState } from '../../../../src/host/agent/runtime/artifactState';
 import { GoalModeController, buildGoalContract } from '../../../../src/host/agent/goalModeController';
+import { buildGoalContractReview } from '../../../../src/renderer/components/features/chat/ChatInput/parseGoalCommand';
 
 function softGoal(goal = 'Reply with a greeting in this chat') {
   return new GoalModeController(buildGoalContract({ goal, reviewCondition: 'The goal is satisfied' }));
@@ -129,12 +130,81 @@ describe('runGoalEvidenceGate（闸0 公开证据自证）', () => {
     '在当前对话回复 ls 的输出', '告诉我 pwd 的结果', '在对话里告诉我 date 命令的输出', '告诉我 whoami 返回什么',
     'Tell me what uname -a prints', '写一份报告存起来，直接回复我路径',
     '告诉我 `ls` 的输出', 'Tell me the result of pwd', '在当前对话里写一段总结并存档', 'Write a report, store it, and reply here with the path',
+    // Something to be put outside the chat, however that is said.
+    '写一份周报放我电脑上，直接回复我', '写一份周报，写完收好，直接回复我', '直接回复我一首诗，并放到我的文件夹',
+    'Write a weekly report and put it on my computer, just reply to me',
+    '写一份周报做成附件，直接回复我', '写一份周报，方便我随时打开，直接回复我',
+    // A version to download, print or save is a file as well.
+    '写一份请假条，给我一个可以下载的版本，直接回复我', '写一份简历，给我一份打印稿，直接回复我', '给我一份能保存的简历，直接回复我',
+    '写一份需要保存到桌面的会议通知，直接回复我', 'Give me a printable resume, reply here',
+    'What does main.py do in this repo?', '在对话里翻译这条命令的输出：git status',
+    // An actual file, or another request next to a question about one.
+    '在对话里告诉我 package.json 里写了什么', '在对话里解释我项目里的 package.json 是什么', '在对话里解释 package.json 是什么，写进 notes.md',
+    '在对话里解释 package.json 是什么，再帮我建一个', 'Explain in chat what package.json is and then create one',
+    '在对话里解释 package.json 是什么，顺手初始化一个',
+    '在对话里解释 package.json 是什么，格式化一下',
+    '在对话里解释 package.json 是什么，写个同样的',
+    'Explain in chat what a .gitignore file is for, and set one up for me',
+    'What is package.json for? Reply here, and add a lint script',
+    '在对话里比较 before.json 和 after.json 的区别',
+    '写一段桌面上那份报告的简介，直接回复我',
+    '翻译成英文：「早上好」，然后把译文保存到桌面',
   ])('bounces an invented result that nothing was run or saved for: %s', (request) => {
     const goalMode = softGoal(request);
     goalMode.recordVisibleReply('已完成。');
     const ctx = makeCtx({ goalMode });
     expect(runGoalEvidenceGate(ctx, makeCall()).verdict).toBe('bounce');
     expect(ctx.goalEvidenceState.bounces).toBe(1);
+  });
+
+  it.each([
+    '在对话里解释 package.json 是什么', '在对话里解释 .env 文件的作用', 'package.json 和 package-lock.json 有什么区别？',
+    'Explain in chat what package.json is', 'What does .gitignore do? Reply here.',
+    '在对话里解释 package.json 是什么，控制在两句话以内', '在对话里解释 .babelrc 是什么，说得简单一点', 'Explain in chat what a Procfile and a .env file are',
+    'Explain in chat what a haiku is, in under 50 words',
+  ])('lets the reply settle a question about a kind of file: %s', (request) => {
+    const ctx = makeCtx({ goalMode: softGoal(request) });
+    expect(runGoalEvidenceGate(ctx, makeCall(), '它是一种配置文件。')).toMatchObject({ verdict: 'pass', visibleReply: ['它是一种配置文件。'] });
+    expect(ctx.goalEvidenceState.bounces).toBe(0);
+  });
+
+  // The same reply and the same empty claim: only the second request makes the difference.
+  it.each([
+    ['在当前对话里写一份 Microsoft Word，直接回复我', '在对话里介绍 Microsoft Word'],
+    ['Make me a Word of these notes, reply here', 'Reply here with the word hello'],
+    ['在对话里解释 package.json 是什么帮我初始化一个', '在对话里解释 package.json 是什么'],
+    ['在对话里解释 package.json 是什么也帮我初始化一个', '在对话里解释 package.json 是什么、有什么用'],
+    ['Explain in chat what a .gitignore file is for or write one for me', 'Explain in chat what a .gitignore file is for'],
+    ['翻译成英文：早上好，然后帮我发给老板', '翻译成英文：早上好'],
+    ['Translate into French: good morning, then email it to my boss', 'Translate into French: good morning'],
+    ['不用问我直接删除旧日志，直接回复我结果', '不要废话，直接告诉我答案：地球有多大'],
+    ['在对话里解释 Node.js 是什么、帮我建一个项目', '在对话里解释 Node.js 是什么'],
+    ['在对话里帮我创建一个项目', '在对话里帮我起一个名字'],
+    ['在当前对话里帮我初始化一个项目', '在对话里帮我想三个点子'],
+    ['在当前对话里帮我切换到 dev 分支', '在对话里推荐三本书，再说说为什么推荐'],
+    ['在对话里帮我格式化代码', '在这里给我三个团建点子，不要文件'],
+    ['Initialize a project for me in this chat', 'give me three team-building ideas here, no files'],
+    ['在对话里帮我初始化「demo」', '在对话里帮我区分“的地得”'],
+    ['在对话里帮我搭个「demo」', '在对话里帮我分析远程办公的利弊，不需要文件'],
+    ['Initialize “demo” in this chat', 'Plan my weekend in this chat, no files needed'],
+    ['在当前对话里帮我装一下依赖', '在当前对话里帮我规划周末，无需创建文件或运行终端'],
+    ['Lint the code in this chat', '在对话里教我三句日语，不要创建文件'],
+    ['Squash my last two commits in this chat', '在对话里帮我规划三天的成都旅行，不需要文件'],
+  ])('bounces “%s” and lets the reply settle “%s”', (withWork, replyOnly) => {
+    const judge = (goal: string) => {
+      const goalMode = new GoalModeController(buildGoalContract({ goal, reviewCondition: buildGoalContractReview({ goal }) }));
+      goalMode.recordVisibleReply('已完成。');
+      const ctx = makeCtx({ goalMode });
+      return [runGoalEvidenceGate(ctx, makeCall({ deliverables: [], commands: [] })).verdict, ctx.goalEvidenceState.bounces];
+    };
+    expect(judge(withWork)).toEqual(['bounce', 1]);
+    expect(judge(replyOnly)).toEqual(['pass', 0]);
+  });
+
+  it('still wants the command claimed when the goal asks for its result', () => {
+    const goalMode = softGoal('运行 ls，把结果告诉我');
+    goalMode.recordToolAttempts([{ name: 'Bash', arguments: { command: 'ls' } }]);
+    expect(runGoalEvidenceGate(makeCtx({ goalMode }), makeCall(), '里面有两个文件。').verdict).toBe('bounce');
   });
 
   it('bounces an endless clause instead of analysing it', () => {
@@ -152,12 +222,36 @@ describe('runGoalEvidenceGate（闸0 公开证据自证）', () => {
     ['WebFetch', { url: 'https://example.com', action: 'request', method: 'get' }, 'pass'],
     ['WebFetch', { url: 'https://example.com' }, 'pass'],
     ['WebSearch', { query: 'node' }, 'pass'],
+    ['AskUserQuestion', { questions: [] }, 'pass'],
+    ['Bash', { command: 'ls -la' }, 'pass'],
+    ['Bash', { command: 'ls && cat package.json' }, 'pass'],
+    ['Bash', { command: 'npm init -y' }, 'bounce'],
+    ['Bash', { command: 'ls > files.txt' }, 'bounce'],
+    ['Bash', { command: 'ls && npm test' }, 'bounce'],
+    ['Bash', { command: 'curl https://example.com' }, 'pass'],
+    ['Bash', { command: 'curl -X POST -d a=1 https://example.com' }, 'bounce'],
   ])('judges a %s attempt by its arguments: %j -> %s', (name, args, verdict) => {
     const goal = softGoal();
     goal.recordToolAttempts([{ name, arguments: args }]);
     goal.recordVisibleReply('Hello');
     expect(runGoalEvidenceGate(makeCtx({ goalMode: goal }), makeCall()).verdict).toBe(verdict);
   });
+
+  const judgeAfter = (command: string) => {
+    const goal = softGoal();
+    goal.recordToolAttempts([{ name: 'Bash', arguments: { command } }]);
+    goal.recordVisibleReply('Hello');
+    return runGoalEvidenceGate(makeCtx({ goalMode: goal }), makeCall()).verdict;
+  };
+
+  it.each([
+    'npm version patch', 'npm pack', 'git tag v1', 'git config user.name x', 'git diff --output=out.txt', 'sort -o out.txt in.txt', 'uniq in.txt out.txt',
+    'find . -fprint0 out.txt', "sed -n 'w out.txt' in.txt", 'docker network rm n', 'curl --stderr out.txt https://example.com', 'ls && git tag v1',
+    'git diff --output="review notes.patch"', "git log '--output=a b.txt'",
+  ])('counts a command as an action when it needs no approval but leaves something behind: %s', (command) => expect(judgeAfter(command)).toBe('bounce'));
+
+  it.each(["find . -name '*.ts'", 'git status --short', 'git log --oneline -5', 'cat package.json | head -5'])(
+    'keeps the reply after only looking around: %s', (command) => expect(judgeAfter(command)).toBe('pass'));
 
   it.each(['Write', 'Bash', 'delegate_task', 'Browser', 'Computer', 'unknown_tool'])('remembers a refused %s attempt across steering, compaction and restart', (name) => {
     const goal = softGoal();

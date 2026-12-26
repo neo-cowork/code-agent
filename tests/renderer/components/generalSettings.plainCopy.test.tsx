@@ -4,13 +4,18 @@ import { cleanup, fireEvent, render, screen, within } from '@testing-library/rea
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { IPC_CHANNELS, IPC_DOMAINS } from '../../../src/shared/ipc';
 import { OS_SANDBOX_DOCTOR_ITEM_NAME } from '../../../src/shared/constants/sandbox';
+import { checkOsSandbox } from '../../../src/host/diagnostics/checks/sandbox';
+import * as sandboxProbe from '../../../src/host/sandbox/probe';
 import { GeneralSettings } from '../../../src/renderer/components/features/settings/tabs/GeneralSettings';
 import { en } from '../../../src/renderer/i18n/en';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useAuthStore } from '../../../src/renderer/stores/authStore';
 import { useDoctorStore } from '../../../src/renderer/stores/doctorStore';
-import type { DoctorItem } from '../../../src/renderer/types/doctor';
+
+const hostLanguage = vi.hoisted(() => vi.fn());
+vi.mock('../../../src/host/session/sessionTitleHostPrompt', () => ({ readUiLanguage: hostLanguage }));
+vi.mock('../../../src/host/sandbox/probe', () => ({ probeOsSandbox: vi.fn() }));
 
 vi.mock('../../../src/renderer/services/ipcService', () => ({
   default: {
@@ -28,43 +33,13 @@ const copy = { zh: zh.settings.general.permissions, en: en.settings.general.perm
 const diagnosticCases: {
   name: string;
   state: 'available' | 'disabled' | 'unavailable';
-  item: Pick<DoctorItem, 'status' | 'message' | 'details' | 'suggestion'>;
+  probe: Pick<sandboxProbe.OsSandboxProbe, 'available' | 'enabled'>;
+  failed?: boolean;
 }[] = [
-  {
-    name: 'available',
-    state: 'available',
-    item: {
-      status: 'pass',
-      message: 'available · seatbelt',
-      details: 'Writes are confined to the workspace, TMPDIR.\nrollout: default, acceptEdits',
-    },
-  },
-  {
-    name: 'turned off',
-    state: 'disabled',
-    item: {
-      status: 'warn',
-      message: 'disabled by OS_SANDBOX_ENABLED=false',
-      suggestion: 'Unset OS_SANDBOX_ENABLED to restore the default-on OS sandbox.',
-    },
-  },
-  {
-    name: 'unavailable',
-    state: 'unavailable',
-    item: {
-      status: 'warn',
-      message: 'unavailable · darwin',
-      suggestion: 'sandbox-exec unavailable; Bash in default/acceptEdits runs without the OS sandbox.',
-    },
-  },
-  {
-    name: 'failed',
-    state: 'unavailable',
-    item: {
-      status: 'fail',
-      message: 'sandbox probe failed · unexpectedly disabled',
-    },
-  },
+  { name: 'available', state: 'available', probe: { available: true, enabled: true } },
+  { name: 'turned off', state: 'disabled', probe: { available: true, enabled: false } },
+  { name: 'unavailable', state: 'unavailable', probe: { available: false, enabled: true } },
+  { name: 'failed', state: 'unavailable', probe: { available: false, enabled: true }, failed: true },
 ];
 
 function renderedCopy(container: HTMLElement) {
@@ -108,12 +83,22 @@ describe.each(['zh', 'en'] as const)('Permissions & Safety copy (%s)', (language
     }
   });
 
-  it.each(diagnosticCases)('renders the sandbox pack copy when $name', async ({ state, item }) => {
+  it.each(diagnosticCases)('renders the sandbox pack copy when $name', async ({ state, probe, failed }) => {
+    hostLanguage.mockReturnValue(language);
+    vi.mocked(sandboxProbe.probeOsSandbox).mockReturnValue({
+      platform: 'darwin', technology: 'Seatbelt', ...probe,
+      writePolicy: 'Writes are confined to the workspace, TMPDIR.',
+      networkPolicy: 'Network is limited.', rolloutModes: ['default', 'acceptEdits'],
+      sensitiveDeny: [], installHint: 'sandbox-exec unavailable; commands run without the OS sandbox.',
+    });
+    const checked = checkOsSandbox();
+    expect(checked.name).toBe(OS_SANDBOX_DOCTOR_ITEM_NAME);
+    const item = failed ? { ...checked, status: 'fail' as const, message: 'sandbox probe failed · unexpectedly disabled' } : checked;
     useDoctorStore.setState({
       report: {
         timestamp: 0,
         durationMs: 0,
-        items: [{ category: 'environment', name: OS_SANDBOX_DOCTOR_ITEM_NAME, ...item }],
+        items: [item],
         summary: { pass: 0, warn: 0, fail: 0, skip: 0, [item.status]: 1 },
       },
     });

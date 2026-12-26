@@ -3,7 +3,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 import { GoalNoticeMessage } from '../../../src/renderer/components/features/chat/MessageBubble/GoalNoticeMessage';
 import { GoalStatusBarView } from '../../../src/renderer/components/features/chat/GoalStatusBar';
-import { encodeGoalNotice } from '../../../src/shared/contract/goalNotice';
+import { HostReasonCode } from '../../../src/shared/contract';
 import type { GoalRunState } from '../../../src/renderer/stores/appStore';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
@@ -11,19 +11,19 @@ import { en } from '../../../src/renderer/i18n/en';
 describe('goal UI 文案 i18n（zh/en 对齐，不再硬编码）', () => {
   it('GoalNoticeMessage 三态前缀走 i18n 键', () => {
     const start = renderToStaticMarkup(
-      <GoalNoticeMessage content={encodeGoalNotice({ kind: 'start', goal: 'g1' })} />,
+      <GoalNoticeMessage notice={{ kind: 'start', goal: 'g1' }} />,
     );
     expect(start).toContain(zh.goalNotice.startPrefix);
 
     const met = renderToStaticMarkup(
-      <GoalNoticeMessage content={encodeGoalNotice({ kind: 'met', goal: 'g2', durationMs: 65_000, turns: 3 })} />,
+      <GoalNoticeMessage notice={{ kind: 'met', goal: 'g2', durationMs: 65_000, turns: 3 }} />,
     );
     expect(met).toContain(zh.goalNotice.metPrefix);
     expect(met).toContain(`${zh.goalNotice.durationPrefix}1m 5s`);
     expect(met).toContain(`3${zh.goalNotice.turnsSuffix}`);
 
     const aborted = renderToStaticMarkup(
-      <GoalNoticeMessage content={encodeGoalNotice({ kind: 'aborted', goal: 'g3', reason: 'r' })} />,
+      <GoalNoticeMessage notice={{ kind: 'aborted', goal: 'g3', reasonCode: HostReasonCode.GoalAbortRepeatedAction }} />,
     );
     expect(aborted).toContain(zh.goalNotice.abortedPrefix);
   });

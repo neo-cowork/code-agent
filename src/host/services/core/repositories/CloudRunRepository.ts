@@ -23,7 +23,15 @@ export interface CloudRunRecord {
   workspaceStatus: string;
   workspacePath: string | null;
   retentionNoticeAt: number | null;
+  retentionFinalNoticeAt: number | null;
   exportAvailable: boolean | null;
+  workspaceCleanedAt: number | null;
+  workspaceCleanedBy: string | null;
+  lastCleanupAttemptAt: number | null;
+  cleanupErrorClass: string | null;
+  cleanupAttemptCount: number | null;
+  nextCleanupRetryAt: number | null;
+  cleanupExhaustedNotifiedAt: number | null;
   enqueuedSeq: number | null;
   requestJson: string | null;
   clientMessageId: string | null;
@@ -88,7 +96,15 @@ function rowToRecord(row: SQLiteRow): CloudRunRecord {
     workspaceStatus: String(row.workspace_status ?? 'active'),
     workspacePath: row.workspace_path == null ? null : String(row.workspace_path),
     retentionNoticeAt: row.retention_notice_at == null ? null : Number(row.retention_notice_at),
+    retentionFinalNoticeAt: row.retention_final_notice_at == null ? null : Number(row.retention_final_notice_at),
     exportAvailable: row.export_available == null ? null : Boolean(row.export_available),
+    workspaceCleanedAt: row.workspace_cleaned_at == null ? null : Number(row.workspace_cleaned_at),
+    workspaceCleanedBy: row.workspace_cleaned_by == null ? null : String(row.workspace_cleaned_by),
+    lastCleanupAttemptAt: row.last_cleanup_attempt_at == null ? null : Number(row.last_cleanup_attempt_at),
+    cleanupErrorClass: row.cleanup_error_class == null ? null : String(row.cleanup_error_class),
+    cleanupAttemptCount: row.cleanup_attempt_count == null ? null : Number(row.cleanup_attempt_count),
+    nextCleanupRetryAt: row.next_cleanup_retry_at == null ? null : Number(row.next_cleanup_retry_at),
+    cleanupExhaustedNotifiedAt: row.cleanup_exhausted_notified_at == null ? null : Number(row.cleanup_exhausted_notified_at),
     enqueuedSeq: row.enqueued_seq == null ? null : Number(row.enqueued_seq),
     requestJson: row.request_json == null ? null : String(row.request_json),
     clientMessageId: row.client_message_id == null ? null : String(row.client_message_id),

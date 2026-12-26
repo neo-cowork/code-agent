@@ -82,7 +82,7 @@ import { composeTelemetryAdapters } from './metricsCollector';
 import { withRunTraceContext } from '../telemetry/runTraceContext';
 import { resolvePersistentRoleId } from './persistentRoleResolution';
 import { createTurnCostEventHandler } from './runtime/turnCostPersistence';
-import { createGoalReceiptSink } from './runtime/goalReceipt';
+import { GoalNoticeJournal } from './runtime/goalNoticeJournal';
 import { getComboRecorder } from '../services/skills/comboRecorder';
 import { recordCapabilityGapTurn } from './capabilityGapTurnRecorder';
 import { mergeTurnSystemContext } from './turnScaffold';
@@ -100,6 +100,7 @@ export class AgentLoop {
   private runFinalizer: RunFinalizer;
   private learningPipeline: LearningPipeline;
   private promptProfile: PromptProfile = 'interactive';
+  private goalNotices: GoalNoticeJournal;
   /** 卡住快照：上次回答进展时的思考计数，之后再涨才算「在想、还没开始回答」。 */
   private stallThinkingMark = { progressKey: '', thinking: 0 };
 
@@ -112,8 +113,6 @@ export class AgentLoop {
     );
   }
 
-  private readonly goalReceipt?: ReturnType<typeof createGoalReceiptSink>;
-
   constructor(config: AgentLoopConfig) {
     // B7：按模型能力档解析脚手架厚度（flag 关 / 未标注模型 = standard = 现状行为）
     const scaffoldProfile = resolveScaffoldProfileForModel(config.modelConfig.model);
@@ -125,16 +124,31 @@ export class AgentLoop {
     // Stable identity for legacy entries that have not adopted RunRegistry.
     const runId = config.runId || `run-${generateMessageId()}`;
     const cachePromptSample: CachePromptSampleHolder = {};
+    // /goal 开始卡与回执在这里落库：所有入口（桌面 / CLI / 通道）共用这一处事件出口。
+    // 隐藏轮、无人值守轮、委派轮没有用户看得见的开启话，不落卡。
+    const goalNotices = new GoalNoticeJournal({
+      goal: config.goalContract?.goal ?? config.goalRecoverySnapshot?.contract.goal ?? '',
+      visible: config.historyVisibility !== 'meta' && config.unattendedTurn !== true
+        && config.publishContextHealth !== false && !config.delegationOrigin,
+      resumed: Boolean(config.goalRecoverySnapshot),
+      resumedElapsedMs: config.goalRecoverySnapshot?.wallClockElapsedMs,
+      messages: config.messages,
+      persist: config.persistMessage,
+      emit: (event) => this.ctx.onEvent(event),
+    });
+    this.goalNotices = goalNotices;
     const onEvent = createTurnCostEventHandler({
       sessionId: resolvedSessionId,
-      onEvent: config.onEvent,
+      // 只有目标 run 需要在事件出口多看一眼（闸判定与终态）；普通 run 的事件出口原样透传。
+      onEvent: config.goalContract || config.goalRecoverySnapshot
+        ? (event) => {
+            goalNotices.observe(event);
+            config.onEvent(event);
+          }
+        : config.onEvent,
       readCachePrompt: () => cachePromptSample.current,
     });
     const persistMessage = config.persistMessage;
-    const goal = config.goalRecoverySnapshot?.contract ?? config.goalContract;
-    if (goal && config.historyVisibility !== 'meta' && !config.delegationOrigin) {
-      this.goalReceipt = createGoalReceiptSink({ runId, goal: goal.goal, onEvent, persistMessage });
-    }
     const persistedRuntimeState = loadPersistedRuntimeState(resolvedSessionId);
     let compressionState = new CompressionState();
     if (persistedRuntimeState?.compressionStateJson) {
@@ -164,7 +178,7 @@ export class AgentLoop {
       modelConfig: applyRunServiceTier(config.modelConfig, unattendedRun),
       toolExecutor: config.toolExecutor,
       messages: config.messages,
-      onEvent: this.goalReceipt?.onEvent ?? onEvent,
+      onEvent,
       modelRouter: new ModelRouter(),
       // Goal 模式：轮次上限用契约的 maxTurns（通常 > 默认 30），否则走默认
       maxIterations: config.maxIterations
@@ -410,8 +424,7 @@ export class AgentLoop {
         || Boolean(this.ctx.delegationOrigin || this.ctx.goalRecoverySnapshot)
         || (this.ctx.runTraceContext?.attempt ?? 1) > 1,
     }, () => this.runInTaskScope(userMessage, displayPrompt))
-      .finally(async () => {
-        await this.goalReceipt?.waitForWrite();
+      .finally(() => {
         releaseRunGrantScope(sessionId, runId);
         // Success, failure and cancel all end here: free this run's file claims so a
         // later writer in the session is not refused by a finished run.
@@ -469,6 +482,7 @@ export class AgentLoop {
       // 一轮的边界在这里，所以录制器的开轮也在这里（displayPrompt 才是用户原话，
       // userMessage 可能已被拼上 turnSystemContext 脚手架）。
       this.beginComboTurn(displayPrompt ?? userMessage);
+      if (this.ctx.goalMode) await this.goalNotices.open(userMessage, displayPrompt);
       if (this.ctx.runTraceContext) {
         await withRunTraceContext(
           this.ctx.runTraceContext,
@@ -482,6 +496,8 @@ export class AgentLoop {
         assistantMessageIdsBeforeRun,
       );
     } finally {
+      // 目标回执的落库要先于 run 结算：run 返回时那一行一定已经在库里。
+      await this.goalNotices.settle();
       endWorkDirectoryRun(trackedWorkDir);
       stopStallWatch();
       clearStreamProgress(sessionId);
