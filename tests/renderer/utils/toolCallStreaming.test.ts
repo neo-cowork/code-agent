@@ -33,6 +33,16 @@ describe('applyToolCallArgumentDelta', () => {
     expect(complete[0]?.arguments).toEqual({ command: 'npm test' });
   });
 
+  it.each(['spawn_agent', 'AgentSpawn'])('waits for finalized host arguments before displaying %s labels', (name) => {
+    const initial: ToolCall[] = [{ id: 'spawn-1', name, arguments: {}, _streaming: true }];
+    const next = applyToolCallArgumentDelta(initial, {
+      index: 0,
+      argumentsDelta: '{"agents":[{"role":"explore","name":"费用核算"}],"parallel":true}',
+    });
+    expect(next[0]?.arguments).toEqual({});
+    expect(next[0]?._argumentsRaw).toBeUndefined();
+  });
+
   it('lifts streaming _meta into ToolCall semantic fields', () => {
     const initial: ToolCall[] = [
       {

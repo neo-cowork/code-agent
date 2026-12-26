@@ -35,7 +35,7 @@ import { consumeVoiceCallFailure, observeVoiceEventFailure, persistVoiceCallFail
 import { VOICE_TOOL_DEFINITIONS, executeVoiceTool } from './voiceTools';
 import type { SystemEventMessageMetadata } from '../../../shared/contract/systemEventRegistry';
 import { reportVoiceWorkFailure } from './voiceWorkFailureReporter';
-import { detectHangupIntent, detectHangupIntentNearMiss } from './hangupIntent';
+import { detectHangupIntent, detectHangupIntentNearMiss, needsHangupConfirmation } from './hangupIntent';
 import {
   findVoiceInterruptCandidateByItemId,
   resolveInterruptCandidate,
@@ -402,17 +402,17 @@ async function connectAndBind(
    */
   const endCallRequested: {
     value: boolean;
-    reason: 'model-end-call' | 'user-hangup-intent';
     timer: NodeJS.Timeout | null;
     awaitingUserTurn: boolean;
   } = {
     value: false,
-    reason: 'model-end-call',
     timer: null,
     awaitingUserTurn: false,
   };
   // 低置信近邻只负责暴露正式闸的盲区。等本轮 response.done 才知道模型也没调 end_call。
   let pendingHangupNearMiss = false;
+  let confirmClosing = false;
+  let userTurnRevision = 0;
   const baseInstructions = withLanguageDirective(routing.personaInstructions, liveSettings?.language);
   const [continuity, userProfile, memoryFacts] = await Promise.all([loadVoiceContinuity(neoSessionId), import('./voiceUserProfile').then((m) => m.loadVoiceUserProfile()).catch(() => ''), import('./voiceMemoryContext').then((m) => m.loadVoiceMemoryContext(neoSessionId))]);
   // 声纹（N-L7-SPK）：embedder 加载与上游建连并行；已注册本人时 continuity 扣住等认人。
@@ -429,28 +429,24 @@ async function connectAndBind(
   // 最近一轮 final 是接待确定性保险的唯一输入。它随下一轮覆盖，不拼接、不计时：补齐后自然放行。
   const responseOrigins = new VoiceResponseOrigins();
   /**
-   * 收线的**唯一**入口——模型调 end_call 与 host 从用户字幕判出的挂断意图共用。
+   * 收线的**唯一**入口——仅由用户最终字幕中的明确指令启动。
    *
    * 不当场 teardown：立刻断会把这句告别掐掉，用户听到的是电话突然没了。等这一轮
    * response.done 再断；上游不回那一帧时由兜底定时器收尾（同 dictation finish 的先例）。
    */
-  const requestEndCall = (reason: 'model-end-call' | 'user-hangup-intent'): void => {
+  const requestEndCall = (): void => {
     endCallRequested.awaitingUserTurn = false;
     if (endCallRequested.value) return;
     // 武装之后转发的下行音频就是这句告别，从这里开始记时长。
     goodbyeAudio.firstFrameAt = 0;
     goodbyeAudio.bytes = 0;
     endCallRequested.value = true;
-    endCallRequested.reason = reason;
-    // 字幕内容不进日志（音频/字幕内容不落日志是硬纪律），只记命中这件事。
-    logger.info(
-      reason === 'model-end-call'
-        ? 'end call requested by model, waiting for goodbye'
-        : 'hangup intent matched from user transcript',
-      { voiceSessionId: id },
-    );
+    logger.info('hangup intent matched from user transcript', { voiceSessionId: id });
     endCallRequested.timer = setTimeout(() => {
-      if (active?.id === id && endCallRequested.value) void teardown(`${reason}-timeout`);
+      if (active?.id === id && endCallRequested.value) {
+        if (endCallRequested.awaitingUserTurn) disarmEndCall();
+        else void teardown('user-hangup-intent-timeout');
+      }
     }, VOICE_END_CALL_GOODBYE_TIMEOUT_MS);
   };
   /** 用户反悔（告别窗里说了句不是挂断的话）：解除武装，通话继续。 */
@@ -461,6 +457,16 @@ async function connectAndBind(
     if (endCallRequested.timer) clearTimeout(endCallRequested.timer);
     endCallRequested.timer = null;
     logger.info('end call disarmed by new user turn', { voiceSessionId: id });
+  };
+  // Both immediately accepted and asynchronously released final transcripts
+  // use the same transition. Filtering can veto a grant, never create one.
+  const applyClosingTurn = (text: string, accepted: boolean): void => {
+    const closing = detectHangupIntent(text);
+    confirmClosing = accepted && !closing && needsHangupConfirmation(text);
+    if (accepted && closing) return requestEndCall();
+    pendingHangupNearMiss ||= accepted && detectHangupIntentNearMiss(text);
+    if (!closing && shouldDisarmHangup(text)) disarmEndCall();
+    else endCallRequested.awaitingUserTurn = false;
   };
   // 绑定必须早于建连：上游一旦握手成功就可能立刻发 function_call，
   // 晚绑一步那次调用会落到「通话还没就绪」的兜底上。
@@ -500,10 +506,17 @@ async function connectAndBind(
       if (active?.id !== id) return;
       enqueueOrInjectNarration(active, narration);
     },
-    // 模型自己收线，走统一的收线入口。
+    // A tool call only acknowledges a decision already armed by the user.
+    // It cannot start or re-arm a timer after a retraction.
+    endCallDecision: () => {
+      if (active?.id !== id || endCallRequested.awaitingUserTurn) return 'continue';
+      if (endCallRequested.value) return 'ready';
+      if (!confirmClosing) return 'continue';
+      confirmClosing = false;
+      return 'confirm';
+    },
     onEndCall: () => {
       pendingHangupNearMiss = false;
-      requestEndCall('model-end-call');
     },
   });
   let upstream: VoiceTransportHandle;
@@ -518,6 +531,7 @@ async function connectAndBind(
         voice: selection.voice,
       },
       onEvent: (event) => {
+        if (event.type === 'speech.started' || (event.type === 'user.transcript' && event.done)) userTurnRevision++;
         if (event.type === 'notice' && event.code === 'VOICE_TOOLS_DROPPED') {
           voiceToolsAvailable = false;
           if (active?.id === id) active.voiceToolsAvailable = false;
@@ -596,11 +610,16 @@ async function connectAndBind(
             });
             if (event.itemId && transcriptCandidate) transcriptCandidate.candidate.itemId ??= event.itemId;
             if (!voiceQuestionConsumed) {
+              const revision = userTurnRevision;
               evaluateInterrupt((session) => active?.id === session.id, active, event.text, event.done ? 'final' : 'partial', {
                 candidateId: event.candidateId,
                 itemId: event.itemId,
                 // 判官放行的那句在同步路径上被压住了，派活歧义闸要的「用户最新一句」在这里补上。
-                onUserFinalReleased: (text) => { responseOrigins.latest = { text: text.trim(), utteranceId: transcriptCandidate?.candidateId ?? event.candidateId }; },
+                onUserFinalReleased: (text) => {
+                  if (revision !== userTurnRevision || active?.id !== id) return;
+                  responseOrigins.latest = { text: text.trim(), utteranceId: transcriptCandidate?.candidateId ?? event.candidateId };
+                  applyClosingTurn(text, true);
+                },
               });
             }
             if (event.done && event.itemId) {
@@ -626,6 +645,7 @@ async function connectAndBind(
           if (event.type === 'speech.started') {
             // R2：告别窗里用户又开口——先别扣扳机。barge-in 会让这一轮的 response.done
             // 抢在用户字幕前面到，那时挂断已成事实，再听到「不要挂断」也拦不住了。
+            confirmClosing = false;
             if (endCallRequested.value) endCallRequested.awaitingUserTurn = true;
           }
           else if (voiceQuestionConsumed) {
@@ -653,14 +673,7 @@ async function connectAndBind(
           // 挂断确定性闸（A1）：只看用户说的话，绝不看 assistant 字幕——
           // 模型复述「好的，挂断」会把它自己的话当成用户的指令。
           // 反过来（R2）：告别窗里的新一句话若不是挂断，就是反悔，解除武装继续通话。
-          if (active?.id === id && !voiceQuestionConsumed) {
-            if (detectHangupIntent(event.text)) requestEndCall('user-hangup-intent');
-            else {
-              pendingHangupNearMiss ||= detectHangupIntentNearMiss(event.text);
-              if (shouldDisarmHangup(event.text)) disarmEndCall();
-              else endCallRequested.awaitingUserTurn = false;
-            }
-          }
+          if (active?.id === id) applyClosingTurn(event.text, !voiceQuestionConsumed && !suppressUserFragment);
         } else if (event.type === 'assistant.transcript') {
           const key = event.responseId ?? 'legacy';
           if (cancelledResponse) {
@@ -736,7 +749,7 @@ async function connectAndBind(
             if (active?.id !== id || !endCallRequested.value || endCallRequested.awaitingUserTurn) return;
             endCallRequested.value = false;
             endCallRequested.timer = null;
-            void teardown(endCallRequested.reason);
+            void teardown('user-hangup-intent');
           }, waitMs);
         }
         // 空闲结束 / 上游报错 / 上游连接关闭都必须就地释放 active。
