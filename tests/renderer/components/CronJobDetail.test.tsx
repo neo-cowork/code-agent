@@ -30,6 +30,7 @@ import { ChannelModal } from '../../../src/renderer/components/features/settings
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useCronStore } from '../../../src/renderer/stores/cronStore';
 import { IPC_DOMAINS } from '../../../src/shared/ipc';
+import * as projectClient from '../../../src/renderer/services/projectClient';
 import { DomainInvokeError, ipcService } from '../../../src/renderer/services/ipcService';
 
 function makeJob(overrides: Partial<CronJobDefinition>): CronJobDefinition {
@@ -54,6 +55,40 @@ afterEach(() => {
 });
 
 describe('CronJobDetail', () => {
+  it.each(['active', 'archived', 'deleted', 'loading', 'failed'] as const)(
+    'shows the archive project without exposing its identifier (%s)', async (status) => {
+      useAppStore.setState({ language: 'en' });
+      const projectId = 'private-project-id';
+      const list = vi.spyOn(projectClient, 'listProjects');
+      const base = makeJob({});
+      if (base.action.type !== 'agent') throw new Error('Expected agent action');
+      if (status === 'loading') list.mockReturnValue(new Promise(() => {}));
+      else if (status === 'failed') list.mockRejectedValue(new Error('list failed'));
+      else list.mockResolvedValue(status === 'deleted' ? [] : [
+        { id: projectId, name: 'Paper Exhibition', status, createdAt: 1, updatedAt: 1 },
+      ]);
+      try {
+        const { rerender } = render(<CronJobDetail job={base} />);
+        expect(screen.queryByText('Archive output to')).toBeNull();
+        rerender(<CronJobDetail job={{ ...base, action: { ...base.action, libraryProjectId: projectId } }} />);
+        const expected = {
+          active: 'Paper Exhibition',
+          archived: 'Paper Exhibition (archived)',
+          deleted: 'The original project could not be found. You can choose another in Edit.',
+          loading: 'The project you picked (name unavailable)',
+          failed: 'The project you picked (name unavailable)',
+        };
+        expect(await screen.findByText(expected[status])).toBeTruthy();
+        expect(screen.getByText('Archive output to')).toBeTruthy();
+        expect(screen.queryByText(projectId)).toBeNull();
+        expect(list).toHaveBeenCalledWith(true);
+      } finally {
+        list.mockRestore();
+        useAppStore.setState({ language: 'zh' });
+      }
+    },
+  );
+
   it('selects the new failed cloud run after saving settings and triggering again', async () => {
     const job = makeJob({ runsOn: 'cloud' });
     const previous = {
