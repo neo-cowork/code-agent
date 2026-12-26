@@ -52,6 +52,8 @@ function world(opts: Options) {
     approval('perm-oldname', 'sess-oldname'), approval('perm-twin', 'sess-twin'),
   ];
   const calls: Call[] = [];
+  const triggers: string[] = [];
+  let selectedJobId: string | undefined;
   let snapshots = 0;
   let lag = 0;
   let failedOnce = false;
@@ -85,15 +87,24 @@ function world(opts: Options) {
       if (create === 'fail') emit('createJob', { success: false, error: { code: 'CRON_CREATE_FAILED' } });
       if (create === 'double') { emit('createJob', addJob('job-new')); emit('createJob', addJob('job-new2')); }
     }
+    if (label.includes('cron-job-row')) {
+      const id = /\[data-job-id="([^"]+)"\]/.exec(label)?.[1];
+      // 没有限定 ID 时，.first() 会选中最前面的同名旧任务。
+      const row = jobs.find((job) => id === undefined ? job.name === GOAL : job.id === id);
+      if (!row) throw new Error(`找不到任务行 ${label}`);
+      selectedJobId = String(row.id);
+    }
     if (label.includes('手动触发')) {
-      execs.push({ id: 'run-cur', job_id: 'job-new', session_id: 'sess-cur', status: 'running', started_at: T0 + 2_000 });
+      if (!selectedJobId) throw new Error('手动触发前未选中任务行');
+      triggers.push(selectedJobId);
+      execs.push({ id: 'run-cur', job_id: selectedJobId, session_id: 'sess-cur', status: 'running', started_at: T0 + 2_000 });
       approvals.push(approval('perm-cur', 'sess-cur'));
       if (opts.extraFresh) {
-        execs.push({ id: 'run-dup', job_id: 'job-new', session_id: 'sess-dup', status: 'running', started_at: T0 + 2_100 });
+        execs.push({ id: 'run-dup', job_id: selectedJobId, session_id: 'sess-dup', status: 'running', started_at: T0 + 2_100 });
         approvals.push(approval('perm-dup', 'sess-dup'));
       }
       if (opts.foreignTriggerFirst) emit('triggerJob', { success: true, data: { id: 'run-twin', jobId: 'job-twin', status: 'running' } });
-      if (opts.triggerResponds || opts.foreignTriggerFirst) emit('triggerJob', { success: true, data: { id: 'run-cur', jobId: 'job-new', status: 'running' } });
+      if (opts.triggerResponds || opts.foreignTriggerFirst) emit('triggerJob', { success: true, data: { id: 'run-cur', jobId: selectedJobId, status: 'running' } });
     }
   };
   const locator = (path: string[]): unknown => new Proxy({}, {
@@ -107,6 +118,7 @@ function world(opts: Options) {
         };
       }
       if (prop === 'innerText') return async () => '2027/1/4 09:00';
+      if (prop === 'locator') return (selector: string) => locator([...path, selector]);
       if (prop === 'click') return async () => onClick(path.join(' > '));
       return (...args: unknown[]) => locator([...path, `${String(prop)}(${JSON.stringify(args)})`]);
     },
@@ -165,10 +177,10 @@ function world(opts: Options) {
   const writes = () => calls.map((c) => `${c.path} ${JSON.stringify(c.body)}`);
   const trace = (name: string) => {
     if (!process.env.F15_SCOPE_TRACE) return;
-    process.stdout.write(`\n[F15 trace] ${name}\n  calls: ${JSON.stringify(writes(), null, 0)}\n  notes: ${
+    process.stdout.write(`\n[F15 trace] ${name}\n  triggers: ${JSON.stringify(triggers)}\n  calls: ${JSON.stringify(writes(), null, 0)}\n  notes: ${
       JSON.stringify(note.mock.calls.map((c) => c[0]))}\n  jobs left: ${jobs.map((j) => j.id).join(',')}\n`);
   };
-  return { env, note, calls, jobs, writes, trace, fetchRecorder, listeners };
+  return { env, note, calls, triggers, jobs, writes, trace, fetchRecorder, listeners };
 }
 
 const step = (env: AttemptEnv, n: number) => f15.steps[n].run(env);
@@ -195,10 +207,11 @@ describe('F15 only approves and cleans up IDs proven to belong to this attempt',
   });
 
   it('normal approval: only this run of this job is allowed and only the created job is deleted, once', async () => {
-    const { env, calls, jobs, writes, trace, listeners } = start({ priorRound: true });
+    const { env, calls, triggers, jobs, writes, trace, listeners } = start({ priorRound: true });
     await step(env, 1);
     expect(env.scratch.createdJobId).toBe('job-new');
     await step(env, 2);
+    expect(triggers).toEqual(['job-new']);
     expect(env.scratch.priorExecutionIds).toEqual(['run-prev']);
     await step(env, 3);
     await cleanup(env);
@@ -216,6 +229,22 @@ describe('F15 only approves and cleans up IDs proven to belong to this attempt',
     expect(jobs.map((j) => j.id)).toEqual(['job-old', 'job-twin', 'job-other']);
     expect(env.scratch.executionId).toBe('run-cur');
     expect(listeners.size).toBe(0);
+  });
+
+  it('uses the triggerJob execution id even when the same job has an older running approval first', async () => {
+    const { env, calls, triggers, trace } = start({ priorRound: true, triggerResponds: true });
+    await step(env, 1);
+    await step(env, 2);
+    expect(triggers).toEqual(['job-new']);
+    expect(env.scratch.executionId).toBe('run-cur');
+    try {
+      await step(env, 3);
+    } finally {
+      // 误批旧轮会让本轮超时，仍要报告两条请求各自的实际次数。
+      trace('trigger response pins run-cur ahead of run-prev approval');
+      expect.soft(permissionCalls(calls, 'perm-prev'), 'perm-prev').toBe(0);
+      expect.soft(permissionCalls(calls, 'perm-cur'), 'perm-cur').toBe(1);
+    }
   });
 
   it('pins the execution id from the triggerJob response even when another fresh run appears', async () => {
@@ -282,7 +311,7 @@ describe('F15 only approves and cleans up IDs proven to belong to this attempt',
   it.each<[string, Create]>([['rejected create', 'fail'], ['no create response', 'none'], ['two create successes', 'double']])(
     'creation not proven (%s): step stops and cleanup writes nothing',
     async (name, create) => {
-      const { env, note, calls, writes, trace } = start({ create });
+      const { env, note, calls, triggers, writes, trace } = start({ create });
       await expect(step(env, 1)).rejects.toThrow('本轮没有确证由自己创建的任务 id');
       await expect(step(env, 2)).rejects.toThrow('本轮没有确证由自己创建的任务 id');
       await expect(step(env, 3)).rejects.toThrow('本轮没有确证由自己创建的任务 id');
@@ -290,6 +319,7 @@ describe('F15 only approves and cleans up IDs proven to belong to this attempt',
       await cleanup(env);
       trace(`creation not proven: ${name}`);
       expect(env.scratch.createdJobId).toBeUndefined();
+      expect(triggers).toEqual([]);
       expect(calls).toEqual([]);
       expect(writes()).toEqual([]);
       expect(note).toHaveBeenCalledWith('收尾：本轮没有确证由自己创建的任务 id，不删除任何任务');
