@@ -1249,3 +1249,35 @@ it('switches right panel to a historical Team A run when clicking its LaunchRequ
   expect(within(panel).queryByTestId('agents-panel-row-' + memberA)).toBeNull();
   expect(within(panel).queryByTestId('team-return-latest')).toBeNull();
 });
+
+it.each(['zh', 'en'] as const)('shows the new assignment to its member and only a receipt to the one still waiting in %s', async language => {
+  const [appendix, final] = [id(3), id(4)];
+  const words = language === 'zh'
+    ? { duty: '新分工：只交附表', received: '已收到调整，尚未执行', assign: '分派了新分工：只交附表', revise: '通知了范围调整' }
+    : { duty: 'New assignment: 只交附表', received: 'Revision received, work has not started yet', assign: 'a new assignment: 只交附表', revise: 'about the revised scope' };
+  append(1, { taskId: appendix, audience: [appendix], revision: 1, assignment: '只交附表' });
+  append(2, { kind: 'revise', taskId: final, audience: [final], revision: 1 });
+  append(3, { taskId: appendix, audience: [appendix] });
+  checkpoint('a', { provider: 'xiaomi', model: 'mimo-v2.6-pro' }, [3], 3, [], { 3: '附表整理', 4: '终稿整理' });
+  const { state_json } = db.prepare('SELECT state_json FROM durable_run_checkpoints').get() as { state_json: string };
+  const state = JSON.parse(state_json);
+  for (const node of state.taskGraph) if ([appendix, final].includes(node.id)) node.revision = 1;
+  db.prepare('UPDATE durable_run_checkpoints SET state_json=?').run(JSON.stringify({ ...state, revisions: ['redirect'] }));
+  useAppStore.setState({ language });
+  render(<><SessionAgentsPanel /><MemberConversationView sessionId="a" /></>);
+  await waitLogsCount(3);
+
+  expect((await screen.findByTestId('team-member-assignment-' + appendix)).textContent).toBe(words.duty);
+  expect(screen.getByTestId('team-member-received-' + final).textContent).toBe(words.received);
+  expect(screen.queryByTestId('team-member-received-' + appendix)).toBeNull();
+  expect(screen.queryByTestId('team-member-assignment-' + final)).toBeNull();
+
+  openTab('logs');
+  const entry = (seq: number) => document.querySelector(`li[data-seq="${seq}"]`)?.textContent;
+  expect(entry(1)).toContain(words.assign);
+  expect(entry(2)).toContain(words.revise);
+  expect(entry(2)).not.toContain('只交附表');
+
+  act(() => useMemberViewStore.setState({ viewingMemberId: appendix }));
+  expect((await screen.findByTestId('member-new-assignment')).textContent).toBe(words.duty);
+});

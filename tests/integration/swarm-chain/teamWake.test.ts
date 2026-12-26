@@ -292,26 +292,30 @@ it('keeps the tool limits of the launching run when a waiting member resumes aft
 });
 
 it.each([
-  { waitFor: 'assignment' as const, revised: false }, { waitFor: 'handoff' as const, revised: false },
-  { waitFor: 'assignment' as const, revised: true },
-])('resumes a restarted $waitFor wait only if the lead already revised it ($revised)', async ({ waitFor, revised }) => {
+  { waitFor: 'assignment' as const, revision: 'none' }, { waitFor: 'handoff' as const, revision: 'none' },
+  { waitFor: 'assignment' as const, revision: 'received' }, { waitFor: 'handoff' as const, revision: 'received' },
+  { waitFor: 'assignment' as const, revision: 'named' }, { waitFor: 'handoff' as const, revision: 'named' },
+])('resumes a restarted $waitFor wait only if a revision already named the member ($revision)', async ({ waitFor, revision }) => {
+  const named = revision === 'named';
   const { scope, id, read } = fixture('lead-wait');
   const task = { id: id(0), role: 'explore', task: request, tools: ['Read'], waitFor };
   const other = { ...task, id: id(1), waitFor: 'handoff' as const, dependsOn: [task.id] };
   const team = await new AgentTeamDurableRuntime(kernel, registry).start({
-    parentRunId, logicalOperationId: 'lead-wait', scope, tasks: revised ? [task] : [task, other], sideEffect: false, model,
+    parentRunId, logicalOperationId: 'lead-wait', scope, tasks: named ? [task] : [task, other], sideEffect: false, model,
     resume: { cwd: workspace, workspace, currentToolCallId: 'lead-wait' },
   });
   const approval = stableAgentTeamApprovalId(scope.runId);
   await team.markApprovalWaiting(approval);
   await team.resolveApproval(approval, 'approved');
-  if (revised) await team.revise?.('revision', '只交附表');
+  if (revision !== 'none') await team.revise?.('revision', '只交附表', named ? [task.id] : []);
   db.close();
   notificationService.clearRecentNotifications(); // The first process could still reach its lead.
   const { dispatcher, recover } = restart(scope);
   const execute = vi.spyOn(getSubagentExecutor() as SubagentExecutorPort, 'execute').mockResolvedValue(result());
-  const outcome = (await dispatcher.dispatch(await recover()))[0];
-  if (revised) {
+  const plans = await recover();
+  const outcome = (await dispatcher.dispatch(plans))[0];
+  if (named) {
+    await dispatcher.dispatch(plans);
     expect(outcome).toMatchObject({ status: 'recovered' });
     await vi.waitFor(async () => expect((await repository.get(scope.runId))?.status).toBe('completed'));
     expect(execute).toHaveBeenCalledTimes(1);
@@ -537,7 +541,7 @@ it('does not report a revised scope as received by a member whose engine cannot 
     { role: 'plan', task: 'review', dependsOn: ['explore-0'], waitFor: 'handoff' },
   ]);
   await vi.waitFor(async () => expect((await read()).stall).toBeDefined());
-  await redirect();
+  await redirect([id(0), id(1, 'plan')]);
   expect((await run).success).toBe(true);
   expect(drained).toEqual([id(0) + ' 只交附表']);
   expect((await read()).members).toMatchObject([
@@ -546,13 +550,16 @@ it('does not report a revised scope as received by a member whose engine cannot 
   expect((await repository.getLatest(scope.runId))?.state).toMatchObject({ mailbox: { pending: [] } });
 });
 
-async function redirect() {
+/** The composer sends the picked members as structured ids. The text never decides who works. */
+async function redirect(targetAgentIds?: string[], messageId = 'revision-1', text = '只交附表') {
   const runtime = new ConversationRuntime({
     sessionId, runId: parentRunId, messages: [], control: new ControlState(), turn: new TurnState(),
     onEvent() {},
   } as never);
   runtime.setModules({} as never, {} as never, {} as never, {} as never);
-  await runtime.steer('只交附表', 'revision-1', undefined, { workbench: { runtimeInputMode: 'redirect' } });
+  await runtime.steer(text, messageId, undefined, { workbench: {
+    runtimeInputMode: 'redirect', ...(targetAgentIds ? { routingMode: 'direct' as const, targetAgentIds } : {}),
+  } });
 }
 
 it.each([
@@ -584,8 +591,8 @@ it.each([
   await teams.reviseTeam('another-session', parentRunId, 'wrong-session', 'not for here');
   await teams.reviseTeam(sessionId, 'another-run', 'wrong-run', 'not for here');
   expect((await read()).posts).toEqual([]);
-  await redirect();
-  await redirect();
+  await redirect([id(0)]);
+  await redirect([id(0)]);
   await vi.waitFor(() => expect(calls).toEqual([id(0)]));
   const page = await read();
   expect(page.members).toMatchObject([
@@ -593,6 +600,7 @@ it.each([
     { received: 3, applied: 0, revision: 1, status: 'prepared' },
   ]);
   expect(page.posts.filter(p => p.revision === 1).map(p => p.audience)).toEqual([[id(0)], [id(1)]]);
+  expect(page.posts.filter(p => p.revision === 1).map(p => [p.kind, p.assignment])).toEqual([['assign', '只交附表'], ['revise', undefined]]);
   expect(JSON.stringify(page)).not.toContain('private-note');
   next.resolve();
   await vi.waitFor(async () => expect((await read()).members?.[0]).toMatchObject({ applied: 2, status: 'completed' }));
@@ -657,11 +665,18 @@ it('separates pending approval from one team stall and clears it on progress', a
   expect((await read()).stall).toEqual(stall);
   expect((await read()).through).toBe(0);
   expect(notificationService.getRecentNotifications()).toMatchObject([{
-    sessionId, title: '团队在等你重新分工', body: '请在主对话中调整任务范围，让主理人向编程员 1派工，主理人向调研员 2派工。',
+    sessionId, title: '团队在等你重新分工', body: '请在主对话中用 @ 选中接手的成员并写明任务范围，让主理人向编程员 1派工，主理人向调研员 2派工。',
   }]);
   expect(getSpawnGuard().getReservedCount(scope)).toBe(0);
   expect(calls).toEqual([]);
+  // Nobody was named, so the same stall stands and nobody is reminded twice.
   await redirect();
+  expect((await read()).members).toMatchObject([{ status: 'prepared', revision: 1 }, { status: 'prepared', revision: 1 }]);
+  expect((await read()).stall).toEqual(stall);
+  expect(getSpawnGuard().getReservedCount(scope)).toBe(0);
+  expect(calls).toEqual([]);
+  expect(retract).not.toHaveBeenCalled();
+  await redirect([id(0, 'coder'), id(1)], 'revision-2');
   await run;
   expect((await read()).stall).toBeUndefined();
   expect(retract).toHaveBeenCalledTimes(1);
@@ -712,7 +727,7 @@ it('keeps an uncertain external write for human review without starting a model'
   const approval = stableAgentTeamApprovalId(scope.runId);
   await team.markApprovalWaiting(approval);
   await team.resolveApproval(approval, 'approved');
-  await team.revise?.('revision', 'revised');
+  await team.revise?.('revision', 'revised', [task.id]);
   await team.markNodeDispatched(task);
   db.close();
   open('new-owner');
@@ -756,7 +771,7 @@ it.each(['assignment', 'handoff'])('reports both blockers once with %s first', a
   expect(inference).not.toHaveBeenCalled();
   const notices = notificationService.getRecentNotifications();
   expect(notices).toHaveLength(1);
-  await redirect();
+  await redirect([id(0), id(1)]);
   await run;
   expect(retract).toHaveBeenCalledTimes(1);
   expect(notificationService.getRecentNotifications()).toHaveLength(1);
@@ -816,7 +831,7 @@ it('skips the observer in a parked roster and never calls a model after Stop', a
   ]);
   await vi.waitFor(async () => expect((await read()).stallBlockers).toHaveLength(2));
   expect(notificationService.getRecentNotifications()).toMatchObject([{
-    body: '请在主对话中调整任务范围，让主理人向审阅员 1（Review）派工，主理人向审阅员 2（Appendix）交接。',
+    body: '请在主对话中用 @ 选中接手的成员并写明任务范围，让主理人向审阅员 1（Review）派工，主理人向审阅员 2（Appendix）交接。',
   }]);
   expect(inference).not.toHaveBeenCalled();
   expect(await handlers.get('swarm:cancel-run')?.({}, scope)).toBe(true);
@@ -824,4 +839,181 @@ it('skips the observer in a parked roster and never calls a model after Stop', a
   expect(retract).toHaveBeenCalledTimes(1);
   expect((await read()).stallBlockers).toBeUndefined();
   expect(inference).not.toHaveBeenCalled();
+});
+
+/** The roster of the failed real run: one member works at once, two wait for the lead in different ways. */
+async function roster(key: string) {
+  const { spawn, scope, id, read, send } = fixture(key);
+  vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'legacy');
+  const tasks = ['check-data', 'review-data', 'watch-only', 'make-appendix', 'make-final'];
+  const [appendix, final] = [id(3, 'reviewer'), id(4)];
+  const busy = deferred();
+  const requests: string[] = [];
+  vi.spyOn(ModelRouter.prototype, 'inference').mockImplementation(async messages => {
+    const request = JSON.stringify(messages);
+    requests.push(request);
+    if (request.includes('make-appendix')) await busy.promise;
+    return { type: 'text', content: result().output };
+  });
+  const run = spawn([
+    { role: 'explore', name: '核对数据', task: tasks[0] },
+    { role: 'reviewer', name: '独立复核', task: tasks[1], waitFor: 'handoff', dependsOn: ['explore-0'] },
+    { role: 'plan', name: '旁观记录', task: tasks[2], waitFor: 'observe' },
+    { role: 'reviewer', name: '附表整理', task: tasks[3], waitFor: 'assignment' },
+    { role: 'explore', name: '终稿整理', task: tasks[4], waitFor: 'handoff' },
+  ]);
+  await vi.waitFor(async () => expect((await read()).stallBlockers).toHaveLength(2), { timeout: 10_000 });
+  const modelCalls = () => Object.fromEntries(tasks.map(task => [task, requests.filter(r => r.includes(task)).length]));
+  const member = async (memberId: string) => (await read()).members?.find(m => m.memberId === memberId);
+  const reserved = () => getSpawnGuard().getReservedCount(scope);
+  expect(modelCalls()).toEqual({ 'check-data': 1, 'review-data': 1, 'watch-only': 0, 'make-appendix': 0, 'make-final': 0 });
+  expect(reserved()).toBe(0);
+  return { scope, read, send, run, busy, requests, modelCalls, member, reserved, appendix, final };
+}
+
+it('starts only the member the redirect names and leaves the final copy waiting', async () => {
+  const { scope, read, run, busy, modelCalls, member, reserved, appendix, final } = await roster('named');
+  await redirect([appendix]);
+  await vi.waitFor(() => expect(modelCalls()).toMatchObject({ 'make-appendix': 1 }), { timeout: 10_000 });
+  expect(await member(appendix)).toMatchObject({ status: 'dispatched', revision: 1 });
+  expect(await member(final)).toMatchObject({ status: 'prepared', revision: 1, applied: 0, assignable: true });
+  expect(reserved()).toBe(1);
+  const revised = (await read()).posts.filter(p => p.revision === 1);
+  expect(revised.map(p => [p.kind, p.audience, p.assignment])).toEqual([
+    ['assign', [appendix], '只交附表'], ['revise', [final], undefined],
+  ]);
+  busy.resolve();
+  await vi.waitFor(async () => expect((await member(appendix))?.status).toBe('completed'), { timeout: 10_000 });
+  // The team now waits for a decision about the final copy only.
+  await vi.waitFor(async () => expect((await read()).stallBlockers).toEqual([{ taskId: final, owner: parentRunId, blocker: 'handoff' }]));
+  expect(modelCalls()).toMatchObject({ 'make-appendix': 1, 'make-final': 0 });
+  expect(reserved()).toBe(0);
+  const timeline = useSwarmStore.getState().eventLog.filter(e => e.agentId === final).map(e => e.summary);
+  expect(timeline).toContain('已收到调整，尚未执行');
+  expect(timeline).not.toContain('已按新范围开始处理');
+  await handlers.get('swarm:cancel-run')?.({}, scope);
+  await run;
+  expect(modelCalls()).toMatchObject({ 'make-final': 0 });
+});
+
+it('hands the final copy a new assignment later and runs it once', async () => {
+  const { read, run, busy, requests, modelCalls, member, appendix, final } = await roster('named-later');
+  busy.resolve();
+  await redirect([appendix]);
+  await vi.waitFor(async () => expect((await member(appendix))?.status).toBe('completed'), { timeout: 10_000 });
+  expect(modelCalls()).toMatchObject({ 'make-final': 0 });
+  await redirect([final], 'revision-2', '协助整理附表');
+  await redirect([final], 'revision-2', '协助整理附表');
+  await run;
+  expect(modelCalls()).toMatchObject({ 'make-appendix': 1, 'make-final': 1 });
+  expect(requests.find(r => r.includes('make-final'))).toContain('协助整理附表');
+  const page = await read();
+  expect(page.posts.filter(p => p.revision === 2).map(p => [p.kind, p.audience, p.assignment]))
+    .toEqual([['assign', [final], '协助整理附表']]);
+  expect(await member(final)).toMatchObject({ status: 'completed', revision: 2 });
+});
+
+it.each([
+  { pick: 'nobody', text: '只交附表' }, { pick: 'nobody', text: '@终稿整理 只交附表，附表整理马上开始' },
+  { pick: 'an observer', text: '只交附表' }, { pick: 'a member of another run', text: '只交附表' },
+  { pick: 'a member of another session', text: '只交附表' }, { pick: 'a finished member', text: '只交附表' },
+])('starts nobody when a redirect picks $pick ($text)', async ({ pick, text }) => {
+  const { scope, read, run, modelCalls, member, reserved, appendix, final } = await roster('unnamed-' + pick);
+  const elsewhere = (patch: Partial<SwarmRunScope>) => createScopedSwarmAgentId({ ...scope, ...patch }, 'agent_reviewer_3');
+  const picked: Record<string, string[] | undefined> = {
+    nobody: undefined, 'an observer': [createScopedSwarmAgentId(scope, 'agent_plan_2')],
+    'a member of another run': [elsewhere({ runId: 'team_other', treeId: 'team_other' })],
+    'a member of another session': [elsewhere({ sessionId: 'other' })],
+    'a finished member': [createScopedSwarmAgentId(scope, 'agent_explore_0')],
+  };
+  const before = modelCalls();
+  const { stallBlockers } = await read();
+  const retract = vi.spyOn(notificationService, 'retractNeedsInput');
+  await redirect(picked[pick], 'revision-1', text);
+  await redirect(picked[pick], 'revision-2', text);
+  for (const memberId of [appendix, final]) {
+    expect(await member(memberId)).toMatchObject({ status: 'prepared', revision: 2, applied: 0, assignable: true });
+  }
+  expect((await read()).stallBlockers).toEqual(stallBlockers);
+  expect((await read()).posts.filter(p => p.revision).map(p => p.kind)).toEqual(['revise', 'revise', 'revise', 'revise']);
+  expect(notificationService.getRecentNotifications()).toHaveLength(1);
+  expect(retract).not.toHaveBeenCalled();
+  expect(modelCalls()).toEqual(before);
+  expect(reserved()).toBe(0);
+  await handlers.get('swarm:cancel-run')?.({}, scope);
+  await run;
+  expect(modelCalls()).toEqual(before);
+});
+
+it('makes no exception for a team with a single waiting member', async () => {
+  const { spawn, scope, id, read } = fixture('single');
+  const execute = vi.spyOn(getSubagentExecutor() as SubagentExecutorPort, 'execute').mockResolvedValue(result());
+  const run = spawn([{ role: 'explore', task: request, waitFor: 'assignment' }]);
+  await vi.waitFor(async () => expect((await read()).stall).toBeDefined());
+  await redirect();
+  expect((await read()).stall).toMatchObject({ taskId: id(0) });
+  expect(execute).not.toHaveBeenCalled();
+  expect(getSpawnGuard().getReservedCount(scope)).toBe(0);
+  await redirect([id(0)], 'revision-2');
+  await run;
+  expect(execute).toHaveBeenCalledTimes(1);
+});
+
+it('lets a redirect name a member who was waiting for private input', async () => {
+  const { spawn, id, read } = fixture('named-input');
+  const execute = vi.spyOn(getSubagentExecutor() as SubagentExecutorPort, 'execute').mockResolvedValue(result());
+  const run = spawn([{ role: 'explore', task: request, waitFor: 'input' }]);
+  await vi.waitFor(async () => expect((await read()).waiting).toBe('input'));
+  await redirect();
+  expect((await read()).waiting).toBe('input');
+  expect(execute).not.toHaveBeenCalled();
+  await redirect([id(0)], 'revision-2');
+  await run;
+  expect(execute).toHaveBeenCalledTimes(1);
+});
+
+it('resumes only the named member after a crash and leaves one that merely received the revision', async () => {
+  const { scope, id, read } = fixture('named-crash');
+  const appendix = { id: id(0), role: 'explore', task: request, tools: ['Read'], waitFor: 'assignment' as const };
+  const final = { ...appendix, id: id(1), waitFor: 'handoff' as const };
+  const team = await new AgentTeamDurableRuntime(kernel, registry).start({
+    parentRunId, logicalOperationId: 'named-crash', scope, tasks: [appendix, final], sideEffect: false, model,
+    resume: { cwd: workspace, workspace, currentToolCallId: 'named-crash' },
+  });
+  const approval = stableAgentTeamApprovalId(scope.runId);
+  await team.markApprovalWaiting(approval);
+  await team.resolveApproval(approval, 'approved');
+  await team.revise?.('revision', '只交附表', [appendix.id]);
+  await expect(team.markNodeDispatched(final)).rejects.toThrow('TEAM_INPUT_REQUIRED');
+  db.close();
+  notificationService.clearRecentNotifications();
+  const { dispatcher, recover } = restart(scope);
+  const execute = vi.spyOn(getSubagentExecutor() as SubagentExecutorPort, 'execute').mockResolvedValue(result());
+  const plans = await recover();
+  expect((await dispatcher.dispatch(plans))[0]).toMatchObject({ status: 'recovered' });
+  await dispatcher.dispatch(plans);
+  await vi.waitFor(async () => expect((await repository.get(scope.runId))?.status).toBe('waiting'));
+  expect(execute.mock.calls.map(([input]) => input.context.agentId)).toEqual([appendix.id]);
+  expect((await read()).members).toMatchObject([{ status: 'completed' }, { status: 'prepared', revision: 1, applied: 0 }]);
+  expect(notificationService.getRecentNotifications()).toHaveLength(0);
+  await dispatcher.shutdown();
+});
+
+it('makes no further model call after Stop and keeps private notes out of the public record', async () => {
+  const { scope, read, send, run, busy, modelCalls, member, appendix, final } = await roster('named-stop');
+  expect(await send(final, 'private-note')).toMatchObject({ delivered: true });
+  await redirect([appendix]);
+  await vi.waitFor(() => expect(modelCalls()).toMatchObject({ 'make-appendix': 1 }), { timeout: 10_000 });
+  expect(await handlers.get('swarm:cancel-run')?.({}, scope)).toBe(true);
+  busy.resolve();
+  await run;
+  const stopped = modelCalls();
+  expect(stopped).toMatchObject({ 'make-appendix': 1, 'make-final': 0 });
+  await redirect([final], 'revision-2');
+  expect((await send(final, 'too late')).delivered).toBe(false);
+  expect(modelCalls()).toEqual(stopped);
+  expect(await member(final)).toMatchObject({ status: 'cancelled', revision: 1 });
+  const page = JSON.stringify(await read());
+  expect(page).toContain('只交附表');
+  expect(page).not.toContain('private-note');
 });

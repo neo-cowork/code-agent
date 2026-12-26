@@ -34,6 +34,7 @@ function kindBadgeTone(kind: TeamPost['kind']): string {
       return 'border-badge-danger bg-badge-danger text-badge-danger';
     case 'assign':
       return 'border-badge-info bg-badge-info text-badge-info';
+    case 'revise':
     case 'cancel':
       return 'border-zinc-700 bg-zinc-800/70 text-zinc-400';
   }
@@ -67,7 +68,12 @@ export function TeamHistory({ record, progress }: { record: RecordView; progress
     const targetsLabel = post.audience.map(memberLabel).join(', ');
     const taskLabel = titles.get(post.taskId) ?? c.task;
     switch (post.kind) {
+      case 'revise':
+        return interpolate(c.events.revise, { sender: senderLabel, targets: targetsLabel || c.member });
       case 'assign':
+        if (post.assignment) return interpolate(c.events.reassign, {
+          sender: senderLabel, targets: targetsLabel || c.member, assignment: post.assignment,
+        });
         return targetsLabel
           ? interpolate(c.events.assign, { sender: senderLabel, targets: targetsLabel, task: taskLabel })
           : interpolate(c.events.assignHost, { sender: senderLabel, task: taskLabel });

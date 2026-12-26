@@ -95,14 +95,18 @@ export class ParallelAgentCoordinatorRegistry {
     return coordinator;
   }
 
-  async reviseTeam(sessionId: string, parentRunId: string, id: string, body: string): Promise<void> {
-    const candidates = [...this.coordinators.values()].filter(c => {
+  /** Assignees are the member ids the user picked. The Team checks them against its approved roster. */
+  async reviseTeam(sessionId: string, parentRunId: string, id: string, body: string,
+    assignees: readonly string[] = []): Promise<void> {
+    const executing = [...this.coordinators.values()].filter(c => {
       const scope = c.getScope();
       return scope?.sessionId === sessionId && scope.parentNativeRunId === parentRunId && c.isExecuting();
     });
+    const candidates = executing.length > 1
+      ? executing.filter(c => assignees.some(member => c.getTaskDefinition(member))) : executing;
     if (candidates.length !== 1) return;
     try {
-      await candidates[0].reviseScope(id, body);
+      await candidates[0].reviseScope(id, body, { assignees });
     } catch (error) {
       // The conversation has already accepted the steer. A failed child commit has no receipt.
       createLogger('TeamSteer').warn('Team revision was not delivered', { error: String(error) });

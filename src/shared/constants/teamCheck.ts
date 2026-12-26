@@ -12,4 +12,7 @@ export const TEAM_NOTICE_ARCHIVED = 'TEAM_NOTICE_ARCHIVED';
 export const TEAM_NOTICE_UNSAVED = 'TEAM_NOTICE_UNSAVED';
 export type TeamUnsavedCode = typeof TEAM_BRIEF_UNSAVED | typeof TEAM_NOTICE_ARCHIVED | typeof TEAM_NOTICE_UNSAVED;
 
+/** Longest new assignment text kept in the public team record. */
+export const TEAM_ASSIGNMENT_TEXT_LIMIT = 500;
+
 export const TEAM_SOURCE_FOLDER_REQUIRED = 'TEAM_SOURCE_FOLDER_REQUIRED';

@@ -14,7 +14,8 @@ import type { AgentRow, AgentRowWorktreeInfo } from '../../utils/agentRows';
 import type { useAgentRowStallLevels } from '../../hooks/useAgentRowStallLevels';
 import { taskTeamScope, type usePanelRecord } from '../../hooks/useTeamRecord';
 import { summarizeTeamModels } from '../../utils/teamMemberModel';
-import type { teamProgress } from '../../utils/teamProgress';
+import { currentAssignment, hasUnstartedRevision, type teamProgress } from '../../utils/teamProgress';
+import { teamWakeCopy } from '@shared/i18n/teamWake';
 import { RoleInitialAvatar } from '../features/expert/RoleInitialAvatar';
 import { Badge } from '../primitives/Badge';
 import { Button } from '../primitives/Button';
@@ -466,6 +467,7 @@ export const SessionTeamRecordView: React.FC<SessionTeamRecordViewProps> = ({
           : interpolatePlural(copy.submittedCount, submittedTasks.length);
     const last = progress.last.get(row.key);
     const isExpanded = Boolean(expandedPreviews[row.key]);
+    const assignment = currentAssignment(record?.posts, row.key);
 
     return (
       <div
@@ -551,6 +553,17 @@ export const SessionTeamRecordView: React.FC<SessionTeamRecordViewProps> = ({
             </button>
           )}
         </div>
+
+        {assignment && (
+          <div data-testid={`team-member-assignment-${row.key}`} className="mt-1.5 line-clamp-3 text-[11px] text-zinc-200">
+            {interpolate(copy.newDuty, { assignment })}
+          </div>
+        )}
+        {hasUnstartedRevision(record?.progress.members, row.key) && (
+          <div data-testid={`team-member-received-${row.key}`} className="mt-1.5 text-[11px] text-badge-warning">
+            {teamWakeCopy[language].received}
+          </div>
+        )}
 
         {perRowModel && (
           <div data-testid={`agents-panel-model-${row.key}`} className="mt-1.5 text-[10px] text-zinc-400">

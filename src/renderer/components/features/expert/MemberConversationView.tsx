@@ -28,7 +28,8 @@ import { delegatedTaskGoal } from '../../../utils/delegatedTaskGoal';
 import { toolScreenshotDisplayName } from '../../../utils/toolScreenshotLabel';
 import { useI18n, type Language } from '../../../hooks/useI18n';
 import { agentNodeLabel, agentRoleLabel, backgroundTaskLabel } from '../../../utils/agentRoleLabel';
-import { teamProgress } from '../../../utils/teamProgress';
+import { currentAssignment, hasUnstartedRevision, teamProgress } from '../../../utils/teamProgress';
+import { teamWakeCopy } from '@shared/i18n/teamWake';
 import { agentOutputAfterFailure, backgroundTaskFailureCopy } from '../../../utils/agentFailureCopy';
 import { isStandaloneSpawnTrace } from '../../../utils/agentNodeLifecycle';
 import { humanizeToolStep } from '../../../utils/humanizeToolStep';
@@ -611,6 +612,7 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
   const displayName = member.displayName.trim() === roleId ? roleLabel : member.displayName;
   const entry = record?.progress.members?.find(item => item.memberId === member.key);
   const explicitName = entry?.explicitName?.trim();
+  const assignment = currentAssignment(record?.posts, member.key);
   // A one-off member keeps the name clicked on the panel. The role behind it is not a second name.
   const oneOffName = entry?.divisionDuty && teamProgress([], '', [], t, record?.progress.members).fullNames.get(member.key);
   const title = oneOffName || explicitName || member.displayProfession || displayName;
@@ -646,6 +648,8 @@ export const MemberConversationView: React.FC<{ sessionId: string | null }> = ({
       <div className="mx-auto max-w-3xl space-y-4 py-4 text-sm">
         {team && <section className="text-xs leading-6 text-zinc-300">
           <p>{t.expert.teamRecord.duty} · {title}</p>
+          {assignment && <p data-testid="member-new-assignment">{interpolate(t.expert.teamRecord.newDuty, { assignment })}</p>}
+          {hasUnstartedRevision(record?.progress.members, member.key) && <p>{teamWakeCopy[language].received}</p>}
           {member.record && <p>{t.expert.teamRecord.activity} · {t.expert.teamRecord.states[member.record.status]}</p>}
           <p>{t.expert.teamRecord.last} · {last ? t.expert.teamRecord.kinds[last.kind] + ' · ' + last.seq : t.expert.teamRecord.none}</p>
           {record && <p>{teamMemberModelText(record.models, member.key, member.record?.status, t, language, providerNames)}</p>}

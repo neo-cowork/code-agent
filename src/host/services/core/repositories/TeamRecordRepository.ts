@@ -54,12 +54,6 @@ export class TeamRecordRepository {
   }
 
   private append(scope: string, state: AgentTeamCheckpointState, command: TeamHandoff, recordedAt: number): void {
-    if (command.kind === 'revise') {
-      for (const taskId of command.audience) {
-        this.append(scope, state, { kind: 'assign', taskId, revision: command.revision }, recordedAt);
-      }
-      return;
-    }
     if (command.kind === 'checked') {
       const reviewer = state.taskGraph.find(n => n.id === command.reviewerId);
       const receipt = reviewer?.result?.reviews?.find(r => r.authorId === command.taskId) ?? reviewer?.result?.receipt;
@@ -74,6 +68,7 @@ export class TeamRecordRepository {
     const { kind } = command;
     const suffix = 'correction' in command && command.correction ? ['correction'] : [];
     const revision = 'revision' in command ? command.revision : undefined;
+    const publicScope = 'assignment' in command ? command.assignment : undefined;
     let taskId: string;
     let memberId: string | undefined;
     let version: string | undefined;
@@ -100,7 +95,9 @@ export class TeamRecordRepository {
       const task = state.taskGraph.find(node => node.id === taskId);
       if (!task) throw new Error('UNKNOWN_TEAM_TASK');
       const dependents = state.taskGraph.filter(node => node.dependsOn.includes(taskId)).map(node => node.id);
-      if (kind === 'assign') {
+      if (kind === 'revise') {
+        audience = [taskId];
+      } else if (kind === 'assign') {
         audience = [taskId];
         for (const dependency of new Set(task.dependsOn)) {
           const corrected = state.taskGraph.find(n => n.id === dependency)?.definition?.previous;
@@ -144,7 +141,7 @@ export class TeamRecordRepository {
     const post: TeamPost = {
       seq, postId: createScopedSwarmMessageId(state.scope, 'public-' + seq),
       kind, revision, taskId, goalId: state.parentRunId, workstreamId: state.teamId,
-      memberId, version, audience, originalPostIds, recordedAt,
+      memberId, version, audience, originalPostIds, recordedAt, assignment: publicScope,
     };
     this.db.prepare('INSERT INTO team_handoffs(run_id, scope, seq, event_key) VALUES (?,?,?,?)')
       .run(state.scope.runId, scope, seq, identity);

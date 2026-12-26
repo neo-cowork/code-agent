@@ -87,7 +87,7 @@ const teamHandlers: RawDomainRouteHandlers<TeamDomainRequest, void> = {
     if (typeof sessionId !== 'string' || typeof runId !== 'string' || typeof body !== 'string'
       || !body.trim() || body.length > 4000) return invalid('INVALID_TEAM_REVISION');
     const team = getParallelAgentCoordinatorRegistry().getByRun({ sessionId, runId });
-    return { success: true, data: !!await team?.reviseScope(crypto.randomUUID(), body.trim(), true) };
+    return { success: true, data: !!await team?.reviseScope(crypto.randomUUID(), body.trim(), { divisionOnly: true }) };
   },
   launchRecipe: async (_ctx, payload) => {
     const { sessionId, recipeId, topic, excludeMemberKeys } = (payload ?? {}) as LaunchRecipePayload;

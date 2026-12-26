@@ -19,7 +19,10 @@ export const teamRecordZh = {
   flowHandoffTo: '交接给 {targets}', flowReceivesFrom: '接收自 {sources}', flowImmediate: '独立开工',
   filterAll: '全部', filterDeliver: '交付', filterDispatch: '调度与状态', advancedFilters: '高级筛选',
   searchPlaceholder: '搜索成员或事件…',
+  newDuty: '新分工：{assignment}',
   events: {
+    revise: '{sender}向 {targets} 通知了范围调整',
+    reassign: '{sender}向 {targets} 分派了新分工：{assignment}',
     assign: '{sender}向 {targets} 分派了 {task}',
     assignHost: '{sender}登记了 {task}',
     submit: '{sender}提交了 {task} 的产物',
@@ -31,7 +34,7 @@ export const teamRecordZh = {
     cancel: '已取消 {targets} 的 {task}',
     cancelHost: '已取消 {task}',
   },
-  kinds: { assign: '分派任务', submit: '提交产物', return: '退回修改', accept: '复核通过', block: '任务受阻', cancel: '取消任务' },
+  kinds: { assign: '分派任务', revise: '通知调整', submit: '提交产物', return: '退回修改', accept: '复核通过', block: '任务受阻', cancel: '取消任务' },
   states: { pending: '待命', ready: '待命', running: '执行中', completed: '执行结束', failed: '未成功', cancelled: '已取消' },
 };
 export const teamRecordEn: typeof teamRecordZh = {
@@ -55,7 +58,10 @@ export const teamRecordEn: typeof teamRecordZh = {
   flowHandoffTo: 'Hands off to {targets}', flowReceivesFrom: 'Receives from {sources}', flowImmediate: 'Starts independently',
   filterAll: 'All', filterDeliver: 'Deliverables', filterDispatch: 'Dispatch & status', advancedFilters: 'Filters',
   searchPlaceholder: 'Search members or events…',
+  newDuty: 'New assignment: {assignment}',
   events: {
+    revise: '{sender} told {targets} about the revised scope',
+    reassign: '{sender} gave {targets} a new assignment: {assignment}',
     assign: '{sender} assigned {task} to {targets}',
     assignHost: '{sender} registered {task}',
     submit: '{sender} submitted output for {task}',
@@ -67,6 +73,6 @@ export const teamRecordEn: typeof teamRecordZh = {
     cancel: 'Cancelled {task} for {targets}',
     cancelHost: 'Cancelled {task}',
   },
-  kinds: { assign: 'Assigned', submit: 'Submitted', return: 'Returned for revision', accept: 'Accepted', block: 'Blocked', cancel: 'Cancelled' },
+  kinds: { assign: 'Assigned', revise: 'Scope update', submit: 'Submitted', return: 'Returned for revision', accept: 'Accepted', block: 'Blocked', cancel: 'Cancelled' },
   states: { pending: 'Waiting', ready: 'Waiting', running: 'Executing', completed: 'Execution finished', failed: 'Failed', cancelled: 'Cancelled' },
 };

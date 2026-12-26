@@ -17,6 +17,16 @@ interface Deliverable {
   done: boolean;
 }
 
+/** The scope a member was last named to take over, or undefined while the original task still stands. */
+export function currentAssignment(posts: TeamPost[] | undefined, memberId: string): string | undefined {
+  return posts?.findLast(post => post.kind === 'assign' && post.assignment && post.audience.includes(memberId))?.assignment;
+}
+
+/** Told about a new scope but not working on anything yet. */
+export function hasUnstartedRevision(members: TeamRecordPage['members'], memberId: string): boolean {
+  return Boolean(members?.some(member => member.memberId === memberId && member.status === 'prepared' && member.revision > 0));
+}
+
 export function teamProgress(rows: AgentRow[], storageId: string, posts: TeamPost[], t: Translations, roster?: TeamRecordPage['members']) {
   const label = teamWakeCopy[t.agentRoleLabels === languages.en.agentRoleLabels ? 'en' : 'zh'].member;
   const visible = roster?.filter(member => member.status !== 'observing');
@@ -86,6 +96,8 @@ export function teamProgress(rows: AgentRow[], storageId: string, posts: TeamPos
   // take precedence, including multiple tasks delivered to the same owner.
   for (const post of posts) {
     if (post.memberId) last.set(post.memberId, post);
+    // Hearing about a new scope assigns nothing and leaves submitted work as it was.
+    if (post.kind === 'revise') continue;
     const task: Deliverable = tasks.get(post.taskId) ?? { id: post.taskId, returns: [], cleared: [], done: false };
     task.stream = post.workstreamId;
     if (post.kind === 'assign') task.owner = post.audience.length === 1 ? post.audience[0] : undefined;

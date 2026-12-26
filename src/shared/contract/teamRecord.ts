@@ -4,7 +4,10 @@ export interface TeamPost {
   seq: number;
   postId: string;
   revision?: number;
-  kind: 'assign' | 'submit' | 'return' | 'accept' | 'block' | 'cancel';
+  /** `revise` records that a member received a new scope. Only `assign` hands work to anyone. */
+  kind: 'assign' | 'revise' | 'submit' | 'return' | 'accept' | 'block' | 'cancel';
+  /** The scope the user gave in the main conversation when naming this member. Never a private note. */
+  assignment?: string;
   goalId: string;
   workstreamId: string;
   taskId: string;
@@ -47,6 +50,8 @@ export interface TeamRecordPage {
     received: number;
     applied: number;
     revision: number;
+    /** Still waiting for the user to name this member in the main conversation. */
+    assignable?: true;
   }>;
   waiting?: 'approval' | 'input';
   stall?: TeamBlocker;

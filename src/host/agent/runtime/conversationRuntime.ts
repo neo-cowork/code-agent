@@ -1228,10 +1228,10 @@ export class ConversationRuntime {
     if (resumePausedGoal) this.resume();
     if (metadata?.workbench?.runtimeInputMode === 'redirect') {
       if (this.ctx.sessionId && this.ctx.runId && this.ctx.historyVisibility !== 'meta'
-        && !metadata.relayedInput && !metadata.workbench.targetAgentIds?.length) {
+        && !metadata.relayedInput) {
         const { getParallelAgentCoordinatorRegistry } = await import('../parallelAgentCoordinatorRegistry');
         await getParallelAgentCoordinatorRegistry().reviseTeam(this.ctx.sessionId, this.ctx.runId,
-          clientMessageId ?? crypto.randomUUID(), displayContent ?? newMessage);
+          clientMessageId ?? crypto.randomUUID(), displayContent ?? newMessage, metadata.workbench.targetAgentIds);
       }
       await persistInputRedirectReceipt(this.ctx, {
         newMessage,
