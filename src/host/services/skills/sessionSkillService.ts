@@ -168,11 +168,13 @@ class SessionSkillService {
         .filter((alias) => input.includes(alias.toLowerCase()));
       if (aliases.length === 0) continue;
 
+      const terms = aliases.slice(0, 3);
       const score = Math.min(0.95, 0.55 + aliases.length * 0.12);
       recommendationMap.set(skill.name, {
         skillName: skill.name,
         libraryId: getSkillLibraryId(skill),
-        reason: `匹配语义: ${aliases.slice(0, 3).join(', ')}`,
+        reason: `匹配语义: ${terms.join(', ')}`,
+        match: { kind: 'semantic', terms },
         score,
       });
     }
@@ -202,6 +204,7 @@ class SessionSkillService {
             skillName: skill.name,
             libraryId: getSkillLibraryId(skill),
             reason: `匹配关键词: ${matchedKeywords.join(', ')}`,
+            match: { kind: 'keyword', terms: matchedKeywords },
             score,
           });
         }
@@ -236,6 +239,7 @@ class SessionSkillService {
           reason: `可获取「${entry.displayName}」: ${entry.description}`,
           score,
           action: 'install',
+          match: { kind: 'catalog', description: entry.description },
           displayName: entry.displayName,
           repoId: entry.repoId,
         });

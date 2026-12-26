@@ -60,6 +60,11 @@ const summary: TurnQualitySummary = {
 // 无记忆注入的轮次：安静徽标测试用它，避免记忆 chip（有按钮）干扰「无交互」断言。
 const quiet = { ...summary, memory: { mode: 'auto', blocks: [] } } as TurnQualitySummary;
 
+const initialLanguage = useAppStore.getState().language;
+
+beforeEach(() => useAppStore.setState({ language: 'zh' }));
+afterEach(() => useAppStore.setState({ language: initialLanguage }));
+
 describe('TurnQualityStrip', () => {
   beforeEach(() => {
     useAppStore.setState({ developerMode: false });

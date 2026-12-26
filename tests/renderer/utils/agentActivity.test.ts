@@ -298,6 +298,78 @@ describe('resolveAgentActivityStepStatus', () => {
     })).toBe('completed');
   });
 
+  it.each([
+    {
+      locale: 'zh', t: zh,
+      pending: '请求运行命令', running: '正在运行命令', ran: '运行了一条命令',
+      notRun: '有一条命令没有执行', failed: '运行命令未成功',
+    },
+    {
+      locale: 'en', t: en,
+      pending: 'Request to run a command', running: 'Running a command', ran: 'Ran a command',
+      notRun: 'A command did not run', failed: 'Could not run a command',
+    },
+  ])('Bash step status and wording cover pending, no-result, declined, succeeded, failed, and pre-change finished records ($locale)', ({ t, pending, running, ran, notRun, failed }) => {
+    const command = 'python3 -c "print(23+56)"';
+    const baseStep: LastToolStep = { tool: 'Bash', target: command, callId: 'call-1', at: 1 };
+    const bashPerm: PermissionRequest = {
+      id: 'perm-bash-1',
+      type: 'command',
+      tool: 'Bash',
+      agentId: 'task-1',
+      details: {},
+      timestamp: 1,
+    };
+
+    // Pending approval stays first, even if failed were set.
+    const pendingStatus = resolveAgentActivityStepStatus({
+      ...workingTask,
+      step: { ...baseStep, failed: true },
+      sessionId: 'session-1',
+      permission: { pendingPermissionRequest: bashPerm, pendingPermissionSessionId: 'session-1' },
+    });
+    expect(pendingStatus).toBe('pending-approval');
+    expect(describeLastToolStep(baseStep, t, pendingStatus)).toBe(pending);
+
+    // No result yet (card dismissed after decline or approve, while working) → running, never "ran".
+    const inFlightStatus = resolveAgentActivityStepStatus({
+      ...workingTask,
+      step: baseStep,
+      sessionId: 'session-1',
+      permission: { pendingPermissionRequest: null, pendingPermissionSessionId: null },
+    });
+    expect(inFlightStatus).toBe('running');
+    expect(describeLastToolStep(baseStep, t, inFlightStatus)).toBe(running);
+    expect(describeLastToolStep(baseStep, t, inFlightStatus)).not.toBe(ran);
+
+    // Declined → notRun copy.
+    const declinedStep: LastToolStep = { ...baseStep, notRun: true };
+    const declinedStatus = resolveAgentActivityStepStatus({ ...workingTask, step: declinedStep });
+    expect(declinedStatus).toBe('completed');
+    expect(describeLastToolStep(declinedStep, t, declinedStatus)).toBe(notRun);
+
+    // Succeeded while still working → completed ("ran") copy.
+    const succeededStep: LastToolStep = { ...baseStep, succeeded: true };
+    const succeededStatus = resolveAgentActivityStepStatus({ ...workingTask, step: succeededStep });
+    expect(succeededStatus).toBe('completed');
+    expect(describeLastToolStep(succeededStep, t, succeededStatus)).toBe(ran);
+
+    // Ran and failed → failed copy.
+    const failedStep: LastToolStep = { ...baseStep, failed: true };
+    const failedStatus = resolveAgentActivityStepStatus({ ...workingTask, step: failedStep });
+    expect(failedStatus).toBe('failed');
+    expect(describeLastToolStep(failedStep, t, failedStatus)).toBe(failed);
+
+    // Pre-change record (no succeeded mark) on a finished target keeps completed wording.
+    const finishedStatus = resolveAgentActivityStepStatus({
+      working: false,
+      activityIds: ['task-1'],
+      step: baseStep,
+    });
+    expect(finishedStatus).toBe('completed');
+    expect(describeLastToolStep(baseStep, t, finishedStatus)).toBe(ran);
+  });
+
   it('taskActivityIds collects id, runId and metadata.childRunId', () => {
     const task = taskFixture({ id: 'task-1', runId: 'run-9', metadata: { childRunId: 'child-7' } });
     expect(taskActivityIds(task)).toEqual(['task-1', 'run-9', 'child-7']);

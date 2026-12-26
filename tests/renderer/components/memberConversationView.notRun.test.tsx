@@ -117,4 +117,100 @@ describe.each(CASES)('成员页委派 Bash 未执行 ($name)', ({ t, d, skipped 
     expect(screen.getAllByTestId('member-recent-action').map((node) => node.textContent))
       .toEqual([skipped, d[0]]);
   });
+
+  it('current action and Bash step list agree across pending, in-flight, declined, succeeded, failed, and pre-change finished records', async () => {
+    const command = 'python3 -c "print(23+56)"';
+    const copy = t === zh
+      ? { pending: '请求运行命令', running: '正在运行命令', ran: '运行了一条命令', failed: '运行命令未成功' }
+      : { pending: 'Request to run a command', running: 'Running a command', ran: 'Ran a command', failed: 'Could not run a command' };
+    const makeTask = (status: Task['status'], flags: { notRun?: boolean; failed?: boolean; succeeded?: boolean } = {}): Task => ({
+      id: 'task-1', sessionId: 'session-1', source: 'delegate_task', title: 'calc', summary: '', status,
+      createdAt: 1, updatedAt: 2, events: [], outputRefs: [],
+      progress: {
+        lastToolStep: { tool: 'Bash', target: command, callId: 'c1', ...flags, at: 2 },
+        bashSteps: [{ command, callId: 'c1', ...flags }],
+      },
+    } as Task);
+
+    // Pending approval: both current action and Bash step list show pending-approval copy.
+    useAppStore.setState({
+      pendingPermissionRequest: {
+        id: 'perm-1', type: 'command', tool: 'Bash', agentId: 'task-1', details: {}, timestamp: 1,
+      },
+      pendingPermissionSessionId: 'session-1',
+    });
+    useBackgroundTaskStore.setState({ tasks: [makeTask('running')] });
+    const pendingView = render(<MemberConversationView sessionId="session-1" />);
+    await waitFor(() => expect(screen.getByTestId('member-bash-steps')).toBeTruthy());
+    expect(screen.getByTestId('member-current-action').textContent).toBe(copy.pending);
+    expect(screen.getAllByTestId('member-bash-step').map((node) => node.textContent)).toEqual([copy.pending]);
+    pendingView.unmount();
+
+    // Card dismissed / no result yet while working: both show running, never ran.
+    useAppStore.setState({ pendingPermissionRequest: null, pendingPermissionSessionId: null });
+    const runningView = render(<MemberConversationView sessionId="session-1" />);
+    await waitFor(() => expect(screen.getByTestId('member-bash-steps')).toBeTruthy());
+    expect(screen.getByTestId('member-current-action').textContent).toBe(copy.running);
+    expect(screen.getAllByTestId('member-bash-step').map((node) => node.textContent)).toEqual([copy.running]);
+    expect(screen.getByTestId('member-conversation-view').textContent).not.toContain(copy.ran);
+    runningView.unmount();
+
+    // Declined: both show notRun copy.
+    useBackgroundTaskStore.setState({ tasks: [makeTask('running', { notRun: true })] });
+    const declinedView = render(<MemberConversationView sessionId="session-1" />);
+    await waitFor(() => expect(screen.getByTestId('member-bash-steps')).toBeTruthy());
+    expect(screen.getByTestId('member-current-action').textContent).toBe(skipped);
+    expect(screen.getAllByTestId('member-bash-step').map((node) => node.textContent)).toEqual([skipped]);
+    declinedView.unmount();
+
+    // Succeeded while working: both show ran copy.
+    useBackgroundTaskStore.setState({ tasks: [makeTask('running', { succeeded: true })] });
+    const okView = render(<MemberConversationView sessionId="session-1" />);
+    await waitFor(() => expect(screen.getByTestId('member-bash-steps')).toBeTruthy());
+    expect(screen.getByTestId('member-current-action').textContent).toBe(copy.ran);
+    expect(screen.getAllByTestId('member-bash-step').map((node) => node.textContent)).toEqual([copy.ran]);
+    okView.unmount();
+
+    // Ran and failed: both show failed copy.
+    useBackgroundTaskStore.setState({ tasks: [makeTask('running', { failed: true })] });
+    const failedView = render(<MemberConversationView sessionId="session-1" />);
+    await waitFor(() => expect(screen.getByTestId('member-bash-steps')).toBeTruthy());
+    expect(screen.getByTestId('member-current-action').textContent).toBe(copy.failed);
+    expect(screen.getAllByTestId('member-bash-step').map((node) => node.textContent)).toEqual([copy.failed]);
+    failedView.unmount();
+
+    // Pre-change finished record (no succeeded mark): both keep completed wording.
+    useBackgroundTaskStore.setState({ tasks: [makeTask('completed')] });
+    const legacyView = render(<MemberConversationView sessionId="session-1" />);
+    await waitFor(() => expect(screen.getByTestId('member-bash-steps')).toBeTruthy());
+    expect(screen.getByTestId('member-current-action').textContent).toBe(copy.ran);
+    expect(screen.getAllByTestId('member-bash-step').map((node) => node.textContent)).toEqual([copy.ran]);
+    legacyView.unmount();
+  });
+
+  it('a record without callId: an older Bash step does not take the request wording while another tool waits for approval', async () => {
+    useAppStore.setState({
+      pendingPermissionRequest: {
+        id: 'perm-2', type: 'file_write', tool: 'terminal_write', agentId: 'task-1', details: {}, timestamp: 1,
+      },
+      pendingPermissionSessionId: 'session-1',
+    });
+    useBackgroundTaskStore.setState({
+      tasks: [{
+        id: 'task-1', sessionId: 'session-1', source: 'delegate_task', title: 'calc', summary: '', status: 'running',
+        createdAt: 1, updatedAt: 2, events: [], outputRefs: [],
+        progress: {
+          lastToolStep: { tool: 'terminal_write', target: 'notes.txt', at: 2 },
+          bashSteps: [{ description: d[0], command: 'ls' }],
+        },
+      } as Task],
+    });
+    const view = render(<MemberConversationView sessionId="session-1" />);
+    await waitFor(() => expect(screen.getByTestId('member-bash-steps')).toBeTruthy());
+    // The current action asks for the tool that is waiting; the older Bash row keeps its own description.
+    const waiting = t === zh ? '请求运行命令' : 'Request to run a command';
+    expect(screen.getByTestId('member-current-action').textContent).toBe(waiting);
+    expect(screen.getAllByTestId('member-bash-step').map((node) => node.textContent)).toEqual([d[0]]);
+    view.unmount();
+  });
 });

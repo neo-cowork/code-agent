@@ -21,6 +21,8 @@ import {
   getProjectCollaborationBadge,
   type ProjectCollaborationWorkCardRecord,
 } from '../components/features/projectCollaboration/projectCollaborationData';
+import { useAppStore } from './appStore';
+import { languages } from '../i18n';
 
 interface NeoWorkCardState {
   detailsById: Record<string, NeoWorkCardDetail>;
@@ -200,7 +202,9 @@ export const useNeoWorkCardStore = create<NeoWorkCardState>()((set) => {
           },
         }));
       } catch (error) {
-        const message = error instanceof Error ? error.message : '加载 Neo work cards 失败';
+        const message = error instanceof Error
+          ? error.message
+          : languages[useAppStore.getState().language].chatTrace.workCardLoadFailed;
         set((state) => ({
           loadingProjectIds: {
             ...state.loadingProjectIds,
@@ -231,7 +235,9 @@ export const useNeoWorkCardStore = create<NeoWorkCardState>()((set) => {
           lastErrorByProjectId: { ...state.lastErrorByProjectId, [scope]: null },
         }));
       } catch (error) {
-        const message = error instanceof Error ? error.message : '加载 Neo work cards 失败';
+        const message = error instanceof Error
+          ? error.message
+          : languages[useAppStore.getState().language].chatTrace.workCardLoadFailed;
         set((state) => ({
           loadingProjectIds: { ...state.loadingProjectIds, [scope]: false },
           lastErrorByProjectId: { ...state.lastErrorByProjectId, [scope]: message },
