@@ -3,6 +3,7 @@
 // 测试 skill 草稿队列：入队去重、列表、确认入库、拒绝 ledger
 // ============================================================================
 
+import { recordDistilledSkillFeedback } from '../../../../src/host/services/skills/skillEvidenceLifecycle';
 import { demoRoutes } from '../../../../src/host/ipc/workspaceDemo.ipc';
 import { synthesizeDemo } from '../../../../src/host/services/surfaceExecution/demoDraft';
 import { demoReadiness } from '../../../../src/shared/contract/demoDraft';
@@ -36,6 +37,7 @@ vi.mock('../../../../src/host/services/infra/logger', () => ({
 }));
 
 const evidenceMocks = vi.hoisted(() => ({
+  recordDistilledSkillVote: vi.fn(),
   getDistillPositiveEvidenceCount: vi.fn((): number | null => 3),
   getSkillPromotionEvidenceThreshold: vi.fn(() => 3),
   registerDistilledSkillPromotion: vi.fn((input: { skillName: string; patternKey: string; promotedAt: number }) => ({
@@ -48,6 +50,15 @@ const evidenceMocks = vi.hoisted(() => ({
 }));
 
 vi.mock('../../../../src/host/services/skills/distillSignalStore', () => evidenceMocks);
+
+const disableSkill = vi.hoisted(() => vi.fn());
+vi.mock('../../../../src/host/services/skills/skillRepositoryService', () => ({
+  getSkillRepositoryService: () => ({ initialize: async () => {}, disableSkill }),
+}));
+vi.mock('../../../../src/host/services/skills/skillDiscoveryService', () => ({
+  getSkillDiscoveryService: () => ({ registerSkillsToToolSearch: async () => {} }),
+}));
+
 
 import {
   enqueueSkillDraft,
@@ -480,6 +491,50 @@ describe('skillDraftQueue', () => {
       expect(await listSkillDrafts()).toHaveLength(1);
       expect(evidenceMocks.registerDistilledSkillPromotion).not.toHaveBeenCalled();
       await expect(fs.access(path.join(tmpDir, 'skills'))).rejects.toThrow();
+    });
+
+    it('preserves a handwritten skill and leaves a colliding distilled draft pending', async () => {
+      const meta = (await enqueueSkillDraft(makeDraftInput()))!;
+      const target = path.join(tmpDir, 'skills', meta.name, 'SKILL.md');
+      const original = `---\nname: ${meta.name}\ndescription: Handwritten workflow\n---\n\nMy own instructions.\n`;
+      await fs.mkdir(path.dirname(target), { recursive: true });
+      await fs.writeFile(target, original);
+
+      const result = await confirmSkillDraft(meta.id);
+
+      expect(await fs.readFile(target, 'utf-8')).toBe(original);
+      expect(result).toEqual({ success: false, error: 'SKILL_DRAFT_NAME_CONFLICT' });
+      expect(await listSkillDrafts()).toContainEqual(expect.objectContaining({ id: meta.id, nameConflict: true }));
+      expect(evidenceMocks.registerDistilledSkillPromotion).not.toHaveBeenCalled();
+    });
+
+    it.each([false, true])('updates a same-origin distilled install (soft-retired: %s)', async (retire) => {
+      const initial = (await enqueueSkillDraft(makeDraftInput()))!;
+      const first = await confirmSkillDraft(initial.id);
+      expect(first.success).toBe(true);
+      const installed = await fs.readFile(first.skillPath!, 'utf-8');
+
+      if (retire) {
+        evidenceMocks.recordDistilledSkillVote.mockReturnValueOnce({
+          changed: true,
+          action: 'retire',
+          record: { skillName: initial.name, status: 'retired', importanceCount: 0 },
+        });
+        await recordDistilledSkillFeedback({ skillName: initial.name, feedbackId: 'retire', rating: -1 });
+        expect(disableSkill).toHaveBeenCalledWith(initial.name);
+        expect(await fs.readFile(first.skillPath!, 'utf-8')).toBe(installed);
+      }
+
+      const next = (await enqueueSkillDraft(makeDraftInput({
+        patternKey: 'Grep → Read → Edit (refined)',
+        timestamp: initial.createdAt + 1,
+        description: 'Refined source change workflow',
+      })))!;
+      expect((await listSkillDrafts())[0]).toMatchObject({ id: next.id });
+      expect(await confirmSkillDraft(next.id)).toEqual(first);
+      expect(await fs.readFile(first.skillPath!, 'utf-8')).toContain('Refined source change workflow');
+      expect(await listSkillDrafts()).toEqual([]);
+      expect(evidenceMocks.registerDistilledSkillPromotion).toHaveBeenCalledTimes(2);
     });
 
     it('should move SKILL.md into user skills dir and remove draft', async () => {
