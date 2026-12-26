@@ -64,3 +64,39 @@ Tests  28 passed (28)
 - 59196 原输入已预填 H3。盲测在临时副本中清空 H3:H5，并要求另存 `result.xlsx`。示例组使用第 1 份输入。结果和公式是盲测组的两种提交模式。
 - 公式模式覆盖该题的本地引擎可计算公式，包括已有答案使用的横向 INDEX/MATCH/MAX。引擎不支持的 Excel 函数会得到判题失败。
 - 首次 `npm ci --replace-registry-host=always` 因 NuGet DNS 返回 `getaddrinfo EAI_AGAIN api.nuget.org`。使用 `ONNXRUNTIME_NODE_INSTALL=skip npm ci --replace-registry-host=always` 完成安装。ONNX 可选下载与本专项无关。
+
+## PR #5427 返修复验（Actions job 160653744644）
+
+本次 fetch 的 origin/main 仍为 `c28f9579136dc4ca913b4befc68a37386861d0bf`。从原分支头 `34a1fe7c33a62e993cb8393ac50c070952fe889e` 复现，被测代码提交为 `14bd2af256b2d7b4c82d6be077aeb9222a14dfbd`。只给返回文件名的三个回调标注 `string`。保留原负例、断言和零错误基线。证据档位为 static-contract、hermetic-protocol、fault-injection。
+
+### 反向变异复验
+
+直接使用未标注返回类型的原分支头作为负对照。执行 `node node_modules/typescript7/bin/tsc -p tsconfig.tests.json --noEmit --pretty false` 退出 1，仅报以下三处。修复后运行 `CI=true node scripts/tsc-tests-ratchet.mjs`，使用相同配置和引擎，退出 0。
+
+```text
+tests/unit/testing/excel59196.test.ts(101,20): error TS7024: Function implicitly has return type 'any' because it does not have a return type annotation and is referenced directly or indirectly in one of its return expressions.
+tests/unit/testing/excel59196.test.ts(103,21): error TS7024: Function implicitly has return type 'any' because it does not have a return type annotation and is referenced directly or indirectly in one of its return expressions.
+tests/unit/testing/excel59196.test.ts(108,24): error TS7024: Function implicitly has return type 'any' because it does not have a return type annotation and is referenced directly or indirectly in one of its return expressions.
+[tsc-tests-ratchet] tests+scripts TypeScript errors current=0 baseline=0 delta=0
+[tsc-tests-ratchet] ✓ 等于基线，通过（未新增）
+```
+
+### 验收条件复跑
+
+在临时 HOME、TMPDIR、XDG_DATA_HOME 下执行 `npx vitest run tests/unit/testing/excel59196.test.ts tests/unit/testing/answerSide.test.ts tests/scripts/checkCasebankAnswers.test.ts`。原表四项预期均满足。
+
+```text
+Test Files  3 passed (3)
+Tests  28 passed (28)
+```
+
+- AC-1 示例 1/1 通过。loader 读出 10 题，结果盲测 1 条指令、3 个仅含输入的独立工作区。
+- AC-2 H3:H5 按原配对判定，结果和可重算公式各 3/3 通过，越界改写 3/3 被拒。
+- AC-3 固定复制仅首份通过。缺产物、错文件名、未改输入、错工作表各拒绝 3/3。
+- AC-4 模型请求及判题相关 12 条、配对相关 16 条，失败和跳过均为 0。公式模式直接写值和包装常量各拒绝 3/3。
+
+### 交付检查
+
+- `npm run typecheck`、`git diff --check` 均退出 0。提示词无增量，按上文命令解析出的回执路径不变。未运行提示词评测或编辑回执。无 UI 改动，Playwright 不适用。
+- `npm run gates:fast` 退出 1，原始输出为 `✗ gates:fast FAILED: FAIL: private inputs missing. receipt=88c099fd-93ba-457d-b01f-a7d280d30d63`。Cloud 仍缺上文私档，inputs 失败，余下 11 项未运行，待下游补验。
+- npm 安装再次遇到 NuGet DNS 错误，沿用上文 ONNX 可选下载处理后安装成功。提交钩子报告缺少 gitleaks 和敏感字符串哈希配置，这两项扫描未执行。
