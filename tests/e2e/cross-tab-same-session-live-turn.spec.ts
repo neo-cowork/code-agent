@@ -11,8 +11,39 @@
 //   or shows Stop while only
 //   the old finished reply is on screen.
 // ============================================================================
-import { readFile } from 'node:fs/promises';
-import { test, expect, type APIRequestContext, type Page } from './fixtures/axeTest';
+import { watch } from 'node:fs';
+import { lstat, readFile, realpath } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { test as base, expect, type APIRequestContext, type Page } from './fixtures/axeTest';
+
+// The host reads this variable at startup. Use a fresh directory outside HOME
+// under the system temp root so saveFolder cannot offer a permanent grant.
+const test = base.extend<{ note: { target: string; events: string[] } }>({
+  note: async ({}, use) => {
+    const target = process.env.CODE_AGENT_E2E_AGENT_MODEL_WRITE_FILE?.trim();
+    if (!target || !path.isAbsolute(target)) {
+      throw new Error('Set CODE_AGENT_E2E_AGENT_MODEL_WRITE_FILE to an absolute path in a fresh system temp directory');
+    }
+    const dir = await realpath(path.dirname(target));
+    const root = await realpath(tmpdir());
+    const tempRoots = [root, '/tmp', '/private/tmp', '/var/tmp', '/private/var/tmp'];
+    expect(tempRoots.some((prefix) => dir.startsWith(prefix + path.sep)), 'isolated system temp directory').toBe(true);
+    await expect(lstat(target)).rejects.toMatchObject({ code: 'ENOENT' });
+
+    // Write commits a regular file by rename. Watch the parent across inode
+    // replacements, ignoring staging files and rejecting in-place rewrites too.
+    const events: string[] = [];
+    const watcher = watch(dir, (event, name) => {
+      if (name === path.basename(target)) events.push(event);
+    });
+    try {
+      await use({ target, events });
+    } finally {
+      watcher.close();
+    }
+  },
+});
 
 test.setTimeout(120_000);
 test.skip(
@@ -114,6 +145,7 @@ async function openSession(page: Page, sessionId: string): Promise<void> {
 test('second tab on the same session shows the new user bubble and reply live without marking the finished old reply as generating', async ({
   context,
   page: pageA,
+  note,
   request,
 }) => {
   const token = await acquireToken(request);
@@ -207,7 +239,7 @@ test('second tab on the same session shows the new user bubble and reply live wi
   const slots = pages.map((page) => page.getByTestId('decision-slot'));
   const approvals = slots.map((slot) => slot.getByTestId('permission-card'));
   const allowButtons = approvals.map((card) => card.getByRole('button', { name: /^(允许|Allow)$/ }));
-  const fileName = 'e2e-snapshot-replay-note.txt';
+  const previewName = /^(?:在右栏预览 临时文件（e2e-snapshot-replay-note\.txt）|Open preview for temporary file \(e2e-snapshot-replay-note\.txt\))$/;
   const preamble = 'Writing the snapshot note through the real Write tool.';
   const secondReplyDone = 'E2E snapshot replay write completed.';
 
@@ -220,7 +252,7 @@ test('second tab on the same session shows the new user bubble and reply live wi
     await expect(progress).toBeVisible({ timeout: 15_000 });
     await expect(progress.getByText(/^(待确认|Approval needed)$/)).toBeVisible();
     await expect(progress.getByTestId('tool-header-open-preview'), `tab ${index + 1} pending Write target`)
-      .toHaveAccessibleName(/(?:^|[/\s])e2e-snapshot-replay-note[.]txt$/);
+      .toHaveAccessibleName(previewName);
     await expect(liveTurn.getByLabel(/请处理审批卡|please review the approval card/i)).toBeVisible();
     await expect(page.getByText(secondReplyDone)).toHaveCount(0);
 
@@ -238,6 +270,8 @@ test('second tab on the same session shows the new user bubble and reply live wi
   await expect(slots[0]).toHaveAttribute('data-permission-request-id', /\S+/);
   const requestId = await slots[0].getAttribute('data-permission-request-id');
   await expect(slots[1]).toHaveAttribute('data-permission-request-id', requestId!);
+  expect(note.events, 'no write before approval').toEqual([]);
+  await expect(lstat(note.target)).rejects.toMatchObject({ code: 'ENOENT' });
   await allowButtons[0].click();
 
   for (const [index, page] of pages.entries()) {
@@ -254,8 +288,9 @@ test('second tab on the same session shows the new user bubble and reply live wi
     await expect(page.getByText(firstReplyText)).toHaveCount(1);
     await expect(page.getByText(secondReplyDone)).toHaveCount(1);
   }
-  const target = process.env.CODE_AGENT_E2E_AGENT_MODEL_WRITE_FILE ?? fileName;
-  expect(await readFile(target, 'utf8')).toBe('E2E_SNAPSHOT_REPLAY_WRITE_PAYLOAD\n');
+  expect(await readFile(note.target, 'utf8')).toBe('E2E_SNAPSHOT_REPLAY_WRITE_PAYLOAD\n');
+  await expect.poll(() => note.events.length).toBeGreaterThan(0);
+  expect(note.events, 'exactly one atomic Write to the approved note').toEqual(['rename']);
   expect(bNavigations, 'tab B main-frame navigations').toEqual([]);
   expect(bSnapshotReads, 'tab B session snapshot reads').toEqual([]);
 
