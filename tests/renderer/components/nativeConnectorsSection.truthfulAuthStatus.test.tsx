@@ -218,6 +218,27 @@ afterEach(() => {
 });
 
 describe('NativeConnectorsSection truthful authorization status via production connector route', () => {
+  it.each(['probe', 'repair_permissions'] as const)('Calendar %s renders the action result without refreshing statuses', async (action) => {
+    await import('../../../src/host/ipc/envAssist.ipc');
+    seam.enabledNative = ['calendar'];
+    seam.calendar = { status: 2, raw: 2, answer: false };
+    wireProductionConnectorRoute();
+    render(React.createElement(NativeConnectorsSection, { presentation: 'grid' }));
+
+    const card = within(await screen.findByTestId('native-connector-card-calendar'));
+    const copy = zh.settings.nativeConnectors;
+    const button = card.getByRole<HTMLButtonElement>('button', { name: copy.actions[action].label });
+    seam.ipcCalls = [];
+    seam.calendar = { status: 99, raw: 99, answer: null };
+    fireEvent.click(button);
+
+    await card.findByText(copy.grid.detailCode.calendar_desktop_only);
+    expect(button.disabled).toBe(false);
+    expect(seam.ipcCalls.map(({ action: calledAction }) => calledAction)).toEqual([
+      action === 'probe' ? 'probe' : 'repairPermission',
+    ]);
+  });
+
   it('① matches Calendar explicit denial badge, reason and Open System Settings button with Mail and Reminders denial while keeping unasked Calendar unchecked', async () => {
     seam.calendar = { status: 2, raw: 2, answer: false };
     seam.automation[AUTOMATION_BUNDLE_IDS.mail] = -1743;
