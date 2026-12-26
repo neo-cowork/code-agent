@@ -1,12 +1,14 @@
 # CLI 架构
 
 > Code Agent CLI — 完整的非 UI Agent 运行时
-> ~8600 行 TypeScript，20 个文件，5 种运行模式
+> [命令注册](../../src/cli/index.ts) 使用 `neo`，包也提供 `code-agent` 入口。直接运行 `neo` 进入 `neo chat`。用 `neo --help` 查当前命令。
 
-## 启动流程
+顶层帮助和版本查询不启动对话。会话诊断与离线策略校验走轻量路径，避免加载会初始化可写目录的对话模块。进程管理命令另有停止操作，使用前先看 `neo daemon --help`。
+
+## 对话启动流程
 
 ```
-ca [command] [options]
+neo [command] [options]
   │
   ▼ process.env.CODE_AGENT_CLI_MODE = 'true'
   │
@@ -37,19 +39,18 @@ ca [command] [options]
 
 ---
 
-## 5 种运行模式
+## 常用运行模式
 
 | 模式 | 命令 | 定位 | 入口 |
 |------|------|------|------|
-| **交互对话** | `ca chat` | 人工 REPL | `commands/chat.ts` |
-| **单次执行** | `ca run <prompt>` | 脚本集成 | `commands/run.ts` |
-| **HTTP API** | `ca serve` | 远程调用 | `commands/serve.ts` |
-| **工具直调** | `ca exec-tool <name>` | 绕过 Agent | `commands/execTool.ts` |
-| **MCP Server** | `ca mcp-server` | 被其他 AI 调用 | `commands/mcpServer.ts` |
+| **交互对话** | `neo chat` | 人工 REPL | `commands/chat.ts` |
+| **单次执行** | `neo run <prompt>` | 脚本集成 | `commands/run.ts` |
+| **HTTP API** | `neo serve` | 远程调用 | `commands/serve.ts` |
+| **工具直调** | `neo exec-tool <name>` | 绕过 Agent | `commands/execTool.ts` |
 
-辅助命令：`ca list-tools`、`ca list-agents`、`ca export`
+辅助命令：`neo list-tools`、`neo list-agents`、`neo export`
 
-`ca list-agents` 现在从 `agentRegistry` 读取 builtin / user / project 三层定义，并输出 `source` 字段。用户级 agent 放在 `~/.code-agent/agents/*.md`，项目级 agent 放在 `<cwd>/.code-agent/agents/*.md`，项目级同名定义优先。
+`neo list-agents` 现在从 `agentRegistry` 读取 builtin / user / project 三层定义，并输出 `source` 字段。用户级 agent 放在 `~/.code-agent/agents/*.md`，项目级 agent 放在 `<cwd>/.code-agent/agents/*.md`，项目级同名定义优先。
 
 ---
 
@@ -102,7 +103,7 @@ AgentLoop Events → CLIAgent.handleEvent()
 ### chat — 交互式对话
 
 ```bash
-ca chat [--model moonshot/kimi-k2.5] [--from-pr <url>]
+neo chat [--model moonshot/kimi-k2.5] [--from-pr <url>]
 ```
 
 **斜杠命令**：
@@ -138,8 +139,8 @@ MCP `lazy` 明确标为 `skip`，避免新机器首启就被误报为失败；ne
 ### run — 单次执行
 
 ```bash
-ca run "实现用户登录功能" [--output-schema schema.json] [--max-retries 3]
-echo "分析这段代码" | ca run --json
+neo run "实现用户登录功能" [--output-schema schema.json] [--max-retries 3]
+echo "分析这段代码" | neo run --json
 ```
 
 **结构化输出验证**：
@@ -166,7 +167,7 @@ headless 编排（cron / 调度器 / 上层 agent）用退出码区分 run 的�
 ### serve — HTTP API
 
 ```bash
-ca serve [--port 3456]
+neo serve [--port 3456]
 ```
 
 | 端点 | 方法 | 功能 |
@@ -176,15 +177,7 @@ ca serve [--port 3456]
 | `/api/cancel` | POST | 中止任务 |
 | `/api/health` | GET | 健康检查 |
 
-### mcp-server — MCP Server
-
-```bash
-ca mcp-server [--transport stdio|http] [--enable-write-tools]
-```
-
-将 Code Agent 暴露为 MCP Server，供其他 AI 工具调用。默认只读，`--enable-write-tools` 启用写入。
-
----
+MCP 服务端实现见 [MCP 服务](../../src/host/mcp/mcpServer.ts)。当前 CLI 没有注册 `mcp-server` 子命令。
 
 ## 数据层
 
@@ -240,31 +233,6 @@ SQLite (better-sqlite3)，4 张表：
 
 ## 文件结构
 
-```
-src/cli/
-├── index.ts               # 入口（Commander.js 命令注册）
-├── bootstrap.ts           # 服务初始化（无 Electron 依赖）
-├── adapter.ts             # CLIAgent 适配层（事件流 → 输出）
-├── config.ts              # 配置服务（.env + API Key）
-├── database.ts            # SQLite 数据库层
-├── session.ts             # 会话管理器
-├── electron-mock.ts       # Electron API Mock
-├── types.ts               # CLI 类型定义
-├── commands/
-│   ├── index.ts           # 命令导出
-│   ├── chat.ts            # 交互式对话（REPL + 斜杠命令）
-│   ├── run.ts             # 单次执行（+ 结构化输出验证）
-│   ├── serve.ts           # HTTP API（SSE 流式响应）
-│   ├── export.ts          # 会话导出（Markdown/JSON）
-│   ├── execTool.ts        # 工具直调
-│   ├── listTools.ts       # 列出工具
-│   ├── listAgents.ts      # 列出 Agent 角色
-│   └── mcpServer.ts       # MCP Server 模式
-├── output/
-│   ├── index.ts           # 导出聚合
-│   ├── terminal.ts        # 终端渲染（Spinner + 颜色）
-│   └── json.ts            # JSON/NDJSON 输出
-└── utils/
-    ├── jsonExtractor.ts   # JSON 提取（三层策略）
-    └── schemaValidator.ts # 轻量级 JSON Schema 验证
-```
+- [命令入口](../../src/cli/index.ts) 和 [各子命令](../../src/cli/commands/)
+- [服务初始化](../../src/cli/bootstrap.ts) 和 [运行适配器](../../src/cli/adapter.ts)
+- [会话诊断](../../src/cli/sessionDiagnostics/) 和 [输出格式](../../src/cli/output/)
