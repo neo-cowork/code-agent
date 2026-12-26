@@ -12,11 +12,9 @@ import {
   CRON_TEMPLATE_FIELDS_ZH,
   getCronTemplateCardZh,
   MORNING_TRIAGE_BASE_PROMPT_ZH,
-  MORNING_TRIAGE_DRAFTING_BLOCK_ZH,
-  MORNING_TRIAGE_RESTATE_SUMMARY,
   MORNING_TRIAGE_URGENCY_CRITERIA_ZH,
 } from '../../../i18n/cronTemplateData';
-import { presentMorningTriageReadOnly } from '../../../i18n/morningTriageReadOnly';
+import { MORNING_TRIAGE_ROLE_PROMPT_ZH } from './cronTemplateSummary';
 import { SCHEDULE_MATCH_WORDS } from '../../../i18n/scheduleMatchWords';
 import { enAgentPrompt, enTagsText, enUnregisteredCopy, enUrgencyCriteria } from './cronTemplatesEn';
 import { parseSchedulePeriodWords } from './schedulePeriodWords';
@@ -93,8 +91,6 @@ function makeDraft(overrides: Partial<CronJobDraft>): CronJobDraft {
   return { ...createDefaultCronJobDraft(), ...overrides };
 }
 
-const MORNING_TRIAGE_ROLE_PROMPT_ZH = `${MORNING_TRIAGE_BASE_PROMPT_ZH}\n${MORNING_TRIAGE_DRAFTING_BLOCK_ZH}`;
-
 function morningTriageDraft(values: Record<string, string> | undefined): CronJobDraft {
   const roleId = values?.roleId?.trim() ?? '';
   const draftCopy = CRON_TEMPLATE_DRAFTS_ZH['morning-triage'];
@@ -117,20 +113,6 @@ function morningTriageDraft(values: Record<string, string> | undefined): CronJob
     agentRoleId: roleId,
     agentPrompt: MORNING_TRIAGE_ROLE_PROMPT_ZH,
   };
-}
-
-const morningTriagePrompts = new Set([
-  MORNING_TRIAGE_BASE_PROMPT_ZH,
-  MORNING_TRIAGE_ROLE_PROMPT_ZH,
-  enAgentPrompt('morning-triage', {}),
-  enAgentPrompt('morning-triage', { roleId: 'role' }),
-]);
-
-/** Match shipped prompts, including previously saved wording, without hiding user edits. */
-export function getCronTemplateRestateSummary(prompt: string, language: CronTemplateLanguage): string | undefined {
-  return morningTriagePrompts.has(presentMorningTriageReadOnly(prompt))
-    ? MORNING_TRIAGE_RESTATE_SUMMARY[language]
-    : undefined;
 }
 
 // ── Template display copy (i18n) ────────────────────────────────────

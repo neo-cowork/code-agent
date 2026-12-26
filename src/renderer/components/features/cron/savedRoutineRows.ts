@@ -14,7 +14,7 @@ import type { CronHumanLang } from '@shared/cronHumanize';
 import { buildScheduleConfirmRows } from '../chat/ChatInput/scheduleConfirm';
 import { findTargetAccount, parseResultTarget } from './CronResultChannel';
 import { cronMailboxDigest, formatMailboxDigestScope } from '../../../i18n/cronMailboxDigest';
-import { getCronTemplateRestateSummary } from './cronTemplates';
+import { getCronTemplateRestateSummary } from './cronTemplateSummary';
 import { redactCronDisplayText } from './types';
 
 /**
@@ -122,8 +122,8 @@ export function buildSavedRoutineRestateRows(input: SavedRoutineRestateInput): r
   const estimate = confirmRows.find((row) => row.key === 'estimate');
   // Use localized template copy for shipped prompts. Keep the full goal for
   // custom prompts, since a name derived from the goal may be truncated.
-  const prompt = job.action.type === 'agent' ? job.action.prompt.trim() : '';
-  const baseWhat = (getCronTemplateRestateSummary(prompt, lang) ?? redactCronDisplayText(prompt))
+  const agentAction = job.action.type === 'agent' ? job.action : null;
+  const baseWhat = (agentAction && (getCronTemplateRestateSummary(agentAction, lang) ?? redactCronDisplayText(agentAction.prompt.trim())))
     || confirmRows.find((row) => row.key === 'what')?.value
     || labels.fallbackWhat;
   const roleName = roleDisplayName.trim();
@@ -138,7 +138,6 @@ export function buildSavedRoutineRestateRows(input: SavedRoutineRestateInput): r
   // notifyWhen 行（仅预保存确认卡 + agent 动作）：notifyWhen 判据 > 紧急判据 > 兜底。
   // 编辑器没有 notifyWhen 输入，设了紧急判据就把它当「什么变化值得通知」陈述——
   // 用户设了判据，卡上不提等于静默改语义。
-  const agentAction = job.action.type === 'agent' ? job.action : null;
   const notifyWhen = notifyWhenRow && agentAction
     ? (agentAction.notifyWhen?.trim() || agentAction.urgencyCriteria?.trim() || labels.fallbackNotifyWhen)
     : null;
