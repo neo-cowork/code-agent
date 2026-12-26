@@ -1,10 +1,14 @@
+import { distillResult } from '@shared/i18n/distillResult';
+import { resolveSkillName } from '@shared/resolveSkillName';
+import type { Language } from './index';
+
 export const builtinSkillNames = {
   zh: new Map([
     ['commit', '提交代码'],
     ['review', '审查代码'],
     ['test', '运行测试'],
     ['dream', '回顾近期对话'],
-    ['distill', '整理常用流程'],
+    ['distill', distillResult.zh.displayName],
     ['explain', '解释代码'],
     ['refactor', '整理代码结构'],
     ['docker', '管理应用容器'],
@@ -61,7 +65,7 @@ export const builtinSkillNames = {
     ['review', 'Review code'],
     ['test', 'Run tests'],
     ['dream', 'Review recent conversations'],
-    ['distill', 'Capture recurring workflows'],
+    ['distill', distillResult.en.displayName],
     ['explain', 'Explain code'],
     ['refactor', 'Reorganize code'],
     ['docker', 'Manage application containers'],
@@ -114,3 +118,7 @@ export const builtinSkillNames = {
     ['triage', 'Sort in batches'],
   ]),
 };
+
+export function skillDisplayName(id: string, language: Language): string {
+  return builtinSkillNames[language].get(id) || resolveSkillName(id, language, id) || id;
+}

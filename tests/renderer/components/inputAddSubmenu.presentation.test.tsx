@@ -133,3 +133,14 @@ describe('InputAddSubmenu', () => {
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
 });
+
+it('finds a localized skill by ID without displaying the ID', () => {
+  const skill = { id: 'distill', label: '整理常用流程' };
+  const onSelect = vi.fn();
+  render(<InputAddSubmenu scope="skills" items={[skill, { id: 'debug', label: '排查问题' }]} onSelect={onSelect} footerActions={[]} />);
+  fireEvent.change(screen.getByRole('textbox'), { target: { value: 'Distill' } });
+  expect(screen.queryByText('排查问题')).toBeNull();
+  expect(screen.queryByText('distill')).toBeNull();
+  fireEvent.click(screen.getByText(skill.label));
+  expect(onSelect).toHaveBeenCalledWith(skill);
+});

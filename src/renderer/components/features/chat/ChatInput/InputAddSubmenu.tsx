@@ -60,7 +60,8 @@ export const InputAddSubmenu: React.FC<InputAddSubmenuProps> = ({ scope, items, 
     const matches = items.map((item, index) => ({
       item,
       index,
-      labelMatch: !normalizedKeyword || item.label.toLocaleLowerCase().includes(normalizedKeyword),
+      labelMatch: !normalizedKeyword || item.label.toLocaleLowerCase().includes(normalizedKeyword)
+        || (scope === 'skills' && item.id.toLocaleLowerCase().includes(normalizedKeyword)),
       descriptionMatch: item.description?.toLocaleLowerCase().includes(normalizedKeyword) ?? false,
       pinned: pinnedIds.has(item.id),
       recentIndex: recentOrder.get(item.id) ?? Number.POSITIVE_INFINITY,
@@ -74,7 +75,7 @@ export const InputAddSubmenu: React.FC<InputAddSubmenuProps> = ({ scope, items, 
         || left.index - right.index
       ))
       .map(({ item }) => item);
-  }, [items, normalizedKeyword, prefs]);
+  }, [items, normalizedKeyword, prefs, scope]);
 
   const updatePrefs = (nextPrefs: InputAddSubmenuPrefs) => {
     setPrefs(nextPrefs);

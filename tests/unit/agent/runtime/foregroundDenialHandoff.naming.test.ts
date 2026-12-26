@@ -52,6 +52,12 @@ async function taskFromHandoff(prompt: string, descriptions: unknown[] = [undefi
   const turn = TurnState.forTest({ currentTurnId: turnId, effortLevel: 'medium' } as never);
   turn.beginRun(prompt);
   turn.beginTurn(turnId, 'naming-iteration');
+  if (prompt.includes('/ppt')) {
+    turn.activateSkill({
+      skillName: 'ppt', matchedText: '/ppt', matchKind: prompt.startsWith('/ppt') ? 'slash' : 'inline-slash',
+      source: 'builtin', basePath: 'skills/ppt', aliases: [], confidence: 1,
+    });
+  }
   const ctx = {
     sessionId: 'fg-handoff-naming',
     runId: 'naming-run',
@@ -295,5 +301,184 @@ describe('draft deletion through foreground denial and delegate admission', () =
     await vi.waitFor(() => expect(center.list(sessionId).find(t => t.id === queued.id)?.status).toBe('running'));
     finish(queued.id);
     expect(center.list(sessionId).find(t => t.id === queued.id)).toMatchObject({ status: 'failed', leftoverPaths: [target] });
+  });
+});
+
+describe('slash skill handoff titles', () => {
+  it.each([
+    ['en', 'Turn these notes into a slide pack', 'Create a slide pack', 'slide pack'],
+    ['en', 'Convert the attached meeting notes into a briefing pack', 'Create a briefing pack', 'briefing pack'],
+    ['en', 'Change the attached meeting notes to a briefing pack', 'Presentation task', 'Presentation'],
+    ['en', 'Change notes to a pack', 'Change notes to a pack', 'pack'],
+    ['en', 'Transform notes into a comprehensive briefing collection', 'Presentation task', 'Presentation'],
+    ['zh', 'Transform notes into a comprehensive briefing collection', '演示文稿任务', '演示文稿'],
+    ['en', 'Make changes to the deck', 'Make changes to the deck', 'deck'],
+    ['en', 'Make notes into 3 kits', 'Create 3 kits', '3 kits'],
+  ])('preserves the conversion target in %s for %s', async (language, request, title, shortName) => {
+    settings.ui.language = language;
+    const task = await taskFromHandoff(`/ppt ${request}`);
+    expect({ title: task.title, shortName: task.shortName }).toEqual({ title, shortName });
+  });
+
+  it.each([
+    ['Change the chart to match the report', 'Change the chart', 'Change chart'],
+    ['Change the title to Q3 report', 'Change the title', 'Change title'],
+    ['Turn it into a slide show for investors', 'Create a slide show', 'Create slideshow'],
+    ['Turn it into an unfamiliar format for investors', 'Presentation task', 'Presentation'],
+    ['Change it to a darker shade of blue', 'Presentation task', 'Presentation'],
+    ['Change the attached meeting notes to a PowerPoint', 'Create a PowerPoint', 'Create PowerPoint'],
+    ['Turn the attached meeting notes into a PowerPoint', 'Create a PowerPoint', 'Create PowerPoint'],
+    ['Convert the attached meeting notes to a PowerPoint', 'Create a PowerPoint', 'Create PowerPoint'],
+    ['Convert the attached meeting notes into a PowerPoint', 'Create a PowerPoint', 'Create PowerPoint'],
+    ['Transform the attached meeting notes into a PowerPoint', 'Create a PowerPoint', 'Create PowerPoint'],
+    ['Make the attached meeting notes into a presentation', 'Create a presentation', 'Create presentation'],
+    ['Change the attached meeting notes to a slide deck', 'Create a slide deck', 'Create deck'],
+    ['Change the attached meeting notes to a 5-slide presentation', 'Create a presentation', 'Create presentation'],
+    ['Change the attached meeting notes to a 5-slide presentation on AI', 'Create a presentation', 'Create presentation'],
+    ['Change the attached meeting notes to a 5-slide presentation about AI', 'Create a presentation', 'Create presentation'],
+    ['Change the attached meeting notes to PPT', 'Create PPT', 'Create PPT'],
+    ['Change the attached meeting notes to slides', 'Create slides', 'Create slides'],
+    ['Change the attached meeting notes to a deck', 'Create a deck', 'Create deck'],
+    ['Change all headings to blue', 'Change all headings', 'Change headings'],
+    ['Change the title font to Arial', 'Change the title font', 'Change font'],
+    ['Change all headings to title case', 'Change all headings', 'Change headings'],
+    ['Change the font size to 18pt', 'Change the font size', 'Change size'],
+    ['Change all headings to blue in the presentation', 'Change all headings', 'Change headings'],
+    ['Create a presentation from 会议纪要.md', 'Create a presentation', 'Create presentation'],
+    ['Review the attached and recently revised meeting materials', 'Presentation task', 'Presentation'],
+    ['Review the attached meeting notes carefully before deciding what to do', 'Presentation task', 'Presentation'],
+    ['Could we revisit those unusually detailed quarterly planning materials together', 'Presentation task', 'Presentation'],
+  ])('names /ppt %s as %s and %s', async (request, title, shortName) => {
+    settings.ui.language = 'en';
+    const task = await taskFromHandoff(`/ppt ${request}`);
+    expect(task.title).toBe(title);
+    expect(task.shortName).toBe(shortName);
+    for (const name of [task.title, task.shortName]) {
+      expect(Array.from(name).length).toBeLessThanOrEqual(24);
+      expect(name).not.toMatch(/\b(?:a|an|the|to|of|with|for|on|about|from|into|and|this|that|those|all|attached|meeting|5-slide)$/i);
+    }
+  });
+
+  it('localizes a neutral presentation name in the Chinese interface', async () => {
+    const task = await taskFromHandoff('/ppt Turn it into an unfamiliar format for investors');
+    expect(task.title).toBe('演示文稿任务');
+    expect(task.shortName).toBe('演示文稿');
+  });
+
+  it('keeps a short topic in the title but names the deliverable in the panel', async () => {
+    settings.ui.language = 'en';
+    const task = await taskFromHandoff('/ppt Create a deck about AI');
+    expect(task.title).toBe('Create a deck about AI');
+    expect(task.shortName).toBe('Create deck');
+  });
+
+  it.each([
+    ['/ppt Turn the attached meeting notes into a PowerPoint', 'a PowerPoint', 'PowerPoint'],
+    ['/ppt Convert the attached meeting notes to a storyboard about AI', 'a storyboard', 'storyboard'],
+    ['/ppt Transform the meeting notes into handouts', 'handouts', 'handouts'],
+  ])('names the conversion by its target in %s', async (prompt, target, noun) => {
+    settings.ui.language = 'en';
+    const task = await taskFromHandoff(prompt);
+    expect(task.title).toBe(`Create ${target}`);
+    expect(task.shortName).toBe(`Create ${noun}`);
+  });
+
+  it.each([
+    ['Turn the attached meeting notes into a PowerPoint and use a blue theme', 'Create a PowerPoint', 'Create PowerPoint'],
+    ['Turn notes into a sales and marketing PowerPoint', 'Create a PowerPoint', 'Create PowerPoint'],
+    ['Create a deck summarizing the quarterly results', 'Create a deck', 'Create deck'],
+    ['Create a presentation that explains our roadmap', 'Create a presentation', 'Create presentation'],
+    ['Change all headings to a larger font size', 'Change all headings', 'Change headings'],
+    ['Change all headings to a lighter shade of blue', 'Change all headings', 'Change headings'],
+    ['Change the title font to a darker blue', 'Change the title font', 'Change font'],
+    ['Convert all the headings to uppercase', 'Convert all the headings', 'Convert headings'],
+  ])('keeps action and object for %s', async (request, title, shortName) => {
+    settings.ui.language = 'en';
+    const task = await taskFromHandoff(`/ppt ${request}`);
+    expect(task.title).toBe(title);
+    expect(task.shortName).toBe(shortName);
+  });
+
+  it('keeps the edit action when the conversion target is a color', async () => {
+    settings.ui.language = 'en';
+    const task = await taskFromHandoff('/ppt Change all headings to blue');
+    expect(task.title).toBe('Change all headings');
+    expect(task.shortName).toBe('Change headings');
+  });
+
+  it('keeps the output before a source filename in an inline-slash handoff', async () => {
+    settings.ui.language = 'en';
+    const task = await taskFromHandoff(
+      'Use the /ppt skill (corporate style, just do it directly): Create a presentation from 会议纪要.md. Before drafting, check the exact source line count with `wc -l 会议纪要.md` in the foreground. For now, do just that check and show me the count.',
+    );
+    expect(task.title).toBe('Create a presentation');
+    expect(task.shortName).toBe('Create presentation');
+  });
+
+  it('names the skill deliverable even when the blocked call describes an intermediate step', async () => {
+    settings.ui.language = 'en';
+    const task = await taskFromHandoff(
+      'Use the /ppt skill: Turn these notes into a concise, professional presentation.',
+      ['Inspect existing PPTX slide count and folder contents'],
+    );
+    expect(task.title).toBe('Create a presentation');
+    expect(task.shortName).toBe('Create presentation');
+  });
+
+  it.each([
+    ['en', 'Use the /ppt skill (corporate style, just do it directly): read notes-a.md and turn it into a 5-slide deck.', 'Create a 5-slide deck'],
+    ['en', 'Use the /ppt skill (corporate style, just do it directly): read 会议纪要.md and turn it into a 5-slide deck.', 'Create a 5-slide deck'],
+    ['en', 'Use the /ppt skill (corporate style, just do it directly): read 会议纪要.md and turn it into a 5-slide presentation.', 'Create a presentation'],
+    ['en', 'Use the /ppt skill (corporate style, just do it directly): read 会议纪要.md and turn it into a 5-slide corporate deck.', 'Create a corporate deck'],
+    ['en', '/ppt Turn these notes into a concise, professional presentation', 'Create a presentation'],
+    ['en', '/ppt Turn 会议纪要.md into a concise, professional presentation, keep it short.', 'Create a presentation'],
+    ['en', '/ppt Turn notes into a deck, add speaker notes.', 'Create a deck'],
+    ['en', '/ppt Turn notes into a deck and keep it short', 'Create a deck'],
+    ['en', '/ppt Turn 会议纪要.md into a 5-slide presentation and keep it short.', 'Create a presentation'],
+    ['en', '/ppt Turn notes into a sales and marketing deck and add speaker notes', 'Create a marketing deck'],
+    ['en', '/ppt Turn these notes into a 5-slide presentation on AI', 'Create a presentation'],
+    ['en', '/ppt Turn these notes into a 5-slide presentation about AI', 'Create a presentation'],
+    ['en', 'Use the /ppt skill: Create a presentation about quarterly sales', 'Create a presentation'],
+    ['en', '/ppt Turn these notes into a 5-slide presentation', 'Create a presentation'],
+    ['en', '/ppt Turn 会议纪要.md into a 5-slide presentation.', 'Create a presentation'],
+    ['en', '/ppt Convert the meeting notes to a 5-slide deck', 'Create a 5-slide deck'],
+    ['en', 'Use the /ppt skill: transform these notes into a corporate presentation', 'Create a presentation'],
+    ['en', '/ppt Create a 5-slide presentation', 'Create a presentation'],
+    ['en', 'Use the /ppt skill: read notes.md and turn it into a sales and marketing deck.', 'Create a marketing deck'],
+    ['zh', '请使用 /ppt 技能（企业风格，不需要向我确认，直接做就好）：读取会议纪要.md，制作五页演示文稿。', '读取会议纪要.md，制作五页演示文稿'],
+    ['en', 'Use the /ppt skill (corporate style, just do it directly): read notes-a.md and summarize the findings.', 'read notes-a.md'],
+    ['en', '/ppt Summarize notes with the weekly numbers', 'Summarize notes'],
+    ['zh', '用/ppt技能（商务风（简洁））整理周报', '整理周报'],
+  ])('FB-4856 %s %s', async (language, prompt, title) => {
+    settings.ui.language = language;
+    const task = await taskFromHandoff(prompt);
+    expect(task.title).not.toMatch(/[()（）]|^Use the skill|\b(and|the|to|of|with|for)$/iu);
+    expect(task.title).toBe(title);
+    expect(Array.from(task.title).length).toBeLessThanOrEqual(24);
+    if (title.startsWith('Create ')) expect(task.shortName).toBe(`Create ${title.split(' ').at(-1)}`);
+    expect(task.shortName).not.toMatch(/^(交接|handoff|Background task|后台任务)$/i);
+  });
+
+  it.each([
+    ['Create a deck and make it easy to read', 'Create a deck', 'Create deck'],
+    ['Turn this introduction to AI into a deck', 'Create a deck', 'Create deck'],
+    ['Create a deck out of the quarterly report', 'Create a deck', 'Create deck'],
+    ['Create a 5-slide deck out of the quarterly report', 'Create a 5-slide deck', 'Create deck'],
+    ['Make a deck and change all headings to blue', 'Make a deck', 'Make deck'],
+    ['Make a deck out of the quarterly report', 'Make a deck', 'Make deck'],
+    ['Make the quarterly report into a deck', 'Create a deck', 'Create deck'],
+    ['Convert this introduction to AI to a deck', 'Create a deck', 'Create deck'],
+    ['Convert the notes to a deck to share with leadership', 'Create a deck', 'Create deck'],
+    ['Create a brief corporate deck from the quarterly report', 'Create a corporate deck', 'Create deck'],
+    ['Create a deck based on the quarterly report', 'Create a deck', 'Create deck'],
+    ['Read notes-a.md and make it easy to read', 'Read notes-a.md', 'Read notes'],
+    ['Make a deck and put the numbers into a table', 'Make a deck', 'Make deck'],
+    ['Turn this introduction to AI into a briefing pack', 'Create a briefing pack', 'briefing pack'],
+    ['Create a briefing pack and change the headings to blue', 'Presentation task', 'Presentation'],
+  ])('separates primary target and modifiers for /ppt %s', async (request, title, shortName) => {
+    settings.ui.language = 'en';
+    const task = await taskFromHandoff(`/ppt ${request}`);
+    expect({ title: task.title, shortName: task.shortName }).toEqual({ title, shortName });
+    expect(Array.from(task.title).length).toBeLessThanOrEqual(24);
   });
 });

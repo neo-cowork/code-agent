@@ -21,6 +21,7 @@ import { ModelRouter } from '../../../../src/host/model/modelRouter';
 import { stampAssistantMessageCorrelation } from '../../../../src/host/session/assistantCorrelation';
 import { executeDistillRun } from '../../../../src/host/services/skills/distillExecutor';
 import { registerSkillExecutor, runRegisteredSkillExecutor, unregisterSkillExecutor } from '../../../../src/host/services/skills/skillExecutorRegistry';
+import * as workspaceServices from '../../../../src/host/agent/orchestrator/workspaceServices';
 import * as locale from '../../../../src/host/config/hostUiLocale';
 
 const store = vi.hoisted(() => ({
@@ -55,6 +56,8 @@ describe('manual distill presentation through normal chat', () => {
   let writes: Promise<void>[];
 
   beforeEach(() => {
+    // Reopening the session can start external language servers that outlive this chat fixture.
+    vi.spyOn(workspaceServices, 'initializeLSP').mockResolvedValue(undefined);
     vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'legacy');
     vi.stubEnv('EVAL_DISABLED', 'true');
     vi.spyOn(console, 'error').mockImplementation(() => {});
@@ -95,7 +98,7 @@ describe('manual distill presentation through normal chat', () => {
     store.sessions = undefined;
   });
 
-  const empty = '没有发现重复出现的做法，所以没有生成技能草稿。';
+  const empty = '「整理常用流程」没有发现重复出现的做法，所以没有生成技能草稿。';
   const leak = '阶段 3 频率验证（硬门）。重复信号，盘点到的现有资产 commands: 1 / skills: 1 / agents: 1。Stage 3 frequency verification, hard gate, repeated signals.';
   const workflow = 'weekly deploy checklist report workflow';
 

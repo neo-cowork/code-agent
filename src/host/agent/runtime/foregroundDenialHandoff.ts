@@ -150,6 +150,8 @@ function delegationWorkspace(ctx: RuntimeContext): Pick<ToolContext, 'workspace'
   return { workspace: workspaceScope.primaryRoot, workspaceScope };
 }
 
+// Slash skill titles also need to fit the compact task label.
+const SKILL_TITLE_MAX_CODE_POINTS = 24;
 const HANDOFF_TITLE_MAX_WIDTH = 48;
 const HANDOFF_WIDE_SYMBOL = /[\u3099-\u309c\u3000-\u303f\u30a0\u30fb\u30fc\u3100-\u312f\u31a0-\u31bf\u3200-\u33ff\ufe10-\ufe19\ufe30-\ufe6b\uff01-\uff60\uffe0-\uffe6]/u;
 const HANDOFF_TRAILING_WORD = /\b(?:the|a|an|to|at|in|on|of|for|from|into|with|and|or)$/iu;
@@ -193,15 +195,270 @@ function fallbackHandoffName(): string {
   return resolveSessionTaskResultLocale() === 'en' ? 'Background task' : '后台任务';
 }
 
-function handoffTitle(userText: string): string {
-  const text = userText.replace(/\s+/g, ' ').replace(HANDOFF_PATH, ' ').replace(/ +/g, ' ').trim();
+const OUTPUT_NOUN_WORD = /^(?:presentations?|powerpoint|storyboards?|handouts?|decks?|slides?|slideshow|pptx?|reports?|summar(?:y|ies)|documents?|spreadsheets?|workbooks?|pdfs?|outlines?|proposals?|briefs?|memos?|charts?|tables?|files?|videos?|posters?|pages?|websites?|dashboards?)$/i;
+const NP_DETERMINER_OR_PRONOUN = /^(?:a|an|the|this|that|these|those|my|your|our|their|its|it|them|him|her|us|me)$/i;
+const NP_BOUNDARY_WORD = /^(?:of|out|from|to|into|in|on|at|for|with|by|about|as|via|over|under|without|between|through|before|after|against|during|since|until|per|that|which|who|whose|where|when|while|if|unless|because|so|than|or|but|then)$/i;
+const DIRECT_CREATE_VERB = /^(create|make|build|draft|generate|prepare|design|produce|write)\s+(.+)$/i;
+const CONVERSION_VERB = /^(turn|convert|transform|change|make)\s+(.+)$/i;
+
+interface LeadingOutputTarget {
+  phrase: string;
+  head: string;
+  endIndex: number;
+}
+
+// Separate a leading deliverable noun phrase from trailing modifiers and clauses by NP syntax.
+function extractLeadingOutputTarget(text: string): LeadingOutputTarget | undefined {
+  const tokens = Array.from(text.matchAll(/\S+/g), (match) => {
+    const raw = match[0];
+    const index = match.index ?? 0;
+    const trailingPunct = raw.match(/[,;.!?:]+$/)?.[0] ?? '';
+    return {
+      start: index,
+      end: index + raw.length,
+      word: trailingPunct ? raw.slice(0, -trailingPunct.length) : raw,
+      trailingPunct,
+    };
+  });
+  if (tokens.length === 0 || /^(?:it|them|him|her|us|me)$/i.test(tokens[0].word)) return undefined;
+
+  const isSlideShowAt = (index: number): boolean => (
+    /^slide$/i.test(tokens[index]?.word ?? '')
+    && !tokens[index].trailingPunct
+    && /^show$/i.test(tokens[index + 1]?.word ?? '')
+  );
+  const isOutputWord = (index: number): boolean => (
+    OUTPUT_NOUN_WORD.test(tokens[index]?.word ?? '') || isSlideShowAt(index)
+  );
+
+  let npEnd = -1;
+  let seenOutput = false;
+  for (let i = 0; i < tokens.length; i++) {
+    const { word, trailingPunct } = tokens[i];
+    if (!word) break;
+    if (i > 0) {
+      if (NP_DETERMINER_OR_PRONOUN.test(word) || NP_BOUNDARY_WORD.test(word)) break;
+      if (/^and$/i.test(word) && seenOutput) break;
+      if (seenOutput && !isOutputWord(i) && /^[a-z]+(?:ing|ed)$/i.test(word)) break;
+    }
+
+    if (isSlideShowAt(i)) {
+      seenOutput = true;
+      i++;
+      npEnd = i;
+      if (tokens[i].trailingPunct) break;
+      continue;
+    }
+    if (OUTPUT_NOUN_WORD.test(word)) seenOutput = true;
+    npEnd = i;
+    if (/[;.!?:]/.test(trailingPunct) || (trailingPunct === ',' && seenOutput)) break;
+  }
+
+  if (npEnd < 0) return undefined;
+  const last = tokens[npEnd];
+  const endIndex = last.end - last.trailingPunct.length;
+  if (npEnd > 0 && isSlideShowAt(npEnd - 1)) {
+    return { phrase: text.slice(0, endIndex), head: 'slide show', endIndex };
+  }
+  if (OUTPUT_NOUN_WORD.test(last.word)) {
+    return { phrase: text.slice(0, endIndex), head: last.word, endIndex };
+  }
+  return undefined;
+}
+
+// Preserve the output noun when the deliverable phrase has more modifiers than fit.
+function outputTitle(action: string, targetName: string): string | undefined {
+  const words = targetName.split(' ');
+  const article = /^(?:a|an|the)$/i.test(words[0]) ? words.shift() : undefined;
+  let title = '';
+  for (let start = words.length - 1; start >= 0; start--) {
+    if (/^(?:and|or|&)$/i.test(words[start])) continue;
+    const candidate = [action, article, ...words.slice(start)].filter(Boolean).join(' ');
+    if (!words[start] || Array.from(candidate).length > SKILL_TITLE_MAX_CODE_POINTS) break;
+    title = candidate;
+  }
+  return title || undefined;
+}
+
+function outputShortName(action: string, head: string): string {
+  return handoffShortName([], `${action} ${head.replace(/\bslide show$/i, 'slideshow')}`);
+}
+
+function completeSkillAction(phrase: string): string | undefined {
+  if (Array.from(phrase).length > SKILL_TITLE_MAX_CODE_POINTS
+    || HANDOFF_TRAILING_WORD.test(phrase)
+    || /\b(?:about|by|under|over|before|after|this|that|these|those|all|my|your|attached|following|\d+-slide)$/i.test(phrase)) return undefined;
+  const short = compactHandoffShortName(phrase);
+  if (!short.includes(' ') || /\b(?:it|them|him|her|us|me|one|ones)$/i.test(short)) return undefined;
+  return phrase;
+}
+
+interface HandoffName {
+  title: string;
+  shortName?: string;
+}
+
+interface ParsedConversion {
+  verb: string;
+  source: string;
+  link: 'into' | 'to';
+  target: string;
+}
+
+function parseConversionClause(verb: string, rest: string, allowMakeTo: boolean): ParsedConversion | undefined {
+  const intoMatch = rest.match(/^(.+?)\s+into\s+(.+)$/i);
+  if (intoMatch) {
+    return { verb, source: intoMatch[1], link: 'into', target: intoMatch[2] };
+  }
+  if (/^make$/i.test(verb) && !allowMakeTo) return undefined;
+
+  const toMatches = Array.from(rest.matchAll(/\s+to\s+/gi));
+  if (toMatches.length === 0) return undefined;
+  let chosen = toMatches[0];
+  for (const match of toMatches) {
+    const matchIndex = match.index ?? 0;
+    const candidate = rest.slice(matchIndex + match[0].length);
+    if (extractLeadingOutputTarget(candidate)) {
+      chosen = match;
+      break;
+    }
+  }
+  const chosenIndex = chosen.index ?? 0;
+  const source = rest.slice(0, chosenIndex);
+  const target = rest.slice(chosenIndex + chosen[0].length);
+  if (!source || !target) return undefined;
+  return { verb, source, link: 'to', target };
+}
+
+// Decide both names before shortening. Only a positive edit match can omit the value.
+function conversionName(body: string, conversion: ParsedConversion): HandoffName | undefined {
+  const { verb, source, link, target } = conversion;
+  const explicitOutput = link === 'into' && !/^change$/i.test(verb)
+    && /^(?:an?|the|\d+)\b/i.test(target);
+  const property = /\b(?:headings?|titles?|fonts?|sizes?|colou?rs?|styles?|weights?|spacing|alignment|case)$/i.test(source)
+    || /^(?:match|follow|use|mirror|fit|reflect|include|show|say|read)\b/i.test(target);
+  if (!explicitOutput && property) {
+    const title = `${verb} ${source}`;
+    if (Array.from(title).length > SKILL_TITLE_MAX_CODE_POINTS
+      || !compactHandoffShortName(title).includes(' ')) return undefined;
+    return { title };
+  }
+
+  const output = extractLeadingOutputTarget(target);
+  // In "make changes to the deck", the deck receives the edit.
+  const ambiguousMake = /^make$/i.test(verb) && link === 'to';
+  if (!ambiguousMake && output) {
+    const title = outputTitle('Create', output.phrase);
+    return title ? { title, shortName: outputShortName('Create', output.head) } : undefined;
+  }
+
+  // Unknown outputs must fit intact, including the delegate's two-word short name.
+  const title = completeSkillAction(explicitOutput ? `Create ${target}` : body);
+  const shortName = target.replace(/^(?:an?|the) /i, '');
+  if (!title || !/^[\p{Script=Latin}\d]+(?: [\p{Script=Latin}\d]+)?$/u.test(shortName)
+    || Array.from(shortName).length > SHORT_NAME_MAX_LATIN) return undefined;
+  return { title, shortName };
+}
+
+function directCreationName(requestBody: string, action: string, rest: string, target: LeadingOutputTarget): HandoffName | undefined {
+  const shortName = outputShortName(action, target.head);
+  const remainder = rest.slice(target.endIndex).trimStart();
+  const hasCoordinatedClause = /^(?:[,;]|and\b|or\b|but\b|then\b)/i.test(remainder);
+  if (!hasCoordinatedClause && Array.from(requestBody).length <= SKILL_TITLE_MAX_CODE_POINTS
+    && !HANDOFF_TRAILING_WORD.test(requestBody)) {
+    return { title: requestBody, shortName };
+  }
+  const title = outputTitle(action, target.phrase);
+  return title ? { title, shortName } : undefined;
+}
+
+function resolveEnglishSkillName(requestBody: string): { matched: true; result: HandoffName | undefined } | { matched: false } {
+  const leadingCreate = requestBody.match(DIRECT_CREATE_VERB);
+  const leadingTarget = leadingCreate ? extractLeadingOutputTarget(leadingCreate[2]) : undefined;
+  const leadingMakeInto = leadingCreate && /^make$/i.test(leadingCreate[1])
+    && (!leadingTarget || /^\s+into\b/i.test(leadingCreate[2].slice(leadingTarget.endIndex)));
+
+  if (leadingCreate && leadingTarget && !leadingMakeInto) {
+    return { matched: true, result: directCreationName(requestBody, leadingCreate[1], leadingCreate[2], leadingTarget) };
+  }
+
+  const leadingConversion = requestBody.match(CONVERSION_VERB);
+  if (leadingConversion) {
+    const parsed = parseConversionClause(leadingConversion[1], leadingConversion[2], true);
+    if (parsed) return { matched: true, result: conversionName(requestBody, parsed) };
+  }
+
+  if (!leadingCreate) {
+    const chainedConversion = requestBody.match(/\band (turn|convert|transform|change|make)\s+(.+)$/i);
+    if (chainedConversion) {
+      const parsed = parseConversionClause(chainedConversion[1], chainedConversion[2], false);
+      if (parsed) return { matched: true, result: conversionName(requestBody, parsed) };
+    }
+  }
+
+  return { matched: false };
+}
+
+function longSkillTitle(body: string): string | undefined {
+  const clause = body.split(/[,;:]|\s+(?:and|with|from|for|about|then|by)\s+/i, 1)[0].trim();
+  return /^(?:read|summarize|review|check|edit|update|analy[sz]e) .+/i.test(clause)
+    ? completeSkillAction(clause) : undefined;
+}
+
+function neutralSkillName(skill?: string): { title: string; shortName: string } {
+  const english = resolveSessionTaskResultLocale() === 'en';
+  const names = new Map([
+    ['ppt', english ? 'Presentation' : '演示文稿'],
+    ['xlsx', english ? 'Spreadsheet' : '电子表格'],
+    ['docx', english ? 'Document' : '文档'],
+    ['pdf', 'PDF'],
+  ]);
+  const name = names.get(skill ?? '');
+  if (!name) return { title: fallbackHandoffName(), shortName: fallbackHandoffName() };
+  return { title: english ? `${name} task` : `${name}任务`, shortName: name };
+}
+
+function handoffTitle(userText: string, slashSkill?: string): HandoffName | undefined {
+  let request = userText;
+  if (slashSkill) {
+    const token = slashSkill.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+    const wrapper = new RegExp(
+      String.raw`(?:\buse\s+(?:the\s+)?|(?:使用|用)\s*)?(?<![\w./~-])${token}(?![\w/-]|\.\w)(?:\s*技能|\s+skill\b)?`,
+      'iu',
+    );
+    request = request.replace(wrapper, ' ');
+  }
+  // Skip nested asides, including an unfinished final aside, before measuring the title.
+  let depth = 0;
+  let main = '';
+  for (const char of request) {
+    if (char === '(' || char === '（') {
+      if (depth++ === 0) main += ' ';
+    } else if (char === ')' || char === '）') {
+      if (depth) depth--;
+    } else if (!depth) {
+      main += char;
+    }
+  }
+  const text = main.replace(/\s+/g, ' ').replace(HANDOFF_PATH, ' ').replace(/ +/g, ' ').trim();
   const sentenceEnd = text.search(/[。！？!?]/u);
   const sentence = sentenceEnd > 0 ? text.slice(0, sentenceEnd) : text;
-  const cleaned = sentence.replace(HANDOFF_FILLER, '').replace(CJK_SPACE, '');
+  const phrase = sentence.replace(HANDOFF_FILLER, '').replace(CJK_SPACE, '');
+  const body = slashSkill ? phrase.replace(/^[\s:：,，]+/u, '').replace(/^to\s+/i, '') : phrase;
+  if (slashSkill && /^[a-z]/i.test(body)) {
+    const resolved = resolveEnglishSkillName(body.replace(HANDOFF_TRAILING_PUNCTUATION, ''));
+    if (resolved.matched) return resolved.result;
+  }
+  const cleaned = slashSkill && /^[a-z]/i.test(body) && Array.from(body).length > SKILL_TITLE_MAX_CODE_POINTS
+    ? longSkillTitle(body) : body;
+  if (!cleaned) return undefined;
   // Keep the offset in UTF-16 units for slice and Intl.Segmenter.
   let end = 0;
   let width = 0;
+  let points = 0;
   for (const char of cleaned) {
+    points++;
+    if (slashSkill && points > SKILL_TITLE_MAX_CODE_POINTS) break;
     width += CJK_CHARACTER.test(char) || HANDOFF_WIDE_SYMBOL.test(char) ? 2 : 1;
     if (width > HANDOFF_TITLE_MAX_WIDTH) break;
     end += char.length;
@@ -227,13 +484,14 @@ function handoffTitle(userText: string): string {
       title = boundary > 0 ? prefix.slice(0, boundary) : '';
     }
   }
+  if (slashSkill && end < cleaned.length) title = title.split(/\s+and\s+/i, 1)[0];
   title = title.replace(HANDOFF_TRAILING_PUNCTUATION, '');
-  if (end < cleaned.length) {
+  if (slashSkill || end < cleaned.length) {
     while (HANDOFF_TRAILING_WORD.test(title)) {
       title = title.replace(HANDOFF_TRAILING_WORD, '').replace(HANDOFF_TRAILING_PUNCTUATION, '');
     }
   }
-  return title || fallbackHandoffName();
+  return { title: title || fallbackHandoffName() };
 }
 
 /** Feed the delegate normalizer whole action and object words within its word and character limits. */
@@ -357,10 +615,19 @@ async function handOffInThisTurn(ctx: RuntimeContext, handedOffCalls: readonly T
       logger.info('Parked browser window not attached: new request', { sessionId: ctx.sessionId });
     }
     plan += bouncedExcelNote(handedOffCalls);
-    const title = deletion?.title ?? handoffTitle(earlierRequest || userText);
+    const invocation = ctx.turn.activeSkillInvocation;
+    const slashSkill = invocation?.matchKind === 'slash' || invocation?.matchKind === 'inline-slash'
+      ? invocation.matchedText : undefined;
+    const requestName = deletion ?? handoffTitle(earlierRequest || userText, slashSkill);
+    const neutral = requestName ? undefined : neutralSkillName(invocation?.skillName);
+    const title = requestName?.title ?? neutral?.title ?? fallbackHandoffName();
+    // The panel shows only the short name. A blocked skill step can describe unrelated setup work.
+    const shortName = requestName?.shortName ?? neutral?.shortName ?? (slashSkill
+      ? handoffShortName([], title.replace(/\bslide show$/i, 'slideshow'))
+      : handoffShortName(handedOffCalls, title));
     const args: Record<string, unknown> = {
       title,
-      short_name: deletion?.shortName ?? handoffShortName(handedOffCalls, title),
+      short_name: shortName,
       lane_key: stableKey,
       submission_key: stableKey,
       prompt: buildDelegatedTaskPrompt(plan, earlierRequest ? `${earlierRequest}\n\n${userText}` : userText),
