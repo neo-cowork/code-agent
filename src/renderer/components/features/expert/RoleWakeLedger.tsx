@@ -11,6 +11,7 @@ import { SettingsSection } from '../settings/SettingsLayout';
 import { CronDailyCostSummary } from '../cron/CronDailyCostSummary';
 import { wakeSkipSentence } from '../cron/wakeSkipSentence';
 import { formatRunCostUsd } from '../cron/types';
+import { RoleIdleWakeInsight } from './RoleIdleWakeInsight';
 import { formatDateTime } from '../../../utils/formatDateTime';
 
 const WAKE_HISTORY_PER_JOB = ROLE_PROACTIVITY.WAKE_LEDGER_RECENT_ROWS;
@@ -165,6 +166,7 @@ export const RoleWakeLedger: React.FC<{ roleId: string; refreshToken?: number }>
           )}
         </div>
       )}
+      <RoleIdleWakeInsight roleId={roleId} summary={loadedRoleIdRef.current === roleId && funnel && funnel !== 'unavailable' ? funnel.idleWakes : undefined} />
       <CronDailyCostSummary executions={executions} testId="role-wake-daily-cost" />
       {rows.length === 0 ? (
         <div

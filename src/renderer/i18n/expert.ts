@@ -205,6 +205,15 @@ export const expertZh = {
     roleDetail: {
       roleWakeLabel: '角色唤醒',
       roleWakeWeeklyTitle: '过去 7 天',
+      idleWake: {
+        summary: {
+          one: '过去 7 天有 {count} 次空转唤醒（主要来源：{source}）',
+          other: '过去 7 天有 {count} 次空转唤醒（主要来源：{source}）',
+        },
+        sources: { schedule: '定时唤醒', event: '事件触发', unknown: '未记录' },
+        action: '交给它处理',
+        prompt: '请根据这些空转唤醒记录评估你的唤醒频率。如果值得调整，请用 set_role_proactivity 提出变更并等待我在确认卡上批准。',
+      },
       roleWakeWeeklyCounts: '查了 {wakes} 轮 · 报了 {reports} 条 · 压下重复 {suppressed} 条',
       roleWakeSkipped: '无新增跳过 {skipped} 次',
       roleWakeUnreadable: '巡检前未能读取全部来源，下次会再检查',
@@ -629,6 +638,15 @@ export const expertEn: typeof expertZh = {
     roleDetail: {
       roleWakeLabel: 'Role wake',
       roleWakeWeeklyTitle: 'Last 7 days',
+      idleWake: {
+        summary: {
+          one: '{count} idle wake in the last 7 days (primary source: {source})',
+          other: '{count} idle wakes in the last 7 days (primary source: {source})',
+        },
+        sources: { schedule: 'schedule', event: 'event trigger', unknown: 'unrecorded' },
+        action: 'Hand this to it',
+        prompt: 'Review these idle wakes and assess how often you should wake up. If a change would help, propose it with set_role_proactivity and wait for me to approve the confirmation card.',
+      },
       roleWakeWeeklyCounts: 'Checked: {wakes} · Reported: {reports} · Duplicates withheld: {suppressed}',
       roleWakeSkipped: 'Skipped: {skipped} (no changes)',
       roleWakeUnreadable: 'Some sources could not be read before this run. They will be checked again.',

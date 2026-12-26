@@ -1,16 +1,18 @@
 import React, { useEffect, useMemo, useState } from 'react';
 import { FullScreenPage, FullScreenPageHeader } from '../shared/FullScreenPage';
 import { Search, Users } from 'lucide-react';
+import type { RoleIdleWakeSummary } from '@shared/contract/roleAssets';
 import { readPersistedExpertThread } from '@shared/contract/expertThread';
 import { localizeBuiltinRole } from '@shared/localizeBuiltinRole';
 import { localizeBuiltinRoleCopy } from '@shared/localizeBuiltinRoleCopy';
 import { useI18n } from '../../../hooks/useI18n';
-import { listRoles } from '../../../services/rolesClient';
+import { getRoleWakeFunnel, listRoles } from '../../../services/rolesClient';
 import { useRoleLabelsStore, useRoleName } from '../../../stores/roleLabelsStore';
 import { useSessionStore } from '../../../stores/sessionStore';
 import { goToExpertThread } from '../../../utils/inviteExpert';
 import { createLogger } from '../../../utils/logger';
 import { Input } from '../../primitives/Input';
+import { RoleIdleWakeInsight } from './RoleIdleWakeInsight';
 import { RoleAvatarTile } from './RoleAvatarTile';
 import { formatRoleHistoryLine } from './roleHistoryPresentation';
 import { NeoBrandMark } from '../sidebar/NeoBrandMark';
@@ -26,6 +28,7 @@ export function RosterPage({ onNewChat }: { onNewChat: () => void }) {
   const roles = useRoleLabelsStore((state) => state.roles);
   const roleName = useRoleName(language);
   const [query, setQuery] = useState('');
+  const [idleWakes, setIdleWakes] = useState<Map<string, RoleIdleWakeSummary>>(new Map());
   const sessions = useSessionStore((state) => state.sessions);
   const busy = useMemo(() => {
     const ids = new Set<string>();
@@ -40,6 +43,23 @@ export function RosterPage({ onNewChat }: { onNewChat: () => void }) {
   useEffect(() => {
     // App normally warms this store. Mine also refreshes it after edits and restores.
     if (roles === null) void listRoles().catch((error) => logger.warn('Failed to load roster', { error: String(error) }));
+  }, [roles]);
+
+  useEffect(() => {
+    if (!roles) return;
+    let cancelled = false;
+    void Promise.all(roles.map(async ({ roleId }) => {
+      const funnel = await getRoleWakeFunnel(roleId).catch(() => undefined);
+      return [roleId, funnel?.idleWakes] as const;
+    })).then((summaries) => {
+      if (cancelled) return;
+      const next = new Map<string, RoleIdleWakeSummary>();
+      for (const [roleId, summary] of summaries) {
+        if (summary) next.set(roleId, summary);
+      }
+      setIdleWakes(next);
+    });
+    return () => { cancelled = true; };
   }, [roles]);
 
   const searchable = (roles?.length ?? 0) > 5;
@@ -77,16 +97,19 @@ export function RosterPage({ onNewChat }: { onNewChat: () => void }) {
             : localizeBuiltinRole(roleId, { name, profession }, language).profession?.trim()
               || localizeBuiltinRoleCopy(roleId, { description }, language).description;
           return (
-            <button /* ds-allow:button: two-line sidebar navigation row with avatar and activity */
-              type="button" className={rowClass} key={roleId} data-testid={`roster-page-${roleId}`}
-              onClick={() => void goToExpertThread(roleId, { title: name })}>
-              <RoleAvatarTile roleId={roleId} icon={role.icon} name={name} />
-              <span className="min-w-0 flex-1">
-                <span className={nameClass}>{name}</span>
-                <span className={detailClass} title={line}>{line}</span>
-              </span>
-              {busy.has(roleId) && <span role="img" aria-label={text.working} title={text.working} className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />}
-            </button>
+            <div key={roleId}>
+              <button /* ds-allow:button: two-line sidebar navigation row with avatar and activity */
+                type="button" className={rowClass} data-testid={`roster-page-${roleId}`}
+                onClick={() => void goToExpertThread(roleId, { title: name })}>
+                <RoleAvatarTile roleId={roleId} icon={role.icon} name={name} />
+                <span className="min-w-0 flex-1">
+                  <span className={nameClass}>{name}</span>
+                  <span className={detailClass} title={line}>{line}</span>
+                </span>
+                {busy.has(roleId) && <span role="img" aria-label={text.working} title={text.working} className="h-2 w-2 shrink-0 rounded-full bg-emerald-400" />}
+              </button>
+              <RoleIdleWakeInsight roleId={roleId} summary={idleWakes.get(roleId)} />
+            </div>
           );
         })}
         {!showLead && !visible.length && <p role="status" className="px-1.5 py-3 text-xs text-zinc-400">{text.empty}</p>}
