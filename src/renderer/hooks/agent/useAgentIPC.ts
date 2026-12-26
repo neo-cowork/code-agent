@@ -875,7 +875,7 @@ export function useAgentIPC({
         // 文件夹已不存在不是运行错误：恢复发送前的状态，侧栏不打出错徽章、不计入未完成。
         useTaskStore.getState().updateSessionState(
           effectiveSessionId!,
-          trustFields?.kind === 'source_missing'
+          trustFields
             ? (previousTaskState ?? { status: 'idle' })
             : { status: 'error', error: String(sendFailure) },
         );

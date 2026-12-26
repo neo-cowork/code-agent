@@ -7,6 +7,22 @@ const keyPrefix = 'neo-failed-send-outbox:';
 type FailedTurn = { sessionId: string; user: Message; error: Message };
 // Keep switching usable even when persistence is unavailable (private mode/quota).
 const memory = new Map<string, FailedTurn[]>();
+const listeners = new Set<() => void>();
+let revision = 0;
+
+export function subscribeFailedSends(listener: () => void): () => void {
+  listeners.add(listener);
+  return () => { listeners.delete(listener); };
+}
+
+export function getFailedSendRevision(): number {
+  return revision;
+}
+
+export function hasProjectTrustFailure(sessionId: string): boolean {
+  return read(sessionId)?.some(({ error }) => error.metadata?.sendFailureCode === 'PROJECT_SOURCE_TRUST'
+    && error.metadata.sendFailureKind !== 'source_missing') ?? false;
+}
 
 function storageFailure(error: unknown): void {
   const name = error && typeof error === 'object' && 'name' in error ? error.name : '';
@@ -83,7 +99,7 @@ function toStorable(entry: FailedTurn): FailedTurn {
   };
 }
 
-function write(sessionId: string, entries: FailedTurn[]): void {
+function persist(sessionId: string, entries: FailedTurn[]): void {
   if (entries.length) memory.set(sessionId, entries);
   else memory.delete(sessionId);
   try {
@@ -101,6 +117,12 @@ function write(sessionId: string, entries: FailedTurn[]): void {
     memory.set(sessionId, entries);
     storageFailure(error);
   }
+}
+
+function write(sessionId: string, entries: FailedTurn[]): void {
+  persist(sessionId, entries);
+  revision++;
+  for (const listener of listeners) listener();
 }
 
 export function recordFailedSend(sessionId: string, user: Message, error: Message): void {

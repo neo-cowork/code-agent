@@ -9,7 +9,7 @@ import { useAppStore } from '../stores/appStore';
 import { useComposerStore } from '../stores/composerStore';
 import { useWorkbenchPresetStore } from '../stores/workbenchPresetStore';
 import { useAuthStore } from '../stores/authStore';
-import { useTaskStore } from '../stores/taskStore';
+import { useSidebarSessionStates } from '../hooks/useSidebarSessionStates';
 import { useBackgroundTaskStore } from '../stores/backgroundTaskStore';
 import { useWorkflowStore } from '../stores/workflowStore';
 import {
@@ -199,7 +199,7 @@ export const Sidebar: React.FC<{ newChatRef?: React.Ref<() => Promise<void>> }> 
   const isAdminPendingVerification = !isVerifiedAdmin && hasCachedAdminClaim && sessionTrustState === 'cached';
   const adminPendingTitle =
     authBackendAvailable === false ? sb.adminPendingLoginFailed : sb.adminPendingVerifying;
-  const sessionStates = useTaskStore((state) => state.sessionStates);
+  const sessionStates = useSidebarSessionStates();
   const [hoveredSession, setHoveredSession] = useState<string | null>(null);
   const [, setAppVersion] = useState<string>('');
   const [showUserMenu, setShowUserMenu] = useState(false);
