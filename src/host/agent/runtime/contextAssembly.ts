@@ -102,7 +102,6 @@ export class ContextAssembly {
   taskProgress!: TaskProgressPort;
 
   private readonly inferenceRecovery: InferenceRecoveryState = {
-    _contextOverflowRetried: false,
     _artifactNonStreamingRetried: false,
     _artifactRepairCompactWriteRetried: false,
     _networkRetried: false,
@@ -111,7 +110,6 @@ export class ContextAssembly {
   };
 
   private readonly compressionRecovery: CompressionRecoveryState = {
-    _consecutiveCompacts: 0,
     _autoCompactPaused: false,
     _summaryFailureStreak: 0,
     _summaryCooldownUntil: 0,

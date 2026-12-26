@@ -1,22 +1,24 @@
-// ============================================================================
-// L6: Overflow Recovery — drain commit when API returns overflow error
-// ============================================================================
-// Simple layer: writes a drain commit to signal that recovery happened.
-// Called by the loop when the API returns a context overflow error.
-// ============================================================================
+import type { CompressionState } from '../compressionState';
+import type { ProjectableMessage } from '../projectionEngine';
+import { shrinkContext, type ContextShrinkOptions } from './contextShrinkLadder';
 
-import { CompressionState } from '../compressionState';
-
-/**
- * Apply overflow recovery: write a drain commit to the state.
- * This signals to the pipeline/loop that an overflow was detected and recovery
- * was initiated. The loop can use this to trigger autocompact or reset.
- */
-export function applyOverflowRecovery(state: CompressionState): void {
-  state.applyCommit({
-    layer: 'overflow-recovery',
-    operation: 'drain',
-    targetMessageIds: [],
-    timestamp: Date.now(),
-  });
+export function applyOverflowRecovery<T extends ProjectableMessage>(
+  state: CompressionState,
+  messages: T[],
+  options: ContextShrinkOptions,
+) {
+  const result = shrinkContext(messages, options);
+  for (const tier of result.tiers) {
+    // Record only the newly attempted tier for provider retries. Each retry
+    // projects all earlier tiers again from the original history.
+    if (options.depth !== undefined && tier !== result.tiers.at(-1)) continue;
+    state.applyCommit({
+      layer: 'overflow-recovery',
+      operation: 'drain',
+      targetMessageIds: [],
+      timestamp: Date.now(),
+      metadata: { tier },
+    });
+  }
+  return result;
 }

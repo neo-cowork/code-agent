@@ -170,8 +170,8 @@ function buildCtx(overrides: Partial<ContextAssemblyCtx['runtime']> = {}): Conte
 
   return {
     runtime,
+    compressionRecovery: { _autoCompactPaused: false, _summaryFailureStreak: 0, _summaryCooldownUntil: 0 },
     inferenceRecovery: {
-      _contextOverflowRetried: false,
       _artifactNonStreamingRetried: false,
       _artifactRepairCompactWriteRetried: false,
       _networkRetried: false,
@@ -1566,21 +1566,19 @@ describe('contextAssembly inference artifact retry', () => {
     }));
   });
 
-  it('marks failed context overflow recovery as recoverable before the run can continue', async () => {
-    const ctx = buildCtx({ compressionPipeline: { handleOverflow: vi.fn() } } as any);
+  it('propagates a different failure from the overflow retry without reporting ladder exhaustion', async () => {
+    const ctx = buildCtx();
     const overflow = new ContextLengthExceededError(200, 100, 'mock');
     ctx.runtime.modelRouter.inference = vi.fn().mockRejectedValue(overflow);
-    ctx.checkAndAutoCompress = vi.fn().mockResolvedValue(undefined);
-    ctx.inference = vi.fn().mockRejectedValue(new Error('recovery failed'));
+    ctx.inference = vi.fn().mockRejectedValue(new Error('retry connection failed'));
 
-    await inference(ctx);
+    await expect(inference(ctx)).rejects.toThrow('retry connection failed');
 
-    expect(ctx.runtime.onEvent).toHaveBeenCalledWith(expect.objectContaining({
-      type: 'error',
-      data: expect.objectContaining({
-        code: 'CONTEXT_LENGTH_EXCEEDED',
-        terminal: false,
-      }),
+    expect(ctx.inference).toHaveBeenCalledTimes(1);
+    expect(ctx.inferenceRecovery.contextOverflow).toBeUndefined();
+    expect(ctx.runtime.onEvent).not.toHaveBeenCalledWith(expect.objectContaining({
+      type: 'context_compression_signal',
+      data: expect.objectContaining({ kind: 'paused' }),
     }));
   });
 

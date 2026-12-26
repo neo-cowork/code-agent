@@ -64,7 +64,7 @@ import { getCheckpointWriterService } from '../../checkpointWriterService';
 import { estimateModelMessageTokens, estimateTokens } from '../../../context/tokenOptimizer';
 import { CompressionState } from '../../../context/compressionState';
 import { getContextInterventionState } from '../../../context/contextInterventionState';
-import { applyInterventionsToMessages } from '../../../context/contextInterventionHelpers';
+import { applyInterventionsToMessages, getProtectedMessageIds } from '../../../context/contextInterventionHelpers';
 import { getContextEventLedger } from '../../../context/contextEventLedger';
 import { getSystemPromptCache } from '../../../telemetry/systemPromptCache';
 import { applyProviderVariant } from '../../../prompts/providerVariants';
@@ -892,8 +892,9 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
     ctx.runtime.autoCompressor.getConfig().triggerTokens,
     resolveModelMaxOutputTokens(ctx.runtime.modelConfig.model, ctx.runtime.modelConfig.provider),
   );
+  const compressionCache = getRuntimeAssemblyCache(ctx);
+  let projectionCacheKey: string | undefined;
   try {
-    const cache = getRuntimeAssemblyCache(ctx);
     const compressionCacheKey = buildCompressionCacheKey(
       ctx,
       interventionAdjustedEntries,
@@ -901,7 +902,8 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
       contextWindowSize,
       autocompactTriggerTokens,
     );
-    const cachedCompression = cache.compression;
+    projectionCacheKey = compressionCacheKey;
+    const cachedCompression = compressionCache.compression;
     const now = Date.now();
 
     if (
@@ -959,7 +961,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
       ctx.runtime.contextHealth.replaceCompressionState(nextCompressionState);
       persistRuntimeState(ctx.runtime, { compressionState: true, persistentSystemContext: false });
       contextApiView = pipelineResult.apiView as ContextTranscriptEntry[];
-      cache.compression = {
+      compressionCache.compression = {
         key: compressionCacheKey,
         createdAt: now,
         apiView: cloneTranscriptEntries(contextApiView),
@@ -1038,6 +1040,43 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
         params: { count: imageBudgetResult.omittedImages },
       });
     }
+  }
+
+  const overflow = ctx.inferenceRecovery.contextOverflow;
+  const proactiveTarget = ctx.compressionRecovery.contextShrinkTarget;
+  ctx.compressionRecovery.contextShrinkPauseTokens = undefined;
+  if (overflow || proactiveTarget !== undefined) {
+    const providerWindow = overflow?.windowTokens;
+    const knownWindow = providerWindow !== undefined && providerWindow > 0 ? providerWindow : contextWindowSize;
+    const targetTokens = overflow
+      ? Math.min(autocompactTriggerTokens, knownWindow - (ctx.runtime.modelConfig.maxTokens ?? 0)) - combinedPromptTokens
+      : proactiveTarget ?? autocompactTriggerTokens;
+    const result = ctx.runtime.compressionPipeline.handleOverflow(
+      ctx.runtime.contextHealth.compressionState,
+      contextApiView,
+      {
+        depth: overflow?.depth,
+        targetTokens,
+        provider: ctx.runtime.modelConfig.provider,
+        model: ctx.runtime.modelConfig.model,
+        protectedMessageIds: getProtectedMessageIds(transcriptInterventions),
+      },
+    );
+    contextApiView = result.apiView;
+    if (result.tiers.length > 0) {
+      const cached = compressionCache.compression;
+      if (cached && cached.key === projectionCacheKey) {
+        cached.state = ctx.runtime.contextHealth.compressionState.serialize();
+      }
+      persistRuntimeState(ctx.runtime, { compressionState: true, persistentSystemContext: false });
+      ctx.runtime.turnTrace.record('compaction', {
+        layersTriggered: result.tiers.map((tier) => `overflow-recovery:${tier}`),
+        totalTokens: result.totalTokens,
+        commitCount: ctx.runtime.contextHealth.compressionState.getCommitLog().length,
+        autocompactNeeded: result.shouldPause,
+      });
+    }
+    if (result.shouldPause) ctx.compressionRecovery.contextShrinkPauseTokens = result.totalTokens;
   }
 
   if (isMainSessionCheckpointAgent(ctx.runtime)) {

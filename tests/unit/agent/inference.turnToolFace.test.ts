@@ -190,8 +190,8 @@ function buildCtx(holder: CachePromptSampleHolder): ContextAssemblyCtx {
 
   return {
     runtime,
+    compressionRecovery: { _autoCompactPaused: false, _summaryFailureStreak: 0, _summaryCooldownUntil: 0 },
     inferenceRecovery: {
-      _contextOverflowRetried: false,
       _artifactNonStreamingRetried: false,
       _artifactRepairCompactWriteRetried: false,
       _networkRetried: false,

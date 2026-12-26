@@ -11,7 +11,6 @@ vi.mock('../../../src/host/mcp/logCollector', () => ({
 
 import {
   estimatePrunedTranscriptTokens,
-  nextCompactionGuardState,
 } from '../../../src/host/agent/runtime/contextAssembly/compression';
 import { estimateTokens } from '../../../src/host/context/tokenOptimizer';
 import type { Message } from '../../../src/shared/contract';
@@ -19,17 +18,6 @@ import type { Message } from '../../../src/shared/contract';
 function msg(id: string, role: Message['role'], content: string, toolCallId?: string): Message {
   return { id, role, content, timestamp: 1, ...(toolCallId ? { toolCallId } : {}) } as Message;
 }
-
-describe('nextCompactionGuardState', () => {
-  it('resets the counter when pressure dropped below threshold', () => {
-    expect(nextCompactionGuardState(5, 2, false)).toEqual({ consecutive: 0, shouldPause: false });
-  });
-
-  it('increments while still over and pauses on reaching the cap', () => {
-    expect(nextCompactionGuardState(0, 2, true)).toEqual({ consecutive: 1, shouldPause: false });
-    expect(nextCompactionGuardState(1, 2, true)).toEqual({ consecutive: 2, shouldPause: true });
-  });
-});
 
 describe('estimatePrunedTranscriptTokens', () => {
   it('budgets oversized tool results down (non-destructive measurement)', () => {
