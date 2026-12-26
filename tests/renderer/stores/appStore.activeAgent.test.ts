@@ -100,6 +100,24 @@ describe('appStore activeAgentId per-session', () => {
     });
   });
 
+  it('clears only the matching background guest on routing degradation', () => {
+    const app = useAppStore.getState();
+    const options = { metadata: { expertThread: { roleId: 'owner', setAt: 42 } } };
+    app.syncActiveAgentForSession('session-a', options);
+    app.setActiveAgentId('guest');
+    app.syncActiveAgentForSession('session-b');
+    app.setActiveAgentId('other');
+    app.clearActiveAgentForSession('session-a', { onlyIfAgentId: 'previous' });
+    app.syncActiveAgentForSession('session-a', options);
+    expect(useAppStore.getState().activeAgentId).toBe('guest');
+    app.syncActiveAgentForSession('session-b');
+    app.clearActiveAgentForSession('session-a', { onlyIfAgentId: 'guest' });
+    expect(useAppStore.getState().activeAgentId).toBe('other');
+    expect(JSON.parse(localStorage.getItem(SESSION_MAP_KEY) || '{}')['session-a']).toBe('owner');
+    app.syncActiveAgentForSession('session-a', options);
+    expect(useAppStore.getState().activeAgentId).toBe('owner');
+  });
+
   it('宿主没有 expertThread 时兼容读取 localStorage', () => {
     localStorage.setItem(SESSION_MAP_KEY, JSON.stringify({ 'session-a': '存量专家' }));
 

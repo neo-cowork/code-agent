@@ -71,6 +71,11 @@ export function createActiveAgentActions(
       set({ activeAgentSessionKey: sessionId, activeAgentId: next ?? map[sessionId] ?? null, activeAgentOwnerId: owner });
     },
     clearActiveAgentForSession: (sessionId, opts) => {
+      // A delayed routing event must match the pending guest, not the cached owner.
+      if (opts?.onlyIfAgentId && readNextExpertMap()[sessionId]) {
+        get().consumeNextExpert(sessionId, opts.onlyIfAgentId);
+        return;
+      }
       const map = readActiveAgentSessionMap();
       if (sessionId in map) {
         if (opts?.onlyIfAgentId && map[sessionId] !== opts.onlyIfAgentId) return;
