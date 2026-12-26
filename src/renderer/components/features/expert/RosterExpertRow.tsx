@@ -14,7 +14,7 @@ const nameClass = 'block truncate text-sm font-medium text-zinc-200';
 const detailClass = 'block truncate text-xs text-zinc-400';
 const chatRowClass = 'flex w-full items-center justify-between gap-2 rounded-md px-2.5 py-1.5 text-left text-xs text-zinc-300 hover:bg-zinc-800/70 focus-visible:ring-1 focus-visible:ring-inset focus-visible:ring-zinc-500';
 
-export interface RosterRowCopy {
+interface RosterRowCopy {
   working: string;
   waitingCount: string;
   waiting: string;

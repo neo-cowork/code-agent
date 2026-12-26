@@ -20,7 +20,7 @@ import {
 export const ROSTER_EXPANDED_LIMIT = 5;
 const FOLDED_GROUPS_STORAGE_KEY = 'roster.foldedGroups';
 
-export interface ResolvedRosterChat extends ExpertRosterChat {
+interface ResolvedRosterChat extends ExpertRosterChat {
   hasDraft: boolean;
 }
 
