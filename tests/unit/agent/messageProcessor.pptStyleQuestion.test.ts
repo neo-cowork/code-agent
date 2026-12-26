@@ -62,7 +62,7 @@ const looks = {
 };
 const samplesText = (language: 'zh' | 'en') => [
   language === 'en' ? 'The three style samples are ready. They all show the same slide.' : '三种风格的样张做好了，画的是同一页内容。',
-  ...themes.flatMap((theme, i) => [`![${theme}](<${files[i]}>)`, `**${theme}**${language === 'en' ? ': ' : '：'}${looks[language][i]}`]),
+  ...themes.map((theme, i) => `**${theme}**${language === 'en' ? ': ' : '：'}${looks[language][i]}\n![${theme}](<${files[i]}>)`),
 ].join('\n\n');
 
 class PreviewRun extends TaskManager {

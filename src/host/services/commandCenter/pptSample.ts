@@ -368,12 +368,12 @@ function setText(message: Message, text: string): void {
   delete message.responsesOutput;
 }
 
-/** The samples as the user reads them: each picture with the style it shows and what that style looks like. */
+/** The samples as the user reads them: each picture right under its own caption, in one paragraph, so the two stay together. */
 function samplesText(samples: readonly string[]): string {
   const copy = PPT_STYLE_COPY[resolveSessionTaskResultLocale()];
   return [copy.ready, ...themes.flatMap(theme => {
     const file = samples.find(sample => path.basename(sample, '.png') === theme);
-    return file ? [imageBlock([file]), copy.caption(theme, copy.looks[theme])] : [];
+    return file ? [`${copy.caption(theme, copy.looks[theme])}\n${imageBlock([file])}`] : [];
   })].join('\n\n');
 }
 

@@ -10,7 +10,7 @@ When the reply of the turn that dispatched the preview names the later deck or a
 
 The host now writes everything the user reads about how the three styles look. In a real run the assistant described the samples in colours none of them has, although the wake prompt names the right ones, because the summary of the background task named the wrong ones and the assistant repeated that. What the assistant sees differently in a packaged preview wake:
 
-- The summary of the finished preview is the host's text: one line, the three images, and one caption per style.
+- The summary of the finished preview is the host's text: one line, then each image under its own caption.
 - Its style question is kept as a question, but the header, wording, option order and descriptions are the host's. The host takes two things from the assistant: which style it recommends, and whether it offers to go ahead with that one.
 - In its earlier messages it sees the host's text in place of its own beside the question, and the host's confirmation with the compose link after the choice.
 

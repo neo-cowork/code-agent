@@ -88,7 +88,7 @@ const pptLooks = {
 };
 const samplesText = (language: 'zh' | 'en') => [
   language === 'en' ? 'The three style samples are ready. They all show the same slide.' : '三种风格的样张做好了，画的是同一页内容。',
-  ...pptThemes.flatMap((theme, i) => [pptImages[i], `**${theme}**${language === 'en' ? ': ' : '：'}${pptLooks[language][i]}`]),
+  ...pptThemes.map((theme, i) => `**${theme}**${language === 'en' ? ': ' : '：'}${pptLooks[language][i]}\n${pptImages[i]}`),
 ].join('\n\n');
 const chosenText = (language: 'zh' | 'en', theme: string) => {
   const look = pptLooks[language][pptThemes.indexOf(theme)];
