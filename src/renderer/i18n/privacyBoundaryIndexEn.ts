@@ -92,7 +92,7 @@ export const privacyBoundaryIndexEn: Record<PrivacyBoundaryIndexId, PrivacyBound
     summary: 'Automatic usage reports contain only information about how the app runs. Diagnostic bundles for troubleshooting and files you export yourself are handled separately.',
     data: ['Run details', 'Error categories', 'Version identifier', 'Troubleshooting details with sensitive information hidden'],
     storage: 'Diagnostic bundles are generated on this computer first and have sensitive information hidden before upload.',
-    cloud: 'Automatic reports contain no full prompts or code. Uploading a diagnostic bundle is explained separately beforehand.',
+    cloud: 'Automatic reports contain no full prompts or code. Uploading a diagnostic bundle needs a separate explanation.',
     revoke: 'Turn off telemetry; a diagnostic bundle is uploaded only when you choose to do it.',
     actionShortLabel: 'Privacy guard',
   },

@@ -86,7 +86,7 @@ export const privacyBoundaryIndexZh: Record<PrivacyBoundaryIndexId, PrivacyBound
     summary: '自动收集的使用情况仅包含运行信息。排查故障的诊断包和你主动导出的资料分别处理。',
     data: ['运行情况', '错误分类', '版本标识', '遮盖敏感信息后的诊断详情'],
     storage: '诊断包先在本机生成，上传前会遮盖敏感信息。',
-    cloud: '自动收集的记录不包含完整的提问或代码。上传诊断包前会另行说明。',
+    cloud: '自动收集的记录不包含完整的提问或代码。上传诊断包需要单独说明。',
     revoke: '关闭遥测；诊断包只有经你主动操作才会上传。',
     actionLabel: '打开隐私防线',
   },
