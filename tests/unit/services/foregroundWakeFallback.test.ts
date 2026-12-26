@@ -3,6 +3,7 @@ import type { AgentEvent, Message } from '../../../src/shared/contract';
 import { createForegroundWake, type ForegroundWakeDependencies } from '../../../src/host/services/commandCenter/foregroundWake';
 import type { SessionCommandTask } from '../../../src/host/services/commandCenter/sessionCommandCenter';
 import { buildSessionTaskResultMessage } from '../../../src/host/services/commandCenter/sessionCommandTaskRestartRecovery';
+import { WAKE_NOOP_TOOL_NAME } from '../../../src/shared/constants/agent';
 
 const summary = '场地是松厅，入场码是 4812。';
 
@@ -43,7 +44,8 @@ function setup(display = summary, request = '查询场地和入场码') {
     type: 'message', data: { id: 'reply', role: 'assistant', timestamp: 3, content,
       ...(tool ? { toolCalls: [{ id: 'call', name: tool, arguments: {} }] } : {}) },
   });
-  return { run: () => wake(task, 'completed'), reply, sendMessage, deliverForegroundReply, recordWakeFailureNote, logger };
+  const run = (status: 'completed' | 'failed' = 'completed') => wake({ ...task, status }, status);
+  return { run, reply, sendMessage, deliverForegroundReply, recordWakeFailureNote, logger };
 }
 
 describe('completed foreground wake', () => {
@@ -57,6 +59,23 @@ describe('completed foreground wake', () => {
       timestamp: expect.any(Number), metadata: { correlation: { turnId: 'turn' } },
     });
     expect(logger.info).toHaveBeenCalledWith('Foreground wake delivered card summary', { sessionId: 'chat', taskId: 'lookup' });
+  });
+
+  it('still delivers the result when the model tries to end a completed wake with wake_noop', async () => {
+    const { run, sendMessage, reply, deliverForegroundReply } = setup();
+    sendMessage.mockImplementationOnce(() => reply('', WAKE_NOOP_TOOL_NAME));
+    await run();
+    expect(sendMessage.mock.calls[0][2].allowedToolNames).not.toContain(WAKE_NOOP_TOOL_NAME);
+    expect(deliverForegroundReply).toHaveBeenCalledTimes(1);
+    expect(deliverForegroundReply.mock.calls[0][1]).toMatchObject({ role: 'assistant', content: summary });
+  });
+
+  it('lets a failed wake with nothing sent finish silently through wake_noop', async () => {
+    const { run, sendMessage, reply, deliverForegroundReply } = setup();
+    sendMessage.mockImplementationOnce(() => reply('', WAKE_NOOP_TOOL_NAME));
+    await run('failed');
+    expect(sendMessage.mock.calls[0][2].allowedToolNames).toContain(WAKE_NOOP_TOOL_NAME);
+    expect(deliverForegroundReply).not.toHaveBeenCalled();
   });
 
   it.each([undefined, 'AskUserQuestion', 'ask_user_question'])('leaves a visible report or question alone (%s)', async (tool) => {
