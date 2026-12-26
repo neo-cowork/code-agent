@@ -314,3 +314,136 @@ Test Files  1 passed (1)
 ```
 
 证据档位：static-contract + hermetic-protocol + fault-injection. System Chromium also ran component captures and focused web checks outside the requested dogfood run.
+
+## Rework r1 (2026-12-26)
+
+PR #5402 started at `3570b0413151ea2d51224866ff1cbadf8e98d023`. I reproduced and accepted I1, I2 and I3. The earlier delivery status above describes the initial run. The existing PR was already a draft when r1 started.
+
+- I1 (`b0bf3bc20`). Composer hydration and the no-selection handoff both sync without options. For the same session that call now keeps the host-synced owner and guest. Switching sessions, resetting to null and applying host metadata still take the full sync path.
+- I2 (`f1e177838`). Entering a draft or space resets the owner in the same update as the session key and slot selection.
+- I3 (`e4cc3c721`). When a guest is pending, conditional routing cleanup uses the existing matching-guest action. It leaves the owner cache, another chat and a newer selection intact. Unconditional session deletion still clears both maps.
+
+## 验收条件对照
+
+The verbatim criteria, original commands, measurements and screenshot links remain in [Acceptance](#acceptance) and [Cloud command results](#cloud-command-results). This round changed only the renderer stores and their regression tests.
+
+| Item | Evidence and outcome |
+| --- | --- |
+| ① | Prior component contrast measurement only. Live Read trace and before/after run unavailable. |
+| ② | Prior built CSS measurements and screenshots of the four boxes in both themes. |
+| ③ | Prior fixed-background mutation failed and restored check passed. |
+| ④ | Prior bilingual copy table and group screenshots. |
+| ⑤ | Prior forbidden-word mutation and copy checks. |
+| ⑥ | Live follow-ups unavailable. Browser workbench coverage does not establish the live reload trace. |
+| ⑦ | Store suite below includes forced reload and pinned/unpinned switch coverage. |
+| ⑧ | Prior selection and send tests plus the r1 store regressions below. |
+| ⑨ | Prior bilingual note captures only. No live request, signature or card run. |
+| ⑩ | Live acceptance remains incomplete. No dogfood permission cards or decisions in r1. |
+
+## 反向变异
+
+Each regression ran against the preceding implementation before its fix. The same command ran again after each change.
+
+```text
+$ npx vitest run tests/renderer/stores/appStore.activeAgent.test.ts
+I1
+ FAIL  tests/renderer/stores/appStore.activeAgent.test.ts > appStore activeAgentId per-session > retains the owner and guest when the composer hydrates after session sync
+AssertionError: expected { showSettings: false, …(204) } to match object { activeAgentOwnerId: 'owner', …(1) }
+-   "activeAgentId": "guest",
+-   "activeAgentOwnerId": "owner",
++   "activeAgentId": "owner",
++   "activeAgentOwnerId": null,
+      Tests  1 failed | 13 passed (14)
+      Tests  14 passed (14)
+I2
+ FAIL  tests/renderer/stores/appStore.activeAgent.test.ts > appStore activeAgentId per-session > drops the chat owner on entering draft
+ FAIL  tests/renderer/stores/appStore.activeAgent.test.ts > appStore activeAgentId per-session > drops the chat owner on entering space:project
+AssertionError: expected { showSettings: false, …(204) } to match object { activeAgentSessionKey: null, …(2) }
+-   "activeAgentOwnerId": null,
++   "activeAgentOwnerId": "owner",
+      Tests  2 failed | 14 passed (16)
+      Tests  16 passed (16)
+I3
+ FAIL  tests/renderer/stores/appStore.activeAgent.test.ts > appStore activeAgentId per-session > clears only the matching background guest on routing degradation
+AssertionError: expected 'guest' to be 'owner' // Object.is equality
+Expected: "owner"
+Received: "guest"
+      Tests  1 failed | 16 passed (17)
+      Tests  17 passed (17)
+```
+
+For a combined negative control I copied both pre-fix store backups over the implementations, repeated the same test command, restored the fixed backups and checked for a clean source diff.
+
+```text
+      Tests  4 failed | 13 passed (17)
+      Tests  17 passed (17)
+```
+
+## Acceptance self-check
+
+```text
+$ npm run typecheck
+> node node_modules/typescript7/bin/tsc --noEmit
+(exit 0)
+$ npx eslint src/renderer/stores/{activeAgentActions,composerStore}.ts tests/renderer/stores/appStore.activeAgent.test.ts
+(exit 0, no diagnostics)
+$ node scripts/check-design-system.mjs
+✓ 设计系统门通过
+$ node scripts/check-copy.mjs
+[check-copy] ✓ 文案门通过
+$ npx vitest run tests/renderer/stores/appStore.activeAgent.test.ts tests/renderer/stores/composerStore.test.ts tests/renderer/utils/routingDegradation.test.ts
+ Test Files  3 passed (3)
+      Tests  38 passed (38)
+$ npx vitest run tests/renderer/stores --maxWorkers=2
+ Test Files  105 passed (105)
+      Tests  806 passed (806)
+$ npm run verify:browser-runtime && npm run test:swarm:e2e
+      5578 pixels (ratio 0.01 of all image pixels) are different.
+      5096 pixels (ratio 0.01 of all image pixels) are different.
+  2 failed
+  1 flaky
+  11 passed (9.7m)
+$ npm run test:e2e:new-session -- --output=<isolated-output>
+    Locator: locator('[data-slash-command-popover]').locator('[data-slash-command-id="new"]')
+    Error: element(s) not found
+  1 failed
+  4 passed (2.3m)
+$ npx playwright test --config tests/e2e/playwright.e2e.config.ts tests/e2e/composer-popover-short-viewport.spec.ts:173 --output=<isolated-output>
+{"step":"agent-command-popover","popover":{"x":64,"y":143.375,"width":766,"height":240},"boundaryTop":89}
+{"step":"agent-mention-popover","popover":{"x":64,"y":345.375,"width":766,"height":38},"boundaryTop":89}
+  1 passed (1.5m)
+$ npm run gates:fast
+▶ gates:fast inputs
+✗ gates:fast FAILED: FAIL: private inputs missing. receipt=a597c303-f9b9-4ae2-a761-cad5c7f46931
+```
+
+The focused expert test opened both popovers and hit-tested the first option. The full Swarm command returned nonzero. The workbench empty-state test passed on its configured retry. Both approval screenshots differed from their checked-in CI images. The accessibility report counted 303 violating nodes across 14 scans. No baseline was changed.
+
+I unpacked `git archive 3570b0413` in an isolated directory and repeated `npm run test:e2e:new-session -- --retries=0`. Both builds opened the picker but failed the same missing `new` locator at `tests/e2e/new-session.e2e.spec.ts:95` (4 passed, 1 failed each). The empty picker exposed command names such as `/create-role` and English category labels such as `automation`. I recorded these as existing copy defects outside the three store fixes. The synthetic approval card shows a raw command by design in `tests/e2e/visual-shotbase.spec.ts:226`. No command was approved or executed through the card.
+
+For the screenshot comparison I ran `npx playwright test --config tests/e2e/playwright.e2e.config.ts tests/e2e/visual-shotbase.spec.ts --retries=0` on the original tip. The first dark control timed out waiting for the app shell, so I repeated it alone with `-g dark`.
+
+Both pairs of actual PNGs were byte-identical (`cmp` exit 0). These are the SHA-256 values on both builds.
+
+```text
+9bba8349e553d869461d1a7cdcc276091215ff96cb3795dc695934c4778200b3  dangerous-command-approval-light-actual.png
+20955681adf4ef4083a966ffa0c6b76e1814d6643f5f9bc30ea0959de7a50748  dangerous-command-approval-dark-actual.png
+```
+
+The dedicated workbench rerun passed without retries.
+
+```text
+$ npm run test:e2e:workbench-overview -- --output=<isolated-output>
+  2 passed (1.1m)
+```
+
+The affected expert and workbench browser cases passed. I classified the approval screenshots and empty-picker assertion as pre-existing based on the controls above. The full browser suites still need downstream review.
+
+证据档位：static-contract + hermetic-protocol + fault-injection. Browser tests used the built Web app and local fixtures.
+
+## 任务书缺什么、我假设了什么
+
+- I treated a same-session sync without options as composer hydration. The session store and creation paths pass an options object, even when the host has no metadata. A new host response still takes precedence over cached identity.
+- The renderer stores own the affected state. Regression scope covers the composer, active expert cache, routing cleanup and store directory. No shared contract, host routing, translation, baseline or permission changes in r1. Earlier full utils, components and security results above remain historical, including their failures.
+- The first install stopped at `getaddrinfo EAI_AGAIN api.nuget.org` in the ONNX installer. Used the Cloud bootstrap `npm ci --ignore-scripts --replace-registry-host=always`, `npm run rebuild-native:system` and `npm rebuild node-pty` with cached Node headers. Playwright used temporary launcher links to system Chromium 156 with video disabled. The diagnostic reported a partial bundled cache and missing bundled ffmpeg.
+- The private evaluation archive was unavailable via `NEO_EVAL_ANSWERS_DIR` or the sibling archive paths checked by `src/host/testing/answerSide.ts`. The fast gate stopped at input resolution. Its later checks remain unverified. The Cloud delivery instructions replace mini-only commands. No live model, private fixture, or mini runner was used. The PR stays in draft for downstream checks.
