@@ -147,6 +147,9 @@ function resolveGrantProbe(
   }
 }
 
+/** The bridge gave up waiting on a system dialog; the dialog itself stays up for the user. */
+const bridgeWaitTimedOut = (error: unknown): boolean => (error as { bridgeFailure?: unknown } | null)?.bridgeFailure === 'timeout';
+
 /** Passive (never-prompting) probe for the permission a notice is waiting on. */
 function noticeProbe(deps: EnvAssistDependencies, notice: EnvAssistNotice, pane: string): ReadOnlyProbe | null {
   if (isHelperNotice(notice)) {
@@ -448,9 +451,24 @@ const routes = defineDomainRoutes(EnvAssistSchemas.REQUEST, {
           return answer(await settle(deps, notice, { status: opened ? 'opened' : 'not_available', outcome: before }), 'grant');
         }
         const token = mintClickToken(notice.id, deps.now);
-        const grant = await requestGrant(token, { pane: request.payload.pane, targetBundleId }, deps.grantBridge ?? null, deps.now);
-        return answer(await settle(deps, notice, { status: grant === 'requested' ? 'checked' : grant, outcome: await probe() },
-          { fresh: before?.status === 'undecided' && grant === 'requested' }), 'grant');
+        let grant: Awaited<ReturnType<typeof requestGrant>>;
+        try {
+          grant = await requestGrant(token, { pane: request.payload.pane, targetBundleId }, deps.grantBridge ?? null, deps.now);
+        } catch (error) {
+          // The call waits with the system dialog this click raised. A user who needs longer than the bridge waits
+          // leaves that dialog open with the answer only not in yet: that is still a requested dialog, not a failed click.
+          if (!bridgeWaitTimedOut(error)) throw error;
+          grant = 'requested';
+        }
+        const settled = await settle(deps, notice, { status: grant === 'requested' ? 'checked' : grant, outcome: await probe() },
+          { fresh: before?.status === 'undecided' && grant === 'requested' });
+        // No answer yet: the dialog is still up, and the shell answers nothing else while it is. Wait for the answer
+        // from this click on, also when the window that started at parking has ended by now.
+        if (grant === 'requested' && settled.outcome?.status !== 'granted' && settled.outcome?.status !== 'denied') {
+          clearEnvResumeWaiter(notice.runId);
+          armEnvResumeOnSessionReturn(notice.sessionId, getApplicationRunRegistry(), 'env_assist_grant_requested', undefined, { tolerateUnavailableProbe: true });
+        }
+        return answer(settled, 'grant');
       }
       if (!deps.available()) return answer({ status: 'not_available' }, 'open_settings');
       const pane = nativePermissionPane(notice);

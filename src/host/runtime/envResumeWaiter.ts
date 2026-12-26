@@ -72,10 +72,13 @@ export function armEnvResumeOnPark(input: {
   sessionId: string;
   envBlocked: Block;
   calendarRestartFallback?: boolean;
+  /** A dialog the card just raised keeps the probe unreadable until the user answers: poll on until the deadline. */
+  tolerateUnavailableProbe?: boolean;
 }): void {
   clearEnvResumeWaiter(input.runId);
-  const loop: { poll?: ReturnType<typeof setTimeout>; deadline?: ReturnType<typeof setTimeout> } = {};
+  const loop: { poll?: ReturnType<typeof setTimeout>; deadline?: ReturnType<typeof setTimeout>; tolerateUnavailable?: boolean } = {};
   loops.set(input.runId, loop);
+  loop.tolerateUnavailable = input.tolerateUnavailableProbe === true;
   const stalled = progressBounded(input.envBlocked);
   const offline = input.envBlocked.class === 'offline' ? input.envBlocked : undefined;
   const interval = offline ? OFFLINE_RESUME_POLL_INTERVAL_MS : ENV_RESUME_POLL_INTERVAL_MS;
@@ -112,7 +115,7 @@ export function armEnvResumeOnPark(input: {
       const outcome = await probe();
       if (!active()) return;
       const result = typeof outcome === 'string' ? outcome : outcome.status;
-      if (result === 'unavailable') { stop('probe_unavailable'); return; }
+      if (result === 'unavailable' && !loop.tolerateUnavailable) { stop('probe_unavailable'); return; }
       if (result === 'failed') { stop(stalled ? 'runtime_install_failed' : 'failed'); return; }
       if (result === 'red' && stalled && typeof outcome !== 'string' && outcome.progress !== lastProgress) {
         lastProgress = outcome.progress;
@@ -206,6 +209,7 @@ export async function isRunParkedOnCall(
  */
 export function armEnvResumeOnSessionReturn(
   sessionId: string, registry: SessionReturnRunRegistry, entry: string, messages?: readonly Message[],
+  options?: { tolerateUnavailableProbe?: boolean },
 ): void {
   try {
     const latestCard = messages?.findLast((message) => message.metadata?.envAssist !== undefined);
@@ -227,7 +231,7 @@ export function armEnvResumeOnSessionReturn(
         if (Date.now() - startedAt < ENV_RESUME_RECLAIM_WAIT_MS || offlineFixing) {
           const timer = setTimeout(() => {
             pendingReclaims.delete(runId);
-            armEnvResumeOnSessionReturn(sessionId, registry, entry, latestCard ? [latestCard] : []);
+            armEnvResumeOnSessionReturn(sessionId, registry, entry, latestCard ? [latestCard] : [], options);
           }, OFFLINE_RESUME_POLL_INTERVAL_MS);
           timer.unref?.();
           pendingReclaims.set(runId, timer);
@@ -249,6 +253,7 @@ export function armEnvResumeOnSessionReturn(
       sessionId: recovered.sessionId,
       envBlocked: envelope.envBlocked,
       ...(calendarRestartFallback ? { calendarRestartFallback: true } : {}),
+      ...(options?.tolerateUnavailableProbe ? { tolerateUnavailableProbe: true } : {}),
     });
     logger.info('Environment auto-continue armed on session return', { runId: recovered.runId, sessionId: recovered.sessionId, entry });
   } catch (error) {
