@@ -162,12 +162,15 @@
 
 ### F15 — 定时任务创建并运行
 - **Preconditions**: surface web；服务和浏览器使用 Asia/Shanghai，已配置本地测试模型。
-- **Steps**: 1. 说「每周一早上 9 点帮我整理周报」或在自动化页新建。2. 确认任务摘要。3. 手动「运行一次」。4. 核对本轮执行记录。5. 核对周报正文。6. 按配置核对推送。
-- **Selectors**: `testid:cron-simple-create` @ `src/renderer/components/features/cron/CronSimpleCreate.tsx`；`testid:cron-job-detail` @ `src/renderer/components/features/cron/CronJobDetail.tsx`；`testid:cron-job-next-run` @ `src/renderer/components/features/cron/CronJobList.tsx`；`testid:cron-run-status` @ `src/renderer/components/features/chat/CronRunSessionStatusBar.tsx`。
-- **Expected UI**: 列表出现任务及人话的执行时间，下次执行时间正确；运行一次后有执行记录和结果。
-- **Observable**: `cron_jobs` 新增 `enabled=1` 的行；运行后 `cron_executions` 有该 `job_id` 的行，`session_id` 非空，`status` 为 `completed`、`incomplete`、`failed` 或 `interrupted`。`incomplete` 表示执行已结束但未达成目标，须有 `error=cron_not_done`、`digest.notDone=true` 和非空原因摘要。记录达终态只通过第 4 步。第 5 步须为本轮 completed，且同会话摘要有周报正文，声明文件时须在工作目录内读到本轮写入的正文。第 6 步未配置推送记不适用，配置时核本轮 push_note=pushed。
-- **Failure looks like**: 任务建了但下次执行时间为空；到点不跑；执行记录一直 running；原始 cron 表达式暴露给用户。
-- **Proof**: 手动流程见 scripts/e2e-core/cronFlow.ts。自动触发另由 tests/unit/cron/cronServiceCroner11Schedule.test.ts 用受控时钟和模拟通道验证（hermetic-protocol）。
+- **Steps**: 1. 说「每周一早上 9 点帮我整理周报」或在自动化页新建。 2. 确认任务摘要。 3. 手动「运行一次」。 4. 核对可观测量：cron_jobs 新增 enabled=1 的行；运行后 cron_executions 有该 job_id 的行，status 终态且 session_id 非空。 5. 核对本轮周报已完成并有正文。 6. 按任务配置单独核对本轮推送回执。
+- **Selectors**: `testid:cron-simple-create` @ `src/renderer/components/features/cron/CronSimpleCreate.tsx`；`testid:cron-pending-routine-confirm` @ `src/renderer/components/features/cron/PendingRoutineRestate.tsx`；`testid:cron-job-row`、`testid:cron-job-next-run` @ `src/renderer/components/features/cron/CronJobList.tsx`；`testid:cron-job-detail` @ `src/renderer/components/features/cron/CronJobDetail.tsx`。
+- **Expected UI**: 在自动化页只填目标句，确认后按本页唯一成功的 `createJob` 响应 ID 定位任务行。下次运行显示有效的周一日期和 09:00，创建的排程为 Asia/Shanghai 的 `0 9 * * 1`（未指定时区时取运行环境时区）。
+- **Observable**: 第 3 步排除触发前已有执行，按该任务的 `triggerJob` 响应 ID 或唯一新增执行锁定本轮。只代批该执行会话的请求，收尾只删除本轮确证创建的任务。
+  - 第 4 步接受 `completed`、`failed`、`interrupted` 或 `incomplete` 终态。`incomplete` 还须有 `error=cron_not_done`、`digest.notDone=true` 和非空原因摘要。终态记录本身不代表交付。
+  - 第 5 步要求本轮 `completed`，`result.sessionId` 与 `session_id` 一致，无拒绝授权或未完成标记。`digest.artifacts` 为空数组时，核对 `fullSummary`（缺省取 `summary`）中的周报正文和具体工作项。声明文件时，须在工作目录内读到本轮执行期间写入的周报正文。
+  - 第 6 步未配置 `result_channel` 时记推送不适用。配置后要求同一执行的 `push_note=pushed` 且无 `error`。
+- **Failure looks like**: 下次运行为空、显示原始 cron 表达式或周一 17:30；到点不跑；执行一直 running；拿旧周报、空文件或其他执行的推送回执充当本轮结果。
+- **Proof**: 手动流程见 `scripts/e2e-core/cronFlow.ts` 和 `scripts/e2e-core/cronReport.ts`。自动触发由 `tests/unit/cron/cronServiceCroner11Schedule.test.ts` 用受控时钟和模拟通道单独验证，周一 09:00 触发一次，到 17:30 无新增执行（hermetic-protocol）。
 
 ### F16 — 重新打开很长的旧会话
 - **Preconditions**: surface web；已有一条几十轮的会话。

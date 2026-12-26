@@ -60,3 +60,46 @@ Tests  99 passed (99)
 ## 任务书缺什么、我假设了什么
 
 固定 Asia/Shanghai，简版未写 timezone 时沿用运行环境时区。测试将错峰随机源固定为 0。产品动作用本地确定函数代替，数据库用内存替身捕获产品 SQL 参数，通道只记录模拟调用。周报按中文纯文本核验周报标记与具体工作项，声明文件时另核工作目录实路径和执行时间窗，不判断事实准确性或二进制办公格式。证据不覆盖真实渠道、真实浏览器和付费模型。按末尾 Cloud 规则仅交付功能分支草稿，不合并不部署。
+
+## PR #5439 返修复测
+
+`git fetch origin main mq/qa26-03-f15-result` 取得 main 基线 `f2cbdf1afc9cb897c3f3c1f8657443b826fd436b`。从功能分支尖端 `8e150b83157710c3a53c732065e8dd230c735198` 复现 job 160775221215。绿色复测沿用该代码提交，唯一被测变化为 `docs/e2e/feature-map.md` 的 F15 段（`git hash-object` 为 `01cb6195a889b38fb66c0b968f58d612168b55da`）。未改 F10、测试、审批或产品代码。
+
+### 反向变异与恢复
+
+以返修前的真实缺句为负对照。冷启动执行 `npm ci --ignore-scripts --replace-registry-host=always --no-audit --no-fund`。红、绿两次各用独立临时目录。
+
+```sh
+export CI=true CODE_AGENT_KEYCHAIN_DISABLED=1 CODE_AGENT_SKIP_CLOUD_SESSION_LIST=1 OS_SANDBOX_ENABLED=false TZ=Asia/Shanghai HOME=$(mktemp -d)
+export CODE_AGENT_DATA_DIR=$HOME/data NO_COLOR=1
+# 修改前
+npx vitest run tests/unit/scripts/e2eCoreResult.test.ts
+# 修改后
+F15_SCOPE_TRACE=1 npx vitest run tests/unit/scripts/e2eCoreCronFlow*.test.ts tests/unit/cron/cronServiceCroner11Schedule.test.ts tests/renderer/components/CronSimpleCreate.test.tsx tests/unit/scripts/e2eCoreResult.test.ts --maxWorkers=1
+```
+
+```text
+ FAIL  tests/unit/scripts/e2eCoreResult.test.ts > e2e-core runner config > runs exactly the thirteen chosen web flows, every map step sentence comes from the feature-map card
+AssertionError: F15: 核对本轮周报已完成并有正文。: expected '### F15 — 定时任务创建并运行\n- **Precondition…' to contain '核对本轮周报已完成并有正文'
+      Tests  1 failed | 25 passed (26)
+
+ Test Files  5 passed (5)
+      Tests  125 passed (125)
+```
+
+### 验收条件对照补充
+
+以下均来自上述五文件串行命令，0 失败、0 跳过。证据档位为 static-contract、hermetic-protocol、fault-injection。
+
+| 条款 | 预期与本次实测 |
+| --- | --- |
+| AC-1 | 表单 47/47、调度 8/8。上海周一 09:00 三组各触发一次，之前和到 17:30 的新增次数均为零。手动步骤单列。 |
+| AC-2 | 调度三组按执行 ID 核对，未配置零发送，模拟接收、拒绝各一次。正文按清单有无文件分支检查，推送成功还要求无错误。 |
+| AC-3 | CronFlow 28/28、Scope 16/16。四个错时区或错时间用例均被拦截。旧成功不能掩盖失败、中断或有原因未完成，空文件不能交付。 |
+| AC-4 | 原四文件 99/99，加守卫 26/26。正常轨迹只批准 sess-cur 一次、删除 job-new 一次，两个创建成功响应时零触发、零删除。逐句比对脚本六步由 3/6 到 6/6，包含守卫豁免逐字匹配的第 4 步。 |
+
+### Acceptance self-check 补充
+
+- `npm run typecheck` 退出 0。`git diff --check` 通过。仅同步文档，无模型可见变化，沿用已有 prompt-changes 说明。`npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` 返回与上次相同的路径，未运行评测或改回执。
+- `npm run gates:fast` 退出 1，原始输出为 `✗ gates:fast FAILED: FAIL: private inputs missing. receipt=cdba8a83-04d4-4f3c-a867-7ff0d11152f4`。缺少上文所列私有 eval 目录，inputs 后各项未执行，待 mini / CI 补齐。
+- 本次无 UI 或交互代码变化，未重跑 Playwright 或全量 CI。未外发消息，未使用付费模型。
