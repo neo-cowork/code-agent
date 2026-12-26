@@ -14,7 +14,7 @@ Dogfood run blocked.
 
 > ③ A: choose the folder again and confirm. The message goes out with its original `clientMessageId`, its outbox entry is gone, and another reload shows no old notice or dot. Quote the request body and the `messages` row. `source_missing` still sets no badge.
 
-Dogfood run blocked.
+Dogfood run blocked. The focused trust tests checked original client ID reuse and confirmed that `source_missing` leaves the derived sidebar status idle in both languages.
 
 > ④ A, regression test: confirmation returns `identity_changed`, the page state is loaded anew, and the card text, the button and the session's error state are present.
 
@@ -103,6 +103,7 @@ Dogfood proof pending.
 - `npx vitest run --maxWorkers=2 tests/unit/memory` → `Test Files  27 passed (27)`, `Tests  262 passed (262)`.
 - `npx vitest run tests/unit/ipc` initially produced `Test Files  1 failed | 145 passed (146)` and `Tests  2 failed | 1563 passed | 6 skipped (1571)`. Both failures were in `memory.ipc.test.ts` fixtures without project bindings. Repaired the fixtures and reran that file with the two affected memory runtime files → `Test Files  3 passed (3)`, `Tests  35 passed (35)`.
 - Final project settings component rerun → `Test Files  1 passed (1)`, `Tests  35 passed (35)`.
+- Final trust-card, resend, and sidebar badge regression rerun → `Test Files  4 passed (4)`, `Tests  51 passed (51)`.
 - Sidebar server-rendering and failed-turn restoration rerun → `Test Files  3 passed (3)`, `Tests  36 passed (36)`.
 - Targeted rerun across seven files → `Test Files  7 passed (7)`, `Tests  88 passed (88)`.
 - The first `npm run typecheck` found TS2322 and TS2345 in the lookup return and persisted reason types. After fixing them, the same compiler invoked directly with `node node_modules/typescript7/bin/tsc --noEmit` produced no diagnostics.
@@ -118,5 +119,7 @@ Dogfood proof pending.
 
 - `npx vitest run --maxWorkers=2 tests/renderer/stores` → `Test Files  105 passed (105)`, `Tests  797 passed (797)`.
 - `npx vitest run --maxWorkers=2 tests/renderer/components` → running when this evidence was committed.
+- The component run reported the old assertion that the task store itself must mark a trust failure as an error. The focused trust rerun now checks the derived sidebar state and passed all 51 tests.
+- The ordered-list browser test also failed on untouched `origin/main` (`1 failed | 4 passed`) with `Error: browserType.launch: Executable doesn't exist` for the bundled Chromium headless shell.
 
 证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime (Cloud diagnostics and import preview only)
