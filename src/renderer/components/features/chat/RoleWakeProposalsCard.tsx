@@ -17,9 +17,11 @@ interface RoleWakeProposalsCardProps {
   roleId: string;
   /** 包一层会话顶部的栏宽（与 RoleFirstWakeCard.framed 同款）。 */
   framed?: boolean;
+  /** The expert welcome page already loaded the proposals it wants to display. */
+  loadedProposals?: RoleWakeProposal[];
 }
 
-export const RoleWakeProposalsCard: React.FC<RoleWakeProposalsCardProps> = ({ roleId, framed = false }) => {
+export const RoleWakeProposalsCard: React.FC<RoleWakeProposalsCardProps> = ({ roleId, framed = false, loadedProposals }) => {
   const { t } = useI18n();
   const copy = t.roleWakeProposals;
   const firstWakeCardRoleId = useAppStore((state) => state.firstWakeCardRoleId);
@@ -30,7 +32,7 @@ export const RoleWakeProposalsCard: React.FC<RoleWakeProposalsCardProps> = ({ ro
     let cancelled = false;
     // 首次醒来卡片可见时不出现（2026-11-05 owner 返修 A）：只允许无首次醒来卡时渲染
     // （firstWake 为 null 或已 skipped），避免两套建议和「先不用 / 先不」同时竞争。
-    void Promise.all([listWakeProposals(roleId), getFirstWake(roleId)])
+    void Promise.all([loadedProposals ?? listWakeProposals(roleId), getFirstWake(roleId)])
       .then(([next, wake]) => {
         if (cancelled) return;
         const firstWakeVisible = wake !== null && wake !== undefined && wake.state !== 'skipped';
@@ -38,7 +40,7 @@ export const RoleWakeProposalsCard: React.FC<RoleWakeProposalsCardProps> = ({ ro
       })
       .catch(() => { if (!cancelled) setProposals([]); });
     return () => { cancelled = true; };
-  }, [roleId, firstWakeCardRoleId]);
+  }, [roleId, firstWakeCardRoleId, loadedProposals]);
 
   if (firstWakeCardRoleId === roleId || proposals === null || proposals.length === 0) return null;
 
