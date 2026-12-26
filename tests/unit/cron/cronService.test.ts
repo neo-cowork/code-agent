@@ -1811,6 +1811,24 @@ it.each(['agent', 'shell'] as const)('recovers a scheduled handoff via %s while 
     expect(inbox.prepare('SELECT count(*) AS writes FROM inbox WHERE delivery_key = ?').get(id)).toEqual({ writes: 1 });
     expect(service.getJobExecutions(job.id)[0].pushNote).toBe('delivery-unconfirmed');
     await service.updateJob(job.id, { enabled: false });
+
+    // Same recovered sender, but a new scheduled run with no available account.
+    if (route === 'agent') {
+      const offline = await service.createJob({
+        ...shellJob('hours'), name: '离线交接', runsOn: 'local',
+        action: job.action, resultChannel: 'offline:oc_group1',
+      });
+      agentRunState.messages = [{ role: 'assistant', content: '<cron_summary>' + summary + '</cron_summary>' }];
+      await service['runScheduledJob'](offline.id);
+      const [run] = service.getJobExecutions(offline.id);
+      expect(run).toMatchObject({
+        status: 'completed', result: { digest: { summary } },
+        error: '结果推送失败：channel account "offline" is not configured',
+      });
+      expect(run.pushNote).toBeUndefined();
+      expect(inbox.prepare('SELECT delivery_key FROM inbox').all()).toEqual([{ delivery_key: id }]);
+      await service.updateJob(offline.id, { enabled: false });
+    }
   } finally {
     await service.shutdown();
     dbState.ledger?.close();

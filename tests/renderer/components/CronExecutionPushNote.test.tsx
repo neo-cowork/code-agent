@@ -57,3 +57,27 @@ describe('CronExecutionDetail 结果推送卡片', () => {
     expect(screen.queryByTestId('cron-push-note-detail')).toBeNull();
   });
 });
+
+describe('delivery errors in run history', () => {
+  const error = '结果推送失败：channel account "offline" is not configured';
+
+  it.each([
+    ['zh', '运行已完成，但结果推送失败。', '运行失败'],
+    ['en', 'The run completed, but the result could not be sent.', 'The run failed.'],
+  ] as const)('%s distinguishes a pre-send error from a failed run', (locale, delivery, failed) => {
+    language.value = locale;
+    const { rerender } = render(<CronExecutionDetail execution={execution({ error })} />);
+    expect(screen.getByTestId('cron-failure-sentence').textContent).toBe(delivery);
+    expect(screen.queryByTestId('cron-failure-action')).toBeNull();
+    expect(screen.getByTestId('cron-failure-technical').textContent).toContain(error);
+
+    rerender(<CronExecutionDetail execution={execution({ error, pushNote: 'delivery-unconfirmed' })} />);
+    expect(screen.queryByTestId('cron-failure-sentence')).toBeNull();
+    expect(screen.getByTestId('cron-push-note-sentence').textContent).toBe(
+      locale === 'zh' ? '送达未确认，请先查看收件会话。' : 'Delivery unconfirmed. Check the receiving conversation.',
+    );
+
+    rerender(<CronExecutionDetail execution={execution({ status: 'failed', error: 'exit 1\n' + error })} />);
+    expect(screen.getByTestId('cron-failure-sentence').textContent).toBe(failed);
+  });
+});

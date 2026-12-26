@@ -38,14 +38,14 @@ interface GeometrySnapshot {
   runs: Box;
 }
 
-async function waitForAppReady(page: Page): Promise<void> {
+async function waitForAppReady(page: Page, language: 'zh' | 'en' = 'zh'): Promise<void> {
   const index = await page.request.get('/');
   const match = /window\.__CODE_AGENT_TOKEN__=("(?:[^"\\]|\\.)*")/.exec(await index.text());
   const headers: Record<string, string> = match ? { authorization: `Bearer ${JSON.parse(match[1]) as string}` } : {};
   const current = await page.request.get('/api/settings', { headers });
   const body = await current.json() as { data?: Record<string, unknown> };
   const settings = body.data ?? body;
-  const updated = await page.request.put('/api/settings', { headers, data: { ...settings, ui: { language: 'zh' } } });
+  const updated = await page.request.put('/api/settings', { headers, data: { ...settings, ui: { language } } });
   expect(updated.ok(), 'set fixture language before loading the page').toBe(true);
   const ssePromise = page.waitForResponse((response) => response.url().includes('/api/events'), { timeout: 20_000 });
   await page.goto('/');
@@ -317,7 +317,7 @@ test('completed cron run explains that channel delivery is unconfirmed', async (
     const db = new (require_('better-sqlite3'))(path.join(DATA_DIR, 'code-agent.db'));
     try {
       db.prepare('ATTACH DATABASE ? AS recovered').run(path.join(dir, 'sender.sqlite'));
-      // Copy the disabled job and its exact recovered row, including the
+      // Copy both disabled jobs and their exact history rows, including the
       // original run key. Never supply status, result or receipt in the UI test.
       db.transaction(() => {
         db.exec(`INSERT INTO sessions (id,title,model_provider,model_name,created_at,updated_at)
@@ -347,4 +347,26 @@ test('completed cron run explains that channel delivery is unconfirmed', async (
   await expect(page.getByTestId('cron-failure-action')).toHaveCount(0);
   await expect(page.getByTestId('cron-result-summary')).toBeVisible();
   await page.screenshot({ path: path.join(SCREENSHOT_DIR, 'cron-recovered.png') });
+
+  await page.setViewportSize({ width: 1440, height: 900 });
+  for (const [locale, badge, sentence] of [
+    ['zh', '完成', '运行已完成，但结果推送失败。'],
+    ['en', 'Done', 'The run completed, but the result could not be sent.'],
+  ] as const) {
+    await waitForAppReady(page, locale);
+    await page.getByTestId('sidebar-capability-automation').click();
+    await page.getByRole('button', { name: /离线交接/ }).click();
+    const row = page.getByRole('row').filter({ has: page.getByRole('cell', { name: badge, exact: true }) });
+    await row.click();
+    const detail = page.getByTestId('cron-result').locator('..');
+    await expect(detail.getByText(badge, { exact: true })).toBeVisible();
+    await expect(page.getByTestId('cron-result-summary')).toContainText('QA-17 已验收，QA-23 待复核');
+    const message = page.getByTestId('cron-failure-sentence');
+    await expect(message).toHaveText(sentence);
+    await detail.scrollIntoViewIfNeeded();
+    await expect(message).toBeInViewport();
+    await expect(page.getByTestId('cron-failure-action')).toHaveCount(0);
+    await expect(page.getByTestId('cron-push-note-sentence')).toHaveCount(0);
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, `cron-presend-${locale}.png`) });
+  }
 });

@@ -1,3 +1,4 @@
+import { CRON_RESULT_PUSH_FAILURE_PREFIX } from '../../shared/constants/cronErrors';
 import { createHash } from 'node:crypto';
 import type { JevSystemOneCall } from '../../shared/constants/jevQuestions';
 import { guardLongReport, isCronPushUnchanged } from './cronPushChangeGate';
@@ -637,13 +638,12 @@ export async function deliverCronResultToChannel(
     outcome.note = 'delivery-unconfirmed';
   }
   if ((outcome.reason || outcome.note) && execution?.jobId === definition.id) {
-    const failurePrefix = '结果推送失败：';
     if (outcome.delivered && execution.error) {
-      execution.error = execution.error.split('\n').filter((line) => !line.startsWith(failurePrefix)).join('\n') || undefined;
+      execution.error = execution.error.split('\n').filter((line) => !line.startsWith(CRON_RESULT_PUSH_FAILURE_PREFIX)).join('\n') || undefined;
     }
     if (outcome.note) execution.pushNote = outcome.note;
     if (outcome.reason) {
-      const note = failurePrefix + outcome.reason;
+      const note = CRON_RESULT_PUSH_FAILURE_PREFIX + outcome.reason;
       execution.error = execution.error ? `${execution.error}\n${note}` : note;
     }
     upsertCronExecutionInMemory(executions, execution);

@@ -1,5 +1,6 @@
 export const cronPushNotesZh = {
   pushNoteTitle: '结果推送',
+  pushFailed: '运行已完成，但结果推送失败。',
   pushNotePushed: '结果已推送',
   pushNoteDeliveryUnconfirmed: '送达未确认，请先查看收件会话。',
   pushNoteDuplicate: '内容与上次相同，未重复推送',
@@ -13,6 +14,7 @@ export const cronPushNotesZh = {
 
 export const cronPushNotesEn = {
   pushNoteTitle: 'Result push',
+  pushFailed: 'The run completed, but the result could not be sent.',
   pushNotePushed: 'Result pushed',
   pushNoteDeliveryUnconfirmed: 'Delivery unconfirmed. Check the receiving conversation.',
   pushNoteDuplicate: 'Content identical to the last push; not pushed again',
