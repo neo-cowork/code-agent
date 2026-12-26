@@ -1,6 +1,6 @@
 # N-FIX-PPT-PREVIEW-DELIVERABLE-CHECK
 
-Pull request 5337, branch `mq/fix-ppt-preview-deliverable-check`. Product code and tests under check: `ef5e16b4a04b6deafd6db65342db453aee9d1c4c`, on top of `origin/main` at `c28f957913`. Later commits on the branch only add this file. All counts, log lines and real runs below come from that commit unless a line says otherwise.
+Pull request 5337, branch `mq/fix-ppt-preview-deliverable-check`. Product code and tests under check: `ef5e16b4a04b6deafd6db65342db453aee9d1c4c`, on top of `origin/main` at `c28f957913`. Later commits on the branch only correct two code comments and update this file. All counts, log lines and real runs below come from that commit unless a line says otherwise.
 
 ## What changed
 
