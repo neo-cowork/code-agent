@@ -205,7 +205,7 @@ Service **不直接暴露给模型**（模型不知道有 `archiveAlbum` 函数�
 
 ## 桌面进程稳定性：三层自愈（PR #195，2026-06-03）
 
-打包 app 是 **Tauri 宿主进程 + spawn 出的 webServer 子进程**双进程结构。三层自愈保证用户双击图标永远拿到一个可用窗口，而不是闪退或白屏（`src-tauri/src/host.rs` + `src/web/webServer.ts`）。
+打包 app 是 **Tauri 宿主进程 + spawn 出的 webServer 子进程**双进程结构。三层自愈保证用户双击图标永远拿到一个可用窗口，而不是闪退或白屏（`src-tauri/src/main.rs` + `src/web/webServer.ts`）。
 
 | 层 | 故障场景 | 自愈手段 |
 |---|---|---|
@@ -221,7 +221,7 @@ Service **不直接暴露给模型**（模型不知道有 `archiveAlbum` 函数�
 
 不对称根因：registry 探测 binary 用的是 `getShellPath()`（login shell 捕获的完整 PATH，能找到 codex/claude），但执行时透传的是裸 `process.env.PATH` —— 能探测到却执行挂掉。
 
-修复：两个 adapter 的 `buildSafeEnv()` 统一 `env.PATH = getShellPath()`（`src/host/services/agentEngine/infra/shellEnvironment.ts`），与探测同源。
+修复：两个 adapter 的 `buildSafeEnv()` 统一 `env.PATH = getShellPath()`（`src/host/services/infra/shellEnvironment.ts`），与探测同源。
 
 ## 速查表：调用链路速记
 

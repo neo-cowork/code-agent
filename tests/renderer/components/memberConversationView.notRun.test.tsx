@@ -5,7 +5,7 @@ import { cleanup, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { zh } from '../../../src/renderer/i18n/zh';
 import { en } from '../../../src/renderer/i18n/en';
-import type { Task } from '../../../src/shared/contract/backgroundTask';
+import type { BashStep, Task } from '../../../src/shared/contract/backgroundTask';
 import type { SwarmAgentState } from '../../../src/shared/contract/swarm';
 import type { SwarmRunAgentRecord, SwarmRunDetail, SwarmRunListItem } from '../../../src/shared/contract/swarmTrace';
 import { IPC_CHANNELS } from '../../../src/shared/ipc';
@@ -47,16 +47,16 @@ const CASES = [
 ] as const;
 
 function taskWith(descriptions: readonly string[], latestDenied: boolean): Task {
-  const steps = descriptions.map((description, index) => ({
+  const steps: BashStep[] = descriptions.map((description, index) => ({
     description, command: `cmd-${index} ~/Downloads/secret`, callId: `c${index + 1}`,
-    ...(index === 1 || (latestDenied && index === 2) ? { notRun: true } : {}),
+    ...(index === 1 || (latestDenied && index === 2) ? { notRun: true } : { succeeded: true }),
   }));
   const last = steps[steps.length - 1];
   return {
     id: 'task-1', sessionId: 'session-1', source: 'delegate_task', title: 'tidy', summary: '', status: 'running',
     createdAt: 1, updatedAt: 2, events: [], outputRefs: [],
     progress: {
-      lastToolStep: { tool: 'Bash', target: last.command, description: last.description, callId: last.callId, ...(last.notRun ? { notRun: true } : {}), at: 2 },
+      lastToolStep: { tool: 'Bash', target: last.command, description: last.description, callId: last.callId, ...(last.notRun ? { notRun: true } : { succeeded: true }), at: 2 },
       bashSteps: steps,
     },
   } as Task;
@@ -107,7 +107,7 @@ describe.each(CASES)('成员页委派 Bash 未执行 ($name)', ({ t, d, skipped 
         currentTokens: 1, maxTokens: 10, usagePercent: 1, messageCount: 1, warningLevel: 'normal', lastUpdated: 1,
         attachments: [], previews: [], truncatedMessages: 0, tools: ['Bash'],
         bashSteps: [
-          { description: d[0], command: 'ls ~/Downloads', callId: 'c1' },
+          { description: d[0], command: 'ls ~/Downloads', callId: 'c1', succeeded: true },
           { description: d[1], command: 'mkdir ~/Downloads/PDF', callId: 'c2', notRun: true },
         ],
       },
@@ -188,6 +188,49 @@ describe.each(CASES)('成员页委派 Bash 未执行 ($name)', ({ t, d, skipped 
     legacyView.unmount();
   });
 
+  it('a usable description never hides that the command is still running, on the current action, the step list and a swarm member', async () => {
+    const running = t === zh ? '正在运行命令' : 'Running a command';
+    const inFlight = { description: d[0], command: 'ls ~/Downloads', callId: 'c1' };
+    const makeTask = (flags: { succeeded?: boolean }): Task => ({
+      id: 'task-1', sessionId: 'session-1', source: 'delegate_task', title: 'tidy', summary: '', status: 'running',
+      createdAt: 1, updatedAt: 2, events: [], outputRefs: [],
+      progress: {
+        lastToolStep: { tool: 'Bash', target: inFlight.command, description: d[0], callId: 'c1', ...flags, at: 2 },
+        bashSteps: [{ ...inFlight, ...flags }],
+      },
+    } as Task);
+    const shown = () => [
+      screen.getByTestId('member-current-action').textContent,
+      ...screen.getAllByTestId('member-bash-step').map((node) => node.textContent),
+    ];
+
+    useBackgroundTaskStore.setState({ tasks: [makeTask({})] });
+    const runningView = render(<MemberConversationView sessionId="session-1" />);
+    await waitFor(() => expect(screen.getByTestId('member-bash-steps')).toBeTruthy());
+    expect(shown()).toEqual([`${running} · ${d[0]}`, `${running} · ${d[0]}`]);
+    runningView.unmount();
+
+    useBackgroundTaskStore.setState({ tasks: [makeTask({ succeeded: true })] });
+    const okView = render(<MemberConversationView sessionId="session-1" />);
+    await waitFor(() => expect(screen.getByTestId('member-bash-steps')).toBeTruthy());
+    expect(shown()).toEqual([d[0], d[0]]);
+    okView.unmount();
+
+    useMemberViewStore.setState({ viewingMemberId: 'researcher' });
+    swarmState.agents = [{
+      id: 'researcher', name: '调研员', role: 'researcher', status: 'running', iterations: 0,
+      tokenUsage: { input: 0, output: 0 }, toolCalls: 0, filesChanged: [],
+      contextSnapshot: {
+        currentTokens: 1, maxTokens: 10, usagePercent: 1, messageCount: 1, warningLevel: 'normal', lastUpdated: 1,
+        attachments: [], previews: [], truncatedMessages: 0, tools: ['Bash'], bashSteps: [inFlight],
+      },
+    } as SwarmAgentState];
+    render(<MemberConversationView sessionId="session-1" />);
+    await waitFor(() => expect(screen.getByTestId('member-recent-actions')).toBeTruthy());
+    expect(screen.getAllByTestId('member-recent-action').map((node) => node.textContent))
+      .toEqual([`${running} · ${d[0]}`]);
+  });
+
   it('a record without callId: an older Bash step does not take the request wording while another tool waits for approval', async () => {
     useAppStore.setState({
       pendingPermissionRequest: {
@@ -207,10 +250,11 @@ describe.each(CASES)('成员页委派 Bash 未执行 ($name)', ({ t, d, skipped 
     });
     const view = render(<MemberConversationView sessionId="session-1" />);
     await waitFor(() => expect(screen.getByTestId('member-bash-steps')).toBeTruthy());
-    // The current action asks for the tool that is waiting; the older Bash row keeps its own description.
+    // The current action asks for the tool that is waiting; the older Bash row has no result mark, so it reads as running.
     const waiting = t === zh ? '请求运行命令' : 'Request to run a command';
+    const running = t === zh ? '正在运行命令' : 'Running a command';
     expect(screen.getByTestId('member-current-action').textContent).toBe(waiting);
-    expect(screen.getAllByTestId('member-bash-step').map((node) => node.textContent)).toEqual([d[0]]);
+    expect(screen.getAllByTestId('member-bash-step').map((node) => node.textContent)).toEqual([`${running} · ${d[0]}`]);
     view.unmount();
   });
 });

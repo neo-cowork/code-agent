@@ -3,7 +3,7 @@
 > 核心代码：`src/host/agent/scriptRuntime/`（运行时）+ `src/host/tools/modules/multiagent/workflow.ts`（命令层入口）
 >
 > 上线：2026-05-29 ~ 05-30，P1→P4 四阶段，已合入 `origin/main`（feature 线 44 commit）。
-> 关联：[多 Agent 编排](./multiagent-system.md)、[IPC 通道](./ipc-channels.md)、[数据存储](./data-storage.md)、[Runtime Consolidation Spec](../specs/2026-05-31-runtime-consolidation-and-workflow.md)。
+> 关联：[多 Agent 编排](./multiagent-system.md)、[IPC 通道](./ipc-channels.md)、[数据存储](./data-storage.md)、[运行时历史快照](./runtime-consolidation-2026-05-31.md)。
 
 ## 1. 定位：声明式 DAG → 命令式脚本运行时
 
@@ -219,13 +219,13 @@ lsof -ti:8190 | xargs kill                                     # 按 PID 杀，�
 
 `WorkflowStage` 新增 `maxRetries` / `onFailureRoute`，配合 circuit breaker（常量 `WORKFLOW_ANTI_LOOP`）：stage 失败达 `maxRetries` 后走回退路由（`onFailureRoute`）而非原地死循环；当一次 workflow run 内总回退次数超限时熔断器跳闸——终止 workflow、emit notification 通知用户人工介入、剩余阶段标记 `skipped`。把声明式 DAG 从"某 stage 反复失败拖死整个 run"升级为"按 retry/回退/熔断显式分层"。
 
-关键文件：`src/host/agent/multiagentTools/workflowOrchestrate.ts`、`src/shared/contract/workflow.ts`。开关：`WORKFLOW_ANTI_LOOP` 常量。细节见 [极客时间差距修复 spec](../specs/2026-06-02-geektime-gap-remediation.md)。
+关键文件：`src/host/agent/multiagentTools/workflowOrchestrate.ts`、`src/shared/contract/workflow.ts`。开关：`WORKFLOW_ANTI_LOOP` 常量。
 
 ### stage 输出质量检查点（GAP-016，PR #196）
 
 `WorkflowStage` 新增 `outputSchema`，复用 `structuredOutput.validateAgainstSchema` 校验 stage 输出。校验失败即转为 stage 失败，进入 GAP-004 的重试 / 回退 / 熔断链——让"输出格式不达标"也成为可被反死循环机制兜住的失败信号，而非把脏数据传给下游 stage。
 
-关键文件：`src/host/agent/multiagentTools/workflowOrchestrate.ts`、`src/shared/contract/workflow.ts`、`src/host/agent/structuredOutput.ts`。细节见 [极客时间差距修复 spec](../specs/2026-06-02-geektime-gap-remediation.md)。
+关键文件：`src/host/agent/multiagentTools/workflowOrchestrate.ts`、`src/shared/contract/workflow.ts`、`src/host/agent/structuredOutput.ts`。
 
 ## 10. 对比借鉴：pi-dynamic-workflows
 

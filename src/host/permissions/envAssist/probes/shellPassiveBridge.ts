@@ -19,7 +19,7 @@ interface CodeResponse {
   code: number;
 }
 
-export function createShellPassiveBridge(client: ShellBridgeClient): PassiveBridge & RemindersDataBridge {
+export function createShellPassiveBridge(client: ShellBridgeClient, calendarTimeoutMs?: number): PassiveBridge & RemindersDataBridge {
   return {
     async AXIsProcessTrusted(): Promise<boolean> {
       const res = await client.post<TrustedResponse>('/v1/passive/accessibility');
@@ -53,7 +53,10 @@ export function createShellPassiveBridge(client: ShellBridgeClient): PassiveBrid
       return res.code;
     },
     async EKAuthorizationStatusForEvents(): Promise<0 | 1 | 2 | 3 | 4> {
-      const res = await client.post<{ status: number; raw?: number; answer?: boolean | null }>('/v1/passive/calendar');
+      type CalendarResponse = { status: number; raw?: number; answer?: boolean | null };
+      const res = calendarTimeoutMs === undefined
+        ? await client.post<CalendarResponse>('/v1/passive/calendar')
+        : await client.post<CalendarResponse>('/v1/passive/calendar', {}, calendarTimeoutMs);
       // Diagnosis (11-15 real run): the class status and our own dialog's answer can disagree in-process.
       const reading = `${res?.status}|${res?.raw}|${res?.answer}`;
       if (reading !== lastCalendarReading) {
