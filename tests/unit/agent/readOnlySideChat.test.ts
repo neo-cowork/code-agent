@@ -62,4 +62,26 @@ describe('runReadOnlySideChat', () => {
     const { config } = execute.mock.calls[0][0] as SubagentExecutionRequest;
     expect(config.availableTools).toEqual([]);
   });
+
+  it('目标卡（只供界面展示的落库行）不渲进侧聊继承的上下文', async () => {
+    const execute = vi.fn(async (_request: SubagentExecutionRequest) => fakeResult('ok'));
+    const startCard = {
+      id: 'goal-start:u-1', role: 'system', content: '',
+      metadata: { goalNotice: { kind: 'start', goal: '把项目周报整理成三条要点' } },
+    } as unknown as Message;
+    const receipt = {
+      id: 'goal-end:u-1', role: 'system', content: '',
+      metadata: { goalNotice: { kind: 'aborted', goal: '', reasonCode: 'GOAL_ABORT_TURN_LIMIT' } },
+    } as unknown as Message;
+    await runReadOnlySideChat(
+      { executor: { execute }, baseContext, parentMessages: [parentMessages[0], startCard, receipt, parentMessages[1]] },
+      'q',
+    );
+    const { config } = execute.mock.calls[0][0] as SubagentExecutionRequest;
+    // 继承的只有对话行：两张卡都不在上下文里（既没有载荷文字，也没有「system: 」空行）。
+    expect(config.systemPrompt).toContain(
+      '<conversation-context>\nuser: 帮我重构 foo.ts\nassistant: 好的，正在拆分 foo.ts 的 god function\n</conversation-context>',
+    );
+    expect(config.systemPrompt).not.toMatch(/goalNotice|GOAL_ABORT|system:/);
+  });
 });

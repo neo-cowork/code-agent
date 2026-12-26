@@ -361,7 +361,7 @@ export function isRemindersReadAuthorizationFailure(
   return toolName === 'reminders' && metadata?.code === 'not_authorized' && metadata.accessProbeDenied === true;
 }
 
-type ConnectorFailureCodeKey = 'not_authorized' | 'not_found';
+type ConnectorFailureCodeKey = 'not_authorized' | 'not_found' | 'awaiting_permission';
 type ConnectorFailureDomain = 'mail' | 'calendar' | 'reminders' | 'default';
 
 function resolveConnectorFailureDomain(
@@ -385,7 +385,7 @@ function resolveConnectorFailureCodeCopy(
   const domain = resolveConnectorFailureDomain(toolName, metadata);
   const rawCode = sanitizeCodeParamValue(metadata?.code);
   let codeKey: ConnectorFailureCodeKey | null = null;
-  if (rawCode === 'not_authorized' || rawCode === 'not_found') {
+  if (rawCode === 'not_authorized' || rawCode === 'not_found' || rawCode === 'awaiting_permission') {
     codeKey = rawCode;
   } else if (
     domain === 'reminders'
@@ -697,6 +697,10 @@ export function localizeToolUserMessage(message: string, t: Translations): strin
 }
 
 export function humanizeToolFailureReason(toolCall: Pick<ToolCall, 'name' | 'result'>, t: Translations): string {
+  if (toolCall.result?.metadata?.code === 'awaiting_permission') {
+    const pending = resolveConnectorFailureCodeCopy(toolCall.name, toolCall.result.metadata, undefined, t);
+    if (pending) return pending.folded;
+  }
   if (toolCall.result?.userMessage === FOREIGN_SLOT_DENIAL_ZH) {
     const { summary, detail } = t.agentError.hostReasons[HostReasonCode.ForeignDataDir];
     return `${summary} · ${detail}`;

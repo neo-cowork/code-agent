@@ -6,7 +6,7 @@
 // 不再多调一次模型。文案不出现工具名、id 或英文状态。
 // ============================================================================
 
-import { formatBackgroundTaskStop } from '../../shared/i18n/backgroundTaskStop';
+import { formatBackgroundTaskStop, type SentActions } from '../../shared/i18n/backgroundTaskStop';
 
 interface CapMessage {
   role: string;
@@ -60,9 +60,11 @@ export function buildStepCapConclusion(input: {
   iterations: number;
   maxIterations: number;
   messages: readonly CapMessage[];
+  sentActions?: SentActions;
 }): string {
   return formatBackgroundTaskStop({
     lastPage: findLastPage(input.messages),
     stepCap: { iterations: input.iterations, maxIterations: input.maxIterations },
+    sentActions: input.sentActions,
   });
 }

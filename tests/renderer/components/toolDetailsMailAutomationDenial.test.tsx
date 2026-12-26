@@ -89,7 +89,10 @@ describe('a Mail read refused by macOS Automation in the real card', () => {
     // Mail read: the native builder selected the Mail app and the INBOX mailbox.
     expect(runScript).toHaveBeenCalledTimes(3);
     expect(runScript.mock.calls[1][0]).toContain('synchronize with acc');
-    expect(runScript).toHaveBeenLastCalledWith(expect.arrayContaining(['tell application "Mail"', 'set targetMailbox to mailbox "INBOX"']));
+    expect(runScript).toHaveBeenLastCalledWith(
+      expect.arrayContaining(['tell application "Mail"', 'set targetMailbox to mailbox "INBOX"']),
+      expect.objectContaining({ permissionTarget: 'com.apple.mail' }),
+    );
     const copy = zh.toolStepHumanize.connectorFailureCodes.not_authorized.mail;
     expect(toolCall.result).toMatchObject({ success: false, metadata: { code: 'not_authorized' } });
 
