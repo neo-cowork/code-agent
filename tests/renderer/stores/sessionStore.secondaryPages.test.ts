@@ -75,6 +75,7 @@ describe('落到会话时二级页让位', () => {
       if (domain === IPC_DOMAINS.AGENT && action === 'applyNewTaskPermissionModeToDraft') {
         return { success: true, data: null };
       }
+      if (action === 'claimBlankSession') return { success: true, data: true };
       if (domain === IPC_DOMAINS.SESSION && action === 'getMessages') return { success: true, data: [] };
       if (domain === IPC_DOMAINS.SESSION && action === 'load') return { success: true, data: persisted };
       if (domain === IPC_DOMAINS.SESSION && action === 'getSessionTasks') return { success: true, data: [] };

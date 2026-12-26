@@ -40,6 +40,7 @@ describe('新任务：旧会话忙碌时绝不被当作可复用草稿', () => {
       domainAPI: { invoke: mockDomainInvoke },
     };
     mockDomainInvoke.mockImplementation(async (_d: string, action: string) => {
+      if (action === 'claimBlankSession') return { success: true, data: true };
       if (action === 'getMessages') return { success: true, data: [] };
       if (action === 'create') return { success: true, data: blank(NEW) };
       return { success: true, data: null };
