@@ -116,6 +116,7 @@ const voiceDispatchProbe = vi.hoisted(() => ({
   }) => void),
   fail: null as null | ((item: VoiceWorkItem) => void),
   work: null as null | ((item: VoiceWorkItem) => void),
+  decision: undefined as undefined | (() => string),
   endCall: null as null | (() => void),
   transcripts: [] as Array<{ role: string; text: string; typed?: boolean }>,
 }));
@@ -128,6 +129,7 @@ vi.mock('../../src/host/services/voice/voiceAgentCoordinator', async (importOrig
       voiceDispatchProbe.narrate = binding.onWorkNarration as typeof voiceDispatchProbe.narrate;
       voiceDispatchProbe.fail = binding.onWorkFailed;
       voiceDispatchProbe.work = binding.onWorkItem;
+      voiceDispatchProbe.decision = binding.endCallDecision;
       voiceDispatchProbe.endCall = binding.onEndCall;
       actual.beginVoiceDispatch(binding);
     },
@@ -1773,6 +1775,35 @@ describe('挂断确定性闸（A1）', () => {
     await vi.waitFor(() => expect(client.closeCode).toBe(VOICE_WS_CLOSE_TERMINAL), { timeout: 4000 });
     expect(close).toHaveBeenCalled();
   }, 10_000);
+
+  it('混合语境中的告别可语音确认一次，之后只有新的明确用户指令能挂断', async () => {
+    await attachVoiceClient(new FakeClient() as never, 'session-hangup-confirm');
+    for (const text of ['我要走了，再见', '没什么事了，挂了吧']) {
+      lastOnEvent?.({ type: 'user.transcript', text, done: true });
+      expect(voiceDispatchProbe.decision?.()).toBe('confirm');
+      expect(voiceDispatchProbe.decision?.()).toBe('continue');
+      lastOnEvent?.({ type: 'response.done' });
+      expect(getActiveVoiceSessionId()).not.toBeNull();
+    }
+    lastOnEvent?.({ type: 'user.transcript', text: '挂断', done: true });
+    expect(voiceDispatchProbe.decision?.()).toBe('ready');
+    lastOnEvent?.({ type: 'response.done' });
+    await vi.waitFor(() => expect(getActiveVoiceSessionId()).toBeNull(), { timeout: 4000 });
+  }, 10000);
+
+  it('告别网络超时也不能抢在新用户语音之前挂断', async () => {
+    vi.useFakeTimers();
+    try {
+      await attachVoiceClient(new FakeClient() as never, 'session-hangup-barge');
+      lastOnEvent?.({ type: 'user.transcript', text: '挂断吧', done: true });
+      lastOnEvent?.({ type: 'speech.started' });
+      await vi.advanceTimersByTimeAsync(VOICE_END_CALL_GOODBYE_TIMEOUT_MS + 1000);
+      expect(voiceDispatchProbe.decision?.()).toBe('continue');
+      expect(getActiveVoiceSessionId()).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
 
   it('模型不能绕开用户字幕或在用户反悔后重启挂断计时', async () => {
     vi.useFakeTimers();

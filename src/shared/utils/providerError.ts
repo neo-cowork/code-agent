@@ -1,3 +1,5 @@
+import { providerDiagnosticLabels } from '../i18n/modelErrors';
+
 type ProviderErrorLike = {
   message?: unknown;
   error?: unknown;
@@ -27,14 +29,14 @@ function apiEnvelope(source: string): { status: number; message: string } | unde
     rawStatus = fields[1];
     body = payload.slice(fields.slice(0, 3).join(' ').length);
   } else {
-    const field = fields[0] === '错误' ? fields[1] : fields[0];
+    const field = fields[0] === providerDiagnosticLabels.apiError ? fields[1] : fields[0];
     if (!field?.startsWith('(') || !(field.endsWith('):') || field.endsWith(')'))) return;
     rawStatus = field.slice(1, field.indexOf(')'));
     body = payload.slice(payload.indexOf(field) + field.length);
   }
   const status = Number(rawStatus);
   if (!Number.isInteger(status) || status < 400 || status > 599 || String(status) !== rawStatus) return;
-  return { status, message: (status === 404 ? body.split('\n请求 URL:', 1)[0] : body).trim() };
+  return { status, message: (status === 404 ? body.split(providerDiagnosticLabels.urlHint, 1)[0] : body).trim() };
 }
 
 function responseFields(source: string) {

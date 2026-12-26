@@ -23,8 +23,12 @@ const NEGATIONS = ['不', '不要', '不用', '不想', '不能', '别', '没', 
 // is never discarded. The suffix fuzzy matcher below is telemetry only.
 const calls = new Set<string>(VOICE_HANGUP_INTENT_PHRASES);
 function closingClause(clause: string): boolean {
-  const body = clause.replace(TRAILING_PARTICLES, '');
-  return calls.has(clause) || calls.has(body);
+  // Consume the action before its particles. The last character of a
+  // complete verb may itself be an aspect particle, as in 挂了 + 吧.
+  for (const action of calls) {
+    if (clause.startsWith(action) && !clause.slice(action.length).replace(TRAILING_PARTICLES, '')) return true;
+  }
+  return false;
 }
 
 // Parse a subject, modal and time modifier in order. No free span may
@@ -83,6 +87,14 @@ function hasNearMissSuffix(tail: string, phrase: string): boolean {
   const before = tail.slice(0, -phrase.length);
   return !NEGATIONS.some((word) => before.endsWith(word))
     && editDistanceAtMostOne(candidate, phrase);
+}
+
+// An independent farewell following unresolved context is only enough to
+// offer a voice confirmation when the model also proposes ending the call.
+// A suffix in a sentence is not a standalone act.
+export function needsHangupConfirmation(text: string): boolean {
+  const parts = text.normalize('NFKC').split(/[，,。.!、]/u).map((s) => s.trim()).filter(Boolean);
+  return parts.length > 1 && detectHangupIntent(parts.at(-1)!);
 }
 
 /** 这句话是不是在说「挂了吧」。只喂用户说的话，绝不喂 assistant 字幕。 */

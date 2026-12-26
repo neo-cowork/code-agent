@@ -482,7 +482,11 @@ const OFFICE_FILE_OPERATION_RE = new RegExp([
  */
 const BACKGROUND_NOUN_EXCLUSION = '(?!管理|系统|页面|界面|登录|账号|入口|数据)';
 const backgroundActions = ['运行', '执行', '跑', '做', '处理', '生成'];
-const taskActions = new Set([...backgroundActions, '开', '创建', '启动', '作为', '设为', '转为', '交给', '派', '用', '安排']);
+const taskActions = new Set([
+  ...backgroundActions,
+  '开', '开启', '创建', '新建', '启动', '发起',
+  '作为', '设为', '转为', '交给', '派', '用', '安排',
+]);
 const EXPLICIT_BACKGROUND_PATTERNS = [
   String.raw`(?:在|放到?|转到?|丢到?|扔到?)\s*后台${BACKGROUND_NOUN_EXCLUSION}`,
   String.raw`后台\s*(?:任务|${backgroundActions.join('|')})`,

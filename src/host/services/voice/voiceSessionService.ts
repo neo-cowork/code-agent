@@ -35,7 +35,7 @@ import { consumeVoiceCallFailure, observeVoiceEventFailure, persistVoiceCallFail
 import { VOICE_TOOL_DEFINITIONS, executeVoiceTool } from './voiceTools';
 import type { SystemEventMessageMetadata } from '../../../shared/contract/systemEventRegistry';
 import { reportVoiceWorkFailure } from './voiceWorkFailureReporter';
-import { detectHangupIntent, detectHangupIntentNearMiss } from './hangupIntent';
+import { detectHangupIntent, detectHangupIntentNearMiss, needsHangupConfirmation } from './hangupIntent';
 import {
   findVoiceInterruptCandidateByItemId,
   resolveInterruptCandidate,
@@ -411,6 +411,7 @@ async function connectAndBind(
   };
   // 低置信近邻只负责暴露正式闸的盲区。等本轮 response.done 才知道模型也没调 end_call。
   let pendingHangupNearMiss = false;
+  let confirmClosing = false;
   const baseInstructions = withLanguageDirective(routing.personaInstructions, liveSettings?.language);
   const [continuity, userProfile, memoryFacts] = await Promise.all([loadVoiceContinuity(neoSessionId), import('./voiceUserProfile').then((m) => m.loadVoiceUserProfile()).catch(() => ''), import('./voiceMemoryContext').then((m) => m.loadVoiceMemoryContext(neoSessionId))]);
   // 声纹（N-L7-SPK）：embedder 加载与上游建连并行；已注册本人时 continuity 扣住等认人。
@@ -441,7 +442,10 @@ async function connectAndBind(
     endCallRequested.value = true;
     logger.info('hangup intent matched from user transcript', { voiceSessionId: id });
     endCallRequested.timer = setTimeout(() => {
-      if (active?.id === id && endCallRequested.value) void teardown('user-hangup-intent-timeout');
+      if (active?.id === id && endCallRequested.value) {
+        if (endCallRequested.awaitingUserTurn) disarmEndCall();
+        else void teardown('user-hangup-intent-timeout');
+      }
     }, VOICE_END_CALL_GOODBYE_TIMEOUT_MS);
   };
   /** 用户反悔（告别窗里说了句不是挂断的话）：解除武装，通话继续。 */
@@ -493,7 +497,13 @@ async function connectAndBind(
     },
     // A tool call only acknowledges a decision already armed by the user.
     // It cannot start or re-arm a timer after a retraction.
-    canEndCall: () => active?.id === id && endCallRequested.value && !endCallRequested.awaitingUserTurn,
+    endCallDecision: () => {
+      if (active?.id !== id || endCallRequested.awaitingUserTurn) return 'continue';
+      if (endCallRequested.value) return 'ready';
+      if (!confirmClosing) return 'continue';
+      confirmClosing = false;
+      return 'confirm';
+    },
     onEndCall: () => {
       pendingHangupNearMiss = false;
     },
@@ -618,6 +628,7 @@ async function connectAndBind(
           if (event.type === 'speech.started') {
             // R2：告别窗里用户又开口——先别扣扳机。barge-in 会让这一轮的 response.done
             // 抢在用户字幕前面到，那时挂断已成事实，再听到「不要挂断」也拦不住了。
+            confirmClosing = false;
             if (endCallRequested.value) endCallRequested.awaitingUserTurn = true;
           }
           else if (voiceQuestionConsumed) {
@@ -645,9 +656,14 @@ async function connectAndBind(
           // 挂断确定性闸（A1）：只看用户说的话，绝不看 assistant 字幕——
           // 模型复述「好的，挂断」会把它自己的话当成用户的指令。
           // 反过来（R2）：告别窗里的新一句话若不是挂断，就是反悔，解除武装继续通话。
-          if (active?.id === id && !voiceQuestionConsumed) {
+          confirmClosing = false;
+          if (active?.id === id && (voiceQuestionConsumed || suppressUserFragment)) {
+            // An intercepted turn cannot grant or preserve permission to end.
+            disarmEndCall();
+          } else if (active?.id === id) {
             if (detectHangupIntent(event.text)) requestEndCall();
             else {
+              confirmClosing = needsHangupConfirmation(event.text);
               pendingHangupNearMiss ||= detectHangupIntentNearMiss(event.text);
               if (shouldDisarmHangup(event.text)) disarmEndCall();
               else endCallRequested.awaitingUserTurn = false;

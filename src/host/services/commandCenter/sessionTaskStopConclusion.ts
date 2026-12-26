@@ -61,7 +61,8 @@ function toPlainText(text: string): string {
  * 这类历史或修复限定词时，说的是过去的失败，不是这次的结果，放行。
  */
 const NEGATIVE_RESULT_CLAUSE = /失败了|没有成功|没成功|没能成功|未成功|未能成功|没有拿到任何|没拿到任何/;
-const HISTORICAL_QUALIFIER = /之前|上次|此前|已修复|已解决|已恢复/;
+const HISTORICAL_QUALIFIER = /之前|上次|此前/;
+const RECOVERY = /已修复|已解决|已恢复/;
 
 function conclusionHead(conclusion: string): string {
   const first = conclusion.split('\n').map((line) => line.trim()).find(Boolean) ?? '';
@@ -81,19 +82,23 @@ function opensWithUnfinished(conclusion: string): boolean {
   // A relative clause or a metric describes something else. Keep those
   // separate from a failure report, even when they share the same prefix.
   const opening = clauses[0].replaceAll('*', '');
-  const declared = !HISTORICAL_QUALIFIER.test(opening) && UNFINISHED_OPENERS.some((opener) => {
+  // Qualifiers in the target or explanation cannot modify the result.
+  // A subsequent repair can supersede it, a historical reference cannot.
+  const declared = UNFINISHED_OPENERS.some((opener) => {
     if (!opening.startsWith(opener)) return false;
     if (!opener.endsWith('失败')) return true;
     const suffix = opening.slice(opener.length);
     if (!suffix || ':：—（( '.includes(suffix[0])) return true;
-    const complement = resultWords.segment(suffix).containing(0)?.segment;
-    return complement === '原因' || complement === '因为' || complement === '由于';
+    const words = Array.from(resultWords.segment(suffix), (p) => p.segment);
+    if (words[0] === '是' || words[0] === '的') words.shift();
+    return ['原因', '因为', '由于'].includes(words[0])
+      && !RECOVERY.test(suffix.split(/[:：]/, 1)[0]);
   });
-  return declared || UNFINISHED_OPENERS_EN.test(head)
-    || clauses.reduce((failed, part) => {
-      if (HISTORICAL_QUALIFIER.test(part)) return false;
-      return failed || NEGATIVE_RESULT_CLAUSE.test(part);
-    }, false);
+  return clauses.reduce((failed, part, index) => {
+    if (index === 0 && (declared || UNFINISHED_OPENERS_EN.test(head))) return true;
+    if (RECOVERY.test(part)) return false;
+    return failed || (!HISTORICAL_QUALIFIER.test(part) && NEGATIVE_RESULT_CLAUSE.test(part));
+  }, false);
 }
 
 /** 无需改写（已完成且有正常结论 / 已是白话失败说明）时原样返回。 */
