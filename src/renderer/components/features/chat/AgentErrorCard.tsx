@@ -144,9 +144,12 @@ export function resolveAgentErrorCopy(
   const maxK = error.maxTokens ? Math.round(error.maxTokens / 1000) : '?';
   const context = t.agentError.categories.context_length;
   const { retainedRounds } = error;
+  const shrunkSuggestion = error.requestedTokens && error.maxTokens
+    ? context.shrunkSuggestion
+    : context.shrunkSuggestionNoSizes;
   return {
     title: retainedRounds === undefined ? context.title : interpolatePlural(context.shrunkTitle, retainedRounds),
-    suggestion: (retainedRounds === undefined ? context.suggestion : context.shrunkSuggestion)
+    suggestion: (retainedRounds === undefined ? context.suggestion : shrunkSuggestion)
       .replace('{requestedK}', String(requestedK))
       .replace('{maxK}', String(maxK)),
   };

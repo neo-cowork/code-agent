@@ -207,6 +207,8 @@ export const agentErrorZh = {
         // 自动降级已用尽（retainedRounds 有值）：先说已经做了什么，再给建议。
         shrunkTitle: { one: '已自动降级保留最近 {count} 轮，内容仍然太长', other: '已自动降级保留最近 {count} 轮，内容仍然太长' },
         shrunkSuggestion: '剩下的内容约 {requestedK}K tokens，超过可用的 {maxK}K tokens。请缩小这次请求的范围或减少附件后重试，也可以新开一个会话继续。',
+        // 服务商只说太长、没给具体数字时用这句，不编数字。
+        shrunkSuggestionNoSizes: '剩下的内容仍超过模型能接收的长度。请缩小这次请求的范围或减少附件后重试，也可以新开一个会话继续。',
       },
       image_payload: {
         title: '图片太多或文件太大，模型无法接收',
@@ -358,6 +360,7 @@ export const agentErrorEn: typeof agentErrorZh = {
           other: 'Neo automatically trimmed this conversation to the most recent {count} rounds, but it is still too long',
         },
         shrunkSuggestion: 'What remains is about {requestedK}K tokens, over the {maxK}K tokens available. Narrow this request or use fewer attachments and retry, or start a new session to continue.',
+        shrunkSuggestionNoSizes: 'What remains is still longer than the model accepts. Narrow this request or use fewer attachments and retry, or start a new session to continue.',
       },
       image_payload: {
         title: 'There are too many images or the image files are too large',

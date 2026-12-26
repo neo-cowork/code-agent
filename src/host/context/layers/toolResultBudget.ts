@@ -44,8 +44,8 @@ export interface ToolResultBudgetConfig {
    * 不提供则保持纯截断（兼容旧行为 / 测试）。
    */
   spillSessionId?: string;
-  /** Replaces the default head+tail truncation. */
-  truncate?: (text: string, maxTokens: number) => string;
+  /** Replaces the default head+tail truncation, which adds the archive notice on top of the cap. Returns the final text. */
+  fit?: (text: string, maxTokens: number, notice: string) => string;
   /** Optional strict scope metadata for ProgramOutcome L1 budget archiving (never falls back to shared). */
   spillScope?: {
     principalId?: string;
@@ -398,13 +398,14 @@ export function applyToolResultBudget(
         })
       : null;
 
-    const truncated = (cfg.truncate ?? truncateHeadTail)(msg.content, maxTokensPerResult);
+    const notice = spillResult ? buildSpillNotice(spillResult.archiveRef) + NEXT_READ_HINT : '';
+    const truncated = cfg.fit
+      ? cfg.fit(msg.content, maxTokensPerResult, notice)
+      : truncateHeadTail(msg.content, maxTokensPerResult);
     const truncatedTokens = estimateTokens(truncated);
 
     // Mutate the message content
-    msg.content = spillResult
-      ? truncated + buildSpillNotice(spillResult.archiveRef) + NEXT_READ_HINT
-      : truncated;
+    msg.content = cfg.fit ? truncated : truncated + notice;
 
     // Record the commit (once per message — re-truncations reuse the original commit)
     if (wasBudgeted) continue;

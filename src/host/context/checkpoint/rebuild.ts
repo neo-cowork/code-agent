@@ -68,13 +68,14 @@ export function renderCheckpointRebuildContext(input: RebuildContextInput): stri
   return sections.join('\n');
 }
 
-export function buildRebuildTailContext(messages: Message[], options: { maxTokens?: number } = {}): {
+export function buildRebuildTailContext(messages: Message[], options: { maxTokens?: number; protectedFromIndex?: number } = {}): {
   boundaryMessageId: string | null;
   compactedMessageCount: number;
   tailMessages: Message[];
 } {
   const tail = selectCheckpointTail(messages, {
     maxTokens: options.maxTokens,
+    protectedFromIndex: options.protectedFromIndex,
   });
   return {
     boundaryMessageId: tail.boundaryMessageId,

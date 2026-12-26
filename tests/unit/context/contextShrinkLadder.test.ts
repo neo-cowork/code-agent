@@ -4,7 +4,7 @@ import { CompressionState } from '../../../src/host/context/compressionState';
 import { applyOverflowRecovery } from '../../../src/host/context/layers/overflowRecovery';
 import type { ProjectableMessage } from '../../../src/host/context/projectionEngine';
 import { estimateTokens } from '../../../src/host/context/tokenEstimator';
-import { buildSpillNotice } from '../../../src/host/utils/toolResultSpill';
+import { buildSpillNotice, readToolResultArchive } from '../../../src/host/utils/toolResultSpill';
 
 const config: PipelineConfig = {
   maxTokens: 1_000_000,
@@ -198,6 +198,45 @@ describe('context shrink levels', () => {
     const oneLine = view.find((item) => item.id === transcript[14].id)?.content ?? '';
     expect(oneLine.startsWith('x1 x1')).toBe(true);
     expect(estimateTokens(oneLine)).toBeGreaterThan(400);
+  });
+
+  it.each([
+    // Ordinary requests already archive anything above 2,000 tokens, so level 0 only ever meets archived output.
+    { level: 0, cap: 2000, text: output(2600), start: 'north region' },
+    { level: 1, cap: 800, text: 'x1 '.repeat(600), start: 'x1 x1' },
+    { level: 2, cap: 400, text: 'x1 '.repeat(600), start: 'x1 x1' },
+  ])('counts the archive notice against the cap of level $level', async ({ level, cap, text, start }) => {
+    const spillSessionId = `ladder-cap-${level}`;
+    expect(estimateTokens(text)).toBeGreaterThanOrEqual(1200);
+    // The table is among the last three messages, so no level collapses it. A later call makes it an old result.
+    const transcript = [
+      ...longRequest(),
+      call('proof-call', 'proof'), { ...result('proof', 'proof', text), preserveObservation: true, evidenceKind: 'file_read' },
+      call('table-call', 'table'), result('table', 'table', text),
+      call('open', 'done'), result('fresh', 'done', text),
+    ];
+    const { state, apiView } = await project(transcript, {
+      maxTokens: 128_000, spillSessionId, protectedToolResultPredicate: (item) => item.preserveObservation === true,
+    });
+    const { apiView: view } = await applyOverflowRecovery(state, level, apiView, { targetTokens: 1_000_000, spillSessionId });
+
+    const table = view.find((item) => item.id === 'table')?.content ?? '';
+    expect(estimateTokens(table)).toBeLessThanOrEqual(cap);
+    expect(table.startsWith(start)).toBe(true);
+    const ref = state.getCommitsByLayer('tool-result-budget')
+      .find((commit) => commit.targetMessageIds[0] === 'table')?.metadata?.archiveRef as never;
+    expect(table).toContain(buildSpillNotice(ref));
+    expect(readToolResultArchive(ref, { sessionId: spillSessionId })?.content).toBe(text);
+
+    // Evidence and the latest results stay whole. Every other result fits the cap.
+    for (const tool of view.filter((item) => item.role === 'tool')) {
+      if (['proof', 'fresh'].includes(tool.id)) expect(tool.content).toBe(apiView.find((item) => item.id === tool.id)?.content);
+      else expect(estimateTokens(tool.content)).toBeLessThanOrEqual(cap);
+    }
+    expect(view.map((item) => item.id)).toEqual(expect.arrayContaining(
+      ['proof-call', 'proof', 'table-call', 'table', 'open', 'fresh'],
+    ));
+    expectPairsIntact(view);
   });
 
   it('counts only the newest rounds that are still complete', async () => {

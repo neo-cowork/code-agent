@@ -3,6 +3,7 @@ import { CONTEXT_SHRINK_LEVELS } from '../../../shared/constants';
 import { SPILL_NOTICE_MARKER } from '../../utils/toolResultSpill';
 import { CompressionState } from '../compressionState';
 import { ProjectionEngine, type ProjectableMessage } from '../projectionEngine';
+import { recentMessagesStart } from '../recentMessages';
 import { estimateImageTokens, estimateTokens, truncateToTokenBudget } from '../tokenEstimator';
 import { getFreshToolResultMessageIds } from './activeToolResultPrune';
 import { applyContextCollapse } from './contextCollapse';
@@ -111,6 +112,18 @@ function capText(text: string, maxTokens: number): string {
   return estimateTokens(capped) < maxTokens / 4 ? truncateToTokenBudget(text, maxTokens) : capped;
 }
 
+/** Cap a result with its archive notice included. The notice stays whole, so the full output can be read back. */
+function capWithNotice(text: string, maxTokens: number, notice: string): string {
+  let budget = maxTokens - estimateTokens(notice);
+  while (budget > 0) {
+    const capped = capText(text, budget) + notice;
+    const excess = estimateTokens(capped) - maxTokens;
+    if (excess <= 0) return capped;
+    budget -= excess;
+  }
+  return notice;
+}
+
 /** Cap every unprotected tool result at the level's budget. Full output stays recoverable from its archive. */
 function capToolResults<T extends ProjectableMessage>(
   messages: T[],
@@ -124,14 +137,15 @@ function capToolResults<T extends ProjectableMessage>(
     const notice = message.role === 'tool' && !protectedMessageIds.has(message.id)
       ? message.content.lastIndexOf(`\n${SPILL_NOTICE_MARKER}`) : -1;
     if (notice < 0 || estimateTokens(message.content) <= maxTokensPerResult) return { ...message };
-    const pointer = message.content.slice(notice);
-    const body = capText(message.content.slice(0, notice), Math.max(0, maxTokensPerResult - estimateTokens(pointer)));
-    return { ...message, content: body + pointer };
+    return {
+      ...message,
+      content: capWithNotice(message.content.slice(0, notice), maxTokensPerResult, message.content.slice(notice)),
+    };
   });
   applyToolResultBudget(copies, state, {
     maxTokensPerResult,
     protectedMessageIds,
-    truncate: capText,
+    fit: capWithNotice,
     spillSessionId: options.spillSessionId,
     spillScope: options.spillScope,
   });
@@ -245,7 +259,7 @@ export async function shrinkContext<T extends ProjectableMessage>(
     if (turn.protocolProtected) for (const message of turn.messages) lockedIds.add(message.id);
   }
   // Beyond the per-result cap, the level's most recent messages stay as they are.
-  const recent = messages.filter((message) => message.role !== 'system').slice(-preserveRecentCount);
+  const recent = messages.slice(recentMessagesStart(messages, preserveRecentCount));
   const keptIds = new Set([...protectedIds, ...recent.map((message) => message.id)]);
   // Collapse before capping: a capped round would look too small to be worth collapsing.
   const collapsed = await collapseToolRounds(messages, minSpanSize, new Set([...lockedIds, ...keptIds]));

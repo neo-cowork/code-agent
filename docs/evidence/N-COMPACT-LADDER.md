@@ -195,8 +195,11 @@ This section replaces the tier descriptions above, which no longer match the cod
 - Recovery no longer changes only the projection. When the provider rejects a request as too long, the stored history is compacted too, through `checkAndAutoCompress({ providerConfirmedOverflow: true })`. If that is rejected or fails, the projection keeps shrinking.
 - When every level is used up, the error card first says how many recent rounds Neo kept, then gives the advice.
 - A request that Neo's own estimate still finds too large after the last level is sent anyway, with one `<context-window-too-small>` note. The r1 statements that this case stops before dispatch, and that the note and one budget entry were removed, no longer apply. The turn ends with the card only after the provider rejects the request and the retries are used up.
-- The cap on consecutive paid summaries from `main` is back. At the cap only the free levels run.
+- The cap on consecutive paid summaries from `main` is back. At the cap only the free levels run, also between the levels of one overflow.
 - A tool round is collapsed only when the call and all its results sit together.
-- The default AI SDK engine reported an overflow as a plain API error, so the ladder never started there. `readContextLengthError` now recognizes it.
+- The default AI SDK engine reported an overflow as a plain API error, so the ladder never started there. `readContextLengthError` now recognizes it, including HTTP 400 rejections that say `prompt is too long` or `context_length_exceeded` without sizes. The card then gives no token counts.
+- The recent messages a level promises to keep also survive in the stored history, through summaries and checkpoint rebuilds alike.
+- The cap on a tool result includes the archive notice.
+- The strip that says Neo is cleaning up before it continues disappears once the same turn ends with the error card.
 
 What changes for the model is described in `docs/prompt-changes/N-COMPACT-LADDER.md`.

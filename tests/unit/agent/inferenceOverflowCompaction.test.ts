@@ -1,8 +1,11 @@
 // Provider overflow through the real ContextAssembly, inference and compression pipeline.
 // Only the provider, the summary model and prompt side inputs are stubbed.
 
+import { mkdtempSync, rmSync } from 'node:fs';
 import { createServer, type Server } from 'node:http';
 import type { AddressInfo } from 'node:net';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Message } from '../../../src/shared/contract';
 import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
@@ -13,6 +16,13 @@ import { RunStatsState } from '../../../src/host/agent/runtime/runStatsState';
 import { TurnState } from '../../../src/host/agent/runtime/turnState';
 import { compactModelSummarizeWithMetadata } from '../../../src/host/context/compactModel';
 import { compactMessagesWithSummary } from '../../../src/host/context/compactionService';
+import {
+  createCheckpointTemplate,
+  ensureCheckpointStore,
+  replaceSectionBody,
+  resolveCheckpointStorePaths,
+  writeCheckpointFile,
+} from '../../../src/host/context/checkpoint';
 import { countContextTokens } from '../../../src/host/context/layers/contextShrinkLadder';
 import { estimateTokens } from '../../../src/host/context/tokenEstimator';
 import { CompressionPipeline } from '../../../src/host/context/compressionPipeline';
@@ -22,6 +32,7 @@ import { ContextLengthExceededError } from '../../../src/host/model/types';
 import type { ModelMessage } from '../../../src/host/agent/loopTypes';
 
 const health = vi.hoisted(() => ({ usagePercent: 12, currentTokens: 15_000, maxTokens: 128_000 }));
+const checkpointWrites = vi.hoisted(() => ({ trigger: vi.fn() }));
 
 const HANDOFF = '# Context Handoff\n\n## Current State\nIn progress.\n\n## Files And Changes\nNone.\n\n## Commands And Evidence\nNone.\n\n## Errors And Resolutions\nNone.\n\n## User Preferences And Constraints\nNone.\n\n## Open Work\nFinish the report.\n\n## Continue From Here\nResume.\n\n## Needs Re-read\nNone.';
 
@@ -83,7 +94,8 @@ vi.mock('../../../src/host/context/compactModel', () => ({
 // The background checkpoint writer would call its own model over the network.
 vi.mock('../../../src/host/agent/checkpointWriterService', () => ({
   getCheckpointWriterService: () => ({
-    trigger: vi.fn(), maybeTriggerPeriodic: vi.fn(), waitForIdle: vi.fn().mockResolvedValue(true),
+    trigger: checkpointWrites.trigger, maybeTriggerPeriodic: vi.fn(), waitForIdle: vi.fn().mockResolvedValue(true),
+    getLastResult: vi.fn().mockReturnValue({ success: true }),
   }),
 }));
 
@@ -154,9 +166,8 @@ function longChat(): Message[] {
   return history;
 }
 
-function drive() {
+function drive(messages = longChat()) {
   const provider = vi.fn();
-  const messages = longChat();
   const runtime = {
     sessionId: `session-overflow-${Math.random().toString(36).slice(2, 8)}`,
     agentId: undefined,
@@ -301,6 +312,104 @@ describe('stored history after a provider overflow', () => {
   });
 });
 
+describe('the recent messages each level promises to keep', () => {
+  let checkpointRootDir: string;
+
+  beforeEach(() => {
+    vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'legacy');
+    checkpointRootDir = mkdtempSync(path.join(tmpdir(), 'overflow-checkpoint-'));
+    checkpointWrites.trigger.mockClear();
+    vi.mocked(compactMessagesWithSummary).mockClear();
+    vi.mocked(compactModelSummarizeWithMetadata).mockReset().mockResolvedValue({
+      summary: HANDOFF,
+      metadata: { provider: 'zhipu', model: 'glm-5.3-flash', useMainModel: false },
+    } as never);
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    rmSync(checkpointRootDir, { recursive: true, force: true });
+  });
+
+  const LEVELS = [{ level: 0, count: 10 }, { level: 1, count: 6 }, { level: 2, count: 3 }];
+  const say = (id: string, repeat = 1): Message => ({
+    id, role: id.startsWith('ask') ? 'user' : 'assistant',
+    content: `<${id}> ${FILLER.repeat(repeat)}`, timestamp: 1_700_000_000_000,
+  });
+
+  /** Rejects every request before the given level, then answers that level's retry. */
+  async function recoverAt(level: number, messages: Message[]) {
+    const driven = drive(messages);
+    for (let rejection = 0; rejection <= level; rejection += 1) driven.provider.mockRejectedValueOnce(overflow());
+    driven.provider.mockResolvedValue({ type: 'text', content: 'done' });
+    await expect(driven.assembly.inference()).resolves.toMatchObject({ content: 'done' });
+    expect(driven.provider).toHaveBeenCalledTimes(level + 2);
+    return { ...driven, request: JSON.stringify(driven.provider.mock.calls.at(-1)?.[0]) };
+  }
+
+  function expectKept(kept: Message[], { messages, request }: { messages: Message[]; request: string }) {
+    expect(messages.slice(-kept.length)).toEqual(kept);
+    for (const message of kept) expect(request).toContain(message.content.trimEnd());
+  }
+
+  it.each(LEVELS)('survive in a five-message history at level $level', async ({ level, count }) => {
+    const history = [say('ask-1', 8), say('reply-1', 8), say('ask-2'), say('reply-2'), say('ask-3')];
+    const recovered = await recoverAt(level, [...history]);
+
+    expectKept(history.slice(-count), recovered);
+    if (count < history.length) {
+      expect(recovered.messages[0].compaction).toBeDefined();
+      expect(recovered.messages.map(({ id }) => id)).not.toContain('ask-1');
+    } else {
+      expect(recovered.messages).toEqual(history);
+      expect(checkpointWrites.trigger).not.toHaveBeenCalled();
+      expect(compactModelSummarizeWithMetadata).not.toHaveBeenCalled();
+    }
+  });
+
+  it.each(LEVELS)('survive while an older part of a long history is summarized at level $level', async ({ level, count }) => {
+    const history = longChat();
+    const recovered = await recoverAt(level, [...history]);
+
+    expectKept(history.slice(-count), recovered);
+    expect(recovered.messages[0].compaction).toBeDefined();
+    expect(recovered.messages).toHaveLength(1 + count);
+  });
+
+  it.each(LEVELS)('survive a checkpoint rebuild when the last three are large, with the count of level $level', async ({ count }) => {
+    const history = longChat().slice(0, -3).concat(say('ask-14', 25), say('reply-14', 25), say('ask-15'));
+    expect(history.slice(-3).reduce((sum, message) => sum + estimateTokens(message.content), 0)).toBeGreaterThan(20_000);
+    const { assembly, runtime, provider, messages } = drive([...history]);
+    Object.assign(runtime, { checkpointRootDir });
+    const paths = resolveCheckpointStorePaths({
+      sessionId: runtime.sessionId, workingDirectory: runtime.workingDirectory, rootDir: checkpointRootDir,
+    });
+    await ensureCheckpointStore(paths);
+    await writeCheckpointFile(paths.checkpointPath, replaceSectionBody(createCheckpointTemplate(), 1, '> "finish the report"'));
+    provider.mockResolvedValue({ type: 'text', content: 'done' });
+
+    // The call each rejected request makes before its retry.
+    await assembly.checkAndAutoCompress({ providerConfirmedOverflow: true, preserveRecentCount: count });
+    await assembly.inference();
+    expect(checkpointWrites.trigger).toHaveBeenCalledTimes(1);
+    expect(messages[0].content).toContain('<checkpoint-rebuild>');
+    expect(messages).toHaveLength(1 + count);
+    expectKept(history.slice(-count), { messages, request: JSON.stringify(provider.mock.calls[0][0]) });
+  });
+
+  it('include the call of a result that sits on the edge', async () => {
+    const history = longChat();
+    const output = 'region,total';
+    history.splice(-9, 0,
+      { id: 'read', role: 'assistant', content: '', timestamp: 1_700_000_000_000, toolCalls: [{ id: 'north', name: 'Read', arguments: {} }] },
+      { id: 'sheet', role: 'tool', content: '', timestamp: 1_700_000_000_000, toolResults: [{ toolCallId: 'north', success: true, output }] });
+    expect(history.at(-10)?.id).toBe('sheet');
+    const recovered = await recoverAt(0, [...history]);
+
+    expect(recovered.messages.slice(-11)).toEqual(history.slice(-11));
+    expect(recovered.messages[0].compaction).toBeDefined();
+  });
+});
+
 describe('a proactive ladder that cannot reach its target', () => {
   beforeEach(() => {
     vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'legacy');
@@ -401,6 +510,22 @@ describe('a proactive ladder that cannot reach its target', () => {
     expect(pausedSignals()).toBe(1);
   });
 
+  it('stops paying once a summary within the same overflow reaches the cap', async () => {
+    // Twelve recent messages of about 10K tokens each stay over the threshold after a summary.
+    const history = longChat().map((message, index) => index < 18 ? message
+      : { ...message, content: `<${message.id}> ${FILLER.repeat(25)}` });
+    const { assembly, provider, requestSize } = drive(history);
+    assembly.compressionRecoveryForTest._consecutiveCompacts = 1;
+    provider.mockRejectedValueOnce(overflow()).mockRejectedValueOnce(overflow()).mockRejectedValueOnce(overflow())
+      .mockResolvedValue({ type: 'text', content: 'done' });
+
+    await expect(assembly.inference()).resolves.toMatchObject({ content: 'done' });
+    expect(preserveCounts()).toEqual([10]);
+    expect(assembly.compressionRecoveryForTest._consecutiveCompacts).toBe(2);
+    expect(provider).toHaveBeenCalledTimes(4);
+    expect(requestSize(3)).toBeLessThan(requestSize(1));
+  });
+
   it('stops paying for summaries that keep falling short, on provider overflows too', async () => {
     const { assembly, provider } = drive();
     assembly.compressionRecoveryForTest._consecutiveCompacts = 2;
@@ -416,7 +541,7 @@ describe('a proactive ladder that cannot reach its target', () => {
 describe('provider overflow through the default AI SDK engine', () => {
   let server: Server;
   let received: number[];
-  let rejection: { status: number; message: string; aboveLength: number };
+  let rejection: { status: number; message: string; aboveLength: number; code?: string };
 
   beforeEach(async () => {
     vi.mocked(compactMessagesWithSummary).mockClear();
@@ -435,7 +560,7 @@ describe('provider overflow through the default AI SDK engine', () => {
         if ('reasoning_effort' in sent) received.push(length);
         if (length > rejection.aboveLength) {
           response.writeHead(rejection.status, { 'content-type': 'application/json' })
-            .end(JSON.stringify({ error: { message: rejection.message } }));
+            .end(JSON.stringify({ error: { message: rejection.message, code: rejection.code } }));
           return;
         }
         const chunk = (choice: unknown) => `data: ${JSON.stringify({
@@ -494,9 +619,43 @@ describe('provider overflow through the default AI SDK engine', () => {
     expect(preserveCounts()).toEqual([10, 6, 3]);
   });
 
-  it('leaves other rejections alone, even when they mention a token limit', async () => {
+  // Some providers name the problem without saying how large the request or the window is.
+  const WITHOUT_SIZES = [
+    { message: 'Prompt is too long' },
+    { message: 'Prompt is too long (request 20261226081354, attempt 3)' },
+    { message: 'Invalid request', code: 'context_length_exceeded' },
+  ];
+
+  it.each(WITHOUT_SIZES)('recovers from $message ($code) without sizes', async (wording) => {
+    const { assembly, messages } = driveHttp();
+    rejection = { status: 400, aboveLength: 50_000, ...wording };
+
+    await expect(assembly.inference()).resolves.toMatchObject({ content: 'done' });
+    expect(received).toHaveLength(2);
+    expect(received[1]).toBeLessThan(50_000);
+    expect(preserveCounts()).toEqual([10]);
+    expect(messages.some((entry) => entry.compaction)).toBe(true);
+  });
+
+  it.each(WITHOUT_SIZES)('ends after every level on $message ($code) and invents no sizes', async (wording) => {
     const { assembly } = driveHttp();
-    rejection = { status: 403, message: 'Key over its token limit: 100000 per day, used 100400', aboveLength: 0 };
+    rejection = { status: 400, aboveLength: 0, ...wording };
+
+    const error = await assembly.inference().then(() => undefined, (reason) => reason);
+    expect(error).toMatchObject({ code: 'CONTEXT_LENGTH_EXCEEDED', retainedRounds: expect.any(Number) });
+    expect(error.requestedTokens).toBeUndefined();
+    expect(error.maxTokens).toBeUndefined();
+    expect(received).toHaveLength(4);
+  });
+
+  it.each([
+    { status: 403, message: 'Key over its token limit: 100000 per day, used 100400' },
+    { status: 401, message: 'Invalid API key', code: 'invalid_api_key' },
+    { status: 400, message: 'Image exceeds 5 MB maximum: 6291456 bytes > 5242880 bytes', code: 'invalid_image' },
+    { status: 400, message: 'max_tokens is too large: 200000', code: 'invalid_request_error' },
+  ])('leaves a $status "$message" alone', async (other) => {
+    const { assembly } = driveHttp();
+    rejection = { aboveLength: 0, ...other };
 
     await expect(assembly.inference()).rejects.not.toMatchObject({ code: 'CONTEXT_LENGTH_EXCEEDED' });
     expect(preserveCounts()).toEqual([]);

@@ -139,7 +139,7 @@ export type ModelMessagesWithSources = ModelMessage[] & {
 /** 2b: inference 一次性重试恢复状态（原 RuntimeContext 字段，ADR-038 批2b 下沉） */
 export interface InferenceRecoveryState {
   /** Shrink level of the retry in flight after a provider overflow. */
-  contextOverflow?: { level: number; windowTokens: number; paidSummary: boolean };
+  contextOverflow?: { level: number; windowTokens?: number };
   _artifactNonStreamingRetried: boolean;
   _artifactRepairCompactWriteRetried: boolean;
   _networkRetried: boolean;

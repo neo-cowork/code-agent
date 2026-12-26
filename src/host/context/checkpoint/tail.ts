@@ -6,6 +6,8 @@ export interface CheckpointTailOptions {
   minTokens?: number;
   maxTokens?: number;
   minTextMessages?: number;
+  /** Messages from this index on stay in the tail, whatever they cost. */
+  protectedFromIndex?: number;
 }
 
 export interface CheckpointTailSelection {
@@ -74,6 +76,11 @@ export function selectCheckpointTail(
       preservedTokens += tokens[startIndex];
       if (hasText(messages[startIndex])) textMessages += 1;
     }
+  }
+
+  if (options.protectedFromIndex !== undefined && startIndex > options.protectedFromIndex) {
+    startIndex = options.protectedFromIndex;
+    preservedTokens = tokens.slice(startIndex).reduce((sum, count) => sum + count, 0);
   }
 
   return {

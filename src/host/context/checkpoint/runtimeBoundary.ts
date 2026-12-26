@@ -71,6 +71,7 @@ async function persistBoundaryMessage(runtime: CheckpointBoundaryRuntime, messag
 
 export async function tryInsertCheckpointRebuildBoundary(
   runtime: CheckpointBoundaryRuntime,
+  options: { protectedFromIndex?: number } = {},
 ): Promise<CheckpointBoundaryResult> {
   if (!isMainSessionCheckpointAgent(runtime)) {
     return { inserted: false, reason: 'subagent-runtime' };
@@ -93,7 +94,7 @@ export async function tryInsertCheckpointRebuildBoundary(
     return { inserted: false, reason: 'no-usable-checkpoint' };
   }
 
-  const tail = buildRebuildTailContext(runtime.messages);
+  const tail = buildRebuildTailContext(runtime.messages, options);
   if (tail.compactedMessageCount <= 0) {
     return { inserted: false, reason: 'tail-already-full-history' };
   }

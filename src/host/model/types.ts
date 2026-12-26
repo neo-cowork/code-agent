@@ -306,12 +306,13 @@ export class ContextLengthExceededError extends Error {
   /** Conversation rounds still intact in the last shrunk request. Set once the shrink ladder is exhausted. */
   public retainedRounds?: number;
 
+  /** Sizes are undefined when the provider did not report them. */
   constructor(
-    public readonly requestedTokens: number,
-    public readonly maxTokens: number,
+    public readonly requestedTokens: number | undefined,
+    public readonly maxTokens: number | undefined,
     public readonly provider: string
   ) {
-    super(`上下文长度超出限制: 请求 ${requestedTokens.toLocaleString()} tokens，最大 ${maxTokens.toLocaleString()} tokens`);
+    super(`上下文长度超出限制: 请求 ${requestedTokens?.toLocaleString() ?? '?'} tokens，最大 ${maxTokens?.toLocaleString() ?? '?'} tokens`);
     this.name = 'ContextLengthExceededError';
   }
 }

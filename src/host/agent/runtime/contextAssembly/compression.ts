@@ -42,6 +42,7 @@ import { persistRuntimeState } from '../runtimeStatePersistence';
 import { getHostTurnProgress } from '../../../../shared/i18n/hostTurnProgress';
 import { getHostUiLocale } from '../../../config/hostUiLocale';
 import { getCheckpointWriterService } from '../../checkpointWriterService';
+import { keepToolPairsTogether, recentMessagesStart } from '../../../context/recentMessages';
 
 let toolDefTokensCache: { signature: string; tokens: number } | null = null;
 
@@ -377,15 +378,10 @@ export function nextCompactionGuardState(
   return { consecutive, shouldPause: consecutive >= maxConsecutive };
 }
 
-/** 连续付费摘要都没把落库历史降到阈值以下，已到上限。 */
-export function paidSummariesExhausted(ctx: ContextAssemblyCtx): boolean {
-  return ctx.compressionRecovery._consecutiveCompacts >= ctx.runtime.MAX_CONSECUTIVE_COMPACTS;
-}
-
 /** 本次运行内不再自动压缩。已经暂停过则返回 false，不重复发信号。 */
 export function pauseAutoCompaction(
   ctx: ContextAssemblyCtx,
-  tokensBefore: number,
+  tokensBefore: number | undefined,
   surface: 'conversation' | 'health',
 ): boolean {
   if (ctx.compressionRecovery._autoCompactPaused) return false;
@@ -547,9 +543,25 @@ export async function checkAndAutoCompress(
     };
 
     // Item2 卡死护栏：连续付费摘要都压不下落库历史，就不再付费（检查点子代理同样付费），
-    // 下一次请求只走免费的收缩阶梯。provider 确认溢出的次数由 recoverInferenceContext 把关。
-    if (!options?.providerConfirmedOverflow && paidSummariesExhausted(ctx)) {
-      ctx.compressionRecovery.contextShrinkTarget = shrinkTarget();
+    // 下一次请求只走免费的收缩阶梯。provider 确认溢出后的每一级重试也一样。
+    if (ctx.compressionRecovery._consecutiveCompacts >= ctx.runtime.MAX_CONSECUTIVE_COMPACTS) {
+      if (!options?.providerConfirmedOverflow) ctx.compressionRecovery.contextShrinkTarget = shrinkTarget();
+      return;
+    }
+
+    // 收缩级别承诺原样保留最近 N 条。更早的部分凑不成一段时不动落库历史，也不付费，只走投影收缩。
+    const protectedFromIndex = options?.preserveRecentCount === undefined
+      ? undefined
+      : keepToolPairsTogether(ctx.runtime.messages, recentMessagesStart(ctx.runtime.messages, options.preserveRecentCount));
+    if (protectedFromIndex !== undefined && protectedFromIndex < 2) {
+      emitContextCompressionSignal(ctx, {
+        kind: 'skip',
+        code: 'no-safe-compaction-span',
+        surface: 'health',
+        retryable: false,
+        tokensBefore: currentTokens,
+        messagesCount: ctx.runtime.messages.length,
+      });
       return;
     }
 
@@ -600,7 +612,7 @@ export async function checkAndAutoCompress(
           toStrategy: 'summary',
         });
       } else {
-        const boundary = await tryInsertCheckpointRebuildBoundary(ctx.runtime);
+        const boundary = await tryInsertCheckpointRebuildBoundary(ctx.runtime, { protectedFromIndex });
         if (boundary.inserted) {
           persistRuntimeState(ctx.runtime, { compressionState: true, persistentSystemContext: false });
           logger.info('[AgentLoop] Checkpoint rebuild boundary inserted before pure compaction', {
@@ -670,6 +682,7 @@ export async function checkAndAutoCompress(
       source: 'auto_threshold',
       messages: redactExcludedMessagesForCompaction(ctx.runtime.messages, interventions),
       preserveRecentCount: preserveCount,
+      protectedFromIndex,
       systemPrompt: ctx.runtime.systemPrompt,
       modelConfig: ctx.runtime.modelConfig,
       hookManager: ctx.runtime.hookManager,

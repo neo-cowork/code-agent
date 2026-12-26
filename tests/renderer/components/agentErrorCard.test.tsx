@@ -149,6 +149,22 @@ describe('AgentErrorCard', () => {
   });
 
   it.each([
+    ['zh', '已自动降级保留最近 2 轮', '剩下的内容仍超过模型能接收的长度。请缩小这次请求的范围'],
+    ['en', 'Neo automatically trimmed this conversation to the most recent 2 rounds', 'What remains is still longer than the model accepts. Narrow this request'],
+  ] as const)('gives no token counts when the provider sent none (%s)', (language, notice, advice) => {
+    i18nState.language = language;
+    try {
+      renderCard(makeError({ category: 'context_length', code: 'CONTEXT_LENGTH_EXCEEDED', retainedRounds: 2 }));
+      const text = screen.getByRole('alert').textContent ?? '';
+      expect(text.startsWith(notice)).toBe(true);
+      expect(text).toContain(advice);
+      expect(text).not.toMatch(/tokens|\{|NaN|undefined/);
+    } finally {
+      i18nState.language = 'zh';
+    }
+  });
+
+  it.each([
     ['zh', '对话长度超出模型上下文限制', '建议新开一个会话继续对话。'],
     ['en', 'Conversation exceeds the model context limit', 'Start a new session to continue.'],
   ] as const)('keeps the context-length card unchanged when no ladder ran (%s)', (language, title, advice) => {

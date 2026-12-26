@@ -5,10 +5,11 @@ import { getHostUiLocale } from '../../../config/hostUiLocale';
 import { getProtectedMessageIds } from '../../../context/contextInterventionHelpers';
 import type { ModelResponse } from '../../../agent/loopTypes';
 import { classifyError } from '../../../model/errorClassifier';
+import { getModelErrorStatus } from '../../../../shared/modelErrorDiagnostics';
 import { parseContextLengthError } from '../../../model/providers/shared';
 import { ContextLengthExceededError } from '../../../model/types';
 import { resolveArchivePermissionScope, resolveArchivePrincipal } from '../../../utils/toolResultSpill';
-import { noteExhaustedLadder, paidSummariesExhausted, pauseAutoCompaction } from './compression';
+import { noteExhaustedLadder, pauseAutoCompaction } from './compression';
 import { emitOverflowRecoverySignal } from './compressionSignal';
 import { logger, type ContextAssemblyCtx, type ContextTranscriptEntry } from './shared';
 import { getRuntimeAssemblyCache } from './runtimeAssemblyCache';
@@ -83,14 +84,26 @@ function pauseContextRecovery(ctx: ContextAssemblyCtx, error: ContextLengthExcee
   throw error;
 }
 
+/** Wording that only an overflow produces, so it counts even when the provider gives no sizes. */
+const OVERFLOW_WORDING = /\bprompt is too long\b|\bcontext_length_exceeded\b/i;
+/** No model window is this small. Smaller numbers come from a request ID or a status, not from the sizes. */
+const SMALLEST_WINDOW_TOKENS = 1_000;
+
 /**
  * The AI SDK engine reports an overflow as a plain API error with the provider's own wording,
  * so read the sizes out of it. A rate limit that mentions tokens is not an overflow.
  */
 export function readContextLengthError(error: unknown, provider: string): ContextLengthExceededError | null {
   if (error instanceof ContextLengthExceededError) return error;
-  if (!(error instanceof Error) || classifyError(error) !== 'overflow') return null;
-  return parseContextLengthError(error.message, provider);
+  if (!(error instanceof Error)) return null;
+  const sized = classifyError(error) === 'overflow' ? parseContextLengthError(error.message, provider) : null;
+  if (sized && (sized.maxTokens ?? 0) >= SMALLEST_WINDOW_TOKENS) return sized;
+  // Some providers put the code only in the response body.
+  const body = (error as { responseBody?: unknown }).responseBody;
+  const text = typeof body === 'string' ? `${error.message}\n${body}` : error.message;
+  return getModelErrorStatus(error) === 400 && OVERFLOW_WORDING.test(text)
+    ? new ContextLengthExceededError(undefined, undefined, provider)
+    : null;
 }
 
 /** Each provider rejection moves one level up. Undefined means every level was tried. */
@@ -117,19 +130,14 @@ export async function recoverInferenceContext(
     max: error.maxTokens,
   });
   if (!ctx.inferenceRecovery.contextOverflow) emitOverflowRecoverySignal(ctx, error.requestedTokens);
-  // Decide once per overflow, so every level may summarize with its own preserve count, but
-  // a run whose summaries keep falling short stops paying for them on later overflows.
-  const paidSummary = ctx.inferenceRecovery.contextOverflow?.paidSummary ?? !paidSummariesExhausted(ctx);
-  ctx.inferenceRecovery.contextOverflow = { level, windowTokens: error.maxTokens, paidSummary };
+  ctx.inferenceRecovery.contextOverflow = { level, windowTokens: error.maxTokens };
   try {
     // Compact the stored history too, or every later turn overflows again. A rejected or
     // failed summary leaves the history alone and the retry still gets the shrunk projection.
-    if (paidSummary) {
-      await ctx.checkAndAutoCompress({
-        providerConfirmedOverflow: true,
-        preserveRecentCount: CONTEXT_SHRINK_LEVELS[level].preserveRecentCount,
-      });
-    }
+    await ctx.checkAndAutoCompress({
+      providerConfirmedOverflow: true,
+      preserveRecentCount: CONTEXT_SHRINK_LEVELS[level].preserveRecentCount,
+    });
     return await ctx.inference();
   } finally {
     ctx.inferenceRecovery.contextOverflow = undefined;
