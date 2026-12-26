@@ -8,7 +8,8 @@ import { classifyError } from '../../../model/errorClassifier';
 import { parseContextLengthError } from '../../../model/providers/shared';
 import { ContextLengthExceededError } from '../../../model/types';
 import { resolveArchivePermissionScope, resolveArchivePrincipal } from '../../../utils/toolResultSpill';
-import { emitContextCompressionSignal, emitOverflowRecoverySignal } from './compressionSignal';
+import { noteExhaustedLadder, paidSummariesExhausted, pauseAutoCompaction } from './compression';
+import { emitOverflowRecoverySignal } from './compressionSignal';
 import { logger, type ContextAssemblyCtx, type ContextTranscriptEntry } from './shared';
 import { getRuntimeAssemblyCache } from './runtimeAssemblyCache';
 import { persistRuntimeState } from '../runtimeStatePersistence';
@@ -26,7 +27,6 @@ export async function projectContextRecovery(
 ): Promise<ContextTranscriptEntry[]> {
   const overflow = ctx.inferenceRecovery.contextOverflow;
   const proactiveTarget = ctx.compressionRecovery.contextShrinkTarget;
-  ctx.compressionRecovery.contextShrinkError = undefined;
   ctx.compressionRecovery.contextShrink = undefined;
   if (!overflow && proactiveTarget === undefined) return apiView;
 
@@ -63,28 +63,18 @@ export async function projectContextRecovery(
       autocompactNeeded: result.shouldPause,
     });
   }
-  if (result.shouldPause) {
-    // Proactive checks compare projected history with its own budget before dispatch.
-    ctx.compressionRecovery.contextShrinkError = new ContextLengthExceededError(
-      result.totalTokens, targetTokens, ctx.runtime.modelConfig.provider,
-    );
-  }
-  return result.apiView;
+  // The target sits well below the model's real limit, so the model may still accept this request.
+  // Send it, and end the turn only if the provider rejects it.
+  return result.shouldPause
+    ? [...result.apiView, ...noteExhaustedLadder(ctx, result.totalTokens, result.retainedRounds)]
+    : result.apiView;
 }
 
-export function pauseContextRecovery(ctx: ContextAssemblyCtx, error: ContextLengthExceededError): never {
+function pauseContextRecovery(ctx: ContextAssemblyCtx, error: ContextLengthExceededError): never {
   // The active request always survives the ladder, so one round is the floor.
   const retainedRounds = ctx.compressionRecovery.contextShrink?.retainedRounds ?? 1;
   resetInferenceContextRecovery(ctx);
-  ctx.compressionRecovery._autoCompactPaused = true;
-  emitContextCompressionSignal(ctx, {
-    kind: 'paused',
-    code: 'auto-compaction-paused',
-    surface: 'health',
-    retryable: false,
-    tokensBefore: error.requestedTokens,
-    messagesCount: ctx.runtime.messages.length,
-  });
+  pauseAutoCompaction(ctx, error.requestedTokens, 'health');
   const copy = getHostTurnProgress(getHostUiLocale());
   ctx.taskProgress.emitTaskProgress('failed', copy.contextLimit);
   // End the turn through normal error finalization, including in goal mode.
@@ -127,24 +117,28 @@ export async function recoverInferenceContext(
     max: error.maxTokens,
   });
   if (!ctx.inferenceRecovery.contextOverflow) emitOverflowRecoverySignal(ctx, error.requestedTokens);
-  ctx.inferenceRecovery.contextOverflow = { level, windowTokens: error.maxTokens };
+  // Decide once per overflow, so every level may summarize with its own preserve count, but
+  // a run whose summaries keep falling short stops paying for them on later overflows.
+  const paidSummary = ctx.inferenceRecovery.contextOverflow?.paidSummary ?? !paidSummariesExhausted(ctx);
+  ctx.inferenceRecovery.contextOverflow = { level, windowTokens: error.maxTokens, paidSummary };
   try {
     // Compact the stored history too, or every later turn overflows again. A rejected or
     // failed summary leaves the history alone and the retry still gets the shrunk projection.
-    await ctx.checkAndAutoCompress({
-      providerConfirmedOverflow: true,
-      preserveRecentCount: CONTEXT_SHRINK_LEVELS[level].preserveRecentCount,
-    });
+    if (paidSummary) {
+      await ctx.checkAndAutoCompress({
+        providerConfirmedOverflow: true,
+        preserveRecentCount: CONTEXT_SHRINK_LEVELS[level].preserveRecentCount,
+      });
+    }
     return await ctx.inference();
   } finally {
     ctx.inferenceRecovery.contextOverflow = undefined;
   }
 }
 
+/** The pause is not cleared here. It lasts for the run, or every later step could pay for a summary again. */
 export function resetInferenceContextRecovery(ctx: ContextAssemblyCtx): void {
   ctx.inferenceRecovery.contextOverflow = undefined;
   ctx.compressionRecovery.contextShrinkTarget = undefined;
-  ctx.compressionRecovery.contextShrinkError = undefined;
   ctx.compressionRecovery.contextShrink = undefined;
-  ctx.compressionRecovery._autoCompactPaused = false;
 }

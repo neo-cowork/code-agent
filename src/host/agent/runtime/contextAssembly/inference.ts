@@ -52,7 +52,7 @@ import type { ContextAssemblyCtx } from './shared';
 import { logger } from './shared';
 import { isCrossSessionDelegationEnabled } from '../../../services/delegation/crossSessionDelegationFlag';
 import { maxModeBudgetHeadroomOk } from './maxModePolicy';
-import { pauseContextRecovery, readContextLengthError, recoverInferenceContext, resetInferenceContextRecovery } from './inferenceContextRecovery';
+import { readContextLengthError, recoverInferenceContext, resetInferenceContextRecovery } from './inferenceContextRecovery';
 import {
   seedArtifactRepairGuardFromContext,
 } from '../artifactRepairGuard';
@@ -380,8 +380,6 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
   let artifactRequest = false, pendingCapabilityFallback: ModelFallbackInfo | null = null;
 
   const builtModelMessages = await ctx.buildModelMessages();
-  const shrinkError = ctx.compressionRecovery.contextShrinkError;
-  if (shrinkError !== undefined) return pauseContextRecovery(ctx, shrinkError);
   let modelMessages: ModelMessage[] = builtModelMessages;
   if (ctx.runtime.control.forceFinalResponsePrompt) {
     modelMessages = [

@@ -122,6 +122,16 @@ describe('context shrink levels', () => {
     expect(after.apiView.filter((item) => item.id !== 'result')).toEqual(apiView.filter((item) => item.id !== 'result'));
   });
 
+  it.each([0, 1, 2])('keeps parallel results with their calls at level %i when a system note splits them', async (level) => {
+    const transcript = longRequest();
+    transcript.splice(4, 0, message('note', 'system', 'files changed on disk'));
+    const { apiView, state } = await project(transcript);
+    const view = await applyOverflowRecovery(state, level, apiView, { targetTokens: 1_000_000 });
+
+    expectPairsIntact(view.apiView);
+    expect(view.apiView.map(({ id }) => id)).toEqual(expect.arrayContaining(['wide', 'wide-a', 'note', 'wide-b']));
+  });
+
   it('compacts older rounds, then drops the oldest history outside the last three messages', async () => {
     const { pipeline, state, apiView } = await project(history());
     const compacted = await pipeline.handleOverflow(state, apiView, { targetTokens: 1, confirmedLevel: 1 });

@@ -36,9 +36,11 @@ import { getIncompleteTasks } from '../../../services/planning/taskStore';
 import { getSessionSkillService } from '../../../services/skills/sessionSkillService';
 import { getSessionTodos } from '../../../agent/todoParser';
 import { getToolSearchService } from '../../../services/toolSearch';
-import type { CheckAndAutoCompressOptions, ContextAssemblyCtx } from './shared';
+import type { CheckAndAutoCompressOptions, ContextAssemblyCtx, ContextTranscriptEntry } from './shared';
 import { cachedReaddirSync, logger } from './shared';
 import { persistRuntimeState } from '../runtimeStatePersistence';
+import { getHostTurnProgress } from '../../../../shared/i18n/hostTurnProgress';
+import { getHostUiLocale } from '../../../config/hostUiLocale';
 import { getCheckpointWriterService } from '../../checkpointWriterService';
 
 let toolDefTokensCache: { signature: string; tokens: number } | null = null;
@@ -362,8 +364,62 @@ export function estimatePrunedTranscriptTokens(messages: Message[], contextWindo
 }
 
 /**
+ * Item2 卡死护栏的纯状态转移：付费摘要后仍≥阈值则连续计数 +1，达上限即应停止付费摘要；
+ * 降下去则清零。抽出便于单测，与 _consecutiveTruncations 断路器同范式。
+ */
+export function nextCompactionGuardState(
+  prevConsecutive: number,
+  maxConsecutive: number,
+  stillOverThreshold: boolean,
+): { consecutive: number; shouldPause: boolean } {
+  if (!stillOverThreshold) return { consecutive: 0, shouldPause: false };
+  const consecutive = prevConsecutive + 1;
+  return { consecutive, shouldPause: consecutive >= maxConsecutive };
+}
+
+/** 连续付费摘要都没把落库历史降到阈值以下，已到上限。 */
+export function paidSummariesExhausted(ctx: ContextAssemblyCtx): boolean {
+  return ctx.compressionRecovery._consecutiveCompacts >= ctx.runtime.MAX_CONSECUTIVE_COMPACTS;
+}
+
+/** 本次运行内不再自动压缩。已经暂停过则返回 false，不重复发信号。 */
+export function pauseAutoCompaction(
+  ctx: ContextAssemblyCtx,
+  tokensBefore: number,
+  surface: 'conversation' | 'health',
+): boolean {
+  if (ctx.compressionRecovery._autoCompactPaused) return false;
+  ctx.compressionRecovery._autoCompactPaused = true;
+  emitContextCompressionSignal(ctx, {
+    kind: 'paused',
+    code: 'auto-compaction-paused',
+    surface,
+    retryable: false,
+    tokensBefore,
+    messagesCount: ctx.runtime.messages.length,
+  });
+  return true;
+}
+
+/** 收缩阶梯耗尽：暂停并告诉模型保留了几轮，每次运行至多一次。返回要补进当前请求的提示条目。 */
+export function noteExhaustedLadder(
+  ctx: ContextAssemblyCtx,
+  totalTokens: number,
+  retainedRounds: number,
+): ContextTranscriptEntry[] {
+  const historyLength = ctx.runtime.messages.length;
+  if (pauseAutoCompaction(ctx, totalTokens, 'conversation')) {
+    ctx.injectSystemMessage(
+      `<context-window-too-small>\n${getHostTurnProgress(getHostUiLocale()).contextShrinkNote(retainedRounds)}\n</context-window-too-small>`,
+      'compression',
+    );
+  }
+  return ctx.buildContextTranscriptEntries(ctx.runtime.messages.slice(historyLength));
+}
+
+/**
  * WP2-3 摘要失败冷却的纯状态转移：连续 N 次摘要失败（校验不过/调用异常）进入
- * 冷却期，冷却期内跳过付费 AI 摘要；成功即清零。
+ * 冷却期，冷却期内跳过付费 AI 摘要；成功即清零。与 nextCompactionGuardState 同范式。
  */
 export function nextSummaryFailureState(input: {
   streak: number;
@@ -464,7 +520,8 @@ export async function checkAndAutoCompress(
     if (decision.action === 'execute' && decision.trigger === 'token-threshold') {
       const prunedTokens = estimatePrunedTranscriptTokens(ctx.runtime.messages, contextWindow);
       if (!ctx.runtime.autoCompressor.shouldTriggerByTokens(prunedTokens, contextWindow, maxOutputTokens)) {
-        // 无损预算化即可化解，跳过付费摘要。
+        // 无损预算化即可化解，不算卡死 → 清零计数器，跳过付费摘要。
+        ctx.compressionRecovery._consecutiveCompacts = 0;
         ctx.compressionRecovery.contextShrinkTarget = undefined;
         logger.info(
           `[AgentLoop] Lossless tool-result budgeting suffices (${currentTokens}→${prunedTokens} tokens) — skipping paid summary`,
@@ -479,6 +536,21 @@ export async function checkAndAutoCompress(
         });
         return;
       }
+    }
+
+    const shrinkTarget = (): number => {
+      const hardLine = resolveTriggerTokens(contextWindow, compressorConfig.triggerTokens, maxOutputTokens);
+      const warningLine = health?.maxTokens
+        ? Math.floor(health.maxTokens * compressorConfig.warningThreshold)
+        : hardLine;
+      return Math.min(hardLine, warningLine) - 1;
+    };
+
+    // Item2 卡死护栏：连续付费摘要都压不下落库历史，就不再付费（检查点子代理同样付费），
+    // 下一次请求只走免费的收缩阶梯。provider 确认溢出的次数由 recoverInferenceContext 把关。
+    if (!options?.providerConfirmedOverflow && paidSummariesExhausted(ctx)) {
+      ctx.compressionRecovery.contextShrinkTarget = shrinkTarget();
+      return;
     }
 
     logger.info(`[AgentLoop] Context pressure (${decision.trigger}): ${decision.reason} — triggering ${decision.action}`);
@@ -592,13 +664,7 @@ export async function checkAndAutoCompress(
     // Check the next projected request even when summary was rejected. Raw
     // history can overcount archived output or miss provider-visible payloads.
     // A provider overflow already drives the ladder through its retry counter.
-    if (!options?.providerConfirmedOverflow) {
-      const hardLine = resolveTriggerTokens(contextWindow, compressorConfig.triggerTokens, maxOutputTokens);
-      const warningLine = health?.maxTokens
-        ? Math.floor(health.maxTokens * compressorConfig.warningThreshold)
-        : hardLine;
-      ctx.compressionRecovery.contextShrinkTarget = Math.min(hardLine, warningLine) - 1;
-    }
+    if (!options?.providerConfirmedOverflow) ctx.compressionRecovery.contextShrinkTarget = shrinkTarget();
     const compactionResult = await compactMessagesWithSummary({
       sessionId: ctx.runtime.sessionId,
       source: 'auto_threshold',
@@ -687,6 +753,27 @@ export async function checkAndAutoCompress(
         tokensBefore: currentTokens,
         messagesCount: ctx.runtime.messages.length,
       });
+
+      // Item2 卡死护栏：压缩后重算 raw tokens，若仍≥触发口径（绝对阈值 OR 百分比 warning）
+      // → 连续计数；达上限后不再付费摘要，避免每轮无谓地烧 token，下一次请求只走免费的收缩阶梯。
+      // 暂停与提示要等阶梯也压不下去才发生（projectContextRecovery）。
+      const postTokens = ctx.runtime.messages.reduce(
+        (sum, msg) => sum + estimateTokens(msg.content || ''),
+        0,
+      );
+      const postRatio = health?.maxTokens ? postTokens / health.maxTokens : 0;
+      const guard = nextCompactionGuardState(
+        ctx.compressionRecovery._consecutiveCompacts,
+        ctx.runtime.MAX_CONSECUTIVE_COMPACTS,
+        ctx.runtime.autoCompressor.shouldTriggerByTokens(postTokens, contextWindow, maxOutputTokens)
+          || postRatio >= compressorConfig.warningThreshold,
+      );
+      ctx.compressionRecovery._consecutiveCompacts = guard.consecutive;
+      if (guard.shouldPause) {
+        logger.warn(
+          `[AgentLoop] ${guard.consecutive} consecutive compactions still over threshold — no more paid summaries, free shrink levels only`,
+        );
+      }
 
       // 检查是否应该收尾（总预算超限）—— 同样统一到所有触发路径
       if (ctx.runtime.autoCompressor.shouldWrapUp(contextWindow, maxOutputTokens)) {

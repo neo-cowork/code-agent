@@ -737,17 +737,21 @@ describe('inference context shrink retries', () => {
     expect(ctx.inferenceRecovery.contextOverflow).toBeUndefined();
   });
 
-  it('pauses before dispatch when all levels leave the projected request over the summary threshold', async () => {
-    const { ctx, provider, state } = driveOverflow();
+  it('still sends the smallest request when no level reaches the summary threshold', async () => {
+    const { ctx, provider, levels, state } = driveOverflow();
     ctx.compressionRecovery.contextShrinkTarget = 5;
+    ctx.injectSystemMessage = vi.fn();
+    ctx.buildContextTranscriptEntries = () => [];
+    provider.mockResolvedValueOnce({ type: 'text', content: 'it fit the model' });
 
-    const attempt = inference(ctx);
-    await expect(attempt).rejects.toThrow(getHostTurnProgress(getHostUiLocale()).contextRecoveryPaused(2));
-    await expect(attempt).rejects.toMatchObject({
-      code: 'CONTEXT_LENGTH_EXCEEDED', requestedTokens: expect.any(Number), maxTokens: 5,
-    });
-    expect(provider).not.toHaveBeenCalled();
+    await expect(inference(ctx)).resolves.toMatchObject({ content: 'it fit the model' });
+    expect(provider).toHaveBeenCalledTimes(1);
+    expect(levels).toEqual([undefined]);
     expect(state.getCommitsByLayer('overflow-recovery').map((commit) => commit.metadata?.level))
       .toEqual([0, 1, 2]);
+    expect(ctx.injectSystemMessage).toHaveBeenCalledExactlyOnceWith(
+      expect.stringContaining(getHostTurnProgress(getHostUiLocale()).contextShrinkNote(2)), 'compression',
+    );
+    expect(ctx.compressionRecovery._autoCompactPaused).toBe(true);
   });
 });

@@ -47,6 +47,7 @@ describe('deferred tool eviction stays off skipped compaction', () => {
       generateId: () => 'signal-1',
       injectSystemMessage: () => undefined,
       compressionRecovery: {
+        _consecutiveCompacts: 0,
         _autoCompactPaused: false,
         _summaryFailureStreak: 3,
         _summaryCooldownUntil: Date.now() + 60_000,
@@ -89,6 +90,7 @@ describe('deferred tool eviction stays off skipped compaction', () => {
       generateId: () => 'signal-2',
       injectSystemMessage: () => undefined,
       compressionRecovery: {
+        _consecutiveCompacts: 0,
         _autoCompactPaused: false,
         _summaryFailureStreak: 0,
         _summaryCooldownUntil: 0,

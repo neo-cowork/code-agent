@@ -71,9 +71,20 @@ function findCollapsibleSpans(
   let roundIsExcluded = false;
   let roundCallIds: Set<string> | undefined;
   let pendingCallIds: Set<string> | undefined;
+  const issuedCallIds = new Set(messages.flatMap((msg) => [...(getToolRoundCallIds(msg) ?? [])]));
+
+  // A system note can sit between parallel results and split their round. Collapsing one
+  // part would leave a call without its result, which providers then report as not executed.
+  const isPartialRound = (): boolean => {
+    if (roundCallIds) return (pendingCallIds?.size ?? 0) > 0;
+    return currentRound.some((index) => {
+      const callId = messages[index].toolCallId;
+      return !startsToolRound(messages[index]) && typeof callId === 'string' && issuedCallIds.has(callId);
+    });
+  };
 
   const flushRound = (): void => {
-    if (!roundIsExcluded && currentRound.length >= minSpanSize) {
+    if (!roundIsExcluded && currentRound.length >= minSpanSize && !isPartialRound()) {
       spans.push([...currentRound]);
     }
     currentRound = [];

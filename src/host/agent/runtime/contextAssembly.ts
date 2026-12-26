@@ -111,6 +111,7 @@ export class ContextAssembly {
 
   private readonly compressionRecovery: CompressionRecoveryState = {
     _autoCompactPaused: false,
+    _consecutiveCompacts: 0,
     _summaryFailureStreak: 0,
     _summaryCooldownUntil: 0,
   };

@@ -1,4 +1,3 @@
-import type { ContextLengthExceededError } from '../../../model/types';
 import { readdirSync, readFileSync, statSync } from 'fs';
 import type { CompactionSource, Message, ToolCall, ToolResult } from '../../../../shared/contract';
 import type { ContextInterventionSnapshot } from '../../../../shared/contract/contextView';
@@ -140,7 +139,7 @@ export type ModelMessagesWithSources = ModelMessage[] & {
 /** 2b: inference 一次性重试恢复状态（原 RuntimeContext 字段，ADR-038 批2b 下沉） */
 export interface InferenceRecoveryState {
   /** Shrink level of the retry in flight after a provider overflow. */
-  contextOverflow?: { level: number; windowTokens: number };
+  contextOverflow?: { level: number; windowTokens: number; paidSummary: boolean };
   _artifactNonStreamingRetried: boolean;
   _artifactRepairCompactWriteRetried: boolean;
   _networkRetried: boolean;
@@ -156,8 +155,9 @@ export interface CompressionRecoveryState {
   contextShrinkTarget?: number;
   /** Last shrink level applied to an assembled request, and the rounds it kept intact. */
   contextShrink?: { level: number; retainedRounds: number };
-  contextShrinkError?: ContextLengthExceededError;
   _autoCompactPaused: boolean;
+  /** Paid summaries in a row that left the stored history over the threshold. At the cap, only the free levels run. */
+  _consecutiveCompacts: number;
   _summaryFailureStreak: number;
   _summaryCooldownUntil: number;
 }

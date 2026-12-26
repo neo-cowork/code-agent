@@ -3123,6 +3123,7 @@ describe('ContextAssembly.checkAndAutoCompress()', () => {
 
     const assembly = new ContextAssembly(ctx as never);
     assembly.compressionRecoveryForTest._autoCompactPaused = true;
+    assembly.compressionRecoveryForTest._consecutiveCompacts = 2;
     await assembly.checkAndAutoCompress();
 
     expect(ctx.autoCompressor.recordCompaction).not.toHaveBeenCalled();
@@ -3171,16 +3172,19 @@ describe('ContextAssembly.checkAndAutoCompress()', () => {
     };
 
     const assembly = new ContextAssembly(ctx as never);
+    assembly.compressionRecoveryForTest._consecutiveCompacts = 1;
     await assembly.checkAndAutoCompress();
 
     // 无损预算化即可化解 → 不付费摘要，且不破坏原始 transcript
     expect(ctx.autoCompressor.recordCompaction).not.toHaveBeenCalled();
     expect(ctx.messages.some((m: Message) => m.compaction)).toBe(false);
     expect(ctx.messages[2].content).toBe(hugeToolOutput);
+    // 可无损化解不算卡死 → 计数器清零
+    expect(assembly.compressionRecoveryForTest._consecutiveCompacts).toBe(0);
     expect(assembly.compressionRecoveryForTest.contextShrinkTarget).toBeUndefined();
   });
 
-  it('runs all shrink tiers on the projected request after an insufficient summary', async () => {
+  it('stops paid summaries at the cap and pauses only after every shrink level fell short (Item2 卡死护栏)', async () => {
     const sessionId = `session-compact-stuck-${Date.now()}`;
     vi.mocked(getContextHealthService).mockReturnValue({
       get: vi.fn().mockReturnValue({ usagePercent: 95, currentTokens: 120000, maxTokens: 128000 }),
@@ -3215,9 +3219,16 @@ describe('ContextAssembly.checkAndAutoCompress()', () => {
     });
 
     const assembly = new ContextAssembly(ctx as never);
+    // 预置已连续 1 次：本轮再压一次仍 over → 达上限 2
+    assembly.compressionRecoveryForTest._consecutiveCompacts = 1;
     await assembly.checkAndAutoCompress();
 
-    expect(recordCompaction).toHaveBeenCalled();
+    expect(recordCompaction).toHaveBeenCalledTimes(1);
+    expect(assembly.compressionRecoveryForTest._consecutiveCompacts).toBe(2);
+    // 达上限后不再付费摘要，只排免费的收缩阶梯
+    assembly.compressionRecoveryForTest.contextShrinkTarget = undefined;
+    await assembly.checkAndAutoCompress();
+    expect(recordCompaction).toHaveBeenCalledTimes(1);
     expect(assembly.compressionRecoveryForTest.contextShrinkTarget).toBe(999);
     expect(assembly.compressionRecoveryForTest._autoCompactPaused).toBe(false);
     expect(ctx.contextHealth.compressionState.getCommitsByLayer('overflow-recovery')).toHaveLength(0);
@@ -3228,9 +3239,11 @@ describe('ContextAssembly.checkAndAutoCompress()', () => {
       && message.content === 'stuck transcript '.repeat(700))).toBe(true);
     expect(ctx.contextHealth.compressionState.getCommitsByLayer('overflow-recovery')
       .map((commit) => commit.metadata?.level)).toEqual([0, 1, 2]);
-    expect(assembly.compressionRecoveryForTest.contextShrinkError?.requestedTokens).toBeGreaterThan(999);
-    expect(assembly.compressionRecoveryForTest.contextShrinkError?.maxTokens).toBe(999);
-    expect(assembly.compressionRecoveryForTest._autoCompactPaused).toBe(false);
+    // 阶梯耗尽才暂停。提示只注入一次，先报保留的轮数，并随这次请求一起发出
+    expect(assembly.compressionRecoveryForTest._autoCompactPaused).toBe(true);
+    const note = /<context-window-too-small>\s*(已自动降级保留最近 1 轮|Neo automatically trimmed this conversation to the most recent 1 round)/;
+    expect(ctx.messages.filter((m: Message) => note.test(m.content))).toHaveLength(1);
+    expect(request.filter((message) => note.test(String(message.content)))).toHaveLength(1);
   });
 
   // ==========================================================================

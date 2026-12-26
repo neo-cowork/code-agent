@@ -17,8 +17,11 @@ import { countContextTokens } from '../../../src/host/context/layers/contextShri
 import { estimateTokens } from '../../../src/host/context/tokenEstimator';
 import { CompressionPipeline } from '../../../src/host/context/compressionPipeline';
 import { CompressionState } from '../../../src/host/context/compressionState';
+import { DEFAULT_SETTINGS } from '../../../src/host/services/core/configDefaults';
 import { ContextLengthExceededError } from '../../../src/host/model/types';
 import type { ModelMessage } from '../../../src/host/agent/loopTypes';
+
+const health = vi.hoisted(() => ({ usagePercent: 12, currentTokens: 15_000, maxTokens: 128_000 }));
 
 const HANDOFF = '# Context Handoff\n\n## Current State\nIn progress.\n\n## Files And Changes\nNone.\n\n## Commands And Evidence\nNone.\n\n## Errors And Resolutions\nNone.\n\n## User Preferences And Constraints\nNone.\n\n## Open Work\nFinish the report.\n\n## Continue From Here\nResume.\n\n## Needs Re-read\nNone.';
 
@@ -27,7 +30,7 @@ vi.mock('../../../src/host/services', () => ({
   getConfigService: () => ({
     onSettingsUpdated: vi.fn(),
     getApiKey: vi.fn().mockReturnValue('mock-key'),
-    getSettings: vi.fn().mockReturnValue({}),
+    getSettings: () => DEFAULT_SETTINGS,
   }),
   getAuthService: () => ({}),
   getLangfuseService: () => ({
@@ -47,7 +50,7 @@ vi.mock('../../../src/host/services/core/configService', () => ({
     onSettingsUpdated: vi.fn(),
     getApiKey: vi.fn().mockReturnValue('mock-key'),
     getServiceApiKey: vi.fn().mockReturnValue(undefined),
-    getSettings: vi.fn().mockReturnValue({}),
+    getSettings: () => DEFAULT_SETTINGS,
   }),
 }));
 
@@ -57,7 +60,7 @@ vi.mock('../../../src/host/services/cloud', () => ({
 
 vi.mock('../../../src/host/context/contextHealthService', () => ({
   getContextHealthService: () => ({
-    get: vi.fn().mockReturnValue({ usagePercent: 12, currentTokens: 15_000, maxTokens: 128_000 }),
+    get: () => health,
     update: vi.fn(),
   }),
 }));
@@ -195,6 +198,7 @@ function drive() {
       recordCompaction: vi.fn(),
     },
     systemPrompt: 'Base system prompt.',
+    MAX_CONSECUTIVE_COMPACTS: 2,
     hookManager: undefined,
   };
   const assembly = new ContextAssembly(runtime as never);
@@ -294,6 +298,118 @@ describe('stored history after a provider overflow', () => {
     await expect(assembly.inference()).resolves.toMatchObject({ content: 'done' });
     expect(JSON.stringify(provider.mock.calls[0][0])).toContain('[collapsed: 3 turns]');
     expect(preserveCounts()).toEqual([6]);
+  });
+});
+
+describe('a proactive ladder that cannot reach its target', () => {
+  beforeEach(() => {
+    vi.stubEnv('CODE_AGENT_MODEL_ENGINE', 'legacy');
+    vi.mocked(compactMessagesWithSummary).mockClear();
+    vi.mocked(compactModelSummarizeWithMetadata).mockReset().mockResolvedValue({
+      summary: HANDOFF,
+      metadata: { provider: 'zhipu', model: 'glm-5.3-flash', useMainModel: false },
+    } as never);
+    // Local health reports 80% of a 128K window. The model itself still has room.
+    Object.assign(health, { usagePercent: 80, currentTokens: 102_400 });
+  });
+  afterEach(() => {
+    vi.unstubAllEnvs();
+    Object.assign(health, { usagePercent: 12, currentTokens: 15_000 });
+  });
+
+  const NOTE = 'context-window-too-small';
+  const notesIn = (request: unknown) => (request as ModelMessage[])
+    .filter((message) => JSON.stringify(message.content).includes(NOTE)).length;
+
+  /** One pasted report larger than the summary threshold, and the first tool call made for it. */
+  function driveReport() {
+    const driven = drive();
+    const step = (id: string) => driven.messages.push(
+      { id: `call-${id}`, role: 'assistant', content: '', timestamp: 1_700_000_003_000, toolCalls: [{ id, name: 'Read', arguments: {} }] },
+      { id: `result-${id}`, role: 'tool', content: '', timestamp: 1_700_000_003_001, toolResults: [{ toolCallId: id, success: true, output: 'ok' }] },
+    );
+    driven.messages.length = 0;
+    driven.messages.push({
+      id: 'report', role: 'user', timestamp: 1_700_000_000_000,
+      content: `Summarize this report: ${'quarterly sales figures by region '.repeat(20_000)}`,
+    });
+    step('first');
+    // What the agent loop does before each step.
+    const runStep = async () => {
+      await driven.assembly.checkAndAutoCompress();
+      return driven.assembly.inference();
+    };
+    const pausedSignals = () => driven.runtime.onEvent.mock.calls
+      .filter(([event]) => event.type === 'context_compression_signal' && event.data.kind === 'paused').length;
+    return { ...driven, step, runStep, pausedSignals };
+  }
+
+  it('is still sent, with one note that says how many rounds were kept', async () => {
+    const { runStep, provider, messages, pausedSignals } = driveReport();
+    expect(estimateTokens(messages[0].content)).toBeGreaterThan(96_000);
+    provider.mockResolvedValue({ type: 'text', content: 'done' });
+
+    await expect(runStep()).resolves.toMatchObject({ content: 'done' });
+    expect(provider).toHaveBeenCalledTimes(1);
+    const request = provider.mock.calls[0][0] as ModelMessage[];
+    expect(notesIn(request)).toBe(1);
+    expect(JSON.stringify(request)).toMatch(
+      /<context-window-too-small>\\n(已自动降级保留最近 1 轮|Neo automatically trimmed this conversation to the most recent 1 round\.)/,
+    );
+    expect(pausedSignals()).toBe(1);
+  });
+
+  it('does not repeat the note or pay for summaries on later steps of the run', async () => {
+    const { runStep, provider, step, messages, pausedSignals } = driveReport();
+    provider.mockResolvedValue({ type: 'text', content: 'done' });
+    await runStep();
+    const paid = vi.mocked(compactMessagesWithSummary).mock.calls.length;
+
+    for (const id of ['second', 'third', 'fourth']) {
+      step(id);
+      await expect(runStep()).resolves.toMatchObject({ content: 'done' });
+    }
+    expect(provider).toHaveBeenCalledTimes(4);
+    expect(notesIn(provider.mock.calls[3][0])).toBe(1);
+    expect(messages.filter((message) => message.content.includes(NOTE))).toHaveLength(1);
+    expect(pausedSignals()).toBe(1);
+    expect(vi.mocked(compactMessagesWithSummary).mock.calls).toHaveLength(paid);
+  });
+
+  it('ends with the card data only after the provider rejects the request and the retry levels', async () => {
+    const { runStep, provider, step, pausedSignals } = driveReport();
+    provider.mockResolvedValueOnce({ type: 'text', content: 'done' }).mockRejectedValue(overflow());
+    await runStep();
+    const paid = vi.mocked(compactMessagesWithSummary).mock.calls.length;
+
+    step('second');
+    await expect(runStep()).rejects.toMatchObject({ code: 'CONTEXT_LENGTH_EXCEEDED', retainedRounds: 1 });
+    // One accepted request, then the original of the second step and its three retries.
+    expect(provider).toHaveBeenCalledTimes(1 + 4);
+    expect(provider.mock.calls.map(([request]) => notesIn(request))).toEqual([1, 1, 1, 1, 1]);
+    expect(pausedSignals()).toBe(1);
+    expect(vi.mocked(compactMessagesWithSummary).mock.calls).toHaveLength(paid);
+  });
+
+  it('retries the last level once when the provider rejects the request that carried the note', async () => {
+    const { runStep, provider, pausedSignals } = driveReport();
+    provider.mockRejectedValue(overflow());
+
+    await expect(runStep()).rejects.toMatchObject({ code: 'CONTEXT_LENGTH_EXCEEDED', retainedRounds: 1 });
+    expect(provider).toHaveBeenCalledTimes(2);
+    expect(provider.mock.calls.map(([request]) => notesIn(request))).toEqual([1, 1]);
+    expect(pausedSignals()).toBe(1);
+  });
+
+  it('stops paying for summaries that keep falling short, on provider overflows too', async () => {
+    const { assembly, provider } = drive();
+    assembly.compressionRecoveryForTest._consecutiveCompacts = 2;
+    provider.mockRejectedValueOnce(overflow()).mockRejectedValueOnce(overflow())
+      .mockResolvedValue({ type: 'text', content: 'done' });
+
+    await expect(assembly.inference()).resolves.toMatchObject({ content: 'done' });
+    expect(provider).toHaveBeenCalledTimes(3);
+    expect(preserveCounts()).toEqual([]);
   });
 });
 
