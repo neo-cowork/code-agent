@@ -749,7 +749,8 @@ export async function dryRunImportMemoryBundleV2(
   const items: MemoryImportV2DryRunResult['items'] = [];
 
   for (const incoming of bundle.entries || []) {
-    if (incoming.schemaVersion !== 2 || !incoming.id || !incoming.content) {
+    if (incoming.schemaVersion !== 2 || !incoming.id || !incoming.content
+      || (incoming.status === 'active' && incoming.scope === 'project' && !incoming.projectPath?.trim())) {
       items.push({
         entryId: incoming.id || '(missing-id)',
         status: 'skip',
@@ -848,7 +849,7 @@ function memoryRecordInputForImportedEntry(entry: MemoryEntry): Omit<MemoryRecor
 
 function lookupStoredEntry(db: MemoryEntryDatabase | undefined, id: string): MemoryEntry | undefined {
   const record = db?.findMemoryByEntryId(id) ?? db?.findMemoryByEntryId(`db:${id}`);
-  return record && storedMemoryToEntry(record);
+  return record ? storedMemoryToEntry(record) : undefined;
 }
 
 async function findEntry(db: MemoryEntryDatabase, id: string): Promise<MemoryEntry | undefined> {
@@ -1017,6 +1018,9 @@ export async function applyImportMemoryBundleV2(
 ): Promise<MemoryImportV2ApplyResult> {
   const dryRun = await dryRunImportMemoryBundleV2(bundle, db);
   const incomingById = new Map((bundle.entries || []).map((entry) => [entry.id, entry]));
+  const canApply = (diff: MemoryImportV2DryRunResult['items'][number]) => diff.status === 'add'
+    || diff.status === 'update'
+    || (diff.status === 'conflict' && options.allowConflicts);
   const writtenFiles: string[] = [];
   let applied = 0;
   let created = 0;
@@ -1026,29 +1030,24 @@ export async function applyImportMemoryBundleV2(
 
   for (const diff of dryRun.items) {
     const entry = incomingById.get(diff.entryId);
-    const canApply = diff.status === 'add'
-      || diff.status === 'update'
-      || (diff.status === 'conflict' && options.allowConflicts);
-    if (!entry || !canApply) {
+    if (!entry || !canApply(diff)) {
       skippedApply++;
       continue;
     }
 
-    if (entry.status === 'active' && entry.scope === 'project' && !entry.projectPath?.trim()) {
-      throw new Error('MEMORY_PROJECT_BINDING_REQUIRED');
-    }
     if (entry.source.sourceOfTruth === 'light_file') {
       const filename = await writeImportedLightEntry(entry);
       writtenFiles.push(filename);
       lightChanged = true;
     } else {
-      const existing = db.findMemoryByEntryId(entry.id);
+      const existing = db.findMemoryByEntryId(entry.id) ?? db.findMemoryByEntryId(`db:${entry.id}`);
       if (existing) {
         db.updateMemory(existing.id, {
           category: categoryForMemoryEntryKind(entry.kind),
           content: entry.content,
           summary: entry.title || entry.summary,
           confidence: entry.confidence,
+          projectPath: entry.projectPath ?? undefined,
           status: entry.status,
           deprecatedBy: entry.deprecatedBy,
           metadata: {

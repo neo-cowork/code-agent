@@ -56,6 +56,15 @@ import { proposeProjectMemoryModule } from '../../../src/host/tools/modules/ligh
 import { buildPackedSeedMemory, buildSeedMemoryBlock } from '../../../src/host/utils/seedMemoryInjector';
 import type { CanUseToolFn, Logger, ToolContext } from '../../../src/host/protocol/tools';
 
+import {
+  applyImportMemoryBundleV2,
+  deleteMemoryEntry,
+  dryRunImportMemoryBundleV2,
+  storedMemoryToEntry,
+  updateMemoryEntry,
+} from '../../../src/host/memory/memoryEntryRuntime';
+import type { MemoryExportV2Bundle } from '../../../src/shared/contract/memory';
+
 const schemaLogger = {
   info: vi.fn(),
   warn: vi.fn(),
@@ -88,6 +97,48 @@ function createDb(): BetterSqlite3.Database {
   applySchema(db, schemaLogger);
   return db;
 }
+
+it('imports, edits, and archives SQLite memories outside the listing window', async () => {
+  const db = createDb();
+  const repo = new MemoryRepository(db);
+  try {
+    const base = {
+      type: 'user_preference' as const, category: 'preference', source: 'user_defined' as const,
+      content: 'Old memory', confidence: 1, metadata: {},
+    };
+    const oldest = [
+      repo.createMemory({ ...base, metadata: { memoryEntry: { id: 'old-entry' } } }),
+      repo.createMemory({ ...base, content: 'Legacy memory' }),
+      repo.createMemory({ ...base, content: 'Candidate memory', status: 'candidate' }),
+    ];
+    db.exec(`WITH RECURSIVE ids(i) AS (SELECT 1 UNION ALL SELECT i+1 FROM ids WHERE i < 1001)
+      INSERT INTO memories (id, type, category, content, source, created_at, updated_at)
+      SELECT 'new-' || i, 'user_preference', 'preference', 'New memory', 'user_defined',
+        9999999999999, 9999999999999 FROM ids`);
+    const entries = oldest.map(storedMemoryToEntry);
+    const bundle: MemoryExportV2Bundle = {
+      schemaVersion: 2, exportedAt: 1, entries, index: { path: '', content: null },
+      evidenceManifest: [], sourceCounts: { light_file: 0, db_memory: entries.length },
+    };
+    const count = () => db.prepare('SELECT count(*) AS count FROM memories').pluck().get();
+    expect((await dryRunImportMemoryBundleV2(bundle, repo)).items.map((item) => item.reason))
+      .toEqual(['same-content', 'same-content', 'same-content']);
+    expect((await applyImportMemoryBundleV2(bundle, repo)).applied).toBe(0);
+    const changed = { ...bundle, entries: entries.map((entry) => ({ ...entry, content: entry.content + ' changed' })) };
+    expect((await dryRunImportMemoryBundleV2(changed, repo)).items.map((item) => item.status))
+      .toEqual(['update', 'update', 'update']);
+    expect((await applyImportMemoryBundleV2(changed, repo)).created).toBe(0);
+    expect(count()).toBe(1004);
+    for (const [index, item] of oldest.entries()) {
+      expect(repo.getMemory(item.id)?.content).toBe(changed.entries[index]!.content);
+      const entryId = index === 0 ? entries[index]!.id : item.id;
+      expect((await updateMemoryEntry(repo, { entryId, title: 'Edited' })).entry.title).toBe('Edited');
+      expect((await deleteMemoryEntry(repo, { entryId })).deleted).toBe(true);
+    }
+  } finally {
+    db.close();
+  }
+});
 
 const allow: CanUseToolFn = async () => ({ allow: true });
 
@@ -136,6 +187,26 @@ describe('ProposeProjectMemory real light-file and SQLite shapes', () => {
     db.close();
     await fs.rm(configDir, { recursive: true, force: true });
     await fs.rm(projectDir, { recursive: true, force: true });
+  });
+
+  it('excludes unbound project memories from fallback and refuses to approve unbound candidates', async () => {
+    const record = repo.createMemory({
+      type: 'project_knowledge', category: 'context', source: 'user_defined', confidence: 1,
+      content: 'The weekly report is due Thursday.',
+      metadata: { memoryEntry: { scope: 'project' } },
+    });
+    expect(buildSeedMemoryBlock() ?? '').not.toContain(record.content);
+    expect(buildSeedMemoryBlock(projectDir) ?? '').not.toContain(record.content);
+    const candidate = repo.createMemory({
+      type: 'project_knowledge', category: 'context', source: 'session_extracted', confidence: 1,
+      content: 'The monthly report is due Friday.', status: 'candidate',
+      metadata: { memoryEntry: { scope: 'project' } },
+    });
+    expect(await batchReviewMemoryEntries(repo, { decision: 'approve', entryIds: [`db:${candidate.id}`] }))
+      .toEqual({ updated: [], skipped: [{ entryId: `db:${candidate.id}`, reason: 'project-binding-required' }] });
+    await updateMemoryEntry(repo, { entryId: `db:${record.id}`, projectPath: projectDir });
+    expect(buildSeedMemoryBlock(projectDir)).toContain(record.content);
+    expect(buildSeedMemoryBlock(configDir) ?? '').not.toContain(record.content);
   });
 
   it('reproduces candidate status through CLI, SQLite mirror rebuild, and consolidation', async () => {
