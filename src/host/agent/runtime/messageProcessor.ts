@@ -50,7 +50,7 @@ import { ANTI_SCRAPING_HINT_MARKER } from '../../tools/modules/network/antiScrap
 import { applyGroundTruthGate } from './groundTruthGate';
 import { applyDesktopActionClaimGate, collectRecentUserTexts } from './desktopActionClaimGate';
 import { messagesOfCurrentTask, NO_ACTION_REPAIR_PROMPT, shouldSendBackForAction } from '../../task/noActionClaim';
-import { applyBrowserKeepClaimGate, collectBrowserEngines } from './browserKeepClaimGate';
+import { applyBrowserKeepClaimGate } from './browserKeepClaimGate';
 import { isLikelyIncompleteStopText } from './incompleteStopDetector';
 import { finishHiddenWakeNoop, isTerminalWakeNoop as isTerminalWakeNoopCall } from './hiddenWakeNoop';
 import { extractArtifactFilePathFromMessages } from './artifactPathExtractor';
@@ -486,8 +486,7 @@ export class MessageProcessor {
       sessionId: this.ctx.sessionId,
       recentUserMessages: collectRecentUserTexts(this.ctx.messages),
       assistantContent: desktopClaimGate.content,
-      usedBrowserTool: this.ctx.turn.toolsUsedInTurn.some((name) => name === 'Browser' || name === 'browser_action'),
-      browserEngines: collectBrowserEngines(this.ctx.messages),
+      messages: this.ctx.messages,
       retriesDone: this.guardState.browserKeepClaimRetryCount,
     });
     if (browserKeepGate.action === 'retry') {
