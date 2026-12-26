@@ -1789,3 +1789,30 @@ describe('task_status same-request dedupe', () => {
     expect(shouldReturnTaskStatusUnchangedHint(SESSION, 'turn-1', [task], [], new Set())).toBe(true);
   });
 });
+
+it('preserves a completed worker result when a cancellation races the Jev read', async () => {
+  const signals = await import('../../../src/host/model/jevTurnSignals');
+  const ready = vi.spyOn(signals,'turnJudgeReady').mockReturnValue(true);
+  const pending = Promise.withResolvers<{unfinished:boolean}>();
+  const read = vi.spyOn(signals,'readTurnSignals').mockReturnValue(pending.promise);
+  const manager = new FakeTaskManager();
+  const center = new SessionCommandCenter(manager as unknown as TaskManager);
+  try {
+    const spawned = await center.spawn(input(770));
+    if (spawned.outcome === 'requires_choice') throw new Error('unexpected admission result');
+    const taskId = spawned.task.id;
+    const sessionId = 'session-a';
+    manager.emitTask({ type:'task_completed', sessionId, data:{taskId, conclusion:'报告写好了'} });
+    expect(read).toHaveBeenCalledOnce();
+    await center.cancel(sessionId, taskId);
+    manager.emitTask({ type:'task_cancelled', sessionId, data:{taskId} });
+    pending.resolve({unfinished:false});
+    await vi.waitFor(() => expect(center.list(sessionId).find(t => t.id === taskId)?.status).toBe('completed'));
+    expect(manager.cancelBackgroundTask).not.toHaveBeenCalled();
+  } finally {
+    pending.resolve({unfinished:false});
+    ready.mockRestore();
+    read.mockRestore();
+    center.dispose();
+  }
+});
