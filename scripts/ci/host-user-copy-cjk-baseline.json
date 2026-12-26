@@ -14,7 +14,7 @@
     "src/host/agent/runtime/artifactRenderReview.ts": 3,
     "src/host/agent/runtime/artifactRepairStopError.ts": 2,
     "src/host/agent/runtime/browser/jevBrowserStep.ts": 2,
-    "src/host/agent/runtime/contextAssembly/inference.ts": 2,
+    "src/host/agent/runtime/contextAssembly/inference.ts": 1,
     "src/host/agent/runtime/conversationRuntime.ts": 2,
     "src/host/agent/runtime/deck/general/narrativeProbes.ts": 1,
     "src/host/agent/runtime/deck/general/schemaProbe.ts": 1,
