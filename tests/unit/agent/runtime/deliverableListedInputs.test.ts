@@ -1082,6 +1082,7 @@ describe('a list whose opening does not say the pages are material stays owed', 
     '请读取这两个需求文件，合并成一份方案，然后落地活动站。两个页面的内容：',
     '目录下有两个需求文件。两个页面的内容：',
     '目录下有三个页面。两个页面的内容：',
+    '目录下有两个页面。两个页面的内容：',
     '完成后目录下有两个页面。两个页面的内容：',
     '目录下有两个页面。落地两个页面的内容：',
   ])('a label about the content of the pages is not enough by itself: %s', async (opening) => {
@@ -1115,6 +1116,12 @@ describe('a list whose opening does not say the pages are material stays owed', 
     'Read the brief for two pages:',
     'Inputs for two new screens:',
     'The folder has a brief. Ship two screens:',
+    '读取的看板要落地：',
+    '读取以下两个页面的需求并落地：',
+    '读取以下两个页面的需求：',
+    '读取以下两个页面并落地：',
+    '参考以下两个页面的风格，落地：',
+    '根据下列两个页面的原型，上线：',
   ])('words about reading or sources do not make new pages material: %s', async (opening) => {
     const result = await gate(`${opening}\n${list}\n${endings[1]}${closing}`, ['a.html', 'b.html'], ['说明.md']);
 
@@ -1131,10 +1138,86 @@ describe('a list whose opening does not say the pages are material stays owed', 
     '需要合并的周报：',
     'Read these two pages:',
     'Read the two department reports:',
+    '两个源文件位于同一工作区目录，内容如下（以文件实际内容为准，可先 Read 确认）：',
+    '读取以下两个页面的内容：',
+    '读取以下两个页面，放后台处理：',
+    '读取以下两个页面，提取关键数字：',
   ])('an opening that points at the pages as material still leaves nothing missing: %s', async (opening) => {
     const result = await gate(`${opening}\n${list}\n${endings[1]}${closing}`, ['a.html', 'b.html'], ['说明.md']);
 
     expect(result.missing).toEqual([]);
+  });
+
+  // 引号里转述的、警告冒号后面的改动要求也是要求；标题、占位文字、列出来不许做的事不是。
+  it.each([
+    '用户说「请把这两个页面改成深色。」',
+    '执行“这两个页面都换成蓝色主题”。',
+    '用户原话：「全部改成响应式布局」。',
+    '用户要求「把页面翻译成英文」。',
+    'The user said “make both pages dark”.',
+    '请勿直接交付：先把两个页面改成深色。',
+    '不要只写说明：两个页面也改成深色。',
+    'Do not stop there: restyle both pages in dark mode.',
+  ])('a change request in quotes or after a warning still counts: %s', async (request) => {
+    const result = await gate(`源文件：\n${list}\n${endings[1]}${request}${closing}`, ['a.html', 'b.html'], ['说明.md']);
+
+    expect(result.missing).toEqual(['a.html', 'b.html']);
+  });
+
+  it.each([
+    '缺的字段写「页面未提供，待补充」。',
+    '禁止：修改原页面、新增数字。',
+    '不要做以下事：修改页面、编造数字。',
+    '用户强调「不要改两个页面」。',
+    '结尾加「下周关注」小节。',
+    '用户原话：「把这两个页面整理成说明，放后台去做，做完告诉我」。',
+  ])('other quotes and warnings leave the pages as inputs: %s', async (request) => {
+    const result = await gate(`源文件：\n${list}\n${endings[1]}${request}${closing}`, ['a.html', 'b.html'], ['说明.md']);
+
+    expect(result.missing).toEqual([]);
+  });
+
+  // 说明.md 没有样子可言，这些要求指的只能是那两页；前几轮记成「说不准」放过了。
+  it.each([
+    '再做成响应式布局。',
+    '标题字号太小，放大一点再保存。',
+    '标题都配上英文。',
+    '然后请修 bug。',
+    '再按新的品牌色出一版。',
+    '整理的两个页面都要适配手机。',
+  ])('a change of looks can only mean the pages when the output is plain text: %s', async (request) => {
+    const result = await gate(`把两个页面的内容整理成说明，保存为 说明.md。${request}\n源文件：\n${list}${closing}`, ['a.html', 'b.html'], ['说明.md']);
+
+    expect(result.missing).toEqual(['a.html', 'b.html']);
+  });
+
+  it.each([
+    '报告排版要适配手机阅读。',
+    '周报的标题放大一点，样式简洁。',
+    '说明要适配手机。',
+    '两个页面都要读。',
+    '两个页面的内容都要保留。',
+  ])('a request about the report or about reading leaves the pages as inputs: %s', async (request) => {
+    const result = await gate(`把两个页面的内容整理成说明，保存为 说明.md。${request}\n源文件：\n${list}${closing}`, ['a.html', 'b.html'], ['说明.md']);
+
+    expect(result.missing).toEqual([]);
+  });
+
+  // 助手在 f08-r25 第 2 次真写过的说明，去掉了「无占位符」。
+  it.each([
+    ['本周周报.md', PAGES],
+    ['本周周报.html', ['本周周报.html']],
+  ])('a source list that says where the files are keeps them inputs: %s', async (report, missingWithoutReport) => {
+    const request = `把三个页面文件整理成一份合并的周报，保存为 ${report}（不要改动三个源文件）。\n\n三个源文件位于同一工作区目录，内容如下（以文件实际内容为准，可先 Read 确认）：\n${PAGES.map((page, i) => `${i + 1}. ${page}：${facts[i]}`).join('\n')}\n\n要求：\n- 开头加一小段「本周概览」。${closing}`;
+
+    const done = await gate(request, PAGES, [report]);
+    expect(done.missing).toEqual([]);
+    expect(done.reply).toBe(done.finalText);
+
+    // 报告没写出来，照旧不算完成；解析器认不得的 .md 仍由来源页面报出来，和 main 一样。
+    rmSync(path.join(workspace, report));
+    const unwritten = await gate(request, PAGES, ['notes.txt']);
+    expect(unwritten.missing).toEqual(missingWithoutReport);
   });
 
   it('a label that repeats pages already read keeps them inputs', async () => {
