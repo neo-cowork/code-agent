@@ -436,11 +436,9 @@ const sameFileName = (file: string) => (other: string) => basename(other).normal
 /**
  * The files a finished task still owes the user, under the names the user and the task's own list give them.
  * The session status and the "not verified" lines both follow this one answer.
- *
  * - A path the user wrote out counts only at that exact place.
- * - For a bare name, the task's list says where the file belongs. Without a folder there, it is the one file of that
- *   name the task recorded as its deliverable. A name the task has nothing to do with is looked up among the files of
- *   the other tasks that completed for the same request (`siblingPaths`).
+ * - For a bare name, the list says where the file belongs. Without a folder there, it is the one file of that name the
+ *   task recorded, or else one of the other tasks of the same request (`siblingPaths`).
  * - A folder the user wrote out for that name counts instead. A file of another request (`otherRequestFiles`) does not.
  * - `separateFileNames` decides which name is meant. Folders described in words are not interpreted.
  */
@@ -563,7 +561,9 @@ export function undeliveredOutputs(
     return strictlyMissing({ outputs: [{ format: extname(name).slice(1), file: name }], inputs: [] }).length === 0;
   };
 
-  const ownMissing = contract ? strictlyMissing(contract) : [];
+  // A list that names only a format takes the names from the request. Any file of that kind the task saved settles them.
+  const isSettled = (name: string) => !listed.includes(name) && saved.some((file) => extname(file) === extname(name));
+  const ownMissing = contract ? strictlyMissing(contract).filter((name) => !isSettled(name)) : [];
   // A bare name in the task's list stands for whatever the user asked for under that name, which is checked below.
   const undelivered = new Set(ownMissing.filter((name) => !isBareName(name) || !asked.some(sameFileName(name))));
   for (const name of asked) {

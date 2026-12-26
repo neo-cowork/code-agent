@@ -88,28 +88,27 @@ describe('no list, and the request names only files that were there before', () 
   });
 });
 
-/** The parser knows no .csv or .md, so such a file has to be found in the request by its own rule. */
 describe('the task saved a file that has no name in the request', () => {
   const file = '季度销售_区域汇总.xlsx';
-  const contracts: RequestedOutputs[] = [{ outputs: [{ format: 'xlsx', file }], inputs: [] }];
+  const lists: Record<string, RequestedOutputs[]> = { listed: [{ outputs: [{ format: 'xlsx', file }], inputs: [] }], 'format only': [{ outputs: [{ format: 'xlsx' }], inputs: [] }], recorded: [] };
   const each = (requests: readonly string[], listings: readonly string[]) => requests.flatMap((request) => listings.flatMap((listing) => reports.map((report) => ({ request, listing, report }))));
 
-  it.each([...each(QUESTIONS, ['listed']), ...each(NEW_FILE_WITHOUT_NAME, ['listed', 'recorded'])])('nothing is missing: $request ($listing, $report)', async ({ request, listing, report }) => {
-    const [task] = await askInBackground(request, 1, listing === 'listed' ? contracts : []);
+  it.each([...each(QUESTIONS, ['listed', 'format only']), ...each(NEW_FILE_WITHOUT_NAME, Object.keys(lists))])('nothing is missing: $request ($listing, $report)', async ({ request, listing, report }) => {
+    const [task] = await askInBackground(request, 1, lists[listing]);
     await deliver(task, join(workspace, file));
     await finish(task, 'completed', report);
     expectDelivered(task);
   });
 
   it.each(each([...QUESTIONS, ...NEW_FILE_WITHOUT_NAME], ['listed']))('it is not there: $request ($report)', async ({ request, report }) => {
-    const [task] = await askInBackground(request, 1, contracts);
+    const [task] = await askInBackground(request, 1, lists.listed);
     await finish(task, 'completed', report);
     expectFailed(task);
     expect(visibleReplies().join()).toContain(`${file} · 未核实`);
   });
 
-  it.each(each(CHANGES_TO_FILE, ['listed', 'recorded']))('the change was not made: $request ($listing, $report)', async ({ request, listing, report }) => {
-    const [task] = await askInBackground(request, 1, listing === 'listed' ? contracts : []);
+  it.each(each(CHANGES_TO_FILE, Object.keys(lists)))('the change was not made: $request ($listing, $report)', async ({ request, listing, report }) => {
+    const [task] = await askInBackground(request, 1, lists[listing]);
     await deliver(task, join(workspace, file));
     await finish(task, 'completed', report);
     expectFailed(task);
@@ -118,6 +117,7 @@ describe('the task saved a file that has no name in the request', () => {
   });
 });
 
+/** The parser knows no .csv or .md, so such a file has to be found in the request by its own rule. */
 describe('a second file in another format', () => {
   const contracts = [{ listing: 'no list', contract: [] }, { listing: 'the list has only the workbook', contract: [{ outputs: [{ format: 'xlsx', file: 'report.xlsx' }], inputs: [SALES] }] }] as Array<{ listing: string; contract: RequestedOutputs[] }>;
   const both = [
