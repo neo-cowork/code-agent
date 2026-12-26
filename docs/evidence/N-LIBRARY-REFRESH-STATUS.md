@@ -240,3 +240,222 @@ The automatic scan reported three color-contrast nodes, one document-title and o
 ## 任务书缺什么、我假设了什么
 
 The workflow metadata supplied the step name missing from the excerpt. The existing secondary-page suite already covers Library navigation, so it hosts the unchanged case. The timestamp, rollback and IPC interpretations in the original implementation decisions still apply. Only the affected browser case was selected. The full smoke command still needs a green result on a runner supporting the nightly report's local file navigation.
+
+## Rework r2 (2026-12-26)
+
+G1 · Supplements ledger acceptance line 4. I continued PR #5404 at `8cc7ab23bd7b863af7e38a1e859fcfde9df31acc` without merging or rebasing. This round adds evidence only. The collector reports green smoke, full and unit shards on that parent. Those are separate from the local results below.
+
+### Real server and data
+
+I built the parent with `npm run build:web` and `npm run build:renderer`, then ran `node dist/web/webServer.cjs` on loopback with fresh home and data directories, E2E local sign-in and renderer hot updates disabled. Playwright 1.60.0 used system Chromium 156.0.8078.79 at 1440 × 930. No request interception, stubbed responses, database writes or manual failure markers. I used authenticated app domain actions for setup and readback, then clicked the Library controls for preview, save and disable. I switched language through `settings/set`.
+
+- I registered three real files in the global Library through `library/addItem` as artifacts, keeping their actual paths. The ordinary meeting notes had no job.
+- For the weekly dashboard I used `cron/createJob` with standing refresh metadata and a local Python action that reads regional orders and revenue from CSV and rewrites the HTML table and total. I added a fourth region and called `cron/triggerJob`. The file changed. I then used `cron/saveArtifactRefresh` on the same job ID to set the continuing agent instruction before capture. The host retained the real execution time. This proves a successful local dashboard update, without claiming successful remote inference.
+- For the daily project report I used `buildStandingRefreshJobInput` and `cron/createJob`. The first run left no reply or change. During a second real `cron/triggerJob`, a file watcher verified the new host snapshot against the original SHA-256 and truncated only the isolated working report to simulate an interrupted write. The model was unreachable. The host detected the empty file, restored the snapshot and recorded the failure. The outer execution status was `completed` with `notDone: true`. The artifact result is in `lastRefreshFailed`. Clicking the report title opened the formatted previous report with 18 stores, 90% coverage and a reduction from 42 to 31 seconds.
+- After saving the new report instruction I reloaded the app, reopened Library and the editor and asserted the full textarea value. I disabled the same job, reloaded again and checked that its detail control was gone. Both stored records below come from fresh `cron/listJobs` calls. The job ID and instruction persist, while the disabled job has no next run.
+
+### Raw runtime results
+
+```text
+Dashboard SHA-256 before  9c0c80eac7d903623bf8249aa24037a070d56b96be941f5583ddb3f1ea063276
+Dashboard SHA-256 after  419eadcdbb9805930e594fb95dc3b54d9fce24e27035a4e76e893d9a3d3d92fa
+Report SHA-256 before  e6589ecb2abb5b33d6e0e5765ea6e5088fcf1eb4277dbeae3ebf6c0a1d71fd0e
+Report SHA-256 interrupted  e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855
+Report SHA-256 after host rollback  e6589ecb2abb5b33d6e0e5765ea6e5088fcf1eb4277dbeae3ebf6c0a1d71fd0e
+error: 'getaddrinfo EAI_AGAIN api.longcat.chat',
+```
+
+Dashboard `cron/triggerJob`
+
+```json
+{
+  "success": true,
+  "data": {
+    "id": "3753b484-ca0a-4673-aec9-54a0cf0fbe8b",
+    "jobId": "af97f0c9-8df3-4328-9361-ef6a980c9079",
+    "runsOn": "local",
+    "status": "completed",
+    "scheduledAt": 1798294232662,
+    "startedAt": 1798294232662,
+    "retryAttempt": 0,
+    "result": {
+      "stdout": "",
+      "stderr": ""
+    },
+    "completedAt": 1798294232859,
+    "duration": 197
+  }
+}
+```
+
+Report `cron/triggerJob` during the interrupted write
+
+```json
+{
+  "success": true,
+  "data": {
+    "id": "04c16eee-398b-4412-812e-5536e32cb162",
+    "jobId": "3929b5cd-e27c-4953-9858-647facb5cca8",
+    "runsOn": "local",
+    "status": "completed",
+    "scheduledAt": 1798294253402,
+    "startedAt": 1798294253402,
+    "retryAttempt": 0,
+    "sessionId": "session_1798294253408_7d421c3e",
+    "result": {
+      "agentType": "default",
+      "prompt": "You are maintaining the file artifact at \"/tmp/lib-r2/reports/项目进展.md\" (working directory: /tmp/lib-r2/reports).\n1. Read the current content of that exact file.\n2. Apply this standing instruction: 根据门店验收记录更新升级进度、未解决的问题和下周安排。\n3. Write the updated result back to the SAME file at \"/tmp/lib-r2/reports/项目进展.md\", overwriting it in place.\nNever create a new file and never write the result to any other path; the artifact must stay at this exact path.",
+      "sessionId": "session_1798294253408_7d421c3e",
+      "digest": {
+        "artifacts": [],
+        "notDone": true
+      },
+      "urgency": "fyi"
+    },
+    "completedAt": 1798294284397,
+    "duration": 30995
+  }
+}
+```
+
+Pre-edit `workspace/getPublishInfo` for 销售周报.html
+
+```json
+{"success":true,"data":{"publishState":{"kind":"draft"},"publishedVersions":[],"standingRefresh":{"jobId":"af97f0c9-8df3-4328-9361-ef6a980c9079","enabled":true,"cadence":"weekly","instruction":"根据销售明细汇总各区域订单数和销售额，更新本周看板。","schedule":{"type":"cron","expression":"0 9 * * 1"},"lastRunAt":1798294232662}}}
+```
+
+Pre-edit `workspace/getPublishInfo` for 项目进展.md
+
+```json
+{"success":true,"data":{"publishState":{"kind":"draft"},"publishedVersions":[],"standingRefresh":{"jobId":"3929b5cd-e27c-4953-9858-647facb5cca8","enabled":true,"cadence":"daily","instruction":"根据门店验收记录更新升级进度、未解决的问题和下周安排。","schedule":{"type":"cron","expression":"0 9 * * *"},"lastRunAt":1798294253402,"lastRefreshFailed":{"at":1798294284380,"reason":"refreshed file is empty"}}}}
+```
+
+Pre-edit `workspace/getPublishInfo` for 会议纪要.md
+
+```json
+{"success":true,"data":{"publishState":{"kind":"draft"},"publishedVersions":[]}}
+```
+
+Stored job after save
+
+```json
+{
+  "id": "3929b5cd-e27c-4953-9858-647facb5cca8",
+  "name": "更新 项目进展.md",
+  "scheduleType": "cron",
+  "schedule": {
+    "type": "cron",
+    "expression": "0 9 * * *"
+  },
+  "action": {
+    "type": "agent",
+    "agentType": "default",
+    "prompt": "You are maintaining the file artifact at \"/tmp/lib-r2/reports/项目进展.md\" (working directory: /tmp/lib-r2/reports/).\n1. Read the current content of that exact file.\n2. Apply this standing instruction: 根据门店验收记录更新覆盖率，列出尚未验收的门店和预计完成日期。\n3. Write the updated result back to the SAME file at \"/tmp/lib-r2/reports/项目进展.md\", overwriting it in place.\nNever create a new file and never write the result to any other path; the artifact must stay at this exact path."
+  },
+  "runsOn": "local",
+  "runCount": 2,
+  "enabled": true,
+  "tags": [
+    "artifact-refresh"
+  ],
+  "metadata": {
+    "artifactRefresh": {
+      "path": "/tmp/lib-r2/reports/项目进展.md",
+      "instruction": "根据门店验收记录更新覆盖率，列出尚未验收的门店和预计完成日期。",
+      "cadence": "daily",
+      "lastRefreshFailed": {
+        "at": 1798294284380,
+        "reason": "refreshed file is empty"
+      }
+    }
+  },
+  "createdAt": 1798294209075,
+  "updatedAt": 1798294345877,
+  "nextRunAt": 1798362000000
+}
+```
+
+Stored job after disable
+
+```json
+{
+  "id": "3929b5cd-e27c-4953-9858-647facb5cca8",
+  "name": "更新 项目进展.md",
+  "scheduleType": "cron",
+  "schedule": {
+    "type": "cron",
+    "expression": "0 9 * * *"
+  },
+  "action": {
+    "type": "agent",
+    "agentType": "default",
+    "prompt": "You are maintaining the file artifact at \"/tmp/lib-r2/reports/项目进展.md\" (working directory: /tmp/lib-r2/reports/).\n1. Read the current content of that exact file.\n2. Apply this standing instruction: 根据门店验收记录更新覆盖率，列出尚未验收的门店和预计完成日期。\n3. Write the updated result back to the SAME file at \"/tmp/lib-r2/reports/项目进展.md\", overwriting it in place.\nNever create a new file and never write the result to any other path; the artifact must stay at this exact path."
+  },
+  "runsOn": "local",
+  "runCount": 2,
+  "enabled": false,
+  "tags": [
+    "artifact-refresh"
+  ],
+  "metadata": {
+    "artifactRefresh": {
+      "path": "/tmp/lib-r2/reports/项目进展.md",
+      "instruction": "根据门店验收记录更新覆盖率，列出尚未验收的门店和预计完成日期。",
+      "cadence": "daily",
+      "lastRefreshFailed": {
+        "at": 1798294284380,
+        "reason": "refreshed file is empty"
+      }
+    }
+  },
+  "createdAt": 1798294209075,
+  "updatedAt": 1798294361854
+}
+```
+
+## Screenshot self-check
+
+I opened each image and checked language, internal and tool names, absolute paths, raw Markdown, clipping and overlap. The folder name `reports` and file extensions are user data. The existing Library search hint ends at the input edge in both languages. It is outside the refresh UI.
+
+| Image | Visual review |
+| --- | --- |
+| [a · Chinese list](N-LIBRARY-REFRESH-STATUS/list-zh.png) | Weekly time, daily warning and ordinary notes are readable together. Only the search hint issue above. |
+| [a · English list](N-LIBRARY-REFRESH-STATUS/list-en.png) | English status text wraps intact. Chinese filenames and the saved Chinese job title are data. The sidebar shortens the job title with an ellipsis. The search hint also ends early. No other findings. |
+| [b · Weekly detail](N-LIBRARY-REFRESH-STATUS/weekly.png) | Frequency and time agree with the row. Both controls fit. Only the search hint issue. |
+| [c · Failed detail](N-LIBRARY-REFRESH-STATUS/failure.png) | Warning, last attempt and controls are fully visible. Only the search hint issue. |
+| [d · Restored preview](N-LIBRARY-REFRESH-STATUS/preview.png) | Rendered headings, list and next steps match the original. No issues in any checked category. |
+| [e · Reopened instruction](N-LIBRARY-REFRESH-STATUS/instruction.png) | Full saved sentence, save and cancel are visible. Only the search hint issue. |
+| [f · After disable](N-LIBRARY-REFRESH-STATUS/disabled.png) | Report remains available without refresh controls. Weekly time remains visible. Only the search hint issue. |
+
+### Local verification for r2
+
+```text
+npm run typecheck (exit 0)
+> node node_modules/typescript7/bin/tsc --noEmit
+
+npx vitest run --maxWorkers=2 tests/renderer/components/LibraryPanel.test.tsx tests/renderer/components/libraryItemModel.test.ts
+ Test Files  2 passed (2)
+      Tests  37 passed (37)
+
+npm run verify:browser-runtime (exit 0)
+Chromium 156.0.8078.79 built on Debian GNU/Linux 13 (trixie)
+One-off headless Playwright captures, 7 PNGs, zh/en, exit 0
+
+npm run gates:fast
+▶ gates:fast inputs
+✗ gates:fast FAILED: FAIL: private inputs missing. receipt=45953ea7-b5cb-48cd-babc-19eb3615e82a
+```
+
+The private evaluation answer tree is unavailable. The downstream stages listed under Cloud fast-gate exception did not run in this gate. This evidence-only round changes no product code, tests, gate counts or model-visible prompts. The earlier reverse mutation, lint, design checks and affected browser spec above still apply. I did not repeat full Swarm locally. `npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path` resolved `docs/eval/prompt-receipts/b1af60352df5ed5f63be897b995755d16e6429e8a22562b3720a9bc82ec8bc0b.json`. No receipt was edited.
+
+## Acceptance self-check
+
+- [x] ① Both languages show the schedule and time. See the two list images, weekly detail and matching dashboard response.
+- [x] ② The failed detail, three report hashes, rendered preview, reopened instruction and two stored job records prove rollback, access, edit and disable.
+- [x] ③ The notes response omits standing refresh. Both list captures and the four-button browser assertion confirm ordinary actions remain.
+- [x] Expected gain: 在资料库一眼看清哪些文档/看板在自动更新、是否最新、有没有更新失败 — ⑤ See both list images and the three matching host responses. The time represents the last recorded run or failed attempt.
+- [x] ④ See the 37 passing focused tests, the earlier 反向变异 red and restored results, and the seven real-server captures above.
+
+### R2 assumptions
+
+The build instructions specify the tracked evidence document and leave its image subdirectory open. I used the adjacent ticket directory. The supplied ledger excerpt quotes only the expected gain, so the other checks follow the verbatim criteria in 验收条件对照. I found no defect caused by the refresh UI on this path.
