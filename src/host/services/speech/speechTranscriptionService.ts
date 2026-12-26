@@ -192,7 +192,9 @@ function clampThreads(value: unknown): number {
 function decodeAudioBuffer(request: SpeechTranscriptionRequest): Buffer {
   if (request.audioBuffer) return request.audioBuffer;
   if (!request.audioData) {
-    throw new LocalSpeechTranscriptionError('INVALID_ARGS', '未提供音频数据');
+    throw new LocalSpeechTranscriptionError('INVALID_ARGS', '未提供音频数据', {
+      failure: { reason: 'audioDataMissing' },
+    });
   }
   return Buffer.from(request.audioData, 'base64');
 }
@@ -231,6 +233,7 @@ function makeFailure(
       error: error.message,
       code: error.code,
       ...(error.missingComponent ? { missingComponent: error.missingComponent } : {}),
+      ...(error.failure ? { failure: error.failure } : {}),
       recoverable: error.code !== 'INVALID_ARGS' && error.code !== 'ABORTED',
       audioPath,
     };
@@ -239,7 +242,7 @@ function makeFailure(
   const message = error instanceof Error ? error.message : String(error);
   return {
     success: false,
-    error: message || '转写失败',
+    error: message || '',
     code: fallbackCode,
     recoverable: true,
     audioPath,
@@ -258,6 +261,7 @@ function ensureMeaningfulText(
       success: false,
       error: '未识别到语音内容',
       code: SPEECH_EMPTY_RESULT_CODE,
+      failure: { reason: 'noSpeech' },
       recoverable: true,
       engine,
       ...meta,
@@ -269,6 +273,7 @@ function ensureMeaningfulText(
       success: false,
       error: '未识别到有效语音，请重新说话',
       code: SPEECH_HALLUCINATION_CODE,
+      failure: { reason: 'hallucination' },
       hallucination: true,
       recoverable: true,
       engine,
@@ -392,7 +397,10 @@ async function splitAudioIntoChunks(
     // ffmpeg 的 stderr 必须显式落日志——error.message 只带截断后的 stderr，
     // 2026-09-12 台账那种「分段崩了、现场零线索、只能靠差分实验定位」就是它造成的。
     logger.warn('ffmpeg 长语音分段失败', { error: message, stderr: getExecFileStderr(error) });
-    throw new LocalSpeechTranscriptionError('SEGMENT_FAILED', `长语音分段失败: ${message}`, { cause: error });
+    throw new LocalSpeechTranscriptionError('SEGMENT_FAILED', `长语音分段失败: ${message}`, {
+      cause: error,
+      failure: { reason: 'segmentFailed', params: { detail: message } },
+    });
   }
 
   const chunks = fs.readdirSync(outputDir)
@@ -401,7 +409,9 @@ async function splitAudioIntoChunks(
     .map((entry) => path.join(outputDir, entry));
 
   if (chunks.length === 0) {
-    throw new LocalSpeechTranscriptionError('EMPTY_RESULT', '长语音分段结果为空。');
+    throw new LocalSpeechTranscriptionError('EMPTY_RESULT', '长语音分段结果为空。', {
+      failure: { reason: 'segmentsEmpty' },
+    });
   }
 
   return chunks;
@@ -587,7 +597,7 @@ async function transcribeChunkedAudio(
     const combined = combineSegmentResults(segments);
     if (!combined.text) {
       return makeFailure(
-        new LocalSpeechTranscriptionError('EMPTY_RESULT', '未识别到语音内容'),
+        new LocalSpeechTranscriptionError('EMPTY_RESULT', '未识别到语音内容', { failure: { reason: 'noSpeech' } }),
         'EMPTY_RESULT',
         request.keepAudioOnFailure ? filePath : undefined,
       );
@@ -618,10 +628,11 @@ export class SpeechTranscriptionService {
     const { buffer, mimeType, settings, mode, language, model, keepAudioOnFailure } = normalized;
 
     if (!settings.enabled && request.source === 'composer') {
-      const result = {
+      const result: SpeechTranscribeResult = {
         success: false,
         error: '语音输入已关闭',
         code: 'DISABLED',
+        failure: { reason: 'disabled' },
         recoverable: false,
       };
       logSpeechTranscriptionResult(result, normalized);
@@ -633,6 +644,7 @@ export class SpeechTranscriptionService {
         success: false,
         error: '音频文件过大（最大 50MB）',
         code: 'AUDIO_TOO_LARGE',
+        failure: { reason: 'audioTooLarge' },
         recoverable: false,
       }, normalized.durationSeconds);
       logSpeechTranscriptionResult(result, normalized);
@@ -644,6 +656,7 @@ export class SpeechTranscriptionService {
         success: false,
         error: '录音时间太短，请说话后再松手',
         code: 'AUDIO_TOO_SHORT',
+        failure: { reason: 'audioTooShort' },
         recoverable: true,
       }, normalized.durationSeconds);
       logSpeechTranscriptionResult(result, normalized);

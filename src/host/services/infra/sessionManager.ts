@@ -16,7 +16,7 @@ import { getAuthService } from '../auth/authService';
 import { getSupabase, isSupabaseInitialized } from './supabaseService';
 import { IPC_CHANNELS } from '../../../shared/ipc';
 import { SESSION_LIST_PAGE_SIZE } from '@shared/constants';
-import type { Session, Message, ModelConfig, TodoItem, NeoUIExportSnapshotV1 } from '../../../shared/contract';
+import { parseGoalNoticeMessageId, type Session, type Message, type ModelConfig, type TodoItem, type NeoUIExportSnapshotV1 } from '../../../shared/contract';
 import { toGenerativeUIExportSnapshot } from '../generativeUI/generativeUIExport';
 import { getGenerativeUIRepository } from '../generativeUI/generativeUIRepositoryAccess';
 import { normalizeAgentEngineSession } from '../../../shared/contract/agentEngine';
@@ -967,10 +967,10 @@ export class SessionManager implements Disposable {
       db.addMessage(sessionId, stored);
       inserted = true;
     } catch (error) {
-      if (!this.isDuplicateMessageError(error)) {
+      // Fixed goal-card ids are append-only, not retries of arbitrary user-supplied message ids.
+      if (!this.isDuplicateMessageError(error) || stored.metadata?.goalNotice || parseGoalNoticeMessageId(stored.id)) {
         throw error;
       }
-
       logger.debug('Message already exists; treating addMessageToSession as idempotent', { sessionId, messageId: stored.id });
       db.updateMessage(stored.id, stored, sessionId);
     }

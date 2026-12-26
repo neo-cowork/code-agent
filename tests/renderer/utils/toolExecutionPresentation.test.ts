@@ -5,6 +5,7 @@ import { AgentFailureCode, HostReasonCode } from '../../../src/shared/contract';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 import { useSessionStore } from '../../../src/renderer/stores/sessionStore';
 import {
+  buildToolErrorActions,
   formatToolDuration,
   getToolCapabilitySource,
   humanizeToolError,
@@ -59,6 +60,31 @@ describe('toolExecutionPresentation', () => {
       expect(folded).toContain(detail);
       expect(folded).not.toMatch(/timed out|timeout|did not respond|超时/i);
     }
+  });
+
+  it.each([
+    [zh, 'awaiting_permission', '等待你允许访问照片'],
+    [en, 'awaiting_permission', 'Waiting for you to allow Photos'],
+    [zh, 'not_authorized', '系统设置 > 隐私与安全性 > 自动化'],
+    [en, 'not_authorized', 'System Settings > Privacy & Security > Automation'],
+    [zh, 'timeout', '试试较小的相册'],
+    [en, 'timeout', 'try a smaller album'],
+    [zh, 'not_found', '检查相册名称'],
+    [en, 'not_found', 'Check the album name'],
+    [zh, 'PHOTOS_DISABLED', '在能力中心的连接器中启用照片'],
+    [en, 'PHOTOS_DISABLED', 'Enable Photos in Capability Hub > Connectors'],
+    [zh, 'PHOTO_ARCHIVE_UNAVAILABLE', '当前安装的版本无法整理照片'],
+    [en, 'PHOTO_ARCHIVE_UNAVAILABLE', 'Photo organizing is unavailable in this installation'],
+  ] as const)('keeps the localized Photos next step in folded and expanded failures ($1)', (t, code, nextStep) => {
+    const metadata = { code };
+    const error = 'Command failed: osascript';
+    const call = makeToolCall({ name: 'photo_archive', result: { toolCallId: 'tool-1', success: false, error, metadata } });
+    const reason = humanizeToolFailureReason(call, t);
+    expect(reason).toContain(nextStep);
+    expect(reason).not.toContain(error);
+    expect(humanizeToolError(error, call.name, t, metadata)).toEqual({ summary: reason });
+    expect(resolveCollapsedFailureSummary(call, t)).toBeNull();
+    expect(buildToolErrorActions(call, undefined, t).errorText).toBe(reason);
   });
 
   it('classifies tool source for builtin, mcp, computer, and memory tools', () => {

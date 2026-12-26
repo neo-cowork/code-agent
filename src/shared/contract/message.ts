@@ -18,6 +18,8 @@ import type { TurnDiffEventData } from './turnDiff';
 import type { EvidenceRef } from './evidence';
 import type { ProjectSourceTrustFailureKind } from './project';
 import type { TaskOutcome } from './backgroundTask';
+import type { HostReasonCode } from './permission';
+import type { GoalGateVerificationCard } from './agent';
 
 export type MessageRole = 'user' | 'assistant' | 'system' | 'tool';
 export type MessageVisibility = 'active' | 'rewound';
@@ -338,6 +340,58 @@ export interface InputRedirectReceiptMetadata {
   interruptedTools: string[];
 }
 
+/**
+ * /goal 生命周期卡片（`role:'system'`，正文恒空）：开启目标 / 目标完成 / 目标中止。
+ * 只供界面展示：正文为空，搜索与文本导出带不出内部结构；模型历史按本键整行排除。
+ * 中止只存稳定原因码，文案在渲染时按当前界面语言取——存译文会把语言钉死。
+ * 回执只存状态和显示字段：校验摘要、命令、进程输出和 evidence id 都不落库。
+ */
+export interface GoalNoticeMetadata {
+  kind: 'start' | 'met' | 'aborted';
+  /** 目标原文（start / met）；中止卡不重复显示目标。 */
+  goal: string;
+  /** 中止原因的稳定码（aborted）；不存模型原话。 */
+  reasonCode?: HostReasonCode;
+  /** 总轮次、已用 token、总耗时 ms。 */
+  turns?: number;
+  tokensUsed?: number;
+  durationMs?: number;
+  /** 到限放行：完成但验证未全过，显示安静降级标识。 */
+  degraded?: boolean;
+  degradedReason?: string;
+  /** 最近一次闸判定的校验结果，只存 `status`。 */
+  verificationCard?: Pick<GoalGateVerificationCard, 'status'>;
+}
+
+/**
+ * 目标卡片行的固定 id：同一句开启话只有一张开始卡和一张回执。
+ * 渲染端乐观插入的开始卡与宿主落库的行共用同一个 id，重载时按 id 合并成一张。
+ */
+export function goalNoticeMessageId(kind: 'start' | 'end', openingMessageId: string): string {
+  return `goal-${kind}:${openingMessageId}`;
+}
+
+/**
+ * 这一行是不是 /goal 卡片：只供界面展示——留在库里给界面读，不进模型历史、文本导出和会话读取。
+ */
+export function isGoalNoticeMessage(message: Pick<Message, 'metadata'>): boolean {
+  return Boolean(message.metadata?.goalNotice);
+}
+
+/**
+ * 用户开启新一轮的那句话。执行中补充的话属于正在跑的那一轮，不另起一轮；
+ * 目标卡认的「开启话」就是它，投影、手动压缩、恢复续跑同一个口径。
+ */
+export function isTurnOpeningMessage(message: Pick<Message, 'role' | 'isMeta' | 'metadata'>): boolean {
+  return message.role === 'user' && !message.isMeta && message.metadata?.workbench?.runtimeInputMode !== 'supplement';
+}
+
+/** `goalNoticeMessageId` 的反解：卡片行 id → 卡种与它所属那句开启话的 id；不是卡片行返回 null。 */
+export function parseGoalNoticeMessageId(id: string): { kind: 'start' | 'end'; openingMessageId: string } | null {
+  const match = /^goal-(start|end):(.+)$/.exec(id);
+  return match ? { kind: match[1] as 'start' | 'end', openingMessageId: match[2] } : null;
+}
+
 export interface MessageMetadata {
   desktopVerification?: 'unverified';
   desktopEvidence?: { writeId: string; readId: string; status: 'confirmed' };
@@ -569,6 +623,8 @@ export interface MessageMetadata {
   };
   /** 显式改道成功后的动作回执；原话不投成用户气泡。 */
   inputRedirectReceipt?: InputRedirectReceiptMetadata;
+  /** 目标开始卡 / 回执（`role:'system'`，正文恒空），只展示、不进模型历史。 */
+  goalNotice?: GoalNoticeMetadata;
   /** 重启中断的后台任务需要在原会话展示一条提示。 */
   backgroundTaskInterrupted?: { taskId: string };
   /** 后台任务统一终态投影，供后续 turn 做短名指代与状态追问。 */

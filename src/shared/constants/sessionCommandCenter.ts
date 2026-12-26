@@ -1,4 +1,5 @@
 import { INTERACTION_TIMEOUTS } from './timeouts';
+import { backgroundWakeDeferredNote, backgroundWakeDeferredProgress } from '../i18n/backgroundWakeDeferred';
 import {
   MAIL_SEND_BLOCKED_RECEIPTS,
   SESSION_TASK_DELIVERY_FAILURE_MESSAGES,
@@ -73,18 +74,22 @@ export const BACKGROUND_WAKE_QUEUED_INPUT_RECHECK_MAX_ATTEMPTS = 60;
 export const BACKGROUND_WAKE_DEFER_TASK_TITLE_MAX_CHARS = 80;
 
 /** Human progress shown while a completed background task is waiting for the foreground turn. */
-export const BACKGROUND_WAKE_DEFER_PROGRESS = {
-  completed: '后台任务已完成，等待汇报',
-  failed: '后台任务已失败，等待汇报',
-} as const;
+export const BACKGROUND_WAKE_DEFER_PROGRESS = backgroundWakeDeferredProgress.zh;
+
+export function formatBackgroundWakeDeferredProgress(
+  status: keyof typeof BACKGROUND_WAKE_DEFER_PROGRESS,
+  language: 'zh' | 'en',
+): string {
+  return backgroundWakeDeferredProgress[language][status];
+}
 
 /** Conversation copy used when a deferred wake reaches the visible-notice cap. */
 export function formatBackgroundWakeDeferredNote(
   shortName: string,
   status: keyof typeof BACKGROUND_WAKE_DEFER_PROGRESS,
+  language: 'zh' | 'en',
 ): string {
-  const outcome = status === 'completed' ? '完成' : '失败';
-  return `后台任务「${shortName}」已${outcome}，结果见上方的任务结果；当前步骤结束后，我会继续汇报。`;
+  return backgroundWakeDeferredNote[language](shortName, status);
 }
 
 /**
@@ -310,7 +315,9 @@ export function formatSessionTaskResultStatusWord(
 export const TASK_STATUS_DEDUPE_MAX_SESSIONS = 64;
 
 /** 签名未变时 task_status 回给模型的固定短提示；标识符行由 helper 按全量口径追加。 */
-export const TASK_STATUS_UNCHANGED_HINT = '任务状态与上次查询一致，没有新变化；任务完成时会自动通知你，无需再次调用 task_status，也不要估算剩余完成时间。';
+// Status deduplication sends this exact response to the model.
+const taskStatusUnchangedText = { zh: '任务状态与上次查询一致，没有新变化；任务完成时会自动通知你，无需再次调用 task_status，也不要估算剩余完成时间。' } as const;
+export const TASK_STATUS_UNCHANGED_HINT = taskStatusUnchangedText.zh;
 
 /**
  * 未答「任务已满」回执（卡超时、被取消、没处显示时宿主落的那条「请回复排队」）：用户照回执

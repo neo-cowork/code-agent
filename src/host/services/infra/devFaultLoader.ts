@@ -77,6 +77,7 @@ export function isAutomationDenialOverridden(connectorId: string): boolean {
 function automationConnectorId(target: string): string | undefined {
   if (target === AUTOMATION_BUNDLE_IDS.mail) return 'mail';
   if (target === AUTOMATION_BUNDLE_IDS.reminders) return 'reminders';
+  if (target === AUTOMATION_BUNDLE_IDS.photos) return 'photos';
 }
 
 export function isAutomationWaitOverridden(target: string): boolean {

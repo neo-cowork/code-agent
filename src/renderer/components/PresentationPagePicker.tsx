@@ -9,6 +9,8 @@ import { resolveFileUrl } from '../utils/resolveFileUrl';
 import { LocalityFeedbackBar } from './LivePreview/LocalityFeedbackBar';
 import { interpolatePlural } from '../i18n/interpolate';
 import { useI18n } from '../hooks/useI18n';
+import { languages } from '../i18n';
+import { useAppStore } from '../stores/appStore';
 
 interface PresentationOutlinePage {
   index: number;
@@ -43,7 +45,7 @@ async function loadPresentationPreview(filePath: string): Promise<PresentationPa
     { filePath },
   );
   if (!response?.success || !response.data) {
-    throw new Error(response?.error?.message || 'PPT 逐页预览不可用');
+    throw new Error(response?.error?.message || languages[useAppStore.getState().language].presentationPagePicker.unavailable);
   }
   return response.data;
 }
@@ -153,7 +155,7 @@ export const PresentationPagePicker: React.FC<Props> = ({ title, filePath, outli
       {loading && (
         <div className="mt-3 flex items-center gap-2 text-xs text-zinc-400">
           <Loader2 className="h-3.5 w-3.5 animate-spin" />
-          正在生成逐页预览…
+          {t.presentationPagePicker.loading}
         </div>
       )}
 
@@ -162,7 +164,7 @@ export const PresentationPagePicker: React.FC<Props> = ({ title, filePath, outli
           <ImageOff className="h-3.5 w-3.5 shrink-0" />
           {resolved?.state === 'libreoffice-missing'
             ? missingCopy(resolved.error, t.design)
-            : '截图转换失败，已切换为可选文字大纲。'}
+            : t.presentationPagePicker.outlineFallback}
         </div>
       )}
 
@@ -194,7 +196,7 @@ export const PresentationPagePicker: React.FC<Props> = ({ title, filePath, outli
                   />
                 ) : (
                   <div className="overflow-hidden p-2 text-[10px] leading-relaxed text-zinc-400">
-                    {page.text.slice(0, 5).join(' · ') || '本页没有可读取文字'}
+                    {page.text.slice(0, 5).join(' · ') || t.presentationPagePicker.emptyPage}
                   </div>
                 )}
                 <div className="border-t border-white/[0.06] px-2 py-1.5 text-[11px] text-zinc-300">
