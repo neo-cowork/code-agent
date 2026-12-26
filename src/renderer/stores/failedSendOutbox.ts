@@ -116,6 +116,19 @@ export function recordFailedSend(sessionId: string, user: Message, error: Messag
   write(sessionId, entries);
 }
 
+export function updateFailedSendReason(
+  sessionId: string,
+  clientMessageId: string,
+  metadata: { sendFailureKind: string; sendFailureFolderName?: string },
+): void {
+  const entries = read(sessionId);
+  if (!entries?.some((entry) => entry.user.id === clientMessageId)) return;
+  write(sessionId, entries.map((entry) => entry.user.id === clientMessageId ? {
+    ...entry,
+    error: { ...entry.error, metadata: { ...entry.error.metadata, ...metadata } },
+  } : entry));
+}
+
 /** Clear only the accepted client ID; accepting another turn must not lose this one. */
 export function clearFailedSend(sessionId: string, clientMessageId?: string): void {
   if (!clientMessageId) {
