@@ -2,6 +2,7 @@
 // MessageContent - Markdown rendering using react-markdown
 // ============================================================================
 
+import { WAKE_CREATE_ROLE_PREFIX } from '@shared/contract/roleAssets';
 import { toast } from '../../../../hooks/useToast';
 import { useI18n } from '../../../../hooks/useI18n';
 import React, { useMemo, useCallback, memo, useEffect, useRef } from 'react';
@@ -701,7 +702,9 @@ export const MessageContent: React.FC<MessageContentProps> = memo(function Messa
     // 在渲染层切割即可新旧同治，fork 出的续聊子会话复制的前缀也一并干净。
     // /create-role、/create-team 的确定性种子前缀只给 host 触发 skill，气泡只显示用户自己的那句话（存储不动）。
     const displayContent = readableHtmlLocalityFeedback(
-      stripCronPromptDecoration(content).replace(/^\/create-(?:role|team)\s+(?=\S)/, ''),
+      content.startsWith(WAKE_CREATE_ROLE_PREFIX)
+        ? content.slice(WAKE_CREATE_ROLE_PREFIX.length)
+        : stripCronPromptDecoration(content).replace(/^\/create-(?:role|team)\s+(?=\S)/, ''),
     );
     // 核心功能触发词（@neo / /goal / /workflow）上色，正文逐字符不变
     const trigger = parseLeadingTriggerToken(displayContent);

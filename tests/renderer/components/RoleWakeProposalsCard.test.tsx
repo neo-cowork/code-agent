@@ -6,7 +6,7 @@
 import React from 'react';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import type { RoleWakeProposal } from '../../../src/shared/contract/roleAssets';
+import { WAKE_CREATE_ROLE_PREFIX, type RoleWakeProposal } from '../../../src/shared/contract/roleAssets';
 import { DomainInvokeError } from '../../../src/renderer/services/ipcService';
 
 const listWakeProposals = vi.fn<(roleId: string) => Promise<RoleWakeProposal[]>>();
@@ -16,6 +16,7 @@ const skipFirstWake = vi.fn();
 const goToExpertThread = vi.fn<(roleId: string, options?: { seed?: string }) => Promise<void>>();
 const prepareExpertThread = vi.fn<(roleId: string) => Promise<((options?: { seed?: string }) => Promise<void>) | undefined>>();
 // 2026-11-05 返修：提议卡现在先问 first wake（failed 时不渲染），mock 需覆盖 getFirstWake
+const startCreateRoleChat = vi.fn<(prefill: string) => Promise<void>>();
 const getFirstWake = vi.fn<(roleId: string) => Promise<unknown>>();
 
 vi.mock('../../../src/renderer/services/rolesClient', () => ({
@@ -30,6 +31,10 @@ vi.mock('../../../src/renderer/utils/inviteExpert', () => ({
   goToExpertThread: (...args: unknown[]) => goToExpertThread(...(args as [string, { seed?: string }?])),
 }));
 
+vi.mock('../../../src/renderer/utils/startCreateRoleChat', () => ({
+  startCreateRoleChat: (prefill: string) => startCreateRoleChat(prefill),
+}));
+
 import { RoleWakeProposalsCard } from '../../../src/renderer/components/features/chat/RoleWakeProposalsCard';
 
 const PROPOSALS: RoleWakeProposal[] = [
@@ -37,8 +42,19 @@ const PROPOSALS: RoleWakeProposal[] = [
   { title: '催一下报价', prompt: '起草跟进报价的邮件草稿', createdAt: '2026-10-26T01:00:00.000Z' },
 ];
 
+const ROLE_PROPOSAL: RoleWakeProposal = {
+  kind: 'create_role',
+  title: 'Track recurring quote follow-ups',
+  draft: {
+    name: 'Supplier Follow-up Specialist',
+    responsibilities: 'Track quotes and delivery promises',
+    initialRoutine: 'Review outstanding quotes weekly',
+  },
+};
+
 describe('RoleWakeProposalsCard', () => {
   beforeEach(() => {
+    startCreateRoleChat.mockReset().mockResolvedValue(undefined);
     listWakeProposals.mockReset();
     acceptWakeProposal.mockReset();
     dismissWakeProposal.mockReset();
@@ -87,6 +103,35 @@ describe('RoleWakeProposalsCard', () => {
     expect(skipFirstWake).not.toHaveBeenCalled();
     // 另一张卡还在（只移除被点的那张）
     expect(screen.getByText('催一下报价')).toBeTruthy();
+  });
+
+  it('shows the role draft and hands the accepted slash prefill to role authoring', async () => {
+    const prompt = `${WAKE_CREATE_ROLE_PREFIX}${JSON.stringify(ROLE_PROPOSAL.draft)}`;
+    listWakeProposals.mockResolvedValue([ROLE_PROPOSAL]);
+    acceptWakeProposal.mockResolvedValue({ prompt });
+    render(<RoleWakeProposalsCard roleId="role-1" />);
+
+    expect(await screen.findByText('创建新角色 · Supplier Follow-up Specialist')).toBeTruthy();
+    expect(screen.getByText('职责 Track quotes and delivery promises')).toBeTruthy();
+    expect(screen.getByText('初始例行工作 Review outstanding quotes weekly')).toBeTruthy();
+    fireEvent.click(screen.getByRole('button', { name: '接受' }));
+    await waitFor(() => expect(startCreateRoleChat).toHaveBeenCalledWith(prompt));
+    expect(acceptWakeProposal).toHaveBeenCalledWith('role-1', ROLE_PROPOSAL.title);
+    expect(prepareExpertThread).not.toHaveBeenCalled();
+    expect(goToExpertThread).not.toHaveBeenCalled();
+    await waitFor(() => expect(screen.queryByTestId('role-wake-proposals-card')).toBeNull());
+  });
+
+  it('dismisses a role draft without entering the create-role workflow', async () => {
+    listWakeProposals.mockResolvedValue([ROLE_PROPOSAL]);
+    dismissWakeProposal.mockResolvedValue({ success: true });
+    render(<RoleWakeProposalsCard roleId="role-1" />);
+
+    fireEvent.click(await screen.findByRole('button', { name: '先不' }));
+    await waitFor(() => expect(screen.queryByTestId('role-wake-proposals-card')).toBeNull());
+    expect(dismissWakeProposal).toHaveBeenCalledWith('role-1', ROLE_PROPOSAL.title);
+    expect(acceptWakeProposal).not.toHaveBeenCalled();
+    expect(startCreateRoleChat).not.toHaveBeenCalled();
   });
 
   it('accept 返回 null（已不在 pending）：本地移除，不走路由', async () => {

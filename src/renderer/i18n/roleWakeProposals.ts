@@ -3,11 +3,19 @@ export const roleWakeProposalsZh = {
   roleWakeProposals: {
     heading: '今天可以帮你做：',
     dismiss: '先不',
+    createRole: '创建新角色',
+    responsibilities: '职责',
+    initialRoutine: '初始例行工作',
+    accept: '接受',
   },
 };
 export const roleWakeProposalsEn: typeof roleWakeProposalsZh = {
   roleWakeProposals: {
     heading: 'Worth picking up today:',
     dismiss: 'Not now',
+    createRole: 'Create new role',
+    responsibilities: 'Responsibilities',
+    initialRoutine: 'Initial routine',
+    accept: 'Accept',
   },
 };

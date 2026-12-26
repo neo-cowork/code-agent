@@ -12,7 +12,7 @@ import * as fs from 'fs/promises';
 import * as path from 'path';
 import { createLogger } from '../infra/logger';
 import { ROLE_PROACTIVITY } from '../../../shared/constants';
-import type { RoleProactivityConfig, RoleWakeDecision, RoleWakeProposal } from '../../../shared/contract/roleAssets';
+import { WAKE_CREATE_ROLE_PREFIX, type RoleProactivityConfig, type RoleWakeDecision, type RoleWakeProposal } from '../../../shared/contract/roleAssets';
 import { getRoleWakeProposalsPath, isSafeRoleId } from './roleAssetPaths';
 import { listConnectedSourceNames } from './roleFirstWake';
 import { topicExcludeHits } from './wakeRationale';
@@ -26,8 +26,8 @@ const PROMPT_MAX_CHARS = 500;
 
 /** wake-proposals.json 落盘形状（dismissed 名单是 host 私有，不出 IPC）。 */
 interface WakeProposalsState {
-  proposals: Array<{ title: string; prompt: string; createdAt: string }>;
-  dismissed: Array<{ title: string; dismissedAt: string }>;
+  proposals: RoleWakeProposal[];
+  dismissed: Array<{ title: string; dismissedAt: string; roleKeys?: string[] }>;
 }
 
 // ----------------------------------------------------------------------------
@@ -48,7 +48,7 @@ interface WakeExternalDeltaInput {
 
 /** 外部增量巡检段：接在四选一提示词的预算行之后（经 resolveWakeExternalDelta 进 prompt）。 */
 function buildWakeExternalDeltaSection(input: WakeExternalDeltaInput): string {
-  const lines = [
+  const lines = input.sourceNames.length === 0 ? [] : [
     input.hasProducts
       ? '外部数据源巡检（用户已连接以下源，用只读工具逐项检查，与产物巡检并行）：'
       : '你的履历里还没有经手过的产物。这次改为巡检用户已连接的外部数据源（用只读工具逐项检查）：',
@@ -63,15 +63,16 @@ function buildWakeExternalDeltaSection(input: WakeExternalDeltaInput): string {
     '措辞规则：给用户看的文字一律用用户的语言、通俗说法；不写工具名、参数名，也不写「注册 / 只读工具」之类的内部解释。',
   ];
   if (input.avoidTitles.length > 0) {
-    lines.push(`- 不要重复提议：以下提议已经出现在用户面前（待处理或被搁置），换个切入点：${input.avoidTitles.map((t) => `「${t}」`).join('')}`);
+    lines.push(`- 不要重复提议：以下提议已经出现在用户面前（待处理或被搁置），包括同一角色的改名建议：${input.avoidTitles.map((t) => `「${t}」`).join('')}`);
   }
   lines.push(
     '',
-    `从查到的情况里挑出最多 ${ROLE_PROACTIVITY.MAX_PROPOSALS} 件现在值得动手的工作，放在回复末尾：`,
+    `有值得处理的工作时，最多给出 ${ROLE_PROACTIVITY.MAX_PROPOSALS} 条提议，放在回复末尾。没有合适提议就省略此块。示例：`,
     '```wake_proposals',
-    '[{"title":"一句话标题","prompt":"以第一人称写给自己的一条委托：从起草或拟定计划开始，绝不能直接发送或改写外部数据"}]',
+    '[{"title":"一句话标题","prompt":"以第一人称写给自己的一条委托：从起草或拟定计划开始"},{"kind":"create_role","title":"设立供应商跟进专员","draft":{"name":"供应商跟进专员","responsibilities":"跟踪报价和交付承诺","initialRoutine":"每周检查待回复报价，起草跟进清单"}}]',
     '```',
-    '提议规则：prompt 只做起草 / 拟计划 / 整理草稿；真正发送邮件或改写日历永远要等用户在会话里确认。',
+    '提议规则：普通提议只做起草、拟计划或整理。发送或改写外部数据必须等用户确认。',
+    '只有看到反复出现、超出自己专长且值得长期交给专人的工作时，才给出 create_role 提议。name、responsibilities 和 initialRoutine 都用用户的语言填写。只提出建议，不创建角色或设置日程。',
   );
   return lines.join('\n');
 }
@@ -84,8 +85,9 @@ function buildWakeExternalDeltaSection(input: WakeExternalDeltaInput): string {
 function parseWakeProposals(input: {
   finalOutput: string;
   avoidTitles: readonly string[];
+  avoidRoleKeys: readonly string[];
   config?: RoleProactivityConfig;
-}): Array<{ title: string; prompt: string }> {
+}): RoleWakeProposal[] {
   const block = input.finalOutput.match(PROPOSALS_BLOCK_PATTERN)?.[1];
   if (!block?.trim()) return [];
   let parsed: unknown;
@@ -96,25 +98,88 @@ function parseWakeProposals(input: {
   }
   if (!Array.isArray(parsed)) return [];
   const seen = new Set(input.avoidTitles.map((t) => t.trim()));
-  const proposals: Array<{ title: string; prompt: string }> = [];
-  for (const item of parsed) {
+  const seenRoleKeys = new Set(input.avoidRoleKeys);
+  const proposals: RoleWakeProposal[] = [];
+  for (const item of parsed as unknown[]) {
     if (proposals.length >= ROLE_PROACTIVITY.MAX_PROPOSALS) break;
-    if (!item || typeof item !== 'object') continue;
-    const title = typeof (item as { title?: unknown }).title === 'string'
-      ? (item as { title: string }).title.trim().slice(0, TITLE_MAX_CHARS).trim()
-      : '';
-    const prompt = typeof (item as { prompt?: unknown }).prompt === 'string'
-      ? (item as { prompt: string }).prompt.trim().slice(0, PROMPT_MAX_CHARS).trim()
-      : '';
-    if (!title || !prompt) continue;
-    // 同题不再入库：pending 全部 + 搁置期内的 dismissed 都算「已在用户面前」。
-    if (seen.has(title)) continue;
-    // 排除话题是硬约束，与四选一决策同一判据。
-    if (topicExcludeHits(`${title}\n${prompt}`, input.config?.topicsExclude)) continue;
-    seen.add(title);
-    proposals.push({ title, prompt });
+    const proposal = readProposal(item);
+    if (!proposal || seen.has(proposal.title)) continue;
+    const details = proposal.kind === 'create_role'
+      ? Object.values(proposal.draft).join('\n')
+      : proposal.prompt;
+    if (topicExcludeHits(`${proposal.title}\n${details}`, input.config?.topicsExclude)) continue;
+    const keys = roleKeys(proposal);
+    if (keys.some((key) => seenRoleKeys.has(key))) continue;
+    if (proposal.kind === 'create_role' && matchesDismissedWork(proposal.draft, input.avoidRoleKeys)) continue;
+    keys.forEach((key) => seenRoleKeys.add(key));
+    seen.add(proposal.title);
+    proposals.push(proposal);
   }
   return proposals;
+}
+
+function boundedText(value: unknown, max: number): string {
+  return typeof value === 'string' ? value.trim().slice(0, max).trim() : '';
+}
+
+function readProposal(value: unknown): RoleWakeProposal | undefined {
+  if (!value || typeof value !== 'object') return;
+  const item = value as { title?: unknown; kind?: unknown; prompt?: unknown; draft?: unknown };
+  const title = boundedText(item.title, TITLE_MAX_CHARS);
+  if (!title) return;
+  if (item.kind === 'create_role') {
+    if (!item.draft || typeof item.draft !== 'object') return;
+    const draft = item.draft as Record<string, unknown>;
+    const name = boundedText(draft.name, TITLE_MAX_CHARS);
+    const responsibilities = boundedText(draft.responsibilities, PROMPT_MAX_CHARS);
+    const initialRoutine = boundedText(draft.initialRoutine, PROMPT_MAX_CHARS);
+    if (!isSafeRoleId(name) || !responsibilities || !initialRoutine) return;
+    return { kind: 'create_role', title, draft: { name, responsibilities, initialRoutine } };
+  }
+  if (item.kind !== undefined) return;
+  const prompt = boundedText(item.prompt, PROMPT_MAX_CHARS);
+  if (prompt) return { title, prompt };
+}
+
+function normalizeTopic(value: string): string {
+  return value.normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+}
+
+function roleKeys(proposal: RoleWakeProposal): string[] {
+  if (proposal.kind !== 'create_role') return [];
+  const { name, responsibilities, initialRoutine } = proposal.draft;
+  const topic = normalizeTopic(name).replace(/(?:role|assistant|specialist|专员|角色|助手|助理)$/u, '');
+  return [
+    normalizeTopic(proposal.title),
+    topic,
+    [responsibilities, initialRoutine].map(normalizeTopic).join('|'),
+  ].filter((key) => /[\p{L}\p{N}]/u.test(key));
+}
+
+// Older dismissals already store normalized duties|routine. Preserve word
+// boundaries for new drafts so English paraphrases can also be compared.
+const segmenter = new Intl.Segmenter('zh', { granularity: 'word' });
+function workTerms(text: string): Set<string> {
+  return new Set(Array.from(segmenter.segment(text.normalize('NFKC').toLowerCase()))
+    .filter(({ isWordLike, segment }) => isWordLike && segment.length > 1)
+    .map(({ segment }) => segment)
+    .filter((term) => !/^(每周|每日|每天|每月|检查|核对|跟踪|负责|the|and|for|weekly|daily|review|check|track)$/u.test(term)));
+}
+
+function matchesDismissedWork(
+  draft: Extract<RoleWakeProposal, { kind: 'create_role' }>['draft'],
+  keys: readonly string[],
+): boolean {
+  const duties = workTerms(draft.responsibilities);
+  const terms = new Set([...duties, ...workTerms(draft.initialRoutine)]);
+  return keys.some((key) => {
+    if (!key.includes('|')) return false;
+    const previousDuties = workTerms(key.split('|')[0]);
+    if (![...duties].some((term) => previousDuties.has(term))) return false;
+    const previous = workTerms(key);
+    const common = [...terms].filter((term) => previous.has(term)).length;
+    return common >= 3 && 2 * common >= Math.min(terms.size, previous.size);
+  });
 }
 
 async function readWakeProposalsState(roleId: string): Promise<WakeProposalsState> {
@@ -141,14 +206,27 @@ async function writeWakeProposalsState(roleId: string, state: WakeProposalsState
   await fs.rename(tempPath, filePath);
 }
 
-/** 去重口径：pending 全部标题 + dismissedAt 在 PROPOSAL_DISMISS_DAYS 天内的标题。 */
-function activeAvoidTitles(state: WakeProposalsState, now = new Date()): string[] {
-  const cutoff = new Date(now);
-  cutoff.setDate(cutoff.getDate() - ROLE_PROACTIVITY.PROPOSAL_DISMISS_DAYS);
-  return [
-    ...state.proposals.map((p) => p.title),
-    ...state.dismissed.filter((d) => new Date(d.dismissedAt) >= cutoff).map((d) => d.title),
-  ];
+// Serialize read-modify-write operations so a concurrent wake cannot overwrite a dismissal.
+const pendingWrites = new Map<string, Promise<unknown>>();
+
+async function updateProposals<T>(roleId: string, update: (state: WakeProposalsState) => Promise<T>): Promise<T> {
+  const previous = pendingWrites.get(roleId) ?? Promise.resolve();
+  const next = previous.catch(() => undefined).then(async () => update(await readWakeProposalsState(roleId)));
+  pendingWrites.set(roleId, next);
+  try {
+    return await next;
+  } finally {
+    if (pendingWrites.get(roleId) === next) pendingWrites.delete(roleId);
+  }
+}
+
+function activeDismissals(state: WakeProposalsState, now = Date.now()): WakeProposalsState['dismissed'] {
+  const cutoff = now - ROLE_PROACTIVITY.PROPOSAL_DISMISS_DAYS * 24 * 60 * 60 * 1000;
+  return state.dismissed.filter((entry) => Date.parse(entry.dismissedAt) > cutoff);
+}
+
+function activeAvoidTitles(state: WakeProposalsState): string[] {
+  return [...state.proposals, ...activeDismissals(state)].map((entry) => entry.title);
 }
 
 // ----------------------------------------------------------------------------
@@ -156,12 +234,12 @@ function activeAvoidTitles(state: WakeProposalsState, now = new Date()): string[
 // ----------------------------------------------------------------------------
 
 export interface ResolvedWakeExternalDelta {
-  /** 提示词段；无已连接源时缺省（调用方维持原行为）。 */
+  /** Omitted when there are no sources or products to inspect. */
   section?: string;
   sourceNames: readonly string[];
 }
 
-/** cadence 醒来前的外部增量解析：无已连接源 → 只回空表，不产出提示词段。 */
+/** cadence wakes can propose work from connected sources or existing product history. */
 export async function resolveWakeExternalDelta(input: {
   roleId: string;
   hasProducts: boolean;
@@ -173,7 +251,7 @@ export async function resolveWakeExternalDelta(input: {
   roleToolNames?: readonly string[];
 }): Promise<ResolvedWakeExternalDelta> {
   const sourceNames: readonly string[] = input.sourceNames ?? (await listConnectedSourceNames(input.roleToolNames));
-  if (sourceNames.length === 0) return { sourceNames };
+  if (sourceNames.length === 0 && !input.hasProducts) return { sourceNames };
   const state = await readWakeProposalsState(input.roleId);
   return {
     sourceNames,
@@ -194,19 +272,21 @@ export async function storeWakeProposalsFromWake(input: {
   config?: RoleProactivityConfig;
 }): Promise<number> {
   if (!isSafeRoleId(input.roleId)) return 0;
-  const state = await readWakeProposalsState(input.roleId);
-  const parsed = parseWakeProposals({
-    finalOutput: input.finalOutput,
-    avoidTitles: activeAvoidTitles(state),
-    ...(input.config ? { config: input.config } : {}),
+  return updateProposals(input.roleId, async (state) => {
+    const parsed = parseWakeProposals({
+      finalOutput: input.finalOutput,
+      avoidTitles: activeAvoidTitles(state),
+      avoidRoleKeys: [...state.proposals.flatMap(roleKeys), ...activeDismissals(state).flatMap((entry) => entry.roleKeys ?? [])],
+      ...(input.config ? { config: input.config } : {}),
+    });
+    if (parsed.length === 0) return 0;
+    logger.info('Wake proposals stored', { roleId: input.roleId, stored: parsed.length });
+    const createdAt = new Date().toISOString();
+    state.proposals = [...state.proposals, ...parsed.map((p) => ({ ...p, createdAt }))]
+      .slice(0, ROLE_PROACTIVITY.MAX_PROPOSALS);
+    await writeWakeProposalsState(input.roleId, state);
+    return parsed.length;
   });
-  if (parsed.length === 0) return 0;
-  logger.info('Wake proposals stored', { roleId: input.roleId, stored: parsed.length });
-  const createdAt = new Date().toISOString();
-  state.proposals = [...state.proposals, ...parsed.map((p) => ({ ...p, createdAt }))]
-    .slice(0, ROLE_PROACTIVITY.MAX_PROPOSALS);
-  await writeWakeProposalsState(input.roleId, state);
-  return parsed.length;
 }
 
 /** 履历行（`- yyyy-mm-dd | 主动巡检…`）里解析最近一次醒来日期；没有则 undefined。 */
@@ -247,37 +327,44 @@ function allConnectedSourcesUnreadable(finalOutput: string, sourceNames: readonl
 export async function listWakeProposals(roleId: string): Promise<RoleWakeProposal[]> {
   if (!isSafeRoleId(roleId)) return [];
   const state = await readWakeProposalsState(roleId);
-  return state.proposals.slice(0, ROLE_PROACTIVITY.MAX_PROPOSALS).map((p) => ({
-    title: p.title,
-    prompt: p.prompt,
-    createdAt: p.createdAt,
-  }));
+  return state.proposals.slice(0, ROLE_PROACTIVITY.MAX_PROPOSALS);
 }
 
 /** 点卡：返回 prompt 并从 pending 移除（卡片消失；会话内发送仍走审批）。 */
 export async function acceptWakeProposal(roleId: string, title: string): Promise<{ prompt: string } | null> {
   const trimmed = title.trim();
   if (!isSafeRoleId(roleId) || !trimmed) return null;
-  const state = await readWakeProposalsState(roleId);
-  const found = state.proposals.find((p) => p.title === trimmed);
-  if (!found) return null;
-  state.proposals = state.proposals.filter((p) => p !== found);
-  await writeWakeProposalsState(roleId, state);
-  return { prompt: found.prompt };
+  return updateProposals(roleId, async (state) => {
+    const found = state.proposals.find((p) => p.title === trimmed);
+    if (!found) return null;
+    state.proposals = state.proposals.filter((p) => p !== found);
+    await writeWakeProposalsState(roleId, state);
+    if (found.kind === 'create_role') {
+      return {
+        prompt: `${WAKE_CREATE_ROLE_PREFIX}${JSON.stringify(found.draft, null, 2)}`,
+      };
+    }
+    return { prompt: found.prompt };
+  });
 }
 
 /** 「先不」：移出 pending 并记入 dismissed（PROPOSAL_DISMISS_DAYS 天内不再重复出现）。 */
 export async function dismissWakeProposal(roleId: string, title: string): Promise<{ success: boolean }> {
   const trimmed = title.trim();
   if (!isSafeRoleId(roleId) || !trimmed) return { success: false };
-  const state = await readWakeProposalsState(roleId);
-  const found = state.proposals.find((p) => p.title === trimmed);
-  if (!found) {
-    logger.info('Wake proposal dismiss missed (not pending)', { roleId, title: trimmed });
-    return { success: false };
-  }
-  state.proposals = state.proposals.filter((p) => p !== found);
-  state.dismissed.push({ title: found.title, dismissedAt: new Date().toISOString() });
-  await writeWakeProposalsState(roleId, state);
-  return { success: true };
+  return updateProposals(roleId, async (state) => {
+    const found = state.proposals.find((p) => p.title === trimmed);
+    if (!found) {
+      logger.info('Wake proposal dismiss missed (not pending)', { roleId, title: trimmed });
+      return { success: false };
+    }
+    state.proposals = state.proposals.filter((p) => p !== found);
+    state.dismissed.push({
+      title: found.title,
+      dismissedAt: new Date().toISOString(),
+      ...(found.kind === 'create_role' ? { roleKeys: [...roleKeys(found), found.draft.responsibilities + '|' + found.draft.initialRoutine] } : {}),
+    });
+    await writeWakeProposalsState(roleId, state);
+    return { success: true };
+  });
 }

@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
 import { Loader2, Target, X } from 'lucide-react';
 import { useI18n } from '../../../../hooks/useI18n';
+import { WAKE_CREATE_ROLE_PREFIX } from '@shared/contract/roleAssets';
 import { IPC_DOMAINS } from '@shared/ipc';
 import ipcService from '../../../../services/ipcService';
 import { interpolatePlural } from '../../../../i18n/interpolate';
@@ -36,7 +37,8 @@ export const SeedComposerCard: React.FC<SeedComposerCardProps> = ({
   initialText = '',
 }) => {
   const { t } = useI18n();
-  const [text, setText] = useState(initialText);
+  const wakeProposal = kind === 'role' && initialText.startsWith(WAKE_CREATE_ROLE_PREFIX);
+  const [text, setText] = useState(() => wakeProposal ? initialText.slice(WAKE_CREATE_ROLE_PREFIX.length) : initialText);
   const [expertCount, setExpertCount] = useState<number | null>(null);
   const canStart = text.trim().length > 0 && !submitting;
 
@@ -56,7 +58,10 @@ export const SeedComposerCard: React.FC<SeedComposerCardProps> = ({
 
   const hint = expertCount === null ? undefined : interpolatePlural(t.seedComposer.availableExpertsHint, expertCount);
   const submit = () => {
-    if (canStart) onSubmit(text.trim());
+    if (!canStart) return;
+    // The host uses this marker to require confirmation even after the user edits the draft.
+    const args = wakeProposal ? WAKE_CREATE_ROLE_PREFIX.slice('/create-role '.length) + text.trim() : text.trim();
+    onSubmit(args);
   };
 
   return (

@@ -24,8 +24,10 @@ export function useComposerAppEvents(
 
   useEffect(() => {
     const handleOpenSeedComposer = (event: Event) => {
-      const kind = (event as CustomEvent<{ kind?: SeedComposerKind }>).detail?.kind;
-      if (kind === 'team' || kind === 'role') setSeedComposer({ kind, initialText: '' });
+      const detail = (event as CustomEvent<{ kind?: SeedComposerKind; initialText?: string }>).detail;
+      if (detail?.kind === 'team' || detail?.kind === 'role') {
+        setSeedComposer({ kind: detail.kind, initialText: detail.initialText ?? '' });
+      }
     };
     window.addEventListener('app:openSeedComposer', handleOpenSeedComposer);
     return () => window.removeEventListener('app:openSeedComposer', handleOpenSeedComposer);

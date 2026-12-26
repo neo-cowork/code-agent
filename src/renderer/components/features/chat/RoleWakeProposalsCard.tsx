@@ -9,15 +9,19 @@ import { useI18n } from '../../../hooks/useI18n';
 import { DomainInvokeError } from '../../../services/ipcService';
 import { acceptWakeProposal, dismissWakeProposal, getFirstWake, listWakeProposals } from '../../../services/rolesClient';
 import { useAppStore } from '../../../stores/appStore';
+import { Button } from '../../primitives/Button';
+import { startCreateRoleChat } from '../../../utils/startCreateRoleChat';
 import { prepareExpertThread } from '../../../utils/inviteExpert';
 
 interface RoleWakeProposalsCardProps {
   roleId: string;
   /** 包一层会话顶部的栏宽（与 RoleFirstWakeCard.framed 同款）。 */
   framed?: boolean;
+  /** The expert welcome page already loaded the proposals it wants to display. */
+  loadedProposals?: RoleWakeProposal[];
 }
 
-export const RoleWakeProposalsCard: React.FC<RoleWakeProposalsCardProps> = ({ roleId, framed = false }) => {
+export const RoleWakeProposalsCard: React.FC<RoleWakeProposalsCardProps> = ({ roleId, framed = false, loadedProposals }) => {
   const { t } = useI18n();
   const copy = t.roleWakeProposals;
   const firstWakeCardRoleId = useAppStore((state) => state.firstWakeCardRoleId);
@@ -28,7 +32,7 @@ export const RoleWakeProposalsCard: React.FC<RoleWakeProposalsCardProps> = ({ ro
     let cancelled = false;
     // 首次醒来卡片可见时不出现（2026-11-05 owner 返修 A）：只允许无首次醒来卡时渲染
     // （firstWake 为 null 或已 skipped），避免两套建议和「先不用 / 先不」同时竞争。
-    void Promise.all([listWakeProposals(roleId), getFirstWake(roleId)])
+    void Promise.all([loadedProposals ?? listWakeProposals(roleId), getFirstWake(roleId)])
       .then(([next, wake]) => {
         if (cancelled) return;
         const firstWakeVisible = wake !== null && wake !== undefined && wake.state !== 'skipped';
@@ -36,7 +40,7 @@ export const RoleWakeProposalsCard: React.FC<RoleWakeProposalsCardProps> = ({ ro
       })
       .catch(() => { if (!cancelled) setProposals([]); });
     return () => { cancelled = true; };
-  }, [roleId, firstWakeCardRoleId]);
+  }, [roleId, firstWakeCardRoleId, loadedProposals]);
 
   if (firstWakeCardRoleId === roleId || proposals === null || proposals.length === 0) return null;
 
@@ -48,8 +52,8 @@ export const RoleWakeProposalsCard: React.FC<RoleWakeProposalsCardProps> = ({ ro
     if (busy) return;
     setBusy(true);
     try {
-      const open = await prepareExpertThread(roleId);
-      if (!open) return;
+      const open = proposal.kind === 'create_role' ? undefined : await prepareExpertThread(roleId);
+      if (proposal.kind !== 'create_role' && !open) return;
       const accepted = await acceptWakeProposal(roleId, proposal.title);
       if (!accepted) {
         // 已不在 pending（别处点过）：同步本地状态即可
@@ -57,7 +61,8 @@ export const RoleWakeProposalsCard: React.FC<RoleWakeProposalsCardProps> = ({ ro
         return;
       }
       remove(proposal.title);
-      await open({ seed: accepted.prompt });
+      if (proposal.kind === 'create_role') await startCreateRoleChat(accepted.prompt);
+      else await open?.({ seed: accepted.prompt });
     } catch (error) {
       // 宿主对已不在 pending 返回 NOT_FOUND。invokeDomain 抛 DomainInvokeError，不是 null。
       // 这是预期缺席：卡片消失，不开新一轮。其它错误继续抛出。
@@ -93,22 +98,32 @@ export const RoleWakeProposalsCard: React.FC<RoleWakeProposalsCardProps> = ({ ro
       <div className="mt-2 space-y-1.5">
         {proposals.map((proposal) => (
           <div key={proposal.title} className="flex flex-wrap items-center gap-2">
-            <button
+            {proposal.kind === 'create_role' && (
+              <div className="w-full space-y-1 break-words text-sm text-text-secondary">
+                <p className="font-medium text-text-primary">{copy.createRole} · {proposal.draft.name}</p>
+                <p>{proposal.title}</p>
+                <p>{copy.responsibilities} {proposal.draft.responsibilities}</p>
+                <p>{copy.initialRoutine} {proposal.draft.initialRoutine}</p>
+              </div>
+            )}
+            <Button
               type="button"
+              size="sm"
+              variant="secondary"
               disabled={busy}
-              className="rounded-lg border border-border-strong bg-void px-3 py-1.5 text-left text-sm font-normal text-text-secondary transition-colors hover:border-border-hover hover:bg-surface hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
               onClick={() => { void handleAccept(proposal); }}
             >
-              {proposal.title}
-            </button>
-            <button
+              {proposal.kind === 'create_role' ? copy.accept : proposal.title}
+            </Button>
+            <Button
               type="button"
+              size="sm"
+              variant="ghost"
               disabled={busy}
-              className="rounded-md px-2 py-1 text-xs text-text-secondary transition-colors hover:bg-surface-hover hover:text-text-primary disabled:cursor-not-allowed disabled:opacity-50"
               onClick={() => { void handleDismiss(proposal); }}
             >
               {copy.dismiss}
-            </button>
+            </Button>
           </div>
         ))}
       </div>

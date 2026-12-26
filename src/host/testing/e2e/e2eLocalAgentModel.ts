@@ -1,6 +1,8 @@
 import path from 'path';
 import { setTimeout as delay } from 'node:timers/promises';
 
+import { roleWakeFixtureCopy } from '../../../shared/i18n/roleWakeFixtureCopy';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import type { ModelConfig, ToolDefinition } from '../../../shared/contract';
 import type { ModelMessage, ModelResponse, StreamCallback } from '../../model/types';
 
@@ -833,6 +835,40 @@ export function buildE2ELocalAgentModelResponse(
   onStream?: StreamCallback,
   env: NodeJS.ProcessEnv = process.env,
 ): ModelResponse {
+  if (env.CODE_AGENT_E2E_WAKE_ROLE === '1' && shouldUseE2ELocalAgentModel(env)) {
+    const input = messages.map(getMessageText).join('\n');
+    const meta = { actualProvider: 'acceptance', actualModel: 'e2e-local-agent-model', usage: { inputTokens: 160, outputTokens: 32 } };
+    const reply = (content: string): ModelResponse => {
+      onStream?.({ type: 'text', content });
+      onStream?.({ type: 'complete', finishReason: 'stop' });
+      return { type: 'text', content, finishReason: 'stop', ...meta };
+    };
+    const copy = roleWakeFixtureCopy[getHostUiLocale()];
+    const { title, draft } = copy;
+    if (input.includes('wake_proposals') && input.includes(copy.evidence)) {
+      return reply([
+        copy.summary,
+        '```wake_proposals', JSON.stringify([{ kind: 'create_role', title, draft }]), '```',
+        `<decision>suggest</decision><rationale>${copy.rationale}</rationale><evidence>${copy.evidence}</evidence>`,
+      ].join('\n'));
+    }
+    if (input.includes(draft.name) && input.includes(copy.friday)) {
+      const revised = input.includes(copy.revision);
+      const id = revised ? 'wake-role-revised' : 'wake-role-first';
+      if (findToolResultContent(messages, id) !== null) return reply(copy.review);
+      const toolCall = {
+        id, name: 'propose_role',
+        arguments: {
+          roleId: draft.name, description: revised ? copy.afternoon : copy.friday,
+          systemPrompt: revised ? copy.revisedInstructions : copy.instructions, tools: ['Read'],
+        },
+      };
+      onStream?.({ type: 'tool_call_start', toolCall: { index: 0, id, name: toolCall.name } });
+      onStream?.({ type: 'complete', finishReason: 'tool_calls' });
+      return { type: 'tool_use', content: '', toolCalls: [toolCall], finishReason: 'tool_calls', ...meta };
+    }
+    return reply(copy.empty);
+  }
   if (shouldUseE2ELocalAgentModel(env) && latestUserText(messages).includes(EMPTY_FINAL_MARKER)) {
     if (
       latestUserText(messages).includes(EMPTY_FINAL_MARKER + '_DELIVER')
