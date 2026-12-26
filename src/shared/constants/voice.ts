@@ -352,6 +352,7 @@ const hangupIntentPhrases = {
   zh: [
     '挂断',
     '挂断电话',
+    '挂断当前通话',
     '挂电话',
     '挂了',
     // 「挂掉」在通话句尾是直接的收线命令；否定式和句中用法仍由匹配器挡住。
@@ -373,9 +374,7 @@ const hangupIntentPhrases = {
  *
  * 模型嘴上答「好的，通话结束」却不调 end_call 已四次复现、prompt 强化三连败，
  * 所以挂断不再只挂在模型的自觉上：host 自己看用户 final 字幕，命中就走收线链。
- * 匹配规则见 hangupIntent.ts——**只认句尾**，「这个先这样处理然后继续」不算。
- *
- * 「挂断电话」「挂电话」单独成条：匹配是句尾比对，「挂断」这一条盖不住它们的尾巴。
+ * hangupIntent.ts 检查整句是否为用户的收线命令，未消费的语境保留通话。
  * 本次先做常量；「用户可配」记在 REPORT 遗留里。
  */
 export const VOICE_HANGUP_INTENT_PHRASES = hangupIntentPhrases.zh;

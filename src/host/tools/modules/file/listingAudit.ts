@@ -5,11 +5,17 @@ import * as path from 'path';
 import type { GlobOptions } from 'glob';
 import { minimatch } from 'minimatch';
 import type { ProgramPort } from '../../../protocol/tools';
+import { filePermissionCode } from '../../file/pathUtils';
 
 type ReaddirCallback = (er: NodeJS.ErrnoException | null, entries?: Dirent[]) => void;
 
 const OUTSIDE = 'OUTSIDE_WORKSPACE';
-const refusal = () => Object.assign(new Error(OUTSIDE), { code: 'EACCES' });
+// The engine needs an errno to skip a path the host excluded. This is not an
+// operating-system denial: nothing outside was admitted to the walk.
+class OutsideWorkspace extends Error {
+  readonly code = 'EACCES';
+  constructor() { super(OUTSIDE); }
+}
 const stamp = (stat: BigIntStats) => [stat.dev, stat.ino, stat.mtimeNs, stat.ctimeNs].join('/');
 
 /**
@@ -22,6 +28,7 @@ export class ListingAudit {
   private readonly folders = new Map<string, { real: string; before: string }>();
   private readonly links = new Set<string>();
   private readonly found = new Map<string, Set<string>>();
+  private denial?: NodeJS.ErrnoException;
 
   constructor(root: string, private readonly program: ProgramPort) {
     this.root = path.resolve(root);
@@ -44,32 +51,47 @@ export class ListingAudit {
     if (target !== undefined) paths.add(path.relative(this.root, target) || '.');
   }
 
+  private rememberDenial(error: NodeJS.ErrnoException): void {
+    if (!(error instanceof OutsideWorkspace) && filePermissionCode(error)) this.denial ??= error;
+  }
+
+  private throwIfDenied(): void {
+    if (this.denial) throw this.denial;
+  }
+
   private readonly readdir = (folder: string, options: { withFileTypes: true }, cb: ReaddirCallback): void => {
     const fail = (error: NodeJS.ErrnoException) => {
       this.folders.delete(folder);
+      this.rememberDenial(error);
       // The walker also probes links to files. Those are not folders that failed.
-      if (error.code !== 'ENOTDIR' || folder === this.root) this.note(error.message === OUTSIDE ? OUTSIDE : 'UNREADABLE_FOLDER', folder);
+      if (error.code !== 'ENOTDIR' || folder === this.root) this.note(error instanceof OutsideWorkspace ? OUTSIDE : 'UNREADABLE_FOLDER', folder);
       cb(error);
     };
     void this.enter(folder).then(async real => {
+      this.throwIfDenied();
       const entries = await new Promise<Dirent[]>((resolve, reject) => {
         readdir(real, options, (error, found) => { if (error) reject(error); else resolve(found); });
       });
+      this.throwIfDenied();
       // The names came from whatever was there while reading. Drop them if that lies outside.
       const now = await fs.realpath(folder);
-      if (now !== real && !this.program.allows(now)) throw refusal();
+      if (now !== real && !this.program.allows(now)) throw new OutsideWorkspace();
       for (const entry of entries) if (entry.isSymbolicLink()) this.links.add(path.join(folder, entry.name));
       return entries;
     }).then(entries => { cb(null, entries); }, fail);
   };
 
   private async lstat(target: string) {
+    this.throwIfDenied();
     if (target !== this.root && !this.inside(path.dirname(target))) {
       // Said before looking, so it does not reveal whether the target exists.
       this.note(OUTSIDE, target);
-      throw refusal();
+      throw new OutsideWorkspace();
     }
-    return fs.lstat(target);
+    return fs.lstat(target).catch((error: NodeJS.ErrnoException) => {
+      this.rememberDenial(error);
+      throw error;
+    });
   }
 
   private inside(folder: string): boolean {
@@ -84,6 +106,8 @@ export class ListingAudit {
    * was walked under its own name.
    */
   async settle(matches: readonly string[], pattern: string, ignore: readonly string[]) {
+    // glob swallowed any errno handed to it. Do not publish those matches on a denial.
+    this.throwIfDenied();
     const listed = new Set(matches.map(match => path.resolve(this.root, match)));
     const kept = new Map<string, string>();
     const walked = new Set([...this.folders.values()].map(({ real }) => real));
@@ -102,7 +126,9 @@ export class ListingAudit {
       await this.resolve(link, undefined, walked);
     }
     for (const [folder, { before }] of this.folders) {
-      const after = await fs.stat(folder, { bigint: true }).then(stamp, () => undefined);
+      const after = await fs.stat(folder, { bigint: true }).then(stamp, (error: unknown) => {
+        if (filePermissionCode(error)) throw error;
+      });
       if (after !== before) this.note('CHANGED_WHILE_LISTING', folder);
     }
     return kept;
@@ -112,22 +138,26 @@ export class ListingAudit {
   private async resolve(file: string, kept: Map<string, string> | undefined, walked: ReadonlySet<string>): Promise<void> {
     try {
       const real = await fs.realpath(file);
+      if (!this.program.allows(real)) {
+        this.note(OUTSIDE, file);
+        return;
+      }
       const folder = (await fs.stat(real)).isDirectory();
-      if (!folder && !kept) return;
-      if (!this.program.allows(real)) this.note(OUTSIDE, file);
-      else if (!folder) kept?.set(file, real);
+      if (!folder) kept?.set(file, real);
       else if (!walked.has(real)) this.note('UNFOLLOWED_LINK', file);
-    } catch {
+    } catch (error) {
+      if (filePermissionCode(error)) throw error;
       this.note('BROKEN_LINK', file);
     }
   }
 
   private async enter(folder: string): Promise<string> {
-    if (!this.inside(folder)) throw refusal();
+    this.throwIfDenied();
+    if (!this.inside(folder)) throw new OutsideWorkspace();
     const real = await fs.realpath(folder);
     // It may have become a link since its parent was read. Read it by its own name from here on.
     const parent = this.folders.get(path.dirname(folder));
-    if (real !== (parent && path.join(parent.real, path.basename(folder))) && !this.program.allows(real)) throw refusal();
+    if (real !== (parent && path.join(parent.real, path.basename(folder))) && !this.program.allows(real)) throw new OutsideWorkspace();
     // Taken before reading: any later add, remove or rename moves the folder's times.
     this.folders.set(folder, { real, before: stamp(await fs.stat(real, { bigint: true })) });
     return real;

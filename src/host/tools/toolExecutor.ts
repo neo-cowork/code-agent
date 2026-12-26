@@ -5,6 +5,7 @@ import { omitUnrequestedReminderNotes } from './reminderUnrequestedNotes';
 import { normalizeCalendarEventTime } from './calendarEventTime';
 import { isEmergencyStopActive } from '../security/emergencyStop';
 import { detectMessageLanguage } from '../../shared/sessionTitlePrompt';
+import { resolveSpawnDisplayArgs } from '../agent/spawnDisplayNamePolicy';
 import { extractUserRequest } from '../../shared/utils/turnScaffold';
 import { emergencyStopMessage } from '../../shared/i18n/emergencyStop';
 import { getLocale } from '../platform/appPaths';
@@ -523,6 +524,8 @@ export interface ExecuteOptions {
   // 本轮 allowedToolNames 只是会话指挥台前台 brain 自己的工具面（ADR-059），不是 run 级硬边界：子代理不继承它，按角色声明拿工具（N-SUBAGENT-WEBSEARCH-INHERIT）。
   foregroundToolFace?: boolean;
   foregroundUserPrompt?: string;
+  /** Original request for display-name policy, including user turns outside the foreground tool face. */
+  spawnNamingUserPrompt?: string;
   foregroundAutoMcpServerIds?: readonly string[];
   requestToolNames?: readonly string[];
   // 通道访客轮标记：ToolSearch 据此不搜出白名单外的工具。
@@ -866,6 +869,8 @@ export class ToolExecutor {
     }
 
     const executionToolName = toolDef.name;
+    const namingRequest = options.spawnNamingUserPrompt ?? options.foregroundUserPrompt;
+    params = resolveSpawnDisplayArgs(executionToolName, params, namingRequest);
     // Bind the path the handler will actually open, including inline line ranges.
     // Keep ordinary direct calls on their existing path and permission policy.
     const guardedRead = executionToolName === 'Read' && (options.hookChangedInput || options.nestedToolCall);
@@ -1673,6 +1678,7 @@ export class ToolExecutor {
     // Create tool context
     const context: ToolContext & { sessionId?: string } = {
       ...(requestLanguage ? { requestLanguage } : {}),
+      spawnNamingUserPrompt: namingRequest,
       runId: effectiveRunId, turnId: options.turnId,
       spawnParentRunId: this.spawnParentRunId,
       sourceMessageId: options.sourceMessageId,

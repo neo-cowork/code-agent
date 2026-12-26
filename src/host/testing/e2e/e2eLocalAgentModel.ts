@@ -1,4 +1,5 @@
 import path from 'path';
+import { setTimeout as delay } from 'node:timers/promises';
 
 import type { ModelConfig, ToolDefinition } from '../../../shared/contract';
 import type { ModelMessage, ModelResponse, StreamCallback } from '../../model/types';
@@ -812,6 +813,19 @@ function buildStreamBreakE2EResponse(
   };
 }
 
+const EMPTY_FINAL_MARKER = 'E2E_RECOVERY_EMPTY_FINAL';
+const EMPTY_FINAL_WRITE_ID = 'e2e-recovery-empty-final-write';
+
+export async function waitForE2EEmptyFinalCancellation(messages: ModelMessage[], signal?: AbortSignal): Promise<void> {
+  if (!shouldUseE2ELocalAgentModel() || !latestUserText(messages).includes(EMPTY_FINAL_MARKER + '_CANCEL')) return;
+  console.warn('[E2E recovery] awaiting cancellation');
+  // Let the in-flight request return a normal stop even after the user has cancelled.
+  await delay(30_000, undefined, { signal }).catch((error: unknown) => {
+    if (!signal?.aborted) throw error;
+    console.warn('[E2E recovery] cancellation observed');
+  });
+}
+
 export function buildE2ELocalAgentModelResponse(
   messages: ModelMessage[],
   tools: ToolDefinition[],
@@ -851,6 +865,26 @@ export function buildE2ELocalAgentModelResponse(
       return { type: 'tool_use', content: '', toolCalls: [toolCall], finishReason: 'tool_calls', ...meta };
     }
     return reply('暂无其他建议。');
+  }
+  if (shouldUseE2ELocalAgentModel(env) && latestUserText(messages).includes(EMPTY_FINAL_MARKER)) {
+    if (
+      latestUserText(messages).includes(EMPTY_FINAL_MARKER + '_DELIVER')
+      && hasTool(tools, 'Write')
+      && !findToolResultContent(messages, EMPTY_FINAL_WRITE_ID)
+    ) {
+      return snapshotToolUseResponse({
+        id: EMPTY_FINAL_WRITE_ID,
+        name: 'Write',
+        arguments: { file_path: 'recovery-f.txt', content: 'Recovery F artifact\n' },
+      }, '', onStream);
+    }
+    console.warn('[E2E recovery] empty content; finishReason=stop');
+    onStream?.({ type: 'complete', finishReason: 'stop' });
+    return {
+      type: 'text', content: '', finishReason: 'stop',
+      actualProvider: 'acceptance', actualModel: 'e2e-local-agent-model',
+      usage: { inputTokens: 100, outputTokens: 0 },
+    };
   }
 
   const streamBreakResponse = buildStreamBreakE2EResponse(messages, onStream, env);
