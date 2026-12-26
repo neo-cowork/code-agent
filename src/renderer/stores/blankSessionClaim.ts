@@ -7,8 +7,19 @@ let windowId: string | undefined;
 let renewableSession: string | null = null;
 let renewal: ReturnType<typeof setInterval> | undefined;
 
-export function getBlankSessionWindowId(): string {
+function getBlankSessionWindowId(): string {
   if (windowId) return windowId;
+  window.addEventListener?.('pagehide', () => {
+    clearInterval(renewal);
+    // Refresh retains the window ID. A late release must only affect this document.
+    void invokeDomain(IPC_DOMAINS.SESSION, 'releaseBlankSessions', blankSessionOwner()).catch(() => {});
+  });
+  window.addEventListener?.('pageshow', event => {
+    if (!event.persisted) return;
+    const sessionId = renewableSession;
+    renewableSession = null;
+    renewOpenBlankSession(sessionId);
+  });
   windowId = getRendererInstanceId();
   try {
     windowId = window.sessionStorage.getItem(WINDOW_ID_KEY) || windowId;
@@ -19,10 +30,14 @@ export function getBlankSessionWindowId(): string {
   return windowId;
 }
 
+export function blankSessionOwner() {
+  return { windowId: getBlankSessionWindowId(), pageId: getRendererInstanceId() };
+}
+
 export async function tryClaimBlankSession(sessionId: string): Promise<boolean> {
   try {
     return await invokeDomain<boolean>(IPC_DOMAINS.SESSION, 'claimBlankSession', {
-      sessionId, windowId: getBlankSessionWindowId(),
+      sessionId, ...blankSessionOwner(),
     }) === true;
   } catch {
     return false;

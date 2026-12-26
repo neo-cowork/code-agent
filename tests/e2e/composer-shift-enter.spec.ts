@@ -357,3 +357,27 @@ test('five refreshes and five New task clicks keep one blank chat', async ({ pag
   expect(creates).toBe(0);
   expect(await page.evaluate(() => sessionStorage.getItem('neo:last-viewed-session'))).toBe(id);
 });
+
+test('closing and reopening five times restores the same blank chat and draft', async ({ context, page }) => {
+  test.setTimeout(120_000);
+  const draft = '请给秋日登山活动想个名字';
+  const current = (tab: Page) => tab.evaluate(() => sessionStorage.getItem('neo:last-viewed-session'));
+  await openComposer(page, false);
+  await page.keyboard.insertText(draft);
+  const id = await current(page);
+  expect(id).toBeTruthy();
+  await expect.poll(() => page.evaluate(key => localStorage.getItem(key), `neo.composerDraft.v1:${id}`)).toContain(draft);
+  let tab = page;
+  for (let i = 0; i < 5; i++) {
+    await tab.close();
+    tab = await context.newPage();
+    await tab.goto('/');
+    await expect.poll(() => current(tab)).toBe(id);
+    const notice = tab.getByTestId('unsent-draft-notice');
+    await expect(notice).toContainText(draft);
+    if (i === 4) {
+      await notice.getByRole('button', { name: /放回输入框|Put it back in the input/ }).click();
+      await expect(tab.getByTestId('chat-composer-textarea')).toHaveAttribute('data-plain-text', draft);
+    }
+  }
+});

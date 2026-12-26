@@ -35,7 +35,7 @@
 // 本文件静态依赖保持轻量（zod/schema/类型/logger）；host 服务（终端/浏览器 link/
 // 历史恢复/跨会话搜索）一律 handler 内动态 import，对齐原 web handler 的按需装载。
 
-import { claimBlankSession } from '../../session/blankSessionClaims';
+import { claimBlankSession, releaseBlankSessions } from '../../session/blankSessionClaims';
 import type { Session } from '../../../shared/contract';
 import type {
   AgentApplicationService,
@@ -194,15 +194,24 @@ const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommand
     ),
 
   claimBlankSession: async (ctx, payload) => {
-    const p = payload as { sessionId?: unknown; windowId?: unknown } | undefined;
+    const p = payload as { sessionId?: unknown; windowId?: unknown; pageId?: unknown } | undefined;
     const sessionId = requireTrimmed(p?.sessionId, 'sessionId is required');
     const windowId = requireTrimmed(p?.windowId, 'windowId is required');
     return serializeBlankSessionAllocation('blank-session', async () => {
       const sessions = await ctx.sessions();
       if (!await sessions.sessionExists(sessionId)) return false;
       const messages = await sessions.getMessages(sessionId);
-      return Array.isArray(messages) && messages.length === 0 && claimBlankSession(sessionId, windowId);
+      return Array.isArray(messages) && messages.length === 0 && claimBlankSession(
+        sessionId, windowId, typeof p?.pageId === 'string' ? p.pageId : windowId,
+      );
     });
+  },
+
+  releaseBlankSessions: async (_ctx, payload) => {
+    const p = payload as { windowId?: unknown; pageId?: unknown } | undefined;
+    const windowId = requireTrimmed(p?.windowId, 'windowId is required');
+    const pageId = requireTrimmed(p?.pageId, 'pageId is required');
+    return serializeBlankSessionAllocation('blank-session', async () => releaseBlankSessions(windowId, pageId));
   },
 
   clearModelOverride: async (ctx, payload) => {
@@ -228,6 +237,7 @@ const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommand
       executionMode?: unknown;
       projectId?: unknown;
       windowId?: unknown;
+      pageId?: unknown;
     } | undefined;
     // memoryMode 是不可信边界上的枚举：只认 'off'|'auto'，其余静默忽略（落回 'auto'）
     const memoryMode = p?.memoryMode === 'off' || p?.memoryMode === 'auto' ? p.memoryMode : undefined;
@@ -245,7 +255,7 @@ const SESSION_HANDLERS: DomainRouteHandlers<SessionDomainRequest, SessionCommand
     if (!windowId) return create();
     return serializeBlankSessionAllocation('blank-session', async () => {
       const session = await create();
-      claimBlankSession(session.id, windowId);
+      claimBlankSession(session.id, windowId, typeof p?.pageId === 'string' ? p.pageId : windowId);
       return session;
     });
   },

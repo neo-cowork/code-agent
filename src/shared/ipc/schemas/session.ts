@@ -15,6 +15,7 @@ const SessionDomainRequestSchema = z.object({
     'archive',
     'auditConversationLineage',
     'claimBlankSession',
+    'releaseBlankSessions',
     'clearModelOverride',
     'close',
     'compareConversationBranches',

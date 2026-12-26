@@ -951,6 +951,7 @@ export function createHttpDomainAPI(baseUrl: string): DomainAPI {
             };
 
         const res = await fetch(endpoint, {
+          ...(cleanDomain === 'session' && action === 'releaseBlankSessions' ? { keepalive: true } : {}),
           method: 'POST',
           headers: { 'Content-Type': 'application/json', ...getAuthHeaders() },
           body: JSON.stringify(body),

@@ -1,4 +1,4 @@
-import { getBlankSessionWindowId, tryClaimBlankSession } from './blankSessionClaim';
+import { blankSessionOwner, tryClaimBlankSession } from './blankSessionClaim';
 import { NEW_CONVERSATION_PLACEHOLDER } from '@shared/i18n/storedLabels';
 import type { AppSettings, Session, Message, TodoItem } from '@shared/contract';
 import type { AgentEngineSessionMetadata } from '@shared/contract/agentEngine';
@@ -305,7 +305,7 @@ export async function executeCreateSession(
     set({ isLoading: true, error: null });
     const session = await invokeSession<Session | null>('create', {
       title: nextTitle,
-      windowId: getBlankSessionWindowId(),
+      ...blankSessionOwner(),
       workingDirectory: newSessionWorkingDirectory,
       engine: options?.engine ?? null,
       ...(newSessionProjectId ? { projectId: newSessionProjectId } : {}),

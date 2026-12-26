@@ -63,8 +63,8 @@ function createDummyContext(): SessionCommandContext {
 }
 
 describe('defineSessionRoutes 表面差异', () => {
-  it('全量表 54 个 action，与 web 形态同集合（桩替换的是 handler 不是键）', () => {
-    expect(Object.keys(sessionRoutes.actions)).toHaveLength(54);
+  it('全量表 55 个 action，与 web 形态同集合（桩替换的是 handler 不是键）', () => {
+    expect(Object.keys(sessionRoutes.actions)).toHaveLength(55);
     expect(Object.keys(sessionRoutes.actions)).toEqual(expect.arrayContaining(['resolveExpertHome', 'expertHomeLinks']));
     expect(Object.keys(defineSessionRoutes('web').actions).sort())
       .toEqual(Object.keys(sessionRoutes.actions).sort());
@@ -95,6 +95,25 @@ describe('defineSessionRoutes 表面差异', () => {
     } finally {
       clock.mockRestore();
     }
+  });
+
+  it('releases only claims still owned by the exiting page', async () => {
+    const { registered, target } = createTarget();
+    installDomainRoutes(target, defineSessionRoutes('web'), {
+      ...createDummyContext(),
+      sessions: async () => ({ sessionExists: async () => true, getMessages: async () => [] }),
+    } as unknown as SessionCommandContext);
+    const invoke = (action: string, windowId: string, pageId: string) =>
+      registered.get('domain:session')!(undefined, {
+        action, payload: { sessionId: 'reopened', windowId, pageId },
+      });
+    await invoke('claimBlankSession', 'A', 'first');
+    await invoke('claimBlankSession', 'A', 'refreshed');
+    await invoke('releaseBlankSessions', 'A', 'first');
+    await invoke('releaseBlankSessions', 'B', 'refreshed');
+    await expect(invoke('claimBlankSession', 'B', 'second')).resolves.toMatchObject({ data: false });
+    await invoke('releaseBlankSessions', 'A', 'refreshed');
+    await expect(invoke('claimBlankSession', 'B', 'second')).resolves.toMatchObject({ data: true });
   });
 
   it('releases the final workspace owner on session close', async () => {
