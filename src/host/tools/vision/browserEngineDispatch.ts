@@ -24,6 +24,15 @@ const MANAGED_ONLY_ACTIONS = new Set([
   'execute_goal',
 ]);
 
+// Model-only: the refusal alone never said which call asks the user, so real runs gave up or told the
+// user to approve a request that had not been sent (N-FIX-BROWSER-RELAY-CLICK-ENTER-NO-APPROVAL r4).
+const BORROW_USER_TAB_GUIDANCE = [
+  "No tab in the user's own Chrome has been lent to this task yet, and the user has not been asked.",
+  'Call this browser tool now with action "launch" and engine "relay": it asks the user to lend the tab they are looking at and waits for their answer. Leave relayActionScopes out unless the user asked to limit what you may do.',
+  'After it succeeds, keep using engine "relay" on that tab and take a get_dom_snapshot first.',
+  'Do not use wait_for_user or a managed browser for this. If the user declines or does not answer, stop and say plainly that nothing was done on their page.',
+].join(' ');
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return Boolean(value) && typeof value === 'object' && !Array.isArray(value);
 }
@@ -201,6 +210,8 @@ export async function maybeDispatchRelayBrowserAction(args: {
   const {
     requestedEngine,
     route,
+    relayIdentity,
+    sourceRouteTarget,
     destinationRouteTarget,
     ownerBoundSourceTargetRef,
   } = resolveLiveBrowserEngineRoute(args);
@@ -235,6 +246,11 @@ export async function maybeDispatchRelayBrowserAction(args: {
         recovery: result.success ? null : route.recovery,
       });
     }
+    // An expired or orphaned tab still has a binding: launching again would be refused, so say nothing there.
+    const tabNeverLent = requestedEngine === 'relay'
+      && route.recovery.code === 'BROWSER_TAB_BORROW_REQUIRED'
+      && relayIdentity !== null
+      && sourceRouteTarget === null;
     return finalizeBrowserActionResult({
       result: {
         success: false,
@@ -243,6 +259,7 @@ export async function maybeDispatchRelayBrowserAction(args: {
           engineRoute: route,
           recovery: route.recovery,
           provider: requestedEngine === 'relay' ? 'browser-relay' : 'system-chrome-cdp',
+          ...(tabNeverLent ? { modelGuidance: BORROW_USER_TAB_GUIDANCE } : {}),
         },
       },
       action: args.action,
