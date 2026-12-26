@@ -147,7 +147,7 @@ import { ensureRoleAssetDirs, appendRoleHistory, loadRoleHistory } from '../../.
 import { getRoleDir, getRoleHistoryPath } from '../../../../src/host/services/roleAssets/roleAssetPaths';
 import { listWakeProposals } from '../../../../src/host/services/roleAssets/roleWakeFindWork';
 import { readWakeLedgerRows } from '../../../../src/host/services/roleAssets/roleWakeLedger';
-import { ROLE_PROACTIVITY } from '../../../../src/shared/constants';
+import { ROLE_ASSETS, ROLE_PROACTIVITY } from '../../../../src/shared/constants';
 import { getBudgetService, initBudgetService, resolveBudgetScope, type BudgetScope } from '../../../../src/host/services/core/budgetService';
 
 import { notificationService } from '../../../../src/host/services/infra/notificationService';
@@ -880,6 +880,36 @@ describe('roleProactivity', () => {
         );
         expect(await listWakeProposals(RESEARCHER)).toEqual([expect.objectContaining(card)]);
         expect(mockRunRoleWriteBack).not.toHaveBeenCalled();
+      });
+
+      it('does not count the first wake introduction as a product', async () => {
+        await atRoleAge(dayMs);
+        const summary = 'Explained how to connect sources for the daily brief.';
+        await appendRoleHistory(RESEARCHER, { date: TODAY, artifactLabel: summary, artifactRef: '-', summary });
+        primeProposal();
+
+        await wakeRole(RESEARCHER, 'cadence');
+
+        expect(mockOrchestrator.sendMessage).toHaveBeenCalledWith(
+          expect.stringContaining('```wake_proposals'), undefined, expect.any(Object),
+        );
+        expect(await listWakeProposals(RESEARCHER)).toEqual([expect.objectContaining(card)]);
+        expect((await loadRoleHistory(RESEARCHER))[0]).toContain(summary);
+        expect(mockRunRoleWriteBack).not.toHaveBeenCalled();
+      });
+
+      it('keeps product inspection when a real artifact follows the introduction', async () => {
+        await atRoleAge(dayMs);
+        const summary = 'Introduced the daily brief.';
+        await appendRoleHistory(RESEARCHER, { date: TODAY, artifactLabel: summary, artifactRef: '-', summary });
+        await seedProductHistory(RESEARCHER);
+        primeWakeRun('report');
+
+        await wakeRole(RESEARCHER, 'cadence');
+
+        expect(mockOrchestrator.sendMessage).toHaveBeenCalledWith(
+          expect.stringContaining(ROLE_ASSETS.WAKE_PROMPT_HEAD_CADENCE), undefined, expect.any(Object),
+        );
       });
 
       it.each([8, 15])('Day %i records no_products silence', async day => {
