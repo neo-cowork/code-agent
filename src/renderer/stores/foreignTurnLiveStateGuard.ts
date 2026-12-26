@@ -130,6 +130,24 @@ export function flushDeferredRunningRuntime(sessionId: string): void {
   useSessionStore.getState().updateSessionRuntime(slot.event);
 }
 
+export interface TurnCompletionSignal {
+  type?: string;
+  status?: string;
+  generating?: boolean;
+}
+
+/**
+ * Consumers must gate completion-only side effects (retry cleanup, pin release,
+ * placeholder teardown, terminal reconciliation) on this returning true.
+ */
+export function isTurnCompletionTransition(event: TurnCompletionSignal | null | undefined): boolean {
+  if (!event) return false;
+  if (event.generating === true) return false;
+  if (event.status === 'running') return false;
+  if (event.type === 'turn_start' || event.type === 'task_start') return false;
+  return true;
+}
+
 /** turn_start 或镜像到达的可见新用户消息，都是新 run 开始并解除终态粘滞的权威信号。 */
 export function isNewTurnRearmAgentEvent(event: { type: string; data?: unknown }): boolean {
   if (event.type === 'turn_start') return true;

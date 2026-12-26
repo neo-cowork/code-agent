@@ -16,7 +16,7 @@ describe('checkOsSandbox', () => {
       expect(item.name).toBe(OS_SANDBOX_DOCTOR_ITEM_NAME);
       expect(item.category).toBe('environment');
       expect(item.status).toBe('pass');
-      expect(item.message).toMatch(/Seatbelt/);
+      expect(item.rawDetails).toMatch(/Seatbelt/);
     } finally {
       spy.mockRestore();
     }
@@ -31,7 +31,7 @@ describe('checkOsSandbox', () => {
     try {
       const item = checkOsSandbox();
       expect(item.status).toBe('warn');
-      expect(item.suggestion).toMatch(/bubblewrap|bwrap/);
+      expect(item.rawDetails).toMatch(/bubblewrap|bwrap/);
     } finally {
       spy.mockRestore();
     }

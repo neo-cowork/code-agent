@@ -112,12 +112,15 @@ export async function decorateApprovalRequest(
   }
   if (executionToolName === 'reminders_update' || executionToolName === 'reminders_delete') {
     if (executionToolName === 'reminders_delete') { delete permissionRequest.details.title; delete permissionRequest.details.remind_at_ms; }
-    const { remindersApprovalDetails, remindersUpdateNoChangeError } = await import('./modules/connectors/remindersApprovalDetails');
+    const { remindersApprovalDetails, remindersAwaitingPermissionResult, remindersUpdateNoChangeError } = await import('./modules/connectors/remindersApprovalDetails');
     // 空更新（模型只传了认不出的字段名）：不弹一张拿旧时间冒充修改的卡，直接让模型补字段重试。
     const noChangeError = executionToolName === 'reminders_update' ? remindersUpdateNoChangeError(params) : null;
     if (noChangeError) return { kind: 'early', result: { success: false, error: noChangeError, metadata: { code: 'INVALID_ARGS' } } };
     try { Object.assign(permissionRequest.details, await remindersApprovalDetails(executionToolName, params)); }
-    catch (error) { return { kind: 'early', result: { success: false, error: error instanceof Error ? error.message : String(error) } }; }
+    catch (error) {
+      return { kind: 'early', result: remindersAwaitingPermissionResult(executionToolName, error)
+        ?? { success: false, error: error instanceof Error ? error.message : String(error) } };
+    }
   }
   // 邮件草稿/发送没有真实收件人：不弹一张批了也必然失败的卡，直接让模型去问用户要地址。
   const mailRecipientTool = executionToolName === 'mail_draft' || executionToolName === 'mail_send' ? executionToolName : null;

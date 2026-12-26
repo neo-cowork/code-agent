@@ -37,6 +37,17 @@ import {
   validateCompactionSummary,
   type CompactionSummaryValidation,
 } from './compactionSummaryValidator';
+import {
+  auditCompactionGaps,
+  type CompactionGapAuditResult,
+} from './compactionGapAudit';
+import {
+  classifyCompactionOutcome,
+  shouldTripCompactionFailureBreaker,
+  withPairedCompactionLifecycle,
+  type CompactionLifecycleTracker,
+  type CompactionOutcomeKind,
+} from './compactionLifecycle';
 
 const SUMMARY_VERSION = 1;
 const DEFAULT_PRESERVE_RECENT_COUNT = 10;
@@ -65,6 +76,15 @@ export interface CompactionPlanOptions {
   now?: number;
   archivedToolResults?: ToolResultArchiveRef[];
   focusText?: string;
+  /** Caller cancellation signal; aborts are separated from compaction failures. */
+  signal?: AbortSignal;
+  /** Optional tracker ensuring open compaction state is always closed on exit. */
+  lifecycleTracker?: CompactionLifecycleTracker;
+  /** Paired open/close callbacks guaranteed to close once via try/finally. */
+  onCompactionLifecycle?: {
+    onStarted?: (sessionId: string) => void;
+    onClosed?: (sessionId: string, outcome: CompactionOutcomeKind) => void;
+  };
 }
 
 export interface CompactionPlan {
@@ -102,6 +122,12 @@ export interface CompactionServiceResult {
   warnings: string[];
   /** WP2-3 经济学闸账目：净节省 = (originalTokens − summaryTokens) − 调用成本×权重 */
   netSavings?: { netSavedTokens: number; callCostTokens: number };
+  /** True when the compaction was cancelled via AbortSignal / AbortError (not a failure). */
+  aborted?: boolean;
+  /** Classified lifecycle outcome for failure breakers and paired event closure. */
+  outcome?: CompactionOutcomeKind;
+  /** Deterministic post-summary gap audit (dropped paths, error codes, identifiers, constraints). */
+  gapAudit?: CompactionGapAuditResult;
 }
 
 function messageId(message: Message, index: number): string {
@@ -442,7 +468,7 @@ function toSharedManifest(manifest: ContextSurvivorManifest): CompactionSurvivor
       detail: [
         `tool=${archive.toolName}`,
         `reason=${archive.reason}`,
-        `path=${archive.filePath}`,
+        archive.filePath ? `path=${archive.filePath}` : '',
         `bytes=${archive.bytes}`,
         `sha256=${archive.sha256}`,
         archive.sourceMessageId ? `message=${archive.sourceMessageId}` : '',
@@ -603,14 +629,23 @@ function metadataWithSummedUsage(
   return usage !== undefined ? { ...rest, usage } : rest;
 }
 
-export async function summarizeCompactionPlan(plan: CompactionPlan): Promise<{
+export async function summarizeCompactionPlan(
+  plan: CompactionPlan,
+  signal?: AbortSignal,
+): Promise<{
   summary: string;
   validation: CompactionSummaryValidation;
   summaryModel: CompactModelSummaryMetadata;
   warnings: string[];
   /** 摘要调用消耗（prompt 输入 + 摘要输出，含 repair 重试），供经济学闸算净节省 */
   callCostTokens: number;
+  gapAudit: CompactionGapAuditResult;
 }> {
+  if (signal?.aborted) {
+    const abortError = new Error('Compaction aborted');
+    abortError.name = 'AbortError';
+    throw abortError;
+  }
   let activePlan = plan;
   const useSummaryWindow = plan.useSummaryWindow === true;
   // A pre-compact hook, fallback or repair draft re-budgets against the active model's window.
@@ -642,9 +677,13 @@ export async function summarizeCompactionPlan(plan: CompactionPlan): Promise<{
     outputLimit: number = COMPACTION_SUMMARY.MAX_TOKENS,
   ) => {
     if (!useSummaryWindow || !selectedSummaryModel) {
+      if (signal) {
+        return compactModel.compactModelSummarizeWithMetadata(promptText, outputLimit, { signal });
+      }
       return compactModel.compactModelSummarizeWithMetadata(promptText, outputLimit);
     }
     return compactModel.compactModelSummarizeWithMetadata(promptText, outputLimit, {
+      ...(signal ? { signal } : {}),
       buildFallbackPrompt: (fallbackModel) => {
         const fallbackOverhead = computeSummaryPromptOverheadTokens(
           activePlan,
@@ -697,6 +736,11 @@ export async function summarizeCompactionPlan(plan: CompactionPlan): Promise<{
   const warnings = [...validation.warnings];
 
   if (!validation.ok && !retriedOutput) {
+    if (signal?.aborted) {
+      const abortError = new Error('Compaction aborted');
+      abortError.name = 'AbortError';
+      throw abortError;
+    }
     const repairInstruction = buildSummaryRepairInstruction(validation);
     if (useSummaryWindow) {
       const repairOverhead = computeSummaryPromptOverheadTokens(activePlan, summary, repairInstruction);
@@ -730,7 +774,13 @@ export async function summarizeCompactionPlan(plan: CompactionPlan): Promise<{
     warnings.push('Summary admission failed after repair; compaction was rejected.');
   }
 
-  return { summary, validation, summaryModel, warnings, callCostTokens };
+  const gapAudit = auditCompactionGaps({
+    summary,
+    messages: activePlan.compactedMessages,
+    manifest: activePlan.manifest,
+  });
+
+  return { summary, validation, summaryModel, warnings, callCostTokens, gapAudit };
 }
 
 export async function compactMessagesWithSummary(
@@ -752,6 +802,7 @@ export async function compactMessagesWithSummary(
     const beforeTokens = countMessageTokens(options.messages);
     const result: CompactionServiceResult = {
       success: false,
+      outcome: 'skipped',
       reason,
       plan: {
         sessionId: options.sessionId,
@@ -797,6 +848,7 @@ export async function compactMessagesWithSummary(
       );
       const result: CompactionServiceResult = {
         success: false,
+        outcome: 'skipped',
         reason: 'net_savings_below_threshold',
         plan,
         beforeTokens,
@@ -810,152 +862,215 @@ export async function compactMessagesWithSummary(
     }
   }
 
-  const hookResult = await runPreCompactHooks({
-    hookManager: options.hookManager,
+  const buildAbortedResult = (): CompactionServiceResult => {
+    const result: CompactionServiceResult = {
+      success: false,
+      aborted: true,
+      outcome: 'aborted',
+      reason: 'aborted',
+      plan,
+      beforeTokens,
+      afterTokens: beforeTokens,
+      savedTokens: 0,
+      warnings: ['Compaction aborted by caller signal.'],
+    };
+    recordAudit(result, options);
+    return result;
+  };
+
+  if (options.signal?.aborted) {
+    return buildAbortedResult();
+  }
+
+  return withPairedCompactionLifecycle({
     sessionId: options.sessionId,
-    messages: options.messages,
-    tokenCount: beforeTokens,
-    targetTokenCount: countMessageTokens(plan.preservedMessages) + COMPACTION_SUMMARY.MAX_TOKENS,
-    logger,
+    signal: options.signal,
+    tracker: options.lifecycleTracker,
+    onStarted: options.onCompactionLifecycle?.onStarted,
+    onClosed: options.onCompactionLifecycle?.onClosed,
+    run: async ({ signal, setOutcome }) => {
+      try {
+        const hookResult = await runPreCompactHooks({
+          hookManager: options.hookManager,
+          sessionId: options.sessionId,
+          messages: options.messages,
+          tokenCount: beforeTokens,
+          targetTokenCount: countMessageTokens(plan.preservedMessages) + COMPACTION_SUMMARY.MAX_TOKENS,
+          logger,
+        });
+        if (signal?.aborted) {
+          setOutcome('aborted');
+          return buildAbortedResult();
+        }
+        const planWithHooks: CompactionPlan = hookResult.preservedContext
+          ? { ...plan, hookPreservedContext: hookResult.preservedContext }
+          : plan;
+        const summaryResult = await summarizeCompactionPlan(planWithHooks, signal);
+        if (signal?.aborted) {
+          setOutcome('aborted');
+          return buildAbortedResult();
+        }
+        const { summary, validation, summaryModel, gapAudit } = summaryResult;
+        const warnings = [...hookResult.warnings, ...summaryResult.warnings];
+
+        if (!validation.ok) {
+          setOutcome('failed');
+          const result: CompactionServiceResult = {
+            success: false,
+            outcome: 'failed',
+            reason: 'invalid_summary_projection',
+            plan: planWithHooks,
+            summary,
+            beforeTokens,
+            afterTokens: beforeTokens,
+            savedTokens: 0,
+            validation,
+            summaryModel,
+            gapAudit,
+            warnings,
+          };
+          recordAudit(result, options);
+          return result;
+        }
+
+        const compactedAt = options.now ?? Date.now();
+        const firstPreservedTimestamp = planWithHooks.preservedMessages[0]?.timestamp;
+        const summaryMessageTimestamp = typeof firstPreservedTimestamp === 'number'
+          ? Math.min(compactedAt, firstPreservedTimestamp - 1)
+          : compactedAt;
+        const summaryContent = `[Context Handoff] Another language model worked on this task and produced the following summary. Use this to build on the work already done.\n\n${summary}`;
+        const summaryTokens = estimateTokens(summaryContent);
+        const savedTokens = Math.max(0, planWithHooks.originalTokens - summaryTokens);
+        const netSavedTokens = Math.round(
+          (planWithHooks.originalTokens - summaryTokens)
+          - summaryResult.callCostTokens * COMPACTION_ECONOMICS.CALL_COST_WEIGHT,
+        );
+        const netSavings = { netSavedTokens, callCostTokens: summaryResult.callCostTokens };
+
+        if (summaryTokens >= planWithHooks.originalTokens) {
+          setOutcome('skipped');
+          const result: CompactionServiceResult = {
+            success: false,
+            outcome: 'skipped',
+            reason: 'summary_not_smaller',
+            plan: planWithHooks,
+            summary,
+            beforeTokens,
+            afterTokens: beforeTokens,
+            savedTokens: 0,
+            validation,
+            summaryModel,
+            netSavings,
+            gapAudit,
+            warnings,
+          };
+          recordAudit(result, options);
+          return result;
+        }
+
+        // WP2-3 净节省后闸（仅自动触发源）：真实摘要出来后按实际数字复核，
+        // 省的抵不过调用成本×权重 + 阈值 → 不提交（调用费已沉没，但不再打掉 prefix cache）。
+        if (economicsGated && netSavedTokens < COMPACTION_ECONOMICS.MIN_NET_SAVINGS_TOKENS) {
+          logger.info(
+            `[CompactionService] Net-savings gate rejected compaction: ${netSavedTokens} < ${COMPACTION_ECONOMICS.MIN_NET_SAVINGS_TOKENS} tokens (saved=${savedTokens}, callCost=${summaryResult.callCostTokens})`,
+          );
+          setOutcome('skipped');
+          const result: CompactionServiceResult = {
+            success: false,
+            outcome: 'skipped',
+            reason: 'net_savings_below_threshold',
+            plan: planWithHooks,
+            summary,
+            beforeTokens,
+            afterTokens: beforeTokens,
+            savedTokens: 0,
+            validation,
+            summaryModel,
+            netSavings,
+            gapAudit,
+            warnings,
+          };
+          recordAudit(result, options);
+          return result;
+        }
+
+        const block: CompactionBlock = {
+          type: 'compaction',
+          content: summaryContent,
+          timestamp: compactedAt,
+          compactedMessageCount: planWithHooks.compactedMessages.length,
+          compactedTokenCount: savedTokens,
+          source: planWithHooks.source,
+          summaryVersion: SUMMARY_VERSION,
+          anchorMessageId: planWithHooks.anchorMessageId,
+          compactedMessageIds: planWithHooks.manifest.compactedMessageIds,
+          preservedMessageIds: planWithHooks.manifest.preservedMessageIds,
+          survivorManifest: toSharedManifest(planWithHooks.manifest),
+          provider: summaryModel.provider,
+          model: summaryModel.model,
+          warnings,
+        };
+
+        const summaryMessage: Message = {
+          id: `compact-summary-${compactedAt}-0`,
+          role: 'system' as MessageRole,
+          content: summaryContent,
+          timestamp: summaryMessageTimestamp,
+          compaction: block,
+          ...(hasUntrustedMemoryInput(options.messages) ? { metadata: { memoryTainted: true } } : {}),
+        };
+        const newMessages = [summaryMessage, ...planWithHooks.preservedMessages];
+        const afterTokens = countMessageTokens(newMessages);
+        const postHookResult = await runPostCompactHooks({
+          hookManager: options.hookManager,
+          sessionId: options.sessionId,
+          savedTokens: beforeTokens - afterTokens,
+          strategy: planWithHooks.source,
+          logger,
+        });
+        if (postHookResult.warnings.length > 0) {
+          warnings.push(...postHookResult.warnings);
+          block.warnings = warnings;
+        }
+
+        setOutcome('succeeded');
+        const result: CompactionServiceResult = {
+          success: true,
+          outcome: 'succeeded',
+          plan: planWithHooks,
+          summary,
+          summaryMessage,
+          newMessages,
+          block,
+          beforeTokens,
+          afterTokens,
+          savedTokens: beforeTokens - afterTokens,
+          validation,
+          summaryModel,
+          netSavings,
+          gapAudit,
+          warnings,
+        };
+        recordAudit(result, options);
+        // Earlier Read results may have been replaced by the admitted summary, so Read must not
+        // short-circuit on them any more. Only the shown ranges are dropped: the tracker is a
+        // process-wide singleton and its mtime/digest records still guard Edit/Write stale checks
+        // for every session (ai-review 09-06: a global clear() let a stale notebook_edit through).
+        fileReadTracker.forgetShownRanges();
+        return result;
+      } catch (error) {
+        const failureOutcome = classifyCompactionOutcome({ success: false, error, signal });
+        setOutcome(failureOutcome);
+        if (failureOutcome === 'aborted') {
+          return buildAbortedResult();
+        }
+        logger.warn('Compaction failed', {
+          sessionId: options.sessionId,
+          outcome: failureOutcome,
+          tripFailureBreaker: shouldTripCompactionFailureBreaker(failureOutcome),
+        });
+        throw error;
+      }
+    },
   });
-  const planWithHooks: CompactionPlan = hookResult.preservedContext
-    ? { ...plan, hookPreservedContext: hookResult.preservedContext }
-    : plan;
-  const summaryResult = await summarizeCompactionPlan(planWithHooks);
-  const { summary, validation, summaryModel } = summaryResult;
-  const warnings = [...hookResult.warnings, ...summaryResult.warnings];
-
-  if (!validation.ok) {
-    const result: CompactionServiceResult = {
-      success: false,
-      reason: 'invalid_summary_projection',
-      plan: planWithHooks,
-      summary,
-      beforeTokens,
-      afterTokens: beforeTokens,
-      savedTokens: 0,
-      validation,
-      summaryModel,
-      warnings,
-    };
-    recordAudit(result, options);
-    return result;
-  }
-
-  const compactedAt = options.now ?? Date.now();
-  const firstPreservedTimestamp = planWithHooks.preservedMessages[0]?.timestamp;
-  const summaryMessageTimestamp = typeof firstPreservedTimestamp === 'number'
-    ? Math.min(compactedAt, firstPreservedTimestamp - 1)
-    : compactedAt;
-  const summaryContent = `[Context Handoff] Another language model worked on this task and produced the following summary. Use this to build on the work already done.\n\n${summary}`;
-  const summaryTokens = estimateTokens(summaryContent);
-  const savedTokens = Math.max(0, planWithHooks.originalTokens - summaryTokens);
-  const netSavedTokens = Math.round(
-    (planWithHooks.originalTokens - summaryTokens)
-    - summaryResult.callCostTokens * COMPACTION_ECONOMICS.CALL_COST_WEIGHT,
-  );
-  const netSavings = { netSavedTokens, callCostTokens: summaryResult.callCostTokens };
-
-  if (summaryTokens >= planWithHooks.originalTokens) {
-    const result: CompactionServiceResult = {
-      success: false,
-      reason: 'summary_not_smaller',
-      plan: planWithHooks,
-      summary,
-      beforeTokens,
-      afterTokens: beforeTokens,
-      savedTokens: 0,
-      validation,
-      summaryModel,
-      netSavings,
-      warnings,
-    };
-    recordAudit(result, options);
-    return result;
-  }
-
-  // WP2-3 净节省后闸（仅自动触发源）：真实摘要出来后按实际数字复核，
-  // 省的抵不过调用成本×权重 + 阈值 → 不提交（调用费已沉没，但不再打掉 prefix cache）。
-  if (economicsGated && netSavedTokens < COMPACTION_ECONOMICS.MIN_NET_SAVINGS_TOKENS) {
-    logger.info(
-      `[CompactionService] Net-savings gate rejected compaction: ${netSavedTokens} < ${COMPACTION_ECONOMICS.MIN_NET_SAVINGS_TOKENS} tokens (saved=${savedTokens}, callCost=${summaryResult.callCostTokens})`,
-    );
-    const result: CompactionServiceResult = {
-      success: false,
-      reason: 'net_savings_below_threshold',
-      plan: planWithHooks,
-      summary,
-      beforeTokens,
-      afterTokens: beforeTokens,
-      savedTokens: 0,
-      validation,
-      summaryModel,
-      netSavings,
-      warnings,
-    };
-    recordAudit(result, options);
-    return result;
-  }
-
-  const block: CompactionBlock = {
-    type: 'compaction',
-    content: summaryContent,
-    timestamp: compactedAt,
-    compactedMessageCount: planWithHooks.compactedMessages.length,
-    compactedTokenCount: savedTokens,
-    source: planWithHooks.source,
-    summaryVersion: SUMMARY_VERSION,
-    anchorMessageId: planWithHooks.anchorMessageId,
-    compactedMessageIds: planWithHooks.manifest.compactedMessageIds,
-    preservedMessageIds: planWithHooks.manifest.preservedMessageIds,
-    survivorManifest: toSharedManifest(planWithHooks.manifest),
-    provider: summaryModel.provider,
-    model: summaryModel.model,
-    warnings,
-  };
-
-  const summaryMessage: Message = {
-    id: `compact-summary-${compactedAt}-0`,
-    role: 'system' as MessageRole,
-    content: summaryContent,
-    timestamp: summaryMessageTimestamp,
-    compaction: block,
-    ...(hasUntrustedMemoryInput(options.messages) ? { metadata: { memoryTainted: true } } : {}),
-  };
-  const newMessages = [summaryMessage, ...planWithHooks.preservedMessages];
-  const afterTokens = countMessageTokens(newMessages);
-  const postHookResult = await runPostCompactHooks({
-    hookManager: options.hookManager,
-    sessionId: options.sessionId,
-    savedTokens: beforeTokens - afterTokens,
-    strategy: planWithHooks.source,
-    logger,
-  });
-  if (postHookResult.warnings.length > 0) {
-    warnings.push(...postHookResult.warnings);
-    block.warnings = warnings;
-  }
-
-  const result: CompactionServiceResult = {
-    success: true,
-    plan: planWithHooks,
-    summary,
-    summaryMessage,
-    newMessages,
-    block,
-    beforeTokens,
-    afterTokens,
-    savedTokens: beforeTokens - afterTokens,
-    validation,
-    summaryModel,
-    netSavings,
-    warnings,
-  };
-  recordAudit(result, options);
-  // Earlier Read results may have been replaced by the admitted summary, so Read must not
-  // short-circuit on them any more. Only the shown ranges are dropped: the tracker is a
-  // process-wide singleton and its mtime/digest records still guard Edit/Write stale checks
-  // for every session (ai-review 09-06: a global clear() let a stale notebook_edit through).
-  fileReadTracker.forgetShownRanges();
-  return result;
 }

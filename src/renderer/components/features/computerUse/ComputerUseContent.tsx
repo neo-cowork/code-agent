@@ -32,6 +32,7 @@ import {
   buildComputerUseTargets,
   buildRecentComputerUseAction,
   describeComputerUseFailures,
+  explainFailureKind,
   getNativePermissionStatus,
   type ComputerUseFailureExplanation,
 } from '../../../utils/computerUseWorkbench';
@@ -185,7 +186,7 @@ export const ComputerUseContent: React.FC = () => {
           recentEvents: [],
           surface: createUnavailableSurfaceState(copy.webFallback),
           observation: null,
-          desktopProviderError: 'Web 模式没有 native desktop bridge',
+          desktopProviderError: copy.webProviderError,
           observeError: null,
         });
         return;
@@ -639,35 +640,40 @@ export const ComputerUseContent: React.FC = () => {
                     <MousePointerClick className="h-4 w-4 text-badge-info" />
                     <h3 className="text-sm font-medium text-zinc-200">{copy.lastActionTitle}</h3>
                   </div>
-                  {actionSummary?.preview ? (
-                    <div className="space-y-3 p-4">
-                      <div className="rounded-lg border border-zinc-800 bg-zinc-900/70 p-3">
-                        <div className="text-sm text-zinc-100">{actionSummary.preview.summary}</div>
-                        {actionSummary.preview.target && (
-                          <div className="mt-1 truncate text-xs text-zinc-500">{actionSummary.preview.target}</div>
-                        )}
-                        <div className="mt-3 flex flex-wrap gap-1.5">
-                          <StatusPill label={actionSummary.preview.riskLabel} tone={actionSummary.preview.risk === 'read' ? 'ready' : 'warning'} />
-                          <StatusPill label={actionSummary.preview.mode || actionSummary.trace.mode} tone="neutral" />
-                          <StatusPill label={actionSummary.preview.scope} tone="neutral" />
+                  {actionSummary?.preview ? (() => {
+                    const rawMode = actionSummary.preview.mode || actionSummary.trace.mode || '';
+                    const modeLabel = copy.actionModes[rawMode as keyof typeof copy.actionModes]
+                      ?? copy.actionModes.fallback;
+                    const scopeLabel = copy.actionScopes[actionSummary.preview.scope]
+                      ?? actionSummary.preview.scope;
+                    const lastActionFailure = actionSummary.trace.failureKind
+                      ? explainFailureKind(actionSummary.trace.failureKind, copy)
+                      : null;
+                    return (
+                      <div className="space-y-3 p-4">
+                        <div className="rounded-lg border border-zinc-800 bg-zinc-900/70 p-3">
+                          <div className="text-sm text-zinc-100">{actionSummary.preview.summary}</div>
+                          {actionSummary.preview.target && (
+                            <div className="mt-1 truncate text-xs text-zinc-500">{actionSummary.preview.target}</div>
+                          )}
+                          <div className="mt-3 flex flex-wrap gap-1.5">
+                            <StatusPill label={actionSummary.preview.riskLabel} tone={actionSummary.preview.risk === 'read' ? 'ready' : 'warning'} />
+                            <StatusPill label={modeLabel} tone="neutral" />
+                            <StatusPill label={scopeLabel} tone="neutral" />
+                          </div>
                         </div>
+                        {actionSummary.resultSummary && (
+                          <p className="text-xs text-zinc-400">{actionSummary.resultSummary}</p>
+                        )}
+                        {lastActionFailure && (
+                          <div className={`rounded-lg border p-2.5 text-xs ${failureToneClass(lastActionFailure.tone)}`}>
+                            <div className="font-medium">{lastActionFailure.title}</div>
+                            <p className="mt-1 leading-relaxed opacity-85">{lastActionFailure.detail}</p>
+                          </div>
+                        )}
                       </div>
-                      {actionSummary.resultSummary && (
-                        <p className="text-xs text-zinc-400">{actionSummary.resultSummary}</p>
-                      )}
-                      {actionSummary.trace.failureKind && (
-                        <p className="rounded-lg border border-badge-danger/20 bg-badge-danger p-2 text-xs text-badge-danger">
-                          {actionSummary.trace.failureKind}
-                        </p>
-                      )}
-                      {actionSummary.trace.recommendedAction && (
-                        <p className="rounded-lg border border-badge-warning/20 bg-badge-warning p-2 text-xs text-badge-warning">
-                          {actionSummary.trace.recommendedAction}
-                        </p>
-                      )}
-                      <div className="truncate text-[11px] text-zinc-600">trace {actionSummary.trace.id}</div>
-                    </div>
-                  ) : (
+                    );
+                  })() : (
                     <div className="p-4 text-sm text-zinc-500">
                       {copy.lastActionEmpty}
                     </div>

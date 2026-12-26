@@ -1,8 +1,8 @@
 import type { BuildInfo, PersistenceHealth, WebHealthDetail } from '@shared/contract';
 import { SQLITE_FTS, SQLITE_INTEGRITY } from '@shared/constants';
 import { getApiBaseUrl, hasNativeBridge } from '../api/transport';
-
-const FALLBACK_WARNING = '历史持久化不可用，当前只会话内有效。';
+import { getStoreErrorCopy } from '../i18n/storeErrors';
+import { useAppStore } from '../stores/appStore';
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -54,7 +54,12 @@ export function shouldShowPersistenceWarning(health: PersistenceHealth | null | 
 }
 
 export function getPersistenceWarningText(health: PersistenceHealth | null | undefined): string {
-  return health?.message?.trim() || FALLBACK_WARNING;
+  const message = health?.message?.trim();
+  const language = useAppStore.getState().language;
+  if (!message || message === getStoreErrorCopy('zh').persistenceFallbackWarning) {
+    return getStoreErrorCopy(language).persistenceFallbackWarning;
+  }
+  return message;
 }
 
 export interface PersistenceBannerCopy {

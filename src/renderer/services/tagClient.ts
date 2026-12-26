@@ -23,6 +23,8 @@ import type {
 import { NEO_TAG_IPC_DOMAIN } from '@shared/contract/tag';
 import { IPC_CHANNELS } from '@shared/ipc';
 import ipcService, { DomainInvokeError } from './ipcService';
+import { getStoreErrorCopy } from '../i18n/storeErrors';
+import { useAppStore } from '../stores/appStore';
 
 export class NeoTagIpcUnavailableError extends Error {
   constructor(message = 'Neo Tag IPC is not available') {
@@ -72,7 +74,7 @@ function toDetail(result: NeoWorkCardWithCurrentRevision): NeoWorkCardDetail {
 function toCreateDraftInput(input: CreateNeoWorkCardDraftRequest): CreateNeoWorkCardDraftInput {
   const projectId = input.projectId?.trim();
   if (!projectId) {
-    throw new Error('当前会话还没有绑定项目，先在项目会话里使用 @neo。');
+    throw new Error(getStoreErrorCopy(useAppStore.getState().language).tagNoProjectBound);
   }
   return {
     projectId,

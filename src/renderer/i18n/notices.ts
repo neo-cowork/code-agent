@@ -97,6 +97,13 @@ export const noticesZh = {
       agentRouted: '已交给「{agentName}」处理',
       historicalImagesOmitted: { one: '为控制模型请求大小，本轮已省略 {count} 张较早图片；聊天记录中的原图仍保留', other: '为控制模型请求大小，本轮已省略 {count} 张较早图片；聊天记录中的原图仍保留' },
       interactionResponseExpired: '{kind}已经按规则处理，这次迟到的应答未生效。',
+      expiredDecisionKinds: {
+        mcp_elicitation: 'MCP 输入请求',
+        mcp_oauth_consent: 'MCP OAuth 授权请求',
+        confirm_action: '确认操作',
+        workflow_launch_approval: '工作流启动确认',
+        user_question: '用户问题',
+      },
     },
     contextCompression: {
       'compaction-succeeded': '上下文整理已完成，已释放部分上下文空间。',
@@ -202,6 +209,13 @@ export const noticesEn: typeof noticesZh = {
       agentRouted: 'Handed this to "{agentName}"',
       historicalImagesOmitted: { one: '{count} older image was omitted from this model request; the originals remain in chat history', other: '{count} older images were omitted from this model request; the originals remain in chat history' },
       interactionResponseExpired: 'This {kind} was already resolved by policy; the late response did not take effect.',
+      expiredDecisionKinds: {
+        mcp_elicitation: 'MCP input request',
+        mcp_oauth_consent: 'MCP OAuth authorization request',
+        confirm_action: 'confirmation request',
+        workflow_launch_approval: 'workflow launch confirmation',
+        user_question: 'question prompt',
+      },
     },
     contextCompression: {
       'compaction-succeeded': 'Context cleanup completed and released context space.',

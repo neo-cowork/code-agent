@@ -20,7 +20,8 @@ import {
 } from '../runtime/workspaceAuthority';
 import type { WorkspaceScope } from '../../shared/contract/project';
 import type { ToolDefinition, ToolReplaySafety, ToolResult } from '../../shared/contract';
-import { getRunInterruptCause, isCalendarEnvBlock } from '../../shared/contract/durableRun';
+import { getRunInterruptCause, isCalendarEnvBlock, type RunEnvelope } from '../../shared/contract/durableRun';
+import { attendedRefusalMetadata, hasFreshNativeRefusal } from '../permissions/envAssist/nativeToolPermission';
 import { classifyCalendarReplayFailure } from './envBlockedContinuation';
 import type { ToolExecutionResult } from '../tools/types';
 import { getToolDefinitionWithCloudMeta } from '../tools/dispatch/toolDefinitions';
@@ -53,6 +54,14 @@ const MAIL_PERMISSION_REFUSED_NOT_RUN =
 const HELPER_PERMISSION_REFUSED_NOT_RUN = (target: HelperEnvBlockerTarget) =>
   `not run: ${target === 'helperScreen' ? 'Screen Recording' : 'Accessibility'} permission for the computer-control helper was missing when this call was made, so nothing ran. `
   + 'Once the permission is effective, call this tool again once with the same arguments.';
+const NATIVE_PERMISSION_SKIPPED_NOT_RUN = 'This step was not run because the user declined system access. Finish what you can and tell the user which part was skipped. Do not ask for access again in this task. The card offers Open System Settings for later.';
+
+function skippedNativePermission(run: RunEnvelope, toolCallId: string): boolean {
+  const note = run.envBlocked;
+  return note?.toolCallId === toolCallId && (note.class === 'perm_calendars' || note.class === 'perm_automation')
+    && hasFreshNativeRefusal(run.runId, note.target);
+}
+
 /** Model-visible text for a skipped login call (S7): honest "not run", no user copy. */
 const LOGIN_SKIPPED_NOT_RUN = (target: string) =>
   `skipped: The user chose to skip signing in to ${target} for now, so this call did not run. `
@@ -514,7 +523,8 @@ export function createApplicationNativeRecoveryPorts(
         const messages = await sessions.getMessages(input.plan.envelope.sessionId, MODEL_RECOVERY_MESSAGE_LIMIT);
         const persisted = persistedToolCall(messages, input.descriptor.logicalOperationId);
         const toolName = persisted?.toolCall.name ?? input.descriptor.model;
-        if (persisted && isSkippedLoginToolCall(input.plan.envelope.runId, persisted.toolCall.id)) {
+        if (persisted && (isSkippedLoginToolCall(input.plan.envelope.runId, persisted.toolCall.id)
+          || skippedNativePermission(input.plan.envelope, persisted.toolCall.id))) {
           return { stored: 'forbidden', current: 'forbidden' };
         }
         const envNote = input.plan.envelope.envBlocked;
@@ -627,7 +637,9 @@ export function createApplicationNativeRecoveryPorts(
           && parkedHere.class === 'runtime_missing' && parkedHere.target === 'libreoffice';
         const loginBlocked = parkedHere?.class === 'login_expired';
         const loginSkipped = loginBlocked && consumeSkippedLoginToolCall(input.plan.envelope.runId, persisted.toolCall.id);
-        const errorText = refusedMail ? MAIL_PERMISSION_REFUSED_NOT_RUN
+        const declined = skippedNativePermission(input.plan.envelope, persisted.toolCall.id);
+        const errorText = declined ? NATIVE_PERMISSION_SKIPPED_NOT_RUN
+          : refusedMail ? MAIL_PERMISSION_REFUSED_NOT_RUN
           : refusedHelper ? HELPER_PERMISSION_REFUSED_NOT_RUN(parkedHere.target)
           : runtimeReady ? RUNTIME_READY_NOT_RUN
           : loginSkipped ? LOGIN_SKIPPED_NOT_RUN(parkedHere.target)
@@ -639,6 +651,7 @@ export function createApplicationNativeRecoveryPorts(
           // 存储型自动操作来自账本，必然有 begin 事件 → 恒为 OUTCOME_UNKNOWN 档
           error: errorText,
           duration: 0,
+          ...(declined && parkedHere?.attended ? { metadata: attendedRefusalMetadata(parkedHere.target) } : {}),
         };
         const message = buildRecoveredToolMessage({
           assistantMessage: persisted.assistantMessage,

@@ -1,3 +1,4 @@
+import { NEW_CONVERSATION_PLACEHOLDER } from '@shared/i18n/storedLabels';
 import type { AppSettings, Session, Message, TodoItem } from '@shared/contract';
 import type { AgentEngineSessionMetadata } from '@shared/contract/agentEngine';
 import { normalizeAgentEngineSession } from '@shared/contract/agentEngine';
@@ -89,7 +90,7 @@ function normalizeSession(session: Session & {
 }): SessionCreateMeta {
   return {
     ...session,
-    title: session.title || '未命名会话',
+    title: session.title || languages[useAppStore.getState().language].sidebar.unnamedSessionTitle,
     type: session.type || 'chat',
     engine: normalizeAgentEngineSession(session.engine),
     memoryMode: session.memoryMode || 'auto',
@@ -213,7 +214,9 @@ export async function executeCreateSession(
     const onboardingDefaultEnginePromise = !options?.engine
       ? readOnboardingDefaultEngine(newSessionWorkingDirectory).catch(() => null)
       : Promise.resolve(null);
-    const nextTitle = title?.trim() || '新对话';
+    const requestedTitle = title?.trim();
+    const nextTitle = !requestedTitle || requestedTitle === languages.en.sidebar.newSessionTitle
+      ? NEW_CONVERSATION_PLACEHOLDER : requestedTitle;
     const wantsIsolatedWorktree = options?.executionMode === 'worktree';
     if (!wantsIsolatedWorktree && getSessionTitlePlaceholder(nextTitle, useAppStore.getState().language) !== null) {
       useAppshotsStore.getState().clear();

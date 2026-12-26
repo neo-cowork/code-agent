@@ -862,7 +862,7 @@ type DeliverableRepairLogItem = {
 };
 
 export type DeliverableCloseGateResult =
-  | { action: 'pass'; content: string; exhaustedContentFindings?: DeliverableMissing[]; otherMissing?: DeliverableMissing[] }
+  | { action: 'pass'; content: string; replaced?: true; exhaustedContentFindings?: DeliverableMissing[]; otherMissing?: DeliverableMissing[] }
   | {
     action: 'repair';
     kind: 'disk' | 'visual';
@@ -958,6 +958,7 @@ export async function applyDeliverableCloseGates(input: {
   return {
     action: 'pass',
     content: visual.content,
+    ...(disk.replaced ? { replaced: true as const } : {}),
     ...(exhausted?.length ? { exhaustedContentFindings: exhausted } : {}),
     ...(otherMissing?.length ? { otherMissing } : {}),
   };

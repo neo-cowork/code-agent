@@ -153,6 +153,22 @@ describe('MimoCliAdapter.run', () => {
     await fs.rm(tempDir, { recursive: true, force: true });
   });
 
+  it('persists the user text but passes the enriched workspace prompt to the engine', async () => {
+    mocks.spawn.mockImplementation(() => createMockChild([
+      JSON.stringify({ type: 'result', result: 'report read' }),
+    ], 0));
+    const displayPrompt = 'Read the report';
+    const prompt = `Files were copied here; use these copies.\n\n${displayPrompt}`;
+    await new MimoCliAdapter().run({ sessionId: 'session-1', prompt, displayPrompt, cwd: workspaceRoot, workspaceRoot });
+
+    expect(mocks.addMessageToSession).toHaveBeenCalledWith('session-1', expect.objectContaining({
+      role: 'user', content: displayPrompt,
+    }));
+    expect(mocks.spawn).toHaveBeenCalledWith(
+      expect.any(String), ['run', prompt, '--format', 'json'], expect.any(Object),
+    );
+  });
+
   it('runs MiMo via positional prompt arg, parses JSONL, and strips sensitive keys from child env + ledger', async () => {
     process.env.OPENAI_API_KEY = 'openai-secret-value';
     process.env.ANTHROPIC_API_KEY = 'anthropic-secret-value';

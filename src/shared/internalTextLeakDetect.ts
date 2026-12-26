@@ -49,8 +49,11 @@ const INTERNAL_TOOL_NAMES_SORTED = [...leakPatterns.internalToolNames].sort(
   (a, b) => b.length - a.length,
 );
 
+const INTERNAL_TOOL_NAME = `(?:${INTERNAL_TOOL_NAMES_SORTED.join('|')})`;
+
+// Alternatives joined by a slash (`ReadDocument/read_pdf`) are one match; a name inside a path is not.
 export const INTERNAL_TOOL_GLOBAL_RE = new RegExp(
-  `${leakPatterns.internalToolPrefix}|(?<![A-Za-z0-9_/-])(?:${INTERNAL_TOOL_NAMES_SORTED.join('|')})(?![A-Za-z0-9_/-])`,
+  `${leakPatterns.internalToolPrefix}|(?<![A-Za-z0-9_/-])${INTERNAL_TOOL_NAME}(?:/${INTERNAL_TOOL_NAME})*(?![A-Za-z0-9_/-])`,
   'g',
 );
 

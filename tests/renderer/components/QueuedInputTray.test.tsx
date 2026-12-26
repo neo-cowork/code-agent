@@ -16,21 +16,26 @@ vi.mock('../../../src/renderer/services/ipcService', () => ({
   },
 }));
 
+const i18nState = vi.hoisted(() => ({
+  waitingInputTray: {
+    title: '排队中 · {count}',
+    collapse: '收起',
+    expand: '展开',
+    edit: '编辑',
+    retract: '撤回',
+    redirectNow: '立即改道',
+    failed: '没发出去',
+    retry: '重试',
+    delete: '删除',
+    editing: '编辑中',
+    attachmentPreviewMore: '{name}（另有 {count} 个文件）',
+  },
+}));
+
 vi.mock('../../../src/renderer/hooks/useI18n', () => ({
   useI18n: () => ({
     t: {
-      waitingInputTray: {
-        title: '排队中 · {count}',
-        collapse: '收起',
-        expand: '展开',
-        edit: '编辑',
-        retract: '撤回',
-        redirectNow: '立即改道',
-        failed: '没发出去',
-        retry: '重试',
-        delete: '删除',
-        editing: '编辑中',
-      },
+      waitingInputTray: i18nState.waitingInputTray,
     },
   }),
 }));
@@ -322,5 +327,38 @@ describe('QueuedInputTray', () => {
       await screen.findByTestId('queued-input-row-delegated');
       const redirect = screen.getAllByRole('button', { name: '立即改道' })[0];
       expect(redirect).toBeTruthy();
+    });
+
+    it('仅附件无文字的排队行显示首个附件名，多个附件追加剩余计数（中英文）', async () => {
+      const fileOne = {
+        id: 'f-1', type: 'file' as const, category: 'text' as const,
+        name: '/workspace/会议纪要.md', size: 120, mimeType: 'text/markdown',
+      };
+      const fileTwo = {
+        id: 'f-2', type: 'file' as const, category: 'text' as const,
+        name: '项目周报.md', size: 240, mimeType: 'text/markdown',
+      };
+      items = [
+        input('one-file', { envelope: { content: '', attachments: [fileOne] } }),
+        input('two-files', { position: 1, envelope: { content: '   ', attachments: [fileOne, fileTwo] } }),
+        input('with-text', { position: 2, envelope: { content: '比对这两份文件', attachments: [fileOne, fileTwo] } }),
+      ];
+
+      const view = render(<QueuedInputTray sessionId="session-1" revision={0} editingId={null} onEdit={vi.fn()} />);
+      expect((await screen.findByTestId('queued-input-row-one-file')).textContent).toContain('会议纪要.md');
+      expect(screen.getByTestId('queued-input-row-one-file').textContent).not.toContain('/workspace/');
+      expect(screen.getByTestId('queued-input-row-two-files').textContent).toContain('会议纪要.md（另有 1 个文件）');
+      expect(screen.getByTestId('queued-input-row-with-text').textContent).toContain('比对这两份文件');
+
+      const prevMore = i18nState.waitingInputTray.attachmentPreviewMore;
+      i18nState.waitingInputTray.attachmentPreviewMore = '{name} (+{count} more)';
+      try {
+        view.rerender(<QueuedInputTray sessionId="session-1" revision={1} editingId={null} onEdit={vi.fn()} />);
+        await waitFor(() => {
+          expect(screen.getByTestId('queued-input-row-two-files').textContent).toContain('会议纪要.md (+1 more)');
+        });
+      } finally {
+        i18nState.waitingInputTray.attachmentPreviewMore = prevMore;
+      }
     });
 });

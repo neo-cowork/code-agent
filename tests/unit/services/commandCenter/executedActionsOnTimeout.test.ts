@@ -10,12 +10,13 @@ import { HostReasonCode } from '../../../../src/shared/contract/permission';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
 import type { SessionManager } from '../../../../src/host/services/infra/sessionManager';
 import { ExecutedTaskActionsTracker } from '../../../../src/host/services/commandCenter/executedTaskActions';
+import { sensitiveStepHandbackResolution } from '../../../../src/host/permissions/cuaSensitiveStep';
 
 const h = vi.hoisted(() => ({
   manager: undefined as unknown,
   db: undefined as unknown as Database.Database,
   repository: undefined as unknown as SessionRepository,
-  scenario: 'return_then_timeout' as 'return_then_timeout' | 'denied_press_key' | 'type_then_denied_return',
+  scenario: 'return_then_timeout' as 'return_then_timeout' | 'denied_press_key' | 'type_then_denied_return' | 'handed_back_then_timeout',
   locale: 'zh' as 'zh' | 'en',
 }));
 
@@ -78,6 +79,20 @@ vi.mock('../../../../src/host/agent/agentOrchestrator', () => ({
         });
         throw new Error('Model first-byte timeout');
       }
+      if (h.scenario === 'handed_back_then_timeout') {
+        await this.options.onEvent({
+          type: 'tool_call_start',
+          data: { id: 'c-handed-back', name: 'mcp__cua-driver__type_text', arguments: { text: 'DO-NOT-LEAK-PASSWORD' } },
+        });
+        await this.options.onEvent({
+          type: 'tool_call_end',
+          data: {
+            toolCallId: 'c-handed-back', success: true, output: 'SENSITIVE_STEP_SKIPPED_BY_USER',
+            metadata: { ...sensitiveStepHandbackResolution({ kind: 'password' }, 'skipped').metadata, executionStarted: false },
+          },
+        });
+        throw new Error('Model first-byte timeout');
+      }
       if (h.scenario === 'type_then_denied_return') {
         await this.options.onEvent({
           type: 'tool_call_start',
@@ -123,6 +138,8 @@ import { SessionCommandCenter, type SessionCommandTask } from '../../../../src/h
 import { createForegroundWake } from '../../../../src/host/services/commandCenter/foregroundWake';
 vi.mock('../../../../src/host/services/commandCenter/sessionTaskResultLocale', () => ({ resolveSessionTaskResultLocale: () => h.locale }));
 
+interface WakeOptions { allowedToolNames: string[]; turnSystemContext: string[] }
+
 describe('ExecutedTaskActionsTracker', () => {
   it('captures mutating desktop and browser actions without leaking secrets or bare printable keys', () => {
     const tracker = new ExecutedTaskActionsTracker();
@@ -160,6 +177,23 @@ describe('ExecutedTaskActionsTracker', () => {
     expect(note).not.toMatch(/\bp\b/);
   });
 
+  it('never labels a key press that types a character, even with Shift or Option held', () => {
+    const tracker = new ExecutedTaskActionsTracker();
+    const calls: Array<[string, Record<string, unknown>]> = [
+      ['mcp__cua-driver__press_key', { key: 'p', modifiers: ['shift'] }],
+      ['mcp__cua-driver__press_key', { key: '7', modifiers: ['option', 'shift'] }],
+      ['mcp__cua-driver__hotkey', { keys: ['shift', 'q'] }],
+      ['mcp__cua-driver__press_key', { key: 'v', modifiers: ['cmd', 'shift'] }],
+      ['mcp__cua-driver__press_key', { key: 'tab', modifiers: ['shift'] }],
+    ];
+    calls.forEach(([name, args], i) => {
+      tracker.recordStart('typed', `c${i}`, name, args);
+      tracker.recordEnd('typed', `c${i}`, true);
+    });
+    expect(tracker.sentActions('typed', 'en')?.labels)
+      .toEqual(['key press', 'hotkey', 'pressed Cmd+Shift+V', 'pressed Shift+Tab']);
+  });
+
   it('caps formatted actions and formats bilingual notes', () => {
     for (const [locale, tail] of [['zh', '另有 2 步'], ['en', '2 more steps']] as const) {
       const tracker = new ExecutedTaskActionsTracker();
@@ -172,6 +206,28 @@ describe('ExecutedTaskActionsTracker', () => {
       expect(task.executedActions?.at(-1)).toBe(tail);
       expect(note).toContain(tail);
     }
+  });
+
+  it('asks for a check only when a click, key press or typing went through', () => {
+    const tracker = new ExecutedTaskActionsTracker();
+    const settle = (id: string, name: string, args: Record<string, unknown>) => {
+      tracker.recordStart(id, 'c', name, args);
+      tracker.recordEnd(id, 'c', true);
+      const sent = tracker.sentActions(id, 'en');
+      return { sent, note: tracker.applyOnSettle({ id }, 'failed', 'timeout', undefined, 'en') };
+    };
+    const scrolled = settle('scroll', 'mcp__cua-driver__scroll', { direction: 'down' });
+    expect(scrolled.sent).toBeUndefined();
+    expect(scrolled.note).not.toContain('check the target window or page first');
+    const batch = (id: string, ...actions: string[]) => settle(id, 'computer_use', {
+      action: 'computer_batch', actions: actions.map((action) => ({ action })),
+    });
+    expect(batch('batch-scroll', 'scroll', 'move').sent).toBeUndefined();
+    expect(batch('batch-empty').sent).toBeUndefined();
+    expect(batch('batch-click', 'move', 'click').sent?.labels).toEqual(['desktop action batch']);
+    const clicked = settle('click', 'computer_use', { action: 'smart_click', text: 'Pay now' });
+    expect(clicked.sent).toEqual({ labels: ['click'], locale: 'en' });
+    expect(clicked.note).toContain('check the target window or page first');
   });
 });
 
@@ -226,8 +282,15 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
     expect(task.resultText).not.toContain('DO-NOT-LEAK-PASSWORD');
     expect(task.resultText).not.toContain('secret-token');
     expect(task.resultDisplayText).toBe('Model first-byte timeout');
+    // What the user reads: check the window first, and only then an offer to continue.
+    const note = task.stopped?.content ?? '';
+    expect(note).toContain('停下前已经执行了：点击、输入文本、按下 Return 键，结果还没有确认。');
+    expect(note.indexOf('请先看一下目标窗口或页面')).toBeGreaterThan(-1);
+    expect(note.indexOf('回复「继续」')).toBeGreaterThan(note.indexOf('请先看一下目标窗口或页面'));
+    expect(note).not.toContain('让它重试');
 
     const prompts: string[] = [];
+    const wakeOptions: WakeOptions[] = [];
     const wake = createForegroundWake({
       getTaskManager: () => ({
         getSessionState: () => ({ status: 'idle' }),
@@ -236,7 +299,7 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
         getOrCreateCurrentOrchestrator: () => ({
           isProcessing: () => false,
           getMessages: () => [],
-          sendMessage: async (prompt: string) => { prompts.push(prompt); },
+          sendMessage: async (prompt: string, _attachments: unknown, options: WakeOptions) => { prompts.push(prompt); wakeOptions.push(options); },
         }),
         setSessionContext: () => undefined,
         deliverForegroundReply: async () => undefined,
@@ -262,6 +325,33 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
     expect(prompts[0]).toContain('不要将这些已执行的操作说成未执行');
     expect(prompts[0]).toContain('不证明业务提交已发送或已成功');
     expect(prompts[0]).not.toContain('未按回车或未提交');
+    // What the main chat is told to say, in the same order.
+    const ask = prompts[0].indexOf('请用户先查看目标窗口或页面');
+    expect(prompts[0]).toContain('这些操作已经发出、结果还没有确认');
+    expect(ask).toBeGreaterThan(-1);
+    expect(prompts[0].indexOf('才可以提出继续')).toBeGreaterThan(ask);
+    // wake_noop hides the whole turn, so this report must not be able to end with it.
+    expect(wakeOptions[0].allowedToolNames).toContain('task_status');
+    expect(wakeOptions[0].allowedToolNames).not.toContain('wake_noop');
+    expect(wakeOptions[0].turnSystemContext.join('\n')).not.toContain('wake_noop');
+    // Nothing sent: the parent may still decide there is nothing worth saying.
+    await wake({ ...task, id: 'nothing-sent', executedActions: undefined, sentActions: undefined }, 'failed');
+    expect(wakeOptions[1].allowedToolNames).toContain('wake_noop');
+    expect(wakeOptions[1].turnSystemContext.join('\n')).toContain('只调用 wake_noop');
+  });
+
+  it('does not claim typing was sent when the step was handed back to the user', async () => {
+    h.scenario = 'handed_back_then_timeout';
+    center.spawn({
+      sessionId: 'session-cua-timeout', title: '登录提交', shortName: '登录提交', laneKey: 'desktop',
+      submissionKey: 'fb-6022-handed-back', prompt: '在登录窗口输入密码并按回车',
+      workspaceScope: createWorkspaceScope('project-cua', [{ sourceId: 'root', path: '/tmp/cua-project', role: 'primary', access: 'read_write' }]),
+    });
+    await vi.waitFor(() => expect(woke).toHaveLength(1));
+    expect(woke[0].status).toBe('failed');
+    expect(woke[0].sentActions).toBeUndefined();
+    expect(woke[0].executedActions).toBeUndefined();
+    expect(woke[0].stopped?.content).toContain('你可以回复「继续」让它重试');
   });
 
   it('does not record a denied press_key that never executed', async () => {
@@ -280,6 +370,9 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
     });
     expect(woke[0].executedActions).toBeUndefined();
     expect(woke[0].resultText).not.toContain('停下前已执行的操作');
+    expect(woke[0].resultText).not.toContain('请用户先查看目标窗口或页面');
+    expect(woke[0].stopped?.content)
+      .toBe('后台任务中途停止了：运行时间太长，被自动停止了。你可以回复「继续」让它重试，已经看过的内容不会丢。');
   });
 
   it('allows reporting an unsent submission when click and type succeeded but Return was denied', async () => {
@@ -304,6 +397,7 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
     expect(task.resultText).not.toContain('DO-NOT-LEAK-PASSWORD');
 
     const prompts: string[] = [];
+    const wakeOptions: WakeOptions[] = [];
     const wake = createForegroundWake({
       getTaskManager: () => ({
         getSessionState: () => ({ status: 'idle' }),
@@ -312,7 +406,7 @@ describe('FB-6022 executed actions survive first-byte timeout', () => {
         getOrCreateCurrentOrchestrator: () => ({
           isProcessing: () => false,
           getMessages: () => [],
-          sendMessage: async (prompt: string) => { prompts.push(prompt); },
+          sendMessage: async (prompt: string, _attachments: unknown, options: WakeOptions) => { prompts.push(prompt); wakeOptions.push(options); },
         }),
         setSessionContext: () => undefined,
         deliverForegroundReply: async () => undefined,

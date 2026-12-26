@@ -62,6 +62,26 @@ export async function withRoleWakeAutomation(input: {
   };
   try {
     const result = await run();
+    if (result.status === 'interrupted' || result.status === 'cancelled') {
+      const interrupted = result.status === 'interrupted';
+      const finishedAt = Date.now();
+      await recordEvent({
+        automationId,
+        event: interrupted ? 'failed' : 'cancelled',
+        status: interrupted ? 'failed' : 'cancelled',
+        recordStatus: interrupted ? 'failed' : 'cancelled',
+        resultSessionId: input.sessionId,
+        eventId: `${automationId}:${result.status}`,
+        lastRunAt: finishedAt,
+        skipSourceSessionMessage: true,
+        configPatch: {
+          ownerProcess: undefined, wakeRecovery: undefined,
+          ...(interrupted ? { interruptedByRestart: true } : {}),
+          ...handoff,
+        },
+      });
+      return result;
+    }
     const silent = result.decision === 'silence';
     const goalFailed = result.advanceGoalStatus === 'aborted';
     // 「建议」要等用户拍板：落 pending_review 并带 config.pendingReview，进待审收件箱；advance/report 不进。

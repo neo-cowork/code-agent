@@ -68,6 +68,22 @@ describe('formatDateTime (detail time, language-aware)', () => {
       updatedAt: 0,
     };
     expect(formatScheduleSummary(job, 'zh')).toBe('一次性 · 2026/11/09 04:00');
-    expect(formatScheduleSummary(job, 'en')).toMatch(/^一次性 · (?:2026\/11\/09|11\/9\/2026,)\s0?4:00(?::00\b.*)?$/);
+    expect(formatScheduleSummary(job, 'en')).toBe('One-time · 2026/11/09 04:00');
+  });
+
+  it('formatScheduleSummary 不支持的周间隔分支随语言切换', () => {
+    const job = {
+      id: 'job-weeks',
+      runsOn: 'local',
+      name: 'Weekly interval job',
+      scheduleType: 'every',
+      schedule: { type: 'every', interval: 2, unit: 'weeks' },
+      action: { type: 'shell', command: 'echo ok' },
+      enabled: true,
+      createdAt: 0,
+      updatedAt: 0,
+    } as unknown as CronJobDefinition;
+    expect(formatScheduleSummary(job, 'zh')).toBe('不支持的周间隔 · 2 weeks');
+    expect(formatScheduleSummary(job, 'en')).toBe('Unsupported weekly interval · 2 weeks');
   });
 });

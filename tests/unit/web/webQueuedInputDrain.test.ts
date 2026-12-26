@@ -20,6 +20,8 @@ import {
   releaseThenTriggerWebQueuedInputDrain,
   type WebQueuedInputDrain,
 } from '../../../src/web/routes/webQueuedInputDrain';
+import { buildQueuedAgentRunBody } from '../../../src/web/routes/agent';
+import type { AgentRunBody } from '../../../src/web/routes/agentBodySchemas';
 
 function createSchema(db: BetterSqlite3.Database): void {
   db.exec(`
@@ -736,6 +738,93 @@ describe('web queued input drain · 委托钩子（ADR-072 K1C）', () => {
 
     drain.runStartupSweep();
     expect(calls).toContain('projectTerminal:*');
+  });
+
+  it('drains edited queued records with exact updated attachment lists (subset, empty, files-only) through buildQueuedAgentRunBody', async () => {
+    const repository = createRepository();
+    const sessionId = 'session-edited-attachments';
+    const weeklyReport = {
+      id: 'att-weekly',
+      type: 'file' as const,
+      category: 'text' as const,
+      name: '项目周报.md',
+      size: 128,
+      mimeType: 'text/markdown',
+      path: '/workspace/项目周报.md',
+      data: '# 项目周报',
+    };
+    const meetingNotes = {
+      id: 'att-meeting',
+      type: 'file' as const,
+      category: 'text' as const,
+      name: '会议纪要.md',
+      size: 256,
+      mimeType: 'text/markdown',
+      path: '/workspace/会议纪要.md',
+      data: '# 会议纪要',
+    };
+    const runBodies: AgentRunBody[] = [];
+    let busy = true;
+    const drain = createDrain({
+      repository,
+      hasActiveRun: () => busy,
+      runEnvelope: async (envelope) => {
+        busy = true;
+        runBodies.push(buildQueuedAgentRunBody(envelope));
+      },
+    });
+
+    // 1. Remove one file: [weeklyReport, meetingNotes] -> [weeklyReport]
+    repository.enqueue({
+      id: 'q-remove-one',
+      sessionId,
+      envelope: { content: 'Compare files', sessionId, clientMessageId: 'q-remove-one', attachments: [weeklyReport, meetingNotes] },
+      now: 1,
+    });
+    const r1 = JSON.parse(repository.getById('q-remove-one')!.envelopeJson) as ConversationEnvelope;
+    repository.updateEnvelope('q-remove-one', JSON.stringify({ ...r1, attachments: [weeklyReport] }));
+
+    // 2. Remove all files: [weeklyReport, meetingNotes] -> []
+    repository.enqueue({
+      id: 'q-remove-all',
+      sessionId,
+      envelope: { content: 'Text only now', sessionId, clientMessageId: 'q-remove-all', attachments: [weeklyReport, meetingNotes] },
+      now: 2,
+    });
+    const r2 = JSON.parse(repository.getById('q-remove-all')!.envelopeJson) as ConversationEnvelope;
+    repository.updateEnvelope('q-remove-all', JSON.stringify({ ...r2, attachments: [] }));
+
+    // 3. Files-only message: add second file with empty text
+    repository.enqueue({
+      id: 'q-files-only',
+      sessionId,
+      envelope: { content: '', sessionId, clientMessageId: 'q-files-only', attachments: [meetingNotes] },
+      now: 3,
+    });
+    const r3 = JSON.parse(repository.getById('q-files-only')!.envelopeJson) as ConversationEnvelope;
+    repository.updateEnvelope('q-files-only', JSON.stringify({ ...r3, content: '', attachments: [meetingNotes, weeklyReport] }));
+
+    for (const id of ['q-remove-one', 'q-remove-all', 'q-files-only']) {
+      await releaseThenTriggerWebQueuedInputDrain({
+        sessionId,
+        release: async () => { busy = false; },
+        triggerDrain: drain.handleReleasedSession,
+      });
+      await vi.waitFor(() => expect(repository.getById(id)?.status).toBe('consumed'));
+    }
+
+    expect(runBodies).toHaveLength(3);
+    expect(runBodies[0].prompt).toBe('Compare files');
+    expect(runBodies[0].attachments?.map(a => ({ id: a.id, name: a.name }))).toEqual([
+      { id: 'att-weekly', name: '项目周报.md' },
+    ]);
+    expect(runBodies[1].prompt).toBe('Text only now');
+    expect(runBodies[1].attachments).toEqual([]);
+    expect(runBodies[2].prompt).toBe('');
+    expect(runBodies[2].attachments?.map(a => ({ id: a.id, name: a.name }))).toEqual([
+      { id: 'att-meeting', name: '会议纪要.md' },
+      { id: 'att-weekly', name: '项目周报.md' },
+    ]);
   });
 });
 });

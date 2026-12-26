@@ -5,14 +5,15 @@ export const toolResultArchiveSchema: ToolSchema = {
   name: 'read_tool_result_archive',
   description:
     'Reads a previously archived large tool result by artifact_id. Use this when a tool result notice includes archive=... ' +
-    'and you need the original output instead of the truncated context copy. Supports offset and limit for line pagination.',
+    'or a program outcome includes artifactId and you need the original output instead of the truncated preview. ' +
+    'Supports line pagination (offset/limit) and lossless character chunk pagination (chunk_offset/chunk_size) for long single-line JSON or wide fields.',
   outputSchema: { type: 'string' },
   inputSchema: {
     type: 'object',
     properties: {
       artifact_id: {
         type: 'string',
-        description: 'Archive artifact id from a tool result spill notice, for example tool_result:session:Bash:call:hash.',
+        description: 'Archive artifact id from a tool result spill notice or program outcome.',
       },
       offset: {
         type: 'number',
@@ -21,6 +22,14 @@ export const toolResultArchiveSchema: ToolSchema = {
       limit: {
         type: 'number',
         description: 'Maximum number of lines to read. Default: 2000, maximum: 5000.',
+      },
+      chunk_offset: {
+        type: 'number',
+        description: '0-indexed character offset for lossless chunk reading without line truncation (ideal for single-line JSON or long fields).',
+      },
+      chunk_size: {
+        type: 'number',
+        description: 'Maximum characters to return in chunk mode. Default: 8192, maximum: 16384.',
       },
     },
     required: ['artifact_id'],

@@ -59,6 +59,18 @@ it('preserves tags outside the summary prefix', () => {
   expect(formatRoleHistoryLine('[advance] Done', copy)).toBe('Advanced Done');
 });
 
+it.each([
+  ['2026-11-13 刚创建，还没开始工作', '2026-11-13 Created, no work yet'],
+  ['2026-11-13 主动巡检', '2026-11-13 Proactive check'],
+  ['- 2026-11-13 | 主动巡检(cadence) | [report] Verified', '- 2026-11-13 | Scheduled check-in | Reported Verified'],
+  ['- 2026-11-13 | 主动巡检(event) | 刚创建，还没开始工作', '- 2026-11-13 | Check-in after task | Created, no work yet'],
+])('localizes stored role history without rewriting its Chinese form: %s', (stored, english) => {
+  const en = expertEn.expert.roleDetail;
+  const zh = expertZh.expert.roleDetail;
+  expect(formatRoleHistoryLine(stored, en.historyDecision, en.historyWake)).toBe(english);
+  expect(formatRoleHistoryLine(stored, zh.historyDecision, zh.historyWake)).toBe(stored.replace('[report]', '已汇报'));
+});
+
 it.each([['zh', false], ['en', false], ['zh', true], ['en', true]] as const)('%s Records humanizes legacy wake labels, scaffolds and header (sanitized=%s)', async (language, sanitized) => {
   const history = [
     '- 2026-11-13 | 主动巡检（cadence 触发） | 主动巡检（cadence 触发）',

@@ -22,6 +22,7 @@ import { getSwarmLaunchApprovalGate } from './swarmLaunchApproval';
 import { getDatabase } from '../services/core/databaseService';
 import type { PendingApprovalRepository } from '../services/core/repositories/PendingApprovalRepository';
 import type { DurableRunRepository } from '../services/core/repositories/DurableRunRepository';
+import { RESTART_ORIGIN_PREFIX } from '../../shared/i18n/restartOriginPrefix';
 import { createLogger } from '../services/infra/logger';
 import {
   classifyParkedToolApprovalForSurvival,
@@ -42,7 +43,6 @@ const PARKED_KINDS = ['tool_approval', 'directory_access', 'channel_pairing'] as
  * （真实设备连续重启后出现「重启前发起 · 重启前发起 · … · Bash」）；标记前先剥掉打头的
  * 前缀串再补恰好一枚，displayTool 恒为「一枚前缀 + 工具名」。
  */
-const RESTART_ORIGIN_PREFIX = '重启前发起 · ';
 const RESTART_ORIGIN_PREFIX_RUN = new RegExp(
   `^(?:${RESTART_ORIGIN_PREFIX.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')})+`,
 );

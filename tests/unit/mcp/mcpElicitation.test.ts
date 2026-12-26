@@ -129,4 +129,44 @@ describe('MCP elicitation interaction policy', () => {
       },
     });
   });
+
+  it('超时后收到迟到应答时发送稳定码 mcp_elicitation 并在中英文下正确格式化 toast', async () => {
+    vi.useFakeTimers();
+    const { getRequestHandler, getResponseHandler } = await loadSubject();
+    const { formatAgentNoticeToast } = await import('../../../src/renderer/components/AgentNoticeToast');
+    const { zh } = await import('../../../src/renderer/i18n/zh');
+    const { en } = await import('../../../src/renderer/i18n/en');
+    const windowBridge = await import('../../../src/host/platform/windowBridge');
+    const broadcastSpy = vi.spyOn(windowBridge, 'broadcastToRenderer');
+    try {
+      const result = getRequestHandler()!(request());
+      const payload = platformMocks.send.mock.calls[0][1];
+
+      await vi.advanceTimersByTimeAsync(60_000);
+      await result;
+
+      await getResponseHandler()!({}, {
+        requestId: payload.id,
+        action: 'accept',
+        content: { workspace: '/tmp/project' },
+      });
+      await vi.dynamicImportSettled();
+
+      expect(broadcastSpy).toHaveBeenCalledWith(
+        IPC_CHANNELS.AGENT_NOTICE,
+        { reasonCode: 'interaction_response_expired', params: { kind: 'mcp_elicitation' } },
+      );
+      const noticeEvent = broadcastSpy.mock.calls.find(([ch]) => ch === IPC_CHANNELS.AGENT_NOTICE)?.[1];
+      expect(formatAgentNoticeToast(noticeEvent as never, zh)).toBe(
+        'MCP 输入请求已经按规则处理，这次迟到的应答未生效。',
+      );
+      const enToast = formatAgentNoticeToast(noticeEvent as never, en);
+      expect(enToast).toBe(
+        'This MCP input request was already resolved by policy; the late response did not take effect.',
+      );
+      expect(enToast).not.toMatch(/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/);
+    } finally {
+      broadcastSpy.mockRestore();
+    }
+  });
 });

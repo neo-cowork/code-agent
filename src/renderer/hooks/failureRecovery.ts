@@ -21,12 +21,14 @@ function isGateBounce(toolCall: ToolCallNode): boolean {
   // A bounced hand-off tool never ran its delegated work, so later text or other successes do not recover it.
   return toolCall.metadata?.bounced === true
     && toolCall.metadata.code !== 'HANDED_OFF_TO_BACKGROUND'
+    && toolCall.metadata.code !== 'GOAL_COMPLETION_BATCH_SKIPPED'
     && !(toolCall.name && isDelegationTool(toolCall.name));
 }
 
 /** 失败的工具调用在「之后出现成功标志」时是否可降级为已恢复。 */
 export function isRecoverableAfterLaterSuccess(toolCall: ToolCallNode): boolean {
-  return isRetrievalTool(toolCall.name) || isGateBounce(toolCall);
+  return toolCall.metadata?.code !== 'GOAL_COMPLETION_BATCH_SKIPPED'
+    && (isRetrievalTool(toolCall.name) || isGateBounce(toolCall));
 }
 
 /** 只读查看：读文件、列文件夹、搜索、看文件信息。 */

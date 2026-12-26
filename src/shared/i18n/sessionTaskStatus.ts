@@ -3,12 +3,12 @@ type Locale = 'zh' | 'en';
 
 const STATUS_LABELS: Record<Locale, Record<string, string>> = {
   zh: {
-    queued: '等待开始', running: '进行中', cancelling: '正在停止',
+    queued: '等待开始', running: '进行中', awaiting_approval: '等待用户确认', cancelling: '正在停止',
     completed: '已完成', failed: '未完成', cancelled: '已停止',
     'running-recovered': '进行中', unknown: '状态待确认',
   },
   en: {
-    queued: 'waiting to start', running: 'in progress', cancelling: 'stopping',
+    queued: 'waiting to start', running: 'in progress', awaiting_approval: 'waiting for user approval', cancelling: 'stopping',
     completed: 'finished', failed: 'not finished', cancelled: 'stopped',
     'running-recovered': 'in progress', unknown: 'status pending',
   },

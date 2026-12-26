@@ -17,7 +17,7 @@ import { runScriptInSandbox } from './sandbox';
 import { SerialWriteGate } from './writeGate';
 import type { ScriptRunContext } from './agentBridge';
 import type { NestedGraphEvent, RunStatus, ScriptRunCallRecord, ScriptRunSpec, ScriptRunState, ScriptRunEvent } from './types';
-import { isSensitiveLogKey, redactSecrets } from '../../security/secretRedaction';
+import { redactSecrets, sanitizeBusinessValue, sanitizeLogValue } from '../../security/secretRedaction';
 import { getTelemetryService } from '../../telemetry/telemetryService';
 import { assertNestedWorkflowIdentity } from './nestedGraphMetadata';
 import {
@@ -27,18 +27,8 @@ import {
   type RunTraceContext,
 } from '../../telemetry/runTraceContext';
 
-function sanitizeWorkflowValue(value: unknown, key?: string, seen = new WeakSet<object>()): unknown {
-  if (key && isSensitiveLogKey(key)) return '***REDACTED***';
-  if (typeof value === 'string') return redactSecrets(value);
-  if (value === null || value === undefined || typeof value !== 'object') return value;
-  if (seen.has(value)) return '[Circular]';
-  seen.add(value);
-  const sanitized = Array.isArray(value)
-    ? value.map((item) => sanitizeWorkflowValue(item, undefined, seen))
-    : Object.fromEntries(Object.entries(value as Record<string, unknown>)
-      .map(([childKey, childValue]) => [childKey, sanitizeWorkflowValue(childValue, childKey, seen)]));
-  seen.delete(value);
-  return sanitized;
+function sanitizeWorkflowBusinessValue(value: unknown): unknown {
+  return sanitizeBusinessValue(value).value;
 }
 
 /**
@@ -213,7 +203,7 @@ export async function startRun(spec: ScriptRunSpec, deps: ScriptRunHostDeps): Pr
           journal.onCallComplete({
             runId: spec.runId,
             ...record,
-            result: sanitizeWorkflowValue(record.result) as ScriptRunCallRecord['result'],
+            result: sanitizeWorkflowBusinessValue(record.result) as ScriptRunCallRecord['result'],
           });
         } catch {
           /* best-effort journal — 不抛 */
@@ -323,9 +313,9 @@ export async function startRun(spec: ScriptRunSpec, deps: ScriptRunHostDeps): Pr
     // 脚本真错被 emit 错盖掉）。run:start 的 fatal 合同保留不动（见 runService.test 既定契约）。
     if (outcome.ok) {
       state.status = 'completed';
-      state.result = sanitizeWorkflowValue(outcome.result);
+      state.result = sanitizeWorkflowBusinessValue(outcome.result);
       try {
-        emit({ runId: spec.runId, type: 'run:done', ts: Date.now(), data: { result: state.result } });
+        emit({ runId: spec.runId, type: 'run:done', ts: Date.now(), data: { result: sanitizeLogValue(outcome.result) } });
       } catch {
         /* 观测面非权威，不反噬权威结果 */
       }

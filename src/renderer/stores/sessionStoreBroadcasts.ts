@@ -21,6 +21,7 @@ import { useTaskStore } from './taskStore';
 import { closeFinishedRunState } from './closeFinishedRunState';
 import {
   clearDeferredRunningRuntime,
+  isTurnCompletionTransition,
   openSessionAwaitingForeignNewTurn,
   rememberDeferredRunningRuntime,
 } from './foreignTurnLiveStateGuard';
@@ -69,6 +70,7 @@ export async function bindInitializedSessionBroadcasts(
 
   ipcService.on(IPC_CHANNELS.SESSION_UPDATED, (event: SessionUpdatedEvent) => {
     const { sessionId, updates } = event;
+    const isCompletion = isTurnCompletionTransition({ status: updates?.status });
     const previous = useSessionStore.getState().sessions.find((session) => session.id === sessionId);
     useSessionStore.setState((state) => ({
       sessions: state.sessions.map((session) => (
@@ -93,7 +95,7 @@ export async function bindInitializedSessionBroadcasts(
       useTaskStore.getState().updateSessionState(sessionId, { status: 'idle' });
       // 对账：终局事件只走 run 响应流，流若静默失联，上面只清指示不补消息——
       // 这里挂宽限期检查，超时仍未见 assistant 终稿就走快照重灌把 DB 真相拉回页面。
-      if (!updates?.durableResume?.canContinue) {
+      if (isCompletion && !updates?.durableResume?.canContinue) {
         handleTerminalStatusReconcile(event);
       }
     }

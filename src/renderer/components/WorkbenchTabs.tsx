@@ -39,6 +39,7 @@ import { WorkbenchFocusAvailability } from './workbench/workbenchFocusAvailabili
 import { useWorkbenchFocusStore } from '../stores/workbenchFocusStore';
 import { useSessionStore } from '../stores/sessionStore';
 import { useI18n } from '../hooks/useI18n';
+import { unsavedCloseDialogCopy } from '../i18n/workbenchSurfaceCopy';
 import { useKeybindingsSettings } from '../hooks/useKeybindingsSettings';
 import { useWorkbenchBrowserSession } from '../hooks/useWorkbenchBrowserSession';
 import { useSurfaceExecutionStore } from '../stores/surfaceExecutionStore';
@@ -557,10 +558,10 @@ export const WorkbenchTabs: React.FC<{ children?: React.ReactNode; focusable?: b
 
       <ConfirmDialog
         isOpen={pendingClose !== null}
-        title="关闭未保存的文件？"
-        message={pendingClose ? `${pendingClose.label} 的修改尚未保存，关闭后这些修改会丢失。` : ''}
+        title={unsavedCloseDialogCopy[language].title}
+        message={pendingClose ? unsavedCloseDialogCopy[language].message(pendingClose.label) : ''}
         variant="danger"
-        confirmText="关闭且不保存"
+        confirmText={unsavedCloseDialogCopy[language].confirmText}
         onCancel={() => setPendingClose(null)}
         onConfirm={() => {
           if (pendingClose) closeWorkbenchTab(pendingClose.id);

@@ -5,9 +5,11 @@ import { hasDesktopAppshotBlock } from '../../../shared/contract/appshot';
 import { stripDesktopDeclaration } from '../../../shared/modelMarkupStrip';
 import { desktopVerification } from '../../../shared/i18n/desktopVerification';
 import { getHostUiLocale } from '../../config/hostUiLocale';
-import { parseCronRunDigest } from '../../../shared/cronRunDigest';
-import { extractTaskOutcome } from '../../task/taskOutcomeMarkerStrip';
+import { extractTaskOutcome, TASK_OUTCOME_MARKER, withoutTaskOutcomeMarker } from '../../task/taskOutcomeMarkerStrip';
+import { leavesOnlyHandedBackSteps } from '../../task/backgroundRunOutcome';
 import { DESKTOP_UNCONFIRMED_RULE, desktopWrite, linesReadBefore } from '../../task/desktopVerification';
+import { cronResultBlocks } from './deliverableDiskCheck';
+import { isScheduledRun, withCronSignals } from './desktopCronReply';
 import type { RuntimeContext } from './runtimeContext';
 import { createLogger } from '../../services/infra/logger';
 
@@ -26,7 +28,8 @@ export function prepareDesktopClose(ctx: RuntimeContext, raw: string) {
     && !ctx.control.isInterrupted && !ctx.control.runAbortController?.signal.aborted && ctx.turn.claimDesktopLook()
     ? `Look at the same window after the last desktop change (${window ? `window_id=${window.id}, pid=${window.pid ?? 'unknown'}` : 'target unknown, do not guess'}). Use a read only. Describe the visible effect that confirms it, or say you cannot confirm. Declare the status in a final <!--neo-look:readId|confirmed|exact quote--> or <!--neo-look:readId|unconfirmed--> line using the observation call ID. ${DESKTOP_UNCONFIRMED_RULE} Do not ask the user or repeat the action.`
     : undefined;
-  return { content, reminder, settle(message: Message, modelText = message.content) {
+  // `wrapped` is the model's text behind any host prefix, as a close check received it. Null means the check replaced it.
+  return { content, reminder, settle(message: Message, modelText = message.content, wrapped: string | null = modelText) {
     if (content !== raw || write) delete message.responsesOutput;
     if (content !== raw) {
       message.content = stripDesktopDeclaration(message.content);
@@ -45,21 +48,24 @@ export function prepareDesktopClose(ctx: RuntimeContext, raw: string) {
     logger.warn('Desktop result left unverified', { rule: verdict, writeId: write.id, readId: write.observation?.id });
     message.metadata = { ...message.metadata, desktopVerification: 'unverified' };
     const { explanation: warning, earlier } = desktopVerification[getHostUiLocale()];
-    // Host gates either wrap the model text or replace it. Their notices stay, and so do failure accounts and
-    // cron signals. A partial outcome already carries its reason in the marker.
-    const own = stripDesktopDeclaration(modelText);
-    const at = message.content.indexOf(own);
-    const { status: outcome, reason } = report.outcome ?? {};
-    if (at < 0 || outcome === 'failed' || (outcome === 'partial' && !reason) || parseCronRunDigest(message.content).notDone) {
-      message.content = [message.content, warning].join('\n\n');
-    } else {
-      const marker = report.outcome ? message.content.trimStart().split('\n', 1)[0] : '';
-      // The host cannot tell a claim by its wording or its place, so a line stays only with a source older than the write,
-      // and is presented as that older text.
-      const kept = linesReadBefore(write, own);
-      message.content = (marker ? marker + '\n' : '') + [warning, message.content.slice(0, at).trim(),
-        kept && `${earlier}\n${kept}`, message.content.slice(at + own.length).trim()].filter(Boolean).join('\n\n');
-    }
+    // A reported failure proves nothing about the last change either, so every outcome follows one rule: host notices
+    // stay, and a line of model text stays only with a source older than the write, presented as that older text.
+    const { text, outcome, remainingWork } = report;
+    const kept = linesReadBefore(write, stripDesktopDeclaration(modelText).replace(cronResultBlocks, ''));
+    const parts = wrapped === null ? [text]
+      : [wrapped.slice(0, wrapped.length - modelText.length), kept && `${earlier}\n${kept}`, message.content.slice(wrapped.length)];
+    const notes = parts.map(part => part.replace(cronResultBlocks, '').trim()).filter(Boolean);
+    const body = (wrapped === null ? [...notes, warning] : [warning, ...notes]).join('\n\n');
+    // A reason is one more free-text account by the model. Only one the host wrote stays with the status.
+    const reason = message.metadata?.taskOutcome?.reason;
+    const marker = outcome && TASK_OUTCOME_MARKER + JSON.stringify({
+      status: !remainingWork && leavesOnlyHandedBackSteps(ctx.messages, outcome) ? 'done' : outcome.status,
+      ...(reason ? { reason } : {}), ...(remainingWork ? { remainingWork } : {}),
+    });
+    const reply = isScheduledRun(ctx.sessionId) ? withCronSignals(body, warning, text, ctx.workingDirectory) : body;
+    message.content = marker ? `${marker}\n${reply}` : reply;
     message.contentParts = [{ type: 'text', text: message.content }];
+    // Only a helper's verdict is read from its first line. A chat shows its reply as is, so there the status moves to metadata.
+    if (!ctx.auxiliaryRun) Object.assign(message, withoutTaskOutcomeMarker(message));
   } };
 }

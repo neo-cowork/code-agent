@@ -19,6 +19,7 @@ export const capabilityHubZh = {
     detailsLabel: '权限与运行详情',
     permissionsTitle: '权限披露',
     permissionText: {
+      colon: '：',
       optionalSuffix: '（可选）',
       labels: {
         filesystem: '读写本机文件',
@@ -155,6 +156,7 @@ export const capabilityHubEn = {
     detailsLabel: 'Permissions and runtime details',
     permissionsTitle: 'Permission disclosure',
     permissionText: {
+      colon: ': ',
       optionalSuffix: ' (optional)',
       labels: {
         filesystem: 'Local files',

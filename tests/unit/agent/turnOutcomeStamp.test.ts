@@ -349,7 +349,7 @@ describe('turn outcome stamp', () => {
     expect(latestOutcome(recorder).evidenceProblems).toEqual(problem ? [problem] : []);
     expect(latestOutcome(recorder).verdict).toBe(problem ? 'self_claimed' : 'verified');
     const goal = runGoalEvidenceGate({ ...ctx, artifact: ArtifactState.forTest(), goalEvidenceState: { bounces: 0 },
-      goalMode: { getVerifyCommand: () => undefined },
+      goalMode: { getVerifyCommand: () => undefined, getReviewCondition: () => undefined, getReplyEvidence: () => undefined },
     } as unknown as RuntimeContext, { id: 'completion', name: 'attempt_completion', arguments: { evidence: { deliverables: [artifact] } } });
     // 2026-09-11 爸拍板改记录式：goal 门不再因为文档断言问题打回（原本会把模型反复打回
     // 到预算耗尽），产物的存在性证据照常收下。留痕仍在——上面 evidenceProblems 与

@@ -28,6 +28,7 @@ describe('toPlainTaskGoal', () => {
       '在 Neo 应用自带的浏览器面板中打开这个本地页面：http://127.0.0.1:62450/'],
     ['Open http://127.0.0.1:8000/ in the built-in browser panel (builtin.browserControl, Playwright) and leave it for the user. Do not run `open -a` or osascript.',
       'Open http://127.0.0.1:8000/ in the built-in browser panel and leave it for the user.'],
+    ['请用 ReadDocument/read_pdf 直接读取这份 PDF。整理这份合同的要点。', '整理这份合同的要点。'],
   ])('keeps only the objective sentence of a model-to-model brief', (brief, goal) => {
     expect(toPlainTaskGoal(brief)).toBe(goal);
     for (const term of INTERNAL) expect(toPlainTaskGoal(brief)).not.toContain(term);

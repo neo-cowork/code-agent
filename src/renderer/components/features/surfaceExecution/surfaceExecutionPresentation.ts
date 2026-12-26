@@ -12,6 +12,10 @@ import { surfaceEventUserSummary, type RendererSurfaceSessionProjectionV1 } from
 import { browserComputerActionLabel } from '../../../utils/browserComputerActionPreview';
 import { formatSurfaceExecutionCopy, type SurfaceExecutionTranslationsV1 } from '../../../i18n/surfaceExecution';
 import { interpolatePlural } from '../../../i18n/interpolate';
+import {
+  LEGACY_SURFACE_ACTION_SUCCEEDED_TOKEN,
+  surfaceDurationCopy,
+} from '../../../i18n/workbenchSurfaceCopy';
 
 const INTERNAL_ASSIGNMENT = /\b(?:selector|grantId|traceId|toolName|backendNodeId|tabRef|windowRef)\s*[:=]\s*(?:"[^"]*"|'[^']*'|[^\s,;]+)/gi;
 const CONTROL_ACTIONS: readonly SurfaceSessionControlActionV1[] = [
@@ -203,7 +207,9 @@ function stockSurfaceEventSummary(
   const targetApp = computerAppName(event.target);
   const legacy = LEGACY_ACTION_SUMMARY.exec(summary);
   if (legacy && (!action || action === legacy[1])) {
-    const template = legacy[2] === '已执行' ? copy.stock.action.succeeded : copy.stock.action.failed;
+    const template = legacy[2] === LEGACY_SURFACE_ACTION_SUCCEEDED_TOKEN
+      ? copy.stock.action.succeeded
+      : copy.stock.action.failed;
     return surfaceActionCopy(template, event.surface, legacy[1], language, targetApp);
   }
   const unsupported = LEGACY_UNSUPPORTED_SUMMARY.exec(summary);
@@ -386,12 +392,13 @@ export function hasVerifiedInspection(evidence: SurfaceEvidenceCardV1): boolean 
 }
 
 export function formatSurfaceDuration(durationMs: number, language: 'zh' | 'en'): string {
+  const copy = surfaceDurationCopy[language];
   const seconds = Math.max(0, Math.floor(durationMs / 1_000));
-  if (seconds < 60) return language === 'en' ? `${seconds}s` : `${seconds} 秒`;
+  if (seconds < 60) return interpolatePlural(copy.seconds, seconds);
   const minutes = Math.floor(seconds / 60);
-  if (minutes < 60) return language === 'en' ? `${minutes}m` : `${minutes} 分钟`;
+  if (minutes < 60) return interpolatePlural(copy.minutes, minutes);
   const hours = Math.floor(minutes / 60);
-  return language === 'en' ? `${hours}h ${minutes % 60}m` : `${hours} 小时 ${minutes % 60} 分钟`;
+  return `${interpolatePlural(copy.hours, hours)} ${interpolatePlural(copy.minutes, minutes % 60)}`;
 }
 
 export function formatSurfaceRelativeTime(

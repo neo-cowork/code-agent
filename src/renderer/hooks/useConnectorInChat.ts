@@ -1,4 +1,5 @@
 import { useCallback } from 'react';
+import { STORED_NEW_SESSION_TITLE } from '@shared/i18n/titleLabels';
 import { useAppStore } from '../stores/appStore';
 import { useComposerStore } from '../stores/composerStore';
 import { useSessionStore } from '../stores/sessionStore';
@@ -19,7 +20,7 @@ export function useConnectorInChat(): (capability: ConnectorInChatCapability) =>
   const requestComposerFocus = useAppStore((state) => state.requestComposerFocus);
 
   return useCallback(async (capability: ConnectorInChatCapability) => {
-    const session = await createSession('新对话', { workingDirectory: null });
+    const session = await createSession(STORED_NEW_SESSION_TITLE, { workingDirectory: null });
     if (!session) return;
 
     if (capability.kind === 'connector') {

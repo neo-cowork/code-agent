@@ -31,8 +31,13 @@ import {
 } from '../../shared/utils/browserComputerActionCatalog';
 import type { SkillSource } from '../../shared/contract/agentSkill';
 import { classifyShellDesktopAutomation, classifyUserBrowserTabAccess } from '../permissions/shellDesktopAutomation';
+import {
+  matchBrowserSubmitClickLabel,
+  matchesBrowserSubmitFallbackText,
+} from '../permissions/browserSubmitClickPolicy';
 import { isBashToolName } from './toolNames';
 import type { BrowserService } from '../services/infra/browserService';
+import { browserActivationKey } from '../services/infra/browser/browserSubmitClickProbe';
 import { createLogger } from '../services/infra/logger';
 import * as os from 'os';
 import * as path from 'path';
@@ -144,7 +149,6 @@ export const INJECTED_PERMISSION_HANDLER_TRACE_RULE = 'injected_permission_handl
 const BROWSER_COMPUTER_CONSEQUENCE_TRACE_RULE = 'browser_computer_consequence';
 const BROWSER_COMPUTER_HIGH_RISK_BLOCKED_CODE = 'BROWSER_COMPUTER_HIGH_RISK_BLOCKED';
 const logger = createLogger('ToolPermissionClassification');
-const SUBMIT_CLICK_TEXT_PATTERN = /\b(?:submit|send|pay|order|checkout|confirm)\b|提交|发送|支付|付款|下单|结账|确认/iu;
 const SUBMIT_SELECTOR_PATTERN = /\[\s*type\s*=\s*["']?(?:submit|image)(?:["']|\s*\])/iu;
 type BrowserSubmitProbe = Pick<BrowserService, 'probeSubmitClick'>;
 type BrowserSubmitProbeResolver = () => BrowserSubmitProbe | undefined | Promise<BrowserSubmitProbe | undefined>;
@@ -177,6 +181,44 @@ function browserConsequenceDecision(
   };
 }
 
+/** An ask whose card the renderer picks by `code`; the trace step carries the same payload. */
+function browserCodedAsk(
+  entry: { tool: string },
+  code: HostReasonCode,
+  reason: string,
+  metadata: NonNullable<HostReasonPayload['metadata']>,
+  startedAt: number,
+): ClassificationResult {
+  const hostReason = createHostReason(code, reason, { toolName: entry.tool, ...metadata });
+  return {
+    decision: 'ask',
+    reason,
+    hostReason,
+    confidence: 1,
+    cached: false,
+    traceStep: createTraceStep(
+      'permission_classifier',
+      BROWSER_COMPUTER_CONSEQUENCE_TRACE_RULE,
+      'ask',
+      hostReason,
+      startedAt,
+    ),
+  };
+}
+
+function browserKeySubmitAsk(
+  entry: { tool: string; action: string },
+  submit: { method: string; site: string | null; crossOrigin: boolean } | null,
+  startedAt: number,
+): ClassificationResult {
+  const reason = submit
+    ? `Browser key press submits a form (${submit.method} to ${submit.site ?? 'unknown'}${submit.crossOrigin ? ', cross-origin' : ''}) and requires confirmation: ${entry.tool}.${entry.action}`
+    : `Neo could not confirm whether this browser key press submits a form, so it requires confirmation: ${entry.tool}.${entry.action}`;
+  return browserCodedAsk(entry, HostReasonCode.PermissionBrowserKeySubmitConfirmationRequired, reason, {
+    ...(submit?.site ? { site: submit.site, method: submit.method, crossOrigin: submit.crossOrigin } : {}),
+  }, startedAt);
+}
+
 function clickArgsLookLikeSubmit(params: Record<string, unknown>): boolean {
   const candidates = [params.text, params.selector];
   if (params.targetRef && typeof params.targetRef === 'object' && !Array.isArray(params.targetRef)) {
@@ -184,7 +226,7 @@ function clickArgsLookLikeSubmit(params: Record<string, unknown>): boolean {
     candidates.push(targetRef.name, targetRef.textHint, targetRef.selector);
   }
   return candidates.some((value) => typeof value === 'string' && (
-    SUBMIT_CLICK_TEXT_PATTERN.test(value)
+    matchesBrowserSubmitFallbackText(value)
       || (value === params.selector && SUBMIT_SELECTOR_PATTERN.test(value))
   ));
 }
@@ -245,9 +287,14 @@ async function classifyBrowserComputerConsequence(
       ),
     };
   }
+  // Enter and Space activate whatever holds focus, so they follow the same rules as a click on it.
+  // The user's own Chrome (relay) has no managed page to read and keeps its current behaviour.
+  const byKey = entry.action === 'press_key'
+    && params.engine !== 'relay'
+    && browserActivationKey(params.key) !== null;
   if (
     entry.tool === 'browser_action'
-    && (entry.action === 'click' || entry.action === 'click_text')
+    && (entry.action === 'click' || entry.action === 'click_text' || byKey)
   ) {
     let expired = false;
     const lookup = async (): ReturnType<BrowserService['probeSubmitClick']> => {
@@ -270,33 +317,74 @@ async function classifyBrowserComputerConsequence(
       logger.warn('Browser click submit probe timed out', {
         action: entry.action, failureKind: 'timeout', heuristicMatched,
       });
-      if (heuristicMatched) onFormSubmitAsk?.();
+      if (heuristicMatched || byKey) onFormSubmitAsk?.();
+      if (byKey) return browserKeySubmitAsk(entry, null, startedAt);
       const reason = 'The page did not respond, so Neo could not confirm whether this click submits a form.';
       return browserConsequenceDecision(entry, 'ask', reason, startedAt);
+    }
+    let matchedLabel = probe.status === 'known' && !probe.isNonSubmittingControl
+      ? matchBrowserSubmitClickLabel(probe.visibleText, probe.ariaLabel)
+        ?? probe.formButtonLabels?.find((label) => matchBrowserSubmitClickLabel(label))
+      : null;
+    // click_text goes by its text; a selector or reference sent along makes the intent unclear,
+    // so the wider words used for unreadable targets still ask.
+    if (
+      probe.status === 'known' && !matchedLabel
+      && entry.action === 'click_text' && (params.selector || params.targetRef)
+      && clickArgsLookLikeSubmit(params)
+    ) {
+      matchedLabel = probe.controlLabel ?? String(params.text);
     }
     if (probe.status === 'known' && probe.isSubmit) {
       const method = probe.method || 'GET';
       const targetHost = probe.targetHost || 'unknown';
-      if (method !== 'GET' || probe.actionCrossOrigin) {
+      const alwaysAsks = method !== 'GET' || probe.actionCrossOrigin;
+      if (alwaysAsks || matchedLabel) {
+        onFormSubmitAsk?.(alwaysAsks ? probe.controlLabel : matchedLabel ?? undefined);
+        if (byKey) {
+          return browserKeySubmitAsk(
+            entry,
+            { method, site: probe.targetHost, crossOrigin: probe.actionCrossOrigin },
+            startedAt,
+          );
+        }
         const crossOrigin = probe.actionCrossOrigin ? ', cross-origin' : '';
         const reason = `Browser click submits a form (${method} to ${targetHost}${crossOrigin}) and requires confirmation: ${entry.tool}.${entry.action}`;
-        onFormSubmitAsk?.(probe.controlLabel);
         return browserConsequenceDecision(entry, 'ask', reason, startedAt);
       }
-      const reason = `Browser click submits a same-origin GET form to ${targetHost}; no confirmation required: ${entry.tool}.${entry.action}`;
+      const reason = `Browser ${byKey ? 'key press' : 'click'} submits a same-origin GET form to ${targetHost}; no confirmation required: ${entry.tool}.${entry.action}`;
       return browserConsequenceDecision(entry, 'approve', reason, startedAt);
     }
+    if (probe.status === 'known' && matchedLabel) {
+      const site = probe.pageHost?.trim() || null;
+      // Stored with the decision, so the page's own text stays out of it; the card shows the label.
+      const reason = `Browser ${byKey ? 'key press activates' : 'click targets'} a submit/publish control on ${site ?? 'a page whose host could not be confirmed'} and requires confirmation: ${entry.tool}.${entry.action}`;
+      onFormSubmitAsk?.(matchedLabel);
+      return browserCodedAsk(
+        entry,
+        HostReasonCode.PermissionBrowserSubmitClickConfirmationRequired,
+        reason,
+        site ? { site } : {},
+        startedAt,
+      );
+    }
     if (probe.status === 'unknown') {
-      const heuristicMatched = clickArgsLookLikeSubmit(params);
+      const snapshotLabel = probe.snapshotLabels?.find(matchesBrowserSubmitFallbackText);
+      const heuristicMatched = Boolean(snapshotLabel) || clickArgsLookLikeSubmit(params);
       logger.warn('Browser click submit probe unavailable; applying argument heuristic', {
         action: entry.action,
         failureKind: 'error',
         cause: probe.cause,
         heuristicMatched,
       });
-      if (heuristicMatched) {
-        const reason = `Browser click may submit a form (target host unknown; live-target probe unavailable) and requires confirmation: ${entry.tool}.${entry.action}`;
+      // A key press carries no label to fall back on. Without an open page nothing holds focus either.
+      if (byKey && probe.focusUnreadable) {
         onFormSubmitAsk?.();
+        return browserKeySubmitAsk(entry, null, startedAt);
+      }
+      if (heuristicMatched && !byKey) {
+        const reason = `Browser click may submit a form (target host unknown; live-target probe unavailable) and requires confirmation: ${entry.tool}.${entry.action}`;
+        onFormSubmitAsk?.(snapshotLabel);
         return browserConsequenceDecision(entry, 'ask', reason, startedAt);
       }
     }

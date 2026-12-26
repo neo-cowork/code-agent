@@ -1,11 +1,12 @@
 #!/usr/bin/env node
-import { createWriteStream, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
+import { createReadStream, createWriteStream, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { chmod, copyFile, cp, mkdtemp, rename, rm } from 'node:fs/promises';
 import https from 'node:https';
 import os from 'node:os';
 import path from 'node:path';
 import { execFileSync } from 'node:child_process';
-import { fileURLToPath } from 'node:url';
+import { URL, fileURLToPath } from 'node:url';
 
 const rootDir = path.resolve(fileURLToPath(new URL('..', import.meta.url)));
 const outputRoot = path.join(rootDir, 'dist', 'bundled-node');
@@ -196,13 +197,79 @@ async function copyProvidedNodeSharedLibraries(sourcePath) {
   }
 }
 
-async function downloadOfficialNode(expected) {
+function validateHttpsUrl(raw, label) {
+  let parsed;
+  try {
+    parsed = new URL(raw);
+  } catch {
+    throw new Error(`Invalid ${label}: ${raw}`);
+  }
+  if (parsed.protocol !== 'https:') {
+    throw new Error(`${label} must use https: protocol (got ${parsed.protocol})`);
+  }
+  return parsed;
+}
+
+export function resolveDownloadUrl(expected, env = process.env) {
   const isWindows = expected.platform === 'win32';
   // 官方资产名：darwin → node-vX-darwin-<arch>.tar.gz，win32 → node-vX-win-x64.zip
   const distName = `node-v${expected.version}-${isWindows ? 'win' : expected.platform}-${expected.arch}`;
   const archiveExt = isWindows ? 'zip' : 'tar.gz';
-  const url = process.env.BUNDLED_NODE_URL
-    || `https://nodejs.org/dist/v${expected.version}/${distName}.${archiveExt}`;
+  const archiveName = `${distName}.${archiveExt}`;
+  const shasumsUrl = `https://nodejs.org/dist/v${expected.version}/SHASUMS256.txt`;
+  const customUrl = (env.BUNDLED_NODE_URL || '').trim();
+  if (customUrl) {
+    validateHttpsUrl(customUrl, 'BUNDLED_NODE_URL');
+    return { distName, archiveExt, archiveName, url: customUrl, shasumsUrl, fromMirror: true };
+  }
+  const customMirror = (env.BUNDLED_NODE_MIRROR || '').trim() || (env.NODEJS_ORG_MIRROR || '').trim();
+  const rawMirror = customMirror || 'https://nodejs.org/dist';
+  const parsedMirror = validateHttpsUrl(rawMirror, customMirror ? 'mirror URL' : 'default mirror URL');
+  if (parsedMirror.search || parsedMirror.hash) {
+    throw new Error(`Mirror URL must not include query or fragment: ${rawMirror}`);
+  }
+  const base = `${parsedMirror.origin}${parsedMirror.pathname.replace(/\/+$/, '')}`;
+  return {
+    distName,
+    archiveExt,
+    archiveName,
+    url: `${base}/v${expected.version}/${archiveName}`,
+    shasumsUrl,
+    fromMirror: Boolean(customMirror),
+  };
+}
+
+export function parseShasums256(content, archiveName) {
+  for (const line of String(content).split(/\r?\n/)) {
+    const match = line.trim().match(/^([0-9a-fA-F]{64})\s+(.+)$/);
+    if (match && match[2].trim() === archiveName) {
+      return match[1].toLowerCase();
+    }
+  }
+  throw new Error(`SHA-256 entry for ${archiveName} not found in SHASUMS256.txt`);
+}
+
+export async function verifyArchiveSha256(archivePath, expectedSha256, label = path.basename(archivePath)) {
+  const normalized = String(expectedSha256 || '').trim().toLowerCase();
+  if (!/^[0-9a-f]{64}$/.test(normalized)) {
+    throw new Error(`Invalid expected SHA-256 for ${label}`);
+  }
+  const actual = await new Promise((resolve, reject) => {
+    const hash = createHash('sha256');
+    createReadStream(archivePath)
+      .on('data', (chunk) => hash.update(chunk))
+      .on('error', reject)
+      .on('end', () => resolve(hash.digest('hex')));
+  });
+  if (actual !== normalized) {
+    throw new Error(`SHA-256 mismatch for ${label}: expected ${normalized}, got ${actual}`);
+  }
+  return actual;
+}
+
+async function downloadOfficialNode(expected) {
+  const isWindows = expected.platform === 'win32';
+  const { distName, archiveExt, archiveName, url, shasumsUrl } = resolveDownloadUrl(expected);
   const tempDir = await mkdtemp(path.join(os.tmpdir(), 'agent-neo-node-'));
   const archivePath = path.join(tempDir, `${distName}.${archiveExt}`);
   const extractDir = path.join(tempDir, 'extract');
@@ -216,6 +283,13 @@ async function downloadOfficialNode(expected) {
   try {
     mkdirSync(extractDir, { recursive: true });
     await download(url, archivePath);
+    let expectedSha = (process.env.BUNDLED_NODE_SHA256 || '').trim();
+    if (!expectedSha) {
+      const shasumsPath = path.join(tempDir, 'SHASUMS256.txt');
+      await download(shasumsUrl, shasumsPath);
+      expectedSha = parseShasums256(readFileSync(shasumsPath, 'utf8'), archiveName);
+    }
+    await verifyArchiveSha256(archivePath, expectedSha, archiveName);
     // -tf/-xf 自动识别压缩格式：GNU tar 读 tar.gz，bsdtar 读 zip
     const archiveEntries = execFileSync(tarBin, ['-tf', archivePath], { encoding: 'utf8' })
       .split('\n')
@@ -301,7 +375,10 @@ async function main() {
   console.log(`[prepare-bundled-node] prepared ${outputBin} (${info.version}, ABI ${info.modules})`);
 }
 
-main().catch((error) => {
-  console.error(`[prepare-bundled-node] ${error instanceof Error ? error.message : String(error)}`);
-  process.exit(1);
-});
+const invokedPath = process.argv[1] ? realpathSync(path.resolve(process.argv[1])) : '';
+if (invokedPath && invokedPath === realpathSync(fileURLToPath(import.meta.url))) {
+  main().catch((error) => {
+    console.error(`[prepare-bundled-node] ${error instanceof Error ? error.message : String(error)}`);
+    process.exit(1);
+  });
+}

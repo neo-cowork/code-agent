@@ -6,6 +6,7 @@
 
 import PptxGenJS from 'pptxgenjs';
 import { getHostUiLocale } from '../../../src/host/config/hostUiLocale';
+import { desktopVerification } from '../../../src/shared/i18n/desktopVerification';
 import { ArtifactState } from '../../../src/host/agent/runtime/artifactState';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -326,6 +327,30 @@ describe('MessageProcessor deliverable disk check (#1998)', () => {
     expect(persisted.content).toContain('ghost.html');
     expect(persisted.content).not.toContain('已生成');
     expect(persisted).toMatchObject({ contentParts: [{ type: 'text', text: persisted.content }] });
+  });
+
+  it('an unconfirmed desktop change leaves the undelivered statement whole and drops the claim', async () => {
+    const ctx = buildCtx();
+    ctx.messages.push({
+      id: 'clicked-1', role: 'assistant', content: '', timestamp: Date.now() + 2,
+      toolCalls: [{ id: 'click-1', name: 'mcp__cua-driver__click', arguments: { pid: 101, window_id: 47 } }],
+      toolResults: [{ toolCallId: 'click-1', success: true, output: 'Clicked' }],
+    } as never);
+    ctx.turn.claimDesktopLook();
+    const contextAssembly = buildContextAssembly(ctx);
+    const processor = createProcessor(ctx as DeepPartial<RuntimeContext>, contextAssembly, buildRunFinalizer());
+    processor.guardStateForTest.deliverableRepairCount = 1;
+
+    const action = await processor.handleTextResponse(
+      textResponse('标题已居中。\n已生成 `ghost.html`，请查收。'), false, 3, false, { endSpan: vi.fn() },
+    );
+
+    expect(action).toBe('break');
+    const persisted = contextAssembly.addAndPersistMessage.mock.calls[0][0] as { content: string };
+    expect(persisted).toMatchObject({ metadata: { desktopVerification: 'unverified' } });
+    expect(persisted.content).toMatch(/^交付尚未完成。[\s\S]*本轮实际未交付：\n- ghost\.html/);
+    expect(persisted.content.endsWith('\n\n' + desktopVerification.zh.explanation)).toBe(true);
+    expect(persisted.content).not.toMatch(/标题已居中|已生成/);
   });
 
   it('declared deliverable (declare_deliverables this run) missing → same repair round', async () => {

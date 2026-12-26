@@ -14,6 +14,7 @@ import { ControlState } from '../../../../src/host/agent/runtime/controlState';
 import { ContextHealthState } from '../../../../src/host/agent/runtime/contextHealthState';
 import { RunStatsState } from '../../../../src/host/agent/runtime/runStatsState';
 import { ArtifactState } from '../../../../src/host/agent/runtime/artifactState';
+import * as shellBridge from '../../../../src/host/permissions/envAssist/shellBridge/client';
 import { registerEnvAssistHandlers } from '../../../../src/host/ipc/envAssist.ipc';
 import { handlers } from '../../../../src/host/platform/ipcRegistry';
 import { ipcHost } from '../../../../src/host/platform';
@@ -204,6 +205,22 @@ describe('environment notices through the production tool_call_end path', () => 
       expect(text).toContain("user's language");
       expect(text).toContain('ask again');
     }
+  });
+
+  it('⑤ tells the main model to finish the rest after a refusal, with no Allow button', async () => {
+    const bridge = vi.spyOn(shellBridge, 'resolveShellBridgeClientFromEnv').mockReturnValue({
+      post: async <T,>(route: string) => (route === '/v1/passive/calendar' ? { status: 2 } : { trusted: false }) as T,
+    });
+    const grant = vi.spyOn(shellBridge, 'canRequestEnvGrant').mockResolvedValue(true);
+    try {
+      const { engine } = makeEngine(vi.fn(async () => failure()));
+      const [result] = await engine.executeToolsWithHooks([{ id: 'denied-guidance', name: 'calendar', arguments: { action: 'list_events' } }]);
+      expect(result.error).toContain('Finish what you can');
+      expect(result.error).toContain('which part was not done');
+      expect(result.error).toContain('Open System Settings button');
+      expect(result.error).not.toMatch(/allow button|allow it with that button/i);
+      expect(serviceMocks.messages[0]?.metadata?.envAssist).toMatchObject({ sentenceKey: 'env.sentence.calendarDenied' });
+    } finally { bridge.mockRestore(); grant.mockRestore(); }
   });
 
   it('deduplicates repeat/concurrent failures per run, persists replay, and refreshes the snapshot', async () => {

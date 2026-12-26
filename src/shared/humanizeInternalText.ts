@@ -187,7 +187,10 @@ function describeToolReferences(text: string, lang: InternalTextLanguage): strin
       const names = reference.split(TOOL_JOIN_RE);
       if (names.length < 2 || names.every(name => /^(?:Read|Edit|Write)$/.test(name))) return reference;
     }
-    return reference.replaceAll('/', ' / ').replace(VERB_TOOL_RE, name => toolUserLabel(name, lang));
+    // Label the verbs first: a label such as `Read document` starts with one.
+    return reference.replace(VERB_TOOL_RE, name => toolUserLabel(name, lang))
+      .replace(INTERNAL_TOOL_GLOBAL_RE, names => humanizeToolToken(names, lang))
+      .replace(/(?<! )\/(?! )/g, ' / ');
   });
 }
 
@@ -279,6 +282,10 @@ function humanizeMcpToolName(rawName: string, lang: InternalTextLanguage): strin
 }
 
 function humanizeToolToken(token: string, lang: InternalTextLanguage): string {
+  // Joined alternatives can share one label, so name it once.
+  if (token.includes('/')) {
+    return [...new Set(token.split('/').map((name) => humanizeToolToken(name, lang)))].join(' / ');
+  }
   const known = INTERNAL_TOOL_LABELS[token];
   if (known) {
     return known[lang];

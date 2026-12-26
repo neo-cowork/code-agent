@@ -11,7 +11,9 @@ import type {
 } from '@shared/contract/skillRepository';
 import type { ParsedSkill } from '@shared/contract/agentSkill';
 import { createLogger } from '../utils/logger';
+import { getStoreErrorCopy } from '../i18n/storeErrors';
 import ipcService from '../services/ipcService';
+import { useAppStore } from './appStore';
 
 // Skill IPC 通道常量（与 src/shared/ipc/channels.ts 保持一致）
 const SKILL_CHANNELS = {
@@ -127,7 +129,8 @@ export const useSkillStore = create<SkillStore>()((set, get) => ({
         }
         logger.debug('Fetched mounted skills', { count: (mounted || []).length });
       } catch (err) {
-        const message = err instanceof Error ? err.message : '加载挂载列表失败';
+        const copy = getStoreErrorCopy(useAppStore.getState().language).skillStore;
+        const message = err instanceof Error ? err.message : copy.loadMountedFailed;
         logger.error('Failed to fetch mounted skills', { error: err });
         if (requestSeq === mountedSkillsRequestSeq) {
           set({ error: message });
@@ -153,7 +156,8 @@ export const useSkillStore = create<SkillStore>()((set, get) => ({
         set({ availableSkills: skills || [] });
         logger.debug('Fetched available skills', { count: (skills || []).length });
       } catch (err) {
-        const message = err instanceof Error ? err.message : '加载可用 skills 失败';
+        const copy = getStoreErrorCopy(useAppStore.getState().language).skillStore;
+        const message = err instanceof Error ? err.message : copy.loadAvailableFailed;
         logger.error('Failed to fetch available skills', { error: err });
         set({ error: message });
       } finally {
@@ -199,7 +203,8 @@ export const useSkillStore = create<SkillStore>()((set, get) => ({
         libraryId
       );
       if (!mounted) {
-        set({ error: `未找到 Skill：${skillName}`, loading: false });
+        const copy = getStoreErrorCopy(useAppStore.getState().language).skillStore;
+        set({ error: copy.skillNotFound(skillName), loading: false });
         return false;
       }
       // 重新加载挂载列表
@@ -207,7 +212,8 @@ export const useSkillStore = create<SkillStore>()((set, get) => ({
       logger.info('Skill mounted', { skillName, libraryId });
       return true;
     } catch (err) {
-      const message = err instanceof Error ? err.message : '挂载失败';
+      const copy = getStoreErrorCopy(useAppStore.getState().language).skillStore;
+      const message = err instanceof Error ? err.message : copy.mountFailed;
       logger.error('Failed to mount skill', { skillName, error: err });
       set({ error: message, loading: false });
       return false;
@@ -234,7 +240,8 @@ export const useSkillStore = create<SkillStore>()((set, get) => ({
       logger.info('Skill unmounted', { skillName });
       return true;
     } catch (err) {
-      const message = err instanceof Error ? err.message : '卸载失败';
+      const copy = getStoreErrorCopy(useAppStore.getState().language).skillStore;
+      const message = err instanceof Error ? err.message : copy.unmountFailed;
       logger.error('Failed to unmount skill', { skillName, error: err });
       set({ error: message, loading: false });
       return false;

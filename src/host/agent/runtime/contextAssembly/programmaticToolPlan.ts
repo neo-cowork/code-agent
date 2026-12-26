@@ -16,6 +16,8 @@ import { filterToolDefinitionsByWorkbenchScope, isToolNameAllowedByWorkbenchScop
 import { filterToolsByRunPolicy } from '../toolRunPolicy';
 import { fingerprintToolTable } from '../toolTableFingerprint';
 import { filterToolsForArtifactRepair } from './inferenceArtifactRepair';
+import { resolveContextWindow, resolveModelMaxOutputTokens } from '../../../model/modelLimits';
+import { resolveArchivePrincipal } from '../../../utils/toolResultSpill';
 import { estimateInferenceInputTokens } from './inferenceInputBudget';
 import { logger, type ContextAssemblyCtx } from './shared';
 
@@ -131,6 +133,7 @@ function assemble(ctx: ContextAssemblyCtx, input: Input, original: ToolDefinitio
   const scope = {
     sessionId: runtime.sessionId, turnId: runtime.turn.currentTurnId, requestId,
     workspace: runtime.workingDirectory, provider, model,
+    principalId: resolveArchivePrincipal({ agentId: runtime.agentId, channelGuest: runtime.channelGuest }),
   };
   const declaration = mode !== 'off' ? getProtocolDeclaration(parent) : undefined;
   // Another tool claiming the entry's name closes it. The entry's own registered
@@ -150,8 +153,19 @@ function assemble(ctx: ContextAssemblyCtx, input: Input, original: ToolDefinitio
     ? [...tools, schemaToDefinition({ ...runCodeDeclaration, description: entryDescription(signatures) }, {})]
     : undefined;
   const limit = runtime.inferenceOptions?.maxInputTokens;
-  const overBudget = limit && limit > 0 && toolsWithEntry
-    && estimateInferenceInputTokens(messages, toolsWithEntry) > limit;
+  // Without an entry there is no program to budget, so ordinary requests skip the estimate.
+  const estimatedInputTokens = toolsWithEntry ? estimateInferenceInputTokens(messages, toolsWithEntry) : 0;
+  const overBudget = Boolean(limit && limit > 0 && toolsWithEntry && estimatedInputTokens > limit);
+  const contextCeiling = limit && limit > 0
+    ? limit
+    : Math.max(
+        0,
+        resolveContextWindow(model, provider) - resolveModelMaxOutputTokens(model, provider),
+      );
+  const remainingTokens = Math.max(0, contextCeiling - estimatedInputTokens);
+  // A token covers at least one byte, so this many bytes can never exceed the remaining tokens.
+  // An average ratio would overshoot on dense text, and the next request would be refused.
+  const remainingOutputBytes = Math.min(INTERACTIVE_SCRIPT.outputBytes, remainingTokens);
   function reason() {
     if (mode === 'off') return 'configuration';
     if (runtime.channelGuest || runtime.unattendedTurn || runtime.auxiliaryRun || runtime.budgetScope === 'unattended'
@@ -189,7 +203,7 @@ function assemble(ctx: ContextAssemblyCtx, input: Input, original: ToolDefinitio
     toolHash: fingerprintToolTable(supportsTool ? tools : []),
     searchHash: fingerprintToolTable(index.map(name => ({ name }))),
   };
-  return { scope, tools: sentTools ?? tools, index, sdk, executable, diagnostics, supportsTool, program };
+  return { scope, tools: sentTools ?? tools, index, sdk, executable, diagnostics, supportsTool, program, remainingOutputBytes };
 }
 
 /**
@@ -241,7 +255,12 @@ export function beginToolPlanning(ctx: ContextAssemblyCtx, original: ToolDefinit
         taken = true;
         // One live call starts one program: the engine never finds this binding again.
         bindings.set(call, null);
-        return { children: program.children, turn: budgetFor(runtime.turn.runScope), scope } satisfies ProgramPlan;
+        return {
+          children: program.children,
+          turn: budgetFor(runtime.turn.runScope),
+          remainingOutputBytes: current.remainingOutputBytes,
+          scope,
+        } satisfies ProgramPlan;
       },
     };
   };

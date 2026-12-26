@@ -30,6 +30,7 @@ vi.mock('../../../src/host/connectors', () => ({
   }),
 }));
 
+import { AwaitingAutomationPermission } from '../../../src/host/connectors/native/appleScriptFailure';
 import { mailModule } from '../../../src/host/tools/modules/connectors/mail';
 import { remindersCreateModule } from '../../../src/host/tools/modules/connectors/remindersCreate';
 import { ToolStepGroup } from '../../../src/renderer/components/features/chat/ToolStepGroup';
@@ -160,6 +161,31 @@ describe('Connector failure cards (real executeMail / executeRemindersCreate sha
     expect(groupEn).not.toMatch(/[\u4e00-\u9fff]/);
     expect(groupEn).not.toContain(en.toolStepHumanize.failureReasonMissing);
     expect(groupEn).not.toContain(en.toolStepHumanize.rawFailureCodeFallback);
+  });
+
+  it.each([
+    [mailModule, { action: 'list_messages', limit: 3 }, 'mail'],
+    [remindersCreateModule, { list: 'Fixture list', title: 'Fixture reminder' }, 'reminders'],
+  ] as const)('shows the pending reason in the tool timeline and details in both languages', async (module, args, app) => {
+    execMock.mockRejectedValueOnce(new AwaitingAutomationPermission());
+    const handler = await module.createHandler();
+    const result = await handler.execute(args, makeCtx(), allowAll);
+    expect(result).toMatchObject({ ok: false, code: 'awaiting_permission' });
+    expect(execMock).toHaveBeenCalledTimes(1);
+    const { toolCall, traceNode } = fromHostResult('tc-awaiting-permission', module.schema.name, args, result);
+    // A historical receipt may already contain the host's English display hint. The row still uses its own locale.
+    toolCall.result!.userMessage = 'Generic permission hint';
+    traceNode.toolCall!.userMessage = 'Generic permission hint';
+    for (const [language, t] of [['zh', zh], ['en', en]] as const) {
+      i18nState.lang = language;
+      const copy = t.toolStepHumanize.connectorFailureCodes.awaiting_permission[app];
+      const group = decodeHtml(renderToStaticMarkup(React.createElement(ToolStepGroup, { nodes: [traceNode] })));
+      const details = decodeHtml(renderToStaticMarkup(React.createElement(ToolDetails, { toolCall })));
+      expect(group).toContain(copy.folded);
+      expect(details).toContain(copy.summary);
+      expect(details).toContain(copy.detail);
+      expect(group + details).not.toMatch(/did not respond|timed out|通用权限提示|Generic permission hint|超时/);
+    }
   });
 
   it('mail not_found (non-existent mailbox) shows concrete reason when folded in zh and en', async () => {

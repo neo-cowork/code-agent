@@ -1,6 +1,10 @@
 import type { IpcInvokeHandlers } from '@shared/ipc';
 import type { SkillChannel } from '@shared/ipc/channels';
+import { SKILL_FOLDER_TRUST_ERROR_MARKER } from '@shared/i18n/skillFolderTrustMarker';
 import { takeTransportFailure } from '../api/transportFailures';
+import { languages } from '../i18n';
+import { localizeSkillIpcErrorMessage } from '../i18n/skillIpcErrors';
+import { useAppStore } from '../stores/appStore';
 import { createLogger } from '../utils/logger';
 import ipcService from './ipcService';
 
@@ -55,17 +59,14 @@ export async function invokeSkillIPCOrThrow<K extends SkillChannel>(
 
 /** 错误 → 用户可见文案：有真因就带上，没有才退回通用兜底 */
 export function describeSkillIpcError(error: unknown, fallback: string): string {
-  const message = error instanceof Error ? error.message.trim() : '';
-  return message ? `${fallback}：${message}` : fallback;
+  const rawMessage = error instanceof Error ? error.message.trim() : '';
+  if (!rawMessage) return fallback;
+  const language = useAppStore.getState().language;
+  const message = localizeSkillIpcErrorMessage(rawMessage, language);
+  return `${fallback}${languages[language].punctuation.colon}${message}`;
 }
 
-/**
- * 信任门错误的稳定文案标记：host 信任门（skill.ipc.ts ensureSkillPreferenceDirTrusted）
- * 抛 `该目录未被信任，无法为其配置技能：…`。transport 失败记录只透 message 字符串
- * （TransportFailure 无 code 字段，加字段要动 ~200 个 invoke 调用点共享的通用层），
- * message 前缀匹配是本仓既有约定（参照 FOLDER_TRUST_CONFIRM_REQUIRED_PREFIX）。
- */
-export const SKILL_FOLDER_TRUST_ERROR_MARKER = '该目录未被信任';
+export { SKILL_FOLDER_TRUST_ERROR_MARKER };
 
 /**
  * 机器区分「目录未信任/信任失效」与其他失败：只有信任类错误才配「确认信任」原地修复入口，

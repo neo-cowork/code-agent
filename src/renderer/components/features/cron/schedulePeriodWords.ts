@@ -1,6 +1,8 @@
 // 从自然语言里读出「时段词 / 星期词」（每晚、每周五、工作日、nightly…），供添加自动化表单与
 // 模板频率输入共用同一份词表。纯函数，不碰 LLM。词表刻意很小：不含中午/下午默认钟点。
 
+import { SCHEDULE_MATCH_WORDS } from '../../../i18n/scheduleMatchWords';
+
 export interface SchedulePeriodWords {
   freq?: 'weekdays' | 'weekly';
   /** cron day-of-week 0-6，0=周日（freq 为 weekly 时） */
@@ -27,9 +29,9 @@ const EN_WEEKDAYS = ['sun', 'mon', 'tue', 'wed', 'thu', 'fri', 'sat'];
 
 function zhHour(raw: string): number | null {
   if (/^\d{1,2}$/.test(raw)) return Number(raw);
-  if (raw === '十') return 10;
-  if (raw.startsWith('十')) return 10 + (ZH_DIGITS[raw[1]] ?? NaN);
-  if (raw.length === 2 && raw[1] === '十') return (ZH_DIGITS[raw[0]] ?? NaN) * 10;
+  if (raw === SCHEDULE_MATCH_WORDS.zhTen) return 10;
+  if (raw.startsWith(SCHEDULE_MATCH_WORDS.zhTen)) return 10 + (ZH_DIGITS[raw[1]] ?? NaN);
+  if (raw.length === 2 && raw[1] === SCHEDULE_MATCH_WORDS.zhTen) return (ZH_DIGITS[raw[0]] ?? NaN) * 10;
   if (raw.length === 1 && raw in ZH_DIGITS) return ZH_DIGITS[raw];
   return null;
 }
@@ -57,7 +59,7 @@ function readClock(text: string, allowBare: boolean): { hour: number; minute: nu
   if (!zh) return null;
   const hour = zhHour(zh[1]);
   if (hour === null) return null;
-  const minute = zh[2] === '半' ? 30 : zh[3] ? Number(zh[3]) : 0;
+  const minute = zh[2] === SCHEDULE_MATCH_WORDS.zhHalf ? 30 : zh[3] ? Number(zh[3]) : 0;
   return { hour, minute, text: zh[0].trim(), index: zh.index ?? 0 };
 }
 

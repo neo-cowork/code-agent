@@ -144,11 +144,25 @@ function inboxNewestScript(account: string | undefined): string[] {
   ];
 }
 
+const SYNC_LOG_DETAILS = {
+  quarantined: "Mail's sync log was quarantined by macOS",
+  no_mail_lines: 'no Mail log lines during the wait',
+  availability_check_failed: "Mail's sync log availability could not be checked",
+  none: "no inbox fetch from the server in Mail's sync log during the wait",
+  unreadable: "Mail's sync log could not be read",
+};
+type SyncLogDiagnostic = {
+  account: string;
+  state: 'none' | 'unavailable' | 'unreadable';
+  cause: keyof typeof SYNC_LOG_DETAILS;
+};
+
 interface ScriptOutcome {
   synced: string[];
   checkedOnly?: string[];
   failures: MailSyncResult['failures'];
   errors: string[];
+  syncLog?: SyncLogDiagnostic[];
 }
 
 function parseScriptOutput(account: string | undefined, output: string): ScriptOutcome {
@@ -201,7 +215,7 @@ function reusedResult(account: string | undefined, now: number): MailSyncResult 
 function logSync(
   account: string | undefined,
   result: MailSyncResult,
-  extra: { settleMs: number; durationMs: number; checkedOnly?: string[]; inboxNewestAt?: InboxNewest; detail?: string },
+  extra: { settleMs: number; durationMs: number; checkedOnly?: string[]; inboxNewestAt?: InboxNewest; detail?: string; syncLog?: SyncLogDiagnostic[] },
 ): void {
   const fields = { account: account ?? null, ...result, ...extra };
   if (result.ok) logger.info('Mail sync before read', fields);
@@ -260,7 +274,7 @@ async function confirmFreshness(
   const syncLog = readable.length > 0 ? await readInboxSyncLog(readable, enabled, syncedAt, outcome.checkedOnly) : undefined;
   for (const name of readable) {
     const reading = readings.get(name);
-    const state = syncLog?.get(name);
+    const state = syncLog?.states.get(name);
     if (state === 'fetched') {
       result.synced.push(name);
     } else if (state === 'offline') {
@@ -272,7 +286,9 @@ async function confirmFreshness(
       } else {
         result.failures.push({ account: name, reason: 'not_fetched' });
       }
-      result.errors.push(`${name}: ${syncLog ? 'no inbox fetch from the server in Mail\'s sync log during the wait' : 'Mail\'s sync log could not be read'}`);
+      const cause = syncLog?.availabilityIssue ?? (state === undefined ? 'unreadable' : 'none');
+      (result.syncLog ??= []).push({ account: name, state: state ?? 'unreadable', cause });
+      result.errors.push(`${name}: ${SYNC_LOG_DETAILS[cause]}`);
     }
   }
   return { outcome: result, inboxNewestAt };
@@ -316,6 +332,7 @@ async function runSync(account: string | undefined, startedAt: number, runScript
     ...(checkedOnly.length ? { checkedOnly } : {}),
     ...(inboxNewestAt ? { inboxNewestAt } : {}),
     ...(outcome.errors.length > 0 ? { detail: outcome.errors.join('; ').slice(0, 300) } : {}),
+    ...(outcome.syncLog ? { syncLog: outcome.syncLog } : {}),
   });
   return result;
 }

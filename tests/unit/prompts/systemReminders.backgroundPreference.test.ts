@@ -125,3 +125,20 @@ describe('backgroundPreferenceOf and foreground refusal policy', () => {
       .not.toContain(BACKGROUND_REFUSED_GUIDANCE);
   });
 });
+
+it('binds negation and requests to an action', () => {
+  expect(backgroundPreferenceOf('请把识别结果放后台运行')).toBe('requested');
+  expect(backgroundPreferenceOf('请不用翻译直接放后台运行')).toBe('requested');
+  expect(backgroundPreferenceOf('请解释什么叫后台任务')).toBeNull();
+  for (const action of ['跑', '派', '执行', '启动', '发起', '新建', '开启']) {
+    for (const count of ['一个', '两个', '十三个', '3 个']) {
+      const text = action + count + '后台任务，生成 report.docx';
+      expect(backgroundPreferenceOf(text), text).toBe('requested');
+      expect(backgroundPreferenceOf('不要' + text), text).toBe('refused');
+    }
+  }
+  expect(backgroundPreferenceOf('列出三个后台任务')).toBeNull();
+  expect(backgroundPreferenceOf('用后台任务生成 report.docx')).toBe('requested');
+  expect(backgroundPreferenceOf('不要把这个任务放到后台')).toBe('refused');
+  expect(backgroundPreferenceOf('请不要在后台运行')).toBe('refused');
+});

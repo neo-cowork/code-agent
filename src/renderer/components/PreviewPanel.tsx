@@ -26,11 +26,11 @@ import { htmlLocalityLocationLabel } from '../utils/htmlLocality';
 import {
   ARTIFACT_PREVIEW_SANDBOX,
   clearPreviewFrameSelection,
-  createPreviewFrameDocument,
   readPreviewFrameSelection, rememberPreviewFrameScroll, restorePreviewFrameScroll,
   sendPreviewFrameSelectionMode,
 } from '../utils/previewFrameBridge';
 import { usePreviewLongScreenshotExport } from '../hooks/usePreviewLongScreenshotExport';
+import { usePreviewFrameUserState } from '../utils/previewFrameUserState';
 import { loadPreviewFrameCaptureSource } from '../utils/previewFrameCaptureSource';
 import { DeliverableStatusBadge } from './DeliverableStatusBadge';
 import { ArtifactStandingRefresh, type ArtifactStandingRefreshHandle } from './ArtifactStandingRefresh';
@@ -333,10 +333,8 @@ export function StaticHtmlPreview({
     );
     return () => { active = false; };
   }, [captureSource, requiresCaptureBootstrap]);
-  const frameDocument = useMemo(() => {
-    if (requiresCaptureBootstrap && captureSource === undefined) return null;
-    return createPreviewFrameDocument(html, captureSource || undefined);
-  }, [captureSource, filePath, publishedVersion, html, requiresCaptureBootstrap]);
+  const frameDocument = usePreviewFrameUserState(html, filePath, publishedVersion, iframeRef,
+    captureSource || undefined, requiresCaptureBootstrap && captureSource === undefined);
   const revision = frameDocument?.revision ?? 0;
   const [selection, setSelection] = useState<{ revision: number; anchor: HtmlLocalityAnchor } | null>(null);
 

@@ -145,7 +145,7 @@ export function registerElicitationHandler(
       const response = await new Promise<MCPElicitationResponse>((resolve, reject) => {
         const timeout = setTimeout(() => {
           pendingElicitations.delete(requestId);
-          markDecisionRequestExpired(requestId, 'MCP 输入请求');
+          markDecisionRequestExpired(requestId, 'mcp_elicitation');
           logger.warn('Elicitation timed out', { serverName, requestId, timeoutMs });
           reject(new Error('Elicitation timeout - no response from user'));
         }, timeoutMs);

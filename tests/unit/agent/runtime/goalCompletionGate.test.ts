@@ -23,6 +23,8 @@ function makeCtx(goalModeOverrides: Record<string, unknown> = {}) {
   const goalMode = {
     isPending: vi.fn().mockReturnValue(true),
     requestCompletion: vi.fn(),
+    recordToolAttempts: vi.fn(),
+    getReplyEvidence: vi.fn(),
     clearCompletionRequest: vi.fn(),
     getVerifyCommand: vi.fn().mockReturnValue(undefined),
     getReviewCondition: vi.fn().mockReturnValue('代码无重复逻辑'),

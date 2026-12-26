@@ -157,7 +157,10 @@ describe('tool denial through the production env-assist bridge entries', () => {
       } },
     });
     expect(requests).toEqual(failure.kind === 'request_grant'
-      ? [{ method: 'POST', path: reachabilityPath, authorized: true, body: {} }]
+      ? [
+        { method: 'POST', path: reachabilityPath, authorized: true, body: {} },
+        { method: 'POST', path: automationProbePath, authorized: true, body: { targetBundleId: `com.apple.${failure.target}` } },
+      ]
       : []);
   });
 
@@ -210,6 +213,7 @@ describe('tool denial through the production env-assist bridge entries', () => {
       const body = { targetBundleId: 'com.apple.mail' };
       expect(requests).toEqual([
         { method: 'POST', path: reachabilityPath, authorized: true, body: {} },
+        { method: 'POST', path: automationProbePath, authorized: true, body },
         { method: 'POST', path: automationProbePath, authorized: true, body },
         { method: 'POST', path: automationGrantPath, authorized: true, body },
         { method: 'POST', path: automationProbePath, authorized: true, body },

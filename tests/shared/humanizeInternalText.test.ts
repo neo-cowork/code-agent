@@ -15,6 +15,17 @@ describe('humanizeInternalText', () => {
     expect(humanizeInternalText(prose, lang).text).toBe(prose);
   });
 
+  it.each(['zh', 'en'] as const)('names slash-joined tool alternatives once in %s and leaves paths alone', (lang) => {
+    const label = lang === 'en' ? 'Read document' : '读取文档';
+    const plan = 'The prompt must include instructions to use the ReadDocument/read_pdf tool (not shell or text reading).';
+    expect(humanizeInternalText(plan, lang).text).toBe(plan.replace('ReadDocument/read_pdf', label));
+    expect(humanizeInternalText('Read it via ReadDocument/read_pdf.', lang).text).toBe(`Read it via ${label}.`);
+    expect(humanizeInternalText('用 ReadDocument/read_pdf 读取', lang).text).toBe(`用 ${label} 读取`);
+    for (const path of ['docs/ReadDocument/read_pdf', 'read_pdf/notes', 'https://example.com/ReadDocument/read_pdf']) {
+      expect(humanizeInternalText(path, lang).text).toBe(path);
+    }
+  });
+
   it.each(['zh', 'en'] as const)('describes explicit Read limits in %s without changing ordinary verbs', (lang) => {
     const input = `Once the background task completes, I'll be notified. Then I'll Read the first 15 lines of the file (Read limit=15... actually "check only the first 15 lines" — use Read with limit=15) and answer the questions about fees.`;
     const instruction = lang === 'en' ? 'read only the first 15 lines' : '只读取前 15 行';

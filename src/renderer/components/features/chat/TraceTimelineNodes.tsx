@@ -94,6 +94,7 @@ function getTimelineContainerClass(tone: TurnTimelinePayload['tone']): string {
 }
 
 const BlockedCapabilitiesNode: React.FC<{ timeline: TurnTimelinePayload }> = ({ timeline }) => {
+  const { t } = useI18n();
   const blocked = timeline.blockedCapabilities || [];
   if (blocked.length === 0) return null;
 
@@ -101,7 +102,7 @@ const BlockedCapabilitiesNode: React.FC<{ timeline: TurnTimelinePayload }> = ({ 
     <div className={`rounded-lg border px-3 py-2 ${getTimelineContainerClass(timeline.tone)}`}>
       <div className="mb-2 flex items-center gap-2 text-[11px] text-zinc-300">
         <AlertTriangle className="h-3.5 w-3.5 text-badge-warning" />
-        <span>本轮选中的能力里有未生效项</span>
+        <span>{t.chatTrace.blockedCapabilitiesTitle}</span>
       </div>
       <div className="space-y-2">
         {blocked.map((reason) => (

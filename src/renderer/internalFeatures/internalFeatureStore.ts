@@ -6,6 +6,7 @@ import { useAuthStore } from '../stores/authStore';
 import { useAppStore } from '../stores/appStore';
 import { canAccessFeature } from '../utils/accessControl';
 import { languages } from '../i18n';
+import { getPluginUiChromeCopy } from '../i18n/pluginUiErrors';
 import { toast } from '../hooks/useToast';
 
 interface InternalFeatureState {
@@ -22,7 +23,7 @@ function packageList(result: unknown): InstalledCapabilityPackage[] {
     error?: string;
   } | null | undefined;
   if (!envelope?.success || !Array.isArray(envelope.data)) {
-    throw new Error(envelope?.error || '插件列表读取失败');
+    throw new Error(envelope?.error || getPluginUiChromeCopy(useAppStore.getState().language).listLoadFailed);
   }
   return envelope.data;
 }

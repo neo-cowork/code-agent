@@ -2,6 +2,7 @@ import { withConnectorReconnectGuidance } from './connectorReconnectGuidance';
 import { EnvBlockedError } from '../../permissions/envAssist/EnvBlockedError';
 import { resolveLoginExpiredTarget, trySilentLoginRecovery } from '../../permissions/envAssist/loginRecovery';
 import { envBlockForToolFailure } from '../../agent/runtime/envBlockedTurn';
+import { hasFreshNativeRefusal, isNativeRefusalInForce, nativeToolPermissionTarget, observeNativeAutomation, recordFreshNativeRefusal } from '../../permissions/envAssist/nativeToolPermission';
 import { setCalendarAutoRecoveryToolCallId } from '../../runtime/calendarAutoRecovery';
 import { MCP_AUTHORIZATION_REQUIRED_METADATA_KEY } from '../../mcp/mcpErrors';
 import { getPermissionModeManager } from '../../permissions/modes';
@@ -191,6 +192,11 @@ class ProtocolToolResolver implements ToolResolver {
         return { success: false, error: `tool not registered: ${dispatchName}` };
       }
 
+      const permissionTarget = nativeToolPermissionTarget(dispatchName);
+      // `mail` also reads a separately connected mailbox, which this refusal does not cover; its Mac Mail path fails on its own.
+      if (permissionTarget && dispatchName !== 'mail' && await isNativeRefusalInForce(ctx.runId, permissionTarget)) {
+        return { success: false, error: 'This step was not run because the user declined system access.', metadata: { code: 'not_authorized' } };
+      }
       const handler = await resolveProtocolTool(dispatchName, ctx.abortSignal);
       const protoCtx = buildProtocolContext({
         runId: ctx.runId,
@@ -212,11 +218,15 @@ class ProtocolToolResolver implements ToolResolver {
         setCalendarAutoRecoveryToolCallId(ctx.runId, ctx.currentToolCallId);
       }
       if (protoCtx.abortSignal.aborted) return { success: false, error: 'ABORTED', metadata: { code: 'ABORTED' } };
-      let protoResult = withConnectorReconnectGuidance(dispatchName, await handler.execute(args, protoCtx, recordingCanUseTool), ctx.requestLanguage);
+      const initialResult = await observeNativeAutomation(dispatchName, ctx.runId, protoCtx.abortSignal,
+        () => handler.execute(args, protoCtx, recordingCanUseTool));
+      let protoResult = withConnectorReconnectGuidance(dispatchName, initialResult, ctx.requestLanguage);
       // ADR-090 修订：用户本人前台这一轮碰到日历「未决定」→ 直接弹一次系统框；允许了就当轮重做这次调用，不出卡
-      if (!protoResult.ok && protoResult.code === 'not_authorized' && !ctx.abortSignal?.aborted && CALENDAR_TOOLS.has(dispatchName) && isUserPresentForegroundTurn(ctx)) {
+      if (!protoResult.ok && protoResult.code === 'not_authorized' && !ctx.abortSignal?.aborted
+        && permissionTarget === 'calendar' && !hasFreshNativeRefusal(ctx.runId, permissionTarget) && isUserPresentForegroundTurn(ctx)) {
         const { grantCalendarForForegroundRequest } = await import('../../ipc/envAssist.ipc');
-        const access = await grantCalendarForForegroundRequest(ctx.currentToolCallId ?? dispatchName, ctx.abortSignal);
+        const { access, prompted } = await grantCalendarForForegroundRequest(ctx.currentToolCallId ?? dispatchName, ctx.abortSignal);
+        if (prompted && access === 'denied' && !ctx.abortSignal?.aborted) recordFreshNativeRefusal(ctx.runId, 'calendar');
         if (access === 'aborted' || ctx.abortSignal?.aborted) {
           return { success: false, error: 'Tool execution aborted', metadata: { code: 'ABORTED' } };
         }
@@ -272,8 +282,6 @@ class ProtocolToolResolver implements ToolResolver {
     }
   }
 }
-
-const CALENDAR_TOOLS = new Set(['calendar', 'calendar_create_event', 'calendar_update_event', 'calendar_delete_event']);
 
 /** 用户在场：本轮来自用户自己的前台消息（前台工具面），且不是无人值守会话（定时/渠道/心跳）；子代理不继承前台工具面。 */
 export function isUserPresentForegroundTurn(ctx: Pick<ToolContext, 'foregroundToolFace' | 'sessionId'>): boolean {

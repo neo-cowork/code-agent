@@ -2,6 +2,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vite
 import Database from 'better-sqlite3';
 import type { Database as SQLiteDatabase } from 'better-sqlite3';
 import type { AgentOrchestrator } from '../../../src/host/agent/agentOrchestrator';
+import { getDatabase, type StoredSession } from '../../../src/host/services/core/databaseService';
 import { AgentWakeRepository } from '../../../src/host/services/core/repositories/AgentWakeRepository';
 import { WakeService } from '../../../src/host/services/wake/wakeService';
 import { getTaskManager, initTaskManager, resetTaskManager } from '../../../src/host/task/TaskManager';
@@ -20,6 +21,7 @@ function createSchema(db: SQLiteDatabase): void {
       job_id TEXT,
       event_name TEXT,
       reason TEXT NOT NULL DEFAULT '',
+      tool_scope_json TEXT,
       status TEXT NOT NULL DEFAULT 'pending',
       created_at INTEGER NOT NULL,
       fired_at INTEGER
@@ -31,7 +33,7 @@ const id = 'wake-runtime-ready';
 const sessionId = 'wake-session-1';
 const jobId = 'wake-job-1';
 const sendMessage = vi.fn(async () => undefined);
-const orchestrator = { sendMessage, setExecutionTopology: vi.fn() } as unknown as AgentOrchestrator;
+const orchestrator = { sendMessage, setExecutionTopology: vi.fn(), setMessages: vi.fn(), getMessages: () => [] } as unknown as AgentOrchestrator;
 
 let db: SQLiteDatabase;
 let repo: AgentWakeRepository;
@@ -49,6 +51,11 @@ beforeEach(() => {
   createSchema(db);
   repo = new AgentWakeRepository(db);
   service = new WakeService(repo);
+  const database = getDatabase();
+  vi.spyOn(database, 'isReady', 'get').mockReturnValue(true);
+  vi.spyOn(database, 'isDegradedMode').mockReturnValue(true);
+  vi.spyOn(database, 'getSession').mockReturnValue({ id: sessionId } as StoredSession);
+  vi.spyOn(database, 'getMessages').mockReturnValue([]);
   initTaskManager();
   // Spy through to the real lookup until initialize installs the runtime dependencies.
   vi.spyOn(getTaskManager(), 'getOrCreateCurrentOrchestrator');

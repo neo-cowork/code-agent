@@ -31,6 +31,7 @@ function makeCtx() {
   const goalMode = {
     isPending: vi.fn().mockReturnValue(true),
     requestCompletion: vi.fn(),
+    recordToolAttempts: vi.fn(),
     clearCompletionRequest: vi.fn(),
     getVerifyCommand: vi.fn().mockReturnValue(undefined),
     getReviewCondition: vi.fn().mockReturnValue('产物内容正确'),

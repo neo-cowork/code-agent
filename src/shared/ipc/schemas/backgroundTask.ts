@@ -66,6 +66,7 @@ export const TaskProgressSchema: z.ZodType<TaskProgress> = z.object({
     callId: z.string().optional(),
     notRun: z.boolean().optional(),
     failed: z.boolean().optional(),
+    succeeded: z.boolean().optional(),
     at: z.number(),
   }).optional(),
   bashSteps: z.array(z.object({
@@ -74,6 +75,7 @@ export const TaskProgressSchema: z.ZodType<TaskProgress> = z.object({
     callId: z.string().optional(),
     notRun: z.boolean().optional(),
     failed: z.boolean().optional(),
+    succeeded: z.boolean().optional(),
   })).optional(),
   lastToolFailure: z.object({
     tool: z.string(),

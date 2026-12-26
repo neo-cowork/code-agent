@@ -147,7 +147,7 @@ class AcpClientAdapter {
     const userMessage: Message = {
       id: request.clientMessageId || generateMessageId(),
       role: 'user',
-      content: request.prompt,
+      content: request.displayPrompt ?? request.prompt,
       timestamp: startedAt,
       metadata: request.messageMetadata,
     };

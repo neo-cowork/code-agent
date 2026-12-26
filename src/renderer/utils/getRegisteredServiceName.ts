@@ -2,7 +2,7 @@ import type { RecommendedMcpServerEntry } from '@shared/contract/mcpCatalog';
 
 export const COMPUTER_USE_SERVER_IDS: ReadonlySet<string> = new Set(['cua-driver', 'argus']);
 
-export function getRegisteredServiceName(
+function getRegisteredServiceName(
   id: string,
   catalog: readonly RecommendedMcpServerEntry[],
   registeredServiceNames: Readonly<Record<string, string>>,

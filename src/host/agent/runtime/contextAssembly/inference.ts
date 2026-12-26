@@ -26,6 +26,7 @@ import {
   withoutGenericMediaToolsInDesign,
 } from '../../../tools/dispatch/toolDefinitions';
 import { filterToolDefinitionsByWorkbenchScope } from '../../../tools/workbenchToolScope';
+import { sortToolDefinitionsDeterministically } from '../../../tools/activeToolSet';
 import { filterToolDefinitionsByStrictSkillBoundary } from '../../../tools/skillBoundaryScope';
 import { trackNode } from '../../../observability/posthogNode';
 import { POSTHOG_EVENTS } from '../../../../shared/observability/posthog-events';
@@ -56,6 +57,7 @@ import { emitOverflowRecoverySignal } from './compressionSignal';
 import {
   seedArtifactRepairGuardFromContext,
 } from '../artifactRepairGuard';
+import { goalToolHints } from './goalToolHints';
 import { preloadDeferredToolsForTurn } from './deferredToolPreload';
 import { runMaxModeInference } from './inferenceMaxMode';
 import { assertCrossProviderFallbackAllowed } from '../../../model/providerFallbackConsent';
@@ -139,6 +141,7 @@ async function runEngineInference(
   if (process.env.CODE_AGENT_E2E === '1') {
     const e2e = await import('../../../testing/e2e/e2eLocalAgentModel');
     if (e2e.shouldUseE2ELocalAgentModelForMessages(messages)) {
+      await e2e.waitForE2EEmptyFinalCancellation(messages, signal);
       return e2e.buildE2ELocalAgentModelResponse(messages, tools, effectiveConfig, onStream);
     }
   }
@@ -302,7 +305,8 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
   const descCtx = { provider: ctx.runtime.modelConfig.provider, model: ctx.runtime.modelConfig.model };
   let tools;
   if (ctx.runtime.enableToolDeferredLoading) {
-    preloadDeferredToolsForTurn(ctx.runtime);
+    const hints = ctx.runtime.goalMode && !ctx.runtime.foregroundToolFace ? await goalToolHints(ctx.runtime) : undefined;
+    preloadDeferredToolsForTurn(ctx.runtime, hints);
     const coreTools = getCoreToolDefinitions({ searchEnabled: ctx.runtime.turn.searchEnabled }, descCtx);
     const loadedDeferredTools = getLoadedDeferredToolDefinitions(descCtx, ctx.runtime.foregroundToolFace && ctx.runtime.allowedToolNames?.includes('web_fetch'));
     tools = [...coreTools, ...loadedDeferredTools];
@@ -373,7 +377,7 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
   // 前缀稳定（P1 request shape）：工具表按 name 字节序稳定排序，消除 registry 插入
   // 顺序 / MCP 连接时序带来的排序漂移——工具 schema 在 provider 侧位于可缓存前缀，
   // 顺序抖动等于打掉整个 prompt cache。排序对两条推理路径（aiSdk / modelRouter）生效。
-  tools = [...tools].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
+  tools = sortToolDefinitionsDeterministically(tools);
   let effectiveTools = tools;
   let effectiveConfig = ctx.runtime.modelConfig;
   // 有效行已经顶到 max-lines=1000，两个旗标挤在一行，给发送前的工具表指纹留出调用。
@@ -722,13 +726,16 @@ async function inferenceInternal(ctx: ContextAssemblyCtx): Promise<ModelResponse
       // 这次模型调用的整个生命周期（prepared → dispatched → succeeded/abandoned）
       // 收在一处：没跑完也必须给终态，否则轮次收尾时 Durable Run 会因为「留着未了结
       // 的操作」把一次成功的轮次报成运行失败。
-      response = await withNativeModelOperation(ctx, requestConfig, inferenceAbortController.signal, () => (
+      response = await withNativeModelOperation(ctx, requestConfig, inferenceAbortController.signal, async () => {
         // 收尾轮（步数/预算/墙钟耗尽后的 forceFinalResponse）只许一次推理：
         // Max Mode 的 N 候选 + judge 会把已经超支的资源再放大 N+1 倍。
-        ctx.runtime.maxMode && !ctx.runtime.control.forceFinalResponseReason && maxModeBudgetHeadroomOk(ctx)
+        const result = await (ctx.runtime.maxMode && !ctx.runtime.control.forceFinalResponseReason && maxModeBudgetHeadroomOk(ctx)
           ? runMaxModeInference(ctx, modelMessages, effectiveTools, requestConfig, streamCallback, engineOptions, inferWithPlan)
-          : inferWithPlan(ctx, modelMessages, effectiveTools, requestConfig, streamCallback, inferenceAbortController.signal, engineOptions)
-      ));
+          : inferWithPlan(ctx, modelMessages, effectiveTools, requestConfig, streamCallback, inferenceAbortController.signal, engineOptions));
+        // Record attempts before the model checkpoint and before admission/steering can discard them.
+        if (result.toolCalls?.length) ctx.runtime.goalMode?.recordToolAttempts(result.toolCalls);
+        return result;
+      });
       roundSucceeded = true;
     } finally {
       stopArtifactProgress();

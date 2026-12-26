@@ -35,7 +35,7 @@ describe('foreground user request on an undecided calendar prompts directly', ()
     fake.reset();
     fake.state.status = 0; // 未决定：原生层读写一律 403 calendar_not_authorized
     mocks.unattended.clear();
-    mocks.grant.mockReset().mockImplementation(async () => { fake.state.status = 3; return 'granted'; });
+    mocks.grant.mockReset().mockImplementation(async () => { fake.state.status = 3; return { access: 'granted', prompted: true }; });
     resetCalendarConnectorReadiness();
     const registry = getProtocolRegistry();
     if (!registry.has(calendarSchema.name)) {
@@ -79,7 +79,7 @@ describe('foreground user request on an undecided calendar prompts directly', ()
   });
 
   it('user refuses in the dialog → the call fails as before so the card can take over', async () => {
-    mocks.grant.mockImplementation(async () => { fake.state.status = 2; return 'denied'; });
+    mocks.grant.mockImplementation(async () => { fake.state.status = 2; return { access: 'denied', prompted: true }; });
     const result = await run({ foregroundToolFace: true });
     expect(mocks.grant).toHaveBeenCalledTimes(1);
     expect(result.success).toBe(false);

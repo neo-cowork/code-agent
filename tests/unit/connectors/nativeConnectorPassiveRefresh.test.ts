@@ -44,6 +44,7 @@ function execFileStub(
 
   if (timeout !== undefined && delayMs >= timeout) {
     setTimeout(() => {
+      plan.onSettle?.();
       cb(
         Object.assign(new Error(`Command failed: osascript ${args.join(' ')}`), {
           killed: true,
@@ -260,10 +261,11 @@ describe('native connector passive refresh and Reminders dialog budget', () => {
       errorCode: 'not_authorized',
     });
 
-    // Genuine no-answer timeout on Reminders (undecided throughout the dialog budget) survives the target quitting.
+    // The target quitting at the deadline leaves no evidence of an unanswered dialog, so the ordinary timeout survives.
     vi.useFakeTimers();
     osSeam.automation[AUTOMATION_BUNDLE_IDS.reminders] = -1744;
-    osSeam.scripts.Reminders = { delayMs: APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS + 5_000 };
+    osSeam.scripts.Reminders = { delayMs: APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS + 5_000,
+      onSettle: () => { osSeam.automation[AUTOMATION_BUNDLE_IDS.reminders] = -600; } };
     const timeoutPromise = remindersConnector.execute('probe_access', {}).then(
       () => null,
       (e: unknown) => e,
@@ -315,11 +317,12 @@ describe('native connector passive refresh and Reminders dialog budget', () => {
       errorCode: 'not_authorized',
     });
 
-    // Genuine no-answer timeout control: undecided throughout the entire dialog budget.
+    // Genuine timeout control: the target is no longer running at the deadline.
     resetRemindersConnectorReadiness();
     osSeam.observedExec = [];
     osSeam.automation[AUTOMATION_BUNDLE_IDS.reminders] = -1744;
-    osSeam.scripts.Reminders = { delayMs: APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS + 5_000 };
+    osSeam.scripts.Reminders = { delayMs: APPLE_EVENTS_PERMISSION_PROMPT_TIMEOUT_MS + 5_000,
+      onSettle: () => { osSeam.automation[AUTOMATION_BUNDLE_IDS.reminders] = -600; } };
 
     const timeoutPromise = remindersConnector.execute('probe_access', {}).then(
       () => null,
@@ -338,7 +341,8 @@ describe('native connector passive refresh and Reminders dialog budget', () => {
       errorCode: undefined,
     });
 
-    // Subsequent passive refresh while still undecided (-1744) retains genuine timeout rather than wiping it:
+    // When the app is next running and still undecided, passive refresh retains the genuine timeout.
+    osSeam.automation[AUTOMATION_BUNDLE_IDS.reminders] = -1744;
     expect(await remindersConnector.getStatus()).toMatchObject({
       connected: false,
       readiness: 'failed',

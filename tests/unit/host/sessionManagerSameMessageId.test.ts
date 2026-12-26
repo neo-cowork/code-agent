@@ -29,7 +29,7 @@ vi.mock('../../../src/host/services/infra/supabaseService', () => ({
 
 import { SessionManager } from '../../../src/host/services/infra/sessionManager';
 
-import type { Message } from '../../../src/shared/contract';
+import { goalNoticeMessageId, type Message } from '../../../src/shared/contract';
 
 /**
  * Two addMessageToSession writes that share a messages.id go through the
@@ -109,5 +109,18 @@ describe('SessionManager same messages.id write', () => {
     console.log(`SAME_ID_WRITE ${JSON.stringify(finding)}`);
     expect(finding.overwritten, 'same clientMessageId overwrites the earlier messages row').toBe(true);
     expect(rows[0]?.content).not.toBe(first.content);
+  });
+
+  it('never overwrites an existing message when a goal-card write collides', async () => {
+    const original: Message = {
+      id: goalNoticeMessageId('start', 'opening'), role: 'user', content: 'Keep this message', timestamp: 1_000,
+    };
+    const card: Message = {
+      id: original.id, role: 'system', content: '', timestamp: 2_000,
+      metadata: { goalNotice: { kind: 'start', goal: 'Update the report' } },
+    };
+    await sessionManager.addMessageToSession('s-retry', original);
+    await expect(sessionManager.addMessageToSession('s-retry', card)).rejects.toThrow('UNIQUE constraint failed: messages.id');
+    expect(await sessionManager.getMessages('s-retry')).toEqual([expect.objectContaining(original)]);
   });
 });

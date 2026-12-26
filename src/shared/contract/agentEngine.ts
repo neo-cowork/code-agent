@@ -265,7 +265,10 @@ export type AgentEngineEvent =
 
 export interface AgentEngineRunRequest {
   sessionId: string;
+  /** Model input; may contain host-only instructions. */
   prompt: string;
+  /** Original user text to persist when it differs from model input. */
+  displayPrompt?: string;
   cwd: string;
   model?: string;
   permissionProfile?: AgentEnginePermissionProfile;

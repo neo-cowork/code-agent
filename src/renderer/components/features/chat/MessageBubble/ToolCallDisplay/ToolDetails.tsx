@@ -149,7 +149,8 @@ export function ToolDetails({ toolCall, compact, mediaContext }: Props) {
   if (memory && !result) return null;
   if (memory && result?.success) return <div className="mt-1 text-xs text-zinc-400">{t.memorySource.hint}</div>;
 
-  const userMessage = result?.userMessage === undefined ? resolveModelFacingErrorCopy(result, t) : localizeToolUserMessage(result.userMessage, t);
+  const userMessage = result?.metadata?.code === 'awaiting_permission' ? undefined
+    : result?.userMessage === undefined ? resolveModelFacingErrorCopy(result, t) : localizeToolUserMessage(result.userMessage, t);
   const displayError = userMessage ?? result?.error;
   const structuredHostReason = isHostReasonPayload(readHostReasonFromMetadata(result?.metadata));
   const humanError = userMessage === undefined

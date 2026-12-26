@@ -151,6 +151,7 @@ const BROWSER_ACTION_CATALOG: ActionCatalogMap = {
   click: { ...WRITE_BROWSER_DEFAULTS, consequence: "no_external_side_effect" },
   click_text: { ...WRITE_BROWSER_DEFAULTS, consequence: "no_external_side_effect" },
   type: { ...WRITE_BROWSER_DEFAULTS, consequence: "no_external_side_effect" },
+  // Enter can submit a form, so permission classification probes the focused element like a click.
   press_key: { ...WRITE_BROWSER_DEFAULTS, consequence: "no_external_side_effect" },
   scroll: { ...WRITE_BROWSER_DEFAULTS, consequence: "no_external_side_effect" },
   hover: { ...WRITE_BROWSER_DEFAULTS, consequence: "no_external_side_effect" },
@@ -178,7 +179,7 @@ const BROWSER_ACTION_CATALOG: ActionCatalogMap = {
     evidenceKind: "artifact",
     approvalKind: "tool_executor_file",
   },
-  // Filling fields alone sends nothing; submission is classified on the click.
+  // Filling fields alone sends nothing; submission is classified on the click or key press.
   fill_form: { ...WRITE_BROWSER_DEFAULTS, consequence: "no_external_side_effect" },
   // execute_goal stays in the catalog for runtime lookup. Schema enum and
   // description advertise it unless CODE_AGENT_BROWSER_JEV_STEP=0 or no Jev route

@@ -13,6 +13,7 @@
 // 本文件只进 en 档；zh 输出与 cronTemplates.ts 内的中文原文逐字节相同。
 // ============================================================================
 
+import { TODAY_MIDNIGHT_LABEL, TOMORROW_MIDNIGHT_LABEL } from '@shared/i18n/cronTimeAnchorLabels';
 import { MORNING_TRIAGE_READ_ONLY_EN } from '../../../i18n/morningTriageReadOnly';
 
 /** 晨间分诊未绑定角色时的提示词（en）。结构与中文 MORNING_TRIAGE_BASE_PROMPT 逐段对应。 */
@@ -42,10 +43,6 @@ function morningTriagePromptEn(values: Record<string, string>): string {
     ? `${MORNING_TRIAGE_BASE_PROMPT_EN}\n${MORNING_TRIAGE_DRAFTING_BLOCK_EN}`
     : MORNING_TRIAGE_BASE_PROMPT_EN;
 }
-
-/** host 注入的时间锚标签（cronAgentPrompt.ts 原文，不翻译——见文件头注）。 */
-const TODAY_MIDNIGHT_LABEL = '今天本地 00:00';
-const TOMORROW_MIDNIGHT_LABEL = '次日本地 00:00';
 
 // 带用户输入的三个构造器先具名再入表：对象字面量里 kebab 键直接挂箭头函数会被
 // @typescript-eslint/naming-convention 按 objectLiteralMethod 判红（CI 实红），

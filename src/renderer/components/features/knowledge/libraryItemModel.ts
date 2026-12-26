@@ -7,6 +7,7 @@
 // pin 候选 = 当前项目 ∪ 全局架（与 host 端注入口径一致），并按 scope 分组展示。
 
 import type { LibraryItem } from '@shared/contract/library';
+import { FINAL_DELIVERABLE_LIBRARY_TAG } from '@shared/i18n/storedLabels';
 import type { DeliverablePublishInfo, DeliverablePublishState, PublishedDeliverableVersion } from '@shared/contract';
 
 export interface LibraryItemPublishModel {
@@ -21,8 +22,9 @@ export function projectLibraryItemPublishModel(
 }
 
 /** 标题 / 摘要 / 路径 / 标签任一命中即算匹配（大小写不敏感）。 */
-export function matchesLibraryItemSearch(item: LibraryItem, query: string): boolean {
-  const haystack = [item.title, item.summary, item.pathOrUri, ...item.tags]
+export function matchesLibraryItemSearch(item: LibraryItem, query: string, finalTagLabel?: string): boolean {
+  const finalTagAlias = item.tags.includes(FINAL_DELIVERABLE_LIBRARY_TAG) ? finalTagLabel : undefined;
+  const haystack = [item.title, item.summary, item.pathOrUri, ...item.tags, finalTagAlias]
     .filter((value): value is string => Boolean(value))
     .join(' ')
     .toLocaleLowerCase();

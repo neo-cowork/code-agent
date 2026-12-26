@@ -23,6 +23,7 @@ import type { DynamicWorkflowRecoveryHost } from './dynamicWorkflowRecovery';
 import type { NativeRecoveryHostPorts } from './nativeRecoveryHost';
 import type { AutoAgentRecoveryHost } from './autoAgentRecoveryHost';
 import { retryDeferredParkedRunCloses } from '../agent/parkedApprovalRunClosure';
+import { closeUnrejoinableWakeRuns } from '../services/roleAssets/roleWakeCancellation';
 import { createLogger } from '../services/infra/logger';
 
 const logger = createLogger('DurableRecoveryRuntime');
@@ -107,7 +108,9 @@ export function createDurableRecoveryRuntime(input: {
     // recoverDurable -> recoverOnStartup -> stores.listRecoverable -> fenced claimLease.
     await retryDeferredParkedRunCloses(now);
     const plans = await input.registry.recoverDurable(now);
-    return dispatcher.dispatch(plans, now);
+    const results = await dispatcher.dispatch(plans, now);
+    await closeUnrejoinableWakeRuns(input.registry, plans, now);
+    return results;
   };
   return {
     dispatcher,

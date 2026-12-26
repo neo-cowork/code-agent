@@ -94,7 +94,7 @@ describe('background task ledger typed IPC', () => {
     });
   });
 
-  it('keeps lastToolStep in the typed progress schema', () => {
+  it('keeps lastToolStep and bashSteps outcome marks including succeeded in the typed progress schema', () => {
     expect(TaskProgressSchema.parse({
       current: 1,
       lastToolStep: {
@@ -107,6 +107,29 @@ describe('background task ledger typed IPC', () => {
       },
     })).toMatchObject({
       lastToolStep: { tool: 'Read', target: '/repo/spec.md', failed: true, at: 123 },
+    });
+    expect(TaskProgressSchema.parse({
+      lastToolStep: {
+        tool: 'Bash',
+        target: 'python3 -c "print(23+56)"',
+        callId: 'bash-1',
+        succeeded: true,
+        at: 456,
+      },
+      bashSteps: [
+        { command: 'python3 -c "print(23+56)"', callId: 'bash-1', succeeded: true },
+      ],
+    })).toEqual({
+      lastToolStep: {
+        tool: 'Bash',
+        target: 'python3 -c "print(23+56)"',
+        callId: 'bash-1',
+        succeeded: true,
+        at: 456,
+      },
+      bashSteps: [
+        { command: 'python3 -c "print(23+56)"', callId: 'bash-1', succeeded: true },
+      ],
     });
   });
 

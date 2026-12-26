@@ -75,6 +75,7 @@ export async function extractSelectablePdfText(
   filePath: string,
   abortSignal: AbortSignal,
   logger: PdfTextExtractLogger,
+  includeSetupHints = true,
 ): Promise<string> {
   const bins = ['/opt/homebrew/bin/pdftotext', '/usr/local/bin/pdftotext', 'pdftotext'];
   const attempts: Array<{ bin: string; code?: string; message: string }> = [];
@@ -103,6 +104,7 @@ export async function extractSelectablePdfText(
   const lastReal = [...attempts].reverse().find((attempt) => !isMissingBinary(attempt));
   const detail = lastReal
     ? `${lastReal.bin}: ${lastReal.message}`
-    : '未安装 poppler。安装：brew install poppler';
-  throw new Error(`${TOOL_DEPENDENCY_HINTS.readPdfOpenRouter} 本地 pdftotext 失败：${detail}`);
+    : includeSetupHints ? '未安装 poppler。安装：brew install poppler' : 'local extractor unavailable';
+  const setupHint = includeSetupHints ? `${TOOL_DEPENDENCY_HINTS.readPdfOpenRouter} ` : '';
+  throw new Error(`${setupHint}本地 pdftotext 失败：${detail}`);
 }

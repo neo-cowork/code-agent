@@ -39,6 +39,7 @@ import {
   executeHooks as runHooks,
   type HookTriggerResult as EngineHookTriggerResult,
 } from './hookExecutionEngine';
+import { getCurrentHookIsolation, isHookAllowedInCurrentContext } from './hookIsolation';
 import { maskSensitiveData } from '../security/sensitiveDetector';
 import { createLogger } from '../services/infra/logger';
 
@@ -819,6 +820,18 @@ export class HookManager {
       return this.createAllowResult();
     }
 
+    if (!isHookAllowedInCurrentContext(event)) {
+      const isolation = getCurrentHookIsolation();
+      logger.debug('Tool hook event suppressed by isolation context', {
+        event,
+        toolName,
+        mode: isolation.mode,
+        reason: isolation.reason,
+        sessionId: isolation.sessionId ?? context.sessionId,
+      });
+      return this.createAllowResult();
+    }
+
     const matchingHooks = getHooksForTool(this.hooks, event, toolName);
     const metadata = { ...summarizeHookActivity(matchingHooks), toolName };
     this.emitHookStart(event, metadata);
@@ -835,6 +848,17 @@ export class HookManager {
     context: AnyHookContext
   ): Promise<HookTriggerResult> {
     if (!this.config.enabled || !this.initialized) {
+      return this.createAllowResult();
+    }
+
+    if (!isHookAllowedInCurrentContext(event)) {
+      const isolation = getCurrentHookIsolation();
+      logger.debug('Hook event suppressed by isolation context', {
+        event,
+        mode: isolation.mode,
+        reason: isolation.reason,
+        sessionId: isolation.sessionId ?? context.sessionId,
+      });
       return this.createAllowResult();
     }
 

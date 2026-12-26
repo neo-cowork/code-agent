@@ -97,9 +97,11 @@ const replaceWith = (redacted: string) => redacted;
 
 export const secretPatternRegistry: SecretPatternEntry[] = [
   {
+    // 引号后紧跟 , : } ] 空白或文末时是 JSON 字段边界，不能越过去吞掉后面的字段；
+    // 凭据自身含引号的照样整段掩码。url-query-token 同理。
     id: 'url-basic-auth',
     type: 'basic_auth',
-    pattern: /\b(https?:\/\/)[^:@/\s]+:[^@/\s]+@/gi,
+    pattern: /\b(https?:\/\/)(?:[^:@/\s"]|"(?![,:}\]\s]|$))+:(?:[^@/\s"]|"(?![,:}\]\s]|$))+@/gi,
     confidence: 'high',
     maskStyle: 'full',
     redact: (match, redacted) => `${match[1]}${redacted}@`,
@@ -211,7 +213,7 @@ export const secretPatternRegistry: SecretPatternEntry[] = [
   {
     id: 'url-query-token',
     type: 'url_query_token',
-    pattern: /([?&](?:access_token|auth_token|token|api_key|apikey|secret|password|credential)=)([^&#\s]+)/gi,
+    pattern: /([?&](?:access_token|auth_token|token|api_key|apikey|secret|password|credential)=)((?:[^&#\s"]|"(?![,:}\]\s]|$))+)/gi,
     confidence: 'high',
     maskStyle: 'full',
     redact: (match, redacted) => `${match[1]}${redacted}`,

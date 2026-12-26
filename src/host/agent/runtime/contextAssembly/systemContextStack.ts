@@ -20,7 +20,7 @@ import { getHarnessKnob } from '../harnessKnobs';
 import { createLogger } from '../../../services/infra/logger';
 import { detectReplyEgressLeaks } from '../../../../shared/replyEgressLeakDetect';
 import { prepareDesktopClose } from '../desktopSettlement';
-import { userFacingMessage } from '../narrationSuppression';
+import { userFacingMessage, visibleAssistantText } from '../narrationSuppression';
 import {
   logger,
   MAX_PERSISTENT_SYSTEM_CONTEXT_ITEMS,
@@ -292,9 +292,12 @@ export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Mes
   if (message.role === 'assistant' && !message.isMeta && typeof message.content === 'string') {
     // The foreground model can regenerate paths and choices even after a clean handback.
     if (isBackgroundWakeRun(ctx.runtime)) {
-      const { normalizeBackgroundTaskReportText } = await import('../../../services/commandCenter/backgroundTaskReportCleanup');
+      const { normalizeBackgroundTaskReportText, relabelChineseFileLinksInNonChineseReply } = await import('../../../services/commandCenter/backgroundTaskReportCleanup');
       if (message.thinking) message.thinking = normalizeBackgroundTaskReportText(message.thinking, ctx.runtime.workingDirectory);
-      const clean = normalizeBackgroundTaskReportText(message.content, ctx.runtime.workingDirectory);
+      const normalized = normalizeBackgroundTaskReportText(message.content, ctx.runtime.workingDirectory);
+      // One report, one language: a Chinese file-link label under an otherwise non-Chinese report becomes the file name.
+      // Narration next to tool calls keeps the per-part cleanup below; only the final report is relabelled.
+      const clean = message.toolCalls?.length ? normalized : relabelChineseFileLinksInNonChineseReply(normalized);
       if (clean !== undefined && clean !== message.content) {
         message.content = clean;
         message.contentParts = message.toolCalls?.length
@@ -451,6 +454,7 @@ export async function addAndPersistMessage(ctx: ContextAssemblyCtx, message: Mes
     });
     if (attempted) throw new MessagePersistenceError();
   }
+  ctx.runtime.goalMode?.recordVisibleReply(visibleAssistantText(stored));
 }
 
 /**

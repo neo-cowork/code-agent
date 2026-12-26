@@ -46,7 +46,7 @@ describe('EnvAssistCard', () => {
     await waitFor(() => expect(screen.getAllByRole('button')).toHaveLength(1));
     expect(container.textContent).not.toMatch(/-1743|osascript|Apple events|TCC|engine-internal|internal|\/system/i);
     expect(container.querySelectorAll('p')).toHaveLength(1);
-    expect(screen.getByRole('button').textContent).toBe(language === 'en' ? 'Allow Calendar' : '允许访问日历');
+    expect(screen.getByRole('button').textContent).toBe(language === 'en' ? 'Open System Settings' : '打开系统设置');
     fireEvent.click(screen.getByRole('button'));
     await waitFor(() => expect(mocks.invoke).toHaveBeenCalledWith('domain:envAssist', 'act', { noticeId: notice.id, actionKind: 'open_settings_pane', payload: { pane: 'automation' } }));
   });
@@ -65,6 +65,24 @@ describe('EnvAssistCard', () => {
     const report = buildAgentErrorReport({ error, title: 'Safe title', suggestion: 'Safe suggestion', t, language, providerNames: {} });
     expect(report).not.toContain(rawMessage);
     expect(report).toBe('');
+  });
+  it.each(['zh', 'en'] as const)('keeps the Settings button visible after declining a permission (%s)', async (language) => {
+    mocks.language = language;
+    const t = language === 'zh' ? zh : en;
+    const allow: EnvAssistNotice = { ...notice, class: 'perm_calendars',
+      action: { kind: 'request_grant', labelKey: 'env.allow.calendar', payload: { pane: 'calendars' } } };
+    const denied: EnvAssistNotice = { ...allow, updatedAt: 2, sentenceKey: 'env.sentence.calendarDenied',
+      action: { kind: 'open_settings_pane', labelKey: 'env.allow.openSettings', payload: { pane: 'calendars' } } };
+    const granted: EnvAssistNotice = { ...denied, updatedAt: 3, phase: 'resolved', doneKey: 'env.done.calendar', action: undefined };
+    mocks.invoke.mockImplementation(async (_domain, action) => action === 'getAvailability' ? { available: true }
+      : action === 'act' ? { status: 'checked', outcome: { status: 'denied' }, notice: denied } : { status: 'checked' });
+    render(<EnvAssistCard notice={allow} />);
+    fireEvent.click(await screen.findByRole('button', { name: t.env.allow.calendar }));
+    expect((await screen.findByRole('button', { name: t.env.allow.openSettings }) as HTMLButtonElement).disabled).toBe(false);
+    expect(screen.getByTestId('env-assist-card').querySelector('p')?.textContent).toBe(t.env.sentence.calendarDenied + t.env.askAgainAfterAllowing);
+    act(() => useEnvAssistStore.getState().report(granted));
+    expect(screen.getByTestId('env-assist-card').textContent).toBe(t.env.done.calendar + t.env.askAgain);
+    expect(screen.queryByRole('button')).toBeNull();
   });
   it('a card resolved elsewhere while the chat missed the broadcast (settings page open) turns done on remount, no button', async () => {
     const resolved: EnvAssistNotice = { ...notice, phase: 'resolved', doneKey: 'env.done.calendar', updatedAt: 2, action: undefined };

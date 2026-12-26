@@ -3,7 +3,7 @@
 //
 // 派活后模型常在几秒内连查 2-3 次 task_status，全量回答每次都重画一张「进行中」
 // 卡片。这里按会话记上次全量回答的签名与发起请求的 sourceMessageId：
-//   - 签名 = 任务 id/短名/状态/结果文本 + 子代理 id/状态/详情；已用时（每查必变）
+//   - 签名 = 任务 id/短名/状态/是否在等审批/结果文本 + 子代理 id/状态/是否在等审批/详情；已用时（每查必变）
 //     与 snapshot.generatedAt 不进签名，否则去重永远不命中。
 //   - 同一用户请求内签名未变且仍有活跃项 → 回短提示（见 TASK_STATUS_UNCHANGED_HINT），
 //     meta 仍由调用方原样带上，卡片文案与 foldSessionTaskStatus 折叠不受影响。
@@ -42,18 +42,20 @@ function hasActiveState(tasks: SessionCommandTask[], subagents: AgentTreeNode[])
     || subagents.some((node) => !isTerminalStatus(node.status));
 }
 
-function signatureOf(tasks: SessionCommandTask[], subagents: AgentTreeNode[]): string {
+function signatureOf(tasks: SessionCommandTask[], subagents: AgentTreeNode[], awaitingApproval: ReadonlySet<string>): string {
   return JSON.stringify({
     tasks: tasks.map((task) => ({
       id: task.id,
       shortName: task.shortName,
       status: task.status,
+      awaitingApproval: awaitingApproval.has(task.id),
       // 与全量输出行同口径：resultText 优先，缺省回落 240 字 summary
       resultText: task.resultText ?? task.summary ?? '',
     })),
     subagents: subagents.map((node) => ({
       id: node.id,
       status: node.status,
+      awaitingApproval: awaitingApproval.has(node.id),
       detail: composeSessionCommandTaskResultText(node.progress) ?? '',
     })),
   });
@@ -65,19 +67,24 @@ export function shouldReturnTaskStatusUnchangedHint(
   requestKey: string | undefined,
   tasks: SessionCommandTask[],
   subagents: AgentTreeNode[],
+  awaitingApproval: ReadonlySet<string>,
 ): boolean {
   if (!requestKey) return false;
   const record = recordsBySession.get(sessionId);
   if (record?.requestKey !== requestKey) return false;
   if (!hasActiveState(tasks, subagents)) return false;
-  return record.signature === signatureOf(tasks, subagents);
+  return record.signature === signatureOf(tasks, subagents, awaitingApproval);
 }
 
 /**
  * 短提示：固定句 + 与全量同口径的标识符行（活跃任务序号供 cancel/steer 用、
  * 子代理（Agent ID: …）后缀供 collect 用）；不重复结果文本与已用时。
  */
-export function taskStatusUnchangedHint(tasks: SessionCommandTask[], subagents: AgentTreeNode[]): string {
+export function taskStatusUnchangedHint(
+  tasks: SessionCommandTask[],
+  subagents: AgentTreeNode[],
+  awaitingApproval: ReadonlySet<string>,
+): string {
   const activeIds = tasks.filter((task) => !isTerminalStatus(task.status)).map((task) => task.id);
   // 行名与 backgroundSubagentTaskRows 全量行同源：displayName → 角色（background/agent 除外）→ 任务标题
   const subagentRows = subagents.map((node) => {
@@ -88,12 +95,12 @@ export function taskStatusUnchangedHint(tasks: SessionCommandTask[], subagents: 
     const name = nameChars.length <= TASK_STATUS_HINT_TITLE_MAX_CHARS
       ? rawName
       : `${nameChars.slice(0, TASK_STATUS_HINT_TITLE_MAX_CHARS - 1).join('')}…`;
-    return `- ${name} ：${sessionTaskStatusLabel(node.status)}（Agent ID: ${node.id}）`;
+    return `- ${name} ：${sessionTaskStatusLabel(awaitingApproval.has(node.id) ? 'awaiting_approval' : node.status)}（Agent ID: ${node.id}）`;
   });
   const taskRows = tasks.map((task) => {
     const activeIndex = activeIds.indexOf(task.id);
     const label = activeIndex >= 0 ? `${activeIndex + 1}.` : '-';
-    return `${label} ${task.shortName}：${sessionTaskStatusLabel(task.status)}`;
+    return `${label} ${task.shortName}：${sessionTaskStatusLabel(awaitingApproval.has(task.id) ? 'awaiting_approval' : task.status)}`;
   });
   const rows = [...taskRows, ...subagentRows];
   return rows.length > 0 ? `${TASK_STATUS_UNCHANGED_HINT}\n${rows.join('\n')}` : TASK_STATUS_UNCHANGED_HINT;
@@ -104,13 +111,14 @@ export function recordTaskStatusAnswer(
   requestKey: string | undefined,
   tasks: SessionCommandTask[],
   subagents: AgentTreeNode[],
+  awaitingApproval: ReadonlySet<string>,
 ): void {
   while (recordsBySession.size >= TASK_STATUS_DEDUPE_MAX_SESSIONS) {
     const oldest = recordsBySession.keys().next().value;
     if (oldest === undefined) break;
     recordsBySession.delete(oldest);
   }
-  recordsBySession.set(sessionId, { requestKey, signature: signatureOf(tasks, subagents) });
+  recordsBySession.set(sessionId, { requestKey, signature: signatureOf(tasks, subagents, awaitingApproval) });
 }
 
 /** 会话里已无可跟踪的任务/子代理时清掉旧记录（「finished 会话不占位」的落地钩子）。 */

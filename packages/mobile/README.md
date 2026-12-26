@@ -1,10 +1,11 @@
 # Neo mobile preview
 
-Independent React/Capacitor entry. Desktop renderer and Host are unchanged. Native
-preferences, lifecycle, keyboard and installed AppInfo are isolated behind
-`src/platform/ports.ts`. No Host, recording, push, pairing or credential access is
-implemented by this foundation package. A send attempt retains its draft until a
-future authenticated Host adapter acknowledges it.
+This React/Capacitor companion connects to a paired Neo host. [Platform ports](src/platform/ports.ts)
+separate native services from the UI. The [companion store](src/stores/companionStore.ts) restores
+pairing state, manages LAN and relay connections and handles account recovery. Users can review
+[approval cards](src/features/sessions/ApprovalCard.tsx) in the target session. For reconnecting,
+forgetting a computer or revoking access, see the [companion guide](../../docs/architecture/companion-relay-config.md).
+These code paths do not imply push delivery or relay availability in every build.
 
 Use the assigned remote runner for all dependency installation and execution.
 The `pre*` scripts reject local sessions. Do not install an SDK on the editing Mac.

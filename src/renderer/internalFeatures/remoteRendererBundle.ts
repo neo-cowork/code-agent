@@ -1,3 +1,5 @@
+import { PLUGIN_UI_ERROR_CODES, PluginUiLoadError } from '../i18n/pluginUiErrors';
+
 interface RemoteRendererBundleOptions<T> {
   cacheKey: string;
   cssUrl: string;
@@ -57,7 +59,7 @@ function createBundleRecord<T>(options: RemoteRendererBundleOptions<T>): BundleR
     clearRemoteGlobal(globalScope, options.globalName);
     if (!settled) {
       settled = true;
-      rejectPending?.(new Error('插件界面装载已取消'));
+      rejectPending?.(new PluginUiLoadError(PLUGIN_UI_ERROR_CODES.LOAD_CANCELLED));
     }
   };
   const promise = new Promise<T>((resolve, reject) => {
@@ -74,7 +76,7 @@ function createBundleRecord<T>(options: RemoteRendererBundleOptions<T>): BundleR
     };
     script.onerror = () => {
       settled = true;
-      reject(new Error('插件界面文件加载失败'));
+      reject(new PluginUiLoadError(PLUGIN_UI_ERROR_CODES.ASSET_LOAD_FAILED));
     };
   }).catch((error) => {
     cleanup();

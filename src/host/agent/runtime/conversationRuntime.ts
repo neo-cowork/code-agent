@@ -553,6 +553,7 @@ export class ConversationRuntime {
         let response: ModelResponse;
         if (verification) {
           response = { type: 'tool_use', toolCalls: [verification], content: '' };
+          this.ctx.goalMode?.recordToolAttempts(response.toolCalls ?? []);
         } else {
           // 1. Call model
           logger.debug('[AgentLoop] Calling inference...');
@@ -662,6 +663,7 @@ export class ConversationRuntime {
         if (forceExecResult.shouldContinue) continue;
         response = forceExecResult.response;
         const wasForceExecuted = forceExecResult.wasForceExecuted;
+        if (wasForceExecuted) this.ctx.goalMode?.recordToolAttempts(response.toolCalls ?? []);
 
         // 2a-2. L3 空输出自动续接（doom loop 防护，带上限）：空文本既不该收尾也不该
         // 静默断流，注入续接提示让模型给出可用回答；连续超限则放行自然退出。

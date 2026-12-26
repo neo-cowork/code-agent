@@ -1,20 +1,37 @@
 // ============================================================================
 // GoalNoticeMessage - /goal 生命周期通知卡片
 // ============================================================================
-// Render local start/abort cards and host-owned completion receipts from the same envelope.
+// 渲染宿主落库的目标卡片行（metadata.goalNotice）：开启目标 / 目标已完成 / 目标已中止。
+// 卡片内容随消息的 metadata 传来，这里按 kind 出不同样式（参考 SkillStatusMessage）。
 // ============================================================================
 
 import React, { useCallback } from 'react';
 import { Target, CheckCircle2, AlertTriangle, MessageSquarePlus, RotateCcw, Shield, ShieldCheck, ShieldAlert } from 'lucide-react';
 import { useI18n } from '../../../../hooks/useI18n';
-import { parseGoalNotice, type GoalNoticePayload } from '@shared/contract/goalNotice';
+import type { Translations } from '../../../../i18n';
+import { parseGoalNoticeMessageId } from '@shared/contract/message';
+import type { GoalNoticePayload } from '../goalNotice';
+import { resolveHostReasonCopy } from '../../../../utils/hostReasonPresentation';
 import { useMessageActionStore } from '../../../../stores/messageActionStore';
 import { useSessionStore } from '../../../../stores/sessionStore';
 
 export interface GoalNoticeMessageProps {
-  content: string;
+  notice: GoalNoticePayload;
   messageId?: string;
   sessionId?: string;
+}
+
+/**
+ * 中止卡只存稳定原因码：原因与建议按当前界面语言现取，所以切换语言后重开会话也是新语言。
+ */
+function abortCopy(notice: GoalNoticePayload, t: Translations): { reason: string; suggestion?: string } {
+  const copy = notice.reasonCode === undefined
+    ? undefined
+    : resolveHostReasonCopy({ code: notice.reasonCode, modelText: '' }, t);
+  return {
+    reason: copy?.summary ?? t.agentError.categories.generic.title,
+    suggestion: copy?.detail ?? t.agentError.categories.generic.suggestion,
+  };
 }
 
 const ACTION_BUTTON_CLASS =
@@ -62,10 +79,9 @@ function VerificationCardLine({ notice }: { notice: GoalNoticePayload }) {
 function DegradedBadge({ notice }: { notice: GoalNoticePayload }) {
   const { t } = useI18n();
   if (!notice.degraded) return null;
-  // Gate 1 reasons can include raw commands and process output.
-  const card = notice.verificationCard;
-  const commandFailure = card?.status === 'failed'
-    || (card?.status === 'not_run' && (card.commands?.length ?? 0) > 0);
+  // A reason that carries commands or process output is not stored (goalNoticeJournal). A failed
+  // check never shows one.
+  const commandFailure = notice.verificationCard?.status === 'failed';
   return (
     <div className="pl-6 flex flex-col gap-0.5">
       <span className="inline-flex w-fit items-center rounded-sm bg-amber-500/10 px-1.5 py-0.5 text-[11px] text-badge-warning/80">
@@ -80,20 +96,21 @@ function DegradedBadge({ notice }: { notice: GoalNoticePayload }) {
   );
 }
 
-export const GoalNoticeMessage: React.FC<GoalNoticeMessageProps> = ({ content, messageId, sessionId }) => {
+export const GoalNoticeMessage: React.FC<GoalNoticeMessageProps> = ({ notice, messageId, sessionId }) => {
   const { t } = useI18n();
-  const notice = parseGoalNotice(content);
   const isRunning = useSessionStore((state) => (
     sessionId ? state.runningSessionIds.has(sessionId) : false
   ));
+  // 重试的是开启这个目标的那句话，回执的 id 里带着它。不能从回执往回找最近一问：目标执行中可能
+  // 补充过别的话。认不出是哪句（分支会话里复制来的回执）或它已被手动压缩掉时，重试不可用。
+  const retryTargetId = messageId ? parseGoalNoticeMessageId(messageId)?.openingMessageId : undefined;
+  const canRetry = useSessionStore((state) => state.messages.some((message) => message.id === retryTargetId));
   const handleRetry = useCallback(() => {
-    if (messageId) useMessageActionStore.getState().regenerateMessage(messageId);
-  }, [messageId]);
+    if (retryTargetId) useMessageActionStore.getState().regenerateMessage(retryTargetId);
+  }, [retryTargetId]);
   const handleNewSession = useCallback(() => {
     void useSessionStore.getState().createSession();
   }, []);
-  if (!notice) return null;
-
   if (notice.kind === 'start') {
     return (
       <div className="goal-notice my-1 flex items-center gap-2 rounded-md border border-badge-info/30 bg-sky-500/5 px-3 py-2 text-sm">
@@ -124,24 +141,25 @@ export const GoalNoticeMessage: React.FC<GoalNoticeMessageProps> = ({ content, m
   }
 
   // aborted
+  const aborted = abortCopy(notice, t);
   return (
     <div className="goal-notice my-1 flex flex-col gap-0.5 rounded-md border border-badge-warning/30 bg-amber-500/5 px-3 py-2 text-sm">
       <div className="flex items-center gap-2">
         <AlertTriangle className="h-4 w-4 flex-shrink-0 text-badge-warning" />
         <span className="font-medium text-zinc-100">
-          {t.goalNotice.abortedPrefix}{notice.reason}
+          {t.goalNotice.abortedPrefix}{aborted.reason}
         </span>
       </div>
-      {notice.suggestion && (
+      {aborted.suggestion && (
         <div className="pl-6 text-[11px] leading-relaxed text-badge-warning/80">
-          {notice.suggestion}
+          {aborted.suggestion}
         </div>
       )}
       <div className="mt-1.5 flex flex-wrap items-center gap-1.5 pl-6">
         <button /* ds-allow:button: goal 中止卡的紧凑操作行沿用 AgentErrorCard 小按钮 */
           type="button"
           onClick={handleRetry}
-          disabled={!messageId || isRunning}
+          disabled={!canRetry || isRunning}
           className={ACTION_BUTTON_CLASS}
         >
           <RotateCcw className="h-3 w-3" />

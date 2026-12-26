@@ -1183,6 +1183,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     value,
     attachments,
     hasPendingCommand: Boolean(pendingCommand),
+    editingQueuedInputId,
     replayRef: pendingUploadReplayRef,
   });
 
@@ -1200,11 +1201,16 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     event?.preventDefault();
     if (editingQueuedInputId) {
       if (editSending) return;
+      if (isUploading) {
+        parkUploadSend(opts);
+        return;
+      }
       const content = (opts?.content ?? value).trim();
-      if (!content) return;
+      const nextAttachments = opts?.replayAttachments ?? attachments;
+      if (!content && nextAttachments.length === 0) return;
       try {
         const result = await ipcService.invokeDomain<{ updated: boolean }>(
-          IPC_DOMAINS.QUEUED_INPUT, 'update', { id: editingQueuedInputId, content },
+          IPC_DOMAINS.QUEUED_INPUT, 'update', { id: editingQueuedInputId, content, attachments: nextAttachments },
         );
         if (activeEdit.current !== editingQueuedInputId) return;
         if (!result.updated) return recheckEdit();
@@ -1212,6 +1218,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
         markUserDraftEdit();
         setEditingQueuedInputId(null);
         setValue('');
+        setAttachments([]);
         setQueuedInputRevision((current) => current + 1);
         inputAreaRef.current?.focus();
       } catch (error) {
@@ -1232,7 +1239,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
     if (sent && notice) useToastStore.getState().removeToast(notice);
     if (sent && editNotice.current === notice) editNotice.current = null;
     return sent;
-  }, [activeEdit, editingQueuedInputId, editSending, handleSubmit, isUploading, recheckEdit, markUserDraftEdit, parkUploadSend, t.waitingInputTray.editFailed, value]);
+  }, [activeEdit, attachments, editingQueuedInputId, editSending, handleSubmit, isUploading, recheckEdit, markUserDraftEdit, parkUploadSend, t.waitingInputTray.editFailed, value]);
   // 重放入口给 effect 用 ref 拿最新闭包：重放当刻的 value / attachments / isUploading 都是最新的。
   pendingUploadReplayRef.current = (replayOpts) => {
     void submitWithRuntimeChoice(undefined, replayOpts);
@@ -1261,7 +1268,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
   handleVoiceTranscriptRef.current = handleVoiceTranscript;
   const handleSubmitRef = useRef(submitWithRuntimeChoice);
   handleSubmitRef.current = submitWithRuntimeChoice;
-  const offlineSend = useOfflinePendingSend({ sessionId: currentSessionId, sessionless, scopeProjectId, value, attachments, setValue, setAttachments, disabled: disabled || isUploading, isProcessing: Boolean(isProcessing), replayRef: handleSubmitRef, onDiscardDraft: composerDraft.discard });
+  const offlineSend = useOfflinePendingSend({ sessionId: currentSessionId, sessionless, scopeProjectId, value, attachments, setValue, setAttachments, disabled: disabled || isUploading, isProcessing: Boolean(isProcessing), replayRef: handleSubmitRef, onDiscardDraft: composerDraft.discard, onClaimRestoredDraft: composerDraft.claimRestoredDraft });
   offlineSendRef.current = offlineSend;
   // 浏览器批注（N3）：appshotsStore 已写 pending 后，把 pin 文案塞进输入框并走主提交链路
   // （appshot 附件/XML 与用户手动发送同路径）；必须挂在 handleSubmitRef 之后。
@@ -1618,7 +1625,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
               || Boolean(input.envelope.context?.voiceInput)
               || Boolean(input.envelope.attachments?.length);
             setValue(input.envelope.content);
-            setAttachments([]);
+            setAttachments(input.envelope.attachments ? [...input.envelope.attachments] : []);
             setVoiceInputContext(null);
             inputAreaRef.current?.focus();
           }}

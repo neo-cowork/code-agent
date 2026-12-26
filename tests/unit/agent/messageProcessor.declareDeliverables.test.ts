@@ -308,6 +308,8 @@ describe('declare_deliverables 不吞整批', () => {
     const goalMode = {
       isPending: () => true,
       requestCompletion: vi.fn(),
+      recordToolAttempts: vi.fn(),
+      getReplyEvidence: vi.fn(),
       clearCompletionRequest: vi.fn(),
       getReviewCondition: () => undefined,
       getVerifyCommand: () => undefined,

@@ -47,6 +47,35 @@ describe.each(['zh', 'en'] as const)('never-run calls after reload (%s)', langua
     useAppStore.setState({ language: 'zh' });
   });
 
+  it.each([true, false])('hides the completion step without hiding its skipped sibling (live=%s)', (live) => {
+    const completion: ToolCall = { id: 'done', name: 'attempt_completion', arguments: { summary: 'Done' } };
+    const sibling: ToolCall = { id: 'write', name: 'Write', arguments: { file_path: 'ideas.md' } };
+    const metadata = { skipped: true, bounced: true, code: 'GOAL_COMPLETION_BATCH_SKIPPED' };
+    const project = (toolCalls: ToolCall[]) => {
+      const toolResults = toolCalls.map(({ id }) => ({ toolCallId: id, success: false, error: 'raw model-facing explanation', metadata }));
+      const messages: Message[] = [
+        { id: 'u', role: 'user', content: 'Write ideas to ideas.md', timestamp: 1 },
+        { id: 'a', role: 'assistant', content: '', timestamp: 2,
+          toolCalls: live ? toolCalls.map(call => ({ ...call, result: toolResults.find(result => result.toolCallId === call.id) })) : toolCalls },
+        ...(live ? [] : [{ id: 't', role: 'tool' as const, content: '', timestamp: 3, toolResults }]),
+        { id: 'answer', role: 'assistant', content: 'Here is the response.', timestamp: 4 },
+      ];
+      const { result } = renderHook(() => useTurnProjection(live ? messages : hydrateToolCallResults(messages), 'session', live));
+      const nodes = result.current.turns.flatMap(turn => turn.nodes).filter(node => node.toolCall);
+      return { nodes, ...render(<ToolStepGroup nodes={nodes} sessionId="session" isStreamingTurn={live} defaultExpanded />) };
+    };
+    const alone = project([completion]);
+    expect(alone.nodes).toHaveLength(0);
+    expect(alone.container.textContent).toBe('');
+    cleanup();
+    const mixed = project([completion, sibling]);
+    expect(mixed.nodes.map(node => node.toolCall?.name)).toEqual(['Write']);
+    expect(screen.getAllByTestId(/^tool-call-row-/)).toHaveLength(1);
+    expect(screen.getByTestId('tool-group-head-label').textContent).toContain(prefix);
+    expect(mixed.container.textContent).toContain(zh ? '还没确认目标已达成' : 'the goal was not yet confirmed complete');
+    expect(mixed.container.textContent).not.toMatch(/attempt_completion|请求执行工具操作|暂无失败原因摘要|No failure summary is available/);
+  });
+
   it('keeps the skipped search visible when the answer had no later read', () => {
     const { summary, titles, nodes } = reopen(calls, calls.map(({ id }, index) => ({
       toolCallId: id, success: false, duration: 0, error: '<inability guidance>',

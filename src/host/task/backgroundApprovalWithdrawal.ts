@@ -2,6 +2,7 @@ import { createLogger } from '../services/infra/logger';
 import { beginSteerSupersede, hasActiveSteerSupersede } from '../agent/steerSupersedeRegistry';
 import type { BackgroundTaskRun } from './taskManagerTypes';
 import type { AgentEvent } from '../../shared/contract';
+import type { RuntimeInputMode } from '../../shared/contract/conversationEnvelope';
 
 const logger = createLogger('BackgroundApprovalWithdrawal');
 
@@ -14,6 +15,7 @@ export function isAuxiliaryWithdrawalMarker(sessionId: string, eventKey: string,
     && Boolean(event.data.content?.includes('[approval-withdrawn]'));
 }
 
+/** Withdraw running background tasks that currently wait for approval (used by idle-foreground redirect steer). */
 export function cancelBackgroundApprovalsForNewMessage(
   sessionId: string,
   runs: ReadonlyMap<string, BackgroundTaskRun>,
@@ -32,18 +34,20 @@ export function cancelBackgroundApprovalsForNewMessage(
   }
 }
 
-/** Idle-foreground steer: open the steer window, supersede+record waiting background approvals, then withdraw those runs. */
+/** Idle-foreground redirect steer: open the steer window, supersede+record waiting background approvals, then withdraw those runs. Supplement mode leaves them alone. */
 export function withdrawBackgroundApprovalsForIdleSteer(
   sessionId: string,
   runs: ReadonlyMap<string, BackgroundTaskRun>,
   cancel: (taskId: string) => Promise<boolean>,
   clientMessageId?: string,
+  mode?: RuntimeInputMode,
 ): void {
+  if (mode === 'supplement') return;
   beginSteerSupersede(sessionId, clientMessageId, { startsNewTurn: true });
   cancelBackgroundApprovalsForNewMessage(sessionId, runs, cancel);
 }
 
-/** A steer voids only the live (non-parked) approval cards of this session's background runs; the runs keep going. */
+/** A redirect steer voids only the live (non-parked) approval cards of this session's background runs; the runs keep going. */
 export function supersedeBackgroundApprovalsOnSteer(sessionId: string, runs: ReadonlyMap<string, BackgroundTaskRun>): void {
   for (const run of runs.values()) {
     if (run.sessionId === sessionId && run.status === 'running') run.orchestrator.supersedeInteractivePendingApprovals();

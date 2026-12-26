@@ -1,3 +1,4 @@
+import { searchSourceCatalogZh } from '../i18n/searchSourceCatalog';
 import type { BuiltInModelProvider, ModelProviderAlias } from '../contract';
 import catalog from '../model-catalog.json';
 import { DEFAULT_MODELS } from './models';
@@ -415,13 +416,13 @@ export interface SearchSourceCatalogEntry {
 }
 
 export const SEARCH_SOURCE_CATALOG: SearchSourceCatalogEntry[] = [
-  { id: 'firecrawl', label: 'Firecrawl', description: '默认网页数据层，免 key 搜索 / 抓取，正文提取强', requiresKey: false, serviceKey: null, kind: 'infra', defaultPriority: 1 },
-  { id: 'cloud', label: '云端搜索', description: '桌面端云代理搜索（内置基础设施，免配置）', requiresKey: false, serviceKey: null, kind: 'infra', defaultPriority: 2 },
-  { id: 'perplexity', label: 'Perplexity', description: 'AI 摘要 + 引文，中文查询友好', requiresKey: true, serviceKey: 'perplexity', kind: 'premium', defaultPriority: 3 },
-  { id: 'openai', label: 'OpenAI', description: '模型原生 web_search 工具，零额外厂商兜底', requiresKey: true, serviceKey: 'openai', kind: 'premium', defaultPriority: 4 },
-  { id: 'exa', label: 'Exa', description: '语义搜索，擅长技术 / 学术内容', requiresKey: true, serviceKey: 'exa', kind: 'premium', defaultPriority: 5 },
-  { id: 'tavily', label: 'Tavily', description: '结构化提取 + AI 答案，可靠兜底（支持多 key 轮转）', requiresKey: true, serviceKey: 'tavily', kind: 'premium', defaultPriority: 6 },
-  { id: 'brave', label: 'Brave', description: '实时新闻 / 社交，覆盖广（免费档限流）', requiresKey: true, serviceKey: 'brave', kind: 'premium', defaultPriority: 7 },
+  { id: 'firecrawl', ...searchSourceCatalogZh.firecrawl, requiresKey: false, serviceKey: null, kind: 'infra', defaultPriority: 1 },
+  { id: 'cloud', ...searchSourceCatalogZh.cloud, requiresKey: false, serviceKey: null, kind: 'infra', defaultPriority: 2 },
+  { id: 'perplexity', ...searchSourceCatalogZh.perplexity, requiresKey: true, serviceKey: 'perplexity', kind: 'premium', defaultPriority: 3 },
+  { id: 'openai', ...searchSourceCatalogZh.openai, requiresKey: true, serviceKey: 'openai', kind: 'premium', defaultPriority: 4 },
+  { id: 'exa', ...searchSourceCatalogZh.exa, requiresKey: true, serviceKey: 'exa', kind: 'premium', defaultPriority: 5 },
+  { id: 'tavily', ...searchSourceCatalogZh.tavily, requiresKey: true, serviceKey: 'tavily', kind: 'premium', defaultPriority: 6 },
+  { id: 'brave', ...searchSourceCatalogZh.brave, requiresKey: true, serviceKey: 'brave', kind: 'premium', defaultPriority: 7 },
 ];
 
 // ============================================================================

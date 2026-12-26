@@ -1,3 +1,4 @@
+import { unsortedProjectName } from '@shared/i18n/unsortedProjectName';
 // ============================================================================
 
 import { outcomeWordsZh } from './outcomeWords';
@@ -255,7 +256,7 @@ export const chatInputZh = {
     sessionMeta: { one: '{time} · {count} 条消息 · {project}', other: '{time} · {count} 条消息 · {project}' },
     artifactMeta: '出自 {session} · {time}',
     unknownProject: '未分类项目',
-    unsortedProjectName: '未分类',
+    unsortedProjectName: unsortedProjectName.zh,
     unknownSession: '未知会话',
     artifactTypes: {
       html: 'HTML',
@@ -425,6 +426,7 @@ export const chatInputZh = {
     editSending: '原消息正在发出，你的修改先留在这里。没发出去的话它会回到队列，修改会改到原消息上。',
     editGone: '原消息已不在队列中。你的修改还在输入框里，发送后会成为一条新消息。',
     editFailed: '没改成，请再试一次。',
+    attachmentPreviewMore: '{name}（另有 {count} 个文件）',
   },
   voiceInputButton: {
     errorTitlePrefix: '错误: ',
@@ -745,7 +747,7 @@ export const chatInputEn: typeof chatInputZh = {
     sessionMeta: { one: '{time} · {count} message · {project}', other: '{time} · {count} messages · {project}' },
     artifactMeta: 'From {session} · {time}',
     unknownProject: 'Unsorted project',
-    unsortedProjectName: 'Unsorted',
+    unsortedProjectName: unsortedProjectName.en,
     unknownSession: 'Unknown session',
     artifactTypes: {
       html: 'HTML',
@@ -915,6 +917,7 @@ export const chatInputEn: typeof chatInputZh = {
     editSending: 'The original message is being sent. Your edit stays here. If sending fails, it returns to the queue and your edit applies to it.',
     editGone: 'The original message is no longer in the queue. Your edit is still here. Send it to create a new message.',
     editFailed: "Couldn't save the edit. Please try again.",
+    attachmentPreviewMore: '{name} (+{count} more)',
   },
   voiceInputButton: {
     errorTitlePrefix: 'Error: ',

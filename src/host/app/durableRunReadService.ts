@@ -197,11 +197,16 @@ export function projectDurableRunToSessionPayload(view: DurableRunView, origin?:
   const durableResume = wakeIdentity(origin) && view.hasActionablePendingInput ? undefined : projectDurableResumeState(view);
   const durableWaitingInput = view.hasActionablePendingInput === true
     || (hasDurableWaitingApprovalRun(view) && durableResume?.mode !== 'continue');
-  const parkedChild = isParkedNativeWaitingRun(view) && Boolean(view.parentRunId);
+  // The first session.load may beat startup recovery. If it says running,
+  // the later list refresh cannot clear the live turn that hides Continue.
+  // Never advertise a stopped run as active while ownership is pending.
+  const stoppedBeforeClaim = view.interruptCause === 'user_stop'
+    && view.continuable === false && !durableWaitingInput;
+  const parked = isParkedNativeWaitingRun(view) && (Boolean(view.parentRunId) || stoppedBeforeClaim);
   return {
     status: view.status === 'cancelled' && view.abandonedParked
       ? 'cancelled'
-      : parkedChild
+      : parked
         ? 'interrupted'
         : mapDurableRunToSessionStatus(view.status, durableResume),
     ...(durableWaitingInput ? { durableWaitingInput: true as const } : {}),

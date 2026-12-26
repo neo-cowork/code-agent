@@ -8,9 +8,11 @@ import {
 import type { BuildInfo, PersistenceHealth } from '../../../src/shared/contract';
 import { SQLITE_INTEGRITY } from '../../../src/shared/constants';
 import { zh } from '../../../src/renderer/i18n';
+import { useAppStore } from '../../../src/renderer/stores/appStore';
 
 afterEach(() => {
   vi.unstubAllGlobals();
+  useAppStore.setState({ language: 'zh' });
 });
 
 const unavailable = {
@@ -126,9 +128,16 @@ describe('persistence health renderer helpers', () => {
       .toContain(zh.settings.data.persistence.degradedLedgerCorrupt);
   });
 
-  it('keeps a clear fallback warning when health text is missing', () => {
+  it('keeps a clear fallback warning when health text is missing and localizes default host message in en', () => {
+    useAppStore.setState({ language: 'zh' });
     expect(getPersistenceWarningText(unavailable)).toBe('历史持久化不可用，当前只会话内有效。');
     expect(getPersistenceWarningText(null)).toBe('历史持久化不可用，当前只会话内有效。');
+
+    useAppStore.setState({ language: 'en' });
+    const enText = getPersistenceWarningText(unavailable);
+    expect(enText).not.toMatch(/[\u4e00-\u9fff]/u);
+    expect(enText.length).toBeGreaterThan(0);
+    expect(getPersistenceWarningText(null)).toBe(enText);
   });
 
   it('returns build info only when the health payload matches the contract', async () => {

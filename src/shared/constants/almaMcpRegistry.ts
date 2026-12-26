@@ -5,6 +5,8 @@
 // small normalizer so Settings can distinguish official featured from defaults.
 // ============================================================================
 
+import { ALMA_MCP_FALLBACK_DESCRIPTIONS } from '../i18n/almaCatalogCopy';
+
 export const ALMA_MCP_REGISTRY_REVIEWED_AT = '2026-06-13';
 
 export interface AlmaMcpRegistryPayload {
@@ -45,7 +47,7 @@ export const ALMA_MCP_FEATURED_FALLBACK: AlmaMcpFeaturedServerSnapshot[] = [
     id: 'context7',
     name: 'Context7',
     category: 'development',
-    description: '获取最新框架文档和代码示例。',
+    description: ALMA_MCP_FALLBACK_DESCRIPTIONS.context7,
     verified: true,
     installTypes: ['npx', 'remote'],
     requiredCredentials: [],
@@ -54,7 +56,7 @@ export const ALMA_MCP_FEATURED_FALLBACK: AlmaMcpFeaturedServerSnapshot[] = [
     id: 'fetch',
     name: 'Fetch',
     category: 'web-scraping',
-    description: '读取网页并提取内容',
+    description: ALMA_MCP_FALLBACK_DESCRIPTIONS.fetch,
     verified: true,
     installTypes: ['uvx', 'docker', 'proxy'],
     requiredCredentials: [],
@@ -63,7 +65,7 @@ export const ALMA_MCP_FEATURED_FALLBACK: AlmaMcpFeaturedServerSnapshot[] = [
     id: 'firecrawl',
     name: 'Firecrawl MCP Server',
     category: 'web-scraping',
-    description: '免 key 可试用搜索和网页抓取；配置 key 后支持更高额度和完整能力。',
+    description: ALMA_MCP_FALLBACK_DESCRIPTIONS.firecrawl,
     verified: true,
     installTypes: ['npx', 'self-hosted'],
     requiredCredentials: [],
@@ -72,7 +74,7 @@ export const ALMA_MCP_FEATURED_FALLBACK: AlmaMcpFeaturedServerSnapshot[] = [
     id: 'github',
     name: 'GitHub',
     category: 'development',
-    description: '仓库、Issue、PR 管理。',
+    description: ALMA_MCP_FALLBACK_DESCRIPTIONS.github,
     verified: true,
     installTypes: ['remote', 'docker'],
     requiredCredentials: ['GITHUB_TOKEN'],
@@ -81,7 +83,7 @@ export const ALMA_MCP_FEATURED_FALLBACK: AlmaMcpFeaturedServerSnapshot[] = [
     id: 'playwright',
     name: 'Playwright MCP',
     category: 'browser-automation',
-    description: '浏览器自动化、截图和网页测试。',
+    description: ALMA_MCP_FALLBACK_DESCRIPTIONS.playwright,
     verified: true,
     installTypes: ['npx', 'vision', 'sse', 'docker'],
     requiredCredentials: [],
@@ -90,7 +92,7 @@ export const ALMA_MCP_FEATURED_FALLBACK: AlmaMcpFeaturedServerSnapshot[] = [
     id: 'task_master',
     name: 'Task Master',
     category: 'project-management',
-    description: '项目内任务拆解、计划和执行状态管理。',
+    description: ALMA_MCP_FALLBACK_DESCRIPTIONS.taskMaster,
     verified: false,
     installTypes: ['npx'],
     requiredCredentials: ['ANTHROPIC_API_KEY'],

@@ -503,13 +503,13 @@ const PLANET_CSS = `
   flex-shrink: 0;
 }
 
-/* 辉光：状态色 radial，scale/opacity 由 --rms 驱动 */
+/* Glow: radial status color; scale/opacity driven by --rms */
 .neo-planet-slot::before {
   content: '';
   position: absolute;
   inset: -5px;
   border-radius: 50%;
-  /* 同上：--planet-glow 是 style 里按状态注入的运行时色值，豁免标记在行尾 */
+  /* Runtime status color injected via style --planet-glow; exemption marker at line end */
   background: radial-gradient(var(--planet-glow) 0%, transparent 62%); /* token-scan-allow */
   transform: scale(calc(.9 + var(--rms, 0) * .3));
   opacity: calc(.6 + var(--rms, 0) * .4);
@@ -537,7 +537,7 @@ const PLANET_CSS = `
   animation-duration: var(--cloud-spin, 8.4s);
 }
 
-/* 球体光影：左上高光 + 右下暗部 + 112deg 暗边 + inset 立体边 */
+/* Sphere shading: top-left highlight + bottom-right shadow + 112deg rim + inset depth */
 .neo-planet-shade {
   position: absolute;
   inset: 0;
@@ -557,12 +557,12 @@ const PLANET_CSS = `
   to { background-position-x: calc(-1 * var(--texw, 44px)); }
 }
 
-/* rms 档（listening 地球）：辉光外，球体本身也随真实电平微缩放 */
+/* rms mode (listening Earth): besides glow, the sphere subtly scales with live audio level */
 .neo-planet-slot[data-fx='rms'] .neo-planet {
   transform: scale(calc(1 + var(--rms, 0) * .07));
 }
 
-/* pulse 档（connecting/reconnecting 水星）：脉冲式明暗 = 信号握手 */
+/* pulse mode (connecting/reconnecting Mercury): brightness pulse for signal handshake */
 @keyframes neoPlanetPulse {
   0%, 100% { filter: brightness(.72); }
   50% { filter: brightness(1.18); }
@@ -571,7 +571,7 @@ const PLANET_CSS = `
   animation: neoPlanetPulse 1.2s ease-in-out infinite;
 }
 
-/* corona 档（speaking 太阳）：日冕辉光脉动，rms（下行电平）叠在脉动上 */
+/* corona mode (speaking Sun): pulsing corona glow layered with downstream rms level */
 @keyframes neoPlanetCorona {
   0%, 100% {
     transform: scale(calc(.92 + var(--rms, 0) * .3));
@@ -586,7 +586,7 @@ const PLANET_CSS = `
   animation: neoPlanetCorona 2.2s ease-in-out infinite;
 }
 
-/* sway 档（working 木星）：低频缓慢起伏 */
+/* sway mode (working Jupiter): slow low-frequency breathing scale */
 @keyframes neoPlanetSway {
   0%, 100% { transform: scale(1); }
   50% { transform: scale(1.05); }
@@ -595,7 +595,7 @@ const PLANET_CSS = `
   animation: neoPlanetSway 4.6s ease-in-out infinite;
 }
 
-/* dark 档（muted 地球暗面）：去饱和、辉光熄灭（自转放慢由 --spin 传入） */
+/* dark mode (muted dark Earth): desaturated, glow off (slower spin passed via --spin) */
 .neo-planet-slot[data-fx='dark'] .neo-planet {
   filter: saturate(.25) brightness(.55);
 }
@@ -603,7 +603,7 @@ const PLANET_CSS = `
   opacity: 0;
 }
 
-/* alert 档（error）：当前星球停转 + 染红，无呼吸 */
+/* alert mode (error): pause spin, red tint, no pulse */
 .neo-planet-slot[data-fx='alert'] .neo-planet-surface,
 .neo-planet-slot[data-fx='alert'] .neo-planet-clouds {
   animation-play-state: paused;
@@ -617,8 +617,8 @@ const PLANET_CSS = `
   opacity: .5;
 }
 
-/* 轨道环 + 3px 卫星（listening 地球：Neo 环绕母星）。
-   颜色跟 --text-primary 走 color-mix：白色字面量在浅色主题下会白压白隐形（2026-08-03）。 */
+/* Orbit ring + 3px satellite (listening Earth: Neo orbiting home planet).
+   Color uses color-mix with --text-primary so it stays visible on light themes (2026-08-03). */
 .neo-planet-orbit {
   position: absolute;
   inset: -4px;
@@ -645,7 +645,7 @@ const PLANET_CSS = `
   to { transform: rotate(360deg); }
 }
 
-/* 拖拽旋转（data-interactive）：CSS 自转交给 JS rAF 接管，指针样式提示可抓 */
+/* Drag spin (data-interactive): JS rAF takes over rotation; grab cursor hints interactivity */
 .neo-planet-slot[data-interactive='true'] {
   cursor: grab;
   touch-action: none;
@@ -658,7 +658,7 @@ const PLANET_CSS = `
   animation: none;
 }
 
-/* reduced-motion：自转/呼吸/卫星全关，保留静态星球 + 颜色（选择器层级高于基础规则，直接覆盖） */
+/* reduced-motion: disable spin/pulse/orbit while keeping the static planet and colors */
 @media (prefers-reduced-motion: reduce) {
   .neo-planet-slot .neo-planet-surface,
   .neo-planet-slot .neo-planet-clouds,

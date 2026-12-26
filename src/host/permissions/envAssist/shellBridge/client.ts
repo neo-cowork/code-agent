@@ -182,10 +182,14 @@ export function resolveShellBridgeClientFromEnv(
   };
 }
 
-/** Cards only offer the prompting button when a fresh passive probe reaches the desktop shell bridge. */
-export async function canRequestEnvGrant(): Promise<boolean> {
+/**
+ * Cards only offer the prompting button when a fresh passive probe reaches the desktop shell bridge.
+ * `dialogOpen`: the shell answers one request at a time and an open macOS dialog keeps it busy, so silence is expected then.
+ */
+export async function canRequestEnvGrant(dialogOpen = false): Promise<boolean> {
   const client = resolveShellBridgeClientFromEnv();
   if (!client) return false;
+  if (dialogOpen) return true;
   try {
     await client.post('/v1/passive/accessibility', {}, ENV_ASSIST_BRIDGE_PROBE_TIMEOUT_MS);
     return true;

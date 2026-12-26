@@ -10,8 +10,8 @@ export const ATTEMPT_COMPLETION_DESCRIPTION = `在 /goal 自治模式下，当�
 参数：
 - summary：简述你做了什么、为什么认为目标已达成。
 - evidence.deliverables：本次目标的最终产物文件路径清单（系统会逐个核验文件真实存在）。
-- evidence.commands：支撑完成结论的关键命令（系统会核验这些命令真的在本次会话里执行过）。
-只声称不举证 = 证据不足，会被打回。`;
+- evidence.commands：支撑完成结论的关键命令和浏览器步骤（系统会核验本次会话中真实成功的操作）。
+涉及文件、命令或浏览器操作，必须提交真实证据。如果目标只需要聊天答复，给出可见的回复后留空 evidence，不要编造证据。已有充分的回复时只调用本工具，不要重复回复或添加完成说明。`;
 
 export const attemptCompletionSchema: ToolSchema = {
   name: 'attempt_completion',
@@ -26,7 +26,7 @@ export const attemptCompletionSchema: ToolSchema = {
       },
       evidence: {
         type: 'object',
-        description: '公开证据：系统程序化核验，核验不过无法退出',
+        description: '文件、命令、浏览器操作的真实证据；仅需聊天回复的目标留空',
         properties: {
           deliverables: {
             type: 'array',
@@ -36,7 +36,7 @@ export const attemptCompletionSchema: ToolSchema = {
           commands: {
             type: 'array',
             items: { type: 'string' },
-            description: '支撑结论的关键命令（须与本会话内实际执行过的命令匹配）',
+            description: '支撑结论的关键命令或浏览器步骤（每条对应本会话内一次成功操作）',
           },
         },
       },

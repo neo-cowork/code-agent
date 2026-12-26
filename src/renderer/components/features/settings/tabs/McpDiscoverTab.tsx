@@ -151,7 +151,7 @@ export const McpDiscoverTab: React.FC<McpDiscoverTabProps> = ({
             setupText = labels.grid.secretInNextStep;
             if (disabledReason !== undefined) {
               const names = credentials.map((name) => name === MCP_OAUTH_CREDENTIAL ? labels.grid.browserSignIn : name);
-              setupText = labels.requiredCredentialsPrefix + names.join(language === 'zh' ? '、' : ', ');
+              setupText = labels.requiredCredentialsPrefix + names.join(t.punctuation.listSeparator);
             }
           }
           const description = disabledReason !== undefined && language === 'en' && activeEntry.id === 'notion'

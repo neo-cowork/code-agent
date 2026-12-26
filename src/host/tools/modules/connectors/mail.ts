@@ -29,6 +29,7 @@ import {
   describeAppleScriptFailure,
   isAppleScriptFailure,
 } from '../../../connectors/native/osascript';
+import { AwaitingAutomationPermission } from '../../../connectors/native/appleScriptFailure';
 import { createVirtualArtifact } from '../../artifacts/artifactMeta';
 import { mailSchema as schema } from './mail.schema';
 import { formatConnectorStatus, formatConnectorUnavailableMessage } from './connectorStatusText';
@@ -212,6 +213,7 @@ async function syncBeforeList(connector: Connector, args: Record<string, unknown
     if (isMailSyncResult(result.data)) return result.data;
     ctx.logger.warn('mail sync before read returned no result', { connector: 'mail' });
   } catch (error) {
+    if (error instanceof AwaitingAutomationPermission) throw error;
     ctx.logger.warn('mail sync before read failed', { connector: 'mail', detail: appleScriptFailureLogDetail(error) });
   }
   return { ok: false, accounts: [], failures: [{ account, reason: 'script_error' }], reused: false };

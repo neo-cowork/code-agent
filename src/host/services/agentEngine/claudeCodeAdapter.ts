@@ -174,7 +174,7 @@ export class ClaudeCodeAdapter {
       const userMessage: Message = {
         id: request.clientMessageId || generateMessageId(),
         role: 'user',
-        content: request.resumeLaunch?.stdin ?? request.prompt,
+        content: request.displayPrompt ?? request.resumeLaunch?.stdin ?? request.prompt,
         timestamp: startedAt,
         metadata: request.messageMetadata,
       };

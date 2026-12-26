@@ -29,6 +29,7 @@ import {
 import { recordWakeDecision, WAKE_LEDGER_PROMPT } from './roleWakeLedger';
 import { beginReportRouting, settleReport } from './roleReportRouting';
 import { withRoleWakeAutomation, type WakeRecoveryData } from './roleWakeAutomation';
+import { closeOwnedWakeDurableRun, createWakeRunCancellationTracker, isWakeShutdownCancellation } from './roleWakeCancellation';
 import { assertUnattendedBudgetAvailable } from './unattendedBudgetGate';
 import { getKnownToolNames } from '../../tools/knownToolNames';
 import { resolveToolAlias } from '../../services/toolSearch/deferredTools';
@@ -352,53 +353,56 @@ async function runWakeSession(input: {
     const wakeTimeoutMs = options?.wakeTimeoutMs ?? ROLE_PROACTIVITY.WAKE_TIMEOUT_MS;
     assertUnattendedBudgetAvailable();
 
-    const degraded = await runWakeWithDenialCheck(session.id, { roleId, trigger }, async () => {
-      if (orchestrator) {
-        if (workspacePath) {
-          tm.setWorkingDirectory(session.id, workspacePath);
-        }
-        // 醒来是无人值守运行：与 cron agent 同口径走 async_agent，预算记到无人值守池而非前台池。
-        orchestrator.setExecutionTopology('async_agent');
-        const wakeTools = await resolveWakeRunToolScope(roleId);
-        try {
-          const runOptions = {
-            mode: 'normal' as const,
-            inputSource: 'automation' as const,
-            systemInstructions: [UNATTENDED_TRUST_NOTICE],
-            disableAutoAgent: true,
-            agentOverrideId: roleId,
-            turnSystemContext: instantiation.contextBlock ? [instantiation.contextBlock] : undefined,
-            maxIterations: ROLE_PROACTIVITY.WAKE_MAX_ITERATIONS,
-            ...(wakeTools.allowedToolNames ? { allowedToolNames: wakeTools.allowedToolNames } : {}),
-            ...(wakeTools.deniedToolNames?.length ? { deniedToolNames: wakeTools.deniedToolNames } : {}),
-          };
-          await withWakeRunTimeout(async () => {
-            if (!resume) return orchestrator.sendMessage(wakePrompt, undefined, runOptions);
-            logger.info('Resuming expert wake', { runId: resume.runId, roleId, ...wakeTools });
-            await tm.resumeExistingDurableRun(session.id, resume.runId, await sessionManager.getMessages(session.id),
-              { ...runOptions, recoveredWorkingDirectory: workspacePath }, undefined, resume.sourceMessageId);
-          }, {
-            roleId,
-            sessionId: session.id,
-            phase: 'wake-run', timeoutMs: wakeTimeoutMs,
-            cancel: () => orchestrator.cancel(),
-            settled: () => tm.whenAgentEventsSettled(session.id),
+    const cancellation = createWakeRunCancellationTracker({ sessionId: session.id, runId: resume?.runId, taskManager: tm, runStartedAt: Date.now() });
+    let degraded: boolean;
+    try {
+      degraded = await runWakeWithDenialCheck(session.id, { roleId, trigger }, async () => {
+        if (orchestrator) {
+          if (workspacePath) tm.setWorkingDirectory(session.id, workspacePath);
+          // 醒来是无人值守运行：与 cron agent 同口径走 async_agent，预算记到无人值守池而非前台池。
+          orchestrator.setExecutionTopology('async_agent');
+          const wakeTools = await resolveWakeRunToolScope(roleId);
+          try {
+            const runOptions = {
+              mode: 'normal' as const,
+              inputSource: 'automation' as const,
+              systemInstructions: [UNATTENDED_TRUST_NOTICE],
+              disableAutoAgent: true,
+              agentOverrideId: roleId,
+              turnSystemContext: instantiation.contextBlock ? [instantiation.contextBlock] : undefined,
+              maxIterations: ROLE_PROACTIVITY.WAKE_MAX_ITERATIONS,
+              ...(wakeTools.allowedToolNames ? { allowedToolNames: wakeTools.allowedToolNames } : {}),
+              ...(wakeTools.deniedToolNames?.length ? { deniedToolNames: wakeTools.deniedToolNames } : {}),
+            };
+            await withWakeRunTimeout(async () => {
+              if (!resume) return orchestrator.sendMessage(wakePrompt, undefined, runOptions);
+              logger.info('Resuming expert wake', { runId: resume.runId, roleId, ...wakeTools });
+              await tm.resumeExistingDurableRun(session.id, resume.runId, await sessionManager.getMessages(session.id),
+                { ...runOptions, recoveredWorkingDirectory: workspacePath }, undefined, resume.sourceMessageId);
+            }, {
+              roleId, sessionId: session.id, phase: 'wake-run', timeoutMs: wakeTimeoutMs,
+              cancel: () => orchestrator.cancel(), settled: () => tm.whenAgentEventsSettled(session.id),
+            });
+          } finally {
+            tm.cleanup(session.id);
+          }
+        } else {
+          if (resume) throw new Error('WAKE_RUNTIME_UNAVAILABLE');
+          await runWakeViaCliLoop({
+            sessionId: session.id, roleId, wakePrompt, contextBlock: instantiation.contextBlock,
+            workspacePath, timeoutMs: wakeTimeoutMs, onEvent: cancellation.observeCliEvent,
           });
-        } finally {
-          tm.cleanup(session.id);
         }
-      } else {
-        if (resume) throw new Error('WAKE_RUNTIME_UNAVAILABLE');
-        await runWakeViaCliLoop({
-          sessionId: session.id,
-          roleId,
-          wakePrompt,
-          contextBlock: instantiation.contextBlock,
-          workspacePath,
-          timeoutMs: wakeTimeoutMs,
-        });
-      }
-    });
+      });
+    } finally {
+      cancellation.dispose();
+    }
+
+    if ((await cancellation.resolve()).cancelled) {
+      const status = isWakeShutdownCancellation() ? 'interrupted' : 'cancelled';
+      if (resume) await closeOwnedWakeDurableRun(resume.runId, session.id);
+      return { roleId, trigger, status, sessionId: session.id };
+    }
 
     // ---- 步骤 6：读最终产出，解析四选一决策 ----
     // 两条路径都把消息持久化进会话（orchestrator / CLI），统一从会话读最后一条 assistant 消息。
@@ -751,6 +755,7 @@ async function runWakeViaCliLoop(params: {
   contextBlock: string | null;
   workspacePath?: string;
   timeoutMs: number;
+  onEvent?: (event: import('../../../shared/contract').AgentEvent) => void;
 }): Promise<void> {
   const { createCLIAgent } = await import('../../../cli/adapter');
   const { createAgentLoop } = await import('../../../cli/bootstrap');
@@ -775,7 +780,7 @@ async function runWakeViaCliLoop(params: {
   }
 
   const { executor, runContext } = await createUnattendedRunExecutor(params.sessionId, config.workingDirectory);
-  const agentLoop = createAgentLoop(config, () => { /* 醒来是后台运行，无 UI 事件消费方 */ }, [], params.sessionId, undefined, executor, runContext);
+  const agentLoop = createAgentLoop(config, (event) => { params.onEvent?.(event); }, [], params.sessionId, undefined, executor, runContext);
   await withWakeRunTimeout(() => agentLoop.run(params.wakePrompt), {
     roleId: params.roleId,
     sessionId: params.sessionId,

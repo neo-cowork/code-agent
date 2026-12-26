@@ -10,6 +10,7 @@ import {
   SESSION_EXPORT_ENVELOPE_VERSION,
 } from './dataFormatVersionRegistry';
 import type {
+  CreateSessionForkResult,
   SessionForkContextDeliveryMode,
   SessionForkWorkspaceMode,
 } from './sessionFork';
@@ -123,7 +124,7 @@ export interface PortableIsolatedAnchorEvidenceV1 {
 
 export interface PortableSessionWorkspaceV2 {
   mode: SessionForkWorkspaceMode;
-  label: '历史对话 + 当前文件' | '历史对话 + 锚点文件';
+  label: CreateSessionForkResult['workspaceLabel'];
   /**
    * The completed assistant reply whose file evidence this isolated workspace
    * represents. Optional at the codec boundary for legacy V2 envelopes; import

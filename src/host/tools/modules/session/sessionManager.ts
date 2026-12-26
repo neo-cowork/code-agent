@@ -10,6 +10,7 @@ import type {
 } from '../../../protocol/tools';
 import type { Session } from '../../../../shared/contract/session';
 import type { Message } from '../../../../shared/contract/message';
+import { isGoalNoticeMessage } from '../../../../shared/contract/message';
 import { SessionForkError } from '../../../../shared/contract/sessionFork';
 import { SessionHistoryAppService } from '../../../app/sessionHistoryAppService';
 import { resolveSessionDefaultModelConfig } from '../../../services/core/sessionDefaults';
@@ -256,7 +257,8 @@ async function executeRead(args: Record<string, unknown>): Promise<ToolResult<st
     return { ok: false, error: `Session not found: ${sessionId}`, code: 'NOT_FOUND' };
   }
 
-  const messages = await sessionManager.getMessages(sessionId);
+  // /goal 卡片行只供界面展示、正文恒空，不作为会话内容读回给模型。
+  const messages = (await sessionManager.getMessages(sessionId)).filter((message) => !isGoalNoticeMessage(message));
   const totalMessages = messages.length;
   const requestedStart = recentArg
     ? Math.max(totalMessages - recentArg + 1, 1)

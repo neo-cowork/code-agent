@@ -57,6 +57,7 @@ const svc = vi.hoisted(() => ({
   startAudio: vi.fn(async (..._a: unknown[]) => {}),
   stopAudio: vi.fn(),
   clearAudio: vi.fn(() => ({ deleted: 2, freedBytes: 40, failed: 0 })),
+  enqueueMinutes: vi.fn((..._a: unknown[]) => {}),
   openPath: vi.fn(async (..._a: unknown[]) => {}),
 }));
 
@@ -69,6 +70,9 @@ vi.mock('../../../src/host/services/desktop/desktopAudioCapture', () => ({
   getAudioCaptureStatus: () => svc.audioStatus,
   clearAudioRecordings: () => svc.clearAudio(),
   getSqlitePath: () => null,
+}));
+vi.mock('../../../src/host/services/desktop/meetingMinutes', () => ({
+  enqueueMeetingMinutes: (...a: unknown[]) => svc.enqueueMinutes(...a),
 }));
 vi.mock('../../../src/host/services/infra/browserService', () => ({ browserService: svc.browser, getManagedBrowserService: () => svc.browser }));
 vi.mock('../../../src/host/services/infra/browserRelayService', () => ({ browserRelayService: svc.relay }));
@@ -327,6 +331,9 @@ describe('记这场会（N-MEETING-SESSION）', () => {
     await call('startMeeting', {});
     await call('stopAudioCapture');
     expect((await call('getMeetingStatus')).data).toMatchObject({ current: null, lastEnded: { endReason: 'manual' } });
+    await vi.waitFor(() => {
+      expect(svc.enqueueMinutes).toHaveBeenCalledTimes(2);
+    });
   });
 });
 

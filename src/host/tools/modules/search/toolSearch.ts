@@ -363,7 +363,14 @@ function enforceSingleInjectionCeiling(
 ): { ok: true; output: string } | { ok: false; measured: number; allowed: number; name: string } {
   const insertedLoads = result.insertedLoads ?? [];
   const freshNames = insertedLoads.map((claim) => claim.name);
-  const measurable = readDeferredToolInjectionSchemas(freshNames, options.descriptionContext, options.provider);
+  // Measure the exact newly exposed wire closure (afterActive \ beforeActive) for both
+  // keyword auto-injection and explicit select:<tool> so budgets match wire emission.
+  const measurable = readDeferredToolInjectionSchemas(
+    freshNames,
+    options.descriptionContext,
+    options.provider,
+    { expandCompanions: true },
+  );
   const schemaTokens = measurable.reduce((sum, schema) => sum + (schema.sentTokens ?? 0), 0);
   const ceiling = options.explicitSelect ? EXPLICIT_SELECT_TOKEN_CEILING : SINGLE_INJECTION_TOKEN_CEILING;
   const fullText = renderToolSearchLines(result, new Set()).join('\n');
@@ -376,6 +383,28 @@ function enforceSingleInjectionCeiling(
   });
   if (options.explicitSelect) {
     if (!bounded.fitsSchemas) {
+      // If the explicitly requested tool(s) alone fit within the ceiling but auto-expanded
+      // companions push the total over, suppress auto-expansion for those parents so wire
+      // emission stays strictly within the single-injection budget.
+      const requestedOnly = readDeferredToolInjectionSchemas(
+        freshNames,
+        options.descriptionContext,
+        options.provider,
+        { expandCompanions: false },
+      );
+      const requestedTokens = requestedOnly.reduce((sum, schema) => sum + (schema.sentTokens ?? 0), 0);
+      const requestedBounded = boundSingleInjection({
+        text: fullText,
+        namesText: namesOnlyText(result),
+        schemas: requestedOnly,
+        schemaTokens: requestedTokens,
+        ceiling,
+      });
+      if (requestedBounded.fitsSchemas) {
+        getToolSearchService().suppressCompanionExpansion(freshNames);
+        getToolSearchService().markBudgetApproved(insertedLoads);
+        return { ok: true, output: requestedBounded.text };
+      }
       getToolSearchService().rollbackInserted(insertedLoads, options.sessionId);
       result.loadedTools = result.loadedTools.filter((name) => !freshNames.includes(name));
       return {
@@ -385,9 +414,13 @@ function enforceSingleInjectionCeiling(
         name: freshNames[0] || result.tools[0]?.name || 'tool',
       };
     }
+    getToolSearchService().markBudgetApproved(insertedLoads);
     return { ok: true, output: bounded.text };
   }
-  if (bounded.fitsSchemas) return { ok: true, output: bounded.text };
+  if (bounded.fitsSchemas) {
+    getToolSearchService().markBudgetApproved(insertedLoads);
+    return { ok: true, output: bounded.text };
+  }
 
   const overCeiling = new Set(freshNames);
   getToolSearchService().rollbackInserted(insertedLoads, options.sessionId);

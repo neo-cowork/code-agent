@@ -5,7 +5,7 @@ import { dateTimeCopyEn, dateTimeCopyZh } from './dateTimeCopy';
 import { engineManifestEn, engineManifestZh } from './engineManifest';
 import { engineModelPanelEn, engineModelPanelZh } from './engineModelPanel';
 import { punctuationEn, punctuationZh } from './punctuation';
-import { visualModelLabelsEn, visualModelLabelsZh } from './visualModelLabels';
+import { visualModelLabelsEn, visualModelLabelsZh } from '@shared/i18n/visualModelLabels';
 
 export const catalogCopyZh = {
   ...engineModelPanelZh,

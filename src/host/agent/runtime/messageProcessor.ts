@@ -83,6 +83,7 @@ import { emitArtifactRepairStopError } from './artifactRepairStopError';
 import { networkReply } from './foregroundNetworkTurn';
 import { emitAssistantClose } from './emitAssistantClose';
 import { ensureUniqueToolCallIds } from './toolCallIdUniqueness';
+import { resolveSpawnDisplayArgs, spawnNamingRequestForTurn } from '../spawnDisplayNamePolicy';
 import { getHostUiLocale } from '../../config/hostUiLocale';
 import { userFacingMessage } from './narrationSuppression';
 const logger = createLogger('MessageProcessor');
@@ -528,7 +529,7 @@ export class MessageProcessor {
     // 且文档类正文无残留占位符（N-ARTIFACT-PLACEHOLDER-GATE）；缺漏有界补一轮，仍缺在 final 如实说明。
     // artifact 槽透传核对结果（PR#2079 Round 2 Nit）：闸在落定结论上写入，turnOutcomeStamp
     // 收尾复用同一份结论，不把 office 交付物重新解析一遍；repair/forced-final 不写。
-    let deliverableCheckedContent = gated.content;
+    let deliverableCheckedContent = gated.content; let hostReplaced: true | undefined;
     let deliverableExhaustion: ReturnType<typeof resolveDeliverableContentExhaustion>;
     let replyFileArtifacts: ToolArtifact[] | undefined;
     if (!isForcedFinalTextPass) {
@@ -557,14 +558,14 @@ export class MessageProcessor {
       deliverableExhaustion = resolveDeliverableContentExhaustion(gate.exhaustedContentFindings, {
         originalContent: gated.content, otherMissing: gate.otherMissing, replyFileArtifacts, workingDirectory: this.ctx.workingDirectory,
       });
-      deliverableCheckedContent = deliverableExhaustion?.content ?? gate.content;
+      deliverableCheckedContent = deliverableExhaustion?.content ?? gate.content; hostReplaced = gate.replaced;
     }
 
     const merged = !deliverableExhaustion && this.ctx.stoppedListPrefix && iterations === 1 && !response.contentParts?.some(part => part.type !== 'text')
       ? continueList(this.ctx.stoppedListPrefix, deliverableCheckedContent, 'final') : deliverableCheckedContent;
     const assistantMessage = this.buildAssistantMessageFromResponse(response, merged);
     if (replyFileArtifacts || deliverableExhaustion) assistantMessage.metadata = { ...assistantMessage.metadata, ...(replyFileArtifacts ? { replyFileArtifacts } : {}), ...(deliverableExhaustion ? { taskOutcome: deliverableExhaustion.taskOutcome } : {}) };
-    desktop.settle(assistantMessage, strippedContent);
+    desktop.settle(assistantMessage, strippedContent, hostReplaced ? null : gated.content);
     const finalContent = assistantMessage.content;
     const replacement = limitHandoffReplacement(this.ctx, finalContent)
       ?? (isForcedFinalTextPass && !finalContent.trim() ? buildForcedFinalAssistantContent(this.ctx.control.forceFinalResponseReason ?? '', this.ctx) : undefined);
@@ -688,7 +689,13 @@ export class MessageProcessor {
     // 下游一律以 toolCallId 为 Map 键做配对，同 id 后写覆盖前写（导出里 Bash 的
     // 结果被同 id 调用的错误顶掉）。入口统一改写成全局唯一 id，细节见
     // toolCallIdUniqueness.ts。
-    const toolCalls = ensureUniqueToolCallIds(response.toolCalls ?? [], this.ctx.messages).toolCalls;
+    // Slash and Goal turns can use a different tool face but still have an original user request.
+    const namingRequest = spawnNamingRequestForTurn(this.ctx);
+    const calls = (response.toolCalls ?? []).map((call) => {
+      const args = resolveSpawnDisplayArgs(call.name, call.arguments, namingRequest);
+      return args === call.arguments ? call : { ...call, arguments: args };
+    });
+    const toolCalls = ensureUniqueToolCallIds(calls, this.ctx.messages).toolCalls;
     const requestedToolNames = toolCalls.map((toolCall) => toolCall.name).join(', ');
 
     // 强制收尾生效中模型仍回了 tool_use：整轮封口——不派发 executor、不计工具失败
@@ -830,6 +837,7 @@ export class MessageProcessor {
         messages: this.ctx.messages,
         assistantMessage,
         toolCalls: envBlockedCancelledClosures(this.ctx.runId, toolCalls),
+        sessionId: this.ctx.sessionId,
         persistMessage: (message) => this.contextAssembly.addAndPersistMessage(message),
       });
       return 'break';

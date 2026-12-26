@@ -31,6 +31,7 @@ import { getUserDataPath } from '../../platform/appPaths';
 import { CHANNEL_MEDIA_CACHE_DIRNAME, defaultChannelMediaCacheRoot } from '../../channels/feishu/feishuMedia';
 import { MANAGED_BROWSER_ARTIFACT_DIR } from './browser/managedBrowserHelpers';
 import { getToolScreenshotsRoot, isToolScreenshotReferenced, TOOL_SCREENSHOT_EXTENSIONS } from '../../tools/utils/toolScreenshotDir';
+import { sweepToolResultSpillArchives } from '../../utils/toolResultSpill';
 import { createLogger } from './logger';
 import {
   countRetentionFailed,
@@ -382,6 +383,11 @@ export function kickoffAppCacheRetention(): void {
   const runSweep = (): void => {
     void sweepAppCacheRetention().catch((error) => {
       logger.warn('[应用缓存保留] 清理过程失败', {
+        reason: error instanceof Error ? error.message : String(error),
+      });
+    });
+    void sweepToolResultSpillArchives().catch((error) => {
+      logger.warn('[app-cache-retention] tool result spill sweep failed', {
         reason: error instanceof Error ? error.message : String(error),
       });
     });

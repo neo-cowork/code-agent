@@ -9,16 +9,21 @@ export interface OpenchronicleSettings {
   blacklistUrlPatterns: string[];
 }
 
-export const DEFAULT_OPENCHRONICLE_SETTINGS: OpenchronicleSettings = {
-  enabled: false,
-  autoInjectContext: true,
-  blacklistApps: [
+// Activity capture matches these application names verbatim.
+const defaultBlacklistApps = {
+  zh: [
     '1Password',
     'Bitwarden',
     'Keychain Access',
     '微信',
     'WeChat',
   ],
+};
+
+export const DEFAULT_OPENCHRONICLE_SETTINGS: OpenchronicleSettings = {
+  enabled: false,
+  autoInjectContext: true,
+  blacklistApps: defaultBlacklistApps.zh,
   blacklistUrlPatterns: [
     '*.bank.com',
     'accounts.google.com/signin*',

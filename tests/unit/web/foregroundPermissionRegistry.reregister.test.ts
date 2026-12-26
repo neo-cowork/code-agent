@@ -10,7 +10,8 @@
 // 新 run 已注册的岛（那会让新 run 的审批不可达）。
 // ============================================================================
 
-import { describe, it, expect } from 'vitest';
+import { afterEach, describe, it, expect } from 'vitest';
+import { getSpawnGuard, resetSpawnGuard } from '../../../src/host/agent/spawnGuard';
 import { OrchestratorPermissionIsland } from '../../../src/host/agent/orchestratorPermissions';
 import {
   registerForegroundPermissionIsland,
@@ -46,6 +47,8 @@ function ask(island: OrchestratorPermissionIsland, sessionId: string): Promise<u
 }
 
 describe('reregisterForegroundPermissionIsland（迟到的后台审批把岛挂回注册表）', () => {
+  afterEach(() => { resetSpawnGuard(); });
+
   const sessionId = 'sess-late-ask';
 
   it('注册表为空时挂回自己：迟到的审批可被发现、可被应答', async () => {
@@ -98,7 +101,41 @@ describe('reregisterForegroundPermissionIsland（迟到的后台审批把岛挂�
     }
   });
 
-  it('同会话新 run 注册时整岛 drain 旧岛，并对旧岛挂起的后台审批发出 resolved 事件供渲染层收卡', async () => {
+  it('已收线的旧岛在被解除时把自己注销，新 run 的岛仍登记在册、它的卡可应答', async () => {
+    const newRunIsland = makeIsland();
+    // /api/run 收线后的岛：最后一条审批一结算就注销自己（与 routes/agent.ts 的 emitIslandEvent 同形）。
+    const settledIsland: OrchestratorPermissionIsland = new OrchestratorPermissionIsland({
+      getSettings: configServiceStub.getSettings as never,
+      isDevModeAutoApproveEnabled: configServiceStub.isDevModeAutoApproveEnabled,
+      getExecutionTopology: () => 'main',
+      hasApprovalUi: () => true,
+      onEvent: (event) => {
+        if (event.type !== 'permission_request') return;
+        if (!event.data?.resolved) reregisterForegroundPermissionIsland(sessionId, settledIsland);
+        else if (!settledIsland.hasPendingRequests()) unregisterForegroundPermissionIsland(sessionId, settledIsland);
+      },
+    });
+    try {
+      const stale = ask(settledIsland, sessionId);
+      expect(listForegroundPermissionRequests()).toHaveLength(1);
+
+      registerForegroundPermissionIsland(sessionId, newRunIsland);
+      await expect(stale).resolves.toEqual({ approved: false, denialSource: 'cancelled' });
+
+      const approval = ask(newRunIsland, sessionId);
+      const [request] = listForegroundPermissionRequests();
+      expect(request?.id).toBe(newRunIsland.listPendingRequests()[0]?.id);
+      expect(deliverForegroundPermissionResponse(sessionId, request!.id, 'allow')).toBe('delivered');
+      await expect(approval).resolves.toEqual({ approved: true, approvalSource: 'user' });
+    } finally {
+      settledIsland.drainPendingPermissions();
+      newRunIsland.drainPendingPermissions();
+      unregisterForegroundPermissionIsland(sessionId, settledIsland);
+      unregisterForegroundPermissionIsland(sessionId, newRunIsland);
+    }
+  });
+
+  it('同会话新 run 注册时仅解除旧岛前台请求，旧岛挂起的后台审批保持可达并可正常应答', async () => {
     const oldEvents: Array<{ type: string; data: unknown }> = [];
     const oldIsland = new OrchestratorPermissionIsland({
       getSettings: configServiceStub.getSettings as never,
@@ -108,8 +145,16 @@ describe('reregisterForegroundPermissionIsland（迟到的后台审批把岛挂�
       onEvent: (event) => { oldEvents.push(event); },
     });
     const newRunIsland = makeIsland();
+    getSpawnGuard().register('bg-agent-1', 'helper', 'Tidy notes', new Promise(() => {}), new AbortController(), { treeId: sessionId, background: true });
     try {
       registerForegroundPermissionIsland(sessionId, oldIsland);
+      const fgApproval = oldIsland.requestPermission({
+        type: 'file_write',
+        tool: 'Write',
+        sessionId,
+        forceConfirm: true,
+        details: { path: '/tmp/fg.md' },
+      });
       const bgApproval = oldIsland.requestPermission({
         type: 'command',
         tool: 'bash',
@@ -119,21 +164,31 @@ describe('reregisterForegroundPermissionIsland（迟到的后台审批把岛挂�
         forceConfirm: true,
         details: { command: 'echo bg' },
       });
-      const [bgRequest] = oldIsland.listPendingRequests();
+      const [fgRequest, bgRequest] = oldIsland.listPendingRequests();
+      expect(fgRequest).toBeDefined();
       expect(bgRequest).toBeDefined();
       oldEvents.length = 0;
 
-      // 同会话新 run 注册：旧岛被 drain 解除，且发出 resolved 事件让渲染层用 dismissPermissionRequest 收卡
+      // 同会话新 run 注册：仅解除旧岛前台请求，后台请求保持挂起并留在注册表中可达
       registerForegroundPermissionIsland(sessionId, newRunIsland);
 
-      await expect(bgApproval).resolves.toEqual({ approved: false, denialSource: 'cancelled' });
+      await expect(fgApproval).resolves.toEqual({ approved: false, denialSource: 'cancelled' });
       expect(oldEvents).toContainEqual({
         type: 'permission_request',
         data: {
-          ...bgRequest,
+          ...fgRequest,
           resolved: true,
         },
       });
+      expect(oldEvents).not.toContainEqual({
+        type: 'permission_request',
+        data: expect.objectContaining({ id: bgRequest.id, resolved: true }),
+      });
+      expect(listForegroundPermissionRequests().map((item) => item.id)).toContain(bgRequest.id);
+
+      expect(deliverForegroundPermissionResponse(sessionId, bgRequest.id, 'allow')).toBe('delivered');
+      await expect(bgApproval).resolves.toEqual({ approved: true, approvalSource: 'user' });
+      expect(listForegroundPermissionRequests().map((item) => item.id)).not.toContain(bgRequest.id);
     } finally {
       oldIsland.drainPendingPermissions();
       newRunIsland.drainPendingPermissions();

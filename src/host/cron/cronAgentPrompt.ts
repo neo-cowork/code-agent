@@ -1,3 +1,4 @@
+import { TODAY_MIDNIGHT_LABEL, TOMORROW_MIDNIGHT_LABEL } from '../../shared/i18n/cronTimeAnchorLabels';
 import { normalizePersonalSkillIds } from '../../shared/cronPersonalSkills';
 import { CRON_AGENT_SNAPSHOT } from '../../shared/constants';
 import { formatTodayAnchor } from '../../shared/todayAnchor';
@@ -154,7 +155,7 @@ export function buildCronAgentPrompt(
   const timeAnchor =
     `【当前时间】${now.toISOString()}（UTC）。时区 ${zone}，当地时间 ${formatZonedMinute(now, zone)}，今天本地日期是 ${todayAnchor.isoDate}（${todayAnchor.weekday}）。`
     + `若要按「今天/本地当天」查询时间戳，直接用这两个算好的值，不要自己换算年份：`
-    + `今天本地 00:00 = ${todayEpoch}（Unix 秒），次日本地 00:00 = ${tomorrowEpoch}（Unix 秒）。`
+    + `${TODAY_MIDNIGHT_LABEL} = ${todayEpoch}（Unix 秒），${TOMORROW_MIDNIGHT_LABEL} = ${tomorrowEpoch}（Unix 秒）。`
     + '其他相对时间以【当前时间】为基准，不要用你训练时的日期。';
   const personalSkillIds = normalizePersonalSkillIds(allowedPersonalSkillIds);
   const replyLanguage = resolveCronReplyLanguage(prompt);

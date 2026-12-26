@@ -328,14 +328,15 @@ export async function recordCronAutomationExecution(
     const hasResult = hasCronRunResult(execution.status);
     const skipped = hasResult && isSkippedResult(execution.result);
     const cancelled = execution.status === 'cancelled';
+    const failed = execution.status === 'failed' || execution.status === 'interrupted';
     const operatorCancelled = execution.error === CRON_CLOUD_RUN_CANCELLED_BY_OPERATOR;
     const loginWall = parseCronLoginWallStop(execution.error);
-    const event = skipped ? 'skipped' : cancelled ? 'cancelled' : execution.status === 'failed' ? 'failed' : 'completed';
+    const event = skipped ? 'skipped' : cancelled ? 'cancelled' : failed ? 'failed' : 'completed';
     const eventStatus: SessionAutomationStatus = skipped
       ? 'skipped'
       : cancelled
         ? 'cancelled'
-        : execution.status === 'failed'
+        : failed
           ? 'failed'
           : 'completed';
     const keepActive = isCronJobRunnable(withRuntimeState) && (withRuntimeState.scheduleType !== 'at' || manualCloudRun);
@@ -406,7 +407,7 @@ export async function recordCronAutomationExecution(
         ? noticeCopy.cronSkipped
         : operatorCancelled
           ? CRON_CLOUD_RUN_CANCELLED_SUMMARY[getHostUiLocale()]
-          : cancelled || execution.status === 'failed'
+          : cancelled || failed
             ? undefined
             : incompleteSummary ?? noticeCopy.cronCompleted,
       // 回流到源会话的消息会写「错误：<这段>」：项目文件夹信任失败写人话，不写内部标记；

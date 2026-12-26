@@ -11,6 +11,7 @@ import { toast } from '../../../../hooks/useToast';
 import { useI18n } from '../../../../hooks/useI18n';
 import ipcService from '../../../../services/ipcService';
 import { subscribeToViewEnqueue } from '../../../../services/queuedInputClient';
+import { getAttachmentDisplayName } from './attachmentDisplayName';
 
 interface QueuedInputTrayProps {
   sessionId: string | null;
@@ -164,9 +165,22 @@ export function QueuedInputTray({
           {items.map((item) => {
             const source = item.envelope.context?.mcpAppSource;
             const content = stripAppshotBlocks(item.envelope.content);
-            const preview = item.origin === 'delegation' && workspace && workspace.length > 1
+            const rawPreview = item.origin === 'delegation' && workspace && workspace.length > 1
               ? content.replaceAll(workspace + '/', './').replaceAll(workspace + '\\', '.\\')
               : content;
+            const attachments = item.envelope.attachments ?? [];
+            const preview = rawPreview.trim().length > 0
+              ? rawPreview
+              : attachments.length > 0
+                ? (() => {
+                  const firstName = getAttachmentDisplayName(attachments[0].name);
+                  return attachments.length > 1
+                    ? copy.attachmentPreviewMore
+                        .replace('{name}', () => firstName)
+                        .replace('{count}', String(attachments.length - 1))
+                    : firstName;
+                })()
+                : rawPreview;
             const denial = item.pausedReason === 'CLOUD_BUDGET_REACHED' ? copy.cloudLimit
               : item.pausedReason === 'CLOUD_USAGE_UNAVAILABLE' ? copy.cloudMeter : undefined;
             const paused = item.pausedReason !== null || item.status === 'failed';
