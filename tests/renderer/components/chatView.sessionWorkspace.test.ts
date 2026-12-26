@@ -673,8 +673,10 @@ describe('ChatView send authentication', () => {
     appState.consumeNextExpert.mockImplementation(store.consumeNextExpert);
     settingsInvokeMock.mockResolvedValue(configuredModel);
 
-    let resolveSend!: (value: unknown) => void;
-    sendMessageMock.mockImplementationOnce(() => new Promise((resolve) => { resolveSend = resolve; }));
+    let resolveSend!: (value: ChatSendDelivery | undefined) => void;
+    sendMessageMock.mockImplementationOnce(
+      () => new Promise<ChatSendDelivery | undefined>((resolve) => { resolveSend = resolve; }),
+    );
 
     try {
       render(React.createElement(ChatView));

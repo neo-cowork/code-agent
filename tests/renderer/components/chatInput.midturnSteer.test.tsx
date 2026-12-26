@@ -1414,7 +1414,7 @@ describe('同 id 入队与一次性专家选择收口 (I4)', () => {
     domainInvoke.mockImplementationOnce(() => new Promise((resolve) => { resolveEnqueue = resolve; }));
 
     const { result } = renderQueueSubmit('会话1排队消息');
-    let submitPromise!: Promise<void>;
+    let submitPromise!: Promise<boolean>;
     await act(async () => {
       submitPromise = result.current.handleSubmit();
     });
