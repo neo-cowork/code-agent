@@ -1,6 +1,6 @@
 // A task without a list may have been asked a question only: 季度销售.xlsx里哪个区域卖得最好. It then owes no file.
 // So the wish for a file has to be written out here, and words we do not know are none.
-import { NEAR } from './gluedFileNames';
+import { NEAR, NEEDED_FILES } from './gluedFileNames';
 
 /** Stands for every file name, so that words inside a name do not count: 汇总.xlsx, 更新记录.xlsx. */
 const FILE = '@';
@@ -26,7 +26,7 @@ const ACTION = `(?:另存|保存|(?<!库)存(?=[为成到进入下])|写(?=[到�
 /** 统一成宋体, 合并掉, 挪到最前面, 都删了: the ending says that something is to become different, whatever the verb is. 总结成三点 and 三成 are none. */
 const CHANGED = '(?<=\\p{Script=Han})(?:(?<![完几两二三四五六七八九十]|(?<!统)一)成(?![本交绩员长功立果都份熟年人为]|[一二两三四五六七八九十几\\d]+[个大]?[句点条段类])|掉(?![了的队落]))|[挪移搬]\\p{Script=Han}{0,2}到|[都全](?:部)?(?:删|去|清|改|换|隐藏|合并)了|编[个上好]{0,2}号';
 /** Also 要更新的文件：X, 需要的文件：X. */
-const ACTION_RE = new RegExp(`${ACTION}(?!了)|${CHANGED}|要(?:更新|修改|编辑|改动?|生成|导出|输出|交付|保存)?的(?:文件|表格?)[是为:：]`, 'u');
+const ACTION_RE = new RegExp(`${ACTION}(?!了)|${CHANGED}|${NEEDED_FILES}`, 'u');
 /** 把X按金额排序, 给X加一行: a change even next to a question. 刚把X更新好 is over. */
 const ACTION_ON_FILE_RE = new RegExp(`(?:(?<!刚|已经|昨天|上次|之前)[把将]|给${FILE}).{0,200}?${ACTION}`, 'u');
 const QUESTION_RE = /哪|什么|多少|是否|是不是|有没有|有无|怎么|怎样|如何|为何|谁|(?:刚|已经|昨天|上次|之前)[把将]/u;

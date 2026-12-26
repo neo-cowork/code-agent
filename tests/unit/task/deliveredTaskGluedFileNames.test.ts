@@ -438,6 +438,33 @@ describe('wording that is on no word list', () => {
   });
 });
 
+/** Only a comma or 和 between the old workbook and the new file. A list of files to save, or one clause and the next. */
+describe('the two names stand next to each other', () => {
+  const TOTALS = REGION_TOTALS;
+  const rows = (requests: string[]) => requests.flatMap((request) => [{ listing: 'no list', contracts: [] }, { listing: 'a list', contracts: [{ outputs: [{ format: 'xlsx', file: TOTALS }], inputs: [] }] as RequestedOutputs[] }]
+    .flatMap((row) => reports.map((report) => ({ request, report, ...row }))));
+  const saveTotals = async ({ request, contracts, report }: ReturnType<typeof rows>[number]) => {
+    const [task] = await askInBackground(request, 1, contracts);
+    await deliver(task, join(workspace, TOTALS));
+    await finish(task, 'completed', report);
+    return task;
+  };
+
+  it.each(rows([
+    `瞅瞅${SALES}，${TOTALS}给我就行`, `读取${SALES}，${TOTALS}做好发我`, `数据在${SALES}，${TOTALS}按区域做`, `瞅瞅${SALES}，${TOTALS}再加个合计`, `瞅瞅${SALES}；${TOTALS}给我就行`, `${SALES}，${TOTALS}给我就行`,
+    `出一份${TOTALS}，${SALES}里的数据别漏`, `生成${TOTALS}，${SALES}有明细`, `对比${SALES}和${TOTALS}`, `Look at ${SALES}, ${TOTALS} should have the totals.`, `Go over ${SALES}, ${TOTALS} is what I need.`,
+  ]))('the workbook is only the material: $request ($listing, $report)', async (row) => {
+    expectDelivered(await saveTotals(row));
+  });
+
+  it.each(rows([
+    `更新${SALES}，${TOTALS}`, `更新 ${TOTALS}，${SALES}`, `更新${TOTALS}，${SALES}，做完告诉我`, `${SALES}，${TOTALS}都要更新`, `把${SALES}，${TOTALS}加一行合计`, `看看${SALES}，${TOTALS}都更新一下`, `需要更新的文件：${TOTALS}，${SALES}`,
+    `导出${SALES}和${TOTALS}`, `${SALES}和${TOTALS}更新一下`, `Update ${TOTALS}, ${SALES}.`, `Save ${SALES} and ${TOTALS}.`,
+  ]))('both were asked for: $request ($listing, $report)', async (row) => {
+    expectFailed(await saveTotals(row));
+  });
+});
+
 describe('the user writes out where a file goes, or what its whole name is', () => {
   const PART = '汇总.xlsx';
   const WHOLE = `华东${PART}`;

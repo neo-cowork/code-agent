@@ -63,6 +63,13 @@ describe('no list, and the request names only files that were there before', () 
     expect(visibleReplies()[0]).toContain('.xlsx · 未核实');
   });
 
+  it('the new file was saved, but not in its folder', async () => {
+    const [task] = await askInBackground(`${SALES} by region: ${SUMMARY_FILE} belongs in reports/.`);
+    await deliver(task, join(workspace, SUMMARY_FILE));
+    await finish(task, 'completed', 'model_error');
+    expectFailed(task);
+  });
+
   it.each([`Total the product sales in ${SALES} and save the result as ${SUMMARY_FILE}.`, `Total the sales per store in ${SALES} and save them as ${SUMMARY_FILE}.`])('the workbook is only the material: %s', async (request) => {
     const [task] = await askInBackground(request);
     await deliver(task, join(workspace, SUMMARY_FILE));

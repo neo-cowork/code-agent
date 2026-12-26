@@ -170,6 +170,15 @@ const STORE_ELSEWHERE_RE = /(?:[另保转]?存|写)(?:为|成|到|进|入)|\b(?:
 const OWN_WISH_RE = /另外|同时|此外|顺便|还要|再单独|\b(?:also|additionally|in\s+addition|as\s+well|separately|another)\b/iu;
 /** 不要动，只更新数字: kept apart from this. */
 const ONLY_CHANGE_RE = new RegExp(`(?:只|仅|但)[^，,。；;]*(?:${CHANGE_RE.source})`, 'iu');
+/** 瞅瞅 A，B 给我就行: a comma can end a clause, and B starts one of its own. 更新 A，B is a list. */
+const COMMA_ONLY_RE = /^[\s，,；;"“”「」『』《》]*[，,；;][\s，,；;"“”「」『』《》]*$/u;
+const OWN_CLAUSE_RE = /^\s*(?:(?![的里中到成为至并后也]|然后|之后|再告诉)\p{Script=Han}|(?:should|must|is|are|has|have|needs?|will|goes|gets|shows|contains|belongs)\b)/iu;
+/** 把 A，B 改一下, A，B 都要更新: what stands behind counts for both. */
+const VERB_BEHIND_RE = /^\s*$|[把将给对]\s*$/u;
+const BOTH_RE = /^\s*(?:都|全|均|两|一起|(?:\w+\s+)?(?:both|all|each)\b)/iu;
+/** 需要的文件：A，B */
+export const NEEDED_FILES = '要(?:更新|修改|编辑|改动?|生成|导出|输出|交付|保存)?的(?:文件|表格?)[是为:：]';
+const NEEDED_END_RE = new RegExp(`${NEEDED_FILES}\\s*$`, 'u');
 const SEPARATORS_ONLY_RE = new RegExp(`^(?:[\\s，,、;；&"“”「」『』《》]|\\band\\b|${JOINED})*$`, 'iu');
 
 /**
@@ -186,17 +195,30 @@ export function isMaterialFor(request: string, file: string, others: readonly st
     mentions.push({ name, start: at, end: at + name.length });
     at += name.length - 1;
   }
-  const isListedWithNext = (index: number) => index >= 0 && index + 1 < mentions.length
-    && SEPARATORS_ONLY_RE.test(request.slice(mentions[index].end, mentions[index + 1].start));
+  const gapBehind = (index: number) => (index >= 0 && index + 1 < mentions.length ? request.slice(mentions[index].end, mentions[index + 1].start) : '.');
+  /** First and last file of the list around this one. */
+  const listAround = (index: number, isJoined: (gap: string) => boolean) => {
+    let [first, last] = [index, index];
+    while (isJoined(gapBehind(first - 1))) first -= 1;
+    while (isJoined(gapBehind(last))) last += 1;
+    return [first, last] as const;
+  };
+  const isTight = (gap: string) => SEPARATORS_ONLY_RE.test(gap) && !COMMA_ONLY_RE.test(gap);
+  const hasOther = (first: number, last: number) => mentions.slice(first, last + 1).some((mention) => others.includes(mention.name));
   return mentions.some(({ name }) => name === file) && mentions.every(({ name }, index) => {
     if (name !== file) return true;
     const after = request.slice(mentions[index].end, mentions[index + 1]?.start);
     if (KEPT_AFTER_RE.test(after) && !ONLY_CHANGE_RE.test(after)) return true;
     // "a.xlsx, b.xlsx": the words around the whole list count for each file in it.
-    let [first, last] = [index, index];
-    while (isListedWithNext(first - 1)) first -= 1;
-    while (isListedWithNext(last)) last += 1;
-    if (mentions.slice(first, last + 1).some((mention) => others.includes(mention.name))) return false;
+    let [first, last] = listAround(index, (gap) => SEPARATORS_ONLY_RE.test(gap));
+    if (hasOther(first, last)) {
+      const words = request.slice(0, mentions[first].start);
+      const then = request.slice(mentions[last].end, mentions[last + 1]?.start).split(CLAUSE_END_RE)[0].replace(/^["”」』》]/u, '');
+      const isShared = hasOther(...listAround(index, isTight)) || BOTH_RE.test(then) || VERB_BEHIND_RE.test(lastClause(words));
+      if (isShared || !OWN_CLAUSE_RE.test(then)) return !asksToWrite(words, '') && !NEEDED_END_RE.test(words) && !(isShared && (CHANGE_RE.test(then) || CHANGES_RE.test(then)));
+      const [lastStart] = listAround(last, isTight);
+      [first, last] = index < lastStart ? [first, lastStart - 1] : [lastStart, last];
+    }
     const before = request.slice(0, mentions[first].start);
     const behind = request.slice(mentions[last].end, mentions[last + 1]?.start);
     // 生成 X 的汇总: the summary is to be saved, not X.
