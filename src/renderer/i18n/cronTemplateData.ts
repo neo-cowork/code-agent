@@ -9,6 +9,11 @@ import type { Language } from './index';
 // to the pre-migration values so saved automations continue to match their templates.
 // ============================================================================
 
+export const MORNING_TRIAGE_RESTATE_SUMMARY = {
+  zh: '查看昨晚以来的未读邮件、即时消息和日历变动，按轻重缓急整理。',
+  en: 'Review unread emails, chat messages, and calendar changes since last night, then group them by urgency.',
+} as const;
+
 export const MORNING_TRIAGE_BASE_PROMPT_ZH =
   '请汇总我从昨晚到现在的未读邮件、即时消息和日历变动，给我一份晨间分诊。' +
   '先盘点我当前可用的连接（邮箱、IM、日历），有什么用什么。' +
