@@ -378,6 +378,9 @@ describe('windows-realrun workflow static and wiring contracts', () => {
     }
     expect(spawnSync('git', ['init', '--quiet', dir]).status).toBe(0);
     fixture(gate, readRepoText(gate));
+    const drift = 'scripts/ci/documentation-drift.mjs';
+    fixture(drift, readRepoText(drift));
+    fixture('packages/mobile/README.md');
     for (const rel of [
       ...['', 'src/host/', 'tests/', 'scripts/', '.github/'].map((prefix) => prefix + 'README.md'),
       ...['repo-map', 'source-map', 'overview'].map((name) => `docs/architecture/${name}.md`),

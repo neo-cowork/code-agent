@@ -113,7 +113,7 @@ import type { IpcMain } from '../platform';
 - 处理代际切换
 - **Combo 录制**: 每次 `sendMessage` 自动录制工具调用序列
 - **实时转向**: `steer()` 支持运行中重定向
-- **路由决策**: 用户显式选择 ModeSwitch 的「深度研究」，或 taskRouter `analyzeTask()` 命中研究关键词时进入 Deep Research；其他请求进入普通 Loop。
+- **路由决策**: 用户显式选择 ModeSwitch 的「深度研究」，或在普通模式允许自动分流（未设 `disableAutoAgent`）且 `analyzeTask()` 判为研究任务时进入 Deep Research；其他请求进入普通 Loop。
   - 普通 Loop 中由模型按任务进展选择 `web_search` 的 `mode`（如 `research`）和搜索轮数。
 
 **关键方法**:
@@ -122,7 +122,7 @@ sendMessage(content: string, attachments?, options?): Promise<void>
   ├─ 创建 user message（支持 MessageAttachment）
   ├─ Combo recording: startRecording + markTurn
   ├─ 获取 ModelConfig（含 session override）
-  ├─ 显式 ModeSwitch / `analyzeTask()` 研究关键词 → Deep Research；其他进入 AgentLoop
+  ├─ 显式深度研究 / 普通模式允许自动分流且识别为研究任务 → Deep Research；其他进入 AgentLoop
   └─ 创建 AgentLoop → run()
 
 steer(newMessage: string, clientMessageId?, attachments?, metadata?): Promise<void>
@@ -434,7 +434,7 @@ Eval 不再只看 final answer。`TelemetryQueryService` 会构建 structured re
 
 关键文件：
 
-- `src/host/evaluation/telemetryQueryService.ts`
+- `src/host/telemetry/replay/telemetryQueryService.ts`
 - `src/host/testing/testRunner.ts`
 - `packages/eval-harness/src/runner/ExperimentRunner.ts`
 - `src/shared/contract/evaluation.ts`
@@ -526,7 +526,7 @@ interface SourceBreakdown {
 
 renderer 侧 `ContextPanel` / `ContextHealthPanel` 的二级展开与卸载交互见 [workbench.md](./workbench.md)。
 
-关键文件：`src/host/context/contextHealthService.ts`、`src/host/context/contextComposition.ts`、`src/shared/contract/contextHealth.ts`、`src/renderer/components/ContextHealthPanel.tsx`。
+关键文件：`src/host/context/contextHealthService.ts`、`src/host/context/contextComposition.ts`、`src/shared/contract/contextHealth.ts`、`src/renderer/components/features/chat/ContextHealthDetailPopover.tsx`。
 
 ---
 
@@ -599,7 +599,7 @@ GAP-009 的"落盘后截断"进一步升级为**可寻址归档 + 按需回水**
 
 - **归档引用（ArchiveRef）**：超预算的工具结果落盘时生成稳定句柄 `tool_result:<session>:<tool>:<…>:<hash12>`，挂在 `CompressionState` 的 `budgetedResults` 上（`compressionState.ts` / `layers/toolResultBudget.ts`），并随 survivor manifest 一起带过压缩边界（`survivorManifest.ts`），压缩后下一轮仍能定位原文。
 - **回读工具 `read_tool_result_archive`**：agent 可用 ArchiveRef 分页读归档原文（`offset`/`limit`，默认 1/2000、上限 5000 行，行号对齐 Read 格式），结果走 `createVirtualArtifact` 落虚拟产物、不二次膨胀上下文。文件：`src/host/tools/modules/file/toolResultArchive.ts`(+`.schema.ts`)，经 `tools/modules/index.ts` 注册，MCP 侧在 `mcpToolRegistry.ts` 暴露。
-- **自动回水（archiveHydration）**：组装下一轮上下文时，若最近一条用户消息在要原始证据（"完整输出 / 原始结果 / raw evidence / full output"等模式）或直接引用了某个 archive id，则把对应归档内容**自动注回**上下文（上限 `MAX_AUTO_HYDRATE_CHARS`=24K），agent 无需显式调工具即可拿到原文。文件：`src/host/agent/runtime/contextAssembly/archiveHydration.ts`，接入 `compression.ts` / `messageBuild.ts` / `context/compactionService.ts`。
+- **自动回水（archiveHydration）**：组装下一轮上下文时，若最近一条用户消息在要原始证据（"完整输出 / 原始结果 / raw evidence / full output"等模式）或直接引用了某个 archive id，则把对应归档内容**自动注回**上下文（每份最多 24,000 个字符，超出时保留首尾）。未指明编号时只选最后一份归档，明确指定时最多处理前三个候选。严格作用域的归档跳过自动回填，须通过 `read_tool_result_archive` 校验身份、会话、工作区和权限后分页读取。文件：`src/host/agent/runtime/contextAssembly/archiveHydration.ts`，接入 `compression.ts` / `messageBuild.ts` / `context/compactionService.ts`。
 
 相比纯 spill（只留路径提示、靠 Read/Grep 回查），归档把"哪段结果、属于哪个工具调用、内容指纹"结构化，并在用户明确要原文时自动补回，省一轮工具往返。归档读写入口：`src/host/utils/toolResultSpill.ts` 的 `findToolResultArchiveRef` / `readToolResultArchive`。
 
@@ -675,8 +675,8 @@ GAP-009 的"落盘后截断"进一步升级为**可寻址归档 + 按需回水**
 | 文件 | 职责 |
 |------|------|
 | `indexLoader.ts` | 加载 `~/.code-agent/memory/INDEX.md`，截断到 200 行（~500 tokens） |
-| `memoryWriteTool.ts` | MemoryWrite 工具 — 模型主动写入记忆文件 |
-| `memoryReadTool.ts` | MemoryRead 工具 — 模型按需读取记忆文件 |
+| `src/host/tools/modules/lightMemory/memoryWrite.ts` | MemoryWrite 工具 — 模型主动写入记忆文件 |
+| `src/host/tools/modules/lightMemory/memoryRead.ts` | MemoryRead 工具 — 模型按需读取记忆文件 |
 | `sessionMetadata.ts` | 会话元数据追踪（借鉴 ChatGPT Session Metadata） |
 | `recentConversations.ts` | 最近 15 条对话摘要（借鉴 ChatGPT Recent Conversations） |
 
@@ -877,7 +877,7 @@ turn_start → stream_chunk* → stream_tool_call_start? → tool_call_end → t
 
 ## 任务复杂度分析系统
 
-**位置**: `src/host/planning/TaskComplexityAnalyzer.ts`
+**位置**: `src/host/planning/taskComplexityAnalyzer.ts`
 
 **功能**: 在 AI 执行前自动检测任务复杂度，注入相应的执行策略提示。
 
@@ -913,7 +913,7 @@ planning/
 ├── HooksEngine.ts           # 生命周期钩子引擎
 ├── ErrorTracker.ts          # 错误追踪 (3-Strike Rule)
 ├── FindingsManager.ts       # 发现管理
-├── TaskComplexityAnalyzer.ts # 任务复杂度分析
+├── taskComplexityAnalyzer.ts # 任务复杂度分析
 ├── PlanningService.ts       # 统一服务入口
 └── types.ts                 # 类型定义
 ```
@@ -986,6 +986,8 @@ planning/
 
 ## Plan Mode (规划模式)
 
+若模型只写出结构化计划、没有发出工具调用，正常运行中宿主可提醒一次。重试后仍是计划正文且需要审批时，宿主据此生成计划审批卡。澄清、拒绝、取消和强制收尾不会靠这条路径自动转为执行。见[判定](../../src/host/agent/runtime/planExitFallback.ts)和[审批卡合成](../../src/host/agent/runtime/planExitFallbackCard.ts)。
+
 > 借鉴自 Claude Code v2.0
 
 **目的**: 为复杂实现任务提供结构化的规划流程，让 AI 先探索、设计，再由用户审批后执行。
@@ -1050,7 +1052,7 @@ autoApprovePlan: boolean;
 
 ## ModelRouter
 
-**位置**: `src/host/model/ModelRouter.ts`
+**位置**: `src/host/model/modelRouter.ts`
 
 **支持的模型提供商**:
 
@@ -1172,7 +1174,7 @@ Nudge 是一种非侵入式的提示机制，用于引导 AI 完成任务而不�
 
 ## Checkpoint 系统
 
-**位置**: `src/host/services/FileCheckpointService.ts`
+**位置**: `src/host/services/checkpoint/fileCheckpointService.ts`
 
 文件版本快照系统，支持任务级别的回滚。
 
@@ -1195,7 +1197,7 @@ Nudge 是一种非侵入式的提示机制，用于引导 AI 完成任务而不�
 
 ## Subagent 系统
 
-**位置**: `src/host/agent/subagent/` 相关模块
+**位置**: `src/host/agent/subagentExecutor.ts` 相关模块
 
 ### 4 层架构
 
@@ -1248,35 +1250,6 @@ Nudge 是一种非侵入式的提示机制，用于引导 AI 完成任务而不�
 
 ---
 
-## 依赖注入容器
+## 服务生命周期
 
-**位置**: `src/host/core/container.ts`
-
-轻量级 DI 容器，管理服务生命周期和依赖关系。
-
-### 生命周期
-
-| 类型 | 说明 |
-|------|------|
-| `Singleton` | 全局单例，首次获取时创建 |
-| `Factory` | 每次获取创建新实例 |
-| `Transient` | 临时实例，不缓存 |
-
-### 生命周期管理
-
-**位置**: `src/host/core/lifecycle.ts`
-
-统一管理应用启动和关闭时的服务初始化/销毁顺序。
-
-```typescript
-// 启动顺序
-await lifecycleManager.startup([
-  'config',      // 1. 配置
-  'database',    // 2. 数据库
-  'auth',        // 3. 认证
-  'agent'        // 4. Agent
-]);
-
-// 关闭顺序（自动反转）
-await lifecycleManager.shutdown();
-```
+[运行时入口](../../src/host/app/createAgentRuntime.ts) 负责会话运行时组装。[ServiceRegistry](../../src/host/services/serviceRegistry.ts) 负责统一释放资源和测试重置，不提供通用依赖注入容器。
