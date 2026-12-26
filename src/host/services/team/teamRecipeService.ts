@@ -1,3 +1,4 @@
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import crypto from 'crypto';
 import { getDatabase } from '../core/databaseService';
 import { TeamRecipeRepository, type StoredTeamRecipe } from '../core/repositories/TeamRecipeRepository';
@@ -90,7 +91,7 @@ export class TeamRecipeService {
   }
 
   private assertValid(recipe: TeamRecipe, knownRoleIds: ReadonlySet<string>): void {
-    const errors = validateTeamRecipe(recipe, knownRoleIds);
+    const errors = validateTeamRecipe(recipe, knownRoleIds, getHostUiLocale());
     if (errors.length > 0) throw new Error(errors.map((error) => error.reason).join('; '));
   }
 }

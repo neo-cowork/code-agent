@@ -20,6 +20,7 @@ export default defineConfig({
   timeout: 240_000,
   use: {
     baseURL: `http://127.0.0.1:${webPort}`,
+    launchOptions: { executablePath: process.env.E2E_CHROMIUM_EXECUTABLE },
     trace: 'retain-on-failure',
     screenshot: 'only-on-failure',
   },

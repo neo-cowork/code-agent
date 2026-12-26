@@ -15,17 +15,28 @@ import * as os from 'os';
 import * as path from 'path';
 import type { Connector, ConnectorExecutionResult, ConnectorStatus } from '../base';
 import { createLogger } from '../../services/infra/logger';
-import { appleScriptFailureLogDetail } from './appleScriptFailure';
-import { escapeAppleScriptString, runAppleScript } from './osascript';
+import { AUTOMATION_BUNDLE_IDS } from '../../../shared/constants/envAssist';
+import type { NativeConnectorDetailCode } from '../../../shared/ipc';
+import { appleScriptFailureLogDetail, describeAppleScriptFailure } from './appleScriptFailure';
+import { NATIVE_APP_NAMES } from './appNames';
+import {
+  escapeAppleScriptString,
+  runAppleScript as runAppleScriptForTarget,
+} from './osascript';
 
 const logger = createLogger('NativePhotos', { lane: 'mcp' });
 
-type NativeReadiness = 'unchecked' | 'ready' | 'failed' | 'unavailable';
+type PhotosStatusCode = Extract<NativeConnectorDetailCode,
+  'unchecked' | 'ready' | 'photos_failed' | 'photos_unavailable' | 'awaiting_permission' | 'timeout'>;
 
-let photosReadiness: NativeReadiness = 'unchecked';
+let photosStatusCode: PhotosStatusCode = 'unchecked';
 
 export function resetPhotosConnectorReadiness(): void {
-  photosReadiness = 'unchecked';
+  photosStatusCode = 'unchecked';
+}
+
+function runAppleScript(lines: string[]): Promise<string> {
+  return runAppleScriptForTarget(lines, { permissionTarget: AUTOMATION_BUNDLE_IDS.photos });
 }
 
 function buildPhotosStatus(capabilities: string[]): ConnectorStatus {
@@ -38,22 +49,13 @@ function buildPhotosStatus(capabilities: string[]): ConnectorStatus {
     };
   }
   return {
-    connected: photosReadiness === 'ready',
-    readiness: photosReadiness,
-    detailCode: photosReadiness === 'ready'
-      ? 'ready'
-      : photosReadiness === 'failed'
-      ? 'photos_failed'
-      : photosReadiness === 'unavailable'
-      ? 'photos_unavailable'
-      : 'unchecked',
+    connected: photosStatusCode === 'ready',
+    readiness: photosStatusCode === 'ready' || photosStatusCode === 'unchecked'
+      ? photosStatusCode
+      : photosStatusCode === 'photos_unavailable' ? 'unavailable' : 'failed',
+    detailCode: photosStatusCode,
     capabilities,
   };
-}
-
-function errorMessage(error: unknown): string {
-  if (error instanceof Error) return error.message;
-  return String(error);
 }
 
 // AppleScript 不擅长返回结构化数据，约定用 "|" 分隔字段、"\n" 分隔行。
@@ -73,7 +75,7 @@ interface MediaItemInfo {
   height: number | null;
 }
 
-async function probePhotosAccess(): Promise<void> {
+async function probePhotosAccess(): Promise<string | undefined> {
   // 简单的 access probe：调一次 count of every album。
   // 如果用户没授权，AppleScript 会抛错被 catch 标记 failed。
   try {
@@ -83,16 +85,18 @@ async function probePhotosAccess(): Promise<void> {
       'end tell',
     ]);
     const n = parseInt(output.trim(), 10);
-    if (Number.isFinite(n)) {
-      photosReadiness = 'ready';
-    } else {
-      photosReadiness = 'failed';
+    if (!Number.isFinite(n)) {
+      photosStatusCode = 'photos_failed';
+      return describeAppleScriptFailure(NATIVE_APP_NAMES.photos, undefined).message;
     }
+    photosStatusCode = 'ready';
+    return undefined;
   } catch (err) {
-    const msg = errorMessage(err);
-    photosReadiness = msg.includes('not authorized') || msg.includes('-1743') ? 'failed' : 'unavailable';
-    logger.warn('Photos access probe failed', { readiness: photosReadiness, detail: appleScriptFailureLogDetail(err) });
-    throw err;
+    const { code, message } = describeAppleScriptFailure(NATIVE_APP_NAMES.photos, err);
+    photosStatusCode = code === 'awaiting_permission' || code === 'timeout' ? code
+      : code === 'not_authorized' ? 'photos_failed' : 'photos_unavailable';
+    logger.warn('Photos access probe failed', { code, detail: appleScriptFailureLogDetail(err) });
+    return message;
   }
 }
 
@@ -239,23 +243,32 @@ async function exportPhotos(payload: Record<string, unknown>): Promise<ExportRes
     ];
   }
 
-  const output = await runAppleScript(scriptLines);
-  const reported = parseInt(output.trim(), 10);
+  try {
+    const output = await runAppleScript(scriptLines);
+    const reported = parseInt(output.trim(), 10);
 
-  // 读 export 目录列文件（递归）
-  const files: string[] = [];
-  const entries = fs.readdirSync(exportDir, { withFileTypes: true, recursive: true });
-  for (const entry of entries as unknown as Array<{ name: string; isFile: () => boolean; parentPath?: string }>) {
-    if (entry.isFile?.()) {
-      const parent = (entry as { parentPath?: string }).parentPath ?? exportDir;
-      files.push(path.join(parent, entry.name));
+    // 读 export 目录列文件（递归）
+    const files: string[] = [];
+    const entries = fs.readdirSync(exportDir, { withFileTypes: true, recursive: true });
+    for (const entry of entries as unknown as Array<{ name: string; isFile: () => boolean; parentPath?: string }>) {
+      if (entry.isFile?.()) {
+        const parent = (entry as { parentPath?: string }).parentPath ?? exportDir;
+        files.push(path.join(parent, entry.name));
+      }
     }
+    return {
+      exportDir,
+      count: Number.isFinite(reported) ? reported : files.length,
+      files,
+    };
+  } catch (error) {
+    try {
+      fs.rmSync(exportDir, { recursive: true, force: true });
+    } catch (cleanupError) {
+      logger.warn('Photos export cleanup failed', { detail: appleScriptFailureLogDetail(cleanupError) });
+    }
+    throw error;
   }
-  return {
-    exportDir,
-    count: Number.isFinite(reported) ? reported : files.length,
-    files,
-  };
 }
 
 export const photosConnector: Connector = {
@@ -279,31 +292,14 @@ export const photosConnector: Connector = {
     switch (action) {
       case 'get_status':
         return { data: await this.getStatus() };
-      case 'probe_access': {
-        try {
-          await probePhotosAccess();
-        } catch (err) {
-          return {
-            data: await this.getStatus(),
-            summary: `Photos 自动化权限检查失败：${errorMessage(err)}`,
-          };
-        }
+      case 'probe_access':
+      case 'repair_permissions': {
+        if (action === 'repair_permissions') resetPhotosConnectorReadiness();
+        const failure = await probePhotosAccess();
         return {
           data: await this.getStatus(),
-          summary: 'Photos 自动化权限可用',
+          summary: failure ?? (action === 'probe_access' ? 'Photos 自动化权限可用' : 'Photos 权限修复检查通过'),
         };
-      }
-      case 'repair_permissions': {
-        resetPhotosConnectorReadiness();
-        try {
-          await probePhotosAccess();
-          return { data: await this.getStatus(), summary: 'Photos 权限修复检查通过' };
-        } catch (err) {
-          return {
-            data: await this.getStatus(),
-            summary: `Photos 权限修复失败：${errorMessage(err)}`,
-          };
-        }
       }
       case 'disconnect':
       case 'remove':

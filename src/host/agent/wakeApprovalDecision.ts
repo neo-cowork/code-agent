@@ -10,6 +10,7 @@ import { dispatchLedgerToolApproval, persistedToolCall, rejectLedgerToolApproval
 import { SessionRepository } from '../services/core/repositories/SessionRepository';
 import { createLogger } from '../services/infra/logger';
 import { finishWakeExecution, markInterruptedRoleWakes } from '../services/roleAssets/roleWakeStartupRecovery';
+import { closeOwnedWakeDurableRun } from '../services/roleAssets/roleWakeCancellation';
 import { permissionDenialError } from '../tools/toolPermissionClassification';
 import { restoreParkedFileRead } from './parkedApprovalFileRead';
 import type { ParkedApprovalResumeOutcome, ParkedApprovalResumePorts } from './parkedApprovalResume';
@@ -40,6 +41,10 @@ async function waitForOwner(db: Database, runId: string): Promise<boolean> {
 async function continueWake(db: Database, wake: WakeRejoin, denied: boolean) {
   const { resumeWakeSession } = await import('../services/roleAssets/roleProactivity');
   const result = await resumeWakeSession({ ...wake, denied });
+  if (result.status === 'interrupted' || result.status === 'cancelled') {
+    finishWakeExecution(db, wake.recovery.executionId, result.status, Date.now(), undefined, undefined, result.sessionId);
+    return;
+  }
   finishWakeExecution(db, wake.recovery.executionId,
     result.advanceGoalStatus === 'aborted' || result.advanceGoalPauseReason ? 'failed' : 'completed', Date.now(), result);
 }
@@ -82,7 +87,7 @@ export async function decideWakeApproval(
       const reason = verdict.survive ? 'run_ended_after_restart' as const : verdict.reason;
       repo.resolve({ id: requestId, status: 'rejected', feedback: 'Auto-rejected after restart: ' + reason, resolvedAt: Date.now() });
       markInterruptedRoleWakes(db);
-      return { reason };
+      return { reason, rejectedRunId: payload?.sessionId === sessionId ? payload.nativeRunId : undefined };
     }
     return { wake: verdict.wake, toolCallId: verdict.toolCallId, messages };
   }
@@ -90,7 +95,10 @@ export async function decideWakeApproval(
   const retry = { handled: true, status: 'retry' } as const;
   const first = db.transaction(inspect).immediate();
   if (!first) return lost;
-  if (!first.wake) return { handled: true, status: 'closed', reason: first.reason };
+  if (!first.wake) {
+    if (first.rejectedRunId) void closeOwnedWakeDurableRun(first.rejectedRunId, sessionId);
+    return { handled: true, status: 'closed', reason: first.reason };
+  }
   const { runId, roleId } = first.wake;
   if (!await waitForOwner(db, runId)) return retry;
   const { reloadAgentRegistry, resolveAgent } = await import('./agentRegistry');
@@ -142,7 +150,10 @@ export async function decideWakeApproval(
   }).immediate();
   if (!claim) return lost;
   if ('status' in claim) return claim;
-  if (!claim.wake) return { handled: true, status: 'closed', reason: claim.reason };
+  if (!claim.wake) {
+    void closeOwnedWakeDurableRun(runId, sessionId);
+    return { handled: true, status: 'closed', reason: claim.reason };
+  }
   const { wake, messages, toolCallId } = claim;
   logger.info('Wake approval claimed', { requestId, runId, toolCallId, approved });
   try {

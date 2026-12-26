@@ -65,3 +65,12 @@ Host 侧 loader / 拨号把每条跳过或失败打成一行（凭据、Authoriz
 | `Companion relay dial failed: <错误码>; reconnect in <ms>ms` | 拨号失败或连接关闭。错误码来自 `error` / `unexpected-response`（如 `UNABLE_TO_VERIFY_LEAF_SIGNATURE`、`ECONNREFUSED`、`HTTP 401`）。同一错误码连续出现只打第一次；错误码变了或中间成功连上过才再打。 |
 | `Companion relay disconnected: <错误码>; reconnect in <ms>ms` | 已连上的连接被中继或网络断开（不是拨号失败），随后按退避重连。 |
 | `Companion relay dial-out skipped` | `startCompanionRelayIfConfigured` 本身抛错（带 error message）。 |
+
+## 手机连接中断或换机
+
+- 电脑休眠或 Neo 没开时，先唤醒电脑、启动 Neo，再点「重新连接」。若电脑关闭了远程访问，先在电脑上重新打开。只有配对失效才需要重新扫码。
+- 手机的「清理缓存」保留配对、草稿和设置。「忘记这台电脑」会移除手机保存的配对和会话缓存，保留手机身份和账号登录。设备遗失时，应在电脑端撤销授权。
+- 具备可用中继地址时，手机可显示「换了手机？登录找回我的电脑」。登录、选择电脑后仍需电脑端同意。找回入口不可用时使用扫码配对。
+- 收到审批提醒后进入目标会话，核对动作再决定是否允许一次。操作预览无法读取时不能批准。过期或取消的卡片请以会话最新状态为准。
+
+对应实现见 [配对与找回](../../packages/mobile/src/stores/companionStore.ts)、[连接提示](../../packages/mobile/src/i18n/index.ts) 和 [审批卡](../../packages/mobile/src/features/sessions/ApprovalCard.tsx)。

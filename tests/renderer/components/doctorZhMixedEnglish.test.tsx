@@ -8,6 +8,7 @@ import { checkOsSandbox } from '../../../src/host/diagnostics/checks/sandbox';
 import { checkHooksConfig } from '../../../src/host/diagnostics/checks/hooks';
 import { checkProviderHealth } from '../../../src/host/diagnostics/checks/providerHealth';
 import * as connection from '../../../src/host/model/providerConnectionTest';
+import type { ProviderHealth } from '../../../src/host/model/providerHealthMonitor';
 import { formatDoctorMessage } from '../../../src/shared/commands/formatDoctorMessage';
 import { checkAppVersion } from '../../../src/host/diagnostics/checks/version';
 import { checkProviderConnectivity } from '../../../src/host/diagnostics/checks/network';
@@ -52,8 +53,12 @@ vi.mock('../../../src/renderer/services/ipcService', () => {
   return { invokeDomain, default: { invokeDomain, invoke: vi.fn(async () => null), on: () => () => {}, isAvailable: () => true } };
 });
 
+const BACKUP = '1 (backup-1@2026-01-01T00:00:00.000Z)';
+const INTEGRITY_PASSED = 'ok@2026-01-01T00:00:00.000Z';
+
 const system = vi.hoisted(() => ({
   exists: vi.fn(), stat: vi.fn(), db: vi.fn(), readonly: vi.fn(), integrity: vi.fn(),
+  backup: vi.fn(), ledger: vi.fn(),
   sandbox: vi.fn(), healthMap: vi.fn(), paths: vi.fn(), parse: vi.fn(), read: vi.fn(),
 }));
 vi.mock('fs', async (original) => {
@@ -66,8 +71,8 @@ vi.mock('../../../src/host/services/core/databaseService', () => ({
   getDatabase: () => ({ getDb: system.db, isDegradedMode: system.readonly }),
 }));
 vi.mock('../../../src/host/services/core/database/integrityGate', () => ({ describeIntegrityCheckStatus: system.integrity }));
-vi.mock('../../../src/host/services/core/database/ledgerCorruptionMonitor', () => ({ getLedgerCorruptionStreak: () => 0 }));
-vi.mock('../../../src/host/services/infra/dbBackup', () => ({ describeBackupStatus: () => 'ok' }));
+vi.mock('../../../src/host/services/core/database/ledgerCorruptionMonitor', () => ({ getLedgerCorruptionStreak: system.ledger }));
+vi.mock('../../../src/host/services/infra/dbBackup', () => ({ describeBackupStatus: system.backup }));
 vi.mock('../../../src/host/sandbox/probe', () => ({ probeOsSandbox: system.sandbox }));
 vi.mock('../../../src/host/hooks/configParser', () => ({
   getHooksConfigPaths: system.paths, parseHooksConfig: system.parse,
@@ -88,6 +93,12 @@ async function hookChecks() {
     expect(pair.map(item => item.status)).toEqual([status, status]);
     items.push(...pair);
   }
+  system.paths.mockReturnValue({ global: [], project: [{ path: '/home/example/.claude/settings.json', type: 'settings-json', priority: 1 }] });
+  system.read.mockResolvedValue('{}');
+  system.parse.mockResolvedValue([]);
+  const [, project] = await checkHooksConfig('.');
+  expect(project.details).toBe('/home/example/.claude/settings.json');
+  items.push(project);
   return items;
 }
 
@@ -109,6 +120,10 @@ async function environmentChecks() {
   }
   expect(environment.map(item => item.status)).toEqual(['pass', 'fail', 'pass', 'warn', 'warn', 'warn']);
 
+  system.db.mockReset();
+  system.readonly.mockReset();
+  system.backup.mockReturnValue(BACKUP);
+  system.ledger.mockReturnValue(0);
   system.exists.mockReturnValue(false);
   const config = [checkConfigDir()];
   const disk = [await checkDiskUsage()];
@@ -121,7 +136,7 @@ async function environmentChecks() {
   const columns = ['id', 'title', 'is_deleted', 'is_archived'].map(name => ({ name }));
   const all = vi.fn().mockReturnValueOnce([]).mockReturnValue(columns);
   system.db.mockReturnValue({ prepare: () => ({ all }) });
-  system.integrity.mockReturnValue('ok');
+  system.integrity.mockReturnValue(INTEGRITY_PASSED);
   database.push(await checkDatabase(), await checkDatabase());
   system.readonly.mockReturnValueOnce(true);
   database.push(await checkDatabase());
@@ -134,40 +149,54 @@ async function environmentChecks() {
   expect(disk.map(item => item.status)).toEqual(['pass', 'pass', 'warn']);
   expect(database.map(item => item.status)).toEqual(['warn', 'warn', 'fail', 'pass', 'warn', 'warn', 'fail']);
   for (const item of [...config, ...disk, ...database]) {
-    expect(item.details).toContain('diagnostic-data');
+    expect(item.category === 'config' ? item.details : item.rawDetails).toContain('diagnostic-data');
     expect(formatDoctorMessage(item)).toContain(item.message);
     expect(item.message).not.toMatch(/diagnostic-data|quick_check|ledger_corrupt|backups|mode /);
   }
   expect(formatDoctorMessage(config[1])).toContain('diagnostic-data');
-  expect(formatDoctorMessage(database[2])).toContain('sessions schema missing: id, title, is_deleted, is_archived');
-  expect(formatDoctorMessage(database[3])).toContain('ledger_corrupt 0');
+  expect(database[2].rawDetails).toContain('sessions schema missing: id, title, is_deleted, is_archived');
+  expect(database[3].rawDetails).toContain('ledger_corrupt 0');
+  expect(formatDoctorMessage(database[2])).toContain(doctorCopy().environment.missingColumns);
+  expect(formatDoctorMessage(database[6])).toContain('access denied');
+  expect(formatDoctorMessage(disk[2])).toContain('access denied');
   const copy = doctorCopy().environment;
   expect(database.slice(3, 6).map(item => item.message)).toEqual(
     [copy.normal, copy.readOnly, copy.needsRepair].map(label => `0.0 MB · ${label}`),
   );
-  expect(database[3].details).toContain('backups ok · quick_check ok · mode normal · ledger_corrupt 0');
+  expect(database[2].details).not.toContain(copy.canSave);
+  expect(database[3].details).toContain(copy.canSave);
+  expect(database[3].rawDetails).toContain(`backups ${BACKUP} · quick_check ${INTEGRITY_PASSED} · mode normal · ledger_corrupt 0`);
   return { environment, config, disk, database };
 }
 
 function healthChecks() {
   system.healthMap.mockReturnValueOnce(new Map());
   const items = checkProviderHealth();
-  const statuses = ['healthy', 'degraded', 'recovering', 'unavailable', 'unknown'];
-  system.healthMap.mockReturnValue(new Map(statuses.map((status, index) => [`service-${index}`, {
-    status, errorRate: 0, consecutiveErrors: 0, latencyP50: 1, latencyP95: 2,
-  }])));
+  const statuses = ['healthy', 'degraded', 'recovering', 'unavailable', 'unknown' as ProviderHealth['status']] as const;
+  system.healthMap.mockReturnValue(new Map(statuses.map((status, index) => {
+    const provider = index === 0 ? 'xiaomi' : `service-${index}`;
+    return [provider, {
+      provider, status, errorRate: 0, consecutiveErrors: 0, latencyP50: 1, latencyP95: 2,
+      lastSuccessAt: 1, lastErrorAt: 0,
+    } satisfies ProviderHealth];
+  })));
   items.push(...checkProviderHealth());
   expect(items.map(item => item.status)).toEqual(['skip', 'pass', 'warn', 'warn', 'fail', 'warn']);
   for (const status of ['connected', 'listening', 'stopped', 'error', 'unsupported'] as const) {
     for (const installed of [true, false]) {
       items.push(...checkBrowserRelay({
         enabled: true, requiresExplicitAuthorization: true, status, extensionPath: 'extension', lastError: 'relay error',
+        connectedTabCount: status === 'connected' ? 1 : 0, attachedTabCount: 0,
       }, () => installed));
     }
   }
   expect(items).toHaveLength(16);
-  expect(formatDoctorMessage(items[1])).toContain('p50 1ms · err 0.0%');
-  expect(formatDoctorMessage(items[6])).toContain('protocol 2.2 · 0 connection(s), 0 active lease(s)');
+  expect(items[0].rawDetails).toBe(`backendPid=${process.pid}`);
+  expect(items[1].rawDetails).toBe(`healthy · p50 1ms · err 0.0%\nconsecutiveErrors=0, p95=2ms, backendPid=${process.pid}`);
+  expect(items[6].rawDetails).toContain('protocol 2.2 · 1 connection(s), 0 active lease(s)');
+  expect(items[6].details).toContain(doctorCopy().browserRelay.connectionCounts(1, 0));
+  expect(items[12].details).toBe('relay error');
+  expect(items[1].name).toBe('xiaomi');
   return items;
 }
 
@@ -212,14 +241,74 @@ it('keeps the English version failure inline without duplicating the cause', asy
     updates.checkForUpdates.mockRejectedValueOnce(new Error(code));
     const blocked = await checkAppVersion();
     expect(blocked.message).toBe('Update check failed');
-    expect(blocked.details).toBe(code);
-    expect(formatDoctorMessage(blocked)).toContain(code);
+    expect(blocked.details).toBeUndefined();
+    expect(blocked.rawDetails).toBe(code);
+    expect(formatDoctorMessage(blocked)).not.toContain(code);
   } finally {
     updates.language.mockReturnValue('zh');
   }
 });
 
 afterEach(cleanup);
+
+it.each(['en', 'zh'] as const)('keeps support data out of readable checks and text reports (%s)', async (language) => {
+  updates.language.mockReturnValue(language);
+  try {
+    const health = healthChecks();
+    const checks = await environmentChecks();
+    expect(localizeDoctorItemName(health[1], language)).toBe(language === 'en' ? 'Xiaomi MiMo' : '小米 MiMo');
+    const custom = { category: 'provider_health', name: 'custom-kimi' };
+    const builtin = { category: 'provider_health', name: 'moonshot' };
+    expect(localizeDoctorItemName(custom, language)).not.toBe(localizeDoctorItemName(builtin, language));
+    expect(localizeDoctorItemName(custom, language, { 'custom-kimi': 'Kimi Relay' })).toBe(
+      language === 'en' ? 'Kimi Relay (custom service)' : 'Kimi Relay（自定义服务）',
+    );
+    const plain = /healthy ·|p50|p95|err 0|consecutiveErrors|backendPid|quick_check|ledger_corrupt|active lease|protocol 2|rollout|OS_SANDBOX_ENABLED/;
+    for (const item of [...health, ...checks.database, ...checks.disk, ...checks.environment.slice(2)]) {
+      const visible = [localizeDoctorItemName(item, language), item.message, item.details, item.suggestion, formatDoctorMessage(item)].join('\n');
+      expect(visible).not.toMatch(plain);
+      if (language === 'en') expect(visible).not.toMatch(/\p{Script=Han}/u);
+      expect(item.rawDetails).toBeTruthy();
+    }
+    expect(checks.environment[2].rawDetails).toContain('rollout: strict');
+    expect(checks.environment[3].rawDetails).toContain('disabled by OS_SANDBOX_ENABLED=false');
+    expect(checks.environment[4].rawDetails).toContain('probe failed');
+    expect(checks.environment[5].rawDetails).toContain('unavailable · linux');
+    system.stat.mockResolvedValue({ size: 1024 });
+    system.integrity.mockReturnValue('never');
+    system.backup.mockReturnValue('none');
+    const newDatabase = await checkDatabase();
+    expect(newDatabase.status).toBe('pass');
+    expect(newDatabase.details).toContain(doctorCopy().environment.backupMissing);
+    expect(newDatabase.details).toContain(doctorCopy().environment.integrityNotChecked);
+    expect(newDatabase.rawDetails).toContain('backups none · quick_check never');
+    system.integrity.mockReturnValueOnce('unrecoverable');
+    const damagedDatabase = await checkDatabase();
+    expect(damagedDatabase.status).toBe('warn');
+    expect(damagedDatabase.details).toContain(doctorCopy().environment.integrityFailed);
+    expect(damagedDatabase.details).not.toContain(doctorCopy().environment.canSave);
+    expect(damagedDatabase.rawDetails).toContain('quick_check unrecoverable · mode normal · ledger_corrupt 0');
+    system.integrity.mockReturnValue(INTEGRITY_PASSED);
+    system.ledger.mockReturnValue(4);
+    const damagedLedger = await checkDatabase();
+    expect(damagedLedger.status).toBe('warn');
+    expect(damagedLedger.details).toContain(doctorCopy().environment.damagedRecords(4));
+    expect(damagedLedger.details).not.toContain(doctorCopy().environment.canSave);
+    expect(damagedLedger.rawDetails).toContain(`quick_check ${INTEGRITY_PASSED} · mode normal · ledger_corrupt 4`);
+    const firstFailure = {
+      provider: 'xiaomi', status: 'unavailable', errorRate: 1, consecutiveErrors: 1,
+      lastSuccessAt: 0, lastErrorAt: 1, latencyP50: 0, latencyP95: 0,
+    } satisfies ProviderHealth;
+    system.healthMap.mockReturnValueOnce(new Map([[firstFailure.provider, firstFailure]]));
+    const [failedProvider] = checkProviderHealth();
+    expect(failedProvider.details).toContain(doctorCopy().providerHealth.noSuccessfulReplies);
+    expect(failedProvider.details).toContain(doctorCopy().providerHealth.failureCounts('100.0', 1));
+    expect(failedProvider.details).not.toContain('95%');
+    expect(failedProvider.rawDetails).toContain('p50 0ms · err 100.0%');
+  } finally {
+    updates.language.mockReturnValue('zh');
+  }
+});
 
 const sentinel = '987654';
 const rawError = 'Connection refused';
@@ -298,6 +387,36 @@ async function networkChecks() {
   return [...rows, ...unconfigured];
 }
 
+it.each(['en', 'zh'] as const)('shows readable network and update errors without machine codes (%s)', async (language) => {
+  updates.language.mockReturnValue(language);
+  probe.key.mockImplementation(({ provider }) => provider === 'deepseek' ? sentinel : undefined);
+  probe.baseUrl.mockReturnValue('https://example.invalid');
+  const machineCode = /\b[A-Z][A-Z0-9]*(_[A-Z0-9]+)+\b/;
+  const scenarios = ['AUTH_FAILED', 'FORBIDDEN', 'RATE_LIMITED', 'API_ERROR', 'UNSUPPORTED_PROVIDER', 'TIMEOUT', 'NETWORK_ERROR', 'UNKNOWN_ERROR'];
+  const check = vi.spyOn(connection, 'handleTestConnection');
+  try {
+    for (const code of scenarios) {
+      const detail = code === 'API_ERROR' ? `${code}: Internal Server Error` : code;
+      check.mockResolvedValueOnce({ success: false, latencyMs: 0, error: { code, message: detail, suggestion: code } });
+      const items = await checkProviderConnectivity();
+      const item = items.find(row => row.name === PROVIDER_REGISTRY.deepseek.displayName)!;
+      const visible = [item.name, item.message, item.details, item.suggestion, formatDoctorMessage(item)].join('\n');
+      expect(visible).not.toContain(code);
+      expect(visible).not.toMatch(machineCode);
+      if (code === 'API_ERROR') expect(visible).toContain('Internal Server Error');
+      expect(item.rawDetails).toContain(code);
+    }
+    const code = 'NEO_UPDATE_ENDPOINT_BLOCKED';
+    updates.checkForUpdates.mockRejectedValueOnce(new Error(code));
+    const item = await checkAppVersion();
+    expect([item.name, item.message, item.details, item.suggestion, formatDoctorMessage(item)].join('\n')).not.toMatch(machineCode);
+    expect(item.rawDetails).toBe(code);
+  } finally {
+    check.mockRestore();
+    updates.language.mockReturnValue('zh');
+  }
+});
+
 const reasons: Record<QuickModelFailureReason, number | undefined> = {
   not_configured: undefined, limiter_unavailable: undefined, rate_limited: 429,
   server_error: 503, http_error: 400, auth_failed: 401, invalid_response: 200,
@@ -357,7 +476,7 @@ it('renders every Chinese doctor field without ordinary English words', async ()
   const copy = doctorCopy();
   for (const group of Object.values(copy)) {
     for (const leaf of Object.values(group)) {
-      const text = typeof leaf === 'function' ? leaf(leaf === copy.quickModel.callFailed ? 'not_configured' : sentinel, sentinel, sentinel) : leaf;
+      const text = typeof leaf === 'function' ? leaf(leaf === copy.quickModel.callFailed ? 'not_configured' : sentinel, sentinel, sentinel, sentinel) : leaf;
       items.push({ category: 'mcp', status: 'warn', name: text, message: text, suggestion: text });
     }
   }
@@ -397,26 +516,28 @@ it('renders every Chinese doctor field without ordinary English words', async ()
       const button = row.querySelector('button')!;
       if ((item.suggestion || item.details) && item.status !== 'fail') fireEvent.click(button);
       const [name, message] = Array.from(button.children[1].children, el => el.textContent ?? '');
-      // Separate OS sandbox stable-ID ticket: GeneralSettings still matches the name and 'disabled'.
-      const sandbox = category === 'environment' && item.name === OS_SANDBOX_DOCTOR_ITEM_NAME;
+      if (item.name === OS_SANDBOX_DOCTOR_ITEM_NAME) expect(name).toBe('命令隔离');
       const label = localizeDoctorItemName(item, 'zh');
       const identifier = (category === 'network' && Object.values(PROVIDER_REGISTRY).some(p => p.displayName === item.name))
         || (category === 'mcp' && ['memory-kv', 'git'].includes(item.name))
         || (category === 'provider_health' && system.healthMap().has(item.name));
-      if (!sandbox) checkField(name, label, identifier ? label : undefined);
+      checkField(name, label, identifier ? label : undefined);
       const mismatch = item.probeHttpStatus
         ? zh.settings.providerDoctor.probeAuthMismatch.replace('{status}', String(item.probeHttpStatus))
         : undefined;
-      if (!sandbox) checkField(message, mismatch ?? item.message);
+      checkField(message, mismatch ?? item.message);
       if (item.suggestion) {
         // The UI prefix is separate from the host field, including for English-only suggestions.
         const suggestion = row.children[1].querySelector('div')!.textContent ?? '';
         const prefix = zh.settings.providerDoctor.suggestionPrefix;
         expect(suggestion.startsWith(prefix)).toBe(true);
-        if (!sandbox) checkField(suggestion.slice(prefix.length), item.suggestion);
+        checkField(suggestion.slice(prefix.length), item.suggestion);
       }
-      // Only raw details bypass the language check. Preserve them byte for byte.
-      if (item.details) expect(row.querySelector('pre')?.textContent).toBe(mismatch ?? item.details);
+      if (item.details) {
+        const expectedDetails = item === other.hooks.at(-1) ? '~/.claude/settings.json' : item.details;
+        expect(row.querySelector('pre')?.textContent).toBe(mismatch ?? expectedDetails);
+      }
+      if (item.rawDetails && item.rawDetails !== item.details) expect(row.textContent).not.toContain(item.rawDetails);
     });
     return rows;
   }
@@ -442,6 +563,7 @@ it('renders every Chinese doctor field without ordinary English words', async ()
   expect(networkItems.filter(item => item.probeHttpStatus).map(item => item.probeHttpStatus)).toEqual([401, 403]);
   checkRows('provider_health', quickItems);
   const rows = checkRows('mcp', items);
+  for (const row of rows) expect(row.textContent).not.toContain('懒加载');
   expect(rows[0].textContent).toContain('memory-kv已连接 · 5 工具 · 1 资源');
   expect(rows[1].querySelector('pre')?.textContent).toBe(rawError);
   expect(formatDoctorMessage(items[1])).toContain(rawError);
@@ -451,4 +573,5 @@ it('renders every Chinese doctor field without ordinary English words', async ()
   expect(failed.children[1].textContent).toBe('git连接错误');
   expect(rows[1].textContent).not.toContain(rawError);
   expect(rows[2].textContent).toContain('MCP 服务器尚未配置任何 MCP 服务器');
+  expect(rows[3].textContent).toContain('git需要时自动连接');
 }, 20000);

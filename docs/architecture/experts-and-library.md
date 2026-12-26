@@ -20,9 +20,9 @@
 
 会话 pin 存在 `session_context_pins`，一会话一行并保存条目 ID 列表。`contextAssembly/libraryPins.ts` 只把标题、种类、路径、摘要与标签注入 prompt；正文须按需用读取工具取得。pin 的时间和 ID 列表组成动态 prompt cache key 的指纹，pin 变更会重建缓存。
 
-产物和资产抽屉由 `WorkspacePreviewPanel` 承载，交付卡 `DeliverableCardList` 提供归档入口。库内写入和按路径去重共享 `normalizePathOrUri()`：URI 保持原样，文件路径展开 `~` 后转为绝对路径，保证读写口径一致。归档成功后，交付卡在有工作目录和摘要时异步写入一条项目记忆；写入失败不打断归档。
+项目产物列表由 `ProjectArtifactsList` 承载，交付卡 `DeliverableCardList` 提供归档入口。库内写入和按路径去重共享 `normalizePathOrUri()`：URI 保持原样，文件路径展开 `~` 后转为绝对路径，保证读写口径一致。归档成功后，交付卡在有工作目录和摘要时异步写入一条项目记忆；写入失败不打断归档。
 
-锚点：`src/host/services/core/repositories/LibraryRepository.ts`、`src/host/services/library/libraryService.ts`、`src/host/agent/runtime/contextAssembly/libraryPins.ts`、`src/renderer/components/WorkspacePreviewPanel.tsx`、`src/renderer/components/features/chat/MessageBubble/DeliverableCardList.tsx`、`src/shared/ipc/domains.ts`。
+锚点：`src/host/services/core/repositories/LibraryRepository.ts`、`src/host/services/library/libraryService.ts`、`src/host/agent/runtime/contextAssembly/libraryPins.ts`、`src/renderer/components/features/projectSpace/ProjectArtifactsList.tsx`、`src/renderer/components/features/chat/MessageBubble/DeliverableCardList.tsx`、`src/shared/ipc/domains.ts`。
 
 ## 自动化以角色身份运行
 

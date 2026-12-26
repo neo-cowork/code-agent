@@ -105,7 +105,7 @@ ADR-009 明确两个 coordinator 分家不合并，服务完全不同的入口�
 
 ## 测试证据
 
-- `tests/unit/agent/parallelAgentCoordinatorCheckpoint.test.ts` — 13 用例覆盖
+- 历史验收覆盖以下检查点场景。当前持久化恢复用例见 `tests/unit/agent/parallelAgentCoordinator.test.ts`。
   persist / restore / 版本与损坏处理 / 恢复后 executeParallel 短路 /
   成功清理 + 失败保留
 - `tests/unit/agent/parallelAgentCoordinator.test.ts` — 19 用例的既有行为回归，
