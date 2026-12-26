@@ -139,7 +139,9 @@ async function approveParkedPermissions(env: AttemptEnv): Promise<void> {
       body: JSON.stringify([requestId, 'allow', sessionId]),
       signal: AbortSignal.timeout(10_000),
     }).catch(() => undefined);
-    if (!res?.ok) continue;
+    // 端点对可重试的投递失败也回 HTTP 200 + success:false：只有 success===true 才算放行过，否则下轮再试
+    const body = await res?.json().catch(() => null) as { success?: unknown } | null | undefined;
+    if (!res?.ok || body?.success !== true) continue;
     approved.push(requestId);
     env.note(`定时执行停车等审，代点允许（执行 ${String(execution.id)} 请求 ${requestId.slice(0, 8)}… 会话 ${sessionId.slice(-8)}）`);
   }

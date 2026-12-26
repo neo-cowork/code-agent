@@ -22,6 +22,12 @@ interface Options {
   extraFresh?: boolean;
   /** 创建成功后表单没收起，步骤中途失败。 */
   hideFails?: boolean;
+  /** 本页先收到另一任务的 triggerJob 成功响应，再收到本轮的。 */
+  foreignTriggerFirst?: boolean;
+  /** 放行成功后，快照里 perm-cur 还要再等这么多次 readDb 才落盘为已处理。 */
+  lagPolls?: number;
+  /** 第一次放行 perm-cur 时端点回 HTTP 200 + success:false（可重试的投递失败）。 */
+  firstAllowFails?: boolean;
 }
 interface Call { path: string; body: unknown }
 
@@ -47,6 +53,13 @@ function world(opts: Options) {
   ];
   const calls: Call[] = [];
   let snapshots = 0;
+  let lag = 0;
+  let failedOnce = false;
+  const settleCur = () => {
+    const row = approvals.find((a) => a.id === 'perm-cur');
+    if (row) row.status = 'resolved';
+    execs.find((e) => e.id === 'run-cur')!.status = 'completed';
+  };
   const listeners = new Set<(res: unknown) => void>();
   const emit = (action: string, body: unknown) => {
     const res = {
@@ -79,7 +92,8 @@ function world(opts: Options) {
         execs.push({ id: 'run-dup', job_id: 'job-new', session_id: 'sess-dup', status: 'running', started_at: T0 + 2_100 });
         approvals.push(approval('perm-dup', 'sess-dup'));
       }
-      if (opts.triggerResponds) emit('triggerJob', { success: true, data: { id: 'run-cur', jobId: 'job-new', status: 'running' } });
+      if (opts.foreignTriggerFirst) emit('triggerJob', { success: true, data: { id: 'run-twin', jobId: 'job-twin', status: 'running' } });
+      if (opts.triggerResponds || opts.foreignTriggerFirst) emit('triggerJob', { success: true, data: { id: 'run-cur', jobId: 'job-new', status: 'running' } });
     }
   };
   const locator = (path: string[]): unknown => new Proxy({}, {
@@ -111,11 +125,18 @@ function world(opts: Options) {
     const raw = JSON.parse(String(init?.body ?? 'null')) as unknown;
     calls.push({ path, body: raw });
     if (path === '/api/agent/permission-response') {
-      const [requestId] = raw as [string];
-      const row = approvals.find((a) => a.id === requestId);
-      if (row) row.status = 'resolved';
-      if (requestId === 'perm-cur') execs.find((e) => e.id === 'run-cur')!.status = 'completed';
-      return new Response('{}', { status: 200 });
+      const [requestId, , sessionId] = raw as [string, string, string];
+      if (requestId === 'perm-cur' && opts.firstAllowFails && !failedOnce) {
+        failedOnce = true;
+        return Response.json({ success: false, error: { code: 'storage_unavailable', message: 'WAKE_OWNER_RETRY' } });
+      }
+      if (requestId === 'perm-cur' && opts.lagPolls) lag = opts.lagPolls;
+      else if (requestId === 'perm-cur') settleCur();
+      else {
+        const row = approvals.find((a) => a.id === requestId);
+        if (row) row.status = 'resolved';
+      }
+      return Response.json({ success: true, data: { requestId, sessionId, source: 'task-manager' } });
     }
     const payload = (raw as { payload?: { jobId?: string } }).payload;
     if (path === '/api/domain/cron/listJobs') return Response.json({ success: true, data: jobs });
@@ -130,13 +151,16 @@ function world(opts: Options) {
   const env = {
     page, sessionIds: [], startedAtMs: T0, sseFile: 'sse.txt', note, scratch: {},
     server: { port: PORT, token: 'test-token' } as ServerInfo,
-    readDb: vi.fn(async () => ({
+    readDb: vi.fn(async () => {
+      if (lag > 0 && --lag === 0) settleCur();
+      return {
       file: `db-${++snapshots}.json`,
       data: structuredClone({
         sessions: [], messages: [], toolEvents: [], permissionDecisions: [],
         pendingApprovals: approvals, cronJobs: jobs, cronExecutions: execs,
       }) as DbSnapshot,
-    })),
+      };
+    }),
   } as unknown as AttemptEnv;
   const writes = () => calls.map((c) => `${c.path} ${JSON.stringify(c.body)}`);
   const trace = (name: string) => {
@@ -206,6 +230,42 @@ describe('F15 only approves and cleans up IDs proven to belong to this attempt',
       '/api/agent/permission-response ["perm-cur","allow","sess-cur"]',
       '/api/domain/cron/deleteJob {"payload":{"jobId":"job-new"}}',
     ]);
+  });
+
+  it('ignores a triggerJob response for another job that arrives first', async () => {
+    const { env, calls, writes, trace } = start({ foreignTriggerFirst: true });
+    await step(env, 1);
+    await step(env, 2);
+    await step(env, 3);
+    await cleanup(env);
+    trace('foreign triggerJob response (run-twin/job-twin) before own');
+    expect(env.scratch.executionId).toBe('run-cur');
+    expect(permissionCalls(calls, 'perm-twin')).toBe(0);
+    expect(writes()).toEqual([
+      '/api/agent/permission-response ["perm-cur","allow","sess-cur"]',
+      '/api/domain/cron/deleteJob {"payload":{"jobId":"job-new"}}',
+    ]);
+  });
+
+  it('does not re-send an allowed request that is still shown as waiting in a later snapshot', async () => {
+    const { env, calls, trace } = start({ lagPolls: 3 });
+    await step(env, 1);
+    await step(env, 2);
+    await step(env, 3);
+    trace('perm-cur still waiting in the snapshot after a successful allow');
+    expect(permissionCalls(calls, 'perm-cur')).toBe(1);
+    expect(calls.filter((c) => c.path === '/api/agent/permission-response')).toHaveLength(1);
+  });
+
+  it('retries when the endpoint answers HTTP 200 with success:false', async () => {
+    const { env, calls, trace } = start({ firstAllowFails: true });
+    await step(env, 1);
+    await step(env, 2);
+    await step(env, 3);
+    trace('first allow rejected with success:false, retried on next poll');
+    expect(permissionCalls(calls, 'perm-cur')).toBe(2);
+    expect(calls.filter((c) => c.path === '/api/agent/permission-response')).toHaveLength(2);
+    expect(env.scratch.approvedRequestIds).toEqual(['perm-cur']);
   });
 
   it('refuses to approve when the run of this attempt cannot be proven', async () => {
