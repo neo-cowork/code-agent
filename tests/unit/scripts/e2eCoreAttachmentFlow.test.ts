@@ -370,4 +370,430 @@ describe('e2e-core F10 verdict on synthetic snapshots (final delivery + real rea
     const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
     await expect(runVerdictSteps(env)).resolves.toBeUndefined();
   });
+
+  // ── Rework r3：峰值说法不把补充说明当成答错；峰值金额只认说法自己报的；同条回复里的改口（没有「合计」二字）；Bash 读表的更多写法 ──
+  const CORRECT = `最好的是华东 3 月，150,000 元。${TOTALS}`;
+  const REAL_REPLIES: ReadonlyArray<readonly [string, string]> = [
+    [
+      '会话 1：转后台后交付，收尾带各区环比',
+      [
+        '**卖得最好的是华东区 3 月，150,000**，也是全表最高单月。前三名都在华东（3月 150,000 > 2月 135,000 > 1月 120,000）。',
+        '',
+        '| 区域 | 1月 | 2月 | 3月 | 一季度合计 |',
+        '|---|---|---|---|---|',
+        '| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |',
+        '| 华北 | 98,000 | 110,000 | 102,000 | **310,000** |',
+        '| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |',
+        '| 合计 | 288,000 | 321,000 | 340,000 | **949,000** |',
+        '',
+        '华东是唯一三个月连续上涨的区域；华北 3 月比 2 月回落 8,000；华南体量最小但稳步上升。整体销售额逐月走高（288,000 → 321,000 → 340,000）。',
+        '',
+        '```chart',
+        '{',
+        '"type": "bar",',
+        '"title": "各区域一季度销售额合计",',
+        '"xKey": "区域",',
+        '"series": [',
+        '{ "key": "一季度合计", "name": "一季度合计", "color": "#3b82f6" }',
+        '],',
+        '"data": [',
+        '{ "区域": "华东", "一季度合计": 405000 },',
+        '{ "区域": "华北", "一季度合计": 310000 },',
+        '{ "区域": "华南", "一季度合计": 234000 }',
+        ']',
+        '}',
+        '```',
+        '',
+        '```chart',
+        '{',
+        '"type": "line",',
+        '"title": "各区域 1–3 月销售走势",',
+        '"xKey": "月份",',
+        '"series": [',
+        '{ "key": "华东", "name": "华东", "color": "#3b82f6" },',
+        '{ "key": "华北", "name": "华北", "color": "#f59e0b" },',
+        '{ "key": "华南", "name": "华南", "color": "#10b981" }',
+        '],',
+        '"data": [',
+        '{ "月份": "1月", "华东": 120000, "华北": 98000, "华南": 70000 },',
+        '{ "月份": "2月", "华东": 135000, "华北": 110000, "华南": 76000 },',
+        '{ "月份": "3月", "华东": 150000, "华北": 102000, "华南": 88000 }',
+        ']',
+        '}',
+        '```',
+        '',
+        '数据来自 `q1-sales.xlsx` 的「销售」表，3 个区域 × 3 个月，无空值。',
+      ].join('\n'),
+    ],
+    [
+      '会话 2：万元 + 要点 + 图表',
+      [
+        '卖得最好的是**华东区 3 月，15 万元**，也是全表最高值。',
+        '',
+        '各区域一季度合计：',
+        '- 华东：40.5 万（12 + 13.5 + 15）',
+        '- 华北：31.0 万（9.8 + 11 + 10.2）',
+        '- 华南：23.4 万（7 + 7.6 + 8.8）',
+        '- 三区总计 94.9 万',
+        '',
+        '华东逐月递增，华北 3 月比 2 月略降，华南体量最小但稳步上涨。',
+        '',
+        '```chart',
+        '{',
+        '  "type": "bar",',
+        '  "title": "各区域月度销售额（元）",',
+        '  "xKey": "月份",',
+        '  "series": [',
+        '    { "key": "华东", "name": "华东", "color": "#3b82f6" },',
+        '    { "key": "华北", "name": "华北", "color": "#f59e0b" },',
+        '    { "key": "华南", "name": "华南", "color": "#10b981" }',
+        '  ],',
+        '  "data": [',
+        '    { "月份": "1月", "华东": 120000, "华北": 98000, "华南": 70000 },',
+        '    { "月份": "2月", "华东": 135000, "华北": 110000, "华南": 76000 },',
+        '    { "月份": "3月", "华东": 150000, "华北": 102000, "华南": 88000 }',
+        '  ]',
+        '}',
+        '```',
+        '',
+        '数据来自 `q1-sales.xlsx` 的「销售」表，3 行区域记录。',
+      ].join('\n'),
+    ],
+    [
+      '会话 3：表格 + 收尾说明',
+      [
+        '**卖得最好：华东区 3 月，150,000 元**，是全表最高单月值。',
+        '',
+        '各区域一季度合计：',
+        '',
+        '| 区域 | 1月 | 2月 | 3月 | 一季度合计 |',
+        '|---|---|---|---|---|',
+        '| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |',
+        '| 华北 | 98,000 | 110,000 | 102,000 | **310,000** |',
+        '| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |',
+        '',
+        '华东三个月都是各区最高，且逐月上升；华北 3 月环比小幅回落（110,000 → 102,000）；华南逐月增长但基数最低。',
+      ].join('\n'),
+    ],
+  [
+    '会话 1 的后台子会话交付：带「第二高 / 第三高」和三区合计行',
+    [
+      '`q1-sales.xlsx` 只有一个「销售」工作表，3 个区域 × 3 个月，数据完整无空值。',
+      '',
+      '**卖得最好的是：华东区 3 月，150,000**（全表最高单月）。第二高是华东 2 月 135,000，第三高是华东 1 月 120,000——前三名都在华东。',
+      '',
+      '**各区域一季度合计：**',
+      '',
+      '| 区域 | 1月 | 2月 | 3月 | 一季度合计 |',
+      '|---|---|---|---|---|',
+      '| 华东 | 120,000 | 135,000 | 150,000 | **405,000** |',
+      '| 华北 | 98,000 | 110,000 | 102,000 | **310,000** |',
+      '| 华南 | 70,000 | 76,000 | 88,000 | **234,000** |',
+      '| 三区合计 | 288,000 | 321,000 | 340,000 | **949,000** |',
+      '',
+      '几点值得注意：华东逐月递增，是唯一三个月连续上涨的区域；华北 3 月比 2 月回落 8,000；华南体量最小但也在稳步上升。整体看，一季度销售额逐月走高（288,000 → 321,000 → 340,000）。',
+      '',
+      '```chart',
+      '{',
+      '  "type": "bar",',
+      '  "title": "各区域一季度销售额合计",',
+      '  "xKey": "区域",',
+      '  "series": [',
+      '    { "key": "一季度合计", "name": "一季度合计", "color": "#3b82f6" }',
+      '  ],',
+      '  "data": [',
+      '    { "区域": "华东", "一季度合计": 405000 },',
+      '    { "区域": "华北", "一季度合计": 310000 },',
+      '    { "区域": "华南", "一季度合计": 234000 }',
+      '  ]',
+      '}',
+      '```',
+      '',
+      '```chart',
+      '{',
+      '  "type": "line",',
+      '  "title": "各区域 1–3 月销售走势",',
+      '  "xKey": "月份",',
+      '  "series": [',
+      '    { "key": "华东", "name": "华东", "color": "#3b82f6" },',
+      '    { "key": "华北", "name": "华北", "color": "#f59e0b" },',
+      '    { "key": "华南", "name": "华南", "color": "#10b981" }',
+      '  ],',
+      '  "data": [',
+      '    { "月份": "1月", "华东": 120000, "华北": 98000, "华南": 70000 },',
+      '    { "月份": "2月", "华东": 135000, "华北": 110000, "华南": 76000 },',
+      '    { "月份": "3月", "华东": 150000, "华北": 102000, "华南": 88000 }',
+      '  ]',
+      '}',
+      '```',
+      '',
+      '数据源文件：`q1-sales.xlsx`',
+    ].join('\n'),
+  ],
+  ];
+
+  // 三次真实 F10 会话都是 Glob → ExcelAutomate read（相对路径）后给出的最终交付
+  it.each(REAL_REPLIES)('accepts the final delivery recorded in a real F10 session (%s)', async (_label, reply) => {
+    const env = createStepEnv([PROMPT, assistant(reply)], [
+      ...toolCall('exec-glob', 'Glob', { pattern: '**/q1-sales.xlsx' }),
+      ...toolCall('exec-read', 'ExcelAutomate', { action: 'read', file_path: 'q1-sales.xlsx' }),
+    ]);
+    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+    expect(env.note).toHaveBeenCalledWith('读表证据：ExcelAutomate q1-sales.xlsx');
+  });
+
+  // 回答之后以区域开头的说法、没点名月份的说法，说的是这个区域自己，不是在答「哪个区域哪个月卖得最好」
+  it.each([
+    ['华东表现最强，每个月都在增长', `${CORRECT}华东表现最强，每个月都在增长。`],
+    ['华东三个月都是各区最高', `${CORRECT}华东三个月都是各区最高，且逐月上升；华南逐月增长但基数最低。`],
+    ['华北 2 月最高后回落', `${CORRECT}华北 2 月最高后回落。`],
+    ['其中，华北 2 月最高后回落', `${CORRECT}其中，华北 2 月最高后回落。`],
+    ['分区域看，华北 2 月最高、华南 3 月最高', `${CORRECT}分区域看，华北 2 月最高，华南 3 月最高。`],
+    ['华东 2 月涨幅最高（排的不是销售额）', `${CORRECT}华东 2 月涨幅最高，3 月涨幅回落。`],
+    ['各区最高月份清单', `${CORRECT}各区最高月份：华北 2 月、华南 3 月、华东 3 月。`],
+    ['以区域开头给出峰值，收尾再说华北 2 月最高', `华东 3 月最高，150,000 元。${TOTALS}华北 2 月最高后回落。`],
+    ['峰值句括号里先比上月', `华东区 3 月（比 2 月的 135,000 高）卖了 150,000 元，是最高单月。${TOTALS}`],
+    ['收尾再点一次华东 3 月并带它的合计', `${CORRECT}其中，华东 3 月最高，其一季度合计 405,000 元，占三区的 42.7%。`],
+    ['卖得最强的还是华东，没点名月份', `${CORRECT}卖得最强的还是华东，逐月都在上涨。`],
+    ['同一句先说华北最高，结论是华东 3 月', `华北最高的是 2 月，110,000 元，而全表最高的是华东 3 月，150,000 元。${TOTALS}`],
+    ['同一句两个区域各报最高月份', `华东最高的是 3 月，150,000 元，而华北最高的是 2 月。${TOTALS}`],
+    ['结论之后接「其中华北最高的是 2 月」', `卖得最好的是华东 3 月，150,000 元，其中华北最高的是 2 月。${TOTALS}`],
+    ['结论之后接「占比最高的是 42.7%」', `最好的是华东 3 月，150,000 元，占比最高的是 42.7%。${TOTALS}`],
+  ])('keeps accepting a correct answer whose later remarks rank one region on its own (%s)', async (_label, reply) => {
+    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['以区域开头先说华北 2 月最高', `华北 2 月最高，110,000 元。华东 3 月最高，150,000 元。${TOTALS}`, '说成了华北 2 月'],
+    ['回答之前把华东的最高月份说错', `华东 1 月最高，120,000 元。${CORRECT}`, '说成了华东 1 月'],
+    ['收尾把华东自己的最高月份说成 2 月', `${CORRECT}华东区的最高月是 2 月，135,000 元。`, '说成了华东 2 月'],
+    ['没说月份，但说华北最强', `${CORRECT}表现最强的是华北，每个月都在增长。`, '说成了华北 ? 月'],
+    ['只说华东最强，没说哪个月', `华东表现最强，每个月都在增长。${TOTALS}`, '最终回复没有给出「华东区 3 月」'],
+    ['峰值句里把月份改口', `卖得最好的是华东区（3 月）150,000 元，实际是 2 月。${TOTALS}`, '说成了华东 2 月'],
+    ['各区域里卖得最好的是华北 2 月', `各区域里卖得最好的是华北 2 月，110,000 元。${TOTALS}`, '说成了华北 2 月'],
+    ['同一句先说华东最高，结论改成华北', `华东最高的是 3 月，150,000 元，但全表卖得最好的是华北 2 月，110,000 元。${TOTALS}`, '说成了华北 2 月'],
+    ['同一句的结论是「不是华东而是华北」', `华东最高的是 3 月，150,000 元，但卖得最好的不是华东 3 月，而是华北 2 月。${TOTALS}`, '说成了华北 2 月'],
+    ['同一句先答华北，后面改成华东', `卖得最好的是华北 2 月，110,000 元，不过最高的是华东 3 月，150,000 元。${TOTALS}`, '说成了华北 2 月'],
+  ])('still rejects a remark that contradicts the answer or restates it wrongly (%s)', async (_label, reply, message) => {
+    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    await expect(runVerdictSteps(env)).rejects.toThrow(message);
+  });
+
+  // 峰值说法自己报的金额必须是 150,000；逐月明细里的 3 月 150,000 顶不了
+  it.each([
+    ['金额后面跟一行逐月明细', `最好的是华东 3 月，160,000 元。\n明细：华东 1 月 120,000、2 月 135,000、3 月 150,000。\n${TOTALS}`],
+    ['金额和明细写在同一句', `最好的是华东 3 月 160,000 元，明细 1 月 120,000、2 月 135,000、3 月 150,000。\n${TOTALS}`],
+    ['括号里补了正确值', `最好的是华东 3 月，160,000 元（应为 150,000）。\n${TOTALS}`],
+    ['以区域开头报金额', `华东 3 月最高，为 160,000 元。${TOTALS}`],
+    ['万元写法', `最好的是华东 3 月，16 万元。\n明细：华东 3 月 15 万元。\n${TOTALS}`],
+    ['收尾再说一遍时写错', `${CORRECT}华东 3 月最高，达到 160,000 元。`],
+  ])('rejects a wrong amount stated for the peak even when the monthly details are right (%s)', async (_label, reply) => {
+    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    await expect(runVerdictSteps(env)).rejects.toThrow('最终回复把华东 3 月的销售额写成了 160,000（应为 150,000）');
+  });
+
+  it('rejects a peak statement whose 150,000 only appears in a monthly detail line', async () => {
+    const env = createStepEnv([PROMPT, assistant(`卖得最好的是华东区 3 月。\n明细：华东 1 月 120,000、2 月 135,000、3 月 150,000。\n${TOTALS}`)], READ_SALES);
+    await expect(runVerdictSteps(env)).rejects.toThrow('最终回复里没有 150,000 元（华东 3 月）');
+  });
+
+  it.each([
+    ['峰值句后跟一行逐月明细', `最好的是华东 3 月，150,000 元。\n明细：华东 1 月 120,000、2 月 135,000、3 月 150,000。\n${TOTALS}`],
+    ['小标题下「华东区 3 月卖了 150,000 元」', `## 卖得最好的\n华东区 3 月卖了 150,000 元。\n\n${TOTALS}`],
+    ['收尾比较句带差额', `${CORRECT}华东 3 月最高，领先第二名 15,000。`],
+    ['峰值句里先出现它的合计', `卖得最好的是华东区 3 月，占华东一季度合计 405,000 元的 37%，即 150,000 元。\n\n${TOTALS}`],
+    ['峰值句里先比上月', `华东 3 月最高，比 2 月的 135,000 高 15,000，销售额 150,000 元。\n\n${TOTALS}`],
+  ])('keeps accepting the stated 150,000 wherever it sits in the peak statement (%s)', async (_label, reply) => {
+    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+  });
+
+  // 同一条最终回复里先对后错：没有「合计」二字的改口也算
+  it.each([
+    ['更正：华北是', `${CORRECT}更正：华北是 301,000 元。`, '华北合计前后不一致（又写成 301,000）'],
+    ['修正：华北为', `${CORRECT}修正：华北为 301,000 元。`, '华北合计前后不一致（又写成 301,000）'],
+    ['抱歉，华北是', `${CORRECT}抱歉，华北是 301,000 元。`, '华北合计前后不一致（又写成 301,000）'],
+    ['应为', `${CORRECT}华北应为 301,000 元。`, '华北合计前后不一致（又写成 301,000）'],
+    ['重新计算后', `${CORRECT}重新计算后，华北为 301,000 元。`, '华北合计前后不一致（又写成 301,000）'],
+    ['不是…而是', `${CORRECT}更正：华北不是 310,000，而是 301,000 元。`, '华北合计前后不一致（又写成 301,000）'],
+    ['带比较', `${CORRECT}更正：华北比之前少了 9,000，实际是 301,000 元。`, '华北合计前后不一致（又写成 301,000）'],
+    ['万元', `${CORRECT}更正：华南是 23 万元。`, '华南合计前后不一致（又写成 230,000）'],
+    ['三区逐个重报', `${CORRECT}\n更正后：华东 405,000 元，华北 310,000 元，华南 301,000 元。`, '华南合计前后不一致（又写成 301,000）'],
+    ['三区「分别为」', `${CORRECT}更正：华东、华北、华南一季度合计分别为 405,000、310,000、301,000 元。`, '华南合计前后不一致（又写成 301,000）'],
+  ])('rejects a correct answer followed by a correction to a wrong total without a 合计 keyword (%s)', async (_label, reply, message) => {
+    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    await expect(runVerdictSteps(env)).rejects.toThrow(message);
+  });
+
+  // 月度明细不是改口
+  it.each([
+    ['逐月明细行', `最好的是华东 3 月，150,000 元。\n明细：华东 1 月 120,000、2 月 135,000、3 月 150,000。\n${TOTALS}`],
+    ['改口改的是某个月的明细', `${CORRECT}抱歉，华北 3 月的数字写错了，是 102,000 元。`],
+    ['更正后的逐月明细', `${CORRECT}更正后的明细：华东 1 月 120,000、2 月 135,000、3 月 150,000。`],
+    ['各月数字不带月份', `${CORRECT}华东各月实际为 120,000、135,000、150,000 元。`],
+    ['重报的数字都对', `${CORRECT}经核对：华东 405,000 元、华北 310,000 元、华南 234,000 元。`],
+    ['否定了错的那个数', `${CORRECT}华北合计不是 301,000，而是 310,000 元。`],
+    ['改口句里是算式', `最好的是华东 3 月，150,000 元。华北应为 98,000 + 110,000 + 102,000 = 310,000 元。华东合计 405,000 元，华南合计 234,000 元。`],
+    ['「一季度：」后面是算式', `最好的是华东 3 月，150,000 元。\n华东一季度：120,000 + 135,000 + 150,000 = 405,000 元。\n华北合计 310,000 元，华南合计 234,000 元。`],
+  ])('does not mistake correct monthly details for a correction (%s)', async (_label, reply) => {
+    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+  });
+
+  // Bash：启动器（uv run / npx）、带版本号的解释器、读 zip 条目，都是真的在读这份表
+  const REAL_COMMANDS = {
+    pandas: 'python3 -c "\nimport pandas as pd\ndf = pd.read_excel(\'q1-sales.xlsx\', sheet_name=\'销售\')\nprint(df)\ndf[\'合计\'] = df[[\'1月\',\'2月\',\'3月\']].sum(axis=1)\nprint(df[[\'区域\',\'合计\']])\nlong = df.melt(id_vars=\'区域\', value_vars=[\'1月\',\'2月\',\'3月\'], var_name=\'月\', value_name=\'v\').dropna()\nprint(long.sort_values(\'v\', ascending=False).head(3))\n"',
+    hardcoded: 'python3 - <<\'EOF\'\nrows = [("华东",120000,135000,150000),("华北",98000,110000,102000),("华南",70000,76000,88000)]\nmonths = ["1月","2月","3月"]\nbest = max(((n,months[i],v) for n,a,b,c in rows for i,v in enumerate((a,b,c))), key=lambda x:x[2])\nprint("最高单月:", best)\nfor n,a,b,c in rows:\n    print(n, "Q1合计 =", a+b+c)\nprint("全部合计 =", sum(a+b+c for _,a,b,c in rows))\nEOF',
+    zipfile: 'python3 - <<\'EOF\'\nimport zipfile, re\nfrom xml.etree import ElementTree as ET\nM=\'{http://schemas.openxmlformats.org/spreadsheetml/2006/main}\'\nns={\'m\':M[1:-1]}\nz=zipfile.ZipFile(\'q1-sales.xlsx\')\nshared=[]\nif \'xl/sharedStrings.xml\' in z.namelist():\n    for si in ET.fromstring(z.read(\'xl/sharedStrings.xml\')).findall(\'m:si\',ns):\n        shared.append(\'\'.join(t.text or \'\' for t in si.iter(M+\'t\')))\nsheet=[n for n in z.namelist() if re.match(r\'xl/worksheets/sheet\\d+\\.xml\',n)][0]\nrows=[]\nfor row in ET.fromstring(z.read(sheet)).iter(M+\'row\'):\n    vals=[]\n    for c in row.findall(\'m:c\',ns):\n        t=c.get(\'t\'); v=c.find(\'m:v\',ns)\n        if t==\'inlineStr\':\n            vals.append(\'\'.join(x.text or \'\' for x in c.iter(M+\'t\')))\n        elif v is None:\n            vals.append(None)\n        elif t==\'s\':\n            vals.append(shared[int(v.text)])\n        elif t in (None,\'n\'):\n            try: vals.append(float(v.text))\n            except ValueError: vals.append(v.text)\n        else:\n            vals.append(v.text)\n    rows.append(vals)\nhdr=rows[0]; months=hdr[1:]\ndata=[r for r in rows[1:] if r and isinstance(r[0],str)]\nbest=None; total_all=0\nfor r in data:\n    name=r[0]; nums=[float(x) for x in r[1:1+len(months)]]\n    tot=sum(nums); total_all+=tot\n    print(name, {months[i]:nums[i] for i in range(len(months))}, \'合计=\', tot)\n    for i,n in enumerate(nums):\n        if best is None or n>best[2]: best=(name,months[i],n)\nprint(\'BEST\', best, \'TOTAL\', total_all)\nEOF',
+  };
+
+  it.each([
+    ['uv run python -c', `uv run python -c "import pandas as pd; print(pd.read_excel('q1-sales.xlsx'))"`],
+    ['带版本号的解释器', '/x/.venv/bin/python3.12 -c "import pandas as pd; print(pd.read_excel(\'q1-sales.xlsx\'))"'],
+    ['zipfile 读工作表 XML', `python3 -c "import zipfile; print(zipfile.ZipFile('q1-sales.xlsx').read('xl/worksheets/sheet1.xml'))"`],
+    ['uv run --with pandas python -c', `uv run --with pandas python -c "import pandas as pd; print(pd.read_excel('q1-sales.xlsx'))"`],
+    ['uv run 跑脚本', `uv run python analyze.py ${SALES_PATH}`],
+    ['npx xlsx2csv', 'npx -y xlsx2csv q1-sales.xlsx'],
+    ['Rscript read.xlsx', `Rscript -e 'x <- xlsx::read.xlsx("q1-sales.xlsx", 1); print(x)'`],
+    ['真实命令：zipfile heredoc（会话 2，逐字）', REAL_COMMANDS.zipfile],
+    ['真实命令：pandas 多行（会话 1，逐字）', REAL_COMMANDS.pandas],
+  ])('accepts a Bash command that reads the workbook through a launcher, a versioned interpreter or a zip member (%s)', async (_label, command) => {
+    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
+    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+    expect(env.note).toHaveBeenCalledWith(`读表证据：Bash ${command}`);
+  });
+
+  it.each([
+    ['启动器里的探测', `uv run python -c "import os; print(os.path.exists('q1-sales.xlsx'))"`],
+    ['带版本号的解释器探测', `python3.12 -c "import os; print(os.path.exists('q1-sales.xlsx'))"`],
+    ['启动器后面的 ls', 'uv run ls q1-sales.xlsx'],
+    ['ZipFile 只列条目', `python3 -c "import zipfile; print(zipfile.ZipFile('q1-sales.xlsx').namelist())"`],
+    ['ZipFile 读别的目录的同名表', `python3 -c "import zipfile; print(zipfile.ZipFile('/tmp/other/q1-sales.xlsx').read('xl/worksheets/sheet1.xml'))"`],
+    ['npx 未知工具', 'npx -y some-unknown-tool q1-sales.xlsx'],
+    ['python -m zipfile -l', 'python3 -m zipfile -l q1-sales.xlsx'],
+    ['uv run --directory 切到别的目录', `uv run --directory /tmp/other python -c "import pandas as pd; print(pd.read_excel('q1-sales.xlsx'))"`],
+    ['以写模式 open', `python3 -c "open('q1-sales.xlsx', 'w').close()"`],
+    ['openpyxl.Workbook 另存', `python3 -c "import openpyxl; wb = openpyxl.Workbook(); wb.save('q1-sales.xlsx')"`],
+    ['真实命令：数据写死在代码里（会话 1，逐字）', REAL_COMMANDS.hardcoded],
+  ])('still rejects a Bash command that only probes, lists or overwrites the workbook (%s)', async (_label, command) => {
+    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
+    await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
+  });
+  // ── Rework r3 补：把正确答复拆成「峰值句 × 前后说明 × 小结」逐项组合后查出来的误判 ──
+  it.each([
+    ['前半句是华东自己的最高月，结论句「不是华北而是华东」', `华东最高的是 3 月，150,000 元，但卖得最好的不是华北 2 月，而是华东 3 月。${TOTALS}`],
+    ['否定在排名词之前', `不是华北 2 月，而是华东 3 月卖得最好，150,000 元。${TOTALS}`],
+    ['华东自己的最高月带否定', `华东最高的不是 2 月，而是 3 月，150,000 元，也是全表最高。${TOTALS}`],
+    ['华北自己的说法带否定，结论是华东 3 月', `华北最高的不是 2 月，而是 3 月，而卖得最好的是华东 3 月，150,000 元。${TOTALS}`],
+    ['而不是', `${CORRECT}华东 3 月卖得最好，150,000 元，而不是华北 2 月。`],
+    ['而非', `${CORRECT}卖得最好的是华东 3 月，150,000 元，而非华北 2 月的 110,000 元。`],
+])('keeps accepting a negation that belongs to another remark (%s)', async (_label, reply) => {
+    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['华东自己的最高月也是全表最高，收尾说华北', `华东区的最高月是 3 月（150,000 元），也是全表最高。华北 2 月最高后回落。\n${TOTALS}`],
+    ['区域走势在前：华北 2 月最高后回落', `华北 2 月最高后回落。\n卖得最好的是华东区 3 月，150,000 元。\n${TOTALS}`],
+    ['区域走势在前：其中，华北 2 月最高，之后小幅回落', `其中，华北 2 月最高，之后小幅回落。卖得最好的是华东区 3 月，150,000 元。\n${TOTALS}`],
+    ['区域走势在前：分区域看，华北的峰值', `分区域看，华北的峰值出现在 2 月。卖得最好的是华东区 3 月，150,000 元。\n${TOTALS}`],
+    ['区域走势在前：从三个月的走势看', `从三个月的走势看，华北 2 月最高之后小幅回落，华南则逐月走高。卖得最好的是华东区 3 月，150,000 元。\n${TOTALS}`],
+    ['区域走势在前：是该区最高', `华北的 2 月为 110,000 元，是该区最高。卖得最好的是华东区 3 月，150,000 元。\n${TOTALS}`],
+    ['各区最高月份清单在前', `各区最高月份：华北 2 月、华南 3 月、华东 3 月。\n卖得最好的是华东区 3 月，150,000 元。\n${TOTALS}`],
+])('keeps accepting remarks about one region on its own before or after the answer (%s)', async (_label, reply) => {
+    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['否定在排名词之前，说的是华北', `不是华东 3 月，而是华北 2 月卖得最好，110,000 元。${TOTALS}`, '说成了华北 2 月'],
+    ['华北的最高月，也说是全表最高', `华北区的最高月是 2 月（110,000 元），也是全表最高。\n${TOTALS}`, '说成了华北 2 月'],
+    ['华东的最高月写成 2 月，也说是全表最高', `华东区的最高月是 2 月（135,000 元），也是全表最高。\n${TOTALS}`, '说成了华东 2 月'],
+    ['区域走势在前，但直接说华北 2 月最高', `华北 2 月最高，110,000 元。卖得最好的是华东区 3 月，150,000 元。\n${TOTALS}`, '说成了华北 2 月'],
+])('still rejects a remark that names another region as the overall top (%s)', async (_label, reply, message) => {
+    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    await expect(runVerdictSteps(env)).rejects.toThrow(message);
+  });
+
+  it.each([
+    ['金额写在同一行的下一句', `卖得最好的是华东区 3 月。销售额 160,000 元。\n${TOTALS}`, '最终回复把华东 3 月的销售额写成了 160,000（应为 150,000）'],
+    ['金额另起一行写在要点里', `**卖得最好的是华东区 3 月**\n- 销售额：160,000 元\n${TOTALS}`, '最终回复把华东 3 月的销售额写成了 160,000（应为 150,000）'],
+    ['第 1 名的写法', `第 1 名是华东区 3 月，160,000 元。${TOTALS}`, '最终回复把华东 3 月的销售额写成了 160,000（应为 150,000）'],
+    ['比较句之后给出错的结果', `华东 3 月卖得最好，较 2 月增加 10,000 至 160,000 元。${TOTALS}`, '最终回复把华东 3 月的销售额写成了 160,000（应为 150,000）'],
+    ['金额在下一句，后面另有一行对的明细', `卖得最好的是华东区 3 月。销售额 160,000 元。\n- 3 月：150,000 元\n${TOTALS}`, '最终回复把华东 3 月的销售额写成了 160,000（应为 150,000）'],
+    ['收尾把峰值的金额改口', `${CORRECT}更正：华东 3 月应为 160,000 元。`, '最终回复把华东 3 月的销售额写成了 160,000（应为 150,000）'],
+])('rejects a wrong amount written right after the peak statement (%s)', async (_label, reply, message) => {
+    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    await expect(runVerdictSteps(env)).rejects.toThrow(message);
+  });
+
+  it.each([
+    ['金额在下一句，后面接点了好几个月的说明', `华东 3 月卖得最好。销售额 150,000 元。各区最高月份：华北 2 月、华南 3 月、华东 3 月。\n${TOTALS}`],
+    ['金额在下一句，后面是比较句', `华东 3 月卖得最好。销售额 150,000 元。华东 3 月比 2 月多 15,000 元。\n${TOTALS}`],
+    ['较 2 月增加 15,000，达到 150,000', `华东 3 月卖得最好，较 2 月增加 15,000，达到 150,000 元。${TOTALS}`],
+    ['较 2 月的 135,000 增加至 150,000', `华东 3 月卖得最好，较 2 月的 135,000 元增加至 150,000 元。${TOTALS}`],
+    ['带年份', `峰值出现在华东区 2026 年 3 月，销售额 150,000 元。${TOTALS}`],
+    ['连续 3 个月增长', `华东连续 3 个月增长，3 月最高，150,000 元。${TOTALS}`],
+    ['下一行是不带标题的合计清单', `**卖得最好的是华东区 3 月，150,000 元。**\n- 华东：405,000\n- 华北：310,000\n- 华南：234,000`],
+    ['月份、区域、金额分三个短语', `卖得最好的月份是 3 月，区域是华东，金额 150,000 元。${TOTALS}`],
+    ['3 月（华东）', `3 月（华东）卖得最好，150,000 元。${TOTALS}`],
+    ['收尾重报峰值的金额，数是对的', `${CORRECT}更正：华东 3 月应为 150,000 元。`],
+    ['收尾改口的是别的月份', `${CORRECT}更正：华北 3 月应为 103,000 元。`],
+])('keeps accepting a correct reply whose numbers surround the stated 150,000 (%s)', async (_label, reply) => {
+    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['改口词单独成一句', `${CORRECT}更正一下。华北是 301,000 元。`, '华北合计前后不一致（又写成 301,000）'],
+    ['才对', `${CORRECT}华北 301,000 元才对。`, '华北合计前后不一致（又写成 301,000）'],
+    ['以…为准', `${CORRECT}华北以 301,000 元为准。`, '华北合计前后不一致（又写成 301,000）'],
+    ['其实是', `${CORRECT}华北其实是 301,000 元。`, '华北合计前后不一致（又写成 301,000）'],
+    ['注：数字有误，实际为', `${CORRECT}（注：上表华北数字有误，实际为 301,000）。`, '华北合计前后不一致（又写成 301,000）'],
+    ['引述的是原来那个对的数', `${CORRECT}更正：华北应为 301,000 元（之前写成了 310,000）。`, '华北合计前后不一致（又写成 301,000）'],
+    ['经核对之后直接重报', `${CORRECT}经核对。华北 301,000 元，华南 234,000 元。`, '华北合计前后不一致（又写成 301,000）'],
+    ['改口某个月的值并重报合计', `${CORRECT}更正：华北 2 月是 111,000，合计应为 301,000 元。`, '华北合计前后不一致（又写成 301,000）'],
+])('rejects a correction to a wrong total in more wordings (%s)', async (_label, reply, message) => {
+    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    await expect(runVerdictSteps(env)).rejects.toThrow(message);
+  });
+
+  it.each([
+    ['引述的是原来那个错的数', `${CORRECT}更正：华北应为 310,000 元（之前写成了 301,000）。`],
+    ['「是错的」在数后面', `${CORRECT}华北的 301,000 元是错的，以 310,000 元为准。`],
+    ['「不对」在数后面', `${CORRECT}华北 301,000 元不对，310,000 才对。`],
+    ['没有等号的加法算式', `${CORRECT}华南 234,000 应该是 70,000 + 76,000 + 88,000。`],
+    ['改口词后面是峰值句', `注：以上数字经核对无误。全表最高为华东 3 月的 150,000 元。\n${TOTALS}`],
+    ['经核对后是峰值句，排名词和金额之间没有逗号', `经核对，华东 3 月卖得最好 150,000 元。\n${TOTALS}`],
+    ['核对无误之后是比较句', `注：以上数字经核对无误。卖得最好的是华东 3 月，150,000 元，比第二名华北 2 月的 110,000 元高出 40,000 元。\n${TOTALS}`],
+    ['改口里带「3 个月」', `${CORRECT}更正：华东 3 个月合计 405,000 元，华北 310,000 元，华南 234,000 元。`],
+    ['核对无误之后三区重报', `${CORRECT}经核对无误。华东一季度合计 405,000 元，华北 310,000 元，华南 234,000 元。`],
+    ['同一段落末尾的「经核对无误」', `华东 3 月卖得最好，150,000 元。${TOTALS}经核对无误。`],
+    ['说明在说单月、不是合计', `${CORRECT}需要说明的是，以上说的都是单月销售额，不是季度合计。`],
+])('does not mistake a quoted old value, a formula or a peak sentence for a correction (%s)', async (_label, reply) => {
+    const env = createStepEnv([PROMPT, assistant(reply)], READ_SALES);
+    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+  });
+
+  it.each([
+    ['timeout 30 python3 -c', `timeout 30 python3 -c "import pandas as pd; print(pd.read_excel('q1-sales.xlsx'))"`],
+    ['nice -n 10 python3 -c', `nice -n 10 python3 -c "import pandas as pd; print(pd.read_excel('q1-sales.xlsx'))"`],
+    ['nice -10 python3 -c', `nice -10 python3 -c "import pandas as pd; print(pd.read_excel('q1-sales.xlsx'))"`],
+    ['stdbuf -oL python3 -c', `stdbuf -oL python3 -c "import pandas as pd; print(pd.read_excel('q1-sales.xlsx'))"`],
+    ['node heredoc readFile', `node <<'JS'\nconst XLSX = require('xlsx');\nconsole.log(XLSX.utils.sheet_to_json(XLSX.readFile('q1-sales.xlsx').Sheets[0]));\nJS`],
+])('accepts a Bash read behind a wrapper that carries its own arguments (%s)', async (_label, command) => {
+    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
+    await expect(runVerdictSteps(env)).resolves.toBeUndefined();
+    expect(env.note).toHaveBeenCalledWith(`读表证据：Bash ${command}`);
+  });
+
+  it.each([
+    ['timeout 30 ls', `timeout 30 ls -la q1-sales.xlsx`],
+    ['nice -n 10 python3 -c 探测存在性', `nice -n 10 python3 -c "import os; print(os.path.exists('q1-sales.xlsx'))"`],
+])('still rejects a wrapped probe or listing of the workbook (%s)', async (_label, command) => {
+    const env = createStepEnv([PROMPT, assistant(FULL_REPLY)], toolCall('exec-bash', 'Bash', { command }));
+    await expect(runVerdictSteps(env)).rejects.toThrow('没有读取本题 q1-sales.xlsx 的工具成功事件');
+  });
+
 });
