@@ -304,7 +304,7 @@ export function PermissionCard({
         if (!requestOverride) {
           setPendingPermissionRequest(requestSnapshot, requestSessionId);
         }
-        toast.error('审批响应发送失败，请重试');
+        toast.error(t.chatIo.approvalResponseFailed);
       }
     },
     [

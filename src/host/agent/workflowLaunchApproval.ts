@@ -214,7 +214,7 @@ export class WorkflowLaunchApprovalGate {
         pending.status = approved ? 'approved' : 'rejected';
         pending.feedback = reason;
         pending.resolvedAt = this.now();
-        markDecisionRequestExpired(requestId, '工作流启动确认');
+        markDecisionRequestExpired(requestId, 'workflow_launch_approval');
         if (interactive) {
           this.deliver({ type: approved ? 'approved' : 'rejected', request: { ...pending } });
         }

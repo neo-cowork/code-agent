@@ -1,3 +1,8 @@
+import { voiceInputFailuresZh } from './voiceInputFailures';
+import { bridgeAndPromptManagerZh } from './bridgeAndPromptManager';
+import { chatContentCopyZh } from './chatContentCopy';
+import { chatIoZh } from './chatIo';
+import { chatDialogsZh } from './chatDialogs';
 import { capabilitySheetZh } from './capabilitySheet';
 import { connectorRecoveryZh } from './connectorRecovery';
 import { toolCreateConfirmZh } from './toolCreateConfirm'; import { authModalZh } from './authModal'; import { modelSetupZh } from './modelSetup'; import { agentRoleLabelsZh } from '@shared/i18n/agentRoleLabels'; import { authZh } from './auth';
@@ -924,6 +929,11 @@ export const zh = {
   ...chatTranscriptZh,
   ...attachmentPreviewZh, ...chatImageAnnotateZh,
   ...chatInputZh,
+  voiceInputFailures: voiceInputFailuresZh,
+  ...bridgeAndPromptManagerZh,
+  ...chatContentCopyZh,
+  ...chatIoZh,
+  ...chatDialogsZh,
   ...backgroundPanelZh,
   ...voiceZh,
   ...sidebarZh,
