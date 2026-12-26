@@ -14,7 +14,11 @@ describe('tool result surfaces', () => {
       );
 
       expect(source).not.toContain('bg-gray-900/50');
-      expect(source.match(/\bbg-surface\b/g)).toHaveLength(count);
+      const surfaces = source.split('\n').filter((line) => /\bbg-surface\b/.test(line));
+      expect(surfaces).toHaveLength(count);
+      for (const surface of surfaces) {
+        expect(surface.match(/\bbg-[^\s"'`]+/g)).toEqual(['bg-surface']);
+      }
     },
   );
 });
