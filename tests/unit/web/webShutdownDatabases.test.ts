@@ -1,7 +1,7 @@
 vi.unmock('better-sqlite3');
 import Database from 'better-sqlite3';
 import { spawnSync } from 'node:child_process';
-import { existsSync, readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { existsSync, readFileSync, writeFileSync, mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { afterAll, afterEach, expect, it, vi } from 'vitest';
@@ -90,4 +90,20 @@ it('never creates a database when no WAL exists', () => {
   const file = join(dir, 'missing');
   expect(checkpoint(file).status).toBe(0);
   expect(existsSync(file)).toBe(false);
+});
+
+it('does not replace a missing database with a fresh one even if an orphan WAL remains', () => {
+  const file = join(dir, 'missing-after-rename');
+  writeFileSync(file + '-wal', 'leftover');
+  const result = checkpoint(file);
+  expect(result.status).toBe(1);
+  expect(result.stderr.toString()).toContain('SQLITE_CANTOPEN');
+  expect(result.stderr.toString()).not.toContain(dir);
+  expect(existsSync(file)).toBe(false);
+  expect(readFileSync(file + '-wal', 'utf8')).toBe('leftover');
+});
+
+it('uses the bounded child reap path before returning to the installer', () => {
+  const source = readFileSync('src-tauri/src/windows_checkpoint.rs', 'utf8');
+  expect(source).toMatch(/Command::new\(node\)[\s\S]*\.spawn\(\)[\s\S]*resident_host::wait_then_force_kill\(&mut child,/);
 });

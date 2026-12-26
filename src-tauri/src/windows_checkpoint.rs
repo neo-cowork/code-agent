@@ -1,10 +1,9 @@
 // Windows can hold the database open through the host's last checkpoint. Only
 // a graceful exit of our own bundled server allows a second SQLite open.
 use super::{strip_verbatim_prefix, DesktopShellProcessCleanup};
+use std::env;
 use std::os::windows::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::time::{Duration, Instant};
-use std::{env, thread};
 
 pub(super) fn after_exit(cleanup: &DesktopShellProcessCleanup) {
     if cleanup.owner != "tauri-shell"
@@ -16,7 +15,9 @@ pub(super) fn after_exit(cleanup: &DesktopShellProcessCleanup) {
     // A custom home must never cause maintenance of a different profile.
     if env::var_os("CODE_AGENT_DATA_DIR").is_none()
         && (env::var_os("CODE_AGENT_HOME").is_some()
-            || env::var_os("HOME").is_some_and(|v| Some(v) != env::var_os("USERPROFILE")))
+            || env::var_os("HOME").is_some_and(|v| {
+                !env::var_os("USERPROFILE").is_some_and(|u| v.eq_ignore_ascii_case(&u))
+            }))
     {
         return;
     }
@@ -47,21 +48,17 @@ pub(super) fn after_exit(cleanup: &DesktopShellProcessCleanup) {
         .arg(file)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null())
+        .stderr(Stdio::inherit())
         .spawn()
     else {
         eprintln!("[shutdown] SQLite final checkpoint unavailable");
         return;
     };
-    let deadline = Instant::now() + Duration::from_millis(1200);
-    loop {
-        match child.try_wait() {
-            Ok(Some(status)) if status.success() => return,
-            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(20)),
-            result => {
-                eprintln!("[shutdown] SQLite final checkpoint deferred: {result:?}");
-                return;
-            }
-        }
+    // The NSIS updater needs the packaged binary and DLLs released. Hand
+    // only this fresh child handle to the shell's bounded wait and reap path.
+    let (reason, status) =
+        super::resident_host::wait_then_force_kill(&mut child, "sqlite-checkpoint");
+    if status.as_deref() != Some("exit code: 0") {
+        eprintln!("[shutdown] SQLite final checkpoint: {reason}, {status:?}");
     }
 }
