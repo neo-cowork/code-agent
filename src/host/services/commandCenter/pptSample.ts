@@ -378,8 +378,8 @@ function samplesText(samples: readonly string[]): string {
 }
 
 /**
- * What a completed packaged preview reports. The worker describes pictures it cannot see, and its summary is both what
- * the chat shows until the style question arrives and what the foreground model retells, so the host words it instead.
+ * What a completed packaged preview reports. The worker describes pictures it cannot see. The foreground model retells
+ * its summary, and the chat shows it when no sample message follows, so the host words it instead.
  * Undefined for any other task, and for a report that does not name all three samples.
  */
 export function pptSampleResult(task: SessionCommandTask, detail: string | undefined): string | undefined {

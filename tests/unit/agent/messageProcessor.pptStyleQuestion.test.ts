@@ -155,7 +155,7 @@ describe('the three packaged styles are described as they are rendered', () => {
   ])('from the task report to the confirmation: %s', async (_what, language, said, content) => {
     ui.language = language;
     const { row, task, request, wake } = await finishPreview(`Here are the three style options.\n\n${images}\n\n${said.report}`);
-    // The row stands in the chat until the style question arrives, and the wake retells it.
+    // The foreground model retells this report, and the chat shows it when no sample message follows.
     expect(row.metadata?.backgroundTaskResult?.summary).toBe(samplesText(language));
     expect(row.content).toContain(samplesText(language));
     expect(task.summary).not.toMatch(INVENTED);
