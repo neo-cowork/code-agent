@@ -47,7 +47,6 @@ async function executeReplyToEvent(
     return {
       ok: false,
       error: message,
-      userMessage: message,
       code: 'CHANNEL_SEND_OUTCOME_UNKNOWN',
       meta: { outcomeUnknown: true },
     };

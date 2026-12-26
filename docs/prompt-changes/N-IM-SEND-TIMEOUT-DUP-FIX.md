@@ -1,0 +1,3 @@
+# Uncertain delivery results for reply_to_event
+
+When a group reply times out, `reply_to_event` now returns `CHANNEL_SEND_OUTCOME_UNKNOWN` with `outcomeUnknown: true` instead of `CHANNEL_SEND_FAILED`. The result tells the model that the reply may already have been sent, to check the conversation before retrying, and not to blindly resend. The outer inactivity timeout for this tool now carries the existing "outcome unknown, verify before retrying" wording that other side-effect tools already use. Definite rejections still return `CHANNEL_SEND_FAILED`. The tool name, schema, description, success output, and approval rules are unchanged.

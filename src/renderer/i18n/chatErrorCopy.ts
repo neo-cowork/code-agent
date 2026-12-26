@@ -32,6 +32,8 @@ toolErrors: {
     summary: '服务过载或暂时不可用',
     detail: '稍后会自动重试。',
   },
+  /** metadata.outcomeUnknown：写类操作没等到结果，但可能已经生效；不能写成失败或催着重试 */
+  outcomeUnknown: '没等到结果，这一步可能已经完成。请先核实，再决定要不要重试。',
   timeout: {
     summary: '请求超时',
     detail: '稍后重试，或检查网络 / 代理。',
@@ -92,6 +94,7 @@ toolErrors: {
     summary: 'Service overloaded or temporarily unavailable',
     detail: 'This will retry automatically shortly.',
   },
+  outcomeUnknown: 'No result came back, and this step may already have gone through. Check before trying again.',
   timeout: {
     summary: 'Request timed out',
     detail: 'Retry later, or check your network / proxy.',

@@ -316,7 +316,6 @@ describe('Feishu thread-aware outbound routing', () => {
         ok: false,
         code: 'CHANNEL_SEND_OUTCOME_UNKNOWN',
         meta: { outcomeUnknown: true },
-        userMessage: expect.stringContaining('Check the conversation before retrying.'),
         error: expect.stringMatching(/Delivery outcome uncertain for Test group.*Do not blindly resend/),
       });
     } finally {
