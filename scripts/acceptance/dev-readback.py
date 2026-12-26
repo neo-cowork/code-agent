@@ -51,7 +51,13 @@ def verify(receipt, sentry_id, event, rows):
     run, bundle = identity(receipt)
     check(event["eventID"] == receipt["eventId"] and str(event["projectID"]) == sentry_id,
           "Sentry event or project mismatch")
+    user = event.get("user") or {}
+    check(not any(user.get(k) for k in ("id", "name", "email", "username")), "Sentry user identity")
     for tag in event["tags"]:
+        # Sentry derives this exact synthetic tag from the SDK's masked address.
+        if (tag["key"] == "user" and tag.get("value") == "ip:0.0.0.0"
+                and user.get("ip_address") == "0.0.0.0"):
+            continue
         check(not (tag["key"].lower() in {"server_name", "hostname", "user", "email", "ip_address"}
                    and tag.get("value")), "identifying Sentry tag")
     tags = {t["key"]: t["value"] for t in event["tags"]}

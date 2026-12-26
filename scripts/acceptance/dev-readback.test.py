@@ -53,6 +53,17 @@ class Readback(unittest.TestCase):
         with self.assertRaises(probe.Unverified):
             probe.verify(self.receipt, "12", dict(self.event, tags=tags), [self.row])
 
+    def test_synthetic_user_tag(self):
+        def verify(value, user):
+            tags = self.event["tags"] + [{"key": "user", "value": value}]
+            return probe.verify(self.receipt, "12", dict(self.event, tags=tags, user=user), [self.row])
+        masked = {"ip_address": "0.0.0.0"}
+        self.assertEqual(verify("ip:0.0.0.0", masked)["status"], "ready_for_review")
+        for tag, user in (("ip:192.0.2.1", masked), ("id:123", masked), ("ip:0.0.0.0", {}),
+                          ("ip:0.0.0.0", dict(masked, id="123")), ("ip:0.0.0.0", dict(masked, name="person"))):
+            with self.assertRaises(probe.Unverified):
+                verify(tag, user)
+
     def test_nested(self):
         with self.assertRaises(probe.Unverified):
             probe.verify(self.receipt, "12", self.event, [self.row[:3]+[dict(self.row[3], extra=[{"Email":"pii"}]), "3"*32]])
