@@ -84,13 +84,15 @@ function SectionHeading({
   action?: React.ReactNode;
 }) {
   return (
-    <div className="mb-2 flex items-center justify-between gap-2">
-      <div className="flex min-w-0 items-center gap-1.5">
-        <span className="shrink-0 text-zinc-400" aria-hidden="true">{icon}</span>
-        <h3 className="truncate text-xs font-semibold text-zinc-200">{title}</h3>
-        <span className="truncate text-[11px] text-zinc-500">{subtitle}</span>
+    <div className="mb-2 space-y-0.5">
+      <div className="flex items-center justify-between gap-2">
+        <div className="flex min-w-0 items-center gap-1.5">
+          <span className="shrink-0 text-zinc-400" aria-hidden="true">{icon}</span>
+          <h3 className="text-xs font-semibold text-zinc-200">{title}</h3>
+        </div>
+        {action ? <div className="shrink-0">{action}</div> : null}
       </div>
-      {action ? <div className="shrink-0">{action}</div> : null}
+      <div className="text-[11px] text-zinc-500">{subtitle}</div>
     </div>
   );
 }
@@ -126,10 +128,8 @@ export const SidePanelFourQuestions: React.FC = () => {
   const refreshCron = useCronStore((s) => s.refresh);
 
   useEffect(() => {
-    if (cronJobs.length === 0) {
-      void refreshCron();
-    }
-  }, [cronJobs.length, refreshCron]);
+    void refreshCron();
+  }, [refreshCron]);
 
   const hasRunningBackground = backgroundSessions.some((item) => item.status === 'running');
   const [now, setNow] = useState(() => Date.now());
