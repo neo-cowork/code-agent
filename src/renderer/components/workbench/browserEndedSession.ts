@@ -16,11 +16,15 @@ function selectBrowserEndedSession(
   if (display?.session.surface !== 'browser') return null;
   if (!activeSessionId && (display.session.state === 'completed' || display.session.state === 'failed')) return display;
   if (managedUrl && managedUrl !== 'about:blank') return null;
+  // An active user link can retain its page before the managed tab reports a URL.
+  // Only an explicit blank page should displace that target with restart history.
+  const target = display.session.activeTarget;
+  if (!managedUrl && activeSessionId === display.session.sessionId && isUserOpenedSurfaceV1(display)
+    && target?.kind === 'browser' && target.origin) return null;
   const persisted = display.source === 'persisted' && !display.writable;
   // A persisted running state describes the pre-crash process. Opening its panel
   // can create a targetless user-browser placeholder whose snapshot replaces history.
   if (!persisted && !isUserOpenedSurfaceV1(display)) return null;
-  const target = display.session.activeTarget;
   if (!persisted && target?.kind === 'browser' && target.origin) return null;
   const agent = selectSurfaceExecutionRunSessionV1(sessions, { conversationId, excludeUserOpened: true });
   if (agent?.source === 'live' && agent.writable
