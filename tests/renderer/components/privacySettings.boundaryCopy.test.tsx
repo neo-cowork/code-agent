@@ -67,7 +67,7 @@ describe('PrivacySettings boundary copy', () => {
         'Chat voice input',
         'Desktop or meeting audio',
         'Channel voice messages',
-        'Local whisper-cpp, Groq Whisper, Zhipu/Kimi post-processing',
+        'Local whisper-cpp, Groq Whisper, Zhipu/Kimi for tidying up text',
         'Model provider API keys',
         'OpenAI, Anthropic, Groq, Moonshot, Zhipu',
         'Browser relay token',
@@ -89,12 +89,27 @@ describe('PrivacySettings boundary copy', () => {
     );
     for (const text of [
       '按住或点击聊天输入框里的语音按钮。',
-      '本地 whisper-cpp、Groq Whisper、智谱/Kimi 后处理',
-      '日志只记录 size、mimeType、duration、错误码，不记录转写正文。',
+      '本地 whisper-cpp、Groq Whisper、智谱/Kimi（整理文字）',
+      '日志只记录 文件大小、音频格式、时长、错误码，不记录转写正文。',
       'OpenAI、Anthropic、Groq、Moonshot、Zhipu',
-      '诊断包和日志必须脱敏模型服务密钥。',
+      '诊断包和日志必须隐藏模型服务密钥。',
     ]) {
       expect(html).toContain(text);
+    }
+  });
+
+  it.each(['zh', 'en'] as const)('keeps internal terms out of rendered privacy copy (%s)', (language) => {
+    HTMLElement.prototype.scrollIntoView = vi.fn();
+    useAppStore.setState({ language });
+    const view = render(React.createElement(PrivacySettings, { onNavigateSettings: vi.fn() }));
+    try {
+      const text = view.container.textContent ?? '';
+      expect(text).not.toMatch(
+        /apiKeyConfigured|configured\s*\/\s*masked|mimeType|raw payload|raw JSON|local-redact|openWorld|scrub|\bhooks?\b|auth inventory|secure storage|OAuth token store/i,
+      );
+    } finally {
+      view.unmount();
+      useAppStore.setState({ language: 'zh' });
     }
   });
 
