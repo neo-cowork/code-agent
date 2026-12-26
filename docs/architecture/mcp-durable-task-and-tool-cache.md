@@ -50,7 +50,7 @@ checkpoint 只留不透明 `resultRef`；terminal operation 通过该引用恢�
 
 `createMcpTaskRecoveryHandler()` 接受 `RunRehydrationPlan`，并要求启动调用方提供
 `isMcpOperation` 路由谓词；MCP 与其他 provider 共享 `kind=tool_call`，handler 不得抢占别人的 operation。
-它不注册到全局启动流程：
+[恢复运行时](../../src/host/runtime/durableRecoveryRuntime.ts) 已注册 MCP 操作处理器，按以下规则分流。
 
 | 现场 | 决策 |
 |---|---|
@@ -62,9 +62,7 @@ checkpoint 只留不透明 `resultRef`；terminal operation 通过该引用恢�
 | side-effect 不确定 | `retry=false`，不盲重试 |
 | 查询时 transport 断开 | 保留 waiting/unknown，继续 observe |
 
-等待集成的接线只有两处：Native/其他 engine 的 MCP dispatch 在拥有 run owner、attempt 和当前 state 后
-构造 `createMcpKernelCheckpointPort()` 并注入 durable `McpTaskResultStore`；启动 recovery dispatcher
-把 MCP `tool_call` plan 交给导出的 handler。两处都不能绕过现有 owner fencing。
+[操作处理器](../../src/host/runtime/durableRecoveryHandlers.ts) 只认显式 MCP 操作。缺少运行所有者时转人工复核。取得所有权后，处理器按运行和尝试次数构造检查点端口，接入结果存储，再按操作编号查询。恢复记录不等于重发请求。
 
 ## Trace 与敏感数据
 
@@ -100,4 +98,4 @@ capability policy version时拒绝读写。cache hit 仍追加 execution begin/c
   指定的标准 idempotency key 来消除这个窗口。
 - server identity 是配置元数据的稳定 hash，不含 headers/env secrets；凭据轮换不会误造新 server，
   endpoint/command 改变会产生新 identity 并使旧 handle fail-closed。
-- 全局启动 recovery dispatch 尚未接线，本切片刻意不修改冻结的 `webServer`。
+- 处理器注册不保证每个服务都支持恢复。查询能力与任务句柄仍须逐项核验。

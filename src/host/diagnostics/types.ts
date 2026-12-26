@@ -3,6 +3,7 @@
 // ============================================================================
 
 import type { DoctorFixCode } from '../../shared/constants/doctor';
+import type { OS_SANDBOX_DISABLED_DOCTOR_CODE } from '../../shared/constants/sandbox';
 
 /**
  * Doctor 检查项分类（与 DOCTOR_CATEGORIES 数组同构）
@@ -41,6 +42,9 @@ export interface DoctorItem {
   /** Probe auth response contradicted by recent successful real calls. */
   probeHttpStatus?: 401 | 403;
   details?: string;
+  /** Support data for JSON reports only, not user-facing copy. */
+  rawDetails?: string;
+  code?: typeof OS_SANDBOX_DISABLED_DOCTOR_CODE;
   /** Text-only reports need the cause that was moved out of the row summary. */
   includeDetailsInText?: boolean;
   /** 失败时给的修复建议 */

@@ -221,6 +221,25 @@ describe('windows-realrun baseline quit/CIM and attach lifecycle contracts', () 
     90_000,
   );
 
+  it('observes a live stopped row without holding SQLite across the last writer close', () => {
+    const dir = makeTempDir('win-stop-snapshot-');
+    const file = path.join(dir, 'code-agent.db');
+    const db = new DatabaseSync(file);
+    try {
+      db.exec(`PRAGMA journal_mode=WAL;
+        CREATE TABLE durable_runs (run_id, session_id, status, attempt, created_at, updated_at, terminal_at, envelope_json);
+        INSERT INTO durable_runs VALUES ('r', 's', 'waiting', 1, 1, 2, NULL, '{"interruptCause":"user_stop"}');`);
+      const probe = spawnSync(process.execPath, [path.join(repoRoot, STUB_REL), '--read-stop-run', dir, 's'], { encoding: 'utf8' });
+      expect(probe.status).toBe(0);
+      expect(JSON.parse(probe.stdout).runs).toMatchObject([{ runId: 'r', status: 'waiting', interruptCause: 'user_stop' }]);
+      expect(fs.existsSync(file + '-wal')).toBe(true);
+    } finally {
+      db.close();
+    }
+    expect(fs.existsSync(file + '-wal')).toBe(false);
+    expect(fs.existsSync(file + '-shm')).toBe(false);
+  });
+
   it('script: loopback-model-stub CLI holds active SSE task, snapshots SQLite durable_runs, releases completion, and records client abort', async () => {
     const tmpDir = makeTempDir('win-realrun-stub-cli-');
     const dataDir = path.join(tmpDir, 'data');
@@ -292,6 +311,28 @@ describe('windows-realrun baseline quit/CIM and attach lifecycle contracts', () 
       const sseBody = await streamPromise;
       expect(sseBody).toContain('MNOTE-SUMMARY-DONE');
       expect(sseBody).toContain('data: [DONE]');
+
+      // The installed host generates follow-up suggestions just after a turn ends.
+      // It can quote the old controlled prompt before the next hold is armed.
+      for (const mode of [{ stream: false }, {}]) {
+        const suggestion = await fetch(`${baseUrl}/v1/chat/completions`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            ...mode,
+            messages: [{ role: 'user', content: '用户: 请总结本周周会纪要（TASK-BASELINE-01）\n后续建议：' }],
+          }),
+          signal: AbortSignal.timeout(2500),
+        });
+        expect(suggestion.ok).toBe(true);
+        expect(await suggestion.text()).not.toContain('MNOTE-SUMMARY-DONE');
+        expect(await (await fetch(`${baseUrl}/__stub/status`)).json()).toMatchObject({
+          activeCount: 0,
+          completedRequests: expect.arrayContaining([
+            expect.objectContaining({ matchedControlledPrompt: false, outcome: 'completed-immediate' }),
+          ]),
+        });
+      }
 
       const abortCtrl = new AbortController();
       const abortedFetch = fetch(`${baseUrl}/v1/chat/completions`, {
