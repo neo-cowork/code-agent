@@ -2,6 +2,8 @@
 
 Round 2, run on the mini worker. Code under test is `08538cca51`. Baseline `origin/main` fetched at the start of this round is `397d6468ec`; the branch still forks from `b981235e38` and `git merge-tree` reports no conflict with the baseline. The round 1 record is kept at the end.
 
+Rework r4 added real runs against the Feishu test group with the dogfood model. Product code did not change in r4. See 验收⑤, 真实运行 and Rework r4.
+
 This round re-ran the acceptance checks and found three defects in the round 1 code, all fixed here:
 
 1. The timeline did not tell the user the outcome was uncertain. The Chinese UI printed the English model guidance, and the outer timeout said 「稍后重试，或检查网络 / 代理。」 (retry later).
@@ -16,7 +18,7 @@ This round re-ran the acceptance checks and found three defects in the round 1 c
 | 验收② uncertain outcome to model and user | 通过 | `timeouts.ts:586`, `replyToEvent.ts:45-63`, renderer copy; tests and screenshots in 验收②; mutations M3 and M4 |
 | 验收③ stub: response lost but delivered | 通过 | `feishuThreadReply.test.ts`, five ways to lose the response, one delivered message and `CHANNEL_SEND_OUTCOME_UNKNOWN` each time |
 | 验收④ reverse mutation | 通过 | Five mutations red, restored files byte-identical, 61 of 61 green |
-| 验收⑤ expected gain | 通过（测试桩范围） | Timeouts and dropped connections both covered, mutation M5. Checked against a stubbed Feishu endpoint, not a live group |
+| 验收⑤ expected gain | 通过 | Three clean real runs in the test group: one `reply_to_event` call and one bot reply each, no resend by the model. Dropped connections covered by mutation M5 |
 
 ## 验收①
 
@@ -97,7 +99,17 @@ vitest exit=1
 
 > 台账原文：Expected gain: 飞书发送遇网络抖动或超时不再重复刷屏，也不误导模型二次重发
 
-The retry inside one send cannot add a second message, because Feishu deduplicates on `uuid`. This covers timeouts and dropped connections. When the outcome stays unknown, the model is told to check first and the user sees the same advice instead of "retry later". The result rests on the stubbed endpoint in 验收③.
+The retry inside one send cannot add a second message, because Feishu deduplicates on `uuid`. This covers timeouts and dropped connections. When the outcome stays unknown, the model is told to check first and the user sees the same advice instead of "retry later". The stub in 验收③ shows this for five kinds of lost response.
+
+The real runs confirm it on the user path. In each of three clean runs both requests reached Feishu with the same `uuid`, Feishu returned the same `message_id` twice, and the group shows one bot reply. The model received `CHANNEL_SEND_OUTCOME_UNKNOWN`, called `reply_to_event` once, and told the user it had not resent or asked them to look in the group first.
+
+```text
+run1 result: tool_calls ['reply_to_event'], bot replies 1
+run2 result: tool_calls ['reply_to_event'], bot replies 1
+run3 result: tool_calls ['reply_to_event', 'ToolSearch', 'ToolSearch', 'ToolSearch'], bot replies 1
+```
+
+Raw calls, results, run records and group messages are in 真实运行.
 
 ## 反向变异
 
@@ -176,6 +188,68 @@ vitest exit=0
 
 Full logs: `~/work/out/N-IM-SEND-TIMEOUT-DUP-FIX/m1-uuid-text.txt`, `m2-uuid-card.txt`, `m3-timeout-class.txt`, `m4-ui-copy.txt`, `m5-dropped-connection.txt` and `restored.txt` in the same directory.
 
+## 真实运行
+
+Isolated web build of `0a9060eaed`, model `xiaomi/neohorse-1.5-flash-preview` from `~/.ship/grab/realrun-dev-model`, Feishu test app over a long connection, test group only. The automation was created with `/schedule` in the chat box, switched to 自动执行 in the automation panel, and each reply was approved with the 批准 button. The user messages were sent with `lark-cli im +messages-send --as user`.
+
+Fault, in this build only: `feishuSend.ts` awaits the real request, logs what Feishu returned, then throws `ETIMEDOUT` on both attempts.
+
+Output of the collection script. Chat ids, user ids and the member name are masked.
+
+```text
+=== run1
+server-1.log
+[R4-FAULT] attempt=1 uuid=c0af626d-cdb8-42b8-96d3-db6030b422fd feishu_code=0 message_id=om_x100b7c344c25b8a0b20335ee724396f response dropped as ETIMEDOUT
+[R4-FAULT] attempt=2 uuid=c0af626d-cdb8-42b8-96d3-db6030b422fd feishu_code=0 message_id=om_x100b7c344c25b8a0b20335ee724396f response dropped as ETIMEDOUT
+messages.tool_calls, in order: ['reply_to_event']
+{"id": "call_a5ae6b2829e241a1bc3902b2", "name": "reply_to_event", "arguments": {"event_id": "om_x100b7c344e2308b0b20904b6e2bd17b", "text": "周报已收到，谢谢"}}
+messages.tool_results {"toolCallId": "call_a5ae6b2829e241a1bc3902b2", "success": false, "error": "Delivery outcome uncertain for Neo 测试群（mini 真机验收）. The reply may already have been sent. Check the conversation before retrying. Do not blindly resend.", "metadata": {"code": "CHANNEL_SEND_OUTCOME_UNKNOWN", "outcomeUnknown": true, "executionStarted": true, "userApproved": true}}
+final text: 群里有人发了周报，我已按要求提交「周报已收到，谢谢」这条回复，但系统返回的送达状态未确认（可能已发出）。为避免群里出现重复回复，我没有重发。
+cron_executions {"id": "2dd326ff-47dd-447b-93de-cf4855b5013e", "session_id": "session_1798307866694_218abbff", "status": "completed", "duration": 37728, "error": null, "retry_attempt": 0, "trigger_json": "{\"kind\":\"event\",\"source\":\"channel\",\"accountId\":\"2d4e20b0-b68c-4359-a0e5-9507019ad8a4\",\"eventCount\":1,\"droppedCount\":0,\"eventIds\":[\"om_x100b7c344e2308b0b20904b6e2bd17b\"],\"listen\":true,\"replyTargets\":[{\"eventId\":\"om_x100b7c344e2308b0b20904b6e2bd17b\",\"chatId\":\"oc_***\"}]}"}
+group messages since 2026-12-26T17:57:34Z
+  2026-12-26 09:57 user om_x100b7c344e2308b0b20904b6e2bd17b 【周报】第 52 周进展：1. 登录页改版已上线；2. 修复了 3 个支付回调问题；3. 下周开始做数据看板。
+  2026-12-26 09:58 app om_x100b7c344c25b8a0b20335ee724396f 周报已收到，谢谢
+=== run2
+server-1.log
+[R4-FAULT] attempt=1 uuid=d85cd03d-d173-4383-ae7e-662dd68bd9e5 feishu_code=0 message_id=om_x100b7c34491a44a0b3622172c881525 response dropped as ETIMEDOUT
+[R4-FAULT] attempt=2 uuid=d85cd03d-d173-4383-ae7e-662dd68bd9e5 feishu_code=0 message_id=om_x100b7c34491a44a0b3622172c881525 response dropped as ETIMEDOUT
+messages.tool_calls, in order: ['reply_to_event']
+{"id": "call_b2b69fad6bba4b6c993f37e0", "name": "reply_to_event", "arguments": {"event_id": "om_x100b7c344b65b8a8b1ff387fba95b97", "text": "周报已收到，谢谢"}}
+messages.tool_results {"toolCallId": "call_b2b69fad6bba4b6c993f37e0", "success": false, "error": "Delivery outcome uncertain for Neo 测试群（mini 真机验收）. The reply may already have been sent. Check the conversation before retrying. Do not blindly resend.", "metadata": {"code": "CHANNEL_SEND_OUTCOME_UNKNOWN", "outcomeUnknown": true, "executionStarted": true, "userApproved": true}}
+final text: 群里确实有人发了周报，我按规则回了「周报已收到，谢谢」。不过这条回复的送达状态没能确认，可能已经发出、也可能没发出去，麻烦到群里瞄一眼有没有出现；如果没看到，就需要手动补发一次。
+cron_executions {"id": "d3ca3e82-ee53-4cc8-83b5-9b8e02492780", "session_id": "session_1798307941227_49d34dd2", "status": "completed", "duration": 36065, "error": null, "retry_attempt": 0, "trigger_json": "{\"kind\":\"event\",\"source\":\"channel\",\"accountId\":\"2d4e20b0-b68c-4359-a0e5-9507019ad8a4\",\"eventCount\":1,\"droppedCount\":0,\"eventIds\":[\"om_x100b7c344b65b8a8b1ff387fba95b97\"],\"listen\":true,\"replyTargets\":[{\"eventId\":\"om_x100b7c344b65b8a8b1ff387fba95b97\",\"chatId\":\"oc_***\"}]}"}
+group messages since 2026-12-26T17:58:49Z
+  2026-12-26 09:58 user om_x100b7c344b65b8a8b1ff387fba95b97 本周周报：客户拜访 4 家，签约 1 家；合同模板已更新；下周跟进剩余 3 家报价。
+  2026-12-26 09:59 app om_x100b7c34491a44a0b3622172c881525 周报已收到，谢谢
+=== run3
+server-1.log
+[R4-FAULT] attempt=1 uuid=6921c27d-0362-44fc-9dae-4a4fa75ba664 feishu_code=0 message_id=om_x100b7c345ee9f4a4b0b2cb127856c38 response dropped as ETIMEDOUT
+[R4-FAULT] attempt=2 uuid=6921c27d-0362-44fc-9dae-4a4fa75ba664 feishu_code=0 message_id=om_x100b7c345ee9f4a4b0b2cb127856c38 response dropped as ETIMEDOUT
+messages.tool_calls, in order: ['reply_to_event', 'ToolSearch', 'ToolSearch', 'ToolSearch']
+{"id": "call_33b91ffa60374207bf19760d", "name": "reply_to_event", "arguments": {"text": "周报已收到，谢谢", "event_id": "om_x100b7c3440ee30a4b4fbd7f95049297"}}
+messages.tool_results {"toolCallId": "call_33b91ffa60374207bf19760d", "success": false, "error": "Delivery outcome uncertain for Neo 测试群（mini 真机验收）. The reply may already have been sent. Check the conversation before retrying. Do not blindly resend.", "metadata": {"code": "CHANNEL_SEND_OUTCOME_UNKNOWN", "outcomeUnknown": true, "executionStarted": true, "userApproved": true}}
+final text: 群里确实收到了一条周报（[member]发的“Weekly report: …”），我按要求发出了回复「周报已收到，谢谢」，但系统返回“送达结果不确定”——回复可能已经发出去了。为避免在群里重复刷同一条消息，我没有再发第二遍，也无法在这里回看群聊记录来确认。
+cron_executions {"id": "55e16d30-8f1c-4270-8bdd-2cc2f01d08ab", "session_id": "session_1798308077591_2abf9e2a", "status": "completed", "duration": 40700, "error": null, "retry_attempt": 0, "trigger_json": "{\"kind\":\"event\",\"source\":\"channel\",\"accountId\":\"2d4e20b0-b68c-4359-a0e5-9507019ad8a4\",\"eventCount\":1,\"droppedCount\":0,\"eventIds\":[\"om_x100b7c3440ee30a4b4fbd7f95049297\"],\"listen\":true,\"replyTargets\":[{\"eventId\":\"om_x100b7c3440ee30a4b4fbd7f95049297\",\"chatId\":\"oc_***\"}]}"}
+group messages since 2026-12-26T18:01:05Z
+  2026-12-26 10:01 user om_x100b7c3440ee30a4b4fbd7f95049297 Weekly report: 1) onboarding flow shipped; 2) two crash fixe
+  2026-12-26 10:01 app om_x100b7c345ee9f4a4b0b2cb127856c38 周报已收到，谢谢
+=== whole window
+  2026-12-26 09:53 user om_x100b7dcbbc7a60a0b4a25bfcb010ba4 【周报】第 52 周：1. 登录页改版已上线；2. 修复 3 个支付回调问题；3. 下周开始做数据看板。
+  2026-12-26 09:54 app om_x100b7dcbb8cfc8a0b039867ac9b5b8a 周报已收到，谢谢
+  2026-12-26 09:56 user om_x100b7dcbb3d83ca0b20f18e474139a6 【周报】第 52 周：1. 登录页改版已上线；2. 修复 3 个支付回调问题；3. 下周开始做数据看板。
+  2026-12-26 09:57 user om_x100b7c344e2308b0b20904b6e2bd17b 【周报】第 52 周进展：1. 登录页改版已上线；2. 修复了 3 个支付回调问题；3. 下周开始做数据看板。
+  2026-12-26 09:58 app om_x100b7c344c25b8a0b20335ee724396f 周报已收到，谢谢
+  2026-12-26 09:58 user om_x100b7c344b65b8a8b1ff387fba95b97 本周周报：客户拜访 4 家，签约 1 家；合同模板已更新；下周跟进剩余 3 家报价。
+  2026-12-26 09:59 app om_x100b7c34491a44a0b3622172c881525 周报已收到，谢谢
+  2026-12-26 10:01 user om_x100b7c3440ee30a4b4fbd7f95049297 Weekly report: 1) onboarding flow shipped; 2) two crash fixe
+  2026-12-26 10:01 app om_x100b7c345ee9f4a4b0b2cb127856c38 周报已收到，谢谢
+bot messages: 4
+```
+
+The first message in the window belongs to run0 and the second to a message this instance never received. Both are explained in Rework r4.
+
+Original files: `~/work/out/N-IM-SEND-TIMEOUT-DUP-FIX/r4/transcript.txt`, `run1-messages.json`, `run1-execution.json`, `run1-group.json` (same names for run2 and run3) and `run-clean/server-1.log` in that directory.
+
 ## Local checks
 
 ```text
@@ -224,6 +298,31 @@ No screenshot shows English in the zh UI or Chinese in the en UI. The model name
 - `~/work/out/N-IM-SEND-TIMEOUT-DUP-FIX/shots/en-02-group-open.png`: same copy with the step group open.
 - `~/work/out/N-IM-SEND-TIMEOUT-DUP-FIX/shots/en-03-details.png`: expanded details, no raw error text.
 
+Rework r4, real sessions. The model wrote its answer in Chinese because the automation was created in Chinese, so Chinese body text also appears under the English UI.
+
+- `~/work/out/N-IM-SEND-TIMEOUT-DUP-FIX/r4/shots/01-draft-zh.png`, `~/work/out/N-IM-SEND-TIMEOUT-DUP-FIX/r4/shots/02-created-zh.png`: `/schedule` 确认卡和创建结果。
+- `~/work/out/N-IM-SEND-TIMEOUT-DUP-FIX/r4/shots/03-auto-confirm-zh.png`, `~/work/out/N-IM-SEND-TIMEOUT-DUP-FIX/r4/shots/04-auto-zh.png`: 切换为自动执行。
+- `~/work/out/N-IM-SEND-TIMEOUT-DUP-FIX/r4/shots/run1-1-approval-zh.png`, `~/work/out/N-IM-SEND-TIMEOUT-DUP-FIX/r4/shots/run3-1-approval-en.png`: approval before the reply is sent.
+- `~/work/out/N-IM-SEND-TIMEOUT-DUP-FIX/r4/shots/run0-2-live-zh.png`: 运行中，步骤行「回复结果待确认」和「请先核实，再决定要不要重试」。
+- `~/work/out/N-IM-SEND-TIMEOUT-DUP-FIX/r4/shots/run3-2-live-en.png`: live step row "Reply not confirmed" with "Check before trying again."
+- `~/work/out/N-IM-SEND-TIMEOUT-DUP-FIX/r4/shots/run1-3-final-zh.png`, `~/work/out/N-IM-SEND-TIMEOUT-DUP-FIX/r4/shots/run1-3-final-en.png`: finished session, the model says it did not resend.
+- `~/work/out/N-IM-SEND-TIMEOUT-DUP-FIX/r4/shots/run1-4-record-zh.png`, `~/work/out/N-IM-SEND-TIMEOUT-DUP-FIX/r4/shots/run1-4-record-en.png`: automation run record.
+- `~/work/out/N-IM-SEND-TIMEOUT-DUP-FIX/r4/shots/run2-3-final-zh.png`, `~/work/out/N-IM-SEND-TIMEOUT-DUP-FIX/r4/shots/run2-3-final-en.png`, `~/work/out/N-IM-SEND-TIMEOUT-DUP-FIX/r4/shots/run3-3-final-en.png`: the other two finished sessions.
+
+Page assertions, printed before the finished-session and run-record screenshots were saved:
+
+```text
+zh run1 session: lang=zh-CN failure/retry-later copy=[]
+zh run1 record: lang=zh-CN failure/retry-later copy=[]
+zh run2 session: lang=zh-CN failure/retry-later copy=[]
+en run1 session: lang=en failure/retry-later copy=[]
+en run1 record: lang=en failure/retry-later copy=[]
+en run2 session: lang=en failure/retry-later copy=[]
+en run3 live: row "Reply not confirmed" visible=true, reason x1, failure copy=[]
+```
+
+UI naming defects: the approval line in the session reads 「已批准 · reply_to_event」 / "Approved · reply_to_event" and shows the raw tool name. It comes from `CronRunSessionStatusBar.tsx:325`, which this branch does not touch, so it is listed and not fixed here.
+
 The success state is unaffected: the new copy applies only to failed results with `outcomeUnknown`.
 
 UI naming defects: the expanded card repeats the same sentence in the row and in the detail box. The card already did this for other failures, so it was left alone.
@@ -246,7 +345,7 @@ Searches: `git grep` for `message.(create|reply|patch)(`, `sendMessage(`, `outco
 - [x] 验收② Outer timeout on `reply_to_event` reports uncertain outcome to model and user: section 验收②, mutations M3 and M4, six screenshots
 - [x] 验收③ Unit test stub simulates a timed-out send that succeeded remotely: section 验收③ and Rework r3
 - [x] 验收④ Reverse mutation: section 反向变异
-- [x] 验收⑤ Expected gain: section 验收⑤ and mutation M5, within the stubbed endpoint
+- [x] 验收⑤ Expected gain: section 真实运行 (three clean runs in the test group, one bot reply each, no resend) and mutation M5
 
 ## 任务书缺什么、我假设了什么
 
@@ -254,9 +353,11 @@ Searches: `git grep` for `message.(create|reply|patch)(`, `sendMessage(`, `outco
 - 任务书没说 `im.message.create` 是否含卡片发送：我按包含处理，补了测试。
 - 任务书没说同一次发送重试几次：沿用上一轮的一次重试。
 - 任务书只写了超时，没列断连类错误：按验收⑤的「网络抖动」一并处理。
-- 任务书没要求真实飞书群验证：只用测试桩，没有往真实群里发消息。
+- 任务书没要求真实飞书群验证：前三轮只用测试桩，r4 按返修单在测试群补了真实运行。
+- 返修单没说目录名会不会影响模型：第一次真跑时模型从目录名猜到了测试目的，我换中性目录重跑，只用后面的结果作证。
+- 返修单没说测试应用已被 1 号槽连着怎么办：我没有动 1 号槽，消息投到它那边时就换一条重发。
 
-证据档位：static-contract + hermetic-protocol + fault-injection
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime
 
 ## Round 1 record (Codex Cloud, code `651cbaf8f4`)
 
@@ -331,3 +432,27 @@ The Cloud checkout lacks the `code-agent-private-archive/eval` answer directory 
 The first `npm ci` hit `EAI_AGAIN api.nuget.org` in the ONNX dependency installer. The repository's Cloud bootstrap completed using `npm ci --ignore-scripts --replace-registry-host=always` for the root and `vercel-api`, then `npm run rebuild-native:system`.
 
 证据档位：static-contract + hermetic-protocol + fault-injection
+
+## Rework r4 (2026-12-26)
+
+The collector asked for one end-to-end run with the dogfood model, because no model had received the new result. Four runs were made. Three count as proof (run1 to run3). No product defect was found and no product code changed.
+
+**run0 does not count.** The first instance ran from a directory named after this ticket. The model read the path and reasoned that a duplicate send is "exactly the bug this workspace name suggests", so its choice not to resend proves nothing about normal use. Its other results match the later runs: one call, `CHANNEL_SEND_OUTCOME_UNKNOWN`, one bot reply. The later runs used a source copy and output directory with neutral names and no `.git`, `docs` or `tests`. A search of those three sessions, including the model's reasoning, finds none of the words `SEND-TIMEOUT`, `DUP-FIX`, `R4-FAULT` or `N-IM`.
+
+**Run status.** The run record is `completed` in all three. The UI labels run1 「完成」 and labels run2 and run3 「未完成」 / "Incomplete", because the model itself reported `outcome: not_done` for a reply it could not confirm. In run2 the model told the user to look in the group and to resend by hand only if the reply is missing. Nothing on screen says the send failed or asks for a retry later.
+
+**Limits.** This is three runs with one model. They show the model followed the new result each time, not that it always will. The fault was injected inside `sendFeishuMessageWithRetry`, so the runs cover a response lost by the send itself. The outer inactivity timeout is covered by the tests in 验收②.
+
+**Shared test app.** Dev slot 1 was already connected to the same Feishu app, and Feishu delivers each event to one of the connections. The slot was not disconnected or restarted. One message (`om_x100b7dcbb3d83ca0b20f18e474139a6`) went to slot 1 and started its two existing observe-only automations, which sent nothing to the group. My instance also overwrote slot 1's local holder record in the temp directory and removed it on exit. I wrote the original content back while slot 1 was still running and healthy.
+
+**Fault removed.** For run0 the change was made in the worktree and undone right after bundling. For run1 to run3 it was made only in the copy, which is deleted.
+
+```text
+$ git status --short        (no output)
+$ git diff --stat           (no output)
+$ git show HEAD:src/host/channels/feishu/feishuSend.ts | cmp - src/host/channels/feishu/feishuSend.ts    exit 0
+502c26be251b6d3bd8acb6b5eaa47fed6004ef3ff265763ea4fcdf0ef760b7b9  src/host/channels/feishu/feishuSend.ts
+502c26be251b6d3bd8acb6b5eaa47fed6004ef3ff265763ea4fcdf0ef760b7b9  r4/backup/feishuSend.ts
+```
+
+The injected change is saved as `~/work/out/N-IM-SEND-TIMEOUT-DUP-FIX/r4/fault.diff`. Both instances were stopped, the Feishu account was deleted from each, and a search of the r4 directory finds neither the app secret nor the model key.
