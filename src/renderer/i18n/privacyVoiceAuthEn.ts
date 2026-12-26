@@ -85,7 +85,7 @@ const AUTH_INVENTORY_EN_ENTRIES: Array<[AuthInventoryItemId, AuthInventoryItemCo
     title: 'Credentials sent with MCP requests',
     examples: ['Authorization details', 'Service keys', 'Sign-in cookies'],
     storage: 'Stored on this device in the MCP service settings.',
-    display: 'Settings hide the values sent with requests by default and warn you before you edit the full configuration directly.',
+    display: 'Values sent with requests are hidden by default. Editing the full configuration directly needs a risk warning.',
     diagnosticPolicy: 'Diagnostic bundles and logs hide authorization details, sign-in cookies and service keys.',
   }],
   ['mcp.oauth', {

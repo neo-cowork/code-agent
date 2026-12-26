@@ -56,7 +56,7 @@ export const privacyBoundaryIndexZh: Record<PrivacyBoundaryIndexId, PrivacyBound
   },
   mcp_plugin: {
     title: 'MCP 和插件',
-    summary: '详情页会说明 MCP 服务、插件命令、自动触发的操作和外部服务有哪些风险。',
+    summary: 'MCP 服务、插件命令、自动触发的操作和外部服务有哪些风险，需要在详情页看得到。',
     data: ['服务和工具名称', '传给工具的信息', '可访问的资料', '插件说明', '自动操作用到的信息'],
     storage: 'MCP 和插件设置保存在本机；授权凭证列在下方的已保存凭证中。',
     cloud: '数据是否离开本机取决于服务或插件。能访问开放网络或外部服务的功能默认标为高风险。',

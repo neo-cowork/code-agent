@@ -29,7 +29,7 @@ export const authInventoryZh: Record<AuthInventoryItemId, Omit<AuthInventoryItem
   'mcp.header': {
     title: 'MCP 发送请求时使用的凭证',
     storage: '保存在本机的 MCP 服务设置中。',
-    display: '随请求发送的凭证默认隐藏。直接编辑完整配置前会提示风险。',
+    display: '随请求发送的凭证默认隐藏。直接编辑完整配置时需要提示风险。',
     revoke: '编辑 MCP server config 或服务端轮换 key。',
     diagnosticPolicy: '诊断和日志隐藏授权信息、登录信息（Cookie）和密钥。',
   },

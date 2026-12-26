@@ -62,7 +62,7 @@ export const privacyBoundaryIndexEn: Record<PrivacyBoundaryIndexId, PrivacyBound
   },
   mcp_plugin: {
     title: 'MCP and plugins',
-    summary: 'Detail pages explain the risks of MCP services, plugin commands, automatic actions and external services.',
+    summary: 'Detail pages need to show the risks of MCP services, plugin commands, automatic actions and external services.',
     data: ['Service and tool names', 'Information sent to tools', 'Materials they can read', 'Plugin description', 'Information used by automatic actions'],
     storage: 'MCP and plugin settings are stored on this device; sign-in credentials are listed under Stored credentials below.',
     cloud: 'Whether data leaves this device depends on the service or plugin. Features that can reach the open internet or outside services are marked high risk by default.',
