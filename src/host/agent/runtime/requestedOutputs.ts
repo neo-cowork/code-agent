@@ -9,6 +9,7 @@ import { TURN_OUTCOME } from '../../../shared/constants/agent';
 import { isReadOnlyArtifactTool, SCRIPT_EXTENSIONS } from '../../../shared/contract/artifactRoleRegistry';
 import { SESSION_TASK_UNVERIFIED_REPORT_LEAD } from '../../../shared/i18n/sessionTaskClosingCopy';
 import { isBackgroundWakeMessage } from './backgroundWakeMessage';
+import { findReadOnlyListedInputs } from './listedInputEvidence';
 import { runTouchedPathValues } from './deliverableDiskCheck';
 import type { RuntimeContext } from './runtimeContext';
 
@@ -357,6 +358,10 @@ export function findMissingRequestedOutputsOnDisk(
     && Number.isFinite(options.turnStartedAt)
     && options.turnStartedAt > 0;
   const missing: string[] = [];
+  const untouched = new Set<string>();
+  /** 本轮写过、但工具没报路径的文件（脚本改的）。 */
+  const writtenUnreported: string[] = [];
+  const turnStart = options?.turnStartedAt ?? 0;
   for (const name of names.slice(0, TURN_OUTCOME.MAX_DELIVERABLE_CLAIMS)) {
     const candidateFiles: Array<{ filePath: string; normalizedFile: string; realFilePath: string | undefined }> = [];
     const expandedAbsolute = name.startsWith('~/')
@@ -392,6 +397,16 @@ export function findMissingRequestedOutputsOnDisk(
     ) {
       continue;
     }
+    for (const { filePath, normalizedFile } of candidateFiles) {
+      try {
+        const info = statSync(filePath);
+        if (!info.isFile() || info.size <= 0) continue;
+        if (info.mtimeMs < turnStart) untouched.add(name);
+        else if (allowFreshProducerDisk) writtenUnreported.push(normalizedFile);
+      } catch {
+        // 不在盘上
+      }
+    }
     if (!allowPreexisting && !allowFreshProducerDisk) {
       missing.push(name);
       continue;
@@ -412,7 +427,15 @@ export function findMissingRequestedOutputsOnDisk(
       missing.push(name);
     }
   }
-  return missing;
+  // 交接时明说的产出不靠措辞豁免，哪怕同一份契约里还有没写文件名的产出。
+  const contract = options?.requestedOutputs;
+  const declared = contract ? resolveStructuredDeliverableContract(contract).expectedOutputs : [];
+  const editedFormats = (contract?.outputs ?? []).filter((slot) => slot.edit && !slot.file).map((slot) => slot.format.replace(/^\./, '').toLowerCase()).filter(Boolean);
+  const readOnly = findReadOnlyListedInputs({
+    request, requestFiles: resolved.allFiles, missing, produced: [...producedResolved, ...writtenUnreported],
+    isUntouchedExistingFile: (name) => untouched.has(name) && !declared.includes(name) && !editedFormats.some((format) => formatMatchesFileExtension(format, name)),
+  });
+  return missing.filter((name) => !readOnly.has(name));
 }
 
 /**

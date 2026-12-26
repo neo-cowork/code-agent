@@ -188,6 +188,15 @@ const PLATFORM_TASK = /(?<![\u4e00-\u9fff])(?:请|帮我|麻烦|你)*(?:去|上|
 const OPERATION = /下载(?!文件夹|目录|好的|下来的)|填(?:写|报)?.{0,8}表|查(?:看|询)?.{0,4}订单|\b(?:download|fill (?:in |out )?(?:the |a )?form|check (?:my )?orders?|(?:use|using|via|in) (?:the |a |my )?(?:neo )?(?:managed )?<browser>)/i;
 const TOUCHES_PLACE = union(COMPARE, SHOW, LOOK, OPEN, /整理|汇总|提取|列出/);
 
+// “页面” also names files the user already has. With no site, address or browser named, no verb that looks
+// at, opens, visits or compares something, and no shop fact asked from them, handing those pages over
+// says nothing about a browser.
+const WEB_PLACE = /<(?:site|url|browser)>/;
+// Tabs and links exist nowhere but in a browser.
+const WEB_ONLY = /标签页|链接|\b(?:tabs?|links?)\b/i;
+const VIEWING = union(SIDE_BY_SIDE, FOR_USER, OPEN, SHOW, LOOK, COMPARE, ANALYZE, /浏览|访问|\b(?:visit|browse)\b/);
+const SHOP_FACT = union(PRICE, /订单|物流|库存|配送|评分|评价|优惠|折扣|\borders?\b/);
+
 export function browserIntent(prompt: string): BrowserIntent {
   const text = prompt.replace(URL_NAME, '<url>').replace(CHROME_NAME, '<browser>')
     .replace(/浏览器|\bbrowser\b/gi, '<browser>').replace(CONSOLE_NAME, '<site>')
@@ -218,7 +227,8 @@ export function browserIntent(prompt: string): BrowserIntent {
       if (!stepInOtherWork && (wishes.includes('analysis') || (wishes.includes('compare') && !RESULT.test(text)))) return 'show';
     }
   }
-  if (namesPlace && (wantsResult || background || TOUCHES_PLACE.test(text))) return 'inline';
+  const webPages = WEB_PLACE.test(text) || WEB_ONLY.test(prompt) || VIEWING.test(text) || SHOP_FACT.test(text);
+  if (namesPlace && webPages && (wantsResult || background || TOUCHES_PLACE.test(text))) return 'inline';
   if (COMPARE.test(text) && PRICE.test(text) && wantsResult) return 'inline';
   return SITE_TASK.test(text) || PLATFORM_TASK.test(text) || OPERATION.test(text) ? 'inline' : 'none';
 }

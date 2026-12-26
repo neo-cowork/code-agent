@@ -102,7 +102,7 @@
 - **Steps**: 1. 说「把这三个页面整理成周报，放后台去做，做完告诉我」。2. 看到「后台任务」面板出现任务。3. 任务完成后回到会话看结果。
 - **Selectors**: `testid:background-handoff-button` @ `src/renderer/components/features/chat/ChatInput/BackgroundHandoffButton.tsx`（运行中点「转后台继续聊」）；`testid:background-session-panel` @ `src/renderer/components/features/background/BackgroundSessionPanel.tsx`；`testid:background-session-item` @ `src/renderer/components/features/background/BackgroundSessionPanel.tsx`；`testid:background-session-stop` @ `src/renderer/components/features/background/BackgroundSessionPanel.tsx`。
 - **Expected UI**: 先回复「已交给后台」，面板里出现带短名的任务；完成后会话里出现交付结果，面板条目变为已完成。
-- **Observable**: `tool_execution_events.tool_name='delegate_task'` complete success，输出含「后台任务「…」已开始，尚未完成；完成后会在这里告诉你结果。」；会话 `status='completed'`。
+- **Observable**: `tool_execution_events.tool_name='delegate_task'` complete success，输出含「后台任务「…」已开始，尚未完成；完成后会在这里告诉你结果。」（前台步骤被挡下、由产品在同一轮代转时没有这句，改认同一回合 id 的 `HANDED_OFF_TO_BACKGROUND` 结果与 `host-handoff:` 开始行）；会话 `status='completed'`。
 - **Failure looks like**: 任务完成了没人通知；面板里一直「运行中」；重启后任务凭空消失；审批卡在后台没人看到导致 60 秒后静默超时。
 - **Proof**: 本单真跑：模型自行走 `delegate_task`（`realrun2/db-4.json` 有 `"tool_name": "delegate_task"`）。手动点 `background-handoff-button` 的路径真跑脚本驱动不了，靠 Playwright / 真机批。
 
