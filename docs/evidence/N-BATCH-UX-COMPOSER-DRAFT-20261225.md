@@ -34,7 +34,7 @@ The Chromium delayed-upload case passed. Empty Enter left the send indicator idl
 
 > ⑧ Tests for A to E through the production entries (`ChatView`, `ChatInput`, `openInitialSession`, `createSession`, the session domain route), including two claims at the same moment and drafts stored in the old format. Existing assertions stay as strict; list any changed one with its reason.
 
-The strict session action count changed from 53 to 54 to include `claimBlankSession`. The route and shared schema changes expose that action through the existing session domain on web and desktop. Regression scope covers route/schema parity, create and boot reuse, and ordinary session domain operations.
+The strict session action count changed from 53 to 54 to include `claimBlankSession`. The route and shared schema changes expose that action through the existing session domain on web and desktop. The regression range is `0730d1f82..HEAD`. It covers route/schema parity, create and boot reuse, and ordinary session domain operations.
 
 > ⑨ Reverse mutation, one per sub-item, from a backup copy: write the empty draft again; drop references from storage; restore the 50 ms delay; skip the claim; restore the single upload flag. Each turns a named test red. Paste the raw red lines, restore, show green.
 
@@ -56,7 +56,7 @@ The requested dogfood evidence remains open. Feedback closure is unverified.
 
 ## Cloud checks
 
-- Renderer build: `✓ built in 57.31s`
+- Final renderer build: `✓ built in 32.30s`
 - Design system: `✓ 设计系统门通过`
 - Copy: `[check-copy] ✓ 文案门通过`
 - Host copy: `[host-chinese-error-ratchet] ✓ 等于基线，通过（未新增）`
@@ -72,9 +72,12 @@ Additional check summaries:
 - Queued-edit and cold-start rerun: `Test Files  2 passed (2)`, `Tests  58 passed (58)`.
 - `tests/unit/ipc`: `Test Files  146 passed (146)`, `Tests  1565 passed | 6 skipped (1571)`.
 - Initial `tests/renderer/stores`: `Test Files  1 failed | 104 passed (105)`, `Tests  1 failed | 797 passed (798)`. The failed no-duplicate fixture lacked a claim response. Its full file passed in the focused rerun.
-- Initial `tests/unit/host/ipc`: `Test Files  1 failed | 4 passed (5)`, `Tests  1 failed | 39 passed (40)`. The existing workspace-owner case timed out at 30 seconds under concurrent checks and passed in the later focused run.
+- Final `tests/unit/host/ipc`: `Test Files  5 passed (5)`, `Tests  40 passed (40)`. The existing workspace-owner case timed out at 30 seconds under concurrent checks in the first run.
+- Voice settings suite reruns: 32 passed on the feature branch and 32 passed on `origin/main`. The required components run had flagged one case in that suite.
 - Chromium with the repository fixture server: 3 Find cases, 1 conversation rewind case, 1 delayed upload case, and 1 two-window claim case passed.
 
 ## Implementation decisions
 
 The host lease lasts 120 seconds, and the renderer renews it every 20 seconds while an open chat is blank. Session storage keeps the window identifier across a refresh. Automatic reuse requires the host's positive response. Direct sidebar navigation remains available.
+
+证据档位：static-contract + hermetic-protocol + fault-injection + real-runtime (Cloud Chromium with fixtures)
