@@ -474,6 +474,8 @@ it.each([
   [3, { outputs: [{ format: 'png', file: 'ppt_samples/a.png' }] }],
   [2, { outputs: [{ format: 'image/png', file: 'ppt_samples/a.png' }] }],
   [0, {}],
+  [3, {}],
+  [3, { outputs: [{ format: 'image/png', file: 'ppt_samples/a.png' }] }],
   [3, { read_only: true, inputs: ['draft.json'], hostOwned: true }],
 ] as const)('checks the preview contract with %i PNGs, ignoring draft %j', async (count, draft) => {
   const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'preview-contract-')));
@@ -504,8 +506,16 @@ it.each([
       expect(prompts).toHaveLength(1);
       for (const file of files) expect(prompts[0]).toContain(`](<${file}>)`);
       expect(prompts[0]).toContain('These three images are the only outputs of this step and replace any filename checklist later in this message.');
+      expect(prompts[0]).toContain('Do not add file links or paths or report the PPTX as missing.');
     } else {
       expect(completion.data.verdict).toBe('deliverable_incomplete');
+      const failed = await wakeAfterCompose(
+        { ...preview, status: 'failed', resultText: String(completion.data.error) },
+        [{ ...first, role: 'user', timestamp: 1 }],
+      );
+      expect(failed.prompts).toHaveLength(1);
+      expect(failed.prompts[0]).not.toMatch(/!\[|AskUserQuestion|choose a style/);
+      expect((failed.calls[0][3] as Message['metadata'])?.pptSamples).toBeUndefined();
     }
   } finally {
     rmSync(root, { recursive: true, force: true });
