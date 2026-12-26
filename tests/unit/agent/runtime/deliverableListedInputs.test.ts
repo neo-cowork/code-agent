@@ -1290,6 +1290,41 @@ describe('a list whose opening does not say the pages are material stays owed', 
     expect(result.missing).toEqual(PAGES);
   });
 
+  // 助手在历轮 F08 里真写过的要求和引言：改动词说的是报告、占位文字或「需要时再读」，不是来源页面。
+  it.each([
+    '- 可以加一小节「本周概览」；再加一小节「下周重点」，只写源文件里明确提到的下周计划（产品页面提到下周计划发布新版本），不要编造其他内容。',
+    '- 源页面没提供的信息，一律放进"待补充"清单，不要脑补',
+    '- 只创建这一个文件，不要修改三个源 HTML 文件。',
+    '- 如需补充细节可再 Read 这些文件核对。',
+    '任务：把该目录下两个页面整理成一份统一周报。',
+  ])('a real requirement that changes only the report leaves the sources as inputs: %s', async (request) => {
+    for (const report of ['说明.md', '汇总.html']) {
+      const result = await gate(`源文件：\n${list}\n\n把这两个页面的内容整理成一份周报，保存为 ${report}。要求：\n${request}${closing}`, ['a.html', 'b.html'], [report]);
+
+      expect(result.missing).toEqual([]);
+    }
+  });
+
+  it.each([
+    '- 再加一小节联系方式（两个页面都要加）。',
+    '- 用户说 "请把这两个页面改成深色。"',
+    '- 两个页面统一改成蓝色。',
+    '- 补充这两个页面的联系方式。',
+    '- 只改这两个页面。',
+  ])('the look-alike that changes the pages keeps them owed: %s', async (request) => {
+    for (const report of ['说明.md', '汇总.html']) {
+      const result = await gate(`源文件：\n${list}\n\n把这两个页面的内容整理成一份周报，保存为 ${report}。要求：\n${request}${closing}`, ['a.html', 'b.html'], [report]);
+
+      expect(result.missing).toEqual(['a.html', 'b.html']);
+    }
+  });
+
+  it('asking to create only these files keeps them owed', async () => {
+    const result = await gate(`请只创建这两个文件：\n${list}\n${endings[0]}${closing}`, ['a.html', 'b.html'], ['说明.md']);
+
+    expect(result.missing).toEqual(['a.html', 'b.html']);
+  });
+
   // 改写途中自己量出来的写法：同一段文字能拆成好几种读法时，耗时会随长度翻倍。直接量判定函数，不把解析器自己的耗时算进来。
   it.each(['需要', '源文件原文', '目录下有', '准备两份', '\n', '说明。a.html '])('a long run of %j is judged quickly', (unit) => {
     for (const size of [60, 280, 1_000]) {
