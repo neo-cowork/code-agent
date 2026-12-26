@@ -295,7 +295,11 @@ export const zhSettingsSystem = {
           repairActions: '修复动作',
         },
         repairActionLabels: {
-          clearWebserverPort: '退出占用端口的程序',
+          'clear-webserver-port': '退出占用端口的程序',
+          'inspect-boot-diagnostics': '查看启动报告',
+          'disable-hot-renderer': '使用安装包自带的界面',
+          'rebuild-renderer-cache': '重新下载界面更新',
+          'rebuild-desktop-bundle': '重新安装 Agent Neo',
         },
       },
     },
