@@ -1226,6 +1226,70 @@ describe('a list whose opening does not say the pages are material stays owed', 
     expect(result.missing).toEqual([]);
   });
 
+  // 报告是纯文字时，光说「页面」指的也只能是手上那两页；要求的说法列不完，看不出在取材就仍欠交。
+  it.each([
+    '页面顶部加导航。',
+    '页面底部放版权信息。',
+    '页面背景用深色。',
+    '网页首屏放一张大图。',
+    '页面支持中英文切换。',
+    '页面里的按钮放大一点。',
+    '页面打开要快。',
+    '页面走极简路线。',
+    '页面结构重新梳理一下。',
+  ])('a demand on "the page" means the listed pages when the report is plain text: %s', async (request) => {
+    for (const at of [`${endings[1]}${request}`, `${endings[1]}要求：\n- 用中文。\n- ${request}`]) {
+      const result = await gate(`源文件：\n${list}\n${at}${closing}`, ['a.html', 'b.html'], ['说明.md']);
+
+      expect(result.missing).toEqual(['a.html', 'b.html']);
+    }
+  });
+
+  it.each([
+    '页面标题作为小节标题。',
+    '页面没提到的写「未提供」。',
+    '页面数字逐个核对。',
+    '只写页面上有的。',
+    '写完对照页面检查一遍。',
+    '注明每条数字来自哪个页面。',
+    '页面底部的数据也要提取。',
+    '最终交付 Markdown 而不是网页。',
+    '页面本身很短。',
+    '先重新读一遍页面。',
+  ])('taking material from "the page" leaves the pages as inputs: %s', async (request) => {
+    for (const at of [`${endings[1]}${request}`, `${endings[1]}要求：\n- 用中文。\n- ${request}`]) {
+      const result = await gate(`源文件：\n${list}\n${at}${closing}`, ['a.html', 'b.html'], ['说明.md']);
+
+      expect(result.missing).toEqual([]);
+    }
+  });
+
+  // 助手在 f08-r27 第 3 次真写过的说明，去掉了「无占位符」：汇总出来的也是网页，「页面末尾」说的是新页面。
+  const pageReport = (request: string) => `该目录下有三个页面文件，内容分别如下（可直接 Read 确认）：\n${PAGES.map((page, i) => `${i + 1}. ${page}：${facts[i]}`).join('\n')}\n\n任务：把这三个页面的内容整理合并成一份结构清晰的中文周报，保存为工作目录下的单个离线 HTML 文件「本周周报-汇总.html」。要求：\n- 标题为「本周周报（2026-12-21 至 2026-12-27）」，忠实呈现三个页面的原始数据。\n- ${request}\n- 写完后重新 Read 该文件确认内容完整，然后结束。`;
+
+  it.each([
+    '页面末尾加一个简短的「本周概览」小结，仅基于上述已有内容归纳，不引入新事实。',
+    '在页面顶部加一个标题。',
+  ])('a requirement on the layout of the new web page leaves the sources as inputs: %s', async (request) => {
+    const done = await gate(pageReport(request), PAGES, ['本周周报-汇总.html']);
+    expect(done.missing).toEqual([]);
+
+    rmSync(path.join(workspace, '本周周报-汇总.html'));
+    const unwritten = await gate(pageReport(request), PAGES, ['notes.txt']);
+    expect(unwritten.missing).toEqual(['本周周报-汇总.html']);
+  });
+
+  it.each([
+    '三个页面末尾都加一个小结。',
+    '每个页面末尾加一个小结。',
+    '原页面末尾加一个小结。',
+    '页面1-销售周报.html 末尾加一个小结。',
+  ])('the same requirement on the listed pages keeps them owed: %s', async (request) => {
+    const result = await gate(pageReport(request), PAGES, ['本周周报-汇总.html']);
+
+    expect(result.missing).toEqual(PAGES);
+  });
+
   // 改写途中自己量出来的写法：同一段文字能拆成好几种读法时，耗时会随长度翻倍。直接量判定函数，不把解析器自己的耗时算进来。
   it.each(['需要', '源文件原文', '目录下有', '准备两份', '\n', '说明。a.html '])('a long run of %j is judged quickly', (unit) => {
     for (const size of [60, 280, 1_000]) {

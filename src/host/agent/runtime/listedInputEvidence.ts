@@ -251,6 +251,16 @@ const TEXT_ONLY_RE = /\.(?:md|markdown|txt|csv|json)$/iu;
 const LOOK = '(?:字号|字体|颜色|配色|布局|排版|版式|样式|响应式|深色|浅色|页脚|页眉|导航|按钮|间距|圆角|动画|手机|移动端|小屏|标题)';
 const LOOK_CHANGE_RE = new RegExp(String.raw`(?:[做改弄换调]成|适配|修好|修复|调整|美化)[^，,。；;]{0,8}?${LOOK}|${LOOK}[^，,。；;]{0,6}?(?:太[小大]|放大|缩小|[弄调][大小好])|标题[都全][^，,。；;]{0,2}(?:配|加|换|改|译)|按[^，,。；;]{0,8}(?:色|风格|主题)[^，,。；;]{0,4}出|修[^，,。；;]{0,4}bug`, 'iu');
 const ABOUT_REPORT_RE = /周报|报告|说明|文档|markdown|表格|小?节|章|板块|概览|总览/iu;
+/** 「页面顶部」「网页右上角」：页面上的位置。「页面底部的数据」说的是那里写着的东西，不算。 */
+const PAGE_SPOT = String.raw`(?:页面|网页)的?最?(?:顶[部端]|底[部端]|末尾|结尾|尾部|开头|头部|首屏|中间|中央|四周|背景|[左右][上下]?[角边侧面方]?|[上下][方边])(?![的角边侧面方])`;
+const PAGE_SPOT_RE = new RegExp(PAGE_SPOT, 'u');
+/** 「页面里没写的」「页面上有的」「页面未提供」「页面标题作为小节标题」：拿页面当材料说。 */
+const PAGE_AS_MATERIAL_RE = /(?:页面|网页)(?:本身)?(?:[里中上内]面?)?(?:都|也|所|已|并)*(?:没有?|未|有|提[到及供]|写|给出|列|说|记|原话|原句)|(?:页面|网页)[^，,。；;]{0,6}(?:作为|当作|当成)|(?:页面|网页)(?:都|均|也)?(?:是|编码)(?![^，,。；;]{0,8}(?:式|色|风格|主题|版式|布局))|忠实|沿用|照[搬抄]|只取|找[到出]|写上|(?:不是|不需要[^，,。；;]{0,4}|而非)(?:页面|网页)|[每一]个(?:页面|网页)[^，,。；;]{0,4}[一二两三\d]\s*[段行句条]/u;
+/** 另一份产出是纯文字时，光说「页面」指的也只能是手上那几页；看不出是在取材，就是对它们提要求。 */
+const asksOfBarePages = (clause: string) => /页面|网页/u.test(clause) && (PAGE_SPOT_RE.test(clause) || /重新(?![^，,。；;]{0,4}(?:读|打开|看|核|检查|确认))/u.test(clause) || !(isPlain(clause) || PAGE_AS_MATERIAL_RE.test(clause)
+  || READ_OR_REPORTED_RE.test(clause.replace(/打开(?=要|得|速)/gu, ' ')) || ABOUT_REPORT_RE.test(clause) || PLAIN_DESCRIPTION_RE.test(clause.replace('本身', '')) || findPointing(clause, TAKES_FROM, '页面|网页')));
+/** 汇总出来的也是网页时，要求条目里「页面末尾加一个小结」说的是新页面。 */
+const NEW_PAGE_LAYOUT_RE = new RegExp(String.raw`^(\s*(?:[-*•]|\d+[.)、）])\s*)(?:可以?|再|在)*${PAGE_SPOT}[^，,。；;]*`, 'u');
 
 type ClauseUse = 'reads' | 'touches' | 'elsewhere';
 
@@ -461,7 +471,7 @@ function namedOutputs(request: readonly string[], pages: RegExp): { names: strin
  * - 盘上：该文件早于本轮就在且非空；请求点了名、又不是点名产出的文件，本轮一个都没被写过（写过说明页面正在被改）；
  * - 产出：请求另外点名了产出，且每个都有着落（本轮写出，或自己仍记欠交）；
  * - 说法：请求从这几页取材或归纳它们（或把新产出另列一张清单），指着它们说的每半句话都只是读取、取材或保护。
- * 已知漏查：另外的产出也是网页，改动要求又没提到页面，就分不清指谁（「……汇总成 说明.html。再做成响应式布局。」）。
+ * 已知漏查：另外的产出也是网页，改动要求没点明是哪几页，就按说新页面算（「……汇总成 说明.html。再做成响应式布局。」）。
  */
 export function findReadOnlyListedInputs(input: {
   request: string;
@@ -487,12 +497,15 @@ export function findReadOnlyListedInputs(input: {
   if (!separate.some((output) => /\.html?$/iu.test(output))) pointers.push(BARE_PAGES);
   const names = new RegExp(pointers.join('|'), 'iu');
   const textOnly = separate.length > 0 && separate.every((output) => TEXT_ONLY_RE.test(output));
+  const webReportAt = filled.findIndex((line) => separate.some((output) => /\.html?$/iu.test(output) && line.includes(output)));
   const introducesList = (index: number) => ENDS_WITH_COLON_RE.test(filled[index])
     && LISTING_LINE_RE.test(filled[index + 1] ?? '') && !REQUEST_WORD_RE.test(filled[index]);
   if (itemsAskForPages(filled, names) || filled.some((line, index) => {
     const kind = { listing: LISTING_LINE_RE.test(line), introducesList: introducesList(index) };
-    return line.split(SENTENCE_SPLIT_RE).some((sentence) => touchesListedFiles(sentence, kind, names)
-      || (textOnly && !ABOUT_REPORT_RE.test(withoutNames(sentence)) && LOOK_CHANGE_RE.test(sentence)));
+    const said = webReportAt >= 0 && index > webReportAt ? line.replace(NEW_PAGE_LAYOUT_RE, '$1') : line;
+    return said.split(SENTENCE_SPLIT_RE).some((sentence) => touchesListedFiles(sentence, kind, names)
+      || (textOnly && !ABOUT_REPORT_RE.test(withoutNames(sentence)) && LOOK_CHANGE_RE.test(sentence))
+      || (textOnly && !ENDS_WITH_COLON_RE.test(line) && !sentence.match(FILE_NAME_RE) && !DEFINITE_PAGES_RE.test(sentence) && splitClauses(sentence).some(asksOfBarePages)));
   })) return none;
   const isReadFrom = filled.some((line, index) => withoutNames(line).split(SENTENCE_SPLIT_RE).some((said) => CONDENSE_RE.test(said) && (!bareList || CONDENSES_CONTENT_RE.test(said) || DEFINITE_PAGES_RE.test(said)))
     || (ENDS_WITH_COLON_RE.test(line) && labelsMaterial(withoutNotes(line)) === 'source' && LISTING_LINE_RE.test(filled[index + 1] ?? '') && filled[index + 1].match(FILE_NAME_RE) !== null)
