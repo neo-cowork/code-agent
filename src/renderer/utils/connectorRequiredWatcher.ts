@@ -63,8 +63,9 @@ export function resumeConnectorTask(entry: ConnectorRequiredEntry, nativeStatuse
   const messageActions = useMessageActionStore.getState();
   if (!messageActions._send) return false;
   if (!useConnectorRequiredStore.getState().claimResume(entry.sessionId, entry.connectorId)) return false;
-  const t = languages[useAppStore.getState().language];
-  const text = interpolate(t.connectorRequired.continuation, { name: connectorDisplayName(entry.connectorId, nativeStatuses) });
+  const language = useAppStore.getState().language;
+  const t = languages[language];
+  const text = interpolate(t.connectorRequired.continuation, { name: connectorDisplayName(entry.connectorId, language, nativeStatuses) });
   void messageActions.sendPrompt(text);
   return true;
 }

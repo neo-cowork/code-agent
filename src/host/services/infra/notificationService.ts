@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { NeedsInputNativeFallback } from './needsInputNativeFallback';
 import type { ApprovalNotificationContext } from '../../../shared/i18n/approvalNotification';
 import { roleWakeFallbackBody } from '../../../shared/i18n/roleWakeNotificationCopy';
+import { parseScheduledJobName } from '../../../shared/i18n/cronNotificationTitle';
 import { notificationSessionTitle } from '../../../shared/notificationSessionTitle';
 // ============================================================================
 // Notification Service
@@ -192,6 +193,8 @@ interface NotificationDeliveryPayload extends Pick<NotificationShowEvent, 'sessi
 }
 
 interface BudgetedNotification extends NotificationBudgetItem {
+  /** Only plain successes can drop the completion prefix. Older persisted items keep their full titles. */
+  plainScheduledCompletion?: boolean;
   helperSuffix?: string;
   id: string;
   type: RecordedNotification['type'];
@@ -199,6 +202,35 @@ interface BudgetedNotification extends NotificationBudgetItem {
   delivery: Omit<NotificationDeliveryPayload, 'id' | 'title' | 'body' | 'sessionId'>;
   /** 首次暂存时间（落盘用，补发日志报最老一条的年龄）。 */
   enqueuedAt?: number;
+}
+
+// The native card fits roughly four lines. Only pair adjacent, short successes.
+// Keep exceptional titles intact and in order, including their status.
+function compactScheduledDigest(
+  items: BudgetedNotification[], titles: string[], locale: NotificationDigestLocale,
+): string | undefined {
+  if (items.length < 3 || items.some(item => !item.delivery.jobId || item.helperSuffix)) return;
+  const names = titles.map(title => parseScheduledJobName(title));
+  if (names.some(name => !name) || new Set(names).size !== names.length) return;
+  const rows = titles.map((title, i) => items[i].plainScheduledCompletion ? names[i]! : title);
+  if (items.some(item => !item.plainScheduledCompletion) && items.length <= 4) return;
+  const separator = locale === 'zh' ? '、' : ', ';
+  const lines: string[] = [];
+  for (let i = 0; i < rows.length; i++) {
+    const needsSpace = lines.length + rows.length - i > 4;
+    if (needsSpace && items[i].plainScheduledCompletion && items[i + 1]?.plainScheduledCompletion
+      && !rows[i].includes(separator) && !rows[i + 1].includes(separator)) {
+      const pair = rows[i] + separator + rows[i + 1];
+      if (pair.length <= 19) {
+        lines.push(pair);
+        i++;
+        continue;
+      }
+    }
+    lines.push(rows[i]);
+  }
+  const body = lines.join('\n');
+  return body.length <= 320 ? body : undefined;
 }
 
 class NotificationService implements Disposable {
@@ -400,7 +432,8 @@ class NotificationService implements Disposable {
       this.deliverNow(items[0], 'window-end');
       return false;
     }
-    const text = getNotificationDigestText(readNotificationLocale());
+    const locale = readNotificationLocale();
+    const text = getNotificationDigestText(locale);
     const sessionIds = [...new Set(items.map((item) => item.sessionId).filter(Boolean))];
     const unique = new Map<string, { suffix?: string; count: number }>();
     for (const item of items) {
@@ -450,8 +483,9 @@ class NotificationService implements Disposable {
       }
     }
     const omitted = items.length - shown;
-    // Preserve the inline summary for repeated ordinary (non-helper) notifications.
-    const body = text.body(titles, shown, omitted);
+    const compact = !omitted && titles.length === items.length
+      ? compactScheduledDigest(items, groups.map(group => group.title), locale) : undefined;
+    const body = compact ?? text.body(titles, shown, omitted);
     const digestNotificationId = `notification_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     logger.info('Notification folded into digest', {
       reason: 'budget-digest', count: items.length, ...(omitted ? { omitted } : {}),
@@ -552,7 +586,10 @@ class NotificationService implements Disposable {
       windowRemainingMs: this.budget.getWindowRemainingMs(), heldCount: this.budget.getHeldCount(),
       note: 'folded by budget, not delivered individually',
     });
-    if (!item.delivery.markSessionUnread) return disposition;
+    // Approval may already have been read. A held scheduled result needs a fresh
+    // sidebar dot now, without sending a banner or marking it again at window end.
+    const scheduledResult = item.type === 'task_complete' && item.delivery.jobId && item.sessionId.trim();
+    if (!item.delivery.markSessionUnread && !scheduledResult) return disposition;
     this.broadcastSessionAttentionMark(item.sessionId);
     delete item.delivery.markSessionUnread;
     return disposition;
@@ -719,6 +756,8 @@ class NotificationService implements Disposable {
     this.enqueueBudgeted({
       intent,
       urgent: options?.urgent,
+      ...(data.jobId && !failed && !data.incomplete && !data.code && !helperSuffix
+        ? { plainScheduledCompletion: true } : {}),
       budgetExempt: intent === 'task_complete' && options?.userInitiated === true,
       type: intent,
       sessionId: data.sessionId,
@@ -820,6 +859,20 @@ class NotificationService implements Disposable {
       delivery: { urgent: true },
     });
     logger.info('Mailbox follow-up due notification', { sessionId: data.sessionId, disposition });
+    return disposition === 'delivered';
+  }
+
+  notifyCloudRunRetention(data: { sessionId: string; title: string; body: string }): boolean {
+    if (!this.isIntentAllowed('needs_input') || !this.shouldNotify(true)) return false;
+    const disposition = this.enqueueBudgeted({
+      intent: 'needs_input',
+      type: 'plugin',
+      sessionId: data.sessionId,
+      title: data.title,
+      body: sanitizeNotificationText(data.body, 320, { omitIds: true }),
+      delivery: { urgent: true },
+    });
+    logger.info('Cloud run retention notification', { sessionId: data.sessionId, disposition });
     return disposition === 'delivered';
   }
 

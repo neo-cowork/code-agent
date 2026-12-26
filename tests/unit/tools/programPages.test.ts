@@ -120,6 +120,38 @@ describe('the same input through a direct call and a program', () => {
     expect(result.success).toBe(true);
     expect(evidence).toMatchObject({ state: 'complete', unresolved: [] });
   });
+
+  it('refuses to scan a valid slide deck in either path instead of returning a text preview', async () => {
+    const { default: JSZip } = await import('jszip');
+    const zip = new JSZip();
+    zip.file('ppt/presentation.xml', '<p:presentation/>');
+    zip.file('ppt/slides/slide1.xml', '<a:t>needle</a:t>');
+    const dir = await workspaceWith({ 'deck.pptx': await zip.generateAsync({ type: 'nodebuffer' }) });
+    let opened = 0;
+    patchFs('fs/promises', 'open', open => async (...args: unknown[]) => {
+      if (String(args[0]).endsWith('/deck.pptx')) opened++;
+      return open(...args);
+    });
+    const { result, evidence } = await runProgram(dir, async call => {
+      for (const extra of [{}, { offset: 2, limit: 1, cursor: 'not-a-slide-cursor' }]) {
+        const { cursor, ...bounds } = extra;
+        const args = { file_path: 'deck.pptx', ...bounds, scan: { literal: 'needle', ...(cursor ? { cursor } : {}) } };
+        const shown = await direct(dir, 'Read', args);
+        expect(shown.success).toBe(false);
+        expect(shown.output ?? '').not.toContain('Slide text only');
+        expect(shown.metadata?.code).toBe('SCAN_UNSUPPORTED_SOURCE');
+        expect(await call('Read', args)).toEqual({
+          ok: false, code: shown.metadata?.code, retryable: false, execution: 'completed',
+        });
+      }
+      return { finished: true };
+    });
+    expect(opened).toBe(0);
+    expect(result.success).toBe(true);
+    expect(evidence).toMatchObject({
+      state: 'partial', calls: 2, sourceRefs: [], unresolved: [{ code: 'SCAN_UNSUPPORTED_SOURCE' }],
+    });
+  });
 });
 
 it('restores a long line exactly from fragments that never split a character', async () => {
@@ -668,6 +700,28 @@ describe('stopping and retrying', () => {
     expect(failures()).toBe(1);
     expect(result.success).toBe(false);
     expect(evidence).toMatchObject({ state: 'partial', calls: 1 });
+  });
+
+  it.each([{}, { scan: { literal: 'a' } }])('stops on a denial at the file type probe (%j)', async extra => {
+    const dir = await workspaceWith({ 'a.txt': 'a', 'b.txt': 'b' });
+    let opened = 0;
+    patchFs('fs/promises', 'open', open => async (...args: unknown[]) => {
+      if (String(args[0]).endsWith('/a.txt') && ++opened === 1) {
+        throw Object.assign(new Error('probe refused'), { code: 'EPERM' });
+      }
+      return open(...args);
+    });
+    const { result, evidence } = await runProgram(dir, async call => {
+      expect(await call('Read', { file_path: 'a.txt', ...extra })).toEqual({
+        ok: false, code: 'EPERM', retryable: false, execution: 'completed',
+      });
+      expect(await call('Read', { file_path: 'b.txt' })).toEqual(stopped);
+    });
+    expect(opened).toBe(1);
+    expect(result.success).toBe(false);
+    expect(evidence).toMatchObject({ state: 'partial', calls: 1, sourceRefs: [], unresolved: [
+      { code: 'EPERM' }, { code: 'NESTED_CALL_STOPPED' },
+    ] });
   });
 
   it.skipIf(process.getuid?.() === 0)('stops for good on a file the system will not open', async () => {

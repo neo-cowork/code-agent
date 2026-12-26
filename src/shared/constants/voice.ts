@@ -5,6 +5,14 @@
 
 import type { VoiceTurnDetectionConfig } from '../contract/voice';
 
+// Voice profile serialization and parsing share these exact delimiters.
+const voiceProfileText = {
+  zh: {
+    PROJECTS_LABEL: '最近在做：',
+    PROJECTS_SEPARATOR: '、',
+  },
+} as const;
+
 /** ADR-054 Batch 2: 会话指挥台后台任务并发上限。 */
 export const SESSION_TASK_CONCURRENCY = {
   global: 4,
@@ -339,6 +347,27 @@ export const VOICE_TEARDOWN_DRAIN_MS = 1500;
  */
 export const VOICE_END_CALL_GOODBYE_TIMEOUT_MS = 5_000;
 
+// The voice intent matcher consumes this phrase list verbatim.
+const hangupIntentPhrases = {
+  zh: [
+    '挂断',
+    '挂断电话',
+    '挂电话',
+    '挂了',
+    // 「挂掉」在通话句尾是直接的收线命令；否定式和句中用法仍由匹配器挡住。
+    '挂掉',
+    '结束通话',
+    '结束对话',
+    '先这样',
+    '就这样',
+    '拜拜',
+    '再见',
+    '回头聊',
+    '下次聊',
+    '不聊了',
+  ],
+} as const;
+
 /**
  * 用户说挂断的词表（A1，2026-07-30）。
  *
@@ -349,23 +378,7 @@ export const VOICE_END_CALL_GOODBYE_TIMEOUT_MS = 5_000;
  * 「挂断电话」「挂电话」单独成条：匹配是句尾比对，「挂断」这一条盖不住它们的尾巴。
  * 本次先做常量；「用户可配」记在 REPORT 遗留里。
  */
-export const VOICE_HANGUP_INTENT_PHRASES = [
-  '挂断',
-  '挂断电话',
-  '挂电话',
-  '挂了',
-  // 「挂掉」在通话句尾是直接的收线命令；否定式和句中用法仍由匹配器挡住。
-  '挂掉',
-  '结束通话',
-  '结束对话',
-  '先这样',
-  '就这样',
-  '拜拜',
-  '再见',
-  '回头聊',
-  '下次聊',
-  '不聊了',
-] as const;
+export const VOICE_HANGUP_INTENT_PHRASES = hangupIntentPhrases.zh;
 
 /**
  * 连续用户字幕并入上一条的时间窗（ms，R5）。VAD 把一句话切成几轮时，消息流里
@@ -616,6 +629,6 @@ export const VOICE_USER_PROFILE = {
   MAX_PROJECT_TITLE_CHARS: 80,
   /** Call instructions carry the section header and project row; Settings hides and restores them. */
   HEADER: '[Context — User profile]',
-  PROJECTS_LABEL: '最近在做：',
-  PROJECTS_SEPARATOR: '、',
+  PROJECTS_LABEL: voiceProfileText.zh.PROJECTS_LABEL,
+  PROJECTS_SEPARATOR: voiceProfileText.zh.PROJECTS_SEPARATOR,
 } as const;

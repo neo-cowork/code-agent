@@ -8,6 +8,9 @@
 
 import * as fs from 'fs';
 import { createHash } from 'crypto';
+import { dirname } from 'node:path';
+import type { ArtifactUserState } from '../../shared/artifactUserState';
+import { mergeArtifactUserState, readArtifactUserState, resolveUserStateArtifact } from '../services/artifactUserState';
 import type { CronJobDefinition } from '../../shared/contract/cron';
 import {
   findStandingRefreshJob,
@@ -31,6 +34,7 @@ export interface ArtifactRefreshRunState {
   jobId: string;
   path: string;
   snapshotId: string;
+  userState?: { target: string; values: ArtifactUserState };
   preRunSha256: string;
   metadata: Record<string, unknown>;
 }
@@ -74,11 +78,22 @@ export function beginArtifactRefresh(definition: CronJobDefinition): ArtifactRef
     console.warn(`[ArtifactStandingRefresh] target file missing, refresh not started: ${refresh.path}`);
     return undefined;
   }
+  let userState: ArtifactRefreshRunState['userState'];
+  if (/\.html?$/i.test(refresh.path)) {
+    try {
+      const target = resolveUserStateArtifact(refresh.path, [dirname(refresh.path)]);
+      const values = readArtifactUserState(target);
+      if (values) userState = { target, values };
+    } catch (error) {
+      console.warn('[ArtifactStandingRefresh] could not snapshot HTML user state:', errorText(error));
+    }
+  }
   const snapshot = createSnapshot(refresh.path, 'standing-refresh');
   return {
     jobId: definition.id,
     path: refresh.path,
     snapshotId: snapshot.id,
+    ...(userState && { userState }),
     preRunSha256: sha256OfFile(refresh.path),
     metadata: definition.metadata ?? {},
   };
@@ -138,6 +153,18 @@ async function markRefresh(
   }
 }
 
+function preserveRefreshUserState(state: ArtifactRefreshRunState): void {
+  if (!state.userState) return;
+  try {
+    const { target, values } = state.userState;
+    if (resolveUserStateArtifact(state.path, [dirname(state.path)]) === target) {
+      mergeArtifactUserState(target, values, 'existing');
+    }
+  } catch (error) {
+    console.warn('[ArtifactStandingRefresh] could not preserve HTML user state:', errorText(error));
+  }
+}
+
 /**
  * 跑后结算。成功：校验通过且内容有变 → publishVersion 留版（留版 IO 失败只降级为日志：
  * 文件已刷新且校验通过，异常冒泡会把整趟判死——调用点在 agent try/finally 之外，
@@ -166,6 +193,7 @@ export async function finishArtifactRefresh(
     ? `${STANDING_REFRESH_FAILURE.runFailedPrefix}${cronFailureSourceText(outcome.error ?? 'unknown error')}`
     : verifyRefreshedArtifact(state.path);
   if (!failure) {
+    preserveRefreshUserState(state);
     let changed = false;
     try {
       changed = sha256OfFile(state.path) !== state.preRunSha256;
@@ -185,6 +213,7 @@ export async function finishArtifactRefresh(
     return;
   }
   const restored = restoreSnapshot(state.snapshotId, state.path);
+  if (restored) preserveRefreshUserState(state);
   if (!restored) {
     console.error(`[ArtifactStandingRefresh] pre-run snapshot unavailable, could not restore: ${state.path}`);
   }

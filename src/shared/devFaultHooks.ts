@@ -27,6 +27,10 @@ export interface DevFaultHooks {
   wrapConnector<T extends ConnectorLike>(connector: T, ctx: FaultContext): T;
   /** Override the authorization card's passive automation read for the affected connector. */
   isAutomationDenied?(connectorId: string, ctx: FaultContext): boolean;
+  isAutomationPending?(connectorId: string, ctx: FaultContext): boolean;
+  /** Automation is allowed, but macOS still asks about the app's data (Reminders only). */
+  isDataAccessPending?(connectorId: string, ctx: FaultContext): boolean;
+  automationWaitCommand?(connectorId: string, timeoutMs: number, ctx: FaultContext): [string, string[]] | undefined;
   /** 当前登录用户读出口：注入可在此把读到的身份短时改写（如返回 null）。 */
   overrideCurrentUser?<T>(user: T | null, ctx: FaultContext): T | null;
 }

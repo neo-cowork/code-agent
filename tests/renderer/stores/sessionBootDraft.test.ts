@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import {
   composerDraftStorageKey,
   readComposerDraft,
+  readComposerDraftEntries,
 } from '../../../src/renderer/components/features/chat/ChatInput/composerDraftStore';
 import { openInitialSession } from '../../../src/renderer/stores/sessionBootDraft';
 
@@ -92,6 +93,21 @@ describe('cold boot lands on the session that holds the unsent draft', () => {
     expect(switchSession).not.toHaveBeenCalled();
     expect(readComposerDraft(composerDraftStorageKey('fresh', false))).toBe('typed while no session existed');
     expect(readComposerDraft(composerDraftStorageKey(null, false))).toBeNull();
+  });
+
+  it('adopting home drafts onto a created session moves both the current and older drafts', async () => {
+    localStorage.setItem(
+      composerDraftStorageKey(null, false)!,
+      JSON.stringify({ v: 2, text: 'newer home draft', older: [{ text: 'older home draft' }] }),
+    );
+    await openInitialSession({
+      sessions: [], isBlank: () => true, switchSession: vi.fn(), createSession: async () => ({ id: 'fresh-multi' }),
+    });
+    expect(readComposerDraftEntries(composerDraftStorageKey('fresh-multi', false)).map((e) => e.text)).toEqual([
+      'newer home draft',
+      'older home draft',
+    ]);
+    expect(readComposerDraftEntries(composerDraftStorageKey(null, false))).toEqual([]);
   });
 
   it('never overwrites an existing draft on the created session', async () => {

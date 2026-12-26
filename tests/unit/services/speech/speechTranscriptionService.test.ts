@@ -71,7 +71,23 @@ import {
 import {
   companionTranscriptionSettlement,
   keepVoicedTranscript,
+  type SpeechFailureReason,
+  type SpeechTranscribeResult,
 } from '../../../../src/shared/contract/speech';
+import { languages } from '../../../../src/renderer/i18n';
+import { resolveHostSpeechErrorMessage } from '../../../../src/renderer/utils/voiceInputError';
+
+/**
+ * 已知失败必须带稳定原因码；中文界面按原因码取到的文案要和服务端原文逐字节相同
+ *（中文界面逐字不变），英文界面取到的文案不含中文。
+ */
+function expectKnownFailure(result: SpeechTranscribeResult, code: string, reason: SpeechFailureReason): void {
+  expect(result).toMatchObject({ success: false, code, failure: { reason } });
+  expect(result.error).toMatch(/[\u4e00-\u9fff]/);
+  expect(resolveHostSpeechErrorMessage(code, undefined, 'local-first', languages.zh, result.failure)).toBe(result.error);
+  expect(resolveHostSpeechErrorMessage(code, undefined, 'local-first', languages.en, result.failure))
+    .not.toMatch(/[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/);
+}
 
 function makeAudioData(size = 2048): string {
   return Buffer.alloc(size, 1).toString('base64');
@@ -305,6 +321,94 @@ describe('SpeechTranscriptionService', () => {
       text: 'hello world',
       rawText: 'um hello  world',
       engine: 'local-whisper',
+    });
+  });
+
+  describe('已知失败带稳定原因码，界面不靠中文原文', () => {
+    const composer = { mimeType: 'audio/webm', source: 'composer' } as const;
+
+    it('语音输入已关闭 → disabled', async () => {
+      configureSpeech({ enabled: false });
+      const result = await new SpeechTranscriptionService().transcribe({ audioData: makeAudioData(), ...composer });
+      expectKnownFailure(result, 'DISABLED', 'disabled');
+    });
+
+    it('音频超过 50MB → audioTooLarge', async () => {
+      const result = await new SpeechTranscriptionService().transcribe({
+        audioBuffer: Buffer.alloc(50 * 1024 * 1024 + 1, 1), ...composer,
+      });
+      expectKnownFailure(result, 'AUDIO_TOO_LARGE', 'audioTooLarge');
+    });
+
+    it('音频不足 500 字节 → audioTooShort', async () => {
+      const result = await new SpeechTranscriptionService().transcribe({ audioBuffer: Buffer.alloc(10, 1), ...composer });
+      expectKnownFailure(result, 'AUDIO_TOO_SHORT', 'audioTooShort');
+    });
+
+    it('没带音频数据 → audioDataMissing', async () => {
+      const result = await new SpeechTranscriptionService().transcribe({ ...composer });
+      expectKnownFailure(result, 'INVALID_ARGS', 'audioDataMissing');
+    });
+
+    it('转出来一片空白 → noSpeech', async () => {
+      configureSpeech({ mode: 'cloud-only' });
+      groqCreateMock.mockResolvedValueOnce('   ');
+      const result = await new SpeechTranscriptionService().transcribe({ audioData: makeAudioData(), ...composer });
+      expectKnownFailure(result, 'EMPTY_RESULT', 'noSpeech');
+    });
+
+    it('静音上的语料残渣 → hallucination', async () => {
+      configureSpeech({ mode: 'cloud-only' });
+      groqCreateMock.mockResolvedValueOnce('请不吝点赞');
+      const result = await new SpeechTranscriptionService().transcribe({ audioData: makeAudioData(), ...composer });
+      expectKnownFailure(result, 'HALLUCINATION', 'hallucination');
+    });
+
+    it('ffmpeg 分段跑砸 → segmentFailed，底层原因进占位符', async () => {
+      configureSpeech({ mode: 'cloud-only', preserveAudioOnFailure: false });
+      execFileMock.mockImplementation((command: string, _args: string[], options: unknown, callback?: (...args: unknown[]) => void) => {
+        const cb = typeof options === 'function' ? options : callback;
+        if (command === 'ffmpeg') cb?.(new Error('Command failed: ffmpeg $& exit 1'));
+        else cb?.(null, { stdout: '', stderr: '' });
+        return { on: vi.fn(), kill: vi.fn() };
+      });
+      const result = await new SpeechTranscriptionService().transcribe({
+        audioBuffer: Buffer.alloc(24 * 1024 * 1024 + 1, 1), mimeType: 'audio/aac', source: 'composer',
+      });
+      expectKnownFailure(result, 'SEGMENT_FAILED', 'segmentFailed');
+      expect(result.failure?.params).toEqual({ detail: 'Command failed: ffmpeg $& exit 1' });
+    });
+
+    it('分段没切出任何片段 → segmentsEmpty', async () => {
+      configureSpeech({ mode: 'cloud-only', preserveAudioOnFailure: false });
+      execFileMock.mockImplementation((_command: string, _args: string[], options: unknown, callback?: (...args: unknown[]) => void) => {
+        const cb = typeof options === 'function' ? options : callback;
+        cb?.(null, { stdout: '', stderr: '' });
+        return { on: vi.fn(), kill: vi.fn() };
+      });
+      const result = await new SpeechTranscriptionService().transcribe({
+        audioBuffer: Buffer.alloc(24 * 1024 * 1024 + 1, 1), mimeType: 'audio/aac', source: 'composer',
+      });
+      expectKnownFailure(result, 'EMPTY_RESULT', 'segmentsEmpty');
+    });
+
+    it('本地转写抛出的原因码原样带回（超时）', async () => {
+      configureSpeech({ mode: 'local-only' });
+      transcribeWithWhisperCppMock.mockRejectedValueOnce(new LocalSpeechTranscriptionError(
+        'TIMEOUT',
+        '转写超时（超过 300 秒）。可尝试：\n- 使用更小的模型（如 base 或 small）\n- 增加线程数\n- 分割长音频',
+        { failure: { reason: 'timeout', params: { seconds: 300 } } },
+      ));
+      const result = await new SpeechTranscriptionService().transcribe({ audioData: makeAudioData(), ...composer });
+      expectKnownFailure(result, 'TIMEOUT', 'timeout');
+    });
+
+    it('裸平台错误不带原因码（沿用原来的兜底）', async () => {
+      configureSpeech({ mode: 'cloud-only' });
+      groqCreateMock.mockRejectedValueOnce(new Error('400 unsupported_audio_format'));
+      const result = await new SpeechTranscriptionService().transcribe({ audioData: makeAudioData(), ...composer });
+      expect(result).toMatchObject({ success: false, code: 'TRANSCRIPTION_FAILED', error: '400 unsupported_audio_format' });
+      expect(result.failure).toBeUndefined();
     });
   });
 

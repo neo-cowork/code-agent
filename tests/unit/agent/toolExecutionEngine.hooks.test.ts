@@ -364,6 +364,41 @@ function makeMessageProcessorDeps(_ctx: RuntimeContext) {
 }
 
 describe('ToolExecutionEngine hook/telemetry argument handling', () => {
+  it('carries the actual non-foreground request only to the spawn naming policy', async () => {
+    const execute = vi.fn().mockResolvedValue({ success: true, output: 'ok' });
+    const ctx = makeRuntimeContext({ foregroundToolFace: false, toolExecutor: { execute } as never });
+    const prompt = '/review 请让协作助手核对出行费用。';
+    ctx.turn.beginRun(prompt);
+    const engine = new ToolExecutionEngine(ctx);
+    engine.setModules({ injectSystemMessage: vi.fn(), pushPersistentSystemContext: vi.fn(),
+      getCurrentAttachments: () => [] } as never, { emitTaskProgress: vi.fn() } as never,
+      { isPlanMode: () => false, setPlanMode: vi.fn() } as never);
+    const args = { task: 'Review trip costs', role: 'explore', name: '费用核算' };
+    await engine.executeSingleTool({ id: 'spawn-1', name: 'spawn_agent', arguments: args }, 0, 1);
+    expect(execute).toHaveBeenCalledWith('spawn_agent', args, expect.objectContaining({
+      spawnNamingUserPrompt: prompt,
+      foregroundUserPrompt: undefined,
+    }));
+  });
+
+  it('carries the delegated run’s original request through a non-spawn tool without treating it as foreground input', async () => {
+    const execute = vi.fn().mockResolvedValue({ success: true, output: 'ok' });
+    const original = '请让费用核算审查所有旅费。';
+    const ctx = makeRuntimeContext({ auxiliaryRun: true, foregroundToolFace: false,
+      spawnNamingUserPrompt: original, toolExecutor: { execute } as never });
+    ctx.turn.beginRun('Review the trip costs in the background.');
+    const engine = new ToolExecutionEngine(ctx);
+    engine.setModules({ injectSystemMessage: vi.fn(), pushPersistentSystemContext: vi.fn(),
+      getCurrentAttachments: () => [] } as never, { emitTaskProgress: vi.fn() } as never,
+      { isPlanMode: () => false, setPlanMode: vi.fn() } as never);
+    const args = { description: 'Review expenses', prompt: 'Work on trip costs.', subagent_type: 'explore' };
+    await engine.executeSingleTool({ id: 'task-1', name: 'Task', arguments: args }, 0, 1);
+    expect(execute).toHaveBeenCalledWith('Task', args, expect.objectContaining({
+      spawnNamingUserPrompt: original,
+      foregroundUserPrompt: undefined,
+    }));
+  });
+
   it('preserves a failed Edit, successful Read, and recovered Edit as separate terminal events', async () => {
     const execute = vi.fn()
       .mockResolvedValueOnce({ success: false, error: 'NOT_READ', metadata: { executionStarted: true } })

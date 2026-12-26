@@ -12,6 +12,7 @@ import type {
 import {
   isSurfaceConversationSnapshotV1,
   isSurfaceEvidenceCardV1,
+  isComputerInputLockEvent,
   isSurfaceExecutionEventV1,
 } from '../contract/surfaceExecution';
 import {
@@ -681,10 +682,10 @@ function projectSurfaceExecutionLedgerForExport(
         ...lastEvent.availableControls,
         ...projection.availableControls,
       ]));
-      lastEvent.artifactRefs = Array.from(new Set([
-        ...lastEvent.artifactRefs,
-        ...outputRefs,
-      ]));
+    }
+    const outputEvent = events[projection.events.findLastIndex((event) => !isComputerInputLockEvent(event))];
+    if (outputEvent) {
+      outputEvent.artifactRefs = Array.from(new Set([...outputEvent.artifactRefs, ...outputRefs]));
     }
     return {
       sessionId: projection.session.sessionId,
@@ -729,11 +730,9 @@ export function projectSurfaceExecutionMetadataForExport(
     || events.slice().reverse().map((event) => event.sessionState).find(Boolean);
   const projectedEvents = events.map(projectEvent);
   const actionResult = projectActionResult(metadata, fallback);
-  if (actionResult && projectedEvents.length > 0) {
-    projectedEvents[projectedEvents.length - 1] = {
-      ...projectedEvents[projectedEvents.length - 1],
-      actionResult,
-    };
+  if (actionResult) {
+    const index = events.findLastIndex((event) => !isComputerInputLockEvent(event));
+    if (index >= 0) projectedEvents[index] = { ...projectedEvents[index], actionResult };
   }
 
   const native: SurfaceExecutionExportProjectionV1 = {

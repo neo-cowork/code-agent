@@ -95,6 +95,7 @@ import {
 } from './subagentProtocolContext';
 import { startSubagentLifecycle } from './subagentLifecycleHooks';
 import { SubagentDoomLoopGuard } from './subagentDoomLoopGuard';
+import { resolveSpawnDisplayArgs } from './spawnDisplayNamePolicy';
 import { createSubagentTurnObservability } from './subagentTurnTrace';
 import { buildStepCapConclusion } from './subagentStepCapConclusion';
 import { noteSubagentLiveProgress } from './backgroundSubagentLiveProgress';
@@ -272,7 +273,7 @@ export class SubagentExecutor {
     const answerLedger = createMemberAnswerLedger(memberInputQueueId, context.swarmRunScope);
     const executionRunId = context.runId || context.swarmRunScope?.runId || context.traceContext?.runId || agentTask.id;
     const turnObservability = createSubagentTurnObservability({
-      sessionId, events: context.events, changedPaths: context.completionFacts?.changed,
+      sessionId, events: context.events, completionFacts: context.completionFacts,
       identity: { agentId: executionAgentId, runId: executionRunId, parentToolUseId: context.parentToolUseId },
       workingDirectory: context.worktreePath || context.cwd, warn: (message, error) => logger.warn(`[${config.name}] ${message}`, error),
     });
@@ -756,14 +757,16 @@ export class SubagentExecutor {
             steps = markSubagentToolOutcome(noteSubagentToolCall(steps, call), call.id, 'notRun');
           };
           const assistantToolCalls: ToolCall[] = response.toolCalls.map(
-            ({ guiTakeoverDisclosure: _disclosure, ...toolCall }) => toolCall,
+            ({ guiTakeoverDisclosure: _disclosure, ...toolCall }) => ({
+              ...toolCall,
+              arguments: resolveSpawnDisplayArgs(toolCall.name, toolCall.arguments, context.spawnNamingUserPrompt),
+            }),
           );
+          const callSummary = assistantToolCalls.map((tc) => `Calling ${tc.name}(${JSON.stringify(tc.arguments)})`).join('\n');
           pushObservabilityMessage({
             id: generateMessageId(),
             role: 'assistant',
-            content: response.toolCalls
-              .map((tc) => `Calling ${tc.name}(${JSON.stringify(tc.arguments)})`)
-              .join('\n'),
+            content: callSummary,
             toolCalls: assistantToolCalls,
             timestamp: Date.now(),
           });
@@ -933,6 +936,7 @@ export class SubagentExecutor {
                   runId: executionRunId,
                   sessionId: context.sessionId,
                   sourceMessageId: context.sourceMessageId,
+                  spawnNamingUserPrompt: context.spawnNamingUserPrompt,
                   agentId: executionAgentId,
                   spawnDepth: context.spawnDepth,
                   spawnMaxDepth: context.spawnMaxDepth,
@@ -1050,9 +1054,7 @@ export class SubagentExecutor {
           // Add tool results to messages
           messages.push(createRuntimeMessage({
             role: 'assistant',
-            content: response.toolCalls
-              .map((tc) => `Calling ${tc.name}(${JSON.stringify(tc.arguments)})`)
-              .join('\n'),
+            content: callSummary,
             toolCalls: assistantToolCalls,
             observation: buildObservation(
               'tool_result',
@@ -1091,12 +1093,7 @@ export class SubagentExecutor {
             timestamp: Date.now(),
           });
           emitContextSnapshot();
-          persistTelemetryTurn(
-            response.toolCalls
-              .map((tc) => `Calling ${tc.name}(${JSON.stringify(tc.arguments)})`)
-              .join('\n'),
-            response.thinking,
-          );
+          persistTelemetryTurn(callSummary, response.thinking);
 
           continue;
         }
@@ -1115,7 +1112,7 @@ export class SubagentExecutor {
           iterations, toolsUsed, toolCallCount: turnObservability.getToolCallCount(), output: answerLedger.settled(),
           failureCode: AgentFailureCode.StepCapReached,
           // 只读提示：前台照 main 按失败返回；后台注册表据此给用户一句白话（而不是「额度用完了」）。
-          ...(answerLedger.settled() ? {} : { stopHint: { kind: 'step_cap' as const, conclusion: buildStepCapConclusion({ iterations, maxIterations, messages }) } }),
+          ...(answerLedger.settled() ? {} : { stopHint: { kind: 'step_cap' as const, conclusion: buildStepCapConclusion({ iterations, maxIterations, sentActions: context.completionFacts?.sentActions, messages }) } }),
         });
       }
       return finalizeSubagentSuccess(completionDeps, { iterations, latestContextSnapshot, maxIterations, messages }, textToolCallGuard);

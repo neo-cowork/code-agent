@@ -71,7 +71,7 @@ export const AgentChip: React.FC<AgentChipProps> = ({ onOpenAgentCommand }) => {
         // 权限档、上下文环、模型芯片都比它弱一档。之前四样东西同权重并排，
         // 用户读不出哪个是人、哪个是设置。
         className="inline-flex h-8 max-w-[220px] items-center gap-1.5 rounded-lg px-1.5 text-sm font-medium text-zinc-100"
-        title={`${t.agentCommand.chipTitlePrefix}${profession ? `${label}（${profession}）` : label}${t.agentCommand.chipTitleSuffix}`}
+        title={`${t.agentCommand.chipTitlePrefix}${profession ? t.chatIo.agentWithProfession.replace('{profession}', () => profession).replace('{label}', () => label) : label}${t.agentCommand.chipTitleSuffix}`}
       >
         <RoleInitialAvatar
           roleId={activeEntry.id}
