@@ -6,16 +6,12 @@ import { Cron } from 'croner';
 import { demoWriter, sameRoutine } from './demoBinding';
 import { cancelRoutine, checkDemoUpdate, lostAccess } from './demoAuthority';
 import { v4 as uuidv4 } from 'uuid';
-import { exec } from 'child_process';
-import { promisify } from 'util';
 import { CRON_GUARDRAILS } from '../../shared/constants';
 import { CRON_CLOUD_UNAVAILABLE_MESSAGE_EN, CRON_CLOUD_UNAVAILABLE_MESSAGE_ZH } from '../../shared/utils/cronCloudUnavailable';
 import type {
   CronJobDefinition, CronJobExecution, CronJobAction, CronExecutionTrigger, CronServiceStats,
   CronMissedEvent, CronMissedReason, CreateCronJobDefinition, CronEventActionMode, CronEventDecision,
 } from '../../shared/contract/cron';
-import { getDatabase } from '../services/core/databaseService';
-import { readWakeSkipFromResult } from '../../shared/cronRunLedger';
 import { getConfigService } from '../services/core/configService';
 import { hasCronRunResult } from '../../shared/cronRunDigest';
 import type { Disposable } from '../services/serviceRegistry';
@@ -32,14 +28,14 @@ import {
 } from './cronAutomationBridge';
 import {
   isCronAgentActionResult,
-  normalizeCronJobRow,
   assertSupportedEveryScheduleUnit,
   type SupportedEveryTimeUnit,
 } from './cronNormalizers';
 import { cronPreapprovalMetadata } from './cronPreapproval';
-import { executeCronAgentAction } from './cronAgentAction';
+import { executeCronAction } from './cronActionExecutor';
+import { loadCronJobsFromDatabase, reconcileCronJobsFromDatabase } from './cronJobLoader';
 import { deleteMailboxDigestJobState, normalizeAndAssertMailboxDigestOnSave, prepareMailboxDigestOnSave } from './cronMailboxDigestSource';
-import { applyCronRunOutcome, attachCronRunCost, createCronRunCostMeterForExecution, markWakeFlatFee } from './cronRunCostMeter';
+import { applyCronRunOutcome } from './cronRunCostMeter';
 import { wakeStoppedExecutionStatus } from '../services/roleAssets/roleWakeCancellation';
 import { getEventBus } from '../services/eventing/bus';
 import { persistCronMissedTrace } from './cronMissedTrace';
@@ -47,7 +43,6 @@ import {
   assertCloudRunnableAction, assertExecutionLocationConstraints,
   assertAgentTypeOnSave,
   computeCronFireJitterMs,
-  decideOneTimeJobStartup,
   intervalToCron,
   scheduleBoundToDate,
 } from './cronExecutionPolicy';
@@ -66,7 +61,6 @@ import {
   deleteSettledCloudGhostExecutions,
   loadCronExecutionStatus, loadCloudManualExecutionId,
   loadCronExecutionsByJob,
-  loadCronLastRunAt,
   loadRecentCronExecutions,
   markInterruptedCronExecutions,
   mergeCronExecutionWindow, patchCachedCronExecutionResult, patchCachedCronExecutionSettlement,
@@ -99,22 +93,7 @@ import {
   stripWriteGrantRoot,
 } from './cronWriteGrant';
 import { cronFailureSourceText } from '../../shared/utils/cronFailureClassification';
-export { computeCronFireJitterMs } from './cronExecutionPolicy'; const execAsync = promisify(exec);
-
-// ============================================================================
-// Types
-// ============================================================================
-
-function cronDefinitionFingerprint(definition: CronJobDefinition): string {
-  const { runCount: _runCount, updatedAt: _updatedAt, ...persisted } = definition;
-  return JSON.stringify(persisted);
-}
-
-/** DB 行的远端指针：normalizeCronJobRow 不回传 cloud_job_id，读行处统一走这里。 */
-function rowCloudJobId(row: unknown): string | undefined {
-  const value = (row as Record<string, unknown>).cloud_job_id;
-  return typeof value === 'string' ? value : undefined;
-}
+export { computeCronFireJitterMs } from './cronExecutionPolicy';
 
 // ============================================================================
 // CronService
@@ -993,7 +972,7 @@ export class CronService implements Disposable {
     }
   }
 
-  private async executeAction(
+  private executeAction(
     definition: CronJobDefinition,
     action: CronJobAction,
     timeout?: number,
@@ -1003,87 +982,14 @@ export class CronService implements Disposable {
     // host 绑定的回复目的地登记进会话；其余分支不消费。
     eventTrigger?: CronExecutionTrigger, tick?: number,
   ): Promise<unknown> {
-    switch (action.type) {
-      case 'demonstration':
-        if (!executionId) throw new Error('DEMO_REQUIRED');
-        return (await import('./cronDemoAction')).executeDemo(this, definition, action, executionId,
-          id => this.recordExecutionSessionId(definition.id, executionId, id), tick);
-      case 'shell': {
-        const { stdout, stderr } = await execAsync(action.command, {
-          cwd: action.cwd,
-          env: { ...process.env, ...action.env },
-          timeout: timeout || 60000,
-        });
-        return { stdout, stderr };
-      }
-
-      case 'tool': {
-        throw new Error('unsupported_action');
-      }
-
-      case 'agent': {
-        return executeCronAgentAction({
-          loadJob: (jobId) => this.jobs.get(jobId)?.definition,
-          updateJob: (jobId, updates) => this.updateJob(jobId, updates),
-          deliverCronResult: (job, result, execId, gate) => this.deliverCronResult(job, result, execId, gate),
-          recordSessionId: (execId, sessionId) => this.recordExecutionSessionId(definition.id, execId, sessionId),
-        }, definition, action, executionId, eventPayloadBlock, timeout, eventTrigger);
-      }
-
-      case 'webhook': {
-        const response = await fetch(action.url, {
-          method: action.method,
-          headers: action.headers,
-          body: action.body ? JSON.stringify(action.body) : undefined,
-        });
-        return { status: response.status, body: await response.text() };
-      }
-
-      case 'ipc': {
-        throw new Error('unsupported_action');
-      }
-
-      case 'memory-consolidation': {
-        // Internal maintenance: file truth + SQLite mirror are one lifecycle change.
-        const { consolidateLightMemory } = await import('../lightMemory/consolidation');
-        const { getDatabase } = await import('../services/core/databaseService');
-        const report = await consolidateLightMemory({
-          dryRun: action.dryRun ?? false,
-          db: getDatabase(),
-        });
-        console.error(
-          `[CronService] Memory consolidation ${report.applied ? 'applied' : 'no-op'}`
-          + ` (dryRun=${report.dryRun}, triggered=${report.triggered}, actions=${report.actions.length}): ${report.reason}`,
-        );
-        return report;
-      }
-
-      case 'role-wake': {
-        // 角色主动性：cadence 到点 → 完整醒来循环（内部文档）
-        const { wakeRole } = await import('../services/roleAssets/roleProactivity');
-        const { requireUnpausedWakeResult } = await import('../services/roleAssets/wakeRunGuard');
-        const wakeStartedAt = new Date().toISOString();
-        // 只计量不设闸：role-wake 历史上不吃 maxRunBudget（本单不扩权），外层闸仍是全局预算池。
-        const costMeter = createCronRunCostMeterForExecution(undefined, executionId);
-        const wakeResult = await costMeter.run(() => wakeRole(action.roleId, 'cadence', { executionId })).then(requireUnpausedWakeResult).catch((error: unknown) => {
-          attachCronRunCost(error, costMeter);
-          throw error;
-        });
-        const lost = readWakeSkipFromResult(wakeResult)?.info?.connectorIds;
-        if (lost?.length) await (await import('./cronConnectorLost')).recordCronConnectorLost(definition, lost, Date.now, { notify: true });
-        const wakeCostUsd = costMeter.getCostUsd();
-        console.error(
-          `[CronService] Role wake ${wakeResult.status}`
-          + ` (role=${wakeResult.roleId}, decision=${wakeResult.decision ?? '-'}, session=${wakeResult.sessionId ?? '-'})`
-          + ` startedAt=${wakeStartedAt} completedAt=${new Date().toISOString()}`
-          + (wakeResult.skipReason ? `: ${wakeResult.skipReason}` : ''),
-        );
-        return wakeCostUsd > 0 ? { ...wakeResult, costUsd: wakeCostUsd } : markWakeFlatFee(wakeResult);
-      }
-
-      default:
-        throw new Error(`Unknown action type`);
-    }
+    return executeCronAction({
+      loadJob: (jobId) => this.jobs.get(jobId)?.definition,
+      updateJob: (jobId, updates) => this.updateJob(jobId, updates),
+      deliverCronResult: (job, result, execId, gate) => this.deliverCronResult(job, result, execId, gate),
+      recordExecutionSessionId: (jobId, execId, sessionId) => this.recordExecutionSessionId(jobId, execId, sessionId),
+      executeDemo: async (def, act, execId, record, t) =>
+        (await import('./cronDemoAction')).executeDemo(this, def, act, execId, record, t),
+    }, definition, action, timeout, executionId, eventPayloadBlock, eventTrigger, tick);
   }
 
   /**
@@ -1162,134 +1068,31 @@ export class CronService implements Disposable {
     }, gate);
   }
 
-  private async loadJobsFromDatabase(): Promise<void> {
-    this.jobsLoaded = false;
-    try {
-      const db = getDatabase().getDb();
-      if (!db) {
-        console.error('[CronService] Database not available, starting with empty jobs');
-        return;
-      }
-      const rows = db.prepare('SELECT * FROM cron_jobs').all() as unknown[];
-      let loadedCount = 0;
-      const now = Date.now();
-      for (const row of rows) {
-        const job = normalizeCronJobRow(row);
-        if (!job) {
-          console.error('[CronService] Skipping invalid cron job row');
-          continue;
-        }
-
-        // 过期的一次性任务停用而不是静默挂起（maka 护栏自查 A5-⑥）：
-        // datetime 已过（app 关闭期间错过触发窗）时 croner 永远不会再触发，
-        // 旧行为是任务留在 enabled 状态装作还会跑。停用并落库，让状态与事实一致。
-        // misfire 宽限窗（N-CRON-RESILIENCE）：刚错过不久（≤MISFIRE_GRACE_MS）且没跑过的照跑，
-        // 覆盖重启/升级/短暂崩溃的空档；该趟已开始过（跑一半崩溃）不整趟重跑（R3 不变量 B，
-        // 判据见 decideOneTimeJobStartup）；超窗才判离线错过停用。
-        if (job.runsOn === 'local' && job.enabled && job.schedule.type === 'at') {
-          const decision = decideOneTimeJobStartup(job, now, loadCronLastRunAt(job.id));
-          if (decision.kind !== 'register') {
-            if (decision.kind === 'catch-up') {
-              this.jobs.set(job.id, { definition: job });
-              console.error(
-                `[CronService] One-time job ${job.id} due ${new Date(decision.dueAt).toISOString()} `
-                + 'within misfire grace window; running it now',
-              );
-              void this.runScheduledJob(job.id).catch((err) => {
-                console.error(`[CronService] Grace-window catch-up failed for job ${job.id}:`, err);
-              });
-            } else {
-              const disabled = { ...job, enabled: false, updatedAt: now };
-              this.jobs.set(disabled.id, { definition: disabled });
-              await this.persistJob(disabled);
-              if (decision.dueAt != null) {
-                await this.recordMissedJob(disabled, decision.dueAt, undefined, decision.missedReason);
-              }
-              console.error(`[CronService] One-time job ${job.id} ${decision.alreadyStarted ? 'already started before restart (interrupted mid-run); disabled without re-running' : 'missed its schedule while app was offline; disabled'}`);
-            }
-            loadedCount += 1;
-            continue;
-          }
-        }
-
-        if (isCronJobRunnable(job)) {
-          this.jobs.set(job.id, { definition: job, cloudJobId: rowCloudJobId(row) });
-          this.registerJob(job);
-          const activeJob = this.jobs.get(job.id);
-          const previousScheduledAt = activeJob?.cronInstance
-            ?.previousRuns(1, new Date(now))[0]
-            ?.getTime();
-          if (previousScheduledAt != null && previousScheduledAt < now) {
-            const lastRunAt = loadCronLastRunAt(job.id) ?? job.createdAt;
-            if (lastRunAt < previousScheduledAt) {
-              // misfire 宽限窗（N-CRON-RESILIENCE）：窗内照跑（补这一趟），
-              // 超窗判离线错过、标 skipped 不补跑（保留既有 recordMissedJob 语义）。
-              if (now - previousScheduledAt <= CRON_GUARDRAILS.MISFIRE_GRACE_MS) {
-                console.error(
-                  `[CronService] Job ${job.id} missed tick ${new Date(previousScheduledAt).toISOString()} `
-                  + 'within grace window; running catch-up',
-                );
-                void this.runScheduledJob(job.id).catch((err) => {
-                  console.error(`[CronService] Grace-window catch-up failed for job ${job.id}:`, err);
-                });
-              } else {
-                await this.recordMissedJob(job, previousScheduledAt, activeJob?.cronInstance?.nextRun()?.getTime());
-              }
-            }
-          }
-        } else {
-          this.jobs.set(job.id, { definition: job, cloudJobId: rowCloudJobId(row) });
-        }
-        loadedCount += 1;
-      }
-      this.jobsLoaded = true;
-      console.error(`[CronService] Loaded ${loadedCount} jobs from database`);
-    } catch (error) {
-      console.error('[CronService] Failed to load jobs from database:', error);
-    }
+  private loadJobsFromDatabase(): Promise<void> {
+    return loadCronJobsFromDatabase({
+      jobs: this.jobs,
+      setJobsLoaded: (loaded) => { this.jobsLoaded = loaded; },
+      persistJob: (job, cloudJobId) => this.persistJob(job, cloudJobId),
+      registerJob: (definition) => this.registerJob(definition),
+      runScheduledJob: (jobId) => this.runScheduledJob(jobId),
+      recordMissedJob: (definition, scheduledAt, nextRunAt, missedReason) =>
+        this.recordMissedJob(definition, scheduledAt, nextRunAt, missedReason),
+    });
   }
 
   /** 另一 webServer 进程写 DB 后，驻留执行器按同一内存任务表重建 timer。 */
-  private async reconcileJobsFromDatabase(): Promise<void> {
-    if (!this.isInitialized || this.jobsReconcileInFlight) return;
-    this.jobsReconcileInFlight = true;
-    this.jobsLoaded = false;
-    let changed = false;
-    try {
-      const db = getDatabase().getDb();
-      if (!db) return;
-      const rows = db.prepare('SELECT * FROM cron_jobs').all() as unknown[];
-      const seen = new Set<string>();
-      for (const row of rows) {
-        const definition = normalizeCronJobRow(row);
-        if (!definition) continue;
-        seen.add(definition.id);
-        const current = this.jobs.get(definition.id);
-        if (current && definition.updatedAt < current.definition.updatedAt) continue;
-        if (current && cronDefinitionFingerprint(current.definition) === cronDefinitionFingerprint(definition)) continue;
-        current?.cronInstance?.stop();
-        this.jobs.set(definition.id, { definition, cloudJobId: current?.cloudJobId ?? rowCloudJobId(row) });
-        if (isCronJobRunnable(definition)) this.registerJob(definition);
-        this.cronEventTrigger?.groupListenChecks.forget(definition.id);
-        changed = true;
-        console.error(`[CronService] Reconciled job from database: ${definition.name} (${definition.id})`);
-      }
-      for (const [jobId, current] of this.jobs) {
-        if (seen.has(jobId)) continue;
-        current.cronInstance?.stop();
-        this.jobs.delete(jobId);
-        this.cronEventTrigger?.groupListenChecks.forget(jobId);
-        this.executions.delete(jobId);
-        changed = true;
-        console.error(`[CronService] Removed job deleted from database: ${jobId}`);
-      }
-      this.jobsLoaded = true;
-    } catch (error) {
-      console.error('[CronService] Failed to reconcile jobs from database:', error);
-    } finally {
-      this.jobsReconcileInFlight = false;
-    }
-    if (changed) this.notifyJobsChanged();
+  private reconcileJobsFromDatabase(): Promise<void> {
+    return reconcileCronJobsFromDatabase({
+      isInitialized: () => this.isInitialized,
+      isReconcileInFlight: () => this.jobsReconcileInFlight,
+      setReconcileInFlight: (inFlight) => { this.jobsReconcileInFlight = inFlight; },
+      setJobsLoaded: (loaded) => { this.jobsLoaded = loaded; },
+      jobs: this.jobs,
+      executions: this.executions,
+      registerJob: (definition) => this.registerJob(definition),
+      forgetGroupListenCheck: (jobId) => this.cronEventTrigger?.groupListenChecks.forget(jobId),
+      notifyJobsChanged: () => this.notifyJobsChanged(),
+    });
   }
 
   private async recordMissedJob(
