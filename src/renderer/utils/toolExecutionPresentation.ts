@@ -361,6 +361,13 @@ export function isRemindersReadAuthorizationFailure(
   return toolName === 'reminders' && metadata?.code === 'not_authorized' && metadata.accessProbeDenied === true;
 }
 
+function resolvePhotoArchiveFailureCopy(toolName: string | undefined, code: unknown, t: Translations): string | undefined {
+  const copy = t.toolStepHumanize.photoArchiveFailure;
+  return toolName === 'photo_archive' && typeof code === 'string' && Object.hasOwn(copy, code)
+    ? copy[code as keyof typeof copy]
+    : undefined;
+}
+
 type ConnectorFailureCodeKey = 'not_authorized' | 'not_found' | 'awaiting_permission';
 type ConnectorFailureDomain = 'mail' | 'calendar' | 'reminders' | 'default';
 
@@ -453,6 +460,8 @@ export function humanizeToolError(
   /** 直播结果按调用 id 对上已决存证。刷新后只剩落库的结果。 */
   toolCallId?: string,
 ): HumanizedToolError | null {
+  const photoArchiveCopy = resolvePhotoArchiveFailureCopy(toolName, metadata?.code, t);
+  if (photoArchiveCopy) return { summary: photoArchiveCopy };
   if (isRemindersReadAuthorizationFailure(toolName, metadata)) {
     return { summary: t.toolErrors.remindersReadDenied };
   }
@@ -697,6 +706,8 @@ export function localizeToolUserMessage(message: string, t: Translations): strin
 }
 
 export function humanizeToolFailureReason(toolCall: Pick<ToolCall, 'name' | 'result'>, t: Translations): string {
+  const photoArchiveCopy = resolvePhotoArchiveFailureCopy(toolCall.name, toolCall.result?.metadata?.code, t);
+  if (photoArchiveCopy) return photoArchiveCopy;
   if (toolCall.result?.metadata?.code === 'awaiting_permission') {
     const pending = resolveConnectorFailureCodeCopy(toolCall.name, toolCall.result.metadata, undefined, t);
     if (pending) return pending.folded;
@@ -863,7 +874,8 @@ export function buildToolErrorActions(
   if (!failed) {
     return { show: false, errorText: '', canRetry: false };
   }
-  const errorText = result.userMessage ?? resolveModelFacingErrorCopy(result, t) ?? (result.error
+  const errorText = resolvePhotoArchiveFailureCopy(toolCall.name, result.metadata?.code, t)
+    ?? result.userMessage ?? resolveModelFacingErrorCopy(result, t) ?? (result.error
     || (typeof result.output === 'string' ? result.output : ''));
   const supersededBeforeExecution = result.metadata?.executionStarted === false
     && isSupersededToolCall(result.metadata, result.toolCallId || toolCall.id);
