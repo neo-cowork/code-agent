@@ -136,11 +136,11 @@ export function isAttendedRefusal(toolName: string, metadata: Record<string, unk
 /** Observe TCC around the actual tool call, without launching the app or requesting access. */
 export async function observeNativeAutomation<T extends { ok: boolean; code?: string }>(
   toolName: string, runId: string | undefined, signal: AbortSignal, execute: () => Promise<T>,
-  parkable = isQuotaWaitParkableRun(getConfiguredApplicationRunRegistry(), runId),
+  parkable?: boolean,
 ): Promise<T> {
   const target = nativeToolPermissionTarget(toolName);
   if (!target || target === 'calendar' || signal.aborted || hasFreshNativeRefusal(runId, target)
-    || !parkable) return execute();
+    || !(parkable ?? isQuotaWaitParkableRun(getConfiguredApplicationRunRegistry(), runId))) return execute();
   const bridge = nativeToolPassiveBridge();
   if (!bridge) return execute();
   const read = async () => (await readNativeAutomation(bridge, target)).status;
