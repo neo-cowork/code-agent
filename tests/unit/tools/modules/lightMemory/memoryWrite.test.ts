@@ -37,6 +37,20 @@ vi.mock('../../../../../src/host/memory/directiveMemoryConfirmation', () => ({
   },
 }));
 
+vi.mock('../../../../../src/host/services/core/databaseService', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('../../../../../src/host/services/core/databaseService')>();
+  return {
+    ...actual,
+    getDatabase: () => ({
+      listMemoryJournal: () => [],
+      appendFileMemoryJournal: vi.fn(),
+    }),
+  };
+});
+
+import { roleSkillHistoryHandlers } from '../../../../../src/host/ipc/roleSkillHistory.ipc';
+import { getRoleMemoriesDir } from '../../../../../src/host/services/roleAssets/roleAssetPaths';
+
 import { memoryWriteModule } from '../../../../../src/host/tools/modules/lightMemory/memoryWrite';
 
 function makeLogger(): Logger {
@@ -86,6 +100,73 @@ describe('memoryWriteModule (native)', () => {
 
   afterEach(async () => {
     await fs.rm(tmpDir, { recursive: true, force: true });
+  });
+
+  describe('role skill history', () => {
+    const roleId = 'researcher';
+    const filename = 'skill_weekly.md';
+    const target = { roleId, filename };
+
+    const writeSkill = (content: string, agentRole = roleId, name = filename) => runWrite({
+      action: 'write', filename: name, name: 'Weekly', description: 'Weekly procedure',
+      type: 'skill', content,
+    }, { subagent: { agentRole } });
+
+    it('snapshots an overwrite and restores the exact previous file in the same role', async () => {
+      expect((await writeSkill('Keep this line\nUse the original method')).ok).toBe(true);
+      expect(await roleSkillHistoryHandlers.hasSkillHistory(undefined, target)).toMatchObject({ data: false });
+      const skillPath = path.join(getRoleMemoriesDir(roleId), filename);
+      const previous = await fs.readFile(skillPath, 'utf8');
+
+      expect((await writeSkill('Keep this line\nUse the new method')).ok).toBe(true);
+      const current = await fs.readFile(skillPath, 'utf8');
+      expect(current).toContain('Use the new method');
+      expect(await roleSkillHistoryHandlers.hasSkillHistory(undefined, target)).toMatchObject({ data: true });
+      expect(await roleSkillHistoryHandlers.readSkillDiff(undefined, target)).toMatchObject({
+        success: true, data: { previous, current },
+      });
+
+      expect((await writeSkill('Second role content', 'other-role')).ok).toBe(true);
+      expect((await writeSkill('Another memory', roleId, 'skill_other.md')).ok).toBe(true);
+      const otherPaths = [
+        path.join(getRoleMemoriesDir('other-role'), filename),
+        path.join(getRoleMemoriesDir(roleId), 'skill_other.md'),
+      ];
+      const otherFiles = await Promise.all(otherPaths.map((file) => fs.readFile(file)));
+      expect(await roleSkillHistoryHandlers.restoreSkillVersion(undefined, target)).toMatchObject({
+        success: true, data: { restored: true },
+      });
+      expect(await fs.readFile(skillPath, 'utf8')).toBe(previous);
+      expect(await Promise.all(otherPaths.map((file) => fs.readFile(file)))).toEqual(otherFiles);
+      expect(await roleSkillHistoryHandlers.hasSkillHistory(undefined, target)).toMatchObject({ data: false });
+    });
+
+    it('rejects unsafe targets and a history directory linked to another role', async () => {
+      expect((await writeSkill('Original version')).ok).toBe(true);
+      expect((await writeSkill('Other role version', 'other-role')).ok).toBe(true);
+      const otherDirectory = getRoleMemoriesDir('other-role');
+      const otherPath = path.join(otherDirectory, filename);
+      const otherBefore = await fs.readFile(otherPath);
+      for (const action of Object.values(roleSkillHistoryHandlers)) {
+        for (const unsafe of [
+          { roleId: '../other-role', filename },
+          { roleId: 123, filename },
+          { roleId, filename: 'skill_../other.md' },
+          { roleId, filename: 'skill_..\\other.md' },
+          { roleId, filename: 'ordinary.md' },
+        ]) {
+          expect(await action(undefined, unsafe)).toMatchObject({
+            success: false, error: { code: 'INVALID_ARGS' },
+          });
+        }
+      }
+      await fs.symlink(otherDirectory, path.join(getRoleMemoriesDir(roleId), '.history'), 'junction');
+      await expect(roleSkillHistoryHandlers.restoreSkillVersion(undefined, target))
+        .rejects.toThrow('Invalid role skill history directory.');
+      expect((await writeSkill('Blocked overwrite')).ok).toBe(false);
+      expect(await fs.readFile(path.join(getRoleMemoriesDir(roleId), filename), 'utf8')).toContain('Original version');
+      expect(await fs.readFile(otherPath)).toEqual(otherBefore);
+    });
   });
 
   describe('schema', () => {

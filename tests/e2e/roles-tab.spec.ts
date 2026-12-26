@@ -19,6 +19,10 @@
 //     主动性 + 角色记忆 + 工作履历在「记录」，角色定义在「个性化」。
 // ============================================================================
 
+import { randomUUID } from 'node:crypto';
+import * as fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
 import { test, expect, type Page } from './fixtures/axeTest';
 import { dismissFirstRunDialogs } from './firstRunDialogs';
 
@@ -92,6 +96,53 @@ test('角色详情：记录 tab 的 主动性 / 记忆 / 履历 + 个性化 tab 
   // 返回能力中心
   await detail.getByRole('button', { name: '能力中心' }).click();
   await expect(hub.getByTestId('expert-card-数据分析师')).toBeVisible({ timeout: 10_000 });
+});
+
+test('role skill history shows the line diff and restores the saved version', async ({ page, baseURL }) => {
+  const hub = await openExpertPanel(page);
+  const dataDirectory = process.env.CODE_AGENT_E2E_DATA_DIR
+    || path.join(os.tmpdir(), `code-agent-e2e-data-${new URL(baseURL!).port}`);
+  const memoryDirectory = path.join(dataDirectory, 'roles', '溯真', 'memories');
+  const historyDirectory = path.join(memoryDirectory, '.history');
+  const suffix = randomUUID();
+  const name = `Weekly browser skill ${suffix}`;
+  const untouchedName = `Weekly without history ${suffix}`;
+  const filename = `skill_e2e_${suffix}.md`;
+  const active = path.join(memoryDirectory, filename);
+  const snapshot = path.join(historyDirectory, filename);
+  const untouched = path.join(memoryDirectory, `skill_e2e_new_${suffix}.md`);
+  const header = `---\nname: ${name}\ndescription: Weekly instructions\nscope: role\n---\n\n`;
+  const previous = header + 'Shared context\nOriginal browser method\n';
+  const untouchedText = header.replace(name, untouchedName) + 'Keep this file unchanged.\n';
+
+  await fs.mkdir(historyDirectory, { recursive: true });
+  try {
+    await Promise.all([
+      fs.writeFile(active, header + 'Shared context\nCurrent browser method\n', { flag: 'wx' }),
+      fs.writeFile(snapshot, previous, { flag: 'wx' }),
+      fs.writeFile(untouched, untouchedText, { flag: 'wx' }),
+    ]);
+
+    await hub.getByTestId('expert-detail-溯真').click();
+    const detail = page.getByTestId('role-detail-page-溯真');
+    await detail.getByTestId('role-detail-tab-records').click();
+    const row = detail.locator('div.rounded-lg').filter({ has: detail.getByText(name, { exact: true }) });
+    const untouchedRow = detail.locator('div.rounded-lg').filter({
+      has: detail.getByText(untouchedName, { exact: true }),
+    });
+    await expect(untouchedRow.getByText('Keep this file unchanged.')).toBeVisible();
+    await expect(untouchedRow.getByRole('button', { name: '恢复上一版本' })).toHaveCount(0);
+    await row.getByRole('button', { name: '查看改动' }).click();
+    await expect(row.getByText('− Original browser method', { exact: true })).toBeVisible();
+    await expect(row.getByText('+ Current browser method', { exact: true })).toBeVisible();
+    await row.getByRole('button', { name: '恢复上一版本' }).click();
+    await expect(row.getByText(/Shared context\s+Original browser method/)).toBeVisible();
+    await expect(row.getByRole('button', { name: '恢复上一版本' })).toHaveCount(0);
+    expect(await fs.readFile(active, 'utf8')).toBe(previous);
+    expect(await fs.readFile(untouched, 'utf8')).toBe(untouchedText);
+  } finally {
+    await Promise.all([active, snapshot, untouched].map((file) => fs.rm(file, { force: true })));
+  }
 });
 
 test('主动性开关：开启每日简报 → 立即生效并持久化', async ({ page }) => {

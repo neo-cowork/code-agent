@@ -214,7 +214,12 @@ export interface ScopedMemoryTarget {
 }
 
 /** 写入一条记忆（带 frontmatter）+ 更新该层索引 */
-export async function writeScopedMemory(target: ScopedMemoryTarget, entry: RoleMemoryEntry): Promise<string> {
+export async function writeScopedMemory(
+  target: ScopedMemoryTarget,
+  entry: RoleMemoryEntry,
+  writeFile: (filePath: string, content: string) => Promise<void> = (filePath, content) =>
+    fs.writeFile(filePath, content, 'utf-8'),
+): Promise<string> {
   const filename = sanitizeMemoryFilename(entry.filename);
   if (target.scope === 'role' && target.roleId) {
     await ensureRoleAssetDirs(target.roleId);
@@ -238,7 +243,7 @@ ${safeContent}
 `;
 
   const filePath = path.join(dirs.memoriesDir, filename);
-  await fs.writeFile(filePath, fileContent, 'utf-8');
+  await writeFile(filePath, fileContent);
   await updateScopedIndex(dirs.indexPath, filename, safeDescription);
   logger.info('Scoped memory written', { scope: target.scope, roleId: target.roleId, filename });
   return filePath;
