@@ -194,6 +194,31 @@ describe('RoleFirstWakeCard', () => {
     expect(skipFirstWake).not.toHaveBeenCalled();
   });
 
+  it('reveals an earlier cron proposal when the open thread polls the introduction to completion', async () => {
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    getFirstWake.mockResolvedValue({ state: 'running', sourcesMode: 'none', suggestions: [] });
+    listWakeProposals.mockResolvedValue([]);
+    useSessionStore.setState({
+      currentSessionId: 'expert-1',
+      sessions: [{ id: 'expert-1', metadata: { expertThread: { roleId: 'role-1', setAt: 1 } } }] as never,
+    });
+    await act(async () => { render(<RoleFirstWakeThreadBanner />); });
+    const first = screen.getByTestId('role-first-wake-card');
+    expect(first.getAttribute('data-state')).toBe('running');
+    const title = '起草竞品简报';
+    listWakeProposals.mockClear().mockResolvedValue([{ title, prompt: '请起草简报。', createdAt: '2026-12-26T01:00:00Z' }]);
+    await act(async () => { listeners.get(IPC_CHANNELS.CRON_EXECUTION_SETTLED)?.({ sessionId: 'scheduled-run' }); });
+    expect(listWakeProposals).toHaveBeenCalledWith('role-1');
+    expect(screen.queryByText(title)).toBeNull();
+
+    getFirstWake.mockResolvedValue({ state: 'completed', sourcesMode: 'none', suggestions: [], intro: '请连接新闻来源。' });
+    await act(async () => { await vi.advanceTimersByTimeAsync(3000); });
+    expect(screen.getByTestId('role-first-wake-card')).toBe(first);
+    expect(screen.getByText('请连接新闻来源。')).toBeTruthy();
+    expect(screen.queryAllByRole('button', { name: title })).toHaveLength(1);
+    expect(skipFirstWake).not.toHaveBeenCalled();
+  });
+
   it('消费最后一条后刷新为 skipped，清掉可见信号且不显示每日醒来提议两次', async () => {
     const lastSuggestion: RoleFirstWakeSnapshot = {
       ...COMPLETED,

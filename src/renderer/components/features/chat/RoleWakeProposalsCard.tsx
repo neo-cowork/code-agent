@@ -10,6 +10,7 @@ import { useI18n } from '../../../hooks/useI18n';
 import ipcService, { DomainInvokeError } from '../../../services/ipcService';
 import { acceptWakeProposal, dismissWakeProposal, getFirstWake, listWakeProposals } from '../../../services/rolesClient';
 import { useAppStore } from '../../../stores/appStore';
+import { RoleFirstWakeStateContext } from './roleFirstWakeStateContext';
 import { prepareExpertThread } from '../../../utils/inviteExpert';
 
 interface RoleWakeProposalsCardProps {
@@ -19,6 +20,7 @@ interface RoleWakeProposalsCardProps {
 }
 
 export const RoleWakeProposalsCard: React.FC<RoleWakeProposalsCardProps> = ({ roleId, framed = false }) => {
+  const wakeState = React.useContext(RoleFirstWakeStateContext);
   const { t } = useI18n();
   const copy = t.roleWakeProposals;
   const firstWakeCardRoleId = useAppStore((state) => state.firstWakeCardRoleId);
@@ -43,7 +45,7 @@ export const RoleWakeProposalsCard: React.FC<RoleWakeProposalsCardProps> = ({ ro
       })
       .catch(() => { if (!cancelled) setSnapshot(null); });
     return () => { cancelled = true; };
-  }, [roleId, firstWakeCardRoleId, revision]);
+  }, [roleId, firstWakeCardRoleId, wakeState, revision]);
 
   if (snapshot?.roleId !== roleId || !snapshot.proposals.length) return null;
   const { wake, proposals } = snapshot;

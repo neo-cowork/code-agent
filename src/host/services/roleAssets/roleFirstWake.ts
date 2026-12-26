@@ -14,6 +14,7 @@
 // 现在就要这份介绍；首次醒来也不计入醒来次数。失败不重试、不重发。
 // ============================================================================
 
+import { roleWakeWriteBackContext } from './roleWakeWriteBackContext';
 import * as fs from 'fs/promises';
 import * as path from 'path';
 import { createLogger } from '../infra/logger';
@@ -866,7 +867,10 @@ async function runFirstWake(roleId: string, deps?: FirstWakeDeps): Promise<void>
     }
 
     const runner = deps?.runner ?? defaultFirstWakeRunner;
-    const { finalOutput } = await runner({ roleId, sessionId: session.id, prompt, allowedToolNames });
+    const input = { roleId, sessionId: session.id, prompt, allowedToolNames };
+    const { finalOutput } = sourcesMode === 'none'
+      ? await roleWakeWriteBackContext.run({ roleId, sessionId: session.id, kind: 'introduction' }, runner, input)
+      : await runner(input);
     const suggestions = parseFirstWakeSuggestions(finalOutput, sourcesMode);
     const intro = extractIntro(finalOutput, displayName);
     // 用户在会话里看到的是正文，不是建议 JSON。跳过路径也剥，避免后台会话留下围栏。

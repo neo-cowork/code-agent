@@ -112,9 +112,10 @@ vi.mock('@host/session/sessionEventService', () => ({
 vi.mock('../../../../src/host/agent/agentRegistry', () => ({
   resolveAgent: () => undefined,
 }));
+const mockCapabilities = vi.hoisted(() => vi.fn(async () => ({ items: [] })));
 // 能力中心：默认无已连接源（外部增量段不进 prompt；带源行为见 roleWakeFindWork.test.ts）
 vi.mock('../../../../src/host/services/capabilities/capabilityCenterService', () => ({
-  getCapabilityCenterService: () => ({ listCapabilities: async () => ({ items: [] }) }),
+  getCapabilityCenterService: () => ({ listCapabilities: mockCapabilities }),
 }));
 
 // hooks：RoleWake 事件 fire-and-forget，测试中不关心
@@ -895,10 +896,23 @@ describe('roleProactivity', () => {
         expect(await listWakeProposals(RESEARCHER)).toEqual([expect.objectContaining(card)]);
       });
 
+      it.each([2, 8])('keeps a regular text-only report on day %i in the inspection path', async day => {
+        await atRoleAge((day - 1) * dayMs);
+        const summary = 'Compared competitor pricing in the conversation.';
+        await appendRoleHistory(RESEARCHER, { date: TODAY, artifactLabel: summary, artifactRef: '-', summary });
+        primeWakeRun('report');
+
+        await wakeRole(RESEARCHER, 'cadence');
+
+        expect(mockOrchestrator.sendMessage).toHaveBeenCalledWith(
+          expect.stringContaining(ROLE_ASSETS.WAKE_PROMPT_HEAD_CADENCE), undefined, expect.any(Object),
+        );
+      });
+
       it('does not count the first wake introduction as a product', async () => {
         await atRoleAge(dayMs);
         const summary = 'Explained how to connect sources for the daily brief.';
-        await appendRoleHistory(RESEARCHER, { date: TODAY, artifactLabel: summary, artifactRef: '-', summary });
+        await appendRoleHistory(RESEARCHER, { date: TODAY, artifactLabel: summary, artifactRef: '-', summary, firstWakeIntro: true });
         primeProposal();
 
         await wakeRole(RESEARCHER, 'cadence');
@@ -911,10 +925,24 @@ describe('roleProactivity', () => {
         expect(mockRunRoleWriteBack).not.toHaveBeenCalled();
       });
 
+      it('preserves inspection when source inventory fails after an introduction', async () => {
+        await atRoleAge(dayMs);
+        const summary = 'Explained how to connect sources.';
+        await appendRoleHistory(RESEARCHER, { date: TODAY, artifactLabel: summary, artifactRef: '-', summary, firstWakeIntro: true });
+        mockCapabilities.mockRejectedValueOnce(new Error('offline'));
+        primeWakeRun('report');
+
+        await wakeRole(RESEARCHER, 'cadence');
+
+        expect(mockOrchestrator.sendMessage).toHaveBeenCalledWith(
+          expect.stringContaining(ROLE_ASSETS.WAKE_PROMPT_HEAD_CADENCE), undefined, expect.any(Object),
+        );
+      });
+
       it('keeps product inspection when a real artifact follows the introduction', async () => {
         await atRoleAge(dayMs);
         const summary = 'Introduced the daily brief.';
-        await appendRoleHistory(RESEARCHER, { date: TODAY, artifactLabel: summary, artifactRef: '-', summary });
+        await appendRoleHistory(RESEARCHER, { date: TODAY, artifactLabel: summary, artifactRef: '-', summary, firstWakeIntro: true });
         await seedProductHistory(RESEARCHER);
         primeWakeRun('report');
 
