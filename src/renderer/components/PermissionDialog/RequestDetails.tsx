@@ -242,7 +242,7 @@ export function RequestDetails({ request, hideConsequence = false, pathContext }
       {pluginOriginNotice}
       {externalScopeNotice}
       {formSubmitReason && (
-        <p className="break-all text-xs leading-5 text-zinc-300" data-testid="browser-session-reason">
+        <p className="break-words text-xs leading-5 text-zinc-300" data-testid="browser-session-reason">
           {formSubmitReason}
         </p>
       )}
