@@ -62,6 +62,7 @@ export function createWorkbenchActions({
 
     syncWorkbenchForSession: (sessionId) => {
       const state = get();
+      if (sessionId && sessionId === state.workbenchSessionKey) return;
       const { logsPinned } = useRightPanelTabsStore.getState();
       const outgoingTabs = state.workbenchTabs.filter((view) => view !== 'logs' || logsPinned);
       const workbenchBySession = state.workbenchSessionKey

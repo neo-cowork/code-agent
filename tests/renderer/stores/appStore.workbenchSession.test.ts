@@ -3,6 +3,8 @@
 import { beforeEach, describe, expect, it } from 'vitest';
 import { useAppStore } from '../../../src/renderer/stores/appStore';
 
+import { useRightPanelTabsStore } from '../../../src/renderer/stores/rightPanelTabsStore';
+
 describe('appStore workbench per-session', () => {
   beforeEach(() => {
     useAppStore.setState({
@@ -13,6 +15,24 @@ describe('appStore workbench per-session', () => {
       workbenchBySession: {},
       workbenchSessionKey: null,
     });
+  });
+
+  it.each([false, true])('carries Logs to another chat only when pinned (%s)', (pinned) => {
+    useRightPanelTabsStore.getState().setLogsPinned(pinned);
+    try {
+      const store = useAppStore.getState();
+      store.syncWorkbenchForSession('session-a');
+      useAppStore.setState({ workbenchTabs: ['logs'], activeWorkbenchTab: 'logs' });
+
+      store.syncWorkbenchForSession('session-b');
+
+      expect(useAppStore.getState()).toMatchObject({
+        workbenchTabs: pinned ? ['logs'] : [],
+        activeWorkbenchTab: pinned ? 'logs' : null,
+      });
+    } finally {
+      useRightPanelTabsStore.getState().setLogsPinned(false);
+    }
   });
 
   it('snapshots and restores tabs and active view across session switches', () => {
