@@ -29,6 +29,16 @@ const NOTHING_DONE = [
   `${SALES}的字体统一成宋体`, `${SALES}里重复的行合并掉`, `${SALES}里华东的行挪到最前面`, `Hide the cost column in ${SALES}.`, `给${SALES}加一列说明哪个区域最高`,
 ];
 
+/** A new file that the user gives no name. The task names it in its list, or at least records it. */
+const NEW_FILE_WITHOUT_NAME = [
+  `把${SALES}整理一下，按区域出一份汇总表，在后台做，做完告诉我`, `瞅瞅${SALES}，按区域弄一份表给我`, `${SALES}按区域汇总，做成一张新表`, `${SALES}太乱了，帮我按区域理一份干净的表格出来`, `对着${SALES}给我列一份各区域总额的表`,
+  `${SALES}按区域汇总一下，结果存成新文件，在后台做`, `Take ${SALES} and give me a new spreadsheet with totals per region.`, `Summarize ${SALES} by region and save the result as a new file.`,
+];
+/** The file itself is to change. A copy next to it is no replacement. */
+const CHANGES_TO_FILE = [
+  `给${SALES}加一行合计`, `更新${SALES}里华东的数字`, `修改${SALES}，把表头改成中文`, `把${SALES}的空行删掉`, `Update ${SALES} with the new prices.`, `Edit ${SALES} so that the header is bold.`,
+];
+
 setUpTaskReports();
 
 beforeEach(async () => {
@@ -79,6 +89,35 @@ describe('no list, and the request names only files that were there before', () 
 });
 
 /** The parser knows no .csv or .md, so such a file has to be found in the request by its own rule. */
+describe('the task saved a file that has no name in the request', () => {
+  const file = '季度销售_区域汇总.xlsx';
+  const contracts: RequestedOutputs[] = [{ outputs: [{ format: 'xlsx', file }], inputs: [] }];
+  const each = (requests: readonly string[], listings: readonly string[]) => requests.flatMap((request) => listings.flatMap((listing) => reports.map((report) => ({ request, listing, report }))));
+
+  it.each([...each(QUESTIONS, ['listed']), ...each(NEW_FILE_WITHOUT_NAME, ['listed', 'recorded'])])('nothing is missing: $request ($listing, $report)', async ({ request, listing, report }) => {
+    const [task] = await askInBackground(request, 1, listing === 'listed' ? contracts : []);
+    await deliver(task, join(workspace, file));
+    await finish(task, 'completed', report);
+    expectDelivered(task);
+  });
+
+  it.each(each([...QUESTIONS, ...NEW_FILE_WITHOUT_NAME], ['listed']))('it is not there: $request ($report)', async ({ request, report }) => {
+    const [task] = await askInBackground(request, 1, contracts);
+    await finish(task, 'completed', report);
+    expectFailed(task);
+    expect(visibleReplies().join()).toContain(`${file} · 未核实`);
+  });
+
+  it.each(each(CHANGES_TO_FILE, ['listed', 'recorded']))('the change was not made: $request ($listing, $report)', async ({ request, listing, report }) => {
+    const [task] = await askInBackground(request, 1, listing === 'listed' ? contracts : []);
+    await deliver(task, join(workspace, file));
+    await finish(task, 'completed', report);
+    expectFailed(task);
+    // With a list, the lines name only the files in it.
+    if (listing === 'recorded') expect(visibleReplies().join()).toContain(`${SALES} · 未核实`);
+  });
+});
+
 describe('a second file in another format', () => {
   const contracts = [{ listing: 'no list', contract: [] }, { listing: 'the list has only the workbook', contract: [{ outputs: [{ format: 'xlsx', file: 'report.xlsx' }], inputs: [SALES] }] }] as Array<{ listing: string; contract: RequestedOutputs[] }>;
   const both = [

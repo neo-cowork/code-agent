@@ -478,7 +478,8 @@ export function undeliveredOutputs(
     return Boolean(info?.isFile() && info.size > 0 && info.mtimeMs >= turnStartedAt) && !isOfOtherRequest(file);
   };
   const inOwnWords = analyzeRequestedOutputs(userRequest);
-  if (!contract?.outputs.length && !asksForFile(userRequest, inOwnWords.allFiles, (file) => Boolean(stat(file)?.isFile()) && !isFresh(file))) return [];
+  const asks = asksForFile(userRequest, inOwnWords.allFiles, (file) => Boolean(stat(file)?.isFile()) && !isFresh(file));
+  if (!asks && !contract?.outputs.length) return [];
   // A file on both lists is one the task edits, so it is owed like any other output.
   const inputPaths = (contract?.inputs ?? []).filter((file) => !listed.some((output) => locate(output) === locate(file)));
   const isAmong = (files: readonly string[], file: string) => files.some(isBareName(file) ? sameFileName(file) : (other) => locate(other) === locate(file));
@@ -513,9 +514,9 @@ export function undeliveredOutputs(
   // The parser knows no .csv or .md. One that is there under the name the user gives is a file to save as well.
   const isNamed = (name: string) => request.includes(name) && !/[\w-]$/.test(request.slice(0, request.indexOf(name)));
   const others = [...new Set([...toSave, ...[...analysis.allFiles].filter(isOutput), ...saved.map((file) => basename(file)).filter(isNamed)])];
-  // What is left are old files of the project: owed only when the request asks to save or change them.
-  const asked = named.filter((name) => toSave.includes(name)
-    || !(others.length > 0 ? isMaterialFor(request, name, others, analysis) : isOnlyRead(request, name, analysis)));
+  // Old files are owed only when the request asks to change them. The new file may have no name there: 弄一份表给我.
+  const asked = named.filter((name) => asks && (toSave.includes(name) || !((others.length === 0 && isOnlyRead(request, name, analysis))
+    || isMaterialFor(request, name, others.length > 0 ? others : saved.map((file) => basename(file)), analysis))));
 
   const notOutputs = new Set([...inputPaths, ...[...analysis.excludedFiles].filter((name) => !isBareName(name))].map(locate));
   const knownInputs = [...inputPaths, ...[...analysis.excludedFiles].filter((name) => !asked.includes(name))];
