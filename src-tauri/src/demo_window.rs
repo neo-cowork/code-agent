@@ -9,7 +9,10 @@ extern "C" {
 
 pub fn request(path: &str, body: &[u8]) -> Option<Value> {
     let op = path.strip_prefix("/v1/demo/")?;
-    let mut args = serde_json::from_slice::<Value>(body)?.as_object()?.clone();
+    let mut args = serde_json::from_slice::<Value>(body)
+        .ok()?
+        .as_object()?
+        .clone();
     let id = |key: &str| {
         args.get(key)
             .and_then(Value::as_str)

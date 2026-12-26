@@ -1,4 +1,5 @@
 import { demoColumns, type DemoDraft, type DemoRow } from '../../../shared/contract/demoDraft';
+import type { DesktopSource, DesktopStep } from '../../../shared/contract/desktopDemo';
 import type { DemoStep } from '../../../shared/contract/demoObservation';
 import { demoText } from '../../../shared/demoDraftText';
 
@@ -13,9 +14,35 @@ function target(step: DemoStep) {
   return { name, region, role };
 }
 
-export function synthesizeDemo(events: DemoStep[], language: DemoDraft['language']): DemoDraft {
+type DesktopInput = { source: DesktopSource; steps: DesktopStep[] };
+
+export function synthesizeDemo(events: DemoStep[] | DesktopInput, language: DemoDraft['language']): DemoDraft {
   const copy = demoText[language];
   const draft: DemoDraft = { language, revision: 1, steps: [], success: '' };
+  if (!Array.isArray(events)) {
+    draft.desktopSource = events.source;
+    draft.steps = events.steps.map((step, index): DemoRow => {
+      const [template, before, after, mismatch] = copy[step.kind];
+      const target = step.kind === 'cell' ? { sheet: step.sheet, address: step.address }
+        : step.kind === 'sheet' ? { sheet: step.sheet } : { fileName: step.fileName };
+      const action = template.replace(/\{(sheet|address|fileName)\}/g, (_, key: string) =>
+        (target as Record<string, string>)[key]);
+      if (step.kind === 'copy') {
+        draft.copyEvent = index + 1;
+        draft.success = copy.copyOpens.replace('{fileName}', () => step.fileName);
+      }
+      return {
+        kind: step.kind, events: [index + 1], targets: [], desktopTarget: target,
+        cells: {
+          action: { text: action, origin: step.kind === 'cell' ? 'inferred' : 'observed' },
+          before: { text: before, origin: 'inferred' }, after: { text: after, origin: 'inferred' },
+          mismatch: { text: mismatch, origin: 'inferred' },
+        },
+        ...(step.kind === 'cell' && { value: { label: action, type: 'text', source: null, required: true, candidate: step.value } }),
+      };
+    });
+    return draft;
+  }
   events.forEach((step, index) => {
     const next = events[index + 1];
     // A focus click immediately followed by the same field's input belongs to that edit.
@@ -87,6 +114,10 @@ export function editDemo(base: DemoDraft, edits: DemoDraft): DemoDraft {
     return row;
   });
   if (typeof edits.success !== 'string') throw new Error('DEMO_INVALID_SUCCESS');
+  const copyEvent = base.copyEvent;
+  if (base.desktopSource && copyEvent && !steps.some(row => row.events.includes(copyEvent))) {
+    return { ...base, steps, copyEvent: undefined, success: edits.success === base.success ? '' : edits.success };
+  }
   const retained = steps.some(row => row.events.includes(base.downloadEvent ?? -1));
   return { ...base, steps, downloadEvent: retained ? base.downloadEvent : undefined,
     success: !retained && base.downloadEvent && edits.success === base.success ? '' : edits.success };

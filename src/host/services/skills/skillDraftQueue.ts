@@ -504,8 +504,8 @@ async function withPendingDemo<T>(id: string, sessionId: string,
     const raw = await fs.readFile(path.join(dir, demoFile), 'utf8');
     const stored = JSON.parse(raw) as DemoDraft;
     // Readiness is a derived disk snapshot, never a second source of truth in an edit.
-    const { language, revision, steps, success, downloadEvent, siteOrigin } = stored;
-    const current = { language, revision, steps, success, downloadEvent, siteOrigin };
+    const { language, revision, steps, success, downloadEvent, siteOrigin, desktopSource, copyEvent } = stored;
+    const current = { language, revision, steps, success, downloadEvent, siteOrigin, desktopSource, copyEvent };
     return await use(current, dir, meta, raw);
   } finally {
     updating.delete(id);
@@ -561,7 +561,8 @@ export async function confirmSkillDraft(
   const demonstration = meta.origin === 'demonstration';
   const required = { success: false, error: 'DEMO_TRIAL_REQUIRED' };
   if (demonstration) {
-    if (id !== meta.id || meta.status !== 'pending' || updating.has(id)) return required;
+    if (id !== meta.id || meta.status !== 'pending' || updating.has(id) ||
+        meta.name.startsWith('desktop-steps-')) return required;
     updating.add(id);
   }
 

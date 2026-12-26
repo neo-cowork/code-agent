@@ -1,6 +1,10 @@
 // The editor and the local document generator share the same column and source names.
 export const demoText = {
   zh: {
+    desktopTitle: 'Excel 操作步骤', cell: ['在「{sheet}」的 {address} 填写', '单元格可以编辑', '单元格显示选定的值', '停下，请我核对单元格'],
+    sheet: ['切换到「{sheet}」', '工作表存在', '已选中这张表', '停下，请我核对工作表'],
+    copy: ['另存副本「{fileName}」', '正在操作选定的工作簿', '副本已保存', '停下，不覆盖原文件'],
+    copyOpens: '能打开副本「{fileName}」',
     title: '网页操作步骤', action: '我要做的事', before: '开始前先看', after: '做完后核对', mismatch: '对不上怎么办',
     observed: '已观察', inferred: '推测', edited: '已修改', sources: '数据来源', success: '成功标准',
     ask: '每次问我', lastWeek: '上周', fixed: '固定日期', keep: '固定这个值', choose: '请你选一下',
@@ -12,6 +16,10 @@ export const demoText = {
     opens: '能打开新下载的文件',
   },
   en: {
+    desktopTitle: 'Excel steps', cell: ['Fill in {address} on sheet {sheet}', 'The cell is editable', 'The cell shows the chosen value', 'Stop and ask me to check the cell'],
+    sheet: ['Switch to sheet {sheet}', 'The sheet exists', 'The sheet is selected', 'Stop and ask me to check the sheet'],
+    copy: ['Save a copy as {fileName}', 'The chosen workbook is active', 'The copy is saved', 'Stop without overwriting the original'],
+    copyOpens: 'The copy {fileName} opens',
     title: 'Browser steps', action: 'What I do', before: 'Check before', after: 'Check after', mismatch: 'If it does not match',
     observed: 'Observed', inferred: 'Inferred', edited: 'Edited', sources: 'Data sources', success: 'Success criterion',
     ask: 'Ask me each time', lastWeek: 'Last week', fixed: 'Fixed date', keep: 'Use this fixed value', choose: 'Please choose',

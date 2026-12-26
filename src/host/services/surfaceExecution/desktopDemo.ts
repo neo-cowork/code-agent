@@ -1,0 +1,168 @@
+import { randomUUID } from 'node:crypto';
+import { z } from 'zod';
+import { DEMO_OBSERVATION as timing } from '../../../shared/constants/timeouts';
+import type { DesktopState, DesktopSnapshot, WorkbookChoice } from '../../../shared/contract/desktopDemo';
+import { releaseCuaLock, tryAcquireCuaLock } from '../../mcp/cuaSessionLock';
+import { createShellPermissionGuide } from '../../permissions/envAssist/grants/permissionGuide';
+import { resolveShellBridgeClientFromEnv, type ShellBridgeClient } from '../../permissions/envAssist/shellBridge/client';
+import { createLogger } from '../infra/logger';
+
+const logger = createLogger('DesktopDemo');
+const name = z.string().regex(/^[^/\\\0]+\.xlsx$/i);
+const sheet = z.string().min(1).max(31).regex(/^[^/\\\0]+$/);
+const snapshot = z.object({
+  recordingId: z.string().uuid(),
+  state: z.enum(['recording', 'paused', 'stopped']),
+  reason: z.enum(['', 'done', 'time-limit', 'interrupted', 'discarded', 'sensitive-input',
+    'left-window', 'left-app', 'closed', 'changed-file', 'host-lost']),
+  steps: z.array(z.discriminatedUnion('kind', [
+    z.object({ kind: z.literal('cell'), sheet, address: z.string().regex(/^[A-Z]{1,3}[1-9]\d{0,6}$/), value: z.string() }),
+    z.object({ kind: z.literal('sheet'), sheet }),
+    z.object({ kind: z.literal('copy'), fileName: name }),
+  ])),
+});
+const title = z.string().regex(/^[^/\\\0]*$/);
+const choices = z.array(z.union([
+  z.object({ windowId: z.string().uuid(), title, fileName: name }),
+  z.object({ disabled: z.enum(['xlsx', 'numbers', 'wps']), title: title.optional() }),
+]));
+
+type Run = {
+  session: string;
+  lock: string;
+  deadline: number;
+  renewed: number;
+  timer?: NodeJS.Timeout;
+  view: Exclude<DesktopState, { state: 'idle' }>;
+};
+let active: Run | undefined;
+let selection: { session: string; windows: WorkbookChoice[] } | undefined;
+const completed = new Map<string, Run['view']>();
+let bridge: ShellBridgeClient | null | undefined;
+let warned = false;
+function client() {
+  if (bridge === undefined) bridge = resolveShellBridgeClientFromEnv();
+  if (!bridge) throw new Error('DEMO_UNAVAILABLE');
+  return bridge;
+}
+
+async function command(op: string, payload: Record<string, string>) {
+  const until = Date.now() + timing.commandMs;
+  const { ticket } = await client().post<{ ticket?: string }>('/v1/demo/' + op, payload);
+  if (!ticket) throw new Error('DEMO_UNAVAILABLE');
+  do {
+    await new Promise(resolve => setTimeout(resolve, timing.replyMs));
+    const result = await client().post<{ waiting?: boolean; error?: string; windows?: unknown }>('/v1/demo/result', { ticket });
+    if (result.error) throw new Error(['DEMO_PERMISSION', 'DEMO_BUSY', 'DEMO_WINDOW'].includes(result.error)
+      ? result.error : 'DEMO_UNAVAILABLE');
+    if (!result.waiting) return result;
+  } while (Date.now() < until);
+  throw new Error('DEMO_UNAVAILABLE');
+}
+
+// Serialize strip updates, IPC and heartbeat. Never release a new recording's
+// lock from an old poll, or let concurrent starts share a reentrant owner.
+let tail = Promise.resolve();
+function serial<T>(operation: () => Promise<T>) {
+  const result = tail.then(operation);
+  tail = result.then(() => undefined, () => undefined);
+  return result;
+}
+
+async function finish(run: Run, reason: DesktopSnapshot['reason']) {
+  clearTimeout(run.timer);
+  active = undefined;
+  run.view = { ...run.view, state: 'stopped', reason, remainingMs: 0 };
+  if (reason !== 'discarded' && reason !== 'host-lost') completed.set(run.session, run.view);
+  await releaseCuaLock(run.lock);
+}
+
+async function update(run: Run, op: 'start' | 'read' | 'resume' | 'stop' | 'discard', windowId?: string) {
+  const { recordingId } = run.view;
+  clearTimeout(run.timer);
+  try {
+    const expired = Date.now() >= run.deadline;
+    if (expired && op !== 'discard') op = 'stop';
+    if (Date.now() - run.renewed >= timing.hostSilenceMs) {
+      if ((await tryAcquireCuaLock(run.lock)).kind !== 'acquired') throw new Error('DEMO_BUSY');
+      run.renewed = Date.now();
+    }
+    const next = snapshot.parse(await command(op, windowId ? { recordingId, windowId } : { recordingId }));
+    if (next.recordingId !== recordingId) throw new Error('DEMO_UNAVAILABLE');
+    run.view = { ...next, source: run.view.source, remainingMs: Math.max(0, run.deadline - Date.now()) };
+    if (next.state === 'stopped') {
+      await finish(run, expired && next.reason === 'done' ? 'time-limit' : next.reason);
+    } else {
+      run.timer = setTimeout(() => {
+        void serial(async () => {
+          if (active === run) await update(run, 'read');
+        }).catch(() => logger.warn('desktop_demo:poll_failed'));
+      }, Math.min(timing.refreshMs, run.view.remainingMs));
+      run.timer.unref?.();
+    }
+  } catch (error) {
+    // Best effort even when the start acknowledgement was lost. The shell
+    // also expires independently if the bridge has gone away.
+    await client().post('/v1/demo/discard', { recordingId }).catch(() => undefined);
+    await finish(run, op === 'start' || op === 'discard' ? 'discarded' : 'interrupted');
+    throw new Error(error instanceof Error && /^DEMO_(PERMISSION|BUSY|WINDOW)$/.test(error.message)
+      ? error.message : 'DEMO_UNAVAILABLE', { cause: error });
+  }
+}
+
+function state(session: string): DesktopState {
+  return active?.session === session ? active.view : completed.get(session) ?? { state: 'idle' };
+}
+
+export const desktopDemo = {
+  state,
+  async available() {
+    try {
+      if ((await client().post<{ available: boolean }>('/v1/demo/available')).available) return true;
+    } catch { /* Missing or older shells do not offer the menu entry. */ }
+    if (!warned) logger.info('desktop_demo:hidden no_usable_shell');
+    warned = true;
+    return false;
+  },
+  async allow() {
+    if (!await createShellPermissionGuide(client()).show('accessibility', 'neo')) throw new Error('DEMO_PERMISSION');
+    return true;
+  },
+  list(session: string) {
+    return serial(async () => {
+      if (active) throw new Error('DEMO_BUSY');
+      selection = undefined;
+      const { trusted } = await client().post<{ trusted: boolean }>('/v1/passive/accessibility');
+      if (trusted !== true) return { trusted: false, windows: [] };
+      const parsed = choices.safeParse((await command('list', {})).windows);
+      if (!parsed.success) throw new Error('DEMO_UNAVAILABLE');
+      selection = { session, windows: parsed.data };
+      return { trusted: true, windows: selection.windows };
+    });
+  },
+  start(session: string, windowId?: string) {
+    return serial(async () => {
+      if (active || completed.has(session)) throw new Error('DEMO_BUSY');
+      const choice = selection?.session === session && selection.windows.find(w => !w.disabled && w.windowId === windowId);
+      if (!choice || choice.disabled) throw new Error('DEMO_WINDOW');
+      const recordingId = randomUUID();
+      const lock = 'excel-demo:' + randomUUID();
+      if ((await tryAcquireCuaLock(lock)).kind !== 'acquired') throw new Error('DEMO_BUSY');
+      selection = undefined;
+      active = { session, lock, deadline: Date.now() + timing.limitMs, renewed: Date.now(),
+        view: { recordingId, source: { appId: 'com.microsoft.Excel', fileName: choice.fileName },
+          state: 'recording', reason: '', steps: [], remainingMs: timing.limitMs } };
+      await update(active, 'start', choice.windowId);
+      return state(session);
+    });
+  },
+  control(session: string, op: 'resume' | 'stop' | 'discard', recordingId?: string) {
+    return serial(async () => {
+      const current = state(session);
+      if (current.state === 'idle' || current.recordingId !== recordingId) throw new Error('DEMO_STALE');
+      if (active?.session === session) await update(active, op);
+      else if (op === 'discard') completed.delete(session);
+      return state(session);
+    });
+  },
+};

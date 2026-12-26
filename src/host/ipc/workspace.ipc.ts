@@ -1,3 +1,4 @@
+import { desktopDemoRoutes } from './workspaceDesktopDemo.ipc';
 import { demoRoutes } from './workspaceDemo.ipc';
 // ============================================================================
 // Workspace IPC Handlers - workspace:* 通道
@@ -961,6 +962,7 @@ const workspaceRoutes = defineDomainRoutes<WorkspaceDomainRequest, WorkspaceRout
       action: historyPayload.action,
     });
   },
+  ...desktopDemoRoutes,
   ...demoRoutes,
   dispatchUserBrowserInput: async ({ getUserBrowserLinks }, payload) => {
     // 与 openLinkInRail 同兜底：画面透传不能要求用户先绑工作区

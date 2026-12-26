@@ -83,6 +83,7 @@ static NSTimeInterval now(void) { return clock_gettime_nsec_np(CLOCK_MONOTONIC) 
 @end
 
 static void observed(AXObserverRef observer, AXUIElementRef element, CFStringRef name, void *context) {
+    (void)observer;
     @autoreleasepool {
         [(__bridge NeoExcelDemo *)context notify:(__bridge id)element event:(__bridge NSString *)name];
     }
@@ -99,8 +100,8 @@ static NSThread *worker;
     NSString *_recording, *_file, *_state, *_reason, *_sheet, *_address, *_tab;
     NSDictionary *_edit;
     NSMutableArray *_steps;
-    NSTimeInterval _deadline, _lastRead, _silence, _saveUntil;
-    BOOL _zh;
+    NSTimeInterval _deadline, _lastRead, _silence, _saveUntil, _returnUntil;
+    BOOL _zh, _readLogged;
     // Main-thread only
     NSPanel *_panel;
     NSString *_displayId;
@@ -243,25 +244,34 @@ static NSThread *worker;
     return [_state isEqual:@"recording"] || [_state isEqual:@"paused"];
 }
 
+- (BOOL)frontmost {
+    return NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier == _excel.processIdentifier;
+}
+
 - (void)tick {
     if (!_recording) return;
     if (now() - _lastRead >= _silence) {
         if ([self active]) [self end:@"host-lost"];
-        _recording = nil; _steps = nil;
+        _recording = nil;
+        _steps = nil;
         return;
     }
     if (![self active]) return;
     if (now() >= _deadline) { [self end:@"time-limit"]; return; }
     if (_excel.terminated) { [self end:@"closed"]; return; }
-    if (NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != _excel.processIdentifier) {
+    if (![self frontmost]) {
         [self end:@"left-app"]; return;
     }
     if (_observer) [self notify:nil event:@"check"];
+    else if ([_state isEqual:@"paused"]) {
+        NSArray *windows = attr(_app, @"AXWindows");
+        if (windows && ![windows containsObject:_window]) [self end:@"closed"];
+    }
 }
 
 - (void)work {
     @autoreleasepool {
-        [NSTimer scheduledTimerWithTimeInterval:0.2 repeats:YES block:^(NSTimer *timer){ [self tick]; }];
+        [NSTimer scheduledTimerWithTimeInterval:0.2 repeats:YES block:^(NSTimer *timer){ (void)timer; [self tick]; }];
         while (true) @autoreleasepool {
             [NSRunLoop.currentRunLoop runMode:NSDefaultRunLoopMode beforeDate:NSDate.distantFuture];
         }
@@ -294,6 +304,10 @@ static NSThread *worker;
 
 - (void)notify:(id)node event:(NSString *)event {
     if (!_observer) return;
+    [self handle:node event:event];
+}
+
+- (void)handle:(id)node event:(NSString *)event {
     id focus = attr(_app, @"AXFocusedUIElement");
     if ([self pauseIfSecure:node focus:focus]) return;
     if ([event isEqual:@"AXUIElementDestroyed"] && [node isEqual:_window]) { [self end:@"closed"]; return; }
@@ -301,12 +315,11 @@ static NSThread *worker;
     if (now() - _lastRead >= _silence) { [self end:@"host-lost"]; return; }
     BOOL panel = NO;
     id front = attr(_app, @"AXFocusedWindow");
-    if (NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != _excel.processIdentifier ||
+    if (![self frontmost] ||
         ![self owns:front panel:&panel]) {
         NSArray *windows = attr(_app, @"AXWindows");
         BOOL closed = windows && ![windows containsObject:_window];
-        [self end:closed ? @"closed" : NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier !=
-            _excel.processIdentifier ? @"left-app" : @"left-window"];
+        [self end:closed ? @"closed" : ![self frontmost] ? @"left-app" : @"left-window"];
         return;
     }
     NSString *role = text(node, @"AXRole");
@@ -327,13 +340,15 @@ static NSThread *worker;
         return;
     }
     if (panel || !relevant) return;
-    if ([_reason isEqual:@"sensitive-input"]) return;
+    if (_edit && _returnUntil && now() > _returnUntil) _edit = nil;
+
     NSString *identifier = text(node, @"AXIdentifier");
     if ([role isEqual:@"AXButton"] && [event isEqual:@"AXFocusedUIElementChanged"]) {
         _tab = identifier;
         _address = nil;
         _edit = nil;
     } else if ([role isEqual:@"AXLayoutArea"]) {
+        if (_edit) _returnUntil = now() + 0.5;
         NSString *layout = text(node, @"AXDescription");
         NSString *sheet = tabMatches(_tab, layout) ? _tab :
             tabMatches(_sheet, layout) ? _sheet : selectedTab(_window, layout);
@@ -348,7 +363,7 @@ static NSThread *worker;
         NSString *address = text(node, @"AXValue");
         if (!isAddress(address)) { _address = nil; _edit = nil; return; }
         // Return moves the Name Box. Esc without a move never commits.
-        if (_edit && ![address isEqual:_address] && [node isEqual:_box]) {
+        if (_edit && now() <= _returnUntil && ![address isEqual:_address] && [node isEqual:_box]) {
             [_steps addObject:_edit];
             [self display];
         }
@@ -361,6 +376,7 @@ static NSThread *worker;
             _edit = nil;
             return;
         }
+        _returnUntil = 0;
         NSString *value = text(node, @"AXValue");
         _edit = value.length ? @{@"kind":@"cell", @"address":_address, @"sheet":_sheet, @"value":value} : nil;
     }
@@ -375,7 +391,7 @@ static NSThread *worker;
     id focus = attr(_app, @"AXFocusedUIElement");
     if ([self pauseIfSecure:nil focus:focus]) return;
     if (!focus || ![attr(_app, @"AXFocusedWindow") isEqual:_window] ||
-        NSWorkspace.sharedWorkspace.frontmostApplication.processIdentifier != _excel.processIdentifier) {
+        ![self frontmost]) {
         [self end:@"left-window"]; return;
     }
     if (![_file isEqual:document(_window)]) { [self end:@"changed-file"]; return; }
@@ -388,6 +404,7 @@ static NSThread *worker;
 
 - (NSDictionary *)run:(NSDictionary *)args {
     NSString *op = args[@"op"], *key = args[@"recordingId"];
+    if (![op isEqual:@"read"]) NSLog(@"excel-demo /v1/demo/%@", op);
     [self tick];
     if ([op isEqual:@"list"]) {
         if ([self active]) return @{@"error":@"DEMO_BUSY"};
@@ -402,6 +419,7 @@ static NSThread *worker;
         _windows = nil;
         _zh = [args[@"zh"] boolValue];
         _recording = key;
+        _readLogged = NO;
         _steps = [NSMutableArray array];
         _lastRead = now();
         _deadline = _lastRead + [args[@"timing"][@"limitMs"] doubleValue]/1000;
@@ -424,7 +442,11 @@ static NSThread *worker;
         [self beginObservation];
     } else {
         if (![_recording isEqual:key]) return @{@"error":@"DEMO_EXPIRED"};
-        if ([op isEqual:@"read"]) _lastRead = now();
+        if ([op isEqual:@"read"]) {
+            if (!_readLogged) NSLog(@"excel-demo /v1/demo/read");
+            _readLogged = YES;
+            _lastRead = now();
+        }
         if ([op isEqual:@"resume"] && [_state isEqual:@"paused"]) [self beginObservation];
         if ([op isEqual:@"stop"] && [self active]) [self end:@"done"];
         if ([op isEqual:@"discard"] && ![_reason isEqual:@"discarded"]) {
