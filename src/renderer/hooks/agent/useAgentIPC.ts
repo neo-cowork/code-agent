@@ -15,6 +15,7 @@ import type { SteerOrQueueOutcome } from '@shared/contract/appService';
 import { IPC_CHANNELS, IPC_DOMAINS } from '@shared/ipc';
 import { VoiceSchemas } from '@shared/ipc/schemas';
 import { parseScopedSwarmAgentId, type SwarmAgentState } from '@shared/contract/swarm';
+import type { TeamRecordPage } from '@shared/contract/teamRecord';
 import { createLogger } from '../../utils/logger';
 import { useAppStore } from '../../stores/appStore';
 import { useSessionStore } from '../../stores/sessionStore';
@@ -175,20 +176,21 @@ export function resolveDirectRouting(
   };
 }
 
-/**
- * Members the host still holds until the user names them. Redirecting to one of them hands over work in the
- * main conversation. Any other member keeps receiving the message privately. Undefined when nobody can tell.
- */
-async function readAssignableMembers(sessionId: string | null, memberId: string): Promise<Set<string> | undefined> {
+/** The host's roster of the run this member belongs to. Undefined when nobody can tell. */
+async function readTeamMembers(sessionId: string | null, memberId: string): Promise<TeamRecordPage['members']> {
   const scope = parseScopedSwarmAgentId(memberId)?.scope;
   if (scope?.sessionId !== sessionId) return undefined;
   try {
-    const { members } = await ipcService.invoke(IPC_CHANNELS.SWARM_GET_TEAM_RECORD, scope);
-    return new Set(members?.filter(member => member.assignable).map(member => member.memberId));
+    return (await ipcService.invoke(IPC_CHANNELS.SWARM_GET_TEAM_RECORD, scope)).members;
   } catch (error) {
     logger.warn('Team roster unavailable, keeping the message private', { message: error instanceof Error ? error.message : String(error) });
     return undefined;
   }
+}
+
+/** Which revision last named this member, so a higher number afterwards means the host gave them this one. */
+function lastAssigned(members: TeamRecordPage['members'], memberId: string): number {
+  return members?.find(member => member.memberId === memberId)?.assigned ?? 0;
 }
 
 function toWorkbenchMetadata(
@@ -395,8 +397,10 @@ export function useAgentIPC({
       const redirected = !preflightError && getRuntimeInputMode(contextWithDesignContext) === 'redirect'
         ? resolveDirectRouting(envelope, withWaitingMembers(swarmAgents, useTeamReadingStore.getState().waitingMembers)) : undefined;
       const reassigned = redirected?.kind === 'send' ? redirected : undefined;
-      const assignable = reassigned && await readAssignableMembers(effectiveSessionId, reassigned.targetIds[0]);
-      const handsOver = Boolean(reassigned?.targetIds.some(id => assignable?.has(id)));
+      const rosterBefore = reassigned && await readTeamMembers(effectiveSessionId, reassigned.targetIds[0]);
+      // Redirecting to a member the host still holds hands over work in the main conversation.
+      // Any other member keeps receiving the message privately.
+      const handsOver = Boolean(rosterBefore?.some(member => member.assignable && reassigned?.targetIds.includes(member.memberId)));
 
       if (!preflightError && directRouting.kind === 'error' && !handsOver) {
         const errorContent =
@@ -645,17 +649,20 @@ export function useAgentIPC({
       if (reassigned && handsOver) {
         const messageId = envelope.clientMessageId ?? generateMessageId();
         const delivery = await deliverToForegroundBrain(messageId);
-        const waiting = delivery.outcome === 'steered' && effectiveSessionId
-          ? await readAssignableMembers(effectiveSessionId, reassigned.targetIds[0]) : undefined;
-        if (waiting && effectiveSessionId) {
-          // The host has the last word on who took over, so name only the members its roster no longer holds.
-          const taken = reassigned.targets.filter(target => !waiting.has(target.id));
+        const rosterAfter = delivery.outcome === 'steered' && effectiveSessionId
+          ? await readTeamMembers(effectiveSessionId, reassigned.targetIds[0]) : undefined;
+        if (rosterAfter && effectiveSessionId) {
+          // The host has the last word on who took over. Anyone else picked, such as a finished member, is missed.
+          const tookOver = (id: string) => lastAssigned(rosterAfter, id) > lastAssigned(rosterBefore, id);
+          const taken = reassigned.targets.filter(target => tookOver(target.id));
+          const missed = reassigned.targets.filter(target => !tookOver(target.id));
           if (taken.length > 0) useTurnExecutionStore.getState().recordRoutingEvidence(effectiveSessionId, {
             kind: 'direct', mode: 'direct', timestamp: Date.now(), turnMessageId: messageId,
             targetAgentIds: taken.map(target => target.id),
             targetAgentNames: taken.map(target => target.name),
             deliveredTargetIds: taken.map(target => target.id),
-            missingTargetIds: [],
+            missingTargetIds: [...missed.map(target => target.id), ...reassigned.missingTargetIds],
+            missingTargetNames: [...missed.map(target => target.name), ...reassigned.missingTargetIds],
           });
         }
         return delivery;

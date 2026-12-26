@@ -213,7 +213,10 @@ describe('useAgentIPC hands work to a waiting member', () => {
   const runScope = { sessionId: 'session-direct', runId: 'run-direct', treeId: 'tree-direct' };
   const appendix = createScopedSwarmAgentId(runScope, 'agent_reviewer_3');
   const final = createScopedSwarmAgentId(runScope, 'agent_explore_4');
+  const running = createScopedSwarmAgentId(runScope, 'agent_reviewer_1');
+  const finished = createScopedSwarmAgentId(runScope, 'agent_explore_0');
   let assignable: string[];
+  let assigned: Record<string, number>;
 
   const redirectTo = (targetAgentIds: string[], mode?: 'redirect') => ({
     content: '只交附表', sessionId: 'session-direct', clientMessageId: 'redirect-1',
@@ -227,11 +230,15 @@ describe('useAgentIPC hands work to a waiting member', () => {
 
   beforeEach(() => {
     assignable = [appendix, final];
+    assigned = {};
     invokeMock.mockReset().mockImplementation(async (channel: string) => channel === IPC_CHANNELS.SWARM_GET_TEAM_RECORD
-      ? { posts: [], members: [appendix, final].map(memberId => ({ memberId, ...(assignable.includes(memberId) ? { assignable: true } : {}) })) }
+      ? { posts: [], members: [finished, running, appendix, final].map(memberId => ({
+          memberId, ...(assigned[memberId] ? { assigned: assigned[memberId] } : {}), ...(assignable.includes(memberId) ? { assignable: true } : {}),
+        })) }
       : { delivered: true, persisted: true });
     invokeDomainMock.mockReset().mockImplementation(async () => {
       assignable = [final];
+      assigned = { [appendix]: 1 };
       return { outcome: 'steered' };
     });
     useSessionStore.setState({ currentSessionId: 'session-direct', messages: [] });
@@ -240,7 +247,7 @@ describe('useAgentIPC hands work to a waiting member', () => {
     useSwarmStore.getState().reset();
     useSwarmStore.getState().activateScope('session-direct', 'run-direct');
     useSwarmStore.getState().handleEvent(swarmEvent('swarm:started', {}));
-    for (const [id, name] of [[appendix, '附表整理'], [final, '终稿整理']]) {
+    for (const [id, name] of [[finished, '核对数据'], [running, '独立复核'], [appendix, '附表整理'], [final, '终稿整理']]) {
       useSwarmStore.getState().handleEvent(swarmEvent('swarm:agent:added', {
         agentId: id, agentState: { id, name, role: 'reviewer', status: 'pending', iterations: 0 },
       }));
@@ -260,6 +267,20 @@ describe('useAgentIPC hands work to a waiting member', () => {
     const evidence = JSON.stringify(useTurnExecutionStore.getState());
     expect(evidence).toContain('附表整理');
     expect(evidence).not.toContain('终稿整理');
+  });
+
+  it('names a finished member as missed and only the members the host assigned as taking over', async () => {
+    invokeDomainMock.mockReset().mockImplementation(async () => {
+      assignable = [final];
+      assigned = { [running]: 1, [appendix]: 1 };
+      return { outcome: 'steered' };
+    });
+    await send(redirectTo([appendix, finished, running], 'redirect'));
+    const events = Object.values(useTurnExecutionStore.getState().routingEventsBySession).flat();
+    expect(events).toEqual([expect.objectContaining({
+      deliveredTargetIds: [appendix, running], targetAgentNames: ['附表整理', '独立复核'],
+      missingTargetIds: [finished], missingTargetNames: ['核对数据'],
+    })]);
   });
 
   it('does not say a member took over while the host still holds them', async () => {

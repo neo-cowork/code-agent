@@ -50,6 +50,8 @@ export interface TeamRecordPage {
     received: number;
     applied: number;
     revision: number;
+    /** The last revision that named this member. Absent until one does. */
+    assigned?: number;
     /** Still waiting for the user to name this member in the main conversation. */
     assignable?: true;
   }>;

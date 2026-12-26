@@ -896,6 +896,22 @@ it('starts only the member the redirect names and leaves the final copy waiting'
   expect(modelCalls()).toMatchObject({ 'make-final': 0 });
 });
 
+it('assigns only the waiting member when a redirect also picks a finished one', async () => {
+  const { scope, read, run, busy, modelCalls, member, appendix, final } = await roster('mixed');
+  const finished = createScopedSwarmAgentId(scope, 'agent_explore_0');
+  const before = modelCalls();
+  busy.resolve();
+  await redirect([appendix, finished]);
+  await vi.waitFor(async () => expect((await member(appendix))?.status).toBe('completed'), { timeout: 10_000 });
+  expect((await member(appendix))?.assigned).toBe(1);
+  expect((await member(finished))?.assigned).toBeUndefined();
+  expect((await member(final))?.assigned).toBeUndefined();
+  expect((await read()).posts.filter(p => p.revision).map(p => [p.kind, p.taskId])).toEqual([['assign', appendix], ['revise', final]]);
+  expect(modelCalls()).toEqual({ ...before, 'make-appendix': 1 });
+  await handlers.get('swarm:cancel-run')?.({}, scope);
+  await run;
+});
+
 it('hands the final copy a new assignment later and runs it once', async () => {
   const { read, run, busy, requests, modelCalls, member, appendix, final } = await roster('named-later');
   busy.resolve();

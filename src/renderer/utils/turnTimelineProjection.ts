@@ -385,6 +385,7 @@ function buildDirectRoutingEvidence(
   const missingTargetIds = event?.kind === 'direct'
     ? event.missingTargetIds
     : metadata.directRoutingDelivery?.missingTargetIds || [];
+  const missingNames = event?.kind === 'direct' ? event.missingTargetNames : undefined;
   const evidenceTimestamp = event?.kind === 'direct'
     ? event.timestamp
     : userNode?.timestamp;
@@ -408,7 +409,7 @@ function buildDirectRoutingEvidence(
   if (missingTargetIds.length > 0) {
     steps.push({
       status: 'missing',
-      label: copy.directMissingStep(missingTargetIds.join(copy.listSep)),
+      label: copy.directMissingStep((missingNames ?? missingTargetIds).join(copy.listSep)),
       tone: 'warning',
       timestamp: evidenceTimestamp,
     });
