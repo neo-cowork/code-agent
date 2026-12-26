@@ -16,6 +16,7 @@ import {
   MAX_RUN_SNAPSHOTS_PER_SESSION,
   useSwarmStore,
 } from '../../../src/renderer/stores/swarmStore';
+import { formatTimelineEntry } from '../../../src/renderer/utils/swarmTimeline';
 
 function agent(id: string, overrides: Partial<SwarmAgentState> = {}): SwarmAgentState {
   return {
@@ -223,7 +224,7 @@ describe('swarmStore', () => {
 
       const state = useSwarmStore.getState();
       expect(state.eventLog).toHaveLength(before + 1);
-      expect(state.eventLog.at(-1)?.summary).toBe('找到 3 篇资料');
+      expect(formatTimelineEntry(state.eventLog.at(-1)!, 'zh').summary).toBe('找到 3 篇资料');
     });
 
     it('status 变化即使无 lastReport 也进流', () => {
@@ -240,7 +241,7 @@ describe('swarmStore', () => {
 
       const state = useSwarmStore.getState();
       expect(state.eventLog).toHaveLength(before + 1);
-      expect(state.eventLog.at(-1)?.title).toContain('running');
+      expect(formatTimelineEntry(state.eventLog.at(-1)!, 'zh').title).toContain('running');
     });
   });
 
@@ -842,15 +843,15 @@ describe('swarmStore', () => {
       expect(log).toHaveLength(3);
 
       const finding = log.find((e) => e.contextKind === 'finding');
-      expect(finding?.title).toBe('研究员 发现');
-      expect(finding?.summary).toBe('发现接口缺分页');
+      expect(formatTimelineEntry(finding!, 'zh').title).toBe('研究员 发现');
+      expect(formatTimelineEntry(finding!, 'zh').summary).toBe('发现接口缺分页');
       expect(finding?.highlight).toBeFalsy();
 
       const status = log.find((e) => e.contextKind === 'status');
-      expect(status?.title).toBe('研究员 进展');
+      expect(formatTimelineEntry(status!, 'zh').title).toBe('研究员 进展');
 
       const decision = log.find((e) => e.contextKind === 'decision');
-      expect(decision?.title).toBe('架构师 决策');
+      expect(formatTimelineEntry(decision!, 'zh').title).toBe('架构师 决策');
       expect(decision?.highlight).toBe(true);
       expect(decision?.tone).toBe('warning');
     });
@@ -866,9 +867,9 @@ describe('swarmStore', () => {
       );
 
       const entry = useSwarmStore.getState().eventLog.find((e) => e.contextKind === 'result');
-      expect(entry?.title).toBe('数据分析师 交付');
+      expect(formatTimelineEntry(entry!, 'zh').title).toBe('数据分析师 交付');
       expect(entry?.tone).toBe('success');
-      expect(entry?.title).not.toContain('agent_worker_3');
+      expect(formatTimelineEntry(entry!, 'zh').title).not.toContain('agent_worker_3');
     });
   });
 
