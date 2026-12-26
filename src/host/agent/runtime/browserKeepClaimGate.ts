@@ -219,6 +219,7 @@ function targetPattern(value: unknown): string | undefined {
   return `${/^\w/.test(name) ? '(?<!\\w)' : ''}${escaped}${/\w$/.test(name) ? '(?!\\w)' : ''}`;
 }
 
+const BROWSER_APP = 'Chromium|(?:Google )?Chrome|Safari|Firefox|(?:Microsoft )?Edge';
 const WINDOW_REFERENCE = /\b(?:browser\s+(?:window|page|tab)|window(?!\s+list\b)|page|tab|browser)\b|窗口(?!列表)|结果页|页面|标签页|浏览器/giu;
 // Parse only modifiers of the single window noun. A new subject or verb between
 // the recorded name and the noun (e.g. "Notes I left the") breaks attribution.
@@ -229,15 +230,17 @@ function isWindowModifier(text: string): boolean {
     .replace(/^(?:['’]s\b|(?:[里裡上]面?|中|内|內)?的)\s*/iu, '')
     .replace(/^[这這那]一?[个個扇]?\s*/u, '')
     .replace(/^(?:main\b|current\b|主|当前的?|目前的?|當前的?)\s*/iu, '');
-  return /^(?:Chromium|(?:Google )?Chrome|Safari|Firefox|(?:Microsoft )?Edge)?$/iu.test(modifier);
+  return new RegExp(`^(?:${BROWSER_APP})?$`, 'iu').test(modifier);
 }
 
-// Stands in for a recorded desktop name while a sentence is parsed.
+// Stand in for a recorded desktop name while a sentence is parsed: SUBJECT as recorded, FOLDED in other case.
 const SUBJECT = '\uE000';
+const FOLDED = '\uE001';
 const POSTPOSED_SUBJECT_GAP = /^(?:\s*[（(]\s*["'“‘「『]?|\s+(?:in|of|belonging to)\s+(?:the\s+)?["'“‘「『]?|\s*(?:(?:titled|named|called)\s+|(?:名为|标题为)\s*)?['"“‘「『]\s*)$/iu;
 
 // The name is attached to the window noun: enough even when other clauses mention other windows.
-function namesDesktopSubject(clause: string): boolean {
+function namesDesktopSubject(text: string): boolean {
+  const clause = text.replaceAll(FOLDED, SUBJECT);
   const refs = [...clause.matchAll(WINDOW_REFERENCE)];
   if (refs.length !== 1) return false;
   const [{ 0: ref, index }] = refs;
@@ -250,7 +253,11 @@ function namesDesktopSubject(clause: string): boolean {
 }
 
 // "Chromium window" / 浏览器窗口 is one reference, and so is a plural or a bare 该页.
-const COMPOUND_QUALIFIER = /(?:\b(?:Chromium|(?:Google )?Chrome|Safari|Firefox|(?:Microsoft )?Edge)|浏览器)\s*的?\s*(?=浏览器|窗口|结果页|页面|标签页|(?:browser|window|page|tab)\b)/giu;
+const COMPOUND_QUALIFIER = new RegExp(String.raw`(?:\b(?:${BROWSER_APP})|浏览器)\s*的?\s*(?=浏览器|窗口|结果页|页面|标签页|(?:browser|window|page|tab)\b)`, 'giu');
+const countOnce = (text: string) => text
+  .replace(/\b(window|page|tab|browser)s\b/gu, '$1')
+  .replace(/(?<=[个该前此在])页(?!面)/gu, '页面')
+  .replace(COMPOUND_QUALIFIER, '');
 // 窗口状态：… announces a topic; it is not a window. A colon inside a time or URL is not a label.
 const LABEL = /(?<=^|[,，—])[^,，—:：(（]*(?=[:：](?![\d/]))/gu;
 const NEO_WINDOW = /\bmanaged\b|托管|\bNeo\b[^,，]{0,12}(?:\bopen|\blaunched\b|打开|启动)/iu;
@@ -280,10 +287,7 @@ const LANDMARK = new RegExp(String.raw`\b(?:next to|beside|near|behind|alongside
  */
 function describesDesktopWindow(sentence: string): boolean {
   if (NEO_WINDOW.test(sentence)) return false;
-  const text = sentence
-    .replace(/\b(window|page|tab|browser)s\b/gu, '$1')
-    .replace(/(?<=[个该前此在])页(?!面)/gu, '页面')
-    .replace(COMPOUND_QUALIFIER, '');
+  const text = countOnce(sentence);
   const unlabelled = text.replace(LABEL, (label) => (KEEP_CLAIM_RE.test(label) ? label : label.replace(WINDOW_REFERENCE, '')));
   // 「窗口状态：X 仍然开着」 has no other window noun, so the label's own noun is the reference.
   const body = unlabelled.search(WINDOW_REFERENCE) < 0 ? text : unlabelled;
@@ -309,24 +313,145 @@ function describesDesktopWindow(sentence: string): boolean {
   return `${before}\n${after}`.replace(LANDMARK, '').includes(SUBJECT);
 }
 
+// Word segmentation keeps 涉及, 首都 or 5,000 whole, where a character pattern would cut them.
+const SEGMENTER = new Intl.Segmenter('zh', { granularity: 'word' });
+const wordsOf = (text: string) => [...SEGMENTER.segment(text)].map(({ segment, index }) => ({ word: segment.toLowerCase(), index, end: index + segment.length }));
+const PHRASE_JOIN = new Set(['and', 'or', '&', '、', '和', '与', '與', '跟', '及', '以及', '还有', '還有']);
+const CLAUSE_JOIN = new Set(['—', 'but', 'while', 'whereas', 'then', '但', '但是', '而', '而且', '并且', '並且', '不过', '然后']);
+const SINGULAR_VERB = /^(?:is|was|has|stays|remains)$/u;
+const PLURAL_VERB = /^(?:are|were|have|both|都.?|均|皆|全都|全部)$/u;
+// Adds no content: a phrase made only of these and a window noun has no predicate of its own.
+const FUNCTION_WORD = /^(?:the|an?|this|that|these|those|my|your|our|their|its?|they|he|she|we|i|you|either|also|so|as|too|well|这|那|该|此|这个|那个|个|扇|的|两个|我|你|您|它|它们|我们|也|是|也是|一样|同样)$/u;
+// "…, and so is the browser window" / 浏览器窗口也是: a pro-form repeats the predicate.
+const REPEATS_PREDICATE = /^\s*(?:so|as)\s+(?:is|are|was|were)\b|\b(?:too|as well|also)\s*$|也(?:是|一样|同样)\s*$/iu;
+const SUBJECT_NOUN = new RegExp(String.raw`\p{Co}|\b(?:window|page|tab|browser)s\b|${WINDOW_REFERENCE.source}`, 'iu');
+const RELATIVE_CLAUSE = /^\s*(?:which|that|where|whose|who)\b/iu;
+
+const hasContent = (text: string) => wordsOf(text).some(({ word }) => (
+  /[\p{L}\p{N}\p{Co}]/u.test(word) && ![FUNCTION_WORD, SINGULAR_VERB, PLURAL_VERB].some((closed) => closed.test(word))
+));
+
+/** What a phrase about a window says besides the window noun, or undefined when it is no such phrase. */
+function besidesWindow(phrase: string): string | undefined {
+  const text = countOnce(phrase);
+  const noun = [...text.matchAll(WINDOW_REFERENCE)].at(-1);
+  if (!noun) return undefined;
+  const after = text.slice(noun.index + noun[0].length);
+  // A Chinese noun phrase ends in its noun; what follows is a predicate of its own (浏览器页面我看完了).
+  if (/\p{Script=Han}/u.test(noun[0]) && hasContent(after)) return undefined;
+  return text.slice(0, noun.index) + after;
+}
+
+/** Shares a neighbouring predicate in any grammar: only a window noun, or a pro-form of the predicate. */
+function lacksPredicate(phrase: string): boolean {
+  const rest = besidesWindow(phrase);
+  return rest !== undefined && (!hasContent(rest) || REPEATS_PREDICATE.test(phrase));
+}
+
+type Join = 'phrase' | 'comma' | 'comma+phrase' | 'clause';
+
+function joinedBy(separators: string[]): Join {
+  if (separators.some((word) => CLAUSE_JOIN.has(word))) return 'clause';
+  const coordinator = separators.find((word) => PHRASE_JOIN.has(word));
+  if (!coordinator) return 'comma';
+  // ", and" can open a clause; 和, 以及 or 还有 only ever join noun phrases, with or without a comma.
+  return separators.length === 1 || /\p{Script=Han}/u.test(coordinator) ? 'phrase' : 'comma+phrase';
+}
+
+/** Phrases and clauses between separators; `join` is how each attaches to the one before it. */
+function splitConjuncts(sentence: string) {
+  const parts: Array<{ start: number; end: number; text: string; join: Join }> = [];
+  let separators: string[] = ['—'];
+  for (const { word, index, end } of wordsOf(sentence)) {
+    const open = separators.length === 0 ? parts.at(-1) : undefined;
+    if (/^[,，]$/u.test(word) || PHRASE_JOIN.has(word) || CLAUSE_JOIN.has(word)) separators.push(word);
+    else if (open) Object.assign(open, { end, text: sentence.slice(open.start, end) });
+    else if (word.trim()) {
+      parts.push({ start: index, end, text: sentence.slice(index, end), join: joinedBy(separators) });
+      separators = [];
+    }
+  }
+  // "The Notes window, which I only read": a relative clause belongs to the phrase before it.
+  return parts.reduce<typeof parts>((merged, part) => {
+    const previous = merged.at(-1);
+    if (previous && part.join === 'comma' && RELATIVE_CLAUSE.test(part.text)) Object.assign(previous, { end: part.end, text: sentence.slice(previous.start, part.end) });
+    else merged.push(part);
+    return merged;
+  }, []);
+}
+
+/**
+ * Settles what is claimed before asking who owns it: the clause stating each open/kept predicate, and every
+ * other subject that shares the predicate. Agreement decides where the grammar marks it: "are" after a
+ * singular noun needs another subject, "is" takes only the nearest one. Otherwise a phrase about a window
+ * shares the predicate unless it has its own ("The page shows 482 orders, and the Notes window is still open").
+ */
+function resolveKeepClaims(sentence: string): { clauses: string[]; sharedSubjects: string[] } {
+  const parts = splitConjuncts(sentence);
+  const clauses: string[] = [];
+  const sharedSubjects: string[] = [];
+  let first = 0;
+  parts.forEach((stated, last) => {
+    const from = parts[first].start;
+    const claim = KEEP_CLAIM_RE.exec(sentence.slice(from, stated.end));
+    if (!claim) return;
+    const noun = SUBJECT_NOUN.exec(stated.text);
+    const verb = wordsOf(stated.text).findLast(({ word, index }) => (
+      index >= (noun?.index ?? 0) && index < from + claim.index + claim[0].length - stated.start && (SINGULAR_VERB.test(word) || PLURAL_VERB.test(word))
+    ));
+    const plural = verb !== undefined && PLURAL_VERB.test(verb.word);
+    // "…, and they are still open": without a subject here, the predicate is about the phrase before it.
+    const unnamedSubject = noun ? '' : stated.text.slice(0, verb?.index ?? 0);
+    const hasSubject = noun !== null || hasContent(unnamedSubject);
+    if (plural && hasContent(unnamedSubject)) sharedSubjects.push(unnamedSubject);
+    clauses.push(hasSubject ? stated.text : sentence.slice(from, stated.end));
+
+    const nearest = hasSubject || last === first ? last : last - 1;
+    const singularNoun = [...parts[nearest].text.matchAll(/\b(?:window|page|tab|browser)(s?)\b/giu)].at(-1)?.[1] === '';
+    for (let i = nearest - 1; i >= first; i--) {
+      const { join } = parts[i + 1];
+      const adjacent = i === nearest - 1;
+      // A list has one closing coordinator ("A, B, and C"); a second ", and" further left opens another clause.
+      if (join === 'clause' || (join === 'comma+phrase' && !adjacent)) break;
+      const { text } = parts[i];
+      const required = plural && adjacent && (join === 'phrase' || singularNoun) && hasContent(text);
+      const possible = plural || (join === 'phrase' && !verb);
+      if (required || lacksPredicate(text) || (possible && besidesWindow(text) !== undefined)) sharedSubjects.push(text);
+    }
+    first = last + 1;
+  });
+  sharedSubjects.push(...parts.slice(first).map(({ text }) => text).filter(lacksPredicate));
+  return { clauses, sharedSubjects };
+}
+
+function belongsToDesktop(subject: string): boolean {
+  if (namesDesktopSubject(subject) || describesDesktopWindow(subject)) return true;
+  // "Notes and Calendar windows", "the Notes window and its sidebar": no window noun of its own.
+  return countOnce(subject).search(WINDOW_REFERENCE) < 0
+    && (subject.replace(LANDMARK, '').includes(SUBJECT) || /^\s*(?:its|their|其|它的)/iu.test(subject));
+}
+
 function claimsNameOnlyDesktop(claims: string[], desktop: RecordedCall[], managed: RecordedCall[]): boolean {
-  const desktopTargets = desktop.flatMap(desktopNames).map(targetPattern).filter((name) => name !== undefined);
-  const managedTargets = managed.flatMap(managedPageNames).map(targetPattern).filter((name) => name !== undefined);
+  const names = new Set(desktop.flatMap(desktopNames).filter((name) => typeof name === 'string').map((name) => name.trim()));
   // Protect whole recorded names before clause splitting, including punctuation
   // inside titles. Only the matching copy is normalized, never the reply.
-  const targets = [...new Set(desktopTargets)].sort((a, b) => b.length - a.length);
+  const targets = [...names].map(targetPattern).filter((name) => name !== undefined).sort((a, b) => b.length - a.length);
   if (!targets.length) return false;
-  const mask = (sentence: string, flags: string) => sentence.replace(new RegExp(targets.join('|'), flags), SUBJECT);
+  const managedTargets = managed.flatMap(managedPageNames).map(targetPattern).filter((name) => name !== undefined);
+  // When desktop control worked on a browser, its name also fits the browser Neo opened itself.
+  const nameFitsNeoBrowser = [...names].some((name) => new RegExp(`^(?:${BROWSER_APP})\\b`, 'iu').test(name));
+  const neoOwned = new RegExp(String.raw`(?:\bNeo['’]s|\bNeo-owned)\s+(?:browser|page|tab|window|${BROWSER_APP})|Neo\s*(?:的|托管的?)\s*(?:浏览器|页面|窗口|标签页|${BROWSER_APP})`, 'i');
   return claims.every((raw) => {
     const sentence = raw.replace(/(\*{1,3}|`{1,3}|_{1,3})(.+?)\1/gu, '$2');
-    if (/(?:\bNeo['’]s|\bNeo-owned)\s+(?:browser|page|tab|window)|Neo\s*(?:的|托管的?)\s*(?:浏览器|页面|窗口|标签页)/i.test(sentence)
-      || managedTargets.some((name) => new RegExp(name, 'iu').test(raw + '\n' + sentence))) return false;
-    // A mention in another clause does not identify the subject of an open-window claim.
-    if (sentence.includes(SUBJECT)) return false;
-    const clauses = mask(sentence, 'giu').split(/[,，—]|\b(?:and|but|while|whereas|then)\b|并且|但是|而且/iu);
-    const claimClauses = clauses.filter((clause) => KEEP_CLAIM_RE.test(clause) && !DENIAL_RE.test(clause));
-    if (claimClauses.length > 0 && claimClauses.every(namesDesktopSubject)) return true;
+    if (neoOwned.test(sentence) || managedTargets.some((name) => new RegExp(name, 'iu').test(raw + '\n' + sentence))) return false;
+    if (sentence.includes(SUBJECT) || sentence.includes(FOLDED)) return false;
     // Many app names are everyday words (Notes, Preview), so a loose mention must match the recorded case.
-    return describesDesktopWindow(mask(sentence, 'gu'));
+    const text = sentence.replace(new RegExp(targets.join('|'), 'giu'), (name) => (names.has(name) ? SUBJECT : FOLDED));
+    const { clauses, sharedSubjects } = resolveKeepClaims(text);
+    // One decision ahead of both attributions below: every claimed window has to be a desktop window.
+    if (!sharedSubjects.every(belongsToDesktop)) return false;
+    if (nameFitsNeoBrowser && [...clauses, ...sharedSubjects].some((claimed) => NEO_WINDOW.test(claimed))) return false;
+    // A mention in another clause does not identify the subject of an open-window claim.
+    return (clauses.length > 0 && clauses.every(namesDesktopSubject)) || describesDesktopWindow(text);
   });
 }

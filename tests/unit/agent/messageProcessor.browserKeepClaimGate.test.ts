@@ -122,6 +122,48 @@ describe('MessageProcessor browser keep-claim gate', () => {
     expect(assembly.injectSystemMessage).toHaveBeenCalledTimes(1);
   });
 
+  describe('a real mixed run: managed Browser on a report, computer_use on a Notes window', () => {
+    // Calls, engine metadata and result shapes as recorded in the run, cut to the fields the gate reads.
+    const app = 'Google Chrome for Testing';
+    const target = { pid: 28836, windowId: 5066 };
+    const root = { provider: 'cua-driver', ...target, appName: app, title: 'Notes' };
+    const url = 'http://127.0.0.1:57297/report.html';
+    const recordedMessages = [
+      { role: 'assistant', content: '', toolCalls: [{ id: 'roots', name: 'computer_use', arguments: { operation: 'list_roots' } }] },
+      { role: 'tool', content: '', toolResults: [{ toolCallId: 'roots', success: true, output: JSON.stringify({ version: 1, operation: 'list_roots', roots: [root] }) }] },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'read', name: 'computer_use', arguments: { operation: 'observe', target, targetApp: app }, guiTakeoverDisclosure: { code: 'gui_takeover', app } }] },
+      { role: 'tool', content: '', toolResults: [{ toolCallId: 'read', success: true, output: JSON.stringify({ version: 1, operation: 'observe', state: { version: 1, root } }) }] },
+      { role: 'assistant', content: '', toolCalls: [{ id: 'open', name: 'Browser', arguments: { action: 'navigate', engine: 'managed', url } }] },
+      { role: 'tool', content: '', toolResults: [{ toolCallId: 'open', success: true, output: `Navigated to: ${url}\nTitle: Daily report`, metadata: { provider: 'system-chrome-cdp', engine: 'managed' } }] },
+    ];
+    const prompt = 'Open the report in your browser, then use computer_use to read the Chromium window titled Notes. Do not close the window.';
+
+    it.each([
+      'The browser window and the Notes window are still open.',
+      'The Notes window and the browser window are still open.',
+      'Both the browser window with report.html and the Notes window are still open.',
+    ])('retries once, then warns: %s', async (claim) => {
+      const { assembly, reply } = setup(prompt, { toolsUsed: [], recordedMessages });
+      expect(await reply(claim, 2)).toBe('continue');
+      expect(assembly.addAndPersistMessage).not.toHaveBeenCalled();
+      expect(assembly.injectSystemMessage).toHaveBeenCalledWith(expect.stringContaining('<browser-keep-claim-guard>'), 'browser-keep-claim-guard');
+      expect(await reply(claim, 3)).toBe('break');
+      expect((assembly.addAndPersistMessage.mock.calls[0][0] as { content: string }).content).toBe(`${BROWSER_KEEP_CLAIM_GATE_WARNING.zh}\n\n${claim}`);
+    });
+
+    it.each([
+      ['The Notes window is still open.', 'none' as const],
+      ['The report lists 482 orders, and the Notes window is still open.', 'none' as const],
+      ['The browser window and the Notes window are still open.', 'kept' as const],
+    ])('passes unchanged: %s (registry %s)', async (claim, state) => {
+      registry.state = state;
+      const { assembly, reply } = setup(prompt, { toolsUsed: [], recordedMessages });
+      expect(await reply(claim, 2)).toBe('break');
+      expect(assembly.injectSystemMessage).not.toHaveBeenCalledWith(expect.anything(), 'browser-keep-claim-guard');
+      expect((assembly.addAndPersistMessage.mock.calls[0][0] as { content: string }).content).toBe(claim);
+    });
+  });
+
   it('retries the first false "window kept" claim, then persists the warning prefix on the second', async () => {
     const { assembly, reply } = setup('订好会议室，把结果页留给我', { browserEngine: 'managed' });
     const claim = '已订好，窗口会停留在这个结果页，没有关闭。';

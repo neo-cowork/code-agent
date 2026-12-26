@@ -219,6 +219,82 @@ describe('applyBrowserKeepClaimGate', () => {
     });
   });
 
+  describe.each([0, 1])('windows sharing one open/kept predicate at retry count %i', (retriesDone) => {
+    const browserResult = { role: 'tool', toolResults: [{ toolCallId: 'b1', success: true, output: 'Navigated to: https://example.com/\nTitle: Daily report' }] };
+    const calendar = [
+      { role: 'assistant', toolCalls: [{ id: 'd2', name: 'computer_use', arguments: { operation: 'observe', targetApp: 'Calendar' } }] },
+      { role: 'tool', toolResults: [{ toolCallId: 'd2', success: true, output: JSON.stringify({ state: { root: { appName: 'Calendar', title: 'December' } } }) }] },
+    ];
+    const sameRun = [user, managedCall, browserResult, desktopCall, desktopResult, ...calendar];
+    const relay = [user, managedCall, browserResult, user, desktopCall, desktopResult, ...calendar, { ...user, metadata: { relayedInput: { source: 'background-wake' } } }];
+    const recentUserMessages = ['Do not close the window'];
+
+    it.each([
+      // The reported sentence, both orders, and the wording a real run produced.
+      'The browser window and the Notes window are still open.',
+      'The Notes window and the browser window are still open.',
+      'Both the browser window with report.html and the Notes window are still open.',
+      'The browser and Notes windows are still open.',
+      // The other subject has a clause inside it, stands in a list, or is not called a window.
+      'The page I opened for the report, and the Notes window, are still open.',
+      'The browser window, the Calendar window, and the Notes window are still open.',
+      'The report and the Notes window are still open.',
+      'The Notes window and the report are still open.',
+      'I read the browser page and the Notes window, and they are still open.',
+      // The predicate is stated once and repeated by a pro-form, or split from its subject.
+      'The Notes window is still open, and so is the browser window showing the totals.',
+      'The Notes window is still open and the browser window too.',
+      'The Notes window is still open and the browser window, which I kept, is still open.',
+      '浏览器窗口和 Notes 窗口都还开着。',
+      '浏览器窗口，Notes 窗口都还开着。',
+      '网页和 Notes 窗口都还开着。',
+      'Notes 窗口与网页均未关闭，窗口都保留着。',
+      'Notes 窗口还开着，浏览器窗口也是。',
+    ])('judges a claim that covers a window outside desktop control: %s', async (assistantContent) => {
+      const direct = await applyBrowserKeepClaimGate({ ...base, messages: sameRun, retriesDone, assistantContent });
+      expect(direct.reason).toBe(`browser_keep_claim_without_kept_entry:${retriesDone ? 'warn' : 'retry'}:browser_tool_used`);
+      const relayed = await applyBrowserKeepClaimGate({ ...base, messages: relay, recentUserMessages, retriesDone, assistantContent });
+      expect(relayed.reason).toBe(`browser_keep_claim_without_kept_entry:${retriesDone ? 'warn' : 'retry'}:user_text_keep_intent`);
+      registry.state = 'kept';
+      expect(await applyBrowserKeepClaimGate({ ...base, messages: sameRun, retriesDone, assistantContent })).toEqual({ action: 'none', content: assistantContent });
+    });
+
+    it.each([
+      // Every claimed window belongs to desktop control.
+      'The Calendar window and the Notes window are still open.',
+      'The Notes and Calendar windows are still open.',
+      'The Notes window and its sidebar are still open.',
+      'The Notes window is still open, and so is the Calendar window.',
+      'Calendar 窗口和 Notes 窗口都还开着。',
+      // The browser is mentioned with a predicate of its own.
+      'I checked the browser page and the Notes window is still open.',
+      'The browser page shows 482 orders, and the Notes window is still open.',
+      'I read the report, and the Calendar window and the Notes window are still open.',
+      'The Notes window is still open, and the browser is still running.',
+      '我看完了浏览器页面，Notes 窗口还开着。',
+      '浏览器页面我看完了，Notes 窗口都还开着。',
+    ])('passes when every claimed window is a desktop window: %s', async (assistantContent) => {
+      expect((await applyBrowserKeepClaimGate({ ...base, retriesDone, assistantContent })).action).toBe(retriesDone ? 'warn' : 'retry');
+      for (const messages of [sameRun, relay]) {
+        expect(await applyBrowserKeepClaimGate({ ...base, messages, recentUserMessages, retriesDone, assistantContent })).toEqual({ action: 'none', content: assistantContent });
+      }
+    });
+
+    it.each([
+      ['Neo 打开的 Google Chrome 窗口还开着。', 'judged'],
+      ['The Google Chrome window Neo opened and the Friday checklist window are still open.', 'judged'],
+      ['Neo’s Google Chrome window is still open.', 'judged'],
+      ['The managed Google Chrome window is still open.', 'judged'],
+      ['The Google Chrome window is still open.', 'none'],
+      ['The Friday checklist window is still open.', 'none'],
+    ])('explicit Neo ownership outweighs a shared browser name: %s → %s', async (assistantContent, expected) => {
+      const call = { role: 'assistant', toolCalls: [{ id: 'd1', name: 'computer_use', arguments: { operation: 'observe', targetApp: 'Google Chrome' } }] };
+      const result = { role: 'tool', toolResults: [{ toolCallId: 'd1', success: true, output: JSON.stringify({ state: { root: { appName: 'Google Chrome', title: 'Friday checklist' } } }) }] };
+      const actual = await applyBrowserKeepClaimGate({ ...base, messages: [user, managedCall, browserResult, call, result], retriesDone, assistantContent });
+      expect(actual.action).toBe(expected === 'none' ? 'none' : retriesDone ? 'warn' : 'retry');
+    });
+  });
+
   it.each([
     'The Notes window is still open.',
     'The Friday checklist window is still open.',
