@@ -23,8 +23,10 @@ export function backgroundWakePromptHead(shortName: string, outcome: '完成' | 
 // 不举「Open notes.md」这类例子：带例子的那一版真跑里 25 次有 18 次主动加了打开文件的链接（之前约十次一次），其中 2 次链接写法是坏的。
 export function backgroundWakeReplyLanguageRule(locale: 'zh' | 'en'): string {
   return locale === 'en'
-    ? "Reply only in English, once; do not add a translation. Any link or button label in the reply must be in English as well. Two exceptions, in this order, and each one switches the whole reply, labels included, to that language: if the user's own message that started this task (not this background-task notice) explicitly asks for a specific reply language, or the user earlier gave a standing reply-language instruction in this conversation that still applies, use that language (a one-time request made for an earlier reply does not count); otherwise, if the user saved a reply-language preference in Settings, use that preference."
-    : '只用中文回复一次，不要附带其他语言翻译。回复里如果有链接或按钮，上面的文字也必须是中文。两种例外，按这个顺序，命中任何一种都是整条回复连同链接文字一起改用那种语言：用户发起这项任务的那条消息（不是这条后台任务通知）里明确指定了回复语言，或者用户在本次对话里提过仍然有效的长期回复语言要求的，用那种语言（只针对之前某一次回复的要求不算）；否则用户在设置里保存了回复语言偏好的，用该偏好。';
+    ? "If you need to name the task, use the user’s own words or describe the work in a familiar phrase in the reply language. Avoid invented abbreviations and internal task labels. "
+      + "Reply only in English, once; do not add a translation. Any link or button label in the reply must be in English as well. Two exceptions, in this order, and each one switches the whole reply, labels included, to that language: if the user's own message that started this task (not this background-task notice) explicitly asks for a specific reply language, or the user earlier gave a standing reply-language instruction in this conversation that still applies, use that language (a one-time request made for an earlier reply does not count); otherwise, if the user saved a reply-language preference in Settings, use that preference."
+    : '需要提到任务名称时，沿用用户自己的说法，或用回复所用语言里的常用词组说明做了什么。不要照搬内部短名，也不要生造简称。'
+      + '只用中文回复一次，不要附带其他语言翻译。回复里如果有链接或按钮，上面的文字也必须是中文。两种例外，按这个顺序，命中任何一种都是整条回复连同链接文字一起改用那种语言：用户发起这项任务的那条消息（不是这条后台任务通知）里明确指定了回复语言，或者用户在本次对话里提过仍然有效的长期回复语言要求的，用那种语言（只针对之前某一次回复的要求不算）；否则用户在设置里保存了回复语言偏好的，用该偏好。';
 }
 
 const FOREGROUND_WAKE_PROMPT_RE = /^后台任务 [^\n]* 已(?:完成|失败)，结果摘要：/u;

@@ -51,8 +51,8 @@ describe('CronExecutionDetail 结果推送卡片', () => {
     expect(screen.getByTestId('cron-push-note-sentence').textContent).toBe('Content identical to the last push; not pushed again');
   });
 
-  it('hidden when pushNote is undefined', () => {
-    render(<CronExecutionDetail execution={execution()} />);
+  it.each([undefined, 'no_delivery_channel'] as const)('keeps the push card hidden for %s', (pushNote) => {
+    render(<CronExecutionDetail execution={execution({ pushNote })} />);
     expect(screen.queryByTestId('cron-push-note-detail')).toBeNull();
   });
 });

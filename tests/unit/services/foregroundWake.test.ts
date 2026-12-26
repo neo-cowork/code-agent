@@ -1364,6 +1364,26 @@ describe('foreground task-result wake', () => {
       expect(prompt).not.toContain(EN_RULE_CORE);
     });
 
+    it.each([undefined, 'Weekly report saved.'])('asks the first Chinese wake to report the work in familiar words (display text: %s)', async (resultDisplayText) => {
+      const deps = dependencies({
+        loadSession: vi.fn(async () => ({
+          ...session,
+          messages: [{ id: 'user-zh-naming', role: 'user' as const, content: '帮我在后台整理这周的待办。', timestamp: 1 }],
+        })),
+      });
+      await createForegroundWake(deps)({
+        ...task('task-zh-naming'), createdAt: 2, shortName: 'WeeklyDigest', resultText: 'Weekly report saved.', resultDisplayText,
+      }, 'completed');
+
+      expect(sendMessage).toHaveBeenCalledTimes(1);
+      const [prompt] = sendMessage.mock.calls[0] as [string];
+      expect(prompt).toContain('后台任务 WeeklyDigest 已完成');
+      expect(prompt).toContain(ZH_RULE_CORE);
+      expect(prompt).not.toContain(EN_RULE_CORE);
+      expect(prompt).toContain('沿用用户自己的说法，或用回复所用语言里的常用词组说明做了什么。');
+      expect(prompt).toContain('不要照搬内部短名，也不要生造简称。');
+    });
+
     it('ignores a later hidden Chinese wake message (isMeta) when choosing the reply language', async () => {
       const deps = dependencies({
         loadSession: vi.fn(async () => ({

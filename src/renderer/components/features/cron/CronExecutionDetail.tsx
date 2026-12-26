@@ -197,6 +197,7 @@ export const CronExecutionDetail: React.FC<CronExecutionDetailProps> = ({
     'observe-mode': disposition,
     'quiet-watch-round': cc.pushNoteQuietWatchRound,
     'notify-quiet-round': cc.pushNoteNotifyQuietRound,
+    no_delivery_channel: undefined, // A job without a push destination keeps the existing detail layout.
   }[execution.pushNote];
   const loginWall = cronLoginWallCopy(execution.error, { error: cc.loginWallError });
   const timeLimitSeconds = cronTimeLimitSeconds(execution.error);
