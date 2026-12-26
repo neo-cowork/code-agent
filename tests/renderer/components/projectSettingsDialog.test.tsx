@@ -126,7 +126,7 @@ describe('ProjectSettingsDialog', () => {
     expect(screen.getAllByTestId('project-source-row')).toHaveLength(1);
     fireEvent.click(screen.getByRole('button', { name: copy.save }));
     expect(mocks.updateProject.mock.calls[0][0].sources).toStrictEqual([
-      { path: '/repo/main', role: 'primary', access: 'read_write', trustState: 'trusted' },
+      { id: 'source-primary', path: '/repo/main', role: 'primary', access: 'read_write', trustState: 'trusted' },
     ]);
   });
 

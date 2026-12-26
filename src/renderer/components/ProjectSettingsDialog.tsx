@@ -147,6 +147,7 @@ export const ProjectSettingsDialog: React.FC<ProjectSettingsDialogProps> = ({
         const replaced = duplicate ?? current.find((source) => target && source.id === target.id);
         if (replaced) {
           return current.map((source) => source === replaced ? {
+            ...(duplicate?.id && duplicate.id !== target?.id ? { id: duplicate.id } : {}),
             path: canonicalPath, canonicalPath, role: source.role, access: source.access, trustState: 'trusted',
           } : source);
         }
