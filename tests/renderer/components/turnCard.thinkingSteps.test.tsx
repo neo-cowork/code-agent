@@ -552,6 +552,38 @@ describe('ThinkingDigestBanner — steps mode (Acceptance ①②③)', () => {
   );
 
   it.each(['zh', 'en'] as const)(
+    '① r4: a local path right after Chinese text or a colon is reduced and the words around it stay (%s)',
+    (language) => {
+      setupStore(language, 'standard');
+      const cases: Array<[string, string]> = [
+        ['整理/Users/someone/Documents 的文件', '整理Documents 的文件'],
+        ['路径:/Users/someone/Documents', '路径:Documents'],
+        ['整理/Users/someone/.code-agent/uploads/u1/合同.pdf 的要点', '整理合同.pdf 的要点'],
+        ['读取~/Downloads/合同.pdf', '读取合同.pdf'],
+        ['看 /Users/someone/合同.pdf，核对 和/或 附件', '看 合同.pdf，核对 和/或 附件'],
+        ['看（/Users/someone/Docs/合同.pdf）和 资料/条款.md', '看（合同.pdf）和 条款.md'],
+        ['file:///Users/someone/My Docs/合同.pdf', '合同.pdf'],
+        ['比例 10/12.5', '比例 10/12.5'],
+      ];
+      const turn = makeTurn(
+        [
+          { id: 'r-r4', type: 'assistant_text', content: '', timestamp: BASE_TIME + 100, reasoning: LEAKY_REASONING } as TraceNode,
+          ...cases.map(([description], index) => (
+            makeToolNode(`t-r4-${index}`, 'delegate_task', { description }, { success: true, result: 'ok' })
+          )),
+        ],
+        { status: 'completed' },
+      );
+
+      render(<TurnCard turn={turn} sessionId={SESSION_ID} />);
+      fireEvent.click(screen.getByTestId('thinking-digest').querySelector('button') as HTMLButtonElement);
+      const rows = screen.getAllByTestId('thinking-step-row').map((el) => el.textContent ?? '');
+      const prefix = language === 'zh' ? '派出后台任务：' : 'Started background task: ';
+      expect(rows).toEqual(cases.map(([, shown]) => `${prefix}${shown}`));
+    },
+  );
+
+  it.each(['zh', 'en'] as const)(
     '① r2: http(s) web addresses and ordinary text with a slash stay readable (%s)',
     (language) => {
       setupStore(language, 'standard');

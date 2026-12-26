@@ -64,28 +64,33 @@ function extractBasename(rawPath: string): string {
 // ── Local paths inside free text (URL, search text, task title, browser target,
 // failure reason). Every row state passes through `reduceLocalPathsInText`:
 // args before any preview truncation, the failure reason, and the final label.
-// Only local paths are reduced to their last segment; http(s) addresses and
-// ordinary text with a slash (「和/或」) stay as written.
+// One left-to-right scan, so a reduced name is never read again as a path.
+// Web addresses and ordinary text with a slash (「和/或」) stay as written.
 const PATH_CHAR = String.raw`[^\s\\/"'<>|]`;
-const PATH_WORD = `${PATH_CHAR}+`;
-// A folder segment may contain spaces (「My Docs」), unless its first word
-// already looks like a file name (「b.pdf 和/或」 must not become a folder).
-const SPACED_SEGMENT = String.raw`(?:(?!${PATH_CHAR}*\.[A-Za-z0-9]{1,8} )${PATH_WORD}(?: ${PATH_WORD})*)`;
-const PATH_BOUNDARY = String.raw`(?<![\p{L}\p{N}_.:/\\~%@-])`;
-const FILE_URL_RE = /file:\/\/[^\s"'<>]+/giu;
-const WINDOWS_PATH_RE = new RegExp(
-  String.raw`(?<![\p{L}\p{N}_])[A-Za-z]:[\\/](?:${SPACED_SEGMENT}[\\/])*(?:${PATH_WORD})?`,
-  'gu',
-);
-const POSIX_PATH_RE = new RegExp(
-  `${PATH_BOUNDARY}(?:(?:~|\\.{1,2})/(?:${SPACED_SEGMENT}/)*${PATH_WORD}|/${PATH_WORD}/(?:${SPACED_SEGMENT}/)*(?:${PATH_WORD})?)`,
-  'gu',
-);
-const RELATIVE_SEGMENT = String.raw`[^\s\\/"'<>|*?:]+`;
-const RELATIVE_FILE_PATH_RE = new RegExp(
-  `${PATH_BOUNDARY}(?![A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+/)(?:${RELATIVE_SEGMENT}/)+${RELATIVE_SEGMENT}\\.[A-Za-z0-9]{1,8}(?![A-Za-z0-9_/])`,
-  'gu',
-);
+const EXTENSION = String.raw`\.(?=[A-Za-z0-9]{0,7}[A-Za-z])[A-Za-z0-9]{1,8}`;
+// A folder name may hold spaces (「My Docs」) but never runs past the end of a
+// file name, so prose after 「合同.pdf，」 is not taken for another folder.
+const FOLDER_WORD = String.raw`(?:(?!${EXTENSION}(?![A-Za-z0-9._/\\-]))${PATH_CHAR})+`;
+const FOLDER = String.raw`${FOLDER_WORD}(?: (?!(?:和/或|and/or)(?!\p{L}))${FOLDER_WORD})*[\\/]`;
+const PATH_TAIL = `(?:${FOLDER})*(?:${PATH_CHAR}+)?`;
+const TEXT_BOUNDARY = String.raw`(?<![\p{L}\p{N}_.:/\\~%@-])`;
+// Known roots also count right after Chinese text or a colon (「整理/Users/…」).
+const ROOT_BOUNDARY = String.raw`(?<![A-Za-z0-9_./\\~%@-])`;
+const KNOWN_ROOT = '(?:Users|home|root|private|var|tmp|Volumes|Applications|Library|System|opt|usr|etc|mnt)';
+// A known root after such text starts its own path and is not a relative folder.
+const RELATIVE_FOLDER = String.raw`[^\s\\/"'<>|*?:~，。；、！？：（）「」『』【】《》]+/(?!(?<![A-Za-z0-9_-]/)${KNOWN_ROOT}/)`;
+const LOCAL_PATH_RE = new RegExp([
+  String.raw`(?<web>https?://[^\s?#"'<>，。；、！？：（）「」『』【】《》]*)`,
+  String.raw`(?<file>file://${PATH_CHAR}*/${PATH_TAIL})`,
+  String.raw`(?<![A-Za-z0-9_])[A-Za-z]:[\\/]${PATH_TAIL}`,
+  String.raw`(?<!\\)\\\\${PATH_CHAR}+\\${PATH_TAIL}`,
+  `${ROOT_BOUNDARY}(?:~|/${KNOWN_ROOT})/${PATH_TAIL}`,
+  `${TEXT_BOUNDARY}(?:\\.{1,2}|/${PATH_CHAR}+)/${PATH_TAIL}`,
+  `${TEXT_BOUNDARY}(?![A-Za-z0-9-]+(?:\\.[A-Za-z0-9-]+)+/)(?:${RELATIVE_FOLDER})+[^\\s\\\\/"'<>|*?:]+${EXTENSION}(?![A-Za-z0-9_/])`,
+].join('|'), 'giu');
+// Rows show short previews. Text past this point (a whole written file, an
+// embedded image) never reaches a row, so it is not scanned.
+const PATH_SCAN_LIMIT = 4_000;
 
 function lastPathSegment(match: string): string {
   const segments = match.split(/[\\/]+/).filter(Boolean);
@@ -106,11 +111,12 @@ function fileUrlName(url: string): string {
 
 function reduceLocalPathsInText(text: string): string {
   if (!text || !/[\\/]/.test(text)) return text;
-  return text
-    .replace(FILE_URL_RE, fileUrlName)
-    .replace(WINDOWS_PATH_RE, lastPathSegment)
-    .replace(POSIX_PATH_RE, lastPathSegment)
-    .replace(RELATIVE_FILE_PATH_RE, lastPathSegment);
+  const reduced = text.slice(0, PATH_SCAN_LIMIT).replace(LOCAL_PATH_RE, (match, ...rest) => {
+    const groups = rest[rest.length - 1] as { web?: string; file?: string };
+    if (groups.web !== undefined) return match;
+    return groups.file === undefined ? lastPathSegment(match) : fileUrlName(match);
+  });
+  return reduced + text.slice(PATH_SCAN_LIMIT);
 }
 
 function reduceLocalPathsInValue(value: unknown, depth: number): unknown {
