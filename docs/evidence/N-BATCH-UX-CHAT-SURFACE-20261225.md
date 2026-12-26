@@ -258,6 +258,22 @@ Test Files  7 failed | 1 passed (8)
 ```
 
 ```text
+$ PLAYWRIGHT_BROWSERS_PATH=<workspace Chromium launcher> npx vitest run --maxWorkers=1 <seven timed-out browser component files>
+sidebarTrailingAxis.alignment.test.tsx
+HookTimeoutError: Hook timed out in 30000ms.
+
+mediaAssetLightbox.browser.test.ts
+TestTimeoutError: Test timed out in 30000ms.
+
+messageContent.orderedListMarkerWidth.test.tsx
+TestTimeoutError: Test timed out in 30000ms.
+
+Test Files  3 failed | 4 passed (7)
+     Tests  2 failed | 18 passed | 2 skipped (22)
+```
+
+
+```text
 $ npx playwright test <two failed long-chat cases on unchanged origin/main>
 2 passed (4.8m)
 
