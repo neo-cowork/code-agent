@@ -365,15 +365,16 @@ test('closing and reopening five times restores the same blank chat and draft', 
   test.setTimeout(120_000);
   const draft = '请给秋日登山活动想个名字';
   const current = (tab: Page) => tab.evaluate(() => sessionStorage.getItem('neo:last-viewed-session'));
-  await openComposer(page, false);
-  await page.keyboard.insertText(draft);
-  const id = await current(page);
+  // Reserve the fixture page for the final reopen and its accessibility and geometry checks.
+  let tab = await context.newPage();
+  await openComposer(tab, false);
+  await tab.keyboard.insertText(draft);
+  const id = await current(tab);
   expect(id).toBeTruthy();
-  await expect.poll(() => page.evaluate(key => localStorage.getItem(key), `neo.composerDraft.v1:${id}`)).toContain(draft);
-  let tab = page;
+  await expect.poll(() => tab.evaluate(key => localStorage.getItem(key), `neo.composerDraft.v1:${id}`)).toContain(draft);
   for (let i = 0; i < 5; i++) {
     await tab.close();
-    tab = await context.newPage();
+    tab = i === 4 ? page : await context.newPage();
     await tab.goto('/');
     await tab.getByTestId('chat-composer-textarea').waitFor();
     await expect.poll(() => current(tab)).toBe(id);
