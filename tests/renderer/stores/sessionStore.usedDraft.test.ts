@@ -22,6 +22,7 @@ beforeEach(() => {
   (globalThis as Record<string, unknown>).window = { domainAPI: { invoke } };
   invoke.mockImplementation(async (_domain: string, action: string, payload?: { sessionId?: string; workingDirectory?: string | null }) => {
     if (action === 'create') return { success: true, data: blank('fresh', payload?.workingDirectory) };
+    if (action === 'claimBlankSession') return { success: true, data: true };
     if (action === 'getMessages') return { success: true, data: hostMessages.get(payload?.sessionId ?? '') ?? [] };
     if (action === 'load') return { success: true, data: { ...blank(payload?.sessionId ?? ''), ...(payload?.sessionId === 'away' ? { title: 'Previous work' } : {}), messages: hostMessages.get(payload?.sessionId ?? '') ?? [] } };
     if (action === 'list') return { success: true, data: [blank('used')] };

@@ -96,6 +96,7 @@ export const chatInputZh = {
     mediaKindVideo: '视频',
     uploadTextFailed: '文件 "{name}" 读取失败：无法读取文本文件内容。请检查文件是否损坏或重新选择',
     uploadProcessFailed: '文件 "{name}" 添加失败，没能处理这个文件。请重新选择，或换一个文件试试',
+    uploadEditLeft: '文件未添加，因为你已离开正在编辑的消息。',
     uploadEmptyFolder: '文件夹 "{name}" 中没有可处理的文件。请选择包含可读文件的文件夹',
     folderSummaryCount: { one: '{count} 个文件', other: '{count} 个文件' },
     folderPathUnresolved: '无法确定文件夹的可读路径；请以各文件单独提供的路径为准。',
@@ -122,6 +123,7 @@ export const chatInputZh = {
     importedSendBlocked: '暂时无法继续：这段导入的对话还没有可以续接的助手回复。',
     importedForkFailed: '没能开启续接会话：{reason}',
     ...unsentDraftCopyZh,
+    unsentDraftReferences: '草稿包含引用。',
   },
   scheduleComposer: {
     title: '创建定时任务',
@@ -587,6 +589,7 @@ export const chatInputEn: typeof chatInputZh = {
     mediaKindVideo: 'video',
     uploadTextFailed: 'Failed to read "{name}": could not read the text content. Check the file or pick another',
     uploadProcessFailed: 'Could not add "{name}": the file could not be processed. Pick it again or try another file',
+    uploadEditLeft: 'The file was not added because you left the message you were editing.',
     uploadEmptyFolder: 'Folder "{name}" has no processable files. Pick a folder with readable files',
     folderSummaryCount: { one: '{count} file', other: '{count} files' },
     folderPathUnresolved: 'Folder path unresolved; use the readable path supplied for each file.',
@@ -613,6 +616,7 @@ export const chatInputEn: typeof chatInputZh = {
     importedSendBlocked: 'Cannot continue yet: this imported chat has no assistant reply to continue from.',
     importedForkFailed: 'Could not open a continuation session: {reason}',
     ...unsentDraftCopyEn,
+    unsentDraftReferences: 'Draft includes references.',
   },
   scheduleComposer: {
     title: 'Create scheduled task',

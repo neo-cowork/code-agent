@@ -37,7 +37,7 @@ describe('executeCreateSession — 复用的草稿就是当前会话时给出回
     (globalThis as Record<string, unknown>).window = {
       domainAPI: { invoke: mockDomainInvoke },
     };
-    mockDomainInvoke.mockImplementation(async (_domain: string, action: string) => ({ success: true, data: action === 'getMessages' ? [] : null }));
+    mockDomainInvoke.mockImplementation(async (_domain: string, action: string) => ({ success: true, data: action === 'claimBlankSession' ? true : action === 'getMessages' ? [] : null }));
     useAppStore.setState({ composerFocusNonce: 0 });
     reusable = makeDraft('draft-1');
     state = {

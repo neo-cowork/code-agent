@@ -63,11 +63,57 @@ function createDummyContext(): SessionCommandContext {
 }
 
 describe('defineSessionRoutes 表面差异', () => {
-  it('全量表 53 个 action，与 web 形态同集合（桩替换的是 handler 不是键）', () => {
-    expect(Object.keys(sessionRoutes.actions)).toHaveLength(53);
+  it('全量表 55 个 action，与 web 形态同集合（桩替换的是 handler 不是键）', () => {
+    expect(Object.keys(sessionRoutes.actions)).toHaveLength(55);
     expect(Object.keys(sessionRoutes.actions)).toEqual(expect.arrayContaining(['resolveExpertHome', 'expertHomeLinks']));
     expect(Object.keys(defineSessionRoutes('web').actions).sort())
       .toEqual(Object.keys(sessionRoutes.actions).sort());
+  });
+
+  it('admits one concurrent blank chat owner and permits reuse after expiry', async () => {
+    const { registered, target } = createTarget();
+    installDomainRoutes(target, defineSessionRoutes('web'), {
+      ...createDummyContext(),
+      sessions: async () => ({
+        sessionExists: async () => true,
+        getMessages: async () => [],
+      }),
+    } as unknown as SessionCommandContext);
+    const claim = (windowId: string) => registered.get('domain:session')!(undefined, {
+      action: 'claimBlankSession',
+      payload: { sessionId: 'concurrent-blank', windowId },
+    });
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(1_000);
+    try {
+      await expect(Promise.all([claim('A'), claim('B')])).resolves.toEqual([
+        expect.objectContaining({ success: true, data: true }),
+        expect.objectContaining({ success: true, data: false }),
+      ]);
+      await expect(claim('A')).resolves.toMatchObject({ success: true, data: true });
+      clock.mockReturnValue(121_001);
+      await expect(claim('B')).resolves.toMatchObject({ success: true, data: true });
+    } finally {
+      clock.mockRestore();
+    }
+  });
+
+  it('releases only claims still owned by the exiting page', async () => {
+    const { registered, target } = createTarget();
+    installDomainRoutes(target, defineSessionRoutes('web'), {
+      ...createDummyContext(),
+      sessions: async () => ({ sessionExists: async () => true, getMessages: async () => [] }),
+    } as unknown as SessionCommandContext);
+    const invoke = (action: string, windowId: string, pageId: string) =>
+      registered.get('domain:session')!(undefined, {
+        action, payload: { sessionId: 'reopened', windowId, pageId },
+      });
+    await invoke('claimBlankSession', 'A', 'first');
+    await invoke('claimBlankSession', 'A', 'refreshed');
+    await invoke('releaseBlankSessions', 'A', 'first');
+    await invoke('releaseBlankSessions', 'B', 'refreshed');
+    await expect(invoke('claimBlankSession', 'B', 'second')).resolves.toMatchObject({ data: false });
+    await invoke('releaseBlankSessions', 'A', 'refreshed');
+    await expect(invoke('claimBlankSession', 'B', 'second')).resolves.toMatchObject({ data: true });
   });
 
   it('releases the final workspace owner on session close', async () => {

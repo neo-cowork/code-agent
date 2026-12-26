@@ -33,6 +33,7 @@ interface PendingUploadSendSnapshot {
   hadPendingCommand: boolean;
   /** 提交那一刻绑定的排队编辑项；退出编辑或换条时作废，避免误发成新消息 */
   editingQueuedInputId: string | null;
+  sessionId: string | null;
 }
 
 interface UsePendingUploadSendParams {
@@ -46,13 +47,14 @@ interface UsePendingUploadSendParams {
   attachments: MessageAttachment[];
   hasPendingCommand: boolean;
   editingQueuedInputId?: string | null;
+  sessionId?: string | null;
   /** 重放用的提交函数（传 submitWithRuntimeChoice 的最新引用，见 index.tsx） */
   replayRef: React.RefObject<((opts?: { steer?: boolean; content?: string }) => unknown) | null>;
 }
 
 /**
  * 上传中的提交挂起器。提交入口（submitWithRuntimeChoice）在 isUploading 时
- * 调 park() 并直接返回；本 hook 三个 effect 负责「作废 / 重放 / 告知」。
+ * 调 park() 并直接返回；本 hook 的 effect 负责「作废 / 重放 / 告知」。
  */
 export function usePendingUploadSend(params: UsePendingUploadSendParams): {
   /** 有挂起的发送（composer 换「正在上传，完成后自动发送」提示行） */
@@ -69,6 +71,7 @@ export function usePendingUploadSend(params: UsePendingUploadSendParams): {
     attachments,
     hasPendingCommand,
     editingQueuedInputId = null,
+    sessionId = null,
     replayRef,
   } = params;
   const { t } = useI18n();
@@ -76,45 +79,42 @@ export function usePendingUploadSend(params: UsePendingUploadSendParams): {
 
   const park = useCallback((opts?: { steer?: boolean; content?: string }) => {
     const content = (opts?.content ?? value).trim();
-    if (!content && attachments.length === 0 && !hasPendingCommand && !isUploading) return;
+    if (!content && attachments.length === 0 && !hasPendingCommand && !editingQueuedInputId) return;
     const next: PendingUploadSendSnapshot = {
       content,
       ...(opts?.steer ? { steer: true } : {}),
       attachmentIds: attachments.map((attachment) => attachment.id),
       hadPendingCommand: hasPendingCommand,
       editingQueuedInputId,
+      sessionId,
     };
     setPendingSend((prev) => (
       // 连点两次 / Enter+点击：同一份草稿只记一次（返回 prev 引用不触发重放）
       prev?.content === next.content
         && Boolean(prev.steer) === Boolean(next.steer)
         && prev.hadPendingCommand === next.hadPendingCommand
+        && prev.sessionId === next.sessionId
         && prev.editingQueuedInputId === next.editingQueuedInputId
         && prev.attachmentIds.length === next.attachmentIds.length
         && prev.attachmentIds.every((id, index) => id === next.attachmentIds[index])
         ? prev
         : next
     ));
-  }, [attachments, editingQueuedInputId, hasPendingCommand, isUploading, value]);
+  }, [attachments, editingQueuedInputId, hasPendingCommand, sessionId, value]);
 
-  // 挂起期间草稿被编辑（文本变化 / 删了已有附件 / 移除命令 chip）→ 改变主意，作废。
-  // 上传落地新增附件不算编辑——那正是我们在等的东西。
   useEffect(() => {
-    setPendingSend((pending) => {
-      if (!pending) return null;
-      if (value.trim() !== pending.content) return null;
-      if (hasPendingCommand !== pending.hadPendingCommand) return null;
-      if (editingQueuedInputId !== pending.editingQueuedInputId) return null;
-      const currentIds = new Set(attachments.map((attachment) => attachment.id));
-      if (!pending.attachmentIds.every((id) => currentIds.has(id))) return null;
-      return pending;
-    });
-  }, [attachments, editingQueuedInputId, hasPendingCommand, value]);
-
-  // 上传结束分流：全部文件读出来了 → 重放挂起的提交；有失败 → 不发并告知。
-  // disabled（如正在建会话）且非运行中时先压着，能发时再放。
-  useEffect(() => {
-    if (isUploading || !pendingSend) return;
+    if (!pendingSend) return;
+    // Additions from an upload are expected. Other edits invalidate the waiting send.
+    const currentIds = new Set(attachments.map((attachment) => attachment.id));
+    if (pendingSend.sessionId !== sessionId
+      || pendingSend.editingQueuedInputId !== editingQueuedInputId
+      || pendingSend.content !== value.trim()
+      || pendingSend.hadPendingCommand !== hasPendingCommand
+      || !pendingSend.attachmentIds.every((id) => currentIds.has(id))) {
+      setPendingSend(null);
+      return;
+    }
+    if (isUploading) return;
     if (disabled && !isProcessing) return;
     setPendingSend(null);
     if (uploadFailed) {
@@ -125,7 +125,7 @@ export function usePendingUploadSend(params: UsePendingUploadSendParams): {
       ...(pendingSend.steer ? { steer: true } : {}),
       content: pendingSend.content,
     });
-  }, [disabled, isProcessing, isUploading, pendingSend, replayRef, t, uploadFailed]);
+  }, [attachments, disabled, editingQueuedInputId, hasPendingCommand, isProcessing, isUploading, pendingSend, replayRef, sessionId, t, uploadFailed, value]);
 
   return { pending: pendingSend !== null, park };
 }

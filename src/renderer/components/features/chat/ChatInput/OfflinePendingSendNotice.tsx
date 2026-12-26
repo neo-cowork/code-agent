@@ -14,6 +14,7 @@ import type { OfflinePendingSendStatus } from './useOfflinePendingSend';
 interface DraftNoticeRow {
   preview: string;
   attachmentNames: string[];
+  referenceCount?: number;
   droppedNames: string[];
 }
 
@@ -105,6 +106,7 @@ export function ComposerDraftNotices({
           key={`${index}:${row.preview}:${row.attachmentNames.join(',')}:${row.droppedNames.join(',')}`}
           preview={row.preview}
           attachmentNames={row.attachmentNames}
+          referenceCount={row.referenceCount}
           droppedNames={row.droppedNames}
           onPutBack={() => {
             draftNotice.selectRow?.(index);

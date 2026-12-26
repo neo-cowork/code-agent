@@ -177,3 +177,212 @@ test('Delete removes the first character after a mid-text Shift+Enter', async ({
   console.log(JSON.stringify({ browserName, step: 'after Delete', ...after }));
   expect(after.plain).toBe('AAA\nCC');
 });
+
+for (const { shortcut, delay } of [
+  { shortcut: 'Control+f', delay: 0 },
+  { shortcut: 'Control+f', delay: 50 },
+  { shortcut: 'Meta+f', delay: 0 },
+]) {
+  test(`${shortcut} routes immediate typing to Find (delay ${delay} ms)`, async ({ page }) => {
+    await openComposer(page, true);
+    await page.keyboard.type('Keep this draft');
+    if (!delay) {
+      // Keep browser timers still across Playwright's separate keyboard commands.
+      await page.clock.install();
+      await page.clock.pauseAt(new Date(Date.now() + 5_000));
+    }
+    let typed;
+    try {
+      await page.keyboard.press(shortcut);
+      if (delay) await page.waitForTimeout(delay);
+      await page.keyboard.type('abc');
+      typed = await page.evaluate(() => ({
+        find: [...document.querySelectorAll('input')].find((input) => /搜索当前|Search this/i.test(input.placeholder))?.value,
+        draft: document.querySelector('[data-testid="chat-composer-textarea"]')?.getAttribute('data-plain-text'),
+      }));
+    } finally {
+      if (!delay) await page.clock.resume();
+    }
+    expect(typed).toEqual({ find: 'abc', draft: 'Keep this draft' });
+  });
+}
+
+async function checkRewind(page: Page, reload: boolean) {
+  const editor = await openComposer(page, true);
+  await page.keyboard.type('Keep the unsent revision');
+  await editor.locator('xpath=../..').locator('input[type=file]').setInputFiles({
+    name: 'planning-notes.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('Planning notes for the report.'),
+  });
+  const chip = editor.locator('[data-composer-chip-kind="file"]');
+  await expect(chip).toContainText('planning-notes.txt');
+  const readStoredDraft = () => page.evaluate(() => {
+    const current = sessionStorage.getItem('neo:last-viewed-session');
+    return current ? localStorage.getItem(`neo.composerDraft.v1:${current}`) : null;
+  });
+  await expect.poll(readStoredDraft).toContain('planning-notes.txt');
+  const original = await readStoredDraft();
+  await page.getByText('Outline my weekly report.', { exact: true }).hover();
+  await page.getByRole('button', { name: /回到这条提示词|Return to this prompt/ }).click();
+  await page.getByRole('button', { name: /仅回退对话|Rewind conversation only/ }).click();
+
+  const rewind = page.getByTestId('active-conversation-rewind');
+  await expect(rewind).toBeVisible();
+  await expect(editor).toHaveAttribute('data-plain-text', 'Keep the unsent revision');
+  await expect(chip).toContainText('planning-notes.txt');
+  await page.waitForTimeout(5_000);
+  expect(await readStoredDraft()).toBe(original);
+  if (reload) {
+    await page.reload();
+    await rewind.waitFor();
+    await expect(rewind).toBeVisible();
+    expect(await readStoredDraft()).toBe(original);
+  }
+  await rewind.getByRole('button').first().click();
+  await expect(page.getByText(assistantReply, { exact: true })).toBeVisible();
+  if (reload) {
+    const restore = page.getByRole('button', { name: /放回输入框|Put it back in the input/ });
+    if (await restore.isVisible()) await restore.click();
+  }
+  await expect(editor).toHaveAttribute('data-plain-text', 'Keep the unsent revision');
+  await expect(chip).toContainText('planning-notes.txt');
+  expect(await readStoredDraft()).toBe(original);
+}
+
+test('conversation-only rewind and undo leave the composer draft intact', async ({ page }) => {
+  await checkRewind(page, false);
+});
+
+test('conversation-only rewind survives reload before undo with text and file', async ({ page }) => {
+  test.setTimeout(120_000);
+  await checkRewind(page, true);
+});
+
+test('a delayed upload stays with its original chat after empty Enter and navigation', async ({ page }) => {
+  const editor = await openComposer(page, true);
+  const originalId = await page.evaluate(() => sessionStorage.getItem('neo:last-viewed-session'));
+  expect(originalId).toBeTruthy();
+  const uploadStarted = Promise.withResolvers<void>();
+  const uploadMayFinish = Promise.withResolvers<void>();
+  await page.route('**/api/upload/temp', async (route) => {
+    uploadStarted.resolve();
+    await uploadMayFinish.promise;
+    await route.continue();
+  });
+  let sends = 0;
+  page.on('request', (request) => {
+    if (request.method() === 'POST' && new URL(request.url()).pathname === '/api/run') sends += 1;
+  });
+  await editor.locator('xpath=../..').locator('input[type=file]').setInputFiles({
+    name: 'delayed-notes.txt',
+    mimeType: 'text/plain',
+    buffer: Buffer.from('Planning notes for later.'),
+  });
+  try {
+    await uploadStarted.promise;
+    await editor.focus();
+    await page.keyboard.press('Enter');
+    await expect(page.getByTestId('composer-upload-status')).not.toHaveAttribute('data-pending-send', 'true');
+    await page.getByRole('button', { name: /^(新任务|New task)/ }).click();
+    await expect(page.getByTestId('chat-welcome-title')).toBeVisible();
+  } finally {
+    uploadMayFinish.resolve();
+  }
+
+  await expect(page.getByTestId('composer-upload-status')).toHaveCount(0);
+  await expect(editor.locator('[data-composer-chip-kind="file"]')).toHaveCount(0);
+  await page.locator(`[data-session-id="${originalId}"]`).first().click();
+  await expect(page.getByTestId('unsent-draft-notice')).toContainText('delayed-notes.txt');
+  expect(sends).toBe(0);
+});
+
+test('blank chat claims isolate a second context and a second page across reload', async ({ page, browser, baseURL }) => {
+  const editor = await openComposer(page, false);
+  await page.keyboard.type('Keep this in the first chat');
+  const mem = (target: Page) => target.evaluate(() => sessionStorage.getItem('neo:last-viewed-session'));
+  const originalId = await mem(page);
+  expect(originalId).toBeTruthy();
+  const otherContext = await browser.newContext({ baseURL });
+  try {
+    const sameContextPage = await page.context().newPage();
+    const otherContextPage = await otherContext.newPage();
+    const used = new Set([originalId]);
+    for (const second of [sameContextPage, otherContextPage]) {
+      const refusal = second.waitForResponse(async (response) =>
+        response.url().endsWith('/api/domain/session/claimBlankSession')
+        && (await response.json() as { data?: boolean }).data === false);
+      const creation = second.waitForResponse((response) => response.url().endsWith('/api/domain/session/create') && response.ok());
+      await second.goto('/');
+      await refusal;
+      await creation;
+      await expect.poll(async () => {
+        const id = await mem(second);
+        return id !== null && !used.has(id);
+      }).toBe(true);
+      const allocated = await mem(second);
+      used.add(allocated);
+      await second.reload();
+      await expect.poll(() => mem(second)).toBe(allocated);
+    }
+    await expect(editor).toHaveAttribute('data-plain-text', 'Keep this in the first chat');
+  } finally {
+    await otherContext.close();
+  }
+});
+
+test('five refreshes and five New task clicks keep one blank chat', async ({ page }) => {
+  test.setTimeout(120_000);
+  await openComposer(page, false);
+  const id = await page.evaluate(() => sessionStorage.getItem('neo:last-viewed-session'));
+  expect(id).toBeTruthy();
+  let creates = 0;
+  page.on('request', (request) => {
+    if (request.url().endsWith('/api/domain/session/create')) creates += 1;
+  });
+  const waitForClaim = () => page.waitForResponse(async (response) =>
+    response.url().endsWith('/api/domain/session/claimBlankSession')
+    && response.request().postDataJSON()?.payload?.sessionId === id
+    && (await response.json() as { data?: boolean }).data === true);
+  for (let i = 0; i < 5; i += 1) {
+    // Listen in the new document. A pending renewal from the old one loses
+    // its response body when Chromium commits the navigation.
+    await page.reload({ waitUntil: 'commit' });
+    await waitForClaim();
+    await expect(page.getByTestId('chat-welcome-title')).toBeVisible();
+  }
+  for (let i = 0; i < 5; i += 1) {
+    const claim = waitForClaim();
+    await page.getByRole('button', { name: /^(新任务|New task)/ }).click();
+    await claim;
+    await expect(page.getByRole('button', { name: /^(新任务|New task)/ })).toBeEnabled();
+  }
+  expect(creates).toBe(0);
+  expect(await page.evaluate(() => sessionStorage.getItem('neo:last-viewed-session'))).toBe(id);
+});
+
+test('closing and reopening five times restores the same blank chat and draft', async ({ context, page }) => {
+  test.setTimeout(120_000);
+  const draft = '请给秋日登山活动想个名字';
+  const current = (tab: Page) => tab.evaluate(() => sessionStorage.getItem('neo:last-viewed-session'));
+  // Reserve the fixture page for the final reopen and its accessibility and geometry checks.
+  let tab = await context.newPage();
+  await openComposer(tab, false);
+  await tab.keyboard.insertText(draft);
+  const id = await current(tab);
+  expect(id).toBeTruthy();
+  await expect.poll(() => tab.evaluate(key => localStorage.getItem(key), `neo.composerDraft.v1:${id}`)).toContain(draft);
+  for (let i = 0; i < 5; i++) {
+    await tab.close();
+    tab = i === 4 ? page : await context.newPage();
+    await tab.goto('/');
+    await tab.getByTestId('chat-composer-textarea').waitFor();
+    await expect.poll(() => current(tab)).toBe(id);
+    const notice = tab.getByTestId('unsent-draft-notice');
+    await expect(notice).toContainText(draft);
+    if (i === 4) {
+      await notice.getByRole('button', { name: /放回输入框|Put it back in the input/ }).click();
+      await expect(tab.getByTestId('chat-composer-textarea')).toHaveAttribute('data-plain-text', draft);
+    }
+  }
+});

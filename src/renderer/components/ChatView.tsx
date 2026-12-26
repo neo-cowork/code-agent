@@ -807,7 +807,6 @@ export const ChatView: React.FC = () => {
         },
       );
       setMessages(result.activeMessages);
-      chatInputRef.current?.setDraft(result.draft);
       setPendingPromptRewind(null);
       setRewindRefreshToken((token) => token + 1);
     } catch (error) {

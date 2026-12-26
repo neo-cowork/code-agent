@@ -6,6 +6,7 @@ it('keeps currentSessionId and messages on principalChanged:false reload, and re
   // Part 1: no-memory cold start — boot list has one blank "新对话", followed by principalChanged:false reload
   const blankSession = { id: 'blank-1', title: '新对话', messageCount: 0, turnCount: 0, createdAt: 10, updatedAt: 10 };
   const invokeCold = vi.fn(async (_domain: string, action: string) => {
+    if (action === 'claimBlankSession') return { success: true, data: true };
     if (action === 'list') return { success: true, data: [blankSession] };
     if (action === 'load') return { success: true, data: { ...blankSession, messages: [], todos: [] } };
     if (action === 'create') return { success: true, data: { id: 'blank-2', title: '新对话', messageCount: 0, turnCount: 0, createdAt: 11, updatedAt: 11 } };

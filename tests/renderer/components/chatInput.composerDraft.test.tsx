@@ -207,6 +207,22 @@ describe('useComposerDraftPersistence', () => {
     localStorage.clear();
   });
 
+  it('stores a reference-only draft and preserves references on older entries', () => {
+    const writer = createComposerDraftWriter();
+    const sessions = [{ id: SESSION_B, title: 'Planning' }];
+    const artifacts = [{ id: 'notes', sessionId: SESSION_B, name: 'notes.md' }];
+    writer.flushNow(KEY_A, '', () => false, [], undefined, [
+      { text: '', attachments: [], dropped: [], references: { artifacts } },
+      { text: 'older text', attachments: [], dropped: [] },
+    ], { sessions });
+    expect(readComposerDraftEntries(KEY_A)).toEqual([
+      { text: '', attachments: [], dropped: [], references: { sessions, artifacts: [] } },
+      { text: '', attachments: [], dropped: [], references: { sessions: [], artifacts } },
+      { text: 'older text', attachments: [], dropped: [] },
+    ]);
+    writer.dispose();
+  });
+
   it('deletes the stored draft only after a successful send', async () => {
     const { result, rerender } = renderHook(
       ({ value }: { value: string }) => useComposerDraftPersistence({
@@ -1647,6 +1663,25 @@ describe('ChatInput keeps unsent text across an in-app unmount/remount (FB-2582)
     vi.restoreAllMocks();
     localStorage.clear();
     useSessionStore.setState({ sessions: [], currentSessionId: null, messages: [] });
+  });
+
+  it('offers both reference types from a draft and sends them in the composer envelope', async () => {
+    showSession(SESSION_A);
+    const sessions = [{ id: SESSION_B, title: 'Planning chat' }];
+    const artifacts = [{ id: 'plan', sessionId: SESSION_B, name: 'plan.md' }];
+    localStorage.setItem(KEY_A, JSON.stringify({ v: 2, text: 'Continue planning', references: { sessions, artifacts } }));
+    const submit = vi.fn(async () => true);
+    render(<ChatInput onSend={submit} />);
+    expect(screen.getByTestId('unsent-draft-notice').textContent).toContain(zh.chatInput.unsentDraftReferences);
+    fireEvent.click(screen.getByTestId('unsent-draft-put-back'));
+    expect(editor().textContent).toContain('Planning chat');
+    expect(editor().textContent).toContain('plan.md');
+    await act(async () => fireEvent.keyDown(editor(), { key: 'Enter', keyCode: 13 }));
+    expect(submit).toHaveBeenCalledOnce();
+    expect(submit).toHaveBeenCalledWith(expect.objectContaining({
+      context: expect.objectContaining({ sessionReferences: sessions, artifactReferences: artifacts }),
+    }));
+    expect(readComposerDraftEntries(KEY_A)).toEqual([]);
   });
 
   it('② text typed right before unmount (no timer advance) is back in the box after remount', () => {

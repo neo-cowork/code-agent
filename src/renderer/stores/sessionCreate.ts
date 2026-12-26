@@ -1,3 +1,4 @@
+import { blankSessionOwner, tryClaimBlankSession } from './blankSessionClaim';
 import { NEW_CONVERSATION_PLACEHOLDER } from '@shared/i18n/storedLabels';
 import type { AppSettings, Session, Message, TodoItem } from '@shared/contract';
 import type { AgentEngineSessionMetadata } from '@shared/contract/agentEngine';
@@ -74,6 +75,7 @@ interface SessionCreateMeta extends Session {
 
 export interface CreateSessionOptionsInput {
   workingDirectory?: string | null;
+  skipBlankReuse?: boolean;
   /** Explicit collaboration space. Passed through to the host create payload. */
   projectId?: string;
   engine?: Partial<AgentEngineSessionMetadata> | null;
@@ -164,6 +166,7 @@ async function findVerifiedDraft(
         hostMessageCount: Array.isArray(messages) ? messages.length : null,
       });
       if (!Array.isArray(messages) || messages.length !== 0) continue;
+      if (!await tryClaimBlankSession(candidate.id)) return null;
       // Sending, loading and list updates can race the host read. Re-evaluate live state.
       const live = deps.get();
       const stillEmpty = deps.findReusableNewSessionDraft({
@@ -218,7 +221,7 @@ export async function executeCreateSession(
     const nextTitle = !requestedTitle || requestedTitle === languages.en.sidebar.newSessionTitle
       ? NEW_CONVERSATION_PLACEHOLDER : requestedTitle;
     const wantsIsolatedWorktree = options?.executionMode === 'worktree';
-    if (!wantsIsolatedWorktree && getSessionTitlePlaceholder(nextTitle, useAppStore.getState().language) !== null) {
+    if (!options?.skipBlankReuse && !wantsIsolatedWorktree && getSessionTitlePlaceholder(nextTitle, useAppStore.getState().language) !== null) {
       useAppshotsStore.getState().clear();
       const onboardingDefaultEngine = await onboardingDefaultEnginePromise;
       let verifiedDraft = await findVerifiedDraft(deps, newSessionWorkingDirectory, newSessionProjectId);
@@ -302,6 +305,7 @@ export async function executeCreateSession(
     set({ isLoading: true, error: null });
     const session = await invokeSession<Session | null>('create', {
       title: nextTitle,
+      ...blankSessionOwner(),
       workingDirectory: newSessionWorkingDirectory,
       engine: options?.engine ?? null,
       ...(newSessionProjectId ? { projectId: newSessionProjectId } : {}),

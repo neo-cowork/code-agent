@@ -23,6 +23,7 @@ export interface UseChatInputComposerActionsParams {
   processFile: (file: File) => Promise<MessageAttachment | null>;
   inputAreaRef: React.RefObject<InputAreaRef | null>;
   setIsUploading: (uploading: boolean) => void;
+  routeUpload?: (attachments: MessageAttachment[]) => boolean;
   attachmentCount: number;
   setAttachments: React.Dispatch<React.SetStateAction<MessageAttachment[]>>;
   setValue: React.Dispatch<React.SetStateAction<string>>;
@@ -39,6 +40,7 @@ export function useChatInputComposerActions(params: UseChatInputComposerActionsP
     processFile,
     inputAreaRef,
     setIsUploading,
+    routeUpload,
     attachmentCount,
     setAttachments,
     setValue,
@@ -54,13 +56,13 @@ export function useChatInputComposerActions(params: UseChatInputComposerActionsP
   }, [attachmentCount]);
 
   const appendAttachments = useCallback((incoming: MessageAttachment[]) => {
-    if (incoming.length === 0) return;
+    if (incoming.length === 0 || routeUpload?.(incoming)) return;
     setAttachments((prev) => {
       const result = mergeAttachments(prev, incoming, UI.MAX_ATTACHMENTS);
       notifyAttachmentMerge(result, t.chatInput);
       return result.attachments;
     });
-  }, [setAttachments, t.chatInput]);
+  }, [routeUpload, setAttachments, t.chatInput]);
 
   // processFile 抛异常时不能静默：否则用户选了文件却既没有 chip 也没有任何提示
   const processFileOrToast = async (file: File): Promise<MessageAttachment | null> => {

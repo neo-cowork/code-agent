@@ -61,13 +61,29 @@ function createCallPayload(): Record<string, unknown> {
 describe('executeCreateSession 的「不用记忆」档接线', () => {
   beforeEach(() => {
     vi.clearAllMocks();
-    mockDomainInvoke.mockImplementation(async (_domain: string, action: string) => ({ success: true, data: action === 'getMessages' ? [] : null }));
+    mockDomainInvoke.mockImplementation(async (_domain: string, action: string) => ({ success: true, data: action === 'claimBlankSession' ? true : action === 'getMessages' ? [] : null }));
     (globalThis as Record<string, unknown>).window = {
       domainAPI: { invoke: mockDomainInvoke },
     };
     // 回到干净草稿槽：上一条用例可能已把槽 handoff 给会话
     useComposerStore.getState().activateScope(DRAFT_SCOPE_KEY);
     useComposerStore.getState().setDraftMemoryOff(false);
+  });
+
+  it('creates a separate session when another window owns the empty candidate', async () => {
+    mockDomainInvoke.mockImplementation(async (_domain: string, action: string) => {
+      if (action === 'claimBlankSession') return { success: true, data: false };
+      if (action === 'getMessages') return { success: true, data: [] };
+      if (action === 'create') return { success: true, data: makeRawSession('separate') };
+      return { success: true, data: null };
+    });
+    const { deps, getState } = buildHarness(makeRawSession('held', { title: '新对话' }) as SessionWithMeta);
+    await executeCreateSession(deps);
+    expect(mockDomainInvoke).toHaveBeenCalledWith(IPC_DOMAINS.SESSION, 'claimBlankSession',
+      expect.objectContaining({ sessionId: 'held' }));
+    expect(createCallPayload()).toMatchObject({ windowId: expect.any(String) });
+    expect(getState().switchSession).not.toHaveBeenCalledWith('held');
+    expect(getState().currentSessionId).toBe('separate');
   });
 
   it('草稿槽开着 → create 载荷带 memoryMode=off', async () => {
@@ -98,6 +114,7 @@ describe('executeCreateSession 的「不用记忆」档接线', () => {
   it('复用空白草稿 → 绕过 create 后补 update 落档，本地列表同步为 off', async () => {
     mockDomainInvoke.mockImplementation(async (_domain: string, action: string) => {
       // 复用路径不触 create；update 是这条路径的唯一落档通道
+      if (action === 'claimBlankSession') return { success: true, data: true };
       if (action === 'getMessages') return { success: true, data: [] };
       if (action === 'create') throw new Error('create must not be called on the reuse path');
       return { success: true, data: null };
@@ -131,6 +148,7 @@ describe('executeCreateSession 的「不用记忆」档接线', () => {
     const reusable = makeRawSession('reuse-blank', { title: '新对话' }) as SessionWithMeta;
     const { deps } = buildHarness(reusable);
     mockDomainInvoke.mockImplementation(async (_domain: string, action: string) => {
+      if (action === 'claimBlankSession') return { success: true, data: true };
       if (action === 'getMessages') return { success: true, data: [] };
       if (action === 'applyNewTaskPermissionModeToDraft') return { success: false, error: { code: 'UNAVAILABLE' } };
       return { success: true, data: null };
