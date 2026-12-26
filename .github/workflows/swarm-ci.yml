@@ -174,7 +174,8 @@ jobs:
           for meta, path in zip(parts[::2], parts[1::2]):
               if path.lower().endswith((b'/agents.md', b'/claude.md', b'/review.md', b'/skill.md')):
                   sys.exit(1)
-              if not (meta.startswith(b':100644 100644 ') and meta.endswith(b' M')
+              regular = re.fullmatch(rb':(?:100644 100644 [0-9a-f]+ [0-9a-f]+ M|000000 100644 0+ [0-9a-f]+ A)', meta)
+              if not (regular
                       and re.fullmatch(rb'(?:README|docs/(?:ARCHITECTURE|(?:architecture|guides)/[a-z0-9_-]+))\.md', path)):
                   sys.exit(1)
           PYTHON
