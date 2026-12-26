@@ -106,10 +106,9 @@ describe('CronFeaturedTemplates · morning-triage 保存前复述确认卡', () 
     expect(card).toBeTruthy();
     expect(mocks.createJob).toHaveBeenCalledTimes(0);
 
-    // 四行均存在：做什么（数据源+三档分诊规则）/ 什么时候 / 什么变化值得通知 / 结果送到哪里
+    // 四行均存在：做什么（数据源和按轻重缓急整理）/ 什么时候 / 什么变化值得通知 / 结果送到哪里
     expect(getPendingRowKeys()).toEqual(['what', 'when', 'notifyWhen', 'result']);
-    expect(getPendingRowValue('what')).toContain('未读邮件');
-    expect(getPendingRowValue('what')).toContain('今天必须处理');
+    expect(getPendingRowValue('what')).toBe('查看昨晚以来的未读邮件、即时消息和日历变动，按轻重缓急整理。');
     expect(getPendingRowValue('when')).toContain('08:30');
     // 「什么变化值得通知」行读模板自带的缺省紧急判据（N-FIX-CRON-MORNING-TRIAGE-REALRUN-REALRUN），不再是兜底句
     expect(getPendingRowValue('notifyWhen')).toBe(
@@ -133,6 +132,7 @@ describe('CronFeaturedTemplates · morning-triage 保存前复述确认卡', () 
     expect(submitted.action.type).toBe('agent');
     if (submitted.action.type === 'agent') {
       expect(submitted.action.prompt).toContain('晨间分诊');
+      expect(submitted.action.prompt).toContain('今天必须处理 / 可等 / 只需知道');
     }
 
     // 确认后卡片关闭
@@ -302,8 +302,9 @@ describe('CronFeaturedTemplates · morning-triage 保存前复述确认卡', () 
     expect(card).toBeTruthy();
     expect(screen.getByRole('dialog', { name: 'Morning triage' })).toBeTruthy();
     expect(getPendingRowKeys()).toEqual(['what', 'when', 'notifyWhen', 'result']);
-    expect(getPendingRowValue('what')).toContain('morning triage');
-    expect(getPendingRowValue('what')).toContain('Must handle today');
+    expect(getPendingRowValue('what')).toBe(
+      'Review unread emails, chat messages, and calendar changes since last night, then group them by urgency.',
+    );
     expect(getPendingRowValue('when')).toContain('08:30');
     expect(getPendingRowValue('notifyWhen')).toBe(
       'Only things I must personally reply to, decide on, or attend today (for example, anything due today) count as must-do today; notify me only for these',

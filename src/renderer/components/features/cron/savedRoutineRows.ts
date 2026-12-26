@@ -14,6 +14,7 @@ import type { CronHumanLang } from '@shared/cronHumanize';
 import { buildScheduleConfirmRows } from '../chat/ChatInput/scheduleConfirm';
 import { findTargetAccount, parseResultTarget } from './CronResultChannel';
 import { cronMailboxDigest, formatMailboxDigestScope } from '../../../i18n/cronMailboxDigest';
+import { getCronTemplateRestateSummary } from './cronTemplateSummary';
 import { redactCronDisplayText } from './types';
 
 /**
@@ -119,13 +120,10 @@ export function buildSavedRoutineRestateRows(input: SavedRoutineRestateInput): r
     input.estimateHistory,
   );
   const estimate = confirmRows.find((row) => row.key === 'estimate');
-  // what 的底文优先用保存记录里的完整目标（agent prompt）：简易创建在用户没起名时拿
-  // goal 前 48 字当任务名（buildSimpleDraft 的 name 兜底），what 若跟 name 走，长目标
-  // 会被截在词中间（rework r1 实录：en 目标复述止于 "turn th"）。goal 才是复述语义源；
-  // role-wake 没有 prompt、prompt 空白时回落 buildScheduleConfirmRows 的既有口径
-  // （name / 动作描述 / 兜底）。
-  const savedGoal = job.action.type === 'agent' ? redactCronDisplayText(job.action.prompt.trim()) : '';
-  const baseWhat = savedGoal
+  // Use localized template copy for shipped prompts. Keep the full goal for
+  // custom prompts, since a name derived from the goal may be truncated.
+  const agentAction = job.action.type === 'agent' ? job.action : null;
+  const baseWhat = (agentAction && (getCronTemplateRestateSummary(agentAction, lang) ?? redactCronDisplayText(agentAction.prompt.trim())))
     || confirmRows.find((row) => row.key === 'what')?.value
     || labels.fallbackWhat;
   const roleName = roleDisplayName.trim();
@@ -140,7 +138,6 @@ export function buildSavedRoutineRestateRows(input: SavedRoutineRestateInput): r
   // notifyWhen 行（仅预保存确认卡 + agent 动作）：notifyWhen 判据 > 紧急判据 > 兜底。
   // 编辑器没有 notifyWhen 输入，设了紧急判据就把它当「什么变化值得通知」陈述——
   // 用户设了判据，卡上不提等于静默改语义。
-  const agentAction = job.action.type === 'agent' ? job.action : null;
   const notifyWhen = notifyWhenRow && agentAction
     ? (agentAction.notifyWhen?.trim() || agentAction.urgencyCriteria?.trim() || labels.fallbackNotifyWhen)
     : null;

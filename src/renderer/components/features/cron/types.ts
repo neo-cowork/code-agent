@@ -1,3 +1,4 @@
+import { getCronTemplateRestateSummary } from './cronTemplateSummary';
 import { hideReceiptUrgency } from '@shared/cronReceiptPresentation';
 import { CRON_WORKING_DIRECTORY_METADATA_KEY, cronSourceSessionIdFromDefinition, cronWorkingDirectoryFromMetadata } from '@shared/cronWriteScope';
 import { normalizePersonalSkillIds } from '@shared/cronPersonalSkills';
@@ -689,7 +690,7 @@ export function formatActionSummary(job: CronJobDefinition, lang: CronHumanLang)
     case 'agent':
       // agentType 是自由文本标签（'default' / 'heartbeat'），不是注册表键，执行链只用 roleId+prompt。
       // 直接显示它等于往列表里种一行 "default agent" 这种没信息量的开发者字串。
-      return redactCronDisplayText(job.action.prompt);
+      return getCronTemplateRestateSummary(job.action, lang) ?? redactCronDisplayText(job.action.prompt);
     case 'webhook':
       return `${job.action.method} ${job.action.url}`;
     case 'ipc':

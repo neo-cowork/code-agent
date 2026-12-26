@@ -12,9 +12,9 @@ import {
   CRON_TEMPLATE_FIELDS_ZH,
   getCronTemplateCardZh,
   MORNING_TRIAGE_BASE_PROMPT_ZH,
-  MORNING_TRIAGE_DRAFTING_BLOCK_ZH,
   MORNING_TRIAGE_URGENCY_CRITERIA_ZH,
 } from '../../../i18n/cronTemplateData';
+import { MORNING_TRIAGE_ROLE_PROMPT_ZH } from './cronTemplateSummary';
 import { SCHEDULE_MATCH_WORDS } from '../../../i18n/scheduleMatchWords';
 import { enAgentPrompt, enTagsText, enUnregisteredCopy, enUrgencyCriteria } from './cronTemplatesEn';
 import { parseSchedulePeriodWords } from './schedulePeriodWords';
@@ -111,7 +111,7 @@ function morningTriageDraft(values: Record<string, string> | undefined): CronJob
   return {
     ...draft,
     agentRoleId: roleId,
-    agentPrompt: `${MORNING_TRIAGE_BASE_PROMPT_ZH}\n${MORNING_TRIAGE_DRAFTING_BLOCK_ZH}`,
+    agentPrompt: MORNING_TRIAGE_ROLE_PROMPT_ZH,
   };
 }
 
