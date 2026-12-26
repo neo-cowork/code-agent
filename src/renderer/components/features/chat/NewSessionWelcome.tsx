@@ -214,7 +214,7 @@ export const NewSessionWelcome: React.FC<{
     onSend(prompt);
   };
   const removeWakeProposalCard = (title: string) => {
-    setExpert((current) => current ? {
+    setExpert((current) => current && current.roleId === answeringRoleId ? {
       ...current,
       cards: current.cards.filter((card) => card.wakeProposalTitle !== title),
     } : current);
@@ -239,6 +239,12 @@ export const NewSessionWelcome: React.FC<{
       .then((accepted) => {
         removeWakeProposalCard(wakeProposalTitle);
         if (!accepted) return;
+        const { activeAgentSessionKey, activeAgentId } = useAppStore.getState();
+        if (activeAgentSessionKey && activeAgentSessionKey !== session?.id) return;
+        if (activeAgentSessionKey === session?.id && activeAgentId && activeAgentId !== answeringRoleId) {
+          onFillDraft(accepted.prompt);
+          return;
+        }
         activatePrompt(accepted.prompt);
       })
       .catch((error) => {

@@ -5,7 +5,9 @@ import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 import { renderToStaticMarkup } from 'react-dom/server';
 import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 
-const sendMessageMock = vi.hoisted(() => vi.fn(async () => {}));
+import type { ChatSendDelivery } from '../../../src/renderer/utils/chatSendState';
+
+const sendMessageMock = vi.hoisted(() => vi.fn<() => Promise<ChatSendDelivery | undefined>>(async () => undefined));
 const ipcInvokeMock = vi.hoisted(() => vi.fn(async () => undefined));
 const settingsInvokeMock = vi.hoisted(() => vi.fn<() => Promise<unknown>>(async () => { throw new Error('test boundary'); }));
 const effectiveModelInvokeMock = vi.hoisted(() => vi.fn(async (_payload?: unknown): Promise<unknown> => null));
@@ -42,6 +44,8 @@ const sessionState = {
 
 const appState = {
   showPreviewPanel: false,
+  activeAgentId: null as string | null,
+  consumeNextExpert: vi.fn(),
   workingDirectory: '/repo/other',
   goalRuns: {},
   setTaskPlan: vi.fn(),
@@ -221,7 +225,8 @@ vi.mock('../../../src/renderer/components/features/chat/ChatInput', () => ({
         'data-testid': 'chat-input',
         onSubmit: (event: React.FormEvent) => {
           event.preventDefault();
-          void onSend({ content: value, context: {} }).then((accepted) => {
+          const context = appState.activeAgentId ? { preferredAgentId: appState.activeAgentId } : {};
+          void onSend({ content: value, context }).then((accepted) => {
             if (accepted) setValue('');
           });
         },
@@ -537,6 +542,44 @@ describe('ChatView send authentication', () => {
       providers: { xiaomi: { enabled: true, apiKeyConfigured: true } },
     },
   };
+
+  it.each(['sent', 'failed'] as const)('handles a guest selection when host delivery is %s', async (outcome) => {
+    const { useAppStore } = await vi.importActual<typeof import('../../../src/renderer/stores/appStore')>(
+      '../../../src/renderer/stores/appStore',
+    );
+    const store = useAppStore.getState();
+    const sessionId = 'session-1';
+    const options = { metadata: { expertThread: { roleId: 'owner', setAt: 42 } } };
+    store.syncActiveAgentForSession(sessionId, options);
+    store.setActiveAgentId('guest');
+    appState.activeAgentId = useAppStore.getState().activeAgentId;
+    appState.consumeNextExpert.mockImplementation(store.consumeNextExpert);
+    settingsInvokeMock.mockResolvedValue(configuredModel);
+    sendMessageMock.mockResolvedValueOnce({ outcome });
+
+    try {
+      render(React.createElement(ChatView));
+      const input = screen.getByLabelText('chat-input-field');
+      fireEvent.change(input, { target: { value: prompt } });
+      fireEvent.submit(screen.getByTestId('chat-input'));
+
+      await waitFor(() => expect(sendMessageMock).toHaveBeenCalledWith(expect.objectContaining({
+        content: prompt,
+        context: expect.objectContaining({ preferredAgentId: 'guest' }),
+      })));
+      if (outcome === 'sent') {
+        await waitFor(() => expect(useAppStore.getState().activeAgentId).toBe('owner'));
+      } else {
+        expect(appState.consumeNextExpert).not.toHaveBeenCalled();
+        expect(useAppStore.getState().activeAgentId).toBe('guest');
+      }
+    } finally {
+      appState.activeAgentId = null;
+      appState.consumeNextExpert.mockReset();
+      store.clearActiveAgentForSession(sessionId);
+      store.syncActiveAgentForSession(null);
+    }
+  });
 
   const managedModel = {
     models: {

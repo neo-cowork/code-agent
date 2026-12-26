@@ -17,7 +17,7 @@
 // ============================================================================
 
 import React from 'react';
-import { cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { RoleFirstWakeSnapshot, RolePanelEntry } from '../../../src/shared/contract/roleAssets';
 
@@ -138,6 +138,35 @@ describe('专家空会话：标题写专家名，不再说「继续上次的会�
       expect(onFillDraft).toHaveBeenCalledWith('Guest prompt');
       expect(onSend).not.toHaveBeenCalled();
       expect(acceptWakeProposal).not.toHaveBeenCalled();
+      expect(useAppStore.getState().activeAgentId).toBe('guest');
+    } finally {
+      store.clearActiveAgentForSession(chat.id);
+      store.syncActiveAgentForSession(null);
+    }
+  });
+
+  it('fills the draft instead of sending for another expert if the selection changes during proposal acceptance', async () => {
+    const chat = expertThreadSession();
+    const onFillDraft = vi.fn();
+    const onSend = vi.fn();
+    listRoles.mockResolvedValue([ROLE]);
+    listWakeProposals.mockImplementation(async (id) => id === ROLE.roleId
+      ? [{ title: 'Owner starter', prompt: 'Owner prompt' }]
+      : []);
+    let finish: (result: { prompt: string }) => void = () => undefined;
+    acceptWakeProposal.mockReturnValue(new Promise((resolve) => { finish = resolve; }));
+    const store = useAppStore.getState();
+    store.syncActiveAgentForSession(chat.id, { metadata: chat.metadata });
+    try {
+      render(<NewSessionWelcome session={chat} onFillDraft={onFillDraft} onSend={onSend} />);
+      fireEvent.click(await screen.findByText('Owner starter'));
+      expect(acceptWakeProposal).toHaveBeenCalledWith(ROLE.roleId, 'Owner starter');
+      await act(async () => {
+        store.setActiveAgentId('guest');
+        finish({ prompt: 'Accepted owner prompt' });
+      });
+      expect(onFillDraft).toHaveBeenCalledWith('Accepted owner prompt');
+      expect(onSend).not.toHaveBeenCalled();
       expect(useAppStore.getState().activeAgentId).toBe('guest');
     } finally {
       store.clearActiveAgentForSession(chat.id);
