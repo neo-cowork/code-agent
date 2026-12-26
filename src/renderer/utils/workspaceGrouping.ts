@@ -49,9 +49,9 @@ interface SidebarGroupKeySource {
 }
 
 function basenameOf(path: string): string {
-  const trimmed = path.replace(/\/+$/, '');
+  const trimmed = path.replace(/[\\/]+$/, '');
   if (!trimmed) return path;
-  const segments = trimmed.split('/');
+  const segments = trimmed.split(/[\\/]/);
   return segments[segments.length - 1] || trimmed;
 }
 

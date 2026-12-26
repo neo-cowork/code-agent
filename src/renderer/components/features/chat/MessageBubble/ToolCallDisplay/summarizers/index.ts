@@ -88,7 +88,7 @@ export function summarizeTool(toolCall: ToolCall, t: Translations, locale?: Lang
       return summarizeImageGenerate(toolCall);
 
     case 'video_generate':
-      return summarizeVideoGenerate(toolCall);
+      return summarizeVideoGenerate(toolCall, t);
 
     case 'WebSearch':
       return summarizeWebSearch(toolCall);
@@ -198,7 +198,7 @@ function summarizeImageGenerate(toolCall: ToolCall): string | null {
   return 'Generated';
 }
 
-function summarizeVideoGenerate(toolCall: ToolCall): string | null {
+function summarizeVideoGenerate(toolCall: ToolCall, t: Translations): string | null {
   const metadata = toolCall.result?.metadata;
   if (metadata) {
     const duration = metadata.duration as number | undefined;
@@ -215,10 +215,10 @@ function summarizeVideoGenerate(toolCall: ToolCall): string | null {
     if (aspectRatio) parts.push(aspectRatio);
 
     if (parts.length > 0) {
-      return `视频生成完成 (${parts.join(', ')})`;
+      return t.toolOutputCopy.videoCompleteDetail.replace('{details}', () => parts.join(', '));
     }
   }
-  return '视频生成完成';
+  return t.toolOutputCopy.videoComplete;
 }
 
 function summarizeWebSearch(toolCall: ToolCall): string | null {

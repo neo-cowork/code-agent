@@ -768,10 +768,7 @@ export const ChatView: React.FC = () => {
     const start = buildProjectGoalChatStart(seed, buildEnvelope(seed.content));
     useAppStore.getState().startGoalRun(currentSessionId, start.runInit);
     useSessionStore.getState().setTodos(buildGoalSeedTodos(start.goalText, language));
-    useSessionStore.getState().addMessage(buildGoalNoticeMessage({
-      kind: 'start',
-      goal: start.goalText,
-    }));
+    useSessionStore.getState().addMessage(buildGoalNoticeMessage({ kind: 'start', goal: start.goalText }, start.clientMessageId));
     void handleSendEnvelopeWithCronFollowUp(start.envelope).then((sent) => {
       if (!sent) {
         useAppStore.getState().clearGoalRun(currentSessionId);

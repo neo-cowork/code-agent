@@ -459,17 +459,21 @@ function foreignSlotsUnderSearchRoot(
     if (crossSlotReadAllowed(slot.lexicalRoot, ctx.env) || crossSlotReadAllowed(slot.canonicalRoot, ctx.env)) {
       continue;
     }
-    const underSearch = isSameOrChild(slot.lexicalRoot, searchLexical)
+    const overlapsSearch = isSameOrChild(slot.lexicalRoot, searchLexical)
       || isSameOrChild(slot.canonicalRoot, searchCanonical)
       || isSameOrChild(slot.canonicalRoot, searchLexical)
-      || isSameOrChild(slot.lexicalRoot, searchCanonical);
-    if (underSearch) result.push(slot);
+      || isSameOrChild(slot.lexicalRoot, searchCanonical)
+      || isSameOrChild(searchLexical, slot.lexicalRoot)
+      || isSameOrChild(searchCanonical, slot.canonicalRoot)
+      || isSameOrChild(searchCanonical, slot.lexicalRoot)
+      || isSameOrChild(searchLexical, slot.canonicalRoot);
+    if (overlapsSearch) result.push(slot);
   }
   return result;
 }
 
 /**
- * 递归搜索在遍历前要用的别人槽根。只返回落在 searchPath 下面的槽，
+ * 递归搜索在遍历前要用的别人槽根。返回与 searchPath 重叠（在其下方或将其包住）的槽，
  * 当前槽和白名单槽不在内。ignore 是相对搜索根的字面路径，不逐文件 realpath。
  */
 export function collectForeignSlotTraversalExcludes(
@@ -484,6 +488,9 @@ export function collectForeignSlotTraversalExcludes(
 
   for (const slot of foreignSlotsUnderSearchRoot(searchLexical, searchCanonical, ctx)) {
     roots.push(slot.lexicalRoot, slot.canonicalRoot);
+    if (isSameOrChild(searchCanonical, slot.canonicalRoot) && !isSameOrChild(searchLexical, slot.lexicalRoot)) {
+      roots.push(searchLexical);
+    }
     const relative = toPosixRelative(searchLexical, slot.lexicalRoot)
       ?? toPosixRelative(searchCanonical, slot.canonicalRoot)
       ?? toPosixRelative(searchLexical, slot.canonicalRoot);

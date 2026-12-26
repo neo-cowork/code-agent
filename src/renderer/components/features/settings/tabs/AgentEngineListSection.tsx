@@ -45,6 +45,7 @@ const logger = createLogger('AgentEngineListSection');
 export const AgentEngineListSection: React.FC = () => {
   const { t, language } = useI18n();
   const section = t.engineCompat.engineSection;
+  const developerMode = useAppStore((state) => state.developerMode);
   const webNote = isWebMode() ? t.settings.webModeBanner.engineManageDesktopOnly : undefined;
   const [sources, setSources] = useState<AgentEngineSourceDescriptor[] | null>(null);
   const [descriptors, setDescriptors] = useState<AgentEngineDescriptor[]>([]);
@@ -313,7 +314,7 @@ export const AgentEngineListSection: React.FC = () => {
                         <dd className="truncate font-mono text-zinc-300" title={row.version}>{row.version}</dd>
                       </div>
                     ) : null}
-                    {row.binaryPath ? (
+                    {developerMode && row.binaryPath ? (
                       <div className="flex gap-1.5">
                         <dt className="shrink-0 text-zinc-500">{section.binaryPathLabel}</dt>
                         <dd className="truncate font-mono text-zinc-400" title={formatPathForDisplay(row.binaryPath)}>{formatPathForDisplay(row.binaryPath)}</dd>

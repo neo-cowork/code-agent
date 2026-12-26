@@ -1,3 +1,4 @@
+import { useI18n } from '../../../hooks/useI18n';
 // ============================================================================
 // BridgeUpdatePrompt - Inline prompt when Bridge version is too low
 // ============================================================================
@@ -19,6 +20,7 @@ export const BridgeUpdatePrompt: React.FC<BridgeUpdatePromptProps> = ({
   onGoToSettings,
   onDismiss,
 }) => {
+  const { t } = useI18n();
   return (
     <div className="w-full shrink-0 chat-col-pad">
       <div className="mx-auto my-2 max-w-3xl rounded-xl border border-badge-info/30 bg-blue-500/10 p-4 animate-fade-in">
@@ -28,31 +30,24 @@ export const BridgeUpdatePrompt: React.FC<BridgeUpdatePromptProps> = ({
           </div>
           <div className="flex-1 min-w-0">
             <h4 className="text-sm font-medium text-badge-info mb-1">
-              桥接服务版本过低
+              {t.bridgePrompts.outdated}
             </h4>
             <p className="text-xs text-badge-info/70 leading-relaxed">
-              当前版本{' '}
-              <code className="px-1 py-0.5 rounded bg-blue-500/20 text-badge-info font-mono text-2xs">
-                v{currentVersion}
-              </code>
-              ，需要{' '}
-              <code className="px-1 py-0.5 rounded bg-blue-500/20 text-badge-info font-mono text-2xs">
-                v{requiredVersion}
-              </code>{' '}
-              或更高版本才能使用本地工具。请更新桥接服务。
+              {t.bridgePrompts.outdatedMessage.replace('{current}', () => currentVersion).replace('{required}', () => requiredVersion)}
             </p>
             <div className="flex items-center gap-2 mt-3">
               <Button size="sm" variant="primary" onClick={onGoToSettings}>
                 <Settings className="w-3.5 h-3.5 mr-1.5" />
-                前往设置
+                {t.bridgePrompts.settings}
               </Button>
               <Button size="sm" variant="ghost" onClick={onDismiss}>
-                取消
+                {t.common.cancel}
               </Button>
             </div>
           </div>
           <button
             onClick={onDismiss}
+            aria-label={t.common.close}
             className="flex-shrink-0 p-1 rounded hover:bg-blue-500/20 text-badge-info/60 hover:text-badge-info transition-colors"
           >
             <X className="w-4 h-4" />

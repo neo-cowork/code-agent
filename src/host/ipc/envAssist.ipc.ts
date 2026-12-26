@@ -127,12 +127,10 @@ function calendarOutcome(access: CalendarAccess): ProbeResult {
   return access === 'unavailable' ? { status: 'unavailable', reason: 'calendar_probe_unavailable' } : { status: 'denied' };
 }
 
-// Notice targets are Neo's own ids (i18n keys); TCC needs the target app's bundle id.
-// Calendar is not an Apple-events target any more: it is EventKit's perm_calendars (one permission, see calendarGrant.ts).
+// Automation cards and parked runs support only Mail and Reminders. The shared bundle IDs also
+// include Photos for the connector's script wait, not for granting or resuming from a card.
 const automationBundleId = (targetId: string | undefined): string | undefined =>
-  targetId && Object.hasOwn(AUTOMATION_BUNDLE_IDS, targetId)
-    ? AUTOMATION_BUNDLE_IDS[targetId as keyof typeof AUTOMATION_BUNDLE_IDS]
-    : undefined;
+  targetId === 'mail' || targetId === 'reminders' ? AUTOMATION_BUNDLE_IDS[targetId] : undefined;
 
 function resolveGrantProbe(
   pane: string,

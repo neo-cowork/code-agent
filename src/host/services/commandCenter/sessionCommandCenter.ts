@@ -51,7 +51,7 @@ import { commandMayAwaitSystemPrompt } from '../../task/macosAutomationPrompt';
 import { composeModelResultText, readOutcomeFields } from './sessionTaskOutcomeFields';
 import { clearAllBackgroundRunScreenshotDemotions, collectBackgroundTaskDeliverables, prepareSettledBackgroundTaskReport, projectSettledBackgroundOutputRefs, syncBackgroundTaskScreenshotPolicy } from './backgroundTaskReportCleanup';
 import { isBuiltInScreenshotAnalysisResult, screenshotTaskReport, trackScreenshotCall, type ScreenshotTaskState } from '../desktop/screenshotReport';
-import { appendBashStep, bashStepFromProgress, withToolCallOutcome } from '../../agent/bashStepOutcome';
+import { appendBashStep, bashStepFromProgress, withSuccessfulToolCall, withToolCallOutcome } from '../../agent/bashStepOutcome';
 import { closePlanningTasksForHandoff, findRunningSameDeliverable, pendingDraftLeftovers, linkPlanningTasksToHandoff } from './sessionWorkHandoff';
 
 import { resolveRunUserRuleContext, type RunUserRuleContext } from '../../permissions/runPolicySnapshot';
@@ -860,12 +860,11 @@ export class SessionCommandCenter {
     this.shellHold.noteToolCallEnd(task.id, result);
 
     if (result.success) {
-      const failure = task.progress?.lastToolFailure;
-      if (failure && failure.tool === tool) {
-        const progress = { ...task.progress };
-        delete progress.lastToolFailure;
+      const progress = withSuccessfulToolCall(task.progress, result, tool);
+      if (progress !== task.progress) {
         task.progress = progress;
-        task.updatedAt = Date.now();
+        // 只发布进度、不挪 updatedAt：账本把 running 任务的 startedAt 记成 updatedAt
+        // （sessionCommandTaskProjection），挪了就把开始时刻改成结果到达的时刻。
         this.projectTask(task);
       }
       return;

@@ -2,6 +2,8 @@
 
 ## 1. 范围
 
+从实际问题查入口，先看[任务使用指南](./architecture/using-neo.md)。维护索引时运行 `npm run check:repository-structure`，检查范围和修复方法见[脚本说明](../scripts/README.md)。
+
 本文规定系统边界、子系统职责、运行契约与架构取舍；产品定位见 `README.md`，开发约束见 `AGENTS.md`，实现以引用的源码为准。版本流水已迁至 [架构历史流水](./releases/architecture-changelog.md)，每个 PR 的交付记录位于 [shipnotes](./shipnotes/)。（`docs/ARCHITECTURE.md`、`docs/releases/architecture-changelog.md`）
 
 模块实现、接口字段和局部算法由下表分册承载；历史快照与债务计划保留其原有时态，不能直接当作当前实现。源码目录导航另见 [源码地图](./architecture/source-map.md)。（`docs/architecture/source-map.md`）
@@ -125,7 +127,7 @@ flowchart LR
 | 运行事实由 durable kernel 统一记录，客户端与适配器读取投影 | [ADR-037](./architecture/decisions/ADR-037-durable-run-kernel.md)；`src/host/runtime/durableRunKernel.ts` |
 | 压缩沿单一管线与协调入口执行，不维护两套互相修改上下文的算法 | [ADR-045](./architecture/decisions/ADR-045-context-compression-single-architecture.md)；`src/host/context/compressionPipeline.ts` |
 | Browser / Computer 共用 owner、授权和观测合同，各自保留执行适配器 | [ADR-046](./architecture/decisions/ADR-046-surface-execution-v1.md)；`src/shared/contract/surfaceExecution.ts` |
-| 产物按 deliverable / material / receipt 显式登记角色，不从文件名猜是否交付 | [ADR-055](./architecture/decisions/ADR-055-artifact-role-axis.md)；`src/shared/contract/artifactRoleRegistry.ts` |
+| 写入阶段可按扩展名和目录标记过程材料。展示时优先采用显式角色，其次按类型登记表判断，未知类型默认可交付 | [ADR-055](./architecture/decisions/ADR-055-artifact-role-axis.md)；`src/shared/contract/artifactRoleRegistry.ts` |
 | 评测中心经内部能力包装载，普通发行包保留反馈与诊断 | [ADR-060](./architecture/decisions/ADR-060-internal-feature-runtime-loader.md)；`packages/internal/evaluation-center/README.md` |
 | bash 出网按目的地审批，子进程凭据 strip 后注入引用、仅网络命令回填 | [ADR-066](./architecture/decisions/ADR-066-egress-domain-allowlist-and-secret-sentinel.md)（待爸拍板） |
 | peer 消息来源由宿主入队铸造，peer 起源的写/执行必过人工卡，洗白按否认指纹 BLOCK | [ADR-067](./architecture/decisions/ADR-067-peer-message-provenance-and-laundering-guard.md) |
@@ -187,7 +189,7 @@ Component 层的调用边界依次落在 `src/host/app/agentAppService.ts`、`sr
 | `src/web/` | 本地 HTTP/SSE 与 host 适配 |
 | `src/cli/` | CLI 模式、输入输出和运行时适配 |
 | `src/design/` | 设计媒介共享逻辑 |
-| `src/artifacts/` | 产物类型与处理 |
+| `src/shared/contract/artifactLocator.ts`、`src/shared/contract/artifactBlob.ts` | 产物定位与内容契约 |
 
 ## 7. 子系统职责
 
@@ -229,6 +231,8 @@ Core 工具常驻请求，Deferred 工具经 ToolSearch 按需发现/装载；�
 | 关闭与取消 | 子代理 Signal/Grace/Flush/Force 分阶段收尾，父级取消与子级超时分开；时限来自共享常量。（`src/host/agent/shutdownProtocol.ts`、`src/shared/constants/timeouts.ts`） |
 | 配置与缓存 | config 文件可热重载，推理缓存是可淘汰的优化；它们不能成为模型运行或会话身份的第二真源。（`src/host/services/core/configService.ts`、`src/host/model/inferenceCache.ts`） |
 | 品牌与设计语言 | 星球资产、品牌标和设计 token 由品牌组件及设计系统文档承载，不再在 HLD 记每日视觉流水。（`src/renderer/components/brand/PlanetSphere.tsx`、`src/renderer/components/features/sidebar/NeoBrandMark.tsx`、`docs/designs/design-system.md`） |
+
+任务运行异常时，先看[定时推送、后台中断与浏览器接管](./architecture/task-continuity.md)，其中列出了界面提示、恢复步骤和对应的源码入口。
 
 ## 8. 运行时时序五张
 
@@ -367,7 +371,7 @@ sequenceDiagram
     E-->>H: progress / finding / result
     H-->>I: swarm 事件
     I-->>S: swarmStore 投影
-    S-->>P: SwarmMonitor 展示各子任务
+    S-->>P: SessionAgentsPanel 展示各子任务
   end
   alt 子代理成功
     E-->>H: completed result
@@ -389,7 +393,7 @@ sequenceDiagram
   P-->>U: 可查看结果并继续派活
 ```
 
-事实链：`src/host/agent/multiagentTools/spawnAgent.ts`、`src/host/agent/spawnGuard.ts`、`src/host/agent/subagentExecutor.ts`、`src/host/agent/resultAggregator.ts`、`src/host/ipc/swarm.ipc.ts`、`src/renderer/stores/swarmStore.ts`、`src/renderer/components/features/swarm/SwarmMonitor.tsx`。主动重派沿图①发起新任务；不画不存在的自动无限重试。（`src/host/agent/shutdownProtocol.ts`）
+事实链：`src/host/agent/multiagentTools/spawnAgent.ts`、`src/host/agent/spawnGuard.ts`、`src/host/agent/subagentExecutor.ts`、`src/host/agent/resultAggregator.ts`、`src/host/ipc/swarm.ipc.ts`、`src/renderer/stores/swarmStore.ts`、`src/renderer/components/TaskPanel/SessionAgentsPanel.tsx`、`src/renderer/components/features/swarm/SwarmInlineMonitor.tsx`。主动重派沿图①发起新任务；不画不存在的自动无限重试。（`src/host/agent/shutdownProtocol.ts`）
 
 ### ④ durable run 崩溃后恢复
 
@@ -493,7 +497,7 @@ sequenceDiagram
   end
 ```
 
-事实链：`src/renderer/components/ContextHealthPanel.tsx`、`src/renderer/hooks/useContextHealthActions.ts`、`src/renderer/stores/contextCompactionStore.ts`、`src/host/ipc/contextHealth.ipc.ts`、`src/host/context/compactionService.ts`、`src/host/context/compressionState.ts`。**手动请求的独立取消链未闭合**：当前 hook 未传 AbortSignal，也没有取消按钮；因此不虚构超时后自动取消。运行中取消仍沿图①的 run 取消链。（`src/renderer/hooks/useContextHealthActions.ts`）
+事实链：`src/renderer/components/features/chat/ContextHealthDetailPopover.tsx`、`src/renderer/hooks/useContextHealthActions.ts`、`src/renderer/stores/contextCompactionStore.ts`、`src/host/ipc/contextHealth.ipc.ts`、`src/host/context/compactionService.ts`、`src/host/context/compressionState.ts`。**手动请求的独立取消链未闭合**：当前 hook 未传 AbortSignal，也没有取消按钮；因此不虚构超时后自动取消。运行中取消仍沿图①的 run 取消链。（`src/renderer/hooks/useContextHealthActions.ts`）
 
 ## 9. 数据架构
 
@@ -532,7 +536,7 @@ Supabase 承载身份、同步、遥测和控制面数据，pgvector 的库侧�
 | 飞书等消息渠道 | 入站经隐私策略进入任务，出站受发射动作权限；外发目的地来自渠道配置 | `src/host/channels/channelManager.ts`、`src/host/channels/privacy/channelPrivacyFirewall.ts` |
 | 外部 CLI | 独立进程、自己的模型/账号配置；启动上下文与能力必须经 engine guard | `src/host/services/agentEngine/agentEngineGuards.ts`；[引擎](./architecture/agent-engine.md) |
 | Browser / Computer Use | managed browser、Relay 真标签租约、桌面 provider 各自执行；owner/grant/observation 统一 | `src/host/services/surfaceExecution/`；[Surface](./architecture/surface-execution.md) |
-| Local Bridge | HTTP/WebSocket 本地桥接，默认端口 9527；工具仍按 run 的 workspace/cwd 和桥外层许可限制 | `packages/bridge/`、`src/renderer/api/httpTransport.ts`；[Native Run](./architecture/native-run-context.md) |
+| Local Bridge | 仅监听本机回环地址，默认端口 9527。HTTP 业务请求核对 Bearer 凭据，健康检查不要求凭据。WebSocket 单独鉴权 | `packages/bridge/src/server.ts`、`packages/bridge/src/config.ts`、`src/renderer/api/httpTransport.ts`；[Native Run](./architecture/native-run-context.md) |
 | 控制面与更新 | 签名配置、模型目录、renderer bundle 和平台更新资产 | `vercel-api/`、`src/host/services/agentEngine/agentEngineModelCatalog.ts`；[更新](./architecture/hot-update.md) |
 
 浏览器 Cookie 导入与 Relay 附着是两种显式登录态复用路径；前者用临时副本读取选定 Chromium profile，后者需用户批准 tab lease。远程浏览器池、跨浏览器全量存储镜像不属于当前承诺；支付/MFA/CAPTCHA 走人工接管。OCR 与 Photos 归档可走本机 Swift helper，图片分析则可能使用远程视觉模型。（`docs/architecture/surface-execution.md`、`src/host/connectors/native/photos.ts`、`src/host/services/desktop/visionAnalysisService.ts`）
