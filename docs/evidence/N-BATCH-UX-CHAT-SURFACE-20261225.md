@@ -10,7 +10,7 @@ Blocked on the fleet-console fixture, runner and model setting. No persisted `me
 
 > ② A, all four boxes (two parameter boxes, the result body, live output) in light and dark: a table of measured colours and ratios, plus screenshots, with no visible regression in dark. If live output cannot be caught in a run, render the real `LiveToolOutput` with the built theme CSS and say so.
 
-System Chromium measured visible markup from the real `ToolDetails` and `LiveToolOutput` components with built renderer CSS. The failure row measures the actual result body of a failed browser text-entry fixture. The four boxes use the theme's surface and border tokens. Failure output uses the danger foreground and border tokens. In `ToolResultMediaDisplays.tsx`, the image and video footers both retain a fixed tinted background. The video poster area also has a fixed background. These three elements are outside the four result boxes.
+System Chromium measured visible markup from the real `ToolDetails` and `LiveToolOutput` components with built renderer CSS. The failure row measures the actual result body of a failed browser text-entry fixture. The four boxes use the theme's surface and border tokens. Failure output uses the danger foreground and border tokens. In `ToolResultMediaDisplays.tsx`, the image and video footers both retain a fixed tinted background. The video poster area also has a fixed background. These three elements are outside the four result boxes. A browser fixture using the actual footer classes measured 1.48:1 for the image label, 1.63:1 for the video label and 1.33:1 for video information in light mode. In dark mode the measurements were 12.00:1, 10.52:1 and 3.63:1 respectively. The fixed footer tint remains an accessibility defect for those low-contrast labels.
 
 | Box | Light foreground / background | Ratio | Dark foreground / background | Ratio |
 | --- | --- | ---: | --- | ---: |
@@ -115,7 +115,10 @@ The lower Privacy sections still show engineering language including `Bad-case r
 
 ```text
 $ npm run build:renderer
-✓ built in 21.70s
+✓ built in 51.77s
+
+$ npm run build:renderer -- --outDir <isolated renderer output>
+✓ built in 42.36s
 
 $ npm run typecheck
 > node node_modules/typescript7/bin/tsc --noEmit
@@ -155,6 +158,10 @@ Test Files  3 failed | 44 passed (47)
      Tests  7 failed | 1144 passed | 1 skipped (1152)
 
 $ npx vitest run <three failed security files on unchanged origin/main>
+Test Files  1 failed | 2 passed (3)
+     Tests  1 failed | 30 passed (31)
+
+$ npx vitest run <same three security files on the feature branch>
 Test Files  1 failed | 2 passed (3)
      Tests  1 failed | 30 passed (31)
 
@@ -206,7 +213,7 @@ folderTrustService.eventLoopStall.test.ts
 HookTimeoutError: Hook timed out in 10000ms.
 ```
 
-The command safety assertion reproduced on unchanged `origin/main`. Audit logging and folder trust passed in the focused baseline run. The batch changes renderer code and shared display copy.
+The same command safety assertion reproduced on unchanged `origin/main` and on the focused feature-branch retry. Audit logging and folder trust passed in both focused runs. The batch changes renderer code and shared display copy.
 
 The system Chromium retry ran the affected long-chat and workbench specs. Both workbench tests passed. Two long-chat variants failed.
 
@@ -226,4 +233,44 @@ Received: "DIV"
 5 passed (15.9m)
 ```
 
-The renderer utils and components directory runs were launched separately. Their final summaries are tracked in the workspace test logs. The security failure and missing private inputs already block a PR under the mandatory gate.
+The renderer utils directory run had one browser-runtime failure. The isolated retry used a workspace-local launcher link to the installed system Chromium and passed the failing test. The downloaded Playwright Chromium cache remained unavailable.
+
+```text
+$ npx vitest run tests/renderer/utils --reporter=dot
+Test Files  1 failed | 160 passed (161)
+     Tests  1 failed | 1932 passed (1933)
+Error: browserType.launch: Executable doesn't exist at ~/.cache/ms-playwright/chromium_headless_shell-1223/chrome-headless-shell-linux64/chrome-headless-shell
+
+$ PLAYWRIGHT_BROWSERS_PATH=<workspace Chromium launcher> npx vitest run tests/renderer/utils/offlineReload.browser.test.ts
+Test Files  1 passed (1)
+     Tests  1 passed (1)
+```
+
+The two failed long-chat cases passed when run alone on unchanged `origin/main` with the same system Chromium. Both also passed in the focused feature-branch retry. The components directory run was launched separately. A first system Chromium retry for eight browser-dependent component files recorded four hook timeouts and three test timeouts; one file passed. The timed-out files were then rerun with one worker and identical timeout limits. The security failure and missing private inputs already block a PR under the mandatory gate.
+
+```text
+$ PLAYWRIGHT_BROWSERS_PATH=<workspace Chromium launcher> npx vitest run <eight browser component files>
+HookTimeoutError: Hook timed out in 30000ms.
+TestTimeoutError: Test timed out in 30000ms.
+TimeoutError: page.goto: Timeout 30000ms exceeded.
+Test Files  7 failed | 1 passed (8)
+     Tests  3 failed | 12 passed | 13 skipped (28)
+```
+
+```text
+$ npx playwright test <two failed long-chat cases on unchanged origin/main>
+2 passed (4.8m)
+
+$ npx playwright test <same two cases on the feature branch with system Chromium>
+2 passed (3.6m)
+
+$ npx vitest run tests/renderer/components/{newSessionWelcomeExpertRole.test.tsx,toolResultSurface.test.ts}
+Test Files  2 passed (2)
+     Tests  21 passed (21)
+
+$ npx vitest run tests/renderer/components/agentChip.test.tsx
+Test Files  1 passed (1)
+     Tests  10 passed (10)
+```
+
+证据档位：static-contract + hermetic-protocol + fault-injection. System Chromium also ran component captures and focused web checks outside the requested dogfood run.
