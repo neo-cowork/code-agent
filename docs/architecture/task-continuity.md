@@ -30,12 +30,14 @@
 
 重启后，普通会话里暂存的工具审批只有在发起未满 24 小时、原调用和参数能核实、没有执行结果且工作目录可用等条件下才可能保留。定时或心跳运行在重启后已结束，不能靠批准旧请求让整轮继续。需要本轮结果时，先核对已有操作，再决定是否手动触发。
 
+团队任务还要单独核对成员结果。重启后只有能找到结果引用的已完成节点才可直接复用。涉及外部操作且无法确认是否执行过时，先核对目标系统，别让整组重新发一遍。详见[团队恢复判定](./agent-team-durable-recovery.md)。
+
 ## 维护时查哪里
 
 | 要核对的行为 | 实现和测试 |
 |---|---|
-| 登录暂停、计数与恢复 | [暂停与恢复](../../src/host/cron/cronLoginWallPause.ts) · [次数上限](../../src/shared/constants/timeouts.ts) · [界面测试](../../tests/renderer/components/CronLoginWallPause.test.tsx) |
+| 登录暂停、计数与恢复 | [暂停与恢复](../../src/host/cron/cronLoginWallPause.ts) · [`MAX_CONSECUTIVE_LOGIN_WALL_STOPS: 3`](../../src/shared/constants/timeouts.ts) · [界面测试](../../tests/renderer/components/CronLoginWallPause.test.tsx) |
 | 连接器掉线和提醒去重 | [运行前检查](../../src/host/cron/cronAgentAction.ts) · [提醒记录](../../src/host/cron/cronConnectorLost.ts) |
 | 通知条件和通道投递 | [通知策略](../../src/host/cron/cronFailurePolicy.ts) · [投递与去重](../../src/host/cron/cronResultDelivery.ts) · [投递测试](../../tests/unit/cron/cronResultDelivery.test.ts) |
 | 接管与保留窗口 | [运行中的接管卡](../../src/renderer/components/features/surfaceExecution/SurfaceInterventionCards.tsx) · [保留窗口卡](../../src/renderer/components/features/surfaceExecution/BrowserTakeoverParkCard.tsx) · [交互测试](../../tests/renderer/components/surfaceExecution/BrowserTakeoverParkCard.test.tsx) |
-| 重启后任务和审批的去向 | [后台任务记录](../../src/host/task/backgroundTaskStore.ts) · [审批保留条件](../../src/host/agent/parkedApprovalSurvival.ts) · [后台任务测试](../../tests/unit/tasks/backgroundTaskStore.test.ts) |
+| 重启后任务和审批的去向 | [后台任务记录](../../src/host/task/backgroundTaskStore.ts) · [审批保留条件](../../src/host/agent/parkedApprovalSurvival.ts) · [`PARKED_APPROVAL: 86_400_000`](../../src/shared/constants/timeouts.ts)（毫秒） · [后台任务测试](../../tests/unit/tasks/backgroundTaskStore.test.ts) |

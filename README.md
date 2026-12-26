@@ -78,6 +78,12 @@
 
 ## 快速开始
 
+先看[任务使用指南](docs/architecture/using-neo.md)，了解如何选择记忆、导入资料、连接手机、处理授权和找回产物。遇到任务中断或收不到通知，查[运行与恢复](docs/architecture/task-continuity.md)。
+
+### 开发环境
+
+已有主检出时，在主检出运行 `bash scripts/worktree-bootstrap.sh <目标工作树路径>`，补齐新建的关联工作树缺少的依赖和打包资源。目标必须是独立工作树。若脚本报缺件，按提示在来源树补齐后重跑。依赖可能是共享软链，勿在目标树中覆盖安装。详见[引导脚本](scripts/worktree-bootstrap.sh)。以下步骤适用于首次检出。
+
 前置：Node（见 `.node-version`）、Rust 工具链（`source ~/.cargo/env`）、Xcode Command Line Tools；国际 API 走代理 `HTTPS_PROXY=http://127.0.0.1:7897`。
 
 ```bash
