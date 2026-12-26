@@ -193,6 +193,8 @@ interface NotificationDeliveryPayload extends Pick<NotificationShowEvent, 'sessi
 }
 
 interface BudgetedNotification extends NotificationBudgetItem {
+  /** Only plain successes can drop the completion prefix. Older persisted items keep their full titles. */
+  plainScheduledCompletion?: boolean;
   helperSuffix?: string;
   id: string;
   type: RecordedNotification['type'];
@@ -454,10 +456,10 @@ class NotificationService implements Disposable {
     // Native cards have room for about four rows. The title already carries the
     // total. Drop repeated boilerplate only when every job remains identifiable.
     const compactNames = !omitted && titles.length >= 3 && titles.length === items.length
-      && items.every(item => item.type === 'task_complete' && item.delivery.jobId && !item.helperSuffix)
-      ? titles.map(parseScheduledJobName) : [];
+      && items.every(item => item.plainScheduledCompletion)
+      ? groups.map(group => parseScheduledJobName(group.title)) : [];
     const compact = compactNames.length > 0 && compactNames.every(Boolean)
-      && new Set(compactNames).size === compactNames.length;
+      && new Set(compactNames).size === compactNames.length && compactNames.join('\n').length <= 320;
     const body = compact ? compactNames.join('\n') : text.body(titles, shown, omitted);
     const digestNotificationId = `notification_${Date.now()}_${Math.random().toString(36).slice(2, 8)}`;
     logger.info('Notification folded into digest', {
@@ -729,6 +731,8 @@ class NotificationService implements Disposable {
     this.enqueueBudgeted({
       intent,
       urgent: options?.urgent,
+      ...(data.jobId && !failed && !data.incomplete && !data.code && !helperSuffix
+        ? { plainScheduledCompletion: true } : {}),
       budgetExempt: intent === 'task_complete' && options?.userInitiated === true,
       type: intent,
       sessionId: data.sessionId,

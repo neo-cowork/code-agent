@@ -264,6 +264,17 @@ describe('notification budget one-hour replay', () => {
     expect(events().filter(e => e.markSessionUnread)).toHaveLength(1);
   });
 
+  it('keeps the incomplete status when one scheduled job did not finish', () => {
+    for (const name of ['首条', '月报', '日报', '周报']) {
+      notificationService.notifyTaskComplete({
+        sessionId: 'session-' + name, sessionTitle: '[定时] ' + name, jobId: name,
+        incomplete: name === '日报', toolsUsed: [],
+      }, { force: true });
+    }
+    vi.advanceTimersByTime(NOTIFICATION_BUDGET.WINDOW_MS);
+    expect(notificationService.getRecentNotifications().at(-1)?.body).toContain('任务未完成 - [定时] 日报');
+  });
+
   it('marks held resume and voice sessions unread before folding their notifications', () => {
     delete process.env.CODE_AGENT_NOTIFICATION_DRY_RUN;
     broadcastToRenderer.mockClear();
