@@ -22,6 +22,7 @@ vi.mock('../../../src/host/services/core/configService', () => ({
   }),
 }));
 
+import { classifyAgendaTurn } from '../../../src/host/connectors/calendarAgendaIntent';
 import { getConnectorRegistry } from '../../../src/host/connectors/registry';
 import {
   getSessionCommandCenterBrainContextForPrompt,
@@ -315,10 +316,50 @@ describe('agenda turns are recognised by their words, not by a list of sentence 
     '明天北京天气怎么样', '今天的新闻有哪些', '昨天的会议有什么结论', '明天会议的PPT怎么写', '大后天是几号', '明天会下雨吗',
     '帮我写一份明天的演讲稿', '这个会议纪要写得怎么样', '时间管理有什么方法', '每天早上8点告诉我当天有什么安排',
     'Is it free?', 'Is that available?', '满了吗', '还有时间吗', '最近在忙什么', '今天是周几', 'What are events?',
+    '明天有个客户会议', '昨天的会议有什么结论', '看一下昨天会议的录音', '明天有什么好看的电影',
     "What's the weather tomorrow?", "Summarize yesterday's meeting", 'Is there a free version?', "Draft an agenda for tomorrow's kickoff",
   ])('leaves other requests alone: %s', (prompt) => {
     expect(calendarTools(prompt)).toEqual([]);
     expect(hasRule(prompt)).toBe(false);
+  });
+
+  it.each([
+    '大后天我有什么约会？', '大后天有哪些约会', '大后天有啥预约', '大后天排了什么活动？', '大后天有什么新的安排？', '大后天有没有新的安排',
+    "What's on my plate on Friday?", 'Is my schedule full on Friday?', 'Is my afternoon clear tomorrow?', 'Is my week open next week?',
+    '大后天有什么重要的会议？', 'Any important meetings on Friday?', '大后天我有几个会要开？', 'Do I have an early meeting tomorrow?',
+  ])('an extra or unknown word does not hide a dated agenda question: %s', (prompt) => {
+    expect(calendarTools(prompt)).toEqual(['calendar']);
+    expect(hasRule(prompt)).toBe(true);
+    expect(calendarTools(prompt, [])).toEqual([]);
+    expect(hasRule(prompt, [])).toBe(false);
+  });
+
+  it('recognises every generated day × question × agenda word, with or without a describing word', () => {
+    const missed: string[] = [];
+    for (const day of ['大后天', '下周三', '周五晚上', '12月29日', '3天后', '本周']) {
+      for (const ask of ['有什么', '有哪些', '有没有', '有啥', '有几个', '排了什么', '都有些什么']) {
+        for (const extra of ['', '新的', '重要的', '客户']) {
+          for (const noun of ['安排', '会议', '活动', '约会', '预约', '计划', '行程']) {
+            const prompt = `${day}我${ask}${extra}${noun}？`;
+            if (!classifyAgendaTurn(prompt)) missed.push(prompt);
+          }
+        }
+      }
+    }
+    expect(missed).toEqual([]);
+  });
+
+  it('never narrows a turn that adds a change request to the question', () => {
+    const narrowed: string[] = [];
+    for (const question of ['看看明天下午的会议', '明天下午有空吗', '周五下午的安排', "What's on for tomorrow afternoon", 'Am I free tomorrow at 3pm']) {
+      for (const change of ['更新到周五', '更新一下', '变到周五', '重新安排', '安排', '帮我安排', '要开会', '到周五', '取消了吧', '预约', 'do it', 'have it on Friday', 'clear my afternoon']) {
+        for (const turn of [`${question}，${change}`, `${question}？${change}`, `${question}，然后${change}`]) {
+          if (classifyAgendaTurn(turn) === 'only') narrowed.push(turn);
+        }
+      }
+    }
+    expect(narrowed).toEqual([]);
+    expect(calendarTools('看看明天下午的会议，更新到周五')).toEqual(['calendar', ...CALENDAR_WRITE_TOOLS]);
   });
 
   it('finds the question at the end of a long paste without narrowing the turn', () => {
