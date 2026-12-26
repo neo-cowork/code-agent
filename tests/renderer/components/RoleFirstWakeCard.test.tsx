@@ -2,6 +2,7 @@
 import React from 'react';
 import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { IPC_CHANNELS } from '../../../src/shared/ipc';
 import type { RoleFirstWakeSnapshot } from '../../../src/shared/contract/roleAssets';
 import type { RolePanelEntry } from '../../../src/shared/contract/roleAssets';
 
@@ -170,6 +171,27 @@ describe('RoleFirstWakeCard', () => {
     });
     fireEvent.click(screen.getByRole('button', { name: '第二条' }));
     await waitFor(() => expect(consumeFirstWakeSuggestion).toHaveBeenCalledWith('role-1', '第二条'));
+  });
+
+  it('shows proposals delivered while the no-source introduction is still open', async () => {
+    getFirstWake.mockResolvedValue({ state: 'completed', sourcesMode: 'none', suggestions: [] });
+    listWakeProposals.mockResolvedValue([]);
+    render(
+      <>
+        <RoleFirstWakeCard roleId="role-1" />
+        <RoleWakeProposalsCard roleId="role-1" />
+      </>,
+    );
+    await waitFor(() => expect(useAppStore.getState().firstWakeCardRoleId).toBe('role-1'));
+    expect(screen.queryByTestId('role-wake-proposals-card')).toBeNull();
+
+    const title = '起草竞品周报模板';
+    listWakeProposals.mockResolvedValue([{ title, prompt: '请起草周报模板。', createdAt: '2026-12-26T01:00:00Z' }]);
+    act(() => { listeners.get(IPC_CHANNELS.CRON_EXECUTION_SETTLED)?.({ sessionId: 'scheduled-run' }); });
+
+    expect(await screen.findByRole('button', { name: title })).toBeTruthy();
+    expect(screen.getByTestId('role-first-wake-card')).toBeTruthy();
+    expect(skipFirstWake).not.toHaveBeenCalled();
   });
 
   it('消费最后一条后刷新为 skipped，清掉可见信号且不显示每日醒来提议两次', async () => {
