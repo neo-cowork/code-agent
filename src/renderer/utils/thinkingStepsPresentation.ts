@@ -118,16 +118,49 @@ function formatNonCompletedGlobStep(
   return forms.browse;
 }
 
+const PDF_READ_TOOLS = new Set(['ReadDocument', 'read_pdf']);
+const EXPAND_DETAILS_HINT_RE = /展开|expand/i;
+
 function resolveStepFailureReason(
   toolCall: ToolCall,
   t: Translations,
   language: 'zh' | 'en',
+  allowEmpty = false,
 ): string {
   const raw = humanizeToolFailureReason(toolCall, t);
-  if (!raw || raw === t.toolStepHumanize.failureReasonMissing) {
-    return t.thinkingSteps.noFailureReason;
+  if (
+    !raw
+    || raw === t.toolStepHumanize.failureReasonMissing
+    || raw === t.deliveryExperience.errorDetails
+  ) {
+    return allowEmpty ? '' : t.thinkingSteps.noFailureReason;
   }
-  return humanizeInternalText(raw, language).text;
+  if (raw === t.toolStepHumanize.rawFailureCodes.COMMAND_FAILED) {
+    return t.thinkingSteps.failureReasons.commandFailed;
+  }
+  if (raw === t.toolStepHumanize.delegationRejectionFallback) {
+    return t.thinkingSteps.failureReasons.delegationRejected;
+  }
+  if (raw === t.toolStepHumanize.rawFailureCodeFallback) {
+    const rawCode = typeof toolCall.result?.metadata?.code === 'string'
+      ? toolCall.result.metadata.code.trim().toUpperCase()
+      : '';
+    if (rawCode === 'TIMEOUT' || rawCode === 'ETIMEDOUT') {
+      return t.thinkingSteps.failureReasons.timeout;
+    }
+    if (rawCode === 'ABORTED') {
+      return t.thinkingSteps.failureReasons.aborted;
+    }
+    if (rawCode === 'NETWORK_ERROR' && !PDF_READ_TOOLS.has(toolCall.name)) {
+      return t.thinkingSteps.failureReasons.networkError;
+    }
+    return allowEmpty ? '' : t.thinkingSteps.noFailureReason;
+  }
+  const humanized = humanizeInternalText(raw, language).text;
+  if (EXPAND_DETAILS_HINT_RE.test(humanized)) {
+    return allowEmpty ? '' : t.thinkingSteps.noFailureReason;
+  }
+  return humanized;
 }
 
 function prefixConnectorIfNeeded(name: string, step: string, t: Translations): string {
@@ -238,9 +271,9 @@ function formatThinkingStepRow(
       }
     }
     action = prefixConnectorIfNeeded(tc.name, action, t);
-    const rawReason = toolCall.result ? humanizeToolFailureReason(toolCall, t) : '';
-    const cleanedReason = rawReason && rawReason !== t.toolStepHumanize.failureReasonMissing
-      ? humanizeInternalText(rawReason, language).text.replace(new RegExp(`^${t.toolStepHumanize.notRunPrefix}\\s*·\\s*`), '').trim()
+    const rawReason = toolCall.result ? resolveStepFailureReason(toolCall, t, language, true) : '';
+    const cleanedReason = rawReason
+      ? rawReason.replace(new RegExp(`^${t.toolStepHumanize.notRunPrefix}\\s*·\\s*`), '').trim()
       : '';
     const label = cleanedReason && !action.includes(cleanedReason)
       ? `${action} · ${cleanedReason}`

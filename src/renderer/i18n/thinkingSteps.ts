@@ -14,6 +14,13 @@ export const thinkingStepsZh = {
       other: '{action}，共 {count} 页',
     },
     noFailureReason: '没有拿到原因',
+    failureReasons: {
+      commandFailed: '命令运行失败',
+      timeout: '这一步超时了',
+      aborted: '这一步已中止',
+      networkError: '网络连接出错',
+      delegationRejected: '这次交接没有成功，没有交接出去，请稍后再试',
+    },
     glob: {
       running: {
         extension: '正在查找 .{extension} 文件',
@@ -50,6 +57,13 @@ export const thinkingStepsEn = {
       other: '{action}, {count} pages',
     },
     noFailureReason: 'No reason was given',
+    failureReasons: {
+      commandFailed: 'The command failed to run',
+      timeout: 'This step timed out',
+      aborted: 'This step was stopped',
+      networkError: 'Network request failed',
+      delegationRejected: 'This hand-off did not go through, so nothing was handed over. Try again in a moment.',
+    },
     glob: {
       running: {
         extension: 'Looking for .{extension} files',

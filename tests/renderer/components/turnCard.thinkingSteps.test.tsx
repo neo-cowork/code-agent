@@ -403,4 +403,85 @@ describe('ThinkingDigestBanner — steps mode (Acceptance ①②③)', () => {
       }
     },
   );
+
+  it.each(['zh', 'en'] as const)(
+    '① G1: failure reasons never tell the user to expand details; keeps known causes (TIMEOUT, COMMAND_FAILED, ENOENT) and uses no-reason fallback for unknown causes (%s)',
+    (language) => {
+      setupStore(language, 'standard');
+      const turn = makeTurn(
+        [
+          { id: 'r-g1', type: 'assistant_text', content: '', timestamp: BASE_TIME + 100, reasoning: LEAKY_REASONING } as TraceNode,
+          makeToolNode(
+            't-timeout',
+            'ReadDocument',
+            { file_path: '/Users/alice/.code-agent/uploads/u1/合同.pdf' },
+            { success: false, result: 'pdftotext timed out', metadata: { code: 'TIMEOUT' } },
+          ),
+          makeToolNode(
+            't-neterr',
+            'ReadDocument',
+            { file_path: '/Users/alice/.code-agent/uploads/u1/合同.pdf' },
+            { success: false, result: '读取 PDF 失败', metadata: { code: 'NETWORK_ERROR' } },
+          ),
+          makeToolNode(
+            't-cmdfail',
+            'Bash',
+            { command: 'false' },
+            { success: false, result: 'exit 1', metadata: { code: 'COMMAND_FAILED' } },
+          ),
+          makeToolNode(
+            't-unreg',
+            'Read',
+            { file_path: '合同/附件.pdf' },
+            { success: false, result: 'unknown backend failure', metadata: { code: 'UNREGISTERED_VENDOR_CODE' } },
+          ),
+          makeToolNode(
+            't-delegate-reject',
+            'delegate_session',
+            { target: 'helper' },
+            { success: false, result: 'rejected', metadata: { code: 'unknown_rejection_reason' } },
+          ),
+          makeToolNode(
+            't-enoent',
+            'Read',
+            { file_path: '合同/不存在.pdf' },
+            { success: false, result: 'ENOENT', metadata: { code: 'ENOENT' } },
+          ),
+        ],
+        { status: 'completed' },
+      );
+
+      render(<TurnCard turn={turn} sessionId={SESSION_ID} />);
+      fireEvent.click(screen.getByTestId('thinking-digest').querySelector('button') as HTMLButtonElement);
+      const rows = screen.getAllByTestId('thinking-step-row').map((el) => el.textContent ?? '');
+      expect(rows).toHaveLength(6);
+
+      // No row in this list may tell the user to expand details.
+      for (const row of rows) {
+        expect(row).not.toMatch(/展开|expand/i);
+      }
+
+      // 1. ReadDocument TIMEOUT keeps a plain timeout reason.
+      expect(rows[0]).toContain('合同.pdf');
+      expect(rows[0]).toContain(language === 'zh' ? '超时' : 'timed out');
+
+      // 2. ReadDocument NETWORK_ERROR (general PDF read failure) uses no-reason fallback.
+      expect(rows[1]).toContain('合同.pdf');
+      expect(rows[1]).toContain(language === 'zh' ? '没有拿到原因' : 'No reason was given');
+
+      // 3. Bash COMMAND_FAILED keeps plain command-failed reason without expand hint.
+      expect(rows[2]).toContain(language === 'zh' ? '命令运行失败' : 'The command failed to run');
+
+      // 4. Unregistered code uses no-reason fallback.
+      expect(rows[3]).toContain('附件.pdf');
+      expect(rows[3]).toContain(language === 'zh' ? '没有拿到原因' : 'No reason was given');
+
+      // 5. Delegation rejection fallback has no expand hint.
+      expect(rows[4]).toContain(language === 'zh' ? '这次交接没有成功' : 'This hand-off did not go through');
+
+      // 6. ENOENT keeps its existing specific reason.
+      expect(rows[5]).toContain('不存在.pdf');
+      expect(rows[5]).toContain(language === 'zh' ? '找不到这个文件或目录' : 'Could not find that file or folder');
+    },
+  );
 });
