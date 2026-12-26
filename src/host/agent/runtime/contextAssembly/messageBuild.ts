@@ -7,8 +7,8 @@ import { resolveArchivePermissionScope, resolveArchivePrincipal } from '../../..
 import { resolveTriggerTokens } from '../../../context/triggerTokens';
 import { withTelemetryRecoveryNoticeForModel } from '../../../../shared/telemetryRecovery';
 import { withMailboxRepliesForModel } from '../../../services/mailboxWaitReply/replyContent';
-import type { MessageContent, ModelMessage } from '../../../agent/loopTypes';
-import { createSubagentResultVisionProjection } from '../../subagentResultImages';
+import type { ModelMessage } from '../../../agent/loopTypes';
+import { appendSubagentResultVision } from './subagentResultVision';
 import { projectToolCallForModel, formatToolCallForHistory, buildMultimodalContent } from '../../../agent/messageHandling/converter';
 import {
   injectWorkingDirectoryContext,
@@ -1083,29 +1083,11 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
     }
   }
 
-  const { provider, model } = ctx.runtime.modelConfig;
-  const projectSubagentImages = ctx.runtime.modelRouter.getModelInfo?.(provider, model)?.supportsVision
-    ? createSubagentResultVisionProjection(ctx.runtime.workingDirectory, ctx.runtime.sessionId, {
-      bytes: imageBudgetResult.budget.maxRequestBytes - imageBudgetResult.estimatedRequestBytes,
-      images: imageBudgetResult.budget.maxImages - imageBudgetResult.keptImages,
-    })
-    : undefined;
-  let delegatedImageParts: MessageContent[] = [];
-  let delegatedImageSourceId = '';
-  // Keep all tool responses adjacent for providers that require the complete batch.
-  const flushDelegatedImages = () => {
-    if (!delegatedImageParts.length) return;
-    modelMessages.push({ role: 'user', content: delegatedImageParts, delegatedToolImages: true });
-    modelMessageSourceIds.push(delegatedImageSourceId);
-    delegatedImageParts = [];
-  };
-
   let originalRecallAvailable: boolean | undefined;
   logger.debug('[AgentLoop] Building model messages, total messages:', contextApiView.length);
   for (const entry of contextApiView) {
     logger.debug(` Message role=${entry.role}, hasAttachments=${!!entry.attachments?.length}, attachmentCount=${entry.attachments?.length || 0}`);
 
-    if (entry.role !== 'tool') flushDelegatedImages();
     if (entry.role === 'tool') {
       // 跳过 source assistant 已被 allowlist 过滤掉的 tool — 防止 orphan
       if (entry.toolCallId && filteredOutToolCallIds.has(entry.toolCallId)) {
@@ -1118,10 +1100,6 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
         ...(entry.toolError ? { toolError: true } : {}),
       });
       modelMessageSourceIds.push(entry.originMessageId);
-      if (!entry.toolError && projectSubagentImages && entry.toolResultMetadata?.images) {
-        delegatedImageParts.push(...await projectSubagentImages(entry.toolResultMetadata.images));
-        delegatedImageSourceId = entry.originMessageId;
-      }
     } else if (entry.role === 'assistant' && entry.toolCalls?.length) {
       // 过滤掉已废弃工具的历史调用，避免模型从上下文中误判这些工具仍可用
       const tcs = entry.toolCalls.filter((tc) => {
@@ -1168,7 +1146,7 @@ export async function buildModelMessages(ctx: ContextAssemblyCtx): Promise<Model
     }
   }
 
-  flushDelegatedImages();
+  await appendSubagentResultVision(ctx, contextApiView, modelMessages, modelMessageSourceIds, imageBudgetResult);
 
   // 动态尾巴：位于全部历史之后的 transient system 消息（每请求重建，不参与
   // provider prompt cache 前缀；Anthropic 路径不在其上打 cache_control 断点）
