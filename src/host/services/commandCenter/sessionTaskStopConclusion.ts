@@ -83,7 +83,7 @@ function opensWithUnfinished(conclusion: string): boolean {
   // separate from a failure report, even when they share the same prefix.
   const opening = clauses[0].replaceAll('*', '');
   // Qualifiers in the target or explanation cannot modify the result.
-  // A subsequent repair can supersede it, a historical reference cannot.
+  // Task-level outcomes take precedence over subordinate progress.
   const declared = UNFINISHED_OPENERS.some((opener) => {
     if (!opening.startsWith(opener)) return false;
     if (!opener.endsWith('失败')) return true;
@@ -94,8 +94,10 @@ function opensWithUnfinished(conclusion: string): boolean {
     return ['原因', '因为', '由于'].includes(words[0])
       && !RECOVERY.test(suffix.split(/[:：]/, 1)[0]);
   });
-  return clauses.reduce((failed, part, index) => {
-    if (index === 0 && (declared || UNFINISHED_OPENERS_EN.test(head))) return true;
+  // When the task explicitly declares failure, fixing a subproblem does
+  // not supply a new task outcome. Recovery only scopes narrative attempts.
+  if (declared || UNFINISHED_OPENERS_EN.test(head)) return true;
+  return clauses.reduce((failed, part) => {
     if (RECOVERY.test(part)) return false;
     return failed || (!HISTORICAL_QUALIFIER.test(part) && NEGATIVE_RESULT_CLAUSE.test(part));
   }, false);

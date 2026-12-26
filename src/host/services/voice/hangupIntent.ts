@@ -8,6 +8,7 @@
 // 整轮必须能解析成独立收线指令。提问、引述和未消费的上下文都保留通话。
 // ============================================================================
 
+import { isAcknowledgement } from './voiceTurnTaking';
 import { VOICE_HANGUP_INTENT_PHRASES } from '../../../shared/constants/voice';
 
 /** 句尾标点先剥掉：ASR 会给「挂断。」，也会给「挂断」。 */
@@ -49,7 +50,7 @@ function command(text: string, slot = 0): boolean {
 }
 
 function courtesy(text: string): boolean {
-  if (['好', '好了', '好的', '行', '没事了'].includes(text)) return true;
+  if (isAcknowledgement(text) || text === '好了' || text === '没事了') return true;
   const thanks = text.startsWith('谢谢') ? text.slice(2) : undefined;
   return thanks !== undefined && ['', '你', '您'].includes(thanks.replace(TRAILING_PARTICLES, ''));
 }
@@ -89,17 +90,21 @@ function hasNearMissSuffix(tail: string, phrase: string): boolean {
     && editDistanceAtMostOne(candidate, phrase);
 }
 
+function closingParts(text: string): string[] {
+  return text.trim().normalize('NFKC').split(/[，,。.!、\s]+/u).filter(Boolean);
+}
+
 // An independent farewell following unresolved context is only enough to
 // offer a voice confirmation when the model also proposes ending the call.
 // A suffix in a sentence is not a standalone act.
 export function needsHangupConfirmation(text: string): boolean {
-  const parts = text.normalize('NFKC').split(/[，,。.!、]/u).map((s) => s.trim()).filter(Boolean);
+  const parts = closingParts(text);
   return parts.length > 1 && detectHangupIntent(parts.at(-1)!);
 }
 
 /** 这句话是不是在说「挂了吧」。只喂用户说的话，绝不喂 assistant 字幕。 */
 export function detectHangupIntent(text: string): boolean {
-  const clauses = text.trim().normalize('NFKC').split(/[，,。.!、\s]+/u).filter(Boolean);
+  const clauses = closingParts(text);
   while (clauses.length && courtesy(clauses[0])) clauses.shift();
   if (!clauses.length) return false;
   return clauses.every((clause) => command(clause) ||

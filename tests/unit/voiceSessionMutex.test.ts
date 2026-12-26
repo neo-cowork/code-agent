@@ -1776,6 +1776,29 @@ describe('挂断确定性闸（A1）', () => {
     expect(close).toHaveBeenCalled();
   }, 10_000);
 
+  it('告别播放时被压住的附和只恢复播放，不撤销收线，也不能单独发起收线', async () => {
+    const client = new FakeClient();
+    await attachVoiceClient(client as never, 'session-ack-after-end');
+    upstreamResponding = true;
+    const ack = (id: string, text: string) => {
+      lastOnEvent?.({ type: 'response.created', responseId: 'resp-' + id });
+      lastOnEvent?.({ type: 'speech.started', candidateId: id });
+      client.emit('message', Buffer.from(JSON.stringify({
+        type: 'interrupt.playback', candidateId: id, playing: true, playedMs: 500, queuedMs: 1500,
+      })), false);
+      lastOnEvent?.({ type: 'user.transcript', itemId: 'user-' + id, candidateId: id, text, done: true });
+    };
+    ack('a', '好的');
+    expect(voiceDispatchProbe.decision?.()).toBe('continue');
+    lastOnEvent?.({ type: 'user.transcript', text: '挂断吧', done: true });
+    for (const [id, text] of [['b', '好的'], ['c', '嗯'], ['d', '拜拜']]) {
+      ack(id, text);
+      expect(voiceDispatchProbe.decision?.(), text).toBe('ready');
+    }
+    ack('e', '请不要现在挂断');
+    expect(voiceDispatchProbe.decision?.()).toBe('continue');
+  });
+
   it('混合语境中的告别可语音确认一次，之后只有新的明确用户指令能挂断', async () => {
     await attachVoiceClient(new FakeClient() as never, 'session-hangup-confirm');
     for (const text of ['我要走了，再见', '没什么事了，挂了吧']) {

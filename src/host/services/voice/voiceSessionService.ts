@@ -657,15 +657,17 @@ async function connectAndBind(
           // 模型复述「好的，挂断」会把它自己的话当成用户的指令。
           // 反过来（R2）：告别窗里的新一句话若不是挂断，就是反悔，解除武装继续通话。
           confirmClosing = false;
-          if (active?.id === id && (voiceQuestionConsumed || suppressUserFragment)) {
-            // An intercepted turn cannot grant or preserve permission to end.
-            disarmEndCall();
-          } else if (active?.id === id) {
-            if (detectHangupIntent(event.text)) requestEndCall();
+          if (active?.id === id) {
+            // Starting and revoking are separate transitions. Only an
+            // accepted user turn can grant. Even a filtered turn may
+            // retract, but acknowledgement alone preserves existing state.
+            const accepted = !voiceQuestionConsumed && !suppressUserFragment;
+            const closing = detectHangupIntent(event.text);
+            if (accepted && closing) requestEndCall();
             else {
-              confirmClosing = needsHangupConfirmation(event.text);
-              pendingHangupNearMiss ||= detectHangupIntentNearMiss(event.text);
-              if (shouldDisarmHangup(event.text)) disarmEndCall();
+              confirmClosing = accepted && needsHangupConfirmation(event.text);
+              pendingHangupNearMiss ||= accepted && detectHangupIntentNearMiss(event.text);
+              if (!closing && shouldDisarmHangup(event.text)) disarmEndCall();
               else endCallRequested.awaitingUserTurn = false;
             }
           }

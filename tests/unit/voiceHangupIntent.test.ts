@@ -72,7 +72,7 @@ describe('detectHangupIntent', () => {
 });
 
 it('composes subjects and modifiers only inside a complete closing turn', () => {
-  for (const text of ['我先挂了', '挂了吧', '谢谢你，再见', '谢谢您了，我先挂了', '那我就挂了']) {
+  for (const text of ['对，挂断', '嗯，挂断吧', '我先挂了', '挂了吧', '谢谢你，再见', '谢谢您了，我先挂了', '那我就挂了']) {
     expect(detectHangupIntent(text), text).toBe(true);
     expect(detectHangupIntent(text + '？'), text).toBe(false);
     expect(detectHangupIntent('他刚刚说' + text), text).toBe(false);
