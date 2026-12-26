@@ -1231,7 +1231,7 @@ export const ChatInput = forwardRef<ChatInputHandle, ChatInputProps>(({
         activeEdit.current = null;
         markUserDraftEdit();
         setEditingQueuedInputId(null);
-        setValue((current) => current.trim() === content ? '' : current);
+        setValue((current) => current === value && current.trim() === content ? '' : current);
         setAttachments((current) => current.filter((file) => !nextAttachments.some((sent) => sent.id === file.id)));
         setQueuedInputRevision((current) => current + 1);
         inputAreaRef.current?.focus();

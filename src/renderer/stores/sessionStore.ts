@@ -127,6 +127,7 @@ export type SessionFilter = 'active' | 'archived' | 'all';
 
 export interface CreateSessionOptions {
   workingDirectory?: string | null;
+  skipBlankReuse?: boolean;
   /** Explicit collaboration space. Blank drafts are reused only for this same id. */
   projectId?: string;
   engine?: Partial<AgentEngineSessionMetadata> | null;

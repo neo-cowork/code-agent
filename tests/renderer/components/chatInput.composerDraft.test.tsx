@@ -1665,6 +1665,25 @@ describe('ChatInput keeps unsent text across an in-app unmount/remount (FB-2582)
     useSessionStore.setState({ sessions: [], currentSessionId: null, messages: [] });
   });
 
+  it('offers both reference types from a draft and sends them in the composer envelope', async () => {
+    showSession(SESSION_A);
+    const sessions = [{ id: SESSION_B, title: 'Planning chat' }];
+    const artifacts = [{ id: 'plan', sessionId: SESSION_B, name: 'plan.md' }];
+    localStorage.setItem(KEY_A, JSON.stringify({ v: 2, text: 'Continue planning', references: { sessions, artifacts } }));
+    const submit = vi.fn(async () => true);
+    render(<ChatInput onSend={submit} />);
+    expect(screen.getByTestId('unsent-draft-notice').textContent).toContain(zh.chatInput.unsentDraftReferences);
+    fireEvent.click(screen.getByTestId('unsent-draft-put-back'));
+    expect(editor().textContent).toContain('Planning chat');
+    expect(editor().textContent).toContain('plan.md');
+    await act(async () => fireEvent.keyDown(editor(), { key: 'Enter', keyCode: 13 }));
+    expect(submit).toHaveBeenCalledOnce();
+    expect(submit).toHaveBeenCalledWith(expect.objectContaining({
+      context: expect.objectContaining({ sessionReferences: sessions, artifactReferences: artifacts }),
+    }));
+    expect(readComposerDraftEntries(KEY_A)).toEqual([]);
+  });
+
   it('② text typed right before unmount (no timer advance) is back in the box after remount', () => {
     showSession('rt-quick');
     const first = render(<ChatInput onSend={onSend} />);

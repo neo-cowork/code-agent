@@ -71,7 +71,7 @@ let resolveGetPath: ((path: string) => void) | null = null;
 function pickFile(container: HTMLElement, file: File): void {
   const fileInput = container.querySelector<HTMLInputElement>('input[type="file"]');
   if (!fileInput) throw new Error('file input not found');
-  Object.defineProperty(fileInput, 'files', { value: [file] });
+  Object.defineProperty(fileInput, 'files', { configurable: true, value: [file] });
   fireEvent.change(fileInput);
 }
 
@@ -185,7 +185,8 @@ describe('上传中的提交不丢（FB-579）', () => {
     const { container } = render(<ChatInput onSend={onSend} />);
     pickFile(container, new File(['abc'], 'data.txt', { type: 'text/plain' }));
     fireEvent.keyDown(screen.getByTestId('chat-composer-textarea'), { key: 'Enter', keyCode: 13 });
-    expect(uploadStatus()?.getAttribute('data-pending-send')).toBe('false');
+    expect(uploadStatus()).not.toBeNull();
+    expect(uploadStatus()?.getAttribute('data-pending-send')).toBeNull();
 
     act(() => showSession(makeSession('session-other')));
     await act(async () => { resolveGetPath!('/tmp/data.txt'); });
@@ -194,6 +195,25 @@ describe('上传中的提交不丢（FB-579）', () => {
 
     act(() => showSession(makeSession('session-upload')));
     expect((await screen.findByTestId('unsent-draft-notice')).textContent).toContain('data.txt');
+  });
+
+  it('waits for both batches before sending', async () => {
+    const onSend = vi.fn(async (_envelope: ConversationEnvelope) => true);
+    const ref = createRef<ChatInputHandle>();
+    const { container } = render(<ChatInput ref={ref} onSend={onSend} />);
+    typeDraft(ref, TEXT);
+    pickFile(container, new File(['abc'], 'first.txt', { type: 'text/plain' }));
+    const finishFirst = resolveGetPath!;
+    pickFile(container, new File(['def'], 'second.txt', { type: 'text/plain' }));
+    const finishSecond = resolveGetPath!;
+    expect(finishSecond).not.toBe(finishFirst);
+    clickSend();
+    await act(async () => finishFirst('/tmp/first.txt'));
+    expect(onSend).not.toHaveBeenCalled();
+    expect(uploadStatus()?.getAttribute('data-pending-send')).toBe('true');
+    await act(async () => finishSecond('/tmp/second.txt'));
+    await waitFor(() => expect(onSend).toHaveBeenCalledOnce());
+    expect(onSend.mock.calls[0][0].attachments?.map(({ name }) => name)).toEqual(['first.txt', 'second.txt']);
   });
 
   it('连点两次只发一次', async () => {
