@@ -749,8 +749,7 @@ export async function dryRunImportMemoryBundleV2(
   const items: MemoryImportV2DryRunResult['items'] = [];
 
   for (const incoming of bundle.entries || []) {
-    if (incoming.schemaVersion !== 2 || !incoming.id || !incoming.content
-      || (incoming.status === 'active' && incoming.scope === 'project' && !incoming.projectPath?.trim())) {
+    if (incoming.schemaVersion !== 2 || !incoming.id || !incoming.content) {
       items.push({
         entryId: incoming.id || '(missing-id)',
         status: 'skip',
@@ -772,26 +771,35 @@ export async function dryRunImportMemoryBundleV2(
     seenIncoming.add(incoming.id);
 
     const current = existingById.get(incoming.id) ?? lookupStoredEntry(db, incoming.id);
-    if (!current) {
-      items.push({
-        entryId: incoming.id,
-        status: 'add',
-        reason: 'new-entry',
-        incomingTitle: incoming.title,
-        sourceOfTruth: incoming.source.sourceOfTruth,
-      });
-      continue;
-    }
-
-    const incomingHash = memoryEntryFingerprint(incoming);
-    const currentHash = memoryEntryFingerprint(current);
-    if (incomingHash === currentHash) {
+    if (current && memoryEntryFingerprint(incoming) === memoryEntryFingerprint(current)) {
       items.push({
         entryId: incoming.id,
         status: 'skip',
         reason: 'same-content',
         incomingTitle: incoming.title,
         existingTitle: current.title,
+        sourceOfTruth: incoming.source.sourceOfTruth,
+      });
+      continue;
+    }
+
+    if (incoming.status === 'active' && incoming.scope === 'project' && !incoming.projectPath?.trim()) {
+      items.push({
+        entryId: incoming.id,
+        status: 'skip',
+        reason: 'invalid-entry',
+        incomingTitle: incoming.title,
+        sourceOfTruth: incoming.source.sourceOfTruth,
+      });
+      continue;
+    }
+
+    if (!current) {
+      items.push({
+        entryId: incoming.id,
+        status: 'add',
+        reason: 'new-entry',
+        incomingTitle: incoming.title,
         sourceOfTruth: incoming.source.sourceOfTruth,
       });
       continue;

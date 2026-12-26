@@ -109,6 +109,12 @@ describe('memoryEntryRuntime', () => {
     const index = await fs.readFile(path.join(memDir, 'INDEX.md'), 'utf8');
     expect(index).not.toContain(filename);
     expect(index).toContain('legacy.md');
+    const backup = await exportMemoryBundleV2(db);
+    const preview = await dryRunImportMemoryBundleV2(backup, db);
+    expect(preview.items).toContainEqual(expect.objectContaining({ entryId: 'unbound-project', reason: 'same-content' }));
+    const changed = { ...backup, entries: backup.entries.map((entry) => ({ ...entry, content: 'Changed backup text' })) };
+    expect((await dryRunImportMemoryBundleV2(changed, db)).items)
+      .toContainEqual(expect.objectContaining({ entryId: 'unbound-project', status: 'skip', reason: 'invalid-entry' }));
     await expect(createManualMemoryEntry(db, { content: 'Weekly deadline', kind: 'project' }, { actor: 'user_manual' }))
       .rejects.toThrow('MEMORY_PROJECT_BINDING_REQUIRED');
     await expect(updateMemoryEntry(db, { entryId: 'unbound-project', status: 'active' }))
