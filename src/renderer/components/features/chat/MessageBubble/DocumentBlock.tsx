@@ -181,10 +181,10 @@ export const DocumentBlock = memo(function DocumentBlock({
     if (!selectedPara || !filePath) return;
 
     const intents: Record<string, string> = {
-      rewrite: '重写这一段，保持原意但改进表达',
-      simplify: '精简这一段，删除冗余内容',
-      insert_after: '在这一段后面插入新内容（先给出建议的内容）',
-      delete: '删除这一段，并处理好上下文衔接',
+      rewrite: t.documentActions.rewrite,
+      simplify: t.documentActions.simplify,
+      insert_after: t.documentActions.insertAfter,
+      delete: t.documentActions.delete,
     };
 
     const intent = intents[action];
@@ -197,10 +197,10 @@ export const DocumentBlock = memo(function DocumentBlock({
       text: selectedPara.text,
       paragraphType: selectedPara.type,
       ...(selectedPara.level === undefined ? {} : { level: selectedPara.level }),
-      displayName: parsedSpec?.title || '文档',
+      displayName: parsedSpec?.title || t.documentActions.document,
     };
     void sendPrompt(buildLocalityFeedbackMessage(anchor, intent, language), { localityAnchor: anchor });
-  }, [selectedPara, filePath, parsedSpec, sendPrompt, language]);
+  }, [selectedPara, filePath, parsedSpec, sendPrompt, language, t.documentActions]);
 
   // Copy full text
   const handleCopy = useCallback(async () => {

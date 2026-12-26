@@ -1,3 +1,4 @@
+import { NEW_CONVERSATION_PLACEHOLDER } from '@shared/i18n/storedLabels';
 // ============================================================================
 // useBackgroundHandoffSubmit - 运行中 composer 的第三个显式动作
 // ============================================================================
@@ -38,7 +39,7 @@ export function useBackgroundHandoffSubmit(params: UseBackgroundHandoffSubmitPar
     }
     // 2. 开新前台会话。await 完成：发送按最新 currentSessionId 绑定目标会话，
     //    不依赖「进行中建会话竞态」的 pending-create 兜底。
-    const created = await sessionStore.createSession('新对话');
+    const created = await sessionStore.createSession(NEW_CONVERSATION_PLACEHOLDER);
     if (!created) {
       toast.error(t.chatInput.backgroundHandoffCreateFailed);
       return;
