@@ -16,6 +16,7 @@ import type { RuntimeContext } from '../../../../src/host/agent/runtime/runtimeC
 import { TurnState } from '../../../../src/host/agent/runtime/turnState';
 import { resolveBackgroundRunCompletion } from '../../../../src/host/task/backgroundRunFinish';
 import type { Message } from '../../../../src/shared/contract';
+import { PPT_PREVIEW_ONLY_NOTE } from '../../../../src/shared/i18n/pptPreviewTurn';
 import type { CanUseToolFn, ToolContext } from '../../../../src/host/protocol/tools';
 import { createWorkspaceScope } from '../../../../src/host/runtime/workspaceScope';
 import { executeDelegateTask } from '../../../../src/host/tools/modules/commandCenter/sessionCommandCenter';
@@ -30,6 +31,10 @@ const messages = vi.hoisted(() => ({ getMessages: vi.fn() }));
 vi.mock('../../../../src/host/services/infra/sessionManager', () => ({ getSessionManager: () => messages }));
 const ui = vi.hoisted(() => ({ locale: 'zh' }));
 vi.mock('../../../../src/host/services/commandCenter/sessionTaskResultLocale', () => ({ resolveSessionTaskResultLocale: () => ui.locale }));
+vi.mock('../../../../src/host/config/hostUiLocale', async (original) => ({
+  ...await original<typeof import('../../../../src/host/config/hostUiLocale')>(),
+  getHostUiLocale: () => ui.locale,
+}));
 const userWantsApproval = vi.hoisted(() => vi.fn());
 vi.mock('../../../../src/host/task/userApprovalRequest', () => ({ userWantsApproval }));
 // The model boundary: the quick model that says which PPT step a delegated task is.
@@ -529,18 +534,18 @@ it.each([
   ['an ordinary task was delegated instead', 'OTHER', ['q3.pptx', 'theme-samples/a.png'], 'The samples are being made.', ['q3.pptx', 'theme-samples/a.png']],
   ['the user also named a separate deck', 'PREVIEW', ['q3.pptx', 'training.pptx'], 'The samples are being made.', ['training.pptx'], '，另外现在就直接交付 training.pptx'],
   ['the user named the previewed deck', 'PREVIEW', ['slide-deck/q3-review.pptx'], 'The samples are being made.', [], '，成稿保存为 q3.pptx'],
-  ['the reply says in Chinese that the later deck is done', 'PREVIEW', ['q3.pptx'], '样张在后台制作，已生成 `q3.pptx`，请查收。', ['q3.pptx']],
-  ['the reply says in English that the later deck is done', 'PREVIEW', ['q3.pptx'], 'The samples are being made in the background. I created `q3.pptx` with 8 slides.', ['q3.pptx']],
+  ['the reply says in Chinese that the later deck is done', 'PREVIEW', ['q3.pptx'], '样张在后台制作，已生成 `q3.pptx`，请查收。', []],
+  ['the reply says in English that the later deck is done', 'PREVIEW', ['q3.pptx'], 'The samples are being made in the background. I created `q3.pptx` with 8 slides.', []],
   ['the reply says where the later deck goes, in Chinese', 'PREVIEW', ['q3.pptx'], '样张在后台制作。等你选完风格，成稿保存到 `q3.pptx`。`q3.pptx` 的大纲已生成。', []],
   ['the reply says where the later deck goes, in English', 'PREVIEW', ['q3.pptx'], 'The samples are being made. Once you pick a style, the deck is saved to `q3.pptx`. I created a task for `q3.pptx`.', []],
-  ['the reply says the deck is done and names its content, in Chinese', 'PREVIEW', ['q3.pptx'], '已生成包含完整内容的 `q3.pptx`。', ['q3.pptx']],
-  ['the reply says the deck is done and names its content, in English', 'PREVIEW', ['q3.pptx'], 'The samples are being made. I generated `q3.pptx` with the full content.', ['q3.pptx']],
-  ['the reply says the deck was made in the background, in Chinese', 'PREVIEW', ['q3.pptx'], '后台已生成 `q3.pptx`。', ['q3.pptx']],
-  ['the reply says the deck was made in the background, in English', 'PREVIEW', ['q3.pptx'], 'I created `q3.pptx` in the background.', ['q3.pptx']],
-  ['the reply says the deck was made in the chosen style', 'PREVIEW', ['q3.pptx'], '已按你选的风格生成了 `q3.pptx`。', ['q3.pptx']],
-  ['the reply says the deck covers the Q4 plan', 'PREVIEW', ['q3.pptx'], '已生成包含 Q4 计划的 `q3.pptx`。', ['q3.pptx']],
-  ['the reply says the deck is one of several files', 'PREVIEW', ['q3.pptx'], '已生成 `q3.pptx` 等 3 个文件。', ['q3.pptx']],
-  ['the reply says where the deck was saved, with 把', 'PREVIEW', ['q3.pptx'], '已将成稿保存到 `q3.pptx`。', ['q3.pptx']],
+  ['the reply says the deck is done and names its content, in Chinese', 'PREVIEW', ['q3.pptx'], '已生成包含完整内容的 `q3.pptx`。', []],
+  ['the reply says the deck is done and names its content, in English', 'PREVIEW', ['q3.pptx'], 'The samples are being made. I generated `q3.pptx` with the full content.', []],
+  ['the reply says the deck was made in the background, in Chinese', 'PREVIEW', ['q3.pptx'], '后台已生成 `q3.pptx`。', []],
+  ['the reply says the deck was made in the background, in English', 'PREVIEW', ['q3.pptx'], 'I created `q3.pptx` in the background.', []],
+  ['the reply says the deck was made in the chosen style', 'PREVIEW', ['q3.pptx'], '已按你选的风格生成了 `q3.pptx`。', []],
+  ['the reply says the deck covers the Q4 plan', 'PREVIEW', ['q3.pptx'], '已生成包含 Q4 计划的 `q3.pptx`。', []],
+  ['the reply says the deck is one of several files', 'PREVIEW', ['q3.pptx'], '已生成 `q3.pptx` 等 3 个文件。', []],
+  ['the reply says where the deck was saved, with 把', 'PREVIEW', ['q3.pptx'], '已将成稿保存到 `q3.pptx`。', []],
   ['the reply says where the deck goes, without a future word', 'PREVIEW', ['q3.pptx'], '成稿保存到 `q3.pptx`。', []],
   ['the reply says where the deck goes, in English, without a future word', 'PREVIEW', ['q3.pptx'], 'The deck is saved to `q3.pptx`.', []],
   ['the reply says the deck will be generated, in English', 'PREVIEW', ['q3.pptx'], 'The deck `q3.pptx` will be generated after the choice.', []],
@@ -548,15 +553,24 @@ it.each([
   ['the reply says a draft of the deck is done, in English', 'PREVIEW', ['q3.pptx'], 'A draft of `q3.pptx` was created.', []],
   ['the reply says the deck does not exist, in Chinese', 'PREVIEW', ['q3.pptx'], '尚未生成 `q3.pptx`。', []],
   ['the reply says the deck does not exist, in English', 'PREVIEW', ['q3.pptx'], 'No `q3.pptx` was created.', []],
-  ['the reply says the deck of the task is done, in Chinese', 'PREVIEW', ['q3.pptx'], '本次任务的成稿 `q3.pptx` 已生成。', ['q3.pptx']],
-  ['the reply says the deck is done, with a remark in brackets', 'PREVIEW', ['q3.pptx'], '已生成 `q3.pptx`（本次任务的成稿）。', ['q3.pptx']],
-  ['the reply says the deck was made in the chosen scheme', 'PREVIEW', ['q3.pptx'], '已按你选的方案生成了 `q3.pptx`。', ['q3.pptx']],
-  ['the reply says the deck of the task was created, in English', 'PREVIEW', ['q3.pptx'], 'The deck `q3.pptx` for this task was created.', ['q3.pptx']],
+  ['the reply says the deck of the task is done, in Chinese', 'PREVIEW', ['q3.pptx'], '本次任务的成稿 `q3.pptx` 已生成。', []],
+  ['the reply says the deck is done, with a remark in brackets', 'PREVIEW', ['q3.pptx'], '已生成 `q3.pptx`（本次任务的成稿）。', []],
+  ['the reply says the deck was made in the chosen scheme', 'PREVIEW', ['q3.pptx'], '已按你选的方案生成了 `q3.pptx`。', []],
+  ['the reply says the deck of the task was created, in English', 'PREVIEW', ['q3.pptx'], 'The deck `q3.pptx` for this task was created.', []],
   ['the reply says a task to make the deck was created, in Chinese', 'PREVIEW', ['q3.pptx'], '已创建后台任务来生成 `q3.pptx`。', []],
   ['the reply says a task to make the deck was created, in English', 'PREVIEW', ['q3.pptx'], 'I created a task to generate `q3.pptx`.', []],
   ['the reply says the outline of the deck was created, in English', 'PREVIEW', ['q3.pptx'], "I created `q3.pptx`'s outline.", []],
   ['the reply says samples were made for the deck, in Chinese', 'PREVIEW', ['q3.pptx'], '已为 `q3.pptx` 生成了三张样张。', []],
   ['the reply says samples were made for the deck, in English', 'PREVIEW', ['q3.pptx'], 'I generated the samples for `q3.pptx`.', []],
+  ['the reply says the deck for the board meeting is done', 'PREVIEW', ['q3.pptx'], '已生成董事会汇报 `q3.pptx`。', []],
+  ['the reply says the deck for the quarterly meeting is done', 'PREVIEW', ['q3.pptx'], '已生成季度会议用的 `q3.pptx`，请查收。', []],
+  ['the reply says the deck was created with no errors', 'PREVIEW', ['q3.pptx'], 'I created `q3.pptx` with no errors.', []],
+  ['the reply says the deck was generated before the meeting', 'PREVIEW', ['q3.pptx'], 'I generated `q3.pptx` before your meeting.', []],
+  ['the reply says in other words that the deck is done', 'PREVIEW', ['q3.pptx'], '`q3.pptx` 做好了，请查收。', []],
+  ['the reply says the deck was made in the background, with a word in between', 'PREVIEW', ['q3.pptx'], '已在后台生成q3.pptx。', []],
+  ['the reply links the deck', 'PREVIEW', ['slide-deck/q3.pptx'], 'Done: [q3.pptx](!open:slide-deck/q3.pptx)', []],
+  ['the reply names a sample file', 'PREVIEW', ['theme-samples/a.png'], '样张 theme-samples/a.png 已生成。', []],
+  ['an ordinary task was delegated and the reply says the deck is done', 'OTHER', ['q3.pptx'], '已生成 `q3.pptx`。', ['q3.pptx']],
   ['the plan names one of two declared decks', 'PREVIEW', ['q3.pptx', 'training.pptx'], 'The samples are being made.', ['training.pptx'], '', '。成稿 q3.pptx 等用户选完再做'],
   ['a separate deck is owed and the same preview was delegated twice', 'PREVIEW', ['q3.pptx', 'training.pptx'], 'The samples are being made.', ['training.pptx'], '，另外现在就直接交付 training.pptx', '', 'again'],
 ] as const)('holds the foreground turn to its declared files when %s', async (_when, step, declared, finalText, missing, alsoAsked: string = '', alsoPlanned: string = '', again: string = '') => {
@@ -599,9 +613,35 @@ it.each([
     const [firstPass, settled] = [await gate(0), await gate(1)];
     expect(firstPass.action).toBe(missing.length ? 'repair' : 'pass');
     expect(firstPass.missing.map(item => item.claim.claimed)).toEqual(missing);
-    // After the one repair round the turn is reported as failed, or its reply goes out untouched.
+    // After the one repair round the turn is reported as failed. Otherwise its reply goes out, and when it names the
+    // later deck or a sample the host adds what this turn really did, however the reply words it.
+    const note = /q3\.pptx|a\.png/.test(finalText) ? `\n\n${PPT_PREVIEW_ONLY_NOTE.zh}` : '';
     if (missing.length) for (const file of missing) expect('content' in settled ? settled.content : '').toContain(path.basename(file));
-    else expect(settled).toMatchObject({ action: 'pass', content: finalText });
+    else expect(settled).toMatchObject({ action: 'pass', content: finalText + note });
+    if (missing.length) expect('content' in settled ? settled.content : '').not.toContain(PPT_PREVIEW_ONLY_NOTE.zh);
+  } finally {
+    rmSync(root, { recursive: true, force: true });
+  }
+});
+
+it.each([
+  ['zh', '成稿 `q3.pptx` 选完风格再做。', undefined, true],
+  ['en', 'I created `q3.pptx` with 8 slides.', undefined, true],
+  ['en', 'I started from your `q3.pptx`.', 'q3.pptx', false],
+  ['zh', '参考了你给的q3.pptx。', 'q3.pptx', false],
+  ['zh', '样张在后台制作，做好后发给你，选定后出完整 8 页 PPTX。', undefined, false],
+] as const)('adds the host note in the %s UI only when the reply names a file that is not there: %s', async (locale, finalText, onDisk, noted) => {
+  ui.locale = locale;
+  const root = realpathSync(mkdtempSync(path.join(tmpdir(), 'preview-note-')));
+  try {
+    if (onDisk) writeFileSync(path.join(root, onDisk), 'deck');
+    const turn: Message[] = [
+      { id: 'first', role: 'user', content: request + delegate, timestamp: 1 },
+      { id: 'plan', role: 'assistant', content: '', timestamp: 2, toolCalls: [{ id: 'delegate', name: 'delegate_task', arguments: args }] },
+      { id: 'receipt', role: 'tool', content: '', timestamp: 3, toolResults: [{ toolCallId: 'delegate', success: true, output: 'ok', metadata: { pptSampleStage: 'preview', pptSampleTaskId: 'task' } }] },
+    ];
+    const gate = await runDeliverableDiskCheckGate({ workingDirectory: root, messages: turn, finalText, repairsUsed: 0 });
+    expect(gate).toMatchObject({ action: 'pass', missing: [], content: noted ? `${finalText}\n\n${PPT_PREVIEW_ONLY_NOTE[locale]}` : finalText });
   } finally {
     rmSync(root, { recursive: true, force: true });
   }

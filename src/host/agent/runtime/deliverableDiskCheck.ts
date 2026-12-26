@@ -47,7 +47,7 @@ import {
 } from '../../security/untrustedContentBoundary';
 import { createLogger } from '../../services/infra/logger';
 import { withCronResultBlocks } from './cronResultBlocks';
-import { clausesOnOwnLines, filesLeftToPptPreview, saysFileIsFinished, withoutPptPreviewFiles } from './pptPreviewTurn';
+import { filesLeftToPptPreview, withoutPptPreviewFiles, withPptPreviewNote } from './pptPreviewTurn';
 import {
   isPlaceholderScannablePath,
   scanDeliverablesForPlaceholders,
@@ -146,7 +146,7 @@ const WINDOWS_DRIVE_PATH_PATTERN = /[A-Za-z]:[\\/][\w.\\/\u4e00-\u9fff -]*[\w\u4
  * 只有含声称动词、且非删除/改写语境的子句才抽——全文闸会让一句「已创建」把
  * 整段里的 `console.log`/`v2.1` 都贴成交付物（ai-review #2007 Important）。
  */
-function extractClaimedDeliverablePaths(text: string, accepts: (clause: string) => boolean = () => true): string[] {
+function extractClaimedDeliverablePaths(text: string): string[] {
   const prose = text
     .replace(/[a-zA-Z][a-zA-Z0-9+.-]*:\/\/\S+/g, ' ')
     // host:port 链接（localhost:5173/index.html）；要字母打头，10:30 这种时间形状不吃。
@@ -157,7 +157,7 @@ function extractClaimedDeliverablePaths(text: string, accepts: (clause: string) 
     .replace(/[，,]\s*(?=(?:(?:文件|文档|产物)(?:位置|路径|在|为|：|:)|保存在))/g, ' ');
   const found: string[] = [];
   for (const clause of prose.split(CLAUSE_BOUNDARY)) {
-    if (!CLAIM_VERB_PATTERN.test(clause) || DELETION_CLAUSE_PATTERN.test(clause) || !accepts(clause)) continue;
+    if (!CLAIM_VERB_PATTERN.test(clause) || DELETION_CLAUSE_PATTERN.test(clause)) continue;
     const windowsPaths: string[] = [];
     const clauseWithoutDrivePaths = clause.replace(WINDOWS_DRIVE_PATH_PATTERN, (match) => {
       windowsPaths.push(match);
@@ -713,14 +713,14 @@ export function collectDeliverableClaims(input: {
   const reported = collectProducedPathsThisRun({ messages: input.messages, workingDirectory: input.workingDirectory, finalText });
   const basenames = runTouchedBasenames(input.messages, input.workingDirectory, input.nudgeManager, reported);
   const leftToPreview = filesLeftToPptPreview(input.messages);
-  const push = (raw: string, source: DeliverableClaim['source'], owed = source === 'written') => {
+  const push = (raw: string, source: DeliverableClaim['source']) => {
     const trimmed = raw.trim();
     if (!trimmed) return;
     // 无分隔符的裸文件名：先对到本 run 真写出的同名文件，对不上才按工作目录根 resolve。
     const resolved = !trimmed.includes('/') && !trimmed.includes('\\') && !trimmed.startsWith('~')
       ? basenames.get(normalizeNfc(trimmed)) ?? normalizeDeliverablePath(trimmed, input.workingDirectory)
       : normalizeDeliverablePath(trimmed, input.workingDirectory);
-    if (seen.has(resolved) || (!owed && leftToPreview?.(resolved))) return;
+    if (seen.has(resolved) || (source !== 'written' && leftToPreview?.(resolved))) return;
     seen.add(resolved);
     claims.push({ claimed: trimmed, resolved, source });
   };
@@ -731,9 +731,7 @@ export function collectDeliverableClaims(input: {
   }
 
   if (runHasProducingActivity(input.messages)) {
-    // 样张预览只免掉「稍后才做」的成稿；正文说成稿已经做好，照样落盘核对。
-    const finished = new Set(leftToPreview && extractClaimedDeliverablePaths(clausesOnOwnLines(finalText), saysFileIsFinished));
-    for (const candidate of extractClaimedDeliverablePaths(finalText)) push(candidate, 'inferred', finished.has(candidate));
+    for (const candidate of extractClaimedDeliverablePaths(finalText)) push(candidate, 'inferred');
   }
 
   // 第三来源：本 run 真写出的可扫描文件，与回复措辞无关；排在最后，MAX_DELIVERABLE_CLAIMS
@@ -1297,8 +1295,9 @@ export async function runDeliverableDiskCheckGate(input: {
   const settled = remaining.length === 0 || input.repairsUsed >= TURN_OUTCOME.MAX_DELIVERABLE_REPAIR_ROUNDS;
   if (settled) input.artifact?.setLastDeliverableCheck?.(check, Date.now(), remaining);
   if (remaining.length === 0) {
-    if (check.missing.length === 0) return { action: 'pass', content: input.finalText, missing: [], check };
-    return { action: 'pass', content: appendUndeliveredNote(input.finalText, exempt, input.workingDirectory), missing: check.missing, check };
+    const content = withPptPreviewNote(input.finalText, input.messages, input.workingDirectory);
+    if (check.missing.length === 0) return { action: 'pass', content, missing: [], check };
+    return { action: 'pass', content: appendUndeliveredNote(content, exempt, input.workingDirectory), missing: check.missing, check };
   }
   if (input.repairsUsed < TURN_OUTCOME.MAX_DELIVERABLE_REPAIR_ROUNDS) {
     return { action: 'repair', prompt: buildDeliverableRepairPrompt(remaining), missing: remaining, check };

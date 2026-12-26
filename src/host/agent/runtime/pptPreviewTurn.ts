@@ -1,7 +1,11 @@
 // 本轮已派出打包的 PPT 样张预览：成稿要等用户选完风格才做，样张由后台任务按宿主给的路径写。
 // 模型派活前常已用 declare_deliverables 声明了最终 .pptx 和自拟的样张文件名，这些都不是本轮欠的文件。
-import { basename } from 'node:path';
+// 本轮做没做成稿，宿主自己知道，不从回复的措辞里猜：缺的成稿不算本轮失败，回复点名了它就由宿主补一句实情。
+import { existsSync } from 'node:fs';
+import { basename, resolve } from 'node:path';
 import type { Message } from '../../../shared/contract';
+import { PPT_PREVIEW_ONLY_NOTE } from '../../../shared/i18n/pptPreviewTurn';
+import { getHostUiLocale } from '../../config/hostUiLocale';
 import { createLogger } from '../../services/infra/logger';
 import type { DeliverableDiskCheckResult } from './deliverableDiskCheck';
 import { currentMessages } from './documentEvidenceBoundary';
@@ -12,34 +16,6 @@ const logger = createLogger('PptPreviewTurn');
 const DECK_PATTERN = /\.pptx$/i;
 const IMAGE_PATTERN = /\.(?:png|jpe?g|webp)$/i;
 const PACKAGED_SAMPLE_PATTERN = /(?:^|[\\/])theme-samples[\\/][^\\/]+$/;
-
-/** A lead-in such as "Once you pick a style," belongs to the clause after its comma. */
-const LATER_LEAD_IN = /((?:\b(?:once|after|when|if|as soon as)\b|等|待|选)[^,，.。!！?？;；\n]*)[,，]/gi;
-
-/** One sentence per line, with a lead-in kept next to what it governs, so each clause can be judged by itself. */
-export const clausesOnOwnLines = (text: string): string => text.replace(LATER_LEAD_IN, '$1 ').replace(/\.\s+/g, '.\n');
-
-/** A quoted deck name is a name, whatever words it contains. */
-const QUOTED_DECK = /[`"'「『][^`"'」』\n]*\.pptx[`"'」』]/gi;
-
-/** The clause puts the file later or says it is not there. Only forms that cannot sit inside a report that a file is done. */
-const LATER_OR_ABSENT = /将|会|\b(?:will|would|going to|to be|once|after|when|until|before|later|soon|not|never|yet|no|without)\b|n['’]t|['’]ll/i;
-/** "保存到 / saved to" only says where a file goes. These say it was put there. */
-const NEUTRAL_VERB = /保存到|写到|saved to|written to/i;
-const NEUTRAL_DONE = /(?:已|经|了|过)[^，。；\n]{0,10}(?:保存到|写到)|(?:保存到|写到)了|\b(?:was|were|has|have|had)\b[^.;\n]{0,20}\b(?:saved|written)\b/i;
-/** The clause is about the samples, a task, an outline or a draft of the deck, not about the deck itself. */
-const ANOTHER_THING = /样张|样图|样例|\.json|已(?:创建|新建)[^，。；\n]{0,6}任务[^，。；\n]{0,20}\.pptx|\.pptx[`'」』\s]{0,3}(?:的|之)[^，。；\n]{0,4}(?:大纲|草稿|规划|方案|计划|结构|目录|任务|预览)|\b(?:samples?|previews?|tasks?|outline|draft|plans?)\b[^.;\n]{0,30}\.pptx|\.pptx['`”]?(?:['’]s)?\s*(?:draft|outline|preview)\b/i;
-
-/**
- * The clause already has a delivery verb. True when it says the file is finished, which the preview does not excuse.
- * A word that can sit inside such a report ("包含完整内容", "在后台", "你选的风格", "Q4 计划") must not count against it.
- */
-export const saysFileIsFinished = (clause: string): boolean => {
-  // 「已将成稿保存到 q3.pptx」: 将 after 已 marks the object; it is not the future.
-  const text = clause.replace(QUOTED_DECK, 'deck.pptx').replace(/(?:已经|已)将/g, '已');
-  if (LATER_OR_ABSENT.test(text) || ANOTHER_THING.test(text)) return false;
-  return !NEUTRAL_VERB.test(text) || NEUTRAL_DONE.test(text);
-};
 
 const fileKey = (file: string) => basename(file).normalize('NFC').toLowerCase();
 const deckKeys = (files: readonly unknown[]) => new Set(files
@@ -83,10 +59,7 @@ export function filesLeftToPptPreview(messages: readonly Message[]): ((file: str
     && (PACKAGED_SAMPLE_PATTERN.test(file) || replacedPlans.some((plan) => plan.includes(basename(file).normalize('NFC')))));
 }
 
-/**
- * Drops the missing files that are left to the preview from a disk check. The claims of the check were already held
- * against the preview when they were collected, so what this turn wrote or called finished stays checked.
- */
+/** Drops the missing files that are left to the preview from a disk check. What this turn wrote itself stays checked. */
 export function withoutPptPreviewFiles(check: DeliverableDiskCheckResult, messages: readonly Message[]): DeliverableDiskCheckResult {
   const leftToPreview = filesLeftToPptPreview(messages);
   if (!leftToPreview) return check;
@@ -99,4 +72,23 @@ export function withoutPptPreviewFiles(check: DeliverableDiskCheckResult, messag
     files: check.missing.filter((item) => !missing.includes(item)).map((item) => item.requestedFormat ?? item.claim.resolved),
   });
   return { ...check, missing };
+}
+
+/** File names in a reply: quoted ones may hold spaces, bare ones end at a space or punctuation. */
+const NAMED_FILE = /[`"“「『<]([^`"”」』<>\n]{1,200}\.(?:pptx|png|jpe?g|webp))(?=[`"”」』>])|((?:[\w.~\\/-]|[\u4e00-\u9fff]){1,200}\.(?:pptx|png|jpe?g|webp))(?![A-Za-z0-9])/gi;
+/** Chinese needs no space before a file name, so 已生成q3.pptx may mean q3.pptx. */
+const readings = (name: string) => [name, name.replace(/^.*[\u4e00-\u9fff]/, '')];
+
+/**
+ * The reply of a preview turn names the later deck, or a sample, that is not there yet: the host adds what this turn
+ * really did. Whether the reply said the file is done or comes later does not matter, the note is true after both.
+ */
+export function withPptPreviewNote(content: string, messages: readonly Message[], workingDirectory: string): string {
+  const leftToPreview = filesLeftToPptPreview(messages);
+  if (!leftToPreview) return content;
+  const absent = [...content.matchAll(NAMED_FILE)].map((match) => match[1] ?? match[2])
+    .filter((file) => readings(file).every((name) => leftToPreview(name) && !existsSync(resolve(workingDirectory, name))));
+  if (absent.length === 0) return content;
+  logger.info('close-out: reply names files left to the PPT preview, host note added', { event: 'ppt_preview_note', files: absent });
+  return `${content.trimEnd()}\n\n${PPT_PREVIEW_ONLY_NOTE[getHostUiLocale()]}`;
 }
