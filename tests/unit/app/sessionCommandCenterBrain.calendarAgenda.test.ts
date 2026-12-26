@@ -71,6 +71,26 @@ describe('calendar agenda fresh-read foreground allowlist and turn rule', () => 
     { role: 'assistant' as const, content: '好的。' },
   ];
 
+  it.each(AGENDA_PROMPTS)('preloads only calendar reads for the scaffolded request %s', (prompt) => {
+    const blocks = getSessionCommandCenterBrainContextForPrompt(prompt, priorByUserIntent);
+    const content = wrapWithTurnSystemContext(blocks, prompt);
+    expect(content).toContain('<calendar_fresh_read>');
+    const preloaded = getDeferredToolsToPreloadForTurn({
+      enableToolDeferredLoading: true,
+      foregroundToolFace: true,
+      messages: [
+        { id: 'first', role: 'user', content: '查看日历', timestamp: 1 },
+        { id: 'now', role: 'user', content, timestamp: 2 },
+      ],
+      turn: TurnState.forTest(),
+    });
+    expect(preloaded.filter(name => name.startsWith('calendar'))).toEqual(['calendar']);
+
+    // The same wrapper must not become an explicit connector target on the next turn.
+    const next = getTextForegroundToolNamesForPrompt('再试一次', undefined, undefined, [{ role: 'user', content }]);
+    expect(next.filter(name => name.startsWith('calendar'))).toEqual([]);
+  });
+
   it.each(AGENDA_PROMPTS)('exposes read-only calendar tool and <calendar_fresh_read> rule for %s after prior calendar use (including with unrelated turn in between)', (prompt) => {
     const histories: ReadonlyArray<ReadonlyArray<{
       role: 'user' | 'assistant';

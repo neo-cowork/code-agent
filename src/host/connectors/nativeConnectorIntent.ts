@@ -167,11 +167,12 @@ function connectorIntent(input: NativeConnectorIntentInput): ConnectorIntentMatc
     const message = history[index];
     if (message.role !== 'user' || message.isMeta || message.visibility === 'rewound'
       || (message.source && message.source !== 'user')) continue;
-    const prior = explicitConnectorIntent(message.content);
+    const content = extractUserRequest(message.content);
+    const prior = explicitConnectorIntent(content);
     if (prior.length) {
       return { connectorIds: prior.length === 1 ? prior : [], readOnlyConnectorIds: new Set() };
     }
-    if (!isConnectorFollowup(message.content) && !FOLLOWUP_ACK_RE.test(message.content.trim())) break;
+    if (!isConnectorFollowup(content) && !FOLLOWUP_ACK_RE.test(content.trim())) break;
   }
   return { connectorIds: [], readOnlyConnectorIds: new Set() };
 }
@@ -183,7 +184,10 @@ function connectorIntent(input: NativeConnectorIntentInput): ConnectorIntentMatc
  * （以及 Mail 上次探测超时）时，只放读工具，让调用方刷新状态或拿到对应连接器指引。
  */
 export function getNativeConnectorToolNamesForIntent(input: NativeConnectorIntentInput): string[] {
-  const { connectorIds: matched, readOnlyConnectorIds } = connectorIntent(input);
+  // Deferred preload sees model-facing blocks such as <calendar_fresh_read>.
+  // Match the same user request as the foreground allowlist, including read continuations.
+  const userText = extractUserRequest(input.userText);
+  const { connectorIds: matched, readOnlyConnectorIds } = connectorIntent({ ...input, userText });
   if (matched.length === 0) return [];
 
   let enabledNative: readonly string[] = [];
@@ -249,7 +253,7 @@ export function getNativeConnectorToolNamesForIntent(input: NativeConnectorInten
       logger.warn(`[ContextAssembly] Enabled native connector not preloaded (reason: readiness-${readiness}): ${connectorId}`);
       continue;
     }
-    if (readOnlyConnectorIds.has(connectorId) || READ_CONTINUATION.test(input.userText.trim())) {
+    if (readOnlyConnectorIds.has(connectorId) || READ_CONTINUATION.test(userText.trim())) {
       exposeReadToolOnly(connectorId);
       continue;
     }
