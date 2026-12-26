@@ -2135,8 +2135,9 @@ describe('Browser Relay extension protocol v2 worker', () => {
     // Mock inspect return value + DOM.getNodeForLocation
     const baseImpl = requireDebuggerSendCommandImplementation(harness);
     let hangNextInspect = false;
+    let hangAtClickPoint = false;
     harness.chrome.debugger.sendCommand.mockImplementation(async (target: unknown, method: string, params: Record<string, unknown>) => {
-      if (hangNextInspect && method === 'DOM.getDocument') {
+      if ((hangNextInspect && method === 'DOM.getDocument') || (hangAtClickPoint && method === 'DOM.getNodeForLocation')) {
         return await new Promise(() => undefined);
       }
       if (method === 'DOM.getNodeForLocation') return { backendNodeId: 501 };
@@ -2244,6 +2245,29 @@ describe('Browser Relay extension protocol v2 worker', () => {
       status: 'known',
       target: { documentRevision: initialRevision },
     });
+
+    // A timeout after the control was resolved still hands its page reference back.
+    const countCalls = (name: string) => harness.chrome.debugger.sendCommand.mock.calls.filter(([, method]) => method === name).length;
+    hangAtClickPoint = true;
+    const resolvedBefore = countCalls('DOM.resolveNode');
+    const releasedBefore = countCalls('Runtime.releaseObject');
+    socket.receive({
+      type: 'command',
+      protocolVersion: BROWSER_RELAY_PROTOCOL_VERSION_V2,
+      id: 'inspect-late-timeout',
+      operationId: 'op-inspect-late-timeout',
+      leaseId,
+      ...owner,
+      method: 'input.inspect_target',
+      actionScope: 'click',
+      deadlineAt: Date.now() + 200,
+      params: { input: 'click', selector: '#publish' },
+    });
+    const lateTimeout = await waitFor(() => harness.sent.find((message) => message.id === 'inspect-late-timeout'));
+    expect(lateTimeout.error).toMatchObject({ code: 'RELAY_OPERATION_TIMEOUT' });
+    const resolvedCount = countCalls('DOM.resolveNode') - resolvedBefore;
+    expect(resolvedCount).toBeGreaterThan(0);
+    expect(countCalls('Runtime.releaseObject') - releasedBefore).toBe(resolvedCount);
   });
 
   it('sends carriage return text with keyDown for Enter and Shift+Enter, and rawKeyDown without text for Control+Enter', async () => {

@@ -2011,10 +2011,8 @@ async function inspectTarget(lease, actionScope, params, signal) {
     }
     return { status: 'unknown', cause: error?.message || String(error) };
   } finally {
-    if (!signal.aborted) {
-      for (const objectId of remoteObjects) {
-        void chrome.debugger.sendCommand({ tabId }, 'Runtime.releaseObject', { objectId }).catch(() => {});
-      }
+    for (const objectId of remoteObjects) {
+      void chrome.debugger.sendCommand({ tabId }, 'Runtime.releaseObject', { objectId }).catch(() => {});
     }
   }
 }

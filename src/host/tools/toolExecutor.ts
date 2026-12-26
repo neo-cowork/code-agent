@@ -219,6 +219,7 @@ async function resolveApprovalBrowserTarget(
 ): Promise<{
   engine: 'managed' | 'relay';
   probe: BrowserSubmitProbeResolver;
+  checked: ToolContext['checkedBrowserTarget'];
 } | undefined> {
   if (tool !== 'Browser' && tool !== 'browser_action') return undefined;
   const action = typeof params.action === 'string' ? params.action : '';
@@ -236,6 +237,7 @@ async function resolveApprovalBrowserTarget(
   if (routeContext.route.selectedEngine === 'relay') {
     return {
       engine: 'relay',
+      checked: routeContext.browserTarget,
       probe: async () => {
         const { probeRelayBrowserSubmitAction } = await import('../services/infra/browser/relaySubmitClickProbe');
         return {
@@ -246,6 +248,7 @@ async function resolveApprovalBrowserTarget(
   }
   return {
     engine: 'managed',
+    checked: routeContext.browserTarget,
     probe: () => probeApprovalBrowser(context),
   };
 }
@@ -2444,6 +2447,7 @@ export class ToolExecutor {
         );
       }
       const approvalBrowserTarget = await resolveApprovalBrowserTarget(executionToolName, params, context);
+      context.checkedBrowserTarget = approvalBrowserTarget?.checked;
       if (commandAnalysisFailedReason) {
         return denyUnanalyzableCommand({
           toolName: executionToolName, params, reason: commandAnalysisFailedReason,

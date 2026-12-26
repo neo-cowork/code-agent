@@ -31,8 +31,13 @@ import {
   getRelayBrowserProviderAdapter,
   type RelayBindingView,
 } from '../../../src/host/services/surfaceExecution/RelayBrowserProviderAdapter';
+import { getManagedBrowserProviderAdapter } from '../../../src/host/services/surfaceExecution/ManagedBrowserProviderAdapter';
+import { browserActionModule } from '../../../src/host/plugins/builtin/browserControl/browserAction';
+import { browserModule } from '../../../src/host/plugins/builtin/browserControl/browser';
+import { buildCanUseToolFromLegacy, buildProtocolContext } from '../../../src/host/tools/dispatch/shadowAdapter';
 import { ToolExecutor } from '../../../src/host/tools/toolExecutor';
 import { browserActionTool } from '../../../src/host/tools/vision/browserAction';
+import { BrowserTool } from '../../../src/host/tools/vision/BrowserTool';
 import { HostReasonCode } from '../../../src/shared/contract';
 
 type CapturedPermissionRequest = Parameters<
@@ -663,5 +668,155 @@ describe('Relay browser click and Enter/Space approval through ToolExecutor', ()
     }
     expect(requests).toHaveLength(0);
     expect(managedProbeSpy).not.toHaveBeenCalled();
+  });
+
+  // The approval check and the dispatcher each resolve the engine. These run the real tool body behind
+  // the executor, so a lease that lapses between the two shows up as a POST from Neo's own page.
+  describe('when the browser changes between the check and the click', () => {
+    const LEASED_BUTTON = {
+      status: 'known',
+      isSubmit: false,
+      method: null,
+      actionCrossOrigin: false,
+      targetHost: null,
+      pageHost: RELAY_SITE,
+      controlKind: 'script_button',
+      isNonSubmittingControl: false,
+    };
+    const relayMethods: string[] = [];
+    let managedPosts: string[] = [];
+    let beforeToolBody: () => void = () => {};
+    const onManagedRequest = (request: { method(): string; url(): string }) => {
+      if (request.method() === 'POST') managedPosts.push(request.url());
+    };
+
+    beforeEach(() => {
+      relayMethods.length = 0;
+      managedPosts = [];
+      beforeToolBody = () => {};
+      managedPage.off('request', onManagedRequest);
+      managedPage.on('request', onManagedRequest);
+      const managedAdapter = getManagedBrowserProviderAdapter();
+      vi.spyOn(managedAdapter, 'getBrowserService').mockReturnValue(browserService as never);
+      vi.spyOn(managedAdapter, 'execute').mockImplementation(async (input) => (
+        await input.executeProvider(new AbortController().signal, browserService)
+      ));
+      vi.spyOn(getRelayBrowserProviderAdapter(), 'execute').mockImplementation(async (input) => {
+        relayMethods.push(input.action);
+        return { success: true, output: `relay ${input.action}` };
+      });
+      resolverState.execute.mockImplementation(async (name, args, ctx) => {
+        beforeToolBody();
+        const module = name === 'Browser' ? browserModule : browserActionModule;
+        const protocolContext = buildProtocolContext({
+          runId: ctx.runId,
+          sessionId: ctx.sessionId,
+          workingDirectory: ctx.workingDirectory,
+          legacyCtx: ctx,
+        });
+        const result = await module.createHandler().execute(args, protocolContext, buildCanUseToolFromLegacy(ctx, name));
+        return result.ok
+          ? { success: true, output: String(result.output), metadata: result.meta }
+          : { success: false, error: result.error, metadata: result.meta };
+      });
+    });
+
+    function loseLease() {
+      const adapter = getRelayBrowserProviderAdapter();
+      vi.mocked(adapter.hasReadyLease).mockReturnValue(false);
+      vi.mocked(adapter.getBinding).mockReturnValue(null);
+    }
+
+    const DESKTOP = { ...OWNER, currentToolCallId: 'relay-perm-call', executionIntent: { browserSessionMode: 'desktop' as const } };
+
+    it.each([
+      { tool: 'browser_action', label: '下一页', cards: 0 },
+      { tool: 'browser_action', label: '确认发布', cards: 1 },
+      { tool: 'Browser', label: '下一页', cards: 0 },
+    ])('does not reuse a relay approval on the managed page: $tool, $label', async ({ tool, label, cards }) => {
+      resolverState.definition = tool === 'Browser' ? BrowserTool : browserActionTool;
+      stubRelayState({ inspectImpl: async () => ({ ...LEASED_BUTTON, controlLabel: label, visibleText: label }) });
+      nextAllow = true;
+      beforeToolBody = loseLease;
+
+      const result = await executor.execute(tool, { action: 'click', selector: '#m-btn' }, {
+        ...DESKTOP, sourceMessageId: `msg-lapse-${tool}-${label}`,
+      });
+
+      expect(requests).toHaveLength(cards);
+      await managedPage.waitForTimeout(200);
+      expect(managedPosts).toEqual([]);
+      expect(relayMethods).toEqual([]);
+      expect(result.success).toBe(false);
+      expect(result.metadata).toMatchObject({ code: 'SURFACE_STATE_STALE' });
+
+      // Sent again, the click is judged on the managed page and its own submit button asks.
+      beforeToolBody = () => {};
+      nextAllow = false;
+      const again = await executor.execute(tool, { action: 'click', selector: '#m-btn' }, {
+        ...DESKTOP, sourceMessageId: `msg-lapse-again-${tool}-${label}`,
+      });
+      expect(again.success).toBe(false);
+      expect(requests).toHaveLength(cards + 1);
+      expect(previewDiff(requests[cards])).toContain(MANAGED_BUTTON);
+      expect(managedPosts).toEqual([]);
+    });
+
+    it('does not reuse an approval on another lent tab', async () => {
+      const { binding } = stubRelayState({
+        inspectImpl: async () => ({ ...LEASED_BUTTON, controlLabel: '确认发布', visibleText: '确认发布' }),
+      });
+      nextAllow = true;
+      beforeToolBody = () => {
+        vi.mocked(getRelayBrowserProviderAdapter().getBinding).mockReturnValue({
+          ...binding, hostLeaseId: 'host-lease-2', target: { ...binding.target, tabRef: 'tab-ref-2' },
+        });
+      };
+
+      const result = await executor.execute('browser_action', { action: 'click', engine: 'relay', selector: '#publish' }, {
+        ...OWNER, currentToolCallId: 'relay-perm-call', sourceMessageId: 'msg-other-tab',
+      });
+
+      expect(requests).toHaveLength(1);
+      expect(relayMethods).toEqual([]);
+      expect(result.success).toBe(false);
+      expect(result.metadata).toMatchObject({ code: 'SURFACE_STATE_STALE' });
+    });
+
+    it('does not move a managed approval onto a tab lent after the check', async () => {
+      stubRelayState({ connected: false });
+      nextAllow = true;
+      beforeToolBody = () => { stubRelayState({}); };
+
+      const result = await executor.execute('browser_action', { action: 'click', selector: '#m-btn' }, {
+        ...DESKTOP, sourceMessageId: 'msg-lent-late',
+      });
+
+      expect(requests).toHaveLength(1);
+      expect(previewDiff(requests[0])).toContain(MANAGED_BUTTON);
+      expect(relayMethods).toEqual([]);
+      expect(managedPosts).toEqual([]);
+      expect(result.metadata).toMatchObject({ code: 'SURFACE_STATE_STALE' });
+    });
+
+    it('still runs once where it was approved when nothing changed', async () => {
+      stubRelayState({ inspectImpl: async () => ({ ...LEASED_BUTTON, controlLabel: '确认发布', visibleText: '确认发布' }) });
+      nextAllow = true;
+
+      const relayed = await executor.execute('browser_action', { action: 'click', selector: '#publish' }, {
+        ...DESKTOP, sourceMessageId: 'msg-same-relay',
+      });
+      expect(relayed.success, relayed.error).toBe(true);
+      expect(relayMethods).toEqual(['click']);
+      expect(managedPosts).toEqual([]);
+
+      const managed = await executor.execute('browser_action', { action: 'click', engine: 'managed', selector: '#m-btn' }, {
+        ...DESKTOP, sourceMessageId: 'msg-same-managed',
+      });
+      expect(managed.success, managed.error).toBe(true);
+      await expect.poll(() => managedPosts.length).toBe(1);
+      expect(relayMethods).toEqual(['click']);
+      expect(requests).toHaveLength(2);
+    });
   });
 });

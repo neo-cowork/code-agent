@@ -6,4 +6,6 @@
 
 说明只出现在本轮从未借到标签页的拒绝结果里，界面上的错误文案不变。租约过期或失联时不附带，因为那时再次 launch 会被拒绝。工具说明、常驻提示词、错误码、引擎路由和审批规则都没有改。
 
-回归测试在 tests/unit/tools/vision/browserEngineDispatch.intent.test.ts。
+另一处新增：点击或按键在审批检查之后、真正执行之前，如果用户借出的标签页已经失效，或换成了别的浏览器、别的标签页，这次动作现在会停下，不再拿原来的放行去点另一个页面。停下的结果同样附带一段只给模型看的说明：重新看一遍页面再发一次，让它按真正会执行的页面重新检查；如果用户要的就是自己借出的那个标签页，就如实说明它已经不可用，不要换到别的浏览器继续。
+
+回归测试在 tests/unit/tools/vision/browserEngineDispatch.intent.test.ts 和 tests/unit/permissions/browserRelaySubmitApproval.test.ts。
