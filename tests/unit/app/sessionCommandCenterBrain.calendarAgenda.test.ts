@@ -181,6 +181,23 @@ describe('calendar agenda fresh-read foreground allowlist and turn rule', () => 
       .not.toContain('<calendar_fresh_read>');
   });
 
+  it.each(['安排明天下午3点的会议', '帮我约明天下午3点的会议', '预约明天下午3点的会议'])(
+    'preserves creation on dated meeting requests ending in a noun: %s', (prompt) => {
+      expect(getTextForegroundToolNamesForPrompt(prompt, undefined, undefined, priorByUserIntent))
+        .toContain('calendar_create_event');
+      expect(getSessionCommandCenterBrainContextForPrompt(prompt, priorByUserIntent).join('\n'))
+        .not.toContain('<calendar_fresh_read>');
+    },
+  );
+
+  it('does not turn a meeting summary into a calendar lookup', () => {
+    const prompt = '总结一下昨天的会议';
+    expect(getTextForegroundToolNamesForPrompt(prompt, undefined, undefined, priorByUserIntent))
+      .not.toContain('calendar');
+    expect(getSessionCommandCenterBrainContextForPrompt(prompt, priorByUserIntent).join('\n'))
+      .not.toContain('<calendar_fresh_read>');
+  });
+
   it('never matches arrange requests and honors allowedConnectorIds exclusion', () => {
     const arrangePrompt = '帮我安排一下出差行李清单';
     expect(getTextForegroundToolNamesForPrompt(arrangePrompt, undefined, undefined, priorByUserIntent))
