@@ -230,9 +230,14 @@ describe('ToolSearchService loadable results', () => {
       const result = service.selectTool(name);
 
       expect(result.loadedTools).toEqual([]);
-      expect(result.tools[0]?.loadable).toBe(false);
-      expect(result.tools[0]?.notCallableReason).toMatch(/no registered protocol tool/i);
       expect(service.isToolLoaded(name)).toBe(false);
+      if (name === 'point_on_screen') {
+        // An optional plugin tool is hidden until installed, not search-only metadata.
+        expect(result.tools).toEqual([]);
+      } else {
+        expect(result.tools[0]?.loadable).toBe(false);
+        expect(result.tools[0]?.notCallableReason).toMatch(/no registered protocol tool/i);
+      }
     }
   });
 

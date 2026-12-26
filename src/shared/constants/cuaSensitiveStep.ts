@@ -46,6 +46,8 @@ export const CUA_IRREVERSIBLE_GRACE_MS = 3000;
 
 /** How long a teaching mark stays up before it clears itself. */
 export const SCREEN_ANNOTATION_DURATION_MS = 5000;
+/** Both desktop observation paths expire the evidence used to place a mark. */
+export const CUA_OBSERVATION_TTL_MS = 120_000;
 /** How long the host waits for the desktop shell to confirm the mark was drawn. */
 export const SCREEN_ANNOTATION_ACK_MS = 3000;
 /** One short instruction, counted in Unicode scalars. */

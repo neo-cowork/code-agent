@@ -35,6 +35,10 @@ export function setProtocolToolNameChecker(checker: (name: string) => boolean): 
   protocolToolNameChecker = checker;
 }
 
+export function isDeferredToolAdvertised(name: string): boolean {
+  return name !== 'point_on_screen' || protocolToolNameChecker(name);
+}
+
 function normalizeToolName(name: string): string {
   return resolveToolAlias(name.trim());
 }
@@ -246,7 +250,7 @@ export class ToolSearchService {
       || this.mcpToolsMeta.get(normalizedToolName)
       || this.pluginToolsMeta.get(normalizedToolName);
 
-    if (!meta) {
+    if (!meta || !isDeferredToolAdvertised(meta.name)) {
       logger.warn(`Tool not found: ${normalizedToolName}`);
       return {
         tools: [],
@@ -607,7 +611,7 @@ export class ToolSearchService {
     const decideAvailable = isDecideToolAvailable();
     for (const meta of DEFERRED_TOOLS_META) {
       if (meta.name === 'decide' && !decideAvailable) continue;
-      if (!isToolAvailable(meta.name)) continue;
+      if (!isToolAvailable(meta.name) || !isDeferredToolAdvertised(meta.name)) continue;
       result.push(meta);
     }
 

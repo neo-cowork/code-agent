@@ -210,6 +210,20 @@ describe('AgentRunController 断流后的 surface 终态兜底', () => {
     expect(sendSSE).not.toHaveBeenCalled();
   });
 
+  it('broadcasts a sequenced teaching mark from a delegated task after the foreground stream ends', () => {
+    const controller = createController(false, true, 'inst-origin');
+    controller.markSettled();
+    controller.destroy();
+    const data = { phase: 'show', id: 'mark-1', x: 10, y: 40, width: 80, height: 24, caption: 'Click Sign in.', durationMs: 5000 } as const;
+    controller.emitAgentEvent({ type: 'screen_annotation', data });
+
+    expect(broadcastSSE).toHaveBeenCalledExactlyOnceWith('agent:event', expect.objectContaining({
+      type: 'screen_annotation', sessionId: 'session-1', streamEpoch: expect.stringMatching(/^http:/),
+      seq: expect.any(Number), data: expect.objectContaining(data),
+    }));
+    expect(sendSSE).not.toHaveBeenCalled();
+  });
+
   it('收线后的建议芯片仍要包成 agent:event 广播，data 保持数组', () => {
     const controller = createController(false, true);
     controller.markSettled();
