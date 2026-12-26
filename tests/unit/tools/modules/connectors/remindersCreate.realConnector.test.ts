@@ -189,9 +189,9 @@ describe('remindersCreateModule with real remindersConnector', () => {
   });
 
   it.each([
-    ['zh', '创建结果未完全确认', '缺少提醒时间', '缺少备注', '不要重复创建或直接重试'],
-    ['en', 'Creation could not be fully confirmed', 'missing reminder time', 'missing notes', 'do not retry or create a duplicate'],
-  ] as const)('reports a title-only partial reminder after timeout in %s without saying Nothing was created', async (locale, heading, missingTime, missingNotes, noRetry) => {
+    ['zh', '创建结果未完全确认', '缺少提醒时间', '缺少备注', '不要重复创建或直接重试', '创建提醒未确认：Submit Q1 report', '创建提醒失败'],
+    ['en', 'Creation could not be fully confirmed', 'missing reminder time', 'missing notes', 'do not retry or create a duplicate', 'Reminder creation unconfirmed: Submit Q1 report', 'Could not create reminder'],
+  ] as const)('reports a title-only partial reminder after timeout in %s without saying Nothing was created', async (locale, heading, missingTime, missingNotes, noRetry, expectedReceiptName, forbiddenFailurePrefix) => {
     state.setLanguage(locale);
     state.setOnCreate(async () => {
       // Simulate mid-script interruption leaving only a title-only reminder
@@ -218,9 +218,23 @@ describe('remindersCreateModule with real remindersConnector', () => {
       expect(result.error).toContain(noRetry);
       expect(result.userMessage).toContain(heading);
       expect(result.userMessage).toContain(noRetry);
+      const artifact = result.meta?.artifact as { name?: string; preview?: string } | undefined;
+      expect(artifact?.name).toBe(expectedReceiptName);
+      expect(artifact?.name).not.toContain(forbiddenFailurePrefix);
+      expect(artifact?.preview).toContain(expectedReceiptName);
+      expect(artifact?.preview).toContain(heading);
+      expect(artifact?.preview).toContain('Reminders');
+      expect(artifact?.preview).toContain(BASE_ARGS.title);
+      expect(artifact?.preview).toContain(missingTime);
+      expect(artifact?.preview).toContain(missingNotes);
+      expect(artifact?.preview).toContain(noRetry);
+      expect(artifact?.preview).not.toContain(forbiddenFailurePrefix);
+      expect(artifact?.preview).not.toContain('Nothing was created');
       if (locale === 'en') {
         expect(result.error).not.toMatch(/\p{Script=Han}/u);
         expect(result.userMessage).not.toMatch(/\p{Script=Han}/u);
+        expect(artifact?.name).not.toMatch(/\p{Script=Han}/u);
+        expect(artifact?.preview).not.toMatch(/\p{Script=Han}/u);
       }
     }
     expect(state.runAppleScript).toHaveBeenCalledTimes(2);
@@ -228,9 +242,9 @@ describe('remindersCreateModule with real remindersConnector', () => {
   });
 
   it.each([
-    ['zh', '创建结果尚不确定', '写入可能稍后才生效', '不要盲目重试'],
-    ['en', 'Creation outcome is uncertain', 'may still finish late', 'do not retry blindly'],
-  ] as const)('reports uncertain outcome on empty post-timeout list in %s and late commit yields one reminder', async (locale, heading, lateHint, noRetry) => {
+    ['zh', '创建结果尚不确定', '写入可能稍后才生效', '不要盲目重试', '创建提醒结果不确定：Submit Q1 report', '创建提醒失败'],
+    ['en', 'Creation outcome is uncertain', 'may still finish late', 'do not retry blindly', 'Reminder creation uncertain: Submit Q1 report', 'Could not create reminder'],
+  ] as const)('reports uncertain outcome on empty post-timeout list in %s and late commit yields one reminder', async (locale, heading, lateHint, noRetry, expectedReceiptName, forbiddenFailurePrefix) => {
     state.setLanguage(locale);
     state.setOnCreate(async () => {
       // Write has not materialized when the immediate reconcile lookup runs
@@ -258,9 +272,20 @@ describe('remindersCreateModule with real remindersConnector', () => {
       expect(result.error).toContain(noRetry);
       expect(result.userMessage).toContain(heading);
       expect(result.userMessage).toContain(noRetry);
+      const artifact = result.meta?.artifact as { name?: string; preview?: string } | undefined;
+      expect(artifact?.name).toBe(expectedReceiptName);
+      expect(artifact?.name).not.toContain(forbiddenFailurePrefix);
+      expect(artifact?.preview).toContain(expectedReceiptName);
+      expect(artifact?.preview).toContain(heading);
+      expect(artifact?.preview).toContain(lateHint);
+      expect(artifact?.preview).toContain(noRetry);
+      expect(artifact?.preview).not.toContain(forbiddenFailurePrefix);
+      expect(artifact?.preview).not.toContain('Nothing was created');
       if (locale === 'en') {
         expect(result.error).not.toMatch(/\p{Script=Han}/u);
         expect(result.userMessage).not.toMatch(/\p{Script=Han}/u);
+        expect(artifact?.name).not.toMatch(/\p{Script=Han}/u);
+        expect(artifact?.preview).not.toMatch(/\p{Script=Han}/u);
       }
     }
     expect(state.runAppleScript).toHaveBeenCalledTimes(2);

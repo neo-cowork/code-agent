@@ -133,3 +133,151 @@ Restored rerun to green:
    - `tests/integration/delegate-reminders/delegateRemindersCreateFaultInjection.test.ts` requires Darwin (`reminders_create` registration) and is skipped on Linux CI; it should run on the macOS CI lane.
    - `npm run gates:fast` requires `code-agent-private-archive/eval`, which is not mounted in this cloud sandbox; all non-private subchecks were run directly and passed.
    - Live macOS `Reminders.app` AppleScript execution could not be performed on Linux; macOS desktop verification remains pending.
+
+---
+
+## Rework r2 (2026-12-26)
+
+- Base commit for r2: `bae8136494daefb6e0941445c134323c6c398e27` on `mq/fix-reminder-create-timeout-partial-dup` (updating PR #5437).
+- Prompt receipt path (`npx tsx scripts/check-prompt-gate-evidence.ts --receipt-path`): `docs/eval/prompt-receipts/b1af60352df5ed5f63be897b995755d16e6429e8a22562b3720a9bc82ec8bc0b.json` (unchanged; `PROMPT_VERSION` untouched).
+
+### Gaps Closed in r2
+
+1. **G1 (Acceptance ② — partial receipt title & preview)**:
+   - Added `createUnconfirmed` (`创建提醒未确认` / `Reminder creation unconfirmed`) and `createUncertain` (`创建提醒结果不确定` / `Reminder creation uncertain`) to `src/shared/i18n/hostConnectorCopy.ts`.
+   - Updated `buildRemindersCreateFailureResult` in `src/host/tools/modules/connectors/remindersCreate.ts` (`CreateFailureOutcome = 'failed' | 'unconfirmed' | 'partial' | 'uncertain'`) so partial and unconfirmed outcomes build `artifact.name` with `copy.createUnconfirmed` and matching `artifact.preview`, preserving list, title, missing fields, and no-retry guidance without `"创建提醒失败"` or `"Could not create reminder"`.
+   - Confirmed failures (`!isAppleScriptFailure`, non-timeout `read_failed` / `not_authorized` / `not_found`) and `awaiting_permission` keep `copy.createFailed` and existing permission handling intact.
+   - Covered in both `zh` and `en` in `tests/unit/tools/modules/connectors/remindersCreate.test.ts` and `tests/unit/tools/modules/connectors/remindersCreate.realConnector.test.ts`, asserting `artifact.name`, `artifact.preview`, zero failure-prefix leakage, and zero Han characters in `en`.
+
+2. **G2 (Acceptance ③ — uncertain empty-lookup receipt & late commit)**:
+   - Empty / no-match post-timeout lookups pass `outcome = 'uncertain'` to `buildRemindersCreateFailureResult`, producing `artifact.name` (`创建提醒结果不确定：<title>` / `Reminder creation uncertain: <title>`) and matching uncertain `artifact.preview` throughout (no `"创建提醒失败"`, `"Could not create reminder"`, or `"Nothing was created"`).
+   - Asserted localized `artifact.name` and `artifact.preview` in `remindersCreate.test.ts` and `remindersCreate.realConnector.test.ts` (`zh` and `en`) alongside `flushLateCommit()`, one `create_reminder` invocation (`runAppleScript` count `2`), and one final timed item with notes.
+
+3. **G3 (Acceptance ⑤ — production delegated execution path under controlled timeout injection)**:
+   - **Web / Linux constraint**: On Linux (`process.platform === 'linux'`), `registerMigratedTools` (`src/host/tools/modules/index.ts:349`) intentionally does not register Darwin-only `reminders_create`, and neither a live LLM API key nor macOS `Reminders.app` is mounted in this Linux sandbox. Therefore, web UI could not invoke the Darwin tool live.
+   - **Production delegated execution path exercised**: Updated `tests/integration/delegate-reminders/delegateRemindersCreateFaultInjection.test.ts` to stub `process.platform` to `'darwin'` with `resetProtocolRegistry()` (matching existing Darwin-connector test conventions in `hostConnectorCopy.test.ts` and `nativeAutomationPending.test.ts`) so the real `executeDelegateTask` -> `SessionCommandCenter` -> `TaskManager` -> `AgentOrchestrator` -> `ToolExecutor` -> `remindersCreateModule` pipeline runs deterministically on Linux and macOS CI.
+   - **Retry-prone model behavior**: The fault-injection `ModelRouter.prototype.inference` stub explicitly retries `reminders_create` if the tool result claims `"Nothing was created"` or advises `"at most retry reminders_create once"`, proving causally that our partial/uncertain tool output prevents duplicate creation (verified red under `origin/main` reverse mutation below, where the model issued a second `reminders_create` and created 2 reminders).
+   - **Distinction**: All writes in `delegateRemindersCreateFaultInjection.test.ts` and `remindersCreate.realConnector.test.ts` use stubbed connector/AppleScript boundaries (`fakeRemindersConnector` / stubbed `runAppleScript`), not live macOS `Reminders.app`. Live macOS `Reminders.app` verification remains pending on a macOS host.
+
+#### Raw Delegated Fault-Injection Traces (Scenarios C & D)
+
+- **Scenario C (timed reminder with notes, timeout leaving a title-only partial item — stubbed connector)**:
+  ```text
+  CONNECTOR_TRACE ["create_reminder","list_reminders"]
+  STORE_CONTENTS [{"id":"fault-partial-1","list":"Reminders","title":"Submit Q1 budget report","completed":false,"notes":"","remindAtMs":null}]
+  RAW_ASSERTIONS_C {"toolCalls":["reminders_create"],"createReminderCalls":1,"listReminderCalls":1,"receipt":{"name":"创建提醒未确认：Submit Q1 budget report","preview":"创建提醒未确认：Submit Q1 budget report：创建结果未完全确认：提醒事项「Reminders」中已存在同名提醒「Submit Q1 budget report」（缺少备注、缺少提醒时间）。请先在提醒事项中查看并确认，不要重复创建或直接重试。","role":"receipt"},"store":[{"id":"fault-partial-1","list":"Reminders","title":"Submit Q1 budget report","completed":false,"notes":"","remindAtMs":null}],"terminalText":"[任务结果] Submit Q1｜已失败｜Reminders 响应超时：结果无法确认，请先在 Reminders 中检查是否已完成，不要直接重试。 创建结果未完全确认：提醒事项「Reminders」中已存在同名提醒「Submit Q1 budget report」（缺少备注、缺少提醒时间）。请先在提醒事项中查看并确认，不要重复创建或直接重试。 Do not work around this by running osascript or AppleScript through Bash or any script; do not retry reminders_create blindly and tell the user."}
+  ```
+- **Scenario D (timed reminder with notes, timeout with empty immediate lookup + simulated late persistence — stubbed connector)**:
+  ```text
+  CONNECTOR_TRACE ["create_reminder","list_reminders"]
+  STORE_CONTENTS []
+  RAW_ASSERTIONS_D {"toolCalls":["reminders_create"],"createReminderCalls":1,"listReminderCalls":1,"receipt":{"name":"创建提醒结果不确定：Submit Q1 budget report","preview":"创建提醒结果不确定：Submit Q1 budget report：创建结果尚不确定：当前列表暂未读到这条提醒，但写入可能稍后才生效。请先查看提醒事项，确认是否已保存，不要盲目重试。","role":"receipt"},"storeBeforeLateCommit":[],"storeAfterLateCommit":[{"id":"fault-late-1","list":"Reminders","title":"Submit Q1 budget report","completed":false,"notes":"attach finance workbook before review","remindAtMs":1798362000000}],"terminalText":"[任务结果] Submit Q1｜已失败｜Reminders 响应超时：结果无法确认，请先在 Reminders 中检查是否已完成，不要直接重试。 创建结果尚不确定：当前列表暂未读到这条提醒，但写入可能稍后才生效。请先查看提醒事项，确认是否已保存，不要盲目重试。 Do not work around this by running osascript or AppleScript through Bash or any script; do not retry reminders_create blindly and tell the user."}
+  ```
+
+### Siblings
+
+- **Inside `src/host/tools/modules/connectors/remindersCreate.ts`**:
+  - `outcome = 'partial'` (same-title item missing time/notes or differing time/notes): uses `copy.createUnconfirmed` (`创建提醒未确认` / `Reminder creation unconfirmed`) and `partialMessage` preview. Covered in `remindersCreate.test.ts`, `remindersCreate.realConnector.test.ts`, and `delegateRemindersCreateFaultInjection.test.ts` Scenario C.
+  - `outcome = 'uncertain'` (post-timeout empty / no-match reconcile lookup): uses `copy.createUncertain` (`创建提醒结果不确定` / `Reminder creation uncertain`) and `uncertainCreated` preview. Covered in `remindersCreate.test.ts`, `remindersCreate.realConnector.test.ts`, and `delegateRemindersCreateFaultInjection.test.ts` Scenario D.
+  - `outcome = 'unconfirmed'` (sibling unconfirmed paths: reconcile `list_reminders` rejects at line 329, and 200-item `RECONCILE_LIMIT` truncation at line 346): updated to use `copy.createUnconfirmed` (`创建提醒未确认` / `Reminder creation unconfirmed`) and `copy.unconfirmed` preview so none of the unconfirmed paths assert failure. Covered in `remindersCreate.test.ts` and `delegateRemindersCreateFaultInjection.test.ts` Scenario B.
+  - `outcome = 'failed'` (confirmed failures: non-AppleScript errors, `awaiting_permission`, and non-timeout AppleScript errors such as `read_failed` / `not_authorized` / `not_found`): intentionally preserved on `copy.createFailed` (`创建提醒失败` / `Could not create reminder`). Covered in `remindersCreate.test.ts`, `hostConnectorCopy.test.ts`, `nativeAutomationPending.test.ts`, and `toolDetailsConnectorFailure.test.tsx`.
+- **Sibling native connector write modules audited (out of scope, no post-timeout reconcile loop)**:
+  - `src/host/tools/modules/connectors/remindersUpdate.ts` (`reminders_update`): single AppleScript update, uses `copy.updateFailed`; untouched.
+  - `src/host/tools/modules/connectors/remindersDelete.ts` (`reminders_delete`): single AppleScript delete, uses `copy.deleteFailed`; untouched.
+  - `src/host/tools/modules/connectors/calendarCreateEvent.ts` (`calendar_create_event`): EventKit path (not AppleScript), uses `copy.createFailed`; untouched.
+  - `src/host/tools/modules/connectors/mailDraft.ts` & `mailSend.ts`: Mail.app / SMTP queue-timeout and `waitForReply` semantics; untouched.
+
+### Reverse Mutation (r2, restored via backup copy `mv`, no `git checkout`)
+
+1. **Pre-r2 receipt baseline (`bae81364`)**:
+   ```bash
+   cp src/host/tools/modules/connectors/remindersCreate.ts /tmp/remindersCreate.r2.bak && \
+   git show bae81364:src/host/tools/modules/connectors/remindersCreate.ts > src/host/tools/modules/connectors/remindersCreate.ts && \
+   npx vitest run --maxWorkers=1 tests/unit/tools/modules/connectors/remindersCreate.test.ts tests/unit/tools/modules/connectors/remindersCreate.realConnector.test.ts tests/integration/delegate-reminders/delegateRemindersCreateFaultInjection.test.ts
+   # restored via: mv /tmp/remindersCreate.r2.bak src/host/tools/modules/connectors/remindersCreate.ts
+   ```
+   Raw red lines:
+   ```text
+   REVERSE_R2_RECEIPT_EXIT=1
+    Failed Tests 17
+    FAIL  tests/integration/delegate-reminders/delegateRemindersCreateFaultInjection.test.ts > delegated reminders_create timeout fault injection > Scenario B: timeout plus failed listing tells the delegated child to stop and check Reminders
+   AssertionError: expected '创建提醒失败：Pick up the dry cleaning' to be '创建提醒未确认：Pick up the dry cleaning' // Object.is equality
+    FAIL  tests/integration/delegate-reminders/delegateRemindersCreateFaultInjection.test.ts > delegated reminders_create timeout fault injection > Scenario C: timeout leaving a title-only partial item discloses it, keeps unconfirmed receipt, and prevents model retry
+   AssertionError: expected '创建提醒失败：Submit Q1 budget report' to be '创建提醒未确认：Submit Q1 budget report' // Object.is equality
+    FAIL  tests/integration/delegate-reminders/delegateRemindersCreateFaultInjection.test.ts > delegated reminders_create timeout fault injection > Scenario D: timeout with empty lookup reports uncertain receipt, prevents retry, and late persistence leaves one timed item
+   AssertionError: expected '创建提醒失败：Submit Q1 budget report' to be '创建提醒结果不确定：Submit Q1 budget report' // Object.is equality
+    FAIL  tests/unit/tools/modules/connectors/remindersCreate.realConnector.test.ts > remindersCreateModule with real remindersConnector > reports a title-only partial reminder after timeout in zh without saying Nothing was created
+   AssertionError: expected '创建提醒失败：Submit Q1 report' to be '创建提醒未确认：Submit Q1 report' // Object.is equality
+    FAIL  tests/unit/tools/modules/connectors/remindersCreate.realConnector.test.ts > remindersCreateModule with real remindersConnector > reports a title-only partial reminder after timeout in en without saying Nothing was created
+   AssertionError: expected 'Could not create reminder: Submit Q1 …' to be 'Reminder creation unconfirmed: Submit…' // Object.is equality
+    FAIL  tests/unit/tools/modules/connectors/remindersCreate.realConnector.test.ts > remindersCreateModule with real remindersConnector > reports uncertain outcome on empty post-timeout list in zh and late commit yields one reminder
+   AssertionError: expected '创建提醒失败：Submit Q1 report' to be '创建提醒结果不确定：Submit Q1 report' // Object.is equality
+    FAIL  tests/unit/tools/modules/connectors/remindersCreate.realConnector.test.ts > remindersCreateModule with real remindersConnector > reports uncertain outcome on empty post-timeout list in en and late commit yields one reminder
+   AssertionError: expected 'Could not create reminder: Submit Q1 …' to be 'Reminder creation uncertain: Submit Q…' // Object.is equality
+    FAIL  tests/unit/tools/modules/connectors/remindersCreate.test.ts > ... > sanitizes osascript timeout and reports uncertain outcome without retry-once guidance when list is empty
+   AssertionError: expected '创建提醒失败：Ship PR' to be '创建提醒结果不确定：Ship PR' // Object.is equality
+    FAIL  tests/unit/tools/modules/connectors/remindersCreate.test.ts > ... > reports partial same-title reminder in en without Nothing was created
+   AssertionError: expected 'Could not create reminder: Ship PR' to be 'Reminder creation unconfirmed: Ship PR' // Object.is equality
+    FAIL  tests/unit/tools/modules/connectors/remindersCreate.test.ts > ... > reports uncertain timeout outcome in English without Nothing was created or Han chars
+   AssertionError: expected 'Could not create reminder: Ship PR' to be 'Reminder creation uncertain: Ship PR' // Object.is equality
+    Test Files  3 failed (3)
+         Tests  17 failed | 66 passed (83)
+   ```
+
+2. **`origin/main` duplicate-retry baseline on delegated fault-injection harness**:
+   ```bash
+   cp src/host/tools/modules/connectors/remindersCreate.ts /tmp/remindersCreate.r2.bak && \
+   git show origin/main:src/host/tools/modules/connectors/remindersCreate.ts > src/host/tools/modules/connectors/remindersCreate.ts && \
+   npx vitest run --maxWorkers=1 tests/integration/delegate-reminders/delegateRemindersCreateFaultInjection.test.ts
+   # restored via: mv /tmp/remindersCreate.r2.bak src/host/tools/modules/connectors/remindersCreate.ts
+   ```
+   Raw red lines (showing the model retried `reminders_create` and duplicated both partial and late-committing reminders):
+   ```text
+   REVERSE_MAIN_DUP_EXIT=1
+   RAW_ASSERTIONS_C {"toolCalls":["reminders_create","reminders_create"],"createReminderCalls":2,"listReminderCalls":2,"receipt":{"name":"创建提醒失败：Submit Q1 budget report",...},"store":[{"id":"fault-partial-1",...},{"id":"fault-partial-2",...}],...}
+   RAW_ASSERTIONS_D {"toolCalls":["reminders_create","reminders_create"],"createReminderCalls":2,"listReminderCalls":2,"receipt":{"name":"创建提醒失败：Submit Q1 budget report",...},"storeBeforeLateCommit":[],"storeAfterLateCommit":[{"id":"fault-late-1",...},{"id":"fault-late-2",...}],...}
+    Failed Tests 3
+    FAIL  Scenario B: AssertionError: expected '创建提醒失败：Pick up the dry cleaning' to be '创建提醒未确认：Pick up the dry cleaning'
+    FAIL  Scenario C: AssertionError: expected [ …(2) ] to have a length of 1 but got 2
+    FAIL  Scenario D: AssertionError: expected [ …(2) ] to have a length of 1 but got 2
+    Test Files  1 failed (1)
+         Tests  3 failed | 1 passed (4)
+   ```
+
+3. **Restored rerun to green**:
+   - `Test Files  10 passed (10)` / `Tests  335 passed (335)` (includes `remindersCreate.test.ts`, `remindersCreate.realConnector.test.ts`, `reminders.test.ts`, `delegateRemindersCreateFaultInjection.test.ts`, `appleScriptDateLocale.test.ts`, `nativeAutomationPending.test.ts`, `hostConnectorCopy.test.ts`, `nativeConnectorLocalizedTargets.test.ts`, `noPromptProbes.static.test.ts`, `toolDetailsConnectorFailure.test.tsx`)
+   - Additional `gates-fast` `host-connector-copy` rule tests (`tests/unit/agent/messageProcessor.textClose.test.ts`, `tests/unit/cli/tui-app/events.test.ts`): `Test Files  2 passed (2)` / `Tests  27 passed (27)`
+
+### Local Checks Summary (r2)
+
+- `npm run typecheck`: exit 0 (`node node_modules/typescript7/bin/tsc --noEmit`)
+- `npx vitest run --maxWorkers=2` (10 reminder/connector/delegate/permission/renderer files): `Test Files  10 passed (10)`, `Tests  335 passed (335)`
+- `npx vitest run --maxWorkers=2 tests/unit/agent/messageProcessor.textClose.test.ts tests/unit/cli/tui-app/events.test.ts`: `Test Files  2 passed (2)`, `Tests  27 passed (27)`
+- `npx eslint src/host/connectors/native/reminders.ts src/shared/i18n/hostConnectorCopy.ts src/host/tools/modules/connectors/remindersCreate.ts tests/unit/tools/modules/connectors/remindersCreate.test.ts tests/unit/tools/modules/connectors/remindersCreate.realConnector.test.ts tests/integration/delegate-reminders/delegateRemindersCreateFaultInjection.test.ts`: exit 0 (0 errors, 0 warnings)
+- `node scripts/host-chinese-error-ratchet.mjs && node scripts/attention-budget-ratchet.mjs`:
+  - `[host-chinese-error-ratchet] 中文 error 字面量 current=146 baseline=146` -> pass
+  - `[attention-budget-ratchet] 本地无守卫静态注入总量 current=86 baseline=86`, `实时语音条件路径 current=103 baseline=103` -> pass
+- `node scripts/check-copy.mjs`: `[check-copy] ✓ 文案门通过` (scanned 1762 files)
+- `npm run gates:fast`: failed at `inputs` gate in cloud sandbox (`FAIL: private inputs missing. receipt=e2339016-24f6-4656-b8de-a8d5888a6157` — `code-agent-private-archive/eval` not mounted; `NEO_EVAL_ANSWERS_DIR` unset). All non-private subchecks run directly and passed:
+  - `bash scripts/check-provider-symmetry.sh --quiet` -> pass
+  - `[shell-fail-loud-lint] 扫描 48 个 .sh 文件，命中 0 处（基线上限 0）` -> pass
+  - `[check-no-direct-app-exec] 扫描 486 个脚本，命中 19 处，其中白名单外 0 处` -> pass
+  - `[shared-host-boundary] 扫描 2442 个目标源文件，违规 0 处` -> pass
+  - `[user-visible-leak] PASS scanned 2442 files; 0 baseline hits` -> pass
+  - `[tsc-tests-ratchet] tests+scripts TypeScript errors current=0 baseline=0 delta=0` -> pass
+  - `bash scripts/check-hardcoded-models.sh --file ...` -> `✓ 检查通过，无违规`
+- File line counts (all < 1000 lines, no test-only exports):
+  - `632 src/host/connectors/native/reminders.ts`
+  - `398 src/shared/i18n/hostConnectorCopy.ts`
+  - `379 src/host/tools/modules/connectors/remindersCreate.ts`
+  - `874 tests/unit/tools/modules/connectors/remindersCreate.test.ts`
+  - `304 tests/unit/tools/modules/connectors/remindersCreate.realConnector.test.ts`
+  - `632 tests/integration/delegate-reminders/delegateRemindersCreateFaultInjection.test.ts`
+
+### r2 Acceptance Self-Check
+- [x] G1: Partial reminder receipts use localized unconfirmed title (`创建提醒未确认` / `Reminder creation unconfirmed`) and matching preview in `zh` and `en`; confirmed failures and `awaiting_permission` untouched.
+- [x] G2: Empty-lookup timeout receipts use localized uncertain title (`创建提醒结果不确定` / `Reminder creation uncertain`) and matching uncertain preview in `zh` and `en`, asserted alongside late persistence and single-item store count; sibling paths recorded in `Siblings`.
+- [x] G3: Production delegated execution path (`delegateRemindersCreateFaultInjection.test.ts`) exercised with timed reminder + notes under partial and empty-lookup/late-commit timeout injection, capturing raw final reply, receipt, `create_reminder`/`list_reminders` trace, non-retry proof, and final store contents, with web/Darwin and stub-vs-live distinctions documented.
+- [x] Reverse mutations captured raw red lines (`17 failed` on pre-r2 receipt baseline; `3 failed` with duplicate retries on `origin/main`) and restored from backup copy without `git checkout` to full green.
+
+证据档位：static-contract + hermetic-protocol + fault-injection（云端 Linux 沙箱无 macOS `Reminders.app` 与实时 LLM API Key，真实桌面端 `Reminders.app` 验证与 PR CI 全量门待 macOS 宿主 / GitHub Actions 完成）。
