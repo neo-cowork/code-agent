@@ -819,6 +819,40 @@ export function buildE2ELocalAgentModelResponse(
   onStream?: StreamCallback,
   env: NodeJS.ProcessEnv = process.env,
 ): ModelResponse {
+  if (env.CODE_AGENT_E2E_WAKE_ROLE === '1' && shouldUseE2ELocalAgentModel(env)) {
+    const input = messages.map(getMessageText).join('\n');
+    const meta = { actualProvider: 'acceptance', actualModel: 'e2e-local-agent-model', usage: { inputTokens: 160, outputTokens: 32 } };
+    const reply = (content: string): ModelResponse => {
+      onStream?.({ type: 'text', content });
+      onStream?.({ type: 'complete', finishReason: 'stop' });
+      return { type: 'text', content, finishReason: 'stop', ...meta };
+    };
+    if (input.includes('wake_proposals') && input.includes('三周询价')) {
+      const draft = { name: '供应商联络员', responsibilities: '追踪供应商报价和交付承诺', initialRoutine: '每周核对待回复的报价' };
+      return reply([
+        '连续三周的调研都需要跟进报价，建议由专人接手。',
+        '```wake_proposals', JSON.stringify([{ kind: 'create_role', title: '安排专人跟进供应商', draft }]), '```',
+        '<decision>suggest</decision><rationale>连续三周都需要跟进报价。</rationale><evidence>三周询价</evidence>',
+      ].join('\n'));
+    }
+    if (input.includes('供应商联络员') && input.includes('每周五核对待回复的报价')) {
+      const revised = input.includes('改为下午');
+      const id = revised ? 'wake-role-revised' : 'wake-role-first';
+      if (findToolResultContent(messages, id) !== null) return reply('请核对角色草案。');
+      const toolCall = {
+        id, name: 'propose_role',
+        arguments: {
+          roleId: '供应商联络员', description: revised ? '每周五下午核对待回复的报价' : '每周五核对待回复的报价',
+          systemPrompt: '追踪供应商报价和交付承诺。每周五' + (revised ? '下午' : '') + '核对待回复的报价，列出待办。', tools: ['Read'],
+        },
+      };
+      onStream?.({ type: 'tool_call_start', toolCall: { index: 0, id, name: toolCall.name } });
+      onStream?.({ type: 'complete', finishReason: 'tool_calls' });
+      return { type: 'tool_use', content: '', toolCalls: [toolCall], finishReason: 'tool_calls', ...meta };
+    }
+    return reply('暂无其他建议。');
+  }
+
   const streamBreakResponse = buildStreamBreakE2EResponse(messages, onStream, env);
   if (streamBreakResponse) return streamBreakResponse;
 
