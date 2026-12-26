@@ -85,7 +85,7 @@ function pauseContextRecovery(ctx: ContextAssemblyCtx, error: ContextLengthExcee
 }
 
 /** Wording that only an overflow produces, so it counts even when the provider gives no sizes. */
-const OVERFLOW_WORDING = /\bprompt is too long\b|\bcontext_length_exceeded\b/i;
+const OVERFLOW_WORDING = /\b(?:prompt is too long|input is too long|maximum context length|context_length_exceeded)\b/i;
 /** No model window is this small. Smaller numbers come from a request ID or a status, not from the sizes. */
 const SMALLEST_WINDOW_TOKENS = 1_000;
 

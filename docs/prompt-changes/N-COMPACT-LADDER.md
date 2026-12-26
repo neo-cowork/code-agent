@@ -25,7 +25,7 @@ If the provider rejects the request after the last level, the turn ends with the
 
 The model never sees a tool call without its result. The current request, fresh tool results, pinned messages and evidence stay in full.
 
-The provider's rejection starts the ladder on both model engines. The default engine reports it as a plain API error, which is now recognized in two cases: when it states both the requested size and the limit, and when an HTTP 400 says `prompt is too long` or `context_length_exceeded` without sizes. Quota, authentication and image errors do not start the ladder.
+The provider's rejection starts the ladder on both model engines. The default engine reports it as a plain API error, which is now recognized in two cases: when it states both the requested size and the limit, and when an HTTP 400 without usable sizes says `prompt is too long`, `input is too long`, `maximum context length` or `context_length_exceeded`. Quota, authentication and image errors do not start the ladder.
 
 Ordinary requests are byte for byte the same as before. The replay corpus was recorded on the base commit and on this branch, and all 8 sessions (17 turns) match. It contains no system note between parallel results. That case is covered by `tests/unit/context/layers/contextCollapse.test.ts`. The shrunk requests are covered by `tests/unit/context/contextShrinkLadder.test.ts` and `tests/unit/agent/inferenceOverflowCompaction.test.ts`.
 

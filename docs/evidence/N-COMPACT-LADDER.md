@@ -197,7 +197,7 @@ This section replaces the tier descriptions above, which no longer match the cod
 - A request that Neo's own estimate still finds too large after the last level is sent anyway, with one `<context-window-too-small>` note. The r1 statements that this case stops before dispatch, and that the note and one budget entry were removed, no longer apply. The turn ends with the card only after the provider rejects the request and the retries are used up.
 - The cap on consecutive paid summaries from `main` is back. At the cap only the free levels run, also between the levels of one overflow.
 - A tool round is collapsed only when the call and all its results sit together.
-- The default AI SDK engine reported an overflow as a plain API error, so the ladder never started there. `readContextLengthError` now recognizes it, including HTTP 400 rejections that say `prompt is too long` or `context_length_exceeded` without sizes. The card then gives no token counts.
+- The default AI SDK engine reported an overflow as a plain API error, so the ladder never started there. `readContextLengthError` now recognizes it, including HTTP 400 rejections without usable sizes that say `prompt is too long`, `input is too long`, `maximum context length` or `context_length_exceeded`. The card then gives no token counts.
 - The recent messages a level promises to keep also survive in the stored history, through summaries and checkpoint rebuilds alike.
 - The cap on a tool result includes the archive notice.
 - The strip that says Neo is cleaning up before it continues disappears once the same turn ends with the error card.

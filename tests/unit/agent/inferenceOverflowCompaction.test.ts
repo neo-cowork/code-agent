@@ -624,6 +624,8 @@ describe('provider overflow through the default AI SDK engine', () => {
     { message: 'Prompt is too long' },
     { message: 'Prompt is too long (request 20261226081354, attempt 3)' },
     { message: 'Invalid request', code: 'context_length_exceeded' },
+    { message: 'This model\'s maximum context length is 32,000 tokens. Please shorten the messages.' },
+    { message: 'Input is too long for requested model.' },
   ];
 
   it.each(WITHOUT_SIZES)('recovers from $message ($code) without sizes', async (wording) => {
