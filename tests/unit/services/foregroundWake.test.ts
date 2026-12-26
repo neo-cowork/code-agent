@@ -1536,8 +1536,8 @@ describe('foreground task-result wake', () => {
     // 真跑里出过：存了中文偏好、本次要求英文，汇报正文是英文，末尾链接却写成「打开 trip-summary.md」。
     // 链接和按钮上的文字要和回复语言一起被直接点名（紧跟在点名的语言后面），两条例外也要写明连链接文字一起换语言。
     // 只在句末笼统写「整条回复同一种语言」的那一版真跑 10 次仍有 1 次不通过，不能退回去。
-    const EN_LABELS = 'Link and button labels are part of the reply, so write them in English too (for example "Open notes.md").';
-    const ZH_LABELS = '链接和按钮上的文字也是回复的一部分，同样用中文写（例如「打开 notes.md」）。';
+    const EN_LABELS = 'Any link or button label in the reply must be in English as well.';
+    const ZH_LABELS = '回复里如果有链接或按钮，上面的文字也必须是中文。';
     const EN_LABELS_FOLLOW_EXCEPTIONS = 'each one switches the whole reply, labels included, to that language';
     const ZH_LABELS_FOLLOW_EXCEPTIONS = '命中任何一种都是整条回复连同链接文字一起改用那种语言';
 
@@ -1583,6 +1583,9 @@ describe('foreground task-result wake', () => {
         // 上一版把这句放在句末、不点名语言。
         expect(prompt).not.toContain('Whichever language applies');
         expect(prompt).not.toContain('不论最后用哪种语言');
+        // 带例子的那一版会让模型在大多数汇报里主动加链接（真跑 25 次里 19 次），语言句不举链接文字的例子。
+        expect(prompt).not.toContain('Open notes.md');
+        expect(prompt).not.toContain('打开 notes.md');
       }
     });
   });
