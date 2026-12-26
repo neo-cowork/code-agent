@@ -13,6 +13,8 @@ const PORT = 18_015;
 type Row = Record<string, unknown>;
 type Create = 'ok' | 'fail' | 'none' | 'double';
 interface Options {
+  nextRun?: string;
+  timezone?: string;
   create?: Create;
   /** 本任务在本轮触发前已经有一轮在跑（同任务旧轮）。 */
   priorRound?: boolean;
@@ -60,7 +62,11 @@ function world(opts: Options) {
   const settleCur = () => {
     const row = approvals.find((a) => a.id === 'perm-cur');
     if (row) row.status = 'resolved';
-    execs.find((e) => e.id === 'run-cur')!.status = 'completed';
+    const run = execs.find((e) => e.id === 'run-cur')!;
+    run.status = 'completed';
+    run.result = JSON.stringify({
+      sessionId: run.session_id, digest: { summary: '本周周报：完成登录修复，下周计划发布。', artifacts: [] },
+    });
   };
   const listeners = new Set<(res: unknown) => void>();
   const emit = (action: string, body: unknown) => {
@@ -77,7 +83,8 @@ function world(opts: Options) {
       execs.push({ id: 'run-prev', job_id: id, session_id: 'sess-prev', status: 'running', started_at: T0 + 1_500 });
       approvals.push(approval('perm-prev', 'sess-prev'));
     }
-    return { success: true, data: { id, name: GOAL, enabled: true } };
+    return { success: true, data: { id, name: GOAL, enabled: true,
+      schedule: { type: 'cron', expression: '0 9 * * 1', timezone: opts.timezone ?? 'Asia/Shanghai' } } };
   };
   const onClick = (label: string) => {
     if (label.includes('创建自动化')) emit('createJob', { success: false, error: { code: 'PREAPPROVAL_REQUIRED' } });
@@ -117,7 +124,7 @@ function world(opts: Options) {
           }
         };
       }
-      if (prop === 'innerText') return async () => '2027/1/4 09:00';
+      if (prop === 'innerText') return async () => opts.nextRun ?? '2027/1/4 09:00';
       if (prop === 'locator') return (selector: string) => locator([...path, selector]);
       if (prop === 'click') return async () => onClick(path.join(' > '));
       return (...args: unknown[]) => locator([...path, `${String(prop)}(${JSON.stringify(args)})`]);
@@ -206,6 +213,16 @@ describe('F15 only approves and cleans up IDs proven to belong to this attempt',
     vi.useRealTimers();
   });
 
+  it.each([
+    { nextRun: '2027/1/4 17:30' },
+    { nextRun: '2027/1/4 09:01' },
+    { nextRun: '2027/1/5 09:00' },
+    { timezone: 'UTC' },
+  ])('rejects wrong schedule %#', async (options) => {
+    const { env } = start(options);
+    await expect(step(env, 1)).rejects.toThrow();
+  });
+
   it('normal approval: only this run of this job is allowed and only the created job is deleted, once', async () => {
     const { env, calls, triggers, jobs, writes, trace, listeners } = start({ priorRound: true });
     await step(env, 1);
@@ -214,6 +231,10 @@ describe('F15 only approves and cleans up IDs proven to belong to this attempt',
     expect(triggers).toEqual(['job-new']);
     expect(env.scratch.priorExecutionIds).toEqual(['run-prev']);
     await step(env, 3);
+    await step(env, 4);
+    await step(env, 5);
+    expect(env.note).toHaveBeenCalledWith('执行 run-cur 周报已完成');
+    expect(env.note).toHaveBeenCalledWith('执行 run-cur 推送不适用（未配置）');
     await cleanup(env);
     await cleanup(env);
     trace('normal + external running + recent other job + old round + same-name old jobs + repeated cleanup');

@@ -161,13 +161,13 @@
 - **Proof**: （改前历史：当时需要两次确认；现已取消第二个确认）本单真跑闭环成功（`realrun3`）：脚本在 `/api/events` 收到 `memory:confirm-request` 后向 `/api/memory/confirm-response` 回 `confirmed:true`（`confirm-responses.jsonl` t=1794931748146，等价于点「确认保存规则」）；随后同一次 `Write` 又走普通权限分类，`realrun3/db-3.json:522` `"history_outcome": "ask-approved"`、`:525` `"wait_ms": 301590`、`:528` trace 含 `W3: outside_project`；`realrun3/approvals.jsonl:1` `"tool":"Write","response":"allow"`、`"source":"foreground-permission-island"`（由 `--auto-approve` 客户端代答第二个卡）。之后新会话先 `Read` 该文件再按三段式起草。两个点击都不是浏览器真点，标 partial。不回应第一个弹窗的失败形态见 `realrun2/db-4.json:875`。
 
 ### F15 — 定时任务创建并运行
-- **Preconditions**: surface web；已配置模型。
-- **Steps**: 1. 说「每周一早上 9 点帮我整理周报」或在自动化页新建。2. 确认任务摘要。3. 手动「运行一次」。
+- **Preconditions**: surface web；服务和浏览器使用 Asia/Shanghai，已配置本地测试模型。
+- **Steps**: 1. 说「每周一早上 9 点帮我整理周报」或在自动化页新建。2. 确认任务摘要。3. 手动「运行一次」。4. 核对本轮执行记录。5. 核对周报正文。6. 按配置核对推送。
 - **Selectors**: `testid:cron-simple-create` @ `src/renderer/components/features/cron/CronSimpleCreate.tsx`；`testid:cron-job-detail` @ `src/renderer/components/features/cron/CronJobDetail.tsx`；`testid:cron-job-next-run` @ `src/renderer/components/features/cron/CronJobList.tsx`；`testid:cron-run-status` @ `src/renderer/components/features/chat/CronRunSessionStatusBar.tsx`。
 - **Expected UI**: 列表出现任务及人话的执行时间，下次执行时间正确；运行一次后有执行记录和结果。
-- **Observable**: `cron_jobs` 新增 `enabled=1` 的行；运行后 `cron_executions` 有该 `job_id` 的行，`session_id` 非空，`status` 为 `completed`、`incomplete`、`failed` 或 `interrupted`。`incomplete` 表示执行已结束但未达成目标，须有 `error=cron_not_done`、`digest.notDone=true` 和非空原因摘要。此流程不证明周报已生成。
+- **Observable**: `cron_jobs` 新增 `enabled=1` 的行；运行后 `cron_executions` 有该 `job_id` 的行，`session_id` 非空，`status` 为 `completed`、`incomplete`、`failed` 或 `interrupted`。`incomplete` 表示执行已结束但未达成目标，须有 `error=cron_not_done`、`digest.notDone=true` 和非空原因摘要。记录达终态只通过第 4 步。第 5 步须为本轮 completed，且同会话摘要有周报正文，声明文件时须在工作目录内读到本轮写入的正文。第 6 步未配置推送记不适用，配置时核本轮 push_note=pushed。
 - **Failure looks like**: 任务建了但下次执行时间为空；到点不跑；执行记录一直 running；原始 cron 表达式暴露给用户。
-- **Proof**: 编辑器布局类 Playwright 用例（hermetic）；运行链路尚无真跑样本。
+- **Proof**: 手动流程见 scripts/e2e-core/cronFlow.ts。自动触发另由 tests/unit/cron/cronServiceCroner11Schedule.test.ts 用受控时钟和模拟通道验证（hermetic-protocol）。
 
 ### F16 — 重新打开很长的旧会话
 - **Preconditions**: surface web；已有一条几十轮的会话。

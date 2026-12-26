@@ -1,5 +1,6 @@
 import type { Page, Response } from 'playwright';
 import { hasCronRunResult, readCronDigestReason } from '../../src/shared/cronRunDigest';
+import { checkWeeklyReport, checkWeeklyTime } from './cronReport';
 import { expectDb } from './db';
 import type { AttemptEnv, DbSnapshot, FlowDef, ServerInfo } from './types';
 import { sleep } from './ui';
@@ -81,10 +82,10 @@ function successData(body: unknown): Row | undefined {
 function currentExecution(env: AttemptEnv, data: DbSnapshot, jobId: string): Row | undefined {
   const prior = env.scratch.priorExecutionIds;
   if (!Array.isArray(prior)) return undefined;
-  const mine = data.cronExecutions.filter((e) => String(e.job_id) === jobId);
+  const fresh = data.cronExecutions.filter((e) => String(e.job_id) === jobId
+    && typeof e.id === 'string' && e.id && !prior.includes(e.id));
   const pinned = scratchString(env, 'executionId');
-  if (pinned) return mine.find((e) => String(e.id) === pinned);
-  const fresh = mine.filter((e) => !prior.includes(String(e.id)));
+  if (pinned) return fresh.find((e) => String(e.id) === pinned);
   if (fresh.length === 1) {
     env.scratch.executionId = String(fresh[0].id);
     return fresh[0];
@@ -147,6 +148,15 @@ async function approveParkedPermissions(env: AttemptEnv): Promise<void> {
   }
 }
 
+async function settledRun(env: AttemptEnv) {
+  const jobId = requireCreatedJobId(env);
+  const { data } = await env.readDb();
+  const job = data.cronJobs.find((row) => row.id === jobId);
+  const run = currentExecution(env, data, jobId);
+  if (!job || !run || !run.session_id) throw new Error('无法定位本轮周报执行');
+  return { job, run };
+}
+
 export const f15: FlowDef = {
   id: 'F15',
   title: '「每周一早上 9 点帮我整理周报」',
@@ -200,11 +210,8 @@ export const f15: FlowDef = {
         const text = (await nextRun.innerText()).trim();
         if (!text) throw new Error('这条任务的「下次运行」是空的');
         if (/\*/.test(text)) throw new Error(`下次运行暴露了原始 cron 表达式：${text}`);
-        const date = /(\d{4})\/(\d{1,2})\/(\d{1,2})/.exec(text);
-        if (!date) throw new Error(`下次运行不是人话的日期表述：${text}`);
-        const weekday = new Date(Number(date[1]), Number(date[2]) - 1, Number(date[3])).getDay();
-        if (weekday !== 1) throw new Error(`下次运行日期 ${date[0]} 不是周一（周${'日一二三四五六'[weekday]}）：${text}`);
-        env.note(`下次运行：${text}`);
+        checkWeeklyTime(text, created[0].schedule);
+        env.note(`下次运行（Asia/Shanghai）：${text}`);
         // 选中这条任务，右侧出详情（手动触发的入口在详情里）
         await row.click();
         await page.getByTestId('cron-job-detail').waitFor({ state: 'visible', timeout: CREATE_TIMEOUT_MS });
@@ -238,9 +245,8 @@ export const f15: FlowDef = {
           await approveParkedPermissions(env);
           const { data } = await env.readDb();
           const mine = data.cronJobs.some((j) => String(j.id) === jobId);
-          const execs = data.cronExecutions.filter((e) => String(e.job_id) === jobId);
-          const terminal = execs.find(isTerminalRun);
-          if (mine && terminal) break;
+          const current = currentExecution(env, data, jobId);
+          if (mine && current && isTerminalRun(current)) break;
           if (Date.now() > deadline) break;
           await sleep(5_000);
         }
@@ -252,8 +258,8 @@ export const f15: FlowDef = {
           if (Number(job.enabled) !== 1) return `新任务 enabled=${String(job.enabled)}，应为 1`;
           const execs = d.cronExecutions.filter((e) => String(e.job_id) === String(job.id));
           if (!execs.length) return `任务 ${String(job.id)} 没有执行记录（cron_executions 没有行）`;
-          const terminal = execs.find(isTerminalRun);
-          if (!terminal) return `执行记录还不是终态：\n${execs.map((e) => `${e.id}|${e.status}|session=${String(e.session_id)}`).join('\n')}`;
+          const terminal = currentExecution(env, d, jobId);
+          if (!terminal || !isTerminalRun(terminal)) return `执行记录还不是终态：\n${execs.map((e) => `${e.id}|${e.status}|session=${String(e.session_id)}`).join('\n')}`;
           if (!terminal.session_id) return `终态执行 ${String(terminal.id)} 的 session_id 是空的`;
           let detail = '';
           if (terminal.status === 'incomplete') {
@@ -266,6 +272,26 @@ export const f15: FlowDef = {
           env.note(`执行 ${String(terminal.id)} status=${String(terminal.status)}${detail} session=${String(terminal.session_id)}`);
           return null;
         });
+      },
+    },
+    {
+      text: '核对本轮周报已完成并有正文。',
+      run: async (env) => {
+        const { run } = await settledRun(env);
+        await checkWeeklyReport(run, env.server.workspace);
+        env.note(`执行 ${run.id} 周报已完成`);
+      },
+    },
+    {
+      text: '按任务配置单独核对本轮推送回执。',
+      run: async (env) => {
+        const { job, run } = await settledRun(env);
+        if (!String(job.result_channel ?? '').trim()) {
+          env.note(`执行 ${run.id} 推送不适用（未配置）`);
+          return;
+        }
+        if (run.push_note !== 'pushed' || run.error) throw new Error(`执行 ${run.id} 没有成功推送回执`);
+        env.note(`执行 ${run.id} 推送成功`);
       },
     },
   ],
