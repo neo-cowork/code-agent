@@ -48,7 +48,7 @@ function ItemCard({ item, refresh }: { item: SessionItem; refresh: () => void })
     }
   };
   return <section data-testid="session-item" className="rounded-xl border border-zinc-700/50 bg-zinc-800/60 text-sm text-zinc-200">
-    <Button variant="ghost" size="sm" className="w-full min-w-0 !justify-start gap-2" aria-expanded={expanded} onClick={() => expand(!expanded)}>
+    <Button variant="ghost" size="sm" className="w-full min-w-0 !justify-start gap-2 [&>span]:w-full [&>span]:min-w-0" aria-expanded={expanded} onClick={() => expand(!expanded)}>
       {expanded ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
       <span className="min-w-0 flex-1 truncate text-left">{item.title}</span>
       <span className="max-w-[60%] whitespace-normal text-right text-xs">{copy[item.status]}</span>
