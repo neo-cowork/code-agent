@@ -92,6 +92,7 @@ export interface VoiceDispatchBinding {
    * 模型答「好，通话已挂断」——而日志里 `reason: client-end` 说明是用户自己点的 X，
    * 模型只是嘴上说。语音层此前压根没有挂断这个动作，这是第二例「说了没做」。
    */
+  canEndCall?: () => boolean;
   onEndCall: () => void;
   /**
    * 发言人协议（W6-1）：一件活落 done/failed 时「该念哪句、以谁的身份念」。
@@ -133,6 +134,7 @@ export interface LedgerState {
   onFailed: (item: VoiceWorkItem) => void;
   /** 终态回流；与 emit 同寿命，挂断置 null。 */
   narrate: ((narration: VoiceWorkNarration) => void) | null;
+  canEndCall?: () => boolean;
   endCall: () => void;
   items: Map<string, VoiceWorkItem>;
   slots: VoiceTaskSlotLedger;

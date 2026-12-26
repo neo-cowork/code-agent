@@ -500,10 +500,11 @@ async function connectAndBind(
       if (active?.id !== id) return;
       enqueueOrInjectNarration(active, narration);
     },
-    // 模型自己收线，走统一的收线入口。
+    // A tool call only acknowledges a decision already armed by the user.
+    // It cannot start or re-arm a timer after a retraction.
+    canEndCall: () => active?.id === id && endCallRequested.value && !endCallRequested.awaitingUserTurn,
     onEndCall: () => {
       pendingHangupNearMiss = false;
-      requestEndCall('model-end-call');
     },
   });
   let upstream: VoiceTransportHandle;

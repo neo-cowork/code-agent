@@ -1774,6 +1774,23 @@ describe('挂断确定性闸（A1）', () => {
     expect(close).toHaveBeenCalled();
   }, 10_000);
 
+  it('模型不能绕开用户字幕或在用户反悔后重启挂断计时', async () => {
+    vi.useFakeTimers();
+    try {
+      await attachVoiceClient(new FakeClient() as never, 'session-hangup-model-veto');
+      for (const text of ['为什么会自动挂断？', '挂断吧', '请不要现在挂断']) {
+        lastOnEvent?.({ type: 'user.transcript', text, done: true });
+        voiceDispatchProbe.endCall?.();
+      }
+      lastOnEvent?.({ type: 'response.done' });
+      await vi.advanceTimersByTimeAsync(VOICE_END_CALL_GOODBYE_TIMEOUT_MS + 1000);
+      expect(close).not.toHaveBeenCalled();
+      expect(getActiveVoiceSessionId()).not.toBeNull();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('否定式不触发：「别挂断」之后 response.done 也不挂', async () => {
     const client = new FakeClient();
     await attachVoiceClient(client as never, 'session-hangup-negated');
