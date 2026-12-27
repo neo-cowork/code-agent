@@ -22,6 +22,10 @@ import {
 import { withAutomationPromptTimeoutHint } from '../../shared/i18n/sessionTaskSlot';
 import { BROWSER_TAKEOVER_TASK_COPY } from '../../shared/i18n/browserTakeoverTask';
 import { resolveBrowserTakeoverTaskHandoff } from '../services/commandCenter/browserTakeoverTaskHandoff';
+import {
+  parseUnconfirmedWriteOutcome,
+  type UnconfirmedWriteOutcome,
+} from '../services/commandCenter/sessionTaskOutcomeFields';
 import { getToolResolver } from '../tools/dispatch/toolResolver';
 import { processSchema } from '../tools/modules/shell/process.schema';
 import { taskOutputSchema } from '../tools/modules/shell/taskOutput.schema';
@@ -130,8 +134,6 @@ export function leavesOnlyHandedBackSteps(
   return Boolean(handback?.canSettleAsCompleted && outcome?.status === 'partial' && outcome.reason && handback.isSensitive(outcome.reason));
 }
 
-type UnconfirmedWriteOutcome = 'partial' | 'uncertain';
-
 function resolveUnconfirmedReminderCreate(
   messages: readonly Message[],
 ): { outcome: UnconfirmedWriteOutcome; userMessage: string } | undefined {
@@ -159,8 +161,12 @@ function resolveUnconfirmedReminderCreate(
   if (candidate.metadata?.connector !== 'reminders' || candidate.metadata?.action !== 'create_reminder') {
     return undefined;
   }
-  const createOutcome = candidate.metadata?.createOutcome;
-  if (createOutcome !== 'partial' && createOutcome !== 'uncertain') return undefined;
+  const code = candidate.metadata?.code;
+  if (code === 'not_authorized' || code === 'awaiting_permission' || code === 'PERMISSION_DENIED') {
+    return undefined;
+  }
+  const createOutcome = parseUnconfirmedWriteOutcome(candidate.metadata?.createOutcome);
+  if (!createOutcome) return undefined;
   const userMessage = typeof candidate.userMessage === 'string' ? candidate.userMessage.trim() : '';
   return userMessage ? { outcome: createOutcome, userMessage } : undefined;
 }

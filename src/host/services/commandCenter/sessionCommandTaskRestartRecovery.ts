@@ -23,7 +23,11 @@ import { formatSessionTaskOutcomeNotDone, formatSessionTaskResultLine, formatSes
 import type { SessionTaskResultStatusWordLocale } from '../../../shared/constants/sessionCommandCenter';
 import { createSessionAccessRetry, isSessionNotAccessibleError } from './sessionAccessRetry';
 import { buildSensitiveStepTaskReply, clampTaskResultCardSummary } from './taskResultHandback';
-import { BACKGROUND_TASK_BROWSER_TAKEOVER, INTERACTION_TIMEOUTS } from '../../../shared/constants';
+import {
+  BACKGROUND_TASK_BROWSER_TAKEOVER,
+  BACKGROUND_TASK_WRITE_UNCONFIRMED,
+  INTERACTION_TIMEOUTS,
+} from '../../../shared/constants';
 import { stripCardToolCallMarkup } from '../../../shared/modelMarkupStrip';
 import { normalizeBackgroundTaskReportText } from './backgroundTaskReportCleanup';
 import { sessionCommandMarkerDir, sessionCommandMarkerPath } from './sessionCommandTaskMarker';
@@ -413,7 +417,14 @@ async function recoverDeferredTerminalResult(
         startedAt: marker.startedAt,
         completedAt: terminal.settledAt,
         ...(!terminal.browserTakeoverWaiting && terminal.status === 'failed' && terminal.detail
-          ? { failure: { message: terminal.detail, reason: 'session_command_task_failed' } }
+          ? {
+              failure: {
+                message: terminal.detail,
+                reason: terminal.unconfirmedWriteOutcome
+                  ? BACKGROUND_TASK_WRITE_UNCONFIRMED
+                  : 'session_command_task_failed',
+              },
+            }
           : {}),
         metadata: recoveredMetadata(marker),
       });

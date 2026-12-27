@@ -27,6 +27,7 @@ import type { AppleScriptFailureCode } from '../../../connectors/native/appleScr
 import { remindersCreateSchema as schema } from './remindersCreate.schema';
 import { formatConnectorTime } from './connectorTime';
 import { omitUnrequestedReminderNotes } from '../../reminderUnrequestedNotes';
+import type { UnconfirmedWriteOutcome } from '../../../services/commandCenter/sessionTaskOutcomeFields';
 
 const RECONCILE_LIMIT = 200;
 const REMIND_AT_TOLERANCE_MS = 60_000;
@@ -149,7 +150,7 @@ function buildRemindersCreateSuccessResult(
   };
 }
 
-type CreateFailureOutcome = 'failed' | 'unconfirmed' | 'partial' | 'uncertain';
+type CreateFailureOutcome = 'failed' | UnconfirmedWriteOutcome;
 
 function buildRemindersCreateFailureResult(
   failure: string,

@@ -22,7 +22,7 @@ import { getHostConnectorCopy } from '../../../shared/i18n/hostConnectorCopy';
 function isUnconfirmedReminderCreateDetail(detail: string): boolean {
   for (const locale of ['zh', 'en'] as const) {
     const copy = getHostConnectorCopy(locale).reminders;
-    if (detail === copy.uncertainCreated) return true;
+    if (detail === copy.unconfirmed || detail === copy.uncertainCreated) return true;
     const partialLead = copy.partialCreated('', '', []).split(locale === 'zh' ? '：' : ':')[0];
     if (partialLead && detail.startsWith(`${partialLead}${locale === 'zh' ? '：' : ':'}`)) return true;
   }

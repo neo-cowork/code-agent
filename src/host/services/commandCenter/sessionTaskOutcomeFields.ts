@@ -7,10 +7,10 @@ import {
 } from '../../../shared/constants/sessionCommandCenter';
 import { composeTaskResultForModel } from './taskResultHandback';
 
-export type UnconfirmedWriteOutcome = 'partial' | 'uncertain';
+export type UnconfirmedWriteOutcome = 'unconfirmed' | 'partial' | 'uncertain';
 
-function parseUnconfirmedWriteOutcome(value: unknown): UnconfirmedWriteOutcome | undefined {
-  return value === 'partial' || value === 'uncertain' ? value : undefined;
+export function parseUnconfirmedWriteOutcome(value: unknown): UnconfirmedWriteOutcome | undefined {
+  return value === 'unconfirmed' || value === 'partial' || value === 'uncertain' ? value : undefined;
 }
 
 export function readTaskUnconfirmedWriteOutcome(task: object | undefined): UnconfirmedWriteOutcome | undefined {
