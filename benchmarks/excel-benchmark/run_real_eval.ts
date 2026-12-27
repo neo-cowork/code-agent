@@ -5,6 +5,7 @@
 // Usage: npx tsx eval/excel-benchmark/run_real_eval.ts
 // ============================================================================
 
+import path from 'node:path';
 import chalk from 'chalk';
 import {
   TestRunner,
@@ -21,6 +22,8 @@ async function main() {
 
   // Use filterTags in config to only run Excel benchmark cases
   const config = createDefaultConfig(workingDir, {
+    testCaseDir: path.join(workingDir, '.claude/test-cases'),
+    excel59196Mode: process.argv.includes('--formulas') ? 'formulas' : 'values',
     verbose: true,
     defaultTimeout: 180000, // 3 min per case
     filterTags: ['benchmark', 'excel'],
@@ -46,9 +49,8 @@ async function main() {
   console.log(chalk.green(`  Suite: ${excelSuite.name}`));
   console.log(chalk.green(`  Cases: ${excelSuite.cases.length}\n`));
 
-  const agent = new StandaloneAgentAdapter({
-    workingDirectory: workingDir,
-    generation: 'gen8',
+  const createAgent = ({ workingDirectory }: { workingDirectory: string }) => new StandaloneAgentAdapter({
+    workingDirectory,
     modelConfig: {
       provider: resolvedProvider,
       model: resolvedModel,
@@ -56,7 +58,7 @@ async function main() {
     },
   });
 
-  const runner = new TestRunner(config, agent);
+  const runner = new TestRunner(config, createAgent(config), createAgent);
 
   // Event listener
   runner.addEventListener((event) => {

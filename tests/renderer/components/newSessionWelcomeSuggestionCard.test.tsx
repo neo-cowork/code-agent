@@ -130,6 +130,20 @@ afterEach(() => {
   resetCapabilityStore();
 });
 
+// 真实几何由 tests/e2e/welcome-card-draft.spec.ts 量；这里守住 CI 每次都跑得到的前提：
+// 首页自己能滚、按自身高度换排版、居中方式不会把顶部裁到滚不到的地方。
+it('首页被输入框上方的卡片挤矮时可以滚动，示例卡带矮版排版', () => {
+  render(<NewSessionWelcome onSend={vi.fn()} onFillDraft={vi.fn()} />);
+  const home = screen.getByTestId('chat-welcome');
+  expect(home.classList).toContain('overflow-y-auto');
+  expect(home.classList).toContain('@container-size');
+  expect(home.classList).not.toContain('justify-center');
+  expect(home.firstElementChild?.classList).toContain('my-auto');
+  for (const { title } of suggestions) {
+    expect(screen.getByText(title).closest('button')?.className).toContain('short-home:min-h-0');
+  }
+});
+
 describe('FB-580 示例卡 × composer 草稿保育（真实组件组合）', () => {
   it.each([0, 1, 2, 3])('空 composer：点第 %i 张示例卡只填进输入框并聚焦，不调用 onSend', (index) => {
     const onSend = vi.fn();

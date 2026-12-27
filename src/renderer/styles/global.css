@@ -11,6 +11,14 @@
 @import 'tailwindcss';
 @config '../../../tailwind.config.js';
 
+/* 新会话首页的矮版排版：量的是首页自己剩下的高度（NewSessionWelcome 根节点 @container-size），
+   不是窗口高度。420px 是常规排版（标题 + 两行示例卡）所需的高度。 */
+@custom-variant short-home {
+  @container (max-height: 420px) {
+    @slot;
+  }
+}
+
 /* ============================================================================
    Linear Design System
    A refined, minimal design system inspired by Linear's aesthetic
