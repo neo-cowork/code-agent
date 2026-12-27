@@ -355,4 +355,22 @@ On the code before the fix 13 of the 59 intent tests fail. After it all 59 pass,
 | ZH deny, router off | 2 misses, then a hit | Draft hash unchanged, card says the file is still there, summary.md written |
 | EN allow, classifier on | hit on the first attempt | Draft gone, card done, three bullet points in the reply |
 
-Known limitation: a name with two or more extra words after a space, such as `my old file.txt` with `rm my`, is caught only when the longer file exists.
+## Rework r5 (2026-12-27)
+
+The r4 check read only a few following words, and the local fallback let questions and alternatives through. Both are closed:
+
+- Any longer name found on disk keeps the ordinary handoff, with no word cap. Without one, a target that has no extension must end its clause, and a later word that looks like a file name also blocks the narrowing.
+- Without a classifier answer, only a whole sentence that orders this one deletion is accepted.
+- Two real runs with the original wordings were not narrowed because the refused command also used `echo` or listed `meeting-notes.md`. In the English one the draft stayed and no summary came. Those commands now resolve to the draft.
+
+On the r4 code 19 of 83 intent tests failed. The command cases failed 3 of 93 before their fix. Now 93 of 93 pass, and the four changed test files give 230 passed. Removing any one of the new guards turns tests red.
+
+Real runs on `e9113dd39b`:
+
+| Run | Attempts | Result |
+|---|---|---|
+| ZH allow, classifier on | 1 miss, then a hit | Draft gone, card completed, summary.md written |
+| ZH deny, router off | hit on the first attempt | Draft hash unchanged, card says the file is still there, summary.md written |
+| EN allow, classifier on | hit on the first attempt | Draft gone, card done, three bullet points in the reply |
+
+Remaining limit: for `~/Desktop/notes.txt 旧版` with no such file on disk the classifier still decides, because `~/Desktop/temp-draft.txt 我用不着了` has the same shape.
