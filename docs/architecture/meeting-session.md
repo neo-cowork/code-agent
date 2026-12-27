@@ -46,3 +46,9 @@ stateDiagram-v2
 - 记言在一条单独的会话里跑（标题「会议纪要：<会议名>」），只给 `meeting_records` 一个只读工具，最多 `MINUTES_MAX_ITERATIONS` 轮，按 ```` ```meeting_minutes ```` JSON 交回决策 / 行动项 / 未解问题，每条带原话出处。
 - 宿主逐条核对：原话出处在转写里找不到的整条丢掉；负责人、截止时间只有那句原话里明说了才保留，否则置空，会议页显示「待认领 / 待定」，只列不派。妙记和腾讯会议 AI 判的负责人不作为来源。
 - 意外退出后由下次启动收尾为 interrupted 的会不自动出纪要（收尾是一条 SQL，没有逐场回调）。
+
+## 录完了却没有纪要
+
+先查看会议转写。去掉空白字符后至少需要 200 个字符，短于这个长度会跳过生成。若只是关了自动出纪要，在会议页点「重新出纪要」即可手动发起。手动操作仍检查转写长度。只有麦克风声音时，先看[采集方式](./activity-providers.md)，重新生成纪要无法补回没录到的声音。
+
+依据见 [runMeetingMinutes](../../src/host/services/desktop/meetingMinutes.ts) 与 [`MINUTES_MIN_TRANSCRIPT_CHARS: 200`](../../src/shared/constants/desktopAudio.ts)。

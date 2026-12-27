@@ -2,7 +2,7 @@
 
 > 分发用户三阶段可观测性闭环：崩溃回传 + LLM trace 回传 + app 内 Settings > Admin 管理面 + 行为分析
 
-完整实施 plan：[docs/plans/2026-05-28-fleet-observability-plan.md](../plans/2026-05-28-fleet-observability-plan.md)
+当前实现入口见 [遥测](../../src/host/telemetry/) 与 [管理服务](../../src/host/services/admin/)。
 落地 commit：`8a764459`
 
 ## 三个阶段

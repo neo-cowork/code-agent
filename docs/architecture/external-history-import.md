@@ -1,6 +1,14 @@
 # External history import
 
-`agentEngine/importHistory` maps one Claude Code or Codex CLI JSONL session to a
+## Settings import and undo
+
+Open **Settings → Import from other AI apps**. The [source contract](../../src/shared/contract/externalImport.ts) distinguishes instructions, memories, skills and MCP configuration. Codex and Cursor skills can be copied. Claude skills can be read in place. Check the detected categories for each source before starting.
+
+The [web host](../../src/web/webServer.ts) starts separate sync services for chats, skills, instructions and MCP settings. Check the corresponding sync preference to stop future imports. [Undo](../../src/host/externalImport/undoImport.ts) applies to a recorded batch. It preserves chats with forks and edited copies of skills or MCP settings. Check the retained items after undo. The chat import ledger prevents a removed chat from immediately returning on the next sync.
+
+## Single-session CLI import
+
+[The engine history importer](../../src/host/services/agentEngine/agentEngineHistoryImport.ts) maps one Claude Code or Codex CLI JSONL session to a
 validated `neo.session-export` envelope. The action only prepares the envelope;
 the existing session fork import route performs the eventual Neo state write.
 
